@@ -1,0 +1,145 @@
+"""Tests for v3_discord/scanner/candidate_writer.py."""
+import json
+
+from common.contracts.candidate_schema import DataQuality, parse_candidate_file
+from v3_discord.scanner.candidate_writer import write_candidate_file
+from v3_discord.scanner.models import (
+    BarData,
+    ClassifiedCandidate,
+    RankedCandidate,
+    ScoredCandidate,
+    ScoutResult,
+    SpecialistVote,
+)
+
+
+def _make_bar(symbol: str, market_cap: float = 500_000_000_000_000) -> BarData:
+    return BarData(
+        symbol=symbol,
+        trading_date="2026-05-29",
+        open=75000.0,
+        high=76000.0,
+        low=74000.0,
+        close=75500.0,
+        volume=2_000_000,
+        market_cap_krw=market_cap,
+        avg_volume_20=1_000_000.0,
+        atr_14=1000.0,
+        rvol=2.0,
+        prior_high=76500.0,
+        prior_low=73000.0,
+        vwap=75300.0,
+    )
+
+
+def _make_ranked(symbol: str, rank: int, context_score: float = 65.0) -> RankedCandidate:
+    bar = _make_bar(symbol)
+    scout = ScoutResult(symbol=symbol, bar=bar, scout_score=60.0, rvol_score=20.0, level_proximity_score=40.0)
+    classified = ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM", "INTRADAY_ORB"])
+    votes = [SpecialistVote(
+        engine_name="stub",
+        family_scores={"volume": 60.0, "liquidity": 50.0},
+        votes=["STUB_PHASE1"],
+        key_levels={"support": 74500.0},
+        activation_conditions=["rvol_confirm", "spread_ok"],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )]
+    scored = ScoredCandidate(classified=classified, specialist_votes=votes)
+    return RankedCandidate(
+        scored=scored,
+        rank=rank,
+        context_score=context_score,
+        intraday_potential_score=context_score + 2.0,
+        swing_context_score=context_score - 5.0,
+        engine_family_scores={"liquidity": 50.0, "volume": 60.0, "trend": 0.0, "level": 0.0,
+                               "event": 0.0, "regime": 0.0, "risk": 70.0, "playbook": 0.0},
+        engine_votes=["STUB_PHASE1"],
+        key_levels={"support": 74500.0},
+        activation_conditions=["rvol_confirm", "spread_ok"],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+_DQ_OK = DataQuality(status="OK", provider="test", stale_symbols=())
+
+
+class TestWriteCandidateFile:
+    def test_creates_file(self, tmp_path):
+        ranked = [_make_ranked("005930", 1)]
+        path = write_candidate_file(
+            ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
+        )
+        assert path.exists()
+        assert path.name == "KR_INTRADAY_2026-05-29.json"
+
+    def test_valid_schema(self, tmp_path):
+        ranked = [_make_ranked("005930", 1), _make_ranked("000660", 2, 55.0)]
+        path = write_candidate_file(
+            ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
+        )
+        raw = json.loads(path.read_text())
+        candidate_file = parse_candidate_file(raw)  # must not raise
+        assert candidate_file.schema_version == "candidate.v1"
+        assert len(candidate_file.candidates) == 2
+
+    def test_top_n_limit(self, tmp_path):
+        ranked = [_make_ranked(f"SYM{i}", i + 1) for i in range(15)]
+        path = write_candidate_file(
+            ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path, top_n=5
+        )
+        raw = json.loads(path.read_text())
+        assert len(raw["candidates"]) == 5
+
+    def test_rank_preserved(self, tmp_path):
+        ranked = [_make_ranked("005930", 1, 80.0), _make_ranked("000660", 2, 60.0)]
+        path = write_candidate_file(
+            ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
+        )
+        raw = json.loads(path.read_text())
+        assert raw["candidates"][0]["symbol"] == "005930"
+        assert raw["candidates"][0]["rank"] == 1
+        assert raw["candidates"][1]["rank"] == 2
+
+    def test_creates_output_dir(self, tmp_path):
+        nested = tmp_path / "a" / "b" / "c"
+        ranked = [_make_ranked("005930", 1)]
+        write_candidate_file(ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, nested)
+        assert nested.exists()
+
+    def test_data_quality_embedded(self, tmp_path):
+        dq = DataQuality(status="WARN", provider="pykrx", stale_symbols=("TEST",))
+        ranked = [_make_ranked("005930", 1)]
+        path = write_candidate_file(
+            ranked, "2026-05-29", "KR", "INTRADAY", dq, tmp_path
+        )
+        raw = json.loads(path.read_text())
+        assert raw["data_quality"]["status"] == "WARN"
+        assert "TEST" in raw["data_quality"]["stale_symbols"]
+
+    def test_no_forbidden_fields(self, tmp_path):
+        ranked = [_make_ranked("005930", 1)]
+        path = write_candidate_file(
+            ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
+        )
+        raw = json.loads(path.read_text())
+        forbidden = {"action", "buy", "sell", "order_side", "trade_eligible"}
+        for field in forbidden:
+            assert field not in raw
+        for c in raw["candidates"]:
+            for field in forbidden:
+                assert field not in c
+
+    def test_atomic_write_no_tmp_leftover(self, tmp_path):
+        ranked = [_make_ranked("005930", 1)]
+        write_candidate_file(ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
+        tmp_files = list(tmp_path.glob("*.tmp"))
+        assert tmp_files == []
+
+    def test_empty_ranked_writes_empty_candidates(self, tmp_path):
+        path = write_candidate_file(
+            [], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
+        )
+        raw = json.loads(path.read_text())
+        assert raw["candidates"] == []

@@ -1,0 +1,89 @@
+"""Tests for v3_discord/scanner/candidate_type_classifier.py."""
+
+from v3_discord.scanner.candidate_type_classifier import classify
+from v3_discord.scanner.models import BarData, ScoutResult
+
+
+def _scout(
+    rvol: float = 2.0,
+    level_proximity_score: float = 30.0,
+    prior_high: float | None = None,
+    prior_low: float | None = None,
+    vwap: float | None = None,
+    open_: float = 75000.0,
+    close: float = 75500.0,
+    atr_14: float = 1000.0,
+) -> ScoutResult:
+    bar = BarData(
+        symbol="005930",
+        trading_date="2026-05-29",
+        open=open_,
+        high=76000.0,
+        low=74000.0,
+        close=close,
+        volume=2_000_000,
+        market_cap_krw=500_000_000_000_000,
+        avg_volume_20=1_000_000.0,
+        atr_14=atr_14,
+        rvol=rvol,
+        prior_high=prior_high,
+        prior_low=prior_low,
+        vwap=vwap,
+    )
+    return ScoutResult(
+        symbol="005930",
+        bar=bar,
+        scout_score=60.0,
+        rvol_score=min(rvol / 10.0, 1.0) * 100.0,
+        level_proximity_score=level_proximity_score,
+    )
+
+
+class TestClassify:
+    def test_high_rvol_no_gap_is_momentum(self):
+        result = classify(_scout(rvol=2.5))
+        assert "INTRADAY_MOMENTUM" in result.candidate_types
+
+    def test_moderate_rvol_is_orb(self):
+        result = classify(_scout(rvol=1.6))
+        assert "INTRADAY_ORB" in result.candidate_types
+
+    def test_very_high_rvol_is_event(self):
+        result = classify(_scout(rvol=6.0))
+        assert "EVENT_DRIVEN" in result.candidate_types
+
+    def test_near_vwap_adds_vwap_type(self):
+        result = classify(_scout(vwap=75450.0, close=75500.0))  # 0.07% diff < 0.5%
+        assert "INTRADAY_VWAP" in result.candidate_types
+
+    def test_far_from_vwap_no_vwap_type(self):
+        result = classify(_scout(vwap=70000.0, close=75500.0))
+        assert "INTRADAY_VWAP" not in result.candidate_types
+
+    def test_gap_up_adds_gap_follow(self):
+        # open >> prior_high/low midpoint by >1%
+        result = classify(_scout(open_=77000.0, prior_high=75500.0, prior_low=74500.0))
+        assert "GAP_FOLLOW" in result.candidate_types
+
+    def test_near_prior_high_adds_swing_breakout(self):
+        # close within 0.5 ATR of prior_high
+        result = classify(_scout(close=75500.0, prior_high=75800.0, atr_14=1000.0))
+        assert "SWING_BREAKOUT" in result.candidate_types
+
+    def test_near_level_with_prior_low_adds_swing_pullback(self):
+        result = classify(_scout(level_proximity_score=70.0, prior_low=74000.0))
+        assert "SWING_PULLBACK" in result.candidate_types
+
+    def test_fallback_when_no_type_matched(self):
+        # Low RVOL forces fallback
+        result = classify(_scout(rvol=0.5, level_proximity_score=0.0))
+        assert result.candidate_types == ["INTRADAY_MOMENTUM"]
+
+    def test_no_duplicate_types(self):
+        result = classify(_scout(rvol=2.5))
+        assert len(result.candidate_types) == len(set(result.candidate_types))
+
+    def test_scout_preserved(self):
+        scout = _scout(rvol=2.0)
+        result = classify(scout)
+        assert result.scout is scout

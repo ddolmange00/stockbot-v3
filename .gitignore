@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environment
+.venv/
+venv/
+
+# Env files — examples are committed, actuals are not
+env/*.env
+!env/*.example
+.env
+
+# Pytest / coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Mypy
+.mypy_cache/
+
+# Ruff
+.ruff_cache/
+
+# Runtime data — never commit live/stale data
+shared/candidates/*.json
+shared/state/*.json
+shared/logs/*.jsonl
+shared/events/*.jsonl
+
+# macOS
+.DS_Store

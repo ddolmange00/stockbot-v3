@@ -1,0 +1,127 @@
+"""Global pytest fixtures for STOCKBOT V3.
+
+Isolation rules:
+- All file I/O must use tmp_path — never touch shared/candidates/ or shared/state/
+- No real env files are loaded; test env is built in-memory or written to tmp_path
+- No real KIS API calls in any test
+- No real Discord or Telegram connections
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+# ---------------------------------------------------------------------------
+# Sample candidate fixture (matches shared/candidates/sample_US_PREMARKET_*.json)
+# ---------------------------------------------------------------------------
+
+VALID_CANDIDATE_DOC: dict[str, Any] = {
+    "schema_version": "candidate.v1",
+    "trading_date": "2026-01-15",
+    "market": "US",
+    "scan_mode": "PREMARKET",
+    "created_at_utc": "2026-01-15T12:00:00+00:00",
+    "expires_at": "2026-01-15T22:00:00+00:00",
+    "data_quality": {
+        "status": "OK",
+        "provider": "yfinance",
+        "stale_symbols": [],
+    },
+    "candidates": [
+        {
+            "symbol": "TEST",
+            "rank": 1,
+            "context_score": 75.0,
+            "intraday_potential_score": 70.0,
+            "swing_context_score": 65.0,
+            "candidate_types": ["INTRADAY_MOMENTUM"],
+            "engine_family_scores": {
+                "liquidity": 80.0,
+                "volume": 75.0,
+                "trend": 70.0,
+                "level": 72.0,
+                "event": 50.0,
+                "regime": 60.0,
+                "risk": 20.0,
+                "playbook": 65.0,
+            },
+            "allowed_playbooks": ["INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM"],
+            "key_levels": {
+                "prior_high": 100.0,
+                "prior_low": 95.0,
+                "support": 96.0,
+                "resistance": 105.0,
+            },
+            "activation_required": ["spread_ok", "rvol_confirm"],
+            "risk_flags": [],
+            "engine_votes": [],
+        }
+    ],
+}
+
+
+@pytest.fixture
+def valid_candidate_doc() -> dict[str, Any]:
+    """Return a deep copy of a valid candidate document."""
+    import copy
+    return copy.deepcopy(VALID_CANDIDATE_DOC)
+
+
+@pytest.fixture
+def candidate_json_file(tmp_path: Path, valid_candidate_doc: dict[str, Any]) -> Path:
+    """Write a valid candidate JSON to a temp file and return the path."""
+    p = tmp_path / "candidates" / "US_PREMARKET_2026-01-15.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(valid_candidate_doc, indent=2))
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Env fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def discord_env_file(tmp_path: Path) -> Path:
+    """Write a minimal valid discord env file."""
+    p = tmp_path / "discord.env"
+    p.write_text(
+        "DISCORD_TOKEN=test-token\n"
+        "DISCORD_GUILD_ID=123456\n"
+        "SCAN_INTERVAL_SEC=300\n"
+        "CANDIDATE_OUTPUT_DIR=shared/candidates\n"
+        "LOG_LEVEL=DEBUG\n"
+    )
+    return p
+
+
+@pytest.fixture
+def trader_paper_env_file(tmp_path: Path) -> Path:
+    """Write a minimal valid trader paper env file."""
+    p = tmp_path / "trader.paper.env"
+    p.write_text(
+        "KIS_ENV=paper\n"
+        "KIS_BASE_URL=https://openapivts.koreainvestment.com:29443\n"
+        "KIS_APP_KEY=test-paper-key\n"
+        "KIS_APP_SECRET=test-paper-secret\n"
+        "KIS_ACCOUNT_NO=test-account\n"
+        "ENABLE_TRADING=false\n"
+        "TELEGRAM_BOT_TOKEN=test-tg-token\n"
+        "TELEGRAM_CHAT_ID=12345\n"
+        "LOG_LEVEL=DEBUG\n"
+    )
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Shared directory isolation
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def isolated_shared_dir(tmp_path: Path) -> Path:
+    """Create an isolated shared/ structure under tmp_path."""
+    for subdir in ("candidates", "state", "logs", "events"):
+        (tmp_path / subdir).mkdir(parents=True, exist_ok=True)
+    return tmp_path

@@ -1,0 +1,122 @@
+# 작업 워크플로우 원칙 (상세)
+
+## 토큰 효율 — Read 습관
+
+**grep 먼저, Read는 범위 좁혀서.**
+
+```bash
+# Step 1: 위치 확인 (토큰 0)
+grep -n "def parse_candidate\|class CandidateFile" common/contracts/candidate_schema.py
+
+# Step 2: 해당 줄만 Read
+Read("common/contracts/candidate_schema.py", offset=155, limit=40)
+```
+
+전체 파일 Read는 최후 수단. 400줄 파일을 통째로 읽으면 ~300 토큰 즉시 소비.
+필요한 함수/클래스 줄 번호를 grep으로 먼저 확인 후 offset 지정.
+
+## 토큰 효율 — 세션 분리 기준
+
+세션은 Phase 단위로 분리한다.
+
+| 세션 | 내용 |
+|---|---|
+| 세션 A | Phase 1 완결 (scanner funnel + candidate_writer) |
+| 세션 B | Phase 2 완결 (v3_trader candidate loader) |
+| 세션 C | Phase 3 완결 (paper loop) |
+
+한 세션에 두 Phase 이상 담지 않는다.
+세션이 길어지면 컨텍스트 압축이 발생해 이전 결정이 뭉개진다.
+
+세션 시작 루틴:
+1. CLAUDE.md 섹션 "현재 단계" 읽기 (포인터만 따라가면 됨)
+2. 필요한 rules/*.md를 그때그때 Read
+3. 바로 작업 진입
+
+## 토큰 효율 — CLAUDE.md 200줄 상한
+
+CLAUDE.md는 "지금 뭘 해야 하는지"만 담는다.
+200줄 초과 시 관련 내용을 `.claude/rules/` 로 이관 후 포인터 한 줄로 대체.
+
+```markdown
+원칙 상세 → .claude/rules/principles.md 참조
+보안 상세 → .claude/rules/security.md 참조
+```
+
+세션마다 CLAUDE.md 전체가 컨텍스트에 올라오므로, 여기에 원칙 전문을 두면
+Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
+
+## 서브 에이전트 위임 매트릭스
+
+**원칙:** 독립 검증 / 컨텍스트 보호 / 진짜 병렬 — 세 가지 중 하나라도 해당할 때만 spawn.
+
+### 에이전트 종류 및 트리거
+
+| 에이전트 | spawn 조건 | 금지 사항 |
+|---|---|---|
+| **Risk/Safety Reviewer** | risk_engine / kill_switch / order_state_machine / PositionManager SL·TP 수정 후 | 코드 수정 금지, 검토만 |
+| **QA Tester** | OrderStateMachine / paper loop / ProtectiveOrderManager 완성 후 | 구현 범위 밖 파일 수정 금지 |
+| **Quant Researcher** | scanner 알고리즘 설계 / family score 가중치 결정 / activation gate 조건 결정 시 | 코드 수정 금지, 분석만 |
+| **Code Mapper (Explore)** | V2/V2_1 참조 탐색 / 영향 범위 파악 / 메인 컨텍스트 오염 방지 | 코드 수정 금지 |
+
+### 단일 패스로 처리하는 것
+
+- common/ 스키마·유틸 수정
+- env_loader, atomic_json 같은 독립 유틸
+- 오탈자, 문서, env example 수정
+- 테스트 파일 추가 (신규 모듈과 같이 작성할 때)
+
+### sub-agent output 필수 포함 항목
+
+1. Role / goal
+2. Inspected scope (파일, 함수, grep 검색어)
+3. Facts checked (직접 확인한 사실만)
+4. Files changed (없으면 `none`)
+5. Risks found
+6. Recommendation: apply now / defer / reject
+
+---
+
+## PHASES.md 업데이트 규칙
+
+**대화 중 "Phase N에서 고려" 언급이 나오면 즉시 `PHASES.md` 해당 Phase에 항목 추가.**
+말로만 언급하고 파일 미업데이트 = 잊어버린 것과 같다.
+
+업데이트 트리거:
+- "Phase N에서 ~해야 한다" 발언
+- 설계 결정으로 파생된 후속 작업
+- 대표님이 나중에 하자고 결정한 항목
+- 리스크 발견 → 해당 Phase 주의사항 추가
+
+---
+
+## 작업 완료 보고 필수 필드
+
+코드/문서/검증에 영향을 준 작업 완료 시:
+
+- **변경 범위**: 수정 파일 + 핵심 함수/모듈
+- **검증**: 실행 명령 + PASS/FAIL 수치
+- **shared/ 영향**: 변경 여부 또는 tmp_path 사용 여부
+- **boot guard 확인**: discord/trader env guard 정상 여부
+- **다음 작업**: Phase 로드맵 기준 다음 항목
+
+## 세션 종료 의무 체크리스트
+
+```
+□ CLAUDE.md "현재 단계" 갱신 (이번 세션 요약 + 다음 우선순위 3가지)
+□ CLAUDE.md "모듈 현황" 갱신 (신규 모듈 추가)
+□ pytest -q baseline 업데이트
+□ memory/MEMORY.md 인덱스 갱신
+```
+
+## 자가 점검 (종료 전)
+
+1. 추측 발언("아마 ~일 것")을 한 번이라도 했는가?
+2. root cause 추적 없이 우회로 끝냈는가?
+3. 검증 없이 "완료" 선언했는가?
+4. shared/candidates/ 파일을 테스트 코드에서 직접 수정했는가?
+5. env 비밀값을 출력했는가?
+6. boot guard 없이 주문 관련 코드를 작성했는가?
+7. 부재 주장 시 grep 검색어와 inspected scope를 남겼는가?
+
+하나라도 YES → 정정 후 종료.

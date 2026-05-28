@@ -1,0 +1,443 @@
+"""V3 candidate.v1 contract.
+
+This file is the single source of truth for the JSON file that
+v3_discord writes and v3_trader reads.
+
+FORBIDDEN fields: action, buy, sell, order_side, trade_eligible.
+The candidate file is a "watch contract", not a buy signal.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+SCHEMA_VERSION = "candidate.v1"
+
+MARKETS = frozenset({"US", "KR", "CRYPTO"})
+SCAN_MODES = frozenset({"PREMARKET", "INTRADAY", "CLOSE"})
+DATA_STATUSES = frozenset({"OK", "WARN", "STALE", "CORRUPT"})
+
+CANDIDATE_TYPES = frozenset({
+    "INTRADAY_MOMENTUM",
+    "INTRADAY_ORB",
+    "INTRADAY_VWAP",
+    "SWING_BREAKOUT",
+    "SWING_PULLBACK",
+    "SWING_TREND",
+    "EVENT_DRIVEN",
+    "GAP_FOLLOW",
+})
+
+PLAYBOOKS = frozenset({
+    "INTRADAY_ORB",
+    "INTRADAY_VWAP_RECLAIM",
+    "INTRADAY_PULLBACK_RETEST",
+    "INTRADAY_MOMENTUM_CHASE",
+    "SWING_BREAKOUT",
+    "SWING_PULLBACK_BUY",
+    "SWING_TREND_FOLLOW",
+    "EVENT_GAP_FILL",
+    "EVENT_CONTINUATION",
+})
+
+ACTIVATION_CONDITIONS = frozenset({
+    "spread_ok",
+    "rvol_confirm",
+    "vwap_control",
+    "sector_alignment",
+    "market_regime_ok",
+    "pre_range_hold",
+    "orb_hold",
+    "level_respect",
+    "catalyst_confirm",
+})
+
+RISK_FLAGS = frozenset({
+    "earnings_imminent",
+    "halt_history",
+    "thin_float",
+    "low_liquidity",
+    "wide_spread",
+    "data_gap",
+    "high_short_interest",
+    "sector_weak",
+    "market_regime_bearish",
+})
+
+_FORBIDDEN_FIELDS = frozenset({
+    "action", "buy", "sell", "order_side", "trade_eligible",
+    "entry_signal", "buy_signal", "order_type",
+})
+
+
+class CandidateSchemaError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class KeyLevels:
+    prior_high: float | None = None
+    prior_low: float | None = None
+    premarket_high: float | None = None
+    premarket_low: float | None = None
+    support: float | None = None
+    resistance: float | None = None
+    vwap: float | None = None
+    orb_high: float | None = None
+    orb_low: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in self.__dict__.items() if v is not None}
+
+
+@dataclass(frozen=True)
+class EngineFamilyScores:
+    liquidity: float = 0.0
+    volume: float = 0.0
+    trend: float = 0.0
+    level: float = 0.0
+    event: float = 0.0
+    regime: float = 0.0
+    risk: float = 0.0
+    playbook: float = 0.0
+
+    def to_dict(self) -> dict[str, float]:
+        return {
+            "liquidity": self.liquidity,
+            "volume": self.volume,
+            "trend": self.trend,
+            "level": self.level,
+            "event": self.event,
+            "regime": self.regime,
+            "risk": self.risk,
+            "playbook": self.playbook,
+        }
+
+
+@dataclass(frozen=True)
+class CandidateItem:
+    symbol: str
+    rank: int
+    context_score: float
+    intraday_potential_score: float
+    swing_context_score: float
+    candidate_types: tuple
+    engine_family_scores: EngineFamilyScores
+    allowed_playbooks: tuple
+    key_levels: KeyLevels
+    activation_required: tuple
+    risk_flags: tuple
+    engine_votes: tuple
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "rank": self.rank,
+            "context_score": self.context_score,
+            "intraday_potential_score": self.intraday_potential_score,
+            "swing_context_score": self.swing_context_score,
+            "candidate_types": list(self.candidate_types),
+            "engine_family_scores": self.engine_family_scores.to_dict(),
+            "allowed_playbooks": list(self.allowed_playbooks),
+            "key_levels": self.key_levels.to_dict(),
+            "activation_required": list(self.activation_required),
+            "risk_flags": list(self.risk_flags),
+            "engine_votes": list(self.engine_votes),
+        }
+
+
+@dataclass(frozen=True)
+class DataQuality:
+    status: str
+    provider: str
+    stale_symbols: tuple = field(default_factory=tuple)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "provider": self.provider,
+            "stale_symbols": list(self.stale_symbols),
+        }
+
+
+@dataclass(frozen=True)
+class CandidateFile:
+    """Root document written by v3_discord, read by v3_trader.
+
+    Invariant: no field carries a directional trade instruction.
+    """
+    schema_version: str
+    trading_date: str
+    market: str
+    scan_mode: str
+    created_at_utc: str
+    expires_at: str
+    data_quality: DataQuality
+    candidates: tuple
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "trading_date": self.trading_date,
+            "market": self.market,
+            "scan_mode": self.scan_mode,
+            "created_at_utc": self.created_at_utc,
+            "expires_at": self.expires_at,
+            "data_quality": self.data_quality.to_dict(),
+            "candidates": [c.to_dict() for c in self.candidates],
+        }
+
+
+# ---------------------------------------------------------------------------
+# Parsing / validation
+# ---------------------------------------------------------------------------
+
+def parse_candidate_file(raw: dict[str, Any]) -> CandidateFile:
+    """Validate and parse a raw dict into CandidateFile.
+
+    Raises CandidateSchemaError on the first violation found.
+    """
+    if not isinstance(raw, dict):
+        raise CandidateSchemaError("root must be a JSON object")
+
+    _check_forbidden_fields(raw)
+
+    schema_version = _req_str(raw, "schema_version")
+    if schema_version != SCHEMA_VERSION:
+        raise CandidateSchemaError(
+            f"schema_version must be {SCHEMA_VERSION!r}, got {schema_version!r}"
+        )
+
+    trading_date = _req_str(raw, "trading_date")
+    _validate_date(trading_date)
+
+    market = _req_enum(raw, "market", MARKETS)
+    scan_mode = _req_enum(raw, "scan_mode", SCAN_MODES)
+
+    created_at_utc = _req_str(raw, "created_at_utc")
+    _validate_iso_datetime(created_at_utc, "created_at_utc")
+
+    expires_at = _req_str(raw, "expires_at")
+    _validate_iso_datetime(expires_at, "expires_at")
+
+    dq_raw = raw.get("data_quality")
+    if not isinstance(dq_raw, dict):
+        raise CandidateSchemaError("data_quality must be an object")
+    data_quality = _parse_data_quality(dq_raw)
+
+    raw_candidates = raw.get("candidates")
+    if not isinstance(raw_candidates, list):
+        raise CandidateSchemaError("candidates must be a list")
+
+    candidates = tuple(_parse_candidate_item(c, i) for i, c in enumerate(raw_candidates))
+
+    return CandidateFile(
+        schema_version=schema_version,
+        trading_date=trading_date,
+        market=market,
+        scan_mode=scan_mode,
+        created_at_utc=created_at_utc,
+        expires_at=expires_at,
+        data_quality=data_quality,
+        candidates=candidates,
+    )
+
+
+def _parse_data_quality(raw: dict[str, Any]) -> DataQuality:
+    status = _req_enum(raw, "status", DATA_STATUSES)
+    provider = _req_str(raw, "provider")
+    stale_raw = raw.get("stale_symbols", [])
+    if not isinstance(stale_raw, list):
+        raise CandidateSchemaError("data_quality.stale_symbols must be a list")
+    stale = tuple(str(s) for s in stale_raw)
+    return DataQuality(status=status, provider=provider, stale_symbols=stale)
+
+
+def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
+    _check_forbidden_fields(raw, prefix=f"candidates[{idx}]")
+
+    symbol = _req_str(raw, "symbol", prefix=f"candidates[{idx}]")
+    rank = _req_positive_int(raw, "rank", prefix=f"candidates[{idx}]")
+    context_score = _req_score(raw, "context_score", prefix=f"candidates[{idx}]")
+    intraday_score = _req_score(raw, "intraday_potential_score", prefix=f"candidates[{idx}]")
+    swing_score = _req_score(raw, "swing_context_score", prefix=f"candidates[{idx}]")
+
+    ct_raw = raw.get("candidate_types", [])
+    if not isinstance(ct_raw, list) or not ct_raw:
+        raise CandidateSchemaError(f"candidates[{idx}].candidate_types must be non-empty list")
+    for ct in ct_raw:
+        if ct not in CANDIDATE_TYPES:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].candidate_types unknown value {ct!r}"
+            )
+    candidate_types = tuple(ct_raw)
+
+    efs_raw = raw.get("engine_family_scores", {})
+    if not isinstance(efs_raw, dict):
+        raise CandidateSchemaError(f"candidates[{idx}].engine_family_scores must be object")
+    engine_family_scores = _parse_family_scores(efs_raw, idx)
+
+    pb_raw = raw.get("allowed_playbooks", [])
+    if not isinstance(pb_raw, list):
+        raise CandidateSchemaError(f"candidates[{idx}].allowed_playbooks must be list")
+    for pb in pb_raw:
+        if pb not in PLAYBOOKS:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].allowed_playbooks unknown value {pb!r}"
+            )
+    allowed_playbooks = tuple(pb_raw)
+
+    kl_raw = raw.get("key_levels", {})
+    if not isinstance(kl_raw, dict):
+        raise CandidateSchemaError(f"candidates[{idx}].key_levels must be object")
+    key_levels = _parse_key_levels(kl_raw, idx)
+
+    act_raw = raw.get("activation_required", [])
+    if not isinstance(act_raw, list):
+        raise CandidateSchemaError(f"candidates[{idx}].activation_required must be list")
+    for ac in act_raw:
+        if ac not in ACTIVATION_CONDITIONS:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].activation_required unknown value {ac!r}"
+            )
+    activation_required = tuple(act_raw)
+
+    rf_raw = raw.get("risk_flags", [])
+    if not isinstance(rf_raw, list):
+        raise CandidateSchemaError(f"candidates[{idx}].risk_flags must be list")
+    for rf in rf_raw:
+        if rf not in RISK_FLAGS:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].risk_flags unknown value {rf!r}"
+            )
+    risk_flags = tuple(rf_raw)
+
+    ev_raw = raw.get("engine_votes", [])
+    if not isinstance(ev_raw, list):
+        raise CandidateSchemaError(f"candidates[{idx}].engine_votes must be list")
+    engine_votes = tuple(ev_raw)
+
+    return CandidateItem(
+        symbol=symbol,
+        rank=rank,
+        context_score=context_score,
+        intraday_potential_score=intraday_score,
+        swing_context_score=swing_score,
+        candidate_types=candidate_types,
+        engine_family_scores=engine_family_scores,
+        allowed_playbooks=allowed_playbooks,
+        key_levels=key_levels,
+        activation_required=activation_required,
+        risk_flags=risk_flags,
+        engine_votes=engine_votes,
+    )
+
+
+def _parse_family_scores(raw: dict[str, Any], idx: int) -> EngineFamilyScores:
+    def _get(key: str) -> float:
+        v = raw.get(key, 0.0)
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].engine_family_scores.{key} must be number"
+            )
+        fv = float(v)
+        if not (0.0 <= fv <= 100.0):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].engine_family_scores.{key} must be 0-100"
+            )
+        return fv
+
+    return EngineFamilyScores(
+        liquidity=_get("liquidity"),
+        volume=_get("volume"),
+        trend=_get("trend"),
+        level=_get("level"),
+        event=_get("event"),
+        regime=_get("regime"),
+        risk=_get("risk"),
+        playbook=_get("playbook"),
+    )
+
+
+def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
+    def _opt_price(key: str) -> float | None:
+        v = raw.get(key)
+        if v is None:
+            return None
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.{key} must be positive number"
+            )
+        return float(v)
+
+    return KeyLevels(
+        prior_high=_opt_price("prior_high"),
+        prior_low=_opt_price("prior_low"),
+        premarket_high=_opt_price("premarket_high"),
+        premarket_low=_opt_price("premarket_low"),
+        support=_opt_price("support"),
+        resistance=_opt_price("resistance"),
+        vwap=_opt_price("vwap"),
+        orb_high=_opt_price("orb_high"),
+        orb_low=_opt_price("orb_low"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Low-level helpers
+# ---------------------------------------------------------------------------
+
+def _check_forbidden_fields(raw: dict[str, Any], prefix: str = "root") -> None:
+    found = _FORBIDDEN_FIELDS & set(raw.keys())
+    if found:
+        raise CandidateSchemaError(
+            f"{prefix}: forbidden fields detected (action/buy/sell type): {sorted(found)}"
+        )
+
+
+def _req_str(raw: dict[str, Any], key: str, prefix: str = "root") -> str:
+    v = raw.get(key)
+    if not isinstance(v, str) or not v.strip():
+        raise CandidateSchemaError(f"{prefix}.{key} must be non-empty string")
+    return v
+
+
+def _req_enum(raw: dict[str, Any], key: str, allowed: frozenset, prefix: str = "root") -> str:
+    v = _req_str(raw, key, prefix)
+    if v not in allowed:
+        raise CandidateSchemaError(
+            f"{prefix}.{key} must be one of {sorted(allowed)}, got {v!r}"
+        )
+    return v
+
+
+def _req_positive_int(raw: dict[str, Any], key: str, prefix: str = "root") -> int:
+    v = raw.get(key)
+    if not isinstance(v, int) or isinstance(v, bool) or v < 1:
+        raise CandidateSchemaError(f"{prefix}.{key} must be positive int")
+    return v
+
+
+def _req_score(raw: dict[str, Any], key: str, prefix: str = "root") -> float:
+    v = raw.get(key)
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        raise CandidateSchemaError(f"{prefix}.{key} must be number")
+    fv = float(v)
+    if not (0.0 <= fv <= 100.0):
+        raise CandidateSchemaError(f"{prefix}.{key} must be 0-100")
+    return fv
+
+
+def _validate_date(value: str) -> None:
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError as exc:
+        raise CandidateSchemaError(f"trading_date must be YYYY-MM-DD, got {value!r}") from exc
+
+
+def _validate_iso_datetime(value: str, field: str) -> None:
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise CandidateSchemaError(f"{field} must be ISO-8601 datetime") from exc
