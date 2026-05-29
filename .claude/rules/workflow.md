@@ -107,7 +107,14 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 □ CLAUDE.md "모듈 현황" 갱신 (신규 모듈 추가)
 □ pytest -q baseline 업데이트
 □ memory/MEMORY.md 인덱스 갱신
+□ Phase 완결 시 git 커밋 + `git status` clean 확인 (Phase 단위로 커밋, 미커밋 누적 금지)
+□ 커밋 후 커밋된 상태에서 pytest 재실행 = baseline 일치 확인
 ```
+
+**왜 커밋 확인이 의무인가 (2026-05-29 사고):** Phase 0+1만 커밋된 채 Phase 2~4 작업 전체가
+미커밋으로 쌓여, working tree는 490 passed였으나 커밋된 HEAD는 37 fail이었다(테스트가 추적 안 된
+shared 샘플 파일을 읽음). baseline 기록은 working tree 기준이라 "기록 vs 커밋된 실제"가 어긋났다.
+→ working tree 통과 ≠ 커밋된 실제. Phase 완결마다 커밋하고 커밋된 상태로 재검증해야 한다.
 
 ## 자가 점검 (종료 전)
 
@@ -118,5 +125,6 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 5. env 비밀값을 출력했는가?
 6. boot guard 없이 주문 관련 코드를 작성했는가?
 7. 부재 주장 시 grep 검색어와 inspected scope를 남겼는가?
+8. Phase 완결 작업을 커밋하지 않고 working tree에만 남겼는가?
 
 하나라도 YES → 정정 후 종료.

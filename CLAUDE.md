@@ -128,6 +128,8 @@
 □ 섹션 3 "모듈 현황" 갱신 (신규 모듈)
 □ pytest baseline 업데이트
 □ memory/MEMORY.md 인덱스 갱신
+□ Phase 완결 시 git 커밋 + `git status` clean 확인 (미커밋 누적 금지)
+□ 커밋된 상태에서 pytest 재실행 = baseline 일치 확인 (working tree만 통과 ≠ 커밋된 실제)
 ```
 
 상세 → `.claude/rules/workflow.md`
