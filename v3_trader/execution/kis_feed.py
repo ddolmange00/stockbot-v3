@@ -23,7 +23,8 @@ import logging
 import math
 
 from common.utils.time_utils import utc_now_iso
-from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient, _to_float
+from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
+from v3_trader.execution.kis_order_records import _to_float
 from v3_trader.feed.models import PriceSnapshot
 
 logger = logging.getLogger(__name__)

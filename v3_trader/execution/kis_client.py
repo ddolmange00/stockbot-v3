@@ -18,12 +18,12 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 
 import httpx
 
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_config import KisConfig
+from v3_trader.execution.kis_order_records import Holding, parse_balance_holdings
 
 # KisApiError is re-exported here for back-compat (callers import it from kis_client).
 from v3_trader.execution.kis_transport import KisApiError, KisTransport
@@ -33,33 +33,6 @@ __all__ = ["Holding", "KisApiError", "KisReadOnlyClient"]
 logger = logging.getLogger(__name__)
 
 _BALANCE_PATH = "/uapi/domestic-stock/v1/trading/inquire-balance"
-
-
-@dataclass(frozen=True)
-class Holding:
-    """One held position from the paper balance (read-only view)."""
-
-    symbol: str
-    qty: int
-    avg_price: float
-    current_price: float | None
-
-
-def _to_float(value: object) -> float | None:
-    if value is None:
-        return None
-    s = str(value).replace(",", "").strip()
-    if not s:
-        return None
-    try:
-        return float(s)
-    except ValueError:
-        return None
-
-
-def _to_int(value: object) -> int:
-    f = _to_float(value)
-    return int(f) if f is not None else 0
 
 
 class KisReadOnlyClient:
@@ -117,24 +90,4 @@ class KisReadOnlyClient:
         payload = self.query(
             tr_id=self._config.tr_ids.balance, path=_BALANCE_PATH, params=params
         )
-        rows = payload.get("output1") or []
-        holdings: list[Holding] = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            qty = _to_int(row.get("hldg_qty"))
-            if qty <= 0:
-                continue
-            symbol = str(row.get("pdno", "")).strip()
-            if not symbol:
-                continue
-            avg = _to_float(row.get("pchs_avg_pric")) or 0.0
-            holdings.append(
-                Holding(
-                    symbol=symbol,
-                    qty=qty,
-                    avg_price=avg,
-                    current_price=_to_float(row.get("prpr")),
-                )
-            )
-        return holdings
+        return parse_balance_holdings(payload)

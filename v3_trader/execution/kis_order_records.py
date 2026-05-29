@@ -1,0 +1,120 @@
+"""KIS raw-response parsers (Phase 5D-2b-1). Field names LIVE-CONFIRMED by a
+controlled paper probe on 2026-05-29 (fixtures under tests/fixtures/kis/).
+
+KEY PAPER FINDINGS (these shape the reconciler's broker-view source in b2/b3):
+
+  1. inquire-daily-ccld output1 (per-order execution ROWS) stays EMPTY in KIS
+     모의투자 even AFTER a confirmed fill (observed on the fill day, incl. post-
+     close). Only output2 AGGREGATE reflects fills (tot_ord_qty/tot_ccld_qty/...).
+     => paper has NO per-order execution-row source.
+  2. 정정취소가능주문조회 (inquire-psbl-rvsecncl) is NOT provided in 모의투자
+     ("모의투자에서는 해당업무가 제공되지 않습니다"). => no pending-order inquiry in paper.
+  3. inquire-balance output1 RELIABLY reflects holdings after a fill, confirmed
+     against a real 1-share fill (pdno/hldg_qty/pchs_avg_pric/prpr).
+
+Therefore the AUTHORITATIVE paper fill signal is the BALANCE holding, not a
+per-order daily-ccld row (prod-only). The reconciler's paper broker-view (b2/b3)
+infers an order's fill from the balance holding for its symbol plus the daily-ccld
+output2 aggregate; this module provides the confirmed low-level parsers only.
+
+All parsers are pure and tolerant: KIS sends numbers as strings (commas, blanks,
+even "-nan" for an undefined average) — never crash, map unusable values to None.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+
+def _to_float(value: object) -> float | None:
+    if value is None:
+        return None
+    s = str(value).replace(",", "").strip()
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _finite_or_none(value: float | None) -> float | None:
+    # KIS sends "-nan" / "nan" for an undefined average price; float() parses
+    # those to nan WITHOUT raising, so guard finiteness explicitly.
+    if value is None or not math.isfinite(value):
+        return None
+    return value
+
+
+def _to_int(value: object) -> int:
+    f = _to_float(value)
+    return int(f) if f is not None and math.isfinite(f) else 0
+
+
+@dataclass(frozen=True)
+class Holding:
+    """One held position from inquire-balance output1 (read-only view)."""
+
+    symbol: str          # pdno
+    qty: int             # hldg_qty
+    avg_price: float     # pchs_avg_pric
+    current_price: float | None  # prpr
+
+
+def parse_balance_holdings(payload: dict) -> list[Holding]:
+    """Parse non-zero holdings from an inquire-balance response (output1).
+
+    Skips zero/blank rows. Field names confirmed against a real 빙그레 fill.
+    """
+    rows = payload.get("output1") or []
+    holdings: list[Holding] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        qty = _to_int(row.get("hldg_qty"))
+        if qty <= 0:
+            continue
+        symbol = str(row.get("pdno", "")).strip()
+        if not symbol:
+            continue
+        holdings.append(
+            Holding(
+                symbol=symbol,
+                qty=qty,
+                avg_price=_to_float(row.get("pchs_avg_pric")) or 0.0,
+                current_price=_to_float(row.get("prpr")),
+            )
+        )
+    return holdings
+
+
+@dataclass(frozen=True)
+class CcldSummary:
+    """inquire-daily-ccld output2 AGGREGATE — the only fill signal daily-ccld
+    surfaces in paper (per-order output1 rows stay empty there).
+    """
+
+    total_ordered: int          # tot_ord_qty
+    total_filled: int           # tot_ccld_qty
+    total_filled_amount: float  # tot_ccld_amt
+    avg_fill_price: float | None  # pchs_avg_pric ("-nan" -> None)
+
+
+def parse_ccld_summary(payload: dict) -> CcldSummary | None:
+    """Parse the daily-ccld aggregate (output2). Returns None if absent.
+
+    output2 is a dict for daily-ccld (a list elsewhere); handle both.
+    """
+    o2 = payload.get("output2")
+    if isinstance(o2, list):
+        o2 = o2[0] if o2 else None
+    if not isinstance(o2, dict):
+        return None
+    if "tot_ord_qty" not in o2 and "tot_ccld_qty" not in o2:
+        return None
+    return CcldSummary(
+        total_ordered=_to_int(o2.get("tot_ord_qty")),
+        total_filled=_to_int(o2.get("tot_ccld_qty")),
+        total_filled_amount=_to_float(o2.get("tot_ccld_amt")) or 0.0,
+        avg_fill_price=_finite_or_none(_to_float(o2.get("pchs_avg_pric"))),
+    )

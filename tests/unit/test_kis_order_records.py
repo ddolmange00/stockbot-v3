@@ -1,0 +1,77 @@
+"""Tests for KIS raw-response parsers against LIVE-CAPTURED paper fixtures.
+
+The fixtures in tests/fixtures/kis/ were captured from a controlled 1-share probe
+on the KIS paper account (2026-05-29), so these tests pin the parsers to the
+real response shapes, not assumed field names (principle A).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from v3_trader.execution.kis_order_records import (
+    CcldSummary,
+    Holding,
+    parse_balance_holdings,
+    parse_ccld_summary,
+)
+
+FIX = Path(__file__).resolve().parents[1] / "fixtures" / "kis"
+
+
+def _load(name: str) -> dict:
+    return json.loads((FIX / f"{name}.json").read_text(encoding="utf-8"))
+
+
+# -- balance holdings (real 빙그레 fill) -------------------------------------
+
+def test_parse_balance_real_holding():
+    holdings = parse_balance_holdings(_load("inquire_balance_with_holding"))
+    assert holdings == [Holding(symbol="005180", qty=1, avg_price=72600.0, current_price=72600.0)]
+
+
+def test_parse_balance_empty_output1():
+    # daily-ccld-after-cancel fixture has output1 == [] -> no holdings
+    assert parse_balance_holdings(_load("inquire_daily_ccld_after_cancel")) == []
+
+
+def test_parse_balance_skips_zero_and_blank():
+    payload = {"output1": [
+        {"pdno": "005930", "hldg_qty": "0", "pchs_avg_pric": "1", "prpr": "1"},   # zero qty
+        {"pdno": "", "hldg_qty": "5", "pchs_avg_pric": "1", "prpr": "1"},          # blank symbol
+        {"pdno": "000660", "hldg_qty": "3", "pchs_avg_pric": "100000", "prpr": "101000"},
+    ]}
+    assert parse_balance_holdings(payload) == [Holding("000660", 3, 100000.0, 101000.0)]
+
+
+def test_parse_balance_missing_output1():
+    assert parse_balance_holdings({"rt_cd": "0"}) == []
+
+
+# -- daily-ccld aggregate (output2) ------------------------------------------
+
+def test_parse_ccld_summary_filled():
+    s = parse_ccld_summary(_load("inquire_daily_ccld_filled"))
+    assert s == CcldSummary(total_ordered=1, total_filled=1,
+                            total_filled_amount=72600.0, avg_fill_price=72600.0)
+
+
+def test_parse_ccld_summary_unfilled_nan_avg():
+    # An accepted-but-unfilled order: tot_ccld_qty=0 and pchs_avg_pric="-nan".
+    payload = {"output2": {"tot_ord_qty": "1", "tot_ccld_qty": "0",
+                           "tot_ccld_amt": "0", "pchs_avg_pric": "-nan"}}
+    s = parse_ccld_summary(payload)
+    assert s is not None
+    assert s.total_ordered == 1
+    assert s.total_filled == 0
+    assert s.avg_fill_price is None  # "-nan" must not leak a nan
+
+
+def test_parse_ccld_summary_absent():
+    assert parse_ccld_summary({"rt_cd": "0"}) is None
+    assert parse_ccld_summary({"output2": []}) is None
+
+
+def test_parse_ccld_summary_output2_as_list():
+    # balance-style output2 (a list) without ccld keys -> None
+    assert parse_ccld_summary(_load("inquire_balance_with_holding")) is None
