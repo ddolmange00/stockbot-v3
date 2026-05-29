@@ -1,0 +1,118 @@
+"""Telegram notifier for the v3_trader candidate-load result.
+
+Consumes a LoadReport (from candidate_loader) and pushes a human summary to Telegram so the
+operator sees, per session: how many candidate files were accepted, which were rejected and
+WHY (the RejectReason + detail), and how many were skipped. The loader deliberately surfaces
+rejections precisely so this message can explain "왜 제외됐는지".
+
+Safety contract (this is a NON-critical side channel; it must never affect trading):
+  - The bot token is a SECRET: it is never logged, never put in an exception message, and the
+    request URL (which embeds the token) is never logged. Only chat_id + HTTP status are.
+  - If token/chat_id are unset or still the env-template placeholder ("your-..."), the notifier
+    is DISABLED: send() is a logged no-op returning False. Boot does not fail for a missing
+    token -- paper trading must run without Telegram.
+  - A send failure (network/HTTP) is caught, logged as an error string (not raised), and
+    returns False. A broker/loop must not die because Telegram is down. This is deliberate
+    degradation with logging -- not a silent `except: pass`.
+"""
+from __future__ import annotations
+
+import logging
+
+import httpx
+
+from common.utils.logging import get_logger
+from v3_trader.candidate_loader.models import LoadReport
+
+log = get_logger(__name__)
+
+# httpx logs every request line at INFO, and the Telegram sendMessage URL embeds the bot
+# token in its path (.../bot<TOKEN>/sendMessage). That would leak the secret into any INFO
+# sink. Raise httpx's own logger above INFO so the token never reaches a log. (Our own logs
+# only ever carry chat_id + status, never the url/token.)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+_API = "https://api.telegram.org/bot{token}/sendMessage"
+_PLACEHOLDER_PREFIX = "your-"
+_TIMEOUT_S = 10.0
+
+
+def _is_placeholder(value: str | None) -> bool:
+    return not value or not value.strip() or value.strip().startswith(_PLACEHOLDER_PREFIX)
+
+
+def format_load_report(report: LoadReport) -> str:
+    """Build a plain-text summary of a LoadReport (no secrets, Telegram-safe)."""
+    lines: list[str] = []
+    n_ok, n_rej, n_skip = len(report.accepted), len(report.rejected), len(report.skipped)
+    lines.append(f"[V3-trader] 후보 로드: 수용 {n_ok} / 제외 {n_rej} / 스킵 {n_skip}")
+
+    for cf in report.accepted:
+        syms = ", ".join(c.symbol for c in cf.candidates)
+        lines.append(f"  ✓ {cf.market}/{cf.scan_mode} {cf.trading_date}: {len(cf.candidates)}개 [{syms}]")
+
+    for r in report.rejected:
+        mkt = r.market or "?"
+        lines.append(f"  ✗ {mkt} 제외 ({r.reason.value}): {r.detail}")
+
+    return "\n".join(lines)
+
+
+class TelegramNotifier:
+    """Sends plain-text messages to a Telegram chat. Disabled gracefully without credentials.
+
+    `transport` is an injection seam for tests (httpx.MockTransport); production leaves it None.
+    """
+
+    def __init__(
+        self,
+        token: str | None,
+        chat_id: str | None,
+        *,
+        transport: httpx.BaseTransport | None = None,
+        timeout: float = _TIMEOUT_S,
+    ) -> None:
+        self._token = token
+        self._chat_id = chat_id
+        self._transport = transport
+        self._timeout = timeout
+        self.enabled = not (_is_placeholder(token) or _is_placeholder(chat_id))
+        if not self.enabled:
+            log.info("telegram_disabled", extra={"reason": "missing_or_placeholder_credentials"})
+
+    @classmethod
+    def from_settings(cls, settings, **kw) -> TelegramNotifier:
+        """Build from a common.utils.env_loader.Settings (reads TELEGRAM_BOT_TOKEN/CHAT_ID)."""
+        return cls(
+            settings.get("TELEGRAM_BOT_TOKEN"),
+            settings.get("TELEGRAM_CHAT_ID"),
+            **kw,
+        )
+
+    def send(self, text: str) -> bool:
+        """POST a message. Returns True on a 2xx send, False if disabled or on any failure.
+
+        Never raises: a notifier outage must not propagate into the trading loop.
+        """
+        if not self.enabled:
+            log.info("telegram_skip_disabled", extra={"chars": len(text)})
+            return False
+
+        url = _API.format(token=self._token)
+        payload = {"chat_id": self._chat_id, "text": text, "disable_web_page_preview": True}
+        try:
+            with httpx.Client(transport=self._transport, timeout=self._timeout) as client:
+                resp = client.post(url, json=payload)
+        except httpx.HTTPError as exc:
+            # error string only -- never the url/token
+            log.error("telegram_send_failed", extra={"error": type(exc).__name__, "chat_id": self._chat_id})
+            return False
+
+        if resp.is_success:
+            log.info("telegram_sent", extra={"chat_id": self._chat_id, "status": resp.status_code})
+            return True
+        log.error("telegram_send_rejected", extra={"chat_id": self._chat_id, "status": resp.status_code})
+        return False
+
+    def notify_load_report(self, report: LoadReport) -> bool:
+        return self.send(format_load_report(report))

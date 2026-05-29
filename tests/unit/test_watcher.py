@@ -1,0 +1,223 @@
+"""Branch-table tests for v3_trader.watch.Watcher.
+
+The watcher maps (candidate primary playbook + key_levels + PriceSnapshot) to a
+TriggerIntent. Tests assert each archetype's zones, the two Quant-review MAJOR
+fixes (MOMENTUM_CHASE no resistance fallback; RECLAIM tighter cap), and the
+safe-failure (WATCH) paths for missing/non-finite references.
+"""
+from __future__ import annotations
+
+import math
+
+from common.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from v3_trader.entry.entry_decider import TriggerIntent
+from v3_trader.feed.models import PriceSnapshot
+from v3_trader.watch.models import Archetype
+from v3_trader.watch.watcher import Watcher, WatcherParams
+
+_TS = "2026-05-29T01:00:00+00:00"
+
+
+def _cand(playbook: str, **levels: float) -> CandidateItem:
+    return CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=(playbook,), key_levels=KeyLevels(**levels),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+    )
+
+
+def _snap(price: float, **kw: float) -> PriceSnapshot:
+    return PriceSnapshot(symbol="005930", ts_iso=_TS, price=price, **kw)
+
+
+def _w() -> Watcher:
+    return Watcher()
+
+
+# --- BREAKOUT archetype (chase_cap 3%, buffer 0.5%) ---------------------------
+
+class TestBreakout:
+    def test_below_trigger_watches(self):
+        r = _w().evaluate(_cand("INTRADAY_ORB", orb_high=100.0), _snap(99.0))
+        assert r.intent is TriggerIntent.WATCH
+        assert r.archetype is Archetype.BREAKOUT
+        assert r.trigger_ref == 100.0
+        assert r.ref_source == "orb_high"
+        assert r.limit_price is None
+
+    def test_at_trigger_is_immediate(self):
+        r = _w().evaluate(_cand("INTRADAY_ORB", orb_high=100.0), _snap(100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+        assert r.limit_price is None
+
+    def test_top_of_chase_band_is_immediate(self):
+        # entry_high = 103.0; still IMMEDIATE up to wait_trip
+        r = _w().evaluate(_cand("INTRADAY_ORB", orb_high=100.0), _snap(103.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_within_buffer_stays_immediate(self):
+        # wait_trip = 103.0 * 1.005 = 103.515
+        r = _w().evaluate(_cand("INTRADAY_ORB", orb_high=100.0), _snap(103.5))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_above_buffer_queues_to_trigger(self):
+        r = _w().evaluate(_cand("INTRADAY_ORB", orb_high=100.0), _snap(103.6))
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0
+
+    def test_swing_breakout_uses_resistance(self):
+        r = _w().evaluate(
+            _cand("SWING_BREAKOUT", resistance=200.0, prior_high=180.0), _snap(201.0)
+        )
+        assert r.intent is TriggerIntent.IMMEDIATE
+        assert r.trigger_ref == 200.0
+        assert r.ref_source == "resistance"
+
+    def test_swing_breakout_falls_back_to_prior_high(self):
+        r = _w().evaluate(_cand("SWING_BREAKOUT", prior_high=180.0), _snap(181.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+        assert r.ref_source == "prior_high"
+
+
+# --- MOMENTUM_CHASE: MAJOR fix — no resistance fallback -----------------------
+
+class TestMomentumChase:
+    def test_uses_prior_high(self):
+        r = _w().evaluate(
+            _cand("INTRADAY_MOMENTUM_CHASE", prior_high=50.0), _snap(50.5)
+        )
+        assert r.intent is TriggerIntent.IMMEDIATE
+        assert r.ref_source == "prior_high"
+
+    def test_no_resistance_fallback_watches(self):
+        # resistance present, prior_high absent -> must NOT enter at the wall
+        r = _w().evaluate(
+            _cand("INTRADAY_MOMENTUM_CHASE", resistance=50.0), _snap(60.0)
+        )
+        assert r.intent is TriggerIntent.WATCH
+        assert r.ref_source == "none"
+        assert r.trigger_ref is None
+
+
+# --- RECLAIM archetype: tighter chase cap (1.5%), live vwap source ------------
+
+class TestReclaim:
+    def test_uses_snapshot_vwap_first(self):
+        r = _w().evaluate(
+            _cand("INTRADAY_VWAP_RECLAIM", vwap=90.0), _snap(101.0, vwap=100.0)
+        )
+        assert r.archetype is Archetype.RECLAIM
+        assert r.trigger_ref == 100.0
+        assert r.ref_source == "snapshot.vwap"
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_falls_back_to_key_levels_vwap(self):
+        r = _w().evaluate(
+            _cand("INTRADAY_VWAP_RECLAIM", vwap=100.0), _snap(100.5)
+        )
+        assert r.ref_source == "key_levels.vwap"
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_tighter_cap_queues_where_breakout_would_enter(self):
+        # +2.5% past vwap: a 3% breakout band would be IMMEDIATE, reclaim QUEUEs.
+        # reclaim entry_high = 101.5, wait_trip = 101.5*1.005 = 102.0075
+        r = _w().evaluate(_cand("INTRADAY_VWAP_RECLAIM"), _snap(102.5, vwap=100.0))
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0
+
+    def test_within_reclaim_band_is_immediate(self):
+        r = _w().evaluate(_cand("INTRADAY_VWAP_RECLAIM"), _snap(101.0, vwap=100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+
+# --- PULLBACK archetype (band 1%, chase cap 3%) -------------------------------
+
+class TestPullback:
+    def test_in_band_places_limit(self):
+        r = _w().evaluate(_cand("INTRADAY_PULLBACK_RETEST", support=100.0), _snap(100.5))
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+        assert r.limit_price == 100.0
+        assert r.archetype is Archetype.PULLBACK
+        assert r.ref_source == "support"
+
+    def test_at_target_places_limit(self):
+        r = _w().evaluate(_cand("SWING_PULLBACK_BUY", support=100.0), _snap(100.0))
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+        assert r.limit_price == 100.0
+
+    def test_above_band_within_cap_queues(self):
+        # band_high = 101.0, chase_high = 103.0
+        r = _w().evaluate(_cand("SWING_TREND_FOLLOW", support=100.0), _snap(102.0))
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0
+
+    def test_above_chase_cap_watches(self):
+        r = _w().evaluate(_cand("INTRADAY_PULLBACK_RETEST", support=100.0), _snap(104.0))
+        assert r.intent is TriggerIntent.WATCH
+        assert r.limit_price is None
+
+    def test_below_target_watches(self):
+        r = _w().evaluate(_cand("INTRADAY_PULLBACK_RETEST", support=100.0), _snap(99.0))
+        assert r.intent is TriggerIntent.WATCH
+
+    def test_gap_fill_uses_premarket_low_first(self):
+        r = _w().evaluate(
+            _cand("EVENT_GAP_FILL", premarket_low=80.0, support=70.0), _snap(80.5)
+        )
+        assert r.ref_source == "premarket_low"
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+
+    def test_gap_fill_falls_back_to_support(self):
+        r = _w().evaluate(_cand("EVENT_GAP_FILL", support=70.0), _snap(70.3))
+        assert r.ref_source == "support"
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+
+
+# --- Safe-failure paths -------------------------------------------------------
+
+class TestSafeFailure:
+    def test_missing_reference_watches(self):
+        r = _w().evaluate(_cand("INTRADAY_ORB"), _snap(100.0))  # no orb_high
+        assert r.intent is TriggerIntent.WATCH
+        assert r.ref_source == "none"
+
+    def test_non_finite_price_watches(self):
+        r = _w().evaluate(_cand("INTRADAY_ORB", orb_high=100.0), _snap(math.nan))
+        assert r.intent is TriggerIntent.WATCH
+        assert r.archetype is None
+
+    def test_non_positive_price_watches(self):
+        r = _w().evaluate(_cand("INTRADAY_ORB", orb_high=100.0), _snap(0.0))
+        assert r.intent is TriggerIntent.WATCH
+
+    def test_empty_playbooks_watches(self):
+        cand = CandidateItem(
+            symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+            swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+            engine_family_scores=EngineFamilyScores(),
+            allowed_playbooks=(), key_levels=KeyLevels(orb_high=100.0),
+            activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        )
+        r = _w().evaluate(cand, _snap(101.0))
+        assert r.intent is TriggerIntent.WATCH
+
+    def test_non_finite_vwap_source_falls_through(self):
+        # snapshot vwap is NaN -> skip, use key_levels.vwap
+        r = _w().evaluate(
+            _cand("INTRADAY_VWAP_RECLAIM", vwap=100.0), _snap(100.5, vwap=math.nan)
+        )
+        assert r.ref_source == "key_levels.vwap"
+
+
+# --- Param override -----------------------------------------------------------
+
+def test_custom_chase_cap_widens_immediate_zone():
+    w = Watcher(WatcherParams(chase_cap_pct=10.0))
+    r = w.evaluate(_cand("INTRADAY_ORB", orb_high=100.0), _snap(109.0))
+    assert r.intent is TriggerIntent.IMMEDIATE

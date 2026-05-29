@@ -2,6 +2,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+# A market's "trading date" is its CALENDAR date in the exchange's local timezone, not UTC.
+# KR opens 09:00 KST (00:00 UTC) and the scanner writes premarket candidates in the KST early
+# morning (= prior UTC day); comparing those against a UTC "today" would reject same-day files.
+MARKET_TIMEZONES: dict[str, str] = {
+    "KR": "Asia/Seoul",
+    "US": "America/New_York",
+}
 
 
 def utc_now() -> datetime:
@@ -17,6 +26,18 @@ def trading_date_str(dt: datetime | None = None) -> str:
     if dt is None:
         dt = utc_now()
     return dt.strftime("%Y-%m-%d")
+
+
+def market_trading_date(market: str, dt: datetime | None = None) -> str:
+    """Return YYYY-MM-DD for `market` in its exchange-local timezone.
+
+    Raises KeyError for an unknown market (callers validate against MARKETS first). `dt`
+    defaults to now; if given it must be timezone-aware (UTC instants are fine -- they are
+    converted into the market timezone before the date is taken).
+    """
+    tz = ZoneInfo(MARKET_TIMEZONES[market])
+    base = dt if dt is not None else utc_now()
+    return base.astimezone(tz).strftime("%Y-%m-%d")
 
 
 def is_expired(expires_at_iso: str) -> bool:

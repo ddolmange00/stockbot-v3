@@ -1,0 +1,234 @@
+"""Tests for v3_trader.candidate_loader.load_report -- the watchlist input boundary.
+
+Covers the C1-C10 branch table in loader.py. Files are written to tmp_path only; shared/
+is never touched. _valid() builds a schema-valid candidate.v1 dict via the contract
+dataclasses so the tests exercise the loader's business gates, not schema hand-crafting.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from common.contracts.candidate_schema import (
+    SCHEMA_VERSION,
+    CandidateFile,
+    CandidateItem,
+    DataQuality,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from common.utils.atomic_json import write_json
+from common.utils.time_utils import candidate_expires_at
+from v3_trader.candidate_loader import (
+    RejectReason,
+    SkipReason,
+    load_report,
+)
+
+_TODAY = "2026-05-29"
+
+
+def _item(symbol: str = "005930") -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",), key_levels=KeyLevels(prior_high=71_000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+    )
+
+
+def _file(
+    *, market: str = "KR", trading_date: str = _TODAY, dq_status: str = "OK",
+    candidates: tuple | None = None, expires_at: str | None = None,
+) -> CandidateFile:
+    return CandidateFile(
+        schema_version=SCHEMA_VERSION,
+        trading_date=trading_date,
+        market=market,
+        scan_mode="INTRADAY",
+        created_at_utc="2026-05-29T00:00:00+00:00",
+        expires_at=expires_at or candidate_expires_at(trading_date, 999.0),
+        data_quality=DataQuality(status=dq_status, provider="test"),
+        candidates=(_item(),) if candidates is None else candidates,
+    )
+
+
+def _write(dir_: Path, cf: CandidateFile, name: str | None = None) -> Path:
+    fname = name or f"{cf.market}_{cf.scan_mode}_{cf.trading_date}.json"
+    path = dir_ / fname
+    write_json(path, cf.to_dict())
+    return path
+
+
+# --------------------------------------------------------------------------- #
+# directory-level behavior
+# --------------------------------------------------------------------------- #
+
+def test_missing_dir_is_empty_report_not_error(tmp_path):
+    r = load_report(tmp_path / "does_not_exist", today=_TODAY)
+    assert r.accepted == () and r.rejected == () and r.skipped == ()
+
+
+def test_empty_dir_is_empty_report(tmp_path):
+    r = load_report(tmp_path, today=_TODAY)
+    assert r.accepted == () and r.rejected == () and r.skipped == ()
+
+
+# --------------------------------------------------------------------------- #
+# C10: happy path
+# --------------------------------------------------------------------------- #
+
+def test_valid_file_accepted(tmp_path):
+    _write(tmp_path, _file())
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.accepted) == 1
+    assert r.accepted[0].market == "KR"
+    assert r.rejected == () and r.skipped == ()
+
+
+# --------------------------------------------------------------------------- #
+# C1: sample fixture skipped
+# --------------------------------------------------------------------------- #
+
+def test_sample_prefix_skipped(tmp_path):
+    _write(tmp_path, _file(), name="sample_KR_INTRADAY_2026-05-29.json")
+    r = load_report(tmp_path, today=_TODAY)
+    assert r.accepted == () and r.rejected == ()
+    assert len(r.skipped) == 1
+    assert r.skipped[0].reason == SkipReason.SAMPLE_FIXTURE
+
+
+# --------------------------------------------------------------------------- #
+# C2: unreadable JSON
+# --------------------------------------------------------------------------- #
+
+def test_unreadable_json_rejected(tmp_path):
+    (tmp_path / "KR_INTRADAY_2026-05-29.json").write_text("{not json", encoding="utf-8")
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.rejected) == 1
+    assert r.rejected[0].reason == RejectReason.UNREADABLE_JSON
+
+
+# --------------------------------------------------------------------------- #
+# C3: schema violation
+# --------------------------------------------------------------------------- #
+
+def test_schema_invalid_rejected(tmp_path):
+    write_json(tmp_path / "KR_INTRADAY_2026-05-29.json", {"schema_version": "wrong"})
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.rejected) == 1
+    assert r.rejected[0].reason == RejectReason.SCHEMA_INVALID
+
+
+def test_forbidden_field_rejected_as_schema_invalid(tmp_path):
+    raw = _file().to_dict()
+    raw["action"] = "buy"  # forbidden directional field
+    write_json(tmp_path / "KR_INTRADAY_2026-05-29.json", raw)
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.rejected) == 1
+    assert r.rejected[0].reason == RejectReason.SCHEMA_INVALID
+
+
+# --------------------------------------------------------------------------- #
+# C4: market routing seam
+# --------------------------------------------------------------------------- #
+
+def test_other_market_skipped_when_filtered(tmp_path):
+    _write(tmp_path, _file(market="US"))
+    r = load_report(tmp_path, today=_TODAY, markets=frozenset({"KR"}))
+    assert r.accepted == () and r.rejected == ()
+    assert len(r.skipped) == 1
+    assert r.skipped[0].reason == SkipReason.OTHER_MARKET
+
+
+def test_no_market_filter_accepts_any_market(tmp_path):
+    _write(tmp_path, _file(market="US"))
+    r = load_report(tmp_path, today=_TODAY, markets=None)
+    assert len(r.accepted) == 1
+
+
+def test_matching_market_accepted(tmp_path):
+    _write(tmp_path, _file(market="KR"))
+    r = load_report(tmp_path, today=_TODAY, markets=frozenset({"KR"}))
+    assert len(r.accepted) == 1
+
+
+# --------------------------------------------------------------------------- #
+# C5: stale trading date
+# --------------------------------------------------------------------------- #
+
+def test_stale_trading_date_rejected(tmp_path):
+    _write(tmp_path, _file(trading_date="2026-05-28"))
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.rejected) == 1
+    assert r.rejected[0].reason == RejectReason.STALE_TRADING_DATE
+    assert r.rejected[0].market == "KR"
+
+
+# --------------------------------------------------------------------------- #
+# C6: expired
+# --------------------------------------------------------------------------- #
+
+def test_expired_rejected(tmp_path):
+    _write(tmp_path, _file(expires_at="2000-01-01T00:00:00+00:00"))
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.rejected) == 1
+    assert r.rejected[0].reason == RejectReason.EXPIRED
+
+
+# --------------------------------------------------------------------------- #
+# C7/C8: data quality
+# --------------------------------------------------------------------------- #
+
+def test_corrupt_data_rejected(tmp_path):
+    _write(tmp_path, _file(dq_status="CORRUPT"))
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.rejected) == 1
+    assert r.rejected[0].reason == RejectReason.DATA_CORRUPT
+
+
+def test_stale_data_rejected(tmp_path):
+    _write(tmp_path, _file(dq_status="STALE"))
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.rejected) == 1
+    assert r.rejected[0].reason == RejectReason.DATA_STALE
+
+
+def test_warn_data_still_accepted(tmp_path):
+    _write(tmp_path, _file(dq_status="WARN"))
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.accepted) == 1
+
+
+# --------------------------------------------------------------------------- #
+# C9: empty candidate list
+# --------------------------------------------------------------------------- #
+
+def test_empty_candidates_rejected(tmp_path):
+    _write(tmp_path, _file(candidates=()))
+    r = load_report(tmp_path, today=_TODAY)
+    assert len(r.rejected) == 1
+    assert r.rejected[0].reason == RejectReason.NO_CANDIDATES
+
+
+# --------------------------------------------------------------------------- #
+# mixed directory + provenance
+# --------------------------------------------------------------------------- #
+
+def test_mixed_directory_partitions_correctly(tmp_path):
+    _write(tmp_path, _file(market="KR"))                      # accept
+    _write(tmp_path, _file(market="US"))                      # skip (filtered)
+    _write(tmp_path, _file(trading_date="2026-05-28"),
+           name="KR_INTRADAY_2026-05-28.json")                # reject stale date
+    _write(tmp_path, _file(), name="sample_x.json")           # skip fixture
+    r = load_report(tmp_path, today=_TODAY, markets=frozenset({"KR"}))
+    assert len(r.accepted) == 1
+    assert len(r.rejected) == 1
+    assert len(r.skipped) == 2
+
+
+def test_report_serializes(tmp_path):
+    _write(tmp_path, _file())
+    out = load_report(tmp_path, today=_TODAY).to_dict()
+    assert out["accepted"][0]["market"] == "KR"
+    assert "loaded_at_utc" in out

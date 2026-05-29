@@ -1,0 +1,109 @@
+"""RiskEngine data models.
+
+PortfolioState  — portfolio-level inputs (kill switch, daily P&L, open positions)
+RiskContext     — trade-level proposal (price, stop, spread, volume, RSI, ...)
+RiskResult      — output: hard block OR soft penalties + risk_score
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+
+class HardBlockCode(StrEnum):
+    KILL_SWITCH_ON = "KILL_SWITCH_ON"
+    DATA_STALE_OR_CORRUPT = "DATA_STALE_OR_CORRUPT"
+    INVALID_PROPOSAL = "INVALID_PROPOSAL"        # qty <= 0 or price <= 0
+    MISSING_STOP_LOSS = "MISSING_STOP_LOSS"
+    DUPLICATE_POSITION = "DUPLICATE_POSITION"
+    DAILY_LOSS_LIMIT_REACHED = "DAILY_LOSS_LIMIT_REACHED"
+    SPREAD_TOO_WIDE = "SPREAD_TOO_WIDE"
+    LIQUIDITY_TOO_LOW = "LIQUIDITY_TOO_LOW"
+    RR_BELOW_ABSOLUTE_MIN = "RR_BELOW_ABSOLUTE_MIN"
+    LIQUIDATION_BUFFER_BAD = "LIQUIDATION_BUFFER_BAD"
+
+
+class SoftPenaltyCode(StrEnum):
+    DATA_QUALITY_WARN = "DATA_QUALITY_WARN"
+    RSI_OVERBOUGHT = "RSI_OVERBOUGHT"
+    MTF_MISALIGNED = "MTF_MISALIGNED"
+    VOLUME_BELOW_THRESHOLD = "VOLUME_BELOW_THRESHOLD"
+    SECTOR_WEAK = "SECTOR_WEAK"
+    REGIME_WEAK = "REGIME_WEAK"
+    CANDIDATE_RISK_FLAG = "CANDIDATE_RISK_FLAG"
+
+
+@dataclass(frozen=True)
+class PortfolioState:
+    """Portfolio-level state supplied to RiskEngine on every evaluation."""
+
+    kill_switch_active: bool
+    daily_pnl_pct: float         # negative = loss (e.g. -1.5 means -1.5%)
+    open_symbols: frozenset      # symbols with currently open positions
+    account_equity: float        # total account equity in KRW
+    data_quality_status: str     # OK / WARN / STALE / CORRUPT
+
+
+@dataclass(frozen=True)
+class RiskContext:
+    """Trade-level proposal evaluated by RiskEngine."""
+
+    symbol: str
+    proposed_price: float
+    proposed_stop_loss: float | None    # None -> MISSING_STOP_LOSS hard block
+    proposed_qty: int                   # shares; must be >= 1
+    current_spread_pct: float           # (ask - bid) / mid * 100
+    volume_ratio: float                 # current_volume / avg_volume; 1.0 = average
+    candidate_risk_flags: tuple         # from CandidateItem.risk_flags
+    rsi_14: float | None                # None = data unavailable (no penalty applied)
+    is_mtf_aligned: bool                # multi-timeframe alignment confirmed
+    sector_score: float                 # 0-100
+
+
+@dataclass(frozen=True)
+class SoftPenalty:
+    code: SoftPenaltyCode
+    description: str
+    score_impact: float  # added to risk_score (higher = worse)
+
+
+@dataclass(frozen=True)
+class RiskResult:
+    """Output of RiskEngine.evaluate().
+
+    If hard_block is set, allowed=False and soft_penalties is empty.
+    If hard_block is None, allowed=True and risk_score reflects penalty sum.
+
+    rr_checked=False signals that the R:R check was skipped (rr_ratio=None
+    was passed to evaluate()). EntryDecider should treat this as uncertain.
+    """
+
+    hard_block: HardBlockCode | None
+    hard_block_reason: str | None
+    soft_penalties: tuple
+    risk_score: float    # 0-100, 0 when hard-blocked
+    allowed: bool        # True only when no hard block
+    rr_checked: bool     # False when rr_ratio=None was passed — EntryDecider must handle
+
+    @classmethod
+    def blocked(cls, code: HardBlockCode, reason: str) -> RiskResult:
+        return cls(
+            hard_block=code,
+            hard_block_reason=reason,
+            soft_penalties=(),
+            risk_score=0.0,
+            allowed=False,
+            rr_checked=False,
+        )
+
+    @classmethod
+    def passed(cls, soft_penalties: tuple, *, rr_checked: bool) -> RiskResult:
+        score = min(sum(p.score_impact for p in soft_penalties), 100.0)
+        return cls(
+            hard_block=None,
+            hard_block_reason=None,
+            soft_penalties=soft_penalties,
+            risk_score=score,
+            allowed=True,
+            rr_checked=rr_checked,
+        )

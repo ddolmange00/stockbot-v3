@@ -1,0 +1,155 @@
+"""Watcher — pure (candidate + PriceSnapshot) -> WatchResult mapper.
+
+Derives a TriggerIntent from the candidate's primary playbook and the live
+price relative to a playbook-specific trigger level. Three archetypes:
+
+  BREAKOUT  price must clear a level; enter within a chase band, queue a
+            pullback to the level if extended beyond it.
+  RECLAIM   same shape as BREAKOUT but a tighter chase band — a vwap reclaim
+            that has already run far past vwap is a chase, not a reclaim.
+  PULLBACK  buy a dip toward a support/gap-fill target via a resting limit;
+            queue if price sits above the band but within the chase cap.
+
+Design grounded in V2 (entry band current*0.97..1.03, wait-zone trip at
+entry_high*1.005) and a Quant review (2026-05-29): MOMENTUM_CHASE must NOT
+fall back to `resistance` (would enter at the uncleared wall); VWAP_RECLAIM
+gets its own tighter cap. The 1% pullback band and 1.5% reclaim cap have no
+direct V2 source — flagged for paper verification (see PHASES.md). Safe
+failure is always WATCH: a missing/non-finite reference level never fabricates
+a trigger.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from common.contracts.candidate_schema import CandidateItem, KeyLevels
+from v3_trader.entry.entry_decider import TriggerIntent
+from v3_trader.feed.models import PriceSnapshot
+from v3_trader.watch.models import Archetype, WatchResult
+
+_BREAKOUT = Archetype.BREAKOUT
+_RECLAIM = Archetype.RECLAIM
+_PULLBACK = Archetype.PULLBACK
+
+# primary playbook -> (archetype, ordered source chain). First source that
+# resolves to a finite positive level wins. No fabricated fallbacks.
+_PLAYBOOK_SPEC: dict[str, tuple[Archetype, tuple[str, ...]]] = {
+    "INTRADAY_ORB": (_BREAKOUT, ("orb_high",)),
+    "SWING_BREAKOUT": (_BREAKOUT, ("resistance", "prior_high")),
+    "EVENT_CONTINUATION": (_BREAKOUT, ("resistance", "prior_high")),
+    "INTRADAY_MOMENTUM_CHASE": (_BREAKOUT, ("prior_high",)),
+    "INTRADAY_VWAP_RECLAIM": (_RECLAIM, ("snapshot.vwap", "key_levels.vwap")),
+    "INTRADAY_PULLBACK_RETEST": (_PULLBACK, ("support",)),
+    "SWING_PULLBACK_BUY": (_PULLBACK, ("support",)),
+    "SWING_TREND_FOLLOW": (_PULLBACK, ("support",)),
+    "EVENT_GAP_FILL": (_PULLBACK, ("premarket_low", "support")),
+}
+
+_WATCH_NONE = WatchResult(
+    intent=TriggerIntent.WATCH,
+    limit_price=None,
+    archetype=None,
+    trigger_ref=None,
+    ref_source="none",
+)
+
+
+@dataclass(frozen=True)
+class WatcherParams:
+    """Trigger-zone constants. Not env-bound in Phase 3 (no reader yet);
+    env-binding is Phase 5 alongside ActivationParams to avoid dead config.
+    """
+
+    chase_cap_pct: float = 3.0       # V2 entry_high = trigger * 1.03
+    wait_buffer_pct: float = 0.5     # V2 wait-zone trips above entry_high * 1.005
+    reclaim_chase_cap_pct: float = 1.5  # tighter for vwap reclaim (defer-to-paper)
+    pullback_band_pct: float = 1.0   # resting-limit band around target (defer-to-paper)
+
+
+def _finite_pos(value: float | None) -> float | None:
+    if value is None or not math.isfinite(value) or value <= 0.0:
+        return None
+    return value
+
+
+def _read_source(source: str, kl: KeyLevels, snap: PriceSnapshot) -> float | None:
+    if source == "snapshot.vwap":
+        return _finite_pos(snap.vwap)
+    if source == "key_levels.vwap":
+        return _finite_pos(kl.vwap)
+    return _finite_pos(getattr(kl, source, None))
+
+
+def _resolve_trigger(
+    sources: tuple[str, ...], kl: KeyLevels, snap: PriceSnapshot
+) -> tuple[float | None, str]:
+    for source in sources:
+        level = _read_source(source, kl, snap)
+        if level is not None:
+            return level, source
+    return None, "none"
+
+
+class Watcher:
+    def __init__(self, params: WatcherParams | None = None) -> None:
+        self._p = params or WatcherParams()
+
+    def evaluate(self, candidate: CandidateItem, snapshot: PriceSnapshot) -> WatchResult:
+        if not snapshot.has_finite_price():
+            return _WATCH_NONE
+        if not candidate.allowed_playbooks:
+            return _WATCH_NONE
+
+        primary = candidate.allowed_playbooks[0]
+        spec = _PLAYBOOK_SPEC.get(primary)
+        if spec is None:
+            return _WATCH_NONE
+
+        archetype, sources = spec
+        trigger, ref_source = _resolve_trigger(sources, candidate.key_levels, snapshot)
+        if trigger is None:
+            return _WATCH_NONE
+
+        price = snapshot.price
+        if archetype is _PULLBACK:
+            return self._pullback(price, trigger, ref_source)
+        cap = (
+            self._p.reclaim_chase_cap_pct
+            if archetype is _RECLAIM
+            else self._p.chase_cap_pct
+        )
+        return self._breakout(price, trigger, cap, archetype, ref_source)
+
+    def _breakout(
+        self, price: float, trigger: float, cap_pct: float,
+        archetype: Archetype, ref_source: str,
+    ) -> WatchResult:
+        entry_high = trigger * (1.0 + cap_pct / 100.0)
+        wait_trip = entry_high * (1.0 + self._p.wait_buffer_pct / 100.0)
+        if price < trigger:
+            intent, limit = TriggerIntent.WATCH, None
+        elif price <= wait_trip:
+            intent, limit = TriggerIntent.IMMEDIATE, None
+        else:
+            intent, limit = TriggerIntent.QUEUE, trigger
+        return WatchResult(
+            intent=intent, limit_price=limit, archetype=archetype,
+            trigger_ref=trigger, ref_source=ref_source,
+        )
+
+    def _pullback(self, price: float, target: float, ref_source: str) -> WatchResult:
+        band_high = target * (1.0 + self._p.pullback_band_pct / 100.0)
+        chase_high = target * (1.0 + self._p.chase_cap_pct / 100.0)
+        if price < target:
+            intent, limit = TriggerIntent.WATCH, None
+        elif price <= band_high:
+            intent, limit = TriggerIntent.PULLBACK_LIMIT, target
+        elif price <= chase_high:
+            intent, limit = TriggerIntent.QUEUE, target
+        else:
+            intent, limit = TriggerIntent.WATCH, None
+        return WatchResult(
+            intent=intent, limit_price=limit, archetype=Archetype.PULLBACK,
+            trigger_ref=target, ref_source=ref_source,
+        )

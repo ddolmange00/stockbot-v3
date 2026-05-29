@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<!--
+  STOCKBOT V3 read-only dashboard. RENDER ONLY.
+  There is deliberately no buy/sell/cancel control, no submit element, no POST/fetch-mutation.
+  This page only GETs /api/* and paints the result. Do not add action buttons here.
+-->
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>STOCKBOT V3 Dashboard</title>
+  <style>
+    :root { --bg:#0f1115; --panel:#1a1d24; --line:#2a2f3a; --txt:#e6e8eb; --muted:#8b93a1;
+            --green:#3fb950; --red:#f85149; --amber:#d29922; --blue:#58a6ff; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--txt);
+           font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+    header { display:flex; align-items:center; gap:16px; padding:10px 16px;
+             background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+    header h1 { font-size:15px; margin:0; letter-spacing:.5px; }
+    .pill { padding:2px 8px; border-radius:10px; font-size:11px; border:1px solid var(--line); }
+    .ok{color:var(--green)} .bad{color:var(--red)} .warn{color:var(--amber)} .muted{color:var(--muted)}
+    #refreshNote { margin-left:auto; color:var(--muted); font-size:11px; }
+    main { padding:16px; display:grid; gap:16px; }
+    section { background:var(--panel); border:1px solid var(--line); border-radius:6px; }
+    section h2 { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted);
+                 margin:0; padding:8px 12px; border-bottom:1px solid var(--line); }
+    .body { padding:8px 12px; overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; }
+    th,td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+    th { color:var(--muted); font-weight:600; }
+    .empty { color:var(--muted); padding:8px 0; }
+    .crit{color:var(--red); font-weight:700} .sev-warning{color:var(--amber)}
+    .status-grid { display:flex; gap:24px; flex-wrap:wrap; }
+    .status-grid div span { color:var(--muted); margin-right:6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>STOCKBOT V3</h1>
+    <span id="loopState" class="pill muted">loading…</span>
+    <span id="refreshNote">auto-refresh 30s · last <span id="lastUpdate">—</span></span>
+  </header>
+  <main>
+    <section>
+      <h2>System Status</h2>
+      <div class="body"><div id="statusBar" class="status-grid"></div></div>
+    </section>
+    <section>
+      <h2>Risk Alerts</h2>
+      <div class="body"><div id="alerts"></div></div>
+    </section>
+    <section>
+      <h2>Active Positions</h2>
+      <div class="body"><div id="positions"></div></div>
+    </section>
+    <section>
+      <h2>Watchlist</h2>
+      <div class="body"><div id="watchlist"></div></div>
+    </section>
+    <section>
+      <h2>Orders</h2>
+      <div class="body"><div id="orders"></div></div>
+    </section>
+    <section>
+      <h2>Recent Events</h2>
+      <div class="body"><div id="events"></div></div>
+    </section>
+  </main>
+
+  <script>
+    const fmt = (v, digits = 0) =>
+      (v === null || v === undefined || v === "") ? "—" :
+      (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: digits }) : v);
+    const bool = (v) => v ? "yes" : "no";
+
+    async function getJSON(path) {
+      const r = await fetch(path, { method: "GET" });
+      if (!r.ok) throw new Error(path + " -> " + r.status);
+      return r.json();
+    }
+
+    function table(rows, cols) {
+      if (!rows || rows.length === 0) return '<div class="empty">데이터 없음 (loop not running 또는 비어 있음)</div>';
+      const head = "<tr>" + cols.map(c => `<th>${c.label}</th>`).join("") + "</tr>";
+      const body = rows.map(row =>
+        "<tr>" + cols.map(c => `<td>${c.render ? c.render(row[c.key], row) : fmt(row[c.key])}</td>`).join("") + "</tr>"
+      ).join("");
+      return `<table>${head}${body}</table>`;
+    }
+
+    function paintStatus(s) {
+      const loop = document.getElementById("loopState");
+      loop.textContent = s.loop_running ? "loop running" : "loop NOT running";
+      loop.className = "pill " + (s.loop_running ? "ok" : "bad");
+      document.getElementById("statusBar").innerHTML = [
+        `<div><span>kill_switch</span><b class="${s.kill_switch_active ? "bad" : "ok"}">${s.kill_switch_active ? "ON" : "off"}</b></div>`,
+        `<div><span>data_quality</span><b class="${s.data_quality === "ok" ? "ok" : "warn"}">${s.data_quality}</b></div>`,
+        `<div><span>broker</span><b class="${s.broker_connection === "connected" ? "ok" : "warn"}">${s.broker_connection}</b></div>`,
+        `<div><span>daily_pnl</span><b class="${s.daily_pnl_krw >= 0 ? "ok" : "bad"}">${fmt(s.daily_pnl_krw)} KRW</b></div>`,
+        `<div><span>updated</span><b class="muted">${fmt(s.updated_at_utc)}</b></div>`,
+      ].join("");
+    }
+
+    function paintAlerts(items) {
+      const el = document.getElementById("alerts");
+      if (!items || items.length === 0) { el.innerHTML = '<div class="empty">활성 알림 없음</div>'; return; }
+      el.innerHTML = items.map(a =>
+        `<div class="${a.severity === "critical" ? "crit" : "sev-warning"}">[${a.severity}] ${a.code} ${a.detail ? "· " + a.detail : ""}</div>`
+      ).join("");
+    }
+
+    async function refresh() {
+      try {
+        const [status, alerts, positions, watchlist, orders, events] = await Promise.all([
+          getJSON("/api/status"), getJSON("/api/alerts"), getJSON("/api/positions"),
+          getJSON("/api/watchlist"), getJSON("/api/orders"), getJSON("/api/events"),
+        ]);
+        paintStatus(status);
+        paintAlerts(alerts);
+        document.getElementById("positions").innerHTML = table(positions, [
+          { key: "symbol", label: "symbol" }, { key: "position_state", label: "state" },
+          { key: "entry_price", label: "entry" }, { key: "current_price", label: "current" },
+          { key: "r_now", label: "R", render: v => fmt(v, 2) },
+          { key: "mfe_r", label: "MFE", render: v => fmt(v, 2) },
+          { key: "mae_r", label: "MAE", render: v => fmt(v, 2) },
+          { key: "active_sl", label: "SL" }, { key: "tp1_done", label: "tp1", render: bool },
+          { key: "next_action", label: "next" },
+        ]);
+        document.getElementById("watchlist").innerHTML = table(watchlist, [
+          { key: "symbol", label: "symbol" }, { key: "state", label: "state" },
+          { key: "score", label: "score", render: v => fmt(v, 1) },
+          { key: "decision", label: "decision" },
+          { key: "missing_confirmations", label: "missing", render: v => (v && v.length) ? v.join(",") : "—" },
+          { key: "hard_blocks", label: "blocks", render: v => (v && v.length) ? v.join(",") : "—" },
+          { key: "sl", label: "SL" }, { key: "tp1", label: "TP1" },
+          { key: "rr", label: "RR", render: v => fmt(v, 2) },
+          { key: "spread_pct", label: "spread%", render: v => fmt(v, 2) },
+          { key: "data_age_sec", label: "age(s)", render: v => fmt(v, 0) },
+        ]);
+        document.getElementById("orders").innerHTML = table(orders, [
+          { key: "filled_at_utc", label: "time" }, { key: "symbol", label: "symbol" },
+          { key: "side", label: "side" }, { key: "order_type", label: "type" },
+          { key: "qty", label: "qty" }, { key: "fill_price", label: "fill" },
+          { key: "net_cash_krw", label: "net(KRW)" },
+        ]);
+        document.getElementById("events").innerHTML = table(events, [
+          { key: "ts", label: "time" }, { key: "event_type", label: "event" },
+          { key: "record", label: "detail", render: v => `<span class="muted">${JSON.stringify(v)}</span>` },
+        ]);
+        document.getElementById("lastUpdate").textContent = new Date().toLocaleTimeString();
+      } catch (e) {
+        document.getElementById("loopState").textContent = "fetch error: " + e.message;
+        document.getElementById("loopState").className = "pill bad";
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 30000);
+  </script>
+</body>
+</html>

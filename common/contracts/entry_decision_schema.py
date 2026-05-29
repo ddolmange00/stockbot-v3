@@ -1,0 +1,156 @@
+"""V3 entry_decision.v1 contract.
+
+The single source of truth for the decision EntryDecider emits after consuming
+(ActivationResult + RiskResult + SizingResult). It is the hand-off to PaperBroker
+(ENTER_* actions), to watch_queue (QUEUE_PULLBACK), or a terminal no-trade
+(WATCH_TRIGGER / REJECT / BLOCK). Every decision is appended to
+shared/logs/entry_decision_log.jsonl via to_dict().
+
+This is produced IN-PROCESS by v3_trader and only logged — it never crosses the
+file boundary as untrusted input (unlike candidate.v1). So there is deliberately
+NO parse_*/forbidden-field validator here: that would be dead code with no
+untrusted producer. Correctness is enforced at construction via __post_init__
+invariants instead (architecture rule H: enumerate the action/field cases).
+
+Provenance (memory feedback-traceability): every emitted artifact carries run_id +
+decided_at_utc so a logged decision is traceable to the loop iteration that made it.
+
+Action / field-population table (the invariants __post_init__ enforces):
+
+  action               | qty   | stop_loss | limit_price | hard_block
+  ---------------------|-------|-----------|-------------|-----------
+  ENTER_NOW            | >= 1  | required  | None        | None
+  ENTER_SMALL          | >= 1  | required  | None        | None
+  ENTER_LIMIT_PULLBACK | >= 1  | required  | required    | None
+  QUEUE_PULLBACK       | 0     | optional  | required    | None
+  WATCH_TRIGGER        | 0     | optional  | None        | None
+  REJECT               | 0     | None      | None        | None
+  BLOCK                | 0     | None      | None        | required
+
+ENTER_NOW vs ENTER_SMALL is the RiskScoreTracker dynamic-threshold split
+(risk_score below the rolling percentile -> full size; above -> half size).
+BLOCK is a RiskEngine hard block (carries the HardBlockCode value). REJECT is a
+soft no-trade (activation not met, or sizer returned qty==0 for a non-block reason).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+SCHEMA_VERSION = "entry_decision.v1"
+
+
+class EntryAction(StrEnum):
+    ENTER_NOW = "ENTER_NOW"
+    ENTER_SMALL = "ENTER_SMALL"
+    ENTER_LIMIT_PULLBACK = "ENTER_LIMIT_PULLBACK"
+    QUEUE_PULLBACK = "QUEUE_PULLBACK"
+    WATCH_TRIGGER = "WATCH_TRIGGER"
+    REJECT = "REJECT"
+    BLOCK = "BLOCK"
+
+
+# Actions that send shares to the broker (qty >= 1, stop_loss required).
+ENTERING_ACTIONS = frozenset({
+    EntryAction.ENTER_NOW,
+    EntryAction.ENTER_SMALL,
+    EntryAction.ENTER_LIMIT_PULLBACK,
+})
+
+
+class EntryDecisionError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class EntryDecision:
+    """One EntryDecider verdict. Invariants enforced in __post_init__."""
+
+    schema_version: str
+    run_id: str
+    decided_at_utc: str
+    trading_date: str
+    symbol: str
+    action: EntryAction
+    reason: str
+    # sizing (populated for ENTERING_ACTIONS; qty==0 otherwise)
+    qty: int
+    entry_price: float
+    stop_loss: float | None
+    limit_price: float | None
+    per_share_risk: float
+    risk_amount_krw: float
+    # risk linkage (from RiskResult)
+    risk_score: float
+    rr_checked: bool
+    hard_block: str | None
+    soft_penalty_codes: tuple = field(default_factory=tuple)
+    # activation linkage (from ActivationResult)
+    activation_state: str | None = None
+    rvol_band: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.schema_version != SCHEMA_VERSION:
+            raise EntryDecisionError(
+                f"schema_version must be {SCHEMA_VERSION!r}, got {self.schema_version!r}"
+            )
+        if not isinstance(self.action, EntryAction):
+            raise EntryDecisionError(f"action must be EntryAction, got {self.action!r}")
+        if not self.run_id.strip():
+            raise EntryDecisionError("run_id must be non-empty (provenance)")
+        if not self.symbol.strip():
+            raise EntryDecisionError("symbol must be non-empty")
+
+        is_entering = self.action in ENTERING_ACTIONS
+        if is_entering:
+            if self.qty < 1:
+                raise EntryDecisionError(f"{self.action} requires qty >= 1, got {self.qty}")
+            if self.stop_loss is None:
+                raise EntryDecisionError(f"{self.action} requires a stop_loss")
+            if self.stop_loss >= self.entry_price:
+                raise EntryDecisionError(
+                    f"{self.action} stop_loss {self.stop_loss} must be below "
+                    f"entry_price {self.entry_price} (long-only)"
+                )
+        elif self.qty != 0:
+            raise EntryDecisionError(f"{self.action} is non-entering, qty must be 0, got {self.qty}")
+
+        if self.action == EntryAction.ENTER_LIMIT_PULLBACK and self.limit_price is None:
+            raise EntryDecisionError("ENTER_LIMIT_PULLBACK requires a limit_price")
+        if self.action == EntryAction.QUEUE_PULLBACK and self.limit_price is None:
+            raise EntryDecisionError("QUEUE_PULLBACK requires a limit_price target")
+
+        if self.action == EntryAction.BLOCK and self.hard_block is None:
+            raise EntryDecisionError("BLOCK requires a hard_block code")
+        if self.action != EntryAction.BLOCK and self.hard_block is not None:
+            raise EntryDecisionError(
+                f"hard_block set on non-BLOCK action {self.action}: {self.hard_block!r}"
+            )
+
+    @property
+    def is_entering(self) -> bool:
+        return self.action in ENTERING_ACTIONS
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "run_id": self.run_id,
+            "decided_at_utc": self.decided_at_utc,
+            "trading_date": self.trading_date,
+            "symbol": self.symbol,
+            "action": self.action.value,
+            "reason": self.reason,
+            "qty": self.qty,
+            "entry_price": self.entry_price,
+            "stop_loss": self.stop_loss,
+            "limit_price": self.limit_price,
+            "per_share_risk": self.per_share_risk,
+            "risk_amount_krw": self.risk_amount_krw,
+            "risk_score": self.risk_score,
+            "rr_checked": self.rr_checked,
+            "hard_block": self.hard_block,
+            "soft_penalty_codes": list(self.soft_penalty_codes),
+            "activation_state": self.activation_state,
+            "rvol_band": self.rvol_band,
+        }

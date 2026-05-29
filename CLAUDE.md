@@ -30,10 +30,10 @@
 
 | 항목 | 내용 |
 |---|---|
-| **Phase** | Phase 1 완료 / Phase 2 시작 전 |
+| **Phase** | Phase 4 ✅ 마감 (read-only dashboard: dashboard_state.v1 계약 + DashboardReader + FastAPI app(7 GET routes) + index.html). Contract-first: Phase 5 루프가 shared/state/dashboard.json 생산, 대시보드는 순수 소비. 루프 미가동 시 DashboardState.empty()로 정직한 offline 렌더(데이터 날조 금지). 매수/매도 컨트롤 0개·write route 0개 → POST 405(구조적 read-only). CORS localhost only |
 | **Python** | 3.11.15 (.venv) |
-| **테스트** | 124 passed, 0 failed (pytest 9.0.3, ruff clean) |
-| **다음 우선순위** | (1) v3_trader/main.py + TraderEnvGuard (2) candidate_loader (3) schema 검증 + watchlist |
+| **테스트** | 490 passed, 0 failed, ruff clean. dashboard 17건 신규(offline/populated/corrupt resilience/log merge/alert 도출/read-only 보장). 부팅 스모크 통과(.env 부재에도 기본값 부팅). ⚠️발견: common/utils/logging.py JsonFormatter extra-key 누출+non-serializable arg 크래시(pre-existing, 전 프로세스 영향, 별도 태스크로 분리) |
+| **다음 우선순위** | (1) Phase 5: 실매매 루프 배선(Watcher→Activation→Entry→Risk→Broker→PositionManager→EventLogWriter) + KIS broker + DashboardState 생산자 + 라이브 위험 W1~W3 처리 (2) common/utils/logging.py JsonFormatter 버그 수정(분리 태스크) (3) Phase 5 미룬 항목: env-binding, limit_price KR 호가단위 반올림, missed_winner 피드백 루프 |
 
 ---
 
@@ -45,7 +45,7 @@
 | 1 | v3_discord boot guard · scanner funnel · candidate_writer | 🔜 |
 | 2 | v3_trader candidate loader · schema 검증 · Telegram 알림 | ⏳ |
 | 3 | paper loop (ActivationEngine → EntryDecider → RiskEngine → PaperBroker → PositionManager) | ⏳ |
-| 4 | Read-only dashboard | ⏳ |
+| 4 | Read-only dashboard | ✅ |
 | 5 | OrderStateMachine · ProtectiveOrderManager · Reconciler · KillSwitch · KIS paper broker | ⏳ |
 | 6 | 실계좌 조회 only · prod boot guard 검증 | ⏳ |
 
@@ -73,6 +73,38 @@
 | v3_discord/scanner/candidate_writer.py | CandidateFile → shared/candidates/ atomic write | 2026-05-29 |
 | v3_discord/formatters/discord_scan_formatter.py | CandidateFile → Discord embed dict | 2026-05-29 |
 | v3_discord/bot/commands/scan.py | /scan 슬래시 커맨드 (ScanCommands Cog) | 2026-05-29 |
+| v3_trader/risk/models.py | HardBlockCode(10종) / SoftPenaltyCode(7종) / PortfolioState / RiskContext / RiskResult | 2026-05-29 |
+| v3_trader/risk/risk_engine.py | RiskEngine.evaluate() — hard block 체인 + soft penalty 수집, RiskParams | 2026-05-29 |
+| v3_trader/risk/kill_switch.py | KillSwitch — 파일 기반 persistent gate, fail-safe active on corrupt state | 2026-05-29 |
+| v3_trader/risk/risk_score_tracker.py | RiskScoreTracker — DynamicThresholdTracker(BELOW)에 위임 (ENTER_NOW vs ENTER_SMALL) | 2026-05-29 |
+| v3_trader/adaptive/dynamic_threshold.py | 제네릭 rolling-percentile 트래커 — floor/ceiling clamp, direction-aware meets() | 2026-05-29 |
+| v3_trader/activation/rvol_band.py | RVOL 멀티밴드 분류기 (CONFIRMED/SOFT_ZONE/WEAK) + candidate_type 정규화 | 2026-05-29 |
+| v3_trader/activation/models.py | ActivationState / ConditionOutcome / ActivationContext / ActivationResult / ActivationCondition Protocol | 2026-05-29 |
+| v3_trader/activation/activation_engine.py | ActivationEngine — required 조건 평가 + SOFT_ZONE corroboration + 상태 전환 | 2026-05-29 |
+| v3_trader/activation/defaults.py | DEFAULT_CORROBORATION_MAP — candidate_type별 SOFT_ZONE 보강 조건 (V2 근거) | 2026-05-29 |
+| v3_trader/activation/conditions.py | 8개 비-RVOL 조건 + ActivationParams(V2 임계값, tier 테이블). NA(신호부재/비유한) vs FAIL 구분. build_default_conditions() | 2026-05-29 |
+| v3_trader/position/risk_sizer.py | RiskSizer — tier ATR 초기 SL + 리스크예산 고정 사이징 (SL 넓으면 수량↓). NaN/atr_mult≤0 가드. Risk Reviewer APPLY-WITH-CHANGES 반영 | 2026-05-29 |
+| common/contracts/entry_decision_schema.py | entry_decision.v1 계약 — EntryAction 7종 + 액션별 필드 불변식, run_id provenance | 2026-05-29 |
+| v3_trader/entry/entry_decider.py | EntryDecider — (Activation+Trigger+Risk+Sizing) → EntryDecision 순수 매퍼, TriggerIntent 4종, ENTER_NOW/SMALL 동적 분기, rr_unchecked 다운사이즈 + stop<entry 가드. Risk Reviewer APPLY-WITH-CHANGES 반영 | 2026-05-29 |
+| v3_trader/execution/paper_broker.py | PaperBroker — 결정론적 체결 시뮬(슬리피지 bps + KR 비용: 수수료율 양방향 / 증권거래세 매도 only). fill_entry(BUY)/fill_exit(SELL), LIMIT 무슬리피지, PaperFill provenance. env USD 아티팩트→KR % 모델 정정 | 2026-05-29 |
+| v3_trader/position/models.py | Position/ManageContext/ManageResult/ManageParams + PositionState(INITIAL_RISK/TP1_LOCKED/RUNNER/EXITED)/PositionAction. finite 가드, raise-only 불변식 검증. DANGER 비영속(per-tick) | 2026-05-29 |
+| v3_trader/position/stop_manager.py | raise_only(불변식 단일 위치) / breakeven_stop / trail_stop — 롱 SL 올리기만 | 2026-05-29 |
+| v3_trader/position/take_profit_manager.py | tp_target(entry+kR) / scale_out_qty(floor·cap, sub-1 금지) | 2026-05-29 |
+| v3_trader/position/position_manager.py | PositionManager — (Position+tick)→ManageResult 순수 decider. 보호SL 우선 → TP1(+1R, BE) → TP2(+2R, trail) → RUNNER trail. 비신뢰 tick HOLD(상태유지). Risk Reviewer APPLY-WITH-CHANGES 반영 | 2026-05-29 |
+| v3_trader/candidate_loader/models.py | LoadReport(accepted/rejected/skipped) + RejectReason 7종 / SkipReason 2종. 거부도 surface (Telegram "제외 이유") | 2026-05-29 |
+| v3_trader/candidate_loader/loader.py | load_report — shared/candidates/ 단일 스캔, C1~C10 분기. market 필터 = seam ① 소비(타시장 SKIP). 읽기전용·결정론. sample_·만료·stale·corrupt·타날짜 거름 | 2026-05-29 |
+| v3_trader/telegram/alerts.py | TelegramNotifier(httpx) + format_load_report. 자격증명 미설정/placeholder→graceful disable, 전송실패 비전파(루프 보호). 토큰 누출 차단: httpx 로거 음소거(URL에 토큰) | 2026-05-29 |
+| v3_trader/main.py | 인테이크 부팅 슬라이스: TraderEnvGuard→run_once(load_report→import_log→Telegram). market 필터=seam ① 소비, today=시장-로컬 날짜(KR=KST, premarket 거부 버그 수정). 실매매 루프는 feed 부재로 미배선 | 2026-05-29 |
+| common/utils/time_utils.py | (추가) MARKET_TIMEZONES + market_trading_date(market) — 거래일은 거래소 로컬 달력(KR=KST). UTC 날짜 사용 시 KR premarket 동일자 파일 오거부 | 2026-05-29 |
+| v3_trader/feed/models.py | PriceSnapshot(price/bid/ask/vwap/day_high/low/volume) + DataFeedProtocol(seam③). Phase 5 KIS/Polygon 어댑터가 구현. get_snapshot→None 허용(transient gap=무트리거) | 2026-05-29 |
+| v3_trader/watch/models.py | Archetype(BREAKOUT/RECLAIM/PULLBACK) + WatchResult(intent/limit_price/archetype/trigger_ref/ref_source provenance) | 2026-05-29 |
+| v3_trader/watch/watcher.py | Watcher — 순수 (candidate primary playbook + key_levels + snapshot)→TriggerIntent. V2 ±3%밴드/0.5%버퍼 근거. MOMENTUM_CHASE prior_high only(resistance fallback 없음). RECLAIM 전용 tighter cap(1.5%). 미해결 ref→WATCH(fabricate 금지). WatcherParams | 2026-05-29 |
+| v3_trader/watch/watch_queue.py | WatchQueue — 살아있는(비차단) pullback 큐. QUEUE/PULLBACK_LIMIT upsert, IMMEDIATE→PROMOTED·제거, WATCH→DROPPED·제거. limit_price None이면 raise(EntryDecider 계약). QueueTransition 5종 | 2026-05-29 |
+| v3_trader/audit/event_logs.py | EventLogWriter(shared/logs JSONL 4종) + MissedWinner 계약(missed_winner.v1). entry_decision/position_action/paper_order는 기존 to_dict 패스스루(이벤트 스트림, dedup 안 함). missed_winner만 candidate_type/horizon 포함 + writer 측 first-wins dedup(symbol,date,reason). EXPIRED baseline=trigger level. Quant MAJOR 3건 반영 | 2026-05-29 |
+| common/contracts/dashboard_state.py | dashboard_state.v1 계약 — Phase 4↔5 seam. SystemStatus/PositionView/WatchlistView/DashboardState. 루프(Phase 5)가 생산, 대시보드 소비. empty()=offline 정직 렌더. 비밀 없음(표시용). enum→str.value(v3_trader enum 미import). _finite_or_none(NaN/inf→None) | 2026-05-29 |
+| dashboard/state_reader.py | DashboardReader — shared/state/dashboard.json + shared/logs/*.jsonl 읽기, 절대 크래시 안 함(corrupt/구schema→empty()). 로그명 상수는 v3_trader.audit.event_logs서 import(단방향 소비). events()=4 로그 newest-first 병합 | 2026-05-29 |
+| dashboard/app.py | FastAPI read-only — 7 GET routes(/, /api/status·watchlist·positions·orders·alerts·events). write route 0개→POST 405. derive_alerts(KILL_SWITCH/DATA_STALE/BROKER_DISCONNECTED만; DAILY_LOSS_LIMIT_NEAR는 RiskParams 필요→Phase 5). CORS localhost only. DEFAULT_PORT 9101(env override). main()은 .env 부재에도 기본값 부팅 | 2026-05-29 |
+| dashboard/templates/index.html | 단일 페이지 read-only 뷰(7 섹션). 인라인 CSS(static/ 없음). 30s auto-refresh, 6 GET fetch만. form·submit·POST 0개(매수/매도 컨트롤 금지) | 2026-05-29 |
 
 ---
 

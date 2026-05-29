@@ -1,6 +1,5 @@
 """Tests for common/contracts/candidate_schema.py."""
-import json
-from pathlib import Path
+import copy
 
 import pytest
 
@@ -11,18 +10,65 @@ from common.contracts.candidate_schema import (
 )
 
 # ---------------------------------------------------------------------------
-# Load sample fixture
+# Inline sample fixture
+#
+# Self-contained: tests must NOT read from shared/candidates/ (that path is the
+# v3_discord -> v3_trader runtime boundary, not a test fixture store). Each test
+# mutates the dict it gets back, so _sample() returns a fresh deep copy.
 # ---------------------------------------------------------------------------
 
-SAMPLE_PATH = (
-    Path(__file__).parent.parent.parent
-    / "shared/candidates/sample_US_PREMARKET_2026-05-29.json"
-)
+_SAMPLE_TEMPLATE: dict = {
+    "schema_version": SCHEMA_VERSION,
+    "trading_date": "2026-05-29",
+    "market": "US",
+    "scan_mode": "PREMARKET",
+    "created_at_utc": "2026-05-29T08:30:00+00:00",
+    "expires_at": "2026-05-29T20:00:00+00:00",
+    "data_quality": {"status": "OK", "provider": "test", "stale_symbols": []},
+    "candidates": [
+        {
+            "symbol": "NVDA",
+            "rank": 1,
+            "context_score": 82.5,
+            "intraday_potential_score": 78.0,
+            "swing_context_score": 60.0,
+            "candidate_types": ["INTRADAY_ORB"],
+            "engine_family_scores": {
+                "liquidity": 90.0, "volume": 85.0, "trend": 70.0, "level": 75.0,
+                "event": 40.0, "regime": 65.0, "risk": 20.0, "playbook": 80.0,
+            },
+            "allowed_playbooks": ["INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM"],
+            "key_levels": {
+                "prior_high": 128.4, "prior_low": 119.1, "support": 121.0,
+                "resistance": 130.0, "vwap": 124.5, "orb_high": 126.0, "orb_low": 123.0,
+            },
+            "activation_required": ["spread_ok", "rvol_confirm"],
+            "risk_flags": [],
+            "engine_votes": [],
+        },
+        {
+            "symbol": "AMD",
+            "rank": 2,
+            "context_score": 71.0,
+            "intraday_potential_score": 66.0,
+            "swing_context_score": 55.0,
+            "candidate_types": ["INTRADAY_MOMENTUM"],
+            "engine_family_scores": {
+                "liquidity": 80.0, "volume": 78.0, "trend": 60.0, "level": 62.0,
+                "event": 30.0, "regime": 65.0, "risk": 25.0, "playbook": 70.0,
+            },
+            "allowed_playbooks": ["INTRADAY_MOMENTUM_CHASE"],
+            "key_levels": {"prior_high": 168.0, "vwap": 162.0},
+            "activation_required": ["rvol_confirm"],
+            "risk_flags": [],
+            "engine_votes": [],
+        },
+    ],
+}
 
 
 def _sample() -> dict:
-    with SAMPLE_PATH.open() as fh:
-        return json.load(fh)
+    return copy.deepcopy(_SAMPLE_TEMPLATE)
 
 
 # ---------------------------------------------------------------------------

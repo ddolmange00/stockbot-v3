@@ -1,0 +1,256 @@
+"""Tests for PositionManager + stop_manager + take_profit_manager.
+
+R = per_share_risk = entry - initial_stop. Fixture: entry 70,000 / initial_stop 69,000 ->
+R = 1,000. TP1 (+1R) = 71,000, TP2 (+2R) = 72,000.
+"""
+from __future__ import annotations
+
+import pytest
+
+from v3_trader.position.models import (
+    ManageContext,
+    ManageParams,
+    Position,
+    PositionAction,
+    PositionError,
+    PositionState,
+)
+from v3_trader.position.position_manager import PositionManager
+from v3_trader.position.stop_manager import breakeven_stop, raise_only, trail_stop
+from v3_trader.position.take_profit_manager import scale_out_qty, tp_target
+
+_RUN = "run-2026-05-29-001"
+_SYM = "005930"
+_ENTRY = 70_000.0
+_STOP0 = 69_000.0
+_R = 1_000.0
+
+
+def _pos(**over) -> Position:
+    base = {
+        "run_id": _RUN, "symbol": _SYM, "entry_price": _ENTRY, "initial_stop": _STOP0,
+        "per_share_risk": _R, "qty_initial": 100, "qty_open": 100,
+        "current_stop": _STOP0, "high_water_price": _ENTRY, "state": PositionState.INITIAL_RISK,
+    }
+    base.update(over)
+    return Position(**base)
+
+
+def _tick(price: float, data_ok: bool = True) -> ManageContext:
+    return ManageContext(last_price=price, data_ok=data_ok)
+
+
+# --------------------------------------------------------------------------- #
+# raise-only stop invariant (the safety-critical rule)
+# --------------------------------------------------------------------------- #
+
+def test_raise_only_never_lowers():
+    assert raise_only(69_500.0, 69_000.0) == 69_500.0  # candidate lower -> keep current
+    assert raise_only(69_500.0, 70_000.0) == 70_000.0  # candidate higher -> raise
+
+
+def test_breakeven_only_raises():
+    assert breakeven_stop(69_500.0, 70_000.0) == 70_000.0
+    assert breakeven_stop(70_500.0, 70_000.0) == 70_500.0  # already above entry -> unchanged
+
+
+def test_trail_stop_clamps_to_raise_only():
+    # high_water 72,000, trail 1R -> candidate 71,000; current 70,500 -> raises to 71,000
+    assert trail_stop(70_500.0, 72_000.0, _R, 1.0) == 71_000.0
+    # falling high-water cannot drag the stop down
+    assert trail_stop(71_000.0, 71_200.0, _R, 1.0) == 71_000.0
+
+
+def test_position_rejects_lowered_current_stop():
+    with pytest.raises(PositionError, match="raise-only"):
+        _pos(current_stop=68_000.0)  # below initial_stop
+
+
+def test_position_rejects_stop_at_or_above_entry():
+    with pytest.raises(PositionError, match="below entry"):
+        _pos(initial_stop=70_000.0, per_share_risk=1.0)
+
+
+def test_position_rejects_per_share_risk_mismatch():
+    # W1 guard: a fill-built Position that copies the pre-fill R instead of recomputing
+    # entry-stop must be rejected loudly (entry 70,000 - stop 69,000 = 1,000, not 900).
+    with pytest.raises(PositionError, match="entry_price - initial_stop"):
+        _pos(per_share_risk=900.0)
+
+
+# --------------------------------------------------------------------------- #
+# take-profit math
+# --------------------------------------------------------------------------- #
+
+def test_tp_targets():
+    assert tp_target(_ENTRY, _R, 1.0) == 71_000.0
+    assert tp_target(_ENTRY, _R, 2.0) == 72_000.0
+
+
+def test_scale_out_floors_and_caps():
+    assert scale_out_qty(100, 0.4) == 40
+    assert scale_out_qty(1, 0.4) == 0       # floors to nothing
+    assert scale_out_qty(100, 1.5) == 100   # caps at open
+
+
+# --------------------------------------------------------------------------- #
+# precedence 1-2: exited / data
+# --------------------------------------------------------------------------- #
+
+def test_exited_is_idempotent_hold():
+    r = PositionManager().manage(_pos(state=PositionState.EXITED, qty_open=0), _tick(71_500.0))
+    assert r.action == PositionAction.HOLD
+    assert r.new_state == PositionState.EXITED
+    assert r.exit_qty == 0
+
+
+def test_bad_data_holds_without_acting_and_keeps_state():
+    # price is below stop, but data is unreliable -> must NOT exit on a corrupt price,
+    # and the lifecycle state must be preserved (no absorbing DANGER trap).
+    r = PositionManager().manage(_pos(), _tick(68_000.0, data_ok=False))
+    assert r.action == PositionAction.HOLD
+    assert r.reason == "data_unreliable_hold"
+    assert r.new_state == PositionState.INITIAL_RISK  # unchanged, not a terminal DANGER
+    assert r.exit_qty == 0
+    assert r.new_stop_loss == _STOP0
+
+
+def test_non_finite_price_treated_as_unreliable():
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        r = PositionManager().manage(_pos(), _tick(bad))
+        assert r.action == PositionAction.HOLD
+        assert r.reason == "data_unreliable_hold"
+        assert r.new_state == PositionState.INITIAL_RISK
+        assert r.exit_qty == 0
+
+
+def test_management_resumes_after_a_bad_tick():
+    # a transient bad tick must NOT permanently halt profit-taking: the very next good tick
+    # at TP1 still scales out (regression guard for the DANGER-trap MAJOR finding).
+    mgr = PositionManager()
+    bad = mgr.manage(_pos(), _tick(0.0, data_ok=False))
+    assert bad.new_state == PositionState.INITIAL_RISK
+    # caller rebuilds the position from the (unchanged) result, then a clean TP1 tick arrives
+    good = mgr.manage(_pos(state=bad.new_state), _tick(71_000.0))
+    assert good.action == PositionAction.PARTIAL_EXIT
+    assert good.new_state == PositionState.TP1_LOCKED
+
+
+def test_position_rejects_non_finite_fields():
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(PositionError, match="finite"):
+            _pos(per_share_risk=bad)
+        with pytest.raises(PositionError, match="finite"):
+            _pos(high_water_price=bad)
+
+
+# --------------------------------------------------------------------------- #
+# precedence 3: protective stop
+# --------------------------------------------------------------------------- #
+
+def test_stop_hit_full_exit():
+    r = PositionManager().manage(_pos(), _tick(68_900.0))  # below current_stop 69,000
+    assert r.action == PositionAction.FULL_EXIT
+    assert r.exit_qty == 100
+    assert r.exit_price == _STOP0
+    assert r.new_qty_open == 0
+    assert r.new_state == PositionState.EXITED
+
+
+def test_stop_hit_takes_priority_over_everything_live():
+    # exactly at stop -> exit (<=)
+    r = PositionManager().manage(_pos(current_stop=70_000.0, high_water_price=71_500.0,
+                                       state=PositionState.TP1_LOCKED), _tick(70_000.0))
+    assert r.action == PositionAction.FULL_EXIT
+
+
+# --------------------------------------------------------------------------- #
+# precedence 4: TP1
+# --------------------------------------------------------------------------- #
+
+def test_tp1_partial_exit_and_breakeven_stop():
+    r = PositionManager().manage(_pos(), _tick(71_000.0))  # == TP1
+    assert r.action == PositionAction.PARTIAL_EXIT
+    assert r.exit_qty == 40                 # floor(100 * 0.4)
+    assert r.new_qty_open == 60
+    assert r.new_stop_loss == _ENTRY        # raised to breakeven
+    assert r.new_state == PositionState.TP1_LOCKED
+
+
+def test_tp1_below_target_holds():
+    r = PositionManager().manage(_pos(), _tick(70_999.0))
+    assert r.action == PositionAction.HOLD
+    assert r.new_state == PositionState.INITIAL_RISK
+    assert r.new_high_water == 70_999.0     # high-water still tracks
+
+
+def test_tp1_fraction_rounding_to_zero_holds():
+    # 1 open share, fraction 0.4 -> 0 shares -> no partial, plain hold
+    r = PositionManager().manage(_pos(qty_initial=1, qty_open=1), _tick(71_000.0))
+    assert r.action == PositionAction.HOLD
+    assert r.new_qty_open == 1
+
+
+def test_tp1_fraction_one_closes_and_exits():
+    r = PositionManager(ManageParams(tp1_fraction=1.0)).manage(_pos(), _tick(71_000.0))
+    assert r.exit_qty == 100
+    assert r.new_qty_open == 0
+    assert r.new_state == PositionState.EXITED
+
+
+# --------------------------------------------------------------------------- #
+# precedence 5: TP2
+# --------------------------------------------------------------------------- #
+
+def test_tp2_partial_and_starts_trail():
+    pos = _pos(qty_open=60, current_stop=_ENTRY, high_water_price=72_000.0,
+               state=PositionState.TP1_LOCKED)
+    r = PositionManager().manage(pos, _tick(72_000.0))  # == TP2
+    assert r.action == PositionAction.PARTIAL_EXIT
+    assert r.exit_qty == 30                 # floor(60 * 0.5)
+    assert r.new_qty_open == 30
+    assert r.new_state == PositionState.RUNNER
+    # trail: high_water 72,000 - 1R = 71,000 > breakeven 70,000 -> stop raised
+    assert r.new_stop_loss == 71_000.0
+
+
+def test_tp1_locked_below_tp2_holds():
+    pos = _pos(qty_open=60, current_stop=_ENTRY, state=PositionState.TP1_LOCKED)
+    r = PositionManager().manage(pos, _tick(71_500.0))
+    assert r.action == PositionAction.HOLD
+    assert r.new_state == PositionState.TP1_LOCKED
+
+
+# --------------------------------------------------------------------------- #
+# precedence 6: runner trailing
+# --------------------------------------------------------------------------- #
+
+def test_runner_trails_stop_up():
+    pos = _pos(qty_open=30, current_stop=71_000.0, high_water_price=72_000.0,
+               state=PositionState.RUNNER)
+    r = PositionManager().manage(pos, _tick(72_500.0))  # new high 72,500 -> stop 71,500
+    assert r.action == PositionAction.TRAIL
+    assert r.new_stop_loss == 71_500.0
+    assert r.new_high_water == 72_500.0
+    assert r.exit_qty == 0
+
+
+def test_runner_no_new_high_holds():
+    pos = _pos(qty_open=30, current_stop=71_000.0, high_water_price=72_000.0,
+               state=PositionState.RUNNER)
+    r = PositionManager().manage(pos, _tick(71_800.0))  # below high-water, trail would be 71,000
+    assert r.action == PositionAction.HOLD
+    assert r.new_stop_loss == 71_000.0
+
+
+# --------------------------------------------------------------------------- #
+# provenance
+# --------------------------------------------------------------------------- #
+
+def test_result_carries_run_id_and_serializes():
+    r = PositionManager().manage(_pos(), _tick(70_500.0))
+    out = r.to_dict()
+    assert out["run_id"] == _RUN
+    assert out["symbol"] == _SYM
+    assert out["action"] == "hold"
+    assert out["new_state"] == "initial_risk"

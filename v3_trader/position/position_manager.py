@@ -1,0 +1,155 @@
+"""PositionManager -- maps (Position snapshot + one price tick) to a ManageResult.
+
+Pure, deterministic decider (same contract as EntryDecider): no mutation, no broker, no
+feed. The loop applies the result -- sells exit_qty via PaperBroker.fill_exit, then rebuilds
+the next Position from the new_* fields -- so every transition is unit-testable in isolation.
+
+Branch precedence (architecture rule H -- enumerate before computing). R = per_share_risk:
+
+  1. state == EXITED                         -> HOLD (idempotent no-op)
+  2. not data_ok OR non-finite price         -> HOLD, state unchanged (never act on a bad price)
+  3. last_price <= current_stop              -> FULL_EXIT (protective; highest live priority)
+  4. INITIAL_RISK & price >= entry+tp1_r*R   -> PARTIAL_EXIT tp1 + raise stop to breakeven
+  5. TP1_LOCKED  & price >= entry+tp2_r*R    -> PARTIAL_EXIT tp2 + begin trailing -> RUNNER
+  6. RUNNER & trail raises the stop          -> TRAIL
+  7. otherwise                               -> HOLD
+
+One ladder step per tick: a gap that clears both TP1 and TP2 takes TP1 now and TP2 on the
+next tick. The stop check runs before the TP ladder so a tick that is both below the stop
+and above a target always protects first (a single tick cannot be both, but precedence is
+explicit). A scale-out fraction that floors to 0 shares degrades to HOLD -- never a sub-1
+order. Scaling IN (불타기) is advisor-gated and deliberately absent from this slice.
+"""
+from __future__ import annotations
+
+import math
+
+from common.utils.logging import get_logger
+from common.utils.time_utils import utc_now_iso
+from v3_trader.position.models import (
+    ManageContext,
+    ManageParams,
+    ManageResult,
+    Position,
+    PositionAction,
+    PositionState,
+)
+from v3_trader.position.stop_manager import breakeven_stop, trail_stop
+from v3_trader.position.take_profit_manager import scale_out_qty, tp_target
+
+log = get_logger(__name__)
+
+
+class PositionManager:
+    def __init__(self, params: ManageParams | None = None) -> None:
+        self._p = params or ManageParams()
+
+    def manage(self, position: Position, ctx: ManageContext) -> ManageResult:
+        r = position.per_share_risk
+        entry = position.entry_price
+        price = ctx.last_price
+
+        # 1. already flat -> nothing to do
+        if position.state == PositionState.EXITED:
+            return self._result(
+                position, PositionAction.HOLD, reason="already_exited",
+                exit_qty=0, exit_price=None, new_stop=position.current_stop,
+                new_qty=position.qty_open, new_high=position.high_water_price,
+                new_state=PositionState.EXITED,
+            )
+
+        # 2. unreliable feed (flagged stale/corrupt OR a non-finite price) -> do NOT act on
+        # this price. State is left UNCHANGED so management resumes on the next good tick;
+        # we never persist a "danger" lifecycle state (it would be an absorbing trap).
+        if not ctx.data_ok or not math.isfinite(price):
+            return self._result(
+                position, PositionAction.HOLD, reason="data_unreliable_hold",
+                exit_qty=0, exit_price=None, new_stop=position.current_stop,
+                new_qty=position.qty_open, new_high=position.high_water_price,
+                new_state=position.state,
+            )
+
+        new_high = max(position.high_water_price, price)
+
+        # 3. protective stop -- highest priority on a live tick
+        if price <= position.current_stop:
+            return self._result(
+                position, PositionAction.FULL_EXIT, reason="stop_hit",
+                exit_qty=position.qty_open, exit_price=position.current_stop,
+                new_stop=position.current_stop, new_qty=0, new_high=new_high,
+                new_state=PositionState.EXITED,
+            )
+
+        # 4. TP1: partial out + raise stop to breakeven
+        if position.state == PositionState.INITIAL_RISK:
+            if price >= tp_target(entry, r, self._p.tp1_r):
+                q = scale_out_qty(position.qty_open, self._p.tp1_fraction)
+                if q >= 1:
+                    new_qty = position.qty_open - q
+                    new_stop = breakeven_stop(position.current_stop, entry)
+                    state = PositionState.EXITED if new_qty == 0 else PositionState.TP1_LOCKED
+                    return self._result(
+                        position, PositionAction.PARTIAL_EXIT, reason="tp1_partial_breakeven_stop",
+                        exit_qty=q, exit_price=tp_target(entry, r, self._p.tp1_r),
+                        new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
+                    )
+
+        # 5. TP2: partial out + begin trailing -> RUNNER
+        elif position.state == PositionState.TP1_LOCKED:
+            if price >= tp_target(entry, r, self._p.tp2_r):
+                q = scale_out_qty(position.qty_open, self._p.tp2_fraction)
+                if q >= 1:
+                    new_qty = position.qty_open - q
+                    new_stop = trail_stop(position.current_stop, new_high, r, self._p.trail_r)
+                    state = PositionState.EXITED if new_qty == 0 else PositionState.RUNNER
+                    return self._result(
+                        position, PositionAction.PARTIAL_EXIT, reason="tp2_partial_start_trail",
+                        exit_qty=q, exit_price=tp_target(entry, r, self._p.tp2_r),
+                        new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
+                    )
+
+        # 6. RUNNER: trail the stop up
+        elif position.state == PositionState.RUNNER:
+            candidate = trail_stop(position.current_stop, new_high, r, self._p.trail_r)
+            if candidate > position.current_stop:
+                return self._result(
+                    position, PositionAction.TRAIL, reason="trail_raise",
+                    exit_qty=0, exit_price=None, new_stop=candidate,
+                    new_qty=position.qty_open, new_high=new_high, new_state=PositionState.RUNNER,
+                )
+
+        # 7. nothing fired -> hold (carry forward, high-water may have ticked up)
+        return self._result(
+            position, PositionAction.HOLD, reason="hold",
+            exit_qty=0, exit_price=None, new_stop=position.current_stop,
+            new_qty=position.qty_open, new_high=new_high, new_state=position.state,
+        )
+
+    def _result(
+        self,
+        position: Position,
+        action: PositionAction,
+        *,
+        reason: str,
+        exit_qty: int,
+        exit_price: float | None,
+        new_stop: float,
+        new_qty: int,
+        new_high: float,
+        new_state: PositionState,
+    ) -> ManageResult:
+        result = ManageResult(
+            run_id=position.run_id,
+            evaluated_at_utc=utc_now_iso(),
+            symbol=position.symbol,
+            action=action,
+            reason=reason,
+            exit_qty=exit_qty,
+            exit_price=exit_price,
+            new_stop_loss=new_stop,
+            new_qty_open=new_qty,
+            new_high_water=new_high,
+            new_state=new_state,
+        )
+        log.info("position_action", extra=result.to_dict())
+        return result
