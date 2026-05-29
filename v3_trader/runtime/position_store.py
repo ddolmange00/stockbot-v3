@@ -1,0 +1,261 @@
+"""Durable runtime-state store + boot-rehydrate plan (Phase 5D-2b-3, S0).
+
+WHY THIS EXISTS (the safety foundation for the synthetic stop):
+KIS 모의투자 has NO broker-resident stop order (verified 5 ways — memory
+project-b3-3-design-blockers), so V3's protective stop is a SYNTHETIC software stop
+enforced by PositionManager on each poll. A software stop dies with the process.
+The single most important safety property is therefore that a RESTART RE-ARMS
+protection rather than silently abandoning held inventory. That requires two durable
+facts to survive a crash/restart:
+
+  1. the bot's managed open Positions (so each can be re-adopted and its synthetic
+     stop re-armed), and
+  2. the operator's DECLARED-EXTERNAL symbols (manual holdings like 빙그레 that must
+     be quarantined, never auto-managed and never halted on).
+
+This module persists both atomically to the mode partition and, at boot, reconciles
+the persisted set against the live broker balance into a RehydratePlan. The plan's
+governing rule is fail-CLOSED: a held symbol is NEVER silently ignored. It is either
+re-adopted (balance matches), clamped+blocked / surplus-blocked (balance diverges),
+dropped (balance flat), quarantined (operator-declared external), or — for any held
+inventory we cannot positively attribute — HALTED for operator triage. A corrupt or
+wrong-version store is NOT treated as a cold boot (which would abandon real positions):
+it raises so the caller halts.
+
+No orders, no network. Pure file I/O + a pure plan function — fully offline-testable.
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from common.utils.atomic_json import read_json_or_none, write_json
+from v3_trader.execution.kis_order_records import Holding
+from v3_trader.position.models import Position, PositionError, PositionState
+
+__all__ = [
+    "RehydratePlan",
+    "RuntimeState",
+    "RuntimeStateStore",
+    "StateStoreError",
+    "build_rehydrate_plan",
+]
+
+_SCHEMA_VERSION = 1
+_STATE_FILENAME = "runtime_state.json"
+
+
+class StateStoreError(Exception):
+    """Raised when the persisted state is present but untrustworthy (fail-closed).
+
+    Distinct from "no state yet" (a cold boot, which is fine and yields an empty
+    state). A corrupt/unparseable/wrong-version file must NOT be mistaken for a cold
+    boot — that would silently abandon real held positions — so it raises and the
+    caller halts for operator triage.
+    """
+
+
+# --------------------------- Position (de)serialization ---------------------------
+# Position has no to_dict/from_dict of its own; we serialize the fields explicitly.
+# Reconstruction goes through Position(...) so its __post_init__ invariants
+# (raise-only stop, per_share_risk == entry-initial_stop, qty bounds) RE-VALIDATE the
+# persisted row — a tampered/corrupt position fails loud rather than loading dangerous state.
+
+def _position_to_dict(p: Position) -> dict[str, object]:
+    return {
+        "run_id": p.run_id,
+        "symbol": p.symbol,
+        "entry_price": p.entry_price,
+        "initial_stop": p.initial_stop,
+        "per_share_risk": p.per_share_risk,
+        "qty_initial": p.qty_initial,
+        "qty_open": p.qty_open,
+        "current_stop": p.current_stop,
+        "high_water_price": p.high_water_price,
+        "state": p.state.value,
+    }
+
+
+def _position_from_dict(d: Mapping[str, object]) -> Position:
+    try:
+        return Position(
+            run_id=str(d["run_id"]),
+            symbol=str(d["symbol"]),
+            entry_price=float(d["entry_price"]),          # type: ignore[arg-type]
+            initial_stop=float(d["initial_stop"]),        # type: ignore[arg-type]
+            per_share_risk=float(d["per_share_risk"]),    # type: ignore[arg-type]
+            qty_initial=int(d["qty_initial"]),            # type: ignore[arg-type]
+            qty_open=int(d["qty_open"]),                  # type: ignore[arg-type]
+            current_stop=float(d["current_stop"]),        # type: ignore[arg-type]
+            high_water_price=float(d["high_water_price"]),  # type: ignore[arg-type]
+            state=PositionState(str(d["state"])),
+        )
+    except (KeyError, TypeError, ValueError, PositionError) as exc:
+        # A persisted position that cannot be reconstructed into a VALID Position is
+        # corruption — fail loud, never load a partial/dangerous position.
+        raise StateStoreError(f"corrupt persisted position: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class RuntimeState:
+    """The durable facts the live loop must survive a restart with."""
+
+    positions: dict[str, Position]      # bot-managed OPEN positions, keyed by symbol
+    declared_external: frozenset[str]   # operator-declared manual holdings (quarantine)
+
+    @staticmethod
+    def empty() -> RuntimeState:
+        return RuntimeState(positions={}, declared_external=frozenset())
+
+
+class RuntimeStateStore:
+    """Atomically persists + loads the live loop's durable state under the mode partition."""
+
+    def __init__(self, state_dir: str | Path) -> None:
+        self._path = Path(state_dir) / _STATE_FILENAME
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def save(self, state: RuntimeState) -> None:
+        """Atomically persist the current managed positions + external declarations."""
+        write_json(
+            self._path,
+            {
+                "version": _SCHEMA_VERSION,
+                "positions": {
+                    sym: _position_to_dict(p) for sym, p in state.positions.items()
+                },
+                "declared_external": sorted(state.declared_external),
+            },
+        )
+
+    def load(self) -> RuntimeState:
+        """Load durable state. Absent file -> empty (cold boot). Corrupt/wrong-version -> raise.
+
+        The absent/corrupt distinction is the crux: an absent file is a legitimate cold
+        boot (no positions yet); a corrupt or wrong-version file is NOT a cold boot and
+        must not be silently treated as 'no positions' (that abandons real inventory).
+        """
+        try:
+            data = read_json_or_none(self._path)
+        except json.JSONDecodeError as exc:
+            # corrupt JSON is NOT a cold boot — fail loud so the caller halts.
+            raise StateStoreError(f"state file is not valid JSON ({self._path}): {exc}") from exc
+        if data is None:
+            return RuntimeState.empty()  # cold boot: no state file yet
+        if not isinstance(data, dict):
+            raise StateStoreError(f"state file is not a JSON object: {self._path}")
+        version = data.get("version")
+        if version != _SCHEMA_VERSION:
+            raise StateStoreError(
+                f"state schema version {version!r} != expected {_SCHEMA_VERSION} "
+                f"({self._path}) — refusing to boot on an unrecognized state file"
+            )
+        raw_positions = data.get("positions")
+        if not isinstance(raw_positions, dict):
+            raise StateStoreError(f"state 'positions' is not an object: {self._path}")
+        positions: dict[str, Position] = {}
+        for sym, row in raw_positions.items():
+            if not isinstance(row, dict):
+                raise StateStoreError(f"position row for {sym!r} is not an object")
+            pos = _position_from_dict(row)
+            if pos.symbol != sym:
+                raise StateStoreError(
+                    f"position key {sym!r} != row symbol {pos.symbol!r} (corrupt store)"
+                )
+            positions[sym] = pos
+        raw_external = data.get("declared_external", [])
+        if not isinstance(raw_external, list):
+            raise StateStoreError(f"state 'declared_external' is not a list: {self._path}")
+        declared = frozenset(str(s) for s in raw_external)
+        return RuntimeState(positions=positions, declared_external=declared)
+
+
+# --------------------------- boot-rehydrate plan ---------------------------
+
+
+@dataclass(frozen=True)
+class RehydratePlan:
+    """How to reconcile persisted managed positions against the live broker balance at boot.
+
+    Fail-closed: every held symbol lands in exactly one bucket; none is silently ignored.
+    """
+
+    re_adopt: tuple[Position, ...]                  # balance qty == managed qty_open -> resume + re-arm stop
+    clamp_and_block: tuple[tuple[str, int], ...]    # balance < managed (shares sold under us) -> clamp + block + alert
+    surplus_block: tuple[tuple[str, int], ...]      # balance > managed (extra on a bot symbol) -> block + alert
+    drop: tuple[str, ...]                           # managed but balance flat -> position is gone, drop
+    halt_unattributable: tuple[str, ...]            # held inventory, neither managed nor declared-external -> HALT
+    quarantine_external: tuple[str, ...]            # operator-declared external holding -> quarantine (never auto-managed)
+
+    @property
+    def requires_halt(self) -> bool:
+        """True if any held inventory cannot be positively attributed -> operator triage."""
+        return bool(self.halt_unattributable)
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "re_adopt": [p.symbol for p in self.re_adopt],
+            "clamp_and_block": [list(t) for t in self.clamp_and_block],
+            "surplus_block": [list(t) for t in self.surplus_block],
+            "drop": list(self.drop),
+            "halt_unattributable": list(self.halt_unattributable),
+            "quarantine_external": list(self.quarantine_external),
+        }
+
+
+def build_rehydrate_plan(
+    state: RuntimeState,
+    holdings: Iterable[Holding],
+) -> RehydratePlan:
+    """Reconcile persisted managed positions against the live balance. Pure.
+
+    Governing rule (fail-closed): a held symbol is NEVER silently ignored.
+      * managed + balance == qty_open      -> re_adopt (resume management, re-arm stop)
+      * managed + 0 < balance < qty_open   -> clamp_and_block (shares left from under us)
+      * managed + balance > qty_open       -> surplus_block (unexplained extra)
+      * managed + balance == 0             -> drop (position is flat)
+      * held, not managed, declared-external -> quarantine_external (e.g. 빙그레)
+      * held, not managed, NOT declared      -> halt_unattributable (could be a crash-window
+                                                bot fill or an undeclared manual buy; HALT)
+    """
+    holding_qty = {h.symbol: h.qty for h in holdings}
+
+    re_adopt: list[Position] = []
+    clamp_and_block: list[tuple[str, int]] = []
+    surplus_block: list[tuple[str, int]] = []
+    drop: list[str] = []
+
+    for sym, pos in state.positions.items():
+        bq = holding_qty.get(sym, 0)
+        if bq == 0:
+            drop.append(sym)
+        elif bq == pos.qty_open:
+            re_adopt.append(pos)
+        elif bq < pos.qty_open:
+            clamp_and_block.append((sym, bq))
+        else:  # bq > pos.qty_open
+            surplus_block.append((sym, bq))
+
+    quarantine_external: list[str] = []
+    halt_unattributable: list[str] = []
+    for sym in holding_qty:
+        if sym in state.positions:
+            continue  # already handled above
+        if sym in state.declared_external:
+            quarantine_external.append(sym)
+        else:
+            halt_unattributable.append(sym)
+
+    return RehydratePlan(
+        re_adopt=tuple(re_adopt),
+        clamp_and_block=tuple(sorted(clamp_and_block)),
+        surplus_block=tuple(sorted(surplus_block)),
+        drop=tuple(sorted(drop)),
+        halt_unattributable=tuple(sorted(halt_unattributable)),
+        quarantine_external=tuple(sorted(quarantine_external)),
+    )

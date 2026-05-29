@@ -1,0 +1,180 @@
+"""Tests for the durable runtime-state store + boot-rehydrate plan
+(v3_trader/runtime/position_store.py, Phase 5D-2b-3 S0).
+
+The safety property under test: a restart never silently abandons held inventory.
+Every held symbol lands in exactly one rehydrate bucket; a corrupt store fails loud
+rather than masquerading as a cold boot.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from v3_trader.execution.kis_order_records import Holding
+from v3_trader.position.models import Position, PositionState
+from v3_trader.runtime.position_store import (
+    RuntimeState,
+    RuntimeStateStore,
+    StateStoreError,
+    build_rehydrate_plan,
+)
+
+BINGGRAE = "005180"
+
+
+def _position(symbol: str = "000660", *, qty_open: int = 10, qty_initial: int = 10) -> Position:
+    # entry 72600, stop 70000 -> per_share_risk 2600 (== entry - initial_stop, required)
+    return Position(
+        run_id="paper-20260529060000-ab12",
+        symbol=symbol,
+        entry_price=72600.0,
+        initial_stop=70000.0,
+        per_share_risk=2600.0,
+        qty_initial=qty_initial,
+        qty_open=qty_open,
+        current_stop=70000.0,
+        high_water_price=72600.0,
+        state=PositionState.INITIAL_RISK,
+    )
+
+
+def _holding(symbol: str, qty: int) -> Holding:
+    return Holding(symbol=symbol, qty=qty, avg_price=72600.0, current_price=72600.0)
+
+
+# --------------------------- store round-trip ---------------------------
+
+
+def test_save_load_round_trip(tmp_path):
+    store = RuntimeStateStore(tmp_path)
+    state = RuntimeState(
+        positions={"000660": _position("000660")},
+        declared_external=frozenset({BINGGRAE}),
+    )
+    store.save(state)
+    loaded = store.load()
+    assert set(loaded.positions) == {"000660"}
+    p = loaded.positions["000660"]
+    assert p.entry_price == pytest.approx(72600.0)
+    assert p.per_share_risk == pytest.approx(2600.0)
+    assert p.qty_open == 10
+    assert p.state is PositionState.INITIAL_RISK
+    assert loaded.declared_external == frozenset({BINGGRAE})
+
+
+def test_cold_boot_absent_file_is_empty(tmp_path):
+    # absent state file is a legitimate cold boot, not an error
+    store = RuntimeStateStore(tmp_path)
+    loaded = store.load()
+    assert loaded.positions == {}
+    assert loaded.declared_external == frozenset()
+
+
+def test_corrupt_file_is_fail_loud_not_cold_boot(tmp_path):
+    store = RuntimeStateStore(tmp_path)
+    store.path.write_text("{ this is not json", encoding="utf-8")
+    with pytest.raises(StateStoreError):
+        store.load()
+
+
+def test_wrong_version_refuses_to_boot(tmp_path):
+    store = RuntimeStateStore(tmp_path)
+    store.path.write_text(json.dumps({"version": 999, "positions": {}}), encoding="utf-8")
+    with pytest.raises(StateStoreError):
+        store.load()
+
+
+def test_corrupt_position_row_fails_loud(tmp_path):
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(positions={"000660": _position()}, declared_external=frozenset()))
+    # tamper: widen the stop above entry -> Position.__post_init__ would reject -> StateStoreError
+    raw = json.loads(store.path.read_text())
+    raw["positions"]["000660"]["initial_stop"] = 99999.0
+    store.path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(StateStoreError):
+        store.load()
+
+
+def test_key_symbol_mismatch_is_corruption(tmp_path):
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(positions={"000660": _position()}, declared_external=frozenset()))
+    raw = json.loads(store.path.read_text())
+    raw["positions"]["999999"] = raw["positions"].pop("000660")  # key no longer matches row symbol
+    store.path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(StateStoreError):
+        store.load()
+
+
+# --------------------------- rehydrate plan ---------------------------
+
+
+def test_rehydrate_re_adopt_when_balance_matches(tmp_path):
+    state = RuntimeState(positions={"000660": _position(qty_open=10)}, declared_external=frozenset())
+    plan = build_rehydrate_plan(state, [_holding("000660", 10)])
+    assert [p.symbol for p in plan.re_adopt] == ["000660"]
+    assert plan.clamp_and_block == () and plan.surplus_block == () and plan.drop == ()
+    assert plan.requires_halt is False
+
+
+def test_rehydrate_clamp_when_balance_short(tmp_path):
+    # balance shows fewer shares than managed -> someone sold from under us
+    state = RuntimeState(positions={"000660": _position(qty_open=10)}, declared_external=frozenset())
+    plan = build_rehydrate_plan(state, [_holding("000660", 6)])
+    assert plan.clamp_and_block == (("000660", 6),)
+    assert plan.re_adopt == ()
+
+
+def test_rehydrate_surplus_block_when_balance_over(tmp_path):
+    state = RuntimeState(positions={"000660": _position(qty_open=10)}, declared_external=frozenset())
+    plan = build_rehydrate_plan(state, [_holding("000660", 15)])
+    assert plan.surplus_block == (("000660", 15),)
+    assert plan.re_adopt == ()
+
+
+def test_rehydrate_drop_when_balance_flat(tmp_path):
+    # we believed we held it; balance shows nothing -> it is flat, drop it
+    state = RuntimeState(positions={"000660": _position()}, declared_external=frozenset())
+    plan = build_rehydrate_plan(state, [])
+    assert plan.drop == ("000660",)
+    assert plan.re_adopt == ()
+
+
+def test_rehydrate_quarantine_declared_external(tmp_path):
+    # 빙그레: operator-declared external holding, not managed -> quarantine, NOT halt
+    state = RuntimeState(positions={}, declared_external=frozenset({BINGGRAE}))
+    plan = build_rehydrate_plan(state, [_holding(BINGGRAE, 1)])
+    assert plan.quarantine_external == (BINGGRAE,)
+    assert plan.halt_unattributable == ()
+    assert plan.requires_halt is False
+
+
+def test_rehydrate_halt_on_unattributable_holding(tmp_path):
+    # held inventory that is neither bot-managed nor declared-external -> HALT for triage
+    state = RuntimeState(positions={}, declared_external=frozenset())
+    plan = build_rehydrate_plan(state, [_holding("000660", 5)])
+    assert plan.halt_unattributable == ("000660",)
+    assert plan.requires_halt is True
+
+
+def test_rehydrate_mixed_scenario(tmp_path):
+    # managed match + declared-external quarantine + unattributable halt, all at once
+    state = RuntimeState(
+        positions={"000660": _position("000660", qty_open=10)},
+        declared_external=frozenset({BINGGRAE}),
+    )
+    plan = build_rehydrate_plan(
+        state,
+        [_holding("000660", 10), _holding(BINGGRAE, 1), _holding("035720", 3)],
+    )
+    assert [p.symbol for p in plan.re_adopt] == ["000660"]
+    assert plan.quarantine_external == (BINGGRAE,)
+    assert plan.halt_unattributable == ("035720",)
+    assert plan.requires_halt is True
+
+
+def test_rehydrate_plan_to_dict_serializable(tmp_path):
+    state = RuntimeState(positions={"000660": _position()}, declared_external=frozenset())
+    plan = build_rehydrate_plan(state, [_holding("000660", 10)])
+    blob = json.dumps(plan.to_dict())  # must be JSON-serializable for logging
+    assert "000660" in blob
