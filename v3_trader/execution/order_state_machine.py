@@ -287,6 +287,12 @@ class OrderStateMachine:
         with self._registry_lock:
             return tuple(r for r in self._orders.values() if r.symbol == symbol)
 
+    def all_orders(self) -> tuple[OrderRecord, ...]:
+        """Consistent snapshot of every tracked order. Used by the reconciler (5C) to sweep the
+        full local book against a broker poll. Read-only; takes the registry lock."""
+        with self._registry_lock:
+            return tuple(self._orders.values())
+
     def symbols_blocking_new_orders(self) -> frozenset[str]:
         """Symbols with an order in a fate-uncertain or halted state (UNKNOWN / FAILED_SAFE).
         The ProtectiveOrderManager/Reconciler (5C) gates new entries on this set."""
