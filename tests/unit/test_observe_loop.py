@@ -2,8 +2,9 @@
 
 Drives observe_once / run_observe_loop against a MockTransport that serves the real
 KIS paper endpoints (token / balance / price / orderbook). The balance fixture is the
-live-confirmed 빙그레 (005180) 1-share holding. The invariant under test throughout:
-the observe pass submits NO orders and quarantines the manual external position.
+live-confirmed 빙그레 (005180) 1-share holding. Invariants under test: the observe pass
+submits NO orders, quarantines the manual external position, and dry-runs the real
+activation + watcher path on live prices without ordering.
 """
 from __future__ import annotations
 
@@ -13,6 +14,11 @@ from pathlib import Path
 import httpx
 import pytest
 
+from common.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
 from common.utils.env_loader import Settings
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_order_records import BalanceParseError
@@ -43,6 +49,20 @@ _BOOK = {"rt_cd": "0", "output1": {"bidp1": "72500", "askp1": "72600"}}
 
 def _balance_fixture() -> dict:
     return json.loads((_FIXTURES / "inquire_balance_with_holding.json").read_text())
+
+
+def _candidate(symbol: str = "000660", *, orb_high: float = 72000.0) -> CandidateItem:
+    """An INTRADAY_ORB candidate. orb_high below the live price (72600) makes the watcher
+    fire IMMEDIATE; above it leaves the watcher in WATCH. rvol_confirm is the only
+    activation gate (and has no live producer, so activation stays unmet)."""
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=orb_high, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+    )
 
 
 def _settings(tmp_path, **overrides):
@@ -94,7 +114,7 @@ def test_observe_pass_reads_holding_and_quarantines_external(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = build_observe_runtime(rt)
-        report = observe_once(rt, obs, candidate_symbols=["000660"])
+        report = observe_once(rt, obs, candidates=[_candidate()])
 
     assert report.auth_ok is True
     assert report.orders_submitted == 0
@@ -112,7 +132,7 @@ def test_observe_no_local_orders_reconciles_clean(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = build_observe_runtime(rt)
-        report = observe_once(rt, obs, candidate_symbols=["000660"])
+        report = observe_once(rt, obs, candidates=[_candidate()])
     # empty OSM -> no per-order views -> reconciler sweep is benign/empty
     assert report.reconcile_findings == ()
     assert report.blocked_symbols == frozenset()
@@ -122,7 +142,7 @@ def test_observe_snapshots_held_and_candidate(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = build_observe_runtime(rt)
-        report = observe_once(rt, obs, candidate_symbols=["000660"])
+        report = observe_once(rt, obs, candidates=[_candidate()])
     # both the held symbol and the candidate get a live snapshot
     assert set(report.snapshots) == {BINGGRAE, "000660"}
     snap = report.snapshots[BINGGRAE]
@@ -134,7 +154,7 @@ def test_observe_gate_allows_clean_candidate(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = build_observe_runtime(rt)
-        report = observe_once(rt, obs, candidate_symbols=["000660"])
+        report = observe_once(rt, obs, candidates=[_candidate()])
     decision = report.gate_decisions["000660"]
     assert decision.allowed is True
     assert decision.reasons == ()
@@ -145,7 +165,7 @@ def test_observe_gate_blocks_external_candidate(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = build_observe_runtime(rt)
-        report = observe_once(rt, obs, candidate_symbols=[BINGGRAE])
+        report = observe_once(rt, obs, candidates=[_candidate(BINGGRAE)])
     decision = report.gate_decisions[BINGGRAE]
     assert decision.allowed is False
     assert "external_position" in decision.reasons
@@ -156,7 +176,7 @@ def test_observe_gate_blocks_on_kill_switch(tmp_path):
     with http:
         obs = build_observe_runtime(rt)
         report = observe_once(
-            rt, obs, candidate_symbols=["000660"], kill_switch_active=True
+            rt, obs, candidates=[_candidate()], kill_switch_active=True
         )
     decision = report.gate_decisions["000660"]
     assert decision.allowed is False
@@ -168,12 +188,58 @@ def test_observe_gate_blocks_on_protective_blocked(tmp_path):
     with http:
         obs = build_observe_runtime(rt)
         report = observe_once(
-            rt, obs, candidate_symbols=["000660"], protective_blocked=["000660"]
+            rt, obs, candidates=[_candidate()], protective_blocked=["000660"]
         )
     decision = report.gate_decisions["000660"]
     assert decision.allowed is False
     assert "symbol_blocked" in decision.reasons
     assert "000660" in report.blocked_symbols
+
+
+# --------------------------- entry dry-run ---------------------------
+
+
+def test_entry_dry_run_evaluates_activation_and_watcher(tmp_path):
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)
+        # orb_high below the live price -> the watcher fires IMMEDIATE on real data
+        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)])
+    row = report.entry_evals["000660"]
+    assert row.trigger_intent == "immediate"            # watcher fired on live price
+    assert row.activated is False                       # no live rvol producer -> not activated
+    assert "rvol_confirm" in row.unmet                  # the honest blocker surfaces
+    assert row.gate_allowed is True
+    assert row.would_trigger is False                   # precursors NOT all aligned (activation)
+
+
+def test_entry_dry_run_watch_when_price_below_trigger(tmp_path):
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)
+        # orb_high above the live price (72600) -> watcher stays in WATCH
+        report = observe_once(rt, obs, candidates=[_candidate(orb_high=73000.0)])
+    assert report.entry_evals["000660"].trigger_intent == "watch"
+
+
+def test_entry_dry_run_skipped_when_no_snapshot(tmp_path):
+    # price endpoint returns an empty output -> feed yields no snapshot -> dry-run skipped
+    rt, http = _runtime(tmp_path, _router(price={"rt_cd": "0", "output": {}}))
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(rt, obs, candidates=[_candidate()])
+    assert report.snapshots["000660"] is None
+    assert "000660" not in report.entry_evals
+
+
+def test_entry_dry_run_in_redacted_summary(tmp_path):
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(rt, obs, candidates=[_candidate()])
+    red = report.redacted()
+    assert "entry_evals" in red
+    assert "000660" in red["entry_evals"]
 
 
 # --------------------------- fail-fast / fail-loud ---------------------------
@@ -183,7 +249,7 @@ def test_observe_auth_failure_is_fail_fast(tmp_path):
     rt, http = _runtime(tmp_path, _router(token_status=500))
     with http, pytest.raises(KisAuthError):
         obs = build_observe_runtime(rt)
-        observe_once(rt, obs, candidate_symbols=["000660"])
+        observe_once(rt, obs, candidates=[_candidate()])
 
 
 def test_observe_unparseable_balance_is_fail_loud(tmp_path):
@@ -192,7 +258,7 @@ def test_observe_unparseable_balance_is_fail_loud(tmp_path):
     rt, http = _runtime(tmp_path, _router(balance=bad))
     with http, pytest.raises(BalanceParseError):
         obs = build_observe_runtime(rt)
-        observe_once(rt, obs, candidate_symbols=["000660"])
+        observe_once(rt, obs, candidates=[_candidate()])
 
 
 # --------------------------- structural / loop ---------------------------
@@ -211,7 +277,7 @@ def test_observe_redacted_has_no_secret(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:
         obs = build_observe_runtime(rt)
-        report = observe_once(rt, obs, candidate_symbols=["000660"])
+        report = observe_once(rt, obs, candidates=[_candidate()])
     blob = str(report.redacted())
     assert rt.config.app_key not in blob
     assert rt.config.app_secret not in blob
@@ -225,7 +291,7 @@ def test_run_observe_loop_bounded_passes(tmp_path):
     with http:
         obs = build_observe_runtime(rt)
         reports = run_observe_loop(
-            rt, obs, candidate_symbols=["000660"],
+            rt, obs, candidates=[_candidate()],
             max_passes=2, interval_sec=3.0, sleep_fn=sleeps.append,
         )
     assert len(reports) == 2
@@ -240,7 +306,7 @@ def test_run_observe_loop_rereads_kill_switch(tmp_path):
     with http:
         obs = build_observe_runtime(rt)
         reports = run_observe_loop(
-            rt, obs, candidate_symbols=["000660"],
+            rt, obs, candidates=[_candidate()],
             kill_switch_active=lambda: next(flips),
             max_passes=2, sleep_fn=lambda _s: None,
         )

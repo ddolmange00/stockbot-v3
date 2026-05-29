@@ -41,10 +41,17 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from common.contracts.candidate_schema import CandidateItem
 from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import utc_now_iso
+from v3_trader.activation.activation_engine import ActivationEngine
+from v3_trader.activation.conditions import build_default_conditions
+from v3_trader.activation.defaults import DEFAULT_CORROBORATION_MAP
+from v3_trader.activation.models import ActivationContext
+from v3_trader.activation.rvol_band import RvolBandClassifier
+from v3_trader.entry.entry_decider import TriggerIntent
 from v3_trader.execution.entry_gate import (
     GateAction,
     GateDecision,
@@ -59,7 +66,18 @@ from v3_trader.execution.order_reconciler import ReconcileFinding, Reconciler
 from v3_trader.execution.order_state_machine import OrderStateMachine
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
 from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
+from v3_trader.loop.signals_assembler import assemble_signals
 from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
+from v3_trader.watch.watcher import Watcher
+
+# Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
+# producer for KIS yet, so the dry-run feeds raw_rvol=0.0 exactly as the loop's
+# NullIndicatorFeed would — activation then honestly reports rvol_confirm as unmet rather
+# than fabricating a band. The dry-run's value is the WATCHER firing on live prices.
+_DRY_RUN_TIER = "large"
+_DRY_RUN_RAW_RVOL = 0.0
+_TRIGGERING_INTENTS = frozenset({TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT})
+_RVOL_BAND_LOG_NAME = "rvol_band_log.jsonl"
 
 log = get_logger(__name__)
 
@@ -74,6 +92,42 @@ class ObserveRuntime:
     feed: DataFeedProtocol
     osm: OrderStateMachine
     reconciler: Reconciler
+    activation: ActivationEngine
+    watcher: Watcher
+
+
+@dataclass(frozen=True)
+class EntryEvalRow:
+    """One candidate's no-order entry dry-run on live prices.
+
+    Runs the real activation + watcher path so we can verify, before any autonomous order,
+    that the live snapshot actually drives the decision precursors — the watcher firing on
+    real key-level crosses (the V2 vwap-field-name class of bug would surface here as a
+    watcher that never triggers). ``would_trigger`` means all precursors aligned (activated
+    AND a fillable trigger AND the gate open); it is NOT a claim an order was or would be
+    placed — sizing/risk are not run here (no live RVOL/ATR producer yet).
+    """
+
+    symbol: str
+    activation_state: str
+    activated: bool
+    unmet: tuple[str, ...]          # conditions blocking activation (incl. rvol_confirm)
+    trigger_intent: str
+    limit_price: float | None
+    gate_allowed: bool
+    would_trigger: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "symbol": self.symbol,
+            "activation_state": self.activation_state,
+            "activated": self.activated,
+            "unmet": list(self.unmet),
+            "trigger_intent": self.trigger_intent,
+            "limit_price": self.limit_price,
+            "gate_allowed": self.gate_allowed,
+            "would_trigger": self.would_trigger,
+        }
 
 
 @dataclass(frozen=True)
@@ -88,6 +142,7 @@ class ObserveReport:
     blocked_symbols: frozenset[str]
     snapshots: dict[str, PriceSnapshot | None]
     gate_decisions: dict[str, GateDecision]
+    entry_evals: dict[str, EntryEvalRow]
     orders_submitted: int = 0  # structural: this module has no order client
 
     def redacted(self) -> dict[str, object]:
@@ -102,6 +157,7 @@ class ObserveReport:
             "priced_symbols": sorted(s for s, snap in self.snapshots.items() if snap is not None),
             "unpriced_symbols": sorted(s for s, snap in self.snapshots.items() if snap is None),
             "gate": {s: d.to_dict() for s, d in self.gate_decisions.items()},
+            "entry_evals": {s: r.to_dict() for s, r in self.entry_evals.items()},
             "reconcile": [f.to_dict() for f in self.reconcile_findings],
         }
 
@@ -125,14 +181,26 @@ def build_observe_runtime(
     feed = KisDataFeed(client, with_depth=with_depth)
     osm = OrderStateMachine()
     reconciler = Reconciler(osm, finding_sink=finding_sink)
-    return ObserveRuntime(client=client, feed=feed, osm=osm, reconciler=reconciler)
+    # Entry dry-run collaborators (pure). The rvol band classifier only READS its log to
+    # derive thresholds (classify(), not record()), so the dry-run writes nothing here; an
+    # empty/short log simply yields the fallback thresholds.
+    activation = ActivationEngine(
+        RvolBandClassifier(runtime.partition.log_dir / _RVOL_BAND_LOG_NAME),
+        build_default_conditions(),
+        DEFAULT_CORROBORATION_MAP,
+    )
+    watcher = Watcher()
+    return ObserveRuntime(
+        client=client, feed=feed, osm=osm, reconciler=reconciler,
+        activation=activation, watcher=watcher,
+    )
 
 
 def observe_once(
     runtime: LiveRuntime,
     obs: ObserveRuntime,
     *,
-    candidate_symbols: Sequence[str] = (),
+    candidates: Sequence[CandidateItem] = (),
     kill_switch_active: bool = False,
     protective_blocked: Iterable[str] = (),
     bot_owned_symbols: Iterable[str] = (),
@@ -144,6 +212,8 @@ def observe_once(
     propagate — an observe pass that cannot authenticate or cannot trust the balance must
     surface loudly rather than press on with fabricated state.
     """
+    candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
+
     # 1. AUTH PROBE — fail-fast before any balance/quote logic. Shares the token manager
     #    the client's transport uses, so this is the single real issuance for the pass.
     runtime.token_manager.token()
@@ -161,7 +231,7 @@ def observe_once(
     blocked = union_blocked_symbols(obs.reconciler.symbols_blocked(), protective_blocked)
 
     # 5. SNAPSHOTS — held + candidate symbols (dedup, stable order). None = transient gap.
-    watch = list(dict.fromkeys([h.symbol for h in holdings] + list(candidate_symbols)))
+    watch = list(dict.fromkeys([h.symbol for h in holdings] + candidate_symbols))
     snapshots: dict[str, PriceSnapshot | None] = {s: obs.feed.get_snapshot(s) for s in watch}
 
     # 6. GATE — observe only. The decision is recorded, never acted on (no order client).
@@ -176,6 +246,17 @@ def observe_once(
         for s in candidate_symbols
     }
 
+    # 7. ENTRY DRY-RUN — run the real activation + watcher on live prices (no order). Skips a
+    #    candidate with no usable snapshot (transient gap) — cannot evaluate without a price.
+    entry_evals: dict[str, EntryEvalRow] = {}
+    for candidate in candidates:
+        snap = snapshots.get(candidate.symbol)
+        if snap is None or not snap.has_finite_price():
+            continue
+        entry_evals[candidate.symbol] = _dry_run_entry(
+            obs, candidate, snap, gate_decisions[candidate.symbol].allowed
+        )
+
     report = ObserveReport(
         run_id=runtime.run_id,
         auth_ok=True,
@@ -185,16 +266,54 @@ def observe_once(
         blocked_symbols=blocked,
         snapshots=snapshots,
         gate_decisions=gate_decisions,
+        entry_evals=entry_evals,
     )
     log.info("observe_pass", extra={"observe": report.redacted()})
     return report
+
+
+def _dry_run_entry(
+    obs: ObserveRuntime,
+    candidate: CandidateItem,
+    snapshot: PriceSnapshot,
+    gate_allowed: bool,
+) -> EntryEvalRow:
+    """Evaluate the activation + watcher precursors for one candidate on a live snapshot.
+
+    No sizing/risk/order — raw_rvol is the honest no-producer 0.0 (mirrors NullIndicatorFeed),
+    so activation surfaces rvol_confirm as unmet rather than fabricating a band. The watcher
+    intent IS live and meaningful (real price vs the candidate's key levels).
+    """
+    primary_type = candidate.candidate_types[0] if candidate.candidate_types else ""
+    activation = obs.activation.evaluate(
+        ActivationContext(
+            symbol=candidate.symbol,
+            candidate_type=primary_type,
+            activation_required=candidate.activation_required,
+            raw_rvol=_DRY_RUN_RAW_RVOL,
+            signals=assemble_signals(candidate, snapshot),
+            tier=_DRY_RUN_TIER,
+        )
+    )
+    watch = obs.watcher.evaluate(candidate, snapshot)
+    triggering = watch.intent in _TRIGGERING_INTENTS
+    return EntryEvalRow(
+        symbol=candidate.symbol,
+        activation_state=activation.state.value,
+        activated=activation.activated,
+        unmet=activation.unmet,
+        trigger_intent=watch.intent.value,
+        limit_price=watch.limit_price,
+        gate_allowed=gate_allowed,
+        would_trigger=activation.activated and triggering and gate_allowed,
+    )
 
 
 def run_observe_loop(
     runtime: LiveRuntime,
     obs: ObserveRuntime,
     *,
-    candidate_symbols: Sequence[str] = (),
+    candidates: Sequence[CandidateItem] = (),
     kill_switch_active: Callable[[], bool] = lambda: False,
     protective_blocked: Callable[[], Iterable[str]] = tuple,
     bot_owned_symbols: Callable[[], Iterable[str]] = tuple,
@@ -214,7 +333,7 @@ def run_observe_loop(
             observe_once(
                 runtime,
                 obs,
-                candidate_symbols=candidate_symbols,
+                candidates=candidates,
                 kill_switch_active=kill_switch_active(),
                 protective_blocked=protective_blocked(),
                 bot_owned_symbols=bot_owned_symbols(),
@@ -230,12 +349,12 @@ def run_observe_loop(
 # ------------------------------- entrypoint -------------------------------
 
 
-def _load_candidate_symbols(settings: Settings) -> list[str]:
-    """Read accepted candidate symbols from shared/candidates (read-only).
+def _load_candidates(settings: Settings) -> list[CandidateItem]:
+    """Read accepted candidates from shared/candidates (read-only).
 
-    Reuses the intake's market filter + market-local trading date so the observe gate
-    sees the same candidates the trader would. Any load problem is non-fatal: the held
-    symbols are still observed, the gate simply has no candidates this run.
+    Reuses the intake's market filter + market-local trading date so the observe gate +
+    entry dry-run see the same candidates the trader would. Any load problem is non-fatal:
+    the held symbols are still observed, the gate/dry-run simply have no candidates this run.
     """
     # imported lazily to avoid coupling module import to the intake entrypoint
     from v3_trader.candidate_loader import load_report
@@ -246,7 +365,7 @@ def _load_candidate_symbols(settings: Settings) -> list[str]:
     report = load_report(
         candidates_dir, today=expected_trading_date(markets), markets=markets
     )
-    return [c.symbol for cf in report.accepted for c in cf.candidates]
+    return [c for cf in report.accepted for c in cf.candidates]
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -294,7 +413,7 @@ def main(argv: list[str] | None = None) -> None:
     run_observe_loop(
         runtime,
         obs,
-        candidate_symbols=_load_candidate_symbols(settings),
+        candidates=_load_candidates(settings),
         max_passes=args.max_passes,
         interval_sec=args.interval,
     )
