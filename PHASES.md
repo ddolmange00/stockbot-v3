@@ -276,7 +276,7 @@
 - [x] tests/unit/test_dashboard_routes.py — 17건 (offline fallback / populated / corrupt resilience / log merge / alert 도출 / read-only POST 405). 전부 tmp_path, shared/ 미접촉
 
 ### 서브 에이전트
-- **UI/Browser Reviewer** — 부팅 스모크 통과(TestClient: status 200/offline, index 200, POST 405). index.html은 Launch preview 패널에 렌더 확인
+- **UI/Browser Reviewer** — ✅ 실브라우저 렌더 검증 완료(2026-05-29). uvicorn 가동 + 임시 상태 디렉터리(shared/ 미접촉)로 3가지 JS 경로 모두 실행 확인: (1) populated — status bar/positions(R 2자리·색상)/watchlist/orders/events(4로그 newest-first 병합) 페인트 (2) alerts — kill_switch state에서 critical(red)/warning(amber) 스타일링 (3) offline — 상태파일 삭제 시 "loop NOT running"+빈 placeholder. 6 GET fetch 전부 200, console error/warn 0, POST 0(read-only). TestClient는 JS 미실행이라 별도 브라우저 검증 필요했음
 
 ### 발견 (별도 태스크로 분리)
 - ⚠️ `common/utils/logging.py` JsonFormatter 버그(pre-existing, 전 프로세스 영향): (1) extra-key 계산이 클래스 __dict__와 diff해 표준 필드(args/pathname/process 등)가 전부 JSON 라인에 누출 (2) json.dumps에 default= 없어 non-serializable arg(httpx URL 등)에 크래시. 대시보드 기능엔 무해(TestClient 전용 경로, uvicorn 본번엔 httpx 클라 없음)하나 cross-cutting 정정 필요 → Phase 5/별도 세션
