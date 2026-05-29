@@ -67,3 +67,16 @@ class KillSwitch:
             return json.loads(self._path.read_text()).get("reason")
         except (json.JSONDecodeError, OSError):
             return None
+
+
+def read_active(state_path: Path) -> bool:
+    """Re-read the kill-switch state from disk (fail-safe ACTIVE on unreadable).
+
+    The live loop calls this EACH tick so an externally-flipped switch (an operator file
+    edit, the dashboard, or another component) is observed mid-run. ``KillSwitch`` caches
+    its state at construction and never re-reads it, so a long-lived loop instance would
+    miss an external trip (b3-③ design critique, MAJOR). Constructing a fresh reader each
+    call reuses ``KillSwitch``'s own fail-safe load — an unreadable/corrupt state file is
+    treated as ACTIVE, so a damaged kill switch freezes new entries rather than failing open.
+    """
+    return KillSwitch(state_path).is_active()
