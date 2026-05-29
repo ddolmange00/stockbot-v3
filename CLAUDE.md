@@ -30,10 +30,10 @@
 
 | 항목 | 내용 |
 |---|---|
-| **Phase** | Phase 5 진행중. 5A-1✅ → 5A-2 ✅ 완료(TradingLoop 오케스트레이터 + replay feed + DashboardState 생산자, Risk Reviewer MAJOR 1건 APPLY-NOW 반영: go-flat fill_exit try/except). 분해: 5A-1✅ → 5A-2✅ → 5B(OrderStateMachine) → 5C(Protective+Reconciler) → 5D(KIS broker, ⚠️모의투자 자격증명 필요). Phase 4 ✅ 마감(read-only dashboard, 구조적 read-only POST 405) |
+| **Phase** | Phase 5 진행중. 5A-1✅ → 5A-2✅ → 5B ✅ 완료(OrderStateMachine 13상태+per-symbol lock+optional sink, 외부의존0, Risk Reviewer MAJOR-1 APPLY-NOW 반영: 부분체결-during-pending-cancel/replace가 pending 유지→후속 confirm legal 보존, fail-open 차단). 분해: 5A-1✅ → 5A-2✅ → 5B✅ → 5C(Protective+Reconciler) → 5D(KIS broker, ⚠️모의투자 자격증명 필요). Phase 4 ✅ 마감(read-only dashboard, 구조적 read-only POST 405) |
 | **Python** | 3.11.15 (.venv at /Users/ljm/STOCKBOT_V3/.venv — worktree 밖) |
-| **테스트** | 513 passed, 0 failed, ruff clean. 5A-2 신규 8건(test_trading_loop: 정직 no-entry/full entry/go-flat W2 매도/go-flat 매도실패→CRITICAL UNMANAGED alert/wiring-bug alert-only/TP1→stop-out 멀티틱/dashboard round-trip+watchlist). ⚠️기존 발견 유지: common/utils/logging.py JsonFormatter extra-key 누출+non-serializable arg 크래시(pre-existing, 별도 태스크). ⚠️신규 주의: log extra에 'message' 예약키 금지(LogRecord 덮어쓰기 KeyError) |
-| **다음 우선순위** | (1) 5B OrderStateMachine(13상태+lock, 외부의존0, Risk Reviewer 필수) (2) 5C ProtectiveOrderManager+Reconciler (3) common/utils/logging.py JsonFormatter 버그(분리 태스크) |
+| **테스트** | 542 passed, 0 failed, ruff clean. 5B 신규 29건(test_order_state_machine: 전체 라이프사이클·KIS 즉시체결·부분체결+VWAP·overfill raise·terminal 봉인·cancel/replace 라운드트립·부분체결-during-pending-cancel/replace pending 유지(MAJOR-1 회귀 3건)·mark_unknown+resolve·illegal resolve raise·fail_safe·blocking 집계·200스레드 동시체결 lock 정합). ⚠️기존 발견 유지: common/utils/logging.py JsonFormatter extra-key 누출+non-serializable arg 크래시(pre-existing, 별도 태스크). ⚠️주의: log extra에 'message' 예약키 금지(LogRecord 덮어쓰기 KeyError) |
+| **다음 우선순위** | (1) 5C ProtectiveOrderManager+Reconciler(OSM 의존, broker=최종근거·local=캐시, PROTECTIVE_ORDER_MISSING→신규주문 차단, mismatch→UNKNOWN, Risk Reviewer 필수) (2) 5D KIS paper broker(⚠️모의투자 자격증명 필요, go-flat 부분체결 reconcile + exit-skipped-but-state-advanced 처리) (3) common/utils/logging.py JsonFormatter 버그(분리 태스크) |
 
 ---
 
@@ -87,6 +87,7 @@
 | common/contracts/entry_decision_schema.py | entry_decision.v1 계약 — EntryAction 7종 + 액션별 필드 불변식, run_id provenance | 2026-05-29 |
 | v3_trader/entry/entry_decider.py | EntryDecider — (Activation+Trigger+Risk+Sizing) → EntryDecision 순수 매퍼, TriggerIntent 4종, ENTER_NOW/SMALL 동적 분기, rr_unchecked 다운사이즈 + stop<entry 가드. Risk Reviewer APPLY-WITH-CHANGES 반영 | 2026-05-29 |
 | v3_trader/execution/paper_broker.py | PaperBroker — 결정론적 체결 시뮬(슬리피지 bps + KR 비용: 수수료율 양방향 / 증권거래세 매도 only). fill_entry(BUY)/fill_exit(SELL), LIMIT 무슬리피지, PaperFill provenance. env USD 아티팩트→KR % 모델 정정 | 2026-05-29 |
+| v3_trader/execution/order_state_machine.py | OrderStateMachine — 순수 in-memory 주문 생명주기 SM(외부의존0). 13상태(CREATED~FAILED_SAFE_MODE)+14이벤트, legality 테이블 기반. reject(불법 브로커 메시지, ok=False·무raise) vs raise(배선버그: unknown/중복 id·overfill·미인자). terminal 봉인, FILLED=cum==order_qty only, overfill fail-closed raise, VWAP 누산, RESOLVE는 _RESOLVABLE_TARGETS로 제한, UNKNOWN/FAILED_SAFE_MODE=BLOCKING(symbols_blocking_new_orders). per-symbol lock 직렬화, sink는 lock 해제 후 호출. MAJOR-1: 부분체결-during-pending-cancel/replace는 pending 유지(후속 confirm legal 보존). Risk Reviewer 검증완료 | 2026-05-29 |
 | v3_trader/position/models.py | Position/ManageContext/ManageResult/ManageParams + PositionState(INITIAL_RISK/TP1_LOCKED/RUNNER/EXITED)/PositionAction. finite 가드, raise-only 불변식 검증. DANGER 비영속(per-tick) | 2026-05-29 |
 | v3_trader/position/stop_manager.py | raise_only(불변식 단일 위치) / breakeven_stop / trail_stop — 롱 SL 올리기만 | 2026-05-29 |
 | v3_trader/position/take_profit_manager.py | tp_target(entry+kR) / scale_out_qty(floor·cap, sub-1 금지) | 2026-05-29 |
