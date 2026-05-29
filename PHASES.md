@@ -369,7 +369,9 @@
 ### 고려사항·주의
 - ⚠️ KIS 모의투자는 주문 상태머신 테스트용 — 실전 주문 검증용 아님
 - ⚠️ capability_matrix.py: paper/prod 별로 허용 TR_ID 명시적 분리
-- ⚠️ rate_limiter: KIS API 초당 20건 제한 엄수
+- ⚠️ **TR_ID 환경별 분기 필수**: 같은 기능도 실전/모의 TR_ID가 다름(예: 현금매수 실전 TTTC0802U vs 모의 VTTC0802U, 모의=V 프리픽스). tr_id_map이 KIS_ENV로 선택. 환경 불일치 TR_ID → KIS 거부. ⚠️ 모의 미지원 기능 목록(일부 실시간 시세/조회 TR/시간외)은 KIS Developers 문서로 5D 착수 시 대조(레포 내 근거 없음).
+- ⚠️ rate_limiter: KIS 유량제한은 **앱키 단위**(IP/프로세스 아님). **실전 초당 ~20건 / 모의는 더 빡빡(~2~5건, 정확 수치 KIS 문서 확인)** → rate_limiter는 KIS_ENV별 한도 테이블을 가질 것. **v3_discord는 KIS 미호출(DiscordEnvGuard가 KIS 키 부팅 차단)이라 트레이더와 KIS 리미트 경합 없음** — 예산은 트레이더 프로세스 내부(시세조회+주문+잔고폴링)만 고려.
+- ⚠️ **토큰 재사용 필수**: 접근토큰 24h 유효 → 호출마다 재발급 금지(발급도 유량제한 대상). auth.py가 토큰 캐시·만료 갱신.
 - ⚠️ UNKNOWN 상태에서 절대 신규 주문 허용 금지
 
 ---
