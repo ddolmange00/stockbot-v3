@@ -30,10 +30,10 @@
 
 | 항목 | 내용 |
 |---|---|
-| **Phase** | Phase 5 진행중. 5A-1 ✅ 완료(loop 헬퍼 2종: signals_assembler W3 + position_factory W1/W2, Risk Reviewer APPLY-AS-IS). 분해: 5A-1✅ → 5A-2(루프 오케스트레이터+replay feed+DashboardState 생산자) → 5B(OrderStateMachine) → 5C(Protective+Reconciler) → 5D(KIS broker, ⚠️모의투자 자격증명 필요). Phase 4 ✅ 마감(read-only dashboard, 구조적 read-only POST 405) |
+| **Phase** | Phase 5 진행중. 5A-1✅ → 5A-2 ✅ 완료(TradingLoop 오케스트레이터 + replay feed + DashboardState 생산자, Risk Reviewer MAJOR 1건 APPLY-NOW 반영: go-flat fill_exit try/except). 분해: 5A-1✅ → 5A-2✅ → 5B(OrderStateMachine) → 5C(Protective+Reconciler) → 5D(KIS broker, ⚠️모의투자 자격증명 필요). Phase 4 ✅ 마감(read-only dashboard, 구조적 read-only POST 405) |
 | **Python** | 3.11.15 (.venv at /Users/ljm/STOCKBOT_V3/.venv — worktree 밖) |
-| **테스트** | 505 passed, 0 failed, ruff clean. 5A-1 신규 15건(test_loop_helpers: W3 7키 소싱/5키 omit=NA, W1 R=fill−stop 재계산, W2 stop≥fill reject, R-1 no-raise). ⚠️기존 발견 유지: common/utils/logging.py JsonFormatter extra-key 누출+non-serializable arg 크래시(pre-existing, 별도 태스크) |
-| **다음 우선순위** | (1) 5A-2 라이브 루프 — ⚠️position factory reject별 go-flat 계약 필수(W2/CONSTRUCTION/NONFINITE→즉시 fill_exit, 미관리 재고 방지) + replay feed + DashboardState 생산자 (2) 5B OrderStateMachine (3) common/utils/logging.py JsonFormatter 버그(분리 태스크) |
+| **테스트** | 513 passed, 0 failed, ruff clean. 5A-2 신규 8건(test_trading_loop: 정직 no-entry/full entry/go-flat W2 매도/go-flat 매도실패→CRITICAL UNMANAGED alert/wiring-bug alert-only/TP1→stop-out 멀티틱/dashboard round-trip+watchlist). ⚠️기존 발견 유지: common/utils/logging.py JsonFormatter extra-key 누출+non-serializable arg 크래시(pre-existing, 별도 태스크). ⚠️신규 주의: log extra에 'message' 예약키 금지(LogRecord 덮어쓰기 KeyError) |
+| **다음 우선순위** | (1) 5B OrderStateMachine(13상태+lock, 외부의존0, Risk Reviewer 필수) (2) 5C ProtectiveOrderManager+Reconciler (3) common/utils/logging.py JsonFormatter 버그(분리 태스크) |
 
 ---
 
@@ -107,6 +107,9 @@
 | dashboard/templates/index.html | 단일 페이지 read-only 뷰(7 섹션). 인라인 CSS(static/ 없음). 30s auto-refresh, 6 GET fetch만. form·submit·POST 0개(매수/매도 컨트롤 금지) | 2026-05-29 |
 | v3_trader/loop/signals_assembler.py | assemble_signals(candidate+snapshot)→ActivationContext.signals(W3). 12키 중 7키만 정직 소싱(price/vwap-live-only/spread_bps-derived/support/resistance/orb_high/premarket_high). ma20/fear_index/catalyst_age_sec/sector_score/drift_pct는 라이브 생산자 부재→omit=조건 NA(날조 금지). 크로스북/비유한 omit | 2026-05-29 |
 | v3_trader/loop/position_factory.py | build_position(fill,decision)→PositionBuildResult 순수 함수(W1/W2). W1: per_share_risk=fill_price−stop 재계산(pre-fill R 복사 금지). W2: stop≥fill→STOP_AT_OR_ABOVE_FILL reject(미관리 재고 방지). R-1: PositionError→CONSTRUCTION_ERROR no-raise. reject 5종. Risk Reviewer APPLY-AS-IS | 2026-05-29 |
+| v3_trader/feed/replay_feed.py | ReplayFeed(결정론 price+indicator 피드, 단일 커서 advance()) + NullIndicatorFeed(rvol/atr 항상 None=정직 no-entry 기본). DataFeedProtocol+IndicatorFeed 구현. 짧은 스크립트→None=transient gap 계약. I/O 0 | 2026-05-29 |
+| v3_trader/loop/dashboard_producer.py | 순수 매핑(Phase4↔5 seam): Position/WatchRow→dashboard_state.v1. r_now/mfe_r/mae_r는 position.per_share_risk(체결시 고정 R) 기반 정직 배수, 소스 부재→None('—'). data_quality 소문자화, broker_connection="connected"(in-process paper). 부작용 0 | 2026-05-29 |
+| v3_trader/loop/orchestrator.py | TradingLoop — 유일한 가변 거래상태 보유. tick()=manage 먼저→kill_switch/data STALE·CORRUPT면 진입 차단(관리는 계속)→미보유 candidate 진입시도. 진입경로: snapshot→rvol/atr(_finite_or_zero, 생산자부재→0→사이징 qty0→정직 no-entry)→activation→watcher/queue→sizer→RiskEngine(sizable일때만)→decider→fill→build_position. reject 분기: GO-FLAT(W2/CONSTRUCTION/NONFINITE→즉시 fill_exit 매도, try/except로 매도실패시 CRITICAL UNMANAGED alert·비크래시) vs wiring-bug(매도 금지 alert만). cost-basis 기반 realized P&L→daily_pnl_pct. write_dashboard atomic. Risk Reviewer 검증완료 | 2026-05-29 |
 
 ---
 

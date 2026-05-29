@@ -302,7 +302,8 @@
 ### 세션 분해 (sub-slice 순서, 2026-05-29 확정)
 > Phase 5는 단일 세션 범위를 초과 → 의존성·외부성 기준 분해. 한 슬라이스 = 한 세션.
 - [x] **5A-1: signals 어셈블러(W3) + position factory(W1/W2)** ✅ 완료(2026-05-29). `v3_trader/loop/signals_assembler.py`(12키 중 7키만 정직 소싱, ma20/fear_index/catalyst_age_sec/sector_score/drift_pct는 라이브 생산자 부재→omit=NA, vwap는 live-only 무fallback) + `v3_trader/loop/position_factory.py`(W1: R=fill_price−stop 재계산, W2: stop≥fill→STOP_AT_OR_ABOVE_FILL reject, R-1: PositionError→CONSTRUCTION_ERROR no-raise). 15 tests. **Risk Reviewer APPLY-AS-IS** (CRITICAL/MAJOR 0).
-- [ ] **5A-2: 라이브 루프 오케스트레이터 + replay feed(DataFeedProtocol impl) + DashboardState 생산자** — PaperBroker 사용(KIS 아님). 통합테스트. Phase 4↔5 dashboard seam 닫음
+- [x] **5A-2: 라이브 루프 오케스트레이터 + replay feed(DataFeedProtocol impl) + DashboardState 생산자** ✅ 완료(2026-05-29). `v3_trader/loop/orchestrator.py`(TradingLoop: tick→manage→kill/data gate→entry, go-flat 계약 분기, cost-basis 기반 realized P&L) + `v3_trader/loop/dashboard_producer.py`(순수 매핑) + `v3_trader/feed/replay_feed.py`(ReplayFeed/NullIndicatorFeed). 8 tests(test_trading_loop). **Risk Reviewer: W1/W2/W3·kill·data gate·P&L 부호·cost-basis 전부 정확 확인. MAJOR 1건 APPLY-NOW 반영**(아래), MINOR 2건 defer.
+  - ✅ **MAJOR(2026-05-29 Risk Reviewer) 반영: `_go_flat`의 `fill_exit` 무방비 → 브로커 예외 시 tick 크래시 + 매수 재고 silent 유실.** GO-FLAT 계약(미관리 재고 0)을 정면 위반. → `try/except PaperBrokerError`로 감싸 매도 실패 시 (1) 매수 leg 손실만 기록 (2) `CRITICAL GO-FLAT FAILED ... UNMANAGED` alert로 수동 청산 표면화 (3) tick 비크래시. 테스트 `test_go_flat_sell_failure_surfaces_unmanaged_inventory` 추가. (진입 스냅샷이 `has_finite_price()`로 price>0 보장하므로 reviewer 우려한 price≤0 경로는 상류 차단됨 — 일반 브로커 예외 방어가 핵심)
   - ⚠️ **MUST: position factory reject별 go-flat 계약** (Risk Reviewer, 2026-05-29). 체결은 이미 발생했으므로 reject를 "skip"하면 보호stop 없는 미관리 long 재고가 남음. 루프는 reject별 분기 필수:
     - `STOP_AT_OR_ABOVE_FILL`(W2) / `CONSTRUCTION_ERROR` / `NONFINITE_INPUT` → **즉시 go-flat**(`fill_exit(qty=fill.qty, MARKET)`) + position_action 로그 + Telegram alert. 진입 재시도 금지. 테스트로 "W2 reject 시 SELL fill_exit 발행" assert 필수
     - `NOT_A_BUY_FILL` / `MISSING_STOP_LOSS` → 매도 금지(진입 미발생). 배선 버그로 alert만
@@ -312,6 +313,8 @@
 - [ ] **5B: OrderStateMachine** (13 상태 + lock). 외부 의존 0. Risk Reviewer spawn 필수
 - [ ] **5C: ProtectiveOrderManager + Reconciler** (OSM 의존). Risk Reviewer spawn 필수
 - [ ] **5D: KIS broker(paper) + 5 모듈** — ⚠️외부 의존: KIS 모의투자 자격증명 + 네트워크. 대표님 자격증명 주입 시점에 진행. Code Mapper(V2 adapters/kis_orders/)
+  - ⚠️ **MINOR-defer(5A-2 Risk Reviewer): go-flat 부분체결 정합.** `_go_flat`은 `entry_fill.qty` 전량이 단일가로 매도됨을 가정(PaperBroker는 동기 전량체결이라 무해). KIS는 async/부분체결 가능 → 실제 매도수량 vs 매수수량 정합 안 하면 잔여 재고 또는 P&L 오차. KIS broker 배선 시 실 체결수량 기반 reconcile 필수
+  - ⚠️ **MINOR-defer(5A-2 Risk Reviewer): exit-skipped-but-state-advanced.** `_manage_open_positions`의 `_execute_exit`가 비유한 qty/price면 매도를 skip하고 alert만 내지만, 직후 `_apply_manage_result`가 EXITED로 상태 전진 → 실(KIS) 재고가 안 팔린 채 `_positions`에서 제거되는 latent leak (PaperBroker엔 도달 불가). KIS 배선 시: skip된 exit는 EXITED로 전진 금지, 관리 유지
 
 ### 할일
 

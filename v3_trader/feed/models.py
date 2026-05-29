@@ -40,3 +40,27 @@ class DataFeedProtocol(Protocol):
     """
 
     def get_snapshot(self, symbol: str) -> PriceSnapshot | None: ...
+
+
+@runtime_checkable
+class IndicatorFeed(Protocol):
+    """Derived indicators a PriceSnapshot cannot carry on its own.
+
+    RVOL (relative volume) needs a typical-volume baseline and ATR needs a price
+    history -- neither is observable from a single snapshot, so they live on a
+    separate seam. Both are ENTRY GATES: the activation engine needs raw_rvol to
+    classify the RVOL band, and the risk sizer needs atr to place the initial
+    stop. A symbol with no indicator producer therefore cannot legitimately be
+    sized into a position.
+
+    Returning None means "no producer / not computable yet", and the loop maps
+    that to the honest no-entry path (activation stays pending, sizing yields
+    qty=0) rather than fabricating a value that would manufacture an entry. The
+    Phase 5D KIS adapter (volume -> rvol, bars -> atr) is the first real
+    implementation; until then the loop runs with a NullIndicatorFeed and
+    produces zero entries by design.
+    """
+
+    def get_rvol(self, symbol: str) -> float | None: ...
+
+    def get_atr(self, symbol: str) -> float | None: ...
