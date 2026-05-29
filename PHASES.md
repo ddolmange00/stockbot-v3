@@ -348,7 +348,7 @@
       - ⚠️ **MINOR-1(defer): httpx 음소거가 WARNING 임계**(URL엔 비밀 없음·body는 미로깅이라 실질 누출면 낮음). main.py 배선 시 kis_auth import 선행 보장.
       - ✅ **MINOR-2(해결): `_secure_dir` symlink redirect 경화.** 파티션 dir·sentinel이 symlink면 follow 거부(raise) — is_symlink()를 exists()/is_dir() 전에 검사(후자는 follow). 키스톤 방어를 "동시실행 안 함" 불변식 신뢰→구조적 강제로 격상. symlink 테스트 2건 추가. 잔여 TOCTOU(check-then-act window)는 단일-writer-per-mode 불변식 하에 무해(full O_NOFOLLOW 불필요).
       - ⚠️ **MINOR-3(info, 5D-2 검토): 주문 TR_ID 정의됐으나 미사용**(`_request`서 도달 불가). 5D-2가 ENABLE_TRADING+Phase6 게이트 뒤로 배선 확인.
-    - ⚠️ **잔여(Principle A): 라이브 필드명은 실 probe로 확인했으나 테스트는 fixture.** 첫 라이브 paper run에서 silent None snapshot 감시(크래시 아닌 정직 no-entry로 조용히 나타남).
+    - ✅ **Principle A 확정(2026-05-29 14:42 KST 장중 실측): 실제 5D-1 모듈(config→auth→client→feed) end-to-end 라이브 스모크.** 4종목(삼성전자/SK하이닉스/카카오/한화오션) 전부 7개 필드(price/bid/ask/vwap/day_high/day_low/volume) 정직 채움, silent None 0건. bid≤price≤ask·hi≥lo·vwap 근접·vol>0 구조 정합. 잔고 0건(리셋 일치), KisApiError 0건. 필드명 갭 종료(probe 1회가 아닌 프로덕션 경로 검증).
   - ⚠️ **MINOR-defer(5A-2 Risk Reviewer): go-flat 부분체결 정합.** `_go_flat`은 `entry_fill.qty` 전량이 단일가로 매도됨을 가정(PaperBroker는 동기 전량체결이라 무해). KIS는 async/부분체결 가능 → 실제 매도수량 vs 매수수량 정합 안 하면 잔여 재고 또는 P&L 오차. KIS broker 배선 시 실 체결수량 기반 reconcile 필수
   - ⚠️ **MINOR-defer(5A-2 Risk Reviewer): exit-skipped-but-state-advanced.** `_manage_open_positions`의 `_execute_exit`가 비유한 qty/price면 매도를 skip하고 alert만 내지만, 직후 `_apply_manage_result`가 EXITED로 상태 전진 → 실(KIS) 재고가 안 팔린 채 `_positions`에서 제거되는 latent leak (PaperBroker엔 도달 불가). KIS 배선 시: skip된 exit는 EXITED로 전진 금지, 관리 유지
 
