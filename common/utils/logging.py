@@ -13,9 +13,21 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
+# Canonical set of standard LogRecord *instance* attributes. Built from a real
+# record so it is version-correct (e.g. py3.12 adds taskName). The previous code
+# subtracted ``LogRecord.__dict__`` — the CLASS dict — which does not contain the
+# per-instance attrs (process, thread, funcName, pathname, ...), so all of that
+# noise leaked into every JSON line. We also add the derived/aliased names.
+_STANDARD_ATTRS = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName"}
+
 
 class JsonFormatter(logging.Formatter):
-    """Emit each log record as a single JSON line."""
+    """Emit each log record as a single JSON line.
+
+    Only caller-supplied ``extra`` keys are added beyond the fixed envelope; the
+    standard LogRecord machinery attributes are excluded. Serialization never
+    crashes the caller — non-JSON values fall back to ``str`` via ``default``.
+    """
 
     def format(self, record: logging.LogRecord) -> str:
         doc: dict[str, Any] = {
@@ -26,12 +38,12 @@ class JsonFormatter(logging.Formatter):
         }
         if record.exc_info:
             doc["exc"] = self.formatException(record.exc_info)
-        extra_keys = set(record.__dict__) - logging.LogRecord.__dict__.keys() - {
-            "message", "asctime"
-        }
-        for k in extra_keys:
-            doc[k] = getattr(record, k)
-        return json.dumps(doc, ensure_ascii=False)
+        for k, v in record.__dict__.items():
+            if k not in _STANDARD_ATTRS and k not in doc:
+                doc[k] = v
+        # default=str: a non-serializable extra value (dataclass, set, Decimal,
+        # etc.) must never raise and kill the logging call site.
+        return json.dumps(doc, ensure_ascii=False, default=str)
 
 
 _configured = False

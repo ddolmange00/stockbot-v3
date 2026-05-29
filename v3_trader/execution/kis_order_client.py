@@ -144,7 +144,8 @@ class KisOrderClient:
             "ORD_UNPR": unpr,
         }
         payload = self._transport.request(
-            "POST", _ORDER_CASH_PATH, tr_id=tr_id, json_body=body
+            "POST", _ORDER_CASH_PATH, tr_id=tr_id, json_body=body,
+            retry_on_transport_error=False,
         )
         return self._parse_ack(payload)
 
@@ -160,6 +161,7 @@ class KisOrderClient:
         payload = self._transport.request(
             "POST", _ORDER_RVSECNCL_PATH,
             tr_id=self._config.tr_ids.order_rvsecncl, json_body=body,
+            retry_on_transport_error=False,
         )
         return self._parse_ack(payload)
 
@@ -195,6 +197,7 @@ class KisOrderClient:
         payload = self._transport.request(
             "POST", _ORDER_RVSECNCL_PATH,
             tr_id=self._config.tr_ids.order_rvsecncl, json_body=body,
+            retry_on_transport_error=False,
         )
         return self._parse_ack(payload)
 
@@ -222,11 +225,16 @@ class KisOrderClient:
         if not isinstance(out, dict):
             raise KisApiError("order response missing output object")
         order_id = str(out.get("ODNO", "")).strip()
+        org_no = str(out.get("KRX_FWDG_ORD_ORGNO", "")).strip()
+        # Both ids are required to cancel/replace later; an order missing either
+        # is unmanageable (can't protect/cancel it), so fail closed. The live
+        # probe confirmed order-cash always returns KRX_FWDG_ORD_ORGNO (MINOR-3).
         if not order_id:
-            # An order we cannot identify is unmanageable (can't protect/cancel it).
             raise KisApiError("order response missing ODNO — order is untrackable")
+        if not org_no:
+            raise KisApiError("order response missing KRX_FWDG_ORD_ORGNO — order is uncancellable")
         return OrderAck(
             order_id=order_id,
-            org_no=str(out.get("KRX_FWDG_ORD_ORGNO", "")).strip(),
+            org_no=org_no,
             ord_time=str(out.get("ORD_TMD", "")).strip(),
         )

@@ -90,8 +90,18 @@ class KisTransport:
         tr_id: str,
         params: dict[str, str] | None = None,
         json_body: dict[str, str] | None = None,
+        retry_on_transport_error: bool = True,
     ) -> dict:
-        """Execute one authenticated KIS call, returning the envelope on rt_cd==0."""
+        """Execute one authenticated KIS call, returning the envelope on rt_cd==0.
+
+        retry_on_transport_error: safe to retry for idempotent reads, but MUST be
+        False for state-changing orders. A transport error (timeout/reset) on an
+        order POST is AMBIGUOUS — the order may have reached the broker — so
+        retrying could double-submit. State-changing callers pass False; the
+        error is raised immediately and the caller reconciles against broker truth
+        rather than blindly re-sending. (rt_cd rejections like rate-limit/token-
+        expiry are explicit non-executions and are still retried safely.)
+        """
         url = f"{self._config.base_url}{path}"
         last_err: KisApiError | None = None
 
@@ -103,7 +113,10 @@ class KisTransport:
                     params=params, json=json_body,
                 )
             except httpx.HTTPError as exc:
-                last_err = KisApiError(f"transport error: {type(exc).__name__}")
+                err = KisApiError(f"transport error: {type(exc).__name__}")
+                if not retry_on_transport_error:
+                    raise err from exc  # ambiguous for orders -> reconcile, never retry
+                last_err = err
                 self._maybe_backoff(attempt)
                 continue
 

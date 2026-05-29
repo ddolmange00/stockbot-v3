@@ -126,6 +126,31 @@ def test_submit_missing_odno_fails_closed():
         client.submit_buy("005930", 10, order_type=OrderType.MARKET)
 
 
+def test_submit_missing_org_no_fails_closed():
+    # MINOR-3: an order with no KRX_FWDG_ORD_ORGNO is uncancellable -> fail closed.
+    transport, _ = _recorder({"rt_cd": "0", "output": {"ODNO": "0000117057"}})
+    client, http = _client(transport)
+    with http, pytest.raises(KisApiError):
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+
+
+def test_submit_transport_error_not_retried():
+    # Duplicate-order guard: an ambiguous transport error on an order POST must
+    # raise immediately (reconcile), NOT retry (which could double-submit).
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        calls["n"] += 1
+        raise httpx.ConnectError("boom")
+
+    client, http = _client(httpx.MockTransport(handler))
+    with http, pytest.raises(KisApiError):
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert calls["n"] == 1  # exactly one attempt, no retry
+
+
 def test_submit_rt_cd_error_propagates():
     transport, _ = _recorder({"rt_cd": "1", "msg_cd": "APBK0919", "msg1": "거부"})
     client, http = _client(transport)
