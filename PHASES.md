@@ -329,7 +329,26 @@
       - ⚠️ **MAJOR-2(in-module 수정 reject, 계약 문서화): OSM order_qty가 replace 미반영.** in-place qty modify 시 OSM `order_qty` 불변이라 `open_qty` 커버 측정 부정확 가능. **계약: 보호 stop 리사이즈는 cancel+신규 재제출(정확한 order_qty)로만**, in-place modify 금지. 워치독은 이 계약 하에서 정확.
       - ⚠️ **MINOR-1(reject, 계층 정상): open_qty 신뢰.** intent.open_qty는 루프 입력을 그대로 신뢰(음수만 raise). 전제: reconciler가 검증한 동일 post-fill Position에서 소싱.
       - ⚠️ **MINOR-2(defer): flat 심볼의 stale 라이브 stop**은 NO_INVENTORY+detail 노트만(non-blocking). long-only라 naked 위험 아님; 루프 exit 경로가 flatten 시 stop 취소해야.
-- [ ] **5D: KIS broker(paper) + 5 모듈** — ⚠️외부 의존: KIS 모의투자 자격증명 + 네트워크. 대표님 자격증명 주입 시점에 진행. Code Mapper(V2 adapters/kis_orders/)
+- [ ] **5D: KIS broker(paper) + 5 모듈** — ⚠️외부 의존: KIS 모의투자 자격증명 + 네트워크. 자격증명 LIVE 검증 완료(2026-05-29, HTTP 200 token, env/trader.paper.env). Code Mapper(V2 adapters/kis_orders/)
+  - 🎯 **설계 결정(2026-05-29, 대표님 확정 대기): 단일 라이브 모드 + 오프라인 반사실 분석.** V2 사망 원인 = 모의투자 운영 중 섀도우 모드를 *동시* 추가 → 두 모드가 같은 상태/로그에 동시 기록 → 데이터 오염·코드 꼬임. **∴ 동시 2모드 영구 금지.**
+    - **라이브 모드는 단일 = KIS 모의투자 실주문.** PaperBroker는 라이브 섀도우로 *절대* 동시 실행 안 함.
+    - **PaperBroker는 오프라인 반사실(counterfactual) 분석기로만 재배치.** 모의투자 실주문이 남긴 ground-truth 테이프(실체결+타임스탬프, per-tick 시장 스냅샷, 결정) 위에서 사후 "이렇게 했으면 어땠을까(what-if)" 재생. 라이브 writer가 아니라 read-only consumer라 오염 불가.
+    - **오염 방지 가드 4종:** ①lookahead/fidelity 무날조(반사실은 기록 시점에 실재했던 데이터로만, 미래 누출 금지) ②모델 출력 라벨링(`counterfactual=true`로 실결과와 영구 구분) ③실히스토리 read-only + 별도 파티션 `shared/analysis/counterfactual/`에만 기록 ④branch-point provenance(반사실 분기는 source run_id + 분기 tick 각인).
+    - **모드 파티션 + fail-closed boot guard:** run_id에 mode 각인, `shared/state`·`shared/logs`를 mode별 디렉토리로 파티션, 혼합 모드 파티션 감지 시 부팅 거부.
+    - **5D 데이터 테이프 기록 요건:** 반사실을 나중에 돌리려면 5D가 실 체결수량+체결가+타임스탬프, per-tick PriceSnapshot, EntryDecision/ManageResult를 충분히 영속해야 함(테이프 부재 시 반사실 불가).
+  - **증분 제안:** 5D-1(조회 only, 체결 0건: auth/token + 실 feed + 잔고/주문 조회 + mode 파티션 + boot guard) → 5D-2(게이트된 실주문: submit/cancel/replace + broker-view 정규화, ENABLE_TRADING 게이트, 단일 paper 모드).
+  - [x] **5D-1: 읽기 전용 기반** ✅ 완료(2026-05-29). 주문 제출 0건. baseline 596→653(+57). ruff clean. Risk Reviewer(general) 검토 완료.
+    - `v3_trader/runtime/run_mode.py` — **오염 방화벽(키스톤)**. RunMode(paper/counterfactual), mode-stamped run_id make/parse(fail-closed), mode별 disjoint 파티션 resolver, `ModePartitionGuard.secure`(.run_mode sentinel 기반 fail-closed: cross-mode/corrupt/missing-field/unmarked-nonempty/path-is-file 전부 raise, unmarked-empty만 adopt) + `assert_run_id_mode`. 순수(stdlib+atomic_json, 무네트워크/무hidden-clock). 29 tests.
+    - `v3_trader/execution/kis_config.py` — paper-only fail-closed config + TR_ID 표(KIS_ENV≠paper·non-paper URL 거부, prod TR_ID 미정의=Phase 6). `repr=False`+redacted `__repr__`(MAJOR-1 구조적 차단). 8 tests.
+    - `v3_trader/execution/kis_auth.py` — OAuth 토큰 manager(획득/캐시/refresh-margin/cooldown). httpx·httpcore 로거 음소거(비밀누출), 토큰 캐시는 appkey fingerprint 바인딩+0600, force refresh는 cooldown 우회(서버 token-expired 응답 대응, 데드락 방지). 비밀은 어떤 raise/log에도 미포함. 7 tests.
+    - `v3_trader/execution/kis_client.py` — read-only REST(rt_cd==0만 성공, EGW00201/00133 rate-limit + EGW00121/00123 token-expiry 백오프 retry[bounded], 잔고 파싱). 주문 제출 경로 0개. 6 tests.
+    - `v3_trader/execution/kis_feed.py` — DataFeedProtocol 구현. **필드명 라이브 실측(추정 0):** inquire-price `stck_prpr`/`wghn_avrg_stck_prc`(VWAP)/`stck_hgpr`/`stck_lwpr`/`acml_vol`, orderbook `bidp1`/`askp1`. price 부재/비유한/≤0→snapshot None(transient gap), depth 실패→price 유지 bid/ask None(spread NA, 무날조). 6 tests.
+    - **Risk Reviewer 결과: CRITICAL 0, MAJOR 1(fix-now 반영), MINOR 3(defer).** 방화벽 fail-closed 완전성·주문제출 부재·paper-only 게이팅·rt_cd 정확성·무날조 검증.
+      - ✅ **MAJOR-1(반영): KisConfig 기본 repr이 app_key/app_secret 노출** → `repr=False`+redacted `__repr__`로 구조적 차단, 회귀 테스트 추가.
+      - ⚠️ **MINOR-1(defer): httpx 음소거가 WARNING 임계**(URL엔 비밀 없음·body는 미로깅이라 실질 누출면 낮음). main.py 배선 시 kis_auth import 선행 보장.
+      - ⚠️ **MINOR-2(defer): `_secure_dir` TOCTOU/symlink 미경화.** 단일 프로세스 부팅 가드·위협모델은 *우발적* cross-mode(악의적 symlink 아님)라 수용. 동시 실행 도입 시 O_NOFOLLOW/lockfile 추가.
+      - ⚠️ **MINOR-3(info, 5D-2 검토): 주문 TR_ID 정의됐으나 미사용**(`_request`서 도달 불가). 5D-2가 ENABLE_TRADING+Phase6 게이트 뒤로 배선 확인.
+    - ⚠️ **잔여(Principle A): 라이브 필드명은 실 probe로 확인했으나 테스트는 fixture.** 첫 라이브 paper run에서 silent None snapshot 감시(크래시 아닌 정직 no-entry로 조용히 나타남).
   - ⚠️ **MINOR-defer(5A-2 Risk Reviewer): go-flat 부분체결 정합.** `_go_flat`은 `entry_fill.qty` 전량이 단일가로 매도됨을 가정(PaperBroker는 동기 전량체결이라 무해). KIS는 async/부분체결 가능 → 실제 매도수량 vs 매수수량 정합 안 하면 잔여 재고 또는 P&L 오차. KIS broker 배선 시 실 체결수량 기반 reconcile 필수
   - ⚠️ **MINOR-defer(5A-2 Risk Reviewer): exit-skipped-but-state-advanced.** `_manage_open_positions`의 `_execute_exit`가 비유한 qty/price면 매도를 skip하고 alert만 내지만, 직후 `_apply_manage_result`가 EXITED로 상태 전진 → 실(KIS) 재고가 안 팔린 채 `_positions`에서 제거되는 latent leak (PaperBroker엔 도달 불가). KIS 배선 시: skip된 exit는 EXITED로 전진 금지, 관리 유지
 
