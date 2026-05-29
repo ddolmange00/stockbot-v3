@@ -95,6 +95,12 @@ def load_report(
             "accepted": len(accepted),
             "rejected": len(rejected),
             "skipped": len(skipped),
+            # Provenance trace: tie each accepted file back to its producing run.
+            # None for legacy files written before provenance stamping existed.
+            "accepted_run_ids": [
+                cf.provenance.run_id if cf.provenance is not None else None
+                for cf in accepted
+            ],
         },
     )
     return report

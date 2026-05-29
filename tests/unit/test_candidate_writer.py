@@ -143,3 +143,35 @@ class TestWriteCandidateFile:
         )
         raw = json.loads(path.read_text())
         assert raw["candidates"] == []
+
+
+class TestProvenanceStamp:
+    def test_explicit_run_id_round_trips(self, tmp_path):
+        path = write_candidate_file(
+            [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY",
+            _DQ_OK, tmp_path, run_id="trace999",
+        )
+        cf = parse_candidate_file(json.loads(path.read_text()))
+        assert cf.provenance is not None
+        assert cf.provenance.run_id == "trace999"
+        assert cf.provenance.generator == "v3_discord.scanner"
+
+    def test_auto_run_id_when_omitted(self, tmp_path):
+        path = write_candidate_file(
+            [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY",
+            _DQ_OK, tmp_path,
+        )
+        raw = json.loads(path.read_text())
+        assert "provenance" in raw
+        # auto-generated short run_id (uuid4 hex[:12])
+        assert len(raw["provenance"]["run_id"]) == 12
+
+    def test_provenance_is_not_a_trade_signal(self, tmp_path):
+        # provenance is observability only — must never smuggle directional fields
+        path = write_candidate_file(
+            [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY",
+            _DQ_OK, tmp_path, run_id="t1",
+        )
+        prov = json.loads(path.read_text())["provenance"]
+        forbidden = {"action", "buy", "sell", "order_side", "trade_eligible"}
+        assert forbidden.isdisjoint(prov.keys())

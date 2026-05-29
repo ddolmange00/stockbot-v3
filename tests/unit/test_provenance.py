@@ -1,0 +1,86 @@
+"""Tests for common/utils/provenance.py and the candidate Provenance contract."""
+from __future__ import annotations
+
+from common.contracts.candidate_schema import Provenance, parse_candidate_file
+from common.utils.provenance import current_git_sha, hostname, new_run_id
+
+
+class TestPrimitives:
+    def test_run_id_is_short_and_unique(self):
+        a = new_run_id()
+        b = new_run_id()
+        assert len(a) == 12
+        assert a != b
+
+    def test_git_sha_is_str_or_none(self):
+        sha = current_git_sha()
+        assert sha is None or isinstance(sha, str)
+
+    def test_git_sha_cached(self):
+        # second call must return the same cached value (no re-shelling out)
+        assert current_git_sha() == current_git_sha()
+
+    def test_hostname_nonempty(self):
+        assert isinstance(hostname(), str)
+        assert hostname() != ""
+
+
+class TestProvenanceContract:
+    def test_to_dict_drops_none_optionals(self):
+        prov = Provenance(run_id="r1", generator="g", git_sha=None, host=None)
+        d = prov.to_dict()
+        assert d == {"run_id": "r1", "generator": "g"}
+        assert "git_sha" not in d
+        assert "host" not in d
+
+    def test_to_dict_keeps_present_optionals(self):
+        prov = Provenance(run_id="r1", generator="g", git_sha="abc123", host="h")
+        d = prov.to_dict()
+        assert d == {"run_id": "r1", "generator": "g", "git_sha": "abc123", "host": "h"}
+
+
+def _valid_raw(provenance: dict | None) -> dict:
+    raw = {
+        "schema_version": "candidate.v1",
+        "trading_date": "2026-05-29",
+        "market": "KR",
+        "scan_mode": "INTRADAY",
+        "created_at_utc": "2026-05-29T00:00:00+00:00",
+        "expires_at": "2026-05-29T07:00:00+00:00",
+        "data_quality": {"status": "OK", "provider": "test", "stale_symbols": []},
+        "candidates": [],
+    }
+    if provenance is not None:
+        raw["provenance"] = provenance
+    return raw
+
+
+class TestParseProvenance:
+    def test_absent_provenance_is_none(self):
+        cf = parse_candidate_file(_valid_raw(None))
+        assert cf.provenance is None
+
+    def test_valid_provenance_parsed(self):
+        cf = parse_candidate_file(
+            _valid_raw({"run_id": "r1", "generator": "v3_discord.scanner",
+                        "git_sha": "abc", "host": "h"})
+        )
+        assert cf.provenance is not None
+        assert cf.provenance.run_id == "r1"
+        assert cf.provenance.git_sha == "abc"
+
+    def test_malformed_provenance_dropped_not_rejected(self):
+        # missing required run_id/generator → drop the block, keep the file valid
+        cf = parse_candidate_file(_valid_raw({"git_sha": "abc"}))
+        assert cf.provenance is None
+
+    def test_non_dict_provenance_dropped(self):
+        cf = parse_candidate_file(_valid_raw("not-a-dict"))  # type: ignore[arg-type]
+        assert cf.provenance is None
+
+    def test_round_trip_through_to_dict(self):
+        cf = parse_candidate_file(
+            _valid_raw({"run_id": "r1", "generator": "g", "git_sha": "abc", "host": "h"})
+        )
+        again = parse_candidate_file(cf.to_dict())
+        assert again.provenance == cf.provenance
