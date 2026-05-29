@@ -152,6 +152,27 @@ def test_secure_sentinel_missing_mode_field(tmp_path):
         ModePartitionGuard.secure(part, now_iso=NOW)
 
 
+def test_secure_symlinked_partition_dir_refused(tmp_path):
+    # A symlinked partition dir could redirect one mode into another's tree.
+    real = tmp_path / "elsewhere_paper"
+    real.mkdir()
+    part = _partition(tmp_path, RunMode.COUNTERFACTUAL)
+    part.state_dir.parent.mkdir(parents=True)
+    part.state_dir.symlink_to(real, target_is_directory=True)
+    with pytest.raises(RunModeError):
+        ModePartitionGuard.secure(part, now_iso=NOW)
+
+
+def test_secure_symlinked_sentinel_refused(tmp_path):
+    part = _partition(tmp_path, RunMode.PAPER)
+    part.state_dir.mkdir(parents=True)
+    target = tmp_path / "evil_sentinel.json"
+    write_json(target, {"mode": "counterfactual"})
+    (part.state_dir / SENTINEL_NAME).symlink_to(target)
+    with pytest.raises(RunModeError):
+        ModePartitionGuard.secure(part, now_iso=NOW)
+
+
 def test_secure_path_is_file_refused(tmp_path):
     part = _partition(tmp_path, RunMode.PAPER)
     part.state_dir.parent.mkdir(parents=True)

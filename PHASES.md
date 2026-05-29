@@ -346,7 +346,7 @@
     - **Risk Reviewer 결과: CRITICAL 0, MAJOR 1(fix-now 반영), MINOR 3(defer).** 방화벽 fail-closed 완전성·주문제출 부재·paper-only 게이팅·rt_cd 정확성·무날조 검증.
       - ✅ **MAJOR-1(반영): KisConfig 기본 repr이 app_key/app_secret 노출** → `repr=False`+redacted `__repr__`로 구조적 차단, 회귀 테스트 추가.
       - ⚠️ **MINOR-1(defer): httpx 음소거가 WARNING 임계**(URL엔 비밀 없음·body는 미로깅이라 실질 누출면 낮음). main.py 배선 시 kis_auth import 선행 보장.
-      - ⚠️ **MINOR-2(defer): `_secure_dir` TOCTOU/symlink 미경화.** 단일 프로세스 부팅 가드·위협모델은 *우발적* cross-mode(악의적 symlink 아님)라 수용. 동시 실행 도입 시 O_NOFOLLOW/lockfile 추가.
+      - ✅ **MINOR-2(해결): `_secure_dir` symlink redirect 경화.** 파티션 dir·sentinel이 symlink면 follow 거부(raise) — is_symlink()를 exists()/is_dir() 전에 검사(후자는 follow). 키스톤 방어를 "동시실행 안 함" 불변식 신뢰→구조적 강제로 격상. symlink 테스트 2건 추가. 잔여 TOCTOU(check-then-act window)는 단일-writer-per-mode 불변식 하에 무해(full O_NOFOLLOW 불필요).
       - ⚠️ **MINOR-3(info, 5D-2 검토): 주문 TR_ID 정의됐으나 미사용**(`_request`서 도달 불가). 5D-2가 ENABLE_TRADING+Phase6 게이트 뒤로 배선 확인.
     - ⚠️ **잔여(Principle A): 라이브 필드명은 실 probe로 확인했으나 테스트는 fixture.** 첫 라이브 paper run에서 silent None snapshot 감시(크래시 아닌 정직 no-entry로 조용히 나타남).
   - ⚠️ **MINOR-defer(5A-2 Risk Reviewer): go-flat 부분체결 정합.** `_go_flat`은 `entry_fill.qty` 전량이 단일가로 매도됨을 가정(PaperBroker는 동기 전량체결이라 무해). KIS는 async/부분체결 가능 → 실제 매도수량 vs 매수수량 정합 안 하면 잔여 재고 또는 P&L 오차. KIS broker 배선 시 실 체결수량 기반 reconcile 필수

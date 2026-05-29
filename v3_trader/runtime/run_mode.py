@@ -26,7 +26,10 @@ nothing else in 5D may write to a shared partition that has not been secured her
 
 Branch table — ModePartitionGuard.secure() per directory (principle H):
 
+  dir is a symlink                    -> raise RunModeError                  REDIRECT GUARD
   dir absent                          -> mkdir + write sentinel(mode)        OK (fresh)
+  dir present, not a directory        -> raise RunModeError                  FAIL-CLOSED
+  sentinel is a symlink               -> raise RunModeError                  REDIRECT GUARD
   dir present, sentinel matches mode  -> no-op                               OK
   dir present, sentinel != mode       -> raise RunModeError                  CONTAMINATION
   dir present, sentinel corrupt       -> raise RunModeError                  FAIL-CLOSED
@@ -167,6 +170,19 @@ def _has_payload(directory: Path) -> bool:
 def _secure_dir(directory: Path, mode: RunMode, now_iso: str) -> None:
     sentinel = directory / SENTINEL_NAME
 
+    # Refuse a symlinked partition directory outright. A symlink could redirect
+    # one mode's partition into another mode's tree (or anywhere), defeating the
+    # physical disjointness the firewall depends on. is_symlink() does NOT follow
+    # the link, so it must be checked before exists()/is_dir() (which both DO
+    # follow) — otherwise a link to a valid dir would pass silently. This closes
+    # the practical symlink/redirect vector; full O_NOFOLLOW atomicity is
+    # unnecessary under the single-writer-per-mode invariant (paper and
+    # counterfactual never run concurrently).
+    if directory.is_symlink():
+        raise RunModeError(
+            f"partition path is a symlink, refusing to follow: {directory}"
+        )
+
     if not directory.exists():
         directory.mkdir(parents=True, exist_ok=True)
         write_json(sentinel, {"mode": mode.value, "secured_at": now_iso})
@@ -174,6 +190,11 @@ def _secure_dir(directory: Path, mode: RunMode, now_iso: str) -> None:
 
     if not directory.is_dir():
         raise RunModeError(f"partition path exists but is not a directory: {directory}")
+
+    if sentinel.is_symlink():
+        raise RunModeError(
+            f"partition sentinel is a symlink, refusing to follow: {sentinel}"
+        )
 
     if sentinel.exists():
         owner = _read_sentinel_mode(sentinel)
