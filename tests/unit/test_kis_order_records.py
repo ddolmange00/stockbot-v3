@@ -9,7 +9,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from v3_trader.execution.kis_order_records import (
+    BalanceParseError,
     CcldSummary,
     Holding,
     parse_balance_holdings,
@@ -46,6 +49,25 @@ def test_parse_balance_skips_zero_and_blank():
 
 def test_parse_balance_missing_output1():
     assert parse_balance_holdings({"rt_cd": "0"}) == []
+
+
+@pytest.mark.parametrize("bad_avg", ["", "-nan", "nan", "-100"])
+def test_parse_balance_unusable_avg_price_raises(bad_avg):
+    # Root-fix: a held position with no usable purchase price must fail LOUD,
+    # never silently default cost basis to 0.0.
+    payload = {"output1": [
+        {"pdno": "005180", "hldg_qty": "1", "pchs_avg_pric": bad_avg, "prpr": "72600"},
+    ]}
+    with pytest.raises(BalanceParseError):
+        parse_balance_holdings(payload)
+
+
+def test_parse_balance_zero_cost_basis_allowed():
+    # A legitimate 0-cost holding (e.g. free shares) parses as 0.0, not an error.
+    payload = {"output1": [
+        {"pdno": "005180", "hldg_qty": "1", "pchs_avg_pric": "0", "prpr": "72600"},
+    ]}
+    assert parse_balance_holdings(payload) == [Holding("005180", 1, 0.0, 72600.0)]
 
 
 # -- daily-ccld aggregate (output2) ------------------------------------------

@@ -26,6 +26,16 @@ import math
 from dataclasses import dataclass
 
 
+class BalanceParseError(Exception):
+    """A balance holding row is malformed in a way that would corrupt cost basis.
+
+    Raised instead of silently defaulting (the V2-style accumulating-error trap):
+    a held position whose purchase price cannot be parsed must surface LOUDLY so
+    the caller fails closed (halt new entries + alert) rather than trading on a
+    fabricated 0 cost basis.
+    """
+
+
 def _to_float(value: object) -> float | None:
     if value is None:
         return None
@@ -77,11 +87,20 @@ def parse_balance_holdings(payload: dict) -> list[Holding]:
         symbol = str(row.get("pdno", "")).strip()
         if not symbol:
             continue
+        # A held position MUST have a usable purchase price; defaulting a missing
+        # one to 0.0 would silently corrupt cost basis (and every P&L/R derived
+        # from it). Surface the anomaly instead — the caller fails closed.
+        avg = _finite_or_none(_to_float(row.get("pchs_avg_pric")))
+        if avg is None or avg < 0:
+            raise BalanceParseError(
+                f"holding {symbol} qty={qty} has unusable pchs_avg_pric="
+                f"{row.get('pchs_avg_pric')!r}"
+            )
         holdings.append(
             Holding(
                 symbol=symbol,
                 qty=qty,
-                avg_price=_to_float(row.get("pchs_avg_pric")) or 0.0,
+                avg_price=avg,
                 current_price=_to_float(row.get("prpr")),
             )
         )
