@@ -299,6 +299,19 @@
 - broker/local mismatch → UNKNOWN 전환
 - KIS paper broker 연결 (모의투자)
 
+### 세션 분해 (sub-slice 순서, 2026-05-29 확정)
+> Phase 5는 단일 세션 범위를 초과 → 의존성·외부성 기준 분해. 한 슬라이스 = 한 세션.
+- [x] **5A-1: signals 어셈블러(W3) + position factory(W1/W2)** ✅ 완료(2026-05-29). `v3_trader/loop/signals_assembler.py`(12키 중 7키만 정직 소싱, ma20/fear_index/catalyst_age_sec/sector_score/drift_pct는 라이브 생산자 부재→omit=NA, vwap는 live-only 무fallback) + `v3_trader/loop/position_factory.py`(W1: R=fill_price−stop 재계산, W2: stop≥fill→STOP_AT_OR_ABOVE_FILL reject, R-1: PositionError→CONSTRUCTION_ERROR no-raise). 15 tests. **Risk Reviewer APPLY-AS-IS** (CRITICAL/MAJOR 0).
+- [ ] **5A-2: 라이브 루프 오케스트레이터 + replay feed(DataFeedProtocol impl) + DashboardState 생산자** — PaperBroker 사용(KIS 아님). 통합테스트. Phase 4↔5 dashboard seam 닫음
+  - ⚠️ **MUST: position factory reject별 go-flat 계약** (Risk Reviewer, 2026-05-29). 체결은 이미 발생했으므로 reject를 "skip"하면 보호stop 없는 미관리 long 재고가 남음. 루프는 reject별 분기 필수:
+    - `STOP_AT_OR_ABOVE_FILL`(W2) / `CONSTRUCTION_ERROR` / `NONFINITE_INPUT` → **즉시 go-flat**(`fill_exit(qty=fill.qty, MARKET)`) + position_action 로그 + Telegram alert. 진입 재시도 금지. 테스트로 "W2 reject 시 SELL fill_exit 발행" assert 필수
+    - `NOT_A_BUY_FILL` / `MISSING_STOP_LOSS` → 매도 금지(진입 미발생). 배선 버그로 alert만
+  - ⚠️ market 체결 슬리피지 예산 초과(bounded): qty는 pre-fill 사이징, 시장가 상승 체결 시 R 확대→risk_amount=qty·R가 예산 초과(체결 후 qty 축소 불가). paper는 허용. **Phase 6 실브로커: slippage-adjusted 가격(entry·(1+slip_bps))으로 pre-size해 예산 내 착지**
+  - ⚠️ **MINOR: min-R floor** (Risk Reviewer). 현재 R 하한은 >0뿐 → 체결가가 stop 한 틱 위면 R≈1틱, TP/trail이 노이즈에 발화. 실매매 전 `R < min_r_ticks` 또는 `R/fill_price < min_r_pct` reject/floor 추가 (Phase 6 전)
+- [ ] **5B: OrderStateMachine** (13 상태 + lock). 외부 의존 0. Risk Reviewer spawn 필수
+- [ ] **5C: ProtectiveOrderManager + Reconciler** (OSM 의존). Risk Reviewer spawn 필수
+- [ ] **5D: KIS broker(paper) + 5 모듈** — ⚠️외부 의존: KIS 모의투자 자격증명 + 네트워크. 대표님 자격증명 주입 시점에 진행. Code Mapper(V2 adapters/kis_orders/)
+
 ### 할일
 
 #### OrderStateMachine

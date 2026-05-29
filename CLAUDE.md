@@ -30,10 +30,10 @@
 
 | 항목 | 내용 |
 |---|---|
-| **Phase** | Phase 4 ✅ 마감 (read-only dashboard: dashboard_state.v1 계약 + DashboardReader + FastAPI app(7 GET routes) + index.html). Contract-first: Phase 5 루프가 shared/state/dashboard.json 생산, 대시보드는 순수 소비. 루프 미가동 시 DashboardState.empty()로 정직한 offline 렌더(데이터 날조 금지). 매수/매도 컨트롤 0개·write route 0개 → POST 405(구조적 read-only). CORS localhost only |
-| **Python** | 3.11.15 (.venv) |
-| **테스트** | 490 passed, 0 failed, ruff clean. dashboard 17건 신규(offline/populated/corrupt resilience/log merge/alert 도출/read-only 보장). 부팅 스모크 통과(.env 부재에도 기본값 부팅). ⚠️발견: common/utils/logging.py JsonFormatter extra-key 누출+non-serializable arg 크래시(pre-existing, 전 프로세스 영향, 별도 태스크로 분리) |
-| **다음 우선순위** | (1) Phase 5: 실매매 루프 배선(Watcher→Activation→Entry→Risk→Broker→PositionManager→EventLogWriter) + KIS broker + DashboardState 생산자 + 라이브 위험 W1~W3 처리 (2) common/utils/logging.py JsonFormatter 버그 수정(분리 태스크) (3) Phase 5 미룬 항목: env-binding, limit_price KR 호가단위 반올림, missed_winner 피드백 루프 |
+| **Phase** | Phase 5 진행중. 5A-1 ✅ 완료(loop 헬퍼 2종: signals_assembler W3 + position_factory W1/W2, Risk Reviewer APPLY-AS-IS). 분해: 5A-1✅ → 5A-2(루프 오케스트레이터+replay feed+DashboardState 생산자) → 5B(OrderStateMachine) → 5C(Protective+Reconciler) → 5D(KIS broker, ⚠️모의투자 자격증명 필요). Phase 4 ✅ 마감(read-only dashboard, 구조적 read-only POST 405) |
+| **Python** | 3.11.15 (.venv at /Users/ljm/STOCKBOT_V3/.venv — worktree 밖) |
+| **테스트** | 505 passed, 0 failed, ruff clean. 5A-1 신규 15건(test_loop_helpers: W3 7키 소싱/5키 omit=NA, W1 R=fill−stop 재계산, W2 stop≥fill reject, R-1 no-raise). ⚠️기존 발견 유지: common/utils/logging.py JsonFormatter extra-key 누출+non-serializable arg 크래시(pre-existing, 별도 태스크) |
+| **다음 우선순위** | (1) 5A-2 라이브 루프 — ⚠️position factory reject별 go-flat 계약 필수(W2/CONSTRUCTION/NONFINITE→즉시 fill_exit, 미관리 재고 방지) + replay feed + DashboardState 생산자 (2) 5B OrderStateMachine (3) common/utils/logging.py JsonFormatter 버그(분리 태스크) |
 
 ---
 
@@ -105,6 +105,8 @@
 | dashboard/state_reader.py | DashboardReader — shared/state/dashboard.json + shared/logs/*.jsonl 읽기, 절대 크래시 안 함(corrupt/구schema→empty()). 로그명 상수는 v3_trader.audit.event_logs서 import(단방향 소비). events()=4 로그 newest-first 병합 | 2026-05-29 |
 | dashboard/app.py | FastAPI read-only — 7 GET routes(/, /api/status·watchlist·positions·orders·alerts·events). write route 0개→POST 405. derive_alerts(KILL_SWITCH/DATA_STALE/BROKER_DISCONNECTED만; DAILY_LOSS_LIMIT_NEAR는 RiskParams 필요→Phase 5). CORS localhost only. DEFAULT_PORT 9101(env override). main()은 .env 부재에도 기본값 부팅 | 2026-05-29 |
 | dashboard/templates/index.html | 단일 페이지 read-only 뷰(7 섹션). 인라인 CSS(static/ 없음). 30s auto-refresh, 6 GET fetch만. form·submit·POST 0개(매수/매도 컨트롤 금지) | 2026-05-29 |
+| v3_trader/loop/signals_assembler.py | assemble_signals(candidate+snapshot)→ActivationContext.signals(W3). 12키 중 7키만 정직 소싱(price/vwap-live-only/spread_bps-derived/support/resistance/orb_high/premarket_high). ma20/fear_index/catalyst_age_sec/sector_score/drift_pct는 라이브 생산자 부재→omit=조건 NA(날조 금지). 크로스북/비유한 omit | 2026-05-29 |
+| v3_trader/loop/position_factory.py | build_position(fill,decision)→PositionBuildResult 순수 함수(W1/W2). W1: per_share_risk=fill_price−stop 재계산(pre-fill R 복사 금지). W2: stop≥fill→STOP_AT_OR_ABOVE_FILL reject(미관리 재고 방지). R-1: PositionError→CONSTRUCTION_ERROR no-raise. reject 5종. Risk Reviewer APPLY-AS-IS | 2026-05-29 |
 
 ---
 
