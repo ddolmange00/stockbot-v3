@@ -308,6 +308,7 @@
     - `NOT_A_BUY_FILL` / `MISSING_STOP_LOSS` → 매도 금지(진입 미발생). 배선 버그로 alert만
   - ⚠️ market 체결 슬리피지 예산 초과(bounded): qty는 pre-fill 사이징, 시장가 상승 체결 시 R 확대→risk_amount=qty·R가 예산 초과(체결 후 qty 축소 불가). paper는 허용. **Phase 6 실브로커: slippage-adjusted 가격(entry·(1+slip_bps))으로 pre-size해 예산 내 착지**
   - ⚠️ **MINOR: min-R floor** (Risk Reviewer). 현재 R 하한은 >0뿐 → 체결가가 stop 한 틱 위면 R≈1틱, TP/trail이 노이즈에 발화. 실매매 전 `R < min_r_ticks` 또는 `R/fill_price < min_r_pct` reject/floor 추가 (Phase 6 전)
+  - 💡 **창의성(2026-05-29): NA 신호 가시성 게이트.** 5A-1에서 12키 중 5키(ma20/fear_index/catalyst_age_sec/sector_score/drift_pct) 라이브 생산자 부재 확정 → market_regime_ok·catalyst_confirm·sector_alignment 3조건은 피드 생기기 전까지 항상 NA. 위험: 페이퍼 진입 0건 시 "전략 미트리거"로 오판하나 실제는 "미배선 피드 NA 차단"일 수 있음(정직 omit이 만든 사일런트 실패 모드). → 루프가 activation 실패를 **NA(피드부재) vs FAIL(진짜 미달) 분리 집계**해 DashboardState에 surface. 피드 배선 우선순위를 데이터로 결정
 - [ ] **5B: OrderStateMachine** (13 상태 + lock). 외부 의존 0. Risk Reviewer spawn 필수
 - [ ] **5C: ProtectiveOrderManager + Reconciler** (OSM 의존). Risk Reviewer spawn 필수
 - [ ] **5D: KIS broker(paper) + 5 모듈** — ⚠️외부 의존: KIS 모의투자 자격증명 + 네트워크. 대표님 자격증명 주입 시점에 진행. Code Mapper(V2 adapters/kis_orders/)
