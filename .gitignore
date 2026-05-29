@@ -32,6 +32,13 @@ shared/candidates/*.json
 shared/state/*.json
 shared/logs/*.jsonl
 shared/events/*.jsonl
+# run_mode (5D) nests runtime state under <root>/<mode>/ (e.g. shared/state/paper/);
+# match the partition subdirs + their mode sentinel so live state is never committed.
+shared/state/**/*.json
+shared/logs/**/*.jsonl
+shared/events/**/*.jsonl
+shared/state/**/.run_mode
+shared/logs/**/.run_mode
 
 # macOS
 .DS_Store
