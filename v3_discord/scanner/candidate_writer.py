@@ -13,10 +13,17 @@ from common.contracts.candidate_schema import (
     DataQuality,
     EngineFamilyScores,
     KeyLevels,
+    Provenance,
 )
 from common.utils.atomic_json import write_json
+from common.utils.logging import get_logger
+from common.utils.provenance import current_git_sha, hostname, new_run_id
 from common.utils.time_utils import candidate_expires_at, utc_now_iso
 from v3_discord.scanner.models import RankedCandidate
+
+logger = get_logger(__name__)
+
+_GENERATOR = "v3_discord.scanner"
 
 
 def write_candidate_file(
@@ -28,8 +35,13 @@ def write_candidate_file(
     output_dir: Path,
     top_n: int = 10,
     expires_hours_from_open: float = 7.0,
+    run_id: str | None = None,
 ) -> Path:
     """Build CandidateFile and atomic-write to output_dir.
+
+    Stamps a Provenance block (run_id/generator/git_sha/host) so the file can
+    be traced back to the run that produced it. The same run_id is logged here,
+    letting a single grep correlate producer logs, the file, and consumer logs.
 
     Returns the Path of the written file.
     Raises AtomicWriteError on write failure.
@@ -37,6 +49,15 @@ def write_candidate_file(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     items = [_to_candidate_item(r) for r in ranked[:top_n]]
+    if run_id is None:
+        run_id = new_run_id()
+
+    provenance = Provenance(
+        run_id=run_id,
+        generator=_GENERATOR,
+        git_sha=current_git_sha(),
+        host=hostname(),
+    )
 
     candidate_file = CandidateFile(
         schema_version=SCHEMA_VERSION,
@@ -47,11 +68,26 @@ def write_candidate_file(
         expires_at=candidate_expires_at(trading_date, expires_hours_from_open),
         data_quality=data_quality,
         candidates=tuple(items),
+        provenance=provenance,
     )
 
     filename = f"{market}_{scan_mode}_{trading_date}.json"
     dest = output_dir / filename
     write_json(dest, candidate_file.to_dict())
+
+    logger.info(
+        "candidate file written",
+        extra={
+            "run_id": run_id,
+            "file": filename,
+            "path": str(dest),
+            "candidates": len(items),
+            "market": market,
+            "scan_mode": scan_mode,
+            "data_quality": data_quality.status,
+            "git_sha": provenance.git_sha,
+        },
+    )
     return dest
 
 

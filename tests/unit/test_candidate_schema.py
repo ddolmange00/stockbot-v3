@@ -1,28 +1,94 @@
 """Tests for common/contracts/candidate_schema.py."""
-import json
-from pathlib import Path
-
 import pytest
 
 from common.contracts.candidate_schema import (
     SCHEMA_VERSION,
+    CandidateFile,
+    CandidateItem,
     CandidateSchemaError,
+    DataQuality,
+    EngineFamilyScores,
+    KeyLevels,
     parse_candidate_file,
 )
 
 # ---------------------------------------------------------------------------
-# Load sample fixture
+# In-memory sample fixture
 # ---------------------------------------------------------------------------
-
-SAMPLE_PATH = (
-    Path(__file__).parent.parent.parent
-    / "shared/candidates/sample_US_PREMARKET_2026-05-29.json"
-)
+# A schema-valid candidate.v1 document built from the contract dataclasses.
+# Unit tests for the contract must not depend on a file under shared/.
 
 
 def _sample() -> dict:
-    with SAMPLE_PATH.open() as fh:
-        return json.load(fh)
+    item0 = CandidateItem(
+        symbol="NVDA",
+        rank=1,
+        context_score=82.5,
+        intraday_potential_score=78.0,
+        swing_context_score=64.0,
+        candidate_types=("INTRADAY_ORB",),
+        engine_family_scores=EngineFamilyScores(
+            liquidity=90.0,
+            volume=75.0,
+            trend=70.0,
+            level=80.0,
+            event=10.0,
+            regime=60.0,
+            risk=20.0,
+            playbook=85.0,
+        ),
+        allowed_playbooks=("INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM"),
+        key_levels=KeyLevels(
+            prior_high=128.4,
+            prior_low=120.1,
+            support=122.0,
+            resistance=130.0,
+            vwap=125.3,
+        ),
+        activation_required=("rvol_confirm", "vwap_control"),
+        risk_flags=(),
+        engine_votes=(),
+    )
+    item1 = CandidateItem(
+        symbol="TSLA",
+        rank=2,
+        context_score=71.0,
+        intraday_potential_score=68.0,
+        swing_context_score=55.0,
+        candidate_types=("SWING_BREAKOUT",),
+        engine_family_scores=EngineFamilyScores(
+            liquidity=85.0,
+            volume=60.0,
+            trend=72.0,
+            level=66.0,
+            event=5.0,
+            regime=58.0,
+            risk=25.0,
+            playbook=70.0,
+        ),
+        allowed_playbooks=("SWING_BREAKOUT",),
+        key_levels=KeyLevels(
+            prior_high=255.0,
+            prior_low=240.0,
+            support=242.0,
+            resistance=258.0,
+            vwap=250.5,
+        ),
+        activation_required=("level_respect",),
+        risk_flags=(),
+        engine_votes=(),
+    )
+    doc = CandidateFile(
+        schema_version=SCHEMA_VERSION,
+        trading_date="2026-05-29",
+        market="US",
+        scan_mode="PREMARKET",
+        created_at_utc="2026-05-29T13:00:00+00:00",
+        expires_at="2026-05-29T21:00:00+00:00",
+        data_quality=DataQuality(status="OK", provider="test", stale_symbols=()),
+        candidates=(item0, item1),
+    )
+    return doc.to_dict()
 
 
 # ---------------------------------------------------------------------------

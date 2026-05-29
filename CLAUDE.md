@@ -30,10 +30,10 @@
 
 | 항목 | 내용 |
 |---|---|
-| **Phase** | Phase 1 완료 / Phase 2 시작 전 |
+| **Phase** | Phase 3 진행 중 (ActivationEngine 골격 완료) |
 | **Python** | 3.11.15 (.venv) |
-| **테스트** | 124 passed, 0 failed (pytest 9.0.3, ruff clean) |
-| **다음 우선순위** | (1) v3_trader/main.py + TraderEnvGuard (2) candidate_loader (3) schema 검증 + watchlist |
+| **테스트** | 177 passed, 0 failed (pytest 9.0.3, ruff clean) |
+| **다음 우선순위** | (1) RiskEngine 기본 구조 (hard block / soft penalty 분리) (2) EntryDecider 골격 (3) regime_fingerprint 스키마+비교 (확정 아이디어) |
 
 ---
 
@@ -42,8 +42,8 @@
 | Phase | 내용 | 상태 |
 |---|---|---|
 | 0 | common/contracts · utils · env · tests | ✅ |
-| 1 | v3_discord boot guard · scanner funnel · candidate_writer | 🔜 |
-| 2 | v3_trader candidate loader · schema 검증 · Telegram 알림 | ⏳ |
+| 1 | v3_discord boot guard · scanner funnel · candidate_writer | ✅ |
+| 2 | v3_trader candidate loader · schema 검증 · Telegram 알림 | ✅ |
 | 3 | paper loop (ActivationEngine → EntryDecider → RiskEngine → PaperBroker → PositionManager) | ⏳ |
 | 4 | Read-only dashboard | ⏳ |
 | 5 | OrderStateMachine · ProtectiveOrderManager · Reconciler · KillSwitch · KIS paper broker | ⏳ |
@@ -60,6 +60,7 @@
 | common/utils/env_loader.py | load_env / Settings / DiscordEnvGuard / TraderEnvGuard | 2026-05-29 |
 | common/utils/logging.py | JSON structured logging / get_logger | 2026-05-29 |
 | common/utils/time_utils.py | utc_now / trading_date_str / is_expired | 2026-05-29 |
+| common/utils/provenance.py | run_id / git_sha(캐시) / hostname — artifact 추적성 primitive | 2026-05-29 |
 | v3_discord/main.py | Discord bot 진입점, DiscordEnvGuard, asyncio 부팅 | 2026-05-29 |
 | v3_discord/scanner/models.py | 파이프라인 내부 데이터모델 (BarData, ScoutResult 등) | 2026-05-29 |
 | v3_discord/scanner/universe_filter.py | KR universe 필터 (시총·거래대금·가격) | 2026-05-29 |
@@ -73,6 +74,11 @@
 | v3_discord/scanner/candidate_writer.py | CandidateFile → shared/candidates/ atomic write | 2026-05-29 |
 | v3_discord/formatters/discord_scan_formatter.py | CandidateFile → Discord embed dict | 2026-05-29 |
 | v3_discord/bot/commands/scan.py | /scan 슬래시 커맨드 (ScanCommands Cog) | 2026-05-29 |
+| v3_trader/main.py | Trader 진입점, TraderEnvGuard, candidate_loader 호출 | 2026-05-29 |
+| v3_trader/candidate_loader/validator.py | CandidateFile 검증 (schema/날짜/만료/데이터품질) | 2026-05-29 |
+| v3_trader/candidate_loader/loader.py | shared/candidates/ 폴링, 검증, import log 기록, LoadReport(accepted/rejected) | 2026-05-29 |
+| v3_trader/telegram/alerts.py | TelegramNotifier(httpx) + format_load_report, 미설정 시 graceful disable | 2026-05-29 |
+| v3_trader/activation/activation_engine.py | activation_required 평가 (met/unmet/pending), CONTEXT_ONLY→ACTIVATED 전환 | 2026-05-29 |
 
 ---
 

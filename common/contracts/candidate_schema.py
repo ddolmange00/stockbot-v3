@@ -162,6 +162,22 @@ class DataQuality:
 
 
 @dataclass(frozen=True)
+class Provenance:
+    """Origin metadata for a candidate file — traceability, not trade logic.
+
+    run_id ties producer logs, this file, and consumer logs together so a bad
+    file can be traced to the exact run that produced it.
+    """
+    run_id: str
+    generator: str
+    git_sha: str | None = None
+    host: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: v for k, v in self.__dict__.items() if v is not None}
+
+
+@dataclass(frozen=True)
 class CandidateFile:
     """Root document written by v3_discord, read by v3_trader.
 
@@ -175,9 +191,10 @@ class CandidateFile:
     expires_at: str
     data_quality: DataQuality
     candidates: tuple
+    provenance: Provenance | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "schema_version": self.schema_version,
             "trading_date": self.trading_date,
             "market": self.market,
@@ -187,6 +204,9 @@ class CandidateFile:
             "data_quality": self.data_quality.to_dict(),
             "candidates": [c.to_dict() for c in self.candidates],
         }
+        if self.provenance is not None:
+            doc["provenance"] = self.provenance.to_dict()
+        return doc
 
 
 # ---------------------------------------------------------------------------
@@ -232,6 +252,8 @@ def parse_candidate_file(raw: dict[str, Any]) -> CandidateFile:
 
     candidates = tuple(_parse_candidate_item(c, i) for i, c in enumerate(raw_candidates))
 
+    provenance = _parse_provenance(raw.get("provenance"))
+
     return CandidateFile(
         schema_version=schema_version,
         trading_date=trading_date,
@@ -241,6 +263,31 @@ def parse_candidate_file(raw: dict[str, Any]) -> CandidateFile:
         expires_at=expires_at,
         data_quality=data_quality,
         candidates=candidates,
+        provenance=provenance,
+    )
+
+
+def _parse_provenance(raw: Any) -> Provenance | None:
+    """Parse optional provenance block. Absent → None (backward compatible).
+
+    Lenient: provenance is observability metadata, so a malformed block must
+    not block ingestion of an otherwise-valid file — it is dropped instead.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    run_id = raw.get("run_id")
+    generator = raw.get("generator")
+    if not isinstance(run_id, str) or not isinstance(generator, str):
+        return None
+    git_sha = raw.get("git_sha")
+    host = raw.get("host")
+    return Provenance(
+        run_id=run_id,
+        generator=generator,
+        git_sha=git_sha if isinstance(git_sha, str) else None,
+        host=host if isinstance(host, str) else None,
     )
 
 

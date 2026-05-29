@@ -19,13 +19,20 @@ def trading_date_str(dt: datetime | None = None) -> str:
     return dt.strftime("%Y-%m-%d")
 
 
-def is_expired(expires_at_iso: str) -> bool:
-    """Return True if the ISO-8601 timestamp is in the past."""
+def is_expired(expires_at_iso: str, now: datetime | None = None) -> bool:
+    """Return True if the ISO-8601 timestamp is in the past.
+
+    Args:
+        expires_at_iso: ISO-8601 expiry timestamp.
+        now: Reference "current time" (defaults to real utc_now()). Injectable
+            so callers/tests can evaluate expiry against a fixed clock instead
+            of the wall clock — expiry must be deterministic, not run-time-dependent.
+    """
     try:
         exp = datetime.fromisoformat(expires_at_iso.replace("Z", "+00:00"))
     except ValueError:
         return True
-    return utc_now() > exp
+    return (now or utc_now()) > exp
 
 
 def candidate_expires_at(trading_date: str, hours_from_open: float = 7.0) -> str:
