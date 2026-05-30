@@ -21,6 +21,12 @@ Today's partial bar is EXCLUDED from the baseline window: if the daily endpoint 
 dated today, it is dropped before ATR/avg-volume so the baseline is strictly prior-day. This is
 robust whether or not paper includes the partial bar.
 
+Session-elapsed RVOL normalization (``session_normalize``, default on): today's volume is a
+partial accumulation while the baseline is a full prior-day average, so within the KR session the
+RVOL is divided by the fraction of the session elapsed — converting partial volume to a full-day
+pace so the band is not biased low early / high late. Outside the session (pre-open, post-close,
+weekend) the raw ratio is used. See the _SESSION_* constants (V2 surge_monitor parity).
+
 DATA_STALE (entry-side freshness): if the newest COMPLETED bar is older than
 ``max_bar_staleness_days`` calendar days (a halted/delisted symbol or a stale feed), the baseline
 is treated as unusable (atr/rvol -> None = no entry) and a one-shot alert fires. A stale-but-present
@@ -35,9 +41,10 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
-from common.utils.time_utils import market_trading_date, utc_now
+from common.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_daily_records import DailyBar, parse_daily_bars
 from v3_trader.execution.kis_feed import _PRICE_PATH
@@ -52,6 +59,20 @@ _DAILY_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice"
 # completed trading days ~= 35 sessions; at ~5 sessions/week that is ~50 calendar days. 80 gives
 # a holiday/suspension safety margin without pulling an unbounded history.
 _FETCH_CALENDAR_DAYS = 80
+
+# Session-elapsed RVOL normalization (KR). Today's acml_vol is a PARTIAL accumulation, but the
+# baseline is a FULL prior-day average — comparing them un-normalized makes RVOL read low early in
+# the session and high late. Dividing by the fraction of the session elapsed converts the partial
+# volume to a full-day PACE ("is today's volume running hot vs a normal day at this hour"). V2
+# surge_monitor.py:1111-1114. The KR regular session (09:00-15:30 KST, acml_vol's final cutoff
+# includes the closing call auction) is 390 minutes — the same length as the US session V2 used.
+_KST = ZoneInfo(MARKET_TIMEZONES["KR"])
+_SESSION_OPEN = time(9, 0)
+_SESSION_CLOSE = time(15, 30)  # acml_vol's final daily cutoff (closing auction included)
+_SESSION_MINUTES = 390.0
+# Floor on the elapsed fraction: just after the open elapsed/390 is tiny, so without a floor a
+# trickle of volume would explode to a huge RVOL. V2's 0.05 caps the early-session amplification.
+_ELAPSED_FRAC_FLOOR = 0.05
 
 
 @dataclass(frozen=True)
@@ -79,6 +100,7 @@ class KisIndicatorFeed:
         atr_period: int = 14,
         vol_window: int = 20,
         max_bar_staleness_days: int = 6,
+        session_normalize: bool = True,
         alert: Callable[[str], None] | None = None,
     ) -> None:
         self._client = client
@@ -86,6 +108,7 @@ class KisIndicatorFeed:
         self._atr_period = atr_period
         self._vol_window = vol_window
         self._max_staleness = max_bar_staleness_days
+        self._session_normalize = session_normalize
         self._alert = alert
         self._tr_daily = client.config.tr_ids.daily_chart
         self._tr_price = client.config.tr_ids.price
@@ -107,7 +130,28 @@ class KisIndicatorFeed:
         if vol is None or not math.isfinite(vol) or vol < 0.0:
             return None
         rvol = vol / baseline.avg_volume
+        if self._session_normalize:
+            frac = self._session_elapsed_frac()
+            if frac is not None:  # in-session: convert partial volume to a full-day pace
+                rvol = rvol / max(_ELAPSED_FRAC_FLOOR, frac)
         return rvol if math.isfinite(rvol) else None
+
+    def _session_elapsed_frac(self) -> float | None:
+        """Fraction of the KR regular session elapsed now, or None outside it (raw RVOL).
+
+        None on weekends and before the open / at-or-after the close means "do not normalize"
+        — outside continuous trading the partial-vs-full mismatch the normalization corrects
+        does not apply (and entries are session-gated anyway). Within the session the fraction is
+        ``min(1.0, elapsed_minutes / 390)``; the divide-side floor (_ELAPSED_FRAC_FLOOR) caps the
+        early-session amplification.
+        """
+        now_kst = self._now_fn().astimezone(_KST)
+        if now_kst.weekday() >= 5:  # weekend
+            return None
+        if not (_SESSION_OPEN <= now_kst.time() < _SESSION_CLOSE):
+            return None
+        elapsed_min = max(1.0, (now_kst.hour - 9) * 60 + now_kst.minute)
+        return min(1.0, elapsed_min / _SESSION_MINUTES)
 
     # -- baseline cache ------------------------------------------------------------
 

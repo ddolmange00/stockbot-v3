@@ -79,8 +79,9 @@ def _feed(transport, *, alert=None, **kw):
     http = httpx.Client(transport=transport)
     tokens = KisTokenManager(cfg, http)
     client = KisReadOnlyClient(cfg, tokens, http, sleep_fn=lambda _s: None)
+    now_fn = (lambda: now) if (now := kw.pop("now", None)) is not None else _now
     feed = KisIndicatorFeed(
-        client, now_fn=_now, atr_period=2, vol_window=3, alert=alert, **kw
+        client, now_fn=now_fn, atr_period=2, vol_window=3, alert=alert, **kw
     )
     return feed, http
 
@@ -96,7 +97,7 @@ def test_get_atr_known_value():
 
 def test_get_rvol_injected_volume_makes_no_price_call():
     transport, state = _router(daily=_daily_payload(_COMPLETED))
-    feed, http = _feed(transport)
+    feed, http = _feed(transport, session_normalize=False)  # raw rvol
     try:
         assert feed.get_rvol("005930", today_volume=4000.0) == 2.0  # 4000 / 2000
         assert state["price"] == 0  # injected volume -> no duplicate quote
@@ -108,7 +109,7 @@ def test_get_rvol_self_sources_volume_when_none():
     transport, state = _router(
         daily=_daily_payload(_COMPLETED), price=_price_payload(6000)
     )
-    feed, http = _feed(transport)
+    feed, http = _feed(transport, session_normalize=False)  # raw rvol
     try:
         assert feed.get_rvol("005930", today_volume=None) == 3.0  # 6000 / 2000
         assert state["price"] == 1
@@ -132,7 +133,7 @@ def test_excludes_todays_partial_bar():
     # A today-dated bar (20260529) with absurd values must not enter the baseline.
     today_bar = _dbar("20260529", 999, 9999, 1, 999, 99999999)
     transport, _ = _router(daily=_daily_payload([*_COMPLETED, today_bar]))
-    feed, http = _feed(transport)
+    feed, http = _feed(transport, session_normalize=False)  # raw rvol
     try:
         assert feed.get_atr("005930") == 12.5  # unchanged: today's bar dropped
         assert feed.get_rvol("005930", today_volume=4000.0) == 2.0
@@ -188,5 +189,73 @@ def test_empty_daily_yields_none():
     try:
         assert feed.get_atr("005930") is None
         assert feed.get_rvol("005930", today_volume=4000.0) is None
+    finally:
+        http.close()
+
+
+# -- session-elapsed RVOL normalization (avg vol baseline = 2000; raw rvol of vol 2000 = 1.0) ----
+
+def test_session_normalize_midsession_half():
+    # 12:15 KST = 195 min elapsed -> frac 0.5 -> rvol 1.0 / 0.5 = 2.0
+    now = datetime(2026, 5, 29, 3, 15, tzinfo=UTC)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now)
+    try:
+        assert feed.get_rvol("005930", today_volume=2000.0) == 2.0
+    finally:
+        http.close()
+
+
+def test_session_normalize_early_session_floor():
+    # 09:01 KST = 1 min elapsed -> frac ~0.0026, floored to 0.05 -> rvol 1.0 / 0.05 = 20.0
+    now = datetime(2026, 5, 29, 0, 1, tzinfo=UTC)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now)
+    try:
+        assert feed.get_rvol("005930", today_volume=2000.0) == 20.0
+    finally:
+        http.close()
+
+
+def test_session_normalize_premarket_is_raw():
+    # 08:00 KST (before open) -> no normalization -> raw 1.0
+    now = datetime(2026, 5, 28, 23, 0, tzinfo=UTC)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now)
+    try:
+        assert feed.get_rvol("005930", today_volume=2000.0) == 1.0
+    finally:
+        http.close()
+
+
+def test_session_normalize_after_close_is_raw():
+    # 16:00 KST (>= 15:30 close) -> no normalization -> raw 1.0
+    now = datetime(2026, 5, 29, 7, 0, tzinfo=UTC)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now)
+    try:
+        assert feed.get_rvol("005930", today_volume=2000.0) == 1.0
+    finally:
+        http.close()
+
+
+def test_session_normalize_weekend_is_raw():
+    # Saturday 12:00 KST -> no normalization -> raw 1.0
+    now = datetime(2026, 5, 30, 3, 0, tzinfo=UTC)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now)
+    try:
+        assert feed.get_rvol("005930", today_volume=2000.0) == 1.0
+    finally:
+        http.close()
+
+
+def test_session_normalize_disabled_is_raw():
+    # Mid-session but the flag is off -> raw 1.0
+    now = datetime(2026, 5, 29, 3, 15, tzinfo=UTC)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now, session_normalize=False)
+    try:
+        assert feed.get_rvol("005930", today_volume=2000.0) == 1.0
     finally:
         http.close()
