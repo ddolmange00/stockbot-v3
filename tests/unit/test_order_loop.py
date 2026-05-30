@@ -144,25 +144,28 @@ def test_boot_drops_managed_position_flat_in_balance(tmp_path):
     assert result.dropped == frozenset({"005930"})
 
 
-def test_boot_blocks_clamped_position(tmp_path):
-    # balance < managed (shares sold under us) -> block new entries, don't re-adopt clean.
+def test_boot_reprotects_clamped_position(tmp_path):
+    # balance < managed (shares sold under us) -> RE-ADOPT clamped to the live balance so the
+    # synthetic stop re-arms on the remainder, AND block new entries (MAJOR-1 re-protection).
     rt = _order_runtime(tmp_path)
     rt.position_store.save(
         RuntimeState(positions={"005930": _position("005930", 10)}, declared_external=frozenset())
     )
     result = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 4),))
     assert "005930" in result.blocked_symbols
-    assert "005930" not in result.managed
+    assert result.managed["005930"].qty_open == 4  # re-adopted, clamped to the balance
 
 
-def test_boot_blocks_surplus_position(tmp_path):
-    # balance > managed (unexplained extra on a bot symbol) -> block + surface.
+def test_boot_reprotects_surplus_position(tmp_path):
+    # balance > managed (unexplained extra on a bot symbol) -> re-adopt at the PERSISTED qty
+    # (the extra is surfaced, not auto-managed) + block + surface.
     rt = _order_runtime(tmp_path)
     rt.position_store.save(
         RuntimeState(positions={"005930": _position("005930", 10)}, declared_external=frozenset())
     )
     result = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 15),))
     assert "005930" in result.blocked_symbols
+    assert result.managed["005930"].qty_open == 10  # persisted qty (extra 5 not managed)
 
 
 def test_boot_corrupt_store_propagates(tmp_path):

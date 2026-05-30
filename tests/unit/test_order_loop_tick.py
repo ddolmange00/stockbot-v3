@@ -600,3 +600,51 @@ def test_boot_alerts_on_clamp_survivor(tmp_path):
         sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
     )
     assert any("clamp/surplus survivors" in a for a in alerts)
+
+
+# --------------------------- clamp/surplus survivor re-protection (S8 MAJOR-1 follow-up) ---------------------------
+
+
+def test_clamp_survivor_reprotected_managed_clamped(tmp_path):
+    """A clamp survivor is RE-ADOPTED clamped to the live balance — the synthetic stop re-arms on
+    the remaining shares — AND stays blocked. It is MANAGED (protected), no longer naked."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 4)], price=70500.0)
+    pos = _position("005930", 10)  # managed 10 vs balance 4
+    rt.position_store.save(RuntimeState(positions={"005930": pos}, declared_external=frozenset()))
+
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 4),))
+    assert boot.managed["005930"].qty_open == 4   # clamped to the live balance
+    assert "005930" in boot.blocked_symbols        # still blocked (anomalous)
+
+    report = order_tick(
+        runtime, rt, dict(boot.managed), boot_blocked=boot.blocked_symbols, now=_FRI_MIDDAY
+    )
+    assert "005930" in report.managed_symbols
+    assert report.naked_findings == ()             # managed -> protected, not naked
+
+
+def test_surplus_survivor_reprotected_at_persisted_qty(tmp_path):
+    """A surplus survivor is re-adopted at the PERSISTED qty (the unexplained extra is surfaced,
+    not auto-managed) and stays blocked."""
+    _, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 15)], price=70500.0)
+    pos = _position("005930", 10)  # managed 10 vs balance 15
+    rt.position_store.save(RuntimeState(positions={"005930": pos}, declared_external=frozenset()))
+
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 15),))
+    assert boot.managed["005930"].qty_open == 10   # persisted qty (extra 5 not managed)
+    assert "005930" in boot.blocked_symbols
+
+
+def test_clamp_survivor_synthetic_stop_fires(tmp_path):
+    """End to end: the re-protected clamp survivor's synthetic stop fires (price <= stop ->
+    FULL_EXIT) on the CLAMPED qty — the re-armed protection actually protects."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 4)], price=68000.0)  # <= stop 69000
+    pos = _position("005930", 10)
+    rt.position_store.save(RuntimeState(positions={"005930": pos}, declared_external=frozenset()))
+
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 4),))
+    report = order_tick(
+        runtime, rt, dict(boot.managed), boot_blocked=boot.blocked_symbols, now=_FRI_MIDDAY
+    )
+    assert report.exits_submitted == 1                       # the clamped survivor's stop fired
+    assert report.exit_submissions["005930"].qty == 4        # on the clamped qty

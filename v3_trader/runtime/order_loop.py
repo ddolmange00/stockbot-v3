@@ -48,11 +48,11 @@ inquiry), so a restored sidecar would have no consumer (principle D, deferred no
 
 Boot reconcile buckets (from the S0 RehydratePlan):
   * re_adopt        -> resume management (synthetic stop re-armed by PositionManager.manage)
-  * clamp / surplus -> BLOCK new entries on the symbol (operator triage). Re-arming
-                       protection on a CLAMPED survivor's remaining shares needs the exit/
-                       protection path and is deferred to S6 — safe here because S4 executes
-                       nothing. The shares are surfaced (blocked + in the plan + alerted),
-                       never silently abandoned.
+  * clamp / surplus -> RE-ADOPT (clamp: clamped to the live balance; surplus: persisted qty) so
+                       the synthetic stop RE-ARMS on the bot-attributable shares, AND BLOCK new
+                       entries (operator triage). The surplus EXTRA is surfaced, not managed. Boot
+                       alerts on these survivors. (Risk Reviewer MAJOR-1: re-protection was
+                       deferred and the survivors silently bled — now closed.)
   * quarantine_ext  -> declared-external (e.g. 빙그레): never auto-managed, never halted on.
   * drop            -> balance flat: the position is gone, discard.
   * halt_unattrib   -> HALT (OrderLoopHalt): unknown held inventory, operator must triage.
@@ -294,8 +294,18 @@ def boot_rehydrate_or_halt(
 
     ``holdings`` may be injected (tests); otherwise the live balance is polled (a
     BalanceParseError on an unusable purchase price propagates — never a fabricated cost
-    basis). Re-armed protection on CLAMPED survivors is deferred to S6 (see module docstring);
-    here they are blocked, surfaced in the plan, and not silently abandoned.
+    basis).
+
+    CLAMP/SURPLUS RE-PROTECTION (Risk Reviewer MAJOR-1 follow-up): a clamp/surplus survivor is
+    bot-attributable inventory (the persisted position is the bot's), so it is RE-ADOPTED as a
+    managed position — the synthetic stop re-arms and the remaining shares are protected, never
+    left to bleed. A clamp survivor (shares sold from under us) is clamped to the LIVE balance qty;
+    a surplus survivor keeps the persisted qty (the unexplained EXTRA is NOT auto-managed — it is
+    surfaced and stays blocked, since the bot must not manage shares it cannot attribute). Both
+    survivors STAY in ``blocked_symbols`` (no new entries on an anomalous position) and are alerted
+    at boot by ``run_order_loop``. (Earlier this re-protection was deferred and the survivors were
+    only blocked — they had no synthetic stop AND mis-classified EXTERNAL on the running loop,
+    silently bleeding; that was the MAJOR-1 hole.)
     """
     state = rt.position_store.load()  # StateStoreError on corrupt/wrong-version (fail-loud)
     live_holdings = holdings if holdings is not None else tuple(rt.observe.client.get_balance())
@@ -308,6 +318,13 @@ def boot_rehydrate_or_halt(
         )
 
     managed = {p.symbol: p for p in plan.re_adopt}
+    # Re-adopt clamp survivors CLAMPED to the live balance (the shares that remain are protected);
+    # re-adopt surplus survivors at the persisted qty (the extra is surfaced, not managed). Both
+    # are also BLOCKED below — protected, but no new risk added on an anomalous symbol.
+    for sym, balance_qty in plan.clamp_and_block:
+        managed[sym] = replace(state.positions[sym], qty_open=balance_qty)
+    for sym, _balance_qty in plan.surplus_block:
+        managed[sym] = state.positions[sym]
     blocked = frozenset(sym for sym, _ in plan.clamp_and_block) | frozenset(
         sym for sym, _ in plan.surplus_block
     )
