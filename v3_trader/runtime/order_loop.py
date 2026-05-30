@@ -153,6 +153,13 @@ _KILL_SWITCH_FILE = "kill_switch.json"
 # kill switch is NOT auto-tripped here (operator decision): compute + alert + RiskEngine-block.
 _DAILY_LOSS_LIMIT_PCT = RiskParams().daily_loss_limit_pct
 
+# Naked-inventory re-alert cadence (S6, Fix C): a held bot position with no synthetic stop is a
+# standing safety hazard, so a SINGLE one-shot alert is too quiet — if it is missed (or its durable
+# write degraded) the position sits silently unprotected. Re-alert on the FIRST naked tick and then
+# every _NAKED_REALERT_TICKS consecutive naked ticks thereafter, until the gap is resolved. Not
+# per-tick (that would spam); the counter resets the moment the symbol is no longer naked.
+_NAKED_REALERT_TICKS = 10
+
 
 @dataclass(frozen=True)
 class StaleProtectionParams:
@@ -353,8 +360,9 @@ class LoopLedger:
     builder (D') would RESURRECT the position from that stale FILLED BUY. ``built_order_ids``
     is the guard — a BUY order is built into a Position exactly once. ``exited_order_ids``
     is the symmetric guard for SELL exits (realize + pop exactly once). ``realized_pnl_krw``
-    accumulates closed-exit P&L for the MTM bridge; ``alerted_naked`` dedups the per-symbol
-    naked-inventory CRITICAL alert so a persistent gap does not spam every tick.
+    accumulates closed-exit P&L for the MTM bridge; ``naked_ticks`` counts CONSECUTIVE naked ticks
+    per symbol so the naked-inventory CRITICAL alert re-fires on a cadence (first tick, then every
+    _NAKED_REALERT_TICKS) instead of one-shot — a standing unprotected position must stay loud.
 
     The loop (``run_order_loop``) owns ONE ledger and threads it through every tick. A direct
     ``order_tick`` call with no ledger gets a fresh one (single-tick semantics) — backward
@@ -365,7 +373,7 @@ class LoopLedger:
     exited_order_ids: set[str] = field(default_factory=set)
     realized_pnl_krw: float = 0.0
     realized_pnl_date: str = ""  # the trading date realized_pnl_krw belongs to (durable daily reset)
-    alerted_naked: set[str] = field(default_factory=set)
+    naked_ticks: dict[str, int] = field(default_factory=dict)  # consecutive naked ticks per symbol
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
     # Per-symbol staleness for the synthetic stop's data-gap backstop (S6+): consecutive
     # unpriced ticks, and the last PRICED price seen. A managed position blind for too long
@@ -741,9 +749,11 @@ def _submit_market_sell(
     ``stale_protective_exit``, or the partial ``exit_qty`` for a TP1/TP2 ``partial_exit`` (S6b).
     ``action`` labels WHY the exit fired on the report row (full_exit / stale_protective_exit /
     partial_exit). ``qty_at_submit`` is the bot-attributable HOLDING baseline the exit-view
-    reduction is measured against (= the position size on the symbol at submit, holding == position
-    qty under the no-mix assumption); ``_apply_exit_fills`` uses it to compute the post-fill
-    position size, so for a partial the position closes to (qty_at_submit - filled), not to 0.
+    reduction (fill detection) is measured against. The position-size bookkeeping uses a SEPARATE
+    baseline — the Position's ``qty_open`` at submit — recorded on the sidecar as
+    ``position_qty_at_submit`` so ``_apply_exit_fills`` reduces the position correctly even when
+    the holding and the position qty diverge (mix); for a partial the position closes to
+    (position_qty_at_submit - filled), not to 0.
 
     Mirrors ``_submit_market_buy``: OSM register -> submit -> sidecar register_intent (SELL, NO
     EntryDecision) -> order_client.submit_sell -> on ack: OSM acknowledge + sidecar attach_ack.
@@ -768,6 +778,12 @@ def _submit_market_sell(
     rt.sidecar.register_intent(
         order_id=order_id, symbol=symbol, side=Side.SELL,
         qty_at_submit=qty_at_submit, created_at_utc=utc_now_iso(), decision=None,
+        # Position-size baseline for _apply_exit_fills: the managed Position's qty_open at
+        # submit (FIXED), NOT the holding qty_at_submit. These diverge under mix (manual buy /
+        # scale-in / clamp survivor); keying the post-fill size off the position qty makes a
+        # full exit POP correctly and lets any leftover holding surface as naked (fail-loud),
+        # instead of leaving a phantom remainder managed (fail-open).
+        position_qty_at_submit=position.qty_open,
     )
 
     try:
@@ -1064,11 +1080,15 @@ def _apply_exit_fills(
 
     The deferred-fill mirror of :func:`_build_position_on_fill`, for exits. After reconcile moves a
     working SELL toward FILLED, this reduces the matching Position. The post-fill position size is
-    the SELL's ``qty_at_submit`` (the bot-attributable holding baseline = position qty at submit)
-    minus what the SELL has sold so far (``cum_filled_qty``) — NOT the SELL's own open_qty, which
-    is only the position remainder for a FULL_EXIT. A FULL_EXIT reaches 0 (pop); a TP1/TP2
-    PARTIAL_EXIT reaches ``qty_at_submit - exit_qty > 0`` and KEEPS managing (its stop-raise +
-    state advance were applied in place at submit by ``_manage_position``).
+    the SELL's ``position_qty_at_submit`` (the managed Position's qty_open at submit, a FIXED
+    baseline) minus what the SELL has sold so far (``cum_filled_qty``). This is deliberately keyed
+    off the POSITION qty, NOT the holding ``qty_at_submit`` (which the broker-view uses for fill
+    detection): the two diverge under mix (manual buy / scale-in / clamp survivor), and keying the
+    size off the holding leaves a full exit failing to pop (a phantom managed remainder, fail-OPEN).
+    A FULL_EXIT reaches 0 (pop); a TP1/TP2 PARTIAL_EXIT reaches ``position_qty_at_submit -
+    exit_qty > 0`` and KEEPS managing (its stop-raise + state advance were applied in place at
+    submit by ``_manage_position``). Any holding beyond the position (the divergence) is left to
+    surface as naked next tick — fail-loud, never silently kept managed.
 
       * SELL FILLED (the order itself fully executed) -> realize P&L ((avg_fill - entry) * cum)
         ONCE (``exited_order_ids`` guards re-realize / re-close across a same-symbol re-entry), then
@@ -1109,9 +1129,29 @@ def _apply_exit_fills(
                     f"fill (qty_at_submit baseline missing) — operator triage"
                 )
             continue
+        baseline = sidecar.position_qty_at_submit
+        if baseline is None:
+            # A SELL the loop submitted MUST carry the position-qty baseline (set in
+            # _submit_market_sell). Its absence is a wiring bug — surface, never fall back to
+            # the holding qty_at_submit (the very conflation that caused the phantom-remainder
+            # fail-open) and never guess the post-fill size.
+            log.critical(
+                "exit_fill_no_position_baseline",
+                extra={"order_id": record.order_id, "symbol": record.symbol},
+            )
+            if alert is not None:
+                alert(
+                    f"SELL {record.order_id} ({record.symbol}) has no position_qty_at_submit "
+                    f"baseline; cannot apply its fill — operator triage"
+                )
+            continue
         cum = record.cum_filled_qty
         price = record.avg_fill_price
-        new_position_qty = sidecar.qty_at_submit - cum  # position size after this SELL's fills
+        # Post-fill position size = the FIXED position qty at submit minus the SELL's CUMULATIVE
+        # fill. Measured against the position baseline (not the holding qty_at_submit), so a full
+        # exit reaches <= 0 and POPS even when the holding carried extra (un-owned) shares — those
+        # surface as naked next tick rather than persisting as a phantom managed remainder.
+        new_position_qty = baseline - cum
         if record.state is OrderState.FILLED:  # the SELL order itself fully executed
             if price is not None and math.isfinite(price) and price > 0:
                 realized = (price - position.entry_price) * cum
@@ -1170,6 +1210,7 @@ def _detect_naked(
     external: frozenset[str],
     managed: dict[str, Position],
     working_order_symbols: frozenset[str],
+    partial_entry_unbuilt: frozenset[str],
     ledger: LoopLedger,
     *,
     alert: Callable[[str], None] | None = None,
@@ -1177,17 +1218,25 @@ def _detect_naked(
     """Detect held BOT shares with NO synthetic-stop coverage (S6, detect + alert + block).
 
     Synthetic-stop protection = a managed Position the loop re-prices each tick. So "naked" is a
-    bot-attributable holding with NO managed Position AND no working order — e.g. a
-    build_position-rejected entry (shares held, no Position) or any reconcile edge that leaves
-    bot shares unmanaged. The remedy here is DETECTION ONLY: a CRITICAL alert (deduped per symbol
-    via the ledger) + the symbol returned so the caller BLOCKS new entries on it. We do NOT
-    auto-flatten (operator decision; a gated auto-flatten is a deferred follow-up).
+    bot-attributable holding with NO managed Position — e.g. a build_position-rejected entry
+    (shares held, no Position), any reconcile edge that leaves bot shares unmanaged, or a
+    PARTIALLY-filled entry BUY (real shares held, Position built only on FULL fill). The remedy
+    here is DETECTION ONLY: a CRITICAL alert (re-fired on a cadence via the ledger) + the symbol
+    returned so the caller BLOCKS new entries on it. We do NOT auto-flatten (operator decision;
+    a gated auto-flatten is a deferred follow-up).
 
     EXTERNAL / quarantined holdings are NEVER naked — the bot must not manage (or sell) what it
-    did not open (빙그레 is the standing example). A symbol with a working order (pending entry
-    BUY or in-flight exit SELL) is not naked either: it is in-flight, owned, and tracked.
+    did not open (빙그레 is the standing example). A working order makes a symbol NOT naked ONLY
+    when it has no unprotected filled shares: a still-UNFILLED entry BUY (no shares yet) and an
+    in-flight exit SELL (its Position is still managed) are excused, but a PARTIALLY-filled entry
+    BUY (``partial_entry_unbuilt``) is NOT — its filled shares have no stop and ARE naked.
+
+    Fix C — the alert re-fires: a standing unprotected position is alerted on its first naked tick
+    and then every ``_NAKED_REALERT_TICKS`` consecutive naked ticks, so a missed one-shot alert
+    cannot leave it silently exposed. The per-symbol counter resets when the gap is resolved.
     """
     rows: list[NakedFindingRow] = []
+    naked_this_tick: set[str] = set()
     for h in holdings:
         if h.qty <= 0:
             continue
@@ -1195,20 +1244,35 @@ def _detect_naked(
             continue  # external/quarantine — never the bot's to manage or flatten
         if h.symbol in managed:
             continue  # covered by a managed Position (live synthetic stop)
-        if h.symbol in working_order_symbols:
-            continue  # pending entry or in-flight exit — owned and tracked, not naked
-        detail = (
-            "held bot shares with no managed Position (no synthetic stop) and no working order"
-        )
+        if h.symbol in working_order_symbols and h.symbol not in partial_entry_unbuilt:
+            continue  # pending (unfilled) entry or in-flight exit — owned, tracked, no loose shares
+        naked_this_tick.add(h.symbol)
+        if h.symbol in partial_entry_unbuilt:
+            detail = (
+                "PARTIALLY-filled entry BUY: filled shares held with no managed Position "
+                "(no synthetic stop) while the remainder is still working"
+            )
+        else:
+            detail = (
+                "held bot shares with no managed Position (no synthetic stop) and no working order"
+            )
         rows.append(NakedFindingRow(symbol=h.symbol, qty=h.qty, detail=detail))
-        if h.symbol not in ledger.alerted_naked:
-            ledger.alerted_naked.add(h.symbol)
-            log.critical("naked_inventory", extra={"symbol": h.symbol, "qty": h.qty})
+        n = ledger.naked_ticks.get(h.symbol, 0) + 1
+        ledger.naked_ticks[h.symbol] = n
+        if n == 1 or n % _NAKED_REALERT_TICKS == 0:
+            log.critical(
+                "naked_inventory",
+                extra={"symbol": h.symbol, "qty": h.qty, "naked_ticks": n},
+            )
             if alert is not None:
                 alert(
-                    f"NAKED inventory {h.symbol} qty={h.qty}: {detail} — new entries BLOCKED, "
-                    f"NO auto-flatten (operator triage)"
+                    f"NAKED inventory {h.symbol} qty={h.qty} (tick {n}): {detail} — new entries "
+                    f"BLOCKED, NO auto-flatten (operator triage)"
                 )
+    # Reset the consecutive-naked counter for any symbol that recovered (no longer naked this
+    # tick) so a future re-occurrence re-alerts immediately rather than waiting out a stale count.
+    for sym in [s for s in ledger.naked_ticks if s not in naked_this_tick]:
+        del ledger.naked_ticks[sym]
     return tuple(rows)
 
 
@@ -1588,11 +1652,22 @@ def order_tick(
     working_sell_symbols = frozenset(
         r.symbol for r in post_orders if r.side is Side.SELL and not r.is_terminal
     )
+    # A working BUY that has PARTIALLY filled holds real shares with NO managed Position (S5/S6
+    # build a Position only on FULL fill; merging partials is S6b+). Those filled shares have no
+    # synthetic stop. The "working order -> not naked" pass below is correct for a still-UNFILLED
+    # entry (no shares yet) and for an in-flight SELL (its Position is still managed), but it must
+    # NOT excuse partially-filled entry shares — they are a real protection gap. Flag them naked.
+    partial_entry_unbuilt = frozenset(
+        r.symbol for r in post_orders
+        if r.side is Side.BUY and not r.is_terminal and r.cum_filled_qty > 0
+        and r.symbol not in managed
+    )
 
     # NAKED — held bot shares with no managed Position and no working order (synthetic-stop gap).
     #         Detect + CRITICAL alert + BLOCK new entries on the symbol; NO auto-flatten (operator).
     naked_findings = _detect_naked(
-        holdings, external, managed, working_order_symbols, ledger, alert=alert
+        holdings, external, managed, working_order_symbols, partial_entry_unbuilt, ledger,
+        alert=alert,
     )
     naked_blocked = frozenset(r.symbol for r in naked_findings)
     blocked = union_blocked_symbols(

@@ -231,10 +231,14 @@ class ModePartitionGuard:
 
     @staticmethod
     def assert_run_id_mode(run_id: str, mode: RunMode) -> None:
-        """Guard that a record's run_id belongs to the active partition mode.
+        """Guard that a run_id belongs to the active partition mode.
 
-        Called before persisting any run-stamped record so a stray run_id from
-        the wrong mode cannot land in this partition.
+        Called at boot (``build_live_runtime``) right before the partition is secured, so the
+        run_id stamped on every record this run persists is verified to match the partition's
+        mode before any write happens — the record-level half of the mode firewall, complementing
+        the directory-level ``secure`` guard. A mismatch means make_run_id / resolve_partition
+        derived different modes (a wiring regression); fail closed rather than risk a cross-mode
+        record landing in this partition.
         """
         actual = mode_of_run_id(run_id)
         if actual is not mode:

@@ -94,3 +94,22 @@ def test_boot_idempotent_same_mode(tmp_path):
     rt2, h2 = _build(tmp_path)
     with h2:
         assert rt2.partition.state_dir == rt1.partition.state_dir
+
+
+def test_boot_asserts_run_id_mode_matches_partition(tmp_path, monkeypatch):
+    """Fix G: build_live_runtime asserts the run_id's embedded mode equals the secured partition's
+    mode BEFORE any write (the record-level half of the mode firewall). If make_run_id and
+    resolve_partition ever derive different modes, boot fails closed rather than risk a cross-mode
+    record landing in this partition."""
+    import v3_trader.runtime.live_boot as lb
+    from v3_trader.runtime.run_mode import RunMode, RunModeError, make_run_id
+
+    # Force the run_id to be COUNTERFACTUAL-stamped while the partition stays PAPER (a simulated
+    # derivation drift). The wired assert_run_id_mode must catch the mismatch.
+    monkeypatch.setattr(
+        lb, "make_run_id",
+        lambda mode, stamp, nonce: make_run_id(RunMode.COUNTERFACTUAL, stamp, nonce),
+    )
+    http = _http()
+    with http, pytest.raises(RunModeError):
+        build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)

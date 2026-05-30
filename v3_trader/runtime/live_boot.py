@@ -101,6 +101,12 @@ def build_live_runtime(
     state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
     log_root = settings.get("SHARED_LOG_DIR", "shared/logs") or "shared/logs"
     partition = resolve_partition(mode, state_root=state_root, log_root=log_root)
+    # Tie the run_id we will stamp on every persisted record to the partition we are about to
+    # secure: the run_id's embedded mode MUST equal the partition's mode. run_id (make_run_id) and
+    # partition (resolve_partition) derive their mode independently from `mode`, so this catches a
+    # future drift between the two derivations before a single cross-mode record can be written —
+    # the record-level half of the mode firewall (the V2 dual-mode-ledger 死 the keystone prevents).
+    ModePartitionGuard.assert_run_id_mode(run_id, partition.mode)
     ModePartitionGuard.secure(partition, now_iso=now_iso)  # fail-closed before any write
 
     run_context = build_run_context(

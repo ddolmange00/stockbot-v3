@@ -57,9 +57,20 @@ class OrderSidecar:
     contract). ``decision`` is the EntryDecision for a BUY entry and None for a SELL
     exit (an exit is driven by PositionManager, not an EntryDecision).
 
-    ``qty_at_submit`` is the bot-attributable position size on the symbol at submit:
-    for a SELL it is the position size being reduced (the exit-view reduction baseline);
-    for a BUY it is the PRE-existing bot qty (0 for a fresh entry, >0 for a scale-in).
+    ``qty_at_submit`` is the bot-attributable HOLDING (balance) on the symbol at submit:
+    for a SELL it is the reduction baseline ``build_paper_exit_view`` measures the holding
+    DROP against (how much of this SELL filled = holding_at_submit - holding_now); for a BUY
+    it is the PRE-existing bot qty (0 for a fresh entry, >0 for a scale-in).
+
+    ``position_qty_at_submit`` is a DIFFERENT baseline, set for SELL exits only: the managed
+    Position's ``qty_open`` at submit. ``_apply_exit_fills`` reduces the position by the SELL's
+    cumulative fill against THIS baseline (post-fill size = position_qty_at_submit - cum), NOT
+    against the holding ``qty_at_submit``. The two coincide ONLY under the no-mix assumption
+    (holding == position qty). When they diverge (operator manually bought more of a managed
+    symbol, a scale-in, a clamp/surplus survivor), keying the position size off the HOLDING
+    leaves a full exit failing to pop (phantom remainder) — fail-OPEN, the wrong direction for
+    a safety layer. Keying off the position qty pops correctly and lets the leftover holding
+    surface as naked. None for a BUY (its post-fill size comes from build_position, not here).
     """
 
     osm_order_id: str
@@ -68,6 +79,7 @@ class OrderSidecar:
     qty_at_submit: int
     decision: EntryDecision | None
     created_at_utc: str
+    position_qty_at_submit: int | None = None
     broker_order_no: str | None = None   # ODNO
     org_no: str | None = None            # KRX_FWDG_ORD_ORGNO
     broker_ord_time: str | None = None   # ORD_TMD
@@ -80,6 +92,10 @@ class OrderSidecar:
         if self.qty_at_submit < 0:
             raise OrderSidecarError(
                 f"qty_at_submit must be >= 0, got {self.qty_at_submit}"
+            )
+        if self.position_qty_at_submit is not None and self.position_qty_at_submit < 0:
+            raise OrderSidecarError(
+                f"position_qty_at_submit must be >= 0, got {self.position_qty_at_submit}"
             )
         # side <-> decision consistency: a BUY entry MUST carry its decision (needed to
         # build the position on fill); a SELL exit MUST NOT (no EntryDecision drives it).
@@ -114,6 +130,7 @@ class OrderSidecar:
             "symbol": self.symbol,
             "side": self.side.value,
             "qty_at_submit": self.qty_at_submit,
+            "position_qty_at_submit": self.position_qty_at_submit,
             "decision": self.decision.to_dict() if self.decision is not None else None,
             "created_at_utc": self.created_at_utc,
             "broker_order_no": self.broker_order_no,
@@ -143,8 +160,13 @@ class OrderSidecarRegistry:
         qty_at_submit: int,
         created_at_utc: str,
         decision: EntryDecision | None = None,
+        position_qty_at_submit: int | None = None,
     ) -> OrderSidecar:
         """Record a sidecar at order creation (before submit). ODNO/org_no attach later.
+
+        ``position_qty_at_submit`` (SELL exits) is the managed Position's qty_open at submit —
+        the fixed baseline ``_apply_exit_fills`` reduces against, distinct from the holding
+        ``qty_at_submit`` the broker-view uses for fill detection (see :class:`OrderSidecar`).
 
         Raises on a duplicate order_id (wiring bug — mirrors the OSM's duplicate guard).
         """
@@ -155,6 +177,7 @@ class OrderSidecarRegistry:
             qty_at_submit=qty_at_submit,
             decision=decision,
             created_at_utc=created_at_utc,
+            position_qty_at_submit=position_qty_at_submit,
         )
         with self._lock:
             if order_id in self._by_id:

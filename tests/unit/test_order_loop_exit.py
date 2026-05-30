@@ -27,15 +27,18 @@ from common.contracts.entry_decision_schema import (
     EntryDecision,
 )
 from common.utils.env_loader import Settings
+from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.order_reconciler import MismatchCause, ReconcileOutcome
 from v3_trader.execution.order_state_machine import OrderState
 from v3_trader.execution.paper_broker import OrderType, Side
 from v3_trader.position.models import Position, PositionAction, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
+    _NAKED_REALERT_TICKS,
     LoopLedger,
     StaleProtectionParams,
     _build_position_on_fill,
+    _detect_naked,
     build_order_runtime,
     order_tick,
 )
@@ -400,9 +403,10 @@ def test_external_holding_is_never_naked(tmp_path):
     assert "005180" in report.ownership.external_symbols
 
 
-def test_naked_alert_deduped_across_ticks(tmp_path):
-    """The naked CRITICAL alert fires once per symbol (deduped via the ledger), not every tick —
-    a persistent gap must not spam the operator."""
+def test_naked_alert_not_spammed_within_cadence_window(tmp_path):
+    """The naked CRITICAL alert does NOT fire every tick — within the _NAKED_REALERT_TICKS window
+    it fires only on the first naked tick (the report still surfaces it every tick). Re-alert on the
+    cadence boundary is covered by test_naked_alert_refires_on_cadence_and_resets."""
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10, avg=68000.0)], price=68000.0)
     rt.observe.osm.register(
         order_id="buy-1", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
@@ -423,8 +427,86 @@ def test_naked_alert_deduped_across_ticks(tmp_path):
     r2 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
 
     naked_alerts = [a for a in alerts if "NAKED" in a]
-    assert len(naked_alerts) == 1  # deduped
+    assert len(naked_alerts) == 1  # only the first naked tick alerts within the cadence window
     assert r1.naked_findings and r2.naked_findings  # but surfaced every tick in the report
+
+
+def test_naked_alert_refires_on_cadence_and_resets():
+    """Fix C: a STANDING naked position re-alerts on a cadence (first tick + every
+    _NAKED_REALERT_TICKS) so a missed one-shot alert cannot leave it silently unprotected; the
+    per-symbol counter resets the moment the gap is resolved (a re-occurrence alerts immediately)."""
+    holding = (Holding(symbol=SYM, qty=10, avg_price=70000.0, current_price=70000.0),)
+    ledger = LoopLedger()
+    alerts: list[str] = []
+
+    def naked_tick(holdings):
+        return _detect_naked(
+            holdings, frozenset(), {}, frozenset(), frozenset(), ledger, alert=alerts.append
+        )
+
+    for _ in range(_NAKED_REALERT_TICKS):
+        naked_tick(holding)
+    # alert on tick 1 (n==1) and tick _NAKED_REALERT_TICKS (n % cadence == 0)
+    assert len(alerts) == 2
+    assert ledger.naked_ticks[SYM] == _NAKED_REALERT_TICKS
+
+    naked_tick(())                       # recovered (no longer held) -> counter pruned
+    assert SYM not in ledger.naked_ticks
+    naked_tick(holding)                  # re-occurrence alerts immediately again
+    assert len(alerts) == 3
+
+
+# --------------------------- Fix A/B: mix between holding and position ---------------------------
+
+
+def test_full_exit_pops_even_when_holding_exceeds_position(tmp_path):
+    """Fix B: when the holding exceeds the managed position qty (mix — e.g. an operator manually
+    bought more of a managed symbol), a FULL_EXIT sells the POSITION qty and the position MUST pop.
+    Keying the post-fill size off the holding baseline (old bug) left a phantom remainder managed
+    (fail-open); keyed off position_qty_at_submit it pops, and the leftover holding surfaces as
+    naked (fail-loud) rather than being silently kept."""
+    runtime, rt, hbox, _ = _rt(tmp_path, rows=[_balance_row(SYM, 12)], price=68000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _position(qty=10)}  # position 10, but the balance holds 12
+
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # SELL qty 10 submitted
+    hbox["rows"] = [_balance_row(SYM, 2)]  # the 10-share SELL filled -> 2 residual shares remain
+    report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+
+    assert SYM not in managed  # POPPED — not a phantom 2-share remainder
+    fr = report.exit_fills[0]
+    assert fr.closed is True and fr.filled_qty == 10
+    naked = [r for r in report.naked_findings if r.symbol == SYM]
+    assert naked and naked[0].qty == 2  # leftover holding surfaces as naked (fail-loud)
+    assert SYM in report.blocked_symbols
+
+
+def test_partial_entry_fill_is_naked(tmp_path):
+    """Fix A: a market entry BUY that only PARTIALLY fills holds real shares with NO managed Position
+    (the loop builds one only on FULL fill). The 'working order -> not naked' pass must NOT excuse it
+    — its filled shares have no synthetic stop and ARE naked: alert + block, no auto-flatten."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 4)], price=70000.0)
+    rt.observe.osm.register(
+        order_id="buy-1", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=10,
+    )
+    rt.observe.osm.submit("buy-1")
+    rt.observe.osm.acknowledge("buy-1")
+    rt.observe.osm.record_fill("buy-1", fill_qty=4, fill_price=70000.0)  # 4 of 10 -> PARTIALLY_FILLED
+    rt.sidecar.register_intent(
+        order_id="buy-1", symbol=SYM, side=Side.BUY, qty_at_submit=0,
+        created_at_utc="2026-05-29T05:00:00+00:00", decision=_decision(runtime.run_id),
+    )
+    alerts: list[str] = []
+    managed: dict[str, Position] = {}
+    report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
+
+    assert SYM not in managed  # not built — partial fill
+    naked = [r for r in report.naked_findings if r.symbol == SYM]
+    assert naked and naked[0].qty == 4
+    assert "PARTIALLY-filled" in naked[0].detail
+    assert SYM in report.blocked_symbols
+    assert any("NAKED" in a for a in alerts)
 
 
 # --------------------------- in-place synthetic-stop moves ---------------------------
