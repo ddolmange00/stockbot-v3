@@ -1286,7 +1286,9 @@ def _evaluate_and_submit_entry(
     resting PULLBACK_LIMIT submits NOTHING (S6) — returned as a ``no_submit`` row, not placed.
     """
     symbol = candidate.symbol
-    raw_rvol = _finite_or_zero(rt.indicators.get_rvol(symbol))
+    # Today's volume (RVOL numerator) is reused from the snapshot the loop already pulled, so a
+    # KisIndicatorFeed makes no duplicate quote call; feeds that don't need it ignore the kwarg.
+    raw_rvol = _finite_or_zero(rt.indicators.get_rvol(symbol, today_volume=snapshot.volume))
     activation = rt.observe.activation.evaluate(
         ActivationContext(
             symbol=symbol,

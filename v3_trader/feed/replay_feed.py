@@ -74,7 +74,8 @@ class ReplayFeed:
         tick = self._current(symbol)
         return tick.snapshot if tick is not None else None
 
-    def get_rvol(self, symbol: str) -> float | None:
+    def get_rvol(self, symbol: str, today_volume: float | None = None) -> float | None:
+        # Scripted rvol is self-contained; today_volume (a live-loop convenience) is ignored.
         tick = self._current(symbol)
         return tick.rvol if tick is not None else None
 
@@ -86,7 +87,7 @@ class ReplayFeed:
 class NullIndicatorFeed:
     """IndicatorFeed with no producer -- always None (honest no-entry default)."""
 
-    def get_rvol(self, symbol: str) -> float | None:
+    def get_rvol(self, symbol: str, today_volume: float | None = None) -> float | None:
         return None
 
     def get_atr(self, symbol: str) -> float | None:

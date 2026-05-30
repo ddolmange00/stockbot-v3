@@ -60,7 +60,7 @@ class _StubIndicators:
     def __init__(self, rvol: float | None = 2.0, atr: float | None = 1000.0) -> None:
         self._rvol, self._atr = rvol, atr
 
-    def get_rvol(self, symbol: str) -> float | None:
+    def get_rvol(self, symbol: str, today_volume: float | None = None) -> float | None:
         return self._rvol
 
     def get_atr(self, symbol: str) -> float | None:

@@ -59,8 +59,14 @@ class IndicatorFeed(Protocol):
     Phase 5D KIS adapter (volume -> rvol, bars -> atr) is the first real
     implementation; until then the loop runs with a NullIndicatorFeed and
     produces zero entries by design.
+
+    ``get_rvol`` accepts an optional ``today_volume``: the loop already pulls a
+    PriceSnapshot (carrying today's accumulated volume) each tick, so it passes
+    that in to spare the feed a duplicate quote call. A feed that needs today's
+    volume and is given None may source it itself (the KIS adapter does); a feed
+    with no producer (NullIndicatorFeed) ignores it.
     """
 
-    def get_rvol(self, symbol: str) -> float | None: ...
+    def get_rvol(self, symbol: str, today_volume: float | None = None) -> float | None: ...
 
     def get_atr(self, symbol: str) -> float | None: ...
