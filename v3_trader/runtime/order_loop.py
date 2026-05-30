@@ -107,6 +107,8 @@ from v3_trader.position.models import (
     ManageParams,
     Position,
     PositionAction,
+    PositionError,
+    PositionState,
 )
 from v3_trader.position.position_manager import PositionManager
 from v3_trader.position.risk_sizer import RiskSizer
@@ -122,6 +124,7 @@ from v3_trader.runtime.observe_loop import (
     build_observe_runtime,
 )
 from v3_trader.runtime.position_store import (
+    OpenBuyIntent,
     RehydratePlan,
     RuntimeState,
     RuntimeStateStore,
@@ -233,6 +236,8 @@ class BootResult:
     quarantined: frozenset[str]
     dropped: frozenset[str]
     plan: RehydratePlan
+    recovered: frozenset[str] = frozenset()  # crash-window BUY fills re-adopted with their stop (D)
+    open_buys: dict[str, OpenBuyIntent] = field(default_factory=dict)  # surviving in-flight intents (D)
     declared_external: frozenset[str] = frozenset()
     daily_realized_pnl_krw: float = 0.0  # restored durable daily P&L (the loop resets it on a new day)
     realized_pnl_date: str = ""
@@ -243,6 +248,8 @@ class BootResult:
             "blocked_symbols": sorted(self.blocked_symbols),
             "quarantined": sorted(self.quarantined),
             "dropped": sorted(self.dropped),
+            "recovered": sorted(self.recovered),
+            "open_buys": sorted(self.open_buys),
             "declared_external": sorted(self.declared_external),
             "daily_realized_pnl_krw": self.daily_realized_pnl_krw,
             "realized_pnl_date": self.realized_pnl_date,
@@ -293,6 +300,37 @@ def build_order_runtime(
     )
 
 
+def _recover_position_from_intent(
+    intent: OpenBuyIntent, holding: Holding
+) -> Position | None:
+    """Rebuild a managed Position for a crash-window BUY fill (D): the broker's recorded purchase
+    price (``holding.avg_price``) is the ACTUAL fill, the persisted intent carries the intended
+    stop. Mirrors ``build_position`` W1/W2 — per_share_risk recomputed from the REAL fill, a stop
+    at/above the fill rejects. Returns None on any rejection (non-finite / stop>=fill /
+    construction invariant) so the held shares fall through to BLOCKED and surface as naked, never
+    an invalid Position."""
+    fill_price = holding.avg_price
+    qty = holding.qty
+    stop = intent.stop_loss
+    if not math.isfinite(fill_price) or fill_price <= 0 or qty <= 0 or stop >= fill_price:
+        return None
+    try:
+        return Position(
+            run_id=intent.run_id,
+            symbol=intent.symbol,
+            entry_price=fill_price,
+            initial_stop=stop,
+            per_share_risk=fill_price - stop,
+            qty_initial=qty,
+            qty_open=qty,
+            current_stop=stop,
+            high_water_price=fill_price,
+            state=PositionState.INITIAL_RISK,
+        )
+    except PositionError:
+        return None
+
+
 def boot_rehydrate_or_halt(
     rt: OrderRuntime,
     *,
@@ -333,14 +371,44 @@ def boot_rehydrate_or_halt(
     # surplus survivor is NOT re-adopted (anomalous extra; surfaced as naked + blocked below).
     for sym, balance_qty in plan.clamp_and_block:
         managed[sym] = replace(state.positions[sym], qty_open=balance_qty)
-    blocked = frozenset(sym for sym, _ in plan.clamp_and_block) | frozenset(
-        sym for sym, _ in plan.surplus_block
+    # RECOVER crash-window BUY fills (D): a held symbol with a persisted open-BUY intent but no
+    # persisted Position is rebuilt from the broker's fill price + the intended stop and re-adopted
+    # — the synthetic stop re-arms instead of HALTing. A recovery that cannot form a VALID Position
+    # (stop at/above the fill, etc.) falls through to BLOCKED so the shares surface as naked (never
+    # a fabricated/invalid Position). Idempotent: the recovered position is persisted next tick and
+    # its open-buy intent pruned, so a subsequent boot re-adopts via `re_adopt`, not here again.
+    holding_by_symbol = {h.symbol: h for h in live_holdings}
+    recovered: set[str] = set()
+    recover_rejected: set[str] = set()
+    for sym in plan.recover_buy_fill:
+        pos = _recover_position_from_intent(state.open_buys[sym], holding_by_symbol[sym])
+        if pos is not None:
+            managed[sym] = pos
+            recovered.add(sym)
+        else:
+            recover_rejected.add(sym)
+    blocked = (
+        frozenset(sym for sym, _ in plan.clamp_and_block)
+        | frozenset(sym for sym, _ in plan.surplus_block)
+        | frozenset(recover_rejected)
     )
+    # Surviving open-BUY intents carried into the run's ledger (Fix D): an intent whose Position now
+    # exists (recovered/re_adopted -> in `managed`) is pruned; the rest SURVIVE — most importantly an
+    # in-flight BUY whose fill had not yet reached the balance at this boot poll (symbol not held, so
+    # not in recover_buy_fill). Seeding these into the ledger keeps them persisted (not wiped by the
+    # first per-tick save), so once the fill appears a LATER restart recovers it via recover_buy_fill
+    # instead of HALTing. The narrow window between that fill landing and the next restart still fails
+    # SAFE — the held-but-unattributed shares surface as naked (loud), never silently abandoned.
+    surviving_open_buys = {
+        sym: intent for sym, intent in state.open_buys.items() if sym not in managed
+    }
     return BootResult(
         managed=managed,
         blocked_symbols=blocked,
         quarantined=frozenset(plan.quarantine_external),
         dropped=frozenset(plan.drop),
+        recovered=frozenset(recovered),
+        open_buys=surviving_open_buys,
         plan=plan,
         declared_external=state.declared_external,
         daily_realized_pnl_krw=state.daily_realized_pnl_krw,
@@ -375,6 +443,13 @@ class LoopLedger:
     realized_pnl_date: str = ""  # the trading date realized_pnl_krw belongs to (durable daily reset)
     naked_ticks: dict[str, int] = field(default_factory=dict)  # consecutive naked ticks per symbol
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
+    gate_inert_alerted: bool = False  # dedup the daily-loss-gate-INERT alert (no live equity) (Fix I)
+    protect_unknown_ticks: dict[str, int] = field(default_factory=dict)  # consecutive UNKNOWN-protective-SELL ticks (Fix E)
+    # Open BUY entry intents (symbol -> intent) submitted-but-not-yet-built into a Position. Durable
+    # via the per-tick save so a crash between fill and Position-build can be re-adopted at boot with
+    # the intended stop (Fix D). Pruned when the Position is built (symbol in managed) or the order
+    # dies unfilled.
+    open_buys: dict[str, OpenBuyIntent] = field(default_factory=dict)
     # Per-symbol staleness for the synthetic stop's data-gap backstop (S6+): consecutive
     # unpriced ticks, and the last PRICED price seen. A managed position blind for too long
     # while its last sighting was near its stop is preemptively flattened (_stale_protection).
@@ -1325,6 +1400,7 @@ def _evaluate_and_submit_entry(
     gate_open: bool,
     *,
     managed: dict[str, Position],
+    ledger: LoopLedger,
     skip_submit: bool,
     account_equity: float,
     kill_switch_active: bool,
@@ -1445,13 +1521,14 @@ def _evaluate_and_submit_entry(
 
     # ENTER_NOW / ENTER_SMALL -> submit ONE market BUY. (ENTER_LIMIT_PULLBACK cannot occur:
     # the decider only returns it for a PULLBACK_LIMIT trigger, excluded above.)
-    return eval_row, _submit_market_buy(runtime, rt, decision, alert=alert)
+    return eval_row, _submit_market_buy(runtime, rt, decision, ledger, alert=alert)
 
 
 def _submit_market_buy(
     runtime: LiveRuntime,
     rt: OrderRuntime,
     decision: EntryDecision,
+    ledger: LoopLedger,
     *,
     alert: Callable[[str], None] | None = None,
 ) -> EntrySubmissionRow:
@@ -1480,10 +1557,19 @@ def _submit_market_buy(
         side=Side.BUY, order_type=OrderType.MARKET, order_qty=qty,
     )
     rt.observe.osm.submit(order_id)
+    created = utc_now_iso()
     rt.sidecar.register_intent(
         order_id=order_id, symbol=symbol, side=Side.BUY,
         qty_at_submit=0,  # fresh entry: no pre-existing bot qty (duplicate-guarded upstream)
-        created_at_utc=utc_now_iso(), decision=decision,
+        created_at_utc=created, decision=decision,
+    )
+    # Durable open-BUY intent (Fix D): recorded BEFORE the broker call so even a submit that RAISES
+    # (UNKNOWN — KIS may still have filled it) leaves the intended stop on record. Persisted at this
+    # tick's end (run_order_loop save); a crash before the fill is built into a Position lets boot
+    # re-adopt the held shares with this stop instead of HALTing. ODNO attached on ack below.
+    ledger.open_buys[symbol] = OpenBuyIntent(
+        order_id=order_id, symbol=symbol, qty=qty, stop_loss=decision.stop_loss,
+        run_id=runtime.run_id, created_at_utc=created, broker_order_no=None,
     )
 
     try:
@@ -1508,6 +1594,7 @@ def _submit_market_buy(
     rt.sidecar.attach_ack(
         order_id, broker_order_no=ack.order_id, org_no=ack.org_no, ord_time=ack.ord_time,
     )
+    ledger.open_buys[symbol] = replace(ledger.open_buys[symbol], broker_order_no=ack.order_id)
     log.info(
         "entry_submitted",
         extra={"symbol": symbol, "qty": qty, "order_id": order_id, "odno": ack.order_id},
@@ -1674,6 +1761,19 @@ def order_tick(
         rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked, naked_blocked
     )
 
+    # PRUNE open-BUY intents (Fix D): an intent only needs to survive a crash while a BUY entry is
+    # in-flight WITHOUT a built Position. Drop it once the Position exists (symbol in managed — the
+    # per-tick save now persists the Position, so a restart re-adopts via re_adopt, not recovery) or
+    # the order is terminal with nothing held (entry died unfilled). KEEP it while the order is still
+    # working/partial, or terminal-but-shares-held (a W2-rejected fill that boot must still recover
+    # as naked, never silently abandon).
+    order_terminal = {r.order_id: r.is_terminal for r in post_orders}
+    for sym, intent in list(ledger.open_buys.items()):
+        if sym in managed or (
+            order_terminal.get(intent.order_id, False) and held_qty.get(sym, 0) == 0
+        ):
+            del ledger.open_buys[sym]
+
     # F. MANAGE + EXECUTE — run the synthetic stop and ACT. A PRICED position goes through
     #    _manage_position (FULL_EXIT submits a deferred SELL, TRAIL/HOLD raise the stop in place,
     #    PARTIAL_EXIT [S6b] submits a partial SELL + advances stop/state); an UNPRICED position goes through _stale_protection (the
@@ -1705,6 +1805,34 @@ def order_tick(
         if exit_sub is not None:
             exit_submissions[symbol] = exit_sub
 
+    # E. UNKNOWN PROTECTIVE-EXIT ESCALATION (re-read AFTER F, which may have just marked a SELL
+    #    UNKNOWN). A SELL marked UNKNOWN (its submit raised; MAJOR-2) is the bot's protective exit
+    #    whose fate is unresolved: it may never have reached the broker, yet it stays non-terminal so
+    #    has_working_sell is True and _manage_position/_stale_protection treat it as in-flight and
+    #    will NOT re-fire the synthetic stop. We must NOT auto-resubmit (double-sell risk), but a held
+    #    position guarded only by a possibly-phantom exit must not be silently trusted — escalate on a
+    #    cadence (first tick + every _NAKED_REALERT_TICKS) until the order resolves (reconcile) or the
+    #    position is gone. The counter resets when the symbol is no longer UNKNOWN.
+    unknown_sell_symbols = frozenset(
+        r.symbol for r in rt.observe.osm.all_orders()
+        if r.side is Side.SELL and r.state is OrderState.UNKNOWN
+    )
+    escalate_unknown = unknown_sell_symbols & frozenset(managed)
+    for symbol in sorted(escalate_unknown):
+        un = ledger.protect_unknown_ticks.get(symbol, 0) + 1
+        ledger.protect_unknown_ticks[symbol] = un
+        if un == 1 or un % _NAKED_REALERT_TICKS == 0:
+            log.critical("protective_exit_unknown", extra={"symbol": symbol, "ticks": un})
+            if alert is not None:
+                alert(
+                    f"PROTECTIVE EXIT UNKNOWN {symbol} (tick {un}): the protective SELL's submit "
+                    f"raised; its fate is unresolved (may not have reached the broker). NOT "
+                    f"auto-resubmitted (double-sell risk) — reconcile owns it. The synthetic stop "
+                    f"cannot re-fire while this SELL is working. Operator triage."
+                )
+    for symbol in [s for s in ledger.protect_unknown_ticks if s not in escalate_unknown]:
+        del ledger.protect_unknown_ticks[symbol]
+
     # MTM — mark-to-market daily P&L (realized + unrealized) bridges to the entry RiskEngine and the
     #       daily-loss alert. Computed AFTER F (stops may have moved; exits are deferred so qty is
     #       stable). The kill switch is NOT auto-tripped — compute + alert + RiskEngine-block only.
@@ -1727,6 +1855,28 @@ def order_tick(
             )
     elif not daily_loss_breached:
         ledger.daily_loss_alerted = False  # cleared -> a fresh re-breach re-alerts
+
+    # I. DAILY-LOSS GATE INERT — with no live equity (account_equity <= 0) the daily-loss % cannot
+    #    be computed, so _compute_mtm falls back and the breach comparison can never fire: the gate
+    #    is silently OFF. That is only dangerous when there IS a loss it would otherwise catch, so
+    #    surface it explicitly when equity is unavailable AND the MTM P&L is negative (alert on
+    #    transition; cleared when equity returns or P&L is non-negative).
+    gate_inert = account_equity <= 0 and (ledger.realized_pnl_krw + mtm_unrealized) < 0
+    if gate_inert and not ledger.gate_inert_alerted:
+        ledger.gate_inert_alerted = True
+        log.critical(
+            "daily_loss_gate_inert",
+            extra={"mtm_total_krw": ledger.realized_pnl_krw + mtm_unrealized},
+        )
+        if alert is not None:
+            alert(
+                f"DAILY-LOSS GATE INERT: live account equity unavailable (<=0) while MTM P&L is "
+                f"NEGATIVE ({ledger.realized_pnl_krw + mtm_unrealized:.0f} KRW) — the daily-loss "
+                f"limit cannot be evaluated and is NOT blocking entries. Operator: restore the "
+                f"balance equity feed (output2.tot_evlu_amt)."
+            )
+    elif not gate_inert:
+        ledger.gate_inert_alerted = False
 
     # G. ENTRY GATE — kill / blocked-union (incl. naked) / external AND the continuous-session
     #    window. Entry only: exits above are never gated.
@@ -1766,6 +1916,7 @@ def order_tick(
         eval_row, submission = _evaluate_and_submit_entry(
             runtime, rt, candidate, snap, gate_open,
             managed=managed,
+            ledger=ledger,
             skip_submit=skip_submit,
             account_equity=account_equity,
             kill_switch_active=kill_switch_active,
@@ -1862,6 +2013,7 @@ def run_order_loop(
     ledger = LoopLedger(
         realized_pnl_krw=boot.daily_realized_pnl_krw,
         realized_pnl_date=boot.realized_pnl_date,
+        open_buys=dict(boot.open_buys),  # Fix D: carry surviving in-flight intents across the restart
     )
     # Surface the boot reconcile outcome ONCE up front (Risk Reviewer MAJOR-1): the supervised
     # entry only logged the LiveRuntime summary, so clamp/surplus survivors — real bot inventory
@@ -1874,6 +2026,14 @@ def run_order_loop(
             f"BOOT: clamp/surplus survivors {sorted(boot.blocked_symbols)} are HELD but "
             f"UNPROTECTED (no synthetic stop — re-protection deferred) and BLOCKED from new "
             f"entries. Surfaced as naked each tick. Operator triage."
+        )
+    if boot.recovered and alert is not None:
+        # Fix D: a crash-window BUY fill was re-adopted from its persisted intent with the intended
+        # stop (synthetic stop RE-ARMED) instead of HALTing. Tell the operator it happened.
+        alert(
+            f"BOOT: recovered crash-window BUY fill(s) {sorted(boot.recovered)} from the durable "
+            f"open-order intent — Position rebuilt at the broker's fill price with the intended "
+            f"stop (synthetic stop re-armed). Verify against the broker."
         )
     reports: list[OrderTickReport] = []
     n = 0
@@ -1908,6 +2068,7 @@ def run_order_loop(
                     declared_external=boot.declared_external,
                     daily_realized_pnl_krw=ledger.realized_pnl_krw,
                     realized_pnl_date=ledger.realized_pnl_date,
+                    open_buys=dict(ledger.open_buys),
                 )
             )
         except OSError as exc:

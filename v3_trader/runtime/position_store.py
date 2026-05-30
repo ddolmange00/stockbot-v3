@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from common.utils.atomic_json import read_json_or_none, write_json
@@ -37,6 +37,7 @@ from v3_trader.execution.kis_order_records import Holding
 from v3_trader.position.models import Position, PositionError, PositionState
 
 __all__ = [
+    "OpenBuyIntent",
     "RehydratePlan",
     "RuntimeState",
     "RuntimeStateStore",
@@ -44,7 +45,14 @@ __all__ = [
     "build_rehydrate_plan",
 ]
 
-_SCHEMA_VERSION = 2  # v2: + daily_realized_pnl_krw / realized_pnl_date (durable date-keyed daily P&L)
+# v3: + open_buys (durable open-BUY entry intents). A market BUY is submitted on one tick and its
+# Position is built only when reconcile observes the fill on a LATER tick (deferred-fill). A crash
+# in that window leaves filled shares in the balance with NO persisted Position -> the old boot
+# HALTed them as unattributable AND lost the intended synthetic stop. Persisting the open-BUY
+# intent (symbol/qty/stop) lets boot RE-ADOPT such a crash-window fill with its intended stop
+# (build the Position from the broker's recorded fill price + the persisted stop) instead of
+# halting. This is no longer dangling infra (principle D): the boot-recovery consumer now exists.
+_SCHEMA_VERSION = 3
 _STATE_FILENAME = "runtime_state.json"
 
 
@@ -100,6 +108,67 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
 
 
 @dataclass(frozen=True)
+class OpenBuyIntent:
+    """A submitted-but-not-yet-built BUY entry intent, persisted for crash-window recovery.
+
+    Recorded at submit (with the intended stop), persisted each tick, and pruned once the
+    resulting Position is durable (symbol enters ``positions``) or the order dies unfilled. At
+    boot, a held symbol matching an open intent is re-adopted: the Position is rebuilt from the
+    broker's recorded fill price (the holding's purchase avg) + this intended ``stop_loss``, so
+    the synthetic stop re-arms instead of HALTing. ``broker_order_no`` (ODNO) may be None when the
+    submit failed before an ack (the order's fate is then UNKNOWN/reconciled, but the intent still
+    documents what the bot tried to do).
+    """
+
+    order_id: str
+    symbol: str
+    qty: int
+    stop_loss: float
+    run_id: str
+    created_at_utc: str
+    broker_order_no: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.order_id.strip():
+            raise StateStoreError("OpenBuyIntent.order_id must be non-empty")
+        if not self.symbol.strip():
+            raise StateStoreError("OpenBuyIntent.symbol must be non-empty")
+        if self.qty <= 0:
+            raise StateStoreError(f"OpenBuyIntent.qty must be > 0, got {self.qty}")
+        if not math.isfinite(self.stop_loss) or self.stop_loss <= 0:
+            raise StateStoreError(
+                f"OpenBuyIntent.stop_loss must be finite > 0, got {self.stop_loss}"
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "order_id": self.order_id,
+            "symbol": self.symbol,
+            "qty": self.qty,
+            "stop_loss": self.stop_loss,
+            "run_id": self.run_id,
+            "created_at_utc": self.created_at_utc,
+            "broker_order_no": self.broker_order_no,
+        }
+
+
+def _open_buy_from_dict(d: Mapping[str, object]) -> OpenBuyIntent:
+    try:
+        odno = d.get("broker_order_no")
+        return OpenBuyIntent(
+            order_id=str(d["order_id"]),
+            symbol=str(d["symbol"]),
+            qty=int(d["qty"]),                        # type: ignore[arg-type]
+            stop_loss=float(d["stop_loss"]),          # type: ignore[arg-type]
+            run_id=str(d["run_id"]),
+            created_at_utc=str(d["created_at_utc"]),
+            broker_order_no=None if odno is None else str(odno),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StateStoreError(f"corrupt persisted open-buy intent: {exc}") from exc
+
+
+@dataclass(frozen=True)
 class RuntimeState:
     """The durable facts the live loop must survive a restart with.
 
@@ -114,6 +183,7 @@ class RuntimeState:
     declared_external: frozenset[str]   # operator-declared manual holdings (quarantine)
     daily_realized_pnl_krw: float = 0.0  # realized P&L for `realized_pnl_date` (durable daily gate)
     realized_pnl_date: str = ""          # the trading date the daily realized P&L belongs to
+    open_buys: dict[str, OpenBuyIntent] = field(default_factory=dict)  # in-flight BUY intents by symbol
 
     @staticmethod
     def empty() -> RuntimeState:
@@ -142,6 +212,9 @@ class RuntimeStateStore:
                 "declared_external": sorted(state.declared_external),
                 "daily_realized_pnl_krw": state.daily_realized_pnl_krw,
                 "realized_pnl_date": state.realized_pnl_date,
+                "open_buys": {
+                    sym: intent.to_dict() for sym, intent in state.open_buys.items()
+                },
             },
         )
 
@@ -194,9 +267,23 @@ class RuntimeStateStore:
         if not math.isfinite(daily_pnl):
             raise StateStoreError(f"state 'daily_realized_pnl_krw' is not finite: {self._path}")
         pnl_date = str(data.get("realized_pnl_date", ""))
+        raw_open_buys = data.get("open_buys", {})
+        if not isinstance(raw_open_buys, dict):
+            raise StateStoreError(f"state 'open_buys' is not an object: {self._path}")
+        open_buys: dict[str, OpenBuyIntent] = {}
+        for sym, row in raw_open_buys.items():
+            if not isinstance(row, dict):
+                raise StateStoreError(f"open_buy row for {sym!r} is not an object")
+            intent = _open_buy_from_dict(row)
+            if intent.symbol != sym:
+                raise StateStoreError(
+                    f"open_buy key {sym!r} != row symbol {intent.symbol!r} (corrupt store)"
+                )
+            open_buys[sym] = intent
         return RuntimeState(
             positions=positions, declared_external=declared,
             daily_realized_pnl_krw=daily_pnl, realized_pnl_date=pnl_date,
+            open_buys=open_buys,
         )
 
 
@@ -214,8 +301,9 @@ class RehydratePlan:
     clamp_and_block: tuple[tuple[str, int], ...]    # balance < managed (shares sold under us) -> clamp + block + alert
     surplus_block: tuple[tuple[str, int], ...]      # balance > managed (extra on a bot symbol) -> block + alert
     drop: tuple[str, ...]                           # managed but balance flat -> position is gone, drop
-    halt_unattributable: tuple[str, ...]            # held inventory, neither managed nor declared-external -> HALT
+    halt_unattributable: tuple[str, ...]            # held inventory, neither managed nor declared-external nor an open intent -> HALT
     quarantine_external: tuple[str, ...]            # operator-declared external holding -> quarantine (never auto-managed)
+    recover_buy_fill: tuple[str, ...] = ()          # held, not managed, matches an open-BUY intent -> rebuild + re-arm stop (D)
 
     @property
     def requires_halt(self) -> bool:
@@ -230,6 +318,7 @@ class RehydratePlan:
             "drop": list(self.drop),
             "halt_unattributable": list(self.halt_unattributable),
             "quarantine_external": list(self.quarantine_external),
+            "recover_buy_fill": list(self.recover_buy_fill),
         }
 
 
@@ -245,8 +334,11 @@ def build_rehydrate_plan(
       * managed + balance > qty_open       -> surplus_block (unexplained extra)
       * managed + balance == 0             -> drop (position is flat)
       * held, not managed, declared-external -> quarantine_external (e.g. 빙그레)
-      * held, not managed, NOT declared      -> halt_unattributable (could be a crash-window
-                                                bot fill or an undeclared manual buy; HALT)
+      * held, not managed, matches open-BUY intent -> recover_buy_fill (a crash-window entry fill;
+                                                the caller rebuilds the Position from the broker's
+                                                fill price + the persisted stop and re-adopts it)
+      * held, not managed, NOT declared, NO intent -> halt_unattributable (an undeclared manual buy
+                                                or otherwise unexplained inventory; HALT)
     """
     holding_qty = {h.symbol: h.qty for h in holdings}
 
@@ -267,12 +359,18 @@ def build_rehydrate_plan(
             surplus_block.append((sym, bq))
 
     quarantine_external: list[str] = []
+    recover_buy_fill: list[str] = []
     halt_unattributable: list[str] = []
     for sym in holding_qty:
         if sym in state.positions:
             continue  # already handled above
         if sym in state.declared_external:
             quarantine_external.append(sym)
+        elif sym in state.open_buys:
+            # A submitted BUY whose Position was not yet built+persisted when the process died: the
+            # held shares ARE the bot's (it has the intent on record). Recover (rebuild + re-arm the
+            # stop) rather than HALT — a deferred-fill that simply outran the crash, not an anomaly.
+            recover_buy_fill.append(sym)
         else:
             halt_unattributable.append(sym)
 
@@ -283,4 +381,5 @@ def build_rehydrate_plan(
         drop=tuple(sorted(drop)),
         halt_unattributable=tuple(sorted(halt_unattributable)),
         quarantine_external=tuple(sorted(quarantine_external)),
+        recover_buy_fill=tuple(sorted(recover_buy_fill)),
     )

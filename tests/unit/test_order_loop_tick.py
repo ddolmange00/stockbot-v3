@@ -36,7 +36,7 @@ from v3_trader.runtime.order_loop import (
     run_order_loop,
     run_supervised_order_loop,
 )
-from v3_trader.runtime.position_store import RuntimeState
+from v3_trader.runtime.position_store import OpenBuyIntent, RuntimeState
 from v3_trader.runtime.supervisor import supervise
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -569,6 +569,91 @@ def test_persist_preserves_declared_external(tmp_path):
     )
     reloaded = rt.position_store.load()
     assert BINGGRAE in reloaded.declared_external  # not dropped by the per-tick re-save
+
+
+# --------------------------- Fix D: crash-window BUY-fill recovery ---------------------------
+
+
+def test_boot_recovers_crash_window_fill_with_stop(tmp_path):
+    """A BUY that filled but whose Position was never persisted (crash before build) is re-adopted
+    at boot from its durable open-BUY intent: the Position is rebuilt at the broker's fill price
+    (holding avg) with the INTENDED stop, re-arming the synthetic stop instead of HALTing."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0)
+    rt.position_store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"005930": OpenBuyIntent(
+            order_id="paper-x:005930:1", symbol="005930", qty=10, stop_loss=69000.0,
+            run_id=runtime.run_id, created_at_utc=NOW, broker_order_no="0000117057",
+        )},
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 10, avg=70200.0),))
+    assert "005930" in boot.recovered
+    pos = boot.managed["005930"]
+    assert pos.current_stop == pytest.approx(69000.0)   # intended stop re-armed
+    assert pos.entry_price == pytest.approx(70200.0)    # broker's actual fill (holding avg)
+    assert pos.qty_open == 10
+    assert "005930" not in boot.blocked_symbols
+
+
+def test_boot_recovery_rejects_fill_at_or_below_stop_blocks_not_halt(tmp_path):
+    """If the recovered fill price is at/below the intended stop (W2: an unmanageable position) the
+    recovery REJECTS -> the held shares are BLOCKED (surface as naked), never HALT, never an
+    invalid Position."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 10)], price=68000.0)
+    rt.position_store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"005930": OpenBuyIntent(
+            order_id="paper-x:005930:1", symbol="005930", qty=10, stop_loss=69000.0,
+            run_id=runtime.run_id, created_at_utc=NOW, broker_order_no=None,
+        )},
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 10, avg=68500.0),))  # avg <= stop
+    assert "005930" not in boot.managed       # not re-adopted (invalid)
+    assert "005930" not in boot.recovered
+    assert "005930" in boot.blocked_symbols   # surfaced as naked, NOT halted
+
+
+def test_in_flight_intent_survives_boot_not_wiped(tmp_path):
+    """An open-BUY intent whose fill has NOT yet reached the balance at boot (symbol not held) is not
+    recovered yet, but must SURVIVE into the ledger and stay persisted — so once the fill appears a
+    later restart recovers it instead of HALTing. Without seeding it would be wiped by the first
+    per-tick save and the eventual fill would HALT as unattributable."""
+    runtime, rt = _rt(tmp_path, balance_rows=[], price=70500.0)  # nothing held yet
+    rt.position_store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"005930": OpenBuyIntent(
+            order_id="paper-x:005930:1", symbol="005930", qty=10, stop_loss=69000.0,
+            run_id=runtime.run_id, created_at_utc=NOW, broker_order_no="0000117057",
+        )},
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    assert "005930" in boot.open_buys      # survives (not held -> not recovered, not halted)
+    assert "005930" not in boot.managed
+    run_order_loop(
+        runtime, rt, boot, max_ticks=1, sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY
+    )
+    reloaded = rt.position_store.load()
+    assert "005930" in reloaded.open_buys  # NOT wiped by the per-tick save
+
+
+def test_boot_recovery_alerts_operator(tmp_path):
+    """A crash-window recovery must ALERT the operator (a Position was reconstructed from balance +
+    intent, to be verified against the broker)."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0)
+    rt.position_store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"005930": OpenBuyIntent(
+            order_id="paper-x:005930:1", symbol="005930", qty=10, stop_loss=69000.0,
+            run_id=runtime.run_id, created_at_utc=NOW, broker_order_no="0000117057",
+        )},
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 10, avg=70200.0),))
+    alerts: list[str] = []
+    run_order_loop(
+        runtime, rt, boot, max_ticks=1, alert=alerts.append,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert any("recovered crash-window BUY fill" in a for a in alerts)
 
 
 # --------------------------- S8 Risk Reviewer fixes ---------------------------

@@ -14,6 +14,7 @@ import pytest
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.position.models import Position, PositionState
 from v3_trader.runtime.position_store import (
+    OpenBuyIntent,
     RuntimeState,
     RuntimeStateStore,
     StateStoreError,
@@ -21,6 +22,14 @@ from v3_trader.runtime.position_store import (
 )
 
 BINGGRAE = "005180"
+
+
+def _intent(symbol: str = "000660", *, qty: int = 10, stop: float = 70000.0) -> OpenBuyIntent:
+    return OpenBuyIntent(
+        order_id=f"paper-x:{symbol}:1", symbol=symbol, qty=qty, stop_loss=stop,
+        run_id="paper-20260529060000-ab12", created_at_utc="2026-05-29T06:00:00+00:00",
+        broker_order_no="0000117057",
+    )
 
 
 def _position(symbol: str = "000660", *, qty_open: int = 10, qty_initial: int = 10) -> Position:
@@ -190,3 +199,56 @@ def test_rehydrate_plan_to_dict_serializable(tmp_path):
     plan = build_rehydrate_plan(state, [_holding("000660", 10)])
     blob = json.dumps(plan.to_dict())  # must be JSON-serializable for logging
     assert "000660" in blob
+
+
+# --------------------------- Fix D: durable open-BUY intents ---------------------------
+
+
+def test_open_buys_round_trip(tmp_path):
+    # schema v3: open-BUY intents persist and reload (the crash-window recovery set).
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"000660": _intent("000660", qty=10, stop=70000.0)},
+    ))
+    loaded = store.load()
+    assert set(loaded.open_buys) == {"000660"}
+    it = loaded.open_buys["000660"]
+    assert it.qty == 10 and it.stop_loss == pytest.approx(70000.0)
+    assert it.broker_order_no == "0000117057"
+
+
+def test_rehydrate_recovers_held_symbol_with_open_intent(tmp_path):
+    # A held symbol with NO persisted Position but a matching open-BUY intent is a crash-window
+    # fill -> recover_buy_fill (NOT halt). Without the intent it would halt_unattributable.
+    state = RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"000660": _intent("000660")},
+    )
+    plan = build_rehydrate_plan(state, [_holding("000660", 10)])
+    assert plan.recover_buy_fill == ("000660",)
+    assert plan.halt_unattributable == ()
+    assert plan.requires_halt is False
+
+
+def test_rehydrate_intent_does_not_mask_a_different_unattributable_holding(tmp_path):
+    # An intent for symbol A must NOT excuse an unrelated held symbol B -> B still halts.
+    state = RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"000660": _intent("000660")},
+    )
+    plan = build_rehydrate_plan(state, [_holding("000660", 10), _holding("035720", 3)])
+    assert plan.recover_buy_fill == ("000660",)
+    assert plan.halt_unattributable == ("035720",)
+    assert plan.requires_halt is True
+
+
+def test_corrupt_open_buy_row_fails_loud(tmp_path):
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(positions={}, declared_external=frozenset(),
+                            open_buys={"000660": _intent()}))
+    raw = json.loads(store.path.read_text(encoding="utf-8"))
+    raw["open_buys"]["000660"]["qty"] = "not-an-int"
+    store.path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(StateStoreError):
+        store.load()

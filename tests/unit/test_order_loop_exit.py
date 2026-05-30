@@ -509,6 +509,64 @@ def test_partial_entry_fill_is_naked(tmp_path):
     assert any("NAKED" in a for a in alerts)
 
 
+# --------------------------- Fix E: UNKNOWN protective-exit escalation ---------------------------
+
+
+def test_unknown_protective_sell_escalates_on_cadence(tmp_path):
+    """Fix E: a protective SELL whose submit RAISED goes UNKNOWN (non-terminal) — has_working_sell
+    stays True so the synthetic stop won't re-fire. It is NOT auto-resubmitted (double-sell), but a
+    held position guarded only by a possibly-phantom exit must keep alerting: first tick + every
+    _NAKED_REALERT_TICKS, not silently trusted."""
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0, order_response=_REJECT
+    )
+    alerts: list[str] = []
+    ledger = LoopLedger()
+    managed = {SYM: _position()}
+
+    order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+    esc = [a for a in alerts if "PROTECTIVE EXIT UNKNOWN" in a]
+    assert len(esc) == 1  # tick 1
+    # the SELL stays UNKNOWN (non-terminal); subsequent ticks within the window do NOT spam, then
+    # re-alert at the cadence boundary.
+    for _ in range(_NAKED_REALERT_TICKS - 1):
+        order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+    esc = [a for a in alerts if "PROTECTIVE EXIT UNKNOWN" in a]
+    assert len(esc) == 2  # tick 1 + tick _NAKED_REALERT_TICKS
+
+
+# --------------------------- Fix I: daily-loss gate INERT alert ---------------------------
+
+
+def test_daily_loss_gate_inert_alerts_without_equity(tmp_path):
+    """Fix I: with no live equity (account_equity <= 0) the daily-loss % cannot be computed, so the
+    gate is silently OFF. When there IS an MTM loss it would otherwise catch, surface it explicitly
+    instead of passing in silence."""
+    # price 69500: above the stop (69000) so no exit, below entry (70000) so an unrealized loss.
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=69500.0)
+    alerts: list[str] = []
+    ledger = LoopLedger()
+    managed = {SYM: _position()}
+    report = order_tick(
+        runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY,
+        account_equity=0.0,
+    )
+    assert SYM in managed  # no exit (above stop)
+    assert report.mtm_unrealized_krw < 0  # there is a loss the gate cannot see
+    assert any("DAILY-LOSS GATE INERT" in a for a in alerts)
+
+
+def test_daily_loss_gate_not_inert_with_live_equity(tmp_path):
+    """The INERT alert must NOT fire when live equity is present (the gate can be evaluated)."""
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=69500.0, equity=100_000_000.0
+    )
+    alerts: list[str] = []
+    order_tick(runtime, rt, {SYM: _position()}, ledger=LoopLedger(),
+               alert=alerts.append, now=_FRI_MIDDAY)
+    assert not any("DAILY-LOSS GATE INERT" in a for a in alerts)
+
+
 # --------------------------- in-place synthetic-stop moves ---------------------------
 
 
