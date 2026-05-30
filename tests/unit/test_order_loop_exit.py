@@ -33,6 +33,7 @@ from v3_trader.position.models import Position, PositionAction, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
     LoopLedger,
+    StaleProtectionParams,
     _build_position_on_fill,
     build_order_runtime,
     order_tick,
@@ -472,6 +473,118 @@ def test_mtm_falls_back_to_injected_pnl_without_equity(tmp_path):
     )
     assert report.daily_pnl_pct == -3.0  # fallback (equity 0)
     assert report.daily_loss_breached is True  # -3 <= -2 limit
+
+
+# --------------------------- stale-protection backstop (synthetic-stop data-gap guard) ---------------------------
+
+# A wide-stop position: entry 70000, stop 60000 -> R 10000, tp1 80000 (far, so a mid price HOLDs).
+# Danger zone = 60000 < last <= 60000 + 0.5*10000 = 65000.
+_TICKS2 = StaleProtectionParams(ticks=2)
+
+
+def _stale_pos():
+    return _position(entry=70000.0, stop=60000.0)
+
+
+def test_stale_near_stop_triggers_protective_exit(tmp_path):
+    """Blind for >= ticks while the last seen price was in the danger zone (near the stop) ->
+    preemptive protective market SELL + CRITICAL alert (the synthetic stop's data-gap backstop)."""
+    runtime, rt, _, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=63000.0)
+    ledger = LoopLedger()
+    alerts: list[str] = []
+    managed = {SYM: _stale_pos()}
+
+    # tick 1: priced at 63000 (danger zone, above stop) -> HOLD, last_price recorded.
+    r1 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+                    alert=alerts.append, now=_FRI_MIDDAY)
+    assert r1.exits_submitted == 0 and ledger.last_price[SYM] == 63000.0
+
+    pbox["price"] = None  # feed goes dark
+    r2 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+                    alert=alerts.append, now=_FRI_MIDDAY)  # stale 1 < 2 -> no exit
+    r3 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+                    alert=alerts.append, now=_FRI_MIDDAY)  # stale 2 >= 2 -> ESCALATE
+
+    assert r2.exits_submitted == 0
+    assert r3.exits_submitted == 1
+    assert r3.exit_submissions[SYM].action == "stale_protective_exit"
+    assert any("STALE PROTECTIVE EXIT" in a for a in alerts)
+
+
+def test_stale_far_from_stop_no_exit(tmp_path):
+    """A position far ABOVE its stop was not in danger — a data gap there never auto-exits."""
+    runtime, rt, _, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)  # > 65000
+    ledger = LoopLedger()
+    managed = {SYM: _stale_pos()}
+
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    pbox["price"] = None
+    for _ in range(4):  # sustained blindness, but the last price was far from the stop
+        r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    assert r.exits_submitted == 0
+    assert SYM in managed
+
+
+def test_stale_disabled_is_alert_only(tmp_path):
+    """enabled=False falls back to alert-only: even blind in the danger zone, no auto-exit."""
+    runtime, rt, _, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=63000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _stale_pos()}
+    off = StaleProtectionParams(enabled=False, ticks=2)
+
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=off, now=_FRI_MIDDAY)
+    pbox["price"] = None
+    for _ in range(4):
+        r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=off, now=_FRI_MIDDAY)
+    assert r.exits_submitted == 0
+    assert r.manage_evals[SYM].priced is False  # gap still surfaced
+
+
+def test_stale_no_last_price_no_exit(tmp_path):
+    """A position never priced (no last-known sighting) cannot be assessed for danger -> never
+    auto-exits, however long the gap (we do not guess where it is)."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=None)  # blind from t0
+    ledger = LoopLedger()
+    managed = {SYM: _stale_pos()}
+    for _ in range(5):
+        r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    assert r.exits_submitted == 0
+    assert SYM not in ledger.last_price
+
+
+def test_priced_tick_resets_staleness(tmp_path):
+    """A good tick between gaps resets the consecutive-unpriced counter (so a flicker never
+    accumulates to an escalation)."""
+    runtime, rt, _, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=63000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _stale_pos()}
+
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    assert ledger.staleness[SYM] == 0
+    pbox["price"] = None
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    assert ledger.staleness[SYM] == 1
+    pbox["price"] = 63000.0  # feed recovers
+    r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    assert ledger.staleness[SYM] == 0  # reset
+    assert r.exits_submitted == 0
+
+
+def test_stale_exit_not_duplicated_while_working(tmp_path):
+    """Once a stale protective SELL is working, further blind ticks do not submit a second."""
+    runtime, rt, _, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=63000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _stale_pos()}
+
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+    pbox["price"] = None
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)  # stale 1
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)  # stale 2 -> exit
+    r4 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
+
+    assert r4.exits_submitted == 0  # working-SELL guard
+    sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
+    assert len(sells) == 1
 
 
 # --------------------------- redaction ---------------------------

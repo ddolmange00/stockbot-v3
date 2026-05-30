@@ -128,6 +128,26 @@ _RISK_SCORE_LOG_NAME = "risk_score_log.jsonl"
 _DAILY_LOSS_LIMIT_PCT = RiskParams().daily_loss_limit_pct
 
 
+@dataclass(frozen=True)
+class StaleProtectionParams:
+    """The synthetic stop's DATA-GAP backstop (S6+). Reasoned defaults — expose via env and tune.
+
+    The synthetic stop only protects while the loop can PRICE the position each tick. Its worst
+    failure is a data gap (feed dies / get_snapshot -> None) while price craters through the stop
+    UNOBSERVED — the stop never fires and the position bleeds far past its intended exit. This
+    backstop treats sustained blindness NEAR the stop as a stop trigger: a managed position
+    unpriced for ``ticks`` consecutive ticks whose LAST seen price was within ``proximity_r`` * R
+    ABOVE the stop (the danger zone — a gap-down would breach the stop unseen) is preemptively
+    flattened with a market SELL. Conservative by construction: a position far above its stop is
+    never touched on a gap (it was not in danger), and a single transient gap (< ``ticks``) never
+    fires. Set ``enabled=False`` to fall back to alert-only (surfaced as a priced=False gap).
+    """
+
+    enabled: bool = True
+    ticks: int = 3            # consecutive unpriced ticks before escalating to a protective exit
+    proximity_r: float = 0.5  # last seen price within this many R ABOVE the stop = danger zone
+
+
 class OrderLoopHalt(Exception):
     """A fail-closed HALT: the loop must not (begin to) trade.
 
@@ -291,6 +311,11 @@ class LoopLedger:
     realized_pnl_krw: float = 0.0
     alerted_naked: set[str] = field(default_factory=set)
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
+    # Per-symbol staleness for the synthetic stop's data-gap backstop (S6+): consecutive
+    # unpriced ticks, and the last PRICED price seen. A managed position blind for too long
+    # while its last sighting was near its stop is preemptively flattened (_stale_protection).
+    staleness: dict[str, int] = field(default_factory=dict)
+    last_price: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -553,16 +578,17 @@ def _manage_position(
     rt: OrderRuntime,
     managed: dict[str, Position],
     position: Position,
-    snapshot: PriceSnapshot | None,
+    snapshot: PriceSnapshot,
     *,
     sell_qty_at_submit: int,
     has_working_sell: bool,
     alert: Callable[[str], None] | None = None,
 ) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
-    """Run the synthetic stop for ONE managed position and ACT on the verdict (S6).
+    """Run the synthetic stop for ONE managed position on a PRICED tick and ACT on the verdict.
 
     The S6 successor to S4b's dry-run: it still RECORDS what manage() decided (ManageEvalRow)
-    but now EXECUTES the protective branch.
+    but now EXECUTES the protective branch. ``snapshot`` is guaranteed priced (the caller routes
+    unpriced positions to ``_stale_protection`` — the data-gap backstop).
 
       * FULL_EXIT (stop hit) -> submit ONE market SELL (deferred-fill: the Position is NOT
         mutated here; ``_apply_exit_fills`` reduces/closes it when reconcile observes the fill).
@@ -574,24 +600,7 @@ def _manage_position(
         raise the synthetic stop (raise-only, validated by Position.__post_init__) or advance the
         high-water — safe to apply immediately, no broker order. This is the synthetic stop
         actually MOVING; without it a trail would never tighten.
-
-    No snapshot (transient gap) -> the stop cannot be checked this tick: HOLD, priced=False —
-    the protection gap is surfaced, never hidden, and nothing is submitted or mutated.
     """
-    if snapshot is None or not snapshot.has_finite_price():
-        return (
-            ManageEvalRow(
-                symbol=position.symbol,
-                action=PositionAction.HOLD.value,
-                reason="unpriced_no_snapshot",
-                would_exit=False,
-                exit_qty=0,
-                new_stop_loss=position.current_stop,
-                priced=False,
-            ),
-            None,
-        )
-
     result = rt.position_manager.manage(
         position, ManageContext(last_price=snapshot.price, data_ok=True)
     )
@@ -641,9 +650,14 @@ def _submit_market_sell(
     qty_at_submit: int,
     *,
     reason: str,
+    action: str = "full_exit",
     alert: Callable[[str], None] | None = None,
 ) -> ExitSubmissionRow:
-    """Register, submit, and ack ONE market SELL that flattens a managed position (FULL_EXIT).
+    """Register, submit, and ack ONE market SELL that flattens a managed position.
+
+    ``action`` labels WHY the exit fired on the report row: ``"full_exit"`` (the synthetic stop
+    confirmed price <= stop) or ``"stale_protective_exit"`` (the data-gap backstop — blind near
+    the stop for too long). Both flatten the full open qty via the identical deferred path.
 
     Mirrors ``_submit_market_buy``: OSM register (CREATED) -> submit (PENDING_SUBMIT) -> sidecar
     register_intent (SELL: qty_at_submit = the bot-attributable holding baseline the exit-view
@@ -699,9 +713,78 @@ def _submit_market_sell(
                "reason": reason},
     )
     return ExitSubmissionRow(
-        symbol=symbol, submitted=True, action="full_exit",
+        symbol=symbol, submitted=True, action=action,
         reason=reason, qty=qty, osm_order_id=order_id, broker_order_no=ack.order_id,
     )
+
+
+def _stale_protection(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    position: Position,
+    ledger: LoopLedger,
+    params: StaleProtectionParams,
+    *,
+    sell_qty_at_submit: int,
+    has_working_sell: bool,
+    alert: Callable[[str], None] | None = None,
+) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
+    """The synthetic stop's DATA-GAP backstop for ONE unpriced managed position (S6+).
+
+    The position could not be priced this tick, so the synthetic stop could not be checked — a
+    protection gap. Normally that is surfaced (priced=False) and we wait for the next good tick.
+    But a SUSTAINED gap while the position's last sighting was NEAR its stop is dangerous: a
+    gap-down could be breaching the stop right now, unobserved. So when the gap has lasted
+    ``params.ticks`` consecutive ticks AND the last seen price was within ``proximity_r`` * R
+    ABOVE the stop (the danger zone), treat the blindness as a stop trigger and preemptively
+    flatten with a market SELL (the order endpoint is independent of the quote feed).
+
+    Conservative gates (any failing -> alert-only, no exit):
+      * ``enabled`` False -> never auto-exits (pure alert-only fallback).
+      * staleness < ``ticks`` -> a transient one/two-tick gap is tolerated.
+      * no last-known price (never seen one) -> cannot assess danger, do not guess.
+      * last price NOT in the danger zone (far above the stop, or already <= stop which the
+        synthetic stop would have exited on its last priced tick) -> not at risk, leave it.
+      * a SELL already working -> the exit is already in flight (no double).
+
+    The fill is sourced like any exit (snapshot in exit_context) — None during the gap diverges
+    PRICE_UNAVAILABLE and resolves when the feed recovers, so the position pops cleanly then; the
+    SHARES are protected immediately regardless. Always CRITICAL-alerted (never silent).
+    """
+    symbol = position.symbol
+    stale = ledger.staleness.get(symbol, 0)
+    last = ledger.last_price.get(symbol)
+    # Danger zone: stop < last <= stop + proximity_r*R. If last <= stop the synthetic stop already
+    # fired on that priced tick; if last is far above, a gap is not (yet) threatening the stop.
+    danger = (
+        last is not None
+        and position.current_stop
+        < last
+        <= position.current_stop + params.proximity_r * position.per_share_risk
+    )
+    gap_row = ManageEvalRow(
+        symbol=symbol, action=PositionAction.HOLD.value,
+        reason=f"unpriced_stale_{stale}", would_exit=False, exit_qty=0,
+        new_stop_loss=position.current_stop, priced=False,
+    )
+    if not params.enabled or stale < params.ticks or not danger or has_working_sell:
+        return gap_row, None
+
+    detail = (
+        f"blind {stale} ticks near stop (last={last}, stop={position.current_stop}, "
+        f"R={position.per_share_risk})"
+    )
+    log.critical("stale_protective_exit", extra={"symbol": symbol, "detail": detail})
+    if alert is not None:
+        alert(
+            f"STALE PROTECTIVE EXIT {symbol}: {detail} — synthetic stop blind in the danger "
+            f"zone, flattening preemptively (data-gap backstop)"
+        )
+    submission = _submit_market_sell(
+        runtime, rt, position, sell_qty_at_submit,
+        reason=f"stale_blind_near_stop:{detail}", action="stale_protective_exit", alert=alert,
+    )
+    return replace(gap_row, reason="stale_protective_exit"), submission
 
 
 # --------------------------- S5: entry-decision input helpers ---------------------------
@@ -1253,6 +1336,7 @@ def order_tick(
     alert: Callable[[str], None] | None = None,
     now: datetime | None = None,
     ledger: LoopLedger | None = None,
+    stale_protection: StaleProtectionParams | None = None,
 ) -> OrderTickReport:
     """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
@@ -1261,10 +1345,11 @@ def order_tick(
       * (D')  deferred ENTRY-fill -> Position construction (a now-FILLED BUY becomes managed);
       * (D'') deferred EXIT-fill application (a now-FILLED/partial SELL reduces/closes a position);
       * (naked) detect held bot shares with NO synthetic stop -> CRITICAL alert + block (no auto-flatten);
-      * (F)  manage each position and EXECUTE the protective branch: FULL_EXIT submits ONE market
-             SELL (deferred-fill; the position closes in D'' when the fill lands), TRAIL/HOLD raise
-             the synthetic stop in place. PARTIAL_EXIT (TP1/TP2 profit-taking) is surfaced but NOT
-             executed (deferred to S6b);
+      * (F)  manage each position and EXECUTE the protective branch: a PRICED position runs the
+             synthetic stop (FULL_EXIT submits ONE deferred market SELL, TRAIL/HOLD raise the stop
+             in place, PARTIAL_EXIT surfaced only [S6b]); an UNPRICED position runs the DATA-GAP
+             backstop (``_stale_protection``: preemptively flatten if blind for ``stale_protection``
+             .ticks near the stop — the synthetic stop's failure-mode guard);
       * (MTM) mark-to-market daily P&L (realized + unrealized) -> the entry RiskEngine + daily-loss
              alert (the kill switch is NOT auto-tripped — operator decision);
       * (G/H) the continuous-session entry gate + ENTRY SUBMISSION (S5).
@@ -1281,6 +1366,7 @@ def order_tick(
     whose sidecar is missing would raise in exit_context — a fail-loud wiring tripwire.
     """
     ledger = ledger if ledger is not None else LoopLedger()
+    stale_params = stale_protection if stale_protection is not None else StaleProtectionParams()
     effective_now = now if now is not None else utc_now()
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
     session_open = is_kr_continuous_session(effective_now)
@@ -1356,21 +1442,32 @@ def order_tick(
         rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked, naked_blocked
     )
 
-    # F. MANAGE + EXECUTE — run the synthetic stop on a fresh snapshot and ACT: FULL_EXIT submits a
-    #    market SELL (deferred close), TRAIL/HOLD raise the stop in place, PARTIAL_EXIT is surfaced
-    #    only (S6b). EXIT is NOT session/kill-gated. The SELL's qty_at_submit baseline is the
-    #    bot-attributable holding (held minus any external) so the exit-view reduction is measured
-    #    against broker truth.
+    # F. MANAGE + EXECUTE — run the synthetic stop and ACT. A PRICED position goes through
+    #    _manage_position (FULL_EXIT submits a deferred SELL, TRAIL/HOLD raise the stop in place,
+    #    PARTIAL_EXIT surfaced only [S6b]); an UNPRICED position goes through _stale_protection (the
+    #    data-gap backstop: preemptively flatten if blind too long while near the stop). The
+    #    per-symbol staleness/last-price is tracked in the ledger across ticks. EXIT is NOT
+    #    session/kill-gated. The SELL's qty_at_submit baseline is the bot-attributable holding
+    #    (held minus any external) so the exit-view reduction is measured against broker truth.
     manage_evals: dict[str, ManageEvalRow] = {}
     exit_submissions: dict[str, ExitSubmissionRow] = {}
     for symbol, position in list(managed.items()):
         attributable = 0 if symbol in external else held_qty.get(symbol, 0)
-        eval_row, exit_sub = _manage_position(
-            runtime, rt, managed, position, snapshots.get(symbol),
-            sell_qty_at_submit=attributable,
-            has_working_sell=symbol in working_sell_symbols,
-            alert=alert,
-        )
+        has_ws = symbol in working_sell_symbols
+        snap = snapshots.get(symbol)
+        if snap is not None and snap.has_finite_price():
+            ledger.last_price[symbol] = snap.price
+            ledger.staleness[symbol] = 0
+            eval_row, exit_sub = _manage_position(
+                runtime, rt, managed, position, snap,
+                sell_qty_at_submit=attributable, has_working_sell=has_ws, alert=alert,
+            )
+        else:
+            ledger.staleness[symbol] = ledger.staleness.get(symbol, 0) + 1
+            eval_row, exit_sub = _stale_protection(
+                runtime, rt, position, ledger, stale_params,
+                sell_qty_at_submit=attributable, has_working_sell=has_ws, alert=alert,
+            )
         manage_evals[symbol] = eval_row
         if exit_sub is not None:
             exit_submissions[symbol] = exit_sub
@@ -1481,6 +1578,7 @@ def run_order_loop(
     interval_sec: float = 5.0,
     sleep_fn: Callable[[float], None] = time.sleep,
     now_fn: Callable[[], datetime] = utc_now,
+    stale_protection: StaleProtectionParams | None = None,
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -1520,6 +1618,7 @@ def run_order_loop(
                 alert=alert,
                 now=now_fn(),
                 ledger=ledger,
+                stale_protection=stale_protection,
             )
         )
         n += 1

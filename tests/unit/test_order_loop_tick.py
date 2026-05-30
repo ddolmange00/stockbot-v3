@@ -243,7 +243,8 @@ def test_manage_stop_hit_submits_sell_deferred(tmp_path):
 
 
 def test_manage_unpriced_surfaces_protection_gap(tmp_path):
-    """No snapshot -> the synthetic stop cannot be evaluated: priced=False, surfaced not hidden."""
+    """No snapshot -> the synthetic stop cannot be evaluated: priced=False, surfaced not hidden.
+    A single transient gap (< the stale threshold) never escalates to a protective exit."""
     runtime, rt = _rt(
         tmp_path, balance_rows=[_balance_row("005930", 10)], price=None  # empty price output
     )
@@ -252,7 +253,8 @@ def test_manage_unpriced_surfaces_protection_gap(tmp_path):
     ev = report.manage_evals["005930"]
     assert ev.priced is False
     assert ev.would_exit is False
-    assert ev.reason == "unpriced_no_snapshot"
+    assert ev.reason == "unpriced_stale_1"   # one consecutive unpriced tick, surfaced
+    assert report.exits_submitted == 0       # a single gap never auto-exits
 
 
 # --------------------------- G. continuous-session entry gate ---------------------------
