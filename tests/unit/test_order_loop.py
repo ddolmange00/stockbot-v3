@@ -1,0 +1,187 @@
+"""Tests for the order-capable loop runtime assembly + boot reconcile (S4a).
+
+Builds an OrderRuntime against a MockTransport with ENABLE_TRADING=true (the only way the
+gated KisOrderClient will construct), then drives boot_rehydrate_or_halt with injected
+holdings to exercise every RehydratePlan bucket: re_adopt / clamp / surplus / drop /
+quarantine / HALT. No real orders — this module wires no submit call (S5/S6).
+"""
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from common.utils.env_loader import Settings
+from v3_trader.execution.kis_order_client import OrderGateError
+from v3_trader.execution.kis_order_records import Holding
+from v3_trader.position.models import Position, PositionState
+from v3_trader.runtime.live_boot import build_live_runtime
+from v3_trader.runtime.order_loop import (
+    OrderLoopHalt,
+    OrderRuntime,
+    boot_rehydrate_or_halt,
+    build_order_runtime,
+)
+from v3_trader.runtime.position_store import RuntimeState
+
+PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+NOW = "2026-05-30T06:00:00+00:00"
+ACCT = "12345678"
+
+
+def _settings(tmp_path, *, enable_trading="true", **overrides):
+    base = {
+        "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+        "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
+        "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
+        "ENABLE_TRADING": enable_trading,
+        "SHARED_STATE_DIR": str(tmp_path / "state"),
+        "SHARED_LOG_DIR": str(tmp_path / "logs"),
+    }
+    base.update(overrides)
+    return Settings({k: v for k, v in base.items() if v is not None}, "test")
+
+
+def _transport():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        return httpx.Response(200, json={"rt_cd": "0", "output1": []})  # pragma: no cover
+
+    return httpx.MockTransport(handler)
+
+
+def _order_runtime(tmp_path, *, enable_trading="true") -> OrderRuntime:
+    http = httpx.Client(transport=_transport())
+    rt = build_live_runtime(
+        _settings(tmp_path, enable_trading=enable_trading), now_iso=NOW, nonce="ab12", http=http
+    )
+    return build_order_runtime(rt)
+
+
+def _position(symbol="005930", qty=10, *, entry=70000.0, stop=69000.0):
+    return Position(
+        run_id="paper-20260530T0600Z-ab12",
+        symbol=symbol,
+        entry_price=entry,
+        initial_stop=stop,
+        per_share_risk=entry - stop,
+        qty_initial=qty,
+        qty_open=qty,
+        current_stop=stop,
+        high_water_price=entry,
+        state=PositionState.INITIAL_RISK,
+    )
+
+
+def _h(symbol, qty, avg=70000.0):
+    return Holding(symbol=symbol, qty=qty, avg_price=avg, current_price=avg)
+
+
+# -- build_order_runtime (ENABLE_TRADING enforced by construction) -----------
+
+def test_build_order_runtime_assembles_when_trading_enabled(tmp_path):
+    rt = _order_runtime(tmp_path)
+    assert isinstance(rt, OrderRuntime)
+    assert rt.order_client is not None
+    assert rt.sidecar is not None
+    assert rt.position_store is not None
+    assert rt.position_manager is not None
+    # read path is the embedded observe runtime
+    assert rt.observe.client is not None
+
+
+def test_build_order_runtime_refuses_without_enable_trading(tmp_path):
+    with pytest.raises(OrderGateError):
+        _order_runtime(tmp_path, enable_trading="false")
+
+
+# -- boot_rehydrate_or_halt --------------------------------------------------
+
+def test_boot_cold_empty_state_no_holdings(tmp_path):
+    rt = _order_runtime(tmp_path)
+    result = boot_rehydrate_or_halt(rt, holdings=())
+    assert result.managed == {}
+    assert result.blocked_symbols == frozenset()
+    assert not result.plan.requires_halt
+
+
+def test_boot_re_adopts_matching_position(tmp_path):
+    rt = _order_runtime(tmp_path)
+    rt.position_store.save(
+        RuntimeState(positions={"005930": _position("005930", 10)}, declared_external=frozenset())
+    )
+    result = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 10),))
+    assert set(result.managed) == {"005930"}
+    assert result.managed["005930"].qty_open == 10
+    assert result.blocked_symbols == frozenset()
+
+
+def test_boot_halts_on_unattributable_holding(tmp_path):
+    # held inventory neither managed nor declared-external -> HALT (operator triage).
+    rt = _order_runtime(tmp_path)
+    with pytest.raises(OrderLoopHalt):
+        boot_rehydrate_or_halt(rt, holdings=(_h("005180", 1),))
+
+
+def test_boot_quarantines_declared_external(tmp_path):
+    rt = _order_runtime(tmp_path)
+    rt.position_store.save(
+        RuntimeState(positions={}, declared_external=frozenset({"005180"}))
+    )
+    result = boot_rehydrate_or_halt(rt, holdings=(_h("005180", 1, avg=72600.0),))
+    assert result.quarantined == frozenset({"005180"})
+    assert result.managed == {}
+    assert not result.plan.requires_halt
+
+
+def test_boot_drops_managed_position_flat_in_balance(tmp_path):
+    rt = _order_runtime(tmp_path)
+    rt.position_store.save(
+        RuntimeState(positions={"005930": _position("005930", 10)}, declared_external=frozenset())
+    )
+    result = boot_rehydrate_or_halt(rt, holdings=())  # balance flat
+    assert result.managed == {}
+    assert result.dropped == frozenset({"005930"})
+
+
+def test_boot_blocks_clamped_position(tmp_path):
+    # balance < managed (shares sold under us) -> block new entries, don't re-adopt clean.
+    rt = _order_runtime(tmp_path)
+    rt.position_store.save(
+        RuntimeState(positions={"005930": _position("005930", 10)}, declared_external=frozenset())
+    )
+    result = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 4),))
+    assert "005930" in result.blocked_symbols
+    assert "005930" not in result.managed
+
+
+def test_boot_blocks_surplus_position(tmp_path):
+    # balance > managed (unexplained extra on a bot symbol) -> block + surface.
+    rt = _order_runtime(tmp_path)
+    rt.position_store.save(
+        RuntimeState(positions={"005930": _position("005930", 10)}, declared_external=frozenset())
+    )
+    result = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 15),))
+    assert "005930" in result.blocked_symbols
+
+
+def test_boot_corrupt_store_propagates(tmp_path):
+    from v3_trader.runtime.position_store import StateStoreError
+
+    rt = _order_runtime(tmp_path)
+    rt.position_store.path.parent.mkdir(parents=True, exist_ok=True)
+    rt.position_store.path.write_text("{ not json")
+    with pytest.raises(StateStoreError):
+        boot_rehydrate_or_halt(rt, holdings=())
+
+
+def test_boot_redacted_is_secret_free(tmp_path):
+    rt = _order_runtime(tmp_path)
+    rt.position_store.save(
+        RuntimeState(positions={"005930": _position("005930", 10)}, declared_external=frozenset())
+    )
+    result = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 10),))
+    red = result.redacted()
+    assert red["managed"] == ["005930"]
+    blob = repr(red)
+    assert "s" * 180 not in blob and "k" * 36 not in blob  # no app secret/key
