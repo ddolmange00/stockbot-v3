@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 
 from common.contracts.candidate_schema import (
     CandidateItem,
@@ -25,10 +26,14 @@ from v3_trader.execution.kis_order_records import Holding
 from v3_trader.position.models import Position, PositionAction, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
+    _make_alert,
+    _resolve_kill_switch_path,
     boot_rehydrate_or_halt,
     build_order_runtime,
+    main,
     order_tick,
     run_order_loop,
+    run_supervised_order_loop,
 )
 from v3_trader.runtime.position_store import RuntimeState
 from v3_trader.runtime.supervisor import supervise
@@ -409,3 +414,110 @@ def test_run_order_loop_clean_return_under_supervise(tmp_path):
     assert rep.runs == 1
     assert rep.halted is False
     assert len(calls) == 1
+
+
+# --------------------------- S7: supervised entrypoint ---------------------------
+
+
+def test_supervised_normal_run_clean_return(tmp_path):
+    """Empty balance + cold store -> boot yields nothing to manage -> a bounded run returns
+    cleanly -> supervise does NOT restart (an intentional stop, not a crash)."""
+    runtime, _ = _rt(tmp_path)  # no holdings
+    report = run_supervised_order_loop(
+        runtime, max_ticks=2,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert report.runs == 1
+    assert report.crashes == 0
+    assert report.halted is False
+
+
+def test_supervised_halt_is_clean_stop_not_restart_storm(tmp_path):
+    """An unattributable holding makes boot raise OrderLoopHalt. That is a DELIBERATE stop, not a
+    crash: run_supervised_order_loop catches it and returns cleanly (alerted), so supervise does
+    NOT restart-storm into the same halt until the breaker trips."""
+    runtime, _ = _rt(tmp_path, balance_rows=[_balance_row("005930", 10)])  # held, cold store -> unattributable
+    alerts: list[str] = []
+    report = run_supervised_order_loop(
+        runtime, max_ticks=2, alert=alerts.append,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert report.runs == 1          # one boot attempt
+    assert report.crashes == 0       # HALT is not a crash
+    assert report.halted is False    # the crash-loop breaker never tripped
+    assert any("ORDER LOOP HALT" in a for a in alerts)
+
+
+def test_supervised_corrupt_store_is_clean_stop(tmp_path):
+    """A corrupt durable state store will NOT self-heal on restart — like HALT it is a deliberate
+    stop (operator must repair), NOT a crash to retry. run_supervised catches StateStoreError and
+    returns cleanly (alerted), so supervise does not restart-storm."""
+    runtime, rt = _rt(tmp_path)
+    rt.position_store.path.write_text("{not valid json")  # corrupt the boot-reconcile state file
+    alerts: list[str] = []
+    report = run_supervised_order_loop(
+        runtime, max_ticks=2, alert=alerts.append,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert report.runs == 1
+    assert report.crashes == 0
+    assert report.halted is False
+    assert any("DURABLE STATE CORRUPT" in a for a in alerts)
+
+
+def test_supervised_crash_restarts_and_reboots(tmp_path):
+    """A genuine crash (a build/boot exception that is NOT OrderLoopHalt) is restarted by
+    supervise, and each restart RE-BUILDS + RE-BOOTS (fresh OrderRuntime, durable re-sync)."""
+    runtime, _ = _rt(tmp_path)
+    builds: list[int] = []
+
+    def flaky_build():
+        builds.append(1)
+        if len(builds) == 1:
+            raise RuntimeError("transient boot failure")
+        return build_order_runtime(runtime)  # second attempt succeeds
+
+    report = run_supervised_order_loop(
+        runtime, build_runtime=flaky_build, max_ticks=1,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert report.runs == 2          # crashed once, restarted, ran clean
+    assert report.crashes == 1
+    assert report.halted is False
+    assert len(builds) == 2          # re-built (re-booted) on the restart
+
+
+def test_resolve_kill_switch_path_default_and_override(tmp_path):
+    """The kill switch is a GLOBAL operator control at the SHARED state root (not the mode
+    partition); KILL_SWITCH_PATH overrides."""
+    default = _resolve_kill_switch_path(
+        Settings({"SHARED_STATE_DIR": str(tmp_path / "state")}, "test")
+    )
+    assert default == (tmp_path / "state" / "kill_switch.json")
+
+    override = _resolve_kill_switch_path(
+        Settings({"SHARED_STATE_DIR": str(tmp_path / "state"),
+                  "KILL_SWITCH_PATH": str(tmp_path / "custom.json")}, "test")
+    )
+    assert override == (tmp_path / "custom.json")
+
+
+def test_make_alert_writes_durable_log_and_degrades(tmp_path):
+    """Alerts append to a durable jsonl AND log CRITICAL; a write failure (here: the path is a
+    directory) degrades to a logged error, never crashing the loop."""
+    log_path = tmp_path / "alerts.jsonl"
+    alert = _make_alert(log_path)
+    alert("naked inventory 005930")
+    assert "naked inventory 005930" in log_path.read_text()
+
+    # a path that cannot be written (it is an existing directory) must NOT raise
+    _make_alert(tmp_path)("this must not crash")
+
+
+def test_main_boot_guard_failure_exits_nonzero(tmp_path):
+    """Boot guard runs FIRST in main(); a bad KIS_ENV must exit non-zero, never proceed to trade."""
+    env_file = tmp_path / "bad.env"
+    env_file.write_text("KIS_ENV=bogus\nKIS_BASE_URL=https://example.com\n")
+    with pytest.raises(SystemExit) as exc:
+        main(["--env-file", str(env_file)])
+    assert exc.value.code == 1

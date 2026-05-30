@@ -35,7 +35,16 @@ the live feed is :class:`NullIndicatorFeed` (-> 0) until the KIS indicator slice
 never activates, sizing is never sizable, no entry submits, no position exists, and so no exit
 fires. The order paths are exercised by tests injecting a stub feed / seeding positions. A submit
 that raises KisApiError marks the OSM order UNKNOWN (fail-closed, BLOCKING) — never assume "still
-flat" / "fully held" (MAJOR-2). The supervised ``main`` entrypoint (under :func:`supervise`) is S7.
+flat" / "fully held" (MAJOR-2).
+
+S7 adds the SUPERVISED ENTRYPOINT: ``main`` (TraderEnvGuard boot guard -> build_live_runtime ->
+``run_supervised_order_loop``) and ``run_supervised_order_loop`` itself, which runs
+boot_rehydrate_or_halt + run_order_loop UNDER :func:`supervise`. Each in-process restart REBUILDS a
+fresh OrderRuntime and RE-BOOTS from durable truth (position_store reconciled against the live
+balance), so a crash never carries half-applied in-memory order state forward. OrderLoopHalt is
+caught and returned cleanly (a deliberate stop, never a restart-storm). The order sidecar's durable
+persistence stays deferred to prod — in paper the balance is the only broker truth (no working-order
+inquiry), so a restored sidecar would have no consumer (principle D, deferred not skipped).
 
 Boot reconcile buckets (from the S0 RehydratePlan):
   * re_adopt        -> resume management (synthetic stop re-armed by PositionManager.manage)
@@ -50,7 +59,10 @@ Boot reconcile buckets (from the S0 RehydratePlan):
 """
 from __future__ import annotations
 
+import argparse
 import math
+import secrets
+import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -59,7 +71,9 @@ from pathlib import Path
 
 from common.contracts.candidate_schema import CandidateItem
 from common.contracts.entry_decision_schema import EntryDecision
-from common.utils.logging import get_logger
+from common.utils.atomic_json import append_jsonl
+from common.utils.env_loader import Settings, TraderEnvGuard, load_env
+from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import (
     is_kr_continuous_session,
     market_trading_date,
@@ -99,17 +113,20 @@ from v3_trader.risk.kill_switch import read_active
 from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
 from v3_trader.risk.risk_engine import RiskEngine, RiskParams
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
-from v3_trader.runtime.live_boot import LiveRuntime
+from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
 from v3_trader.runtime.observe_loop import (
     EntryEvalRow,
     ObserveRuntime,
+    _load_candidates,
     build_observe_runtime,
 )
 from v3_trader.runtime.position_store import (
     RehydratePlan,
     RuntimeStateStore,
+    StateStoreError,
     build_rehydrate_plan,
 )
+from v3_trader.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
 
 log = get_logger(__name__)
 
@@ -121,6 +138,13 @@ _ENTRY_TIER = "large"
 _NEUTRAL_SECTOR_SCORE = 50.0
 _MISSING_SPREAD_PCT = 999.0          # absent/crossed book -> spread_too_wide hard block
 _RISK_SCORE_LOG_NAME = "risk_score_log.jsonl"
+_RECONCILE_LOG_NAME = "reconciliation_log.jsonl"
+_ALERT_LOG_NAME = "alerts.jsonl"     # durable CRITICAL-alert sink (naked / daily-loss / halt / ...)
+# The kill switch is a GLOBAL operator control (one red button), not a per-mode run artifact —
+# so it lives at the SHARED state root, not the mode partition. The dashboard / RiskEngine /
+# operator all read+flip the same file; the loop re-reads it each tick (read_active, fail-safe
+# active). Overridable via KILL_SWITCH_PATH for non-default layouts.
+_KILL_SWITCH_FILE = "kill_switch.json"
 # Daily-loss alert threshold (S6 MTM bridge): mirrors the default RiskEngine's
 # daily_loss_limit_pct so the loop ALERTS on the same breach the entry RiskEngine HARD-BLOCKS
 # on. The loop builds RiskEngine() with defaults (build_order_runtime), so the two align. The
@@ -1626,3 +1650,192 @@ def run_order_loop(
             break
         sleep_fn(interval_sec)
     return reports
+
+
+# --------------------------- S7: supervised entrypoint ---------------------------
+
+
+def _make_alert(alert_log: Path) -> Callable[[str], None]:
+    """A DURABLE CRITICAL-alert sink: append to ``alerts.jsonl`` AND log at CRITICAL.
+
+    Operationally important alerts (naked inventory, daily-loss breach, submit failures, stale
+    protective exits, a supervisor halt) must never live only in volatile memory. A disk error
+    on the durable append must not crash the loop — the CRITICAL log line already surfaced the
+    alert — so it degrades to a logged write failure, never silently swallowed. A Telegram fan-out
+    is a clean follow-up (compose this callback); the durable log is the floor, not the ceiling.
+    """
+
+    def _alert(message: str) -> None:
+        log.critical("loop_alert", extra={"alert": message})
+        try:
+            append_jsonl(alert_log, {"at_utc": utc_now_iso(), "message": message})
+        except OSError as exc:
+            log.error("alert_log_write_failed", extra={"error": repr(exc)})
+
+    return _alert
+
+
+def _resolve_kill_switch_path(settings: Settings) -> Path:
+    """The GLOBAL kill switch file the operator / dashboard / RiskEngine all share. A run artifact
+    it is NOT — it is one operator control — so it lives at the SHARED state root, not the mode
+    partition. ``KILL_SWITCH_PATH`` overrides; else SHARED_STATE_DIR/kill_switch.json (the
+    convention KillSwitch documents)."""
+    override = settings.get("KILL_SWITCH_PATH")
+    if override:
+        return Path(override)
+    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    return Path(state_root) / _KILL_SWITCH_FILE
+
+
+def run_supervised_order_loop(
+    runtime: LiveRuntime,
+    *,
+    candidates: Sequence[CandidateItem] = (),
+    finding_sink: Callable[[dict[str, object]], None] | None = None,
+    kill_switch_path: Path | None = None,
+    account_equity: float = 0.0,
+    alert: Callable[[str], None] | None = None,
+    max_ticks: int | None = None,
+    interval_sec: float = 5.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    now_fn: Callable[[], datetime] = utc_now,
+    supervisor_params: SupervisorParams | None = None,
+    supervisor_now_fn: Callable[[], float] = time.monotonic,
+    build_runtime: Callable[[], OrderRuntime] | None = None,
+) -> SupervisorReport:
+    """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
+
+    Each (re)start REBUILDS a fresh :class:`OrderRuntime` (fresh OSM / sidecar — the prior
+    in-memory order state is DISCARDED) and RE-BOOTS from durable truth: ``boot_rehydrate_or_halt``
+    re-derives the managed set from the durable ``position_store`` reconciled against the live
+    balance. So an in-process restart never carries crashed / half-applied in-memory order state
+    forward — the durable state + the broker balance are the source of truth, re-read every
+    restart. (In paper the balance is the ONLY broker truth — there is no working-order inquiry —
+    so a restored order sidecar would have no consumer; its durable persistence stays deferred to
+    prod, principle D, NOT a silent skip.)
+
+    OrderLoopHalt (unattributable held inventory) and StateStoreError (a corrupt / wrong-version
+    durable store) are DELIBERATE stops, not crashes: neither self-heals on restart, so we CATCH
+    both and return cleanly — supervise then treats them as intentional stops (no restart). Leaving
+    them unhandled would make :func:`supervise` restart-storm into the same failure until the
+    breaker trips. Any OTHER exception propagates as a genuine crash (backoff-restart, breaker on a
+    storm). ``build_runtime`` is injectable for tests; production builds the gated OrderRuntime.
+
+    ``daily_pnl_pct`` is intentionally NOT carried across restarts: the in-memory realized-P&L
+    ledger resets on a re-boot, so the daily-loss MTM counts only THIS run's realized P&L (plus
+    live unrealized). A durable daily-P&L aggregate is a deferred refinement — surfaced here, not
+    hidden — and harmless while equity sourcing keeps the MTM inert (account_equity defaults 0).
+    """
+
+    def _build() -> OrderRuntime:
+        if build_runtime is not None:
+            return build_runtime()
+        return build_order_runtime(runtime, finding_sink=finding_sink, sleep_fn=sleep_fn)
+
+    def _target() -> None:
+        rt = _build()
+        try:
+            boot = boot_rehydrate_or_halt(rt)
+            run_order_loop(
+                runtime, rt, boot,
+                candidates=candidates,
+                kill_switch_path=kill_switch_path,
+                account_equity=account_equity,
+                alert=alert,
+                max_ticks=max_ticks,
+                interval_sec=interval_sec,
+                sleep_fn=sleep_fn,
+                now_fn=now_fn,
+            )
+        except OrderLoopHalt as exc:
+            log.critical("order_loop_halt", extra={"reason": str(exc)})
+            if alert is not None:
+                alert(
+                    f"ORDER LOOP HALT: {exc} — trading not started/continued; operator must "
+                    f"triage the unattributable inventory. NOT auto-restarted."
+                )
+            return  # clean return: a deliberate stop, never a restart-storm
+        except StateStoreError as exc:
+            # A corrupt / wrong-version durable store will NOT self-heal on restart — restarting
+            # into the same load failure would just churn until the breaker trips. Treat it like
+            # HALT: a deliberate stop the operator must repair, not a crash to retry.
+            log.critical("durable_store_corrupt", extra={"reason": str(exc)})
+            if alert is not None:
+                alert(
+                    f"DURABLE STATE CORRUPT: {exc} — cannot safely re-derive positions; trading "
+                    f"NOT started. NOT auto-restarted (a corrupt store does not self-heal) — "
+                    f"operator must repair the state file."
+                )
+            return  # clean return: deliberate stop, never a restart-storm
+
+    return supervise(
+        _target, params=supervisor_params,
+        now_fn=supervisor_now_fn, sleep_fn=sleep_fn, alert=alert,
+    )
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="v3_trader order-capable live loop (S7, gated paper: env==paper AND ENABLE_TRADING)"
+    )
+    parser.add_argument("--env-file", required=True, help="Path to trader env file")
+    parser.add_argument("--interval", type=float, default=5.0, help="Seconds between ticks")
+    parser.add_argument(
+        "--max-ticks", type=int, default=None,
+        help="Stop after N ticks (default: run until stopped / crash)",
+    )
+    parser.add_argument(
+        "--account-equity", type=float, default=0.0,
+        help="Equity base for the MTM daily-loss bridge (0 = inert; output2 sourcing deferred)",
+    )
+    parser.add_argument("--log-json", action="store_true", help="Force JSON log lines")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Boot the gated paper runtime and run the ORDER-CAPABLE loop under crash-restart supervision.
+
+    Boot guard runs FIRST (TraderEnvGuard); then build_live_runtime secures the mode partition
+    before anything writes. The order client's construction (inside build_order_runtime, per
+    restart) RE-ASSERTS the env==paper AND ENABLE_TRADING gate, so a non-trading env fails loudly
+    rather than running a loop that silently cannot trade.
+    """
+    args = _parse_args(argv)
+    settings = load_env(args.env_file)
+    try:
+        TraderEnvGuard.check(settings)
+    except Exception as exc:  # boot guard failure must exit non-zero
+        log.critical("Boot guard failed: %s", exc)
+        sys.exit(1)
+    configure_logging(
+        level=settings.get("LOG_LEVEL", "INFO") or "INFO",
+        json_output=args.log_json or settings.get_bool("LOG_JSON", True),
+    )
+
+    runtime = build_live_runtime(settings, now_iso=utc_now_iso(), nonce=secrets.token_hex(2))
+    log.info("order_boot", extra={"boot": runtime.redacted()})
+
+    reconcile_log = runtime.partition.log_dir / _RECONCILE_LOG_NAME
+    alert = _make_alert(runtime.partition.log_dir / _ALERT_LOG_NAME)
+
+    report = run_supervised_order_loop(
+        runtime,
+        candidates=_load_candidates(settings),
+        finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
+        kill_switch_path=_resolve_kill_switch_path(settings),
+        account_equity=args.account_equity,
+        alert=alert,
+        max_ticks=args.max_ticks,
+        interval_sec=args.interval,
+    )
+    log.info(
+        "order_loop_supervisor_exit",
+        extra={
+            "runs": report.runs, "crashes": report.crashes,
+            "halted": report.halted, "halt_reason": report.halt_reason,
+        },
+    )
+
+
+if __name__ == "__main__":
+    main()
