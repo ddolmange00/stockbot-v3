@@ -122,6 +122,7 @@ from v3_trader.runtime.observe_loop import (
 )
 from v3_trader.runtime.position_store import (
     RehydratePlan,
+    RuntimeState,
     RuntimeStateStore,
     StateStoreError,
     build_rehydrate_plan,
@@ -170,6 +171,10 @@ class StaleProtectionParams:
     enabled: bool = True
     ticks: int = 3            # consecutive unpriced ticks before escalating to a protective exit
     proximity_r: float = 0.5  # last seen price within this many R ABOVE the stop = danger zone
+    data_stale_ticks: int = 12  # blind this long (ANY managed position) -> a DATA_STALE alert,
+    #                             so a persistently-blind position is never SILENTLY held forever
+    #                             (b3: "지속 None은 DATA_STALE 에스컬레이션 필수"). A far-from-stop
+    #                             position is alerted (operator: the feed is down), not auto-exited.
 
 
 class OrderLoopHalt(Exception):
@@ -209,7 +214,10 @@ class BootResult:
     ``managed`` are the positions the loop resumes (synthetic stops re-armed via manage()).
     ``blocked_symbols`` freeze new entries (clamp/surplus survivors awaiting triage).
     ``quarantined`` are operator-declared external holdings. ``dropped`` were managed but the
-    balance is flat. The full :class:`RehydratePlan` is carried for logging/alerts.
+    balance is flat. ``declared_external`` is the FULL operator-declared external set loaded from
+    the durable store — carried so the loop can PRESERVE it on every per-tick persist (re-saving
+    only the bot positions must never drop the operator's declaration). The full
+    :class:`RehydratePlan` is carried for logging/alerts.
     """
 
     managed: dict[str, Position]
@@ -217,6 +225,7 @@ class BootResult:
     quarantined: frozenset[str]
     dropped: frozenset[str]
     plan: RehydratePlan
+    declared_external: frozenset[str] = frozenset()
 
     def redacted(self) -> dict[str, object]:
         return {
@@ -224,6 +233,7 @@ class BootResult:
             "blocked_symbols": sorted(self.blocked_symbols),
             "quarantined": sorted(self.quarantined),
             "dropped": sorted(self.dropped),
+            "declared_external": sorted(self.declared_external),
             "plan": self.plan.to_dict(),
         }
 
@@ -307,6 +317,7 @@ def boot_rehydrate_or_halt(
         quarantined=frozenset(plan.quarantine_external),
         dropped=frozenset(plan.drop),
         plan=plan,
+        declared_external=state.declared_external,
     )
 
 
@@ -340,6 +351,7 @@ class LoopLedger:
     # while its last sighting was near its stop is preemptively flattened (_stale_protection).
     staleness: dict[str, int] = field(default_factory=dict)
     last_price: dict[str, float] = field(default_factory=dict)
+    alerted_stale: set[str] = field(default_factory=set)  # dedup the DATA_STALE prolonged-blindness alert
 
 
 @dataclass(frozen=True)
@@ -774,6 +786,11 @@ def _stale_protection(
     The fill is sourced like any exit (snapshot in exit_context) — None during the gap diverges
     PRICE_UNAVAILABLE and resolves when the feed recovers, so the position pops cleanly then; the
     SHARES are protected immediately regardless. Always CRITICAL-alerted (never silent).
+
+    A position that does NOT escalate to an exit (far from its stop, or with auto-exit disabled)
+    must still not be SILENTLY held blind forever: once the gap reaches ``params.data_stale_ticks``
+    a one-shot DATA_STALE alert surfaces it (the feed is down for this symbol) — the operator's cue,
+    deduped per symbol and reset by the next priced tick.
     """
     symbol = position.symbol
     stale = ledger.staleness.get(symbol, 0)
@@ -792,6 +809,17 @@ def _stale_protection(
         new_stop_loss=position.current_stop, priced=False,
     )
     if not params.enabled or stale < params.ticks or not danger or has_working_sell:
+        # Not exiting — but a PERSISTENTLY blind position (near OR far) is surfaced, never silently
+        # held: one DATA_STALE alert per blind episode once the gap is long enough.
+        if stale >= params.data_stale_ticks and symbol not in ledger.alerted_stale:
+            ledger.alerted_stale.add(symbol)
+            log.critical("data_stale", extra={"symbol": symbol, "stale_ticks": stale})
+            if alert is not None:
+                alert(
+                    f"DATA STALE {symbol}: no usable price for {stale} ticks — the synthetic stop "
+                    f"is blind on this held position (operator: check the feed). Not auto-exited "
+                    f"(last price {last} not in the danger zone)."
+                )
         return gap_row, None
 
     detail = (
@@ -1482,6 +1510,7 @@ def order_tick(
         if snap is not None and snap.has_finite_price():
             ledger.last_price[symbol] = snap.price
             ledger.staleness[symbol] = 0
+            ledger.alerted_stale.discard(symbol)  # feed recovered -> re-arm the DATA_STALE alert
             eval_row, exit_sub = _manage_position(
                 runtime, rt, managed, position, snap,
                 sell_qty_at_submit=attributable, has_working_sell=has_ws, alert=alert,
@@ -1619,6 +1648,18 @@ def run_order_loop(
     is owned HERE and threaded through every tick — it carries the cross-tick accounting (the
     resurrection guard, accumulated realized P&L, naked-alert dedup) that a single tick cannot
     hold. ``account_equity`` is injected (balance output2 equity parsing is deferred).
+
+    DURABLE PERSISTENCE (S7+): after every tick the current managed positions are persisted to the
+    durable store (preserving the operator's ``declared_external``). This is what makes the S7
+    re-boot meaningful — without it the store would stay at its boot value and a restart while
+    holding a bot position would re-read an EMPTY store and HALT the position as unattributable.
+    A persist failure does NOT crash the loop (the synthetic stops must keep running) — it is
+    surfaced LOUDLY (critical log + alert) and degrades safely: the prior tick's save is the floor,
+    and a sustained failure simply means a restart re-boots from slightly-stale state and reconciles
+    against the live balance (HALT/clamp on any drift), never a silent loss. The realized-P&L ledger
+    is NOT persisted — it is SESSION-scoped (resets on restart); a durable, date-keyed DAILY P&L is
+    deferred to the equity-sourcing slice (its only live consumer is the daily-loss gate, inert
+    until account_equity is real — building it now would be dangling, principle D).
     """
     managed = dict(boot.managed)
     ledger = LoopLedger()
@@ -1645,6 +1686,21 @@ def run_order_loop(
                 stale_protection=stale_protection,
             )
         )
+        # Persist the post-tick managed set so a restart re-derives the CURRENT positions (not the
+        # boot snapshot). declared_external is preserved (re-saving bot positions must never drop
+        # the operator's declaration). A persist failure is loud but non-fatal (see docstring).
+        try:
+            rt.position_store.save(
+                RuntimeState(positions=dict(managed), declared_external=boot.declared_external)
+            )
+        except OSError as exc:
+            log.critical("position_persist_failed", extra={"error": repr(exc)})
+            if alert is not None:
+                alert(
+                    f"DURABLE PERSIST FAILED: {exc} — managed positions were NOT saved this tick. "
+                    f"Loop continues (synthetic stops still run); a restart would re-boot from the "
+                    f"last good save + balance reconcile. Operator: check the state disk."
+                )
         n += 1
         if max_ticks is not None and n >= max_ticks:
             break

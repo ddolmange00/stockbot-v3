@@ -26,6 +26,7 @@ from v3_trader.execution.kis_order_records import Holding
 from v3_trader.position.models import Position, PositionAction, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
+    OrderLoopHalt,
     _make_alert,
     _resolve_kill_switch_path,
     boot_rehydrate_or_halt,
@@ -521,3 +522,50 @@ def test_main_boot_guard_failure_exits_nonzero(tmp_path):
     with pytest.raises(SystemExit) as exc:
         main(["--env-file", str(env_file)])
     assert exc.value.code == 1
+
+
+# --------------------------- S7+: durable position persistence (restart re-adopt) ---------------------------
+
+
+def test_unsaved_held_position_halts_at_boot(tmp_path):
+    """Without persistence a held bot position is unattributable at boot -> HALT (the very gap the
+    per-tick persist closes). Confirms the failure mode is real + fail-safe (HALT, not silent)."""
+    _, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 10)])
+    with pytest.raises(OrderLoopHalt):
+        boot_rehydrate_or_halt(rt)  # empty store + held 005930 -> unattributable
+
+
+def test_loop_persists_positions_for_restart_readopt(tmp_path):
+    """The loop persists managed positions each tick, so a restart re-derives the CURRENT positions
+    (re_adopt) instead of re-reading an empty store and HALTing the held inventory."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0)
+    pos = _position("005930", 10)
+    rt.position_store.save(RuntimeState(positions={"005930": pos}, declared_external=frozenset()))
+
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 10),))
+    assert "005930" in boot.managed  # re_adopt, NOT halt
+
+    run_order_loop(
+        runtime, rt, boot, max_ticks=1, sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY
+    )
+    reloaded = rt.position_store.load()
+    assert "005930" in reloaded.positions  # the run persisted the current managed set
+
+
+def test_persist_preserves_declared_external(tmp_path):
+    """Re-saving bot positions each tick must PRESERVE the operator's declared_external (the
+    quarantine declaration is never dropped just because the loop re-wrote its own positions)."""
+    runtime, rt = _rt(
+        tmp_path, balance_rows=[_balance_row(BINGGRAE, 1, avg=72600.0)], price=72600.0
+    )
+    rt.position_store.save(
+        RuntimeState(positions={}, declared_external=frozenset({BINGGRAE}))
+    )
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h(BINGGRAE, 1, avg=72600.0),))
+    assert BINGGRAE in boot.declared_external
+
+    run_order_loop(
+        runtime, rt, boot, max_ticks=1, sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY
+    )
+    reloaded = rt.position_store.load()
+    assert BINGGRAE in reloaded.declared_external  # not dropped by the per-tick re-save

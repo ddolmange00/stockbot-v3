@@ -587,6 +587,33 @@ def test_stale_exit_not_duplicated_while_working(tmp_path):
     assert len(sells) == 1
 
 
+def test_prolonged_blindness_emits_data_stale_alert(tmp_path):
+    """A managed position blind beyond data_stale_ticks (even FAR from its stop, so no auto-exit)
+    is surfaced with a ONE-SHOT DATA_STALE alert — never silently held forever — and re-arms after
+    the feed recovers."""
+    runtime, rt, _, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}  # 68000 far above danger zone (<=55000)
+    ledger = LoopLedger()
+    params = StaleProtectionParams(ticks=2, data_stale_ticks=3)
+    alerts: list[str] = []
+
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=params,
+               alert=alerts.append, now=_FRI_MIDDAY)  # priced -> HOLD, last_price recorded
+    pbox["price"] = None
+    last = None
+    for _ in range(4):  # sustained blindness
+        last = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=params,
+                          alert=alerts.append, now=_FRI_MIDDAY)
+
+    assert last.exits_submitted == 0  # far from the stop -> NOT auto-exited
+    assert len([a for a in alerts if "DATA STALE" in a]) == 1  # one-shot (deduped)
+
+    pbox["price"] = 68000.0  # feed recovers -> the DATA_STALE alert re-arms
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=params,
+               alert=alerts.append, now=_FRI_MIDDAY)
+    assert SYM not in ledger.alerted_stale
+
+
 # --------------------------- redaction ---------------------------
 
 
