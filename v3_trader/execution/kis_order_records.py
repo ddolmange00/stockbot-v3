@@ -107,6 +107,29 @@ def parse_balance_holdings(payload: dict) -> list[Holding]:
     return holdings
 
 
+def parse_account_equity(payload: dict) -> float | None:
+    """Parse the total account equity from an inquire-balance response (output2 summary).
+
+    KIS returns the account aggregate as ``output2`` — a list whose first element holds
+    ``tot_evlu_amt`` (총평가금액 = cash + position valuations = the account's total value) and
+    ``dnca_tot_amt`` (예수금 = deposit/cash). The equity denominator the daily-loss MTM gate and
+    the position sizer need is ``tot_evlu_amt`` (field name from the V2 KIS adapter, the same
+    proven-field source as the order client — live-confirm with the read probe).
+
+    Tolerant + non-fatal (unlike the holdings parser): an absent / empty output2 or an unparseable
+    value returns ``None`` so the caller falls back to its injected equity (the gate degrades to
+    inert, never crashes or trades on a fabricated equity). A non-positive equity also returns None
+    (a degenerate/empty account cannot be a sizing or loss-limit denominator).
+    """
+    rows = payload.get("output2") or []
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return None
+    equity = _finite_or_none(_to_float(rows[0].get("tot_evlu_amt")))
+    if equity is None or equity <= 0:
+        return None
+    return equity
+
+
 @dataclass(frozen=True)
 class CcldSummary:
     """inquire-daily-ccld output2 AGGREGATE — the only fill signal daily-ccld

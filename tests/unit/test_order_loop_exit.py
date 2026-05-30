@@ -99,11 +99,13 @@ def _ack_with_odno(seq: int) -> dict:
     }
 
 
-def _router(*, holdings_box, price_box, order_response=None) -> httpx.MockTransport:
+def _router(*, holdings_box, price_box, order_response=None, equity=None) -> httpx.MockTransport:
     """holdings_box / price_box are mutable {"rows": [...]} / {"price": float|None} so a tick can
     change the balance (simulate a fill) or the price between calls. order_response overrides the
-    order-cash body (default: a clean ack with a unique ODNO per order)."""
+    order-cash body (default: a clean ack with a unique ODNO per order). equity (if set) populates
+    output2.tot_evlu_amt (the live account equity)."""
     order_seq = [0]
+    output2 = [{"tot_evlu_amt": str(int(equity)), "dnca_tot_amt": str(int(equity))}] if equity else []
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -112,7 +114,8 @@ def _router(*, holdings_box, price_box, order_response=None) -> httpx.MockTransp
             return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
         if "inquire-balance" in path:
             return httpx.Response(
-                200, json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": []}
+                200,
+                json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": output2},
             )
         if "inquire-price" in path:
             if price is None:
@@ -137,12 +140,13 @@ def _router(*, holdings_box, price_box, order_response=None) -> httpx.MockTransp
     return httpx.MockTransport(handler)
 
 
-def _rt(tmp_path, *, rows=(), price=None, order_response=None):
+def _rt(tmp_path, *, rows=(), price=None, order_response=None, equity=None):
     holdings_box = {"rows": list(rows)}
     price_box = {"price": price}
     http = httpx.Client(
         transport=_router(
-            holdings_box=holdings_box, price_box=price_box, order_response=order_response
+            holdings_box=holdings_box, price_box=price_box,
+            order_response=order_response, equity=equity,
         )
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -635,24 +639,31 @@ def test_prolonged_blindness_emits_data_stale_alert(tmp_path):
 # --------------------------- S8 Risk Reviewer fixes ---------------------------
 
 
-def test_static_equity_advisory_warning_once(tmp_path):
-    """MAJOR-2: when a real equity is injected (>0) the daily-loss MTM looks live but is ADVISORY
-    (static denominator + session-scoped realized that a restart zeroes). Surface that exactly
-    once so the operator does not over-trust the daily-loss gate."""
-    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
-    managed = {SYM: _position()}
-    ledger = LoopLedger()
-    alerts: list[str] = []
-    order_tick(runtime, rt, managed, account_equity=10_000_000.0, ledger=ledger,
-               alert=alerts.append, now=_FRI_MIDDAY)
-    order_tick(runtime, rt, managed, account_equity=10_000_000.0, ledger=ledger,
-               alert=alerts.append, now=_FRI_MIDDAY)
-    assert len([a for a in alerts if "ADVISORY" in a]) == 1  # one-shot
-    # equity == 0 (the live default) is inert -> no advisory
-    alerts2: list[str] = []
-    order_tick(runtime, rt, {SYM: _position()}, account_equity=0.0, ledger=LoopLedger(),
-               alert=alerts2.append, now=_FRI_MIDDAY)
-    assert not any("ADVISORY" in a for a in alerts2)
+def test_live_equity_sourced_from_balance_output2(tmp_path):
+    """MAJOR-2 (closed): the equity denominator is sourced LIVE from the balance output2
+    (tot_evlu_amt), so the daily-loss MTM tracks the real account — the injected value is only a
+    fallback when the summary is absent."""
+    # position up 1500/share * 10 = +15000 unrealized; live equity 10M -> +0.15%.
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0, equity=10_000_000.0
+    )
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}  # wide stop -> HOLD, just marks unrealized
+    report = order_tick(
+        runtime, rt, managed, account_equity=0.0, now=_FRI_MIDDAY  # injected 0 -> overridden by live
+    )
+    assert report.mtm_unrealized_krw == pytest.approx(15000.0)
+    assert report.daily_pnl_pct == pytest.approx(0.15)  # 15000 / 10_000_000 * 100 (LIVE equity)
+
+
+def test_no_live_equity_falls_back_to_injected(tmp_path):
+    """No output2 summary -> equity is None -> the injected account_equity is used (degrades to
+    the caller's value, never crashes)."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0)  # equity=None
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}
+    report = order_tick(
+        runtime, rt, managed, account_equity=1_000_000.0, now=_FRI_MIDDAY  # injected used
+    )
+    assert report.daily_pnl_pct == pytest.approx(1.5)  # 15000 / 1_000_000 * 100 (injected)
 
 
 def test_partial_then_full_sell_realizes_once(tmp_path):

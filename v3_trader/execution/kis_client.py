@@ -23,7 +23,11 @@ import httpx
 
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_config import KisConfig
-from v3_trader.execution.kis_order_records import Holding, parse_balance_holdings
+from v3_trader.execution.kis_order_records import (
+    Holding,
+    parse_account_equity,
+    parse_balance_holdings,
+)
 
 # KisApiError is re-exported here for back-compat (callers import it from kis_client).
 from v3_trader.execution.kis_transport import KisApiError, KisTransport
@@ -67,12 +71,11 @@ class KisReadOnlyClient:
 
     # -- balance ----------------------------------------------------------------
 
-    def get_balance(self) -> list[Holding]:
-        """Return non-zero holdings from the paper balance (single page).
+    def _balance_payload(self) -> dict:
+        """GET the raw inquire-balance envelope (output1 holdings + output2 account summary).
 
-        Pagination (CTX_AREA_FK100/NK100) is not followed in 5D-1; a paper book
-        large enough to paginate is not expected. If that changes, follow the
-        NK100 cursor here.
+        Pagination (CTX_AREA_FK100/NK100) is not followed in 5D-1; a paper book large enough to
+        paginate is not expected. If that changes, follow the NK100 cursor here.
         """
         params = {
             "CANO": self._config.account_no,
@@ -87,7 +90,21 @@ class KisReadOnlyClient:
             "CTX_AREA_FK100": "",
             "CTX_AREA_NK100": "",
         }
-        payload = self.query(
+        return self.query(
             tr_id=self._config.tr_ids.balance, path=_BALANCE_PATH, params=params
         )
-        return parse_balance_holdings(payload)
+
+    def get_balance(self) -> list[Holding]:
+        """Return non-zero holdings from the paper balance (single page, output1)."""
+        return parse_balance_holdings(self._balance_payload())
+
+    def get_balance_and_equity(self) -> tuple[list[Holding], float | None]:
+        """Return (holdings, total account equity) from ONE inquire-balance call.
+
+        ``equity`` is ``output2``'s ``tot_evlu_amt`` (총평가금액), the denominator the daily-loss
+        MTM gate + the sizer need; ``None`` when the account summary is absent/unparseable (the
+        caller then falls back to its injected equity — the gate degrades to inert, never crashes).
+        Reads BOTH from one envelope so the equity is consistent with the holdings of the same poll.
+        """
+        payload = self._balance_payload()
+        return parse_balance_holdings(payload), parse_account_equity(payload)

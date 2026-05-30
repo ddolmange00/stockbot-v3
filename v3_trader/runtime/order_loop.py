@@ -367,7 +367,6 @@ class LoopLedger:
     realized_pnl_date: str = ""  # the trading date realized_pnl_krw belongs to (durable daily reset)
     alerted_naked: set[str] = field(default_factory=set)
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
-    warned_static_equity: bool = False  # one-shot warning that the daily-loss MTM gate is advisory
     # Per-symbol staleness for the synthetic stop's data-gap backstop (S6+): consecutive
     # unpriced ticks, and the last PRICED price seen. A managed position blind for too long
     # while its last sighting was near its stop is preemptively flattened (_stale_protection).
@@ -1516,8 +1515,14 @@ def order_tick(
     # A. AUTH PROBE — fail-fast before any balance/quote logic (shared token issuance).
     runtime.token_manager.token()
 
-    # B. BALANCE POLL — propagates BalanceParseError (no silent 0 cost basis) / KisApiError.
-    holdings = tuple(rt.observe.client.get_balance())
+    # B. BALANCE POLL — propagates BalanceParseError (no silent 0 cost basis) / KisApiError. The
+    #    SAME envelope yields the total account equity (output2.tot_evlu_amt). Source it LIVE so the
+    #    daily-loss MTM gate + the sizer track the real account; fall back to the injected value when
+    #    the summary is absent (tests). Live equity + durable date-keyed realized P&L close MAJOR-2.
+    holdings_list, live_equity = rt.observe.client.get_balance_and_equity()
+    holdings = tuple(holdings_list)
+    if live_equity is not None:
+        account_equity = live_equity
     held_qty = {h.symbol: h.qty for h in holdings}
 
     # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on OR boot froze as a
@@ -1629,21 +1634,11 @@ def order_tick(
     mtm_unrealized, mtm_daily_pnl_pct, daily_loss_breached = _compute_mtm(
         managed, snapshots, ledger, account_equity, daily_pnl_pct
     )
-    # Risk Reviewer MAJOR-2: the moment a real equity is injected (e.g. for a shakeout) the
-    # daily-loss gate looks live but is WEAKER than it appears — the equity denominator is STATIC
-    # (does not shrink as the account loses) and realized P&L is SESSION-scoped (a restart zeroes
-    # it). Surface that ONCE so the operator never treats it as the sole loss limit; the true fix
-    # (live equity + durable date-keyed realized P&L) lands with the equity-sourcing slice.
-    if account_equity > 0 and not ledger.warned_static_equity:
-        ledger.warned_static_equity = True
-        log.warning("daily_loss_mtm_advisory", extra={"account_equity": account_equity})
-        if alert is not None:
-            alert(
-                "daily-loss MTM is ADVISORY: account_equity is a STATIC injected value and "
-                "realized P&L is SESSION-scoped (resets on restart). Do NOT rely on the daily-loss "
-                "limit as the sole circuit-breaker until live equity + durable daily P&L land — "
-                "keep the kill switch and attended supervision as the real backstop."
-            )
+    # Risk Reviewer MAJOR-2 is now CLOSED: the equity denominator is sourced LIVE from the balance
+    # (output2.tot_evlu_amt, step B) so it tracks the account, and the realized P&L is durable +
+    # date-keyed (the store), so a restart no longer zeroes the day's losses. The daily-loss gate is
+    # a real circuit-breaker (modulo gross-vs-net cost: realized P&L ignores KR fees/tax, a small
+    # documented optimism). The earlier static-equity advisory is removed.
     if daily_loss_breached and not ledger.daily_loss_alerted:
         ledger.daily_loss_alerted = True
         log.critical("daily_loss_breached", extra={"daily_pnl_pct": mtm_daily_pnl_pct})

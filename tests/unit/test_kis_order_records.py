@@ -15,6 +15,7 @@ from v3_trader.execution.kis_order_records import (
     BalanceParseError,
     CcldSummary,
     Holding,
+    parse_account_equity,
     parse_balance_holdings,
     parse_ccld_summary,
 )
@@ -97,3 +98,29 @@ def test_parse_ccld_summary_absent():
 def test_parse_ccld_summary_output2_as_list():
     # balance-style output2 (a list) without ccld keys -> None
     assert parse_ccld_summary(_load("inquire_balance_with_holding")) is None
+
+
+# --------------------------- parse_account_equity (output2 tot_evlu_amt) ---------------------------
+
+
+def test_parse_account_equity_from_output2():
+    payload = {"rt_cd": "0", "output2": [{"tot_evlu_amt": "10000000", "dnca_tot_amt": "9000000"}]}
+    assert parse_account_equity(payload) == 10000000.0
+
+
+def test_parse_account_equity_handles_commas():
+    payload = {"output2": [{"tot_evlu_amt": "12,345,678"}]}
+    assert parse_account_equity(payload) == 12345678.0
+
+
+def test_parse_account_equity_absent_output2_is_none():
+    # absent / empty output2 -> None (caller falls back to its injected equity, gate inert)
+    assert parse_account_equity({"rt_cd": "0", "output2": []}) is None
+    assert parse_account_equity({"rt_cd": "0"}) is None
+
+
+def test_parse_account_equity_unparseable_or_nonpositive_is_none():
+    assert parse_account_equity({"output2": [{"tot_evlu_amt": ""}]}) is None
+    assert parse_account_equity({"output2": [{"tot_evlu_amt": "-nan"}]}) is None
+    assert parse_account_equity({"output2": [{"tot_evlu_amt": "0"}]}) is None  # degenerate account
+    assert parse_account_equity({"output2": [{}]}) is None
