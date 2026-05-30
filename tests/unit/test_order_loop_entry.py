@@ -383,6 +383,20 @@ def test_fill_build_reject_surfaces_unmanaged(tmp_path):
     assert any("UNMANAGED" in a for a in alerts)
 
 
+def test_duplicate_candidate_rows_submit_once(tmp_path):
+    """MAJOR-3 (Risk Reviewer): two candidate rows for the SAME symbol in ONE tick must not
+    double-submit. The working-order set is read once before the submission loop, so without an
+    intra-tick dedup the second row would pass skip_submit and place a second BUY."""
+    runtime, rt, _ = _rt(tmp_path)  # StubIndicators -> the ENTER submission path is reachable
+    cand = _candidate(orb_high=72000.0)
+    report = order_tick(
+        runtime, rt, {}, candidates=[cand, cand], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert report.orders_submitted == 1  # deduped, not 2
+    buys = [o for o in rt.observe.osm.all_orders() if o.side is Side.BUY]
+    assert len(buys) == 1
+
+
 def _make_decision(run_id: str, *, entry: float = 72600.0, stop: float = 71000.0):
     """A minimal ENTER_NOW EntryDecision for the deferred-fill unit tests."""
     from common.contracts.entry_decision_schema import (

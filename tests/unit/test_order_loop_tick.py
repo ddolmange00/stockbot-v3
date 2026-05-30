@@ -569,3 +569,34 @@ def test_persist_preserves_declared_external(tmp_path):
     )
     reloaded = rt.position_store.load()
     assert BINGGRAE in reloaded.declared_external  # not dropped by the per-tick re-save
+
+
+# --------------------------- S8 Risk Reviewer fixes ---------------------------
+
+
+def test_clamp_survivor_surfaced_naked_not_silent_external(tmp_path):
+    """MAJOR-1: a clamp/surplus boot survivor (held, blocked, NOT managed) is bot-owned — it must
+    be surfaced as NAKED, never silently classified EXTERNAL (which the naked detector suppresses)
+    so the unprotected bot inventory bleeds unseen."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 4)], price=68000.0)
+    report = order_tick(runtime, rt, {}, boot_blocked=["005930"], now=_FRI_MIDDAY)
+    assert "005930" not in report.ownership.external_symbols  # bot-owned, NOT external
+    assert [r.symbol for r in report.naked_findings] == ["005930"]  # surfaced naked, not silent
+    assert "005930" in report.blocked_symbols
+
+
+def test_boot_alerts_on_clamp_survivor(tmp_path):
+    """MAJOR-1: the boot reconcile must ALERT on clamp/surplus survivors (real held bot inventory
+    with no synthetic stop) — previously only the LiveRuntime summary was logged."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 4)], price=68000.0)
+    pos = _position("005930", 10)  # managed 10 vs balance 4 -> clamp survivor
+    rt.position_store.save(RuntimeState(positions={"005930": pos}, declared_external=frozenset()))
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 4),))
+    assert "005930" in boot.blocked_symbols
+
+    alerts: list[str] = []
+    run_order_loop(
+        runtime, rt, boot, max_ticks=1, alert=alerts.append,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert any("clamp/surplus survivors" in a for a in alerts)

@@ -614,6 +614,48 @@ def test_prolonged_blindness_emits_data_stale_alert(tmp_path):
     assert SYM not in ledger.alerted_stale
 
 
+# --------------------------- S8 Risk Reviewer fixes ---------------------------
+
+
+def test_static_equity_advisory_warning_once(tmp_path):
+    """MAJOR-2: when a real equity is injected (>0) the daily-loss MTM looks live but is ADVISORY
+    (static denominator + session-scoped realized that a restart zeroes). Surface that exactly
+    once so the operator does not over-trust the daily-loss gate."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
+    managed = {SYM: _position()}
+    ledger = LoopLedger()
+    alerts: list[str] = []
+    order_tick(runtime, rt, managed, account_equity=10_000_000.0, ledger=ledger,
+               alert=alerts.append, now=_FRI_MIDDAY)
+    order_tick(runtime, rt, managed, account_equity=10_000_000.0, ledger=ledger,
+               alert=alerts.append, now=_FRI_MIDDAY)
+    assert len([a for a in alerts if "ADVISORY" in a]) == 1  # one-shot
+    # equity == 0 (the live default) is inert -> no advisory
+    alerts2: list[str] = []
+    order_tick(runtime, rt, {SYM: _position()}, account_equity=0.0, ledger=LoopLedger(),
+               alert=alerts2.append, now=_FRI_MIDDAY)
+    assert not any("ADVISORY" in a for a in alerts2)
+
+
+def test_partial_then_full_sell_realizes_once(tmp_path):
+    """Coverage gap: a SELL that fills partially THEN fully books realized P&L exactly ONCE at
+    completion (= (fill - entry) * total) and pops; the partial tick books nothing."""
+    runtime, rt, hbox, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _position(qty=10)}
+
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # submit SELL qty 10
+    hbox["rows"] = [_balance_row(SYM, 6)]  # 4 of 10 sold (partial)
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert managed[SYM].qty_open == 6
+    assert ledger.realized_pnl_krw == 0.0  # not booked on the partial
+
+    hbox["rows"] = []  # remaining 6 sold (full)
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert SYM not in managed  # closed
+    assert ledger.realized_pnl_krw == pytest.approx(-20000.0)  # (68000-70000)*10, booked once
+
+
 # --------------------------- redaction ---------------------------
 
 

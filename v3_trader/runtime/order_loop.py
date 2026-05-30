@@ -346,6 +346,7 @@ class LoopLedger:
     realized_pnl_krw: float = 0.0
     alerted_naked: set[str] = field(default_factory=set)
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
+    warned_static_equity: bool = False  # one-shot warning that the daily-loss MTM gate is advisory
     # Per-symbol staleness for the synthetic stop's data-gap backstop (S6+): consecutive
     # unpriced ticks, and the last PRICED price seen. A managed position blind for too long
     # while its last sighting was near its stop is preemptively flattened (_stale_protection).
@@ -709,7 +710,9 @@ def _submit_market_sell(
     """
     symbol = position.symbol
     qty = position.qty_open
-    order_id = f"{runtime.run_id}:{symbol}:exit:{utc_now_iso()}"
+    # run_id + symbol + "exit" + timestamp + nonce (Risk Reviewer MINOR-2: the nonce removes the
+    # same-second collision risk; the "exit" infix keeps a SELL id distinct from a same-tick BUY).
+    order_id = f"{runtime.run_id}:{symbol}:exit:{utc_now_iso()}:{secrets.token_hex(2)}"
 
     rt.observe.osm.register(
         order_id=order_id, run_id=runtime.run_id, symbol=symbol,
@@ -1325,9 +1328,11 @@ def _submit_market_buy(
     """
     symbol = decision.symbol
     qty = decision.qty
-    # Local OSM order_id (NOT the KIS ODNO — that arrives in the ack). run_id + symbol + a
-    # unique submit timestamp; the OSM rejects a duplicate id (wiring bug) loudly.
-    order_id = f"{runtime.run_id}:{symbol}:{utc_now_iso()}"
+    # Local OSM order_id (NOT the KIS ODNO — that arrives in the ack). run_id + symbol + a submit
+    # timestamp + a random nonce: the nonce removes any dependence on ISO-second resolution, so two
+    # submits for one symbol in the same second can never collide into an OSM duplicate-id raise
+    # (Risk Reviewer MINOR-2). The OSM still rejects a true duplicate id (wiring bug) loudly.
+    order_id = f"{runtime.run_id}:{symbol}:{utc_now_iso()}:{secrets.token_hex(2)}"
 
     rt.observe.osm.register(
         order_id=order_id, run_id=runtime.run_id, symbol=symbol,
@@ -1431,14 +1436,23 @@ def order_tick(
     holdings = tuple(rt.observe.client.get_balance())
     held_qty = {h.symbol: h.qty for h in holdings}
 
-    # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on. A BUY awaiting its
-    #    fill is not yet a managed Position but IS ours; without counting OSM order symbols its
-    #    holding would misclassify EXTERNAL, the broker-view would subtract it as someone else's,
-    #    and the reconcile sweep could never see the fill — a deferred-fill DEADLOCK. The
-    #    boot-declared quarantine set is unioned into external so a declared-external symbol stays
-    #    quarantined even on a tick whose balance has not (yet) reflected it.
+    # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on OR boot froze as a
+    #    clamp/surplus survivor. A BUY awaiting its fill is not yet a managed Position but IS ours;
+    #    without counting OSM order symbols its holding would misclassify EXTERNAL, the broker-view
+    #    would subtract it as someone else's, and the reconcile sweep could never see the fill — a
+    #    deferred-fill DEADLOCK. **boot_blocked (clamp/surplus survivors) are likewise bot-owned**:
+    #    a position partially sold during a crash is re-read as a held symbol that is NOT in
+    #    `managed` (re-protection is deferred); without this union it would classify EXTERNAL and
+    #    the naked detector would SUPPRESS it (external is never naked) — silently abandoning real
+    #    bot inventory with no synthetic stop (Risk Reviewer MAJOR-1). Counting it bot-owned makes
+    #    `_detect_naked` surface it LOUDLY (CRITICAL alert + blocked) instead. The boot-declared
+    #    quarantine set is unioned into external so a declared-external symbol stays quarantined.
     orders = rt.observe.osm.all_orders()
-    bot_owned = frozenset(managed) | frozenset(r.symbol for r in orders)
+    bot_owned = (
+        frozenset(managed)
+        | frozenset(r.symbol for r in orders)
+        | frozenset(s for s in boot_blocked if s and s.strip())
+    )
     ownership = classify_holdings(holdings, bot_owned)
     external = ownership.external_symbols | frozenset(
         s for s in quarantined if s and s.strip()
@@ -1531,6 +1545,21 @@ def order_tick(
     mtm_unrealized, mtm_daily_pnl_pct, daily_loss_breached = _compute_mtm(
         managed, snapshots, ledger, account_equity, daily_pnl_pct
     )
+    # Risk Reviewer MAJOR-2: the moment a real equity is injected (e.g. for a shakeout) the
+    # daily-loss gate looks live but is WEAKER than it appears — the equity denominator is STATIC
+    # (does not shrink as the account loses) and realized P&L is SESSION-scoped (a restart zeroes
+    # it). Surface that ONCE so the operator never treats it as the sole loss limit; the true fix
+    # (live equity + durable date-keyed realized P&L) lands with the equity-sourcing slice.
+    if account_equity > 0 and not ledger.warned_static_equity:
+        ledger.warned_static_equity = True
+        log.warning("daily_loss_mtm_advisory", extra={"account_equity": account_equity})
+        if alert is not None:
+            alert(
+                "daily-loss MTM is ADVISORY: account_equity is a STATIC injected value and "
+                "realized P&L is SESSION-scoped (resets on restart). Do NOT rely on the daily-loss "
+                "limit as the sole circuit-breaker until live equity + durable daily P&L land — "
+                "keep the kill switch and attended supervision as the real backstop."
+            )
     if daily_loss_breached and not ledger.daily_loss_alerted:
         ledger.daily_loss_alerted = True
         log.critical("daily_loss_breached", extra={"daily_pnl_pct": mtm_daily_pnl_pct})
@@ -1560,9 +1589,17 @@ def order_tick(
     #    ONE market BUY on an ENTER verdict, using the MTM daily P&L (live mark, not a static
     #    inject). raw_rvol/atr are 0 live (NullIndicatorFeed) -> 0 orders. A symbol already managed
     #    OR with a working order is skipped (no double-entry / no concurrent duplicate).
+    #    DEDUP within the tick (Risk Reviewer MINOR-3): the working-order set is read ONCE before
+    #    this loop, so two candidate rows for the SAME symbol would both pass skip_submit and
+    #    double-submit. Process each symbol at most once per tick (first row wins), independent of
+    #    whether the upstream loader already dedups — order_tick must defend itself.
     entry_evals: dict[str, EntryEvalRow] = {}
     submissions: dict[str, EntrySubmissionRow] = {}
+    submitted_this_tick: set[str] = set()
     for candidate in candidates:
+        if candidate.symbol in submitted_this_tick:
+            continue  # already evaluated this symbol this tick — no duplicate submission
+        submitted_this_tick.add(candidate.symbol)
         snap = snapshots.get(candidate.symbol)
         if snap is None or not snap.has_finite_price():
             continue  # cannot evaluate an entry without a price
@@ -1663,6 +1700,18 @@ def run_order_loop(
     """
     managed = dict(boot.managed)
     ledger = LoopLedger()
+    # Surface the boot reconcile outcome ONCE up front (Risk Reviewer MAJOR-1): the supervised
+    # entry only logged the LiveRuntime summary, so clamp/surplus survivors — real bot inventory
+    # held but NOT managed (re-protection deferred) — were never alerted at boot. They are
+    # additionally surfaced as naked every tick now (bot_owned union), but the operator must learn
+    # at boot that an unprotected bot position exists and needs triage.
+    log.info("order_loop_boot", extra={"boot": boot.redacted()})
+    if boot.blocked_symbols and alert is not None:
+        alert(
+            f"BOOT: clamp/surplus survivors {sorted(boot.blocked_symbols)} are HELD but "
+            f"UNPROTECTED (no synthetic stop — re-protection deferred) and BLOCKED from new "
+            f"entries. Surfaced as naked each tick. Operator triage."
+        )
     reports: list[OrderTickReport] = []
     n = 0
     while max_ticks is None or n < max_ticks:
