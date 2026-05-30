@@ -1,0 +1,487 @@
+"""Tests for S6 exit + synthetic protection (Phase 5D-2b-3, S6).
+
+S4b dry-ran the synthetic stop (computed would_exit, submitted nothing). S6 wires the real
+protective exit:
+
+  * a FULL_EXIT (stop hit) submits ONE market SELL via the gated client (deferred-fill: the
+    position closes only when reconcile observes the balance reduction — _apply_exit_fills);
+  * a stale FILLED BUY must NOT resurrect a position the exit already popped (ledger guard);
+  * held BOT shares with no synthetic stop are detected (CRITICAL alert + block; no auto-flatten);
+  * daily P&L is marked to market (realized + unrealized) for the entry RiskEngine + a loss alert.
+
+PARTIAL_EXIT (TP1/TP2 profit-taking) is surfaced but NOT executed (deferred to S6b). Live data
+stays structural-0 (NullIndicatorFeed never activates -> no entry -> no position -> no exit);
+these tests SEED positions / orders directly to exercise the paths live data never reaches.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import httpx
+import pytest
+
+from common.contracts.entry_decision_schema import (
+    SCHEMA_VERSION,
+    EntryAction,
+    EntryDecision,
+)
+from common.utils.env_loader import Settings
+from v3_trader.execution.order_reconciler import MismatchCause, ReconcileOutcome
+from v3_trader.execution.order_state_machine import OrderState
+from v3_trader.execution.paper_broker import OrderType, Side
+from v3_trader.position.models import Position, PositionAction, PositionState
+from v3_trader.runtime.live_boot import build_live_runtime
+from v3_trader.runtime.order_loop import (
+    LoopLedger,
+    _build_position_on_fill,
+    build_order_runtime,
+    order_tick,
+)
+
+PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+NOW = "2026-05-30T06:00:00+00:00"
+ACCT = "12345678"
+SYM = "005930"
+
+# 2026-05-29 is a Friday; 14:00 KST = 05:00 UTC -> inside the continuous session.
+_FRI_MIDDAY = datetime(2026, 5, 29, 5, 0, tzinfo=UTC)
+# 2026-05-30 is a Saturday -> outside any session (used for EXIT-always-allowed).
+_SAT_MIDDAY = datetime(2026, 5, 30, 5, 0, tzinfo=UTC)
+
+_ACK = {
+    "rt_cd": "0", "msg_cd": "APBK0013",
+    "output": {"ODNO": "0000117057", "KRX_FWDG_ORD_ORGNO": "91252", "ORD_TMD": "121052"},
+}
+_REJECT = {"rt_cd": "1", "msg_cd": "40610000", "msg1": "주문이 거부되었습니다"}
+
+
+def _price_body(price: float) -> dict:
+    return {
+        "rt_cd": "0",
+        "output": {
+            "stck_prpr": str(int(price)),
+            "wghn_avrg_stck_prc": str(int(price)),
+            "stck_hgpr": str(int(price + 1000)),
+            "stck_lwpr": str(int(price - 1000)),
+            "acml_vol": "1000000",
+        },
+    }
+
+
+def _balance_row(symbol: str, qty: int, avg: float = 70000.0) -> dict[str, str]:
+    return {
+        "pdno": symbol, "hldg_qty": str(qty),
+        "pchs_avg_pric": str(int(avg)), "prpr": str(int(avg)), "ord_psbl_qty": str(qty),
+    }
+
+
+def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
+    return Settings(
+        {
+            "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+            "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
+            "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
+            "ENABLE_TRADING": enable_trading,
+            "SHARED_STATE_DIR": str(tmp_path / "state"),
+            "SHARED_LOG_DIR": str(tmp_path / "logs"),
+        },
+        "test",
+    )
+
+
+def _router(*, holdings_box, price_box, order_response=None) -> httpx.MockTransport:
+    """holdings_box / price_box are mutable {"rows": [...]} / {"price": float|None} so a tick can
+    change the balance (simulate a fill) or the price between calls. order_response overrides the
+    order-cash body (default: a clean ack)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        price = price_box["price"]
+        if path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        if "inquire-balance" in path:
+            return httpx.Response(
+                200, json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": []}
+            )
+        if "inquire-price" in path:
+            if price is None:
+                return httpx.Response(200, json={"rt_cd": "0", "output": {}})
+            return httpx.Response(200, json=_price_body(price))
+        if "inquire-asking-price" in path:
+            if price is None:
+                return httpx.Response(200, json={"rt_cd": "0", "output1": {}})
+            return httpx.Response(
+                200,
+                json={"rt_cd": "0",
+                      "output1": {"bidp1": str(int(price - 50)), "askp1": str(int(price + 50))}},
+            )
+        if "order-cash" in path:
+            return httpx.Response(200, json=order_response or _ACK)
+        return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "?"})  # pragma: no cover
+
+    return httpx.MockTransport(handler)
+
+
+def _rt(tmp_path, *, rows=(), price=None, order_response=None):
+    holdings_box = {"rows": list(rows)}
+    price_box = {"price": price}
+    http = httpx.Client(
+        transport=_router(
+            holdings_box=holdings_box, price_box=price_box, order_response=order_response
+        )
+    )
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    return runtime, build_order_runtime(runtime), holdings_box, price_box
+
+
+def _position(
+    symbol=SYM, qty=10, *, entry=70000.0, stop=69000.0,
+    current_stop=None, high=None, state=PositionState.INITIAL_RISK,
+) -> Position:
+    return Position(
+        run_id="paper-20260530T0600Z-ab12", symbol=symbol, entry_price=entry,
+        initial_stop=stop, per_share_risk=entry - stop, qty_initial=qty, qty_open=qty,
+        current_stop=current_stop if current_stop is not None else stop,
+        high_water_price=high if high is not None else entry, state=state,
+    )
+
+
+def _decision(run_id: str, symbol=SYM, *, entry=70000.0, stop=69000.0) -> EntryDecision:
+    return EntryDecision(
+        schema_version=SCHEMA_VERSION, run_id=run_id,
+        decided_at_utc="2026-05-29T05:00:00+00:00", trading_date="2026-05-29",
+        symbol=symbol, action=EntryAction.ENTER_NOW, reason="full_size",
+        qty=10, entry_price=entry, stop_loss=stop, limit_price=None,
+        per_share_risk=entry - stop, risk_amount_krw=(entry - stop) * 10,
+        risk_score=10.0, rr_checked=False, hard_block=None,
+    )
+
+
+# --------------------------- FULL_EXIT submission (deferred) ---------------------------
+
+
+def test_full_exit_submits_deferred_sell(tmp_path):
+    """price <= stop -> FULL_EXIT submits ONE market SELL; the position is NOT mutated (the close
+    is deferred to the fill via reconcile). The OSM carries a working SELL acked with the ODNO."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    pos = _position()
+    managed = {SYM: pos}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    assert report.exits_submitted == 1
+    sub = report.exit_submissions[SYM]
+    assert sub.submitted is True and sub.action == "full_exit" and sub.qty == 10
+    assert sub.broker_order_no == "0000117057"
+    assert managed[SYM] is pos  # deferred: not mutated, still managed
+    sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
+    assert len(sells) == 1 and sells[0].state is OrderState.ACKNOWLEDGED
+
+
+def test_full_exit_is_not_gated_by_kill_or_session(tmp_path):
+    """EXIT-always-allowed: a stop fires even with the kill switch active AND outside the session.
+    A synthetic stop the loop refused to fire (because the market is closed) is MORE dangerous."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    managed = {SYM: _position()}
+    report = order_tick(
+        runtime, rt, managed, kill_switch_active=True, now=_SAT_MIDDAY
+    )
+    assert report.session_open is False
+    assert report.exits_submitted == 1  # exit fired regardless of kill + closed session
+
+
+def test_full_exit_submit_failure_marks_unknown(tmp_path):
+    """submit_sell raising (broker reject) does NOT prove the position is gone OR still held: the
+    OSM SELL goes UNKNOWN (BLOCKING), an alert fires, the position is retained, reconcile owns it."""
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0, order_response=_REJECT
+    )
+    alerts: list[str] = []
+    ledger = LoopLedger()
+    managed = {SYM: _position()}
+    r1 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+
+    assert r1.exits_submitted == 0
+    assert r1.exit_submissions[SYM].action == "submit_error"
+    sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
+    assert len(sells) == 1 and sells[0].state is OrderState.UNKNOWN
+    assert SYM in managed  # never assumed flat
+    assert any("UNKNOWN" in a for a in alerts)
+    # the UNKNOWN order blocks new entries from the NEXT tick (it is set during F, after the
+    # blocked set is computed); the working-order guard also prevents a duplicate exit submit.
+    r2 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+    assert SYM in r2.blocked_symbols
+    assert r2.exit_submissions[SYM].action == "skip_working"
+
+
+def test_partial_exit_is_surfaced_but_not_executed(tmp_path):
+    """TP1 hit -> PARTIAL_EXIT: would_exit is surfaced but S6 submits NO SELL and mutates nothing
+    (profit-taking execution + partial-merge is deferred to S6b)."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71000.0)
+    pos = _position()  # entry 70000, R 1000 -> tp1 71000
+    managed = {SYM: pos}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    ev = report.manage_evals[SYM]
+    assert ev.action == PositionAction.PARTIAL_EXIT.value and ev.would_exit is True
+    assert report.exits_submitted == 0
+    assert SYM not in report.exit_submissions
+    assert managed[SYM] is pos  # not mutated
+
+
+# --------------------------- deferred SELL fill application (D'') ---------------------------
+
+
+def test_deferred_sell_fill_closes_and_realizes(tmp_path):
+    """Two ticks: tick 1 submits the SELL; tick 2 the balance has dropped -> reconcile records the
+    fill -> the position is popped and the loss realized into the ledger ((68000-70000)*10)."""
+    runtime, rt, hbox, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _position()}
+
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # tick 1: SELL submitted
+    assert SYM in managed
+
+    hbox["rows"] = []  # the SELL filled -> balance flat on the next poll
+    report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # tick 2: applied
+
+    assert SYM not in managed  # closed
+    assert len(report.exit_fills) == 1
+    fr = report.exit_fills[0]
+    assert fr.closed is True and fr.filled_qty == 10 and fr.fill_price == 68000.0
+    assert fr.realized_krw == pytest.approx(-20000.0)
+    assert report.mtm_realized_krw == pytest.approx(-20000.0)
+
+
+def test_partial_sell_fill_reduces_and_keeps_managing(tmp_path):
+    """A FULL_EXIT SELL that only PARTIALLY fills reduces qty_open and keeps the remainder managed
+    (synthetic stop still active); realized is booked only on completion."""
+    runtime, rt, hbox, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _position(qty=10)}
+
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # SELL qty 10 submitted
+    hbox["rows"] = [_balance_row(SYM, 4)]  # only 6 of 10 sold so far
+    report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+
+    assert SYM in managed  # still managed
+    assert managed[SYM].qty_open == 4  # reduced to the unsold remainder
+    fr = report.exit_fills[0]
+    assert fr.closed is False and fr.new_qty_open == 4 and fr.realized_krw == 0.0
+
+
+def test_working_sell_guard_blocks_double_exit(tmp_path):
+    """While a SELL is working and the stop is still hit, the next tick does NOT submit a second
+    SELL — exactly one protective order per symbol."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _position()}
+
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # SELL submitted
+    # balance unchanged (fill not yet observed) -> SELL still working, stop still hit
+    report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+
+    assert report.exits_submitted == 0
+    assert report.exit_submissions[SYM].action == "skip_working"
+    sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
+    assert len(sells) == 1  # still just the one
+
+
+def test_exit_unpriced_diverges_not_fabricated(tmp_path):
+    """A reduction observed with NO usable price (transient quote gap on the SELL's symbol) must
+    diverge PRICE_UNAVAILABLE (fail-closed), never fabricate a sell price (CRITICAL #2)."""
+    runtime, rt, hbox, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _position()}
+
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # SELL submitted
+    hbox["rows"] = []          # the SELL filled (balance dropped) ...
+    pbox["price"] = None       # ... but the quote is unavailable this tick
+    report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+
+    sell = next(o for o in rt.observe.osm.all_orders() if o.side is Side.SELL)
+    finding = next(f for f in report.reconcile_findings if f.order_id == sell.order_id)
+    assert finding.outcome is ReconcileOutcome.DIVERGED
+    assert finding.cause is MismatchCause.PRICE_UNAVAILABLE
+    assert SYM in managed  # not closed on an unpriced fill
+    assert SYM in report.blocked_symbols
+
+
+# --------------------------- resurrection guard (D') ---------------------------
+
+
+def test_built_position_not_resurrected_after_pop(tmp_path):
+    """Once a BUY fill builds a Position and an exit pops it, the stale FILLED BUY (which lives in
+    all_orders forever) must NOT rebuild the closed position — the ledger guard makes a BUY fill
+    processed exactly once."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70000.0)
+    rt.observe.osm.register(
+        order_id="buy-1", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=10,
+    )
+    rt.observe.osm.submit("buy-1")
+    rt.observe.osm.acknowledge("buy-1")
+    rt.observe.osm.record_fill("buy-1", fill_qty=10, fill_price=70000.0)
+    rt.sidecar.register_intent(
+        order_id="buy-1", symbol=SYM, side=Side.BUY, qty_at_submit=0,
+        created_at_utc="2026-05-29T05:00:00+00:00", decision=_decision(runtime.run_id),
+    )
+    ledger = LoopLedger()
+    managed: dict[str, Position] = {}
+
+    _build_position_on_fill(rt, managed, ledger, alert=None)
+    assert SYM in managed  # built once
+
+    managed.pop(SYM)  # an exit pops it
+    _build_position_on_fill(rt, managed, ledger, alert=None)
+    assert SYM not in managed  # NOT resurrected from the stale FILLED BUY
+
+
+# --------------------------- naked detection ---------------------------
+
+
+def test_naked_inventory_from_build_reject_is_blocked(tmp_path):
+    """A filled BUY whose Position build is rejected (W2: filled below stop) leaves held bot shares
+    with no managed Position -> naked: CRITICAL alert + the symbol blocked from new entries. NOT
+    auto-flattened."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10, avg=68000.0)], price=68000.0)
+    rt.observe.osm.register(
+        order_id="buy-1", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=10,
+    )
+    rt.observe.osm.submit("buy-1")
+    rt.observe.osm.acknowledge("buy-1")
+    rt.observe.osm.record_fill("buy-1", fill_qty=10, fill_price=68000.0)  # below stop 69000 -> W2
+    rt.sidecar.register_intent(
+        order_id="buy-1", symbol=SYM, side=Side.BUY, qty_at_submit=0,
+        created_at_utc="2026-05-29T05:00:00+00:00",
+        decision=_decision(runtime.run_id, entry=70000.0, stop=69000.0),
+    )
+    alerts: list[str] = []
+    managed: dict[str, Position] = {}
+    report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
+
+    assert SYM not in managed
+    assert [r.symbol for r in report.naked_findings] == [SYM]
+    assert SYM in report.blocked_symbols
+    assert any("NAKED" in a for a in alerts)
+
+
+def test_external_holding_is_never_naked(tmp_path):
+    """A held symbol with NO bot order is external (the bot never opened it) — never naked, never
+    flagged, never the bot's to flatten (the 빙그레 case)."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row("005180", 1)], price=70000.0)
+    managed: dict[str, Position] = {}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    assert report.naked_findings == ()
+    assert "005180" in report.ownership.external_symbols
+
+
+def test_naked_alert_deduped_across_ticks(tmp_path):
+    """The naked CRITICAL alert fires once per symbol (deduped via the ledger), not every tick —
+    a persistent gap must not spam the operator."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10, avg=68000.0)], price=68000.0)
+    rt.observe.osm.register(
+        order_id="buy-1", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=10,
+    )
+    rt.observe.osm.submit("buy-1")
+    rt.observe.osm.acknowledge("buy-1")
+    rt.observe.osm.record_fill("buy-1", fill_qty=10, fill_price=68000.0)
+    rt.sidecar.register_intent(
+        order_id="buy-1", symbol=SYM, side=Side.BUY, qty_at_submit=0,
+        created_at_utc="2026-05-29T05:00:00+00:00",
+        decision=_decision(runtime.run_id, entry=70000.0, stop=69000.0),
+    )
+    alerts: list[str] = []
+    ledger = LoopLedger()
+    managed: dict[str, Position] = {}
+    r1 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+    r2 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+
+    naked_alerts = [a for a in alerts if "NAKED" in a]
+    assert len(naked_alerts) == 1  # deduped
+    assert r1.naked_findings and r2.naked_findings  # but surfaced every tick in the report
+
+
+# --------------------------- in-place synthetic-stop moves ---------------------------
+
+
+def test_hold_updates_high_water_in_place(tmp_path):
+    """A HOLD with a new high carries the high-water UP in place (so a later trail has the mark)."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
+    managed = {SYM: _position()}  # entry 70000, high 70000; price 70500 (above stop, below tp1)
+    order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+    assert managed[SYM].high_water_price == 70500.0
+    assert managed[SYM].current_stop == 69000.0  # unchanged
+
+
+def test_runner_trail_raises_stop_in_place(tmp_path):
+    """A RUNNER whose trail clears the current stop raises it IN PLACE — the synthetic stop moves,
+    no SELL (raise-only, no exit)."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=73000.0)
+    pos = _position(
+        current_stop=70000.0, high=70000.0, state=PositionState.RUNNER
+    )  # R 1000, trail_r 1.0 -> trail at 73000 = 72000 > 70000
+    managed = {SYM: pos}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    assert managed[SYM].current_stop == 72000.0  # raised in place
+    assert report.exits_submitted == 0
+    assert report.manage_evals[SYM].action == PositionAction.TRAIL.value
+
+
+# --------------------------- MTM daily-loss bridge ---------------------------
+
+
+def test_mtm_unrealized_feeds_daily_pnl(tmp_path):
+    """Unrealized P&L is marked: a position up 1000/share * 10 = +10000 on 10M equity = +0.1%."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0)
+    # A wide stop keeps the position in HOLD (no TP/stop) so the tick just marks unrealized P&L.
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}
+    report = order_tick(
+        runtime, rt, managed, account_equity=10_000_000.0, now=_FRI_MIDDAY
+    )
+    assert report.mtm_unrealized_krw == pytest.approx(15000.0)  # (71500-70000)*10
+    assert report.daily_pnl_pct == pytest.approx(0.15)
+    assert report.daily_loss_breached is False
+
+
+def test_mtm_breach_alerts_and_flags(tmp_path):
+    """A marked loss past the daily limit flags breached + alerts (deduped); the kill switch is
+    NOT auto-tripped — the entry RiskEngine blocks and the operator decides."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=50000.0)
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}  # price 50000 > stop -> no exit
+    alerts: list[str] = []
+    report = order_tick(
+        runtime, rt, managed, account_equity=1_000_000.0, alert=alerts.append, now=_FRI_MIDDAY
+    )
+    assert report.mtm_unrealized_krw == pytest.approx(-200000.0)  # (50000-70000)*10
+    assert report.daily_pnl_pct == pytest.approx(-20.0)
+    assert report.daily_loss_breached is True
+    assert any("daily loss limit breached" in a for a in alerts)
+
+
+def test_mtm_falls_back_to_injected_pnl_without_equity(tmp_path):
+    """With account_equity 0 (the live default until output2 sourcing) the MTM cannot compute a
+    percent, so the injected daily_pnl_pct is used — keeping the bridge inert live, not crashing."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
+    managed = {SYM: _position()}
+    report = order_tick(
+        runtime, rt, managed, account_equity=0.0, daily_pnl_pct=-3.0, now=_FRI_MIDDAY
+    )
+    assert report.daily_pnl_pct == -3.0  # fallback (equity 0)
+    assert report.daily_loss_breached is True  # -3 <= -2 limit
+
+
+# --------------------------- redaction ---------------------------
+
+
+def test_exit_report_redacted_has_no_secrets(tmp_path):
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    managed = {SYM: _position()}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+    blob = repr(report.redacted())
+    assert "exit_submissions" in report.redacted()
+    assert "mtm" in report.redacted()
+    assert "s" * 180 not in blob and "k" * 36 not in blob and ACCT not in blob

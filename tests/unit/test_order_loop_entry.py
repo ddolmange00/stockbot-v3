@@ -28,6 +28,7 @@ from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.position.models import Position, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
+    LoopLedger,
     _build_position_on_fill,
     _synthesize_fill,
     build_order_runtime,
@@ -375,7 +376,7 @@ def test_fill_build_reject_surfaces_unmanaged(tmp_path):
 
     managed: dict[str, Position] = {}
     alerts: list[str] = []
-    rows = _build_position_on_fill(rt, managed, alert=alerts.append)
+    rows = _build_position_on_fill(rt, managed, LoopLedger(), alert=alerts.append)
     assert TARGET not in managed
     assert len(rows) == 1 and rows[0].built is False
     assert rows[0].reject == "stop_at_or_above_fill"

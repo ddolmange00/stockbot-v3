@@ -1,12 +1,13 @@
-"""Tests for the order-loop per-tick cycle (order_tick A-I) + driver (Phase 5D-2b-3, S4b).
+"""Tests for the order-loop per-tick cycle (order_tick) + driver (Phase 5D-2b-3, S4b/S6).
 
 Drives order_tick / run_order_loop against the same MockTransport KIS paper endpoints the
-observe loop uses (token / balance / price / orderbook), with ENABLE_TRADING=true so the
-gated OrderRuntime constructs. The defining property under test is the SUBMISSION STUB:
-order_tick computes and records what it would submit (entry would_trigger, exit would_exit)
-but submits NO order and mutates NO position — orders_submitted is a structural 0. Also
-covered: the synthetic-stop manage dry-run, the continuous-session entry gate, kill/blocked/
-external gating, and the driver's per-tick kill-switch re-read + clean-return-under-supervise.
+observe loop uses (token / balance / price / orderbook / order-cash), with ENABLE_TRADING=true
+so the gated OrderRuntime constructs. Covers the tick STRUCTURE: the read path, the synthetic-
+stop manage step (now EXECUTING — a stop hit submits a deferred SELL, S6), the continuous-session
+entry gate, kill/blocked/external gating, and the driver's per-tick kill-switch re-read +
+clean-return-under-supervise. The entry-submission path is covered in test_order_loop_entry.py
+and the exit / naked / MTM paths in test_order_loop_exit.py; live data stays structural-0 (the
+default NullIndicatorFeed never activates, so no entry submits and no position exists to exit).
 """
 from __future__ import annotations
 
@@ -80,6 +81,13 @@ def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
     )
 
 
+# A clean KIS order-cash ack (ODNO + KRX_FWDG_ORD_ORGNO present), used by the S6 exit SELL path.
+_ACK = {
+    "rt_cd": "0", "msg_cd": "APBK0013",
+    "output": {"ODNO": "0000117057", "KRX_FWDG_ORD_ORGNO": "91252", "ORD_TMD": "121052"},
+}
+
+
 def _router(*, balance_rows=(), price: float | None = None) -> httpx.MockTransport:
     """price: a single live price returned for every inquire-price (None -> empty output =
     no snapshot). Tests drive one symbol's price at a time, mirroring the observe harness."""
@@ -104,6 +112,8 @@ def _router(*, balance_rows=(), price: float | None = None) -> httpx.MockTranspo
                 json={"rt_cd": "0",
                       "output1": {"bidp1": str(int(price - 50)), "askp1": str(int(price + 50))}},
             )
+        if "order-cash" in path:  # S6 exit SELL submission
+            return httpx.Response(200, json=_ACK)
         return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "?"})  # pragma: no cover
 
     return httpx.MockTransport(handler)
@@ -206,8 +216,10 @@ def test_manage_dry_run_hold_does_not_exit(tmp_path):
     assert report.orders_submitted == 0
 
 
-def test_manage_dry_run_stop_hit_records_but_does_not_submit(tmp_path):
-    """price <= stop -> FULL_EXIT decision, but the SELL is STUBBED: no order, no mutation."""
+def test_manage_stop_hit_submits_sell_deferred(tmp_path):
+    """price <= stop -> FULL_EXIT -> S6 SUBMITS ONE market SELL, but the position is NOT mutated
+    here: the fill is deferred (it lands via reconcile), so the position stays managed until
+    _apply_exit_fills closes it. exits_submitted counts the SELL; orders_submitted (BUYs) stays 0."""
     runtime, rt = _rt(
         tmp_path, balance_rows=[_balance_row("005930", 10)], price=68000.0
     )
@@ -218,10 +230,16 @@ def test_manage_dry_run_stop_hit_records_but_does_not_submit(tmp_path):
     ev = report.manage_evals["005930"]
     assert ev.action == PositionAction.FULL_EXIT.value
     assert ev.would_exit is True
-    # submission STUB: no order submitted AND the position is neither mutated nor removed
-    assert report.orders_submitted == 0
-    assert managed["005930"] is pos
+    # S6: a SELL WAS submitted (deferred), but the position is unchanged until the fill lands.
+    assert report.exits_submitted == 1
+    assert report.exit_submissions["005930"].submitted is True
+    assert report.exit_submissions["005930"].action == "full_exit"
+    assert report.orders_submitted == 0  # no BUY
+    assert managed["005930"] is pos       # NOT mutated (deferred close)
     assert "005930" in report.managed_symbols
+    # the OSM now carries a working SELL on the symbol
+    sells = [o for o in rt.observe.osm.all_orders() if o.symbol == "005930" and o.side.value == "sell"]
+    assert len(sells) == 1 and not sells[0].is_terminal
 
 
 def test_manage_unpriced_surfaces_protection_gap(tmp_path):

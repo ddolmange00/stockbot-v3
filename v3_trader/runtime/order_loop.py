@@ -13,23 +13,29 @@ structural here, not aspirational:
     can trade if ANY held inventory is unattributable. A held position is NEVER silently
     ignored — re-adopt / block / quarantine / drop / HALT, every symbol in exactly one bucket.
 
-SCOPE (S4a + S4b + S5): runtime assembly + boot reconcile (S4a), the per-tick order cycle
-(``order_tick`` A-I) + supervised driver (``run_order_loop``) (S4b), and ENTRY SUBMISSION (S5).
-S5 replaces the entry STUB: a would_trigger candidate now runs the live decision path
-(activation -> watcher -> sizing -> risk -> decide, IDENTICAL to the paper orchestrator) and,
-on an ENTER_NOW/ENTER_SMALL verdict, submits ONE market BUY via the gated order client, then
-tracks it (OSM register/submit/ack + sidecar ODNO). A KIS entry fill lands LATER, via the
-reconcile sweep's record_fill, and ``_build_position_on_fill`` turns a now-FILLED BUY into a
-managed Position (deferred-fill: build_position recomputes R from the ACTUAL fill, W1/W2). EXIT
-submission (the synthetic stop firing a SELL) stays a dry-run until S6 — manage COMPUTES
-would_exit but mutates nothing and submits no SELL.
+SCOPE (S4a + S4b + S5 + S6): runtime assembly + boot reconcile (S4a), the per-tick order cycle
+(``order_tick``) + supervised driver (``run_order_loop``) (S4b), ENTRY SUBMISSION (S5), and EXIT
++ SYNTHETIC PROTECTION (S6). S5 wired the entry: a would_trigger candidate runs the live decision
+path (activation -> watcher -> sizing -> risk -> decide, IDENTICAL to the paper orchestrator) and,
+on an ENTER verdict, submits ONE market BUY; the fill lands LATER via reconcile and
+``_build_position_on_fill`` turns a now-FILLED BUY into a managed Position (W1/W2).
+
+S6 wires the EXIT (symmetric, deferred-fill): when the synthetic stop fires (manage -> FULL_EXIT),
+``_manage_position`` submits ONE market SELL and ``_apply_exit_fills`` reduces/closes the position
+when reconcile observes the balance reduction (the SELL price is sourced into the exit_context from
+the tick snapshot — CRITICAL #2). TRAIL/HOLD raise the stop in place; PARTIAL_EXIT (TP1/TP2
+profit-taking) is surfaced but NOT executed (deferred to S6b). ``_detect_naked`` surfaces held bot
+shares with no synthetic stop (CRITICAL alert + block; NO auto-flatten — operator decision), and
+``_compute_mtm`` marks daily P&L (realized + unrealized) to the entry RiskEngine + a daily-loss
+alert (the kill switch is NOT auto-tripped). The cross-tick ``LoopLedger`` holds the resurrection
+guard (a popped position must not rebuild from its stale FILLED BUY), realized P&L, and alert dedup.
 
 Structural 0 orders REMAINS true on live data: raw_rvol/atr come from the IndicatorFeed, and
 the live feed is :class:`NullIndicatorFeed` (-> 0) until the KIS indicator slice — so activation
-never activates and sizing is never sizable, and ``_attempt_entry_submission`` returns a
-no-submit row. The submission path is exercised by tests injecting a stub IndicatorFeed. A
-submit that raises KisApiError marks the OSM order UNKNOWN (fail-closed, BLOCKING) — never
-assume "still flat" (MAJOR-2). The supervised ``main`` entrypoint (under :func:`supervise`) is S7.
+never activates, sizing is never sizable, no entry submits, no position exists, and so no exit
+fires. The order paths are exercised by tests injecting a stub feed / seeding positions. A submit
+that raises KisApiError marks the OSM order UNKNOWN (fail-closed, BLOCKING) — never assume "still
+flat" / "fully held" (MAJOR-2). The supervised ``main`` entrypoint (under :func:`supervise`) is S7.
 
 Boot reconcile buckets (from the S0 RehydratePlan):
   * re_adopt        -> resume management (synthetic stop re-armed by PositionManager.manage)
@@ -47,7 +53,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -91,7 +97,7 @@ from v3_trader.position.position_manager import PositionManager
 from v3_trader.position.risk_sizer import RiskSizer
 from v3_trader.risk.kill_switch import read_active
 from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
-from v3_trader.risk.risk_engine import RiskEngine
+from v3_trader.risk.risk_engine import RiskEngine, RiskParams
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
 from v3_trader.runtime.live_boot import LiveRuntime
 from v3_trader.runtime.observe_loop import (
@@ -115,6 +121,11 @@ _ENTRY_TIER = "large"
 _NEUTRAL_SECTOR_SCORE = 50.0
 _MISSING_SPREAD_PCT = 999.0          # absent/crossed book -> spread_too_wide hard block
 _RISK_SCORE_LOG_NAME = "risk_score_log.jsonl"
+# Daily-loss alert threshold (S6 MTM bridge): mirrors the default RiskEngine's
+# daily_loss_limit_pct so the loop ALERTS on the same breach the entry RiskEngine HARD-BLOCKS
+# on. The loop builds RiskEngine() with defaults (build_order_runtime), so the two align. The
+# kill switch is NOT auto-tripped here (operator decision): compute + alert + RiskEngine-block.
+_DAILY_LOSS_LIMIT_PCT = RiskParams().daily_loss_limit_pct
 
 
 class OrderLoopHalt(Exception):
@@ -255,7 +266,31 @@ def boot_rehydrate_or_halt(
     )
 
 
-# --------------------------- S4b: the per-tick order cycle ---------------------------
+# --------------------------- S4b/S6: the per-tick order cycle ---------------------------
+
+
+@dataclass
+class LoopLedger:
+    """Mutable cross-tick accounting the loop threads alongside ``managed`` (S6).
+
+    ``managed`` alone is insufficient once exits POP positions: a now-FILLED entry BUY stays
+    in ``osm.all_orders()`` forever, so after an exit removes its symbol the deferred-fill
+    builder (D') would RESURRECT the position from that stale FILLED BUY. ``built_order_ids``
+    is the guard — a BUY order is built into a Position exactly once. ``exited_order_ids``
+    is the symmetric guard for SELL exits (realize + pop exactly once). ``realized_pnl_krw``
+    accumulates closed-exit P&L for the MTM bridge; ``alerted_naked`` dedups the per-symbol
+    naked-inventory CRITICAL alert so a persistent gap does not spam every tick.
+
+    The loop (``run_order_loop``) owns ONE ledger and threads it through every tick. A direct
+    ``order_tick`` call with no ledger gets a fresh one (single-tick semantics) — backward
+    compatible with the S4b/S5 tests, which never pop and so never need the resurrection guard.
+    """
+
+    built_order_ids: set[str] = field(default_factory=set)
+    exited_order_ids: set[str] = field(default_factory=set)
+    realized_pnl_krw: float = 0.0
+    alerted_naked: set[str] = field(default_factory=set)
+    daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
 
 
 @dataclass(frozen=True)
@@ -353,15 +388,104 @@ class EntrySubmissionRow:
 
 
 @dataclass(frozen=True)
+class ExitSubmissionRow:
+    """What the S6 exit path did for one managed position whose synthetic stop fired.
+
+    ``submitted`` True means ONE market SELL reached the broker and was acked (OSM
+    ACKNOWLEDGED + sidecar ODNO). The position is NOT mutated here — the SELL fill lands
+    LATER via reconcile and ``_apply_exit_fills`` (D'') reduces/closes the Position then
+    (deferred-fill, symmetric with the S5 entry BUY). ``action`` ``"submit_error"`` means
+    submit_sell raised: the OSM SELL is UNKNOWN (BLOCKING) and reconcile owns its fate — we
+    never assume the position is gone OR still fully held (MAJOR-2). ``action`` ``"skip_working"``
+    means a SELL was already working on the symbol (no double-exit). Only FULL_EXIT is executed
+    in S6; PARTIAL_EXIT (TP1/TP2 profit-taking) is surfaced via ``ManageEvalRow.would_exit`` and
+    deferred to S6b.
+    """
+
+    symbol: str
+    submitted: bool
+    action: str                 # "full_exit" | "submit_error" | "skip_working"
+    reason: str
+    qty: int = 0
+    osm_order_id: str | None = None
+    broker_order_no: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "symbol": self.symbol,
+            "submitted": self.submitted,
+            "action": self.action,
+            "reason": self.reason,
+            "qty": self.qty,
+            "osm_order_id": self.osm_order_id,
+            "broker_order_no": self.broker_order_no,
+        }
+
+
+@dataclass(frozen=True)
+class ExitFillRow:
+    """One deferred SELL exit fill APPLIED to a managed position this tick (D'').
+
+    After reconcile records a SELL fill into the OSM, this reduces the Position by the filled
+    qty. ``closed`` True means the SELL fully filled -> the Position is popped from ``managed``
+    and ``realized_krw`` is the booked P&L ((fill_price - entry_price) * qty). ``closed`` False
+    is a PARTIAL fill of a FULL_EXIT order -> ``qty_open`` is reduced and the remainder stays
+    managed (synthetic stop still active); realized is booked only on completion.
+    """
+
+    symbol: str
+    osm_order_id: str
+    closed: bool
+    filled_qty: int
+    fill_price: float
+    realized_krw: float = 0.0
+    new_qty_open: int = 0
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "symbol": self.symbol,
+            "osm_order_id": self.osm_order_id,
+            "closed": self.closed,
+            "filled_qty": self.filled_qty,
+            "fill_price": self.fill_price,
+            "realized_krw": self.realized_krw,
+            "new_qty_open": self.new_qty_open,
+        }
+
+
+@dataclass(frozen=True)
+class NakedFindingRow:
+    """One held BOT symbol with NO synthetic-stop coverage (S6 naked detection).
+
+    Synthetic-stop protection = a managed Position whose stop the loop evaluates each tick.
+    So "naked" = bot-attributable held shares with NO managed Position AND no working order
+    (e.g. a build_position-rejected fill: shares held, no Position). External / quarantined
+    holdings are NEVER flagged (the bot does not manage what it did not open). The remedy is
+    DETECT + CRITICAL alert + BLOCK new entries on the symbol — NOT auto-flatten (operator
+    decision; auto-flatten is a deferred, gated follow-up).
+    """
+
+    symbol: str
+    qty: int
+    detail: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {"symbol": self.symbol, "qty": self.qty, "detail": self.detail}
+
+
+@dataclass(frozen=True)
 class OrderTickReport:
     """What ONE ``order_tick`` saw and did.
 
     Mirrors observe_loop's ObserveReport plus the order-capable additions: the synthetic-stop
-    ``manage_evals`` (exit dry-run — S6 executes), ``session_open`` (the continuous-session entry
-    gate), ``fill_rows`` (deferred-fill -> Position construction), and ``submissions`` (the S5
-    entry-submission outcomes). ``entry_evals`` are observe's would_trigger dry-run, gated here
-    additionally by the session window. ``orders_submitted`` counts BUYs actually sent this tick
-    — structurally 0 on live data (NullIndicatorFeed) until the KIS indicator slice.
+    ``manage_evals`` (S6 EXECUTES FULL_EXIT), ``session_open`` (the continuous-session entry
+    gate), ``fill_rows`` (deferred entry-fill -> Position construction), and ``submissions``
+    (the S5 entry-submission outcomes). S6 adds ``exit_submissions`` (FULL_EXIT market SELLs
+    sent this tick), ``exit_fills`` (deferred SELL fills APPLIED to positions this tick),
+    ``naked_findings`` (held bot shares with no synthetic stop), and the MTM bridge fields
+    (``mtm_*`` / ``daily_pnl_pct`` — realized + unrealized, used by the entry RiskEngine and the
+    daily-loss alert). ``orders_submitted`` counts BUYs; ``exits_submitted`` counts SELLs — both
+    structurally 0 on live data (NullIndicatorFeed) until the KIS indicator slice.
     """
 
     run_id: str
@@ -379,6 +503,14 @@ class OrderTickReport:
     fill_rows: tuple[FillBuildRow, ...] = ()
     submissions: dict[str, EntrySubmissionRow] = field(default_factory=dict)
     orders_submitted: int = 0  # BUYs actually sent (structural 0 live until indicator slice)
+    exit_submissions: dict[str, ExitSubmissionRow] = field(default_factory=dict)
+    exit_fills: tuple[ExitFillRow, ...] = ()
+    naked_findings: tuple[NakedFindingRow, ...] = ()
+    exits_submitted: int = 0  # SELLs actually sent (structural 0 live until indicator slice)
+    mtm_unrealized_krw: float = 0.0
+    mtm_realized_krw: float = 0.0
+    daily_pnl_pct: float = 0.0
+    daily_loss_breached: bool = False
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account already hashed in provenance)."""
@@ -387,6 +519,7 @@ class OrderTickReport:
             "auth_ok": self.auth_ok,
             "session_open": self.session_open,
             "orders_submitted": self.orders_submitted,
+            "exits_submitted": self.exits_submitted,
             "holdings": [{"symbol": h.symbol, "qty": h.qty} for h in self.holdings],
             "ownership": self.ownership.to_dict(),
             "managed": sorted(self.managed_symbols),
@@ -402,35 +535,68 @@ class OrderTickReport:
             "entry_evals": {s: r.to_dict() for s, r in self.entry_evals.items()},
             "fill_rows": [r.to_dict() for r in self.fill_rows],
             "submissions": {s: r.to_dict() for s, r in self.submissions.items()},
+            "exit_submissions": {s: r.to_dict() for s, r in self.exit_submissions.items()},
+            "exit_fills": [r.to_dict() for r in self.exit_fills],
+            "naked_findings": [r.to_dict() for r in self.naked_findings],
+            "mtm": {
+                "unrealized_krw": self.mtm_unrealized_krw,
+                "realized_krw": self.mtm_realized_krw,
+                "daily_pnl_pct": self.daily_pnl_pct,
+                "daily_loss_breached": self.daily_loss_breached,
+            },
             "reconcile": [f.to_dict() for f in self.reconcile_findings],
         }
 
 
-def _dry_run_manage(
-    rt: OrderRuntime, position: Position, snapshot: PriceSnapshot | None
-) -> ManageEvalRow:
-    """Evaluate the synthetic stop for ONE managed position on a fresh snapshot (no order).
+def _manage_position(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    managed: dict[str, Position],
+    position: Position,
+    snapshot: PriceSnapshot | None,
+    *,
+    sell_qty_at_submit: int,
+    has_working_sell: bool,
+    alert: Callable[[str], None] | None = None,
+) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
+    """Run the synthetic stop for ONE managed position and ACT on the verdict (S6).
 
-    No snapshot (transient gap) -> the stop cannot be checked this tick: HOLD, priced=False,
-    so the protection gap is surfaced rather than hidden. Otherwise run the real manage()
-    decider and record what it would do — never mutate the position, never submit the SELL
-    (S6 executes the exit).
+    The S6 successor to S4b's dry-run: it still RECORDS what manage() decided (ManageEvalRow)
+    but now EXECUTES the protective branch.
+
+      * FULL_EXIT (stop hit) -> submit ONE market SELL (deferred-fill: the Position is NOT
+        mutated here; ``_apply_exit_fills`` reduces/closes it when reconcile observes the fill).
+        A SELL already working on the symbol -> skip (no double-exit). EXIT is NEVER gated by
+        kill/session — a synthetic stop must be free to fire (entry_gate's EXIT-always-allowed).
+      * PARTIAL_EXIT (TP1/TP2) -> NOT executed in S6 (profit-taking is deferred to S6b);
+        surfaced via ``would_exit`` so the partial-merge slice has it, but no SELL, no mutation.
+      * HOLD / TRAIL / TIGHTEN_SL -> apply the stop/high-water/state update IN PLACE. These only
+        raise the synthetic stop (raise-only, validated by Position.__post_init__) or advance the
+        high-water — safe to apply immediately, no broker order. This is the synthetic stop
+        actually MOVING; without it a trail would never tighten.
+
+    No snapshot (transient gap) -> the stop cannot be checked this tick: HOLD, priced=False —
+    the protection gap is surfaced, never hidden, and nothing is submitted or mutated.
     """
     if snapshot is None or not snapshot.has_finite_price():
-        return ManageEvalRow(
-            symbol=position.symbol,
-            action=PositionAction.HOLD.value,
-            reason="unpriced_no_snapshot",
-            would_exit=False,
-            exit_qty=0,
-            new_stop_loss=position.current_stop,
-            priced=False,
+        return (
+            ManageEvalRow(
+                symbol=position.symbol,
+                action=PositionAction.HOLD.value,
+                reason="unpriced_no_snapshot",
+                would_exit=False,
+                exit_qty=0,
+                new_stop_loss=position.current_stop,
+                priced=False,
+            ),
+            None,
         )
+
     result = rt.position_manager.manage(
         position, ManageContext(last_price=snapshot.price, data_ok=True)
     )
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
-    return ManageEvalRow(
+    eval_row = ManageEvalRow(
         symbol=position.symbol,
         action=result.action.value,
         reason=result.reason,
@@ -438,6 +604,103 @@ def _dry_run_manage(
         exit_qty=result.exit_qty,
         new_stop_loss=result.new_stop_loss,
         priced=True,
+    )
+
+    if result.action is PositionAction.FULL_EXIT:
+        if has_working_sell:
+            # A protective SELL is already working on this symbol — never place a second.
+            return eval_row, ExitSubmissionRow(
+                symbol=position.symbol, submitted=False, action="skip_working",
+                reason="exit SELL already working on symbol",
+            )
+        submission = _submit_market_sell(
+            runtime, rt, position, sell_qty_at_submit, reason=result.reason, alert=alert
+        )
+        return eval_row, submission
+
+    if result.action is PositionAction.PARTIAL_EXIT:
+        # TP profit-taking is S6b — surface would_exit, submit nothing, mutate nothing.
+        return eval_row, None
+
+    # HOLD / TRAIL / TIGHTEN_SL — apply the synthetic-stop update in place (raise-only safe;
+    # new_qty_open == qty_open for a non-exit so no inventory change). Construction re-validates.
+    managed[position.symbol] = replace(
+        position,
+        current_stop=result.new_stop_loss,
+        qty_open=result.new_qty_open,
+        high_water_price=result.new_high_water,
+        state=result.new_state,
+    )
+    return eval_row, None
+
+
+def _submit_market_sell(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    position: Position,
+    qty_at_submit: int,
+    *,
+    reason: str,
+    alert: Callable[[str], None] | None = None,
+) -> ExitSubmissionRow:
+    """Register, submit, and ack ONE market SELL that flattens a managed position (FULL_EXIT).
+
+    Mirrors ``_submit_market_buy``: OSM register (CREATED) -> submit (PENDING_SUBMIT) -> sidecar
+    register_intent (SELL: qty_at_submit = the bot-attributable holding baseline the exit-view
+    reduction is measured against; NO EntryDecision drives an exit) -> order_client.submit_sell ->
+    on ack: OSM acknowledge + sidecar attach_ack (ODNO for cancel). The fill lands LATER via
+    reconcile; ``_apply_exit_fills`` reduces/closes the Position then.
+
+    Submit-failure contract (MAJOR-2): a KisApiError does NOT prove the SELL was rejected — KIS
+    may have accepted it. We mark the OSM SELL UNKNOWN (BLOCKING) and let reconcile resolve it
+    against broker truth; we never assume "still fully held" (would risk re-submitting and
+    over-selling) NOR "already flat" (would risk dropping a still-open position). The order_qty
+    is the full open position (the FULL_EXIT flattens it).
+    """
+    symbol = position.symbol
+    qty = position.qty_open
+    order_id = f"{runtime.run_id}:{symbol}:exit:{utc_now_iso()}"
+
+    rt.observe.osm.register(
+        order_id=order_id, run_id=runtime.run_id, symbol=symbol,
+        side=Side.SELL, order_type=OrderType.MARKET, order_qty=qty,
+    )
+    rt.observe.osm.submit(order_id)
+    rt.sidecar.register_intent(
+        order_id=order_id, symbol=symbol, side=Side.SELL,
+        qty_at_submit=qty_at_submit, created_at_utc=utc_now_iso(), decision=None,
+    )
+
+    try:
+        ack = rt.order_client.submit_sell(symbol, qty, order_type=OrderType.MARKET)
+    except KisApiError as exc:
+        rt.observe.osm.mark_unknown(order_id, detail=f"submit_sell raised: {exc}")
+        log.critical(
+            "exit_submit_failed",
+            extra={"symbol": symbol, "order_id": order_id, "qty": qty},
+        )
+        if alert is not None:
+            alert(
+                f"submit_sell {symbol} qty={qty} raised ({exc}); OSM marked UNKNOWN + "
+                f"BLOCKING — reconcile owns its fate (never assumed flat OR fully held)"
+            )
+        return ExitSubmissionRow(
+            symbol=symbol, submitted=False, action="submit_error",
+            reason=str(exc), qty=qty, osm_order_id=order_id,
+        )
+
+    rt.observe.osm.acknowledge(order_id)
+    rt.sidecar.attach_ack(
+        order_id, broker_order_no=ack.order_id, org_no=ack.org_no, ord_time=ack.ord_time,
+    )
+    log.info(
+        "exit_submitted",
+        extra={"symbol": symbol, "qty": qty, "order_id": order_id, "odno": ack.order_id,
+               "reason": reason},
+    )
+    return ExitSubmissionRow(
+        symbol=symbol, submitted=True, action="full_exit",
+        reason=reason, qty=qty, osm_order_id=order_id, broker_order_no=ack.order_id,
     )
 
 
@@ -509,6 +772,7 @@ def _synthesize_fill(record: OrderRecord, decision: EntryDecision) -> PaperFill:
 def _build_position_on_fill(
     rt: OrderRuntime,
     managed: dict[str, Position],
+    ledger: LoopLedger,
     *,
     alert: Callable[[str], None] | None = None,
 ) -> tuple[FillBuildRow, ...]:
@@ -519,20 +783,27 @@ def _build_position_on_fill(
     its sidecar carries the EntryDecision, the OSM record carries the avg_fill_price.
     build_position recomputes R from the ACTUAL fill (W1) and rejects a position born at/past
     its stop (W2). A reject means we hold shares we cannot manage — surface LOUDLY (alert) and
-    leave them for operator triage; never silently adopt a broken position. Going flat on such
-    a reject needs the exit path and is S6.
+    leave them for operator triage; never silently adopt a broken position (the S6 naked check
+    blocks new entries on the symbol; auto-flatten is a deferred, gated follow-up).
 
-    PARTIALLY_FILLED is intentionally NOT built here: S5 adopts a position only on FULL fill, so
-    a partial entry waits for the remainder (merging partials into one Position is S6). The
-    duplicate guard (``symbol in managed``) keeps one entry per symbol — scale-ins are a later
-    slice.
+    RESURRECTION GUARD (S6): a FILLED BUY stays in ``osm.all_orders()`` forever, so once an exit
+    POPS its symbol the ``symbol in managed`` guard no longer fires and this would REBUILD the
+    closed position from the stale fill. ``ledger.built_order_ids`` makes each BUY fill processed
+    EXACTLY ONCE — built, orphaned, or rejected, the id is consumed and never reconsidered (this
+    also dedups the reject/orphan alert). S4b/S5 never pop, so a fresh per-call ledger is correct
+    there; only the multi-tick exit path (run_order_loop's threaded ledger) needs the guard.
+
+    PARTIALLY_FILLED is intentionally NOT built here: S5/S6 adopt a position only on FULL fill, so
+    a partial entry waits for the remainder (merging partials into one Position is S6b).
     """
     rows: list[FillBuildRow] = []
     for record in rt.observe.osm.all_orders():
         if record.side is not Side.BUY or record.state is not OrderState.FILLED:
             continue
+        if record.order_id in ledger.built_order_ids:
+            continue  # this fill was already processed once (built / orphan / reject) — no resurrection
         if record.symbol in managed:
-            continue  # already adopted (initial entry only; merge/scale-in is S6+)
+            continue  # already adopted (initial entry only; merge/scale-in is S6b+)
         sidecar = rt.sidecar.get(record.order_id)
         if sidecar is None or sidecar.decision is None:
             # A filled BUY with no decision is an orphan (wiring bug / external) — never
@@ -547,6 +818,7 @@ def _build_position_on_fill(
             )
             if alert is not None:
                 alert(msg)
+            ledger.built_order_ids.add(record.order_id)
             rows.append(FillBuildRow(
                 symbol=record.symbol, osm_order_id=record.order_id,
                 built=False, reject="no_decision", detail=msg,
@@ -558,7 +830,7 @@ def _build_position_on_fill(
             msg = (
                 f"build_position rejected filled BUY {record.symbol} "
                 f"({result.reject.value}: {result.detail}); shares HELD but UNMANAGED — "
-                f"operator triage (go-flat is S6)"
+                f"operator triage (S6 naked check blocks new entries; auto-flatten deferred)"
             )
             log.critical(
                 "fill_build_rejected",
@@ -569,6 +841,7 @@ def _build_position_on_fill(
             )
             if alert is not None:
                 alert(msg)
+            ledger.built_order_ids.add(record.order_id)
             rows.append(FillBuildRow(
                 symbol=record.symbol, osm_order_id=record.order_id,
                 built=False, reject=result.reject.value, detail=result.detail,
@@ -577,6 +850,7 @@ def _build_position_on_fill(
         position = result.position
         assert position is not None
         managed[record.symbol] = position
+        ledger.built_order_ids.add(record.order_id)
         log.info(
             "fill_built_position",
             extra={
@@ -589,6 +863,178 @@ def _build_position_on_fill(
             built=True, qty=position.qty_open, fill_price=position.entry_price,
         ))
     return tuple(rows)
+
+
+# --------------------------- S6: deferred SELL fill -> position reduce/close ---------------------------
+
+
+def _apply_exit_fills(
+    rt: OrderRuntime,
+    managed: dict[str, Position],
+    ledger: LoopLedger,
+    *,
+    alert: Callable[[str], None] | None = None,
+) -> tuple[ExitFillRow, ...]:
+    """Apply SELL fills the reconcile sweep just recorded to their managed positions (D'').
+
+    The deferred-fill mirror of :func:`_build_position_on_fill`, for exits. After reconcile
+    moves a working SELL toward FILLED (recording avg_fill_price + cum_filled_qty), this reduces
+    the matching Position by the filled qty:
+
+      * FULLY filled (``open_qty`` == 0) -> realize P&L ((avg_fill - entry) * qty) into the
+        ledger and POP the position. ``exited_order_ids`` makes this happen EXACTLY ONCE — a
+        FILLED SELL stays in ``all_orders()`` forever, so without the guard a re-entry on the
+        same symbol would be wrongly re-closed by the stale terminal SELL.
+      * PARTIALLY filled -> reduce ``qty_open`` to the unsold remainder and keep managing it
+        (the synthetic stop stays active on the remainder; realized is booked only on completion).
+
+    Only the bot's own SELLs are here (the loop submits them); external symbols never get a SELL.
+    A FILLED SELL whose symbol is no longer managed is benign (already popped) — skipped via the
+    once-only guard. A FILLED SELL with no usable avg_fill_price should be impossible
+    (record_fill enforces > 0); if it ever occurs we POP (the shares are gone per broker truth)
+    but book 0 realized and alert, rather than fabricating a price.
+    """
+    rows: list[ExitFillRow] = []
+    for record in rt.observe.osm.all_orders():
+        if record.side is not Side.SELL:
+            continue
+        if record.order_id in ledger.exited_order_ids:
+            continue  # already fully applied (realize + pop happened once)
+        if record.state not in (OrderState.FILLED, OrderState.PARTIALLY_FILLED):
+            continue  # no fill yet (working / rejected / cancelled handled by reconcile)
+        position = managed.get(record.symbol)
+        if position is None:
+            # SELL filled but nothing managed on the symbol — already closed on an earlier tick,
+            # or an exit whose position never existed. Benign: the once-only guard stops re-work.
+            if record.state is OrderState.FILLED:
+                ledger.exited_order_ids.add(record.order_id)
+            continue
+        remaining = record.open_qty  # order_qty - cum_filled_qty
+        filled = record.cum_filled_qty
+        price = record.avg_fill_price
+        if remaining <= 0:  # FULL fill complete -> realize + pop
+            if price is not None and math.isfinite(price) and price > 0:
+                realized = (price - position.entry_price) * filled
+            else:
+                realized = 0.0
+                log.critical(
+                    "exit_fill_unpriced",
+                    extra={"symbol": record.symbol, "order_id": record.order_id},
+                )
+                if alert is not None:
+                    alert(
+                        f"FILLED SELL {record.symbol} has no usable avg_fill_price; popping "
+                        f"position (shares gone per broker) but booking 0 realized"
+                    )
+            ledger.realized_pnl_krw += realized
+            ledger.exited_order_ids.add(record.order_id)
+            managed.pop(record.symbol, None)
+            log.info(
+                "exit_fill_closed",
+                extra={"symbol": record.symbol, "qty": filled,
+                       "fill_price": price, "realized_krw": realized},
+            )
+            rows.append(ExitFillRow(
+                symbol=record.symbol, osm_order_id=record.order_id, closed=True,
+                filled_qty=filled, fill_price=price if price is not None else 0.0,
+                realized_krw=realized, new_qty_open=0,
+            ))
+        else:  # PARTIAL fill of a FULL_EXIT -> reduce, keep managing the remainder
+            managed[record.symbol] = replace(position, qty_open=remaining)
+            rows.append(ExitFillRow(
+                symbol=record.symbol, osm_order_id=record.order_id, closed=False,
+                filled_qty=filled, fill_price=price if price is not None else 0.0,
+                realized_krw=0.0, new_qty_open=remaining,
+            ))
+    return tuple(rows)
+
+
+# --------------------------- S6: naked-inventory detection ---------------------------
+
+
+def _detect_naked(
+    holdings: tuple[Holding, ...],
+    external: frozenset[str],
+    managed: dict[str, Position],
+    working_order_symbols: frozenset[str],
+    ledger: LoopLedger,
+    *,
+    alert: Callable[[str], None] | None = None,
+) -> tuple[NakedFindingRow, ...]:
+    """Detect held BOT shares with NO synthetic-stop coverage (S6, detect + alert + block).
+
+    Synthetic-stop protection = a managed Position the loop re-prices each tick. So "naked" is a
+    bot-attributable holding with NO managed Position AND no working order — e.g. a
+    build_position-rejected entry (shares held, no Position) or any reconcile edge that leaves
+    bot shares unmanaged. The remedy here is DETECTION ONLY: a CRITICAL alert (deduped per symbol
+    via the ledger) + the symbol returned so the caller BLOCKS new entries on it. We do NOT
+    auto-flatten (operator decision; a gated auto-flatten is a deferred follow-up).
+
+    EXTERNAL / quarantined holdings are NEVER naked — the bot must not manage (or sell) what it
+    did not open (빙그레 is the standing example). A symbol with a working order (pending entry
+    BUY or in-flight exit SELL) is not naked either: it is in-flight, owned, and tracked.
+    """
+    rows: list[NakedFindingRow] = []
+    for h in holdings:
+        if h.qty <= 0:
+            continue
+        if h.symbol in external:
+            continue  # external/quarantine — never the bot's to manage or flatten
+        if h.symbol in managed:
+            continue  # covered by a managed Position (live synthetic stop)
+        if h.symbol in working_order_symbols:
+            continue  # pending entry or in-flight exit — owned and tracked, not naked
+        detail = (
+            "held bot shares with no managed Position (no synthetic stop) and no working order"
+        )
+        rows.append(NakedFindingRow(symbol=h.symbol, qty=h.qty, detail=detail))
+        if h.symbol not in ledger.alerted_naked:
+            ledger.alerted_naked.add(h.symbol)
+            log.critical("naked_inventory", extra={"symbol": h.symbol, "qty": h.qty})
+            if alert is not None:
+                alert(
+                    f"NAKED inventory {h.symbol} qty={h.qty}: {detail} — new entries BLOCKED, "
+                    f"NO auto-flatten (operator triage)"
+                )
+    return tuple(rows)
+
+
+# --------------------------- S6: mark-to-market daily P&L bridge ---------------------------
+
+
+def _compute_mtm(
+    managed: dict[str, Position],
+    snapshots: dict[str, PriceSnapshot | None],
+    ledger: LoopLedger,
+    account_equity: float,
+    fallback_pnl_pct: float,
+) -> tuple[float, float, bool]:
+    """Mark-to-market daily P&L: realized (closed exits) + unrealized (open positions).
+
+    Returns ``(unrealized_krw, daily_pnl_pct, breached)``. Closing realized-only P&L misses
+    open drawdown (the b3 critique); this adds the unrealized leg so the entry RiskEngine and
+    the daily-loss alert see the live mark, not just booked losses. Unrealized sums
+    ``(price - entry) * qty_open`` over PRICED managed positions (an unpriced position is skipped
+    — a transient gap, never a fabricated mark).
+
+    ``daily_pnl_pct`` needs an equity base: with ``account_equity <= 0`` (the live default until
+    output2 equity sourcing) it cannot be computed, so the injected ``fallback_pnl_pct`` is used
+    (0 live -> MTM is structurally inert without equity, an extra safety). ``breached`` is the
+    daily-loss-limit comparison the caller ALERTS on; the kill switch is NOT auto-tripped here.
+    """
+    unrealized = 0.0
+    for symbol, position in managed.items():
+        snap = snapshots.get(symbol)
+        if snap is None or not snap.has_finite_price():
+            continue  # unpriced -> cannot mark this position this tick (transient)
+        unrealized += (snap.price - position.entry_price) * position.qty_open
+    mtm_total = ledger.realized_pnl_krw + unrealized
+    if account_equity > 0:
+        daily_pnl_pct = mtm_total / account_equity * 100.0
+    else:
+        daily_pnl_pct = fallback_pnl_pct
+    breached = daily_pnl_pct <= -_DAILY_LOSS_LIMIT_PCT
+    return unrealized, daily_pnl_pct, breached
 
 
 # --------------------------- S5: entry submission ---------------------------
@@ -806,26 +1252,35 @@ def order_tick(
     data_quality_status: str = "OK",
     alert: Callable[[str], None] | None = None,
     now: datetime | None = None,
+    ledger: LoopLedger | None = None,
 ) -> OrderTickReport:
-    """Run ONE order-capable tick (A-I). Submits entry BUYs (S5); exits stay a dry-run (S6).
+    """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
     The order-capable sibling of observe_loop.observe_once: the read path (auth -> balance ->
-    ownership -> reconcile -> snapshot -> entry gate), plus (D') deferred-fill Position
-    construction, (F) the synthetic-stop manage dry-run for each managed position, (G) the
-    continuous-session entry gate, and (H) ENTRY SUBMISSION — a would_trigger candidate runs the
-    live decision path and submits ONE market BUY on an ENTER verdict. EXIT submission (the
-    synthetic stop firing a SELL) stays a dry-run until S6: F computes would_exit but mutates
-    nothing. ``orders_submitted`` is structurally 0 on live data (NullIndicatorFeed) until the
-    KIS indicator slice. ``managed`` is MUTATED in place: a new fill is added (D'); S6 removes
-    on exit. ``account_equity`` is injected (balance output2 parsing is deferred to the
-    indicator slice — a 0 default keeps sizing non-sizable, an extra safety on the rvol/atr gate).
+    ownership -> snapshot -> reconcile), plus the order-capable steps —
+      * (D')  deferred ENTRY-fill -> Position construction (a now-FILLED BUY becomes managed);
+      * (D'') deferred EXIT-fill application (a now-FILLED/partial SELL reduces/closes a position);
+      * (naked) detect held bot shares with NO synthetic stop -> CRITICAL alert + block (no auto-flatten);
+      * (F)  manage each position and EXECUTE the protective branch: FULL_EXIT submits ONE market
+             SELL (deferred-fill; the position closes in D'' when the fill lands), TRAIL/HOLD raise
+             the synthetic stop in place. PARTIAL_EXIT (TP1/TP2 profit-taking) is surfaced but NOT
+             executed (deferred to S6b);
+      * (MTM) mark-to-market daily P&L (realized + unrealized) -> the entry RiskEngine + daily-loss
+             alert (the kill switch is NOT auto-tripped — operator decision);
+      * (G/H) the continuous-session entry gate + ENTRY SUBMISSION (S5).
+
+    EXIT is NEVER gated by kill/session (entry_gate's EXIT-always-allowed): a synthetic stop must
+    be free to fire. ``orders_submitted`` / ``exits_submitted`` are structurally 0 on live data
+    (NullIndicatorFeed -> no entries -> no positions -> no exits) until the KIS indicator slice;
+    the order paths are exercised by tests with a stub feed / seeded positions. ``managed`` is
+    MUTATED in place (D' adds, D'' / F evolve); ``ledger`` carries the cross-tick accounting
+    (resurrection guard, realized P&L, naked-alert dedup) — a fresh one per call if not supplied.
 
     Fail-fast / fail-loud (same contract as observe_once): a token failure (KisAuthError), a
-    balance KisApiError, or an unparseable holding (BalanceParseError) propagate — a tick that
-    cannot authenticate or trust the balance must surface loudly, not press on. A working SELL
-    with no exit_context would raise in build_paper_broker_views — a tripwire that catches any
-    accidental SELL leaking from the still-dry-run exit path.
+    balance KisApiError, or an unparseable holding (BalanceParseError) propagate. A working SELL
+    whose sidecar is missing would raise in exit_context — a fail-loud wiring tripwire.
     """
+    ledger = ledger if ledger is not None else LoopLedger()
     effective_now = now if now is not None else utc_now()
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
     session_open = is_kr_continuous_session(effective_now)
@@ -836,6 +1291,7 @@ def order_tick(
 
     # B. BALANCE POLL — propagates BalanceParseError (no silent 0 cost basis) / KisApiError.
     holdings = tuple(rt.observe.client.get_balance())
+    held_qty = {h.symbol: h.qty for h in holdings}
 
     # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on. A BUY awaiting its
     #    fill is not yet a managed Position but IS ours; without counting OSM order symbols its
@@ -850,24 +1306,9 @@ def order_tick(
         s for s in quarantined if s and s.strip()
     )
 
-    # D. RECONCILE (sidecar exit_context wired). S5 submits BUYs only and the OSM holds no SELL,
-    #    so the exit-context map is empty and the sweep records entry fills (BUY catch-up). The
-    #    exit_context PARAMETER is wired for S6; a working SELL with no context would fail-loud
-    #    here — a tripwire catching any SELL leaking from the still-dry-run exit path.
-    exit_contexts: dict[str, ExitContext] = {}
-    views = build_paper_broker_views(orders, holdings, external, exit_context=exit_contexts)
-    findings = rt.observe.reconciler.reconcile_all(views)
-    blocked = union_blocked_symbols(
-        rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked
-    )
-
-    # D'. BUILD POSITIONS ON FILL — deferred-fill: a BUY the reconcile sweep just moved to
-    #     FILLED becomes a managed Position (synthetic stop armed by F / the next manage).
-    #     Mutates `managed` in place so the new position is snapshotted (E) and managed (F)
-    #     THIS tick — closing the naked window to within the tick that observed the fill.
-    fill_rows = _build_position_on_fill(rt, managed, alert=alert)
-
-    # E. SNAPSHOTS — managed + held + candidate symbols (dedup, stable). None = transient gap.
+    # E. SNAPSHOTS — built BEFORE reconcile because the exit-view needs a SELL fill PRICE. managed
+    #    + held + candidate (dedup, stable). A D'-built position's symbol is in `held` (a filled
+    #    BUY shows in the balance), so building here still covers it. None = transient gap.
     watch = list(
         dict.fromkeys(list(managed) + [h.symbol for h in holdings] + candidate_symbols)
     )
@@ -875,17 +1316,85 @@ def order_tick(
         s: rt.observe.feed.get_snapshot(s) for s in watch
     }
 
-    # F. MANAGE (synthetic-stop DRY-RUN) — compute manage() for each managed position on a
-    #    fresh snapshot and RECORD it; mutate nothing, submit nothing (S6 executes exits).
-    manage_evals = {
-        symbol: _dry_run_manage(rt, position, snapshots.get(symbol))
-        for symbol, position in managed.items()
-    }
+    # D. RECONCILE — exit_context now SOURCED (S6): for each working SELL, the sidecar's
+    #    qty_at_submit + a fill_price taken from THIS tick's snapshot (output2 sourcing deferred).
+    #    A None price (transient gap) flows through as PRICE_UNAVAILABLE -> the reconciler DIVERGES
+    #    (fail-closed halt on that order) rather than fabricating a sell price (CRITICAL #2). A
+    #    working SELL with no sidecar raises in exit_context — a fail-loud wiring tripwire.
+    exit_contexts: dict[str, ExitContext] = {}
+    for o in orders:
+        if o.side is Side.SELL and not o.is_terminal and o.state is not OrderState.CREATED:
+            snap = snapshots.get(o.symbol)
+            price = snap.price if snap is not None and snap.has_finite_price() else None
+            exit_contexts[o.order_id] = rt.sidecar.exit_context(o.order_id, fill_price=price)
+    views = build_paper_broker_views(orders, holdings, external, exit_context=exit_contexts)
+    findings = rt.observe.reconciler.reconcile_all(views)
 
-    # G. ENTRY GATE — kill / blocked-union / external AND the continuous-session window.
-    #    Entry only: exits are never gated (entry_gate's EXIT-always-allowed invariant), and a
-    #    synthetic stop must be free to fire outside the session — so manage above is NOT
-    #    session-gated; only new entries are.
+    # D'. BUILD POSITIONS ON ENTRY FILL — a BUY the sweep just moved to FILLED becomes a managed
+    #     Position (synthetic stop armed by F this tick — closing the naked window to one tick).
+    fill_rows = _build_position_on_fill(rt, managed, ledger, alert=alert)
+
+    # D''. APPLY EXIT FILLS — a SELL the sweep just filled reduces/closes its managed Position
+    #      (deferred-fill mirror): full fill realizes P&L + pops; a partial reduces qty_open.
+    exit_fills = _apply_exit_fills(rt, managed, ledger, alert=alert)
+
+    # Working-order sets (re-read AFTER reconcile/D'/D''): a symbol mid-entry or mid-exit is owned
+    # and tracked — never naked, never double-ordered.
+    post_orders = rt.observe.osm.all_orders()
+    working_order_symbols = frozenset(r.symbol for r in post_orders if not r.is_terminal)
+    working_sell_symbols = frozenset(
+        r.symbol for r in post_orders if r.side is Side.SELL and not r.is_terminal
+    )
+
+    # NAKED — held bot shares with no managed Position and no working order (synthetic-stop gap).
+    #         Detect + CRITICAL alert + BLOCK new entries on the symbol; NO auto-flatten (operator).
+    naked_findings = _detect_naked(
+        holdings, external, managed, working_order_symbols, ledger, alert=alert
+    )
+    naked_blocked = frozenset(r.symbol for r in naked_findings)
+    blocked = union_blocked_symbols(
+        rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked, naked_blocked
+    )
+
+    # F. MANAGE + EXECUTE — run the synthetic stop on a fresh snapshot and ACT: FULL_EXIT submits a
+    #    market SELL (deferred close), TRAIL/HOLD raise the stop in place, PARTIAL_EXIT is surfaced
+    #    only (S6b). EXIT is NOT session/kill-gated. The SELL's qty_at_submit baseline is the
+    #    bot-attributable holding (held minus any external) so the exit-view reduction is measured
+    #    against broker truth.
+    manage_evals: dict[str, ManageEvalRow] = {}
+    exit_submissions: dict[str, ExitSubmissionRow] = {}
+    for symbol, position in list(managed.items()):
+        attributable = 0 if symbol in external else held_qty.get(symbol, 0)
+        eval_row, exit_sub = _manage_position(
+            runtime, rt, managed, position, snapshots.get(symbol),
+            sell_qty_at_submit=attributable,
+            has_working_sell=symbol in working_sell_symbols,
+            alert=alert,
+        )
+        manage_evals[symbol] = eval_row
+        if exit_sub is not None:
+            exit_submissions[symbol] = exit_sub
+
+    # MTM — mark-to-market daily P&L (realized + unrealized) bridges to the entry RiskEngine and the
+    #       daily-loss alert. Computed AFTER F (stops may have moved; exits are deferred so qty is
+    #       stable). The kill switch is NOT auto-tripped — compute + alert + RiskEngine-block only.
+    mtm_unrealized, mtm_daily_pnl_pct, daily_loss_breached = _compute_mtm(
+        managed, snapshots, ledger, account_equity, daily_pnl_pct
+    )
+    if daily_loss_breached and not ledger.daily_loss_alerted:
+        ledger.daily_loss_alerted = True
+        log.critical("daily_loss_breached", extra={"daily_pnl_pct": mtm_daily_pnl_pct})
+        if alert is not None:
+            alert(
+                f"daily loss limit breached: daily_pnl_pct={mtm_daily_pnl_pct:.2f}% <= "
+                f"-{_DAILY_LOSS_LIMIT_PCT:.2f}% — new entries BLOCKED by RiskEngine "
+                f"(kill switch NOT auto-tripped)"
+            )
+    elif not daily_loss_breached:
+        ledger.daily_loss_alerted = False  # cleared -> a fresh re-breach re-alerts
+
+    # G. ENTRY GATE — kill / blocked-union (incl. naked) / external AND the continuous-session
+    #    window. Entry only: exits above are never gated.
     gate_decisions = {
         s: evaluate_gate(
             action=GateAction.ENTRY,
@@ -897,18 +1406,10 @@ def order_tick(
         for s in candidate_symbols
     }
 
-    # H. ENTRY SUBMISSION (S5) — the entry dry-run (activation+watcher on live prices, session-
-    #    gated) decides would_trigger; a would_trigger candidate then runs the FULL decision path
-    #    (sizing -> risk -> decide) and submits ONE market BUY on an ENTER verdict. raw_rvol/atr
-    #    are 0 live (NullIndicatorFeed) -> would_trigger structurally False -> 0 orders. A symbol
-    #    already managed is skipped (no double-entry). Exits stay a dry-run (F's would_exit, S6).
-    # Re-read after D' (record_fill may have moved orders to FILLED / PARTIALLY_FILLED): a symbol
-    # with ANY non-terminal order is already committed — never place a second concurrent order on
-    # it (a partial fill leaves a working order with no Position yet; without this guard the tick
-    # would re-submit every tick until it fully fills).
-    active_order_symbols = frozenset(
-        r.symbol for r in rt.observe.osm.all_orders() if not r.is_terminal
-    )
+    # H. ENTRY SUBMISSION (S5) — a would_trigger candidate runs the FULL decision path and submits
+    #    ONE market BUY on an ENTER verdict, using the MTM daily P&L (live mark, not a static
+    #    inject). raw_rvol/atr are 0 live (NullIndicatorFeed) -> 0 orders. A symbol already managed
+    #    OR with a working order is skipped (no double-entry / no concurrent duplicate).
     entry_evals: dict[str, EntryEvalRow] = {}
     submissions: dict[str, EntrySubmissionRow] = {}
     for candidate in candidates:
@@ -916,14 +1417,16 @@ def order_tick(
         if snap is None or not snap.has_finite_price():
             continue  # cannot evaluate an entry without a price
         gate_open = gate_decisions[candidate.symbol].allowed and session_open
-        skip_submit = candidate.symbol in managed or candidate.symbol in active_order_symbols
+        skip_submit = (
+            candidate.symbol in managed or candidate.symbol in working_order_symbols
+        )
         eval_row, submission = _evaluate_and_submit_entry(
             runtime, rt, candidate, snap, gate_open,
             managed=managed,
             skip_submit=skip_submit,
             account_equity=account_equity,
             kill_switch_active=kill_switch_active,
-            daily_pnl_pct=daily_pnl_pct,
+            daily_pnl_pct=mtm_daily_pnl_pct,
             data_quality_status=data_quality_status,
             trading_date=trading_date,
             alert=alert,
@@ -949,6 +1452,14 @@ def order_tick(
         fill_rows=fill_rows,
         submissions=submissions,
         orders_submitted=sum(1 for r in submissions.values() if r.submitted),
+        exit_submissions=exit_submissions,
+        exit_fills=exit_fills,
+        naked_findings=naked_findings,
+        exits_submitted=sum(1 for r in exit_submissions.values() if r.submitted),
+        mtm_unrealized_krw=mtm_unrealized,
+        mtm_realized_krw=ledger.realized_pnl_krw,
+        daily_pnl_pct=mtm_daily_pnl_pct,
+        daily_loss_breached=daily_loss_breached,
     )
     log.info("order_tick", extra={"tick": report.redacted()})
     return report
@@ -978,14 +1489,17 @@ def run_order_loop(
     it does. The kill switch is RE-READ from disk EACH tick (read_active, fail-safe ACTIVE on
     a corrupt file) so an externally-flipped switch is observed mid-run — a long-lived loop
     must never miss an external trip (b3 critique, MAJOR). ``now`` is re-read each tick too so
-    the continuous-session gate tracks the wall clock. Submits no order on any tick (S4b STUB).
+    the continuous-session gate tracks the wall clock.
 
     The managed set is seeded from ``boot.managed`` and the boot-frozen blocked / quarantined
-    sets pass through every tick. S5 EVOLVES the managed set: order_tick mutates it in place as
-    deferred entry fills become Positions (D'); exits clearing it is S6. ``account_equity`` is
-    injected (balance output2 equity parsing is deferred to the indicator slice).
+    sets pass through every tick. order_tick EVOLVES the managed set in place: deferred entry
+    fills become Positions (D'), protective exits close them (D''/F, S6). The :class:`LoopLedger`
+    is owned HERE and threaded through every tick — it carries the cross-tick accounting (the
+    resurrection guard, accumulated realized P&L, naked-alert dedup) that a single tick cannot
+    hold. ``account_equity`` is injected (balance output2 equity parsing is deferred).
     """
     managed = dict(boot.managed)
+    ledger = LoopLedger()
     reports: list[OrderTickReport] = []
     n = 0
     while max_ticks is None or n < max_ticks:
@@ -1005,6 +1519,7 @@ def run_order_loop(
                 data_quality_status=data_quality_status,
                 alert=alert,
                 now=now_fn(),
+                ledger=ledger,
             )
         )
         n += 1
