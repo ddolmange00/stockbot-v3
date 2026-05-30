@@ -1,7 +1,7 @@
 """Time utilities — timezone-aware helpers."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 # A market's "trading date" is its CALENDAR date in the exchange's local timezone, not UTC.
@@ -11,6 +11,17 @@ MARKET_TIMEZONES: dict[str, str] = {
     "KR": "Asia/Seoul",
     "US": "America/New_York",
 }
+
+# KRX regular-market session in Asia/Seoul (한국거래소 정규시장 매매거래시간):
+#   08:30-09:00  opening call auction (장 시작 동시호가)
+#   09:00-15:20  CONTINUOUS competitive matching (접속매매)   <- the entry window
+#   15:20-15:30  closing call auction (장 마감 동시호가)
+#   15:30        regular session close
+# Source: KRX official trading-hours regulation. New entries are gated to the continuous
+# window; the single-price pre-open and closing auctions are excluded (an entry into a
+# single-price auction has no continuous-fill semantics).
+_KR_CONTINUOUS_OPEN: time = time(9, 0)
+_KR_CONTINUOUS_CLOSE: time = time(15, 20)
 
 
 def utc_now() -> datetime:
@@ -38,6 +49,32 @@ def market_trading_date(market: str, dt: datetime | None = None) -> str:
     tz = ZoneInfo(MARKET_TIMEZONES[market])
     base = dt if dt is not None else utc_now()
     return base.astimezone(tz).strftime("%Y-%m-%d")
+
+
+def is_kr_continuous_session(dt: datetime | None = None) -> bool:
+    """True if `dt` is within KRX continuous trading (Mon-Fri, 09:00-15:20 KST).
+
+    ENTRY GATE ONLY. New entries are placed only during continuous competitive matching;
+    the pre-open (08:30-09:00) and closing (15:20-15:30) single-price call auctions are
+    excluded. Exits must NEVER be time-gated by this — a protective (synthetic) stop has
+    to act regardless of session (the loop's EXIT-always-allowed invariant) — so the loop
+    applies this predicate to entries only.
+
+    `dt` defaults to now (UTC); if given it must be timezone-aware (a UTC instant is
+    converted to KST first). A naive datetime raises rather than guessing a zone — an
+    order gate must not run on an ambiguous wall clock.
+
+    PUBLIC HOLIDAYS are NOT handled here (no exchange calendar): on a KRX holiday the
+    broker rejects the order and the data-staleness gate halts entries. This predicate
+    only excludes weekends and out-of-window times.
+    """
+    if dt is not None and dt.tzinfo is None:
+        raise ValueError("is_kr_continuous_session requires a timezone-aware datetime")
+    base = dt if dt is not None else utc_now()
+    local = base.astimezone(ZoneInfo(MARKET_TIMEZONES["KR"]))
+    if local.weekday() >= 5:  # Saturday (5) / Sunday (6): no session
+        return False
+    return _KR_CONTINUOUS_OPEN <= local.time() < _KR_CONTINUOUS_CLOSE
 
 
 def is_expired(expires_at_iso: str) -> bool:
