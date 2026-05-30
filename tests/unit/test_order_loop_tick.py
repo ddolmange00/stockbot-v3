@@ -1,0 +1,391 @@
+"""Tests for the order-loop per-tick cycle (order_tick A-I) + driver (Phase 5D-2b-3, S4b).
+
+Drives order_tick / run_order_loop against the same MockTransport KIS paper endpoints the
+observe loop uses (token / balance / price / orderbook), with ENABLE_TRADING=true so the
+gated OrderRuntime constructs. The defining property under test is the SUBMISSION STUB:
+order_tick computes and records what it would submit (entry would_trigger, exit would_exit)
+but submits NO order and mutates NO position — orders_submitted is a structural 0. Also
+covered: the synthetic-stop manage dry-run, the continuous-session entry gate, kill/blocked/
+external gating, and the driver's per-tick kill-switch re-read + clean-return-under-supervise.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import httpx
+
+from common.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from common.utils.env_loader import Settings
+from v3_trader.execution.kis_order_records import Holding
+from v3_trader.position.models import Position, PositionAction, PositionState
+from v3_trader.runtime.live_boot import build_live_runtime
+from v3_trader.runtime.order_loop import (
+    boot_rehydrate_or_halt,
+    build_order_runtime,
+    order_tick,
+    run_order_loop,
+)
+from v3_trader.runtime.position_store import RuntimeState
+from v3_trader.runtime.supervisor import supervise
+
+PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+NOW = "2026-05-30T06:00:00+00:00"
+ACCT = "12345678"
+BINGGRAE = "005180"
+
+# 2026-05-29 is a Friday; 14:00 KST = 05:00 UTC -> inside the continuous session.
+_FRI_MIDDAY = datetime(2026, 5, 29, 5, 0, tzinfo=UTC)
+# 2026-05-30 is a Saturday -> outside any session.
+_SAT_MIDDAY = datetime(2026, 5, 30, 5, 0, tzinfo=UTC)
+
+
+def _price_body(price: float) -> dict:
+    return {
+        "rt_cd": "0",
+        "output": {
+            "stck_prpr": str(int(price)),
+            "wghn_avrg_stck_prc": str(int(price)),
+            "stck_hgpr": str(int(price + 1000)),
+            "stck_lwpr": str(int(price - 1000)),
+            "acml_vol": "1000000",
+        },
+    }
+
+
+def _balance_row(symbol: str, qty: int, avg: float = 70000.0) -> dict[str, str]:
+    return {
+        "pdno": symbol,
+        "hldg_qty": str(qty),
+        "pchs_avg_pric": str(int(avg)),
+        "prpr": str(int(avg)),
+        "ord_psbl_qty": str(qty),
+    }
+
+
+def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
+    return Settings(
+        {
+            "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+            "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
+            "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
+            "ENABLE_TRADING": enable_trading,
+            "SHARED_STATE_DIR": str(tmp_path / "state"),
+            "SHARED_LOG_DIR": str(tmp_path / "logs"),
+        },
+        "test",
+    )
+
+
+def _router(*, balance_rows=(), price: float | None = None) -> httpx.MockTransport:
+    """price: a single live price returned for every inquire-price (None -> empty output =
+    no snapshot). Tests drive one symbol's price at a time, mirroring the observe harness."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        if "inquire-balance" in path:
+            return httpx.Response(
+                200, json={"rt_cd": "0", "output1": list(balance_rows), "output2": []}
+            )
+        if "inquire-price" in path:
+            if price is None:
+                return httpx.Response(200, json={"rt_cd": "0", "output": {}})
+            return httpx.Response(200, json=_price_body(price))
+        if "inquire-asking-price" in path:
+            if price is None:
+                return httpx.Response(200, json={"rt_cd": "0", "output1": {}})
+            return httpx.Response(
+                200,
+                json={"rt_cd": "0",
+                      "output1": {"bidp1": str(int(price - 50)), "askp1": str(int(price + 50))}},
+            )
+        return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "?"})  # pragma: no cover
+
+    return httpx.MockTransport(handler)
+
+
+def _rt(tmp_path, *, balance_rows=(), price=None, enable_trading="true"):
+    http = httpx.Client(transport=_router(balance_rows=balance_rows, price=price))
+    runtime = build_live_runtime(
+        _settings(tmp_path, enable_trading=enable_trading),
+        now_iso=NOW, nonce="ab12", http=http,
+    )
+    return runtime, build_order_runtime(runtime)
+
+
+def _h(symbol: str, qty: int, avg: float = 70000.0) -> Holding:
+    return Holding(symbol=symbol, qty=qty, avg_price=avg, current_price=avg)
+
+
+def _position(symbol="005930", qty=10, *, entry=70000.0, stop=69000.0) -> Position:
+    return Position(
+        run_id="paper-20260530T0600Z-ab12",
+        symbol=symbol,
+        entry_price=entry,
+        initial_stop=stop,
+        per_share_risk=entry - stop,
+        qty_initial=qty,
+        qty_open=qty,
+        current_stop=stop,
+        high_water_price=entry,
+        state=PositionState.INITIAL_RISK,
+    )
+
+
+def _candidate(symbol="000660", *, orb_high=72000.0) -> CandidateItem:
+    """INTRADAY_ORB candidate: orb_high below the live price makes the watcher fire IMMEDIATE;
+    above it leaves WATCH. rvol_confirm is the only activation gate (no live producer)."""
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=orb_high, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+    )
+
+
+# --------------------------- read path + structural no-order ---------------------------
+
+
+def test_tick_authenticates_and_submits_no_orders(tmp_path):
+    runtime, rt = _rt(tmp_path)
+    report = order_tick(runtime, rt, {}, now=_FRI_MIDDAY)
+    assert report.auth_ok is True
+    assert report.orders_submitted == 0
+    assert report.run_id == runtime.run_id
+
+
+def test_tick_external_holding_is_quarantined_from_entry(tmp_path):
+    """A manually-held symbol (빙그레) classifies external and the entry gate blocks it."""
+    runtime, rt = _rt(
+        tmp_path, balance_rows=[_balance_row(BINGGRAE, 1, avg=72600.0)], price=72600.0
+    )
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate(BINGGRAE)], now=_FRI_MIDDAY
+    )
+    assert BINGGRAE in report.ownership.external_symbols
+    gate = report.gate_decisions[BINGGRAE]
+    assert gate.allowed is False
+    assert "external_position" in gate.reasons
+
+
+def test_tick_quarantined_arg_blocks_entry(tmp_path):
+    """A boot-declared quarantine holds even on a tick whose balance lacks the symbol."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    report = order_tick(
+        runtime, rt, {},
+        candidates=[_candidate(BINGGRAE)],
+        quarantined=frozenset({BINGGRAE}),
+        now=_FRI_MIDDAY,
+    )
+    gate = report.gate_decisions[BINGGRAE]
+    assert gate.allowed is False
+    assert "external_position" in gate.reasons
+
+
+# --------------------------- F. synthetic-stop manage DRY-RUN ---------------------------
+
+
+def test_manage_dry_run_hold_does_not_exit(tmp_path):
+    # entry 70000, stop 69000 (R=1000), tp1 = 71000; price 70500 is above stop, below tp1 -> HOLD
+    runtime, rt = _rt(
+        tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0
+    )
+    managed = {"005930": _position("005930", 10)}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+    ev = report.manage_evals["005930"]
+    assert ev.priced is True
+    assert ev.action == PositionAction.HOLD.value
+    assert ev.would_exit is False
+    assert report.orders_submitted == 0
+
+
+def test_manage_dry_run_stop_hit_records_but_does_not_submit(tmp_path):
+    """price <= stop -> FULL_EXIT decision, but the SELL is STUBBED: no order, no mutation."""
+    runtime, rt = _rt(
+        tmp_path, balance_rows=[_balance_row("005930", 10)], price=68000.0
+    )
+    pos = _position("005930", 10)  # stop 69000
+    managed = {"005930": pos}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    ev = report.manage_evals["005930"]
+    assert ev.action == PositionAction.FULL_EXIT.value
+    assert ev.would_exit is True
+    # submission STUB: no order submitted AND the position is neither mutated nor removed
+    assert report.orders_submitted == 0
+    assert managed["005930"] is pos
+    assert "005930" in report.managed_symbols
+
+
+def test_manage_unpriced_surfaces_protection_gap(tmp_path):
+    """No snapshot -> the synthetic stop cannot be evaluated: priced=False, surfaced not hidden."""
+    runtime, rt = _rt(
+        tmp_path, balance_rows=[_balance_row("005930", 10)], price=None  # empty price output
+    )
+    managed = {"005930": _position("005930", 10)}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+    ev = report.manage_evals["005930"]
+    assert ev.priced is False
+    assert ev.would_exit is False
+    assert ev.reason == "unpriced_no_snapshot"
+
+
+# --------------------------- G. continuous-session entry gate ---------------------------
+
+
+def test_session_gate_open_during_continuous_session(tmp_path):
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], now=_FRI_MIDDAY
+    )
+    assert report.session_open is True
+
+
+def test_session_gate_closed_outside_session_blocks_entry(tmp_path):
+    """Weekend -> session closed -> the entry dry-run's gate is closed, would_trigger False."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate(orb_high=72000.0)], now=_SAT_MIDDAY
+    )
+    assert report.session_open is False
+    ev = report.entry_evals["000660"]
+    assert ev.gate_allowed is False
+    assert ev.would_trigger is False
+
+
+def test_kill_switch_blocks_entry(tmp_path):
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    report = order_tick(
+        runtime, rt, {},
+        candidates=[_candidate()],
+        kill_switch_active=True,
+        now=_FRI_MIDDAY,
+    )
+    gate = report.gate_decisions["000660"]
+    assert gate.allowed is False
+    assert "kill_switch_active" in gate.reasons
+
+
+# --------------------------- H. entry submission STUB (dry-run only) ---------------------------
+
+
+def test_entry_dry_run_recorded_with_no_order(tmp_path):
+    """A priced candidate gets an entry dry-run row; the watcher fires IMMEDIATE on the live
+    price, but no live RVOL producer -> not activated -> never would_trigger, and no order."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate(orb_high=72000.0)], now=_FRI_MIDDAY
+    )
+    row = report.entry_evals["000660"]
+    assert row.trigger_intent == "immediate"   # watcher fired on live price
+    assert row.activated is False              # no rvol producer -> rvol_confirm unmet
+    assert row.would_trigger is False
+    assert report.orders_submitted == 0
+
+
+def test_entry_dry_run_skipped_when_unpriced(tmp_path):
+    runtime, rt = _rt(tmp_path, price=None)  # candidate has no usable snapshot
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], now=_FRI_MIDDAY
+    )
+    assert report.snapshots["000660"] is None
+    assert "000660" not in report.entry_evals
+
+
+# --------------------------- redaction ---------------------------
+
+
+def test_tick_redacted_has_no_secrets(tmp_path):
+    runtime, rt = _rt(
+        tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0
+    )
+    report = order_tick(runtime, rt, {}, now=_FRI_MIDDAY)
+    blob = repr(report.redacted())
+    assert "s" * 180 not in blob   # no app secret
+    assert "k" * 36 not in blob    # no app key
+    assert ACCT not in blob        # no raw account number
+
+
+# --------------------------- run_order_loop driver ---------------------------
+
+
+def test_run_order_loop_bounded_and_no_orders(tmp_path):
+    runtime, rt = _rt(tmp_path)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    sleeps: list[float] = []
+    reports = run_order_loop(
+        runtime, rt, boot, max_ticks=3,
+        sleep_fn=sleeps.append, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert len(reports) == 3
+    assert sleeps == [5.0, 5.0]  # sleeps BETWEEN ticks, not after the last
+    assert all(r.orders_submitted == 0 for r in reports)
+
+
+def test_run_order_loop_rereads_kill_switch_each_tick(tmp_path):
+    """An externally-flipped kill switch is observed on the NEXT tick (read_active per tick)."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    ks = tmp_path / "kill_switch.json"
+    ks.write_text('{"active": false}')
+
+    def flip_on(_: float) -> None:
+        ks.write_text('{"active": true}')
+
+    reports = run_order_loop(
+        runtime, rt, boot,
+        candidates=[_candidate()],
+        kill_switch_path=ks,
+        max_ticks=2,
+        sleep_fn=flip_on,
+        now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert reports[0].gate_decisions["000660"].allowed is True   # kill off
+    assert reports[1].gate_decisions["000660"].allowed is False  # flipped mid-run
+    assert "kill_switch_active" in reports[1].gate_decisions["000660"].reasons
+
+
+def test_run_loop_manages_boot_adopted_position(tmp_path):
+    """A position re-adopted at boot flows into the loop's managed set and is dry-run-managed."""
+    runtime, rt = _rt(
+        tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0
+    )
+    rt.position_store.save(
+        RuntimeState(
+            positions={"005930": _position("005930", 10)},
+            declared_external=frozenset(),
+        )
+    )
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 10),))
+    reports = run_order_loop(
+        runtime, rt, boot, max_ticks=1,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert "005930" in reports[0].managed_symbols
+    assert reports[0].manage_evals["005930"].priced is True
+
+
+def test_run_order_loop_clean_return_under_supervise(tmp_path):
+    """A bounded loop returns cleanly -> supervise must NOT restart it (intentional stop)."""
+    runtime, rt = _rt(tmp_path)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    calls: list[int] = []
+
+    def target() -> None:
+        calls.append(1)
+        run_order_loop(
+            runtime, rt, boot, max_ticks=1,
+            sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+        )
+
+    rep = supervise(target, sleep_fn=lambda _: None)
+    assert rep.runs == 1
+    assert rep.halted is False
+    assert len(calls) == 1
