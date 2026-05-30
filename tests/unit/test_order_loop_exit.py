@@ -9,9 +9,10 @@ protective exit:
   * held BOT shares with no synthetic stop are detected (CRITICAL alert + block; no auto-flatten);
   * daily P&L is marked to market (realized + unrealized) for the entry RiskEngine + a loss alert.
 
-PARTIAL_EXIT (TP1/TP2 profit-taking) is surfaced but NOT executed (deferred to S6b). Live data
-stays structural-0 (NullIndicatorFeed never activates -> no entry -> no position -> no exit);
-these tests SEED positions / orders directly to exercise the paths live data never reaches.
+PARTIAL_EXIT (TP1/TP2 profit-taking) IS executed (S6b): the partial SELL submits and the stop/
+state advance in place at submit, the fill reduces the position. Live data stays structural-0
+(NullIndicatorFeed never activates -> no entry -> no position -> no exit); these tests SEED
+positions / orders directly to exercise the paths live data never reaches.
 """
 from __future__ import annotations
 
@@ -90,10 +91,19 @@ def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
     )
 
 
+def _ack_with_odno(seq: int) -> dict:
+    """A clean order-cash ack with a UNIQUE ODNO (KIS issues one per order). seq 0 == _ACK."""
+    return {
+        "rt_cd": "0", "msg_cd": "APBK0013",
+        "output": {"ODNO": f"{117057 + seq:010d}", "KRX_FWDG_ORD_ORGNO": "91252", "ORD_TMD": "121052"},
+    }
+
+
 def _router(*, holdings_box, price_box, order_response=None) -> httpx.MockTransport:
     """holdings_box / price_box are mutable {"rows": [...]} / {"price": float|None} so a tick can
     change the balance (simulate a fill) or the price between calls. order_response overrides the
-    order-cash body (default: a clean ack)."""
+    order-cash body (default: a clean ack with a unique ODNO per order)."""
+    order_seq = [0]
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -117,7 +127,11 @@ def _router(*, holdings_box, price_box, order_response=None) -> httpx.MockTransp
                       "output1": {"bidp1": str(int(price - 50)), "askp1": str(int(price + 50))}},
             )
         if "order-cash" in path:
-            return httpx.Response(200, json=order_response or _ACK)
+            if order_response is not None:
+                return httpx.Response(200, json=order_response)
+            ack = _ack_with_odno(order_seq[0])
+            order_seq[0] += 1
+            return httpx.Response(200, json=ack)
         return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "?"})  # pragma: no cover
 
     return httpx.MockTransport(handler)
@@ -214,19 +228,23 @@ def test_full_exit_submit_failure_marks_unknown(tmp_path):
     assert r2.exit_submissions[SYM].action == "skip_working"
 
 
-def test_partial_exit_is_surfaced_but_not_executed(tmp_path):
-    """TP1 hit -> PARTIAL_EXIT: would_exit is surfaced but S6 submits NO SELL and mutates nothing
-    (profit-taking execution + partial-merge is deferred to S6b)."""
+def test_partial_exit_submits_sell_and_advances_stop_state(tmp_path):
+    """S6b: TP1 hit -> PARTIAL_EXIT submits ONE market SELL for the partial exit_qty AND advances
+    the stop (breakeven) + state (TP1_LOCKED) IN PLACE at submit; the qty reduction is deferred to
+    the fill. (Raise-only stop + non-terminal state are safe to apply before the partial confirms.)"""
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71000.0)
-    pos = _position()  # entry 70000, R 1000 -> tp1 71000
+    pos = _position()  # entry 70000, R 1000 -> tp1 71000, tp1_fraction 0.4 -> exit_qty 4
     managed = {SYM: pos}
     report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
 
     ev = report.manage_evals[SYM]
     assert ev.action == PositionAction.PARTIAL_EXIT.value and ev.would_exit is True
-    assert report.exits_submitted == 0
-    assert SYM not in report.exit_submissions
-    assert managed[SYM] is pos  # not mutated
+    assert report.exits_submitted == 1
+    assert report.exit_submissions[SYM].action == "partial_exit"
+    assert report.exit_submissions[SYM].qty == 4               # the partial exit_qty, not the full 10
+    assert managed[SYM].current_stop == 70000.0                # stop raised to breakeven IN PLACE
+    assert managed[SYM].state == PositionState.TP1_LOCKED      # state advanced IN PLACE
+    assert managed[SYM].qty_open == 10                         # qty reduction DEFERRED to the fill
 
 
 # --------------------------- deferred SELL fill application (D'') ---------------------------
@@ -667,3 +685,58 @@ def test_exit_report_redacted_has_no_secrets(tmp_path):
     assert "exit_submissions" in report.redacted()
     assert "mtm" in report.redacted()
     assert "s" * 180 not in blob and "k" * 36 not in blob and ACCT not in blob
+
+
+def test_partial_exit_fill_reduces_position_and_realizes(tmp_path):
+    """S6b: a TP1 PARTIAL_EXIT SELL that fills reduces the position to qty_at_submit - exit_qty
+    (KEEPS managing the remainder) and books realized P&L for the partial qty exactly once."""
+    runtime, rt, hbox, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _position()}  # entry 70000, tp1 71000 -> exit_qty 4
+
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # submit TP1 SELL(4)
+    assert managed[SYM].qty_open == 10  # deferred
+    hbox["rows"] = [_balance_row(SYM, 6)]  # 4 sold (TP1 partial filled)
+    report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+
+    assert SYM in managed                       # still managed (partial, not closed)
+    assert managed[SYM].qty_open == 6           # reduced by the partial exit_qty
+    assert managed[SYM].state == PositionState.TP1_LOCKED
+    assert ledger.realized_pnl_krw == pytest.approx(4000.0)  # (71000-70000)*4, booked once
+    fr = report.exit_fills[0]
+    assert fr.closed is False and fr.realized_krw == pytest.approx(4000.0)
+
+
+def test_tp1_tp2_stop_ladder_end_to_end(tmp_path):
+    """S6b end-to-end: TP1 partial -> TP2 partial -> trail -> stop full-exit. Each ladder step
+    submits one SELL, the fill reduces the position + the next step proceeds, realized accumulates,
+    and the position finally pops. Verifies the deferred-PARTIAL state machine over many ticks."""
+    runtime, rt, hbox, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70000.0)
+    ledger = LoopLedger()
+    # entry 100k-scale: use the _position default (entry 70000, stop 69000 -> R 1000).
+    # tp1 = 71000 (exit 4), tp2 = 72000 (exit of remaining 6 * 0.5 = 3).
+    managed = {SYM: _position(qty=10)}
+
+    # TP1: price 71000 -> PARTIAL_EXIT(4)
+    pbox["price"] = 71000.0
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # submit TP1 SELL(4)
+    hbox["rows"] = [_balance_row(SYM, 6)]                               # 4 sold
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # apply -> qty 6, TP1_LOCKED
+    assert managed[SYM].qty_open == 6 and managed[SYM].state == PositionState.TP1_LOCKED
+
+    # TP2: price 72000 -> PARTIAL_EXIT(3) of the remaining 6
+    pbox["price"] = 72000.0
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # submit TP2 SELL(3)
+    hbox["rows"] = [_balance_row(SYM, 3)]                               # 3 more sold
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # apply -> qty 3, RUNNER
+    assert managed[SYM].qty_open == 3 and managed[SYM].state == PositionState.RUNNER
+
+    # stop: price drops to the trailed stop -> FULL_EXIT(3)
+    stop_now = managed[SYM].current_stop
+    pbox["price"] = stop_now - 100.0
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # submit FULL_EXIT SELL(3)
+    hbox["rows"] = []                                                   # all sold
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)    # apply -> pop
+
+    assert SYM not in managed                  # fully closed after the ladder
+    assert ledger.realized_pnl_krw > 0         # net profit across the ladder

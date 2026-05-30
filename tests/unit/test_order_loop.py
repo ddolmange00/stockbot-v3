@@ -156,16 +156,15 @@ def test_boot_reprotects_clamped_position(tmp_path):
     assert result.managed["005930"].qty_open == 4  # re-adopted, clamped to the balance
 
 
-def test_boot_reprotects_surplus_position(tmp_path):
-    # balance > managed (unexplained extra on a bot symbol) -> re-adopt at the PERSISTED qty
-    # (the extra is surfaced, not auto-managed) + block + surface.
+def test_boot_blocks_surplus_position_not_managed(tmp_path):
+    # balance > managed (unexplained extra) -> NOT auto-managed (anomalous); blocked + surfaced.
     rt = _order_runtime(tmp_path)
     rt.position_store.save(
         RuntimeState(positions={"005930": _position("005930", 10)}, declared_external=frozenset())
     )
     result = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 15),))
     assert "005930" in result.blocked_symbols
-    assert result.managed["005930"].qty_open == 10  # persisted qty (extra 5 not managed)
+    assert "005930" not in result.managed  # surplus is anomalous -> not re-adopted
 
 
 def test_boot_corrupt_store_propagates(tmp_path):

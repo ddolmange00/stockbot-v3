@@ -623,16 +623,21 @@ def test_clamp_survivor_reprotected_managed_clamped(tmp_path):
     assert report.naked_findings == ()             # managed -> protected, not naked
 
 
-def test_surplus_survivor_reprotected_at_persisted_qty(tmp_path):
-    """A surplus survivor is re-adopted at the PERSISTED qty (the unexplained extra is surfaced,
-    not auto-managed) and stays blocked."""
-    _, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 15)], price=70500.0)
+def test_surplus_survivor_not_managed_surfaced_naked(tmp_path):
+    """A surplus survivor (balance > managed = unexplained extra) is NOT auto-managed (anomalous);
+    it stays blocked and is surfaced as NAKED each tick for operator triage."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 15)], price=70500.0)
     pos = _position("005930", 10)  # managed 10 vs balance 15
     rt.position_store.save(RuntimeState(positions={"005930": pos}, declared_external=frozenset()))
 
     boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 15),))
-    assert boot.managed["005930"].qty_open == 10   # persisted qty (extra 5 not managed)
+    assert "005930" not in boot.managed            # anomalous -> not re-adopted
     assert "005930" in boot.blocked_symbols
+
+    report = order_tick(
+        runtime, rt, dict(boot.managed), boot_blocked=boot.blocked_symbols, now=_FRI_MIDDAY
+    )
+    assert [r.symbol for r in report.naked_findings] == ["005930"]  # surfaced naked, not silent
 
 
 def test_clamp_survivor_synthetic_stop_fires(tmp_path):

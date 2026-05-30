@@ -23,8 +23,10 @@ on an ENTER verdict, submits ONE market BUY; the fill lands LATER via reconcile 
 S6 wires the EXIT (symmetric, deferred-fill): when the synthetic stop fires (manage -> FULL_EXIT),
 ``_manage_position`` submits ONE market SELL and ``_apply_exit_fills`` reduces/closes the position
 when reconcile observes the balance reduction (the SELL price is sourced into the exit_context from
-the tick snapshot — CRITICAL #2). TRAIL/HOLD raise the stop in place; PARTIAL_EXIT (TP1/TP2
-profit-taking) is surfaced but NOT executed (deferred to S6b). ``_detect_naked`` surfaces held bot
+the tick snapshot — CRITICAL #2). TRAIL/HOLD raise the stop in place. S6b adds PARTIAL_EXIT (TP1/TP2
+profit-taking): the partial SELL submits, the stop-raise + state advance apply in place at submit
+(raise-only-safe before the partial confirms), and the deferred fill reduces the position to
+``qty_at_submit - exit_qty`` (KEEPS managing the remainder). ``_detect_naked`` surfaces held bot
 shares with no synthetic stop (CRITICAL alert + block; NO auto-flatten — operator decision), and
 ``_compute_mtm`` marks daily P&L (realized + unrealized) to the entry RiskEngine + a daily-loss
 alert (the kill switch is NOT auto-tripped). The cross-tick ``LoopLedger`` holds the resurrection
@@ -48,11 +50,10 @@ inquiry), so a restored sidecar would have no consumer (principle D, deferred no
 
 Boot reconcile buckets (from the S0 RehydratePlan):
   * re_adopt        -> resume management (synthetic stop re-armed by PositionManager.manage)
-  * clamp / surplus -> RE-ADOPT (clamp: clamped to the live balance; surplus: persisted qty) so
-                       the synthetic stop RE-ARMS on the bot-attributable shares, AND BLOCK new
-                       entries (operator triage). The surplus EXTRA is surfaced, not managed. Boot
-                       alerts on these survivors. (Risk Reviewer MAJOR-1: re-protection was
-                       deferred and the survivors silently bled — now closed.)
+  * clamp           -> RE-ADOPT clamped to the live balance so the synthetic stop RE-ARMS on the
+                       remaining bot shares, AND BLOCK new entries. (Risk Reviewer MAJOR-1.)
+  * surplus         -> NOT re-adopted (anomalous extra shares the bot cannot attribute): BLOCK +
+                       surface as NAKED each tick for operator triage. Boot alerts on both.
   * quarantine_ext  -> declared-external (e.g. 빙그레): never auto-managed, never halted on.
   * drop            -> balance flat: the position is gone, discard.
   * halt_unattrib   -> HALT (OrderLoopHalt): unknown held inventory, operator must triage.
@@ -296,16 +297,15 @@ def boot_rehydrate_or_halt(
     BalanceParseError on an unusable purchase price propagates — never a fabricated cost
     basis).
 
-    CLAMP/SURPLUS RE-PROTECTION (Risk Reviewer MAJOR-1 follow-up): a clamp/surplus survivor is
-    bot-attributable inventory (the persisted position is the bot's), so it is RE-ADOPTED as a
-    managed position — the synthetic stop re-arms and the remaining shares are protected, never
-    left to bleed. A clamp survivor (shares sold from under us) is clamped to the LIVE balance qty;
-    a surplus survivor keeps the persisted qty (the unexplained EXTRA is NOT auto-managed — it is
-    surfaced and stays blocked, since the bot must not manage shares it cannot attribute). Both
-    survivors STAY in ``blocked_symbols`` (no new entries on an anomalous position) and are alerted
-    at boot by ``run_order_loop``. (Earlier this re-protection was deferred and the survivors were
-    only blocked — they had no synthetic stop AND mis-classified EXTERNAL on the running loop,
-    silently bleeding; that was the MAJOR-1 hole.)
+    CLAMP RE-PROTECTION (Risk Reviewer MAJOR-1 follow-up): a CLAMP survivor (balance < managed —
+    shares sold from under us) is bot-attributable inventory whose REMAINING shares are clearly the
+    bot's, so it is RE-ADOPTED clamped to the live balance qty — the synthetic stop re-arms and the
+    remainder is protected, never left to bleed. A SURPLUS survivor (balance > managed — extra
+    unexplained shares) is the OPPOSITE: more shares than the bot's record, an anomaly we refuse to
+    auto-manage (its holding != the position qty would also break the deferred-fill accounting). It
+    is NOT re-adopted — it stays blocked and is surfaced as NAKED each tick (bot_owned, no managed
+    Position) for operator triage. Both clamp + surplus stay in ``blocked_symbols`` (no new entries)
+    and are alerted at boot by ``run_order_loop``.
     """
     state = rt.position_store.load()  # StateStoreError on corrupt/wrong-version (fail-loud)
     live_holdings = holdings if holdings is not None else tuple(rt.observe.client.get_balance())
@@ -318,13 +318,10 @@ def boot_rehydrate_or_halt(
         )
 
     managed = {p.symbol: p for p in plan.re_adopt}
-    # Re-adopt clamp survivors CLAMPED to the live balance (the shares that remain are protected);
-    # re-adopt surplus survivors at the persisted qty (the extra is surfaced, not managed). Both
-    # are also BLOCKED below — protected, but no new risk added on an anomalous symbol.
+    # Re-adopt CLAMP survivors clamped to the live balance (remaining bot shares -> protected). A
+    # surplus survivor is NOT re-adopted (anomalous extra; surfaced as naked + blocked below).
     for sym, balance_qty in plan.clamp_and_block:
         managed[sym] = replace(state.positions[sym], qty_open=balance_qty)
-    for sym, _balance_qty in plan.surplus_block:
-        managed[sym] = state.positions[sym]
     blocked = frozenset(sym for sym, _ in plan.clamp_and_block) | frozenset(
         sym for sym, _ in plan.surplus_block
     )
@@ -648,8 +645,9 @@ def _manage_position(
         mutated here; ``_apply_exit_fills`` reduces/closes it when reconcile observes the fill).
         A SELL already working on the symbol -> skip (no double-exit). EXIT is NEVER gated by
         kill/session — a synthetic stop must be free to fire (entry_gate's EXIT-always-allowed).
-      * PARTIAL_EXIT (TP1/TP2) -> NOT executed in S6 (profit-taking is deferred to S6b);
-        surfaced via ``would_exit`` so the partial-merge slice has it, but no SELL, no mutation.
+      * PARTIAL_EXIT (TP1/TP2, S6b) -> submit a market SELL for the partial exit_qty (working-SELL
+        guarded) and apply the stop-raise + state advance IN PLACE at submit (raise-only-safe);
+        the deferred fill reduces qty to qty_at_submit - exit_qty and keeps managing the remainder.
       * HOLD / TRAIL / TIGHTEN_SL -> apply the stop/high-water/state update IN PLACE. These only
         raise the synthetic stop (raise-only, validated by Position.__post_init__) or advance the
         high-water — safe to apply immediately, no broker order. This is the synthetic stop
@@ -677,13 +675,36 @@ def _manage_position(
                 reason="exit SELL already working on symbol",
             )
         submission = _submit_market_sell(
-            runtime, rt, position, sell_qty_at_submit, reason=result.reason, alert=alert
+            runtime, rt, position, sell_qty_at_submit,
+            sell_qty=position.qty_open, reason=result.reason, alert=alert,
         )
         return eval_row, submission
 
     if result.action is PositionAction.PARTIAL_EXIT:
-        # TP profit-taking is S6b — surface would_exit, submit nothing, mutate nothing.
-        return eval_row, None
+        # S6b — TP1/TP2 profit-taking. Submit a market SELL for the PARTIAL exit_qty (the deferred
+        # fill reduces the position to qty_at_submit - filled, not to 0). A SELL already working
+        # on the symbol -> skip (one ladder step at a time; no double-sell). Apply the stop-raise +
+        # state advance IN PLACE NOW (raise-only-safe + non-terminal): they make the synthetic stop
+        # TIGHTER regardless of whether the partial fills, so a rejected partial leaves the
+        # remainder MORE protected, never less. The qty reduction is deferred to the fill (D'').
+        if has_working_sell:
+            return eval_row, ExitSubmissionRow(
+                symbol=position.symbol, submitted=False, action="skip_working",
+                reason="exit SELL already working on symbol",
+            )
+        managed[position.symbol] = replace(
+            position,
+            current_stop=result.new_stop_loss,
+            high_water_price=result.new_high_water,
+            state=result.new_state,
+            # qty_open is NOT reduced here — the deferred fill (D'') reduces it when the SELL lands.
+        )
+        submission = _submit_market_sell(
+            runtime, rt, position, sell_qty_at_submit,
+            sell_qty=result.exit_qty, reason=result.reason,
+            action="partial_exit", alert=alert,
+        )
+        return eval_row, submission
 
     # HOLD / TRAIL / TIGHTEN_SL — apply the synthetic-stop update in place (raise-only safe;
     # new_qty_open == qty_open for a non-exit so no inventory change). Construction re-validates.
@@ -703,30 +724,32 @@ def _submit_market_sell(
     position: Position,
     qty_at_submit: int,
     *,
+    sell_qty: int,
     reason: str,
     action: str = "full_exit",
     alert: Callable[[str], None] | None = None,
 ) -> ExitSubmissionRow:
-    """Register, submit, and ack ONE market SELL that flattens a managed position.
+    """Register, submit, and ack ONE market SELL reducing a managed position by ``sell_qty``.
 
-    ``action`` labels WHY the exit fired on the report row: ``"full_exit"`` (the synthetic stop
-    confirmed price <= stop) or ``"stale_protective_exit"`` (the data-gap backstop — blind near
-    the stop for too long). Both flatten the full open qty via the identical deferred path.
+    ``sell_qty`` is the SELL order qty: the FULL open position for a ``full_exit`` /
+    ``stale_protective_exit``, or the partial ``exit_qty`` for a TP1/TP2 ``partial_exit`` (S6b).
+    ``action`` labels WHY the exit fired on the report row (full_exit / stale_protective_exit /
+    partial_exit). ``qty_at_submit`` is the bot-attributable HOLDING baseline the exit-view
+    reduction is measured against (= the position size on the symbol at submit, holding == position
+    qty under the no-mix assumption); ``_apply_exit_fills`` uses it to compute the post-fill
+    position size, so for a partial the position closes to (qty_at_submit - filled), not to 0.
 
-    Mirrors ``_submit_market_buy``: OSM register (CREATED) -> submit (PENDING_SUBMIT) -> sidecar
-    register_intent (SELL: qty_at_submit = the bot-attributable holding baseline the exit-view
-    reduction is measured against; NO EntryDecision drives an exit) -> order_client.submit_sell ->
-    on ack: OSM acknowledge + sidecar attach_ack (ODNO for cancel). The fill lands LATER via
-    reconcile; ``_apply_exit_fills`` reduces/closes the Position then.
+    Mirrors ``_submit_market_buy``: OSM register -> submit -> sidecar register_intent (SELL, NO
+    EntryDecision) -> order_client.submit_sell -> on ack: OSM acknowledge + sidecar attach_ack.
+    The fill lands LATER via reconcile; ``_apply_exit_fills`` reduces/closes the Position then.
 
     Submit-failure contract (MAJOR-2): a KisApiError does NOT prove the SELL was rejected — KIS
     may have accepted it. We mark the OSM SELL UNKNOWN (BLOCKING) and let reconcile resolve it
     against broker truth; we never assume "still fully held" (would risk re-submitting and
-    over-selling) NOR "already flat" (would risk dropping a still-open position). The order_qty
-    is the full open position (the FULL_EXIT flattens it).
+    over-selling) NOR "already flat" (would risk dropping a still-open position).
     """
     symbol = position.symbol
-    qty = position.qty_open
+    qty = sell_qty
     # run_id + symbol + "exit" + timestamp + nonce (Risk Reviewer MINOR-2: the nonce removes the
     # same-second collision risk; the "exit" infix keeps a SELL id distinct from a same-tick BUY).
     order_id = f"{runtime.run_id}:{symbol}:exit:{utc_now_iso()}:{secrets.token_hex(2)}"
@@ -854,6 +877,7 @@ def _stale_protection(
         )
     submission = _submit_market_sell(
         runtime, rt, position, sell_qty_at_submit,
+        sell_qty=position.qty_open,
         reason=f"stale_blind_near_stop:{detail}", action="stale_protective_exit", alert=alert,
     )
     return replace(gap_row, reason="stale_protective_exit"), submission
@@ -1032,44 +1056,59 @@ def _apply_exit_fills(
 ) -> tuple[ExitFillRow, ...]:
     """Apply SELL fills the reconcile sweep just recorded to their managed positions (D'').
 
-    The deferred-fill mirror of :func:`_build_position_on_fill`, for exits. After reconcile
-    moves a working SELL toward FILLED (recording avg_fill_price + cum_filled_qty), this reduces
-    the matching Position by the filled qty:
+    The deferred-fill mirror of :func:`_build_position_on_fill`, for exits. After reconcile moves a
+    working SELL toward FILLED, this reduces the matching Position. The post-fill position size is
+    the SELL's ``qty_at_submit`` (the bot-attributable holding baseline = position qty at submit)
+    minus what the SELL has sold so far (``cum_filled_qty``) — NOT the SELL's own open_qty, which
+    is only the position remainder for a FULL_EXIT. A FULL_EXIT reaches 0 (pop); a TP1/TP2
+    PARTIAL_EXIT reaches ``qty_at_submit - exit_qty > 0`` and KEEPS managing (its stop-raise +
+    state advance were applied in place at submit by ``_manage_position``).
 
-      * FULLY filled (``open_qty`` == 0) -> realize P&L ((avg_fill - entry) * qty) into the
-        ledger and POP the position. ``exited_order_ids`` makes this happen EXACTLY ONCE — a
-        FILLED SELL stays in ``all_orders()`` forever, so without the guard a re-entry on the
-        same symbol would be wrongly re-closed by the stale terminal SELL.
-      * PARTIALLY filled -> reduce ``qty_open`` to the unsold remainder and keep managing it
-        (the synthetic stop stays active on the remainder; realized is booked only on completion).
+      * SELL FILLED (the order itself fully executed) -> realize P&L ((avg_fill - entry) * cum)
+        ONCE (``exited_order_ids`` guards re-realize / re-close across a same-symbol re-entry), then
+        POP (full exit, new size <= 0) or REDUCE + keep (partial exit, new size > 0).
+      * SELL PARTIALLY_FILLED (still working) -> reduce the position to the new size incrementally
+        (idempotent: recomputed from cum), realize only on completion.
 
-    Only the bot's own SELLs are here (the loop submits them); external symbols never get a SELL.
-    A FILLED SELL whose symbol is no longer managed is benign (already popped) — skipped via the
-    once-only guard. A FILLED SELL with no usable avg_fill_price should be impossible
-    (record_fill enforces > 0); if it ever occurs we POP (the shares are gone per broker truth)
-    but book 0 realized and alert, rather than fabricating a price.
+    A working SELL with no sidecar is a wiring bug (the loop registers one at submit) — surfaced,
+    never guessed past. A FILLED SELL with no usable avg_fill_price (should be impossible —
+    record_fill enforces > 0) applies the reduction but books 0 realized + alerts, never fabricates.
+    A FILLED SELL whose symbol is no longer managed is benign (already applied) — once-only guard.
     """
     rows: list[ExitFillRow] = []
     for record in rt.observe.osm.all_orders():
         if record.side is not Side.SELL:
             continue
         if record.order_id in ledger.exited_order_ids:
-            continue  # already fully applied (realize + pop happened once)
+            continue  # already fully applied (realize + final reduce/pop happened once)
         if record.state not in (OrderState.FILLED, OrderState.PARTIALLY_FILLED):
             continue  # no fill yet (working / rejected / cancelled handled by reconcile)
         position = managed.get(record.symbol)
         if position is None:
-            # SELL filled but nothing managed on the symbol — already closed on an earlier tick,
-            # or an exit whose position never existed. Benign: the once-only guard stops re-work.
+            # SELL filled but nothing managed — already applied on an earlier tick. Benign.
             if record.state is OrderState.FILLED:
                 ledger.exited_order_ids.add(record.order_id)
             continue
-        remaining = record.open_qty  # order_qty - cum_filled_qty
-        filled = record.cum_filled_qty
+        sidecar = rt.sidecar.get(record.order_id)
+        if sidecar is None:
+            # A SELL the loop submitted MUST have a sidecar (the qty_at_submit baseline). Its
+            # absence is a wiring bug — surface, never guess the post-fill position size.
+            log.critical(
+                "exit_fill_no_sidecar",
+                extra={"order_id": record.order_id, "symbol": record.symbol},
+            )
+            if alert is not None:
+                alert(
+                    f"SELL {record.order_id} ({record.symbol}) has no sidecar; cannot apply its "
+                    f"fill (qty_at_submit baseline missing) — operator triage"
+                )
+            continue
+        cum = record.cum_filled_qty
         price = record.avg_fill_price
-        if remaining <= 0:  # FULL fill complete -> realize + pop
+        new_position_qty = sidecar.qty_at_submit - cum  # position size after this SELL's fills
+        if record.state is OrderState.FILLED:  # the SELL order itself fully executed
             if price is not None and math.isfinite(price) and price > 0:
-                realized = (price - position.entry_price) * filled
+                realized = (price - position.entry_price) * cum
             else:
                 realized = 0.0
                 log.critical(
@@ -1078,28 +1117,41 @@ def _apply_exit_fills(
                 )
                 if alert is not None:
                     alert(
-                        f"FILLED SELL {record.symbol} has no usable avg_fill_price; popping "
-                        f"position (shares gone per broker) but booking 0 realized"
+                        f"FILLED SELL {record.symbol} has no usable avg_fill_price; applying the "
+                        f"reduction (shares gone per broker) but booking 0 realized"
                     )
             ledger.realized_pnl_krw += realized
             ledger.exited_order_ids.add(record.order_id)
-            managed.pop(record.symbol, None)
-            log.info(
-                "exit_fill_closed",
-                extra={"symbol": record.symbol, "qty": filled,
-                       "fill_price": price, "realized_krw": realized},
-            )
-            rows.append(ExitFillRow(
-                symbol=record.symbol, osm_order_id=record.order_id, closed=True,
-                filled_qty=filled, fill_price=price if price is not None else 0.0,
-                realized_krw=realized, new_qty_open=0,
-            ))
-        else:  # PARTIAL fill of a FULL_EXIT -> reduce, keep managing the remainder
-            managed[record.symbol] = replace(position, qty_open=remaining)
+            if new_position_qty <= 0:  # FULL exit complete -> pop
+                managed.pop(record.symbol, None)
+                log.info(
+                    "exit_fill_closed",
+                    extra={"symbol": record.symbol, "qty": cum,
+                           "fill_price": price, "realized_krw": realized},
+                )
+                rows.append(ExitFillRow(
+                    symbol=record.symbol, osm_order_id=record.order_id, closed=True,
+                    filled_qty=cum, fill_price=price if price is not None else 0.0,
+                    realized_krw=realized, new_qty_open=0,
+                ))
+            else:  # PARTIAL exit (TP1/TP2) complete -> reduce + keep (stop/state advanced at submit)
+                managed[record.symbol] = replace(position, qty_open=new_position_qty)
+                log.info(
+                    "exit_fill_partial_done",
+                    extra={"symbol": record.symbol, "qty": cum, "fill_price": price,
+                           "realized_krw": realized, "new_qty": new_position_qty},
+                )
+                rows.append(ExitFillRow(
+                    symbol=record.symbol, osm_order_id=record.order_id, closed=False,
+                    filled_qty=cum, fill_price=price if price is not None else 0.0,
+                    realized_krw=realized, new_qty_open=new_position_qty,
+                ))
+        else:  # PARTIALLY_FILLED (SELL still working) -> reduce incrementally, realize on completion
+            managed[record.symbol] = replace(position, qty_open=new_position_qty)
             rows.append(ExitFillRow(
                 symbol=record.symbol, osm_order_id=record.order_id, closed=False,
-                filled_qty=filled, fill_price=price if price is not None else 0.0,
-                realized_krw=0.0, new_qty_open=remaining,
+                filled_qty=cum, fill_price=price if price is not None else 0.0,
+                realized_krw=0.0, new_qty_open=new_position_qty,
             ))
     return tuple(rows)
 
@@ -1421,7 +1473,7 @@ def order_tick(
       * (naked) detect held bot shares with NO synthetic stop -> CRITICAL alert + block (no auto-flatten);
       * (F)  manage each position and EXECUTE the protective branch: a PRICED position runs the
              synthetic stop (FULL_EXIT submits ONE deferred market SELL, TRAIL/HOLD raise the stop
-             in place, PARTIAL_EXIT surfaced only [S6b]); an UNPRICED position runs the DATA-GAP
+             in place, PARTIAL_EXIT [S6b] submits a partial SELL + advances stop/state); an UNPRICED position runs the DATA-GAP
              backstop (``_stale_protection``: preemptively flatten if blind for ``stale_protection``
              .ticks near the stop — the synthetic stop's failure-mode guard);
       * (MTM) mark-to-market daily P&L (realized + unrealized) -> the entry RiskEngine + daily-loss
@@ -1527,7 +1579,7 @@ def order_tick(
 
     # F. MANAGE + EXECUTE — run the synthetic stop and ACT. A PRICED position goes through
     #    _manage_position (FULL_EXIT submits a deferred SELL, TRAIL/HOLD raise the stop in place,
-    #    PARTIAL_EXIT surfaced only [S6b]); an UNPRICED position goes through _stale_protection (the
+    #    PARTIAL_EXIT [S6b] submits a partial SELL + advances stop/state); an UNPRICED position goes through _stale_protection (the
     #    data-gap backstop: preemptively flatten if blind too long while near the stop). The
     #    per-symbol staleness/last-price is tracked in the ledger across ticks. EXIT is NOT
     #    session/kill-gated. The SELL's qty_at_submit baseline is the bot-attributable holding
