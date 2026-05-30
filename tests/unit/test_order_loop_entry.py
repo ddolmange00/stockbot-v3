@@ -1,0 +1,400 @@
+"""Tests for S5 entry submission (Phase 5D-2b-3, S5).
+
+S4b STUBBED entry submission (computed would_trigger, submitted nothing). S5 wires the real
+path: a would_trigger candidate runs activation -> watcher -> sizing -> risk -> decide and, on
+an ENTER verdict, submits ONE market BUY. The KIS fill lands LATER via reconcile and becomes a
+managed Position (deferred-fill).
+
+The defining property — structural 0 orders on live data — is preserved by the IndicatorFeed:
+the live feed is NullIndicatorFeed (rvol/atr -> 0 -> never activated / never sizable), so these
+tests INJECT a stub IndicatorFeed (rvol 2.0 >= the 1.5 cold-start CONFIRMED bar, atr 1000) to
+exercise the submission path that live data structurally never reaches.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import httpx
+
+from common.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from common.utils.env_loader import Settings
+from v3_trader.execution.order_state_machine import OrderState
+from v3_trader.execution.paper_broker import OrderType, Side
+from v3_trader.feed.replay_feed import NullIndicatorFeed
+from v3_trader.position.models import Position, PositionState
+from v3_trader.runtime.live_boot import build_live_runtime
+from v3_trader.runtime.order_loop import (
+    _build_position_on_fill,
+    _synthesize_fill,
+    build_order_runtime,
+    order_tick,
+)
+
+PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+NOW = "2026-05-30T06:00:00+00:00"
+ACCT = "12345678"
+TARGET = "000660"
+_EQUITY = 10_000_000.0
+
+# 2026-05-29 is a Friday; 14:00 KST = 05:00 UTC -> inside the continuous session.
+_FRI_MIDDAY = datetime(2026, 5, 29, 5, 0, tzinfo=UTC)
+
+# A clean KIS order-cash ack (ODNO + KRX_FWDG_ORD_ORGNO present) and a rejection (rt_cd != 0).
+_ACK = {
+    "rt_cd": "0", "msg_cd": "APBK0013",
+    "output": {"ODNO": "0000117057", "KRX_FWDG_ORD_ORGNO": "91252", "ORD_TMD": "121052"},
+}
+_REJECT = {"rt_cd": "1", "msg_cd": "40610000", "msg1": "주문이 거부되었습니다"}
+
+
+class _StubIndicators:
+    """Inject live rvol/atr. NullIndicatorFeed (-> 0) keeps the submission path dead; a real
+    rvol 2.0 (>= 1.5 cold-start high -> CONFIRMED -> rvol_confirm PASS) activates and a real atr
+    makes sizing sizable, so the ENTER path becomes reachable."""
+
+    def __init__(self, rvol: float | None = 2.0, atr: float | None = 1000.0) -> None:
+        self._rvol, self._atr = rvol, atr
+
+    def get_rvol(self, symbol: str) -> float | None:
+        return self._rvol
+
+    def get_atr(self, symbol: str) -> float | None:
+        return self._atr
+
+
+def _price_body(price: float) -> dict:
+    return {
+        "rt_cd": "0",
+        "output": {
+            "stck_prpr": str(int(price)),
+            "wghn_avrg_stck_prc": str(int(price)),
+            "stck_hgpr": str(int(price + 1000)),
+            "stck_lwpr": str(int(price - 1000)),
+            "acml_vol": "1000000",
+        },
+    }
+
+
+def _balance_row(symbol: str, qty: int, avg: float = 72600.0) -> dict[str, str]:
+    return {
+        "pdno": symbol,
+        "hldg_qty": str(qty),
+        "pchs_avg_pric": str(int(avg)),
+        "prpr": str(int(avg)),
+        "ord_psbl_qty": str(qty),
+    }
+
+
+def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
+    return Settings(
+        {
+            "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+            "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
+            "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
+            "ENABLE_TRADING": enable_trading,
+            "SHARED_STATE_DIR": str(tmp_path / "state"),
+            "SHARED_LOG_DIR": str(tmp_path / "logs"),
+        },
+        "test",
+    )
+
+
+def _router(*, holdings_box, price=None, order_response=None) -> httpx.MockTransport:
+    """holdings_box is a mutable {"rows": [...]} so a simulated fill can appear on the NEXT
+    balance poll (deferred-fill). order_response overrides the order-cash body (default ack)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        if "inquire-balance" in path:
+            return httpx.Response(
+                200, json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": []}
+            )
+        if "inquire-price" in path:
+            if price is None:
+                return httpx.Response(200, json={"rt_cd": "0", "output": {}})
+            return httpx.Response(200, json=_price_body(price))
+        if "inquire-asking-price" in path:
+            if price is None:
+                return httpx.Response(200, json={"rt_cd": "0", "output1": {}})
+            return httpx.Response(
+                200,
+                json={"rt_cd": "0",
+                      "output1": {"bidp1": str(int(price - 50)), "askp1": str(int(price + 50))}},
+            )
+        if "order-cash" in path:
+            return httpx.Response(200, json=order_response or _ACK)
+        return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "?"})  # pragma: no cover
+
+    return httpx.MockTransport(handler)
+
+
+def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_response=None):
+    box = holdings_box if holdings_box is not None else {"rows": []}
+    http = httpx.Client(
+        transport=_router(holdings_box=box, price=price, order_response=order_response)
+    )
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators())
+    return runtime, rt, box
+
+
+def _candidate(symbol: str = TARGET, *, orb_high: float = 72000.0) -> CandidateItem:
+    """INTRADAY_ORB candidate: orb_high below the live price (72600) makes the watcher fire
+    IMMEDIATE. rvol_confirm is the only activation gate."""
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=orb_high, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+    )
+
+
+def _position(symbol=TARGET, qty=10, *, entry=72600.0, stop=71000.0) -> Position:
+    return Position(
+        run_id="paper-20260530T0600Z-ab12", symbol=symbol, entry_price=entry,
+        initial_stop=stop, per_share_risk=entry - stop, qty_initial=qty, qty_open=qty,
+        current_stop=stop, high_water_price=entry, state=PositionState.INITIAL_RISK,
+    )
+
+
+# --------------------------- structural-0 invariant (live feed) ---------------------------
+
+
+def test_null_indicator_feed_submits_no_order(tmp_path):
+    """The live default (NullIndicatorFeed -> rvol/atr 0): activation never activates, so
+    would_trigger is False and nothing is submitted — the structural-0 guarantee."""
+    runtime, rt, _ = _rt(tmp_path, indicators=NullIndicatorFeed())
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert report.entry_evals[TARGET].activated is False
+    assert report.entry_evals[TARGET].would_trigger is False
+    assert report.orders_submitted == 0
+    assert TARGET not in report.submissions
+
+
+# --------------------------- entry submission (stub indicators) ---------------------------
+
+
+def test_stub_indicator_submits_one_market_buy(tmp_path):
+    """rvol 2.0 + atr 1000 + IMMEDIATE watcher + session open -> ENTER -> one market BUY, acked
+    (OSM ACKNOWLEDGED, sidecar carries the ODNO + EntryDecision)."""
+    runtime, rt, _ = _rt(tmp_path)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is True
+    assert sub.action in ("ENTER_NOW", "ENTER_SMALL")
+    assert sub.qty >= 1
+    assert sub.broker_order_no == "0000117057"
+    assert report.orders_submitted == 1
+
+    # OSM order is ACKNOWLEDGED (registered -> submitted -> acked) and the sidecar holds the
+    # ODNO map + the EntryDecision for deferred Position construction.
+    osm_orders = rt.observe.osm.all_orders()
+    assert len(osm_orders) == 1
+    rec = osm_orders[0]
+    assert rec.side is Side.BUY
+    assert rec.state is OrderState.ACKNOWLEDGED
+    sidecar = rt.sidecar.get(rec.order_id)
+    assert sidecar is not None
+    assert sidecar.broker_order_no == "0000117057"
+    assert sidecar.decision is not None and sidecar.decision.is_entering
+
+
+def test_submit_rejection_marks_order_unknown(tmp_path):
+    """A KIS rejection (rt_cd != 0) raises KisApiError. MAJOR-2: never assume flat — the OSM
+    order is marked UNKNOWN (BLOCKING) and the symbol is frozen for new entries."""
+    runtime, rt, _ = _rt(tmp_path, order_response=_REJECT)
+    alerts: list[str] = []
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        alert=alerts.append, now=_FRI_MIDDAY,
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is False
+    assert sub.action == "submit_error"
+    assert report.orders_submitted == 0
+
+    rec = rt.observe.osm.all_orders()[0]
+    assert rec.state is OrderState.UNKNOWN
+    assert TARGET in rt.observe.osm.symbols_blocking_new_orders()
+    assert any("UNKNOWN" in a for a in alerts)
+
+
+def test_already_managed_symbol_is_not_re_entered(tmp_path):
+    """A would_trigger candidate already held is skipped — no double-entry (S5 single entry)."""
+    runtime, rt, _ = _rt(tmp_path)
+    managed = {TARGET: _position()}
+    report = order_tick(
+        runtime, rt, managed, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert report.entry_evals[TARGET].would_trigger is True  # armed + triggered + gated
+    assert TARGET not in report.submissions             # but skipped: already managed
+    assert report.orders_submitted == 0
+
+
+def test_zero_atr_is_not_sizable_no_submit(tmp_path):
+    """No atr (NullIndicator parity) -> sizing not sizable -> decider REJECT -> no order, even
+    though activation activates and the watcher fires."""
+    runtime, rt, _ = _rt(tmp_path, indicators=_StubIndicators(rvol=2.0, atr=None))
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is False
+    assert sub.action == "REJECT"
+    assert report.orders_submitted == 0
+
+
+def test_zero_account_equity_is_not_sizable_no_submit(tmp_path):
+    """account_equity 0 (the inject default before the equity-sourcing slice) -> sizing not
+    sizable -> no order. An extra safety on top of the rvol/atr gate."""
+    runtime, rt, _ = _rt(tmp_path)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=0.0, now=_FRI_MIDDAY
+    )
+    assert report.submissions[TARGET].submitted is False
+    assert report.orders_submitted == 0
+
+
+def test_non_immediate_trigger_does_not_submit(tmp_path):
+    """orb_high ABOVE the live price -> watcher WATCH (not IMMEDIATE). would_trigger is False
+    so the submission loop never calls the entry path."""
+    runtime, rt, _ = _rt(tmp_path)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate(orb_high=99000.0)],
+        account_equity=_EQUITY, now=_FRI_MIDDAY,
+    )
+    assert report.entry_evals[TARGET].trigger_intent != "immediate"
+    assert report.entry_evals[TARGET].would_trigger is False
+    assert TARGET not in report.submissions
+
+
+# --------------------------- deferred-fill -> Position ---------------------------
+
+
+def test_fill_on_next_tick_builds_managed_position(tmp_path):
+    """tick 1 submits (balance polled before the order, so no holding yet -> no position). After
+    the (simulated) fill appears in the balance, tick 2's reconcile records the fill into the OSM
+    and _build_position_on_fill turns the FILLED BUY into a managed Position."""
+    box: dict[str, list] = {"rows": []}
+    runtime, rt, box = _rt(tmp_path, holdings_box=box)
+    managed: dict[str, Position] = {}
+    cand = _candidate()
+
+    r1 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
+    qty = r1.submissions[TARGET].qty
+    assert r1.submissions[TARGET].submitted is True
+    assert TARGET not in managed   # fill not yet visible in the balance
+
+    # The market BUY fills: the holding appears at the next balance poll (full fill = order qty).
+    box["rows"] = [_balance_row(TARGET, qty, avg=72600.0)]
+    r2 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
+
+    assert TARGET in managed
+    pos = managed[TARGET]
+    assert pos.qty_open == qty
+    assert pos.entry_price == 72600.0           # W1: R recomputed from the actual fill
+    assert pos.current_stop < pos.entry_price   # W2: stop below the fill
+    built = [fr for fr in r2.fill_rows if fr.symbol == TARGET and fr.built]
+    assert len(built) == 1
+    # tick 2 must NOT re-enter the now-managed symbol.
+    assert TARGET not in r2.submissions
+
+
+def test_partial_fill_does_not_build_position(tmp_path):
+    """A partial fill (holding < order qty) leaves the OSM PARTIALLY_FILLED; S5 adopts only on
+    FULL fill (merging partials is S6), so no Position is built yet."""
+    box: dict[str, list] = {"rows": []}
+    runtime, rt, box = _rt(tmp_path, holdings_box=box)
+    managed: dict[str, Position] = {}
+    cand = _candidate()
+
+    r1 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
+    qty = r1.submissions[TARGET].qty
+    assert qty >= 2  # need room for a strict partial
+
+    box["rows"] = [_balance_row(TARGET, qty - 1, avg=72600.0)]  # one share short -> PARTIAL
+    r2 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
+
+    assert TARGET not in managed
+    rec = rt.observe.osm.all_orders()[0]
+    assert rec.state is OrderState.PARTIALLY_FILLED
+    assert not any(fr.built for fr in r2.fill_rows)
+
+
+def test_synthesize_fill_carries_osm_price_and_qty(tmp_path):
+    """The deferred-fill adapter carries the OSM avg_fill_price + cum_filled_qty into a PaperFill
+    build_position can consume; paper-only cost fields are 0 (KIS bills out-of-band)."""
+    runtime, rt, _ = _rt(tmp_path)
+    rt.observe.osm.register(
+        order_id="oid-1", run_id=runtime.run_id, symbol=TARGET, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=5,
+    )
+    rt.observe.osm.submit("oid-1")
+    rt.observe.osm.acknowledge("oid-1")
+    rt.observe.osm.record_fill("oid-1", fill_qty=5, fill_price=72600.0)
+    rec = rt.observe.osm.get("oid-1")
+
+    decision = _make_decision(runtime.run_id)
+    fill = _synthesize_fill(rec, decision)
+    assert fill.side is Side.BUY
+    assert fill.qty == 5
+    assert fill.fill_price == 72600.0
+    assert fill.commission_krw == 0.0 and fill.tax_krw == 0.0 and fill.slippage_krw == 0.0
+
+
+def test_fill_build_reject_surfaces_unmanaged(tmp_path):
+    """build_position rejecting a fill (here: the market filled BELOW the stop, W2) must surface
+    LOUDLY — alert + a not-built row — never silently adopt a position we cannot manage. The
+    EntryDecision is valid (stop < entry); the actual fill landing under the stop is what W2
+    catches. go-flat is S6."""
+    runtime, rt, _ = _rt(tmp_path)
+    decision = _make_decision(runtime.run_id, entry=72600.0, stop=71000.0)
+    rt.observe.osm.register(
+        order_id="oid-2", run_id=runtime.run_id, symbol=TARGET, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=3,
+    )
+    rt.observe.osm.submit("oid-2")
+    rt.observe.osm.acknowledge("oid-2")
+    rt.observe.osm.record_fill("oid-2", fill_qty=3, fill_price=70000.0)  # below stop -> W2
+    rt.sidecar.register_intent(
+        order_id="oid-2", symbol=TARGET, side=Side.BUY, qty_at_submit=0,
+        created_at_utc="2026-05-29T05:00:00+00:00", decision=decision,
+    )
+
+    managed: dict[str, Position] = {}
+    alerts: list[str] = []
+    rows = _build_position_on_fill(rt, managed, alert=alerts.append)
+    assert TARGET not in managed
+    assert len(rows) == 1 and rows[0].built is False
+    assert rows[0].reject == "stop_at_or_above_fill"
+    assert any("UNMANAGED" in a for a in alerts)
+
+
+def _make_decision(run_id: str, *, entry: float = 72600.0, stop: float = 71000.0):
+    """A minimal ENTER_NOW EntryDecision for the deferred-fill unit tests."""
+    from common.contracts.entry_decision_schema import (
+        SCHEMA_VERSION,
+        EntryAction,
+        EntryDecision,
+    )
+
+    return EntryDecision(
+        schema_version=SCHEMA_VERSION, run_id=run_id,
+        decided_at_utc="2026-05-29T05:00:00+00:00", trading_date="2026-05-29",
+        symbol=TARGET, action=EntryAction.ENTER_NOW, reason="full_size",
+        qty=5, entry_price=entry, stop_loss=stop, limit_price=None,
+        per_share_risk=entry - stop, risk_amount_krw=(entry - stop) * 5,
+        risk_score=10.0, rr_checked=False, hard_block=None,
+    )

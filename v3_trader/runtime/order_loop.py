@@ -13,13 +13,23 @@ structural here, not aspirational:
     can trade if ANY held inventory is unattributable. A held position is NEVER silently
     ignored — re-adopt / block / quarantine / drop / HALT, every symbol in exactly one bucket.
 
-SCOPE (S4a + S4b): runtime assembly + boot reconcile (S4a), plus the per-tick order cycle
-(``order_tick`` A-I) and its supervised driver (``run_order_loop``) (S4b). Entry and exit
-SUBMISSION remain STUBBED until S5/S6: ``order_tick`` COMPUTES and RECORDS what it would
-submit — an entry's would_trigger (the live activation+watcher dry-run) and an exit's
-would_exit (the synthetic-stop manage dry-run) — but wires NO submit/cancel/replace call
-and MUTATES no position. ``orders_submitted`` is therefore a structural 0, like observe_loop.
-The supervised ``main`` entrypoint (run under :func:`supervise`) is S7.
+SCOPE (S4a + S4b + S5): runtime assembly + boot reconcile (S4a), the per-tick order cycle
+(``order_tick`` A-I) + supervised driver (``run_order_loop``) (S4b), and ENTRY SUBMISSION (S5).
+S5 replaces the entry STUB: a would_trigger candidate now runs the live decision path
+(activation -> watcher -> sizing -> risk -> decide, IDENTICAL to the paper orchestrator) and,
+on an ENTER_NOW/ENTER_SMALL verdict, submits ONE market BUY via the gated order client, then
+tracks it (OSM register/submit/ack + sidecar ODNO). A KIS entry fill lands LATER, via the
+reconcile sweep's record_fill, and ``_build_position_on_fill`` turns a now-FILLED BUY into a
+managed Position (deferred-fill: build_position recomputes R from the ACTUAL fill, W1/W2). EXIT
+submission (the synthetic stop firing a SELL) stays a dry-run until S6 — manage COMPUTES
+would_exit but mutates nothing and submits no SELL.
+
+Structural 0 orders REMAINS true on live data: raw_rvol/atr come from the IndicatorFeed, and
+the live feed is :class:`NullIndicatorFeed` (-> 0) until the KIS indicator slice — so activation
+never activates and sizing is never sizable, and ``_attempt_entry_submission`` returns a
+no-submit row. The submission path is exercised by tests injecting a stub IndicatorFeed. A
+submit that raises KisApiError marks the OSM order UNKNOWN (fail-closed, BLOCKING) — never
+assume "still flat" (MAJOR-2). The supervised ``main`` entrypoint (under :func:`supervise`) is S7.
 
 Boot reconcile buckets (from the S0 RehydratePlan):
   * re_adopt        -> resume management (synthetic stop re-armed by PositionManager.manage)
@@ -34,15 +44,24 @@ Boot reconcile buckets (from the S0 RehydratePlan):
 """
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from common.contracts.candidate_schema import CandidateItem
+from common.contracts.entry_decision_schema import EntryDecision
 from common.utils.logging import get_logger
-from common.utils.time_utils import is_kr_continuous_session, utc_now
+from common.utils.time_utils import (
+    is_kr_continuous_session,
+    market_trading_date,
+    utc_now,
+    utc_now_iso,
+)
+from v3_trader.activation.models import ActivationContext
+from v3_trader.entry.entry_decider import EntryDecider, TriggerIntent
 from v3_trader.execution.entry_gate import (
     GateAction,
     GateDecision,
@@ -52,10 +71,16 @@ from v3_trader.execution.entry_gate import (
 from v3_trader.execution.kis_order_client import KisOrderClient
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.kis_paper_broker_view import ExitContext, build_paper_broker_views
+from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.execution.order_reconciler import ReconcileFinding
 from v3_trader.execution.order_sidecar import OrderSidecarRegistry
+from v3_trader.execution.order_state_machine import OrderRecord, OrderState
+from v3_trader.execution.paper_broker import OrderType, PaperFill, Side
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
-from v3_trader.feed.models import PriceSnapshot
+from v3_trader.feed.models import IndicatorFeed, PriceSnapshot
+from v3_trader.feed.replay_feed import NullIndicatorFeed
+from v3_trader.loop.position_factory import build_position
+from v3_trader.loop.signals_assembler import assemble_signals
 from v3_trader.position.models import (
     ManageContext,
     ManageParams,
@@ -63,12 +88,15 @@ from v3_trader.position.models import (
     PositionAction,
 )
 from v3_trader.position.position_manager import PositionManager
+from v3_trader.position.risk_sizer import RiskSizer
 from v3_trader.risk.kill_switch import read_active
+from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
+from v3_trader.risk.risk_engine import RiskEngine
+from v3_trader.risk.risk_score_tracker import RiskScoreTracker
 from v3_trader.runtime.live_boot import LiveRuntime
 from v3_trader.runtime.observe_loop import (
     EntryEvalRow,
     ObserveRuntime,
-    _dry_run_entry,
     build_observe_runtime,
 )
 from v3_trader.runtime.position_store import (
@@ -78,6 +106,15 @@ from v3_trader.runtime.position_store import (
 )
 
 log = get_logger(__name__)
+
+# Entry-decision neutral stand-ins — parity with the paper orchestrator's LoopParams. With no
+# live sector / MTF / RSI producer these can only ADD a soft penalty (a downsize) or BLOCK
+# conservatively (an absent book -> spread_too_wide); none can fabricate a PASS that
+# manufactures an entry. ``_ENTRY_TIER`` mirrors observe's _DRY_RUN_TIER and the sizer default.
+_ENTRY_TIER = "large"
+_NEUTRAL_SECTOR_SCORE = 50.0
+_MISSING_SPREAD_PCT = 999.0          # absent/crossed book -> spread_too_wide hard block
+_RISK_SCORE_LOG_NAME = "risk_score_log.jsonl"
 
 
 class OrderLoopHalt(Exception):
@@ -103,6 +140,11 @@ class OrderRuntime:
     sidecar: OrderSidecarRegistry        # per-order ODNO/org_no, qty_at_submit, decision
     position_store: RuntimeStateStore    # durable managed positions + declared_external
     position_manager: PositionManager    # synthetic-stop manage() decider
+    indicators: IndicatorFeed            # rvol/atr; NullIndicatorFeed live -> 0 -> no entry (S5)
+    sizer: RiskSizer                     # fixed-risk-budget long sizing (atr-derived stop)
+    risk_engine: RiskEngine              # hard-block chain + soft penalties on an entry proposal
+    decider: EntryDecider                # (activation+trigger+risk+sizing) -> EntryDecision
+    risk_tracker: RiskScoreTracker       # dynamic ENTER_NOW/ENTER_SMALL threshold
 
 
 @dataclass(frozen=True)
@@ -138,14 +180,21 @@ def build_order_runtime(
     sleep_fn: Callable[[float], None] = time.sleep,
     with_depth: bool = True,
     manage_params: ManageParams | None = None,
+    indicators: IndicatorFeed | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
     Reuses ``build_observe_runtime`` for the read path (DRY), then adds the order client,
-    sidecar registry, durable state store, and position manager. Constructing the
+    sidecar registry, durable state store, position manager, and the S5 entry-decision
+    collaborators (sizer / risk engine / decider / risk-score tracker). Constructing the
     :class:`KisOrderClient` ENFORCES the trading gate — it raises ``OrderGateError`` unless
     env=="paper" AND enable_trading — so this function fails loudly in a non-trading process
     rather than returning a runtime that silently cannot trade.
+
+    ``indicators`` defaults to :class:`NullIndicatorFeed` (rvol/atr -> None -> 0), which is what
+    keeps live orders a structural 0: with no rvol the activation never activates and with no
+    atr the sizing is never sizable, so the submission path is dead until the KIS indicator
+    slice injects a real feed. Tests inject a stub feed to exercise the submission path.
     """
     observe = build_observe_runtime(
         runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth
@@ -159,6 +208,11 @@ def build_order_runtime(
         sidecar=OrderSidecarRegistry(),
         position_store=RuntimeStateStore(runtime.partition.state_dir),
         position_manager=PositionManager(manage_params),
+        indicators=indicators or NullIndicatorFeed(),
+        sizer=RiskSizer(),
+        risk_engine=RiskEngine(),
+        decider=EntryDecider(),
+        risk_tracker=RiskScoreTracker(runtime.partition.log_dir / _RISK_SCORE_LOG_NAME),
     )
 
 
@@ -237,13 +291,77 @@ class ManageEvalRow:
 
 
 @dataclass(frozen=True)
-class OrderTickReport:
-    """What ONE ``order_tick`` saw and would have done. Pure observability — 0 orders (STUB).
+class FillBuildRow:
+    """One deferred-fill -> Position construction for one now-FILLED BUY order.
 
-    Mirrors observe_loop's ObserveReport plus the two order-capable additions: the
-    synthetic-stop ``manage_evals`` (exit dry-run) and ``session_open`` (the continuous-
-    session entry gate). ``entry_evals`` reuse observe's would_trigger dry-run, gated here
-    additionally by the session window. ``orders_submitted`` is a structural 0.
+    After the reconcile sweep records a KIS entry fill into the OSM, ``_build_position_on_fill``
+    turns a now-FILLED BUY into a managed Position. ``built`` False means build_position rejected
+    the fill (W2 stop-at-or-above-fill, a non-finite price, a construction guard) — the shares
+    are held but UNMANAGED and surfaced LOUDLY (go-flat is S6), never silently adopted.
+    """
+
+    symbol: str
+    osm_order_id: str
+    built: bool
+    qty: int = 0
+    fill_price: float = 0.0
+    reject: str | None = None
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "symbol": self.symbol,
+            "osm_order_id": self.osm_order_id,
+            "built": self.built,
+            "qty": self.qty,
+            "fill_price": self.fill_price,
+            "reject": self.reject,
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True)
+class EntrySubmissionRow:
+    """What the S5 entry path did for one would_trigger candidate.
+
+    ``submitted`` True means ONE market BUY reached the broker and was acked (OSM ACKNOWLEDGED
+    + sidecar ODNO attached). ``submitted`` False with ``action`` an EntryAction means the
+    decider declined (REJECT / BLOCK / WATCH_TRIGGER / ...); with ``action`` ``"no_submit"`` it
+    never reached the decider (a non-immediate trigger — resting limits are out of S5 scope,
+    S6). ``action`` ``"submit_error"`` means submit_buy raised: the OSM order is UNKNOWN
+    (fail-closed, BLOCKING) and the reconcile sweep owns its fate (MAJOR-2: never assume flat).
+    """
+
+    symbol: str
+    submitted: bool
+    action: str                       # EntryAction.value | "no_submit" | "submit_error"
+    reason: str
+    qty: int = 0
+    osm_order_id: str | None = None
+    broker_order_no: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "symbol": self.symbol,
+            "submitted": self.submitted,
+            "action": self.action,
+            "reason": self.reason,
+            "qty": self.qty,
+            "osm_order_id": self.osm_order_id,
+            "broker_order_no": self.broker_order_no,
+        }
+
+
+@dataclass(frozen=True)
+class OrderTickReport:
+    """What ONE ``order_tick`` saw and did.
+
+    Mirrors observe_loop's ObserveReport plus the order-capable additions: the synthetic-stop
+    ``manage_evals`` (exit dry-run — S6 executes), ``session_open`` (the continuous-session entry
+    gate), ``fill_rows`` (deferred-fill -> Position construction), and ``submissions`` (the S5
+    entry-submission outcomes). ``entry_evals`` are observe's would_trigger dry-run, gated here
+    additionally by the session window. ``orders_submitted`` counts BUYs actually sent this tick
+    — structurally 0 on live data (NullIndicatorFeed) until the KIS indicator slice.
     """
 
     run_id: str
@@ -258,7 +376,9 @@ class OrderTickReport:
     manage_evals: dict[str, ManageEvalRow]
     gate_decisions: dict[str, GateDecision]
     entry_evals: dict[str, EntryEvalRow]
-    orders_submitted: int = 0  # structural: S4b submits nothing
+    fill_rows: tuple[FillBuildRow, ...] = ()
+    submissions: dict[str, EntrySubmissionRow] = field(default_factory=dict)
+    orders_submitted: int = 0  # BUYs actually sent (structural 0 live until indicator slice)
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account already hashed in provenance)."""
@@ -280,6 +400,8 @@ class OrderTickReport:
             "manage_evals": {s: r.to_dict() for s, r in self.manage_evals.items()},
             "gate": {s: d.to_dict() for s, d in self.gate_decisions.items()},
             "entry_evals": {s: r.to_dict() for s, r in self.entry_evals.items()},
+            "fill_rows": [r.to_dict() for r in self.fill_rows],
+            "submissions": {s: r.to_dict() for s, r in self.submissions.items()},
             "reconcile": [f.to_dict() for f in self.reconcile_findings],
         }
 
@@ -319,6 +441,356 @@ def _dry_run_manage(
     )
 
 
+# --------------------------- S5: entry-decision input helpers ---------------------------
+
+
+def _finite_or_zero(value: float | None) -> float:
+    """None / NaN / inf -> 0.0 (honest no-producer). Mirrors the orchestrator helper: a 0
+    rvol leaves activation unmet, a 0 atr makes sizing non-sizable — never a fabricated band."""
+    if value is None:
+        return 0.0
+    fv = float(value)
+    return fv if math.isfinite(fv) else 0.0
+
+
+def _spread_pct(snapshot: PriceSnapshot) -> float:
+    """(ask - bid) / mid * 100. An absent / crossed / non-positive book returns the
+    conservative wide ``_MISSING_SPREAD_PCT`` so RiskEngine blocks rather than guesses
+    (parity with the paper orchestrator's _spread_pct)."""
+    bid, ask = snapshot.bid, snapshot.ask
+    if bid is None or ask is None or not math.isfinite(bid) or not math.isfinite(ask):
+        return _MISSING_SPREAD_PCT
+    if ask < bid:
+        return _MISSING_SPREAD_PCT  # crossed book is bad data
+    mid = (bid + ask) / 2.0
+    if mid <= 0:
+        return _MISSING_SPREAD_PCT
+    return (ask - bid) / mid * 100.0
+
+
+# --------------------------- S5: deferred-fill -> Position ---------------------------
+
+
+def _synthesize_fill(record: OrderRecord, decision: EntryDecision) -> PaperFill:
+    """Adapt a deferred KIS entry fill (recorded into the OSM by reconcile) into the
+    :class:`PaperFill` that :func:`build_position` consumes.
+
+    A KIS fill arrives via ``osm.record_fill`` (avg_fill_price + cum_filled_qty), not as a
+    PaperFill — so this builds the adapter carrying only the fields build_position reads
+    (run_id / symbol / side / qty / fill_price). The paper-only cost fields
+    (slippage / commission / tax) are 0: KIS bills costs out-of-band and Position ignores them.
+    A None avg_fill_price (should never reach here — record_fill enforces > 0) becomes NaN so
+    build_position rejects NONFINITE rather than fabricating a price.
+    """
+    fill_price = (
+        float(record.avg_fill_price)
+        if record.avg_fill_price is not None
+        else float("nan")
+    )
+    qty = record.cum_filled_qty
+    gross = qty * fill_price
+    return PaperFill(
+        run_id=record.run_id,
+        filled_at_utc=utc_now_iso(),
+        symbol=record.symbol,
+        side=Side.BUY,
+        order_type=record.order_type,
+        qty=qty,
+        requested_price=decision.entry_price,
+        fill_price=fill_price,
+        slippage_krw=0.0,
+        commission_krw=0.0,
+        tax_krw=0.0,
+        gross_notional_krw=gross,
+        net_cash_krw=-gross,
+    )
+
+
+def _build_position_on_fill(
+    rt: OrderRuntime,
+    managed: dict[str, Position],
+    *,
+    alert: Callable[[str], None] | None = None,
+) -> tuple[FillBuildRow, ...]:
+    """Turn BUY orders the reconcile sweep just FILLED into managed Positions (deferred-fill).
+
+    A KIS entry fill reaches the OSM via reconcile's record_fill, not a PaperFill. After D
+    (reconcile), any BUY order now FILLED whose symbol is not yet managed becomes a Position:
+    its sidecar carries the EntryDecision, the OSM record carries the avg_fill_price.
+    build_position recomputes R from the ACTUAL fill (W1) and rejects a position born at/past
+    its stop (W2). A reject means we hold shares we cannot manage — surface LOUDLY (alert) and
+    leave them for operator triage; never silently adopt a broken position. Going flat on such
+    a reject needs the exit path and is S6.
+
+    PARTIALLY_FILLED is intentionally NOT built here: S5 adopts a position only on FULL fill, so
+    a partial entry waits for the remainder (merging partials into one Position is S6). The
+    duplicate guard (``symbol in managed``) keeps one entry per symbol — scale-ins are a later
+    slice.
+    """
+    rows: list[FillBuildRow] = []
+    for record in rt.observe.osm.all_orders():
+        if record.side is not Side.BUY or record.state is not OrderState.FILLED:
+            continue
+        if record.symbol in managed:
+            continue  # already adopted (initial entry only; merge/scale-in is S6+)
+        sidecar = rt.sidecar.get(record.order_id)
+        if sidecar is None or sidecar.decision is None:
+            # A filled BUY with no decision is an orphan (wiring bug / external) — never
+            # fabricate a Position without its decision; ownership/reconcile own this.
+            msg = (
+                f"filled BUY {record.order_id} ({record.symbol}) has no sidecar decision; "
+                f"cannot build a managed position"
+            )
+            log.error(
+                "fill_without_decision",
+                extra={"order_id": record.order_id, "symbol": record.symbol},
+            )
+            if alert is not None:
+                alert(msg)
+            rows.append(FillBuildRow(
+                symbol=record.symbol, osm_order_id=record.order_id,
+                built=False, reject="no_decision", detail=msg,
+            ))
+            continue
+        result = build_position(_synthesize_fill(record, sidecar.decision), sidecar.decision)
+        if not result.ok:
+            assert result.reject is not None
+            msg = (
+                f"build_position rejected filled BUY {record.symbol} "
+                f"({result.reject.value}: {result.detail}); shares HELD but UNMANAGED — "
+                f"operator triage (go-flat is S6)"
+            )
+            log.critical(
+                "fill_build_rejected",
+                extra={
+                    "order_id": record.order_id, "symbol": record.symbol,
+                    "reject": result.reject.value,
+                },
+            )
+            if alert is not None:
+                alert(msg)
+            rows.append(FillBuildRow(
+                symbol=record.symbol, osm_order_id=record.order_id,
+                built=False, reject=result.reject.value, detail=result.detail,
+            ))
+            continue
+        position = result.position
+        assert position is not None
+        managed[record.symbol] = position
+        log.info(
+            "fill_built_position",
+            extra={
+                "symbol": record.symbol, "qty": position.qty_open,
+                "entry": position.entry_price, "stop": position.current_stop,
+            },
+        )
+        rows.append(FillBuildRow(
+            symbol=record.symbol, osm_order_id=record.order_id,
+            built=True, qty=position.qty_open, fill_price=position.entry_price,
+        ))
+    return tuple(rows)
+
+
+# --------------------------- S5: entry submission ---------------------------
+
+
+def _evaluate_and_submit_entry(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    candidate: CandidateItem,
+    snapshot: PriceSnapshot,
+    gate_open: bool,
+    *,
+    managed: dict[str, Position],
+    skip_submit: bool,
+    account_equity: float,
+    kill_switch_active: bool,
+    daily_pnl_pct: float,
+    data_quality_status: str,
+    trading_date: str,
+    alert: Callable[[str], None] | None = None,
+) -> tuple[EntryEvalRow, EntrySubmissionRow | None]:
+    """Evaluate one candidate's entry on live prices and, on an ENTER verdict, submit ONE BUY.
+
+    The order-loop's entry evaluation — equivalent to observe's ``_dry_run_entry`` EXCEPT
+    raw_rvol comes from the live :class:`IndicatorFeed` (not observe's 0.0 constant), so a real
+    feed actually drives ``would_trigger``. The decision path that follows is IDENTICAL to the
+    paper orchestrator's (activation -> watcher -> sizing -> risk -> decide); only the fill
+    differs — a paper broker fills instantly, here we submit to KIS and the fill lands later via
+    reconcile (deferred). raw_rvol / atr from the live NullIndicatorFeed are 0, so activation
+    never activates and sizing is never sizable -> a None submission -> structural 0 orders until
+    the KIS indicator slice.
+
+    Returns ``(eval_row, submission)``. ``submission`` is None when the candidate is observe-only
+    (not would_trigger) or ``skip_submit`` (already managed OR a working order already on this
+    symbol — no double-entry, no concurrent duplicate order). A would_trigger candidate that is a
+    resting PULLBACK_LIMIT submits NOTHING (S6) — returned as a ``no_submit`` row, not placed.
+    """
+    symbol = candidate.symbol
+    raw_rvol = _finite_or_zero(rt.indicators.get_rvol(symbol))
+    activation = rt.observe.activation.evaluate(
+        ActivationContext(
+            symbol=symbol,
+            candidate_type=candidate.candidate_types[0] if candidate.candidate_types else "",
+            activation_required=candidate.activation_required,
+            raw_rvol=raw_rvol,
+            signals=assemble_signals(candidate, snapshot),
+            tier=_ENTRY_TIER,
+        )
+    )
+    watch = rt.observe.watcher.evaluate(candidate, snapshot)
+    trigger = watch.intent
+    triggering = trigger in (TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT)
+    would_trigger = activation.activated and triggering and gate_open
+    eval_row = EntryEvalRow(
+        symbol=symbol,
+        activation_state=activation.state.value,
+        activated=activation.activated,
+        unmet=activation.unmet,
+        trigger_intent=trigger.value,
+        limit_price=watch.limit_price,
+        gate_allowed=gate_open,
+        would_trigger=would_trigger,
+    )
+
+    # Observe-only (not armed/triggered/gated) or already committed (held OR a working order on
+    # this symbol) -> evaluate, do not submit. No double-entry, no concurrent duplicate order.
+    if not would_trigger or skip_submit:
+        return eval_row, None
+
+    # S5 submits IMMEDIATE only. A resting PULLBACK_LIMIT needs the protective/exit path (S6).
+    if trigger is not TriggerIntent.IMMEDIATE:
+        return eval_row, EntrySubmissionRow(
+            symbol=symbol, submitted=False, action="no_submit",
+            reason=f"non_immediate_trigger:{trigger.value}",
+        )
+
+    sizing = rt.sizer.size_long(
+        entry_price=snapshot.price,
+        atr=_finite_or_zero(rt.indicators.get_atr(symbol)),
+        account_equity=account_equity,
+        tier=_ENTRY_TIER,
+    )
+    if sizing.sizable:
+        risk = rt.risk_engine.evaluate(
+            RiskContext(
+                symbol=symbol,
+                proposed_price=snapshot.price,
+                proposed_stop_loss=sizing.stop_loss,
+                proposed_qty=sizing.qty,
+                current_spread_pct=_spread_pct(snapshot),
+                volume_ratio=raw_rvol,
+                candidate_risk_flags=candidate.risk_flags,
+                rsi_14=None,
+                is_mtf_aligned=False,
+                sector_score=_NEUTRAL_SECTOR_SCORE,
+            ),
+            PortfolioState(
+                kill_switch_active=kill_switch_active,
+                daily_pnl_pct=daily_pnl_pct,
+                open_symbols=frozenset(managed),
+                account_equity=account_equity,
+                data_quality_status=data_quality_status,
+            ),
+            rr_ratio=None,  # rr_checked=False -> decider downsizes, never blocks
+        )
+    else:
+        risk = RiskResult.passed((), rr_checked=False)
+
+    decision = rt.decider.decide(
+        run_id=runtime.run_id,
+        trading_date=trading_date,
+        symbol=symbol,
+        activation=activation,
+        trigger=trigger,
+        risk=risk,
+        sizing=sizing,
+        entry_price=snapshot.price,
+        enter_small_threshold=rt.risk_tracker.get_dynamic_threshold(),
+        limit_price=watch.limit_price,
+    )
+    if risk.allowed:
+        rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
+
+    if not decision.is_entering:
+        return eval_row, EntrySubmissionRow(
+            symbol=symbol, submitted=False,
+            action=decision.action.value, reason=decision.reason,
+        )
+
+    # ENTER_NOW / ENTER_SMALL -> submit ONE market BUY. (ENTER_LIMIT_PULLBACK cannot occur:
+    # the decider only returns it for a PULLBACK_LIMIT trigger, excluded above.)
+    return eval_row, _submit_market_buy(runtime, rt, decision, alert=alert)
+
+
+def _submit_market_buy(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    decision: EntryDecision,
+    *,
+    alert: Callable[[str], None] | None = None,
+) -> EntrySubmissionRow:
+    """Register, submit, and ack ONE market BUY for an ENTER decision.
+
+    Sequence: OSM register (CREATED) -> submit (PENDING_SUBMIT) -> sidecar register_intent
+    (carries the EntryDecision for deferred Position construction) -> order_client.submit_buy ->
+    on ack: OSM acknowledge (ACKNOWLEDGED) + sidecar attach_ack (ODNO / org_no for
+    cancel/replace). The fill itself lands LATER via reconcile (deferred-fill).
+
+    Submit-failure contract (MAJOR-2): a KisApiError does NOT prove the order was rejected —
+    KIS may have accepted it. We mark the OSM order UNKNOWN (BLOCKING: freezes new entries on
+    the symbol) and let the reconcile sweep resolve it against broker truth; we never assume
+    "still flat", which would risk a naked, unmanaged position.
+    """
+    symbol = decision.symbol
+    qty = decision.qty
+    # Local OSM order_id (NOT the KIS ODNO — that arrives in the ack). run_id + symbol + a
+    # unique submit timestamp; the OSM rejects a duplicate id (wiring bug) loudly.
+    order_id = f"{runtime.run_id}:{symbol}:{utc_now_iso()}"
+
+    rt.observe.osm.register(
+        order_id=order_id, run_id=runtime.run_id, symbol=symbol,
+        side=Side.BUY, order_type=OrderType.MARKET, order_qty=qty,
+    )
+    rt.observe.osm.submit(order_id)
+    rt.sidecar.register_intent(
+        order_id=order_id, symbol=symbol, side=Side.BUY,
+        qty_at_submit=0,  # fresh entry: no pre-existing bot qty (duplicate-guarded upstream)
+        created_at_utc=utc_now_iso(), decision=decision,
+    )
+
+    try:
+        ack = rt.order_client.submit_buy(symbol, qty, order_type=OrderType.MARKET)
+    except KisApiError as exc:
+        rt.observe.osm.mark_unknown(order_id, detail=f"submit_buy raised: {exc}")
+        log.critical(
+            "entry_submit_failed",
+            extra={"symbol": symbol, "order_id": order_id, "qty": qty},
+        )
+        if alert is not None:
+            alert(
+                f"submit_buy {symbol} qty={qty} raised ({exc}); OSM marked UNKNOWN + "
+                f"BLOCKING — reconcile owns its fate (never assumed flat)"
+            )
+        return EntrySubmissionRow(
+            symbol=symbol, submitted=False, action="submit_error",
+            reason=str(exc), qty=qty, osm_order_id=order_id,
+        )
+
+    rt.observe.osm.acknowledge(order_id)
+    rt.sidecar.attach_ack(
+        order_id, broker_order_no=ack.order_id, org_no=ack.org_no, ord_time=ack.ord_time,
+    )
+    log.info(
+        "entry_submitted",
+        extra={"symbol": symbol, "qty": qty, "order_id": order_id, "odno": ack.order_id},
+    )
+    return EntrySubmissionRow(
+        symbol=symbol, submitted=True, action=decision.action.value,
+        reason="submitted", qty=qty, osm_order_id=order_id, broker_order_no=ack.order_id,
+    )
+
+
 def order_tick(
     runtime: LiveRuntime,
     rt: OrderRuntime,
@@ -329,24 +801,35 @@ def order_tick(
     boot_blocked: Iterable[str] = (),
     quarantined: Iterable[str] = (),
     protective_blocked: Iterable[str] = (),
+    account_equity: float = 0.0,
+    daily_pnl_pct: float = 0.0,
+    data_quality_status: str = "OK",
+    alert: Callable[[str], None] | None = None,
     now: datetime | None = None,
 ) -> OrderTickReport:
-    """Run ONE order-capable tick (A-I). Submits NO order (S4b STUB).
+    """Run ONE order-capable tick (A-I). Submits entry BUYs (S5); exits stay a dry-run (S6).
 
-    The order-capable sibling of observe_loop.observe_once: the same read path (auth ->
-    balance -> ownership -> reconcile -> snapshot -> entry gate), plus (F) the synthetic-stop
-    manage dry-run for each managed position and (G) the continuous-session entry gate. (H)
-    is the explicit submission STUB: an entry's would_trigger and an exit's would_exit are
-    computed and recorded, but no submit/cancel/replace is called and no position is mutated.
+    The order-capable sibling of observe_loop.observe_once: the read path (auth -> balance ->
+    ownership -> reconcile -> snapshot -> entry gate), plus (D') deferred-fill Position
+    construction, (F) the synthetic-stop manage dry-run for each managed position, (G) the
+    continuous-session entry gate, and (H) ENTRY SUBMISSION — a would_trigger candidate runs the
+    live decision path and submits ONE market BUY on an ENTER verdict. EXIT submission (the
+    synthetic stop firing a SELL) stays a dry-run until S6: F computes would_exit but mutates
+    nothing. ``orders_submitted`` is structurally 0 on live data (NullIndicatorFeed) until the
+    KIS indicator slice. ``managed`` is MUTATED in place: a new fill is added (D'); S6 removes
+    on exit. ``account_equity`` is injected (balance output2 parsing is deferred to the
+    indicator slice — a 0 default keeps sizing non-sizable, an extra safety on the rvol/atr gate).
 
     Fail-fast / fail-loud (same contract as observe_once): a token failure (KisAuthError), a
-    balance KisApiError, or an unparseable holding (BalanceParseError) propagate — a tick
-    that cannot authenticate or trust the balance must surface loudly, not press on. A working
-    SELL with no exit_context would raise in build_paper_broker_views — a tripwire that
-    catches any accidental SELL leaking from the still-STUBBED submission path.
+    balance KisApiError, or an unparseable holding (BalanceParseError) propagate — a tick that
+    cannot authenticate or trust the balance must surface loudly, not press on. A working SELL
+    with no exit_context would raise in build_paper_broker_views — a tripwire that catches any
+    accidental SELL leaking from the still-dry-run exit path.
     """
+    effective_now = now if now is not None else utc_now()
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
-    session_open = is_kr_continuous_session(now if now is not None else utc_now())
+    session_open = is_kr_continuous_session(effective_now)
+    trading_date = market_trading_date("KR", effective_now)
 
     # A. AUTH PROBE — fail-fast before any balance/quote logic (shared token issuance).
     runtime.token_manager.token()
@@ -354,25 +837,35 @@ def order_tick(
     # B. BALANCE POLL — propagates BalanceParseError (no silent 0 cost basis) / KisApiError.
     holdings = tuple(rt.observe.client.get_balance())
 
-    # C. OWNERSHIP — bot-owned = the symbols we manage; everything else is external. The
-    #    boot-declared quarantine set is unioned in so a declared-external symbol stays
+    # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on. A BUY awaiting its
+    #    fill is not yet a managed Position but IS ours; without counting OSM order symbols its
+    #    holding would misclassify EXTERNAL, the broker-view would subtract it as someone else's,
+    #    and the reconcile sweep could never see the fill — a deferred-fill DEADLOCK. The
+    #    boot-declared quarantine set is unioned into external so a declared-external symbol stays
     #    quarantined even on a tick whose balance has not (yet) reflected it.
-    ownership = classify_holdings(holdings, managed.keys())
+    orders = rt.observe.osm.all_orders()
+    bot_owned = frozenset(managed) | frozenset(r.symbol for r in orders)
+    ownership = classify_holdings(holdings, bot_owned)
     external = ownership.external_symbols | frozenset(
         s for s in quarantined if s and s.strip()
     )
 
-    # D. RECONCILE (sidecar exit_context wired). S4b submits no SELL and the OSM holds no
-    #    orders, so the exit-context map is empty and the sweep is benign. The exit_context
-    #    PARAMETER is wired for S6 (qty_at_submit + a sourced fill_price); a working SELL with
-    #    no context would fail-loud here — a STUB-violation tripwire.
-    orders = rt.observe.osm.all_orders()
+    # D. RECONCILE (sidecar exit_context wired). S5 submits BUYs only and the OSM holds no SELL,
+    #    so the exit-context map is empty and the sweep records entry fills (BUY catch-up). The
+    #    exit_context PARAMETER is wired for S6; a working SELL with no context would fail-loud
+    #    here — a tripwire catching any SELL leaking from the still-dry-run exit path.
     exit_contexts: dict[str, ExitContext] = {}
     views = build_paper_broker_views(orders, holdings, external, exit_context=exit_contexts)
     findings = rt.observe.reconciler.reconcile_all(views)
     blocked = union_blocked_symbols(
         rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked
     )
+
+    # D'. BUILD POSITIONS ON FILL — deferred-fill: a BUY the reconcile sweep just moved to
+    #     FILLED becomes a managed Position (synthetic stop armed by F / the next manage).
+    #     Mutates `managed` in place so the new position is snapshotted (E) and managed (F)
+    #     THIS tick — closing the naked window to within the tick that observed the fill.
+    fill_rows = _build_position_on_fill(rt, managed, alert=alert)
 
     # E. SNAPSHOTS — managed + held + candidate symbols (dedup, stable). None = transient gap.
     watch = list(
@@ -404,18 +897,40 @@ def order_tick(
         for s in candidate_symbols
     }
 
-    # H. SUBMISSION STUB — NO KIS call. Entry: the real activation+watcher dry-run on live
-    #    prices, gated additionally by the session window; would_trigger marks what S5 would
-    #    submit. Exit: the would_exit rows from F mark what S6 would submit. orders=0.
+    # H. ENTRY SUBMISSION (S5) — the entry dry-run (activation+watcher on live prices, session-
+    #    gated) decides would_trigger; a would_trigger candidate then runs the FULL decision path
+    #    (sizing -> risk -> decide) and submits ONE market BUY on an ENTER verdict. raw_rvol/atr
+    #    are 0 live (NullIndicatorFeed) -> would_trigger structurally False -> 0 orders. A symbol
+    #    already managed is skipped (no double-entry). Exits stay a dry-run (F's would_exit, S6).
+    # Re-read after D' (record_fill may have moved orders to FILLED / PARTIALLY_FILLED): a symbol
+    # with ANY non-terminal order is already committed — never place a second concurrent order on
+    # it (a partial fill leaves a working order with no Position yet; without this guard the tick
+    # would re-submit every tick until it fully fills).
+    active_order_symbols = frozenset(
+        r.symbol for r in rt.observe.osm.all_orders() if not r.is_terminal
+    )
     entry_evals: dict[str, EntryEvalRow] = {}
+    submissions: dict[str, EntrySubmissionRow] = {}
     for candidate in candidates:
         snap = snapshots.get(candidate.symbol)
         if snap is None or not snap.has_finite_price():
             continue  # cannot evaluate an entry without a price
         gate_open = gate_decisions[candidate.symbol].allowed and session_open
-        entry_evals[candidate.symbol] = _dry_run_entry(
-            rt.observe, candidate, snap, gate_open
+        skip_submit = candidate.symbol in managed or candidate.symbol in active_order_symbols
+        eval_row, submission = _evaluate_and_submit_entry(
+            runtime, rt, candidate, snap, gate_open,
+            managed=managed,
+            skip_submit=skip_submit,
+            account_equity=account_equity,
+            kill_switch_active=kill_switch_active,
+            daily_pnl_pct=daily_pnl_pct,
+            data_quality_status=data_quality_status,
+            trading_date=trading_date,
+            alert=alert,
         )
+        entry_evals[candidate.symbol] = eval_row
+        if submission is not None:
+            submissions[candidate.symbol] = submission
 
     # I. REPORT
     report = OrderTickReport(
@@ -431,6 +946,9 @@ def order_tick(
         manage_evals=manage_evals,
         gate_decisions=gate_decisions,
         entry_evals=entry_evals,
+        fill_rows=fill_rows,
+        submissions=submissions,
+        orders_submitted=sum(1 for r in submissions.values() if r.submitted),
     )
     log.info("order_tick", extra={"tick": report.redacted()})
     return report
@@ -444,6 +962,10 @@ def run_order_loop(
     candidates: Sequence[CandidateItem] = (),
     kill_switch_path: Path | None = None,
     protective_blocked: Callable[[], Iterable[str]] = tuple,
+    account_equity: float = 0.0,
+    daily_pnl_pct: float = 0.0,
+    data_quality_status: str = "OK",
+    alert: Callable[[str], None] | None = None,
     max_ticks: int | None = None,
     interval_sec: float = 5.0,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -459,8 +981,9 @@ def run_order_loop(
     the continuous-session gate tracks the wall clock. Submits no order on any tick (S4b STUB).
 
     The managed set is seeded from ``boot.managed`` and the boot-frozen blocked / quarantined
-    sets pass through every tick. S4b mutates no position (manage is a dry-run), so the managed
-    set is stable across ticks; S5/S6 will evolve it as entries fill and exits clear.
+    sets pass through every tick. S5 EVOLVES the managed set: order_tick mutates it in place as
+    deferred entry fills become Positions (D'); exits clearing it is S6. ``account_equity`` is
+    injected (balance output2 equity parsing is deferred to the indicator slice).
     """
     managed = dict(boot.managed)
     reports: list[OrderTickReport] = []
@@ -477,6 +1000,10 @@ def run_order_loop(
                 boot_blocked=boot.blocked_symbols,
                 quarantined=boot.quarantined,
                 protective_blocked=protective_blocked(),
+                account_equity=account_equity,
+                daily_pnl_pct=daily_pnl_pct,
+                data_quality_status=data_quality_status,
+                alert=alert,
                 now=now_fn(),
             )
         )
