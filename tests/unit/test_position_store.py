@@ -63,6 +63,18 @@ def test_save_load_round_trip(tmp_path):
     assert loaded.declared_external == frozenset({BINGGRAE})
 
 
+def test_daily_pnl_round_trip(tmp_path):
+    # durable date-keyed daily P&L (Risk Reviewer MAJOR-2) survives save/load, including a loss.
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        daily_realized_pnl_krw=-1234.5, realized_pnl_date="2026-05-29",
+    ))
+    loaded = store.load()
+    assert loaded.daily_realized_pnl_krw == pytest.approx(-1234.5)
+    assert loaded.realized_pnl_date == "2026-05-29"
+
+
 def test_cold_boot_absent_file_is_empty(tmp_path):
     # absent state file is a legitimate cold boot, not an error
     store = RuntimeStateStore(tmp_path)

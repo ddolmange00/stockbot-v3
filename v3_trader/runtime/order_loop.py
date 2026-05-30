@@ -227,6 +227,8 @@ class BootResult:
     dropped: frozenset[str]
     plan: RehydratePlan
     declared_external: frozenset[str] = frozenset()
+    daily_realized_pnl_krw: float = 0.0  # restored durable daily P&L (the loop resets it on a new day)
+    realized_pnl_date: str = ""
 
     def redacted(self) -> dict[str, object]:
         return {
@@ -235,6 +237,8 @@ class BootResult:
             "quarantined": sorted(self.quarantined),
             "dropped": sorted(self.dropped),
             "declared_external": sorted(self.declared_external),
+            "daily_realized_pnl_krw": self.daily_realized_pnl_krw,
+            "realized_pnl_date": self.realized_pnl_date,
             "plan": self.plan.to_dict(),
         }
 
@@ -332,6 +336,8 @@ def boot_rehydrate_or_halt(
         dropped=frozenset(plan.drop),
         plan=plan,
         declared_external=state.declared_external,
+        daily_realized_pnl_krw=state.daily_realized_pnl_krw,
+        realized_pnl_date=state.realized_pnl_date,
     )
 
 
@@ -358,6 +364,7 @@ class LoopLedger:
     built_order_ids: set[str] = field(default_factory=set)
     exited_order_ids: set[str] = field(default_factory=set)
     realized_pnl_krw: float = 0.0
+    realized_pnl_date: str = ""  # the trading date realized_pnl_krw belongs to (durable daily reset)
     alerted_naked: set[str] = field(default_factory=set)
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
     warned_static_equity: bool = False  # one-shot warning that the daily-loss MTM gate is advisory
@@ -1498,6 +1505,14 @@ def order_tick(
     session_open = is_kr_continuous_session(effective_now)
     trading_date = market_trading_date("KR", effective_now)
 
+    # DAILY P&L RESET (durable daily-loss gate): the realized P&L is keyed by trading date. A new
+    # trading day (the date rolled over mid-run, OR boot restored yesterday's figure) resets it to
+    # 0 so the daily-loss limit is genuinely DAILY, not cumulative-since-boot. Within the same day
+    # a restart restores it (run_order_loop seeds the ledger from the durable store).
+    if ledger.realized_pnl_date != trading_date:
+        ledger.realized_pnl_krw = 0.0
+        ledger.realized_pnl_date = trading_date
+
     # A. AUTH PROBE — fail-fast before any balance/quote logic (shared token issuance).
     runtime.token_manager.token()
 
@@ -1762,13 +1777,20 @@ def run_order_loop(
     A persist failure does NOT crash the loop (the synthetic stops must keep running) — it is
     surfaced LOUDLY (critical log + alert) and degrades safely: the prior tick's save is the floor,
     and a sustained failure simply means a restart re-boots from slightly-stale state and reconciles
-    against the live balance (HALT/clamp on any drift), never a silent loss. The realized-P&L ledger
-    is NOT persisted — it is SESSION-scoped (resets on restart); a durable, date-keyed DAILY P&L is
-    deferred to the equity-sourcing slice (its only live consumer is the daily-loss gate, inert
-    until account_equity is real — building it now would be dangling, principle D).
+    against the live balance (HALT/clamp on any drift), never a silent loss. The daily realized P&L
+    is persisted WITH its trading date (durable date-keyed daily gate, Risk Reviewer MAJOR-2): a
+    same-day restart restores it (the day's losses are no longer forgotten), a new day resets it.
+    The remaining half of MAJOR-2 — a LIVE equity denominator (vs the static injected one) — lands
+    with the equity-sourcing slice; until then the daily-loss gate stays advisory (warned each run).
     """
     managed = dict(boot.managed)
-    ledger = LoopLedger()
+    # Seed the ledger with the durable daily P&L restored at boot. order_tick's first pass resets
+    # it iff the trading date has rolled over since it was persisted (a new day -> 0); a same-day
+    # restart keeps it, so the daily-loss gate no longer forgets the day's realized losses (MAJOR-2).
+    ledger = LoopLedger(
+        realized_pnl_krw=boot.daily_realized_pnl_krw,
+        realized_pnl_date=boot.realized_pnl_date,
+    )
     # Surface the boot reconcile outcome ONCE up front (Risk Reviewer MAJOR-1): the supervised
     # entry only logged the LiveRuntime summary, so clamp/surplus survivors — real bot inventory
     # held but NOT managed (re-protection deferred) — were never alerted at boot. They are
@@ -1809,7 +1831,12 @@ def run_order_loop(
         # the operator's declaration). A persist failure is loud but non-fatal (see docstring).
         try:
             rt.position_store.save(
-                RuntimeState(positions=dict(managed), declared_external=boot.declared_external)
+                RuntimeState(
+                    positions=dict(managed),
+                    declared_external=boot.declared_external,
+                    daily_realized_pnl_krw=ledger.realized_pnl_krw,
+                    realized_pnl_date=ledger.realized_pnl_date,
+                )
             )
         except OSError as exc:
             log.critical("position_persist_failed", extra={"error": repr(exc)})

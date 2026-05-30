@@ -27,6 +27,7 @@ No orders, no network. Pure file I/O + a pure plan function — fully offline-te
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +44,7 @@ __all__ = [
     "build_rehydrate_plan",
 ]
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2  # v2: + daily_realized_pnl_krw / realized_pnl_date (durable date-keyed daily P&L)
 _STATE_FILENAME = "runtime_state.json"
 
 
@@ -100,10 +101,19 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
 
 @dataclass(frozen=True)
 class RuntimeState:
-    """The durable facts the live loop must survive a restart with."""
+    """The durable facts the live loop must survive a restart with.
+
+    ``daily_realized_pnl_krw`` + ``realized_pnl_date`` make the daily-loss MTM gate survive a
+    restart: the realized P&L is persisted with the trading date it belongs to, so a restart on
+    the SAME day restores it (a restart no longer zeroes the day's losses — Risk Reviewer MAJOR-2),
+    and a boot on a NEW trading day resets it (the loop compares the date). ``realized_pnl_date``
+    empty == no daily P&L recorded yet (cold).
+    """
 
     positions: dict[str, Position]      # bot-managed OPEN positions, keyed by symbol
     declared_external: frozenset[str]   # operator-declared manual holdings (quarantine)
+    daily_realized_pnl_krw: float = 0.0  # realized P&L for `realized_pnl_date` (durable daily gate)
+    realized_pnl_date: str = ""          # the trading date the daily realized P&L belongs to
 
     @staticmethod
     def empty() -> RuntimeState:
@@ -121,7 +131,7 @@ class RuntimeStateStore:
         return self._path
 
     def save(self, state: RuntimeState) -> None:
-        """Atomically persist the current managed positions + external declarations."""
+        """Atomically persist the current managed positions + external declarations + daily P&L."""
         write_json(
             self._path,
             {
@@ -130,6 +140,8 @@ class RuntimeStateStore:
                     sym: _position_to_dict(p) for sym, p in state.positions.items()
                 },
                 "declared_external": sorted(state.declared_external),
+                "daily_realized_pnl_krw": state.daily_realized_pnl_krw,
+                "realized_pnl_date": state.realized_pnl_date,
             },
         )
 
@@ -172,7 +184,20 @@ class RuntimeStateStore:
         if not isinstance(raw_external, list):
             raise StateStoreError(f"state 'declared_external' is not a list: {self._path}")
         declared = frozenset(str(s) for s in raw_external)
-        return RuntimeState(positions=positions, declared_external=declared)
+        raw_pnl = data.get("daily_realized_pnl_krw", 0.0)
+        try:
+            daily_pnl = float(raw_pnl)
+        except (TypeError, ValueError) as exc:
+            raise StateStoreError(
+                f"state 'daily_realized_pnl_krw' is not a number ({raw_pnl!r}): {self._path}"
+            ) from exc
+        if not math.isfinite(daily_pnl):
+            raise StateStoreError(f"state 'daily_realized_pnl_krw' is not finite: {self._path}")
+        pnl_date = str(data.get("realized_pnl_date", ""))
+        return RuntimeState(
+            positions=positions, declared_external=declared,
+            daily_realized_pnl_krw=daily_pnl, realized_pnl_date=pnl_date,
+        )
 
 
 # --------------------------- boot-rehydrate plan ---------------------------

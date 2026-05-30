@@ -653,3 +653,41 @@ def test_clamp_survivor_synthetic_stop_fires(tmp_path):
     )
     assert report.exits_submitted == 1                       # the clamped survivor's stop fired
     assert report.exit_submissions["005930"].qty == 4        # on the clamped qty
+
+
+# --------------------------- durable date-keyed daily P&L (S8 MAJOR-2 full fix) ---------------------------
+
+
+def test_daily_pnl_survives_same_day_restart(tmp_path):
+    """The durable daily-loss gate (Risk Reviewer MAJOR-2): a SAME-day restart RESTORES the day's
+    realized P&L from the store instead of zeroing it (a restart no longer forgets the day's loss)."""
+    runtime, rt = _rt(tmp_path, price=70500.0)
+    rt.position_store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        daily_realized_pnl_krw=5000.0, realized_pnl_date="2026-05-29",  # _FRI_MIDDAY trading date
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    assert boot.daily_realized_pnl_krw == 5000.0
+
+    reports = run_order_loop(
+        runtime, rt, boot, max_ticks=1, sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY
+    )
+    assert reports[0].mtm_realized_krw == 5000.0  # same day -> restored, not zeroed
+    assert rt.position_store.load().daily_realized_pnl_krw == 5000.0  # re-persisted
+
+
+def test_daily_pnl_resets_on_new_trading_day(tmp_path):
+    """A boot on a NEW trading day resets the daily realized P&L to 0 — the daily-loss limit is
+    genuinely DAILY, never cumulative-since-an-old-boot."""
+    runtime, rt = _rt(tmp_path, price=70500.0)
+    rt.position_store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        daily_realized_pnl_krw=5000.0, realized_pnl_date="2026-05-28",  # yesterday
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+
+    reports = run_order_loop(
+        runtime, rt, boot, max_ticks=1, sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY
+    )
+    assert reports[0].mtm_realized_krw == 0.0                          # new day -> reset
+    assert rt.position_store.load().realized_pnl_date == "2026-05-29"  # advanced to today
