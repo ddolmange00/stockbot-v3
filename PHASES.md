@@ -86,6 +86,8 @@
 
 > **설계 SSOT = memory `project-v3-discord-scanner-design`** (전체 근거·결정·probe). 아래는 요약+우선순위.
 
+> **✅ P0 측정 코어 커밋 완료(`dff7e6b`, 2026-05-31, 1042 passed, ruff clean):** `v3_discord/scanner/reject_tracker/`(models·recorder·forward·verdict·baseline·report, 44 tests). **순수 코어만**(데이터소스·영속·펀넬배선 전, 의도적 분리). **probe 이후 순서(대표님 PM 결정)**: 월요일 probe→minute adapter(Commit #2)→persistent writer(Commit #3)→env/feed(Commit #4). **probe 전 minute adapter/writer/env-feed 착수 금지**(추정 어댑터=V2 필드명 사고 / degraded schema 영속 금지 / 측정·인프라 관심사 분리). **P4 미결**: 펀넬 short-circuit vs evaluate-all(스키마는 NOT_EVALUATED로 양쪽 지원, recorder는 short-circuit만 구현).
+
 **확정 결정:**
 - **책임 경계 = A**: 스캐너 = 고recall 후보 생성기(객관적 거래불가 제거 + 아키타입 분류 + key level + ARMED/WATCH 티어링까지). **정밀 진입 판단(체결강도·호가·뉴스지속·VWAP/돌파유지·risk/fee/slippage)은 trader activation/entry.**
 - **데이터 소스 = 남는 실계좌 KIS 앱키** (연결 실계좌 **0원** · **계좌번호 미주입**=구조적 주문불가; 모의 엔드포인트도 실시세 확인됨; Phase 6엔 실키 2개째 발급으로 trader 분리). 차선=keyless FDR/pykrx.
