@@ -93,7 +93,16 @@
 - **ARMED/WATCH = trader 폴링 cadence도 구동**: trader는 이미 현재가 5초 폴링(분봉 아님, interval_sec=5.0). ARMED 수초/WATCH 30~60초, 활성화시 승격. rate-limit 안에서 focus.
 
 **우선순위:**
-- **P0**: reject_tracker 재구현(over-filter 측정) — 순수 모듈+주입형 가격 provider seam, verdict(max_upside≥+5%=BAD·≤+2%&drawdown≤-3%=GOOD), **일봉 OHLC forward 먼저**(High=max_upside·Low=max_drawdown로 핵심 판정 100%, 마감후 1 fetch/종목, 상주루프 0). 분봉 enrichment=후속. + `DiscordEnvGuard` 완화(app_key/secret 허용·`KIS_ACCOUNT_NO`/`ENABLE_TRADING` hard-block) + `KisReadOnlyConfig`(계좌없는 read-only, prod URL 허용·트레이딩 불가) + discord KIS read-only feed 배선(`KisReadOnlyClient`/`KisDataFeed` 재사용).
+- **P0**: reject_tracker 재구현(over-filter 측정) — 순수 모듈+주입형 가격 provider seam. **측정 좌표계(2026-05-31 정정, 이전 "일봉 OHLC 100% verdict" 표현 폐기):**
+  - 명칭 = **MISSED_OPPORTUNITY** / GOOD_REJECT / NEUTRAL / UNKNOWN (BAD_REJECT 폐기).
+  - **시간버킷(+5m/+15m/+30m/+60m max_upside·max_drawdown)은 `reject_time` 이후 분봉으로만** 계산(look-ahead 오염 차단: 일봉 High는 reject 이전 가격동작을 포함). 일봉 OHLC는 **EOD 보조 verdict로만**(`eod_max_upside`/`eod_max_drawdown`).
+  - **reject_reason 단일값 금지** → `passed_gates`/`blocked_gate`/`gate_chain_bits`/`hard_filter_bits`/`soft_score_snapshot` 기록(어떤 게이트에서 죽었고 downstream에서도 죽었을지를 분리 — 사유별 회수가능량 산출 전제).
+  - **universe_baseline 필수**: rejected MISSED율을 그날 universe 기회 기저율·accepted HIT율과 비교해야 해석 가능(분모 없는 14%는 무의미).
+  - verdict 임계값은 **config(매직넘버 금지)**, reference price = `reject_time` 시점가, window metric = 윈도우 내 max(점-수익률 아님, whipsaw 정직).
+  - `verdict_source` = minute / eod / **degraded**(분봉 probe 실패 시 EOD-only, 시간버킷 비활성·UNKNOWN).
+  - **순수 코어(스키마·gate recorder·future-return calc·baseline sampler·verdict·report)는 주입형 bar로 휴장에도 완성/테스트 가능. 라이브 KIS 분봉 어댑터+probe만 다음 거래일로 분리**(필드명/depth/rate-limit 라이브 실측, 원칙 A).
+  - **체결가능성(스프레드·호가잔량·VWAP·fill probability)은 P1로 명시 연기** — P0는 좌표계만.
+  - + `DiscordEnvGuard` 완화(app_key/secret 허용·`KIS_ACCOUNT_NO`/`ENABLE_TRADING` hard-block) + `KisReadOnlyConfig`(계좌없는 read-only, prod URL 허용·트레이딩 불가) + discord KIS read-only feed 배선(`KisReadOnlyClient`/`KisDataFeed` 재사용).
 - **P1**: hard_filter ↔ soft_score 분리.
 - **P2**: 아키타입별 top-N quota.
 - **P3**: ARMED/WATCH 티어 출력 (+ trader 폴링 cadence 티어 적용).
@@ -103,7 +112,7 @@
 1. discord 실키로 **미보유 임의 종목 inquire-price** + **rate-limit**(300종목/주기 스윕 가능?).
 2. KIS `inquire-time-itemchartprice` 분봉: 호출당 봉수·당일 소급·1분 지원·rate-limit → 분봉 enrichment 설계 가름.
 
-**테스트(대표님 지정):** ①soft 부족으로 hard reject 안 됨 ②아키타입 quota 상호 비간섭 ③WATCH→activation 충족시 승격 ④rejected forward return 기록 ⑤BAD_REJECT율 리포트 표시.
+**테스트(대표님 지정):** ①soft 부족으로 hard reject 안 됨 ②아키타입 quota 상호 비간섭 ③WATCH→activation 충족시 승격 ④rejected forward return(reject_time 이후 분봉 window max) 기록 ⑤MISSED_OPPORTUNITY율 리포트(rejected MISSED율 vs universe baseline vs accepted HIT율, blocked_gate별 분해) 표시. **+ look-ahead 가드(reject_time 이전 봉 미사용)·degraded mode(분봉 부재시 EOD-only·시간버킷 UNKNOWN)·gate_chain 분리(score_low-only vs liquidity에서도 죽음) 테스트.**
 
 **보안 주의:** 실 prod 앱키가 discord에 → env 0600 + 키 절대 로깅 금지. security.md/architecture.md "discord KIS 키 금지" 문구 완화 근거와 함께 갱신.
 

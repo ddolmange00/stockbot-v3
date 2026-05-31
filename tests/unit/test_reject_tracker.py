@@ -1,0 +1,486 @@
+"""reject_tracker P0 측정 좌표계 테스트 (Phase 1-B).
+
+검증 대상(합의 좌표계):
+- gate chain 분리(단일 reject_reason 금지) + hard/soft + downstream 불명 표면화
+- look-ahead 차단(reject_time 이후 봉만)
+- window max(점-수익률 아님) / degraded(분봉 부재) / config 임계값
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from v3_discord.scanner.reject_tracker import forward as fwd
+from v3_discord.scanner.reject_tracker import verdict as vj
+from v3_discord.scanner.reject_tracker.models import (
+    Gate,
+    GateOutcome,
+    GateResult,
+    RejectRecord,
+    UniverseBaseline,
+    Verdict,
+    VerdictParams,
+    VerdictSource,
+)
+
+REF_T = "2026-06-02T00:30:00+00:00"
+BASE = datetime(2026, 6, 2, 0, 30, tzinfo=UTC)
+
+
+class _Bar:
+    def __init__(self, ts: datetime, high: float, low: float) -> None:
+        self.timestamp = ts
+        self.high = high
+        self.low = low
+
+
+def _chain(blocked: Gate, *, downstream_eval: bool = False) -> tuple[GateOutcome, ...]:
+    """blocked 게이트까지 PASS, blocked=BLOCK, 이후는 NOT_EVALUATED(또는 PASS)."""
+    from v3_discord.scanner.reject_tracker.models import GATES_IN_ORDER
+
+    outcomes = []
+    for g in GATES_IN_ORDER:
+        if g.order < blocked.order:
+            outcomes.append(GateOutcome(g, GateResult.PASS))
+        elif g is blocked:
+            outcomes.append(GateOutcome(g, GateResult.BLOCK, "blocked"))
+        else:
+            outcomes.append(
+                GateOutcome(g, GateResult.PASS if downstream_eval else GateResult.NOT_EVALUATED)
+            )
+    return tuple(outcomes)
+
+
+def _record(blocked: Gate, **kw) -> RejectRecord:
+    defaults = {
+        "symbol": "005930",
+        "market": "KR",
+        "reject_time": REF_T,
+        "scan_id": "scan1",
+        "reference_price": 1000.0,
+        "blocked_gate": blocked,
+        "gate_outcomes": _chain(blocked),
+    }
+    defaults.update(kw)
+    return RejectRecord(**defaults)
+
+
+# ── 게이트 체인 분리 (단일 reject_reason 금지) ──────────────────────────
+
+
+def test_passed_and_blocked_gates_separated():
+    r = _record(Gate.SCOUT_SCORE)
+    assert Gate.SCOUT_SCORE not in r.passed_gates
+    assert r.blocked_gate is Gate.SCOUT_SCORE
+    assert set(r.passed_gates) == {
+        Gate.UNIVERSE_FILTER,
+        Gate.DATA_QUALITY,
+        Gate.LIQUIDITY_FILTER,
+        Gate.SPREAD_FILTER,
+    }
+
+
+def test_soft_block_has_no_hard_filter_bits():
+    """soft 게이트(scout)에서 죽으면 hard_filter_bits=0 — 거래불가가 아님."""
+    r = _record(Gate.SCOUT_SCORE)
+    assert r.hard_filter_bits() == 0
+    assert r.gate_chain_bits() != 0  # 평가는 됐음
+
+
+def test_hard_block_sets_hard_filter_bit():
+    r = _record(Gate.LIQUIDITY_FILTER)
+    assert r.hard_filter_bits() == (1 << Gate.LIQUIDITY_FILTER.order)
+    assert r.blocked_gate.is_hard
+
+
+def test_downstream_not_evaluated_flags_recoverable_uncertainty():
+    """차단 이후 게이트 미평가 → downstream 불명(recoverable 상한일 뿐)."""
+    r = _record(Gate.SCOUT_SCORE, gate_outcomes=_chain(Gate.SCOUT_SCORE, downstream_eval=False))
+    assert r.downstream_evaluated() is False
+
+
+def test_downstream_evaluated_when_funnel_runs_all_gates():
+    r = _record(Gate.SCOUT_SCORE, gate_outcomes=_chain(Gate.SCOUT_SCORE, downstream_eval=True))
+    assert r.downstream_evaluated() is True
+
+
+def test_blocked_gate_must_appear_in_outcomes():
+    with pytest.raises(ValueError):
+        RejectRecord(
+            symbol="X", market="KR", reject_time=REF_T, scan_id="s",
+            reference_price=1000.0, blocked_gate=Gate.SPECIALIST,
+            gate_outcomes=(GateOutcome(Gate.UNIVERSE_FILTER, GateResult.PASS),),
+        )
+
+
+def test_exactly_one_block_outcome():
+    bad = (
+        GateOutcome(Gate.UNIVERSE_FILTER, GateResult.BLOCK),
+        GateOutcome(Gate.DATA_QUALITY, GateResult.BLOCK),
+    )
+    with pytest.raises(ValueError):
+        RejectRecord(
+            symbol="X", market="KR", reject_time=REF_T, scan_id="s",
+            reference_price=1000.0, blocked_gate=Gate.UNIVERSE_FILTER, gate_outcomes=bad,
+        )
+
+
+def test_archetype_none_for_early_reject():
+    """분류 이전 게이트에서 죽으면 archetype/tier None(날조 금지)."""
+    r = _record(Gate.UNIVERSE_FILTER)
+    assert r.archetype is None
+    assert r.tier_attempted is None
+
+
+def test_reference_price_must_be_positive():
+    with pytest.raises(ValueError):
+        _record(Gate.SCOUT_SCORE, reference_price=0.0)
+
+
+def test_universe_baseline_rejects_negative():
+    with pytest.raises(ValueError):
+        UniverseBaseline(universe_size=-1, accepted_count=0, rejected_count=0)
+
+
+def test_universe_baseline_hits_none_at_capture():
+    b = UniverseBaseline(universe_size=300, accepted_count=12, rejected_count=288)
+    assert b.universe_hit_count is None
+    assert b.accepted_hit_count is None
+
+
+# ── forward look-ahead 차단 ────────────────────────────────────────────
+
+
+def test_pre_reject_bar_ignored():
+    """reject_time 이전 봉의 폭등 high는 절대 집계 안 됨(look-ahead 차단)."""
+    bars = [
+        _Bar(BASE - timedelta(minutes=2), 2000.0, 1000.0),  # 이전 +100% — 무시
+        _Bar(BASE + timedelta(minutes=3), 1060.0, 990.0),   # 이후 +6%
+    ]
+    w = fwd.compute_forward_windows(1000.0, REF_T, bars, (5,))
+    assert w[0].max_upside_pct == pytest.approx(6.0)
+    assert w[0].bar_count == 1
+
+
+def test_bar_at_exact_reject_time_excluded():
+    bars = [_Bar(BASE, 5000.0, 5000.0), _Bar(BASE + timedelta(minutes=1), 1010.0, 1000.0)]
+    w = fwd.compute_forward_windows(1000.0, REF_T, bars, (5,))
+    assert w[0].max_upside_pct == pytest.approx(1.0)
+    assert w[0].bar_count == 1
+
+
+def test_window_slicing_by_minutes():
+    bars = [
+        _Bar(BASE + timedelta(minutes=3), 1010.0, 1000.0),
+        _Bar(BASE + timedelta(minutes=12), 1050.0, 940.0),
+        _Bar(BASE + timedelta(minutes=55), 1080.0, 1000.0),
+    ]
+    w = {x.minutes: x for x in fwd.compute_forward_windows(1000.0, REF_T, bars, (5, 15, 60))}
+    assert w[5].bar_count == 1 and w[5].max_upside_pct == pytest.approx(1.0)
+    assert w[15].bar_count == 2 and w[15].max_drawdown_pct == pytest.approx(-6.0)
+    assert w[60].bar_count == 3 and w[60].max_upside_pct == pytest.approx(8.0)
+
+
+def test_empty_window_bar_count_zero():
+    w = fwd.compute_forward_windows(1000.0, REF_T, [], (5, 15))
+    assert all(x.bar_count == 0 for x in w)
+
+
+def test_broken_bars_skipped():
+    bars = [
+        _Bar(BASE + timedelta(minutes=1), float("nan"), 1000.0),
+        _Bar(BASE + timedelta(minutes=2), 1020.0, -5.0),
+        _Bar(BASE + timedelta(minutes=3), 1030.0, 1000.0),
+    ]
+    w = fwd.compute_forward_windows(1000.0, REF_T, bars, (5,))
+    assert w[0].bar_count == 1  # 깨진 2봉 skip
+    assert w[0].max_upside_pct == pytest.approx(3.0)
+
+
+def test_naive_reject_time_raises():
+    with pytest.raises(ValueError):
+        fwd.compute_forward_windows(1000.0, "2026-06-02T00:30:00", [], (5,))
+
+
+def test_naive_bar_timestamp_raises():
+    bars = [_Bar(datetime(2026, 6, 2, 0, 35), 1010.0, 1000.0)]
+    with pytest.raises(ValueError):
+        fwd.compute_forward_windows(1000.0, REF_T, bars, (5,))
+
+
+def test_compute_eod_basic():
+    assert fwd.compute_eod(1000.0, 1080.0, 970.0) == (pytest.approx(8.0), pytest.approx(-3.0))
+
+
+def test_compute_eod_broken_returns_none():
+    assert fwd.compute_eod(1000.0, float("inf"), 970.0) is None
+
+
+# ── verdict ────────────────────────────────────────────────────────────
+
+
+def _windows(*specs):
+    return fwd.compute_forward_windows(
+        1000.0, REF_T,
+        [_Bar(BASE + timedelta(minutes=m), 1000.0 * (1 + up / 100), 1000.0 * (1 + dd / 100))
+         for (m, up, dd) in specs],
+        (5, 15, 30, 60),
+    )
+
+
+def test_missed_when_any_window_hits_threshold():
+    w = _windows((3, 6.0, -1.0))
+    v = vj.judge("X", REF_T, w, VerdictParams())
+    assert v.verdict is Verdict.MISSED_OPPORTUNITY
+    assert v.verdict_source is VerdictSource.MINUTE
+
+
+def test_good_reject_low_upside_deep_drawdown():
+    w = _windows((3, 1.0, -5.0))
+    v = vj.judge("X", REF_T, w, VerdictParams())
+    assert v.verdict is Verdict.GOOD_REJECT
+
+
+def test_neutral_between():
+    w = _windows((3, 3.0, -1.0))
+    v = vj.judge("X", REF_T, w, VerdictParams())
+    assert v.verdict is Verdict.NEUTRAL
+
+
+def test_config_thresholds_honored():
+    """임계값은 주입 — 같은 데이터도 params 따라 판정 달라짐(매직넘버 금지 증명)."""
+    w = _windows((3, 3.5, -1.0))
+    assert vj.judge("X", REF_T, w, VerdictParams()).verdict is Verdict.NEUTRAL
+    strict = VerdictParams(missed_upside_pct=3.0, good_upside_pct=1.0)
+    assert vj.judge("X", REF_T, w, strict).verdict is Verdict.MISSED_OPPORTUNITY
+
+
+def test_unknown_when_no_data():
+    w = fwd.compute_forward_windows(1000.0, REF_T, [], (5, 15))
+    v = vj.judge("X", REF_T, w, VerdictParams(), eod=None, minute_available=False)
+    assert v.verdict is Verdict.UNKNOWN
+    assert v.verdict_source is VerdictSource.DEGRADED
+
+
+def test_degraded_falls_back_to_eod():
+    w = fwd.compute_forward_windows(1000.0, REF_T, [], (5, 15))
+    v = vj.judge("X", REF_T, w, VerdictParams(), eod=(8.0, -2.0), minute_available=False)
+    assert v.verdict is Verdict.MISSED_OPPORTUNITY
+    assert v.verdict_source is VerdictSource.DEGRADED
+
+
+def test_minute_takes_precedence_over_eod():
+    """분봉 있으면 eod 무시(시간버킷 우선). eod가 missed라도 분봉이 neutral이면 neutral."""
+    w = _windows((3, 3.0, -1.0))
+    v = vj.judge("X", REF_T, w, VerdictParams(), eod=(50.0, -1.0), minute_available=True)
+    assert v.verdict is Verdict.NEUTRAL
+    assert v.verdict_source is VerdictSource.MINUTE
+    # eod는 참고용으로 보존
+    assert v.eod_max_upside_pct == pytest.approx(50.0)
+
+
+def test_minute_available_but_no_bars_uses_eod():
+    """probe는 됐지만 이 종목에 reject 이후 봉이 없음 → eod 보조 verdict(source=eod)."""
+    w = fwd.compute_forward_windows(1000.0, REF_T, [], (5, 15))
+    v = vj.judge("X", REF_T, w, VerdictParams(), eod=(1.0, -5.0), minute_available=True)
+    assert v.verdict is Verdict.GOOD_REJECT
+    assert v.verdict_source is VerdictSource.EOD
+
+
+def test_verdict_params_validation():
+    with pytest.raises(ValueError):
+        VerdictParams(missed_upside_pct=1.0, good_upside_pct=2.0)  # missed must > good
+    with pytest.raises(ValueError):
+        VerdictParams(good_drawdown_pct=3.0)  # must be <= 0
+
+
+# ── baseline sampler ───────────────────────────────────────────────────
+
+from v3_discord.scanner.reject_tracker import baseline as bl  # noqa: E402
+from v3_discord.scanner.reject_tracker import report as rp  # noqa: E402
+
+
+def _verdict_with_upside(symbol: str, up: float, dd: float = -1.0):
+    return vj.judge(symbol, REF_T, _windows((3, up, dd)), VerdictParams())
+
+
+def _verdict_unknown(symbol: str):
+    return vj.judge(symbol, REF_T, fwd.compute_forward_windows(1000.0, REF_T, [], (5,)),
+                    VerdictParams(), eod=None, minute_available=False)
+
+
+def test_did_hit_true_false_unknown():
+    p = VerdictParams()
+    assert bl.did_hit(_verdict_with_upside("A", 7.0), p) is True
+    assert bl.did_hit(_verdict_with_upside("A", 1.0), p) is False
+    assert bl.did_hit(_verdict_unknown("A"), p) is None
+
+
+def test_compute_baseline_counts():
+    p = VerdictParams()
+    forwards = [
+        bl.SymbolForward("ACC_HIT", True, _verdict_with_upside("ACC_HIT", 8.0)),
+        bl.SymbolForward("ACC_MISS", True, _verdict_with_upside("ACC_MISS", 1.0)),
+        bl.SymbolForward("REJ_HIT", False, _verdict_with_upside("REJ_HIT", 9.0)),
+        bl.SymbolForward("REJ_GOOD", False, _verdict_with_upside("REJ_GOOD", 1.0, -5.0)),
+        bl.SymbolForward("REJ_UNK", False, _verdict_unknown("REJ_UNK")),
+    ]
+    b = bl.compute_baseline(forwards, p)
+    assert b.universe_size == 5
+    assert b.accepted_count == 2
+    assert b.rejected_count == 3
+    assert b.universe_hit_count == 2     # ACC_HIT + REJ_HIT (unknown 불포함)
+    assert b.accepted_hit_count == 1     # ACC_HIT only
+
+
+# ── P0 report ──────────────────────────────────────────────────────────
+
+
+def _pair(symbol: str, gate: Gate, up: float, dd: float = -1.0, *, downstream=False):
+    rec = _record(gate, symbol=symbol, gate_outcomes=_chain(gate, downstream_eval=downstream))
+    v = _verdict_with_upside(symbol, up, dd)
+    return (rec, v)
+
+
+def test_report_verdict_counts_and_missed_rate():
+    p = VerdictParams()
+    pairs = [
+        _pair("A", Gate.SCOUT_SCORE, 8.0),    # missed
+        _pair("B", Gate.SCOUT_SCORE, 1.0, -5.0),  # good
+        _pair("C", Gate.SPECIALIST, 3.0),     # neutral
+    ]
+    # add one unknown
+    unk_rec = _record(Gate.SCOUT_SCORE, symbol="D")
+    pairs.append((unk_rec, _verdict_unknown("D")))
+    r = rp.build_report("2026-06-02", pairs, p)
+    assert r.total_rejects == 4
+    assert r.unknown_rejects == 1
+    assert r.known_rejects == 3
+    assert r.missed_rejects == 1
+    # missed rate over KNOWN only (unknown 제외)
+    assert r.rejected_missed_rate == pytest.approx(1 / 3)
+
+
+def test_report_per_gate_breakdown_and_recoverable():
+    p = VerdictParams()
+    pairs = [
+        _pair("A", Gate.SCOUT_SCORE, 8.0),    # missed
+        _pair("B", Gate.SCOUT_SCORE, 9.0),    # missed
+        _pair("C", Gate.SCOUT_SCORE, 1.0, -5.0),  # good
+        _pair("D", Gate.LIQUIDITY_FILTER, 7.0),   # missed (hard gate)
+    ]
+    r = rp.build_report("x", pairs, p)
+    gates = {g.gate: g for g in r.per_gate}
+    scout = gates[Gate.SCOUT_SCORE]
+    assert scout.blocked_count == 3
+    assert scout.missed_count == 2
+    assert scout.is_hard is False
+    # 완화 시 3개 admit, 2개 회수 → 100*2/3
+    assert scout.recoverable_missed_per_100_admitted == pytest.approx(200 / 3)
+    liq = gates[Gate.LIQUIDITY_FILTER]
+    assert liq.is_hard is True
+    assert liq.missed_count == 1
+
+
+def test_report_downstream_known_count():
+    p = VerdictParams()
+    pairs = [
+        _pair("A", Gate.SCOUT_SCORE, 8.0, downstream=True),
+        _pair("B", Gate.SCOUT_SCORE, 8.0, downstream=False),
+    ]
+    r = rp.build_report("x", pairs, p)
+    scout = next(g for g in r.per_gate if g.gate is Gate.SCOUT_SCORE)
+    assert scout.downstream_known_count == 1  # 귀속 깨끗한 건 1건뿐
+
+
+def test_report_baseline_rates():
+    p = VerdictParams()
+    b = UniverseBaseline(
+        universe_size=300, accepted_count=10, rejected_count=290,
+        universe_hit_count=30, accepted_hit_count=6,
+    )
+    r = rp.build_report("x", [_pair("A", Gate.SCOUT_SCORE, 8.0)], p, baseline=b)
+    assert r.universe_opportunity_rate == pytest.approx(0.1)   # 30/300
+    assert r.accepted_hit_rate == pytest.approx(0.6)           # 6/10
+
+
+def test_report_rejects_record_verdict_mismatch():
+    p = VerdictParams()
+    rec = _record(Gate.SCOUT_SCORE, symbol="A")
+    v = _verdict_with_upside("B", 8.0)  # 다른 symbol
+    with pytest.raises(ValueError):
+        rp.build_report("x", [(rec, v)], p)
+
+
+def test_report_to_dict_serializable():
+    import json
+    p = VerdictParams()
+    r = rp.build_report("x", [_pair("A", Gate.SCOUT_SCORE, 8.0)], p)
+    json.dumps(r.to_dict())  # must not raise
+
+
+# ── gate chain recorder (step 4) ───────────────────────────────────────
+
+from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder  # noqa: E402
+
+
+def test_recorder_builds_record_with_not_evaluated_downstream():
+    rec = (
+        GateChainRecorder("005930", "KR", "scan1", 1000.0)
+        .passed(Gate.UNIVERSE_FILTER)
+        .passed(Gate.DATA_QUALITY)
+        .passed(Gate.LIQUIDITY_FILTER)
+        .passed(Gate.SPREAD_FILTER)
+        .blocked(Gate.SCOUT_SCORE, "scout=40<55")
+        .build(REF_T)
+    )
+    assert rec.blocked_gate is Gate.SCOUT_SCORE
+    assert rec.downstream_evaluated() is False  # 이후 게이트 NOT_EVALUATED
+    assert set(rec.passed_gates) == {
+        Gate.UNIVERSE_FILTER, Gate.DATA_QUALITY,
+        Gate.LIQUIDITY_FILTER, Gate.SPREAD_FILTER,
+    }
+    # 모든 게이트가 outcomes에 존재(canonical 순서)
+    assert len(rec.gate_outcomes) == len(list(Gate))
+    assert [o.gate.order for o in rec.gate_outcomes] == sorted(o.gate.order for o in rec.gate_outcomes)
+
+
+def test_recorder_blocks_further_adds_after_block():
+    r = GateChainRecorder("X", "KR", "s", 1000.0).passed(Gate.UNIVERSE_FILTER).blocked(Gate.DATA_QUALITY)
+    assert r.is_blocked
+    with pytest.raises(ValueError):
+        r.passed(Gate.LIQUIDITY_FILTER)
+
+
+def test_recorder_rejects_out_of_order():
+    r = GateChainRecorder("X", "KR", "s", 1000.0).passed(Gate.DATA_QUALITY)
+    with pytest.raises(ValueError):
+        r.passed(Gate.UNIVERSE_FILTER)  # order 0 < 1 already recorded
+
+
+def test_recorder_rejects_duplicate_gate():
+    r = GateChainRecorder("X", "KR", "s", 1000.0).passed(Gate.UNIVERSE_FILTER)
+    with pytest.raises(ValueError):
+        r.passed(Gate.UNIVERSE_FILTER)
+
+
+def test_recorder_build_without_block_raises():
+    r = GateChainRecorder("X", "KR", "s", 1000.0).passed(Gate.UNIVERSE_FILTER)
+    with pytest.raises(ValueError):
+        r.build(REF_T)
+
+
+def test_recorder_archetype_filled_after_classification():
+    r = GateChainRecorder("X", "KR", "s", 1000.0)
+    r.passed(Gate.UNIVERSE_FILTER).passed(Gate.DATA_QUALITY).passed(Gate.LIQUIDITY_FILTER)
+    r.passed(Gate.SPREAD_FILTER).passed(Gate.SCOUT_SCORE)
+    r.update_archetype("breakout", "WATCH")
+    rec = r.blocked(Gate.SPECIALIST, "regime").build(REF_T)
+    assert rec.archetype == "breakout"
+    assert rec.tier_attempted == "WATCH"
+
+
+def test_recorder_early_block_leaves_archetype_none():
+    rec = GateChainRecorder("X", "KR", "s", 1000.0).blocked(Gate.UNIVERSE_FILTER, "mktcap").build(REF_T)
+    assert rec.archetype is None  # 분류 전 차단 → 날조 안 함

@@ -1,0 +1,247 @@
+"""reject_tracker data models (Phase 1-B P0).
+
+2층 분리(시점이 다르므로):
+- RejectRecord  = reject 시점 캡처(gate chain·baseline·context). forward 미래값 없음.
+- RejectVerdict = forward window 경과 후 계산(window max·verdict·verdict_source).
+
+단일 reject_reason 금지: gate 통과/차단을 전부 기록하되, 차단 이후 게이트는
+NOT_EVALUATED(펀넬 short-circuit)로 정직하게 남긴다 — "downstream에서도 죽었을지"는
+모르므로 recoverable 분석은 이 구분 위에서만 가능.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from enum import StrEnum
+
+
+def _finite(x: float) -> bool:
+    return isinstance(x, (int, float)) and math.isfinite(x)
+
+
+class Gate(StrEnum):
+    """펀넬에서 reject가 발생할 수 있는 단계(아키텍처 funnel 순서).
+
+    is_hard = 객관적 거래불가(완화 불가) vs soft(랭킹/태그, 완화 가능).
+    hard/soft 칼분리 구현 자체는 P1이지만, 측정 좌표계는 P0에서 분류를 들고 있어야
+    'hard에서 죽음 vs soft에서 죽음'을 리포트가 분리할 수 있다.
+    """
+
+    UNIVERSE_FILTER = "universe_filter"   # 시총/거래대금/가격밴드 — hard
+    DATA_QUALITY = "data_quality"         # STALE/CORRUPT — hard
+    LIQUIDITY_FILTER = "liquidity_filter"  # 거래대금 하한 — hard
+    SPREAD_FILTER = "spread_filter"       # 스프레드 과대 — hard
+    SCOUT_SCORE = "scout_score"           # RVOL+레벨 경량점수 미달 — soft
+    CLASSIFIER = "classifier"             # 아키타입 배정 실패 — soft
+    SPECIALIST = "specialist"             # 전문엔진 veto/risk — soft
+    RANK_QUOTA = "rank_quota"             # 아키타입 top-N quota 탈락 — soft
+
+    @property
+    def is_hard(self) -> bool:
+        return self in _HARD_GATES
+
+    @property
+    def order(self) -> int:
+        """펀넬 평가 순서(gate_chain_bits 비트 위치)."""
+        return _GATE_ORDER[self]
+
+
+# 펀넬 평가 순서(상류→하류). gate_chain_bits/hard_filter_bits 비트 위치 고정.
+_GATE_ORDER: dict[Gate, int] = {
+    Gate.UNIVERSE_FILTER: 0,
+    Gate.DATA_QUALITY: 1,
+    Gate.LIQUIDITY_FILTER: 2,
+    Gate.SPREAD_FILTER: 3,
+    Gate.SCOUT_SCORE: 4,
+    Gate.CLASSIFIER: 5,
+    Gate.SPECIALIST: 6,
+    Gate.RANK_QUOTA: 7,
+}
+_HARD_GATES: frozenset[Gate] = frozenset(
+    {Gate.UNIVERSE_FILTER, Gate.DATA_QUALITY, Gate.LIQUIDITY_FILTER, Gate.SPREAD_FILTER}
+)
+# 평가 순서대로 정렬된 전체 게이트(orchestrator/리포트 공용 canonical 순서).
+GATES_IN_ORDER: tuple[Gate, ...] = tuple(
+    sorted(Gate, key=lambda g: _GATE_ORDER[g])
+)
+
+
+class GateResult(StrEnum):
+    PASS = "pass"
+    BLOCK = "block"
+    NOT_EVALUATED = "not_evaluated"  # 펀넬이 상류서 막아 도달 못 함(downstream 불명)
+
+
+@dataclass(frozen=True)
+class GateOutcome:
+    """한 게이트의 평가 결과."""
+
+    gate: Gate
+    result: GateResult
+    detail: str = ""  # 차단 사유 디버그(예: "spread_bps=120 > 80"), 비밀 금지
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.gate, Gate):
+            raise TypeError(f"gate must be Gate, got {type(self.gate)!r}")
+        if not isinstance(self.result, GateResult):
+            raise TypeError(f"result must be GateResult, got {type(self.result)!r}")
+
+
+@dataclass(frozen=True)
+class UniverseBaseline:
+    """reject가 일어난 스캔 사이클의 universe 기저율 스냅샷.
+
+    rejected MISSED율을 해석하려면 분모가 필요하다:
+    그날 universe 전체 중 몇 %가 기회였나 / accepted 중 몇 %가 HIT였나.
+    """
+
+    universe_size: int            # 평가된 전체 종목 수
+    accepted_count: int           # 후보로 채택된 수
+    rejected_count: int           # 거른 수
+    # forward 경과 후 채워지는 결과(캡처 시점엔 None — 정직)
+    universe_hit_count: int | None = None   # universe 전체 중 기회(미래 +5%↑) 수
+    accepted_hit_count: int | None = None   # accepted 중 HIT 수
+
+    def __post_init__(self) -> None:
+        for name in ("universe_size", "accepted_count", "rejected_count"):
+            v = getattr(self, name)
+            if not isinstance(v, int) or v < 0:
+                raise ValueError(f"{name} must be int >= 0, got {v!r}")
+
+
+@dataclass(frozen=True)
+class RejectRecord:
+    """reject 시점 캡처(forward 미래값 없음).
+
+    archetype/tier_attempted는 분류 이전 게이트에서 죽으면 None(날조 금지).
+    """
+
+    symbol: str
+    market: str
+    reject_time: str              # ISO8601, forward window 기준점(look-ahead 차단)
+    scan_id: str
+    reference_price: float        # reject_time 시점가 = forward 수익률 기준
+    blocked_gate: Gate
+    gate_outcomes: tuple[GateOutcome, ...]
+    soft_score_snapshot: dict[str, float] = field(default_factory=dict)
+    reject_context: dict[str, str] = field(default_factory=dict)
+    archetype: str | None = None
+    tier_attempted: str | None = None
+    universe_baseline: UniverseBaseline | None = None
+
+    def __post_init__(self) -> None:
+        if not self.symbol:
+            raise ValueError("symbol required")
+        if not _finite(self.reference_price) or self.reference_price <= 0:
+            raise ValueError(f"reference_price must be finite > 0, got {self.reference_price!r}")
+        if not isinstance(self.blocked_gate, Gate):
+            raise TypeError(f"blocked_gate must be Gate, got {type(self.blocked_gate)!r}")
+        gates_seen = {o.gate for o in self.gate_outcomes}
+        if self.blocked_gate not in gates_seen:
+            raise ValueError("blocked_gate must appear in gate_outcomes")
+        blocked = [o for o in self.gate_outcomes if o.result is GateResult.BLOCK]
+        if len(blocked) != 1 or blocked[0].gate is not self.blocked_gate:
+            raise ValueError("exactly one BLOCK outcome, matching blocked_gate")
+
+    @property
+    def passed_gates(self) -> tuple[Gate, ...]:
+        return tuple(o.gate for o in self.gate_outcomes if o.result is GateResult.PASS)
+
+    def gate_chain_bits(self) -> int:
+        """평가된(PASS 또는 BLOCK) 게이트 비트마스크."""
+        bits = 0
+        for o in self.gate_outcomes:
+            if o.result in (GateResult.PASS, GateResult.BLOCK):
+                bits |= 1 << o.gate.order
+        return bits
+
+    def hard_filter_bits(self) -> int:
+        """BLOCK된 hard 게이트 비트마스크(차단된 거래불가 사유)."""
+        bits = 0
+        for o in self.gate_outcomes:
+            if o.result is GateResult.BLOCK and o.gate.is_hard:
+                bits |= 1 << o.gate.order
+        return bits
+
+    def downstream_evaluated(self) -> bool:
+        """차단 게이트 이후 게이트가 실제 평가됐는지.
+
+        False면 'downstream에서도 죽었을지' 불명 → recoverable은 상한일 뿐.
+        """
+        blocked_order = self.blocked_gate.order
+        for o in self.gate_outcomes:
+            if o.gate.order > blocked_order and o.result is not GateResult.NOT_EVALUATED:
+                return True
+        return False
+
+
+class VerdictSource(StrEnum):
+    MINUTE = "minute"      # reject_time 이후 분봉으로 시간버킷 계산
+    EOD = "eod"            # 일봉 OHLC 보조 verdict
+    DEGRADED = "degraded"  # 분봉 부재 → 시간버킷 비활성, EOD만 또는 UNKNOWN
+
+
+class Verdict(StrEnum):
+    MISSED_OPPORTUNITY = "missed_opportunity"  # 거른 뒤 충분히 상승(놓침)
+    GOOD_REJECT = "good_reject"                # 안 오르고 하락(정당)
+    NEUTRAL = "neutral"
+    UNKNOWN = "unknown"                        # forward 데이터 부재/불충분
+
+
+@dataclass(frozen=True)
+class ForwardWindow:
+    """reject_time 이후 한 윈도우의 최대 변동(점-수익률 아님, whipsaw 정직)."""
+
+    minutes: int
+    max_upside_pct: float    # reference_price 대비 윈도우 내 최고 상승률(%)
+    max_drawdown_pct: float  # reference_price 대비 윈도우 내 최저 저가 상대값(%); 안 떨어지면 양수 가능(클램프 금지)
+    bar_count: int           # 윈도우에 실제 들어온 reject_time 이후 봉 수
+
+    def __post_init__(self) -> None:
+        if self.minutes <= 0:
+            raise ValueError("minutes must be > 0")
+        for name in ("max_upside_pct", "max_drawdown_pct"):
+            if not _finite(getattr(self, name)):
+                raise ValueError(f"{name} must be finite")
+        if self.bar_count < 0:
+            raise ValueError("bar_count must be >= 0")
+
+
+@dataclass(frozen=True)
+class RejectVerdict:
+    """forward window 경과 후 계산된 판정."""
+
+    symbol: str
+    reject_time: str
+    verdict: Verdict
+    verdict_source: VerdictSource
+    windows: tuple[ForwardWindow, ...] = ()
+    eod_max_upside_pct: float | None = None
+    eod_max_drawdown_pct: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.verdict, Verdict):
+            raise TypeError("verdict must be Verdict")
+        if not isinstance(self.verdict_source, VerdictSource):
+            raise TypeError("verdict_source must be VerdictSource")
+
+
+@dataclass(frozen=True)
+class VerdictParams:
+    """verdict 임계값(매직넘버 금지 — 호출자가 config로 주입).
+
+    기본값은 V2 기준(논의 확정). 운영 중 조정 가능하도록 분리.
+    """
+
+    missed_upside_pct: float = 5.0     # max_upside ≥ 이면 MISSED
+    good_upside_pct: float = 2.0       # max_upside ≤ 이고
+    good_drawdown_pct: float = -3.0    # max_drawdown ≤ 이면 GOOD
+    window_minutes: tuple[int, ...] = (5, 15, 30, 60)
+
+    def __post_init__(self) -> None:
+        if not (self.missed_upside_pct > self.good_upside_pct >= 0):
+            raise ValueError("missed_upside_pct > good_upside_pct >= 0 required")
+        if self.good_drawdown_pct > 0:
+            raise ValueError("good_drawdown_pct must be <= 0")
+        if not self.window_minutes or any(m <= 0 for m in self.window_minutes):
+            raise ValueError("window_minutes must be non-empty positives")
