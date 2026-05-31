@@ -108,7 +108,8 @@
 - **P1**: hard_filter ↔ soft_score 분리.
 - **P2**: 아키타입별 top-N quota.
 - **P3**: ARMED/WATCH 티어 출력 (+ trader 폴링 cadence 티어 적용).
-- **P4**: trader activation 연동(생산→소비 end-to-end) + 펀넬 오케스트레이터(universe→…→writer) 배선 + 생산 트리거(스케줄/명령).
+- **P4**: trader activation 연동(생산→소비 end-to-end) + 펀넬 오케스트레이터(universe→…→writer) 배선 + 생산 트리거(스케줄/명령). **✅ 펀넬 오케스트레이터+트리거+keyless 신호 배선 완료(2026-05-31 트랙1, 1184 passed)**: ① reject_tracker **short-circuit** 배선(`scan_orchestrator.run_scan` now_iso/reject_sink opt-in seam, `_collect_reject_records` 4게이트 chain[UNIVERSE_FILTER/DATA_QUALITY/SCOUT_SCORE/RANK_QUOTA; LIQUIDITY·SPREAD 미분리=NOT_EVALUATED 날조금지] + UniverseBaseline·RejectRecord/to_dict 영속). **reject 모드=서브에이전트(opus) 합의 short-circuit**: over-filter 1차 진단(MISSED 총량/게이트병목/hard-soft 분포)은 short-circuit으로 완전 측정, `recoverable` 상한편향은 거짓음성 무발생 안전방향. **스키마는 이미 evaluate-all 준비**(RejectRecord가 BLOCK후 하류 PASS 허용·`downstream_evaluated`)→recorder 플래그만으로 0-스키마 E2 확장(forward 측정이 특정 soft 게이트 병목 지목 시). § 6.2의 "evaluate-all 필수" 전제는 갱신. ② `scan_runner.py` CLI 트리거(`python -m v3_discord.scan_runner`, DiscordEnvGuard→build_live_provider[월요일 fail-loud]→run_scan_once+reject jsonl). ③ `signal_enrichment.py` 수급/공매도 soft태그(engine_votes·family_scores 비움=랭킹무영향=V3⑤ 측정후 가중). **잔여(월요일 KIS probe 게이트)**: 라이브 provider 3종(BarProvider+supply+short, read-only KIS 스택 common 승격)→launchd 활성. trader activation 연동=별도.
+- **P-forward(창의안 채택, 2026-05-31)**: forward verdict 계산 = **EOD 일봉 광역 1차(keyless pykrx OHLCV, rate-limit 자유)로 전체 reject의 MISSED 후보 추림 → 분봉 정밀 2차(MISSED 후보 소수만, `decisive_upside`)**. universe 규모 분봉 fetch 부담을 의심종목으로 한정. `verdict.py`가 이미 minute>eod>UNKNOWN 폴백 구조라 자연 통합. → reject 효용 측정 후 수급/공매도 family 가중 calibration의 입력.
 
 **장중 probe 필수(휴장이라 다음 거래일, 원칙 A):**
 1. discord 실키로 **미보유 임의 종목 inquire-price** + **rate-limit**(300종목/주기 스윕 가능?).

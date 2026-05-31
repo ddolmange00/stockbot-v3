@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -484,3 +485,24 @@ def test_recorder_archetype_filled_after_classification():
 def test_recorder_early_block_leaves_archetype_none():
     rec = GateChainRecorder("X", "KR", "s", 1000.0).blocked(Gate.UNIVERSE_FILTER, "mktcap").build(REF_T)
     assert rec.archetype is None  # 분류 전 차단 → 날조 안 함
+
+
+def test_reject_record_to_dict_is_json_serializable():
+    """RejectRecord.to_dict = jsonl 영속 직렬화(enum→value·중첩 baseline·outcomes·None)."""
+    rec = (
+        GateChainRecorder("005930", "KR", "scan-1", 10000.0)
+        .passed(Gate.UNIVERSE_FILTER)
+        .blocked(Gate.DATA_QUALITY, "STALE")
+        .build(REF_T, universe_baseline=UniverseBaseline(100, 10, 90))
+    )
+    d = rec.to_dict()
+    assert d["symbol"] == "005930"
+    assert d["blocked_gate"] == "data_quality"
+    assert d["reference_price"] == 10000.0
+    outcomes = {o["gate"]: o["result"] for o in d["gate_outcomes"]}
+    assert outcomes["universe_filter"] == "pass"
+    assert outcomes["data_quality"] == "block"
+    assert outcomes["liquidity_filter"] == "not_evaluated"  # build가 미평가 채움
+    assert d["universe_baseline"]["universe_size"] == 100
+    assert d["universe_baseline"]["universe_hit_count"] is None  # forward 미경과
+    json.dumps(d)  # StrEnum value·None 직렬화 가능(raise 안 함)

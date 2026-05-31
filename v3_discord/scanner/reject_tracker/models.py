@@ -86,6 +86,9 @@ class GateOutcome:
         if not isinstance(self.result, GateResult):
             raise TypeError(f"result must be GateResult, got {type(self.result)!r}")
 
+    def to_dict(self) -> dict:
+        return {"gate": self.gate.value, "result": self.result.value, "detail": self.detail}
+
 
 @dataclass(frozen=True)
 class UniverseBaseline:
@@ -107,6 +110,15 @@ class UniverseBaseline:
             v = getattr(self, name)
             if not isinstance(v, int) or v < 0:
                 raise ValueError(f"{name} must be int >= 0, got {v!r}")
+
+    def to_dict(self) -> dict:
+        return {
+            "universe_size": self.universe_size,
+            "accepted_count": self.accepted_count,
+            "rejected_count": self.rejected_count,
+            "universe_hit_count": self.universe_hit_count,
+            "accepted_hit_count": self.accepted_hit_count,
+        }
 
 
 @dataclass(frozen=True)
@@ -173,6 +185,29 @@ class RejectRecord:
             if o.gate.order > blocked_order and o.result is not GateResult.NOT_EVALUATED:
                 return True
         return False
+
+    def to_dict(self) -> dict:
+        """jsonl 영속용 직렬화(순수 str/int/float/None/list/dict).
+
+        복원(from_dict)은 forward verdict 계산(라이브 가격, 월요일)의 소비자와 함께 추가 —
+        지금 from_dict를 만들면 소비자 부재(dangling, 원칙 D).
+        """
+        return {
+            "symbol": self.symbol,
+            "market": self.market,
+            "reject_time": self.reject_time,
+            "scan_id": self.scan_id,
+            "reference_price": self.reference_price,
+            "blocked_gate": self.blocked_gate.value,
+            "gate_outcomes": [o.to_dict() for o in self.gate_outcomes],
+            "soft_score_snapshot": dict(self.soft_score_snapshot),
+            "reject_context": dict(self.reject_context),
+            "archetype": self.archetype,
+            "tier_attempted": self.tier_attempted,
+            "universe_baseline": (
+                None if self.universe_baseline is None else self.universe_baseline.to_dict()
+            ),
+        }
 
 
 class VerdictSource(StrEnum):

@@ -9,9 +9,12 @@ from pathlib import Path
 
 from common.utils.atomic_json import read_json
 from v3_discord.scanner.models import BarData
+from v3_discord.scanner.reject_tracker.models import Gate, GateResult
 from v3_discord.scanner.scan_orchestrator import BarProvider, run_scan
+from v3_discord.scanner.supply_flow import InvestorFlowDay
 
 TDATE = "2026-06-01"
+NOW_ISO = "2026-06-01T08:30:00+09:00"  # 장전 스캔 시각(forward window 기준점)
 
 
 def _bar(symbol: str, **over) -> BarData:
@@ -141,3 +144,161 @@ def test_run_id_threaded_when_provided(tmp_path: Path):
 
 def test_provider_satisfies_protocol(tmp_path: Path):
     _assert_is_provider(FakeProvider({}))
+
+
+# === reject_tracker 배선 (short-circuit) ===
+
+def _collect_sink():
+    """reject_sink 콜백 + 캡처 리스트."""
+    captured: list = []
+    return captured, captured.append
+
+
+def test_no_reject_capture_without_now_iso(tmp_path: Path):
+    """now_iso 미주입 → reject 캡처 생략(기존 호출부 호환·hidden-clock 금지)."""
+    small = _bar("SMALL", market_cap_krw=1_000_000_000)  # 시총 미달
+    rep = run_scan(FakeProvider({"SMALL": small}), "KR", "INTRADAY", TDATE, tmp_path)
+    assert rep.reject_count == 0
+
+
+def test_reject_count_without_sink(tmp_path: Path):
+    """sink 없어도 reject_count는 집계(캡처는 하되 영속만 생략)."""
+    small = _bar("SMALL", market_cap_krw=1_000_000_000)
+    rep = run_scan(FakeProvider({"SMALL": small}), "KR", "INTRADAY", TDATE, tmp_path,
+                   now_iso=NOW_ISO)
+    assert rep.reject_count == 1
+
+
+def test_universe_filter_reject_captured(tmp_path: Path):
+    """시총 미달 → UNIVERSE_FILTER blocked_gate, reject_time=now_iso, ref=close."""
+    captured, sink = _collect_sink()
+    big = _bar("BIG")
+    small = _bar("SMALL", market_cap_krw=1_000_000_000)
+    rep = run_scan(FakeProvider({"BIG": big, "SMALL": small}), "KR", "INTRADAY", TDATE,
+                   tmp_path, now_iso=NOW_ISO, reject_sink=sink)
+    assert rep.reject_count == 1
+    rec = captured[0]
+    assert rec.symbol == "SMALL"
+    assert rec.blocked_gate is Gate.UNIVERSE_FILTER
+    assert rec.reject_time == NOW_ISO
+    assert rec.reference_price == small.close
+
+
+def test_data_quality_reject_when_stale(tmp_path: Path):
+    """stale 종목(close 유효) → DATA_QUALITY blocked, UNIVERSE_FILTER PASS 선행."""
+    captured, sink = _collect_sink()
+    stale = _bar("STALE", trading_date="2026-05-20")  # >1거래일 과거
+    fresh = _bar("FRESH")
+    run_scan(FakeProvider({"STALE": stale, "FRESH": fresh}), "KR", "INTRADAY", TDATE,
+             tmp_path, now_iso=NOW_ISO, reject_sink=sink)
+    dq = [r for r in captured if r.blocked_gate is Gate.DATA_QUALITY]
+    assert len(dq) == 1
+    assert dq[0].symbol == "STALE"
+    assert Gate.UNIVERSE_FILTER in dq[0].passed_gates
+
+
+def test_corrupt_valid_price_reject_captured(tmp_path: Path):
+    """corrupt(high<low)이나 close>0 → DATA_QUALITY reject 기록(ref 유효)."""
+    captured, sink = _collect_sink()
+    good = _bar("GOOD")
+    bad = _bar("BAD", high=100.0, low=9999.0)  # high<low corrupt, close=10000>0
+    run_scan(FakeProvider({"GOOD": good, "BAD": bad}), "KR", "INTRADAY", TDATE,
+             tmp_path, now_iso=NOW_ISO, reject_sink=sink)
+    bad_recs = [r for r in captured if r.symbol == "BAD"]
+    assert len(bad_recs) == 1
+    assert bad_recs[0].blocked_gate is Gate.DATA_QUALITY
+    assert bad_recs[0].reference_price == 10000.0
+
+
+def test_invalid_price_symbol_skipped_from_rejects(tmp_path: Path):
+    """close<=0 → reference_price 무효 → reject 생략(forward 측정 불가, 날조 금지)."""
+    captured, sink = _collect_sink()
+    good = _bar("GOOD")
+    dead = _bar("DEAD", open=0.0, high=0.0, low=0.0, close=0.0)  # ref 무효
+    rep = run_scan(FakeProvider({"GOOD": good, "DEAD": dead}), "KR", "INTRADAY", TDATE,
+                   tmp_path, now_iso=NOW_ISO, reject_sink=sink)
+    assert rep.candidate_count == 1  # GOOD만 후보
+    assert all(r.symbol != "DEAD" for r in captured)  # DEAD는 ref 무효로 생략
+
+
+def test_scout_reject_chain_marks_undivided_gates_not_evaluated(tmp_path: Path):
+    """rvol 미달 → SCOUT_SCORE blocked. 상류 PASS, 미분리 LIQUIDITY/SPREAD는 NOT_EVALUATED."""
+    captured, sink = _collect_sink()
+    weak = _bar("WEAK", rvol=1.0)  # filter 통과·scout 미달
+    run_scan(FakeProvider({"WEAK": weak}), "KR", "INTRADAY", TDATE, tmp_path,
+             now_iso=NOW_ISO, reject_sink=sink)
+    assert len(captured) == 1
+    rec = captured[0]
+    assert rec.blocked_gate is Gate.SCOUT_SCORE
+    assert Gate.UNIVERSE_FILTER in rec.passed_gates
+    assert Gate.DATA_QUALITY in rec.passed_gates
+    outcomes = {o.gate: o.result for o in rec.gate_outcomes}
+    assert outcomes[Gate.LIQUIDITY_FILTER] is GateResult.NOT_EVALUATED
+    assert outcomes[Gate.SPREAD_FILTER] is GateResult.NOT_EVALUATED
+
+
+def test_rank_quota_reject_chain_full_pass(tmp_path: Path):
+    """top_n 절단분 → RANK_QUOTA blocked, scout/classifier/specialist까지 PASS."""
+    captured, sink = _collect_sink()
+    bars = {f"S{i:02d}": _bar(f"S{i:02d}", rvol=8.0 + i * 0.1) for i in range(5)}
+    rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path, top_n=2,
+                   now_iso=NOW_ISO, reject_sink=sink)
+    assert rep.candidate_count == 2
+    quota = [r for r in captured if r.blocked_gate is Gate.RANK_QUOTA]
+    assert len(quota) == 3  # 5 scouted - 2 accepted
+    for g in (Gate.UNIVERSE_FILTER, Gate.DATA_QUALITY, Gate.SCOUT_SCORE,
+              Gate.CLASSIFIER, Gate.SPECIALIST):
+        assert g in quota[0].passed_gates
+
+
+def test_baseline_attached_to_rejects(tmp_path: Path):
+    """RejectRecord에 universe_baseline 부착(forward hit은 스캔 시점 None)."""
+    captured, sink = _collect_sink()
+    big = _bar("BIG")
+    small = _bar("SMALL", market_cap_krw=1_000_000_000)
+    run_scan(FakeProvider({"BIG": big, "SMALL": small}), "KR", "INTRADAY", TDATE,
+             tmp_path, top_n=10, now_iso=NOW_ISO, reject_sink=sink)
+    rec = captured[0]
+    assert rec.universe_baseline is not None
+    assert rec.universe_baseline.universe_size == 2
+    assert rec.universe_baseline.accepted_count == 1   # BIG
+    assert rec.universe_baseline.rejected_count == 1   # 2 - 1
+    assert rec.universe_baseline.universe_hit_count is None  # forward 미경과
+
+
+# === 수급/공매도 enrichment (engine_votes 태그, 랭킹 무영향) ===
+
+class _FakeSupplyProvider:
+    def __init__(self, flows):
+        self._flows = flows
+
+    def get_investor_flows(self, symbol: str, trading_date: str):
+        return self._flows
+
+
+def _qualifying_flows():
+    return [
+        InvestorFlowDay(date="20260529", foreign_net=100.0, inst_net=100.0),
+        InvestorFlowDay(date="20260530", foreign_net=100.0, inst_net=100.0),
+        InvestorFlowDay(date="20260601", foreign_net=100.0, inst_net=100.0),
+    ]
+
+
+def test_supply_tag_appears_in_engine_votes(tmp_path: Path):
+    """supply_provider 주입 → candidate engine_votes에 수급 태그 부착."""
+    provider = FakeProvider({"BIG": _bar("BIG")})
+    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
+                   supply_provider=_FakeSupplyProvider(_qualifying_flows()))
+    data = read_json(rep.path)
+    assert "SUPPLY_FOREIGN_INST_STREAK" in data["candidates"][0]["engine_votes"]
+
+
+def test_supply_enrichment_does_not_change_rank_score(tmp_path: Path):
+    """family_scores 비움 → context_score는 provider 유무와 무관(V3 ⑤ 측정 후 가중)."""
+    bars = {"BIG": _bar("BIG")}
+    rep0 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a")
+    score0 = read_json(rep0.path)["candidates"][0]["context_score"]
+    rep1 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "b",
+                    supply_provider=_FakeSupplyProvider(_qualifying_flows()))
+    score1 = read_json(rep1.path)["candidates"][0]["context_score"]
+    assert score1 == score0  # 태그는 랭킹 점수에 무영향

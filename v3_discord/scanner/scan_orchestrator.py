@@ -20,10 +20,13 @@ corrupt 있으면 early-return이라 corrupt만 나열(stale 가려짐) — coar
 """
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from common.contracts.candidate_schema import DataQuality
 from common.utils.logging import get_logger
 from common.utils.provenance import new_run_id
 from v3_discord.scanner.candidate_ranker import rank
@@ -32,11 +35,30 @@ from v3_discord.scanner.candidate_writer import write_candidate_file
 from v3_discord.scanner.cheap_scout_runner import run_scout
 from v3_discord.scanner.data_quality_gate import check_quality
 from v3_discord.scanner.engine_router import route
-from v3_discord.scanner.models import BarData, ScoredCandidate
+from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
+from v3_discord.scanner.reject_tracker.models import (
+    Gate,
+    RejectRecord,
+    UniverseBaseline,
+)
+from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
+from v3_discord.scanner.signal_enrichment import (
+    ShortInterestProvider,
+    SupplyFlowProvider,
+    enrich_supply_short,
+)
 from v3_discord.scanner.specialist_runner import run_all_specialists
 from v3_discord.scanner.universe_filter import filter_universe
 
 log = get_logger(__name__)
+
+# reject_tracker 배선 = short-circuit(서브에이전트 합의, 2026-05-31). 첫 BLOCK에서 정지,
+# 하류는 NOT_EVALUATED. over-filter 1차 진단(게이트별 MISSED 분포)에 충분. evaluate-all은
+# 라이브 측정이 특정 soft 게이트 병목을 지목할 때 recorder 플래그로 0-스키마-변경 확장(E2).
+# ⚠️현 펀넬에서 실제 BLOCK 게이트는 UNIVERSE_FILTER(시총/거래대금/가격 통합)·DATA_QUALITY·
+# SCOUT_SCORE·RANK_QUOTA뿐. LIQUIDITY/SPREAD는 미분리(통합 predicate)→날조 금지로 NOT_EVALUATED
+# 유지. CLASSIFIER/SPECIALIST는 현 구조상 항상 통과(reject 0)이나 quota 탈락분의 chain엔 PASS로 기록.
+RejectSink = Callable[[RejectRecord], None]
 
 
 @runtime_checkable
@@ -67,6 +89,7 @@ class ScanReport:
     clean_count: int         # 품질 flag 제외 후 scout 대상
     scout_count: int         # scout 통과
     candidate_count: int     # 파일에 기록(top_n)
+    reject_count: int        # reject_tracker 캡처한 거른 종목(now_iso 미주입 시 0)
 
 
 def run_scan(
@@ -79,11 +102,22 @@ def run_scan(
     top_n: int = 10,
     run_id: str | None = None,
     expires_hours_from_open: float = 7.0,
+    now_iso: str | None = None,
+    reject_sink: RejectSink | None = None,
+    supply_provider: SupplyFlowProvider | None = None,
+    short_provider: ShortInterestProvider | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
     데이터소스는 provider 주입(네트워크 격리 테스트 가능). 빈 결과도 정직하게
     품질 스탬프된 빈 candidate 파일을 쓴다(스캔은 돌았으나 통과 0).
+
+    reject_tracker: now_iso(ISO8601 스캔시각=forward window 기준점) 주입 시 거른 종목을
+    RejectRecord로 캡처(short-circuit). reject_sink 주입 시 영속(없으면 reject_count로만 집계).
+    now_iso 미주입 시 캡처 생략 — 기존 호출부 호환 + hidden-clock 금지(시각은 호출자 주입).
+
+    supply_provider/short_provider: 주입 시 scout 통과분에 수급/공매도 soft 신호를 engine_votes
+    태그로 부착(family_scores 비움 → 랭킹 무영향, V3 ⑤ 측정 후 가중). 미주입 시 omit(data-honest).
     """
     if run_id is None:
         run_id = new_run_id()
@@ -97,15 +131,50 @@ def run_scan(
     clean = {sym: bar for sym, bar in universe.items() if sym not in dirty}
 
     scouts = run_scout(clean)
+    scout_symbols = {sc.symbol for sc in scouts}
 
     scored: list[ScoredCandidate] = []
     for sc in scouts:
         classified = classify(sc)
         engines = route(classified)
         votes = run_all_specialists(engines, classified)
+        votes.extend(
+            enrich_supply_short(
+                sc.symbol,
+                trading_date,
+                supply_provider=supply_provider,
+                short_provider=short_provider,
+            )
+        )
         scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
     ranked = rank(scored)  # 전체 랭킹; writer가 top_n으로 절단
+    accepted_count = min(len(ranked), top_n)
+
+    # reject_tracker: 거른 종목 캡처(now_iso 주입 시에만 — 결정론 시각).
+    reject_records: list[RejectRecord] = []
+    if now_iso is not None:
+        baseline = UniverseBaseline(
+            universe_size=len(raw),
+            accepted_count=accepted_count,
+            rejected_count=len(raw) - accepted_count,
+        )
+        reject_records = _collect_reject_records(
+            raw=raw,
+            universe=universe,
+            quality=quality,
+            clean=clean,
+            scout_symbols=scout_symbols,
+            ranked=ranked,
+            top_n=top_n,
+            market=market,
+            scan_id=run_id,
+            now_iso=now_iso,
+            baseline=baseline,
+        )
+        if reject_sink is not None:
+            for rec in reject_records:
+                reject_sink(rec)
 
     path = write_candidate_file(
         ranked,
@@ -130,7 +199,8 @@ def run_scan(
         filtered_count=len(universe),
         clean_count=len(clean),
         scout_count=len(scouts),
-        candidate_count=min(len(ranked), top_n),
+        candidate_count=accepted_count,
+        reject_count=len(reject_records),
     )
     log.info(
         "scan_complete",
@@ -143,6 +213,78 @@ def run_scan(
             "filtered": report.filtered_count,
             "scouts": report.scout_count,
             "candidates": report.candidate_count,
+            "rejects": report.reject_count,
         },
     )
     return report
+
+
+def _collect_reject_records(
+    *,
+    raw: dict[str, BarData],
+    universe: dict[str, BarData],
+    quality: DataQuality,
+    clean: dict[str, BarData],
+    scout_symbols: set[str],
+    ranked: list[RankedCandidate],
+    top_n: int,
+    market: str,
+    scan_id: str,
+    now_iso: str,
+    baseline: UniverseBaseline,
+) -> list[RejectRecord]:
+    """펀넬 중간 상태 → 거른 종목별 RejectRecord(short-circuit chain).
+
+    각 종목은 통과 게이트 PASS + 탈락 게이트 BLOCK까지만 기록(이후 build가 NOT_EVALUATED 채움).
+    reference_price=bar.close가 유한·양수여야 forward 측정 가능 → 무효면 정직하게 생략(날조 금지).
+    LIQUIDITY/SPREAD는 현 펀넬서 미분리(통합 predicate)→기록 안 함(NOT_EVALUATED 유지).
+    """
+    records: list[RejectRecord] = []
+
+    def emit(bar: BarData, build_chain: Callable[[GateChainRecorder], None]) -> None:
+        ref = bar.close
+        if not (isinstance(ref, (int, float)) and math.isfinite(ref) and ref > 0):
+            return  # forward 기준가 무효 → 측정 불가, 생략
+        rec = GateChainRecorder(bar.symbol, market, scan_id, float(ref))
+        build_chain(rec)
+        records.append(rec.build(now_iso, universe_baseline=baseline))
+
+    # 1) UNIVERSE_FILTER: raw에 있으나 universe 탈락(시총/거래대금/가격 통합 predicate)
+    for sym, bar in raw.items():
+        if sym not in universe:
+            emit(bar, lambda r: r.blocked(Gate.UNIVERSE_FILTER, "market_cap/turnover/price"))
+
+    # 2) DATA_QUALITY: universe 통과했으나 STALE/CORRUPT
+    for sym in quality.stale_symbols:
+        bar = universe.get(sym)
+        if bar is not None:
+            emit(
+                bar,
+                lambda r: r.passed(Gate.UNIVERSE_FILTER).blocked(
+                    Gate.DATA_QUALITY, quality.status
+                ),
+            )
+
+    # 3) SCOUT_SCORE: clean(품질 OK) 통과했으나 rvol/level 점수 미달
+    for sym, bar in clean.items():
+        if sym not in scout_symbols:
+            emit(
+                bar,
+                lambda r: r.passed(Gate.UNIVERSE_FILTER)
+                .passed(Gate.DATA_QUALITY)
+                .blocked(Gate.SCOUT_SCORE, "below rvol/score threshold"),
+            )
+
+    # 4) RANK_QUOTA: scored 통과했으나 top_n 절단(현 구조=단순 top_n; archetype quota 미구현)
+    for rc in ranked[top_n:]:
+        emit(
+            rc.scored.classified.scout.bar,
+            lambda r: r.passed(Gate.UNIVERSE_FILTER)
+            .passed(Gate.DATA_QUALITY)
+            .passed(Gate.SCOUT_SCORE)
+            .passed(Gate.CLASSIFIER)
+            .passed(Gate.SPECIALIST)
+            .blocked(Gate.RANK_QUOTA, "outside top_n"),
+        )
+
+    return records
