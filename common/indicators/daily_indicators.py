@@ -1,9 +1,12 @@
 """Pure ATR(14) and average-volume math over daily bars.
 
 These are the two indicator gates the live loop needs (ATR -> initial-stop sizing,
-RVOL -> activation band). The KIS adapter sources completed daily bars and feeds
-them here; the math has NO external dependency and NO KIS knowledge — it only reads
-``high``/``low``/``close``/``volume`` off whatever bar objects it is given.
+RVOL -> activation band). A feed adapter sources completed daily bars and feeds
+them here; the math has NO external dependency and NO broker/feed knowledge — it
+only reads ``high``/``low``/``close``/``volume`` off whatever bar objects it is
+given. Lives in ``common/`` so every consumer (discord scanner, trader feed,
+backtest, report) computes the *same* value — two implementations would mean two
+ATRs and a backtest that cannot reproduce the live entry condition.
 
 Honest-None contract (mirrors the IndicatorFeed seam): every function returns
 ``None`` rather than fabricating a value when the input is insufficient or

@@ -44,12 +44,12 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from common.indicators import avg_volume, wilder_atr
 from common.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_daily_records import DailyBar, parse_daily_bars
 from v3_trader.execution.kis_feed import _PRICE_PATH
 from v3_trader.execution.kis_order_records import _finite_or_none, _to_float
-from v3_trader.indicators import avg_volume, wilder_atr
 
 logger = logging.getLogger(__name__)
 

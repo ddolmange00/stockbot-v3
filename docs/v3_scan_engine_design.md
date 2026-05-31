@@ -39,6 +39,8 @@ L5 SCORE & RANK    family 집계 + archetype quota + ARMED/WATCH 티어
 
 컨텍스트 엔진(시장레짐·섹터·매크로)은 L1 직전에 1회 평가해 전 레이어에 주입(종목별 아님).
 
+**평가 방식(§6.2 확정)**: L1 hard + L2 scout = **evaluate-all**(탈락해도 전 게이트 통과/실패를 reject_tracker에 기록 — over-filter 측정). L4 specialist/LLM = **short-circuit**(상위 통과분만, 비용 보호). 즉 "어디서 왜 죽었나"는 앞단에서 다 잡히고, 비싼 단은 통과분만 돈다.
+
 ---
 
 ## 2. 엔진 로스터
@@ -52,7 +54,7 @@ L5 SCORE & RANK    family 집계 + archetype quota + ARMED/WATCH 티어
 | Liquidity Filter | 거래대금 하한 | 🟢 | 🛠built(gate) | hard |
 | Spread Filter | 호가 스프레드 과대 | 🟡 | 🧩 | hard |
 | **관리종목/투자위험/거래정지 제외** | KRX 제재 지정 종목 컷 | 🟢(KRX) | ➕new | hard |
-| **공매도 과열종목 처리** | KRX 공매도 과열 지정 | 🟢(KRX) | ➕new | hard or soft(택) |
+| ~~공매도 과열종목~~ | → **soft 리스크 태그로 이동(L2)**, hard 아님 | 🟢(KRX) | ➕new | **soft(§6.3 확정)** |
 
 → L1은 "후보가 될 자격"만 본다. 품질·매력도 판단 금지.
 
@@ -64,6 +66,7 @@ L5 SCORE & RANK    family 집계 + archetype quota + ARMED/WATCH 티어
 | Level Proximity | key level 근접도 | 🟢 | 🛠built | |
 | **수급 Scout (외국인/기관 streak)** | N일 연속 순매수+가속 | 🟢pykrx | ➕new | KR 고유 alpha·차트와 직교 |
 | **공매도/대차 변화 Scout** | 공매도 급증/급감, squeeze 후보 | 🟢KRX | ➕new | 급증=리스크, 급감+가격강세=squeeze |
+| **공매도 과열 리스크 태그** | KRX 공매도 과열 지정 (L1서 이동) | 🟢KRX | ➕new | soft penalty (hard 제외 금지=국장 squeeze 기회 보존, §6.3). 페널티 크기는 매직넘버 박지 말고 calibration |
 
 ### L3 — CLASSIFIER (archetype 배정)
 
@@ -90,7 +93,7 @@ L5 SCORE & RANK    family 집계 + archetype quota + ARMED/WATCH 티어
 | 엔진 | 무엇 | 데이터 | 상태 | 비고 |
 |---|---|---|---|---|
 | **Piotroski F-Score** | 9항목 회계 품질 | 📄DART | ➕(V2 포팅) | **soft decile**(binary gate 금지) |
-| **SUE-PEAD** | 어닝 서프라이즈 드리프트 | 📄DART | ➕ | consensus 부재→YoY proxy |
+| **EPS YoY Surprise Proxy** | 전년동기比 이익 점프(드리프트 proxy) | 📄DART | ➕ | ⚠️**SUE/PEAD 아님**: 컨센서스 부재→YoY 대체는 별개·약한 신호. 라벨 과적합 금지(§6.4) |
 | **CANSLIM-Lite** | EPS YoY 성장 + RS | 📄DART+🟢OHLCV | ➕ | 중기 성장주 |
 
 > DART는 `dart_cache`(SQLite) 패턴 재사용(rate-limit). 펀더는 **단타 아닌 SWING/중기 후보**에 가중.
@@ -106,7 +109,7 @@ L5 SCORE & RANK    family 집계 + archetype quota + ARMED/WATCH 티어
 
 | 엔진 | 무엇 | 데이터 | 상태 | 역할 |
 |---|---|---|---|---|
-| **시장 레짐 (VKOSPI/지수)** | bull/neutral/bear + 패닉 kill | 🟢fdr/🟡KIS | ➕(V2 포팅) | 전 스캔 컨텍스트. 약세장 노이즈 차단 |
+| **시장 레짐 (VKOSPI/지수)** | bull/neutral/bear + 패닉 kill | ⏳VKOSPI fetch경로 미확인/🟡KIS | ➕(V2 포팅) | 전 스캔 컨텍스트. ⚠️**VKOSPI가 fdr로 받아지는지 미실측**(§6.8)→실측 전 KOSPI 변동성 fallback 결정 필요 |
 | **섹터 로테이션 (5d RS)** | 주도/약세 섹터 | 🟡KIS업종/🟢ETF | ➕ | 주도섹터 종목 가점 |
 | **매크로 레짐 (BOK)** | 기준금리·CPI 국면 | 🏦BOK | ➕ | 리스크온/오프 보조 |
 
@@ -114,11 +117,12 @@ L5 SCORE & RANK    family 집계 + archetype quota + ARMED/WATCH 티어
 
 | 엔진 | 무엇 | 데이터 | 상태 | hard/soft |
 |---|---|---|---|---|
-| **부정뉴스/공시 차단** | 상폐·감리·횡령 등 | 📰Naver+📄DART공시 | ➕ | hard-ish(중대시 제외) |
+| **거래불가 공시 hard 차단** | 상폐·거래정지·관리지정 (객관 사실) | 📄DART공시/🟢KRX | ➕ | **hard** (L1과 동일 부류) |
+| **텍스트성 악재 strong soft** | 횡령·감리·유증 등 (분류기 추정) | 📰Naver+📄DART공시 | ➕ | **strong soft penalty** (hard 금지=오분류시 영구차단 방지, §6.5) |
 | **한국어 감성 가점** | 호재 키워드 | 📰Naver+kr dict | ➕ | soft(노이즈 주의) |
 | **카탈리스트 등급 N0~N5** | 이벤트 강도+half-life | 📄DART공시+텍스트 | ➕ | soft 신선도 |
 
-> 뉴스는 노이즈·과적합 1순위 위험. **부정뉴스 차단(안전)은 적극, 호재 감성(알파)은 보수적**. LLM은 해석 보조만(advisor).
+> 뉴스는 노이즈·과적합 1순위 위험. **객관 거래불가(상폐/정지/관리)만 hard, 텍스트성 악재는 strong soft**(분류기 정밀도에 봇 생존 안 건다). 호재 감성(알파)은 보수적. LLM은 해석 보조만(advisor).
 
 ### L5 — SCORE & RANK (soft 통합)
 
@@ -171,12 +175,13 @@ L5 SCORE & RANK    family 집계 + archetype quota + ARMED/WATCH 티어
 
 ---
 
-## 6. 미결 결정 (구현 전 확정 필요)
+## 6. 결정 사항 (2026-05-31 대표님 확정 — ✅ 본채택 방향, 일부 calibration 보류)
 
-1. **지표 계산 위치**: `common/` 승격 vs discord 자체 사본. (추천: common 승격)
-2. **펀넬 short-circuit vs evaluate-all**(reject_tracker 귀속): P4 orchestrator 결정.
-3. **공매도 과열종목**: hard 제외 vs soft 리스크 태그.
-4. **펀더 가중 비중**: 단타 archetype엔 펀더 가중 낮게/0, SWING엔 높게 — 비율 calibration.
-5. **뉴스 채택 범위**: 부정차단만 vs 호재감성 포함(과적합 리스크).
-6. **archetype quota N**: archetype별 정원 수 — Quant/대표님 결정.
-7. **모든 thresholds**: V2 값=출발점, reject_tracker 측정 기반 calibration(매직넘버 금지).
+1. **지표 계산 위치** → ✅ **`common/indicators/`로 승격**. 단 **새로 작성 금지 — 기존 `v3_trader/indicators/daily_indicators.py`(wilder_atr/avg_volume) 이동 + import 갱신**(ATR 구현 2개 생기면 진입조건 불일치·백테스트 재현불가). 순수 수학이라 probe 무관(오늘 착수 가능).
+2. **펀넬 short-circuit vs evaluate-all** → ✅ **단 분리**: cheap hard filter + scout 게이트 = **evaluate-all**(over-filter 측정 목적, NOT_EVALUATED 대신 전 게이트 기록). specialist/LLM = **short-circuit 유지**(상위 통과분만, 비용·아키텍처 "LLM 상위만" 원칙). "전부 evaluate-all" 박제 금지. → recorder를 앞단 evaluate-all 지원하도록 확장 필요.
+3. **공매도 과열** → ✅ **soft 리스크 태그**(hard 제외 금지=국장 squeeze 기회 보존). 페널티 크기는 매직넘버 금지→calibration. L1→L2로 이동 완료.
+4. **펀더 가중 비중** → ✅ **DAY=0%(DART fetch 자체 skip, 5%는 노이즈·비용만)** / SWING=20~30% / LONG=50%+. 비율 세부는 calibration. 라벨 무결성: ⚠️ "SUE/PEAD"는 컨센서스 없으면 성립 안 함→`EPS YoY Surprise Proxy`로 정직 명명(PEAD 효과 주장 금지).
+5. **뉴스 채택 범위** → ✅ **거래불가 객관사실(상폐/거래정지/관리지정)만 hard, 텍스트성 악재(횡령/감리/유증)는 strong soft**(분류기 오분류시 영구차단 방지). 호재 감성=보수적 soft. LLM=advisor only.
+6. **archetype quota N** → ⏳ 미확정(Quant/대표님). 잠정: DAY Breakout4/Pullback4/Momentum4/Reversal2, SWING Trend4/Earnings3/SectorRS3/BaseBreak3, LONG Quality5/Growth5/Value3 + **sector_cap 30%**. 확정 전 잠정값 표기.
+7. **모든 thresholds** → ✅ V2 값=출발점, reject_tracker + MFE/MAE EV 기반 **자동 calibration**. ⚠️ **시간(월말) 트리거 아닌 표본 N 도달 트리거**(국장 일일 admit 적어 월 단위 통계 유의성 부족→과적합 위험).
+8. **VKOSPI fetch 경로** → ⏳ **미실측**(fdr 커버리지 불확실, 원칙 A). P4 착수 전 probe 항목. 실패시 KOSPI 변동성(지수 ATR%) fallback 여부 사전 결정.
