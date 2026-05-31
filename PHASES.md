@@ -32,7 +32,9 @@
 
 ---
 
-## Phase 1 — v3_discord 스캐너 MVP ✅ 완료
+## Phase 1 — v3_discord 스캐너 MVP ⚠️ 부품만 완료, 작동 파이프라인 미완
+
+> **정정(2026-05-31, 원칙 A doc-vs-code):** 아래 체크박스(부품 모듈)는 다 됐으나 **실제 작동하는 스캐너는 아직 없습니다.** 코드 확인: (1)데이터 소스 0(v3_discord에 시세 fetch 전무·BarData는 주입 모델) (2)펀넬 오케스트레이터 없음(universe→…→writer 체인 호출부 0, write_candidate_file 호출=테스트뿐) (3)`/scan`은 **이미 있는 candidate 파일 읽어 표시만**(생산 아님→지금 치면 "No scan file") (4)specialist=Phase1 stub. → **"작동 스캐너" 잔여는 아래 "Phase 1-B" 참조. 설계 SSOT=memory `project-v3-discord-scanner-design`.**
 
 **목표:** candidate.v1 JSON을 shared/candidates/ 에 atomic write하는 end-to-end 파이프라인
 
@@ -77,6 +79,38 @@
 ### 고려사항·주의
 - ⚠️ LLM/뉴스 엔진은 scout_score 충분한 상위 후보에만 적용 (전체 종목 금지)
 - ⚠️ specialist 엔진은 Phase 1에서 stub 허용, Phase 2~3에서 실구현
+
+---
+
+## Phase 1-B — 작동하는 스캐너 (다음 세션 착수, 2026-05-31 토론 확정)
+
+> **설계 SSOT = memory `project-v3-discord-scanner-design`** (전체 근거·결정·probe). 아래는 요약+우선순위.
+
+**확정 결정:**
+- **책임 경계 = A**: 스캐너 = 고recall 후보 생성기(객관적 거래불가 제거 + 아키타입 분류 + key level + ARMED/WATCH 티어링까지). **정밀 진입 판단(체결강도·호가·뉴스지속·VWAP/돌파유지·risk/fee/slippage)은 trader activation/entry.**
+- **데이터 소스 = 남는 실계좌 KIS 앱키** (연결 실계좌 **0원** · **계좌번호 미주입**=구조적 주문불가; 모의 엔드포인트도 실시세 확인됨; Phase 6엔 실키 2개째 발급으로 trader 분리). 차선=keyless FDR/pykrx.
+- **점수**: V2 calculate_score 줄단위 포팅 금지·재설계 / 단일 글로벌 100점·하드 threshold 폐기 / scoring_model 매직넘버(curve-fit) 불신 / **hard filter(거래정지·stale·스프레드·거래대금·가격밴드·관리종목 = 거래불가만) ↔ soft score(RSI·ADX·모멘텀·RVOL·눌림 = 태그/랭킹만) 칼분리** / **아키타입별 top-N quota**(breakout/pullback/vwap_reclaim/event_gap/swing_base/smallcap_momentum) / **WATCH 넓게·ARMED 좁게** / candidate_ranker 상대 top_n 유지(절대 floor 폐기, env `SCOUT_MIN_SCORE` 제거).
+- **ARMED/WATCH = trader 폴링 cadence도 구동**: trader는 이미 현재가 5초 폴링(분봉 아님, interval_sec=5.0). ARMED 수초/WATCH 30~60초, 활성화시 승격. rate-limit 안에서 focus.
+
+**우선순위:**
+- **P0**: reject_tracker 재구현(over-filter 측정) — 순수 모듈+주입형 가격 provider seam, verdict(max_upside≥+5%=BAD·≤+2%&drawdown≤-3%=GOOD), **일봉 OHLC forward 먼저**(High=max_upside·Low=max_drawdown로 핵심 판정 100%, 마감후 1 fetch/종목, 상주루프 0). 분봉 enrichment=후속. + `DiscordEnvGuard` 완화(app_key/secret 허용·`KIS_ACCOUNT_NO`/`ENABLE_TRADING` hard-block) + `KisReadOnlyConfig`(계좌없는 read-only, prod URL 허용·트레이딩 불가) + discord KIS read-only feed 배선(`KisReadOnlyClient`/`KisDataFeed` 재사용).
+- **P1**: hard_filter ↔ soft_score 분리.
+- **P2**: 아키타입별 top-N quota.
+- **P3**: ARMED/WATCH 티어 출력 (+ trader 폴링 cadence 티어 적용).
+- **P4**: trader activation 연동(생산→소비 end-to-end) + 펀넬 오케스트레이터(universe→…→writer) 배선 + 생산 트리거(스케줄/명령).
+
+**장중 probe 필수(휴장이라 다음 거래일, 원칙 A):**
+1. discord 실키로 **미보유 임의 종목 inquire-price** + **rate-limit**(300종목/주기 스윕 가능?).
+2. KIS `inquire-time-itemchartprice` 분봉: 호출당 봉수·당일 소급·1분 지원·rate-limit → 분봉 enrichment 설계 가름.
+
+**테스트(대표님 지정):** ①soft 부족으로 hard reject 안 됨 ②아키타입 quota 상호 비간섭 ③WATCH→activation 충족시 승격 ④rejected forward return 기록 ⑤BAD_REJECT율 리포트 표시.
+
+**보안 주의:** 실 prod 앱키가 discord에 → env 0600 + 키 절대 로깅 금지. security.md/architecture.md "discord KIS 키 금지" 문구 완화 근거와 함께 갱신.
+
+### 고려사항·주의 (Phase 1-B)
+- ⚠️ specialist 엔진 stub → 아키타입별 실구현은 P2 quota와 함께(매직넘버 금지, 소수 핵심신호 재설계).
+- ⚠️ 미테스트 모듈(universe_filter/cheap_scout_runner/engine_router/specialist_runner/candidate_ranker) 테스트 추가.
+- 🎯 서브에이전트: Quant Researcher(아키타입 신호 재설계·quota N 결정) / Code Mapper(V2 engine/scanner·scoring_model·reject_tracker 참조).
 - ⚠️ Discord embed는 모바일 잘림 확인 필요 (field 1024자 제한)
 - ⚠️ pykrx KR universe 조회는 KST 08:50 이후에만 정상 동작
 
