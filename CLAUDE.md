@@ -63,7 +63,8 @@
 | common/utils/time_utils.py | utc_now / trading_date_str / is_expired | 2026-05-29 |
 | v3_discord/main.py | Discord bot 진입점, DiscordEnvGuard, asyncio 부팅 | 2026-05-29 |
 | v3_discord/scanner/models.py | 파이프라인 내부 데이터모델 (BarData, ScoutResult 등) | 2026-05-29 |
-| v3_discord/scanner/universe_filter.py | KR universe 필터 (시총·거래대금·가격) | 2026-05-29 |
+| v3_discord/scanner/universe_filter.py | KR universe 필터 (시총·거래대금·가격) — **post-indicator BarData 필터**. Phase 1-B 리팩터: 임계값·predicate를 `krx_universe.passes_kr_universe`(단일 소스) 재사용(중복 로직 제거, 원칙 D). turnover=close*volume | 2026-05-29 |
+| v3_discord/scanner/krx_universe.py | **Phase 1-B L1 시총 universe 빌더**(펀넬 진입점). 라이브 실측 컬럼(authed probe): `get_market_cap_by_ticker(date,market)`=`[종가,시가총액,거래량,거래대금,상장주식수]` index=티커 → UniverseRow(close/market_cap_krw/turnover_krw/volume/shares). **KR universe 임계값·predicate 단일 소스**(KR_MIN_MARKET_CAP 1000억/TURNOVER 50억/PRICE 500~50만, V2 정렬): `passes_kr_universe`(비유한 제외 honest) — universe_filter도 재사용. 순수 `parse_market_cap_frame`(필수컬럼 부재→KrxUniverseParseError·빈→[]·NaN 보존)+`filter_universe_rows`+thin `fetch_universe`(fetch_fn 주입). 라이브 e2e(KOSPI 963→필터 172, 삼성320조~). 20 tests | 2026-05-31 |
 | v3_discord/scanner/data_quality_gate.py | STALE/CORRUPT 감지, DataQuality 반환 | 2026-05-29 |
 | v3_discord/scanner/cheap_scout_runner.py | RVOL+레벨근접도 경량 스캔 | 2026-05-29 |
 | v3_discord/scanner/candidate_type_classifier.py | INTRADAY/SWING/EVENT 분류 | 2026-05-29 |
