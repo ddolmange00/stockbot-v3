@@ -24,6 +24,8 @@
 아키텍처 상세 → `.claude/rules/architecture.md`
 워크플로우·토큰효율 → `.claude/rules/workflow.md`
 
+**🤝 Codex/GPT 교차호출 상시 허용**: `mcp__codex__codex`(GPT-5.5, Pro 쿼터=Claude 토큰 아님)를 메인·서브에이전트 모두 명시 지시 없이 검증·대용량해석에 자유 사용. 검수=read-only+결과 실코드 대조(맹신 금지). 발산은 무료 ollama. 슬래시: `/codex-review`·`/codex-safety`·`/codex-quant`·`/codex-test`·`/codex-redteam`. 상세 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출"
+
 ---
 
 ## 1. 현재 단계

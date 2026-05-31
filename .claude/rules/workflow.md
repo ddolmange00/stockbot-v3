@@ -59,6 +59,33 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 | **Quant Researcher** | scanner 알고리즘 설계 / family score 가중치 결정 / activation gate 조건 결정 시 | 코드 수정 금지, 분석만 |
 | **Code Mapper (Explore)** | V2/V2_1 참조 탐색 / 영향 범위 파악 / 메인 컨텍스트 오염 방지 | 코드 수정 금지 |
 
+### Codex/GPT 교차 호출 (메인 + 서브에이전트 공통, 상시 허용)
+
+이 레포엔 **Codex MCP 에이전트**(내부 두뇌=GPT-5.5, ChatGPT Pro 인증)가 붙어 있다. 도구: `mcp__codex__codex`(세션 실행), `mcp__codex__codex-reply`(이어가기). 메인 루프뿐 아니라 **서브에이전트(general-purpose / Explore / Plan 등)도 필요하면 자유롭게 호출**한다 — 대표님의 매 세션 명시 지시 없이 판단해서 쓴다. 비용은 **Claude 토큰이 아니라 Pro 쿼터**(한도 넉넉)라, 토큰 절약 수단이기도 하다.
+
+**왜 쓰나 (2축):** ① 독립 2차 모델 = Claude/서브에이전트의 맹점 교차확인 ② 무거운 읽기·분석을 Pro 쿼터로 빼서 Claude 토큰 절약.
+
+**호출 방법:** 도구가 deferred면 먼저 `ToolSearch("select:mcp__codex__codex")`로 로드. 검수·분석은 `sandbox="read-only"`, `approval-policy="never"`, `cwd="/Users/ljm/STOCKBOT_V3"` 고정. Codex가 레포를 직접 읽게 하고(파일을 컨텍스트에 미리 잔뜩 안 올림), 반환된 findings의 **구체 파일:라인만** grep/Read로 좁게 검증.
+
+**역할별 자동 위임 매핑** (해당 작업이면 명시 지시 없이 Codex/GPT 동원):
+| 작업 맥락 | Codex 동원 | 슬래시 단축 |
+|---|---|---|
+| Risk/Safety Reviewer (주문경로·SL/TP·kill_switch) | ✅ 라이브 안전감사 교차 | `/codex-safety` |
+| 코드 검수 일반 (diff/모듈 완성 후) | ✅ 적대적 2차 검수 | `/codex-review` |
+| QA Tester (테스트 빈틈) | ✅ 미커버 엣지케이스 사냥 | `/codex-test` |
+| Quant Researcher (수식·과적합·look-ahead 검증) | ✅ 독립 검증(설계는 v3-quant-design 스킬) | `/codex-quant` |
+| 동적 실패 시나리오 점검 (라이브 점화 전) | ✅ 레드팀 | `/codex-redteam` |
+| 대용량 로그·백테스트 결과 해석 | ✅ Pro 쿼터로 요약(Claude 토큰 절약) | — |
+
+**가드 (반드시 동반):**
+- **Codex 맹신 금지** — Codex도 환각한다. 모든 지적을 실코드로 직접 대조 후 진짜만 채택, 오탐 기각(원칙 A/E). 채택·기각 근거 1줄씩 남긴다.
+- **read-only 고정** — 검수·분석은 파일 수정 불가. 구현은 Claude(메인)가 한다(역할 분리).
+- **의미있는 시점에만** — 슬라이스/모듈 완성, 라이브 점화 전 등. 매틱·매 편집마다 호출 금지(쿼터·소음 방지).
+- **발산은 Codex 아님** — 순수 아이디어 브레인스토밍은 무료 로컬 ollama(`mcp__ollama__ollama_chat`)로. Codex 쿼터는 검증·해석에만.
+- **원칙 G** — 백테스트/분석 결과로 파라미터 변경 제안이 와도, 봇 실제 로직과 일치 확인 전엔 보류.
+
+서브에이전트가 Codex를 호출했으면, **sub-agent output 필수 항목에 "Codex 사용 여부 + 채택/기각 요약"을 포함**한다.
+
 ### 단일 패스로 처리하는 것
 
 - common/ 스키마·유틸 수정
