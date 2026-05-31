@@ -141,7 +141,8 @@ L5 SCORE & RANK    family 집계 + archetype quota + ARMED/WATCH 티어
 
 | 데이터소스 | 키 | 쓰는 엔진 | 비고 |
 |---|---|---|---|
-| pykrx/FDR/KRX | 🟢 무료 | universe·수급·공매도·관리종목·VKOSPI·섹터ETF | KR 코어. keyless. |
+| pykrx **OHLCV(naver 백엔드)** | 🟢 무료 | universe 가격·차트 지표 | **유일하게 keyless 확인**(2026-05-31 probe). |
+| pykrx **KRX MDC**(수급·공매도·시총·관리종목·펀더) | 🔴 **KRX 로그인** | 수급·공매도·관리종목·시총 | ⚠️**probe 실측: 익명접근 차단**(`getJsonData.cmd`→HTTP 400 `'LOGOUT'`). pykrx 1.2.8 `KRX_ID/KRX_PW` 필요. 설계 초안 "🟢keyless" **오류 정정**. 대표님 결정=KRX 무료계정. `load_env`가 os.environ 미주입→`build_krx_session(id,pw)`+`set_auth_session` 명시주입 어댑터 필요(internal API). investor-flow bld=MDCSTAT02601. |
 | KIS (읽기) | 🟡 승계 | 실시세·호가·업종지수·프로그램매매·(재무?) | 계좌번호 미주입=주문불가. 일부 필드 probe. |
 | DART | 📄 승계 | Piotroski·SUE·CANSLIM·부정공시·카탈리스트 | dart_cache 재사용. |
 | BOK ECOS | 🏦 승계 | 매크로 레짐 | 보조. |
