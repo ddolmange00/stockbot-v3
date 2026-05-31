@@ -131,17 +131,62 @@ class TestDiscordEnvGuard:
         s = load_env(p)
         DiscordEnvGuard.check(s)  # should not raise
 
-    @pytest.mark.parametrize("key", [
-        "KIS_APP_KEY", "KIS_APP_SECRET", "KIS_ACCOUNT_NO",
-    ])
-    def test_kis_key_rejected(self, tmp_path, key):
+    def test_account_no_rejected(self, tmp_path):
+        # CANO is the structural firewall — it unlocks balance/orders, so it stays
+        # hard-blocked even after the read-only relaxation.
         p = _write_env(tmp_path, [
             "DISCORD_TOKEN=tok",
-            f"{key}=should-not-be-here",
+            "KIS_ACCOUNT_NO=12345678",
         ])
         s = load_env(p)
-        with pytest.raises(BootGuardError, match="KIS"):
+        with pytest.raises(BootGuardError, match="account"):
             DiscordEnvGuard.check(s)
+
+    @pytest.mark.parametrize("key", ["KIS_APP_KEY", "KIS_APP_SECRET"])
+    def test_readonly_app_key_allowed(self, tmp_path, key):
+        # Phase 1-B relaxation: a quote-only app key/secret is permitted (scanner
+        # needs live KR quotes). Without a CANO it cannot trade.
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            f"{key}=read-only-quote-key",
+        ])
+        s = load_env(p)
+        DiscordEnvGuard.check(s)  # should not raise
+
+    def test_app_key_secret_without_account_passes(self, tmp_path):
+        # The intended discord shape: app key + secret, NO account number.
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            "KIS_APP_KEY=key",
+            "KIS_APP_SECRET=secret",
+            "KIS_BASE_URL=https://openapi.koreainvestment.com:9443",
+        ])
+        s = load_env(p)
+        DiscordEnvGuard.check(s)  # should not raise
+
+    def test_app_key_with_account_still_rejected(self, tmp_path):
+        # Even alongside a valid read-only key, an account number is rejected.
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            "KIS_APP_KEY=key",
+            "KIS_APP_SECRET=secret",
+            "KIS_ACCOUNT_NO=12345678",
+        ])
+        s = load_env(p)
+        with pytest.raises(BootGuardError, match="account"):
+            DiscordEnvGuard.check(s)
+
+    def test_analysis_keys_allowed(self, tmp_path):
+        # DART / BOK / Naver analysis keys were never KIS-scoped and must pass.
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            "DART_API_KEY=dart",
+            "BOK_API_KEY=bok",
+            "NAVER_CLIENT_ID=nid",
+            "NAVER_CLIENT_SECRET=nsecret",
+        ])
+        s = load_env(p)
+        DiscordEnvGuard.check(s)  # should not raise
 
     def test_enable_trading_true_rejected(self, tmp_path):
         p = _write_env(tmp_path, [

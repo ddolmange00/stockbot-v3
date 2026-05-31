@@ -111,9 +111,13 @@ def load_env(env_file: str | Path) -> Settings:
 # Boot guards
 # ---------------------------------------------------------------------------
 
-_KIS_ORDER_KEYS = frozenset({
-    "KIS_APP_KEY",
-    "KIS_APP_SECRET",
+# Keys that turn the discord (scanner) process from quotes-only into something that
+# can read balances or place orders. The scanner uses a READ-ONLY KIS app key for
+# live KR quotes (Phase 1-B), so KIS_APP_KEY / KIS_APP_SECRET are no longer blocked.
+# KIS_ACCOUNT_NO (CANO) is the structural firewall: inquire-balance and order-cash
+# both require an account number, so a quote key with no CANO injected is incapable
+# of touching money — that is what stays hard-blocked.
+_DISCORD_FORBIDDEN_KIS_KEYS = frozenset({
     "KIS_ACCOUNT_NO",
 })
 
@@ -129,15 +133,26 @@ _KIS_PAPER_URLS = frozenset({
 
 
 class DiscordEnvGuard:
-    """Verifies that a discord env file contains no trading credentials."""
+    """Verifies a discord env grants quotes-only KIS access, never trading.
+
+    Relaxed in Phase 1-B: the scanner needs a read-only KIS app key
+    (KIS_APP_KEY / KIS_APP_SECRET) for live KR quotes, so those are now permitted.
+    What stays hard-blocked is anything that turns a quote key into an
+    order/balance key — KIS_ACCOUNT_NO (CANO unlocks inquire-balance and
+    order-cash) and ENABLE_TRADING=true. With no account number injected the
+    credentials are structurally incapable of placing an order or reading a
+    balance, so the relaxation does not give the scanner trading power. DART /
+    BOK / Naver / other analysis keys were never blocked and are unaffected.
+    """
 
     @staticmethod
     def check(settings: Settings) -> None:
-        found = [k for k in _KIS_ORDER_KEYS if k in settings]
+        found = [k for k in _DISCORD_FORBIDDEN_KIS_KEYS if k in settings]
         if found:
             raise BootGuardError(
-                f"v3_discord: KIS trading key(s) detected in env — "
-                f"v3_discord must never hold trading credentials: {found}"
+                f"v3_discord: account-scoped KIS key(s) detected — the scanner is "
+                f"quotes-only and must never hold an account number (CANO unlocks "
+                f"inquire-balance / order-cash): {found}"
             )
         if settings.get_bool("ENABLE_TRADING"):
             raise BootGuardError(

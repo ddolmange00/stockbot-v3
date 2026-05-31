@@ -4,11 +4,12 @@
 
 | 프로세스 | 역할 | 허용 | 금지 |
 |---|---|---|---|
-| v3_discord | 스캔/분석/브리핑 | Discord bot, 시세 조회, candidate 쓰기 | KIS 주문 키, ENABLE_TRADING=true |
-| v3_trader | 자동매매/주문/포지션 | KIS 키, Telegram, candidate 읽기 | Discord bot, scanner 직접 실행 |
+| v3_discord | 스캔/분석/브리핑 | Discord bot, 시세 조회, **읽기 전용 KIS 앱키(KIS_APP_KEY/SECRET, 계좌 없음)**, DART/BOK/Naver 분석 키, candidate 쓰기 | **KIS_ACCOUNT_NO(CANO)**, ENABLE_TRADING=true |
+| v3_trader | 자동매매/주문/포지션 | KIS 키(계좌 포함), Telegram, candidate 읽기 | Discord bot, scanner 직접 실행 |
 
 공유 경계: `shared/candidates/*.json` 파일 하나로만 제한.
 v3_trader는 v3_discord 모듈을 import하지 않는다. 역도 동일.
+→ **그래서 discord가 KIS 읽기 전용 접근이 필요할 때 `v3_trader/execution/`의 KisReadOnlyClient/feed를 import할 수 없다.** 양쪽이 공유할 읽기 전용 KIS 1차요소(config/auth/transport/client/feed/records)는 `common/`으로 승격해야 한다(=지표 common 승격과 동형). 이 승격은 discord 라이브 피드 배선(월요일 probe-gated)과 묶어서 수행 — 소비자 없는 KisReadOnlyConfig 선제 생성은 dangling(원칙 D).
 
 ## 스캐너 Funnel 구조
 

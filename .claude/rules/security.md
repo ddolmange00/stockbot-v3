@@ -9,13 +9,19 @@
 
 ## v3_discord Boot Guard
 
-다음 중 하나라도 감지되면 부팅 실패:
-- KIS_APP_KEY 존재
-- KIS_APP_SECRET 존재
-- KIS_ACCOUNT_NO 존재
+**Phase 1-B 완화(2026-05-31):** 스캐너가 라이브 KR 시세를 받으려면 **읽기 전용 KIS 앱키**가 필요하다. 따라서 `KIS_APP_KEY`/`KIS_APP_SECRET`은 **허용**으로 변경. 거래 능력을 여는 것만 hard-block 유지:
+
+부팅 실패(hard-block):
+- **KIS_ACCOUNT_NO 존재** ← 구조적 방화벽. CANO는 inquire-balance·order-cash의 필수값이라, CANO 미주입 앱키는 주문·잔고 조회가 **구조적으로 불가**.
 - ENABLE_TRADING=true
 
-구현 위치: `v3_discord/main.py` 최상단, 다른 모듈 import 이전
+허용:
+- KIS_APP_KEY / KIS_APP_SECRET (시세 전용)
+- DART / BOK / Naver 등 분석 키 (애초에 KIS-scope 아님)
+
+근거: 스캐너 데이터 소스 = 남는 실계좌 앱키(0원·**계좌번호 미주입**). 주문은 계좌가 없어 불가, 0원은 2차 백스톱. ⚠️ **실(prod) 앱키가 약한 프로세스에 있으므로 discord env 0600 + 키 절대 로깅 금지 필수**(유출시 prod 시세조회 가능, 주문 불가).
+
+구현 위치: `v3_discord/main.py` 최상단, 다른 모듈 import 이전. 강제: `tests/unit/test_env_loader.py::TestDiscordEnvGuard`.
 
 ## v3_trader Boot Guard
 
