@@ -1,162 +1,909 @@
 <!DOCTYPE html>
 <!--
-  STOCKBOT V3 read-only dashboard. RENDER ONLY.
+  STOCKBOT V3 unified read-only dashboard (stock + crypto). RENDER ONLY.
   There is deliberately no buy/sell/cancel control, no submit element, no POST/fetch-mutation.
   This page only GETs /api/* and paints the result. Do not add action buttons here.
+
+  Pages: 📈 주식봇 (stock) · ₿ 크립토 매매현황 · 🩺 크립토 핵심 진단 · 🔬 크립토 자세한 진단.
+  Every crypto page is explicitly labelled CRYPTO so it is never confused with the stock side.
 -->
 <html lang="ko">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>STOCKBOT V3 Dashboard</title>
+  <title>STOCKBOT V3 · 통합 대시보드</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
   <style>
-    :root { --bg:#0f1115; --panel:#1a1d24; --line:#2a2f3a; --txt:#e6e8eb; --muted:#8b93a1;
-            --green:#3fb950; --red:#f85149; --amber:#d29922; --blue:#58a6ff; }
+    :root { --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --line:#2a2f3a; --txt:#e6edf3;
+            --muted:#8b949e; --green:#3fb950; --red:#f85149; --amber:#d29922; --blue:#58a6ff;
+            --purple:#bc8cff; --gold:#f2cc60; }
     * { box-sizing: border-box; }
     body { margin:0; background:var(--bg); color:var(--txt);
-           font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
-    header { display:flex; align-items:center; gap:16px; padding:10px 16px;
-             background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
-    header h1 { font-size:15px; margin:0; letter-spacing:.5px; }
-    .pill { padding:2px 8px; border-radius:10px; font-size:11px; border:1px solid var(--line); }
-    .ok{color:var(--green)} .bad{color:var(--red)} .warn{color:var(--amber)} .muted{color:var(--muted)}
+           font:13px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif; }
+    code, .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+    header { display:flex; align-items:center; gap:14px; padding:12px 20px;
+             background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap;
+             position:sticky; top:0; z-index:10; }
+    header h1 { font-size:16px; margin:0; letter-spacing:.4px; }
+    header h1 .sub { color:var(--muted); font-weight:400; font-size:12px; margin-left:6px; }
+    .pill { padding:3px 10px; border-radius:11px; font-size:11px; border:1px solid var(--line); white-space:nowrap; }
+    .ok{color:var(--green)} .bad{color:var(--red)} .warn{color:var(--amber)}
+    .muted{color:var(--muted)} .blue{color:var(--blue)} .purple{color:var(--purple)} .gold{color:var(--gold)}
+    .pos{color:var(--green)} .neg{color:var(--red)} .neu{color:var(--muted)}
     #refreshNote { margin-left:auto; color:var(--muted); font-size:11px; }
-    main { padding:16px; display:grid; gap:16px; }
-    section { background:var(--panel); border:1px solid var(--line); border-radius:6px; }
-    section h2 { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted);
-                 margin:0; padding:8px 12px; border-bottom:1px solid var(--line); }
-    .body { padding:8px 12px; overflow-x:auto; }
-    table { width:100%; border-collapse:collapse; }
-    th,td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
-    th { color:var(--muted); font-weight:600; }
-    .empty { color:var(--muted); padding:8px 0; }
-    .crit{color:var(--red); font-weight:700} .sev-warning{color:var(--amber)}
-    .status-grid { display:flex; gap:24px; flex-wrap:wrap; }
-    .status-grid div span { color:var(--muted); margin-right:6px; }
+    nav { display:flex; gap:4px; padding:0 20px; background:var(--panel); border-bottom:1px solid var(--line);
+          position:sticky; top:49px; z-index:9; flex-wrap:wrap; }
+    nav button { background:none; border:none; border-bottom:2px solid transparent; color:var(--muted);
+                 padding:10px 16px; font-size:13px; cursor:pointer; font-weight:600; }
+    nav button:hover { color:var(--txt); }
+    nav button.active { color:var(--txt); border-bottom-color:var(--blue); }
+    nav .tag { display:inline-block; min-width:16px; padding:0 5px; margin-left:6px; border-radius:8px;
+               font-size:10px; line-height:15px; background:var(--red); color:#fff; }
+    main { padding:18px 20px; display:grid; gap:18px; }
+    .tab { display:none; gap:18px; }
+    .tab.active { display:grid; }
+    section { background:var(--panel); border:1px solid var(--line); border-radius:8px; }
+    section h2 { font-size:11px; text-transform:uppercase; letter-spacing:.8px; color:var(--muted);
+                 margin:0; padding:10px 14px; border-bottom:1px solid var(--line);
+                 display:flex; align-items:center; gap:8px; justify-content:space-between; }
+    section h2 .hint { text-transform:none; letter-spacing:0; font-weight:400; font-size:10.5px; }
+    .body { padding:12px 14px; overflow-x:auto; }
+    .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+    @media (max-width:860px){ .grid2{grid-template-columns:1fr} }
+    /* KPI cards */
+    .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+    .kpi { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+    .kpi .label { color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.5px; }
+    .kpi .val { font-size:22px; font-weight:700; margin-top:4px; }
+    .kpi .val.mono { font-size:19px; }
+    .kpi .sub { color:var(--muted); font-size:10.5px; margin-top:3px; }
+    table { width:100%; border-collapse:collapse; font-size:12.5px; }
+    th,td { text-align:left; padding:6px 9px; border-bottom:1px solid var(--line); white-space:nowrap; vertical-align:top; }
+    th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--panel); z-index:1; }
+    td.num,th.num { text-align:right; font-family:ui-monospace,Menlo,monospace; }
+    .empty { color:var(--muted); padding:10px 0; }
+    .scrollwrap { max-height:420px; overflow:auto; }
+    /* alert cards */
+    .alert { display:flex; gap:10px; align-items:flex-start; padding:9px 12px; border-radius:6px;
+             margin-bottom:8px; border:1px solid var(--line); background:var(--panel2); }
+    .alert:last-child{margin-bottom:0}
+    .alert .sev { font-size:10px; font-weight:700; padding:2px 7px; border-radius:5px; text-transform:uppercase; }
+    .alert.critical { border-color:var(--red); background:rgba(248,81,73,0.08); }
+    .alert.critical .sev { background:var(--red); color:#fff; }
+    .alert.warning { border-color:var(--amber); }
+    .alert.warning .sev { background:var(--amber); color:#000; }
+    .alert.info .sev { background:var(--blue); color:#000; }
+    .alert .msg b { color:var(--txt); }
+    .alert .code { color:var(--muted); font-size:11px; }
+    /* bars */
+    .bar-row { display:grid; grid-template-columns:170px 1fr 60px; align-items:center; gap:10px; margin:5px 0; }
+    .bar { height:14px; background:var(--panel2); border-radius:7px; overflow:hidden; }
+    .bar > i { display:block; height:100%; background:var(--blue); }
+    .bar.red > i{background:var(--red)} .bar.amber > i{background:var(--amber)} .bar.green > i{background:var(--green)}
+    .badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; border:1px solid var(--line);
+             margin:3px 4px 3px 0; }
+    .badge.up{color:var(--green);border-color:var(--green)} .badge.down{color:var(--red);border-color:var(--red)}
+    .badge.chop{color:var(--amber)}
+    /* tier badges */
+    .tier { display:inline-block; min-width:42px; text-align:center; padding:1px 7px; border-radius:9px; font-size:10.5px; font-weight:600; }
+    .tier.btc{ color:var(--gold); background:rgba(242,204,96,0.14); }
+    .tier.major{ color:var(--blue); background:rgba(88,166,255,0.14); }
+    .tier.small{ color:var(--amber); background:rgba(210,153,34,0.16); }
+    .tier.all,.tier.none{ color:var(--muted); background:rgba(139,148,158,0.12); }
+    /* status pills */
+    .spill { display:inline-block; padding:1px 8px; border-radius:9px; font-size:10.5px; font-weight:600; border:1px solid var(--line); }
+    .spill.active{ color:var(--green); border-color:var(--green); background:rgba(63,185,80,0.10); }
+    .spill.off{ color:var(--muted); }
+    .spill.info{ color:var(--blue); border-color:var(--blue); }
+    .spill.observed{ color:var(--amber); border-color:var(--amber); }
+    .sysrow { display:flex; gap:14px; flex-wrap:wrap; align-items:center; }
+    .sysrow .dot { width:9px; height:9px; border-radius:50%; display:inline-block; margin-right:6px; }
+    .offline-note { color:var(--amber); font-size:12px; padding:6px 0; }
+    .crypto-banner { display:inline-block; font-size:10px; font-weight:700; letter-spacing:.6px; color:var(--gold);
+                     background:rgba(242,204,96,0.12); border:1px solid rgba(242,204,96,0.3); border-radius:6px;
+                     padding:2px 8px; margin-bottom:10px; }
+    .chart-wrap { position:relative; height:280px; }
+    .toggle-grp button { background:var(--panel2); border:1px solid var(--line); color:var(--muted);
+                         padding:3px 11px; font-size:11px; cursor:pointer; border-radius:6px; margin-left:5px; font-weight:600; }
+    .toggle-grp button.active { color:var(--txt); border-color:var(--blue); background:rgba(88,166,255,0.12); }
+    .metastrip { display:flex; gap:14px; flex-wrap:wrap; color:var(--muted); font-size:11.5px; margin-bottom:10px; }
+    .kpistrip { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:10px; margin-bottom:10px;
+                border-bottom:1px solid var(--line); padding-bottom:10px; }
+    .kpistrip .label { color:var(--muted); font-size:10.5px; text-transform:uppercase; letter-spacing:.4px; }
+    .kpistrip .v { font-weight:700; font-size:15px; margin-top:2px; }
+    .subhead { font-size:12px; font-weight:700; margin:12px 0 6px; color:var(--txt); }
+    .ctrl { background:var(--panel2); border:1px solid var(--line); color:var(--txt); padding:4px 10px;
+            font-size:11px; cursor:pointer; border-radius:6px; }
+    .ctrl:hover { border-color:var(--blue); }
+    .ctrl.paused { color:var(--amber); border-color:var(--amber); }
+    .rvw { border:1px solid var(--line); background:var(--panel2); border-radius:7px; padding:9px 12px; margin-bottom:8px; }
+    .rvw .hd { display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap; align-items:center; font-size:12px; }
+    .rvw .body2 { margin-top:6px; font-size:11.5px; display:grid; gap:3px; }
+    .rvw .w{color:var(--green)} .rvw .f{color:var(--red)} .rvw .l{color:var(--muted)} .rvw .n{color:var(--blue)}
   </style>
 </head>
 <body>
   <header>
-    <h1>STOCKBOT V3</h1>
-    <span id="loopState" class="pill muted">loading…</span>
-    <span id="refreshNote">auto-refresh 30s · last <span id="lastUpdate">—</span></span>
+    <h1>STOCKBOT V3<span class="sub">통합 관측 대시보드 (읽기 전용)</span></h1>
+    <span id="cryptoPill" class="pill muted">crypto …</span>
+    <span id="stockPill" class="pill muted">stock …</span>
+    <span id="refreshNote">다음 갱신 <b id="countdown">10</b>s · last <span id="lastUpdate">—</span></span>
+    <button id="pauseBtn" class="ctrl">⏸ 일시정지</button>
+    <button id="refreshBtn" class="ctrl">🔄 새로고침</button>
   </header>
+  <nav id="tabnav">
+    <button data-tab="stock" class="active">📈 주식봇</button>
+    <button data-tab="cryptoTrade">₿ 크립토 매매현황</button>
+    <button data-tab="cryptoCore">🩺 크립토 핵심 진단<span id="coreTag" class="tag" style="display:none">0</span></button>
+    <button data-tab="cryptoDetail">🔬 크립토 자세한 진단</button>
+  </nav>
   <main>
-    <section>
-      <h2>System Status</h2>
-      <div class="body"><div id="statusBar" class="status-grid"></div></div>
-    </section>
-    <section>
-      <h2>Risk Alerts</h2>
-      <div class="body"><div id="alerts"></div></div>
-    </section>
-    <section>
-      <h2>Active Positions</h2>
-      <div class="body"><div id="positions"></div></div>
-    </section>
-    <section>
-      <h2>Watchlist</h2>
-      <div class="body"><div id="watchlist"></div></div>
-    </section>
-    <section>
-      <h2>Orders</h2>
-      <div class="body"><div id="orders"></div></div>
-    </section>
-    <section>
-      <h2>Recent Events</h2>
-      <div class="body"><div id="events"></div></div>
-    </section>
+    <!-- ============== STOCK ============== -->
+    <div id="stock" class="tab active">
+      <section><h2>📈 주식봇 — System Status</h2><div class="body"><div id="stStatus" class="sysrow"></div></div></section>
+      <section><h2>주식봇 — Risk Alerts</h2><div class="body"><div id="stAlerts"></div></div></section>
+      <section><h2>주식봇 — Active Positions</h2><div class="body"><div id="stPositions"></div></div></section>
+      <section><h2>주식봇 — Watchlist</h2><div class="body"><div id="stWatch"></div></div></section>
+      <section><h2>주식봇 — Orders</h2><div class="body"><div id="stOrders"></div></div></section>
+      <section><h2>주식봇 — Recent Events</h2><div class="body"><div id="stEvents"></div></div></section>
+    </div>
+
+    <!-- ============== CRYPTO · 매매현황 ============== -->
+    <div id="cryptoTrade" class="tab">
+      <section>
+        <h2>₿ CRYPTO 매매현황 — 손익 요약 <span class="hint muted">testnet / paper</span></h2>
+        <div class="body">
+          <div class="crypto-banner">₿ CRYPTO</div>
+          <div id="ctOffline"></div>
+          <div id="ctKpis" class="kpis"></div>
+        </div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 진입 위치 차트 <span class="hint muted" id="ecMeta"></span>
+          <span class="toggle-grp">
+            <select id="ecSymbol" class="ctrl" style="margin-left:5px"></select>
+            <span id="ecIvToggle">
+              <button data-iv="15m">15m</button><button data-iv="1h">1h</button>
+              <button data-iv="4h" class="active">4h</button><button data-iv="1d">1D</button>
+            </span>
+          </span>
+        </h2>
+        <div class="body">
+          <div id="ecChart" style="height:360px"></div>
+          <div id="ecEmpty"></div>
+          <div class="hint muted" style="margin-top:6px">🟢 롱 진입 / 🔴 숏 진입 / 🔵 청산 — testnet 캔들 + 실제 체결 마커</div>
+        </div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 실현 P&amp;L 흐름
+          <span class="toggle-grp" id="ctPnlToggle">
+            <button data-grain="daily" class="active">일별</button>
+            <button data-grain="weekly">주별</button>
+            <button data-grain="monthly">월별</button>
+          </span>
+        </h2>
+        <div class="body">
+          <div class="chart-wrap"><canvas id="ctPnlChart"></canvas></div>
+          <div id="ctPnlEmpty"></div>
+        </div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 진입 엔진 인벤토리 <span class="hint muted" id="ctEngMeta"></span></h2>
+        <div class="body"><div id="ctEngines"></div></div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 현재 보유 포지션 <span class="hint muted" id="ctOpenMeta"></span></h2>
+        <div class="body"><div id="ctOpenPos"></div></div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 최근 청산 내역</h2>
+        <div class="body"><div id="ctTrades"></div></div>
+      </section>
+    </div>
+
+    <!-- ============== CRYPTO · 핵심 진단 ============== -->
+    <div id="cryptoCore" class="tab">
+      <section>
+        <h2>🩺 CRYPTO 핵심 진단 — 지금 뭐가 문제인가 <span class="hint muted">한눈에</span></h2>
+        <div class="body"><div class="crypto-banner">₿ CRYPTO</div><div id="ccAlerts"></div></div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 진입 차단 요약 (게이트별)</h2>
+        <div class="body"><div id="ccBlocks"></div><div id="ccGhosted" class="offline-note"></div></div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 상대강도(RS) 리더 · 심볼별 레짐</h2>
+        <div class="grid2" style="padding:0">
+          <div class="body"><div id="ccRs"></div></div>
+          <div class="body"><div id="ccRegime"></div></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ============== CRYPTO · 자세한 진단 ============== -->
+    <div id="cryptoDetail" class="tab">
+      <section>
+        <h2>🔬 CRYPTO 자세한 진단 <span class="hint muted">읽기 전용 분석 — 실행 명령 없음</span></h2>
+        <div class="body"><div class="crypto-banner">₿ CRYPTO</div>
+          <span class="muted">Gate 차단 · AI Native 액션 · Shadow 성과 · 백테스트 큐 · 정책 후보를 분리해서 봅니다.</span></div>
+      </section>
+      <section><h2>① Gate Blocking — 진입 차단 현황</h2><div class="body"><div id="cdGates"></div></div></section>
+      <section><h2>② AI Native Actions — 포지션 관리 액션</h2><div class="body"><div id="cdAi"></div></div></section>
+      <section><h2>③ Shadow Block Performance — 차단 신호 사후 성과</h2><div class="body"><div id="cdShadow"></div></div></section>
+      <section>
+        <h2>④ Backtest Queue · ⑤ Policy Lab</h2>
+        <div class="grid2" style="padding:0">
+          <div class="body"><div class="subhead">④ Backtest Queue</div><div id="cdQueue"></div></div>
+          <div class="body"><div class="subhead">⑤ Policy Lab (차단 완화 후보)</div><div id="cdPolicy"></div></div>
+        </div>
+      </section>
+      <section>
+        <h2>⑥ AI 매매 복기 — 신호별 품질 + 개별 복기 <span class="hint muted">Ollama 사후분석</span></h2>
+        <div class="body"><div id="cdReviews"></div></div>
+      </section>
+    </div>
   </main>
 
   <script>
-    const fmt = (v, digits = 0) =>
+    const $ = (id) => document.getElementById(id);
+    const fmt = (v, d = 0) =>
       (v === null || v === undefined || v === "") ? "—" :
-      (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: digits }) : v);
+      (typeof v === "number" ? v.toLocaleString("en-US", { maximumFractionDigits: d }) : v);
+    const num = (v, d = 2) => (v === null || v === undefined || v === "") ? "—" :
+      Number(v).toLocaleString("en-US", { maximumFractionDigits: d, minimumFractionDigits: d });
+    const pct = (v, d = 2) => (v === null || v === undefined) ? "—" : (v >= 0 ? "+" : "") + fmt(v, d) + "%";
+    const cls = (v) => v === null || v === undefined ? "neu" : (v > 0 ? "pos" : v < 0 ? "neg" : "neu");
     const bool = (v) => v ? "yes" : "no";
+    const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, c =>
+      ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    const fmtTs = (s) => { if (!s) return "—"; const d = new Date(s);
+      return Number.isNaN(d.getTime()) ? esc(s) : d.toLocaleString("ko-KR", { month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit" }); };
 
     async function getJSON(path) {
       const r = await fetch(path, { method: "GET" });
       if (!r.ok) throw new Error(path + " -> " + r.status);
       return r.json();
     }
-
-    function table(rows, cols) {
-      if (!rows || rows.length === 0) return '<div class="empty">데이터 없음 (loop not running 또는 비어 있음)</div>';
-      const head = "<tr>" + cols.map(c => `<th>${c.label}</th>`).join("") + "</tr>";
-      const body = rows.map(row =>
-        "<tr>" + cols.map(c => `<td>${c.render ? c.render(row[c.key], row) : fmt(row[c.key])}</td>`).join("") + "</tr>"
-      ).join("");
-      return `<table>${head}${body}</table>`;
+    const kpi = (label, val, klass = "", sub = "") =>
+      `<div class="kpi"><div class="label">${esc(label)}</div><div class="val ${klass}">${val}</div>${sub?`<div class="sub">${sub}</div>`:""}</div>`;
+    function table(rows, cols, scroll) {
+      if (!rows || rows.length === 0) return '<div class="empty">데이터 없음</div>';
+      const head = "<tr>" + cols.map(c => `<th class="${c.num?'num':''}">${c.label}</th>`).join("") + "</tr>";
+      const body = rows.map(row => "<tr>" + cols.map(c =>
+        `<td class="${c.num?'num':''}">${c.render ? c.render(row[c.key], row) : esc(fmt(row[c.key]))}</td>`).join("") + "</tr>").join("");
+      const t = `<table>${head}${body}</table>`;
+      return scroll ? `<div class="scrollwrap">${t}</div>` : t;
     }
+    function alertCards(items) {
+      if (!items || items.length === 0) return '<div class="empty">활성 알람 없음 — 정상</div>';
+      const order = { critical: 0, warning: 1, info: 2 };
+      return [...items].sort((a, b) => (order[a.severity]??3) - (order[b.severity]??3)).map(a => {
+        const sev = a.severity || "info";
+        const msg = a.message || a.detail || "";
+        return `<div class="alert ${sev}"><span class="sev">${esc(sev)}</span>
+          <div class="msg"><b>${esc(a.code)}</b> <span class="code">${esc(msg)}</span></div></div>`;
+      }).join("");
+    }
+    function bars(obj, opts = {}) {
+      const entries = Object.entries(obj || {});
+      if (!entries.length) return '<div class="empty">없음</div>';
+      const max = Math.max(...entries.map(([, v]) => v), 1);
+      return entries.sort((a, b) => b[1] - a[1]).map(([k, v]) => {
+        const w = Math.round(v / max * 100);
+        const color = opts.danger ? "red" : (opts.warn ? "amber" : "");
+        return `<div class="bar-row"><span class="mono">${esc(k)}</span>
+          <span class="bar ${color}"><i style="width:${w}%"></i></span>
+          <span class="num">${fmt(v)}</span></div>`;
+      }).join("");
+    }
+    function tierBadge(tier) {
+      const t = String(tier || "").toLowerCase();
+      const map = { btc:["btc","BTC"], major_alt:["major","Major"], small_alt:["small","Small"], all:["all","All"] };
+      const m = map[t] || ["none","—"];
+      return `<span class="tier ${m[0]}">${m[1]}</span>`;
+    }
+    const dirBadge = (d) => {
+      const dir = String(d || "").toUpperCase();
+      if (dir === "LONG" || dir === "BUY") return '<span class="pos">▲ LONG</span>';
+      if (dir === "SHORT" || dir === "SELL") return '<span class="neg">▼ SHORT</span>';
+      return `<span class="neu">${esc(d || "—")}</span>`;
+    };
+    const levBadge = (lev) => {
+      const n = Number(lev);
+      if (!Number.isFinite(n) || n <= 0) return '<span class="neu">—</span>';
+      const c = n >= 10 ? "#f0883e" : n >= 5 ? "#d29922" : "#58a6ff";  // 고배율 강조
+      return `<span style="color:${c};font-weight:700">${n}x</span>`;
+    };
+    const styleBadge = (s) => {
+      const v = String(s || "").toLowerCase();
+      if (v === "swing") return '<span style="color:#a371f7;font-weight:600">스윙</span>';
+      if (v === "scalp") return '<span style="color:#39c5cf;font-weight:600">단타</span>';
+      return '<span class="neu">—</span>';
+    };
+    const rBadge = (r) => {
+      if (r === null || r === undefined) return '<span class="neu">—</span>';
+      const n = Number(r);
+      if (!Number.isFinite(n)) return '<span class="neu">—</span>';
+      return `<span class="${cls(n)}" style="font-weight:600">${(n >= 0 ? "+" : "") + n.toFixed(2)}R</span>`;
+    };
+    const holdBadge = (m) => {
+      if (m === null || m === undefined) return '<span class="neu">—</span>';
+      const n = Number(m);
+      if (!Number.isFinite(n) || n < 0) return '<span class="neu">—</span>';
+      if (n < 60) return `<span class="muted">${n}분</span>`;
+      const h = Math.floor(n / 60), mm = n % 60;
+      return `<span class="muted">${mm ? `${h}시간 ${mm}분` : `${h}시간`}</span>`;
+    };
+    const reasonBadge = (reason) => {
+      const r = String(reason || "").trim();
+      if (!r) return '<span class="neu">—</span>';
+      // 실데이터 기준 사유 라벨 + 색상(손절=빨강 / 익절=초록 / 기타=회색)
+      const map = {
+        HARD_SL_HIT:["손절","neg"], TRAILING_SL_HIT:["추적손절","neg"], BREAKEVEN_SL_HIT:["본전청산","neu"],
+        STOP_LOSS:["손절","neg"], TIME_STOP:["시간청산","neu"],
+        TP1_HIT:["익절1","pos"], TP2_HIT:["익절2","pos"], TAKE_PROFIT:["익절","pos"],
+        REVERSE_SIGNAL_EXIT:["반대신호","neu"], REPAIR_RECONSTRUCTED:["복구재구성","neu"],
+        FULL_CLOSE:["전량청산","neu"], PARTIAL_CLOSE:["부분청산","neu"], LIQUIDATION:["강제청산","neg"],
+      };
+      const hit = map[r.toUpperCase()];
+      if (!hit) return `<span class="muted">${esc(r)}</span>`;
+      return `<span class="${hit[1]}" style="font-size:0.92em">${hit[0]}</span>`;
+    };
 
-    function paintStatus(s) {
-      const loop = document.getElementById("loopState");
-      loop.textContent = s.loop_running ? "loop running" : "loop NOT running";
-      loop.className = "pill " + (s.loop_running ? "ok" : "bad");
-      document.getElementById("statusBar").innerHTML = [
-        `<div><span>kill_switch</span><b class="${s.kill_switch_active ? "bad" : "ok"}">${s.kill_switch_active ? "ON" : "off"}</b></div>`,
-        `<div><span>data_quality</span><b class="${s.data_quality === "ok" ? "ok" : "warn"}">${s.data_quality}</b></div>`,
-        `<div><span>broker</span><b class="${s.broker_connection === "connected" ? "ok" : "warn"}">${s.broker_connection}</b></div>`,
-        `<div><span>daily_pnl</span><b class="${s.daily_pnl_krw >= 0 ? "ok" : "bad"}">${fmt(s.daily_pnl_krw)} KRW</b></div>`,
-        `<div><span>updated</span><b class="muted">${fmt(s.updated_at_utc)}</b></div>`,
+    // ─── tab switching ───
+    document.querySelectorAll("#tabnav button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#tabnav button").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+        btn.classList.add("active");
+        $(btn.dataset.tab).classList.add("active");
+        if (latestCrypto) renderPnlChart(latestCrypto);  // chart needs visible canvas to size
+        if (btn.dataset.tab === "cryptoTrade") renderEntryChart();
+      });
+    });
+
+    // ── 진입 위치 캔들차트 (Lightweight Charts) ──
+    let ecChart = null, ecSeries = null, ecSymbol = null, ecInterval = "4h", ecLoading = false;
+    function ensureEcChart() {
+      if (ecChart || typeof LightweightCharts === "undefined") return;
+      ecChart = LightweightCharts.createChart($("ecChart"), {
+        layout: { background: { color: "transparent" }, textColor: "#8b949e" },
+        grid: { vertLines: { color: "#22272e" }, horzLines: { color: "#22272e" } },
+        rightPriceScale: { borderColor: "#2a2f3a" },
+        timeScale: { borderColor: "#2a2f3a", timeVisible: true },
+        autoSize: true,
+      });
+      ecSeries = ecChart.addCandlestickSeries({
+        upColor: "#3fb950", downColor: "#f85149", borderVisible: false,
+        wickUpColor: "#3fb950", wickDownColor: "#f85149",
+      });
+    }
+    async function renderEntryChart() {
+      if (typeof LightweightCharts === "undefined") {
+        $("ecEmpty").innerHTML = '<div class="offline-note">Lightweight Charts 로드 실패 (오프라인/CDN 차단)</div>'; return;
+      }
+      if (ecLoading) return;
+      ecLoading = true;
+      try {
+        ensureEcChart();
+        let d;
+        try { d = await getJSON(`/api/crypto/chart?symbol=${encodeURIComponent(ecSymbol||"BTCUSDT")}&interval=${ecInterval}&limit=400`); }
+        catch (e) { $("ecEmpty").innerHTML = '<div class="offline-note">차트 데이터 fetch 실패</div>'; return; }
+        const sel = $("ecSymbol");
+        if (d.symbols && d.symbols.length) {
+          if (sel.options.length !== d.symbols.length)
+            sel.innerHTML = d.symbols.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+          if (!ecSymbol) ecSymbol = d.symbols.includes("BTCUSDT") ? "BTCUSDT" : d.symbols[0];
+          sel.value = ecSymbol;
+        }
+        if (!d.candles || !d.candles.length) {
+          $("ecEmpty").innerHTML = `<div class="offline-note">캔들 없음 (${esc(d.source)}) — 심볼/인터벌 확인</div>`;
+          if (ecSeries) { ecSeries.setData([]); ecSeries.setMarkers([]); }
+          return;
+        }
+        $("ecEmpty").innerHTML = "";
+        ecSeries.setData(d.candles);
+        const mk = (d.markers || []).map(m => {
+          const t = Math.floor(new Date(m.ts).getTime() / 1000);
+          const entry = m.role === "entry", long = m.direction === "LONG";
+          return { time: t,
+            position: entry ? (long ? "belowBar" : "aboveBar") : "inBar",
+            color: entry ? (long ? "#3fb950" : "#f85149") : "#58a6ff",
+            shape: entry ? (long ? "arrowUp" : "arrowDown") : "circle",
+            text: entry ? (long ? "L" : "S") : "" };
+        }).filter(m => Number.isFinite(m.time)).sort((a, b) => a.time - b.time);
+        ecSeries.setMarkers(mk);
+        $("ecMeta").textContent = `${d.symbol} · ${d.interval} · ${d.candles.length} candles · ${mk.length} markers`;
+      } finally { ecLoading = false; }
+    }
+    $("ecSymbol").addEventListener("change", (e) => { ecSymbol = e.target.value; renderEntryChart(); });
+    document.querySelectorAll("#ecIvToggle button").forEach(b => b.addEventListener("click", () => {
+      document.querySelectorAll("#ecIvToggle button").forEach(x => x.classList.remove("active"));
+      b.classList.add("active"); ecInterval = b.dataset.iv; renderEntryChart();
+    }));
+
+    // ════════ CRYPTO · 매매현황 ════════
+    let latestCrypto = null;
+    let pnlGrain = localStorage.getItem("ct_pnl_grain") || "daily";
+    let pnlChart = null;
+
+    function paintCryptoTrade(c) {
+      const st = c.status || {}, sys = c.system || {};
+      $("ctOffline").innerHTML = sys.loop_running ? "" :
+        `<div class="offline-note">⚠️ CRYPTO export 오프라인 — ${esc((c.alerts && c.alerts[0] && (c.alerts[0].message||c.alerts[0].detail)) || "상태 미수신")}</div>`;
+      const seed = st.starting_balance, bal = st.current_balance;
+      const yieldPct = (bal != null && seed) ? (bal / seed - 1) * 100 : null;
+      const balSrc = st.balance_source === "testnet_api" ? "🟢 testnet 실잔고"
+        : (st.balance_source ? "🟡 추정(시드+누적PnL)" : "");
+      const balSub = (bal != null && seed != null) ? `${balSrc} · 시드 대비 ${(bal-seed>=0?'+':'')+num(bal-seed,2)}` : balSrc;
+      const wr = st.win_rate;
+      $("ctKpis").innerHTML = [
+        kpi("현재 잔고", bal == null ? "—" : num(bal,2)+" USDT", (bal!=null&&seed!=null)?cls(bal-seed):"", balSub),
+        kpi("시드", seed == null ? "—" : num(seed,0)+" USDT", "muted"),
+        kpi("누적 수익률", yieldPct==null?"—":pct(yieldPct), cls(yieldPct), "current/seed-1"),
+        kpi("오늘 실현", num(st.today_usdt,4)+" USDT", cls(st.today_usdt)),
+        kpi("누적 실현", num(st.total_usdt,4)+" USDT", cls(st.total_usdt)),
+        kpi("총 청산수", fmt(st.total_trade_count), "blue", `승 ${fmt(st.win_trade_count)}`),
+        kpi("승률", wr==null?"—":num(wr,1)+"%", (wr!=null&&wr>=50)?"pos":"neg"),
       ].join("");
+      renderPnlChart(c);
+      renderOpenPositions(st.open_positions || []);
+      renderEngines(st.entry_algorithms || [], st.entry_algorithm_meta || {});
+      renderCryptoTrades(st.recent_trades || []);
     }
 
-    function paintAlerts(items) {
-      const el = document.getElementById("alerts");
-      if (!items || items.length === 0) { el.innerHTML = '<div class="empty">활성 알림 없음</div>'; return; }
-      el.innerHTML = items.map(a =>
-        `<div class="${a.severity === "critical" ? "crit" : "sev-warning"}">[${a.severity}] ${a.code} ${a.detail ? "· " + a.detail : ""}</div>`
-      ).join("");
+    function periodKey(dateStr, grain) {
+      if (grain === "monthly") return String(dateStr || "").slice(0, 7);
+      if (grain === "weekly") { const d = new Date(dateStr + "T00:00:00");
+        if (Number.isNaN(d.getTime())) return dateStr; const day = d.getDay() || 7;
+        d.setDate(d.getDate() - day + 1); return d.toISOString().slice(5,10) + " 주"; }
+      return String(dateStr || "").slice(5) || dateStr;
+    }
+    function aggregatePnl(series, grain) {
+      const g = new Map();
+      for (const row of series || []) {
+        const k = periodKey(row.date, grain);
+        if (!g.has(k)) g.set(k, { label: k, pnl: 0, cumulative: 0, count: 0 });
+        const it = g.get(k); it.pnl += Number(row.pnl || 0); it.cumulative = Number(row.cumulative || it.cumulative || 0);
+        it.count += Number(row.count || 0);
+      }
+      return [...g.values()];
+    }
+    function renderPnlChart(c) {
+      if (typeof Chart === "undefined") { $("ctPnlEmpty").innerHTML = '<div class="offline-note">Chart.js 로드 실패 (오프라인/CDN 차단)</div>'; return; }
+      const daily = (c.status || {}).daily || [];
+      if (!daily.length) { $("ctPnlEmpty").innerHTML = '<div class="empty">P&L 시계열 데이터 없음</div>'; if (pnlChart) { pnlChart.destroy(); pnlChart = null; } return; }
+      $("ctPnlEmpty").innerHTML = "";
+      const rows = aggregatePnl(daily, pnlGrain);
+      const counts = rows.map(r => Number(r.count || 0));  // 기간별 매매(청산) 횟수 — 툴팁용
+      const labels = rows.map(r => r.label);
+      const barColors = rows.map(r => r.pnl >= 0 ? "rgba(63,185,80,0.85)" : "rgba(248,81,73,0.85)");
+      const data = {
+        labels,
+        datasets: [
+          { type:"bar", label:"기간 실현 P&L", data: rows.map(r=>r.pnl), backgroundColor: barColors,
+            borderWidth:0, borderRadius:6, maxBarThickness:18, yAxisID:"yBar", order:2 },
+          { type:"line", label:"누적 실현 P&L", data: rows.map(r=>r.cumulative), borderColor:"#f2cc60",
+            backgroundColor:"rgba(242,204,96,0.08)", borderWidth:2.5, fill:false, tension:0.3,
+            pointRadius:2, pointHoverRadius:6, yAxisID:"yCum", order:1 },
+        ],
+      };
+      if (pnlChart) { pnlChart.data = data; pnlChart._counts = counts; pnlChart.update(); return; }
+      pnlChart = new Chart($("ctPnlChart"), {
+        type: "bar", data,
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: { legend: { labels: { color:"#8b949e", boxWidth:12, padding:14, usePointStyle:true } },
+            tooltip: { backgroundColor:"rgba(13,17,23,0.96)", borderColor:"rgba(139,148,158,0.28)", borderWidth:1,
+              titleColor:"#f0f6fc", bodyColor:"#c9d1d9",
+              callbacks: {
+                label: x => " " + x.dataset.label + ": " + Number(x.parsed.y||0).toFixed(4) + " USDT",
+                footer: items => { if (!items || !items.length) return ""; const cc = items[0].chart._counts;
+                  const n = cc ? cc[items[0].dataIndex] : undefined; return (n == null) ? "" : "매매 " + n + "회"; },
+              },
+              footerColor: "#8b949e", footerFont: { size: 11, weight: "normal" } } },
+          scales: {
+            x: { ticks:{ color:"#8b949e", maxTicksLimit:9, maxRotation:0 }, grid:{ display:false } },
+            yBar: { position:"right", display:false, grace:"18%", grid:{ drawOnChartArea:false } },
+            yCum: { position:"left", grace:"8%", ticks:{ color:"#d29922", callback:v=>Number(v).toFixed(2) },
+              grid:{ color: x => Number(x.tick?.value||0)===0 ? "rgba(139,148,158,0.26)" : "rgba(139,148,158,0.09)" } },
+          },
+        },
+      });
+      pnlChart._counts = counts;
+    }
+    document.querySelectorAll("#ctPnlToggle button").forEach(b => b.addEventListener("click", () => {
+      pnlGrain = b.dataset.grain; localStorage.setItem("ct_pnl_grain", pnlGrain);
+      document.querySelectorAll("#ctPnlToggle button").forEach(x => x.classList.toggle("active", x === b));
+      if (latestCrypto) renderPnlChart(latestCrypto);
+    }));
+    (function initToggle(){ document.querySelectorAll("#ctPnlToggle button").forEach(x => x.classList.toggle("active", x.dataset.grain === pnlGrain)); })();
+
+    function renderEngines(rows, meta) {
+      $("ctEngMeta").textContent = `구현 ${fmt(meta.implemented_count)} · 반영 ${fmt(meta.active_count)} · 성과기록 ${fmt(meta.observed_count)} · 기준 ${esc(meta.performance_basis || "trade_log pair")}`;
+      const compact = (a, fb="—") => { const arr = (a||[]).filter(Boolean); if (!arr.length) return fb;
+        return arr.length>4 ? arr.slice(0,4).map(esc).join(", ")+` 외 ${arr.length-4}` : arr.map(esc).join(", "); };
+      const statusPill = (a) => { const s = a.status || (a.active?"active":"off");
+        const k = a.active ? "active" : s === "historical" ? "observed"
+          : ["candidate_off","backtest_only","configured_not_runtime"].includes(s) ? "info" : "off";
+        return `<span class="spill ${k}">${a.active?"반영":"미반영"}</span>`; };
+      $("ctEngines").innerHTML = table(rows, [
+        { key:"engine", label:"엔진", render:(v,r)=>`<b>${esc(v||"unknown")}</b>${r.description?`<div class="muted" style="font-size:11px;margin-top:2px">${esc(r.description)}</div>`:""}` },
+        { key:"implemented", label:"구현", render:v=>`<span class="spill ${v?"info":"off"}">${v?"구현":"기록"}</span>` },
+        { key:"active", label:"반영", render:(v,r)=>statusPill(r) },
+        { key:"symbols", label:"적용 심볼", render:v=>`<span class="muted">${compact(v)}</span>` },
+        { key:"presets", label:"프리셋", render:v=>`<span class="muted">${compact(v)}</span>` },
+        { key:"entry_count", label:"진입 n", num:true },
+        { key:"closed_trades", label:"청산 n", num:true },
+        { key:"win_rate", label:"승률", num:true, render:v=>v==null?"—":`<span class="${v>=50?'pos':'neg'}">${num(v,1)}%</span>` },
+        { key:"avg_pnl_pct", label:"평균PnL%", num:true, render:v=>v==null?"—":`<span class="${cls(v)}">${num(v,3)}%</span>` },
+        { key:"last_ts", label:"최근", render:v=>`<span class="muted">${fmtTs(v)}</span>` },
+      ], true);
+    }
+    function renderOpenPositions(rows) {
+      const meta = $("ctOpenMeta");
+      if (!rows || !rows.length) {
+        if (meta) meta.textContent = "";
+        $("ctOpenPos").innerHTML = '<div class="empty">현재 보유 포지션 없음</div>';
+        return;
+      }
+      const totUsdt = rows.reduce((a, r) => a + (Number(r.unrealized_pnl_usdt) || 0), 0);
+      if (meta) meta.innerHTML = `${rows.length}개 · 미실현 합계 <span class="${cls(totUsdt)}">${(totUsdt>=0?"+":"")+num(totUsdt,4)} USDT</span>`;
+      const signed = (v, d) => v == null ? "—" : `<span class="${cls(v)}">${(v>=0?"+":"")+num(v,d)}</span>`;
+      $("ctOpenPos").innerHTML = table(rows, [
+        { key:"symbol", label:"심볼", render:v=>`<b>${esc(v)}</b>` },
+        { key:"direction", label:"방향", render:v=>dirBadge(v) },
+        { key:"leverage", label:"레버", render:v=>levBadge(v) },
+        { key:"trade_style", label:"스타일", render:v=>styleBadge(v) },
+        { key:"entry_price", label:"진입→현재", num:true, render:(v,r)=>`${num(v,2)} → <b>${r.mark_price==null?"—":num(r.mark_price,2)}</b>` },
+        { key:"qty", label:"수량", num:true, render:v=>num(v,4) },
+        { key:"unrealized_pnl_pct", label:"미실현%", num:true, render:v=>v==null?"—":`<span class="${cls(v)}">${(v>=0?"+":"")+num(v,2)}%</span>` },
+        { key:"unrealized_pnl_usdt", label:"미실현USDT", num:true, render:v=>signed(v,4) },
+        { key:"roe_pct", label:"ROE%", num:true, render:v=>v==null?"—":`<span class="${cls(v)}" style="font-weight:600">${(v>=0?"+":"")+num(v,1)}%</span>` },
+        { key:"stop_loss", label:"SL / TP1", render:(v,r)=>`<span class="neg">${r.stop_loss==null?"—":num(r.stop_loss,2)}</span> / <span class="pos">${r.take_profit_1==null?"—":num(r.take_profit_1,2)}</span>` },
+        { key:"hold_min", label:"보유", render:v=>holdBadge(v) },
+        { key:"signal_engine", label:"엔진", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
+      ], true);
+    }
+    function renderCryptoTrades(trades) {
+      $("ctTrades").innerHTML = table(trades, [
+        { key:"ts", label:"시각", render:v=>`<span class="muted">${fmtTs(v)}</span>` },
+        { key:"symbol", label:"심볼", render:v=>`<b>${esc(v)}</b>` },
+        { key:"direction", label:"방향", render:v=>dirBadge(v) },
+        { key:"leverage", label:"레버", render:v=>levBadge(v) },
+        { key:"trade_style", label:"스타일", render:v=>styleBadge(v) },
+        { key:"entry_price", label:"진입→청산", num:true, render:(v,r)=>`${num(v,2)} → <b>${num(r.exit_price,2)}</b>` },
+        { key:"qty", label:"수량", num:true, render:v=>num(v,4) },
+        { key:"pnl", label:"P&L", num:true, render:v=>`<span class="${cls(v)}">${num(v,4)}</span>` },
+        { key:"net_pnl", label:"순P&L", num:true, render:v=>`<span class="${cls(v)}">${num(v,4)}</span>` },
+        { key:"r_multiple", label:"R배수", num:true, render:v=>rBadge(v) },
+        { key:"hold_min", label:"보유", render:v=>holdBadge(v) },
+        { key:"exit_reason", label:"청산사유", render:v=>reasonBadge(v) },
+        { key:"signal_engine", label:"엔진", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
+        { key:"close_type", label:"종류", render:v=>`<span class="muted">${esc(v||"—")}</span>` },
+      ], true);
+    }
+
+    // ════════ CRYPTO · 핵심 진단 ════════
+    function paintCryptoCore(c) {
+      const d = c.diagnostics || {};
+      $("ccAlerts").innerHTML = alertCards(c.alerts);
+      $("ccBlocks").innerHTML = bars(d.block_counts, { danger: true });
+      const hzNote = d.horizon_sample_n
+        ? `🎯 충실측정(horizon ${fmt(d.horizon_sample_n)}건, geometry-무관): 평균 MFE ${pct(d.mean_mfe_pct)} / MAE ${pct(d.mean_mae_pct)} / 종료수익 ${pct(d.mean_horizon_return_pct)} — 신호 방향 edge`
+        : "🎯 충실측정(horizon) 누적 대기 — 봇 재시작 후 신규 차단신호가 horizon(~90분) 도달 시 표시";
+      $("ccGhosted").innerHTML =
+        (d.ghosted_count ? `차단 기회 ${fmt(d.ghosted_count)}건 · raw-geometry net EV ${pct(d.ghosted_pnl_pct)} <span class="muted">(참고용 — raw SL/TP 기반)</span><br>` : "")
+        + `<span class="${(d.mean_horizon_return_pct||0) >= 0 ? 'pos' : 'neg'}">${hzNote}</span>`;
+      const rs = d.rs_leaders || [];
+      $("ccRs").innerHTML = "<div class='subhead'>상대강도(RS) 리더</div>" + (rs.length ? table(rs, [
+        { key:"rank", label:"#", num:true },
+        { key:"symbol", label:"심볼", render:v=>`<b>${esc(v)}</b>` },
+        { key:"percentile", label:"pct", num:true, render:v=>fmt(v,0) },
+        { key:"vs_btc_pct", label:"vsBTC%", num:true, render:v=>`<span class="${cls(v)}">${num(v,1)}%</span>` },
+      ]) : '<div class="empty">RS 미수신</div>');
+      const reg = d.regime_by_symbol || {};
+      $("ccRegime").innerHTML = "<div class='subhead'>심볼별 레짐</div>" +
+        (Object.keys(reg).length ? Object.entries(reg).map(([s, r]) => {
+          const k = String(r).includes("up") ? "up" : String(r).includes("down") ? "down" : "chop";
+          return `<span class="badge ${k}">${esc(s.replace("USDT",""))} ${esc(r)}</span>`;
+        }).join("") : '<div class="empty">레짐 미수신</div>');
+    }
+
+    // ════════ CRYPTO · 자세한 진단 ════════
+    const gateColor = (g) => { g = String(g||"");
+      if (g.includes("risk")||g.includes("kill")) return "var(--red)";
+      if (g.includes("grade")||g.includes("vol")) return "var(--amber)";
+      if (g.includes("duplicate")) return "var(--muted)"; return "var(--blue)"; };
+
+    function renderGates(d) {
+      d = d || {};
+      const counts = d.counts || [], recent = d.recent || [], total = Number(d.total_blocks || 0);
+      if (!counts.length && !recent.length) { $("cdGates").innerHTML = '<div class="empty">최근 차단 이벤트 없음</div>'; return; }
+      const tierLine = (d.by_tier || []).map(t =>
+        `<span>${tierBadge(t.tier)} <b>${fmt(t.count)}</b> <span class="muted">${num(t.share_pct,1)}%</span></span>`).join("");
+      const symLine = (d.top_symbols || []).slice(0,6).map(s =>
+        `<span class="badge">${esc(s.symbol)} ${tierBadge(s.tier)} ${fmt(s.count)}</span>`).join("");
+      $("cdGates").innerHTML = `
+        <div class="metastrip"><span>최근 관측 차단 ${fmt(total)}건</span></div>
+        <div class="metastrip">${tierLine || '<span class="muted">티어 집계 없음</span>'}</div>
+        ${table(counts.slice(0,8), [
+          { key:"gate", label:"Gate", render:v=>`<b style="color:${gateColor(v)}">${esc(v)}</b>` },
+          { key:"count", label:"건수", num:true },
+          { key:"share_pct", label:"비중", num:true, render:v=>num(v,1)+"%" },
+        ])}
+        <div class="metastrip" style="margin-top:8px">${symLine || '<span class="muted">심볼 집계 없음</span>'}</div>
+        <div class="subhead">주요 사유</div>
+        ${table((d.top_reasons||[]).slice(0,5), [
+          { key:"reason", label:"사유(수치 그룹화)", render:v=>`<span class="muted">${esc(v)}</span>` },
+          { key:"count", label:"건수", num:true },
+        ])}
+        <div class="subhead">최근 차단 이벤트</div>
+        ${table(recent.slice(0,15), [
+          { key:"ts", label:"시각", render:v=>`<span class="muted">${fmtTs(v)}</span>` },
+          { key:"symbol", label:"심볼", render:v=>`<b>${esc(v||"—")}</b>` },
+          { key:"tier", label:"Tier", render:v=>tierBadge(v) },
+          { key:"side", label:"방향", render:v=>esc(v||"—") },
+          { key:"gate", label:"Gate", render:v=>`<span style="color:${gateColor(v)}">${esc(v)}</span>` },
+          { key:"reason", label:"사유", render:v=>`<span class="muted">${esc(v||"")}</span>` },
+        ], true)}`;
+    }
+
+    function renderAi(d) {
+      d = d || {};
+      const actions = d.by_action || [], recent = d.recent || [], total = Number(d.total || 0);
+      if (!total) { $("cdAi").innerHTML = '<div class="empty">AI Native 액션 로그 없음</div>'; return; }
+      const real = Number(d.dry_run?.["false"] || 0), dry = Number(d.dry_run?.["true"] || 0);
+      const succ = Number(d.success?.["true"] || 0), fb = Number(d.fallback?.["true"] || 0);
+      const actColor = (a) => ["FULL_EXIT","PARTIAL_EXIT","DOWNGRADE"].includes(a) ? "var(--red)"
+        : ["TIGHTEN_SL","TRAIL","EXTEND"].includes(a) ? "var(--amber)"
+        : ["ADD_PARTIAL","HEDGE_SMALL"].includes(a) ? "var(--blue)" : "var(--muted)";
+      const tierLine = (d.by_tier || []).map(t => `<span>${tierBadge(t.tier)} <b>${fmt(t.count)}</b></span>`).join("");
+      $("cdAi").innerHTML = `
+        <div class="kpistrip">
+          <div><div class="label">총 액션</div><div class="v">${fmt(total)}</div></div>
+          <div><div class="label">Testnet</div><div class="v gold">${fmt(real)}</div></div>
+          <div><div class="label">Dry</div><div class="v muted">${fmt(dry)}</div></div>
+          <div><div class="label">성공</div><div class="v pos">${fmt(succ)}/${fmt(total)}</div></div>
+          <div><div class="label">Fallback</div><div class="v ${fb?'warn':'pos'}">${fmt(fb)}</div></div>
+        </div>
+        <div class="metastrip">${tierLine || '<span class="muted">티어 집계 없음</span>'}</div>
+        ${table(actions.slice(0,8), [
+          { key:"action", label:"Action", render:v=>`<b style="color:${actColor(v)}">${esc(v)}</b>` },
+          { key:"count", label:"건수", num:true },
+          { key:"avg_confidence", label:"평균확신", num:true, render:v=>v==null?"—":num(v,3) },
+          { key:"success_rate", label:"성공률", num:true, render:v=>num(v,1)+"%" },
+          { key:"fallback_rate", label:"Fallback", num:true, render:v=>num(v,1)+"%" },
+        ])}
+        <div class="subhead">최근 액션 로그</div>
+        ${table(recent.slice(0,12), [
+          { key:"ts", label:"시각", render:v=>`<span class="muted">${fmtTs(v)}</span>` },
+          { key:"symbol", label:"심볼", render:v=>`<b>${esc(v||"—")}</b>` },
+          { key:"tier", label:"Tier", render:v=>tierBadge(v) },
+          { key:"action", label:"Action", render:v=>`<span style="color:${actColor(v)};font-weight:600">${esc(v||"—")}</span>` },
+          { key:"dry_run", label:"모드", render:v=>v?'<span class="spill off">dry</span>':'<span class="spill info">testnet</span>' },
+          { key:"success", label:"결과", render:v=>v?'<span class="pos">OK</span>':'<span class="neg">FAIL</span>' },
+          { key:"confidence", label:"확신", num:true, render:v=>v==null?"—":num(v,3) },
+          { key:"reason", label:"flag/reason", render:(v,r)=>`<span class="muted">${esc((r.risk_flags||[]).slice(0,3).join(", ") || v || "")}</span>` },
+        ], true)}`;
+    }
+
+    function renderShadow(d) {
+      d = d || {};
+      const recent = d.recent || [], total = Number(d.total || 0);
+      if (!total) { $("cdShadow").innerHTML = '<div class="empty">차단 신호 shadow 데이터 없음</div>'; return; }
+      const srcLine = (d.by_source || []).slice(0,5).map(s => `<span class="badge">${esc(s.source)} ${fmt(s.count)}</span>`).join("");
+      const tierLine = (d.by_tier || []).map(t => `<span>${tierBadge(t.tier)} <b>${fmt(t.count)}</b></span>`).join("");
+      $("cdShadow").innerHTML = `
+        <div class="kpistrip">
+          <div><div class="label">총 기록</div><div class="v">${fmt(total)}</div></div>
+          <div><div class="label">Open</div><div class="v warn">${fmt(d.open)}</div></div>
+          <div><div class="label">Closed</div><div class="v">${fmt(d.closed)}</div></div>
+          <div><div class="label">Win rate</div><div class="v ${(d.win_rate!=null&&d.win_rate>=50)?'pos':'neg'}">${d.win_rate==null?"—":num(d.win_rate,1)+"%"}</div></div>
+          <div><div class="label">Avg PnL</div><div class="v ${cls(d.avg_pnl_pct)}">${d.avg_pnl_pct==null?"—":num(d.avg_pnl_pct,3)+"%"}</div></div>
+        </div>
+        <div class="metastrip">${srcLine || '<span class="muted">source 없음</span>'}</div>
+        <div class="metastrip">${tierLine || '<span class="muted">tier 집계 없음</span>'}</div>
+        ${table(recent.slice(0,20), [
+          { key:"ts", label:"시각", render:v=>`<span class="muted">${fmtTs(v)}</span>` },
+          { key:"status", label:"상태", render:v=>`<span class="${v==='closed'?'pos':'warn'}">${esc(v)}</span>` },
+          { key:"symbol", label:"심볼", render:v=>`<b>${esc(v||"—")}</b>` },
+          { key:"tier", label:"Tier", render:v=>tierBadge(v) },
+          { key:"side", label:"방향", render:v=>esc(v||"—") },
+          { key:"score", label:"점수", num:true, render:v=>v==null?"—":fmt(v) },
+          { key:"block_reason", label:"차단 사유", render:(v,r)=>`<span class="muted">${esc(r.source||"")}: ${esc(v||"")}</span>` },
+          { key:"pnl_pct", label:"가상PnL", num:true, render:v=>v==null?"—":`<span class="${cls(v)}">${num(v,3)}%</span>` },
+          { key:"close_reason", label:"종료", render:v=>`<span class="muted">${esc(v||"")}</span>` },
+        ], true)}`;
+    }
+
+    function renderQueue(d) {
+      d = d || {};
+      const recent = d.recent || [], counts = d.status_counts || [];
+      const statusColor = (s) => s==="done"?"var(--green)":s==="failed"?"var(--red)":s==="running"?"var(--blue)":s==="pending"?"var(--amber)":"var(--muted)";
+      if (!recent.length && !counts.length) { $("cdQueue").innerHTML = '<div class="empty">Backtest queue 비어있음</div>'; return; }
+      const countLine = counts.map(c => `<span class="badge" style="color:${statusColor(c.status)}">${esc(c.status)} ${fmt(c.count)}</span>`).join("");
+      $("cdQueue").innerHTML = `
+        <div class="metastrip"><span>${countLine || '<span class="muted">상태 없음</span>'}</span><span>pending ${fmt(d.pending_count)}</span></div>
+        ${table(recent.slice(0,15), [
+          { key:"ts", label:"시각", render:v=>`<span class="muted">${fmtTs(v)}</span>` },
+          { key:"status", label:"상태", render:v=>`<span style="color:${statusColor(v)};font-weight:600">${esc(v)}</span>` },
+          { key:"tier", label:"Tier", render:v=>tierBadge(v) },
+          { key:"env_var", label:"Env", render:v=>`<code>${esc(v||"—")}</code>` },
+          { key:"suggested_value", label:"제안", render:(v,r)=>`${esc(r.current_value??"—")} → <b>${esc(v??"—")}</b>` },
+          { key:"confidence", label:"확신", num:true, render:v=>v==null?"—":num(v,2) },
+        ], true)}`;
+    }
+
+    function renderPolicy(d) {
+      d = d || {};
+      const cand = d.candidates || [], keep = d.keep_blocks || [], crit = d.criteria || {};
+      if (!cand.length && !keep.length) { $("cdPolicy").innerHTML = '<div class="empty">정책 후보 산출 대기 — shadow 종료 데이터 없음</div>'; return; }
+      const nextLine = (d.next_actions || []).map(x => `<span class="badge warn" style="color:var(--amber);border-color:var(--amber)">${esc(x)}</span>`).join("");
+      const minWr = Number(crit.min_win_rate || 55);
+      $("cdPolicy").innerHTML = `
+        <div class="metastrip"><span>기준: closed≥${fmt(crit.min_closed)} · WR≥${num(crit.min_win_rate,0)}% · avg≥${num(crit.min_avg_pnl_pct,2)}%</span></div>
+        <div class="metastrip">${nextLine || '<span class="muted">권장 액션 없음</span>'}</div>
+        <div class="subhead">완화 검토 후보</div>
+        ${table(cand.slice(0,8), [
+          { key:"symbol", label:"심볼", render:(v,r)=>`<b>${esc(v||r.key||"—")}</b>` },
+          { key:"tier", label:"Tier", render:v=>tierBadge(v) },
+          { key:"source", label:"Source", render:v=>esc(v||"—") },
+          { key:"closed", label:"Closed", num:true },
+          { key:"win_rate", label:"WR", num:true, render:v=>`<span class="${(v||0)>=minWr?'pos':'neu'}">${num(v,1)}%</span>` },
+          { key:"avg_pnl_pct", label:"Avg", num:true, render:v=>`<span class="${cls(v)}">${num(v,3)}%</span>` },
+        ], true)}
+        <div class="subhead">차단 유지 근거</div>
+        ${table(keep.slice(0,6), [
+          { key:"symbol", label:"심볼", render:(v,r)=>`<b>${esc(v||r.key||"—")}</b>` },
+          { key:"tier", label:"Tier", render:v=>tierBadge(v) },
+          { key:"closed", label:"Closed", num:true },
+          { key:"win_rate", label:"WR", num:true, render:v=>num(v,1)+"%" },
+          { key:"avg_pnl_pct", label:"Avg", num:true, render:v=>`<span class="${cls(v)}">${num(v,3)}%</span>` },
+          { key:"reason", label:"근거", render:v=>`<span class="muted">${esc(v||"")}</span>` },
+        ], true)}`;
+    }
+
+    function renderReviews(d) {
+      d = d || {};
+      const agg = d.signal_aggregate || [], rv = d.reviews || [];
+      if (!agg.length && !rv.length) { $("cdReviews").innerHTML = '<div class="empty">AI 복기 데이터 없음 (Ollama 분석 대기)</div>'; return; }
+      const sc = (v) => v == null ? "neu" : (v >= 70 ? "pos" : v >= 40 ? "warn" : "neg");
+      const aggTbl = table(agg, [
+        { key:"signal", label:"시그널 엔진" },
+        { key:"n", label:"분석 n", num:true },
+        { key:"total_pnl", label:"합산 PnL", num:true, render:v=>`<span class="${cls(v)}">${num(v,2)}</span>` },
+        { key:"avg_signal_quality", label:"평균 진입품질", num:true, render:v=>`<span class="${sc(v)}">${num(v,1)}</span>` },
+        { key:"avg_exit_timing", label:"평균 청산타이밍", num:true, render:v=>`<span class="${sc(v)}">${num(v,1)}</span>` },
+      ]);
+      const cards = [...rv].reverse().map(r => {
+        const rev = r.review || {};
+        const dirCls = r.direction === "LONG" ? "pos" : "neg";
+        return `<div class="rvw"><div class="hd">
+          <span><b>${esc(r.symbol)}</b> <span class="${dirCls}">${esc(r.direction)}</span> · ${esc(r.signal)} · ${fmt(r.holding_minutes)}분 · ${esc(r.close_type)}</span>
+          <span><b class="${cls(r.pnl)}">${num(r.pnl,2)}</b> · 진입 <b class="${sc(rev.signal_quality_score)}">${fmt(rev.signal_quality_score)}</b>/청산 <b class="${sc(rev.exit_timing_score)}">${fmt(rev.exit_timing_score)}</b></span></div>
+          <div class="body2">
+            ${rev.what_worked?`<div class="w">✅ ${esc(rev.what_worked)}</div>`:""}
+            ${rev.what_failed?`<div class="f">❌ ${esc(rev.what_failed)}</div>`:""}
+            ${rev.lesson?`<div class="l">💡 ${esc(rev.lesson)}</div>`:""}
+            ${rev.next_action?`<div class="n">➡️ ${esc(rev.next_action)}</div>`:""}
+          </div></div>`;
+      }).join("");
+      $("cdReviews").innerHTML = `<div class="subhead">신호별 집계 (${agg.length})</div>${aggTbl}` +
+        `<div class="subhead" style="margin-top:14px">개별 복기 · 최신순 (${rv.length})</div><div class="scrollwrap">${cards}</div>`;
+    }
+
+    function paintCryptoDetail(a) {
+      a = a || {};
+      renderGates(a.gates); renderAi(a.ai); renderShadow(a.shadow); renderQueue(a.queue);
+      renderPolicy(a.policy_lab); renderReviews(a.reviews);
+    }
+
+    // ════════ STOCK ════════
+    function paintStock(status, alerts, positions, watchlist, orders, events) {
+      $("stStatus").innerHTML = [
+        `kill_switch <b class="${status.kill_switch_active?'bad':'ok'}">${status.kill_switch_active?'ON':'off'}</b>`,
+        `data <b class="${status.data_quality==='ok'?'ok':'warn'}">${esc(status.data_quality)}</b>`,
+        `broker <b class="${status.broker_connection==='connected'?'ok':'warn'}">${esc(status.broker_connection)}</b>`,
+        `일손익 <b class="${cls(status.daily_pnl_krw)}">${fmt(status.daily_pnl_krw)} KRW</b>`,
+      ].map(s => `<span>${s}</span>`).join("");
+      $("stAlerts").innerHTML = alertCards((alerts||[]).map(a => ({ ...a, message: a.detail })));
+      $("stPositions").innerHTML = table(positions, [
+        { key:"symbol",label:"symbol" },{ key:"position_state",label:"state" },
+        { key:"entry_price",label:"entry",num:true },{ key:"current_price",label:"current",num:true },
+        { key:"r_now",label:"R",num:true,render:v=>num(v,2) },{ key:"mfe_r",label:"MFE",num:true,render:v=>num(v,2) },
+        { key:"mae_r",label:"MAE",num:true,render:v=>num(v,2) },{ key:"active_sl",label:"SL",num:true },
+        { key:"tp1_done",label:"tp1",render:bool },{ key:"next_action",label:"next" },
+      ]);
+      $("stWatch").innerHTML = table(watchlist, [
+        { key:"symbol",label:"symbol" },{ key:"state",label:"state" },
+        { key:"score",label:"score",num:true,render:v=>num(v,1) },{ key:"decision",label:"decision" },
+        { key:"hard_blocks",label:"blocks",render:v=>(v&&v.length)?esc(v.join(",")):"—" },
+      ]);
+      $("stOrders").innerHTML = table(orders, [
+        { key:"filled_at_utc",label:"time",render:v=>fmtTs(v) },{ key:"symbol",label:"symbol" },{ key:"side",label:"side" },
+        { key:"qty",label:"qty",num:true },{ key:"fill_price",label:"fill",num:true },{ key:"net_cash_krw",label:"net(KRW)",num:true },
+      ], true);
+      $("stEvents").innerHTML = table(events, [
+        { key:"ts",label:"time",render:v=>fmtTs(v) },{ key:"event_type",label:"event" },
+        { key:"record",label:"detail",render:v=>`<span class="muted mono">${esc(JSON.stringify(v)).slice(0,140)}</span>` },
+      ], true);
     }
 
     async function refresh() {
+      // crypto (isolated: failure shouldn't blank stock)
+      let crypto = null;
+      try { crypto = await getJSON("/api/crypto"); } catch (e) { crypto = null; }
+      if (!crypto) {
+        crypto = { system:{loop_running:false,trading_mode:"?",kill_switch_active:false}, status:{}, diagnostics:{},
+          alerts:[{severity:"warning",code:"fetch_error",message:"/api/crypto 응답 없음"}], analysis:{} };
+        $("cryptoPill").className = "pill bad"; $("cryptoPill").textContent = "crypto fetch err";
+      } else {
+        const cs = crypto.system || {}, na = (crypto.alerts||[]).filter(a => a.severity !== "info").length;
+        $("cryptoPill").className = "pill " + (cs.loop_running ? (na?"warn":"ok") : "bad");
+        $("cryptoPill").textContent = `crypto ${cs.loop_running?"가동":"정지"}${na?` · ${na} alert`:""}`;
+        const tag = $("coreTag"); if (na) { tag.style.display="inline-block"; tag.textContent=na; } else tag.style.display="none";
+      }
+      latestCrypto = crypto;
+      paintCryptoTrade(crypto);
+      paintCryptoCore(crypto);
+      paintCryptoDetail(crypto.analysis || {});
+      if ($("cryptoTrade").classList.contains("active")) renderEntryChart();
+
+      // stock
       try {
         const [status, alerts, positions, watchlist, orders, events] = await Promise.all([
           getJSON("/api/status"), getJSON("/api/alerts"), getJSON("/api/positions"),
           getJSON("/api/watchlist"), getJSON("/api/orders"), getJSON("/api/events"),
         ]);
-        paintStatus(status);
-        paintAlerts(alerts);
-        document.getElementById("positions").innerHTML = table(positions, [
-          { key: "symbol", label: "symbol" }, { key: "position_state", label: "state" },
-          { key: "entry_price", label: "entry" }, { key: "current_price", label: "current" },
-          { key: "r_now", label: "R", render: v => fmt(v, 2) },
-          { key: "mfe_r", label: "MFE", render: v => fmt(v, 2) },
-          { key: "mae_r", label: "MAE", render: v => fmt(v, 2) },
-          { key: "active_sl", label: "SL" }, { key: "tp1_done", label: "tp1", render: bool },
-          { key: "next_action", label: "next" },
-        ]);
-        document.getElementById("watchlist").innerHTML = table(watchlist, [
-          { key: "symbol", label: "symbol" }, { key: "state", label: "state" },
-          { key: "score", label: "score", render: v => fmt(v, 1) },
-          { key: "decision", label: "decision" },
-          { key: "missing_confirmations", label: "missing", render: v => (v && v.length) ? v.join(",") : "—" },
-          { key: "hard_blocks", label: "blocks", render: v => (v && v.length) ? v.join(",") : "—" },
-          { key: "sl", label: "SL" }, { key: "tp1", label: "TP1" },
-          { key: "rr", label: "RR", render: v => fmt(v, 2) },
-          { key: "spread_pct", label: "spread%", render: v => fmt(v, 2) },
-          { key: "data_age_sec", label: "age(s)", render: v => fmt(v, 0) },
-        ]);
-        document.getElementById("orders").innerHTML = table(orders, [
-          { key: "filled_at_utc", label: "time" }, { key: "symbol", label: "symbol" },
-          { key: "side", label: "side" }, { key: "order_type", label: "type" },
-          { key: "qty", label: "qty" }, { key: "fill_price", label: "fill" },
-          { key: "net_cash_krw", label: "net(KRW)" },
-        ]);
-        document.getElementById("events").innerHTML = table(events, [
-          { key: "ts", label: "time" }, { key: "event_type", label: "event" },
-          { key: "record", label: "detail", render: v => `<span class="muted">${JSON.stringify(v)}</span>` },
-        ]);
-        document.getElementById("lastUpdate").textContent = new Date().toLocaleTimeString();
+        paintStock(status, alerts, positions, watchlist, orders, events);
+        $("stockPill").className = "pill " + (status.loop_running ? "ok" : "bad");
+        $("stockPill").textContent = `stock ${status.loop_running?"가동":"정지"}`;
       } catch (e) {
-        document.getElementById("loopState").textContent = "fetch error: " + e.message;
-        document.getElementById("loopState").className = "pill bad";
+        $("stockPill").className = "pill bad"; $("stockPill").textContent = "stock fetch err";
       }
+      $("lastUpdate").textContent = new Date().toLocaleTimeString();
     }
 
-    refresh();
-    setInterval(refresh, 30000);
+    // ── 스크롤 보존: 새로고침마다 화면이 위로 튀거나 내부 스크롤이 리셋되는 것 방지 ──
+    function snapScroll() {
+      const m = { _w: window.scrollY };
+      document.querySelectorAll(".scrollwrap").forEach(el => {
+        const p = el.parentElement; if (p && p.id) m[p.id] = el.scrollTop;
+      });
+      return m;
+    }
+    function restoreScroll(m) {
+      window.scrollTo(window.scrollX, m._w || 0);
+      document.querySelectorAll(".scrollwrap").forEach(el => {
+        const p = el.parentElement; if (p && p.id && m[p.id] != null) el.scrollTop = m[p.id];
+      });
+    }
+    async function tickRefresh() {
+      const m = snapScroll();
+      await refresh();
+      requestAnimationFrame(() => restoreScroll(m));
+    }
+
+    // ── 일시정지 / 카운트다운 / 수동 새로고침 (V2 패리티) ──
+    const INTERVAL = 10;
+    let paused = false, secsLeft = INTERVAL;
+    $("pauseBtn").addEventListener("click", () => {
+      paused = !paused;
+      $("pauseBtn").textContent = paused ? "▶ 재개" : "⏸ 일시정지";
+      $("pauseBtn").classList.toggle("paused", paused);
+      $("countdown").textContent = paused ? "⏸" : secsLeft;
+    });
+    $("refreshBtn").addEventListener("click", () => { secsLeft = INTERVAL; tickRefresh(); });
+    tickRefresh();
+    setInterval(() => {
+      if (paused) return;
+      secsLeft -= 1;
+      if (secsLeft <= 0) { secsLeft = INTERVAL; tickRefresh(); }
+      $("countdown").textContent = secsLeft;
+    }, 1000);
   </script>
 </body>
 </html>

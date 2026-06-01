@@ -22,9 +22,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from dashboard.crypto_reader import CryptoReader
 from dashboard.state_reader import DEFAULT_EVENT_LIMIT, DashboardReader
 
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
+# Crypto bot (separate repo) exports its snapshot here by default; env CRYPTO_DASHBOARD_STATE overrides.
+DEFAULT_CRYPTO_STATE = "/Users/ljm/CRYPTO_PROJECT/data/crypto_dashboard.json"
 _TEMPLATE = Path(__file__).parent / "templates" / "index.html"
 
 
@@ -51,8 +54,13 @@ def derive_alerts(system) -> list[dict[str, str]]:
     return alerts
 
 
-def create_app(state_dir: str | Path, log_dir: str | Path) -> FastAPI:
+def create_app(
+    state_dir: str | Path,
+    log_dir: str | Path,
+    crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE,
+) -> FastAPI:
     reader = DashboardReader(state_dir, log_dir)
+    crypto = CryptoReader(crypto_state_path)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
@@ -92,6 +100,26 @@ def create_app(state_dir: str | Path, log_dir: str | Path) -> FastAPI:
     def events(limit: int = DEFAULT_EVENT_LIMIT) -> JSONResponse:
         return JSONResponse(reader.events(limit))
 
+    @app.get("/api/crypto")
+    def crypto_state() -> JSONResponse:
+        """Crypto bot's exported snapshot (system/pnl/engines/diagnostics/alerts)."""
+        return JSONResponse(crypto.state())
+
+    @app.get("/api/crypto/alerts")
+    def crypto_alerts() -> JSONResponse:
+        """Crypto system-health alerts (what needs fixing)."""
+        return JSONResponse(crypto.alerts())
+
+    @app.get("/api/crypto/analysis")
+    def crypto_analysis() -> JSONResponse:
+        """Crypto detailed analysis sub-object (gates/ai/queue/shadow/policy_lab/reviews)."""
+        return JSONResponse(crypto.analysis())
+
+    @app.get("/api/crypto/chart")
+    def crypto_chart(symbol: str = "BTCUSDT", interval: str = "4h", limit: int = 300) -> JSONResponse:
+        """Per-symbol candlestick (live testnet klines) + entry/exit markers."""
+        return JSONResponse(crypto.chart(symbol, interval, limit))
+
     return app
 
 
@@ -107,8 +135,9 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     settings = load_env(env_path) if env_path.exists() else Settings({}, source="<defaults>")
     state_dir = settings.get("DASHBOARD_STATE_DIR", "shared/state")
     log_dir = settings.get("DASHBOARD_LOG_DIR", "shared/logs")
+    crypto_state = settings.get("CRYPTO_DASHBOARD_STATE", DEFAULT_CRYPTO_STATE) or DEFAULT_CRYPTO_STATE
     port = settings.get_int("DASHBOARD_PORT", DEFAULT_PORT)
-    app = create_app(state_dir, log_dir)
+    app = create_app(state_dir, log_dir, crypto_state)
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 
