@@ -70,7 +70,9 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 | 모드 | 도구·설정 | 강점 (이걸 잘함) | 대표 용도 |
 |---|---|---|---|
 | **Codex (코드 두뇌)** | `mcp__codex__codex`, `sandbox="read-only"`(검수)·`approval-policy="never"`·`cwd` 고정 | **한 파일에 집중된 검수**·미커버 엣지 사냥·**아이디어 제시**·국소 알고리즘 점검 | 모듈/슬라이스 완성 후 적대적 검수, diff 리뷰, 막힌 1파일 설계 아이디어, 테스트 빈틈 |
-| **GPT Pro (심층 조사)** | `mcp__codex__codex` + `model="gpt-5.2"` + `config={"model_reasoning_effort":"high"}` (웹 필요시 `deep-research` 스킬 / `mcp__ollama__ollama_web_search` 병행) | **엄청 자세하고 깊은 자료조사**·도메인/API/학술/시장구조 심층 정리·복잡 트레이드오프 탐색 | 새 데이터소스·지표 근거조사, KIS/외부 API 스펙·요율 심층, 설계 사전조사, 대용량 로그 해석 |
+| **GPT Pro (심층 조사)** | `mcp__codex__codex` (모델 기본값이 이미 **`gpt-5.5`** frontier — model 인자 생략 가능) + 심층일수록 `config={"model_reasoning_effort":"high"}` 또는 `"xhigh"` (웹 필요시 `deep-research` 스킬 / `mcp__ollama__ollama_web_search` 병행) | **엄청 자세하고 깊은 자료조사**·도메인/API/학술/시장구조 심층 정리·복잡 트레이드오프 탐색 | 새 데이터소스·지표 근거조사, KIS/외부 API 스펙·요율 심층, 설계 사전조사, 대용량 로그 해석 |
+
+> 모델: codex `config.toml` 기본 = `gpt-5.5`(2026-06-01 확인, reasoning low/medium/high/**xhigh**). 가용 슬러그 `gpt-5.5`(권장)/`gpt-5.4`/`gpt-5.2`/`gpt-5.3-codex`. 일반 검수·조사는 model 생략(=gpt-5.5)으로 충분, 더 깊게는 reasoning_effort만 올린다.
 
 **호출 방법:** 도구가 deferred면 먼저 `ToolSearch("select:mcp__codex__codex,mcp__codex__codex-reply")`로 로드. Codex가 **레포를 직접 read-only로 읽게** 하고(파일을 컨텍스트에 미리 잔뜩 안 올림 = 토큰 절약), 반환 findings의 **구체 파일:라인만** grep/Read로 좁게 검증.
 

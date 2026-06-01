@@ -24,7 +24,7 @@
 아키텍처 상세 → `.claude/rules/architecture.md`
 워크플로우·토큰효율 → `.claude/rules/workflow.md`
 
-**🤝 Codex/GPT Pro 최대 활용 (대표님 상시 지침 2026-06-01)**: `mcp__codex__codex`(GPT-5.x, **Pro 쿼터=Claude 토큰 아님**)를 메인·**서브에이전트 모두** 명시 지시 없이 적극 동원. **두 모드 분담**: ①**Codex**=한 파일 집중 검수·미커버 엣지·**아이디어 제시**·국소 간단구현(`workspace-write` 위임 가능, Claude가 실코드 대조+pytest/ruff 검증) ②**GPT Pro**(`model="gpt-5.2"`+`reasoning_effort:high`, 웹시 deep-research 스킬/ollama_web_search)=**엄청 자세한 심층 자료조사**(데이터소스·API·요율·시장구조). 검수=read-only+결과 실코드 대조(맹신 금지·원칙 G). 순수 발산은 무료 ollama. 슬래시: `/codex-review`·`/codex-safety`·`/codex-quant`·`/codex-test`·`/codex-redteam`. 상세 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출"
+**🤝 Codex/GPT Pro 최대 활용 (대표님 상시 지침 2026-06-01)**: `mcp__codex__codex`(GPT-5.x, **Pro 쿼터=Claude 토큰 아님**)를 메인·**서브에이전트 모두** 명시 지시 없이 적극 동원. **두 모드 분담**: ①**Codex**=한 파일 집중 검수·미커버 엣지·**아이디어 제시**·국소 간단구현(`workspace-write` 위임 가능, Claude가 실코드 대조+pytest/ruff 검증) ②**GPT Pro**(codex 기본모델=**`gpt-5.5`** frontier, model 생략 가능; 심층은 `reasoning_effort:high`/`xhigh`, 웹시 deep-research 스킬/ollama_web_search)=**엄청 자세한 심층 자료조사**(데이터소스·API·요율·시장구조). 검수=read-only+결과 실코드 대조(맹신 금지·원칙 G). 순수 발산은 무료 ollama. 슬래시: `/codex-review`·`/codex-safety`·`/codex-quant`·`/codex-test`·`/codex-redteam`. 상세 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출"
 
 ---
 
