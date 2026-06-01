@@ -34,13 +34,23 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from common.utils.time_utils import MARKET_TIMEZONES
 
 logger = logging.getLogger(__name__)
+
+# Endpoint facts (LIVE-confirmed 2026-06-01 paper probe, principle A — recorded once here so
+# every caller binds the same path/params instead of re-deriving them). The TR_ID itself is an
+# env-specific fact and lives in the broker config (TrIds.minute_chart), not here.
+MINUTE_CHART_PATH = "/uapi/domestic-stock/v1/quotations/inquire-time-itemchartprice"
+
+# A full KR regular session (09:00-15:30 KST = 390 minutes) at 30 bars/page needs ceil(390/30)=13
+# paginated calls; one extra page is margin against an off-by-one at the session edge.
+_FULL_SESSION_PAGES = 14
 
 
 @dataclass(frozen=True)
@@ -65,6 +75,12 @@ def _to_float(value: object) -> float | None:
         return float(s)
     except ValueError:
         return None
+
+
+def _require_hhmmss(label: str, value: str) -> None:
+    """Reject a non-6-digit anchor/floor — the pagination floor compare assumes zero-padded HHMMSS."""
+    if not (isinstance(value, str) and len(value) == 6 and value.isdigit()):
+        raise ValueError(f"{label} must be a 6-digit HHMMSS string, got {value!r}")
 
 
 def _finite_positive(value: float | None) -> float | None:
@@ -145,4 +161,106 @@ def parse_minute_bars(payload: dict, *, market: str = "KR") -> list[MinuteBar]:
     return deduped
 
 
-__all__ = ["MinuteBar", "parse_minute_bars"]
+def build_minute_chart_params(
+    symbol: str, anchor_hhmmss: str, *, market_div: str = "J", include_past: str = "Y"
+) -> dict[str, str]:
+    """KIS inquire-time-itemchartprice request params (probe-confirmed key set, 2026-06-01).
+
+    ``anchor_hhmmss`` (FID_INPUT_HOUR_1) is the anchor time-of-day: the endpoint returns up to
+    30 one-minute bars at-or-below it, NEWEST-FIRST. ``include_past='Y'`` (FID_PW_DATA_INCU_YN)
+    keeps the intraday history; ``market_div='J'`` is the KR equities division. The endpoint has
+    NO date param — it serves the current/most-recent trading day's intraday bars only.
+    """
+    return {
+        "FID_ETC_CLS_CODE": "",
+        "FID_COND_MRKT_DIV_CODE": market_div,
+        "FID_INPUT_ISCD": symbol,
+        "FID_INPUT_HOUR_1": anchor_hhmmss,
+        "FID_PW_DATA_INCU_YN": include_past,
+    }
+
+
+def fetch_minute_bars(
+    fetch_page: Callable[[str], dict],
+    *,
+    anchor_hhmmss: str,
+    stop_at_hhmmss: str | None = None,
+    max_pages: int = _FULL_SESSION_PAGES,
+    market: str = "KR",
+) -> list[MinuteBar]:
+    """Paginate the KIS time-chart back from ``anchor_hhmmss`` into chronological MinuteBars.
+
+    ``fetch_page(anchor_hhmmss) -> raw envelope`` is injected (network lives in the caller's
+    binding; this stays pure and unit-testable). The endpoint returns ≤30 bars/page NEWEST-FIRST;
+    we step the anchor to (oldest bar minus 1 minute) and refetch until one of:
+
+      * ``stop_at_hhmmss`` reached  — the oldest bar of a page is at-or-below this HHMMSS floor
+        (e.g. "090000" to stop at the session open). Both bounds are 6-digit zero-padded HHMMSS,
+        so the lexicographic compare equals the numeric one.
+      * an empty/absent ``output2`` page — no more history to page into.
+      * a page whose rows are all malformed — we cannot derive a safe next anchor, so we stop
+        rather than loop blindly.
+      * ``max_pages`` calls made (hard bound on the call count / rate-limit budget).
+
+    All pages' raw ``output2`` rows are concatenated and parsed ONCE at the end, so the parser's
+    chronological sort + timestamp-dedup (which exists precisely for concatenated pages) is the
+    single source of truth for the result — no dedup/sort logic is duplicated here.
+
+    A ``fetch_page`` exception (a hard KIS error after the transport's own retries) propagates:
+    a silently-truncated series with a gap at the recent end would corrupt downstream window
+    maxima, so the caller decides whether/how to retry rather than receiving a short series that
+    looks complete.
+    """
+    if max_pages < 1:
+        raise ValueError(f"max_pages must be >= 1, got {max_pages}")
+    _require_hhmmss("anchor_hhmmss", anchor_hhmmss)
+    if stop_at_hhmmss is not None:
+        # The floor compare is lexicographic, which only equals the numeric compare when both
+        # bounds are 6-digit zero-padded. A non-padded "90000" would silently terminate early
+        # and return a short series that looks complete — reject it loudly instead.
+        _require_hhmmss("stop_at_hhmmss", stop_at_hhmmss)
+
+    all_rows: list = []
+    anchor = anchor_hhmmss
+    seen_anchors: set[str] = set()
+
+    for _ in range(max_pages):
+        if anchor in seen_anchors:
+            break  # anchor did not advance — stop (defensive; stepping always decrements)
+        seen_anchors.add(anchor)
+
+        payload = fetch_page(anchor)
+        rows = payload.get("output2") if isinstance(payload, dict) else None
+        if not isinstance(rows, list) or not rows:
+            break  # empty/absent page — nothing older to fetch
+
+        all_rows.extend(rows)
+        page_bars = parse_minute_bars(payload, market=market)
+        if not page_bars:
+            # Rows present but all unparseable: we cannot derive a safe next anchor, so we stop.
+            # Log it — this truncates the series before stop_at, so it must not be silent under
+            # a schema drift / partial-corruption page.
+            logger.warning(
+                "kis minute page at anchor %s had %d rows but none parsed; stopping pagination "
+                "early (series truncated before stop_at=%s)",
+                anchor, len(rows), stop_at_hhmmss,
+            )
+            break
+
+        oldest = page_bars[0].timestamp  # parse_minute_bars sorts ascending
+        oldest_hhmmss = oldest.strftime("%H%M%S")
+        if stop_at_hhmmss is not None and oldest_hhmmss <= stop_at_hhmmss:
+            break  # covered down to the requested floor
+
+        anchor = (oldest - timedelta(minutes=1)).strftime("%H%M%S")
+
+    return parse_minute_bars({"output2": all_rows}, market=market)
+
+
+__all__ = [
+    "MINUTE_CHART_PATH",
+    "MinuteBar",
+    "build_minute_chart_params",
+    "fetch_minute_bars",
+    "parse_minute_bars",
+]

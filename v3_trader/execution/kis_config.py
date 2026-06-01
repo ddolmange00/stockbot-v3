@@ -43,6 +43,7 @@ class TrIds:
     orderbook: str       # inquire-asking-price (호가)
     balance: str         # inquire-balance (주식잔고)
     daily_chart: str     # inquire-daily-itemchartprice (일봉 OHLCV — ATR/RVOL baseline)
+    minute_chart: str    # inquire-time-itemchartprice (분봉 OHLCV — forward verdict / ORB·VWAP)
     daily_ccld: str      # inquire-daily-ccld (체결/미체결)
     order_buy: str       # order-cash buy
     order_sell: str      # order-cash sell
@@ -57,6 +58,7 @@ PAPER_TR_IDS = TrIds(
     orderbook="FHKST01010200",
     balance="VTTC8434R",
     daily_chart="FHKST03010100",
+    minute_chart="FHKST03010200",
     daily_ccld="VTTC8001R",
     order_buy="VTTC0802U",
     order_sell="VTTC0801U",
