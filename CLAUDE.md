@@ -24,7 +24,9 @@
 아키텍처 상세 → `.claude/rules/architecture.md`
 워크플로우·토큰효율 → `.claude/rules/workflow.md`
 
-**🤝 Codex/GPT Pro 최대 활용 (대표님 상시 지침 2026-06-01)**: `mcp__codex__codex`(GPT-5.x, **Pro 쿼터=Claude 토큰 아님**)를 메인·**서브에이전트 모두** 명시 지시 없이 적극 동원. **두 모드 분담**: ①**Codex**=한 파일 집중 검수·미커버 엣지·**아이디어 제시**·국소 간단구현(`workspace-write` 위임 가능, Claude가 실코드 대조+pytest/ruff 검증) ②**GPT Pro**(codex 기본모델=**`gpt-5.5`** frontier, model 생략 가능; **한도 부담 없어 reasoning_effort `xhigh` 상시 사용 OK**[대표님 지침], 웹시 deep-research 스킬/ollama_web_search)=**엄청 자세한 심층 자료조사**(데이터소스·API·요율·시장구조). 검수=read-only+결과 실코드 대조(맹신 금지·원칙 G). 순수 발산은 무료 ollama. 슬래시: `/codex-review`·`/codex-safety`·`/codex-quant`·`/codex-test`·`/codex-redteam`. 상세 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출"
+> 📋 **남은 작업 전체 계획 = `PHASES.md` 최상단 "🗺️ 남은 작업 마스터 플랜"**(단일 진입점, 2026-06-02). 계획은 그 파일 하나로만 본다(분산=누락). 별도 계획 파일 생성 금지.
+
+**🤝 Codex/GPT Pro 최대 활용 → 🔒 의무화 (대표님 지침 2026-06-02, **토큰 아끼지 말 것**)**: `mcp__codex__codex`(GPT-5.x, **Pro 쿼터=Claude 토큰 아님**)를 메인·**서브에이전트 모두** 명시 지시 없이 적극 동원. **의미있는 코드 작업은 Codex 적대적 검수 없이 "완료" 선언 금지**(서브에이전트 spawn 시 Codex 호출 의무 + output에 사용/채택·기각 보고 강제. trivial 변경만 면제). **두 모드 분담**: ①**Codex**=한 파일 집중 검수·미커버 엣지·**아이디어 제시**·국소 간단구현(`workspace-write` 위임 가능, Claude가 실코드 대조+pytest/ruff 검증) ②**GPT Pro**(codex 기본모델=**`gpt-5.5`** frontier, model 생략 가능; **한도 부담 없어 reasoning_effort `xhigh` 상시 사용 OK**[대표님 지침], 웹시 deep-research 스킬/ollama_web_search)=**엄청 자세한 심층 자료조사**(데이터소스·API·요율·시장구조). 검수=read-only+결과 실코드 대조(맹신 금지·원칙 G). 순수 발산은 무료 ollama. 슬래시: `/codex-review`·`/codex-safety`·`/codex-quant`·`/codex-test`·`/codex-redteam`. 상세 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출"
 
 ---
 

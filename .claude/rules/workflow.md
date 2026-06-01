@@ -59,9 +59,15 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 | **Quant Researcher** | scanner 알고리즘 설계 / family score 가중치 결정 / activation gate 조건 결정 시 | 코드 수정 금지, 분석만 |
 | **Code Mapper (Explore)** | V2/V2_1 참조 탐색 / 영향 범위 파악 / 메인 컨텍스트 오염 방지 | 코드 수정 금지 |
 
-### Codex/GPT 교차 호출 (메인 + 서브에이전트 공통, 상시 허용)
+### Codex/GPT 교차 호출 (메인 + 서브에이전트 공통, **의무**)
 
 이 레포엔 **Codex MCP**(내부 두뇌=GPT-5.x, ChatGPT **Pro 인증**)가 붙어 있다. 도구: `mcp__codex__codex`(세션 실행), `mcp__codex__codex-reply`(이어가기). 비용은 **Claude 토큰이 아니라 Pro 쿼터**(한도 넉넉)라, 적극 쓸수록 Claude 토큰을 아낀다. **대표님 상시 지침(2026-06-01): Codex와 GPT Pro를 최대한 활용하라.** 매 세션 명시 지시 없이 판단해서 동원한다.
+
+**🔒 의무화 (2026-06-02 대표님 지침) — 토큰 아끼지 마라(Pro 쿼터 널널).** 아래는 권장이 아니라 **완료 조건**이다:
+1. **실제 작업(코드 생성·수정)은 Codex 검수 없이 "완료" 선언 금지.** 슬라이스/모듈/diff를 만들면 → `mcp__codex__codex`(read-only, gpt-5.5, `model_reasoning_effort` 기본 `xhigh`)로 **적대적 검수 + 아이디어 수렴**을 받고 → 채택/기각 1줄 근거를 남기고 → pytest/ruff로 검증한다. 설계/조사 단계는 GPT Pro 심층조사를 동원한다.
+2. **서브에이전트도 의무다.** 모든 서브에이전트(general-purpose/Explore/Plan/reviewer/QA/quant 등)를 spawn할 때 프롬프트에 **반드시** "막히거나 검수·조사가 필요하면 `mcp__codex__codex`를 read-only로 호출해 교차확인/의견수렴하라"를 깔고, sub-agent output의 필수 항목으로 **"Codex/GPT 사용 여부 + 채택/기각 요약"**을 강제한다.
+3. **맹신 금지 = 2단계 판단 후 채택(원칙 A/E 불변)**: Codex·GPT Pro도 환각한다. 모든 지적·아이디어는 **①사실검증**(실코드/1차출처 직접 대조 — 정말 그러한가) **②V3 적합성 판단**(사실이어도 V3 맥락·원칙·안전에 옳은 방향인가) 두 단계를 통과해야만 채택한다. **채택도 기각도 각각 1줄 근거를 남긴다**(Claude가 판단했음을 매번 표면화). Codex는 "검수자"가 아니라 "교차 의견"이며 최종 판단·책임은 Claude. 검수는 read-only 고정, 구현 위임은 명시적 `workspace-write`로 분리하고 Claude가 검증·책임.
+4. **소음 방지 예외**: 오탈자/문서/env example 같은 trivial 변경은 검수 면제(원칙 D 자가검수만). "의미있는 코드 작업"에만 의무 적용.
 
 **🤝 서브에이전트도 자유 호출 (강조):** 메인 루프뿐 아니라 **모든 서브에이전트(general-purpose / Explore / Plan / 위임 매트릭스의 reviewer·QA·quant 등)가 필요하면 직접 Codex/GPT Pro를 호출**한다. 서브에이전트를 spawn할 때 프롬프트에 "막히거나 검수·조사가 필요하면 `mcp__codex__codex`를 read-only로 호출해 교차확인하라"를 명시해 권한을 깔아준다.
 

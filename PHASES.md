@@ -4,7 +4,198 @@
 > 대화 중 "Phase N에서 고려" 발언이 나오면 즉시 해당 Phase에 추가한다.
 > 완료된 항목은 ✅, 진행 중은 🔄, 보류/결정 필요는 ⚠️ 로 표시.
 >
-> 마지막 업데이트: 2026-05-29
+> 마지막 업데이트: 2026-06-02
+
+---
+
+## 🗺️ 남은 작업 마스터 플랜 (단일 진입점, 2026-06-02 확정)
+
+> **이 섹션이 "앞으로 뭘 하나"의 SSOT다.** 세부는 아래 Phase 절을 가리킨다(중복 금지).
+> 계획은 이 파일 하나로만 본다 — 별도 계획 파일 만들지 않는다(분산=누락).
+> 근거 검토 보고서: `~/Downloads/V3_V2_PORTING_PLAN_REVIEW_20260601.md`
+
+### ⚙️ 모든 작업 공통 의무 — Codex 교차검수 (2026-06-02 대표님 지침)
+
+**아래 모든 작업 단위는 Codex 검수를 거치지 않으면 "완료"가 아니다.** Pro 쿼터는 널널하니
+토큰 아끼지 말고 적극 쓴다. 상세 규칙 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출".
+- **메인 루프**: 코드/슬라이스 작성 → `mcp__codex__codex`(gpt-5.5, read-only, `xhigh`)로 적대적 검수 + 아이디어 수렴 → 채택/기각 1줄 근거 → pytest/ruff 검증. 설계 단계엔 GPT Pro 심층조사 동원.
+- **서브에이전트**: spawn 시 프롬프트에 "막히거나 검수 필요하면 Codex를 read-only로 호출하라"를 **반드시** 깔고, output에 "Codex 사용 여부 + 채택/기각" 보고를 의무화.
+- **맹신 금지**(원칙 A/E): Codex 지적도 실코드 1차대조 후 진짜만 채택.
+
+### 🚦 게이트 0 (최우선 전제) — 라이브 매매 점화 마무리
+다른 모든 트랙의 안전 전제. 신규 스캐너/브리핑 코드가 완성된 주문경로 안전 인프라와 충돌 않도록 먼저 닫는다. → 상세 **Phase 5** §라이브 루프 배선 + b3-④.
+- [ ] B-1-1 inquire-daily **paper** 응답 필드 라이브 잔여 probe(원칙 A, V2는 prod 기준)
+- [x] **B-1-2 `order_loop` main 배선 ✅(2026-06-02, 1246 passed)** — KisIndicatorFeed를 **opt-in 팩토리**로 배선(`build_order_runtime(indicators_factory=)`→`run_supervised_order_loop`→`main --enable-live-indicators`). 기본=NullIndicatorFeed=구조적 0주문 유지(default-off, attended 셰이크아웃 운영자 opt-in). **default 승격은 안 함**(B-1-1 probe 확인 + B-1-3 셰이크아웃 후 결정). Codex 안전검수 CRITICAL/MAJOR 0; MINOR 채택=비거래 env OrderGateError를 supervisor clean-stop으로(재시작 폭주 차단, `_build()` try 안으로 이동).
+- [ ] B-1-3 b3-④ 통제 셰이크아웃(소액·attended·`--enable-live-indicators`·`--max-ticks`·1일 모의계좌 운영 성공)
+- [ ] B-1-4 launchd plist(order_loop) 활성 — main 엔트리 생긴 뒤. ⚠️**Codex NIT(2026-06-02)**: `--enable-live-indicators`는 코드가 "attended"를 강제하지 않음(운영 약속). 자동화(launchd) 전 one-shot confirmation/timebox/`--max-ticks` 가드 필수(flag가 스크립트에 남아 무인 BUY 방지)
+- [ ] B-1-5 sidecar 영속 = **prod 단계 연기**(paper working-order 조회불가=소비자 부재)
+
+### 트랙 A — v3_discord (스캔 / 분석 / 브리핑)
+`shared/candidates/*.json` seam 외 트랙 B와 무의존 → 게이트 0과 병렬 가능(일봉 specialist·데이터 배선은 주문경로 무접촉).
+
+**A-1 스캔 시스템** (펀넬 부품·오케스트레이터·reject_tracker는 배선 완료. 막힌 곳=라이브 데이터 소스) → Phase 1-B
+- [ ] A-1-1 읽기전용 KIS 스택 `common/` 승격(config/auth/transport/client/feed/records) — discord가 v3_trader import 불가(architecture.md)
+- [ ] A-1-2 `scan_runner.build_live_provider` 구현(현재 `NotImplementedError`) — KIS 일봉+지표→`BarData`
+- [ ] A-1-3 분봉 13콜 페이지네이션 **라이브 검증**(`fetch_minute_bars` concat, probe는 단일 30봉만 확인)
+- [ ] A-1-4 launchd 장전 스캔 스케줄 활성(A-1-2 후, dangling 회피)
+- [ ] A-1-5 KRX authed provider 실배선(`discord.env` KRX_ID/KRX_PW 0600 + seam 결선)
+
+**A-2 분석 시스템 = specialist + soft context** (specialist_runner 현재 전부 stub) → Phase 1-B / Phase 6
+- [x] **A-2-1 V2 스캐너 포팅 매트릭스 ✅(2026-06-02 전수검수)** — 실제 47개(보고서 "26"은 오산) + 핵심 엔진 6개를 5에이전트 병렬 정독+Codex 교차. **결과: hard 폐기 단 3건(전부 V2 저자가 백테스트로 음의 엣지 확인). 나머지 전부 포팅/보류/통합**(무근거 폐기 0). → 전체 표는 아래 **"📋 A-2-1 매트릭스"** 절
+- [~] **A-2-2 VCP Pivot — 순수 디텍터 ✅(2026-06-02, 1255 passed)** `v3_discord/scanner/specialists/vcp.py` `detect_vcp(bars, VcpParams)→VcpResult`. Codex 설계+코드 2회 검수(버그 4건 수정: base[0] gap누락·limit_like 단방향·dry-up 정렬·min_bars≥252). causal ATR zigzag·52w 고점 latest제외·tolerance monotone·facts-on-reject·매직넘버0(전부 params). **잔여(specialist 결선)**: ⚠️아래 A-0 의존 — BarData에 일봉 history 없음 → specialist 어댑터+provider 배선은 history 실린 뒤
+- [ ] A-2-3 L4 SPECIALIST: Oversold Reversal (mean_reversion, 일봉) — VCP와 동일 순수 디텍터 패턴
+- [ ] A-2-4 L4 SPECIALIST: Gapdown Reclaim (gap_reclaim, 일봉) — 동일 패턴
+- [ ] **A-0 (신규 의존, 2026-06-02 발견) BarData 일봉 history 적재** — `BarData`(v3_discord/scanner/models.py)는 스칼라+atr_14만 보유, **일봉 시계열 없음**. VCP·Oversold·Gapdown specialist 전부 history 필요 → ① `BarData`에 daily-bar 시계열 필드 추가 ② `build_live_provider`(A-1-2)가 적재. 순수 디텍터는 history-bearing 입력을 받게 이미 설계됨(결선만 남음)
+- [ ] A-2-5 L4 SPECIALIST: ORB / VWAP Reclaim (intraday — 분봉 provider 의존, A-1-3 후)
+- [ ] A-2-6 L5 Confluence 메타(specialist cross-validation → family_score_aggregator)
+- [ ] A-2-7 DART/BOK/Naver soft context 어댑터 3종(`krx_investor_flow` 패턴: 순수 시그널+어댑터+thin wrapper)
+- [ ] A-2-8 family score 가중 **calibration**(reject_tracker forward verdict 누적 후, 매직넘버 금지·원칙 G)
+- ⚠️ 각 specialist fixture 50건+(정상/경계/이상)가 코드보다 비쌈 — 작업량에 fixture 포함
+
+**A-3 브리핑 시스템** (현재 embed formatter만. 7섹션·`CandidateBrief` 없음) → Phase 6
+- [ ] A-3-1 `common/contracts/candidate_brief.py` 신설(seam=common이어야 양쪽 import, to_dict/from_dict)
+- [ ] A-3-2 brief_writer(`shared/candidates/briefs/*.json` atomic, candidate_writer 통합/분리 결정)
+- [ ] A-3-3 7섹션 고정 양식(현재 판단/선정 근거/진입 조건/무효화 조건/주요 리스크/데이터 품질/다음 관찰)
+- [ ] A-3-4 채널별 포맷터(Discord embed / Telegram / dashboard 동일 brief)
+- [ ] A-3-5 `/scan` 커맨드 brief 소비 확장(현재 읽기만)
+
+### 트랙 B — v3_trader (매매 / 텔레그램 / 운영)
+B-1(매매 점화)=게이트 0. 나머지:
+
+**B-2 텔레그램 알림** (현재 `main.py` 인테이크 `notify_load_report` 1곳뿐. 라이브 루프 이벤트 알림 전무) → Phase 5/6
+- [ ] B-2-1 알림 발화 정책 확정((a)상태변화시만 (b)hourly digest (c)ARMED 임박 — calm=조용=정상)
+- [ ] B-2-2 체결/청산/진입 알림(order_loop fill/exit 이벤트 → 텔레그램, 토큰 로깅 금지 유지)
+- [ ] B-2-3 CRITICAL 경보 라우팅(naked·daily-loss·DATA_STALE·kill-switch flip 즉시)
+- [ ] B-2-4 "마지막 체크 시각" 헬스 표시(봇 생존 확인)
+- [ ] B-2-5 브리핑 채널 연동(A-3 brief를 텔레그램으로)
+
+**B-3 대시보드 / 운영** → Phase 4 후속
+- [ ] B-3-1 crypto 대시보드 미커밋 11건 정리(별개 트랙, 커밋 여부 결정)
+- [ ] B-3-2 라이브 루프 → dashboard_state 실데이터 검증(게이트 0 후)
+- [ ] B-3-3 monitor cycle 명시·문서화(observe 5s / scan 30s 기존 유지)
+
+### 공통 / 대표님 결정 필요 (검토 보고서 §5)
+- [ ] CandidateBrief seam 위치 → `common/contracts/` 확정 권고(A-3-1)
+- [ ] EntryReadiness → 신규 enum ❌, 기존 `ActivationState+EntryAction+Archetype` derived view(중복 금지)
+- [ ] replay/백테스트 인프라 → (a)신규 (b)V2 흡수 (c)외부도구 — V3에 replay 모듈 부재
+- [ ] OpenAlice 통합 보고서 합본 여부(별도 Phase / 통합 / 일부 흡수)
+- [ ] CRYPTO IMP-228/229/289 흡수(R-multiple 불변·position_reconstructor·EXTEND_ON_PROOF)
+
+### 권장 실행 순서
+1. **게이트 0**(B-1-1~3) — 안전 전제
+2. **A-2-1** V2 매트릭스 + Phase 6 채번
+3. **병렬**: A-1 데이터 배선 ∥ A-2-2~4 일봉 specialist 3종(probe 무관)
+4. **공통 seam**: CandidateBrief(A-3-1) + replay 인프라 결정
+5. A-3 브리핑 + B-2 텔레그램(brief 소비자)
+6. A-2-8 calibration(continuous, reject_tracker 1주 누적 후)
+
+---
+
+## 📋 A-2-1 V2 스캐너 포팅 매트릭스 (2026-06-02 전수검수 완료)
+
+> 5에이전트 병렬 정독(`/Users/ljm/STOCKBOT_V2`) + Codex 교차. 디스포지션 **최종 판단=메인 클로드**(에이전트는 사실수집).
+> **대표님 규칙(무근거 폐기 금지) 준수**: hard 폐기는 V2 저자 본인이 백테스트로 음의 엣지를 문서화한 3건뿐(소스 직접 확인). 데이터 부재 US 스캐너도 "삭제"가 아니라 **아이디어 보류(backlog)** — KR 데이터 생기면 재이식.
+> 범례: 🟢포팅-L4일봉(probe무관, 즉시) · 🔵포팅-L4분봉(A-1-3 후) · 🟡포팅-scout(KIS실시간/프로그램 TR 가용 확인 후) · 🟣포팅-soft(DART어댑터 후) · ⚪이미V3존재(통합·신규금지) · 🟠보류-데이터부재(아이디어 backlog) · 🔧인프라(스캐너 아님) · ❌폐기(근거명시)
+
+### 🟢 PORT-L4 일봉 archetype (probe 무관, A-2-2~4 즉시 착수)
+| V2 파일 | 셋업 | 핵심 임계값(실측) | 근거 |
+|---|---|---|---|
+| momentum.py A2 scan_52w_breakout_confirmed | 52w 신고가 base&break | 52w高×0.99, base std<6%, vrat≥2 | Minervini 정석, 임계값=문헌 |
+| momentum.py A3 scan_pocket_pivot_v2 | 포켓피벗 | vol>직전10일 음봉vol max, RS>80/3M≥10%, vrat≥2 | O'Neil 캐논 |
+| kr_momentum_breakout_strict.py | 과매수 연속돌파 | RSI≥65, vrat≥2, 20일高 | 🔻**재설계 후**(아래 ⚠️FAIL) — 아키타입만 |
+| kr_volume_money_surge.py | 거래대금 폭증 | 거래대금≥100억, vrat≥5, 양봉 | Llorente 2002, 임계값 방어가능 |
+| kr_mean_reversion_oversold.py | 과매도 바운스 | RSI≤28, BB하단×1.02, vrat≥1.3 | 🔻**재설계 후**(아래 ⚠️FAIL) — 아키타입만 |
+| mean_reversion.py B1 oversold_bounce | 과매도 반등 | RSI2<10, RSI14<35, 50일低±2%, vrat≥2 | Connors-Alvarez 2009 |
+| mean_reversion.py B3 gapdown_recovery | 갭다운 회복 | gap≤-5%, vrat>3, RSI<40 | gap proxy KR ±30% 유효 |
+| tail_risk_reversion.py | 5σ 패닉 반전 | -5%급락, vrat≥2, RSI<30, 52w低×1.05 | De Bondt-Thaler 1985 |
+| us_52w_high_pullback.py | 52w高 풀백+RSI회복 | 풀백 90~95%, RSI50~60, MA50>MA200 | George-Hwang 2004 → **KR 데이터로 재이식** |
+| volatility.py C1 bollinger_squeeze | BB 스퀴즈 돌파 | BB(20,2) width<10pct, vrat≥2 | Bollinger 1992 |
+| volatility.py C3 ttm_squeeze | TTM 스퀴즈 | BB⊂KC, momentum>0.5% | Carter 2007 |
+| kr_hidden_multibagger.py | 소형주 멀티배거 7팩터 | F-Score+flow+VCP(ATR30/90≤0.7) | ⚠️팩터 가중 backtest 후(−20pt 디스카운트 임시), VCP 컴포넌트=A-2-2 재활용 |
+
+### 🔵 PORT-L4 분봉 archetype (A-1-3 분봉 provider 검증 후)
+| V2 파일 | 셋업 | 비고 |
+|---|---|---|
+| orb_breakout.py | ORB 09:00–09:15 돌파 | Zarattini-Aziz 2023, KR 1분봉. **A-2-5 본체** |
+| kr_intraday_orb_shadow.py | ORB strict 래퍼 | vrat≥3 BULL-only, shadow 검증용 |
+| microstructure.py E1 orb_breakout_v2 | ORB 15분봉 변형 | orb_breakout과 통합 검토 |
+| microstructure.py E2 vwap_reclaim | VWAP 되돌림 | VWAP reclaim L4(A-2-5) 본체 |
+| vwap_reclaim_dip.py | 갭다운+VWAP 회복 | 현재 일봉 proxy(약함)→분봉으로 격상 |
+| us_intraday_orb.py | US ORB | 아키타입만 KR 이식(데이터는 KIS분봉) |
+| anchored_vwap.py | 앵커드VWAP 지지/저항 | 🔧 feature(specialist 서브컴포넌트) |
+| connors_rsi.py | ConnorsRSI | 🔧 feature(보조 점수, KR 독립 backtest 후) |
+
+### 🟡 PORT-scout (KIS 실시간/프로그램/공시 TR 가용성 확인 후)
+| V2 파일 | 신호 | 데이터(TR) |
+|---|---|---|
+| kr_strength_surge.py | 체결강도+호가 불균형 | KIS inquire-ccnl/asking-price(live-only) |
+| kr_strength_volume_divergence.py | 은닉매집(강체결+저볼륨) | KIS 체결강도 ⚠️-1%~+2% 범위 과적합 의심→shadow |
+| kr_bulk_trade_surge.py | 대량체결 클러스터 | KIS 순위 TR(env 임계값) |
+| kr_program_net_acceleration.py | 프로그램 순매수 가속 | KIS FHPPG04650101(R39.11 신규) |
+| kr_institutional_absorption.py | 기관 흡수 4조건 | KIS 프로그램+체결강도 |
+| kr_broker_foreign_top.py | 외국계 창구 우위 | KIS member_traders/Naver(fragile) |
+| kr_credit_balance_drop.py | 신용잔고 급감 | KIS FHPST04760000/KRX(probe) |
+| kr_vi_status_pre_surge.py | VI 발동/재점화 | KIS VI status(live-only) |
+| kr_afterhours_gap_up.py | 시간외 갭업 | ⚠️KIS FHPST02320000 **현재 미작동**(probe 필수), Berkman-Truong 2009 |
+
+### 🟣 PORT-soft DART 펀더멘털 (DART 어댑터 후, archetype 가중 0/20-30/50%)
+| V2 파일 | 신호 | 비고 |
+|---|---|---|
+| sue_pead.py | SUE/PEAD 엔진 | Bernard-Thomas 1989 코어, US/KR YoY proxy. lookahead US/KR 통일 필요 |
+| kr_dart_pead.py | KR EPS YoY surprise | 🔻Bartov-Krinsky 2002, DART 어댑터 의존 + **V2 1y/5y FAIL Sharpe-9.23**(아래 ⚠️) → 어댑터 후에도 재검증 전 비활성 |
+| event_pead.py | PEAD strict | US경로 즉시·KR=event-only(DART 후) |
+| fundamentals.py D1/D2/D3 | CANSLIM/PEAD/insider | soft context |
+| kr_piotroski_quality.py | Piotroski F≥7 | ⚠️KIS CFO=영업이익 proxy(메타 플래그) |
+| kr_value_growth.py | Graham+Lynch GARP | PER<15/ROE≥15/매출≥10% |
+| beneish_mscore.py | 분식 M-Score | US 8변수 hard gate·KR 4/8 yellow-flag |
+| _kr_fundamentals_lib.py | F-Score 계산 유틸 | 🔧 helper(proxy 플래그 유지) |
+| single_stock_leverage_pead.py | 레버리지ETF PEAD | US-only·하드코딩 10쌍→보류(KR 단일레버 ETF 한정 검토) |
+
+### ⚪ 이미 V3 존재 (통합만, 신규 스캐너 생성 금지)
+| V2 파일 | V3 대응 |
+|---|---|
+| foreign_buying_streak.py | `krx_investor_flow.py`+`supply_flow.py`(Kim-Park 2014) |
+| kr_foreign_inst_streak.py | 동일(R39.10 KIS confluence는 enhancement로만) |
+| kr_short_squeeze.py | `krx_short_interest.py`+`short_interest.py` |
+
+### 🟠 보류 — 데이터 부재(US-only), 아이디어는 backlog (삭제 아님)
+| V2 파일 | 왜 지금 못 함 | 아이디어 보존 |
+|---|---|---|
+| us_insider_buy_acceleration.py | SEC Form4 KR 부재 | 임원매수 가속 → DART 공시로 재구성(future) |
+| insider_buying_cluster.py | SEC Form4 | 클러스터 매수 → DART(data-gated) |
+| famous_fund_13f_tracker.py | 13F-HR KR 부재 | 기관 포트폴리오 추적 → 금감원 공시(future) |
+| us_reddit_wsb_buzz.py | Reddit=US커뮤니티 | retail buzz → 네이버/커뮤니티 buzz(future) |
+| wsb_velocity_spike.py | Reddit baseline | velocity spike → KR buzz baseline 수집 후 |
+| us_gap_up_continuation.py | KRX 연속 프리마켓 없음 | 🔻**정정(2026-06-02)**: KR도 09:00 시가 갭 존재 → "갭업+초반 유지" 아키타입은 KR 시초가에 이식 가능(ORB·momentum A4와 중첩). US 데이터 바인딩만 폐기, 아키타입은 🔵 분봉 specialist 후보로 보존 |
+| us_volume_money_surge.py | — | KR판=`kr_volume_money_surge`(🟢)로 이미 커버 |
+
+### 🔧 인프라 (스캐너 아님, 공유 모듈로 포팅)
+| V2 파일 | 역할 | V3 배치 |
+|---|---|---|
+| market_regime.py | regime+VKOSPI 게이트 | regime 게이트(VKOSPI fetch 미실측→probe) |
+| sector_rotation.py / sector_macro.py F1 | 섹터 5d RS | L5 점수 팩터 |
+| sector_macro.py F2 | 매크로 정렬(yield/VIX/200MA) | regime soft |
+| confluence.py G1/G2 | RR≥3 다중수렴 / Chandelier | **L5 Confluence 메타(A-2-6) 본체** |
+| us_kr_sentiment_transfer.py | US강세→KR mega 갭업 | KR 매크로 scout(이미 KR출력) |
+| leveraged_etf_rebalance.py | 레버리지ETF 리밸런스 | KODEX 레버리지 이미 지원, VKOSPI 통합시 |
+
+### ⚠️ V2 백테스트 FAIL 기록 — 포팅 전 재검증 의무 (Codex 교차검수 발견, 2026-06-02)
+`pipeline/docs/HANDOFF_TO_CODEX_2026-05-20.md:121-123` + 결과 JSON(`R39_5_kr_*`/`R39_6_kr_dart_pead_*`)에 V2 KR 스캐너 3종 FAIL 문서화. **hard 폐기 아님**(소표본 1y FAIL+naive 구현, 아키타입은 유효=Codex 동의) **but 그대로 포팅 금지** — V3는 confirmation factor(RS·sector leadership·support·volatility regime, Codex 제안) 추가 재설계 + reject_tracker 재calibration 후에만 활성:
+| V2 파일 | FAIL 기록 | V3 조치 |
+|---|---|---|
+| kr_mean_reversion_oversold.py | 1y FAIL n=11 win27% | 🔻 Oversold L4(A-2-3)는 아키타입만 차용, V2 임계값/구조 그대로 금지 |
+| kr_momentum_breakout_strict.py | 1y FAIL n=36 win42% | 🔻 momentum L4는 confirmation factor 추가 재설계 |
+| kr_dart_pead.py | 1y FAIL n=5 / 5y FAIL n=16 Sharpe-9.23 | 🔻 DART 어댑터 후에도 재검증 전 비활성(5y도 FAIL=가장 강한 음의 증거) |
+
+### ❌ 폐기 — 근거 명시 (V2 저자 백테스트 음의 엣지, 소스 직접 확인)
+| V2 파일 | 폐기 근거(V2 주석 실측) |
+|---|---|
+| momentum.py A5 scan_obv_breakout_divergence | `momentum.py:800` "FAIL (-42.7 / n=55) — 폐기 권장" |
+| mean_reversion.py B2 scan_pullback_to_ma20 | `mean_reversion.py:226` "FAIL — 폐기 권장" (Sharpe -3.17/-5.94/-3.30) |
+| volatility.py C2 scan_nr7_compression | `volatility.py:369` "DEPRECATED, 3변형×3년 모두 FAIL (-4.91/n=217)" |
+
+> _r39_2_loose_variants.py = R39.2 sprint 완화 변형(미확정) → 원본 4종 검증 후 판단, 현재 보류.
+> ⚠️ 🟢/🔵 일봉/분봉 specialist의 임계값은 V2 그대로 쓰지 말 것 — V3 universe(시총≥1000억) 적용 후 reject_tracker forward verdict로 **재calibration**(A-2-8, 매직넘버 금지·원칙 G).
 
 ---
 
