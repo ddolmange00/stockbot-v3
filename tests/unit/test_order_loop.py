@@ -13,6 +13,7 @@ import pytest
 from common.utils.env_loader import Settings
 from v3_trader.execution.kis_order_client import OrderGateError
 from v3_trader.execution.kis_order_records import Holding
+from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.position.models import Position, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
@@ -93,6 +94,55 @@ def test_build_order_runtime_assembles_when_trading_enabled(tmp_path):
 def test_build_order_runtime_refuses_without_enable_trading(tmp_path):
     with pytest.raises(OrderGateError):
         _order_runtime(tmp_path, enable_trading="false")
+
+
+# -- indicators_factory (B-1-2 live opt-in; default stays structural-0) -------
+
+class _SentinelIndicators:
+    """Minimal IndicatorFeed stub — rvol/atr None keeps it structural-0-safe."""
+
+    def get_rvol(self, symbol, today_volume=None):
+        return None
+
+    def get_atr(self, symbol):
+        return None
+
+
+def test_build_order_runtime_default_indicators_is_null(tmp_path):
+    # No indicators / no factory -> NullIndicatorFeed -> live entries structural 0.
+    rt = _order_runtime(tmp_path)
+    assert isinstance(rt.indicators, NullIndicatorFeed)
+
+
+def test_indicators_factory_receives_observe_client(tmp_path):
+    http = httpx.Client(transport=_transport())
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    seen = {}
+
+    def factory(client):
+        seen["client"] = client
+        return _SentinelIndicators()
+
+    rt = build_order_runtime(runtime, indicators_factory=factory)
+    assert isinstance(rt.indicators, _SentinelIndicators)
+    # the factory must be handed the INTERNALLY built read-only client (shared token/http)
+    assert seen["client"] is rt.observe.client
+
+
+def test_explicit_indicators_wins_over_factory(tmp_path):
+    http = httpx.Client(transport=_transport())
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    called = False
+
+    def factory(client):
+        nonlocal called
+        called = True
+        return _SentinelIndicators()
+
+    explicit = NullIndicatorFeed()
+    rt = build_order_runtime(runtime, indicators=explicit, indicators_factory=factory)
+    assert rt.indicators is explicit
+    assert called is False
 
 
 # -- boot_rehydrate_or_halt --------------------------------------------------

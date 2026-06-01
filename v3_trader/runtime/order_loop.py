@@ -89,7 +89,8 @@ from v3_trader.execution.entry_gate import (
     evaluate_gate,
     union_blocked_symbols,
 )
-from v3_trader.execution.kis_order_client import KisOrderClient
+from v3_trader.execution.kis_client import KisReadOnlyClient
+from v3_trader.execution.kis_order_client import KisOrderClient, OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.kis_paper_broker_view import ExitContext, build_paper_broker_views
 from v3_trader.execution.kis_transport import KisApiError
@@ -265,6 +266,7 @@ def build_order_runtime(
     with_depth: bool = True,
     manage_params: ManageParams | None = None,
     indicators: IndicatorFeed | None = None,
+    indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -279,10 +281,20 @@ def build_order_runtime(
     keeps live orders a structural 0: with no rvol the activation never activates and with no
     atr the sizing is never sizable, so the submission path is dead until the KIS indicator
     slice injects a real feed. Tests inject a stub feed to exercise the submission path.
+
+    ``indicators_factory`` is the LIVE opt-in: the read-only client is built INTERNALLY (inside
+    ``build_observe_runtime``), so an instance cannot be pre-injected by the caller — instead the
+    operator passes a factory that receives that client and returns the live feed (e.g.
+    ``KisIndicatorFeed``). It is applied ONLY when ``indicators`` is not already given, so an
+    explicit instance (tests) still wins. With NEITHER set the feed stays NullIndicatorFeed, so
+    live entries remain a structural 0 until the operator opts in for an attended shakeout
+    (main's ``--enable-live-indicators``).
     """
     observe = build_observe_runtime(
         runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth
     )
+    if indicators is None and indicators_factory is not None:
+        indicators = indicators_factory(observe.client)
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn
     )
@@ -2136,6 +2148,7 @@ def run_supervised_order_loop(
     supervisor_params: SupervisorParams | None = None,
     supervisor_now_fn: Callable[[], float] = time.monotonic,
     build_runtime: Callable[[], OrderRuntime] | None = None,
+    indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -2164,11 +2177,19 @@ def run_supervised_order_loop(
     def _build() -> OrderRuntime:
         if build_runtime is not None:
             return build_runtime()
-        return build_order_runtime(runtime, finding_sink=finding_sink, sleep_fn=sleep_fn)
+        return build_order_runtime(
+            runtime, finding_sink=finding_sink, sleep_fn=sleep_fn,
+            indicators_factory=indicators_factory,
+        )
 
     def _target() -> None:
-        rt = _build()
         try:
+            # _build() is INSIDE the try: constructing the gated KisOrderClient raises
+            # OrderGateError when env!=paper or ENABLE_TRADING is off. That is a deliberate
+            # config stop (a non-trading env running the order entrypoint), NOT a crash to
+            # retry — restarting would just re-raise the same gate error until the breaker
+            # trips. Treat it like HALT / StateStoreError: clean return, no restart-storm.
+            rt = _build()
             boot = boot_rehydrate_or_halt(rt)
             run_order_loop(
                 runtime, rt, boot,
@@ -2181,6 +2202,14 @@ def run_supervised_order_loop(
                 sleep_fn=sleep_fn,
                 now_fn=now_fn,
             )
+        except OrderGateError as exc:
+            log.critical("order_gate_closed", extra={"reason": str(exc)})
+            if alert is not None:
+                alert(
+                    f"ORDER GATE CLOSED: {exc} — env is not a trading env (needs env==paper AND "
+                    f"ENABLE_TRADING); order loop NOT started. NOT auto-restarted."
+                )
+            return  # clean return: deliberate config stop, never a restart-storm
         except OrderLoopHalt as exc:
             log.critical("order_loop_halt", extra={"reason": str(exc)})
             if alert is not None:
@@ -2223,6 +2252,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="Equity base for the MTM daily-loss bridge (0 = inert; output2 sourcing deferred)",
     )
     parser.add_argument("--log-json", action="store_true", help="Force JSON log lines")
+    parser.add_argument(
+        "--enable-live-indicators", action="store_true",
+        help=(
+            "Inject the live KIS indicator feed (rvol/atr). WITHOUT this flag rvol/atr are 0 and "
+            "live entries are a structural 0 — this is the attended-shakeout opt-in (B-1-2)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -2252,6 +2288,21 @@ def main(argv: list[str] | None = None) -> None:
     reconcile_log = runtime.partition.log_dir / _RECONCILE_LOG_NAME
     alert = _make_alert(runtime.partition.log_dir / _ALERT_LOG_NAME)
 
+    # Live indicator feed is OPT-IN (attended shakeout): without --enable-live-indicators the
+    # default NullIndicatorFeed keeps live entries a structural 0. Lazy import keeps the live
+    # feed out of the default path; the factory binds the read-only client built per restart.
+    indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None
+    if args.enable_live_indicators:
+        from v3_trader.execution.kis_indicator_feed import KisIndicatorFeed
+
+        def indicators_factory(client: KisReadOnlyClient) -> IndicatorFeed:
+            return KisIndicatorFeed(client, alert=alert)
+
+        log.warning(
+            "live_indicators_enabled",
+            extra={"note": "rvol/atr now live — live entries are POSSIBLE (attended shakeout)"},
+        )
+
     report = run_supervised_order_loop(
         runtime,
         candidates=_load_candidates(settings),
@@ -2261,6 +2312,7 @@ def main(argv: list[str] | None = None) -> None:
         alert=alert,
         max_ticks=args.max_ticks,
         interval_sec=args.interval,
+        indicators_factory=indicators_factory,
     )
     log.info(
         "order_loop_supervisor_exit",

@@ -22,6 +22,7 @@ from common.contracts.candidate_schema import (
     KeyLevels,
 )
 from common.utils.env_loader import Settings
+from v3_trader.execution.kis_order_client import OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.position.models import Position, PositionAction, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
@@ -464,6 +465,30 @@ def test_supervised_corrupt_store_is_clean_stop(tmp_path):
     assert report.crashes == 0
     assert report.halted is False
     assert any("DURABLE STATE CORRUPT" in a for a in alerts)
+
+
+def test_supervised_order_gate_closed_is_clean_stop(tmp_path):
+    """A non-trading env (env!=paper or ENABLE_TRADING off) makes the gated KisOrderClient raise
+    OrderGateError during _build(). That is a DELIBERATE config stop, not a crash: restarting
+    would re-raise the same gate error until the breaker trips. run_supervised catches it and
+    returns cleanly (alerted), so supervise does NOT restart-storm. Codex MINOR (2026-06-02)."""
+    runtime, _ = _rt(tmp_path)
+    builds: list[int] = []
+
+    def gated_build():
+        builds.append(1)
+        raise OrderGateError("env is not a trading env")
+
+    alerts: list[str] = []
+    report = run_supervised_order_loop(
+        runtime, build_runtime=gated_build, max_ticks=1, alert=alerts.append,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert builds == [1]              # built once, never restarted into the same gate error
+    assert report.runs == 1
+    assert report.crashes == 0       # gate-closed is not a crash
+    assert report.halted is False    # breaker never tripped
+    assert any("ORDER GATE CLOSED" in a for a in alerts)
 
 
 def test_supervised_crash_restarts_and_reboots(tmp_path):
