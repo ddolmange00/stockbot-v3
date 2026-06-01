@@ -35,21 +35,10 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from statistics import median
-from typing import Literal, Protocol
+from typing import Literal
 
 from common.indicators.daily_indicators import wilder_atr
-
-
-class DailyBarLike(Protocol):
-    """Structural type: a completed daily bar with finite OHLC + volume + a date."""
-
-    date: str
-    open: float
-    high: float
-    low: float
-    close: float
-    volume: float
-
+from v3_discord.scanner.specialists._util import DailyBarLike, bars_finite_valid, sma
 
 VcpState = Literal["forming", "near_pivot", "already_above_pivot"]
 
@@ -125,28 +114,6 @@ class VcpResult:
     large_gap_count: int
 
     reasons: list[str] = field(default_factory=list)  # why is_vcp is False (calibration aid)
-
-
-# --------------------------------------------------------------------------- #
-# validation
-# --------------------------------------------------------------------------- #
-
-def _bars_valid(bars: Sequence[DailyBarLike]) -> bool:
-    for b in bars:
-        if not all(math.isfinite(v) for v in (b.open, b.high, b.low, b.close, b.volume)):
-            return False
-        if b.open <= 0 or b.high <= 0 or b.low <= 0 or b.close <= 0 or b.volume < 0:
-            return False
-        if b.high < b.low or b.high < b.close or b.low > b.close:
-            return False
-    return True
-
-
-def _sma(closes: Sequence[float], window: int) -> float | None:
-    if len(closes) < window:
-        return None
-    m = sum(closes[-window:]) / window
-    return m if math.isfinite(m) and m > 0 else None
 
 
 # --------------------------------------------------------------------------- #
@@ -237,15 +204,15 @@ def detect_vcp(bars: Sequence[DailyBarLike], params: VcpParams | None = None) ->
     ranking / calibration. See the module docstring for the anti-overfit contract.
     """
     p = params or VcpParams()
-    if len(bars) < p.min_bars or not _bars_valid(bars):
+    if len(bars) < p.min_bars or not bars_finite_valid(bars):
         return None
 
     closes = [b.close for b in bars]
-    ma_fast = _sma(closes, p.ma_fast)
-    ma_slow = _sma(closes, p.ma_slow)
+    ma_fast = sma(closes, p.ma_fast)
+    ma_slow = sma(closes, p.ma_slow)
     if ma_fast is None or ma_slow is None:
         return None
-    ma_slow_prev = _sma(closes[: -p.ma_fast], p.ma_slow)  # slope over ~fast horizon
+    ma_slow_prev = sma(closes[: -p.ma_fast], p.ma_slow)  # slope over ~fast horizon
     ma_slow_slope = (ma_slow - ma_slow_prev) / ma_slow_prev if ma_slow_prev else 0.0
 
     # 52-week high EXCLUDES the latest bar (anti self-reference)

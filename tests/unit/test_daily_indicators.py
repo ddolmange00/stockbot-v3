@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from common.indicators import avg_volume, wilder_atr
+from common.indicators import avg_volume, wilder_atr, wilder_rsi
 
 
 @dataclass(frozen=True)
@@ -71,3 +71,44 @@ def test_avg_volume_nonfinite_or_negative_none():
 def test_avg_volume_all_zero_is_none():
     bars = [_bar(1, 1, 1, volume=0.0) for _ in range(3)]
     assert avg_volume(bars, window=3) is None  # zero baseline cannot be an RVOL denominator
+
+
+# -- wilder_rsi --------------------------------------------------------------
+
+def test_wilder_rsi_all_up_is_100():
+    closes = [float(x) for x in range(1, 30)]  # monotone up -> no losses -> 100
+    assert wilder_rsi(closes, period=14) == 100.0
+
+
+def test_wilder_rsi_all_down_is_0():
+    closes = [float(x) for x in range(30, 1, -1)]  # monotone down -> no gains -> 0
+    assert wilder_rsi(closes, period=14) == 0.0
+
+
+def test_wilder_rsi_flat_is_neutral_50():
+    closes = [100.0] * 30  # no gains, no losses -> neutral
+    assert wilder_rsi(closes, period=14) == 50.0
+
+
+def test_wilder_rsi_mixed_in_range():
+    closes = [100, 101, 100, 102, 101, 103, 102, 104, 103, 105, 104, 106, 105, 107, 106]
+    rsi = wilder_rsi([float(c) for c in closes], period=14)
+    assert rsi is not None
+    assert 0.0 < rsi < 100.0
+
+
+def test_wilder_rsi_insufficient_none():
+    assert wilder_rsi([1.0, 2.0, 3.0], period=14) is None
+    assert wilder_rsi([], period=2) is None
+
+
+def test_wilder_rsi_nonfinite_none():
+    assert wilder_rsi([1.0, 2.0, float("nan"), 4.0], period=2) is None
+
+
+def test_wilder_rsi_fast_period_2():
+    # Connors-style RSI(2): a deep 2-day drop drives it low.
+    closes = [100.0, 101.0, 102.0, 103.0, 95.0, 94.0]
+    rsi2 = wilder_rsi(closes, period=2)
+    assert rsi2 is not None
+    assert rsi2 < 30.0

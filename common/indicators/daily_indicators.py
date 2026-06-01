@@ -96,3 +96,38 @@ def avg_volume(bars: Sequence[_BarLike], window: int = 20) -> float | None:
     if not math.isfinite(mean) or mean <= 0.0:
         return None
     return mean
+
+
+def wilder_rsi(closes: Sequence[float], period: int = 14) -> float | None:
+    """Wilder RSI over `closes` (chronological: oldest first, newest last).
+
+    Wilder (1978) smoothing of average gains/losses (the same RMA as ATR). Returns a
+    value in [0, 100], or None when there are too few closes (need `period + 1` for
+    `period` deltas), when any close is non-finite, or when the result is non-finite.
+    When average loss is zero (an unbroken up-run) RSI is 100.0 — a real bound, not a
+    fabrication. A short fast RSI (period=2, Connors) is a valid call.
+    """
+    if period < 1 or len(closes) < period + 1:
+        return None
+    if not all(math.isfinite(c) for c in closes):
+        return None
+
+    gains: list[float] = []
+    losses: list[float] = []
+    for i in range(1, len(closes)):
+        delta = closes[i] - closes[i - 1]
+        gains.append(max(delta, 0.0))
+        losses.append(max(-delta, 0.0))
+
+    if len(gains) < period:
+        return None
+    avg_gain = sum(gains[:period]) / period  # SMA seed
+    avg_loss = sum(losses[:period]) / period
+    for g, loss in zip(gains[period:], losses[period:], strict=True):
+        avg_gain = (avg_gain * (period - 1) + g) / period  # Wilder RMA
+        avg_loss = (avg_loss * (period - 1) + loss) / period
+
+    if avg_loss <= 0.0:
+        return 100.0 if avg_gain > 0.0 else 50.0  # no losses -> 100; flat -> neutral
+    rsi = 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+    return rsi if math.isfinite(rsi) else None

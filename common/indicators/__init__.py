@@ -5,6 +5,6 @@ high/low/close/volume (structural typing) so they stay testable in isolation and
 reusable across every consumer (discord scanner, trader feed, backtest, report).
 Promoted to common/ so a single implementation feeds all callers (one ATR, not two).
 """
-from common.indicators.daily_indicators import avg_volume, wilder_atr
+from common.indicators.daily_indicators import avg_volume, wilder_atr, wilder_rsi
 
-__all__ = ["avg_volume", "wilder_atr"]
+__all__ = ["avg_volume", "wilder_atr", "wilder_rsi"]
