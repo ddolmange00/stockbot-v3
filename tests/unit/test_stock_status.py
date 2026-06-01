@@ -145,3 +145,107 @@ def test_parse_kis_status_live_normal_shape():
     st = parse_kis_status(out)
     assert st.tradeable is True
     assert st.status_key == "credit_ok"
+
+
+# --- 전용 Y/N 플래그 (2026-06-01 probe: temp_stop_yn / mang_issu_cls_code) ---------
+
+
+def test_temp_stop_yn_blocks_when_iscd_masks_halt():
+    # iscd 가 신용코드('55')로 정지를 가려도 temp_stop_yn=Y 가 거래정지를 잡는다.
+    st = classify_status("55", "00", "N", temp_stop_yn="Y")
+    assert st.tradeable is False
+    assert any("거래정지" in r for r in st.block_reasons)
+    assert any("temp_stop_yn" in r for r in st.block_reasons)
+
+
+def test_temp_stop_yn_n_passes():
+    st = classify_status("55", "00", "N", temp_stop_yn="N")
+    assert st.tradeable is True
+    assert st.temp_stop_yn == "N"
+
+
+def test_mang_issu_blocks_when_iscd_masks_management():
+    # iscd 가 신용코드('57')로 관리지정을 가려도 mang_issu_cls_code=Y 가 잡는다.
+    st = classify_status("57", "00", "N", mang_issu_cls_code="Y")
+    assert st.tradeable is False
+    assert any("관리종목" in r for r in st.block_reasons)
+    assert st.mang_issu_yn == "Y"
+
+
+def test_mang_issu_n_passes():
+    st = classify_status("55", "00", "N", mang_issu_cls_code="N")
+    assert st.tradeable is True
+    assert st.mang_issu_yn == "N"
+
+
+def test_temp_stop_not_double_counted_with_iscd_58():
+    # iscd 58(거래정지) + temp_stop_yn Y → 거래정지 사유 카테고리 1회만.
+    st = classify_status("58", "00", "N", temp_stop_yn="Y")
+    halts = [r for r in st.block_reasons if "거래정지" in r]
+    assert len(halts) == 1
+
+
+def test_mang_not_double_counted_with_iscd_51():
+    # iscd 51(관리) + mang_issu_cls_code Y → 관리종목 사유 카테고리 1회만.
+    st = classify_status("51", "00", "N", mang_issu_cls_code="Y")
+    mgmt = [r for r in st.block_reasons if "관리종목" in r]
+    assert len(mgmt) == 1
+
+
+def test_temp_stop_and_trht_prefers_temp_stop_label():
+    # 둘 다 Y면 전용 temp_stop_yn 을 출처로 표기(주 신호).
+    st = classify_status("00", "00", "N", trht_yn="Y", temp_stop_yn="Y")
+    halts = [r for r in st.block_reasons if "거래정지" in r]
+    assert len(halts) == 1
+    assert "temp_stop_yn" in halts[0]
+
+
+def test_flags_default_none_back_compat():
+    # 전용 플래그 미주입(기존 호출부) → 'N' fallback, 정상 통과.
+    st = classify_status("00", "00", "N")
+    assert st.temp_stop_yn == "N"
+    assert st.mang_issu_yn == "N"
+    assert st.tradeable is True
+
+
+def test_parse_kis_status_live_full_shape_normal_passes():
+    # 라이브 005930 전체 실측 응답형태(ssts_yn='Y' 정상=공매도가능, 차단 아님).
+    out = {
+        "iscd_stat_cls_code": "55", "mrkt_warn_cls_code": "00", "sltr_yn": "N",
+        "temp_stop_yn": "N", "mang_issu_cls_code": "N", "ssts_yn": "Y",
+        "short_over_yn": "N", "vi_cls_code": "N", "stck_prpr": "341250",
+    }
+    st = parse_kis_status(out)
+    assert st.tradeable is True
+    assert st.block_reasons == []
+    assert st.temp_stop_yn == "N"
+    assert st.mang_issu_yn == "N"
+
+
+def test_dedicated_flags_normalize_whitespace_lowercase():
+    # ' y ' → 정상화 후 'Y' 차단(공백/소문자 회귀 가드, Codex 검수 지적).
+    st = classify_status("55", "00", "N", temp_stop_yn=" y ", mang_issu_cls_code=" y ")
+    assert st.tradeable is False
+    assert st.temp_stop_yn == "Y"
+    assert st.mang_issu_yn == "Y"
+    assert any("거래정지" in r for r in st.block_reasons)
+    assert any("관리종목" in r for r in st.block_reasons)
+
+
+def test_dedicated_flags_unexpected_value_fail_open():
+    # 예상 밖 값('1')은 'Y'가 아니므로 차단하지 않음(fail-open, 정상 통과).
+    st = classify_status("55", "00", "N", temp_stop_yn="1", mang_issu_cls_code="X")
+    assert st.tradeable is True
+    assert st.temp_stop_yn == "1"
+    assert st.mang_issu_yn == "X"
+
+
+def test_parse_kis_status_extracts_dedicated_flags():
+    out = {
+        "iscd_stat_cls_code": "55", "mrkt_warn_cls_code": "00", "sltr_yn": "N",
+        "temp_stop_yn": "Y", "mang_issu_cls_code": "N",
+    }
+    st = parse_kis_status(out)
+    assert st.tradeable is False
+    assert st.temp_stop_yn == "Y"
+    assert any("거래정지" in r for r in st.block_reasons)
