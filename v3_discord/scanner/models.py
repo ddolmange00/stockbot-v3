@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from common.market_data.daily_bar import DailyBar
+
 
 @dataclass
 class BarData:
@@ -41,9 +43,27 @@ class ScoutResult:
 
 @dataclass
 class ClassifiedCandidate:
-    """Scout result with assigned candidate types."""
+    """Scout result with assigned candidate types.
+
+    ``completed_daily_history`` carries chronological (oldest-first) COMPLETED daily
+    bars for this symbol, attached by the orchestrator only for scout-passed symbols
+    (rate-limit conscious) when a daily-history provider is wired.
+
+    ``daily_history_attempted`` records whether a daily-history provider was wired and
+    *tried* to supply history for this symbol — independent of whether it succeeded.
+    This keeps three states distinct (a high-recall funnel must never let missing data
+    masquerade as "no pattern"):
+      * provider NOT wired        → attempted=False, history=None → daily engines not
+        routed (behavior unchanged from before A-0).
+      * provider wired, no history → attempted=True, history=None → daily engines ARE
+        routed and emit an honest ``*_NOT_EVALUATED:NO_DAILY_HISTORY`` vote.
+      * provider wired, history present → detector runs; too-short/invalid history makes
+        the detector return ``None`` → ``*_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY`` vote.
+    """
     scout: ScoutResult
     candidate_types: list[str]
+    completed_daily_history: tuple[DailyBar, ...] | None = None
+    daily_history_attempted: bool = False
 
 
 @dataclass

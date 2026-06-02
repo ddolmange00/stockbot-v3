@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from common.contracts.candidate_schema import DataQuality
+from common.market_data.daily_bar import DailyBar
 from common.utils.logging import get_logger
 from common.utils.provenance import new_run_id
 from v3_discord.scanner.candidate_ranker import rank
@@ -74,6 +75,19 @@ class BarProvider(Protocol):
         ...
 
 
+@runtime_checkable
+class DailyHistoryProvider(Protocol):
+    """완료 일봉 history seam (A-0 daily-structure specialists).
+
+    scout 통과 심볼에만 호출(rate-limit 보호). 라이브 KIS 어댑터(A-1)·fake/test 공급자가
+    구현. history 없음/조회불가는 None — 그 심볼은 daily-structure 엔진이 routed 안 됨
+    (engine_router). chronological(oldest-first) 완료 일봉만(오늘 부분봉 제외는 공급자 책임).
+    """
+
+    def get_daily_history(self, symbol: str, trading_date: str) -> tuple[DailyBar, ...] | None:
+        ...
+
+
 @dataclass(frozen=True)
 class ScanReport:
     """스캔 1회 실행 요약(파일 생산 후)."""
@@ -106,6 +120,7 @@ def run_scan(
     reject_sink: RejectSink | None = None,
     supply_provider: SupplyFlowProvider | None = None,
     short_provider: ShortInterestProvider | None = None,
+    daily_history_provider: DailyHistoryProvider | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -118,6 +133,10 @@ def run_scan(
 
     supply_provider/short_provider: 주입 시 scout 통과분에 수급/공매도 soft 신호를 engine_votes
     태그로 부착(family_scores 비움 → 랭킹 무영향, V3 ⑤ 측정 후 가중). 미주입 시 omit(data-honest).
+
+    daily_history_provider: 주입 시 scout 통과분에 완료 일봉 history를 부착 → VCP/oversold/
+    gapdown daily-structure 엔진 평가(engine_votes/key_levels/playbooks 태그, family_scores 비움
+    = 랭킹 무영향). 미주입 시 daily-structure 엔진은 routed 안 됨(behavior 불변).
     """
     if run_id is None:
         run_id = new_run_id()
@@ -136,6 +155,18 @@ def run_scan(
     scored: list[ScoredCandidate] = []
     for sc in scouts:
         classified = classify(sc)
+        # 완료 일봉 history 부착(scout 통과분만 = rate-limit 보호). 공급자 미주입 →
+        # attempted=False → daily-structure 엔진 routed 안 됨(behavior 불변). 공급자 주입 시
+        # attempted=True를 각인 → history가 None이어도 엔진이 NO_DAILY_HISTORY로 정직 기록
+        # (시도했으나 평가불가 ≠ 패턴없음). present-but-unusable은 detector None → 엔진
+        # UNUSABLE_DAILY_HISTORY.
+        if daily_history_provider is not None:
+            history = daily_history_provider.get_daily_history(sc.symbol, trading_date)
+            classified = replace(
+                classified,
+                completed_daily_history=history,
+                daily_history_attempted=True,
+            )
         engines = route(classified)
         votes = run_all_specialists(engines, classified)
         votes.extend(

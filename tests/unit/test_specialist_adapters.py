@@ -1,0 +1,311 @@
+"""Tests for daily-structure specialist adapters + their registration/routing (A-0).
+
+The adapters' job is MAPPING (detector result -> SpecialistVote), not detection, so the
+mapping branches are tested by injecting controlled real result dataclasses
+(monkeypatching the module-level detector). The three honest states must stay distinct:
+NOT_EVALUATED (no/short history) vs EVALUATED_FALSE (sufficient data, no pattern) vs
+DETECTED. One real end-to-end VCP case (no mock) proves the whole detector->adapter chain.
+
+Invariants enforced here:
+* family_scores is ALWAYS empty (zero ranking influence until forward calibration, §6.7).
+* key_levels / allowed_playbooks / activation_conditions use ONLY candidate-schema
+  whitelist values (so the written candidate file validates).
+* missing data never masquerades as "no pattern".
+"""
+from __future__ import annotations
+
+import pytest
+
+from common.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
+from common.market_data.daily_bar import DailyBar
+from v3_discord.scanner import engine_router
+from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
+from v3_discord.scanner.specialist_runner import run_specialist
+from v3_discord.scanner.specialists import adapters
+from v3_discord.scanner.specialists.gapdown import GapdownResult
+from v3_discord.scanner.specialists.oversold import OversoldResult
+from v3_discord.scanner.specialists.vcp import VcpResult
+
+# --------------------------------------------------------------------------- #
+# helpers
+# --------------------------------------------------------------------------- #
+
+def _bar() -> BarData:
+    return BarData(
+        symbol="X", trading_date="2026-06-01", open=100.0, high=101.0, low=99.0,
+        close=100.0, volume=1000, market_cap_krw=2e11, avg_volume_20=1000.0,
+        atr_14=2.0, rvol=8.0,
+    )
+
+
+def _classified(history: tuple[DailyBar, ...] | None) -> ClassifiedCandidate:
+    scout = ScoutResult(symbol="X", bar=_bar(), scout_score=50.0, rvol_score=50.0,
+                        level_proximity_score=50.0)
+    return ClassifiedCandidate(
+        scout=scout, candidate_types=["SWING_BREAKOUT"], completed_daily_history=history,
+    )
+
+
+def _short_history() -> tuple[DailyBar, ...]:
+    """A valid-but-too-short series (< every detector's min_bars) → detector None."""
+    return tuple(
+        DailyBar(f"d{i}", 100.0, 101.0, 99.0, 100.0, 1000.0) for i in range(10)
+    )
+
+
+def _vcp_result(**over) -> VcpResult:
+    base = {
+        "is_vcp": True, "near_pivot": True, "state": "near_pivot",
+        "pivot_price": 205.0, "pivot_distance_pct": 0.02, "base_high": 210.0,
+        "base_low": 185.0, "base_length_bars": 40, "contraction_count": 2,
+        "contraction_depths": [0.12, 0.08], "monotone_violations": 0,
+        "final_depth_pct": 0.08, "dryup_ratio": 0.5, "volume_baseline": 1000.0,
+        "final_pullback_volume": 400.0, "ma_fast": 200.0, "ma_slow": 180.0,
+        "ma_slow_slope_pct": 0.05, "close_vs_52w_high_pct": -0.02,
+        "close_vs_52w_low_pct": 1.0, "limit_like_bar_count": 0, "large_gap_count": 0,
+        "reasons": [],
+    }
+    base.update(over)
+    return VcpResult(**base)
+
+
+def _oversold_result(**over) -> OversoldResult:
+    base = {
+        "is_oversold_reversal": True, "rsi": 25.0, "rsi_fast": 10.0,
+        "reversal_candle": True, "in_uptrend": True, "near_support": True,
+        "support_distance_pct": 0.03, "recent_low": 190.0, "capitulation_vrat": 3.0,
+        "ma_long": 180.0, "reasons": [],
+    }
+    base.update(over)
+    return OversoldResult(**base)
+
+
+def _gapdown_result(**over) -> GapdownResult:
+    base = {
+        "is_gapdown_reclaim": True, "gap_pct": -0.04, "green": True,
+        "range_recovery_frac": 0.7, "reclaimed_prior_close": True, "vrat": 2.5,
+        "in_uptrend": True, "ma_long": 180.0, "reasons": [],
+    }
+    base.update(over)
+    return GapdownResult(**base)
+
+
+# --------------------------------------------------------------------------- #
+# NOT_EVALUATED — missing / insufficient data is never "no pattern"
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize(
+    "engine,prefix",
+    [
+        (adapters.vcp_engine, "VCP"),
+        (adapters.oversold_reversal_engine, "OVERSOLD_REVERSAL"),
+        (adapters.gapdown_reclaim_engine, "GAPDOWN_RECLAIM"),
+    ],
+)
+def test_no_history_is_not_evaluated(engine, prefix):
+    vote = engine(_classified(None))
+    assert vote.votes == [f"{prefix}_NOT_EVALUATED:NO_DAILY_HISTORY"]
+    assert vote.family_scores == {}
+    assert vote.key_levels == {}
+    assert vote.allowed_playbooks == []
+    assert vote.activation_conditions == []
+
+
+@pytest.mark.parametrize(
+    "engine,prefix",
+    [
+        (adapters.vcp_engine, "VCP"),
+        (adapters.oversold_reversal_engine, "OVERSOLD_REVERSAL"),
+        (adapters.gapdown_reclaim_engine, "GAPDOWN_RECLAIM"),
+    ],
+)
+def test_short_history_is_not_evaluated(engine, prefix):
+    vote = engine(_classified(_short_history()))
+    assert vote.votes == [f"{prefix}_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY"]
+    assert vote.family_scores == {}
+    assert vote.allowed_playbooks == []
+
+
+# --------------------------------------------------------------------------- #
+# EVALUATED_FALSE — sufficient data, no pattern (mapping via injected result)
+# --------------------------------------------------------------------------- #
+
+def test_vcp_evaluated_false(monkeypatch):
+    monkeypatch.setattr(adapters, "detect_vcp", lambda *a, **k: _vcp_result(is_vcp=False))
+    vote = adapters.vcp_engine(_classified(_short_history()))
+    assert vote.votes == ["VCP_EVALUATED_FALSE"]
+    assert vote.allowed_playbooks == []
+    assert vote.key_levels == {}
+    assert vote.family_scores == {}
+
+
+def test_oversold_evaluated_false(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_oversold_reversal",
+        lambda *a, **k: _oversold_result(is_oversold_reversal=False),
+    )
+    vote = adapters.oversold_reversal_engine(_classified(_short_history()))
+    assert vote.votes == ["OVERSOLD_REVERSAL_EVALUATED_FALSE"]
+    assert vote.allowed_playbooks == []
+
+
+def test_gapdown_evaluated_false(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_gapdown_reclaim",
+        lambda *a, **k: _gapdown_result(is_gapdown_reclaim=False),
+    )
+    vote = adapters.gapdown_reclaim_engine(_classified(_short_history()))
+    assert vote.votes == ["GAPDOWN_RECLAIM_EVALUATED_FALSE"]
+    assert vote.allowed_playbooks == []
+
+
+# --------------------------------------------------------------------------- #
+# DETECTED — precise field mapping (via injected result)
+# --------------------------------------------------------------------------- #
+
+def test_vcp_detected_mapping(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_vcp",
+        lambda *a, **k: _vcp_result(is_vcp=True, near_pivot=True, state="near_pivot",
+                                    pivot_price=205.0, base_low=185.0),
+    )
+    vote = adapters.vcp_engine(_classified(_short_history()))
+    assert "VCP_DETECTED" in vote.votes
+    assert "VCP_STATE_NEAR_PIVOT" in vote.votes
+    assert "VCP_NEAR_PIVOT" in vote.votes
+    assert vote.key_levels == {"resistance": 205.0, "support": 185.0}
+    assert vote.allowed_playbooks == ["SWING_BREAKOUT"]
+    assert set(vote.activation_conditions) == {"level_respect", "rvol_confirm"}
+    assert vote.family_scores == {}  # zero ranking influence
+
+
+def test_vcp_detected_forming_state_no_near_pivot(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_vcp",
+        lambda *a, **k: _vcp_result(is_vcp=True, near_pivot=False, state="forming"),
+    )
+    vote = adapters.vcp_engine(_classified(_short_history()))
+    assert "VCP_STATE_FORMING" in vote.votes
+    assert "VCP_NEAR_PIVOT" not in vote.votes
+
+
+def test_vcp_detected_omits_nonpositive_levels(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_vcp",
+        lambda *a, **k: _vcp_result(is_vcp=True, pivot_price=0.0, base_low=0.0),
+    )
+    vote = adapters.vcp_engine(_classified(_short_history()))
+    assert vote.key_levels == {}  # never write a non-positive level (schema rejects it)
+
+
+def test_oversold_detected_mapping(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_oversold_reversal",
+        lambda *a, **k: _oversold_result(is_oversold_reversal=True, recent_low=190.0),
+    )
+    vote = adapters.oversold_reversal_engine(_classified(_short_history()))
+    assert vote.votes == ["OVERSOLD_REVERSAL_DETECTED"]
+    assert vote.key_levels == {"support": 190.0}
+    assert vote.allowed_playbooks == ["SWING_PULLBACK_BUY"]
+    assert vote.activation_conditions == ["level_respect"]
+    assert vote.family_scores == {}
+
+
+def test_gapdown_detected_mapping(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_gapdown_reclaim",
+        lambda *a, **k: _gapdown_result(is_gapdown_reclaim=True),
+    )
+    vote = adapters.gapdown_reclaim_engine(_classified(_short_history()))
+    assert vote.votes == ["GAPDOWN_RECLAIM_DETECTED"]
+    assert vote.key_levels == {}  # detector exposes no clean support/resistance — honest omit
+    assert vote.allowed_playbooks == ["EVENT_GAP_FILL"]
+    assert vote.activation_conditions == ["rvol_confirm"]
+    assert vote.family_scores == {}
+
+
+# --------------------------------------------------------------------------- #
+# schema-whitelist conformance — emitted playbooks / activations are all legal
+# --------------------------------------------------------------------------- #
+
+def test_emitted_playbooks_and_activations_are_whitelisted(monkeypatch):
+    monkeypatch.setattr(adapters, "detect_vcp", lambda *a, **k: _vcp_result(is_vcp=True))
+    monkeypatch.setattr(adapters, "detect_oversold_reversal",
+                        lambda *a, **k: _oversold_result(is_oversold_reversal=True))
+    monkeypatch.setattr(adapters, "detect_gapdown_reclaim",
+                        lambda *a, **k: _gapdown_result(is_gapdown_reclaim=True))
+    for engine in (adapters.vcp_engine, adapters.oversold_reversal_engine,
+                   adapters.gapdown_reclaim_engine):
+        vote = engine(_classified(_short_history()))
+        assert set(vote.allowed_playbooks) <= PLAYBOOKS
+        assert set(vote.activation_conditions) <= ACTIVATION_CONDITIONS
+
+
+# --------------------------------------------------------------------------- #
+# real end-to-end (no mock): a calibrated VCP base flows detector -> adapter
+# --------------------------------------------------------------------------- #
+
+def _seg(bars, c0, c1, n, vol, rng=0.005):
+    for i in range(1, n + 1):
+        c = c0 + (c1 - c0) * i / n
+        o = bars[-1].close if bars else c
+        hi = max(o, c) * (1 + rng)
+        lo = min(o, c) * (1 - rng)
+        bars.append(DailyBar(f"d{len(bars)}", o, hi, lo, c, vol))
+    return bars
+
+
+def _clean_vcp() -> tuple[DailyBar, ...]:
+    bars = [DailyBar("d0", 100, 101, 99, 100, 1000)]
+    _seg(bars, 100, 210, 245, 1000)
+    _seg(bars, 210, 185, 8, 1200)
+    _seg(bars, 185, 205, 8, 1000)
+    _seg(bars, 205, 189, 8, 800)
+    _seg(bars, 189, 200, 8, 400)
+    return tuple(bars)
+
+
+def test_real_clean_vcp_detected_end_to_end():
+    vote = adapters.vcp_engine(_classified(_clean_vcp()))
+    assert "VCP_DETECTED" in vote.votes
+    assert vote.allowed_playbooks == ["SWING_BREAKOUT"]
+    assert "resistance" in vote.key_levels and vote.key_levels["resistance"] > 0
+    assert vote.family_scores == {}
+
+
+# --------------------------------------------------------------------------- #
+# registration + routing
+# --------------------------------------------------------------------------- #
+
+def test_engines_are_registered_not_stub():
+    """run_specialist must dispatch to the real engine, never the silent _stub_engine."""
+    for name, prefix in [
+        ("vcp_engine", "VCP"),
+        ("oversold_reversal_engine", "OVERSOLD_REVERSAL"),
+        ("gapdown_reclaim_engine", "GAPDOWN_RECLAIM"),
+    ]:
+        vote = run_specialist(name, _classified(None))
+        assert vote.engine_name == name
+        assert vote.votes == [f"{prefix}_NOT_EVALUATED:NO_DAILY_HISTORY"]
+
+
+def test_route_omits_daily_engines_without_history():
+    engines = engine_router.route(_classified(None))
+    for name in engine_router._DAILY_STRUCTURE_ENGINES:
+        assert name not in engines
+
+
+def test_route_includes_daily_engines_with_history():
+    engines = engine_router.route(_classified(_short_history()))
+    for name in engine_router._DAILY_STRUCTURE_ENGINES:
+        assert name in engines
+
+
+def test_route_includes_daily_engines_when_attempted_but_history_none():
+    """provider 시도했으나 history 없음(attempted=True, history=None) → 엔진 routed →
+    NO_DAILY_HISTORY 정직 기록(시도 ≠ 패턴없음)."""
+    c = _classified(None)
+    c.daily_history_attempted = True
+    engines = engine_router.route(c)
+    for name in engine_router._DAILY_STRUCTURE_ENGINES:
+        assert name in engines

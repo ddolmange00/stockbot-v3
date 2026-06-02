@@ -1,0 +1,136 @@
+"""Adapters: daily-bar archetype detectors → ``SpecialistVote``.
+
+These wire the pure daily-structure detectors (VCP / oversold-reversal / gapdown-reclaim)
+into the scanner funnel as registered specialist engines. They read
+``classified.completed_daily_history`` and map a detector result onto a ``SpecialistVote``.
+
+Three honest states are kept DISTINCT (a high-recall funnel must never let missing data
+masquerade as "no pattern", which would poison forward-verdict calibration):
+
+* NOT EVALUATED — no history attached, or detector returned ``None`` (too short /
+  invalid bars). Emits ``<PREFIX>_NOT_EVALUATED:<reason>`` and nothing else.
+* EVALUATED FALSE — history sufficient, but the structure is absent. Emits
+  ``<PREFIX>_EVALUATED_FALSE`` only (provenance: "we checked, it isn't one").
+* DETECTED — the structure is present. Emits the detect vote, the measured key levels,
+  the matching allowed playbook, and the activation conditions a watcher should require.
+
+Per V3 §6.7, these engines leave ``family_scores`` EMPTY (zero ranking influence) until a
+forward-verdict sample justifies measured weights — identical to ``signal_enrichment``'s
+treatment of supply/short signals. They only TAG (engine_votes) and supply levels /
+playbooks / activation conditions, all drawn from the candidate-schema whitelists.
+"""
+from __future__ import annotations
+
+from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
+from v3_discord.scanner.specialists.gapdown import detect_gapdown_reclaim
+from v3_discord.scanner.specialists.oversold import detect_oversold_reversal
+from v3_discord.scanner.specialists.vcp import detect_vcp
+
+
+def _not_evaluated(engine_name: str, prefix: str, reason: str) -> SpecialistVote:
+    return SpecialistVote(
+        engine_name=engine_name,
+        family_scores={},
+        votes=[f"{prefix}_NOT_EVALUATED:{reason}"],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def _evaluated_false(engine_name: str, prefix: str) -> SpecialistVote:
+    return SpecialistVote(
+        engine_name=engine_name,
+        family_scores={},
+        votes=[f"{prefix}_EVALUATED_FALSE"],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def vcp_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """VCP base detector → vote. resistance=pivot (breakout ref), support=base low."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("vcp_engine", "VCP", "NO_DAILY_HISTORY")
+    result = detect_vcp(hist)
+    if result is None:
+        return _not_evaluated("vcp_engine", "VCP", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_vcp:
+        return _evaluated_false("vcp_engine", "VCP")
+
+    votes = ["VCP_DETECTED", f"VCP_STATE_{result.state.upper()}"]
+    if result.near_pivot:
+        votes.append("VCP_NEAR_PIVOT")
+    key_levels: dict[str, float] = {}
+    if result.pivot_price > 0:
+        key_levels["resistance"] = result.pivot_price
+    if result.base_low > 0:
+        key_levels["support"] = result.base_low
+    return SpecialistVote(
+        engine_name="vcp_engine",
+        family_scores={},
+        votes=votes,
+        key_levels=key_levels,
+        activation_conditions=["level_respect", "rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"],
+    )
+
+
+def oversold_reversal_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """Oversold-reversal (mean reversion in a secular uptrend) → vote. support=recent low."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("oversold_reversal_engine", "OVERSOLD_REVERSAL", "NO_DAILY_HISTORY")
+    result = detect_oversold_reversal(hist)
+    if result is None:
+        return _not_evaluated(
+            "oversold_reversal_engine", "OVERSOLD_REVERSAL", "UNUSABLE_DAILY_HISTORY"
+        )
+    if not result.is_oversold_reversal:
+        return _evaluated_false("oversold_reversal_engine", "OVERSOLD_REVERSAL")
+
+    key_levels: dict[str, float] = {}
+    if result.recent_low > 0:
+        key_levels["support"] = result.recent_low
+    return SpecialistVote(
+        engine_name="oversold_reversal_engine",
+        family_scores={},
+        votes=["OVERSOLD_REVERSAL_DETECTED"],
+        key_levels=key_levels,
+        activation_conditions=["level_respect"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_PULLBACK_BUY"],
+    )
+
+
+def gapdown_reclaim_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """Gap-down-reclaim (gapped down, recovered intraday) → vote.
+
+    The detector exposes no clean support/resistance level (only gap/recovery facts),
+    so key_levels is left empty rather than fabricating one.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("gapdown_reclaim_engine", "GAPDOWN_RECLAIM", "NO_DAILY_HISTORY")
+    result = detect_gapdown_reclaim(hist)
+    if result is None:
+        return _not_evaluated(
+            "gapdown_reclaim_engine", "GAPDOWN_RECLAIM", "UNUSABLE_DAILY_HISTORY"
+        )
+    if not result.is_gapdown_reclaim:
+        return _evaluated_false("gapdown_reclaim_engine", "GAPDOWN_RECLAIM")
+
+    return SpecialistVote(
+        engine_name="gapdown_reclaim_engine",
+        family_scores={},
+        votes=["GAPDOWN_RECLAIM_DETECTED"],
+        key_levels={},
+        activation_conditions=["rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["EVENT_GAP_FILL"],
+    )

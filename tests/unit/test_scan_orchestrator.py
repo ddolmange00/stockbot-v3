@@ -7,10 +7,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from common.market_data.daily_bar import DailyBar
 from common.utils.atomic_json import read_json
 from v3_discord.scanner.models import BarData
 from v3_discord.scanner.reject_tracker.models import Gate, GateResult
-from v3_discord.scanner.scan_orchestrator import BarProvider, run_scan
+from v3_discord.scanner.scan_orchestrator import (
+    BarProvider,
+    DailyHistoryProvider,
+    run_scan,
+)
 from v3_discord.scanner.supply_flow import InvestorFlowDay
 
 TDATE = "2026-06-01"
@@ -302,3 +307,98 @@ def test_supply_enrichment_does_not_change_rank_score(tmp_path: Path):
                     supply_provider=_FakeSupplyProvider(_qualifying_flows()))
     score1 = read_json(rep1.path)["candidates"][0]["context_score"]
     assert score1 == score0  # 태그는 랭킹 점수에 무영향
+
+# -- daily-structure specialist threading (A-0) ------------------------------
+
+class FakeDailyHistoryProvider:
+    """DailyHistoryProvider seam 구현(테스트용). symbol→완료 일봉 history."""
+
+    def __init__(self, histories: dict[str, tuple[DailyBar, ...]]) -> None:
+        self._h = histories
+
+    def get_daily_history(self, symbol: str, trading_date: str) -> tuple[DailyBar, ...] | None:
+        return self._h.get(symbol)
+
+
+def _short_daily() -> tuple[DailyBar, ...]:
+    """유효하나 너무 짧은 history(< min_bars) → detector None → UNUSABLE_DAILY_HISTORY."""
+    return tuple(DailyBar(f"d{i}", 100.0, 101.0, 99.0, 100.0, 1000.0) for i in range(10))
+
+
+def _seg_daily(bars, c0, c1, n, vol, rng=0.005):
+    for i in range(1, n + 1):
+        c = c0 + (c1 - c0) * i / n
+        o = bars[-1].close if bars else c
+        hi = max(o, c) * (1 + rng)
+        lo = min(o, c) * (1 - rng)
+        bars.append(DailyBar(f"d{len(bars)}", o, hi, lo, c, vol))
+    return bars
+
+
+def _clean_vcp_daily() -> tuple[DailyBar, ...]:
+    """test_vcp_specialist._clean_vcp와 동일 형상의 실제 VCP 베이스(detect_vcp True)."""
+    bars = [DailyBar("d0", 100, 101, 99, 100, 1000)]
+    _seg_daily(bars, 100, 210, 245, 1000)
+    _seg_daily(bars, 210, 185, 8, 1200)
+    _seg_daily(bars, 185, 205, 8, 1000)
+    _seg_daily(bars, 205, 189, 8, 800)
+    _seg_daily(bars, 189, 200, 8, 400)
+    return tuple(bars)
+
+
+def test_daily_history_provider_satisfies_protocol():
+    assert isinstance(FakeDailyHistoryProvider({}), DailyHistoryProvider)
+
+
+def test_no_daily_provider_omits_daily_votes(tmp_path: Path):
+    """공급자 미주입 → daily-structure 엔진 routed 안 됨 → VCP/OVERSOLD/GAPDOWN vote 없음."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path)
+    data = read_json(rep.path)
+    votes = data["candidates"][0]["engine_votes"]
+    assert not any(v.startswith(("VCP_", "OVERSOLD_REVERSAL_", "GAPDOWN_RECLAIM_")) for v in votes)
+
+
+def test_daily_provider_threads_history_to_engines(tmp_path: Path):
+    """공급자 주입 → scout 통과분에 history 부착 → daily 엔진 평가(여기선 짧아 UNUSABLE)."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    hist_provider = FakeDailyHistoryProvider({"005930": _short_daily()})
+    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
+                   daily_history_provider=hist_provider)
+    data = read_json(rep.path)
+    votes = data["candidates"][0]["engine_votes"]
+    assert "VCP_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY" in votes
+    assert "OVERSOLD_REVERSAL_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY" in votes
+    assert "GAPDOWN_RECLAIM_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY" in votes
+
+
+def test_daily_provider_returning_none_records_no_daily_history(tmp_path: Path):
+    """공급자 주입했으나 그 심볼 history None → 시도했으나 평가불가 → NO_DAILY_HISTORY 정직 기록
+    (omission이 아니라 명시적 NOT_EVALUATED — calibration이 '미시도'와 구분)."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    hist_provider = FakeDailyHistoryProvider({})  # 005930 미보유 → None
+    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
+                   daily_history_provider=hist_provider)
+    data = read_json(rep.path)
+    votes = data["candidates"][0]["engine_votes"]
+    assert "VCP_NOT_EVALUATED:NO_DAILY_HISTORY" in votes
+    assert "OVERSOLD_REVERSAL_NOT_EVALUATED:NO_DAILY_HISTORY" in votes
+    assert "GAPDOWN_RECLAIM_NOT_EVALUATED:NO_DAILY_HISTORY" in votes
+
+
+def test_daily_detection_flows_to_candidate_file_and_parses(tmp_path: Path):
+    """실제 VCP 베이스 → 전 펀넬 → 파일에 VCP_DETECTED + SWING_BREAKOUT playbook,
+    그리고 written 파일이 candidate 스키마로 round-trip parse(화이트리스트 conformance 잠금)."""
+    from common.contracts.candidate_schema import parse_candidate_file
+
+    provider = FakeProvider({"005930": _bar("005930")})
+    hist_provider = FakeDailyHistoryProvider({"005930": _clean_vcp_daily()})
+    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
+                   daily_history_provider=hist_provider)
+    data = read_json(rep.path)
+    votes = data["candidates"][0]["engine_votes"]
+    assert "VCP_DETECTED" in votes
+    assert "SWING_BREAKOUT" in data["candidates"][0]["allowed_playbooks"]
+    # writer가 조용히 drop했다면 playbook이 사라졌을 것 — round-trip parse로 conformance 확정.
+    parsed = parse_candidate_file(data)
+    assert parsed.candidates[0].allowed_playbooks  # 비어있지 않음(SWING_BREAKOUT 생존)

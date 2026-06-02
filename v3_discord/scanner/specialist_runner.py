@@ -8,6 +8,11 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
+from v3_discord.scanner.specialists.adapters import (
+    gapdown_reclaim_engine,
+    oversold_reversal_engine,
+    vcp_engine,
+)
 
 EngineFunc = Callable[[ClassifiedCandidate], SpecialistVote]
 
@@ -86,5 +91,12 @@ def _stub_engine(classified: ClassifiedCandidate) -> SpecialistVote:
 _ENGINES: dict[str, EngineFunc] = {
     "liquidity_engine": _liquidity_engine,
     "regime_engine": _regime_engine,
+    # Daily-structure archetype detectors (A-0). Routed only when daily history is
+    # attached (see engine_router._DAILY_STRUCTURE_ENGINES). Explicit registration is
+    # mandatory: an unregistered name silently falls back to _stub_engine, which would
+    # fabricate synthetic family scores.
+    "vcp_engine": vcp_engine,
+    "oversold_reversal_engine": oversold_reversal_engine,
+    "gapdown_reclaim_engine": gapdown_reclaim_engine,
     # orb_engine, vwap_engine, momentum_engine etc. → Phase 2+
 }

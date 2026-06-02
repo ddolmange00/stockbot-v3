@@ -17,12 +17,29 @@ _TYPE_TO_ENGINES: dict[str, list[str]] = {
 # Always run: assess liquidity and market regime regardless of type
 _ALWAYS_RUN = ["liquidity_engine", "regime_engine"]
 
+# Daily-structure archetype detectors. These read completed daily history rather than the
+# intraday candidate_type, so they are NOT type-routed — they run for any scout-passed
+# candidate where a daily-history provider was WIRED (attempted), regardless of whether
+# history actually arrived. Gating on "attempted" (not merely "history present") keeps
+# behavior unchanged when no provider is wired (no NOT_EVALUATED spam per symbol), while a
+# wired-but-empty fetch still surfaces an honest NO_DAILY_HISTORY vote and a present-but-
+# unusable history surfaces UNUSABLE_DAILY_HISTORY — missing data never reads as "no pattern".
+_DAILY_STRUCTURE_ENGINES = [
+    "vcp_engine",
+    "oversold_reversal_engine",
+    "gapdown_reclaim_engine",
+]
+
 
 def route(classified: ClassifiedCandidate) -> list[str]:
     """Return deduplicated list of specialist engine names to run."""
     engines: list[str] = list(_ALWAYS_RUN)
     for ctype in classified.candidate_types:
         for engine in _TYPE_TO_ENGINES.get(ctype, []):
+            if engine not in engines:
+                engines.append(engine)
+    if classified.daily_history_attempted or classified.completed_daily_history is not None:
+        for engine in _DAILY_STRUCTURE_ENGINES:
             if engine not in engines:
                 engines.append(engine)
     return engines
