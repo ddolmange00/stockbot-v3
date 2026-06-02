@@ -267,6 +267,7 @@ def build_order_runtime(
     manage_params: ManageParams | None = None,
     indicators: IndicatorFeed | None = None,
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
+    risk_params: RiskParams | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -306,7 +307,7 @@ def build_order_runtime(
         position_manager=PositionManager(manage_params),
         indicators=indicators or NullIndicatorFeed(),
         sizer=RiskSizer(),
-        risk_engine=RiskEngine(),
+        risk_engine=RiskEngine(risk_params),  # max_positions 등 env 주입(None=기본값)
         decider=EntryDecider(),
         risk_tracker=RiskScoreTracker(runtime.partition.log_dir / _RISK_SCORE_LOG_NAME),
     )
@@ -1411,7 +1412,7 @@ def _evaluate_and_submit_entry(
     snapshot: PriceSnapshot,
     gate_open: bool,
     *,
-    managed: dict[str, Position],
+    open_symbols: frozenset[str],
     ledger: LoopLedger,
     skip_submit: bool,
     account_equity: float,
@@ -1501,7 +1502,11 @@ def _evaluate_and_submit_entry(
             PortfolioState(
                 kill_switch_active=kill_switch_active,
                 daily_pnl_pct=daily_pnl_pct,
-                open_symbols=frozenset(managed),
+                # open positions + in-flight commitments (working orders + open-buy intents),
+                # GROWN within the tick by the caller as each BUY is submitted — so the
+                # MAX_POSITIONS hard block bounds same-tick multi-candidate entries, not just
+                # across ticks (Codex HIGH-2).
+                open_symbols=open_symbols,
                 account_equity=account_equity,
                 data_quality_status=data_quality_status,
             ),
@@ -1701,11 +1706,18 @@ def order_tick(
     #    bot inventory with no synthetic stop (Risk Reviewer MAJOR-1). Counting it bot-owned makes
     #    `_detect_naked` surface it LOUDLY (CRITICAL alert + blocked) instead. The boot-declared
     #    quarantine set is unioned into external so a declared-external symbol stays quarantined.
+    #    Durable OPEN-BUY INTENTS are bot-owned too (Codex CRITICAL-1): a BUY submitted then lost
+    #    to a crash leaves a fresh-restart OSM with NO record of it, but the durable intent survives
+    #    in ledger.open_buys. If its fill lands in the balance AFTER reboot, counting open_buys here
+    #    keeps it bot-owned so _detect_naked surfaces it LOUDLY instead of misclassifying EXTERNAL
+    #    (which would silently abandon it with no synthetic stop across the crash window).
     orders = rt.observe.osm.all_orders()
+    open_buy_syms = frozenset(ledger.open_buys) if ledger is not None else frozenset()
     bot_owned = (
         frozenset(managed)
         | frozenset(r.symbol for r in orders)
         | frozenset(s for s in boot_blocked if s and s.strip())
+        | open_buy_syms
     )
     ownership = classify_holdings(holdings, bot_owned)
     external = ownership.external_symbols | frozenset(
@@ -1914,6 +1926,13 @@ def order_tick(
     entry_evals: dict[str, EntryEvalRow] = {}
     submissions: dict[str, EntrySubmissionRow] = {}
     submitted_this_tick: set[str] = set()
+    # Open-position commitments for the MAX_POSITIONS hard block: managed positions + in-flight
+    # working orders + durable open-buy intents. GROWS as BUYs are submitted within THIS tick so
+    # the (N+1)th new symbol is blocked once the cap is reached (Codex HIGH-2 — a static
+    # frozenset(managed) let every candidate in a tick see the same sub-cap count and all submit).
+    committed_open: set[str] = (
+        set(managed) | set(working_order_symbols) | set(ledger.open_buys)
+    )
     for candidate in candidates:
         if candidate.symbol in submitted_this_tick:
             continue  # already evaluated this symbol this tick — no duplicate submission
@@ -1927,7 +1946,7 @@ def order_tick(
         )
         eval_row, submission = _evaluate_and_submit_entry(
             runtime, rt, candidate, snap, gate_open,
-            managed=managed,
+            open_symbols=frozenset(committed_open),
             ledger=ledger,
             skip_submit=skip_submit,
             account_equity=account_equity,
@@ -1940,6 +1959,13 @@ def order_tick(
         entry_evals[candidate.symbol] = eval_row
         if submission is not None:
             submissions[candidate.symbol] = submission
+        # Re-sync the open commitments from the authoritative durable intent ledger: _submit_market_buy
+        # records an open-buy intent BEFORE the broker call, so an ACKed BUY *and* a submit-error /
+        # UNKNOWN one both land in ledger.open_buys. Counting from open_buys (not just submission.
+        # submitted) means an UNKNOWN BUY is treated as a commitment too — never assumed flat — so the
+        # NEXT candidate this tick is still bounded by MAX_POSITIONS (Codex must-fix). Monotonic within
+        # the tick (fills are deferred to a later reconcile, so open_buys only grows here).
+        committed_open |= set(ledger.open_buys)
 
     # I. REPORT
     report = OrderTickReport(
@@ -2149,6 +2175,7 @@ def run_supervised_order_loop(
     supervisor_now_fn: Callable[[], float] = time.monotonic,
     build_runtime: Callable[[], OrderRuntime] | None = None,
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
+    risk_params: RiskParams | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -2180,6 +2207,7 @@ def run_supervised_order_loop(
         return build_order_runtime(
             runtime, finding_sink=finding_sink, sleep_fn=sleep_fn,
             indicators_factory=indicators_factory,
+            risk_params=risk_params,
         )
 
     def _target() -> None:
@@ -2303,6 +2331,10 @@ def main(argv: list[str] | None = None) -> None:
             extra={"note": "rvol/atr now live — live entries are POSSIBLE (attended shakeout)"},
         )
 
+    # MAX_POSITIONS는 env에서 로드(이전엔 RiskEngine 기본값=미집행 갭, Codex HIGH-2). 동시 보유
+    # 포지션 수 hard 상한 → worst-case 노출/집중도 제한. (daily_loss_limit_pct는 _DAILY_LOSS_LIMIT_PCT
+    # 와 결합돼 기본값 유지; 전체 RiskParams env-load는 별도 follow-up.)
+    risk_params = RiskParams(max_positions=settings.get_int("MAX_POSITIONS", RiskParams().max_positions))
     report = run_supervised_order_loop(
         runtime,
         candidates=_load_candidates(settings),
@@ -2313,6 +2345,7 @@ def main(argv: list[str] | None = None) -> None:
         max_ticks=args.max_ticks,
         interval_sec=args.interval,
         indicators_factory=indicators_factory,
+        risk_params=risk_params,
     )
     log.info(
         "order_loop_supervisor_exit",

@@ -426,3 +426,42 @@ def test_soft_data_quality_ok_no_penalty():
     result = ENGINE.evaluate(_ctx(), _portfolio(data_quality_status="OK"))
     codes = [p.code for p in result.soft_penalties]
     assert SoftPenaltyCode.DATA_QUALITY_WARN not in codes
+
+
+# ---------------------------------------------------------------------------
+# MAX_POSITIONS hard block (Codex HIGH-2 — env MAX_POSITIONS enforcement)
+# ---------------------------------------------------------------------------
+
+def test_max_positions_blocks_new_symbol_when_full():
+    """이미 max개 보유 + NEW 심볼 → MAX_POSITIONS_REACHED 차단."""
+    engine = RiskEngine(RiskParams(max_positions=3))
+    pf = _portfolio(open_symbols=frozenset({"A", "B", "C"}))
+    result = engine.evaluate(_ctx(symbol="D"), pf)
+    assert result.allowed is False
+    assert result.hard_block is HardBlockCode.MAX_POSITIONS_REACHED
+
+
+def test_max_positions_allows_when_under_cap():
+    engine = RiskEngine(RiskParams(max_positions=3))
+    pf = _portfolio(open_symbols=frozenset({"A", "B"}))  # 2 < 3
+    result = engine.evaluate(_ctx(symbol="D"), pf)
+    assert result.allowed is True
+
+
+def test_max_positions_existing_symbol_is_duplicate_not_max():
+    """이미 보유한 심볼 재진입은 DUPLICATE가 먼저(MAX 아님) — 같은 심볼은 새 슬롯 아님."""
+    engine = RiskEngine(RiskParams(max_positions=3))
+    pf = _portfolio(open_symbols=frozenset({"A", "B", "C"}))
+    result = engine.evaluate(_ctx(symbol="A"), pf)
+    assert result.allowed is False
+    assert result.hard_block is HardBlockCode.DUPLICATE_POSITION
+
+
+def test_max_positions_default_is_five():
+    """RiskParams 기본 max_positions=5 (env MAX_POSITIONS 미주입 시 안전 기본)."""
+    assert RiskParams().max_positions == 5
+    engine = RiskEngine()  # default
+    pf = _portfolio(open_symbols=frozenset({"A", "B", "C", "D", "E"}))  # 5 == default cap
+    result = engine.evaluate(_ctx(symbol="F"), pf)
+    assert result.allowed is False
+    assert result.hard_block is HardBlockCode.MAX_POSITIONS_REACHED

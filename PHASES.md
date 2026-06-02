@@ -26,7 +26,8 @@
 다른 모든 트랙의 안전 전제. 신규 스캐너/브리핑 코드가 완성된 주문경로 안전 인프라와 충돌 않도록 먼저 닫는다. → 상세 **Phase 5** §라이브 루프 배선 + b3-④.
 - [ ] B-1-1 inquire-daily **paper** 응답 필드 라이브 잔여 probe(원칙 A, V2는 prod 기준)
 - [x] **B-1-2 `order_loop` main 배선 ✅(2026-06-02, 1246 passed)** — KisIndicatorFeed를 **opt-in 팩토리**로 배선(`build_order_runtime(indicators_factory=)`→`run_supervised_order_loop`→`main --enable-live-indicators`). 기본=NullIndicatorFeed=구조적 0주문 유지(default-off, attended 셰이크아웃 운영자 opt-in). **default 승격은 안 함**(B-1-1 probe 확인 + B-1-3 셰이크아웃 후 결정). Codex 안전검수 CRITICAL/MAJOR 0; MINOR 채택=비거래 env OrderGateError를 supervisor clean-stop으로(재시작 폭주 차단, `_build()` try 안으로 이동).
-- [ ] B-1-3 b3-④ 통제 셰이크아웃(소액·attended·`--enable-live-indicators`·`--max-ticks`·1일 모의계좌 운영 성공)
+- [ ] B-1-3 b3-④ 통제 셰이크아웃(소액·attended·`--enable-live-indicators`·`--max-ticks`·1일 모의계좌 운영 성공) — **다음 장중 attended 실행**. runbook=`docs/shakeout_runbook.md`(전제조건·명령·관찰·중단·롤백).
+  - [x] **셰이크아웃 전 Codex 적대적 안전감사 ✅(2026-06-02, 장후)** — order_loop 라이브점화 경로 정독. SOUND: 이중게이트(env==paper AND ENABLE_TRADING)·kill switch(매틱재독·EXIT허용)·max-ticks clean-stop·합성스톱/naked·boot HALT. **must-fix 2건 수정 완료**: ①**MAX_POSITIONS 미집행**(env=5인데 코드 미사용)→`HardBlockCode.MAX_POSITIONS_REACHED`+RiskEngine `_chk_max_positions`+env 로드(main)+**within-tick committed_open 성장**(같은 tick 다수후보 cap 초과 차단)+UNKNOWN BUY도 commitment로 카운트(open_buys 재동기화). ②**crash-window naked**(open_buys가 bot_owned 미포함)→`bot_owned |= ledger.open_buys`(fill mid-run시 external 오분류 대신 naked 표면화). Codex 2라운드 검수(CRITICAL 0/HIGH 채택). +8 tests. **defer(runbook/prod)**: stale open_buys 수동보유 충돌(셰이크아웃 중 수동매매 금지로 완화)·daily_loss_limit_pct 전체 env-load.
 - [ ] B-1-4 launchd plist(order_loop) 활성 — main 엔트리 생긴 뒤. ⚠️**Codex NIT(2026-06-02)**: `--enable-live-indicators`는 코드가 "attended"를 강제하지 않음(운영 약속). 자동화(launchd) 전 one-shot confirmation/timebox/`--max-ticks` 가드 필수(flag가 스크립트에 남아 무인 BUY 방지)
 - [ ] B-1-5 sidecar 영속 = **prod 단계 연기**(paper working-order 조회불가=소비자 부재)
 

@@ -413,3 +413,66 @@ def _make_decision(run_id: str, *, entry: float = 72600.0, stop: float = 71000.0
         per_share_risk=entry - stop, risk_amount_krw=(entry - stop) * 5,
         risk_score=10.0, rr_checked=False, hard_block=None,
     )
+
+
+def test_max_positions_bounds_same_tick_entries(tmp_path):
+    """Codex HIGH-2: max_positions=1 + two triggering candidates in ONE tick → exactly ONE BUY
+    submits; the second is hard-blocked (committed_open grows within the tick, not a static
+    frozenset(managed) that let every candidate see the same sub-cap count)."""
+    from v3_trader.risk.risk_engine import RiskParams
+
+    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    rt = build_order_runtime(
+        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1)
+    )
+    report = order_tick(
+        runtime, rt, {},
+        candidates=[_candidate("000660"), _candidate("005930")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY,
+    )
+    assert report.orders_submitted == 1  # cap=1 → exactly one BUY this tick, second blocked
+
+
+def test_max_positions_blocks_all_when_already_full(tmp_path):
+    """max_positions=1 with one already-managed position → a new triggering candidate is blocked
+    (no BUY) even though it would otherwise ENTER."""
+    from v3_trader.risk.risk_engine import RiskParams
+
+    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    rt = build_order_runtime(
+        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1)
+    )
+    managed = {"005930": _position(symbol="005930")}  # already at cap (1)
+    report = order_tick(
+        runtime, rt, managed,
+        candidates=[_candidate("000660")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY,
+    )
+    assert report.orders_submitted == 0  # cap reached → new symbol blocked
+
+
+def test_max_positions_counts_unknown_buy_as_commitment(tmp_path):
+    """Codex must-fix: a submit-error/UNKNOWN BUY still leaves a durable open-buy intent, so it counts
+    as a commitment — the 2nd candidate this tick is still MAX_POSITIONS-blocked (UNKNOWN is never
+    assumed flat). Exactly ONE symbol ends up with an open-buy intent (the 2nd never reached submit)."""
+    from v3_trader.risk.risk_engine import RiskParams
+    from v3_trader.runtime.order_loop import LoopLedger
+
+    err = {"rt_cd": "1", "msg_cd": "ERR", "msg1": "rejected", "output": {}}
+    http = httpx.Client(
+        transport=_router(holdings_box={"rows": []}, price=72600.0, order_response=err)
+    )
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    rt = build_order_runtime(
+        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1)
+    )
+    ledger = LoopLedger()
+    order_tick(
+        runtime, rt, {},
+        candidates=[_candidate("000660"), _candidate("005930")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
+    )
+    # 1st BUY → UNKNOWN intent in open_buys; 2nd → MAX-blocked before submit (no 2nd intent).
+    assert len(ledger.open_buys) == 1

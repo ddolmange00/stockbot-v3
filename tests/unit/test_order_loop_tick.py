@@ -27,6 +27,7 @@ from v3_trader.execution.kis_order_records import Holding
 from v3_trader.position.models import Position, PositionAction, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
+    LoopLedger,
     OrderLoopHalt,
     _make_alert,
     _resolve_kill_switch_path,
@@ -801,3 +802,18 @@ def test_daily_pnl_resets_on_new_trading_day(tmp_path):
     )
     assert reports[0].mtm_realized_krw == 0.0                          # new day -> reset
     assert rt.position_store.load().realized_pnl_date == "2026-05-29"  # advanced to today
+
+
+def test_open_buy_intent_holding_is_bot_owned_not_external(tmp_path):
+    """Codex CRITICAL-1: crash-window — a HELD symbol that is a durable open-BUY intent (fill landed
+    mid-run after a restart; not yet managed, no fresh OSM order) must classify BOT-OWNED via
+    ledger.open_buys so _detect_naked surfaces it LOUDLY — not EXTERNAL (silently suppressed with
+    no synthetic stop). Mirrors the boot_blocked surfacing contract."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0)
+    ledger = LoopLedger(open_buys={"005930": OpenBuyIntent(
+        order_id="paper-x:005930:1", symbol="005930", qty=10, stop_loss=69000.0,
+        run_id=runtime.run_id, created_at_utc=NOW, broker_order_no="0000117057",
+    )})
+    report = order_tick(runtime, rt, {}, ledger=ledger, now=_FRI_MIDDAY)
+    assert "005930" not in report.ownership.external_symbols  # bot-owned via open_buys
+    assert [r.symbol for r in report.naked_findings] == ["005930"]  # surfaced, not suppressed

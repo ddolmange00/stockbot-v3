@@ -35,6 +35,7 @@ class RiskParams:
     daily_loss_limit_pct: float = 2.0    # |daily_pnl_pct| >= this -> DAILY_LOSS_LIMIT_REACHED
     min_rr_ratio: float = 1.5            # R:R < this -> RR_BELOW_ABSOLUTE_MIN
     liquidation_buffer_pct: float = 3.0  # position must leave >= this % equity free
+    max_positions: int = 5               # open positions >= this (new symbol) -> MAX_POSITIONS_REACHED
 
     # Soft penalty thresholds
     rsi_overbought: float = 70.0
@@ -107,6 +108,7 @@ class RiskEngine:
             self._chk_proposal_valid,
             self._chk_stop_loss,
             self._chk_duplicate,
+            self._chk_max_positions,
             self._chk_daily_loss_limit,
             self._chk_spread,
             self._chk_liquidity,
@@ -168,6 +170,19 @@ class RiskEngine:
     ) -> tuple | None:
         if c.symbol in p.open_symbols:
             return HardBlockCode.DUPLICATE_POSITION, f"{c.symbol} already has an open position"
+        return None
+
+    def _chk_max_positions(
+        self, c: RiskContext, p: PortfolioState, _r: float | None
+    ) -> tuple | None:
+        # 동시 보유 포지션 수 상한(env MAX_POSITIONS). 기존 심볼 재진입은 _chk_duplicate가 먼저
+        # 잡으므로 여기선 NEW 심볼만 본다: 이미 max개 보유 + 새 심볼 → 차단(포트폴리오 집중도/
+        # worst-case 노출 한계). 같은 tick 다수 후보가 한도를 넘어 진입하던 갭(Codex HIGH-2) 차단.
+        if c.symbol not in p.open_symbols and len(p.open_symbols) >= self._p.max_positions:
+            return (
+                HardBlockCode.MAX_POSITIONS_REACHED,
+                f"open positions {len(p.open_symbols)} >= max {self._p.max_positions}",
+            )
         return None
 
     def _chk_daily_loss_limit(
