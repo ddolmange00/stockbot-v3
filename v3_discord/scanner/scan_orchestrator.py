@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -44,8 +45,10 @@ from v3_discord.scanner.reject_tracker.models import (
 )
 from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
 from v3_discord.scanner.signal_enrichment import (
+    NewsVelocityProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
+    enrich_news,
     enrich_supply_short,
 )
 from v3_discord.scanner.specialist_runner import run_all_specialists
@@ -122,6 +125,8 @@ def run_scan(
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
     expected_bar_date: str | None = None,
+    news_provider: NewsVelocityProvider | None = None,
+    news_now: datetime | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -184,6 +189,8 @@ def run_scan(
                 short_provider=short_provider,
             )
         )
+        if news_provider is not None and news_now is not None:
+            votes.extend(enrich_news(sc.symbol, news_now, news_provider=news_provider))
         scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
     ranked = rank(scored)  # 전체 랭킹; writer가 top_n으로 절단

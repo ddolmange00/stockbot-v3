@@ -16,9 +16,16 @@ V3 규율:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from v3_discord.scanner.models import SpecialistVote
+from v3_discord.scanner.news_velocity import (
+    NewsArticleRow,
+    NewsVelocityParams,
+    NewsVelocitySignal,
+    compute_news_velocity,
+)
 from v3_discord.scanner.short_interest import (
     ShortBalanceDay,
     ShortInterestParams,
@@ -37,6 +44,7 @@ TAG_SUPPLY_STREAK = "SUPPLY_FOREIGN_INST_STREAK"
 TAG_SUPPLY_ACCEL = "SUPPLY_ACCELERATING"
 TAG_SHORT_COVER = "SHORT_COVER_CANDIDATE"
 TAG_SHORT_SURGE = "SHORT_SURGE_RISK"
+TAG_NEWS_VELOCITY = "NEWS_VELOCITY_SURGE"
 
 
 @runtime_checkable
@@ -99,6 +107,52 @@ def short_interest_vote(signal: ShortSignal) -> SpecialistVote | None:
         risk_flags=[],
         allowed_playbooks=[],
     )
+
+
+@runtime_checkable
+class NewsVelocityProvider(Protocol):
+    """종목별 뉴스 기사 시계열 seam. 라이브=Naver News API 어댑터."""
+
+    def get_articles(self, symbol: str) -> Sequence[NewsArticleRow]:
+        ...
+
+
+def news_velocity_vote(signal_result: object) -> SpecialistVote | None:
+    """뉴스 velocity 신호 → SpecialistVote 태그. qualifies False → None(omit).
+
+    family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤).
+    """
+    if not isinstance(signal_result, NewsVelocitySignal) or not signal_result.qualifies:
+        return None
+    return SpecialistVote(
+        engine_name="news_velocity",
+        family_scores={},
+        votes=[TAG_NEWS_VELOCITY],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_news(
+    symbol: str,
+    now: datetime,
+    *,
+    news_provider: NewsVelocityProvider | None = None,
+    news_params: NewsVelocityParams | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 뉴스 velocity soft 태그를 부착.
+
+    news_provider 미주입 → omit(data-honest). family_scores 비어 랭킹 무영향.
+    now는 velocity 윈도우 기준점(tz-aware 필수 — 호출자 주입, hidden-clock 금지).
+    """
+    if news_provider is None:
+        return []
+    articles = news_provider.get_articles(symbol)
+    signal = compute_news_velocity(articles, now, news_params)
+    v = news_velocity_vote(signal)
+    return [v] if v is not None else []
 
 
 def enrich_supply_short(
