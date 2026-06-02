@@ -33,12 +33,13 @@
 ### 트랙 A — v3_discord (스캔 / 분석 / 브리핑)
 `shared/candidates/*.json` seam 외 트랙 B와 무의존 → 게이트 0과 병렬 가능(일봉 specialist·데이터 배선은 주문경로 무접촉).
 
-**A-1 스캔 시스템** (펀넬 부품·오케스트레이터·reject_tracker는 배선 완료. 막힌 곳=라이브 데이터 소스) → Phase 1-B
-- [ ] A-1-1 읽기전용 KIS 스택 `common/` 승격(config/auth/transport/client/feed/records) — discord가 v3_trader import 불가(architecture.md)
-- [ ] A-1-2 `scan_runner.build_live_provider` 구현(현재 `NotImplementedError`) — KIS 일봉+지표→`BarData`
-- [ ] A-1-3 분봉 13콜 페이지네이션 **라이브 검증**(`fetch_minute_bars` concat, probe는 단일 30봉만 확인)
-- [ ] A-1-4 launchd 장전 스캔 스케줄 활성(A-1-2 후, dangling 회피)
-- [ ] A-1-5 KRX authed provider 실배선(`discord.env` KRX_ID/KRX_PW 0600 + seam 결선)
+**A-1 스캔 시스템 ✅ 라이브 작동(2026-06-02, KRX-first, 1334 passed)** — discord 펀넬이 라이브 KRX 일봉으로 candidate 파일 생산. **전략 결정(Codex 상의+확정): KRX-first**(env/discord.env엔 KIS 키 없음 + KRX 일봉으로 premarket 필수 필드[market_cap/OHLCV/atr14/avg_vol20/rvol/prior_high·low] 전부 조달 → KIS 스택 common 승격 불필요). 라이브 e2e 검증: universe 2502→filtered 523→scout 66→candidates 10, DQ=OK, parse round-trip 통과, 33.5s.
+- [~] A-1-1 KIS 스택 common 승격 — **DEFER(KRX-first로 daily는 불요)**. intraday VWAP/분봉(A-2-5)에서만 필요 → 그때 묶음.
+- [x] **A-1-2 `build_live_provider` ✅** — `KrxBarProvider`(`krx_bar_provider.py`) 반환. BarProvider+DailyHistoryProvider 둘 다 구현. `krx_ohlcv.py`(순수 파서 by_ticker/by_date+thin 페처, 실측 컬럼). 거래일 캘린더=레퍼런스 ticker by_date(주말 0봉 함정 회피)·오늘 partial 제외·RVOL 분모=이전20일·부족이력 정직 제외·floor 가드·retry/backoff.
+- [ ] A-1-3 분봉 13콜 페이지네이션 라이브 검증(`fetch_minute_bars`) — **KIS 분봉, A-2-5(intraday)로 이동**(KRX-first 일봉 스캔엔 불요)
+- [ ] A-1-4 launchd 장전 스캔 스케줄 활성 — **이제 가능**(provider 배선 완료, dangling 해소). 다음 단계.
+- [x] **A-1-5 KRX authed provider 실배선 ✅** — `build_live_provider`가 `authenticate_krx(settings)` 선행+KrxBarProvider 조립. `discord.env` KRX_ID/KRX_PW 0600.
+- [ ] A-1-6 (Codex 검수 잔여) 단일 레퍼런스 캘린더(005930) → 복수 레퍼런스/공식 거래일 소스 교차검증(현재 floor 가드로 degenerate 표면화). data_quality_gate exact-mode(`bar!=ref`)·isfinite corrupt 가드 반영 완료.
 
 **A-2 분석 시스템 = specialist + soft context** (specialist_runner 현재 전부 stub) → Phase 1-B / Phase 6
 - [x] **A-2-1 V2 스캐너 포팅 매트릭스 ✅(2026-06-02 전수검수)** — 실제 47개(보고서 "26"은 오산) + 핵심 엔진 6개를 5에이전트 병렬 정독+Codex 교차. **결과: hard 폐기 단 3건(전부 V2 저자가 백테스트로 음의 엣지 확인). 나머지 전부 포팅/보류/통합**(무근거 폐기 0). → 전체 표는 아래 **"📋 A-2-1 매트릭스"** 절

@@ -41,9 +41,15 @@ class _FakeProvider:
         return self._bars
 
 
-def test_build_live_provider_fails_loud():
-    """라이브 provider 미배선 → NotImplementedError(빈 스캔 자동화 dangling 금지)."""
-    with pytest.raises(NotImplementedError):
+def test_build_live_provider_requires_krx_auth():
+    """라이브 provider는 KRX authed 세션 선행 — creds 없는 Settings면 KrxAuthError(fail-loud).
+
+    A-1: build_live_provider가 NotImplementedError stub → KRX provider 배선으로 전환됨.
+    빈 스캔 dangling 대신, 인증 실패를 명시적으로 표면화(자격증명 미누출).
+    """
+    from v3_discord.scanner.krx_session import KrxAuthError
+
+    with pytest.raises(KrxAuthError):
         build_live_provider(Settings({}, "test"))
 
 
@@ -131,3 +137,55 @@ def test_run_scan_once_passes_supply_provider_through(tmp_path: Path):
     )
     data = read_json(out / f"KR_PREMARKET_{TDATE}.json")
     assert "SUPPLY_FOREIGN_INST_STREAK" in data["candidates"][0]["engine_votes"]
+
+
+# -- A-1 커밋1: daily_history_provider + expected_bar_date passthrough --------
+
+from common.market_data.daily_bar import DailyBar  # noqa: E402
+
+
+class _FakeDailyHistoryProvider:
+    def __init__(self, histories: dict[str, tuple[DailyBar, ...]]) -> None:
+        self._h = histories
+
+    def get_daily_history(self, symbol: str, trading_date: str):
+        return self._h.get(symbol)
+
+
+def test_run_scan_once_threads_daily_history_provider(tmp_path: Path):
+    """run_scan_once가 daily_history_provider를 run_scan에 전달 → daily 엔진 작동
+    (짧은 history → NOT_EVALUATED vote로 배선 확인)."""
+    short_hist = tuple(DailyBar(f"d{i}", 100.0, 101.0, 99.0, 100.0, 1000.0) for i in range(5))
+    rep = run_scan_once(
+        _FakeProvider({"005930": _bar("005930")}),
+        market="KR", scan_mode="PREMARKET", trading_date=TDATE, now_iso=NOW_ISO,
+        output_dir=tmp_path / "cand", reject_dir=tmp_path / "rej",
+        daily_history_provider=_FakeDailyHistoryProvider({"005930": short_hist}),
+    )
+    data = read_json(rep.path)
+    votes = data["candidates"][0]["engine_votes"]
+    assert "VCP_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY" in votes
+
+
+def test_run_scan_once_expected_bar_date_prevents_weekend_stale(tmp_path: Path):
+    """premarket(scan=06-01) + 금요일 완료봉(05-29)에 expected_bar_date 주입 → STALE 회피."""
+    friday = _bar("005930", trading_date="2026-05-29")
+    rep = run_scan_once(
+        _FakeProvider({"005930": friday}),
+        market="KR", scan_mode="PREMARKET", trading_date=TDATE, now_iso=NOW_ISO,
+        output_dir=tmp_path / "cand", reject_dir=tmp_path / "rej",
+        expected_bar_date="2026-05-29",
+    )
+    assert rep.data_quality == "OK"
+    assert rep.candidate_count == 1
+
+
+def test_run_scan_once_without_expected_bar_date_legacy_stale(tmp_path: Path):
+    """대조군: expected_bar_date 미주입 시 금요일봉이 레거시 규칙으로 STALE."""
+    friday = _bar("005930", trading_date="2026-05-29")
+    rep = run_scan_once(
+        _FakeProvider({"005930": friday}),
+        market="KR", scan_mode="PREMARKET", trading_date=TDATE, now_iso=NOW_ISO,
+        output_dir=tmp_path / "cand", reject_dir=tmp_path / "rej",
+    )
+    assert rep.data_quality == "STALE"

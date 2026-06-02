@@ -121,6 +121,7 @@ def run_scan(
     supply_provider: SupplyFlowProvider | None = None,
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
+    expected_bar_date: str | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -137,13 +138,19 @@ def run_scan(
     daily_history_provider: 주입 시 scout 통과분에 완료 일봉 history를 부착 → VCP/oversold/
     gapdown daily-structure 엔진 평가(engine_votes/key_levels/playbooks 태그, family_scores 비움
     = 랭킹 무영향). 미주입 시 daily-structure 엔진은 routed 안 됨(behavior 불변).
+
+    expected_bar_date(YYYY-MM-DD): 스캔 데이터가 반영해야 할 최신 완료 세션. 주입 시 그보다
+    오래된 봉만 STALE(주말/공휴일 안전). 라이브 premarket(trading_date=오늘 > 최신 완료봉)에서
+    필수 — 미주입 시 레거시(trading_date 대비 1캘린더일) 규칙(기존 호출부 호환).
     """
     if run_id is None:
         run_id = new_run_id()
 
     raw = provider.get_universe_bars(market, trading_date)
     universe = filter_universe(raw)
-    quality = check_quality(universe, trading_date, provider=provider.name)
+    quality = check_quality(
+        universe, trading_date, provider=provider.name, expected_bar_date=expected_bar_date,
+    )
 
     # 품질 flag된 심볼은 scout 대상서 제외(쓰레기 미분석). 전체 status는 파일에 스탬프.
     dirty = set(quality.stale_symbols)

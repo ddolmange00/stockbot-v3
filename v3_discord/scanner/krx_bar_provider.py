@@ -1,0 +1,270 @@
+"""KrxBarProvider — 라이브 KRX 일봉 universe-bar + 일봉 history provider (A-1).
+
+`BarProvider`(get_universe_bars) + `DailyHistoryProvider`(get_daily_history) 둘 다 구현.
+KRX-first(env/discord.env에 KIS 키 없음 + KRX 일봉으로 premarket 필수 필드 전부 조달).
+
+핵심 안전 규율(라이브 probe로 확정한 함정 대응):
+- **비거래일 함정**: 주말/공휴일에 get_market_ohlcv_by_ticker는 빈 프레임이 아니라 **close=0
+  인 948행**을 반환한다. 따라서 절대 캘린더 날짜로 직접 호출하지 않고, 레퍼런스 ticker의
+  by_date 인덱스(=실제 거래일)로 거래일을 먼저 확정한 뒤 그 날짜에만 호출한다.
+- **오늘 partial 봉**: 장중에는 오늘 봉이 포함된다 → 완료봉 지표는 오늘(today_yyyymmdd) 제외.
+- **RVOL 분모**: 최신 완료일 volume / 그 이전 20일 평균(최신 제외) — 이벤트 거래량이 분모를
+  희석하지 않게(Codex 검수 반영).
+- **부족 이력 정직 제외**: 완료봉 < min_history_bars(또는 결손)인 종목은 BarData를 만들지
+  못하므로 universe에서 제외(float 필드에 NaN/0 날조 금지). 신규상장·장기정지 종목.
+- adjusted: history(by_date)는 pykrx 기본 adjusted=True(수정주가=패턴 정확). universe 윈도우
+  bulk(by_ticker)는 unadjusted(KRX 스냅샷, split 드뭄 — coarse 필터/scout용, 경계 문서화).
+"""
+from __future__ import annotations
+
+import time as _time
+from collections.abc import Callable
+from datetime import datetime, timedelta
+
+from common.indicators.daily_indicators import avg_volume, wilder_atr
+from common.market_data.daily_bar import DailyBar
+from common.utils.logging import get_logger
+from common.utils.time_utils import market_trading_date
+from v3_discord.scanner.krx_ohlcv import (
+    OhlcvSnapshotRow,
+    fetch_ohlcv_by_ticker,
+    fetch_ohlcv_history,
+)
+from v3_discord.scanner.models import BarData
+
+log = get_logger(__name__)
+
+# candidate-schema market → pykrx 서브마켓. KR = KOSPI + KOSDAQ (전체 국장 universe).
+_MARKET_MAP: dict[str, tuple[str, ...]] = {
+    "KR": ("KOSPI", "KOSDAQ"),
+}
+
+_REFERENCE_TICKER = "005930"  # 삼성전자 — 거래일 캘린더 기준(상시 거래, 정지 사실상 없음)
+
+# 최신 완료 세션 bulk가 이 수 미만의 유효종목만 내면 = 잘못된 거래일/대량 fetch 실패로 간주,
+# degenerate universe를 조용히 내보내지 않고 fail-loud(Codex MAJOR-2: 단일 레퍼런스 캘린더가
+# 하루 밀려도 표면화). KOSPI+KOSDAQ 정상 세션은 수천 종목.
+_MIN_LATEST_SESSION_TICKERS = 500
+
+
+class KrxProviderError(RuntimeError):
+    """라이브 KRX universe 빌드 실패(잘못된 거래일/fetch 실패 → degenerate universe 방지)."""
+
+
+def _kr_submarkets(market: str) -> tuple[str, ...]:
+    subs = _MARKET_MAP.get(market)
+    if subs is None:
+        raise ValueError(f"KrxBarProvider: 지원하지 않는 market {market!r} (지원: {sorted(_MARKET_MAP)})")
+    return subs
+
+
+def _dash(yyyymmdd: str) -> str:
+    return f"{yyyymmdd[:4]}-{yyyymmdd[4:6]}-{yyyymmdd[6:8]}"
+
+
+class KrxBarProvider:
+    """라이브 KRX 일봉 provider. authed KRX 세션 선행(krx_session.authenticate_krx)."""
+
+    name = "krx"
+
+    def __init__(
+        self,
+        market: str = "KR",
+        *,
+        today_yyyymmdd: str | None = None,
+        universe_window: int = 25,
+        min_history_bars: int = 21,
+        calendar_lookback_days: int = 60,
+        history_lookback_days: int = 420,
+        min_latest_session_tickers: int = _MIN_LATEST_SESSION_TICKERS,
+        throttle_sec: float = 0.2,
+        max_retries: int = 2,
+        retry_backoff_sec: float = 0.5,
+        sleep_fn: Callable[[float], None] | None = None,
+        by_ticker_fn: Callable[[str, str], dict[str, OhlcvSnapshotRow]] | None = None,
+        history_fn: Callable[[str, str, str], tuple[DailyBar, ...]] | None = None,
+        reference_ticker: str = _REFERENCE_TICKER,
+    ) -> None:
+        self._submarkets = _kr_submarkets(market)
+        self._today = today_yyyymmdd or market_trading_date(market).replace("-", "")
+        self._universe_window = universe_window
+        self._min_history_bars = min_history_bars
+        self._calendar_lookback = calendar_lookback_days
+        self._history_lookback = history_lookback_days
+        self._min_latest_tickers = min_latest_session_tickers
+        self._throttle = throttle_sec
+        self._max_retries = max_retries
+        self._retry_backoff = retry_backoff_sec
+        self._sleep = sleep_fn if sleep_fn is not None else _time.sleep
+        # fetch_ohlcv_history는 (start,end,ticker) → tuple[DailyBar]; by_ticker는 (date,market)→dict
+        self._by_ticker = by_ticker_fn if by_ticker_fn is not None else fetch_ohlcv_by_ticker
+        self._history = history_fn if history_fn is not None else fetch_ohlcv_history
+        self._reference = reference_ticker
+        self._sessions_cache: list[str] | None = None
+
+    # ---- transient 재시도 -------------------------------------------------- #
+
+    def _with_retry(self, what: str, fn: Callable[[], object]) -> object:
+        """bounded 재시도+백오프. 마지막 시도까지 실패하면 예외 전파(호출자가 처리)."""
+        last: Exception | None = None
+        for attempt in range(self._max_retries + 1):
+            try:
+                return fn()
+            except Exception as exc:
+                last = exc
+                if attempt < self._max_retries:
+                    log.warning("krx_fetch_retry", extra={"what": what, "attempt": attempt + 1})
+                    self._sleep(self._retry_backoff * (attempt + 1))
+        assert last is not None
+        raise last
+
+    # ---- 거래일 캘린더 ------------------------------------------------------ #
+
+    def _completed_sessions(self) -> list[str]:
+        """오늘 제외, 최신 완료 거래일들(오름차순, 최대 universe_window개).
+
+        레퍼런스 ticker by_date 인덱스 = 실제 거래일(주말/공휴일 자동 제외). 오늘(partial)은
+        today 이전만 남겨 제외. by_ticker를 캘린더 날짜로 직접 부르면 0봉 함정에 빠지므로 금지.
+        """
+        if self._sessions_cache is not None:
+            return self._sessions_cache
+        start = (datetime.strptime(self._today, "%Y%m%d") - timedelta(days=self._calendar_lookback)).strftime("%Y%m%d")
+        cal = self._with_retry("calendar", lambda: self._history(start, self._today, self._reference))
+        sessions = [b.date for b in cal if b.date < self._today]  # 오늘 partial 제외
+        sessions = sessions[-self._universe_window:]
+        self._sessions_cache = sessions
+        return sessions
+
+    @property
+    def latest_completed_date(self) -> str | None:
+        """최신 완료 세션(YYYY-MM-DD) — run_scan expected_bar_date로 주입(주말 STALE 방지)."""
+        sessions = self._completed_sessions()
+        return _dash(sessions[-1]) if sessions else None
+
+    # ---- universe bars ----------------------------------------------------- #
+
+    def get_universe_bars(self, market: str, trading_date: str) -> dict[str, BarData]:
+        sessions = self._completed_sessions()
+        if len(sessions) < self._min_history_bars:
+            log.warning("krx_provider_insufficient_sessions", extra={"sessions": len(sessions)})
+            return {}
+        latest_dash = _dash(sessions[-1])
+
+        latest_session = sessions[-1]
+
+        # 거래일별 전종목 스냅샷(서브마켓 병합). 0봉 함정 방지 위해 거래일에만 호출. 재시도 래핑.
+        per_date: dict[str, dict[str, OhlcvSnapshotRow]] = {}
+        for date in sessions:
+            merged: dict[str, OhlcvSnapshotRow] = {}
+            for sub in self._submarkets:
+                rows = self._with_retry(f"by_ticker:{sub}:{date}", lambda d=date, s=sub: self._by_ticker(d, s))
+                merged.update(rows)
+                self._sleep(self._throttle)
+            per_date[date] = merged
+
+        # floor 가드(MAJOR-2): 최신 세션의 유효 종목이 비정상적으로 적으면 = 잘못된 거래일/대량
+        # fetch 실패 → degenerate universe를 조용히 내보내지 않고 fail-loud.
+        latest_rows = per_date[latest_session]
+        valid_latest = sum(1 for r in latest_rows.values() if _finite_positive_ohlc(r))
+        if valid_latest < self._min_latest_tickers:
+            raise KrxProviderError(
+                f"최신 완료세션 {latest_session} 유효종목 {valid_latest} < {self._min_latest_tickers} "
+                f"— 잘못된 거래일 또는 대량 fetch 실패(degenerate universe 방지)"
+            )
+
+        # 최신 세션에 '유효한' row가 있는 종목만 후보(MAJOR-1: 최신 결손 종목을 옛 봉으로 위장 금지).
+        bars: dict[str, BarData] = {}
+        excluded = 0
+        for ticker, latest_row in latest_rows.items():
+            if not _finite_positive_ohlc(latest_row):
+                excluded += 1
+                continue
+            series = self._aligned_series(ticker, sessions, per_date)
+            bar = self._build_bar(ticker, series, latest_session, latest_dash)
+            if bar is None:
+                excluded += 1
+                continue
+            bars[ticker] = bar
+        log.info(
+            "krx_universe_bars",
+            extra={"sessions": len(sessions), "built": len(bars), "excluded_insufficient": excluded},
+        )
+        return bars
+
+    def _aligned_series(
+        self, ticker: str, sessions: list[str], per_date: dict[str, dict[str, OhlcvSnapshotRow]]
+    ) -> list[tuple[str, OhlcvSnapshotRow]]:
+        """종목의 완료봉 시계열(오름차순, date 동반). 결손/0/비유한 OHLC 세션은 제외(날조 금지)."""
+        out: list[tuple[str, OhlcvSnapshotRow]] = []
+        for date in sessions:
+            row = per_date.get(date, {}).get(ticker)
+            if row is None or not _finite_positive_ohlc(row):
+                continue
+            out.append((date, row))
+        return out
+
+    def _build_bar(
+        self, ticker: str, dated_series: list[tuple[str, OhlcvSnapshotRow]],
+        latest_session: str, latest_dash: str,
+    ) -> BarData | None:
+        """완료봉 시계열 → BarData. 부족/지표 불가/최신세션 결손 → None(universe서 제외, 정직)."""
+        if len(dated_series) < self._min_history_bars:
+            return None
+        # MAJOR-1: 시계열의 최신 봉이 실제 latest_session이어야 함(옛 봉을 최신일로 위장 금지).
+        if dated_series[-1][0] != latest_session:
+            return None
+        series = [r for _, r in dated_series]
+        atr = wilder_atr(series, 14)
+        avg_vol = avg_volume(series[:-1], 20)  # 최신 제외(RVOL 분모 = 이전 20일)
+        if atr is None or atr <= 0 or avg_vol is None or avg_vol <= 0:
+            return None
+        latest = series[-1]
+        prior = series[-2]
+        rvol = latest.volume / avg_vol
+        return BarData(
+            symbol=ticker,
+            trading_date=latest_dash,
+            open=latest.open,
+            high=latest.high,
+            low=latest.low,
+            close=latest.close,
+            volume=int(latest.volume),
+            market_cap_krw=latest.market_cap_krw,
+            avg_volume_20=avg_vol,
+            atr_14=atr,
+            rvol=rvol,
+            prior_high=prior.high,
+            prior_low=prior.low,
+            vwap=None,            # KRX 일봉엔 장중 VWAP 없음(intraday=KIS, A-2-5)
+            premarket_high=None,
+            premarket_low=None,
+        )
+
+    # ---- daily history (A-0 specialist) ------------------------------------ #
+
+    def get_daily_history(self, symbol: str, trading_date: str) -> tuple[DailyBar, ...] | None:
+        """완료 일봉 history(수정주가, 오늘 partial 제외). 비어있으면 None(NO_DAILY_HISTORY).
+
+        per-symbol transient 실패는 재시도 후에도 실패 시 None(전체 scan 중단보다 안전 —
+        그 종목만 NO_DAILY_HISTORY로 정직 처리, Codex MAJOR-4). 데이터 자체가 비어도 None.
+        """
+        start = (datetime.strptime(self._today, "%Y%m%d") - timedelta(days=self._history_lookback)).strftime("%Y%m%d")
+        try:
+            bars = self._with_retry(f"history:{symbol}", lambda: self._history(start, self._today, symbol))
+        except Exception:
+            log.warning("krx_daily_history_failed", extra={"symbol": symbol})
+            return None
+        completed = tuple(b for b in bars if b.date < self._today)  # 오늘 partial 제외
+        return completed or None
+
+
+def _finite_positive_ohlc(row: OhlcvSnapshotRow) -> bool:
+    import math
+
+    vals = (row.open, row.high, row.low, row.close, row.volume, row.market_cap_krw)
+    if not all(math.isfinite(v) for v in vals):
+        return False
+    return row.open > 0 and row.high > 0 and row.low > 0 and row.close > 0 and row.volume >= 0
+
+
+__all__ = ["KrxBarProvider"]

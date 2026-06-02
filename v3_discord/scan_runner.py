@@ -24,9 +24,12 @@ from common.utils.env_loader import DiscordEnvGuard, Settings, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.provenance import new_run_id
 from common.utils.time_utils import market_trading_date, utc_now_iso
+from v3_discord.scanner.krx_bar_provider import KrxBarProvider
+from v3_discord.scanner.krx_session import authenticate_krx
 from v3_discord.scanner.reject_tracker.models import RejectRecord
 from v3_discord.scanner.scan_orchestrator import (
     BarProvider,
+    DailyHistoryProvider,
     RejectSink,
     ScanReport,
     run_scan,
@@ -48,16 +51,17 @@ def build_jsonl_reject_sink(path: str | Path) -> RejectSink:
     return sink
 
 
-def build_live_provider(settings: Settings) -> BarProvider:
-    """라이브 KIS universe-bar provider. 월요일 KIS probe 후 배선.
+def build_live_provider(settings: Settings, market: str = "KR") -> KrxBarProvider:
+    """라이브 KRX 일봉 universe-bar + 일봉 history provider (A-1, KRX-first).
 
-    읽기전용 KIS 스택 common 승격(KisDataFeed 기반 일봉+지표→BarData) 전제. 그 전엔
-    fail-loud — 데이터 없는 빈 스캔 자동화는 dangling(원칙 D). settings는 배선 시 소비.
+    KRX authed 세션을 먼저 설치(KRX_ID/KRX_PW, env/discord.env)한 뒤 KrxBarProvider 반환.
+    이 provider는 BarProvider(get_universe_bars) + DailyHistoryProvider(get_daily_history)를
+    둘 다 구현 → premarket 일봉 스캔 + VCP/oversold/gapdown specialist 일봉 history 공급.
+
+    KIS 키 불요(env/discord.env엔 KRX creds만). intraday VWAP/분봉은 KIS common 승격(A-2-5).
     """
-    raise NotImplementedError(
-        "라이브 BarProvider 미배선: 월요일 KIS probe 후 universe-bar 어댑터 배선 필요 "
-        "(읽기전용 KIS 스택 common 승격과 묶음)"
-    )
+    authenticate_krx(settings)
+    return KrxBarProvider(market)
 
 
 def run_scan_once(
@@ -73,6 +77,8 @@ def run_scan_once(
     run_id: str | None = None,
     supply_provider: SupplyFlowProvider | None = None,
     short_provider: ShortInterestProvider | None = None,
+    daily_history_provider: DailyHistoryProvider | None = None,
+    expected_bar_date: str | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -80,7 +86,9 @@ def run_scan_once(
     reject 0건이면 jsonl 미생성(빈 파일 안 만듦 — sink 미호출).
 
     supply/short provider 주입 시 scout 통과분에 수급/공매도 soft 태그 부착(랭킹 무영향).
-    라이브 KRX authed provider는 월요일 BarProvider와 함께 build_live_provider 계열서 조립.
+    daily_history_provider 주입 시 scout 통과분에 완료 일봉 history 부착(VCP/oversold/gapdown
+    specialist 평가). expected_bar_date(최신 완료 세션) 주입 시 그보다 오래된 봉만 STALE
+    (premarket 주말 갭 안전). 라이브 KRX authed provider/날짜는 build_live_provider 계열서 조립.
     """
     output_dir = Path(output_dir)
     reject_dir = Path(reject_dir)
@@ -100,6 +108,8 @@ def run_scan_once(
         reject_sink=build_jsonl_reject_sink(reject_path),
         supply_provider=supply_provider,
         short_provider=short_provider,
+        daily_history_provider=daily_history_provider,
+        expected_bar_date=expected_bar_date,
     )
     log.info(
         "scan_runner_done",
@@ -149,8 +159,8 @@ def main(argv: list[str] | None = None) -> int:
         extra={"run_id": run_id, "market": market, "trading_date": trading_date},
     )
 
-    # 월요일 provider 배선 전엔 NotImplementedError 전파(빈 스캔 자동화 금지). 배선 후 정상 작동.
-    provider = build_live_provider(settings)
+    # 라이브 KRX provider(BarProvider + DailyHistoryProvider). authed 세션 설치 포함.
+    provider = build_live_provider(settings, market)
     run_scan_once(
         provider,
         market=market,
@@ -161,6 +171,8 @@ def main(argv: list[str] | None = None) -> int:
         reject_dir=reject_dir,
         top_n=args.top_n,
         run_id=run_id,
+        daily_history_provider=provider,           # 동일 provider가 일봉 history도 공급
+        expected_bar_date=provider.latest_completed_date,  # 최신 완료 세션(주말 STALE 방지)
     )
     return 0
 

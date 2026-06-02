@@ -89,3 +89,50 @@ class TestCheckQuality:
     def test_provider_preserved(self):
         dq = check_quality({}, trading_date="2026-05-29", provider="test_provider")
         assert dq.provider == "test_provider"
+
+
+class TestExpectedBarDate:
+    """expected_bar_date(최신 완료 세션) 기준 staleness — premarket 주말 갭 안전."""
+
+    def test_weekend_gap_not_stale_with_expected_bar_date(self):
+        """월요일 장전(scan=06-01) + 금요일 완료봉(05-29) → expected_bar_date=05-29면 OK.
+        (레거시 캘린더 규칙이면 3일차로 STALE이 됐을 상황)."""
+        friday_bar = _bar(trading_date="2026-05-29")
+        dq = check_quality(
+            {"005930": friday_bar}, trading_date="2026-06-01",
+            expected_bar_date="2026-05-29",
+        )
+        assert dq.status == "OK"
+        assert dq.stale_symbols == ()
+
+    def test_legacy_would_be_stale_without_expected_bar_date(self):
+        """대조군: expected_bar_date 미주입 시 레거시 규칙으로 STALE(가드 회귀 방지)."""
+        friday_bar = _bar(trading_date="2026-05-29")
+        dq = check_quality({"005930": friday_bar}, trading_date="2026-06-01")
+        assert dq.status == "STALE"
+
+    def test_older_than_expected_is_stale(self):
+        old_bar = _bar(trading_date="2026-05-28")
+        dq = check_quality(
+            {"005930": old_bar}, trading_date="2026-06-01",
+            expected_bar_date="2026-05-29",
+        )
+        assert dq.status == "STALE"
+        assert "005930" in dq.stale_symbols
+
+    def test_equal_to_expected_is_fresh(self):
+        dq = check_quality(
+            {"005930": _bar(trading_date="2026-05-29")}, trading_date="2026-06-01",
+            expected_bar_date="2026-05-29",
+        )
+        assert dq.status == "OK"
+
+    def test_mixed_only_older_flagged(self):
+        fresh = _bar("FRESH", trading_date="2026-05-29")
+        halted = _bar("HALTED", trading_date="2026-05-20")  # 거래정지로 오래된 봉
+        dq = check_quality(
+            {"FRESH": fresh, "HALTED": halted}, trading_date="2026-06-01",
+            expected_bar_date="2026-05-29",
+        )
+        assert dq.status == "STALE"
+        assert dq.stale_symbols == ("HALTED",)
