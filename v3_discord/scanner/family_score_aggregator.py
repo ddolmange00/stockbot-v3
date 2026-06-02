@@ -14,17 +14,25 @@ _FAMILIES = frozenset({"liquidity", "volume", "trend", "level", "event", "regime
 
 
 def aggregate(candidate: ScoredCandidate) -> EngineFamilyScores:
-    """Take max per family across specialist votes, then invert risk."""
+    """Take max per family across specialist votes, then invert risk (only if measured).
+
+    risk 미측정(어떤 vote도 risk를 안 냄)이면 100으로 뒤집지 않는다 — 측정 안 된 안전성을
+    만점으로 날조 금지(§6.7, Codex). risk vote가 있을 때만 100-x invert, 없으면 0 유지
+    (="측정된 안전성 신호 없음"). 현재 family_scores는 전부 랭킹에서 제외되고(scout_score 기반),
+    이 값은 emit·미래 calibration 용도.
+    """
     scores: dict[str, float] = dict.fromkeys(_FAMILIES, 0.0)
+    risk_measured = False
 
     for vote in candidate.specialist_votes:
         for family, score in vote.family_scores.items():
             if family in _FAMILIES:
                 scores[family] = max(scores[family], float(score))
+                if family == "risk":
+                    risk_measured = True
 
-    # Risk inversion: specialist sets risk=80 meaning "high risk"
-    # We store 20 ("low safety") so higher always means better for ranking.
-    scores["risk"] = 100.0 - scores["risk"]
+    if risk_measured:
+        scores["risk"] = 100.0 - scores["risk"]
 
     return EngineFamilyScores(
         liquidity=round(scores["liquidity"], 2),

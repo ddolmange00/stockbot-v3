@@ -54,13 +54,24 @@ class TestAggregate:
         # 100 - 80 = 20
         assert result.risk == 20.0
 
-    def test_no_votes_all_zeros_except_risk(self):
+    def test_no_votes_all_zeros_including_risk(self):
         candidate = _make_candidate([])
         result = aggregate(candidate)
-        # risk default raw=0 → inverted → 100 (perfectly safe with no risk flagged)
-        assert result.risk == 100.0
+        # risk 미측정(어떤 vote도 risk 안 냄) → 100 날조 금지, 0 유지(§6.7, Codex). 측정된
+        # 안전성 신호 없음을 만점으로 둔갑시키지 않는다.
+        assert result.risk == 0.0
         assert result.volume == 0.0
         assert result.liquidity == 0.0
+
+    def test_risk_not_inverted_when_unmeasured(self):
+        """risk vote가 없으면 invert 안 함(0 유지). volume만 있는 후보."""
+        votes = [
+            SpecialistVote("A", family_scores={"volume": 60.0}, votes=[], key_levels={},
+                           activation_conditions=[], risk_flags=[], allowed_playbooks=[]),
+        ]
+        result = aggregate(_make_candidate(votes))
+        assert result.risk == 0.0  # 미측정 → 가짜 안전성 100 금지
+        assert result.volume == 60.0
 
     def test_multiple_families_across_votes(self):
         votes = [

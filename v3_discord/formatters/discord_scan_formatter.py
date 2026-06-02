@@ -52,11 +52,9 @@ def _key_levels_line(key_levels: object) -> str:
 
 def _candidate_field(c: object) -> dict:
     types_str = " / ".join(c.candidate_types)
-    scores_str = (
-        f"CTX:{c.context_score:.0f} "
-        f"INT:{c.intraday_potential_score:.0f} "
-        f"SWG:{c.swing_context_score:.0f}"
-    )
+    # Stage-1 정직 표시: 랭킹=scout_score(측정 실신호)이고 context/intraday/swing 3필드는
+    # 동일값(분별자 미측정). conviction처럼 3개 보여주면 오해 → 단일 SCOUT로 표시.
+    scores_str = f"SCOUT:{c.context_score:.0f}"
     lines = [f"`{scores_str}`", types_str]
 
     levels = _key_levels_line(c.key_levels)

@@ -30,7 +30,7 @@ from common.contracts.candidate_schema import DataQuality
 from common.market_data.daily_bar import DailyBar
 from common.utils.logging import get_logger
 from common.utils.provenance import new_run_id
-from v3_discord.scanner.candidate_ranker import rank
+from v3_discord.scanner.candidate_ranker import SELECTION_POLICY, rank
 from v3_discord.scanner.candidate_type_classifier import classify
 from v3_discord.scanner.candidate_writer import write_candidate_file
 from v3_discord.scanner.cheap_scout_runner import run_scout
@@ -279,13 +279,27 @@ def _collect_reject_records(
     """
     records: list[RejectRecord] = []
 
-    def emit(bar: BarData, build_chain: Callable[[GateChainRecorder], None]) -> None:
+    def emit(
+        bar: BarData,
+        build_chain: Callable[[GateChainRecorder], None],
+        *,
+        snapshot: dict[str, float] | None = None,
+    ) -> None:
         ref = bar.close
         if not (isinstance(ref, (int, float)) and math.isfinite(ref) and ref > 0):
             return  # forward 기준가 무효 → 측정 불가, 생략
         rec = GateChainRecorder(bar.symbol, market, scan_id, float(ref))
         build_chain(rec)
-        records.append(rec.build(now_iso, universe_baseline=baseline))
+        # selection_policy를 매 reject에 각인 → forward verdict가 "어느 랭킹 정책 하의 reject인지"
+        # 구분(scout_score_v0). RANK_QUOTA reject엔 scout 점수 스냅샷도 실어 효용 상관분석 가능.
+        records.append(
+            rec.build(
+                now_iso,
+                soft_score_snapshot=snapshot,
+                reject_context={"selection_policy": SELECTION_POLICY},
+                universe_baseline=baseline,
+            )
+        )
 
     # 1) UNIVERSE_FILTER: raw에 있으나 universe 탈락(시총/거래대금/가격 통합 predicate)
     for sym, bar in raw.items():
@@ -313,16 +327,24 @@ def _collect_reject_records(
                 .blocked(Gate.SCOUT_SCORE, "below rvol/score threshold"),
             )
 
-    # 4) RANK_QUOTA: scored 통과했으나 top_n 절단(현 구조=단순 top_n; archetype quota 미구현)
+    # 4) RANK_QUOTA: scored 통과했으나 top_n 절단(현 구조=scout_score 정렬 단순 top_n;
+    #    archetype quota는 측정 후 Stage-2서 집행 — 미확정 quota로 accept/reject를 바꾸면
+    #    forward verdict가 "scout 성능"이 아닌 "임의 quota 정책 성능"을 재게 됨, Codex).
     for rc in ranked[top_n:]:
+        scout = rc.scored.classified.scout
         emit(
-            rc.scored.classified.scout.bar,
+            scout.bar,
             lambda r: r.passed(Gate.UNIVERSE_FILTER)
             .passed(Gate.DATA_QUALITY)
             .passed(Gate.SCOUT_SCORE)
             .passed(Gate.CLASSIFIER)
             .passed(Gate.SPECIALIST)
             .blocked(Gate.RANK_QUOTA, "outside top_n"),
+            snapshot={
+                "scout_score": scout.scout_score,
+                "rvol_score": scout.rvol_score,
+                "level_proximity_score": scout.level_proximity_score,
+            },
         )
 
     return records

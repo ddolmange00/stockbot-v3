@@ -62,7 +62,7 @@ def test_happy_path_renders_fields():
     assert e["description"].endswith("Top 2/2 candidates")
     assert len(e["fields"]) == 2
     assert e["fields"][0]["name"] == "#1 005930"
-    assert "CTX:50" in e["fields"][0]["value"]
+    assert "SCOUT:50" in e["fields"][0]["value"]
     assert "INTRADAY_MOMENTUM" in e["fields"][0]["value"]
     assert e["color"] == 0x00C853
 

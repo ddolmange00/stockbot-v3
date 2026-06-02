@@ -33,12 +33,25 @@ class BarData:
 
 @dataclass
 class ScoutResult:
-    """Symbol that passed cheap scout threshold."""
+    """Symbol that passed cheap scout threshold.
+
+    scout_score는 Stage-1 랭킹의 유일한 근거(candidate_ranker) → 비유한 값이 들어오면 정렬이
+    조용히 깨지므로 생성 시점에 fail-loud 검증(boundary 닫기, Codex LOW-4). run_scout는 항상
+    유한값을 내지만 소스에서 불변식을 강제해 추정 배선 사고를 차단(원칙 A).
+    """
     symbol: str
     bar: BarData
     scout_score: float  # 0-100
     rvol_score: float
     level_proximity_score: float
+
+    def __post_init__(self) -> None:
+        import math
+
+        for name in ("scout_score", "rvol_score", "level_proximity_score"):
+            v = getattr(self, name)
+            if not (isinstance(v, (int, float)) and math.isfinite(v)):
+                raise ValueError(f"ScoutResult.{name} must be finite, got {v!r}")
 
 
 @dataclass

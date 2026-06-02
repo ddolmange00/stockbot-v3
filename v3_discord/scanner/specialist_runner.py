@@ -1,7 +1,13 @@
-"""Specialist engine runner — Phase 1 stubs.
+"""Specialist engine runner.
 
-Real ORB / VWAP / breakout engines are Phase 2+.
-Stubs return plausible scores based on bar data only.
+핵심 규율(§6.7·data-honest): **측정·calibration 전에는 어떤 엔진도 family_scores를 날조하지
+않는다.** 미구현 type-routed 엔진(orb/vwap/momentum/swing/gap/event)은 매직넘버 점수를 만드는
+대신 `NOT_IMPLEMENTED` vote만 emit하고 family_scores는 비운다(랭킹 무영향). regime도 실제
+시장 레짐 feed 전까지 NOT_EVALUATED. 이렇게 해야 랭킹(scout_score 기반)과 reject_tracker
+forward verdict 측정이 날조로 오염되지 않는다(Stage-1 정직 측정 모드).
+
+실 type-routed 엔진은 Stage-2(reject_tracker 측정 → A-2-8 calibration)에서 A-0 일봉 디텍터처럼
+vote/level/playbook만 태깅하는 형태로 추가한다(점수 날조 금지).
 """
 from __future__ import annotations
 
@@ -18,8 +24,14 @@ EngineFunc = Callable[[ClassifiedCandidate], SpecialistVote]
 
 
 def run_specialist(engine_name: str, classified: ClassifiedCandidate) -> SpecialistVote:
-    """Run named specialist engine, falling back to stub if unregistered."""
-    handler = _ENGINES.get(engine_name, _stub_engine)
+    """Run named specialist engine.
+
+    미등록 엔진은 점수를 날조하는 stub로 fallback하지 않고, family_scores 비운 NOT_IMPLEMENTED
+    vote를 반환(랭킹·측정 오염 방지). 등록 엔진만 신호를 낸다.
+    """
+    handler = _ENGINES.get(engine_name)
+    if handler is None:
+        return _not_implemented_engine(engine_name)
     return handler(classified)
 
 
@@ -28,61 +40,46 @@ def run_all_specialists(engines: list[str], classified: ClassifiedCandidate) -> 
 
 
 # ---------------------------------------------------------------------------
-# Implemented engines (Phase 1)
+# Honest non-fabricating engines
 # ---------------------------------------------------------------------------
 
-def _liquidity_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    bar = classified.scout.bar
-    cap_score = min(bar.market_cap_krw / 1e13 * 100.0, 100.0)
-    avg_vol_score = min(bar.avg_volume_20 / 1_000_000_000 * 10.0, 100.0)  # 100B KRW = 100
-    liq_score = round((cap_score + avg_vol_score) / 2.0, 1)
-    risk_flags = ["low_liquidity"] if liq_score < 20.0 else []
+def _not_implemented_engine(engine_name: str) -> SpecialistVote:
+    """미구현 type-routed 엔진: 점수 날조 없이 NOT_IMPLEMENTED만 태깅(family_scores 비움)."""
     return SpecialistVote(
-        engine_name="liquidity_engine",
-        family_scores={"liquidity": liq_score},
-        votes=["LIQUIDITY_ASSESSED"],
+        engine_name=engine_name,
+        family_scores={},
+        votes=[f"NOT_IMPLEMENTED:{engine_name}"],
         key_levels={},
-        activation_conditions=["spread_ok"],
-        risk_flags=risk_flags,
-        allowed_playbooks=[],
-    )
-
-
-def _regime_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    # Phase 1 stub — real regime needs market-wide index data
-    return SpecialistVote(
-        engine_name="regime_engine",
-        family_scores={"regime": 50.0},
-        votes=["REGIME_NEUTRAL_STUB"],
-        key_levels={},
-        activation_conditions=["market_regime_ok"],
+        activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],
     )
 
 
-def _stub_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    """Generic stub for unregistered engines."""
-    bar = classified.scout.bar
+def _liquidity_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """유동성 = universe_filter(시총/거래대금 hard gate)가 1차 책임. 여기선 측정된 fact만 태깅하고
+    family_scores는 비운다(0-100 변환은 미검증 magic이라 calibration 전 점수화 금지, §6.7).
+    저유동 hard 컷은 universe_filter가 이미 수행하므로 중복 soft flag도 만들지 않는다.
+    """
     return SpecialistVote(
-        engine_name="stub",
-        family_scores={
-            "volume": min(classified.scout.rvol_score, 80.0),
-            "trend": 50.0,
-            "level": classified.scout.level_proximity_score,
-            "event": 30.0,
-            "risk": 30.0,
-            "playbook": 40.0,
-        },
-        votes=["STUB_PHASE1"],
-        key_levels={
-            k: v for k, v in {
-                "prior_high": bar.prior_high,
-                "prior_low": bar.prior_low,
-                "vwap": bar.vwap,
-            }.items() if v is not None
-        },
-        activation_conditions=["rvol_confirm", "spread_ok"],
+        engine_name="liquidity_engine",
+        family_scores={},
+        votes=["LIQUIDITY_ASSESSED"],
+        key_levels={},
+        activation_conditions=["spread_ok"],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def _regime_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """시장 레짐 = 실제 market-wide index/VKOSPI feed 부재 → NOT_EVALUATED(중립 50 날조 금지)."""
+    return SpecialistVote(
+        engine_name="regime_engine",
+        family_scores={},
+        votes=["REGIME_NOT_EVALUATED"],
+        key_levels={},
+        activation_conditions=["market_regime_ok"],
         risk_flags=[],
         allowed_playbooks=[],
     )
@@ -91,12 +88,9 @@ def _stub_engine(classified: ClassifiedCandidate) -> SpecialistVote:
 _ENGINES: dict[str, EngineFunc] = {
     "liquidity_engine": _liquidity_engine,
     "regime_engine": _regime_engine,
-    # Daily-structure archetype detectors (A-0). Routed only when daily history is
-    # attached (see engine_router._DAILY_STRUCTURE_ENGINES). Explicit registration is
-    # mandatory: an unregistered name silently falls back to _stub_engine, which would
-    # fabricate synthetic family scores.
+    # Daily-structure archetype detectors (A-0) — family_scores 비움, vote/level/playbook만.
     "vcp_engine": vcp_engine,
     "oversold_reversal_engine": oversold_reversal_engine,
     "gapdown_reclaim_engine": gapdown_reclaim_engine,
-    # orb_engine, vwap_engine, momentum_engine etc. → Phase 2+
+    # orb/vwap/momentum/swing/gap/event = 미등록 → _not_implemented_engine (Stage-2서 실구현).
 }

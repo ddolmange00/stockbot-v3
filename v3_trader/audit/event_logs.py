@@ -64,7 +64,10 @@ class MissedWinner:
     # orb_high for WATCHING, the queued limit_price for QUEUED — i.e. the price we would have
     # entered at, so forward-return measures real foregone alpha (Quant review 2026-05-29).
     rank: int              # scanner rank — weights which misses cost the most
-    context_score: float   # scanner conviction — a high-conviction miss that runs is costly
+    # scanner selection score(= scout_score_v0, 측정 실신호). ⚠️"conviction"이 아님 — Stage-1은
+    # 측정 전이라 calibrated conviction이 없다(매직 가중합 폐기). 높은 selection-score miss가
+    # 달리면 비싼 miss라는 약한 우선순위 신호로만 사용(거래 gate 아님).
+    context_score: float
 
     def __post_init__(self) -> None:
         if self.schema_version != MISSED_WINNER_SCHEMA:
