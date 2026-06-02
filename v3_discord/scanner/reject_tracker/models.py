@@ -89,6 +89,14 @@ class GateOutcome:
     def to_dict(self) -> dict:
         return {"gate": self.gate.value, "result": self.result.value, "detail": self.detail}
 
+    @classmethod
+    def from_dict(cls, d: dict) -> GateOutcome:
+        return cls(
+            gate=Gate(d["gate"]),
+            result=GateResult(d["result"]),
+            detail=d.get("detail", ""),
+        )
+
 
 @dataclass(frozen=True)
 class UniverseBaseline:
@@ -119,6 +127,16 @@ class UniverseBaseline:
             "universe_hit_count": self.universe_hit_count,
             "accepted_hit_count": self.accepted_hit_count,
         }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> UniverseBaseline:
+        return cls(
+            universe_size=d["universe_size"],
+            accepted_count=d["accepted_count"],
+            rejected_count=d["rejected_count"],
+            universe_hit_count=d.get("universe_hit_count"),
+            accepted_hit_count=d.get("accepted_hit_count"),
+        )
 
 
 @dataclass(frozen=True)
@@ -189,8 +207,8 @@ class RejectRecord:
     def to_dict(self) -> dict:
         """jsonl 영속용 직렬화(순수 str/int/float/None/list/dict).
 
-        복원(from_dict)은 forward verdict 계산(라이브 가격, 월요일)의 소비자와 함께 추가 —
-        지금 from_dict를 만들면 소비자 부재(dangling, 원칙 D).
+        복원=from_dict. 소비자=Track2 forward verdict 로더(loader.load_reject_records,
+        오염 cohort fail-closed 가드)→verdict_runner.
         """
         return {
             "symbol": self.symbol,
@@ -208,6 +226,29 @@ class RejectRecord:
                 None if self.universe_baseline is None else self.universe_baseline.to_dict()
             ),
         }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> RejectRecord:
+        """jsonl dict → RejectRecord. __post_init__ 불변식 재검증(round-trip 보장).
+
+        깨진/구스키마 dict는 KeyError/ValueError/TypeError를 던진다 — 로더가 잡아
+        per-record skip(전체 분석 중단 금지). 오염 cohort 제외는 로더 책임(여기선 순수 복원).
+        """
+        ub = d.get("universe_baseline")
+        return cls(
+            symbol=d["symbol"],
+            market=d["market"],
+            reject_time=d["reject_time"],
+            scan_id=d["scan_id"],
+            reference_price=d["reference_price"],
+            blocked_gate=Gate(d["blocked_gate"]),
+            gate_outcomes=tuple(GateOutcome.from_dict(o) for o in d["gate_outcomes"]),
+            soft_score_snapshot=dict(d.get("soft_score_snapshot", {})),
+            reject_context=dict(d.get("reject_context", {})),
+            archetype=d.get("archetype"),
+            tier_attempted=d.get("tier_attempted"),
+            universe_baseline=UniverseBaseline.from_dict(ub) if ub is not None else None,
+        )
 
 
 class VerdictSource(StrEnum):
