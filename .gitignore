@@ -43,3 +43,8 @@ shared/logs/**/.run_mode
 
 # macOS
 .DS_Store
+
+# launchd 런타임 로그(out/err) — 커밋 금지
+logs/*.out
+logs/*.err
+logs/*.log

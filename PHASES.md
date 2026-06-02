@@ -37,7 +37,7 @@
 - [~] A-1-1 KIS 스택 common 승격 — **DEFER(KRX-first로 daily는 불요)**. intraday VWAP/분봉(A-2-5)에서만 필요 → 그때 묶음.
 - [x] **A-1-2 `build_live_provider` ✅** — `KrxBarProvider`(`krx_bar_provider.py`) 반환. BarProvider+DailyHistoryProvider 둘 다 구현. `krx_ohlcv.py`(순수 파서 by_ticker/by_date+thin 페처, 실측 컬럼). 거래일 캘린더=레퍼런스 ticker by_date(주말 0봉 함정 회피)·오늘 partial 제외·RVOL 분모=이전20일·부족이력 정직 제외·floor 가드·retry/backoff.
 - [ ] A-1-3 분봉 13콜 페이지네이션 라이브 검증(`fetch_minute_bars`) — **KIS 분봉, A-2-5(intraday)로 이동**(KRX-first 일봉 스캔엔 불요)
-- [ ] A-1-4 launchd 장전 스캔 스케줄 활성 — **이제 가능**(provider 배선 완료, dangling 해소). 다음 단계.
+- [x] **A-1-4 launchd 장전 스캔 스케줄 활성 ✅(2026-06-02, 등록+kickstart 검증)** — `scripts/launchd/com.stockbot.v3.discord.scan.plist`(평일 08:30 KST·StartCalendarInterval·RunAtLoad=false·one-shot, **읽기전용=무인 BUY 리스크 없음**=order_loop launchd와 다름). `~/Library/LaunchAgents/`에 설치+`launchctl bootstrap gui/501` 완료. kickstart 라이브 검증: exit 0, candidate 10+reject 2494 생산, ~80s, DQ=OK. reject_records 축적 시작=Track2 데이터.
 - [x] **A-1-5 KRX authed provider 실배선 ✅** — `build_live_provider`가 `authenticate_krx(settings)` 선행+KrxBarProvider 조립. `discord.env` KRX_ID/KRX_PW 0600.
 - [ ] A-1-6 (Codex 검수 잔여) 단일 레퍼런스 캘린더(005930) → 복수 레퍼런스/공식 거래일 소스 교차검증(현재 floor 가드로 degenerate 표면화). data_quality_gate exact-mode(`bar!=ref`)·isfinite corrupt 가드 반영 완료.
 

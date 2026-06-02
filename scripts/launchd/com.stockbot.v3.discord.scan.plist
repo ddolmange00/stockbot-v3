@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  STOCKBOT_V3 v3_discord 장전 스캔 launchd 스케줄 (A-1-4).
+
+  READ-ONLY: scan_runner는 라이브 KRX 일봉으로 candidate/reject 파일만 생산한다(주문 0,
+  KIS 계좌 없음 — DiscordEnvGuard가 KIS_ACCOUNT_NO/ENABLE_TRADING 차단). 따라서 무인 BUY
+  리스크 없음(order_loop launchd와 다름). 스케줄 one-shot(KeepAlive 아님 — 매 실행 1회 종료).
+
+  스케줄: 평일(월~금) 08:30 KST. 머신 TZ=Asia/Seoul 이므로 launchd 시각=KST.
+  candidate=shared/candidates/, reject=shared/reject_records/ (WorkingDirectory 상대).
+
+  설치:
+    cp scripts/launchd/com.stockbot.v3.discord.scan.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.stockbot.v3.discord.scan.plist
+  수동 1회 실행(테스트):
+    launchctl kickstart -k gui/$(id -u)/com.stockbot.v3.discord.scan
+  상태/해제:
+    launchctl print gui/$(id -u)/com.stockbot.v3.discord.scan
+    launchctl bootout gui/$(id -u)/com.stockbot.v3.discord.scan
+  로그:
+    tail -f /Users/ljm/STOCKBOT_V3/logs/launchd_scan.out
+    tail -f /Users/ljm/STOCKBOT_V3/logs/launchd_scan.err
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.stockbot.v3.discord.scan</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
+    <string>-m</string>
+    <string>v3_discord.scan_runner</string>
+    <string>--env-file</string>
+    <string>/Users/ljm/STOCKBOT_V3/env/discord.env</string>
+    <string>--scan-mode</string>
+    <string>PREMARKET</string>
+    <string>--log-json</string>
+  </array>
+
+  <!-- 평일 08:30 KST. 주말은 미실행(StartCalendarInterval Weekday 1=월 ~ 5=금). -->
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>8</integer><key>Minute</key><integer>30</integer></dict>
+  </array>
+
+  <!-- 스케줄에만 실행. bootstrap 시 즉시 실행 안 함(RunAtLoad=false). KeepAlive 없음(one-shot). -->
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/ljm/STOCKBOT_V3</string>
+
+  <key>StandardOutPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_scan.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_scan.err</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>/Users/ljm</string>
+  </dict>
+</dict>
+</plist>
