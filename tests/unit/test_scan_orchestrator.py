@@ -402,3 +402,19 @@ def test_daily_detection_flows_to_candidate_file_and_parses(tmp_path: Path):
     # writer가 조용히 drop했다면 playbook이 사라졌을 것 — round-trip parse로 conformance 확정.
     parsed = parse_candidate_file(data)
     assert parsed.candidates[0].allowed_playbooks  # 비어있지 않음(SWING_BREAKOUT 생존)
+
+
+# -- reject 오염 격리 스탬프 (#5 후속, Codex) --------------------------------
+
+def test_reject_context_stamps_isolation_keys(tmp_path: Path):
+    """모든 reject에 selection_policy+git_sha+scan_mode 각인 → Track2가 오염/구버전/모드혼합
+    격리 가능(빈 reject_context로 회귀 방지)."""
+    small = _bar("SMALL", market_cap_krw=1_000_000_000)  # 시총 미달 → UNIVERSE reject
+    captured, sink = _collect_sink()
+    run_scan(FakeProvider({"SMALL": small}), "KR", "PREMARKET", TDATE, tmp_path,
+             now_iso=NOW_ISO, reject_sink=sink)
+    assert len(captured) == 1
+    ctx = captured[0].reject_context
+    assert ctx["selection_policy"] == "scout_score_v0"
+    assert ctx["scan_mode"] == "PREMARKET"
+    assert ctx["git_sha"]  # 비어있지 않음(코드버전 각인)
