@@ -12,7 +12,6 @@ from v3_discord.scanner.krx_bar_provider import KrxBarProvider
 from v3_discord.scanner.krx_ohlcv import OhlcvSnapshotRow
 
 TODAY = "20260202"
-REF = "005930"
 
 
 def _sessions(n: int) -> list[str]:
@@ -32,11 +31,12 @@ def _make_provider(*, universe_window=25, min_history_bars=21):
     all_dates = _sessions(24)  # 24 completed + today
     completed = all_dates[:-1]
 
+    def calendar_fn(start, end):
+        # 지수 캘린더(거래일, today 포함 ascending).
+        return list(all_dates)
+
     def history_fn(start, end, ticker):
-        # 캘린더(레퍼런스) 또는 종목 일봉. 여기선 캘린더 용도(거래일 인덱스)만 검증.
-        if ticker == REF:
-            return tuple(DailyBar(d, 100, 101, 99, 100, 1000) for d in all_dates)
-        # get_daily_history 용: 종목별 history(오늘 포함)
+        # get_daily_history 용: 종목별 history(오늘 포함).
         return tuple(DailyBar(d, 100, 101, 99, 100, 1000) for d in all_dates)
 
     def by_ticker_fn(date, market):
@@ -61,6 +61,7 @@ def _make_provider(*, universe_window=25, min_history_bars=21):
         "KR", today_yyyymmdd=TODAY, universe_window=universe_window,
         min_history_bars=min_history_bars, min_latest_session_tickers=1,  # 테스트 universe 작음
         sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn, history_fn=history_fn,
+        calendar_fn=calendar_fn,
     ), completed
 
 
@@ -150,16 +151,14 @@ def test_floor_guard_fails_loud_on_degenerate_universe():
     from v3_discord.scanner.krx_bar_provider import KrxProviderError
     all_dates = _sessions(24)
 
-    def history_fn(start, end, ticker):
-        return tuple(DailyBar(d, 100, 101, 99, 100, 1000) for d in all_dates)
-
     def by_ticker_fn(date, market):  # 종목 2개뿐(< floor 500)
         if market != "KOSPI":
             return {}
         return {"AAA": _row("AAA", 100, 1000), "BBB": _row("BBB", 50, 1000)}
 
     prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, sleep_fn=lambda s: None,
-                          by_ticker_fn=by_ticker_fn, history_fn=history_fn)  # floor=기본 500
+                          by_ticker_fn=by_ticker_fn,
+                          calendar_fn=lambda s, e: list(all_dates))  # floor=기본 500
     with pytest.raises(KrxProviderError, match="유효종목"):
         prov.get_universe_bars("KR", "2026-02-02")
 
@@ -168,9 +167,6 @@ def test_latest_session_missing_row_excludes_not_misstamps():
     """최신 세션에 결손/0가인 종목은 옛 봉을 최신일로 위장하지 않고 제외(MAJOR-1)."""
     all_dates = _sessions(24)
     completed = all_dates[:-1]
-
-    def history_fn(start, end, ticker):
-        return tuple(DailyBar(d, 100, 101, 99, 100, 1000) for d in all_dates)
 
     def by_ticker_fn(date, market):
         if market != "KOSPI":
@@ -185,7 +181,8 @@ def test_latest_session_missing_row_excludes_not_misstamps():
         return out
 
     prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, min_latest_session_tickers=1,
-                          sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn, history_fn=history_fn)
+                          sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn,
+                          calendar_fn=lambda s, e: list(all_dates))
     bars = prov.get_universe_bars("KR", "2026-02-02")
     assert "GOOD" in bars
     assert "GHOST" not in bars  # 최신 세션 결손 → 위장 금지 제외
@@ -197,9 +194,6 @@ def test_retry_then_succeeds_on_transient_by_ticker_error():
     completed = all_dates[:-1]
     state = {"failed": False}
 
-    def history_fn(start, end, ticker):
-        return tuple(DailyBar(d, 100, 101, 99, 100, 1000) for d in all_dates)
-
     def by_ticker_fn(date, market):
         if market != "KOSPI":
             return {}
@@ -209,7 +203,8 @@ def test_retry_then_succeeds_on_transient_by_ticker_error():
         return {"AAA": _row("AAA", 100, 1000)} if (date in completed) else {}
 
     prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, min_latest_session_tickers=1,
-                          sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn, history_fn=history_fn)
+                          sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn,
+                          calendar_fn=lambda s, e: list(all_dates))
     bars = prov.get_universe_bars("KR", "2026-02-02")
     assert "AAA" in bars  # 첫 실패 후 재시도 복구
 
@@ -217,10 +212,9 @@ def test_retry_then_succeeds_on_transient_by_ticker_error():
 def test_daily_history_transient_failure_returns_none():
     """history fetch가 재시도 소진까지 실패하면 None(그 종목만 미평가, scan 보호, MAJOR-4)."""
     def history_fn(start, end, ticker):
-        if ticker == REF:  # 캘린더는 성공
-            return tuple(DailyBar(d, 100, 101, 99, 100, 1000) for d in _sessions(24))
-        raise ConnectionError("persistent")
+        raise ConnectionError("persistent")  # 종목 history 영구 실패
 
     prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, max_retries=1, sleep_fn=lambda s: None,
-                          by_ticker_fn=lambda d, m: {}, history_fn=history_fn)
+                          by_ticker_fn=lambda d, m: {}, history_fn=history_fn,
+                          calendar_fn=lambda s, e: list(_sessions(24)))
     assert prov.get_daily_history("AAA", "2026-02-02") is None

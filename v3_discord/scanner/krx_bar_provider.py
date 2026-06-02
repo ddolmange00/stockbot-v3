@@ -39,11 +39,12 @@ _MARKET_MAP: dict[str, tuple[str, ...]] = {
     "KR": ("KOSPI", "KOSDAQ"),
 }
 
-_REFERENCE_TICKER = "005930"  # 삼성전자 — 거래일 캘린더 기준(상시 거래, 정지 사실상 없음)
+_KOSPI_INDEX = "1001"  # KRX KOSPI 지수 — 거래일 캘린더 소스(시장 개장일 = 지수 산출일).
+# 단일 종목(예: 005930) 정지 시 캘린더가 하루 밀리는 위험 회피(Codex A-1-6): 지수는 시장이
+# 열리는 한 항상 산출되므로 개별 종목 정지와 무관한 권위 있는 거래일 소스.
 
 # 최신 완료 세션 bulk가 이 수 미만의 유효종목만 내면 = 잘못된 거래일/대량 fetch 실패로 간주,
-# degenerate universe를 조용히 내보내지 않고 fail-loud(Codex MAJOR-2: 단일 레퍼런스 캘린더가
-# 하루 밀려도 표면화). KOSPI+KOSDAQ 정상 세션은 수천 종목.
+# degenerate universe를 조용히 내보내지 않고 fail-loud. KOSPI+KOSDAQ 정상 세션은 수천 종목.
 _MIN_LATEST_SESSION_TICKERS = 500
 
 
@@ -60,6 +61,23 @@ def _kr_submarkets(market: str) -> tuple[str, ...]:
 
 def _dash(yyyymmdd: str) -> str:
     return f"{yyyymmdd[:4]}-{yyyymmdd[4:6]}-{yyyymmdd[6:8]}"
+
+
+def _default_calendar_fn(start: str, end: str) -> list[str]:
+    """KOSPI 지수(1001) 산출일 = 거래일 캘린더(YYYYMMDD 오름차순). 개별종목 정지 무관."""
+    from pykrx import stock
+
+    df = stock.get_index_ohlcv_by_date(start, end, _KOSPI_INDEX)
+    dates: list[str] = []
+    for idx in getattr(df, "index", []):
+        strftime = getattr(idx, "strftime", None)
+        if callable(strftime):
+            dates.append(strftime("%Y%m%d"))
+        else:
+            s = str(idx).strip().replace("-", "")
+            if len(s) == 8 and s.isdigit():
+                dates.append(s)
+    return sorted(dates)
 
 
 class KrxBarProvider:
@@ -83,7 +101,7 @@ class KrxBarProvider:
         sleep_fn: Callable[[float], None] | None = None,
         by_ticker_fn: Callable[[str, str], dict[str, OhlcvSnapshotRow]] | None = None,
         history_fn: Callable[[str, str, str], tuple[DailyBar, ...]] | None = None,
-        reference_ticker: str = _REFERENCE_TICKER,
+        calendar_fn: Callable[[str, str], list[str]] | None = None,
     ) -> None:
         self._submarkets = _kr_submarkets(market)
         self._today = today_yyyymmdd or market_trading_date(market).replace("-", "")
@@ -99,7 +117,7 @@ class KrxBarProvider:
         # fetch_ohlcv_history는 (start,end,ticker) → tuple[DailyBar]; by_ticker는 (date,market)→dict
         self._by_ticker = by_ticker_fn if by_ticker_fn is not None else fetch_ohlcv_by_ticker
         self._history = history_fn if history_fn is not None else fetch_ohlcv_history
-        self._reference = reference_ticker
+        self._calendar_fn = calendar_fn if calendar_fn is not None else _default_calendar_fn
         self._sessions_cache: list[str] | None = None
 
     # ---- transient 재시도 -------------------------------------------------- #
@@ -123,14 +141,15 @@ class KrxBarProvider:
     def _completed_sessions(self) -> list[str]:
         """오늘 제외, 최신 완료 거래일들(오름차순, 최대 universe_window개).
 
-        레퍼런스 ticker by_date 인덱스 = 실제 거래일(주말/공휴일 자동 제외). 오늘(partial)은
-        today 이전만 남겨 제외. by_ticker를 캘린더 날짜로 직접 부르면 0봉 함정에 빠지므로 금지.
+        거래일 = KOSPI 지수 산출일(주말/공휴일 자동 제외·개별종목 정지 무관, Codex A-1-6).
+        오늘(partial)은 today 이전만 남겨 제외. by_ticker를 캘린더 날짜로 직접 부르면 0봉
+        함정에 빠지므로 금지(지수 캘린더가 준 거래일에만 호출).
         """
         if self._sessions_cache is not None:
             return self._sessions_cache
         start = (datetime.strptime(self._today, "%Y%m%d") - timedelta(days=self._calendar_lookback)).strftime("%Y%m%d")
-        cal = self._with_retry("calendar", lambda: self._history(start, self._today, self._reference))
-        sessions = [b.date for b in cal if b.date < self._today]  # 오늘 partial 제외
+        cal = self._with_retry("calendar", lambda: self._calendar_fn(start, self._today))
+        sessions = [d for d in cal if d < self._today]  # 오늘 partial 제외
         sessions = sessions[-self._universe_window:]
         self._sessions_cache = sessions
         return sessions

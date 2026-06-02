@@ -10,10 +10,12 @@ from common.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
+    CandidateSchemaError,
     DataQuality,
     EngineFamilyScores,
     KeyLevels,
     Provenance,
+    parse_candidate_file,
 )
 from common.utils.atomic_json import write_json
 from common.utils.logging import get_logger
@@ -24,6 +26,10 @@ from v3_discord.scanner.models import RankedCandidate
 log = get_logger(__name__)
 
 _GENERATOR = "v3_discord.scanner"
+
+
+class CandidateWriterError(RuntimeError):
+    """writer가 스키마-무효 파일을 만들려 함(writer/엔진 버그 — fail-loud)."""
 
 
 def write_candidate_file(
@@ -48,7 +54,16 @@ def write_candidate_file(
     """
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    items = [_to_candidate_item(r) for r in ranked[:top_n]]
+    # per-candidate quarantine(Codex): 비화이트리스트 값을 가진 후보는 그 후보만 skip(전체
+    # scan을 raise로 죽이지 않음)+log.error 표면화, 다음 ranked로 top_n을 채운다. 조용한 drop은
+    # 금지(activation/risk_flag drop이 게이트·리스크컨트롤을 약화시킴).
+    items: list[CandidateItem] = []
+    for r in ranked:
+        if len(items) >= top_n:
+            break
+        item = _to_candidate_item(r)
+        if item is not None:
+            items.append(item)
 
     if run_id is None:
         run_id = new_run_id()
@@ -73,7 +88,18 @@ def write_candidate_file(
 
     filename = f"{market}_{scan_mode}_{trading_date}.json"
     dest = output_dir / filename
-    write_json(dest, candidate_file.to_dict())
+
+    # 최종 self-validate(Codex): 쓰기 직전 스키마 round-trip. 실패 = writer/엔진 버그
+    # (quarantine를 빠져나온 무효값)이므로 조용히 쓰지 않고 hard-fail.
+    payload = candidate_file.to_dict()
+    try:
+        parse_candidate_file(payload)
+    except CandidateSchemaError as exc:
+        raise CandidateWriterError(
+            f"writer가 스키마-무효 candidate 파일을 생성: {exc}"
+        ) from exc
+
+    write_json(dest, payload)
 
     log.info(
         "candidate_file_written",
@@ -90,8 +116,25 @@ def write_candidate_file(
     return dest
 
 
-def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem:
+def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
     bar = ranked.scored.classified.scout.bar
+
+    # 화이트리스트 위반 검출 → 그 후보 quarantine(None 반환, 호출자가 skip+다음으로 채움).
+    # 조용히 필드만 떨구면 게이트(activation_required)·리스크컨트롤(risk_flags)이 침묵 약화됨.
+    invalid_playbooks = [p for p in ranked.allowed_playbooks if p not in PLAYBOOKS]
+    invalid_activation = [c for c in ranked.activation_conditions if c not in ACTIVATION_CONDITIONS]
+    invalid_risk_flags = [f for f in ranked.risk_flags if f not in RISK_FLAGS]
+    if invalid_playbooks or invalid_activation or invalid_risk_flags:
+        log.error(
+            "candidate_quarantined_invalid_whitelist",
+            extra={
+                "symbol": bar.symbol,
+                "invalid_playbooks": invalid_playbooks,
+                "invalid_activation": invalid_activation,
+                "invalid_risk_flags": invalid_risk_flags,
+            },
+        )
+        return None
 
     key_levels = KeyLevels(
         prior_high=ranked.key_levels.get("prior_high") or bar.prior_high,
@@ -117,11 +160,7 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem:
         playbook=efs.get("playbook", 0.0),
     )
 
-    # Filter to valid schema values only
-    valid_activation = [c for c in ranked.activation_conditions if c in ACTIVATION_CONDITIONS]
-    valid_risk_flags = [f for f in ranked.risk_flags if f in RISK_FLAGS]
-    valid_playbooks = [p for p in ranked.allowed_playbooks if p in PLAYBOOKS]
-
+    # 위 quarantine 가드를 통과 = 전부 화이트리스트 값(조용한 필터링 아님, 원본 그대로 기록).
     return CandidateItem(
         symbol=bar.symbol,
         rank=ranked.rank,
@@ -130,9 +169,9 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem:
         swing_context_score=ranked.swing_context_score,
         candidate_types=tuple(ranked.scored.classified.candidate_types),
         engine_family_scores=engine_family_scores,
-        allowed_playbooks=tuple(valid_playbooks),
+        allowed_playbooks=tuple(ranked.allowed_playbooks),
         key_levels=key_levels,
-        activation_required=tuple(valid_activation),
-        risk_flags=tuple(valid_risk_flags),
+        activation_required=tuple(ranked.activation_conditions),
+        risk_flags=tuple(ranked.risk_flags),
         engine_votes=tuple(ranked.engine_votes),
     )

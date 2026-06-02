@@ -175,3 +175,47 @@ class TestProvenanceStamp:
         prov = json.loads(path.read_text())["provenance"]
         forbidden = {"action", "buy", "sell", "order_side", "trade_eligible"}
         assert forbidden.isdisjoint(prov.keys())
+
+
+class TestWhitelistQuarantine:
+    """Codex #3: 비화이트리스트 값 후보는 quarantine(skip)+다음으로 채움. self-validate hard-fail."""
+
+    def test_invalid_playbook_quarantines_candidate(self, tmp_path):
+        good = _make_ranked("GOOD", 1)
+        bad = _make_ranked("BAD", 2)
+        bad.allowed_playbooks = ["NOT_A_REAL_PLAYBOOK"]  # 화이트리스트 위반
+        write_candidate_file([good, bad], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        symbols = {c["symbol"] for c in data["candidates"]}
+        assert "GOOD" in symbols
+        assert "BAD" not in symbols  # 조용한 drop 아닌 quarantine
+
+    def test_invalid_risk_flag_quarantines_candidate(self, tmp_path):
+        good = _make_ranked("GOOD", 1)
+        bad = _make_ranked("BAD", 2)
+        bad.risk_flags = ["made_up_flag"]  # risk control 침묵 약화 방지 → 후보 제외
+        write_candidate_file([good, bad], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        assert {c["symbol"] for c in data["candidates"]} == {"GOOD"}
+
+    def test_quarantine_fills_top_n_from_next_ranked(self, tmp_path):
+        r1 = _make_ranked("R1", 1)
+        r2 = _make_ranked("R2", 2)
+        r2.activation_conditions = ["bogus_condition"]  # quarantine
+        r3 = _make_ranked("R3", 3)
+        write_candidate_file([r1, r2, r3], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2)
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        # top_n=2: R2 quarantine → R1,R3로 채움
+        assert {c["symbol"] for c in data["candidates"]} == {"R1", "R3"}
+
+    def test_valid_whitelist_values_preserved(self, tmp_path):
+        r = _make_ranked("V", 1)
+        r.allowed_playbooks = ["SWING_BREAKOUT"]
+        r.activation_conditions = ["level_respect", "rvol_confirm"]
+        r.risk_flags = ["low_liquidity"]
+        write_candidate_file([r], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        data = json.loads((tmp_path / "KR_PREMARKET_2026-06-02.json").read_text())
+        c = data["candidates"][0]
+        assert c["allowed_playbooks"] == ["SWING_BREAKOUT"]
+        assert set(c["activation_required"]) == {"level_respect", "rvol_confirm"}
+        assert c["risk_flags"] == ["low_liquidity"]
