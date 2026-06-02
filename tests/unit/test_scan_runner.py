@@ -189,3 +189,58 @@ def test_run_scan_once_without_expected_bar_date_legacy_stale(tmp_path: Path):
         output_dir=tmp_path / "cand", reject_dir=tmp_path / "rej",
     )
     assert rep.data_quality == "STALE"
+
+
+# -- A-2-7: 뉴스 velocity provider 배선 ---------------------------------------
+
+from datetime import datetime, timedelta  # noqa: E402
+
+from v3_discord.scan_runner import build_news_provider  # noqa: E402
+from v3_discord.scanner.news_velocity import NewsArticleRow  # noqa: E402
+
+
+class _FakeNewsProvider:
+    """NOW_ISO 기준 최근 20건(1분 간격) → 3h 윈도우 default(threshold 5/h)서 surge."""
+
+    def get_articles(self, symbol: str):
+        base = datetime.fromisoformat(NOW_ISO)
+        return [NewsArticleRow(pub_date=base - timedelta(minutes=m)) for m in range(20)]
+
+
+def test_build_news_provider_returns_none_without_keys():
+    assert build_news_provider(Settings({}, "test")) is None
+
+
+def test_build_news_provider_with_keys():
+    from v3_discord.scanner.naver_news import NaverNewsProvider
+
+    p = build_news_provider(
+        Settings({"NAVER_CLIENT_ID": "x", "NAVER_CLIENT_SECRET": "y"}, "test")
+    )
+    assert isinstance(p, NaverNewsProvider)
+
+
+def test_run_scan_once_passes_news_provider_through(tmp_path: Path):
+    """news_provider/news_now 패스스루 → candidate engine_votes에 뉴스 태그."""
+    rep = run_scan_once(
+        _FakeProvider({"BIG": _bar("BIG")}),
+        market="KR", scan_mode="PREMARKET", trading_date=TDATE, now_iso=NOW_ISO,
+        output_dir=tmp_path / "c", reject_dir=tmp_path / "r",
+        news_provider=_FakeNewsProvider(),
+        news_now=datetime.fromisoformat(NOW_ISO),
+    )
+    data = read_json(rep.path)
+    assert "NEWS_VELOCITY_SURGE" in data["candidates"][0]["engine_votes"]
+
+
+def test_run_scan_once_no_news_now_skips_news(tmp_path: Path):
+    """news_provider 있어도 news_now 없으면 뉴스 omit(hidden-clock 금지)."""
+    rep = run_scan_once(
+        _FakeProvider({"BIG": _bar("BIG")}),
+        market="KR", scan_mode="PREMARKET", trading_date=TDATE, now_iso=NOW_ISO,
+        output_dir=tmp_path / "c", reject_dir=tmp_path / "r",
+        news_provider=_FakeNewsProvider(),
+        news_now=None,
+    )
+    data = read_json(rep.path)
+    assert "NEWS_VELOCITY_SURGE" not in data["candidates"][0]["engine_votes"]

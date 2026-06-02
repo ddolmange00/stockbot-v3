@@ -245,3 +245,112 @@ def test_enrich_news_no_surge_returns_empty():
     provider = _MockNewsProvider([_article(10)])
     votes = enrich_news("005930", NOW, news_provider=provider, news_params=params)
     assert votes == []
+
+
+# ---------------------------------------------------------------------------
+# NaverNewsProvider (라이브 어댑터, ticker→name→search, fail-soft)
+# ---------------------------------------------------------------------------
+
+def test_provider_resolves_name_and_searches():
+    """티커 → 종목명 변환 후 그 종목명으로 검색."""
+    from v3_discord.scanner.naver_news import NaverNewsProvider
+
+    captured = {}
+
+    def fetch(url, params, headers):
+        captured["query"] = params["query"]
+        return {"items": [{"title": "t", "pubDate": "Tue, 02 Jun 2026 22:00:00 +0900"}]}
+
+    provider = NaverNewsProvider(
+        "id", "sec",
+        ticker_name_fn=lambda t: "삼성전자" if t == "005930" else "?",
+        fetch_fn=fetch,
+    )
+    arts = provider.get_articles("005930")
+    assert captured["query"] == "삼성전자"  # 티커 아닌 종목명으로 검색
+    assert len(arts) == 1
+
+
+def test_provider_caches_name_lookup():
+    """같은 티커 2회 → ticker_name_fn 1회만 호출(캐시)."""
+    from v3_discord.scanner.naver_news import NaverNewsProvider
+
+    calls = []
+
+    def name_fn(t):
+        calls.append(t)
+        return "삼성전자"
+
+    provider = NaverNewsProvider(
+        "id", "sec", ticker_name_fn=name_fn, fetch_fn=lambda u, p, h: {"items": []}
+    )
+    provider.get_articles("005930")
+    provider.get_articles("005930")
+    assert calls == ["005930"]  # 1회만
+
+
+def test_provider_name_lookup_failure_returns_empty():
+    """종목명 조회 예외 → [](fail-soft, 스캔 보호)."""
+    from v3_discord.scanner.naver_news import NaverNewsProvider
+
+    def boom(t):
+        raise RuntimeError("krx down")
+
+    provider = NaverNewsProvider(
+        "id", "sec", ticker_name_fn=boom, fetch_fn=lambda u, p, h: {"items": []}
+    )
+    assert provider.get_articles("005930") == []
+
+
+def test_provider_empty_name_returns_empty():
+    """종목명이 빈/None → [](검색 skip)."""
+    from v3_discord.scanner.naver_news import NaverNewsProvider
+
+    provider = NaverNewsProvider(
+        "id", "sec", ticker_name_fn=lambda t: "", fetch_fn=lambda u, p, h: {"items": []}
+    )
+    assert provider.get_articles("999999") == []
+
+
+def test_provider_non_str_name_returns_empty():
+    """종목명 조회가 str 아닌 truthiness-ambiguous 객체 반환 → [](크래시 금지).
+
+    라이브 실측: pykrx get_market_ticker_name이 미존재 티커에 빈 DataFrame을 반환 →
+    `not <DataFrame>`은 ValueError(ambiguous). isinstance 우선 체크로 fail-soft 보장.
+    """
+    import pandas as pd
+
+    from v3_discord.scanner.naver_news import NaverNewsProvider
+
+    provider = NaverNewsProvider(
+        "id", "sec",
+        ticker_name_fn=lambda t: pd.DataFrame(),  # str 아님, truthiness ambiguous
+        fetch_fn=lambda u, p, h: {"items": []},
+    )
+    assert provider.get_articles("999999") == []
+
+
+def test_provider_fetch_failure_returns_empty():
+    """뉴스 fetch 예외(NaverNewsError) → [](fail-soft)."""
+    from v3_discord.scanner.naver_news import NaverNewsError, NaverNewsProvider
+
+    def bad_fetch(url, params, headers):
+        raise NaverNewsError("rate limited")
+
+    provider = NaverNewsProvider(
+        "id", "sec", ticker_name_fn=lambda t: "삼성전자", fetch_fn=bad_fetch
+    )
+    assert provider.get_articles("005930") == []
+
+
+def test_provider_unexpected_fetch_exception_returns_empty():
+    """예상외 예외(NaverNewsError 아님)도 [](fail-soft 계약: 스캔 보호)."""
+    from v3_discord.scanner.naver_news import NaverNewsProvider
+
+    def boom_fetch(url, params, headers):
+        raise ValueError("unexpected parse failure")
+
+    provider = NaverNewsProvider(
+        "id", "sec", ticker_name_fn=lambda t: "삼성전자", fetch_fn=boom_fetch
+    )
+    assert provider.get_articles("005930") == []

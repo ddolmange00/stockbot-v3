@@ -14,7 +14,7 @@ probe 확정(2026-06-02, 삼성전자 005930):
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -23,6 +23,9 @@ from v3_discord.scanner.news_velocity import NewsArticleRow
 log = logging.getLogger(__name__)
 
 _NEWS_URL = "https://openapi.naver.com/v1/search/news.json"
+
+# fetch_fn seam 타입(테스트 격리). (url, params, headers) → raw JSON dict.
+FetchFn = Callable[[str, dict[str, Any], dict[str, str]], dict[str, Any]]
 
 
 class NaverNewsParseError(Exception):
@@ -106,3 +109,89 @@ def fetch_naver_news(
     if not isinstance(items, list):
         raise NaverNewsParseError(f"items must be list, got {type(items).__name__}")
     return parse_news_articles(items)
+
+
+class NaverNewsProvider:
+    """NewsVelocityProvider 라이브 구현 — 티커→종목명→Naver News 검색.
+
+    펀넬은 티커(005930)만 들고 다니나 Naver News는 종목명("삼성전자")으로 검색해야
+    의미있는 결과가 나온다(티커 검색=거의 0건, 라이브 확인). 따라서 어댑터가 티커를
+    종목명으로 변환(ticker_name_fn, 캐시) 후 검색.
+
+    **fail-soft 계약**: 종목명 조회 실패·뉴스 fetch 실패(rate-limit/네트워크 transient)는
+    예외를 삼키고 [] 반환 — 전체 스캔(candidate 생산)을 죽이지 않는다(high-recall 보호).
+    빈 결과 → enrich_news가 velocity 0 → 태그 omit(data-honest). 즉 뉴스 장애가 랭킹·
+    candidate에 영향 주지 않는다(family_scores 비움과 동일 격리 원칙).
+
+    ⚠️ 종목명 검색은 노이즈를 포함할 수 있다(시황 기사에 언급된 대형주, 동명 회사 등).
+    예측력은 reject_tracker forward verdict로 측정 — family_scores 비워 측정 전 랭킹 무영향.
+
+    ticker_name_fn: 티커→종목명(기본 lazy pykrx get_market_ticker_name). 테스트 주입형.
+    fetch_fn: fetch_naver_news로 위임(무네트워크 테스트).
+    """
+
+    def __init__(
+        self,
+        client_id: str,
+        client_secret: str,
+        *,
+        display: int = 100,
+        ticker_name_fn: Callable[[str], str] | None = None,
+        fetch_fn: FetchFn | None = None,
+    ) -> None:
+        self._client_id = client_id
+        self._client_secret = client_secret
+        self._display = display
+        self._ticker_name_fn = ticker_name_fn
+        self._fetch_fn = fetch_fn
+        self._name_cache: dict[str, str | None] = {}
+
+    def _resolve_name(self, symbol: str) -> str | None:
+        """티커 → 종목명(캐시). 조회 실패/빈 결과 → None(캐시).
+
+        pykrx import + 조회 호출 전체를 try로 감싼다(fail-soft): pykrx import 자체가
+        실패하거나(예: 환경 의존), 조회가 예외를 던져도 None으로 강등 — 스캔은 계속.
+        """
+        if symbol in self._name_cache:
+            return self._name_cache[symbol]
+        name: str | None
+        try:
+            fn = self._ticker_name_fn
+            if fn is None:
+                from pykrx import stock
+                fn = stock.get_market_ticker_name
+            raw = fn(symbol)
+        except Exception as exc:
+            log.warning("naver_news: ticker name lookup failed for %s: %s", symbol, exc)
+            raw = None
+        # isinstance를 truthiness보다 먼저: pykrx get_market_ticker_name은 미존재 티커에
+        # 예외가 아니라 빈 DataFrame을 반환(라이브 실측) → `not <DataFrame>`은 ambiguous
+        # ValueError. str이 아니면 즉시 None(빈 문자열 포함). 이 순서가 fail-soft 보장.
+        if not isinstance(raw, str) or not raw:
+            name = None
+        else:
+            name = raw
+        self._name_cache[symbol] = name
+        return name
+
+    def get_articles(self, symbol: str) -> Sequence[NewsArticleRow]:
+        """티커의 종목명으로 최근 뉴스 조회. 실패 시 [](fail-soft).
+
+        뉴스 장애(rate-limit/네트워크/파서/예상외)는 스캔(candidate 생산)을 죽이면
+        안 된다(high-recall 보호) → broad Exception을 삼키고 []. BaseException
+        (KeyboardInterrupt/SystemExit)은 전파. 로그엔 symbol/name/exc만(키 미포함).
+        """
+        name = self._resolve_name(symbol)
+        if not name:
+            return []
+        try:
+            return fetch_naver_news(
+                name,
+                client_id=self._client_id,
+                client_secret=self._client_secret,
+                display=self._display,
+                fetch_fn=self._fetch_fn,
+            )
+        except Exception as exc:
+            log.warning("naver_news: fetch failed for %s(%s): %s", symbol, name, exc)
+            return []

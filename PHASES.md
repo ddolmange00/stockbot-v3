@@ -58,7 +58,7 @@
     - [ ] **Track2 forward verdict 소비자 필수 가드(Codex, 구현 시)**: ① `RejectRecord.from_dict` 추가 시 `reject_context.git_sha==expected ∧ selection_policy==expected ∧ git_sha≠"unknown"` 없으면 **fail-closed 제외**(오염 cohort 차단). ② same-day rerun append는 `(scan_id, symbol)` group/dedup(scan_id 이미 각인). ③ accepted baseline을 run별로 재구성하려면 candidate overwrite 의존 금지 → run_id별 accepted snapshot 별도 영속. ④ `append_jsonl` lock-free → launchd one-shot 단독 가정(수동 재실행과 스케줄 겹침 금지, 운영 주의).
 - [ ] A-2-5 L4 SPECIALIST: ORB / VWAP Reclaim (intraday — 분봉 provider 의존, A-1-3 후)
 - [ ] A-2-6 L5 Confluence 메타(specialist cross-validation → family_score_aggregator)
-- [ ] A-2-7 DART/BOK/Naver soft context 어댑터 3종(`krx_investor_flow` 패턴: 순수 시그널+어댑터+thin wrapper)
+- [~] A-2-7 DART/BOK/Naver soft context 어댑터 3종(`krx_investor_flow` 패턴: 순수 시그널+어댑터+thin wrapper). **Naver 뉴스 velocity ✅ 라이브 배선 완료(2026-06-02)**: `news_velocity.py`+`naver_news.py`(NaverNewsProvider: 티커→종목명[pykrx get_market_ticker_name 캐시]→뉴스검색, fail-soft)+`scan_runner.build_news_provider`(NAVER 키 있으면 주입·없으면 omit)+`discord.env` 키. 라이브 e2e(삼성전자 56건/3h surge·빙그레 1건 정상·없는티커 fail-soft). family_scores 비움=랭킹 무영향(forward verdict 측정 후 가중). Codex High 2건 수정(pykrx import fail-soft·broad except). **잔여**: DART(재무)·BOK(매크로) 어댑터 2종.
 - [ ] A-2-8 family score 가중 **calibration**(reject_tracker forward verdict 누적 후, 매직넘버 금지·원칙 G)
 - ⚠️ 각 specialist fixture 50건+(정상/경계/이상)가 코드보다 비쌈 — 작업량에 fixture 포함
 

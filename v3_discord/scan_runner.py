@@ -17,6 +17,7 @@ NotImplementedError로 fail-loud — 데이터 없는 빈 스캔 자동화는 da
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from pathlib import Path
 
 from common.utils.atomic_json import append_jsonl
@@ -26,6 +27,7 @@ from common.utils.provenance import new_run_id
 from common.utils.time_utils import market_trading_date, utc_now_iso
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
 from v3_discord.scanner.krx_session import authenticate_krx
+from v3_discord.scanner.naver_news import NaverNewsProvider
 from v3_discord.scanner.reject_tracker.models import RejectRecord
 from v3_discord.scanner.scan_orchestrator import (
     BarProvider,
@@ -35,6 +37,7 @@ from v3_discord.scanner.scan_orchestrator import (
     run_scan,
 )
 from v3_discord.scanner.signal_enrichment import (
+    NewsVelocityProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
 )
@@ -64,6 +67,20 @@ def build_live_provider(settings: Settings, market: str = "KR") -> KrxBarProvide
     return KrxBarProvider(market)
 
 
+def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
+    """NAVER 키가 있으면 라이브 NaverNewsProvider, 없으면 None(뉴스 태그 omit).
+
+    키 부재 = data-honest omit(스캔은 정상, 뉴스 soft 태그만 빠짐). 키 누출 위험 없음
+    (분석 키, KIS-scope 아님 — DiscordEnvGuard 허용). 미설정도 정상 운영(원칙 D: dangling
+    아님 — provider None이면 enrich_news 자체가 omit).
+    """
+    cid = settings.get("NAVER_CLIENT_ID", "")
+    sec = settings.get("NAVER_CLIENT_SECRET", "")
+    if not cid or not sec:
+        return None
+    return NaverNewsProvider(cid, sec)
+
+
 def run_scan_once(
     provider: BarProvider,
     *,
@@ -79,6 +96,8 @@ def run_scan_once(
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
     expected_bar_date: str | None = None,
+    news_provider: NewsVelocityProvider | None = None,
+    news_now: datetime | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -110,6 +129,8 @@ def run_scan_once(
         short_provider=short_provider,
         daily_history_provider=daily_history_provider,
         expected_bar_date=expected_bar_date,
+        news_provider=news_provider,
+        news_now=news_now,
     )
     log.info(
         "scan_runner_done",
@@ -161,6 +182,10 @@ def main(argv: list[str] | None = None) -> int:
 
     # 라이브 KRX provider(BarProvider + DailyHistoryProvider). authed 세션 설치 포함.
     provider = build_live_provider(settings, market)
+    # NAVER 키 있으면 뉴스 velocity soft 태그(없으면 None=omit). news_now=스캔 시각
+    # (now_iso는 tz-aware ISO → fromisoformat로 tz-aware datetime, velocity 윈도우 기준점).
+    news_provider = build_news_provider(settings)
+    news_now = datetime.fromisoformat(now_iso) if news_provider is not None else None
     run_scan_once(
         provider,
         market=market,
@@ -173,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         run_id=run_id,
         daily_history_provider=provider,           # 동일 provider가 일봉 history도 공급
         expected_bar_date=provider.latest_completed_date,  # 최신 완료 세션(주말 STALE 방지)
+        news_provider=news_provider,
+        news_now=news_now,
     )
     return 0
 
