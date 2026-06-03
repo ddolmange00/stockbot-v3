@@ -255,6 +255,10 @@ def test_rank_quota_reject_chain_full_pass(tmp_path: Path):
     for g in (Gate.UNIVERSE_FILTER, Gate.DATA_QUALITY, Gate.SCOUT_SCORE,
               Gate.CLASSIFIER, Gate.SPECIALIST):
         assert g in quota[0].passed_gates
+    # SCAN-9: quota-cut reject가 종가강도 수치를 snapshot에 싣는다(forward verdict 측정 재료).
+    snap = quota[0].soft_score_snapshot
+    assert "close_range_position" in snap and "range_expansion_atr" in snap
+    assert snap["close_range_position"] == round((10000.0 - 9800.0) / 300.0, 4)
 
 
 def test_baseline_attached_to_rejects(tmp_path: Path):

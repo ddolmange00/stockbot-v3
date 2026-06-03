@@ -35,6 +35,7 @@ from v3_discord.scanner.candidate_ranker import SELECTION_POLICY, rank
 from v3_discord.scanner.candidate_type_classifier import classify
 from v3_discord.scanner.candidate_writer import write_candidate_file
 from v3_discord.scanner.cheap_scout_runner import run_scout
+from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.data_quality_gate import check_quality
 from v3_discord.scanner.engine_router import route
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
@@ -361,6 +362,18 @@ def _collect_reject_records(
     #    forward verdict가 "scout 성능"이 아닌 "임의 quota 정책 성능"을 재게 됨, Codex).
     for rc in ranked[top_n:]:
         scout = rc.scored.classified.scout
+        snapshot = {
+            "scout_score": scout.scout_score,
+            "rvol_score": scout.rvol_score,
+            "level_proximity_score": scout.level_proximity_score,
+        }
+        # SCAN-9 종가강도를 quota-cut reject에 실어 forward verdict가 "강하게 마감했는데 quota로
+        # 거른 종목이 실제 익일 움직였나"를 측정 가능케 한다(측정후가중 루프 완성, Codex MEDIUM-2).
+        # 신호 부재(레인지/ATR 없음)는 omit(날조 금지, soft_score_snapshot은 dict[str,float]).
+        cs = compute_close_strength(scout.bar)
+        if cs is not None:
+            snapshot["close_range_position"] = cs.close_range_position
+            snapshot["range_expansion_atr"] = cs.range_expansion_atr
         emit(
             scout.bar,
             lambda r: r.passed(Gate.UNIVERSE_FILTER)
@@ -369,11 +382,7 @@ def _collect_reject_records(
             .passed(Gate.CLASSIFIER)
             .passed(Gate.SPECIALIST)
             .blocked(Gate.RANK_QUOTA, "outside top_n"),
-            snapshot={
-                "scout_score": scout.scout_score,
-                "rvol_score": scout.rvol_score,
-                "level_proximity_score": scout.level_proximity_score,
-            },
+            snapshot=snapshot,
         )
 
     return records
