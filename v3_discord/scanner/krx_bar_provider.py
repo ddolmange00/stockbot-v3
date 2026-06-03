@@ -86,6 +86,10 @@ class KrxBarProvider:
     """라이브 KRX 일봉 provider. authed KRX 세션 선행(krx_session.authenticate_krx)."""
 
     name = "krx"
+    # SCAN-2 capability advertisement: 완료 일봉 universe + 종목별 일봉 history만 제공.
+    # 분봉(minute_bars)·NXT 시세(nxt_quote)는 미제공 → INTRADAY_HOT/NXT profile은
+    # ScanProfile 게이트에서 fail-loud(SCAN-6/SCAN-4·5에서 배선).
+    capabilities = frozenset({"daily_bars", "daily_history"})
 
     def __init__(
         self,

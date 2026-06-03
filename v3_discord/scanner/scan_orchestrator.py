@@ -70,9 +70,13 @@ class BarProvider(Protocol):
     """universe bar 데이터소스 seam.
 
     라이브 KIS 어댑터(월요일)·fake/test 공급자가 구현. name은 provenance/품질 스탬프용.
+    capabilities는 SCAN-2 ScanProfile 게이팅용(advertise하는 데이터 능력 집합:
+    daily_bars/daily_history/minute_bars/nxt_quote). 게이팅은 라이브 dispatch 경로에서만
+    읽으므로(run_scan은 미참조) capabilities 없는 fake/test 공급자도 run_scan 직접호출엔 무영향.
     """
 
     name: str
+    capabilities: frozenset[str]
 
     def get_universe_bars(self, market: str, trading_date: str) -> dict[str, BarData]:
         ...
@@ -119,6 +123,7 @@ def run_scan(
     top_n: int = 10,
     run_id: str | None = None,
     expires_hours_from_open: float = 7.0,
+    scan_profile: str | None = None,
     now_iso: str | None = None,
     reject_sink: RejectSink | None = None,
     supply_provider: SupplyFlowProvider | None = None,
@@ -214,6 +219,7 @@ def run_scan(
             top_n=top_n,
             market=market,
             scan_mode=scan_mode,
+            scan_profile=scan_profile,
             scan_id=run_id,
             now_iso=now_iso,
             baseline=baseline,
@@ -276,6 +282,7 @@ def _collect_reject_records(
     top_n: int,
     market: str,
     scan_mode: str,
+    scan_profile: str | None,
     scan_id: str,
     now_iso: str,
     baseline: UniverseBaseline,
@@ -314,6 +321,10 @@ def _collect_reject_records(
                     "selection_policy": SELECTION_POLICY,
                     "git_sha": git_sha,
                     "scan_mode": scan_mode,
+                    # scan_profile 각인 → Track2 cohort를 profile별로 분리(NXT_PRE vs
+                    # PREMARKET_DAILY가 같은 legacy "PREMARKET"이어도 구분). 미주입(레거시
+                    # 호출)은 legacy scan_mode로 폴백(기존 reject 호환).
+                    "scan_profile": scan_profile if scan_profile is not None else scan_mode,
                 },
                 universe_baseline=baseline,
             )

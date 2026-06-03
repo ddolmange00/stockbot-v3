@@ -48,6 +48,7 @@ class FakeProvider:
     """BarProvider seam 구현(테스트용)."""
 
     name = "fake"
+    capabilities = frozenset({"daily_bars", "daily_history"})  # SCAN-2 Protocol
 
     def __init__(self, bars: dict[str, BarData]) -> None:
         self._bars = bars

@@ -1,0 +1,115 @@
+"""ScanProfile 실행 정책 + capability 게이팅 테스트 (SCAN-2).
+
+정책 테이블 정합·legacy 라벨 매핑·capability fail-loud(미배선 데이터 profile 거부)·
+시각→active 정책 위임을 검증. 전부 순수(외부의존 0).
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from common.market_data.market_session import ScanProfile
+from v3_discord.scanner.scan_profile import (
+    CAP_DAILY_BARS,
+    CAP_DAILY_HISTORY,
+    ScanProfileUnavailable,
+    ensure_runnable,
+    policy_for,
+    resolve_active_policy,
+)
+
+_KST = ZoneInfo("Asia/Seoul")
+_KRX_DAILY = frozenset({CAP_DAILY_BARS, CAP_DAILY_HISTORY})  # KrxBarProvider가 advertise
+
+
+def _kst(y, m, d, hh, mm=0) -> datetime:
+    return datetime(y, m, d, hh, mm, tzinfo=_KST)
+
+
+# --------------------------------------------------------------------------- #
+# 정책 테이블 정합
+# --------------------------------------------------------------------------- #
+
+def test_every_profile_has_a_policy():
+    for p in ScanProfile:
+        pol = policy_for(p)
+        assert pol.profile is p
+
+
+def test_legacy_scan_mode_mapping():
+    # candidate.v1 SCAN_MODES = {PREMARKET, INTRADAY, CLOSE}로 접힘.
+    assert policy_for(ScanProfile.PREMARKET_DAILY).legacy_scan_mode == "PREMARKET"
+    assert policy_for(ScanProfile.NXT_PRE).legacy_scan_mode == "PREMARKET"
+    assert policy_for(ScanProfile.INTRADAY_HOT).legacy_scan_mode == "INTRADAY"
+    assert policy_for(ScanProfile.CLOSE_REVIEW).legacy_scan_mode == "CLOSE"
+    assert policy_for(ScanProfile.NXT_AFTER).legacy_scan_mode == "CLOSE"
+    assert policy_for(ScanProfile.OFF).legacy_scan_mode == ""
+
+
+def test_close_review_expiry_longer_than_premarket():
+    # CLOSE_REVIEW는 애프터마켓 리뷰 윈도우(20:00 KST)까지 커버 → premarket(16:00)보다 길다.
+    assert (
+        policy_for(ScanProfile.CLOSE_REVIEW).expires_hours_from_open
+        > policy_for(ScanProfile.PREMARKET_DAILY).expires_hours_from_open
+    )
+
+
+# --------------------------------------------------------------------------- #
+# capability 게이팅
+# --------------------------------------------------------------------------- #
+
+def test_daily_profiles_runnable_with_krx_capabilities():
+    ensure_runnable(policy_for(ScanProfile.PREMARKET_DAILY), _KRX_DAILY)  # no raise
+    ensure_runnable(policy_for(ScanProfile.CLOSE_REVIEW), _KRX_DAILY)     # no raise
+
+
+def test_intraday_hot_fails_loud_without_minute_bars():
+    with pytest.raises(ScanProfileUnavailable) as exc:
+        ensure_runnable(policy_for(ScanProfile.INTRADAY_HOT), _KRX_DAILY)
+    assert "minute_bars" in str(exc.value)
+
+
+def test_nxt_profiles_fail_loud_without_nxt_quote():
+    for p in (ScanProfile.NXT_PRE, ScanProfile.NXT_AFTER):
+        with pytest.raises(ScanProfileUnavailable) as exc:
+            ensure_runnable(policy_for(p), _KRX_DAILY)
+        assert "nxt_quote" in str(exc.value)
+
+
+def test_off_profile_not_runnable():
+    with pytest.raises(ScanProfileUnavailable):
+        ensure_runnable(policy_for(ScanProfile.OFF), _KRX_DAILY)
+
+
+def test_intraday_runnable_when_minute_bars_advertised():
+    # 미래 분봉 provider가 minute_bars를 advertise하면 통과해야 한다(게이트가 능력 기반).
+    caps = frozenset({"minute_bars"})
+    ensure_runnable(policy_for(ScanProfile.INTRADAY_HOT), caps)  # no raise
+
+
+# --------------------------------------------------------------------------- #
+# 시각 → active 정책 (resolve_scan_profile 위임)
+# --------------------------------------------------------------------------- #
+
+def test_resolve_active_policy_premarket_window():
+    # 08:50-09:00 PRE_OPEN → PREMARKET_DAILY
+    pol = resolve_active_policy(_kst(2026, 6, 5, 8, 55), is_trading_day=True)
+    assert pol.profile is ScanProfile.PREMARKET_DAILY
+
+
+def test_resolve_active_policy_continuous_is_intraday():
+    pol = resolve_active_policy(_kst(2026, 6, 5, 11, 0), is_trading_day=True)
+    assert pol.profile is ScanProfile.INTRADAY_HOT
+
+
+def test_resolve_active_policy_post_close_is_close_review():
+    pol = resolve_active_policy(_kst(2026, 6, 5, 15, 35), is_trading_day=True)
+    assert pol.profile is ScanProfile.CLOSE_REVIEW
+
+
+def test_resolve_active_policy_non_trading_day_is_off():
+    pol = resolve_active_policy(_kst(2026, 6, 5, 11, 0), is_trading_day=False)
+    assert pol.profile is ScanProfile.OFF
+    assert pol.runnable is False

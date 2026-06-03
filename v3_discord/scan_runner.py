@@ -22,6 +22,7 @@ from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from common.market_data.market_session import ScanProfile
 from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import DiscordEnvGuard, Settings, load_env
 from common.utils.logging import configure_logging, get_logger
@@ -42,6 +43,11 @@ from v3_discord.scanner.scan_orchestrator import (
     RejectSink,
     ScanReport,
     run_scan,
+)
+from v3_discord.scanner.scan_profile import (
+    ScanProfilePolicy,
+    ensure_runnable,
+    policy_for,
 )
 from v3_discord.scanner.signal_enrichment import (
     NewsVelocityProvider,
@@ -101,6 +107,8 @@ def run_scan_once(
     reject_dir: str | Path,
     top_n: int = 10,
     run_id: str | None = None,
+    expires_hours_from_open: float = 7.0,
+    scan_profile: str | None = None,
     supply_provider: SupplyFlowProvider | None = None,
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
@@ -132,6 +140,8 @@ def run_scan_once(
         output_dir,
         top_n=top_n,
         run_id=run_id,
+        expires_hours_from_open=expires_hours_from_open,
+        scan_profile=scan_profile,
         now_iso=now_iso,
         reject_sink=build_jsonl_reject_sink(reject_path),
         supply_provider=supply_provider,
@@ -159,7 +169,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="v3_discord 장전 스캔 1회 실행")
     parser.add_argument("--env-file", required=True, help="Path to discord.env")
     parser.add_argument("--market", default="KR")
-    parser.add_argument("--scan-mode", default="PREMARKET")
+    parser.add_argument("--scan-mode", default="PREMARKET", help="(legacy) candidate.v1 scan_mode")
+    parser.add_argument(
+        "--profile",
+        default="premarket_daily",
+        choices=[str(p) for p in ScanProfile],
+        help="ScanProfile (SCAN-2). 스케줄은 명시 profile 사용(시각 auto-resolve 금지). "
+        "premarket_daily/close_review만 현재 실행 가능(나머지는 capability fail-loud).",
+    )
     parser.add_argument("--top-n", type=int, default=10)
     parser.add_argument("--log-json", action="store_true")
     return parser.parse_args(argv)
@@ -186,11 +203,18 @@ def execute_live_scan(
     *,
     market: str = "KR",
     scan_mode: str = "PREMARKET",
+    profile: ScanProfile | None = None,
     top_n: int = 10,
     capture_rejects: bool = True,
     now_iso: str | None = None,
 ) -> ScanReport:
-    """라이브 KRX provider 조립 + 1회 스캔. launchd main()과 봇 /scan refresh가 공유.
+    """라이브 KRX provider 조립 + 1회 스캔. launchd main()·봇 /scan refresh가 공유.
+
+    SCAN-2 profile(additive): profile 주입 시 provider 조립 후 `ensure_runnable`로 capability
+    게이트 — KRX provider는 daily_bars만 advertise하므로 PREMARKET_DAILY/CLOSE_REVIEW만 통과,
+    INTRADAY_HOT/NXT_*는 ScanProfileUnavailable로 fail-loud(빈 스캔 날조 금지, 원칙 D). 통과 시
+    policy의 legacy_scan_mode(candidate.v1)·만료·profile 식별자를 펀넬에 주입. profile 미주입
+    (legacy /scan 경로): scan_mode 문자열 그대로·게이트 없음·기본 만료(기존 호환, 무회귀).
 
     capture_rejects=True(launchd 스케줄): reject jsonl 영속(Track2 forward verdict 데이터).
     False(on-demand /scan): candidate만 생산, reject_sink 생략 → reject 영속 안 함. 같은 날
@@ -204,6 +228,17 @@ def execute_live_scan(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     provider = build_live_provider(settings, market)
+
+    scan_profile: str | None = None
+    expires = 7.0  # legacy 기본(profile 미주입 시)
+    if profile is not None:
+        policy: ScanProfilePolicy = policy_for(profile)
+        # capability 게이트: 미배선 데이터(분봉/NXT)로 가는 profile은 여기서 fail-loud.
+        ensure_runnable(policy, provider.capabilities)
+        scan_mode = policy.legacy_scan_mode
+        scan_profile = str(policy.profile)
+        expires = policy.expires_hours_from_open
+
     news_provider = build_news_provider(settings)
     news_now = datetime.fromisoformat(now_iso) if news_provider is not None else None
 
@@ -219,6 +254,8 @@ def execute_live_scan(
             reject_dir=reject_dir,
             top_n=top_n,
             run_id=run_id,
+            expires_hours_from_open=expires,
+            scan_profile=scan_profile,
             daily_history_provider=provider,
             expected_bar_date=provider.latest_completed_date,
             news_provider=news_provider,
@@ -233,6 +270,8 @@ def execute_live_scan(
         output_dir,
         top_n=top_n,
         run_id=run_id,
+        expires_hours_from_open=expires,
+        scan_profile=scan_profile,
         now_iso=now_iso,
         reject_sink=None,
         daily_history_provider=provider,
@@ -253,14 +292,18 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     configure_logging(level="INFO", json_output=args.log_json)
+    profile = ScanProfile(args.profile)
     log.info(
         "scan_runner booting",
-        extra={"market": args.market, "scan_mode": args.scan_mode},
+        extra={"market": args.market, "profile": str(profile)},
     )
+    # 스케줄은 명시 profile 사용(시각 auto-resolve 금지). 08:30 launchd가 NXT_PRE(08:00-08:50)로
+    # 잘못 떨어져 nxt_quote 미배선 fail-loud 되는 것을 방지(GPT structure 지적). premarket_daily는
+    # daily_bars만 요구 → KRX provider로 통과.
     execute_live_scan(
         settings,
         market=args.market,
-        scan_mode=args.scan_mode,
+        profile=profile,
         top_n=args.top_n,
         capture_rejects=True,  # launchd 스케줄 = Track2 reject 데이터 영속
     )
