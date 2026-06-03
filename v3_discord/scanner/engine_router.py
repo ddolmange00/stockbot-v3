@@ -28,6 +28,8 @@ _DAILY_STRUCTURE_ENGINES = [
     "vcp_engine",
     "oversold_reversal_engine",
     "gapdown_reclaim_engine",
+    "momentum_breakout_engine",
+    "pocket_pivot_engine",
 ]
 
 

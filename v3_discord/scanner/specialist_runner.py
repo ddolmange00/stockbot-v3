@@ -17,7 +17,9 @@ from collections.abc import Callable
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.adapters import (
     gapdown_reclaim_engine,
+    momentum_breakout_engine,
     oversold_reversal_engine,
+    pocket_pivot_engine,
     vcp_engine,
 )
 
@@ -100,5 +102,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "vcp_engine": vcp_engine,
     "oversold_reversal_engine": oversold_reversal_engine,
     "gapdown_reclaim_engine": gapdown_reclaim_engine,
-    # orb/vwap/momentum/swing/gap/event = 미등록 → _not_implemented_engine (Stage-2서 실구현).
+    "momentum_breakout_engine": momentum_breakout_engine,
+    "pocket_pivot_engine": pocket_pivot_engine,
+    # orb/vwap/swing/gap/event = 미등록 → _not_implemented_engine (Stage-2서 실구현).
 }

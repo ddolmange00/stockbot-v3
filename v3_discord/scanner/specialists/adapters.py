@@ -23,6 +23,10 @@ from __future__ import annotations
 
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.gapdown import detect_gapdown_reclaim
+from v3_discord.scanner.specialists.momentum import (
+    detect_52w_breakout,
+    detect_pocket_pivot,
+)
 from v3_discord.scanner.specialists.oversold import detect_oversold_reversal
 from v3_discord.scanner.specialists.vcp import detect_vcp
 
@@ -133,4 +137,55 @@ def gapdown_reclaim_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         activation_conditions=["rvol_confirm"],
         risk_flags=[],
         allowed_playbooks=["EVENT_GAP_FILL"],
+    )
+
+
+def momentum_breakout_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """52주 신고가 돌파 디텍터 → vote. resistance=52주 고가(돌파 ref). SWING_BREAKOUT."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("momentum_breakout_engine", "MOMENTUM_52W", "NO_DAILY_HISTORY")
+    result = detect_52w_breakout(hist)
+    if result is None:
+        return _not_evaluated("momentum_breakout_engine", "MOMENTUM_52W", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_breakout:
+        return _evaluated_false("momentum_breakout_engine", "MOMENTUM_52W")
+
+    key_levels: dict[str, float] = {}
+    if result.high_52w > 0:
+        key_levels["resistance"] = result.high_52w
+    return SpecialistVote(
+        engine_name="momentum_breakout_engine",
+        family_scores={},
+        votes=["MOMENTUM_52W_BREAKOUT_DETECTED"],
+        key_levels=key_levels,
+        activation_conditions=["level_respect", "rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"],
+    )
+
+
+def pocket_pivot_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """포켓 피벗 디텍터 → vote. 상승추세 내 매집 재개(O'Neil) → SWING_TREND_FOLLOW.
+
+    clean한 돌파 레벨이 없는 추세-내 진입이라 key_levels는 비운다(gapdown 선례 — level 날조 금지).
+    거래량이 신호의 핵심이므로 activation은 rvol_confirm.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("pocket_pivot_engine", "POCKET_PIVOT", "NO_DAILY_HISTORY")
+    result = detect_pocket_pivot(hist)
+    if result is None:
+        return _not_evaluated("pocket_pivot_engine", "POCKET_PIVOT", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_pocket_pivot:
+        return _evaluated_false("pocket_pivot_engine", "POCKET_PIVOT")
+
+    return SpecialistVote(
+        engine_name="pocket_pivot_engine",
+        family_scores={},
+        votes=["POCKET_PIVOT_DETECTED"],
+        key_levels={},
+        activation_conditions=["rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_TREND_FOLLOW"],
     )
