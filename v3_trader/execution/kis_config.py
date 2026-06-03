@@ -44,6 +44,7 @@ class TrIds:
     balance: str         # inquire-balance (주식잔고)
     daily_chart: str     # inquire-daily-itemchartprice (일봉 OHLCV — ATR/RVOL baseline)
     minute_chart: str    # inquire-time-itemchartprice (분봉 OHLCV — forward verdict / ORB·VWAP)
+    index_chart: str     # inquire-daily-indexchartprice (지수 일봉 — KOSPI regime / kospi_trend_ok)
     daily_ccld: str      # inquire-daily-ccld (체결/미체결)
     order_buy: str       # order-cash buy
     order_sell: str      # order-cash sell
@@ -59,6 +60,7 @@ PAPER_TR_IDS = TrIds(
     balance="VTTC8434R",
     daily_chart="FHKST03010100",
     minute_chart="FHKST03010200",
+    index_chart="FHKUP03500100",  # 2026-06-03 paper probe 라이브 확정(KOSPI 0001 rt_cd=0)
     daily_ccld="VTTC8001R",
     order_buy="VTTC0802U",
     order_sell="VTTC0801U",
