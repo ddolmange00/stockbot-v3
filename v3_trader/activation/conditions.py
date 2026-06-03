@@ -87,6 +87,13 @@ class ActivationParams:
     regime_fear_normal_max: float = 30.0
     regime_fear_panic: float = 35.0
 
+    # kospi_trend_ok -- the V2 "bull" TREND half: KOSPI index above its 20-day MA AND a
+    # positive 20-day index return [V2검증 market_regime.py:428,498] (`above_ma20 and
+    # index_20d > 1`). The fear/VKOSPI half is a later slice: as of 2026-06-03 no reliable
+    # live VKOSPI source exists (KRX direct 403, yfinance/FDR 404, pykrx has no vol index),
+    # so folding fear in here would force every candidate to NA. min return = V2's `> 1` (%).
+    kospi_trend_min_20d_return_pct: float = 1.0
+
     # level_respect [V2검증 trigger_engine.py:80,84]:
     #   support hold tolerance 1.0% (price may dip up to 1% below support and still "respect" it),
     #   breakout buffer 0.1% above resistance (a clean break, not a touch).
@@ -196,6 +203,34 @@ class MarketRegimeOk:
         return ConditionOutcome.PASS if fear < self._p.regime_fear_normal_max else ConditionOutcome.FAIL
 
 
+class KospiTrendOk:
+    """PASS when the KOSPI index is in an uptrend: index above its 20-day MA AND a positive
+    20-day index return above the min threshold.
+
+    This is the V2 "bull" TREND half (market_regime.py:498 `above_ma20 and index_20d > 1`),
+    with the fear/VKOSPI half deliberately split off (no live VKOSPI source as of 2026-06-03).
+    The three inputs are market-wide (identical for every candidate this tick) — the loop
+    computes one KospiRegime per tick and injects kospi_price / kospi_ma20 /
+    kospi_return_20d_pct into every candidate's signals. Any absent or non-finite input -> NA
+    (a regime we couldn't read is never a silent pass).
+    """
+
+    name = "kospi_trend_ok"
+
+    def __init__(self, params: ActivationParams) -> None:
+        self._p = params
+
+    def evaluate(self, ctx: ActivationContext) -> ConditionOutcome:
+        price = _signal(ctx, "kospi_price")
+        ma20 = _signal(ctx, "kospi_ma20")
+        ret = _signal(ctx, "kospi_return_20d_pct")
+        if price is None or ma20 is None or ret is None:
+            return ConditionOutcome.NA
+        if price > ma20 and ret > self._p.kospi_trend_min_20d_return_pct:
+            return ConditionOutcome.PASS
+        return ConditionOutcome.FAIL
+
+
 class LevelRespect:
     """PASS when price respects its key level.
 
@@ -301,10 +336,17 @@ class CatalystConfirm:
 def build_default_conditions(
     params: ActivationParams | None = None,
 ) -> dict[str, ActivationCondition]:
-    """The eight non-RVOL conditions keyed by name, ready to inject into ActivationEngine."""
+    """The non-RVOL conditions keyed by name, ready to inject into ActivationEngine.
+
+    Both MarketRegimeOk and KospiTrendOk are registered: the scanner now emits
+    ``kospi_trend_ok`` (live KOSPI index trend, no VKOSPI dependency), but MarketRegimeOk is
+    kept so any older candidate still requiring ``market_regime_ok`` resolves to a real
+    condition (it returns NA without ma20/fear_index — the honest no-entry path) rather than
+    a missing-condition KeyError in the engine.
+    """
     p = params or ActivationParams()
     built: list[ActivationCondition] = [
-        SpreadOk(p), VwapControl(p), SectorAlignment(p), MarketRegimeOk(p),
+        SpreadOk(p), VwapControl(p), SectorAlignment(p), MarketRegimeOk(p), KospiTrendOk(p),
         LevelRespect(p), OrbHold(p), PreRangeHold(p), CatalystConfirm(p),
     ]
     return {c.name: c for c in built}

@@ -61,10 +61,12 @@ def test_all_type_routed_phase2_engines_are_not_implemented():
         assert vote.votes == [f"NOT_IMPLEMENTED:{name}"]
 
 
-def test_regime_engine_not_evaluated_no_neutral_fabrication():
+def test_regime_engine_attaches_kospi_trend_gate_no_score():
     vote = run_specialist("regime_engine", _classified("X"))
-    assert vote.family_scores == {}  # regime=50 중립 날조 제거
-    assert vote.votes == ["REGIME_NOT_EVALUATED"]
+    assert vote.family_scores == {}  # regime은 hard gate, ranking 점수 날조 안 함
+    assert vote.votes == ["KOSPI_TREND_GATE_ATTACHED"]
+    # 게이트는 trader activation에서 라이브 KOSPI 지수로 평가(kospi_trend_ok).
+    assert vote.activation_conditions == ["kospi_trend_ok"]
 
 
 def test_liquidity_engine_emits_no_fabricated_score():

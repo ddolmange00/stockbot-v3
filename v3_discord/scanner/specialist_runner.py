@@ -2,9 +2,10 @@
 
 핵심 규율(§6.7·data-honest): **측정·calibration 전에는 어떤 엔진도 family_scores를 날조하지
 않는다.** 미구현 type-routed 엔진(orb/vwap/momentum/swing/gap/event)은 매직넘버 점수를 만드는
-대신 `NOT_IMPLEMENTED` vote만 emit하고 family_scores는 비운다(랭킹 무영향). regime도 실제
-시장 레짐 feed 전까지 NOT_EVALUATED. 이렇게 해야 랭킹(scout_score 기반)과 reject_tracker
-forward verdict 측정이 날조로 오염되지 않는다(Stage-1 정직 측정 모드).
+대신 `NOT_IMPLEMENTED` vote만 emit하고 family_scores는 비운다(랭킹 무영향). regime은 라이브
+KOSPI 지수 추세 게이트(`kospi_trend_ok`)를 candidate에 부착하되 점수화는 하지 않는다(평가는
+trader activation). 이렇게 해야 랭킹(scout_score 기반)과 reject_tracker forward verdict 측정이
+날조로 오염되지 않는다(Stage-1 정직 측정 모드).
 
 실 type-routed 엔진은 Stage-2(reject_tracker 측정 → A-2-8 calibration)에서 A-0 일봉 디텍터처럼
 vote/level/playbook만 태깅하는 형태로 추가한다(점수 날조 금지).
@@ -73,13 +74,20 @@ def _liquidity_engine(classified: ClassifiedCandidate) -> SpecialistVote:
 
 
 def _regime_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    """시장 레짐 = 실제 market-wide index/VKOSPI feed 부재 → NOT_EVALUATED(중립 50 날조 금지)."""
+    """시장 레짐 게이트를 candidate에 부착(평가는 trader activation에서 라이브 KOSPI 지수로).
+
+    `kospi_trend_ok` = KOSPI 지수가 20일선 위 ∧ 20일 수익률 > 1%(V2 'bull' 추세 절반).
+    이전 `market_regime_ok`(VKOSPI 공포지수 포함)는 신뢰 가능한 라이브 VKOSPI 소스 부재
+    (2026-06-03 KRX/yfinance/FDR/pykrx 전부 실패)로 영구 NA가 되어, 추세 절반만 게이트로
+    전환. 공포(VKOSPI) 절반은 별도 슬라이스(소스 확보 후). family_scores는 비운다 —
+    레짐은 hard gate(activation_required)이지 ranking 점수가 아니다(§6.7 측정 전 점수화 금지).
+    """
     return SpecialistVote(
         engine_name="regime_engine",
         family_scores={},
-        votes=["REGIME_NOT_EVALUATED"],
+        votes=["KOSPI_TREND_GATE_ATTACHED"],
         key_levels={},
-        activation_conditions=["market_regime_ok"],
+        activation_conditions=["kospi_trend_ok"],
         risk_flags=[],
         allowed_playbooks=[],
     )

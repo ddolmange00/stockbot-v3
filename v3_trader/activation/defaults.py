@@ -11,7 +11,8 @@ trade thesis and the V2 directional logic that backs it (Quant Researcher review
     INTRADAY_VWAP     -> vwap_control   a VWAP-reclaim lives or dies on holding VWAP.
     SWING_BREAKOUT    -> level_respect  validity = clean break/hold of resistance, not volume.
     SWING_PULLBACK    -> level_respect  thesis = price respecting support on the retest.
-    SWING_TREND       -> market_regime_ok  multi-day trend depends on the broad regime.
+    SWING_TREND       -> kospi_trend_ok  multi-day trend depends on the broad KOSPI regime
+                                        (index above 20-day MA + positive 20-day return).
     EVENT_DRIVEN      -> catalyst_confirm  the setup IS the catalyst.
     GAP_FOLLOW        -> pre_range_hold  gap continuation needs the premarket range to hold.
 
@@ -27,7 +28,7 @@ DEFAULT_CORROBORATION_MAP: dict[str, str] = {
     "INTRADAY_VWAP": "vwap_control",
     "SWING_BREAKOUT": "level_respect",
     "SWING_PULLBACK": "level_respect",
-    "SWING_TREND": "market_regime_ok",
+    "SWING_TREND": "kospi_trend_ok",
     "EVENT_DRIVEN": "catalyst_confirm",
     "GAP_FOLLOW": "pre_range_hold",
 }

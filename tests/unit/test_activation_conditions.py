@@ -267,11 +267,14 @@ class TestCatalystConfirm:
 # build_default_conditions
 # --------------------------------------------------------------------------- #
 
-def test_build_default_conditions_covers_eight_non_rvol_conditions():
+def test_build_default_conditions_covers_non_rvol_conditions():
     from common.contracts.candidate_schema import ACTIVATION_CONDITIONS
     built = build_default_conditions()
     assert set(built) == set(ACTIVATION_CONDITIONS) - {"rvol_confirm"}
-    assert len(built) == 8
+    # 8 originals + kospi_trend_ok (market_regime_ok kept registered for back-compat).
+    assert len(built) == 9
+    assert "kospi_trend_ok" in built
+    assert "market_regime_ok" in built
 
 
 def test_build_default_conditions_names_match_keys():

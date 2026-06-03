@@ -46,7 +46,8 @@ ACTIVATION_CONDITIONS = frozenset({
     "rvol_confirm",
     "vwap_control",
     "sector_alignment",
-    "market_regime_ok",
+    "market_regime_ok",  # deprecated: needs ma20+fear_index (no live VKOSPI) -> superseded by kospi_trend_ok
+    "kospi_trend_ok",
     "pre_range_hold",
     "orb_hold",
     "level_respect",
