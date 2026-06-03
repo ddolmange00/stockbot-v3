@@ -56,38 +56,43 @@ def test_load_scan_embed_not_found_raises(tmp_path, _stub_parse_format):
         cog._load_scan_embed("KR", None, 5)
 
 
-def test_run_live_scan_uses_current_mode_when_none(tmp_path, monkeypatch, _stub_parse_format):
-    """refresh with no mode -> execute_live_scan is called at current_scan_mode."""
+def test_run_live_scan_uses_current_profile_when_none(tmp_path, monkeypatch, _stub_parse_format):
+    """refresh with no mode -> execute_live_scan is called with the clock-resolved runnable profile."""
+    from common.market_data.market_session import ScanProfile
+
     captured = {}
 
     class _Report:
         path = tmp_path / "KR_CLOSE_2026-06-04.json"
 
-    def fake_execute(settings, *, market, scan_mode, top_n, capture_rejects):
-        captured.update(market=market, scan_mode=scan_mode, capture_rejects=capture_rejects)
+    def fake_execute(settings, *, market, profile, top_n, capture_rejects):
+        captured.update(market=market, profile=profile, capture_rejects=capture_rejects)
         _Report.path.write_text('{"x": 1}')
         return _Report()
 
     monkeypatch.setattr(scan_mod, "market_trading_date", lambda m: "2026-06-04")
     import v3_discord.scan_runner as sr
     monkeypatch.setattr(sr, "execute_live_scan", fake_execute)
-    monkeypatch.setattr(sr, "current_scan_mode", lambda: "CLOSE")
+    monkeypatch.setattr(sr, "current_scan_mode", lambda now=None: "CLOSE")
 
     cog = _cog(tmp_path, settings={"_": "present"})
     embed = cog._run_live_scan("KR", None, 5)
     assert embed == {"title": "embed"}
-    assert captured["scan_mode"] == "CLOSE"        # current_scan_mode used
-    assert captured["capture_rejects"] is False    # on-demand never persists rejects
+    assert captured["profile"] is ScanProfile.CLOSE_REVIEW   # clock CLOSE -> CLOSE_REVIEW
+    assert captured["capture_rejects"] is False              # on-demand never persists rejects
 
 
-def test_run_live_scan_explicit_mode(tmp_path, monkeypatch, _stub_parse_format):
+def test_run_live_scan_intraday_degrades_to_close_review(tmp_path, monkeypatch, _stub_parse_format):
+    """explicit INTRADAY -> degraded to CLOSE_REVIEW (no minute data; never mislabels)."""
+    from common.market_data.market_session import ScanProfile
+
     captured = {}
 
     class _Report:
-        path = tmp_path / "KR_INTRADAY_2026-06-04.json"
+        path = tmp_path / "KR_CLOSE_2026-06-04.json"
 
-    def fake_execute(settings, *, market, scan_mode, top_n, capture_rejects):
-        captured["scan_mode"] = scan_mode
+    def fake_execute(settings, *, market, profile, top_n, capture_rejects):
+        captured["profile"] = profile
         _Report.path.write_text('{"x": 1}')
         return _Report()
 
@@ -96,4 +101,4 @@ def test_run_live_scan_explicit_mode(tmp_path, monkeypatch, _stub_parse_format):
 
     cog = _cog(tmp_path, settings={"_": "present"})
     cog._run_live_scan("KR", "INTRADAY", 5)
-    assert captured["scan_mode"] == "INTRADAY"  # explicit mode wins over current_scan_mode
+    assert captured["profile"] is ScanProfile.CLOSE_REVIEW  # honest degrade, not INTRADAY mislabel

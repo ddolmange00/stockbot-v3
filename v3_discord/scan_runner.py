@@ -198,6 +198,30 @@ def current_scan_mode(now: datetime | None = None) -> str:
     return "PREMARKET" if kst.time() < dtime(9, 0) else "CLOSE"
 
 
+# legacy /scan mode(또는 시각) → 현재 실행 가능한 daily ScanProfile. 분봉 부재로 INTRADAY_HOT은
+# 못 돌리므로 CLOSE_REVIEW(최신 완료 일봉="현재까지의 강세"의 honest best-effort)로 degrade한다
+# — 더 이상 일봉 펀넬을 "INTRADAY"로 mislabel하지 않는다(SCAN-2b, Codex MEDIUM 해소). 진짜
+# 장중 hot 스캔은 SCAN-6(분봉)에서 INTRADAY_HOT을 runnable로 만든 뒤 이 매핑을 갱신한다.
+_LEGACY_MODE_TO_RUNNABLE_PROFILE: dict[str, ScanProfile] = {
+    "PREMARKET": ScanProfile.PREMARKET_DAILY,
+    "CLOSE": ScanProfile.CLOSE_REVIEW,
+    "INTRADAY": ScanProfile.CLOSE_REVIEW,  # 분봉 미배선 → daily로 degrade(honest)
+}
+
+
+def resolve_runnable_daily_profile(
+    mode: str | None = None, now: datetime | None = None
+) -> ScanProfile:
+    """/scan 라이브 refresh가 쓸 실행 가능한 daily ScanProfile.
+
+    explicit mode(legacy 라벨) 우선, 없으면 시각 기준(current_scan_mode). 어느 경우든 현재
+    가용한 daily 데이터로 돌릴 수 있는 profile만 반환(INTRADAY 요청은 CLOSE_REVIEW로 degrade)
+    → 라이브 스캔 파일이 INTRADAY로 mislabel되지 않고 게이트도 항상 통과.
+    """
+    resolved = mode or current_scan_mode(now)
+    return _LEGACY_MODE_TO_RUNNABLE_PROFILE.get(resolved, ScanProfile.CLOSE_REVIEW)
+
+
 def execute_live_scan(
     settings: Settings,
     *,

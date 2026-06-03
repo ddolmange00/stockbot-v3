@@ -108,14 +108,16 @@ class ScanCommands(commands.Cog):
         scheduled launchd scan feeds Track2), so repeated /scan refreshes don't pollute the
         forward-verdict cohort. Heavy (~tens of seconds) — run in a worker thread by the caller.
         """
-        from v3_discord.scan_runner import current_scan_mode, execute_live_scan
+        from v3_discord.scan_runner import execute_live_scan, resolve_runnable_daily_profile
 
-        scan_mode = mode or current_scan_mode()
+        # SCAN-2b: profile 경로로 — 분봉 미배선이라 INTRADAY는 CLOSE_REVIEW로 honest degrade
+        # (일봉 펀넬을 INTRADAY로 mislabel 안 함). 게이트가 daily profile만 통과시킨다.
+        profile = resolve_runnable_daily_profile(mode)
         report = execute_live_scan(
-            self._settings, market=market, scan_mode=scan_mode, top_n=top, capture_rejects=False
+            self._settings, market=market, profile=profile, top_n=top, capture_rejects=False
         )
         if report.path is None:
-            raise FileNotFoundError(f"Live scan produced no file ({market} {scan_mode})")
+            raise FileNotFoundError(f"Live scan produced no file ({market} {profile})")
         raw = read_json_or_none(report.path)
         if raw is None:
             raise FileNotFoundError(f"Live scan file missing after scan ({report.path})")

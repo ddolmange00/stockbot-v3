@@ -113,3 +113,16 @@ def test_resolve_active_policy_non_trading_day_is_off():
     pol = resolve_active_policy(_kst(2026, 6, 5, 11, 0), is_trading_day=False)
     assert pol.profile is ScanProfile.OFF
     assert pol.runnable is False
+
+
+# --------------------------------------------------------------------------- #
+# SCAN-2b: /scan 라이브 refresh용 runnable daily profile 매핑
+# --------------------------------------------------------------------------- #
+
+def test_resolve_runnable_daily_profile_maps_legacy_modes():
+    from v3_discord.scan_runner import resolve_runnable_daily_profile
+
+    assert resolve_runnable_daily_profile("PREMARKET") is ScanProfile.PREMARKET_DAILY
+    assert resolve_runnable_daily_profile("CLOSE") is ScanProfile.CLOSE_REVIEW
+    # 분봉 미배선 → INTRADAY는 CLOSE_REVIEW로 honest degrade(INTRADAY mislabel 금지).
+    assert resolve_runnable_daily_profile("INTRADAY") is ScanProfile.CLOSE_REVIEW
