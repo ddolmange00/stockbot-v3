@@ -62,11 +62,12 @@ from v3_trader.execution.kis_client import KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.kis_paper_broker_view import build_paper_broker_views
+from v3_trader.execution.kospi_regime_feed import KospiRegimeFeed
 from v3_trader.execution.order_reconciler import ReconcileFinding, Reconciler
 from v3_trader.execution.order_state_machine import OrderStateMachine
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
 from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
-from v3_trader.loop.signals_assembler import assemble_signals
+from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
 from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
 from v3_trader.watch.watcher import Watcher
 
@@ -94,6 +95,7 @@ class ObserveRuntime:
     reconciler: Reconciler
     activation: ActivationEngine
     watcher: Watcher
+    kospi_regime_feed: KospiRegimeFeed | None = None  # market-wide KOSPI regime (kospi_trend_ok dry-run)
 
 
 @dataclass(frozen=True)
@@ -168,6 +170,7 @@ def build_observe_runtime(
     finding_sink: Callable[[dict[str, object]], None] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     with_depth: bool = True,
+    enable_kospi_regime: bool = False,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -190,9 +193,13 @@ def build_observe_runtime(
         DEFAULT_CORROBORATION_MAP,
     )
     watcher = Watcher()
+    # KOSPI regime is read-only (index daily fetch) and order-free, so observe can evaluate
+    # kospi_trend_ok live for the dry-run. Opt-in: the loop's main() enables it; tests and the
+    # order-loop (which uses its own opt-in regime paired with live indicators) leave it off.
+    kospi_regime_feed = KospiRegimeFeed(client) if enable_kospi_regime else None
     return ObserveRuntime(
         client=client, feed=feed, osm=osm, reconciler=reconciler,
-        activation=activation, watcher=watcher,
+        activation=activation, watcher=watcher, kospi_regime_feed=kospi_regime_feed,
     )
 
 
@@ -285,13 +292,16 @@ def _dry_run_entry(
     intent IS live and meaningful (real price vs the candidate's key levels).
     """
     primary_type = candidate.candidate_types[0] if candidate.candidate_types else ""
+    # Market-wide KOSPI regime (cached once per trading date). None -> kospi_* omitted ->
+    # kospi_trend_ok NA. With it enabled the dry-run shows the real kospi_trend_ok verdict.
+    regime = obs.kospi_regime_feed.get_regime() if obs.kospi_regime_feed is not None else None
     activation = obs.activation.evaluate(
         ActivationContext(
             symbol=candidate.symbol,
             candidate_type=primary_type,
             activation_required=candidate.activation_required,
             raw_rvol=_DRY_RUN_RAW_RVOL,
-            signals=assemble_signals(candidate, snapshot),
+            signals={**assemble_signals(candidate, snapshot), **kospi_regime_signals(regime)},
             tier=_DRY_RUN_TIER,
         )
     )
@@ -407,7 +417,9 @@ def main(argv: list[str] | None = None) -> None:
 
     reconcile_log = runtime.partition.log_dir / _RECONCILE_LOG_NAME
     obs = build_observe_runtime(
-        runtime, finding_sink=lambda rec: append_jsonl(reconcile_log, rec)
+        runtime,
+        finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
+        enable_kospi_regime=True,  # observe is order-free -> safe to evaluate kospi_trend_ok live
     )
 
     run_observe_loop(

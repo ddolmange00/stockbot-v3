@@ -182,6 +182,71 @@ def test_null_indicator_feed_submits_no_order(tmp_path):
     assert TARGET not in report.submissions
 
 
+# --------------------------- kospi_trend_ok regime wiring (slice 3) ------------------------
+
+
+class _StubRegimeFeed:
+    def __init__(self, regime):
+        self._r = regime
+
+    def get_regime(self):
+        return self._r
+
+
+def _candidate_kospi(symbol: str = TARGET, *, orb_high: float = 72000.0) -> CandidateItem:
+    """Like _candidate but also requires kospi_trend_ok (rvol_confirm passes via _StubIndicators
+    rvol 2.0), so the kospi regime injection is what decides activation."""
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=orb_high, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm", "kospi_trend_ok"), risk_flags=(), engine_votes=(),
+    )
+
+
+def test_build_order_runtime_pairs_regime_with_indicators_factory(tmp_path):
+    """Live indicators (factory) auto-creates the paired KOSPI regime feed."""
+    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    rt = build_order_runtime(runtime, indicators_factory=lambda c: _StubIndicators())
+    assert rt.kospi_regime_feed is not None
+
+
+def test_no_indicators_factory_leaves_regime_none(tmp_path):
+    """NullIndicatorFeed mode (no factory) -> regime None -> kospi_trend_ok NA: structural-0."""
+    _runtime, rt, _ = _rt(tmp_path)  # indicators injected directly, no factory
+    assert rt.kospi_regime_feed is None
+
+
+def test_injected_bullish_regime_unblocks_kospi_trend_ok(tmp_path):
+    """A bullish injected regime (price>ma20, return>1) makes kospi_trend_ok PASS end-to-end."""
+    from v3_trader.activation.kospi_regime import KospiRegime
+    regime = KospiRegime(price=8800.0, ma20=8000.0, return_20d_pct=10.0)
+    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    rt = build_order_runtime(
+        runtime, indicators=_StubIndicators(), kospi_regime_feed=_StubRegimeFeed(regime)
+    )
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate_kospi()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert "kospi_trend_ok" not in report.entry_evals[TARGET].unmet
+    assert report.entry_evals[TARGET].activated is True
+
+
+def test_no_regime_leaves_kospi_trend_ok_na_blocking(tmp_path):
+    """No regime feed -> kospi_* omitted -> kospi_trend_ok NA -> activation blocked (no entry)."""
+    runtime, rt, _ = _rt(tmp_path)  # kospi_regime_feed is None
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate_kospi()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert "kospi_trend_ok" in report.entry_evals[TARGET].unmet
+    assert report.entry_evals[TARGET].activated is False
+    assert report.orders_submitted == 0
+
+
 # --------------------------- entry submission (stub indicators) ---------------------------
 
 

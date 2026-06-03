@@ -107,6 +107,25 @@ def _runtime(tmp_path, transport, **overrides):
     return rt, http
 
 
+# --------------------------- kospi regime (slice 3) ---------------------------
+
+
+def test_observe_default_no_kospi_regime(tmp_path):
+    """Default observe leaves the regime off (None) — tests/order-loop path unchanged."""
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)
+    assert obs.kospi_regime_feed is None
+
+
+def test_observe_enable_kospi_regime_creates_feed(tmp_path):
+    """observe's main() opts in (order-free -> safe) so the dry-run evaluates kospi_trend_ok."""
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt, enable_kospi_regime=True)
+    assert obs.kospi_regime_feed is not None
+
+
 # --------------------------- observe_once ---------------------------
 
 

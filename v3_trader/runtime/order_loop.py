@@ -94,6 +94,7 @@ from v3_trader.execution.kis_order_client import KisOrderClient, OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.kis_paper_broker_view import ExitContext, build_paper_broker_views
 from v3_trader.execution.kis_transport import KisApiError
+from v3_trader.execution.kospi_regime_feed import KospiRegimeFeed
 from v3_trader.execution.order_reconciler import ReconcileFinding
 from v3_trader.execution.order_sidecar import OrderSidecarRegistry
 from v3_trader.execution.order_state_machine import OrderRecord, OrderState
@@ -102,7 +103,7 @@ from v3_trader.execution.position_ownership import OwnershipReport, classify_hol
 from v3_trader.feed.models import IndicatorFeed, PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.loop.position_factory import build_position
-from v3_trader.loop.signals_assembler import assemble_signals
+from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
 from v3_trader.position.models import (
     ManageContext,
     ManageParams,
@@ -217,6 +218,7 @@ class OrderRuntime:
     risk_engine: RiskEngine              # hard-block chain + soft penalties on an entry proposal
     decider: EntryDecider                # (activation+trigger+risk+sizing) -> EntryDecision
     risk_tracker: RiskScoreTracker       # dynamic ENTER_NOW/ENTER_SMALL threshold
+    kospi_regime_feed: KospiRegimeFeed | None = None  # market-wide KOSPI regime (kospi_trend_ok); None -> NA -> no entry
 
 
 @dataclass(frozen=True)
@@ -267,6 +269,7 @@ def build_order_runtime(
     manage_params: ManageParams | None = None,
     indicators: IndicatorFeed | None = None,
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
+    kospi_regime_feed: KospiRegimeFeed | None = None,
     risk_params: RiskParams | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
@@ -296,6 +299,12 @@ def build_order_runtime(
     )
     if indicators is None and indicators_factory is not None:
         indicators = indicators_factory(observe.client)
+        # Pair the live KOSPI regime with the live indicators: a live entry needs BOTH rvol/atr
+        # (indicators) AND the kospi_trend_ok gate's regime, so turning indicators live also turns
+        # the regime live (unless a test injected one). Without it kospi_trend_ok stays NA -> no
+        # entry — the same structural-0 default as NullIndicatorFeed.
+        if kospi_regime_feed is None:
+            kospi_regime_feed = KospiRegimeFeed(observe.client)
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn
     )
@@ -310,6 +319,7 @@ def build_order_runtime(
         risk_engine=RiskEngine(risk_params),  # max_positions 등 env 주입(None=기본값)
         decider=EntryDecider(),
         risk_tracker=RiskScoreTracker(runtime.partition.log_dir / _RISK_SCORE_LOG_NAME),
+        kospi_regime_feed=kospi_regime_feed,
     )
 
 
@@ -1442,13 +1452,17 @@ def _evaluate_and_submit_entry(
     # Today's volume (RVOL numerator) is reused from the snapshot the loop already pulled, so a
     # KisIndicatorFeed makes no duplicate quote call; feeds that don't need it ignore the kwarg.
     raw_rvol = _finite_or_zero(rt.indicators.get_rvol(symbol, today_volume=snapshot.volume))
+    # KOSPI regime is market-wide; the feed caches once per trading date so this per-candidate
+    # call is a cache hit (one index fetch per day). None (no feed / KIS error / stale) omits the
+    # kospi_* keys -> kospi_trend_ok NA -> no entry, matching the structural-0 default.
+    regime = rt.kospi_regime_feed.get_regime() if rt.kospi_regime_feed is not None else None
     activation = rt.observe.activation.evaluate(
         ActivationContext(
             symbol=symbol,
             candidate_type=candidate.candidate_types[0] if candidate.candidate_types else "",
             activation_required=candidate.activation_required,
             raw_rvol=raw_rvol,
-            signals=assemble_signals(candidate, snapshot),
+            signals={**assemble_signals(candidate, snapshot), **kospi_regime_signals(regime)},
             tier=_ENTRY_TIER,
         )
     )
