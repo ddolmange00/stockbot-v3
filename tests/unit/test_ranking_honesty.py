@@ -75,6 +75,15 @@ def test_liquidity_engine_emits_no_fabricated_score():
     assert "LIQUIDITY_ASSESSED" in vote.votes
 
 
+def test_rank_applies_scan7_baseline_activation_for_momentum_with_no_pattern():
+    # 패턴 미검출(votes=[]) INTRADAY_MOMENTUM 후보도 ranker가 baseline activation을 붙여
+    # rvol_confirm + universal(spread_ok/kospi_trend_ok)을 갖는다(SCAN-7 갭 해소, no-op 아님).
+    [r] = rank([_scored("M", 70.0, [])])
+    assert "rvol_confirm" in r.activation_conditions
+    assert "spread_ok" in r.activation_conditions
+    assert "kospi_trend_ok" in r.activation_conditions
+
+
 # --------------------------------------------------------------------------- #
 # 3. 랭킹 = scout_score only (family_scores 무관)
 # --------------------------------------------------------------------------- #

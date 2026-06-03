@@ -13,6 +13,7 @@ scout_score의 0.5/0.5·RVOL cap 10x·level 2ATR도 magic이지만 입력이 실
 """
 from __future__ import annotations
 
+from v3_discord.scanner.activation_policy import merge_activation_conditions
 from v3_discord.scanner.family_score_aggregator import aggregate
 from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
 
@@ -56,6 +57,16 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
         for p in vote.allowed_playbooks:
             if p not in allowed_playbooks:
                 allowed_playbooks.append(p)
+
+    # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(universal spread_ok/
+    # kospi_trend_ok + candidate_type/playbook별). 패턴 미검출 candidate도 candidate_type에 맞는
+    # 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장. mean-reversion은
+    # rvol_confirm 미요구(activation_policy 참조). 책임경계 A: recall 무영향(트레이더 게이트).
+    activation_conditions = merge_activation_conditions(
+        activation_conditions,
+        candidate.classified.candidate_types,
+        allowed_playbooks,
+    )
 
     return RankedCandidate(
         scored=candidate,
