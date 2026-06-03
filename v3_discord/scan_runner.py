@@ -18,13 +18,20 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+from datetime import time as dtime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import DiscordEnvGuard, Settings, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.provenance import new_run_id
-from common.utils.time_utils import market_trading_date, utc_now_iso
+from common.utils.time_utils import (
+    is_kr_continuous_session,
+    market_trading_date,
+    utc_now,
+    utc_now_iso,
+)
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
 from v3_discord.scanner.krx_session import authenticate_krx
 from v3_discord.scanner.naver_news import NaverNewsProvider
@@ -43,6 +50,8 @@ from v3_discord.scanner.signal_enrichment import (
 )
 
 log = get_logger(__name__)
+
+_KST = ZoneInfo("Asia/Seoul")
 
 
 def build_jsonl_reject_sink(path: str | Path) -> RejectSink:
@@ -156,6 +165,83 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def current_scan_mode(now: datetime | None = None) -> str:
+    """현재(또는 주어진 tz-aware) 시각 기준 스캔 모드.
+
+    KRX 연속매매(09:00-15:20 KST)=INTRADAY, 개장 전(평일 09:00 이전)=PREMARKET, 그 외
+    (장마감 후·주말)=CLOSE. INTRADAY는 분봉 provider(A-2-5) 전까지 일봉 라벨 근사 -
+    실제 분봉 차별화는 그 슬라이스에서. naive datetime은 is_kr_continuous_session이 raise.
+    """
+    if is_kr_continuous_session(now):
+        return "INTRADAY"
+    base = now if now is not None else utc_now()
+    kst = base.astimezone(_KST)
+    if kst.weekday() >= 5:  # 주말 = 직전 거래일 마감 조사
+        return "CLOSE"
+    return "PREMARKET" if kst.time() < dtime(9, 0) else "CLOSE"
+
+
+def execute_live_scan(
+    settings: Settings,
+    *,
+    market: str = "KR",
+    scan_mode: str = "PREMARKET",
+    top_n: int = 10,
+    capture_rejects: bool = True,
+    now_iso: str | None = None,
+) -> ScanReport:
+    """라이브 KRX provider 조립 + 1회 스캔. launchd main()과 봇 /scan refresh가 공유.
+
+    capture_rejects=True(launchd 스케줄): reject jsonl 영속(Track2 forward verdict 데이터).
+    False(on-demand /scan): candidate만 생산, reject_sink 생략 → reject 영속 안 함. 같은 날
+    봇이 여러 번 재스캔해도 reject_records cohort(baseline)를 오염시키지 않는다 — Track2는
+    launchd 1회 스캔의 reject만 측정 대상으로 본다(원칙: 측정 데이터 무결성).
+    """
+    trading_date = market_trading_date(market)
+    now_iso = now_iso or utc_now_iso()
+    run_id = new_run_id()
+    output_dir = Path(settings.get("SHARED_CANDIDATES_DIR", "shared/candidates"))
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    provider = build_live_provider(settings, market)
+    news_provider = build_news_provider(settings)
+    news_now = datetime.fromisoformat(now_iso) if news_provider is not None else None
+
+    if capture_rejects:
+        reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
+        return run_scan_once(
+            provider,
+            market=market,
+            scan_mode=scan_mode,
+            trading_date=trading_date,
+            now_iso=now_iso,
+            output_dir=output_dir,
+            reject_dir=reject_dir,
+            top_n=top_n,
+            run_id=run_id,
+            daily_history_provider=provider,
+            expected_bar_date=provider.latest_completed_date,
+            news_provider=news_provider,
+            news_now=news_now,
+        )
+    # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
+    return run_scan(
+        provider,
+        market,
+        scan_mode,
+        trading_date,
+        output_dir,
+        top_n=top_n,
+        run_id=run_id,
+        now_iso=now_iso,
+        reject_sink=None,
+        daily_history_provider=provider,
+        expected_bar_date=provider.latest_completed_date,
+        news_provider=news_provider,
+        news_now=news_now,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     settings = load_env(args.env_file)
@@ -167,39 +253,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     configure_logging(level="INFO", json_output=args.log_json)
-
-    market = args.market
-    trading_date = market_trading_date(market)
-    now_iso = utc_now_iso()
-    run_id = new_run_id()
-    output_dir = settings.get("SHARED_CANDIDATES_DIR", "shared/candidates")
-    reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
-
     log.info(
         "scan_runner booting",
-        extra={"run_id": run_id, "market": market, "trading_date": trading_date},
+        extra={"market": args.market, "scan_mode": args.scan_mode},
     )
-
-    # 라이브 KRX provider(BarProvider + DailyHistoryProvider). authed 세션 설치 포함.
-    provider = build_live_provider(settings, market)
-    # NAVER 키 있으면 뉴스 velocity soft 태그(없으면 None=omit). news_now=스캔 시각
-    # (now_iso는 tz-aware ISO → fromisoformat로 tz-aware datetime, velocity 윈도우 기준점).
-    news_provider = build_news_provider(settings)
-    news_now = datetime.fromisoformat(now_iso) if news_provider is not None else None
-    run_scan_once(
-        provider,
-        market=market,
+    execute_live_scan(
+        settings,
+        market=args.market,
         scan_mode=args.scan_mode,
-        trading_date=trading_date,
-        now_iso=now_iso,
-        output_dir=output_dir,
-        reject_dir=reject_dir,
         top_n=args.top_n,
-        run_id=run_id,
-        daily_history_provider=provider,           # 동일 provider가 일봉 history도 공급
-        expected_bar_date=provider.latest_completed_date,  # 최신 완료 세션(주말 STALE 방지)
-        news_provider=news_provider,
-        news_now=news_now,
+        capture_rejects=True,  # launchd 스케줄 = Track2 reject 데이터 영속
     )
     return 0
 

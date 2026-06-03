@@ -55,9 +55,10 @@ async def _main(env_file: str, log_json: bool) -> None:
         log.info("Discord bot ready", extra={"user": str(bot.user)})
         await bot.tree.sync()
 
-    # Register commands
+    # Register commands. settings is passed so /scan refresh:true can run a live on-demand scan
+    # (the boot guard already proved this process has no order/account capability).
     from v3_discord.bot.commands.scan import setup as setup_scan
-    await setup_scan(bot, candidates_dir)
+    await setup_scan(bot, candidates_dir, settings)
 
     await bot.start(token)
 

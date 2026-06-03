@@ -69,6 +69,7 @@
 - [ ] A-3-2 brief_writer(`shared/candidates/briefs/*.json` atomic, candidate_writer 통합/분리 결정)
 - [ ] A-3-3 7섹션 고정 양식(현재 판단/선정 근거/진입 조건/무효화 조건/주요 리스크/데이터 품질/다음 관찰)
 - [ ] A-3-4 채널별 포맷터(Discord embed / Telegram / dashboard 동일 brief)
+- [~] **A-3-6 `/scan` on-demand 라이브 재스캔 ✅일부(2026-06-03)** — `/scan refresh:true`=현재 세션 mode(`current_scan_mode`: 장중 INTRADAY/장전 PREMARKET/그외 CLOSE)로 라이브 스캔. `execute_live_scan`(launchd main과 공유, capture_rejects=False=reject 영속 안 함=Track2 오염 방지). 읽기 경로 mode fallback CLOSE→INTRADAY→PREMARKET. 동시 refresh `asyncio.Lock`(pykrx 전역세션 비thread-safe, Codex HIGH). +6 tests. **잔여(Codex HIGH/MEDIUM)**: ①**post-close 오늘봉 미반영**=`KrxBarProvider`가 오늘 날짜 무조건 제외(`d<today`)→장마감 후 refresh해도 어제 데이터(대표님 "오늘 장마감 종목" 미충족). 수정=장마감 후 오늘 완료봉 포함(provider mode/시각 인지)+다음 거래일 by_ticker 오늘 데이터 probe(휴장이라 오늘 불가) ②holiday 미인식(`is_kr_continuous_session` 공휴일 모름)→휴일 INTRADAY 라벨, kospi stale 거래일캘린더와 같은 근본(거래일 캘린더) ③INTRADAY honest-labeling(분봉 provider A-2-5 전까지 일봉 근사)
 - [ ] A-3-5 `/scan` 커맨드 brief 소비 확장(현재 읽기만)
 
 ### 트랙 B — v3_trader (매매 / 텔레그램 / 운영)
