@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.adapters import (
     gapdown_reclaim_engine,
@@ -95,9 +96,49 @@ def _regime_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     )
 
 
+def _close_strength_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """완료 일봉 종가 강도를 soft 태그로 부착(SCAN-9 "그날 잘나갔던 종목").
+
+    강한 마감(종가가 당일 레인지 상단)+레인지 확장은 익일 follow-through 경향. **측정후가중**:
+    engine_votes 태그만 emit하고 family_scores는 비운다(랭킹 무영향) — reject_tracker forward
+    verdict가 효용을 측정한 뒤에야 가중(매직넘버 금지). 레인지/ATR 없으면 신호 omit(honest).
+    activation/playbook/risk는 안 단다(다른 엔진/정책 소관).
+    """
+    signal = compute_close_strength(classified.scout.bar)
+    if signal is None:
+        return SpecialistVote(
+            engine_name="close_strength_engine",
+            family_scores={},
+            votes=["CLOSE_STRENGTH_NA"],  # 레인지/ATR 부재 = 평가불가(정직, "약함" 아님)
+            key_levels={},
+            activation_conditions=[],
+            risk_flags=[],
+            allowed_playbooks=[],
+        )
+    votes: list[str] = []
+    if signal.is_strong_close:
+        votes.append("CLOSE_STRONG")
+    if signal.is_weak_close:
+        votes.append("CLOSE_WEAK")
+    if signal.is_range_expansion:
+        votes.append("RANGE_EXPANSION")
+    if not votes:
+        votes.append("CLOSE_NEUTRAL")
+    return SpecialistVote(
+        engine_name="close_strength_engine",
+        family_scores={},  # 측정 전 점수화 금지(랭킹 무영향)
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
 _ENGINES: dict[str, EngineFunc] = {
     "liquidity_engine": _liquidity_engine,
     "regime_engine": _regime_engine,
+    "close_strength_engine": _close_strength_engine,
     # Daily-structure archetype detectors (A-0) — family_scores 비움, vote/level/playbook만.
     "vcp_engine": vcp_engine,
     "oversold_reversal_engine": oversold_reversal_engine,

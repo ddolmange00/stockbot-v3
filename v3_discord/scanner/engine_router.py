@@ -14,8 +14,8 @@ _TYPE_TO_ENGINES: dict[str, list[str]] = {
     "EVENT_DRIVEN": ["event_engine"],
 }
 
-# Always run: assess liquidity and market regime regardless of type
-_ALWAYS_RUN = ["liquidity_engine", "regime_engine"]
+# Always run: liquidity + market regime + close strength(SCAN-9 soft tag, 측정후가중) regardless of type
+_ALWAYS_RUN = ["liquidity_engine", "regime_engine", "close_strength_engine"]
 
 # Daily-structure archetype detectors. These read completed daily history rather than the
 # intraday candidate_type, so they are NOT type-routed — they run for any scout-passed
