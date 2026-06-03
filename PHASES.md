@@ -64,6 +64,7 @@
 - ⚠️ 각 specialist fixture 50건+(정상/경계/이상)가 코드보다 비쌈 — 작업량에 fixture 포함
 
 **A-3 브리핑 시스템** (현재 embed formatter만. 7섹션·`CandidateBrief` 없음) → Phase 6
+- [x] **A-3-0 Discord 봇 상주 연결 ✅(2026-06-03)** — `v3_discord/main.py` 봇이 launchd 상주(`scripts/launchd/com.stockbot.v3.discord.bot.plist`, KeepAlive·RunAtLoad·재부팅 자동시작). DISCORD_TOKEN=V2 분석 봇 토큰 이관(env/discord.env, V2 폐기 예정이라 충돌 없음)+DART/BOK/NEWS/FRED 분석키 미리 이관(A-2-7 대비, 현재 미소비). 봇 ready 검증=복사기#0768 로그인·Gateway·tree.sync·서버1개. **read-only(/scan 조회만, 주문0)=무인 안전**. ⚠️message_content intent 없음(슬래시커맨드 무관, prefix만 불가). **현재 /scan=요청 응답만**(자동 채널 포스팅=A-3-2~4 미구현). ⚠️토큰 대화 노출(본인 머신 한정, V2 폐기로 재발급 보류)
 - [ ] A-3-1 `common/contracts/candidate_brief.py` 신설(seam=common이어야 양쪽 import, to_dict/from_dict)
 - [ ] A-3-2 brief_writer(`shared/candidates/briefs/*.json` atomic, candidate_writer 통합/분리 결정)
 - [ ] A-3-3 7섹션 고정 양식(현재 판단/선정 근거/진입 조건/무효화 조건/주요 리스크/데이터 품질/다음 관찰)
