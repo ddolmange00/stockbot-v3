@@ -1,0 +1,123 @@
+"""KRX + NXT market session calendar (SCAN-1).
+
+The scan system needs to know, for any instant, WHICH market phase is live and which scan
+profile applies — and which trading session is the latest COMPLETED one (so a post-close scan
+can include today's finished bar instead of yesterday's, and a regime feed can tell a real
+multi-day holiday from a dead data feed).
+
+Sessions (KST), from the NXT (넥스트레이드, launched 2025-03-04) 12-hour schedule + KRX:
+  - NXT pre-market      08:00-08:50
+  - KRX call auction     08:30-09:00   (pre-open)
+  - continuous matching  KRX 09:00-15:20; NXT main 09:00:30-15:20 (NXT starts 30s later because
+                         of KRX's open random-end). The scan phase treats 09:00 as the start of
+                         CONTINUOUS — a 30s early INTRADAY label is harmless for a scan (not an order).
+  - KRX closing auction  15:20-15:30   (today's KRX daily bar is FINAL only at 15:30)
+  - NXT single-price     15:30-15:40   (handoff; folded into CLOSING below)
+  - NXT after-market     15:40-20:00
+
+This module is PURE: it classifies a tz-aware instant into a SessionPhase / ScanProfile and
+picks the latest completed trading day from a CALLER-SUPPLIED set of trading days. It never
+fetches a calendar itself (common has no external deps, no hidden clock) — the discord side
+fills trading_days from pykrx index dates, the trader side from KIS index dates. This is the
+root fix for is_kr_continuous_session's holiday-blindness: a real trading-day set, injected.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from datetime import date, datetime
+from datetime import time as dtime
+from enum import StrEnum
+from zoneinfo import ZoneInfo
+
+_KST = ZoneInfo("Asia/Seoul")
+
+# Session boundaries (KST). NXT official + KRX continuous/auction.
+_NXT_PRE_OPEN = dtime(8, 0)          # NXT pre-market opens
+_PRE_AUCTION = dtime(8, 50)          # NXT pre closes / KRX call-auction tail
+_CONTINUOUS_OPEN = dtime(9, 0)       # continuous matching opens
+_CONTINUOUS_CLOSE = dtime(15, 20)    # KRX continuous matching ends
+_KRX_SESSION_COMPLETE = dtime(15, 30)  # KRX closing auction done -> today's daily bar is final
+_NXT_AFTER_OPEN = dtime(15, 40)      # NXT after-market opens
+_NXT_AFTER_CLOSE = dtime(20, 0)      # NXT after-market closes
+
+
+class SessionPhase(StrEnum):
+    """Where the market is right now (scan-relevant phases)."""
+
+    NXT_PRE = "nxt_pre"          # 08:00-08:50 NXT pre-market live
+    PRE_OPEN = "pre_open"        # 08:50-09:00 KRX call auction, open imminent
+    CONTINUOUS = "continuous"    # 09:00-15:20 KRX continuous (NXT main from 09:00:30)
+    CLOSING = "closing"          # 15:20-15:40 KRX closing auction (15:20-15:30) + NXT single-price (15:30-15:40); KRX bar final at 15:30
+    NXT_AFTER = "nxt_after"      # 15:40-20:00 NXT after-market live
+    CLOSED = "closed"            # outside any session / non-trading day
+
+
+class ScanProfile(StrEnum):
+    """Which scan to run for a phase (SCAN-2 attaches provider/specialist/output policy)."""
+
+    PREMARKET_DAILY = "premarket_daily"  # prior-day daily funnel -> intraday watchlist seed
+    NXT_PRE = "nxt_pre"                  # NXT pre-market live activity
+    INTRADAY_HOT = "intraday_hot"        # real-time hot names (minute ORB/VWAP/volume/news)
+    CLOSE_REVIEW = "close_review"        # today's strength + next-day attention carryover
+    NXT_AFTER = "nxt_after"              # NXT after-market activity + next-day interest
+    OFF = "off"                          # no live scan (closed / non-trading day)
+
+
+def _to_kst(now: datetime) -> datetime:
+    if now.tzinfo is None:
+        raise ValueError("market_session requires a timezone-aware datetime")
+    return now.astimezone(_KST)
+
+
+def session_phase(now: datetime, *, is_trading_day: bool) -> SessionPhase:
+    """Classify a tz-aware instant into a SessionPhase. Non-trading day/weekend -> CLOSED.
+
+    ``is_trading_day`` is the caller's verdict for the KST date of ``now`` (from the injected
+    trading-day set) — this module does not know the holiday calendar on its own.
+    """
+    k = _to_kst(now)
+    if not is_trading_day:
+        return SessionPhase.CLOSED
+    t = k.time()
+    if _NXT_PRE_OPEN <= t < _PRE_AUCTION:
+        return SessionPhase.NXT_PRE
+    if _PRE_AUCTION <= t < _CONTINUOUS_OPEN:
+        return SessionPhase.PRE_OPEN
+    if _CONTINUOUS_OPEN <= t < _CONTINUOUS_CLOSE:
+        return SessionPhase.CONTINUOUS
+    if _CONTINUOUS_CLOSE <= t < _NXT_AFTER_OPEN:
+        return SessionPhase.CLOSING
+    if _NXT_AFTER_OPEN <= t < _NXT_AFTER_CLOSE:
+        return SessionPhase.NXT_AFTER
+    return SessionPhase.CLOSED
+
+
+_PHASE_TO_PROFILE: dict[SessionPhase, ScanProfile] = {
+    SessionPhase.NXT_PRE: ScanProfile.NXT_PRE,
+    SessionPhase.PRE_OPEN: ScanProfile.PREMARKET_DAILY,
+    SessionPhase.CONTINUOUS: ScanProfile.INTRADAY_HOT,
+    SessionPhase.CLOSING: ScanProfile.CLOSE_REVIEW,
+    SessionPhase.NXT_AFTER: ScanProfile.NXT_AFTER,
+    SessionPhase.CLOSED: ScanProfile.OFF,
+}
+
+
+def resolve_scan_profile(now: datetime, *, is_trading_day: bool) -> ScanProfile:
+    """The default scan profile for ``now`` (the live /scan auto-mode). Scheduled launchd
+    runs pass an explicit profile instead; this is the time-of-day default."""
+    return _PHASE_TO_PROFILE[session_phase(now, is_trading_day=is_trading_day)]
+
+
+def latest_completed_session(now: datetime, trading_days: Iterable[date]) -> date | None:
+    """The most recent COMPLETED trading day at ``now``, from the injected ``trading_days``.
+
+    Today counts as completed only once the KRX closing auction is done (>= 15:30 KST) AND
+    today is in ``trading_days``; otherwise the latest trading day strictly before today.
+    None if no eligible day. This is what a post-close scan uses to decide "include today's
+    final bar" vs "yesterday" — replacing KrxBarProvider's blanket ``d < today`` exclusion.
+    """
+    k = _to_kst(now)
+    today = k.date()
+    today_complete = k.time() >= _KRX_SESSION_COMPLETE
+    eligible = [d for d in trading_days if d < today or (d == today and today_complete)]
+    return max(eligible) if eligible else None

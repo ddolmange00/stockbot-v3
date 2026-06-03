@@ -32,6 +32,31 @@
 - [ ] B-1-5 sidecar 영속 = **prod 단계 연기**(paper working-order 조회불가=소비자 부재)
 - [~] **B-1-6 market_regime 게이트 블로커 해소 🔄(2026-06-03)** — observe 라이브가 잡은 진입 영구차단 근본원인: 모든 candidate가 `market_regime_ok` require인데 ma20·fear_index(VKOSPI) 생산자 부재로 영구 NA. **VKOSPI 4소스 전부 라이브 실패**(KRX direct 403/yfinance·FDR 404/pykrx 변동성지수 없음, GPT Pro+probe 확정). 휴장(06-03 지방선거)도 발견. **GPT Pro 권고 채택**: `market_regime_ok`(공포 포함)→`kospi_trend_ok`(KOSPI 지수 추세 절반=above_ma20∧20d수익률>1, V2 parity) 전환, 공포(VKOSPI) 절반은 소스 확보 후 별도. **✅슬라이스1(순수코어, 커밋)**: kis_index_records(IndexBar 파서, FHKUP03500100 probe 확정)+kospi_regime(compute_kospi_regime V2 parity round(2))+KospiTrendOk condition+스키마 화이트리스트+specialist_runner 교체+defaults corroboration. **✅슬라이스2(라이브 feed, 진행중)**: KospiRegimeFeed(거래일 1회 캐시·오늘봉 제외·stale 가드)+kospi_regime_signals helper. **라이브 검증**: KOSPI regime price=8801.49/ma20=7814/return=33.38%/kospi_trend_ok=PASS. Codex xhigh 검수(슬라이스1 3건·슬라이스2 1건 채택). **✅슬라이스3(라이브 배선, 커밋 `55a47e0`)**: order_loop._evaluate_and_submit_entry + observe._dry_run_entry signals에 kospi_regime_signals merge. OrderRuntime.kospi_regime_feed(opt-in, indicators_factory와 페어링=구조적0 유지)·observe build(enable_kospi_regime flag, main만 True=order-free 안전). Codex 안전검수 structural-0 SOUND(6항목 전건). +6 tests. **잔여**: ①**다음 거래일 라이브 진입 dry-run 검증**(휴장 06-03이라 종목 snapshot 없어 observe dry-run skip, regime feed 자체는 8801.49 라이브 작동) → 내일 observe로 kospi_trend_ok PASS/spread_ok + watcher 발화 주문0 확인 후 셰이크아웃 ②**stale 거래일 캘린더 근본수정**(현재 11캘린더일 완화책=KR 장기연휴 커버, 근본=KR 거래일 캘린더인데 trader 인프라 부재. 원칙 C) ③⚠️**셰이크아웃 관찰 포인트(Codex 정정)**: 내일 candidate는 `activation_required=[spread_ok, kospi_trend_ok]`로 **rvol_confirm 없음**→raw_rvol=0이 soft penalty(hard block 아님)→regime+spread+atr만으로 진입 가능(rvol 느슨). specialist_runner가 rvol_confirm을 activation_required에 안 넣는 정책 재검토 필요(진입 품질). ④오늘 08:30 candidate는 옛 코드라 아직 market_regime_ok(내일 스캔부터 kospi_trend_ok 생산)
 
+### 🔭 스캔 시스템 완전구축 로드맵 (2026-06-03 대표님 지시, GPT Pro xhigh 설계 + V2 전수조사 + V3 격차 매핑)
+> **목표**: 시점별 다른 목적의 완벽한 스캔 — 장전(장중 관심+NXT 프리 활발) / 장중(실시간 핫: 뉴스·거래량·돌파·체결강도) / 장마감·애프터(그날 강세+익일 주목+NXT 애프터 활발). 대표님 "발전적으로 완벽하게".
+> **근본 판정(GPT Pro)**: 현재 V3는 `scan_mode` 라벨만 바뀌고 스캐너셋 동일(`run_scan` 단일 체인). → **`ScanProfile` 신설**로 모드별 provider/scout/specialist/output 분리가 핵심. **모든 가중은 reject_tracker forward verdict 측정 후**(매직넘버 금지 불변).
+> **확정 사실**: NXT(2025-03-04 출범) 프리 08:00-08:50/메인 09:00:30-15:20/애프터 15:40-20:00. KIS API가 KRX+NXT **통합시세+SOR** 제공(정확 TR/필드 미probe). trader `KisConfig`는 계좌 필수 vs discord 계좌 금지 → **`KisQuoteOnlyConfig`(계좌없는 read-only) common 신설 필요**.
+
+**ScanProfile 5종**(각 profile=session_window+provider_capabilities+l1/scout/specialist/rank/output/reject/expiry policy):
+- `PREMARKET_DAILY`(08:50-09:00): 장중 watchlist seed, KRX 완료일봉+뉴스+전일수급+VCP/oversold/gapdown+종가강도
+- `NXT_PRE`(08:00-08:50): NXT 프리장 거래붙는 종목, KIS NXT 실시간 체결/호가/예상체결 velocity → watchlist+alert
+- `INTRADAY_HOT`(09:00-15:20): 실시간 핫(분봉 ORB/VWAP+거래대금velocity+뉴스급증+체결강도). **"핫"=독립 family 5개[참여도/가격위치/촉매/미시구조/컨텍스트] 중 2+ 동시**(과적합 회피)
+- `CLOSE_REVIEW`(15:20후): 그날 강세+익일 주목. 오늘 완료봉+종가위치+거래대금 percentile+섹터RS+뉴스지속+NXT after. **"갭예측"❌→"attention carryover"✅**(과장 회피, 실측은 reject_tracker forward)
+- `NXT_AFTER`(15:40-20:00): NXT 애프터 활발+익일 관심 유지, after 거래대금/VWAP/KRX종가대비. 20:05 final snapshot
+
+**구현 로드맵(의존순, GPT Pro)**:
+- [ ] **SCAN-1 `MarketSessionCalendar`**(최상가치/중난이도) — KRX/NXT 세션·휴장일·latest_completed_session. trader kospi stale(11캘린더일 완화)도 교체. 거래일 데이터=provider 주입(discord pykrx/trader KIS). → **첫 슬라이스 착수**
+- [ ] **SCAN-2 `ScanProfile` 도입** — profile별 provider/specialist/output 분기. `current_scan_mode`→`resolve_scan_profile(now, calendar)`. 스키마 `candidate.v2`(scan_profile/venue_scope/session_phase)는 중기(현재 SCAN_MODES frozenset 고정)
+- [ ] **SCAN-3 CLOSE 오늘봉 수정** — KrxBarProvider `d<today`→**session complete 여부**(15:30전 제외/후 포함). partial leak 방지 test
+- [ ] **SCAN-4 `KisQuoteOnlyConfig` + common read-only KIS client** — 계좌없는 quote stack(discord 주문방화벽 유지)
+- [ ] **SCAN-5 KIS NXT probe**(라이브) — FHKST01010100/0200/03010200이 NXT/통합 필드 주는지·시간외TR·WebSocket. `docs/kis_nxt_probe_*.md`+fixture+capability matrix
+- [ ] **SCAN-6 분봉 provider 배선** — IntradayBarProvider+ORB/VWAP 계산+live RVOL pace(기존 kis_minute_feed 바인딩)
+- [ ] **SCAN-7 `rvol_confirm` activation 정책** — `activation_policy.py` profile/playbook별 기본조건 병합(현재 candidate가 rvol_confirm 누락 가능). 일봉RVOL[scout]↔live RVOL[activation] 이중gate는 적절(후보선별vs진입참여도)
+- [ ] **SCAN-8 specialist 6종 등록**(ORB/VWAP/Momentum/Swing/Gap/Event) — vote/key_levels/playbooks/activation만(점수가중 금지=측정전)
+- [ ] **SCAN-9 VKOSPI/sector RS/DART** — regime-aware quota, 섹터 주도주, DART swing/long soft
+
+**발전 제안(GPT Pro, 측정후가중 규율 하)**: ①confluence meta(family 교집합 태그) ②sector RS rotation(한국 테마장=섹터 주도주가 단독핫보다 실용) ③event half-life(뉴스/공시 시간감쇠 태그) ④regime-aware quota(bull/neutral/bear별 breakout/pullback/reversal 정원) ⑤gap statistics warehouse(전일 종가강도·after거래·뉴스량 vs 익일 시초/15분/60분 수익률 누적→calibration 재료)
+
 ### 트랙 A — v3_discord (스캔 / 분석 / 브리핑)
 `shared/candidates/*.json` seam 외 트랙 B와 무의존 → 게이트 0과 병렬 가능(일봉 specialist·데이터 배선은 주문경로 무접촉).
 
