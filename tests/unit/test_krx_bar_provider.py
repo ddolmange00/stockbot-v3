@@ -6,12 +6,25 @@ by_date) → 거래일에만 by_ticker, 오늘 partial 제외, RVOL 분모=이�
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from common.market_data.daily_bar import DailyBar
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
 from v3_discord.scanner.krx_ohlcv import OhlcvSnapshotRow
 
 TODAY = "20260202"
+_KST = ZoneInfo("Asia/Seoul")
+
+
+def _now_intraday() -> datetime:
+    """TODAY 12:00 KST (before the 15:30 close) -> today's session NOT complete -> today excluded
+    (the pre-SCAN-3 'drop today partial' behavior these tests assert)."""
+    return datetime(2026, 2, 2, 12, 0, tzinfo=_KST)
+
+
+def _now_postclose() -> datetime:
+    """TODAY 16:00 KST (after 15:30 close) -> today's session complete -> today INCLUDED (SCAN-3)."""
+    return datetime(2026, 2, 2, 16, 0, tzinfo=_KST)
 
 
 def _sessions(n: int) -> list[str]:
@@ -26,7 +39,7 @@ def _row(t: str, px: float, vol: float, cap: float = 5e11) -> OhlcvSnapshotRow:
                             close=px, volume=vol, market_cap_krw=cap)
 
 
-def _make_provider(*, universe_window=25, min_history_bars=21):
+def _make_provider(*, universe_window=25, min_history_bars=21, now_fn=_now_intraday):
     """24 완료세션 + today. AAA=전세션 정상, NEW=최근 5세션만(부족), DEAD=오늘 0가(정지)."""
     all_dates = _sessions(24)  # 24 completed + today
     completed = all_dates[:-1]
@@ -61,14 +74,14 @@ def _make_provider(*, universe_window=25, min_history_bars=21):
         "KR", today_yyyymmdd=TODAY, universe_window=universe_window,
         min_history_bars=min_history_bars, min_latest_session_tickers=1,  # 테스트 universe 작음
         sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn, history_fn=history_fn,
-        calendar_fn=calendar_fn,
+        calendar_fn=calendar_fn, now_fn=now_fn,
     ), completed
 
 
 def test_unsupported_market_raises():
     import pytest
     with pytest.raises(ValueError, match="지원하지 않는 market"):
-        KrxBarProvider("US", today_yyyymmdd=TODAY, sleep_fn=lambda s: None,
+        KrxBarProvider("US", today_yyyymmdd=TODAY, now_fn=_now_intraday, sleep_fn=lambda s: None,
                        by_ticker_fn=lambda d, m: {}, history_fn=lambda s, e, t: ())
 
 
@@ -117,11 +130,41 @@ def test_get_daily_history_drops_today_partial():
 
 def test_get_daily_history_empty_returns_none():
     prov = KrxBarProvider(
-        "KR", today_yyyymmdd=TODAY, sleep_fn=lambda s: None,
+        "KR", today_yyyymmdd=TODAY, now_fn=_now_intraday, sleep_fn=lambda s: None,
         by_ticker_fn=lambda d, m: {},
         history_fn=lambda s, e, t: (),  # 빈 history
+        calendar_fn=lambda s, e: ["20260130", TODAY],  # 거래일 주입(history도 cutoff 의존, SCAN-3)
     )
     assert prov.get_daily_history("ZZZ", "2026-02-02") is None
+
+
+# -- SCAN-3: post-close includes today's final bar --------------------------- #
+
+def test_post_close_universe_includes_today():
+    """15:30 KST 이후(now_postclose) + 오늘 거래일 → 오늘 완료봉이 최신 세션(SCAN-3)."""
+    prov, _ = _make_provider(now_fn=_now_postclose)
+    # cutoff가 오늘(TODAY)이므로 latest_completed_date == 오늘
+    assert prov.latest_completed_date == "2026-02-02"
+
+
+def test_post_close_history_includes_today():
+    """15:30 후 history는 오늘봉까지 포함(intraday는 어제까지). 같은 cutoff 기준."""
+    prov, _ = _make_provider(now_fn=_now_postclose)
+    hist = prov.get_daily_history("AAA", "2026-02-02")
+    assert hist is not None
+    assert hist[-1].date == TODAY  # 오늘봉 포함
+
+
+def test_intraday_vs_postclose_cutoff_differs():
+    """동일 데이터, now만 다름: 장중=어제까지 / 마감후=오늘까지 (SCAN-3 핵심 대조)."""
+    intraday, completed = _make_provider(now_fn=_now_intraday)
+    postclose, _ = _make_provider(now_fn=_now_postclose)
+    assert intraday.latest_completed_date == _dash(completed[-1])
+    assert postclose.latest_completed_date == "2026-02-02"
+
+
+def _dash(yyyymmdd: str) -> str:
+    return f"{yyyymmdd[:4]}-{yyyymmdd[4:6]}-{yyyymmdd[6:8]}"
 
 
 def test_only_trading_dates_queried_not_calendar_days():
@@ -156,7 +199,7 @@ def test_floor_guard_fails_loud_on_degenerate_universe():
             return {}
         return {"AAA": _row("AAA", 100, 1000), "BBB": _row("BBB", 50, 1000)}
 
-    prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, sleep_fn=lambda s: None,
+    prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, now_fn=_now_intraday, sleep_fn=lambda s: None,
                           by_ticker_fn=by_ticker_fn,
                           calendar_fn=lambda s, e: list(all_dates))  # floor=기본 500
     with pytest.raises(KrxProviderError, match="유효종목"):
@@ -180,7 +223,7 @@ def test_latest_session_missing_row_excludes_not_misstamps():
             out["GHOST"] = _row("GHOST", 200, 1000)
         return out
 
-    prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, min_latest_session_tickers=1,
+    prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, now_fn=_now_intraday, min_latest_session_tickers=1,
                           sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn,
                           calendar_fn=lambda s, e: list(all_dates))
     bars = prov.get_universe_bars("KR", "2026-02-02")
@@ -202,7 +245,7 @@ def test_retry_then_succeeds_on_transient_by_ticker_error():
             raise ConnectionError("transient")
         return {"AAA": _row("AAA", 100, 1000)} if (date in completed) else {}
 
-    prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, min_latest_session_tickers=1,
+    prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, now_fn=_now_intraday, min_latest_session_tickers=1,
                           sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn,
                           calendar_fn=lambda s, e: list(all_dates))
     bars = prov.get_universe_bars("KR", "2026-02-02")
@@ -214,7 +257,7 @@ def test_daily_history_transient_failure_returns_none():
     def history_fn(start, end, ticker):
         raise ConnectionError("persistent")  # 종목 history 영구 실패
 
-    prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, max_retries=1, sleep_fn=lambda s: None,
+    prov = KrxBarProvider("KR", today_yyyymmdd=TODAY, now_fn=_now_intraday, max_retries=1, sleep_fn=lambda s: None,
                           by_ticker_fn=lambda d, m: {}, history_fn=history_fn,
                           calendar_fn=lambda s, e: list(_sessions(24)))
     assert prov.get_daily_history("AAA", "2026-02-02") is None

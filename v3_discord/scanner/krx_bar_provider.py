@@ -23,8 +23,9 @@ from datetime import datetime, timedelta
 
 from common.indicators.daily_indicators import avg_volume, wilder_atr
 from common.market_data.daily_bar import DailyBar
+from common.market_data.market_session import latest_completed_session
 from common.utils.logging import get_logger
-from common.utils.time_utils import market_trading_date
+from common.utils.time_utils import market_trading_date, utc_now
 from v3_discord.scanner.krx_ohlcv import (
     OhlcvSnapshotRow,
     fetch_ohlcv_by_ticker,
@@ -46,6 +47,7 @@ _KOSPI_INDEX = "1001"  # KRX KOSPI 지수 — 거래일 캘린더 소스(시장 
 # 최신 완료 세션 bulk가 이 수 미만의 유효종목만 내면 = 잘못된 거래일/대량 fetch 실패로 간주,
 # degenerate universe를 조용히 내보내지 않고 fail-loud. KOSPI+KOSDAQ 정상 세션은 수천 종목.
 _MIN_LATEST_SESSION_TICKERS = 500
+_UNSET = object()  # sentinel: cutoff cache unset (None is a valid "no completed session" value)
 
 
 class KrxProviderError(RuntimeError):
@@ -102,9 +104,13 @@ class KrxBarProvider:
         by_ticker_fn: Callable[[str, str], dict[str, OhlcvSnapshotRow]] | None = None,
         history_fn: Callable[[str, str, str], tuple[DailyBar, ...]] | None = None,
         calendar_fn: Callable[[str, str], list[str]] | None = None,
+        now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self._submarkets = _kr_submarkets(market)
         self._today = today_yyyymmdd or market_trading_date(market).replace("-", "")
+        # now_fn (tz-aware) decides whether TODAY's session is complete (>= 15:30 KST) so a
+        # post-close scan includes today's final bar. Default utc_now. (SCAN-3)
+        self._now_fn = now_fn if now_fn is not None else utc_now
         self._universe_window = universe_window
         self._min_history_bars = min_history_bars
         self._calendar_lookback = calendar_lookback_days
@@ -119,6 +125,8 @@ class KrxBarProvider:
         self._history = history_fn if history_fn is not None else fetch_ohlcv_history
         self._calendar_fn = calendar_fn if calendar_fn is not None else _default_calendar_fn
         self._sessions_cache: list[str] | None = None
+        self._cutoff_cache: object = _UNSET   # str (YYYYMMDD) | None, once computed
+        self._cal_cache: list[str] | None = None
 
     # ---- transient 재시도 -------------------------------------------------- #
 
@@ -138,18 +146,48 @@ class KrxBarProvider:
 
     # ---- 거래일 캘린더 ------------------------------------------------------ #
 
+    def _cutoff(self) -> str | None:
+        """최신 완료 거래일 YYYYMMDD, 또는 None(완료 세션 없음). cal+now 캐시.
+
+        SCAN-3: `d < today`(오늘 무조건 제외)를 폐기하고 SessionCalendar의
+        latest_completed_session으로 대체 — KRX 마감(15:30 KST) 후 오늘이 거래일이면 오늘
+        완료봉을 포함, 그 전이면 직전 거래일까지. 장마감 후 스캔이 어제 데이터를 보던 버그
+        (대표님 "오늘 장마감 종목") 근본수정. 거래일 집합 = KOSPI 지수 캘린더(주말/공휴일 자동
+        제외). ⚠️ by_ticker가 15:30 후 오늘 완료봉을 실제로 주는지는 라이브 probe로 확인(SCAN-5/
+        다음 거래일) — cutoff는 15:30 후에만 오늘을 포함하므로 partial 오염은 구조적으로 차단.
+        """
+        if self._cutoff_cache is not _UNSET:
+            return self._cutoff_cache  # type: ignore[return-value]
+        start = (datetime.strptime(self._today, "%Y%m%d") - timedelta(days=self._calendar_lookback)).strftime("%Y%m%d")
+        cal = self._with_retry("calendar", lambda: self._calendar_fn(start, self._today))
+        # Keep only well-formed YYYYMMDD in _cal_cache (Codex MINOR): _completed_sessions filters
+        # _cal_cache by `d <= cutoff` as strings, so a malformed entry must not survive there.
+        dates = []
+        valid: list[str] = []
+        for d in cal:
+            try:
+                dates.append(datetime.strptime(d, "%Y%m%d").date())
+            except (ValueError, TypeError):
+                continue
+            valid.append(d)
+        self._cal_cache = valid
+        cutoff_date = latest_completed_session(self._now_fn(), dates)
+        self._cutoff_cache = cutoff_date.strftime("%Y%m%d") if cutoff_date is not None else None
+        return self._cutoff_cache  # type: ignore[return-value]
+
     def _completed_sessions(self) -> list[str]:
-        """오늘 제외, 최신 완료 거래일들(오름차순, 최대 universe_window개).
+        """최신 완료 거래일들(오름차순, 최대 universe_window개). 완료 기준=_cutoff(15:30 후 오늘 포함).
 
         거래일 = KOSPI 지수 산출일(주말/공휴일 자동 제외·개별종목 정지 무관, Codex A-1-6).
-        오늘(partial)은 today 이전만 남겨 제외. by_ticker를 캘린더 날짜로 직접 부르면 0봉
-        함정에 빠지므로 금지(지수 캘린더가 준 거래일에만 호출).
+        by_ticker를 캘린더 날짜로 직접 부르면 0봉 함정에 빠지므로 금지(지수 캘린더가 준 거래일에만 호출).
         """
         if self._sessions_cache is not None:
             return self._sessions_cache
-        start = (datetime.strptime(self._today, "%Y%m%d") - timedelta(days=self._calendar_lookback)).strftime("%Y%m%d")
-        cal = self._with_retry("calendar", lambda: self._calendar_fn(start, self._today))
-        sessions = [d for d in cal if d < self._today]  # 오늘 partial 제외
+        cutoff = self._cutoff()
+        if cutoff is None or self._cal_cache is None:
+            self._sessions_cache = []
+            return self._sessions_cache
+        sessions = [d for d in self._cal_cache if d <= cutoff]
         sessions = sessions[-self._universe_window:]
         self._sessions_cache = sessions
         return sessions
@@ -267,13 +305,16 @@ class KrxBarProvider:
         per-symbol transient 실패는 재시도 후에도 실패 시 None(전체 scan 중단보다 안전 —
         그 종목만 NO_DAILY_HISTORY로 정직 처리, Codex MAJOR-4). 데이터 자체가 비어도 None.
         """
+        cutoff = self._cutoff()  # SCAN-3: 15:30 후 오늘 포함, 그 전 어제까지 (universe와 동일 기준)
+        if cutoff is None:
+            return None
         start = (datetime.strptime(self._today, "%Y%m%d") - timedelta(days=self._history_lookback)).strftime("%Y%m%d")
         try:
             bars = self._with_retry(f"history:{symbol}", lambda: self._history(start, self._today, symbol))
         except Exception:
             log.warning("krx_daily_history_failed", extra={"symbol": symbol})
             return None
-        completed = tuple(b for b in bars if b.date < self._today)  # 오늘 partial 제외
+        completed = tuple(b for b in bars if b.date <= cutoff)  # 완료 세션까지(오늘봉은 15:30 후만)
         return completed or None
 
 

@@ -47,7 +47,7 @@
 **구현 로드맵(의존순, GPT Pro)**:
 - [ ] **SCAN-1 `MarketSessionCalendar`**(최상가치/중난이도) — KRX/NXT 세션·휴장일·latest_completed_session. trader kospi stale(11캘린더일 완화)도 교체. 거래일 데이터=provider 주입(discord pykrx/trader KIS). → **첫 슬라이스 착수**
 - [ ] **SCAN-2 `ScanProfile` 도입** — profile별 provider/specialist/output 분기. `current_scan_mode`→`resolve_scan_profile(now, calendar)`. 스키마 `candidate.v2`(scan_profile/venue_scope/session_phase)는 중기(현재 SCAN_MODES frozenset 고정)
-- [ ] **SCAN-3 CLOSE 오늘봉 수정** — KrxBarProvider `d<today`→**session complete 여부**(15:30전 제외/후 포함). partial leak 방지 test
+- [x] **SCAN-3 CLOSE 오늘봉 수정 ✅코드(2026-06-03)** — KrxBarProvider `d<today`(152/276)→`_cutoff()`=SCAN-1 `latest_completed_session(now_fn(), 거래일집합)`. 15:30 KST 후+오늘거래일→오늘 완료봉 포함, 그 전→직전. universe+history 동일 cutoff. now_fn 주입. +5 tests(intraday/postclose 대조). Codex 검수: intraday regression 없음·15:30 split 정확·MINOR(malformed calendar 잔존) 수정. **⚠️MAJOR 잔여(라이브 probe 필수, 휴장이라 다음거래일)**: by_ticker(today)가 15:30 후 **완료봉**을 주는지 미검증 — pykrx가 양수 partial/lagged를 주면 floor(_finite_positive_ohlc는 빈/0/대량결손만 차단)가 못 잡아 RVOL/turnover 오염 가능. cutoff는 15:30후만 today라 구조적으로 partial 회피하나 "15:30후 by_ticker=완료" 가정은 SCAN-5 probe로 확정 전 **post-close 스캔 신뢰 보류**(probe 시 by_ticker today 결과의 날짜/완료성 검증 가드 추가 검토)
 - [ ] **SCAN-4 `KisQuoteOnlyConfig` + common read-only KIS client** — 계좌없는 quote stack(discord 주문방화벽 유지)
 - [ ] **SCAN-5 KIS NXT probe**(라이브) — FHKST01010100/0200/03010200이 NXT/통합 필드 주는지·시간외TR·WebSocket. `docs/kis_nxt_probe_*.md`+fixture+capability matrix
 - [ ] **SCAN-6 분봉 provider 배선** — IntradayBarProvider+ORB/VWAP 계산+live RVOL pace(기존 kis_minute_feed 바인딩)
