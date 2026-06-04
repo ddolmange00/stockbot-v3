@@ -86,5 +86,13 @@ KRX 마감(15:30) 16분 후·NXT 애프터(15:40–20:00) 6분차 재probe(00593
 
 ---
 
+## 6. SCAN-6 discord quote 스택 라이브 검증 ✅ (2026-06-04 19:01 KST, NXT 애프터마켓)
+
+discord.env에 paper KIS 키 주입(trader.paper.env=V2-origin 복사, **계좌 제외**, 0600) 후 `v3_discord/scanner/kis_quote_feed` 라이브 검증:
+- `DiscordEnvGuard` **PASS**(KIS_APP_KEY/SECRET 허용·KIS_ACCOUNT_NO 없음=주문/잔고 구조적 불가).
+- `build_quote_client` → KisQuoteOnlyConfig(redacted, 비밀없음, quote_only).
+- **`fetch_intraday_minute_bars('005930', market_div='UN')` 라이브**: anchor 19:01:14 → stop 13:00, max_pages 8 → **240봉**, 15:02 close 355000(15:02 probe와 일치)→**19:01 close 345500**(NXT 애프터 15:40–20:00 진행 중), **chronological·unique ts 모두 True**.
+- → **다중페이지 concat+dedup 라이브 실측 완료**(이전 "13콜 종일 concat 미검증" 플래그 해소) + **UN이 NXT 애프터 분봉까지 통합 제공** 확인. SCAN-6 데이터층 end-to-end 검증.
+
 ## 부록: probe 스크립트
 `/tmp/kis_nxt_full_probe.py`(throwaway). 재현: `PYTHONPATH=<repo> .venv/bin/python /tmp/kis_nxt_full_probe.py <HHMMSS>`. 영구 보존 필요 시 `tests/` fixture로 승격(원칙 D — 소비자 생길 때).
