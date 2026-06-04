@@ -80,3 +80,62 @@ def test_repr_does_not_leak_secrets():
     assert cfg.app_secret not in blob
     assert cfg.account_no not in blob
     assert "KisConfig(" in blob  # still informative
+
+
+# -- KisQuoteOnlyConfig (SCAN-4/6: account-less quote stack for v3_discord) --------
+
+from common.kis.config import KisQuoteOnlyConfig, from_quote_settings  # noqa: E402
+
+
+def _quote_settings(**overrides):
+    """discord-style settings: KIS app key/secret but NO account (DiscordEnvGuard)."""
+    base = {
+        "KIS_ENV": "paper",
+        "KIS_BASE_URL": PAPER_URL,
+        "KIS_APP_KEY": "k" * 36,
+        "KIS_APP_SECRET": "s" * 180,
+    }
+    base.update(overrides)
+    base = {k: v for k, v in base.items() if v is not None}
+    return Settings(base, "test")
+
+
+def test_from_quote_settings_no_account_ok():
+    cfg = from_quote_settings(_quote_settings())
+    assert isinstance(cfg, KisQuoteOnlyConfig)
+    assert cfg.env == "paper"
+    assert cfg.base_url == PAPER_URL
+    # quote-relevant TR_IDs present (reused PAPER_TR_IDS)
+    assert cfg.tr_ids.price == "FHKST01010100"
+    assert cfg.tr_ids.minute_chart == "FHKST03010200"
+    # structurally has what auth/transport/query read, and NO account field
+    assert hasattr(cfg, "app_key") and hasattr(cfg, "base_url")
+    assert not hasattr(cfg, "account_no")
+    assert not hasattr(cfg, "enable_trading")
+
+
+def test_from_quote_settings_refuses_prod():
+    with pytest.raises(KisConfigError):
+        from_quote_settings(_quote_settings(KIS_ENV="prod"))
+
+
+def test_from_quote_settings_refuses_nonpaper_url():
+    with pytest.raises(KisConfigError):
+        from_quote_settings(_quote_settings(KIS_BASE_URL="https://openapi.koreainvestment.com:9443"))
+
+
+@pytest.mark.parametrize("missing", ["KIS_APP_KEY", "KIS_APP_SECRET"])
+def test_from_quote_settings_missing_credential(missing):
+    with pytest.raises(KisConfigError):
+        from_quote_settings(_quote_settings(**{missing: None}))
+
+
+def test_quote_config_redacted_and_repr_no_secret():
+    cfg = from_quote_settings(_quote_settings())
+    red = cfg.redacted()
+    blob = str(red) + repr(cfg)
+    assert cfg.app_key not in blob
+    assert cfg.app_secret not in blob
+    assert red["app_key_len"] == 36
+    assert red["quote_only"] is True
+    assert "KisQuoteOnlyConfig(" in repr(cfg)

@@ -145,3 +145,74 @@ def from_settings(settings: Settings) -> KisConfig:
         tr_ids=PAPER_TR_IDS,
         enable_trading=enable_trading,
     )
+
+
+@dataclass(frozen=True, repr=False)
+class KisQuoteOnlyConfig:
+    """Account-less read-only KIS config for live quotes (SCAN-4/6).
+
+    v3_discord scans need live KIS quotes (price/orderbook/minute) but must NEVER
+    hold an account — DiscordEnvGuard hard-blocks KIS_ACCOUNT_NO so balance/order is
+    structurally impossible. This config carries ONLY what query()/auth/transport
+    read (base_url, app_key, app_secret, tr_ids): no account_no, no enable_trading.
+
+    It is structurally usable wherever KisReadOnlyClient.query()/KisTokenManager/
+    KisTransport read the config (those touch only base_url/app_key/app_secret/tr_ids).
+    The balance methods (which read account_no) are never called on a quote stack and
+    would AttributeError loudly if they were — there is no silent account fallback.
+
+    repr=False + a redacted __repr__ keep app_key/app_secret out of logs/tracebacks
+    (same secret discipline as KisConfig).
+    """
+
+    env: str           # "paper" in SCAN-6 (prod read-only quote = later, own guard)
+    base_url: str
+    app_key: str
+    app_secret: str
+    tr_ids: TrIds
+
+    def __repr__(self) -> str:
+        return f"KisQuoteOnlyConfig({self.redacted()})"
+
+    def redacted(self) -> dict[str, object]:
+        """Secret-free view safe for audit logs / boot summary."""
+        return {
+            "env": self.env,
+            "base_url": self.base_url,
+            "app_key_len": len(self.app_key),
+            "quote_only": True,
+        }
+
+
+def from_quote_settings(settings: Settings) -> KisQuoteOnlyConfig:
+    """Build an account-less paper quote config (v3_discord). Fail-closed on prod/missing.
+
+    Reads KIS_APP_KEY/SECRET + a paper base URL; requires NO account (DiscordEnvGuard
+    blocks KIS_ACCOUNT_NO). Reuses PAPER_TR_IDS — the order TR_IDs in that table are
+    inert here (no order client, no account to act on); only the quote ids are used.
+    """
+    env = settings.get("KIS_ENV", "").strip().lower()
+    if env != "paper":
+        raise KisConfigError(
+            f"quote-only KIS config is paper-only; KIS_ENV={env!r} refused"
+        )
+
+    base_url = settings.get("KIS_BASE_URL", "").rstrip("/")
+    if base_url not in _PAPER_HOSTS:
+        raise KisConfigError(
+            f"KIS_ENV=paper requires a paper base URL; got {base_url!r}"
+        )
+
+    try:
+        app_key = settings.require("KIS_APP_KEY")
+        app_secret = settings.require("KIS_APP_SECRET")
+    except Exception as exc:  # EnvLoadError — re-raise w/o leaking the value
+        raise KisConfigError(f"missing required KIS credential: {exc}") from exc
+
+    return KisQuoteOnlyConfig(
+        env="paper",
+        base_url=base_url,
+        app_key=app_key,
+        app_secret=app_secret,
+        tr_ids=PAPER_TR_IDS,
+    )
