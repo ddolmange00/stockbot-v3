@@ -65,7 +65,7 @@ LLM 출력: 반드시 JSON schema 검증. illegal action → 무시 + 로그만.
 ## 의존성 방향 (단방향)
 
 ```
-common/ (외부 의존 0)
+common/ (프로젝트-내 상위 의존 0)
     ↑
 v3_discord/ / v3_trader/  (common만 import)
     ↑
@@ -73,3 +73,5 @@ shared/  (파일 기반 경계, import 없음)
 ```
 
 v3_discord ←X→ v3_trader (직접 import 불가)
+
+> **"외부 의존 0" 의 정확한 의미 = 프로젝트-내 의존 방향 규칙**: common은 v3_discord/v3_trader/shared(상위 레이어)를 절대 import하지 않는다(단방향 base). **third-party 라이브러리(httpx 등)는 허용** — 그래서 read-only KIS 스택(`common/kis/`: config·auth·transport·client·order_records)이 httpx에 의존해도 규칙 위반이 아니다(위 §"프로세스 분리"가 명시한 auth/transport/client 승격의 귀결). common 모듈이 stdlib만 쓰는 것이 이상적이나 강제 규칙은 "상위 레이어 비의존"이다.
