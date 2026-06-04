@@ -1,0 +1,147 @@
+"""KIS broker configuration + TR_ID map (Phase 5D, paper-only).
+
+Resolves the immutable connection facts (base URL, credentials, account) and the
+KIS transaction-id (TR_ID) table from a loaded Settings object. This is the one
+place that maps a logical operation ("buy", "balance") to a KIS TR_ID, so the
+rest of the broker never hardcodes those codes.
+
+FAIL-CLOSED on anything but paper. KIS_ENV=prod is rejected here regardless of
+TraderEnvGuard, because live trading is gated to Phase 6 (CLAUDE.md / security
+rules). The prod TR_IDs are intentionally NOT enumerated — adding them before a
+prod boot path exists would be dead, untested code that could be wired by
+accident. Phase 6 extends this module with the prod table behind its own guard.
+
+No secrets are ever logged or put in __repr__-able audit dicts (see redacted()).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from common.utils.env_loader import Settings
+
+# KIS paper (모의투자) base hosts. Mirrors env_loader._KIS_PAPER_URLS.
+_PAPER_HOSTS = (
+    "https://openapivts.koreainvestment.com:29443",
+    "https://openapivts.koreainvestment.com",
+)
+
+
+class KisConfigError(Exception):
+    """Raised when KIS configuration is missing, inconsistent, or non-paper."""
+
+
+@dataclass(frozen=True)
+class TrIds:
+    """KIS transaction-id table for one environment.
+
+    Only the read/query ids are needed by 5D-1 (no order submission yet); the
+    order ids are included because they are env-specific facts that belong with
+    the rest of the table, but the 5D-1 client never sends them.
+    """
+
+    price: str          # inquire-price (현재가)
+    orderbook: str       # inquire-asking-price (호가)
+    balance: str         # inquire-balance (주식잔고)
+    daily_chart: str     # inquire-daily-itemchartprice (일봉 OHLCV — ATR/RVOL baseline)
+    minute_chart: str    # inquire-time-itemchartprice (분봉 OHLCV — forward verdict / ORB·VWAP)
+    index_chart: str     # inquire-daily-indexchartprice (지수 일봉 — KOSPI regime / kospi_trend_ok)
+    daily_ccld: str      # inquire-daily-ccld (체결/미체결)
+    order_buy: str       # order-cash buy
+    order_sell: str      # order-cash sell
+    order_rvsecncl: str  # order-rvsecncl (정정/취소)
+
+
+# Paper (모의투자) TR_IDs. Source: V2 KIS api_catalog + KIS docs (mapped by Code
+# Mapper from /Users/ljm/STOCKBOT_V2/docs/kis_api_reference/api_catalog.csv).
+# Quote TR_IDs (FH*) are shared paper/prod; trading TR_IDs are V-prefixed in paper.
+PAPER_TR_IDS = TrIds(
+    price="FHKST01010100",
+    orderbook="FHKST01010200",
+    balance="VTTC8434R",
+    daily_chart="FHKST03010100",
+    minute_chart="FHKST03010200",
+    index_chart="FHKUP03500100",  # 2026-06-03 paper probe 라이브 확정(KOSPI 0001 rt_cd=0)
+    daily_ccld="VTTC8001R",
+    order_buy="VTTC0802U",
+    order_sell="VTTC0801U",
+    order_rvsecncl="VTTC0803U",
+)
+
+
+@dataclass(frozen=True, repr=False)
+class KisConfig:
+    """Immutable KIS connection facts for one paper run. Holds secrets — never log.
+
+    repr=False + a redacted __repr__ make secret leakage structural, not advisory:
+    the default dataclass repr would print app_key/app_secret verbatim, so any
+    f-string, logger.exception, assert, or crash traceback that captured a
+    KisConfig would write the OAuth credentials to disk. The redacted repr closes
+    that vector for every caller without relying on discipline (Risk Reviewer
+    MAJOR-1).
+    """
+
+    env: str           # always "paper" in 5D
+    base_url: str
+    app_key: str
+    app_secret: str
+    account_no: str    # CANO (8-digit account front)
+    account_pd: str    # ACNT_PRDT_CD (product code, e.g. "01")
+    tr_ids: TrIds
+    enable_trading: bool
+
+    def __repr__(self) -> str:
+        return f"KisConfig({self.redacted()})"
+
+    def redacted(self) -> dict[str, object]:
+        """Secret-free view safe for audit logs / boot summary."""
+        return {
+            "env": self.env,
+            "base_url": self.base_url,
+            "account_no_tail": self.account_no[-2:] if len(self.account_no) >= 2 else "??",
+            "account_pd": self.account_pd,
+            "enable_trading": self.enable_trading,
+            "app_key_len": len(self.app_key),
+        }
+
+
+def from_settings(settings: Settings) -> KisConfig:
+    """Build a paper KisConfig from a loaded trader env. Fail-closed on prod/missing.
+
+    Assumes TraderEnvGuard.check() has already run (env/url base consistency);
+    this adds the 5D paper-only constraint and resolves the TR_ID table.
+    """
+    env = settings.get("KIS_ENV", "").strip().lower()
+    if env != "paper":
+        raise KisConfigError(
+            f"5D KIS broker is paper-only; KIS_ENV={env!r} refused (live trading is Phase 6)"
+        )
+
+    base_url = settings.get("KIS_BASE_URL", "").rstrip("/")
+    if base_url not in _PAPER_HOSTS:
+        raise KisConfigError(
+            f"KIS_ENV=paper requires a paper base URL; got {base_url!r}"
+        )
+
+    try:
+        app_key = settings.require("KIS_APP_KEY")
+        app_secret = settings.require("KIS_APP_SECRET")
+        account_no = settings.require("KIS_ACCOUNT_NO")
+    except Exception as exc:  # EnvLoadError — re-raise as config error w/o leaking value
+        raise KisConfigError(f"missing required KIS credential: {exc}") from exc
+
+    account_pd = settings.get("KIS_ACCOUNT_PD", "01") or "01"
+
+    # 5D-1 stays read-only even if the env permits trading; the order-submission
+    # path is 5D-2 and is gated separately. We record the flag for that gate.
+    enable_trading = settings.get_bool("ENABLE_TRADING")
+
+    return KisConfig(
+        env="paper",
+        base_url=base_url,
+        app_key=app_key,
+        app_secret=app_secret,
+        account_no=account_no,
+        account_pd=account_pd,
+        tr_ids=PAPER_TR_IDS,
+        enable_trading=enable_trading,
+    )
