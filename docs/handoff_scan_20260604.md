@@ -129,6 +129,7 @@ print(df.loc['005930'])"  # 삼성전자 종가가 당일 종가와 일치하는
 
 ### 8-2. KIS NXT/통합시세 probe (2-3) — ✅ 메인세션 확정 → `docs/kis_nxt_probe_20260604.md`
 **핵심**: `FID_COND_MRKT_DIV_CODE='UN'`만으로 통합(KRX+NXT) 시세를 기존 TR에서 획득(UN 거래량≈J+NX 합 실측). inquire-price/orderbook/minute 3 TR 전부 J/NX/UN rt_cd=0. UN은 J 대비 `ovtm_vi_cls_code`+`stac_month` 2필드만 누락, 스캐너 소비필드(VWAP·OHLCV·status 5종) 전부 존재 → 기존 파서 무변경 호환. **별도 NXT TR 불요 → SCAN-4/6 리스크 대폭 감소.**
-- ⚠️ **미검증**: NXT 애프터(15:40–20:00)/프리(08:00–08:50) 거동(메인세션만 실측). 다음 probe 대상.
+- ✅ **NXT 애프터마켓(15:46 KST 추가 probe) 확정**: KRX 마감 후에도 NX/UN가 라이브 시세 제공(NX 거래량 증가·분봉 생산·UN=J+NX 유지) → NXT_AFTER profile 데이터 소스 확정. **잔여 미검증=프리마켓(08:00–08:50)만**(익일 장전 probe).
 
-### 8-3. by_ticker(today) 완료봉 (2-2) — ⏳ 15:30 후 실행 예정
+### 8-3. by_ticker(today) 완료봉 (2-2) — ✅ 확정 (15:48 KST)
+`get_market_ohlcv_by_ticker(today, KOSPI)` [KRX authed] 948행, 005930 C=351500=라이브 J 종가 MATCH·full-day vol. → 마감 ~18분 후 확정 완료봉, **SCAN-3 cutoff 오늘 포함 신뢰**(CLOSE_REVIEW는 15:45+ 권장). 정정: by_ticker는 KRX 인증 필요(익명 아님), 실 provider는 이미 인증=버그 없음.

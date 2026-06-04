@@ -46,11 +46,28 @@ inquire-price 필드 diff (vs J 80키):
 
 ---
 
-## 4. 미검증 (다음 probe 대상)
+## 4. NXT 애프터마켓 거동 — ✅ 확정 (2026-06-04 15:46 KST 추가 probe)
 
-- ⚠️ **NXT 애프터마켓(15:40–20:00)·프리마켓(08:00–08:50) 거동**: 위는 전부 **메인세션(15:02)** 실측. KRX 마감(15:30) 후 NX/UN가 시간외 체결을 시세로 주는지 **미검증**. 시간외 전용 TR/필드 유무도 미확인.
-- 누락된 `ovtm_vi_cls_code`(시간외 VI)가 UN에 없는 점 → 시간외 시세는 다른 경로일 가능성. 애프터마켓 probe로 확인.
-- WebSocket 실시간(틱) 필요여부 미검증(현 probe는 REST 폴링).
+KRX 마감(15:30) 16분 후·NXT 애프터(15:40–20:00) 6분차 재probe(005930):
+
+| code | prpr | acml_vol | minute(154600) vol |
+|---|---|---|---|
+| J(KRX) | 351500 | 34,279,034 | 3,158,809 |
+| NX(NXT) | 351000 | **16,631,498** (15:02 15.57M→증가) | 67,126 |
+| UN | 351000 | **50,911,030** (=J+NX **정확 일치**) | 68,096 |
+
+- **NXT 애프터마켓 데이터가 NX/UN로 라이브 제공됨**: NX acml_vol이 마감 후에도 증가(NXT 계속 체결), 분봉도 생산. UN=J+NX 합이 장후에도 성립. → **NXT_AFTER profile 데이터 소스 = UN/NX inquire-price/minute 확정.**
+- `ovtm_vi_cls_code` UN 누락은 시세 가용성과 무관(시간외 시세 정상 제공).
+
+### 미검증 잔여
+- **NXT 프리마켓(08:00–08:50)**: 메인/애프터만 실측. 익일 장전 probe로 확인(프리 거동은 애프터와 대칭일 가능성 높으나 실측 전 단정 금지, 원칙 A).
+- WebSocket 실시간(틱) 필요여부(현 probe는 REST 폴링).
+
+## 4-bis. SCAN-3 by_ticker(today) 완료봉 — ✅ 확정 (15:48 KST)
+
+`get_market_ohlcv_by_ticker('20260604', KOSPI)` [KRX authed] → 948행. 005930 C=351500 = **라이브 J 종가와 MATCH**, vol 34.33M(full-day). 000660/035720 정상 OHLCV.
+- → **마감 ~18분 후 pykrx by_ticker(today)는 확정 완료봉 제공. `KrxBarProvider._cutoff()` 오늘 포함 신뢰 가능.** ⚠️ 마감 직후 정산 윈도우 존재 가능 → **CLOSE_REVIEW 스캔은 15:45+ 권장**(15:30 즉시 실행 시 미정산봉 위험).
+- **정정(원칙 A 자가적발)**: `get_market_ohlcv_by_ticker`(전종목 1일)는 **KRX MDC 인증 필요**(naver 익명 아님 — 익명 keyless는 `get_market_ohlcv_by_date` 단일종목 시계열만). 실 `KrxBarProvider`는 `authenticate_krx` 선행하므로 버그 없음. 메모리/문서의 "OHLCV는 keyless" 표현은 by_date 한정으로 정밀화 필요.
 
 ## 5. 다음 작업 함의
 
