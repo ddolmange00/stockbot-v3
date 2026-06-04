@@ -114,3 +114,21 @@ print(df.loc['005930'])"  # 삼성전자 종가가 당일 종가와 일치하는
 - **Codex 의무**: 의미있는 코드 작업은 Codex(`/codex-review`·`/codex-safety`·`/codex-quant`) 교차검수 후 완료 선언. 2단계 판단(사실검증→V3적합성) + 채택/기각 근거.
 - **dangling 금지(D)**: 데이터 없는 경로 만들지 말 것. capability 게이트가 이미 fail-loud로 강제.
 - **세션 분리**: SCAN-4(대형 리팩터)는 전용 세션. 한 세션 2 Phase 금지(컨텍스트 압축).
+
+---
+
+## 8. 라이브 검증 결과 (2026-06-04 장중 세션, 14:51–15:04 KST)
+
+> 핸드오프 작성 시 "야간 불가"로 적었으나, 실제로는 목요일 장중이라 🔴 라이브 검증을 실행함.
+
+### 8-1. observe_loop 라이브 (2-1) — ✅ PASS
+`run_id=paper-20260604054930-4d6c`, 2패스. `auth_ok=true`·`orders_submitted=0`(구조적)·`priced_symbols=10/10`(unpriced 0)·gate 전부 `allowed:true`.
+- **SCAN-7 정밀 검증**: candidate 파일(08:31 launchd 산출, SCAN-7 커밋 02:11 이후)의 `activation_required`가 정책 코드와 **정확히 일치**. 예 007310(INTRADAY_MOMENTUM,INTRADAY_ORB,SWING_PULLBACK) → `[spread_ok,kospi_trend_ok,rvol_confirm,vwap_control,orb_hold,level_respect]` = universal+by_type 합집합 그대로. 모든 candidate가 universal baseline으로 시작 → SCAN-7 merge 프로덕션 작동.
+- **kospi_trend_ok**: 어느 candidate unmet에도 없음 = 전부 PASS → B-1-6 KOSPI 레짐 라이브 작동.
+- **발견(Track2 calibration 항목, 로직변경 아님)**: 10종목 전부 `INTRADAY_ORB` 타입(분류기 `bar.rvol>=1.5`→ORB). INTRADAY_ORB→rvol_confirm이므로 GAP_FOLLOW·SWING_PULLBACK(rvol 미요구) 후보도 ORB 타입 때문에 rvol_confirm이 붙음 → SCAN-7의 mean-reversion 면제가 실무에서 거의 inert. 버그 아님(분류기 정직). 원칙 G: 측정 전 변경 금지 → Track2가 "rvol_confirm이 좋은 mean-reversion 진입을 죽이는지" 측정 후 결정.
+
+### 8-2. KIS NXT/통합시세 probe (2-3) — ✅ 메인세션 확정 → `docs/kis_nxt_probe_20260604.md`
+**핵심**: `FID_COND_MRKT_DIV_CODE='UN'`만으로 통합(KRX+NXT) 시세를 기존 TR에서 획득(UN 거래량≈J+NX 합 실측). inquire-price/orderbook/minute 3 TR 전부 J/NX/UN rt_cd=0. UN은 J 대비 `ovtm_vi_cls_code`+`stac_month` 2필드만 누락, 스캐너 소비필드(VWAP·OHLCV·status 5종) 전부 존재 → 기존 파서 무변경 호환. **별도 NXT TR 불요 → SCAN-4/6 리스크 대폭 감소.**
+- ⚠️ **미검증**: NXT 애프터(15:40–20:00)/프리(08:00–08:50) 거동(메인세션만 실측). 다음 probe 대상.
+
+### 8-3. by_ticker(today) 완료봉 (2-2) — ⏳ 15:30 후 실행 예정
