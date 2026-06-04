@@ -1,0 +1,93 @@
+"""Live KIS quote feed for the v3_discord scanner (SCAN-6).
+
+v3_discord cannot import v3_trader, so it builds its OWN read-only KIS quote stack
+from the shared `common/kis` primitives + an account-less `KisQuoteOnlyConfig`
+(DiscordEnvGuard blocks KIS_ACCOUNT_NO → balance/order is structurally impossible
+here; only `query()` is exercised, never the balance methods).
+
+`fetch_intraday_minute_bars` binds the SAME common paginator the trader uses
+(`common.market_data.kis_minute_records.fetch_minute_bars`) to this quote client,
+defaulting to **market_div='UN'** — the unified KRX+NXT quote confirmed live on
+2026-06-04 (docs/kis_nxt_probe_20260604.md): UN acml_vol == KRX + NXT, all three
+TRs accept UN, existing parsers unchanged. The trader order path stays on 'J'.
+
+LIVE gate: `build_quote_client` fails loud (KisConfigError) when the discord env
+has no KIS credentials — it never returns a half-built client (원칙 D, no dangling).
+"""
+from __future__ import annotations
+
+import logging
+
+import httpx
+
+from common.kis.auth import KisTokenManager
+from common.kis.client import KisReadOnlyClient
+from common.kis.config import from_quote_settings
+from common.market_data.kis_minute_records import (
+    MINUTE_CHART_PATH,
+    MinuteBar,
+    build_minute_chart_params,
+    fetch_minute_bars,
+)
+from common.utils.env_loader import Settings
+
+logger = logging.getLogger(__name__)
+
+# Unified KRX+NXT quote (SCAN-5 probe 2026-06-04). 'J'=KRX-only, 'NX'=NXT-only.
+_DEFAULT_MARKET_DIV = "UN"
+_HTTP_TIMEOUT_SEC = 15.0
+
+
+def build_quote_client(
+    settings: Settings, *, http: httpx.Client | None = None
+) -> KisReadOnlyClient:
+    """Build an account-less read-only KIS client from a discord env. Fail-closed.
+
+    `from_quote_settings` raises KisConfigError on non-paper / missing credentials,
+    so a scanner that wires this gets a working client or a loud failure — never a
+    silent no-op. The token manager has no on-disk cache (fresh issuance per process;
+    a single scan issues one token — within KIS issuance limits).
+    """
+    config = from_quote_settings(settings)  # paper-only, no account, fail-closed
+    client = http if http is not None else httpx.Client(timeout=_HTTP_TIMEOUT_SEC)
+    token_manager = KisTokenManager(config, client)
+    return KisReadOnlyClient(config, token_manager, client)
+
+
+def fetch_intraday_minute_bars(
+    client: KisReadOnlyClient,
+    symbol: str,
+    *,
+    anchor_hhmmss: str,
+    stop_at_hhmmss: str | None = None,
+    max_pages: int = 14,
+    market_div: str = _DEFAULT_MARKET_DIV,
+    market: str = "KR",
+) -> list[MinuteBar]:
+    """Fetch chronological, deduped 1-minute bars for ``symbol`` (default UN = KRX+NXT).
+
+    Pages FID_INPUT_HOUR_1 back 30 bars/call from ``anchor_hhmmss`` until
+    ``stop_at_hhmmss`` (HHMMSS floor), an empty page, or ``max_pages``. A hard KIS
+    error propagates (no silently-truncated series — a recent-end gap would corrupt
+    intraday window maxima). ``market`` selects the parse calendar/tz (KR=KST);
+    ``market_div`` is the KIS venue code (UN unified / J KRX / NX NXT), orthogonal.
+    """
+    tr_id = client.config.tr_ids.minute_chart
+
+    def _fetch_page(anchor: str) -> dict:
+        return client.query(
+            tr_id=tr_id,
+            path=MINUTE_CHART_PATH,
+            params=build_minute_chart_params(symbol, anchor, market_div=market_div),
+        )
+
+    return fetch_minute_bars(
+        _fetch_page,
+        anchor_hhmmss=anchor_hhmmss,
+        stop_at_hhmmss=stop_at_hhmmss,
+        max_pages=max_pages,
+        market=market,
+    )
+
+
+__all__ = ["build_quote_client", "fetch_intraday_minute_bars"]
