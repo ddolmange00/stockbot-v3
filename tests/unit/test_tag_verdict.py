@@ -1,0 +1,203 @@
+"""Tests for the per-tag forward verdict (Track2 measure-then-weight loop closure).
+
+load_candidate_tags (premarket-only) + run_tag_verdicts (forward HIT via injected snapshots)
++ build_tag_report (per-tag lift). Network-free via fetch_fn injection.
+"""
+from __future__ import annotations
+
+import json
+
+import pandas as pd
+
+from v3_discord.scanner.reject_tracker.models import VerdictParams
+from v3_discord.scanner.reject_tracker.tag_verdict import (
+    CandidateTagRecord,
+    build_tag_report,
+    load_candidate_tags,
+    partition_by_forward_complete,
+    run_tag_verdicts,
+)
+
+# ── load_candidate_tags ───────────────────────────────────────────────────────
+
+# 06-04 08:30 KST premarket scan = 2026-06-03T23:30 UTC (before the 09:00 KST open)
+_PREMARKET_CREATED = "2026-06-03T23:30:00+00:00"
+# 06-04 13:00 KST (mid-session / on-demand) = 2026-06-04T04:00 UTC (after open → look-ahead)
+_MIDDAY_CREATED = "2026-06-04T04:00:00+00:00"
+
+
+def _write_candidates(path, *, created_at_utc=_PREMARKET_CREATED, trading_date="2026-06-04",
+                      candidates=None, git_sha="446783b"):
+    path.write_text(json.dumps({
+        "trading_date": trading_date,
+        "scan_mode": "PREMARKET",
+        "created_at_utc": created_at_utc,
+        "provenance": {"git_sha": git_sha},
+        "candidates": candidates or [],
+    }))
+
+
+def test_load_candidate_tags_extracts_symbol_and_tags(tmp_path):
+    p = tmp_path / "c.json"
+    _write_candidates(p, candidates=[
+        {"symbol": "005930", "engine_votes": ["VCP_DETECTED", "SECTOR_LEADING"]},
+        {"symbol": "000660", "engine_votes": ["CLOSE_WEAK"]},
+    ])
+    recs = load_candidate_tags(str(p))
+    assert len(recs) == 2
+    assert recs[0].symbol == "005930"
+    assert recs[0].tags == ("VCP_DETECTED", "SECTOR_LEADING")
+    assert recs[0].forward_date == "20260604"
+    assert recs[0].git_sha == "446783b"
+
+
+def test_load_candidate_tags_excludes_midday_created(tmp_path):
+    # created after 09:00 KST (mid-session / on-demand) → same-day high look-ahead → excluded
+    p = tmp_path / "c.json"
+    _write_candidates(p, created_at_utc=_MIDDAY_CREATED, candidates=[{"symbol": "005930"}])
+    assert load_candidate_tags(str(p)) == []
+
+
+def test_load_candidate_tags_excludes_missing_created(tmp_path):
+    p = tmp_path / "c.json"
+    _write_candidates(p, created_at_utc="", candidates=[{"symbol": "005930"}])
+    assert load_candidate_tags(str(p)) == []
+
+
+def test_load_candidate_tags_missing_file(tmp_path):
+    assert load_candidate_tags(str(tmp_path / "nope.json")) == []
+
+
+def test_load_candidate_tags_bad_trading_date(tmp_path):
+    p = tmp_path / "c.json"
+    _write_candidates(p, trading_date="garbage", candidates=[{"symbol": "005930"}])
+    assert load_candidate_tags(str(p)) == []
+
+
+# ── run_tag_verdicts (forward via injected snapshots) ─────────────────────────
+
+def _ohlcv_df(rows: dict[str, tuple[float, float, float]]):
+    """{ticker: (high, low, close)} → parse_ohlcv_by_ticker_frame required columns."""
+    tickers = list(rows)
+    return pd.DataFrame(
+        {
+            "시가": [1000.0 for _ in tickers],
+            "고가": [rows[t][0] for t in tickers],
+            "저가": [rows[t][1] for t in tickers],
+            "종가": [rows[t][2] for t in tickers],
+            "거래량": [10000.0 for _ in tickers],
+            "시가총액": [1.0e12 for _ in tickers],
+        },
+        index=tickers,
+    )
+
+
+def _fetch(forward: dict, reference: dict):
+    """KOSPI returns forward(20260604)/reference(20260602); 20260603 empty (holiday)."""
+    def fetch(date, market):
+        if market != "KOSPI":
+            return _ohlcv_df({})
+        if date == "20260604":
+            return _ohlcv_df(forward)
+        if date == "20260602":
+            return _ohlcv_df(reference)
+        return _ohlcv_df({})       # 20260603 holiday → probe skips back to 20260602
+    return fetch
+
+
+def test_run_tag_verdicts_hit_and_miss():
+    recs = [
+        CandidateTagRecord("HIT", ("VCP_DETECTED",), "20260604", "sha"),
+        CandidateTagRecord("MISS", ("CLOSE_WEAK",), "20260604", "sha"),
+    ]
+    # ref close 100; HIT high 110 (+10% >= 5) = hit; MISS high 102 (+2% < 5) = miss
+    fetch = _fetch(
+        forward={"HIT": (110.0, 95.0, 108.0), "MISS": (102.0, 98.0, 101.0)},
+        reference={"HIT": (101.0, 99.0, 100.0), "MISS": (101.0, 99.0, 100.0)},
+    )
+    pairs = run_tag_verdicts(recs, VerdictParams(), fetch_fn=fetch, min_reference_symbols=1)
+    hit = {r.symbol: h for r, h in pairs}
+    assert hit["HIT"] is True
+    assert hit["MISS"] is False
+
+
+def test_run_tag_verdicts_unknown_when_no_reference():
+    recs = [CandidateTagRecord("NEW", ("VCP_DETECTED",), "20260604", "sha")]
+    # NEW present in forward but absent from reference (new listing) → None
+    fetch = _fetch(forward={"NEW": (110.0, 95.0, 108.0)}, reference={"OTHER": (101.0, 99.0, 100.0)})
+    pairs = run_tag_verdicts(recs, VerdictParams(), fetch_fn=fetch, min_reference_symbols=1)
+    assert pairs[0][1] is None
+
+
+# ── build_tag_report (per-tag lift) ──────────────────────────────────────────
+
+def _rec(symbol, *tags):
+    return CandidateTagRecord(symbol, tuple(tags), "20260604", "sha")
+
+
+def test_build_tag_report_lift():
+    # overall: 2 hits / 4 known = 0.5. WINNER tag (on the 2 hits) hit_rate 1.0 → lift 2.0;
+    # LOSER tag (on the 2 misses) hit_rate 0.0 → lift 0.0.
+    pairs = [
+        (_rec("a", "WINNER"), True),
+        (_rec("b", "WINNER"), True),
+        (_rec("c", "LOSER"), False),
+        (_rec("d", "LOSER"), False),
+        (_rec("e", "UNK"), None),   # unknown excluded from rates
+    ]
+    rep = build_tag_report("KR_tag", pairs)
+    assert rep.total_candidates == 5
+    assert rep.known == 4
+    assert rep.overall_hit_rate == 0.5
+    by_tag = {t.tag: t for t in rep.per_tag}
+    assert by_tag["WINNER"].hit_rate == 1.0 and by_tag["WINNER"].lift == 2.0
+    assert by_tag["LOSER"].hit_rate == 0.0 and by_tag["LOSER"].lift == 0.0
+    assert "UNK" not in by_tag        # unknown-forward candidate contributes no tag stats
+    # sorted by lift desc → WINNER first
+    assert rep.per_tag[0].tag == "WINNER"
+
+
+def test_build_tag_report_dedups_repeated_tag_per_candidate():
+    pairs = [(_rec("a", "X", "X"), True)]  # duplicate tag on one candidate counts once
+    rep = build_tag_report("KR_tag", pairs)
+    assert {t.tag: t.n for t in rep.per_tag}["X"] == 1
+
+
+def test_build_tag_report_empty():
+    rep = build_tag_report("KR_tag", [])
+    assert rep.overall_hit_rate is None and rep.per_tag == ()
+
+
+def test_build_tag_report_surfaces_unknown_git_shas_excluded():
+    pairs = [
+        (CandidateTagRecord("a", ("X",), "20260604", "shaA"), True),
+        (CandidateTagRecord("b", ("X",), "20260604", "shaB"), None),  # unknown forward
+    ]
+    rep = build_tag_report("KR_tag", pairs, excluded_incomplete=3)
+    assert rep.total_candidates == 2 and rep.known == 1 and rep.unknown == 1
+    assert rep.excluded_incomplete == 3
+    assert rep.git_shas == ("shaA", "shaB")   # mixed cohort surfaced, not hidden
+
+
+# ── partition_by_forward_complete (incomplete forward = excluded) ─────────────
+
+def test_partition_by_forward_complete():
+    # now = 2026-06-05 12:00 KST (= 03:00 UTC). 06-04 past=complete; 06-05 today before
+    # 15:30=incomplete; 06-06 future=incomplete.
+    now = "2026-06-05T03:00:00+00:00"
+    recs = [
+        CandidateTagRecord("past", (), "20260604", "s"),
+        CandidateTagRecord("today_partial", (), "20260605", "s"),
+        CandidateTagRecord("future", (), "20260606", "s"),
+    ]
+    complete, incomplete = partition_by_forward_complete(recs, now, "KR")
+    assert {r.symbol for r in complete} == {"past"}
+    assert {r.symbol for r in incomplete} == {"today_partial", "future"}
+
+
+def test_partition_today_after_close_is_complete():
+    # now = 2026-06-05 16:00 KST (= 07:00 UTC), after the 15:30 close → today is complete
+    now = "2026-06-05T07:00:00+00:00"
+    recs = [CandidateTagRecord("today", (), "20260605", "s")]
+    complete, incomplete = partition_by_forward_complete(recs, now, "KR")
+    assert {r.symbol for r in complete} == {"today"} and incomplete == []
