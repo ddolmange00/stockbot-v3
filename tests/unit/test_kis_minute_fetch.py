@@ -2,7 +2,8 @@
 
 분기 테이블(원칙 H): 단일 페이지(stop_at 즉시) · 다중 페이지 concat+chronological ·
 anchor 스테핑(oldest-1min) 정확성 · stop_at floor 정지 · empty 페이지 정지 ·
-all-malformed 페이지 정지 · max_pages cap · no-progress(seen-anchor) guard ·
+무-timestamp 페이지만 정지(무거래 0가 엣지 페이지는 통과해 older 실봉 복구) ·
+max_pages cap · no-progress(seen-anchor) guard ·
 경계 중복 dedup(safety net) · param builder 키셋(probe 확정) · max_pages<1 raise.
 
 네트워크 없음: fetch_page는 주입된 fake. 코어는 순수.
@@ -130,6 +131,44 @@ def test_all_malformed_page_stops_without_crashing():
     bars = fetch_minute_bars(ep, anchor_hhmmss="100000", stop_at_hhmmss=None)
     assert [b.timestamp.strftime("%H%M%S") for b in bars] == ["095900", "100000"]
     assert len(ep.anchors) == 2          # fetched the junk page, then stopped (no 3rd)
+
+
+def _zero(t: str) -> dict:
+    """A no-trade minute: valid timestamp, 0-price OHLC (unusable bar) — KIS's live-edge form."""
+    return _row("20260601", t, o="0", h="0", low="0", prpr="0", vol="0")
+
+
+def test_no_trade_edge_page_pages_through_to_older_good_bars():
+    # A live-edge page that is all no-trade (0-price OHLC) but has valid timestamps must NOT
+    # truncate: the older real bars below it are still paged in (the bug this fixes — a symbol
+    # quiet in the last minutes used to lose its whole earlier session).
+    edge = {"output2": [_zero("100000"), _zero("095900")]}
+    older = {"output2": [_row("20260601", "095800"), _row("20260601", "095700")]}
+    ep = _ScriptedEndpoint([edge, older])
+    bars = fetch_minute_bars(ep, anchor_hhmmss="100000", stop_at_hhmmss=None)
+    times = [b.timestamp.strftime("%H%M%S") for b in bars]
+    assert times == ["095700", "095800"]          # zero-price edge dropped, older bars recovered
+    # edge oldest ts=095900 -> next anchor 095800 (older page) -> oldest 095700 -> 095600 -> empty.
+    assert ep.anchors == ["100000", "095800", "095600"]
+
+
+def test_no_trade_edge_page_does_not_warn_truncation(caplog):
+    edge = {"output2": [_zero("100000"), _zero("095900")]}
+    older = {"output2": [_row("20260601", "095800"), _row("20260601", "095700")]}
+    ep = _ScriptedEndpoint([edge, older])
+    with caplog.at_level("WARNING"):
+        fetch_minute_bars(ep, anchor_hhmmss="100000", stop_at_hhmmss="090000")
+    # no-trade is benign paging-through, not corruption — no truncation warning.
+    assert not any("stopping pagination early" in r.message for r in caplog.records)
+
+
+def test_no_trade_edge_page_respects_stop_at_floor():
+    # A no-trade page whose oldest timestamp is already at/below the floor stops there cleanly.
+    edge = {"output2": [_zero("095700"), _zero("095600")]}    # oldest 095600 == floor
+    ep = _ScriptedEndpoint([edge])
+    bars = fetch_minute_bars(ep, anchor_hhmmss="095700", stop_at_hhmmss="095600")
+    assert bars == []                              # all no-trade, nothing usable
+    assert ep.anchors == ["095700"]                # floor reached on the no-trade page -> no 2nd call
 
 
 def test_no_progress_anchor_breaks_loop():

@@ -84,7 +84,14 @@ class KisIntradayBarsProvider:
             # (each logged); non-KIS exceptions still propagate (wiring bugs surface). news_velocity 동형.
             log.warning("intraday bars fetch failed for %s: %s", symbol, exc)
             return None
-        return bars or None
+        if not bars:
+            # Empty after pagination: either the symbol genuinely had no intraday prints, or the
+            # series was truncated/dropped. Log (attributable, DEBUG — common and low-stakes since
+            # intraday tags are unweighted soft enrichment) so a systemic "every symbol empty"
+            # pattern is visible rather than silently omitting the tag.
+            log.debug("no intraday bars for %s (empty series after pagination)", symbol)
+            return None
+        return bars
 
 
 __all__ = ["KisIntradayBarsProvider"]

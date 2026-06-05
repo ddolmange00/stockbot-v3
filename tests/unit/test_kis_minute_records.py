@@ -1,7 +1,8 @@
 """KIS minute-bar parser tests (FHKST03010200, 2026-06-01 probe-confirmed shape).
 
 분기 테이블(원칙 H): probe shape/정렬 · 빈·비list output2 · 깨진 timestamp · 잘못된 시각 ·
-unusable OHLC · zero-vol keep · negative-vol skip · non-dict row · close=stck_prpr ·
+unusable OHLC(present 0가=조용히 skip vs OHLC 키 부재=schema drift WARNING) ·
+zero-vol keep · negative-vol skip · non-dict row · close=stck_prpr ·
 tz-aware KST · forward.compute_forward_windows 소비자 계약 통합.
 """
 from __future__ import annotations
@@ -98,6 +99,31 @@ def test_unusable_ohlc_skipped():
     bars = parse_minute_bars({"output2": [missing, zero_high, neg_low, ok]})
     assert len(bars) == 1
     assert bars[0].timestamp.strftime("%H%M%S") == "100300"
+
+
+def test_present_zero_ohlc_skipped_quietly(caplog):
+    # OHLC keys PRESENT but 0-price (presumed no-trade) -> skipped at DEBUG, no WARNING noise.
+    z = _row("20260601", "100000", o="0", h="0", low="0", prpr="0", vol="0")
+    with caplog.at_level("WARNING"):
+        bars = parse_minute_bars({"output2": [z]})
+    assert bars == []
+    assert not any(
+        "unusable OHLC" in r.message or "schema drift" in r.message for r in caplog.records
+    )
+
+
+def test_missing_ohlc_key_warns_schema_drift(caplog):
+    # An ABSENT OHLC key (vs a present 0 value) means KIS likely renamed a field — must stay loud,
+    # else a rename silently empties every symbol's series (timestamps keep parsing).
+    drifted = {
+        "stck_bsop_date": "20260601", "stck_cntg_hour": "100000",
+        # stck_oprc absent (renamed)
+        "stck_hgpr": "110", "stck_lwpr": "90", "stck_prpr": "105", "cntg_vol": "1000",
+    }
+    with caplog.at_level("WARNING"):
+        bars = parse_minute_bars({"output2": [drifted]})
+    assert bars == []
+    assert any("schema drift" in r.message for r in caplog.records)
 
 
 def test_zero_volume_minute_kept():

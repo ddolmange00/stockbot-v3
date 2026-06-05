@@ -105,6 +105,11 @@ def _parse_timestamp(date: str, hhmmss: str, tz: ZoneInfo) -> datetime | None:
         return None  # e.g. hour 24, month 13 — skip rather than fabricate
 
 
+# output2 OHLC field names (LIVE-confirmed). Used to tell a present-but-unusable value (no-trade)
+# from an absent key (schema drift) when a row yields no bar — see parse_minute_bars.
+_OHLC_KEYS = ("stck_oprc", "stck_hgpr", "stck_lwpr", "stck_prpr")
+
+
 def parse_minute_bars(payload: dict, *, market: str = "KR") -> list[MinuteBar]:
     """Parse output2 minute bars, chronological (oldest first). Skips malformed rows.
 
@@ -138,10 +143,24 @@ def parse_minute_bars(payload: dict, *, market: str = "KR") -> list[MinuteBar]:
         c = _finite_positive(_to_float(row.get("stck_prpr")))
         vol = _to_float(row.get("cntg_vol"))
         if o is None or h is None or low is None or c is None:
-            logger.warning("kis minute bar %s %s has unusable OHLC, skipping", date, hhmmss)
+            # Distinguish a benign live-edge unusable bar from a SCHEMA DRIFT, because a renamed
+            # OHLC field is otherwise silent (timestamps still parse, so the paginator pages on and
+            # every bar just drops here). KIS field names are LIVE-confirmed but could change.
+            #   - all OHLC keys PRESENT but value <=0 / non-finite (e.g. a 0-price illiquid bar,
+            #     presumed no-trade): expected and frequent -> DEBUG, else an illiquid symbol floods
+            #     the log with hundreds of lines/run.
+            #   - an OHLC key ABSENT: KIS likely renamed a field -> would empty every symbol's
+            #     series; must stay loud -> WARNING (the schema-drift sentinel this branch exists for).
+            if all(k in row for k in _OHLC_KEYS):
+                logger.debug("kis minute bar %s %s has unusable OHLC, skipping", date, hhmmss)
+            else:
+                logger.warning(
+                    "kis minute bar %s %s missing OHLC key(s) %s — possible KIS schema drift, "
+                    "skipping", date, hhmmss, [k for k in _OHLC_KEYS if k not in row],
+                )
             continue
         if vol is None or not math.isfinite(vol) or vol < 0.0:
-            logger.warning("kis minute bar %s %s has unusable volume, skipping", date, hhmmss)
+            logger.debug("kis minute bar %s %s has unusable volume, skipping", date, hhmmss)
             continue
         bars.append(MinuteBar(timestamp=ts, open=o, high=h, low=low, close=c, volume=vol))
 
@@ -178,6 +197,34 @@ def build_minute_chart_params(
         "FID_INPUT_HOUR_1": anchor_hhmmss,
         "FID_PW_DATA_INCU_YN": include_past,
     }
+
+
+def _oldest_row_timestamp(rows: list, *, market: str) -> datetime | None:
+    """Oldest parseable bar timestamp in a raw output2 page, or None if NO row has one.
+
+    The paginator derives its next anchor from this — independent of OHLC validity. A live-edge
+    page can be entirely unusable-OHLC (0-price rows, presumed no-trade — the placeholder meaning
+    is not byte-verified, but the fix is safe either way) while every row still carries a valid
+    timestamp; the anchor only needs the time, so such a page must be STEPPED PAST, not treated as
+    end-of-data. A page where not one row yields a timestamp is genuine corruption (no safe
+    anchor) — the caller stops there.
+    """
+    tz_name = MARKET_TIMEZONES.get(market)
+    if tz_name is None:
+        raise ValueError(f"unknown market {market!r} (no timezone)")
+    tz = ZoneInfo(tz_name)
+    oldest: datetime | None = None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        date = str(row.get("stck_bsop_date", "")).strip()
+        hhmmss = str(row.get("stck_cntg_hour", "")).strip()
+        ts = _parse_timestamp(date, hhmmss, tz)
+        if ts is None:
+            continue
+        if oldest is None or ts < oldest:
+            oldest = ts
+    return oldest
 
 
 def fetch_minute_bars(
@@ -235,19 +282,23 @@ def fetch_minute_bars(
             break  # empty/absent page — nothing older to fetch
 
         all_rows.extend(rows)
-        page_bars = parse_minute_bars(payload, market=market)
-        if not page_bars:
-            # Rows present but all unparseable: we cannot derive a safe next anchor, so we stop.
-            # Log it — this truncates the series before stop_at, so it must not be silent under
-            # a schema drift / partial-corruption page.
+
+        # Next anchor comes from the oldest PARSEABLE-TIMESTAMP row, NOT from a parsed OHLC bar.
+        # A live-edge page can be entirely unusable-OHLC (0-price rows, presumed no-trade) yet
+        # still carry valid timestamps. Such a page yields zero MinuteBars but is NOT end-of-data:
+        # stepping the anchor past it recovers the older real bars below (a symbol quiet in the
+        # last N minutes would otherwise lose its whole earlier session — the bug this guards
+        # against). Only a page where NOT ONE row has a parseable timestamp is genuine corruption
+        # with no safe next anchor.
+        oldest = _oldest_row_timestamp(rows, market=market)
+        if oldest is None:
             logger.warning(
-                "kis minute page at anchor %s had %d rows but none parsed; stopping pagination "
-                "early (series truncated before stop_at=%s)",
+                "kis minute page at anchor %s had %d rows but none had a parseable timestamp; "
+                "stopping pagination early (series truncated before stop_at=%s)",
                 anchor, len(rows), stop_at_hhmmss,
             )
             break
 
-        oldest = page_bars[0].timestamp  # parse_minute_bars sorts ascending
         oldest_hhmmss = oldest.strftime("%H%M%S")
         if stop_at_hhmmss is not None and oldest_hhmmss <= stop_at_hhmmss:
             break  # covered down to the requested floor
