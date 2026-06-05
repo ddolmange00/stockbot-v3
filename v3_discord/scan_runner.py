@@ -63,6 +63,16 @@ log = get_logger(__name__)
 
 _KST = ZoneInfo("Asia/Seoul")
 
+# Intraday fetch headroom above the writer's top_n. candidate_writer takes the first top_n
+# VALID ranked candidates, skipping (quarantining) any schema-invalid one and backfilling from
+# lower ranks (candidate_writer.py per-candidate quarantine). So a written candidate can sit at
+# rank > top_n. Intraday tags don't affect a candidate's validity (free engine_votes strings),
+# so the written set is independent of intraday enrichment — we just need to fetch a few ranks
+# deeper than top_n to cover realistic quarantine backfill. 5 covers up to 5 quarantined
+# candidates among the top (top_n+5); deeper quarantine is itself a surfaced producer bug
+# (log.error) and would only cost that one candidate its soft intraday tag.
+_INTRADAY_FETCH_MARGIN = 5
+
 
 def build_jsonl_reject_sink(path: str | Path) -> RejectSink:
     """RejectRecord → jsonl append(영속). 복원(from_dict)은 forward verdict 작업서(월요일)."""
@@ -134,6 +144,7 @@ def run_scan_once(
     news_provider: NewsVelocityProvider | None = None,
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
+    intraday_top_n: int | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -170,6 +181,7 @@ def run_scan_once(
         news_provider=news_provider,
         news_now=news_now,
         intraday_provider=intraday_provider,
+        intraday_top_n=intraday_top_n,
     )
     log.info(
         "scan_runner_done",
@@ -289,6 +301,13 @@ def execute_live_scan(
         scan_mode = policy.legacy_scan_mode
         scan_profile = str(policy.profile)
         expires = policy.expires_hours_from_open
+    # Cap intraday minute-bar fetch to the written-candidate set + quarantine headroom. The top
+    # (top_n + margin) scouts by scout_score are a superset of the written top_n even after the
+    # writer backfills past quarantined candidates (see _INTRADAY_FETCH_MARGIN), so every emitted
+    # candidate is enriched while the long tail of quota-rejects skips the expensive pagination.
+    intraday_top_n = (
+        top_n + _INTRADAY_FETCH_MARGIN if intraday_provider is not None else None
+    )
 
     news_provider = build_news_provider(settings)
     news_now = datetime.fromisoformat(now_iso) if news_provider is not None else None
@@ -312,6 +331,7 @@ def execute_live_scan(
             news_provider=news_provider,
             news_now=news_now,
             intraday_provider=intraday_provider,
+            intraday_top_n=intraday_top_n,
         )
     # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
     return run_scan(
@@ -331,6 +351,7 @@ def execute_live_scan(
         news_provider=news_provider,
         news_now=news_now,
         intraday_provider=intraday_provider,
+        intraday_top_n=intraday_top_n,
     )
 
 

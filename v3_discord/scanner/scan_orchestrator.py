@@ -136,6 +136,7 @@ def run_scan(
     news_provider: NewsVelocityProvider | None = None,
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
+    intraday_top_n: int | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -155,7 +156,14 @@ def run_scan(
 
     intraday_provider(SCAN-6 슬라이스4): 주입 시 scout 통과분에 당일 분봉 ORB/VWAP soft 태그를
     engine_votes로 부착(family_scores 비움 → 랭킹 무영향, 측정 후 가중). INTRADAY_HOT profile에서
-    KIS 분봉 provider 주입(scan_runner). 미주입 시 omit(behavior 불변). scout 통과분만 = rate-limit.
+    KIS 분봉 provider 주입(scan_runner). 미주입 시 omit(behavior 불변).
+
+    intraday_top_n: 분봉 fetch는 종목당 ~4-13 KIS 콜(페이지네이션)이라 1콜/종목인 daily history와
+    달리 전체 scout(~66)에 돌리면 수 분·rate-limit. scout_score 상위 N개에만 enrich → 그 N개는
+    candidate_ranker가 정렬하는 바로 그 키(-round(scout_score,2), symbol)의 prefix이므로 ranked
+    top_n의 superset. ⚠️writer가 quarantine된 후보를 건너뛰고 backfill하면 written 후보가 rank>top_n에
+    올 수 있으므로 호출자는 writer top_n보다 margin 큰 N을 준다(scan_runner). None=cap 없음(전체
+    scout enrich, 기존 호출부 호환).
 
     expected_bar_date(YYYY-MM-DD): 스캔 데이터가 반영해야 할 최신 완료 세션. 주입 시 그보다
     오래된 봉만 STALE(주말/공휴일 안전). 라이브 premarket(trading_date=오늘 > 최신 완료봉)에서
@@ -176,6 +184,18 @@ def run_scan(
 
     scouts = run_scout(clean)
     scout_symbols = {sc.symbol for sc in scouts}
+
+    # intraday rate-limit cap: only the top scouts get the expensive minute-bar fetch. The key
+    # MUST match candidate_ranker.rank exactly — (-round(scout_score, 2), symbol) — so this prefix
+    # is a true superset of the ranked top_n (intraday tags don't affect ranking). Using raw
+    # scout_score instead would diverge at a rounding tie straddling the cap boundary and could
+    # drop a written candidate's enrichment. Note the WRITER may backfill past quarantined
+    # candidates (written set can reach rank > top_n), so the caller passes intraday_top_n with a
+    # margin above writer top_n to cover that (scan_runner._INTRADAY_FETCH_MARGIN).
+    intraday_symbols: set[str] | None = None
+    if intraday_provider is not None and intraday_top_n is not None:
+        ordered = sorted(scouts, key=lambda s: (-round(s.scout_score, 2), s.symbol))
+        intraday_symbols = {s.symbol for s in ordered[:intraday_top_n]}
 
     scored: list[ScoredCandidate] = []
     for sc in scouts:
@@ -204,7 +224,9 @@ def run_scan(
         )
         if news_provider is not None and news_now is not None:
             votes.extend(enrich_news(sc.symbol, news_now, news_provider=news_provider))
-        if intraday_provider is not None:
+        if intraday_provider is not None and (
+            intraday_symbols is None or sc.symbol in intraday_symbols
+        ):
             votes.extend(enrich_intraday(sc.symbol, intraday_provider=intraday_provider))
         scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 

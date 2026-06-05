@@ -472,6 +472,93 @@ def test_intraday_enrichment_does_not_change_rank_score(tmp_path: Path):
     assert score1 == score0
 
 
+class _CountingIntradayProvider:
+    """get_intraday_bars 호출 종목을 기록 — rate-limit cap이 어느 종목에 fetch했는지 검증."""
+
+    name = "counting_intraday"
+    capabilities = frozenset({"minute_bars"})
+
+    def __init__(self, bars_by_symbol):
+        self._b = bars_by_symbol
+        self.fetched: list[str] = []
+
+    def get_intraday_bars(self, symbol):
+        self.fetched.append(symbol)
+        return self._b.get(symbol)
+
+
+def test_intraday_top_n_caps_fetch_to_top_scout_score(tmp_path: Path):
+    """intraday_top_n=2 → scout_score 상위 2종목만 분봉 fetch(나머지 비싼 페이지네이션 skip)."""
+    # rvol을 차등화해 scout_score 순서를 강제(높은 rvol=높은 scout_score).
+    bars = {
+        "AAA": _bar("AAA", rvol=12.0),
+        "BBB": _bar("BBB", rvol=10.0),
+        "CCC": _bar("CCC", rvol=8.0),
+        "DDD": _bar("DDD", rvol=6.0),
+    }
+    prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
+    run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
+             intraday_provider=prov, intraday_top_n=2)
+    # 상위 2개(AAA, BBB)만 fetch, CCC/DDD는 skip
+    assert set(prov.fetched) == {"AAA", "BBB"}
+
+
+def test_intraday_top_n_covers_written_candidates(tmp_path: Path):
+    """intraday_top_n=top_n → written candidate 전부 ORB 태그 보유(scout_score 정렬=랭킹)."""
+    bars = {s: _bar(s, rvol=12.0 - i) for i, s in enumerate(["AAA", "BBB", "CCC"])}
+    prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
+    rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
+                   top_n=2, intraday_provider=prov, intraday_top_n=2)
+    cands = read_json(rep.path)["candidates"]
+    assert len(cands) == 2
+    for c in cands:  # 두 written 후보 모두 intraday 태그 보유
+        assert "INTRADAY_ORB_BREAKOUT" in c["engine_votes"]
+
+
+def test_intraday_no_cap_enriches_all_when_top_n_none(tmp_path: Path):
+    """intraday_top_n=None → 전체 scout enrich(기존 호출부 호환)."""
+    bars = {"AAA": _bar("AAA", rvol=12.0), "BBB": _bar("BBB", rvol=10.0)}
+    prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
+    run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path, intraday_provider=prov)
+    assert set(prov.fetched) == {"AAA", "BBB"}
+
+
+def test_intraday_top_n_margin_gives_backfill_headroom(tmp_path: Path):
+    """intraday_top_n=top_n+margin → writer top_n보다 깊게 fetch(quarantine backfill 대비).
+
+    writer가 상위 후보를 quarantine하면 written 후보가 rank>top_n에 올 수 있다. cap을 top_n보다
+    margin 크게 잡으면 그 backfill 후보도 미리 enrich되어 태그를 갖는다. 여기선 top_n=2,
+    intraday_top_n=4(=2+2 margin)로 상위 4종목이 fetch되는지 확인(rank3/4 backfill 대비)."""
+    bars = {s: _bar(s, rvol=12.0 - i) for i, s in enumerate(["AAA", "BBB", "CCC", "DDD", "EEE"])}
+    prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
+    run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
+             top_n=2, intraday_provider=prov, intraday_top_n=4)
+    # 상위 4(AAA..DDD) fetch, EEE만 skip — rank3/4가 backfill되어도 이미 enrich됨
+    assert set(prov.fetched) == {"AAA", "BBB", "CCC", "DDD"}
+
+
+def test_intraday_cap_selection_matches_ranker_at_rounding_tie(tmp_path: Path):
+    """cap 선택 키가 ranker와 동일(-round(scout_score,2),symbol) → written 후보가 항상 enrich.
+
+    scout_score가 2자리 반올림에서 동률이 되도록 구성: cap이 raw 정렬이면 written 후보를
+    놓칠 수 있는 경계. 모든 written 후보가 ORB 태그를 갖는지로 불변식 잠금."""
+    # close=10000, vwap=9990 등은 _bar 기본. rvol을 미세 차등→scout_score가 round(2)서 동률 유발.
+    bars = {
+        "AAA": _bar("AAA", rvol=8.001),
+        "BBB": _bar("BBB", rvol=8.004),
+        "CCC": _bar("CCC", rvol=8.0),
+    }
+    prov = _CountingIntradayProvider({s: _orb_minute_bars() for s in bars})
+    rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
+                   top_n=2, intraday_provider=prov, intraday_top_n=2)
+    cands = read_json(rep.path)["candidates"]
+    # written 후보(top_n=2) 전부 intraday 태그 보유 — cap 선택이 ranker top_n을 정확히 커버.
+    fetched_set = set(prov.fetched)
+    for c in cands:
+        assert c["symbol"] in fetched_set
+        assert "INTRADAY_ORB_BREAKOUT" in c["engine_votes"]
+
+
 # -- reject 오염 격리 스탬프 (#5 후속, Codex) --------------------------------
 
 def test_reject_context_stamps_isolation_keys(tmp_path: Path):
