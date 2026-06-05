@@ -245,7 +245,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="premarket_daily",
         choices=[str(p) for p in ScanProfile],
         help="ScanProfile (SCAN-2). 스케줄은 명시 profile 사용(시각 auto-resolve 금지). "
-        "premarket_daily/close_review만 현재 실행 가능(나머지는 capability fail-loud).",
+        "premarket_daily/close_review/intraday_hot 실행 가능; nxt_pre/nxt_after는 "
+        "signal funnel 미배선(slice B) fail-loud, off는 비실행.",
     )
     parser.add_argument("--top-n", type=int, default=10)
     parser.add_argument("--log-json", action="store_true")
@@ -318,6 +319,15 @@ def execute_live_scan(
     trading_date = market_trading_date(market)
     now_iso = now_iso or utc_now_iso()
     run_id = new_run_id()
+
+    # runnable=False(NXT signal funnel 미배선·OFF)는 **어떤 부작용(dir 생성·라이브 provider
+    # 조립[KRX 인증·KIS quote])보다도 먼저** fail-fast한다 — NXT가 이제 minute_bars를 요구하므로
+    # 아래 경로를 타면 "slice B 미배선"이 아니라 KRX/KIS 인프라 오류가 먼저 날 수 있다.
+    # ensure_runnable을 빈 capability로 선호출해 not_runnable_reason을 정직하게 표면화(원칙 B).
+    # frozenset() OK: runnable 체크가 capability 체크보다 앞이라 미사용.
+    if profile is not None and not policy_for(profile).runnable:
+        ensure_runnable(policy_for(profile), frozenset())
+
     output_dir = Path(settings.get("SHARED_CANDIDATES_DIR", "shared/candidates"))
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -418,7 +428,7 @@ def main(argv: list[str] | None = None) -> int:
         extra={"market": args.market, "profile": str(profile)},
     )
     # 스케줄은 명시 profile 사용(시각 auto-resolve 금지). 08:30 launchd가 NXT_PRE(08:00-08:50)로
-    # 잘못 떨어져 nxt_quote 미배선 fail-loud 되는 것을 방지(GPT structure 지적). premarket_daily는
+    # 잘못 떨어져 runnable=False fail-loud 되는 것을 방지(GPT structure 지적). premarket_daily는
     # daily_bars만 요구 → KRX provider로 통과.
     execute_live_scan(
         settings,

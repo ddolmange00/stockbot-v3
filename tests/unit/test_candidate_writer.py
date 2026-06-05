@@ -176,6 +176,24 @@ class TestProvenanceStamp:
         forbidden = {"action", "buy", "sell", "order_side", "trade_eligible"}
         assert forbidden.isdisjoint(prov.keys())
 
+    def test_scan_profile_stamped_when_given(self, tmp_path):
+        # SCAN-2: scan_profile is stamped into the file (canonical identity) while the
+        # FILENAME still keys on scan_mode (profile-keyed filename deferred to slice B).
+        path = write_candidate_file(
+            [_make_ranked("005930", 1)], "2026-05-29", "KR", "CLOSE",
+            _DQ_OK, tmp_path, scan_profile="nxt_after",
+        )
+        assert path.name == "KR_CLOSE_2026-05-29.json"  # filename unchanged (scan_mode)
+        cf = parse_candidate_file(json.loads(path.read_text()))
+        assert cf.scan_profile == "nxt_after"  # but profile identity is in the file
+
+    def test_scan_profile_omitted_when_none(self, tmp_path):
+        # On-demand /scan (no profile) writes no scan_profile key — backward compatible.
+        path = write_candidate_file(
+            [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path,
+        )
+        assert "scan_profile" not in json.loads(path.read_text())
+
 
 class TestWhitelistQuarantine:
     """Codex #3: 비화이트리스트 값 후보는 quarantine(skip)+다음으로 채움. self-validate hard-fail."""

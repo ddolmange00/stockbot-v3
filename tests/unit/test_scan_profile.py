@@ -14,6 +14,7 @@ from common.market_data.market_session import ScanProfile
 from v3_discord.scanner.scan_profile import (
     CAP_DAILY_BARS,
     CAP_DAILY_HISTORY,
+    CAP_MINUTE_BARS,
     ScanProfileUnavailable,
     ensure_runnable,
     policy_for,
@@ -71,16 +72,41 @@ def test_intraday_hot_fails_loud_without_minute_bars():
     assert "minute_bars" in str(exc.value)
 
 
-def test_nxt_profiles_fail_loud_without_nxt_quote():
+def test_nxt_profiles_gated_by_runnable_false_not_capability():
+    # SCAN-2 foundation: NXT는 capability 미충족이 아니라 signal funnel 미배선(runnable=False)으로
+    # 막힌다. 데이터(daily+minute, UN 통합) 능력이 충분히 있어도 거부 — 막는 것은 데이터가 아니라
+    # 펀넬이기 때문. fail-loud 메시지에 사유(slice B)가 드러나야 한다(원칙 B).
+    full_caps = _KRX_DAILY | frozenset({CAP_MINUTE_BARS})
     for p in (ScanProfile.NXT_PRE, ScanProfile.NXT_AFTER):
+        pol = policy_for(p)
+        assert pol.runnable is False
+        assert pol.not_runnable_reason and "slice B" in pol.not_runnable_reason
         with pytest.raises(ScanProfileUnavailable) as exc:
-            ensure_runnable(policy_for(p), _KRX_DAILY)
-        assert "nxt_quote" in str(exc.value)
+            ensure_runnable(pol, full_caps)
+        # 사유가 메시지로 노출(generic "no live scan" 아님)
+        assert "slice B" in str(exc.value)
+
+
+def test_nxt_capability_requirements_are_honest_data_needs():
+    # capability 어휘는 데이터 능력만 — NXT의 요구도 daily+minute(UN 통합 분봉). 허위 nxt_quote
+    # 토큰은 제거됨(SCAN-5 probe로 quote 가용 확정).
+    for p in (ScanProfile.NXT_PRE, ScanProfile.NXT_AFTER):
+        req = policy_for(p).required_capabilities
+        assert req == frozenset({CAP_DAILY_BARS, CAP_MINUTE_BARS})
+
+
+def test_off_and_nxt_have_distinct_not_runnable_reasons():
+    # OFF=세션밖, NXT=펀넬 미배선 — 두 runnable=False 사유가 구별돼야 fail-loud가 정확하다.
+    off_reason = policy_for(ScanProfile.OFF).not_runnable_reason
+    nxt_reason = policy_for(ScanProfile.NXT_AFTER).not_runnable_reason
+    assert off_reason and "closed" in off_reason
+    assert nxt_reason and off_reason != nxt_reason
 
 
 def test_off_profile_not_runnable():
-    with pytest.raises(ScanProfileUnavailable):
+    with pytest.raises(ScanProfileUnavailable) as exc:
         ensure_runnable(policy_for(ScanProfile.OFF), _KRX_DAILY)
+    assert "closed" in str(exc.value)
 
 
 def test_intraday_hot_fails_loud_with_only_minute_bars():

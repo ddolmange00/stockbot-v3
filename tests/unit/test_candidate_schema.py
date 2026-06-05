@@ -306,3 +306,43 @@ class TestStructuralErrors:
         raw["created_at_utc"] = "not-a-date"
         with pytest.raises(CandidateSchemaError, match="created_at_utc"):
             parse_candidate_file(raw)
+
+
+# ---------------------------------------------------------------------------
+# SCAN-2: optional scan_profile (canonical in-file ScanProfile identity)
+# ---------------------------------------------------------------------------
+
+class TestScanProfile:
+    def test_absent_scan_profile_is_none_backward_compat(self):
+        # Pre-SCAN-2 files (and on-demand /scan) omit scan_profile → parses as None,
+        # and to_dict does NOT emit the key (no null pollution).
+        raw = _sample()
+        assert "scan_profile" not in raw
+        cf = parse_candidate_file(raw)
+        assert cf.scan_profile is None
+        assert "scan_profile" not in cf.to_dict()
+
+    def test_scan_profile_roundtrip(self):
+        raw = _sample()
+        raw["scan_profile"] = "nxt_after"
+        cf = parse_candidate_file(raw)
+        assert cf.scan_profile == "nxt_after"
+        out = cf.to_dict()
+        assert out["scan_profile"] == "nxt_after"
+        # Round-trips identically: distinguishes NXT_AFTER from CLOSE_REVIEW even though
+        # both fold to scan_mode CLOSE.
+        assert parse_candidate_file(out).scan_profile == "nxt_after"
+
+    def test_non_string_scan_profile_rejected(self):
+        raw = _sample()
+        raw["scan_profile"] = 123
+        with pytest.raises(CandidateSchemaError, match="scan_profile"):
+            parse_candidate_file(raw)
+
+    def test_scan_profile_not_a_forbidden_field(self):
+        # scan_profile is provenance/identity, not a trade instruction — must pass the
+        # forbidden-field guard.
+        raw = _sample()
+        raw["scan_profile"] = "premarket_daily"
+        cf = parse_candidate_file(raw)  # no raise
+        assert cf.scan_profile == "premarket_daily"

@@ -76,7 +76,7 @@ class BarProvider(Protocol):
 
     라이브 KIS 어댑터(월요일)·fake/test 공급자가 구현. name은 provenance/품질 스탬프용.
     capabilities는 SCAN-2 ScanProfile 게이팅용(advertise하는 데이터 능력 집합:
-    daily_bars/daily_history/minute_bars/nxt_quote). 게이팅은 라이브 dispatch 경로에서만
+    daily_bars/daily_history/minute_bars). 게이팅은 라이브 dispatch 경로에서만
     읽으므로(run_scan은 미참조) capabilities 없는 fake/test 공급자도 run_scan 직접호출엔 무영향.
     """
 
@@ -277,6 +277,7 @@ def run_scan(
         top_n=top_n,
         expires_hours_from_open=expires_hours_from_open,
         run_id=run_id,
+        scan_profile=scan_profile,
     )
 
     report = ScanReport(

@@ -193,6 +193,16 @@ class CandidateFile:
     data_quality: DataQuality
     candidates: tuple
     provenance: Provenance | None = None
+    # ScanProfile identity (SCAN-2). scan_mode is the legacy candidate.v1 enum
+    # (PREMARKET/INTRADAY/CLOSE) and is NOT unique across profiles — NXT_PRE folds to
+    # PREMARKET, NXT_AFTER to CLOSE. scan_profile carries the fine-grained producing
+    # profile (e.g. "premarket_daily", "nxt_after") so consumers (Track2 cohorts,
+    # verdict, /scan) can distinguish two profiles that share a scan_mode. Optional /
+    # backward-compatible: files written before SCAN-2 (and on-demand /scan paths that
+    # don't set a profile) simply omit it. It is an opaque provenance/identity tag — the
+    # trader does NOT branch on it — so it is validated as a string, not enum-locked
+    # (keeps this contract decoupled from the scanner-side ScanProfile enum).
+    scan_profile: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         doc: dict[str, Any] = {
@@ -205,6 +215,8 @@ class CandidateFile:
             "data_quality": self.data_quality.to_dict(),
             "candidates": [c.to_dict() for c in self.candidates],
         }
+        if self.scan_profile is not None:
+            doc["scan_profile"] = self.scan_profile
         if self.provenance is not None:
             doc["provenance"] = self.provenance.to_dict()
         return doc
@@ -255,6 +267,12 @@ def parse_candidate_file(raw: dict[str, Any]) -> CandidateFile:
 
     provenance = _parse_provenance(raw.get("provenance"))
 
+    # Optional ScanProfile identity (SCAN-2). Absent on pre-SCAN-2 / on-demand files.
+    # Opaque string tag (not enum-locked); a non-string present value is a producer bug.
+    scan_profile_raw = raw.get("scan_profile")
+    if scan_profile_raw is not None and not isinstance(scan_profile_raw, str):
+        raise CandidateSchemaError("scan_profile must be a string when present")
+
     return CandidateFile(
         schema_version=schema_version,
         trading_date=trading_date,
@@ -265,6 +283,7 @@ def parse_candidate_file(raw: dict[str, Any]) -> CandidateFile:
         data_quality=data_quality,
         candidates=candidates,
         provenance=provenance,
+        scan_profile=scan_profile_raw,
     )
 
 

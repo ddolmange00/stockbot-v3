@@ -42,12 +42,20 @@ def write_candidate_file(
     top_n: int = 10,
     expires_hours_from_open: float = 7.0,
     run_id: str | None = None,
+    scan_profile: str | None = None,
 ) -> Path:
     """Build CandidateFile and atomic-write to output_dir.
 
     Stamps a Provenance block (run_id/generator/git_sha/host) so the file can
     be traced back to the run that produced it. The same run_id is logged here,
     letting a single grep correlate producer logs, the file, and consumer logs.
+
+    ``scan_profile`` (SCAN-2): the fine-grained ScanProfile that produced this file
+    (e.g. "premarket_daily"). Stamped into the file for consumer cohort precision —
+    scan_mode alone can't tell NXT_AFTER from CLOSE_REVIEW. The FILENAME still keys on
+    scan_mode (profile-keyed filename is deferred to NXT activation — slice B — since the
+    collision is dormant while NXT is not runnable; see scan_profile.py). None on
+    on-demand /scan paths that don't carry a profile.
 
     Returns the Path of the written file.
     Raises AtomicWriteError on write failure.
@@ -84,6 +92,7 @@ def write_candidate_file(
         data_quality=data_quality,
         candidates=tuple(items),
         provenance=provenance,
+        scan_profile=scan_profile,
     )
 
     filename = f"{market}_{scan_mode}_{trading_date}.json"
@@ -109,6 +118,7 @@ def write_candidate_file(
             "candidates": len(items),
             "market": market,
             "scan_mode": scan_mode,
+            "scan_profile": scan_profile,
             "data_quality": data_quality.status,
             "git_sha": provenance.git_sha,
         },

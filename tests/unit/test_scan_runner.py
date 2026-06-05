@@ -53,6 +53,25 @@ def test_build_live_provider_requires_krx_auth():
         build_live_provider(Settings({}, "test"))
 
 
+def test_execute_live_scan_nxt_fails_fast_before_provider_build(tmp_path: Path):
+    """SCAN-2 slice A: 비-runnable NXT profile은 **어떤 라이브 provider 조립보다 먼저**
+    ScanProfileUnavailable로 fail-fast한다(not_runnable_reason 표면화).
+
+    빈 Settings면 build_live_provider가 KrxAuthError를 낸다(위 테스트). NXT가 이제 minute_bars를
+    요구(데이터는 있음)하므로, runnable 체크가 provider 조립보다 앞서지 않으면 KRX/KIS 인프라
+    오류가 정직한 'slice B 미배선' 사유를 가린다(Codex MAJOR-1). 따라서 여기선 KrxAuthError가
+    아니라 ScanProfileUnavailable이 나야 한다.
+    """
+    from common.market_data.market_session import ScanProfile
+    from v3_discord.scan_runner import execute_live_scan
+    from v3_discord.scanner.scan_profile import ScanProfileUnavailable
+
+    settings = Settings({"SHARED_CANDIDATES_DIR": str(tmp_path / "c")}, "test")
+    with pytest.raises(ScanProfileUnavailable) as exc:
+        execute_live_scan(settings, profile=ScanProfile.NXT_AFTER)
+    assert "slice B" in str(exc.value)
+
+
 def test_run_scan_once_writes_candidate_and_reject_jsonl(tmp_path: Path):
     out = tmp_path / "candidates"
     rej = tmp_path / "rejects"
