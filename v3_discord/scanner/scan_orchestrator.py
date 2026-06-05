@@ -48,10 +48,12 @@ from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
 from v3_discord.scanner.signal_enrichment import (
     IntradayBarsProvider,
     NewsVelocityProvider,
+    SectorRsProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
     enrich_intraday,
     enrich_news,
+    enrich_sector,
     enrich_supply_short,
 )
 from v3_discord.scanner.specialist_runner import run_all_specialists
@@ -137,6 +139,7 @@ def run_scan(
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
     intraday_top_n: int | None = None,
+    sector_rs_provider: SectorRsProvider | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -228,6 +231,10 @@ def run_scan(
             intraday_symbols is None or sc.symbol in intraday_symbols
         ):
             votes.extend(enrich_intraday(sc.symbol, intraday_provider=intraday_provider))
+        # sector RS = cross-sectional 룩업(provider가 스캔당 1회 map 계산, per-symbol fetch 없음)
+        # → rate-limit 무관, 전 scout 통과분에 적용.
+        if sector_rs_provider is not None:
+            votes.extend(enrich_sector(sc.symbol, sector_rs_provider=sector_rs_provider))
         scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
     ranked = rank(scored)  # 전체 랭킹; writer가 top_n으로 절단

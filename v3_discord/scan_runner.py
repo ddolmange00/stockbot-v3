@@ -36,6 +36,10 @@ from common.utils.time_utils import (
 from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
 from v3_discord.scanner.kis_quote_feed import build_quote_client
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
+from v3_discord.scanner.krx_sector import (
+    build_sector_members,
+    fetch_sector_classifications,
+)
 from v3_discord.scanner.krx_session import authenticate_krx
 from v3_discord.scanner.naver_news import NaverNewsProvider
 from v3_discord.scanner.reject_tracker.models import RejectRecord
@@ -52,9 +56,11 @@ from v3_discord.scanner.scan_profile import (
     ensure_runnable,
     policy_for,
 )
+from v3_discord.scanner.sector_rs import SectorRsLookup
 from v3_discord.scanner.signal_enrichment import (
     IntradayBarsProvider,
     NewsVelocityProvider,
+    SectorRsProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
 )
@@ -124,6 +130,36 @@ def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
     return NaverNewsProvider(cid, sec)
 
 
+def build_sector_rs_provider(
+    ref_date_yyyymmdd: str, market: str = "KR"
+) -> SectorRsLookup | None:
+    """라이브 KRX 섹터 RS provider(1일 sector RS, SCAN-9). ref_date 세션의 업종 분류(등락률)로
+    cross-section RS 맵을 1회 구성 → 종목→자기섹터 RS 룩업. authed KRX 선행(build_live_provider).
+
+    KR=KOSPI+KOSDAQ 분류 머지. **전 market 성공 필수**(Codex MAJOR): 한쪽 fetch 실패 시 RS의
+    benchmark universe가 KR전체→KOSPI-only로 바뀌는데 SECTOR_LEADING/LAGGING 태그·Track2 cohort엔
+    그 차이가 안 남아 측정 데이터가 오염된다. partial 시 None→sector 태그 전체 omit(data-honest).
+    멤버 0(데이터 없음)도 None.
+    """
+    pykrx_markets = ["KOSPI", "KOSDAQ"] if market == "KR" else [market]
+    rows = {}
+    for mkt in pykrx_markets:
+        try:
+            rows.update(fetch_sector_classifications(ref_date_yyyymmdd, mkt))
+        except Exception as exc:
+            log.warning(
+                "sector_rs: classification fetch failed for %s@%s: %s — omitting all sector "
+                "tags (partial universe would contaminate the RS benchmark)",
+                mkt, ref_date_yyyymmdd, exc,
+            )
+            return None
+    members = build_sector_members(rows)
+    if not members:
+        log.warning("sector_rs: no members for %s — sector tags omitted", ref_date_yyyymmdd)
+        return None
+    return SectorRsLookup(members)
+
+
 def run_scan_once(
     provider: BarProvider,
     *,
@@ -145,6 +181,7 @@ def run_scan_once(
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
     intraday_top_n: int | None = None,
+    sector_rs_provider: SectorRsProvider | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -182,6 +219,7 @@ def run_scan_once(
         news_now=news_now,
         intraday_provider=intraday_provider,
         intraday_top_n=intraday_top_n,
+        sector_rs_provider=sector_rs_provider,
     )
     log.info(
         "scan_runner_done",
@@ -312,6 +350,12 @@ def execute_live_scan(
     news_provider = build_news_provider(settings)
     news_now = datetime.fromisoformat(now_iso) if news_provider is not None else None
 
+    # sector RS(SCAN-9): 최신 완료 세션의 업종 분류로 cross-section 1일 RS 맵 1회 구성.
+    # 종목→자기섹터 RS soft 태그(family 비움). 데이터 부재→None→omit.
+    sector_rs_provider = build_sector_rs_provider(
+        provider.latest_completed_date.replace("-", ""), market
+    )
+
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
         return run_scan_once(
@@ -332,6 +376,7 @@ def execute_live_scan(
             news_now=news_now,
             intraday_provider=intraday_provider,
             intraday_top_n=intraday_top_n,
+            sector_rs_provider=sector_rs_provider,
         )
     # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
     return run_scan(
@@ -352,6 +397,7 @@ def execute_live_scan(
         news_now=news_now,
         intraday_provider=intraday_provider,
         intraday_top_n=intraday_top_n,
+        sector_rs_provider=sector_rs_provider,
     )
 
 

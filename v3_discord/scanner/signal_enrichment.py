@@ -32,6 +32,7 @@ from v3_discord.scanner.news_velocity import (
     NewsVelocitySignal,
     compute_news_velocity,
 )
+from v3_discord.scanner.sector_rs import SectorRsSignal
 from v3_discord.scanner.short_interest import (
     ShortBalanceDay,
     ShortInterestParams,
@@ -54,6 +55,8 @@ TAG_NEWS_VELOCITY = "NEWS_VELOCITY_SURGE"
 TAG_INTRADAY_ORB_BREAKOUT = "INTRADAY_ORB_BREAKOUT"
 TAG_INTRADAY_VWAP_RECLAIM = "INTRADAY_VWAP_RECLAIM"
 TAG_INTRADAY_ABOVE_VWAP = "INTRADAY_ABOVE_VWAP"
+TAG_SECTOR_LEADING = "SECTOR_LEADING"
+TAG_SECTOR_LAGGING = "SECTOR_LAGGING"
 
 
 @runtime_checkable
@@ -242,6 +245,56 @@ def intraday_vote(
         risk_flags=[],
         allowed_playbooks=[],
     )
+
+
+@runtime_checkable
+class SectorRsProvider(Protocol):
+    """Cross-sectional sector RS seam. The live KRX-authed adapter builds the
+    {sector: SectorRsSignal} map ONCE per scan (classifications + N-day-ago closes) and
+    resolves a symbol's sector + RS. None = symbol's sector unknown / not ranked (omit)."""
+
+    def get_sector_rs(self, symbol: str) -> SectorRsSignal | None:
+        ...
+
+
+def sector_rs_vote(signal: SectorRsSignal | None) -> SpecialistVote | None:
+    """sector RS → SpecialistVote 태그. leading→SECTOR_LEADING, lagging→SECTOR_LAGGING,
+    중립/None → None(omit, data-honest). family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤).
+    leading·lagging은 상호배타(같은 신호가 둘 다일 수 없음, sector_rs 랭크 보장)."""
+    if signal is None:
+        return None
+    votes: list[str] = []
+    if signal.is_leading:
+        votes.append(TAG_SECTOR_LEADING)
+    if signal.is_lagging:
+        votes.append(TAG_SECTOR_LAGGING)
+    if not votes:
+        return None
+    return SpecialistVote(
+        engine_name="sector_rs",
+        family_scores={},
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_sector(
+    symbol: str,
+    *,
+    sector_rs_provider: SectorRsProvider | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 자기 섹터의 RS soft 태그(주도/소외)를 부착.
+
+    provider 미주입 → omit(data-honest). 섹터 미상/미랭크 → omit. family_scores 비어 랭킹 무영향.
+    RS 맵은 provider가 스캔당 1회 cross-sectional 계산(per-symbol fetch 아님 = rate-limit 무관).
+    """
+    if sector_rs_provider is None:
+        return []
+    v = sector_rs_vote(sector_rs_provider.get_sector_rs(symbol))
+    return [v] if v is not None else []
 
 
 def enrich_intraday(
