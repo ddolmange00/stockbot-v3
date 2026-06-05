@@ -25,16 +25,17 @@ v3_discord.scanner.reject_tracker.verdict_runner --reject-file <jsonl> --env-fil
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import io
 import json
 import math
 from collections.abc import Callable, Sequence
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
-from common.utils.atomic_json import write_json
+from common.utils.atomic_json import read_json_or_none, read_jsonl, write_json
 from common.utils.env_loader import DiscordEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.provenance import current_git_sha
@@ -46,11 +47,13 @@ from v3_discord.scanner.krx_ohlcv import (
     fetch_ohlcv_history,
 )
 from v3_discord.scanner.krx_session import authenticate_krx
+from v3_discord.scanner.reject_tracker.baseline import SymbolForward, compute_baseline
 from v3_discord.scanner.reject_tracker.forward import compute_eod
 from v3_discord.scanner.reject_tracker.loader import load_reject_records
 from v3_discord.scanner.reject_tracker.models import (
     RejectRecord,
     RejectVerdict,
+    UniverseBaseline,
     VerdictParams,
 )
 from v3_discord.scanner.reject_tracker.report import build_report
@@ -116,6 +119,31 @@ def _finite_pos(x: float) -> bool:
     return math.isfinite(x) and x > 0
 
 
+def _fetch_merged_by_ticker(
+    date_yyyymmdd: str,
+    markets: Sequence[str],
+    fetch_fn: Callable[[str, str], Any] | None,
+) -> tuple[dict[str, OhlcvSnapshotRow], int]:
+    """markets별 by_ticker를 1회씩 fetch해 머지 — (merged, 성공한 market 수).
+
+    market별 try/except(실패=log.warning + 생략). 성공 카운트를 반환해 호출자가 fail-loud
+    (forward) vs fail-soft(reference probe)를 분기하게 한다.
+    """
+    merged: dict[str, OhlcvSnapshotRow] = {}
+    succeeded = 0
+    for market in markets:
+        try:
+            rows = fetch_ohlcv_by_ticker(date_yyyymmdd, market, fetch_fn=fetch_fn)
+        except Exception as exc:
+            log.warning(
+                "by_ticker fetch failed for %s@%s: %s", market, date_yyyymmdd, exc
+            )
+            continue
+        succeeded += 1
+        merged.update(rows)
+    return merged, succeeded
+
+
 class BatchedKrxDailyForwardProvider:
     """거래일별 전종목 1회 스냅샷(by_ticker)으로 high/low 조회 — 코호트=단일 거래일이라
     종목당 fetch(코호트당 수천 콜)를 거래일당 ``len(markets)`` 콜로 축소.
@@ -145,21 +173,9 @@ class BatchedKrxDailyForwardProvider:
         cached = self._cache.get(date_yyyymmdd)
         if cached is not None:
             return cached
-        merged: dict[str, OhlcvSnapshotRow] = {}
-        succeeded = 0
-        for market in self._markets:
-            try:
-                rows = fetch_ohlcv_by_ticker(
-                    date_yyyymmdd, market, fetch_fn=self._fetch_fn
-                )
-            except Exception as exc:
-                log.warning(
-                    "forward: by_ticker fetch failed for %s@%s: %s — that market's "
-                    "symbols will be UNKNOWN this date", market, date_yyyymmdd, exc,
-                )
-                continue
-            succeeded += 1
-            merged.update(rows)
+        merged, succeeded = _fetch_merged_by_ticker(
+            date_yyyymmdd, self._markets, self._fetch_fn
+        )
         if succeeded == 0:
             # 전 market 실패 = forward 데이터 자체를 못 받음 → 측정 무효. 빈 스냅샷을
             # "기회 없음"으로 캐시·위장하지 않고 fail-loud(미캐시 → 재시도 가능).
@@ -208,6 +224,145 @@ def _is_premarket_eod_eligible(reject_time: str, market: str) -> bool:
     return kst.timetz().replace(tzinfo=None) < _KR_SESSION_OPEN
 
 
+# ── universe baseline (분모) ──────────────────────────────────────────────────
+# rejected MISSED율은 분모(그날 universe 전체의 +5% 도달률) 없이는 over-filter 판정 불가.
+# universe baseline = forward 거래일 전종목에 (직전 거래일 종가 → 당일 고가) forward verdict를
+# 매겨 compute_baseline. reference=직전 거래일 종가(스캔 reference 관행과 동일 basis).
+
+_MIN_TRADING_DAY_SYMBOLS = 100  # by_ticker 스냅샷이 실거래일인지 판정하는 floor
+# (휴장/주말 by_ticker는 0-close 다수행 함정 → 유효 종가 수로 거래일 식별)
+
+
+def _count_valid_closes(snapshot: dict[str, OhlcvSnapshotRow]) -> int:
+    return sum(1 for r in snapshot.values() if _finite_pos(r.close))
+
+
+def _full_coverage_snapshot(
+    date_yyyymmdd: str,
+    markets: Sequence[str],
+    fetch_fn: Callable[[str, str], Any] | None,
+) -> dict[str, OhlcvSnapshotRow] | None:
+    """요청한 markets **전부** fetch 성공한 경우에만 머지 스냅샷, 아니면 None.
+
+    baseline 분모는 KR universe(KOSPI+KOSDAQ) 전체 coverage가 전제 — 한 market만 성공한 partial
+    스냅샷을 "전체시장"으로 쓰면 분모가 조용히 한 시장으로 줄어 over/under-filter 판정이 왜곡된다.
+    """
+    merged, succeeded = _fetch_merged_by_ticker(date_yyyymmdd, markets, fetch_fn)
+    if succeeded != len(markets):
+        log.warning(
+            "baseline: incomplete market coverage for %s (%d/%d) — skip",
+            date_yyyymmdd, succeeded, len(markets),
+        )
+        return None
+    return merged
+
+
+# KR 최장 연휴(설/추석 + 주말 인접) 후 첫 거래일도 직전 거래일을 찾도록 14일 후방. 진짜
+# 거래일 캘린더(KrxBarProvider 공유)는 인프라 부재로 defer — row-count probe가 calendar-free 우회.
+_MAX_REFERENCE_BACK_DAYS = 14
+
+
+def _resolve_reference_snapshot(
+    forward_date: str,
+    markets: Sequence[str],
+    fetch_fn: Callable[[str, str], Any] | None,
+    *,
+    max_back: int = _MAX_REFERENCE_BACK_DAYS,
+    min_symbols: int = _MIN_TRADING_DAY_SYMBOLS,
+) -> tuple[str, dict[str, OhlcvSnapshotRow]] | None:
+    """forward_date 직전의 실거래일과 그 **전 market** 전종목 스냅샷을 후방 probe.
+
+    휴장/주말(빈 스냅샷 또는 0-close 다수행)은 유효 종가 수 < floor로 식별해 skip. partial market
+    coverage도 skip(전체시장 baseline 전제). max_back일 내 거래일을 못 찾으면 None(fail-soft).
+    KR 거래일 캘린더 인프라 부재의 우회(_MAX_REFERENCE_BACK_DAYS가 최장 연휴 커버).
+    """
+    d = datetime.strptime(forward_date, "%Y%m%d").date()
+    for _ in range(max_back):
+        d = d - timedelta(days=1)
+        cand = d.strftime("%Y%m%d")
+        snap = _full_coverage_snapshot(cand, markets, fetch_fn)
+        if snap is not None and _count_valid_closes(snap) >= min_symbols:
+            return cand, snap
+    return None
+
+
+def _unknown_forward(symbol: str, accepted: bool, params: VerdictParams) -> SymbolForward:
+    """측정 불가(forward/reference 결손) 종목 → UNKNOWN SymbolForward(조용한 제외 금지)."""
+    v = judge(symbol, "", windows=(), params=params, eod=None, minute_available=False)
+    return SymbolForward(symbol, accepted=accepted, verdict=v)
+
+
+def compute_universe_baseline(
+    forward_dates: Sequence[str],
+    accepted_symbols: set[str],
+    params: VerdictParams,
+    *,
+    markets: Sequence[str] = ("KOSPI", "KOSDAQ"),
+    fetch_fn: Callable[[str, str], Any] | None = None,
+    min_reference_symbols: int = _MIN_TRADING_DAY_SYMBOLS,
+) -> UniverseBaseline | None:
+    """universe 전체 기저율 스냅샷(분모). 각 forward 거래일의 전종목에 (직전 거래일 종가 → 당일
+    고가) forward verdict를 매겨 compute_baseline에 위임 → universe_hit(전체 중 +5%↑) +
+    accepted_hit(채택 종목 중 +5%↑).
+
+    forward·reference 둘 다 **전 market full coverage** 자체 fetch(partial이면 그 날 skip — 전체
+    시장 분모 전제). reference=직전 거래일 종가(스캔 reference와 동일 basis). reference 못 찾거나
+    forward coverage 불완전 → 그 날 skip(log). 표본 0이면 None.
+
+    **accepted 정직성**: forward에 있는 종목 중 reference 종가 없는 신규상장은 기저율 표본에서
+    제외(reference 정의 불가)하되, **accepted_symbols는 measurable 여부와 무관하게 전원 표현**
+    (미측정→UNKNOWN)해 accepted_count가 조용히 줄지 않게 한다. reject_time은 baseline 표본엔
+    무의미해 "".
+
+    ⚠️ accepted_symbols는 호출자가 cohort에 맞는 candidate 파일에서 로드(provenance 일치는 호출자
+    책임). multi-date 코호트면 날짜별 분리가 필요하나 premarket 코호트=단일 거래일이라 단일 set.
+    """
+    forwards: list[SymbolForward] = []
+    measured: set[str] = set()
+    for fdate in sorted(set(forward_dates)):
+        fsnap = _full_coverage_snapshot(fdate, markets, fetch_fn)
+        if fsnap is None:
+            continue  # forward coverage 불완전(_full_coverage_snapshot이 log)
+        resolved = _resolve_reference_snapshot(
+            fdate, markets, fetch_fn, min_symbols=min_reference_symbols
+        )
+        if resolved is None:
+            log.warning("baseline: no reference trading day before %s; skip", fdate)
+            continue
+        _rdate, rsnap = resolved
+        for sym, frow in fsnap.items():
+            rrow = rsnap.get(sym)
+            if rrow is None or not _finite_pos(rrow.close):
+                continue  # reference 종가 없음(신규상장) → 기저율 표본 제외(reference 정의불가)
+            if (
+                not _finite_pos(frow.high)
+                or not _finite_pos(frow.low)
+                or frow.high < frow.low
+            ):
+                continue  # 깨진/inverted forward → 제외
+            eod = compute_eod(rrow.close, frow.high, frow.low)
+            v = judge(
+                sym, "", windows=(), params=params, eod=eod, minute_available=False
+            )
+            forwards.append(
+                SymbolForward(sym, accepted=sym in accepted_symbols, verdict=v)
+            )
+            measured.add(sym)
+    if not forwards:
+        return None
+    # accepted 종목 중 측정 불가(거래정지·forward/reference 결손)는 UNKNOWN으로 표현 →
+    # accepted_count가 실제 채택 수와 일치(accepted_hit_rate 분모 왜곡 방지).
+    unmeasured_accepted = sorted(accepted_symbols - measured)
+    if unmeasured_accepted:
+        log.warning(
+            "baseline: %d accepted symbol(s) unmeasurable (no forward/reference) → "
+            "UNKNOWN: %s", len(unmeasured_accepted), unmeasured_accepted,
+        )
+    for asym in unmeasured_accepted:
+        forwards.append(_unknown_forward(asym, accepted=True, params=params))
+    return compute_baseline(forwards, params)
+
+
 def run_eod_verdicts(
     records: Sequence[RejectRecord],
     forward_provider: DailyForwardProvider,
@@ -244,8 +399,18 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--git-sha", default=None,
         help="분석 대상 cohort의 git_sha(미지정=현재 HEAD). 다른 코드버전 reject는 제외",
     )
+    p.add_argument(
+        "--infer-git-sha", action="store_true",
+        help="reject 파일의 premarket 코호트 git_sha를 자동 추론(launchd 자동화용; 아침 스캔 후 "
+             "커밋해도 그날 코호트 정확 분석). 지정 시 --git-sha 무시",
+    )
     p.add_argument("--selection-policy", default=SELECTION_POLICY)
     p.add_argument("--market", default="KR")
+    p.add_argument(
+        "--candidates-file", default=None,
+        help="해당 스캔의 accepted candidate JSON(accepted_hit_rate 산출용). 미지정 시 "
+             "accepted 표본 0 → accepted_hit_rate=null",
+    )
     p.add_argument("--log-json", action="store_true")
     p.add_argument(
         "--out", default=None,
@@ -253,6 +418,58 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "깨끗한 아티팩트는 --out 권장",
     )
     return p.parse_args(argv)
+
+
+def _load_accepted_symbols(candidates_file: str | None, *, market: str) -> set[str]:
+    """candidate JSON → accepted symbol 집합. 미지정/부재/깨짐 → 빈 집합(baseline accepted=0).
+
+    cohort 정합: 파일의 market이 reject cohort market과 다르면 fail-closed(빈 집합) — 엉뚱한
+    스캔의 accepted를 분모에 섞지 않는다. trading_date는 로그로 표면화(호출자가 단일 거래일
+    코호트에 맞는 파일을 주는 책임; per-scan_id 검증은 candidate 스키마가 symbol별 scan_id를
+    안 실어 defer).
+    """
+    if not candidates_file:
+        return set()
+    data = read_json_or_none(candidates_file)
+    if not data:
+        log.warning("candidates file missing/unreadable: %s", candidates_file)
+        return set()
+    file_market = data.get("market")
+    if file_market and file_market != market:
+        log.error(
+            "candidates file market %r != cohort market %r — ignoring accepted set",
+            file_market, market,
+        )
+        return set()
+    log.info(
+        "accepted_from_candidates",
+        extra={"trading_date": data.get("trading_date"), "market": file_market},
+    )
+    return {
+        str(c["symbol"])
+        for c in data.get("candidates", [])
+        if isinstance(c, dict) and c.get("symbol")
+    }
+
+
+def _infer_premarket_git_sha(reject_file: str, market: str) -> str | None:
+    """reject 파일의 **premarket reject들** 중 dominant git_sha. 자동화(launchd)가 코호트 git_sha를
+    HEAD 대신 파일에서 추론 — 아침 스캔 후 코드를 커밋해도 그날 코호트를 정확히 분석한다. 한 파일에
+    premarket+intraday가 섞여도(다른 git_sha) premarket만 집계. premarket 없으면 None.
+    """
+    counts: collections.Counter[str] = collections.Counter()
+    for raw in read_jsonl(reject_file):
+        rt = raw.get("reject_time")
+        ctx = raw.get("reject_context") or {}
+        sha = ctx.get("git_sha")
+        if not rt or not sha:
+            continue
+        try:
+            if _is_premarket_eod_eligible(rt, market):
+                counts[sha] += 1
+        except ValueError:
+            continue  # naive reject_time(손상) → skip
+    return counts.most_common(1)[0][0] if counts else None
 
 
 def _preimport_pykrx_quietly() -> None:
@@ -268,10 +485,20 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(level="INFO", json_output=args.log_json)
     _preimport_pykrx_quietly()
 
-    git_sha = args.git_sha or current_git_sha()
-    if not git_sha or git_sha == _UNKNOWN_GIT_SHA:
-        log.error("cannot determine git_sha (pass --git-sha for a specific cohort)")
-        return 1
+    if args.infer_git_sha:
+        git_sha = _infer_premarket_git_sha(args.reject_file, args.market)
+        if not git_sha:
+            log.error(
+                "--infer-git-sha: no premarket reject with git_sha in %s "
+                "(holiday/empty cohort?)", args.reject_file,
+            )
+            return 1
+        log.info("inferred_git_sha", extra={"git_sha": git_sha})
+    else:
+        git_sha = args.git_sha or current_git_sha()
+        if not git_sha or git_sha == _UNKNOWN_GIT_SHA:
+            log.error("cannot determine git_sha (pass --git-sha for a specific cohort)")
+            return 1
 
     # KRX 인증 — by_ticker forward는 MDC 로그인 게이트. discord 프로세스 경계 강제
     # (계좌/거래능력 차단)는 DiscordEnvGuard로 방어한다(이 도구는 KIS 무접촉, KRX OHLCV만).
@@ -309,10 +536,25 @@ def main(argv: list[str] | None = None) -> int:
     params = VerdictParams()
     provider = BatchedKrxDailyForwardProvider()
     pairs = run_eod_verdicts(premarket, provider, params, market=args.market)
-    report = build_report(f"{args.market}_eod_{git_sha[:7]}", pairs, params)
+
+    # universe baseline(분모) — premarket reject들의 forward 거래일에 대해 전종목 기저율.
+    # baseline은 forward·reference 둘 다 full-coverage 자체 fetch(partial 분모 왜곡 방지).
+    forward_dates = {_kst_trade_date(r.reject_time, args.market) for r in premarket}
+    accepted_symbols = _load_accepted_symbols(args.candidates_file, market=args.market)
+    baseline = compute_universe_baseline(
+        sorted(forward_dates), accepted_symbols, params
+    )
+    if baseline is None:
+        log.warning("baseline not computed (no reference/forward data) — rates null")
+
+    report = build_report(
+        f"{args.market}_eod_{git_sha[:7]}", pairs, params, baseline=baseline
+    )
     out = report.to_dict()
     out["eod_premarket_only"] = True
     out["excluded_intraday"] = excluded_intraday
+    if baseline is not None:
+        out["baseline"] = baseline.to_dict()
     if args.out:
         write_json(args.out, out)
         log.info("report_written", extra={"path": args.out, "rejects": len(pairs)})

@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import json
+
 import pandas as pd
 import pytest
 
@@ -29,8 +31,11 @@ from v3_discord.scanner.reject_tracker.verdict_runner import (
     BatchedKrxDailyForwardProvider,
     ForwardFetchError,
     KrxDailyForwardProvider,
+    _infer_premarket_git_sha,
     _is_premarket_eod_eligible,
     _kst_trade_date,
+    _load_accepted_symbols,
+    compute_universe_baseline,
     run_eod_verdicts,
 )
 
@@ -403,3 +408,167 @@ def test_session_open_boundary_not_eligible():
 def test_premarket_eligible_naive_raises():
     with pytest.raises(ValueError, match="tz-aware"):
         _is_premarket_eod_eligible("2026-06-04T08:30:00", "KR")
+
+
+# ── universe baseline (분모) ──────────────────────────────────────────────────
+
+def _ohlcv_full_df(rows: dict[str, tuple[float, float, float]]):
+    """{ticker: (high, low, close)} → parse_ohlcv_by_ticker_frame 필수컬럼 프레임."""
+    tickers = list(rows)
+    return pd.DataFrame(
+        {
+            "시가": [1000.0 for _ in tickers],
+            "고가": [rows[t][0] for t in tickers],
+            "저가": [rows[t][1] for t in tickers],
+            "종가": [rows[t][2] for t in tickers],
+            "거래량": [10000.0 for _ in tickers],
+            "시가총액": [1.0e12 for _ in tickers],
+        },
+        index=tickers,
+    )
+
+
+def test_compute_universe_baseline_hit_and_accepted():
+    # forward 06-04: A 고가 +10%(hit), B 고가 +2%(miss). reference 06-02 종가 100.
+    # 06-03 휴장(빈) → resolver가 06-02로 후방 probe. accepted={A}.
+    def fetch(date, market):
+        if market != "KOSPI":  # KOSDAQ 비움(단일 market 표본)
+            return _ohlcv_full_df({})
+        if date == "20260604":
+            return _ohlcv_full_df({"A": (110.0, 95.0, 108.0), "B": (102.0, 98.0, 101.0)})
+        if date == "20260603":
+            return _ohlcv_full_df({})  # 휴장
+        if date == "20260602":
+            return _ohlcv_full_df({"A": (101.0, 99.0, 100.0), "B": (101.0, 99.0, 100.0)})
+        return _ohlcv_full_df({})
+
+    base = compute_universe_baseline(
+        ["20260604"], {"A"}, VerdictParams(), fetch_fn=fetch, min_reference_symbols=1
+    )
+    assert base is not None
+    assert base.universe_size == 2          # A, B
+    assert base.universe_hit_count == 1     # A만 +10% ≥ 5
+    assert base.accepted_count == 1         # A
+    assert base.accepted_hit_count == 1     # A hit
+
+
+def test_compute_universe_baseline_no_reference_returns_none():
+    # forward만 있고 직전 거래일이 max_back 내 전부 휴장 → reference 없음 → None
+    def fetch(date, market):
+        if market == "KOSPI" and date == "20260604":
+            return _ohlcv_full_df({"A": (110.0, 95.0, 108.0)})
+        return _ohlcv_full_df({})  # 그 외 전부 빈(휴장 가정)
+
+    base = compute_universe_baseline(
+        ["20260604"], set(), VerdictParams(), fetch_fn=fetch, min_reference_symbols=1
+    )
+    assert base is None
+
+
+def test_compute_universe_baseline_skips_symbol_without_reference():
+    # forward에 있지만 reference에 없는 종목은 기저율 표본에서 제외(날조 금지)
+    def fetch(date, market):
+        if market != "KOSPI":
+            return _ohlcv_full_df({})
+        if date == "20260604":
+            return _ohlcv_full_df({"A": (110.0, 95.0, 108.0), "NEW": (200.0, 150.0, 190.0)})
+        if date == "20260602":
+            return _ohlcv_full_df({"A": (101.0, 99.0, 100.0)})  # NEW 신규상장(reference 없음)
+        return _ohlcv_full_df({})
+
+    base = compute_universe_baseline(
+        ["20260604"], set(), VerdictParams(), fetch_fn=fetch, min_reference_symbols=1
+    )
+    assert base is not None
+    assert base.universe_size == 1          # A만(NEW 제외)
+    assert base.universe_hit_count == 1
+
+
+# ── _load_accepted_symbols ───────────────────────────────────────────────────
+
+def test_load_accepted_symbols_from_candidate_file(tmp_path):
+    p = tmp_path / "cands.json"
+    p.write_text(json.dumps({
+        "market": "KR",
+        "candidates": [{"symbol": "005930"}, {"symbol": "000660"}, {"no_symbol": True}]
+    }))
+    assert _load_accepted_symbols(str(p), market="KR") == {"005930", "000660"}
+
+
+def test_load_accepted_symbols_market_mismatch_fail_closed(tmp_path):
+    # 파일 market != cohort market → accepted set 무시(엉뚱한 스캔 혼입 방지)
+    p = tmp_path / "cands.json"
+    p.write_text(json.dumps({"market": "US", "candidates": [{"symbol": "AAPL"}]}))
+    assert _load_accepted_symbols(str(p), market="KR") == set()
+
+
+def test_load_accepted_symbols_missing_file_empty(tmp_path):
+    assert _load_accepted_symbols(str(tmp_path / "nope.json"), market="KR") == set()
+
+
+def test_load_accepted_symbols_none_arg_empty():
+    assert _load_accepted_symbols(None, market="KR") == set()
+
+
+# ── _infer_premarket_git_sha (launchd 자동화: 파일에서 코호트 sha 추론) ─────────
+
+# 08:30 KST(premarket) vs 10:00 KST(intraday) reject_time
+_PREMARKET_T = "2026-06-03T23:30:00+00:00"  # = 06-04 08:30 KST
+_INTRADAY_T = "2026-06-04T01:00:00+00:00"   # = 06-04 10:00 KST
+
+
+def test_infer_premarket_git_sha_picks_premarket_cohort(tmp_path):
+    # 한 파일에 premarket(SHA_A)+intraday(SHA_B 다수) 섞여도 premarket sha를 골라야 함
+    p = tmp_path / "r.jsonl"
+    _write(p, [
+        _record(symbol="005930", git_sha="SHA_A", reject_time=_PREMARKET_T),
+        _record(symbol="000660", git_sha="SHA_A", reject_time=_PREMARKET_T),
+        _record(symbol="035720", git_sha="SHA_B", reject_time=_INTRADAY_T),
+        _record(symbol="012345", git_sha="SHA_B", reject_time=_INTRADAY_T),
+        _record(symbol="067890", git_sha="SHA_B", reject_time=_INTRADAY_T),
+    ])
+    assert _infer_premarket_git_sha(str(p), "KR") == "SHA_A"
+
+
+def test_infer_premarket_git_sha_none_when_only_intraday(tmp_path):
+    p = tmp_path / "r.jsonl"
+    _write(p, [_record(symbol="035720", git_sha="SHA_B", reject_time=_INTRADAY_T)])
+    assert _infer_premarket_git_sha(str(p), "KR") is None
+
+
+def test_infer_premarket_git_sha_missing_file_none(tmp_path):
+    assert _infer_premarket_git_sha(str(tmp_path / "nope.jsonl"), "KR") is None
+
+
+def test_baseline_partial_market_coverage_skips_date():
+    # 한 market(KOSDAQ) fetch가 raise → full coverage 실패 → 그 forward date skip → None
+    def fetch(date, market):
+        if market == "KOSDAQ":
+            raise RuntimeError("kosdaq mdc down")
+        return _ohlcv_full_df({"A": (110.0, 95.0, 108.0)})
+
+    base = compute_universe_baseline(
+        ["20260604"], set(), VerdictParams(), fetch_fn=fetch, min_reference_symbols=1
+    )
+    assert base is None  # forward coverage 불완전 → 표본 0 → None
+
+
+def test_baseline_unmeasurable_accepted_kept_as_unknown():
+    # accepted "GHOST"가 forward에 없음(거래정지) → 조용한 제외 대신 UNKNOWN으로 accepted_count 보존
+    def fetch(date, market):
+        if market != "KOSPI":
+            return _ohlcv_full_df({})
+        if date == "20260604":
+            return _ohlcv_full_df({"A": (110.0, 95.0, 108.0)})  # GHOST 없음
+        if date == "20260602":
+            return _ohlcv_full_df({"A": (101.0, 99.0, 100.0)})
+        return _ohlcv_full_df({})
+
+    base = compute_universe_baseline(
+        ["20260604"], {"A", "GHOST"}, VerdictParams(), fetch_fn=fetch,
+        min_reference_symbols=1,
+    )
+    assert base is not None
+    assert base.accepted_count == 2          # A(측정) + GHOST(UNKNOWN) — 조용히 안 줄음
+    assert base.accepted_hit_count == 1      # A만 hit, GHOST는 UNKNOWN(hit 아님)
+    assert base.universe_size == 2           # A(측정) + GHOST(UNKNOWN 표현)
