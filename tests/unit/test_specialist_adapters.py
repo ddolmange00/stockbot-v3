@@ -24,8 +24,11 @@ from v3_discord.scanner.specialist_runner import run_specialist
 from v3_discord.scanner.specialists import adapters
 from v3_discord.scanner.specialists.gapdown import GapdownResult
 from v3_discord.scanner.specialists.oversold import OversoldResult
+from v3_discord.scanner.specialists.pullback import PullbackResult
 from v3_discord.scanner.specialists.squeeze import BBSqueezeResult, TTMSqueezeResult
+from v3_discord.scanner.specialists.tail_reversion import TailReversionResult
 from v3_discord.scanner.specialists.vcp import VcpResult
+from v3_discord.scanner.specialists.volume_surge import VolumeSurgeResult
 
 # --------------------------------------------------------------------------- #
 # helpers
@@ -103,6 +106,9 @@ def _gapdown_result(**over) -> GapdownResult:
         (adapters.gapdown_reclaim_engine, "GAPDOWN_RECLAIM"),
         (adapters.bb_squeeze_engine, "BB_SQUEEZE"),
         (adapters.ttm_squeeze_engine, "TTM_SQUEEZE"),
+        (adapters.volume_money_surge_engine, "VOLUME_SURGE"),
+        (adapters.pullback_52w_engine, "PULLBACK_52W"),
+        (adapters.tail_reversion_engine, "TAIL_REVERSION"),
     ],
 )
 def test_no_history_is_not_evaluated(engine, prefix):
@@ -122,6 +128,9 @@ def test_no_history_is_not_evaluated(engine, prefix):
         (adapters.gapdown_reclaim_engine, "GAPDOWN_RECLAIM"),
         (adapters.bb_squeeze_engine, "BB_SQUEEZE"),
         (adapters.ttm_squeeze_engine, "TTM_SQUEEZE"),
+        (adapters.volume_money_surge_engine, "VOLUME_SURGE"),
+        (adapters.pullback_52w_engine, "PULLBACK_52W"),
+        (adapters.tail_reversion_engine, "TAIL_REVERSION"),
     ],
 )
 def test_short_history_is_not_evaluated(engine, prefix):
@@ -293,6 +302,93 @@ def test_ttm_squeeze_evaluated_false(monkeypatch):
     assert vote.votes == ["TTM_SQUEEZE_EVALUATED_FALSE"]
 
 
+def _vsurge_result(**over) -> VolumeSurgeResult:
+    base = {"is_money_surge": True, "green": True, "money_krw": 1.5e10,
+            "vol_mult": 6.0, "surge_low": 49_500.0, "reasons": []}
+    base.update(over)
+    return VolumeSurgeResult(**base)
+
+
+def _pullback_result(**over) -> PullbackResult:
+    base = {"is_pullback_buy": True, "high_52w": 205.0, "ratio": 0.94, "rsi": 54.0,
+            "ma_fast_value": 178.0, "ma_slow_value": 144.0, "in_stage2": True, "reasons": []}
+    base.update(over)
+    return PullbackResult(**base)
+
+
+def _tailrev_result(**over) -> TailReversionResult:
+    base = {"is_tail_reversion": True, "drop_pct": -6.0, "vrat": 4.0, "rsi": 12.0,
+            "low_52w": 70.0, "above_floor": True, "reasons": []}
+    base.update(over)
+    return TailReversionResult(**base)
+
+
+def test_volume_surge_detected_mapping(monkeypatch):
+    monkeypatch.setattr(adapters, "detect_volume_money_surge", lambda *a, **k: _vsurge_result())
+    vote = adapters.volume_money_surge_engine(_classified(_short_history()))
+    assert vote.votes == ["VOLUME_MONEY_SURGE_DETECTED"]
+    assert vote.key_levels == {"support": 49_500.0}  # surge-bar low (watcher trigger ref)
+    assert vote.allowed_playbooks == ["SWING_TREND_FOLLOW"]
+    assert vote.activation_conditions == ["rvol_confirm"]
+    assert vote.family_scores == {}
+
+
+def test_volume_surge_omits_nonpositive_support(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_volume_money_surge", lambda *a, **k: _vsurge_result(surge_low=0.0)
+    )
+    vote = adapters.volume_money_surge_engine(_classified(_short_history()))
+    assert vote.key_levels == {}
+
+
+def test_volume_surge_evaluated_false(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_volume_money_surge",
+        lambda *a, **k: _vsurge_result(is_money_surge=False, reasons=["no_green"]),
+    )
+    vote = adapters.volume_money_surge_engine(_classified(_short_history()))
+    assert vote.votes == ["VOLUME_SURGE_EVALUATED_FALSE"]
+
+
+def test_pullback_detected_mapping(monkeypatch):
+    monkeypatch.setattr(adapters, "detect_52w_high_pullback", lambda *a, **k: _pullback_result())
+    vote = adapters.pullback_52w_engine(_classified(_short_history()))
+    assert vote.votes == ["PULLBACK_52W_DETECTED"]
+    assert vote.key_levels == {"resistance": 205.0, "support": 178.0}
+    assert vote.allowed_playbooks == ["SWING_PULLBACK_BUY"]
+    assert vote.activation_conditions == ["level_respect"]  # mean-reversion: no rvol_confirm
+    assert vote.family_scores == {}
+
+
+def test_pullback_omits_nonpositive_levels(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_52w_high_pullback",
+        lambda *a, **k: _pullback_result(high_52w=0.0, ma_fast_value=0.0),
+    )
+    vote = adapters.pullback_52w_engine(_classified(_short_history()))
+    assert vote.key_levels == {}
+
+
+def test_tail_reversion_detected_mapping(monkeypatch):
+    monkeypatch.setattr(adapters, "detect_tail_risk_reversion", lambda *a, **k: _tailrev_result())
+    vote = adapters.tail_reversion_engine(_classified(_short_history()))
+    assert vote.votes == ["TAIL_REVERSION_DETECTED"]
+    # tag-only: no playbook/level (52w-low is a risk floor, not an entry — would invert thesis)
+    assert vote.key_levels == {}
+    assert vote.allowed_playbooks == []
+    assert vote.activation_conditions == []
+    assert vote.family_scores == {}
+
+
+def test_tail_reversion_evaluated_false(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_tail_risk_reversion",
+        lambda *a, **k: _tailrev_result(is_tail_reversion=False, reasons=["no_panic_drop"]),
+    )
+    vote = adapters.tail_reversion_engine(_classified(_short_history()))
+    assert vote.votes == ["TAIL_REVERSION_EVALUATED_FALSE"]
+
+
 # --------------------------------------------------------------------------- #
 # schema-whitelist conformance — emitted playbooks / activations are all legal
 # --------------------------------------------------------------------------- #
@@ -305,9 +401,13 @@ def test_emitted_playbooks_and_activations_are_whitelisted(monkeypatch):
                         lambda *a, **k: _gapdown_result(is_gapdown_reclaim=True))
     monkeypatch.setattr(adapters, "detect_bb_squeeze", lambda *a, **k: _bb_result())
     monkeypatch.setattr(adapters, "detect_ttm_squeeze", lambda *a, **k: _ttm_result())
+    monkeypatch.setattr(adapters, "detect_volume_money_surge", lambda *a, **k: _vsurge_result())
+    monkeypatch.setattr(adapters, "detect_52w_high_pullback", lambda *a, **k: _pullback_result())
+    monkeypatch.setattr(adapters, "detect_tail_risk_reversion", lambda *a, **k: _tailrev_result())
     for engine in (adapters.vcp_engine, adapters.oversold_reversal_engine,
                    adapters.gapdown_reclaim_engine, adapters.bb_squeeze_engine,
-                   adapters.ttm_squeeze_engine):
+                   adapters.ttm_squeeze_engine, adapters.volume_money_surge_engine,
+                   adapters.pullback_52w_engine, adapters.tail_reversion_engine):
         vote = engine(_classified(_short_history()))
         assert set(vote.allowed_playbooks) <= PLAYBOOKS
         assert set(vote.activation_conditions) <= ACTIVATION_CONDITIONS

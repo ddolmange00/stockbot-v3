@@ -28,11 +28,14 @@ from v3_discord.scanner.specialists.momentum import (
     detect_pocket_pivot,
 )
 from v3_discord.scanner.specialists.oversold import detect_oversold_reversal
+from v3_discord.scanner.specialists.pullback import detect_52w_high_pullback
 from v3_discord.scanner.specialists.squeeze import (
     detect_bb_squeeze,
     detect_ttm_squeeze,
 )
+from v3_discord.scanner.specialists.tail_reversion import detect_tail_risk_reversion
 from v3_discord.scanner.specialists.vcp import detect_vcp
+from v3_discord.scanner.specialists.volume_surge import detect_volume_money_surge
 
 
 def _not_evaluated(engine_name: str, prefix: str, reason: str) -> SpecialistVote:
@@ -249,4 +252,94 @@ def ttm_squeeze_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         activation_conditions=["rvol_confirm"],
         risk_flags=[],
         allowed_playbooks=["SWING_BREAKOUT"],
+    )
+
+
+def volume_money_surge_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """거래대금 폭증+양봉 디텍터 → vote. 거래량이 신호 핵심(Llorente) → SWING_TREND_FOLLOW.
+
+    support=폭증봉 저가(연속성이 지켜야 할 바닥) — watcher가 SWING_TREND_FOLLOW를 이 support로
+    트리거할 수 있게 실측 레벨을 제공(Codex MAJOR: level 없으면 WATCH 고착). 날조 아님(실 저가).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("volume_money_surge_engine", "VOLUME_SURGE", "NO_DAILY_HISTORY")
+    result = detect_volume_money_surge(hist)
+    if result is None:
+        return _not_evaluated(
+            "volume_money_surge_engine", "VOLUME_SURGE", "UNUSABLE_DAILY_HISTORY"
+        )
+    if not result.is_money_surge:
+        return _evaluated_false("volume_money_surge_engine", "VOLUME_SURGE")
+
+    key_levels: dict[str, float] = {}
+    if result.surge_low > 0:
+        key_levels["support"] = result.surge_low
+    return SpecialistVote(
+        engine_name="volume_money_surge_engine",
+        family_scores={},
+        votes=["VOLUME_MONEY_SURGE_DETECTED"],
+        key_levels=key_levels,
+        activation_conditions=["rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_TREND_FOLLOW"],
+    )
+
+
+def pullback_52w_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """52주高 풀백 진입 디텍터 → vote. resistance=52주高(목표/되돌림 기준)·support=MA50(추세지지).
+
+    mean-reversion 풀백(SWING_PULLBACK_BUY)이라 거래량 thesis 아님 → activation=level_respect만.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("pullback_52w_engine", "PULLBACK_52W", "NO_DAILY_HISTORY")
+    result = detect_52w_high_pullback(hist)
+    if result is None:
+        return _not_evaluated("pullback_52w_engine", "PULLBACK_52W", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_pullback_buy:
+        return _evaluated_false("pullback_52w_engine", "PULLBACK_52W")
+
+    key_levels: dict[str, float] = {}
+    if result.high_52w > 0:
+        key_levels["resistance"] = result.high_52w
+    if result.ma_fast_value > 0:
+        key_levels["support"] = result.ma_fast_value
+    return SpecialistVote(
+        engine_name="pullback_52w_engine",
+        family_scores={},
+        votes=["PULLBACK_52W_DETECTED"],
+        key_levels=key_levels,
+        activation_conditions=["level_respect"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_PULLBACK_BUY"],
+    )
+
+
+def tail_reversion_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """패닉 급락 반전 디텍터 → **vote-only 태그**(playbook/key_levels 없음).
+
+    Codex MAJOR: 발화봉은 아직 떨어지는 red 패닉일(바운스 미확정)이고, 52주低는 진입레벨이 아니라
+    리스크 바닥이다. support=52주低 + SWING_PULLBACK_BUY로 매핑하면 watcher가 "52주低 재접근 매수"
+    로 해석해 **thesis가 역전**(반전이 아니라 더 깊은 knife 매수)된다. 따라서 진입 주장(playbook)을
+    내지 않고 측정 태그만 emit — 실제 진입은 바운스 확정 기준을 정의한 뒤(measure-then-weight).
+    falling-knife 리스크는 vote 이름·tag-only 자체로 표면화(RISK_FLAGS 화이트리스트엔 해당 플래그 없음).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("tail_reversion_engine", "TAIL_REVERSION", "NO_DAILY_HISTORY")
+    result = detect_tail_risk_reversion(hist)
+    if result is None:
+        return _not_evaluated("tail_reversion_engine", "TAIL_REVERSION", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_tail_reversion:
+        return _evaluated_false("tail_reversion_engine", "TAIL_REVERSION")
+
+    return SpecialistVote(
+        engine_name="tail_reversion_engine",
+        family_scores={},
+        votes=["TAIL_REVERSION_DETECTED"],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
     )

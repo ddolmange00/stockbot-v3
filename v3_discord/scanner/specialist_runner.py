@@ -22,8 +22,11 @@ from v3_discord.scanner.specialists.adapters import (
     momentum_breakout_engine,
     oversold_reversal_engine,
     pocket_pivot_engine,
+    pullback_52w_engine,
+    tail_reversion_engine,
     ttm_squeeze_engine,
     vcp_engine,
+    volume_money_surge_engine,
 )
 
 EngineFunc = Callable[[ClassifiedCandidate], SpecialistVote]
@@ -149,5 +152,8 @@ _ENGINES: dict[str, EngineFunc] = {
     "pocket_pivot_engine": pocket_pivot_engine,
     "bb_squeeze_engine": bb_squeeze_engine,
     "ttm_squeeze_engine": ttm_squeeze_engine,
-    # orb/vwap/잔여 swing/gap/event = 미등록 → _not_implemented_engine (Stage-2서 실구현).
+    "volume_money_surge_engine": volume_money_surge_engine,
+    "pullback_52w_engine": pullback_52w_engine,
+    "tail_reversion_engine": tail_reversion_engine,
+    # orb/vwap(분봉)=미등록 → _not_implemented_engine (Stage-2서 실구현).
 }
