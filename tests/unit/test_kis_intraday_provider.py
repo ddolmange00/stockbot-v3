@@ -104,3 +104,52 @@ def test_provider_market_div_override():
     prov = KisIntradayBarsProvider(client, market_div="J", now_fn=_now_kst_1030)
     prov.get_intraday_bars("005930")
     assert client.calls[0]["FID_COND_MRKT_DIV_CODE"] == "J"
+
+
+# -- systemic-failure detector (honesty back-stop) ---------------------------------
+
+
+def test_had_systemic_failure_false_before_any_attempt():
+    prov = KisIntradayBarsProvider(_FakeClient(_payload([])), now_fn=_now_kst_1030)
+    assert prov.had_systemic_failure is False
+
+
+def test_had_systemic_failure_true_when_every_fetch_errors():
+    """전 종목 fetch가 KIS 에러 → systemic(능력 死). 토큰은 probe 통과했어도 endpoint 권한/
+    전면 outage면 모든 심볼이 에러 → '신호 없음'이 아니라 시스템 실패로 표면화돼야 한다."""
+    client = _FakeClient(raise_exc=KisApiError("endpoint denied"))
+    prov = KisIntradayBarsProvider(client, now_fn=_now_kst_1030)
+    for sym in ("005930", "000660", "035720"):
+        assert prov.get_intraday_bars(sym) is None
+    assert prov.had_systemic_failure is True
+    assert prov.failure_summary == "3/3"
+
+
+def test_had_systemic_failure_false_when_all_empty_no_errors():
+    """전 종목 빈 시계열(에러 0)은 systemic 아님 — 빈 봉은 성공(정직한 '신호 없음')."""
+    prov = KisIntradayBarsProvider(_FakeClient(_payload([])), now_fn=_now_kst_1030)
+    for sym in ("005930", "000660"):
+        assert prov.get_intraday_bars(sym) is None  # empty -> None, but NOT an error
+    assert prov.had_systemic_failure is False
+    assert prov.failure_summary == "0/2"
+
+
+def test_had_systemic_failure_false_when_mixed_success_and_error():
+    """일부 성공 + 일부 에러 → systemic 아님(단일 종목 transient는 slice4 fail-soft)."""
+    rows = [_row("090000", 100.0)]
+
+    class _Flaky:
+        def __init__(self):
+            self.config = SimpleNamespace(tr_ids=SimpleNamespace(minute_chart="FAKE_TR"))
+            self.n = 0
+
+        def query(self, *, tr_id, path, params):
+            self.n += 1
+            if self.n == 1:
+                return _payload(rows)
+            raise KisApiError("rate limit")
+
+    prov = KisIntradayBarsProvider(_Flaky(), now_fn=_now_kst_1030)
+    assert prov.get_intraday_bars("005930") is not None  # success
+    assert prov.get_intraday_bars("000660") is None  # error
+    assert prov.had_systemic_failure is False

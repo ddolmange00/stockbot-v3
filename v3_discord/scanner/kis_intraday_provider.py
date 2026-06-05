@@ -57,6 +57,29 @@ class KisIntradayBarsProvider:
         self._market = market
         self._market_div = market_div
         self._now_fn = now_fn
+        # Systemic-failure detector (honesty back-stop to the assembly auth probe). A token-only
+        # probe confirms auth but NOT the minute-bars capability — an app key that can issue a token
+        # yet lacks the minute endpoint (or a KIS outage starting mid-scan) errors EVERY symbol while
+        # each per-symbol catch returns None (slice4 fail-soft), which would silently produce an
+        # intraday_hot file that "found nothing". We count attempts vs caught errors so the caller
+        # can tell "all symbols genuinely empty" (no errors) from "all symbols errored" (systemic).
+        self._attempts = 0
+        self._error_count = 0
+
+    @property
+    def had_systemic_failure(self) -> bool:
+        """True iff ≥1 symbol was attempted AND every attempt raised a KIS error.
+
+        An empty bar series (no intraday prints) is a SUCCESS, not an error, so a scan where
+        every symbol legitimately had no bars does NOT trip this — only a scan where every
+        single fetch errored (auth/API), which means the minute-bars capability is dead.
+        """
+        return self._attempts > 0 and self._error_count == self._attempts
+
+    @property
+    def failure_summary(self) -> str:
+        """Concise '<errors>/<attempts>' for a loud operator alert (no secrets)."""
+        return f"{self._error_count}/{self._attempts}"
 
     def get_intraday_bars(self, symbol: str) -> Sequence[MinuteBar] | None:
         """Today's 1-minute bars for ``symbol`` (chronological), or None on a soft failure.
@@ -66,6 +89,7 @@ class KisIntradayBarsProvider:
         omitted rather than aborting the scan.
         """
         anchor = self._now_fn().astimezone(_KST).strftime("%H%M%S")
+        self._attempts += 1
         try:
             bars = fetch_intraday_minute_bars(
                 self._client,
@@ -76,6 +100,7 @@ class KisIntradayBarsProvider:
                 market=self._market,
             )
         except (KisApiError, KisAuthError) as exc:
+            self._error_count += 1
             # Soft enrichment: one symbol's KIS failure must not kill the scan. The first
             # scout-passing symbol can trigger token issuance, which raises KisAuthError (not
             # KisApiError) on a token transport/non-200/JSON failure — catch it too, otherwise a

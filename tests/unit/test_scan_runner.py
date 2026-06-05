@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 
 from common.utils.atomic_json import read_json, read_jsonl
@@ -263,3 +264,149 @@ def test_run_scan_once_no_news_now_skips_news(tmp_path: Path):
     )
     data = read_json(rep.path)
     assert "NEWS_VELOCITY_SURGE" not in data["candidates"][0]["engine_votes"]
+
+
+# -- build_live_intraday_provider auth probe (SCAN-6 honesty gate) -----------------
+
+PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+
+
+def _quote_settings() -> Settings:
+    return Settings(
+        {
+            "KIS_ENV": "paper",
+            "KIS_BASE_URL": PAPER_URL,
+            "KIS_APP_KEY": "k" * 36,
+            "KIS_APP_SECRET": "s" * 180,
+        },
+        "test",
+    )
+
+
+def _intraday_http(*, token_status: int, minute_rt_cd: str = "0") -> httpx.Client:
+    """MockTransport: token endpoint status + minute-chart rt_cd, no real network."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/oauth2/tokenP"):
+            if token_status != 200:
+                return httpx.Response(token_status, json={"msg_cd": "EGW00133"})
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        # minute-chart (or anything else): controllable KIS envelope
+        if minute_rt_cd == "0":
+            return httpx.Response(200, json={"rt_cd": "0", "output2": []})
+        return httpx.Response(
+            200, json={"rt_cd": minute_rt_cd, "msg_cd": "40580000", "output2": []}
+        )
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_build_live_intraday_provider_total_auth_outage_fails_loud():
+    """전면 인증 실패(토큰 발급 불가) → KisAuthError로 시끄럽게 실패(조립 시점, 파일 쓰기 전).
+
+    이것이 정직성 게이트: 키는 있으나 토큰이 전혀 안 나오면 "intraday 스캔했으나 신호 없음"
+    오인 파일(scan_profile=intraday_hot) 대신 시끄러운 실패가 나야 한다.
+    """
+    from common.kis.auth import KisAuthError
+    from v3_discord.scan_runner import build_live_intraday_provider
+
+    with pytest.raises(KisAuthError):
+        build_live_intraday_provider(
+            _quote_settings(), http=_intraday_http(token_status=500)
+        )
+
+
+def test_build_live_intraday_provider_probe_ok_then_per_symbol_transient_soft():
+    """probe 성공 후의 종목별 일시 실패는 per-symbol fail-soft(slice4 불변식 유지).
+
+    토큰은 정상 발급(probe 통과) → provider 조립 성공. 이후 한 종목 분봉 fetch가
+    KIS rt_cd!=0(비-rate-limit)로 실패해도 get_intraday_bars는 None을 반환(스캔 진행),
+    예외를 전파하지 않는다 — 전면 실패만 시끄럽고 single-symbol transient는 조용하다.
+    """
+    from v3_discord.scan_runner import build_live_intraday_provider
+
+    prov = build_live_intraday_provider(
+        _quote_settings(), http=_intraday_http(token_status=200, minute_rt_cd="1")
+    )
+    assert prov.get_intraday_bars("005930") is None  # soft, scan proceeds
+
+
+def test_execute_live_scan_intraday_total_auth_outage_writes_no_file(
+    tmp_path: Path, monkeypatch
+):
+    """최상위 회귀(Codex MINOR): INTRADAY_HOT에서 KIS 인증 전면 실패 시 candidate 파일이
+    쓰이지 않는다 — '신호 없음' 오인 파일 대신 KisAuthError가 파일 쓰기 전에 전파된다."""
+    import v3_discord.scan_runner as sr
+    from common.kis.auth import KisAuthError
+    from common.market_data.market_session import ScanProfile
+
+    out = tmp_path / "c"
+    settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
+
+    class _FakeKrx:
+        capabilities = frozenset()
+        latest_completed_date = "2026-06-04"
+
+    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _FakeKrx())
+
+    def _boom(s, m="KR", *, http=None):
+        raise KisAuthError("token http 500")
+
+    monkeypatch.setattr(sr, "build_live_intraday_provider", _boom)
+
+    with pytest.raises(KisAuthError):
+        sr.execute_live_scan(settings, profile=ScanProfile.INTRADAY_HOT)
+    assert not any(out.glob("*.json"))  # no misleading intraday_hot file
+
+
+def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
+    tmp_path: Path, monkeypatch, caplog
+):
+    """probe 통과(토큰 발급 OK) 후 분봉 endpoint가 전 종목에서 실패 → 파일은 쓰이지만
+    'intraday_systemic_failure'가 log.error로 시끄럽게 표면화된다(probe가 못 잡는 잔여 gap).
+
+    파일은 일봉 candidate라 쓰인다(intraday는 soft enrich) — 하지만 전 종목 intraday error는
+    '신호 없음'이 아니라 시스템 실패이므로 운영자에게 보이게 한다(Codex MAJOR back-stop)."""
+    import logging
+    from types import SimpleNamespace
+
+    import v3_discord.scan_runner as sr
+    from common.kis.client import KisApiError
+    from common.market_data.market_session import ScanProfile
+    from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
+    from v3_discord.scanner.scan_profile import CAP_DAILY_BARS
+
+    out = tmp_path / "c"
+    settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
+
+    class _FakeKrx:
+        name = "fake_krx"
+        capabilities = frozenset({CAP_DAILY_BARS})
+        latest_completed_date = TDATE  # match the bar's trading_date so it isn't STALE
+
+        def get_universe_bars(self, market: str, trading_date: str):
+            return {"BIG": _bar("BIG")}
+
+        def get_daily_history(self, symbol: str, trading_date: str):
+            return None
+
+    class _AlwaysErrClient:
+        config = SimpleNamespace(tr_ids=SimpleNamespace(minute_chart="FAKE_TR"))
+
+        def query(self, *, tr_id, path, params):
+            raise KisApiError("endpoint denied")  # every symbol errors post-probe
+
+    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _FakeKrx())
+    monkeypatch.setattr(
+        sr, "build_live_intraday_provider",
+        lambda s, m="KR", *, http=None: KisIntradayBarsProvider(_AlwaysErrClient(), market=m),
+    )
+    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR": None)
+    monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
+
+    caplog.set_level(logging.ERROR, logger="v3_discord.scan_runner")
+    report = sr.execute_live_scan(
+        settings, profile=ScanProfile.INTRADAY_HOT, capture_rejects=False
+    )
+    assert report.path is not None and Path(report.path).exists()  # daily file written
+    assert any(r.getMessage() == "intraday_systemic_failure" for r in caplog.records)

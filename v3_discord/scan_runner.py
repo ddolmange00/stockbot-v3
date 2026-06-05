@@ -22,6 +22,8 @@ from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import httpx
+
 from common.market_data.market_session import ScanProfile
 from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import DiscordEnvGuard, Settings, load_env
@@ -103,7 +105,7 @@ def build_live_provider(settings: Settings, market: str = "KR") -> KrxBarProvide
 
 
 def build_live_intraday_provider(
-    settings: Settings, market: str = "KR"
+    settings: Settings, market: str = "KR", *, http: httpx.Client | None = None
 ) -> KisIntradayBarsProvider:
     """라이브 KIS 분봉(UN 통합) provider (SCAN-6 슬라이스4, INTRADAY_HOT 전용).
 
@@ -111,8 +113,18 @@ def build_live_intraday_provider(
     KIS_ACCOUNT_NO 차단 → 주문/잔고 구조적 불가). 자격증명 부재 시 build_quote_client가
     KisConfigError로 fail-loud(원칙 D: half-built 금지 — INTRADAY_HOT은 KIS 분봉이 필수이므로
     키 없으면 빈 스캔 대신 실패). scout 통과분에만 분봉 fetch(rate-limit).
+
+    **auth probe (정직성 게이트, probe_auth=True)**: INTRADAY_HOT의 정의 능력(minute_bars)은
+    KIS 토큰이 실제로 발급돼야 성립한다. 키는 있으나 토큰 발급이 전면 실패(만료/무효/KIS 인증
+    장애)하면 모든 종목 분봉 fetch가 per-symbol fail-soft로 None이 되어, 실제론 인증이 한 번도
+    안 됐는데 "intraday 스캔했으나 신호 없음"처럼 보이는 scan_profile=intraday_hot 파일이 쓰인다.
+    조립 시점에 토큰을 1회 강제 발급해 **전면 인증 실패는 파일 쓰기 전에 KisAuthError로 시끄럽게
+    실패**시킨다(ensure_runnable 능력 게이트와 동형: 능력이 실제로 없으면 빈/오인 스캔 날조 금지,
+    원칙 B/D). 발급된 토큰은 in-memory 캐시로 스캔이 재사용하므로 probe 성공 후의 일시적 실패는
+    여전히 per-symbol fail-soft로 흡수된다(slice4 불변식: 한 종목 transient가 스캔 전체를 안 죽임).
+    http=주입(결정론 테스트, MockTransport).
     """
-    client = build_quote_client(settings)
+    client = build_quote_client(settings, http=http, probe_auth=True)
     return KisIntradayBarsProvider(client, market=market)
 
 
@@ -257,8 +269,13 @@ def current_scan_mode(now: datetime | None = None) -> str:
     """현재(또는 주어진 tz-aware) 시각 기준 스캔 모드.
 
     KRX 연속매매(09:00-15:20 KST)=INTRADAY, 개장 전(평일 09:00 이전)=PREMARKET, 그 외
-    (장마감 후·주말)=CLOSE. INTRADAY는 분봉 provider(A-2-5) 전까지 일봉 라벨 근사 -
-    실제 분봉 차별화는 그 슬라이스에서. naive datetime은 is_kr_continuous_session이 raise.
+    (장마감 후·주말)=CLOSE. INTRADAY는 INTRADAY_HOT(KRX 일봉 + KIS UN 분봉)으로 라우팅된다
+    (SCAN-6 슬라이스4, 분봉 차별화 배선 완료). naive datetime은 is_kr_continuous_session이 raise.
+
+    ⚠️ is_kr_continuous_session은 공휴일 미인식(time_utils 명시). 따라서 공휴일 09:00-15:20에
+    mode=None refresh는 INTRADAY로 떨어지고(KIS 분봉 비어 intraday 태그 omit·일봉은 직전
+    완료봉) KR_INTRADAY_<holiday>.json이 생산될 수 있다 — 거래일 캘린더 근본수정(PHASES,
+    별도 deferred) 전까지 남는 알려진 한계. 실해는 on-demand 수동 refresh로 제한적.
     """
     if is_kr_continuous_session(now):
         return "INTRADAY"
@@ -269,25 +286,31 @@ def current_scan_mode(now: datetime | None = None) -> str:
     return "PREMARKET" if kst.time() < dtime(9, 0) else "CLOSE"
 
 
-# legacy /scan mode(또는 시각) → 현재 실행 가능한 daily ScanProfile. 분봉 부재로 INTRADAY_HOT은
-# 못 돌리므로 CLOSE_REVIEW(최신 완료 일봉="현재까지의 강세"의 honest best-effort)로 degrade한다
-# — 더 이상 일봉 펀넬을 "INTRADAY"로 mislabel하지 않는다(SCAN-2b, Codex MEDIUM 해소). 진짜
-# 장중 hot 스캔은 SCAN-6(분봉)에서 INTRADAY_HOT을 runnable로 만든 뒤 이 매핑을 갱신한다.
+# legacy /scan mode(또는 시각) → 현재 실행 가능한 ScanProfile. SCAN-6 슬라이스4가 INTRADAY_HOT을
+# runnable로 만든 뒤(KRX 일봉 + KIS UN 분봉) 이 매핑이 갱신됐다 — INTRADAY는 더 이상 CLOSE_REVIEW로
+# degrade하지 않고 진짜 장중 hot 스캔(INTRADAY_HOT)을 돌린다(이전 SCAN-2b degrade가 남긴 loose end,
+# Codex SCAN-2 NXT slice A 검수서 적발). ⚠️동작 변경 함의: on-demand /scan refresh가 INTRADAY로
+# 떨어지면 execute_live_scan이 KIS 분봉 provider(build_live_intraday_provider)를 조립한다 —
+# (1) discord.env KIS 앱키 필수(부재 시 build_quote_client가 KisConfigError로 fail-loud, 빈 스캔
+# 날조 대신 정직 실패; discord.env엔 이미 paper KIS 키 주입됨) (2) scout 통과분 분봉 fetch로 일봉
+# 전용 경로보다 느림(rate-limit cap intraday_top_n으로 ~분 단위; Discord defer 15분 윈도우 내·
+# _refresh_lock 직렬화). PREMARKET/CLOSE는 KRX 일봉만이라 무영향.
 _LEGACY_MODE_TO_RUNNABLE_PROFILE: dict[str, ScanProfile] = {
     "PREMARKET": ScanProfile.PREMARKET_DAILY,
     "CLOSE": ScanProfile.CLOSE_REVIEW,
-    "INTRADAY": ScanProfile.CLOSE_REVIEW,  # 분봉 미배선 → daily로 degrade(honest)
+    "INTRADAY": ScanProfile.INTRADAY_HOT,  # SCAN-6 슬라이스4: KRX 일봉 + KIS UN 분봉
 }
 
 
-def resolve_runnable_daily_profile(
+def resolve_runnable_scan_profile(
     mode: str | None = None, now: datetime | None = None
 ) -> ScanProfile:
-    """/scan 라이브 refresh가 쓸 실행 가능한 daily ScanProfile.
+    """/scan 라이브 refresh가 쓸 실행 가능한 ScanProfile.
 
-    explicit mode(legacy 라벨) 우선, 없으면 시각 기준(current_scan_mode). 어느 경우든 현재
-    가용한 daily 데이터로 돌릴 수 있는 profile만 반환(INTRADAY 요청은 CLOSE_REVIEW로 degrade)
-    → 라이브 스캔 파일이 INTRADAY로 mislabel되지 않고 게이트도 항상 통과.
+    explicit mode(legacy 라벨) 우선, 없으면 시각 기준(current_scan_mode). 현재 runnable한
+    profile만 반환: PREMARKET→PREMARKET_DAILY, CLOSE→CLOSE_REVIEW(둘 다 KRX 일봉),
+    INTRADAY→INTRADAY_HOT(KRX 일봉 + KIS UN 분봉, SCAN-6 슬라이스4). INTRADAY_HOT은 분봉
+    provider 조립이 필요하므로 KIS 키 의존·rate-limit이 on-demand 경로에 생긴다(매핑 주석 참조).
     """
     resolved = mode or current_scan_mode(now)
     return _LEGACY_MODE_TO_RUNNABLE_PROFILE.get(resolved, ScanProfile.CLOSE_REVIEW)
@@ -306,10 +329,14 @@ def execute_live_scan(
     """라이브 KRX provider 조립 + 1회 스캔. launchd main()·봇 /scan refresh가 공유.
 
     SCAN-2 profile(additive): profile 주입 시 provider 조립 후 `ensure_runnable`로 capability
-    게이트 — KRX provider는 daily_bars만 advertise하므로 PREMARKET_DAILY/CLOSE_REVIEW만 통과,
-    INTRADAY_HOT/NXT_*는 ScanProfileUnavailable로 fail-loud(빈 스캔 날조 금지, 원칙 D). 통과 시
-    policy의 legacy_scan_mode(candidate.v1)·만료·profile 식별자를 펀넬에 주입. profile 미주입
-    (legacy /scan 경로): scan_mode 문자열 그대로·게이트 없음·기본 만료(기존 호환, 무회귀).
+    게이트. KRX provider는 daily_bars/daily_history만 advertise → PREMARKET_DAILY/CLOSE_REVIEW가
+    통과한다. INTRADAY_HOT은 minute_bars도 요구하므로 KIS 분봉 provider(build_live_intraday_provider)
+    를 추가 조립해 능력을 합집합으로 평가 → 통과(SCAN-6 슬라이스4). 이 조립은 auth를 1회 probe하므로
+    KIS 인증 전면 실패(키는 있으나 토큰 발급 불가)는 파일 쓰기 전에 KisAuthError로 시끄럽게 실패한다
+    ("intraday 스캔했으나 신호 없음" 오인 파일 방지; 성공 후 일시 실패는 per-symbol fail-soft). NXT_*는 runnable=False라
+    `ensure_runnable`이 거부(빈 스캔 날조 금지, 원칙 D). 통과 시 policy의 legacy_scan_mode
+    (candidate.v1)·만료·profile 식별자를 펀넬에 주입. profile 미주입(legacy /scan 경로):
+    scan_mode 문자열 그대로·게이트 없음·기본 만료(기존 호환, 무회귀).
 
     capture_rejects=True(launchd 스케줄): reject jsonl 영속(Track2 forward verdict 데이터).
     False(on-demand /scan): candidate만 생산, reject_sink 생략 → reject 영속 안 함. 같은 날
@@ -343,6 +370,10 @@ def execute_live_scan(
         # 데이터(NXT 등)로 가는 profile은 여전히 fail-loud(빈 스캔 날조 금지, 원칙 D).
         available = provider.capabilities
         if CAP_MINUTE_BARS in policy.required_capabilities:
+            # build_live_intraday_provider probes auth (forces one token issuance): a TOTAL
+            # auth failure raises KisAuthError HERE — before any candidate file is written —
+            # instead of producing a misleadingly "scanned" empty intraday_hot file. Per-symbol
+            # transient failures during the scan still fail-soft (slice4 invariant).
             intraday_provider = build_live_intraday_provider(settings, market)
             available = available | intraday_provider.capabilities
         ensure_runnable(policy, available)
@@ -368,7 +399,7 @@ def execute_live_scan(
 
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
-        return run_scan_once(
+        report = run_scan_once(
             provider,
             market=market,
             scan_mode=scan_mode,
@@ -388,27 +419,52 @@ def execute_live_scan(
             intraday_top_n=intraday_top_n,
             sector_rs_provider=sector_rs_provider,
         )
-    # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
-    return run_scan(
-        provider,
-        market,
-        scan_mode,
-        trading_date,
-        output_dir,
-        top_n=top_n,
-        run_id=run_id,
-        expires_hours_from_open=expires,
-        scan_profile=scan_profile,
-        now_iso=now_iso,
-        reject_sink=None,
-        daily_history_provider=provider,
-        expected_bar_date=provider.latest_completed_date,
-        news_provider=news_provider,
-        news_now=news_now,
-        intraday_provider=intraday_provider,
-        intraday_top_n=intraday_top_n,
-        sector_rs_provider=sector_rs_provider,
-    )
+    else:
+        # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
+        report = run_scan(
+            provider,
+            market,
+            scan_mode,
+            trading_date,
+            output_dir,
+            top_n=top_n,
+            run_id=run_id,
+            expires_hours_from_open=expires,
+            scan_profile=scan_profile,
+            now_iso=now_iso,
+            reject_sink=None,
+            daily_history_provider=provider,
+            expected_bar_date=provider.latest_completed_date,
+            news_provider=news_provider,
+            news_now=news_now,
+            intraday_provider=intraday_provider,
+            intraday_top_n=intraday_top_n,
+            sector_rs_provider=sector_rs_provider,
+        )
+
+    # Honesty back-stop to the assembly auth probe (Codex MAJOR): the probe confirms a token
+    # issues, but NOT that the minute endpoint actually serves bars. If EVERY intraday fetch
+    # errored post-probe (endpoint-permission / mid-scan KIS outage), the file was still written
+    # looking "scanned" with no tags — surface that loudly (DATA_STALE-class) so it isn't read as
+    # "intraday scanned, found nothing". Not raised: the file already exists; this makes the
+    # systemic failure visible (all-empty, error_count=0, does NOT trip — only all-errored does).
+    if intraday_provider is not None and getattr(
+        intraday_provider, "had_systemic_failure", False
+    ):
+        log.error(
+            "intraday_systemic_failure",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": scan_profile,
+                "intraday_failures": intraday_provider.failure_summary,
+                "detail": (
+                    "every intraday fetch errored post-probe (auth/endpoint outage) — "
+                    "intraday_hot file has NO intraday tags despite being labeled scanned"
+                ),
+            },
+        )
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:

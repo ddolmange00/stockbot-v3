@@ -150,13 +150,14 @@ def test_resolve_active_policy_non_trading_day_is_off():
 
 
 # --------------------------------------------------------------------------- #
-# SCAN-2b: /scan 라이브 refresh용 runnable daily profile 매핑
+# SCAN-6 슬라이스4 후속: /scan 라이브 refresh용 runnable profile 매핑
 # --------------------------------------------------------------------------- #
 
-def test_resolve_runnable_daily_profile_maps_legacy_modes():
-    from v3_discord.scan_runner import resolve_runnable_daily_profile
+def test_resolve_runnable_scan_profile_maps_legacy_modes():
+    from v3_discord.scan_runner import resolve_runnable_scan_profile
 
-    assert resolve_runnable_daily_profile("PREMARKET") is ScanProfile.PREMARKET_DAILY
-    assert resolve_runnable_daily_profile("CLOSE") is ScanProfile.CLOSE_REVIEW
-    # 분봉 미배선 → INTRADAY는 CLOSE_REVIEW로 honest degrade(INTRADAY mislabel 금지).
-    assert resolve_runnable_daily_profile("INTRADAY") is ScanProfile.CLOSE_REVIEW
+    assert resolve_runnable_scan_profile("PREMARKET") is ScanProfile.PREMARKET_DAILY
+    assert resolve_runnable_scan_profile("CLOSE") is ScanProfile.CLOSE_REVIEW
+    # SCAN-6 슬라이스4가 INTRADAY_HOT을 runnable로 만듦 → INTRADAY는 진짜 장중 hot 스캔으로 라우팅
+    # (더 이상 CLOSE_REVIEW로 degrade 안 함; KRX 일봉 + KIS UN 분봉).
+    assert resolve_runnable_scan_profile("INTRADAY") is ScanProfile.INTRADAY_HOT

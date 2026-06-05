@@ -82,14 +82,14 @@ def test_run_live_scan_uses_current_profile_when_none(tmp_path, monkeypatch, _st
     assert captured["capture_rejects"] is False              # on-demand never persists rejects
 
 
-def test_run_live_scan_intraday_degrades_to_close_review(tmp_path, monkeypatch, _stub_parse_format):
-    """explicit INTRADAY -> degraded to CLOSE_REVIEW (no minute data; never mislabels)."""
+def test_run_live_scan_intraday_routes_to_intraday_hot(tmp_path, monkeypatch, _stub_parse_format):
+    """explicit INTRADAY -> INTRADAY_HOT (SCAN-6 슬라이스4: KRX 일봉 + KIS UN 분봉, no degrade)."""
     from common.market_data.market_session import ScanProfile
 
     captured = {}
 
     class _Report:
-        path = tmp_path / "KR_CLOSE_2026-06-04.json"
+        path = tmp_path / "KR_INTRADAY_2026-06-04.json"
 
     def fake_execute(settings, *, market, profile, top_n, capture_rejects):
         captured["profile"] = profile
@@ -101,4 +101,4 @@ def test_run_live_scan_intraday_degrades_to_close_review(tmp_path, monkeypatch, 
 
     cog = _cog(tmp_path, settings={"_": "present"})
     cog._run_live_scan("KR", "INTRADAY", 5)
-    assert captured["profile"] is ScanProfile.CLOSE_REVIEW  # honest degrade, not INTRADAY mislabel
+    assert captured["profile"] is ScanProfile.INTRADAY_HOT  # runnable hot scan, no CLOSE degrade

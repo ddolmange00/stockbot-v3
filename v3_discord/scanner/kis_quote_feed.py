@@ -39,7 +39,7 @@ _HTTP_TIMEOUT_SEC = 15.0
 
 
 def build_quote_client(
-    settings: Settings, *, http: httpx.Client | None = None
+    settings: Settings, *, http: httpx.Client | None = None, probe_auth: bool = False
 ) -> KisReadOnlyClient:
     """Build an account-less read-only KIS client from a discord env. Fail-closed.
 
@@ -47,10 +47,20 @@ def build_quote_client(
     so a scanner that wires this gets a working client or a loud failure — never a
     silent no-op. The token manager has no on-disk cache (fresh issuance per process;
     a single scan issues one token — within KIS issuance limits).
+
+    ``probe_auth``: when True, eagerly issue the access token HERE (at assembly) so a
+    TOTAL auth failure — keys present but token issuance fails (expired/invalid app key,
+    KIS auth outage) — raises KisAuthError loudly instead of letting every later per-symbol
+    fetch fail-soft into an empty, misleadingly "scanned" file. The issued token is cached
+    in-memory on the SAME token_manager held by the returned client, so the scan reuses it;
+    a transient failure AFTER a successful probe still fail-softs per symbol. Default False
+    keeps the client lazy (no network at assembly) for callers that don't need the gate.
     """
     config = from_quote_settings(settings)  # paper-only, no account, fail-closed
     client = http if http is not None else httpx.Client(timeout=_HTTP_TIMEOUT_SEC)
     token_manager = KisTokenManager(config, client)
+    if probe_auth:
+        token_manager.token()  # raises KisAuthError on total auth failure (캡처 금지)
     return KisReadOnlyClient(config, token_manager, client)
 
 

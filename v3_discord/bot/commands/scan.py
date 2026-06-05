@@ -107,12 +107,15 @@ class ScanCommands(commands.Cog):
         capture_rejects=False: the on-demand scan does NOT persist reject_records (only the
         scheduled launchd scan feeds Track2), so repeated /scan refreshes don't pollute the
         forward-verdict cohort. Heavy (~tens of seconds) — run in a worker thread by the caller.
-        """
-        from v3_discord.scan_runner import execute_live_scan, resolve_runnable_daily_profile
 
-        # SCAN-2b: profile 경로로 — 분봉 미배선이라 INTRADAY는 CLOSE_REVIEW로 honest degrade
-        # (일봉 펀넬을 INTRADAY로 mislabel 안 함). 게이트가 daily profile만 통과시킨다.
-        profile = resolve_runnable_daily_profile(mode)
+        SCAN-6 슬라이스4 후속: INTRADAY(명시 또는 장중 시각)는 이제 INTRADAY_HOT을 돌린다
+        (KRX 일봉 + KIS UN 분봉). 분봉 fetch로 PREMARKET/CLOSE보다 느리고(rate-limit), KIS 키가
+        없으면 build_quote_client가 KisConfigError로 fail-loud → "❌ Scan failed"로 표면화한다
+        (빈 스캔 날조 대신 정직 실패, 원칙 D). discord.env엔 paper KIS 키가 주입돼 있다.
+        """
+        from v3_discord.scan_runner import execute_live_scan, resolve_runnable_scan_profile
+
+        profile = resolve_runnable_scan_profile(mode)
         report = execute_live_scan(
             self._settings, market=market, profile=profile, top_n=top, capture_rejects=False
         )
