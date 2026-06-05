@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  STOCKBOT_V3 v3_discord 장중 INTRADAY_HOT 스캔 launchd 스케줄 (SCAN-6 슬라이스4).
+
+  READ-ONLY: scan_runner는 라이브 KRX 일봉(universe/scout) + 라이브 KIS UN 분봉(ORB/VWAP
+  soft 태그)으로 candidate/reject 파일만 생산한다(주문 0, KIS 계좌 없음 — DiscordEnvGuard가
+  KIS_ACCOUNT_NO/ENABLE_TRADING 차단). 무인 BUY 리스크 없음. one-shot(매 실행 1회 종료).
+
+  profile=intraday_hot → execute_live_scan이 KIS 분봉 provider를 조립(build_quote_client,
+  계좌없는 read-only). 분봉 fetch는 scout_score 상위 (top_n+margin)종목에만(rate-limit cap).
+
+  스케줄(주기 = 종목/신호 특성에 맞춤, 대표님 지침): 평일 KST 04회 —
+    10:00  ORB opening range 확정(09:15) + 첫 돌파 성숙
+    11:30  오전 추세 확립(VWAP control / momentum)
+    13:30  오후 세션 재개 흐름
+    14:45  마감 1시간 전 포지셔닝(연속매매 15:20 종료 전)
+  머신 TZ=Asia/Seoul 이므로 launchd 시각=KST. 주말 미실행.
+
+  reject 캡처(품질·수익률 최적 = Track2 forward verdict 데이터, 대표님 지침): main()이
+  capture_rejects=True. reject_context.scan_profile=intraday_hot + git_sha 각인으로 장전
+  PREMARKET 코호트와 격리(각 intraday 스캔=distinct decision point→독립 forward 측정).
+  candidate=shared/candidates/KR_INTRADAY_<date>.json(매 실행 overwrite=현재 핫 스냅샷),
+  reject=shared/reject_records/KR_<date>.jsonl(append, scan_id로 코호트 구분).
+
+  ⚠️전제: env/discord.env에 KIS 읽기전용 앱키(KIS_APP_KEY/SECRET, 계좌없음) + KRX_ID/PW 주입.
+  장전 plist(com.stockbot.v3.discord.scan)와 독립(별 Label·별 로그).
+
+  설치:
+    cp scripts/launchd/com.stockbot.v3.discord.scan.intraday.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.stockbot.v3.discord.scan.intraday.plist
+  수동 1회 실행(테스트):
+    launchctl kickstart -k gui/$(id -u)/com.stockbot.v3.discord.scan.intraday
+  상태/해제:
+    launchctl print gui/$(id -u)/com.stockbot.v3.discord.scan.intraday
+    launchctl bootout gui/$(id -u)/com.stockbot.v3.discord.scan.intraday
+  로그:
+    tail -f /Users/ljm/STOCKBOT_V3/logs/launchd_scan_intraday.out
+    tail -f /Users/ljm/STOCKBOT_V3/logs/launchd_scan_intraday.err
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.stockbot.v3.discord.scan.intraday</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
+    <string>-m</string>
+    <string>v3_discord.scan_runner</string>
+    <string>--env-file</string>
+    <string>/Users/ljm/STOCKBOT_V3/env/discord.env</string>
+    <string>--profile</string>
+    <string>intraday_hot</string>
+    <string>--log-json</string>
+  </array>
+
+  <!-- 평일(월=1~금=5) × 신호 성숙 시각 4회(KST). 연속매매(09:00-15:20) 내. -->
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>10</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>11</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>13</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>14</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>10</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>11</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>13</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>14</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>10</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>11</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>13</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>14</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>10</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>11</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>13</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>14</integer><key>Minute</key><integer>45</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>10</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>11</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>13</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>14</integer><key>Minute</key><integer>45</integer></dict>
+  </array>
+
+  <!-- 스케줄에만 실행. bootstrap 시 즉시 실행 안 함(RunAtLoad=false). KeepAlive 없음(one-shot). -->
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/ljm/STOCKBOT_V3</string>
+
+  <key>StandardOutPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_scan_intraday.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_scan_intraday.err</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>/Users/ljm</string>
+  </dict>
+</dict>
+</plist>
