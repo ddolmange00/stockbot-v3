@@ -46,9 +46,11 @@ from v3_discord.scanner.reject_tracker.models import (
 )
 from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
 from v3_discord.scanner.signal_enrichment import (
+    IntradayBarsProvider,
     NewsVelocityProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
+    enrich_intraday,
     enrich_news,
     enrich_supply_short,
 )
@@ -133,6 +135,7 @@ def run_scan(
     expected_bar_date: str | None = None,
     news_provider: NewsVelocityProvider | None = None,
     news_now: datetime | None = None,
+    intraday_provider: IntradayBarsProvider | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -149,6 +152,10 @@ def run_scan(
     daily_history_provider: 주입 시 scout 통과분에 완료 일봉 history를 부착 → VCP/oversold/
     gapdown daily-structure 엔진 평가(engine_votes/key_levels/playbooks 태그, family_scores 비움
     = 랭킹 무영향). 미주입 시 daily-structure 엔진은 routed 안 됨(behavior 불변).
+
+    intraday_provider(SCAN-6 슬라이스4): 주입 시 scout 통과분에 당일 분봉 ORB/VWAP soft 태그를
+    engine_votes로 부착(family_scores 비움 → 랭킹 무영향, 측정 후 가중). INTRADAY_HOT profile에서
+    KIS 분봉 provider 주입(scan_runner). 미주입 시 omit(behavior 불변). scout 통과분만 = rate-limit.
 
     expected_bar_date(YYYY-MM-DD): 스캔 데이터가 반영해야 할 최신 완료 세션. 주입 시 그보다
     오래된 봉만 STALE(주말/공휴일 안전). 라이브 premarket(trading_date=오늘 > 최신 완료봉)에서
@@ -197,6 +204,8 @@ def run_scan(
         )
         if news_provider is not None and news_now is not None:
             votes.extend(enrich_news(sc.symbol, news_now, news_provider=news_provider))
+        if intraday_provider is not None:
+            votes.extend(enrich_intraday(sc.symbol, intraday_provider=intraday_provider))
         scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
     ranked = rank(scored)  # 전체 랭킹; writer가 top_n으로 절단

@@ -130,6 +130,18 @@ def test_from_quote_settings_missing_credential(missing):
         from_quote_settings(_quote_settings(**{missing: None}))
 
 
+def test_from_quote_settings_refuses_account_no():
+    """구조적 방화벽(Codex MAJOR-1): DiscordEnvGuard를 우회한 직접 호출자가 계좌-보유 settings를
+    넘겨도 quote 빌더 자체가 거부 — read-only 경계를 config 빌더의 속성으로."""
+    with pytest.raises(KisConfigError):
+        from_quote_settings(_quote_settings(KIS_ACCOUNT_NO="12345678-01"))
+
+
+def test_from_quote_settings_refuses_enable_trading():
+    with pytest.raises(KisConfigError):
+        from_quote_settings(_quote_settings(ENABLE_TRADING="true"))
+
+
 def test_quote_config_redacted_and_repr_no_secret():
     cfg = from_quote_settings(_quote_settings())
     red = cfg.redacted()

@@ -90,8 +90,11 @@ _POLICIES: dict[ScanProfile, ScanProfilePolicy] = {
     ),
     ScanProfile.INTRADAY_HOT: ScanProfilePolicy(
         profile=ScanProfile.INTRADAY_HOT,
+        # SCAN-6 슬라이스4 배선: 일봉 universe/scout(KRX) + 당일 분봉 ORB/VWAP 태그(KIS UN).
+        # 두 능력 모두 필요 — daily_bars(scout 입력)는 KrxBarProvider, minute_bars(intraday
+        # 신호)는 KIS quote feed가 공급. capability 게이트는 두 provider 능력의 합집합으로 평가.
         legacy_scan_mode="INTRADAY",
-        required_capabilities=frozenset({CAP_MINUTE_BARS}),  # SCAN-6 전 미충족 → 거부
+        required_capabilities=frozenset({CAP_DAILY_BARS, CAP_MINUTE_BARS}),
         output_kind="intraday_hot",
         expires_hours_from_open=7.0,
         runnable=True,

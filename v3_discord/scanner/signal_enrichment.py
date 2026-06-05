@@ -19,6 +19,12 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from v3_discord.scanner.intraday_signals import (
+    IntradayParams,
+    MinuteBarLike,
+    compute_orb,
+    compute_vwap,
+)
 from v3_discord.scanner.models import SpecialistVote
 from v3_discord.scanner.news_velocity import (
     NewsArticleRow,
@@ -45,6 +51,9 @@ TAG_SUPPLY_ACCEL = "SUPPLY_ACCELERATING"
 TAG_SHORT_COVER = "SHORT_COVER_CANDIDATE"
 TAG_SHORT_SURGE = "SHORT_SURGE_RISK"
 TAG_NEWS_VELOCITY = "NEWS_VELOCITY_SURGE"
+TAG_INTRADAY_ORB_BREAKOUT = "INTRADAY_ORB_BREAKOUT"
+TAG_INTRADAY_VWAP_RECLAIM = "INTRADAY_VWAP_RECLAIM"
+TAG_INTRADAY_ABOVE_VWAP = "INTRADAY_ABOVE_VWAP"
 
 
 @runtime_checkable
@@ -181,3 +190,75 @@ def enrich_supply_short(
         if v is not None:
             votes.append(v)
     return votes
+
+
+@runtime_checkable
+class IntradayBarsProvider(Protocol):
+    """종목별 당일 분봉(MinuteBar) 시계열 seam. 라이브=KIS quote feed(UN 통합, SCAN-6).
+
+    capabilities는 ScanProfile 게이팅용(minute_bars advertise). get_intraday_bars는 당일
+    분봉을 chronological(oldest-first)로 반환 — KIS time-chart는 당일만 서빙(date param 없음)
+    이라 trading_date 인자는 없다. 조회불가/transient 실패는 None(soft 태그라 fail-soft).
+    """
+
+    name: str
+    capabilities: frozenset[str]
+
+    def get_intraday_bars(self, symbol: str) -> Sequence[MinuteBarLike] | None:
+        ...
+
+
+def intraday_vote(
+    bars: Sequence[MinuteBarLike], *, params: IntradayParams | None = None
+) -> SpecialistVote | None:
+    """당일 분봉 → intraday soft 태그(ORB breakout / VWAP reclaim / above-VWAP).
+
+    positive 신호 없으면 None(omit, data-honest). family_scores 비움 = 랭킹 무영향
+    (측정 후 가중, V3 ⑤) — supply/short/news enrichment와 동일 규율. candidate_type/playbook/
+    activation은 emit하지 않는다(랭킹·activation 영향 = 측정 후 calibration 단계로 연기).
+
+    ORB/VWAP은 분봉만으로 self-contained. RVOL-pace 태그는 daily 베이스라인(avg_daily_volume)
+    조인이 필요 → 연기(compute_rvol_pace 순수 함수는 존재, 베이스라인 조인 관심사 분리, 원칙 D).
+    VWAP은 reclaim(약세→회복, 더 구체적)을 above-VWAP(상시 흔한 상태)보다 우선해 둘 중 하나만 태그.
+    """
+    votes: list[str] = []
+    orb = compute_orb(bars, params)
+    if orb is not None and orb.is_orb:
+        votes.append(TAG_INTRADAY_ORB_BREAKOUT)
+    vwap = compute_vwap(bars, params)
+    if vwap is not None:
+        if vwap.reclaimed:
+            votes.append(TAG_INTRADAY_VWAP_RECLAIM)
+        elif vwap.above_vwap:
+            votes.append(TAG_INTRADAY_ABOVE_VWAP)
+    if not votes:
+        return None
+    return SpecialistVote(
+        engine_name="intraday_signals",
+        family_scores={},
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_intraday(
+    symbol: str,
+    *,
+    intraday_provider: IntradayBarsProvider | None = None,
+    params: IntradayParams | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 당일 분봉(ORB/VWAP) soft 태그를 부착.
+
+    provider 미주입 → omit(data-honest). bars None/빈 → omit. family_scores 비어 랭킹 무영향.
+    호출은 scout 통과분(상위)에만 = universe 규모 분봉 fetch 회피(rate-limit, daily_history와 동형).
+    """
+    if intraday_provider is None:
+        return []
+    bars = intraday_provider.get_intraday_bars(symbol)
+    if not bars:
+        return []
+    v = intraday_vote(bars, params=params)
+    return [v] if v is not None else []

@@ -83,9 +83,17 @@ def test_off_profile_not_runnable():
         ensure_runnable(policy_for(ScanProfile.OFF), _KRX_DAILY)
 
 
-def test_intraday_runnable_when_minute_bars_advertised():
-    # 미래 분봉 provider가 minute_bars를 advertise하면 통과해야 한다(게이트가 능력 기반).
-    caps = frozenset({"minute_bars"})
+def test_intraday_hot_fails_loud_with_only_minute_bars():
+    # SCAN-6 슬라이스4: INTRADAY_HOT은 일봉 universe/scout(daily_bars)에 더해 분봉(minute_bars)
+    # 둘 다 필요 — 분봉만으론 부족(daily 누락 fail-loud).
+    with pytest.raises(ScanProfileUnavailable) as exc:
+        ensure_runnable(policy_for(ScanProfile.INTRADAY_HOT), frozenset({"minute_bars"}))
+    assert "daily_bars" in str(exc.value)
+
+
+def test_intraday_runnable_with_daily_and_minute_bars():
+    # KRX(daily_bars/daily_history) + KIS 분봉(minute_bars) 합집합이면 통과(게이트=능력 기반).
+    caps = _KRX_DAILY | frozenset({"minute_bars"})
     ensure_runnable(policy_for(ScanProfile.INTRADAY_HOT), caps)  # no raise
 
 

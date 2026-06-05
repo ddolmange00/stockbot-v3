@@ -197,6 +197,22 @@ def from_quote_settings(settings: Settings) -> KisQuoteOnlyConfig:
             f"quote-only KIS config is paper-only; KIS_ENV={env!r} refused"
         )
 
+    # Structural firewall (defense-in-depth beyond DiscordEnvGuard): refuse to build a quote
+    # config from account-bearing or trading-enabled settings, even for a direct caller that
+    # bypassed the process boot guard. The config is already account-less (no account_no field),
+    # but rejecting loudly here — rather than silently dropping an account the operator clearly
+    # did not intend on a read-only path — keeps the read-only boundary a property of the config
+    # builder itself, not only of the entrypoint guard. Mirrors DiscordEnvGuard's checks.
+    if "KIS_ACCOUNT_NO" in settings:
+        raise KisConfigError(
+            "quote-only KIS config must not carry KIS_ACCOUNT_NO (CANO unlocks "
+            "inquire-balance/order-cash); the scanner path is read-only"
+        )
+    if settings.get_bool("ENABLE_TRADING"):
+        raise KisConfigError(
+            "quote-only KIS config must not have ENABLE_TRADING=true (read-only scanner)"
+        )
+
     base_url = settings.get("KIS_BASE_URL", "").rstrip("/")
     if base_url not in _PAPER_HOSTS:
         raise KisConfigError(

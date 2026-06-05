@@ -409,6 +409,69 @@ def test_daily_detection_flows_to_candidate_file_and_parses(tmp_path: Path):
     assert parsed.candidates[0].allowed_playbooks  # 비어있지 않음(SWING_BREAKOUT 생존)
 
 
+# -- intraday provider threading (SCAN-6 슬라이스4) ---------------------------
+
+class _FakeIntradayProvider:
+    """IntradayBarsProvider seam 구현(테스트용). symbol→당일 분봉."""
+
+    name = "fake_intraday"
+    capabilities = frozenset({"minute_bars"})
+
+    def __init__(self, bars_by_symbol) -> None:
+        self._b = bars_by_symbol
+
+    def get_intraday_bars(self, symbol: str):
+        return self._b.get(symbol)
+
+
+def _orb_minute_bars():
+    """is_orb=True 분봉 형상(슬라이스3 검증과 동일)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from common.market_data.kis_minute_records import MinuteBar
+    kst = ZoneInfo("Asia/Seoul")
+
+    def mb(hh, mm, close, *, vol=2_000_000.0, high=None, low=None):
+        hi = high if high is not None else close
+        lo = low if low is not None else close
+        return MinuteBar(timestamp=datetime(2026, 6, 4, hh, mm, tzinfo=kst),
+                         open=close, high=hi, low=lo, close=close, volume=vol)
+    bars = [mb(9, i, 100.0, high=101.0, low=99.0) for i in range(15)]
+    bars += [mb(9, 15 + i, 100.5) for i in range(14)]
+    bars.append(mb(9, 30, 102.0, high=102.0, vol=6_000_000.0))
+    return bars
+
+
+def test_intraday_provider_threads_tag_to_candidate(tmp_path: Path):
+    """intraday_provider 주입 → scout 통과분에 ORB 태그 부착(engine_votes)."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    intraday = _FakeIntradayProvider({"005930": _orb_minute_bars()})
+    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
+                   intraday_provider=intraday)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert "INTRADAY_ORB_BREAKOUT" in votes
+
+
+def test_no_intraday_provider_omits_intraday_votes(tmp_path: Path):
+    """공급자 미주입 → intraday 태그 없음(behavior 불변)."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert not any(v.startswith("INTRADAY_") for v in votes)
+
+
+def test_intraday_enrichment_does_not_change_rank_score(tmp_path: Path):
+    """family_scores 비움 → context_score는 intraday provider 유무와 무관(V3 ⑤)."""
+    bars = {"005930": _bar("005930")}
+    rep0 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a")
+    score0 = read_json(rep0.path)["candidates"][0]["context_score"]
+    rep1 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "b",
+                    intraday_provider=_FakeIntradayProvider({"005930": _orb_minute_bars()}))
+    score1 = read_json(rep1.path)["candidates"][0]["context_score"]
+    assert score1 == score0
+
+
 # -- reject 오염 격리 스탬프 (#5 후속, Codex) --------------------------------
 
 def test_reject_context_stamps_isolation_keys(tmp_path: Path):

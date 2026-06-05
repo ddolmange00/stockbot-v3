@@ -143,3 +143,106 @@ def test_enrich_weak_signal_omits_vote():
         "005930", "2026-06-01", supply_provider=_FakeSupply(flows),
     )
     assert votes == []
+
+
+# === intraday_vote / enrich_intraday (SCAN-6 슬라이스4) ===
+
+from datetime import datetime as _dt  # noqa: E402
+from zoneinfo import ZoneInfo as _ZI  # noqa: E402
+
+from common.market_data.kis_minute_records import MinuteBar  # noqa: E402
+from v3_discord.scanner.signal_enrichment import (  # noqa: E402
+    TAG_INTRADAY_ABOVE_VWAP,
+    TAG_INTRADAY_ORB_BREAKOUT,
+    TAG_INTRADAY_VWAP_RECLAIM,
+    enrich_intraday,
+    intraday_vote,
+)
+
+_KST = _ZI("Asia/Seoul")
+
+
+def _mb(hh, mm, close, *, vol=1000.0, open_=None, high=None, low=None):
+    o = open_ if open_ is not None else close
+    hi = high if high is not None else max(o, close)
+    lo = low if low is not None else min(o, close)
+    return MinuteBar(timestamp=_dt(2026, 6, 4, hh, mm, tzinfo=_KST),
+                     open=o, high=hi, low=lo, close=close, volume=vol)
+
+
+def _orb_breakout_bars():
+    """is_orb=True 시나리오(슬라이스3 검증 형상): 대량거래 opening + breakout + surge + turnover."""
+    bars = [_mb(9, i, 100.0, high=101.0, low=99.0, vol=2_000_000.0) for i in range(15)]
+    for i in range(14):
+        bars.append(_mb(9, 15 + i, 100.5, vol=2_000_000.0))
+    bars.append(_mb(9, 30, 102.0, high=102.0, vol=6_000_000.0))
+    return bars
+
+
+def test_intraday_vote_orb_breakout_tag_no_family_score():
+    v = intraday_vote(_orb_breakout_bars())
+    assert v is not None
+    assert v.engine_name == "intraday_signals"
+    assert TAG_INTRADAY_ORB_BREAKOUT in v.votes
+    assert v.family_scores == {}          # 랭킹 무영향(측정 후 가중)
+    assert v.activation_conditions == []  # activation 미영향
+    assert v.allowed_playbooks == []      # 랭킹/플레이북 미영향
+
+
+def test_intraday_vote_vwap_reclaim_precedes_above():
+    """장중 vwap 아래로 갔다가 회복 → RECLAIM 태그(above보다 우선, 둘 중 하나만)."""
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(5)]
+    bars.append(_mb(9, 10, 95.0, high=100.0, low=90.0))   # dip below vwap
+    bars.append(_mb(9, 30, 108.0, high=108.0, low=100.0))  # recover above
+    v = intraday_vote(bars)
+    assert v is not None
+    assert TAG_INTRADAY_VWAP_RECLAIM in v.votes
+    assert TAG_INTRADAY_ABOVE_VWAP not in v.votes
+
+
+def test_intraday_vote_above_vwap_only():
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    bars.append(_mb(9, 30, 105.0, high=105.0, low=100.0))  # above, never dipped below
+    v = intraday_vote(bars)
+    assert v is not None
+    assert TAG_INTRADAY_ABOVE_VWAP in v.votes
+    assert TAG_INTRADAY_VWAP_RECLAIM not in v.votes
+
+
+def test_intraday_vote_below_vwap_no_orb_returns_none():
+    """positive 신호 없음(아래·돌파없음) → None(omit, data-honest)."""
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    bars.append(_mb(9, 30, 90.0, high=100.0, low=90.0))  # below vwap, no orb
+    assert intraday_vote(bars) is None
+
+
+class _FakeIntradayProvider:
+    name = "fake_intraday"
+    capabilities = frozenset({"minute_bars"})
+
+    def __init__(self, bars_by_symbol):
+        self._b = bars_by_symbol
+
+    def get_intraday_bars(self, symbol):
+        return self._b.get(symbol)
+
+
+def test_enrich_intraday_attaches_tag():
+    prov = _FakeIntradayProvider({"005930": _orb_breakout_bars()})
+    votes = enrich_intraday("005930", intraday_provider=prov)
+    assert len(votes) == 1
+    assert TAG_INTRADAY_ORB_BREAKOUT in votes[0].votes
+
+
+def test_enrich_intraday_no_provider_omits():
+    assert enrich_intraday("005930", intraday_provider=None) == []
+
+
+def test_enrich_intraday_none_bars_omits():
+    prov = _FakeIntradayProvider({})  # symbol absent → None
+    assert enrich_intraday("005930", intraday_provider=prov) == []
+
+
+def test_enrich_intraday_empty_bars_omits():
+    prov = _FakeIntradayProvider({"005930": []})
+    assert enrich_intraday("005930", intraday_provider=prov) == []

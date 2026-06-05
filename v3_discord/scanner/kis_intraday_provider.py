@@ -1,0 +1,90 @@
+"""Live KIS intraday-bars provider for the scanner (SCAN-6 슬라이스4).
+
+Implements the `IntradayBarsProvider` seam (signal_enrichment) over the discord
+read-only KIS quote stack (kis_quote_feed, UN 통합시세). It supplies today's 1-minute
+bars per scout-passing symbol so the funnel can attach ORB/VWAP soft tags.
+
+Design:
+  - `get_intraday_bars(symbol)` anchors at the current KST time-of-day and pages back to
+    the session open ("090000"), returning chronological MinuteBars. The KIS time-chart
+    serves the current trading day only (no date param), so there is no trading_date arg.
+  - **fail-soft per symbol**: a single symbol's KIS error (KisApiError) is logged and
+    yields None — intraday tags are SOFT enrichment (measure-then-weight), so one bad
+    symbol must not abort the whole scan (news_velocity fail-soft 동형). A None just omits
+    that symbol's intraday tag. Non-KIS exceptions propagate (wiring bugs surface).
+  - `now_fn` injected for deterministic anchors under test (no hidden clock).
+  - capabilities advertise CAP_MINUTE_BARS for the ScanProfile gate.
+
+The quote client is built once (one token issuance per scan, within KIS limits) and shared
+across symbols. Credentials come from discord.env (KIS_APP_KEY/SECRET, account-less —
+DiscordEnvGuard blocks KIS_ACCOUNT_NO so order/balance is structurally impossible here).
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from common.kis.auth import KisAuthError
+from common.kis.client import KisApiError, KisReadOnlyClient
+from common.market_data.kis_minute_records import MinuteBar
+from common.utils.logging import get_logger
+from common.utils.time_utils import utc_now
+from v3_discord.scanner.kis_quote_feed import fetch_intraday_minute_bars
+from v3_discord.scanner.scan_profile import CAP_MINUTE_BARS
+
+log = get_logger(__name__)
+
+_KST = ZoneInfo("Asia/Seoul")
+_SESSION_OPEN_HHMMSS = "090000"  # page back to the regular-session open
+
+
+class KisIntradayBarsProvider:
+    """IntradayBarsProvider over the live KIS UN quote feed (per-symbol today minute bars)."""
+
+    name = "kis_quote_un"
+    capabilities = frozenset({CAP_MINUTE_BARS})
+
+    def __init__(
+        self,
+        client: KisReadOnlyClient,
+        *,
+        market: str = "KR",
+        market_div: str = "UN",
+        now_fn: Callable[[], datetime] = utc_now,
+    ) -> None:
+        self._client = client
+        self._market = market
+        self._market_div = market_div
+        self._now_fn = now_fn
+
+    def get_intraday_bars(self, symbol: str) -> Sequence[MinuteBar] | None:
+        """Today's 1-minute bars for ``symbol`` (chronological), or None on a soft failure.
+
+        Anchors at the current KST time and pages back to 09:00. Returns None when the KIS
+        call fails (logged) or when no bars come back — both leave the symbol's intraday tag
+        omitted rather than aborting the scan.
+        """
+        anchor = self._now_fn().astimezone(_KST).strftime("%H%M%S")
+        try:
+            bars = fetch_intraday_minute_bars(
+                self._client,
+                symbol,
+                anchor_hhmmss=anchor,
+                stop_at_hhmmss=_SESSION_OPEN_HHMMSS,
+                market_div=self._market_div,
+                market=self._market,
+            )
+        except (KisApiError, KisAuthError) as exc:
+            # Soft enrichment: one symbol's KIS failure must not kill the scan. The first
+            # scout-passing symbol can trigger token issuance, which raises KisAuthError (not
+            # KisApiError) on a token transport/non-200/JSON failure — catch it too, otherwise a
+            # transient auth failure would abort the whole scan and lose the completed daily
+            # candidate file. A global auth outage just omits intraday tags for every symbol
+            # (each logged); non-KIS exceptions still propagate (wiring bugs surface). news_velocity 동형.
+            log.warning("intraday bars fetch failed for %s: %s", symbol, exc)
+            return None
+        return bars or None
+
+
+__all__ = ["KisIntradayBarsProvider"]

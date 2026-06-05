@@ -33,6 +33,8 @@ from common.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
+from v3_discord.scanner.kis_quote_feed import build_quote_client
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
 from v3_discord.scanner.krx_session import authenticate_krx
 from v3_discord.scanner.naver_news import NaverNewsProvider
@@ -45,11 +47,13 @@ from v3_discord.scanner.scan_orchestrator import (
     run_scan,
 )
 from v3_discord.scanner.scan_profile import (
+    CAP_MINUTE_BARS,
     ScanProfilePolicy,
     ensure_runnable,
     policy_for,
 )
 from v3_discord.scanner.signal_enrichment import (
+    IntradayBarsProvider,
     NewsVelocityProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
@@ -80,6 +84,20 @@ def build_live_provider(settings: Settings, market: str = "KR") -> KrxBarProvide
     """
     authenticate_krx(settings)
     return KrxBarProvider(market)
+
+
+def build_live_intraday_provider(
+    settings: Settings, market: str = "KR"
+) -> KisIntradayBarsProvider:
+    """라이브 KIS 분봉(UN 통합) provider (SCAN-6 슬라이스4, INTRADAY_HOT 전용).
+
+    discord.env의 읽기전용 KIS 앱키로 quote 클라이언트를 빌드(계좌 없음 — DiscordEnvGuard가
+    KIS_ACCOUNT_NO 차단 → 주문/잔고 구조적 불가). 자격증명 부재 시 build_quote_client가
+    KisConfigError로 fail-loud(원칙 D: half-built 금지 — INTRADAY_HOT은 KIS 분봉이 필수이므로
+    키 없으면 빈 스캔 대신 실패). scout 통과분에만 분봉 fetch(rate-limit).
+    """
+    client = build_quote_client(settings)
+    return KisIntradayBarsProvider(client, market=market)
 
 
 def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
@@ -115,6 +133,7 @@ def run_scan_once(
     expected_bar_date: str | None = None,
     news_provider: NewsVelocityProvider | None = None,
     news_now: datetime | None = None,
+    intraday_provider: IntradayBarsProvider | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -150,6 +169,7 @@ def run_scan_once(
         expected_bar_date=expected_bar_date,
         news_provider=news_provider,
         news_now=news_now,
+        intraday_provider=intraday_provider,
     )
     log.info(
         "scan_runner_done",
@@ -253,12 +273,19 @@ def execute_live_scan(
 
     provider = build_live_provider(settings, market)
 
+    intraday_provider: IntradayBarsProvider | None = None
     scan_profile: str | None = None
     expires = 7.0  # legacy 기본(profile 미주입 시)
     if profile is not None:
         policy: ScanProfilePolicy = policy_for(profile)
-        # capability 게이트: 미배선 데이터(분봉/NXT)로 가는 profile은 여기서 fail-loud.
-        ensure_runnable(policy, provider.capabilities)
+        # capability 게이트: KRX provider(daily_bars/daily_history)에 더해, profile이 분봉을
+        # 요구하면(INTRADAY_HOT) KIS 분봉 provider를 조립해 능력을 합집합으로 평가. 미배선
+        # 데이터(NXT 등)로 가는 profile은 여전히 fail-loud(빈 스캔 날조 금지, 원칙 D).
+        available = provider.capabilities
+        if CAP_MINUTE_BARS in policy.required_capabilities:
+            intraday_provider = build_live_intraday_provider(settings, market)
+            available = available | intraday_provider.capabilities
+        ensure_runnable(policy, available)
         scan_mode = policy.legacy_scan_mode
         scan_profile = str(policy.profile)
         expires = policy.expires_hours_from_open
@@ -284,6 +311,7 @@ def execute_live_scan(
             expected_bar_date=provider.latest_completed_date,
             news_provider=news_provider,
             news_now=news_now,
+            intraday_provider=intraday_provider,
         )
     # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
     return run_scan(
@@ -302,6 +330,7 @@ def execute_live_scan(
         expected_bar_date=provider.latest_completed_date,
         news_provider=news_provider,
         news_now=news_now,
+        intraday_provider=intraday_provider,
     )
 
 
