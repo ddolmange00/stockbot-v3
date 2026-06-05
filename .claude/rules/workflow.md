@@ -119,6 +119,31 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 5. Risks found
 6. Recommendation: apply now / defer / reject
 
+### 작업유형별 라우팅 매트릭스 (2026-06-03 확정 — V3 모듈 기준)
+
+> **핵심 원리: Codex(gpt-5.5)의 가치 = "독립성"(내 맹점 잡기). Claude 서브에이전트의 가치 = "병렬성"(넓이·속도). 둘은 대체재 아님.**
+> ⚠️ **Claude 서브에이전트(Explore/general-purpose)는 나(Claude)와 맹점을 공유** → "내 코드 검증해줘"는 **부적합**(같은 모델이라 같은 실수 놓침). 적대검증은 **반드시 Codex(독립 2차 모델)**.
+> ❌ **"모든 서브작업을 Codex로"는 금지** — Codex를 일꾼으로 오용(read-only·직렬) + Claude 병렬성 낭비 → 속도·완성도 다 손해.
+
+**3종 자원:** ①**Codex/GPT(gpt-5.5)** = 독립 2차, Pro 쿼터(Claude토큰 X)·직렬 → 검증·감사·리서치 ②**Claude 서브에이전트** = 병렬 Claude 인스턴스, Claude 토큰·병렬 → 탐색·다파일·초안 ③**Ollama** = 무료·저품질 → 발산.
+
+| 작업 | 라우팅 | V3 대상 / 근거 |
+|---|---|---|
+| **코드 작성·수정** | 🟦 메인 Claude (항상) | 구현은 Claude 책임. Codex 검수는 read-only(`workspace-write` 위임 시도 Claude가 pytest/ruff 검증·책임) |
+| **안전 크리티컬 검증** | 🟪 **Codex** `/codex-safety`·`/codex-review` | `v3_trader/risk`(RiskEngine·kill_switch·sizer)·`v3_trader/runtime`(order_loop·supervisor)·`v3_trader/execution`(kis_order_client·order_reconciler·broker_view)·`v3_trader/entry`·`v3_trader/activation`·`v3_trader/position`(position_store·SL/TP). 라이브 주문 경로 = 독립 모델만 맹점 잡음. 라이브 점화 전 `/codex-safety`+`/codex-redteam` 필수 |
+| **퀀트·수식·lookahead 검증** | 🟪 **Codex** `/codex-quant` | `v3_discord/scanner/specialists`(VCP·Oversold·Gapdown)·`v3_trader/feed`(KisIndicatorFeed ATR/RVOL·honest-None)·`reject_tracker` 일봉/분봉 verdict·calibration. 미완료봉 lookahead·과적합·KR 세션(09:00–15:20) 검증 |
+| **아키텍처·구조 오염 감사** | 🟪 **GPT Structure** (xhigh) `/gpt-structure` | 프로세스 경계(`v3_discord`↔`v3_trader`)·candidate 스키마 계약·펀넬·상태머신·calibration 체인. 독립 고추론 구조 시야 (신규 커맨드) |
+| **코드베이스 탐색·검색·V2 레퍼런스 추적** | 🟦 **Claude Explore** (병렬) | "X 어디 있나"·호출부 추적·V2 포팅 레퍼런스 매핑. 독립성 불필요·넓이 필요 → **Pro 쿼터 0** |
+| **병렬 기계작업** | 🟦 **Claude general-purpose ×N** (병렬) | scanner 펀넬 단계 다발·specialist 다발 구현·테스트 스캐폴딩. fan-out·Claude품질·쿼터 0 |
+| **깊은 외부 리서치** | 🟪 **GPT Pro** (codex xhigh) / web-research | KIS API 심화·KRX 데이터·시장구조·뉴스소스(Naver/DART/BOK). gpt-5.5 웹 자가조사 |
+| **테스트 빈틈 찾기** | 🟪 Codex `/codex-test` **찾고** → 🟦 Claude/서브가 **작성** | 독립 발견(codex) + 작성(Claude, codex read-only라 작성 불가) |
+| **저가치 발산·체크리스트** | ⬜ **Ollama** (무료) | 쿼터 0. 품질 이득 0인 1차 발산만 |
+| **문서·dashboard·telegram 알림** | 🟦 메인 Claude or general-purpose | 독립성 불필요. 로직 추가 시만 codex 검수 |
+
+**의사결정 한 줄 트리:** ①코드 쓰나? → 메인 Claude ②위험한 코드의 내 실수 잡기? → **Codex**(서브는 맹점 공유라 무의미) ③코드 많이 읽고/찾고/매핑? → **Claude Explore**(병렬·무쿼터) ④독립 초안 N개/병렬 기계작업? → **general-purpose ×N** ⑤깊은 외부/웹 리서치? → **GPT Pro**(codex xhigh) ⑥버리는 발산? → **Ollama**.
+
+**정합성:** "안전 크리티컬/퀀트" 행 = Codex 교차호출 의무 영역 → 완료 선언 전 해당 슬래시 1회 필수. 서브에이전트 동원 시 위 "sub-agent output 필수 항목" 준수.
+
 ---
 
 ## PHASES.md 업데이트 규칙
