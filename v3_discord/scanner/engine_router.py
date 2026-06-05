@@ -30,6 +30,8 @@ _DAILY_STRUCTURE_ENGINES = [
     "gapdown_reclaim_engine",
     "momentum_breakout_engine",
     "pocket_pivot_engine",
+    "bb_squeeze_engine",
+    "ttm_squeeze_engine",
 ]
 
 

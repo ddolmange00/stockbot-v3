@@ -28,6 +28,10 @@ from v3_discord.scanner.specialists.momentum import (
     detect_pocket_pivot,
 )
 from v3_discord.scanner.specialists.oversold import detect_oversold_reversal
+from v3_discord.scanner.specialists.squeeze import (
+    detect_bb_squeeze,
+    detect_ttm_squeeze,
+)
 from v3_discord.scanner.specialists.vcp import detect_vcp
 
 
@@ -188,4 +192,61 @@ def pocket_pivot_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         activation_conditions=["rvol_confirm"],
         risk_flags=[],
         allowed_playbooks=["SWING_TREND_FOLLOW"],
+    )
+
+
+def bb_squeeze_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """Bollinger 스퀴즈 돌파 디텍터 → vote. resistance=어제 상단밴드(돌파 ref). SWING_BREAKOUT.
+
+    돌파 레벨이 명확(어제 BB 상단)하므로 activation은 level_respect+rvol_confirm(거래량 확인).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("bb_squeeze_engine", "BB_SQUEEZE", "NO_DAILY_HISTORY")
+    result = detect_bb_squeeze(hist)
+    if result is None:
+        return _not_evaluated("bb_squeeze_engine", "BB_SQUEEZE", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_bb_squeeze_breakout:
+        return _evaluated_false("bb_squeeze_engine", "BB_SQUEEZE")
+
+    key_levels: dict[str, float] = {}
+    if result.bb_upper_yest > 0:
+        key_levels["resistance"] = result.bb_upper_yest
+    return SpecialistVote(
+        engine_name="bb_squeeze_engine",
+        family_scores={},
+        votes=["BB_SQUEEZE_BREAKOUT_DETECTED"],
+        key_levels=key_levels,
+        activation_conditions=["level_respect", "rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"],
+    )
+
+
+def ttm_squeeze_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """TTM 스퀴즈 발화(상방) 디텍터 → vote. support=BB 미드라인(가격이 위에 있는 기준). SWING_BREAKOUT.
+
+    레벨 돌파가 아니라 변동성 확장+모멘텀 발화라, 돌파 레벨은 날조하지 않고 BB 미드만 support로
+    제공(가격이 그 위에 있는 실측 레벨). 거래량이 신호 핵심 → rvol_confirm.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("ttm_squeeze_engine", "TTM_SQUEEZE", "NO_DAILY_HISTORY")
+    result = detect_ttm_squeeze(hist)
+    if result is None:
+        return _not_evaluated("ttm_squeeze_engine", "TTM_SQUEEZE", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_ttm_fire:
+        return _evaluated_false("ttm_squeeze_engine", "TTM_SQUEEZE")
+
+    key_levels: dict[str, float] = {}
+    if result.bb_mid > 0:
+        key_levels["support"] = result.bb_mid
+    return SpecialistVote(
+        engine_name="ttm_squeeze_engine",
+        family_scores={},
+        votes=["TTM_SQUEEZE_FIRE_DETECTED"],
+        key_levels=key_levels,
+        activation_conditions=["rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"],
     )

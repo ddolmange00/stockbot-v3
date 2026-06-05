@@ -24,6 +24,7 @@ from v3_discord.scanner.specialist_runner import run_specialist
 from v3_discord.scanner.specialists import adapters
 from v3_discord.scanner.specialists.gapdown import GapdownResult
 from v3_discord.scanner.specialists.oversold import OversoldResult
+from v3_discord.scanner.specialists.squeeze import BBSqueezeResult, TTMSqueezeResult
 from v3_discord.scanner.specialists.vcp import VcpResult
 
 # --------------------------------------------------------------------------- #
@@ -100,6 +101,8 @@ def _gapdown_result(**over) -> GapdownResult:
         (adapters.vcp_engine, "VCP"),
         (adapters.oversold_reversal_engine, "OVERSOLD_REVERSAL"),
         (adapters.gapdown_reclaim_engine, "GAPDOWN_RECLAIM"),
+        (adapters.bb_squeeze_engine, "BB_SQUEEZE"),
+        (adapters.ttm_squeeze_engine, "TTM_SQUEEZE"),
     ],
 )
 def test_no_history_is_not_evaluated(engine, prefix):
@@ -117,6 +120,8 @@ def test_no_history_is_not_evaluated(engine, prefix):
         (adapters.vcp_engine, "VCP"),
         (adapters.oversold_reversal_engine, "OVERSOLD_REVERSAL"),
         (adapters.gapdown_reclaim_engine, "GAPDOWN_RECLAIM"),
+        (adapters.bb_squeeze_engine, "BB_SQUEEZE"),
+        (adapters.ttm_squeeze_engine, "TTM_SQUEEZE"),
     ],
 )
 def test_short_history_is_not_evaluated(engine, prefix):
@@ -224,6 +229,70 @@ def test_gapdown_detected_mapping(monkeypatch):
     assert vote.family_scores == {}
 
 
+def _bb_result(**over) -> BBSqueezeResult:
+    base = {
+        "is_bb_squeeze_breakout": True, "in_squeeze": True, "broke_out": True,
+        "bb_width_yest": 0.02, "bb_width_pct10": 0.03, "bb_upper_yest": 205.0,
+        "close": 210.0, "vrat": 3.0, "reasons": [],
+    }
+    base.update(over)
+    return BBSqueezeResult(**base)
+
+
+def _ttm_result(**over) -> TTMSqueezeResult:
+    base = {
+        "is_ttm_fire": True, "squeeze_on_yest": True, "fired_up": True,
+        "momentum": 2.0, "momentum_pct": 1.0, "bb_mid": 198.0, "vrat": 3.0, "reasons": [],
+    }
+    base.update(over)
+    return TTMSqueezeResult(**base)
+
+
+def test_bb_squeeze_detected_mapping(monkeypatch):
+    monkeypatch.setattr(adapters, "detect_bb_squeeze", lambda *a, **k: _bb_result())
+    vote = adapters.bb_squeeze_engine(_classified(_short_history()))
+    assert vote.votes == ["BB_SQUEEZE_BREAKOUT_DETECTED"]
+    assert vote.key_levels == {"resistance": 205.0}  # yesterday's upper band = breakout ref
+    assert vote.allowed_playbooks == ["SWING_BREAKOUT"]
+    assert vote.activation_conditions == ["level_respect", "rvol_confirm"]
+    assert vote.family_scores == {}
+
+
+def test_bb_squeeze_evaluated_false(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_bb_squeeze",
+        lambda *a, **k: _bb_result(is_bb_squeeze_breakout=False, reasons=["no_breakout"]),
+    )
+    vote = adapters.bb_squeeze_engine(_classified(_short_history()))
+    assert vote.votes == ["BB_SQUEEZE_EVALUATED_FALSE"]
+    assert vote.key_levels == {}
+
+
+def test_bb_squeeze_omits_nonpositive_resistance(monkeypatch):
+    monkeypatch.setattr(adapters, "detect_bb_squeeze", lambda *a, **k: _bb_result(bb_upper_yest=0.0))
+    vote = adapters.bb_squeeze_engine(_classified(_short_history()))
+    assert vote.key_levels == {}  # no fabricated level
+
+
+def test_ttm_squeeze_detected_mapping(monkeypatch):
+    monkeypatch.setattr(adapters, "detect_ttm_squeeze", lambda *a, **k: _ttm_result())
+    vote = adapters.ttm_squeeze_engine(_classified(_short_history()))
+    assert vote.votes == ["TTM_SQUEEZE_FIRE_DETECTED"]
+    assert vote.key_levels == {"support": 198.0}  # BB midline price sits above
+    assert vote.allowed_playbooks == ["SWING_BREAKOUT"]
+    assert vote.activation_conditions == ["rvol_confirm"]
+    assert vote.family_scores == {}
+
+
+def test_ttm_squeeze_evaluated_false(monkeypatch):
+    monkeypatch.setattr(
+        adapters, "detect_ttm_squeeze",
+        lambda *a, **k: _ttm_result(is_ttm_fire=False, reasons=["weak_momentum"]),
+    )
+    vote = adapters.ttm_squeeze_engine(_classified(_short_history()))
+    assert vote.votes == ["TTM_SQUEEZE_EVALUATED_FALSE"]
+
+
 # --------------------------------------------------------------------------- #
 # schema-whitelist conformance — emitted playbooks / activations are all legal
 # --------------------------------------------------------------------------- #
@@ -234,8 +303,11 @@ def test_emitted_playbooks_and_activations_are_whitelisted(monkeypatch):
                         lambda *a, **k: _oversold_result(is_oversold_reversal=True))
     monkeypatch.setattr(adapters, "detect_gapdown_reclaim",
                         lambda *a, **k: _gapdown_result(is_gapdown_reclaim=True))
+    monkeypatch.setattr(adapters, "detect_bb_squeeze", lambda *a, **k: _bb_result())
+    monkeypatch.setattr(adapters, "detect_ttm_squeeze", lambda *a, **k: _ttm_result())
     for engine in (adapters.vcp_engine, adapters.oversold_reversal_engine,
-                   adapters.gapdown_reclaim_engine):
+                   adapters.gapdown_reclaim_engine, adapters.bb_squeeze_engine,
+                   adapters.ttm_squeeze_engine):
         vote = engine(_classified(_short_history()))
         assert set(vote.allowed_playbooks) <= PLAYBOOKS
         assert set(vote.activation_conditions) <= ACTIVATION_CONDITIONS

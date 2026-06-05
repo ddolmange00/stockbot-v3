@@ -17,10 +17,12 @@ from collections.abc import Callable
 from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.adapters import (
+    bb_squeeze_engine,
     gapdown_reclaim_engine,
     momentum_breakout_engine,
     oversold_reversal_engine,
     pocket_pivot_engine,
+    ttm_squeeze_engine,
     vcp_engine,
 )
 
@@ -145,5 +147,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "gapdown_reclaim_engine": gapdown_reclaim_engine,
     "momentum_breakout_engine": momentum_breakout_engine,
     "pocket_pivot_engine": pocket_pivot_engine,
-    # orb/vwap/swing/gap/event = 미등록 → _not_implemented_engine (Stage-2서 실구현).
+    "bb_squeeze_engine": bb_squeeze_engine,
+    "ttm_squeeze_engine": ttm_squeeze_engine,
+    # orb/vwap/잔여 swing/gap/event = 미등록 → _not_implemented_engine (Stage-2서 실구현).
 }
