@@ -3,6 +3,14 @@
 > 첫 라이브(모의계좌) 주문이 나가는 단계. **반드시 대표님이 지켜보는 attended 운영**.
 > 마지막 업데이트: 2026-06-02. 코드 기준 커밋: 안전감사 후 MAX_POSITIONS/open_buys 수정 반영분.
 
+## ✅ 확정 실행 카드 (2026-06-05 대표님 승인)
+- **실행일시**: 2026-06-08(월) 10:00 KST — **attended**(대표님 관찰 필수). 근거: 개장 변동성(09:00–09:30) 회피 + 오전장 rvol 충분(진입 발화 가능)의 균형점.
+- **MAX_POSITIONS**: **2** (env에서 5→2 변경).
+- **account-equity**: **라이브 모의계좌 1억 우선**(CLI 5M 무효, §1·§2 참조). 기본 SizerParams로 1트레이드 리스크 100만(1%)·포지션 명목 cap 2천만(20%). 대표님 결정=기본값 수용(모의라 실손0, 안전 아키텍처 검증이 목적).
+- **candidate**: 월요일 08:30 launchd 장전 스캔 산출분(전일 후보는 16:00 KST 만료되어 loader가 EXPIRED reject = 정상).
+- **점화 전 절차**: ① env `MAX_POSITIONS=2` + `ENABLE_TRADING=true` ② **Codex `/codex-safety` 최종 안전감사**(라이브 점화 전 의무) ③ observe 1회 read-path clean 재확인.
+- **사후**: `ENABLE_TRADING=false` 즉시 롤백.
+
 ## 0. 목적
 `order_loop`을 라이브 indicator(KisIndicatorFeed)로 켜서, KIS **모의투자** 계좌에 실제
 주문이 안전하게 나가는지 1일 통제 검증. 안전 아키텍처(이중게이트·합성스톱·naked·MAX_POSITIONS·
@@ -13,8 +21,8 @@ kill switch)가 실거래 직전 의도대로 작동함을 증명한다.
 - [ ] `env/trader.paper.env`: `KIS_ENV=paper`, `KIS_BASE_URL=https://openapivts...`(모의), `KIS_ACCOUNT_NO` 모의계좌.
 - [ ] **`ENABLE_TRADING=true`로 변경** (현재 false). 이게 주문을 여는 유일 스위치 + `--enable-live-indicators` 둘 다 필요(이중게이트).
 - [ ] 모의계좌 잔고/포지션 **초기화 확인**(이전 셰이크아웃 잔여 없게). 보유분 있으면 boot이 재채택 또는 HALT.
-- [ ] `MAX_POSITIONS`(env, 기본 5)·`MAX_POSITION_SIZE_PCT`·`DAILY_LOSS_LIMIT_PCT` 값 확인 — 소액 검증이면 더 보수적으로(예: MAX_POSITIONS=1~2).
-- [ ] **`--account-equity` 소액 주입**(예: 소액 KRW) — sizing 기준. 0/미주입이면 qty 0(구조적 무주문)이라 검증이 안 됨.
+- [ ] `MAX_POSITIONS` env에서 **2로 변경**(기본 5; 2026-06-05 확정). ⚠️`MAX_POSITION_SIZE_PCT`/risk_per_trade_pct는 **현재 order_loop이 env-load 안 함**(max_positions만 로드) → `RiskSizer()` 기본값(risk 1%/notional 20%) 사용. 전체 RiskParams env-load는 follow-up.
+- [ ] ⚠️**`--account-equity`는 라이브 우선이라 사실상 무효**(2026-06-05 코드 실측, order_loop.py:1706-1709): 매 부팅 `get_balance_and_equity()`가 모의계좌 `tot_evlu_amt`를 소싱해 CLI 값을 덮어씀. **모의계좌 equity=100,000,000 KRW**(KIS 모의 기본자본, read-only 확인). → sizing 기준=1억, 기본 SizerParams로 1트레이드 리스크 100만·포지션 명목 cap 2천만. CLI는 라이브 equity가 None일 때의 fallback일 뿐(생략 가능).
 - [ ] **수동 매매 금지**(셰이크아웃 중 같은 모의계좌를 사람이 건드리지 말 것 — stale open-buy intent와 외부보유 충돌 회피, Codex 조건부 HIGH).
 - [ ] candidate 파일 존재(`shared/candidates/KR_PREMARKET_<오늘>.json`) — 장전 스캔(launchd 08:30) 산출분. 없으면 진입 후보 0.
 
