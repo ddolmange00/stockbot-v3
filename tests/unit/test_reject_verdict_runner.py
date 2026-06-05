@@ -26,7 +26,10 @@ from v3_discord.scanner.reject_tracker.models import (
     VerdictParams,
 )
 from v3_discord.scanner.reject_tracker.verdict_runner import (
+    BatchedKrxDailyForwardProvider,
+    ForwardFetchError,
     KrxDailyForwardProvider,
+    _is_premarket_eod_eligible,
     _kst_trade_date,
     run_eod_verdicts,
 )
@@ -272,3 +275,131 @@ def test_krx_forward_exception_returns_none():
 
     p = KrxDailyForwardProvider(fetch_fn=boom)
     assert p.get_daily_high_low("005930", "20260602") is None
+
+
+# ── BatchedKrxDailyForwardProvider (by_ticker 1콜/거래일) ──────────────────────
+
+def _ticker_df(rows: dict[str, tuple[float, float]]):
+    """{ticker: (high, low)} → parse_ohlcv_by_ticker_frame 필수컬럼 프레임."""
+    tickers = list(rows)
+    return pd.DataFrame(
+        {
+            "시가": [1000.0 for _ in tickers],
+            "고가": [rows[t][0] for t in tickers],
+            "저가": [rows[t][1] for t in tickers],
+            "종가": [1050.0 for _ in tickers],
+            "거래량": [10000.0 for _ in tickers],
+            "시가총액": [1.0e12 for _ in tickers],
+        },
+        index=tickers,
+    )
+
+
+def test_batched_forward_serves_high_low_from_snapshot():
+    # 거래일별 단일 fetch — KOSPI에 005930, KOSDAQ에 035720
+    def fetch(date, market):
+        if market == "KOSPI":
+            return _ticker_df({"005930": (1100.0, 950.0)})
+        return _ticker_df({"035720": (220.0, 180.0)})
+
+    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
+    assert p.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
+    assert p.get_daily_high_low("035720", "20260604") == (220.0, 180.0)
+    assert p.get_daily_high_low("999999", "20260604") is None  # 미존재 → None
+
+
+def test_batched_forward_caches_per_date():
+    calls: list[tuple[str, str]] = []
+
+    def fetch(date, market):
+        calls.append((date, market))
+        return _ticker_df({"005930": (1100.0, 950.0)})
+
+    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
+    p.get_daily_high_low("005930", "20260604")
+    p.get_daily_high_low("005930", "20260604")  # 같은 날 재조회 → 추가 fetch 0
+    p.get_daily_high_low("000660", "20260604")
+    # 거래일 1개 x market 2개 = 2콜만(종목 수와 무관)
+    assert calls == [("20260604", "KOSPI"), ("20260604", "KOSDAQ")]
+
+
+def test_batched_forward_one_market_fails_other_still_served():
+    def fetch(date, market):
+        if market == "KOSPI":
+            raise RuntimeError("kospi mdc 5xx")
+        return _ticker_df({"035720": (220.0, 180.0)})
+
+    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
+    assert p.get_daily_high_low("035720", "20260604") == (220.0, 180.0)
+
+
+def test_batched_forward_non_finite_returns_none():
+    import math as _m
+
+    def fetch(date, market):
+        if market == "KOSPI":
+            return _ticker_df({"005930": (_m.nan, 950.0)})  # 비유한 high
+        return _ticker_df({})
+
+    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
+    assert p.get_daily_high_low("005930", "20260604") is None
+
+
+def test_batched_forward_inverted_high_low_returns_none():
+    # 깨진 봉(high < low) → None (inverted로 verdict 만들지 않음)
+    def fetch(date, market):
+        if market == "KOSPI":
+            return _ticker_df({"005930": (900.0, 1100.0)})  # high < low
+        return _ticker_df({})
+
+    p = BatchedKrxDailyForwardProvider(fetch_fn=fetch)
+    assert p.get_daily_high_low("005930", "20260604") is None
+
+
+def test_batched_forward_all_markets_fail_raises():
+    # 전 market 실패 → 빈 결과를 '기회 없음'으로 위장하지 않고 fail-loud
+    def boom(date, market):
+        raise RuntimeError("krx down")
+
+    p = BatchedKrxDailyForwardProvider(fetch_fn=boom)
+    with pytest.raises(ForwardFetchError, match="all forward markets failed"):
+        p.get_daily_high_low("005930", "20260604")
+
+
+def test_batched_forward_failed_market_not_cached_allows_retry():
+    # 첫 호출 전체 실패→raise(미캐시), 둘째 호출 복구 시 정상 fetch
+    calls = {"n": 0}
+
+    def flaky(date, market):
+        calls["n"] += 1
+        if calls["n"] <= 2:  # 첫 라운드(KOSPI+KOSDAQ) 실패
+            raise RuntimeError("transient")
+        return _ticker_df({"005930": (1100.0, 950.0)})
+
+    p = BatchedKrxDailyForwardProvider(fetch_fn=flaky)
+    with pytest.raises(ForwardFetchError):
+        p.get_daily_high_low("005930", "20260604")
+    # 미캐시 → 재시도가 다시 fetch
+    assert p.get_daily_high_low("005930", "20260604") == (1100.0, 950.0)
+
+
+# ── _is_premarket_eod_eligible (intraday look-ahead 게이트) ───────────────────
+
+def test_premarket_reject_is_eod_eligible():
+    # 2026-06-03T23:30 UTC = 2026-06-04 08:30 KST (장 시작 전) → True
+    assert _is_premarket_eod_eligible("2026-06-03T23:30:00+00:00", "KR") is True
+
+
+def test_intraday_reject_not_eod_eligible():
+    # 2026-06-04T01:00 UTC = 2026-06-04 10:00 KST (장중) → False (look-ahead 오염)
+    assert _is_premarket_eod_eligible("2026-06-04T01:00:00+00:00", "KR") is False
+
+
+def test_session_open_boundary_not_eligible():
+    # 정확히 09:00 KST = 2026-06-04T00:00 UTC → False (09:00 이후 고가 포함 가능)
+    assert _is_premarket_eod_eligible("2026-06-04T00:00:00+00:00", "KR") is False
+
+
+def test_premarket_eligible_naive_raises():
+    with pytest.raises(ValueError, match="tz-aware"):
+        _is_premarket_eod_eligible("2026-06-04T08:30:00", "KR")
