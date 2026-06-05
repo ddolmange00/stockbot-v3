@@ -189,6 +189,42 @@
         </div>
       </section>
       <section>
+        <h2>₿ CRYPTO — 성장 추세 <span class="hint muted" id="ctGrowthMeta"></span></h2>
+        <div class="body">
+          <div id="ctGrowthEmpty"></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
+            <div>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">시드 대비 성장 (TWR) <span class="muted">vs BTC</span></h4>
+              <div class="chart-wrap" style="height:200px"><canvas id="ctGrowthTwr"></canvas></div>
+            </div>
+            <div>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">최근 실력 (롤링20 net-R) · 0선 돌파=발전</h4>
+              <div class="chart-wrap" style="height:200px"><canvas id="ctGrowthRoll"></canvas></div>
+            </div>
+            <div>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">낙폭 (회복력)</h4>
+              <div class="chart-wrap" style="height:200px"><canvas id="ctGrowthUw"></canvas></div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 변경일지 (build_id 버전 귀속)</h2>
+        <div class="body"><div id="ctChangelog"></div></div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 성과 epoch (어느 업데이트가 발전/퇴보) <span class="hint muted" id="ctEpochMeta"></span></h2>
+        <div class="body"><div id="ctEpochs"></div></div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 게이트 기회비용 (차단이 손실막음/수익막음) <span class="hint muted" id="ctGateAbMeta"></span></h2>
+        <div class="body"><div id="ctGateAb"></div></div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — Paired Challenger (같은 캔들 challenger vs live) <span class="hint muted" id="ctPairedMeta"></span></h2>
+        <div class="body"><div id="ctPaired"></div></div>
+      </section>
+      <section>
         <h2>₿ CRYPTO — 진입 엔진 인벤토리 <span class="hint muted" id="ctEngMeta"></span></h2>
         <div class="body"><div id="ctEngines"></div></div>
       </section>
@@ -358,7 +394,7 @@
         document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
         btn.classList.add("active");
         $(btn.dataset.tab).classList.add("active");
-        if (latestCrypto) renderPnlChart(latestCrypto);  // chart needs visible canvas to size
+        if (latestCrypto) { renderPnlChart(latestCrypto); renderGrowth(latestCrypto); }  // charts need visible canvas to size
         if (btn.dataset.tab === "cryptoTrade") renderEntryChart();
       });
     });
@@ -427,6 +463,7 @@
     let latestCrypto = null;
     let pnlGrain = localStorage.getItem("ct_pnl_grain") || "daily";
     let pnlChart = null;
+    let twrChart = null, rollChart = null, uwChart = null;
 
     function paintCryptoTrade(c) {
       const st = c.status || {}, sys = c.system || {};
@@ -448,6 +485,11 @@
         kpi("승률", wr==null?"—":num(wr,1)+"%", (wr!=null&&wr>=50)?"pos":"neg"),
       ].join("");
       renderPnlChart(c);
+      renderGrowth(c);
+      renderChangelog(c);
+      renderEpochs(c);
+      renderGateAb(c);
+      renderPaired(c);
       renderOpenPositions(st.open_positions || []);
       renderEngines(st.entry_algorithms || [], st.entry_algorithm_meta || {});
       renderCryptoTrades(st.recent_trades || []);
@@ -464,7 +506,7 @@
       const g = new Map();
       for (const row of series || []) {
         const k = periodKey(row.date, grain);
-        if (!g.has(k)) g.set(k, { label: k, pnl: 0, cumulative: 0, count: 0 });
+        if (!g.has(k)) g.set(k, { label: k, pnl: 0, cumulative: 0, count: 0, firstDate: row.date });
         const it = g.get(k); it.pnl += Number(row.pnl || 0); it.cumulative = Number(row.cumulative || it.cumulative || 0);
         it.count += Number(row.count || 0);
       }
@@ -477,6 +519,10 @@
       $("ctPnlEmpty").innerHTML = "";
       const rows = aggregatePnl(daily, pnlGrain);
       const counts = rows.map(r => Number(r.count || 0));  // 기간별 매매(청산) 횟수 — 툴팁용
+      // IMP-355: testnet→paper 전환 경계(곡선 연속 — 학습은 paper-clean). 첫 paper 버킷 위치.
+      const meta = (c.status || {}).daily_curve_meta || {};
+      const transDate = meta.continuous ? meta.transition_date : null;
+      const transitionIdx = transDate ? rows.findIndex(r => String(r.firstDate || "") >= transDate) : -1;
       const labels = rows.map(r => r.label);
       const barColors = rows.map(r => r.pnl >= 0 ? "rgba(63,185,80,0.85)" : "rgba(248,81,73,0.85)");
       const data = {
@@ -489,9 +535,31 @@
             pointRadius:2, pointHoverRadius:6, yAxisID:"yCum", order:1 },
         ],
       };
-      if (pnlChart) { pnlChart.data = data; pnlChart._counts = counts; pnlChart.update(); return; }
+      if (pnlChart) { pnlChart.data = data; pnlChart._counts = counts; pnlChart._transitionIdx = transitionIdx; pnlChart.update(); return; }
+      // IMP-355: 전환 경계 세로 가이드선 + "paper ▶" 라벨 (좌=테스트넷, 우=paper).
+      const transitionMarker = {
+        id: "transitionMarker",
+        afterDraw(chart) {
+          const idx = chart._transitionIdx;
+          if (idx == null || idx <= 0) return;
+          const xScale = chart.scales.x, area = chart.chartArea;
+          if (!xScale || !area) return;
+          // 버킷 경계 = (idx-1)과 idx 픽셀 중간
+          const x = (xScale.getPixelForValue(idx - 1) + xScale.getPixelForValue(idx)) / 2;
+          const ctx = chart.ctx;
+          ctx.save();
+          ctx.beginPath(); ctx.setLineDash([5, 4]); ctx.lineWidth = 1.4;
+          ctx.strokeStyle = "rgba(139,148,158,0.55)";
+          ctx.moveTo(x, area.top); ctx.lineTo(x, area.bottom); ctx.stroke();
+          ctx.setLineDash([]); ctx.fillStyle = "#8b949e"; ctx.font = "10px sans-serif";
+          ctx.textAlign = "left"; ctx.fillText("paper ▶", x + 4, area.top + 11);
+          ctx.textAlign = "right"; ctx.fillText("◀ testnet", x - 4, area.top + 11);
+          ctx.restore();
+        },
+      };
       pnlChart = new Chart($("ctPnlChart"), {
         type: "bar", data,
+        plugins: [transitionMarker],
         options: {
           responsive: true, maintainAspectRatio: false,
           interaction: { mode: "index", intersect: false },
@@ -513,6 +581,7 @@
         },
       });
       pnlChart._counts = counts;
+      pnlChart._transitionIdx = transitionIdx;
     }
     document.querySelectorAll("#ctPnlToggle button").forEach(b => b.addEventListener("click", () => {
       pnlGrain = b.dataset.grain; localStorage.setItem("ct_pnl_grain", pnlGrain);
@@ -520,6 +589,150 @@
       if (latestCrypto) renderPnlChart(latestCrypto);
     }));
     (function initToggle(){ document.querySelectorAll("#ctPnlToggle button").forEach(x => x.classList.toggle("active", x.dataset.grain === pnlGrain)); })();
+
+    // ─── 성장차트 (TWR / 롤링 net-R / 언더워터) — 절대 USDT 와 별개로 "발전 중인가" ───
+    function growthLine($el, existing, labels, datasets, dec, unit) {
+      if (typeof Chart === "undefined") return existing || null;
+      const data = { labels, datasets };
+      if (existing) { existing.data = data; existing.update(); return existing; }
+      return new Chart($el, { type:"line", data, options: {
+        responsive:true, maintainAspectRatio:false, interaction:{ mode:"index", intersect:false },
+        plugins:{ legend:{ labels:{ color:"#8b949e", boxWidth:9, padding:7, usePointStyle:true, font:{size:10} } },
+          tooltip:{ backgroundColor:"rgba(13,17,23,0.96)", borderColor:"rgba(139,148,158,0.28)", borderWidth:1,
+            titleColor:"#f0f6fc", bodyColor:"#c9d1d9",
+            callbacks:{ label:x => " " + x.dataset.label + ": " + (x.parsed.y==null ? "—" : Number(x.parsed.y).toFixed(dec)+unit) } } },
+        scales:{ x:{ ticks:{ color:"#8b949e", maxTicksLimit:6, maxRotation:0, font:{size:9} }, grid:{ display:false } },
+          y:{ ticks:{ color:"#8b949e", font:{size:9}, callback:v=>Number(v).toFixed(dec) },
+            grid:{ color:x=>Number(x.tick?.value||0)===0 ? "rgba(139,148,158,0.34)" : "rgba(139,148,158,0.08)" } } },
+      } });
+    }
+    function renderGrowth(c) {
+      const g = (c.status || {}).growth || {};
+      const meta = g.meta || {};
+      const pd = v => v==null ? '<span class="muted">—</span>' : `<b class="${cls(v)}">${pct(v)}</b>`;
+      $("ctGrowthMeta").innerHTML = [
+        `TWR ${pd(meta.twr_final_pct)}`,
+        `최대낙폭 <b class="neg">${meta.max_drawdown_pct==null?"—":pct(meta.max_drawdown_pct)}</b>`,
+        `알파(vsBTC) ${meta.alpha_vs_btc_pct==null ? '<span class="muted">BTC 대기</span>' : pd(meta.alpha_vs_btc_pct)}`,
+        `net-R 표본 ${fmt(meta.n_trades_net_r||0)}`,
+      ].join(" · ");
+      const twr=g.twr||[], roll=g.rolling_net_r||[], uw=g.underwater||[], bench=g.benchmark_btc||[];
+      if (typeof Chart === "undefined") { $("ctGrowthEmpty").innerHTML = '<div class="offline-note">Chart.js 로드 실패</div>'; return; }
+      if (!twr.length && !roll.length) { $("ctGrowthEmpty").innerHTML = '<div class="empty">성장 시계열 데이터 없음</div>'; return; }
+      $("ctGrowthEmpty").innerHTML = "";
+      const bMap = new Map(bench.map(b => [b.date, b.btc_cum_pct]));
+      twrChart = growthLine($("ctGrowthTwr"), twrChart, twr.map(t=>t.date), [
+        { label:"내 성장(TWR)", data:twr.map(t=>t.twr_cum_pct), borderColor:"#f2cc60", backgroundColor:"rgba(242,204,96,0.08)", borderWidth:2, fill:false, tension:0.25, pointRadius:0 },
+        { label:"BTC 보유", data:twr.map(t=>bMap.has(t.date)?bMap.get(t.date):null), borderColor:"rgba(139,148,158,0.75)", borderWidth:1.4, borderDash:[4,3], fill:false, tension:0.25, pointRadius:0, spanGaps:true },
+      ], 1, "%");
+      rollChart = growthLine($("ctGrowthRoll"), rollChart, roll.map(r=>r.idx), [
+        { label:"롤링20 net-R", data:roll.map(r=>r.rolling_net_r), borderColor:"#58a6ff", backgroundColor:"rgba(88,166,255,0.10)", borderWidth:2, fill:true, tension:0.25, pointRadius:0 },
+      ], 2, "R");
+      uwChart = growthLine($("ctGrowthUw"), uwChart, uw.map(u=>u.date), [
+        { label:"낙폭", data:uw.map(u=>u.drawdown_pct), borderColor:"#f85149", backgroundColor:"rgba(248,81,73,0.16)", borderWidth:1.5, fill:true, tension:0.2, pointRadius:0 },
+      ], 1, "%");
+    }
+    function renderChangelog(c) {
+      const cl = c.changelog || {};
+      const entries = (cl.entries || []).slice().reverse();  // 최신 먼저
+      const unstamped = Number(cl.unstamped_trade_count || 0);
+      const head = `<div class="muted" style="margin-bottom:8px">현재 stamp: <b>${esc(cl.current_build_id||"—")}</b>${unstamped?` · 미stamp 매매 ${unstamped}건`:""}</div>`;
+      $("ctChangelog").innerHTML = head + table(entries, [
+        { key:"build_id", label:"build_id", render:v=>`<b>${esc(v||"")}</b>` },
+        { key:"date", label:"날짜", render:v=>`<span class="muted">${esc(v||"")}</span>` },
+        { key:"note", label:"변경 내용", render:v=>esc(v||"") },
+        { key:"flags_changed", label:"플래그", render:v=>(v||[]).map(f=>`<span class="pill">${esc(f)}</span>`).join(" ") || '<span class="muted">—</span>' },
+        { key:"trade_count", label:"진입수", num:true, render:v=>fmt(v||0) },
+      ]);
+    }
+
+    function renderEpochs(c) {
+      const ep = (c.status || {}).epochs || {};
+      const rows = (ep.epochs || []).slice().reverse();   // 최신 epoch 먼저
+      const bByEpoch = new Map((ep.boundaries || []).map(b => [b.epoch, b]));
+      const meta = [];
+      if (ep.min_sample) meta.push(`판정 최소표본 ${ep.min_sample}`);
+      if (ep.n_compared) meta.push(`비교 ${ep.n_compared}쌍 (z=${ep.ci_z})`);
+      if (ep.regime_confounded) meta.push(`<span class="muted">관측비교 — 시장 regime 교란 가능</span>`);
+      $("ctEpochMeta").innerHTML = meta.join(" · ");
+      if (!rows.length) { $("ctEpochs").innerHTML = '<div class="empty">epoch 데이터 없음</div>'; return; }
+      const verdictPill = (v) => {
+        const map = { improving:["pos","발전"], degrading:["neg","퇴보"],
+          baseline:["muted","기준"], accumulating:["info","누적중"], inconclusive:["muted","불충분"] };
+        const [cl_, label] = map[v] || ["muted", v || "—"];
+        return `<span class="spill ${cl_}">${label}</span>`;
+      };
+      $("ctEpochs").innerHTML = table(rows, [
+        { key:"epoch", label:"epoch", render:v=>`<b>#${v}</b>` },
+        { key:"epoch", label:"변경(원인)", render:(v,r)=>{
+            const b = bByEpoch.get(v);
+            if (!b) return '<span class="muted">기준선(버전 도입 전)</span>';
+            const flags = (b.cut_flags||[]).concat(b.unclassified_flags||[]);
+            const unk = (b.unclassified_flags||[]).length ? ' <span class="spill warn">미분류</span>' : '';
+            return `${esc(b.note||"")}${flags.length?` <span class="muted">[${flags.map(esc).join(", ")}]</span>`:""}${unk}`;
+          } },
+        { key:"n", label:"표본", num:true, render:v=>fmt(v) },
+        { key:"avg_net_r", label:"평균 net-R", num:true, render:v=>`<span class="${cls(v)}">${num(v,3)}</span>` },
+        { key:"delta_vs_prev", label:"Δ 직전대비", num:true, render:v=>v==null?'<span class="muted">—</span>':`<span class="${cls(v)}">${num(v,3)}</span>` },
+        { key:"verdict", label:"판정", render:v=>verdictPill(v) },
+      ]);
+    }
+
+    function renderGateAb(c) {
+      const ga = c.gate_ab || {};
+      const cov = ga.coverage || {};
+      const ov = ga.overall || {};
+      const meta = [];
+      if (cov.analyzed_with_net != null) meta.push(`분석 ${fmt(cov.analyzed_with_net)}/${fmt(cov.total_blocked||0)}건`);
+      if (cov.excluded_missing_net) meta.push(`<span class="muted">net결측 ${fmt(cov.excluded_missing_net)} 제외</span>`);
+      if (ga.ci_z) meta.push(`z=${ga.ci_z}`);
+      meta.push(`<span class="muted">완화지시 아님 · horizon 가정치</span>`);
+      $("ctGateAbMeta").innerHTML = meta.join(" · ");
+      const rows = ga.groups || [];
+      if (!rows.length) { $("ctGateAb").innerHTML = '<div class="empty">게이트 차단 데이터 없음</div>'; return; }
+      const verdictPill = (v) => {
+        const map = { over_blocking:["warn","수익막음(재검토)"], correct_block:["pos","손실막음(정상)"],
+          accumulating:["info","누적중"], inconclusive:["muted","불충분"] };
+        const [cl_, label] = map[v] || ["muted", v || "—"];
+        return `<span class="spill ${cl_}">${label}</span>`;
+      };
+      const ovTxt = ov.n ? `전체: 평균 <b class="${cls(ov.avg_net_pnl_pct)}">${num(ov.avg_net_pnl_pct,3)}%</b> (n=${fmt(ov.n)}) · ${verdictPill(ov.verdict)}` : "";
+      $("ctGateAb").innerHTML = (ovTxt?`<div style="margin-bottom:8px">${ovTxt}</div>`:"") + table(rows, [
+        { key:"group", label:"게이트", render:v=>`<b>${esc(v)}</b>` },
+        { key:"n", label:"표본", num:true, render:v=>fmt(v) },
+        { key:"avg_net_pnl_pct", label:"차단신호 평균손익%", num:true, render:v=>`<span class="${cls(v)}">${num(v,3)}%</span>` },
+        { key:"would_win_rate", label:"가정승률", num:true, render:v=>`${num(v,1)}%` },
+        { key:"total_net_pnl_pct", label:"누적%", num:true, render:v=>`<span class="${cls(v)}">${num(v,2)}%</span>` },
+        { key:"verdict", label:"판정", render:v=>verdictPill(v) },
+      ]);
+    }
+
+    function renderPaired(c) {
+      const pa = c.paired_ab || {};
+      const meta = [];
+      meta.push(`페어 ${fmt(pa.n_pairs||0)} · champion ${fmt(pa.n_champions||0)} · challenger ${fmt(pa.n_challenger_signals||0)}`);
+      if (pa.ci_z) meta.push(`z=${pa.ci_z}`);
+      meta.push(`<span class="muted">같은 캔들 비교(regime 제거) · 신호품질</span>`);
+      $("ctPairedMeta").innerHTML = meta.join(" · ");
+      const rows = pa.groups || [];
+      if (!rows.length) {
+        $("ctPaired").innerHTML = '<div class="empty">challenger 미설정 — <code>CRYPTO_AB_SHADOW_PRESETS</code> 로 대체 preset 설정 시 활성(같은 캔들 A/B 누적).</div>';
+        return;
+      }
+      const verdictPill = (v) => {
+        const map = { challenger_better:["pos","challenger 우세(승격후보)"], champion_better:["warn","live 우세"],
+          accumulating:["info","누적중"], inconclusive:["muted","불충분"] };
+        const [cl_, label] = map[v] || ["muted", v || "—"];
+        return `<span class="spill ${cl_}">${label}</span>`;
+      };
+      $("ctPaired").innerHTML = table(rows, [
+        { key:"challenger_preset", label:"challenger preset", render:v=>`<b>${esc(v)}</b>` },
+        { key:"n_pairs", label:"페어수", num:true, render:v=>fmt(v) },
+        { key:"avg_delta_pct", label:"Δ(challenger−live)%", num:true, render:v=>`<span class="${cls(v)}">${num(v,3)}%</span>` },
+        { key:"challenger_win_rate", label:"challenger승률", num:true, render:v=>`${num(v,1)}%` },
+        { key:"verdict", label:"판정", render:v=>verdictPill(v) },
+      ]);
+    }
 
     function renderEngines(rows, meta) {
       $("ctEngMeta").textContent = `구현 ${fmt(meta.implemented_count)} · 반영 ${fmt(meta.active_count)} · 성과기록 ${fmt(meta.observed_count)} · 기준 ${esc(meta.performance_basis || "trade_log pair")}`;
