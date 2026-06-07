@@ -190,17 +190,39 @@ def _fix_status_file(table: str) -> None:
     STATUS.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
-def _journal_verified(fm: dict, item_id: str) -> bool:
-    """evidence_links 중 검증기록(JOURNAL/ or shared/verdict_reports/)이 **해당 AB-id + 'verified'를 실제 담고 있나**(증거 제조 차단). V3 경로."""
+# clean pytest summary: non-zero passed(>=1) ∧ 같은 라인에 failed/error 없음(Codex: "0 passed"·
+# "1 failed, 2 passed"·"2 errors, 3 passed"는 실패런이라 attest 불가). 산문 "passed review"도 불충분.
+_PYTEST_PASS_RE = re.compile(r"\b[1-9]\d*\s+passed\b")
+_PYTEST_FAIL_RE = re.compile(r"\b\d+\s+(failed|error)")
+
+
+def _evidence_journals(fm: dict, item_id: str) -> list[str]:
+    """item_id를 담은 evidence 검증기록(JOURNAL/verdict_reports) 본문 수집. 증거 제조 차단 whitelist.
+
+    (중복 링크는 합치지 않음 — 같은 파일이 두 번 링크되면 두 번 들어갈 수 있으나 검사 결과엔 무영향.)
+    """
+    out: list[str] = []
     for p in (fm.get("evidence_links") or []):
-        # 검증 산출 디렉터리만 whitelist(증거 제조 차단). 광범위 "shared/" 허용 제거(Codex MEDIUM).
         if not ("state/JOURNAL/" in p or "shared/verdict_reports/" in p):
             continue
         fp = ROOT / p
         if not fp.exists():
             continue
         txt = fp.read_text(encoding="utf-8", errors="ignore")
-        if item_id in txt and "verified" in txt.lower():
+        if item_id in txt:
+            out.append(txt)
+    return out
+
+
+def _pytest_summary_ok(txt: str) -> bool:
+    """**clean** pytest summary 라인이 있나: 같은 라인에 non-zero passed ∧ failed/error 없음(Codex).
+
+    crypto aibrain은 done-evidence를 'verified' 문자열만 검사(선언≠실행 갭, EVOLUTION 문서화만). V3는
+    코드검증 done이면 저널에 실제 통과 런 요약을 기계강제 → "테스트 돌렸다" 자기보고가 아니라 실행 증거 요구.
+    line 단위라 산문 "3 failed earlier" 같은 다른 줄은 clean summary 줄 판정에 영향 없음.
+    """
+    for line in txt.splitlines():
+        if _PYTEST_PASS_RE.search(line) and not _PYTEST_FAIL_RE.search(line):
             return True
     return False
 
@@ -297,8 +319,16 @@ def validate(items: dict) -> list[str]:
                 errs.append(f"[evidence] {name}: done 인데 evidence_links 없음")
             elif not any((ROOT / p).exists() for p in ev):
                 errs.append(f"[evidence] {name}: evidence 경로 실존 0")
-            elif vchecks != {"docs-only"} and not _journal_verified(fm, fm.get("id", name.replace(".md", ""))):
-                errs.append(f"[evidence] {name}: non-docs done 인데 'AB-id+verified' 든 journal/results evidence 없음(제조 차단)")
+            elif vchecks != {"docs-only"}:
+                # 코드검증 done(docs-only 외): item_id를 담은 evidence 저널 중 'verified'가 든 것에서
+                # **같은 저널에** clean pytest summary(non-zero passed·무 failed/error)까지 요구(AB-0006).
+                # (learning-loop도 CHECKS.md상 pytest 요구 → 정합. 측정-only forward-evidence 대안은 §6.3 (b) 잔여.)
+                iid = fm.get("id", name.replace(".md", ""))
+                verified = [t for t in _evidence_journals(fm, iid) if "verified" in t.lower()]
+                if not verified:
+                    errs.append(f"[evidence] {name}: non-docs done 인데 'AB-id+verified' 든 journal/results evidence 없음(제조 차단)")
+                elif not any(_pytest_summary_ok(t) for t in verified):
+                    errs.append(f"[evidence] {name}: 코드검증 done 인데 verified 저널에 clean pytest 결과(non-zero passed·무 failed/error) 없음(실행 attestation 미충족)")
     # STATUS drift: 전체 (id,status,pri) 블록 비교
     if _rows_from_status() != _rows_from_items(items):
         errs.append("[status-drift] STATUS 표(id,status,pri)가 실제와 불일치 → --fix-status")
