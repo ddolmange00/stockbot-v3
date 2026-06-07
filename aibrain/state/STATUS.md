@@ -3,9 +3,10 @@
 > 사람이 읽는 대시보드. backlog 표는 SSOT 아님 = `aibrain_validate_state.py --fix-status`로 생성된 view.
 > 손으로 status 적지 말 것.
 
-현재: **T4 KR 미시구조 진행중**(AB-0002). 체결강도 신호 완료. 셰이크아웃(2026-06-08 월) 직전이라
-주문경로(T5/AB-0003)는 셰이크아웃 후로 연기 — read-only 신호(T4)·측정(T3) 우선. 다음 후보 =
-OBV divergence·NR7·gap-up·RS Rating(전부 read-only soft 태그·family 비움) 또는 T3 forward feed.
+현재: **T4 KR 미시구조 진행중**(AB-0002). 체결강도 + RS Rating(순수 cross-sectional) 완료.
+셰이크아웃(2026-06-08 월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후로 연기 — read-only 우선.
+다음 후보 = RS Rating provider/enrich vote 배선(sector_rs 선례) · gap-up continuation · OFI/dual-buy(KIS).
+⛔ NR7 제외 확정(V2 저자 폐기·3년 백테스트 FAIL). OBV도 포팅 전 V2 deprecation note 확인 필수.
 
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
@@ -13,6 +14,7 @@ OBV divergence·NR7·gap-up·RS Rating(전부 read-only soft 태그·family 비�
 - **T3a triple_barrier**(first-touch 라벨링, window-max 낙관 제거) — 커밋 `d61f105`.
 - **T3b backtest 코어**(label_signal/run_backtest, net-of-cost 집계, 3 프리미티브 결합) — 커밋 `5b95aae`.
 - **T4a 체결강도**(분봉 매수강도 soft 태그 EXEC_STRONG_BUY/SELL, measure-then-weight) — 커밋 `06385d2`.
+- **T4b RS Rating**(IBD 1-99 per-stock cross-sectional momentum 순수, sector_rs 동형) — 커밋 `c21893a`.
 - **T-env Discord 채널 ID**(GUILD/SCAN/ALERT → discord.env, gitignore·0600·boot guard PASS) — AB-0007 env부분.
 
 ## backlog 요약
