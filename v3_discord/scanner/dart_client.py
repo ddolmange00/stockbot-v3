@@ -1,0 +1,180 @@
+"""DART OpenAPI 클라이언트 — corp_code 매핑 + 공시검색 (T6 부정공시 데이터경로).
+
+DART는 단일 public API(https://opendart.fss.or.kr/api, crtfc_key 인증). V2 dart_api 구조 포팅:
+- corpCode.xml ZIP(전 회사 stock_code↔corp_code 매핑) → 1회 다운로드+캐시.
+- list.json(공시검색, corp_code+기간) → 최근 공시 표제(report_nm)+접수일(rcept_dt).
+공시 표제는 `dart_disclosure.classify_disclosure`(severity 분류)로 부정공시 판정.
+
+순수 파서(stdlib zipfile/ElementTree·외부의존0) + thin fetch(httpx client·get_fn 주입=무네트워크 테스트).
+키=discord.env DART_API_KEY(분석키, KIS-scope 아님). 라이브 검증=probe.
+"""
+from __future__ import annotations
+
+import io
+import xml.etree.ElementTree as ET
+import zipfile
+from collections.abc import Callable
+
+from v3_discord.scanner.dart_disclosure import (
+    DartSeverityParams,
+    DisclosureAssessment,
+    DisclosureRecord,
+    assess_recent_disclosures,
+)
+
+_BASE_URL = "https://opendart.fss.or.kr/api"
+_CORPCODE_URL = f"{_BASE_URL}/corpCode.xml"
+_LIST_URL = f"{_BASE_URL}/list.json"
+
+# DART list.json status: "000"=정상, "013"=조회 데이터 없음. 그 외는 전부 오류
+# (010/011 키오류·020 한도초과·100 부적절값·800 점검·900 미정의). 오류를 "공시 없음"으로
+# 중화하면 hard-filter가 fail-OPEN(=토xxx 종목 미차단)이 되므로 오류는 raise→provider None(omit).
+_STATUS_OK = "000"
+_STATUS_NO_DATA = "013"
+_RCEPT_DT_LEN = 8   # YYYYMMDD
+
+
+class DartApiError(Exception):
+    """DART API 오류 status(키/한도/서버오류). '데이터 없음'(013)과 구분 — 오류는 omit(None)."""
+
+
+def _valid_rcept_dt(raw: object) -> str:
+    """rcept_dt → 8자리 YYYYMMDD만 통과, 그 외(형식위반/garbage) → "" (불명).
+
+    날짜 불명을 빈 문자열로 명시화 = 하류 recency 게이트가 garbage 날짜를 '최근'으로 오인하지 않게."""
+    s = str(raw or "").strip()
+    return s if (len(s) == _RCEPT_DT_LEN and s.isdigit()) else ""
+
+
+def parse_corp_code_zip(zip_bytes: bytes) -> dict[str, str]:
+    """corpCode.xml ZIP → {stock_code(6자리): corp_code(8자리)}. 비상장(stock_code 빈) 제외.
+
+    손상/빈 ZIP → {}(honest, fail-soft). V2 _parse_corp_code_xml 동형(`<list>` 항목).
+    DART ZIP은 정확히 CORPCODE.xml 1개 → basename 대소문자 무관 정확매칭(부가 엔트리 오선택 방지)."""
+    out: dict[str, str] = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            names = zf.namelist()
+            target = next(
+                (n for n in names if n.rsplit("/", 1)[-1].lower() == "corpcode.xml"), None
+            )
+            if target is None:   # 정확 CORPCODE.xml 부재 → 첫 .xml fallback(여전히 fail-soft)
+                target = next((n for n in names if n.lower().endswith(".xml")), None)
+            if target is None:
+                return out
+            xml_data = zf.read(target)
+        root = ET.fromstring(xml_data)
+    except (zipfile.BadZipFile, ET.ParseError, OSError, KeyError, ValueError):
+        return out
+    for item in root.findall("list"):
+        stock = (item.findtext("stock_code") or "").strip()
+        corp = (item.findtext("corp_code") or "").strip()
+        if stock and corp:   # stock_code 있는 상장사만(DART stock_code=6자리 ticker, leading-zero 보존)
+            out[stock] = corp
+    return out
+
+
+def parse_disclosure_list(payload: dict) -> list[DisclosureRecord]:
+    """list.json 응답 → [DisclosureRecord].
+
+    status 계약(원칙 A): "000"=정상(list 파싱), "013"=조회 데이터 없음(→[] = 진짜 공시 없음=clean),
+    그 외/비dict/status 부재 → DartApiError raise(오류를 'clean'으로 중화 금지 = hard-filter fail-OPEN 방지).
+    provider/fetch 호출부가 catch→None(omit). rcept_dt는 8자리 YYYYMMDD만 통과(garbage→"")."""
+    if not isinstance(payload, dict):
+        raise DartApiError("DART payload is not a dict")
+    status = payload.get("status")
+    if status == _STATUS_NO_DATA:
+        return []   # 조회 데이터 없음 = 이 기간 공시 없음(정상, clean)
+    if status != _STATUS_OK:
+        raise DartApiError(f"DART status={status}")   # 오류 → 불명(omit), 'clean' 아님
+    # status=000은 DART 계약상 정상 응답이고 list를 반드시 포함(데이터 없음은 013). 따라서 000인데
+    # list 키 부재/비list 타입 = malformed success → 'clean'으로 중화하면 fail-OPEN → raise(omit).
+    # (빈 list []는 유효 타입 → 정상 clean으로 통과.)
+    items = payload.get("list")
+    if not isinstance(items, list):
+        raise DartApiError("DART status=000 but 'list' missing/invalid")
+    out: list[DisclosureRecord] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        nm = str(it.get("report_nm") or "").strip()
+        if nm:
+            out.append(DisclosureRecord(report_nm=nm, rcept_dt=_valid_rcept_dt(it.get("rcept_dt"))))
+    return out
+
+
+def fetch_corp_code_map(
+    get_bytes: Callable[[str, dict[str, str]], bytes], api_key: str
+) -> dict[str, str]:
+    """corpCode.xml ZIP 다운로드 → {stock_code: corp_code}. get_bytes(url, params)→ZIP bytes 주입."""
+    return parse_corp_code_zip(get_bytes(_CORPCODE_URL, {"crtfc_key": api_key}))
+
+
+def fetch_disclosure_list(
+    get_json: Callable[[str, dict[str, str]], dict],
+    api_key: str,
+    corp_code: str,
+    bgn_de: str,
+    end_de: str,
+) -> list[DisclosureRecord]:
+    """list.json 공시검색(corp_code, 기간 YYYYMMDD) → [DisclosureRecord]. get_json(url,params)→dict 주입."""
+    payload = get_json(_LIST_URL, {
+        "crtfc_key": api_key, "corp_code": corp_code,
+        "bgn_de": bgn_de, "end_de": end_de, "page_count": "100",
+    })
+    return parse_disclosure_list(payload)
+
+
+class DartDisclosureProvider:
+    """ticker → 최근 공시 부정성 판정(DisclosureAssessment). corp_code 맵 1회 캐시(전 회사).
+
+    get_bytes/get_json 주입(httpx 바인딩=라이브, fixture=테스트). 매핑/조회 실패 → None(fail-soft).
+
+    **수명 계약(Codex)**: provider는 scan-run 단위로 생성·폐기(build_*_provider 패턴). bounded retry/cap도
+    그 한 run 내에서만 유효 — cap 소진 후 {} 고정은 '이번 run에서 DART 죽음'을 의미하고, 다음 run은 fresh
+    provider로 재시작. 장기 상주 재사용 금지(그러면 cap 소진이 영구화)."""
+
+    # 빈/실패 corp_map은 영구 캐시 금지(Codex MAJOR): 일시 다운로드 실패 한 번이 provider 수명 내내
+    # DART를 조용히 죽이는 것 방지. 유효 DART corp_map은 상장사 수천 개 → empty=실패로 취급, 재시도.
+    # 단 영구 outage에 종목마다 수MB ZIP 재다운로드하지 않도록 시도 횟수 cap(소진 후 {} 고정).
+    _MAX_MAP_ATTEMPTS = 3
+
+    def __init__(
+        self,
+        api_key: str,
+        get_bytes: Callable[[str, dict[str, str]], bytes],
+        get_json: Callable[[str, dict[str, str]], dict],
+        *,
+        params: DartSeverityParams | None = None,
+    ) -> None:
+        self._key = api_key
+        self._get_bytes = get_bytes
+        self._get_json = get_json
+        self._params = params or DartSeverityParams()
+        self._corp_map: dict[str, str] | None = None   # 비어있지 않은 성공 맵만 캐시
+        self._map_attempts = 0
+
+    def _ensure_map(self) -> dict[str, str]:
+        if self._corp_map is not None:   # 성공(non-empty) 또는 시도소진({}) 고정
+            return self._corp_map
+        while self._map_attempts < self._MAX_MAP_ATTEMPTS:
+            self._map_attempts += 1
+            try:
+                m = fetch_corp_code_map(self._get_bytes, self._key)
+            except Exception:
+                m = {}   # fail-soft: 네트워크/파싱 실패
+            if m:                     # 유효 맵 → 캐시 확정
+                self._corp_map = m
+                return m
+        self._corp_map = {}           # 시도 소진 → {} 고정(더는 재다운로드 안 함)
+        return self._corp_map
+
+    def get_assessment(self, symbol: str, *, bgn_de: str, end_de: str) -> DisclosureAssessment | None:
+        corp = self._ensure_map().get(symbol)
+        if not corp:
+            return None   # 매핑 실패/비상장 → omit(honest)
+        try:
+            recs = fetch_disclosure_list(self._get_json, self._key, corp, bgn_de, end_de)
+        except Exception:
+            return None   # 조회 실패 → fail-soft
+        return assess_recent_disclosures(recs, self._params, as_of=end_de)

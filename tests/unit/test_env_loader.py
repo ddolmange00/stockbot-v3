@@ -72,6 +72,90 @@ class TestLoadEnv:
         s = load_env(p)
         assert s.get("URL") == "https://host:9443/path?a=b"
 
+    def test_quoted_value_with_inline_comment(self, tmp_path):
+        # V2-ported analyst keys carry an inline comment after the quoted value.
+        p = _write_env(tmp_path, ['DART_API_KEY="abcdef0123"  # 발급키(40자리)'])
+        s = load_env(p)
+        assert s.get("DART_API_KEY") == "abcdef0123"
+
+    def test_unquoted_value_with_inline_comment(self, tmp_path):
+        p = _write_env(tmp_path, ["BOK_API_KEY=ZZZ999  # 한국은행 키"])
+        s = load_env(p)
+        assert s.get("BOK_API_KEY") == "ZZZ999"
+
+    def test_hash_inside_quotes_preserved(self, tmp_path):
+        # '#' inside quotes is part of the value, not a comment.
+        p = _write_env(tmp_path, ['PW="a#b#c"'])
+        s = load_env(p)
+        assert s.get("PW") == "a#b#c"
+
+    def test_hash_without_space_is_not_comment(self, tmp_path):
+        # No preceding whitespace → '#' stays (secrets may contain '#').
+        p = _write_env(tmp_path, ["TOKEN=abc#def"])
+        s = load_env(p)
+        assert s.get("TOKEN") == "abc#def"
+
+    def test_url_fragment_hash_preserved(self, tmp_path):
+        p = _write_env(tmp_path, ["URL=https://host/path#frag"])
+        s = load_env(p)
+        assert s.get("URL") == "https://host/path#frag"
+
+    def test_unmatched_opening_quote_raises(self, tmp_path):
+        # malformed value must fail loud, not silently recover (boot-guard input)
+        p = _write_env(tmp_path, ['ENABLE_TRADING="true  # x'])
+        with pytest.raises(EnvLoadError, match="unmatched opening quote"):
+            load_env(p)
+
+    def test_text_after_closing_quote_raises(self, tmp_path):
+        p = _write_env(tmp_path, ['KEY="a"b"'])
+        with pytest.raises(EnvLoadError, match="after closing quote"):
+            load_env(p)
+
+    def test_hash_flush_against_close_quote_raises(self, tmp_path):
+        # '#' must be whitespace-introduced to be a comment, even after a quote
+        p = _write_env(tmp_path, ['KEY="a"#x'])
+        with pytest.raises(EnvLoadError, match="after closing quote"):
+            load_env(p)
+
+    def test_garbage_after_quote_space_raises(self, tmp_path):
+        p = _write_env(tmp_path, ['KEY="a" garbage'])
+        with pytest.raises(EnvLoadError, match="after closing quote"):
+            load_env(p)
+
+    def test_missing_equals_error_does_not_echo_line(self, tmp_path):
+        # a malformed line could look like a secret; error must not echo it
+        p = _write_env(tmp_path, ["SECRETLOOKINGLINE"])
+        with pytest.raises(EnvLoadError) as ei:
+            load_env(p)
+        assert "SECRETLOOKINGLINE" not in str(ei.value)
+        assert "missing '='" in str(ei.value)
+
+    def test_recognized_true_false(self, tmp_path):
+        p = _write_env(tmp_path, ["A=true", "B=false", "C=ON", "D=0"])
+        s = load_env(p)
+        assert s.get_bool("A") is True
+        assert s.get_bool("B") is False
+        assert s.get_bool("C") is True
+        assert s.get_bool("D") is False
+
+    def test_absent_or_empty_uses_default(self, tmp_path):
+        p = _write_env(tmp_path, ["E="])
+        s = load_env(p)
+        assert s.get_bool("E", default=True) is True       # empty → default
+        assert s.get_bool("MISSING", default=False) is False
+
+    def test_unrecognized_bool_fails_closed(self, tmp_path):
+        # a typo'd ENABLE_TRADING must NOT silently become False
+        p = _write_env(tmp_path, ["ENABLE_TRADING=ture"])
+        s = load_env(p)
+        with pytest.raises(EnvLoadError, match="must be a boolean"):
+            s.get_bool("ENABLE_TRADING")
+
+    def test_inline_comment_bool_still_true(self, tmp_path):
+        p = _write_env(tmp_path, ["ENABLE_TRADING=true  # turn on"])
+        s = load_env(p)
+        assert s.get_bool("ENABLE_TRADING") is True
+
     def test_require_present(self, tmp_path):
         p = _write_env(tmp_path, ["TOKEN=secret"])
         s = load_env(p)

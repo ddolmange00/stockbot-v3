@@ -18,9 +18,15 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 # 부정 공시를 **중화**하는 KR 공시명 polarity 역전어(Codex MAJOR): "거래정지 해제"(halt LIFTED=호재)가
-# "거래정지" 부분매칭으로 hard-block되는 false-positive 방지. 해제/해소/철회/취소/거래재개/정정 포함 시
+# "거래정지" 부분매칭으로 hard-block되는 false-positive 방지. 해제/해소/철회/취소/거래재개 포함 시
 # 음수 severity → neutral(하드필터의 잘못된 배제 회피 = 안전 방향, scanner는 high-recall).
-_REVERSAL_TERMS: tuple[str, ...] = ("해제", "해소", "철회", "취소", "거래재개", "정정")
+#
+# ⚠️ "정정"(correction)은 역전어가 **아니다**(Codex 2차, 2026-06-08): "[기재정정]주요사항보고서(횡령ㆍ배임
+# 혐의발생)"처럼 부정 사건의 정정공시는 사건 자체를 되돌리지 않는다(정정=수치/오기 수정). 진입 hard-filter는
+# 정정 여부와 무관하게 살아있는 상폐/횡령/거래정지를 차단해야 한다. V2가 정정에 reactive-cancel 했던 것은
+# **보유 청산** 뉘앙스라 진입 필터로 그대로 옮기면 범주 오류. 실제 반전("정정 ... 거래정지 해제")은 "해제"/
+# "거래재개"가 이미 중화한다.
+_REVERSAL_TERMS: tuple[str, ...] = ("해제", "해소", "철회", "취소", "거래재개")
 
 # (category, severity, [keywords]). severity 최소값(가장 부정)이 primary. 학술 backing은 docstring.
 # V2 _DART_SEVERITY_CATEGORIES 1:1 — DART 공시 표제 규칙 기반(stable, 검증 production 매칭).

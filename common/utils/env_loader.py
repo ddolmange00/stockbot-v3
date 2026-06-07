@@ -12,11 +12,58 @@ Boot guards:
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 
 class EnvLoadError(RuntimeError):
     pass
+
+
+# An inline comment in an unquoted value = whitespace followed by '#' (dotenv
+# convention; V2 used python-dotenv, so its env files carry inline comments).
+# A '#' with no preceding whitespace (e.g. inside a token) is NOT a comment.
+_INLINE_COMMENT = re.compile(r"\s#")
+
+# Recognized boolean tokens (case-insensitive). A present-but-unrecognized value
+# is a fail-closed error, not a silent False — the trading firewall reads bools.
+_TRUE_TOKENS = frozenset({"1", "TRUE", "YES", "ON"})
+_FALSE_TOKENS = frozenset({"0", "FALSE", "NO", "OFF"})
+
+
+def _parse_env_value(raw_val: str) -> str:
+    """Parse the right-hand side of a KEY=VALUE env line. Raises ValueError on a
+    malformed value (caller adds line context; the value itself is NOT echoed).
+
+    - Surrounding single/double quotes → value is taken verbatim from inside the
+      matching quote pair; only whitespace or an inline comment may follow the
+      close quote (anything else is malformed → ValueError). A '#' inside the
+      quotes is preserved. An unmatched opening quote → ValueError (fail loud, do
+      NOT silently recover a corrupted value the boot guard then misreads).
+    - Unquoted → a trailing inline comment (whitespace + '#') is stripped; a '#'
+      with no preceding whitespace stays (secrets may legitimately contain '#').
+
+    Matches python-dotenv behaviour so keys ported from V2 (DART/BOK/NEWS/FRED
+    carry inline comments) parse correctly.
+    """
+    raw_val = raw_val.strip()
+    if raw_val and raw_val[0] in ('"', "'"):
+        quote = raw_val[0]
+        close = raw_val.find(quote, 1)
+        if close == -1:
+            raise ValueError("unmatched opening quote in value")
+        suffix = raw_val[close + 1 :]
+        stripped_suffix = suffix.strip()
+        # after the close quote, only whitespace or a whitespace-introduced inline
+        # comment may follow (consistent with the unquoted ' #' rule); '#' flush
+        # against the quote or any other trailing text is malformed.
+        if stripped_suffix and not (suffix[0].isspace() and stripped_suffix.startswith("#")):
+            raise ValueError("unexpected text after closing quote")
+        return raw_val[1:close]   # inside matching quotes, verbatim
+    m = _INLINE_COMMENT.search(raw_val)
+    if m is not None:
+        raw_val = raw_val[: m.start()]
+    return raw_val.strip()
 
 
 class BootGuardError(RuntimeError):
@@ -46,7 +93,7 @@ class Settings:
         try:
             return int(raw)
         except ValueError as exc:
-            raise EnvLoadError(f"{key} must be int, got {raw!r}") from exc
+            raise EnvLoadError(f"{key} must be int") from exc   # no value echo
 
     def get_float(self, key: str, default: float) -> float:
         raw = self._values.get(key)
@@ -55,13 +102,23 @@ class Settings:
         try:
             return float(raw)
         except ValueError as exc:
-            raise EnvLoadError(f"{key} must be float, got {raw!r}") from exc
+            raise EnvLoadError(f"{key} must be float") from exc   # no value echo
 
     def get_bool(self, key: str, default: bool = False) -> bool:
         raw = self._values.get(key)
         if raw is None:
             return default
-        return raw.strip().upper() in ("1", "TRUE", "YES", "ON")
+        token = raw.strip().upper()
+        if token == "":
+            return default
+        if token in _TRUE_TOKENS:
+            return True
+        if token in _FALSE_TOKENS:
+            return False
+        # Present but unrecognized → fail closed (do NOT silently treat a typo'd
+        # ENABLE_TRADING as False and defeat the boot guard). Value not echoed
+        # (uniform "never print an env value" rule).
+        raise EnvLoadError(f"{key} must be a boolean (true/false)")
 
     def has(self, key: str) -> bool:
         return key in self._values
@@ -93,16 +150,16 @@ def load_env(env_file: str | Path) -> Settings:
             if not stripped or stripped.startswith("#"):
                 continue
             if "=" not in stripped:
-                raise EnvLoadError(f"{path}:{lineno}: missing '=' in {stripped!r}")
+                raise EnvLoadError(f"{path}:{lineno}: missing '='")   # no value echo
             key, _, raw_val = stripped.partition("=")
             key = key.strip()
-            raw_val = raw_val.strip()
-            # strip matching surrounding quotes
-            if len(raw_val) >= 2 and raw_val[0] in ('"', "'") and raw_val[0] == raw_val[-1]:
-                raw_val = raw_val[1:-1]
             if not key:
                 raise EnvLoadError(f"{path}:{lineno}: empty key")
-            values[key] = raw_val
+            try:
+                values[key] = _parse_env_value(raw_val)
+            except ValueError as exc:
+                # line context only — never echo the (possibly secret) value
+                raise EnvLoadError(f"{path}:{lineno}: {exc}") from exc
 
     return Settings(values, source=str(path))
 

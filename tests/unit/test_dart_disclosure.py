@@ -114,9 +114,21 @@ def test_delisting_reason_resolved_not_blocked():
     assert c.reversed_polarity is True
 
 
-def test_correction_disclosure_not_blocked():
-    # 정정(correction) of a negative → not auto-hard-blocked (V2 reactive cancelled on 정정).
-    c = classify_disclosure("(정정)감사의견 거절 정정공시")
+def test_correction_of_genuine_negative_still_blocks():
+    # 정정(correction) of a negative is NOT a reversal (Codex 2nd round 2026-06-08):
+    # amending an embezzlement/audit-rejection filing does not undo the event. An entry
+    # hard-filter must still block. (V2's reactive cancel-on-정정 was an *exit* nuance.)
+    c = classify_disclosure("(정정)감사의견 거절")
+    assert c.block_entry is True
+    assert c.reversed_polarity is False
+    assert c.category == "audit_rejection"
+
+
+def test_correction_of_a_reversal_still_neutralized():
+    # A genuine reversal is still neutralized even when filed as a correction, because the
+    # actual reversal term ("해제"/"거래재개") — not "정정" — carries the polarity flip.
+    c = classify_disclosure("(정정)매매거래정지 해제 안내")
+    assert c.reversed_polarity is True
     assert c.block_entry is False
 
 
