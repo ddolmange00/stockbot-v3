@@ -19,6 +19,18 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from v3_discord.scanner.broker_flow import (
+    BrokerFlowParams,
+    BrokerFlowSignal,
+    BrokerMemberSnapshot,
+    compute_broker_flow_signal,
+)
+from v3_discord.scanner.credit_balance import (
+    CreditBalanceDay,
+    CreditBalanceParams,
+    CreditBalanceSignal,
+    compute_credit_balance_signal,
+)
 from v3_discord.scanner.dart_disclosure import DisclosureAssessment
 from v3_discord.scanner.execution_strength import (
     ExecutionStrengthParams,
@@ -84,6 +96,8 @@ TAG_DISCLOSURE_BLOCK_RISK = "DISCLOSURE_BLOCK_RISK"   # DART 차단등급 부정
 TAG_DISCLOSURE_WARN_RISK = "DISCLOSURE_WARN_RISK"     # DART 경고등급 부정공시(감자/유상증자)
 TAG_OBI_BID_HEAVY = "OBI_BID_HEAVY"   # 호가 큐 임밸런스 매수 우위(bid-heavy, OBI ≥ +threshold)
 TAG_OBI_ASK_HEAVY = "OBI_ASK_HEAVY"   # 호가 큐 임밸런스 매도 우위(ask-heavy, OBI ≤ -threshold)
+TAG_CREDIT_BALANCE_DROP = "CREDIT_BALANCE_DROP"   # 신용잔고 급감(forced-deleveraging 압력 해소, contrarian)
+TAG_FOREIGN_BROKER_NET_BUY = "FOREIGN_BROKER_NET_BUY"   # 거래원 외국계 순매수 우위(foreign accumulation)
 
 
 @runtime_checkable
@@ -614,4 +628,109 @@ def enrich_obi(
     if snapshot is None:
         return []
     v = obi_vote(compute_obi(snapshot, params))
+    return [v] if v is not None else []
+
+
+@runtime_checkable
+class CreditBalanceProvider(Protocol):
+    """종목별 일별 신용잔고(CreditBalanceDay) 시계열 seam. 라이브=KisCreditBalanceProvider(FHPST04760000).
+
+    신용잔고는 daily cadence → daily profile(PREMARKET/CLOSE)에서만 주입 권장(intraday 재조회
+    무의미). get_credit_balances는 오름차순(오래된→최신) 시계열 또는 None(조회불가/부족, fail-soft)."""
+
+    def get_credit_balances(
+        self, symbol: str, trading_date: str
+    ) -> Sequence[CreditBalanceDay] | None:
+        ...
+
+
+def credit_balance_vote(signal: CreditBalanceSignal) -> SpecialistVote | None:
+    """신용잔고 신호 → SpecialistVote 태그. 급감(qualifies) 아니면 None(omit, data-honest).
+
+    급감 = forced-deleveraging 압력 해소(contrarian/clearing). soft 태그(hard gate 아님) —
+    가격강세(양봉) 결합은 상위 scout 가 OHLCV 와 합성. family_scores 비움 = 랭킹 무영향
+    (측정 후 가중, V3 ⑤)."""
+    if not signal.qualifies:
+        return None
+    return SpecialistVote(
+        engine_name="credit_balance",
+        family_scores={},
+        votes=[TAG_CREDIT_BALANCE_DROP],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_credit_balance(
+    symbol: str,
+    trading_date: str,
+    *,
+    credit_provider: CreditBalanceProvider | None = None,
+    credit_params: CreditBalanceParams | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 신용잔고 급감 soft 태그를 부착.
+
+    provider 미주입 → omit(data-honest). 시계열 None(조회불가/부족) → omit. family_scores 비어
+    랭킹 무영향. 신용잔고는 daily-cadence라 daily profile에서만 주입(per-symbol 1콜, scout 통과분만).
+    """
+    if credit_provider is None:
+        return []
+    days = credit_provider.get_credit_balances(symbol, trading_date)
+    if not days:
+        return []
+    v = credit_balance_vote(compute_credit_balance_signal(days, credit_params))
+    return [v] if v is not None else []
+
+
+@runtime_checkable
+class BrokerFlowProvider(Protocol):
+    """종목별 거래원(회원사) 외국계 snapshot(BrokerMemberSnapshot) seam. 라이브=KisBrokerFlowProvider.
+
+    KIS inquire-member(FHKST01010600)는 한 시점 스냅샷(시계열 페이지네이션 없음). 거래원 누적은
+    장중 갱신되는 intraday-ish 신호 → INTRADAY_HOT profile에서 주입(daily profile은 마감 스냅샷).
+    get_broker_snapshot은 스냅샷 또는 None(조회불가/손상, fail-soft)."""
+
+    name: str
+    capabilities: frozenset[str]
+
+    def get_broker_snapshot(self, symbol: str) -> BrokerMemberSnapshot | None:
+        ...
+
+
+def broker_flow_vote(signal: BrokerFlowSignal) -> SpecialistVote | None:
+    """거래원 외국계 우위 신호 → SpecialistVote 태그. 우위(qualifies) 아니면 None(omit).
+
+    외국계 매수 회원사 ≥ params 개 AND 외국계 순매수(net>0) = foreign accumulation
+    (Choi-Lee-Lee 2008). soft 태그(hard gate 아님). family_scores 비움 = 랭킹 무영향
+    (측정 후 가중, V3 ⑤). 가격강세(양봉) 결합은 상위 scout 가 합성."""
+    if not signal.qualifies:
+        return None
+    return SpecialistVote(
+        engine_name="broker_flow",
+        family_scores={},
+        votes=[TAG_FOREIGN_BROKER_NET_BUY],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_broker_flow(
+    symbol: str,
+    *,
+    broker_provider: BrokerFlowProvider | None = None,
+    broker_params: BrokerFlowParams | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 거래원 외국계 순매수 우위 soft 태그를 부착.
+
+    provider 미주입 → omit(data-honest). 스냅샷 None(조회불가/손상)/우위없음 → omit. family_scores
+    비어 랭킹 무영향. 호출은 scout 통과분(상위)에만 = universe 규모 fetch 회피(per-symbol 1콜).
+    """
+    if broker_provider is None:
+        return []
+    snapshot = broker_provider.get_broker_snapshot(symbol)  # 1콜만(fetch 1회)
+    v = broker_flow_vote(compute_broker_flow_signal(snapshot, broker_params))
     return [v] if v is not None else []

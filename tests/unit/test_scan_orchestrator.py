@@ -313,6 +313,92 @@ def test_supply_enrichment_does_not_change_rank_score(tmp_path: Path):
     score1 = read_json(rep1.path)["candidates"][0]["context_score"]
     assert score1 == score0  # 태그는 랭킹 점수에 무영향
 
+
+# === 신용잔고/거래원 외국계 enrichment (V2 포팅, engine_votes 태그, 랭킹 무영향) ===
+
+class _FakeCreditProvider:
+    def __init__(self, days):
+        self._days = days
+
+    def get_credit_balances(self, symbol: str, trading_date: str):
+        return self._days
+
+
+class _FakeBrokerProvider:
+    name = "fake_broker"
+    capabilities = frozenset({"broker_flow"})
+
+    def __init__(self, snapshot):
+        self._s = snapshot
+
+    def get_broker_snapshot(self, symbol: str):
+        return self._s
+
+
+def test_credit_provider_threads_tag_to_candidate(tmp_path: Path):
+    """credit_provider 주입 + 급감 시계열 → engine_votes에 CREDIT_BALANCE_DROP 태그."""
+    from v3_discord.scanner.credit_balance import CreditBalanceDay
+
+    days = [CreditBalanceDay("20260531", 100.0), CreditBalanceDay("20260601", 90.0)]
+    rep = run_scan(FakeProvider({"BIG": _bar("BIG")}), "KR", "INTRADAY", TDATE, tmp_path,
+                   credit_provider=_FakeCreditProvider(days))
+    data = read_json(rep.path)
+    assert "CREDIT_BALANCE_DROP" in data["candidates"][0]["engine_votes"]
+
+
+def test_no_credit_provider_omits_credit_tag(tmp_path: Path):
+    """credit_provider 미주입 → CREDIT_BALANCE_DROP 태그 없음(data-honest)."""
+    rep = run_scan(FakeProvider({"BIG": _bar("BIG")}), "KR", "INTRADAY", TDATE, tmp_path)
+    data = read_json(rep.path)
+    assert "CREDIT_BALANCE_DROP" not in data["candidates"][0]["engine_votes"]
+
+
+def test_broker_provider_threads_tag_to_candidate(tmp_path: Path):
+    """broker_provider 주입 + 외국계 순매수 우위 → engine_votes에 FOREIGN_BROKER_NET_BUY 태그."""
+    from v3_discord.scanner.broker_flow import BrokerMember, BrokerMemberSnapshot
+
+    snap = BrokerMemberSnapshot(
+        members=(
+            BrokerMember(name="UBS", buy_qty=3000.0, is_foreign=True),
+            BrokerMember(name="모간", buy_qty=2000.0, is_foreign=True),
+        ),
+        foreign_net_qty=5000.0,
+    )
+    rep = run_scan(FakeProvider({"BIG": _bar("BIG")}), "KR", "INTRADAY", TDATE, tmp_path,
+                   broker_provider=_FakeBrokerProvider(snap))
+    data = read_json(rep.path)
+    assert "FOREIGN_BROKER_NET_BUY" in data["candidates"][0]["engine_votes"]
+
+
+def test_no_broker_provider_omits_broker_tag(tmp_path: Path):
+    """broker_provider 미주입 → FOREIGN_BROKER_NET_BUY 태그 없음(data-honest)."""
+    rep = run_scan(FakeProvider({"BIG": _bar("BIG")}), "KR", "INTRADAY", TDATE, tmp_path)
+    data = read_json(rep.path)
+    assert "FOREIGN_BROKER_NET_BUY" not in data["candidates"][0]["engine_votes"]
+
+
+def test_credit_broker_enrichment_does_not_change_rank_score(tmp_path: Path):
+    """family_scores 비움 → context_score는 provider 유무와 무관(V3 ⑤ 측정 후 가중)."""
+    from v3_discord.scanner.broker_flow import BrokerMember, BrokerMemberSnapshot
+    from v3_discord.scanner.credit_balance import CreditBalanceDay
+
+    bars = {"BIG": _bar("BIG")}
+    rep0 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a")
+    score0 = read_json(rep0.path)["candidates"][0]["context_score"]
+    snap = BrokerMemberSnapshot(
+        members=(
+            BrokerMember(name="UBS", buy_qty=3000.0, is_foreign=True),
+            BrokerMember(name="모간", buy_qty=2000.0, is_foreign=True),
+        ),
+        foreign_net_qty=5000.0,
+    )
+    days = [CreditBalanceDay("20260531", 100.0), CreditBalanceDay("20260601", 90.0)]
+    rep1 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "b",
+                    credit_provider=_FakeCreditProvider(days),
+                    broker_provider=_FakeBrokerProvider(snap))
+    score1 = read_json(rep1.path)["candidates"][0]["context_score"]
+    assert score1 == score0  # 태그는 랭킹 점수에 무영향
+
 # -- daily-structure specialist threading (A-0) ------------------------------
 
 class FakeDailyHistoryProvider:

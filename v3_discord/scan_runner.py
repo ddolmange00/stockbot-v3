@@ -40,6 +40,8 @@ from common.utils.time_utils import (
 )
 from v3_discord.scanner.dart_client import DartDisclosureProvider
 from v3_discord.scanner.dart_disclosure import DisclosureAssessment
+from v3_discord.scanner.kis_broker_provider import KisBrokerFlowProvider
+from v3_discord.scanner.kis_credit_provider import KisCreditBalanceProvider
 from v3_discord.scanner.kis_fundamentals import KisFundamentalsProvider
 from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
 from v3_discord.scanner.kis_order_book_provider import KisOrderBookProvider
@@ -68,6 +70,8 @@ from v3_discord.scanner.scan_profile import (
 )
 from v3_discord.scanner.sector_rs import SectorRsLookup
 from v3_discord.scanner.signal_enrichment import (
+    BrokerFlowProvider,
+    CreditBalanceProvider,
     DisclosureProvider,
     FundamentalsProvider,
     IntradayBarsProvider,
@@ -246,6 +250,41 @@ def build_fundamentals_provider(settings: Settings) -> FundamentalsProvider | No
     return KisFundamentalsProvider(client)
 
 
+def build_credit_provider(settings: Settings) -> CreditBalanceProvider | None:
+    """라이브 KIS 신용잔고 provider(**daily profile 전용** — 신용잔고는 daily cadence).
+
+    discord.env read-only KIS 키로 quote client 조립 → KisCreditBalanceProvider(거래일 캐시·fail-soft).
+    자격증명 부재 → None(omit, KisConfigError soft 처리: 신용잔고는 보조 신호라 스캔 중단 금지).
+    probe(daily-credit-balance FHPST04760000)로 응답 필드 라이브 검증 완료(원칙 A)."""
+    try:
+        client = build_quote_client(settings)
+    except KisConfigError:
+        log.warning("credit_balance: KIS quote 키 부재 — 신용잔고 급감 태그 omit")
+        return None
+    return KisCreditBalanceProvider(client)
+
+
+def build_broker_provider(
+    settings: Settings,
+    *,
+    client: KisReadOnlyClient | None = None,
+) -> KisBrokerFlowProvider:
+    """라이브 KIS 거래원(회원사) provider(**INTRADAY_HOT 전용** — 회원사 누적은 장중 갱신).
+
+    거래원 외국계 우위는 intraday-ish 스냅샷(회원사 누적 장중 갱신) → 분봉/OBI와 같은 INTRADAY_HOT
+    게이트에서만 조립(장전/장후 마감 스냅샷은 거래원 흐름 측정 의미 약함). 외국계 순매수는 보조 soft
+    신호(family 비움)라 required_capabilities에 추가하지 않는다 — additive enrichment.
+
+    ``client`` 주입 시 그 read-only 클라이언트를 재사용한다(INTRADAY_HOT 정규 경로): 분봉 provider가
+    이미 auth-probed 클라이언트를 빌드하므로 같은 토큰을 재사용해 2차 토큰 발급·2차 auth probe 실패점을
+    제거한다(OBI build_order_book_provider와 동형, Codex MAJOR). 미주입(standalone) 시에만
+    build_quote_client로 자체 조립(자격증명 부재 → KisConfigError로 fail-loud, 원칙 D).
+    probe(inquire-member FHKST01010600)로 glob_*/seln_mbcr_glob_yn 필드 라이브 검증 완료(원칙 A)."""
+    if client is None:
+        client = build_quote_client(settings, probe_auth=True)
+    return KisBrokerFlowProvider(client)
+
+
 @dataclass(frozen=True)
 class _WindowedDisclosure:
     """DartDisclosureProvider를 (bgn,end) 윈도우 baked-in DisclosureProvider로 어댑트.
@@ -314,6 +353,8 @@ def run_scan_once(
     rs_rating_provider: RsRatingProvider | None = None,
     fundamentals_provider: FundamentalsProvider | None = None,
     disclosure_provider: DisclosureProvider | None = None,
+    credit_provider: CreditBalanceProvider | None = None,
+    broker_provider: BrokerFlowProvider | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -356,6 +397,8 @@ def run_scan_once(
         rs_rating_provider=rs_rating_provider,
         fundamentals_provider=fundamentals_provider,
         disclosure_provider=disclosure_provider,
+        credit_provider=credit_provider,
+        broker_provider=broker_provider,
     )
     log.info(
         "scan_runner_done",
@@ -486,6 +529,7 @@ def execute_live_scan(
 
     intraday_provider: IntradayBarsProvider | None = None
     order_book_provider: OrderBookProvider | None = None
+    broker_provider: BrokerFlowProvider | None = None
     scan_profile: str | None = None
     expires = 7.0  # legacy 기본(profile 미주입 시)
     if profile is not None:
@@ -513,6 +557,13 @@ def execute_live_scan(
                 settings, market, client=intraday_provider.client
             )
             available = available | order_book_provider.capabilities
+            # 거래원 외국계 우위(foreign accumulation): OBI와 동형으로 intraday 미시구조 신호라
+            # INTRADAY_HOT에서만 조립. 같은 auth-probed client를 재사용(2차 토큰 발급·실패점 제거).
+            # additive soft 신호(family 비움)라 required_capabilities에 추가하지 않는다.
+            broker_provider = build_broker_provider(
+                settings, client=intraday_provider.client
+            )
+            available = available | broker_provider.capabilities
         ensure_runnable(policy, available)
         scan_mode = policy.legacy_scan_mode
         scan_profile = str(policy.profile)
@@ -572,6 +623,15 @@ def execute_live_scan(
         else None
     )
 
+    # 신용잔고 급감(V2 kr_credit_balance_drop 포팅): 신용잔고는 daily-cadence라 펀더/공시와 동일하게
+    # **daily profile 명시 시만** 주입(INTRADAY 매회 재조회 무의미). per-symbol 1콜(scout 통과분).
+    # 키 부재→None→omit. legacy profile=None은 보수적 omit.
+    credit_provider = (
+        build_credit_provider(settings)
+        if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
+        else None
+    )
+
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
         report = run_scan_once(
@@ -597,6 +657,8 @@ def execute_live_scan(
             rs_rating_provider=rs_rating_provider,
             fundamentals_provider=fundamentals_provider,
             disclosure_provider=disclosure_provider,
+            credit_provider=credit_provider,
+            broker_provider=broker_provider,
         )
     else:
         # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
@@ -623,6 +685,8 @@ def execute_live_scan(
             rs_rating_provider=rs_rating_provider,
             fundamentals_provider=fundamentals_provider,
             disclosure_provider=disclosure_provider,
+            credit_provider=credit_provider,
+            broker_provider=broker_provider,
         )
 
     # Honesty back-stop to the assembly auth probe (Codex MAJOR): the probe confirms a token
@@ -663,6 +727,43 @@ def execute_live_scan(
                 "detail": (
                     "every order-book fetch errored post-probe (auth/endpoint outage) — "
                     "intraday_hot file has NO OBI tags despite being labeled scanned"
+                ),
+            },
+        )
+    # Same honesty back-stop for the 거래원 회원사 fetch (intraday-ish, INTRADAY_HOT): every fetch
+    # erroring post-probe means the inquire-member endpoint permission/outage killed the capability,
+    # not "all neutral" — surface loudly so a no-foreign-broker-tag file isn't read as "looked, none".
+    if broker_provider is not None and getattr(
+        broker_provider, "had_systemic_failure", False
+    ):
+        log.error(
+            "broker_flow_systemic_failure",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": scan_profile,
+                "broker_flow_failures": broker_provider.failure_summary,
+                "detail": (
+                    "every broker-member fetch errored post-probe (auth/endpoint outage) — "
+                    "intraday_hot file has NO foreign-broker tags despite being labeled scanned"
+                ),
+            },
+        )
+    # Same honesty back-stop for the daily 신용잔고 fetch (daily profile): every fetch erroring means
+    # the daily-credit-balance endpoint permission/outage killed the capability, not "all neutral".
+    if credit_provider is not None and getattr(
+        credit_provider, "had_systemic_failure", False
+    ):
+        log.error(
+            "credit_balance_systemic_failure",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": scan_profile,
+                "credit_balance_failures": credit_provider.failure_summary,
+                "detail": (
+                    "every credit-balance fetch errored (auth/endpoint outage) — "
+                    "file has NO credit-balance-drop tags despite being labeled scanned"
                 ),
             },
         )

@@ -46,6 +46,8 @@ from v3_discord.scanner.reject_tracker.models import (
 )
 from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
 from v3_discord.scanner.signal_enrichment import (
+    BrokerFlowProvider,
+    CreditBalanceProvider,
     DisclosureProvider,
     FundamentalsProvider,
     IntradayBarsProvider,
@@ -55,6 +57,8 @@ from v3_discord.scanner.signal_enrichment import (
     SectorRsProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
+    enrich_broker_flow,
+    enrich_credit_balance,
     enrich_disclosure,
     enrich_fundamentals,
     enrich_intraday,
@@ -152,6 +156,8 @@ def run_scan(
     rs_rating_provider: RsRatingProvider | None = None,
     fundamentals_provider: FundamentalsProvider | None = None,
     disclosure_provider: DisclosureProvider | None = None,
+    credit_provider: CreditBalanceProvider | None = None,
+    broker_provider: BrokerFlowProvider | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -217,9 +223,11 @@ def run_scan(
     # top-N cap gates both (the order book is 1 call/symbol — cheaper than minute pagination — but
     # still skips the long quota-reject tail). One cap set covers both intraday families.
     intraday_symbols: set[str] | None = None
-    if (intraday_provider is not None or order_book_provider is not None) and (
-        intraday_top_n is not None
-    ):
+    if (
+        intraday_provider is not None
+        or order_book_provider is not None
+        or broker_provider is not None
+    ) and (intraday_top_n is not None):
         ordered = sorted(scouts, key=lambda s: (-round(s.scout_score, 2), s.symbol))
         intraday_symbols = {s.symbol for s in ordered[:intraday_top_n]}
 
@@ -267,6 +275,11 @@ def run_scan(
                 intraday_symbols is None or sc.symbol in intraday_symbols
             ):
                 votes.extend(enrich_obi(sc.symbol, order_book_provider=order_book_provider))
+            # 거래원 외국계 우위(per-symbol 1콜, intraday-ish 스냅샷) — OBI와 같은 top-N cap을 공유.
+            if broker_provider is not None and (
+                intraday_symbols is None or sc.symbol in intraday_symbols
+            ):
+                votes.extend(enrich_broker_flow(sc.symbol, broker_provider=broker_provider))
             # sector RS = cross-sectional 룩업(provider가 스캔당 1회 map 계산, per-symbol fetch 없음)
             # → rate-limit 무관, 전 scout 통과분에 적용.
             if sector_rs_provider is not None:
@@ -281,6 +294,13 @@ def run_scan(
                 )
             if disclosure_provider is not None:
                 votes.extend(enrich_disclosure(sc.symbol, disclosure_provider=disclosure_provider))
+            # 신용잔고 급감(per-symbol 1콜, daily cadence) — daily history와 동형(rate-limit cap 무관).
+            if credit_provider is not None:
+                votes.extend(
+                    enrich_credit_balance(
+                        sc.symbol, trading_date, credit_provider=credit_provider
+                    )
+                )
         except Exception as exc:   # soft enrichment must never abort candidate production
             log.warning(
                 "soft_enrichment_failed",
