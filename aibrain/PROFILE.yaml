@@ -26,6 +26,11 @@ checks:
   lint: ".venv/bin/ruff check common/ v3_discord/ v3_trader/ dashboard/ tests/"
   import: ".venv/bin/python -c 'import common, v3_discord, v3_trader'"
 
+# RECORD 헬퍼 (LOOP ⑥ 기계화 — engine 불변, 여기서 가리킨다)
+record_helpers:
+  cursor_sync: "scripts/aibrain/sync_claude_cursor.py"   # STATUS → CLAUDE §1 미러 동기화(+--check 게이트)
+  cycle_record: "scripts/aibrain/record_cycle.py"        # backlog 상태전이 + JOURNAL 증거 + STATUS 재생성
+
 # 독립 2차 검증 (안전/위험/학습 영역에서 의무)
 secondary_review:
   available: true

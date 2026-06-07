@@ -37,3 +37,5 @@ lookahead / division-by-zero / NaN 날조 / KR 세션·거래일 / net-of-cost /
   `python3 scripts/aibrain/sync_claude_cursor.py` → CLAUDE.md §1 미러 자동 동기화 후 **함께 커밋**.
 - 커밋 전 `sync_claude_cursor.py --check` 통과(미러≠STATUS 면 exit≠0). `tests/unit/test_aibrain_state.py` 가 CI 게이트.
 - 신규 모듈은 `docs/module_map.md`(CLAUDE §3 슬림 포인터). CLAUDE.md 에 진행 상세 직접 적지 말 것.
+- backlog item done 전이는 `python3 scripts/aibrain/record_cycle.py --item AB-XXXX --pytest "<N passed>" [--commit <sha>]`
+  → JOURNAL 증거(AB-id+verified+clean pytest) 생성 + frontmatter + STATUS 재생성을 한 번에(done-evidence 계약 자동 충족).
