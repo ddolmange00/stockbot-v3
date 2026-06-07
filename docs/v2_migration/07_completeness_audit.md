@@ -34,6 +34,14 @@ V2 거래표면의 대부분은 이식됐고 US/과적합 모듈은 정당 기�
   - kr_afterhours_gap_up → `FHKST3010300`/`FHPST02300000`/`FHPST02320000`(시간외)
   - 분봉 dual-buy(intraday 수급, AB-0002 잔여).
   → 다음 세션: 각 TR을 read-only 키로 probe(rt_cd+필드 실측, 원칙 A)→가용분만 순수 신호+enrichment 이식.
+
+  **probe 실측 결과(2026-06-08, `ee8d3f5`·`934331a`)**:
+  - ✅ **이식 완료**: credit_balance(FHPST04760000, 신용잔고율 whol_loan_gvrt 실데이터)·
+    broker_flow(FHKST01010600, 외국계 glob_ntby_qty 실데이터). measure-then-weight soft 태그.
+  - ⏳ **장중 데이터 대기**: frgnmem_trend(FHKST644400C0)·vi_status(FHPST01390000) — TR rt_cd=0이나
+    애프터아워 output empty(orderbook처럼 장중 populate). 다음 장중 세션에 필드 probe→이식.
+  - ⛔ **non-viable**: 대량체결(FHPST190900C0)=V2 자체가 미구현 stub(주석만, 신호로직 없음)→이식대상
+    아님. 시간외(FHKST3010300/FHPST023*)=V2 자체가 500/404 기록=dead.
 - **backtest-feed-gated** (AB-0001 historical replay 선행): minute_backtest_harness·integrated_backtest·
   hypothesis_engine·paper_probation·daily_retrospect·swing_diagnostics·trial_registry (= V2 자가발전
   엔진, V3 aibrain T2가 의도된 대체이나 replay 루프 미구축).
