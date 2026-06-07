@@ -40,8 +40,11 @@ def decisive_upside(v: RejectVerdict) -> float | None:
 
 
 def _classify(up: float, dd: float, params: VerdictParams) -> Verdict:
-    if up >= params.missed_upside_pct:
+    if params.is_missed(up):  # net-of-cost (round_trip_cost_pct 차감) — 단일 소스
         return Verdict.MISSED_OPPORTUNITY
+    # GOOD_REJECT은 의도적으로 GROSS 기준(비용 무관): "안 올랐고 떨어졌다"는 판정이라 왕복비용이
+    # 의미 없다(잡았어야 할 upside가 아니라 안 잡길 잘한 downside). MISSED만 net = 잡았을 때 net
+    # 으로 충분했나. 둘 사이 NEUTRAL band는 비용만큼 살짝 넓어짐(정직: 5.1% gross는 net 미달).
     if up <= params.good_upside_pct and dd <= params.good_drawdown_pct:
         return Verdict.GOOD_REJECT
     return Verdict.NEUTRAL

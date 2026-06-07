@@ -35,7 +35,7 @@ def did_hit(v: RejectVerdict, params: VerdictParams) -> bool | None:
     up = decisive_upside(v)
     if up is None:
         return None
-    return up >= params.missed_upside_pct
+    return params.is_missed(up)  # net-of-cost 단일 소스(verdict._classify와 동일 기준)
 
 
 def compute_baseline(

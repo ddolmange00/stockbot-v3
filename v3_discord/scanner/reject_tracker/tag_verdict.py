@@ -31,6 +31,8 @@ from datetime import datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from common.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
+from common.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_ge
 from common.utils.atomic_json import read_json_or_none, write_json
 from common.utils.env_loader import DiscordEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
@@ -66,6 +68,10 @@ class TagStat:
     hits: int                  # of those, how many reached the upside threshold
     hit_rate: float
     lift: float | None         # hit_rate / overall_hit_rate (None if overall is 0/undefined)
+    # FDR: is the tag's over-performance vs baseline real, or a lucky cohort among ~15 tags?
+    p_value: float | None = None   # one-sided Binomial(n, overall_rate) P(X >= hits); None=incomputable
+    q_value: float | None = None   # BHY FDR-adjusted p (dependence-robust; tags co-fire on a candidate)
+    significant: bool = False      # q_value <= fdr_level → genuine positive-lift tag (weight candidate)
 
 
 @dataclass(frozen=True)
@@ -80,6 +86,8 @@ class TagReport:
     overall_hits: int
     overall_hit_rate: float | None  # hits / known (lift denominator; excludes unknown)
     per_tag: tuple[TagStat, ...]
+    fdr_method: str = "bhy"         # multiple-testing method applied to per-tag p-values
+    fdr_level: float = 0.10         # target FDR; a tag is `significant` iff q_value <= this
 
     def to_dict(self) -> dict:
         return {
@@ -92,8 +100,14 @@ class TagReport:
             "excluded_incomplete": self.excluded_incomplete,
             "overall_hits": self.overall_hits,
             "overall_hit_rate": self.overall_hit_rate,
+            "fdr_method": self.fdr_method,
+            "fdr_level": self.fdr_level,
             "per_tag": [
-                {"tag": t.tag, "n": t.n, "hits": t.hits, "hit_rate": t.hit_rate, "lift": t.lift}
+                {
+                    "tag": t.tag, "n": t.n, "hits": t.hits, "hit_rate": t.hit_rate,
+                    "lift": t.lift, "p_value": t.p_value, "q_value": t.q_value,
+                    "significant": t.significant,
+                }
                 for t in self.per_tag
             ],
         }
@@ -202,7 +216,7 @@ def run_tag_verdicts(
             if eod is None:
                 out.append((r, None))
                 continue
-            out.append((r, eod[0] >= params.missed_upside_pct))
+            out.append((r, params.is_missed(eod[0])))  # net-of-cost (reject verdict와 동일 기준)
     return out
 
 
@@ -224,10 +238,31 @@ def build_tag_report(
     pairs: Sequence[tuple[CandidateTagRecord, bool | None]],
     *,
     excluded_incomplete: int = 0,
+    fdr_method: str = "bhy",
+    fdr_level: float = 0.10,
 ) -> TagReport:
-    """(candidate, hit) pairs → per-tag hit-rate vs overall (lift). Unknown forward excluded from
-    rates (honest — not counted as hit or miss). ``excluded_incomplete`` = candidates dropped
-    upstream because their forward session wasn't closed (surfaced, not hidden)."""
+    """(candidate, hit) pairs → per-tag hit-rate vs overall (lift) + FDR significance.
+
+    Unknown forward excluded from rates (honest — not counted as hit or miss). ``excluded_incomplete``
+    = candidates dropped upstream because their forward session wasn't closed (surfaced, not hidden).
+
+    Each tag's lift is screened by a one-sided binomial test (H0: tag candidates hit at the pooled
+    ``overall_rate``) and FDR-controlled across all tags (BHY, dependence-robust — one candidate
+    fires many tags). ``significant`` = the lift survives multiple testing at ``fdr_level`` → the
+    only kind of tag that should ever earn ranking weight (§G). Raw lift alone would chase noise.
+
+    ⚠️ SCREENING-LEVEL, NOT CAUSAL PROOF (Codex review, two known limits):
+    1. Intra-cohort clustering — candidates on the same forward_date share a market regime, so they
+       are NOT independent Bernoulli trials. The binomial p-value can be anti-conservative if a tag
+       concentrates on strong-market days. BHY corrects test-to-test dependence, NOT within-test
+       day-clustering. The correct fix is a per-forward_date STRATIFIED test (CMH / stratified
+       permutation), which is only meaningful once many trading days accumulate — deferred to
+       calibration (00_MASTER_PLAN.md T1/T3 follow-up). Until then ``significant`` = "screening
+       flag", never "proven edge".
+    2. The pooled ``overall_rate`` H0 INCLUDES the tag's own candidates (plug-in/circular baseline);
+       for a positive-lift tag this raises the baseline → CONSERVATIVE (fewer false positives = the
+       safe direction for a weighting gate), so it is left as-is.
+    """
     known = [(r, h) for r, h in pairs if h is not None]
     overall_hits = sum(1 for _, h in known if h)
     overall_rate = (overall_hits / len(known)) if known else None
@@ -240,14 +275,48 @@ def build_tag_report(
             if h:
                 tag_hits[tag] += 1
 
+    # Stable tag order for FDR alignment (q-values map back by index).
+    tags_sorted = sorted(tag_n)
+    p_by_tag: dict[str, float | None] = {}
+    for tag in tags_sorted:
+        if overall_rate is None:
+            p_by_tag[tag] = None  # no baseline → no test
+        else:
+            # H0: hits ~ Binomial(n, overall_rate). One-sided P(X >= hits) = over-performance p.
+            p_by_tag[tag] = binomial_sf_ge(tag_hits[tag], tag_n[tag], overall_rate)
+
+    testable = [t for t in tags_sorted if p_by_tag[t] is not None]
+    q_by_tag: dict[str, float | None] = dict.fromkeys(tags_sorted)
+    sig_by_tag: dict[str, bool] = dict.fromkeys(tags_sorted, False)
+    if testable:
+        pvals = [p_by_tag[t] for t in testable]
+        if fdr_method == "bhy":
+            qvals = bhy_qvalues(pvals)
+        elif fdr_method == "bh":
+            qvals = bh_qvalues(pvals)
+        else:
+            raise ValueError(f"fdr_method must be 'bh' or 'bhy', got {fdr_method!r}")
+        for t, q in zip(testable, qvals, strict=True):
+            q_by_tag[t] = q
+            sig_by_tag[t] = q <= fdr_level
+
     stats: list[TagStat] = []
-    for tag, n in tag_n.items():
+    for tag in tags_sorted:
+        n = tag_n[tag]
         hits = tag_hits[tag]
         rate = hits / n
         lift = (rate / overall_rate) if overall_rate else None
-        stats.append(TagStat(tag=tag, n=n, hits=hits, hit_rate=rate, lift=lift))
-    # sort by lift desc (None last), then by n desc
-    stats.sort(key=lambda s: (s.lift if s.lift is not None else -1.0, s.n), reverse=True)
+        stats.append(
+            TagStat(
+                tag=tag, n=n, hits=hits, hit_rate=rate, lift=lift,
+                p_value=p_by_tag[tag], q_value=q_by_tag[tag], significant=sig_by_tag[tag],
+            )
+        )
+    # sort by significance, then lift desc (None last), then n desc
+    stats.sort(
+        key=lambda s: (s.significant, s.lift if s.lift is not None else -1.0, s.n),
+        reverse=True,
+    )
 
     git_shas = tuple(sorted({r.git_sha for r, _ in pairs if r.git_sha}))
     return TagReport(
@@ -261,6 +330,8 @@ def build_tag_report(
         overall_hits=overall_hits,
         overall_hit_rate=overall_rate,
         per_tag=tuple(stats),
+        fdr_method=fdr_method,
+        fdr_level=fdr_level,
     )
 
 
@@ -309,7 +380,8 @@ def main(argv: list[str] | None = None) -> int:
         extra={"complete": len(complete), "incomplete": len(incomplete)},
     )
 
-    pairs = run_tag_verdicts(complete, VerdictParams())
+    # 생산 측정은 net-of-cost: gross upside에서 KR 왕복비용 차감(낙관 편향 제거).
+    pairs = run_tag_verdicts(complete, VerdictParams(round_trip_cost_pct=DEFAULT_ROUND_TRIP_PCT))
     report = build_tag_report(
         f"{args.market}_tag_verdict", pairs, excluded_incomplete=len(incomplete)
     )

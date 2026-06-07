@@ -35,6 +35,7 @@ from datetime import datetime, time, timedelta
 from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
+from common.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from common.utils.atomic_json import read_json_or_none, read_jsonl, write_json
 from common.utils.env_loader import DiscordEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
@@ -533,7 +534,8 @@ def main(argv: list[str] | None = None) -> int:
             "look-ahead-contaminated; use minute 2nd-pass)", excluded_intraday,
         )
 
-    params = VerdictParams()
+    # 생산 verdict/baseline은 net-of-cost: gross upside에서 KR 왕복비용 차감(tag_verdict와 동일 기준).
+    params = VerdictParams(round_trip_cost_pct=DEFAULT_ROUND_TRIP_PCT)
     provider = BatchedKrxDailyForwardProvider()
     pairs = run_eod_verdicts(premarket, provider, params, market=args.market)
 

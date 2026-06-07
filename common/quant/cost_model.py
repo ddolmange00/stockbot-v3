@@ -1,0 +1,83 @@
+"""KR cash-equity round-trip cost model — single source of truth (T1 measurement primitive).
+
+Why this lives in ``common/``: the cost of a hypothetical trade must be subtracted in TWO
+process-isolated places that cannot import each other — the v3_trader PaperBroker fill path
+(real KR costs on a simulated fill) and the v3_discord measurement path (reject_tracker /
+tag_verdict, which judge whether a *missed* move was a tradeable edge NET of cost). V3 had a KR
+cost model only inside ``v3_trader/execution/paper_broker.py`` (PaperBrokerParams); the scanner
+side could not reach it (process isolation), so the forward verdict measured GROSS upside —
+optimistic. This module is the shared, pure primitive both sides use.
+
+KR cash market cost components (architecture matches PaperBroker; consolidating PaperBroker onto
+this model is a follow-up with Codex parity review):
+  - commission: % of notional, charged BOTH sides (buy + sell).
+  - 증권거래세 (securities transaction tax): % of notional, SELL side ONLY.
+  - slippage: bps of price, adverse to the trade, per MARKET fill side. LIMIT fills take none.
+
+Rates are PLACEHOLDERS against the statutory 증권거래세율 / a broker schedule — TUNE before they
+gate real money. They are not authoritative quoted rates (mirror of PaperBroker's caveat).
+
+Pure: stdlib only, no upward imports (common/ dependency rule).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+
+def _finite_nonneg(x: float) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0.0
+
+
+@dataclass(frozen=True)
+class KrCostModel:
+    """KR cash-equity transaction cost rates (defaults mirror PaperBroker — keep in sync).
+
+    All three rates are non-negative finite. ``commission_rate_pct`` / ``tax_rate_pct`` are in
+    PERCENT of notional; ``slippage_bps`` is in BASIS POINTS of price (1 bp = 0.01%).
+    """
+
+    commission_rate_pct: float = 0.015  # both sides, % of notional
+    tax_rate_pct: float = 0.18          # SELL only (증권거래세), % of notional
+    slippage_bps: float = 5.0           # per MARKET side, bps of price
+
+    def __post_init__(self) -> None:
+        for name in ("commission_rate_pct", "tax_rate_pct", "slippage_bps"):
+            v = getattr(self, name)
+            if not _finite_nonneg(v):
+                raise ValueError(f"{name} must be a finite number >= 0, got {v!r}")
+
+    def slippage_pct(self) -> float:
+        """Per-side MARKET slippage as % of price (bps → %)."""
+        return self.slippage_bps / 100.0
+
+    def round_trip_pct(
+        self,
+        *,
+        market_entry: bool = True,
+        market_exit: bool = True,
+    ) -> float:
+        """Round-trip cost as % of notional for a buy→sell cycle.
+
+        commission (both sides) + 증권거래세 (sell) + slippage on each MARKET side.
+        Set ``market_entry``/``market_exit`` False for a LIMIT fill on that leg (no slippage).
+
+        This is the amount to SUBTRACT from a gross % move to get the net % a real round trip
+        would have captured — the honest basis for "was this a missed opportunity".
+
+        NB (Codex review): this is a FIRST-ORDER additive approximation. The PaperBroker applies
+        fees multiplicatively on each leg's notional, so the exact gross needed to net X% differs
+        by a second-order term (~1bp on a 5% threshold) — immaterial for a daily-bar screening
+        verdict measured to whole percents. If an exact net is ever needed, add a dedicated
+        gross→net method rather than tightening this additive primitive.
+        """
+        commission = self.commission_rate_pct * 2.0
+        tax = self.tax_rate_pct
+        slip = self.slippage_pct()
+        slippage = slip * ((1.0 if market_entry else 0.0) + (1.0 if market_exit else 0.0))
+        return commission + tax + slippage
+
+
+# Module-level default so callers (verdict runners) get the same number without re-deriving it.
+DEFAULT_KR_COST = KrCostModel()
+DEFAULT_ROUND_TRIP_PCT = DEFAULT_KR_COST.round_trip_pct()

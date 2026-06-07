@@ -309,10 +309,13 @@ class VerdictParams:
     기본값은 V2 기준(논의 확정). 운영 중 조정 가능하도록 분리.
     """
 
-    missed_upside_pct: float = 5.0     # max_upside ≥ 이면 MISSED
+    missed_upside_pct: float = 5.0     # NET upside ≥ 이면 MISSED (round_trip_cost 차감 후)
     good_upside_pct: float = 2.0       # max_upside ≤ 이고
     good_drawdown_pct: float = -3.0    # max_drawdown ≤ 이면 GOOD
     window_minutes: tuple[int, ...] = (5, 15, 30, 60)
+    # 왕복 거래비용(% of notional). gross upside에서 차감해 net 기준으로 MISSED 판정 = 정직화.
+    # 기본 0.0 = 순수 로직(단위테스트 무변경); 생산 runner가 common.quant.cost_model에서 실비용 주입.
+    round_trip_cost_pct: float = 0.0
 
     def __post_init__(self) -> None:
         if not (self.missed_upside_pct > self.good_upside_pct >= 0):
@@ -321,3 +324,13 @@ class VerdictParams:
             raise ValueError("good_drawdown_pct must be <= 0")
         if not self.window_minutes or any(m <= 0 for m in self.window_minutes):
             raise ValueError("window_minutes must be non-empty positives")
+        if not (_finite(self.round_trip_cost_pct) and self.round_trip_cost_pct >= 0):
+            raise ValueError("round_trip_cost_pct must be finite >= 0")
+
+    def is_missed(self, gross_upside_pct: float) -> bool:
+        """gross upside(%)가 왕복비용 차감 후에도 MISSED 임계 이상인가 = net-of-cost 정직 판정.
+
+        단일 소스(원칙 D): verdict._classify / baseline.did_hit / tag_verdict 전부 이걸 호출 →
+        비용 의미가 한 곳. round_trip_cost_pct=0이면 기존 gross 비교와 동일.
+        """
+        return (gross_upside_pct - self.round_trip_cost_pct) >= self.missed_upside_pct
