@@ -36,6 +36,9 @@ _DAILY_STRUCTURE_ENGINES = [
     "volume_money_surge_engine",
     "pullback_52w_engine",
     "tail_reversion_engine",
+    "connors_rsi_engine",
+    "anchored_vwap_engine",
+    "mtf_confluence_engine",
 ]
 
 

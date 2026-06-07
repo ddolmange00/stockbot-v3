@@ -21,6 +21,8 @@ playbooks / activation conditions, all drawn from the candidate-schema whitelist
 """
 from __future__ import annotations
 
+from v3_discord.scanner.anchored_vwap import compute_anchored_vwap
+from v3_discord.scanner.connors_rsi import compute_connors_rsi
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.gapdown import detect_gapdown_reclaim
 from v3_discord.scanner.specialists.gapup_continuation import detect_gap_up_continuation
@@ -37,6 +39,7 @@ from v3_discord.scanner.specialists.squeeze import (
 from v3_discord.scanner.specialists.tail_reversion import detect_tail_risk_reversion
 from v3_discord.scanner.specialists.vcp import detect_vcp
 from v3_discord.scanner.specialists.volume_surge import detect_volume_money_surge
+from v3_discord.scanner.weekly_bars import compute_mtf_confluence
 
 
 def _not_evaluated(engine_name: str, prefix: str, reason: str) -> SpecialistVote:
@@ -368,6 +371,117 @@ def tail_reversion_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         engine_name="tail_reversion_engine",
         family_scores={},
         votes=["TAIL_REVERSION_DETECTED"],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def connors_rsi_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """Connors RSI(2) 합성 디텍터 → **vote-only soft 태그**(playbook/key_levels/activation 없음).
+
+    Connors RSI는 단기 mean-reversion CONTEXT(과매도/과매수 정도)일 뿐 진입 thesis가 아니다 —
+    close_strength와 동형으로 측정 태그만 emit한다(measure-then-weight, V3 ⑤). STRONG_OVERSOLD/
+    OVERSOLD는 매수 setup 후보, STRONG_OVERBOUGHT/OVERBOUGHT는 과열(추격 회피) 신호.
+    중립(neutral band)은 vote 없이 EVALUATED_FALSE(검사했으나 신호 없음).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("connors_rsi_engine", "CONNORS_RSI", "NO_DAILY_HISTORY")
+    result = compute_connors_rsi(hist)
+    if result is None:
+        return _not_evaluated("connors_rsi_engine", "CONNORS_RSI", "UNUSABLE_DAILY_HISTORY")
+
+    votes: list[str] = []
+    if result.is_strong_oversold:
+        votes.append("CONNORS_RSI_STRONG_OVERSOLD")
+    elif result.is_oversold:
+        votes.append("CONNORS_RSI_OVERSOLD")
+    elif result.is_strong_overbought:
+        votes.append("CONNORS_RSI_STRONG_OVERBOUGHT")
+    elif result.is_overbought:
+        votes.append("CONNORS_RSI_OVERBOUGHT")
+    if not votes:
+        return _evaluated_false("connors_rsi_engine", "CONNORS_RSI")
+    return SpecialistVote(
+        engine_name="connors_rsi_engine",
+        family_scores={},
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def anchored_vwap_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """Event-anchored VWAP 디텍터 → vote + key_levels(near anchor일 때만).
+
+    near_high_anchor_support → 신고가 후 누적 VWAP이 동적 SUPPORT(가격이 근접/위) → support 레벨 제공.
+    near_low_anchor_reversal → 단기 저점 후 누적 VWAP 근접(반등 후보) → support 레벨 제공.
+    reclaim(약세→VWAP 회복)은 별도 태그로 표면화. 진입 playbook/activation은 emit하지 않는다 —
+    anchored VWAP은 동적 지지/저항 CONTEXT이지 그 자체로 진입 트리거가 아니다(measure-then-weight,
+    V3 ⑤; intraday_vote·tail_reversion과 동형으로 playbook 변질 회피). 레벨은 실측 VWAP(날조 아님).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("anchored_vwap_engine", "ANCHORED_VWAP", "NO_DAILY_HISTORY")
+    result = compute_anchored_vwap(hist)
+    if result is None:
+        return _not_evaluated("anchored_vwap_engine", "ANCHORED_VWAP", "UNUSABLE_DAILY_HISTORY")
+    if result.primary_signal == "neutral":
+        return _evaluated_false("anchored_vwap_engine", "ANCHORED_VWAP")
+
+    votes: list[str] = []
+    key_levels: dict[str, float] = {}
+    if result.primary_signal == "near_high_anchor_support":
+        votes.append("ANCHORED_VWAP_HIGH_ANCHOR_SUPPORT")
+        if result.high_anchor is not None and result.high_anchor.vwap_now > 0:
+            key_levels["support"] = result.high_anchor.vwap_now
+    elif result.primary_signal == "near_low_anchor_reversal":
+        votes.append("ANCHORED_VWAP_LOW_ANCHOR_REVERSAL")
+        if result.low_anchor is not None and result.low_anchor.vwap_now > 0:
+            key_levels["support"] = result.low_anchor.vwap_now
+    elif result.primary_signal == "above_both":
+        votes.append("ANCHORED_VWAP_ABOVE_BOTH")
+    elif result.primary_signal == "below_both":
+        votes.append("ANCHORED_VWAP_BELOW_BOTH")
+    if result.reclaimed_high_anchor or result.reclaimed_low_anchor:
+        votes.append("ANCHORED_VWAP_RECLAIM")
+    if not votes:
+        return _evaluated_false("anchored_vwap_engine", "ANCHORED_VWAP")
+    return SpecialistVote(
+        engine_name="anchored_vwap_engine",
+        family_scores={},
+        votes=votes,
+        key_levels=key_levels,
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def mtf_confluence_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """다중 시간프레임(일봉 ∧ 주봉) 추세 합치 디텍터 → **vote-only soft 태그**.
+
+    MTF_ALIGNED = 일봉 추세 ∧ 주봉 추세 동시 상승(higher-TF 합치 = 가짜 신호 감소, 승률 향상).
+    합치하지 않으면(DAILY_ONLY/NONE) EVALUATED_FALSE — 추세 합치는 다른 setup을 강화하는 CONTEXT
+    필터이지 그 자체로 진입 thesis가 아니므로 playbook/activation/key_levels 없이 측정 태그만 emit
+    (measure-then-weight, V3 ⑤; close_strength와 동형). 주봉 부족/이력 부족 → UNUSABLE(honest).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("mtf_confluence_engine", "MTF", "NO_DAILY_HISTORY")
+    result = compute_mtf_confluence(hist)
+    if result is None:
+        return _not_evaluated("mtf_confluence_engine", "MTF", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_aligned:
+        return _evaluated_false("mtf_confluence_engine", "MTF")
+    return SpecialistVote(
+        engine_name="mtf_confluence_engine",
+        family_scores={},
+        votes=["MTF_ALIGNED"],
         key_levels={},
         activation_conditions=[],
         risk_flags=[],

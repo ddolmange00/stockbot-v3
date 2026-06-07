@@ -17,10 +17,13 @@ from collections.abc import Callable
 from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.adapters import (
+    anchored_vwap_engine,
     bb_squeeze_engine,
+    connors_rsi_engine,
     gap_up_continuation_engine,
     gapdown_reclaim_engine,
     momentum_breakout_engine,
+    mtf_confluence_engine,
     oversold_reversal_engine,
     pocket_pivot_engine,
     pullback_52w_engine,
@@ -157,5 +160,8 @@ _ENGINES: dict[str, EngineFunc] = {
     "volume_money_surge_engine": volume_money_surge_engine,
     "pullback_52w_engine": pullback_52w_engine,
     "tail_reversion_engine": tail_reversion_engine,
+    "connors_rsi_engine": connors_rsi_engine,
+    "anchored_vwap_engine": anchored_vwap_engine,
+    "mtf_confluence_engine": mtf_confluence_engine,
     # orb/vwap(분봉)=미등록 → _not_implemented_engine (Stage-2서 실구현).
 }
