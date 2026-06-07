@@ -453,6 +453,55 @@ def test_intraday_provider_threads_tag_to_candidate(tmp_path: Path):
     assert "INTRADAY_ORB_BREAKOUT" in votes
 
 
+class _FakeFundamentalsProvider:
+    """FundamentalsProvider seam 구현(테스트용). symbol→KIS 재무 묶음."""
+
+    name = "fake_fundamentals"
+    capabilities = frozenset({"fundamentals"})
+
+    def __init__(self, by_label_by_symbol):
+        self._m = by_label_by_symbol
+
+    def get_fundamentals(self, symbol):
+        return self._m.get(symbol)
+
+
+def _strong_fundamentals():
+    f = lambda **kw: {"stac_yymm": kw.pop("p"), **{k: str(v) for k, v in kw.items()}}  # noqa: E731
+    return {
+        "income-statement": {"202512": f(p="202512", thtr_ntin=100, op_prfi=130, sale_account=5000),
+                             "202412": f(p="202412", thtr_ntin=80, op_prfi=90, sale_account=4000)},
+        "balance-sheet": {"202512": f(p="202512", total_aset=10000, cpfn=1000),
+                          "202412": f(p="202412", total_aset=9000, cpfn=1000)},
+        "profit-ratio": {"202512": f(p="202512", cptl_ntin_rate=8.0, sale_totl_rate=30.0),
+                         "202412": f(p="202412", cptl_ntin_rate=6.0, sale_totl_rate=28.0)},
+        "financial-ratio": {"202512": f(p="202512", lblt_rate=40.0, eps=5000),
+                            "202412": f(p="202412", lblt_rate=50.0, eps=2000),
+                            "202312": f(p="202312", lblt_rate=55.0, eps=1900),
+                            "202212": f(p="202212", lblt_rate=60.0, eps=1750)},
+        "stability-ratio": {"202512": f(p="202512", crnt_rate=180.0, lblt_rate=40.0),
+                           "202412": f(p="202412", crnt_rate=150.0, lblt_rate=50.0)},
+    }
+
+
+def test_fundamentals_provider_threads_tag_to_candidate(tmp_path: Path):
+    """fundamentals_provider 주입 → scout 통과분에 Piotroski/SUE 태그 부착(production 배선 검증)."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    funda = _FakeFundamentalsProvider({"005930": _strong_fundamentals()})
+    rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path,
+                   fundamentals_provider=funda)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert "FUND_QUALITY_STRONG" in votes
+    assert "SUE_EARNINGS_PREMIUM" in votes
+
+
+def test_no_fundamentals_provider_omits_fundamental_votes(tmp_path: Path):
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert not any(v.startswith(("FUND_QUALITY", "SUE_")) for v in votes)
+
+
 def test_no_intraday_provider_omits_intraday_votes(tmp_path: Path):
     """공급자 미주입 → intraday 태그 없음(behavior 불변)."""
     provider = FakeProvider({"005930": _bar("005930")})

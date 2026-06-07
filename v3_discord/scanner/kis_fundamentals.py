@@ -130,6 +130,34 @@ def eps_series_annual(by_label: dict[str, dict[str, dict]]) -> list[float]:
     return out
 
 
+class KisFundamentalsProvider:
+    """라이브 KIS 재무 provider(FundamentalsProvider 구현). KIS 재무는 연간 cadence(intra-day 불변)
+    → **scan 1회 per-symbol 캐시**로 중복 fetch 회피(5콜/종목). fail-soft(soft 태그라 per-symbol None).
+
+    client = common/kis KisReadOnlyClient(quote 키, 계좌·주문 무관). query 덕타이핑(import 불요)."""
+
+    name = "kis_fundamentals"
+    capabilities = frozenset({"fundamentals"})
+
+    def __init__(self, client: object) -> None:
+        self._client = client
+        self._cache: dict[str, dict[str, dict[str, dict]]] = {}
+
+    def get_fundamentals(self, symbol: str) -> dict[str, dict[str, dict]] | None:
+        if symbol in self._cache:
+            return self._cache[symbol]
+
+        def _q(tr_id: str, path: str, params: dict[str, str]) -> dict:
+            return self._client.query(tr_id=tr_id, path=path, params=params)
+
+        try:
+            data = fetch_fundamentals(_q, symbol)
+        except Exception:
+            return None  # fail-soft: 토큰/네트워크 실패가 전체 스캔 중단 안 함(soft enrichment)
+        self._cache[symbol] = data
+        return data
+
+
 def fetch_fundamentals(
     query_fn: Callable[[str, str, dict[str, str]], dict],
     ticker: str,

@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from common.kis.config import KisConfigError
 from common.market_data.market_session import ScanProfile
 from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import DiscordEnvGuard, Settings, load_env
@@ -35,6 +36,7 @@ from common.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from v3_discord.scanner.kis_fundamentals import KisFundamentalsProvider
 from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
 from v3_discord.scanner.kis_quote_feed import build_quote_client
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
@@ -60,6 +62,7 @@ from v3_discord.scanner.scan_profile import (
 )
 from v3_discord.scanner.sector_rs import SectorRsLookup
 from v3_discord.scanner.signal_enrichment import (
+    FundamentalsProvider,
     IntradayBarsProvider,
     NewsVelocityProvider,
     SectorRsProvider,
@@ -172,6 +175,20 @@ def build_sector_rs_provider(
     return SectorRsLookup(members)
 
 
+def build_fundamentals_provider(settings: Settings) -> FundamentalsProvider | None:
+    """라이브 KIS 재무 provider(T6, **daily profile 전용** — 연간 cadence·5콜/종목이라 INTRADAY 부적합).
+
+    discord.env read-only KIS 키로 quote client 조립 → KisFundamentalsProvider(거래일 캐시·fail-soft).
+    자격증명 부재 → None(omit, build_quote_client KisConfigError를 soft 처리: 펀더는 보조 신호라 스캔
+    중단 금지). probe(scripts/probe_kis_fundamentals.py)로 5종 endpoint·필드 라이브 검증 완료."""
+    try:
+        client = build_quote_client(settings)
+    except KisConfigError:
+        log.warning("fundamentals: KIS quote 키 부재 — Piotroski/SUE 태그 omit")
+        return None
+    return KisFundamentalsProvider(client)
+
+
 def run_scan_once(
     provider: BarProvider,
     *,
@@ -194,6 +211,7 @@ def run_scan_once(
     intraday_provider: IntradayBarsProvider | None = None,
     intraday_top_n: int | None = None,
     sector_rs_provider: SectorRsProvider | None = None,
+    fundamentals_provider: FundamentalsProvider | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -232,6 +250,7 @@ def run_scan_once(
         intraday_provider=intraday_provider,
         intraday_top_n=intraday_top_n,
         sector_rs_provider=sector_rs_provider,
+        fundamentals_provider=fundamentals_provider,
     )
     log.info(
         "scan_runner_done",
@@ -397,6 +416,14 @@ def execute_live_scan(
         provider.latest_completed_date.replace("-", ""), market
     )
 
+    # 펀더멘털(Piotroski/SUE, T6): KIS 재무는 연간 cadence·5콜/종목이라 **daily profile 명시 시만**
+    # (INTRADAY_HOT 제외 — 매회 과도. legacy profile=None은 보수적으로 omit). launchd는 명시 profile 사용.
+    fundamentals_provider = (
+        build_fundamentals_provider(settings)
+        if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
+        else None
+    )
+
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
         report = run_scan_once(
@@ -418,6 +445,7 @@ def execute_live_scan(
             intraday_provider=intraday_provider,
             intraday_top_n=intraday_top_n,
             sector_rs_provider=sector_rs_provider,
+            fundamentals_provider=fundamentals_provider,
         )
     else:
         # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
@@ -440,6 +468,7 @@ def execute_live_scan(
             intraday_provider=intraday_provider,
             intraday_top_n=intraday_top_n,
             sector_rs_provider=sector_rs_provider,
+            fundamentals_provider=fundamentals_provider,
         )
 
     # Honesty back-stop to the assembly auth probe (Codex MAJOR): the probe confirms a token

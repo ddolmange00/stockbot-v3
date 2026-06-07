@@ -29,6 +29,7 @@ from v3_discord.scanner.intraday_signals import (
     compute_orb,
     compute_vwap,
 )
+from v3_discord.scanner.kis_fundamentals import eps_series_annual, piotroski_inputs
 from v3_discord.scanner.models import SpecialistVote
 from v3_discord.scanner.news_velocity import (
     NewsArticleRow,
@@ -36,6 +37,7 @@ from v3_discord.scanner.news_velocity import (
     NewsVelocitySignal,
     compute_news_velocity,
 )
+from v3_discord.scanner.piotroski import compute_piotroski_f_score
 from v3_discord.scanner.sector_rs import SectorRsSignal
 from v3_discord.scanner.short_interest import (
     ShortBalanceDay,
@@ -43,6 +45,7 @@ from v3_discord.scanner.short_interest import (
     ShortSignal,
     compute_short_signal,
 )
+from v3_discord.scanner.sue_pead import compute_sue
 from v3_discord.scanner.supply_flow import (
     InvestorFlowDay,
     SupplyFlowParams,
@@ -63,6 +66,10 @@ TAG_SECTOR_LEADING = "SECTOR_LEADING"
 TAG_SECTOR_LAGGING = "SECTOR_LAGGING"
 TAG_EXEC_STRONG_BUY = "EXEC_STRONG_BUY"
 TAG_EXEC_STRONG_SELL = "EXEC_STRONG_SELL"
+TAG_FUND_QUALITY_STRONG = "FUND_QUALITY_STRONG"   # Piotroski F-Score 상위
+TAG_FUND_QUALITY_WEAK = "FUND_QUALITY_WEAK"       # Piotroski F-Score 하위
+TAG_SUE_PREMIUM = "SUE_EARNINGS_PREMIUM"          # SUE 어닝 서프라이즈 premium
+TAG_SUE_DRIFT = "SUE_EARNINGS_DRIFT_DOWN"         # SUE 어닝 drift down
 
 
 @runtime_checkable
@@ -314,6 +321,76 @@ def sector_rs_vote(signal: SectorRsSignal | None) -> SpecialistVote | None:
         risk_flags=[],
         allowed_playbooks=[],
     )
+
+
+@runtime_checkable
+class FundamentalsProvider(Protocol):
+    """종목별 KIS 재무 5종 묶음(`kis_fundamentals.fetch_fundamentals` 산출 {label:{yymm:row}}) seam.
+
+    라이브=KisFundamentalsProvider(거래일 캐시·scout 통과분만, daily profile에서). None=데이터 부재(omit)."""
+
+    def get_fundamentals(self, symbol: str) -> dict[str, dict[str, dict]] | None:
+        ...
+
+
+def fundamentals_vote(
+    by_label: dict[str, dict[str, dict]] | None,
+    *,
+    strong_f: int = 7,
+    weak_f: int = 2,
+    min_coverage: int = 7,
+) -> SpecialistVote | None:
+    """KIS 재무 묶음 → 펀더멘털 soft 태그(Piotroski 품질 + SUE 어닝 서프라이즈).
+
+    Piotroski F-Score는 **binary gate 아님**(V3 안티패턴) — coverage 충분(min_coverage)할 때만 강/약
+    decile 태그(measure-then-weight). SUE는 premium/drift grade만 태그. family_scores 비움 = 랭킹·
+    activation 무영향(forward edge 측정 후 가중, V3 ⑤). 데이터 부재/불충분 → None(omit, honest)."""
+    if not by_label:
+        return None
+    votes: list[str] = []
+    pair = piotroski_inputs(by_label)
+    if pair is not None:
+        res = compute_piotroski_f_score(pair[0], pair[1])
+        if res is not None and res.components_available >= min_coverage:
+            if res.f_score >= strong_f:
+                votes.append(TAG_FUND_QUALITY_STRONG)
+            elif res.f_score <= weak_f:
+                votes.append(TAG_FUND_QUALITY_WEAK)
+    sue = compute_sue(eps_series_annual(by_label))
+    # Codex: fallback(std-부재 surprise% proxy)은 실 std-기반 SUE보다 약함 → 측정 cohort 오염 방지 위해
+    # 실 SUE(not is_fallback)만 태그(fallback은 omit, 더 robust한 sue_value 기반만 측정).
+    if sue is not None and not sue.is_fallback:
+        if sue.sue_grade.startswith(("strong_premium", "moderate_premium")):
+            votes.append(TAG_SUE_PREMIUM)
+        elif sue.sue_grade.startswith(("strong_drift", "moderate_drift")):
+            votes.append(TAG_SUE_DRIFT)
+    if not votes:
+        return None
+    return SpecialistVote(
+        engine_name="fundamentals",
+        family_scores={},
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_fundamentals(
+    symbol: str,
+    *,
+    fundamentals_provider: FundamentalsProvider | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 펀더멘털(Piotroski/SUE) soft 태그를 부착.
+
+    provider 미주입 → omit(data-honest). KIS 재무는 연간 cadence라 daily profile(PREMARKET/CLOSE)에서만
+    주입 권장(INTRADAY 매회 5콜x종목 = 과도). family 비움 = 랭킹 무영향.
+    """
+    if fundamentals_provider is None:
+        return []
+    v = fundamentals_vote(fundamentals_provider.get_fundamentals(symbol))
+    return [v] if v is not None else []
 
 
 def enrich_sector(
