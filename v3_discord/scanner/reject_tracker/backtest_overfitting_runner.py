@@ -87,11 +87,18 @@ _CAL_DAYS_PER_TRADING_DAY = 3
 class StrategyConfig:
     """One candidate-selection rule = one 'trial' in the multiple-testing sense."""
 
-    name: str  # "all" | "tag:<TAG>" | "topk:<K>"
+    name: str  # "all" | "tag:<TAG>" | "tag2:<A>+<B>" | "topk:<K>"
 
     def selects(self, candidate: dict[str, Any], rank: int) -> bool:
         if self.name == "all":
             return True
+        if self.name.startswith("tag2:"):
+            # 2-tag INTERSECTION (combination hypothesis): both tags must fire on the candidate.
+            # The improvement_loop proposes these from pairs of independently-significant tags;
+            # run_overfitting_analysis consumes them as plain extra trials (so the DSR deflation N
+            # already accounts for the extra configs — no separate multiple-testing bookkeeping).
+            tags = {str(t) for t in candidate.get("engine_votes", [])}
+            return all(t in tags for t in self.name[5:].split("+") if t)
         if self.name.startswith("tag:"):
             tag = self.name[4:]
             return tag in {str(t) for t in candidate.get("engine_votes", [])}

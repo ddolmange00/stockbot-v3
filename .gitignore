@@ -34,6 +34,7 @@ shared/logs/*.jsonl
 shared/events/*.jsonl
 shared/reject_records/*.jsonl
 shared/verdict_reports/*.json
+shared/improvement/*.json
 # run_mode (5D) nests runtime state under <root>/<mode>/ (e.g. shared/state/paper/);
 # match the partition subdirs + their mode sentinel so live state is never committed.
 shared/state/**/*.json
