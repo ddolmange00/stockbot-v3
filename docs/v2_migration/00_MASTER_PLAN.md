@@ -53,7 +53,10 @@ T1 프리미티브의 진짜 소비처.
 - ⚠️ **RS Rating 배선 = 데이터소싱 설계 선결(2026-06-07)**: 순수 모듈(`rs_rating.py`)은 완료(`c21893a`). 그러나 provider 배선은 sector_rs 단순미러 불가 — sector_rs는 KRX 분류(등락률) 1콜로 전종목 cross-sectional이지만 RS Rating은 **종목당 252일 history** 필요 → full-universe 분포는 rate-limit 부담, scout 통과분(~10)만으론 min_symbols 미달. **선결 설계: 전 universe 일봉 캐시(예: 일별 종가 store) vs 정의 변경**. 별도 집중 설계 후 배선(졸속 금지, 원칙 D/H).
 - ✅ **gap-up continuation 완료**(`981c604`, 종목당 일봉·specialist 패턴·tag-only). gap-DOWN/UP 대칭.
 - ⛔ **OBV breakout divergence 제외**(2026-06-07 소스확인): V2 `momentum.py:799` "R39.1 v2 OBV direction filter 모두 효과없음. 최종 verdict: FAIL (-42.7/n=55) — 폐기 권장" = 저자 문서화 음의 엣지(NR7과 동일). OBV-rising 피처는 RS Rating/모멘텀 중복·저가치 → 거부.
-- **결론: 깨끗한 순수-일봉 신호 트랜치 소진**(NR7·OBV 검증된 실패, 나머지 V2 일봉 디텍터는 V3 기보유[SCAN-8 매트릭스] 또는 US전용). **잔여 T4 = 데이터경로 선결 신호**: OFI(orderbook L1-5, KIS probe됨·trader-side veto) · 동일자 dual-buy(KIS 투자자 endpoint) · RS Rating provider(전 universe 252일 history 데이터소싱 설계). 각각 KIS 데이터경로/설계 선결 → 펀더멘털(T6)·청산리스크(T5 셰이크아웃 후)와 우선순위 재평가.
+- **결론: 깨끗한 순수-일봉 신호 트랜치 소진**(NR7·OBV 검증된 실패, 나머지 V2 일봉 디텍터는 V3 기보유[SCAN-8 매트릭스] 또는 US전용). **잔여 T4 = 데이터경로 선결 신호**(각각 다음 세션 신선 컨텍스트):
+  - **OFI**(order-flow-imbalance): ⚠️ V3 `kis_feed.py`는 현재 **L1(best bid/ask 가격)만** 추출 — OFI가 필요한 **L1-5 호가 잔량(size)** 미파싱. 선결=⑴KIS inquire-asking-price 응답의 10단계 호가/잔량 파싱 확장(데이터경로) ⑵trader-side 진입 veto(주문측=**셰이크아웃 후·Codex safety**). 셰이크아웃 직전 부적합.
+  - **동일자 dual-buy**(외인+기관): KIS 실시간 투자자 endpoint probe 선결(V3 supply_flow는 KRX T+1 streak — 다른 데이터).
+  - **RS Rating provider**: 전 universe 252일 history 데이터소싱 설계(일별 종가 store vs 정의변경) 선결.
 
 ### T5 — 청산/리스크 거버너 (v3_trader, Codex safety 필수)
 - 샹들리에 ATR 트레일 · 타임스톱/max-hold(stalled가 MAX_POSITIONS 슬롯 영구점유 방지) · 장마감 방어청산(intraday-close flatten) · MDD 블록(V3 `_compute_mtm` 위에 unrealized 포함) · 섹터/상관 포지션 캡 · 재진입 쿨다운.
