@@ -34,6 +34,7 @@ _DAILY_STRUCTURE_ENGINES = [
     "bb_squeeze_engine",
     "ttm_squeeze_engine",
     "volume_money_surge_engine",
+    "volume_dryup_engine",
     "pullback_52w_engine",
     "tail_reversion_engine",
     "connors_rsi_engine",

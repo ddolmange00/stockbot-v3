@@ -47,6 +47,8 @@ from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
 from v3_discord.scanner.kis_order_book_provider import KisOrderBookProvider
 from v3_discord.scanner.kis_quote_feed import build_quote_client
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
+from v3_discord.scanner.krx_breadth_provider import KrxMarketBreadthProvider
+from v3_discord.scanner.krx_factor_provider import KrxFactorMomentumProvider
 from v3_discord.scanner.krx_rs_provider import KrxRsRatingProvider
 from v3_discord.scanner.krx_sector import (
     build_sector_members,
@@ -73,10 +75,13 @@ from v3_discord.scanner.signal_enrichment import (
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,
+    DynamicMomentumProvider,
     FundamentalsProvider,
     IntradayBarsProvider,
+    MarketBreadthProvider,
     NewsVelocityProvider,
     OrderBookProvider,
+    ResidualMomentumProvider,
     RsRatingProvider,
     SectorRsProvider,
     ShortInterestProvider,
@@ -236,6 +241,43 @@ def build_rs_rating_provider(
     return KrxRsRatingProvider(latest_completed_date, top_n=top_n, market=market)
 
 
+def build_factor_momentum_provider(
+    settings: Settings, *, latest_completed_date: str, market: str = "KR"
+) -> KrxFactorMomentumProvider:
+    """라이브 KRX residual/dynamic 모멘텀 provider(V2 factor port, **PREMARKET_DAILY 전용**).
+
+    잔차 모멘텀(Blitz-Huij-Martens, KOSPI beta hedge) + 변동성-스케일 모멘텀(Daniel-Moskowitz).
+    RS rating과 동형으로 top-N 유동 종목의 **수정주가** 일봉(252+봉)을 lazy하게 1회 fetch + KOSPI
+    지수 시계열(1001, beta hedge)을 1회 fetch → 두 cross-section 맵 구성. per-symbol fetch가
+    비싸므로(top_n개 by_date) 08:30 premarket 배치에서만 게이트(RS rating과 동일 cadence).
+
+    top_n은 RS_RATING_TOP_N env를 공유(같은 유동성 풀 = 같은 cross-section 벤치마크). authed KRX
+    선행(build_live_provider). 데이터/지수 fetch 실패는 provider 내부서 빈 맵(전 종목 None, honest)으로
+    흡수 → 항상 provider 반환(omit은 enrich가 None vote에서 처리). market="KR"=KOSPI+KOSDAQ.
+    """
+    top_n_raw = settings.get("RS_RATING_TOP_N", "") or ""
+    try:
+        top_n = int(top_n_raw) if top_n_raw else 500
+    except ValueError:
+        log.warning("factor_momentum: RS_RATING_TOP_N=%r invalid — defaulting to 500", top_n_raw)
+        top_n = 500
+    return KrxFactorMomentumProvider(latest_completed_date, top_n=top_n, market=market)
+
+
+def build_market_breadth_provider(
+    *, latest_completed_date: str, market: str = "KR"
+) -> KrxMarketBreadthProvider:
+    """라이브 KRX 시장 폭(breadth) provider(V2 breadth_engine port, daily profile).
+
+    최신 완료 세션의 전종목 스냅샷(open/close/시총)으로 advance/decline + top-N 시총 쏠림 →
+    1회 regime 산출. **scan-level CONTEXT로만 소비**(Codex MAJOR): scan_orchestrator가 스캔당 1회
+    get_market_breadth()로 읽어 snapshot.health를 로그로 남기고, 후보 engine_votes에는 절대 안 찍는다
+    (market-wide regime을 per-tag promotion이 stock-selection edge로 오승격하는 것 방지). per-symbol
+    fetch 없음(전종목 스냅샷 1회/서브마켓 = sector RS와 동형, rate-limit 가벼움) → daily profile에서
+    주입. 데이터 부재/소표본은 provider 내부서 None으로 흡수(orchestrator가 omit). authed KRX 선행."""
+    return KrxMarketBreadthProvider(latest_completed_date, market=market)
+
+
 def build_fundamentals_provider(settings: Settings) -> FundamentalsProvider | None:
     """라이브 KIS 재무 provider(T6, **daily profile 전용** — 연간 cadence·5콜/종목이라 INTRADAY 부적합).
 
@@ -355,6 +397,9 @@ def run_scan_once(
     disclosure_provider: DisclosureProvider | None = None,
     credit_provider: CreditBalanceProvider | None = None,
     broker_provider: BrokerFlowProvider | None = None,
+    residual_momentum_provider: ResidualMomentumProvider | None = None,
+    dynamic_momentum_provider: DynamicMomentumProvider | None = None,
+    market_breadth_provider: MarketBreadthProvider | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -399,6 +444,9 @@ def run_scan_once(
         disclosure_provider=disclosure_provider,
         credit_provider=credit_provider,
         broker_provider=broker_provider,
+        residual_momentum_provider=residual_momentum_provider,
+        dynamic_momentum_provider=dynamic_momentum_provider,
+        market_breadth_provider=market_breadth_provider,
     )
     log.info(
         "scan_runner_done",
@@ -606,6 +654,28 @@ def execute_live_scan(
         else None
     )
 
+    # residual/dynamic 모멘텀(V2 factor port): RS rating과 동일하게 top-N 유동 종목 수정주가
+    # per-symbol fetch(by_date) + KOSPI 지수 1회 fetch라 비싸 — **PREMARKET_DAILY 전용**(08:30 배치).
+    # 종목→자기 factor RS soft 태그(family 비움 = 측정 후 가중, V3 ⑤). legacy profile=None은 보수적 omit.
+    factor_momentum_provider = (
+        build_factor_momentum_provider(
+            settings, latest_completed_date=latest_yyyymmdd, market=market
+        )
+        if profile == ScanProfile.PREMARKET_DAILY and latest_yyyymmdd is not None
+        else None
+    )
+
+    # 시장 폭(breadth, V2 breadth_engine port): 전종목 스냅샷 1회/서브마켓(sector RS처럼 가벼움) →
+    # scan-level regime context. 펀더/공시처럼 **daily profile 명시 시만** 주입(INTRADAY 매회 무의미).
+    # scan_orchestrator가 스캔당 1회 get_market_breadth()로 읽어 로그로만 남긴다(후보 engine_votes
+    # 비부착 — market-wide regime의 per-tag 오승격 방지, Codex MAJOR). 데이터/완료세션 부재→None→omit.
+    market_breadth_provider = (
+        build_market_breadth_provider(latest_completed_date=latest_yyyymmdd, market=market)
+        if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
+        and latest_yyyymmdd is not None
+        else None
+    )
+
     # 펀더멘털(Piotroski/SUE, T6): KIS 재무는 연간 cadence·5콜/종목이라 **daily profile 명시 시만**
     # (INTRADAY_HOT 제외 — 매회 과도. legacy profile=None은 보수적으로 omit). launchd는 명시 profile 사용.
     fundamentals_provider = (
@@ -659,6 +729,9 @@ def execute_live_scan(
             disclosure_provider=disclosure_provider,
             credit_provider=credit_provider,
             broker_provider=broker_provider,
+            residual_momentum_provider=factor_momentum_provider,
+            dynamic_momentum_provider=factor_momentum_provider,
+            market_breadth_provider=market_breadth_provider,
         )
     else:
         # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
@@ -687,6 +760,9 @@ def execute_live_scan(
             disclosure_provider=disclosure_provider,
             credit_provider=credit_provider,
             broker_provider=broker_provider,
+            residual_momentum_provider=factor_momentum_provider,
+            dynamic_momentum_provider=factor_momentum_provider,
+            market_breadth_provider=market_breadth_provider,
         )
 
     # Honesty back-stop to the assembly auth probe (Codex MAJOR): the probe confirms a token

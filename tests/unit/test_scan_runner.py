@@ -512,6 +512,25 @@ def test_build_rs_rating_provider_invalid_env_top_n_defaults():
     assert p._top_n == 500                              # bad env → default, no crash
 
 
+def test_build_factor_momentum_provider_shares_top_n_env():
+    from v3_discord.scan_runner import build_factor_momentum_provider
+    p = build_factor_momentum_provider(
+        Settings({"RS_RATING_TOP_N": "200"}, "test"),
+        latest_completed_date="20260605", market="KR",
+    )
+    assert p is not None and p._top_n == 200            # shares the RS liquid-pool env
+    d = build_factor_momentum_provider(
+        Settings({}, "test"), latest_completed_date="20260605", market="KR",
+    )
+    assert d._top_n == 500                              # default when unset
+
+
+def test_build_market_breadth_provider_anchor():
+    from v3_discord.scan_runner import build_market_breadth_provider
+    p = build_market_breadth_provider(latest_completed_date="20260605", market="KR")
+    assert p is not None and p._latest == "20260605"
+
+
 def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
     tmp_path: Path, monkeypatch
 ):
@@ -542,9 +561,17 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
     def _boom_rs(s, *, latest_completed_date, market="KR"):
         raise AssertionError("build_rs_rating_provider must not be called when anchor is None")
 
+    def _boom_factor(s, *, latest_completed_date, market="KR"):
+        raise AssertionError("build_factor_momentum_provider must not be called when anchor is None")
+
+    def _boom_breadth(*, latest_completed_date, market="KR"):
+        raise AssertionError("build_market_breadth_provider must not be called when anchor is None")
+
     monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _NoSessionKrx())
     monkeypatch.setattr(sr, "build_sector_rs_provider", _boom_sector)
     monkeypatch.setattr(sr, "build_rs_rating_provider", _boom_rs)
+    monkeypatch.setattr(sr, "build_factor_momentum_provider", _boom_factor)
+    monkeypatch.setattr(sr, "build_market_breadth_provider", _boom_breadth)
     monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
 
     # must not raise (previously AttributeError on None.replace())
@@ -580,10 +607,26 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
         seen["anchor"] = latest_completed_date
         return None  # provider None → enrich omits; we only assert the anchor passed
 
+    factor_seen = {}
+
+    def _capture_factor(s, *, latest_completed_date, market="KR"):
+        factor_seen["anchor"] = latest_completed_date
+        return None  # provider None → enrich omits; only assert the anchor passed
+
+    breadth_seen = {}
+
+    def _capture_breadth(*, latest_completed_date, market="KR"):
+        breadth_seen["anchor"] = latest_completed_date
+        return None
+
     monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _Krx())
     monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR": None)
     monkeypatch.setattr(sr, "build_rs_rating_provider", _capture_rs)
+    monkeypatch.setattr(sr, "build_factor_momentum_provider", _capture_factor)
+    monkeypatch.setattr(sr, "build_market_breadth_provider", _capture_breadth)
     monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
 
     sr.execute_live_scan(settings, profile=ScanProfile.PREMARKET_DAILY, capture_rejects=False)
-    assert seen["anchor"] == "20260605"   # dash-stripped completed-session anchor
+    assert seen["anchor"] == "20260605"          # dash-stripped completed-session anchor
+    assert factor_seen["anchor"] == "20260605"   # factor momentum gated to PREMARKET_DAILY + anchor
+    assert breadth_seen["anchor"] == "20260605"  # breadth gated to daily profile + anchor

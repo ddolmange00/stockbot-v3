@@ -49,10 +49,13 @@ from v3_discord.scanner.signal_enrichment import (
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,
+    DynamicMomentumProvider,
     FundamentalsProvider,
     IntradayBarsProvider,
+    MarketBreadthProvider,
     NewsVelocityProvider,
     OrderBookProvider,
+    ResidualMomentumProvider,
     RsRatingProvider,
     SectorRsProvider,
     ShortInterestProvider,
@@ -60,6 +63,7 @@ from v3_discord.scanner.signal_enrichment import (
     enrich_broker_flow,
     enrich_credit_balance,
     enrich_disclosure,
+    enrich_factor_momentum,
     enrich_fundamentals,
     enrich_intraday,
     enrich_news,
@@ -158,6 +162,9 @@ def run_scan(
     disclosure_provider: DisclosureProvider | None = None,
     credit_provider: CreditBalanceProvider | None = None,
     broker_provider: BrokerFlowProvider | None = None,
+    residual_momentum_provider: ResidualMomentumProvider | None = None,
+    dynamic_momentum_provider: DynamicMomentumProvider | None = None,
+    market_breadth_provider: MarketBreadthProvider | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -288,6 +295,19 @@ def run_scan(
             # 1회뒤 캐시) → rate-limit 무관, 전 scout 통과분에 적용(sector RS와 동형).
             if rs_rating_provider is not None:
                 votes.extend(enrich_rs_rating(sc.symbol, rs_rating_provider=rs_rating_provider))
+            # residual/dynamic factor momentum = per-stock cross-sectional 룩업(provider가 스캔당 1회
+            # map 계산, lazy build 1회뒤 캐시) → rate-limit 무관, 전 scout 통과분에 적용(RS rating 동형).
+            if (
+                residual_momentum_provider is not None
+                or dynamic_momentum_provider is not None
+            ):
+                votes.extend(
+                    enrich_factor_momentum(
+                        sc.symbol,
+                        residual_momentum_provider=residual_momentum_provider,
+                        dynamic_momentum_provider=dynamic_momentum_provider,
+                    )
+                )
             if fundamentals_provider is not None:
                 votes.extend(
                     enrich_fundamentals(sc.symbol, fundamentals_provider=fundamentals_provider)
@@ -338,6 +358,37 @@ def run_scan(
             for rec in reject_records:
                 reject_sink(rec)
 
+    # Market breadth = SCAN-LEVEL regime (one value per scan, identical for every candidate). It is
+    # NOT attached as a per-candidate engine_vote (Codex MAJOR): tag_verdict treats every engine_vote
+    # tag as a per-candidate Bernoulli trial and improvement_loop can auto-promote a significant tag,
+    # but a market-wide tag's "lift" measures market TIMING (day-clustered), not stock SELECTION —
+    # promoting it would misread a regime as a per-stock edge. So breadth is surfaced as scan-level
+    # CONTEXT only (structured log), keeping it out of the per-tag promotion path entirely. The
+    # provider computes it once (build-once cache); a non-finite/insufficient snapshot is omitted.
+    breadth_health: str | None = None
+    if market_breadth_provider is not None:
+        try:
+            snap = market_breadth_provider.get_market_breadth()
+            if snap is not None:
+                breadth_health = snap.health
+                log.info(
+                    "market_breadth_regime",
+                    extra={
+                        "run_id": run_id,
+                        "market": market,
+                        "scan_mode": scan_mode,
+                        "breadth_health": snap.health,
+                        "advance_decline_ratio": snap.advance_decline_ratio,
+                        "top_n_concentration_pct": snap.top_n_concentration_pct,
+                        "breadth_members": snap.member_count,
+                    },
+                )
+        except Exception as exc:  # scan-level context must never abort candidate production
+            log.warning(
+                "market_breadth_failed",
+                extra={"error_type": type(exc).__name__, "error": str(exc)},
+            )
+
     path = write_candidate_file(
         ranked,
         trading_date,
@@ -377,6 +428,7 @@ def run_scan(
             "scouts": report.scout_count,
             "candidates": report.candidate_count,
             "rejects": report.reject_count,
+            "breadth_health": breadth_health,  # scan-level regime context (not a per-candidate tag)
         },
     )
     return report

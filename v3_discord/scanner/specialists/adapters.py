@@ -38,6 +38,7 @@ from v3_discord.scanner.specialists.squeeze import (
 )
 from v3_discord.scanner.specialists.tail_reversion import detect_tail_risk_reversion
 from v3_discord.scanner.specialists.vcp import detect_vcp
+from v3_discord.scanner.specialists.volume_dryup import detect_volume_dryup
 from v3_discord.scanner.specialists.volume_surge import detect_volume_money_surge
 from v3_discord.scanner.weekly_bars import compute_mtf_confluence
 
@@ -316,6 +317,38 @@ def volume_money_surge_engine(classified: ClassifiedCandidate) -> SpecialistVote
         activation_conditions=["rvol_confirm"],
         risk_flags=[],
         allowed_playbooks=["SWING_TREND_FOLLOW"],
+    )
+
+
+def volume_dryup_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """거래량 고갈 풀백 재진입 디텍터 → vote. support=MA20(추세지지, 가격이 위에 있는 실측 레벨).
+
+    상승 진행 중 얕은 조정 + 거래량 dry-up(매도 고갈) + MA20 위 = VCP 마지막 수축/Stage-2 재진입
+    (Minervini/Weinstein). pullback hold 재진입(SWING_PULLBACK_BUY)이므로 activation=level_respect
+    (MA20 지지 확인). 거래량 dry-up 자체가 이미 신호의 일부라 미래 rvol_confirm을 요구하지 않는다
+    (oversold/pullback_52w 선례 — 거래량 thesis가 진입조건이 아닌 풀백류는 level_respect만).
+    레벨은 실측 MA20(날조 아님). family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("volume_dryup_engine", "VOLUME_DRYUP", "NO_DAILY_HISTORY")
+    result = detect_volume_dryup(hist)
+    if result is None:
+        return _not_evaluated("volume_dryup_engine", "VOLUME_DRYUP", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_dryup_pullback:
+        return _evaluated_false("volume_dryup_engine", "VOLUME_DRYUP")
+
+    key_levels: dict[str, float] = {}
+    if result.ma20 > 0:
+        key_levels["support"] = result.ma20
+    return SpecialistVote(
+        engine_name="volume_dryup_engine",
+        family_scores={},
+        votes=["VOLUME_DRYUP_PULLBACK_DETECTED"],
+        key_levels=key_levels,
+        activation_conditions=["level_respect"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_PULLBACK_BUY"],
     )
 
 

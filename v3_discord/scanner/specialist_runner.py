@@ -30,6 +30,7 @@ from v3_discord.scanner.specialists.adapters import (
     tail_reversion_engine,
     ttm_squeeze_engine,
     vcp_engine,
+    volume_dryup_engine,
     volume_money_surge_engine,
 )
 
@@ -158,6 +159,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "bb_squeeze_engine": bb_squeeze_engine,
     "ttm_squeeze_engine": ttm_squeeze_engine,
     "volume_money_surge_engine": volume_money_surge_engine,
+    "volume_dryup_engine": volume_dryup_engine,
     "pullback_52w_engine": pullback_52w_engine,
     "tail_reversion_engine": tail_reversion_engine,
     "connors_rsi_engine": connors_rsi_engine,

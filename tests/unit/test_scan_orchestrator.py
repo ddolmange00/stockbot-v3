@@ -702,6 +702,89 @@ def test_no_rs_rating_provider_omits_rs_votes(tmp_path: Path):
     assert not any(v.startswith("RS_") for v in votes)
 
 
+# === residual/dynamic factor momentum + market breadth enrichment (V2 port, 측정후가중) ===
+
+
+class _FakeFactorMomentumProvider:
+    """ResidualMomentumProvider + DynamicMomentumProvider seam (테스트용)."""
+
+    def __init__(self, residual=None, dynamic=None):
+        self._r = residual or {}
+        self._d = dynamic or {}
+
+    def get_residual_momentum(self, symbol):
+        return self._r.get(symbol)
+
+    def get_dynamic_momentum(self, symbol):
+        return self._d.get(symbol)
+
+
+def test_factor_momentum_provider_threads_tags(tmp_path: Path):
+    """residual/dynamic 모멘텀 provider 주입 → scout 통과분에 factor 태그 부착(production 배선 검증)."""
+    from v3_discord.scanner.factor_momentum import (
+        DynamicMomentumSignal,
+        ResidualMomentumSignal,
+    )
+    provider = FakeProvider({"005930": _bar("005930")})
+    res = ResidualMomentumSignal(
+        symbol="005930", residual_mom=0.1, avg_beta=1.0, n_days=200, rating=95,
+        is_leader=True, is_laggard=False,
+    )
+    dyn = DynamicMomentumSignal(
+        symbol="005930", raw_mom=0.2, realized_vol=0.3, vol_scale=0.4, dynamic_mom=0.08,
+        rating=5, is_leader=False, is_laggard=True,
+    )
+    fp = _FakeFactorMomentumProvider(residual={"005930": res}, dynamic={"005930": dyn})
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        residual_momentum_provider=fp, dynamic_momentum_provider=fp,
+    )
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert "RESIDUAL_MOMENTUM_LEADER" in votes
+    assert "DYNAMIC_MOMENTUM_LAGGARD" in votes
+
+
+def test_no_factor_momentum_provider_omits_tags(tmp_path: Path):
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert not any(v.startswith(("RESIDUAL_MOMENTUM", "DYNAMIC_MOMENTUM")) for v in votes)
+
+
+def test_market_breadth_is_scan_level_not_a_candidate_tag(tmp_path: Path):
+    """breadth provider 주입 → scan-level context로만 소비(Codex MAJOR): 시장-전체 regime은 모든
+    candidate에 동일하므로 per-candidate engine_vote로 찍지 않는다(tag_verdict per-tag promotion 회피).
+    candidate engine_votes에는 BREADTH_* 가 절대 없어야 한다(provider를 줘도)."""
+    from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
+    provider = FakeProvider({"005930": _bar("005930")})
+    snap = MarketBreadthSnapshot(
+        advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
+        top_n_concentration_pct=20.0, member_count=40, health="STRONG",
+        is_bullish=True, is_bearish=False,
+    )
+    consumed = {"n": 0}
+
+    class _CountingBreadth:
+        def get_market_breadth(self):
+            consumed["n"] += 1
+            return snap
+
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_CountingBreadth(),
+    )
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert not any(v.startswith("BREADTH_") for v in votes)   # NOT a per-candidate tag
+    assert consumed["n"] == 1   # consumed ONCE per scan (scan-level), not per candidate
+
+
+def test_no_breadth_provider_no_breadth_tag(tmp_path: Path):
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert not any(v.startswith("BREADTH_") for v in votes)
+
+
 class _BoomDisclosureProvider:
     """비-KIS 예외(wiring/parse 버그)를 던지는 enricher provider."""
 

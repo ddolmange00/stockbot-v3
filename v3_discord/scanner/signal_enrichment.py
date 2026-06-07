@@ -36,6 +36,10 @@ from v3_discord.scanner.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,
 )
+from v3_discord.scanner.factor_momentum import (
+    DynamicMomentumSignal,
+    ResidualMomentumSignal,
+)
 from v3_discord.scanner.intraday_signals import (
     IntradayParams,
     MinuteBarLike,
@@ -43,6 +47,7 @@ from v3_discord.scanner.intraday_signals import (
     compute_vwap,
 )
 from v3_discord.scanner.kis_fundamentals import eps_series_annual, piotroski_inputs
+from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
 from v3_discord.scanner.models import SpecialistVote
 from v3_discord.scanner.news_velocity import (
     NewsArticleRow,
@@ -98,6 +103,12 @@ TAG_OBI_BID_HEAVY = "OBI_BID_HEAVY"   # 호가 큐 임밸런스 매수 우위(bi
 TAG_OBI_ASK_HEAVY = "OBI_ASK_HEAVY"   # 호가 큐 임밸런스 매도 우위(ask-heavy, OBI ≤ -threshold)
 TAG_CREDIT_BALANCE_DROP = "CREDIT_BALANCE_DROP"   # 신용잔고 급감(forced-deleveraging 압력 해소, contrarian)
 TAG_FOREIGN_BROKER_NET_BUY = "FOREIGN_BROKER_NET_BUY"   # 거래원 외국계 순매수 우위(foreign accumulation)
+TAG_RESIDUAL_MOMENTUM_LEADER = "RESIDUAL_MOMENTUM_LEADER"   # Blitz-Huij-Martens 잔차모멘텀 상위(beta-hedged)
+TAG_RESIDUAL_MOMENTUM_LAGGARD = "RESIDUAL_MOMENTUM_LAGGARD" # 잔차모멘텀 하위
+TAG_DYNAMIC_MOMENTUM_LEADER = "DYNAMIC_MOMENTUM_LEADER"     # Daniel-Moskowitz 변동성-스케일 모멘텀 상위
+TAG_DYNAMIC_MOMENTUM_LAGGARD = "DYNAMIC_MOMENTUM_LAGGARD"   # 변동성-스케일 모멘텀 하위
+# (market breadth has NO engine_vote tag — it is scan-level context, see the MarketBreadthProvider
+#  note below. A market-wide regime must not enter the per-candidate per-tag promotion path.)
 
 
 @runtime_checkable
@@ -734,3 +745,120 @@ def enrich_broker_flow(
     snapshot = broker_provider.get_broker_snapshot(symbol)  # 1콜만(fetch 1회)
     v = broker_flow_vote(compute_broker_flow_signal(snapshot, broker_params))
     return [v] if v is not None else []
+
+
+@runtime_checkable
+class ResidualMomentumProvider(Protocol):
+    """Per-stock residual-momentum seam (Blitz-Huij-Martens, cross-sectional 1-99). The live KRX-
+    authed adapter builds the {symbol: ResidualMomentumSignal} map ONCE per scan (top-N liquid
+    names' adjusted completed closes + the KOSPI index series → cross-sectional ranking) and
+    resolves a symbol's signal. None = not in pool / insufficient history / unranked (omit)."""
+
+    def get_residual_momentum(self, symbol: str) -> ResidualMomentumSignal | None:
+        ...
+
+
+@runtime_checkable
+class DynamicMomentumProvider(Protocol):
+    """Per-stock vol-scaled-momentum seam (Daniel-Moskowitz, cross-sectional 1-99). Same build
+    contract as ResidualMomentumProvider (one map per scan). None = unranked / no data (omit)."""
+
+    def get_dynamic_momentum(self, symbol: str) -> DynamicMomentumSignal | None:
+        ...
+
+
+def residual_momentum_vote(signal: ResidualMomentumSignal | None) -> SpecialistVote | None:
+    """잔차 모멘텀(beta-hedged) → SpecialistVote 태그. leader→RESIDUAL_MOMENTUM_LEADER, laggard→
+    RESIDUAL_MOMENTUM_LAGGARD, 중립/None → None(omit). family_scores 비움 = 랭킹 무영향(측정 후
+    가중, V3 ⑤). leader·laggard는 상호배타(단일 percentile이라 동시 불가, factor_momentum 분위 보장)."""
+    if signal is None:
+        return None
+    votes: list[str] = []
+    if signal.is_leader:
+        votes.append(TAG_RESIDUAL_MOMENTUM_LEADER)
+    if signal.is_laggard:
+        votes.append(TAG_RESIDUAL_MOMENTUM_LAGGARD)
+    if not votes:
+        return None
+    return SpecialistVote(
+        engine_name="residual_momentum",
+        family_scores={},
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def dynamic_momentum_vote(signal: DynamicMomentumSignal | None) -> SpecialistVote | None:
+    """변동성-스케일 모멘텀 → SpecialistVote 태그. leader→DYNAMIC_MOMENTUM_LEADER, laggard→
+    DYNAMIC_MOMENTUM_LAGGARD, 중립/None → None(omit). family_scores 비움 = 랭킹 무영향(측정 후
+    가중, V3 ⑤). leader·laggard 상호배타(단일 percentile)."""
+    if signal is None:
+        return None
+    votes: list[str] = []
+    if signal.is_leader:
+        votes.append(TAG_DYNAMIC_MOMENTUM_LEADER)
+    if signal.is_laggard:
+        votes.append(TAG_DYNAMIC_MOMENTUM_LAGGARD)
+    if not votes:
+        return None
+    return SpecialistVote(
+        engine_name="dynamic_momentum",
+        family_scores={},
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_factor_momentum(
+    symbol: str,
+    *,
+    residual_momentum_provider: ResidualMomentumProvider | None = None,
+    dynamic_momentum_provider: DynamicMomentumProvider | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 residual/dynamic 모멘텀(주도/소외) soft 태그를 부착.
+
+    provider 미주입 → 해당 신호 omit(data-honest). 미랭크/이력부족 → omit. family_scores 비어
+    랭킹 무영향. 두 맵 모두 provider가 스캔당 1회 cross-sectional 계산(per-symbol fetch는 build
+    1회뿐, 룩업은 캐시) → rate-limit 무관, 전 scout 통과분에 적용(RS rating enrichment와 동형).
+    """
+    votes: list[SpecialistVote] = []
+    if residual_momentum_provider is not None:
+        v = residual_momentum_vote(
+            residual_momentum_provider.get_residual_momentum(symbol)
+        )
+        if v is not None:
+            votes.append(v)
+    if dynamic_momentum_provider is not None:
+        v = dynamic_momentum_vote(
+            dynamic_momentum_provider.get_dynamic_momentum(symbol)
+        )
+        if v is not None:
+            votes.append(v)
+    return votes
+
+
+@runtime_checkable
+class MarketBreadthProvider(Protocol):
+    """Market-WIDE breadth seam (SCAN-LEVEL, no symbol arg). The live adapter computes the
+    MarketBreadthSnapshot ONCE per scan over the whole-market snapshot; scan_orchestrator reads it
+    ONCE and logs it as scan-level context (it is NOT a per-candidate engine_vote — a market-wide
+    regime must not enter per-tag promotion). None = breadth not measurable / not wired (omit)."""
+
+    def get_market_breadth(self) -> MarketBreadthSnapshot | None:
+        ...
+
+
+# NOTE: market breadth is consumed at SCAN LEVEL, NOT as a per-candidate engine_vote (Codex MAJOR).
+# A market-wide regime is identical on every candidate of a scan; emitting it as an engine_vote tag
+# would let tag_verdict/improvement_loop treat a market-TIMING regime as a per-stock SELECTION edge
+# (day-clustered, anti-conservative binomial). So scan_orchestrator reads
+# ``MarketBreadthProvider.get_market_breadth()`` ONCE per scan and logs ``snapshot.health`` as
+# scan-level context — there is deliberately NO breadth vote/enrich helper here (it would be the
+# very per-candidate tag we want to avoid). The provider + pure ``compute_market_breadth`` math stay
+# (reused by the scan-level seam); only the per-candidate funnel attachment is intentionally absent.
