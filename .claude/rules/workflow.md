@@ -172,8 +172,8 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 ## 세션 종료 의무 체크리스트
 
 ```
-□ CLAUDE.md "현재 단계" 갱신 (이번 세션 요약 + 다음 우선순위 3가지)
-□ CLAUDE.md "모듈 현황" 갱신 (신규 모듈 추가)
+□ aibrain/state/STATUS.md '현재:' 커서 갱신 (진행 커서 단일 SSOT) → python3 scripts/aibrain/sync_claude_cursor.py (CLAUDE §1 미러 자동)
+□ 신규 모듈은 docs/module_map.md 추가 (CLAUDE §3 = 슬림 포인터)
 □ pytest -q baseline 업데이트
 □ memory/MEMORY.md 인덱스 갱신
 □ Phase 완결 시 git 커밋 + `git status` clean 확인 (Phase 단위로 커밋, 미커밋 누적 금지)

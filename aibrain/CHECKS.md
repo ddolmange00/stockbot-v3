@@ -31,3 +31,9 @@
 
 ## 완료 선언 전 (CHARTER 도메인 검증 주의사항 재확인)
 lookahead / division-by-zero / NaN 날조 / KR 세션·거래일 / net-of-cost / 프로세스 격리.
+
+## RECORD/세션종료 — SSOT 동기화 (표류 차단, 2026-06-08)
+- 진행 커서 갱신은 `aibrain/state/STATUS.md` 한 곳만(단일 SSOT). 갱신 후
+  `python3 scripts/aibrain/sync_claude_cursor.py` → CLAUDE.md §1 미러 자동 동기화 후 **함께 커밋**.
+- 커밋 전 `sync_claude_cursor.py --check` 통과(미러≠STATUS 면 exit≠0). `tests/unit/test_aibrain_state.py` 가 CI 게이트.
+- 신규 모듈은 `docs/module_map.md`(CLAUDE §3 슬림 포인터). CLAUDE.md 에 진행 상세 직접 적지 말 것.

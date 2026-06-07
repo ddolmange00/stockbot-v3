@@ -6,7 +6,7 @@
 ## 권위 순서 (위 > 아래)
 1. **주인님(대표님) 지시** — 모든 것 위. T0 변경 승인권.
 2. **`.claude/rules/{principles,architecture,workflow,security}.md`** — 행동·아키텍처·워크플로우·보안 원칙(T1 독트린).
-3. **`CLAUDE.md`** — 현재 단계·모듈 현황·완료조건·세션종료 의무(포인터 SSOT).
+3. **`CLAUDE.md`** — 원칙·완료조건·세션종료 의무(포인터). **현재 진행 커서·baseline·다음 우선순위 = `aibrain/state/STATUS.md` 미러**(§1 은 `scripts/aibrain/sync_claude_cursor.py` 자동생성 — 손으로 적지 말 것), 모듈 카탈로그 = `docs/module_map.md`(ON-DEMAND).
 4. **`PHASES.md`** 최상단 "남은 작업 마스터 플랜" + **`docs/v2_migration/00_MASTER_PLAN.md`** — 작업 계획 SSOT.
 5. **`aibrain/CHARTER.md` · `MISSION.md` · `CHECKS.md` · `PROFILE.yaml`** — 자율 루프 거버넌스(이 프로젝트).
 6. **`aibrain/engine/*`** — 불변 엔진(LOOP/POLICY/EVOLUTION/TIER_REGISTRY/STATE_SCHEMA/SYNC/APPROVAL). T1, 메타사이클 비준.
