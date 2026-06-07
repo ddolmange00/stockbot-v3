@@ -36,6 +36,7 @@ Reuses DiscordEnvGuard (KIS-firewalled) + authenticate_krx (KRX MDC login gate f
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import statistics
@@ -47,6 +48,7 @@ from typing import Any
 from common.market_data.daily_bar import DailyBar
 from common.quant.backtest import SignalPath, run_backtest
 from common.quant.cost_model import DEFAULT_KR_COST
+from common.quant.information_coefficient import icir, spearman_ic
 from common.quant.overfitting import (
     deflated_sharpe_ratio,
     expected_max_sharpe,
@@ -140,7 +142,17 @@ class OverfittingReport:
     expected_max_sharpe: float | None   # E[max SR] benchmark under the null (N trials)
     deflated_sharpe_ratio: float | None  # DSR of best config; significant if > 0.95
     dsr_significant: bool
-    pbo: dict | None                    # PboResult.to_dict()
+    pbo: dict | None                    # PboResult.to_dict() (canonical CSCV, plain blocks)
+    # Look-ahead-SAFE PBO over purged/embargoed splits (train labels overlapping the test window
+    # removed). When forward labels span >1 session this is the honest PBO; the plain ``pbo`` above
+    # over-trains its IS Sharpe on leaked future bars. None if T too small to split.
+    purged_pbo: dict | None
+    # Rank-IC: does the candidate RANK predict the forward net return, cross-sectionally? Per
+    # entry_date IC (Spearman of -rank vs net return; -rank so "better rank" → higher), then ICIR
+    # across dates. Descriptive measurement alongside DSR/PBO (§G), small-T = unstable.
+    rank_ic_per_date: tuple[tuple[str, float], ...]  # (entry_date, IC) for dates with a defined IC
+    rank_icir: float | None                          # ICIR across the per-date ICs (None if <2)
+    rank_ic_mean: float | None                       # mean per-date IC (None if no defined IC)
     caveat: str
     candidate_dates: tuple[str, ...] = field(default_factory=tuple)
 
@@ -158,6 +170,10 @@ class OverfittingReport:
             "deflated_sharpe_ratio": self.deflated_sharpe_ratio,
             "dsr_significant": self.dsr_significant,
             "pbo": self.pbo,
+            "purged_pbo": self.purged_pbo,
+            "rank_ic_per_date": [[d, ic] for d, ic in self.rank_ic_per_date],
+            "rank_icir": self.rank_icir,
+            "rank_ic_mean": self.rank_ic_mean,
             "caveat": self.caveat,
             "candidate_dates": list(self.candidate_dates),
         }
@@ -310,6 +326,172 @@ def build_signal_paths(
     return out
 
 
+def compute_rank_ic(
+    key_meta: dict[tuple[str, str], CandidateEntry],
+    signal_net: dict[tuple[str, str], float],
+) -> tuple[list[tuple[str, float]], float | None, float | None]:
+    """Cross-sectional rank-IC of candidate RANK vs forward net return, per entry_date, + ICIR.
+
+    For each entry_date with >= 2 signals, IC = ``spearman_ic(-rank, net_return)`` — the NEGATED rank
+    so that a "better" (numerically lower) rank rank-correlates POSITIVELY with a higher net return
+    (a positive IC = the ranking has forward information). Dates with a degenerate cross-section
+    (all-equal rank or all-equal net → spearman None) are skipped honestly. ICIR = ``icir`` over the
+    per-date ICs (None if < 2 dated ICs). Returns (per_date_ic, icir, mean_ic).
+    """
+    by_date: dict[str, list[tuple[int, float]]] = {}
+    for key, e in key_meta.items():
+        by_date.setdefault(e.entry_date, []).append((e.rank, signal_net[key]))
+    per_date: list[tuple[str, float]] = []
+    for date in sorted(by_date):
+        rows = by_date[date]
+        if len(rows) < 2:
+            continue
+        neg_ranks = [-float(r) for r, _ in rows]
+        nets = [n for _, n in rows]
+        ic = spearman_ic(neg_ranks, nets)
+        if ic is not None:
+            per_date.append((date, ic))
+    ic_vals = [ic for _, ic in per_date]
+    ir = icir(ic_vals) if len(ic_vals) >= 2 else None
+    mean_ic = (math.fsum(ic_vals) / len(ic_vals)) if ic_vals else None
+    return per_date, ir, mean_ic
+
+
+def purged_pbo_splits(
+    row_dates: Sequence[str],
+    *,
+    n_partitions: int,
+    forward_days: int,
+    embargo_sessions: int = 1,
+) -> list[tuple[list[int], list[int]]]:
+    """Purged + embargoed CPCV splits over the TxN matrix rows, by TRADING SESSION (Codex MAJOR).
+
+    The matrix rows are time-ordered (entry_date, symbol) signals; a single trading DAY can carry
+    many rows (one per candidate). A forward label spans ``forward_days`` SESSIONS, NOT
+    ``forward_days`` rows — so purging on row distance under-purges on multi-symbol days (Codex). We
+    therefore (1) split the ROWS into ``n_partitions`` contiguous CSCV blocks (so block sizes stay
+    balanced regardless of how many names trade per day), then (2) PURGE/EMBARGO by SESSION:
+
+      - purge: drop a train row whose entry session is within ``forward_days - 1`` sessions BEFORE
+        (label-overlap) of any test row's session, OR inside any test row's own session span.
+        ``forward_days - 1`` because a ``forward_days``-bar label occupies sessions [s, s+fd-1]
+        inclusive — an index span of fd-1 (Codex MINOR off-by-one).
+      - embargo: drop train rows within ``embargo_sessions`` sessions AFTER the last test session.
+
+    ``row_dates[i]`` = the entry_date (YYYYMMDD) of matrix row i, ascending. Returns explicit
+    (train_idx, test_idx) row-index splits the purged PBO consumes. Pure (string/index math only).
+    """
+    if not isinstance(n_partitions, int) or n_partitions < 2 or n_partitions % 2 != 0:
+        raise ValueError(f"n_partitions must be an even int >= 2, got {n_partitions!r}")
+    t = len(row_dates)
+    if t < n_partitions:
+        raise ValueError(f"need >= n_partitions={n_partitions} rows, got {t}")
+    if not isinstance(forward_days, int) or forward_days < 1:
+        raise ValueError(f"forward_days must be int >= 1, got {forward_days!r}")
+    if not isinstance(embargo_sessions, int) or embargo_sessions < 0:
+        raise ValueError(f"embargo_sessions must be int >= 0, got {embargo_sessions!r}")
+
+    # Map each distinct entry_date to a contiguous SESSION ordinal (0,1,2,…) in time order.
+    distinct_dates = sorted(set(row_dates))
+    session_of_date = {d: i for i, d in enumerate(distinct_dates)}
+    row_session = [session_of_date[d] for d in row_dates]
+
+    # Plain CSCV block boundaries over ROWS (balanced blocks); the tail (t mod S rows past the last
+    # block boundary) is naturally excluded since blocks cover [0, block*n_partitions).
+    block = t // n_partitions
+    half = n_partitions // 2
+    label_span = forward_days - 1  # a forward_days-session label spans an index distance of fd-1
+
+    splits: list[tuple[list[int], list[int]]] = []
+    for test_blocks in itertools.combinations(range(n_partitions), half):
+        test_block_set = set(test_blocks)
+        test_idx: list[int] = []
+        train_idx_raw: list[int] = []
+        for b in range(n_partitions):
+            rows_b = range(b * block, (b + 1) * block)
+            (test_idx if b in test_block_set else train_idx_raw).extend(rows_b)
+
+        test_sessions = {row_session[i] for i in test_idx}
+        if not test_sessions:
+            splits.append((sorted(train_idx_raw), sorted(test_idx)))
+            continue
+        max_test_session = max(test_sessions)
+        train_idx: list[int] = []
+        for i in train_idx_raw:
+            s = row_session[i]
+            # purge: train label [s, s+label_span] overlaps a test session, OR an embargo window
+            # after the last test session.
+            if any(ts - label_span <= s <= ts for ts in test_sessions):
+                continue
+            if embargo_sessions > 0 and max_test_session < s <= max_test_session + embargo_sessions:
+                continue
+            train_idx.append(i)
+        splits.append((sorted(train_idx), sorted(test_idx)))
+    return splits
+
+
+def compute_purged_pbo(
+    matrix: Sequence[Sequence[float]],
+    splits: Sequence[tuple[Sequence[int], Sequence[int]]],
+) -> dict | None:
+    """Leak-safe PBO over EXPLICIT purged/embargoed splits (consumes ``purged_pbo_splits``).
+
+    Same CSCV logit statistic as ``common.quant.overfitting.probability_backtest_overfitting``
+    (rank the IS-best config among the FULL N-config OS population, λ = logit of its OS
+    rank-fraction, PBO = fraction with λ<=0), but over the SUPPLIED purged splits instead of plain
+    contiguous blocks — so train labels overlapping the test window are already removed (no
+    look-ahead leak into IS Sharpe). A split whose purged train set can't pick an IS-best (all None
+    Sharpe) or whose OS population has any None Sharpe is skipped honestly (counted, not ranked
+    against a reduced population — same posture as the canonical PBO). Returns a dict (pbo,
+    n_combinations, n_skipped, logit_mean) or None if every split was skipped. Pure.
+    """
+    rows = [list(r) for r in matrix]
+    n_configs = len(rows[0]) if rows else 0
+    if n_configs < 2:
+        raise ValueError(f"need >= 2 configs (columns), got {n_configs}")
+
+    def _col(idxs: Sequence[int], cfg: int) -> list[float]:
+        return [rows[i][cfg] for i in idxs]
+
+    n_overfit = n_scored = n_skipped = 0
+    logits: list[float] = []
+    for train_idx, test_idx in splits:
+        if not train_idx or not test_idx:
+            n_skipped += 1
+            continue
+        is_sharpes = [sample_sharpe(_col(train_idx, c)) for c in range(n_configs)]
+        best_cfg = None
+        best_val = -math.inf
+        for c, s in enumerate(is_sharpes):
+            if s is not None and s > best_val:
+                best_val, best_cfg = s, c
+        if best_cfg is None:
+            n_skipped += 1
+            continue
+        os_sharpes = [sample_sharpe(_col(test_idx, c)) for c in range(n_configs)]
+        if any(s is None for s in os_sharpes):
+            n_skipped += 1
+            continue
+        best_os = os_sharpes[best_cfg]
+        rank = sum(1 for s in os_sharpes if s < best_os)
+        omega = (rank + 1) / (n_configs + 1)
+        omega = min(max(omega, 1e-12), 1.0 - 1e-12)
+        lam = math.log(omega / (1.0 - omega))
+        logits.append(lam)
+        if lam <= 0.0:
+            n_overfit += 1
+        n_scored += 1
+
+    if n_scored == 0:
+        return {"pbo": None, "n_combinations": 0, "n_skipped": n_skipped, "logit_mean": None}
+    return {
+        "pbo": n_overfit / n_scored,
+        "n_combinations": n_scored,
+        "n_skipped": n_skipped,
+        "logit_mean": math.fsum(logits) / len(logits),
+    }
+
+
 def run_overfitting_analysis(
     entries: Sequence[CandidateEntry],
     configs: Sequence[StrategyConfig],
@@ -428,8 +610,13 @@ def run_overfitting_analysis(
             except ValueError as exc:
                 log.warning("DSR not computable: %s", exc)
 
-    # PBO over the TxN matrix. Need an even S with T>=S.
+    # PBO over the TxN matrix. Need an even S with T>=S. Two flavors:
+    #   - pbo_dict       = canonical CSCV (plain contiguous blocks; LEAKS when labels span sessions).
+    #   - purged_pbo_dict = leak-safe: same logit statistic over purged/embargoed splits (train rows
+    #     whose forward label overlaps the test window are removed). When forward_days > 1 the purged
+    #     PBO is the honest one (Codex CRITICAL: the purged primitive must drive a reported number).
     pbo_dict: dict | None = None
+    purged_pbo_dict: dict | None = None
     if t >= 2 and len(configs) >= 2:
         if n_partitions is None:
             s = min(16, t - (t % 2))  # largest even <= T, capped at 16
@@ -442,8 +629,19 @@ def run_overfitting_analysis(
                 pbo_dict = pbo_res.to_dict()
             except ValueError as exc:
                 log.warning("PBO not computable: %s", exc)
+            try:
+                row_dates = [k[1] for k in row_keys]  # entry_date per matrix row (time-ordered)
+                splits = purged_pbo_splits(
+                    row_dates, n_partitions=s, forward_days=forward_days, embargo_sessions=1
+                )
+                purged_pbo_dict = compute_purged_pbo(matrix, splits)
+            except ValueError as exc:
+                log.warning("purged PBO not computable: %s", exc)
         else:
             log.warning("PBO skipped: T=%d too small for an even partition", t)
+
+    # Rank-IC of candidate rank vs forward net return (cross-sectional, per entry_date) + ICIR.
+    rank_ic_per_date, rank_icir_val, rank_ic_mean = compute_rank_ic(key_meta, signal_net)
 
     return OverfittingReport(
         label=label,
@@ -458,6 +656,10 @@ def run_overfitting_analysis(
         deflated_sharpe_ratio=dsr,
         dsr_significant=dsr_sig,
         pbo=pbo_dict,
+        purged_pbo=purged_pbo_dict,
+        rank_ic_per_date=tuple(rank_ic_per_date),
+        rank_icir=rank_icir_val,
+        rank_ic_mean=rank_ic_mean,
         caveat=_SMALL_T_CAVEAT,
         candidate_dates=tuple(sorted({e.entry_date for e in entries})),
     )

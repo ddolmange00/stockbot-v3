@@ -340,3 +340,175 @@ def test_run_overfitting_analysis_handles_tiny_t_without_crash():
     # T=2 can split into S=2; but DSR needs >=4 obs on the best config → None
     assert report.deflated_sharpe_ratio is None
     json.dumps(report.to_dict())
+
+
+# ── rank-IC + purged-CPCV split wiring (information_coefficient + cross_validation) ───
+
+
+def test_compute_rank_ic_positive_when_rank_predicts_return():
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        CandidateEntry,
+        compute_rank_ic,
+    )
+
+    # one date, 3 names: rank 1 (best) has the highest net, rank 3 the lowest → IC = +1.0.
+    key_meta = {
+        ("A", "20260602"): CandidateEntry("A", "20260602", rank=1, tags=()),
+        ("B", "20260602"): CandidateEntry("B", "20260602", rank=2, tags=()),
+        ("C", "20260602"): CandidateEntry("C", "20260602", rank=3, tags=()),
+    }
+    signal_net = {
+        ("A", "20260602"): 5.0,
+        ("B", "20260602"): 2.0,
+        ("C", "20260602"): -1.0,
+    }
+    per_date, ir, mean_ic = compute_rank_ic(key_meta, signal_net)
+    assert per_date == [("20260602", pytest.approx(1.0))]
+    assert mean_ic == pytest.approx(1.0)
+    assert ir is None  # only one date → ICIR undefined (needs >= 2)
+
+
+def test_compute_rank_ic_negative_when_rank_anticorrelated():
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        CandidateEntry,
+        compute_rank_ic,
+    )
+
+    key_meta = {
+        ("A", "20260602"): CandidateEntry("A", "20260602", rank=1, tags=()),
+        ("B", "20260602"): CandidateEntry("B", "20260602", rank=2, tags=()),
+        ("C", "20260602"): CandidateEntry("C", "20260602", rank=3, tags=()),
+    }
+    # best rank has WORST return → IC = -1.0 (the ranking is anti-informative).
+    signal_net = {
+        ("A", "20260602"): -1.0,
+        ("B", "20260602"): 2.0,
+        ("C", "20260602"): 5.0,
+    }
+    per_date, _ir, mean_ic = compute_rank_ic(key_meta, signal_net)
+    assert per_date[0][1] == pytest.approx(-1.0)
+    assert mean_ic == pytest.approx(-1.0)
+
+
+def test_compute_rank_ic_icir_across_two_dates():
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        CandidateEntry,
+        compute_rank_ic,
+    )
+
+    key_meta = {
+        ("A", "20260602"): CandidateEntry("A", "20260602", rank=1, tags=()),
+        ("B", "20260602"): CandidateEntry("B", "20260602", rank=2, tags=()),
+        ("C", "20260603"): CandidateEntry("C", "20260603", rank=1, tags=()),
+        ("D", "20260603"): CandidateEntry("D", "20260603", rank=2, tags=()),
+    }
+    signal_net = {
+        ("A", "20260602"): 3.0, ("B", "20260602"): 1.0,   # IC +1
+        ("C", "20260603"): 4.0, ("D", "20260603"): 2.0,   # IC +1
+    }
+    per_date, ir, mean_ic = compute_rank_ic(key_meta, signal_net)
+    assert len(per_date) == 2
+    assert mean_ic == pytest.approx(1.0)
+    # both ICs identical (1.0) → zero variance → ICIR undefined (honest None).
+    assert ir is None
+
+
+def test_compute_rank_ic_skips_degenerate_cross_section():
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        CandidateEntry,
+        compute_rank_ic,
+    )
+
+    # single-name date → can't form an IC; equal-net date → spearman None. Both skipped.
+    key_meta = {
+        ("A", "20260602"): CandidateEntry("A", "20260602", rank=1, tags=()),
+        ("B", "20260603"): CandidateEntry("B", "20260603", rank=1, tags=()),
+        ("C", "20260603"): CandidateEntry("C", "20260603", rank=2, tags=()),
+    }
+    signal_net = {
+        ("A", "20260602"): 3.0,
+        ("B", "20260603"): 2.0, ("C", "20260603"): 2.0,  # equal net → undefined IC
+    }
+    per_date, ir, mean_ic = compute_rank_ic(key_meta, signal_net)
+    assert per_date == []
+    assert ir is None and mean_ic is None
+
+
+def test_purged_pbo_splits_session_aware_purge():
+    from math import comb
+
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import purged_pbo_splits
+
+    # 12 rows over 4 distinct sessions, 3 rows per session (multi-symbol days). 4 partitions of 3
+    # rows each → each partition == one session. forward_days=2 → label span = 1 session.
+    row_dates = (
+        ["20260601"] * 3 + ["20260602"] * 3 + ["20260603"] * 3 + ["20260604"] * 3
+    )
+    splits = purged_pbo_splits(row_dates, n_partitions=4, forward_days=2, embargo_sessions=1)
+    assert len(splits) == comb(4, 2)  # k_test = 2 → C(4,2)=6
+    session_of = {d: i for i, d in enumerate(sorted(set(row_dates)))}
+    for train_idx, test_idx in splits:
+        assert set(train_idx).isdisjoint(test_idx)
+        test_sessions = {session_of[row_dates[i]] for i in test_idx}
+        for i in train_idx:
+            s = session_of[row_dates[i]]
+            # no train row whose 2-session label [s, s+1] overlaps a test session (look-ahead),
+            assert not any(ts - 1 <= s <= ts for ts in test_sessions)
+            # and no train row inside the 1-session embargo after the last test session.
+            assert s != max(test_sessions) + 1
+
+
+def test_purged_pbo_splits_rejects_bad_params():
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import purged_pbo_splits
+
+    dates = ["20260601"] * 12
+    with pytest.raises(ValueError):
+        purged_pbo_splits(dates, n_partitions=3, forward_days=2)   # odd partitions
+    with pytest.raises(ValueError):
+        purged_pbo_splits(["20260601"] * 2, n_partitions=4, forward_days=2)  # too few rows
+    with pytest.raises(ValueError):
+        purged_pbo_splits(dates, n_partitions=4, forward_days=0)   # forward_days < 1
+
+
+def test_compute_purged_pbo_runs_over_splits():
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        compute_purged_pbo,
+        purged_pbo_splits,
+    )
+
+    # 8 rows / 2 configs, two sessions. Build a small noisy matrix; just assert the consumer runs
+    # and returns a well-formed dict (numbers are uninformative at tiny T — that's the point).
+    matrix = [
+        [0.5, -0.2], [0.3, 0.1], [-0.4, 0.6], [0.2, -0.1],
+        [0.1, 0.3], [-0.3, 0.2], [0.4, -0.5], [0.0, 0.1],
+    ]
+    row_dates = ["20260601"] * 4 + ["20260602"] * 4
+    splits = purged_pbo_splits(row_dates, n_partitions=4, forward_days=1, embargo_sessions=0)
+    out = compute_purged_pbo(matrix, splits)
+    assert out is not None
+    assert set(out) == {"pbo", "n_combinations", "n_skipped", "logit_mean"}
+    if out["pbo"] is not None:
+        assert 0.0 <= out["pbo"] <= 1.0
+
+
+def test_report_to_dict_has_ic_and_purged_pbo_fields():
+    from common.quant.backtest import SignalPath
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        CandidateEntry,
+        run_overfitting_analysis,
+    )
+
+    entries = [
+        CandidateEntry("A", "20260602", rank=1, tags=("T",)),
+        CandidateEntry("B", "20260602", rank=2, tags=()),
+    ]
+    paths = {
+        ("A", "20260602"): SignalPath(100.0, [106], [104], [105]),
+        ("B", "20260602"): SignalPath(100.0, [101], [98], [99]),
+    }
+    report = run_overfitting_analysis(
+        entries, [StrategyConfig("all"), StrategyConfig("tag:T")], paths, forward_days=2
+    )
+    d = report.to_dict()
+    for k in ("rank_ic_per_date", "rank_icir", "rank_ic_mean", "purged_pbo"):
+        assert k in d
