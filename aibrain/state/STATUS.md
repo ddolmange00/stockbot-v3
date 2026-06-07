@@ -3,11 +3,12 @@
 > 사람이 읽는 대시보드. backlog 표는 SSOT 아님 = `aibrain_validate_state.py --fix-status`로 생성된 view.
 > 손으로 status 적지 말 것.
 
-현재: **T4 KR 미시구조 + T6 펀더멘털 순수 신호 다수 완료**. 깨끗한 순수-신호 포팅 트랜치 사실상 소진.
-셰이크아웃(2026-06-08 월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후로 연기 — read-only 우선.
-**잔여는 전부 게이트**: 데이터 fetch(KIS 펀더 5종/DART corp·공시/OFI orderbook/dual-buy — market-hours
-KIS probe + network 검증) · T5(셰이크아웃+Codex safety) · 백테스트 엔진(DSR/PBO/historical feed).
-⛔ NR7·OBV 제외 확정(V2 저자 폐기·백테스트 FAIL). 펀더멘털 데이터 fetch는 V3 paper 응답필드 probe 필수(원칙 A).
+현재: **T6 펀더멘털 축 end-to-end 완성**(probe 라이브검증→fetch→Piotroski/SUE→태그→펀넬 daily profile).
+자율 KIS probe(`b661d0a`)가 5종 endpoint·필드 paper 실측 → 데이터경로 unblock(추정 0, 원칙 A). AB-0006
+자가강제 강화 완료(a/c/d). 셰이크아웃(월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후.
+**잔여 게이트**: T5(셰이크아웃+Codex safety) · DART corp_code/공시 라이브 fetch(public API probe) ·
+RS Rating provider(데이터소싱 설계) · OFI/dual-buy(KIS orderbook/투자자 probe) · 백테스트 DSR/PBO.
+⛔ NR7·OBV 제외 확정(V2 저자 폐기·백테스트 FAIL).
 
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
