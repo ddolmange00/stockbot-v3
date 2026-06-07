@@ -51,7 +51,9 @@ T1 프리미티브의 진짜 소비처.
 - KR negative-news block(naver_news 배선됨 — 텍스트 악재 hard 제외 전 단계).
 - ⛔ **NR7 compression 제외**(2026-06-07 소스확인): V2 `pipeline/scanners/volatility.py:379` "R39.2.2 NR7 폐기 — 3변형×3년 백테스트 모두 FAIL" = 저자 문서화 음의 엣지 → hard 폐기(원칙 G). 감사 에이전트가 "cheap add" 제안했으나 소스 직접확인이 뒤집음. **OBV도 포팅 전 V2 백테스트 deprecation note 확인 필수.**
 - ⚠️ **RS Rating 배선 = 데이터소싱 설계 선결(2026-06-07)**: 순수 모듈(`rs_rating.py`)은 완료(`c21893a`). 그러나 provider 배선은 sector_rs 단순미러 불가 — sector_rs는 KRX 분류(등락률) 1콜로 전종목 cross-sectional이지만 RS Rating은 **종목당 252일 history** 필요 → full-universe 분포는 rate-limit 부담, scout 통과분(~10)만으론 min_symbols 미달. **선결 설계: 전 universe 일봉 캐시(예: 일별 종가 store) vs 정의 변경**. 별도 집중 설계 후 배선(졸속 금지, 원칙 D/H).
-- **권장 다음 슬라이스 = gap-up continuation**(종목당 일봉만, cross-sectional 불요 → 기존 specialist/adapter 패턴[vcp/oversold/gapdown_reclaim] 깔끔 배선). V3는 gap-DOWN reclaim만 보유, gap-UP continuation 부재. read-only·셰이크아웃 안전.
+- ✅ **gap-up continuation 완료**(`981c604`, 종목당 일봉·specialist 패턴·tag-only). gap-DOWN/UP 대칭.
+- ⛔ **OBV breakout divergence 제외**(2026-06-07 소스확인): V2 `momentum.py:799` "R39.1 v2 OBV direction filter 모두 효과없음. 최종 verdict: FAIL (-42.7/n=55) — 폐기 권장" = 저자 문서화 음의 엣지(NR7과 동일). OBV-rising 피처는 RS Rating/모멘텀 중복·저가치 → 거부.
+- **결론: 깨끗한 순수-일봉 신호 트랜치 소진**(NR7·OBV 검증된 실패, 나머지 V2 일봉 디텍터는 V3 기보유[SCAN-8 매트릭스] 또는 US전용). **잔여 T4 = 데이터경로 선결 신호**: OFI(orderbook L1-5, KIS probe됨·trader-side veto) · 동일자 dual-buy(KIS 투자자 endpoint) · RS Rating provider(전 universe 252일 history 데이터소싱 설계). 각각 KIS 데이터경로/설계 선결 → 펀더멘털(T6)·청산리스크(T5 셰이크아웃 후)와 우선순위 재평가.
 
 ### T5 — 청산/리스크 거버너 (v3_trader, Codex safety 필수)
 - 샹들리에 ATR 트레일 · 타임스톱/max-hold(stalled가 MAX_POSITIONS 슬롯 영구점유 방지) · 장마감 방어청산(intraday-close flatten) · MDD 블록(V3 `_compute_mtm` 위에 unrealized 포함) · 섹터/상관 포지션 캡 · 재진입 쿨다운.
