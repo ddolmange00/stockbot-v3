@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]   # scripts/aibrain/<this> → STOCKBOT_V3
@@ -35,6 +35,18 @@ BACKLOG = BRAIN / "state" / "backlog"
 LOCK = BRAIN / "state" / "locks" / "project.lock"
 STATUS = BRAIN / "state" / "STATUS.md"
 EVENTS = BRAIN / "state" / "META_LOG" / "events.jsonl"
+TRIALS = BRAIN / "state" / "trials"   # loosen 의 동결 계약 파일(trial contract)
+
+# 누적 침식 감시(AB-0006 c): 30일 윈도 내 loosen 합계가 임계 초과 → freeze(재비준 전 추가 loosen 차단).
+# 임계는 tunable(loosening_score 누적 의미). crypto EVOLUTION 문서화만 → V3 기계강제.
+_LOOSENING_WINDOW_DAYS = 30
+_LOOSENING_FREEZE_THRESHOLD = 5.0
+# trial contract(AB-0006 d) 필수 동결 필드: 기간/표본하한/성공·회귀지표/롤백트리거(p-hacking 차단).
+_TRIAL_REQUIRED = ("trial_id", "start", "sample_floor", "success_metric", "rollback_trigger")
+_TRIAL_ID_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")   # path-traversal 차단(Codex): 안전 slug만
+# ⚠️ 한계(Codex): loosening_score·direction·ts는 자기신고. score 산정표/derived 검증·trial 만료·silent
+# 행 편집(전체 hash 재계산) 탐지는 git diff 등 외부 신뢰기록 필요(§6.3 b·향후). 현 freeze=rolling rate
+# limit(threshold 넘으면 위반, 활동 노후화 시 자동 해제)이지 hard latch 아님.
 
 VALID_STATUS = {"backlog", "designing", "in-progress", "awaiting-approval", "done", "rejected", "deferred"}
 VALID_PRIORITY = {"P0", "P1", "P2", "P3"}
@@ -227,11 +239,47 @@ def _pytest_summary_ok(txt: str) -> bool:
     return False
 
 
+def _parse_event_ts(ts: object) -> datetime | None:
+    """ISO ts(예: 2026-06-08T00:00:00Z) → aware datetime, 파싱불가 → None."""
+    if not isinstance(ts, str):
+        return None
+    try:
+        d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def _check_trial_contract(e: dict, n: int) -> list[str]:
+    """loosen 이벤트의 trial_id가 가리키는 trial contract 파일 실존 + 필수 동결필드(AB-0006 d)."""
+    tid = e.get("trial_id")
+    if not tid:
+        return []  # trial_id 부재는 거버넌스 체크(loosen→trial_id)가 별도로 잡음
+    if not (isinstance(tid, str) and _TRIAL_ID_RE.match(tid)):
+        return [f"[meta] L{n}: trial_id {tid!r} 불안전(path-traversal/형식)"]  # 경로조작 차단(Codex)
+    tp = TRIALS / f"{tid}.json"
+    if not tp.exists():
+        return [f"[meta] L{n}: loosen trial_id '{tid}' 의 contract 파일 {tp.name} 없음(동결 미체결)"]
+    try:
+        tj = json.loads(tp.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return [f"[meta] L{n}: trial contract {tp.name} JSON/읽기 실패"]
+    if not isinstance(tj, dict):
+        return [f"[meta] L{n}: trial contract {tp.name} 가 객체 아님"]
+    if tj.get("trial_id") != tid:
+        # stale/다른 trial 파일 재사용 차단: 파일 내부 trial_id가 참조와 일치해야 함(Codex)
+        return [f"[meta] L{n}: trial contract {tp.name} 의 trial_id가 이벤트와 불일치"]
+    miss = [k for k in _TRIAL_REQUIRED if k not in tj]
+    return [f"[meta] L{n}: trial contract {tp.name} 필수 동결필드 누락 {miss}"] if miss else []
+
+
 def validate_meta() -> list[str]:
     errs: list[str] = []
     if not EVENTS.exists():
         return ["[meta] events.jsonl 없음"]
     prev = "GENESIS"
+    prev_ts: datetime | None = None                   # ledger ts 비감소(append-only) 강제용
+    loosen_window: list[tuple[datetime, float]] = []  # (ts, loosening_score) — 30일 freeze 집계용
     for n, line in enumerate(EVENTS.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
@@ -249,17 +297,39 @@ def validate_meta() -> list[str]:
             errs.append(f"[meta] L{n}: change_class '{e.get('change_class')}' invalid")
         if e.get("direction") not in ("strengthen", "loosen"):
             errs.append(f"[meta] L{n}: direction invalid")
+        # ledger ts 비감소(append-only) — backdate로 freeze 윈도 우회 차단(Codex HIGH)
+        ts_dt = _parse_event_ts(e.get("ts"))
+        if ts_dt is not None and prev_ts is not None and ts_dt < prev_ts:
+            errs.append(f"[meta] L{n}: ts 역행(backdate 금지, append-only ledger): {e.get('ts')}")
+        if ts_dt is not None:
+            prev_ts = ts_dt
         # 거버넌스: loosen → reviewer+trial+score>0, T1/T0 → owner 승인
-        if e.get("direction") == "loosen" and (
-            not e.get("reviewer") or not e.get("trial_id") or not (e.get("loosening_score") or 0) > 0
-        ):
-            errs.append(f"[meta] L{n}: loosen 인데 reviewer/trial_id/loosening_score 미충족(거버넌스)")
+        if e.get("direction") == "loosen":
+            if (not e.get("reviewer") or not e.get("trial_id")
+                    or not (e.get("loosening_score") or 0) > 0):
+                errs.append(f"[meta] L{n}: loosen 인데 reviewer/trial_id/loosening_score 미충족(거버넌스)")
+            errs += _check_trial_contract(e, n)   # (d) trial contract 파일 실존+동결필드
+            if ts_dt is None:
+                # loosen은 ts 파싱불가면 fail-closed(freeze 윈도 silent escape 차단, Codex HIGH)
+                errs.append(f"[meta] L{n}: loosen 인데 ts 파싱불가({e.get('ts')!r}) — 윈도 집계 불가 fail-closed")
+            elif isinstance(e.get("loosening_score"), (int, float)):
+                loosen_window.append((ts_dt, float(e["loosening_score"])))
         cc = str(e.get("change_class", ""))
         if ("T1" in cc or "T0" in cc) and e.get("approved_by") != "owner":
             errs.append(f"[meta] L{n}: T1/T0 변경인데 approved_by != owner")
         if e.get("prev_hash") != prev:
             errs.append(f"[meta] L{n}: hash chain 끊김(prev={e.get('prev_hash')} 기대={prev})")
         prev = hashlib.sha256(json.dumps(e, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+    # (c) 30일 누적 loosening freeze: 최신 loosen 기준 윈도 합계 초과 → 재비준 전 freeze
+    if loosen_window:
+        latest = max(ts for ts, _ in loosen_window)
+        window = timedelta(days=_LOOSENING_WINDOW_DAYS)   # 정확 경계(Codex LOW): days floor 대신 timedelta
+        win_sum = sum(s for ts, s in loosen_window if latest - ts <= window)
+        if win_sum > _LOOSENING_FREEZE_THRESHOLD:
+            errs.append(
+                f"[meta] 30일 loosening 누적 {win_sum} > 임계 {_LOOSENING_FREEZE_THRESHOLD} "
+                "— FREEZE: 메타사이클 재비준 전 추가 loosen 금지(누적 침식 차단)"
+            )
     return errs
 
 
