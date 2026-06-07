@@ -410,3 +410,39 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     )
     assert report.path is not None and Path(report.path).exists()  # daily file written
     assert any(r.getMessage() == "intraday_systemic_failure" for r in caplog.records)
+
+
+# --- DART disclosure provider (T6d) ---------------------------------------
+from v3_discord.scan_runner import build_disclosure_provider  # noqa: E402
+from v3_discord.scanner.dart_disclosure import (  # noqa: E402
+    DisclosureRecord,
+    assess_recent_disclosures,
+)
+
+
+def test_build_disclosure_provider_none_without_key():
+    assert build_disclosure_provider(Settings({}, "test"), as_of_yyyymmdd="20260605") is None
+
+
+def test_build_disclosure_provider_window_and_delegation(monkeypatch):
+    # 90일 윈도우 baked-in + get_disclosure_risk → get_assessment 위임 검증(무네트워크)
+    p = build_disclosure_provider(
+        Settings({"DART_API_KEY": "k"}, "test"),
+        as_of_yyyymmdd="20260605",
+        lookback_days=90,
+    )
+    assert p is not None
+    assert p.bgn_de == "20260307" and p.end_de == "20260605"   # 20260605 - 90d
+
+    captured = {}
+
+    def fake_assessment(symbol, *, bgn_de, end_de):
+        captured["symbol"], captured["bgn"], captured["end"] = symbol, bgn_de, end_de
+        return assess_recent_disclosures(
+            [DisclosureRecord("상장폐지 사유 발생", rcept_dt=end_de)], as_of=end_de
+        )
+
+    monkeypatch.setattr(p.inner, "get_assessment", fake_assessment)
+    a = p.get_disclosure_risk("005930")
+    assert captured == {"symbol": "005930", "bgn": "20260307", "end": "20260605"}
+    assert a is not None and a.block_entry is True

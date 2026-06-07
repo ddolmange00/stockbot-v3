@@ -502,6 +502,39 @@ def test_no_fundamentals_provider_omits_fundamental_votes(tmp_path: Path):
     assert not any(v.startswith(("FUND_QUALITY", "SUE_")) for v in votes)
 
 
+class _FakeDisclosureProvider:
+    """DisclosureProvider seam 구현(테스트용). symbol→DisclosureAssessment."""
+
+    def __init__(self, by_symbol):
+        self._m = by_symbol
+
+    def get_disclosure_risk(self, symbol):
+        return self._m.get(symbol)
+
+
+def test_disclosure_provider_threads_tag_to_candidate(tmp_path: Path):
+    """disclosure_provider 주입 → scout 통과분에 DART 부정공시 risk 태그 부착(production 배선 검증)."""
+    from v3_discord.scanner.dart_disclosure import (
+        DisclosureRecord,
+        assess_recent_disclosures,
+    )
+    provider = FakeProvider({"005930": _bar("005930")})
+    a = assess_recent_disclosures(
+        [DisclosureRecord("상장폐지 사유 발생", rcept_dt="20260101")], as_of="20260101"
+    )
+    disc = _FakeDisclosureProvider({"005930": a})
+    rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path, disclosure_provider=disc)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert "DISCLOSURE_BLOCK_RISK" in votes
+
+
+def test_no_disclosure_provider_omits_disclosure_votes(tmp_path: Path):
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert not any(v.startswith("DISCLOSURE_") for v in votes)
+
+
 def test_no_intraday_provider_omits_intraday_votes(tmp_path: Path):
     """공급자 미주입 → intraday 태그 없음(behavior 불변)."""
     provider = FakeProvider({"005930": _bar("005930")})

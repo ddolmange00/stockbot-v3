@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from v3_discord.scanner.dart_disclosure import DisclosureAssessment
 from v3_discord.scanner.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,
@@ -70,6 +71,8 @@ TAG_FUND_QUALITY_STRONG = "FUND_QUALITY_STRONG"   # Piotroski F-Score 상위
 TAG_FUND_QUALITY_WEAK = "FUND_QUALITY_WEAK"       # Piotroski F-Score 하위
 TAG_SUE_PREMIUM = "SUE_EARNINGS_PREMIUM"          # SUE 어닝 서프라이즈 premium
 TAG_SUE_DRIFT = "SUE_EARNINGS_DRIFT_DOWN"         # SUE 어닝 drift down
+TAG_DISCLOSURE_BLOCK_RISK = "DISCLOSURE_BLOCK_RISK"   # DART 차단등급 부정공시(상폐/횡령/감사거절/부도/거래정지)
+TAG_DISCLOSURE_WARN_RISK = "DISCLOSURE_WARN_RISK"     # DART 경고등급 부정공시(감자/유상증자)
 
 
 @runtime_checkable
@@ -390,6 +393,60 @@ def enrich_fundamentals(
     if fundamentals_provider is None:
         return []
     v = fundamentals_vote(fundamentals_provider.get_fundamentals(symbol))
+    return [v] if v is not None else []
+
+
+@runtime_checkable
+class DisclosureProvider(Protocol):
+    """종목별 최근 DART 공시 부정성 판정(DisclosureAssessment) seam.
+
+    라이브=DartDisclosureProvider 어댑터(corp_code 맵 1회 캐시·공시검색 윈도우 baked-in, daily profile에서).
+    None=매핑/조회 실패(omit, honest)."""
+
+    def get_disclosure_risk(self, symbol: str) -> DisclosureAssessment | None:
+        ...
+
+
+def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote | None:
+    """DART 최근공시 판정 → 부정공시 risk soft 태그(측정 후 가중, V3 ⑤).
+
+    block 등급(상폐/횡령/감사거절/부도/거래정지) → DISCLOSURE_BLOCK_RISK, warn 등급(감자/유증) →
+    DISCLOSURE_WARN_RISK. **현재는 soft 태그**(family_scores 비움 = 랭킹·activation 무영향): dart_disclosure가
+    설계상 hard-filter 후보(거래불가 객관사실)이나, V3 측정-후-가중 규율상 scanner 단계 하드게이트는 forward
+    edge 측정 후 결정한다(stock_status가 이미 관리·정지 종목을 universe서 하드차단 = 최악 케이스 백스톱).
+    트레이더/진입층이 이 태그를 소비해 차단 가능. 판정 없음/중립(부정공시 0) → None(omit, honest)."""
+    if assessment is None:
+        return None
+    if assessment.block_entry:
+        tag = TAG_DISCLOSURE_BLOCK_RISK
+    elif assessment.worst is not None and assessment.worst.warn:
+        tag = TAG_DISCLOSURE_WARN_RISK
+    else:
+        return None   # 부정공시 없음/중립 → omit
+    return SpecialistVote(
+        engine_name="dart_disclosure",
+        family_scores={},
+        votes=[tag],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_disclosure(
+    symbol: str,
+    *,
+    disclosure_provider: DisclosureProvider | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 최근 DART 부정공시 risk soft 태그를 부착.
+
+    provider 미주입 → omit(data-honest). 공시는 daily-cadence라 daily profile(PREMARKET/CLOSE)에서만 주입
+    권장(intraday 매회 재조회 무의미). per-symbol 1콜(scout 통과분만 = rate-limit). family 비움 = 랭킹 무영향.
+    """
+    if disclosure_provider is None:
+        return []
+    v = disclosure_vote(disclosure_provider.get_disclosure_risk(symbol))
     return [v] if v is not None else []
 
 

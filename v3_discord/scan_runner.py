@@ -17,7 +17,8 @@ NotImplementedError로 fail-loud — 데이터 없는 빈 스캔 자동화는 da
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -36,6 +37,8 @@ from common.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from v3_discord.scanner.dart_client import DartDisclosureProvider
+from v3_discord.scanner.dart_disclosure import DisclosureAssessment
 from v3_discord.scanner.kis_fundamentals import KisFundamentalsProvider
 from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
 from v3_discord.scanner.kis_quote_feed import build_quote_client
@@ -62,6 +65,7 @@ from v3_discord.scanner.scan_profile import (
 )
 from v3_discord.scanner.sector_rs import SectorRsLookup
 from v3_discord.scanner.signal_enrichment import (
+    DisclosureProvider,
     FundamentalsProvider,
     IntradayBarsProvider,
     NewsVelocityProvider,
@@ -189,6 +193,48 @@ def build_fundamentals_provider(settings: Settings) -> FundamentalsProvider | No
     return KisFundamentalsProvider(client)
 
 
+@dataclass(frozen=True)
+class _WindowedDisclosure:
+    """DartDisclosureProvider를 (bgn,end) 윈도우 baked-in DisclosureProvider로 어댑트.
+
+    DisclosureProvider Protocol은 get_disclosure_risk(symbol)만 받으므로(uniform enrich seam),
+    공시검색 날짜윈도우는 스캔 as_of 기준으로 여기서 고정한다(per-symbol 1콜)."""
+
+    inner: DartDisclosureProvider
+    bgn_de: str
+    end_de: str
+
+    def get_disclosure_risk(self, symbol: str) -> DisclosureAssessment | None:
+        return self.inner.get_assessment(symbol, bgn_de=self.bgn_de, end_de=self.end_de)
+
+
+def build_disclosure_provider(
+    settings: Settings, *, as_of_yyyymmdd: str, lookback_days: int = 90
+) -> DisclosureProvider | None:
+    """라이브 DART 부정공시 provider(T6, **daily profile 전용** — 공시는 daily-cadence).
+
+    discord.env DART_API_KEY(분석키, KIS-scope 아님)로 corpCode 매핑 + list.json 공시검색을 바인딩.
+    키 부재 → None(omit, 부정공시는 보조 신호라 스캔 중단 금지). 공시검색 윈도우=[as_of-lookback, as_of]
+    (DartSeverityParams.max_age_days=90과 정렬). probe(scripts/probe_dart.py)로 응답 구조 라이브 검증 완료."""
+    key = settings.get("DART_API_KEY", "") or ""
+    if not key:
+        log.warning("disclosure: DART_API_KEY 부재 — 부정공시 태그 omit")
+        return None
+
+    def _get_bytes(url: str, params: dict[str, str]) -> bytes:
+        return httpx.get(url, params=params, timeout=30.0).content
+
+    def _get_json(url: str, params: dict[str, str]) -> dict:
+        return httpx.get(url, params=params, timeout=30.0).json()
+
+    inner = DartDisclosureProvider(key, get_bytes=_get_bytes, get_json=_get_json)
+    end_de = as_of_yyyymmdd
+    bgn_de = (
+        datetime.strptime(end_de, "%Y%m%d").date() - timedelta(days=lookback_days)
+    ).strftime("%Y%m%d")
+    return _WindowedDisclosure(inner, bgn_de, end_de)
+
+
 def run_scan_once(
     provider: BarProvider,
     *,
@@ -212,6 +258,7 @@ def run_scan_once(
     intraday_top_n: int | None = None,
     sector_rs_provider: SectorRsProvider | None = None,
     fundamentals_provider: FundamentalsProvider | None = None,
+    disclosure_provider: DisclosureProvider | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -251,6 +298,7 @@ def run_scan_once(
         intraday_top_n=intraday_top_n,
         sector_rs_provider=sector_rs_provider,
         fundamentals_provider=fundamentals_provider,
+        disclosure_provider=disclosure_provider,
     )
     log.info(
         "scan_runner_done",
@@ -424,6 +472,16 @@ def execute_live_scan(
         else None
     )
 
+    # DART 부정공시(T6): 공시는 daily-cadence라 펀더와 동일하게 **daily profile 명시 시만** 주입
+    # (INTRADAY 매회 재조회 무의미). per-symbol 1콜(scout 통과분). 키 부재→None→omit.
+    disclosure_provider = (
+        build_disclosure_provider(
+            settings, as_of_yyyymmdd=provider.latest_completed_date.replace("-", "")
+        )
+        if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
+        else None
+    )
+
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
         report = run_scan_once(
@@ -446,6 +504,7 @@ def execute_live_scan(
             intraday_top_n=intraday_top_n,
             sector_rs_provider=sector_rs_provider,
             fundamentals_provider=fundamentals_provider,
+            disclosure_provider=disclosure_provider,
         )
     else:
         # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
@@ -469,6 +528,7 @@ def execute_live_scan(
             intraday_top_n=intraday_top_n,
             sector_rs_provider=sector_rs_provider,
             fundamentals_provider=fundamentals_provider,
+            disclosure_provider=disclosure_provider,
         )
 
     # Honesty back-stop to the assembly auth probe (Codex MAJOR): the probe confirms a token
