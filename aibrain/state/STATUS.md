@@ -15,7 +15,10 @@
 외국계 거래원(broker_flow) 2종 가용→이식. frgnmem/VI는 TR작동·장중데이터 대기(다음 장중 probe), 대량체결
 needs-params, 시간외 V2자체 500/404 dead. **리스크/청산 측정-이식 완료(`cb3c1a5`)**: chandelier(look-ahead-safe 청산 sim, Codex causality 실버그
 수정)·CVaR/VaR·maxDD/throttle를 순수+backtest consumer로 이식(ExitRule opt-in으로 청산룰 DSR/PBO 비교,
-라이브 order-path 무관). → **모든 PURE V2 알고리즘 이식 완료**(신호+측정+리스크수학). **자가발전 클로즈드 루프 완성(`7f95149`)**:
+라이브 order-path 무관). **스캐너 신호 4종 추가 이식(`b76fa77`)**: Residual/Dynamic Momentum(factor)·Volume Dry-Up·Market
+Breadth(scan-level context)=감사 "medium" tier 과소포팅 보완. **V2 섀도우 대시보드 이식(`951c7e7`,
+동시 트랙 보존)**=감사가 누락한 web/ 디렉토리 커버(net-of-cost P&L·look-ahead 게이트).
+→ **모든 PURE V2 알고리즘 이식 완료**(신호+측정+리스크수학). **자가발전 클로즈드 루프 완성(`7f95149`)**:
 improvement_loop(hypothesis→run_overfitting_analysis→**≥2 disjoint-cohort probation**→promotion record=
 calibration 입력, family auto-flip 안 함). measure-then-weight ⑤ 루프 닫힘 — 신호 누적→DSR/PBO/purged-CPCV
 측정→out-of-sample probation→promotion 증거. **잔여=라이브 통합만, 전부 월요일 게이트**: ①리스크룰
