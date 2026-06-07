@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """PreToolUse(Edit|Write|MultiEdit) hook — protected_paths APPROVAL 경계 기계 강제.
 
-`aibrain/PROFILE.yaml` protected_paths 를 **동적 read**(하드코딩 금지 — 기존 권위 미러)해,
-env/·shared/candidates/·shared/state/·scripts/launchd/·aibrain/engine/ 쓰기를 차단한다.
-- `aibrain/engine/` = hard-deny(엔진 T1 불변, 자율수정 절대 금지).
-- 그 외 = APPROVAL 필요 deny(주인님 승인 경계). *.example 은 화이트리스트.
-무인 /goal 이 보호경계를 사람 눈 없이 넘는 것을 막는 백스톱(agent frontmatter path-scope 미지원 보완).
+`aibrain/PROFILE.yaml` protected_paths 를 **동적 read**(하드코딩 금지 — 기존 권위 미러)해 차단.
+PROFILE 파싱 실패해도 보호가 사라지지 않게 **하드코딩 fallback**을 둔다(fail-closed-ish).
+무인 /goal 이 보호경계를 사람 눈 없이 넘는 것을 막는 백스톱(Bash 쓰기는 guard_bash_secrets 가 보완).
 
-계약: stdin tool_input.file_path → 차단 시 permissionDecision="deny" + exit 0. **fail-open**.
+★ 보안 강제기(이 hook·settings.json·검증 스크립트) 자기약화 차단은 이 Edit-hook 이 아니라
+  CI 테스트(test_aibrain_state.py: guard 핵심 deny 패턴 + drift 게이트)가 맡는다 — Edit-hook 자기보호는
+  self-lock(개발 마찰) + Bash 우회 가능(반쪽)이라, 커밋 게이트(=/goal 사이클 chokepoint)가 더 견고.
+
+계약: stdin tool_input.file_path → 차단 시 permissionDecision="deny" + exit 0. **fail-open**(예외).
 system python3(3.9) stdlib 만.
 """
 from __future__ import annotations
@@ -18,11 +20,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "aibrain" / "PROFILE.yaml"
-_HARD_DENY = "aibrain/engine/"
+_HARD_DENY = "aibrain/engine/"  # 불변 엔진 T1 — 절대 쓰기 금지
+# PROFILE 파싱 실패/표류 시 fallback(보호 전소 방지). PROFILE 가 SSOT, 이건 안전망 복제.
+_FALLBACK_PROTECTED = ("env/", "shared/candidates/", "shared/state/", "scripts/launchd/", "aibrain/engine/")
 
 
 def _protected_prefixes() -> list[str]:
-    """PROFILE.yaml 의 protected_paths 리스트를 파싱(stdlib, yaml 의존 없음)."""
     out: list[str] = []
     try:
         in_block = False
@@ -37,10 +40,10 @@ def _protected_prefixes() -> list[str]:
                     if p:
                         out.append(p)
                 elif line and not line[0].isspace():
-                    break  # 다음 top-level 키 → 블록 종료
+                    break
     except Exception:
-        return []
-    return out
+        return list(_FALLBACK_PROTECTED)
+    return out or list(_FALLBACK_PROTECTED)
 
 
 def _deny(reason: str) -> None:
@@ -57,11 +60,10 @@ def _deny(reason: str) -> None:
 def _rel(file_path: str) -> str:
     try:
         p = Path(file_path)
-        if p.is_absolute():
-            return p.resolve().relative_to(ROOT).as_posix()
-        return (ROOT / p).resolve().relative_to(ROOT).as_posix()
+        p = p if p.is_absolute() else (ROOT / p)
+        return p.resolve().relative_to(ROOT).as_posix()
     except Exception:
-        return file_path.replace("\\", "/")
+        return file_path.replace("\\", "/").lstrip("./")
 
 
 def main() -> None:
@@ -76,10 +78,13 @@ def main() -> None:
         sys.exit(0)
     try:
         rel = _rel(fp)
-        if rel.endswith(".example"):
-            sys.exit(0)  # 템플릿은 허용
+        # ① hard-deny(engine) — .example 화이트리스트보다 먼저(엔진엔 예외 없음).
         if rel.startswith(_HARD_DENY):
             _deny("aibrain/engine/* 는 불변 엔진(T1). 자율수정 금지 — 개선은 backlog AB-* 제안.")
+        # ② env/ 템플릿(*.example)만 화이트리스트.
+        if rel.startswith("env/") and rel.endswith(".example"):
+            sys.exit(0)
+        # ③ protected_paths(PROFILE 동적 + fallback).
         for prefix in _protected_prefixes():
             if rel.startswith(prefix):
                 _deny(

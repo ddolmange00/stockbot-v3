@@ -40,7 +40,7 @@
       "Bash(.venv/bin/pytest:*)",
       "Bash(.venv/bin/ruff:*)",
       "Bash(.venv/bin/python scripts/aibrain/validate_state.py:*)",
-      "Bash(.venv/bin/python scripts/aibrain/manifest.py:*)",
+      "Bash(.venv/bin/python scripts/aibrain/manifest.py --verify:*)",
       "Bash(.venv/bin/python scripts/aibrain/sync_claude_cursor.py:*)",
       "Bash(git status:*)",
       "Bash(git log:*)",

@@ -78,24 +78,28 @@ def main(argv: list[str] | None = None) -> int:
     if not item.exists():
         print(f"❌ backlog item 없음: {item}")
         return 1
-    text = item.read_text(encoding="utf-8")
+    original = item.read_text(encoding="utf-8")
+    text = original
     today = _today()
+    jpath = None
     evidence_rel = None
 
-    if args.status == "done" and not args.docs_only:
-        # 코드검증 done → clean pytest attestation 필수(validate_state AB-0006 계약).
-        if not args.pytest or not (_PASS_RE.search(args.pytest) and not _FAIL_RE.search(args.pytest)):
+    if args.status == "done":
+        # done → JOURNAL 증거(item_id + 'verified') 필수. 비 docs-only 는 clean pytest attestation 까지.
+        if not args.docs_only and not (
+            args.pytest and _PASS_RE.search(args.pytest) and not _FAIL_RE.search(args.pytest)
+        ):
             print("❌ status=done(코드검증)에는 --pytest 에 clean summary('N passed', 무 failed/error) 필요")
             return 1
         JOURNAL.mkdir(parents=True, exist_ok=True)
         jpath = JOURNAL / f"{today}_{args.item}.md"
+        checks_line = f"- checks: {args.pytest}\n" if args.pytest else "- checks: (docs-only, pytest 면제)\n"
         commit_line = f"- commit: {args.commit}\n" if args.commit else ""
         jpath.write_text(
             f"# {args.item} — cycle RECORD ({today})\n\n"
             f"- item: {args.item}\n"
             f"- status: done · **verified**\n"
-            f"- checks: {args.pytest}\n"
-            f"{commit_line}"
+            f"{checks_line}{commit_line}"
             f"- summary: {args.summary}\n",
             encoding="utf-8",
         )
@@ -111,19 +115,32 @@ def main(argv: list[str] | None = None) -> int:
         text = _fm_set(text, "evidence_links", "[" + ", ".join(links) + "]")
     item.write_text(text, encoding="utf-8")
 
-    # STATUS 표 재생성 + 불변식 재검증(green 강제)
+    # STATUS 표 재생성 + 불변식 재검증. 실패 시 **atomic rollback**(상태 오염 방지).
     fix = subprocess.run(
         [sys.executable, str(VALIDATE), "--fix-status", "--quiet"],
         cwd=str(ROOT), capture_output=True, text=True, check=False,
     )
-    sys.stdout.write(fix.stdout)
     if fix.returncode != 0:
-        sys.stderr.write(fix.stderr)
-        print(f"❌ record 후 validate_state 위반 — {args.item} 상태/증거 재확인")
+        item.write_text(original, encoding="utf-8")          # AB frontmatter 원복
+        if jpath and jpath.exists():
+            jpath.unlink()                                    # 생성한 JOURNAL 제거
+        subprocess.run(                                       # STATUS 표 원상복구
+            [sys.executable, str(VALIDATE), "--fix-status", "--quiet"],
+            cwd=str(ROOT), capture_output=True, text=True, check=False,
+        )
+        sys.stderr.write(fix.stdout + fix.stderr)
+        print(f"❌ record 후 validate 위반 → 롤백 완료({args.item} 무변경). 상태/증거 재확인")
         return 1
+    sys.stdout.write(fix.stdout)
+
+    # STATUS 변경 → CLAUDE.md 커서 미러 동기화(드리프트 차단)
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "aibrain" / "sync_claude_cursor.py"), "--quiet"],
+        cwd=str(ROOT), capture_output=True, text=True, check=False,
+    )
     print(f"✅ {args.item} → {args.status}"
           + (f" (evidence: {evidence_rel})" if evidence_rel else "")
-          + " · STATUS 재생성 완료")
+          + " · STATUS 재생성 + CLAUDE 미러 동기화")
     return 0
 
 
