@@ -23,11 +23,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from dashboard.crypto_reader import CryptoReader
+from dashboard.scan_reader import ScanReader
+from dashboard.shadow_reader import ShadowReader
 from dashboard.state_reader import DEFAULT_EVENT_LIMIT, DashboardReader
 
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
 # Crypto bot (separate repo) exports its snapshot here by default; env CRYPTO_DASHBOARD_STATE overrides.
 DEFAULT_CRYPTO_STATE = "/Users/ljm/CRYPTO_PROJECT/data/crypto_dashboard.json"
+# reject_tracker verdict runner writes forward-measurement reports here (gitignored); env overrides.
+DEFAULT_VERDICT_DIR = "shared/verdict_reports"
+# v3_discord scanner writes candidate files here (the live "주식봇" output); env overrides.
+DEFAULT_CANDIDATES_DIR = "shared/candidates"
 _TEMPLATE = Path(__file__).parent / "templates" / "index.html"
 
 
@@ -58,9 +64,17 @@ def create_app(
     state_dir: str | Path,
     log_dir: str | Path,
     crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE,
+    verdict_dir: str | Path = DEFAULT_VERDICT_DIR,
+    candidates_dir: str | Path = DEFAULT_CANDIDATES_DIR,
 ) -> FastAPI:
     reader = DashboardReader(state_dir, log_dir)
     crypto = CryptoReader(crypto_state_path)
+    # Shadow reader shares the SAME log_dir as DashboardReader (one source of truth for paper
+    # fills) and reads verdict-runner reports for the over-filter / tag-lift measurement.
+    shadow = ShadowReader(log_dir, verdict_dir)
+    # Scan reader surfaces the LIVE scanner output (candidate files) — the actual "주식봇" state,
+    # distinct from the (dormant) Phase-5 trading loop that DashboardReader reads.
+    scan = ScanReader(candidates_dir)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
@@ -100,6 +114,16 @@ def create_app(
     def events(limit: int = DEFAULT_EVENT_LIMIT) -> JSONResponse:
         return JSONResponse(reader.events(limit))
 
+    @app.get("/api/scan")
+    def scan_state() -> JSONResponse:
+        """주식봇(스캐너) 라이브 상태 + 오늘의 랭킹 후보(read-only candidate 파일 집계)."""
+        return JSONResponse(scan.state())
+
+    @app.get("/api/shadow")
+    def shadow_state() -> JSONResponse:
+        """주식봇 섀도우/성과: 페이퍼 원장 집계 + reject_tracker forward 측정(read-only)."""
+        return JSONResponse(shadow.state())
+
     @app.get("/api/crypto")
     def crypto_state() -> JSONResponse:
         """Crypto bot's exported snapshot (system/pnl/engines/diagnostics/alerts)."""
@@ -136,8 +160,9 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     state_dir = settings.get("DASHBOARD_STATE_DIR", "shared/state")
     log_dir = settings.get("DASHBOARD_LOG_DIR", "shared/logs")
     crypto_state = settings.get("CRYPTO_DASHBOARD_STATE", DEFAULT_CRYPTO_STATE) or DEFAULT_CRYPTO_STATE
+    verdict_dir = settings.get("DASHBOARD_VERDICT_DIR", DEFAULT_VERDICT_DIR) or DEFAULT_VERDICT_DIR
     port = settings.get_int("DASHBOARD_PORT", DEFAULT_PORT)
-    app = create_app(state_dir, log_dir, crypto_state)
+    app = create_app(state_dir, log_dir, crypto_state, verdict_dir)
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 
