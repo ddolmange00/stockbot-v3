@@ -24,9 +24,16 @@ V2 거래표면의 대부분은 이식됐고 US/과적합 모듈은 정당 기�
   chandelier_exit.py(live-ATR trail vs V3 frozen-R)·drawdown_state.py(equity DD throttle)·
   reentry_guard.py·portfolio_correlation.py·cvar.py/var_cvar.py(tail sizing)·**VKOSPI fear gate+
   regime sizing**(3번째 알려진 게이트, 라이브 소스 전멸).
-- **데이터-probe-gated** (KIS/KRX TR 미배선): pipeline/scanners kr_program_net_acceleration·
-  kr_bulk_trade_surge·kr_credit_balance_drop·kr_vi_status_pre_surge·kr_afterhours_gap_up·
-  kr_broker_foreign_top · 분봉 dual-buy(intraday 수급).
+- **데이터-probe-gated** (KIS/KRX TR 미배선, 데이터 가용성 불확실=VKOSPI 선례처럼 paper read-only
+  키서 막힐 수 있음 → probe 선행 필수). **probe 타깃 TR 매핑(V2 소스서 추출)**:
+  - kr_program_net_acceleration → `FHKST644400C0`(프로그램매매 동향)
+  - kr_broker_foreign_top → `FHKST01010600`(거래원 정보)
+  - kr_credit_balance_drop → `FHPST04760000`/`FHPST04830000`/`FHPST04830200` + KRX `MDCSTAT11801`(신용잔고)
+  - kr_vi_status_pre_surge → `FHPST01390000`(VI 발동)
+  - kr_bulk_trade_surge → `FHPST190900C0`(대량체결)
+  - kr_afterhours_gap_up → `FHKST3010300`/`FHPST02300000`/`FHPST02320000`(시간외)
+  - 분봉 dual-buy(intraday 수급, AB-0002 잔여).
+  → 다음 세션: 각 TR을 read-only 키로 probe(rt_cd+필드 실측, 원칙 A)→가용분만 순수 신호+enrichment 이식.
 - **backtest-feed-gated** (AB-0001 historical replay 선행): minute_backtest_harness·integrated_backtest·
   hypothesis_engine·paper_probation·daily_retrospect·swing_diagnostics·trial_registry (= V2 자가발전
   엔진, V3 aibrain T2가 의도된 대체이나 replay 루프 미구축).
