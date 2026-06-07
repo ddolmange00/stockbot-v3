@@ -3,15 +3,17 @@
 > 사람이 읽는 대시보드. backlog 표는 SSOT 아님 = `aibrain_validate_state.py --fix-status`로 생성된 view.
 > 손으로 status 적지 말 것.
 
-현재: **T6 펀더멘털/DART 축 + T4b RS Rating 라이브 완성**(Piotroski/SUE + DART 공시 risk + IBD
-per-stock RS → 태그 → 펀넬 daily profile). 자율 KIS/DART probe가 응답 구조 라이브 실측(추정 0,
-원칙 A). DART 라이브 fetch + 펀넬 배선(`d5690bb`·`b918eef`) + **RS Rating provider**(`b8013e2`,
-수정주가 top-N 유동·look-ahead 가드·dangling 해소). **env 파서 루트원인 수정**(V2 이식 분석키
-DART/BOK/NEWS/FRED 인라인 주석 오염 → 4키 전부 무력화 → `_parse_env_value` 정상화 + boot-guard
-fail-closed). AB-0006 자가강제 강화 완료. 셰이크아웃(월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후.
-**잔여 게이트**: T5(셰이크아웃+Codex safety) · OFI/dual-buy(KIS orderbook/투자자 probe) ·
-BOK 매크로(별도, 키 정상화됨·단 stock-selection 가치 낮음=측정 후) · 백테스트 DSR/PBO
-(**AB-0001 backtest historical feed 선행** — DSR/PBO는 returns-matrix 소비자라 feed 없이 dangling).
+현재: **자율 가능 V2-migration 게이트 전부 완료**(DART 부정공시 + Piotroski/SUE + T4b RS Rating +
+OFI 호가임밸런스 + 백테스트 DSR/PBO). 전 신규 데이터경로 라이브 probe 실측(KIS 재무·DART·KIS 호가·
+BOK ECOS, 추정 0·원칙 A). 펀넬 배선=measure-then-weight soft 태그(family={}). **env 파서 루트원인
+수정**(V2 이식 분석키 DART/BOK/NEWS/FRED 인라인 주석 오염→4키 무력화→`_parse_env_value`+boot-guard
+fail-closed). **종합 적대검증**(Codex 3축 병렬 홀리스틱 감사)으로 슬라이스-간 결함 6건 수정(DART
+fail-OPEN 역전어 전역매칭·enrich fail-soft call-site 격리·백테스트 same-day 게이트·3 하드닝).
+커밋: `d5690bb`·`b918eef`·`b8013e2`·`6005a9b`·`5077b33`·`6410696`.
+**잔여 게이트(둘 다 구조적, 이번 턴 완결 불가)**:
+- **T5 셰이크아웃**(월요일 attended + /codex-safety) — 사람·시각 게이트.
+- **BOK 매크로** — 키·데이터 검증 완료(probe), 단 올바른 통합=trader activation regime이라
+  셰이크아웃-gated(per-candidate=측정무용·activation 변경=진입게이트 reckless·지금 빌드=dangling 3중).
 ⛔ NR7·OBV 제외 확정(V2 저자 폐기·백테스트 FAIL).
 
 이미 완료(이식):
@@ -34,6 +36,15 @@ BOK 매크로(별도, 키 정상화됨·단 stock-selection 가치 낮음=측정
   방지)·bounded retry·"정정"≠reversal(진입 hard-filter는 [정정]횡령/상폐 계속 차단). dart_disclosure
   설계 CRITICAL 해소층. **env 파서 루트원인 수정**(분석키 인라인주석 오염 → _parse_env_value 정상화
   + get_bool fail-closed, Codex safety). dart_client·dart_disclosure 데이터층 = DART 축 V2-deletable.
+- **OFI 호가 임밸런스**(`6005a9b`): order_book_imbalance(top-K 큐 임밸런스 OBI=(Σbid−Σask)/Σ,
+  Cont-Kukanov-Stoikov)+kis_order_book_provider(probe `e30d46f` L1-10 잔량 실측)→OBI_BID/ASK_HEAVY
+  soft 태그(family={}, INTRADAY 전용). 단일 스냅샷·무상태. Codex MAJOR(2차 토큰발급 회피=client 재사용).
+- **백테스트 DSR/PBO**(`5077b33`): common/quant/overfitting(Deflated Sharpe[Bailey-LdP 2014]+PBO via
+  CSCV[Bailey et al 2017], 정식 수식 Codex 확정)+backtest_overfitting_runner consumer(non-dangling,
+  tag_verdict 동일 look-ahead). 측정 primitive(§G), small-T 무정보 caveat.
+- **종합 적대검증 수정**(`6410696`): 이번 턴 신규코드 Codex 3축 홀리스틱 감사 6건(DART fail-OPEN
+  역전어 전역매칭·enrich fail-soft call-site 격리[전 enricher]·백테스트 same-day 게이트·3 하드닝).
+  슬라이스별 개별검수가 못 본 슬라이스-간 결함 포착 = 캡스톤 검증.
 - **AB-0006 자가강제 강화 a/c/d**(`94d101f`·`f9635d6`, 대표님 지시·owner 비준): done-evidence pytest-
   attestation(코드검증 done은 verified 저널에 clean N passed 요구)·30일 loosening freeze·trial contract
   기계강제. crypto가 문서화만 한 3 갭 강제=자가발전 시스템 crypto보다 상위. Codex safety 2회(우회 2건 수정).

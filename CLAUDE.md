@@ -50,15 +50,17 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **T6 펀더멘털/DART 축 + T4b RS Rating 라이브 완성**(Piotroski/SUE + DART 공시 risk + IBD
-per-stock RS → 태그 → 펀넬 daily profile). 자율 KIS/DART probe가 응답 구조 라이브 실측(추정 0,
-원칙 A). DART 라이브 fetch + 펀넬 배선(`d5690bb`·`b918eef`) + **RS Rating provider**(`b8013e2`,
-수정주가 top-N 유동·look-ahead 가드·dangling 해소). **env 파서 루트원인 수정**(V2 이식 분석키
-DART/BOK/NEWS/FRED 인라인 주석 오염 → 4키 전부 무력화 → `_parse_env_value` 정상화 + boot-guard
-fail-closed). AB-0006 자가강제 강화 완료. 셰이크아웃(월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후.
-**잔여 게이트**: T5(셰이크아웃+Codex safety) · OFI/dual-buy(KIS orderbook/투자자 probe) ·
-BOK 매크로(별도, 키 정상화됨·단 stock-selection 가치 낮음=측정 후) · 백테스트 DSR/PBO
-(**AB-0001 backtest historical feed 선행** — DSR/PBO는 returns-matrix 소비자라 feed 없이 dangling).
+현재: **자율 가능 V2-migration 게이트 전부 완료**(DART 부정공시 + Piotroski/SUE + T4b RS Rating +
+OFI 호가임밸런스 + 백테스트 DSR/PBO). 전 신규 데이터경로 라이브 probe 실측(KIS 재무·DART·KIS 호가·
+BOK ECOS, 추정 0·원칙 A). 펀넬 배선=measure-then-weight soft 태그(family={}). **env 파서 루트원인
+수정**(V2 이식 분석키 DART/BOK/NEWS/FRED 인라인 주석 오염→4키 무력화→`_parse_env_value`+boot-guard
+fail-closed). **종합 적대검증**(Codex 3축 병렬 홀리스틱 감사)으로 슬라이스-간 결함 6건 수정(DART
+fail-OPEN 역전어 전역매칭·enrich fail-soft call-site 격리·백테스트 same-day 게이트·3 하드닝).
+커밋: `d5690bb`·`b918eef`·`b8013e2`·`6005a9b`·`5077b33`·`6410696`.
+**잔여 게이트(둘 다 구조적, 이번 턴 완결 불가)**:
+- **T5 셰이크아웃**(월요일 attended + /codex-safety) — 사람·시각 게이트.
+- **BOK 매크로** — 키·데이터 검증 완료(probe), 단 올바른 통합=trader activation regime이라
+  셰이크아웃-gated(per-candidate=측정무용·activation 변경=진입게이트 reckless·지금 빌드=dangling 3중).
 ⛔ NR7·OBV 제외 확정(V2 저자 폐기·백테스트 FAIL).
 
 ## backlog 요약
