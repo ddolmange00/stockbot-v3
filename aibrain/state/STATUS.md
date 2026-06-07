@@ -10,12 +10,12 @@
 **자율 이식 완료(`13b8a77`·`adf59fe`)**: ①측정 primitive 4종(walk-forward/**purged-CPCV** LdP Ch.7=V2
 불완전 purge 개선·rank-IC/ICIR·per-trade MFE/MAE·depth-slippage, DSR/PBO 동류 순수, runner consumer 배선)
 ②스캐너 신호 3종(Connors RSI2 합성·Anchored VWAP V2 byte-faithful·MTF 주봉, daily specialist family={}).
-**AB-0001 완료(`eb772a9`)**: look-ahead-gated historical replay feed(2중 배리어+differential 증명)
-→ 측정엔진(DSR/PBO/purged-CPCV/rank-IC) 즉시 가동(replay→cohort→runner non-dangling e2e). 자가발전
-측정 substrate 완성. **게이트 잔여(전부 구조적)**: order-path 리스크(chandelier·drawdown_state·reentry·
-VKOSPI regime=셰이크아웃 후 AB-0003)·데이터 probe(pipeline 수급/VI/애프터갭 6종, 데이터 가용성 불확실)·
-hypothesis/probation 상위 orchestration(aibrain T2가 의도된 대체)·T5 셰이크아웃(월)·BOK(post-shakeout).
-⛔ NR7·OBV·hmm/gmm·fama_macbeth·bayesian_kelly·US 기각 확정.
+**AB-0001 완료(`eb772a9`)**: look-ahead-gated historical replay feed→측정엔진 즉시 가동(자가발전 substrate
+완성). **데이터-probe 게이트 부분통과(`ee8d3f5`·`934331a`)**: 6 TR probe 실측→신용잔고(credit_balance)·
+외국계 거래원(broker_flow) 2종 가용→이식. frgnmem/VI는 TR작동·장중데이터 대기(다음 장중 probe), 대량체결
+needs-params, 시간외 V2자체 500/404 dead. **게이트 잔여(구조적)**: order-path 리스크(chandelier·drawdown·
+reentry·VKOSPI=셰이크아웃 후 AB-0003)·frgnmem/VI/대량체결 장중 probe·hypothesis/probation(aibrain T2 대체)·
+T5 셰이크아웃(월)·BOK(post-shakeout). ⛔ NR7·OBV·hmm/gmm·fama_macbeth·US 기각 확정.
 
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
