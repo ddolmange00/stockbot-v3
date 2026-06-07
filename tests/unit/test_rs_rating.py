@@ -7,9 +7,16 @@ import pytest
 
 from v3_discord.scanner.rs_rating import (
     RsRatingParams,
+    RsRatingSignal,
     _percentile_rank,
     compute_rs_ratings,
     compute_weighted_return,
+)
+from v3_discord.scanner.signal_enrichment import (
+    TAG_RS_LAGGARD,
+    TAG_RS_LEADER,
+    enrich_rs_rating,
+    rs_rating_vote,
 )
 
 
@@ -132,3 +139,59 @@ def test_params_validation():
         RsRatingParams(leader_pct=20, laggard_pct=80)   # laggard < leader
     with pytest.raises(ValueError):
         RsRatingParams(q1_weight=0.0)
+
+
+# ── enrichment vote (measure-then-weight soft tag) ───────────────────────────
+
+
+def _sig(rating: int) -> RsRatingSignal:
+    p = RsRatingParams()
+    return RsRatingSignal(
+        symbol="005930",
+        rating=rating,
+        weighted_score=0.5,
+        is_leader=rating >= p.leader_pct,
+        is_laggard=rating <= p.laggard_pct,
+    )
+
+
+def test_rs_rating_vote_leader():
+    v = rs_rating_vote(_sig(95))
+    assert v is not None
+    assert v.votes == [TAG_RS_LEADER]
+    assert v.family_scores == {}            # measure-then-weight: 랭킹 무영향
+    assert v.allowed_playbooks == []        # soft tag — no playbook/level/activation
+    assert v.engine_name == "rs_rating"
+
+
+def test_rs_rating_vote_laggard():
+    v = rs_rating_vote(_sig(5))
+    assert v.votes == [TAG_RS_LAGGARD]
+
+
+def test_rs_rating_vote_neutral_and_none():
+    assert rs_rating_vote(_sig(50)) is None   # mid-pack → omit
+    assert rs_rating_vote(None) is None       # no rating → omit
+
+
+class _FakeRsProvider:
+    def __init__(self, by_symbol):
+        self._m = by_symbol
+
+    def get_rs_rating(self, symbol):
+        return self._m.get(symbol)
+
+
+def test_enrich_rs_rating_omits_without_provider():
+    assert enrich_rs_rating("005930") == []
+
+
+def test_enrich_rs_rating_with_provider():
+    prov = _FakeRsProvider({"005930": _sig(95)})
+    votes = enrich_rs_rating("005930", rs_rating_provider=prov)
+    assert len(votes) == 1 and votes[0].votes == [TAG_RS_LEADER]
+
+
+def test_enrich_rs_rating_provider_returns_none_is_empty():
+    prov = _FakeRsProvider({})  # symbol not in liquid pool → None
+    assert enrich_rs_rating("005930", rs_rating_provider=prov) == []

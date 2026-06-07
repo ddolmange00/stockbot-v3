@@ -535,6 +535,36 @@ def test_no_disclosure_provider_omits_disclosure_votes(tmp_path: Path):
     assert not any(v.startswith("DISCLOSURE_") for v in votes)
 
 
+class _FakeRsRatingProvider:
+    """RsRatingProvider seam 구현(테스트용). symbol→RsRatingSignal."""
+
+    def __init__(self, by_symbol):
+        self._m = by_symbol
+
+    def get_rs_rating(self, symbol):
+        return self._m.get(symbol)
+
+
+def test_rs_rating_provider_threads_tag_to_candidate(tmp_path: Path):
+    """rs_rating_provider 주입 → scout 통과분에 IBD RS Rating 태그 부착(production 배선 검증)."""
+    from v3_discord.scanner.rs_rating import RsRatingSignal
+    provider = FakeProvider({"005930": _bar("005930")})
+    leader = RsRatingSignal(
+        symbol="005930", rating=95, weighted_score=0.5, is_leader=True, is_laggard=False
+    )
+    rs = _FakeRsRatingProvider({"005930": leader})
+    rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path, rs_rating_provider=rs)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert "RS_LEADER" in votes
+
+
+def test_no_rs_rating_provider_omits_rs_votes(tmp_path: Path):
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path)
+    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
+    assert not any(v.startswith("RS_") for v in votes)
+
+
 def test_no_intraday_provider_omits_intraday_votes(tmp_path: Path):
     """공급자 미주입 → intraday 태그 없음(behavior 불변)."""
     provider = FakeProvider({"005930": _bar("005930")})

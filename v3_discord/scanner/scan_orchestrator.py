@@ -50,6 +50,7 @@ from v3_discord.scanner.signal_enrichment import (
     FundamentalsProvider,
     IntradayBarsProvider,
     NewsVelocityProvider,
+    RsRatingProvider,
     SectorRsProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
@@ -57,6 +58,7 @@ from v3_discord.scanner.signal_enrichment import (
     enrich_fundamentals,
     enrich_intraday,
     enrich_news,
+    enrich_rs_rating,
     enrich_sector,
     enrich_supply_short,
 )
@@ -144,6 +146,7 @@ def run_scan(
     intraday_provider: IntradayBarsProvider | None = None,
     intraday_top_n: int | None = None,
     sector_rs_provider: SectorRsProvider | None = None,
+    rs_rating_provider: RsRatingProvider | None = None,
     fundamentals_provider: FundamentalsProvider | None = None,
     disclosure_provider: DisclosureProvider | None = None,
 ) -> ScanReport:
@@ -241,6 +244,10 @@ def run_scan(
         # → rate-limit 무관, 전 scout 통과분에 적용.
         if sector_rs_provider is not None:
             votes.extend(enrich_sector(sc.symbol, sector_rs_provider=sector_rs_provider))
+        # IBD RS Rating = per-stock cross-sectional 룩업(provider가 스캔당 1회 map 계산, lazy build
+        # 1회뒤 캐시) → rate-limit 무관, 전 scout 통과분에 적용(sector RS와 동형).
+        if rs_rating_provider is not None:
+            votes.extend(enrich_rs_rating(sc.symbol, rs_rating_provider=rs_rating_provider))
         if fundamentals_provider is not None:
             votes.extend(enrich_fundamentals(sc.symbol, fundamentals_provider=fundamentals_provider))
         if disclosure_provider is not None:

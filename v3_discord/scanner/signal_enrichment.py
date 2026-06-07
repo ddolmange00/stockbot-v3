@@ -39,6 +39,7 @@ from v3_discord.scanner.news_velocity import (
     compute_news_velocity,
 )
 from v3_discord.scanner.piotroski import compute_piotroski_f_score
+from v3_discord.scanner.rs_rating import RsRatingSignal
 from v3_discord.scanner.sector_rs import SectorRsSignal
 from v3_discord.scanner.short_interest import (
     ShortBalanceDay,
@@ -65,6 +66,8 @@ TAG_INTRADAY_VWAP_RECLAIM = "INTRADAY_VWAP_RECLAIM"
 TAG_INTRADAY_ABOVE_VWAP = "INTRADAY_ABOVE_VWAP"
 TAG_SECTOR_LEADING = "SECTOR_LEADING"
 TAG_SECTOR_LAGGING = "SECTOR_LAGGING"
+TAG_RS_LEADER = "RS_LEADER"      # IBD RS Rating 상위(per-stock cross-sectional momentum leader)
+TAG_RS_LAGGARD = "RS_LAGGARD"    # IBD RS Rating 하위(momentum laggard)
 TAG_EXEC_STRONG_BUY = "EXEC_STRONG_BUY"
 TAG_EXEC_STRONG_SELL = "EXEC_STRONG_SELL"
 TAG_FUND_QUALITY_STRONG = "FUND_QUALITY_STRONG"   # Piotroski F-Score 상위
@@ -463,6 +466,58 @@ def enrich_sector(
     if sector_rs_provider is None:
         return []
     v = sector_rs_vote(sector_rs_provider.get_sector_rs(symbol))
+    return [v] if v is not None else []
+
+
+@runtime_checkable
+class RsRatingProvider(Protocol):
+    """Per-stock IBD RS Rating seam (cross-sectional 1-99 momentum). The live KRX-authed adapter
+    (``KrxRsRatingProvider``) builds the {symbol: RsRatingSignal} map ONCE per scan (top-N liquid
+    names' adjusted completed closes → ``compute_rs_ratings``) and resolves a symbol's rating.
+    None = symbol not in the liquid pool / insufficient history / unranked (omit, honest)."""
+
+    def get_rs_rating(self, symbol: str) -> RsRatingSignal | None:
+        ...
+
+
+def rs_rating_vote(signal: RsRatingSignal | None) -> SpecialistVote | None:
+    """IBD RS Rating → SpecialistVote 태그. leader→RS_LEADER, laggard→RS_LAGGARD, 중립/None →
+    None(omit, data-honest). family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤). leader·laggard는
+    상호배타(rating는 단일 percentile이라 동시 leader·laggard 불가, rs_rating 분위 보장)."""
+    if signal is None:
+        return None
+    votes: list[str] = []
+    if signal.is_leader:
+        votes.append(TAG_RS_LEADER)
+    if signal.is_laggard:
+        votes.append(TAG_RS_LAGGARD)
+    if not votes:
+        return None
+    return SpecialistVote(
+        engine_name="rs_rating",
+        family_scores={},
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_rs_rating(
+    symbol: str,
+    *,
+    rs_rating_provider: RsRatingProvider | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 IBD RS Rating(주도/소외) soft 태그를 부착.
+
+    provider 미주입 → omit(data-honest). 미랭크/이력부족 → omit. family_scores 비어 랭킹 무영향.
+    RS 맵은 provider가 스캔당 1회 cross-sectional 계산(per-symbol fetch는 build 1회뿐, 룩업은 캐시)
+    → rate-limit 무관, 전 scout 통과분에 적용(sector RS enrichment와 동형).
+    """
+    if rs_rating_provider is None:
+        return []
+    v = rs_rating_vote(rs_rating_provider.get_rs_rating(symbol))
     return [v] if v is not None else []
 
 

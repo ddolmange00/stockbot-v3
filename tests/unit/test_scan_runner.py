@@ -446,3 +446,107 @@ def test_build_disclosure_provider_window_and_delegation(monkeypatch):
     a = p.get_disclosure_risk("005930")
     assert captured == {"symbol": "005930", "bgn": "20260307", "end": "20260605"}
     assert a is not None and a.block_entry is True
+
+
+# --- IBD RS Rating provider (T4/AB-0002) -----------------------------------
+from v3_discord.scan_runner import build_rs_rating_provider  # noqa: E402
+
+
+def test_build_rs_rating_provider_default_top_n():
+    p = build_rs_rating_provider(
+        Settings({}, "test"), latest_completed_date="20260605", market="KR"
+    )
+    assert p is not None and p._top_n == 500            # default when env unset
+
+
+def test_build_rs_rating_provider_env_top_n():
+    p = build_rs_rating_provider(
+        Settings({"RS_RATING_TOP_N": "200"}, "test"),
+        latest_completed_date="20260605", market="KR",
+    )
+    assert p._top_n == 200                              # env-tunable
+
+
+def test_build_rs_rating_provider_invalid_env_top_n_defaults():
+    p = build_rs_rating_provider(
+        Settings({"RS_RATING_TOP_N": "notanint"}, "test"),
+        latest_completed_date="20260605", market="KR",
+    )
+    assert p._top_n == 500                              # bad env → default, no crash
+
+
+def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
+    tmp_path: Path, monkeypatch
+):
+    """완료 세션 0(latest_completed_date=None) → sector_rs/rs_rating/disclosure를 omit하고
+    크래시하지 않는다(Codex MAJOR: 과거 무가드 .replace()가 AttributeError 유발). 근본수정 검증."""
+    import v3_discord.scan_runner as sr
+    from common.market_data.market_session import ScanProfile
+    from v3_discord.scanner.scan_profile import CAP_DAILY_BARS
+
+    out = tmp_path / "c"
+    settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
+
+    class _NoSessionKrx:
+        name = "fake_krx"
+        capabilities = frozenset({CAP_DAILY_BARS})
+        latest_completed_date = None  # no completed session
+
+        def get_universe_bars(self, market: str, trading_date: str):
+            return {}
+
+        def get_daily_history(self, symbol: str, trading_date: str):
+            return None
+
+    # any builder being reached with a None anchor would crash on .replace() — assert NOT called.
+    def _boom_sector(d, m="KR"):
+        raise AssertionError("build_sector_rs_provider must not be called when anchor is None")
+
+    def _boom_rs(s, *, latest_completed_date, market="KR"):
+        raise AssertionError("build_rs_rating_provider must not be called when anchor is None")
+
+    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _NoSessionKrx())
+    monkeypatch.setattr(sr, "build_sector_rs_provider", _boom_sector)
+    monkeypatch.setattr(sr, "build_rs_rating_provider", _boom_rs)
+    monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
+
+    # must not raise (previously AttributeError on None.replace())
+    report = sr.execute_live_scan(
+        settings, profile=ScanProfile.PREMARKET_DAILY, capture_rejects=False
+    )
+    assert report is not None
+
+
+def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, monkeypatch):
+    """PREMARKET_DAILY + 완료 세션 존재 → build_rs_rating_provider가 anchor와 함께 호출된다."""
+    import v3_discord.scan_runner as sr
+    from common.market_data.market_session import ScanProfile
+    from v3_discord.scanner.scan_profile import CAP_DAILY_BARS
+
+    out = tmp_path / "c"
+    settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
+
+    class _Krx:
+        name = "fake_krx"
+        capabilities = frozenset({CAP_DAILY_BARS})
+        latest_completed_date = "2026-06-05"
+
+        def get_universe_bars(self, market: str, trading_date: str):
+            return {"005930": _bar("005930")}
+
+        def get_daily_history(self, symbol: str, trading_date: str):
+            return None
+
+    seen = {}
+
+    def _capture_rs(s, *, latest_completed_date, market="KR"):
+        seen["anchor"] = latest_completed_date
+        return None  # provider None → enrich omits; we only assert the anchor passed
+
+    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _Krx())
+    monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR": None)
+    monkeypatch.setattr(sr, "build_rs_rating_provider", _capture_rs)
+    monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
+
+    sr.execute_live_scan(settings, profile=ScanProfile.PREMARKET_DAILY, capture_rejects=False)
+    assert seen["anchor"] == "20260605"   # dash-stripped completed-session anchor

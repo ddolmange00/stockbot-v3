@@ -43,6 +43,7 @@ from v3_discord.scanner.kis_fundamentals import KisFundamentalsProvider
 from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
 from v3_discord.scanner.kis_quote_feed import build_quote_client
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
+from v3_discord.scanner.krx_rs_provider import KrxRsRatingProvider
 from v3_discord.scanner.krx_sector import (
     build_sector_members,
     fetch_sector_classifications,
@@ -69,6 +70,7 @@ from v3_discord.scanner.signal_enrichment import (
     FundamentalsProvider,
     IntradayBarsProvider,
     NewsVelocityProvider,
+    RsRatingProvider,
     SectorRsProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
@@ -179,6 +181,29 @@ def build_sector_rs_provider(
     return SectorRsLookup(members)
 
 
+def build_rs_rating_provider(
+    settings: Settings, *, latest_completed_date: str, market: str = "KR"
+) -> RsRatingProvider | None:
+    """라이브 KRX IBD RS Rating provider(T4/AB-0002, **PREMARKET_DAILY 전용**).
+
+    per-stock cross-sectional momentum(1-99). latest_completed_date(YYYYMMDD, 최신 완료 세션)를
+    anchor로 top-N 유동 종목의 **수정주가** 일봉(252+봉)을 lazy하게 1회 fetch → RS 맵 구성 →
+    종목→자기 RS 룩업. authed KRX 선행(build_live_provider). per-symbol fetch가 비싸므로(top_n개
+    by_date 호출) 08:30 premarket 배치에서만 게이트(CLOSE_REVIEW/INTRADAY 부적합).
+
+    top_n은 env(RS_RATING_TOP_N)로 튜닝 가능, 기본 500(유동성 상위만 = 스캐너가 실제 트레이드하는
+    cross-section). 데이터 부재/유니버스 fetch 실패는 provider 내부서 빈 맵(전 종목 None, honest)으로
+    흡수 → 항상 provider 반환(omit은 enrich_rs_rating이 None vote에서 처리). market="KR"=KOSPI+KOSDAQ.
+    """
+    top_n_raw = settings.get("RS_RATING_TOP_N", "") or ""
+    try:
+        top_n = int(top_n_raw) if top_n_raw else 500
+    except ValueError:
+        log.warning("rs_rating: RS_RATING_TOP_N=%r invalid — defaulting to 500", top_n_raw)
+        top_n = 500
+    return KrxRsRatingProvider(latest_completed_date, top_n=top_n, market=market)
+
+
 def build_fundamentals_provider(settings: Settings) -> FundamentalsProvider | None:
     """라이브 KIS 재무 provider(T6, **daily profile 전용** — 연간 cadence·5콜/종목이라 INTRADAY 부적합).
 
@@ -257,6 +282,7 @@ def run_scan_once(
     intraday_provider: IntradayBarsProvider | None = None,
     intraday_top_n: int | None = None,
     sector_rs_provider: SectorRsProvider | None = None,
+    rs_rating_provider: RsRatingProvider | None = None,
     fundamentals_provider: FundamentalsProvider | None = None,
     disclosure_provider: DisclosureProvider | None = None,
 ) -> ScanReport:
@@ -297,6 +323,7 @@ def run_scan_once(
         intraday_provider=intraday_provider,
         intraday_top_n=intraday_top_n,
         sector_rs_provider=sector_rs_provider,
+        rs_rating_provider=rs_rating_provider,
         fundamentals_provider=fundamentals_provider,
         disclosure_provider=disclosure_provider,
     )
@@ -458,10 +485,31 @@ def execute_live_scan(
     news_provider = build_news_provider(settings)
     news_now = datetime.fromisoformat(now_iso) if news_provider is not None else None
 
+    # 최신 완료 세션 anchor(YYYYMMDD). provider.latest_completed_date는 str|None(완료 세션
+    # 없으면 None — krx_bar_provider). 과거엔 sector_rs/disclosure가 이걸 .replace() 무가드 호출해
+    # 완료 세션 0일 때 AttributeError로 라이브 스캔이 크래시했다(Codex MAJOR). None이면 세 daily-anchor
+    # 신호(sector_rs/rs_rating/disclosure)를 통째로 omit(data-honest) — 앵커 1회 가드로 근본수정.
+    latest_dash = provider.latest_completed_date
+    latest_yyyymmdd = latest_dash.replace("-", "") if latest_dash is not None else None
+
     # sector RS(SCAN-9): 최신 완료 세션의 업종 분류로 cross-section 1일 RS 맵 1회 구성.
-    # 종목→자기섹터 RS soft 태그(family 비움). 데이터 부재→None→omit.
-    sector_rs_provider = build_sector_rs_provider(
-        provider.latest_completed_date.replace("-", ""), market
+    # 종목→자기섹터 RS soft 태그(family 비움). 데이터 부재/완료세션 없음→None→omit.
+    sector_rs_provider = (
+        build_sector_rs_provider(latest_yyyymmdd, market)
+        if latest_yyyymmdd is not None
+        else None
+    )
+
+    # IBD RS Rating(per-stock 1-99, T4/AB-0002): **PREMARKET_DAILY 전용**. top-N 유동 종목의 수정주가
+    # 252+봉을 per-symbol fetch(by_date)하므로 비싸 — 08:30 premarket 배치만 적합(CLOSE_REVIEW/
+    # INTRADAY는 부적합·과도). 종목→자기 RS soft 태그(family 비움 = 측정 후 가중, V3 ⑤). legacy
+    # profile=None은 보수적 omit(per-symbol fetch를 명시 daily 배치 밖에서 돌리지 않음).
+    rs_rating_provider = (
+        build_rs_rating_provider(
+            settings, latest_completed_date=latest_yyyymmdd, market=market
+        )
+        if profile == ScanProfile.PREMARKET_DAILY and latest_yyyymmdd is not None
+        else None
     )
 
     # 펀더멘털(Piotroski/SUE, T6): KIS 재무는 연간 cadence·5콜/종목이라 **daily profile 명시 시만**
@@ -473,12 +521,11 @@ def execute_live_scan(
     )
 
     # DART 부정공시(T6): 공시는 daily-cadence라 펀더와 동일하게 **daily profile 명시 시만** 주입
-    # (INTRADAY 매회 재조회 무의미). per-symbol 1콜(scout 통과분). 키 부재→None→omit.
+    # (INTRADAY 매회 재조회 무의미). per-symbol 1콜(scout 통과분). 키/완료세션 부재→None→omit.
     disclosure_provider = (
-        build_disclosure_provider(
-            settings, as_of_yyyymmdd=provider.latest_completed_date.replace("-", "")
-        )
+        build_disclosure_provider(settings, as_of_yyyymmdd=latest_yyyymmdd)
         if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
+        and latest_yyyymmdd is not None
         else None
     )
 
@@ -503,6 +550,7 @@ def execute_live_scan(
             intraday_provider=intraday_provider,
             intraday_top_n=intraday_top_n,
             sector_rs_provider=sector_rs_provider,
+            rs_rating_provider=rs_rating_provider,
             fundamentals_provider=fundamentals_provider,
             disclosure_provider=disclosure_provider,
         )
@@ -527,6 +575,7 @@ def execute_live_scan(
             intraday_provider=intraday_provider,
             intraday_top_n=intraday_top_n,
             sector_rs_provider=sector_rs_provider,
+            rs_rating_provider=rs_rating_provider,
             fundamentals_provider=fundamentals_provider,
             disclosure_provider=disclosure_provider,
         )
