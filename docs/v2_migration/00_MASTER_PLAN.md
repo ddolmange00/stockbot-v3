@@ -47,8 +47,9 @@ T1 프리미티브의 진짜 소비처.
 
 ### T4 — KR 미시구조/수급 신호 (soft 태그, 측정후가중)
 전부 engine_votes 태그·family_scores 비움. KIS probe 필요분 표시.
-- 체결강도(execution strength, **데이터 이미 흐름**=최저비용) · OFI(orderbook L1-5, probed) · 동일자 외인+기관 dual-buy(KIS) · program-trade net accel · IBD RS Rating(per-stock, keyless) · OBV divergence · NR7 compression · gap-UP continuation.
+- ✅ 체결강도(execution strength, **데이터 이미 흐름**=최저비용, `06385d2`) · OFI(orderbook L1-5, probed) · 동일자 외인+기관 dual-buy(KIS) · program-trade net accel · **IBD RS Rating(per-stock, keyless)** · OBV divergence · gap-UP continuation.
 - KR negative-news block(naver_news 배선됨 — 텍스트 악재 hard 제외 전 단계).
+- ⛔ **NR7 compression 제외**(2026-06-07 소스확인): V2 `pipeline/scanners/volatility.py:379` "R39.2.2 NR7 폐기 — 3변형×3년 백테스트 모두 FAIL" = 저자 문서화 음의 엣지 → hard 폐기(원칙 G). 감사 에이전트가 "cheap add" 제안했으나 소스 직접확인이 뒤집음. **OBV도 포팅 전 V2 백테스트 deprecation note 확인 필수.**
 
 ### T5 — 청산/리스크 거버너 (v3_trader, Codex safety 필수)
 - 샹들리에 ATR 트레일 · 타임스톱/max-hold(stalled가 MAX_POSITIONS 슬롯 영구점유 방지) · 장마감 방어청산(intraday-close flatten) · MDD 블록(V3 `_compute_mtm` 위에 unrealized 포함) · 섹터/상관 포지션 캡 · 재진입 쿨다운.
