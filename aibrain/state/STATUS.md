@@ -3,11 +3,14 @@
 > 사람이 읽는 대시보드. backlog 표는 SSOT 아님 = `aibrain_validate_state.py --fix-status`로 생성된 view.
 > 손으로 status 적지 말 것.
 
-현재: **T6 펀더멘털 축 end-to-end 완성**(probe 라이브검증→fetch→Piotroski/SUE→태그→펀넬 daily profile).
-자율 KIS probe(`b661d0a`)가 5종 endpoint·필드 paper 실측 → 데이터경로 unblock(추정 0, 원칙 A). AB-0006
-자가강제 강화 완료(a/c/d). 셰이크아웃(월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후.
-**잔여 게이트**: T5(셰이크아웃+Codex safety) · DART corp_code/공시 라이브 fetch(public API probe) ·
-RS Rating provider(데이터소싱 설계) · OFI/dual-buy(KIS orderbook/투자자 probe) · 백테스트 DSR/PBO.
+현재: **T6 펀더멘털 축 + DART 부정공시 축 end-to-end 완성**(Piotroski/SUE + DART 공시 risk →
+태그 → 펀넬 daily profile). 자율 KIS probe(`b661d0a`)·DART probe(`scripts/probe_dart.py`)가 응답
+구조 라이브 실측(추정 0, 원칙 A). DART 라이브 fetch + 펀넬 배선 완료(`d5690bb`·`b918eef`).
+**env 파서 루트원인 수정**(V2 이식 분석키 DART/BOK/NEWS/FRED 인라인 주석 오염 → 4키 전부 무력화
+silent omit → `_parse_env_value`로 정상화 + boot-guard fail-closed 강화). AB-0006 자가강제 강화 완료.
+셰이크아웃(월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후.
+**잔여 게이트**: T5(셰이크아웃+Codex safety) · RS Rating provider(데이터소싱 설계) ·
+OFI/dual-buy(KIS orderbook/투자자 probe) · BOK 매크로(별도) · 백테스트 DSR/PBO.
 ⛔ NR7·OBV 제외 확정(V2 저자 폐기·백테스트 FAIL).
 
 이미 완료(이식):
@@ -21,6 +24,12 @@ RS Rating provider(데이터소싱 설계) · OFI/dual-buy(KIS orderbook/투자�
 - **T6a Piotroski F-Score**(회계품질 9항목 순수, source-agnostic snapshot, F≥7 gate 금지) — 커밋 `cffc47c`.
 - **T6b DART 공시 severity**(부정공시 hard-risk 필터·polarity 역전가드·recency, 학술 backing) — 커밋 `8c3fee0`.
 - **T6c SUE-PEAD**(어닝서프라이즈 YoY proxy 순수, Piotroski 짝=모멘텀 leg) — 커밋 `09729f0`.
+- **T6d DART 공시 라이브 fetch + 펀넬 배선**(`d5690bb`·`b918eef`): dart_client(corpCode ZIP 매핑+
+  list.json 공시검색, probe로 응답 구조 라이브 실측) → DisclosureProvider seam → DISCLOSURE_BLOCK/
+  WARN_RISK soft 태그(family={} 측정후가중, daily profile gating). Codex: 오류status≠clean(fail-OPEN
+  방지)·bounded retry·"정정"≠reversal(진입 hard-filter는 [정정]횡령/상폐 계속 차단). dart_disclosure
+  설계 CRITICAL 해소층. **env 파서 루트원인 수정**(분석키 인라인주석 오염 → _parse_env_value 정상화
+  + get_bool fail-closed, Codex safety). dart_client·dart_disclosure 데이터층 = DART 축 V2-deletable.
 - **AB-0006 자가강제 강화 a/c/d**(`94d101f`·`f9635d6`, 대표님 지시·owner 비준): done-evidence pytest-
   attestation(코드검증 done은 verified 저널에 clean N passed 요구)·30일 loosening freeze·trial contract
   기계강제. crypto가 문서화만 한 3 갭 강제=자가발전 시스템 crypto보다 상위. Codex safety 2회(우회 2건 수정).
