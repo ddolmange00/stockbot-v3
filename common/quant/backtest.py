@@ -14,15 +14,31 @@ This is the pure labeling/aggregation layer. The HISTORICAL DATA FEED (look-ahea
 V2_1 HistoricalMarketDataProvider) is the next AB-0001 slice; it produces the SignalPath inputs this
 consumes. NONE outcomes (no evaluable bars) are excluded from rates — honest, not counted as loss.
 
+EXIT-RULE COMPARISON (additive, default unchanged): ``label_signal``/``run_backtest`` exit on the
+fixed triple-barrier by DEFAULT (existing behavior, byte-for-byte). An OPTIONAL ``exit_rule`` swaps
+the exit hypothesis for the SAME forward path — currently a Chandelier ATR trailing stop
+(``chandelier_exit_outcome``). This lets the measure-then-weight loop (§G) compare a trailing exit
+against the fixed barrier on identical signals and report each one's net-of-cost stats / Sharpe /
+CVaR — exit-rule edge measured BEFORE any trailing stop touches the live order path (post-shakeout).
+Both exit rules produce a ``BarrierOutcome``-shaped result (label + gross return_pct + touch_index),
+so the net-of-cost / win / MFE-MAE machinery downstream is identical regardless of exit rule.
+
 Pure: stdlib only, consumes common.quant siblings, no upward imports.
 """
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Protocol
 
+from common.quant.chandelier import ChandelierParams, chandelier_exit_outcome
 from common.quant.cost_model import DEFAULT_KR_COST, KrCostModel
+from common.quant.risk_metrics import (
+    conditional_value_at_risk,
+    max_drawdown,
+    returns_to_equity,
+)
 from common.quant.slippage import (
     DEFAULT_SIZE_AWARE_SLIPPAGE,
     SizeAwareSlippageModel,
@@ -34,13 +50,61 @@ from common.quant.triple_barrier import BarrierOutcome, Barriers, TouchLabel, fi
 
 @dataclass(frozen=True)
 class SignalPath:
-    """한 진입 신호 + 그 이후 forward 봉 경로(시간 오름차순, 동일 길이)."""
+    """한 진입 신호 + 그 이후 forward 봉 경로(시간 오름차순, 동일 길이).
+
+    ``warmup_bars`` (optional): pre-entry OHLC bars ``(high, low, close)`` oldest-first, used ONLY by
+    a trailing exit rule (Chandelier) to arm its ATR stop from forward bar 0 (the realistic case — at
+    entry you already hold the prior month of daily bars). The fixed triple-barrier exit IGNORES it.
+    """
 
     entry_price: float
     highs: Sequence[float]
     lows: Sequence[float]
     closes: Sequence[float]
     label: str = ""  # optional provenance (symbol/date/tag) — 집계엔 무관, 추적용
+    warmup_bars: Sequence[tuple[float, float, float]] | None = None
+
+
+class ExitRule(Protocol):
+    """An exit hypothesis: a SignalPath's forward bars → a ``BarrierOutcome``-shaped result.
+
+    The default is the fixed triple-barrier (``TripleBarrierExit``); ``ChandelierExit`` swaps in a
+    trailing stop. Both return a ``BarrierOutcome`` (label + GROSS return_pct + touch_index) so the
+    net-of-cost / win / MFE-MAE layer in ``label_signal`` is exit-rule-agnostic.
+    """
+
+    def evaluate(self, path: SignalPath) -> BarrierOutcome: ...
+
+
+@dataclass(frozen=True)
+class TripleBarrierExit:
+    """Fixed triple-barrier exit (the DEFAULT — wraps ``triple_barrier.first_touch`` unchanged)."""
+
+    barriers: Barriers
+
+    def evaluate(self, path: SignalPath) -> BarrierOutcome:
+        return first_touch(path.entry_price, path.highs, path.lows, path.closes, self.barriers)
+
+
+@dataclass(frozen=True)
+class ChandelierExit:
+    """Chandelier ATR trailing-stop exit (the alternative — wraps ``chandelier_exit_outcome``).
+
+    Produces a ``BarrierOutcome`` from the ``ChandelierOutcome`` so ``label_signal`` treats it exactly
+    like a triple-barrier result (LOWER = trailing-stop hit, VERTICAL = held to horizon, NONE =
+    no evaluable path). ``params`` carries the lookback/multiplier/tier (V2 chandelier config).
+    """
+
+    params: ChandelierParams = field(default_factory=ChandelierParams)
+
+    def evaluate(self, path: SignalPath) -> BarrierOutcome:
+        out = chandelier_exit_outcome(
+            path.entry_price, path.highs, path.lows, path.closes, self.params,
+            warmup_bars=path.warmup_bars,
+        )
+        return BarrierOutcome(
+            label=out.label, return_pct=out.return_pct, touch_index=out.touch_index
+        )
 
 
 @dataclass(frozen=True)
@@ -61,6 +125,12 @@ class BacktestSummary:
     avg_net_return_pct: float | None    # mean net return over evaluable (None if none)
     total_net_return_pct: float         # sum of net returns over evaluable (1-unit-per-signal)
     label_counts: dict[str, int]        # {upper,lower,vertical,none: count}
+    # Tail / path risk over the per-signal NET returns (the left tail Sharpe/win-rate hide). Both are
+    # measurement-only (reported, never auto-gating §G). None when fewer evaluable signals than the
+    # tail floor (cvar_5pct) / no evaluable signals (max_drawdown_pct). Same cross-sectional sample as
+    # win_rate — treat each signal's net return as one observation (NOT a time series).
+    cvar_5pct: float | None = None       # CVaR(alpha=0.05) of net returns, % loss magnitude (>=0); honest-None if <30
+    max_drawdown_pct: float | None = None  # peak-to-trough of the compounded net-return equity curve, %
 
     def to_dict(self) -> dict:
         return {
@@ -71,6 +141,8 @@ class BacktestSummary:
             "avg_net_return_pct": self.avg_net_return_pct,
             "total_net_return_pct": self.total_net_return_pct,
             "label_counts": dict(self.label_counts),
+            "cvar_5pct": self.cvar_5pct,
+            "max_drawdown_pct": self.max_drawdown_pct,
         }
 
 
@@ -80,6 +152,7 @@ def label_signal(
     cost: KrCostModel = DEFAULT_KR_COST,
     *,
     stop_price: float | None = None,
+    exit_rule: ExitRule | None = None,
 ) -> LabeledSignal:
     """한 신호의 forward 경로 → NET-of-cost 라벨 + MFE/MAE 경로 진단.
 
@@ -90,8 +163,16 @@ def label_signal(
     순서를 모르므로(exit봉의 그 봉 내 low가 익절 전인지 후인지 불명) 이는 **봉-단위 보수적 excursion**
     이다(정확한 intrabar 경로는 분봉 필요 — Codex). ``stop_price`` 주면 R-정규화도 채움(없으면 pct만).
     NONE(보유봉 없음) → excursions None.
+
+    EXIT RULE: ``exit_rule=None`` (default) → the fixed triple-barrier on ``barriers`` (existing
+    behavior, unchanged). Pass an ``ExitRule`` (e.g. ``ChandelierExit``) to swap the exit hypothesis
+    for the SAME path — ``barriers`` is then ignored for the EXIT (the rule decides), and net-of-cost
+    / win / MFE-MAE are computed identically on the rule's ``BarrierOutcome``.
     """
-    outcome = first_touch(path.entry_price, path.highs, path.lows, path.closes, barriers)
+    if exit_rule is None:
+        outcome = first_touch(path.entry_price, path.highs, path.lows, path.closes, barriers)
+    else:
+        outcome = exit_rule.evaluate(path)
     evaluable = outcome.label is not TouchLabel.NONE
     # Excursions over only the HELD bars (entry .. touch_index inclusive). NONE → touch_index -1 →
     # no held bars → None (never measure an excursion on a bar the trade didn't hold).
@@ -118,13 +199,25 @@ def run_backtest(
     signals: Sequence[SignalPath],
     barriers: Barriers,
     cost: KrCostModel = DEFAULT_KR_COST,
+    *,
+    exit_rule: ExitRule | None = None,
 ) -> BacktestSummary:
     """신호 묶음 → NET-of-cost 집계. NONE(평가불가)은 분모서 제외(정직 — 손실로 세지 않음).
 
     가정(Codex): **신호당 1단위 equal-weight**(포지션 사이징·자본가중 없음). total_net_return_pct는
     단위-합이지 자본수익률 아님 — 사이징은 RiskSizer 영역(이 측정 레이어 밖).
+
+    EXIT RULE: ``exit_rule=None`` (default) → fixed triple-barrier (unchanged). Pass an ``ExitRule``
+    (e.g. ``ChandelierExit(params)``) to score the SAME signals under a trailing exit — the
+    measure-then-weight exit comparison. Both report the same summary shape; the caller compares
+    Sharpe/CVaR/maxDD across exit rules.
+
+    Also reports the LEFT TAIL the central-tendency stats hide: ``cvar_5pct`` (Expected Shortfall of
+    the per-signal net returns at alpha=5%, honest-None below 30 evaluable signals) and
+    ``max_drawdown_pct`` (peak-to-trough of the equity curve formed by compounding the evaluable net
+    returns IN SIGNAL ORDER — a cross-signal path proxy, NOT a calendar-time drawdown).
     """
-    labeled = [label_signal(s, barriers, cost) for s in signals]
+    labeled = [label_signal(s, barriers, cost, exit_rule=exit_rule) for s in signals]
     evaluable = [ls for ls in labeled if ls.evaluable]
     wins = sum(1 for ls in evaluable if ls.win)
     counts = {label.value: 0 for label in TouchLabel}
@@ -135,6 +228,21 @@ def run_backtest(
     win_rate = (wins / n_eval) if n_eval else None
     total_net = math.fsum(ls.net_return_pct for ls in evaluable)
     avg_net = (total_net / n_eval) if n_eval else None
+
+    # Tail / path risk over the per-signal NET returns. net_return_pct is in PERCENT; CVaR/maxDD work
+    # in fractions, so convert (÷100) on the way in and report back in % (x100). cvar honest-None
+    # below its 30-obs floor; max_drawdown 0.0 on an empty/monotone curve.
+    net_fracs = [ls.net_return_pct / 100.0 for ls in evaluable]
+    cvar_frac = conditional_value_at_risk(net_fracs, alpha=0.05) if net_fracs else None
+    cvar_5pct = (cvar_frac * 100.0) if cvar_frac is not None else None
+    max_dd_pct: float | None = None
+    if net_fracs:
+        # Equity from compounding net returns in signal order. A per-signal net <= -100% is impossible
+        # (a round trip cannot lose more than the stake), but guard defensively: returns_to_equity
+        # raises on <= -100%, so clamp the (already bounded) fracs just above -1 before compounding.
+        safe = [max(r, -0.999999) for r in net_fracs]
+        max_dd_pct = max_drawdown(returns_to_equity(safe)) * 100.0
+
     return BacktestSummary(
         n=len(signals),
         n_evaluable=n_eval,
@@ -143,6 +251,8 @@ def run_backtest(
         avg_net_return_pct=avg_net,
         total_net_return_pct=total_net,
         label_counts=counts,
+        cvar_5pct=cvar_5pct,
+        max_drawdown_pct=max_dd_pct,
     )
 
 

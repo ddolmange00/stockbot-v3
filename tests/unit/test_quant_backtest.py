@@ -98,6 +98,7 @@ def test_to_dict_roundtrip_shape():
     assert set(d) == {
         "n", "n_evaluable", "wins", "win_rate",
         "avg_net_return_pct", "total_net_return_pct", "label_counts",
+        "cvar_5pct", "max_drawdown_pct",
     }
     assert d["label_counts"]["upper"] == 1
 
@@ -194,3 +195,77 @@ def test_size_aware_round_trip_does_not_mutate_cost_model():
         cost, notional=1e10, adv=1e11, sigma_daily_bps=200.0, spread_bps=10.0
     )
     assert cost.round_trip_pct() == flat_before  # flat model behavior unchanged
+
+
+# ── exit-rule comparison: chandelier trailing vs fixed triple-barrier ────────────────
+
+
+def test_exit_rule_none_is_default_triple_barrier_unchanged():
+    # Passing exit_rule=None (the default) must be byte-for-byte the old behavior.
+    from common.quant.backtest import TripleBarrierExit
+
+    p = SignalPath(100.0, highs=[106], lows=[104], closes=[105])
+    default = label_signal(p, _b(), cost=ZERO_COST)
+    explicit_tb = label_signal(p, _b(), cost=ZERO_COST, exit_rule=TripleBarrierExit(_b()))
+    assert default.outcome == explicit_tb.outcome
+    assert default.net_return_pct == explicit_tb.net_return_pct
+
+
+def test_chandelier_exit_rule_differs_from_triple_barrier():
+    from common.quant.backtest import ChandelierExit
+    from common.quant.chandelier import ChandelierParams
+
+    warm = [(10.0, 9.0, 10.0), (11.0, 10.0, 11.0), (12.0, 11.0, 12.0), (13.0, 12.0, 13.0)]
+    params = ChandelierParams(period=3, atr_mult=2.0)
+    # A path that NEVER touches the fixed +5/-3 barriers (so triple-barrier = VERTICAL) but DOES
+    # break the trailing stop (so chandelier = LOWER) → different outcomes on the SAME path.
+    # entry near the price scale so the % moves are modest.
+    p = SignalPath(
+        13.0, highs=[14, 15, 16, 16], lows=[13, 14, 15, 10], closes=[14, 15, 16, 11],
+        warmup_bars=warm,
+    )
+    tb = label_signal(p, _b(50.0, -50.0, 10), cost=ZERO_COST)
+    ch = label_signal(p, _b(50.0, -50.0, 10), cost=ZERO_COST, exit_rule=ChandelierExit(params))
+    assert tb.outcome.label is TouchLabel.VERTICAL       # fixed barrier never hit
+    assert ch.outcome.label is TouchLabel.LOWER          # trailing stop hit
+    assert ch.outcome.return_pct != tb.outcome.return_pct
+
+
+def test_run_backtest_chandelier_vs_barrier_both_summarize():
+    from common.quant.backtest import ChandelierExit
+    from common.quant.chandelier import ChandelierParams
+
+    warm = [(10.0, 9.0, 10.0), (11.0, 10.0, 11.0), (12.0, 11.0, 12.0), (13.0, 12.0, 13.0)]
+    sig = SignalPath(
+        13.0, highs=[14, 15, 16, 16], lows=[13, 14, 15, 10], closes=[14, 15, 16, 11],
+        warmup_bars=warm,
+    )
+    barrier = run_backtest([sig], _b(50.0, -50.0, 10), cost=ZERO_COST)
+    trail = run_backtest(
+        [sig], _b(50.0, -50.0, 10), cost=ZERO_COST,
+        exit_rule=ChandelierExit(ChandelierParams(period=3, atr_mult=2.0)),
+    )
+    # Both produce a valid summary; the trailing exit resolved a (LOWER) exit vs the barrier's VERTICAL.
+    assert barrier.label_counts["vertical"] == 1
+    assert trail.label_counts["lower"] == 1
+
+
+# ── tail / path risk in the summary (risk_metrics wiring) ────────────────────────────
+
+
+def test_summary_cvar_none_below_floor():
+    # < 30 evaluable signals → cvar_5pct honest-None (not a fabricated tail).
+    s = run_backtest([SignalPath(100.0, highs=[106], lows=[104], closes=[105])], _b(), cost=ZERO_COST)
+    assert s.cvar_5pct is None
+
+
+def test_summary_cvar_and_maxdd_reported_with_enough_signals():
+    # 41 signals: 3 deep losers (-... via LOWER -3%) + 38 small VERTICAL +2% winners, zero cost.
+    # cvar_5pct over per-signal NET returns (in %): worst tail ~ the -3% losers.
+    losers = [SignalPath(100.0, highs=[101], lows=[96], closes=[97]) for _ in range(3)]   # LOWER -3%
+    winners = [SignalPath(100.0, highs=[103], lows=[99], closes=[102]) for _ in range(38)]  # VERTICAL +2%
+    s = run_backtest(losers + winners, _b(), cost=ZERO_COST)
+    assert s.n_evaluable == 41
+    assert s.cvar_5pct is not None
+    assert s.cvar_5pct == pytest.approx(3.0)   # worst-5% mean = the -3% losers → 3.0% loss magnitude
+    assert s.max_drawdown_pct is not None and s.max_drawdown_pct >= 0.0
