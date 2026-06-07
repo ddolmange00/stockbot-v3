@@ -68,7 +68,9 @@ Breadth(scan-level context)=감사 "medium" tier 과소포팅 보완. **V2 섀�
 → **모든 PURE V2 알고리즘 이식 완료**(신호+측정+리스크수학). **자가발전 클로즈드 루프 완성(`7f95149`)**:
 improvement_loop(hypothesis→run_overfitting_analysis→**≥2 disjoint-cohort probation**→promotion record=
 calibration 입력, family auto-flip 안 함). measure-then-weight ⑤ 루프 닫힘 — 신호 누적→DSR/PBO/purged-CPCV
-측정→out-of-sample probation→promotion 증거. **잔여=라이브 통합만, 전부 월요일 게이트**: ①리스크룰
+측정→out-of-sample probation→promotion 증거. **F2 이중선택편향 제거(`9b67de4`, 원칙 F)**: held-out
+propose/measure split(가설 seed 앞윈도우·DSR 측정 disjoint 뒤윈도우)+selection_mode 영속(pooled시 F2
+caveat 정직). **잔여=라이브 통합만, 전부 월요일 게이트**: ①리스크룰
 order-path 배선(post-shakeout AB-0003) ②frgnmem/VI 장중 데이터(월 개장) ③T5 attended 셰이크아웃(월)
 ④BOK(post-shakeout). reentry/correlation=라이브 consumer SKIP. ⛔ NR7·OBV·hmm/gmm·fama_macbeth·US 기각.
 
