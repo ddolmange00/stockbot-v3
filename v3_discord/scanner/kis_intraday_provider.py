@@ -67,6 +67,16 @@ class KisIntradayBarsProvider:
         self._error_count = 0
 
     @property
+    def client(self) -> KisReadOnlyClient:
+        """The shared read-only quote client (already auth-probed at assembly).
+
+        Exposed so a sibling intraday provider (e.g. the order-book/OBI provider) can REUSE the
+        same authenticated client instead of issuing a second token — INTRADAY_HOT builds this
+        first, so the order-book provider rides its probed token (no second failure point that
+        could abort the whole scan; the OBI assembly is additive, not its own auth gate)."""
+        return self._client
+
+    @property
     def had_systemic_failure(self) -> bool:
         """True iff ≥1 symbol was attempted AND every attempt raised a KIS error.
 

@@ -331,6 +331,28 @@ def test_build_live_intraday_provider_probe_ok_then_per_symbol_transient_soft():
     assert prov.get_intraday_bars("005930") is None  # soft, scan proceeds
 
 
+def test_build_order_book_provider_reuses_intraday_client_no_second_probe():
+    """OBI provider는 분봉 provider의 auth-probed client를 재사용한다(Codex MAJOR fix).
+
+    분봉 조립이 토큰을 1회 발급(probe) → 같은 client를 OBI에 넘기면 2차 토큰 발급/2차 auth
+    probe가 없다(2차 실패점 제거). build_order_book_provider(client=...)가 그 client를 그대로
+    들고 KisOrderBookProvider를 반환하는지 확인."""
+    from v3_discord.scan_runner import (
+        build_live_intraday_provider,
+        build_order_book_provider,
+    )
+
+    intraday = build_live_intraday_provider(
+        _quote_settings(), http=_intraday_http(token_status=200)
+    )
+    # client= 재사용 경로: settings 자격증명을 다시 안 보고 같은 client를 탄다(2차 probe 없음).
+    ob = build_order_book_provider(
+        _quote_settings(), client=intraday.client
+    )
+    assert ob.name == "kis_order_book"
+    assert "order_book" in ob.capabilities
+
+
 def test_execute_live_scan_intraday_total_auth_outage_writes_no_file(
     tmp_path: Path, monkeypatch
 ):
@@ -396,10 +418,25 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
         def query(self, *, tr_id, path, params):
             raise KisApiError("endpoint denied")  # every symbol errors post-probe
 
+    class _OkBookClient:
+        config = SimpleNamespace(tr_ids=SimpleNamespace(orderbook="FAKE_BOOK_TR"))
+
+        def query(self, *, tr_id, path, params):
+            return {"output1": []}  # empty book → None (success, not an error)
+
+    from v3_discord.scanner.kis_order_book_provider import KisOrderBookProvider
+
     monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _FakeKrx())
     monkeypatch.setattr(
         sr, "build_live_intraday_provider",
         lambda s, m="KR", *, http=None: KisIntradayBarsProvider(_AlwaysErrClient(), market=m),
+    )
+    # OBI provider is now also built in the intraday branch — stub it so this test isolates the
+    # INTRADAY (minute-bar) systemic-failure path. A benign (empty-book) order-book provider does
+    # not trip its own systemic detector.
+    monkeypatch.setattr(
+        sr, "build_order_book_provider",
+        lambda s, m="KR", *, client=None: KisOrderBookProvider(_OkBookClient()),
     )
     monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR": None)
     monkeypatch.setattr(sr, "build_news_provider", lambda s: None)

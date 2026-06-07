@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from common.kis.client import KisReadOnlyClient
 from common.kis.config import KisConfigError
 from common.market_data.market_session import ScanProfile
 from common.utils.atomic_json import append_jsonl
@@ -41,6 +42,7 @@ from v3_discord.scanner.dart_client import DartDisclosureProvider
 from v3_discord.scanner.dart_disclosure import DisclosureAssessment
 from v3_discord.scanner.kis_fundamentals import KisFundamentalsProvider
 from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
+from v3_discord.scanner.kis_order_book_provider import KisOrderBookProvider
 from v3_discord.scanner.kis_quote_feed import build_quote_client
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
 from v3_discord.scanner.krx_rs_provider import KrxRsRatingProvider
@@ -70,6 +72,7 @@ from v3_discord.scanner.signal_enrichment import (
     FundamentalsProvider,
     IntradayBarsProvider,
     NewsVelocityProvider,
+    OrderBookProvider,
     RsRatingProvider,
     SectorRsProvider,
     ShortInterestProvider,
@@ -135,6 +138,31 @@ def build_live_intraday_provider(
     """
     client = build_quote_client(settings, http=http, probe_auth=True)
     return KisIntradayBarsProvider(client, market=market)
+
+
+def build_order_book_provider(
+    settings: Settings,
+    market: str = "KR",
+    *,
+    http: httpx.Client | None = None,
+    client: KisReadOnlyClient | None = None,
+) -> KisOrderBookProvider:
+    """라이브 KIS 호가(OBI 임밸런스) provider ("OFI" gate, T4/AB-0002, INTRADAY 전용).
+
+    호가 임밸런스는 intraday 미시구조 스냅샷이라 장전/장후엔 무의미 → INTRADAY_HOT에서만 조립
+    (build_live_intraday_provider와 동일 게이팅). 단일 스냅샷(분봉 페이지네이션 없음)이라 per-symbol
+    1콜로 가볍다.
+
+    ``client`` 주입 시 그 read-only 클라이언트를 재사용한다 — **이것이 INTRADAY_HOT의 정규
+    경로다**(execute_live_scan): 분봉 provider가 이미 auth-probed 클라이언트를 빌드하므로
+    (build_live_intraday_provider) 같은 토큰을 재사용해 ⑴2차 토큰 발급을 피하고 ⑵**2차 auth
+    probe 실패점을 제거**한다(OBI는 additive soft 신호라 자체 조립 실패가 분봉 스캔을 막으면 안
+    된다 — Codex MAJOR). 미주입(standalone) 시에만 build_quote_client로 자체 조립(자격증명
+    부재 → KisConfigError로 fail-loud, 원칙 D: half-built 금지). market 인자는 호출 일관성용
+    (KIS 호가는 'J' 고정, provider 내부 market_div). http=주입(결정론 테스트, MockTransport)."""
+    if client is None:
+        client = build_quote_client(settings, http=http, probe_auth=True)
+    return KisOrderBookProvider(client)
 
 
 def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
@@ -281,6 +309,7 @@ def run_scan_once(
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
     intraday_top_n: int | None = None,
+    order_book_provider: OrderBookProvider | None = None,
     sector_rs_provider: SectorRsProvider | None = None,
     rs_rating_provider: RsRatingProvider | None = None,
     fundamentals_provider: FundamentalsProvider | None = None,
@@ -322,6 +351,7 @@ def run_scan_once(
         news_now=news_now,
         intraday_provider=intraday_provider,
         intraday_top_n=intraday_top_n,
+        order_book_provider=order_book_provider,
         sector_rs_provider=sector_rs_provider,
         rs_rating_provider=rs_rating_provider,
         fundamentals_provider=fundamentals_provider,
@@ -455,6 +485,7 @@ def execute_live_scan(
     provider = build_live_provider(settings, market)
 
     intraday_provider: IntradayBarsProvider | None = None
+    order_book_provider: OrderBookProvider | None = None
     scan_profile: str | None = None
     expires = 7.0  # legacy 기본(profile 미주입 시)
     if profile is not None:
@@ -470,6 +501,18 @@ def execute_live_scan(
             # transient failures during the scan still fail-soft (slice4 invariant).
             intraday_provider = build_live_intraday_provider(settings, market)
             available = available | intraday_provider.capabilities
+            # OBI 호가 임밸런스 ("OFI" gate): intraday 미시구조 스냅샷이라 분봉과 같은 INTRADAY
+            # 게이트에만 조립(장전/장후 무의미). OBI는 보조 soft 신호(family 비움)라
+            # required_capabilities에 추가하지 않는다 — additive enrichment로만 둔다(분봉은
+            # profile의 정의 능력이라 required, OBI는 그 위의 부가 측정 신호).
+            # ⚠️분봉 provider가 이미 auth를 probe한 client를 **재사용**한다(Codex MAJOR): OBI가
+            # 자체 client를 새로 빌드하면 2차 auth probe가 생겨, 분봉 조립은 성공했는데 OBI 2차
+            # probe가 실패하면 INTRADAY_HOT 전체가 파일 쓰기 전 중단된다(additive 계약 위반).
+            # 같은 토큰을 공유하면 2차 실패점이 사라지고 per-symbol fail-soft만 남는다.
+            order_book_provider = build_order_book_provider(
+                settings, market, client=intraday_provider.client
+            )
+            available = available | order_book_provider.capabilities
         ensure_runnable(policy, available)
         scan_mode = policy.legacy_scan_mode
         scan_profile = str(policy.profile)
@@ -549,6 +592,7 @@ def execute_live_scan(
             news_now=news_now,
             intraday_provider=intraday_provider,
             intraday_top_n=intraday_top_n,
+            order_book_provider=order_book_provider,
             sector_rs_provider=sector_rs_provider,
             rs_rating_provider=rs_rating_provider,
             fundamentals_provider=fundamentals_provider,
@@ -574,6 +618,7 @@ def execute_live_scan(
             news_now=news_now,
             intraday_provider=intraday_provider,
             intraday_top_n=intraday_top_n,
+            order_book_provider=order_book_provider,
             sector_rs_provider=sector_rs_provider,
             rs_rating_provider=rs_rating_provider,
             fundamentals_provider=fundamentals_provider,
@@ -599,6 +644,25 @@ def execute_live_scan(
                 "detail": (
                     "every intraday fetch errored post-probe (auth/endpoint outage) — "
                     "intraday_hot file has NO intraday tags despite being labeled scanned"
+                ),
+            },
+        )
+    # Same honesty back-stop for the order book: every OBI fetch erroring post-probe means the
+    # 호가 endpoint permission/outage killed the capability, not "all neutral" — surface loudly so
+    # a no-OBI-tag intraday_hot file isn't read as "looked, found no imbalance".
+    if order_book_provider is not None and getattr(
+        order_book_provider, "had_systemic_failure", False
+    ):
+        log.error(
+            "order_book_systemic_failure",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": scan_profile,
+                "order_book_failures": order_book_provider.failure_summary,
+                "detail": (
+                    "every order-book fetch errored post-probe (auth/endpoint outage) — "
+                    "intraday_hot file has NO OBI tags despite being labeled scanned"
                 ),
             },
         )

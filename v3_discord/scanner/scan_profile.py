@@ -41,6 +41,7 @@ from common.market_data.market_session import ScanProfile, resolve_scan_profile
 CAP_DAILY_BARS = "daily_bars"        # 완료 일봉 universe (KrxBarProvider)
 CAP_DAILY_HISTORY = "daily_history"  # 종목별 완료 일봉 시계열 (specialist용)
 CAP_MINUTE_BARS = "minute_bars"      # 당일 분봉 (KIS UN 통합, SCAN-6) — KRX+NXT 통합 분봉 포함
+CAP_ORDER_BOOK = "order_book"        # 당일 호가 잔량 스냅샷 (KIS 'J', OBI 임밸런스 — intraday 전용)
 
 
 class ScanProfileError(ValueError):

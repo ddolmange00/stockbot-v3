@@ -50,6 +50,7 @@ from v3_discord.scanner.signal_enrichment import (
     FundamentalsProvider,
     IntradayBarsProvider,
     NewsVelocityProvider,
+    OrderBookProvider,
     RsRatingProvider,
     SectorRsProvider,
     ShortInterestProvider,
@@ -58,6 +59,7 @@ from v3_discord.scanner.signal_enrichment import (
     enrich_fundamentals,
     enrich_intraday,
     enrich_news,
+    enrich_obi,
     enrich_rs_rating,
     enrich_sector,
     enrich_supply_short,
@@ -145,6 +147,7 @@ def run_scan(
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
     intraday_top_n: int | None = None,
+    order_book_provider: OrderBookProvider | None = None,
     sector_rs_provider: SectorRsProvider | None = None,
     rs_rating_provider: RsRatingProvider | None = None,
     fundamentals_provider: FundamentalsProvider | None = None,
@@ -169,6 +172,12 @@ def run_scan(
     intraday_provider(SCAN-6 슬라이스4): 주입 시 scout 통과분에 당일 분봉 ORB/VWAP soft 태그를
     engine_votes로 부착(family_scores 비움 → 랭킹 무영향, 측정 후 가중). INTRADAY_HOT profile에서
     KIS 분봉 provider 주입(scan_runner). 미주입 시 omit(behavior 불변).
+
+    order_book_provider("OFI" gate, T4/AB-0002): 주입 시 scout 통과분에 호가 큐 임밸런스(OBI) soft
+    태그를 engine_votes로 부착(family_scores 비움 → 랭킹 무영향, 측정 후 가중). INTRADAY_HOT
+    profile에서 KIS 호가 provider 주입(scan_runner) — intraday 미시구조라 장전/장후엔 무의미.
+    per-symbol 1콜(단일 스냅샷, 분봉 페이지네이션 없음) → intraday와 같은 top-N cap을 공유. 미주입
+    시 omit(behavior 불변).
 
     intraday_top_n: 분봉 fetch는 종목당 ~4-13 KIS 콜(페이지네이션)이라 1콜/종목인 daily history와
     달리 전체 scout(~66)에 돌리면 수 분·rate-limit. scout_score 상위 N개에만 enrich → 그 N개는
@@ -204,8 +213,13 @@ def run_scan(
     # drop a written candidate's enrichment. Note the WRITER may backfill past quarantined
     # candidates (written set can reach rank > top_n), so the caller passes intraday_top_n with a
     # margin above writer top_n to cover that (scan_runner._INTRADAY_FETCH_MARGIN).
+    # Both the minute-bar fetch and the order-book snapshot are per-symbol KIS calls, so the same
+    # top-N cap gates both (the order book is 1 call/symbol — cheaper than minute pagination — but
+    # still skips the long quota-reject tail). One cap set covers both intraday families.
     intraday_symbols: set[str] | None = None
-    if intraday_provider is not None and intraday_top_n is not None:
+    if (intraday_provider is not None or order_book_provider is not None) and (
+        intraday_top_n is not None
+    ):
         ordered = sorted(scouts, key=lambda s: (-round(s.scout_score, 2), s.symbol))
         intraday_symbols = {s.symbol for s in ordered[:intraday_top_n]}
 
@@ -240,6 +254,11 @@ def run_scan(
             intraday_symbols is None or sc.symbol in intraday_symbols
         ):
             votes.extend(enrich_intraday(sc.symbol, intraday_provider=intraday_provider))
+        # OBI 호가 임밸런스(per-symbol 1콜) — intraday와 같은 top-N cap을 공유(둘 다 KIS per-symbol).
+        if order_book_provider is not None and (
+            intraday_symbols is None or sc.symbol in intraday_symbols
+        ):
+            votes.extend(enrich_obi(sc.symbol, order_book_provider=order_book_provider))
         # sector RS = cross-sectional 룩업(provider가 스캔당 1회 map 계산, per-symbol fetch 없음)
         # → rate-limit 무관, 전 scout 통과분에 적용.
         if sector_rs_provider is not None:
