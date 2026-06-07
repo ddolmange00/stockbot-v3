@@ -20,6 +20,10 @@ KIS probe + network 검증) · T5(셰이크아웃+Codex safety) · 백테스트 
 - **T6a Piotroski F-Score**(회계품질 9항목 순수, source-agnostic snapshot, F≥7 gate 금지) — 커밋 `cffc47c`.
 - **T6b DART 공시 severity**(부정공시 hard-risk 필터·polarity 역전가드·recency, 학술 backing) — 커밋 `8c3fee0`.
 - **T6c SUE-PEAD**(어닝서프라이즈 YoY proxy 순수, Piotroski 짝=모멘텀 leg) — 커밋 `09729f0`.
+- **AB-0006 자가강제 강화 a/c/d**(`94d101f`·`f9635d6`, 대표님 지시·owner 비준): done-evidence pytest-
+  attestation(코드검증 done은 verified 저널에 clean N passed 요구)·30일 loosening freeze·trial contract
+  기계강제. crypto가 문서화만 한 3 갭 강제=자가발전 시스템 crypto보다 상위. Codex safety 2회(우회 2건 수정).
+  (b) forward-evidence는 loosen-policy 신중 연기. META_LOG가 자기 strengthen 기록.
 - **T-env Discord 채널 ID**(GUILD/SCAN/ALERT → discord.env, gitignore·0600·boot guard PASS) — AB-0007 env부분.
 
 ## backlog 요약
