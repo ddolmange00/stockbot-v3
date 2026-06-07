@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.gapdown import detect_gapdown_reclaim
+from v3_discord.scanner.specialists.gapup_continuation import detect_gap_up_continuation
 from v3_discord.scanner.specialists.momentum import (
     detect_52w_breakout,
     detect_pocket_pivot,
@@ -144,6 +145,35 @@ def gapdown_reclaim_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         activation_conditions=["rvol_confirm"],
         risk_flags=[],
         allowed_playbooks=["EVENT_GAP_FILL"],
+    )
+
+
+def gap_up_continuation_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """갭업 후 고가 유지(continuation) 디텍터 → **vote-only 태그**(playbook/activation/key_levels 없음).
+
+    Codex MAJOR: SWING_BREAKOUT playbook은 다운스트림에서 trade thesis를 변질시킨다 — activation_policy가
+    level_respect를 자동추가하고 watcher가 resistance/prior_high를 돌파기준으로, writer가 prior_high를
+    fallback key level로 박아, 결국 "전고점 돌파 매수"로 해석된다. 그러나 V2 원본은 갭봉 **종가 진입**
+    continuation(돌파 아님)이다. 따라서 진입 주장(playbook/activation) 없이 측정 태그만 emit — 실제 진입은
+    gap-up continuation 전용 activation/watch 계약을 정의한 뒤(measure-then-weight, tail_reversion과 동형).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("gap_up_continuation_engine", "GAP_UP_CONT", "NO_DAILY_HISTORY")
+    result = detect_gap_up_continuation(hist)
+    if result is None:
+        return _not_evaluated("gap_up_continuation_engine", "GAP_UP_CONT", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_gap_up_continuation:
+        return _evaluated_false("gap_up_continuation_engine", "GAP_UP_CONT")
+
+    return SpecialistVote(
+        engine_name="gap_up_continuation_engine",
+        family_scores={},
+        votes=["GAP_UP_CONTINUATION_DETECTED"],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
     )
 
 

@@ -18,6 +18,7 @@ from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.adapters import (
     bb_squeeze_engine,
+    gap_up_continuation_engine,
     gapdown_reclaim_engine,
     momentum_breakout_engine,
     oversold_reversal_engine,
@@ -148,6 +149,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "vcp_engine": vcp_engine,
     "oversold_reversal_engine": oversold_reversal_engine,
     "gapdown_reclaim_engine": gapdown_reclaim_engine,
+    "gap_up_continuation_engine": gap_up_continuation_engine,
     "momentum_breakout_engine": momentum_breakout_engine,
     "pocket_pivot_engine": pocket_pivot_engine,
     "bb_squeeze_engine": bb_squeeze_engine,
