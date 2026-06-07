@@ -3,9 +3,9 @@
 > 사람이 읽는 대시보드. backlog 표는 SSOT 아님 = `aibrain_validate_state.py --fix-status`로 생성된 view.
 > 손으로 status 적지 말 것.
 
-현재: **T4 KR 미시구조 진행중**(AB-0002). 체결강도 + RS Rating(순수 cross-sectional) 완료.
+현재: **T4 KR 미시구조 진행중**(AB-0002). 체결강도·RS Rating(순수)·gap-up continuation(펀넬 배선완료) 3신호.
 셰이크아웃(2026-06-08 월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후로 연기 — read-only 우선.
-다음 후보 = RS Rating provider/enrich vote 배선(sector_rs 선례) · gap-up continuation · OFI/dual-buy(KIS).
+다음 후보 = RS Rating provider 배선(데이터소싱 설계 선결) · OFI/dual-buy(KIS) · T3 forward feed.
 ⛔ NR7 제외 확정(V2 저자 폐기·3년 백테스트 FAIL). OBV도 포팅 전 V2 deprecation note 확인 필수.
 
 이미 완료(이식):
@@ -15,6 +15,7 @@
 - **T3b backtest 코어**(label_signal/run_backtest, net-of-cost 집계, 3 프리미티브 결합) — 커밋 `5b95aae`.
 - **T4a 체결강도**(분봉 매수강도 soft 태그 EXEC_STRONG_BUY/SELL, measure-then-weight) — 커밋 `06385d2`.
 - **T4b RS Rating**(IBD 1-99 per-stock cross-sectional momentum 순수, sector_rs 동형) — 커밋 `c21893a`.
+- **T4c gap-up continuation**(일봉 디텍터+어댑터 tag-only, gap-DOWN/UP 대칭, _ENGINES 등록) — 커밋 `981c604`.
 - **T-env Discord 채널 ID**(GUILD/SCAN/ALERT → discord.env, gitignore·0600·boot guard PASS) — AB-0007 env부분.
 
 ## backlog 요약
