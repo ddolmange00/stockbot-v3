@@ -240,37 +240,52 @@ def run_scan(
             )
         engines = route(classified)
         votes = run_all_specialists(engines, classified)
-        votes.extend(
-            enrich_supply_short(
-                sc.symbol,
-                trading_date,
-                supply_provider=supply_provider,
-                short_provider=short_provider,
+        # Per-symbol soft enrichment (provider-backed) is ISOLATED (Codex 종합감사 MAJOR + GAP A):
+        # every enricher reads an external provider, and a single symbol's unexpected non-KIS
+        # exception (KeyError/TypeError from a wiring/parse bug, or anything not already mapped to
+        # KisApiError) must NEVER abort the whole scan and drop ALL candidate output. Soft tags are
+        # optional (family_scores={} = 측정후가중 0가중) → on failure we keep the core candidate +
+        # whatever votes accumulated and move on. A persistent wiring bug surfaces as repeated
+        # warnings (every symbol), not a single silent crash.
+        try:
+            votes.extend(
+                enrich_supply_short(
+                    sc.symbol,
+                    trading_date,
+                    supply_provider=supply_provider,
+                    short_provider=short_provider,
+                )
             )
-        )
-        if news_provider is not None and news_now is not None:
-            votes.extend(enrich_news(sc.symbol, news_now, news_provider=news_provider))
-        if intraday_provider is not None and (
-            intraday_symbols is None or sc.symbol in intraday_symbols
-        ):
-            votes.extend(enrich_intraday(sc.symbol, intraday_provider=intraday_provider))
-        # OBI 호가 임밸런스(per-symbol 1콜) — intraday와 같은 top-N cap을 공유(둘 다 KIS per-symbol).
-        if order_book_provider is not None and (
-            intraday_symbols is None or sc.symbol in intraday_symbols
-        ):
-            votes.extend(enrich_obi(sc.symbol, order_book_provider=order_book_provider))
-        # sector RS = cross-sectional 룩업(provider가 스캔당 1회 map 계산, per-symbol fetch 없음)
-        # → rate-limit 무관, 전 scout 통과분에 적용.
-        if sector_rs_provider is not None:
-            votes.extend(enrich_sector(sc.symbol, sector_rs_provider=sector_rs_provider))
-        # IBD RS Rating = per-stock cross-sectional 룩업(provider가 스캔당 1회 map 계산, lazy build
-        # 1회뒤 캐시) → rate-limit 무관, 전 scout 통과분에 적용(sector RS와 동형).
-        if rs_rating_provider is not None:
-            votes.extend(enrich_rs_rating(sc.symbol, rs_rating_provider=rs_rating_provider))
-        if fundamentals_provider is not None:
-            votes.extend(enrich_fundamentals(sc.symbol, fundamentals_provider=fundamentals_provider))
-        if disclosure_provider is not None:
-            votes.extend(enrich_disclosure(sc.symbol, disclosure_provider=disclosure_provider))
+            if news_provider is not None and news_now is not None:
+                votes.extend(enrich_news(sc.symbol, news_now, news_provider=news_provider))
+            if intraday_provider is not None and (
+                intraday_symbols is None or sc.symbol in intraday_symbols
+            ):
+                votes.extend(enrich_intraday(sc.symbol, intraday_provider=intraday_provider))
+            # OBI 호가 임밸런스(per-symbol 1콜) — intraday와 같은 top-N cap을 공유(둘 다 KIS per-symbol).
+            if order_book_provider is not None and (
+                intraday_symbols is None or sc.symbol in intraday_symbols
+            ):
+                votes.extend(enrich_obi(sc.symbol, order_book_provider=order_book_provider))
+            # sector RS = cross-sectional 룩업(provider가 스캔당 1회 map 계산, per-symbol fetch 없음)
+            # → rate-limit 무관, 전 scout 통과분에 적용.
+            if sector_rs_provider is not None:
+                votes.extend(enrich_sector(sc.symbol, sector_rs_provider=sector_rs_provider))
+            # IBD RS Rating = per-stock cross-sectional 룩업(provider가 스캔당 1회 map 계산, lazy build
+            # 1회뒤 캐시) → rate-limit 무관, 전 scout 통과분에 적용(sector RS와 동형).
+            if rs_rating_provider is not None:
+                votes.extend(enrich_rs_rating(sc.symbol, rs_rating_provider=rs_rating_provider))
+            if fundamentals_provider is not None:
+                votes.extend(
+                    enrich_fundamentals(sc.symbol, fundamentals_provider=fundamentals_provider)
+                )
+            if disclosure_provider is not None:
+                votes.extend(enrich_disclosure(sc.symbol, disclosure_provider=disclosure_provider))
+        except Exception as exc:   # soft enrichment must never abort candidate production
+            log.warning(
+                "soft_enrichment_failed",
+                extra={"symbol": sc.symbol, "error_type": type(exc).__name__, "error": str(exc)},
+            )
         scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
     ranked = rank(scored)  # 전체 랭킹; writer가 top_n으로 절단

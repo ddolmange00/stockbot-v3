@@ -46,6 +46,14 @@ def test_norm_ppf_known_values():
     assert _norm_ppf(0.9) == pytest.approx(1.2815515655446004, abs=1e-9)
 
 
+def test_norm_ppf_extreme_tail_no_overflow():
+    # Halley refinement is skipped for |x|>~37 where exp(x²/2) overflows math range
+    # (Codex 종합감사 MINOR). Must return a finite value, not raise OverflowError.
+    for p in (5e-324, 1e-300, 1e-200, 1.0 - 1e-15):
+        x = _norm_ppf(p)
+        assert math.isfinite(x), p
+
+
 def test_norm_ppf_inverts_cdf_to_high_precision():
     for p in (1e-9, 1e-3, 0.01, 0.2, 0.5, 0.8, 0.99, 1 - 1e-9):
         assert _norm_cdf(_norm_ppf(p)) == pytest.approx(p, abs=1e-12)

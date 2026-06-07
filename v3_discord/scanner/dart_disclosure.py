@@ -17,6 +17,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from common.utils.logging import get_logger
+
+log = get_logger(__name__)
+
 # 부정 공시를 **중화**하는 KR 공시명 polarity 역전어(Codex MAJOR): "거래정지 해제"(halt LIFTED=호재)가
 # "거래정지" 부분매칭으로 hard-block되는 false-positive 방지. 해제/해소/철회/취소/거래재개 포함 시
 # 음수 severity → neutral(하드필터의 잘못된 배제 회피 = 안전 방향, scanner는 high-recall).
@@ -27,6 +31,17 @@ from datetime import datetime
 # **보유 청산** 뉘앙스라 진입 필터로 그대로 옮기면 범주 오류. 실제 반전("정정 ... 거래정지 해제")은 "해제"/
 # "거래재개"가 이미 중화한다.
 _REVERSAL_TERMS: tuple[str, ...] = ("해제", "해소", "철회", "취소", "거래재개")
+
+# 역전어가 **절대 중화할 수 없는** 실존 위험 카테고리(Codex 종합감사 MAJOR, fail-OPEN 차단):
+# any()-over-text 역전 매칭은 역전어를 부정 키워드에 묶지 않아, "횡령ㆍ배임 혐의발생 및 고소 취소"
+# (고소 취소=형사고소 철회, 횡령은 그대로) / "상장폐지 관련 이의신청 취소"(이의신청 취소=상폐 가능성↑)
+# 같은 표제를 라이브 상폐/횡령인데 block=False로 풀어버린다. 상폐·횡령·감사거절·부도는 표제 수준
+# 역전어로 사실이 되돌려지지 않으므로 **항상 차단**(안전 하드필터=보수 차단; high-recall 스캐너는
+# 회복 중인 상폐 후보 1개를 건너뛰는 비용 << 진짜 상폐 진입 비용). 거래정지(해제)·유증/감자(철회)
+# 같은 **가역 이벤트**만 역전 중화 유지.
+_NON_REVERSIBLE_CATEGORIES: frozenset[str] = frozenset(
+    {"audit_rejection", "embezzlement", "delisting", "bankruptcy"}
+)
 
 # (category, severity, [keywords]). severity 최소값(가장 부정)이 primary. 학술 backing은 docstring.
 # V2 _DART_SEVERITY_CATEGORIES 1:1 — DART 공시 표제 규칙 기반(stable, 검증 production 매칭).
@@ -108,9 +123,12 @@ def classify_disclosure(
     if not matches:
         return DisclosureClassification("neutral", 0, "", False, False)
     primary_cat, primary_sev, primary_kw = min(matches, key=lambda x: x[1])
-    # polarity 역전 가드(Codex MAJOR): 음수 공시가 해제/철회/정정 등 역전어 포함 시 중화(neutral).
-    # "거래정지 해제"(호재)를 trading_halt로 hard-block하는 false-positive 방지. 안전 방향(미차단).
-    if primary_sev < 0 and any(rt in text for rt in _REVERSAL_TERMS):
+    # polarity 역전 가드(Codex MAJOR): 음수 공시가 해제/철회 등 역전어 포함 시 중화(neutral).
+    # "거래정지 해제"(호재)를 trading_halt로 hard-block하는 false-positive 방지. 단 실존 위험
+    # 카테고리(상폐/횡령/감사거절/부도)는 역전어로 중화 금지(_NON_REVERSIBLE_CATEGORIES, fail-OPEN 차단).
+    if (primary_sev < 0
+            and primary_cat not in _NON_REVERSIBLE_CATEGORIES
+            and any(rt in text for rt in _REVERSAL_TERMS)):
         return DisclosureClassification(
             category="reversed", severity=0, matched_keyword=primary_kw,
             block_entry=False, warn=False, reversed_polarity=True,
@@ -144,6 +162,9 @@ def assess_recent_disclosures(
 
     recency 방어선(Codex): ``as_of``(YYYYMMDD) 주입 시 ``max_age_days`` 초과 stale 공시는 제외
     (6개월 전 상폐 키워드가 오늘 hard-block하는 것 방지). 미주입 시 fetcher가 window-filter했다고 가정.
+    ⚠️ as_of 미주입(None) 상태로 block_entry가 나오면 recency가 강제되지 않은 것이라 stale 차단
+    위험이 있다 → loud WARNING(Codex 종합감사 MINOR: 라이브 경로는 항상 as_of 주입이라 안전하나,
+    미래 호출자가 조용히 stale hard-block 받지 않게 표면화). block 경로는 as_of 주입이 계약.
     """
     p = params or DartSeverityParams()
     if as_of is not None:
@@ -153,6 +174,13 @@ def assess_recent_disclosures(
     classified = [classify_disclosure(r.report_nm, p) for r in records]
     worst = min(classified, key=lambda c: c.severity)
     cats = sorted({c.category for c in classified if c.category != "neutral"})
+    if as_of is None and worst.block_entry:
+        log.warning(
+            "disclosure_block_without_recency",
+            extra={"category": worst.category, "severity": worst.severity,
+                   "note": "as_of not provided — max_age_days recency unenforced; "
+                           "block may be on a stale disclosure (pass as_of=YYYYMMDD)"},
+        )
     return DisclosureAssessment(
         block_entry=worst.block_entry,
         min_severity=worst.severity,

@@ -174,13 +174,16 @@ _SMALL_T_CAVEAT = (
 def load_candidate_entries(path: str, market: str = "KR") -> list[CandidateEntry]:
     """Accepted candidate file → look-ahead-gated [CandidateEntry] (same basis as tag_verdict).
 
-    Two-part look-ahead gate (Codex review hardened both):
+    Two-part look-ahead gate (Codex review + 종합감사 hardened):
       1. ``created_at_utc`` must be before 09:00 KST on its own day (``_is_premarket_eod_eligible``)
          — a premarket scan, so the trading_date session it forecasts is unseen.
-      2. the scan's KST CALENDAR DATE must be <= the candidate's ``trading_date``. Without this a
-         stale file (created premarket on a LATER date but carrying an earlier trading_date) would
-         pass the time-of-day gate while its forward bars were already history at scan time.
-    Missing/corrupt/non-premarket/stale/bad-date → [] (honest skip, surfaced via log).
+      2. the scan's KST CALENDAR DATE must EQUAL the candidate's ``trading_date`` (same-day basis,
+         the convention tag_verdict/verdict_runner already assume). BOTH mismatch directions are
+         unsafe: scan_kst > trading_date = stale (forward already history at scan time); scan_kst <
+         trading_date (file created premarket on an EARLIER day than its own trading_date) = the
+         entry anchor (last session < entry_date) is a prior close that did NOT exist at file
+         creation → measured net return uses a basis the scan never had (contaminates DSR/PBO).
+    Missing/corrupt/non-premarket/date-mismatch/bad-date → [] (honest skip, surfaced via log).
     """
     data = read_json_or_none(path)
     if not data:
@@ -202,12 +205,13 @@ def load_candidate_entries(path: str, market: str = "KR") -> list[CandidateEntry
     if len(entry_date) != 8 or not entry_date.isdigit():
         log.warning("skipping %s — bad trading_date %r", path, trading_date)
         return []
-    # Part 2: the scan day (KST) must not be AFTER the trading_date it forecasts (anti-stale).
+    # Part 2: the scan day (KST) must EQUAL the trading_date it forecasts (same-day basis). Any
+    # mismatch is unsafe — > is stale, < uses a post-creation entry anchor (Codex 종합감사 MAJOR).
     scan_kst_date = market_trading_date(market, datetime.fromisoformat(created)).replace("-", "")
-    if scan_kst_date > entry_date:
+    if scan_kst_date != entry_date:
         log.warning(
-            "skipping %s — scan KST date %s is after trading_date %s (stale; forward already "
-            "history at scan time)", path, scan_kst_date, entry_date,
+            "skipping %s — scan KST date %s != trading_date %s (look-ahead unsafe: > stale / < "
+            "uses a post-creation entry anchor)", path, scan_kst_date, entry_date,
         )
         return []
     out: list[CandidateEntry] = []

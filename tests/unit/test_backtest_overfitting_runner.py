@@ -156,6 +156,18 @@ def test_load_candidate_entries_rejects_intraday(tmp_path):
     assert load_candidate_entries(path, "KR") == []
 
 
+def test_load_candidate_entries_rejects_early_dated_file(tmp_path):
+    # premarket (08:31 KST 2026-06-01) but trading_date is a LATER day (2026-06-02): passes the
+    # time-of-day gate, but the entry anchor (last session < entry_date) would be a close that did
+    # not exist at file creation → contaminates the measurement. scan_kst != trading_date is unsafe
+    # in BOTH directions (Codex 종합감사 MAJOR).
+    path = _write_candidate_file(
+        tmp_path, "2026-05-31T23:31:00+00:00", "2026-06-02",
+        [{"symbol": "AAA", "rank": 1, "engine_votes": ["T1"]}],
+    )
+    assert load_candidate_entries(path, "KR") == []
+
+
 def test_load_candidate_entries_skips_bad_date_and_missing_symbol(tmp_path):
     path = _write_candidate_file(
         tmp_path, "2026-06-01T23:31:00+00:00", "not-a-date",

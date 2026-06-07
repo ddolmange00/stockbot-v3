@@ -616,6 +616,29 @@ def test_no_rs_rating_provider_omits_rs_votes(tmp_path: Path):
     assert not any(v.startswith("RS_") for v in votes)
 
 
+class _BoomDisclosureProvider:
+    """비-KIS 예외(wiring/parse 버그)를 던지는 enricher provider."""
+
+    def get_disclosure_risk(self, symbol):
+        raise RuntimeError("simulated wiring bug")
+
+
+def test_soft_enrichment_exception_does_not_abort_scan(tmp_path: Path):
+    """한 enricher provider가 비-KIS 예외를 던져도 스캔은 candidate를 계속 생산(Codex 종합감사 MAJOR).
+
+    soft 태그(family_scores={})는 optional — 한 종목 provider 예외가 전체 스캔을 중단시키고 모든
+    candidate 출력을 떨어뜨리면 안 된다(fail-soft 격리는 call-site에서)."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        disclosure_provider=_BoomDisclosureProvider(),
+    )
+    data = read_json(rep.path)
+    assert data["candidates"]                                   # candidate still produced (no crash)
+    votes = data["candidates"][0]["engine_votes"]
+    assert not any(v.startswith("DISCLOSURE_") for v in votes)  # failed enricher's tag omitted
+
+
 def test_no_intraday_provider_omits_intraday_votes(tmp_path: Path):
     """공급자 미주입 → intraday 태그 없음(behavior 불변)."""
     provider = FakeProvider({"005930": _bar("005930")})

@@ -108,10 +108,29 @@ def test_trading_halt_LIFTED_not_blocked():
     assert c.category == "reversed"
 
 
-def test_delisting_reason_resolved_not_blocked():
+def test_delisting_is_non_reversible_conservative_block():
+    # 상폐는 _NON_REVERSIBLE — 표제 역전어("해소")로 중화 금지(Codex 종합감사 MAJOR, fail-OPEN 차단).
+    # "상장폐지 사유 해소"는 호재처럼 보이나, 표제 수준으론 "이의신청 취소"(악재)와 구별 불가 →
+    # 안전 하드필터는 보수적으로 차단(회복 중인 상폐 후보 1개 건너뛰기 << 진짜 상폐 진입).
     c = classify_disclosure("상장폐지 사유 해소 확인")
-    assert c.block_entry is False
-    assert c.reversed_polarity is True
+    assert c.block_entry is True
+    assert c.reversed_polarity is False
+    assert c.category == "delisting"
+
+
+def test_embezzlement_complaint_withdrawal_still_blocks():
+    # "고소 취소"(형사고소 철회)는 횡령·배임 사실을 되돌리지 않는다 → 차단 유지(fail-OPEN 차단).
+    c = classify_disclosure("주요사항보고서(횡령ㆍ배임 혐의발생 및 고소 취소)")
+    assert c.block_entry is True
+    assert c.reversed_polarity is False
+    assert c.category == "embezzlement"
+
+
+def test_delisting_objection_withdrawal_still_blocks():
+    # "이의신청 취소"는 상폐 가능성을 오히려 높인다 → 절대 중화 금지.
+    c = classify_disclosure("상장폐지 관련 이의신청 취소")
+    assert c.block_entry is True
+    assert c.reversed_polarity is False
 
 
 def test_correction_of_genuine_negative_still_blocks():

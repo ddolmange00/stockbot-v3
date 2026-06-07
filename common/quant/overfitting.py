@@ -103,10 +103,13 @@ def _norm_ppf(p: float) -> float:
                + _ACKLAM_C[4]) * q + _ACKLAM_C[5]) / (
             (((_ACKLAM_D[0] * q + _ACKLAM_D[1]) * q + _ACKLAM_D[2]) * q + _ACKLAM_D[3]) * q + 1.0)
 
-    # One Halley refinement: f(x)=Φ(x)-p, f'=φ(x). Drives |err| to ~1e-15.
-    e = _norm_cdf(x) - p
-    u = e * math.sqrt(2.0 * math.pi) * math.exp(x * x / 2.0)
-    x = x - u / (1.0 + x * u / 2.0)
+    # One Halley refinement: f(x)=Φ(x)-p, f'=φ(x). Drives |err| to ~1e-15. Skipped in the extreme
+    # tail (|x| > ~37) where exp(x²/2) overflows math range — Acklam alone is ~1e-9 accurate there,
+    # and this path is unreachable via expected_max_sharpe anyway (Codex 종합감사 MINOR, defensive).
+    if abs(x) < 37.0:
+        e = _norm_cdf(x) - p
+        u = e * math.sqrt(2.0 * math.pi) * math.exp(x * x / 2.0)
+        x = x - u / (1.0 + x * u / 2.0)
     return x
 
 

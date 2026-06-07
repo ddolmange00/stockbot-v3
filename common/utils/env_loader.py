@@ -43,8 +43,14 @@ def _parse_env_value(raw_val: str) -> str:
     - Unquoted → a trailing inline comment (whitespace + '#') is stripped; a '#'
       with no preceding whitespace stays (secrets may legitimately contain '#').
 
-    Matches python-dotenv behaviour so keys ported from V2 (DART/BOK/NEWS/FRED
-    carry inline comments) parse correctly.
+    Matches python-dotenv for the formats V3 actually uses (inline comments, hash-in-quotes,
+    flush-hash, unquoted JSON, url-with-colon, empty, equals-inside). ONE deliberate divergence
+    (Codex 종합감사 MINOR): a backslash-ESCAPED quote inside a double-quoted value (e.g.
+    `K="a\"b"`) is NOT unescaped — the first inner quote ends the value and the remainder raises
+    "unexpected text after closing quote". This is fail-LOUD, not silent-corrupt, and acceptable:
+    no V3 secret/token/credential value (KIS/DART/Discord/Telegram/KRX = alphanumeric/base64/hex)
+    legitimately embeds an escaped quote. (Add char-by-char escape handling only if a JSON-in-env
+    value is ever needed.)
     """
     raw_val = raw_val.strip()
     if raw_val and raw_val[0] in ('"', "'"):
