@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""aibrain validate_state — 상태 불변식 강제 검증기 (엔진 S-grade keystone, V3 재배선).
+
+origin: CRYPTO_PROJECT/scripts/aibrain_validate_state.py (engine v0.7.0). 로직 verbatim,
+**경로/임팩트만 STOCKBOT_V3로 재배선**(엔진 수정 아님 — 프로젝트별 설치 config). §6.3 자가강제
+강화(pytest attestation·forward-evidence·30일 freeze·trial contract)는 별도 backlog AB-0006으로
+제안(엔진 T1 자율수정 금지).
+
+선언이 아니라 기계가 강제한다. LOOP boot pre-flight + commit 전 실행. 위반 시 exit≠0.
+
+강제:
+  1. backlog 스키마 + 허용값
+  2. lock-claim + liveness(lease_until ISO TTL)
+  3. verification = max-risk: declared impact + touched_paths/tags 파생 impact(자가태그 우회 차단)
+  4. STATUS drift: 전체 (id,status,priority) 블록 비교
+  5. meta ledger(events.jsonl): schema + hash chain + loosen/T1 거버넌스
+  6. done evidence: 경로 존재 + journal/results에 'AB-id'+'verified' 포함(증거 제조 차단)
+
+사용: python3 scripts/aibrain/validate_state.py [--fix-status] [--quiet]
+"""
+# ruff: noqa: UP017 — timezone.utc(3.9-safe)를 datetime.UTC(3.11+)로 자동수정 금지(system python3 호환 유지)
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]   # scripts/aibrain/<this> → STOCKBOT_V3
+BRAIN = ROOT / "aibrain"
+BACKLOG = BRAIN / "state" / "backlog"
+LOCK = BRAIN / "state" / "locks" / "project.lock"
+STATUS = BRAIN / "state" / "STATUS.md"
+EVENTS = BRAIN / "state" / "META_LOG" / "events.jsonl"
+
+VALID_STATUS = {"backlog", "designing", "in-progress", "awaiting-approval", "done", "rejected", "deferred"}
+VALID_PRIORITY = {"P0", "P1", "P2", "P3"}
+VALID_IMPACT = {"revenue", "safety", "code-quality", "infra", "docs", "learning", "execution"}
+VALID_CHECK = {"docs-only", "internal-logic", "signal/quant", "risk/safety", "learning-loop", "infra/config", "external/security"}
+REQUIRED = ["id", "title", "status", "priority", "impact_scope", "verification_required", "rollback", "approval_required", "touched_paths", "tags"]
+# APPROVAL.md STOP 전체 범위 = owner 승인. 파일 기반(불명확X) + action tag. V3 재배선: launchd/plist/engine 추가.
+APPROVAL_PATH = re.compile(
+    r"\.env|secret|credential|\.key|\.pem|/auth|"                       # 시크릿
+    r"requirements\.txt|pyproject\.toml|poetry\.lock|uv\.lock|package.*\.json|"  # deps
+    r"aibrain/AUTHORITY\.md|aibrain/engine/|ENGINE_VERSION|"            # 권위/엔진(T1)
+    r"scripts/aibrain/(validate_state|manifest)\.py|"                   # 강제기 자신(약화=우회, Codex)
+    r"scheduler|webhook|_publish|publish_|crontab|launchd|\.plist|"     # 자동화/publish (V3)
+    r"(^|[, /])env/"                                                     # V3 env 디렉터리
+)
+APPROVAL_TAGS = {"cron", "deps", "external-api", "security", "secret", "deploy",
+                 "publish", "data-migration", "destructive", "authority-change", "notify-external"}
+
+# impact → 허용 검증 class (max-risk wins). 교집합 비면 위반. code-quality/docs 무요구.
+IMPACT_ACCEPTABLE = {
+    "learning": {"learning-loop"},
+    "safety": {"risk/safety", "external/security"},
+    "execution": {"risk/safety", "external/security"},
+    "revenue": {"risk/safety", "learning-loop", "signal/quant", "internal-logic", "external/security"},
+    "infra": {"infra/config", "internal-logic", "risk/safety", "learning-loop", "external/security"},
+}
+# touched_paths/tags 패턴 → 파생 impact (자가태그 낮춤 우회 차단). 정밀(generic 경로 제외). V3 경로.
+PATH_IMPACT = [
+    # safety: 주문/리스크/합성스톱/거버넌스 강제기. common/kis=read+order 공유 코어(transport order-POST
+    # 안전계약)·v3_trader/position=합성 소프트웨어 스톱(PositionManager/RiskSizer)·강제기 자신(Codex).
+    (re.compile(
+        r"v3_trader/(risk|runtime|execution|position)|v3_trader/loop/position_factory|"
+        r"common/kis|kis_order_client|order_loop|order_state_machine|order_reconciler|"
+        r"protective_order|paper_broker|risk_engine|position_store|supervisor|kill_switch|"
+        r"scripts/aibrain/(validate_state|manifest)|(^|[, ])shared/state/|shared/candidates"), "safety"),
+    (re.compile(
+        r"reject_tracker|tag_verdict|verdict_runner|signal_enrichment|activation_policy|"
+        r"sector_rs|close_strength|scanner/specialists|common/quant"), "learning"),
+    (re.compile(r"aibrain/engine"), "safety"),   # 엔진 거버넌스 변경 = 고위험
+    (re.compile(r"(^|[, /])env/|env_loader|\.env"), "infra"),
+]
+TAG_IMPACT = {"trading-logic": "safety", "learning-loop": "learning", "governance": "safety"}
+META_REQUIRED = ["ts", "change_class", "direction", "loosening_score", "files", "approved_by", "rollback", "prev_hash"]
+
+
+def _parse_frontmatter(text: str) -> dict:
+    m = re.match(r"^---\n(.*?)\n---", text, re.S)
+    if not m:
+        return {}
+    fm: dict = {}
+    for line in m.group(1).splitlines():
+        if ":" not in line:
+            continue
+        k, _, v = line.partition(":")
+        k, v = k.strip(), v.strip()
+        if v.startswith("["):
+            end = v.rfind("]")
+            inner = v[1:end].strip() if end > 0 else v[1:].strip()
+            fm[k] = [x.strip().strip('"').strip("'") for x in inner.split(",") if x.strip()]
+        else:
+            v = re.sub(r"\s+#.*$", "", v).strip()
+            fm[k] = None if v in ("null", "") else v.strip('"').strip("'")
+    return fm
+
+
+def _lock() -> tuple[dict | None, bool]:
+    if not LOCK.exists():
+        return None, False
+    d = {}
+    for line in LOCK.read_text().splitlines():
+        if ":" in line:
+            k, _, v = line.partition(":")
+            d[k.strip()] = v.strip()
+    try:
+        lease = datetime.fromisoformat(d.get("lease_until", "").replace("Z", "+00:00"))
+        live = datetime.now(timezone.utc) < lease
+    except (ValueError, TypeError):
+        live = False
+    return d, live
+
+
+def _derived_impacts(fm: dict) -> set:
+    """touched_paths + tags 에서 risk floor 재산출(선언 impact 낮춤 우회 차단)."""
+    out: set = set()
+    blob = " ".join(fm.get("touched_paths") or [])
+    for rx, imp in PATH_IMPACT:
+        if rx.search(blob):
+            out.add(imp)
+    for t in (fm.get("tags") or []):
+        if t in TAG_IMPACT:
+            out.add(TAG_IMPACT[t])
+    return out
+
+
+def _items() -> dict:
+    return {f.name: _parse_frontmatter(f.read_text(encoding="utf-8")) for f in sorted(BACKLOG.glob("AB-*.md"))}
+
+
+def _rows_from_items(items: dict) -> list[tuple]:
+    rows = []
+    for fm in items.values():
+        if fm.get("status") != "done":
+            rows.append((fm.get("id"), fm.get("status"), fm.get("priority")))
+    return rows
+
+
+def _rows_from_status() -> list[tuple]:
+    if not STATUS.exists():
+        return []
+    out, in_sec = [], False
+    for line in STATUS.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## ") and "backlog 요약" in line:
+            in_sec = True
+            continue
+        if in_sec and line.startswith("## "):
+            break
+        if in_sec and line.startswith("| AB-"):
+            cells = [c.strip() for c in line.split("|")[1:-1]]
+            if len(cells) >= 4:
+                out.append((cells[0], cells[2], cells[3]))
+    return out
+
+
+def regenerate_status_table(items: dict) -> str:
+    active, done = [], []
+    for fm in items.values():
+        st = fm.get("status", "?")
+        if st == "done":
+            done.append(fm.get("id", "?"))
+        else:
+            active.append(f"| {fm.get('id','?')} | {str(fm.get('title',''))[:34]} | {st} | {fm.get('priority','?')} |")
+    return "| id | title | status | pri |\n|---|---|---|---|\n" + "\n".join(active) + f"\n\n> done: {', '.join(done)}"
+
+
+def _fix_status_file(table: str) -> None:
+    if not STATUS.exists():
+        return
+    lines = STATUS.read_text(encoding="utf-8").splitlines()
+    out, i = [], 0
+    while i < len(lines):
+        out.append(lines[i])
+        if lines[i].startswith("## ") and "backlog 요약" in lines[i]:
+            i += 1
+            while i < len(lines) and not lines[i].startswith("## "):
+                if lines[i].startswith(">") and "generated" in lines[i]:
+                    out.append(lines[i])
+                i += 1
+            out.append(table)
+            if i < len(lines):
+                out.append("")
+            continue
+        i += 1
+    STATUS.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def _journal_verified(fm: dict, item_id: str) -> bool:
+    """evidence_links 중 검증기록(JOURNAL/ or shared/verdict_reports/)이 **해당 AB-id + 'verified'를 실제 담고 있나**(증거 제조 차단). V3 경로."""
+    for p in (fm.get("evidence_links") or []):
+        # 검증 산출 디렉터리만 whitelist(증거 제조 차단). 광범위 "shared/" 허용 제거(Codex MEDIUM).
+        if not ("state/JOURNAL/" in p or "shared/verdict_reports/" in p):
+            continue
+        fp = ROOT / p
+        if not fp.exists():
+            continue
+        txt = fp.read_text(encoding="utf-8", errors="ignore")
+        if item_id in txt and "verified" in txt.lower():
+            return True
+    return False
+
+
+def validate_meta() -> list[str]:
+    errs: list[str] = []
+    if not EVENTS.exists():
+        return ["[meta] events.jsonl 없음"]
+    prev = "GENESIS"
+    for n, line in enumerate(EVENTS.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            errs.append(f"[meta] L{n}: JSON 실패")
+            continue
+        for req in META_REQUIRED:
+            if req not in e:
+                errs.append(f"[meta] L{n}: 필수 '{req}' 없음")
+        if not isinstance(e.get("loosening_score"), (int, float)):
+            errs.append(f"[meta] L{n}: loosening_score 숫자 아님")
+        if str(e.get("change_class", "")).split("/")[0] not in ("T0", "T1", "T2"):
+            errs.append(f"[meta] L{n}: change_class '{e.get('change_class')}' invalid")
+        if e.get("direction") not in ("strengthen", "loosen"):
+            errs.append(f"[meta] L{n}: direction invalid")
+        # 거버넌스: loosen → reviewer+trial+score>0, T1/T0 → owner 승인
+        if e.get("direction") == "loosen" and (
+            not e.get("reviewer") or not e.get("trial_id") or not (e.get("loosening_score") or 0) > 0
+        ):
+            errs.append(f"[meta] L{n}: loosen 인데 reviewer/trial_id/loosening_score 미충족(거버넌스)")
+        cc = str(e.get("change_class", ""))
+        if ("T1" in cc or "T0" in cc) and e.get("approved_by") != "owner":
+            errs.append(f"[meta] L{n}: T1/T0 변경인데 approved_by != owner")
+        if e.get("prev_hash") != prev:
+            errs.append(f"[meta] L{n}: hash chain 끊김(prev={e.get('prev_hash')} 기대={prev})")
+        prev = hashlib.sha256(json.dumps(e, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
+    return errs
+
+
+def validate(items: dict) -> list[str]:
+    errs: list[str] = []
+    lock, live = _lock()
+    for name, fm in items.items():
+        for req in REQUIRED:
+            if req not in fm:
+                errs.append(f"[schema] {name}: 필수 '{req}' 없음")
+        st = fm.get("status")
+        if st not in VALID_STATUS:
+            errs.append(f"[schema] {name}: status invalid")
+        if fm.get("priority") not in VALID_PRIORITY:
+            errs.append(f"[schema] {name}: priority invalid")
+        for imp in (fm.get("impact_scope") or []):
+            if imp not in VALID_IMPACT:
+                errs.append(f"[schema] {name}: impact '{imp}' unknown")
+        vchecks = set(fm.get("verification_required") or [])
+        for vc in vchecks:
+            if vc not in VALID_CHECK:
+                errs.append(f"[schema] {name}: check '{vc}' unknown")
+        if st == "in-progress":
+            if not fm.get("claimed_by") or not fm.get("lease_until"):
+                errs.append(f"[lock-claim] {name}: in-progress claim 비어있음")
+            elif not live or fm.get("claimed_by") != (lock or {}).get("session_id"):
+                errs.append(f"[lock-claim] {name}: claimed_by 가 live lock 과 불일치 → reconcile")
+        # verification: declared + derived(touched_paths/tags) 위험 impact 모두 strict 강제.
+        eff_impacts = set(fm.get("impact_scope") or []) | _derived_impacts(fm)
+        for imp in eff_impacts:
+            acc = IMPACT_ACCEPTABLE.get(imp)
+            if acc and not (vchecks & acc):
+                src = "declared" if imp in (fm.get("impact_scope") or []) else "derived"
+                errs.append(f"[verification] {name}: impact '{imp}'({src}) → {sorted(acc)} 중 하나 필요, 현재 {sorted(vchecks)}")
+        # APPROVAL 경계 강제: .env/시크릿/cron/deps/engine touch → owner 승인 필수
+        appr_req = str(fm.get("approval_required")).lower() == "true"
+        tpaths = " ".join(fm.get("touched_paths") or [])
+        tagset = set(fm.get("tags") or [])
+        on_boundary = bool(APPROVAL_PATH.search(tpaths)) or bool(tagset & APPROVAL_TAGS)
+        if on_boundary and not appr_req:
+            errs.append(f"[approval] {name}: APPROVAL 경계(.env/시크릿/cron/deps/engine) touch 인데 approval_required=false → 우회")
+        if appr_req and st in ("in-progress", "done"):
+            iid = fm.get("id", name.replace(".md", ""))
+            ok = False
+            for p in (fm.get("evidence_links") or []):
+                fp = ROOT / p
+                if fp.exists():
+                    t = fp.read_text(encoding="utf-8", errors="ignore")
+                    if iid in t and "approval" in t.lower() and "owner" in t.lower():
+                        ok = True
+            if not ok:
+                errs.append(f"[approval] {name}: approval_required+{st} 인데 evidence 에 'AB-id+approval+owner' 기록 없음")
+        # done evidence: 경로 존재 + verified journal (증거 제조 차단)
+        if st == "done":
+            ev = fm.get("evidence_links") or []
+            if not ev:
+                errs.append(f"[evidence] {name}: done 인데 evidence_links 없음")
+            elif not any((ROOT / p).exists() for p in ev):
+                errs.append(f"[evidence] {name}: evidence 경로 실존 0")
+            elif vchecks != {"docs-only"} and not _journal_verified(fm, fm.get("id", name.replace(".md", ""))):
+                errs.append(f"[evidence] {name}: non-docs done 인데 'AB-id+verified' 든 journal/results evidence 없음(제조 차단)")
+    # STATUS drift: 전체 (id,status,pri) 블록 비교
+    if _rows_from_status() != _rows_from_items(items):
+        errs.append("[status-drift] STATUS 표(id,status,pri)가 실제와 불일치 → --fix-status")
+    errs += validate_meta()
+    return errs
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fix-status", action="store_true")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args()
+    items = _items()
+    if args.fix_status:
+        _fix_status_file(regenerate_status_table(items))
+        print("✅ STATUS.md backlog 표 재생성")
+    errs = validate(items)
+    if errs:
+        print(f"\n❌ aibrain 불변식 위반 {len(errs)}건:")
+        for e in errs:
+            print(f"  - {e}")
+        return 1
+    if not args.quiet:
+        print(f"✅ aibrain 불변식 OK ({len(items)} items + meta + STATUS + 파생impact/evidence 강제)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

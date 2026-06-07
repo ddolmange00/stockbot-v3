@@ -54,3 +54,6 @@ logs/*.log
 .codex/
 .agents/
 AGENTS.md
+
+# aibrain control-plane: ephemeral runtime lock (state는 추적, 락은 제외)
+aibrain/state/locks/*.lock

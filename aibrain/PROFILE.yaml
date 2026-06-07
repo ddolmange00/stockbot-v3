@@ -1,0 +1,38 @@
+# PROFILE — STOCKBOT V3 실행/구조 선언 (자율 루프가 기계적으로 읽음)
+# 엔진은 이 값들을 하드코딩하지 않는다. 프로젝트마다 여기서 선언.
+
+project_name: STOCKBOT_V3
+root: /Users/ljm/STOCKBOT_V3
+
+# 소스 루트 (자율 루프가 코드로 인식하는 곳)
+source_roots:
+  - common/
+  - v3_discord/
+  - v3_trader/
+  - dashboard/
+  - scripts/
+
+# 절대 건드리지 않는 경로 (닿으면 APPROVAL)
+protected_paths:
+  - env/                         # 비밀/키 — 주인님 승인
+  - shared/candidates/           # 프로세스 경계 산출물 (publish)
+  - shared/state/                # position_store / kill_switch durable
+  - scripts/launchd/             # 자동화 활성화
+  - aibrain/engine/              # 엔진 거버넌스 (T1, 메타사이클 비준)
+
+# 검증 명령 (CHECKS.md의 class와 매핑). 실제 셸 명령.
+checks:
+  unit: ".venv/bin/pytest tests/ -q"
+  lint: ".venv/bin/ruff check common/ v3_discord/ v3_trader/ dashboard/ tests/"
+  import: ".venv/bin/python -c 'import common, v3_discord, v3_trader'"
+
+# 독립 2차 검증 (안전/위험/학습 영역에서 의무)
+secondary_review:
+  available: true
+  tool: codex                    # mcp__codex__codex (gpt-5.5, read-only)
+  required_for: [risk/safety, signal/quant, learning-loop, external/security]
+
+# 동시성
+concurrency:
+  max_write_sessions: 1          # 배타락
+  lock_ttl_min: 60
