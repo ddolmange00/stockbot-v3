@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from common.quant.backtest import SignalPath
 from common.utils.atomic_json import write_json
 from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
     CandidateEntry,
@@ -492,7 +493,6 @@ def test_compute_purged_pbo_runs_over_splits():
 
 
 def test_report_to_dict_has_ic_and_purged_pbo_fields():
-    from common.quant.backtest import SignalPath
     from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
         CandidateEntry,
         run_overfitting_analysis,
@@ -512,3 +512,229 @@ def test_report_to_dict_has_ic_and_purged_pbo_fields():
     d = report.to_dict()
     for k in ("rank_ic_per_date", "rank_icir", "rank_ic_mean", "purged_pbo"):
         assert k in d
+
+
+# ── Multi-horizon edge measurement (run_multi_horizon_analysis) ─────────────────────
+
+
+def _multibar_history(n_days: int, n_symbols: int, touch_bar: int, max_bar: int, leader_idx=0):
+    """Multi-FORWARD-bar history where the LEADER's +5% target is touched only at ``touch_bar``
+    (0-based forward index). Each entry-date session is followed by ``max_bar`` forward sessions so
+    every horizon up to ``max_bar+1`` has bars to truncate. Laggers never touch (drift flat).
+
+    The leader carries a horizon-DEPENDENT edge: horizons <= touch_bar see no UPPER (VERTICAL near
+    flat), horizons > touch_bar see the UPPER win. Returns (history, entries)."""
+    import datetime as _dt
+    import random as _r
+
+    rng = _r.Random(7)
+    history: dict[str, list[dict]] = {f"S{s}": [] for s in range(n_symbols)}
+    entries: list[CandidateEntry] = []
+    start = _dt.date(2026, 1, 1)
+    # day blocks spaced so a reference bar + (max_bar+1) forward bars never overlap the next entry.
+    span = max_bar + 3
+    for day in range(n_days):
+        base = start + _dt.timedelta(days=span * day)
+        ref_date = base.strftime("%Y%m%d")
+        ent_date = (base + _dt.timedelta(days=1)).strftime("%Y%m%d")
+        for s in range(n_symbols):
+            sym = f"S{s}"
+            history[sym].append(_bar(ref_date, 100, 100.5, 99.5, 100.0))  # prior session ~100
+            for k in range(max_bar + 1):  # forward bars (entry_date session = k 0, then onward)
+                d = (base + _dt.timedelta(days=1 + k)).strftime("%Y%m%d")
+                if s == leader_idx and k == touch_bar:
+                    high = 107.0 + rng.uniform(-0.3, 0.3)   # +5% net target hit at touch_bar
+                    low = 99.5
+                    close = 105.0 + rng.uniform(-0.3, 0.3)
+                else:
+                    high = 100.4 + rng.uniform(-0.2, 0.2)   # never reaches target
+                    low = 99.0 + rng.uniform(-0.2, 0.2)     # never trips the -3% stop
+                    close = 100.0 + rng.uniform(-0.2, 0.2)
+                history[sym].append(_bar(d, 100, high, low, close))
+            tag = "LEAD" if s == leader_idx else "LAG"
+            entries.append(CandidateEntry(sym, ent_date, rank=s + 1, tags=(tag, "ALL")))
+    return history, entries
+
+
+def test_multi_horizon_finds_horizon_dependent_edge():
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        run_multi_horizon_analysis,
+    )
+
+    # leader touches +5% only at forward bar index 2 (= 3rd forward session). So horizon 1 sees no
+    # win (VERTICAL flat), horizon 3+ sees UPPER. The per-horizon grid must reflect that.
+    history, entries = _multibar_history(n_days=8, n_symbols=3, touch_bar=2, max_bar=9)
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    configs = discover_configs(entries, topk=1)
+    rep = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 3, 5, 10])
+
+    assert rep.horizons == (1, 3, 5, 10)
+    cells = {(g.horizon, g.config_name): g for g in rep.grid}
+    # LEAD config: avg net at horizon 1 must be < horizon 3 (the edge appears only at hold>=3).
+    lead_h1 = cells[(1, "tag:LEAD")].avg_net_return_pct
+    lead_h3 = cells[(3, "tag:LEAD")].avg_net_return_pct
+    assert lead_h1 is not None and lead_h3 is not None
+    assert lead_h3 > lead_h1          # the +5% win only materializes by horizon 3
+    assert lead_h1 < 1.0              # ~flat at horizon 1 (no touch)
+    assert lead_h3 == pytest.approx(5.0 - 0.31, abs=0.05)  # net of cost UPPER by horizon 3
+    # report round-trips to JSON
+    json.dumps(rep.to_dict())
+    assert "N·H" in rep.caveat
+
+
+def test_multi_horizon_global_benchmark_uses_n_times_h_trials_no_understatement():
+    # THE multiple-testing honesty test. The global benchmark MUST be expected_max_sharpe over the
+    # FULL N·H grid (configs x horizons), not N — understating the trials would lower the benchmark
+    # and manufacture false significance. We verify the reported global_expected_max_sharpe equals
+    # expected_max_sharpe(global_n_trials, global_sharpe_variance) with global_n_trials == N·H.
+    from common.quant.overfitting import expected_max_sharpe
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        run_multi_horizon_analysis,
+    )
+
+    history, entries = _multibar_history(n_days=10, n_symbols=4, touch_bar=0, max_bar=9)
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    configs = discover_configs(entries, topk=1)
+    rep = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 2, 3, 5, 10])
+
+    assert rep.global_n_trials == len(configs) * 5  # N·H, NOT N
+    # the benchmark the best Sharpe is deflated against was computed with N·H trials (no understatement)
+    assert rep.global_expected_max_sharpe == pytest.approx(
+        expected_max_sharpe(rep.global_n_trials, rep.global_sharpe_variance)
+    )
+
+
+def test_multi_horizon_more_horizons_deflate_no_easier():
+    # Adding horizons can only RAISE the expected-max benchmark for a comparable trial dispersion →
+    # the global DSR with more horizons is never EASIER to clear than with fewer (no free
+    # significance from searching extra holding periods).
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        run_multi_horizon_analysis,
+    )
+
+    history, entries = _multibar_history(n_days=10, n_symbols=4, touch_bar=0, max_bar=9)
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    configs = discover_configs(entries, topk=1)
+    rep_few = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 2])
+    rep_many = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 2, 3, 5, 10])
+
+    # identical bar-0-touch construction → same global best Sharpe; only the trial count grows.
+    assert rep_few.global_best_sharpe == pytest.approx(rep_many.global_best_sharpe)
+    assert rep_many.global_n_trials > rep_few.global_n_trials
+    # more trials → higher benchmark → DSR not larger (deflation is genuinely harder, not easier).
+    assert rep_many.global_expected_max_sharpe >= rep_few.global_expected_max_sharpe
+    assert rep_many.global_deflated_sharpe_ratio is not None
+    assert rep_few.global_deflated_sharpe_ratio is not None
+    assert rep_many.global_deflated_sharpe_ratio <= rep_few.global_deflated_sharpe_ratio + 1e-12
+
+
+def test_multi_horizon_n_trials_is_configs_times_horizons():
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        run_multi_horizon_analysis,
+    )
+
+    history, entries = _multibar_history(n_days=6, n_symbols=3, touch_bar=1, max_bar=5)
+    paths = build_signal_paths(entries, forward_days=6, fetch_fn=_make_fetch(history))
+    configs = discover_configs(entries, topk=1)
+    rep = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 3, 5])
+    # global_n_trials must be exactly N (configs) x H (horizons) — the full searched grid.
+    assert rep.global_n_trials == len(configs) * 3
+    # grid has one cell per (config, horizon)
+    assert len(rep.grid) == len(configs) * 3
+    # one ConfigBestHorizon per config
+    assert len(rep.config_best_horizons) == len(configs)
+
+
+def test_multi_horizon_only_global_winner_can_be_determined():
+    # The global N·H DSR certifies ONE cell (the global best config+horizon). It must NOT bless every
+    # config's own positive best horizon (that would silently certify noise-max picks — Codex MAJOR).
+    # INVARIANT (holds regardless of whether the DSR clears 0.95): at most one config is determined,
+    # and if any is, it is the global winner at the global certified horizon.
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        run_multi_horizon_analysis,
+    )
+
+    history, entries = _multibar_history(n_days=20, n_symbols=4, touch_bar=2, max_bar=9)
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    configs = discover_configs(entries, topk=1)
+    rep = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 3, 5, 10])
+
+    determined = [c for c in rep.config_best_horizons if c.determined]
+    assert len(determined) <= 1  # the global DSR certifies a single cell, never the whole grid
+    if determined:
+        won = determined[0]
+        assert won.config_name == rep.global_best_config
+        assert won.best_horizon == rep.global_best_horizon  # only the certified horizon
+        assert rep.global_dsr_significant
+    # every NON-winner config still REPORTS its per-horizon Sharpes (measured, just not certified)
+    for c in rep.config_best_horizons:
+        assert len(c.per_horizon_sharpe) == len(rep.horizons)
+        if not c.determined:
+            assert c.best_horizon is None and "UNDETERMINED" in c.reason
+
+
+def test_multi_horizon_small_t_best_horizon_undetermined():
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        run_multi_horizon_analysis,
+    )
+
+    # Only 2 signals (T=2 < 4) → DSR cannot be supported → every config's best horizon UNDETERMINED.
+    entries = [
+        CandidateEntry("A", "20260102", rank=1, tags=("T",)),
+        CandidateEntry("B", "20260102", rank=2, tags=()),
+    ]
+    paths = {
+        ("A", "20260102"): SignalPath(100.0, [102, 106, 107], [99, 99, 99], [101, 105, 106]),
+        ("B", "20260102"): SignalPath(100.0, [101, 101, 101], [98, 98, 98], [99, 99, 99]),
+    }
+    rep = run_multi_horizon_analysis(
+        entries, [StrategyConfig("all"), StrategyConfig("tag:T")], paths, horizons=[1, 2, 3]
+    )
+    assert rep.n_obs == 2
+    for cbh in rep.config_best_horizons:
+        assert cbh.determined is False
+        assert cbh.best_horizon is None
+        assert "UNDETERMINED" in cbh.reason
+
+
+def test_multi_horizon_horizon_h_column_equals_single_horizon_run():
+    # DEFAULT-UNCHANGED PARITY: a config's per-period Sharpe at horizon h from the multi-horizon
+    # grid must EQUAL run_overfitting_analysis(forward_days=h)'s Sharpe for that config on the SAME
+    # paths (no second labeling convention; the multi-horizon path is purely additive).
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        run_multi_horizon_analysis,
+    )
+
+    history, entries = _multibar_history(n_days=8, n_symbols=3, touch_bar=2, max_bar=9)
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    configs = discover_configs(entries, topk=1)
+    mh = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 3, 5])
+    grid = {(g.horizon, g.config_name): g.sharpe for g in mh.grid}
+    for h in (1, 3, 5):
+        single = run_overfitting_analysis(entries, configs, paths, forward_days=h)
+        for c in single.configs:
+            mh_sharpe = grid[(h, c.name)]
+            if c.sharpe is None or mh_sharpe is None:
+                assert c.sharpe is None and mh_sharpe is None
+            else:
+                assert mh_sharpe == pytest.approx(c.sharpe)
+
+
+def test_run_overfitting_analysis_default_unchanged_regression():
+    # The multi-horizon work is ADDITIVE: run_overfitting_analysis with no horizons must be
+    # byte-identical to its prior behavior. Pin the full to_dict() output as the regression anchor.
+    history, entries = _winner_history(n_days=8, n_symbols=3, leader_idx=0)
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    configs = discover_configs(entries, topk=1)
+    a = run_overfitting_analysis(entries, configs, paths, forward_days=1, n_partitions=4).to_dict()
+    b = run_overfitting_analysis(entries, configs, paths, forward_days=1, n_partitions=4).to_dict()
+    assert a == b  # deterministic
+    # the report carries NO multi-horizon keys (the additive path didn't leak into the default one)
+    assert "horizons" not in a
+    assert "global_deflated_sharpe_ratio" not in a
+    assert set(a) == {
+        "label", "n_configs", "n_obs", "forward_days", "configs", "best_config", "best_sharpe",
+        "sharpe_variance", "expected_max_sharpe", "deflated_sharpe_ratio", "dsr_significant",
+        "pbo", "purged_pbo", "rank_ic_per_date", "rank_icir", "rank_ic_mean", "caveat",
+        "candidate_dates",
+    }

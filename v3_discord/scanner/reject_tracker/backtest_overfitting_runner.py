@@ -49,6 +49,7 @@ from common.market_data.daily_bar import DailyBar
 from common.quant.backtest import SignalPath, run_backtest
 from common.quant.cost_model import DEFAULT_KR_COST
 from common.quant.information_coefficient import icir, spearman_ic
+from common.quant.multi_horizon import net_by_horizon
 from common.quant.overfitting import (
     deflated_sharpe_ratio,
     expected_max_sharpe,
@@ -76,6 +77,15 @@ _DEFAULT_UPPER_PCT = 5.0
 _DEFAULT_LOWER_PCT = -3.0
 _DEFAULT_FORWARD_DAYS = 5
 _DEFAULT_TOPK = 3
+
+# Multi-horizon edge measurement (additive/opt-in — see run_multi_horizon_analysis). The forward
+# path is fetched ONCE to max(horizons); each horizon re-labels a truncation of that one path. The
+# DSR's multiple-testing deflation must account for the horizon dimension (N configs x H horizons =
+# N·H trials), NOT just N — understating it would manufacture false significance.
+_DEFAULT_HORIZONS = (1, 3, 5, 10)
+# A best horizon is only declared (not "undetermined") when the cohort can support DSR at all (the
+# same >= 4 obs floor the single-horizon DSR uses) AND some horizon's best-of-NH DSR is significant.
+_MIN_OBS_FOR_BEST_HORIZON = 4
 
 # KRX history fetch back-window: we need the entry session (prior close) + forward_days bars after.
 # Calendar days >> trading days to cover weekends/holidays (reuse verdict_runner's 14-day intuition,
@@ -672,6 +682,388 @@ def run_overfitting_analysis(
     )
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Multi-horizon edge measurement (additive/opt-in — V3-EXCELLENCE measure-then-weight)
+# ─────────────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class HorizonConfigStat:
+    """One config's per-period stats at ONE horizon (a single cell of the NxH grid)."""
+
+    horizon: int
+    config_name: str
+    n_signals: int                    # SELECTED signals (per-trade count)
+    sharpe: float | None              # per-PERIOD Sharpe over the padded column (None if degenerate)
+    avg_net_return_pct: float | None  # mean net % over SELECTED trades (descriptive, per-trade)
+    win_rate: float | None
+
+    def to_dict(self) -> dict:
+        return {
+            "horizon": self.horizon,
+            "config_name": self.config_name,
+            "n_signals": self.n_signals,
+            "sharpe": self.sharpe,
+            "avg_net_return_pct": self.avg_net_return_pct,
+            "win_rate": self.win_rate,
+        }
+
+
+@dataclass(frozen=True)
+class HorizonDsr:
+    """Per-horizon best-config DSR: at horizon ``h``, the best of N configs deflated by N trials.
+
+    This is the WITHIN-HORIZON statistic — it does NOT account for the fact that we also searched
+    ACROSS horizons (that is the global ``best_of_grid_dsr`` below). Reported per horizon so the
+    deflation at each horizon is honest and transparent.
+    """
+
+    horizon: int
+    n_obs: int
+    best_config: str | None
+    best_sharpe: float | None
+    n_trials: int                     # = number of valued configs AT THIS HORIZON (within-horizon N)
+    expected_max_sharpe: float | None
+    deflated_sharpe_ratio: float | None
+    dsr_significant: bool             # within-horizon DSR > 0.95 (NOT cross-horizon corrected)
+
+    def to_dict(self) -> dict:
+        return {
+            "horizon": self.horizon,
+            "n_obs": self.n_obs,
+            "best_config": self.best_config,
+            "best_sharpe": self.best_sharpe,
+            "n_trials": self.n_trials,
+            "expected_max_sharpe": self.expected_max_sharpe,
+            "deflated_sharpe_ratio": self.deflated_sharpe_ratio,
+            "dsr_significant": self.dsr_significant,
+        }
+
+
+@dataclass(frozen=True)
+class ConfigBestHorizon:
+    """A config's optimal holding period among the tested horizons (its strongest positive edge).
+
+    ``best_horizon``/``best_sharpe`` = the horizon maximizing this config's per-period Sharpe (only
+    POSITIVE Sharpes considered — a config with no positive-Sharpe horizon has no "optimal hold").
+    ``determined`` is True ONLY for the config that OWNS the GLOBAL best cell — the single (config,
+    horizon) the N·H DSR actually certified — and only for that certified horizon. The global DSR
+    certifies ONE cell, NOT every config's own best horizon, so a NON-winner's positive horizon is
+    reported (``per_horizon_sharpe``) but ``determined=False`` (it may be a noise-max). Everything is
+    ``determined=False`` under small T or a non-significant global DSR — we never pick a noise-max (§G).
+    """
+
+    config_name: str
+    best_horizon: int | None
+    best_sharpe: float | None
+    per_horizon_sharpe: tuple[tuple[int, float | None], ...]  # (horizon, sharpe) all horizons
+    determined: bool
+    reason: str
+
+    def to_dict(self) -> dict:
+        return {
+            "config_name": self.config_name,
+            "best_horizon": self.best_horizon,
+            "best_sharpe": self.best_sharpe,
+            "per_horizon_sharpe": [[h, s] for h, s in self.per_horizon_sharpe],
+            "determined": self.determined,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
+class MultiHorizonReport:
+    """Per-config edge across horizons + the honest N·H-deflated global significance.
+
+    The global best is the single best (config, horizon) CELL of the whole NxH grid, deflated by
+    ``global_n_trials = N·H`` (NOT N) with the trial-Sharpe variance taken over the VALUED (non-
+    degenerate) N·H cells — so the multiple-testing cost of searching BOTH dimensions (which config,
+    which horizon) is paid in full. Understating it (deflating by only N, or by H, or pooling variance
+    within one horizon) would manufacture false significance — the exact overfitting this subsystem
+    guards against. Degenerate all-flat columns have an UNDEFINED Sharpe and so cannot enter the
+    variance (including them as 0 would fabricate a value); they are still counted in ``n_trials``,
+    which keeps the benchmark conservative (higher/harder), never lower.
+    """
+
+    label: str
+    n_obs: int                              # T = signal rows (same basis as run_overfitting_analysis)
+    n_configs: int
+    horizons: tuple[int, ...]
+    grid: tuple[HorizonConfigStat, ...]     # every (config, horizon) cell's per-period stats
+    per_horizon_dsr: tuple[HorizonDsr, ...]  # within-horizon best-of-N DSR, one per horizon
+    config_best_horizons: tuple[ConfigBestHorizon, ...]
+    # GLOBAL best cell over the full NxH grid, deflated by N·H trials (the honest cross-horizon test).
+    global_best_config: str | None
+    global_best_horizon: int | None
+    global_best_sharpe: float | None
+    global_n_trials: int                    # = N·H (configs x horizons) — the FULL search space
+    global_sharpe_variance: float | None    # variance over the VALUED (non-degenerate) N·H Sharpes
+    global_expected_max_sharpe: float | None
+    global_deflated_sharpe_ratio: float | None
+    global_dsr_significant: bool            # best-of-(N·H) DSR > 0.95 (cross-horizon corrected)
+    caveat: str
+
+    def to_dict(self) -> dict:
+        return {
+            "label": self.label,
+            "n_obs": self.n_obs,
+            "n_configs": self.n_configs,
+            "horizons": list(self.horizons),
+            "grid": [g.to_dict() for g in self.grid],
+            "per_horizon_dsr": [d.to_dict() for d in self.per_horizon_dsr],
+            "config_best_horizons": [c.to_dict() for c in self.config_best_horizons],
+            "global_best_config": self.global_best_config,
+            "global_best_horizon": self.global_best_horizon,
+            "global_best_sharpe": self.global_best_sharpe,
+            "global_n_trials": self.global_n_trials,
+            "global_sharpe_variance": self.global_sharpe_variance,
+            "global_expected_max_sharpe": self.global_expected_max_sharpe,
+            "global_deflated_sharpe_ratio": self.global_deflated_sharpe_ratio,
+            "global_dsr_significant": self.global_dsr_significant,
+            "caveat": self.caveat,
+        }
+
+
+_MULTI_HORIZON_CAVEAT = (
+    "MULTI-HORIZON MEASUREMENT (evidence, never an auto-applied weight — V3 ⑤): the global DSR is "
+    "deflated by N·H trials (configs x horizons), so the cross-horizon search is paid for in full; a "
+    "per-horizon DSR is deflated by N only and is NOT cross-horizon corrected. With few accumulated "
+    "trading days T is tiny → per-horizon/global DSR are COMPUTED but statistically uninformative; "
+    "'best horizon' stays UNDETERMINED rather than picking a noise-max. Do NOT change a holding "
+    "period on an early reading (§G). " + _SMALL_T_CAVEAT
+)
+
+
+def run_multi_horizon_analysis(
+    entries: Sequence[CandidateEntry],
+    configs: Sequence[StrategyConfig],
+    paths: dict[tuple[str, str], SignalPath],
+    *,
+    horizons: Sequence[int] = _DEFAULT_HORIZONS,
+    upper_pct: float = _DEFAULT_UPPER_PCT,
+    lower_pct: float = _DEFAULT_LOWER_PCT,
+    label: str = "KR_multi_horizon",
+) -> MultiHorizonReport:
+    """Per-config forward edge at EACH horizon + the N·H-deflated global "optimal holding period".
+
+    ``paths`` are fetched ONCE to the MAX horizon (the caller builds them with
+    ``forward_days = max(horizons)`` so every horizon's bars are available); each horizon re-labels a
+    TRUNCATION of the same path (``net_by_horizon`` → ``label_signal_multi_horizon``), never a
+    re-fetch. The look-ahead gate is unchanged: a shorter horizon uses STRICTLY LESS future data.
+
+    For each horizon ``h`` we build the SAME padded TxN per-period matrix as
+    ``run_overfitting_analysis`` (rows = signals, cols = configs, cell = the signal's net at horizon
+    ``h`` if the config selected it else 0.0) and compute each config's per-period Sharpe. Then:
+
+      - **per-horizon DSR** (``per_horizon_dsr``): at horizon ``h``, the best of N configs deflated by
+        ``n_trials = N`` (the within-horizon trials). Honest WITHIN a horizon, but it does NOT know we
+        also searched across horizons.
+      - **global DSR** (the headline ``global_*`` fields): the single best (config, horizon) CELL of
+        the whole NxH grid, deflated by ``global_n_trials = N·H`` with the trial-Sharpe variance taken
+        over the VALUED (non-degenerate) N·H cells. THIS is the cross-horizon-search-corrected
+        significance — testing N configs x H horizons is N·H trials, not N. Deflating by less would
+        manufacture significance.
+      - **per-config best horizon** (``config_best_horizons``): the horizon maximizing each config's
+        per-period Sharpe (positive only) = its optimal holding period. ``determined=True`` is granted
+        ONLY to the config that OWNS the global best cell (the one the N·H DSR actually certified), and
+        only for its certified horizon — the global DSR certifies ONE cell, not every config's own
+        best horizon, so a non-winner's positive horizon is reported but NOT certified (it may be a
+        noise-max). Everything is UNDETERMINED under small-T or a non-significant global DSR (§G).
+
+    DEFAULT BEHAVIOR UNCHANGED: this is a SIBLING of ``run_overfitting_analysis`` — single-horizon
+    callers are untouched. ``run_overfitting_analysis`` with ``forward_days = h`` and this function's
+    horizon-``h`` column produce the SAME per-config Sharpe (same matrix, same labeling). Raises via
+    ``_validate_horizons`` on a malformed/empty horizon set.
+    """
+    from common.quant.multi_horizon import _validate_horizons  # local: validation primitive reuse
+
+    hs = _validate_horizons(horizons)
+    barriers_template = Barriers(upper_pct=upper_pct, lower_pct=lower_pct, max_bars=max(hs))
+
+    # Same row/selection basis as run_overfitting_analysis (time-ordered (entry_date, symbol) rows).
+    key_meta: dict[tuple[str, str], CandidateEntry] = {}
+    for e in entries:
+        key = (e.symbol, e.entry_date)
+        if key in paths and key not in key_meta:
+            key_meta[key] = e
+    row_keys = sorted(key_meta, key=lambda k: (k[1], k[0]))  # (entry_date, symbol)
+    t = len(row_keys)
+
+    # Each signal's net at EVERY horizon, computed ONCE per signal (one truncation set per path).
+    # signal_net_h[key][h] = the net % at horizon h (0.0 if that horizon is non-evaluable = flat).
+    signal_net_h: dict[tuple[str, str], dict[int, float]] = {}
+    for key in row_keys:
+        nets = net_by_horizon(paths[key], barriers_template, hs, DEFAULT_KR_COST)
+        signal_net_h[key] = {h: nets[h].net_return_pct for h in hs}
+
+    # Build per-horizon padded per-period columns + per-config stats (the NxH grid).
+    grid: list[HorizonConfigStat] = []
+    # sharpe_by[h][config_name] = per-period Sharpe (None if degenerate) — for DSR + best-horizon.
+    sharpe_by: dict[int, dict[str, float | None]] = {h: {} for h in hs}
+    col_by: dict[int, dict[str, list[float]]] = {h: {} for h in hs}
+    for h in hs:
+        for cfg in configs:
+            col = [0.0] * t
+            sel_nets: list[float] = []
+            n_selected = 0
+            for i, key in enumerate(row_keys):
+                e = key_meta[key]
+                if cfg.selects({"engine_votes": list(e.tags)}, e.rank):
+                    col[i] = signal_net_h[key][h]
+                    sel_nets.append(signal_net_h[key][h])
+                    n_selected += 1
+            col_by[h][cfg.name] = col
+            sharpe = sample_sharpe(col)
+            sharpe_by[h][cfg.name] = sharpe
+            avg = (math.fsum(sel_nets) / len(sel_nets)) if sel_nets else None
+            win_rate = (sum(1 for v in sel_nets if v > 0.0) / len(sel_nets)) if sel_nets else None
+            grid.append(
+                HorizonConfigStat(
+                    horizon=h, config_name=cfg.name, n_signals=n_selected, sharpe=sharpe,
+                    avg_net_return_pct=avg, win_rate=win_rate,
+                )
+            )
+
+    # ── Per-horizon DSR: best-of-N within each horizon, deflated by N (within-horizon trials). ──
+    per_horizon_dsr: list[HorizonDsr] = []
+    for h in hs:
+        valued = [(name, s) for name, s in sharpe_by[h].items() if s is not None]
+        best_name = best_sharpe = None
+        emax = dsr = None
+        dsr_sig = False
+        if valued:
+            best_name, best_sharpe = max(valued, key=lambda kv: kv[1])
+        n_trials_h = len(valued)
+        if best_name is not None and best_sharpe is not None and len(valued) >= 2:
+            var_h = statistics.variance([s for _, s in valued])  # ddof=1
+            best_col = col_by[h][best_name]
+            if len(best_col) >= _MIN_OBS_FOR_BEST_HORIZON:
+                try:
+                    skew, kurt = sample_skew_kurt(best_col)
+                    emax = expected_max_sharpe(n_trials_h, var_h)
+                    dsr = deflated_sharpe_ratio(
+                        best_sharpe, n_obs=len(best_col), skew=skew, kurt=kurt,
+                        n_trials=n_trials_h, sharpe_variance=var_h,
+                    )
+                    dsr_sig = dsr is not None and dsr > 0.95
+                except ValueError as exc:
+                    log.warning("per-horizon DSR not computable (h=%d): %s", h, exc)
+        per_horizon_dsr.append(
+            HorizonDsr(
+                horizon=h, n_obs=t, best_config=best_name, best_sharpe=best_sharpe,
+                n_trials=n_trials_h, expected_max_sharpe=emax,
+                deflated_sharpe_ratio=dsr, dsr_significant=dsr_sig,
+            )
+        )
+
+    # ── GLOBAL best-of-(NxH) DSR. Deflated by N·H trials (the FULL searched grid). The trial-Sharpe
+    #    variance is taken over the VALUED cells (non-degenerate Sharpes); degenerate all-flat columns
+    #    have an UNDEFINED Sharpe (sample_sharpe → None), so they cannot contribute a dispersion value
+    #    — including them as 0 would FABRICATE a Sharpe. This is conservative on BOTH axes vs an
+    #    understatement: n_trials counts the full N·H (>= valued count) AND the variance excludes only
+    #    undefined points → a HIGHER (harder) expected-max benchmark, never a lower one (no manufactured
+    #    significance). Counting correlated/overlapping horizons as independent trials is likewise a
+    #    conservative (over-deflating) bias, the safe direction for an anti-overfitting gate. ──
+    all_cells = [(h, name, s) for h in hs for name, s in sharpe_by[h].items() if s is not None]
+    global_n_trials = len(configs) * len(hs)  # the FULL searched grid (configs x horizons)
+    g_best_cfg = g_best_h = None
+    g_best_sharpe: float | None = None
+    g_var: float | None = None
+    g_emax: float | None = None
+    g_dsr: float | None = None
+    g_dsr_sig = False
+    if all_cells:
+        g_best_h, g_best_cfg, g_best_sharpe = max(all_cells, key=lambda c: c[2])
+    if len(all_cells) >= 2 and g_best_cfg is not None and g_best_sharpe is not None:
+        g_var = statistics.variance([s for _, _, s in all_cells])  # ddof=1 over VALUED N·H cells
+        best_col = col_by[g_best_h][g_best_cfg]
+        if len(best_col) >= _MIN_OBS_FOR_BEST_HORIZON:
+            try:
+                skew, kurt = sample_skew_kurt(best_col)
+                # Deflate by N·H (the full configxhorizon search), NOT N — understating manufactures
+                # false significance (the overfitting this guards against). global_n_trials = N·H.
+                g_emax = expected_max_sharpe(global_n_trials, g_var)
+                g_dsr = deflated_sharpe_ratio(
+                    g_best_sharpe, n_obs=len(best_col), skew=skew, kurt=kurt,
+                    n_trials=global_n_trials, sharpe_variance=g_var,
+                )
+                g_dsr_sig = g_dsr is not None and g_dsr > 0.95
+            except ValueError as exc:
+                log.warning("global multi-horizon DSR not computable: %s", exc)
+
+    # ── Per-config best (optimal-hold) horizon. The global N·H DSR certifies ONE cell — the global
+    #    best (config, horizon). It does NOT certify every OTHER config's best horizon: a non-winner's
+    #    positive-Sharpe horizon could be a noise-max. So ``determined=True`` is granted ONLY to the
+    #    config that OWNS the global best cell, and only its CERTIFIED horizon (the cell the DSR
+    #    deflated). Every other config is measured but NOT individually significance-certified (Codex
+    #    MAJOR — extending one cell's correction to all configs would silently bless noise-max picks).
+    #    ``determined=False`` everywhere under small-T or a non-significant global DSR (§G). ──
+    small_t = t < _MIN_OBS_FOR_BEST_HORIZON
+    config_best: list[ConfigBestHorizon] = []
+    for cfg in configs:
+        per_h = tuple((h, sharpe_by[h][cfg.name]) for h in hs)
+        positives = [(h, s) for h, s in per_h if s is not None and s > 0.0]
+        if positives:
+            bh, bs = max(positives, key=lambda kv: kv[1])
+        else:
+            bh = bs = None
+        is_global_winner = g_dsr_sig and cfg.name == g_best_cfg
+        if small_t:
+            determined, reason = False, (
+                f"UNDETERMINED: T={t} < {_MIN_OBS_FOR_BEST_HORIZON} obs — too few to support DSR"
+            )
+        elif not g_dsr_sig:
+            determined, reason = False, (
+                "UNDETERMINED: global best-of-(N·H) DSR not significant (cross-horizon search not "
+                "paid for) — no horizon has selection-bias-corrected edge"
+            )
+        elif not is_global_winner:
+            # The global DSR certified a DIFFERENT (config, horizon) cell; this config's own best
+            # horizon is measured but NOT selection-bias-corrected for it specifically.
+            determined, reason = False, (
+                f"UNDETERMINED: measured best horizon={bh} (Sharpe "
+                f"{'n/a' if bs is None else format(bs, '.4f')}), but the global N·H DSR certified "
+                f"config {g_best_cfg!r}@h={g_best_h} — this config is not individually "
+                "significance-certified (its best horizon may be a noise-max)"
+            )
+        elif bh is None or bh != g_best_h:
+            # The global winner's CERTIFIED horizon is the global best cell's horizon (g_best_h). If
+            # the config's own positive-Sharpe max differs from it, only the certified horizon counts.
+            determined, reason = True, (
+                f"best horizon = {g_best_h} (the global N·H DSR-certified holding period; "
+                f"per-period Sharpe {g_best_sharpe:.4f})"
+            )
+            bh, bs = g_best_h, g_best_sharpe
+        else:
+            determined, reason = True, (
+                f"best horizon = {bh} (per-period Sharpe {bs:.4f}); global N·H DSR-certified cell"
+            )
+        config_best.append(
+            ConfigBestHorizon(
+                config_name=cfg.name, best_horizon=bh if determined else None,
+                best_sharpe=bs if determined else None,
+                per_horizon_sharpe=per_h, determined=determined, reason=reason,
+            )
+        )
+
+    return MultiHorizonReport(
+        label=label,
+        n_obs=t,
+        n_configs=len(configs),
+        horizons=hs,
+        grid=tuple(grid),
+        per_horizon_dsr=tuple(per_horizon_dsr),
+        config_best_horizons=tuple(config_best),
+        global_best_config=g_best_cfg,
+        global_best_horizon=g_best_h,
+        global_best_sharpe=g_best_sharpe,
+        global_n_trials=global_n_trials,
+        global_sharpe_variance=g_var,
+        global_expected_max_sharpe=g_emax,
+        global_deflated_sharpe_ratio=g_dsr,
+        global_dsr_significant=g_dsr_sig,
+        caveat=_MULTI_HORIZON_CAVEAT,
+    )
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Strategy-comparison DSR + PBO overfitting analysis")
     p.add_argument("--candidates-file", required=True, nargs="+", help="accepted candidate JSON(s)")
@@ -679,6 +1071,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--market", default="KR")
     p.add_argument("--forward-days", type=int, default=_DEFAULT_FORWARD_DAYS, help="forward 거래일 수")
     p.add_argument("--topk", type=int, default=_DEFAULT_TOPK, help="topk config의 K")
+    p.add_argument(
+        "--horizons", type=int, nargs="+", default=None,
+        help="OPT-IN multi-horizon edge measurement: forward 거래일 horizons (e.g. 1 3 5 10). When "
+        "set, ALSO emits the N·H-deflated multi-horizon report (paths fetched once to max horizon). "
+        "Omit = single-horizon behavior unchanged.",
+    )
     p.add_argument("--out", default=None, help="리포트 JSON 출력(atomic). 미지정=stdout")
     p.add_argument("--log-json", action="store_true")
     return p.parse_args(argv)
@@ -701,7 +1099,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     configs = discover_configs(entries, topk=args.topk)
-    paths = build_signal_paths(entries, forward_days=args.forward_days)
+    # When --horizons is set, fetch the forward path ONCE to the MAX horizon so every horizon's bars
+    # are available for truncation (no per-horizon re-fetch). Otherwise the single-horizon window.
+    fetch_days = max(args.horizons) if args.horizons else args.forward_days
+    paths = build_signal_paths(entries, forward_days=fetch_days)
     if not paths:
         log.error("no signal paths built (forward bars unavailable) — analysis empty")
         return 1
@@ -711,6 +1112,13 @@ def main(argv: list[str] | None = None) -> int:
         label=f"{args.market}_backtest_overfitting",
     )
     out = report.to_dict()
+    if args.horizons:
+        # ADDITIVE: the multi-horizon edge report (N·H-deflated) alongside the single-horizon one.
+        mh = run_multi_horizon_analysis(
+            entries, configs, paths, horizons=args.horizons,
+            label=f"{args.market}_multi_horizon",
+        )
+        out = {"single_horizon": out, "multi_horizon": mh.to_dict()}
     if args.out:
         write_json(args.out, out)
         log.info(
