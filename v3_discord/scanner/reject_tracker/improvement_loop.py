@@ -18,15 +18,16 @@ The loop (over accumulated or replayed candidate cohorts):
      deflates by the number of TRIALS = configs whose per-period Sharpe is computable; a degenerate
      all-flat config is not a real trial), so over-proposing is self-penalizing, not free.
 
-     ⚠️ KNOWN LIMIT — pre-screening selection bias (Codex MAJOR, deferred to calibration). The tag
-     pre-filter (only ``significant`` tags become configs) is a SECOND selection on the same data, ON
-     TOP OF the DSR's within-trial-set deflation; the DSR corrects for "best of N configs", not for
-     "which tags we chose to make configs". tag_verdict's own BHY FDR screens the tag hit-rate, which
-     is not the Sharpe-selection correction. The MITIGATION is the multi-cohort persistence bar (step
-     3): a tag significant by luck on the full pool will not also clear DSR>bar on TWO DISJOINT
-     cohorts. The fully-correct fix (propose tags on a held-out window, measure on the rest) is
-     deferred — the same screening-flag posture tag_verdict itself documents. So a promotion here is a
-     strong out-of-sample CANDIDATE, never a proven edge.
+     pre-screening selection bias — RESOLVED via held-out (Codex MAJOR F2; was deferred, now fixed).
+     The tag pre-filter (only ``significant`` tags become configs) is a SECOND selection that, if done
+     on the SAME data the DSR then deflates, is unaccounted on top of the DSR's "best of N configs"
+     correction. The CLI now runs HELD-OUT by default (``split_files_propose_measure``): the hypothesis
+     SEED (tag_verdict ``significant``) is computed on an EARLIER propose window, and DSR/PBO are
+     measured on DISJOINT, unseen later dates — the data that generates a hypothesis never tests it.
+     A second guard remains: the multi-cohort persistence bar (step 3) over >= 2 disjoint MEASURE
+     cohorts. Only when there are too few distinct dates to hold out does the CLI fall back to the
+     pooled single-population mode, recording the F2 caveat honestly. So a promotion is a genuinely
+     out-of-sample, selection-bias-controlled candidate (still owner-reviewed before any weight).
 
   2. **Measurement** — the EXISTING ``run_overfitting_analysis`` (NOT reimplemented) over each cohort
      → per-config Sharpe / DSR / PBO / purged-PBO / rank-IC.
@@ -521,6 +522,11 @@ class PromotionRecord:
     not_promoted: tuple[ConfigVerdict, ...]
     insufficient_evidence: bool            # True if nothing could promote (small T / <min_cohorts)
     note: str
+    # selection-bias control (Codex F2): "held_out" = hypotheses seeded on a disjoint earlier window,
+    # measured on unseen later dates (double-selection-bias eliminated). "pooled" = fallback (too few
+    # dates to hold out) where the tag pre-screen and the DSR share one population → F2 caveat APPLIES.
+    selection_mode: str = "held_out"
+    f2_caveat_applies: bool = False        # True in pooled mode — a promotion here is NOT bias-controlled
     aibrain_trial_contract_hint: tuple[dict, ...] = field(default_factory=tuple)
 
     def to_dict(self) -> dict:
@@ -538,6 +544,8 @@ class PromotionRecord:
             "promoted": [v.to_dict() for v in self.promoted],
             "not_promoted": [v.to_dict() for v in self.not_promoted],
             "insufficient_evidence": self.insufficient_evidence,
+            "selection_mode": self.selection_mode,
+            "f2_caveat_applies": self.f2_caveat_applies,
             "note": self.note,
             "aibrain_trial_contract_hint": list(self.aibrain_trial_contract_hint),
         }
@@ -594,8 +602,13 @@ def build_promotion_record(
     *,
     forward_days: int,
     git_sha: str | None,
+    selection_mode: str = "held_out",
 ) -> PromotionRecord:
-    """Assemble the promotion record from the adjudicated verdicts (honest small-T posture)."""
+    """Assemble the promotion record from the adjudicated verdicts (honest small-T posture).
+
+    ``selection_mode`` ("held_out" | "pooled") is PERSISTED so a consumer can tell a bias-controlled
+    promotion from a pooled one (Codex F2): in pooled mode the F2 caveat applies and the note says so.
+    """
     promoted = tuple(v for v in verdicts if v.promoted)
     not_promoted = tuple(v for v in verdicts if not v.promoted)
     # insufficient = we couldn't even run the multi-cohort test (fewer than min_cohorts cohorts), OR
@@ -611,6 +624,13 @@ def build_promotion_record(
         note = _INSUFFICIENT_NOTE
     else:
         note = _PROMOTED_NOTE
+    pooled = selection_mode == "pooled"
+    if pooled:
+        note = (
+            "⚠️ POOLED selection mode (too few distinct dates to hold out): the tag pre-screen and "
+            "the DSR share ONE population → F2 selection-bias is NOT controlled; treat any promotion "
+            "as a WEAK candidate (not out-of-sample bias-controlled). " + note
+        )
     cohort_dates_all = [list(c.dates) for c in cohorts]
     hints = tuple(
         _aibrain_trial_hint(v, cohort_dates=cohort_dates_all) for v in promoted
@@ -636,6 +656,8 @@ def build_promotion_record(
         promoted=promoted,
         not_promoted=not_promoted,
         insufficient_evidence=insufficient,
+        selection_mode=selection_mode,
+        f2_caveat_applies=pooled,
         note=note,
         aibrain_trial_contract_hint=hints,
     )
@@ -654,6 +676,7 @@ def run_improvement_loop(
     label: str = "KR_improvement_loop",
     git_sha: str | None = None,
     fetch_fn=None,
+    selection_mode: str = "held_out",
 ) -> PromotionRecord:
     """Pure core: entries + tag_verdict report → promotion record (network only via ``fetch_fn``).
 
@@ -699,6 +722,7 @@ def run_improvement_loop(
         thresholds,
         forward_days=forward_days,
         git_sha=git_sha,
+        selection_mode=selection_mode,
     )
 
 
@@ -741,6 +765,46 @@ def _entries_from_files(candidate_files: Sequence[str], market: str) -> list[Can
     for path in candidate_files:
         entries.extend(load_candidate_entries(path, market))
     return entries
+
+
+def _file_trading_date(path: str, market: str) -> str | None:
+    """The strict-gated file's trading_date (all its entries share it); None if no gated entry."""
+    ents = load_candidate_entries(path, market)
+    return ents[0].entry_date if ents else None
+
+
+def split_files_propose_measure(
+    gated_files: Sequence[str], market: str, *, min_measure_dates: int
+) -> tuple[list[str] | None, list[str] | None]:
+    """F2 FIX (held-out): partition strict-gated files by trading_date into a PROPOSE window (the
+    EARLIEST dates, used ONLY to generate hypotheses from tag_verdict) and a DISJOINT MEASURE window
+    (the latest ``>= min_measure_dates`` dates, used for the DSR/PBO measurement).
+
+    The data that GENERATES a hypothesis must not be the data that TESTS it (López de Prado held-out).
+    Proposing tags on the SAME pool the DSR then deflates is a second, unaccounted selection on top of
+    the DSR's N-deflation (the documented F2 limit). Held-out eliminates it: a tag's lift on the
+    propose window is the SEED; whether it survives is decided on entirely unseen measure dates.
+
+    Returns ``(propose_files, measure_files)``, or ``(None, None)`` when there are too few DISTINCT
+    trading dates to carve out a non-empty propose window AND ``min_measure_dates`` measure dates
+    (caller falls back to the pooled mode, recording the F2 caveat honestly).
+    """
+    by_date: dict[str, list[str]] = {}
+    for f in gated_files:
+        d = _file_trading_date(f, market)
+        if d is not None:
+            by_date.setdefault(d, []).append(f)
+    dates = sorted(by_date)
+    # need at least 1 propose date + min_measure_dates measure dates (disjoint).
+    if len(dates) < 1 + min_measure_dates:
+        return None, None
+    # reserve the LATEST min_measure_dates for measurement; propose = the earlier remainder (>= 1).
+    n_propose = len(dates) - min_measure_dates
+    propose_dates = dates[:n_propose]
+    measure_dates = dates[n_propose:]
+    propose_files = [f for d in propose_dates for f in by_date[d]]
+    measure_files = [f for d in measure_dates for f in by_date[d]]
+    return propose_files, measure_files
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -825,13 +889,35 @@ def main(argv: list[str] | None = None) -> int:
             "measurement share one population)", len(candidate_files) - len(gated_files),
         )
     now_iso = utc_now_iso()
-    tag_report = _tag_report_from_files(gated_files, args.market, now_iso)
-    entries = _entries_from_files(gated_files, args.market)
+    thresholds = ProbationThresholds(min_cohorts=max(2, args.min_cohorts))
+
+    # F2 FIX (held-out propose/measure): build the hypothesis SEED (tag_verdict) on an EARLIER
+    # propose window and MEASURE DSR/PBO on disjoint, unseen later dates — so the tag pre-screen is
+    # not a second selection on the same data the DSR deflates. Falls back to the pooled mode (single
+    # population, F2 caveat recorded) only when there are too few distinct dates to hold out.
+    propose_files, measure_files = split_files_propose_measure(
+        gated_files, args.market, min_measure_dates=thresholds.min_cohorts
+    )
+    if propose_files is not None and measure_files is not None:
+        tag_report = _tag_report_from_files(propose_files, args.market, now_iso)
+        entries = _entries_from_files(measure_files, args.market)
+        selection_mode = "held_out"
+        log.info(
+            "improvement_loop: HELD-OUT mode — propose on %d earlier file(s), measure on %d "
+            "disjoint later file(s) (F2 double-selection-bias eliminated)",
+            len(propose_files), len(measure_files),
+        )
+    else:
+        tag_report = _tag_report_from_files(gated_files, args.market, now_iso)
+        entries = _entries_from_files(gated_files, args.market)
+        selection_mode = "pooled"
+        log.warning(
+            "improvement_loop: POOLED fallback — too few distinct trading dates for a held-out "
+            "propose/measure split; tag pre-screen and DSR share one population (F2 caveat applies)",
+        )
     if not entries:
         log.error("no look-ahead-gated candidate entries loaded — nothing to measure")
         return 1
-
-    thresholds = ProbationThresholds(min_cohorts=max(2, args.min_cohorts))
     record = run_improvement_loop(
         entries,
         tag_report,
@@ -840,6 +926,7 @@ def main(argv: list[str] | None = None) -> int:
         max_hypotheses=args.max_hypotheses,
         label=f"{args.market}_improvement_loop",
         git_sha=args.git_sha,
+        selection_mode=selection_mode,
     )
 
     out = record.to_dict()

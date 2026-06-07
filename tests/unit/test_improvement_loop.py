@@ -379,3 +379,75 @@ def test_adjudicate_requires_min_cohorts_even_if_one_cohort_clears():
     thr = ProbationThresholds(dsr_promote=0.10, pbo_promote=0.9, min_cohorts=2)
     verdicts = adjudicate(grid, [rep], thr)  # only ONE cohort report
     assert all(not v.promoted for v in verdicts)  # 1 < min_cohorts=2 → nothing promotes
+
+
+# ── F2 fix: held-out propose/measure split ──────────────────────────────────────────
+from common.utils.atomic_json import write_json  # noqa: E402
+from v3_discord.scanner.reject_tracker.improvement_loop import (  # noqa: E402
+    split_files_propose_measure,
+)
+
+
+def _write_cand_file(tmp_path, trading_date: str, prev_day_utc: str, n: int):
+    """A premarket candidate file for trading_date (created_at = prev-day 23:31 UTC = same-day 08:31
+    KST → passes the strict same-day look-ahead gate)."""
+    path = tmp_path / f"KR_PREMARKET_{trading_date}.json"
+    write_json(path, {
+        "schema_version": "candidate.v1", "market": "KR",
+        "trading_date": trading_date, "created_at_utc": f"{prev_day_utc}T23:31:00+00:00",
+        "candidates": [{"symbol": f"{i:06d}", "rank": i + 1, "engine_votes": ["T1"]}
+                       for i in range(n)],
+    })
+    return str(path)
+
+
+def test_holdout_split_3_dates_propose_earliest_measure_latest(tmp_path):
+    f3 = _write_cand_file(tmp_path, "2026-06-03", "2026-06-02", 3)
+    f4 = _write_cand_file(tmp_path, "2026-06-04", "2026-06-03", 3)
+    f5 = _write_cand_file(tmp_path, "2026-06-05", "2026-06-04", 3)
+    propose, measure = split_files_propose_measure([f5, f3, f4], "KR", min_measure_dates=2)
+    assert propose == [f3]                 # earliest reserved for hypothesis seed
+    assert set(measure) == {f4, f5}        # latest min_measure_dates held out for DSR
+    assert not (set(propose) & set(measure))  # disjoint = no leakage
+
+
+def test_holdout_split_too_few_dates_falls_back_to_none(tmp_path):
+    f3 = _write_cand_file(tmp_path, "2026-06-03", "2026-06-02", 3)
+    f4 = _write_cand_file(tmp_path, "2026-06-04", "2026-06-03", 3)
+    # 2 distinct dates < 1 propose + 2 measure → cannot hold out → (None, None) → pooled fallback
+    assert split_files_propose_measure([f3, f4], "KR", min_measure_dates=2) == (None, None)
+
+
+def test_pooled_mode_persists_f2_caveat_in_record():
+    """Codex F2: a pooled-fallback record must DECLARE it is not bias-controlled (not just log it)."""
+    from v3_discord.scanner.reject_tracker.improvement_loop import (
+        ProbationThresholds,
+        build_promotion_record,
+    )
+    grid = propose_hypotheses(_tag_report([_sig("LEAD", 2.5)]))
+    rec = build_promotion_record(
+        "KR", grid, cohorts=[], cohort_reports=[], verdicts=[],
+        thresholds=ProbationThresholds(), forward_days=5, git_sha=None,
+        selection_mode="pooled",
+    )
+    assert rec.selection_mode == "pooled"
+    assert rec.f2_caveat_applies is True
+    assert "POOLED" in rec.note
+    d = rec.to_dict()
+    assert d["selection_mode"] == "pooled" and d["f2_caveat_applies"] is True
+
+
+def test_heldout_mode_record_is_bias_controlled():
+    from v3_discord.scanner.reject_tracker.improvement_loop import (
+        ProbationThresholds,
+        build_promotion_record,
+    )
+    grid = propose_hypotheses(_tag_report([_sig("LEAD", 2.5)]))
+    rec = build_promotion_record(
+        "KR", grid, cohorts=[], cohort_reports=[], verdicts=[],
+        thresholds=ProbationThresholds(), forward_days=5, git_sha=None,
+        selection_mode="held_out",
+    )
+    assert rec.selection_mode == "held_out"
+    assert rec.f2_caveat_applies is False
+    assert "POOLED" not in rec.note
