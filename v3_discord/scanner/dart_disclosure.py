@@ -1,0 +1,156 @@
+"""DART 공시 severity 분류 — 부정공시 hard-risk 필터 (T6/AB-0004, 순수).
+
+V2 `data/providers/dart_api.classify_filing` + `_DART_SEVERITY_CATEGORIES`를 포팅. DART 공시 1건의
+표제(report_nm)를 severity(-100~+100)로 분류 → 가장 심각한 부정공시(상폐/거래정지/횡령/감사거절/부도)는
+**hard 차단**(거래불가 객관사실, stock_status와 동류 hard 필터 — soft sentiment 아님). 강한 학술 backing:
+Kothari-Lys(1996) 감사거절 후 1년 -30% · Karpoff-Lott(1993) 횡령/배임 -38% · Macey-O'Hara(2010)
+상폐발표 D+1 -50%.
+
+키워드 테이블(`_SEVERITY_CATEGORIES`)은 stable DART 공시명 기반 = V2 검증 production 매칭(추정 아님,
+원칙 A). 임계값(block ≤-70 / warn ≤-40)만 config로 분리(매직넘버 금지). 라이브 fetch(corp_code 매핑 +
+공시검색 API)는 network-gated 후속 슬라이스 — 이 모듈은 순수 분류만(parser/signal 분리, 원칙 D).
+
+순수·외부의존0. 입력=공시 표제 문자열. 차단=block_entry(가장 부정 severity ≤ block_threshold).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+# 부정 공시를 **중화**하는 KR 공시명 polarity 역전어(Codex MAJOR): "거래정지 해제"(halt LIFTED=호재)가
+# "거래정지" 부분매칭으로 hard-block되는 false-positive 방지. 해제/해소/철회/취소/거래재개/정정 포함 시
+# 음수 severity → neutral(하드필터의 잘못된 배제 회피 = 안전 방향, scanner는 high-recall).
+_REVERSAL_TERMS: tuple[str, ...] = ("해제", "해소", "철회", "취소", "거래재개", "정정")
+
+# (category, severity, [keywords]). severity 최소값(가장 부정)이 primary. 학술 backing은 docstring.
+# V2 _DART_SEVERITY_CATEGORIES 1:1 — DART 공시 표제 규칙 기반(stable, 검증 production 매칭).
+_SEVERITY_CATEGORIES: tuple[tuple[str, int, tuple[str, ...]], ...] = (
+    # ── BLOCK 등급 (≤ -70) ──
+    ("audit_rejection", -100, (
+        "감사의견 거절", "감사의견거절", "감사의견 부적정", "감사의견부적정",
+        "감사의견한정", "감사의견 한정",
+    )),
+    ("embezzlement", -95, ("횡령", "배임", "횡령·배임", "횡령ㆍ배임")),
+    ("delisting", -90, ("상장폐지", "상장 폐지", "상폐", "관리종목지정", "관리종목 지정")),
+    ("bankruptcy", -90, ("부도", "회생절차", "회생개시", "파산", "기업회생")),
+    ("trading_halt", -75, ("거래정지", "매매정지")),
+    # ── 경고 등급 (-69 ~ -40) ──
+    ("capital_reduction", -50, ("감자결정", "주식병합")),
+    ("rights_issue", -40, ("유상증자결정", "유상증자")),
+    # ── 참고 (-30 ~ +30) ──
+    ("ownership_change", -30, ("주식등의대량보유", "대량보유상황보고", "최대주주변경")),
+    # ── 호재 (+) ──
+    ("major_contract", 20, ("단일판매ㆍ공급계약", "단일판매·공급계약", "공급계약체결")),
+    ("treasury_acquire", 30, ("자기주식취득결정", "자기주식취득", "자사주취득")),
+    ("free_share", 10, ("무상증자",)),
+)
+
+
+@dataclass(frozen=True)
+class DartSeverityParams:
+    block_threshold: int = -70   # severity ≤ → 진입 hard 차단
+    warn_threshold: int = -40    # severity ≤ → soft 경고(차단 미만)
+    max_age_days: int = 90       # as_of 주입 시 이보다 오래된 공시는 차단서 제외(stale, Codex)
+
+    def __post_init__(self) -> None:
+        if not (self.block_threshold <= self.warn_threshold <= 0):
+            raise ValueError("require block_threshold <= warn_threshold <= 0")
+        if self.max_age_days < 1:
+            raise ValueError("max_age_days must be >= 1")
+
+
+@dataclass(frozen=True)
+class DisclosureClassification:
+    category: str            # "neutral" if no match; "reversed" if a negative was polarity-reversed
+    severity: int            # -100 ~ +100 (음수=부정)
+    matched_keyword: str
+    block_entry: bool        # severity ≤ block_threshold (hard 차단)
+    warn: bool               # severity ≤ warn_threshold
+    reversed_polarity: bool = False  # 부정 키워드가 해제/철회/정정 등으로 중화됨(Codex)
+
+
+@dataclass(frozen=True)
+class DisclosureRecord:
+    report_nm: str
+    rcept_dt: str = ""       # YYYYMMDD (공시 접수일)
+
+
+@dataclass(frozen=True)
+class DisclosureAssessment:
+    """한 종목의 최근 공시 묶음 판정. block_entry=가장 부정 공시가 차단 등급."""
+
+    block_entry: bool
+    min_severity: int                 # 공시 0건이면 0(neutral)
+    n_filings: int
+    worst: DisclosureClassification | None = None  # 가장 부정 공시(없으면 None)
+    categories: list[str] = field(default_factory=list)
+
+
+def classify_disclosure(
+    report_nm: str, params: DartSeverityParams | None = None
+) -> DisclosureClassification:
+    """공시 표제 → severity 분류. 다중 매칭 시 가장 부정(severity 최소) primary. 무매칭→neutral 0."""
+    p = params or DartSeverityParams()
+    text = (report_nm or "").strip()
+    matches: list[tuple[str, int, str]] = []
+    if text:
+        for cat, sev, keywords in _SEVERITY_CATEGORIES:
+            for kw in keywords:
+                if kw in text:
+                    matches.append((cat, sev, kw))
+                    break  # 카테고리당 1매칭이면 충분
+    if not matches:
+        return DisclosureClassification("neutral", 0, "", False, False)
+    primary_cat, primary_sev, primary_kw = min(matches, key=lambda x: x[1])
+    # polarity 역전 가드(Codex MAJOR): 음수 공시가 해제/철회/정정 등 역전어 포함 시 중화(neutral).
+    # "거래정지 해제"(호재)를 trading_halt로 hard-block하는 false-positive 방지. 안전 방향(미차단).
+    if primary_sev < 0 and any(rt in text for rt in _REVERSAL_TERMS):
+        return DisclosureClassification(
+            category="reversed", severity=0, matched_keyword=primary_kw,
+            block_entry=False, warn=False, reversed_polarity=True,
+        )
+    return DisclosureClassification(
+        category=primary_cat,
+        severity=primary_sev,
+        matched_keyword=primary_kw,
+        block_entry=primary_sev <= p.block_threshold,
+        warn=primary_sev <= p.warn_threshold,
+    )
+
+
+def _within_age(rcept_dt: str, as_of: str, max_age_days: int) -> bool:
+    """rcept_dt(YYYYMMDD)가 as_of 기준 max_age_days 이내인가. 파싱불가→True(보수적 유지)."""
+    try:
+        d = datetime.strptime(rcept_dt.strip(), "%Y%m%d").date()
+        a = datetime.strptime(as_of.strip(), "%Y%m%d").date()
+    except (ValueError, AttributeError):
+        return True  # 날짜 불명 → 유지(차단 후보로 남김, fetcher가 window 보장 가정)
+    return 0 <= (a - d).days <= max_age_days
+
+
+def assess_recent_disclosures(
+    records: list[DisclosureRecord],
+    params: DartSeverityParams | None = None,
+    *,
+    as_of: str | None = None,
+) -> DisclosureAssessment:
+    """최근 공시 list → 종목 판정. 가장 부정 공시 기준 block_entry. 0건→neutral(차단 안 함).
+
+    recency 방어선(Codex): ``as_of``(YYYYMMDD) 주입 시 ``max_age_days`` 초과 stale 공시는 제외
+    (6개월 전 상폐 키워드가 오늘 hard-block하는 것 방지). 미주입 시 fetcher가 window-filter했다고 가정.
+    """
+    p = params or DartSeverityParams()
+    if as_of is not None:
+        records = [r for r in records if _within_age(r.rcept_dt, as_of, p.max_age_days)]
+    if not records:
+        return DisclosureAssessment(block_entry=False, min_severity=0, n_filings=0)
+    classified = [classify_disclosure(r.report_nm, p) for r in records]
+    worst = min(classified, key=lambda c: c.severity)
+    cats = sorted({c.category for c in classified if c.category != "neutral"})
+    return DisclosureAssessment(
+        block_entry=worst.block_entry,
+        min_severity=worst.severity,
+        n_filings=len(records),
+        worst=worst if worst.severity < 0 else None,
+        categories=cats,
+    )

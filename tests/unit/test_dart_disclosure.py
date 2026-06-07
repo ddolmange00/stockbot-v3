@@ -1,0 +1,165 @@
+"""DART 공시 severity 분류 (T6/AB-0004)."""
+from __future__ import annotations
+
+import pytest
+
+from v3_discord.scanner.dart_disclosure import (
+    DartSeverityParams,
+    DisclosureRecord,
+    assess_recent_disclosures,
+    classify_disclosure,
+)
+
+
+def test_audit_rejection_is_most_severe_block():
+    c = classify_disclosure("외부감사인의 감사의견 거절")
+    assert c.category == "audit_rejection"
+    assert c.severity == -100
+    assert c.block_entry is True
+
+
+def test_embezzlement_blocks():
+    c = classify_disclosure("전직 임원 횡령·배임 혐의 발생")
+    assert c.category == "embezzlement"
+    assert c.severity == -95
+    assert c.block_entry is True
+
+
+def test_delisting_blocks():
+    assert classify_disclosure("상장폐지 사유 발생").block_entry is True
+    assert classify_disclosure("관리종목지정").category == "delisting"
+
+
+def test_trading_halt_blocks():
+    c = classify_disclosure("매매거래정지 안내")
+    assert c.category == "trading_halt"
+    assert c.severity == -75
+    assert c.block_entry is True
+
+
+def test_rights_issue_warns_not_block():
+    c = classify_disclosure("유상증자결정")
+    assert c.severity == -40
+    assert c.warn is True
+    assert c.block_entry is False    # -40 > -70 block threshold
+
+
+def test_positive_disclosure_not_negative():
+    c = classify_disclosure("자기주식취득결정")
+    assert c.severity > 0
+    assert c.block_entry is False and c.warn is False
+
+
+def test_neutral_when_no_keyword():
+    c = classify_disclosure("정기주주총회 소집 결의")
+    assert c.category == "neutral"
+    assert c.severity == 0
+    assert c.block_entry is False
+
+
+def test_empty_report_is_neutral():
+    assert classify_disclosure("").category == "neutral"
+    assert classify_disclosure(None).category == "neutral"  # type: ignore[arg-type]
+
+
+def test_multi_match_picks_most_negative():
+    # contains both 유상증자(-40) and 횡령(-95) → primary = 횡령(more negative).
+    c = classify_disclosure("유상증자 및 대표이사 횡령 관련 공시")
+    assert c.category == "embezzlement"
+    assert c.severity == -95
+
+
+def test_assess_blocks_on_worst():
+    records = [
+        DisclosureRecord("정기주주총회 소집"),       # neutral
+        DisclosureRecord("자기주식취득결정"),         # positive
+        DisclosureRecord("상장폐지 사유 발생"),       # -90 block
+    ]
+    a = assess_recent_disclosures(records)
+    assert a.block_entry is True
+    assert a.min_severity == -90
+    assert a.n_filings == 3
+    assert a.worst is not None and a.worst.category == "delisting"
+    assert "delisting" in a.categories
+
+
+def test_assess_empty_is_not_block():
+    a = assess_recent_disclosures([])
+    assert a.block_entry is False
+    assert a.min_severity == 0
+    assert a.n_filings == 0
+    assert a.worst is None
+
+
+def test_assess_all_neutral_no_worst():
+    a = assess_recent_disclosures([DisclosureRecord("정기주주총회 소집")])
+    assert a.block_entry is False
+    assert a.worst is None            # no negative disclosure → worst None
+
+
+# ---- Codex: polarity reversal + recency ----
+
+
+def test_trading_halt_LIFTED_not_blocked():
+    # "거래정지 해제" (halt LIFTED = good news) must NOT hard-block (the KR-naming hazard).
+    c = classify_disclosure("매매거래정지 해제 안내")
+    assert c.reversed_polarity is True
+    assert c.block_entry is False
+    assert c.category == "reversed"
+
+
+def test_delisting_reason_resolved_not_blocked():
+    c = classify_disclosure("상장폐지 사유 해소 확인")
+    assert c.block_entry is False
+    assert c.reversed_polarity is True
+
+
+def test_correction_disclosure_not_blocked():
+    # 정정(correction) of a negative → not auto-hard-blocked (V2 reactive cancelled on 정정).
+    c = classify_disclosure("(정정)감사의견 거절 정정공시")
+    assert c.block_entry is False
+
+
+def test_withdrawal_not_blocked():
+    c = classify_disclosure("유상증자결정 철회")
+    assert c.reversed_polarity is True
+    assert c.warn is False
+
+
+def test_genuine_halt_still_blocks_without_reversal():
+    c = classify_disclosure("매매거래정지 발생")
+    assert c.block_entry is True
+    assert c.reversed_polarity is False
+
+
+def test_recency_filter_excludes_stale():
+    records = [DisclosureRecord("상장폐지 사유 발생", rcept_dt="20260101")]  # ~5 months before as_of
+    # within window (default 90d) from a near date → blocks
+    assert assess_recent_disclosures(records, as_of="20260115").block_entry is True
+    # stale beyond 90d from as_of → excluded → no block
+    assert assess_recent_disclosures(records, as_of="20260601").block_entry is False
+
+
+def test_recency_no_as_of_keeps_all():
+    # without as_of, fetcher is assumed to have windowed → all records assessed.
+    records = [DisclosureRecord("상장폐지 사유 발생", rcept_dt="20200101")]
+    assert assess_recent_disclosures(records).block_entry is True
+
+
+def test_recency_unparseable_date_kept():
+    records = [DisclosureRecord("상장폐지 사유 발생", rcept_dt="")]
+    assert assess_recent_disclosures(records, as_of="20260601").block_entry is True
+
+
+def test_params_validation():
+    with pytest.raises(ValueError):
+        DartSeverityParams(block_threshold=-40, warn_threshold=-70)  # block must be <= warn
+    with pytest.raises(ValueError):
+        DartSeverityParams(warn_threshold=10)  # must be <= 0
+
+
+def test_custom_threshold():
+    # stricter block at -50 → rights issue (-40) still not blocked, capital reduction (-50) blocked.
+    strict = DartSeverityParams(block_threshold=-50, warn_threshold=-30)
+    assert classify_disclosure("감자결정", strict).block_entry is True   # -50 <= -50
+    assert classify_disclosure("유상증자", strict).block_entry is False  # -40 > -50
