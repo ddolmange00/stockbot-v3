@@ -3,6 +3,19 @@
 > 생성: 5-auditor 병렬 Workflow(engine/pipeline/data/bot/utils 전수) → synthesis 재검증(전 MISSED
 > 항목 V3 재grep + Codex 독립 반증). T1-T7 tranche 계획이 **놓친** 알고리즘을 확정한 권위 인벤토리.
 
+## ⚠️ 감사 범위 보정 (2026-06-08 후속): 미감사 V2 디렉토리 전수 sweep
+초기 5-auditor는 engine/pipeline/data/bot/utils만 감사 → **web/·tradingview/·scheduled_tasks/·
+scripts/·contracts/ 누락**. 후속 sweep 결과:
+- **web/**(섀도우 대시보드): 유일한 미이식 *알고리즘* → **동시 트랙이 이식**(`951c7e7` shadow_reader,
+  net-of-cost P&L·look-ahead 게이트·honest-offline). 감사 누락분 커버됨.
+- **scheduled_tasks/**(nightly_backtest·walk_forward_audit·alpha_monitor·bracket_watcher·fill_poller):
+  task-runner 인프라 = V3 improvement_loop/backtest/replay/verdict/ic_tracker + 주문경로(Phase5)가 대체.
+  launchd 스케줄링은 **owner-approval 게이트**(guard_protected_paths가 scripts/launchd/ 차단).
+- **scripts/**(walk_forward_oos·grid_sweep·alpha_validation): 도구 = V3 improvement_loop/cross_validation/
+  backtest_overfitting_runner가 대체. **contracts/**=스키마(common/contracts). **tradingview/**=통합.
+→ **전수 결론: 미감사 디렉토리에 미이식 CORE 알고리즘 없음**(인프라/도구뿐, 알고리즘은 audited dir에
+이식 완료; web/ 섀도우는 동시 트랙). 핵심 알고리즘 이식은 **V2 전 디렉토리 기준 완료**.
+
 ## 평결: **V2는 아직 안전하게 삭제 불가**
 V2 거래표면의 대부분은 이식됐고 US/과적합 모듈은 정당 기각됐으나, **V2 소스에만 있는 가치-보유
 미이식 알고리즘이 남아있다**. (감사 오탐 정정: OFI/OBI·CSCV-PBO는 이번 턴에 이식 완료 → MISSED 아님.)
