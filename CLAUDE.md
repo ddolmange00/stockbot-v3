@@ -50,14 +50,15 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **T6 펀더멘털 축 + DART 부정공시 축 end-to-end 완성**(Piotroski/SUE + DART 공시 risk →
-태그 → 펀넬 daily profile). 자율 KIS probe(`b661d0a`)·DART probe(`scripts/probe_dart.py`)가 응답
-구조 라이브 실측(추정 0, 원칙 A). DART 라이브 fetch + 펀넬 배선 완료(`d5690bb`·`b918eef`).
-**env 파서 루트원인 수정**(V2 이식 분석키 DART/BOK/NEWS/FRED 인라인 주석 오염 → 4키 전부 무력화
-silent omit → `_parse_env_value`로 정상화 + boot-guard fail-closed 강화). AB-0006 자가강제 강화 완료.
-셰이크아웃(월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후.
-**잔여 게이트**: T5(셰이크아웃+Codex safety) · RS Rating provider(데이터소싱 설계) ·
-OFI/dual-buy(KIS orderbook/투자자 probe) · BOK 매크로(별도) · 백테스트 DSR/PBO.
+현재: **T6 펀더멘털/DART 축 + T4b RS Rating 라이브 완성**(Piotroski/SUE + DART 공시 risk + IBD
+per-stock RS → 태그 → 펀넬 daily profile). 자율 KIS/DART probe가 응답 구조 라이브 실측(추정 0,
+원칙 A). DART 라이브 fetch + 펀넬 배선(`d5690bb`·`b918eef`) + **RS Rating provider**(`b8013e2`,
+수정주가 top-N 유동·look-ahead 가드·dangling 해소). **env 파서 루트원인 수정**(V2 이식 분석키
+DART/BOK/NEWS/FRED 인라인 주석 오염 → 4키 전부 무력화 → `_parse_env_value` 정상화 + boot-guard
+fail-closed). AB-0006 자가강제 강화 완료. 셰이크아웃(월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후.
+**잔여 게이트**: T5(셰이크아웃+Codex safety) · OFI/dual-buy(KIS orderbook/투자자 probe) ·
+BOK 매크로(별도, 키 정상화됨·단 stock-selection 가치 낮음=측정 후) · 백테스트 DSR/PBO
+(**AB-0001 backtest historical feed 선행** — DSR/PBO는 returns-matrix 소비자라 feed 없이 dangling).
 ⛔ NR7·OBV 제외 확정(V2 저자 폐기·백테스트 FAIL).
 
 ## backlog 요약

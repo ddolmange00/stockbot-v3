@@ -3,14 +3,15 @@
 > 사람이 읽는 대시보드. backlog 표는 SSOT 아님 = `aibrain_validate_state.py --fix-status`로 생성된 view.
 > 손으로 status 적지 말 것.
 
-현재: **T6 펀더멘털 축 + DART 부정공시 축 end-to-end 완성**(Piotroski/SUE + DART 공시 risk →
-태그 → 펀넬 daily profile). 자율 KIS probe(`b661d0a`)·DART probe(`scripts/probe_dart.py`)가 응답
-구조 라이브 실측(추정 0, 원칙 A). DART 라이브 fetch + 펀넬 배선 완료(`d5690bb`·`b918eef`).
-**env 파서 루트원인 수정**(V2 이식 분석키 DART/BOK/NEWS/FRED 인라인 주석 오염 → 4키 전부 무력화
-silent omit → `_parse_env_value`로 정상화 + boot-guard fail-closed 강화). AB-0006 자가강제 강화 완료.
-셰이크아웃(월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후.
-**잔여 게이트**: T5(셰이크아웃+Codex safety) · RS Rating provider(데이터소싱 설계) ·
-OFI/dual-buy(KIS orderbook/투자자 probe) · BOK 매크로(별도) · 백테스트 DSR/PBO.
+현재: **T6 펀더멘털/DART 축 + T4b RS Rating 라이브 완성**(Piotroski/SUE + DART 공시 risk + IBD
+per-stock RS → 태그 → 펀넬 daily profile). 자율 KIS/DART probe가 응답 구조 라이브 실측(추정 0,
+원칙 A). DART 라이브 fetch + 펀넬 배선(`d5690bb`·`b918eef`) + **RS Rating provider**(`b8013e2`,
+수정주가 top-N 유동·look-ahead 가드·dangling 해소). **env 파서 루트원인 수정**(V2 이식 분석키
+DART/BOK/NEWS/FRED 인라인 주석 오염 → 4키 전부 무력화 → `_parse_env_value` 정상화 + boot-guard
+fail-closed). AB-0006 자가강제 강화 완료. 셰이크아웃(월) 직전이라 주문경로(T5/AB-0003)는 셰이크아웃 후.
+**잔여 게이트**: T5(셰이크아웃+Codex safety) · OFI/dual-buy(KIS orderbook/투자자 probe) ·
+BOK 매크로(별도, 키 정상화됨·단 stock-selection 가치 낮음=측정 후) · 백테스트 DSR/PBO
+(**AB-0001 backtest historical feed 선행** — DSR/PBO는 returns-matrix 소비자라 feed 없이 dangling).
 ⛔ NR7·OBV 제외 확정(V2 저자 폐기·백테스트 FAIL).
 
 이미 완료(이식):
@@ -20,6 +21,9 @@ OFI/dual-buy(KIS orderbook/투자자 probe) · BOK 매크로(별도) · 백테�
 - **T3b backtest 코어**(label_signal/run_backtest, net-of-cost 집계, 3 프리미티브 결합) — 커밋 `5b95aae`.
 - **T4a 체결강도**(분봉 매수강도 soft 태그 EXEC_STRONG_BUY/SELL, measure-then-weight) — 커밋 `06385d2`.
 - **T4b RS Rating**(IBD 1-99 per-stock cross-sectional momentum 순수, sector_rs 동형) — 커밋 `c21893a`.
+  **+ 라이브 provider `b8013e2`**: krx_rs_provider(수정주가 by_date·top-N 유동 500·look-ahead 가드·
+  fail-soft·lazy 캐시) → RS_LEADER/LAGGARD soft 태그(family={}, PREMARKET_DAILY 전용). dangling 해소.
+  Codex 4건 채택(None-crash 루트수정=sector_rs/disclosure 동시 해소·부분benchmark·tradeable predicate).
 - **T4c gap-up continuation**(일봉 디텍터+어댑터 tag-only, gap-DOWN/UP 대칭, _ENGINES 등록) — 커밋 `981c604`.
 - **T6a Piotroski F-Score**(회계품질 9항목 순수, source-agnostic snapshot, F≥7 gate 금지) — 커밋 `cffc47c`.
 - **T6b DART 공시 severity**(부정공시 hard-risk 필터·polarity 역전가드·recency, 학술 backing) — 커밋 `8c3fee0`.
