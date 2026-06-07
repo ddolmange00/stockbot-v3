@@ -7,8 +7,9 @@
 이번 턴 이식분(DART·Piotroski/SUE·RS·OFI/OBI·DSR/PBO·env 루트수정·종합 적대검증 6건, 커밋
 `d5690bb`~`6410696`)은 라이브 probe+Codex 검수 완료. **그러나 5-auditor 전수감사가 T1-T7 계획이
 놓친 미이식 알고리즘 다수 적발**(synthesis 재검증+Codex 반증: OFI/OBI·CSCV-PBO는 이식됨=오탐 정정).
-**자율 이식 진행 중**: ①측정 primitive 4종(walk_forward/cpcv purged-CPCV·ic_tracker·trade_attribution·
-slippage_model, DSR/PBO 동류 순수) ②스캐너 신호 3종(connors_rsi·anchored_vwap·mtf 주봉).
+**자율 이식 완료(`13b8a77`·`adf59fe`)**: ①측정 primitive 4종(walk-forward/**purged-CPCV** LdP Ch.7=V2
+불완전 purge 개선·rank-IC/ICIR·per-trade MFE/MAE·depth-slippage, DSR/PBO 동류 순수, runner consumer 배선)
+②스캐너 신호 3종(Connors RSI2 합성·Anchored VWAP V2 byte-faithful·MTF 주봉, daily specialist family={}).
 **게이트 잔여**: order-path 리스크(chandelier·drawdown_state·reentry·VKOSPI regime=셰이크아웃 후)·
 데이터 probe(pipeline 수급/VI/애프터갭 6종)·backtest-feed(AB-0001 replay 선행=hypothesis/probation 루프)·
 T5 셰이크아웃(월)·BOK(post-shakeout). ⛔ NR7·OBV·hmm/gmm·fama_macbeth·US 기각 확정.
