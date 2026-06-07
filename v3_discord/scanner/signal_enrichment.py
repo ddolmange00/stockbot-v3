@@ -19,6 +19,10 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from v3_discord.scanner.execution_strength import (
+    ExecutionStrengthParams,
+    compute_execution_strength,
+)
 from v3_discord.scanner.intraday_signals import (
     IntradayParams,
     MinuteBarLike,
@@ -57,6 +61,8 @@ TAG_INTRADAY_VWAP_RECLAIM = "INTRADAY_VWAP_RECLAIM"
 TAG_INTRADAY_ABOVE_VWAP = "INTRADAY_ABOVE_VWAP"
 TAG_SECTOR_LEADING = "SECTOR_LEADING"
 TAG_SECTOR_LAGGING = "SECTOR_LAGGING"
+TAG_EXEC_STRONG_BUY = "EXEC_STRONG_BUY"
+TAG_EXEC_STRONG_SELL = "EXEC_STRONG_SELL"
 
 
 @runtime_checkable
@@ -247,6 +253,35 @@ def intraday_vote(
     )
 
 
+def execution_strength_vote(
+    bars: Sequence[MinuteBarLike], *, params: ExecutionStrengthParams | None = None
+) -> SpecialistVote | None:
+    """당일 분봉 → 체결강도 soft 태그(EXEC_STRONG_BUY / EXEC_STRONG_SELL).
+
+    매수 우위(>=strong_buy_pct)·매도 우위(<=strong_sell_pct)만 태그, 중립/불충분 → None(omit).
+    family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤). intraday_vote와 같은 분봉을 소비
+    (enrich_intraday에서 1회 fetch 재사용 = rate-limit 무관)."""
+    sig = compute_execution_strength(bars, params)
+    if sig is None:
+        return None
+    votes: list[str] = []
+    if sig.is_strong_buy:
+        votes.append(TAG_EXEC_STRONG_BUY)
+    elif sig.is_strong_sell:
+        votes.append(TAG_EXEC_STRONG_SELL)
+    if not votes:
+        return None
+    return SpecialistVote(
+        engine_name="execution_strength",
+        family_scores={},
+        votes=votes,
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
 @runtime_checkable
 class SectorRsProvider(Protocol):
     """Cross-sectional sector RS seam. The live KRX-authed adapter builds the
@@ -313,5 +348,12 @@ def enrich_intraday(
     bars = intraday_provider.get_intraday_bars(symbol)
     if not bars:
         return []
-    v = intraday_vote(bars, params=params)
-    return [v] if v is not None else []
+    # 같은 분봉 1회 fetch를 ORB/VWAP + 체결강도가 공유(rate-limit 무관). 각 None → omit.
+    out: list[SpecialistVote] = []
+    iv = intraday_vote(bars, params=params)
+    if iv is not None:
+        out.append(iv)
+    ev = execution_strength_vote(bars)
+    if ev is not None:
+        out.append(ev)
+    return out
