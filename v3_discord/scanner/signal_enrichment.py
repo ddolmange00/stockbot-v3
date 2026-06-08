@@ -40,6 +40,12 @@ from v3_discord.scanner.factor_momentum import (
     DynamicMomentumSignal,
     ResidualMomentumSignal,
 )
+from v3_discord.scanner.foreign_member_trend import (
+    ForeignMemberSample,
+    ForeignMemberTrendParams,
+    ForeignMemberTrendSignal,
+    compute_foreign_member_trend,
+)
 from v3_discord.scanner.intraday_signals import (
     IntradayParams,
     MinuteBarLike,
@@ -103,6 +109,8 @@ TAG_OBI_BID_HEAVY = "OBI_BID_HEAVY"   # 호가 큐 임밸런스 매수 우위(bi
 TAG_OBI_ASK_HEAVY = "OBI_ASK_HEAVY"   # 호가 큐 임밸런스 매도 우위(ask-heavy, OBI ≤ -threshold)
 TAG_CREDIT_BALANCE_DROP = "CREDIT_BALANCE_DROP"   # 신용잔고 급감(forced-deleveraging 압력 해소, contrarian)
 TAG_FOREIGN_BROKER_NET_BUY = "FOREIGN_BROKER_NET_BUY"   # 거래원 외국계 순매수 우위(foreign accumulation)
+TAG_FOREIGN_MEMBER_ACCUM = "FOREIGN_MEMBER_ACCUMULATION"     # 외국계 회원사 순매수 추세 누적(frgnmem-pchs-trend, intraday)
+TAG_FOREIGN_MEMBER_DISTRIB = "FOREIGN_MEMBER_DISTRIBUTION"   # 외국계 회원사 순매도 추세 분산
 TAG_RESIDUAL_MOMENTUM_LEADER = "RESIDUAL_MOMENTUM_LEADER"   # Blitz-Huij-Martens 잔차모멘텀 상위(beta-hedged)
 TAG_RESIDUAL_MOMENTUM_LAGGARD = "RESIDUAL_MOMENTUM_LAGGARD" # 잔차모멘텀 하위
 TAG_DYNAMIC_MOMENTUM_LEADER = "DYNAMIC_MOMENTUM_LEADER"     # Daniel-Moskowitz 변동성-스케일 모멘텀 상위
@@ -744,6 +752,63 @@ def enrich_broker_flow(
         return []
     snapshot = broker_provider.get_broker_snapshot(symbol)  # 1콜만(fetch 1회)
     v = broker_flow_vote(compute_broker_flow_signal(snapshot, broker_params))
+    return [v] if v is not None else []
+
+
+@runtime_checkable
+class ForeignMemberProvider(Protocol):
+    """종목별 외국계 순매수 추세 시계열(ForeignMemberSample, newest→oldest) seam.
+    라이브=KisForeignMemberProvider(frgnmem-pchs-trend, TR FHKST644400C0).
+
+    외국계 추세는 장중 갱신(애프터아워 empty) → INTRADAY_HOT profile에서 주입(per-symbol 1콜,
+    intraday/OBI/broker와 top-N cap 공유). get_foreign_member_samples는 시계열 또는 None(조회불가/
+    애프터아워 empty/손상, fail-soft)."""
+
+    name: str
+    capabilities: frozenset[str]
+
+    def get_foreign_member_samples(self, symbol: str) -> Sequence[ForeignMemberSample] | None:
+        ...
+
+
+def foreign_member_vote(signal: ForeignMemberTrendSignal | None) -> SpecialistVote | None:
+    """외국계 순매수 추세 신호 → SpecialistVote 태그. 누적/분산 추세 아니면 None(omit, data-honest).
+
+    accumulating(외국계 순매수 증감 추세 양수+부호 우세+당일 누적 방향 일치) → ACCUMULATION,
+    distributing(반대) → DISTRIBUTION. soft 태그(hard gate 아님). family_scores 비움 = 랭킹 무영향
+    (측정 후 가중, V3 ⑤). 가격강세(양봉)·regime 결합은 상위 scout/별도 신호가 합성(V2 동형)."""
+    if signal is None or not (signal.accumulating or signal.distributing):
+        return None
+    tag = TAG_FOREIGN_MEMBER_ACCUM if signal.accumulating else TAG_FOREIGN_MEMBER_DISTRIB
+    return SpecialistVote(
+        engine_name="foreign_member",
+        family_scores={},
+        votes=[tag],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def enrich_foreign_member(
+    symbol: str,
+    *,
+    foreign_member_provider: ForeignMemberProvider | None = None,
+    foreign_member_params: ForeignMemberTrendParams | None = None,
+) -> list[SpecialistVote]:
+    """scout 통과 종목 1개에 외국계 순매수 추세 soft 태그를 부착.
+
+    provider 미주입 → omit(data-honest). 시계열 None(조회불가/애프터아워 empty)/추세없음 → omit.
+    family_scores 비어 랭킹 무영향. 호출은 scout 통과분(상위)에만 = universe 규모 fetch 회피
+    (per-symbol 1콜, intraday cadence).
+    """
+    if foreign_member_provider is None:
+        return []
+    samples = foreign_member_provider.get_foreign_member_samples(symbol)  # 1콜만(fetch 1회)
+    if not samples:
+        return []
+    v = foreign_member_vote(compute_foreign_member_trend(samples, foreign_member_params))
     return [v] if v is not None else []
 
 

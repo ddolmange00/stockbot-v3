@@ -50,6 +50,7 @@ from v3_discord.scanner.signal_enrichment import (
     CreditBalanceProvider,
     DisclosureProvider,
     DynamicMomentumProvider,
+    ForeignMemberProvider,
     FundamentalsProvider,
     IntradayBarsProvider,
     MarketBreadthProvider,
@@ -64,6 +65,7 @@ from v3_discord.scanner.signal_enrichment import (
     enrich_credit_balance,
     enrich_disclosure,
     enrich_factor_momentum,
+    enrich_foreign_member,
     enrich_fundamentals,
     enrich_intraday,
     enrich_news,
@@ -162,6 +164,7 @@ def run_scan(
     disclosure_provider: DisclosureProvider | None = None,
     credit_provider: CreditBalanceProvider | None = None,
     broker_provider: BrokerFlowProvider | None = None,
+    foreign_member_provider: ForeignMemberProvider | None = None,
     residual_momentum_provider: ResidualMomentumProvider | None = None,
     dynamic_momentum_provider: DynamicMomentumProvider | None = None,
     market_breadth_provider: MarketBreadthProvider | None = None,
@@ -234,6 +237,7 @@ def run_scan(
         intraday_provider is not None
         or order_book_provider is not None
         or broker_provider is not None
+        or foreign_member_provider is not None
     ) and (intraday_top_n is not None):
         ordered = sorted(scouts, key=lambda s: (-round(s.scout_score, 2), s.symbol))
         intraday_symbols = {s.symbol for s in ordered[:intraday_top_n]}
@@ -287,6 +291,15 @@ def run_scan(
                 intraday_symbols is None or sc.symbol in intraday_symbols
             ):
                 votes.extend(enrich_broker_flow(sc.symbol, broker_provider=broker_provider))
+            # 외국계 회원사 순매수 추세(per-symbol 1콜, intraday 시계열) — broker/OBI와 같은 top-N cap 공유.
+            if foreign_member_provider is not None and (
+                intraday_symbols is None or sc.symbol in intraday_symbols
+            ):
+                votes.extend(
+                    enrich_foreign_member(
+                        sc.symbol, foreign_member_provider=foreign_member_provider
+                    )
+                )
             # sector RS = cross-sectional 룩업(provider가 스캔당 1회 map 계산, per-symbol fetch 없음)
             # → rate-limit 무관, 전 scout 통과분에 적용.
             if sector_rs_provider is not None:
