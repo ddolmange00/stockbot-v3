@@ -48,11 +48,19 @@ def authenticate_krx(settings: Settings) -> None:
         )
 
     # pykrx internal auth API. import 는 함수 안(외부 라이브러리 격리 + 모듈로드 부작용 회피).
-    from pykrx.website.comm import auth as _krxauth
-    from pykrx.website.comm import webio as _webio
+    # ⚠️ webio 모듈 로드 시 pykrx 가 os.getenv("KRX_ID") 자동 로그인을 시도하며 stdout 에
+    #   "KRX_ID 또는 KRX_PW 환경 변수가 설정되지 않았습니다" 를 print 한다. 우리 load_env 는
+    #   보안상 os.environ 을 안 건드리므로(security.md) pykrx 에는 늘 비어 보여 이 가짜 경고가
+    #   매 부팅 운영 로그를 오염시킨다(진짜 인증은 아래 build_krx_session 이 명시 자격증명으로 함).
+    #   → IMPORT 자체도 stdout 캡처 안에서 수행해 이 import-시점 노이즈를 삼킨다. 이 함수가 각
+    #   프로세스(scanner/verdict/replay)의 FIRST pykrx 로드이므로 이후 `from pykrx import stock`
+    #   은 캐시되어 재출력하지 않는다.
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        from pykrx.website.comm import auth as _krxauth
+        from pykrx.website.comm import webio as _webio
 
     # 로그인 — pykrx 가 stdout 에 로그인 ID 를 출력하므로 캡처(자격증명 미누출).
-    buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
             session = _krxauth.build_krx_session(login_id=krx_id, login_pw=krx_pw)
