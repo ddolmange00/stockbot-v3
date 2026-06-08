@@ -77,13 +77,32 @@ def is_kr_continuous_session(dt: datetime | None = None) -> bool:
     return _KR_CONTINUOUS_OPEN <= local.time() < _KR_CONTINUOUS_CLOSE
 
 
-def is_expired(expires_at_iso: str) -> bool:
-    """Return True if the ISO-8601 timestamp is in the past."""
+def is_expired(expires_at_iso: str, now: datetime | None = None) -> bool:
+    """Return True if the ISO-8601 timestamp is in the past relative to ``now`` (default utc_now()).
+
+    ``now`` is injectable for deterministic callers (order_tick passes its effective_now so a
+    per-tick expiry check matches the loop's clock, not wall-time). Default (now=None) preserves
+    the original wall-clock behavior (loader intake).
+
+    Fail-safe in BOTH failure modes (a live order_tick caller compares against an aware clock, and
+    an unhandled raise here would crash order_tick AFTER the protective-SELL pass — killing the
+    loop and freezing trailing stops; Codex safety audit CRITICAL):
+      - unparseable string → True (treat as expired = entry blocked, never crashes)
+      - naive ISO (no offset, e.g. "2026-05-29T20:00:00") → interpreted as UTC so the aware-vs-naive
+        comparison never raises TypeError. The reference clock is likewise coerced to aware.
+      - any other ValueError/TypeError → True (expired). Expiry only gates ENTRY, so a conservative
+        "expired" verdict is always the safe direction; it never blocks exits.
+    """
     try:
         exp = datetime.fromisoformat(expires_at_iso.replace("Z", "+00:00"))
-    except ValueError:
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=UTC)
+        ref = now if now is not None else utc_now()
+        if ref.tzinfo is None:
+            ref = ref.replace(tzinfo=UTC)
+        return ref > exp
+    except (ValueError, TypeError):
         return True
-    return utc_now() > exp
 
 
 def candidate_expires_at(trading_date: str, hours_from_open: float = 7.0) -> str:

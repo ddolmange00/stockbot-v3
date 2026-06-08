@@ -554,3 +554,45 @@ def test_account_equity_stale_alerts_when_live_unavailable(tmp_path):
         now=_FRI_MIDDAY, alert=alerts.append,
     )
     assert any("EQUITY STALE" in a for a in alerts), alerts
+
+
+def test_expired_candidate_skipped_from_entry(tmp_path):
+    # C1: 만료된 후보(expires_at 과거)는 진입 평가서 제외 — 부팅 시 로드된 후보가 만료된 스캔 근거로
+    # 진입을 구동하던 갭(트레이더 감사 D1-#2) 차단. _FRI_MIDDAY(2026)보다 과거 expires_at.
+    from dataclasses import replace
+
+    runtime, rt, _ = _rt(tmp_path)
+    expired = replace(_candidate(), expires_at="2020-01-01T00:00:00+00:00")
+    report = order_tick(
+        runtime, rt, {}, candidates=[expired], account_equity=_EQUITY, now=_FRI_MIDDAY,
+    )
+    assert expired.symbol not in report.entry_evals  # 만료 → 진입 평가 자체 skip
+    assert report.orders_submitted == 0
+
+
+def test_non_expired_candidate_still_evaluated(tmp_path):
+    # C1 대조: 미래 만료 후보는 정상 평가(만료체크가 유효 후보를 죽이지 않음 — 고recall 보존).
+    from dataclasses import replace
+
+    runtime, rt, _ = _rt(tmp_path)
+    fresh = replace(_candidate(), expires_at="2099-01-01T00:00:00+00:00")
+    report = order_tick(
+        runtime, rt, {}, candidates=[fresh], account_equity=_EQUITY, now=_FRI_MIDDAY,
+    )
+    assert fresh.symbol in report.entry_evals  # 미래 만료 → 평가 진행
+
+
+def test_naive_expires_at_does_not_crash_order_tick(tmp_path):
+    # CRITICAL (Codex safety audit): a naive expires_at (no tz offset) must NOT raise TypeError
+    # inside order_tick. The expiry check runs AFTER the protective-SELL pass, so a raise here would
+    # crash the loop every tick and freeze trailing stops. naive past -> treated as UTC-expired and
+    # skipped, with no exception escaping order_tick.
+    from dataclasses import replace
+
+    runtime, rt, _ = _rt(tmp_path)
+    naive_expired = replace(_candidate(), expires_at="2020-01-01T00:00:00")  # naive, far past
+    report = order_tick(
+        runtime, rt, {}, candidates=[naive_expired], account_equity=_EQUITY, now=_FRI_MIDDAY,
+    )
+    assert naive_expired.symbol not in report.entry_evals  # naive past → expired → skip (no crash)
+    assert report.orders_submitted == 0

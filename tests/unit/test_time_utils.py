@@ -10,7 +10,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from common.utils.time_utils import is_kr_continuous_session, market_trading_date
+from common.utils.time_utils import (
+    is_expired,
+    is_kr_continuous_session,
+    market_trading_date,
+)
 
 _KST = ZoneInfo("Asia/Seoul")
 # Verified weekdays: 2026-05-27 Wed, 2026-05-29 Fri, 2026-05-30 Sat, 2026-05-31 Sun.
@@ -106,3 +110,49 @@ def test_naive_datetime_raises():
 def test_default_now_returns_bool():
     # exercises the default (utc_now) branch without asserting a wall-clock-dependent value.
     assert isinstance(is_kr_continuous_session(), bool)
+
+
+# --- is_expired: fail-safe in every input mode (Codex safety audit CRITICAL) ---
+# is_expired gates ENTRY only; it is called per-tick inside order_tick AFTER the protective-SELL
+# pass, so any raise here would crash the loop and freeze trailing stops. It must therefore NEVER
+# raise and must default to "expired" (entry blocked) on bad input.
+
+_REF = datetime(2026, 5, 29, 5, 0, tzinfo=UTC)  # aware reference clock (like order_tick effective_now)
+
+
+def test_is_expired_aware_past_is_expired():
+    assert is_expired("2026-05-29T04:00:00+00:00", _REF) is True
+
+
+def test_is_expired_aware_future_is_not_expired():
+    assert is_expired("2026-05-29T06:00:00+00:00", _REF) is False
+
+
+def test_is_expired_naive_past_does_not_raise_and_is_expired():
+    # naive ISO (no offset) compared against an aware clock must NOT raise TypeError — the bug that
+    # could crash order_tick. Interpreted as UTC: 04:00 < 05:00 ref -> expired.
+    assert is_expired("2026-05-29T04:00:00", _REF) is True
+
+
+def test_is_expired_naive_future_does_not_raise_and_is_not_expired():
+    # naive future: 06:00 UTC > 05:00 ref -> not expired, and crucially no TypeError.
+    assert is_expired("2026-05-29T06:00:00", _REF) is False
+
+
+def test_is_expired_z_suffix_parsed():
+    assert is_expired("2026-05-29T04:00:00Z", _REF) is True
+
+
+def test_is_expired_unparseable_is_failsafe_expired():
+    assert is_expired("not-a-datetime", _REF) is True
+    assert is_expired("", _REF) is True
+
+
+def test_is_expired_naive_now_does_not_raise():
+    # Defensive: even a naive reference clock is coerced to UTC rather than raising.
+    assert is_expired("2026-05-29T04:00:00+00:00", datetime(2026, 5, 29, 5, 0)) is True
+
+
+def test_is_expired_default_now_returns_bool():
+    # default (now=None -> utc_now) branch: a long-past expiry is always expired, no wall-clock flake.
+    assert is_expired("2000-01-01T00:00:00+00:00") is True

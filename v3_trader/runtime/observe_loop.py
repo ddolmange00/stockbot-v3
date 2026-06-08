@@ -38,7 +38,7 @@ import secrets
 import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from common.contracts.candidate_schema import CandidateItem
@@ -375,7 +375,13 @@ def _load_candidates(settings: Settings) -> list[CandidateItem]:
     report = load_report(
         candidates_dir, today=expected_trading_date(markets), markets=markets
     )
-    return [c for cf in report.accepted for c in cf.candidates]
+    # C1: 파일 루트의 expires_at을 per-item에 부착(평탄화하며 파일별 만료시각 보존) → order_tick이
+    # per-tick 만료 후보를 진입서 제외(부팅 스냅샷 고정으로 만료 스캔이 진입 구동하던 갭 차단).
+    return [
+        replace(c, expires_at=cf.expires_at)
+        for cf in report.accepted
+        for c in cf.candidates
+    ]
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:

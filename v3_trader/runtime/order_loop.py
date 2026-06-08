@@ -76,6 +76,7 @@ from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import (
+    is_expired,
     is_kr_continuous_session,
     market_trading_date,
     utc_now,
@@ -1967,10 +1968,18 @@ def order_tick(
     committed_open: set[str] = (
         set(managed) | set(working_order_symbols) | set(ledger.open_buys)
     )
+    expired_skipped: list[str] = []
     for candidate in candidates:
         if candidate.symbol in submitted_this_tick:
             continue  # already evaluated this symbol this tick — no duplicate submission
         submitted_this_tick.add(candidate.symbol)
+        # C1 (만료 후보 진입 차단): 후보는 부팅 시 1회 로드돼 고정되므로, 그 스캔의 expires_at이 지나면
+        # 그 후보는 stale 스캔 근거다 — 만료된 후보로는 신규 진입을 평가하지 않는다(보유 포지션 관리는
+        # 별개로 계속). expires_at은 로더가 CandidateFile 루트에서 부착(None=레거시 호출=만료체크 없음).
+        # effective_now(테스트 주입 가능) 기준 결정론. EXPIRED 스캔으로 진입하던 갭(감사 D1-#2) 차단.
+        if candidate.expires_at is not None and is_expired(candidate.expires_at, effective_now):
+            expired_skipped.append(candidate.symbol)
+            continue
         snap = snapshots.get(candidate.symbol)
         if snap is None or not snap.has_finite_price():
             continue  # cannot evaluate an entry without a price
@@ -2000,6 +2009,17 @@ def order_tick(
         # NEXT candidate this tick is still bounded by MAX_POSITIONS (Codex must-fix). Monotonic within
         # the tick (fills are deferred to a later reconcile, so open_buys only grows here).
         committed_open |= set(ledger.open_buys)
+
+    # Surface stale-scan state: candidates are loaded once at boot and frozen, so they expire as the
+    # day runs on. A per-symbol DEBUG line is invisible at INFO and repeats every tick for the same
+    # frozen candidates; aggregate once per tick instead so an operator who sees "all candidates
+    # expired" knows entries stopped because the scan went stale, not because of a code fault
+    # (Codex safety audit MINOR — silent expiry drop).
+    if expired_skipped:
+        log.info(
+            "candidates_expired_skipped",
+            extra={"count": len(expired_skipped), "symbols": expired_skipped},
+        )
 
     # I. REPORT
     report = OrderTickReport(

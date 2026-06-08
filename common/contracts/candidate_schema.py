@@ -130,6 +130,10 @@ class CandidateItem:
     activation_required: tuple
     risk_flags: tuple
     engine_votes: tuple
+    # 만료 시각(ISO8601) — CandidateFile 루트의 expires_at을 LOADER가 per-item에 부착한다(C1).
+    # 트레이더 order_tick이 per-tick 만료 후보를 진입서 제외하는 데 쓴다(부팅 스냅샷 고정 → 만료
+    # 스캔으로 진입하던 갭 차단). 파일 JSON엔 per-item 없음(루트 expires_at가 SSOT) → to_dict 미포함.
+    expires_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
