@@ -123,3 +123,17 @@ def test_score_fields_all_equal_scout_score():
 
 def test_selection_policy_identifier_is_scout_v0():
     assert SELECTION_POLICY == "scout_score_v0"
+
+
+def test_route_does_not_emit_stub_type_engines():
+    # A4: type-routed Stage-2 엔진(_STAGE2_TYPE_TO_ENGINES)은 전부 미등록 stub이라 route()가
+    # 호출하지 않는다 → candidate engine_votes에 NOT_IMPLEMENTED:* 노이즈가 안 실린다(후보 품질).
+    # candidate_type 자체는 classifier가 유지(trader activation은 activation_policy 경유).
+    from v3_discord.scanner.engine_router import route
+
+    engines = route(_classified("X"))  # candidate_types=["INTRADAY_MOMENTUM"]
+    for stub in ("momentum_engine", "orb_engine", "vwap_engine", "gap_engine",
+                 "swing_breakout_engine", "swing_pullback_engine", "swing_trend_engine",
+                 "event_engine"):
+        assert stub not in engines
+    assert "liquidity_engine" in engines and "regime_engine" in engines  # always-run 유지
