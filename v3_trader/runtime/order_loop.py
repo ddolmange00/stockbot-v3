@@ -467,6 +467,7 @@ class LoopLedger:
     naked_ticks: dict[str, int] = field(default_factory=dict)  # consecutive naked ticks per symbol
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
     gate_inert_alerted: bool = False  # dedup the daily-loss-gate-INERT alert (no live equity) (Fix I)
+    equity_stale_alerted: bool = False  # dedup the account-equity-stale alert (live source failed, +ve fallback) (C8)
     protect_unknown_ticks: dict[str, int] = field(default_factory=dict)  # consecutive UNKNOWN-protective-SELL ticks (Fix E)
     # Open BUY entry intents (symbol -> intent) submitted-but-not-yet-built into a Position. Durable
     # via the per-tick save so a crash between fill and Position-build can be re-adopted at boot with
@@ -1915,6 +1916,25 @@ def order_tick(
             )
     elif not gate_inert:
         ledger.gate_inert_alerted = False
+
+    # C8 (Codex /codex-safety REAL): live equity 소싱이 실패(get_balance_and_equity → live_equity=None)
+    #    했는데 sizer·daily-loss 분모로 양수 fallback(account_equity > 0, 예: --account-equity 또는
+    #    이전 주입값)을 조용히 쓰는 경로. gate_inert(<=0)와 달리 양수 stale는 침묵 → 실제 equity가
+    #    줄어도 daily-loss %는 과소·sizer는 과대. live source 복구 전까지 transition CRITICAL로 표면화.
+    #    (paper/live 정상 run은 live_equity가 1억 등 실값을 주므로 None이 아님 → 진짜 소싱실패만 발화.)
+    equity_stale = live_equity is None and account_equity > 0
+    if equity_stale and not ledger.equity_stale_alerted:
+        ledger.equity_stale_alerted = True
+        log.critical("account_equity_stale", extra={"fallback_equity_krw": account_equity})
+        if alert is not None:
+            alert(
+                f"ACCOUNT EQUITY STALE: live balance equity (output2.tot_evlu_amt) unavailable — "
+                f"sizing & the daily-loss gate are using a STALE/injected fallback "
+                f"({account_equity:.0f} KRW). 실제 equity가 다르면 과대/과소 sizing + daily-loss "
+                f"분모 오염. Operator: restore the balance equity feed."
+            )
+    elif not equity_stale:
+        ledger.equity_stale_alerted = False
 
     # G. ENTRY GATE — kill / blocked-union (incl. naked) / external AND the continuous-session
     #    window. Entry only: exits above are never gated.

@@ -541,3 +541,16 @@ def test_max_positions_counts_unknown_buy_as_commitment(tmp_path):
     )
     # 1st BUY → UNKNOWN intent in open_buys; 2nd → MAX-blocked before submit (no 2nd intent).
     assert len(ledger.open_buys) == 1
+
+
+def test_account_equity_stale_alerts_when_live_unavailable(tmp_path):
+    # C8 (Codex /codex-safety REAL): live equity 소싱 실패(router에 output2.tot_evlu_amt 없음 →
+    # get_balance_and_equity live_equity=None) + 양수 fallback(account_equity>0)을 조용히 사용 →
+    # CRITICAL account_equity_stale alert로 표면화(양수 stale 침묵 금지, gate_inert[<=0]와 별개).
+    runtime, rt, _ = _rt(tmp_path, indicators=NullIndicatorFeed())
+    alerts: list[str] = []
+    order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        now=_FRI_MIDDAY, alert=alerts.append,
+    )
+    assert any("EQUITY STALE" in a for a in alerts), alerts
