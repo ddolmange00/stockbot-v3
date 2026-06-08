@@ -26,6 +26,7 @@ from dashboard.crypto_reader import CryptoReader
 from dashboard.scan_reader import ScanReader
 from dashboard.shadow_reader import ShadowReader
 from dashboard.state_reader import DEFAULT_EVENT_LIMIT, DashboardReader
+from dashboard.ticker_names import TickerNameResolver
 
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
 # Crypto bot (separate repo) exports its snapshot here by default; env CRYPTO_DASHBOARD_STATE overrides.
@@ -73,8 +74,10 @@ def create_app(
     # fills) and reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
     # Scan reader surfaces the LIVE scanner output (candidate files) — the actual "주식봇" state,
-    # distinct from the (dormant) Phase-5 trading loop that DashboardReader reads.
-    scan = ScanReader(candidates_dir)
+    # distinct from the (dormant) Phase-5 trading loop that DashboardReader reads. The name resolver
+    # turns 6-digit codes into Korean names (pykrx, background-cached) for display.
+    name_cache = Path(candidates_dir).parent / "dashboard_cache" / "ticker_names.json"
+    scan = ScanReader(candidates_dir, name_resolver=TickerNameResolver(name_cache))
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
@@ -161,8 +164,9 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     log_dir = settings.get("DASHBOARD_LOG_DIR", "shared/logs")
     crypto_state = settings.get("CRYPTO_DASHBOARD_STATE", DEFAULT_CRYPTO_STATE) or DEFAULT_CRYPTO_STATE
     verdict_dir = settings.get("DASHBOARD_VERDICT_DIR", DEFAULT_VERDICT_DIR) or DEFAULT_VERDICT_DIR
+    candidates_dir = settings.get("DASHBOARD_CANDIDATES_DIR", DEFAULT_CANDIDATES_DIR) or DEFAULT_CANDIDATES_DIR
     port = settings.get_int("DASHBOARD_PORT", DEFAULT_PORT)
-    app = create_app(state_dir, log_dir, crypto_state, verdict_dir)
+    app = create_app(state_dir, log_dir, crypto_state, verdict_dir, candidates_dir)
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 

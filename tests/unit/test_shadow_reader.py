@@ -11,7 +11,9 @@ import os
 
 from dashboard.shadow_reader import (
     ShadowReader,
+    _eod_date_from_name,
     aggregate_by_action,
+    eod_series,
     pair_fills,
     shape_over_filter,
     shape_tag_verdict,
@@ -267,7 +269,10 @@ def test_reader_offline_no_files(tmp_path):
     reader = ShadowReader(tmp_path / "nope", tmp_path / "nope")
     state = reader.state()
     assert state["schema_version"] == "shadow_dashboard.v1"
-    assert state["data_status"] == {"ledger": "offline", "over_filter": "offline", "tag_verdict": "offline"}
+    assert state["data_status"] == {
+        "ledger": "offline", "over_filter": "offline",
+        "tag_verdict": "offline", "performance_series": "offline",
+    }
     assert state["ledger"]["has_data"] is False
     assert state["ledger"]["summary"]["closed_count"] == 0
     assert state["over_filter"] is None and state["tag_verdict"] is None
@@ -320,6 +325,34 @@ def test_tag_verdict_shape_sorts_by_lift():
     shaped = shape_tag_verdict(report, "f.json")
     assert shaped["per_tag"][0]["tag"] == "HIGH"  # lift 내림차순
     assert shaped["source_file"] == "f.json"
+
+
+def test_eod_date_from_name_both_formats():
+    assert _eod_date_from_name("KR_eod_2026-06-05.json") == "2026-06-05"
+    assert _eod_date_from_name("KR_eod_446783b_20260604.json") == "2026-06-04"
+    assert _eod_date_from_name("no_date_here.json") is None
+
+
+def test_performance_series_dedups_by_date_and_sorts(tmp_path):
+    # 같은 날(06-04) 두 리포트 → 최신 mtime만. 날짜순 오름차순.
+    (tmp_path / "KR_eod_2026-06-05.json").write_text(json.dumps({
+        "accepted_hit_rate": 0.2, "universe_opportunity_rate": 0.13,
+        "rejected_missed_rate": 0.11, "total_rejects": 2516, "missed_rejects": 288}), encoding="utf-8")
+    older_0604 = tmp_path / "KR_eod_aaa_20260604.json"
+    newer_0604 = tmp_path / "KR_eod_2026-06-04.json"
+    older_0604.write_text(json.dumps({"accepted_hit_rate": 0.99}), encoding="utf-8")  # stale dup
+    newer_0604.write_text(json.dumps({"accepted_hit_rate": 0.0, "universe_opportunity_rate": 0.30}), encoding="utf-8")
+    os.utime(older_0604, (1000, 1000))
+    os.utime(newer_0604, (2000, 2000))
+    series = eod_series(tmp_path)
+    assert [r["date"] for r in series] == ["2026-06-04", "2026-06-05"]  # 정렬
+    assert series[0]["accepted_hit_rate"] == 0.0                        # 06-04 최신 dup 채택(0.99 아님)
+    assert series[1]["total_rejects"] == 2516
+
+
+def test_performance_series_empty(tmp_path):
+    assert eod_series(tmp_path) == []
+    assert ShadowReader(tmp_path, tmp_path).state()["data_status"]["performance_series"] == "offline"
 
 
 def test_shape_over_filter_missing_fields_are_none_not_zero():

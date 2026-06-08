@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "stockbot-dash",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": ["-c", "import uvicorn; from dashboard.app import create_app; uvicorn.run(create_app('shared/state','shared/logs'), host='127.0.0.1', port=9112)"],
+      "port": 9112
+    }
+  ]
+}

@@ -27,11 +27,13 @@ V2의 섀도우 "기록" 알고리즘은 두 층이었다:
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict, deque
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from common.quant.cost_model import DEFAULT_KR_COST
 from common.utils.atomic_json import read_jsonl
 from v3_trader.audit.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
 
@@ -285,6 +287,32 @@ def summarize(closed: list[dict[str, Any]], open_legs: list[dict[str, Any]]) -> 
         "gross_win_krw": round(gross_win, 2),
         "gross_loss_krw": round(gross_loss, 2),
         "profit_factor": round(gross_win / abs(gross_loss), 3) if gross_loss < 0 else None,
+        # expectancy = 청산 1건당 기대 net 손익(전수 평균). win-rate*avg_win - loss-rate*avg_loss와 동치.
+        "expectancy_net_krw": round(sum(t.get("net_pnl_krw") or 0.0 for t in closed) / len(closed), 2) if closed else None,
+        "avg_win_krw": round(gross_win / len(wins), 2) if wins else None,
+        "avg_loss_krw": round(gross_loss / len(losses), 2) if losses else None,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 비용모델 (net-of-cost 정직성 — verdict/원장이 실제로 쓰는 단일 요율을 그대로 노출)
+# --------------------------------------------------------------------------- #
+def cost_model_block() -> dict[str, Any]:
+    """**forward verdict**(과필터·tag lift)가 net-of-cost를 계산할 때 쓰는 요율(DEFAULT_KR_COST).
+
+    verdict_runner·tag_verdict·multi_horizon이 ``DEFAULT_KR_COST``/``DEFAULT_ROUND_TRIP_PCT``를 단일
+    소스로 쓴다. 페이퍼 원장 P&L을 기록하는 ``PaperBroker``의 ``PaperBrokerParams``도 이제 이 인스턴스에서
+    기본 요율을 *파생*한다(import로 묶임, Codex 검수 2026-06-08 통합) — 두 경로의 기본 비용 가정이 조용히
+    어긋날 수 없다. 그래서 화면이 보여주는 이 요율 = 페이퍼 체결의 기본 비용. (잔여: PaperBroker에 튜닝된
+    PaperBrokerParams를 *주입*하면 분기 가능하나 현재 주입 배선 없음 — 켜질 때 이 패널이 주입값을 반영해야.)
+    tax_rate_pct=0.18은 placeholder이며 요율을 묻어두지 않고 드러낸다(비용모델 노후화 은폐 금지)."""
+    cm = DEFAULT_KR_COST
+    return {
+        "commission_rate_pct": cm.commission_rate_pct,  # 양방향(매수+매도) 각 부과, % of notional
+        "tax_rate_pct": cm.tax_rate_pct,                # 증권거래세, 매도만, % of notional (placeholder)
+        "slippage_bps": cm.slippage_bps,               # MARKET 체결 1면당, bps of price
+        "round_trip_market_pct": round(cm.round_trip_pct(market_entry=True, market_exit=True), 4),
+        "round_trip_limit_pct": round(cm.round_trip_pct(market_entry=False, market_exit=False), 4),
     }
 
 
@@ -312,6 +340,62 @@ def _latest_report(verdict_dir: Path, needle: str) -> tuple[dict[str, Any] | Non
     except (OSError, ValueError):  # ValueError = JSONDecodeError + UnicodeDecodeError(깨진 UTF-8)
         return None, None
     return (data if isinstance(data, dict) else None), chosen.name
+
+
+_EOD_DATE_RE = re.compile(r"(\d{4})-?(\d{2})-?(\d{2})")
+
+
+def _eod_date_from_name(name: str) -> str | None:
+    """eod 리포트 파일명에서 거래일(YYYY-MM-DD) 추출. eod 리포트엔 날짜 필드가 없어 파일명에서 도출.
+
+    KR_eod_2026-06-05.json / KR_eod_<sha>_20260604.json 둘 다 매칭.
+    """
+    m = _EOD_DATE_RE.search(name or "")
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else None
+
+
+def eod_series(verdict_dir: Path) -> list[dict[str, Any]]:
+    """모든 eod 리포트를 거래일별로 묶어(같은 날 중복은 최신 mtime) 적중률 시계열 산출.
+
+    스캐너의 실측 성과 추이 = 채택 후보 적중률 vs universe 기회율(베이스라인 초과 여부)을
+    날짜순으로. 페이퍼 매매 P&L 곡선이 셰이크아웃 전 비어 있는 동안 이게 '성과 그래프'.
+    read-only passthrough(재계산 금지).
+    """
+    try:
+        files = [p for p in verdict_dir.glob("*.json") if "eod" in p.name and p.is_file()]
+    except OSError:
+        return []
+    by_date: dict[str, tuple[float, Path]] = {}
+    for p in files:
+        date = _eod_date_from_name(p.name)
+        if date is None:
+            continue
+        try:
+            mt = p.stat().st_mtime
+        except OSError:
+            continue
+        prev = by_date.get(date)
+        if prev is None or mt > prev[0]:
+            by_date[date] = (mt, p)
+    series: list[dict[str, Any]] = []
+    for date in sorted(by_date):
+        _, p = by_date[date]
+        try:
+            with p.open(encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        series.append({
+            "date": date,
+            "accepted_hit_rate": _float_or_none(d.get("accepted_hit_rate")),
+            "universe_opportunity_rate": _float_or_none(d.get("universe_opportunity_rate")),
+            "rejected_missed_rate": _float_or_none(d.get("rejected_missed_rate")),
+            "total_rejects": _int_or_none(d.get("total_rejects")),
+            "missed_rejects": _int_or_none(d.get("missed_rejects")),
+        })
+    return series
 
 
 def shape_over_filter(report: dict[str, Any], source_file: str | None) -> dict[str, Any]:
@@ -343,6 +427,7 @@ def shape_over_filter(report: dict[str, Any], source_file: str | None) -> dict[s
     return {
         "label": report.get("label"),
         "source_file": source_file,
+        "report_date": _eod_date_from_name(source_file or ""),
         "total_rejects": _int_or_none(report.get("total_rejects")),
         "missed_rejects": _int_or_none(report.get("missed_rejects")),
         "good_rejects": _int_or_none(report.get("good_rejects")),
@@ -436,19 +521,27 @@ class ShadowReader:
         report, name = _latest_report(self._verdict_dir, "tag_verdict")
         return shape_tag_verdict(report, name) if report is not None else None
 
+    def performance_series(self) -> list[dict[str, Any]]:
+        """일별 스캐너 성과 시계열(채택 적중률 vs universe 기회율) — 성과 그래프 소스."""
+        return eod_series(self._verdict_dir)
+
     def state(self) -> dict[str, Any]:
         """대시보드 `/api/shadow` 엔벨로프 — 항상 정직(offline 섹션은 None/빈 표시)."""
         ledger = self.ledger()
         over = self.over_filter()
         tags = self.tag_verdict()
+        series = self.performance_series()
         return {
             "schema_version": SHADOW_DASHBOARD_SCHEMA,
             "ledger": ledger,
             "over_filter": over,
             "tag_verdict": tags,
+            "performance_series": series,
+            "cost_model": cost_model_block(),
             "data_status": {
                 "ledger": "live" if ledger["has_data"] else "offline",
                 "over_filter": "live" if over is not None else "offline",
                 "tag_verdict": "live" if tags is not None else "offline",
+                "performance_series": "live" if series else "offline",
             },
         }

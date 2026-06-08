@@ -35,6 +35,8 @@ shared/events/*.jsonl
 shared/reject_records/*.jsonl
 shared/verdict_reports/*.json
 shared/improvement/*.json
+# 대시보드 런타임 캐시(ticker 한글명 등) — 커밋 대상 아님
+shared/dashboard_cache/
 # run_mode (5D) nests runtime state under <root>/<mode>/ (e.g. shared/state/paper/);
 # match the partition subdirs + their mode sentinel so live state is never committed.
 shared/state/**/*.json

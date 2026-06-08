@@ -40,7 +40,7 @@
     nav button.active { color:var(--txt); border-bottom-color:var(--blue); }
     nav .tag { display:inline-block; min-width:16px; padding:0 5px; margin-left:6px; border-radius:8px;
                font-size:10px; line-height:15px; background:var(--red); color:#fff; }
-    main { padding:18px 20px; display:grid; gap:18px; }
+    main { padding:18px 20px; display:grid; gap:18px; max-width:1680px; margin:0 auto; width:100%; }
     .tab { display:none; gap:18px; }
     .tab.active { display:grid; }
     section { background:var(--panel); border:1px solid var(--line); border-radius:8px; }
@@ -62,6 +62,7 @@
     th,td { text-align:left; padding:6px 9px; border-bottom:1px solid var(--line); white-space:nowrap; vertical-align:top; }
     th { color:var(--muted); font-weight:600; position:sticky; top:0; background:var(--panel); z-index:1; }
     td.num,th.num { text-align:right; font-family:ui-monospace,Menlo,monospace; }
+    td.tdwrap { white-space:normal; min-width:150px; max-width:340px; }
     .empty { color:var(--muted); padding:10px 0; }
     .scrollwrap { max-height:420px; overflow:auto; }
     /* alert cards */
@@ -141,48 +142,97 @@
     <button id="refreshBtn" class="ctrl">🔄 새로고침</button>
   </header>
   <nav id="tabnav">
-    <button data-tab="stock" class="active">📈 주식봇</button>
-    <button data-tab="shadow">📊 주식봇 섀도우/성과</button>
+    <button data-tab="stock" class="active">📈 스톡봇 매매현황</button>
+    <button data-tab="stockCore">🩺 스톡봇 핵심 진단<span id="stockCoreTag" class="tag" style="display:none">0</span></button>
+    <button data-tab="stockDetail">🔬 스톡봇 자세한 진단</button>
     <button data-tab="cryptoTrade">₿ 크립토 매매현황</button>
     <button data-tab="cryptoCore">🩺 크립토 핵심 진단<span id="coreTag" class="tag" style="display:none">0</span></button>
     <button data-tab="cryptoDetail">🔬 크립토 자세한 진단</button>
   </nav>
   <main>
-    <!-- ============== STOCK ============== -->
+    <!-- ============== STOCK · 매매현황 (P&L 최상단·성과·후보·루프) ============== -->
     <div id="stock" class="tab active">
-      <section><h2>📈 주식봇 — System Status</h2><div class="body"><div id="stStatus" class="sysrow"></div></div></section>
-      <section><h2>주식봇 — Risk Alerts</h2><div class="body"><div id="stAlerts"></div></div></section>
-      <section><h2>주식봇 — Active Positions</h2><div class="body"><div id="stPositions"></div></div></section>
-      <section><h2>주식봇 — Watchlist</h2><div class="body"><div id="stWatch"></div></div></section>
-      <section><h2>주식봇 — Orders</h2><div class="body"><div id="stOrders"></div></div></section>
-      <section><h2>주식봇 — Recent Events</h2><div class="body"><div id="stEvents"></div></div></section>
+      <!-- 페이퍼 매매 손익 (최상단 — 대표님 지시) -->
+      <section>
+        <h2>💰 페이퍼 매매 손익 — net-of-cost <span class="hint muted">셰이크아웃(월) 점화 후 활성</span></h2>
+        <div class="body"><div id="shLedgerStatus" class="offline-note"></div><div id="shKpis" class="kpis"></div>
+          <div id="shByAction" style="margin-top:12px"></div>
+          <div id="shClosed" style="margin-top:12px"></div>
+          <div id="shOpen" style="margin-top:12px"></div></div>
+      </section>
+      <!-- 성과 요약 + 추이 (pre-go-live 핵심 성과) -->
+      <section>
+        <h2>📈 스톡봇 성과 — 실측 <span class="hint muted" id="spQualMeta">채택 픽 적중률 vs 시장 기회율 (페이퍼 점화 전 핵심 지표)</span></h2>
+        <div class="body">
+          <div id="spQualKpis" class="kpis"></div>
+          <div class="chart-wrap" style="height:240px;margin-top:14px"><canvas id="spTrendChart"></canvas></div>
+          <div id="spTrendEmpty"></div>
+        </div>
+      </section>
+      <!-- 오늘의 관찰 후보 -->
+      <section>
+        <h2>👁️ 오늘의 관찰 후보 <span class="hint muted" id="scCandMeta"></span></h2>
+        <div class="body">
+          <div id="scStatusLine" class="muted" style="margin-bottom:8px"></div>
+          <div id="scTypeDist" style="margin-bottom:10px"></div>
+          <div id="scCandidates"></div>
+        </div>
+      </section>
+      <!-- 트레이딩 루프 실시간 (dormant) -->
+      <section>
+        <h2>📡 트레이딩 루프 실시간 (Phase 5) <span class="hint muted">셰이크아웃(월) 점화 후 활성</span></h2>
+        <div class="body">
+          <div id="stStatus" class="sysrow"></div>
+          <div id="stAlerts" style="margin-top:10px"></div>
+          <div id="stPositions" style="margin-top:10px"></div>
+          <div id="stWatch" style="margin-top:10px"></div>
+          <div id="stOrders" style="margin-top:10px"></div>
+          <div id="stEvents" style="margin-top:10px"></div>
+        </div>
+      </section>
     </div>
 
-    <!-- ============== STOCK · 섀도우/성과 ============== -->
-    <div id="shadow" class="tab">
+    <!-- ============== STOCK · 핵심 진단 (지금 정상인가 한눈에) ============== -->
+    <div id="stockCore" class="tab">
       <section>
-        <h2>📊 섀도우 원장 — 손익 요약 <span class="hint muted">페이퍼 체결 net-of-cost</span></h2>
-        <div class="body"><div id="shLedgerStatus" class="offline-note"></div><div id="shKpis" class="kpis"></div></div>
+        <h2>🟢 스톡봇 상태 · 안전 <span class="hint muted">스캐너 라이브 · 데이터 품질 · 트레이딩 게이트 — 지금 정상인가</span></h2>
+        <div class="body">
+          <div id="spSafety" class="kpis"></div>
+          <div id="spProvenance" class="metastrip" style="margin-top:12px"></div>
+        </div>
+      </section>
+      <div class="grid2">
+        <section>
+          <h2>⚙️ 과필터 건강 — 차단이 기회를 버리나 <span class="hint muted" id="shOfMeta"></span></h2>
+          <div class="body"><div id="shOverFilter"></div></div>
+        </section>
+        <section>
+          <h2>💵 비용모델 — net-of-cost 정직성</h2>
+          <div class="body"><div id="spCostModel"></div></div>
+        </section>
+      </div>
+      <section>
+        <h2>🧬 시그널 인벤토리 — 측정 후 가중 상태 <span class="hint muted">family score=0인 이유: 발화는 하되 forward 측정 전까지 미가중</span></h2>
+        <div class="body"><div id="spSignalInv"></div></div>
+      </section>
+    </div>
+
+    <!-- ============== STOCK · 자세한 진단 (forward 측정 상세) ============== -->
+    <div id="stockDetail" class="tab">
+      <section>
+        <h2>⚙️ 게이트별 기회비용 <span class="hint muted">차단 종목의 forward 판정 — 놓침(red)≈정당(green)이면 과필터</span></h2>
+        <div class="body">
+          <div class="chart-wrap" style="height:240px"><canvas id="shGateChart"></canvas></div>
+          <div id="shGates" style="margin-top:10px"></div>
+        </div>
       </section>
       <section>
-        <h2>섀도우 원장 — 진입 액션별 성과 <span class="hint muted">signal = entry action</span></h2>
-        <div class="body"><div id="shByAction"></div></div>
+        <h2>🎯 시그널 forward 성과 (lift) <span class="hint muted" id="shTagMeta"></span></h2>
+        <div class="body"><div class="chart-wrap" style="height:300px"><canvas id="shTagChart"></canvas></div><div id="shTags" style="margin-top:12px"></div></div>
       </section>
       <section>
-        <h2>섀도우 원장 — 청산 완료 트레이드 <span class="hint muted">FIFO 페어링 · 최신순</span></h2>
-        <div class="body"><div id="shClosed"></div></div>
-      </section>
-      <section>
-        <h2>섀도우 원장 — 미청산 포지션 <span class="hint muted">매칭 매도 없는 매수 leg</span></h2>
-        <div class="body"><div id="shOpen"></div></div>
-      </section>
-      <section>
-        <h2>🔬 과필터 측정 — reject_tracker forward <span class="hint muted" id="shOfMeta"></span></h2>
-        <div class="body"><div id="shOverFilter"></div><div id="shGates"></div></div>
-      </section>
-      <section>
-        <h2>🧬 태그 forward edge (lift) <span class="hint muted" id="shTagMeta"></span></h2>
-        <div class="body"><div id="shTags"></div></div>
+        <h2>🔭 활성화 게이트 빈도 <span class="hint muted">candidate ≠ 매수신호 — 이 게이트들이 확인돼야 감시·진입</span></h2>
+        <div class="body"><div id="scActivation"></div></div>
       </section>
     </div>
 
@@ -352,7 +402,7 @@
       if (!rows || rows.length === 0) return '<div class="empty">데이터 없음</div>';
       const head = "<tr>" + cols.map(c => `<th class="${c.num?'num':''}">${c.label}</th>`).join("") + "</tr>";
       const body = rows.map(row => "<tr>" + cols.map(c =>
-        `<td class="${c.num?'num':''}">${c.render ? c.render(row[c.key], row) : esc(fmt(row[c.key]))}</td>`).join("") + "</tr>").join("");
+        `<td class="${c.num?'num':''}${c.cls?' '+c.cls:''}">${c.render ? c.render(row[c.key], row) : esc(fmt(row[c.key]))}</td>`).join("") + "</tr>").join("");
       const t = `<table>${head}${body}</table>`;
       return scroll ? `<div class="scrollwrap">${t}</div>` : t;
     }
@@ -497,6 +547,17 @@
         $(btn.dataset.tab).classList.add("active");
         if (latestCrypto) { renderPnlChart(latestCrypto); renderGrowth(latestCrypto); }  // charts need visible canvas to size
         if (btn.dataset.tab === "cryptoTrade") renderEntryChart();
+        // 숨김 탭에서 0-size로 만들어진 차트는 보이게 돼도 update()만으론 캔버스 크기를 다시 측정 안 해
+        // 막대가 0높이로 남는다. render로 데이터를 채운 뒤, 캔버스가 실제 높이를 가질 때까지 resize()를
+        // 재시도한다(헤드리스/지연 레이아웃에도 강건 — 타이밍 추정 대신 조건 충족까지 폴링). 실버그 수정.
+        const t = btn.dataset.tab;
+        if (t === "stock" && latestShadow) renderPerfTrend(latestShadow.performance_series || []);
+        if (t === "stockDetail" && latestShadow) {
+          if (latestShadow.tag_verdict) renderTagLift(latestShadow.tag_verdict.per_tag);
+          if (latestShadow.over_filter) renderGateChart(latestShadow.over_filter.per_gate);
+        }
+        const stockIds = ({ stock: ["spTrendChart"], stockDetail: ["shGateChart", "shTagChart"] })[t];
+        if (stockIds) fixChartSizes(stockIds);
       });
     });
 
@@ -1118,9 +1179,216 @@
     }
 
     // ════════ STOCK ════════
+    // ── 주식봇/섀도우 차트 (Chart.js, 크립토와 동일 엔진) ──
+    let perfChart = null, gateChart = null, tagChart = null;
+    let latestScan = null, latestShadow = null;  // 탭 전환 시 차트 재렌더용(보이는 캔버스 필요)
+    const CH_GRID = "rgba(139,148,158,0.10)", CH_TICK = "#8b949e";
+    const CH_GREEN = "rgba(63,185,80,0.85)", CH_RED = "rgba(248,81,73,0.85)";
+    const CH_BLUE = "rgba(88,166,255,0.85)", CH_AMBER = "rgba(242,204,96,0.85)";
+    const CH_PALETTE = ["#3fb950","#58a6ff","#f2cc60","#bc8cff","#f85149","#39c5cf","#db61a2","#a371f7"];
+    const chartOk = () => typeof Chart !== "undefined";
+    function upsertChart(ref, el, cfg) {  // 인스턴스 재사용(update) or 신규 — 크립토 패턴
+      if (ref && ref.canvas === el) { ref.data = cfg.data; ref.options = cfg.options; ref.update(); return ref; }
+      if (ref) ref.destroy();
+      return new Chart(el, cfg);
+    }
+    // 숨김 탭에서 생성된 차트가 보이게 됐을 때 캔버스 높이가 0으로 남는 문제를 해결: 캔버스가 실제 높이를
+    // 가질 때까지 resize()를 폴링(50ms×최대 20=1s). animation:false라 정확한 크기면 즉시 최종 렌더.
+    function fixChartSizes(ids, tries) {
+      if (typeof Chart === "undefined") return;
+      tries = tries || 0;
+      let pending = false;
+      Object.values(Chart.instances).forEach(c => {
+        if (c.canvas && ids.includes(c.canvas.id)) { c.resize(); if (c.canvas.clientHeight === 0) pending = true; }
+      });
+      if (pending && tries < 20) setTimeout(() => fixChartSizes(ids, tries + 1), 50);
+    }
+    const axTick = { color: CH_TICK, maxRotation: 0 };
+
+    // 성과 추이 = 채택 후보 적중률 vs universe 기회율(베이스라인). 페이퍼 P&L 곡선이 셰이크아웃
+    // 전 비어있는 동안 이게 스캐너의 실측 '성과 그래프'(채택 적중률이 베이스라인 위면 엣지 있음).
+    function renderPerfTrend(series) {
+      const el = $("spTrendChart"); if (!el || !chartOk()) return;
+      const rows = (series || []).filter(r => r.accepted_hit_rate != null || r.universe_opportunity_rate != null);
+      if (!rows.length) {
+        if (perfChart) { perfChart.destroy(); perfChart = null; }
+        $("spTrendEmpty").innerHTML = '<div class="empty">성과 데이터 누적 중 — verdict runner 일별 누적 후 표시(현재 측정값 부족)</div>';
+        return;
+      }
+      $("spTrendEmpty").innerHTML = "";
+      perfChart = upsertChart(perfChart, el, {
+        type: "line",
+        data: { labels: rows.map(r => (r.date || "").slice(5)), datasets: [
+          { label: "채택 후보 적중률", data: rows.map(r => r.accepted_hit_rate == null ? null : r.accepted_hit_rate * 100),
+            borderColor: "#3fb950", backgroundColor: "rgba(63,185,80,0.12)", fill: true, tension: 0.3, pointRadius: 4, pointHoverRadius: 6, spanGaps: true },
+          { label: "universe 기회율 (베이스라인)", data: rows.map(r => r.universe_opportunity_rate == null ? null : r.universe_opportunity_rate * 100),
+            borderColor: "#8b949e", borderDash: [5, 4], fill: false, tension: 0.3, pointRadius: 3, spanGaps: true },
+        ] },
+        options: { animation: false, responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: CH_TICK, boxWidth: 12, padding: 12 } },
+            tooltip: { callbacks: { label: x => ` ${x.dataset.label}: ${x.parsed.y == null ? "—" : x.parsed.y.toFixed(1) + "%"}` } } },
+          scales: { x: { ticks: axTick, grid: { display: false } },
+            y: { beginAtZero: true, ticks: { color: CH_TICK, callback: v => v + "%" }, grid: { color: CH_GRID } } } },
+      });
+    }
+    function renderGateChart(gates) {
+      const el = $("shGateChart"); if (!el || !chartOk()) return;
+      const rows = gates || [];
+      if (!rows.length) { if (gateChart) { gateChart.destroy(); gateChart = null; } return; }
+      // 게이트가 차단한 종목의 forward 판정: 놓침(red) vs 정당(green). 놓침≈정당이면 과필터 신호.
+      gateChart = upsertChart(gateChart, el, {
+        type: "bar",
+        data: { labels: rows.map(r => r.gate), datasets: [
+          { label: "놓침(missed)", data: rows.map(r => r.missed_count), backgroundColor: CH_RED, borderRadius: 4 },
+          { label: "정당(good)", data: rows.map(r => r.good_count), backgroundColor: CH_GREEN, borderRadius: 4 },
+        ] },
+        options: { animation: false, responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { color: CH_TICK, boxWidth: 12, padding: 10 } } },
+          scales: { x: { ticks: axTick, grid: { display: false } }, y: { beginAtZero: true, ticks: { color: CH_TICK }, grid: { color: CH_GRID } } } },
+      });
+    }
+    function renderTagLift(tags) {
+      const el = $("shTagChart"); if (!el || !chartOk()) return;
+      const rows = (tags || []).filter(t => t.lift != null).slice(0, 16);
+      if (!rows.length) { if (tagChart) { tagChart.destroy(); tagChart = null; } return; }
+      tagChart = upsertChart(tagChart, el, {
+        type: "bar",
+        data: { labels: rows.map(t => t.tag), datasets: [{ label: "lift", data: rows.map(t => t.lift),
+          backgroundColor: rows.map(t => t.lift >= 1 ? CH_GREEN : CH_RED), borderRadius: 4 }] },
+        options: { animation: false, indexAxis: "y", responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { display: false }, tooltip: { callbacks: { afterLabel: (x) => { const t = rows[x.dataIndex]; return `n=${t.n} hit=${t.hits}`; } } } },
+          scales: { x: { beginAtZero: true, ticks: { color: CH_TICK }, grid: { color: CH_GRID } },
+            y: { ticks: { color: CH_TICK, font: { size: 10 } }, grid: { display: false } } } },
+      });
+    }
+
+    // ── 주식봇 스캐너 상태 + 오늘의 후보 ──
+    const relAge = (min) => {
+      if (min == null) return "—";
+      if (min < 60) return Math.round(min) + "분";
+      if (min < 60 * 48) return (min / 60).toFixed(1) + "시간";
+      return (min / 1440).toFixed(1) + "일";
+    };
+    const freshClass = (f) => f === "fresh" ? "ok" : (f === "recent" ? "warn" : (f === "stale" ? "bad" : "muted"));
+    function levelStr(kl) {
+      if (!kl || typeof kl !== "object") return "—";
+      const e = Object.entries(kl).filter(([, v]) => v != null);
+      return e.length ? e.map(([k, v]) => `${esc(k.replace("prior_", ""))} ${esc(fmt(v))}`).join(" / ") : "—";
+    }
+    // ① 상태·안전 보드(P0): 스캐너 라이브/신선도·데이터 품질·트레이딩 게이트·provenance.
+    // 하트비트가 없으므로 "가동" 단언 대신 마지막 스캔 age+freshness라는 관측가능 사실만(liveness 날조 금지).
+    function paintSafety(scan, shadow, status) {
+      scan = scan || {}; shadow = shadow || {}; status = status || {};
+      const st = scan.status || {};
+      const of = shadow.over_filter || null, tv = shadow.tag_verdict || null;
+      const loopLive = !!status.loop_running;
+      const dq = String(st.data_quality || "").toLowerCase();
+      const dqClass = dq === "ok" ? "ok" : (dq ? "warn" : "muted");
+      const stale = st.stale_symbol_count || 0;
+      const killOn = loopLive && status.kill_switch_active;
+      $("spSafety").innerHTML = [
+        kpi("스캐너", st.last_scan_utc ? relAge(st.age_minutes) + " 전" : "스캔 없음",
+          freshClass(st.freshness),
+          st.last_scan_mode ? esc(st.last_scan_mode) + " · " + esc(st.trading_date || "") : "하트비트 없음 · age 기반"),
+        kpi("데이터 품질", esc(st.data_quality || "—"), dqClass,
+          [st.data_provider ? esc(st.data_provider) : "", stale ? "stale " + stale : ""].filter(Boolean).join(" · ") || "—"),
+        kpi("관찰 후보", fmt(st.candidate_count), "blue", st.top_score != null ? "top " + num(st.top_score, 1) : ""),
+        kpi("트레이딩 루프", loopLive ? "가동" : "휴면", loopLive ? "ok" : "muted",
+          loopLive ? "주문경로 활성" : "loop_running=false (점화 전 예상)"),
+        kpi("kill switch", loopLive ? (killOn ? "ON" : "off") : "—", killOn ? "bad" : (loopLive ? "ok" : "muted"),
+          loopLive ? esc(status.kill_switch_reason || "") : "루프 점화 후 표시"),
+        kpi("verdict 신선도", of && of.report_date ? esc(of.report_date) : "—", of ? "ok" : "muted",
+          tv ? "tag " + esc(tv.label || "") : "forward 측정 대기"),
+      ].join("");
+      // provenance: 어느 코드·런이 이 후보를 만들었나(추적성).
+      const parts = [];
+      if (st.git_sha) parts.push(`git <b class="mono">${esc(st.git_sha)}</b>`);
+      if (st.generator) parts.push(`gen ${esc(st.generator)}`);
+      if (st.run_id) parts.push(`run <span class="mono">${esc(st.run_id)}</span>`);
+      if (st.last_scan_utc) parts.push(`scan ${fmtTs(st.last_scan_utc)}`);
+      $("spProvenance").innerHTML = parts.length ? parts.map(p => `<span>${p}</span>`).join("") : '<span class="muted">provenance 없음</span>';
+      // 핵심진단 탭 배지: 관측가능한 안전 경보 수(스캔 stale·데이터 비정상·kill ON·과필터). 날조 없이 관측만.
+      const overFilterFlag = !!(of && of.rejected_missed_rate != null && of.universe_opportunity_rate != null
+        && of.rejected_missed_rate >= of.universe_opportunity_rate);
+      const warnCount = (st.freshness === "stale" ? 1 : 0) + (dq && dq !== "ok" ? 1 : 0)
+        + (killOn ? 1 : 0) + (overFilterFlag ? 1 : 0);
+      const tag = $("stockCoreTag");
+      if (tag) { if (warnCount) { tag.style.display = "inline-block"; tag.textContent = warnCount; } else tag.style.display = "none"; }
+    }
+
+    // ③ 스캐너 품질(pre-go-live 핵심 성과): 채택 적중률 vs universe 기회율 + 추이 차트.
+    function paintScannerQuality(scan, shadow) {
+      scan = scan || {}; shadow = shadow || {};
+      const of = shadow.over_filter || null;
+      renderPerfTrend(shadow.performance_series || []);
+      const acc = of ? of.accepted_hit_rate : null, univ = of ? of.universe_opportunity_rate : null;
+      const beat = (acc != null && univ != null) ? (acc - univ) * 100 : null;
+      const base = (of && of.baseline) || {};
+      const rm = of ? of.rejected_missed_rate : null;
+      $("spQualMeta").textContent = of ? `${of.label || ""}${of.report_date ? " · " + of.report_date : ""}` : "verdict 측정 대기";
+      $("spQualKpis").innerHTML = [
+        kpi("채택 픽 적중률", acc == null ? "—" : pct(acc * 100, 1),
+          beat != null ? (beat >= 0 ? "pos" : "neg") : "",
+          beat == null ? "스캐너 top-N 성공률" : `베이스라인 ${beat >= 0 ? "+" : ""}${num(beat, 1)}%p`),
+        kpi("universe 기회율", univ == null ? "—" : pct(univ * 100, 1), "muted", "전체 시장 기준선"),
+        kpi("거른-놓침율", rm == null ? "—" : pct(rm * 100, 1),
+          (rm != null && univ != null && rm >= univ) ? "neg" : "", "거른 종목이 기회였던 비율"),
+        kpi("채택 / universe", base.universe_size != null ? fmt(base.accepted_count) + " / " + fmt(base.universe_size) : "—",
+          "muted", base.accepted_hit_count != null ? `적중 ${base.accepted_hit_count}/${base.universe_hit_count}` : ""),
+      ].join("");
+    }
+
+    // ⑤b 시그널 인벤토리 — engine_votes 3버킷. family score=0인 이유를 운영자에게 설명.
+    function paintSignalInventory(scan) {
+      const inv = (scan && scan.signal_inventory) || {};
+      const fired = inv.fired || [], evalF = inv.evaluated_false || [], notImpl = inv.not_implemented || [];
+      const chips = (rows, klass) => rows.length
+        ? rows.map(r => `<span class="badge ${klass}">${esc(r.name)} <span class="muted">×${esc(fmt(r.count))}</span></span>`).join(" ")
+        : '<span class="muted">없음</span>';
+      $("spSignalInv").innerHTML =
+        '<div class="rq-hint muted" style="margin-bottom:8px">측정 후 가중 원칙: 신호는 발화해도 forward edge가 측정되기 전까지 family score(랭킹)에 미반영(=0). 아래는 오늘 후보 기준 집계.</div>'
+        + `<div class="subhead">🟢 발화 — 측정 대상 · 미가중 <span class="muted">${inv.fired_distinct || 0}종</span></div><div style="margin-bottom:8px">${chips(fired, "up")}</div>`
+        + '<div class="subhead">⚪ 평가됨 · 미발화 — 구현됨</div><div style="margin-bottom:8px">' + chips(evalF, "") + '</div>'
+        + '<div class="subhead">🚧 미구현 엔진</div><div>' + chips(notImpl, "down") + '</div>';
+    }
+
+    // ④ 오늘의 관찰 후보 — 3종 점수·타입·발화신호·레벨·활성화 게이트·risk_flags(candidate ≠ 매수신호).
+    function paintCandidates(s) {
+      s = s || {};
+      const st = s.status || {};
+      $("scStatusLine").innerHTML = st.last_scan_utc
+        ? `마지막 스캔 <b class="${freshClass(st.freshness)}">${relAge(st.age_minutes)} 전</b> · ${esc(st.last_scan_mode || "")} · ${esc(st.trading_date || "")} · <b>${fmt(st.candidate_count)}</b>종목 · data ${esc(st.data_quality || "—")}`
+        : '<span class="muted">스캔 데이터 없음</span>';
+      $("scCandMeta").textContent = st.expires_at ? `만료 ${fmtTs(st.expires_at)}` : "";
+      const td = s.type_distribution || [];
+      $("scTypeDist").innerHTML = td.length
+        ? '<div class="subhead">후보 타입 분포</div>' + td.map(r => `<span class="badge">${esc(r.type)} <span class="muted">×${esc(fmt(r.count))}</span></span>`).join(" ")
+        : "";
+      // 3종 점수는 pre-go-live엔 대개 동일(=context) → context를 메인으로, 단타/스윙은 다를 때만 작게.
+      $("scCandidates").innerHTML = table(s.candidates, [
+        { key:"rank",label:"#",num:true },
+        { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
+        { key:"context_score",label:"점수",num:true,render:(v,row)=>{
+            if (v==null) return "—";
+            const ex=[];
+            if (row.intraday_potential_score!=null && row.intraday_potential_score!==v) ex.push("단타 "+num(row.intraday_potential_score,1));
+            if (row.swing_context_score!=null && row.swing_context_score!==v) ex.push("스윙 "+num(row.swing_context_score,1));
+            return `<b>${num(v,1)}</b>`+(ex.length?` <span class="muted" style="font-size:10px">(${ex.join(" / ")})</span>`:"");
+          } },
+        { key:"candidate_types",label:"타입",cls:"tdwrap",render:v=>(v&&v.length)?v.map(t=>`<span class="badge">${esc(t)}</span>`).join(""):"—" },
+        { key:"signal_votes",label:"발화 신호",cls:"tdwrap",render:v=>(v&&v.length)?v.map(x=>`<span class="badge up">${esc(x)}</span>`).join(""):"—" },
+        { key:"key_levels",label:"주요 레벨",cls:"tdwrap",render:v=>`<span class="muted">${levelStr(v)}</span>` },
+        { key:"risk_flags",label:"리스크",cls:"tdwrap",render:v=>(v&&v.length)?v.map(x=>`<span class="badge down">${esc(x)}</span>`).join(""):'<span class="muted">—</span>' },
+      ], true);
+      const act = s.activation_summary || [];
+      $("scActivation").innerHTML = act.length
+        ? act.map(r => `<span class="badge">${esc(r.gate)} <span class="muted">×${esc(fmt(r.count))}</span></span>`).join(" ")
+        : '<div class="empty">활성화 게이트 데이터 없음</div>';
+    }
+
     // ── 주식봇 섀도우/성과 (페이퍼 원장 집계 + reject_tracker forward 측정) ──
     function paintShadow(s) {
       s = s || {};
+      latestShadow = s;
       const ds = s.data_status || {}, led = s.ledger || {}, sum = led.summary || {};
       // 원장 상태/오프라인 노트
       if (ds.ledger !== "live") {
@@ -1134,10 +1402,22 @@
         kpi("청산 트레이드", fmt(sum.closed_count)),
         kpi("승률", sum.win_rate==null?"—":pct(sum.win_rate*100,1), cls(sum.win_rate!=null?sum.win_rate-0.5:null)),
         kpi("순손익(KRW)", fmt(sum.total_net_pnl_krw), cls(sum.total_net_pnl_krw)),
-        kpi("평균 수익률", sum.avg_net_pnl_pct==null?"—":pct(sum.avg_net_pnl_pct,2), cls(sum.avg_net_pnl_pct)),
+        kpi("기대값/건", sum.expectancy_net_krw==null?"—":fmt(sum.expectancy_net_krw), cls(sum.expectancy_net_krw), "expectancy net"),
         kpi("Profit Factor", sum.profit_factor==null?"—":num(sum.profit_factor,2)),
         kpi("평균 보유(분)", sum.avg_holding_minutes==null?"—":num(sum.avg_holding_minutes,1)),
       ].join("");
+      // 비용모델(net-of-cost 적용 요율) — verdict·원장이 쓰는 단일 소스. gross 아님을 명시.
+      const cm = s.cost_model || {};
+      $("spCostModel").innerHTML =
+        '<div class="subhead">비용모델 — forward verdict 적용 요율 <span class="muted">과필터·tag lift이 쓰는 비용(gross 아님). 페이퍼 P&amp;L의 net_cash도 PaperBroker가 이 요율을 단일 소스로 파생(드리프트 불가)</span></div>'
+        + '<div class="kpistrip">' + [
+          `<div><div class="label">수수료(편도)</div><div class="v">${cm.commission_rate_pct==null?"—":num(cm.commission_rate_pct,3)+"%"}</div></div>`,
+          `<div><div class="label">증권거래세(매도)</div><div class="v">${cm.tax_rate_pct==null?"—":num(cm.tax_rate_pct,3)+"%"}</div></div>`,
+          `<div><div class="label">슬리피지(편도)</div><div class="v">${cm.slippage_bps==null?"—":num(cm.slippage_bps,1)+"bp"}</div></div>`,
+          `<div><div class="label">왕복(MARKET)</div><div class="v neg">${cm.round_trip_market_pct==null?"—":num(cm.round_trip_market_pct,3)+"%"}</div></div>`,
+          `<div><div class="label">왕복(LIMIT)</div><div class="v">${cm.round_trip_limit_pct==null?"—":num(cm.round_trip_limit_pct,3)+"%"}</div></div>`,
+        ].join("") + '</div>'
+        + '<div class="rq-hint muted">증권거래세 0.18%는 placeholder — 발효세율로 갱신 필요. gross 수익률에서 왕복비용을 빼야 net.</div>';
       $("shByAction").innerHTML = table(led.by_action, [
         { key:"entry_action",label:"action" },{ key:"n",label:"n",num:true },
         { key:"wins",label:"승",num:true },{ key:"losses",label:"패",num:true },
@@ -1165,8 +1445,9 @@
         $("shOfMeta").textContent = "";
         $("shOverFilter").innerHTML = '<div class="empty">verdict 리포트 없음 — verdict runner 미실행</div>';
         $("shGates").innerHTML = "";
+        if (gateChart) { gateChart.destroy(); gateChart = null; }
       } else {
-        $("shOfMeta").textContent = `${of.label||""} · ${of.source_file||""}`;
+        $("shOfMeta").textContent = `${of.label||""}${of.report_date?" · "+of.report_date:""}`;
         const rm = of.rejected_missed_rate, uo = of.universe_opportunity_rate;
         const overFlag = (rm!=null && uo!=null && rm >= uo);
         $("shOverFilter").innerHTML = `<div class="kpis">` + [
@@ -1184,23 +1465,37 @@
           { key:"good_count",label:"정당",num:true },
           { key:"recoverable_missed_per_100_admitted",label:"회복가능 놓침/100",num:true,render:v=>v==null?"—":num(v,1) },
         ]);
+        renderGateChart(of.per_gate);
       }
       // 태그 lift
       const tv = s.tag_verdict;
       if (!tv) {
         $("shTagMeta").textContent = "";
         $("shTags").innerHTML = '<div class="empty">tag_verdict 리포트 없음</div>';
+        if (tagChart) { tagChart.destroy(); tagChart = null; }
       } else {
         $("shTagMeta").textContent = `${tv.label||""} · 후보 ${tv.total_candidates} · 전체적중 ${tv.overall_hit_rate==null?"—":pct(tv.overall_hit_rate*100,1)}`;
-        $("shTags").innerHTML = table(tv.per_tag, [
-          { key:"tag",label:"tag" },{ key:"n",label:"n",num:true },{ key:"hits",label:"hits",num:true },
-          { key:"hit_rate",label:"적중율",num:true,render:v=>v==null?"—":pct(v*100,1) },
-          { key:"lift",label:"lift",num:true,render:v=>v==null?"—":`<span class="${v>=1?'pos':'neg'}">${num(v,2)}×</span>` },
-        ]);
+        const MIN_N = 20;  // 표본하한 — 미만이면 lift를 노이즈로 간주(원칙 G·과독 방지)
+        $("shTags").innerHTML =
+          '<div class="rq-hint muted" style="margin-bottom:6px">lift = 시그널 적중률 ÷ 전체 적중률(&gt;1 = 엣지 후보). ⚠️ 표본 n&lt;'+MIN_N+'은 노이즈 — 누적 후 판정(원칙 G).</div>'
+          + table(tv.per_tag, [
+            { key:"tag",label:"tag" },
+            { key:"n",label:"n",num:true,render:v=>(v!=null&&v<MIN_N)?`<span class="warn">${fmt(v)}</span>`:fmt(v) },
+            { key:"hits",label:"hits",num:true },
+            { key:"hit_rate",label:"적중율",num:true,render:v=>v==null?"—":pct(v*100,1) },
+            { key:"lift",label:"lift",num:true,render:(v,row)=>{ if(v==null) return "—"; const low=(row.n||0)<MIN_N; return `<span class="${low?'muted':(v>=1?'pos':'neg')}">${num(v,2)}×${low?' <span class="muted">(표본부족)</span>':''}</span>`; } },
+          ]);
+        renderTagLift(tv.per_tag);
       }
     }
 
     function paintStock(status, alerts, positions, watchlist, orders, events) {
+      // 셰이크아웃 전 트레이딩 루프는 미가동 → 빈 표 5개 대신 한 줄 정직 노트로 축약.
+      if (!status || !status.loop_running) {
+        $("stStatus").innerHTML = '<span class="muted">트레이딩 루프 미가동 — 셰이크아웃(월요일) 점화 시 포지션·주문·이벤트가 여기 표시됩니다.</span>';
+        ["stAlerts","stPositions","stWatch","stOrders","stEvents"].forEach(id => { $(id).innerHTML = ""; });
+        return;
+      }
       $("stStatus").innerHTML = [
         `kill_switch <b class="${status.kill_switch_active?'bad':'ok'}">${status.kill_switch_active?'ON':'off'}</b>`,
         `data <b class="${status.data_quality==='ok'?'ok':'warn'}">${esc(status.data_quality)}</b>`,
@@ -1250,24 +1545,25 @@
       paintCryptoDetail(crypto.analysis || {});
       if ($("cryptoTrade").classList.contains("active")) renderEntryChart();
 
-      // stock
-      try {
-        const [status, alerts, positions, watchlist, orders, events] = await Promise.all([
-          getJSON("/api/status"), getJSON("/api/alerts"), getJSON("/api/positions"),
-          getJSON("/api/watchlist"), getJSON("/api/orders"), getJSON("/api/events"),
-        ]);
-        paintStock(status, alerts, positions, watchlist, orders, events);
-        $("stockPill").className = "pill " + (status.loop_running ? "ok" : "bad");
-        $("stockPill").textContent = `stock ${status.loop_running?"가동":"정지"}`;
-      } catch (e) {
+      // 주식봇: 안전보드 → 스캐너 품질 → 시그널 → 후보 → 페이퍼 P&L → 트레이딩 루프(휴면).
+      // allSettled로 fetch — 한 엔드포인트만 실패해도 나머지 패널은 갱신(이전 2-블록 격리 복원, Codex MAJOR).
+      const stockPaths = ["/api/scan","/api/shadow","/api/status","/api/alerts","/api/positions","/api/watchlist","/api/orders","/api/events"];
+      const settled = await Promise.allSettled(stockPaths.map(getJSON));
+      const ok = settled.map(r => r.status === "fulfilled" ? r.value : null);
+      const [scan, shadow, status, alerts, positions, watchlist, orders, events] = ok;
+      const fails = settled.filter(r => r.status === "rejected").length;
+      if (scan !== null) latestScan = scan;
+      if (shadow !== null) latestShadow = shadow;
+      if (scan !== null || shadow !== null) { paintSafety(scan, shadow, status); paintScannerQuality(scan, shadow); }
+      if (shadow !== null) paintShadow(shadow);            // 게이트 기회비용 + 시그널 lift + 페이퍼 P&L + 비용모델
+      if (scan !== null) { paintSignalInventory(scan); paintCandidates(scan); }  // ⑤b 측정상태 + ④ 후보
+      if (status !== null) paintStock(status, alerts, positions, watchlist, orders, events);  // 트레이딩 루프(휴면)
+      const stt = (scan && scan.status) || {}, f = stt.freshness;
+      if (scan === null) {
         $("stockPill").className = "pill bad"; $("stockPill").textContent = "stock fetch err";
-      }
-
-      // stock shadow / performance (isolated: failure shouldn't blank other tabs)
-      try {
-        paintShadow(await getJSON("/api/shadow"));
-      } catch (e) {
-        $("shLedgerStatus").innerHTML = '<div class="empty">/api/shadow 응답 없음</div>';
+      } else {
+        $("stockPill").className = "pill " + (f === "fresh" ? "ok" : (f === "recent" ? "warn" : "bad"));
+        $("stockPill").textContent = (stt.last_scan_utc ? `stock · 스캔 ${relAge(stt.age_minutes)} 전` : "stock · 스캔 없음") + (fails ? ` · ${fails} err` : "");
       }
       $("lastUpdate").textContent = new Date().toLocaleTimeString();
     }
