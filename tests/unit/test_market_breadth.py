@@ -133,3 +133,13 @@ def test_params_validation():
 # per-candidate engine_vote — so there is deliberately no vote/enrich helper to test here. The
 # scan-level consumption (once per scan, never a candidate tag) is covered in
 # test_scan_orchestrator.py::test_market_breadth_is_scan_level_not_a_candidate_tag.
+
+
+def test_concentration_none_when_no_usable_caps():
+    # audit-2 #6: all caps non-finite -> concentration is UNMEASURABLE (None), never a fabricated 0.0.
+    members = _members(25, 5, caps=[math.nan] * 30)
+    snap = compute_market_breadth(members)
+    assert snap is not None
+    assert snap.top_n_concentration_pct is None
+    # with no concentration signal, the top-heavy override is skipped (health keys on A/D alone).
+    assert snap.health != "DETERIORATING"

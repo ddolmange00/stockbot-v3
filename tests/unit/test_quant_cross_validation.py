@@ -94,17 +94,21 @@ def test_cpcv_covers_uneven_blocks():
 
 def test_cpcv_purge_drops_overlapping_train_labels():
     # 12 samples, 4 blocks of 3: [0-2][3-5][6-8][9-11]. Split test = blocks 1,2 → test [3..8].
-    # train blocks 0,3 → raw [0,1,2,9,10,11]. With label_horizon=2, train index i is dropped iff
-    # its label span [i, i+2] touches a test index. i=2 → span [2,3,4] touches 3 → drop. i=1 →
-    # [1,2,3] touches 3 → drop. i=0 → [0,1,2] no test → keep. 9,10,11 are AFTER the test, spans
-    # [9..13] don't reach back into [3..8] → kept.
+    # train blocks 0,3 → raw [0,1,2,9,10,11]. With label_horizon=2 the purge is BIDIRECTIONAL: drop
+    # train i iff its label window [i, i+2] overlaps ANY test sample's label window [t, t+2].
+    #   i=1 → [1,3] overlaps test 3's [3,5] → drop.   i=2 → [2,4] overlaps test 3's [3,5] → drop.
+    #   i=9 → [9,11] overlaps test 8's label [8,10] (test 8's outcome uses data through 10) → drop.
+    #   i=10 → [10,12] overlaps test 8's [8,10] at 10 → drop.
+    #   i=0 → [0,2] overlaps no test label → keep.    i=11 → [11,13] overlaps no test label → keep.
+    # (The earlier one-directional purge kept 9,10 — a real leak: those rows share outcome data with
+    #  test sample 8's forward label, understating PBO. audit-2 P1.)
     sp_no = purged_cpcv_splits(12, n_blocks=4, k_test=2, label_horizon=0)
     sp_h2 = purged_cpcv_splits(12, n_blocks=4, k_test=2, label_horizon=2)
     target = [3, 4, 5, 6, 7, 8]
     train_no = next(tr for tr, te in sp_no if te == target)
     train_h2 = next(tr for tr, te in sp_h2 if te == target)
     assert train_no == [0, 1, 2, 9, 10, 11]
-    assert train_h2 == [0, 9, 10, 11]  # indices 1,2 purged (labels reach into the test block)
+    assert train_h2 == [0, 11]  # bidirectional: 1,2 AND 9,10 purged (label-window overlap both sides)
 
 
 def test_cpcv_embargo_drops_train_after_test_run():
@@ -163,3 +167,18 @@ def test_cpcv_test_sets_are_block_unions():
         else:
             raise AssertionError(f"test set {test} is not a clean block union")
     assert len(seen_test_block_sets) == math.comb(nb, k)
+
+
+def test_purge_is_bidirectional_no_label_window_overlap():
+    # audit-2 P1: purge must drop a train index whose label window [i, i+h] overlaps ANY test
+    # index's label window [t, t+h] in BOTH directions. The earlier one-directional form
+    # (i <= t <= i+h) missed t < i <= t+h (train sample inside a test forward window) = leakage.
+    h = 2
+    splits = purged_cpcv_splits(8, n_blocks=4, k_test=2, label_horizon=h)
+    for train, test in splits:
+        for i in train:
+            for t in test:
+                assert not (i <= t + h and t <= i + h), f"train {i} leaks vs test {t}"
+    # reproduced counterexample: test set {0,1,6,7} — the old one-directional purge kept train 2,3.
+    train, _ = next((tr, te) for tr, te in splits if te == [0, 1, 6, 7])
+    assert 2 not in train and 3 not in train

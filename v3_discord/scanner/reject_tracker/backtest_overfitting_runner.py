@@ -389,11 +389,14 @@ def purged_pbo_splits(
     therefore (1) split the ROWS into ``n_partitions`` contiguous CSCV blocks (so block sizes stay
     balanced regardless of how many names trade per day), then (2) PURGE/EMBARGO by SESSION:
 
-      - purge: drop a train row whose entry session is within ``forward_days - 1`` sessions BEFORE
-        (label-overlap) of any test row's session, OR inside any test row's own session span.
+      - purge: drop a train row whose label window [s, s+fd-1] OVERLAPS any test session's own
+        label window [ts, ts+fd-1] — the bidirectional condition ``s <= ts+(fd-1) and ts <= s+(fd-1)``.
+        This catches a train session BEFORE a test session (train label reaching into the test) AND
+        a train session AFTER a test session but inside the test's forward window (also leakage).
         ``forward_days - 1`` because a ``forward_days``-bar label occupies sessions [s, s+fd-1]
         inclusive — an index span of fd-1 (Codex MINOR off-by-one).
-      - embargo: drop train rows within ``embargo_sessions`` sessions AFTER the last test session.
+      - embargo: drop train rows within ``embargo_sessions`` sessions AFTER each maximal contiguous
+        run of test sessions (not only after the single latest test session).
 
     ``row_dates[i]`` = the entry_date (YYYYMMDD) of matrix row i, ascending. Returns explicit
     (train_idx, test_idx) row-index splits the purged PBO consumes. Pure (string/index math only).
@@ -432,15 +435,29 @@ def purged_pbo_splits(
         if not test_sessions:
             splits.append((sorted(train_idx_raw), sorted(test_idx)))
             continue
-        max_test_session = max(test_sessions)
+        # Embargo AFTER EACH maximal contiguous run of test sessions (not just after the global max
+        # test session), so train sessions sandwiched between scattered test runs are also gapped.
+        embargoed_sessions: set[int] = set()
+        if embargo_sessions > 0:
+            sorted_ts = sorted(test_sessions)
+            prev = sorted_ts[0]
+            for ses in sorted_ts[1:]:
+                if ses == prev + 1:
+                    prev = ses
+                    continue
+                embargoed_sessions.update(range(prev + 1, prev + 1 + embargo_sessions))
+                prev = ses
+            embargoed_sessions.update(range(prev + 1, prev + 1 + embargo_sessions))
         train_idx: list[int] = []
         for i in train_idx_raw:
             s = row_session[i]
-            # purge: train label [s, s+label_span] overlaps a test session, OR an embargo window
-            # after the last test session.
-            if any(ts - label_span <= s <= ts for ts in test_sessions):
+            # purge: train label window [s, s+label_span] OVERLAPS any test session's label window
+            # [ts, ts+label_span] -> bidirectional interval overlap (s <= ts+span AND ts <= s+span).
+            # The earlier one-directional form (ts-span <= s <= ts) missed a train session AFTER a
+            # test session but still inside that test session's forward label window = leakage.
+            if any((s <= ts + label_span) and (ts <= s + label_span) for ts in test_sessions):
                 continue
-            if embargo_sessions > 0 and max_test_session < s <= max_test_session + embargo_sessions:
+            if embargo_sessions > 0 and s in embargoed_sessions:
                 continue
             train_idx.append(i)
         splits.append((sorted(train_idx), sorted(test_idx)))

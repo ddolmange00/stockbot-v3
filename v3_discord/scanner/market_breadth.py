@@ -84,7 +84,7 @@ class MarketBreadthSnapshot:
     decline_count: int
     unchanged_count: int
     advance_decline_ratio: float
-    top_n_concentration_pct: float
+    top_n_concentration_pct: float | None  # None = no usable market caps (UNMEASURABLE, not 0.0)
     member_count: int
     health: BreadthHealth
     is_bullish: bool      # STRONG breadth
@@ -96,14 +96,20 @@ def _finite(x: float) -> bool:
 
 
 def _classify_health(
-    ad_ratio: float, concentration_pct: float, params: MarketBreadthParams
+    ad_ratio: float, concentration_pct: float | None, params: MarketBreadthParams
 ) -> BreadthHealth:
     """V2 _classify_health subset (A/D + concentration only; new-high/low dropped, honest).
 
     Top-heavy override first: high top-N concentration + sub-normal breadth = DETERIORATING
-    (a cap-weighted index that rises on a handful of mega-caps while most names lag).
+    (a cap-weighted index that rises on a handful of mega-caps while most names lag). When
+    ``concentration_pct`` is None (no usable market caps — UNMEASURABLE, not 0), the top-heavy
+    override is skipped (narrowness cannot be asserted without cap data) and health keys on A/D alone.
     """
-    if concentration_pct >= params.concentration_pct_max and ad_ratio < params.ad_normal:
+    if (
+        concentration_pct is not None
+        and concentration_pct >= params.concentration_pct_max
+        and ad_ratio < params.ad_normal
+    ):
         return "DETERIORATING"
     if ad_ratio >= params.ad_strong:
         return "STRONG"
@@ -120,8 +126,9 @@ def compute_market_breadth(
     """Universe snapshot → market breadth regime. None if too few usable members (honest).
 
     advance = close > open, decline = close < open, else unchanged (a clean per-bar fact). A/D
-    ratio = adv/dec (or adv if dec==0). Concentration = top-N market caps / total market cap x 100.
-    Non-finite open/close drop the member from A/D; non-finite/≤0 cap drops it from concentration.
+    ratio = adv/dec (or adv if dec==0). Concentration = top-N market caps / total market cap x 100,
+    or None when NO member has a usable cap (unmeasurable — never fabricated as 0.0). Non-finite
+    open/close drop the member from A/D; non-finite/≤0 cap drops it from concentration.
     """
     p = params or MarketBreadthParams()
     adv = dec = unc = 0
@@ -146,11 +153,13 @@ def compute_market_breadth(
         reverse=True,
     )
     total_cap = sum(caps)
-    if total_cap > 0 and caps:
+    if caps and total_cap > 0:
         top_cap = sum(caps[: p.top_n_concentration])
-        concentration_pct = top_cap / total_cap * 100.0
+        concentration_pct: float | None = top_cap / total_cap * 100.0
     else:
-        concentration_pct = 0.0
+        # No usable market caps → concentration is UNMEASURABLE. Returning 0.0 would fabricate a
+        # "perfectly broad" reading (and mask a cap-data outage); None is honest (Codex audit-2 #6).
+        concentration_pct = None
 
     health = _classify_health(ad_ratio, concentration_pct, p)
     return MarketBreadthSnapshot(
@@ -158,7 +167,7 @@ def compute_market_breadth(
         decline_count=dec,
         unchanged_count=unc,
         advance_decline_ratio=round(ad_ratio, 3),
-        top_n_concentration_pct=round(concentration_pct, 2),
+        top_n_concentration_pct=(round(concentration_pct, 2) if concentration_pct is not None else None),
         member_count=usable,
         health=health,
         is_bullish=health == "STRONG",

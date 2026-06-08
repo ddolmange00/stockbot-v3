@@ -738,3 +738,16 @@ def test_run_overfitting_analysis_default_unchanged_regression():
         "pbo", "purged_pbo", "rank_ic_per_date", "rank_icir", "rank_ic_mean", "caveat",
         "candidate_dates",
     }
+
+
+def test_purged_pbo_splits_purges_train_inside_test_label_window():
+    # audit-2 P1: 4 rows on 4 consecutive sessions, 2 partitions, forward_days=3 (label_span=2),
+    # embargo off. test block 0 = sessions {0,1}; train block 1 = sessions {2,3}. Train session 2's
+    # label [2,4] overlaps test session 1's label [1,3] -> leak. The old one-directional purge
+    # (ts-span <= s <= ts) kept sessions 2,3; the bidirectional purge drops them.
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import purged_pbo_splits
+
+    dates = ["20260101", "20260102", "20260103", "20260104"]
+    splits = purged_pbo_splits(dates, n_partitions=2, forward_days=3, embargo_sessions=0)
+    train, _test = next((tr, te) for tr, te in splits if te == [0, 1])
+    assert train == []  # both train sessions leak into a test label window -> fully purged

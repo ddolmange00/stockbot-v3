@@ -149,3 +149,16 @@ def test_throttle_monotonic_non_increasing():
 
 def test_throttle_non_finite_is_normal():
     assert drawdown_throttle(float("nan")) == ThrottleState(1.0, "normal")
+
+
+def test_returns_to_equity_include_start_prepends_origin():
+    # audit-2 #4: include_start prepends the 1.0 origin (length +1); default still drops it.
+    assert returns_to_equity([0.1, -0.05]) == pytest.approx([1.1, 1.045])
+    assert returns_to_equity([0.1, -0.05], include_start=True) == pytest.approx([1.0, 1.1, 1.045])
+
+
+def test_max_drawdown_counts_first_period_loss_with_include_start():
+    # audit-2 #4: a first-period LOSS must register as a drawdown from initial capital.
+    rets = [-0.10, 0.02]
+    assert max_drawdown(returns_to_equity(rets)) == pytest.approx(0.0)  # origin dropped -> invisible
+    assert max_drawdown(returns_to_equity(rets, include_start=True)) == pytest.approx(0.10)

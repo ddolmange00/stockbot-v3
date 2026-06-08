@@ -451,3 +451,34 @@ def test_heldout_mode_record_is_bias_controlled():
     assert rec.selection_mode == "held_out"
     assert rec.f2_caveat_applies is False
     assert "POOLED" not in rec.note
+
+
+def test_build_promotion_record_defaults_to_pooled():
+    # audit-2 #5: held_out must be EARNED -- a call WITHOUT selection_mode defaults to the
+    # conservative pooled (F2 caveat applies), never an unearned bias-controlled claim.
+    from v3_discord.scanner.reject_tracker.improvement_loop import (
+        ProbationThresholds,
+        build_promotion_record,
+    )
+    grid = propose_hypotheses(_tag_report([_sig("LEAD", 2.5)]))
+    rec = build_promotion_record(
+        "KR", grid, cohorts=[], cohort_reports=[], verdicts=[],
+        thresholds=ProbationThresholds(), forward_days=5, git_sha=None,
+    )
+    assert rec.selection_mode == "pooled"
+    assert rec.f2_caveat_applies is True
+
+
+def test_build_promotion_record_rejects_unknown_selection_mode():
+    # audit-2 #5: a typo'd mode must fail loud, not be silently treated as bias-controlled.
+    from v3_discord.scanner.reject_tracker.improvement_loop import (
+        ProbationThresholds,
+        build_promotion_record,
+    )
+    grid = propose_hypotheses(_tag_report([_sig("LEAD", 2.5)]))
+    with pytest.raises(ValueError):
+        build_promotion_record(
+            "KR", grid, cohorts=[], cohort_reports=[], verdicts=[],
+            thresholds=ProbationThresholds(), forward_days=5, git_sha=None,
+            selection_mode="heldout",
+        )

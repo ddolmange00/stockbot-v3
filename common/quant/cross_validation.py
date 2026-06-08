@@ -129,9 +129,12 @@ def purged_cpcv_splits(
     silently dropped). For every combination of ``k_test`` blocks chosen as the TEST set
     (C(n_blocks, k_test) splits), the TRAIN set is the remaining blocks' samples with:
 
-      - **purge**: drop any train index ``i`` whose forward label span ``[i, i + label_horizon]``
-        intersects ANY test index. ``label_horizon`` is the label's reach BEYOND its own bar (an
-        INCLUSIVE span of ``label_horizon`` extra indices), so a label occupying ``L`` bars
+      - **purge**: drop any train index ``i`` whose label window ``[i, i + label_horizon]``
+        OVERLAPS the label window ``[t, t + label_horizon]`` of ANY test index ``t`` — i.e. the
+        bidirectional condition ``i <= t + label_horizon and t <= i + label_horizon``. This removes
+        BOTH a test index inside the train forward window AND a train index inside a test forward
+        window (the latter is also leakage). ``label_horizon`` is the label's reach BEYOND its own
+        bar (an INCLUSIVE span of ``label_horizon`` extra indices), so a label occupying ``L`` bars
         ``[i, i+L-1]`` is passed as ``label_horizon = L - 1`` (NOT ``L`` — that would over-purge one
         index; Codex). ``label_horizon=0`` = a single-bar label → purge removes nothing beyond the
         natural block disjointness.
@@ -181,14 +184,17 @@ def purged_cpcv_splits(
             s, e = bounds[ib]
             train_raw.extend(range(s, e))
 
-        # Purge: drop train i whose label span [i, i+label_horizon] intersects any test index.
+        # Purge: drop train i whose label window [i, i+label_horizon] OVERLAPS any test sample's
+        # own label window [t, t+label_horizon]. Two windows [a, a+h] and [b, b+h] overlap iff
+        # a <= b+h AND b <= a+h (bidirectional interval overlap, LdP Ch.7). The earlier
+        # one-directional form (i <= t <= i+h) only caught a TEST index landing inside the TRAIN
+        # forward window; it MISSED t < i <= t+h (a train sample landing inside a TEST sample's
+        # forward label window), which is label leakage that understated PBO. label_horizon is
+        # small for V3 forward windows, so the O(|train|*|test|) scan is fine.
         if label_horizon > 0 and test_set:
             kept: list[int] = []
             for i in train_raw:
-                span_end = i + label_horizon  # inclusive
-                # overlap iff some test index t in [i, span_end]; since test_set is a set of indices,
-                # check the span range against it (label_horizon is small for V3 forward windows).
-                if any((i <= t <= span_end) for t in test_set):
+                if any((i <= t + label_horizon) and (t <= i + label_horizon) for t in test_set):
                     continue
                 kept.append(i)
             train_raw = kept

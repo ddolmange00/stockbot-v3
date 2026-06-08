@@ -210,15 +210,20 @@ def conditional_value_at_risk(
 # ── Drawdown ─────────────────────────────────────────────────────────────────────────
 
 
-def returns_to_equity(returns: Sequence[float], *, start: float = 1.0) -> list[float]:
+def returns_to_equity(
+    returns: Sequence[float], *, start: float = 1.0, include_start: bool = False
+) -> list[float]:
     """Compound a per-period return series into a cumulative equity curve (start default 1.0).
 
-    equity[t] = start · Π_{i<=t} (1 + return_i). Returns are signed fractions (0.01 = +1%). The output
-    has the SAME length as ``returns`` (no leading ``start`` point — element t is the equity AFTER
-    period t). Raises on a non-finite return or a return <= -1 (a -100%+ period would zero/flip the
-    curve — a caller bug, fail loud).
+    equity[t] = start · Π_{i<=t} (1 + return_i). Returns are signed fractions (0.01 = +1%). By default
+    the output has the SAME length as ``returns`` (no leading ``start`` point — element t is the equity
+    AFTER period t). With ``include_start=True`` the ``start`` origin is PREPENDED so the curve is
+    ``[start, eq_0, eq_1, …]`` (length ``len(returns)+1``) — pass this when feeding ``max_drawdown`` so
+    a FIRST-PERIOD loss is measured as a drawdown from the initial capital instead of silently becoming
+    the running peak. Raises on a non-finite return or a return <= -1 (a -100%+ period would zero/flip
+    the curve — a caller bug, fail loud).
     """
-    out: list[float] = []
+    out: list[float] = [float(start)] if include_start else []
     eq = float(start)
     for r in returns:
         if not _finite(r):

@@ -141,3 +141,15 @@ def test_schema_drift_all_unparseable_trips_systemic_failure():
     assert prov.get_broker_snapshot("005930") is None
     assert prov.had_systemic_failure is True
     assert prov.failure_summary == "1/1"
+
+
+def test_buy_side_uses_glob_yn_flag_over_keyword():
+    # audit-2 #3 upgrade: shnu_mbcr_glob_yn_N (full-probe verified) is authoritative for buy-side
+    # foreign detection -- a DOMESTIC-named buy broker flagged 'Y' must be is_foreign True (flag wins
+    # over the Korean-keyword fallback, which would say False for the domestic name).
+    book = _book(shnu_mbcr_name1="미래에셋증권", shnu_mbcr_glob_yn_1="Y", total_shnu_qty1="500")
+    prov = KisBrokerFlowProvider(_FakeClient({"output": book}))
+    snap = prov.get_broker_snapshot("005930")
+    assert snap is not None
+    buy = [m for m in snap.members if m.name == "미래에셋증권"]
+    assert buy and buy[0].is_foreign is True

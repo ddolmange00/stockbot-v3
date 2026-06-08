@@ -241,7 +241,9 @@ def run_backtest(
         # (a round trip cannot lose more than the stake), but guard defensively: returns_to_equity
         # raises on <= -100%, so clamp the (already bounded) fracs just above -1 before compounding.
         safe = [max(r, -0.999999) for r in net_fracs]
-        max_dd_pct = max_drawdown(returns_to_equity(safe)) * 100.0
+        # include_start=True seeds the curve with the 1.0 origin so a first-signal LOSS counts as a
+        # drawdown from initial capital (else returns_to_equity drops the origin and understates it).
+        max_dd_pct = max_drawdown(returns_to_equity(safe, include_start=True)) * 100.0
 
     return BacktestSummary(
         n=len(signals),

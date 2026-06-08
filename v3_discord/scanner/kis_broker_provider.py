@@ -5,18 +5,19 @@ quote stack (kis_quote_feed.build_quote_client). Per scout-passing symbol it fet
 거래원 회원사 snapshot and yields a ``BrokerMemberSnapshot`` so the funnel can attach the
 외국계 순매수 우위 soft tag (broker_flow.py).
 
-probe-verified response (paper read-only, rt_cd=0) — TR ``FHKST01010600``,
+probe-verified response (paper read-only, rt_cd=0, FULL 68-key dump) — TR ``FHKST01010600``,
 ``/uapi/domestic-stock/v1/quotations/inquire-member``:
   output = list-or-dict (single snapshot row). Values are STRINGS. Verified keys used here:
-    glob_ntby_qty           = 외국계 순매수 수량 (foreign net-buy).
-    glob_total_shnu_qty     = 외국계 총 매수 수량.
-    glob_total_seln_qty     = 외국계 총 매도 수량.
-    seln_mbcr_name1..5      = 매도 거래원명 (top-5 sell brokers).
-    seln_mbcr_glob_yn_1..5  = 매도 거래원 외국계 여부 (Y/N flag).
+    glob_ntby_qty                 = 외국계 순매수 수량 (foreign net-buy).
+    glob_total_shnu_qty           = 외국계 총 매수 수량.
+    glob_total_seln_qty           = 외국계 총 매도 수량.
+    {seln,shnu}_mbcr_name1..5      = 매도/매수 거래원명 (top-5 sell/buy brokers).
+    {seln,shnu}_mbcr_glob_yn_1..5  = 매도/매수 거래원 외국계 여부 (Y/N flag).
+    total_{seln,shnu}_qty1..5      = 거래원별 매도/매수 수량.
   We prefer the verified glob_* aggregates for the foreign net/buy/sell (the V2 thesis's exact
-  quantity), and use seln_mbcr_glob_yn_N (authoritative per-broker foreign flag) for the
-  foreign-broker count. Where a glob_yn flag is absent we fall back to V2's Korean-name keyword
-  detector (`_is_foreign_broker_name`, ported verbatim from V2 kis_api._FOREIGN_BROKER_KEYWORDS).
+  quantity), and use {seln,shnu}_mbcr_glob_yn_N (authoritative per-broker foreign flag, both sides)
+  for the foreign-broker count. Where a glob_yn flag is absent we fall back to V2's Korean-name
+  keyword detector (`_is_foreign_broker_name`, ported verbatim from V2 kis_api._FOREIGN_BROKER_KEYWORDS).
 
 Design (kis_order_book_provider 동형 — single-snapshot, no pagination):
   - market_div='J' (KRX). One ``query`` per symbol.
@@ -80,10 +81,11 @@ def _parse_snapshot(payload: dict) -> BrokerMemberSnapshot | None:
     """KIS inquire-member envelope → BrokerMemberSnapshot, or None if unusable.
 
     output is a single snapshot row (KIS may wrap it in a 1-element list). Parses the verified
-    glob_* aggregates (외국계 순매수/총매수/총매도) and the top-5 sell brokers (seln_mbcr_name +
-    glob_yn flag, with keyword fallback). Sell-side names carry the verified glob_yn; buy-side
-    foreign detection uses the keyword detector on shnu_mbcr_name (no verified buy glob_yn field).
-    Missing both members and glob aggregates → None (honest, no fabricated flow).
+    glob_* aggregates (외국계 순매수/총매수/총매도) and the top-5 buy AND sell brokers (mbcr_name +
+    per-broker total qty + glob_yn flag, with keyword fallback). Both sides carry the authoritative
+    glob_yn (seln_mbcr_glob_yn_N / shnu_mbcr_glob_yn_N, full-probe verified); the keyword detector
+    is used only when a flag is absent. Missing both members and glob aggregates → None (honest, no
+    fabricated flow).
     """
     rows = payload.get("output")
     book = rows[0] if isinstance(rows, list) and rows else rows
@@ -108,14 +110,16 @@ def _parse_snapshot(payload: dict) -> BrokerMemberSnapshot | None:
                     is_foreign=is_foreign,
                 )
             )
-        # 매수 거래원: verified buy glob_yn 필드 없음(probe 미확인) → 키워드 detector만(원칙 A).
+        # 매수 거래원: verified shnu_mbcr_glob_yn_N 플래그 우선, 부재 시 키워드 fallback (매도측과 대칭).
         bname = str(book.get(f"shnu_mbcr_name{i}") or "").strip()
         if bname:
+            bflag = _glob_yn(book.get(f"shnu_mbcr_glob_yn_{i}"))
+            b_is_foreign = bflag if bflag is not None else _is_foreign_broker_name(bname)
             members.append(
                 BrokerMember(
                     name=bname,
                     buy_qty=_to_float(book.get(f"total_shnu_qty{i}")) or 0.0,
-                    is_foreign=_is_foreign_broker_name(bname),
+                    is_foreign=b_is_foreign,
                 )
             )
 

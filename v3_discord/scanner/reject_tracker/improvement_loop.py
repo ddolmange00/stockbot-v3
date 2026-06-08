@@ -602,13 +602,22 @@ def build_promotion_record(
     *,
     forward_days: int,
     git_sha: str | None,
-    selection_mode: str = "held_out",
+    selection_mode: str = "pooled",
 ) -> PromotionRecord:
     """Assemble the promotion record from the adjudicated verdicts (honest small-T posture).
 
     ``selection_mode`` ("held_out" | "pooled") is PERSISTED so a consumer can tell a bias-controlled
     promotion from a pooled one (Codex F2): in pooled mode the F2 caveat applies and the note says so.
+    Defaults to the conservative ``"pooled"`` — ``"held_out"`` is a CLAIM of selection-bias control
+    that only a caller which actually held the propose window out of the measure data can truthfully
+    make (e.g. ``split_files_propose_measure`` after its disjointness check). It is never granted by
+    default (Codex audit-2 #5: an unearned "held_out" would mislabel a pooled promotion as bias-controlled).
     """
+    if selection_mode not in ("held_out", "pooled"):
+        # Fail loud: anything not exactly "pooled" would otherwise be treated as bias-controlled
+        # ("held_out") by the `pooled = selection_mode == "pooled"` test below — a typo must not
+        # silently claim selection-bias control (Codex audit-2 #5).
+        raise ValueError(f"selection_mode must be 'held_out' or 'pooled', got {selection_mode!r}")
     promoted = tuple(v for v in verdicts if v.promoted)
     not_promoted = tuple(v for v in verdicts if not v.promoted)
     # insufficient = we couldn't even run the multi-cohort test (fewer than min_cohorts cohorts), OR
@@ -676,9 +685,14 @@ def run_improvement_loop(
     label: str = "KR_improvement_loop",
     git_sha: str | None = None,
     fetch_fn=None,
-    selection_mode: str = "held_out",
+    selection_mode: str = "pooled",
 ) -> PromotionRecord:
     """Pure core: entries + tag_verdict report → promotion record (network only via ``fetch_fn``).
+
+    ``selection_mode`` defaults to the conservative ``"pooled"`` (F2 caveat applies). This core cannot
+    itself verify that the ``tag_report`` was built on data DISJOINT from ``entries``, so it never
+    claims ``"held_out"`` by default — a caller that genuinely held the propose window out (e.g.
+    ``split_files_propose_measure``) passes ``selection_mode="held_out"`` explicitly (Codex audit-2 #5).
 
     Steps: propose hypotheses from the tag report → split entries into independent cohorts → run the
     EXISTING ``run_overfitting_analysis`` per cohort over the SAME trial set → adjudicate multi-cohort
