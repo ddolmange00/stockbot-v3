@@ -8,8 +8,9 @@ cost model only inside ``v3_trader/execution/paper_broker.py`` (PaperBrokerParam
 side could not reach it (process isolation), so the forward verdict measured GROSS upside —
 optimistic. This module is the shared, pure primitive both sides use.
 
-KR cash market cost components (architecture matches PaperBroker; consolidating PaperBroker onto
-this model is a follow-up with Codex parity review):
+KR cash market cost components (PaperBroker now consolidated onto this model: its
+``PaperBrokerParams`` defaults derive field-for-field from ``DEFAULT_KR_COST``, so the two paths
+share one default rate source — Codex parity reviewed 2026-06-08):
   - commission: % of notional, charged BOTH sides (buy + sell).
   - 증권거래세 (securities transaction tax): % of notional, SELL side ONLY.
   - slippage: bps of price, adverse to the trade, per MARKET fill side. LIMIT fills take none.
@@ -31,7 +32,8 @@ def _finite_nonneg(x: float) -> bool:
 
 @dataclass(frozen=True)
 class KrCostModel:
-    """KR cash-equity transaction cost rates (defaults mirror PaperBroker — keep in sync).
+    """KR cash-equity transaction cost rates (single source — PaperBrokerParams derives its
+    defaults from this; tuning these defaults moves both the verdict and paper-fill paths).
 
     All three rates are non-negative finite. ``commission_rate_pct`` / ``tax_rate_pct`` are in
     PERCENT of notional; ``slippage_bps`` is in BASIS POINTS of price (1 bp = 0.01%).

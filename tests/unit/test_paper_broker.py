@@ -6,6 +6,7 @@ import math
 import pytest
 
 from common.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
+from common.quant.cost_model import DEFAULT_KR_COST
 from v3_trader.execution.paper_broker import (
     OrderType,
     PaperBroker,
@@ -140,6 +141,36 @@ def test_slippage_bps_configurable():
     broker = PaperBroker(PaperBrokerParams(slippage_bps=20.0, commission_rate_pct=0.0, tax_rate_pct=0.0))
     fill = broker.fill_entry(_decision())
     assert fill.fill_price == pytest.approx(70_000.0 * 1.002)  # 20 bps
+
+
+# --------------------------------------------------------------------------- #
+# single-source cost defaults (no silent drift vs forward-verdict net-of-cost)
+# --------------------------------------------------------------------------- #
+
+def test_default_params_derive_from_single_kr_cost_source():
+    # Locks the invariant: PaperBroker fill costs and the forward-verdict (DEFAULT_KR_COST)
+    # net-of-cost path share ONE default rate source. If someone reintroduces literals into
+    # PaperBrokerParams and they drift from DEFAULT_KR_COST, this fails.
+    p = PaperBrokerParams()
+    assert p.slippage_bps == DEFAULT_KR_COST.slippage_bps
+    assert p.commission_rate_pct == DEFAULT_KR_COST.commission_rate_pct
+    assert p.tax_rate_pct == DEFAULT_KR_COST.tax_rate_pct
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"slippage_bps": -1.0},
+        {"commission_rate_pct": -0.01},
+        {"tax_rate_pct": float("nan")},
+        {"slippage_bps": float("inf")},
+    ],
+)
+def test_injected_params_reject_garbage_rates(kwargs):
+    # env-tunable injection is preserved, but an injected nan/inf/negative rate must be rejected
+    # before it can corrupt a paper ledger net_cash (validation delegated to KrCostModel's contract).
+    with pytest.raises(ValueError):
+        PaperBrokerParams(**kwargs)
 
 
 # --------------------------------------------------------------------------- #

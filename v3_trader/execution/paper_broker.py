@@ -17,8 +17,13 @@ PAPER_COMMISSION_USD per-share + DAILY_LOSS_LIMIT_USD -- corrected to percentage
               a resting limit fills at its price or better; in paper we fill at the limit.
 
 Rates live in PaperBrokerParams (injected, env-tunable) -- NOT magic numbers baked into
-logic. The defaults are conservative placeholders to TUNE to your broker and to confirm
-against the current statutory 증권거래세율; they are not authoritative quoted rates.
+logic. Its DEFAULTS now derive from the single source common.quant.cost_model.DEFAULT_KR_COST,
+so the paper fill path and the v3_discord forward-verdict net-of-cost path (reject_tracker /
+tag_verdict / multi_horizon) cannot silently drift onto different cost assumptions. They are
+still conservative placeholders to TUNE to your broker and to confirm against the current
+statutory 증권거래세율 -- tune by editing KrCostModel's defaults (both paths move together) or
+by injecting an explicit PaperBrokerParams override here. They are not authoritative quoted
+rates.
 
 Tick-size (호가단위) rounding of fill prices is deliberately NOT applied here: the KR tick
 table is price-band dependent and has changed over time, so encoding it now would be
@@ -32,6 +37,7 @@ from enum import StrEnum
 from typing import Any
 
 from common.contracts.entry_decision_schema import EntryAction, EntryDecision
+from common.quant.cost_model import DEFAULT_KR_COST, KrCostModel
 from common.utils.logging import get_logger
 from common.utils.time_utils import utc_now_iso
 
@@ -54,9 +60,28 @@ class PaperBrokerError(ValueError):
 
 @dataclass(frozen=True)
 class PaperBrokerParams:
-    slippage_bps: float = 5.0            # adverse slippage on MARKET fills, bps of price
-    commission_rate_pct: float = 0.015   # both sides, % of notional -- TUNE to broker
-    tax_rate_pct: float = 0.18           # SELL only (증권거래세), % of notional -- CONFIRM rate
+    """KR cash-market fill cost rates for the paper broker.
+
+    Defaults derive field-for-field from the single source ``DEFAULT_KR_COST``
+    (``common.quant.cost_model``) -- same names, same units (commission/tax in % of notional,
+    slippage in bps of price) -- so the simulated-fill cost and the forward-verdict net-of-cost
+    can never drift apart on their default rates. Still injectable for env-tuning: pass an
+    explicit ``PaperBrokerParams(...)`` to ``PaperBroker`` to override any leg.
+    """
+
+    slippage_bps: float = DEFAULT_KR_COST.slippage_bps            # adverse slippage on MARKET fills, bps of price
+    commission_rate_pct: float = DEFAULT_KR_COST.commission_rate_pct  # both sides, % of notional -- TUNE to broker
+    tax_rate_pct: float = DEFAULT_KR_COST.tax_rate_pct            # SELL only (증권거래세), % of notional -- CONFIRM rate
+
+    def __post_init__(self) -> None:
+        # Reuse KrCostModel's finite/non-negative contract as the single source of the VALIDATION
+        # rule too (not just the default rates): it raises ValueError on nan/inf/negative. An
+        # injected env-tuned override must not slip a garbage rate into the paper ledger's net_cash.
+        KrCostModel(
+            commission_rate_pct=self.commission_rate_pct,
+            tax_rate_pct=self.tax_rate_pct,
+            slippage_bps=self.slippage_bps,
+        )
 
 
 @dataclass(frozen=True)
