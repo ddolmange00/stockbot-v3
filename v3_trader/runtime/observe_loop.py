@@ -384,6 +384,68 @@ def _load_candidates(settings: Settings) -> list[CandidateItem]:
     ]
 
 
+class CandidateReloader:
+    """Detect changes in shared/candidates and re-load them live (C1a forward full-reload).
+
+    The trader boots ONCE but scans refresh through the day — the INTRADAY scan runs 4x and each
+    run OVERWRITES the day's ``{MARKET}_{PROFILE}_{DATE}.json``. Without live reload the trader
+    trades the STALE boot snapshot for the whole session and never sees the newer scans (C1-minimal
+    only stops EXPIRED candidates from driving entries; it does not surface fresh ones). ``poll``
+    returns a freshly-loaded candidate list when the candidate files changed since the last poll,
+    else ``None`` (a cheap no-op — a handful of ``stat()`` calls).
+
+    The change signature is the sorted set of ``(name, mtime_ns)`` over ``*.json`` in the dir, so an
+    add / remove / overwrite all trigger a reload; ``_load_candidates`` re-filters by market +
+    trading date and is fail-soft on any read error. A transient read error yields ``[]`` (entries
+    PAUSE — fail-SAFE, never a wrong entry — and self-heal on the next good poll). Replacing the set
+    only affects NEW entries: managed positions are tracked independently of ``candidates`` and stay
+    managed even if their symbol drops out of the latest scan; the entry gate (already-managed /
+    working-order skip, MAX_POSITIONS, expiry-block) still bounds entries against the fresh set.
+
+    ``current()`` always returns the latest loaded set (re-loading only on a change), and the loaded
+    list is CACHED — so a supervised RESTART that re-enters ``run_order_loop`` recovers the latest
+    candidates from the cache instead of reverting to the boot snapshot (Codex safety MAJOR: keying
+    only off the signature, not the list, stranded the trader on stale boot candidates after a
+    restart until the next scan change).
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        load_fn: Callable[[Settings], list[CandidateItem]] = _load_candidates,
+    ) -> None:
+        self._settings = settings
+        self._dir = Path(settings.get("CANDIDATE_INPUT_DIR", "shared/candidates"))
+        self._load_fn = load_fn
+        self._signature: tuple[tuple[str, int], ...] | None = None
+        self._cache: list[CandidateItem] = []
+        self._loaded = False
+
+    def _current_signature(self) -> tuple[tuple[str, int], ...] | None:
+        try:
+            return tuple(sorted(
+                (p.name, p.stat().st_mtime_ns) for p in self._dir.glob("*.json")
+            ))
+        except OSError:
+            return None  # dir unreadable -> treat as "changed" so the next good read re-loads
+
+    def current(self) -> list[CandidateItem]:
+        """The current candidate set: re-load only when the files changed, else return the cache.
+
+        Cheap on the no-change path (a handful of ``stat()`` calls). The FIRST call loads (boot).
+        Always returns a list (never None) so callers can assign it directly — across a restart it
+        returns the cached latest, never reverting to a stale boot snapshot.
+        """
+        sig = self._current_signature()
+        if not self._loaded or sig != self._signature:
+            self._signature = sig
+            self._cache = self._load_fn(self._settings)
+            self._loaded = True
+            log.info("candidates_reloaded", extra={"count": len(self._cache)})
+        return self._cache
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="v3_trader read-only observe loop (b3-②, submits no orders)"

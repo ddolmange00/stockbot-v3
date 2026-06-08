@@ -92,7 +92,14 @@ UNKNOWN BUY가 exit 영구defer·UNKNOWN BUY 보유주식 naked미표면·manage
 재시작mid-partial·VWAP double-average=기존 paper한계로 분류(C3회귀 아님·fail-loud·prod order-inquiry가 fix, Codex동의).
 2554 passed·ruff clean·+9 테스트. 정직한 한계 코드 명시(paper working-order 조회無→재시작중 broker BUY잔여 게이트맹점=
 fail-loud, partial-cancel terminal 관측불가→완전체결까지 청산defer; attended 셰이크아웃선 도달불가, prod서 닫힘).
-**트레이더 잔여(현재 진행)**: C1 풀버전(역방향 trader→discord 실시간+풀 재로드, owner 설계, EXPIRED_SCAN 측정 포함)·
+**C1a 완료(2026-06-09)**=정방향 풀 재로드(trader-side, discord 무의존): 트레이더가 부팅 1회 후보 고정→종일 stale
+문제 해소. `CandidateReloader`(observe_loop, mtime 시그니처 변화 시 _load_candidates 재실행+최신 리스트 캐시·
+`current()` 항상 현재집합 반환) + run_order_loop이 매 틱 reloader로 후보 소싱(boot snapshot 미고정). 관리포지션
+독립(후보서 빠져도 유지)·진입게이트 불변(중복/MAX_POSITIONS/expiry-block)·[] 반환=진입 PAUSE(fail-safe). Codex
+/codex-safety MAJOR 1건 수정(restart 후 stale boot 후보 복귀=reloader 리스트 캐시로 해소). 2557 passed·+3 테스트.
+**C1 잔여(다음)**: C1b 역방향 이벤트 emit(trader→shared/events JSONL, EXPIRED_SCAN+forward edge 측정)·C1c discord
+소비(reader→Discord+메트릭). ⚠️대표님 결정=**양방향 제어** 채택 → C1b/C1c는 discord→trader 신호를 "안전방향만"
+게이팅(진입 veto·신규진입 일시정지·스톱 강화 허용 / 강제매수·매도·하드SL완화·물타기 구조적 차단) + /codex-safety 필수.
 역방향 flow·이벤트 모니터링·디스코드. 트레이더 미점화(NullIndicatorFeed 0주문).
 
 ## backlog 요약

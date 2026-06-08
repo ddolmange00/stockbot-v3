@@ -126,9 +126,9 @@ from v3_trader.risk.risk_engine import RiskEngine, RiskParams
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
 from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
 from v3_trader.runtime.observe_loop import (
+    CandidateReloader,
     EntryEvalRow,
     ObserveRuntime,
-    _load_candidates,
     build_observe_runtime,
 )
 from v3_trader.runtime.position_store import (
@@ -2349,6 +2349,7 @@ def run_order_loop(
     sleep_fn: Callable[[float], None] = time.sleep,
     now_fn: Callable[[], datetime] = utc_now,
     stale_protection: StaleProtectionParams | None = None,
+    candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -2409,15 +2410,26 @@ def run_order_loop(
             f"stop (synthetic stop re-armed). Verify against the broker."
         )
     reports: list[OrderTickReport] = []
+    # C1a forward full-reload: when a ``candidate_reloader`` is wired, the candidate set is sourced
+    # LIVE from it each tick (the INTRADAY scan refreshes the day's file 4x/day; without this the
+    # trader trades the boot snapshot all session). The reloader CACHES the latest loaded list and
+    # re-reads only on a file change, so it is cheap and — crucially — a supervised restart recovers
+    # the latest set from the cache instead of reverting to the boot ``candidates`` (Codex safety
+    # MAJOR). With no reloader (tests) the static ``candidates`` is used. Replacing the set only
+    # affects NEW entries (managed positions are independent); a transient load error yields [] which
+    # PAUSES entries — fail-safe, self-healing on the next good read.
+    active_candidates: Sequence[CandidateItem] = candidates
     n = 0
     while max_ticks is None or n < max_ticks:
+        if candidate_reloader is not None:
+            active_candidates = candidate_reloader()
         kill = read_active(kill_switch_path) if kill_switch_path is not None else False
         reports.append(
             order_tick(
                 runtime,
                 rt,
                 managed,
-                candidates=candidates,
+                candidates=active_candidates,
                 kill_switch_active=kill,
                 boot_blocked=boot.blocked_symbols,
                 quarantined=boot.quarantined,
@@ -2511,6 +2523,7 @@ def run_supervised_order_loop(
     build_runtime: Callable[[], OrderRuntime] | None = None,
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
     risk_params: RiskParams | None = None,
+    candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -2564,6 +2577,7 @@ def run_supervised_order_loop(
                 interval_sec=interval_sec,
                 sleep_fn=sleep_fn,
                 now_fn=now_fn,
+                candidate_reloader=candidate_reloader,
             )
         except OrderGateError as exc:
             log.critical("order_gate_closed", extra={"reason": str(exc)})
@@ -2670,9 +2684,14 @@ def main(argv: list[str] | None = None) -> None:
     # 포지션 수 hard 상한 → worst-case 노출/집중도 제한. (daily_loss_limit_pct는 _DAILY_LOSS_LIMIT_PCT
     # 와 결합돼 기본값 유지; 전체 RiskParams env-load는 별도 follow-up.)
     risk_params = RiskParams(max_positions=settings.get_int("MAX_POSITIONS", RiskParams().max_positions))
+    # C1a: source candidates LIVE from a reloader (cached, re-reads only on a scan-file change) so
+    # the supervised loop picks up intraday scan refreshes (4x/day) — and recovers the latest set
+    # from the cache across a restart — instead of trading the boot snapshot all session. The
+    # reloader's first current() does the boot load, so no separate boot snapshot is needed.
+    candidate_reloader = CandidateReloader(settings)
     report = run_supervised_order_loop(
         runtime,
-        candidates=_load_candidates(settings),
+        candidates=(),
         finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
         kill_switch_path=_resolve_kill_switch_path(settings),
         account_equity=args.account_equity,
@@ -2681,6 +2700,7 @@ def main(argv: list[str] | None = None) -> None:
         interval_sec=args.interval,
         indicators_factory=indicators_factory,
         risk_params=risk_params,
+        candidate_reloader=candidate_reloader.current,
     )
     log.info(
         "order_loop_supervisor_exit",

@@ -380,6 +380,60 @@ def test_run_order_loop_rereads_kill_switch_each_tick(tmp_path):
     assert "kill_switch_active" in reports[1].gate_decisions["000660"].reasons
 
 
+def test_run_order_loop_reloads_candidates_live(tmp_path):
+    """C1a: candidate_reloader sources the candidate set LIVE each tick (always returns the current
+    list), so a newly-scanned symbol becomes entry-eligible without a restart — the boot snapshot is
+    not frozen for the session."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    polls = {"n": 0}
+
+    def reloader():
+        polls["n"] += 1
+        return [_candidate("000660")] if polls["n"] >= 2 else []  # tick 1: empty, tick 2+: fresh
+
+    reports = run_order_loop(
+        runtime, rt, boot,
+        candidate_reloader=reloader,
+        max_ticks=2,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert "000660" not in reports[0].gate_decisions  # tick 1: no candidates yet
+    assert "000660" in reports[1].gate_decisions      # tick 2: reloaded -> now evaluated
+
+
+def test_run_order_loop_restart_recovers_latest_candidates(tmp_path):
+    """C1a (Codex safety MAJOR): a supervised restart re-enters run_order_loop with the boot
+    candidates, but the SHARED reloader caches the latest set — so the loop sources the latest
+    candidates, never reverting to a stale boot snapshot. Modeled here by re-running run_order_loop
+    (a restart) against the SAME reloader whose cache already advanced past the boot set."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+
+    from common.utils.env_loader import Settings
+    from v3_trader.runtime.observe_loop import CandidateReloader
+
+    cdir = tmp_path / "cands"
+    cdir.mkdir()
+    (cdir / "KR_PREMARKET_2026-05-29.json").write_text("{}")
+    settings = Settings({"CANDIDATE_INPUT_DIR": str(cdir)}, "test")
+    reloader = CandidateReloader(settings, load_fn=lambda _s: [_candidate("000660")])
+
+    # first run loads + caches the latest set
+    r1 = run_order_loop(
+        runtime, rt, boot, candidates=[], candidate_reloader=reloader.current,
+        max_ticks=1, sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert "000660" in r1[0].gate_decisions
+
+    # a RESTART re-enters with the empty boot candidates; the cached reloader still serves the latest
+    r2 = run_order_loop(
+        runtime, rt, boot, candidates=[], candidate_reloader=reloader.current,
+        max_ticks=1, sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert "000660" in r2[0].gate_decisions  # NOT reverted to the empty boot snapshot
+
+
 def test_run_loop_manages_boot_adopted_position(tmp_path):
     """A position re-adopted at boot flows into the loop's managed set and is dry-run-managed."""
     runtime, rt = _rt(

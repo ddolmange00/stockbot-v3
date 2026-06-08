@@ -232,3 +232,37 @@ def test_report_serializes(tmp_path):
     out = load_report(tmp_path, today=_TODAY).to_dict()
     assert out["accepted"][0]["market"] == "KR"
     assert "loaded_at_utc" in out
+
+
+def test_candidate_reloader_detects_change(tmp_path):
+    """C1a: CandidateReloader.current() loads once at boot, returns the CACHE while shared/candidates
+    is unchanged (cheap — a few stat() calls, no re-load), and re-loads when a scan file is ADDED or
+    OVERWRITTEN. The cache makes a supervised restart recover the latest set, never reverting to the
+    boot snapshot."""
+    import os
+
+    from common.utils.env_loader import Settings
+    from v3_trader.runtime.observe_loop import CandidateReloader
+
+    cdir = tmp_path / "cands"
+    cdir.mkdir()
+    (cdir / "KR_PREMARKET_2026-05-29.json").write_text("{}")
+    settings = Settings({"CANDIDATE_INPUT_DIR": str(cdir)}, "test")
+
+    calls: list[int] = []
+    reloader = CandidateReloader(settings, load_fn=lambda _s: (calls.append(1) or ["x"]))
+
+    assert reloader.current() == ["x"]  # first call = boot load
+    assert len(calls) == 1
+    assert reloader.current() == ["x"] and len(calls) == 1  # unchanged -> cache, NO re-load
+
+    # ADD a new scan file -> the signature changes by membership -> re-load
+    (cdir / "KR_INTRADAY_2026-05-29.json").write_text("{}")
+    assert reloader.current() == ["x"]
+    assert len(calls) == 2
+    assert reloader.current() == ["x"] and len(calls) == 2  # stable again -> cache
+
+    # OVERWRITE with a distinct mtime -> re-load again
+    os.utime(cdir / "KR_INTRADAY_2026-05-29.json", ns=(10**9, 10**9))
+    assert reloader.current() == ["x"]
+    assert len(calls) == 3
