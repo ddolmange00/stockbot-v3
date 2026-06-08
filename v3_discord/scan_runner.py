@@ -47,6 +47,7 @@ from v3_discord.scanner.kis_fundamentals import KisFundamentalsProvider
 from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
 from v3_discord.scanner.kis_order_book_provider import KisOrderBookProvider
 from v3_discord.scanner.kis_quote_feed import build_quote_client
+from v3_discord.scanner.kis_stock_status_provider import KisStockStatusProvider
 from v3_discord.scanner.krx_bar_provider import KrxBarProvider
 from v3_discord.scanner.krx_breadth_provider import KrxMarketBreadthProvider
 from v3_discord.scanner.krx_factor_provider import KrxFactorMomentumProvider
@@ -63,6 +64,7 @@ from v3_discord.scanner.scan_orchestrator import (
     DailyHistoryProvider,
     RejectSink,
     ScanReport,
+    StockStatusProvider,
     run_scan,
 )
 from v3_discord.scanner.scan_profile import (
@@ -334,6 +336,21 @@ def build_credit_provider(settings: Settings) -> CreditBalanceProvider | None:
     return KisCreditBalanceProvider(client)
 
 
+def build_status_provider(settings: Settings) -> StockStatusProvider | None:
+    """라이브 KIS 종목상태 HARD-filter provider(R1 — 全 라이브 profile, 거래정지/관리는 시점 무관 거래불가).
+
+    discord.env read-only KIS 키로 quote client 조립 → KisStockStatusProvider(scout 통과분에 inquire-price
+    status 1콜, 거래일 캐시·fail-soft=통과). 자격증명 부재 → None(omit, KisConfigError soft: 키 없으면
+    status 필터 미적용=레거시 동작이고 빈 스캔 만들지 않음). probe(inquire-price FHKST01010100, 2026-06-01
+    paper)로 상태 필드 라이브 검증 완료(원칙 A)."""
+    try:
+        client = build_quote_client(settings)
+    except KisConfigError:
+        log.warning("stock_status: KIS quote 키 부재 — 거래정지/관리 hard 필터 omit")
+        return None
+    return KisStockStatusProvider(client)
+
+
 def build_broker_provider(
     settings: Settings,
     *,
@@ -413,6 +430,7 @@ def run_scan_once(
     supply_provider: SupplyFlowProvider | None = None,
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
+    status_provider: StockStatusProvider | None = None,
     expected_bar_date: str | None = None,
     news_provider: NewsVelocityProvider | None = None,
     news_now: datetime | None = None,
@@ -460,6 +478,7 @@ def run_scan_once(
         supply_provider=supply_provider,
         short_provider=short_provider,
         daily_history_provider=daily_history_provider,
+        status_provider=status_provider,
         expected_bar_date=expected_bar_date,
         news_provider=news_provider,
         news_now=news_now,
@@ -730,6 +749,11 @@ def execute_live_scan(
         else None
     )
 
+    # R1 거래정지/관리/투자위험·경고/정리매매 HARD 필터: 거래불가는 시점 무관 객관사실이라 全 라이브
+    # profile에 적용(PREMARKET_DAILY/CLOSE_REVIEW/INTRADAY_HOT). scout 통과분에만 KIS inquire-price
+    # status 1콜. 키 부재→None→필터 omit(레거시 동작, 빈 스캔 안 만듦, 원칙 D dangling 회피).
+    status_provider = build_status_provider(settings)
+
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
         report = run_scan_once(
@@ -745,6 +769,7 @@ def execute_live_scan(
             expires_hours_from_open=expires,
             scan_profile=scan_profile,
             daily_history_provider=provider,
+            status_provider=status_provider,
             expected_bar_date=provider.latest_completed_date,
             news_provider=news_provider,
             news_now=news_now,
@@ -776,6 +801,7 @@ def execute_live_scan(
             now_iso=now_iso,
             reject_sink=None,
             daily_history_provider=provider,
+            status_provider=status_provider,
             expected_bar_date=provider.latest_completed_date,
             news_provider=news_provider,
             news_now=news_now,
@@ -868,6 +894,26 @@ def execute_live_scan(
                 "detail": (
                     "every credit-balance fetch errored (auth/endpoint outage) — "
                     "file has NO credit-balance-drop tags despite being labeled scanned"
+                ),
+            },
+        )
+    # ⚠️ HARD-FILTER honesty back-stop (Codex 안전감사 UNSAFE-1): status는 soft 태그가 아니라
+    # 거래불가 hard 필터다. 모든 status 조회가 실패/unusable(KIS 토큰·권한 장애 or schema drift)하면
+    # 필터가 silent fail-OPEN → 거래정지/관리 종목이 candidate 파일에 남아 트레이더 주문경로로 흘러간다.
+    # soft enrichment 실패보다 위험하므로 loud하게 표면화(파일 이미 쓰였으니 raise 안 함 — 운영자 즉시 인지).
+    if status_provider is not None and getattr(
+        status_provider, "had_systemic_failure", False
+    ):
+        log.error(
+            "stock_status_filter_systemic_failure",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": scan_profile,
+                "status_failures": status_provider.failure_summary,
+                "detail": (
+                    "every stock-status fetch failed/unusable (KIS auth/endpoint outage or schema "
+                    "drift) — HARD filter is OPEN: 거래정지/관리 종목이 후보에 남을 수 있음"
                 ),
             },
         )

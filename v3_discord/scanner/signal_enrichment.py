@@ -457,7 +457,7 @@ def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote |
     block 등급(상폐/횡령/감사거절/부도/거래정지) → DISCLOSURE_BLOCK_RISK, warn 등급(감자/유증) →
     DISCLOSURE_WARN_RISK. **현재는 soft 태그**(family_scores 비움 = 랭킹·activation 무영향): dart_disclosure가
     설계상 hard-filter 후보(거래불가 객관사실)이나, V3 측정-후-가중 규율상 scanner 단계 하드게이트는 forward
-    edge 측정 후 결정한다(stock_status가 이미 관리·정지 종목을 universe서 하드차단 = 최악 케이스 백스톱).
+    edge 측정 후 결정한다(거래정지/관리종목 자체는 KIS status hard 필터[R1: kis_stock_status_provider→STOCK_STATUS 게이트]가 scout 통과분서 별도 제외 = 측정불요 거래불가).
     트레이더/진입층이 이 태그를 소비해 차단 가능. 판정 없음/중립(부정공시 0) → None(omit, honest)."""
     if assessment is None:
         return None

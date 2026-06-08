@@ -75,6 +75,7 @@ from v3_discord.scanner.signal_enrichment import (
     enrich_supply_short,
 )
 from v3_discord.scanner.specialist_runner import run_all_specialists
+from v3_discord.scanner.stock_status import StockStatus
 from v3_discord.scanner.universe_filter import filter_universe
 
 log = get_logger(__name__)
@@ -118,6 +119,20 @@ class DailyHistoryProvider(Protocol):
         ...
 
 
+@runtime_checkable
+class StockStatusProvider(Protocol):
+    """종목 거래상태 HARD-filter seam (R1: 거래정지/관리/투자위험·경고/정리매매).
+
+    scout 통과 심볼에만 호출(rate-limit: KIS inquire-price 1콜/종목). 라이브 KisStockStatusProvider
+    (또는 fake/test)가 구현. 반환 StockStatus.tradeable=False = 거래불가 객관사실 → 후보서 HARD 제외
+    (원칙 D '쓰레기 거르기', 측정불요 — laggard 등 soft 음성신호와 다른 층위). None = 상태불명(KIS
+    실패/envelope 부재) → 차단하지 않음(고recall, 책임경계 A — 일시장애로 정상종목 안 막음).
+    """
+
+    def get_status(self, symbol: str) -> StockStatus | None:
+        ...
+
+
 @dataclass(frozen=True)
 class ScanReport:
     """스캔 1회 실행 요약(파일 생산 후)."""
@@ -152,6 +167,7 @@ def run_scan(
     supply_provider: SupplyFlowProvider | None = None,
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
+    status_provider: StockStatusProvider | None = None,
     expected_bar_date: str | None = None,
     news_provider: NewsVelocityProvider | None = None,
     news_now: datetime | None = None,
@@ -219,8 +235,27 @@ def run_scan(
     dirty = set(quality.stale_symbols)
     clean = {sym: bar for sym, bar in universe.items() if sym not in dirty}
 
-    scouts = run_scout(clean)
-    scout_symbols = {sc.symbol for sc in scouts}
+    scouts_all = run_scout(clean)
+    # scout_symbols = scout 점수 통과 전체(status 필터 前) — SCOUT_SCORE reject 귀속의 기준.
+    scout_symbols = {sc.symbol for sc in scouts_all}
+
+    # R1: 거래정지/관리/투자위험·경고/정리매매 HARD 필터. scout 통과분 전체에 KIS inquire-price
+    # status 1콜(~수십종목, rate-limit OK). tradeable=False(거래불가 객관사실)는 후보서 제외
+    # (원칙 D '쓰레기 거르기', 측정불요 — laggard 등 soft 음성과 다른 층위). status_provider 미주입
+    # (레거시/테스트)·get_status None(상태불명)은 통과(고recall). 상위 N cap을 두지 않는 이유:
+    # N+1째가 거래정지면 후보가 됨 → 전 scout 통과분에 적용해야 거래불가가 후보서 사라진다.
+    status_blocked: dict[str, list[str]] = {}
+    if status_provider is not None:
+        kept = []
+        for sc in scouts_all:
+            status = status_provider.get_status(sc.symbol)
+            if status is not None and not status.tradeable:
+                status_blocked[sc.symbol] = list(status.block_reasons)
+                continue
+            kept.append(sc)
+        scouts = kept
+    else:
+        scouts = scouts_all
 
     # intraday rate-limit cap: only the top scouts get the expensive minute-bar fetch. The key
     # MUST match candidate_ranker.rank exactly — (-round(scout_score, 2), symbol) — so this prefix
@@ -358,6 +393,7 @@ def run_scan(
             quality=quality,
             clean=clean,
             scout_symbols=scout_symbols,
+            status_blocked=status_blocked,
             ranked=ranked,
             top_n=top_n,
             market=market,
@@ -425,7 +461,7 @@ def run_scan(
         universe_count=len(raw),
         filtered_count=len(universe),
         clean_count=len(clean),
-        scout_count=len(scouts),
+        scout_count=len(scout_symbols),  # scout 점수 통과 수(status 필터 前 — 순수 scout 성능)
         candidate_count=accepted_count,
         reject_count=len(reject_records),
     )
@@ -454,6 +490,7 @@ def _collect_reject_records(
     quality: DataQuality,
     clean: dict[str, BarData],
     scout_symbols: set[str],
+    status_blocked: dict[str, list[str]],
     ranked: list[RankedCandidate],
     top_n: int,
     market: str,
@@ -530,6 +567,21 @@ def _collect_reject_records(
                 lambda r: r.passed(Gate.UNIVERSE_FILTER)
                 .passed(Gate.DATA_QUALITY)
                 .blocked(Gate.SCOUT_SCORE, "below rvol/score threshold"),
+            )
+
+    # 3.5) STOCK_STATUS: scout 통과했으나 거래불가(거래정지/관리/정리매매) HARD 차단(R1). SCOUT_SCORE
+    #      까지 PASS로 기록하고 STOCK_STATUS에서 BLOCK → forward verdict가 "거래불가로 거른 종목"을
+    #      quota-cut과 구분 측정. status_blocked = {symbol: block_reasons}(run_scan이 status_provider로 채움).
+    for sym, reasons in status_blocked.items():
+        bar = clean.get(sym)
+        if bar is not None:
+            reason = "; ".join(reasons) if reasons else "non-tradeable"
+            emit(
+                bar,
+                lambda r, _reason=reason: r.passed(Gate.UNIVERSE_FILTER)
+                .passed(Gate.DATA_QUALITY)
+                .passed(Gate.SCOUT_SCORE)
+                .blocked(Gate.STOCK_STATUS, _reason),
             )
 
     # 4) RANK_QUOTA: scored 통과했으나 top_n 절단(현 구조=scout_score 정렬 단순 top_n;

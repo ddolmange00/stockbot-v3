@@ -928,3 +928,57 @@ def test_reject_context_stamps_isolation_keys(tmp_path: Path):
     assert ctx["selection_policy"] == "scout_score_v0"
     assert ctx["scan_mode"] == "PREMARKET"
     assert ctx["git_sha"]  # 비어있지 않음(코드버전 각인)
+
+
+# === R1 stock_status HARD 필터 ===
+
+def _fake_status_provider(blocked: set[str]):
+    from v3_discord.scanner.stock_status import StockStatus
+
+    def _mk(tradeable: bool, reasons: list[str]) -> StockStatus:
+        return StockStatus(
+            status_code="00" if tradeable else "58",
+            status_key="normal" if tradeable else "trading_halt",
+            status_label="정상" if tradeable else "거래정지",
+            mrkt_warn_code="00", mrkt_warn_key="normal", mrkt_warn_label="정상",
+            sltr_yn="N", temp_stop_yn="N" if tradeable else "Y", mang_issu_yn="N",
+            tradeable=tradeable, block_reasons=list(reasons),
+        )
+
+    class _P:
+        def get_status(self, symbol: str):
+            return _mk(False, ["거래정지(temp_stop_yn=Y)"]) if symbol in blocked else _mk(True, [])
+
+    return _P()
+
+
+def test_status_provider_hard_filters_non_tradeable(tmp_path: Path):
+    """거래정지 종목(tradeable=False)은 후보서 제외 + STOCK_STATUS reject 기록(R1)."""
+    captured, sink = _collect_sink()
+    bars = {"GOOD": _bar("GOOD"), "HALT": _bar("HALT")}
+    rep = run_scan(
+        FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
+        now_iso=NOW_ISO, reject_sink=sink, status_provider=_fake_status_provider({"HALT"}),
+    )
+    syms = {c["symbol"] for c in read_json(rep.path)["candidates"]}
+    assert "GOOD" in syms and "HALT" not in syms
+    ss = [r for r in captured if r.blocked_gate is Gate.STOCK_STATUS]
+    assert len(ss) == 1 and ss[0].symbol == "HALT"
+
+
+def test_status_provider_absent_is_legacy_behavior(tmp_path: Path):
+    """status_provider 미주입 → 기존 동작(거래정지 필터 없음, 전 scout 통과분 후보)."""
+    rep = run_scan(FakeProvider({"A": _bar("A"), "B": _bar("B")}), "KR", "INTRADAY",
+                   TDATE, tmp_path, now_iso=NOW_ISO)
+    assert {"A", "B"} <= {c["symbol"] for c in read_json(rep.path)["candidates"]}
+
+
+def test_status_unknown_none_does_not_block(tmp_path: Path):
+    """get_status None(상태불명: KIS 실패/envelope 부재) → 차단 안 함(고recall, 책임경계 A)."""
+    class _NoneP:
+        def get_status(self, symbol: str):
+            return None
+
+    rep = run_scan(FakeProvider({"A": _bar("A")}), "KR", "INTRADAY", TDATE, tmp_path,
+                   now_iso=NOW_ISO, status_provider=_NoneP())
+    assert "A" in {c["symbol"] for c in read_json(rep.path)["candidates"]}

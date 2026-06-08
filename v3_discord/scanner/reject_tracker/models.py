@@ -32,6 +32,7 @@ class Gate(StrEnum):
     LIQUIDITY_FILTER = "liquidity_filter"  # 거래대금 하한 — hard
     SPREAD_FILTER = "spread_filter"       # 스프레드 과대 — hard
     SCOUT_SCORE = "scout_score"           # RVOL+레벨 경량점수 미달 — soft
+    STOCK_STATUS = "stock_status"         # 거래정지/관리/정리매매 — hard (거래불가 객관사실)
     CLASSIFIER = "classifier"             # 아키타입 배정 실패 — soft
     SPECIALIST = "specialist"             # 전문엔진 veto/risk — soft
     RANK_QUOTA = "rank_quota"             # 아키타입 top-N quota 탈락 — soft
@@ -56,9 +57,15 @@ _GATE_ORDER: dict[Gate, int] = {
     Gate.CLASSIFIER: 5,
     Gate.SPECIALIST: 6,
     Gate.RANK_QUOTA: 7,
+    # STOCK_STATUS는 hard지만 비트 위치 8(append) — scout 통과분에만 KIS status 1콜(rate-limit)
+    # 하므로 실행은 SCOUT_SCORE 뒤. 기존 0-7 비트 레이아웃을 보존해 과거 reject jsonl 무손상.
+    Gate.STOCK_STATUS: 8,
 }
 _HARD_GATES: frozenset[Gate] = frozenset(
-    {Gate.UNIVERSE_FILTER, Gate.DATA_QUALITY, Gate.LIQUIDITY_FILTER, Gate.SPREAD_FILTER}
+    {
+        Gate.UNIVERSE_FILTER, Gate.DATA_QUALITY, Gate.LIQUIDITY_FILTER,
+        Gate.SPREAD_FILTER, Gate.STOCK_STATUS,
+    }
 )
 # 평가 순서대로 정렬된 전체 게이트(orchestrator/리포트 공용 canonical 순서).
 GATES_IN_ORDER: tuple[Gate, ...] = tuple(
