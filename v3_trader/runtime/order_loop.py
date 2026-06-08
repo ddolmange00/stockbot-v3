@@ -18,7 +18,12 @@ SCOPE (S4a + S4b + S5 + S6): runtime assembly + boot reconcile (S4a), the per-ti
 + SYNTHETIC PROTECTION (S6). S5 wired the entry: a would_trigger candidate runs the live decision
 path (activation -> watcher -> sizing -> risk -> decide, IDENTICAL to the paper orchestrator) and,
 on an ENTER verdict, submits ONE market BUY; the fill lands LATER via reconcile and
-``_build_position_on_fill`` turns a now-FILLED BUY into a managed Position (W1/W2).
+``_build_position_on_fill`` turns a BUY with filled shares into a managed Position (W1/W2). C3 S6b
+builds on the FIRST partial fill (synthetic stop armed immediately) and GROWS the Position as later
+partials land on the same order (``_grow_position``: qty tracks cum, VWAP entry re-derived, stop
+never lowered) until it is TERMINAL. While the entry BUY is still working every protective exit is
+DEFERRED (a SELL must not coexist with a growing BUY — paper balance truth cannot separate the
+later fills from a manual buy) and fires the instant the BUY goes terminal.
 
 S6 wires the EXIT (symmetric, deferred-fill): when the synthetic stop fires (manage -> FULL_EXIT),
 ``_manage_position`` submits ONE market SELL and ``_apply_exit_fills`` reduces/closes the position
@@ -423,6 +428,15 @@ def boot_rehydrate_or_halt(
     # first per-tick save), so once the fill appears a LATER restart recovers it via recover_buy_fill
     # instead of HALTing. The narrow window between that fill landing and the next restart still fails
     # SAFE — the held-but-unattributed shares surface as naked (loud), never silently abandoned.
+    #
+    # C3 S6b PAPER LIMITATION (documented, not a regression): a partial-entry Position is re-adopted
+    # here and its intent pruned (sym in managed). If the broker BUY REMAINDER is still live after the
+    # restart, the fresh OSM has no order, so the working-BUY exit gate cannot see it: a stop firing
+    # could submit a SELL while the remainder fills, which kis_paper_broker_view rejects (fail-LOUD,
+    # never silent). Any remainder that fills surfaces as a managed-surplus naked finding (loud). This
+    # edge is identical pre-C3 (recover_buy_fill rebuilt a position with the same exposure) and is
+    # inherent to paper having NO working-order inquiry; prod's order inquiry closes it. For an
+    # attended shakeout (seconds-long market fills) it is effectively unreachable.
     surviving_open_buys = {
         sym: intent for sym, intent in state.open_buys.items() if sym not in managed
     }
@@ -450,7 +464,9 @@ class LoopLedger:
     ``managed`` alone is insufficient once exits POP positions: a now-FILLED entry BUY stays
     in ``osm.all_orders()`` forever, so after an exit removes its symbol the deferred-fill
     builder (D') would RESURRECT the position from that stale FILLED BUY. ``built_order_ids``
-    is the guard — a BUY order is built into a Position exactly once. ``exited_order_ids``
+    is the guard — a BUY order is FULLY processed (built/grown to its terminal cum, or rejected)
+    exactly once and never reconsidered (C3 S6b: a partially-filled BUY is built then grown across
+    ticks and only joins this set when TERMINAL). ``exited_order_ids``
     is the symmetric guard for SELL exits (realize + pop exactly once). ``realized_pnl_krw``
     accumulates closed-exit P&L for the MTM bridge; ``naked_ticks`` counts CONSECUTIVE naked ticks
     per symbol so the naked-inventory CRITICAL alert re-fires on a cadence (first tick, then every
@@ -470,6 +486,20 @@ class LoopLedger:
     gate_inert_alerted: bool = False  # dedup the daily-loss-gate-INERT alert (no live equity) (Fix I)
     equity_stale_alerted: bool = False  # dedup the account-equity-stale alert (live source failed, +ve fallback) (C8)
     protect_unknown_ticks: dict[str, int] = field(default_factory=dict)  # consecutive UNKNOWN-protective-SELL ticks (Fix E)
+    # C3 S6b — partial-entry build+grow. A BUY that PARTIALLY fills builds a Position on its first
+    # filled share (synthetic stop armed immediately) and GROWS as later partials land on the SAME
+    # order, until the order is TERMINAL. ``entry_order_symbol`` maps such an in-progress BUY to the
+    # symbol whose Position it built (resurrection-safe growth ownership — only the building order may
+    # grow its Position); ``entry_applied_cum`` is the last cum_filled_qty folded in (idempotency —
+    # skip a no-op tick). The order moves to ``built_order_ids`` (done, never reconsider) ONLY when it
+    # reaches a TERMINAL state with its final cum applied; while non-terminal it is re-processed each
+    # tick to grow. ``exit_deferred_ticks`` counts consecutive ticks a protective exit was DEFERRED
+    # because the entry BUY was still working (a SELL must never coexist with a growing BUY — paper
+    # balance truth cannot separate a BUY's later fill from a manual buy), so the deferral alerts on a
+    # cadence instead of silently waiting.
+    entry_order_symbol: dict[str, str] = field(default_factory=dict)
+    entry_applied_cum: dict[str, int] = field(default_factory=dict)
+    exit_deferred_ticks: dict[str, int] = field(default_factory=dict)
     # Open BUY entry intents (symbol -> intent) submitted-but-not-yet-built into a Position. Durable
     # via the per-tick save so a crash between fill and Position-build can be re-adopted at boot with
     # the intended stop (Fix D). Pruned when the Position is built (symbol in managed) or the order
@@ -517,12 +547,15 @@ class ManageEvalRow:
 
 @dataclass(frozen=True)
 class FillBuildRow:
-    """One deferred-fill -> Position construction for one now-FILLED BUY order.
+    """One deferred-fill -> Position build/grow for one entry BUY order (C3 S6b).
 
     After the reconcile sweep records a KIS entry fill into the OSM, ``_build_position_on_fill``
-    turns a now-FILLED BUY into a managed Position. ``built`` False means build_position rejected
-    the fill (W2 stop-at-or-above-fill, a non-finite price, a construction guard) — the shares
-    are held but UNMANAGED and surfaced LOUDLY (go-flat is S6), never silently adopted.
+    turns a BUY with filled shares (PARTIALLY_FILLED or FILLED) into a managed Position and GROWS
+    it as later partials land. ``built`` False means build_position rejected the FIRST fill (W2
+    stop-at-or-above-fill, a non-finite price, a construction guard) — the shares are held but
+    UNMANAGED and surfaced LOUDLY (go-flat is S6), never silently adopted. ``grown`` True marks a
+    later tick that increased an existing Position's qty (and re-derived its VWAP entry) rather than
+    a first build; ``qty`` is then the new (cumulative) qty_open and ``fill_price`` the new entry.
     """
 
     symbol: str
@@ -532,6 +565,7 @@ class FillBuildRow:
     fill_price: float = 0.0
     reject: str | None = None
     detail: str = ""
+    grown: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -542,6 +576,7 @@ class FillBuildRow:
             "fill_price": self.fill_price,
             "reject": self.reject,
             "detail": self.detail,
+            "grown": self.grown,
         }
 
 
@@ -587,9 +622,10 @@ class ExitSubmissionRow:
     (deferred-fill, symmetric with the S5 entry BUY). ``action`` ``"submit_error"`` means
     submit_sell raised: the OSM SELL is UNKNOWN (BLOCKING) and reconcile owns its fate — we
     never assume the position is gone OR still fully held (MAJOR-2). ``action`` ``"skip_working"``
-    means a SELL was already working on the symbol (no double-exit). Only FULL_EXIT is executed
-    in S6; PARTIAL_EXIT (TP1/TP2 profit-taking) is surfaced via ``ManageEvalRow.would_exit`` and
-    deferred to S6b.
+    means a SELL was already working on the symbol (no double-exit). ``action``
+    ``"defer_working_buy"`` (C3 S6b) means the protective exit was DEFERRED because the entry BUY is
+    still working (a SELL must not coexist with a growing BUY) — re-fires once the BUY is terminal.
+    Both FULL_EXIT and PARTIAL_EXIT (TP1/TP2, S6b) are executed here.
     """
 
     symbol: str
@@ -747,6 +783,7 @@ def _manage_position(
     *,
     sell_qty_at_submit: int,
     has_working_sell: bool,
+    has_working_buy: bool = False,
     alert: Callable[[str], None] | None = None,
 ) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
     """Run the synthetic stop for ONE managed position on a PRICED tick and ACT on the verdict.
@@ -766,6 +803,15 @@ def _manage_position(
         raise the synthetic stop (raise-only, validated by Position.__post_init__) or advance the
         high-water — safe to apply immediately, no broker order. This is the synthetic stop
         actually MOVING; without it a trail would never tighten.
+
+    WORKING-BUY EXIT GATE (C3 S6b): a protective SELL is NOT submitted while the entry BUY is still
+    working (``has_working_buy``). Paper balance truth cannot separate the BUY's later fills from a
+    manual buy, so a SELL coexisting with a growing BUY breaks the exit-view fill accounting
+    (kis_paper_broker_view raises when the holding grows under a working SELL) AND would let the
+    position be popped while still being grown. The synthetic stop is still EVALUATED every tick; the
+    SELL is DEFERRED ("defer_working_buy") and fires the instant the BUY goes terminal. For a
+    PARTIAL_EXIT the stop-raise / state-advance are deferred too, so the position stays INITIAL_RISK
+    and keeps growing. The caller re-fires a CRITICAL alert on a cadence while a stop is deferred.
     """
     result = rt.position_manager.manage(
         position, ManageContext(last_price=snapshot.price, data_ok=True)
@@ -780,6 +826,16 @@ def _manage_position(
         new_stop_loss=result.new_stop_loss,
         priced=True,
     )
+
+    if would_exit and has_working_buy:
+        # Entry BUY still working — DEFER the exit (no SELL, no in-place stop-raise/state-advance).
+        # The position stays managed + INITIAL_RISK (keeps growing); the SELL fires once the BUY is
+        # terminal. Surfaced + cadence-alerted by the caller.
+        return eval_row, ExitSubmissionRow(
+            symbol=position.symbol, submitted=False, action="defer_working_buy",
+            reason=f"{result.reason}: protective exit deferred — entry BUY still working",
+            qty=result.exit_qty,
+        )
 
     if result.action is PositionAction.FULL_EXIT:
         if has_working_sell:
@@ -928,6 +984,7 @@ def _stale_protection(
     *,
     sell_qty_at_submit: int,
     has_working_sell: bool,
+    has_working_buy: bool = False,
     alert: Callable[[str], None] | None = None,
 ) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
     """The synthetic stop's DATA-GAP backstop for ONE unpriced managed position (S6+).
@@ -947,6 +1004,9 @@ def _stale_protection(
       * last price NOT in the danger zone (far above the stop, or already <= stop which the
         synthetic stop would have exited on its last priced tick) -> not at risk, leave it.
       * a SELL already working -> the exit is already in flight (no double).
+      * a BUY still working (C3 S6b) -> a protective SELL must not coexist with a growing entry
+        BUY (paper-view fill accounting); alert-only until the BUY is terminal (DATA_STALE surfaces
+        the blindness meanwhile). Unpriced + stale + near-stop + still-filling is a deep corner.
 
     The fill is sourced like any exit (snapshot in exit_context) — None during the gap diverges
     PRICE_UNAVAILABLE and resolves when the feed recovers, so the position pops cleanly then; the
@@ -973,7 +1033,22 @@ def _stale_protection(
         reason=f"unpriced_stale_{stale}", would_exit=False, exit_qty=0,
         new_stop_loss=position.current_stop, priced=False,
     )
-    if not params.enabled or stale < params.ticks or not danger or has_working_sell:
+    # The danger-zone stale exit would fire EXCEPT for the gates. Separate the working-BUY gate so a
+    # danger-zone deferral is SURFACED on the deferred-exit cadence (Codex safety MAJOR), not lost in
+    # the generic DATA_STALE alert.
+    would_stale_exit = (
+        params.enabled and stale >= params.ticks and danger and not has_working_sell
+    )
+    if would_stale_exit and has_working_buy:
+        detail = (
+            f"blind {stale} ticks near stop (last={last}, stop={position.current_stop}) but entry "
+            f"BUY still working — stale protective exit DEFERRED (no SELL while a BUY can still fill)"
+        )
+        log.critical("stale_protective_exit_deferred", extra={"symbol": symbol, "detail": detail})
+        return replace(gap_row, reason="stale_protective_exit_deferred"), ExitSubmissionRow(
+            symbol=symbol, submitted=False, action="defer_working_buy", reason=detail,
+        )
+    if not would_stale_exit:
         # Not exiting — but a PERSISTENTLY blind position (near OR far) is surfaced, never silently
         # held: one DATA_STALE alert per blind episode once the gap is long enough.
         if stale >= params.data_stale_ticks and symbol not in ledger.alerted_stale:
@@ -1070,6 +1145,57 @@ def _synthesize_fill(record: OrderRecord, decision: EntryDecision) -> PaperFill:
     )
 
 
+def _grow_position(
+    position: Position, record: OrderRecord, decision: EntryDecision
+) -> tuple[Position, str]:
+    """Grow a managed Position to its entry BUY's new cumulative fill (C3 S6b).
+
+    The entry-side mirror of ``_apply_exit_fills``: the position size tracks the OSM cumulative
+    fill (``cum_filled_qty``), recomputed from cum each tick (idempotent), never accumulated.
+    Only called while ``position.state`` is INITIAL_RISK (the caller guards this — a position that
+    has already taken a TP must never be reset, which would re-arm taken targets and could lower
+    the stop). Two paths, both preserving every Position invariant and the raise-only stop rule:
+
+      * HONEST VWAP (normal): re-derive entry_price + per_share_risk from the OSM ``avg_fill_price``
+        (the true volume-weighted cost of all fills so far) so realized P&L / MTM (which key off
+        entry_price) stay correct. The stop stays the decision's fixed stop; current_stop is NEVER
+        lowered (``max``) and high_water is NEVER reset down (``max``).
+      * FREEZE FALLBACK: if the new VWAP has been dragged to/at/below the stop (a later fill far
+        under the entry), a VWAP rebuild would be born past its own stop (W2 — invalid Position).
+        Keep the original entry/R/stop and grow the QUANTITY only. The position is already
+        stop-breached so it will flatten the instant the BUY goes terminal (the working-BUY exit
+        gate holds until then); freezing keeps a sound MANAGED Position meanwhile, never un-manages.
+    """
+    cum = record.cum_filled_qty
+    stop = decision.stop_loss
+    avg = record.avg_fill_price
+    if (
+        stop is not None
+        and avg is not None
+        and math.isfinite(avg)
+        and math.isfinite(stop)
+        and avg > stop
+    ):
+        try:
+            grown = Position(
+                run_id=position.run_id,
+                symbol=position.symbol,
+                entry_price=avg,
+                initial_stop=stop,
+                per_share_risk=avg - stop,
+                qty_initial=cum,
+                qty_open=cum,
+                current_stop=max(position.current_stop, stop),
+                high_water_price=max(position.high_water_price, avg),
+                state=position.state,
+            )
+            return grown, f"vwap_grow cum={cum} entry={avg}"
+        except PositionError:
+            pass  # transient invariant edge -> freeze rather than un-manage the shares
+    frozen = replace(position, qty_initial=max(position.qty_initial, cum), qty_open=cum)
+    return frozen, f"freeze_grow cum={cum} entry={position.entry_price} (vwap<=stop)"
+
+
 def _build_position_on_fill(
     rt: OrderRuntime,
     managed: dict[str, Position],
@@ -1077,34 +1203,84 @@ def _build_position_on_fill(
     *,
     alert: Callable[[str], None] | None = None,
 ) -> tuple[FillBuildRow, ...]:
-    """Turn BUY orders the reconcile sweep just FILLED into managed Positions (deferred-fill).
+    """Build or GROW managed Positions from entry BUY fills (C3 S6b, deferred-fill).
 
     A KIS entry fill reaches the OSM via reconcile's record_fill, not a PaperFill. After D
-    (reconcile), any BUY order now FILLED whose symbol is not yet managed becomes a Position:
-    its sidecar carries the EntryDecision, the OSM record carries the avg_fill_price.
-    build_position recomputes R from the ACTUAL fill (W1) and rejects a position born at/past
-    its stop (W2). A reject means we hold shares we cannot manage — surface LOUDLY (alert) and
-    leave them for operator triage; never silently adopt a broken position (the S6 naked check
-    blocks new entries on the symbol; auto-flatten is a deferred, gated follow-up).
+    (reconcile), a BUY with ANY filled shares (PARTIALLY_FILLED or FILLED) whose symbol is not yet
+    managed becomes a Position on its FIRST filled share — so the synthetic stop arms immediately
+    (F runs the same tick), closing the partial-fill protection gap. build_position recomputes R
+    from the ACTUAL fill (W1) and rejects a position born at/past its stop (W2). A first-build
+    reject means we hold shares we cannot manage — surface LOUDLY (alert) and leave them for
+    operator triage (the naked check blocks new entries; auto-flatten deferred).
 
-    RESURRECTION GUARD (S6): a FILLED BUY stays in ``osm.all_orders()`` forever, so once an exit
-    POPS its symbol the ``symbol in managed`` guard no longer fires and this would REBUILD the
-    closed position from the stale fill. ``ledger.built_order_ids`` makes each BUY fill processed
-    EXACTLY ONCE — built, orphaned, or rejected, the id is consumed and never reconsidered (this
-    also dedups the reject/orphan alert). S4b/S5 never pop, so a fresh per-call ledger is correct
-    there; only the multi-tick exit path (run_order_loop's threaded ledger) needs the guard.
+    GROW (C3 S6b): once built, the SAME order's later partials are folded in via ``_grow_position``
+    (qty tracks cum, VWAP entry re-derived) while the position is INITIAL_RISK. The order is tracked
+    in ``ledger.entry_order_symbol`` (which symbol it built — growth ownership) + ``entry_applied_cum``
+    (last cum folded in — idempotency). It joins ``built_order_ids`` (done, never reconsider) ONLY
+    when TERMINAL with its final cum applied; while non-terminal it is re-processed each tick.
 
-    PARTIALLY_FILLED is intentionally NOT built here: S5/S6 adopt a position only on FULL fill, so
-    a partial entry waits for the remainder (merging partials into one Position is S6b).
+    RESURRECTION GUARD: a FILLED/terminal BUY stays in ``osm.all_orders()`` forever, so once an exit
+    POPS its symbol this would REBUILD the closed position from the stale fill. The terminal-only
+    consume + the ``entry_order_symbol`` ownership check (a tracked order whose symbol is no longer
+    managed is consumed, NOT rebuilt) make each BUY fully processed exactly once. A SELL never
+    coexists with a still-working BUY (the order_tick exit gate), so a non-terminal order's Position
+    cannot be popped mid-grow — the ``position is None`` branch is pure defense in depth.
     """
     rows: list[FillBuildRow] = []
     for record in rt.observe.osm.all_orders():
-        if record.side is not Side.BUY or record.state is not OrderState.FILLED:
+        if record.side is not Side.BUY:
             continue
+        if record.cum_filled_qty <= 0:
+            continue  # nothing filled yet (working-unfilled) — no shares to manage
         if record.order_id in ledger.built_order_ids:
-            continue  # this fill was already processed once (built / orphan / reject) — no resurrection
+            continue  # fully processed (terminal build/grow, orphan, reject) — no resurrection
+        terminal = record.is_terminal
+
+        owned_sym = ledger.entry_order_symbol.get(record.order_id)
+        if owned_sym is not None:
+            # This order already built a Position — GROW it (and finalize when terminal).
+            position = managed.get(owned_sym)
+            if position is None:
+                # Resurrection guard (defensive): the built Position is gone (popped). Never
+                # rebuild a closed position from a stale fill — consume the order and move on.
+                ledger.built_order_ids.add(record.order_id)
+                ledger.entry_order_symbol.pop(record.order_id, None)
+                ledger.entry_applied_cum.pop(record.order_id, None)
+                continue
+            applied = ledger.entry_applied_cum.get(record.order_id, 0)
+            if (
+                record.cum_filled_qty != applied
+                and position.state is PositionState.INITIAL_RISK
+            ):
+                sidecar = rt.sidecar.get(record.order_id)
+                if sidecar is not None and sidecar.decision is not None:
+                    grown, detail = _grow_position(position, record, sidecar.decision)
+                    managed[owned_sym] = grown
+                    ledger.entry_applied_cum[record.order_id] = record.cum_filled_qty
+                    log.info(
+                        "fill_grew_position",
+                        extra={"symbol": owned_sym, "qty": grown.qty_open,
+                               "entry": grown.entry_price, "cum": record.cum_filled_qty},
+                    )
+                    rows.append(FillBuildRow(
+                        symbol=owned_sym, osm_order_id=record.order_id, built=True, grown=True,
+                        qty=grown.qty_open, fill_price=grown.entry_price, detail=detail,
+                    ))
+            if terminal:
+                # No more fills will arrive — the build/grow is final. Consume so a later exit that
+                # pops the symbol cannot resurrect it from this now-stale terminal fill.
+                ledger.built_order_ids.add(record.order_id)
+                ledger.entry_order_symbol.pop(record.order_id, None)
+                ledger.entry_applied_cum.pop(record.order_id, None)
+            continue
+
         if record.symbol in managed:
-            continue  # already adopted (initial entry only; merge/scale-in is S6b+)
+            # Managed by a DIFFERENT order (re-entry / manual mix) — never double-build that
+            # Position. Consume this order if terminal so it is not reconsidered forever.
+            if terminal:
+                ledger.built_order_ids.add(record.order_id)
+            continue
+
         sidecar = rt.sidecar.get(record.order_id)
         if sidecar is None or sidecar.decision is None:
             # A filled BUY with no decision is an orphan (wiring bug / external) — never
@@ -1129,9 +1305,9 @@ def _build_position_on_fill(
         if not result.ok:
             assert result.reject is not None
             msg = (
-                f"build_position rejected filled BUY {record.symbol} "
+                f"build_position rejected entry BUY {record.symbol} "
                 f"({result.reject.value}: {result.detail}); shares HELD but UNMANAGED — "
-                f"operator triage (S6 naked check blocks new entries; auto-flatten deferred)"
+                f"operator triage (naked check blocks new entries; auto-flatten deferred)"
             )
             log.critical(
                 "fill_build_rejected",
@@ -1151,7 +1327,8 @@ def _build_position_on_fill(
         position = result.position
         assert position is not None
         managed[record.symbol] = position
-        ledger.built_order_ids.add(record.order_id)
+        ledger.entry_order_symbol[record.order_id] = record.symbol
+        ledger.entry_applied_cum[record.order_id] = record.cum_filled_qty
         log.info(
             "fill_built_position",
             extra={
@@ -1163,6 +1340,11 @@ def _build_position_on_fill(
             symbol=record.symbol, osm_order_id=record.order_id,
             built=True, qty=position.qty_open, fill_price=position.entry_price,
         ))
+        if terminal:
+            # Filled fully in one observation (the common case) — finalize immediately.
+            ledger.built_order_ids.add(record.order_id)
+            ledger.entry_order_symbol.pop(record.order_id, None)
+            ledger.entry_applied_cum.pop(record.order_id, None)
     return tuple(rows)
 
 
@@ -1313,23 +1495,29 @@ def _detect_naked(
     partial_entry_unbuilt: frozenset[str],
     ledger: LoopLedger,
     *,
+    unresolved_symbols: frozenset[str] = frozenset(),
     alert: Callable[[str], None] | None = None,
 ) -> tuple[NakedFindingRow, ...]:
     """Detect held BOT shares with NO synthetic-stop coverage (S6, detect + alert + block).
 
     Synthetic-stop protection = a managed Position the loop re-prices each tick. So "naked" is a
-    bot-attributable holding with NO managed Position — e.g. a build_position-rejected entry
-    (shares held, no Position), any reconcile edge that leaves bot shares unmanaged, or a
-    PARTIALLY-filled entry BUY (real shares held, Position built only on FULL fill). The remedy
-    here is DETECTION ONLY: a CRITICAL alert (re-fired on a cadence via the ledger) + the symbol
-    returned so the caller BLOCKS new entries on it. We do NOT auto-flatten (operator decision;
-    a gated auto-flatten is a deferred follow-up).
+    bot-attributable holding with NO synthetic stop on it — either NO managed Position at all (a
+    build_position-rejected entry, any reconcile edge that leaves bot shares unmanaged, or a
+    PARTIALLY-filled entry BUY whose first build was rejected), OR a managed symbol whose HOLDING
+    EXCEEDS its Position's ``qty_open`` with no working order to explain the surplus (C3 S6b: a
+    partial-entry remainder that filled after a restart — the fresh OSM has no order to grow the
+    re-adopted Position, so the extra shares carry no stop). The remedy here is DETECTION ONLY: a
+    CRITICAL alert (re-fired on a cadence via the ledger) + the symbol returned so the caller BLOCKS
+    new entries on it. We do NOT auto-flatten (operator decision; a gated auto-flatten is deferred).
 
     EXTERNAL / quarantined holdings are NEVER naked — the bot must not manage (or sell) what it
     did not open (빙그레 is the standing example). A working order makes a symbol NOT naked ONLY
-    when it has no unprotected filled shares: a still-UNFILLED entry BUY (no shares yet) and an
-    in-flight exit SELL (its Position is still managed) are excused, but a PARTIALLY-filled entry
-    BUY (``partial_entry_unbuilt``) is NOT — its filled shares have no stop and ARE naked.
+    when it has no unprotected filled shares: a still-UNFILLED entry BUY (no shares yet), an
+    in-flight exit SELL (its Position is still managed), and a still-working entry BUY whose filled
+    shares ARE now a managed Position (C3 S6b — built + grown each tick so holding == qty_open) are
+    excused; but a build-REJECTED partial entry OR a fate-unresolved (UNKNOWN/FAILED_SAFE) BUY that
+    holds shares (passed in ``partial_entry_unbuilt``, not managed) is NOT — its filled shares have
+    no synthetic stop and ARE naked even though an order is "working".
 
     Fix C — the alert re-fires: a standing unprotected position is alerted on its first naked tick
     and then every ``_NAKED_REALERT_TICKS`` consecutive naked ticks, so a missed one-shot alert
@@ -1343,14 +1531,44 @@ def _detect_naked(
         if h.symbol in external:
             continue  # external/quarantine — never the bot's to manage or flatten
         if h.symbol in managed:
-            continue  # covered by a managed Position (live synthetic stop)
+            # The Position covers qty_open shares. If the HOLDING exceeds that with no working order
+            # to explain it (C3 S6b: a partial remainder filled after a restart — no OSM order to
+            # grow the re-adopted Position), the SURPLUS shares carry NO synthetic stop -> naked.
+            # A still-fillable working order (entry BUY growing, or exit SELL reducing) excuses a
+            # transient divergence; a FATE-UNRESOLVED order (UNKNOWN/FAILED_SAFE) does NOT — it can
+            # neither grow the Position nor record the fill, so its surplus must surface (Codex
+            # safety). The managed qty_open part stays protected either way.
+            excess = h.qty - managed[h.symbol].qty_open
+            excused = h.symbol in working_order_symbols and h.symbol not in unresolved_symbols
+            if excess <= 0 or excused:
+                continue
+            naked_this_tick.add(h.symbol)
+            detail = (
+                f"managed Position covers {managed[h.symbol].qty_open} but {h.qty} held with no "
+                "working order — the surplus shares have no synthetic stop (partial remainder?)"
+            )
+            rows.append(NakedFindingRow(symbol=h.symbol, qty=excess, detail=detail))
+            n = ledger.naked_ticks.get(h.symbol, 0) + 1
+            ledger.naked_ticks[h.symbol] = n
+            if n == 1 or n % _NAKED_REALERT_TICKS == 0:
+                log.critical(
+                    "naked_inventory_excess",
+                    extra={"symbol": h.symbol, "excess": excess, "held": h.qty, "naked_ticks": n},
+                )
+                if alert is not None:
+                    alert(
+                        f"NAKED surplus {h.symbol} excess={excess} (held {h.qty}, tick {n}): "
+                        f"{detail} — new entries BLOCKED, NO auto-flatten (operator triage)"
+                    )
+            continue
         if h.symbol in working_order_symbols and h.symbol not in partial_entry_unbuilt:
             continue  # pending (unfilled) entry or in-flight exit — owned, tracked, no loose shares
         naked_this_tick.add(h.symbol)
         if h.symbol in partial_entry_unbuilt:
             detail = (
-                "PARTIALLY-filled entry BUY: filled shares held with no managed Position "
-                "(no synthetic stop) while the remainder is still working"
+                "held bot shares with no managed Position (no synthetic stop) despite a working "
+                "order — a build-rejected partial entry, or a fate-unresolved (UNKNOWN) BUY holding "
+                "shares: a working order does NOT excuse unprotected filled shares"
             )
         else:
             detail = (
@@ -1764,8 +1982,9 @@ def order_tick(
     views = build_paper_broker_views(orders, holdings, external, exit_context=exit_contexts)
     findings = rt.observe.reconciler.reconcile_all(views)
 
-    # D'. BUILD POSITIONS ON ENTRY FILL — a BUY the sweep just moved to FILLED becomes a managed
-    #     Position (synthetic stop armed by F this tick — closing the naked window to one tick).
+    # D'. BUILD/GROW POSITIONS ON ENTRY FILL (C3 S6b) — a BUY with ANY filled shares becomes a
+    #     managed Position on its FIRST share (synthetic stop armed by F this tick — closing the
+    #     partial-fill naked window to one tick) and GROWS as later partials land on the same order.
     fill_rows = _build_position_on_fill(rt, managed, ledger, alert=alert)
 
     # D''. APPLY EXIT FILLS — a SELL the sweep just filled reduces/closes its managed Position
@@ -1779,21 +1998,54 @@ def order_tick(
     working_sell_symbols = frozenset(
         r.symbol for r in post_orders if r.side is Side.SELL and not r.is_terminal
     )
-    # A working BUY that has PARTIALLY filled holds real shares with NO managed Position (S5/S6
-    # build a Position only on FULL fill; merging partials is S6b+). Those filled shares have no
-    # synthetic stop. The "working order -> not naked" pass below is correct for a still-UNFILLED
-    # entry (no shares yet) and for an in-flight SELL (its Position is still managed), but it must
-    # NOT excuse partially-filled entry shares — they are a real protection gap. Flag them naked.
+    # Fate-unresolved orders (UNKNOWN / FAILED_SAFE_MODE): non-terminal, so in working_order_symbols,
+    # but they do NOT legitimately account for held shares (an UNKNOWN BUY can neither grow its
+    # Position nor be cancelled). A working order must NOT excuse held shares (no-position OR managed-
+    # surplus) when it is one of these (Codex safety) — passed to _detect_naked to override exemptions.
+    unresolved_symbols = frozenset(
+        r.symbol for r in post_orders
+        if r.state in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
+    )
+    # A still-FILLABLE entry BUY (C3 S6b): its protective exits are GATED (a SELL must not coexist
+    # with a BUY that can still acquire more shares — paper-view fill accounting). Passed to
+    # manage/stale so the synthetic stop is evaluated but its SELL is deferred until the BUY is done.
+    # UNKNOWN / FAILED_SAFE_MODE BUYs are EXCLUDED (Codex safety CRITICAL): their fate never
+    # self-resolves, so counting them here would defer a stop-breached position's protective SELL
+    # FOREVER. An UNKNOWN BUY's held shares are surfaced as naked instead (``unresolved_buy_held``).
+    working_buy_symbols = frozenset(
+        r.symbol for r in post_orders
+        if r.side is Side.BUY and not r.is_terminal
+        and r.state not in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
+    )
+    # A partially-filled entry BUY now BUILDS a managed Position on its first share (C3 S6b), so its
+    # filled shares carry a synthetic stop and are NOT naked. This set therefore catches only the
+    # residual gap: a partial BUY whose FIRST build was REJECTED (W2 — born past its stop) and so is
+    # still held with NO managed Position. ``r.symbol not in managed`` excludes the built ones; the
+    # "working order -> not naked" pass below must still NOT excuse these rejected filled shares.
     partial_entry_unbuilt = frozenset(
         r.symbol for r in post_orders
         if r.side is Side.BUY and not r.is_terminal and r.cum_filled_qty > 0
         and r.symbol not in managed
     )
+    # A fate-unresolved entry BUY (UNKNOWN / FAILED_SAFE_MODE) that nonetheless HOLDS shares (the
+    # broker may have filled it despite the submit error) but has NO managed Position (Codex safety
+    # CRITICAL). The "working order -> not naked" pass would otherwise exempt it (UNKNOWN is
+    # non-terminal), silently stranding real shares with no synthetic stop. Surface them naked.
+    unresolved_buy_held = frozenset(
+        r.symbol for r in post_orders
+        if r.side is Side.BUY
+        and r.state in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
+        and r.symbol not in managed and held_qty.get(r.symbol, 0) > 0
+    )
 
     # NAKED — held bot shares with no managed Position and no working order (synthetic-stop gap).
     #         Detect + CRITICAL alert + BLOCK new entries on the symbol; NO auto-flatten (operator).
+    #         A working order does NOT excuse a build-rejected partial (``partial_entry_unbuilt``)
+    #         NOR a fate-unresolved BUY holding shares (``unresolved_buy_held``) — both are real gaps.
     naked_findings = _detect_naked(
-        holdings, external, managed, working_order_symbols, partial_entry_unbuilt, ledger,
+        holdings, external, managed, working_order_symbols,
+        partial_entry_unbuilt | unresolved_buy_held, ledger,
+        unresolved_symbols=unresolved_symbols,
         alert=alert,
     )
     naked_blocked = frozenset(r.symbol for r in naked_findings)
@@ -1801,17 +2053,19 @@ def order_tick(
         rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked, naked_blocked
     )
 
-    # PRUNE open-BUY intents (Fix D): an intent only needs to survive a crash while a BUY entry is
-    # in-flight WITHOUT a built Position. Drop it once the Position exists (symbol in managed — the
-    # per-tick save now persists the Position, so a restart re-adopts via re_adopt, not recovery) or
-    # the order is terminal with nothing held (entry died unfilled). KEEP it while the order is still
-    # working/partial, or terminal-but-shares-held (a W2-rejected fill that boot must still recover
-    # as naked, never silently abandon).
+    # PRUNE open-BUY intents (Fix D + C3 S6b): an intent survives a crash while a BUY entry is
+    # in-flight. Drop it once the order is TERMINAL — either with a built Position (symbol in managed;
+    # the per-tick save persists the Position, so a restart re-adopts via re_adopt, not recovery) or
+    # with nothing held (entry died unfilled). KEEP it while the BUY order is still working — even
+    # after a Position is built on a PARTIAL fill (C3 S6b): the remainder is still in flight, so the
+    # durable intent must survive a crash-window until the order completes. Boot drops a managed
+    # symbol's surviving intent (recover only fires for held-but-unbuilt), so keeping it in-run does
+    # not leak across restart. Also KEEP a terminal-but-shares-held intent (a W2-rejected fill that
+    # boot must still recover as naked, never silently abandon).
     order_terminal = {r.order_id: r.is_terminal for r in post_orders}
     for sym, intent in list(ledger.open_buys.items()):
-        if sym in managed or (
-            order_terminal.get(intent.order_id, False) and held_qty.get(sym, 0) == 0
-        ):
+        order_done = order_terminal.get(intent.order_id, False)
+        if order_done and (sym in managed or held_qty.get(sym, 0) == 0):
             del ledger.open_buys[sym]
 
     # F. MANAGE + EXECUTE — run the synthetic stop and ACT. A PRICED position goes through
@@ -1826,6 +2080,7 @@ def order_tick(
     for symbol, position in list(managed.items()):
         attributable = 0 if symbol in external else held_qty.get(symbol, 0)
         has_ws = symbol in working_sell_symbols
+        has_wb = symbol in working_buy_symbols
         snap = snapshots.get(symbol)
         if snap is not None and snap.has_finite_price():
             ledger.last_price[symbol] = snap.price
@@ -1833,17 +2088,43 @@ def order_tick(
             ledger.alerted_stale.discard(symbol)  # feed recovered -> re-arm the DATA_STALE alert
             eval_row, exit_sub = _manage_position(
                 runtime, rt, managed, position, snap,
-                sell_qty_at_submit=attributable, has_working_sell=has_ws, alert=alert,
+                sell_qty_at_submit=attributable, has_working_sell=has_ws,
+                has_working_buy=has_wb, alert=alert,
             )
         else:
             ledger.staleness[symbol] = ledger.staleness.get(symbol, 0) + 1
             eval_row, exit_sub = _stale_protection(
                 runtime, rt, position, ledger, stale_params,
-                sell_qty_at_submit=attributable, has_working_sell=has_ws, alert=alert,
+                sell_qty_at_submit=attributable, has_working_sell=has_ws,
+                has_working_buy=has_wb, alert=alert,
             )
         manage_evals[symbol] = eval_row
         if exit_sub is not None:
             exit_submissions[symbol] = exit_sub
+
+    # DEFERRED PROTECTIVE-EXIT ESCALATION (C3 S6b). A synthetic stop fired but its SELL was DEFERRED
+    # because the entry BUY is still working (a SELL must not coexist with a growing BUY). The shares
+    # ARE held with a stop that wants to fire, so this is a real (if brief) exposure: escalate on a
+    # cadence (first tick + every _NAKED_REALERT_TICKS) until the BUY goes terminal and the SELL
+    # fires. The per-symbol counter resets when the deferral clears. (A market BUY completes in
+    # seconds, so this normally fires once; a stuck partial keeps it loud for operator triage.)
+    deferred_exit_symbols = frozenset(
+        sym for sym, row in exit_submissions.items() if row.action == "defer_working_buy"
+    )
+    for symbol in sorted(deferred_exit_symbols):
+        d = ledger.exit_deferred_ticks.get(symbol, 0) + 1
+        ledger.exit_deferred_ticks[symbol] = d
+        if d == 1 or d % _NAKED_REALERT_TICKS == 0:
+            log.critical("protective_exit_deferred", extra={"symbol": symbol, "ticks": d})
+            if alert is not None:
+                alert(
+                    f"PROTECTIVE EXIT DEFERRED {symbol} (tick {d}): the synthetic stop fired but the "
+                    f"entry BUY is still working — a SELL must not coexist with a growing BUY (paper "
+                    f"fill accounting). The held shares ARE stop-breached; the SELL fires the instant "
+                    f"the BUY is terminal. Operator: a long-stuck partial may need manual triage."
+                )
+    for symbol in [s for s in ledger.exit_deferred_ticks if s not in deferred_exit_symbols]:
+        del ledger.exit_deferred_ticks[symbol]
 
     # E. UNKNOWN PROTECTIVE-EXIT ESCALATION (re-read AFTER F, which may have just marked a SELL
     #    UNKNOWN). A SELL marked UNKNOWN (its submit raised; MAJOR-2) is the bot's protective exit

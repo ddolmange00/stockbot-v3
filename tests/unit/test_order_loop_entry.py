@@ -378,25 +378,43 @@ def test_fill_on_next_tick_builds_managed_position(tmp_path):
     assert TARGET not in r2.submissions
 
 
-def test_partial_fill_does_not_build_position(tmp_path):
-    """A partial fill (holding < order qty) leaves the OSM PARTIALLY_FILLED; S5 adopts only on
-    FULL fill (merging partials is S6), so no Position is built yet."""
+def test_partial_fill_builds_then_grows_position(tmp_path):
+    """C3 S6b: a partial fill (holding < order qty) BUILDS a managed Position on its first filled
+    share (synthetic stop armed); a later fill on the SAME order GROWS qty_open to the new cumulative
+    fill and re-derives the VWAP entry. The order stays PARTIALLY_FILLED until fully filled."""
     box: dict[str, list] = {"rows": []}
     runtime, rt, box = _rt(tmp_path, holdings_box=box)
+    ledger = LoopLedger()
     managed: dict[str, Position] = {}
     cand = _candidate()
 
-    r1 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
+    r1 = order_tick(
+        runtime, rt, managed, candidates=[cand], account_equity=_EQUITY,
+        now=_FRI_MIDDAY, ledger=ledger,
+    )
     qty = r1.submissions[TARGET].qty
     assert qty >= 2  # need room for a strict partial
 
-    box["rows"] = [_balance_row(TARGET, qty - 1, avg=72600.0)]  # one share short -> PARTIAL
-    r2 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
+    # First partial: one share short of full -> PARTIALLY_FILLED -> BUILT.
+    box["rows"] = [_balance_row(TARGET, qty - 1, avg=72600.0)]
+    r2 = order_tick(
+        runtime, rt, managed, candidates=[cand], account_equity=_EQUITY,
+        now=_FRI_MIDDAY, ledger=ledger,
+    )
+    assert TARGET in managed
+    assert managed[TARGET].qty_open == qty - 1  # tracks the partial cum
+    assert rt.observe.osm.all_orders()[0].state is OrderState.PARTIALLY_FILLED
+    assert any(fr.built and not fr.grown for fr in r2.fill_rows)
 
-    assert TARGET not in managed
-    rec = rt.observe.osm.all_orders()[0]
-    assert rec.state is OrderState.PARTIALLY_FILLED
-    assert not any(fr.built for fr in r2.fill_rows)
+    # Remainder fills -> FILLED -> GROW to the full qty.
+    box["rows"] = [_balance_row(TARGET, qty, avg=72600.0)]
+    r3 = order_tick(
+        runtime, rt, managed, candidates=[cand], account_equity=_EQUITY,
+        now=_FRI_MIDDAY, ledger=ledger,
+    )
+    assert managed[TARGET].qty_open == qty  # grown to full cumulative fill
+    assert rt.observe.osm.all_orders()[0].state is OrderState.FILLED
+    assert any(fr.grown and fr.qty == qty for fr in r3.fill_rows)
 
 
 def test_synthesize_fill_carries_osm_price_and_qty(tmp_path):

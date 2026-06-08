@@ -39,6 +39,7 @@ from v3_trader.runtime.order_loop import (
     StaleProtectionParams,
     _build_position_on_fill,
     _detect_naked,
+    _stale_protection,
     build_order_runtime,
     order_tick,
 )
@@ -481,10 +482,10 @@ def test_full_exit_pops_even_when_holding_exceeds_position(tmp_path):
     assert SYM in report.blocked_symbols
 
 
-def test_partial_entry_fill_is_naked(tmp_path):
-    """Fix A: a market entry BUY that only PARTIALLY fills holds real shares with NO managed Position
-    (the loop builds one only on FULL fill). The 'working order -> not naked' pass must NOT excuse it
-    — its filled shares have no synthetic stop and ARE naked: alert + block, no auto-flatten."""
+def test_partial_entry_fill_builds_protected_position(tmp_path):
+    """C3 S6b: a market entry BUY that only PARTIALLY fills now BUILDS a managed Position on its
+    first filled share (synthetic stop armed immediately) — it is NOT naked. The earlier Fix-A
+    behavior (partial = naked) is superseded: the partial shares now carry a stop."""
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 4)], price=70000.0)
     rt.observe.osm.register(
         order_id="buy-1", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
@@ -501,12 +502,220 @@ def test_partial_entry_fill_is_naked(tmp_path):
     managed: dict[str, Position] = {}
     report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
 
-    assert SYM not in managed  # not built — partial fill
-    naked = [r for r in report.naked_findings if r.symbol == SYM]
-    assert naked and naked[0].qty == 4
-    assert "PARTIALLY-filled" in naked[0].detail
+    assert SYM in managed  # BUILT on the partial fill
+    assert managed[SYM].qty_open == 4  # tracks the cumulative fill
+    assert managed[SYM].current_stop == 69000.0  # synthetic stop armed
+    fr = [r for r in report.fill_rows if r.symbol == SYM]
+    assert fr and fr[0].built is True and fr[0].qty == 4 and fr[0].grown is False
+    assert not [r for r in report.naked_findings if r.symbol == SYM]  # protected -> not naked
+
+
+def _register_partial_buy(rt, run_id, *, order_qty=10, fill_qty=4, fill_price=70000.0):
+    """Seed a PARTIALLY_FILLED entry BUY (cum=fill_qty < order_qty) with its sidecar decision."""
+    rt.observe.osm.register(
+        order_id="buy-1", run_id=run_id, symbol=SYM, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=order_qty,
+    )
+    rt.observe.osm.submit("buy-1")
+    rt.observe.osm.acknowledge("buy-1")
+    rt.observe.osm.record_fill("buy-1", fill_qty=fill_qty, fill_price=fill_price)
+    rt.sidecar.register_intent(
+        order_id="buy-1", symbol=SYM, side=Side.BUY, qty_at_submit=0,
+        created_at_utc="2026-05-29T05:00:00+00:00", decision=_decision(run_id),
+    )
+
+
+def test_grow_rebuilds_vwap_entry(tmp_path):
+    """C3 S6b grow: a later partial on the SAME order folds into the Position — qty_open tracks the
+    cumulative fill and entry_price is re-derived to the OSM VWAP. The stop is NEVER lowered."""
+    runtime, rt, _, _ = _rt(tmp_path)
+    _register_partial_buy(rt, runtime.run_id, fill_qty=4, fill_price=70000.0)
+    managed: dict[str, Position] = {}
+    ledger = LoopLedger()
+
+    _build_position_on_fill(rt, managed, ledger)
+    assert managed[SYM].qty_open == 4 and managed[SYM].entry_price == 70000.0
+
+    # remainder fills at a higher price -> cum 10 (FILLED), VWAP = (4*70000 + 6*71000)/10 = 70600
+    rt.observe.osm.record_fill("buy-1", fill_qty=6, fill_price=71000.0)
+    rows = _build_position_on_fill(rt, managed, ledger)
+    assert managed[SYM].qty_open == 10  # grown to the full cumulative fill
+    assert managed[SYM].entry_price == 70600.0  # VWAP re-derived (honest cost basis)
+    assert managed[SYM].per_share_risk == 70600.0 - 69000.0
+    assert managed[SYM].current_stop == 69000.0  # stop unchanged (raise-only)
+    assert any(r.grown and r.qty == 10 for r in rows)
+    assert "buy-1" in ledger.built_order_ids  # FILLED -> finalized (no further grow / no resurrection)
+
+
+def test_grow_freezes_entry_when_vwap_drops_to_stop(tmp_path):
+    """C3 S6b grow W2 fallback: if a later fill drags the VWAP to/below the stop, a VWAP rebuild
+    would be born past its own stop (invalid). The fallback grows the QUANTITY only and FREEZES the
+    original entry/R/stop — the position stays sound + managed, never un-managed (it will flatten
+    once the BUY is terminal since it is stop-breached)."""
+    runtime, rt, _, _ = _rt(tmp_path)
+    _register_partial_buy(rt, runtime.run_id, fill_qty=4, fill_price=70000.0)
+    managed: dict[str, Position] = {}
+    ledger = LoopLedger()
+    _build_position_on_fill(rt, managed, ledger)
+
+    # remainder fills FAR below -> VWAP = (4*70000 + 6*60000)/10 = 64000 < stop 69000 -> freeze
+    rt.observe.osm.record_fill("buy-1", fill_qty=6, fill_price=60000.0)
+    rows = _build_position_on_fill(rt, managed, ledger)
+    assert managed[SYM].qty_open == 10  # qty grew
+    assert managed[SYM].entry_price == 70000.0  # entry FROZEN (no invalid VWAP rebuild)
+    assert managed[SYM].current_stop == 69000.0  # stop intact
+    assert any(r.grown and "freeze" in r.detail for r in rows)
+
+
+def test_no_resurrection_after_terminal_pop(tmp_path):
+    """C3 S6b resurrection guard: once a BUY is TERMINAL its build/grow is finalized into
+    built_order_ids. If a later exit POPS the symbol, the now-stale FILLED BUY must NOT rebuild it."""
+    runtime, rt, _, _ = _rt(tmp_path)
+    _register_partial_buy(rt, runtime.run_id, fill_qty=10, fill_price=70000.0)  # FILLED in one go
+    managed: dict[str, Position] = {}
+    ledger = LoopLedger()
+    _build_position_on_fill(rt, managed, ledger)
+    assert SYM in managed and "buy-1" in ledger.built_order_ids
+
+    managed.pop(SYM)  # simulate an exit popping the position
+    rows = _build_position_on_fill(rt, managed, ledger)
+    assert SYM not in managed  # NOT resurrected from the stale FILLED BUY
+    assert not rows
+
+
+def test_partial_entry_exit_deferred_then_fires_after_terminal(tmp_path):
+    """C3 S6b exit gate (Codex CRITICAL 1/3): a stop that fires while the entry BUY is STILL working
+    must NOT submit a SELL (a SELL coexisting with a growing BUY breaks paper-view fill accounting and
+    could pop a position mid-grow). It is DEFERRED + cadence-alerted, and fires the instant the BUY
+    goes terminal."""
+    runtime, rt, hbox, _pbox = _rt(tmp_path, rows=[_balance_row(SYM, 4)], price=68000.0)  # below stop
+    _register_partial_buy(rt, runtime.run_id, fill_qty=4, fill_price=70000.0)
+    alerts: list[str] = []
+    managed: dict[str, Position] = {}
+    ledger = LoopLedger()
+
+    # tick 1: built on the partial, price below stop -> FULL_EXIT wanted but DEFERRED (BUY working)
+    r1 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+    assert SYM in managed
+    assert r1.exits_submitted == 0
+    assert r1.exit_submissions[SYM].action == "defer_working_buy"
+    assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
+    assert any("DEFERRED" in a for a in alerts)
+    assert ledger.exit_deferred_ticks[SYM] == 1
+
+    # tick 2: the BUY fully fills (balance -> 10) -> reconcile FILLED -> grow + finalize; the working
+    # -BUY gate clears so the deferred FULL_EXIT now submits its SELL.
+    hbox["rows"] = [_balance_row(SYM, 10)]
+    r2 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+    assert r2.exits_submitted == 1
+    assert r2.exit_submissions[SYM].action == "full_exit"
+    sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
+    assert len(sells) == 1 and sells[0].state is OrderState.ACKNOWLEDGED
+    assert SYM not in ledger.exit_deferred_ticks  # deferral cleared
+
+
+def test_managed_excess_surfaces_naked():
+    """C3 S6b: a managed symbol whose HOLDING exceeds its Position qty_open with NO working order
+    (a partial remainder that filled after a restart — fresh OSM cannot grow the re-adopted Position)
+    surfaces the SURPLUS as naked (loud), instead of the qty-blind `symbol in managed` skip silently
+    hiding it. A working order excuses a transient divergence."""
+    managed = {SYM: _position(qty=4)}  # Position covers 4
+    holding = (Holding(symbol=SYM, qty=10, avg_price=70000.0, current_price=70000.0),)  # 10 held
+    alerts: list[str] = []
+    rows = _detect_naked(
+        holding, frozenset(), managed, frozenset(), frozenset(), LoopLedger(), alert=alerts.append
+    )
+    assert rows and rows[0].symbol == SYM and rows[0].qty == 6  # the 6-share surplus is naked
+    assert any("surplus" in a.lower() for a in alerts)
+
+    # a working order (entry BUY still growing / exit SELL reducing) excuses the divergence
+    rows2 = _detect_naked(
+        holding, frozenset(), managed, frozenset({SYM}), frozenset(), LoopLedger()
+    )
+    assert not rows2
+
+
+def test_unknown_buy_held_shares_surface_naked(tmp_path):
+    """Codex safety CRITICAL: a BUY that went UNKNOWN (submit raised) but whose shares the broker
+    actually HOLDS has NO managed Position. The 'working order -> not naked' pass must NOT excuse a
+    fate-unresolved BUY — its filled shares carry no synthetic stop and ARE naked (alert + block)."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 5)], price=70000.0)
+    rt.observe.osm.register(
+        order_id="buy-x", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=10,
+    )
+    rt.observe.osm.submit("buy-x")
+    rt.observe.osm.mark_unknown("buy-x", detail="submit raised; fate unresolved")
+    alerts: list[str] = []
+    managed: dict[str, Position] = {}
+    report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
+
+    assert SYM not in managed  # cum 0 -> nothing built
+    assert [r for r in report.naked_findings if r.symbol == SYM]  # surfaced despite the working order
     assert SYM in report.blocked_symbols
-    assert any("NAKED" in a for a in alerts)
+
+
+def test_managed_surplus_with_unknown_buy_surfaces_naked(tmp_path):
+    """Codex safety MAJOR (residual): a managed symbol whose entry BUY went UNKNOWN, then the broker
+    filled MORE so holding > qty_open. A fate-unresolved order can neither grow the Position nor
+    record the fill, so a 'working order' UNKNOWN must NOT excuse the surplus — it surfaces naked."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 7)], price=70000.0)  # above stop
+    managed = {SYM: _position(qty=4)}  # Position covers 4, but 7 are held
+    rt.observe.osm.register(
+        order_id="buy-u", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=10,
+    )
+    rt.observe.osm.submit("buy-u")
+    rt.observe.osm.mark_unknown("buy-u", detail="reconcile drift")
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    naked = [r for r in report.naked_findings if r.symbol == SYM]
+    assert naked and naked[0].qty == 3  # 7 held - 4 managed = 3 unprotected surplus
+    assert SYM in report.blocked_symbols
+
+
+def test_unknown_buy_does_not_defer_protective_exit(tmp_path):
+    """Codex safety CRITICAL: an UNKNOWN BUY never self-resolves, so it must NOT count as a working
+    BUY in the exit gate — otherwise a stop-breached managed position's protective SELL is deferred
+    FOREVER. The gate excludes UNKNOWN: the SELL fires."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)  # below stop
+    managed = {SYM: _position(qty=10)}  # a managed position (built by an earlier, now-gone order)
+    # a SEPARATE BUY on the same symbol that went UNKNOWN (its fate never resolves on its own)
+    rt.observe.osm.register(
+        order_id="buy-unk", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=5,
+    )
+    rt.observe.osm.submit("buy-unk")
+    rt.observe.osm.mark_unknown("buy-unk", detail="submit raised")
+
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+    # the UNKNOWN BUY does NOT gate the exit -> the stop-breached position's SELL is submitted
+    assert report.exit_submissions[SYM].action == "full_exit"
+    assert report.exits_submitted == 1
+
+
+def test_stale_protection_defers_and_surfaces_for_working_buy(tmp_path):
+    """Codex safety MAJOR: a danger-zone stale exit blocked by a still-working entry BUY must be
+    SURFACED as a deferred exit (cadence-alertable), not lost in the generic DATA_STALE alert."""
+    runtime, rt, _, _ = _rt(tmp_path)
+    pos = _position(entry=70000.0, stop=60000.0)  # R = 10000
+    ledger = LoopLedger()
+    ledger.last_price[SYM] = 63000.0  # danger: 60000 < 63000 <= 60000 + 0.5*10000
+    ledger.staleness[SYM] = 5  # >= ticks (default 3)
+
+    _eval, sub = _stale_protection(
+        runtime, rt, pos, ledger, StaleProtectionParams(),
+        sell_qty_at_submit=10, has_working_sell=False, has_working_buy=True,
+    )
+    assert sub is not None and sub.action == "defer_working_buy"  # surfaced, not silent
+    assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]  # no SELL placed
+
+    # contrast: with no working BUY the same danger-zone gap DOES auto-exit
+    _eval2, sub2 = _stale_protection(
+        runtime, rt, pos, ledger, StaleProtectionParams(),
+        sell_qty_at_submit=10, has_working_sell=False, has_working_buy=False,
+    )
+    assert sub2 is not None and sub2.action == "stale_protective_exit"
 
 
 # --------------------------- Fix E: UNKNOWN protective-exit escalation ---------------------------
