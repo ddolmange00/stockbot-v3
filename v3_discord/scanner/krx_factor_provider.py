@@ -56,7 +56,11 @@ from v3_discord.scanner.factor_momentum import (
     compute_dynamic_momentum_map,
     compute_residual_momentum_map,
 )
-from v3_discord.scanner.krx_ohlcv import fetch_ohlcv_history, parse_ohlcv_history_frame
+from v3_discord.scanner.krx_ohlcv import (
+    fetch_ohlcv_history,
+    fetch_symbols_concurrent,
+    parse_ohlcv_history_frame,
+)
 from v3_discord.scanner.krx_universe import (
     UniverseRow,
     fetch_universe,
@@ -124,6 +128,8 @@ class KrxFactorMomentumProvider:
         universe_fetch: UniverseFetch | None = None,
         history_fetch: HistoryFetch | None = None,
         index_fetch: IndexFetch | None = None,
+        build_budget_s: float = 180.0,
+        max_workers: int = 8,
     ) -> None:
         """latest_completed_date = YYYYMMDD of the most recent COMPLETED session (look-ahead anchor).
 
@@ -142,9 +148,15 @@ class KrxFactorMomentumProvider:
             )
         if top_n < 1:
             raise ValueError("top_n must be >= 1")
+        if build_budget_s <= 0:
+            raise ValueError("build_budget_s must be > 0")
+        if max_workers < 1:
+            raise ValueError("max_workers must be >= 1")
         self._latest = latest_completed_date
         self._top_n = top_n
         self._history_days = history_calendar_days
+        self._build_budget_s = build_budget_s
+        self._max_workers = max_workers
         self._residual_params = residual_params or ResidualMomentumParams()
         self._dynamic_params = dynamic_params or DynamicMomentumParams()
         self._submarkets = _submarkets(market)
@@ -196,11 +208,19 @@ class KrxFactorMomentumProvider:
             return
 
         # Per-symbol date->close maps (oldest sessions keyed by YYYYMMDD), look-ahead-gated.
-        symbol_to_dated: dict[str, dict[str, float]] = {}
-        for sym in symbols:
-            dated = self._completed_closes_by_date(sym)
-            if dated is not None:
-                symbol_to_dated[sym] = dated
+        # RS provider와 동일: per-symbol 수정주가 fetch(naver=스레드 안전)를 I/O 병렬로 + wall-clock 예산.
+        # 예산 초과 시 두 맵을 빈 채로 두고 omit(honest) → candidate_writer가 안 막힌다(factor는
+        # measure-then-weight라 무영향). 개별 hang은 scan_runner requests timeout이 끊는다.
+        symbol_to_dated, budget_hit, fetched = fetch_symbols_concurrent(
+            symbols, self._completed_closes_by_date,
+            max_workers=self._max_workers, budget_s=self._build_budget_s,
+        )
+        if budget_hit:
+            log.warning(
+                "factor_build_budget_exceeded",
+                extra={"budget_s": self._build_budget_s, "fetched": fetched, "total": len(symbols)},
+            )
+            return  # _residual_map/_dynamic_map stay {} (set at top) — honest omit
 
         # dynamic momentum is market-independent (per-stock vol scaling) — uses the stock's own
         # chronological closes; no market alignment needed. Compute even if the index fetch fails.

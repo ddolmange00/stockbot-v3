@@ -43,7 +43,7 @@ from datetime import datetime, timedelta
 
 from common.market_data.daily_bar import DailyBar
 from common.utils.logging import get_logger
-from v3_discord.scanner.krx_ohlcv import fetch_ohlcv_history
+from v3_discord.scanner.krx_ohlcv import fetch_ohlcv_history, fetch_symbols_concurrent
 from v3_discord.scanner.krx_universe import (
     UniverseRow,
     fetch_universe,
@@ -95,6 +95,8 @@ class KrxRsRatingProvider:
         market: str = "KR",
         universe_fetch: UniverseFetch | None = None,
         history_fetch: HistoryFetch | None = None,
+        build_budget_s: float = 180.0,
+        max_workers: int = 8,
     ) -> None:
         """latest_completed_date = YYYYMMDD of the most recent COMPLETED session (look-ahead anchor).
 
@@ -111,9 +113,15 @@ class KrxRsRatingProvider:
             )
         if top_n < 1:
             raise ValueError("top_n must be >= 1")
+        if build_budget_s <= 0:
+            raise ValueError("build_budget_s must be > 0")
+        if max_workers < 1:
+            raise ValueError("max_workers must be >= 1")
         self._latest = latest_completed_date
         self._top_n = top_n
         self._history_days = history_calendar_days
+        self._build_budget_s = build_budget_s
+        self._max_workers = max_workers
         self._params = params or RsRatingParams()
         self._submarkets = _submarkets(market)
         self._universe_fetch: UniverseFetch = (
@@ -151,11 +159,29 @@ class KrxRsRatingProvider:
         if not symbols:
             return {}
 
-        symbol_to_closes: dict[str, list[float]] = {}
-        for sym in symbols:
-            closes = self._completed_closes(sym)
-            if closes is not None:
-                symbol_to_closes[sym] = closes
+        # per-symbol 수정주가 fetch(naver 경유 = 호출당 세션 = 스레드 안전)를 I/O 병렬로 수행 →
+        # 순차(500종목 x ~1s = 약 10분)를 크게 단축. wall-clock 예산으로 상한(느린/flaky KRX에도 스캔이
+        # candidate_writer까지 도달). 개별 hang은 scan_runner의 requests timeout이 끊는다.
+        symbol_to_closes, budget_hit, fetched = fetch_symbols_concurrent(
+            symbols, self._completed_closes,
+            max_workers=self._max_workers, budget_s=self._build_budget_s,
+        )
+        if budget_hit:
+            # 부분 cross-section(유동성 prefix만)은 의도한 top-N 벤치마크와 다른 편향된 RS를 만든다.
+            # RS 태그는 Track2/tag_verdict의 forward 측정 신호이므로, "full top-N RS"와 "partial RS"가
+            # 섞이면 측정이 오염된다(Codex 검수). budget hit = 이 스캔은 RS omit(빈 맵, honest) — 후보는
+            # 정상 생성(RS는 measure-then-weight라 랭킹 무영향)되고, 다음 정상 스캔에 다시 측정된다.
+            log.warning(
+                "rs_rating_build_budget_exceeded",
+                extra={
+                    "budget_s": self._build_budget_s,
+                    "fetched": fetched,
+                    "total": len(symbols),
+                    "skipped": len(symbols) - fetched,
+                    "result": "empty_map",
+                },
+            )
+            return {}
 
         out = compute_rs_ratings(symbol_to_closes, self._params)
         log.info(
@@ -163,6 +189,8 @@ class KrxRsRatingProvider:
             extra={
                 "latest_completed": self._latest,
                 "universe_top_n": len(symbols),
+                "fetched": fetched,
+                "budget_hit": budget_hit,
                 "with_history": len(symbol_to_closes),
                 "rated": len(out),
             },

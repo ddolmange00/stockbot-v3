@@ -17,6 +17,7 @@ NotImplementedError로 fail-loud — 데이터 없는 빈 스캔 자동화는 da
 from __future__ import annotations
 
 import argparse
+import socket
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from datetime import time as dtime
@@ -91,6 +92,33 @@ from v3_discord.scanner.signal_enrichment import (
 log = get_logger(__name__)
 
 _KST = ZoneInfo("Asia/Seoul")
+
+# 외부 시세 HTTP/소켓 응답 대기 상한(초). KRX/pykrx가 연결을 받고도 응답을 안 주면 recv가 무한 대기해
+# 스캔 전체가 멈춘다(2026-06-08 실측: RS provider가 KRX 응답대기로 73분 hang → candidate 미생성).
+_SCAN_NET_TIMEOUT_S = 20.0
+
+
+def _install_scan_net_timeout() -> None:
+    """이 독립 스캔 프로세스의 외부 네트워크 호출에 응답 대기 상한을 건다(hang → 예외 → fail-soft).
+
+    ⚠️ ``socket.setdefaulttimeout``만으론 부족하다 — pykrx는 requests를 ``timeout=None``으로 호출해
+    전역 기본값을 무력화한다(2026-06-08 blackhole 실증). 그래서 ``requests.Session.request``에 기본
+    timeout을 주입해야 pykrx(RS·factor 등 모든 KRX 호출)의 hang을 끊을 수 있다. 초과 시 requests
+    ReadTimeout/ConnectTimeout(OSError 하위)이 나고 provider별 ``except Exception``이 fail-soft로 받는다.
+    ⚠️ main()(launchd 독립 프로세스)에서만 호출 — 봇 프로세스 공유 금지(discord 웹소켓 롱폴에 영향)."""
+    socket.setdefaulttimeout(_SCAN_NET_TIMEOUT_S)  # 원시 소켓 backstop(requests엔 불충분)
+    import requests
+    orig = requests.sessions.Session.request
+    if getattr(orig, "_scan_timeout_wrapped", False):
+        return
+
+    def _request(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = _SCAN_NET_TIMEOUT_S
+        return orig(self, *args, **kwargs)
+
+    _request._scan_timeout_wrapped = True  # type: ignore[attr-defined]
+    requests.sessions.Session.request = _request
 
 # Intraday fetch headroom above the writer's top_n. candidate_writer takes the first top_n
 # VALID ranked candidates, skipping (quarantining) any schema-invalid one and backfilling from
@@ -857,10 +885,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     configure_logging(level="INFO", json_output=args.log_json)
+    # 외부 시세 응답 대기 hang 방지 — 이 독립 스캔 프로세스 전역에만(봇 프로세스와 분리).
+    _install_scan_net_timeout()
     profile = ScanProfile(args.profile)
     log.info(
         "scan_runner booting",
-        extra={"market": args.market, "profile": str(profile)},
+        extra={"market": args.market, "profile": str(profile), "net_timeout_s": _SCAN_NET_TIMEOUT_S},
     )
     # 스케줄은 명시 profile 사용(시각 auto-resolve 금지). 08:30 launchd가 NXT_PRE(08:00-08:50)로
     # 잘못 떨어져 runnable=False fail-loud 되는 것을 방지(GPT structure 지적). premarket_daily는

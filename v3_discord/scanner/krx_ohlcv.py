@@ -14,11 +14,15 @@ authed KRX 세션 선행(`krx_session.authenticate_krx`).
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as _FuturesTimeout
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from common.market_data.daily_bar import DailyBar
+
+_T = TypeVar("_T")
 
 # 라이브 실측 컬럼명 (KRX 한글)
 _COL_OPEN = "시가"
@@ -186,11 +190,56 @@ def fetch_ohlcv_history(
     return parse_ohlcv_history_frame(fetch_fn(start, end, ticker))
 
 
+def fetch_symbols_concurrent(
+    symbols: Iterable[str],
+    fetch_one: Callable[[str], _T | None],
+    *,
+    max_workers: int,
+    budget_s: float,
+) -> tuple[dict[str, _T], bool, int]:
+    """심볼별 ``fetch_one(symbol) -> value | None`` 을 I/O 병렬로 수행 → {symbol: value}.
+
+    per-symbol 수정주가 fetch는 naver 경유(호출당 ``requests.Session()`` = 스레드 안전)라 병렬화해도
+    안전하다. 순차(500종목 x ~1s)로 ~10분 걸리던 RS/factor build를 병렬로 단축한다.
+
+    Returns ``(results, budget_hit, fetched)``:
+      · results = 성공(None 아님)만. fetched = budget 내 완료(수집)된 future 수.
+      · ``as_completed(timeout=budget_s)`` 로 wall-clock 상한 — 초과 시 budget_hit=True, 미완료 future는
+        cancel하고 **대기하지 않는다**(``shutdown(wait=False, cancel_futures=True)``). 진행 중 워커는
+        background에서 per-request timeout(scan_runner가 주입) 내 종료된다.
+    ``fetch_one`` 은 fail-soft(예외/None 허용)여야 한다 — 한 종목 실패가 전체를 깨지 않도록.
+    """
+    syms = list(symbols)
+    results: dict[str, _T] = {}
+    fetched = 0
+    if not syms:
+        return results, False, fetched
+    workers = max(1, min(max_workers, len(syms)))
+    budget_hit = False
+    ex = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ohlcv")
+    futs = {ex.submit(fetch_one, s): s for s in syms}
+    try:
+        for fut in as_completed(futs, timeout=budget_s):
+            fetched += 1
+            try:
+                val = fut.result()
+            except Exception:  # fetch_one이 fail-soft여도 방어 — 한 종목 예외가 수집을 깨지 않게
+                val = None
+            if val is not None:
+                results[futs[fut]] = val
+    except _FuturesTimeout:
+        budget_hit = True
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    return results, budget_hit, fetched
+
+
 __all__ = [
     "KrxOhlcvParseError",
     "OhlcvSnapshotRow",
     "fetch_ohlcv_by_ticker",
     "fetch_ohlcv_history",
+    "fetch_symbols_concurrent",
     "parse_ohlcv_by_ticker_frame",
     "parse_ohlcv_history_frame",
 ]
