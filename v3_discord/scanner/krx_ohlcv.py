@@ -31,6 +31,7 @@ _COL_LOW = "저가"
 _COL_CLOSE = "종가"
 _COL_VOLUME = "거래량"
 _COL_MCAP = "시가총액"
+_COL_TURNOVER = "거래대금"  # 공식 체결대금(Σ 체결가x수량) — closexvolume 재계산보다 정확
 
 
 class KrxOhlcvParseError(RuntimeError):
@@ -48,6 +49,7 @@ class OhlcvSnapshotRow:
     close: float
     volume: float
     market_cap_krw: float
+    turnover_krw: float = math.nan  # 공식 거래대금. 결손/구프레임 → NaN(호출자 fallback)
 
 
 def _to_float(value: object) -> float:
@@ -83,6 +85,9 @@ def parse_ohlcv_by_ticker_frame(df: Any) -> dict[str, OhlcvSnapshotRow]:
 
     o, h, low_s, c = df[_COL_OPEN], df[_COL_HIGH], df[_COL_LOW], df[_COL_CLOSE]
     v, cap = df[_COL_VOLUME], df[_COL_MCAP]
+    # 거래대금은 by_ticker 프레임에 있으나(라이브 실측 line 8), 스키마 드리프트 대비 OPTIONAL 파싱:
+    # 부재 시 NaN → universe_filter 가 closexvolume 로 graceful fallback(스캔 무중단, 기존 동작 보존).
+    turn = df[_COL_TURNOVER] if _COL_TURNOVER in columns else None
 
     out: dict[str, OhlcvSnapshotRow] = {}
     for ticker in df.index:
@@ -95,6 +100,7 @@ def parse_ohlcv_by_ticker_frame(df: Any) -> dict[str, OhlcvSnapshotRow]:
             close=_to_float(c[ticker]),
             volume=_to_float(v[ticker]),
             market_cap_krw=_to_float(cap[ticker]),
+            turnover_krw=_to_float(turn[ticker]) if turn is not None else math.nan,
         )
     return out
 

@@ -29,6 +29,8 @@ class BarData:
     vwap: float | None = None
     premarket_high: float | None = None
     premarket_low: float | None = None
+    # 공식 거래대금(KRX 거래대금 컬럼). None/NaN = 미제공 → universe_filter 가 closexvolume fallback.
+    turnover_krw: float | None = None
 
 
 @dataclass

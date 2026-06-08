@@ -299,6 +299,7 @@ class KrxBarProvider:
             vwap=None,            # KRX 일봉엔 장중 VWAP 없음(intraday=KIS, A-2-5)
             premarket_high=None,
             premarket_low=None,
+            turnover_krw=latest.turnover_krw,  # 공식 거래대금(R2: closexvolume 재계산 제거)
         )
 
     # ---- daily history (A-0 specialist) ------------------------------------ #
