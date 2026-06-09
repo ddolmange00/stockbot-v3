@@ -39,9 +39,10 @@
     + ollama narrow(안전 불변식 TRUE/FALSE — 약하나 **모델 독립**) + 규율 체크리스트 + **read-only 구조강제**.
     이것이 V3의 기본 검증이다 — *할 수 있는 만큼* 적대검증하고 verdict에 **모델-독립 잔여위험을 정직히 명시**
     (`deep-review-verified, no frontier cross-model`).
-  - **모델-독립 교차(weakness #2, 가산)**: `/gemini-review`(Gemini=Claude·Codex와 비상관 계열, authed 시) +
-    Codex 구독 중이면 `/codex-safety`(gold frontier). 비상관 계열이 겹칠수록 공유 맹점↓. 둘 다 순수 가산 —
-    없다고 점화를 *영원히* 막지 않는다(잔여위험 명시 + attended).
+  - **모델-독립 교차(weakness #2, 가산)**: `/codex-safety`(Codex=gold frontier, 6/11 쿼터) + ollama narrow
+    (약하나 비상관·작동) + `/gemini-review`(Gemini=비상관 계열; ⚠️무료 OAuth 티어 quota 부족 실측→AI Studio
+    키 확보 시만 가용, internal_review §7). 비상관 계열 겹칠수록 공유 맹점↓. 전부 순수 가산 — 없다고 점화를
+    *영원히* 막지 않는다(잔여위험 명시 + attended).
   - **라이브 점화는 항상 attended**(주인님 입회 + 소액 + kill-switch + 셰이크아웃) — 모델검증을 보완하는 운영
     안전층. 거짓 "완전검증" 위장 금지(잔여위험 표기). 7B로 frontier를 *대체*했다 주장 금지(dogfood: 미묘
     다파일 결함엔 약함 — 그래서 attended + 구조강제가 백스톱).

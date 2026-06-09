@@ -7,10 +7,13 @@ description: Gemini CLI(다른 모델 계열=Claude·Codex와 비상관)에게 �
 ## 전제 (auth — 1회, 대표님)
 `gemini`는 인증 필요: `GEMINI_API_KEY`(무료, https://aistudio.google.com/apikey) 환경변수 또는 `gemini` 1회 OAuth 로그인(GCA). 미인증이면 호출이 "Please set an Auth method" 에러 → **검수 불가**: verdict를 `UNAVAILABLE (gemini unauthed)`로 정직 표기하고 codex/ollama narrow로 폴백(거짓 통과 금지). `command -v gemini` + `[ -n "$GEMINI_API_KEY" ] || ls ~/.gemini/oauth_creds.json`로 사전 확인.
 
+## ⚠️ 무료 티어 quota 실측 (2026-06-10) — OAuth 티어 사실상 사용불가
+대표님 OAuth(Gemini Code Assist 개인) 로그인 후 실측: pro 모델(3.1-pro·2.5-pro)=capacity 소진, 기본 flash-thinking도 **첫 단발 PONG 1회만 성공, 이후 trivial 콜·실제 리뷰 전부 "You have exhausted your capacity on this model"**(75s 쿨다운 후에도). 즉 **OAuth Code-Assist 무료 티어 quota는 실제 코드 리뷰에 부족**. **권장 대안**: ①**AI Studio API 키**(https://aistudio.google.com/apikey, `GEMINI_API_KEY`로 export) — OAuth와 *별도* 무료 일일 quota(flash 모델 ~1500 req/day)라 **단발 인라인 리뷰는 들 가능성 높음** ②heavy 사용·pro 모델은 유료 티어. **호출 방식**: `--yolo`(파일 읽기=다수 API콜)는 무료 quota 즉시 소진 → **코드를 프롬프트에 인라인한 단발 콜 1회**(아래)로 콜 수 최소화. 그래도 exhausted면 verdict `UNAVAILABLE (gemini quota)` → codex(쿼터)/ollama narrow 폴백. **모델 생략**(`-m` 없이)=기본 flash-thinking(무료 가용 모델, Codex보다 약하나 비상관 계열).
+
 ## 실행 (non-interactive, bounded)
-검수 대상 diff/파일 + 계약·불변식을 모은 프롬프트로 호출. macOS엔 `timeout` 없음 → 백그라운드+sleep+kill로 상한(검수는 3~8분 소요):
+검수 대상 diff/파일 + 계약·불변식을 모은 프롬프트로 호출. macOS엔 `timeout` 없음 → 백그라운드+sleep+kill로 상한(검수는 수 분 소요):
 ```bash
-( gemini -m gemini-3.1-pro-preview --yolo -p "$(cat <<'EOF'
+( gemini --yolo -p "$(cat <<'EOF'
 You are an ADVERSARIAL code reviewer. Read the actual files (cite file:line). Try to BREAK these
 safety/correctness invariants — find a REAL defect with a concrete repro, not vibes:
 <여기에 대상 파일 경로 + 계약/불변식을 박는다. order-path면: naked/합성스톱·이중주문·EXIT 무게이트·
