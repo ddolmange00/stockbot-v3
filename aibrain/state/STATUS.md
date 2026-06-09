@@ -176,20 +176,25 @@ adversarial-review) — Codex 없이도 정밀 ③2 에이전트 enrich(anti-pat
 차단 아님·잔여위험 정직 명시** ⑤**`scripts/aibrain/prompt_drift_audit.py`+테스트**(prompt 파일의 참조 파일경로 stale
 방지 CI게이트, 확장자 토큰만=false-positive 0; +3 테스트 비공허성·broken-ref catch). deep-review 호출은 `name`
 레지스트리 미등록→**scriptPath**로 정정. 2659 passed.
-**━━ 다음 세션 인수인계 ━━ 다음=M1**=thesis-cohort 측정 substrate(reject_tracker substrate 재사용; 설계 §4).
-신규=`ThesisCohort`(first_seen 앵커·N 거래일 윈도우)·`thesis_maturation_verdict`·`thesis_tag_lift`·cohort DSR/
-purged-PBO. **대표님 채택 신규피처=thesis_velocity**(score_history의 rank/score 궤적 추세=익어가는 종목; 새 소스0·
-forward-testable; family 비움 유지=원칙G; score_history는 이제 sort-on-insert라 M1이 정렬없이 위치 읽기 안전).
-**🔴 M1 선결(deep-review 적발, 미해결)**: score_history upsert 키가 legacy `scan_mode`라 NXT slice B가 NXT_AFTER를
-runnable로 만들면 같은날 NXT_AFTER↔CLOSE_REVIEW가 동일 "CLOSE" 키로 score point 상호 덮어씀(reject_tracker는
-scan_profile로 구분). **M1/NXT slice B 착수 전 ScorePoint에 scan_profile 추가+키 교체 필수**(설계 §4 검수후속). 별도
-트랙=candidate `_opt_price` NaN/inf 통과(spawn_task chip). **look-ahead MAJOR-6**: first_seen_at_utc+observed_at_utc
-영속(W1/W2서 확보)·tag_verdict dual gate(created_at_utc<09:00 KST ∧ scan-date==trading_date) verbatim·intraday
-continuation을 same-day EOD high로 채점 금지. small-T DSR caveat·≥2 disjoint cohort probation·F2 held-out split.
-게이트=/codex-quant(MAJOR-6, scanner-side라 deep-review+ollama narrow+규율 자급 가능). 이후 **L1·L2(order-path,
-CRITICAL-1 stop on limit_price·CRITICAL-2 부분체결 cancel·MAJOR-4 open_buys 순서)** = doctrine §4 가장 센 독립검증:
-기본 자체스택(deep-review order-path 렌즈+ollama narrow+규율+read-only 구조강제+**attended 점화**), Codex 구독 중이면
-gold 가산(영구 차단 아님, 잔여위험 명시)→L3(2 라이브 probe BLOCKED). baseline=**2659 passed**, git clean.
+**M1 선결 완료(`370f896`)**: ScorePoint `scan_profile` 필드 + upsert 키 `(trading_date, scan_profile or scan_mode)`
+→ NXT_AFTER↔CLOSE_REVIEW 같은날 "CLOSE" 키 충돌 차단(같은 profile은 여전히 collapse, "" 레거시는 scan_mode 폴백).
+deep-review 적발 🔴 해소. +3 테스트.
+**M1 측정 core 완료(`497378a`, `v3_discord/scanner/thesis_cohort.py`, pure·trade-inert·measure-first)**: 멀티데이
+thesis가 forward edge 예측하는지 측정(원칙G·family 비움). `thesis_forward_outcome`(last_seen 앵커 N일 forward·
+net-of-cost via VerdictParams.is_missed)·`compute_thesis_velocity`(per-day rank monotone-improve fraction)·
+`compute_maturation_lift`(상태/velocity 버킷 lift+binomial+BHY q+caveats·excluded_n). reject_tracker(compute_eod·
+VerdictParams)+common/quant(binomial_sf_ge·bhy_qvalues) 재사용. **검증=deep-review 29에이전트(scanner-side
+Codex-free)가 실 MAJOR look-ahead 적발**: first_seen-anchor 모드서 velocity/state가 forward 윈도우 안 관측 사용
+(rising 버킷 순환부풀림)→**anchor를 last_seen 고정**(피처는 last_seen서 확정→forward는 strictly after, 구조적
+누수차단). MINOR(velocity 정렬방어·lift excluded_n 표면화)+커버(max_drawdown·size-aware cost) 채택. 16 테스트.
+**★측정 anchor 결정**: forward 앵커=last_seen(스냅샷, 설계 "first_seen 앵커"=cohort 그룹핑 별개축). 설계 §4 기록.
+**━━ 다음 세션 인수인계 ━━**: M1 measure-first substrate 완성(measure-then-weight 루프 닫힘). **잔여 M1=데이터
+누적 후 연기**(원칙 D): 라이브 forward-bar runner(dual gate created<09:00 KST ∧ scan-date==anchor + _forward_session_complete
+≥15:30 fetch)·cohort DSR/purged-PBO·≥2 disjoint cohort probation·F2 held-out — small-T no-op라 `run_overfitting_analysis`/
+`improvement_loop` 재사용해 thesis 며칠 쌓인 후 배선. **다음 actionable=L1·L2(order-path resting-limit 진입)**: CRITICAL-1
+stop on limit_price(snapshot.price 아님)·CRITICAL-2 부분체결 즉시 cancel·MAJOR-4 open_buys 순서. 검증=doctrine §4
+가장 센 독립검증=자체스택(deep-review order-path 렌즈+ollama narrow+규율+read-only 구조강제+**attended 점화**)+Codex
+구독 중이면 gold 가산(영구차단 아님·잔여위험 명시). L3(2 라이브 probe BLOCKED). baseline=**2678 passed**, git clean.
 
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
