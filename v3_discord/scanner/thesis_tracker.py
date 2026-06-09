@@ -147,21 +147,20 @@ def build_thesis_text(
 def _upsert_score_history(
     history: tuple[ThesisScorePoint, ...], point: ThesisScorePoint, cap: int
 ) -> tuple[ThesisScorePoint, ...]:
-    """Upsert today's observation, keyed by (trading_date, scan_mode): a later scan with the same key
-    REPLACES the prior point — so re-running a scan is idempotent, and the 4 same-day INTRADAY_HOT
-    re-scans (10:00/11:30/13:30/14:45, all scan_mode="INTRADAY") collapse to the LATEST intraday
-    snapshot. PREMARKET/INTRADAY/CLOSE of one day stay distinct (<=3 points/day). This DELIBERATELY
-    trades intraday density for multi-day depth: the watchlist's unit is the trading DAY and M1 cohorts
-    measure day-level forward returns, so under ``cap`` we keep more DAYS of history rather than more
-    intraday snapshots of a single day. The result is sorted by ``observed_at_utc`` and trimmed to the
-    chronologically NEWEST ``cap`` points — so "most recent" is true even when an older trading_date is
-    backfilled out of order, and a downstream M1 trajectory consumer can read score_history positionally
-    without re-sorting (no insertion-order / backfill-reorder trap)."""
-    kept = [
-        p
-        for p in history
-        if not (p.trading_date == point.trading_date and p.scan_mode == point.scan_mode)
-    ]
+    """Upsert today's observation, keyed by (trading_date, scan_profile or scan_mode): a later scan with
+    the same key REPLACES the prior point — so re-running a scan is idempotent, and the 4 same-day
+    INTRADAY_HOT re-scans (all scan_profile="intraday_hot") collapse to the LATEST intraday snapshot.
+    The key uses scan_PROFILE (falling back to scan_mode when "") NOT bare scan_mode: NXT_AFTER and
+    CLOSE_REVIEW both fold to scan_mode="CLOSE", so a mode-only key would let a same-day NXT scan overwrite
+    the regular CLOSE point (cohort corruption); the finer profile key keeps distinct profiles distinct
+    while still collapsing same-profile re-scans. PREMARKET/INTRADAY/CLOSE profiles stay distinct (<=N
+    points/day). This DELIBERATELY trades intraday density for multi-day depth: the watchlist's unit is the
+    trading DAY and M1 cohorts measure day-level forward returns, so under ``cap`` we keep more DAYS of
+    history rather than more intraday snapshots. The result is sorted by ``observed_at_utc`` and trimmed to
+    the chronologically NEWEST ``cap`` points — so "most recent" is true even when an older trading_date is
+    backfilled out of order, and a downstream M1 trajectory consumer can read it positionally w/o re-sorting."""
+    new_key = (point.trading_date, point.scan_profile or point.scan_mode)
+    kept = [p for p in history if (p.trading_date, p.scan_profile or p.scan_mode) != new_key]
     kept.append(point)
     # Sort by the tz-aware observed_at_utc (validated on construction) so order is genuine chronology,
     # not insertion order; then keep the newest ``cap`` (bounds file growth without dropping recent days).
@@ -207,6 +206,7 @@ def update_thesis_tracking(
     trading_date: str,
     observed_at_utc: str,
     scan_mode: str,
+    scan_profile: str = "",
     config: ThesisTrackerConfig = _DEFAULT_CONFIG,
 ) -> dict[str, ThesisRecord]:
     """Merge today's ranked candidates into the durable thesis map and run the state machine.
@@ -216,7 +216,10 @@ def update_thesis_tracking(
         candidates: today's ranked CandidateItems (read-only; never mutated).
         trading_date: the scan's trading_date (ISO YYYY-MM-DD) — the day key (NOT created_at).
         observed_at_utc: the scan's created_at_utc (tz-aware ISO) — the look-ahead cohort anchor.
-        scan_mode: PREMARKET / INTRADAY / CLOSE ... — the score-history upsert key with trading_date.
+        scan_mode: legacy candidate.v1 enum (PREMARKET / INTRADAY / CLOSE).
+        scan_profile: finer ScanProfile id (e.g. "nxt_after" vs "close_review", both scan_mode="CLOSE").
+            The score-history upsert key is (trading_date, scan_profile or scan_mode) — so same-day NXT
+            and regular scans don't overwrite each other. "" (legacy/on-demand) falls back to scan_mode.
         config: thresholds (label-only).
 
     Returns:
@@ -239,6 +242,7 @@ def update_thesis_tracking(
             context_score=cand.context_score,
             intraday_potential_score=cand.intraday_potential_score,
             engine_votes_summary=_dedup_preserve_order(cand.engine_votes),
+            scan_profile=scan_profile,
         )
         prior_rec = prior.get(sym)
         if prior_rec is None:

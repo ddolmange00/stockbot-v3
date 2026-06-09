@@ -53,10 +53,10 @@ def _cand(
     )
 
 
-def _run(prior, cands, d, *, mode="PREMARKET", config=None):
+def _run(prior, cands, d, *, mode="PREMARKET", profile="", hhmm="23:30:00", config=None):
     return update_thesis_tracking(
-        prior, cands, trading_date=d, observed_at_utc=_utc(d), scan_mode=mode,
-        config=config or ThesisTrackerConfig(),
+        prior, cands, trading_date=d, observed_at_utc=_utc(d, hhmm), scan_mode=mode,
+        scan_profile=profile, config=config or ThesisTrackerConfig(),
     )
 
 
@@ -118,6 +118,26 @@ def test_same_day_two_modes_keep_distinct_score_points():
     assert rec.days_tracked == 1                    # still one trading day
     assert len(rec.score_history) == 2              # PREMARKET + INTRADAY observations both kept
     assert {p.scan_mode for p in rec.score_history} == {"PREMARKET", "INTRADAY"}
+
+
+def test_same_day_distinct_profiles_do_not_collapse():
+    # M1 선결: NXT_AFTER & CLOSE_REVIEW BOTH fold to scan_mode="CLOSE" — a mode-only upsert key would
+    # let one overwrite the other (cohort corruption). The scan_profile key keeps them distinct.
+    out = _run({}, [_cand()], "2026-06-04", mode="CLOSE", profile="close_review", hhmm="06:30:00")
+    out = _run(out, [_cand()], "2026-06-04", mode="CLOSE", profile="nxt_after", hhmm="11:00:00")
+    rec = out["005930"]
+    assert rec.days_tracked == 1                                    # still one trading day
+    assert len(rec.score_history) == 2                             # both profiles kept, NOT collapsed
+    assert {p.scan_profile for p in rec.score_history} == {"close_review", "nxt_after"}
+
+
+def test_same_profile_rescan_collapses_to_latest():
+    # same (date, profile) DOES collapse (idempotent re-scan / intraday_hot 4x) — latest wins.
+    out = _run({}, [_cand(rank=5)], "2026-06-04", mode="CLOSE", profile="close_review", hhmm="06:30:00")
+    out = _run(out, [_cand(rank=1)], "2026-06-04", mode="CLOSE", profile="close_review", hhmm="07:00:00")
+    rec = out["005930"]
+    assert len(rec.score_history) == 1
+    assert rec.score_history[0].rank == 1
 
 
 def test_same_day_intraday_rescans_collapse_to_latest():

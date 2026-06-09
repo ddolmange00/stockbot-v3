@@ -99,11 +99,16 @@ class ThesisScorePoint:
 
     trading_date: str               # the scan's trading_date (NOT created_at) — ISO date
     observed_at_utc: str            # the scan's created_at_utc — tz-aware (look-ahead anchor)
-    scan_mode: str                  # PREMARKET / INTRADAY / CLOSE_REVIEW ...
+    scan_mode: str                  # legacy candidate.v1 enum: PREMARKET / INTRADAY / CLOSE
     rank: int
     context_score: float
     intraday_potential_score: float
     engine_votes_summary: tuple[str, ...] = ()   # dedup'd engine_votes tags (audit trail)
+    # ScanProfile identity (SCAN-2): finer than scan_mode — NXT_AFTER & CLOSE_REVIEW BOTH fold to
+    # scan_mode="CLOSE", NXT_PRE & PREMARKET_DAILY both to "PREMARKET". The updater keys score_history
+    # upsert on (trading_date, scan_profile or scan_mode) so same-day NXT vs regular scans don't
+    # overwrite each other's point. Optional/additive: "" for legacy/on-demand files (falls back to mode).
+    scan_profile: str = ""
 
     def __post_init__(self) -> None:
         _require_date(self.trading_date, "trading_date")
@@ -120,6 +125,7 @@ class ThesisScorePoint:
             "context_score": self.context_score,
             "intraday_potential_score": self.intraday_potential_score,
             "engine_votes_summary": list(self.engine_votes_summary),
+            "scan_profile": self.scan_profile,
         }
 
     @classmethod
@@ -135,6 +141,7 @@ class ThesisScorePoint:
                 context_score=float(d["context_score"]),
                 intraday_potential_score=float(d["intraday_potential_score"]),
                 engine_votes_summary=tuple(str(t) for t in d.get("engine_votes_summary", [])),
+                scan_profile=str(d.get("scan_profile", "")),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ThesisStoreError(f"corrupt score point {d!r}: {exc}") from exc

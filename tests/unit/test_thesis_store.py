@@ -58,6 +58,18 @@ def test_score_point_round_trip():
     assert ThesisScorePoint.from_dict(p.to_dict()) == p
 
 
+def test_score_point_scan_profile_round_trip_and_additive():
+    p = ThesisScorePoint(
+        trading_date="2026-06-04", observed_at_utc=_UTC, scan_mode="CLOSE", rank=1,
+        context_score=80.0, intraday_potential_score=70.0, scan_profile="nxt_after",
+    )
+    assert ThesisScorePoint.from_dict(p.to_dict()).scan_profile == "nxt_after"
+    # additive: an old score point dict without scan_profile loads with "" (falls back to scan_mode key)
+    old = {"trading_date": "2026-06-04", "observed_at_utc": _UTC, "scan_mode": "CLOSE",
+           "rank": 1, "context_score": 80.0, "intraday_potential_score": 70.0}
+    assert ThesisScorePoint.from_dict(old).scan_profile == ""
+
+
 def test_record_round_trip():
     rec = _record(dates=("2026-06-04", "2026-06-05"), state=ThesisState.READY)
     assert ThesisRecord.from_dict(rec.to_dict()) == rec

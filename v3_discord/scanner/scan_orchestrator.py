@@ -517,6 +517,9 @@ def _update_thesis_tracking(store: WatchlistStore, candidate_path: Path, *, run_
             trading_date=candidate_file.trading_date,
             observed_at_utc=candidate_file.created_at_utc,
             scan_mode=candidate_file.scan_mode,
+            # finer ScanProfile id keeps same-day NXT vs regular scans from overwriting each other's
+            # score point (both fold to scan_mode="CLOSE"/"PREMARKET"); "" for files without a profile.
+            scan_profile=candidate_file.scan_profile or "",
         )
         store.save(updated)
     except Exception as exc:  # thesis is a derived measurement layer — never abort candidate production
