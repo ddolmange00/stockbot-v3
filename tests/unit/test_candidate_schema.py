@@ -261,6 +261,27 @@ class TestKeyLevels:
         with pytest.raises(CandidateSchemaError, match="support"):
             parse_candidate_file(raw)
 
+    def test_nan_price_rejected(self):
+        # float("nan") <= 0 is False, so NaN would survive a bare positivity
+        # check and round-trip through json (Python json allows NaN by default).
+        raw = _sample()
+        raw["candidates"][0]["key_levels"]["support"] = float("nan")
+        with pytest.raises(CandidateSchemaError, match="support"):
+            parse_candidate_file(raw)
+
+    def test_positive_inf_price_rejected(self):
+        # float("inf") <= 0 is False — must be caught by the finiteness check.
+        raw = _sample()
+        raw["candidates"][0]["key_levels"]["support"] = float("inf")
+        with pytest.raises(CandidateSchemaError, match="support"):
+            parse_candidate_file(raw)
+
+    def test_negative_inf_price_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["key_levels"]["resistance"] = float("-inf")
+        with pytest.raises(CandidateSchemaError, match="resistance"):
+            parse_candidate_file(raw)
+
 
 # ---------------------------------------------------------------------------
 # Structural errors

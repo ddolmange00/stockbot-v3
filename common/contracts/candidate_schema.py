@@ -8,6 +8,7 @@ The candidate file is a "watch contract", not a buy signal.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -434,9 +435,14 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         v = raw.get(key)
         if v is None:
             return None
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
+        if (
+            not isinstance(v, (int, float))
+            or isinstance(v, bool)
+            or not math.isfinite(v)
+            or v <= 0
+        ):
             raise CandidateSchemaError(
-                f"candidates[{idx}].key_levels.{key} must be positive number"
+                f"candidates[{idx}].key_levels.{key} must be finite positive number"
             )
         return float(v)
 
