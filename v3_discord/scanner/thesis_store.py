@@ -35,6 +35,7 @@ from pathlib import Path
 from common.utils.atomic_json import read_json_or_none, write_json
 
 __all__ = [
+    "MAX_SCORE_HISTORY",
     "ThesisRecord",
     "ThesisScorePoint",
     "ThesisState",
@@ -44,7 +45,10 @@ __all__ = [
 
 _THESIS_SCHEMA_VERSION = 1                 # independent of candidate.v1 AND position_store v3
 _THESIS_FILENAME = "thesis_by_symbol.json"
-_MAX_SCORE_HISTORY = 30                     # retention cap (bound file growth; updater trims)
+# Retention cap on a record's score_history (bounds file growth). The store does NOT trim —
+# the W2 updater (thesis_tracker.update_thesis_tracking) is the single consumer that trims to
+# this cap when appending. Public so the tracker reads one source of truth, not a private dup.
+MAX_SCORE_HISTORY = 30
 
 
 class ThesisStoreError(Exception):
