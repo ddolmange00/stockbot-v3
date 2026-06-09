@@ -107,6 +107,8 @@ reconcile→`_build_position_on_fill`(order-type-agnostic)→첫 체결주 build
 ## 4. PART 3 — thesis-cohort 측정 (measure-first)
 reject_tracker substrate 재사용(forward 룩어헤드 게이트·is_missed net-of-cost·dual gate). 신규: `ThesisCohort`(first_seen 앵커·N 거래일 윈도우)·`thesis_maturation_verdict`·`thesis_tag_lift`·cohort DSR/purged-PBO. **look-ahead(퀀트 MAJOR-6)**: first_seen_at_utc+observed_at_utc 영속·tag_verdict dual gate(created_at_utc<09:00 KST ∧ scan-date==trading_date) verbatim·intraday continuation을 same-day EOD high로 채점 금지. small-T DSR caveat·≥2 disjoint cohort probation·F2 held-out split. family 비움 유지.
 
+**M1 신규 피처(대표님 채택 2026-06-09, 설계 시 반영 시작)=thesis_velocity**: W2 score_history에 이미 쌓이는 일별 (rank, context_score) 궤적의 **추세**(rank 상승/score 개선 = "익어가는" 종목). 새 데이터소스 0(W2 산출물만)·forward-testable. M1이 측정할 가설=*상승 궤적 thesis가 평탄/악화 thesis보다 forward edge가 높은가*. ⚠️원칙 G: family 비움 유지·측정 substrate로만(증명 전 랭킹/진입 0영향). look-ahead 동일 게이트(궤적은 observed_at_utc 순서 과거 관측만, 미래 점 혼입 금지). 산출=회귀 기울기 or 단순 monotone-improve 카운트(M1 설계 시 확정).
+
 ## 5. 슬라이스 (scanner-side 안전 먼저 → order-path 게이트)
 | # | 슬라이스 | order-path | 게이트 |
 |---|---|---|---|

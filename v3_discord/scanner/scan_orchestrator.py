@@ -27,8 +27,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from common.contracts.candidate_schema import DataQuality
+from common.contracts.candidate_schema import DataQuality, parse_candidate_file
 from common.market_data.daily_bar import DailyBar
+from common.utils.atomic_json import read_json_or_none
 from common.utils.logging import get_logger
 from common.utils.provenance import current_git_sha, new_run_id
 from v3_discord.scanner.candidate_ranker import SELECTION_POLICY, rank
@@ -77,6 +78,8 @@ from v3_discord.scanner.signal_enrichment import (
 )
 from v3_discord.scanner.specialist_runner import run_all_specialists
 from v3_discord.scanner.stock_status import StockStatus
+from v3_discord.scanner.thesis_store import WatchlistStore
+from v3_discord.scanner.thesis_tracker import update_thesis_tracking
 from v3_discord.scanner.universe_filter import filter_universe
 
 log = get_logger(__name__)
@@ -185,6 +188,7 @@ def run_scan(
     residual_momentum_provider: ResidualMomentumProvider | None = None,
     dynamic_momentum_provider: DynamicMomentumProvider | None = None,
     market_breadth_provider: MarketBreadthProvider | None = None,
+    thesis_store: WatchlistStore | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -452,6 +456,12 @@ def run_scan(
         scan_profile=scan_profile,
     )
 
+    # W3: update the durable watchlist thesis layer FROM the just-written candidate file (the SSOT),
+    # strictly AFTER emission. Opt-in (thesis_store=None → skip). Fail-soft + trade-inert (원칙 G):
+    # never touches ranking/emission and never aborts candidate production.
+    if thesis_store is not None:
+        _update_thesis_tracking(thesis_store, path, run_id=run_id)
+
     report = ScanReport(
         path=path,
         market=market,
@@ -482,6 +492,38 @@ def run_scan(
         },
     )
     return report
+
+
+def _update_thesis_tracking(store: WatchlistStore, candidate_path: Path, *, run_id: str) -> None:
+    """Derive the durable watchlist thesis map FROM the just-written candidate file, fail-soft (W3).
+
+    The candidate file is the SSOT and is already persisted before this runs, so thesis is a PURE
+    DERIVATIVE: we re-read the file (giving the authoritative ``created_at_utc`` look-ahead anchor),
+    merge it into the scanner-private thesis store via the W2 state machine, and save. A failure here
+    is swallowed (logged) — exactly like ``market_breadth`` — so a corrupt/locked thesis store can
+    never abort candidate production. Crash-window self-heal: the next scan re-derives from its file.
+
+    Trade-inert (원칙 G): this reads the candidate file and writes a scanner-private store; it touches
+    neither ranking nor emission. The trader never reads this store (process boundary, scanner-private).
+    """
+    try:
+        raw = read_json_or_none(candidate_path)
+        if raw is None:
+            return
+        candidate_file = parse_candidate_file(raw)
+        updated = update_thesis_tracking(
+            store.load(),
+            candidate_file.candidates,
+            trading_date=candidate_file.trading_date,
+            observed_at_utc=candidate_file.created_at_utc,
+            scan_mode=candidate_file.scan_mode,
+        )
+        store.save(updated)
+    except Exception as exc:  # thesis is a derived measurement layer — never abort candidate production
+        log.warning(
+            "thesis_tracking_failed",
+            extra={"run_id": run_id, "error_type": type(exc).__name__, "error": str(exc)},
+        )
 
 
 def _collect_reject_records(

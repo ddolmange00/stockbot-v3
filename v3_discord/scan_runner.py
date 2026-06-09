@@ -90,6 +90,7 @@ from v3_discord.scanner.signal_enrichment import (
     ShortInterestProvider,
     SupplyFlowProvider,
 )
+from v3_discord.scanner.thesis_store import WatchlistStore
 
 log = get_logger(__name__)
 
@@ -446,6 +447,7 @@ def run_scan_once(
     residual_momentum_provider: ResidualMomentumProvider | None = None,
     dynamic_momentum_provider: DynamicMomentumProvider | None = None,
     market_breadth_provider: MarketBreadthProvider | None = None,
+    thesis_store: WatchlistStore | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -494,6 +496,7 @@ def run_scan_once(
         residual_momentum_provider=residual_momentum_provider,
         dynamic_momentum_provider=dynamic_momentum_provider,
         market_breadth_provider=market_breadth_provider,
+        thesis_store=thesis_store,
     )
     log.info(
         "scan_runner_done",
@@ -756,6 +759,10 @@ def execute_live_scan(
 
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
+        # W3: durable watchlist thesis layer. Scanner-private (the trader never reads it; not under
+        # shared/candidates) — its own state dir, parallel to shared/reject_records. Only on the
+        # durable/production path (capture_rejects); on-demand /scan stays thesis-inert.
+        thesis_store = WatchlistStore(settings.get("SHARED_THESIS_DIR", "shared/watchlist_thesis"))
         report = run_scan_once(
             provider,
             market=market,
@@ -785,6 +792,7 @@ def execute_live_scan(
             residual_momentum_provider=factor_momentum_provider,
             dynamic_momentum_provider=factor_momentum_provider,
             market_breadth_provider=market_breadth_provider,
+            thesis_store=thesis_store,
         )
     else:
         # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.

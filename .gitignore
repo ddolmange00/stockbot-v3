@@ -33,6 +33,7 @@ shared/state/*.json
 shared/logs/*.jsonl
 shared/events/*.jsonl
 shared/reject_records/*.jsonl
+shared/watchlist_thesis/*.json
 shared/verdict_reports/*.json
 shared/improvement/*.json
 # 대시보드 런타임 캐시(ticker 한글명 등) — 커밋 대상 아님

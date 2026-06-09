@@ -1,0 +1,149 @@
+"""W3 — thesis layer wired into scan_orchestrator.run_scan (scanner-side, trade-inert, fail-soft).
+
+Proves:
+  1. run_scan(thesis_store=...) populates the durable store DERIVED from the written candidate file;
+  2. 원칙 G — the written candidate file's candidates (ranking/emission) are byte-identical whether the
+     thesis store is absent (None) or populated (the store can never feed back into ranking);
+  3. fail-soft — a thesis store that raises never aborts candidate production;
+  4. cross-day carryover across two scans (the durable multi-day point of the watchlist).
+All store + candidate writes go to tmp_path — never shared/.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from common.utils.atomic_json import read_json
+from v3_discord.scanner.models import BarData
+from v3_discord.scanner.scan_orchestrator import run_scan
+from v3_discord.scanner.thesis_store import ThesisState, WatchlistStore
+
+TDATE = "2026-06-01"
+TDATE2 = "2026-06-02"
+
+
+def _bar(symbol: str, tdate: str = TDATE, **over) -> BarData:
+    d = {
+        "symbol": symbol, "trading_date": tdate, "open": 9900.0, "high": 10100.0, "low": 9800.0,
+        "close": 10000.0, "volume": 1_000_000, "market_cap_krw": 200_000_000_000,
+        "avg_volume_20": 125_000.0, "atr_14": 200.0, "rvol": 8.0, "prior_high": 10050.0,
+        "prior_low": 9700.0, "vwap": 9990.0,
+    }
+    d.update(over)
+    return BarData(**d)
+
+
+class FakeProvider:
+    name = "fake"
+    capabilities = frozenset({"daily_bars", "daily_history"})
+
+    def __init__(self, bars: dict[str, BarData]) -> None:
+        self._bars = bars
+
+    def get_universe_bars(self, market: str, trading_date: str) -> dict[str, BarData]:
+        return self._bars
+
+
+def test_run_scan_populates_thesis_store(tmp_path: Path):
+    store = WatchlistStore(tmp_path / "thesis")
+    out = tmp_path / "cand"
+    provider = FakeProvider({"005930": _bar("005930"), "000660": _bar("000660")})
+    rep = run_scan(provider, "KR", "CLOSE", TDATE, out, thesis_store=store)
+    assert rep.candidate_count == 2
+
+    recs = store.load()
+    assert set(recs) == {"005930", "000660"}
+    rec = recs["005930"]
+    assert rec.state is ThesisState.WATCHING        # day 1
+    assert rec.first_seen == TDATE
+    assert rec.seen_trading_dates == (TDATE,)
+    assert rec.days_tracked == 1
+    assert len(rec.score_history) == 1
+    assert rec.score_history[0].scan_mode == "CLOSE"
+    # the score point's observed_at_utc IS the candidate file's created_at_utc (look-ahead anchor)
+    assert read_json(rep.path)["created_at_utc"] == rec.score_history[0].observed_at_utc
+
+
+def test_cross_day_carryover_via_two_scans(tmp_path: Path):
+    store = WatchlistStore(tmp_path / "thesis")
+    out = tmp_path / "cand"
+    run_scan(FakeProvider({"005930": _bar("005930", TDATE)}), "KR", "CLOSE", TDATE, out,
+             thesis_store=store)
+    run_scan(FakeProvider({"005930": _bar("005930", TDATE2)}), "KR", "CLOSE", TDATE2, out,
+             thesis_store=store)
+    rec = store.load()["005930"]
+    assert rec.days_tracked == 2
+    assert rec.seen_trading_dates == (TDATE, TDATE2)
+    assert rec.last_seen == TDATE2
+    assert rec.first_seen == TDATE
+
+
+def test_principle_g_candidate_file_identical_with_or_without_thesis(tmp_path: Path):
+    # The thesis store must NOT influence ranking/emission. The candidate file is written BEFORE the
+    # thesis layer runs and the layer only reads it, so the emitted candidates must be identical.
+    provider = FakeProvider({"005930": _bar("005930"), "000660": _bar("000660")})
+
+    rep_none = run_scan(provider, "KR", "CLOSE", TDATE, tmp_path / "none")  # thesis_store omitted
+    candidates_none = read_json(rep_none.path)["candidates"]
+
+    store = WatchlistStore(tmp_path / "thesis")
+    # pre-populate the store with an unrelated thesis to maximize the chance feedback would show
+    run_scan(FakeProvider({"999999": _bar("999999")}), "KR", "CLOSE", TDATE, tmp_path / "warm",
+             thesis_store=store)
+    rep_pop = run_scan(provider, "KR", "CLOSE", TDATE, tmp_path / "pop", thesis_store=store)
+    candidates_pop = read_json(rep_pop.path)["candidates"]
+
+    assert candidates_none == candidates_pop        # ranking/emission byte-identical (원칙 G)
+    assert "005930" in store.load()                 # and the store was actually populated (wired)
+
+
+class _BoomStore(WatchlistStore):
+    """A store whose load() raises — to prove thesis failure never aborts candidate production."""
+
+    def load(self):  # type: ignore[override]
+        raise RuntimeError("boom")
+
+
+def test_thesis_failure_is_fail_soft(tmp_path: Path):
+    out = tmp_path / "cand"
+    provider = FakeProvider({"005930": _bar("005930")})
+    # must NOT raise — the candidate file is the SSOT and is written before the thesis layer runs
+    rep = run_scan(provider, "KR", "CLOSE", TDATE, out, thesis_store=_BoomStore(tmp_path / "boom"))
+    assert rep.path.exists()
+    assert rep.candidate_count == 1
+    assert read_json(rep.path)["candidates"][0]["symbol"] == "005930"
+
+
+def test_no_thesis_store_is_a_noop(tmp_path: Path):
+    # backward-compat: existing callers pass no thesis_store → no thesis file written, scan unaffected
+    out = tmp_path / "cand"
+    rep = run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, out)
+    assert rep.candidate_count == 1
+    assert not (tmp_path / "thesis_by_symbol.json").exists()
+
+
+def test_failed_update_preserves_prior_store(tmp_path: Path):
+    # crash-window self-heal: a failed thesis update (load raises before save) must leave the prior
+    # durable store on disk untouched — the next good scan re-derives from there.
+    thesis_dir = tmp_path / "thesis"
+    out = tmp_path / "cand"
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, out,
+             thesis_store=WatchlistStore(thesis_dir))
+    assert "005930" in WatchlistStore(thesis_dir).load()        # scan 1 populated the store
+
+    run_scan(FakeProvider({"000660": _bar("000660", TDATE2)}), "KR", "CLOSE", TDATE2, out,
+             thesis_store=_BoomStore(thesis_dir))               # scan 2 update raises (load boom)
+    assert "005930" in WatchlistStore(thesis_dir).load()        # prior store intact (save never ran)
+
+
+def test_principle_g_same_symbol_with_prior_thesis(tmp_path: Path):
+    # maximally adversarial 원칙 G: a candidate's OWN multi-day thesis must not feed back into its
+    # ranking/emission. Build a thesis for 005930, then re-emit it with vs without the store.
+    store = WatchlistStore(tmp_path / "thesis")
+    run_scan(FakeProvider({"005930": _bar("005930", TDATE)}), "KR", "CLOSE", TDATE, tmp_path / "d1",
+             thesis_store=store)
+    assert "005930" in store.load()                             # 005930 now carries a prior thesis
+
+    prov2 = FakeProvider({"005930": _bar("005930", TDATE2), "000660": _bar("000660", TDATE2)})
+    rep_store = run_scan(prov2, "KR", "CLOSE", TDATE2, tmp_path / "d2s", thesis_store=store)
+    rep_none = run_scan(prov2, "KR", "CLOSE", TDATE2, tmp_path / "d2n")  # identical inputs, no store
+    assert read_json(rep_store.path)["candidates"] == read_json(rep_none.path)["candidates"]
