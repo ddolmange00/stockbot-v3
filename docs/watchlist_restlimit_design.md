@@ -114,6 +114,12 @@ reject_tracker substrate 재사용(forward 룩어헤드 게이트·is_missed net
 - **수정(W2)**: ①RETIRED→READY 1-day 점프(block-risk 롤오프 후 즉시 READY) → **RETIRED는 WATCHING으로만 부활**(재성숙 cool-down, 임팩트 종목 READY 코호트 오염 차단) ②score_history insertion-order/backfill 시 최신 drop → **observed_at_utc sort-on-insert**(M1이 정렬 없이 위치 읽기 안전·"most recent" 계약 정직화) ③build_thesis_text nan/inf → `math.isfinite` 가드.
 - **🔴 M1/NXT slice B 선결(연기, 미해결)**: score_history upsert 키가 legacy 3값 `scan_mode`인데, **NXT_AFTER→"CLOSE"·NXT_PRE→"PREMARKET"로 fold**(scan_profile.py)된다. NXT slice B가 NXT_AFTER runnable로 만드는 순간, 같은날 NXT_AFTER와 CLOSE_REVIEW가 동일 `(date,"CLOSE")` 키로 **서로 score point를 덮어씀**(reject_tracker는 scan_profile로 구분해 회피). 오늘은 NXT runnable=False라 latent. **NXT slice B 또는 M1 착수 전 ScorePoint에 scan_profile 추가 + upsert 키 교체 필수**(지금은 소비자(M1)·NXT 둘 다 없어 원칙 D dangling 회피로 연기).
 - **별도 fix(candidate 스키마)**: `_opt_price`가 NaN/inf 통과(NaN<=0·inf<=0 둘 다 False) → support에 비유한값 허용. 라이브 producer는 전부 `>0` 가드라 도달 불가지만 스키마 robustness 갭 = 별도 수정 트랙.
+- **M1 선결 완료**: ScorePoint에 `scan_profile` 추가 + upsert 키 `(trading_date, scan_profile or scan_mode)` (NXT_AFTER↔CLOSE_REVIEW 비충돌). 위 🔴 해소.
+
+### M1 measurement core (구현, 2026-06-09) — `v3_discord/scanner/thesis_cohort.py` (pure·trade-inert)
+구현: `thesis_forward_outcome`(N일 forward·net-of-cost hit via VerdictParams.is_missed)·`compute_thesis_velocity`(per-day rank monotone-improve fraction)·`compute_maturation_lift`(상태/velocity 버킷 hit-rate vs overall lift+binomial p+BHY q+caveats). reject_tracker substrate(compute_eod·VerdictParams)·common/quant(binomial_sf_ge·bhy_qvalues) 재사용. deep-review(29 에이전트) 검증 — **실 MAJOR look-ahead 적발·수정**.
+- **★ 측정 anchor 결정(deep-review 적발 후 확정)**: forward 앵커 = **record `last_seen`**(스냅샷 시점), NOT first_seen. 피처(state/velocity/days_tracked)는 last_seen서 확정되므로 forward 윈도우가 last_seen 이후여야 피처가 윈도우 밖(누수 불가). first_seen 앵커면 velocity가 forward 윈도우 안 관측을 읽어 'rising' 버킷 순환 부풀림 = MAJOR-6. **설계 §4 "first_seen 앵커"는 cohort 그룹핑 축**(별개), forward 측정 앵커는 last_seen. velocity는 score_history(전부 ≤ last_seen)서만 산출 → 구조적 clean.
+- **연기(데이터 누적 후)**: 라이브 forward-bar runner(dual gate+_forward_session_complete fetch)·cohort DSR/purged-PBO·≥2 disjoint cohort probation·F2 held-out — small-T no-op라 `run_overfitting_analysis`/`improvement_loop` 재사용해 데이터 쌓인 후 배선(원칙 D). 잔여 NIT(session date 중복 dedup·legacy ""profile transient 2점·malformed-date fail-loud)=caller계약/transient/fail-loud-수용.
 
 ## 5. 슬라이스 (scanner-side 안전 먼저 → order-path 게이트)
 | # | 슬라이스 | order-path | 게이트 |
