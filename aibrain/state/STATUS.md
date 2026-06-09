@@ -107,8 +107,19 @@ foundation). ⚠️ord_psbl_cash(주문가능현금 authoritative)는 inquire-ba
 (probe 확정)→orderable 라벨 안 붙임(원칙A). Codex CRITICAL/MAJOR 0, MINOR 2 채택=문서정정(order_loop
 docstring stale·카탈로그 엔드포인트 오기). 2591 passed·+6 테스트.
 **→ A단계(측정·현금회계 무결성 기반) 전체 완료**: A1 세율·A2 size-aware 비용·A3 drawdown breaker·A4 현금파서.
-**다음=신규 매매시스템 본설계(워치리스트 추적+계획적 분할진입+단일 동적 자본풀)**. 카탈로그(`docs/watchlist_scalein_design_catalog.md`,
-미검수 WIP)를 검수·정련해 C단계(워치리스트 상태머신) 착수. 자본풀 enforcement=A4 cash 소비+ord_psbl_cash probe.
+**신규 매매시스템 본설계 착수(2026-06-09, 대표님 선택=워치리스트+지지선 1차진입 묶음)**: 카탈로그 검수 →
+**설계 워크플로우(`wl-restlimit-design`, 8에이전트 grounded 탐색→합성→Codex /codex-safety+/codex-quant 2회
+적대검증)** → 정정 설계 SSOT=`docs/watchlist_restlimit_design.md`. **검증이 실결함 다수 적발(매우 가치)**: 원칙G
+위반(thesis가 랭킹영향=측정전가중→순수 관찰/측정 레이어로 정정)·안전 CRITICAL 3(stop을 snapshot.price 사이징→limit
+체결가 아래면 build 거절 naked / 부분체결 resting-LIMIT working-BUY로 합성스톱 매틱defer / cancel-부분체결
+레이스+paper 미reconcile)·동시성 레이스(same-day 다중스캔 lost-update)·원칙A 자기오기(store 경로/필드). **핵심
+사실**: resting-limit=순수 배선갭(submit_buy LIMIT 지원·build-on-fill order-type-agnostic 다 존재). **슬라이스**:
+W1→W2→W3→M1(scanner-side trade-inert) → L1·L2(order-path, CRITICAL수정+/codex-safety+redteam) → L3(2 라이브
+probe[KIS 지정가 세션수명·paper 미체결주문 가시성] BLOCKED). **W1 완료(`7c3d334`)**=durable thesis store
+(ThesisRecord/WatchlistStore, position_store 3-layer 동형, days_tracked=len(set) idempotent, first_seen_at_utc
+look-ahead 앵커, scanner-private·trade-inert·원칙G, 16 테스트). 2607 passed. ⚠️**Codex 쿼터 소진(6/11 09:26
+리셋)** → W1 전용 /codex-review 및 W2+(전부 Codex 게이트) 의무검증 보류. **다음=쿼터 리셋 후 W2 상태머신
+(WATCHING→READY→RETIRED)부터, 설계 SSOT 따라**. order-path L1-L3은 attended+검증+probe 게이트.
 
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
