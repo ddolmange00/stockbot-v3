@@ -45,3 +45,19 @@ mcp__ollama__ollama_chat(model="deepseek-r1:7b", options={"temperature":0.1,"num
 ## 6. 적용
 - reviewer 서브에이전트(`.claude/agents/v3-safety-reviewer.md`·`v3-quant-verifier.md`)가 이 정책의 백엔드 라우팅 참조: Codex 우선(고위험 필수) → 쿼터 소진 시 ollama narrow + 규율 + PROVISIONAL 보류.
 - 실측 근거 memory = `reference-internal-review-tiers-20260609`.
+
+## 7. deep-review 하니스 (Claude 서브 병렬 티어의 표준 프로토콜, 2026-06-09 대표님 지시로 강화)
+> 배경: 단발 3~4 렌즈 self-review는 약했다. "에이전트 수 늘리기"는 함정 — **질**(다양성·반증강제·완전성)이 적발률을 올린다.
+> 자산 = `.claude/workflows/deep-review.js` (저장 워크플로우, `Workflow({name:"deep-review", args:{...}})`로 호출).
+
+**무엇이 더 센가 (6 규율):**
+1. **다양한 실패모델 페르소나**(중복 아닌 다양성): order-path={money-loss·동시성/재시작/부분체결·stop/kill·contract-lie·coverage·boundary}, scanner-side={look-ahead·원칙G·measurement-integrity·contract-lie·coverage·boundary}.
+2. **반증 강제**: 모든 finding은 **구체 재현**(입력·시퀀스·failing test) 의무. 못 내면 UNPROVEN+severity MINOR 상한(7B 오탐 폭발 해독제).
+3. **find→refute 2단**: 모든 finding을 독립 skeptic이 반증 시도(refuted/inflated 폐기).
+4. **completeness critic**: 안 본 차원·미검증 주장·안 읽은 파일·최고 잔여위험 표면화.
+5. **cold·적대 프레이밍**: 저자의 self-assessment("SOUND" 결론·커밋메시지)를 reviewer에 **먹이지 않는다**(권위/anchoring 편향 차단). args.context엔 의도·계약만, 결론 금지.
+6. **메인이 전부 ground-truth**(맹신 금지, 원칙 A/E): 살아남은 finding을 실코드 grep/Read로 직접 재검 후에만 채택.
+
+**한계(정직 선언, 정책 §2-3과 정합):** deep-review는 **맥락 독립**을 준다(저자 추론에 안 물듦) — 그러나 **모델 독립은 아니다**(같은 Claude 계열=상관된 맹점). scanner-side·측정·trade-inert에는 충분(자급). **order-path·라이브 점화의 미묘 안전결함**은 비상관 2차 모델이 잡는다 → 최고위험 confirmed 항목은 **Codex(쿼터 가용 시) 또는 ollama narrow(약하지만 다른 계열)** 교차를 권장, 불가 시 PROVISIONAL+점화 차단(§2-4). deep-review는 Codex의 *대체*가 아니라 *상시 기본 + 쿼터 자급 최대화*다.
+
+**호출 예:** `Workflow({name:"deep-review", args:{files:["<abs>"...], context:"<무엇·계약·불변식, 결론 제외>", design_refs:["<abs §>"...], focus:"order-path"|"scanner-side"|"general"}})` → confirmed/refuted/could_not_break/completeness 반환.
