@@ -126,7 +126,8 @@ qwen2.5-coder:7b 자유형검수=전부 오탐(거짓CRITICAL·idempotency 정�
 좁은질문만]·Claude서브 병렬·Codex 고위험예약), 철칙=맹신금지(라벨X 추론O)·ollama narrow-only·**order-path는
 Codex 비타협**(쿼터소진→PROVISIONAL+점화차단·거짓통과 금지). reviewer 서브에이전트 2종 티어드 백엔드 갱신.
 **효과: scanner-side(W2/W3/M1)는 이제 쿼터 무관 자급, order-path(L1-L3)만 Codex 예약(6/11 리셋, 어차피
-attended+probe 게이트).**
+attended+probe 게이트).** ★**후속 정정(아래 서브에이전트 정밀화 참조): order-path도 Codex-optional**(자체
+deep-review+ollama narrow+attended가 기본, Codex는 순수 가산 — 영구 차단 아님).
 **W2 완료(`7a083d1`)**=watching→ready→retired 상태머신(`thesis_tracker.py`, scanner-side·trade-inert·pure,
 설계 §2.2). `update_thesis_tracking(prior + 오늘 ranked candidates → 갱신 thesis map)`: cross-day carryover·
 dedup-by-trading_date(seen set 파생 idempotent)·score_history upsert by (date,scan_mode)+cap30 trim·
@@ -164,6 +165,17 @@ thesis 실패는 per-scan log.warning만(systemic 에스컬레이션 없음)→*
 ②score_history observed_at_utc sort-on-insert(backfill 시 최신 drop·"most recent" 계약위반 → 항상 시간순·최신 cap)
 ③build_thesis_text math.isfinite(nan/inf support 날조 차단). +10 테스트(W3 end-to-end READY/RETIRED·save/parse
 fail-soft·same-day idempotency·원칙G no-state-field·path-read 경계가드). 각 실코드 재검+ollama narrow 교차.
+**서브에이전트 정밀화·체계화(대표님 지시=Codex 과의존 회피, 자체 spawn 지침 정교화; A=lean 노선 채택)**: 크립토
+세션의 shared-doctrine 접근을 V3에 적응(맹목 이식 아님 — V3는 한국어·routing matrix·tiered·deep-review 보유,
+README "과설계 회피·신규 에이전트 남발 금지" 존중→**새 코드화 에이전트 0**). 산출: ①**`.claude/agents/_SHARED_DOCTRINE.md`**
+=모든 서브에이전트 공유 규율(사실·역할경계·맹신금지·**Codex-optional 독립성 §4**·출력계약·드리프트·안티패턴), 임시
+spawn에 한 줄 임베드 ②**`.claude/agents/_ROLE_PLAYBOOKS.md`**=자체 spawn 역할 방법론(explore/test-gap/parallel-impl/
+adversarial-review) — Codex 없이도 정밀 ③2 에이전트 enrich(anti-patterns+반환전 자가점검+doctrine 참조) ④**Codex-optional
+정책 전환**(internal_review §2-3-6·doctrine §4·workflow.md·safety-reviewer 동기화): order-path도 "가용한 가장 센
+독립검증"=기본 자체스택(deep-review+ollama narrow+규율+read-only 구조강제+**attended 점화**)+Codex는 가산, **영구
+차단 아님·잔여위험 정직 명시** ⑤**`scripts/aibrain/prompt_drift_audit.py`+테스트**(prompt 파일의 참조 파일경로 stale
+방지 CI게이트, 확장자 토큰만=false-positive 0; +3 테스트 비공허성·broken-ref catch). deep-review 호출은 `name`
+레지스트리 미등록→**scriptPath**로 정정. 2659 passed.
 **━━ 다음 세션 인수인계 ━━ 다음=M1**=thesis-cohort 측정 substrate(reject_tracker substrate 재사용; 설계 §4).
 신규=`ThesisCohort`(first_seen 앵커·N 거래일 윈도우)·`thesis_maturation_verdict`·`thesis_tag_lift`·cohort DSR/
 purged-PBO. **대표님 채택 신규피처=thesis_velocity**(score_history의 rank/score 궤적 추세=익어가는 종목; 새 소스0·
@@ -175,8 +187,9 @@ scan_profile로 구분). **M1/NXT slice B 착수 전 ScorePoint에 scan_profile 
 영속(W1/W2서 확보)·tag_verdict dual gate(created_at_utc<09:00 KST ∧ scan-date==trading_date) verbatim·intraday
 continuation을 same-day EOD high로 채점 금지. small-T DSR caveat·≥2 disjoint cohort probation·F2 held-out split.
 게이트=/codex-quant(MAJOR-6, scanner-side라 deep-review+ollama narrow+규율 자급 가능). 이후 **L1·L2(order-path,
-CRITICAL-1 stop on limit_price·CRITICAL-2 부분체결 cancel·MAJOR-4 open_buys 순서, Codex /codex-safety+redteam
-비타협[deep-review는 보조, 모델독립 아님], 6/11 쿼터리셋)**→L3(2 라이브 probe BLOCKED). baseline=**2653 passed**, git clean.
+CRITICAL-1 stop on limit_price·CRITICAL-2 부분체결 cancel·MAJOR-4 open_buys 순서)** = doctrine §4 가장 센 독립검증:
+기본 자체스택(deep-review order-path 렌즈+ollama narrow+규율+read-only 구조강제+**attended 점화**), Codex 구독 중이면
+gold 가산(영구 차단 아님, 잔여위험 명시)→L3(2 라이브 probe BLOCKED). baseline=**2659 passed**, git clean.
 
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
