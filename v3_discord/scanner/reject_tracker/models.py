@@ -322,7 +322,15 @@ class VerdictParams:
     window_minutes: tuple[int, ...] = (5, 15, 30, 60)
     # 왕복 거래비용(% of notional). gross upside에서 차감해 net 기준으로 MISSED 판정 = 정직화.
     # 기본 0.0 = 순수 로직(단위테스트 무변경); 생산 runner가 common.quant.cost_model에서 실비용 주입.
-    round_trip_cost_pct: float = 0.0
+    round_trip_cost_pct: float = 0.0   # FLAT fallback(종목 liquidity 미상 시 사용)
+    # ── A2: size-aware(유동성 인지) 측정비용 — 얇은 소형주 slippage를 ~0으로 보던 낙관 제거 ──
+    # 측정엔 실주문이 없으니 "대표 포지션 규모"를 가정한다. 종목별 turnover(거래대금=volume*price)가
+    # 주어지면 participation = assumed_notional / turnover 에 Bouchaud 제곱근 충격이 적용돼 size-aware
+    # slippage가 커진다(소형주↑). sigma/spread는 측정 가정(per-symbol 정교화는 후속). 전부 config 주입
+    # (매직넘버 금지·측정 가정 투명).
+    assumed_notional_krw: float = 20_000_000.0   # sizer 기본 max_position_pct(20%) x 기준 equity(모의 1억)
+    measurement_sigma_daily_bps: float = 200.0   # 대표 KR 일간 변동성(≈2%/day) — 측정 가정
+    measurement_spread_bps: float = 10.0         # 대표 호가 스프레드 — 측정 가정
 
     def __post_init__(self) -> None:
         if not (self.missed_upside_pct > self.good_upside_pct >= 0):
@@ -333,11 +341,40 @@ class VerdictParams:
             raise ValueError("window_minutes must be non-empty positives")
         if not (_finite(self.round_trip_cost_pct) and self.round_trip_cost_pct >= 0):
             raise ValueError("round_trip_cost_pct must be finite >= 0")
+        if not (_finite(self.assumed_notional_krw) and self.assumed_notional_krw > 0):
+            raise ValueError("assumed_notional_krw must be finite > 0")
+        if not (_finite(self.measurement_sigma_daily_bps) and self.measurement_sigma_daily_bps >= 0):
+            raise ValueError("measurement_sigma_daily_bps must be finite >= 0")
+        if not (_finite(self.measurement_spread_bps) and self.measurement_spread_bps >= 0):
+            raise ValueError("measurement_spread_bps must be finite >= 0")
 
-    def is_missed(self, gross_upside_pct: float) -> bool:
+    def round_trip_for(self, turnover_krw: float | None) -> float:
+        """종목별 왕복비용(%). turnover(거래대금)가 유한 양수면 size-aware(유동성 인지) 비용을,
+        미상(None/≤0)이면 flat ``round_trip_cost_pct``(보수 fallback·무날조)을 반환.
+
+        size-aware: 대표 포지션(assumed_notional)이 그 종목 turnover에서 차지하는 participation에
+        Bouchaud 제곱근 충격을 적용 → 얇은 소형주일수록 비용↑(낙관 제거). turnover↑(유동)일수록 비용↓
+        (monotone). 단일 소스(원칙 D): 호출자가 ``is_missed(cost_pct=round_trip_for(turnover))``로 주입.
+        """
+        if turnover_krw is None or not (_finite(turnover_krw) and turnover_krw > 0):
+            return self.round_trip_cost_pct
+        # lazy import: models.py module-top을 stdlib-only로 유지(common.quant는 base 레이어, 순환 없음)
+        from common.quant.backtest import size_aware_round_trip_pct
+        from common.quant.cost_model import DEFAULT_KR_COST
+        return size_aware_round_trip_pct(
+            DEFAULT_KR_COST,
+            notional=self.assumed_notional_krw,
+            adv=turnover_krw,
+            sigma_daily_bps=self.measurement_sigma_daily_bps,
+            spread_bps=self.measurement_spread_bps,
+        )
+
+    def is_missed(self, gross_upside_pct: float, *, cost_pct: float | None = None) -> bool:
         """gross upside(%)가 왕복비용 차감 후에도 MISSED 임계 이상인가 = net-of-cost 정직 판정.
 
-        단일 소스(원칙 D): verdict._classify / baseline.did_hit / tag_verdict 전부 이걸 호출 →
-        비용 의미가 한 곳. round_trip_cost_pct=0이면 기존 gross 비교와 동일.
+        ``cost_pct`` 미지정 = flat ``round_trip_cost_pct``(기존 동작·하위호환). 호출자가
+        ``round_trip_for(turnover)``로 산출한 종목별 size-aware 비용을 ``cost_pct``로 주입한다.
+        단일 소스(원칙 D): verdict._classify / baseline.did_hit / tag_verdict 전부 이걸 호출.
         """
-        return (gross_upside_pct - self.round_trip_cost_pct) >= self.missed_upside_pct
+        cost = self.round_trip_cost_pct if cost_pct is None else cost_pct
+        return (gross_upside_pct - cost) >= self.missed_upside_pct

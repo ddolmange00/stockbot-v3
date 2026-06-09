@@ -506,3 +506,45 @@ def test_reject_record_to_dict_is_json_serializable():
     assert d["universe_baseline"]["universe_size"] == 100
     assert d["universe_baseline"]["universe_hit_count"] is None  # forward 미경과
     json.dumps(d)  # StrEnum value·None 직렬화 가능(raise 안 함)
+
+
+# ── A2: size-aware(유동성 인지) 측정비용 — round_trip_for / is_missed(cost_pct) ──
+
+
+def test_round_trip_for_none_or_nonpositive_falls_back_to_flat():
+    p = VerdictParams(round_trip_cost_pct=0.33)
+    assert p.round_trip_for(None) == pytest.approx(0.33)
+    assert p.round_trip_for(0.0) == pytest.approx(0.33)
+    assert p.round_trip_for(-100.0) == pytest.approx(0.33)
+
+
+def test_round_trip_for_thin_name_costs_more_than_liquid_and_more_than_flat():
+    p = VerdictParams(round_trip_cost_pct=0.33)
+    thin = p.round_trip_for(turnover_krw=1_000_000_000)        # 10억 거래대금(얇음)
+    liquid = p.round_trip_for(turnover_krw=1_000_000_000_000)  # 1조 거래대금(두꺼움)
+    assert thin > liquid          # participation↑ → Bouchaud 충격↑ (낙관 제거의 핵심)
+    assert thin > 0.33            # 얇은 종목은 flat보다 비싸야
+
+
+def test_round_trip_for_monotone_decreasing_in_turnover():
+    p = VerdictParams()
+    costs = [p.round_trip_for(t) for t in (1e8, 1e9, 1e10, 1e11, 1e12)]
+    assert costs == sorted(costs, reverse=True)   # turnover↑ → cost↓ (단조)
+
+
+def test_is_missed_cost_pct_override_and_backward_compat():
+    p = VerdictParams(missed_upside_pct=5.0, round_trip_cost_pct=0.33)
+    assert p.is_missed(6.0) is True                       # flat: 6 - 0.33 = 5.67 >= 5
+    assert p.is_missed(6.0, cost_pct=1.2) is False        # size-aware 1.2%: 6 - 1.2 = 4.8 < 5
+    assert p.is_missed(6.0, cost_pct=None) is True        # None = 기존 flat 동작(하위호환)
+
+
+@pytest.mark.parametrize("fieldname,bad", [
+    ("assumed_notional_krw", 0.0),
+    ("assumed_notional_krw", -1.0),
+    ("measurement_sigma_daily_bps", -1.0),
+    ("measurement_spread_bps", -1.0),
+])
+def test_verdict_params_size_aware_validation(fieldname, bad):
+    with pytest.raises(ValueError):
+        VerdictParams(**{fieldname: bad})
