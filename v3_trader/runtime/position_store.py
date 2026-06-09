@@ -184,6 +184,11 @@ class RuntimeState:
     daily_realized_pnl_krw: float = 0.0  # realized P&L for `realized_pnl_date` (durable daily gate)
     realized_pnl_date: str = ""          # the trading date the daily realized P&L belongs to
     open_buys: dict[str, OpenBuyIntent] = field(default_factory=dict)  # in-flight BUY intents by symbol
+    # 누적 drawdown circuit-breaker의 durable high-water mark(역대 peak account_equity, KRW). daily P&L과
+    # 달리 날짜를 넘어 지속 = campaign DD. 재시작 시 복원되어 'restart가 drawdown을 0으로 리셋'하는
+    # 안전구멍을 막는다(daily-loss MAJOR-2와 동형). 0.0 = 아직 peak 미기록(cold/pre-A3 파일 → 첫 틱에
+    # 라이브 equity로 재구축). 입출금 보정 없음(paper=무입출금; 실계좌는 flow-adjusted 필요).
+    peak_equity_krw: float = 0.0
 
     @staticmethod
     def empty() -> RuntimeState:
@@ -215,6 +220,7 @@ class RuntimeStateStore:
                 "open_buys": {
                     sym: intent.to_dict() for sym, intent in state.open_buys.items()
                 },
+                "peak_equity_krw": state.peak_equity_krw,
             },
         )
 
@@ -267,6 +273,19 @@ class RuntimeStateStore:
         if not math.isfinite(daily_pnl):
             raise StateStoreError(f"state 'daily_realized_pnl_krw' is not finite: {self._path}")
         pnl_date = str(data.get("realized_pnl_date", ""))
+        # 누적 DD high-water mark. 부재(pre-A3 파일) → 0.0(첫 틱에 라이브 equity로 재구축). 음수/비유한은
+        # 손상 → fail-loud(조용히 drawdown 가드를 망가뜨리지 않는다). equity peak이므로 >= 0.
+        raw_peak = data.get("peak_equity_krw", 0.0)
+        try:
+            peak_equity = float(raw_peak)
+        except (TypeError, ValueError) as exc:
+            raise StateStoreError(
+                f"state 'peak_equity_krw' is not a number ({raw_peak!r}): {self._path}"
+            ) from exc
+        if not math.isfinite(peak_equity) or peak_equity < 0:
+            raise StateStoreError(
+                f"state 'peak_equity_krw' must be finite >= 0 ({peak_equity!r}): {self._path}"
+            )
         raw_open_buys = data.get("open_buys", {})
         if not isinstance(raw_open_buys, dict):
             raise StateStoreError(f"state 'open_buys' is not an object: {self._path}")
@@ -283,7 +302,7 @@ class RuntimeStateStore:
         return RuntimeState(
             positions=positions, declared_external=declared,
             daily_realized_pnl_krw=daily_pnl, realized_pnl_date=pnl_date,
-            open_buys=open_buys,
+            open_buys=open_buys, peak_equity_krw=peak_equity,
         )
 
 

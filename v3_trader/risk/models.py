@@ -18,6 +18,7 @@ class HardBlockCode(StrEnum):
     DUPLICATE_POSITION = "DUPLICATE_POSITION"
     MAX_POSITIONS_REACHED = "MAX_POSITIONS_REACHED"  # 동시 보유 포지션 수 상한(env MAX_POSITIONS)
     DAILY_LOSS_LIMIT_REACHED = "DAILY_LOSS_LIMIT_REACHED"
+    CUMULATIVE_DRAWDOWN_LIMIT_REACHED = "CUMULATIVE_DRAWDOWN_LIMIT_REACHED"  # 누적 DD(peak 대비) 한계
     SPREAD_TOO_WIDE = "SPREAD_TOO_WIDE"
     LIQUIDITY_TOO_LOW = "LIQUIDITY_TOO_LOW"
     RR_BELOW_ABSOLUTE_MIN = "RR_BELOW_ABSOLUTE_MIN"
@@ -43,6 +44,10 @@ class PortfolioState:
     open_symbols: frozenset      # symbols with currently open positions
     account_equity: float        # total account equity in KRW
     data_quality_status: str     # OK / WARN / STALE / CORRUPT
+    # 누적 drawdown: durable high-water mark(peak equity) 대비 현재 equity 하락폭(%, 음수 아님).
+    # daily_pnl_pct(당일 MTM)와 달리 날짜를 넘어 누적 — campaign 자본 보존 circuit-breaker용.
+    # 0.0 = 미상/peak에 도달(default: 미배선 호출=비활성, 하위호환).
+    cumulative_drawdown_pct: float = 0.0
 
 
 @dataclass(frozen=True)

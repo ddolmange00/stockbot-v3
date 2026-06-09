@@ -327,6 +327,59 @@ def test_entry_dry_run_skipped_when_unpriced(tmp_path):
     assert "000660" not in report.entry_evals
 
 
+# --------------------------- A3: cumulative drawdown breaker ---------------------------
+
+
+def test_tick_cumulative_drawdown_breach_computes_and_alerts(tmp_path):
+    # prior HWM 1억, 라이브 equity 91M = 9% 하락 >= 8% 한계 → DD 계산 + 운영자 alert(킬 자동 X).
+    runtime, rt = _rt(tmp_path)
+    ledger = LoopLedger(peak_equity_krw=100_000_000.0)
+    alerts: list[str] = []
+    report = order_tick(
+        runtime, rt, {}, now=_FRI_MIDDAY, ledger=ledger,
+        account_equity=91_000_000.0, alert=alerts.append,
+    )
+    assert report.peak_equity_krw == 100_000_000.0  # equity가 peak 아래 → HWM 불변
+    assert report.cumulative_drawdown_pct == pytest.approx(9.0)
+    assert any("CUMULATIVE DRAWDOWN" in a for a in alerts)
+    assert ledger.cumulative_dd_alerted is True  # transition dedup 세팅
+
+
+def test_tick_new_equity_high_advances_hwm_no_alert(tmp_path):
+    # 라이브 equity가 직전 peak 위 → HWM 전진, DD 0, alert 없음. ledger 갱신(persist 대상).
+    runtime, rt = _rt(tmp_path)
+    ledger = LoopLedger(peak_equity_krw=100_000_000.0)
+    alerts: list[str] = []
+    report = order_tick(
+        runtime, rt, {}, now=_FRI_MIDDAY, ledger=ledger,
+        account_equity=110_000_000.0, alert=alerts.append,
+    )
+    assert report.peak_equity_krw == 110_000_000.0  # HWM 전진
+    assert report.cumulative_drawdown_pct == pytest.approx(0.0)
+    assert ledger.peak_equity_krw == 110_000_000.0  # 영속용 ledger 갱신
+    assert not any("CUMULATIVE DRAWDOWN" in a for a in alerts)
+
+
+def test_tick_drawdown_inert_when_equity_unsourced(tmp_path):
+    # equity 미상(account_equity<=0)이면 HWM 미전진 + DD 0(무날조) — daily-loss inert와 동형.
+    runtime, rt = _rt(tmp_path)
+    ledger = LoopLedger(peak_equity_krw=0.0)
+    report = order_tick(runtime, rt, {}, now=_FRI_MIDDAY, ledger=ledger, account_equity=0.0)
+    assert report.peak_equity_krw == 0.0
+    assert report.cumulative_drawdown_pct == 0.0
+
+
+def test_tick_non_finite_equity_does_not_poison_hwm(tmp_path):
+    # 비유한 주입 equity(inf)는 HWM/DD를 오염시키지 않는다(math.isfinite 가드, Codex /codex-safety MINOR).
+    runtime, rt = _rt(tmp_path)
+    ledger = LoopLedger(peak_equity_krw=100_000_000.0)
+    report = order_tick(
+        runtime, rt, {}, now=_FRI_MIDDAY, ledger=ledger, account_equity=float("inf"),
+    )
+    assert ledger.peak_equity_krw == 100_000_000.0  # 오염 안 됨(저장돼도 다음 load fail-loud 회피)
+    assert report.cumulative_drawdown_pct == 0.0
+
+
 # --------------------------- redaction ---------------------------
 
 

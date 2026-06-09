@@ -163,6 +163,11 @@ _KILL_SWITCH_FILE = "kill_switch.json"
 # on. The loop builds RiskEngine() with defaults (build_order_runtime), so the two align. The
 # kill switch is NOT auto-tripped here (operator decision): compute + alert + RiskEngine-block.
 _DAILY_LOSS_LIMIT_PCT = RiskParams().daily_loss_limit_pct
+# A3 cumulative-drawdown alert threshold: mirrors the default RiskEngine's
+# cumulative_drawdown_limit_pct so the loop ALERTS on the same breach the entry RiskEngine
+# HARD-BLOCKS on (same default-aligned pattern as the daily-loss constant above). Kill switch
+# is NOT auto-tripped (operator decision): compute + alert + RiskEngine-block new entries only.
+_CUMULATIVE_DRAWDOWN_LIMIT_PCT = RiskParams().cumulative_drawdown_limit_pct
 
 # Naked-inventory re-alert cadence (S6, Fix C): a held bot position with no synthetic stop is a
 # standing safety hazard, so a SINGLE one-shot alert is too quiet — if it is missed (or its durable
@@ -250,6 +255,7 @@ class BootResult:
     declared_external: frozenset[str] = frozenset()
     daily_realized_pnl_krw: float = 0.0  # restored durable daily P&L (the loop resets it on a new day)
     realized_pnl_date: str = ""
+    peak_equity_krw: float = 0.0  # restored durable cumulative-DD high-water mark (A3)
 
     def redacted(self) -> dict[str, object]:
         return {
@@ -262,6 +268,7 @@ class BootResult:
             "declared_external": sorted(self.declared_external),
             "daily_realized_pnl_krw": self.daily_realized_pnl_krw,
             "realized_pnl_date": self.realized_pnl_date,
+            "peak_equity_krw": self.peak_equity_krw,
             "plan": self.plan.to_dict(),
         }
 
@@ -451,6 +458,7 @@ def boot_rehydrate_or_halt(
         declared_external=state.declared_external,
         daily_realized_pnl_krw=state.daily_realized_pnl_krw,
         realized_pnl_date=state.realized_pnl_date,
+        peak_equity_krw=state.peak_equity_krw,
     )
 
 
@@ -485,6 +493,11 @@ class LoopLedger:
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
     gate_inert_alerted: bool = False  # dedup the daily-loss-gate-INERT alert (no live equity) (Fix I)
     equity_stale_alerted: bool = False  # dedup the account-equity-stale alert (live source failed, +ve fallback) (C8)
+    # A3 누적 drawdown circuit-breaker. peak_equity_krw = durable high-water mark(boot에서 store로 seed,
+    # 매 틱 save로 영속 → 재시작이 drawdown을 리셋하지 않음). cumulative_dd_alerted = breach 알림 dedup
+    # (transition only; in-memory라 재시작 후 재breach면 재알림 — daily_loss_alerted와 동일 정책).
+    peak_equity_krw: float = 0.0
+    cumulative_dd_alerted: bool = False
     protect_unknown_ticks: dict[str, int] = field(default_factory=dict)  # consecutive UNKNOWN-protective-SELL ticks (Fix E)
     # C3 S6b — partial-entry build+grow. A BUY that PARTIALLY fills builds a Position on its first
     # filled share (synthetic stop armed immediately) and GROWS as later partials land on the SAME
@@ -737,6 +750,8 @@ class OrderTickReport:
     mtm_realized_krw: float = 0.0
     daily_pnl_pct: float = 0.0
     daily_loss_breached: bool = False
+    cumulative_drawdown_pct: float = 0.0  # A3: live DD vs durable peak equity HWM (0 = at peak / inert)
+    peak_equity_krw: float = 0.0          # A3: durable high-water mark this tick
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account already hashed in provenance)."""
@@ -769,6 +784,8 @@ class OrderTickReport:
                 "realized_krw": self.mtm_realized_krw,
                 "daily_pnl_pct": self.daily_pnl_pct,
                 "daily_loss_breached": self.daily_loss_breached,
+                "cumulative_drawdown_pct": self.cumulative_drawdown_pct,
+                "peak_equity_krw": self.peak_equity_krw,
             },
             "reconcile": [f.to_dict() for f in self.reconcile_findings],
         }
@@ -1650,6 +1667,7 @@ def _evaluate_and_submit_entry(
     daily_pnl_pct: float,
     data_quality_status: str,
     trading_date: str,
+    cumulative_drawdown_pct: float = 0.0,
     alert: Callable[[str], None] | None = None,
 ) -> tuple[EntryEvalRow, EntrySubmissionRow | None]:
     """Evaluate one candidate's entry on live prices and, on an ENTER verdict, submit ONE BUY.
@@ -1743,6 +1761,7 @@ def _evaluate_and_submit_entry(
                 open_symbols=open_symbols,
                 account_equity=account_equity,
                 data_quality_status=data_quality_status,
+                cumulative_drawdown_pct=cumulative_drawdown_pct,  # A3 누적 DD circuit-breaker
             ),
             rr_ratio=None,  # rr_checked=False -> decider downsizes, never blocks
         )
@@ -2218,6 +2237,54 @@ def order_tick(
     elif not equity_stale:
         ledger.equity_stale_alerted = False
 
+    # A3. CUMULATIVE DRAWDOWN — durable high-water mark (peak account_equity) vs the live equity.
+    #     Unlike the daily-loss gate (today's MTM, reset each trading day) this PERSISTS across days,
+    #     catching a slow campaign bleed (many small losing days that each stay under the daily limit).
+    #     The peak is restored at boot and re-saved every tick, so a restart NEVER resets the drawdown
+    #     to 0 (the daily-loss MAJOR-2 lesson applied to the HWM). With account_equity <= 0 (equity
+    #     unsourced) the HWM cannot advance and the % is 0 -> inert, no fabricated mark (the
+    #     gate_inert / equity_stale alerts above already surface a missing/stale equity feed). The
+    #     breach HARD-BLOCKS new entries in the entry RiskEngine; the kill switch is NOT auto-tripped
+    #     (operator decision) and existing positions keep being managed. ``math.isfinite`` guards the
+    #     HWM against a non-finite injected equity (e.g. ``--account-equity inf``) poisoning the
+    #     durable peak (Codex /codex-safety MINOR). Documented residuals (Codex /codex-safety MAJOR,
+    #     both consistent with existing patterns, NOT new holes): (1) if the live equity feed fails
+    #     and a STALE positive fallback is used, the DD is computed against stale equity — the same
+    #     equity source the daily-loss gate + sizer use, surfaced LOUDLY by the C8 `equity_stale`
+    #     CRITICAL alert above (operator restores the feed); (2) a new in-tick HWM is persisted only
+    #     by the post-tick save, so a crash between the max() here and that save loses ONE tick's new
+    #     high — the same compute-in-tick/save-after-tick window as the durable daily P&L; the error
+    #     direction is an UNDERSTATED DD (more lenient, never a false block) and self-heals on the
+    #     next priced tick. No deposit/withdrawal adjustment (paper = no cash flows; a real account
+    #     would distort the HWM and need flow-netting).
+    if account_equity > 0 and math.isfinite(account_equity):
+        ledger.peak_equity_krw = max(ledger.peak_equity_krw, account_equity)
+    cumulative_drawdown_pct = (
+        (ledger.peak_equity_krw - account_equity) / ledger.peak_equity_krw * 100.0
+        if ledger.peak_equity_krw > 0 and account_equity > 0 and math.isfinite(account_equity)
+        else 0.0
+    )
+    dd_breached = cumulative_drawdown_pct >= _CUMULATIVE_DRAWDOWN_LIMIT_PCT
+    if dd_breached and not ledger.cumulative_dd_alerted:
+        ledger.cumulative_dd_alerted = True
+        log.critical(
+            "cumulative_drawdown_breached",
+            extra={
+                "cumulative_drawdown_pct": cumulative_drawdown_pct,
+                "peak_equity_krw": ledger.peak_equity_krw,
+                "account_equity_krw": account_equity,
+            },
+        )
+        if alert is not None:
+            alert(
+                f"CUMULATIVE DRAWDOWN limit breached: drawdown {cumulative_drawdown_pct:.2f}% from "
+                f"peak {ledger.peak_equity_krw:.0f} KRW (equity {account_equity:.0f}) >= "
+                f"{_CUMULATIVE_DRAWDOWN_LIMIT_PCT:.2f}% — new entries BLOCKED by RiskEngine (kill "
+                f"switch NOT auto-tripped; existing positions managed normally)"
+            )
+    elif not dd_breached:
+        ledger.cumulative_dd_alerted = False  # recovered below limit -> a fresh re-breach re-alerts
+
     # G. ENTRY GATE — kill / blocked-union (incl. naked) / external AND the continuous-session
     #    window. Entry only: exits above are never gated.
     gate_decisions = {
@@ -2278,6 +2345,7 @@ def order_tick(
             daily_pnl_pct=mtm_daily_pnl_pct,
             data_quality_status=data_quality_status,
             trading_date=trading_date,
+            cumulative_drawdown_pct=cumulative_drawdown_pct,
             alert=alert,
         )
         entry_evals[candidate.symbol] = eval_row
@@ -2327,6 +2395,8 @@ def order_tick(
         mtm_realized_krw=ledger.realized_pnl_krw,
         daily_pnl_pct=mtm_daily_pnl_pct,
         daily_loss_breached=daily_loss_breached,
+        cumulative_drawdown_pct=cumulative_drawdown_pct,
+        peak_equity_krw=ledger.peak_equity_krw,
     )
     log.info("order_tick", extra={"tick": report.redacted()})
     return report
@@ -2388,6 +2458,7 @@ def run_order_loop(
         realized_pnl_krw=boot.daily_realized_pnl_krw,
         realized_pnl_date=boot.realized_pnl_date,
         open_buys=dict(boot.open_buys),  # Fix D: carry surviving in-flight intents across the restart
+        peak_equity_krw=boot.peak_equity_krw,  # A3: restore durable cumulative-DD high-water mark
     )
     # Surface the boot reconcile outcome ONCE up front (Risk Reviewer MAJOR-1): the supervised
     # entry only logged the LiveRuntime summary, so clamp/surplus survivors — real bot inventory
@@ -2454,6 +2525,7 @@ def run_order_loop(
                     daily_realized_pnl_krw=ledger.realized_pnl_krw,
                     realized_pnl_date=ledger.realized_pnl_date,
                     open_buys=dict(ledger.open_buys),
+                    peak_equity_krw=ledger.peak_equity_krw,  # A3: persist HWM each tick (restart preserves DD)
                 )
             )
         except OSError as exc:

@@ -84,6 +84,36 @@ def test_daily_pnl_round_trip(tmp_path):
     assert loaded.realized_pnl_date == "2026-05-29"
 
 
+def test_peak_equity_round_trip(tmp_path):
+    # A3: durable cumulative-DD high-water mark survives save/load (restart preserves the drawdown).
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(
+        positions={}, declared_external=frozenset(), peak_equity_krw=123_456_789.0,
+    ))
+    assert store.load().peak_equity_krw == pytest.approx(123_456_789.0)
+
+
+def test_peak_equity_absent_in_old_file_defaults_zero(tmp_path):
+    # pre-A3 파일(peak_equity_krw 키 부재)은 0.0으로 graceful 로드(첫 틱에 라이브 equity로 재구축).
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(positions={}, declared_external=frozenset()))
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    data.pop("peak_equity_krw", None)
+    store.path.write_text(json.dumps(data), encoding="utf-8")
+    assert store.load().peak_equity_krw == 0.0
+
+
+def test_peak_equity_negative_fails_loud(tmp_path):
+    # 손상된 음수/비유한 HWM은 조용히 drawdown 가드를 망가뜨리지 않고 fail-loud(StateStoreError).
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(positions={}, declared_external=frozenset()))
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    data["peak_equity_krw"] = -1.0
+    store.path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(StateStoreError):
+        store.load()
+
+
 def test_cold_boot_absent_file_is_empty(tmp_path):
     # absent state file is a legitimate cold boot, not an error
     store = RuntimeStateStore(tmp_path)

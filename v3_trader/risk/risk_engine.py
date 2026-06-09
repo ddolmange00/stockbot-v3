@@ -33,6 +33,11 @@ class RiskParams:
     # Hard block thresholds
     spread_max_pct: float = 0.5          # > this -> SPREAD_TOO_WIDE
     daily_loss_limit_pct: float = 2.0    # |daily_pnl_pct| >= this -> DAILY_LOSS_LIMIT_REACHED
+    # 누적 drawdown(peak equity 대비) >= 이 값 -> CUMULATIVE_DRAWDOWN_LIMIT_REACHED. daily_loss(당일)와
+    # 보완: 며칠에 걸친 campaign 손실을 잡는다(여러 작은 -1.5%일이 누적해도 daily는 매일 리셋). 기본 8%
+    # = daily 2%의 4배(보수적 자본보존 floor). daily_loss_limit_pct와 동일하게 RiskParams 기본값을 쓰며
+    # (로더가 RiskParams 구성 시 주입 가능), 루프의 alert 상수도 같은 기본값을 미러해 block/alert를 정렬.
+    cumulative_drawdown_limit_pct: float = 8.0
     min_rr_ratio: float = 1.5            # R:R < this -> RR_BELOW_ABSOLUTE_MIN
     liquidation_buffer_pct: float = 3.0  # position must leave >= this % equity free
     max_positions: int = 5               # open positions >= this (new symbol) -> MAX_POSITIONS_REACHED
@@ -110,6 +115,7 @@ class RiskEngine:
             self._chk_duplicate,
             self._chk_max_positions,
             self._chk_daily_loss_limit,
+            self._chk_cumulative_drawdown,
             self._chk_spread,
             self._chk_liquidity,
             self._chk_rr_ratio,
@@ -194,6 +200,22 @@ class RiskEngine:
                 (
                     f"daily P&L {p.daily_pnl_pct:.2f}% "
                     f"breached limit -{self._p.daily_loss_limit_pct:.2f}%"
+                ),
+            )
+        return None
+
+    def _chk_cumulative_drawdown(
+        self, _c: RiskContext, p: PortfolioState, _r: float | None
+    ) -> tuple | None:
+        # 누적 DD(durable peak equity 대비)가 한계 도달 → 신규 진입 차단(자본 보존). daily_loss와
+        # 동일 정책: 진입만 막고 청산/킬스위치는 강제하지 않는다(운영자 판단). cumulative_drawdown_pct는
+        # 음수 아님(0=peak에 있음). 미상(equity 미소싱)이면 호출부가 0.0을 넘겨 비활성(무날조).
+        if p.cumulative_drawdown_pct >= self._p.cumulative_drawdown_limit_pct:
+            return (
+                HardBlockCode.CUMULATIVE_DRAWDOWN_LIMIT_REACHED,
+                (
+                    f"cumulative drawdown {p.cumulative_drawdown_pct:.2f}% "
+                    f"breached limit {self._p.cumulative_drawdown_limit_pct:.2f}%"
                 ),
             )
         return None
