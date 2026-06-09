@@ -15,6 +15,7 @@ from v3_trader.execution.kis_order_records import (
     BalanceParseError,
     CcldSummary,
     Holding,
+    parse_account_cash,
     parse_account_equity,
     parse_balance_holdings,
     parse_ccld_summary,
@@ -124,3 +125,43 @@ def test_parse_account_equity_unparseable_or_nonpositive_is_none():
     assert parse_account_equity({"output2": [{"tot_evlu_amt": "-nan"}]}) is None
     assert parse_account_equity({"output2": [{"tot_evlu_amt": "0"}]}) is None  # degenerate account
     assert parse_account_equity({"output2": [{}]}) is None
+
+
+# --------------------------- A4: parse_account_cash (output2 dnca_tot_amt + settlement) ---------------------------
+
+
+def test_parse_account_cash_from_real_fixture_values():
+    # inquire_balance_with_holding.json output2 실제 값(원칙 A — 1차출처)
+    payload = {"rt_cd": "0", "output2": [{
+        "dnca_tot_amt": "100403738", "nxdy_excc_amt": "100403738",
+        "prvs_rcdl_excc_amt": "100331128", "tot_evlu_amt": "100403728",
+    }]}
+    cash = parse_account_cash(payload)
+    assert cash is not None
+    assert cash.deposit_cash_krw == 100403738.0
+    assert cash.settle_next_day_krw == 100403738.0
+    assert cash.settle_prvs_krw == 100331128.0  # 가수도정산 ≠ 예수금(미정산 T+2 차이)
+
+
+def test_parse_account_cash_handles_commas_and_absent_settlement():
+    cash = parse_account_cash({"output2": [{"dnca_tot_amt": "1,234,567"}]})
+    assert cash is not None
+    assert cash.deposit_cash_krw == 1234567.0
+    assert cash.settle_next_day_krw is None  # 부재 → None(보조 필드는 전체 파싱 실패 안 시킴)
+    assert cash.settle_prvs_krw is None
+
+
+def test_parse_account_cash_zero_deposit_is_valid():
+    # 현금 0은 합법(equity와 달리 reject 안 함) — 빈/소진 계좌도 정직 표현(0 ≠ None)
+    cash = parse_account_cash({"output2": [{"dnca_tot_amt": "0"}]})
+    assert cash is not None
+    assert cash.deposit_cash_krw == 0.0
+
+
+def test_parse_account_cash_absent_or_bad_deposit_is_none():
+    assert parse_account_cash({"output2": []}) is None
+    assert parse_account_cash({"rt_cd": "0"}) is None
+    assert parse_account_cash({"output2": [{}]}) is None                  # dnca 부재
+    assert parse_account_cash({"output2": [{"dnca_tot_amt": ""}]}) is None      # unparseable
+    assert parse_account_cash({"output2": [{"dnca_tot_amt": "-nan"}]}) is None  # NaN
+    assert parse_account_cash({"output2": [{"dnca_tot_amt": "-100"}]}) is None  # 음수 현금=손상

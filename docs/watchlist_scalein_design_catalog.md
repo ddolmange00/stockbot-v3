@@ -161,11 +161,14 @@ V3 전 아키텍처(무상태 후보 파일 + per-tick activation + Position-onl
 ### 2.5 자본 배분 (단일 동적 풀) — top 우선순위
 
 > **근본 결함은 단 하나**: sizing·daily-loss 게이트·풀 게이팅이 전부 `account_equity = tot_evlu_amt`
-> (총평가금액, MTM 변동)만 본다. KIS inquire-balance의 `ord_psbl_cash`(주문가능현금)/`dnca_tot_amt`
-> (예수금)/`ord_psbl_qty`(매도가능수량)를 **파싱·소비하는 코드가 0건**(실코드 확인:
-> `order_records.py`는 docstring에 필드명만 언급, 파서는 `tot_evlu_amt`만 추출 — `:127`).
+> (총평가금액, MTM 변동)만 본다.
+> ⚠️ **엔드포인트 정정(A4 probe 확정)**: `ord_psbl_cash`(주문가능현금=broker-authoritative orderable)는
+> **inquire-balance에 없다 — 별도 `inquire-psbl-order` 호출**(라이브 probe 확정). inquire-balance output2가
+> 주는 건 `dnca_tot_amt`(예수금 gross)·`nxdy_excc_amt`/`prvs_rcdl_excc_amt`(결제투영). **A4 완료**:
+> `parse_account_cash`(common/kis/order_records.py)가 dnca_tot_amt+결제투영을 파싱→`get_balance_and_equity`
+> 3-tuple로 소싱→OrderTickReport 관측(결정 미사용=foundation). 남은 일=**소비**(아래 1) + ord_psbl_cash 정밀화.
 
-1. **`ord_psbl_cash`/`dnca_tot_amt` 파서 신설** + `size_long`에 available_cash 분모 전환 — **단일 슬라이스로 POOL-01/06/07/09/10/12 동시 해결**. 안전충돌 0. 라이브 KIS 거절 소음을 근원 차단.
+1. **available_cash 분모 전환** + `size_long`에 cash 소비(A4 `parse_account_cash` 산출을 소비) — **단일 슬라이스로 POOL-01/06/07/09/10/12 동시 해결**. 안전충돌 0. 라이브 KIS 거절 소음을 근원 차단. ⚠️정밀 buying-power는 `ord_psbl_cash`(inquire-psbl-order, probe-gated)가 authoritative — dnca_tot_amt는 gross deposit이라 미정산 T+2/예약 미반영.
 2. **`committed_cash` 풀 누산기** (틱 시작 available_cash에서 working/UNKNOWN BUY 약정 단조차감) — POOL-02/08/13 cash double-spend 차단.
 3. **`ord_psbl_qty` 파싱 + 합성스톱 SELL을 `min(qty_open, sellable)`로 클램프** (POOL-11) — 라이브 점화 전 **안전 크리티컬**(보호청산 부분거절 → naked 무방비 방지).
 4. **daily-loss 게이트 분모를 durable day-start equity로 고정** (POOL-06/14) — 스윙 평가익이 단타 손실 가리는 대표성 결함 해소.

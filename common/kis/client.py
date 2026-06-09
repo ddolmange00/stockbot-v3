@@ -24,7 +24,9 @@ import httpx
 from common.kis.auth import KisTokenManager
 from common.kis.config import KisConfig
 from common.kis.order_records import (
+    AccountCash,
     Holding,
+    parse_account_cash,
     parse_account_equity,
     parse_balance_holdings,
 )
@@ -98,13 +100,22 @@ class KisReadOnlyClient:
         """Return non-zero holdings from the paper balance (single page, output1)."""
         return parse_balance_holdings(self._balance_payload())
 
-    def get_balance_and_equity(self) -> tuple[list[Holding], float | None]:
-        """Return (holdings, total account equity) from ONE inquire-balance call.
+    def get_balance_and_equity(
+        self,
+    ) -> tuple[list[Holding], float | None, AccountCash | None]:
+        """Return (holdings, total account equity, cash) from ONE inquire-balance call.
 
         ``equity`` is ``output2``'s ``tot_evlu_amt`` (총평가금액), the denominator the daily-loss
         MTM gate + the sizer need; ``None`` when the account summary is absent/unparseable (the
         caller then falls back to its injected equity — the gate degrades to inert, never crashes).
-        Reads BOTH from one envelope so the equity is consistent with the holdings of the same poll.
+        ``cash`` (A4) is the :class:`AccountCash` deposit/settlement view parsed from the SAME
+        output2[0] (``None`` when absent/unparseable) — the cash-accounting foundation, observed by
+        the caller; it does NOT yet gate sizing (see ``AccountCash`` for the ord_psbl_cash follow-up).
+        Reads ALL from one envelope so equity + cash + holdings are consistent for the same poll.
         """
         payload = self._balance_payload()
-        return parse_balance_holdings(payload), parse_account_equity(payload)
+        return (
+            parse_balance_holdings(payload),
+            parse_account_equity(payload),
+            parse_account_cash(payload),
+        )

@@ -131,6 +131,53 @@ def parse_account_equity(payload: dict) -> float | None:
 
 
 @dataclass(frozen=True)
+class AccountCash:
+    """Cash / deposit fields from inquire-balance output2 summary (read-only, KRW).
+
+    These are the deposit + settlement projections KIS returns alongside ``tot_evlu_amt``
+    (the equity ``parse_account_equity`` reads from the SAME output2[0]). Field names confirmed
+    against ``tests/fixtures/kis/inquire_balance_with_holding.json`` (a real paper account with a
+    small holding) and the live read probe.
+
+    ``deposit_cash_krw`` (dnca_tot_amt = 예수금총금액) is the gross deposit/cash. The settlement
+    projections (nxdy/prvs) differ from it by unsettled T+2 receivables. ⚠️ This is the
+    cash-accounting FOUNDATION (sourced + observed), NOT yet an order-sizing gate: the
+    broker-AUTHORITATIVE orderable cash (주문가능현금 = ``ord_psbl_cash``) lives in a SEPARATE
+    inquire-psbl-order call (live-probe-confirmed ABSENT from inquire-balance) — wiring that as a
+    capital-pool buying-power cap is the watchlist/scale-in design's job (probe-gated). No field is
+    relabeled as "orderable" here (원칙 A — don't claim a semantic the probe hasn't confirmed).
+    """
+
+    deposit_cash_krw: float          # dnca_tot_amt — 예수금총금액 (gross deposit/cash)
+    settle_next_day_krw: float | None  # nxdy_excc_amt — 익일정산금액 (D+1 projected settled cash)
+    settle_prvs_krw: float | None      # prvs_rcdl_excc_amt — 가수도정산금액 (provisional settlement)
+
+
+def parse_account_cash(payload: dict) -> AccountCash | None:
+    """Parse the cash/deposit summary from an inquire-balance response (output2[0]).
+
+    Tolerant + non-fatal (like ``parse_account_equity``): absent/empty/unparseable output2 → None
+    so a caller degrades to "cash unknown" rather than fabricating a number. ``deposit_cash_krw``
+    (dnca_tot_amt) is REQUIRED + must be finite and >= 0 (cash CAN legitimately be 0, unlike the
+    equity denominator) — an absent/negative/NaN deposit returns None (the whole cash view is
+    untrustworthy). The settlement projections are SUPPLEMENTARY: each is None individually when
+    absent/unparseable, never failing the whole parse.
+    """
+    rows = payload.get("output2") or []
+    if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+        return None
+    row = rows[0]
+    deposit = _finite_or_none(_to_float(row.get("dnca_tot_amt")))
+    if deposit is None or deposit < 0:
+        return None
+    return AccountCash(
+        deposit_cash_krw=deposit,
+        settle_next_day_krw=_finite_or_none(_to_float(row.get("nxdy_excc_amt"))),
+        settle_prvs_krw=_finite_or_none(_to_float(row.get("prvs_rcdl_excc_amt"))),
+    )
+
+
+@dataclass(frozen=True)
 class CcldSummary:
     """inquire-daily-ccld output2 AGGREGATE — the only fill signal daily-ccld
     surfaces in paper (per-order output1 rows stay empty there).

@@ -1004,6 +1004,23 @@ def test_live_equity_sourced_from_balance_output2(tmp_path):
     assert report.daily_pnl_pct == pytest.approx(0.15)  # 15000 / 10_000_000 * 100 (LIVE equity)
 
 
+def test_live_cash_sourced_from_balance_output2(tmp_path):
+    # A4: 같은 balance output2의 dnca_tot_amt(예수금)를 cash로 소싱 → OrderTickReport에 관측.
+    # (이 하니스는 dnca_tot_amt=equity로 빌드하므로 deposit_cash == equity). 결정엔 미사용(foundation).
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0, equity=10_000_000.0
+    )
+    report = order_tick(runtime, rt, {}, account_equity=0.0, now=_FRI_MIDDAY)
+    assert report.deposit_cash_krw == pytest.approx(10_000_000.0)
+
+
+def test_no_cash_view_when_output2_absent(tmp_path):
+    # output2 부재 → cash=None → report.deposit_cash_krw=None(날조 안 함, equity fallback과 동형).
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0)  # equity=None
+    report = order_tick(runtime, rt, {}, account_equity=5_000_000.0, now=_FRI_MIDDAY)
+    assert report.deposit_cash_krw is None
+
+
 def test_no_live_equity_falls_back_to_injected(tmp_path):
     """No output2 summary -> equity is None -> the injected account_equity is used (degrades to
     the caller's value, never crashes)."""

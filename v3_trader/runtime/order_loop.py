@@ -752,6 +752,7 @@ class OrderTickReport:
     daily_loss_breached: bool = False
     cumulative_drawdown_pct: float = 0.0  # A3: live DD vs durable peak equity HWM (0 = at peak / inert)
     peak_equity_krw: float = 0.0          # A3: durable high-water mark this tick
+    deposit_cash_krw: float | None = None  # A4: live 예수금(dnca_tot_amt), None when cash view absent
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account already hashed in provenance)."""
@@ -786,6 +787,7 @@ class OrderTickReport:
                 "daily_loss_breached": self.daily_loss_breached,
                 "cumulative_drawdown_pct": self.cumulative_drawdown_pct,
                 "peak_equity_krw": self.peak_equity_krw,
+                "deposit_cash_krw": self.deposit_cash_krw,
             },
             "reconcile": [f.to_dict() for f in self.reconcile_findings],
         }
@@ -1942,7 +1944,10 @@ def order_tick(
     #    SAME envelope yields the total account equity (output2.tot_evlu_amt). Source it LIVE so the
     #    daily-loss MTM gate + the sizer track the real account; fall back to the injected value when
     #    the summary is absent (tests). Live equity + durable date-keyed realized P&L close MAJOR-2.
-    holdings_list, live_equity = rt.observe.client.get_balance_and_equity()
+    #    A4: the SAME envelope also yields the cash/deposit view (AccountCash) — sourced + observed
+    #    (OrderTickReport) as the cash-accounting foundation; it does NOT gate sizing yet (the
+    #    capital-pool buying-power cap is the watchlist/scale-in design's job, gated on ord_psbl_cash).
+    holdings_list, live_equity, live_cash = rt.observe.client.get_balance_and_equity()
     holdings = tuple(holdings_list)
     if live_equity is not None:
         account_equity = live_equity
@@ -2397,6 +2402,7 @@ def order_tick(
         daily_loss_breached=daily_loss_breached,
         cumulative_drawdown_pct=cumulative_drawdown_pct,
         peak_equity_krw=ledger.peak_equity_krw,
+        deposit_cash_krw=live_cash.deposit_cash_krw if live_cash is not None else None,
     )
     log.info("order_tick", extra={"tick": report.redacted()})
     return report
@@ -2435,7 +2441,9 @@ def run_order_loop(
     fills become Positions (D'), protective exits close them (D''/F, S6). The :class:`LoopLedger`
     is owned HERE and threaded through every tick — it carries the cross-tick accounting (the
     resurrection guard, accumulated realized P&L, naked-alert dedup) that a single tick cannot
-    hold. ``account_equity`` is injected (balance output2 equity parsing is deferred).
+    hold. ``account_equity`` is sourced LIVE each tick from balance output2 (tot_evlu_amt); the
+    injected value is only the fallback when that summary is absent. A4: the same poll also sources
+    the cash/deposit view (AccountCash) — observed on OrderTickReport, not yet a sizing gate.
 
     DURABLE PERSISTENCE (S7+): after every tick the current managed positions are persisted to the
     durable store (preserving the operator's ``declared_external``). This is what makes the S7
