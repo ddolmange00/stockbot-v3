@@ -109,6 +109,12 @@ reject_tracker substrate 재사용(forward 룩어헤드 게이트·is_missed net
 
 **M1 신규 피처(대표님 채택 2026-06-09, 설계 시 반영 시작)=thesis_velocity**: W2 score_history에 이미 쌓이는 일별 (rank, context_score) 궤적의 **추세**(rank 상승/score 개선 = "익어가는" 종목). 새 데이터소스 0(W2 산출물만)·forward-testable. M1이 측정할 가설=*상승 궤적 thesis가 평탄/악화 thesis보다 forward edge가 높은가*. ⚠️원칙 G: family 비움 유지·측정 substrate로만(증명 전 랭킹/진입 0영향). look-ahead 동일 게이트(궤적은 observed_at_utc 순서 과거 관측만, 미래 점 혼입 금지). 산출=회귀 기울기 or 단순 monotone-improve 카운트(M1 설계 시 확정).
 
+### 검수 후속 (deep-review 하니스, 2026-06-09) — W2/W3 강화감사 반영 + M1/NXT 선결과제
+강화 self-review(6 렌즈 find→refute, `.claude/workflows/deep-review.js`)가 W2/W3에서 적발·수정/연기:
+- **수정(W2)**: ①RETIRED→READY 1-day 점프(block-risk 롤오프 후 즉시 READY) → **RETIRED는 WATCHING으로만 부활**(재성숙 cool-down, 임팩트 종목 READY 코호트 오염 차단) ②score_history insertion-order/backfill 시 최신 drop → **observed_at_utc sort-on-insert**(M1이 정렬 없이 위치 읽기 안전·"most recent" 계약 정직화) ③build_thesis_text nan/inf → `math.isfinite` 가드.
+- **🔴 M1/NXT slice B 선결(연기, 미해결)**: score_history upsert 키가 legacy 3값 `scan_mode`인데, **NXT_AFTER→"CLOSE"·NXT_PRE→"PREMARKET"로 fold**(scan_profile.py)된다. NXT slice B가 NXT_AFTER runnable로 만드는 순간, 같은날 NXT_AFTER와 CLOSE_REVIEW가 동일 `(date,"CLOSE")` 키로 **서로 score point를 덮어씀**(reject_tracker는 scan_profile로 구분해 회피). 오늘은 NXT runnable=False라 latent. **NXT slice B 또는 M1 착수 전 ScorePoint에 scan_profile 추가 + upsert 키 교체 필수**(지금은 소비자(M1)·NXT 둘 다 없어 원칙 D dangling 회피로 연기).
+- **별도 fix(candidate 스키마)**: `_opt_price`가 NaN/inf 통과(NaN<=0·inf<=0 둘 다 False) → support에 비유한값 허용. 라이브 producer는 전부 `>0` 가드라 도달 불가지만 스키마 robustness 갭 = 별도 수정 트랙.
+
 ## 5. 슬라이스 (scanner-side 안전 먼저 → order-path 게이트)
 | # | 슬라이스 | order-path | 게이트 |
 |---|---|---|---|

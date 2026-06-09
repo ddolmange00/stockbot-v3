@@ -14,10 +14,16 @@ export const meta = {
 //   design_refs:  string[]  absolute paths (+ optional §refs) of design/architecture SSOTs to read
 //   focus:        "order-path" | "scanner-side" | "general"  (selects the lens set; default "general")
 // The author's OWN self-assessment is deliberately NOT passed — reviewers read code cold and adversarial.
-const files = (args && args.files) || []
-const context = (args && args.context) || '(no context provided)'
-const designRefs = (args && args.design_refs) || []
-const focus = (args && args.focus) || 'general'
+// args may arrive as a parsed object OR (harness footgun) as a JSON-encoded string — normalize both.
+let A = args
+if (typeof A === 'string') {
+  try { A = JSON.parse(A) } catch { A = {} }
+}
+A = A || {}
+const files = A.files || []
+const context = A.context || '(no context provided)'
+const designRefs = A.design_refs || []
+const focus = A.focus || 'general'
 
 if (!files.length) {
   log('deep-review: no files passed in args.files — nothing to review')

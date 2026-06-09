@@ -12,9 +12,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from common.utils.atomic_json import read_json
+from common.contracts.candidate_schema import (
+    SCHEMA_VERSION,
+    CandidateFile,
+    CandidateItem,
+    DataQuality,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from common.utils.atomic_json import read_json, write_json
 from v3_discord.scanner.models import BarData
-from v3_discord.scanner.scan_orchestrator import run_scan
+from v3_discord.scanner.scan_orchestrator import _update_thesis_tracking, run_scan
 from v3_discord.scanner.thesis_store import ThesisState, WatchlistStore
 
 TDATE = "2026-06-01"
@@ -147,3 +155,95 @@ def test_principle_g_same_symbol_with_prior_thesis(tmp_path: Path):
     rep_store = run_scan(prov2, "KR", "CLOSE", TDATE2, tmp_path / "d2s", thesis_store=store)
     rep_none = run_scan(prov2, "KR", "CLOSE", TDATE2, tmp_path / "d2n")  # identical inputs, no store
     assert read_json(rep_store.path)["candidates"] == read_json(rep_none.path)["candidates"]
+
+
+def test_candidate_json_carries_no_thesis_state_field(tmp_path: Path):
+    # 원칙 G leak guard: thesis state (READY/WATCHING) must NEVER appear in the emitted candidate file.
+    store = WatchlistStore(tmp_path / "thesis")
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, tmp_path / "d1",
+             thesis_store=store)
+    rep = run_scan(FakeProvider({"005930": _bar("005930", TDATE2)}), "KR", "CLOSE", TDATE2,
+                   tmp_path / "d2", thesis_store=store)
+    data = read_json(rep.path)
+    assert "thesis" not in data and "watchlist" not in data
+    for c in data["candidates"]:
+        assert "state" not in c and "thesis_state" not in c
+        votes = c.get("engine_votes", [])
+        assert "READY" not in votes and "WATCHING" not in votes and "RETIRED" not in votes
+
+
+# --------------------------- W3 end-to-end through the real candidate-file round-trip ---------------------------
+
+
+def _make_candidate_file(path: Path, *, symbol: str, votes: list[str], trading_date: str,
+                         created_at_utc: str, scan_mode: str = "CLOSE") -> Path:
+    item = CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=80.0, candidate_types=("SWING_PULLBACK",),
+        engine_family_scores=EngineFamilyScores(), allowed_playbooks=("SWING_PULLBACK_BUY",),
+        key_levels=KeyLevels(support=70000.0), activation_required=("kospi_trend_ok",),
+        risk_flags=(), engine_votes=tuple(votes),
+    )
+    cf = CandidateFile(
+        schema_version=SCHEMA_VERSION, trading_date=trading_date, market="KR", scan_mode=scan_mode,
+        created_at_utc=created_at_utc, expires_at=created_at_utc,
+        data_quality=DataQuality(status="OK", provider="test"), candidates=(item,),
+    )
+    write_json(path, cf.to_dict())
+    return path
+
+
+def test_w3_drives_ready_end_to_end(tmp_path: Path):
+    # a maturation tag must survive write→re-read→parse_candidate_file→update_thesis_tracking and reach
+    # READY (guards a future engine_votes serialization regression silently killing all READY promotions).
+    store = WatchlistStore(tmp_path / "thesis")
+    path = tmp_path / "cand.json"
+    for d in ("2026-06-03", "2026-06-04", "2026-06-05"):
+        _make_candidate_file(path, symbol="005930", votes=["PULLBACK_52W_DETECTED"],
+                             trading_date=d, created_at_utc=f"{d}T23:30:00+00:00")
+        _update_thesis_tracking(store, path, run_id="t")
+    rec = store.load()["005930"]
+    assert rec.state is ThesisState.READY
+    assert rec.days_tracked == 3
+
+
+def test_w3_drives_retired_on_block_risk_end_to_end(tmp_path: Path):
+    store = WatchlistStore(tmp_path / "thesis")
+    path = _make_candidate_file(tmp_path / "cand.json", symbol="005930", votes=["DISCLOSURE_BLOCK_RISK"],
+                                trading_date="2026-06-03", created_at_utc="2026-06-03T23:30:00+00:00")
+    _update_thesis_tracking(store, path, run_id="t")
+    assert store.load()["005930"].state is ThesisState.RETIRED
+
+
+class _SaveBoomStore(WatchlistStore):
+    """A store whose save() raises — the most dangerous fail-soft branch (a save fault mid-write)."""
+
+    def save(self, records):  # type: ignore[override]
+        raise RuntimeError("save boom")
+
+
+def test_save_failure_is_fail_soft(tmp_path: Path):
+    rep = run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, tmp_path / "cand",
+                   thesis_store=_SaveBoomStore(tmp_path / "boom"))
+    assert rep.path.exists() and rep.candidate_count == 1   # save raised, production survived
+
+
+def test_parse_error_is_fail_soft(tmp_path: Path):
+    # a corrupt/half-written candidate file must be swallowed by the W3 helper, never re-raise
+    store = WatchlistStore(tmp_path / "thesis")
+    bad = tmp_path / "bad.json"
+    write_json(bad, {"schema_version": SCHEMA_VERSION})   # valid JSON, fails parse_candidate_file
+    _update_thesis_tracking(store, bad, run_id="t")        # must NOT raise
+    assert store.load() == {}                              # nothing written
+
+
+def test_same_day_overlapping_scans_idempotent_through_file_cycle(tmp_path: Path):
+    # MAJOR-5 through the real load→merge→save file cycle (launchd runs PREMARKET + 4x INTRADAY/day)
+    store = WatchlistStore(tmp_path / "thesis")
+    out = tmp_path / "cand"
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "PREMARKET", TDATE, out, thesis_store=store)
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "INTRADAY", TDATE, out, thesis_store=store)
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "INTRADAY", TDATE, out, thesis_store=store)
+    rec = store.load()["005930"]
+    assert rec.days_tracked == 1                            # set-derived: same day counted once
+    assert rec.seen_trading_dates == (TDATE,)

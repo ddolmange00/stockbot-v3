@@ -23,9 +23,10 @@ Pure: stdlib + the W1 store + the candidate contract. No upward imports, no trad
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime
 
 from common.contracts.candidate_schema import CandidateItem
 from v3_discord.scanner.thesis_store import (
@@ -131,9 +132,11 @@ def build_thesis_text(
     if candidate.candidate_types:
         segments.append("/".join(candidate.candidate_types))
     support = candidate.key_levels.support
-    if support is not None:
+    if support is not None and math.isfinite(support):
         # KR-won price (integer tick). ``:.0f`` not ``:g`` — :g loses won-level precision and emits
-        # scientific notation for prices >= 1,000,000 won (real KR names trade above 1M).
+        # scientific notation for prices >= 1,000,000 won (real KR names trade above 1M). isfinite
+        # guard: the candidate schema's _opt_price admits NaN/inf (NaN<=0, inf<=0 are both False), so
+        # without it "honest-None" would render a fabricated "support nan"/"support inf" segment.
         segments.append(f"support {support:.0f}")
     if maturation_present:
         segments.append("+".join(sorted(maturation_present)))
@@ -150,13 +153,19 @@ def _upsert_score_history(
     snapshot. PREMARKET/INTRADAY/CLOSE of one day stay distinct (<=3 points/day). This DELIBERATELY
     trades intraday density for multi-day depth: the watchlist's unit is the trading DAY and M1 cohorts
     measure day-level forward returns, so under ``cap`` we keep more DAYS of history rather than more
-    intraday snapshots of a single day. Trim to the most recent ``cap`` points (bounds file growth)."""
+    intraday snapshots of a single day. The result is sorted by ``observed_at_utc`` and trimmed to the
+    chronologically NEWEST ``cap`` points — so "most recent" is true even when an older trading_date is
+    backfilled out of order, and a downstream M1 trajectory consumer can read score_history positionally
+    without re-sorting (no insertion-order / backfill-reorder trap)."""
     kept = [
         p
         for p in history
         if not (p.trading_date == point.trading_date and p.scan_mode == point.scan_mode)
     ]
     kept.append(point)
+    # Sort by the tz-aware observed_at_utc (validated on construction) so order is genuine chronology,
+    # not insertion order; then keep the newest ``cap`` (bounds file growth without dropping recent days).
+    kept.sort(key=lambda p: datetime.fromisoformat(p.observed_at_utc))
     if len(kept) > cap:
         kept = kept[-cap:]
     return tuple(kept)
@@ -169,17 +178,23 @@ def _decide_state_seen_today(
 
     1. block-risk tag → RETIRED (thesis broken; outranks everything, even a prior READY).
     2. already READY → stay READY (READY is an achieved milestone; not demoted by one tag-less day).
-    3. days_tracked >= ready_min_days AND a maturation tag present → READY (promotion / RETIRED revival).
-    4. otherwise → WATCHING (fresh, continued, or RETIRED→WATCHING revival).
+    3. prior state was RETIRED → WATCHING only (a re-emerged thesis must RE-MATURE; never jumps straight
+       back to READY). This gives a cool-down so a name RETIRED by a block-risk disclosure cannot flash
+       READY the day its DART tag rolls off the 90-day window — keeping recently-impaired names out of
+       the M1 READY cohort.
+    4. days_tracked >= ready_min_days AND a maturation tag present → READY (promotion).
+    5. otherwise → WATCHING (fresh, continued, or RETIRED→WATCHING revival).
 
-    Rules 2 (sticky READY) and 4 (RETIRED revival) extend the design's literal transition table to
-    avoid a re-emerging symbol being stuck RETIRED forever and to avoid noisy READY flapping — both
-    label-only, flagged for the W2 /codex-quant gate.
+    Rules 2 (sticky READY) and 3 (RETIRED→WATCHING-only revival) extend the design's literal transition
+    table to avoid a re-emerging symbol being stuck RETIRED forever, to avoid noisy READY flapping, and
+    to keep impaired names out of the READY cohort — all label-only (원칙 G), flagged for the M1 gate.
     """
     if tags & config.block_risk_tags:
         return ThesisState.RETIRED
     if merged.state is ThesisState.READY:
         return ThesisState.READY
+    if merged.state is ThesisState.RETIRED:
+        return ThesisState.WATCHING
     if merged.days_tracked >= config.ready_min_days and (tags & config.maturation_tags):
         return ThesisState.READY
     return ThesisState.WATCHING

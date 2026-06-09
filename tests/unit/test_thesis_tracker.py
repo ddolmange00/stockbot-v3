@@ -226,6 +226,39 @@ def test_retired_symbol_revives_to_watching_when_seen_again():
     assert rec.days_tracked == 3                    # 06-01, 06-04, 06-09
 
 
+def test_retired_does_not_jump_straight_to_ready_on_maturation():
+    # cool-down: a RETIRED thesis (e.g. block-risk-impaired) must RE-MATURE via WATCHING — it cannot
+    # flash READY the day its block tag rolls off, even if days_tracked & a maturation tag both qualify.
+    prior = {
+        "000660": ThesisRecord(
+            symbol="000660", first_seen="2026-06-01", first_seen_at_utc=_utc("2026-06-01"),
+            last_seen="2026-06-04", seen_trading_dates=("2026-06-01", "2026-06-02", "2026-06-04"),
+            state=ThesisState.RETIRED, thesis_text="impaired",
+            score_history=(), last_updated_utc=_utc("2026-06-04"),
+        )
+    }
+    out = _run(prior, [_cand("000660", votes=(_MATURE,))], "2026-06-09")  # days_tracked=4, matured
+    assert out["000660"].state is ThesisState.WATCHING   # re-mature, NOT a one-day RETIRED→READY
+
+
+def test_score_history_backfill_keeps_newest_in_chronological_order():
+    # out-of-order (backfill) inserts must still leave score_history chronological and keep the NEWEST
+    # cap points (not the most-recently-appended) — so M1 can read it positionally without re-sorting.
+    cfg = ThesisTrackerConfig(ready_min_days=99, stale_days=999, retention_days=1000, max_score_history=3)
+    out: dict = {}
+    for d in ("2026-06-05", "2026-06-04", "2026-06-01", "2026-06-02", "2026-06-03"):  # NOT ascending
+        out = _run(out, [_cand()], d, config=cfg)
+    dates = [p.trading_date for p in out["005930"].score_history]
+    assert dates == sorted(dates)                                   # always chronological
+    assert dates == ["2026-06-03", "2026-06-04", "2026-06-05"]      # newest 3 kept, not first-appended
+
+
+def test_thesis_text_omits_non_finite_support():
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        txt = build_thesis_text(_cand(support=bad), days_tracked=1, maturation_present=frozenset())
+        assert "support" not in txt and "nan" not in txt and "inf" not in txt
+
+
 def test_thesis_passes_through_retired_before_prune_when_retention_equals_stale():
     # retention == stale is validator-permitted; the record must still be observed RETIRED for at
     # least one scan before it is pruned (RETIRED is the M1 measurement cohort state).
