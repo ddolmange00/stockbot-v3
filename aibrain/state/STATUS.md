@@ -152,15 +152,31 @@ byte-동일 테스트). **trader↛thesis 경계**=정적 AST import 가드(`tes
 boundary/fail-soft/원칙G 전부 SOUND. MINOR(gitignore) 수정·NIT 2테스트 추가. **다음 세션이 잊지 말 것**:
 thesis 실패는 per-scan log.warning만(systemic 에스컬레이션 없음)→**M1 때 "N스캔후 store 빈채로면 health 신호"
 추가 검토**(소비자=M1이라 지금 연기). thesis dir==candidates dir 오설정은 이미 SCHEMA_INVALID fail-safe(부트가드 skip).
+**자체 검수 하니스 강화(`caacd21`, 대표님 지시=Codex 약하면 self-review를 정밀·다관점으로)**: 단발 3~4렌즈가
+약했음 → 재사용 저장 워크플로우 `.claude/workflows/deep-review.js`(6규율: 다양한 실패모델 페르소나·반증강제[구체
+재현 없으면 UNPROVEN+MINOR 상한]·find→refute 2단·completeness critic·cold 적대 프레이밍[저자 결론 미주입]·메인이
+전부 ground-truth). 정책 SSOT=`internal_review.md §7`. **정직한계**: 맥락 독립이나 모델 독립은 아님(같은 Claude=상관
+맹점)→scanner-side 자급, order-path는 비상관 2차모델(Codex/ollama narrow) 권장. 호출=`Workflow({scriptPath, args})`,
+`name` 레지스트리 미등록이라 scriptPath로. args는 JSON 문자열로 와도 정규화(footgun 수정됨).
+**W2/W3 강화감사 반영(`c31b7cc`)**: deep-review를 W2/W3에 실제 적용(30 에이전트, 23 raw→16 confirmed[7 반증 폐기],
+전부 MINOR/NIT=trade-inert라 CRITICAL/MAJOR 0). **가벼운 리뷰가 NIT 기각/누락한 실결함 적발→수정**: ①RETIRED→READY
+1-day 점프(block-risk 롤오프 후) → RETIRED는 WATCHING으로만 부활(재성숙 cool-down, 임팩트종목 READY코호트 오염차단)
+②score_history observed_at_utc sort-on-insert(backfill 시 최신 drop·"most recent" 계약위반 → 항상 시간순·최신 cap)
+③build_thesis_text math.isfinite(nan/inf support 날조 차단). +10 테스트(W3 end-to-end READY/RETIRED·save/parse
+fail-soft·same-day idempotency·원칙G no-state-field·path-read 경계가드). 각 실코드 재검+ollama narrow 교차.
 **━━ 다음 세션 인수인계 ━━ 다음=M1**=thesis-cohort 측정 substrate(reject_tracker substrate 재사용; 설계 §4).
 신규=`ThesisCohort`(first_seen 앵커·N 거래일 윈도우)·`thesis_maturation_verdict`·`thesis_tag_lift`·cohort DSR/
 purged-PBO. **대표님 채택 신규피처=thesis_velocity**(score_history의 rank/score 궤적 추세=익어가는 종목; 새 소스0·
-forward-testable; family 비움 유지=원칙G). **look-ahead MAJOR-6**: first_seen_at_utc+observed_at_utc 영속(W1/W2서
-확보)·tag_verdict dual gate(created_at_utc<09:00 KST ∧ scan-date==trading_date) verbatim·intraday continuation을
-same-day EOD high로 채점 금지. small-T DSR caveat·≥2 disjoint cohort probation·F2 held-out split. 게이트=
-/codex-quant(MAJOR-6, scanner-side라 ollama narrow+규율 자급 가능). 이후 **L1·L2(order-path, CRITICAL-1 stop on
-limit_price·CRITICAL-2 부분체결 cancel·MAJOR-4 open_buys 순서, Codex /codex-safety+redteam 비타협, 6/11 쿼터리셋)**
-→L3(2 라이브 probe BLOCKED). baseline=**2643 passed**, git clean.
+forward-testable; family 비움 유지=원칙G; score_history는 이제 sort-on-insert라 M1이 정렬없이 위치 읽기 안전).
+**🔴 M1 선결(deep-review 적발, 미해결)**: score_history upsert 키가 legacy `scan_mode`라 NXT slice B가 NXT_AFTER를
+runnable로 만들면 같은날 NXT_AFTER↔CLOSE_REVIEW가 동일 "CLOSE" 키로 score point 상호 덮어씀(reject_tracker는
+scan_profile로 구분). **M1/NXT slice B 착수 전 ScorePoint에 scan_profile 추가+키 교체 필수**(설계 §4 검수후속). 별도
+트랙=candidate `_opt_price` NaN/inf 통과(spawn_task chip). **look-ahead MAJOR-6**: first_seen_at_utc+observed_at_utc
+영속(W1/W2서 확보)·tag_verdict dual gate(created_at_utc<09:00 KST ∧ scan-date==trading_date) verbatim·intraday
+continuation을 same-day EOD high로 채점 금지. small-T DSR caveat·≥2 disjoint cohort probation·F2 held-out split.
+게이트=/codex-quant(MAJOR-6, scanner-side라 deep-review+ollama narrow+규율 자급 가능). 이후 **L1·L2(order-path,
+CRITICAL-1 stop on limit_price·CRITICAL-2 부분체결 cancel·MAJOR-4 open_buys 순서, Codex /codex-safety+redteam
+비타협[deep-review는 보조, 모델독립 아님], 6/11 쿼터리셋)**→L3(2 라이브 probe BLOCKED). baseline=**2653 passed**, git clean.
 
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
