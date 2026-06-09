@@ -7,7 +7,7 @@ source for "did this signal work, net of cost"):
   - (FDR via multiple_testing)  → applied downstream when comparing many signals/strategies
 
 A "win" is a NET-positive outcome (return after round-trip cost > 0), NOT merely an UPPER touch:
-a +5% target that costs 0.31% round-trip is a +4.69% net win, but a VERTICAL exit at +0.2% gross
+a +5% target that costs 0.33% round-trip is a +4.67% net win, but a VERTICAL exit at +0.2% gross
 is a NET LOSS once cost is paid. This is the anti-optimism the window-max measurement lacked.
 
 This is the pure labeling/aggregation layer. The HISTORICAL DATA FEED (look-ahead-gated bar replay,

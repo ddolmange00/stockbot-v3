@@ -15,8 +15,10 @@ share one default rate source — Codex parity reviewed 2026-06-08):
   - 증권거래세 (securities transaction tax): % of notional, SELL side ONLY.
   - slippage: bps of price, adverse to the trade, per MARKET fill side. LIMIT fills take none.
 
-Rates are PLACEHOLDERS against the statutory 증권거래세율 / a broker schedule — TUNE before they
-gate real money. They are not authoritative quoted rates (mirror of PaperBroker's caveat).
+``tax_rate_pct`` is the VERIFIED 2026 statutory 증권거래세 rate (see field comment) — no longer a
+placeholder. ``commission_rate_pct`` (a KIS broker-schedule rate) and the FLAT ``slippage_bps``
+remain to-be-tuned: the flat slippage is the conservative fallback only — the measurement path
+should prefer the size-aware model (common/quant/slippage.py) when ADV/sigma are known.
 
 Pure: stdlib only, no upward imports (common/ dependency rule).
 """
@@ -40,7 +42,7 @@ class KrCostModel:
     """
 
     commission_rate_pct: float = 0.015  # both sides, % of notional
-    tax_rate_pct: float = 0.18          # SELL only (증권거래세), % of notional
+    tax_rate_pct: float = 0.20          # SELL only, % of notional — 2026 statutory 증권거래세(농특세 포함): KOSPI 0.05%+농특세 0.15%, KOSDAQ 0.20%; 양 시장 총 0.20% (2026-01-01 시행)
     slippage_bps: float = 5.0           # per MARKET side, bps of price
 
     def __post_init__(self) -> None:

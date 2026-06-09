@@ -576,7 +576,7 @@ def test_multi_horizon_finds_horizon_dependent_edge():
     assert lead_h1 is not None and lead_h3 is not None
     assert lead_h3 > lead_h1          # the +5% win only materializes by horizon 3
     assert lead_h1 < 1.0              # ~flat at horizon 1 (no touch)
-    assert lead_h3 == pytest.approx(5.0 - 0.31, abs=0.05)  # net of cost UPPER by horizon 3
+    assert lead_h3 == pytest.approx(5.0 - 0.33, abs=0.05)  # net of cost UPPER by horizon 3
     # report round-trips to JSON
     json.dumps(rep.to_dict())
     assert "N·H" in rep.caveat

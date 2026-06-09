@@ -20,9 +20,9 @@ def _b(upper=5.0, lower=-3.0, max_bars=10):
 
 def test_upper_touch_is_net_win_after_cost():
     p = SignalPath(100.0, highs=[106], lows=[104], closes=[105])
-    ls = label_signal(p, _b())  # default KR cost ~0.31
+    ls = label_signal(p, _b())  # default KR cost ~0.33
     assert ls.outcome.label is TouchLabel.UPPER
-    assert ls.net_return_pct == pytest.approx(5.0 - 0.31)
+    assert ls.net_return_pct == pytest.approx(5.0 - 0.33)
     assert ls.win is True
     assert ls.evaluable is True
 
@@ -31,16 +31,16 @@ def test_lower_touch_is_loss():
     p = SignalPath(100.0, highs=[101], lows=[96], closes=[97])
     ls = label_signal(p, _b())
     assert ls.outcome.label is TouchLabel.LOWER
-    assert ls.net_return_pct == pytest.approx(-3.0 - 0.31)
+    assert ls.net_return_pct == pytest.approx(-3.0 - 0.33)
     assert ls.win is False
 
 
 def test_small_vertical_gross_gain_is_net_loss():
-    # +0.2% gross vertical → net -0.11% after 0.31% cost → NOT a win (the anti-optimism point).
+    # +0.2% gross vertical → net -0.13% after 0.33% cost → NOT a win (the anti-optimism point).
     p = SignalPath(100.0, highs=[101, 102], lows=[99, 99], closes=[100, 100.2])
     ls = label_signal(p, _b())
     assert ls.outcome.label is TouchLabel.VERTICAL
-    assert ls.net_return_pct == pytest.approx(0.2 - 0.31)
+    assert ls.net_return_pct == pytest.approx(0.2 - 0.33)
     assert ls.win is False
 
 
@@ -86,10 +86,10 @@ def test_run_backtest_all_none_is_honest_empty():
 
 
 def test_cost_makes_marginal_upper_still_win_but_smaller():
-    # default cost 0.31 < 5% target, so UPPER stays a win; verify magnitude.
+    # default cost 0.33 < 5% target, so UPPER stays a win; verify magnitude.
     s = run_backtest([SignalPath(100.0, highs=[106], lows=[104], closes=[105])], _b())
     assert s.wins == 1
-    assert s.avg_net_return_pct == pytest.approx(5.0 - 0.31)
+    assert s.avg_net_return_pct == pytest.approx(5.0 - 0.33)
 
 
 def test_to_dict_roundtrip_shape():

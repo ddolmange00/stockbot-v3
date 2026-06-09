@@ -9,23 +9,23 @@ from common.quant.cost_model import DEFAULT_KR_COST, DEFAULT_ROUND_TRIP_PCT, KrC
 
 
 def test_default_round_trip_matches_components():
-    m = KrCostModel()  # commission 0.015 (both), tax 0.18 (sell), slippage 5bps (each side)
-    # 0.015*2 + 0.18 + (5/100)*2 = 0.03 + 0.18 + 0.10 = 0.31
-    assert m.round_trip_pct() == pytest.approx(0.31)
+    m = KrCostModel()  # commission 0.015 (both), tax 0.20 (sell, 2026 증권거래세), slippage 5bps (each side)
+    # 0.015*2 + 0.20 + (5/100)*2 = 0.03 + 0.20 + 0.10 = 0.33
+    assert m.round_trip_pct() == pytest.approx(0.33)
 
 
 def test_module_default_constant_consistent():
-    assert pytest.approx(0.31) == DEFAULT_ROUND_TRIP_PCT
+    assert pytest.approx(0.33) == DEFAULT_ROUND_TRIP_PCT
     assert DEFAULT_KR_COST.round_trip_pct() == DEFAULT_ROUND_TRIP_PCT
 
 
 def test_limit_legs_drop_slippage():
     m = KrCostModel()
-    # both LIMIT → no slippage: 0.03 + 0.18 = 0.21
-    assert m.round_trip_pct(market_entry=False, market_exit=False) == pytest.approx(0.21)
-    # one MARKET leg → 0.03 + 0.18 + 0.05 = 0.26
-    assert m.round_trip_pct(market_entry=True, market_exit=False) == pytest.approx(0.26)
-    assert m.round_trip_pct(market_entry=False, market_exit=True) == pytest.approx(0.26)
+    # both LIMIT → no slippage: 0.03 + 0.20 = 0.23
+    assert m.round_trip_pct(market_entry=False, market_exit=False) == pytest.approx(0.23)
+    # one MARKET leg → 0.03 + 0.20 + 0.05 = 0.28
+    assert m.round_trip_pct(market_entry=True, market_exit=False) == pytest.approx(0.28)
+    assert m.round_trip_pct(market_entry=False, market_exit=True) == pytest.approx(0.28)
 
 
 def test_slippage_pct_conversion():
