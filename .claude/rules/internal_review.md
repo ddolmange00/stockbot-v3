@@ -26,7 +26,7 @@
 
 ## 3. 라우팅 (검수)
 - **scanner-side·측정·focused 불변식**(reject_tracker·thesis_store·signal·indicator): 규율 + `deep-review` + ollama narrow(deepseek) = **완전 자급(쿼터 0)**. Codex 불필요(있으면 미묘 케이스에 가산).
-- **order-path·risk·kill_switch·라이브 점화**: 기본 = **Codex-free 자체 스택**(`deep-review` order-path 렌즈 + ollama narrow + 규율 + read-only 구조강제) + attended 점화 + 잔여위험 명시. Codex 구독 중이면 gold 1순위로 가산(순수 additive). 점화 영구 차단 아님.
+- **order-path·risk·kill_switch·라이브 점화**: 기본 = **자체 스택**(`deep-review` order-path 렌즈[blind 포함] + ollama narrow + 규율 + read-only 구조강제) + attended 점화 + 잔여위험 명시. **모델-독립 교차(weakness #2)**: `/gemini-review`(Gemini=Claude·Codex와 비상관, authed 시) + Codex 구독 중이면 `/codex-safety`(gold) — 둘 다 순수 additive, 비상관 계열 겹칠수록 공유 맹점↓. 점화 영구 차단 아님. ⚠️ gemini 미인증 시 UNAVAILABLE 정직 표기·codex/ollama 폴백.
 - **순수 발산·체크리스트**: ollama_chat 무료.
 
 ## 4. ollama narrow-check 패턴 (복붙용)
@@ -66,4 +66,4 @@ mcp__ollama__ollama_chat(model="deepseek-r1:7b", options={"temperature":0.1,"num
 ### GitHub 검색 후속 (2026-06-10) — 분야 수렴 + 채택/연기
 대표님 지시로 GitHub 서브에이전트/멀티에이전트 리뷰 자료 조사(gh search ground-truth + README fetch 검증). **분야가 일관 수렴**: 좋은 리뷰 하니스는 ①**다른 모델 계열 다수**(Claude+Codex+Gemini) 독립 리뷰 ②적대 교차검증/디베이트 ③코드 대조 검증(환각 제거). 실재 검증 출처: `yeameen/claude-code-review-council`(Claude Code 플러그인: Codex GPT-5.5 + Gemini 3.1 Pro + 5 Claude 스페셜리스트 병렬→synthesis verify), `heurema/signum`(Claude+Codex+Gemini independent + adversarial isolation + proofpack), `alecnielsen/adversarial-review`(Claude↔Codex 4-phase 디베이트, arxiv 2410.04663), `ejentum/agent-teams`(anti-deception 스캐폴드). → **내 deep-review 설계(find→refute+verify)가 검증됐고, 빠진 단 하나 = 다른 모델 계열(특히 Gemini, Codex와도 비상관)**.
 - **채택(무료, 적용됨)**: ①**blind 렌즈**(council 패턴) — context/intent/out-of-scope 노트 **없이** raw 코드만 받는 리뷰어 1개 추가(deep-review.js). intent 노트가 "by design/out of scope"로 reviewer를 가려, 정작 하드닝 갭을 숨기는 anchoring 차단. ②find→refute는 이미 디베이트의 cross-review 핵심을 포함(독립 skeptic이 반증).
-- **연기/대표님 결정 = 모델 다양성(weakness #2 직격)**: 현재 설치 = codex(쿼터 게이트 6/11)·ollama(약함). **빠진 3번째 계열 = Gemini.** `gemini` CLI 설치 + Google 키(무료 티어 존재) 시 deep-review에 Gemini 렌즈 추가 = order-path의 비상관 모델-독립 검증(Codex 쿼터와 무관). 설치는 비용/키/Google 의존 결정이라 대표님 승인 후. 플러그인(council) 직접 설치보다 **패턴 흡수(deep-review 단일소스 유지)** 권장(과설계·드리프트 회피).
+- **모델 다양성(weakness #2 직격) — 대표님 채택·설치 완료(2026-06-10)**: `@google/gemini-cli`(v0.45.2, bin `gemini`) 전역 설치. Gemini=Claude·Codex와 **비상관 3번째 계열**. 렌즈 = **`/gemini-review` 슬래시 명령**(codex-* 동형, `gemini -m gemini-3.1-pro-preview --yolo -p` non-interactive 호출 + 맹신금지 ground-truth). 플러그인(council) 직접 설치 대신 **패턴 흡수**(V3 단일소스·과설계 회피). ⚠️ **남은 1회 = auth(대표님)**: `GEMINI_API_KEY`(무료 https://aistudio.google.com/apikey) 또는 `gemini` OAuth 로그인. 미인증이면 `/gemini-review` UNAVAILABLE → codex/ollama 폴백. auth 후 order-path 비상관 교차 라이브.
