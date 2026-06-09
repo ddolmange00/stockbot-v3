@@ -350,11 +350,16 @@ class VerdictParams:
 
     def round_trip_for(self, turnover_krw: float | None) -> float:
         """종목별 왕복비용(%). turnover(거래대금)가 유한 양수면 size-aware(유동성 인지) 비용을,
-        미상(None/≤0)이면 flat ``round_trip_cost_pct``(보수 fallback·무날조)을 반환.
+        미상(None/≤0)이면 flat ``round_trip_cost_pct``을 반환(무날조).
 
         size-aware: 대표 포지션(assumed_notional)이 그 종목 turnover에서 차지하는 participation에
         Bouchaud 제곱근 충격을 적용 → 얇은 소형주일수록 비용↑(낙관 제거). turnover↑(유동)일수록 비용↓
         (monotone). 단일 소스(원칙 D): 호출자가 ``is_missed(cost_pct=round_trip_for(turnover))``로 주입.
+
+        ⚠️ fallback 주의(Codex /codex-quant MAJOR): flat ``round_trip_cost_pct``는 size-aware 최저비용
+        (spread/taker floor)보다 **낮을 수 있어** strict 보수가 아니다 — turnover 결측이 많으면 도입
+        효과가 사라진다. 배선 슬라이스에서 fallback 사용률을 리포트에 표면화 + tiered spread/sigma·
+        look-ahead-safe ADV20 영속으로 정교화한다(현 단일 sigma/spread는 소형주 과소penalize 위험).
         """
         if turnover_krw is None or not (_finite(turnover_krw) and turnover_krw > 0):
             return self.round_trip_cost_pct
@@ -376,5 +381,7 @@ class VerdictParams:
         ``round_trip_for(turnover)``로 산출한 종목별 size-aware 비용을 ``cost_pct``로 주입한다.
         단일 소스(원칙 D): verdict._classify / baseline.did_hit / tag_verdict 전부 이걸 호출.
         """
+        if cost_pct is not None and not (_finite(cost_pct) and cost_pct >= 0):
+            raise ValueError(f"cost_pct must be finite >= 0, got {cost_pct!r}")
         cost = self.round_trip_cost_pct if cost_pct is None else cost_pct
         return (gross_upside_pct - cost) >= self.missed_upside_pct

@@ -548,3 +548,10 @@ def test_is_missed_cost_pct_override_and_backward_compat():
 def test_verdict_params_size_aware_validation(fieldname, bad):
     with pytest.raises(ValueError):
         VerdictParams(**{fieldname: bad})
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.5])
+def test_is_missed_cost_pct_rejects_invalid(bad):
+    # 외부 호출자가 NaN/inf/음수 cost를 넣으면 조용히 verdict 왜곡 금지 (Codex /codex-quant MINOR)
+    with pytest.raises(ValueError):
+        VerdictParams().is_missed(6.0, cost_pct=bad)
