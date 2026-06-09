@@ -92,7 +92,14 @@ universe 비교 basis 일관), report `cost_flat_fallback_count` 표면화. Code
 →공식 거래대금 통일 ②tag_verdict load에 scan_kst_date==trading_date gate 누락(look-ahead)→backtest_overfitting_runner
 동형 가드 추가. 2573 passed·ruff clean·+5 테스트(thin/liquid verdict flip·turnover roundtrip·fallback·resolve
 우선순위·tag gate). **tier spread는 후속**(size-aware impact 항이 thin 페널티 본체·V2는 호가 실측이라 "7/20/50
-tier"=Codex 오인용 정정·adv20도 후속). **A3 대기**=누적 drawdown circuit-breaker(risk_engine·안전크리티컬→/codex-safety).
+tier"=Codex 오인용 정정·adv20도 후속). **A3 완료(`0c9ad83`, Codex /codex-safety 통과)**: 누적 drawdown
+circuit-breaker 라이브 order-path 배선 — daily-loss(당일·매일리셋) 보완하는 campaign 자본보존. peak
+account_equity HWM 대비 하락폭 한계(기본 8%) 도달 시 신규 진입 HARD BLOCK(청산/킬 강제 안 함·기존 포지션
+관리 무영향). `RuntimeState.peak_equity_krw` durable(save/load·finite>=0·구파일 graceful 0)→restart가
+drawdown 0으로 리셋하는 안전구멍 차단(daily-loss MAJOR-2 동형). order_tick HWM=max·DD compute·breach
+CRITICAL alert(transition-dedup)·PortfolioState thread·OrderTickReport 관측노출. Codex /codex-safety CRITICAL
+0: MINOR-2 채택(비유한 inf equity HWM 오염방지 math.isfinite). MAJOR 2건=문서화 잔여(기존 패턴 동형·새 구멍
+아님: stale-positive=C8 alert 표면화·in-tick save 윈도우=daily-P&L 동형 self-heal). 2585 passed·+12 테스트.
 **A4 대기**=현금회계 파서(probe 확정: `ord_psbl_cash`는 inquire-balance output2 부재→`dnca_tot_amt`/inquire-psbl-order 사용).
 
 이미 완료(이식):
