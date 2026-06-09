@@ -141,13 +141,35 @@ RULES (non-negotiable):
   - You MUST also report, in could_not_break, what you genuinely tried to break and could not, and why. This is required.
   - Ground every claim in a line you actually read. Return STRICT structured output.`
 
-// ── Phase 1: Attack (diverse lenses, parallel) ──────────────────────────────
+// BLIND lens (pattern from claude-code-review-council): one reviewer gets the raw code with NO intent
+// briefing — no context, no design refs, no "deferred / out-of-scope" notes. Intent notes anchor a
+// reviewer AWAY from the very paths they describe ("by design / out of scope"), and that is exactly
+// where hardening gaps hide. The blind reviewer reads the diff cold and hunts the worst real defect.
+const BLIND_COMMON = `You are an ADVERSARIAL reviewer reading code COLD. You are given NO intent, NO design
+notes, NO "out of scope" list — DELIBERATELY, because such notes anchor reviewers away from the paths
+that hide bugs. Read every file in full, infer what it does from the code alone, and hunt the single
+worst real defect: an unhandled input/edge/state, a money-loss or naked/unprotected path, a silent
+data-loss, a look-ahead leak, a broken invariant. Cite file:line for every claim.
+
+Files under review:
+${FILES_BLOCK}
+
+RULES (non-negotiable):
+  - Every finding MUST carry a CONCRETE repro (exact input/state/sequence or a failing-test sketch);
+    no repro → label "UNPROVEN" + cap severity at MINOR. Severity reflects real impact; default to DOWNGRADING.
+  - Report in could_not_break what you tried and could not break. Ground every claim in a line you read.
+    Return STRICT structured output.`
+
+// ── Phase 1: Attack (diverse lenses + one BLIND lens, parallel) ──────────────
 phase('Attack')
-const lensReports = (await parallel(
-  selected.map((key) => () =>
-    agent(`${COMMON}\n\nYOUR LENS:\n${LENSES[key]}`, { label: `attack:${key}`, phase: 'Attack', schema: FINDINGS_SCHEMA })
-  )
-)).filter(Boolean)
+const attackThunks = selected.map((key) => () =>
+  agent(`${COMMON}\n\nYOUR LENS:\n${LENSES[key]}`, { label: `attack:${key}`, phase: 'Attack', schema: FINDINGS_SCHEMA })
+)
+attackThunks.push(() =>
+  agent(`${BLIND_COMMON}\n\nYOUR LENS: BLIND HARDENING HUNTER — no intent, find the worst real defect.`,
+    { label: 'attack:blind', phase: 'Attack', schema: FINDINGS_SCHEMA })
+)
+const lensReports = (await parallel(attackThunks)).filter(Boolean)
 
 const allFindings = []
 const couldNotBreak = []
