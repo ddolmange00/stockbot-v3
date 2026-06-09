@@ -270,6 +270,10 @@ def test_stub_indicator_submits_one_market_buy(tmp_path):
     assert len(osm_orders) == 1
     rec = osm_orders[0]
     assert rec.side is Side.BUY
+    # MAJOR-7 regression guard: after _submit_market_buy→_submit_entry_buy, the IMMEDIATE path must
+    # still emit a MARKET order with no limit_price (a flipped is_limit would silently rest a LIMIT).
+    assert rec.order_type is OrderType.MARKET
+    assert rec.limit_price is None
     assert rec.state is OrderState.ACKNOWLEDGED
     sidecar = rt.sidecar.get(rec.order_id)
     assert sidecar is not None
@@ -376,6 +380,91 @@ def test_fill_on_next_tick_builds_managed_position(tmp_path):
     assert len(built) == 1
     # tick 2 must NOT re-enter the now-managed symbol.
     assert TARGET not in r2.submissions
+
+
+def _pullback_candidate(symbol: str = TARGET, *, support: float = 72000.0) -> CandidateItem:
+    """SWING_PULLBACK_BUY: the watcher fires PULLBACK_LIMIT(limit=support) when the live price sits
+    in the pullback band (support <= price <= support*1.01). rvol_confirm is the only activation gate."""
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=80.0, candidate_types=("SWING_PULLBACK",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("SWING_PULLBACK_BUY",),
+        key_levels=KeyLevels(support=support, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+    )
+
+
+def test_pullback_limit_submits_resting_limit_buy(tmp_path):
+    """L1/L2: a PULLBACK_LIMIT trigger submits a RESTING LIMIT buy at the pullback target (support),
+    not a market order. price 72360 is within 1% above support 72000 -> PULLBACK_LIMIT(limit=72000)."""
+    runtime, rt, _ = _rt(tmp_path, price=72360.0)
+    ledger = LoopLedger()
+    report = order_tick(runtime, rt, {}, candidates=[_pullback_candidate()],
+                        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger)
+    sub = report.submissions.get(TARGET)
+    assert sub is not None and sub.submitted is True
+    assert sub.action == "ENTER_LIMIT_PULLBACK"
+    order = rt.observe.osm.get(sub.osm_order_id)
+    assert order.order_type is OrderType.LIMIT
+    assert order.limit_price == 72000.0              # resting at the pullback target (support)
+    assert ledger.open_buys[TARGET].stop_loss < 72000.0   # durable stop below the limit fill (no naked)
+
+
+def test_pullback_limit_sizes_stop_on_limit_not_snapshot(tmp_path):
+    """CRITICAL-1: the stop is sized on the LIMIT (72000), not the live price (72360). With a small
+    atr the snapshot-based stop (72360 - k*atr) would sit ABOVE the 72000 fill (naked); sizing on the
+    limit keeps it below. tier "large" atr_mult=1.2, atr=100 -> stop distance 120: snapshot stop
+    72240 (>72000, naked) vs limit stop 71880 (<72000, safe), so `< 72000` FAILS under the old
+    snapshot-sizing and PASSES under the fix (a discriminating regression guard)."""
+    runtime, rt, _ = _rt(tmp_path, price=72360.0, indicators=_StubIndicators(rvol=2.0, atr=100.0))
+    ledger = LoopLedger()
+    order_tick(runtime, rt, {}, candidates=[_pullback_candidate(support=72000.0)],
+               account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger)
+    assert TARGET in ledger.open_buys
+    assert ledger.open_buys[TARGET].stop_loss < 72000.0   # below the limit fill -> no naked
+
+
+def test_pullback_limit_submit_failure_marks_unknown_and_keeps_intent(tmp_path):
+    """LIMIT submit-failure (MAJOR-2 + Fix-D): a KIS rejection on the resting LIMIT raises KisApiError
+    -> the OSM LIMIT order is UNKNOWN (BLOCKING), and the durable OpenBuyIntent (recorded BEFORE the
+    broker call) survives with its stop below the limit, so a crash/raise never loses the stop or
+    under-counts MAX_POSITIONS. Single-source _submit_entry_buy, so this mirrors the MARKET path."""
+    runtime, rt, _ = _rt(tmp_path, price=72360.0, order_response=_REJECT)
+    ledger = LoopLedger()
+    alerts: list[str] = []
+    report = order_tick(runtime, rt, {}, candidates=[_pullback_candidate()],
+                        account_equity=_EQUITY, alert=alerts.append, now=_FRI_MIDDAY, ledger=ledger)
+    assert report.submissions[TARGET].submitted is False
+    assert report.submissions[TARGET].action == "submit_error"
+    rec = rt.observe.osm.all_orders()[0]
+    assert rec.order_type is OrderType.LIMIT and rec.limit_price == 72000.0
+    assert rec.state is OrderState.UNKNOWN
+    assert TARGET in rt.observe.osm.symbols_blocking_new_orders()
+    assert ledger.open_buys[TARGET].stop_loss < 72000.0   # intent survived the raise (Fix-D)
+    assert any("UNKNOWN" in a for a in alerts)
+
+
+def test_pullback_limit_fill_builds_position_stop_below_fill(tmp_path):
+    """L1/L2 end-to-end (deferred-fill): a resting LIMIT submitted, then a (simulated) fill at the
+    72000 limit appears in the balance -> the order-type-agnostic build turns it into a managed
+    Position whose synthetic stop sits BELOW the real fill (no naked) — the new path's safety-critical
+    fill leg, which paper cannot otherwise exercise (balance-poll fill, not a true resting fill)."""
+    box: dict[str, list] = {"rows": []}
+    runtime, rt, box = _rt(tmp_path, price=72360.0, holdings_box=box)
+    managed: dict[str, Position] = {}
+    cand = _pullback_candidate()
+    r1 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
+    qty = r1.submissions[TARGET].qty
+    assert r1.submissions[TARGET].action == "ENTER_LIMIT_PULLBACK"
+    assert TARGET not in managed                          # fill not yet visible
+
+    box["rows"] = [_balance_row(TARGET, qty, avg=72000.0)]   # the LIMIT fills at the 72000 target
+    order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
+    assert TARGET in managed
+    pos = managed[TARGET]
+    assert pos.qty_open == qty
+    assert pos.current_stop < pos.entry_price             # stop below the real fill -> no naked
 
 
 def test_partial_fill_builds_then_grows_position(tmp_path):

@@ -76,7 +76,7 @@ from datetime import datetime
 from pathlib import Path
 
 from common.contracts.candidate_schema import CandidateItem
-from common.contracts.entry_decision_schema import EntryDecision
+from common.contracts.entry_decision_schema import EntryAction, EntryDecision
 from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
@@ -597,12 +597,13 @@ class FillBuildRow:
 class EntrySubmissionRow:
     """What the S5 entry path did for one would_trigger candidate.
 
-    ``submitted`` True means ONE market BUY reached the broker and was acked (OSM ACKNOWLEDGED
-    + sidecar ODNO attached). ``submitted`` False with ``action`` an EntryAction means the
-    decider declined (REJECT / BLOCK / WATCH_TRIGGER / ...); with ``action`` ``"no_submit"`` it
-    never reached the decider (a non-immediate trigger — resting limits are out of S5 scope,
-    S6). ``action`` ``"submit_error"`` means submit_buy raised: the OSM order is UNKNOWN
-    (fail-closed, BLOCKING) and the reconcile sweep owns its fate (MAJOR-2: never assume flat).
+    ``submitted`` True means ONE entry BUY reached the broker and was acked (OSM ACKNOWLEDGED
+    + sidecar ODNO attached) — a MARKET buy (IMMEDIATE) or a resting LIMIT buy (PULLBACK_LIMIT,
+    L1/L2). ``submitted`` False with ``action`` an EntryAction means the decider declined
+    (REJECT / BLOCK / WATCH_TRIGGER / ...); with ``action`` ``"no_submit"`` it never reached the
+    decider (e.g. a PULLBACK_LIMIT whose watcher price was missing). ``action`` ``"submit_error"``
+    means submit_buy raised: the OSM order is UNKNOWN (fail-closed, BLOCKING) and the reconcile
+    sweep owns its fate (MAJOR-2: never assume flat).
     """
 
     symbol: str
@@ -930,7 +931,7 @@ def _submit_market_sell(
     the holding and the position qty diverge (mix); for a partial the position closes to
     (position_qty_at_submit - filled), not to 0.
 
-    Mirrors ``_submit_market_buy``: OSM register -> submit -> sidecar register_intent (SELL, NO
+    Mirrors ``_submit_entry_buy``: OSM register -> submit -> sidecar register_intent (SELL, NO
     EntryDecision) -> order_client.submit_sell -> on ack: OSM acknowledge + sidecar attach_ack.
     The fill lands LATER via reconcile; ``_apply_exit_fills`` reduces/closes the Position then.
 
@@ -1685,8 +1686,12 @@ def _evaluate_and_submit_entry(
 
     Returns ``(eval_row, submission)``. ``submission`` is None when the candidate is observe-only
     (not would_trigger) or ``skip_submit`` (already managed OR a working order already on this
-    symbol — no double-entry, no concurrent duplicate order). A would_trigger candidate that is a
-    resting PULLBACK_LIMIT submits NOTHING (S6) — returned as a ``no_submit`` row, not placed.
+    symbol — no double-entry, no concurrent duplicate order). An IMMEDIATE trigger submits a MARKET
+    buy; a PULLBACK_LIMIT trigger submits a resting LIMIT buy at its pullback target (L1/L2), sized on
+    that limit price (CRITICAL-1). ⚠️ The order loop fills via the balance-poll reconcile (deferred),
+    NOT a PaperBroker — in paper a LIMIT surfaces as a balance holding on the next poll (no true
+    resting/partial/below-limit/expiry simulation), so real resting/partial-fill behavior (L3) is
+    probe-gated and NOT exercised here.
     """
     symbol = candidate.symbol
     # Today's volume (RVOL numerator) is reused from the snapshot the loop already pulled, so a
@@ -1726,15 +1731,25 @@ def _evaluate_and_submit_entry(
     if not would_trigger or skip_submit:
         return eval_row, None
 
-    # S5 submits IMMEDIATE only. A resting PULLBACK_LIMIT needs the protective/exit path (S6).
-    if trigger is not TriggerIntent.IMMEDIATE:
-        return eval_row, EntrySubmissionRow(
-            symbol=symbol, submitted=False, action="no_submit",
-            reason=f"non_immediate_trigger:{trigger.value}",
-        )
+    # Entry price for SIZING/RISK/DECIDE (CRITICAL-1): IMMEDIATE sizes on the live price; a resting
+    # PULLBACK_LIMIT sizes on its LIMIT (the pullback target it would FILL at), NOT the live price —
+    # so the stop is sized below the actual fill and the decider's stop-not-below-entry guard becomes
+    # the limit_price > stop_loss naked-block. The sizing/risk/decide block is SHARED; only the final
+    # submit forks by action (market vs resting limit).
+    if trigger is TriggerIntent.PULLBACK_LIMIT:
+        # The watcher sets limit_price for PULLBACK_LIMIT; guard the degenerate case so we never size
+        # on a missing/<=0 price (would be a no-trade anyway). Defensive — should not occur.
+        if watch.limit_price is None or watch.limit_price <= 0:
+            return eval_row, EntrySubmissionRow(
+                symbol=symbol, submitted=False, action="no_submit",
+                reason="pullback_limit_missing_price",
+            )
+        entry_px = watch.limit_price
+    else:  # IMMEDIATE
+        entry_px = snapshot.price
 
     sizing = rt.sizer.size_long(
-        entry_price=snapshot.price,
+        entry_price=entry_px,
         atr=_finite_or_zero(rt.indicators.get_atr(symbol)),
         account_equity=account_equity,
         tier=_ENTRY_TIER,
@@ -1743,7 +1758,7 @@ def _evaluate_and_submit_entry(
         risk = rt.risk_engine.evaluate(
             RiskContext(
                 symbol=symbol,
-                proposed_price=snapshot.price,
+                proposed_price=entry_px,
                 proposed_stop_loss=sizing.stop_loss,
                 proposed_qty=sizing.qty,
                 current_spread_pct=_spread_pct(snapshot),
@@ -1778,7 +1793,7 @@ def _evaluate_and_submit_entry(
         trigger=trigger,
         risk=risk,
         sizing=sizing,
-        entry_price=snapshot.price,
+        entry_price=entry_px,
         enter_small_threshold=rt.risk_tracker.get_dynamic_threshold(),
         limit_price=watch.limit_price,
     )
@@ -1791,12 +1806,12 @@ def _evaluate_and_submit_entry(
             action=decision.action.value, reason=decision.reason,
         )
 
-    # ENTER_NOW / ENTER_SMALL -> submit ONE market BUY. (ENTER_LIMIT_PULLBACK cannot occur:
-    # the decider only returns it for a PULLBACK_LIMIT trigger, excluded above.)
-    return eval_row, _submit_market_buy(runtime, rt, decision, ledger, alert=alert)
+    # ENTER_NOW / ENTER_SMALL -> ONE market BUY; ENTER_LIMIT_PULLBACK -> ONE resting LIMIT BUY.
+    # _submit_entry_buy derives the order type from decision.action (single submit path).
+    return eval_row, _submit_entry_buy(runtime, rt, decision, ledger, alert=alert)
 
 
-def _submit_market_buy(
+def _submit_entry_buy(
     runtime: LiveRuntime,
     rt: OrderRuntime,
     decision: EntryDecision,
@@ -1804,12 +1819,21 @@ def _submit_market_buy(
     *,
     alert: Callable[[str], None] | None = None,
 ) -> EntrySubmissionRow:
-    """Register, submit, and ack ONE market BUY for an ENTER decision.
+    """Register, submit, and ack ONE entry BUY for an ENTER decision — MARKET or resting LIMIT.
+
+    Order type is derived from the decision: ENTER_LIMIT_PULLBACK (L2) → a resting LIMIT at
+    ``decision.limit_price`` (the pullback target); ENTER_NOW / ENTER_SMALL → a MARKET buy. The
+    sequence and the load-bearing Fix-D ordering are IDENTICAL for both (single source — no drift
+    between the two paths), so only ``order_type`` / ``limit_price`` differ at register + submit.
 
     Sequence: OSM register (CREATED) -> submit (PENDING_SUBMIT) -> sidecar register_intent
     (carries the EntryDecision for deferred Position construction) -> order_client.submit_buy ->
     on ack: OSM acknowledge (ACKNOWLEDGED) + sidecar attach_ack (ODNO / org_no for
-    cancel/replace). The fill itself lands LATER via reconcile (deferred-fill).
+    cancel/replace). The fill itself lands LATER via reconcile (deferred-fill); the build is
+    order-type-agnostic (_build_position_on_fill), arming the synthetic stop at
+    ``decision.stop_loss`` — which the decider guaranteed is BELOW ``decision.limit_price`` for a
+    LIMIT (entry_price == limit_price → the stop-not-below-entry guard), so a limit fill at/below
+    that price can never arm a stop above the fill (CRITICAL-1: no naked).
 
     Submit-failure contract (MAJOR-2): a KisApiError does NOT prove the order was rejected —
     KIS may have accepted it. We mark the OSM order UNKNOWN (BLOCKING: freezes new entries on
@@ -1818,6 +1842,11 @@ def _submit_market_buy(
     """
     symbol = decision.symbol
     qty = decision.qty
+    # MARKET vs resting LIMIT is a pure function of the decision's action (the decider only emits
+    # ENTER_LIMIT_PULLBACK with a limit_price set, and only for a PULLBACK_LIMIT trigger).
+    is_limit = decision.action is EntryAction.ENTER_LIMIT_PULLBACK
+    order_type = OrderType.LIMIT if is_limit else OrderType.MARKET
+    limit_price = decision.limit_price if is_limit else None
     # Local OSM order_id (NOT the KIS ODNO — that arrives in the ack). run_id + symbol + a submit
     # timestamp + a random nonce: the nonce removes any dependence on ISO-second resolution, so two
     # submits for one symbol in the same second can never collide into an OSM duplicate-id raise
@@ -1826,7 +1855,7 @@ def _submit_market_buy(
 
     rt.observe.osm.register(
         order_id=order_id, run_id=runtime.run_id, symbol=symbol,
-        side=Side.BUY, order_type=OrderType.MARKET, order_qty=qty,
+        side=Side.BUY, order_type=order_type, order_qty=qty, limit_price=limit_price,
     )
     rt.observe.osm.submit(order_id)
     created = utc_now_iso()
@@ -1845,7 +1874,7 @@ def _submit_market_buy(
     )
 
     try:
-        ack = rt.order_client.submit_buy(symbol, qty, order_type=OrderType.MARKET)
+        ack = rt.order_client.submit_buy(symbol, qty, order_type=order_type, limit_price=limit_price)
     except KisApiError as exc:
         rt.observe.osm.mark_unknown(order_id, detail=f"submit_buy raised: {exc}")
         log.critical(
@@ -2356,7 +2385,7 @@ def order_tick(
         entry_evals[candidate.symbol] = eval_row
         if submission is not None:
             submissions[candidate.symbol] = submission
-        # Re-sync the open commitments from the authoritative durable intent ledger: _submit_market_buy
+        # Re-sync the open commitments from the authoritative durable intent ledger: _submit_entry_buy
         # records an open-buy intent BEFORE the broker call, so an ACKed BUY *and* a submit-error /
         # UNKNOWN one both land in ledger.open_buys. Counting from open_buys (not just submission.
         # submitted) means an UNKNOWN BUY is treated as a commitment too — never assumed flat — so the
