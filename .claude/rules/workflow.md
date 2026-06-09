@@ -100,7 +100,7 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 - **검수는 read-only 고정** — 적대적 검수·조사는 파일 수정 불가. 구현 위임은 명시적으로 `workspace-write`로 분리하고 Claude가 검증.
 - **의미있는 시점에만** — 슬라이스/모듈 완성, 막힘, 라이브 점화 전 등. 매틱·매 편집마다 호출 금지(쿼터·소음 방지).
 - **순수 발산은 무료 ollama** — 가벼운 브레인스토밍은 `mcp__ollama__ollama_chat`. Pro 쿼터는 검수·심층조사·집중 아이디어에.
-- **Codex 쿼터 소진 시 = 티어드 fallback** → `.claude/rules/internal_review.md`(2026-06-09 구축). scanner-side·focused는 규율+ollama narrow(deepseek-r1 **좁은 TRUE/FALSE만**·라벨 말고 추론 읽고 실코드 대조)로 자급. **order-path·라이브 점화는 Codex 비타협**(7B 미묘 안전결함 못 잡음=dogfood 실증) → 쿼터 없으면 verdict `PROVISIONAL`+점화 차단, 거짓 통과 금지.
+- **Codex-optional 티어드 검증(2026-06-09 정정)** → SSOT `.claude/rules/internal_review.md` + `.claude/agents/_SHARED_DOCTRINE.md §4`. **V3는 Codex 구독과 무관하게 견고**(대표님 지침: 과의존 회피). scanner-side·focused = 규율 + `deep-review` 하니스(`.claude/workflows/deep-review.js`, 다관점 find→refute) + ollama narrow(deepseek-r1 **좁은 TRUE/FALSE만**, 모델 독립) = **완전 자급**. **order-path·라이브 점화** = 가용한 가장 센 독립검증: 기본 = 자체 스택(deep-review order-path 렌즈 + ollama narrow + 규율 + read-only 구조강제 + **attended 점화**), Codex 구독 중이면 gold 가산(순수 additive). Codex 없다고 점화 *영구 차단 아님* — verdict에 모델-독립 잔여위험 명시 + 거짓 완전검증 금지. 자체 spawn 방법론 = `.claude/agents/_ROLE_PLAYBOOKS.md`.
 
 서브에이전트가 Codex/GPT Pro를 호출했으면, **sub-agent output 필수 항목에 "Codex/GPT 사용 여부 + 채택/기각 요약"을 포함**한다.
 

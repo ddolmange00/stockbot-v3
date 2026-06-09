@@ -21,12 +21,12 @@
 ## 2. 철칙 (모든 티어 공통)
 1. **맹신 금지(원칙 A/E) — 라벨 신뢰 금지**: 모든 finding(Codex·ollama·Claude 무관)을 실코드 grep/Read로 직접 대조. ①사실인가 ②V3 맥락 옳은가 2단계 통과만 채택. 채택·기각 각 1줄 근거. ollama는 **라벨 말고 추론**을 읽는다(dogfood: 라벨 뒤집힘).
 2. **ollama는 narrow-only**: 특정 주장 1개를 TRUE/FALSE+이유로 좁혀 질의. 자유형 "이 코드 검수해줘" 금지(오탐 폭발). 권위 아닌 보조 신호.
-3. **고위험은 Codex 비타협**: order-path(`v3_trader/{risk,runtime,execution,entry,position}`)·라이브 점화는 **Codex 독립검증 필수**. 7B로 대체 불가(dogfood 실증).
-4. **쿼터 소진 시 정직 보류, 거짓 통과 금지**: Codex 필요한 고위험 변경이 쿼터로 막히면 → 규율+ollama narrow+Claude 서브로 *할 수 있는 만큼* 검수하되 verdict를 **PROVISIONAL**로 표기하고 **order-path live 점화는 차단 유지**("Codex independent verification REQUIRED before ignition — currently quota-blocked"). 절대 "통과"로 위장 금지.
+3. **고위험은 가용한 가장 센 독립검증 필수 (Codex-optional, 2026-06-09 정정)**: order-path(`v3_trader/{risk,runtime,execution,entry,position}`)·라이브 점화는 *가용한 가장 센 독립 적대검증*을 받는다. **Codex 구독 중이면 gold(모델 독립 frontier, 순수 가산)**. **Codex 없어도 V3는 견고해야 함**(구독 불확실, 대표님 지침) → **Codex-free 기본 스택 = `deep-review` 하니스(order-path 렌즈, 다관점 find→refute) + ollama narrow(안전 불변식 TRUE/FALSE, 약하나 모델 독립) + 규율 + read-only 구조강제 + attended 점화**. 7B를 frontier 대체라 주장 금지(미묘 다파일엔 약함=dogfood) — 그래서 attended + 구조강제가 백스톱.
+4. **정직 표기, 거짓 통과 금지**: Codex가 없거나 막히면 자체 스택으로 *할 수 있는 만큼* 검수하고 verdict에 **모델-독립 잔여위험을 명시**(`deep-review-verified, no frontier cross-model`). 라이브 점화는 **attended로 진행**(주인님 입회+소액+kill-switch+셰이크아웃이 운영 안전층) — *영구 차단 아님*. 절대 "완전검증/통과"로 위장 금지.
 
 ## 3. 라우팅 (검수)
-- **scanner-side·측정·focused 불변식**(reject_tracker·thesis_store·signal·indicator): 규율 + ollama narrow(deepseek) + Claude 재검 = **자급(쿼터 0)**. Codex는 미묘한 케이스만.
-- **order-path·risk·kill_switch·라이브 점화**: **Codex 필수**. 쿼터 소진 → PROVISIONAL + 점화 차단.
+- **scanner-side·측정·focused 불변식**(reject_tracker·thesis_store·signal·indicator): 규율 + `deep-review` + ollama narrow(deepseek) = **완전 자급(쿼터 0)**. Codex 불필요(있으면 미묘 케이스에 가산).
+- **order-path·risk·kill_switch·라이브 점화**: 기본 = **Codex-free 자체 스택**(`deep-review` order-path 렌즈 + ollama narrow + 규율 + read-only 구조강제) + attended 점화 + 잔여위험 명시. Codex 구독 중이면 gold 1순위로 가산(순수 additive). 점화 영구 차단 아님.
 - **순수 발산·체크리스트**: ollama_chat 무료.
 
 ## 4. ollama narrow-check 패턴 (복붙용)
@@ -43,12 +43,13 @@ mcp__ollama__ollama_chat(model="deepseek-r1:7b", options={"temperature":0.1,"num
 - **심층/critical**(데이터소스·API 스펙·시장구조): GPT Pro deep-research(쿼터 예약). 결과는 원칙 G(봇 로직 반영 전 측정).
 
 ## 6. 적용
-- reviewer 서브에이전트(`.claude/agents/v3-safety-reviewer.md`·`v3-quant-verifier.md`)가 이 정책의 백엔드 라우팅 참조: Codex 우선(고위험 필수) → 쿼터 소진 시 ollama narrow + 규율 + PROVISIONAL 보류.
+- **공유 규율 SSOT = `.claude/agents/_SHARED_DOCTRINE.md`**(모든 서브에이전트 임베드), **역할 방법론 = `.claude/agents/_ROLE_PLAYBOOKS.md`**(자체 spawn explore/test-gap/parallel-impl/adversarial-review). 메인 spawn 시 한 줄 임베드.
+- reviewer 서브에이전트(`v3-safety-reviewer`·`v3-quant-verifier`)가 doctrine §4 백엔드 라우팅 참조: **기본=자체 스택**(deep-review + ollama narrow + 규율 + read-only 구조강제) → Codex 구독 중이면 gold 가산. 점화 attended + 잔여위험 명시(영구 차단 아님).
 - 실측 근거 memory = `reference-internal-review-tiers-20260609`.
 
 ## 7. deep-review 하니스 (Claude 서브 병렬 티어의 표준 프로토콜, 2026-06-09 대표님 지시로 강화)
 > 배경: 단발 3~4 렌즈 self-review는 약했다. "에이전트 수 늘리기"는 함정 — **질**(다양성·반증강제·완전성)이 적발률을 올린다.
-> 자산 = `.claude/workflows/deep-review.js` (저장 워크플로우, `Workflow({name:"deep-review", args:{...}})`로 호출).
+> 자산 = `.claude/workflows/deep-review.js`. 호출 = `Workflow({scriptPath:".../deep-review.js", args:{files,context,design_refs,focus}})` (⚠️ `name` 레지스트리 미등록 실측 → **scriptPath**로; args는 JSON 문자열로 와도 정규화됨).
 
 **무엇이 더 센가 (6 규율):**
 1. **다양한 실패모델 페르소나**(중복 아닌 다양성): order-path={money-loss·동시성/재시작/부분체결·stop/kill·contract-lie·coverage·boundary}, scanner-side={look-ahead·원칙G·measurement-integrity·contract-lie·coverage·boundary}.
@@ -60,4 +61,4 @@ mcp__ollama__ollama_chat(model="deepseek-r1:7b", options={"temperature":0.1,"num
 
 **한계(정직 선언, 정책 §2-3과 정합):** deep-review는 **맥락 독립**을 준다(저자 추론에 안 물듦) — 그러나 **모델 독립은 아니다**(같은 Claude 계열=상관된 맹점). scanner-side·측정·trade-inert에는 충분(자급). **order-path·라이브 점화의 미묘 안전결함**은 비상관 2차 모델이 잡는다 → 최고위험 confirmed 항목은 **Codex(쿼터 가용 시) 또는 ollama narrow(약하지만 다른 계열)** 교차를 권장, 불가 시 PROVISIONAL+점화 차단(§2-4). deep-review는 Codex의 *대체*가 아니라 *상시 기본 + 쿼터 자급 최대화*다.
 
-**호출 예:** `Workflow({name:"deep-review", args:{files:["<abs>"...], context:"<무엇·계약·불변식, 결론 제외>", design_refs:["<abs §>"...], focus:"order-path"|"scanner-side"|"general"}})` → confirmed/refuted/could_not_break/completeness 반환.
+**호출 예:** `Workflow({scriptPath:"/Users/ljm/STOCKBOT_V3/.claude/workflows/deep-review.js", args:{files:["<abs>"...], context:"<무엇·계약·불변식, 결론 제외>", design_refs:["<abs §>"...], focus:"order-path"|"scanner-side"|"general"}})` → confirmed/refuted/could_not_break/completeness 반환.
