@@ -56,6 +56,7 @@ from v3_discord.scanner.reject_tracker.models import (
     RejectVerdict,
     UniverseBaseline,
     VerdictParams,
+    resolve_turnover_krw,
 )
 from v3_discord.scanner.reject_tracker.report import build_report
 from v3_discord.scanner.reject_tracker.verdict import judge
@@ -342,8 +343,15 @@ def compute_universe_baseline(
             ):
                 continue  # 깨진/inverted forward → 제외
             eod = compute_eod(rrow.close, frow.high, frow.low)
+            # reject 경로와 동일 basis로 size-aware 비용 — universe도 net-of-cost를 같은 cost 모델로
+            # 적용해야 (reject MISSED율 vs universe 기회율) 비교가 일관(편향 방지). reference-day(=직전
+            # 거래일, scan reference와 동일 시점) = 의사결정시 유동성(look-ahead-safe). reject 경로와
+            # 동일하게 공식 거래대금(rrow.turnover_krw) 우선 → 무효면 close*volume proxy(resolve_turnover_krw).
+            turnover = resolve_turnover_krw(rrow.turnover_krw, rrow.close, rrow.volume)
+            cost_pct = params.round_trip_for(turnover)
             v = judge(
-                sym, "", windows=(), params=params, eod=eod, minute_available=False
+                sym, "", windows=(), params=params, eod=eod,
+                minute_available=False, cost_pct=cost_pct,
             )
             forwards.append(
                 SymbolForward(sym, accepted=sym in accepted_symbols, verdict=v)
@@ -381,9 +389,12 @@ def run_eod_verdicts(
         date = _kst_trade_date(rec.reject_time, market)
         hl = forward_provider.get_daily_high_low(rec.symbol, date)
         eod = compute_eod(rec.reference_price, hl[0], hl[1]) if hl is not None else None
+        # 종목별 size-aware 왕복비용 — scan-time turnover(look-ahead-safe)를 denominator로.
+        # turnover 미상(구record) → round_trip_for가 flat fallback.
+        cost_pct = params.round_trip_for(rec.turnover_krw)
         v = judge(
             rec.symbol, rec.reject_time, windows=(), params=params,
-            eod=eod, minute_available=False,
+            eod=eod, minute_available=False, cost_pct=cost_pct,
         )
         pairs.append((rec, v))
     return pairs

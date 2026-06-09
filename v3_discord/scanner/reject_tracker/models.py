@@ -19,6 +19,21 @@ def _finite(x: float) -> bool:
     return isinstance(x, (int, float)) and math.isfinite(x)
 
 
+def resolve_turnover_krw(
+    official_krw: float | None, close: float, volume: float
+) -> float | None:
+    """size-aware 왕복비용의 유동성 denominator(거래대금) 단일 해석 — 모든 verdict 경로(reject scan
+    capture / universe baseline / tag)가 **동일 basis**로 산출하도록 통일(원칙 D).
+
+    공식 거래대금(official_krw=KRX 거래대금 컬럼) 우선 → 무효(None/NaN/≤0)면 close*volume proxy →
+    그것도 무효면 None(flat fallback, 무날조). reject/universe/tag 비용 basis 불일치 제거(Codex MAJOR).
+    """
+    if official_krw is not None and _finite(official_krw) and official_krw > 0:
+        return float(official_krw)
+    cv = close * volume
+    return cv if _finite(cv) and cv > 0 else None
+
+
 class Gate(StrEnum):
     """펀넬에서 reject가 발생할 수 있는 단계(아키텍처 funnel 순서).
 
@@ -165,12 +180,22 @@ class RejectRecord:
     archetype: str | None = None
     tier_attempted: str | None = None
     universe_baseline: UniverseBaseline | None = None
+    # scan-time 거래대금(reject 시점 관측 = look-ahead-safe 유동성). size-aware 왕복비용의
+    # participation denominator(round_trip_for). None=구스키마 record/무효 → flat fallback(무날조).
+    # ⚠️ forward-day turnover 금지(상승일 거래량↑→비용↓ 사후편향, Codex MAJOR): reject 시점값만.
+    turnover_krw: float | None = None
 
     def __post_init__(self) -> None:
         if not self.symbol:
             raise ValueError("symbol required")
         if not _finite(self.reference_price) or self.reference_price <= 0:
             raise ValueError(f"reference_price must be finite > 0, got {self.reference_price!r}")
+        if self.turnover_krw is not None and (
+            not _finite(self.turnover_krw) or self.turnover_krw <= 0
+        ):
+            raise ValueError(
+                f"turnover_krw must be None or finite > 0, got {self.turnover_krw!r}"
+            )
         if not isinstance(self.blocked_gate, Gate):
             raise TypeError(f"blocked_gate must be Gate, got {type(self.blocked_gate)!r}")
         gates_seen = {o.gate for o in self.gate_outcomes}
@@ -232,6 +257,7 @@ class RejectRecord:
             "universe_baseline": (
                 None if self.universe_baseline is None else self.universe_baseline.to_dict()
             ),
+            "turnover_krw": self.turnover_krw,
         }
 
     @classmethod
@@ -255,6 +281,7 @@ class RejectRecord:
             archetype=d.get("archetype"),
             tier_attempted=d.get("tier_attempted"),
             universe_baseline=UniverseBaseline.from_dict(ub) if ub is not None else None,
+            turnover_krw=d.get("turnover_krw"),  # 구record엔 부재 → None → flat fallback(하위호환)
         )
 
 
@@ -301,6 +328,10 @@ class RejectVerdict:
     windows: tuple[ForwardWindow, ...] = ()
     eod_max_upside_pct: float | None = None
     eod_max_drawdown_pct: float | None = None
+    # 이 종목의 size-aware 왕복비용(%). judge()가 turnover→round_trip_for로 1회 산출해 각인 →
+    # _classify(MISSED 판정)와 did_hit(baseline hit)이 동일 값을 사용(단일 소스, 원칙 D).
+    # None = turnover 미상 → is_missed가 flat round_trip_cost_pct로 fallback(무날조).
+    cost_pct: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.verdict, Verdict):

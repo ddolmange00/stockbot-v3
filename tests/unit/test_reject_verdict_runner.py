@@ -421,7 +421,9 @@ def _ohlcv_full_df(rows: dict[str, tuple[float, float, float]]):
             "고가": [rows[t][0] for t in tickers],
             "저가": [rows[t][1] for t in tickers],
             "종가": [rows[t][2] for t in tickers],
-            "거래량": [10000.0 for _ in tickers],
+            # 유동(close*volume=turnover 큼) → size-aware 왕복비용 무시가능 → verdict-로직 의도 보존.
+            # thin-name이 size-aware 비용으로 verdict 뒤집히는 검증은 test_reject_tracker의 전용 테스트.
+            "거래량": [100_000_000.0 for _ in tickers],
             "시가총액": [1.0e12 for _ in tickers],
         },
         index=tickers,

@@ -555,3 +555,74 @@ def test_is_missed_cost_pct_rejects_invalid(bad):
     # 외부 호출자가 NaN/inf/음수 cost를 넣으면 조용히 verdict 왜곡 금지 (Codex /codex-quant MINOR)
     with pytest.raises(ValueError):
         VerdictParams().is_missed(6.0, cost_pct=bad)
+
+
+# ── A2 배선: turnover → judge(cost_pct) → verdict.cost_pct → did_hit (단일 소스 연결) ──
+
+
+def test_size_aware_cost_flips_verdict_thin_vs_liquid():
+    """배선 통합: 같은 gross upside(+6%)라도 thin name은 size-aware 비용으로 MISSED가 뒤집히고,
+    liquid name은 MISSED 유지. did_hit도 verdict에 각인된 cost_pct로 동일 판정(단일 소스)."""
+    p = VerdictParams(missed_upside_pct=5.0)
+    gross = (6.0, -1.0)  # +6% gross upside, -1% drawdown
+    thin_cost = p.round_trip_for(50_000_000)            # 5천만 거래대금(극도로 얇음) → 비용 큼
+    liquid_cost = p.round_trip_for(1_000_000_000_000)   # 1조(두꺼움) → 비용 작음
+    # 전제: thin은 net<5(놓침 아님), liquid는 net>=5(놓침). coeff 독립적으로 관계 명시.
+    assert gross[0] - thin_cost < p.missed_upside_pct
+    assert gross[0] - liquid_cost >= p.missed_upside_pct
+
+    v_thin = vj.judge("THIN", REF_T, (), p, eod=gross, minute_available=False, cost_pct=thin_cost)
+    v_liquid = vj.judge("LIQ", REF_T, (), p, eod=gross, minute_available=False, cost_pct=liquid_cost)
+    assert v_thin.verdict is not Verdict.MISSED_OPPORTUNITY  # 얇아서 net 미달 → 놓침 아님
+    assert v_liquid.verdict is Verdict.MISSED_OPPORTUNITY    # 두꺼워서 net 충분 → 놓침
+    assert v_thin.cost_pct == thin_cost                      # judge가 cost_pct 각인
+    assert v_liquid.cost_pct == liquid_cost
+    # did_hit이 verdict.cost_pct를 사용 → _classify와 정확히 동일 판정(단일 소스)
+    assert bl.did_hit(v_thin, p) is False
+    assert bl.did_hit(v_liquid, p) is True
+
+
+def test_reject_record_turnover_krw_roundtrip_and_backward_compat():
+    """scan-time turnover 영속(to_dict/from_dict) + 구record(부재)→None 하위호환 + 무효→거부."""
+    rec = (
+        GateChainRecorder("005930", "KR", "s", 10000.0, turnover_krw=5.0e11)
+        .blocked(Gate.UNIVERSE_FILTER, "mktcap")
+        .build(REF_T)
+    )
+    assert rec.turnover_krw == 5.0e11
+    d = rec.to_dict()
+    assert d["turnover_krw"] == 5.0e11
+    assert RejectRecord.from_dict(d).turnover_krw == 5.0e11
+    # 구스키마(turnover_krw 부재) → None (하위호환: 구record는 flat fallback)
+    old = {k: v for k, v in d.items() if k != "turnover_krw"}
+    assert RejectRecord.from_dict(old).turnover_krw is None
+    # 무효 turnover(음수/0/NaN) → 생성 거부(날조 방지, build 시 __post_init__ raise)
+    with pytest.raises(ValueError):
+        GateChainRecorder("X", "KR", "s", 100.0, turnover_krw=-1.0).blocked(
+            Gate.UNIVERSE_FILTER, "x"
+        ).build(REF_T)
+
+
+def test_report_surfaces_cost_flat_fallback_count():
+    """turnover 미상(구record/무효)으로 flat fallback한 reject 수를 리포트가 표면화(Codex #3)."""
+    with_turnover = _record(Gate.SCOUT_SCORE, turnover_krw=1.0e11)
+    without = _record(Gate.SCOUT_SCORE, turnover_krw=None)
+    v = vj.judge("005930", REF_T, (), VerdictParams(), eod=(1.0, -1.0), minute_available=False)
+    report = rp.build_report("t", [(with_turnover, v), (without, v)], VerdictParams())
+    assert report.cost_flat_fallback_count == 1
+    assert report.to_dict()["cost_flat_fallback_count"] == 1
+
+
+def test_resolve_turnover_krw_prefers_official_then_proxy_then_none():
+    """3 verdict 경로(reject/universe/tag)가 동일 basis로 유동성을 산출 — 공식 거래대금 우선,
+    무효면 close*volume proxy, 둘 다 무효면 None(Codex MAJOR: basis 불일치 제거)."""
+    from v3_discord.scanner.reject_tracker.models import resolve_turnover_krw
+    # 공식 거래대금 유효 → close*volume보다 우선
+    assert resolve_turnover_krw(5.0e11, close=100.0, volume=1.0e8) == 5.0e11
+    # 공식 무효(None/NaN/≤0) → close*volume proxy
+    assert resolve_turnover_krw(None, 100.0, 1.0e8) == pytest.approx(1.0e10)
+    assert resolve_turnover_krw(float("nan"), 100.0, 1.0e8) == pytest.approx(1.0e10)
+    assert resolve_turnover_krw(0.0, 100.0, 1.0e8) == pytest.approx(1.0e10)
+    # 둘 다 무효 → None(flat fallback)
+    assert resolve_turnover_krw(None, 100.0, 0.0) is None
+    assert resolve_turnover_krw(float("nan"), float("nan"), 1.0e8) is None

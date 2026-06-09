@@ -37,6 +37,7 @@ class GateChainRecorder:
         *,
         archetype: str | None = None,
         tier_attempted: str | None = None,
+        turnover_krw: float | None = None,
     ) -> None:
         self.symbol = symbol
         self.market = market
@@ -44,6 +45,9 @@ class GateChainRecorder:
         self.reference_price = reference_price
         self.archetype = archetype
         self.tier_attempted = tier_attempted
+        # scan-time 거래대금(look-ahead-safe). build()가 RejectRecord에 영속 → forward verdict의
+        # size-aware 왕복비용 denominator. 호출자(orchestrator)가 무효면 None 전달(무날조).
+        self.turnover_krw = turnover_krw
         self._outcomes: list[GateOutcome] = []
         self._blocked: Gate | None = None
 
@@ -114,4 +118,5 @@ class GateChainRecorder:
             archetype=self.archetype,
             tier_attempted=self.tier_attempted,
             universe_baseline=universe_baseline,
+            turnover_krw=self.turnover_krw,
         )

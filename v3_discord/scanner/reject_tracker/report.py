@@ -67,6 +67,10 @@ class P0Report:
     rejected_missed_rate: float | None       # missed / known
     universe_opportunity_rate: float | None  # universe_hit / universe_size
     accepted_hit_rate: float | None          # accepted_hit / accepted_count
+    # turnover 미상으로 flat 왕복비용 fallback한 reject 수(size-aware 미적용). 구record(turnover 영속
+    # 이전)거나 scan-time turnover 무효 시 발생. 높으면 size-aware vs flat 차이가 실제론 안 먹은 것 →
+    # MISSED율 해석 시 caveat(원칙 ⑥ data-honest). flat이 size-aware 최저보다 낮을 수 있음(Codex MAJOR).
+    cost_flat_fallback_count: int = 0
     per_gate: tuple[GateReport, ...] = ()
 
     def to_dict(self) -> dict:
@@ -81,6 +85,7 @@ class P0Report:
             "rejected_missed_rate": self.rejected_missed_rate,
             "universe_opportunity_rate": self.universe_opportunity_rate,
             "accepted_hit_rate": self.accepted_hit_rate,
+            "cost_flat_fallback_count": self.cost_flat_fallback_count,
             "per_gate": [g.to_dict() for g in self.per_gate],
         }
 
@@ -109,6 +114,8 @@ def build_report(
     unknown = sum(1 for _, v in pairs if v.verdict is Verdict.UNKNOWN)
     total = len(pairs)
     known = total - unknown
+    # size-aware 비용이 실제 적용된 비율 표면화: turnover 미상 → flat fallback(구record/무효).
+    flat_fallback = sum(1 for rec, _ in pairs if rec.turnover_krw is None)
 
     per_gate: list[GateReport] = []
     for gate in Gate:
@@ -155,5 +162,6 @@ def build_report(
         rejected_missed_rate=_rate(missed, known),
         universe_opportunity_rate=universe_rate,
         accepted_hit_rate=accepted_rate,
+        cost_flat_fallback_count=flat_fallback,
         per_gate=tuple(per_gate),
     )

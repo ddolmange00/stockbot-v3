@@ -74,6 +74,18 @@ def test_load_candidate_tags_bad_trading_date(tmp_path):
     assert load_candidate_tags(str(p)) == []
 
 
+def test_load_candidate_tags_excludes_scan_date_ne_trading_date(tmp_path):
+    # created premarket on 06-04 (KST) but trading_date 06-05 → scan KST date != trading_date →
+    # reference snapshot이 생성 이후 데이터(look-ahead) → 제외. backtest_overfitting_runner와 동일
+    # 가드(Codex /codex-quant MAJOR). reject 경로는 forward_date를 reject_time서 도출해 불가능한 케이스.
+    p = tmp_path / "c.json"
+    _write_candidates(
+        p, created_at_utc=_PREMARKET_CREATED, trading_date="2026-06-05",
+        candidates=[{"symbol": "005930"}],
+    )
+    assert load_candidate_tags(str(p)) == []
+
+
 # ── run_tag_verdicts (forward via injected snapshots) ─────────────────────────
 
 def _ohlcv_df(rows: dict[str, tuple[float, float, float]]):
@@ -85,7 +97,8 @@ def _ohlcv_df(rows: dict[str, tuple[float, float, float]]):
             "고가": [rows[t][0] for t in tickers],
             "저가": [rows[t][1] for t in tickers],
             "종가": [rows[t][2] for t in tickers],
-            "거래량": [10000.0 for _ in tickers],
+            # 유동(close*volume=turnover 큼) → size-aware 왕복비용 무시가능 → tag verdict 의도 보존.
+            "거래량": [100_000_000.0 for _ in tickers],
             "시가총액": [1.0e12 for _ in tickers],
         },
         index=tickers,

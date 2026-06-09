@@ -31,11 +31,15 @@ class SymbolForward:
 
 
 def did_hit(v: RejectVerdict, params: VerdictParams) -> bool | None:
-    """forward upside가 기회 임계 도달했나. 데이터 없으면 None(불명)."""
+    """forward upside가 기회 임계 도달했나. 데이터 없으면 None(불명).
+
+    verdict에 각인된 종목별 size-aware cost_pct를 사용 → verdict._classify(MISSED)와 정확히
+    동일 기준(단일 소스). cost_pct=None인 verdict(turnover 미상)는 flat fallback.
+    """
     up = decisive_upside(v)
     if up is None:
         return None
-    return params.is_missed(up)  # net-of-cost 단일 소스(verdict._classify와 동일 기준)
+    return params.is_missed(up, cost_pct=v.cost_pct)  # net-of-cost 단일 소스(_classify와 동일)
 
 
 def compute_baseline(

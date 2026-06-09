@@ -43,6 +43,7 @@ from v3_discord.scanner.reject_tracker.models import (
     Gate,
     RejectRecord,
     UniverseBaseline,
+    resolve_turnover_krw,
 )
 from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
 from v3_discord.scanner.signal_enrichment import (
@@ -522,7 +523,13 @@ def _collect_reject_records(
         ref = bar.close
         if not (isinstance(ref, (int, float)) and math.isfinite(ref) and ref > 0):
             return  # forward 기준가 무효 → 측정 불가, 생략
-        rec = GateChainRecorder(bar.symbol, market, scan_id, float(ref))
+        # scan-time 유동성(look-ahead-safe) → forward verdict의 size-aware 왕복비용 denominator.
+        # 공식 거래대금(bar.turnover_krw) 우선, 무효면 close*volume proxy, 둘 다 무효면 None(flat fallback).
+        # universe/tag 경로와 동일 helper로 basis 통일(resolve_turnover_krw).
+        turnover = resolve_turnover_krw(bar.turnover_krw, float(ref), float(bar.volume))
+        rec = GateChainRecorder(
+            bar.symbol, market, scan_id, float(ref), turnover_krw=turnover
+        )
         build_chain(rec)
         # selection_policy + git_sha 각인 → forward verdict가 "어느 랭킹 정책/코드버전 하의
         # reject인지" 구분. RANK_QUOTA reject엔 scout 점수 스냅샷도 실어 효용 상관분석 가능.

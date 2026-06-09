@@ -36,10 +36,10 @@ from common.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_g
 from common.utils.atomic_json import read_json_or_none, write_json
 from common.utils.env_loader import DiscordEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
-from common.utils.time_utils import MARKET_TIMEZONES, utc_now_iso
+from common.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now_iso
 from v3_discord.scanner.krx_session import authenticate_krx
 from v3_discord.scanner.reject_tracker.forward import compute_eod
-from v3_discord.scanner.reject_tracker.models import VerdictParams
+from v3_discord.scanner.reject_tracker.models import VerdictParams, resolve_turnover_krw
 from v3_discord.scanner.reject_tracker.verdict_runner import (
     _full_coverage_snapshot,
     _is_premarket_eod_eligible,
@@ -143,6 +143,17 @@ def load_candidate_tags(path: str, market: str = "KR") -> list[CandidateTagRecor
     if len(fwd_date) != 8 or not fwd_date.isdigit():
         log.warning("skipping %s — bad trading_date %r", path, trading_date)
         return []
+    # forecast 일치 gate: 스캔 KST 날짜 == trading_date(같은 거래일 basis). 불일치 = look-ahead 불안전
+    # (> stale / < reference snapshot이 생성 이후 데이터 = post-creation anchor). reject 경로는 forward_date를
+    # reject_time에서 직접 도출해 구조적으로 일치하나, tag 경로는 trading_date를 파일서 독립적으로 읽으므로
+    # 명시 가드 필요(backtest_overfitting_runner와 동일 — Codex /codex-quant MAJOR).
+    scan_kst_date = market_trading_date(market, datetime.fromisoformat(created)).replace("-", "")
+    if scan_kst_date != fwd_date:
+        log.warning(
+            "skipping %s — scan KST date %s != trading_date %s (look-ahead unsafe)",
+            path, scan_kst_date, fwd_date,
+        )
+        return []
     git_sha = (data.get("provenance") or {}).get("git_sha")
     out: list[CandidateTagRecord] = []
     for c in data.get("candidates", []):
@@ -216,7 +227,13 @@ def run_tag_verdicts(
             if eod is None:
                 out.append((r, None))
                 continue
-            out.append((r, params.is_missed(eod[0])))  # net-of-cost (reject verdict와 동일 기준)
+            # size-aware net-of-cost (reject verdict와 동일 cost 모델·동일 basis). reference-day =
+            # 의사결정시 유동성(look-ahead-safe). 공식 거래대금(rrow.turnover_krw) 우선 → 무효면
+            # close*volume proxy → 무효면 None→flat fallback(resolve_turnover_krw).
+            cost_pct = params.round_trip_for(
+                resolve_turnover_krw(rrow.turnover_krw, rrow.close, rrow.volume)
+            )
+            out.append((r, params.is_missed(eod[0], cost_pct=cost_pct)))
     return out
 
 

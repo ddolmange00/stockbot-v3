@@ -39,8 +39,8 @@ def decisive_upside(v: RejectVerdict) -> float | None:
     return v.eod_max_upside_pct
 
 
-def _classify(up: float, dd: float, params: VerdictParams) -> Verdict:
-    if params.is_missed(up):  # net-of-cost (round_trip_cost_pct 차감) — 단일 소스
+def _classify(up: float, dd: float, params: VerdictParams, cost_pct: float | None = None) -> Verdict:
+    if params.is_missed(up, cost_pct=cost_pct):  # net-of-cost — size-aware(cost_pct 주입) or flat
         return Verdict.MISSED_OPPORTUNITY
     # GOOD_REJECT은 의도적으로 GROSS 기준(비용 무관): "안 올랐고 떨어졌다"는 판정이라 왕복비용이
     # 의미 없다(잡았어야 할 upside가 아니라 안 잡길 잘한 downside). MISSED만 net = 잡았을 때 net
@@ -58,11 +58,16 @@ def judge(
     *,
     eod: tuple[float, float] | None = None,
     minute_available: bool = True,
+    cost_pct: float | None = None,
 ) -> RejectVerdict:
     """forward 데이터 → RejectVerdict.
 
     minute_available=False (분봉 probe 실패/미배선) → degraded: eod만 또는 UNKNOWN.
     minute 데이터가 있으면 시간버킷 우선, 없으면 eod 보조, 둘 다 없으면 UNKNOWN.
+
+    ``cost_pct`` = 이 종목의 size-aware 왕복비용(호출자가 ``params.round_trip_for(turnover)``로
+    산출). MISSED 판정(net-of-cost)에 쓰이고 RejectVerdict.cost_pct에 각인돼 did_hit이 동일 값 사용.
+    None이면 flat round_trip_cost_pct fallback. UNKNOWN verdict에도 각인(무해 — did_hit이 None 반환).
     """
     eod_up = eod[0] if eod is not None else None
     eod_dd = eod[1] if eod is not None else None
@@ -74,11 +79,12 @@ def judge(
             return RejectVerdict(
                 symbol=symbol,
                 reject_time=reject_time,
-                verdict=_classify(up, dd, params),
+                verdict=_classify(up, dd, params, cost_pct),
                 verdict_source=VerdictSource.MINUTE,
                 windows=windows,
                 eod_max_upside_pct=eod_up,
                 eod_max_drawdown_pct=eod_dd,
+                cost_pct=cost_pct,
             )
 
     # 분봉 부재 → degraded. eod 있으면 보조 verdict, 없으면 UNKNOWN.
@@ -86,11 +92,12 @@ def judge(
         return RejectVerdict(
             symbol=symbol,
             reject_time=reject_time,
-            verdict=_classify(eod_up, eod_dd, params),
+            verdict=_classify(eod_up, eod_dd, params, cost_pct),
             verdict_source=VerdictSource.EOD if minute_available else VerdictSource.DEGRADED,
             windows=windows,
             eod_max_upside_pct=eod_up,
             eod_max_drawdown_pct=eod_dd,
+            cost_pct=cost_pct,
         )
 
     # 데이터 전무(분봉도 eod도 없음) → UNKNOWN. 판정 근거가 없으므로 source=DEGRADED.
@@ -102,4 +109,5 @@ def judge(
         windows=windows,
         eod_max_upside_pct=eod_up,
         eod_max_drawdown_pct=eod_dd,
+        cost_pct=cost_pct,
     )
