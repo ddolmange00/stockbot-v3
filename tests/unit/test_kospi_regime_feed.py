@@ -141,3 +141,53 @@ def test_helper_maps_regime_to_signals():
 
 def test_helper_none_omits_all():
     assert kospi_regime_signals(None) == {}
+
+
+# --------------------------------------------------------------------------- #
+# M3 (audit 2026-06-10): transient failure must NOT be day-cached
+# --------------------------------------------------------------------------- #
+
+def test_feed_transient_failure_not_day_cached_and_recovers():
+    """A KIS error on the first fetch must not pin regime=None for the whole trading date:
+    within the retry cooldown no refetch happens (bounded load), past it the fetch retries
+    and a recovered feed yields the regime the SAME day. Success is then day-cached again."""
+    from datetime import timedelta
+
+    client = _FakeClient(_payload(_completed_25()), raise_exc=KisApiError("timeout"))
+    clock = {"now": NOW}
+    feed = KospiRegimeFeed(client, now_fn=lambda: clock["now"], retry_cooldown_s=60.0)
+
+    assert feed.get_regime() is None
+    assert client.calls == 1
+    clock["now"] = NOW + timedelta(seconds=30)   # within cooldown -> no refetch
+    assert feed.get_regime() is None
+    assert client.calls == 1
+
+    client._raise = None                          # KIS recovers
+    clock["now"] = NOW + timedelta(seconds=61)    # past cooldown -> refetch
+    reg = feed.get_regime()
+    assert reg is not None and reg.price == 124.0
+    assert client.calls == 2
+    feed.get_regime()                             # success day-cached: no third call
+    assert client.calls == 2
+
+
+def test_feed_consecutive_failures_escalate_once_per_date():
+    """After fail_alert_threshold consecutive failed fetches the feed fires ONE per-date
+    operator alert (feed-down is distinguishable from a genuine regime FAIL)."""
+    from datetime import timedelta
+
+    alerts: list[str] = []
+    client = _FakeClient(raise_exc=KisApiError("down"))
+    clock = {"now": NOW}
+    feed = KospiRegimeFeed(
+        client, now_fn=lambda: clock["now"], retry_cooldown_s=1.0,
+        fail_alert_threshold=3, alert=alerts.append,
+    )
+    for _ in range(6):
+        assert feed.get_regime() is None
+        clock["now"] = clock["now"] + timedelta(seconds=2)
+    # exponential backoff (1s, 2s, 4s, ...) -> not every loop refetches, but >=3 attempts land
+    assert client.calls >= 3
+    assert len(alerts) == 1
+    assert "FAILING" in alerts[0]

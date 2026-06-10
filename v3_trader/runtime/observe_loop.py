@@ -394,10 +394,13 @@ class CandidateReloader:
     returns a freshly-loaded candidate list when the candidate files changed since the last poll,
     else ``None`` (a cheap no-op — a handful of ``stat()`` calls).
 
-    The change signature is the sorted set of ``(name, mtime_ns)`` over ``*.json`` in the dir, so an
-    add / remove / overwrite all trigger a reload; ``_load_candidates`` re-filters by market +
-    trading date and is fail-soft on any read error. A transient read error yields ``[]`` (entries
-    PAUSE — fail-SAFE, never a wrong entry — and self-heal on the next good poll). Replacing the set
+    The change signature is the sorted set of ``(name, mtime_ns, size)`` over ``*.json`` in the dir,
+    so an add / remove / overwrite all trigger a reload (size guards the mtime-granularity edge — a
+    same-mtime rewrite flips the signature when the byte size differs; a same-mtime SAME-size
+    rewrite is still invisible, acceptable because the production writer is atomic-rename with a
+    fresh mtime per scan; Codex shakeout #6); ``_load_candidates`` re-filters
+    by market + trading date and is fail-soft on any read error. A transient read error yields ``[]``
+    (entries PAUSE — fail-SAFE, never a wrong entry — and self-heal on the next good poll). Replacing the set
     only affects NEW entries: managed positions are tracked independently of ``candidates`` and stay
     managed even if their symbol drops out of the latest scan; the entry gate (already-managed /
     working-order skip, MAX_POSITIONS, expiry-block) still bounds entries against the fresh set.
@@ -418,15 +421,17 @@ class CandidateReloader:
         self._settings = settings
         self._dir = Path(settings.get("CANDIDATE_INPUT_DIR", "shared/candidates"))
         self._load_fn = load_fn
-        self._signature: tuple[tuple[str, int], ...] | None = None
+        self._signature: tuple[tuple[str, int, int], ...] | None = None
         self._cache: list[CandidateItem] = []
         self._loaded = False
 
-    def _current_signature(self) -> tuple[tuple[str, int], ...] | None:
+    def _current_signature(self) -> tuple[tuple[str, int, int], ...] | None:
         try:
-            return tuple(sorted(
-                (p.name, p.stat().st_mtime_ns) for p in self._dir.glob("*.json")
-            ))
+            sig: list[tuple[str, int, int]] = []
+            for p in self._dir.glob("*.json"):
+                st = p.stat()
+                sig.append((p.name, st.st_mtime_ns, st.st_size))
+            return tuple(sorted(sig))
         except OSError:
             return None  # dir unreadable -> treat as "changed" so the next good read re-loads
 
@@ -436,11 +441,22 @@ class CandidateReloader:
         Cheap on the no-change path (a handful of ``stat()`` calls). The FIRST call loads (boot).
         Always returns a list (never None) so callers can assign it directly — across a restart it
         returns the cached latest, never reverting to a stale boot snapshot.
+
+        Defense-in-depth (Codex shakeout #4): ``_load_candidates`` is already fail-soft internally,
+        but ``current()`` runs INSIDE the order tick — an unexpected raise here would crash the
+        loop mid-session. So a raising load yields ``[]`` for THIS tick (entries PAUSE, fail-safe;
+        managed positions are unaffected) WITHOUT consuming the signature or clobbering the cache,
+        and the next poll retries the load.
         """
         sig = self._current_signature()
         if not self._loaded or sig != self._signature:
+            try:
+                loaded = self._load_fn(self._settings)
+            except Exception:
+                log.warning("candidates_reload_failed", exc_info=True)
+                return []  # pause entries this tick; signature untouched -> retried next poll
             self._signature = sig
-            self._cache = self._load_fn(self._settings)
+            self._cache = loaded
             self._loaded = True
             log.info("candidates_reloaded", extra={"count": len(self._cache)})
         return self._cache

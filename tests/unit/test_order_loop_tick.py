@@ -924,3 +924,23 @@ def test_open_buy_intent_holding_is_bot_owned_not_external(tmp_path):
     report = order_tick(runtime, rt, {}, ledger=ledger, now=_FRI_MIDDAY)
     assert "005930" not in report.ownership.external_symbols  # bot-owned via open_buys
     assert [r.symbol for r in report.naked_findings] == ["005930"]  # surfaced, not suppressed
+
+
+def test_boot_recovery_caps_qty_at_intent(tmp_path):
+    """Codex shakeout #3: the broker holds MORE than the bot ever ordered (a manual buy mixed into
+    the crash window). The recovered Position is capped at intent.qty — the excess must NOT sit
+    under the bot's stop (a stop-fire would SELL shares the bot never sized); it stays un-managed
+    and surfaces in-run as a managed-surplus naked finding."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 25)], price=70500.0)
+    rt.position_store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"005930": OpenBuyIntent(
+            order_id="paper-x:005930:1", symbol="005930", qty=10, stop_loss=69000.0,
+            run_id=runtime.run_id, created_at_utc=NOW, broker_order_no="0000117057",
+        )},
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 25, avg=70200.0),))
+    assert "005930" in boot.recovered
+    pos = boot.managed["005930"]
+    assert pos.qty_open == 10 and pos.qty_initial == 10   # capped at the intent, NOT the held 25
+    assert pos.current_stop == pytest.approx(69000.0)

@@ -74,6 +74,18 @@ _SESSION_MINUTES = 390.0
 # trickle of volume would explode to a huge RVOL. V2's 0.05 caps the early-session amplification.
 _ELAPSED_FRAC_FLOOR = 0.05
 
+# Failed-baseline retry (audit 2026-06-10 M3, mirrors KospiRegimeFeed): a failed fetch must not be
+# day-cached — one 09:00 transient used to suppress a symbol's atr/rvol (no entry) all session.
+_RETRY_COOLDOWN_S = 60.0      # per-(symbol, date) retry cadence after a failed fetch
+_RETRY_COOLDOWN_MAX_S = 600.0  # per-key exponential-backoff ceiling
+# Feed-wide gate after ANY failed fetch (deep-review MAJOR: a timeout-mode KIS outage costs ~46s
+# of BLOCKING tick time per attempt; with K candidates expiring together one tick would stack
+# K x 46s and delay the synthetic-stop cadence by minutes). While the gate is up, uncached
+# baselines return the honest-None placeholder WITHOUT fetching — at most ~1 failed attempt per
+# gate window across ALL symbols, and a healthy feed clears it on the next success.
+_GLOBAL_FAIL_GATE_S = 20.0
+_FAIL_ALERT_THRESHOLD = 3     # consecutive failures before the one-shot per-key escalation
+
 
 @dataclass(frozen=True)
 class _Baseline:
@@ -101,6 +113,9 @@ class KisIndicatorFeed:
         vol_window: int = 20,
         max_bar_staleness_days: int = 6,
         session_normalize: bool = True,
+        retry_cooldown_s: float = _RETRY_COOLDOWN_S,
+        fail_alert_threshold: int = _FAIL_ALERT_THRESHOLD,
+        fail_global_gate_s: float = _GLOBAL_FAIL_GATE_S,
         alert: Callable[[str], None] | None = None,
     ) -> None:
         self._client = client
@@ -109,11 +124,18 @@ class KisIndicatorFeed:
         self._vol_window = vol_window
         self._max_staleness = max_bar_staleness_days
         self._session_normalize = session_normalize
+        self._retry_cooldown_s = retry_cooldown_s
+        self._fail_alert_threshold = fail_alert_threshold
+        self._fail_global_gate_s = fail_global_gate_s
+        self._fail_gate_until: datetime | None = None  # feed-wide, set on any failed fetch
         self._alert = alert
         self._tr_daily = client.config.tr_ids.daily_chart
         self._tr_price = client.config.tr_ids.price
         self._cache: dict[tuple[str, str], _Baseline] = {}
         self._stale_alerted: set[tuple[str, str]] = set()  # one-shot per (symbol, date)
+        self._fail_alerted: set[tuple[str, str]] = set()   # one-shot per (symbol, date)
+        self._fail_count: dict[tuple[str, str], int] = {}
+        self._fail_retry_at: dict[tuple[str, str], datetime] = {}
 
     # -- public IndicatorFeed seam -------------------------------------------------
 
@@ -159,14 +181,43 @@ class KisIndicatorFeed:
         return market_trading_date("KR", self._now_fn())  # YYYY-MM-DD
 
     def _baseline(self, symbol: str) -> _Baseline:
+        """The symbol's per-trading-date baseline. Only a USABLE (or deterministically stale)
+        fetch is day-cached; a failed fetch (KIS transient / empty payload) returns honest-None
+        indicators now and retries after ``retry_cooldown_s`` (audit 2026-06-10 M3: a single
+        09:00 transient used to pin atr/rvol=None for the symbol all session, silently). After
+        ``fail_alert_threshold`` consecutive failures a one-shot per-key alert escalates."""
         key = (symbol, self._trading_date())
         cached = self._cache.get(key)
         if cached is not None:
             return cached
+        now = self._now_fn()
+        retry_at = self._fail_retry_at.get(key)
+        if retry_at is not None and now < retry_at:
+            return _Baseline(None, None, None, stale=False)  # cooling down — NOT cached
+        if self._fail_gate_until is not None and now < self._fail_gate_until:
+            # Feed-wide failure gate: a fetch JUST failed — do not stack more blocking attempts
+            # in the same tick window (each timeout-mode attempt blocks the order tick ~46s).
+            return _Baseline(None, None, None, stale=False)
         baseline = self._fetch_baseline(symbol, key[1])
-        self._cache[key] = baseline
-        if baseline.stale:
-            self._emit_stale_alert(key, baseline.last_completed_date)
+        usable = baseline.atr is not None or baseline.avg_volume is not None
+        if usable or baseline.stale:
+            # Deterministic outcome for the date: cache it. A stale baseline cannot get fresher
+            # intraday (newest COMPLETED bar is fixed until tomorrow) and already alerts below.
+            self._cache[key] = baseline
+            self._fail_count.pop(key, None)
+            self._fail_retry_at.pop(key, None)
+            self._fail_gate_until = None  # feed healthy again — lift the gate
+            if baseline.stale:
+                self._emit_stale_alert(key, baseline.last_completed_date)
+            return baseline
+        n = self._fail_count.get(key, 0) + 1
+        self._fail_count[key] = n
+        # Per-key exponential backoff (60s, 120s, ... capped) + the feed-wide gate above.
+        cooldown = min(self._retry_cooldown_s * (2.0 ** (n - 1)), _RETRY_COOLDOWN_MAX_S)
+        self._fail_retry_at[key] = now + timedelta(seconds=cooldown)
+        self._fail_gate_until = now + timedelta(seconds=self._fail_global_gate_s)
+        if n >= self._fail_alert_threshold:
+            self._emit_fail_alert(key, n)
         return baseline
 
     def _fetch_baseline(self, symbol: str, trading_date: str) -> _Baseline:
@@ -214,6 +265,19 @@ class KisIndicatorFeed:
         except ValueError:
             return True  # unparseable date -> treat as stale (fail closed)
         return (today - last).days > self._max_staleness
+
+    def _emit_fail_alert(self, key: tuple[str, str], fail_count: int) -> None:
+        if key in self._fail_alerted:
+            return
+        self._fail_alerted.add(key)
+        msg = (
+            f"indicator baseline FAILING for {key[0]}: {fail_count} consecutive failed daily-bar "
+            f"fetches on {key[1]} — atr/rvol stay None (no entry for this symbol) until the feed "
+            f"recovers. Retrying every {self._retry_cooldown_s:.0f}s."
+        )
+        logger.critical(msg)
+        if self._alert is not None:
+            self._alert(msg)
 
     def _emit_stale_alert(self, key: tuple[str, str], last_date: str | None) -> None:
         if key in self._stale_alerted:

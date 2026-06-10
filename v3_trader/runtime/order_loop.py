@@ -284,6 +284,7 @@ def build_order_runtime(
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
     kospi_regime_feed: KospiRegimeFeed | None = None,
     risk_params: RiskParams | None = None,
+    alert: Callable[[str], None] | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -317,7 +318,9 @@ def build_order_runtime(
         # the regime live (unless a test injected one). Without it kospi_trend_ok stays NA -> no
         # entry — the same structural-0 default as NullIndicatorFeed.
         if kospi_regime_feed is None:
-            kospi_regime_feed = KospiRegimeFeed(observe.client)
+            # alert wired through (audit 2026-06-10 M3): the feed's transient-failure escalation
+            # must reach the operator alert sink, not just the log.
+            kospi_regime_feed = KospiRegimeFeed(observe.client, alert=alert)
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn
     )
@@ -344,9 +347,15 @@ def _recover_position_from_intent(
     stop. Mirrors ``build_position`` W1/W2 — per_share_risk recomputed from the REAL fill, a stop
     at/above the fill rejects. Returns None on any rejection (non-finite / stop>=fill /
     construction invariant) so the held shares fall through to BLOCKED and surface as naked, never
-    an invalid Position."""
+    an invalid Position.
+
+    ``qty`` is capped at ``intent.qty`` (Codex shakeout #3): the broker may hold MORE than the bot
+    ever ordered (a manual buy mixed into the crash window). Recovering the FULL holding would put
+    the bot's stop under shares it never sized — and a stop-fire would SELL them. The capped excess
+    stays un-managed and surfaces in-run as a managed-surplus naked finding (loud, operator triage).
+    A partial fill (holding < intent) recovers the held qty, as before."""
     fill_price = holding.avg_price
-    qty = holding.qty
+    qty = min(holding.qty, intent.qty)
     stop = intent.stop_loss
     if not math.isfinite(fill_price) or fill_price <= 0 or qty <= 0 or stop >= fill_price:
         return None
@@ -644,7 +653,7 @@ class ExitSubmissionRow:
 
     symbol: str
     submitted: bool
-    action: str                 # "full_exit" | "submit_error" | "skip_working"
+    action: str                 # "full_exit" | "submit_error" | "skip_working" | "deficit_no_shares" | ...
     reason: str
     qty: int = 0
     osm_order_id: str | None = None
@@ -882,6 +891,16 @@ def _manage_position(
                 symbol=position.symbol, submitted=False, action="skip_working",
                 reason="exit SELL already working on symbol",
             )
+        if sell_qty_at_submit <= 0:
+            # Deficit with NOTHING attributable (deep-review NIT): _submit_market_sell will refuse
+            # (deficit_no_shares). Do NOT consume the TP rung in place — advancing state/stop for a
+            # SELL that was never submitted would mark TP1 "done" with zero shares sold and the
+            # manager would never re-ask the rung once the deficit is triaged.
+            return eval_row, _submit_market_sell(
+                runtime, rt, position, sell_qty_at_submit,
+                sell_qty=result.exit_qty, reason=result.reason,
+                action="partial_exit", alert=alert,
+            )
         managed[position.symbol] = replace(
             position,
             current_stop=result.new_stop_loss,
@@ -942,6 +961,31 @@ def _submit_market_sell(
     """
     symbol = position.symbol
     qty = sell_qty
+    if qty_at_submit < qty:
+        # IN-RUN MANAGED DEFICIT (Codex shakeout #5): the bot-attributable holding is SMALLER than
+        # the SELL this exit wants. Submitting the full qty would over-sell -> broker REJECT ->
+        # ZERO shares protected. Cap to the attributable qty so everything actually held gets
+        # protected, and escalate CRITICAL; the position remainder stays managed-but-unheld and
+        # re-surfaces every tick (deficit persists) until the operator triages the mix.
+        detail = (
+            f"MANAGED DEFICIT {symbol}: exit wants SELL {qty} but bot-attributable holding is "
+            f"{qty_at_submit} — capping the SELL to protect the held shares (operator: triage "
+            f"the position/holding mismatch)"
+        )
+        log.critical(
+            "exit_deficit",
+            extra={"symbol": symbol, "want_qty": qty, "attributable": qty_at_submit},
+        )
+        if alert is not None:
+            alert(detail)
+        if qty_at_submit <= 0:
+            # Nothing attributable to sell (external-classified or zero held) — a SELL here would
+            # either reject or sell someone else's shares. Fail loud, submit nothing.
+            return ExitSubmissionRow(
+                symbol=symbol, submitted=False, action="deficit_no_shares",
+                reason=detail, qty=0,
+            )
+        qty = qty_at_submit
     # run_id + symbol + "exit" + timestamp + nonce (Risk Reviewer MINOR-2: the nonce removes the
     # same-second collision risk; the "exit" infix keeps a SELL id distinct from a same-tick BUY).
     order_id = f"{runtime.run_id}:{symbol}:exit:{utc_now_iso()}:{secrets.token_hex(2)}"
@@ -959,7 +1003,14 @@ def _submit_market_sell(
         # scale-in / clamp survivor); keying the post-fill size off the position qty makes a
         # full exit POP correctly and lets any leftover holding surface as naked (fail-loud),
         # instead of leaving a phantom remainder managed (fail-open).
-        position_qty_at_submit=position.qty_open,
+        # Deficit-aware (deep-review MAJOR: phantom remainder): when the SELL was qty-capped to
+        # the attributable holding, the position-size baseline must be capped TOO — else a capped
+        # FULL exit's fill computes qty_open - capped > 0 and a phantom managed remainder (shares
+        # that do not exist at the broker) survives the pop, feeding _compute_mtm/daily-loss with
+        # nonexistent P&L every tick until restart. min() is inert in all non-deficit flows
+        # (attributable >= qty_open there), and under deficit it makes the fill reduce to the
+        # bot-attributable truth: full exit -> pop to 0, partial -> remainder = attributable-filled.
+        position_qty_at_submit=min(position.qty_open, qty_at_submit),
     )
 
     try:
@@ -1999,7 +2050,7 @@ def order_tick(
     #    keeps it bot-owned so _detect_naked surfaces it LOUDLY instead of misclassifying EXTERNAL
     #    (which would silently abandon it with no synthetic stop across the crash window).
     orders = rt.observe.osm.all_orders()
-    open_buy_syms = frozenset(ledger.open_buys) if ledger is not None else frozenset()
+    open_buy_syms = frozenset(ledger.open_buys)  # ledger normalized non-None at tick start
     bot_owned = (
         frozenset(managed)
         | frozenset(r.symbol for r in orders)
@@ -2665,6 +2716,7 @@ def run_supervised_order_loop(
             runtime, finding_sink=finding_sink, sleep_fn=sleep_fn,
             indicators_factory=indicators_factory,
             risk_params=risk_params,
+            alert=alert,
         )
 
     def _target() -> None:

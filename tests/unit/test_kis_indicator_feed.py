@@ -259,3 +259,120 @@ def test_session_normalize_disabled_is_raw():
         assert feed.get_rvol("005930", today_volume=2000.0) == 1.0
     finally:
         http.close()
+
+
+# --------------------------------------------------------------------------- #
+# M3 (audit 2026-06-10): a failed baseline fetch must NOT be day-cached
+# --------------------------------------------------------------------------- #
+
+def _flip_router(box):
+    """Router whose daily-chart body is read from a mutable box (simulate KIS down -> recovered)."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        if "inquire-daily-itemchartprice" in path:
+            box["calls"] = box.get("calls", 0) + 1
+            return httpx.Response(200, json=box["daily"])
+        if "inquire-price" in path:
+            return httpx.Response(200, json=_price_payload(4000))
+        return httpx.Response(404, json={"rt_cd": "404"})
+
+    return httpx.MockTransport(handler)
+
+
+def test_baseline_transient_failure_not_day_cached_and_recovers():
+    """A KIS error on the symbol's first baseline fetch must not suppress atr/rvol for the whole
+    trading date: within the cooldown no refetch, past it the fetch retries, and a recovered feed
+    yields the real ATR the SAME day (then day-caches the success)."""
+    from datetime import timedelta
+
+    box = {"daily": {"rt_cd": "1", "msg1": "boom"}}
+    clock = {"now": _NOW}
+    cfg = _config()
+    http = httpx.Client(transport=_flip_router(box))
+    tokens = KisTokenManager(cfg, http)
+    client = KisReadOnlyClient(cfg, tokens, http, sleep_fn=lambda _s: None)
+    feed = KisIndicatorFeed(
+        client, now_fn=lambda: clock["now"], atr_period=2, vol_window=3, retry_cooldown_s=60.0,
+    )
+    try:
+        assert feed.get_atr("005930") is None
+        assert box["calls"] == 1
+        clock["now"] = _NOW + timedelta(seconds=30)   # within cooldown -> no refetch
+        assert feed.get_atr("005930") is None
+        assert box["calls"] == 1
+
+        box["daily"] = _daily_payload(_COMPLETED)      # KIS recovers
+        clock["now"] = _NOW + timedelta(seconds=61)    # past cooldown -> refetch
+        assert feed.get_atr("005930") == 12.5
+        assert box["calls"] == 2
+        feed.get_atr("005930")                         # success day-cached: no third call
+        assert box["calls"] == 2
+    finally:
+        http.close()
+
+
+def test_baseline_consecutive_failures_escalate_once_per_key():
+    """After fail_alert_threshold consecutive failed fetches for a symbol the feed fires ONE
+    per-(symbol, date) operator alert."""
+    from datetime import timedelta
+
+    alerts: list[str] = []
+    box = {"daily": {"rt_cd": "1", "msg1": "down"}}
+    clock = {"now": _NOW}
+    cfg = _config()
+    http = httpx.Client(transport=_flip_router(box))
+    tokens = KisTokenManager(cfg, http)
+    client = KisReadOnlyClient(cfg, tokens, http, sleep_fn=lambda _s: None)
+    feed = KisIndicatorFeed(
+        client, now_fn=lambda: clock["now"], atr_period=2, vol_window=3,
+        retry_cooldown_s=1.0, fail_alert_threshold=3, fail_global_gate_s=0.0,
+        alert=alerts.append,
+    )
+    try:
+        for _ in range(6):
+            assert feed.get_atr("005930") is None
+            clock["now"] = clock["now"] + timedelta(seconds=2)
+        # exponential backoff (1s, 2s, 4s, ...) -> not every loop refetches, but >=3 attempts land
+        assert box["calls"] >= 3
+        assert len(alerts) == 1
+        assert "FAILING" in alerts[0]
+    finally:
+        http.close()
+
+
+def test_feed_wide_failure_gate_bounds_blocking_attempts():
+    """deep-review MAJOR (tick stall): after ANY failed fetch, other symbols' uncached baselines
+    must NOT each fire their own blocking attempt in the same window — at most one failed fetch
+    per gate window across the whole feed (a timeout-mode attempt blocks the order tick ~46s)."""
+    from datetime import timedelta
+
+    box = {"daily": {"rt_cd": "1", "msg1": "down"}}
+    clock = {"now": _NOW}
+    cfg = _config()
+    http = httpx.Client(transport=_flip_router(box))
+    tokens = KisTokenManager(cfg, http)
+    client = KisReadOnlyClient(cfg, tokens, http, sleep_fn=lambda _s: None)
+    feed = KisIndicatorFeed(
+        client, now_fn=lambda: clock["now"], atr_period=2, vol_window=3,
+        retry_cooldown_s=60.0, fail_global_gate_s=20.0,
+    )
+    try:
+        assert feed.get_atr("005930") is None
+        assert box["calls"] == 1
+        # same tick window: a DIFFERENT symbol is gated (no second blocking attempt)
+        assert feed.get_atr("000660") is None
+        assert feed.get_atr("035720") is None
+        assert box["calls"] == 1
+        # past the gate: the next symbol may attempt (and the gate re-arms on failure)
+        clock["now"] = _NOW + timedelta(seconds=21)
+        assert feed.get_atr("000660") is None
+        assert box["calls"] == 2
+        # recovery lifts the gate: a success clears it and is day-cached
+        box["daily"] = _daily_payload(_COMPLETED)
+        clock["now"] = _NOW + timedelta(seconds=42)
+        assert feed.get_atr("035720") == 12.5
+        assert feed._fail_gate_until is None
+    finally:
+        http.close()

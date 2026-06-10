@@ -266,3 +266,54 @@ def test_candidate_reloader_detects_change(tmp_path):
     os.utime(cdir / "KR_INTRADAY_2026-05-29.json", ns=(10**9, 10**9))
     assert reloader.current() == ["x"]
     assert len(calls) == 3
+
+
+def test_candidate_reloader_same_mtime_size_change_triggers_reload(tmp_path):
+    """Codex shakeout #6: an overwrite that lands on the SAME mtime must still flip the signature
+    when the byte size differs (mtime granularity edge on coarse filesystems)."""
+    import os
+
+    from common.utils.env_loader import Settings
+    from v3_trader.runtime.observe_loop import CandidateReloader
+
+    cdir = tmp_path / "cands"
+    cdir.mkdir()
+    f = cdir / "KR_PREMARKET_2026-05-29.json"
+    f.write_text("{}")
+    os.utime(f, ns=(10**9, 10**9))  # pin the mtime
+    settings = Settings({"CANDIDATE_INPUT_DIR": str(cdir)}, "test")
+
+    calls: list[int] = []
+    reloader = CandidateReloader(settings, load_fn=lambda _s: (calls.append(1) or ["x"]))
+    assert reloader.current() == ["x"] and len(calls) == 1
+
+    f.write_text('{"items": []}')   # different size...
+    os.utime(f, ns=(10**9, 10**9))  # ...but the SAME pinned mtime
+    assert reloader.current() == ["x"]
+    assert len(calls) == 2          # size component flipped the signature -> re-load
+
+
+def test_candidate_reloader_raising_load_pauses_then_retries(tmp_path):
+    """Codex shakeout #4 (defense-in-depth): a load_fn that RAISES inside the order tick must not
+    crash the loop — current() yields [] for that tick (entries PAUSE, fail-safe) WITHOUT consuming
+    the signature, so the next poll retries and self-heals."""
+    from common.utils.env_loader import Settings
+    from v3_trader.runtime.observe_loop import CandidateReloader
+
+    cdir = tmp_path / "cands"
+    cdir.mkdir()
+    (cdir / "KR_PREMARKET_2026-05-29.json").write_text("{}")
+    settings = Settings({"CANDIDATE_INPUT_DIR": str(cdir)}, "test")
+
+    state = {"boom": True}
+
+    def load(_s):
+        if state["boom"]:
+            raise RuntimeError("unexpected loader bug")
+        return ["x"]
+
+    reloader = CandidateReloader(settings, load_fn=load)
+    assert reloader.current() == []   # raising load -> PAUSE (no crash)
+    state["boom"] = False
+    assert reloader.current() == ["x"]  # signature was not consumed -> retried + healed
+    assert reloader.current() == ["x"]  # now cached

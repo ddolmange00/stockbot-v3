@@ -31,10 +31,24 @@ _INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
 _KOSPI_ISCD = "0001"          # KOSPI composite index (FID_INPUT_ISCD)
 _FETCH_CALENDAR_DAYS = 80     # ~55 trading days >> the 21 needed; covers holidays/weekends
 _MA_WINDOW = 20
+_RETRY_COOLDOWN_S = 60.0      # failed-fetch retry cadence (bounded KIS load, not per-tick)
+_RETRY_COOLDOWN_MAX_S = 600.0  # exponential-backoff ceiling (deep-review MAJOR: a timeout-mode
+#                                outage costs ~46s of BLOCKING tick time per attempt — fixed 60s
+#                                retries would stall the stop-check cadence all session; backoff
+#                                bounds the steady-state stall to ~1 attempt / 10 min)
+_FAIL_ALERT_THRESHOLD = 3     # consecutive failures before the one-shot per-date escalation
 
 
 class KospiRegimeFeed:
-    """Live KOSPI regime (price / ma20 / 20d return), cached once per KR trading date."""
+    """Live KOSPI regime (price / ma20 / 20d return), cached once per KR trading date.
+
+    Only a COMPUTED regime is day-cached. A failed fetch (KIS transient, short/empty payload,
+    stale history) is NEVER cached for the trading date — it returns honest-None now and retries
+    after ``retry_cooldown_s`` (audit 2026-06-10 M3: a single 09:00 ConnectTimeout used to pin
+    regime=None for the whole session -> kospi_trend_ok NA -> zero entries all day, silently).
+    After ``fail_alert_threshold`` consecutive failures a one-shot per-date alert escalates so
+    the operator can tell "feed is down" apart from "regime genuinely FAIL".
+    """
 
     def __init__(
         self,
@@ -43,6 +57,8 @@ class KospiRegimeFeed:
         index_iscd: str = _KOSPI_ISCD,
         ma_window: int = _MA_WINDOW,
         max_bar_staleness_days: int = 11,
+        retry_cooldown_s: float = _RETRY_COOLDOWN_S,
+        fail_alert_threshold: int = _FAIL_ALERT_THRESHOLD,
         now_fn: Callable[[], datetime] = utc_now,
         alert: Callable[[str], None] | None = None,
     ) -> None:
@@ -50,18 +66,49 @@ class KospiRegimeFeed:
         self._iscd = index_iscd
         self._window = ma_window
         self._max_staleness = max_bar_staleness_days
+        self._retry_cooldown_s = retry_cooldown_s
+        self._fail_alert_threshold = fail_alert_threshold
         self._now_fn = now_fn
         self._alert = alert
         self._tr = client.config.tr_ids.index_chart
-        self._cache: dict[str, KospiRegime | None] = {}
+        self._cache: dict[str, KospiRegime] = {}  # successes ONLY (failures retry, never pinned)
         self._stale_alerted: set[str] = set()  # one-shot per trading date
+        self._fail_alerted: set[str] = set()   # one-shot per trading date (transient escalation)
+        self._fail_date: str | None = None
+        self._fail_count = 0
+        self._retry_at: datetime | None = None
 
     def get_regime(self) -> KospiRegime | None:
-        """The current KOSPI regime, or None if uncomputable (cached per trading date)."""
+        """The current KOSPI regime, or None if uncomputable (success cached per trading date)."""
         td = self._trading_date()  # YYYY-MM-DD
-        if td in self._cache:
-            return self._cache[td]
+        cached = self._cache.get(td)
+        if cached is not None:
+            return cached
+        if self._fail_date is not None and self._fail_date != td:
+            # Trading-date rollover: yesterday's failure streak must not gate or alert today.
+            self._fail_date = None
+            self._fail_count = 0
+            self._retry_at = None
+        now = self._now_fn()
+        if self._retry_at is not None and now < self._retry_at:
+            return None  # cooling down after a failed fetch — honest-None, retried soon
         regime = self._fetch_regime(td)
+        if regime is None:
+            self._fail_date = td
+            self._fail_count += 1
+            # Exponential backoff: 60s, 120s, 240s, ... capped at 600s. A failed fetch BLOCKS the
+            # single-threaded order tick (timeout-mode ~46s) — a fixed cadence would re-stall the
+            # synthetic-stop checks every minute for the outage's whole duration.
+            cooldown = min(
+                self._retry_cooldown_s * (2.0 ** (self._fail_count - 1)), _RETRY_COOLDOWN_MAX_S
+            )
+            self._retry_at = now + timedelta(seconds=cooldown)
+            if self._fail_count >= self._fail_alert_threshold:
+                self._emit_unavailable_alert(td)
+            return None
+        self._fail_date = None
+        self._fail_count = 0
+        self._retry_at = None
         self._cache[td] = regime
         return regime
 
@@ -117,6 +164,19 @@ class KospiRegimeFeed:
         except ValueError:
             return False
         return (ref - last).days > self._max_staleness
+
+    def _emit_unavailable_alert(self, trading_date: str) -> None:
+        if trading_date in self._fail_alerted:
+            return
+        self._fail_alerted.add(trading_date)
+        msg = (
+            f"KOSPI regime feed FAILING: {self._fail_count} consecutive failed fetches on "
+            f"{trading_date} — kospi_trend_ok stays NA (no new entries) until the feed recovers. "
+            f"Retrying every {self._retry_cooldown_s:.0f}s; operator: check KIS connectivity."
+        )
+        logger.critical(msg)
+        if self._alert is not None:
+            self._alert(msg)
 
     def _emit_stale_alert(self, trading_date_yyyymmdd: str, last_date: str) -> None:
         if trading_date_yyyymmdd in self._stale_alerted:

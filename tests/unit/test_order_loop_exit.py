@@ -1117,3 +1117,80 @@ def test_tp1_tp2_stop_ladder_end_to_end(tmp_path):
 
     assert SYM not in managed                  # fully closed after the ladder
     assert ledger.realized_pnl_krw > 0         # net profit across the ladder
+
+
+# --------------------------- in-run managed deficit (Codex shakeout #5) ---------------------------
+
+
+def test_full_exit_deficit_caps_sell_to_attributable(tmp_path):
+    """Codex shakeout #5: the bot-attributable holding (6) is SMALLER than the position's qty_open
+    (10). Submitting the full 10 would over-sell -> broker REJECT -> ZERO shares protected. The
+    SELL is capped to the attributable 6 and a CRITICAL deficit alert fires."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 6)], price=68000.0)
+    alerts: list[str] = []
+    managed = {SYM: _position()}  # qty_open 10, only 6 attributable
+    report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
+
+    assert report.exits_submitted == 1
+    sub = report.exit_submissions[SYM]
+    assert sub.submitted is True and sub.action == "full_exit"
+    assert sub.qty == 6                                   # capped — protect everything held
+    assert any("MANAGED DEFICIT" in a for a in alerts)    # loud, operator triage
+
+
+def test_full_exit_zero_attributable_blocks_sell_loud(tmp_path):
+    """Codex shakeout #5 (degenerate): NOTHING attributable is held — a SELL would reject or sell
+    shares the bot does not own. No SELL is submitted; the deficit surfaces as a CRITICAL alert
+    and the position stays managed (operator triage), never silently dropped."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[], price=68000.0)  # nothing held
+    alerts: list[str] = []
+    managed = {SYM: _position()}
+    report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
+
+    assert report.exits_submitted == 0
+    sub = report.exit_submissions[SYM]
+    assert sub.submitted is False and sub.action == "deficit_no_shares"
+    assert any("MANAGED DEFICIT" in a for a in alerts)
+    assert SYM in managed                                  # never silently un-managed
+    assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
+
+
+def test_deficit_capped_full_exit_fill_pops_no_phantom(tmp_path):
+    """deep-review MAJOR (phantom position): a deficit-capped FULL_EXIT (held 6 < qty_open 10,
+    SELL capped to 6) must POP the position when the capped SELL fills — the 4-share 'remainder'
+    does not exist at the broker, and keeping it managed would feed _compute_mtm/daily-loss with
+    phantom P&L every tick until restart."""
+    runtime, rt, hbox, _ = _rt(tmp_path, rows=[_balance_row(SYM, 6)], price=68000.0)
+    ledger = LoopLedger()
+    alerts: list[str] = []
+    managed = {SYM: _position()}  # qty_open 10, only 6 attributable
+
+    r1 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+    assert r1.exit_submissions[SYM].qty == 6  # capped (protect everything held)
+
+    hbox["rows"] = []  # the capped SELL filled -> balance flat
+    r2 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
+
+    assert SYM not in managed                 # POPPED — no phantom 4-share remainder
+    fr = r2.exit_fills[0]
+    assert fr.closed is True and fr.filled_qty == 6 and fr.new_qty_open == 0
+    assert fr.realized_krw == pytest.approx((68000.0 - 70000.0) * 6)
+    # tick 3: nothing managed -> no phantom MTM contribution
+    r3 = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert r3.manage_evals == {}
+
+
+def test_partial_exit_deficit_no_shares_does_not_consume_tp_rung(tmp_path):
+    """deep-review NIT: zero-attributable PARTIAL_EXIT (deficit_no_shares) must NOT advance the
+    TP state/stop in place — the rung would be marked done with zero shares sold and never re-ask."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[], price=71000.0)  # TP1 zone, nothing held
+    alerts: list[str] = []
+    pos = _position()  # entry 70000, R 1000 -> TP1 at 71000
+    managed = {SYM: pos}
+    report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
+
+    sub = report.exit_submissions[SYM]
+    assert sub.submitted is False and sub.action == "deficit_no_shares"
+    assert managed[SYM].state == PositionState.INITIAL_RISK   # rung NOT consumed
+    assert managed[SYM].current_stop == pos.current_stop       # stop untouched
+    assert any("MANAGED DEFICIT" in a for a in alerts)
