@@ -502,3 +502,29 @@ def test_build_promotion_record_rejects_unknown_selection_mode():
             thresholds=ProbationThresholds(), forward_days=5, git_sha=None,
             selection_mode="heldout",
         )
+
+
+def test_cohort_boundary_embargo_removes_forward_overlap():
+    """deep-review 2026-06-10 MAJOR: 인접 cohort는 날짜로는 disjoint지만 forward 윈도우가 경계를
+    넘어 한 이벤트가 '독립' probation 둘을 동시 통과시킬 수 있다 → embargo_dates(fd-1)로 다음
+    블록 앞 날짜를 드랍."""
+    from v3_discord.scanner.reject_tracker.improvement_loop import split_into_cohorts
+
+    entries = [
+        CandidateEntry("A", d, rank=1, tags=("T",))
+        for d in ("20260601", "20260602", "20260603", "20260604", "20260605", "20260608")
+    ]
+    # embargo 0(종전): cohort1={01,02,03}, cohort2={04,05,08} — 03의 fd=2 윈도우 [03,04]가 04와 겹침
+    plain = split_into_cohorts(entries, n_cohorts=2)
+    assert plain[1].dates[0] == "20260604"
+    # embargo 1(fd=2): cohort2 앞 1날짜 드랍 → 첫 날짜 05 — 03 윈도우 [03,04]와 겹침 없음
+    emb = split_into_cohorts(entries, n_cohorts=2, embargo_dates=1)
+    assert emb[0].dates == ("20260601", "20260602", "20260603")
+    assert emb[1].dates == ("20260605", "20260608")
+
+
+def test_cohort_embargo_negative_rejected():
+    from v3_discord.scanner.reject_tracker.improvement_loop import split_into_cohorts
+
+    with pytest.raises(ValueError):
+        split_into_cohorts([], n_cohorts=2, embargo_dates=-1)

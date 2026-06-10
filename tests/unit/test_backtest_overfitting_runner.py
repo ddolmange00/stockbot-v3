@@ -1000,3 +1000,56 @@ def test_single_horizon_dsr_n_trials_is_full_config_count():
         expected_max_sharpe(len(configs), rep.sharpe_variance)
     )
     assert rep.expected_max_sharpe > expected_max_sharpe(len(valued), rep.sharpe_variance)
+
+
+def test_dust_turnover_cost_clamped_at_minus_100():
+    """deep-review MINOR: dust-turnover prior가 sqrt-impact 비용을 폭발시켜 불가능한 sub-(-100)%
+    수익률을 만들면 Sharpe 분산 오염 — 롱 손실 하한 -100% 클램프(비용은 보수 방향이라 클램프만)."""
+    from common.quant.backtest import SignalPath
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import StrategyConfig
+
+    paths = {
+        ("X", "20260602"): SignalPath(
+            entry_price=100.0, highs=[101.0], lows=[99.0], closes=[100.0],
+            turnover_krw=1_000.0,  # 1천원 거래대금 → participation 폭발 → 비용 수백%
+        ),
+    }
+    entries = [CandidateEntry("X", "20260602", rank=1, tags=("T",))]
+    rep = run_overfitting_analysis(entries, [StrategyConfig("all")], paths, forward_days=1)
+    [cfg] = rep.configs
+    assert cfg.avg_net_return_pct is not None
+    assert cfg.avg_net_return_pct >= -100.0  # 불가능 수익률 차단
+
+
+def test_none_forward_excluded_from_descriptive_stats():
+    """deep-review MINOR: NONE forward(평가불가) 신호가 descriptive avg/win_rate에 0.0 '거래'로
+    들어가면 flat 거래 날조 — 세션 컬럼 padding(M5)은 유지하되 descriptive는 평가가능만."""
+    import math as _math
+
+    from common.quant.backtest import SignalPath
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import StrategyConfig
+
+    nan = float("nan")
+    paths = {
+        # 평가가능: UPPER +5
+        ("A", "20260602"): SignalPath(100.0, [106.0], [100.0], [105.0], turnover_krw=1e11),
+        # NONE: 전부 비유한 봉 → label NONE, evaluable False
+        ("B", "20260602"): SignalPath(100.0, [nan], [nan], [nan], turnover_krw=1e11),
+    }
+    entries = [
+        CandidateEntry("A", "20260602", rank=1, tags=("T",)),
+        CandidateEntry("B", "20260602", rank=2, tags=("T",)),
+    ]
+    rep = run_overfitting_analysis(entries, [StrategyConfig("all")], paths, forward_days=1)
+    [cfg] = rep.configs
+    assert cfg.n_signals == 2                      # 선택 수는 그대로(관측 표면)
+    assert cfg.avg_net_return_pct is not None
+    assert cfg.avg_net_return_pct > 3.0            # NONE 0.0이 평균을 희석하지 않음(±비용)
+    assert _math.isclose(cfg.win_rate, 1.0)        # 평가가능 1건 중 1승 — 0.0 패 날조 없음
+
+
+def test_empty_spread_tiers_rejected():
+    from v3_discord.scanner.reject_tracker.models import VerdictParams
+
+    with pytest.raises(ValueError, match="spread_tiers_bps"):
+        VerdictParams(spread_tiers_bps=())

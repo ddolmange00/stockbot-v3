@@ -236,7 +236,7 @@ class Cohort:
 
 
 def split_into_cohorts(
-    entries: Sequence[CandidateEntry], *, n_cohorts: int
+    entries: Sequence[CandidateEntry], *, n_cohorts: int, embargo_dates: int = 0
 ) -> list[Cohort]:
     """Partition entries into ``n_cohorts`` DISJOINT-DATE, time-ordered cohorts (out-of-sample units).
 
@@ -244,9 +244,19 @@ def split_into_cohorts(
     trading day stays in ONE cohort — never split a day across cohorts, which would couple them via a
     shared market regime). Each cohort gets every entry whose date falls in its block. A cohort with
     no entries is dropped (returns fewer than ``n_cohorts``). Pure (no network).
+
+    ``embargo_dates`` (deep-review 2026-06-10 MAJOR — cohort 경계 forward-label 겹침): 인접 cohort는
+    날짜로는 disjoint지만 forward 윈도우(forward_days 세션)는 경계를 넘는다 — cohort A 마지막 진입의
+    라벨 윈도우가 cohort B 첫 진입들의 윈도우와 겹쳐, 한 번의 시장 이벤트가 "독립" probation 두 코호트를
+    동시에 통과시킬 수 있다. 첫 블록 이후 각 블록의 앞 ``embargo_dates``개 distinct 날짜를 DROP하면
+    겹침이 사라진다(distinct entry date들은 강증가 세션이라 date-step ≥ session-step — 보수 방향).
+    호출자는 ``forward_days - 1``을 넘긴다. 기본 0 = 종전 동작(fd=1이면 겹침 자체가 없음). 트레이드오프
+    정직 명시: 날짜 드랍 = 표본 축소(small-T에서 cohort가 비어 떨어질 수 있음 — 독립성 > 표본).
     """
     if n_cohorts < 1:
         raise ValueError(f"n_cohorts must be >= 1, got {n_cohorts}")
+    if embargo_dates < 0:
+        raise ValueError(f"embargo_dates must be >= 0, got {embargo_dates}")
     distinct = sorted({e.entry_date for e in entries})
     if not distinct:
         return []
@@ -256,6 +266,8 @@ def split_into_cohorts(
     cohorts: list[Cohort] = []
     for ci in range(n):
         block_dates = distinct[ci * block : (ci + 1) * block]
+        if ci > 0 and embargo_dates:
+            block_dates = block_dates[embargo_dates:]  # 경계 forward-겹침 제거(앞쪽 드랍)
         if not block_dates:
             continue
         ds = set(block_dates)
@@ -708,7 +720,10 @@ def run_improvement_loop(
     """
     thresholds = thresholds or ProbationThresholds()
     grid = propose_hypotheses(tag_report, max_hypotheses=max_hypotheses)
-    cohorts = split_into_cohorts(entries, n_cohorts=thresholds.min_cohorts)
+    # 경계 엠바고 = forward_days - 1 (인접 cohort 라벨 윈도우 겹침 제거 — 독립 probation 보장)
+    cohorts = split_into_cohorts(
+        entries, n_cohorts=thresholds.min_cohorts, embargo_dates=max(0, forward_days - 1)
+    )
 
     # Forward-completeness clock (deep-review 2026-06-10 MAJOR): the MEASUREMENT side now rides the
     # same session-close gate the tag side already had (partition_by_forward_complete) — a not-yet-

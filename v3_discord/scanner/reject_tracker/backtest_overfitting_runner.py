@@ -49,7 +49,7 @@ from common.market_data.daily_bar import DailyBar
 from common.quant.backtest import SignalPath, run_backtest
 from common.quant.cost_model import DEFAULT_KR_COST
 from common.quant.information_coefficient import icir, spearman_ic
-from common.quant.multi_horizon import net_by_horizon
+from common.quant.multi_horizon import net_by_horizon, validate_horizons
 from common.quant.overfitting import (
     deflated_sharpe_ratio,
     expected_max_sharpe,
@@ -64,7 +64,7 @@ from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import market_trading_date
 from v3_discord.scanner.krx_ohlcv import fetch_ohlcv_history
 from v3_discord.scanner.krx_session import authenticate_krx
-from v3_discord.scanner.reject_tracker.models import VerdictParams
+from v3_discord.scanner.reject_tracker.models import VerdictParams, resolve_turnover_krw
 from v3_discord.scanner.reject_tracker.tag_verdict import forward_session_complete
 from v3_discord.scanner.reject_tracker.verdict_runner import (
     _is_premarket_eod_eligible,
@@ -337,9 +337,9 @@ def _forward_window_after(
     entry_ref = fwd[0].open if entry_basis == "open" else prior.close
     if not (math.isfinite(entry_ref) and entry_ref > 0):
         return None
-    turnover: float | None = None
-    if math.isfinite(prior.close) and prior.close > 0 and math.isfinite(prior.volume) and prior.volume > 0:
-        turnover = prior.close * prior.volume
+    # 단일 해석 함수 경유(원칙 D): DailyBar엔 공식 거래대금 컬럼이 없어 proxy(close*volume)지만,
+    # 해석 규칙(유효성·None 강등)은 resolve_turnover_krw 한 곳에 둔다(verdict 경로들과 동일 basis).
+    turnover = resolve_turnover_krw(None, prior.close, prior.volume)
     return (
         entry_ref,
         [b.high for b in fwd],
@@ -623,6 +623,7 @@ def run_overfitting_analysis(
     label: str = "KR_backtest_overfitting",
     n_partitions: int | None = None,
     excluded_incomplete_count: int = 0,
+    vparams: VerdictParams | None = None,
 ) -> OverfittingReport:
     """Per-config Sharpe + DSR(best) + PBO over ONE TxN per-period return matrix (single basis).
 
@@ -663,10 +664,19 @@ def run_overfitting_analysis(
     # map each path key → the candidate rank/tags that produced it (first occurrence wins; same
     # forward regardless). Used to decide per-config selection on the SAME signal.
     key_meta: dict[tuple[str, str], CandidateEntry] = {}
+    dup_dropped = 0
     for e in entries:
         key = (e.symbol, e.entry_date)
-        if key in paths and key not in key_meta:
-            key_meta[key] = e
+        if key in paths:
+            if key in key_meta:
+                dup_dropped += 1  # 같은 (symbol, entry_date) 중복행 — first-wins(나중 행 rank/tags 드랍)
+            else:
+                key_meta[key] = e
+    if dup_dropped:
+        log.warning(
+            "duplicate (symbol, entry_date) rows dropped first-wins: %d — 같은 날 후보파일을 "
+            "중복 전달했는지 확인(나중 파일의 rank/tags는 측정에 안 들어감)", dup_dropped,
+        )
 
     # Rows are ordered by TIME (entry_date) first, then symbol. CSCV splits the matrix into
     # CONTIGUOUS submatrices, so rows must be time-ordered observations — otherwise (e.g. sorting
@@ -683,20 +693,27 @@ def run_overfitting_analysis(
     # cost (M7): net = gross - cost is linear in cost, so net_size = net_flat + flat - size_aware,
     # exactly. Unknown turnover → conservative thin floor via round_trip_for(None) (counted).
     # A non-evaluable forward → 0.0 (flat — not a loss, §G).
-    vparams = VerdictParams()
+    vparams = vparams or VerdictParams()
     flat_cost_pct = DEFAULT_KR_COST.round_trip_pct()
     cost_flat_fallback_count = 0
     signal_net: dict[tuple[str, str], float] = {}
+    evaluable_keys: set[tuple[str, str]] = set()
     for key in row_keys:
         summ = run_backtest([paths[key]], barriers, DEFAULT_KR_COST)
         if not summ.n_evaluable:
-            signal_net[key] = 0.0
+            signal_net[key] = 0.0  # 세션 컬럼 padding용(flat) — descriptive 통계엔 제외(아래)
             continue
+        evaluable_keys.add(key)
         turnover = paths[key].turnover_krw
         if turnover is None or not (math.isfinite(turnover) and turnover > 0):
             cost_flat_fallback_count += 1
         size_cost_pct = vparams.round_trip_for(turnover)
-        signal_net[key] = summ.total_net_return_pct + flat_cost_pct - size_cost_pct
+        # 롱 현물의 손실 하한 = -100%(전액). dust-turnover prior가 sqrt-impact 비용을 폭발시켜
+        # 불가능한 sub-(-100)% 수익률을 만들면 Sharpe 분산이 오염된다(deep-review MINOR) —
+        # 비용은 보수 방향이므로 -100 클램프만(낙관 방향 변경 없음).
+        signal_net[key] = max(
+            -100.0, summ.total_net_return_pct + flat_cost_pct - size_cost_pct
+        )
 
     # per-config padded per-SESSION column (the SINGLE basis for Sharpe/DSR/PBO) + selected trade
     # stats (descriptive only). Session value = sum of that session's selected per-trade nets.
@@ -710,7 +727,10 @@ def run_overfitting_analysis(
             e = key_meta[key]
             if cfg.selects({"engine_votes": list(e.tags)}, e.rank):
                 col[session_idx[key[1]]] += signal_net[key]
-                sel_nets.append(signal_net[key])
+                # descriptive 통계(avg/win_rate)는 평가가능 신호만 — NONE forward를 0.0 '거래'로
+                # 세면 flat 거래 날조(deep-review MINOR). 컬럼 padding(0.0)은 M5 설계 그대로.
+                if key in evaluable_keys:
+                    sel_nets.append(signal_net[key])
                 n_selected += 1
         config_returns[cfg.name] = col
         # Sharpe over the PADDED per-session column (same basis as PBO/DSR).
@@ -986,6 +1006,7 @@ def run_multi_horizon_analysis(
     lower_pct: float = _DEFAULT_LOWER_PCT,
     label: str = "KR_multi_horizon",
     excluded_incomplete_count: int = 0,
+    vparams: VerdictParams | None = None,
 ) -> MultiHorizonReport:
     """Per-config forward edge at EACH horizon + the N·H-deflated global "optimal holding period".
 
@@ -1018,19 +1039,26 @@ def run_multi_horizon_analysis(
     DEFAULT BEHAVIOR UNCHANGED: this is a SIBLING of ``run_overfitting_analysis`` — single-horizon
     callers are untouched. ``run_overfitting_analysis`` with ``forward_days = h`` and this function's
     horizon-``h`` column produce the SAME per-config Sharpe (same matrix, same labeling). Raises via
-    ``_validate_horizons`` on a malformed/empty horizon set.
+    ``validate_horizons`` on a malformed/empty horizon set.
     """
-    from common.quant.multi_horizon import _validate_horizons  # local: validation primitive reuse
-
-    hs = _validate_horizons(horizons)
+    hs = validate_horizons(horizons)
     barriers_template = Barriers(upper_pct=upper_pct, lower_pct=lower_pct, max_bars=max(hs))
 
     # Same row/selection basis as run_overfitting_analysis (time-ordered (entry_date, symbol) rows).
     key_meta: dict[tuple[str, str], CandidateEntry] = {}
+    dup_dropped = 0
     for e in entries:
         key = (e.symbol, e.entry_date)
-        if key in paths and key not in key_meta:
-            key_meta[key] = e
+        if key in paths:
+            if key in key_meta:
+                dup_dropped += 1  # 같은 (symbol, entry_date) 중복행 — first-wins(나중 행 rank/tags 드랍)
+            else:
+                key_meta[key] = e
+    if dup_dropped:
+        log.warning(
+            "duplicate (symbol, entry_date) rows dropped first-wins: %d — 같은 날 후보파일을 "
+            "중복 전달했는지 확인(나중 파일의 rank/tags는 측정에 안 들어감)", dup_dropped,
+        )
     row_keys = sorted(key_meta, key=lambda k: (k[1], k[0]))  # (entry_date, symbol)
     sessions = sorted({k[1] for k in row_keys})  # distinct entry sessions = the PERIODS (M5)
     session_idx = {d: i for i, d in enumerate(sessions)}
@@ -1040,21 +1068,25 @@ def run_multi_horizon_analysis(
     # signal_net_h[key][h] = the net % at horizon h (0.0 if that horizon is non-evaluable = flat).
     # Net is RE-BASED from flat to the size-aware per-name cost (M7), same as the single-horizon
     # runner: net = gross - cost is linear, so net_size = net_flat + flat - size_aware, exactly.
-    vparams = VerdictParams()
+    vparams = vparams or VerdictParams()
     flat_cost_pct = DEFAULT_KR_COST.round_trip_pct()
     cost_flat_fallback_count = 0
     signal_net_h: dict[tuple[str, str], dict[int, float]] = {}
+    evaluable_h: dict[tuple[str, str], dict[int, bool]] = {}
     for key in row_keys:
         nets = net_by_horizon(paths[key], barriers_template, hs, DEFAULT_KR_COST)
         turnover = paths[key].turnover_krw
         if turnover is None or not (math.isfinite(turnover) and turnover > 0):
             cost_flat_fallback_count += 1  # M7 동형 표면화(단일-호라이즌 runner와 같은 조건)
         size_cost_pct = vparams.round_trip_for(turnover)
+        # -100 클램프 = 단일-호라이즌과 동형(롱 손실 하한; dust-turnover 비용 폭발의 불가능
+        # 수익률 차단 — 비용은 보수 방향이라 클램프만).
         signal_net_h[key] = {
-            h: (nets[h].net_return_pct + flat_cost_pct - size_cost_pct)
+            h: max(-100.0, nets[h].net_return_pct + flat_cost_pct - size_cost_pct)
             if nets[h].evaluable else 0.0
             for h in hs
         }
+        evaluable_h[key] = {h: nets[h].evaluable for h in hs}
 
     # Build per-horizon padded per-SESSION columns + per-config stats (the NxH grid). Session
     # value = sum of that session's selected per-trade nets (per-day portfolio P&L; M5 — rows
@@ -1072,7 +1104,8 @@ def run_multi_horizon_analysis(
                 e = key_meta[key]
                 if cfg.selects({"engine_votes": list(e.tags)}, e.rank):
                     col[session_idx[key[1]]] += signal_net_h[key][h]
-                    sel_nets.append(signal_net_h[key][h])
+                    if evaluable_h[key][h]:  # NONE forward는 descriptive에서 제외(단일과 동형)
+                        sel_nets.append(signal_net_h[key][h])
                     n_selected += 1
             col_by[h][cfg.name] = col
             sharpe = sample_sharpe(col)
@@ -1272,6 +1305,10 @@ def main(argv: list[str] | None = None) -> int:
     # When --horizons is set, fetch the forward path ONCE to the MAX horizon so every horizon's bars
     # are available for truncation (no per-horizon re-fetch). Never BELOW forward_days — a smaller
     # max(horizons) must not silently shrink the single-horizon report's window (deep-review MINOR).
+    if args.horizons:
+        # 비싼 KRX fetch/단일-호라이즌 분석 후에야 multi 분석 안에서 raise되면 리포트까지 잃는다
+        # (deep-review MINOR) — 입력 검증은 작업 전에.
+        validate_horizons(args.horizons)
     fetch_days = (
         max(max(args.horizons), args.forward_days) if args.horizons else args.forward_days
     )

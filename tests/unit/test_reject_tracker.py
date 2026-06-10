@@ -526,7 +526,8 @@ def test_round_trip_for_none_returns_conservative_floor_not_optimistic_flat():
 def test_round_trip_for_tiered_spread_charges_thin_names_more():
     # A6a: 같은 participation이라도 얇은 tier일수록 넓은 대표 스프레드 → 비용↑(LIMIT leg에선 스프레드가
     # size 신호의 유일 축이라 핵심). tier 없는(=항상 base 10bps) 대조군 대비 얇은 종목이 더 비싸야.
-    base = VerdictParams(spread_tiers_bps=())             # tier 없음 → 항상 base spread
+    # 빈 tier는 이제 fail-loud(A6a 보호 silent off 금지) — '항상 base'는 하한 0인 tier 1개로 표현
+    base = VerdictParams(spread_tiers_bps=((1.0, 10.0),))  # upper 1원 미만만 tier → 사실상 항상 base
     tiered = VerdictParams()                              # 기본 tiers (얇으면 40bps)
     thin_turnover = 1_000_000_000                         # 10억 (<50억 tier → 40bps)
     assert tiered.round_trip_for(thin_turnover) > base.round_trip_for(thin_turnover)

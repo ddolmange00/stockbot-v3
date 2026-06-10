@@ -38,11 +38,12 @@ from common.quant.cost_model import DEFAULT_KR_COST, KrCostModel
 from common.quant.triple_barrier import Barriers
 
 
-def _validate_horizons(horizons: Sequence[int]) -> tuple[int, ...]:
+def validate_horizons(horizons: Sequence[int]) -> tuple[int, ...]:
     """Validated, de-duplicated, ascending horizons (each an int >= 1). Raise on malformed input.
 
     Sorting + dedup makes the result deterministic regardless of caller order and guarantees the
     truncation ``path.highs[:h]`` is well-defined (h >= 1). An empty horizon set is a caller bug.
+    Public (deep-review 2026-06-10): runner main이 비싼 fetch 전에 입력 검증에 재사용.
     """
     if not horizons:
         raise ValueError("horizons must be a non-empty sequence")
@@ -52,6 +53,9 @@ def _validate_horizons(horizons: Sequence[int]) -> tuple[int, ...]:
             raise ValueError(f"each horizon must be an int >= 1, got {h!r}")
         out.append(h)
     return tuple(sorted(set(out)))
+
+
+_validate_horizons = validate_horizons  # back-compat alias
 
 
 def _truncate(path: SignalPath, h: int) -> SignalPath:
@@ -113,7 +117,7 @@ def label_signal_multi_horizon(
     a single ``Barriers`` (its ``max_bars`` re-capped to each ``h``) or a ``Mapping[int, Barriers]``
     giving an explicit barrier per horizon (every requested horizon must be present).
     """
-    hs = _validate_horizons(horizons)
+    hs = validate_horizons(horizons)
     return {
         h: label_signal(_truncate(path, h), _barriers_for_horizon(barriers, h), cost)
         for h in hs
