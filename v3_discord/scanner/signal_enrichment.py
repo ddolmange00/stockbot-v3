@@ -105,6 +105,7 @@ TAG_SUE_PREMIUM = "SUE_EARNINGS_PREMIUM"          # SUE 어닝 서프라이즈 p
 TAG_SUE_DRIFT = "SUE_EARNINGS_DRIFT_DOWN"         # SUE 어닝 drift down
 TAG_DISCLOSURE_BLOCK_RISK = "DISCLOSURE_BLOCK_RISK"   # DART 차단등급 부정공시(상폐/횡령/감사거절/부도/거래정지)
 TAG_DISCLOSURE_WARN_RISK = "DISCLOSURE_WARN_RISK"     # DART 경고등급 부정공시(감자/유상증자)
+TAG_DISCLOSURE_CLEAR = "DISCLOSURE_CLEAR"   # DART 평가됨 + 부정공시 없음(평가-깨끗 provenance, 미평가와 구분)
 TAG_OBI_BID_HEAVY = "OBI_BID_HEAVY"   # 호가 큐 임밸런스 매수 우위(bid-heavy, OBI ≥ +threshold)
 TAG_OBI_ASK_HEAVY = "OBI_ASK_HEAVY"   # 호가 큐 임밸런스 매도 우위(ask-heavy, OBI ≤ -threshold)
 TAG_CREDIT_BALANCE_DROP = "CREDIT_BALANCE_DROP"   # 신용잔고 급감(forced-deleveraging 압력 해소, contrarian)
@@ -458,15 +459,19 @@ def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote |
     DISCLOSURE_WARN_RISK. **현재는 soft 태그**(family_scores 비움 = 랭킹·activation 무영향): dart_disclosure가
     설계상 hard-filter 후보(거래불가 객관사실)이나, V3 측정-후-가중 규율상 scanner 단계 하드게이트는 forward
     edge 측정 후 결정한다(거래정지/관리종목 자체는 KIS status hard 필터[R1: kis_stock_status_provider→STOCK_STATUS 게이트]가 scout 통과분서 별도 제외 = 측정불요 거래불가).
-    트레이더/진입층이 이 태그를 소비해 차단 가능. 판정 없음/중립(부정공시 0) → None(omit, honest)."""
+    부정공시 0(평가됨+깨끗) → DISCLOSURE_CLEAR(provenance). 미평가(assessment None) → None(omit).
+    트레이더/진입층은 BLOCK 태그 존재만 소비(차단) — CLEAR는 측정 cohort용 신규 태그(BLOCK 로직 무영향)."""
     if assessment is None:
-        return None
+        return None   # 미평가/데이터 부재 → omit(평가-깨끗과 구분, deep-review 2026-06-11 MAJOR)
     if assessment.block_entry:
         tag = TAG_DISCLOSURE_BLOCK_RISK
     elif assessment.worst is not None and assessment.worst.warn:
         tag = TAG_DISCLOSURE_WARN_RISK
     else:
-        return None   # 부정공시 없음/중립 → omit
+        # 평가됨 + 부정공시 없음 = DISCLOSURE_CLEAR(provenance). 종전 omit은 미평가(provider 미배선/
+        # DART 키 부재)와 구분 불가 → 우량 cohort가 'BLOCK 부재=깨끗'으로 오염(차단공시 종목 오분류).
+        # CLEAR로 '평가됨'을 명시해 S7a cohort가 미평가를 우량서 배제(measure-first 무결성).
+        tag = TAG_DISCLOSURE_CLEAR
     return SpecialistVote(
         engine_name="dart_disclosure",
         family_scores={},

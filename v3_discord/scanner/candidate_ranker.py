@@ -21,6 +21,7 @@ from v3_discord.scanner.activation_policy import merge_activation_conditions
 from v3_discord.scanner.family_score_aggregator import aggregate
 from v3_discord.scanner.level_confluence import compute_level_confluence
 from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
+from v3_discord.scanner.quality_reversal_cohort import compute_quality_reversal_cohort
 
 log = get_logger(__name__)
 
@@ -129,6 +130,13 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     zone = confl.nearest_support_zone
     if zone is not None and zone.count >= 2:
         votes.append(f"LEVEL_CONFLUENCE_{zone.count}")
+
+    # S7a: VALUE_PULLBACK 3층 측정 cohort 태그(measure-first·trade-inert, family 무접촉). 우량
+    # (FUND_QUALITY_STRONG∧¬DISCLOSURE_BLOCK_RISK)x반전(S4 REVERSAL_CANDLE_CONFIRMED) 조합으로
+    # VALUE_PULLBACK_COHORT/QUALITY_DIP_ONLY/REVERSAL_ONLY 분류 → "우량이 반전에 edge 더하는가"를
+    # cohort 비교 측정(설계 §4.4). 이미 모인 vote 조합이라 비용 0, 진입 토큰은 S7b(게이트).
+    votes.extend(compute_quality_reversal_cohort(votes))
+
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(universal spread_ok/
     # kospi_trend_ok + candidate_type/playbook별). 패턴 미검출 candidate도 candidate_type에 맞는

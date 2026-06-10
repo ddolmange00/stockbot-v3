@@ -22,6 +22,11 @@ from dataclasses import dataclass
 from common.indicators.daily_indicators import avg_volume
 from v3_discord.scanner.specialists._util import DailyBarLike, bars_finite_valid
 
+# engine_vote 태그 문자열 단일 출처(adapters·cohort 컴포지트가 공유 — drift 방지, 원칙 A).
+TAG_REVERSAL_CONFIRMED = "REVERSAL_CANDLE_CONFIRMED"
+TAG_NO_REVERSAL = "NO_REVERSAL_CANDLE"
+TAG_CAPITULATION_VOLUME = "CAPITULATION_VOLUME"
+
 
 @dataclass(frozen=True)
 class ReversalSignalParams:

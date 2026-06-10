@@ -290,3 +290,39 @@ def test_confluence_tag_excludes_above_price_clusters():
     b = _level_vote("e2", {"prior_low": 110.5}, ["SWING_PULLBACK_BUY"])
     [r] = rank([_scored("X", 70.0, [a, b])])
     assert not any(v.startswith("LEVEL_CONFLUENCE") for v in r.engine_votes)
+
+
+
+# --------------------------------------------------------------------------- #
+# S7a — VALUE_PULLBACK 3층 측정 cohort(measure-first, trade-inert)
+# --------------------------------------------------------------------------- #
+
+def _cohort_vote(names: list[str]) -> SpecialistVote:
+    return SpecialistVote(engine_name="x", family_scores={}, votes=names, key_levels={},
+                          activation_conditions=[], risk_flags=[], allowed_playbooks=[])
+
+
+def test_value_pullback_cohort_tag_quality_and_reversal():
+    # 우량(STRONG+disclosure 평가됨[CLEAR]) + 반전 → VALUE_PULLBACK_COHORT
+    v = _cohort_vote(["FUND_QUALITY_STRONG", "DISCLOSURE_CLEAR", "REVERSAL_CANDLE_CONFIRMED"])
+    [r] = rank([_scored("X", 70.0, [v])])
+    assert "VALUE_PULLBACK_COHORT" in r.engine_votes
+    # trade-inert
+    assert r.context_score == 70.0
+    assert all(s == 0.0 for s in r.engine_family_scores.values())
+
+
+def test_reversal_only_cohort_when_not_quality():
+    # 평가됨+비우량(WEAK) + 반전 → REVERSAL_ONLY(control)
+    v = _cohort_vote(["FUND_QUALITY_WEAK", "REVERSAL_CANDLE_CONFIRMED"])
+    [r] = rank([_scored("X", 70.0, [v])])
+    assert "REVERSAL_ONLY" in r.engine_votes
+    assert "VALUE_PULLBACK_COHORT" not in r.engine_votes
+
+
+def test_no_cohort_when_disclosure_unwired():
+    # ★MAJOR fix: disclosure 미평가(STRONG+반전이나 CLEAR/WARN/BLOCK 없음) → cohort 보류(누수 차단)
+    v = _cohort_vote(["FUND_QUALITY_STRONG", "REVERSAL_CANDLE_CONFIRMED"])
+    [r] = rank([_scored("X", 70.0, [v])])
+    assert not any(t in r.engine_votes for t in
+                   ("VALUE_PULLBACK_COHORT", "QUALITY_DIP_ONLY", "REVERSAL_ONLY"))

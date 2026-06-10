@@ -4,6 +4,7 @@ from __future__ import annotations
 from v3_discord.scanner.dart_disclosure import DisclosureRecord, assess_recent_disclosures
 from v3_discord.scanner.signal_enrichment import (
     TAG_DISCLOSURE_BLOCK_RISK,
+    TAG_DISCLOSURE_CLEAR,
     TAG_DISCLOSURE_WARN_RISK,
     disclosure_vote,
     enrich_disclosure,
@@ -29,18 +30,20 @@ def test_warn_disclosure_emits_warn_tag():
     assert v.votes == [TAG_DISCLOSURE_WARN_RISK]
 
 
-def test_neutral_or_positive_disclosure_is_none():
-    assert disclosure_vote(_assess("단일판매ㆍ공급계약체결")) is None   # 호재
-    assert disclosure_vote(_assess("정기주주총회결과")) is None          # 무매칭 neutral
+def test_neutral_or_positive_disclosure_is_clear():
+    # deep-review 2026-06-11: 평가됨+부정공시 없음 → DISCLOSURE_CLEAR(provenance), None(미평가) 아님
+    assert disclosure_vote(_assess("단일판매ㆍ공급계약체결")).votes == [TAG_DISCLOSURE_CLEAR]
+    assert disclosure_vote(_assess("정기주주총회결과")).votes == [TAG_DISCLOSURE_CLEAR]
 
 
 def test_none_assessment_is_none():
+    # assessment None(미평가/데이터 부재) → None(omit) — 평가됨+깨끗(CLEAR)과 구분
     assert disclosure_vote(None) is None
 
 
-def test_reversed_disclosure_not_tagged():
-    # "거래정지 해제"(호재)는 dart_disclosure가 중화 → 부정 태그 없음
-    assert disclosure_vote(_assess("매매거래정지 해제 안내")) is None
+def test_reversed_disclosure_is_clear():
+    # "거래정지 해제"(호재)는 중화 → 부정 태그 없음 = 평가됨+깨끗 → CLEAR
+    assert disclosure_vote(_assess("매매거래정지 해제 안내")).votes == [TAG_DISCLOSURE_CLEAR]
 
 
 class _FakeDisclosureProvider:

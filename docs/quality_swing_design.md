@@ -86,7 +86,7 @@ forward edge가 측정된 적 없는 가설**이다. measure-first(원칙 G): �
 | confluence 지지선 | 단일 레벨들(key_levels) | S3(신규 클러스터링) |
 | falling-knife 판별 | oversold 아키타입에만 | S4(rising-trend 경로 신규) |
 | 우량 마스터 명단 | scout 통과분만·in-memory | S5(신규 월배치+디스크) |
-| 섹터 자금흐름 컴포지트 | 개별 신호 분산 | S6(신규 합성 태그) |
+| 섹터 자금흐름 컴포지트 | 개별 신호 분산 | S6 ⏸보류(supply/broker 라이브 provider 미배선=probe-gated → 라이브 0 샘플, deep-review MAJOR) |
 | anti-martingale 분할진입 | 단일 진입만(grep 0) | L3(신규, 최후순위) |
 | opt-out(하락장 진입) | **미구현(BL-1 MAJOR)** | L0(첫 order-path 게이트) |
 | 워치리스트→트레이더 연결 | 의도적 차단(scanner-private) | L2(producer-side 투영) |
@@ -103,8 +103,9 @@ forward edge가 측정된 적 없는 가설**이다. measure-first(원칙 G): �
 | **S3** ✅구현 | `level_confluence.py` 클러스터링 + ranker `LEVEL_CONFLUENCE_N` 태그 | scanner 신규·candidate_ranker | ✅ | none |
 | **S4** ✅구현 | falling-knife 반전확정 always-tag(`REVERSAL_CANDLE_CONFIRMED`/`NO_REVERSAL_CANDLE`/`CAPITULATION_VOLUME`) | specialists/reversal_confirmation.py·adapters·router·runner | ✅ | none |
 | **S5** | 우량 마스터 월배치+디스크 캐시 | kis_fundamentals.py·신규 배치 | ✅ | **KIS 한도 probe** |
-| **S6** | `fund_flow_composite.py` 섹터 자금흐름 태그 | scanner 신규 | ✅ | none |
-| **S7** | VALUE_PULLBACK VP1-VP3 흡수(하락 regime 칸) | value_pullback_design.md §6 | ✅ | none |
+| **S6** ⏸보류 | 섹터 자금흐름 태그(`SECTOR_ROTATION_INFLOW`=sector_rs∧supply∧broker) | scanner | ✅ | **supply/broker 라이브 provider 배선(probe-gated)** |
+| **S7a** ✅구현 | VALUE_PULLBACK 3층 cohort(`VALUE_PULLBACK_COHORT`/`QUALITY_DIP_ONLY`/`REVERSAL_ONLY`, 우량×반전·자유문자열·스키마 무변경) | quality_reversal_cohort.py·candidate_ranker | ✅ | none |
+| **S7b** [GATED] | VALUE_PULLBACK candidate_type/playbook 토큰 등재 + opt-out + adapter emit | candidate_schema·activation_policy·adapters | ❌ | 결정 E/B + 측정 통과 |
 | **M1** | forward 측정 cohort 5종(family={}) | thesis_cohort.py·tag_verdict.py 재사용 | ✅ | none |
 | **L0** | opt-out 메커니즘(SUBTRACTIVE 패스 + corroboration 재주입 차단) | activation_policy.py·defaults.py | ❌ | **측정 통과 + attended** |
 | **L0b** | 측정코호트 오염 방화벽(loader _classify scan_profile 거부) | candidate_loader/loader.py | ❌ | order-path |

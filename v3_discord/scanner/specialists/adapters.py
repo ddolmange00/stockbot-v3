@@ -32,7 +32,12 @@ from v3_discord.scanner.specialists.momentum import (
 )
 from v3_discord.scanner.specialists.oversold import detect_oversold_reversal
 from v3_discord.scanner.specialists.pullback import detect_52w_high_pullback
-from v3_discord.scanner.specialists.reversal_confirmation import compute_reversal_signal
+from v3_discord.scanner.specialists.reversal_confirmation import (
+    TAG_CAPITULATION_VOLUME,
+    TAG_NO_REVERSAL,
+    TAG_REVERSAL_CONFIRMED,
+    compute_reversal_signal,
+)
 from v3_discord.scanner.specialists.squeeze import (
     detect_bb_squeeze,
     detect_ttm_squeeze,
@@ -108,9 +113,9 @@ def reversal_confirmation_engine(classified: ClassifiedCandidate) -> SpecialistV
     result = compute_reversal_signal(hist)
     if result is None:
         return _not_evaluated("reversal_confirmation_engine", "REVERSAL", "UNUSABLE_DAILY_HISTORY")
-    votes = ["REVERSAL_CANDLE_CONFIRMED" if result.is_reversal_candle else "NO_REVERSAL_CANDLE"]
+    votes = [TAG_REVERSAL_CONFIRMED if result.is_reversal_candle else TAG_NO_REVERSAL]
     if result.has_capitulation:
-        votes.append("CAPITULATION_VOLUME")
+        votes.append(TAG_CAPITULATION_VOLUME)
     return SpecialistVote(
         engine_name="reversal_confirmation_engine",
         family_scores={},
