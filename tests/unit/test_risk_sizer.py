@@ -198,3 +198,18 @@ def test_tier_boundaries_validation():
         TierBoundaries(floors_krw=(("mega", float("nan")),))       # non-finite
     with pytest.raises(ValueError):
         TierBoundaries(floors_krw=(("mega", -5.0),))               # non-positive
+
+
+def test_classify_tier_bool_is_unknown():
+    # bool은 int 서브클래스 — True가 'micro'로 라벨 날조되면 안 된다(파서와 동일 거부).
+    assert classify_market_cap_tier(True) == "unknown"
+    assert classify_market_cap_tier(False) == "unknown"
+
+
+def test_sizing_params_rejects_invalid_fallback():
+    # atr_mult_fallback<=0이면 _atr_mult 가드가 자기 자신으로 폴백 → size_long mid-tick
+    # ZeroDivisionError. 생성 시점 fail-loud(부팅에서 잡힘).
+    with pytest.raises(ValueError):
+        SizingParams(atr_mult_fallback=0.0)
+    with pytest.raises(ValueError):
+        SizingParams(atr_mult_fallback=float("nan"))

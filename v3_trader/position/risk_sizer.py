@@ -85,13 +85,14 @@ def classify_market_cap_tier(
     None / non-finite / <=0 -> "unknown" -- NOT a fabricated "large" (audit 2026-06-10 M4:
     every entry was sized as "large" = 1.2xATR, under-stopping small caps ~2x).  "unknown"
     rides each consumer's documented conservative fallback: sizer atr_mult_fallback=2.0
-    (wider stop, fewer shares), activation spread_reject_bps_fallback=30 / vwap cap 25.
+    (wider stop, fewer shares), activation spread_reject_bps_fallback=25 / vwap cap 22
+    (= the STRICTEST rows — an unknown cap must never ride a gate looser than any real tier).
     """
     if market_cap_krw is None or not (
-        isinstance(market_cap_krw, (int, float)) and math.isfinite(market_cap_krw)
-        and market_cap_krw > 0
+        isinstance(market_cap_krw, (int, float)) and not isinstance(market_cap_krw, bool)
+        and math.isfinite(market_cap_krw) and market_cap_krw > 0
     ):
-        return "unknown"
+        return "unknown"  # bool 포함 — True는 int 서브클래스라 가드를 새면 'micro' 라벨 날조
     b = boundaries or TierBoundaries()
     for name, floor in b.floors_krw:
         if market_cap_krw >= floor:
@@ -110,6 +111,14 @@ class SizingParams:
         default_factory=lambda: dict(_V2_ATR_SL_MULT_BY_TIER)
     )
     atr_mult_fallback: float = 2.0    # unknown tier -> V2 default sl_atr_mult (buy_handler.py:72)
+
+    def __post_init__(self) -> None:
+        # deep-review 2026-06-10: _atr_mult's invalid-multiple guard falls back to THIS value —
+        # a non-positive fallback would pass the guard and crash size_long mid-tick
+        # (ZeroDivisionError). Validate at construction (fail-loud at boot, not in the order tick).
+        if not (isinstance(self.atr_mult_fallback, (int, float))
+                and math.isfinite(self.atr_mult_fallback) and self.atr_mult_fallback > 0):
+            raise ValueError(f"atr_mult_fallback must be positive finite, got {self.atr_mult_fallback!r}")
 
 
 @dataclass(frozen=True)

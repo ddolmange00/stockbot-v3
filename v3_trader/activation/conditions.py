@@ -67,14 +67,16 @@ class ActivationParams:
     spread_reject_bps_by_tier: dict[str, float] = field(
         default_factory=lambda: {"mega": 25.0, "large": 30.0, "mid": 40.0, "small": 50.0, "micro": 50.0}
     )
-    spread_reject_bps_fallback: float = 30.0
+    # Unknown-tier fallback = the STRICTEST row (deep-review 2026-06-10: a fallback looser
+    # than any real tier would make "unknown rides a conservative fallback" false).
+    spread_reject_bps_fallback: float = 25.0
 
     # vwap_control -- price must be above VWAP and not over-extended beyond a tier cap (%).
     # [V2검증 scoring_model.py:221-224]: large 30 / mid 25 / small 22.
     vwap_overext_cap_pct_by_tier: dict[str, float] = field(
         default_factory=lambda: {"mega": 30.0, "large": 30.0, "mid": 25.0, "small": 22.0, "micro": 22.0}
     )
-    vwap_overext_cap_pct_fallback: float = 25.0
+    vwap_overext_cap_pct_fallback: float = 22.0  # strictest row (= small/micro), same rationale
 
     # sector_alignment -- sector score on a 0..10 scale [V2검증 style_signals.py:1007,1102].
     # Gate is binary: PASS at/above the strong bar.  Mid-range (3..6) is not strong enough -> FAIL

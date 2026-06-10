@@ -209,6 +209,7 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
         market_cap_krw=(
             bar.market_cap_krw
             if isinstance(bar.market_cap_krw, (int, float))
+            and not isinstance(bar.market_cap_krw, bool)  # bool⊂int — 파서는 거부(파일 전체 abort 방지)
             and math.isfinite(bar.market_cap_krw) and bar.market_cap_krw > 0
             else None
         ),

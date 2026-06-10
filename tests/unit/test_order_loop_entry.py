@@ -68,12 +68,12 @@ class _StubIndicators:
         return self._atr
 
 
-def _price_body(price: float) -> dict:
+def _price_body(price: float, vwap: float | None = None) -> dict:
     return {
         "rt_cd": "0",
         "output": {
             "stck_prpr": str(int(price)),
-            "wghn_avrg_stck_prc": str(int(price)),
+            "wghn_avrg_stck_prc": str(int(vwap if vwap is not None else price)),
             "stck_hgpr": str(int(price + 1000)),
             "stck_lwpr": str(int(price - 1000)),
             "acml_vol": "1000000",
@@ -105,7 +105,7 @@ def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
     )
 
 
-def _router(*, holdings_box, price=None, order_response=None) -> httpx.MockTransport:
+def _router(*, holdings_box, price=None, order_response=None, vwap=None) -> httpx.MockTransport:
     """holdings_box is a mutable {"rows": [...]} so a simulated fill can appear on the NEXT
     balance poll (deferred-fill). order_response overrides the order-cash body (default ack)."""
 
@@ -120,7 +120,7 @@ def _router(*, holdings_box, price=None, order_response=None) -> httpx.MockTrans
         if "inquire-price" in path:
             if price is None:
                 return httpx.Response(200, json={"rt_cd": "0", "output": {}})
-            return httpx.Response(200, json=_price_body(price))
+            return httpx.Response(200, json=_price_body(price, vwap))
         if "inquire-asking-price" in path:
             if price is None:
                 return httpx.Response(200, json={"rt_cd": "0", "output1": {}})
@@ -136,10 +136,11 @@ def _router(*, holdings_box, price=None, order_response=None) -> httpx.MockTrans
     return httpx.MockTransport(handler)
 
 
-def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_response=None):
+def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_response=None,
+        vwap=None):
     box = holdings_box if holdings_box is not None else {"rows": []}
     http = httpx.Client(
-        transport=_router(holdings_box=box, price=price, order_response=order_response)
+        transport=_router(holdings_box=box, price=price, order_response=order_response, vwap=vwap)
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators())
@@ -415,9 +416,9 @@ def test_pullback_limit_submits_resting_limit_buy(tmp_path):
 def test_pullback_limit_sizes_stop_on_limit_not_snapshot(tmp_path):
     """CRITICAL-1: the stop is sized on the LIMIT (72000), not the live price (72360). With a small
     atr the snapshot-based stop (72360 - k*atr) would sit ABOVE the 72000 fill (naked); sizing on the
-    limit keeps it below. tier "large" atr_mult=1.2, atr=100 -> stop distance 120: snapshot stop
-    72240 (>72000, naked) vs limit stop 71880 (<72000, safe), so `< 72000` FAILS under the old
-    snapshot-sizing and PASSES under the fix (a discriminating regression guard)."""
+    limit keeps it below. M4 이후 cap 없는 픽스처 후보의 tier="unknown" atr_mult=2.0, atr=100 ->
+    stop distance 200: snapshot stop 72160 (>72000, naked) vs limit stop 71800 (<72000, safe), so
+    `< 72000` FAILS under the old snapshot-sizing and PASSES under the fix (still discriminating)."""
     runtime, rt, _ = _rt(tmp_path, price=72360.0, indicators=_StubIndicators(rvol=2.0, atr=100.0))
     ledger = LoopLedger()
     order_tick(runtime, rt, {}, candidates=[_pullback_candidate(support=72000.0)],
@@ -735,3 +736,49 @@ def test_missing_market_cap_falls_back_to_unknown_tier(tmp_path):
     )
     assert report.submissions[TARGET].submitted is True
     assert ledger.open_buys[TARGET].stop_loss == 72600.0 - 2.0 * 1000.0
+
+
+def test_tier_drives_activation_gate_not_just_sizer(tmp_path):
+    """deep-review 2026-06-10 MAJOR(activation-tier-wiring-unpinned): mutation 실증 — order_loop의
+    ActivationContext에서 tier=tier를 지워도(기본값 "large" 회귀) 전 스위트가 통과했었다. 이 테스트가
+    그 배선을 고정한다: 같은 +24% VWAP 과확장이 micro(cap 22%)에선 차단, large(cap 30%)에선 통과."""
+    # price 72600, vwap 58548 -> 과확장 = (72600-58548)/58548 = +24.0% (22 < 24 < 30)
+    base = _candidate()
+    overext = replace(base, activation_required=("rvol_confirm", "vwap_control"))
+
+    micro = replace(overext, market_cap_krw=200_000_000_000.0)   # 2000억 -> micro, cap 22% -> FAIL
+    runtime, rt, _ = _rt(tmp_path / "micro", price=72600.0, vwap=58548.0)
+    rep = order_tick(runtime, rt, {}, candidates=[micro], account_equity=_EQUITY, now=_FRI_MIDDAY)
+    ev = rep.entry_evals[TARGET]
+    assert ev.activated is False
+    assert "vwap_control" in ev.unmet
+    assert TARGET not in rep.submissions          # 과확장 micro에 BUY 미제출
+
+    large = replace(overext, market_cap_krw=50_000_000_000_000.0)  # 50조 -> large, cap 30% -> PASS
+    runtime2, rt2, _ = _rt(tmp_path / "large", price=72600.0, vwap=58548.0)
+    rep2 = order_tick(runtime2, rt2, {}, candidates=[large], account_equity=_EQUITY, now=_FRI_MIDDAY)
+    assert rep2.entry_evals[TARGET].activated is True
+    assert rep2.submissions[TARGET].submitted is True
+
+
+def test_kill_switch_alerts_on_resting_buy(tmp_path):
+    """deep-review 2026-06-10 MAJOR(kill-switch-resting-limit-fill-through): kill switch는 신규
+    제출만 막고 이미 브로커에 resting 중인 LIMIT BUY는 체결될 수 있다(레드버튼 후 신규 노출).
+    자동취소는 L3(probe-gated) — 그때까지 CRITICAL alert로 표면화(transition-dedup)."""
+    runtime, rt, _ = _rt(tmp_path, price=72360.0)
+    ledger = LoopLedger()
+    # tick 1: kill OFF -> resting LIMIT BUY 제출(ACKNOWLEDGED, paper에선 balance 반영 전까지 잔존)
+    rep1 = order_tick(runtime, rt, {}, candidates=[_pullback_candidate()],
+                      account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger)
+    assert rep1.submissions[TARGET].submitted is True
+    alerts: list[str] = []
+    # tick 2: kill ON + BUY가 아직 non-terminal -> CRITICAL alert 1회
+    order_tick(runtime, rt, {}, candidates=[], kill_switch_active=True,
+               account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger, alert=alerts.append)
+    kill_alerts = [a for a in alerts if "KILL SWITCH active but" in a]
+    assert len(kill_alerts) == 1
+    assert TARGET in kill_alerts[0]
+    # tick 3: 같은 episode -> dedup(재알림 없음)
+    order_tick(runtime, rt, {}, candidates=[], kill_switch_active=True,
+               account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger, alert=alerts.append)
+    assert len([a for a in alerts if "KILL SWITCH active but" in a]) == 1

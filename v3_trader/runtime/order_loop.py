@@ -512,6 +512,12 @@ class LoopLedger:
     # (transition only; in-memory라 재시작 후 재breach면 재알림 — daily_loss_alerted와 동일 정책).
     peak_equity_krw: float = 0.0
     cumulative_dd_alerted: bool = False
+    # Kill switch vs RESTING LIMIT BUY (deep-review 2026-06-10 MAJOR): the kill switch blocks NEW
+    # submissions but cannot un-rest an already-ACKNOWLEDGED L1/L2 pullback LIMIT — it can FILL and
+    # acquire NEW exposure AFTER the red button. Auto-cancel needs the L3 cancel path (probe-gated:
+    # paper working-order visibility / partial-fill-on-cancel race), so until L3 the loop SURFACES
+    # the condition loudly (transition-dedup; re-arms when the kill switch releases).
+    kill_resting_buy_alerted: bool = False
     protect_unknown_ticks: dict[str, int] = field(default_factory=dict)  # consecutive UNKNOWN-protective-SELL ticks (Fix E)
     # C3 S6b — partial-entry build+grow. A BUY that PARTIALLY fills builds a Position on its first
     # filled share (synthetic stop armed immediately) and GROWS as later partials land on the SAME
@@ -1733,9 +1739,11 @@ def _evaluate_and_submit_entry(
 
     The order-loop's entry evaluation — equivalent to observe's ``_dry_run_entry`` EXCEPT
     raw_rvol comes from the live :class:`IndicatorFeed` (not observe's 0.0 constant), so a real
-    feed actually drives ``would_trigger``. The decision path that follows is IDENTICAL to the
-    paper orchestrator's (activation -> watcher -> sizing -> risk -> decide); only the fill
-    differs — a paper broker fills instantly, here we submit to KIS and the fill lands later via
+    feed actually drives ``would_trigger``. The decision path that follows mirrors the
+    paper orchestrator's (activation -> watcher -> sizing -> risk -> decide) — same stages, same
+    per-candidate tier derivation; the live loop additionally forks PULLBACK_LIMIT sizing on the
+    LIMIT price and submits a resting LIMIT (the paper orchestrator sizes on the snapshot) — and
+    the fill differs — a paper broker fills instantly, here we submit to KIS and the fill lands later via
     reconcile (deferred). raw_rvol / atr from the live NullIndicatorFeed are 0, so activation
     never activates and sizing is never sizable -> a None submission -> structural 0 orders until
     the KIS indicator slice.
@@ -2377,6 +2385,30 @@ def order_tick(
             )
     elif not dd_breached:
         ledger.cumulative_dd_alerted = False  # recovered below limit -> a fresh re-breach re-alerts
+
+    # G-0. KILL SWITCH vs RESTING BUYs (deep-review 2026-06-10 MAJOR): the gate below stops NEW
+    #    submissions, but a previously-submitted resting LIMIT BUY (L1/L2 pullback) is ALREADY at
+    #    the broker and can still fill — new exposure after the red button. Auto-cancel is L3
+    #    (probe-gated cancel/confirm path), so surface it as CRITICAL for the operator to cancel
+    #    manually (HTS). Transition-dedup: alerts once per kill activation while such BUYs rest.
+    if kill_switch_active:
+        resting_buys = sorted({
+            rec.symbol for rec in rt.observe.osm.all_orders()
+            if rec.side is Side.BUY and not rec.is_terminal
+        })
+        if resting_buys and not ledger.kill_resting_buy_alerted:
+            ledger.kill_resting_buy_alerted = True
+            if alert is not None:
+                alert(
+                    f"KILL SWITCH active but {len(resting_buys)} non-terminal BUY order(s) are "
+                    f"resting at the broker {resting_buys} — they can STILL FILL (new exposure "
+                    f"after the red button). Cancel them manually (HTS); auto-cancel lands with "
+                    f"the L3 cancel/confirm slice (probe-gated)."
+                )
+        elif not resting_buys:
+            ledger.kill_resting_buy_alerted = False  # all resolved -> re-arm for a future episode
+    else:
+        ledger.kill_resting_buy_alerted = False  # released -> a re-activation re-alerts
 
     # G. ENTRY GATE — kill / blocked-union (incl. naked) / external AND the continuous-session
     #    window. Entry only: exits above are never gated.
