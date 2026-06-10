@@ -589,6 +589,110 @@ def run_measurement_scan_once(
     )
 
 
+def execute_measurement_scan(
+    settings: Settings,
+    *,
+    market: str = "KR",
+    top_n: int = 30,
+    now_iso: str | None = None,
+) -> ScanReport:
+    """라이브 측정-전용 소형주 스캔 1회 (M-INTAKE 라이브 glue) — EOD 1회 cadence.
+
+    ``run_measurement_scan_once``(WATCH_UNIVERSE 낮은 하한·trade-inert·output_dir 누수
+    fail-closed)를 생산과 동일한 build_* 라이브 provider로 조립한다. 주입 신호 = seam 시그니처가
+    정의하는 범위 그대로: daily_history(=KRX provider; tail_reversion/connors/oversold/pullback
+    reversal 디텍터의 입력), status(거래불가 HARD 필터 — 측정도 거래불가는 제외), fundamentals
+    (Piotroski 우량), disclosure(부정공시 block-risk). 미주입이면 소형주 measurement가 가격만
+    남는 degenerate라(M-INTAKE 설계) 신호-조건부 forward edge를 잴 수 없다.
+
+    출력은 전부 측정 전용 dir(거래 dir과 분리 — 트레이더는 shared/candidates만 glob):
+      * 후보: SHARED_MEASUREMENT_CANDIDATES_DIR (기본 shared/measurement_candidates)
+      * reject: SHARED_MEASUREMENT_REJECT_DIR (기본 shared/measurement_reject_records)
+      * thesis: SHARED_MEASUREMENT_THESIS_DIR (기본 shared/measurement_watchlist_thesis)
+    scan_profile="measurement_close" 스탬프 = 측정 코호트 식별자(거래 코호트와 절대 혼합 금지 —
+    reject/tag 측정이 universe basis가 다른 두 코호트를 한 분모로 합치면 오염).
+
+    ⚠️ 비용: WATCH_UNIVERSE(시총 300억/거래 10억)는 거래 universe보다 훨씬 넓어 scout 통과분
+    per-symbol fetch(status 1콜·fundamentals 5콜·disclosure 1콜)가 늘어난다 — EOD 1회 cadence
+    전제(launchd com.stockbot.v3.discord.scan.measurement, 평일 16:10 KST). offline 테스트 불가
+    (라이브 KRX/KIS 조립)라 첫 가동은 attended.
+    """
+    trading_date = market_trading_date(market)
+    now_iso = now_iso or utc_now_iso()
+    run_id = new_run_id()
+
+    output_dir = Path(
+        settings.get("SHARED_MEASUREMENT_CANDIDATES_DIR", "shared/measurement_candidates")
+    )
+    reject_dir = settings.get(
+        "SHARED_MEASUREMENT_REJECT_DIR", "shared/measurement_reject_records"
+    )
+    thesis_store = WatchlistStore(
+        settings.get("SHARED_MEASUREMENT_THESIS_DIR", "shared/measurement_watchlist_thesis")
+    )
+
+    provider = build_live_provider(settings, market)
+    latest_dash = provider.latest_completed_date
+    latest_yyyymmdd = latest_dash.replace("-", "") if latest_dash is not None else None
+
+    status_provider = build_status_provider(settings)
+    fundamentals_provider = build_fundamentals_provider(settings)
+    disclosure_provider = (
+        build_disclosure_provider(settings, as_of_yyyymmdd=latest_yyyymmdd)
+        if latest_yyyymmdd is not None
+        else None
+    )
+
+    report = run_measurement_scan_once(
+        provider,
+        market=market,
+        trading_date=trading_date,
+        now_iso=now_iso,
+        output_dir=output_dir,
+        reject_dir=reject_dir,
+        top_n=top_n,
+        run_id=run_id,
+        scan_profile="measurement_close",
+        expected_bar_date=provider.latest_completed_date,
+        daily_history_provider=provider,
+        status_provider=status_provider,
+        fundamentals_provider=fundamentals_provider,
+        disclosure_provider=disclosure_provider,
+        thesis_store=thesis_store,
+    )
+    # HARD-FILTER honesty back-stop (execute_live_scan과 동형): 전 status 조회 실패 = 필터
+    # silent fail-OPEN(거래정지/관리 종목이 측정 후보에 남음) — 측정 cohort 오염도 loud하게.
+    if status_provider is not None and getattr(
+        status_provider, "had_systemic_failure", False
+    ):
+        log.error(
+            "stock_status_filter_systemic_failure",
+            extra={
+                "run_id": report.run_id,
+                "market": market,
+                "scan_profile": "measurement_close",
+                "status_failures": status_provider.failure_summary,
+                "detail": (
+                    "every stock-status fetch failed/unusable — HARD filter OPEN: 거래불가 "
+                    "종목이 측정 후보/코호트에 남을 수 있음"
+                ),
+            },
+        )
+    log.info(
+        "measurement_scan_done",
+        extra={
+            "run_id": report.run_id,
+            "market": market,
+            "trading_date": trading_date,
+            "candidates": report.candidate_count,
+            "rejects": report.reject_count,
+            "data_quality": report.data_quality,
+            "output_dir": str(output_dir),
+        },
+    )
+    return report
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="v3_discord 장전 스캔 1회 실행")
     parser.add_argument("--env-file", required=True, help="Path to discord.env")
@@ -602,7 +706,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "premarket_daily/close_review/intraday_hot 실행 가능; nxt_pre/nxt_after는 "
         "signal funnel 미배선(slice B) fail-loud, off는 비실행.",
     )
-    parser.add_argument("--top-n", type=int, default=10)
+    parser.add_argument("--top-n", type=int, default=None,
+                        help="기본: 거래 스캔 10 / --measurement 30")
+    parser.add_argument(
+        "--measurement", action="store_true",
+        help="측정-전용 소형주 스캔(M-INTAKE, WATCH_UNIVERSE 낮은 하한·trade-inert). 출력은 "
+        "측정 dir(shared/measurement_*)로만 — 거래 candidates와 구조적 분리(누수 fail-closed). "
+        "--profile은 무시(EOD CLOSE 고정). launchd 평일 16:10 KST 1회.",
+    )
     parser.add_argument("--log-json", action="store_true")
     return parser.parse_args(argv)
 
@@ -1018,6 +1129,15 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(level="INFO", json_output=args.log_json)
     # 외부 시세 응답 대기 hang 방지 — 이 독립 스캔 프로세스 전역에만(봇 프로세스와 분리).
     _install_scan_net_timeout()
+    if args.measurement:
+        # 측정-전용 분기: profile 무시(EOD CLOSE 고정), top_n 기본 30(thesis 채널 > 거래 10).
+        top_n = args.top_n if args.top_n is not None else 30
+        log.info(
+            "scan_runner booting (measurement)",
+            extra={"market": args.market, "top_n": top_n, "net_timeout_s": _SCAN_NET_TIMEOUT_S},
+        )
+        execute_measurement_scan(settings, market=args.market, top_n=top_n)
+        return 0
     profile = ScanProfile(args.profile)
     log.info(
         "scan_runner booting",
@@ -1030,7 +1150,7 @@ def main(argv: list[str] | None = None) -> int:
         settings,
         market=args.market,
         profile=profile,
-        top_n=args.top_n,
+        top_n=args.top_n if args.top_n is not None else 10,
         capture_rejects=True,  # launchd 스케줄 = Track2 reject 데이터 영속
     )
     return 0

@@ -31,16 +31,17 @@
 적대검증의 가치 = **독립성**(내 맹점 잡기). 두 종류 — **맥락 독립**(deep-review = 다른 컨텍스트의 Claude 렌즈,
 저자 추론에 안 물듦) + **모델 독립**(다른 모델계열 = 다른 맹점). *가용한 가장 센 독립검증*을 쓰되, V3는
 **Codex에 의존하지 않고도 견고**해야 한다(구독 불확실).
-- **scanner-side·측정·trade-inert** = 규율 + `deep-review` 하니스(다관점 find→refute) + ollama narrow
-  (deepseek, 다른 계열) = **완전 자급**(Codex 불필요).
+- **scanner-side·측정·trade-inert** = 규율 + `deep-review` 하니스(다관점 find→refute) + **자체
+  narrow-verifier**(internal_review §4 — 2026-06-10 ollama 강등: deepseek 반복 타임아웃+7B 저능력,
+  대표님 지시로 backend를 자체 spawn으로 교체; 맥락-독립이되 모델-독립 아님 정직표기) = **자급**.
 - **order-path**(`v3_trader/{risk,runtime,execution,entry,position}`)·라이브 점화 = *가용한 가장 센 독립
   적대검증* 필수:
   - **Codex-free 기본 스택(자체)**: `deep-review`(order-path 렌즈=money-loss/동시성/stop·kill·contract-lie)
-    + ollama narrow(안전 불변식 TRUE/FALSE — 약하나 **모델 독립**) + 규율 체크리스트 + **read-only 구조강제**.
+    + 자체 narrow-verifier(안전 불변식 TRUE/FALSE — 맥락-독립, ⚠️모델-독립 아님) + 규율 체크리스트 + **read-only 구조강제**.
     이것이 V3의 기본 검증이다 — *할 수 있는 만큼* 적대검증하고 verdict에 **모델-독립 잔여위험을 정직히 명시**
     (`deep-review-verified, no frontier cross-model`).
-  - **모델-독립 교차(weakness #2, 가산)**: `/codex-safety`(Codex=gold frontier, 6/11 쿼터) + ollama narrow
-    (약하나 비상관·작동) + `/gemini-review`(Gemini=비상관 계열; ⚠️무료 OAuth 티어 quota 부족 실측→AI Studio
+  - **모델-독립 교차(weakness #2, 가산)**: `/codex-safety`(Codex=gold frontier, 6/11 쿼터 — **유일한
+    실작동 모델-독립**) + ollama narrow(비상관이나 타임아웃 빈발=응답 시만 보조) + `/gemini-review`(Gemini=비상관 계열; ⚠️무료 OAuth 티어 quota 부족 실측→AI Studio
     키 확보 시만 가용, internal_review §7). 비상관 계열 겹칠수록 공유 맹점↓. 전부 순수 가산 — 없다고 점화를
     *영원히* 막지 않는다(잔여위험 명시 + attended).
   - **라이브 점화는 항상 attended**(주인님 입회 + 소액 + kill-switch + 셰이크아웃) — 모델검증을 보완하는 운영

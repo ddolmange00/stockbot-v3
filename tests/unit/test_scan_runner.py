@@ -666,3 +666,73 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
     assert seen["anchor"] == "20260605"          # dash-stripped completed-session anchor
     assert factor_seen["anchor"] == "20260605"   # factor momentum gated to PREMARKET_DAILY + anchor
     assert breadth_seen["anchor"] == "20260605"  # breadth gated to daily profile + anchor
+
+
+def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path, monkeypatch):
+    """라이브 --measurement glue: 측정 dir로만 출력(거래 candidates 미접촉), seam의 신호 provider
+    4종(daily_history/status/fundamentals/disclosure) 조립, scan_profile=measurement_close 스탬프."""
+    import v3_discord.scan_runner as sr
+
+    class _MeasKrx:
+        name = "fake_krx"
+        latest_completed_date = "2026-06-01"
+
+        def get_universe_bars(self, market: str, trading_date: str):
+            return {"SMALL": _bar("SMALL", market_cap_krw=50_000_000_000)}
+
+        def get_daily_history(self, symbol: str, trading_date: str):
+            return None
+
+    built: dict[str, bool] = {}
+    monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _MeasKrx())
+    monkeypatch.setattr(
+        sr, "build_status_provider", lambda s: built.setdefault("status", True) and None
+    )
+    monkeypatch.setattr(
+        sr, "build_fundamentals_provider", lambda s: built.setdefault("fund", True) and None
+    )
+    monkeypatch.setattr(
+        sr,
+        "build_disclosure_provider",
+        lambda s, *, as_of_yyyymmdd: built.setdefault("disc", True) and None,
+    )
+
+    settings = Settings(
+        {
+            "SHARED_MEASUREMENT_CANDIDATES_DIR": str(tmp_path / "m_cand"),
+            "SHARED_MEASUREMENT_REJECT_DIR": str(tmp_path / "m_rej"),
+            "SHARED_MEASUREMENT_THESIS_DIR": str(tmp_path / "m_thesis"),
+            "SHARED_CANDIDATES_DIR": str(tmp_path / "candidates"),
+        },
+        "test",
+    )
+    rep = sr.execute_measurement_scan(settings)
+    assert rep is not None
+    assert built == {"status": True, "fund": True, "disc": True}  # seam 신호 provider 전부 조립
+    written = list((tmp_path / "m_cand").glob("*.json"))
+    assert len(written) == 1                                  # 측정 dir로 출력
+    assert not (tmp_path / "candidates").exists()             # 거래 dir 미접촉(누수 0)
+    import json as _json
+
+    payload = _json.loads(written[0].read_text())
+    assert payload["scan_profile"] == "measurement_close"     # 측정 코호트 식별자
+
+
+def test_cli_measurement_flag_routes(monkeypatch, tmp_path: Path):
+    """--measurement는 execute_measurement_scan으로만 라우팅(거래 스캔 미호출), top_n 기본 30."""
+    import v3_discord.scan_runner as sr
+
+    calls: dict[str, object] = {}
+    monkeypatch.setattr(sr, "load_env", lambda p: Settings({}, "test"))
+    monkeypatch.setattr(sr.DiscordEnvGuard, "check", staticmethod(lambda s: None))
+    monkeypatch.setattr(
+        sr, "execute_measurement_scan",
+        lambda settings, *, market, top_n: calls.update(market=market, top_n=top_n),
+    )
+    def _boom(*a, **k):
+        raise AssertionError("execute_live_scan must not run under --measurement")
+    monkeypatch.setattr(sr, "execute_live_scan", _boom)
+
+    rc = sr.main(["--env-file", str(tmp_path / "x.env"), "--measurement"])
+    assert rc == 0
+    assert calls == {"market": "KR", "top_n": 30}

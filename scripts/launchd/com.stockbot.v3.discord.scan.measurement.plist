@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  STOCKBOT_V3 측정-전용 소형주 스캔(M-INTAKE) launchd 스케줄.
+  (2026-06-10 대표님 승인 — scripts/launchd/ 보호경로 쓰기 + LaunchAgents 설치)
+
+  목적: 매 거래일 장마감 후 WATCH_UNIVERSE(시총 300억/거래 10억 — 측정 하한, 거래 universe
+  1000억/50억 불변)로 소형주를 펀넬에 영입해 신호-조건부 forward edge를 **측정만** 한다
+  (family 비움·trade-inert). 출력은 전부 측정 dir(shared/measurement_*) — 트레이더는
+  shared/candidates만 glob하므로 구조적 누수 0(+ output_dir 누수 fail-closed ValueError).
+
+  READ-ONLY 시장데이터 + 측정 파일 쓰기만. 주문/계좌 무접촉(DiscordEnvGuard).
+  one-shot(KeepAlive 아님).
+
+  스케줄: 평일 16:10 KST — 15:30 마감(당일 일봉 확정) + verdict(16:00)와 시차로 분산.
+  per-symbol fetch 비용이 거래 스캔보다 크므로(낮은 하한 = 넓은 universe) EOD 1회만.
+
+  설치: 이 파일을 ~/Library/LaunchAgents/ 에 복사 후
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.stockbot.v3.discord.scan.measurement.plist
+  수동 1회 실행(attended):
+    launchctl kickstart -k gui/$(id -u)/com.stockbot.v3.discord.scan.measurement
+  상태/해제:
+    launchctl print gui/$(id -u)/com.stockbot.v3.discord.scan.measurement
+    launchctl bootout gui/$(id -u)/com.stockbot.v3.discord.scan.measurement
+  로그: logs/launchd_scan_measurement.out / .err
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.stockbot.v3.discord.scan.measurement</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
+    <string>-m</string>
+    <string>v3_discord.scan_runner</string>
+    <string>--env-file</string>
+    <string>/Users/ljm/STOCKBOT_V3/env/discord.env</string>
+    <string>--measurement</string>
+  </array>
+
+  <!-- 평일 16:10 KST(15:30 마감 + verdict 16:00와 분산). 주말 미실행. -->
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>16</integer><key>Minute</key><integer>10</integer></dict>
+  </array>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/ljm/STOCKBOT_V3</string>
+
+  <key>StandardOutPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_scan_measurement.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_scan_measurement.err</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>/Users/ljm</string>
+  </dict>
+</dict>
+</plist>

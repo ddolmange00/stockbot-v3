@@ -10,33 +10,44 @@
 - **deepseek-r1:7b**: 좁은 TRUE/FALSE → **추론 정확**(3/3), 라벨 1개 뒤집힘. → **narrow-check backend로만, 추론 읽고 실코드 대조.**
 - 함의: 로컬 7B는 독립이되 저능력 → **좁은 검증가능 질문 + 인간/Claude 재검**에서만 가치. 미묘한 다파일 안전결함은 못 잡음.
 
-## 1. 4 티어 (각 역할 고정)
+## 1. 4 티어 (각 역할 고정 — 2026-06-10 대표님 지시: ollama 강등, narrow 교차도 자체 에이전트로)
 | 티어 | 자원 | 잘하는 것 | 쓰는 곳 | 비용 |
 |---|---|---|---|---|
 | **규율** | 체크리스트(모델 무관) | 누락 방지·일관성 | 모든 검수의 뼈대 | 0 |
-| **ollama narrow** | deepseek-r1:7b (`mcp__ollama__ollama_chat`) | **좁은 TRUE/FALSE** 독립 교차 | scanner-side·focused 불변식 | 0(무제한) |
-| **Claude 서브** | general-purpose/Explore ×N | 병렬 넓이·red-team 프레이밍 | 다파일 탐색·커버리지 | Claude 토큰 |
+| **Claude narrow-verifier** | 자체 spawn(general-purpose, blind 프레이밍·좁은 TRUE/FALSE) | **좁은 불변식 교차**(맥락-독립, 단 모델-독립 아님) | scanner-side·focused 불변식 | Claude 토큰 |
+| **Claude 서브(deep-review)** | general-purpose/Explore ×N | 병렬 넓이·find→refute 적대 | 다파일 탐색·커버리지·적대검수 | Claude 토큰 |
 | **Codex/GPT Pro** | `mcp__codex__codex`(gpt-5.5) | **미묘한 다파일 적대추론**·독립 frontier | **order-path·고위험·라이브 점화** | Pro 쿼터(희소) |
+
+> ⚠️ **ollama 강등(2026-06-10 대표님 지시 + 실측)**: deepseek-r1:7b narrow가 L1·L2/M4 검수에서
+> **반복 타임아웃**(MCP -32001) + 7B 저능력(dogfood). → narrow 교차의 기본 backend를 **자체 Claude
+> narrow-verifier**(아래 §4)로 교체. **정직 한계**: Claude 서브는 모델-독립이 아니다(맹점 공유) —
+> blind 프레이밍이 주는 것은 *맥락-독립*뿐. 따라서 **유일한 실작동 모델-독립 교차 = Codex**(가용 시
+> 의무 가산), ollama는 응답하면 보조 신호로 여전히 허용(권위 아님).
 
 ## 2. 철칙 (모든 티어 공통)
 1. **맹신 금지(원칙 A/E) — 라벨 신뢰 금지**: 모든 finding(Codex·ollama·Claude 무관)을 실코드 grep/Read로 직접 대조. ①사실인가 ②V3 맥락 옳은가 2단계 통과만 채택. 채택·기각 각 1줄 근거. ollama는 **라벨 말고 추론**을 읽는다(dogfood: 라벨 뒤집힘).
-2. **ollama는 narrow-only**: 특정 주장 1개를 TRUE/FALSE+이유로 좁혀 질의. 자유형 "이 코드 검수해줘" 금지(오탐 폭발). 권위 아닌 보조 신호.
-3. **고위험은 가용한 가장 센 독립검증 필수 (Codex-optional, 2026-06-09 정정)**: order-path(`v3_trader/{risk,runtime,execution,entry,position}`)·라이브 점화는 *가용한 가장 센 독립 적대검증*을 받는다. **Codex 구독 중이면 gold(모델 독립 frontier, 순수 가산)**. **Codex 없어도 V3는 견고해야 함**(구독 불확실, 대표님 지침) → **Codex-free 기본 스택 = `deep-review` 하니스(order-path 렌즈, 다관점 find→refute) + ollama narrow(안전 불변식 TRUE/FALSE, 약하나 모델 독립) + 규율 + read-only 구조강제 + attended 점화**. 7B를 frontier 대체라 주장 금지(미묘 다파일엔 약함=dogfood) — 그래서 attended + 구조강제가 백스톱.
+2. **narrow는 narrow-only**(backend 무관 — 자체 narrow-verifier·ollama 공통): 특정 주장 1개를 TRUE/FALSE+이유로 좁혀 질의. 자유형 "이 코드 검수해줘" 금지(오탐 폭발). 권위 아닌 보조 신호.
+3. **고위험은 가용한 가장 센 독립검증 필수 (Codex-optional, 2026-06-09 정정)**: order-path(`v3_trader/{risk,runtime,execution,entry,position}`)·라이브 점화는 *가용한 가장 센 독립 적대검증*을 받는다. **Codex 구독 중이면 gold(모델 독립 frontier, 순수 가산)**. **Codex 없어도 V3는 견고해야 함**(구독 불확실, 대표님 지침) → **Codex-free 기본 스택 = `deep-review` 하니스(order-path 렌즈, 다관점 find→refute) + 자체 narrow-verifier(§4, 맥락-독립) + 규율 + read-only 구조강제 + attended 점화**. ⚠️이 스택엔 모델-독립 교차가 없다(2026-06-10 ollama 강등 후) — verdict에 명시하고, Codex 가용 시 의무 가산. 그래서 attended + 구조강제가 백스톱.
 4. **정직 표기, 거짓 통과 금지**: Codex가 없거나 막히면 자체 스택으로 *할 수 있는 만큼* 검수하고 verdict에 **모델-독립 잔여위험을 명시**(`deep-review-verified, no frontier cross-model`). 라이브 점화는 **attended로 진행**(주인님 입회+소액+kill-switch+셰이크아웃이 운영 안전층) — *영구 차단 아님*. 절대 "완전검증/통과"로 위장 금지.
 
 ## 3. 라우팅 (검수)
-- **scanner-side·측정·focused 불변식**(reject_tracker·thesis_store·signal·indicator): 규율 + `deep-review` + ollama narrow(deepseek) = **완전 자급(쿼터 0)**. Codex 불필요(있으면 미묘 케이스에 가산).
-- **order-path·risk·kill_switch·라이브 점화**: 기본 = **자체 스택**(`deep-review` order-path 렌즈[blind 포함] + ollama narrow + 규율 + read-only 구조강제) + attended 점화 + 잔여위험 명시. **모델-독립 교차(weakness #2)**: `/gemini-review`(Gemini=Claude·Codex와 비상관, authed 시) + Codex 구독 중이면 `/codex-safety`(gold) — 둘 다 순수 additive, 비상관 계열 겹칠수록 공유 맹점↓. 점화 영구 차단 아님. ⚠️ gemini 미인증 시 UNAVAILABLE 정직 표기·codex/ollama 폴백.
+- **scanner-side·측정·focused 불변식**(reject_tracker·thesis_store·signal·indicator): 규율 + `deep-review` + 자체 narrow-verifier(§4) = **자급(Claude 토큰만)**. Codex 불필요(있으면 미묘 케이스에 가산).
+- **order-path·risk·kill_switch·라이브 점화**: 기본 = **자체 스택**(`deep-review` order-path 렌즈[blind 포함] + 자체 narrow-verifier + 규율 + read-only 구조강제) + attended 점화 + 잔여위험 명시. **모델-독립 교차(weakness #2)**: `/gemini-review`(Gemini=Claude·Codex와 비상관, authed 시) + Codex 구독 중이면 `/codex-safety`(gold) — 둘 다 순수 additive, 비상관 계열 겹칠수록 공유 맹점↓. 점화 영구 차단 아님. ⚠️ gemini 미인증 시 UNAVAILABLE 정직 표기·codex/ollama 폴백.
 - **순수 발산·체크리스트**: ollama_chat 무료.
 
-## 4. ollama narrow-check 패턴 (복붙용)
+## 4. narrow-check 패턴 (2026-06-10 backend 교체: ollama → 자체 Claude narrow-verifier)
+**기본 backend = 자체 spawn** (`Agent(general-purpose)`), blind·narrow 프롬프트:
 ```
-mcp__ollama__ollama_chat(model="deepseek-r1:7b", options={"temperature":0.1,"num_ctx":16384},
-  messages=[{role:"user", content:
-    "Reason from the code. Answer TRUE/FALSE + one-line reason. Do NOT invent bugs.\n"
-    "Q: <코드 스니펫 인라인> ... CLAIM: <검증할 구체 주장 1개>. True?"}])
+역할: 좁은 불변식 검증자(blind). 아래 코드/주장 외 어떤 맥락도 받지 않았다.
+규칙: ①주어진 CLAIM 1개만 TRUE/FALSE + 근거 3줄 이내 ②버그 발명 금지(7B 오탐 해독제와 동일 규율)
+③확신 없으면 UNCERTAIN ④재현 스케치 없으면 단정 금지.
+CODE: <스니펫 또는 파일:라인 — Read로 직접 확인 지시>
+CLAIM: <검증할 구체 주장 1개>. True?
 ```
-→ 반환 **추론을 읽고**(라벨 무시) 실코드 대조. 여러 주장은 질문을 나눠 각각 narrow하게.
+→ 메인이 **근거를 읽고**(라벨 맹신 금지) 실코드 대조. 여러 주장은 spawn을 나눠 각각 narrow하게
+(병렬 OK). **정직 표기**: 이 교차는 *맥락-독립*이지 *모델-독립*이 아니다 — verdict에
+`self-narrow-verified, no cross-model` 명시. 모델-독립이 필요한 order-path 핵심 불변식은 Codex
+가용 시 거기로. (구) ollama deepseek 패턴은 응답할 때만 보조 신호로 허용 — 타임아웃 재시도 금지.
 
 ## 5. 리서치 티어
 - **루틴 자료조사**: `mcp__ollama__ollama_web_search`(무료·무제한) + ollama_chat 합성.
@@ -44,7 +55,7 @@ mcp__ollama__ollama_chat(model="deepseek-r1:7b", options={"temperature":0.1,"num
 
 ## 6. 적용
 - **공유 규율 SSOT = `.claude/agents/_SHARED_DOCTRINE.md`**(모든 서브에이전트 임베드), **역할 방법론 = `.claude/agents/_ROLE_PLAYBOOKS.md`**(자체 spawn explore/test-gap/parallel-impl/adversarial-review). 메인 spawn 시 한 줄 임베드.
-- reviewer 서브에이전트(`v3-safety-reviewer`·`v3-quant-verifier`)가 doctrine §4 백엔드 라우팅 참조: **기본=자체 스택**(deep-review + ollama narrow + 규율 + read-only 구조강제) → Codex 구독 중이면 gold 가산. 점화 attended + 잔여위험 명시(영구 차단 아님).
+- reviewer 서브에이전트(`v3-safety-reviewer`·`v3-quant-verifier`)가 doctrine §4 백엔드 라우팅 참조: **기본=자체 스택**(deep-review + 자체 narrow-verifier + 규율 + read-only 구조강제) → Codex 구독 중이면 gold 가산. 점화 attended + 잔여위험 명시(영구 차단 아님).
 - 실측 근거 memory = `reference-internal-review-tiers-20260609`.
 
 ## 7. deep-review 하니스 (Claude 서브 병렬 티어의 표준 프로토콜, 2026-06-09 대표님 지시로 강화)
