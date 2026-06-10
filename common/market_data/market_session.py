@@ -40,6 +40,13 @@ _KRX_SESSION_COMPLETE = dtime(15, 30)  # KRX closing auction done -> today's dai
 _NXT_AFTER_OPEN = dtime(15, 40)      # NXT after-market opens
 _NXT_AFTER_CLOSE = dtime(20, 0)      # NXT after-market closes
 
+# ── Canonical KR session-time SSOT (audit 2026-06-10 MINOR: 세션시각이 7곳에 리터럴로 분산돼
+# 있었다 — 거래시간 규정 변경 시 일부만 고쳐지는 드리프트 경로). 다른 모듈은 이 공개 상수를
+# import한다(리터럴 재선언 금지). KST 기준; tz 결합은 각 소비처 책임. ──
+KR_CONTINUOUS_OPEN = _CONTINUOUS_OPEN        # 09:00 접속매매 시작(정규장 진입 윈도우 시작)
+KR_CONTINUOUS_CLOSE = _CONTINUOUS_CLOSE      # 15:20 접속매매 종료
+KR_SESSION_COMPLETE = _KRX_SESSION_COMPLETE  # 15:30 마감 동시호가 완료 = 당일 일봉 확정
+
 
 class SessionPhase(StrEnum):
     """Where the market is right now (scan-relevant phases)."""

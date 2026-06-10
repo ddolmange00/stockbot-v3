@@ -73,10 +73,11 @@ from v3_discord.scanner.reject_tracker.verdict_runner import (
 
 log = get_logger(__name__)
 
-# Default triple-barrier for the forward backtest. Mirrors VerdictParams' MISSED/GOOD posture
-# (+5% target, -3% stop) over a short forward horizon (= forward_days). NET-of-cost via DEFAULT_KR_COST.
-_DEFAULT_UPPER_PCT = 5.0
-_DEFAULT_LOWER_PCT = -3.0
+# Default triple-barrier for the forward backtest = VerdictParams' MISSED/GOOD posture
+# (+5% target, -3% stop) — DERIVED, not re-declared (audit 2026-06-10 MINOR: 이중정의는 한쪽만
+# 바뀌는 드리프트 경로; 단일 출처 = VerdictParams). NET-of-cost via DEFAULT_KR_COST.
+_DEFAULT_UPPER_PCT = VerdictParams.missed_upside_pct
+_DEFAULT_LOWER_PCT = VerdictParams.good_drawdown_pct
 _DEFAULT_FORWARD_DAYS = 5
 _DEFAULT_TOPK = 3
 

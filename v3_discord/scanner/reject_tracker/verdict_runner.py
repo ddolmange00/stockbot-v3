@@ -31,10 +31,11 @@ import io
 import json
 import math
 from collections.abc import Callable, Sequence
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
+from common.market_data.market_session import KR_CONTINUOUS_OPEN
 from common.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from common.utils.atomic_json import read_json_or_none, read_jsonl, write_json
 from common.utils.env_loader import DiscordEnvGuard, load_env
@@ -66,7 +67,7 @@ log = get_logger(__name__)
 _UNKNOWN_GIT_SHA = "unknown"
 
 # KRX 정규장 시작(09:00 KST). same-day EOD forward는 이 시각 '이전' reject만 look-ahead-clean.
-_KR_SESSION_OPEN = time(9, 0)
+_KR_SESSION_OPEN = KR_CONTINUOUS_OPEN  # canonical SSOT(market_session.py) — 리터럴 금지
 
 
 class ForwardFetchError(RuntimeError):

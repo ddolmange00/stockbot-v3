@@ -1,8 +1,15 @@
 """Time utilities — timezone-aware helpers."""
 from __future__ import annotations
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+from common.market_data.market_session import (
+    KR_CONTINUOUS_CLOSE as _KR_CONTINUOUS_CLOSE,
+)
+from common.market_data.market_session import (
+    KR_CONTINUOUS_OPEN as _KR_CONTINUOUS_OPEN,
+)
 
 # A market's "trading date" is its CALENDAR date in the exchange's local timezone, not UTC.
 # KR opens 09:00 KST (00:00 UTC) and the scanner writes premarket candidates in the KST early
@@ -12,16 +19,9 @@ MARKET_TIMEZONES: dict[str, str] = {
     "US": "America/New_York",
 }
 
-# KRX regular-market session in Asia/Seoul (한국거래소 정규시장 매매거래시간):
-#   08:30-09:00  opening call auction (장 시작 동시호가)
-#   09:00-15:20  CONTINUOUS competitive matching (접속매매)   <- the entry window
-#   15:20-15:30  closing call auction (장 마감 동시호가)
-#   15:30        regular session close
-# Source: KRX official trading-hours regulation. New entries are gated to the continuous
-# window; the single-price pre-open and closing auctions are excluded (an entry into a
-# single-price auction has no continuous-fill semantics).
-_KR_CONTINUOUS_OPEN: time = time(9, 0)
-_KR_CONTINUOUS_CLOSE: time = time(15, 20)
+# KRX 정규장 세션 시각(09:00 접속매매 시작 / 15:20 접속매매 종료)의 canonical SSOT =
+# common/market_data/market_session.py (audit 2026-06-10: 리터럴 재선언 금지, 드리프트 차단).
+# 진입 윈도우는 접속매매 구간만 — 시가/마감 단일가 동시호가는 연속체결 의미가 없어 제외.
 
 
 def utc_now() -> datetime:

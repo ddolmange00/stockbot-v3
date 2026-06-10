@@ -27,10 +27,11 @@ import json
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from common.market_data.market_session import KR_SESSION_COMPLETE
 from common.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from common.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_ge
 from common.utils.atomic_json import read_json_or_none, write_json
@@ -50,7 +51,7 @@ from v3_discord.scanner.reject_tracker.verdict_runner import (
 log = get_logger(__name__)
 
 # KRX 정규장 마감(15:30 KST). forward_date 세션이 이 시각 뒤여야 당일 high가 완성된다.
-_KR_SESSION_CLOSE = time(15, 30)
+_KR_SESSION_CLOSE = KR_SESSION_COMPLETE  # canonical SSOT(market_session.py) — 리터럴 금지
 
 
 @dataclass(frozen=True)

@@ -20,7 +20,6 @@ import argparse
 import socket
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from datetime import time as dtime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -28,7 +27,7 @@ import httpx
 
 from common.kis.client import KisReadOnlyClient
 from common.kis.config import KisConfigError
-from common.market_data.market_session import ScanProfile
+from common.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import DiscordEnvGuard, Settings, load_env
 from common.utils.logging import configure_logging, get_logger
@@ -626,7 +625,7 @@ def current_scan_mode(now: datetime | None = None) -> str:
     kst = base.astimezone(_KST)
     if kst.weekday() >= 5:  # 주말 = 직전 거래일 마감 조사
         return "CLOSE"
-    return "PREMARKET" if kst.time() < dtime(9, 0) else "CLOSE"
+    return "PREMARKET" if kst.time() < KR_CONTINUOUS_OPEN else "CLOSE"
 
 
 # legacy /scan mode(또는 시각) → 현재 실행 가능한 ScanProfile. SCAN-6 슬라이스4가 INTRADAY_HOT을

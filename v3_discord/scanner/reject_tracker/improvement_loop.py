@@ -83,6 +83,9 @@ from common.utils.env_loader import DiscordEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import utc_now_iso
 from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+    _DEFAULT_FORWARD_DAYS as _RUNNER_DEFAULT_FORWARD_DAYS,
+)
+from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
     CandidateEntry,
     OverfittingReport,
     StrategyConfig,
@@ -101,7 +104,8 @@ from v3_discord.scanner.reject_tracker.tag_verdict import (
 
 log = get_logger(__name__)
 
-_DEFAULT_FORWARD_DAYS = 5
+# 단일 출처: runner의 forward 지평 기본값을 그대로 사용(이중정의 드리프트 차단).
+_DEFAULT_FORWARD_DAYS = _RUNNER_DEFAULT_FORWARD_DAYS
 _DEFAULT_TOPK_GRID = (1, 3, 5)
 
 

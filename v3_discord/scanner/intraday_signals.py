@@ -29,6 +29,7 @@ from datetime import datetime, time
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
+from common.market_data.market_session import KR_CONTINUOUS_OPEN, KR_SESSION_COMPLETE
 from common.utils.time_utils import MARKET_TIMEZONES
 
 _KST = ZoneInfo(MARKET_TIMEZONES["KR"])
@@ -54,8 +55,8 @@ class IntradayParams:
     """All thresholds. Defaults = V2-confirmed (orb_breakout.py) or KR-session facts."""
 
     # --- regular session window (KST) — UN after/pre bars are excluded by these bounds ---
-    session_open: time = time(9, 0)
-    session_close: time = time(15, 30)   # full-day cutoff for turnover/VWAP (closing auction included)
+    session_open: time = KR_CONTINUOUS_OPEN      # canonical SSOT(market_session.py)
+    session_close: time = KR_SESSION_COMPLETE    # full-day cutoff for turnover/VWAP (closing auction included)
     continuous_close: time = time(15, 20)  # continuous auction ends 15:20 (time_utils.is_kr_continuous_session)
     orb_range_end: time = time(9, 15)    # V2 _RANGE_END_HHMM="09:15": first 15 min = opening range
 

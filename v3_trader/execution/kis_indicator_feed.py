@@ -41,10 +41,11 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from common.indicators import avg_volume, wilder_atr
+from common.market_data.market_session import KR_CONTINUOUS_OPEN, KR_SESSION_COMPLETE
 from common.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_daily_records import DailyBar, parse_daily_bars
@@ -67,8 +68,8 @@ _FETCH_CALENDAR_DAYS = 80
 # surge_monitor.py:1111-1114. The KR regular session (09:00-15:30 KST, acml_vol's final cutoff
 # includes the closing call auction) is 390 minutes — the same length as the US session V2 used.
 _KST = ZoneInfo(MARKET_TIMEZONES["KR"])
-_SESSION_OPEN = time(9, 0)
-_SESSION_CLOSE = time(15, 30)  # acml_vol's final daily cutoff (closing auction included)
+_SESSION_OPEN = KR_CONTINUOUS_OPEN    # canonical SSOT(market_session.py) — 리터럴 금지
+_SESSION_CLOSE = KR_SESSION_COMPLETE  # acml_vol's final daily cutoff (closing auction included)
 _SESSION_MINUTES = 390.0
 # Floor on the elapsed fraction: just after the open elapsed/390 is tiny, so without a floor a
 # trickle of volume would explode to a huge RVOL. V2's 0.05 caps the early-session amplification.
