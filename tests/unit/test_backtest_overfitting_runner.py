@@ -34,7 +34,9 @@ class _FrameStub:
         return {r["date"]: r[col] for r in self._rows}
 
 
-def _bar(date: str, o: float, h: float, low: float, c: float, v: float = 1000.0) -> dict:
+def _bar(date: str, o: float, h: float, low: float, c: float, v: float = 100_000_000.0) -> dict:
+    # default volume → prior-session turnover ~1e10 KRW (liquid tier): the size-aware cost
+    # rebase (audit M7) stays near its liquid floor so label/ordering assertions are stable.
     return {"date": date, "시가": o, "고가": h, "저가": low, "종가": c, "거래량": v}
 
 
@@ -52,21 +54,38 @@ def _make_fetch(history: dict[str, list[dict]]):
 # ── _forward_window_after (look-ahead gate) ────────────────────────────────────────
 
 
-def test_forward_window_entry_is_prior_close_forward_includes_entry_session():
+def test_forward_window_default_entry_is_entry_session_open():
+    """audit 2026-06-10 M6: default entry basis = the entry-date session's OPEN (the first FILLABLE
+    price for a premarket decision) — the prior-close basis credited the overnight gap to the
+    signal. Forward bars still start at the entry-date session (unseen at premarket)."""
     from common.market_data.daily_bar import DailyBar
 
     bars = [
-        DailyBar("20260601", 100, 101, 99, 98.0, 1),    # PRIOR session → reference close 98
-        DailyBar("20260602", 100, 106, 100, 105.0, 1),  # ENTRY DATE session = forward +0
-        DailyBar("20260603", 105, 108, 104, 107.0, 1),  # forward +1
+        DailyBar("20260601", 100, 101, 99, 98.0, 1000),  # PRIOR session (turnover proxy source)
+        DailyBar("20260602", 100, 106, 100, 105.0, 1),   # ENTRY DATE session = forward +0
+        DailyBar("20260603", 105, 108, 104, 107.0, 1),   # forward +1
     ]
     win = _forward_window_after(bars, "20260602", forward_days=5)
     assert win is not None
-    ref_close, highs, lows, closes = win
-    assert ref_close == 98.0                    # PRIOR session close (the scan saw this)
+    entry_ref, highs, lows, closes, turnover = win
+    assert entry_ref == 100.0                   # entry-date OPEN (fillable, gap excluded)
     assert highs == [106, 108]                  # entry_date session ONWARD (unseen at premarket)
     assert closes == [105.0, 107.0]
     assert lows == [100, 104]
+    assert turnover == 98.0 * 1000              # prior close x volume (the liquidity the scan saw)
+
+
+def test_forward_window_prior_close_basis_kept_for_diagnostics():
+    """entry_basis='prior_close' preserves the scan-information basis (tag_verdict's convention)."""
+    from common.market_data.daily_bar import DailyBar
+
+    bars = [
+        DailyBar("20260601", 100, 101, 99, 98.0, 1),
+        DailyBar("20260602", 100, 106, 100, 105.0, 1),
+    ]
+    win = _forward_window_after(bars, "20260602", forward_days=5, entry_basis="prior_close")
+    assert win is not None
+    assert win[0] == 98.0                       # PRIOR session close (what the scan saw)
 
 
 def test_forward_window_none_without_prior_reference():
@@ -93,7 +112,7 @@ def test_forward_window_respects_forward_days_cap():
         DailyBar(f"2026060{2+i}", 100, 100 + i, 99, 100.0 + i, 1) for i in range(5)
     ]
     win = _forward_window_after(bars, "20260602", forward_days=2)
-    _, highs, _, _ = win
+    _, highs, _, _, _ = win
     assert len(highs) == 2  # capped at forward_days (entry_date session + 1)
 
 
@@ -116,7 +135,8 @@ def test_build_signal_paths_injected_fetch():
     paths = build_signal_paths(entries, forward_days=5, fetch_fn=_make_fetch(history))
     assert set(paths) == {("AAA", "20260602")}      # BBB omitted honestly (no prior reference)
     p = paths[("AAA", "20260602")]
-    assert p.entry_price == 100.0                   # PRIOR session close
+    assert p.entry_price == 100.0                   # entry-date session OPEN (M6 default basis)
+    assert p.turnover_krw == 100.0 * 100_000_000.0  # prior close x volume (M7 cost input)
     assert list(p.highs) == [106, 107]              # entry_date session onward
 
 
@@ -226,7 +246,11 @@ def _winner_history(n_days: int, n_symbols: int, leader_idx: int = 0):
         ent_date = (start + _dt.timedelta(days=2 * day + 1)).strftime("%Y%m%d")  # entry_date outcome
         for s in range(n_symbols):
             sym = f"S{s}"
-            history[sym].append(_bar(ref_date, 100, 100.5, 99.5, 100.0))  # flat reference
+            history[sym].append(_bar(ref_date, 100, 100.5, 99.5, 100.0,
+                                     v=100_000_000.0 * (1.0 + rng.uniform(0.0, 0.5))))
+            # ↑ per-signal turnover jitter → size-aware costs differ slightly per signal, so
+            # session-sum columns are non-degenerate (M5/M7: barrier returns quantize; a
+            # constant column has an undefined Sharpe — realistic costs vary per name).
             if s == leader_idx:
                 high = 107.0 + rng.uniform(-0.5, 0.5)   # well past +5% net target
                 low = 99.5 + rng.uniform(-0.2, 0.2)     # never trips the -3% stop → UPPER win
@@ -311,8 +335,9 @@ def test_run_overfitting_analysis_matrix_alignment_pads_unselected():
     configs = [StrategyConfig("all"), StrategyConfig("tag:LEAD"), StrategyConfig("tag:LAG")]
     report = run_overfitting_analysis(entries, configs, paths, forward_days=1, n_partitions=4)
     by_name = {c.name: c for c in report.configs}
-    # n_obs = total distinct signals; "all" selects all of them
-    assert by_name["all"].n_signals == report.n_obs
+    # n_signal_rows = total distinct signals; "all" selects all of them. n_obs = SESSIONS (M5).
+    assert by_name["all"].n_signals == report.n_signal_rows
+    assert report.n_obs == 6  # 6 distinct entry sessions (periods)
     # LEAD selects only the leader (one per day) = n_days
     assert by_name["tag:LEAD"].n_signals == 6
     assert by_name["tag:LAG"].n_signals == 12  # 2 laggers x 6 days
@@ -337,8 +362,9 @@ def test_run_overfitting_analysis_handles_tiny_t_without_crash():
     paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
     configs = discover_configs(entries, topk=1)
     report = run_overfitting_analysis(entries, configs, paths, forward_days=1)
-    assert report.n_obs == 2
-    # T=2 can split into S=2; but DSR needs >=4 obs on the best config → None
+    assert report.n_obs == 1          # both signals share ONE session (M5: periods = sessions)
+    assert report.n_signal_rows == 2
+    # T=1 session: too small for DSR (needs >=4 sessions) → None
     assert report.deflated_sharpe_ratio is None
     json.dumps(report.to_dict())
 
@@ -539,7 +565,11 @@ def _multibar_history(n_days: int, n_symbols: int, touch_bar: int, max_bar: int,
         ent_date = (base + _dt.timedelta(days=1)).strftime("%Y%m%d")
         for s in range(n_symbols):
             sym = f"S{s}"
-            history[sym].append(_bar(ref_date, 100, 100.5, 99.5, 100.0))  # prior session ~100
+            history[sym].append(_bar(ref_date, 100, 100.5, 99.5, 100.0,
+                                     v=100_000_000.0 * (1.0 + rng.uniform(0.0, 0.5))))
+            # ↑ per-signal turnover jitter → size-aware costs differ slightly per signal, so
+            # session-sum columns are non-degenerate (M5/M7: barrier returns quantize; a
+            # constant column has an undefined Sharpe — realistic costs vary per name).
             for k in range(max_bar + 1):  # forward bars (entry_date session = k 0, then onward)
                 d = (base + _dt.timedelta(days=1 + k)).strftime("%Y%m%d")
                 if s == leader_idx and k == touch_bar:
@@ -576,7 +606,12 @@ def test_multi_horizon_finds_horizon_dependent_edge():
     assert lead_h1 is not None and lead_h3 is not None
     assert lead_h3 > lead_h1          # the +5% win only materializes by horizon 3
     assert lead_h1 < 1.0              # ~flat at horizon 1 (no touch)
-    assert lead_h3 == pytest.approx(5.0 - 0.33, abs=0.05)  # net of cost UPPER by horizon 3
+    # net of SIZE-AWARE cost (M7): cost from the leader path's prior-session turnover proxy
+    from v3_discord.scanner.reject_tracker.models import VerdictParams
+
+    lead_key = next(k for k in sorted(paths) if k[0] == "S0")
+    cost_pct = VerdictParams().round_trip_for(paths[lead_key].turnover_krw)
+    assert lead_h3 == pytest.approx(5.0 - cost_pct, abs=0.05)  # net UPPER by horizon 3
     # report round-trips to JSON
     json.dumps(rep.to_dict())
     assert "N·H" in rep.caveat
@@ -690,7 +725,7 @@ def test_multi_horizon_small_t_best_horizon_undetermined():
     rep = run_multi_horizon_analysis(
         entries, [StrategyConfig("all"), StrategyConfig("tag:T")], paths, horizons=[1, 2, 3]
     )
-    assert rep.n_obs == 2
+    assert rep.n_obs == 1  # both signals share ONE session (M5: periods = sessions)
     for cbh in rep.config_best_horizons:
         assert cbh.determined is False
         assert cbh.best_horizon is None
@@ -733,7 +768,8 @@ def test_run_overfitting_analysis_default_unchanged_regression():
     assert "horizons" not in a
     assert "global_deflated_sharpe_ratio" not in a
     assert set(a) == {
-        "label", "n_configs", "n_obs", "forward_days", "configs", "best_config", "best_sharpe",
+        "label", "n_configs", "n_obs", "n_signal_rows", "cost_flat_fallback_count",
+        "forward_days", "configs", "best_config", "best_sharpe",
         "sharpe_variance", "expected_max_sharpe", "deflated_sharpe_ratio", "dsr_significant",
         "pbo", "purged_pbo", "rank_ic_per_date", "rank_icir", "rank_ic_mean", "caveat",
         "candidate_dates",
@@ -751,3 +787,98 @@ def test_purged_pbo_splits_purges_train_inside_test_label_window():
     splits = purged_pbo_splits(dates, n_partitions=2, forward_days=3, embargo_sessions=0)
     train, _test = next((tr, te) for tr, te in splits if te == [0, 1])
     assert train == []  # both train sessions leak into a test label window -> fully purged
+
+
+# ── audit 2026-06-10 M5/M6/M7 substance pins ─────────────────────────────────────────
+
+
+def test_thin_name_pays_more_cost_than_liquid_name():
+    """M7: the same gross move nets LESS on a thin name (size-aware cost from the prior-session
+    turnover proxy) — the flat-cost basis treated both identically (optimistic on thin names)."""
+    thin_vol, liquid_vol = 50_000.0, 100_000_000.0  # turnover 5e6 vs 1e10 KRW
+    history = {
+        "THIN": [
+            _bar("20260601", 100, 100.5, 99.5, 100.0, v=thin_vol),
+            _bar("20260602", 100, 107.0, 99.6, 105.0),
+        ],
+        "LIQ": [
+            _bar("20260601", 100, 100.5, 99.5, 100.0, v=liquid_vol),
+            _bar("20260602", 100, 107.0, 99.6, 105.0),
+        ],
+    }
+    entries = [
+        CandidateEntry("THIN", "20260602", rank=1, tags=("T",)),
+        CandidateEntry("LIQ", "20260602", rank=2, tags=("T",)),
+    ]
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    configs = [StrategyConfig("all"), StrategyConfig("tag:T")]
+    report = run_overfitting_analysis(entries, configs, paths, forward_days=1)
+    # both hit the +5% barrier (same gross); the session sum < 2x the liquid-only net because the
+    # thin leg paid a strictly larger size-aware round trip.
+    from v3_discord.scanner.reject_tracker.models import VerdictParams
+
+    vp = VerdictParams()
+    thin_cost = vp.round_trip_for(paths[("THIN", "20260602")].turnover_krw)
+    liq_cost = vp.round_trip_for(paths[("LIQ", "20260602")].turnover_krw)
+    assert thin_cost > liq_cost
+    by_name = {c.name: c for c in report.configs}
+    expected_session_sum = (5.0 - thin_cost) + (5.0 - liq_cost)
+    assert by_name["all"].avg_net_return_pct == pytest.approx(expected_session_sum / 2)
+    assert report.cost_flat_fallback_count == 0  # both turnovers known
+
+
+def test_unknown_turnover_counts_flat_fallback():
+    """M7 transparency: a path with no turnover uses the conservative thin floor AND is counted."""
+    entries = [CandidateEntry("A", "20260102", rank=1, tags=("T",))]
+    paths = {("A", "20260102"): SignalPath(100.0, [107.0], [99.6], [105.0])}  # turnover_krw=None
+    report = run_overfitting_analysis(
+        entries, [StrategyConfig("all"), StrategyConfig("tag:T")], paths, forward_days=1
+    )
+    assert report.cost_flat_fallback_count == 1
+
+
+def test_entry_open_basis_excludes_overnight_gap():
+    """M6: a +4% overnight gap-up must NOT be credited to the signal. Prior-close basis sees
+    high 107 as +7% (UPPER hit); open basis enters at 104 → +5% barrier needs 109.2 → no touch."""
+    history = {
+        "GAP": [
+            _bar("20260601", 100, 100.5, 99.5, 100.0),   # prior close 100
+            _bar("20260602", 104, 107.0, 103.5, 106.0),  # gaps +4% at the open, high 107
+        ],
+    }
+    entries = [CandidateEntry("GAP", "20260602", rank=1, tags=("T",))]
+    open_paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    pc_paths = build_signal_paths(
+        entries, forward_days=1, fetch_fn=_make_fetch(history), entry_basis="prior_close"
+    )
+    assert open_paths[("GAP", "20260602")].entry_price == 104.0
+    assert pc_paths[("GAP", "20260602")].entry_price == 100.0
+    configs = [StrategyConfig("all"), StrategyConfig("tag:T")]
+    rep_open = run_overfitting_analysis(entries, configs, open_paths, forward_days=1)
+    rep_pc = run_overfitting_analysis(entries, configs, pc_paths, forward_days=1)
+    by_open = {c.name: c for c in rep_open.configs}
+    by_pc = {c.name: c for c in rep_pc.configs}
+    # prior-close basis credits the gap (+5% barrier touched: 100 -> 107 high); open basis does not
+    # (104 -> needs 109.2). The gap-tag inflation is exactly the difference.
+    assert by_pc["all"].avg_net_return_pct > 4.0
+    assert by_open["all"].avg_net_return_pct < 4.0
+
+
+def test_same_day_signals_are_one_session_period():
+    """M5: N same-day signals form ONE matrix period (session), not N — DSR's n_obs cannot be
+    inflated by fanning out more names on the same day."""
+    history = {
+        f"S{i}": [
+            _bar("20260601", 100, 100.5, 99.5, 100.0),
+            _bar("20260602", 100, 107.0, 99.6, 105.0),
+        ]
+        for i in range(8)
+    }
+    entries = [CandidateEntry(f"S{i}", "20260602", rank=i + 1, tags=("T",)) for i in range(8)]
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    report = run_overfitting_analysis(
+        entries, [StrategyConfig("all"), StrategyConfig("tag:T")], paths, forward_days=1
+    )
+    assert report.n_signal_rows == 8
+    assert report.n_obs == 1                       # ONE session — 8 simultaneous positions
+    assert report.deflated_sharpe_ratio is None    # 1 session can never support DSR

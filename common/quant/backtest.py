@@ -63,6 +63,9 @@ class SignalPath:
     closes: Sequence[float]
     label: str = ""  # optional provenance (symbol/date/tag) — 집계엔 무관, 추적용
     warmup_bars: Sequence[tuple[float, float, float]] | None = None
+    # 진입 직전(참조) 세션의 거래대금(원) — size-aware 비용(round_trip_for) 입력. None = 미상
+    # (보수 fallback). run_backtest 자체는 사용하지 않음(flat cost) — 소비자가 rebase에 쓴다.
+    turnover_krw: float | None = None
 
 
 class ExitRule(Protocol):

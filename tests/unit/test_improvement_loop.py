@@ -145,7 +145,9 @@ class _FrameStub:
         return {r["date"]: r[col] for r in self._rows}
 
 
-def _bar(date: str, o: float, h: float, low: float, c: float, v: float = 1000.0) -> dict:
+def _bar(date: str, o: float, h: float, low: float, c: float, v: float = 100_000_000.0) -> dict:
+    # default volume → prior-session turnover ~1e10 KRW (liquid tier): the size-aware cost
+    # rebase (audit M7) stays near its liquid floor so label/ordering assertions are stable.
     return {"date": date, "시가": o, "고가": h, "저가": low, "종가": c, "거래량": v}
 
 
@@ -172,7 +174,9 @@ def _persistent_leader_cohort(dates: list[str], n_symbols: int = 4):
         ref = (dd - _dt.timedelta(days=1)).strftime("%Y%m%d")
         for s in range(n_symbols):
             sym = f"S{s}"
-            history[sym].append(_bar(ref, 100, 100.5, 99.5, 100.0))  # flat prior reference
+            history[sym].append(_bar(ref, 100, 100.5, 99.5, 100.0,
+                                     v=100_000_000.0 * (1.0 + rng.uniform(0.0, 0.5))))
+            # ↑ turnover jitter → non-degenerate session columns (size-aware costs vary; M7)
             if s == 0:
                 hi, lo, cl = 107.0 + rng.uniform(-0.4, 0.4), 99.6, 105.0 + rng.uniform(-0.4, 0.4)
                 tag = "LEAD"
@@ -212,8 +216,16 @@ def test_lucky_oneshot_and_highpbo_not_promoted_but_persistent_is():
     A real persistent LEAD wins both cohorts (clears on each) → PROMOTED. A LAG tag (never best,
     always loses) is NOT promoted. Single-cohort-only entries can't reach min_cohorts → not promoted.
     """
-    # two independent 2-day windows → 2 disjoint cohorts.
-    dates = ["20260602", "20260603", "20260609", "20260610"]
+    # two independent 4-day windows → 2 disjoint cohorts. 4 SESSIONS per cohort is the DSR
+    # structural floor (M5: n_obs = sessions, not signal rows — 2-day cohorts can no longer
+    # support DSR at all, which is the honest behavior).
+    # NON-ADJACENT dates: the fixture writes a flat reference bar at (date-1), and the fetch
+    # stub collapses duplicate dates (dict keyed by date, last wins) — consecutive dates would
+    # let a later reference bar OVERWRITE the prior date's outcome bar.
+    dates = [
+        "20260601", "20260603", "20260605", "20260607",
+        "20260615", "20260617", "20260619", "20260621",
+    ]
     history, entries = _persistent_leader_cohort(dates)
     report = _tag_report([_sig("LEAD", 2.5)])
     # relaxed bar so the persistent leader can actually clear at tiny T (the STRICT default would,

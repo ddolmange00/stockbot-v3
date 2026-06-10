@@ -64,6 +64,7 @@ from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import market_trading_date
 from v3_discord.scanner.krx_ohlcv import fetch_ohlcv_history
 from v3_discord.scanner.krx_session import authenticate_krx
+from v3_discord.scanner.reject_tracker.models import VerdictParams
 from v3_discord.scanner.reject_tracker.verdict_runner import (
     _is_premarket_eod_eligible,
     _preimport_pykrx_quietly,
@@ -150,7 +151,8 @@ class ConfigResult:
 class OverfittingReport:
     label: str
     n_configs: int
-    n_obs: int                          # T = distinct (symbol, entry_date) signal rows in the matrix
+    n_obs: int                          # T = distinct entry SESSIONS (the matrix periods; M5 —
+    #                                     rows sharing a day are simultaneous positions, not periods)
     forward_days: int
     configs: tuple[ConfigResult, ...]
     best_config: str | None
@@ -172,12 +174,18 @@ class OverfittingReport:
     rank_ic_mean: float | None                       # mean per-date IC (None if no defined IC)
     caveat: str
     candidate_dates: tuple[str, ...] = field(default_factory=tuple)
+    n_signal_rows: int = 0              # distinct (symbol, entry_date) signals behind the sessions
+    # M7 transparency: signals whose turnover was unknown → conservative thin-floor cost (A6a),
+    # NOT an optimistic flat assumption. High counts = the turnover plumbing needs attention.
+    cost_flat_fallback_count: int = 0
 
     def to_dict(self) -> dict:
         return {
             "label": self.label,
             "n_configs": self.n_configs,
             "n_obs": self.n_obs,
+            "n_signal_rows": self.n_signal_rows,
+            "cost_flat_fallback_count": self.cost_flat_fallback_count,
             "forward_days": self.forward_days,
             "configs": [c.to_dict() for c in self.configs],
             "best_config": self.best_config,
@@ -200,7 +208,9 @@ _SMALL_T_CAVEAT = (
     "SMALL-SAMPLE: with few accumulated trading days T (n_obs) is tiny, so DSR/PBO are COMPUTED "
     "but statistically uninformative (wide, unstable). The machinery is the deliverable; it "
     "sharpens as cohorts accumulate. Do NOT flip any parameter on an early reading (§G; mirror "
-    "of Track2's '며칠 누적 후 calibration')."
+    "of Track2's '며칠 누적 후 calibration'). Periods are SESSIONS (per-day portfolio P&L), but "
+    "forward labels spanning >1 session still correlate adjacent sessions — n_obs remains an "
+    "UPPER bound on the effective sample (DSR is deflated, not exact)."
 )
 
 
@@ -274,20 +284,37 @@ def discover_configs(entries: Sequence[CandidateEntry], *, topk: int = _DEFAULT_
 
 
 def _forward_window_after(
-    bars: Sequence[DailyBar], entry_date: str, forward_days: int
-) -> tuple[float, list[float], list[float], list[float]] | None:
-    """From chronological adjusted bars → (reference_close, highs, lows, closes) for the
-    look-ahead-gated forward window.
+    bars: Sequence[DailyBar],
+    entry_date: str,
+    forward_days: int,
+    *,
+    entry_basis: str = "open",
+) -> tuple[float, list[float], list[float], list[float], float | None] | None:
+    """From chronological adjusted bars → (entry_ref, highs, lows, closes, prior_turnover_krw)
+    for the look-ahead-gated forward window.
 
-    Same basis as tag_verdict / the reject EOD verdict (원칙 D — one convention): the candidate is
-    PREMARKET (created before ``entry_date``'s 09:00 KST open), so the entry-date session is itself
-    UNSEEN at scan time. Entry reference = the close of the last COMPLETED session STRICTLY BEFORE
-    ``entry_date`` (the prior trading day's close — the price the scan actually saw). Forward bars =
-    up to ``forward_days`` bars from ``entry_date`` ONWARD (``date >= entry_date``), i.e. the
-    trading_date session and the following days — all after the scan. Using the entry-date close as
-    the reference would be look-ahead (the premarket scan never saw it) AND would discard the most
-    relevant forward day. Returns None if there is no prior-session reference or no forward bar.
+    The candidate is PREMARKET (created before ``entry_date``'s 09:00 KST open), so the entry-date
+    session is UNSEEN at scan time. Forward bars = up to ``forward_days`` bars from ``entry_date``
+    ONWARD (``date >= entry_date``) — all after the scan.
+
+    ``entry_basis`` (audit 2026-06-10 M6):
+      * ``"open"`` (default) — entry reference = the ENTRY-DATE session's OPEN: the first price a
+        premarket decision can actually FILL (market-on-open). Look-ahead-safe (the decision predates
+        the open) and EXECUTABLE. The prior-close basis systematically credited the overnight gap to
+        the signal, structurally favoring gap-prone tags in config-vs-config comparison — a false-
+        significance direction for the DSR promotion gate.
+      * ``"prior_close"`` — entry reference = the close of the last COMPLETED session STRICTLY BEFORE
+        ``entry_date`` (the price the scan saw). This is tag_verdict's basis ("did the scan see
+        information"), kept for diagnostics; it is NOT a fillable price (gap included).
+
+    ``prior_turnover_krw`` = prior session's close x volume (the liquidity the scan saw; adjusted-
+    close proxy, same convention as ``resolve_turnover_krw``'s fallback) — the size-aware cost input.
+    None when not computable (consumer falls back to the conservative thin floor; never fabricated).
+
+    Returns None if there is no prior-session reference, no forward bar, or a non-finite reference.
     """
+    if entry_basis not in ("open", "prior_close"):
+        raise ValueError(f"unknown entry_basis {entry_basis!r}")
     ref_idx = None
     for i, b in enumerate(bars):
         if b.date < entry_date:
@@ -296,11 +323,17 @@ def _forward_window_after(
             break
     if ref_idx is None:
         return None  # no completed session before entry_date → no valid reference
-    reference_close = bars[ref_idx].close
+    prior = bars[ref_idx]
     fwd = [b for b in bars if b.date >= entry_date][:forward_days]
-    if not fwd or not (math.isfinite(reference_close) and reference_close > 0):
+    if not fwd:
         return None
-    return reference_close, [b.high for b in fwd], [b.low for b in fwd], [b.close for b in fwd]
+    entry_ref = fwd[0].open if entry_basis == "open" else prior.close
+    if not (math.isfinite(entry_ref) and entry_ref > 0):
+        return None
+    turnover: float | None = None
+    if math.isfinite(prior.close) and prior.close > 0 and math.isfinite(prior.volume) and prior.volume > 0:
+        turnover = prior.close * prior.volume
+    return entry_ref, [b.high for b in fwd], [b.low for b in fwd], [b.close for b in fwd], turnover
 
 
 def build_signal_paths(
@@ -308,15 +341,18 @@ def build_signal_paths(
     *,
     forward_days: int = _DEFAULT_FORWARD_DAYS,
     fetch_fn: Callable[..., Any] | None = None,
+    entry_basis: str = "open",
 ) -> dict[tuple[str, str], SignalPath]:
     """Each unique (symbol, entry_date) → a SignalPath from KRX adjusted forward bars.
 
     Reuses ``fetch_ohlcv_history`` (adjusted by_date — the verdict reference fetcher; NO second KRX
     client). One history fetch per (symbol, entry_date): a window starting before the PRIOR session
-    (for the entry reference close) through ``forward_days`` trading days from entry_date onward.
-    ``_forward_window_after`` enforces the look-ahead basis (entry = prior-session close, forward =
-    entry_date session onward — same as tag_verdict). Symbols with no evaluable path are omitted
-    (honest — never a fabricated flat path). ``fetch_fn`` injection → no-network test.
+    through ``forward_days`` trading days from entry_date onward. ``_forward_window_after`` enforces
+    the look-ahead gate and the ``entry_basis`` (default ``"open"`` = entry-date open, the fillable
+    price — audit 2026-06-10 M6; ``"prior_close"`` keeps the scan-information basis). The prior
+    session's turnover proxy rides on ``SignalPath.turnover_krw`` for size-aware costing (M7).
+    Symbols with no evaluable path are omitted (honest — never a fabricated flat path). ``fetch_fn``
+    injection → no-network test.
     """
     keys = {(e.symbol, e.entry_date) for e in entries}
     out: dict[tuple[str, str], SignalPath] = {}
@@ -332,13 +368,14 @@ def build_signal_paths(
         except Exception as exc:  # fail-soft per symbol (one bad fetch must not kill the run)
             log.warning("history fetch failed for %s [%s..%s]: %s", symbol, start, end, exc)
             continue
-        win = _forward_window_after(bars, entry_date, forward_days)
+        win = _forward_window_after(bars, entry_date, forward_days, entry_basis=entry_basis)
         if win is None:
             continue
-        reference_close, highs, lows, closes = win
+        entry_ref, highs, lows, closes, turnover = win
         out[(symbol, entry_date)] = SignalPath(
-            entry_price=reference_close, highs=highs, lows=lows, closes=closes,
+            entry_price=entry_ref, highs=highs, lows=lows, closes=closes,
             label=f"{symbol}@{entry_date}",
+            turnover_krw=turnover,
         )
     return out
 
@@ -539,23 +576,34 @@ def run_overfitting_analysis(
 ) -> OverfittingReport:
     """Per-config Sharpe + DSR(best) + PBO over ONE TxN per-period return matrix (single basis).
 
-    TxN ALIGNMENT (Codex-hardened — single consistent basis for Sharpe, DSR, and PBO):
-      - rows = the sorted union of every (symbol, entry_date) signal with a usable forward path
-        (= the "periods"/observations; deduped on the path key so a signal appears once even if
-        multiple candidate rows map to it);
-      - columns = configs;
-      - matrix[t][c] = the signal's ``net_return_pct`` if config c SELECTED the underlying
-        candidate, else 0.0. This is the standard equal-weight per-period PORTFOLIO return: a
-        selection rule that does not pick a given opportunity is flat (0) that period — it is the
-        DEFINITION of the strategy's return series, not a fabricated outcome.
+    PERIOD = TRADING SESSION (audit 2026-06-10 M5). Signals sharing an entry_date are SIMULTANEOUS
+    positions, not sequential periods — counting T (symbol, entry_date) rows as iid per-period
+    observations both (a) inflates DSR's n_obs (the z grows with √(n-1)) and (b) ignores the
+    cross-sectional correlation of same-day names (shared market regime). So each config's return
+    series is the per-SESSION portfolio P&L: the SUM of that session's selected per-trade nets
+    (equal-weight units), 0.0 on a session where the config selected nothing. T = distinct entry
+    sessions. Residual adjacent-session label overlap (forward_days > 1) still correlates periods —
+    n_obs stays an UPPER bound on the effective sample (see caveat); purged PBO removes that
+    leakage explicitly on its axis.
 
-    CRITICAL consistency choice (Codex finding 2/3): the headline per-config Sharpe AND the DSR
-    use this SAME padded per-period column — NOT a selected-only subseries. Mixing bases (padded
-    PBO vs unpadded Sharpe) would compare two different experiments and violate DSR's same-basis
-    assumption. So a config that trades rarely genuinely shows a lower per-period Sharpe (more flat
-    periods), which is the honest property the DSR/PBO are meant to expose. Descriptive trade stats
-    (``n_signals``/``avg_net_return_pct``/``win_rate``) remain over SELECTED signals only and are
-    clearly per-TRADE, not per-period.
+    TxN ALIGNMENT (single consistent basis for Sharpe, DSR, and PBO):
+      - rows = distinct entry SESSIONS (time-ordered);
+      - columns = configs;
+      - matrix[t][c] = config c's session-t portfolio net (sum of selected nets that session).
+    The headline per-config Sharpe AND the DSR use this SAME padded per-session column — mixing
+    bases (padded PBO vs unpadded Sharpe) would compare two different experiments and violate
+    DSR's same-basis assumption. A config that trades rarely genuinely shows a lower per-session
+    Sharpe (more flat sessions) — the honest property DSR/PBO expose. Descriptive trade stats
+    (``n_signals``/``avg_net_return_pct``/``win_rate``) remain over SELECTED signals (per-TRADE).
+
+    COST (audit 2026-06-10 M7): each signal's net is re-based from the flat ``DEFAULT_KR_COST``
+    round trip to the SIZE-AWARE per-name cost ``VerdictParams.round_trip_for(turnover)`` (the same
+    single source the verdict paths use — 원칙 D). Unknown turnover → the conservative thin floor
+    (counted in ``cost_flat_fallback_count``), never an optimistic flat assumption.
+
+    DSR deflation: ``n_trials = len(configs)`` — the FULL searched set, not just the valued
+    (non-degenerate) ones; selecting trials after seeing which produced a Sharpe would
+    under-deflate (mirrors the multi-horizon N·H convention).
 
     PBO needs an even partition count S with T>=S; if not supplied, S = the largest even number <= T
     capped at 16. If T<2 (can't even split) PBO is None (reported, not crashed).
@@ -575,34 +623,49 @@ def run_overfitting_analysis(
     # by symbol) a contiguous block clusters one symbol and a config that only trades that symbol
     # is all-zero in every other block → degenerate Sharpes everywhere (Codex CSCV contract).
     row_keys = sorted(key_meta, key=lambda k: (k[1], k[0]))  # (entry_date, symbol)
-    t = len(row_keys)
+    n_signal_rows = len(row_keys)
+    sessions = sorted({k[1] for k in row_keys})  # distinct entry sessions = the PERIODS
+    session_idx = {d: i for i, d in enumerate(sessions)}
+    t = len(sessions)
 
     # Each signal's NET return is computed ONCE (single-signal run_backtest = the single source of
-    # truth for "net of cost"). A non-evaluable forward → 0.0 (flat). This per-signal net is what a
-    # config's column carries when it selected that signal, and 0.0 (flat) when it didn't.
+    # truth for the gross→net shape). The flat-cost net is then RE-BASED to the size-aware per-name
+    # cost (M7): net = gross - cost is linear in cost, so net_size = net_flat + flat - size_aware,
+    # exactly. Unknown turnover → conservative thin floor via round_trip_for(None) (counted).
+    # A non-evaluable forward → 0.0 (flat — not a loss, §G).
+    vparams = VerdictParams()
+    flat_cost_pct = DEFAULT_KR_COST.round_trip_pct()
+    cost_flat_fallback_count = 0
     signal_net: dict[tuple[str, str], float] = {}
     for key in row_keys:
         summ = run_backtest([paths[key]], barriers, DEFAULT_KR_COST)
-        signal_net[key] = summ.total_net_return_pct if summ.n_evaluable else 0.0
+        if not summ.n_evaluable:
+            signal_net[key] = 0.0
+            continue
+        turnover = paths[key].turnover_krw
+        if turnover is None or not (math.isfinite(turnover) and turnover > 0):
+            cost_flat_fallback_count += 1
+        size_cost_pct = vparams.round_trip_for(turnover)
+        signal_net[key] = summ.total_net_return_pct + flat_cost_pct - size_cost_pct
 
-    # per-config padded per-period column (the SINGLE basis for Sharpe/DSR/PBO) + selected trade
-    # stats (descriptive only).
+    # per-config padded per-SESSION column (the SINGLE basis for Sharpe/DSR/PBO) + selected trade
+    # stats (descriptive only). Session value = sum of that session's selected per-trade nets.
     config_results: list[ConfigResult] = []
     config_returns: dict[str, list[float]] = {}
     for cfg in configs:
         col = [0.0] * t
         sel_nets: list[float] = []
         n_selected = 0
-        for i, key in enumerate(row_keys):
+        for key in row_keys:
             e = key_meta[key]
             if cfg.selects({"engine_votes": list(e.tags)}, e.rank):
-                col[i] = signal_net[key]
+                col[session_idx[key[1]]] += signal_net[key]
                 sel_nets.append(signal_net[key])
                 n_selected += 1
         config_returns[cfg.name] = col
-        # Sharpe over the PADDED per-period column (same basis as PBO/DSR).
+        # Sharpe over the PADDED per-session column (same basis as PBO/DSR).
         sharpe = sample_sharpe(col)
-        # Descriptive per-TRADE stats over selected signals only (NOT the per-period basis).
+        # Descriptive per-TRADE stats over selected signals only (NOT the per-session basis).
         avg = (math.fsum(sel_nets) / len(sel_nets)) if sel_nets else None
         win_rate = (sum(1 for v in sel_nets if v > 0.0) / len(sel_nets)) if sel_nets else None
         config_results.append(
@@ -624,14 +687,16 @@ def run_overfitting_analysis(
     if len(valued) >= 2:
         sharpe_var = statistics.variance([s for _, s in valued])  # ddof=1
 
-    # DSR of the best config over its PADDED per-period column (same basis as its headline Sharpe).
-    n_trials = len(valued)
+    # DSR of the best config over its PADDED per-session column (same basis as its headline
+    # Sharpe). n_trials = the FULL searched config set (M5/MINOR-2: valued-only counting would
+    # condition the trial count on observed results = under-deflation).
+    n_trials = len(configs)
     dsr: float | None = None
     emax: float | None = None
     dsr_sig = False
     if best_name is not None and best_sharpe is not None and sharpe_var is not None:
         best_col = config_returns[best_name]
-        n_obs_best = len(best_col)
+        n_obs_best = len(best_col)  # = t sessions
         if n_obs_best >= 4:
             try:
                 skew, kurt = sample_skew_kurt(best_col)
@@ -664,9 +729,10 @@ def run_overfitting_analysis(
             except ValueError as exc:
                 log.warning("PBO not computable: %s", exc)
             try:
-                row_dates = [k[1] for k in row_keys]  # entry_date per matrix row (time-ordered)
+                # rows ARE sessions now (one per matrix row, time-ordered) — the purge window
+                # still spans forward_days-1 sessions of label overlap on each side.
                 splits = purged_pbo_splits(
-                    row_dates, n_partitions=s, forward_days=forward_days, embargo_sessions=1
+                    sessions, n_partitions=s, forward_days=forward_days, embargo_sessions=1
                 )
                 purged_pbo_dict = compute_purged_pbo(matrix, splits)
             except ValueError as exc:
@@ -681,6 +747,8 @@ def run_overfitting_analysis(
         label=label,
         n_configs=len(configs),
         n_obs=t,
+        n_signal_rows=n_signal_rows,
+        cost_flat_fallback_count=cost_flat_fallback_count,
         forward_days=forward_days,
         configs=tuple(config_results),
         best_config=best_name,
@@ -801,7 +869,7 @@ class MultiHorizonReport:
     """
 
     label: str
-    n_obs: int                              # T = signal rows (same basis as run_overfitting_analysis)
+    n_obs: int                              # T = distinct entry SESSIONS (same basis as run_overfitting_analysis; M5)
     n_configs: int
     horizons: tuple[int, ...]
     grid: tuple[HorizonConfigStat, ...]     # every (config, horizon) cell's per-period stats
@@ -866,9 +934,11 @@ def run_multi_horizon_analysis(
     TRUNCATION of the same path (``net_by_horizon`` → ``label_signal_multi_horizon``), never a
     re-fetch. The look-ahead gate is unchanged: a shorter horizon uses STRICTLY LESS future data.
 
-    For each horizon ``h`` we build the SAME padded TxN per-period matrix as
-    ``run_overfitting_analysis`` (rows = signals, cols = configs, cell = the signal's net at horizon
-    ``h`` if the config selected it else 0.0) and compute each config's per-period Sharpe. Then:
+    For each horizon ``h`` we build the SAME padded TxN per-SESSION matrix as
+    ``run_overfitting_analysis`` (rows = distinct entry sessions, cols = configs, cell = the sum of
+    that session's selected nets at horizon ``h``, 0.0 when nothing selected — M5: same-day signals
+    are simultaneous positions, not periods; costs are size-aware re-based — M7) and compute each
+    config's per-session Sharpe. Then:
 
       - **per-horizon DSR** (``per_horizon_dsr``): at horizon ``h``, the best of N configs deflated by
         ``n_trials = N`` (the within-horizon trials). Honest WITHIN a horizon, but it does NOT know we
@@ -902,18 +972,31 @@ def run_multi_horizon_analysis(
         if key in paths and key not in key_meta:
             key_meta[key] = e
     row_keys = sorted(key_meta, key=lambda k: (k[1], k[0]))  # (entry_date, symbol)
-    t = len(row_keys)
+    sessions = sorted({k[1] for k in row_keys})  # distinct entry sessions = the PERIODS (M5)
+    session_idx = {d: i for i, d in enumerate(sessions)}
+    t = len(sessions)
 
     # Each signal's net at EVERY horizon, computed ONCE per signal (one truncation set per path).
     # signal_net_h[key][h] = the net % at horizon h (0.0 if that horizon is non-evaluable = flat).
+    # Net is RE-BASED from flat to the size-aware per-name cost (M7), same as the single-horizon
+    # runner: net = gross - cost is linear, so net_size = net_flat + flat - size_aware, exactly.
+    vparams = VerdictParams()
+    flat_cost_pct = DEFAULT_KR_COST.round_trip_pct()
     signal_net_h: dict[tuple[str, str], dict[int, float]] = {}
     for key in row_keys:
         nets = net_by_horizon(paths[key], barriers_template, hs, DEFAULT_KR_COST)
-        signal_net_h[key] = {h: nets[h].net_return_pct for h in hs}
+        size_cost_pct = vparams.round_trip_for(paths[key].turnover_krw)
+        signal_net_h[key] = {
+            h: (nets[h].net_return_pct + flat_cost_pct - size_cost_pct)
+            if nets[h].evaluable else 0.0
+            for h in hs
+        }
 
-    # Build per-horizon padded per-period columns + per-config stats (the NxH grid).
+    # Build per-horizon padded per-SESSION columns + per-config stats (the NxH grid). Session
+    # value = sum of that session's selected per-trade nets (per-day portfolio P&L; M5 — rows
+    # sharing a day are simultaneous positions, not periods).
     grid: list[HorizonConfigStat] = []
-    # sharpe_by[h][config_name] = per-period Sharpe (None if degenerate) — for DSR + best-horizon.
+    # sharpe_by[h][config_name] = per-session Sharpe (None if degenerate) — for DSR + best-horizon.
     sharpe_by: dict[int, dict[str, float | None]] = {h: {} for h in hs}
     col_by: dict[int, dict[str, list[float]]] = {h: {} for h in hs}
     for h in hs:
@@ -921,10 +1004,10 @@ def run_multi_horizon_analysis(
             col = [0.0] * t
             sel_nets: list[float] = []
             n_selected = 0
-            for i, key in enumerate(row_keys):
+            for key in row_keys:
                 e = key_meta[key]
                 if cfg.selects({"engine_votes": list(e.tags)}, e.rank):
-                    col[i] = signal_net_h[key][h]
+                    col[session_idx[key[1]]] += signal_net_h[key][h]
                     sel_nets.append(signal_net_h[key][h])
                     n_selected += 1
             col_by[h][cfg.name] = col
