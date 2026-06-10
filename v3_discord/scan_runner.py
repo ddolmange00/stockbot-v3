@@ -616,6 +616,12 @@ def execute_measurement_scan(
     per-symbol fetch(status 1콜·fundamentals 5콜·disclosure 1콜)가 늘어난다 — EOD 1회 cadence
     전제(launchd com.stockbot.v3.discord.scan.measurement, 평일 16:10 KST). offline 테스트 불가
     (라이브 KRX/KIS 조립)라 첫 가동은 attended.
+
+    ⚠️ 측정 코호트 무결성(2026-06-10 실측): reject jsonl은 날짜 파일에 APPEND되므로 launchd가
+    이미 돈 날 ad-hoc --measurement를 다시 돌리면 두 run의 reject가 한 코호트 파일에 이중 누적
+    된다(첫날 probe+16:10 정규 = 5,036줄 실측 → 정규 코호트만 남게 scan_id로 scrub). 같은 날
+    재실행하지 말 것; 불가피하면 사후 scan_id 필터(레코드에 영속됨) — 미래의 측정 consumer는
+    하루당 canonical 1 run(launchd) 가정 또는 scan_id 코호트 키를 쓸 것.
     """
     trading_date = market_trading_date(market)
     now_iso = now_iso or utc_now_iso()
