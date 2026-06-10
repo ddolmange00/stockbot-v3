@@ -66,6 +66,21 @@ class WatcherParams:
     reclaim_chase_cap_pct: float = 1.5  # tighter for vwap reclaim (defer-to-paper)
     pullback_band_pct: float = 1.0   # resting-limit band around target (defer-to-paper)
 
+    def __post_init__(self) -> None:
+        # deep-review 2026-06-10 NIT(실행 실증): _pullback이 band를 chase보다 먼저 검사하므로
+        # pullback_band_pct > chase_cap_pct 오설정이 resting-limit 존을 조용히 확장한다(체결
+        # 거리가 멀어진 가격에 LIMIT 제출). 생성 시점 fail-loud — 주문경로 설정 footgun 차단.
+        for name in ("chase_cap_pct", "wait_buffer_pct", "reclaim_chase_cap_pct", "pullback_band_pct"):
+            v = getattr(self, name)
+            if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
+                raise ValueError(f"WatcherParams.{name} must be positive finite, got {v!r}")
+        if self.pullback_band_pct > self.chase_cap_pct:
+            raise ValueError(
+                f"WatcherParams.pullback_band_pct ({self.pullback_band_pct}) must not exceed "
+                f"chase_cap_pct ({self.chase_cap_pct}) — a wider band silently widens the "
+                "resting-limit zone past the chase cap"
+            )
+
 
 def _finite_pos(value: float | None) -> float | None:
     if value is None or not math.isfinite(value) or value <= 0.0:

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import math
 
+import pytest
+
 from common.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -285,3 +287,14 @@ class TestSnapshotSourceProvenance:
         res = _w().evaluate(cand, _snap(101.0))       # snapshot에 vwap 없음
         assert res.trigger_ref == 95.0                # paired thesis의 vwap
         assert res.ref_source == "paired.key_levels.vwap"
+
+
+class TestWatcherParamsInvariants:
+    def test_band_wider_than_chase_rejected(self):
+        # band를 chase보다 먼저 검사하므로 band>chase 오설정 = resting-limit 존 조용한 확장
+        with pytest.raises(ValueError, match="pullback_band_pct"):
+            WatcherParams(pullback_band_pct=5.0, chase_cap_pct=3.0)
+
+    def test_nonpositive_param_rejected(self):
+        with pytest.raises(ValueError):
+            WatcherParams(chase_cap_pct=0.0)

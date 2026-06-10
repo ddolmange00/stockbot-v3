@@ -355,6 +355,12 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     _check_forbidden_fields(raw, prefix=f"candidates[{idx}]")
 
     symbol = _req_str(raw, "symbol", prefix=f"candidates[{idx}]")
+    if symbol != symbol.strip():
+        # symbol은 identity 키(보유/중복/만료 비교 전부 문자열 동등) — ' NVDA'≠'NVDA' silent 불일치
+        # 차단(deep-review 2026-06-10 MINOR: canonical 강제, 조용한 strip 보정 아님=fail-loud).
+        raise CandidateSchemaError(
+            f"candidates[{idx}].symbol must not have surrounding whitespace: {symbol!r}"
+        )
     rank = _req_positive_int(raw, "rank", prefix=f"candidates[{idx}]")
     context_score = _req_score(raw, "context_score", prefix=f"candidates[{idx}]")
     intraday_score = _req_score(raw, "intraday_potential_score", prefix=f"candidates[{idx}]")
@@ -567,10 +573,14 @@ def _req_score(raw: dict[str, Any], key: str, prefix: str = "root") -> float:
 
 
 def _validate_date(value: str) -> None:
+    # strptime은 '2026-5-9'(비제로패딩)도 수용 — trading_date는 파일명/코호트 키로 문자열 동등비교
+    # 되므로 canonical 형식 강제(round-trip, deep-review 2026-06-10 MINOR).
     try:
-        datetime.strptime(value, "%Y-%m-%d")
+        dt = datetime.strptime(value, "%Y-%m-%d")
     except ValueError as exc:
         raise CandidateSchemaError(f"trading_date must be YYYY-MM-DD, got {value!r}") from exc
+    if dt.strftime("%Y-%m-%d") != value:
+        raise CandidateSchemaError(f"trading_date must be zero-padded YYYY-MM-DD, got {value!r}")
 
 
 def _validate_iso_datetime(value: str, field: str) -> None:

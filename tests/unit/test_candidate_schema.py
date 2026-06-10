@@ -458,3 +458,19 @@ class TestMarketCapKrw:
         raw["candidates"][0]["market_cap_krw"] = 0
         with pytest.raises(CandidateSchemaError, match="market_cap_krw"):
             parse_candidate_file(raw)
+
+
+class TestIdentityKeyCanonicalization:
+    def test_padded_symbol_rejected(self):
+        # symbol은 identity 키(보유/중복/만료 비교 전부 문자열 동등) — ' NVDA' silent 불일치 차단
+        raw = _sample()
+        raw["candidates"][0]["symbol"] = " NVDA"
+        with pytest.raises(CandidateSchemaError, match="whitespace"):
+            parse_candidate_file(raw)
+
+    def test_non_zero_padded_date_rejected(self):
+        # strptime은 '2026-5-9'도 수용 — 파일명/코호트 키라 canonical 강제(round-trip)
+        raw = _sample()
+        raw["trading_date"] = "2026-5-9"
+        with pytest.raises(CandidateSchemaError, match="zero-padded"):
+            parse_candidate_file(raw)
