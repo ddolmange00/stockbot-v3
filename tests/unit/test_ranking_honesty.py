@@ -246,3 +246,47 @@ def test_allowed_playbooks_order_independent_and_watcher_identical():
     assert (res1.intent, res1.limit_price, res1.ref_source) == (
         res2.intent, res2.limit_price, res2.ref_source,
     )  # 진입 의사결정이 vote 순서와 무관
+
+
+# --------------------------------------------------------------------------- #
+# S3 — support confluence cohort 태그 (measure-first, trade-inert)
+# --------------------------------------------------------------------------- #
+
+def test_confluence_tag_emitted_when_supports_cluster():
+    # 세 엔진이 close(100)·atr(2)의 톨러런스(2x0.5=1) 내 buy-below 지지 emit → LEVEL_CONFLUENCE_3.
+    # _merge_level이 support를 min으로 병합해도 confluence는 병합 전 개별값(99.0/99.5/99.8)을 본다.
+    a = _level_vote("e1", {"support": 99.0}, ["SWING_PULLBACK_BUY"])
+    b = _level_vote("e2", {"support": 99.5}, ["SWING_PULLBACK_BUY"])
+    c = _level_vote("e3", {"prior_low": 99.8}, ["SWING_PULLBACK_BUY"])
+    [r] = rank([_scored("X", 70.0, [a, b, c])])
+    assert "LEVEL_CONFLUENCE_3" in r.engine_votes
+    # trade-inert: 랭킹 score 무영향(scout_score 그대로)·family 무접촉
+    assert r.context_score == 70.0
+    assert all(v == 0.0 for v in r.engine_family_scores.values())
+
+
+def test_no_confluence_tag_when_supports_far_apart():
+    a = _level_vote("e1", {"support": 99.0}, ["SWING_PULLBACK_BUY"])
+    b = _level_vote("e2", {"support": 50.0}, ["SWING_PULLBACK_BUY"])  # 톨러런스 훨씬 초과
+    [r] = rank([_scored("X", 70.0, [a, b])])
+    assert not any(v.startswith("LEVEL_CONFLUENCE") for v in r.engine_votes)
+
+
+def test_confluence_tag_order_independent():
+    # vote 순서 무관 — 같은 지지 집합이면 같은 confluence 태그(결정론)
+    a = _level_vote("e1", {"support": 99.0}, ["SWING_PULLBACK_BUY"])
+    b = _level_vote("e2", {"prior_low": 99.6}, ["SWING_PULLBACK_BUY"])
+    [r1] = rank([_scored("X", 70.0, [a, b])])
+    [r2] = rank([_scored("X", 70.0, [b, a])])
+    c1 = [v for v in r1.engine_votes if v.startswith("LEVEL_CONFLUENCE")]
+    c2 = [v for v in r2.engine_votes if v.startswith("LEVEL_CONFLUENCE")]
+    assert c1 == c2 == ["LEVEL_CONFLUENCE_2"]
+
+
+def test_confluence_tag_excludes_above_price_clusters():
+    # deep-review 2026-06-11: LEVEL_CONFLUENCE는 현재가 '이하'(지지) zone만 — bar.close=100인데
+    # support 후보가 전부 현재가 위(110/110.5 = 저항)면 바운스 cohort 아님 → 태그 없음.
+    a = _level_vote("e1", {"support": 110.0}, ["SWING_PULLBACK_BUY"])
+    b = _level_vote("e2", {"prior_low": 110.5}, ["SWING_PULLBACK_BUY"])
+    [r] = rank([_scored("X", 70.0, [a, b])])
+    assert not any(v.startswith("LEVEL_CONFLUENCE") for v in r.engine_votes)

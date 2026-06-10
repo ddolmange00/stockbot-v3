@@ -19,6 +19,7 @@ from common.contracts.candidate_schema import PLAYBOOK_ORDER
 from common.utils.logging import get_logger
 from v3_discord.scanner.activation_policy import merge_activation_conditions
 from v3_discord.scanner.family_score_aggregator import aggregate
+from v3_discord.scanner.level_confluence import compute_level_confluence
 from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
 
 log = get_logger(__name__)
@@ -109,6 +110,25 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     # 등재분 먼저 + 미등재는 뒤(이름순).
     _order = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
     allowed_playbooks.sort(key=lambda pb: (_order.get(pb, len(PLAYBOOK_ORDER)), pb))
+
+    # S3: support confluence cohort 태그(measure-first·trade-inert, family 무접촉). 여러 specialist가
+    # 병합 전 개별 emit한 buy-below 지지 좌표(_LEVEL_MIN_KEYS)를 ATR-비례로 클러스터링 → 몇 개의 독립
+    # 지지가 한 가격대에 겹치는가(confluence_count)를 engine_votes 버킷 태그로 표면화. "단일 vs 범위"
+    # 측정축(원칙 G — count↑→바운스 hit↑인지는 M1 forward로). 랭킹/진입 무영향(votes 태그만).
+    bar = candidate.classified.scout.bar
+    support_cands: list[float] = []
+    for vote in candidate.specialist_votes:
+        for k in _LEVEL_MIN_KEYS:
+            lv = vote.key_levels.get(k)
+            if lv is not None:
+                support_cands.append(lv)
+    confl = compute_level_confluence(support_cands, price=bar.close, atr=bar.atr_14)
+    # 현재가 '이하'(지지) confluence zone만 태그한다(deep-review 2026-06-11 MINOR: max_count는
+    # price-agnostic이라 현재가 위 저항선 클러스터도 카운트→바운스 cohort 오염). nearest_support_zone
+    # = center<=price 가장 가까운 지지 zone → 그 count가 "buy-below 지지 밀집도" 측정축.
+    zone = confl.nearest_support_zone
+    if zone is not None and zone.count >= 2:
+        votes.append(f"LEVEL_CONFLUENCE_{zone.count}")
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(universal spread_ok/
     # kospi_trend_ok + candidate_type/playbook별). 패턴 미검출 candidate도 candidate_type에 맞는

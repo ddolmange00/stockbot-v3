@@ -67,6 +67,11 @@ forward edge가 측정된 적 없는 가설**이다. measure-first(원칙 G): �
 - **3-state 분류기(S2·결정 D)**: 현 `compute_kospi_regime`(kospi_regime.py:48)는 2-state(추세 절반).
   `KospiRegimeState{BULL/BEAR/SIDEWAYS}` 룰베이스(MA배열+**ADX 신규**+ATR-ratio, **HMM 금지**=CLAUDE ⛔hmm/gmm,
   완료봉만). ⚠️ADX는 코드·문서 전체 0건 = 신규 구현. scanner-side context 태그만, activation 무영향.
+  ⏸**후순위 판단(2026-06-11)**: regime별 진입의 *1차 축은 per-stock 추세(S1, 완료)* — 종목이 상승추세면
+  시장이 횡보여도 올라탄다(삼전 케이스). 시장 regime(S2)은 KOSPI 지수를 **scanner가 fetch하는 배선이
+  선행**(현재 트레이더 kospi_regime_feed에만 존재, scanner는 market_breadth=전종목 internals만 봄). 순수
+  함수만 만들면 소비처 없는 dead code(원칙 D) → KOSPI 지수 scanner 배선 + 즉시 소비처(측정 cohort 태그
+  or 진입 분기) 확보와 묶어 후속. per-stock(S1)으로 regime별 진입의 핵심은 이미 substrate 확보됨.
 - **per-stock 추세 태그(S1, ✅구현 `trend_state.py`)**: pullback.py:80 `in_stage2`(close>MA50 ∧ close>MA200 ∧
   MA50>MA200, 실재 확인)를 **3-state로 확장** — `STOCK_TREND_UPTREND`(정배열=Stage-2)/`STOCK_TREND_DOWNTREND`
   (역배열)/`STOCK_TREND_SIDEWAYS`(혼조) always-tag engine_vote(binary 아님 — 측정 cohort가 상승/횡보/하락
@@ -94,8 +99,8 @@ forward edge가 측정된 적 없는 가설**이다. measure-first(원칙 G): �
 |---|---|---|---|---|
 | **S0** | 문서 정정(이 문서가 흡수) | docs | ✅ | none |
 | **S1** ✅구현 | per-stock 추세 3-state `STOCK_TREND_{UPTREND,DOWNTREND,SIDEWAYS}` always-tag | specialists/trend_state.py·adapters.py·engine_router·specialist_runner | ✅ | none |
-| **S2** | 3-state regime 분류기(MA+ADX+ATR, HMM 금지) | kospi_regime.py 또는 scanner 신규 | ✅ | none |
-| **S3** | `level_confluence.py` 클러스터링 | scanner 신규 | ✅ | none |
+| **S2** ⏸후순위 | 3-state regime 분류기(MA+**ADX 신규**+ATR, HMM 금지) | kospi_regime.py·scanner 신규 | ✅ | none |
+| **S3** ✅구현 | `level_confluence.py` 클러스터링 + ranker `LEVEL_CONFLUENCE_N` 태그 | scanner 신규·candidate_ranker | ✅ | none |
 | **S4** | falling-knife 판별(rising-trend 경로) | scanner 신규(oversold.py:102 동형) | ✅ | none |
 | **S5** | 우량 마스터 월배치+디스크 캐시 | kis_fundamentals.py·신규 배치 | ✅ | **KIS 한도 probe** |
 | **S6** | `fund_flow_composite.py` 섹터 자금흐름 태그 | scanner 신규 | ✅ | none |
