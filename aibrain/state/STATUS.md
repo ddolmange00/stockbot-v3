@@ -322,6 +322,27 @@ store 생성·거래 shared/candidates 무접촉(누수 0 실측)·스키마 파
 순서의존(watcher primary 흔들려 PULLBACK_LIMIT vs WATCH 실행 실증)→PLAYBOOK_ORDER canonical 정렬
 (결정론 장치=알파 아님 명시)+end-to-end 핀 ⓑ단일-호라이즌 full-N deflation 미핀(mutation 실증)→
 degenerate config+emax identity 핀. 2763 passed.
+**━━ 2026-06-11: quality-swing 통합 설계 + trade-inert 슬라이스 S1/S3/S4 ━━**
+대표님 우려("하락장 저점매수만 고집→추세상승 우량주[삼전·하닉 몇백%] 놓침")→ultracode 61-agent
+조사(그라운딩→4축 병렬→합성→7렌즈 적대검증→등급 B). **설계 SSOT=docs/quality_swing_design.md**
+(13슬라이스·9 오너결정·measure-first 시퀀싱). 핵심=regime별 진입(시장 regime≠종목 regime — 종목이
+상승추세면 시장 횡보여도 얕은눌림 올라타기). 대표님 결정: 운영모델=하이브리드(봇 자동라벨+Claude
+섹터검토)·착수=regime+지지선 핵심부터.
+**trade-inert cohort 분류축 3종 구현(전부 family 무접촉·랭킹/진입 0영향, 각 deep-review 검증)**:
+- **S1 `3c9c3e6`** per-stock 추세 3-state(trend_state.py: UPTREND/DOWNTREND/SIDEWAYS, MA50/200
+  정·역배열, always-tag). deep-review 3 MINOR 반영(windowed validity·SSOT drift·테스트명).
+- **S3 `646b331`** confluence 지지영역(level_confluence.py: 여러 지지 ATR-비례 클러스터링→현재가
+  이하 zone count=LEVEL_CONFLUENCE_N 태그). "단일 vs 범위"=범위 답. deep-review 23 MINOR/NIT→
+  distinct 3 채택(dedup제거·greedy 첫값기준·nearest 소비+above-price 제외).
+- **S4 `bd63b9f`** falling-knife/반전확정(reversal_confirmation.py: reversal_candle+capitulation,
+  always-tag). "지지선 뚫리는지 vs 지지하는지" 답. deep-review 2 MINOR coverage 반영. ⚠️6 attack
+  렌즈 rate-limit 불발→coverage critic만 완주(S1 동형이라 리스크 낮음, resume 권장).
+**측정 설계**: S1×S3×S4 교차 cohort로 "상승추세 얕은눌림+지지confluence+반등확정 vs 하락 저점매수"
+forward edge를 데이터로 판정(대표님 우려를 감 아닌 측정으로). 2821 passed·ruff clean.
+**다음(trade-inert 잔여)**: S6 섹터자금흐름 컴포지트·S7 VALUE_PULLBACK 흡수·M1 측정 cohort.
+S2 시장regime=KOSPI 지수 scanner fetch 배선 선행(후순위)·S5 우량마스터=KIS 호출한도 probe 게이트
+(대표님 입회). S4 6렌즈 deep-review resume.
+
 **━━ 발전 로드맵 STAGE 0–5 확정(2026-06-10, 대표님) + Stage0 완결 ━━**
 대표님이 "국장 완성→미장 통합→세계최고" 6-단계(Stage 0–5)를 공식 정의 → **PHASES.md 최상단
 STAGE 표에 SSOT 박음**(비공식 "Stage0/3" 라벨 혼선 제거). 요지: S0 결함청산(이번주)·S1 국장
