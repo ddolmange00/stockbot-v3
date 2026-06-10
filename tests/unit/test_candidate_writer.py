@@ -237,3 +237,35 @@ class TestWhitelistQuarantine:
         assert c["allowed_playbooks"] == ["SWING_BREAKOUT"]
         assert set(c["activation_required"]) == {"level_respect", "rvol_confirm"}
         assert c["risk_flags"] == ["low_liquidity"]
+
+
+class TestPlaybookLevels:
+    """audit 2026-06-10 M1: thesis-짝 레벨이 파일까지 흐르고, bar 백필은 안 받는다."""
+
+    def test_paired_levels_flow_to_file(self, tmp_path):
+        import json
+
+        ranked = _make_ranked("005930", 1)
+        ranked.allowed_playbooks = ["SWING_PULLBACK_BUY"]
+        ranked.playbook_levels = {"SWING_PULLBACK_BUY": {"support": 74800.0}}
+        path = write_candidate_file(ranked := [ranked], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
+        raw = json.loads(path.read_text())
+        pl = raw["candidates"][0]["playbook_levels"]["SWING_PULLBACK_BUY"]
+        assert pl == {"support": 74800.0}
+        # 짝 레벨엔 bar 백필 없음(prior_high/vwap 미주입 = thesis 순수성), flat엔 백필 존재
+        assert "prior_high" not in pl and "vwap" not in pl
+        assert raw["candidates"][0]["key_levels"]["prior_high"] == 76500.0
+
+    def test_paired_levels_for_unlisted_playbook_dropped(self, tmp_path):
+        import json
+
+        ranked = _make_ranked("005930", 1)
+        ranked.allowed_playbooks = ["SWING_PULLBACK_BUY"]
+        # allowed에 없는 playbook의 짝 레벨은 파일에 싣지 않는다(스키마 계약: subset-of-allowed)
+        ranked.playbook_levels = {
+            "SWING_PULLBACK_BUY": {"support": 74800.0},
+            "SWING_BREAKOUT": {"resistance": 76000.0},
+        }
+        path = write_candidate_file([ranked], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
+        raw = json.loads(path.read_text())
+        assert list(raw["candidates"][0]["playbook_levels"]) == ["SWING_PULLBACK_BUY"]

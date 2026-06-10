@@ -367,3 +367,53 @@ class TestScanProfile:
         raw["scan_profile"] = "premarket_daily"
         cf = parse_candidate_file(raw)  # no raise
         assert cf.scan_profile == "premarket_daily"
+
+
+# ---------------------------------------------------------------------------
+# playbook_levels (audit 2026-06-10 M1: playbook-paired thesis levels)
+# ---------------------------------------------------------------------------
+
+class TestPlaybookLevels:
+    def test_absent_parses_to_empty(self):
+        cf = parse_candidate_file(_sample())  # older files have no playbook_levels
+        assert cf.candidates[0].playbook_levels == {}
+
+    def test_roundtrip_paired_levels(self):
+        raw = _sample()
+        raw["candidates"][0]["playbook_levels"] = {
+            "INTRADAY_ORB": {"orb_high": 126.0, "support": 121.0},
+        }
+        cf = parse_candidate_file(raw)
+        paired = cf.candidates[0].playbook_levels["INTRADAY_ORB"]
+        assert paired.orb_high == 126.0 and paired.support == 121.0
+        out = cf.to_dict()
+        assert out["candidates"][0]["playbook_levels"] == {
+            "INTRADAY_ORB": {"orb_high": 126.0, "support": 121.0},
+        }
+        # 재파싱도 동일(계약 안정)
+        assert parse_candidate_file(out).candidates[0].playbook_levels[
+            "INTRADAY_ORB"
+        ].orb_high == 126.0
+
+    def test_empty_omitted_from_serialization(self):
+        cf = parse_candidate_file(_sample())
+        assert "playbook_levels" not in cf.to_dict()["candidates"][0]
+
+    def test_unknown_playbook_key_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["playbook_levels"] = {"NOT_A_PLAYBOOK": {"support": 1.0}}
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(raw)
+
+    def test_playbook_not_in_allowed_rejected(self):
+        raw = _sample()
+        # SWING_BREAKOUT은 화이트리스트엔 있으나 이 후보의 allowed_playbooks엔 없음
+        raw["candidates"][0]["playbook_levels"] = {"SWING_BREAKOUT": {"resistance": 130.0}}
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(raw)
+
+    def test_invalid_level_value_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["playbook_levels"] = {"INTRADAY_ORB": {"support": -5.0}}
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(raw)

@@ -20,6 +20,26 @@ from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
 # 랭킹 selection policy 식별자(측정 메타 — "검증된 alpha" 아님, 측정 후 교체 대상).
 SELECTION_POLICY = "scout_score_v0"
 
+# key_levels 병합 방향 (audit 2026-06-10 M1): 다수 specialist가 같은 레벨 키(support 등)를 서로
+# 다른 thesis 값으로 emit한다. 종전 last-writer-wins는 "엔진 등록 순서"가 트레이더의 진입 레벨을
+# 결정하는 비결정론이었다. 병합은 이제 결정론적-보수(harder-entry) 방향:
+#   - buy-below 레벨(support/lows) -> 최저값 (더 깊은 눌림 = 체결 어려움 = 미체결은 안전 방향)
+#   - break-above 레벨(resistance/highs/vwap) -> 최고값 (더 높은 벽 = 트리거 어려움)
+# 미지의 키는 first-writer(엔진 순서 고정 = 결정론). thesis 짝 자체는 playbook_levels가 보존.
+_LEVEL_MIN_KEYS = frozenset({"support", "prior_low", "premarket_low", "orb_low"})
+_LEVEL_MAX_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_high", "vwap"})
+
+
+def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
+    cur = levels.get(key)
+    if cur is None:
+        levels[key] = value
+    elif key in _LEVEL_MIN_KEYS:
+        levels[key] = min(cur, value)
+    elif key in _LEVEL_MAX_KEYS:
+        levels[key] = max(cur, value)
+    # else: unknown key -> first-writer 유지(결정론; 새 레벨 키는 방향 분류에 등재할 것)
+
 
 def rank(candidates: list[ScoredCandidate], top_n: int | None = None) -> list[RankedCandidate]:
     """scout_score 내림차순 정렬, rank 1..N 부여(측정된 실신호 기반, 매직 가중합 폐기)."""
@@ -41,13 +61,22 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
 
     votes: list[str] = []
     key_levels: dict[str, float] = {}
+    playbook_levels: dict[str, dict[str, float]] = {}
     activation_conditions: list[str] = []
     risk_flags: list[str] = []
     allowed_playbooks: list[str] = []
 
     for vote in candidate.specialist_votes:
         votes.extend(vote.votes)
-        key_levels.update(vote.key_levels)
+        for k, v in vote.key_levels.items():
+            _merge_level(key_levels, k, v)
+        if vote.key_levels:
+            # thesis 짝 보존(M1): 이 playbook을 emit한 vote의 레벨이 그 playbook의 진입 레벨.
+            # 같은 playbook을 둘 이상이 emit하면 위와 동일한 보수 병합(결정론).
+            for p in vote.allowed_playbooks:
+                paired = playbook_levels.setdefault(p, {})
+                for k, v in vote.key_levels.items():
+                    _merge_level(paired, k, v)
         for c in vote.activation_conditions:
             if c not in activation_conditions:
                 activation_conditions.append(c)
@@ -77,6 +106,7 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
         engine_family_scores=family_scores.to_dict(),
         engine_votes=list(dict.fromkeys(votes)),
         key_levels=key_levels,
+        playbook_levels=playbook_levels,
         activation_conditions=activation_conditions,
         risk_flags=risk_flags,
         allowed_playbooks=allowed_playbooks,

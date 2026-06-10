@@ -131,13 +131,21 @@ class CandidateItem:
     activation_required: tuple
     risk_flags: tuple
     engine_votes: tuple
+    # Playbook-paired levels (audit 2026-06-10 M1): which engine THESIS each level belongs to.
+    # The flat ``key_levels`` is a cross-engine merge — multiple specialists emit the same key
+    # (e.g. support) for different theses, so a consumer entering off the flat field cannot know
+    # which thesis priced it. ``playbook_levels[playbook]`` carries the levels emitted by the
+    # vote(s) that emitted that playbook; the trader's watcher prefers the paired levels for the
+    # candidate's primary playbook and falls back to the flat merge. Keys MUST be a subset of
+    # ``allowed_playbooks``. Optional (older files parse to {}).
+    playbook_levels: dict = field(default_factory=dict)
     # 만료 시각(ISO8601) — CandidateFile 루트의 expires_at을 LOADER가 per-item에 부착한다(C1).
     # 트레이더 order_tick이 per-tick 만료 후보를 진입서 제외하는 데 쓴다(부팅 스냅샷 고정 → 만료
     # 스캔으로 진입하던 갭 차단). 파일 JSON엔 per-item 없음(루트 expires_at가 SSOT) → to_dict 미포함.
     expires_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "symbol": self.symbol,
             "rank": self.rank,
             "context_score": self.context_score,
@@ -151,6 +159,11 @@ class CandidateItem:
             "risk_flags": list(self.risk_flags),
             "engine_votes": list(self.engine_votes),
         }
+        if self.playbook_levels:  # omitted when empty (older-file byte stability)
+            out["playbook_levels"] = {
+                pb: kl.to_dict() for pb, kl in sorted(self.playbook_levels.items())
+            }
+        return out
 
 
 @dataclass(frozen=True)
@@ -363,6 +376,25 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         raise CandidateSchemaError(f"candidates[{idx}].key_levels must be object")
     key_levels = _parse_key_levels(kl_raw, idx)
 
+    pl_raw = raw.get("playbook_levels", {})
+    if not isinstance(pl_raw, dict):
+        raise CandidateSchemaError(f"candidates[{idx}].playbook_levels must be object")
+    playbook_levels: dict[str, KeyLevels] = {}
+    for pb_key, pb_levels in pl_raw.items():
+        if pb_key not in PLAYBOOKS:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].playbook_levels unknown playbook {pb_key!r}"
+            )
+        if pb_key not in allowed_playbooks:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].playbook_levels key {pb_key!r} not in allowed_playbooks"
+            )
+        if not isinstance(pb_levels, dict):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].playbook_levels.{pb_key} must be object"
+            )
+        playbook_levels[pb_key] = _parse_key_levels(pb_levels, idx)
+
     act_raw = raw.get("activation_required", [])
     if not isinstance(act_raw, list):
         raise CandidateSchemaError(f"candidates[{idx}].activation_required must be list")
@@ -401,6 +433,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         activation_required=activation_required,
         risk_flags=risk_flags,
         engine_votes=engine_votes,
+        playbook_levels=playbook_levels,
     )
 
 

@@ -4,7 +4,7 @@ Private to v3_discord/scanner/. Never import these from v3_trader.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from common.market_data.daily_bar import DailyBar
 
@@ -114,3 +114,5 @@ class RankedCandidate:
     activation_conditions: list[str]
     risk_flags: list[str]
     allowed_playbooks: list[str]
+    # playbook -> 그 playbook을 emit한 vote(들)의 레벨(thesis 짝, audit 2026-06-10 M1).
+    playbook_levels: dict[str, dict[str, float]] = field(default_factory=dict)

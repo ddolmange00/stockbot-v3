@@ -82,9 +82,22 @@ def _read_source(source: str, kl: KeyLevels, snap: PriceSnapshot) -> float | Non
 
 
 def _resolve_trigger(
-    sources: tuple[str, ...], kl: KeyLevels, snap: PriceSnapshot
+    sources: tuple[str, ...],
+    paired: KeyLevels | None,
+    kl: KeyLevels,
+    snap: PriceSnapshot,
 ) -> tuple[float | None, str]:
+    """Resolve the trigger level: for each source, the PAIRED levels (the engine thesis that
+    emitted the candidate's primary playbook — ``playbook_levels[primary]``) win over the flat
+    cross-engine merge (audit 2026-06-10 M1: the flat field is a conservative merge across ALL
+    engines, so an entry priced off it can belong to a different thesis than the playbook's).
+    ``ref_source`` is prefixed ``paired.`` when the paired thesis supplied the level, so reports
+    show which source actually priced the trigger."""
     for source in sources:
+        if paired is not None:
+            level = _read_source(source, paired, snap)
+            if level is not None:
+                return level, f"paired.{source}"
         level = _read_source(source, kl, snap)
         if level is not None:
             return level, source
@@ -107,7 +120,8 @@ class Watcher:
             return _WATCH_NONE
 
         archetype, sources = spec
-        trigger, ref_source = _resolve_trigger(sources, candidate.key_levels, snapshot)
+        paired = candidate.playbook_levels.get(primary)
+        trigger, ref_source = _resolve_trigger(sources, paired, candidate.key_levels, snapshot)
         if trigger is None:
             return _WATCH_NONE
 

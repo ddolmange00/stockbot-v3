@@ -158,6 +158,24 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
         orb_low=ranked.key_levels.get("orb_low"),
     )
 
+    # Playbook-짝 레벨(M1): 엔진 thesis 그대로 — bar 백필 없음(백필은 flat 합성 필드의 편의일 뿐,
+    # 특정 thesis의 주장이 아님). 키는 allowed_playbooks의 부분집합만(스키마 계약), 빈 레벨은 생략.
+    playbook_levels: dict[str, KeyLevels] = {}
+    for pb, levels in ranked.playbook_levels.items():
+        if pb not in ranked.allowed_playbooks or not levels:
+            continue
+        playbook_levels[pb] = KeyLevels(
+            prior_high=levels.get("prior_high"),
+            prior_low=levels.get("prior_low"),
+            premarket_high=levels.get("premarket_high"),
+            premarket_low=levels.get("premarket_low"),
+            support=levels.get("support"),
+            resistance=levels.get("resistance"),
+            vwap=levels.get("vwap"),
+            orb_high=levels.get("orb_high"),
+            orb_low=levels.get("orb_low"),
+        )
+
     efs = ranked.engine_family_scores
     engine_family_scores = EngineFamilyScores(
         liquidity=efs.get("liquidity", 0.0),
@@ -184,4 +202,5 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
         activation_required=tuple(ranked.activation_conditions),
         risk_flags=tuple(ranked.risk_flags),
         engine_votes=tuple(ranked.engine_votes),
+        playbook_levels=playbook_levels,
     )

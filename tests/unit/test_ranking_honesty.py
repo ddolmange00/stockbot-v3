@@ -137,3 +137,50 @@ def test_route_does_not_emit_stub_type_engines():
                  "event_engine"):
         assert stub not in engines
     assert "liquidity_engine" in engines and "regime_engine" in engines  # always-run 유지
+
+
+# --------------------------------------------------------------------------- #
+# key_levels 결정론·playbook 짝 (audit 2026-06-10 M1)
+# --------------------------------------------------------------------------- #
+
+def _level_vote(name: str, levels: dict, playbooks: list[str]) -> SpecialistVote:
+    return SpecialistVote(engine_name=name, family_scores={}, votes=[], key_levels=levels,
+                          activation_conditions=[], risk_flags=[], allowed_playbooks=playbooks)
+
+
+def test_key_levels_merge_is_conservative_and_order_independent():
+    """두 엔진이 같은 키를 다른 값으로 emit: flat 병합은 보수 방향(support=min, resistance=max)
+    이고 vote 순서를 뒤집어도 동일(last-writer-wins 비결정론 제거)."""
+    a = _level_vote("dryup", {"support": 10500.0, "resistance": 12000.0}, ["SWING_PULLBACK_BUY"])
+    b = _level_vote("avwap", {"support": 9800.0, "resistance": 12500.0}, ["SWING_TREND_FOLLOW"])
+    [r1] = rank([_scored("X", 70.0, [a, b])])
+    [r2] = rank([_scored("X", 70.0, [b, a])])
+    for r in (r1, r2):
+        assert r.key_levels["support"] == 9800.0      # buy-below -> min (미체결이 안전 방향)
+        assert r.key_levels["resistance"] == 12500.0  # break-above -> max (더 높은 벽)
+    assert r1.key_levels == r2.key_levels
+
+
+def test_playbook_levels_preserve_each_engine_thesis():
+    """flat 병합이 섞여도 playbook_levels는 그 playbook을 emit한 vote의 레벨을 그대로 보존
+    (M1 본체: 트레이더가 SWING_PULLBACK_BUY 진입가를 dryup thesis의 support로 읽을 수 있다)."""
+    a = _level_vote("dryup", {"support": 10500.0}, ["SWING_PULLBACK_BUY"])
+    b = _level_vote("avwap", {"support": 9800.0}, ["SWING_TREND_FOLLOW"])
+    [r] = rank([_scored("X", 70.0, [a, b])])
+    assert r.playbook_levels["SWING_PULLBACK_BUY"]["support"] == 10500.0
+    assert r.playbook_levels["SWING_TREND_FOLLOW"]["support"] == 9800.0
+    assert r.key_levels["support"] == 9800.0  # flat은 보수 병합(별개 축)
+
+
+def test_playbook_levels_same_playbook_conflict_merges_conservative():
+    """같은 playbook을 둘이 emit하면 짝 안에서도 보수 병합(결정론)."""
+    a = _level_vote("e1", {"support": 10500.0}, ["SWING_PULLBACK_BUY"])
+    b = _level_vote("e2", {"support": 10200.0}, ["SWING_PULLBACK_BUY"])
+    [r] = rank([_scored("X", 70.0, [a, b])])
+    assert r.playbook_levels["SWING_PULLBACK_BUY"]["support"] == 10200.0
+
+
+def test_vote_without_levels_creates_no_playbook_entry():
+    v = _level_vote("nolevel", {}, ["SWING_BREAKOUT"])
+    [r] = rank([_scored("X", 70.0, [v])])
+    assert "SWING_BREAKOUT" not in r.playbook_levels

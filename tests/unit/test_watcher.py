@@ -221,3 +221,39 @@ def test_custom_chase_cap_widens_immediate_zone():
     w = Watcher(WatcherParams(chase_cap_pct=10.0))
     r = w.evaluate(_cand("INTRADAY_ORB", orb_high=100.0), _snap(109.0))
     assert r.intent is TriggerIntent.IMMEDIATE
+
+
+# --- playbook-paired levels (audit 2026-06-10 M1) ------------------------------
+
+
+class TestPairedLevels:
+    def test_paired_level_wins_over_flat_merge(self):
+        """primary playbook의 짝 레벨(playbook_levels)이 flat key_levels 병합보다 우선:
+        SWING_PULLBACK_BUY의 진입가가 그 playbook을 emit한 thesis의 support로 잡힌다."""
+        cand = _cand("SWING_PULLBACK_BUY", support=9800.0)
+        cand = CandidateItem(
+            **{**cand.__dict__, "playbook_levels": {
+                "SWING_PULLBACK_BUY": KeyLevels(support=10500.0),
+            }},
+        )
+        res = _w().evaluate(cand, _snap(10550.0))
+        assert res.trigger_ref == 10500.0          # paired thesis, NOT the flat 9800
+        assert res.ref_source == "paired.support"  # provenance surfaced
+
+    def test_falls_back_to_flat_when_no_pairing(self):
+        cand = _cand("SWING_PULLBACK_BUY", support=9800.0)
+        res = _w().evaluate(cand, _snap(9850.0))
+        assert res.trigger_ref == 9800.0
+        assert res.ref_source == "support"
+
+    def test_falls_back_per_source_when_paired_lacks_key(self):
+        """짝 KeyLevels에 해당 키가 없으면 같은 source의 flat 값으로 폴백."""
+        cand = _cand("SWING_BREAKOUT", resistance=12000.0)
+        cand = CandidateItem(
+            **{**cand.__dict__, "playbook_levels": {
+                "SWING_BREAKOUT": KeyLevels(support=11000.0),  # resistance 없음
+            }},
+        )
+        res = _w().evaluate(cand, _snap(12010.0))
+        assert res.trigger_ref == 12000.0
+        assert res.ref_source == "resistance"
