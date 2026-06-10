@@ -42,6 +42,42 @@ class _FakeProvider:
         return self._bars
 
 
+def test_measurement_scan_leak_guard_rejects_prod_candidates_dir(tmp_path: Path):
+    # M-INTAKE 누수 방지(fail-closed): 측정 스캔이 트레이더-소비 candidates dir로 쓰는 것을 차단.
+    from v3_discord.scan_runner import run_measurement_scan_once
+
+    prov = _FakeProvider({"SMALL": _bar("SMALL", market_cap_krw=50_000_000_000)})
+    with pytest.raises(ValueError, match="leak guard"):
+        run_measurement_scan_once(
+            prov, market="KR", trading_date=TDATE, now_iso=NOW_ISO,
+            output_dir=tmp_path / "candidates", reject_dir=tmp_path / "rej",
+        )
+
+
+def test_measurement_scan_surfaces_small_cap_and_no_leak(tmp_path: Path):
+    # WATCH_UNIVERSE(300억)로 500억 소형주가 펀넬에 영입(거래 하한 1000억이면 탈락) + 트레이더
+    # candidates dir엔 안 씀(구조적 누수 0).
+    from v3_discord.scan_runner import run_measurement_scan_once
+
+    small = _bar("SMALL", market_cap_krw=50_000_000_000)   # 500억 (거래 하한엔 탈락할 시총)
+    rep = run_measurement_scan_once(
+        _FakeProvider({"SMALL": small}),
+        market="KR", trading_date=TDATE, now_iso=NOW_ISO,
+        output_dir=tmp_path / "measure", reject_dir=tmp_path / "rej",
+    )
+    assert rep.filtered_count == 1                          # 측정 universe 통과
+    assert not (tmp_path / "candidates").exists()           # 트레이더 candidates dir엔 미생성
+
+
+def test_watch_universe_below_trade_floor_but_positive():
+    # 측정 하한 < 거래 하한(절대 안 낮춤) ∧ 양수(생존 상장 경계).
+    from v3_discord.scan_runner import WATCH_UNIVERSE
+    from v3_discord.scanner.krx_universe import KR_MIN_MARKET_CAP_KRW, KR_MIN_TURNOVER_KRW
+
+    assert 0 < WATCH_UNIVERSE.min_market_cap < KR_MIN_MARKET_CAP_KRW
+    assert 0 < WATCH_UNIVERSE.min_turnover < KR_MIN_TURNOVER_KRW
+
+
 def test_build_live_provider_requires_krx_auth():
     """라이브 provider는 KRX authed 세션 선행 — creds 없는 Settings면 KrxAuthError(fail-loud).
 

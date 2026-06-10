@@ -107,6 +107,22 @@ def test_filter_drops_small_market_cap(tmp_path: Path):
     assert {c["symbol"] for c in data["candidates"]} == {"BIG"}
 
 
+def test_universe_params_lowers_floor_for_measurement(tmp_path: Path):
+    # M-INTAKE seam: 500억 소형주(거래대금 100억 ≥ 둘 다)는 생산 하한(시총 1000억)엔 탈락하나
+    # 측정-전용 WATCH 하한(300억)을 universe_params로 주입하면 펀넬에 영입된다. universe_params=None
+    # (기본)은 생산 동작 불변 — 거래 universe는 절대 안 낮춘다(설계 universe_reconciliation §3).
+    from v3_discord.scanner.krx_universe import UniverseParams
+
+    small = _bar("SMALL", market_cap_krw=50_000_000_000)   # 500억 (300억 < x < 1000억)
+    prov = FakeProvider({"SMALL": small})
+    assert run_scan(prov, "KR", "CLOSE", TDATE, tmp_path / "prod").filtered_count == 0  # 생산 탈락
+    watch = run_scan(
+        prov, "KR", "CLOSE", TDATE, tmp_path / "watch",
+        universe_params=UniverseParams(min_market_cap=30_000_000_000.0, min_turnover=1_000_000_000.0),
+    )
+    assert watch.filtered_count == 1                        # 측정 universe 통과
+
+
 def test_corrupt_symbol_excluded_from_scout_but_quality_stamped(tmp_path: Path):
     """corrupt 심볼은 scout서 제외하되, 파일 품질 status는 CORRUPT로 정직 스탬프."""
     good = _bar("GOOD")

@@ -39,6 +39,7 @@ from v3_discord.scanner.cheap_scout_runner import run_scout
 from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.data_quality_gate import check_quality
 from v3_discord.scanner.engine_router import route
+from v3_discord.scanner.krx_universe import UniverseParams
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
 from v3_discord.scanner.reject_tracker.models import (
     Gate,
@@ -189,6 +190,7 @@ def run_scan(
     dynamic_momentum_provider: DynamicMomentumProvider | None = None,
     market_breadth_provider: MarketBreadthProvider | None = None,
     thesis_store: WatchlistStore | None = None,
+    universe_params: UniverseParams | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -231,7 +233,20 @@ def run_scan(
         run_id = new_run_id()
 
     raw = provider.get_universe_bars(market, trading_date)
-    universe = filter_universe(raw)
+    # universe_params 미주입(기본 None) = 생산 KR 하한(1000억/50억, krx_universe.KR_MIN_*) — 회귀 0.
+    # 주입 = 측정-전용 스캔이 낮은 하한(WATCH_UNIVERSE)으로 소형주를 펀넬에 영입(M-INTAKE). 단일
+    # filter_universe라 lowered universe는 write/thesis/reject 전부에 적용 — 누수 방지는 호출자가
+    # output_dir를 shared/candidates 밖으로 두어 보장(measurement_scan_runner).
+    if universe_params is None:
+        universe = filter_universe(raw)
+    else:
+        universe = filter_universe(
+            raw,
+            min_market_cap=universe_params.min_market_cap,
+            min_turnover_krw=universe_params.min_turnover,
+            min_price=universe_params.min_price,
+            max_price=universe_params.max_price,
+        )
     quality = check_quality(
         universe, trading_date, provider=provider.name, expected_bar_date=expected_bar_date,
     )

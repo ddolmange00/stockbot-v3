@@ -57,6 +57,7 @@ from v3_discord.scanner.krx_sector import (
     fetch_sector_classifications,
 )
 from v3_discord.scanner.krx_session import authenticate_krx
+from v3_discord.scanner.krx_universe import UniverseParams
 from v3_discord.scanner.naver_news import NaverNewsProvider
 from v3_discord.scanner.reject_tracker.models import RejectRecord
 from v3_discord.scanner.scan_orchestrator import (
@@ -448,6 +449,7 @@ def run_scan_once(
     dynamic_momentum_provider: DynamicMomentumProvider | None = None,
     market_breadth_provider: MarketBreadthProvider | None = None,
     thesis_store: WatchlistStore | None = None,
+    universe_params: UniverseParams | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -497,6 +499,7 @@ def run_scan_once(
         dynamic_momentum_provider=dynamic_momentum_provider,
         market_breadth_provider=market_breadth_provider,
         thesis_store=thesis_store,
+        universe_params=universe_params,
     )
     log.info(
         "scan_runner_done",
@@ -510,6 +513,81 @@ def run_scan_once(
         },
     )
     return report
+
+
+# ── M-INTAKE: 측정-전용 소형주 universe (거래 universe와 분리) ──────────────────────────────
+# 워치리스트 의도("소형 성장주 추적")는 거래 universe 하한(1000억/50억, krx_universe.KR_MIN_*)이
+# 배제한다. universe를 넓혀 거래에 노출하면 누수·유동성 위험(설계 docs/universe_reconciliation_design.md)
+# → 거래 하한은 절대 안 낮추고, **측정-전용** 스캔만 낮은 하한으로 소형주를 펀넬에 영입해 신호-조건부
+# forward edge를 측정만 한다(family 비움·trade-inert). ⚠️ 보수 가정값(KIS L1 실측 전): 시총 300억은
+# KOSDAQ 상폐심사 시총 플로어 schedule(2028=300억)과 정합한 '생존 상장종목' 경계; 거래대금 10억은
+# equity 1억·max_position_pct 20%(2천만) 기준 participation 2%로 거래해도 ≤2% ADV 안전권(측정 하한이지
+# 거래 하한 아님). per-symbol 데이터 fetch 비용↑이라 EOD 1회·top_n cap으로 bound한다(운영).
+WATCH_UNIVERSE = UniverseParams(
+    min_market_cap=30_000_000_000.0,   # 300억 (거래 universe 1000억 불변; 측정만 낮춤)
+    min_turnover=1_000_000_000.0,      # 10억  (거래 universe 50억 불변)
+)
+
+# 거래 universe candidate 디렉토리(트레이더가 glob). 측정 스캔이 여기에 쓰면 소형주가 트레이더로 누수
+# → fail-closed로 차단(구조적 누수 방지).
+_PROD_CANDIDATES_DIRNAME = "candidates"
+
+
+def run_measurement_scan_once(
+    provider: BarProvider,
+    *,
+    market: str,
+    trading_date: str,
+    now_iso: str,
+    output_dir: str | Path,
+    reject_dir: str | Path,
+    top_n: int = 30,
+    run_id: str | None = None,
+    scan_profile: str | None = None,
+    expected_bar_date: str | None = None,
+    daily_history_provider: DailyHistoryProvider | None = None,
+    status_provider: StockStatusProvider | None = None,
+    fundamentals_provider: FundamentalsProvider | None = None,
+    disclosure_provider: DisclosureProvider | None = None,
+    thesis_store: WatchlistStore | None = None,
+) -> ScanReport:
+    """측정-전용 소형주 스캔 (M-INTAKE) — WATCH_UNIVERSE(낮은 하한)로 소형주를 펀넬에 영입해 신호-
+    조건부(우량∧지지선반전 등) forward edge를 **측정만** 한다. family_scores 비움·trade-inert.
+
+    누수 방지(구조적·fail-closed): ``output_dir``/``thesis_store``는 호출자가 **거래 candidate 디렉토리
+    (shared/candidates) 밖**의 측정 dir을 줘야 한다. output_dir이 production candidates dir이면 ValueError
+    (소형주가 트레이더로 새는 것을 차단 — 트레이더는 shared/candidates만 glob하므로 측정 dir 후보는
+    절대 도달 안 함). 거래 universe 하한은 건드리지 않으므로 production scan_runner 경로엔 무영향.
+
+    신호 provider(daily_history=tail_reversion/connors/oversold·fundamentals=Piotroski 우량·disclosure=
+    block_entry)를 주입해야 측정할 신호가 생긴다(미주입 시 가격만 = degenerate). top_n은 thesis 채널에
+    들어갈 상위 소형주 수(기본 30 > 거래 10). 라이브 KIS provider/날짜는 build_* 계열서 조립(생산과 동일).
+    """
+    out = Path(output_dir)
+    if out.name == _PROD_CANDIDATES_DIRNAME or out.resolve().name == _PROD_CANDIDATES_DIRNAME:
+        raise ValueError(
+            "measurement scan output_dir must NOT be the production candidates dir "
+            f"(leak guard): got {out}"
+        )
+    return run_scan_once(
+        provider,
+        market=market,
+        scan_mode="CLOSE",   # EOD 측정 스캔(완료 일봉). candidate.v1 scan_mode 화이트리스트값.
+        trading_date=trading_date,
+        now_iso=now_iso,
+        output_dir=out,
+        reject_dir=reject_dir,
+        top_n=top_n,
+        run_id=run_id,
+        scan_profile=scan_profile,
+        expected_bar_date=expected_bar_date,
+        daily_history_provider=daily_history_provider,
+        status_provider=status_provider,
+        fundamentals_provider=fundamentals_provider,
+        disclosure_provider=disclosure_provider,
+        thesis_store=thesis_store,
+        universe_params=WATCH_UNIVERSE,
+    )
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
