@@ -30,7 +30,13 @@ CANDIDATE_TYPES = frozenset({
     "GAP_FOLLOW",
 })
 
-PLAYBOOKS = frozenset({
+# Canonical playbook ORDER (deep-review 2026-06-10 MAJOR: allowed_playbooks가 vote 순서로
+# 쌓여 watcher의 primary(=[0])가 엔진 등록 순서에 의존 — 같은 두 vote를 뒤집으면
+# PULLBACK_LIMIT@support vs WATCH로 라이브 진입 여부가 갈렸다). 이 tuple이 결정론 계약의
+# 단일 출처: ranker가 allowed_playbooks를 이 순서로 정렬한다. ⚠️ 이 순서는 "측정된 우선순위
+# (알파)"가 아니라 스키마 enumeration 순서를 고정한 결정론 장치다(원칙 G — 측정 전 가중 금지;
+# 우선순위 자체의 forward edge는 별도 측정 대상).
+PLAYBOOK_ORDER: tuple[str, ...] = (
     "INTRADAY_ORB",
     "INTRADAY_VWAP_RECLAIM",
     "INTRADAY_PULLBACK_RETEST",
@@ -40,7 +46,8 @@ PLAYBOOKS = frozenset({
     "SWING_TREND_FOLLOW",
     "EVENT_GAP_FILL",
     "EVENT_CONTINUATION",
-})
+)
+PLAYBOOKS = frozenset(PLAYBOOK_ORDER)
 
 ACTIVATION_CONDITIONS = frozenset({
     "spread_ok",

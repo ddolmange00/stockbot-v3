@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 
+from common.contracts.candidate_schema import PLAYBOOK_ORDER
 from common.utils.logging import get_logger
 from v3_discord.scanner.activation_policy import merge_activation_conditions
 from v3_discord.scanner.family_score_aggregator import aggregate
@@ -100,6 +101,14 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
         for p in vote.allowed_playbooks:
             if p not in allowed_playbooks:
                 allowed_playbooks.append(p)
+
+    # 결정론 정렬(deep-review 2026-06-10 MAJOR): vote 순서대로 쌓인 playbook은 엔진 등록 순서에
+    # 의존 → watcher primary(=[0])가 흔들려 같은 vote 집합이 PULLBACK_LIMIT vs WATCH로 갈렸다
+    # (실행 실증). PLAYBOOK_ORDER(스키마 canonical) 순으로 정렬 — vote 순서 무관 동일 출력.
+    # 미등재 playbook은 화이트리스트 검증(writer quarantine)이 어차피 거르지만, 정렬은 robust하게
+    # 등재분 먼저 + 미등재는 뒤(이름순).
+    _order = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
+    allowed_playbooks.sort(key=lambda pb: (_order.get(pb, len(PLAYBOOK_ORDER)), pb))
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(universal spread_ok/
     # kospi_trend_ok + candidate_type/playbook별). 패턴 미검출 candidate도 candidate_type에 맞는

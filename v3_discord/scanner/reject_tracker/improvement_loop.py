@@ -15,8 +15,9 @@ The loop (over accumulated or replayed candidate cohorts):
      2-tag INTERSECTIONS of significant tags (``tag2:<A>+<B>``), plus top-K variants (``topk:<K>``)
      and the ``all`` baseline. The count is BOUNDED (``max_hypotheses``) so the multiple-testing
      surface does not explode — and note every extra config raises N in the DSR deflation (the runner
-     deflates by the number of TRIALS = configs whose per-period Sharpe is computable; a degenerate
-     all-flat config is not a real trial), so over-proposing is self-penalizing, not free.
+     deflates by the FULL searched config count — M5/MINOR-2: valued-only counting would condition
+     the trial count on observed results = under-deflation; a degenerate all-flat config still
+     counts as a trial), so over-proposing is self-penalizing, not free.
 
      pre-screening selection bias — RESOLVED via held-out (Codex MAJOR F2; was deferred, now fixed).
      The tag pre-filter (only ``significant`` tags become configs) is a SECOND selection that, if done

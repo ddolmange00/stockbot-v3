@@ -206,3 +206,43 @@ def test_all_invalid_levels_yield_empty_not_poisoned():
     only_bad = _level_vote("bad", {"support": float("nan")}, ["SWING_PULLBACK_BUY"])
     [r] = rank([_scored("X", 70.0, [only_bad])])
     assert r.key_levels == {}  # 빈 dict(honest) — NaN 영속/파일 kill 없음
+
+
+def test_allowed_playbooks_order_independent_and_watcher_identical():
+    """deep-review 2026-06-10 MAJOR(실행 실증): key_levels만 순서무관이고 allowed_playbooks는
+    vote 순서 의존이라 watcher primary(=[0])가 흔들려 같은 vote 집합이 PULLBACK_LIMIT(limit=
+    10500) vs WATCH(미진입)로 갈렸다. PLAYBOOK_ORDER canonical 정렬로 고정 — end-to-end까지 핀."""
+    from common.contracts.candidate_schema import (
+        CandidateItem,
+        EngineFamilyScores,
+        KeyLevels,
+    )
+    from v3_trader.feed.models import PriceSnapshot
+    from v3_trader.watch.watcher import Watcher
+
+    a = _level_vote("dryup", {"support": 10500.0, "resistance": 12000.0}, ["SWING_PULLBACK_BUY"])
+    b = _level_vote("avwap", {"support": 9800.0, "resistance": 12500.0}, ["SWING_TREND_FOLLOW"])
+    [r1] = rank([_scored("X", 70.0, [a, b])])
+    [r2] = rank([_scored("X", 70.0, [b, a])])
+    assert r1.allowed_playbooks == r2.allowed_playbooks            # 순서까지 동일(canonical)
+    assert r1.allowed_playbooks[0] == "SWING_PULLBACK_BUY"          # PLAYBOOK_ORDER상 선행
+
+    def _item(r) -> CandidateItem:
+        return CandidateItem(
+            symbol="X", rank=1, context_score=70.0, intraday_potential_score=70.0,
+            swing_context_score=70.0, candidate_types=("SWING_PULLBACK",),
+            engine_family_scores=EngineFamilyScores(),
+            allowed_playbooks=tuple(r.allowed_playbooks),
+            key_levels=KeyLevels(**r.key_levels),
+            activation_required=(), risk_flags=(), engine_votes=(),
+            playbook_levels={
+                pb: KeyLevels(**lv) for pb, lv in r.playbook_levels.items()
+            },
+        )
+
+    snap = PriceSnapshot(symbol="X", ts_iso="2026-06-10T01:00:00+00:00", price=10550.0)
+    w = Watcher()
+    res1, res2 = w.evaluate(_item(r1), snap), w.evaluate(_item(r2), snap)
+    assert (res1.intent, res1.limit_price, res1.ref_source) == (
+        res2.intent, res2.limit_price, res2.ref_source,
+    )  # 진입 의사결정이 vote 순서와 무관

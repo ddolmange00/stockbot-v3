@@ -974,3 +974,29 @@ def test_per_horizon_dsr_n_trials_is_full_config_count():
     out = rep.to_dict()
     assert "cost_flat_fallback_count" in out
     assert "excluded_incomplete_count" in out
+
+
+def test_single_horizon_dsr_n_trials_is_full_config_count():
+    """deep-review 2026-06-10 MAJOR(coverage, mutation 실증): 단일-호라이즌 n_trials=len(configs)
+    full-N 컨벤션이 어느 테스트에도 핀 안 됨 — :n_trials를 valued-only로 mutate해도 전 스위트
+    green이었다. degenerate config(아무것도 선택 안 함=Sharpe None) 포함 시 expected_max_sharpe가
+    full-N으로 계산됨을 identity로 고정(improvement_loop 승격 게이트가 소비하는 바로 그 경로)."""
+    from common.quant.overfitting import expected_max_sharpe
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import StrategyConfig
+
+    history, entries = _winner_history(n_days=8, n_symbols=3, leader_idx=0)
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
+    configs = [
+        StrategyConfig("all"),
+        StrategyConfig("tag:LEAD"),
+        StrategyConfig("tag:NONEXISTENT"),  # selects nothing -> all-flat column -> Sharpe None
+    ]
+    rep = run_overfitting_analysis(entries, configs, paths, forward_days=1)
+    valued = [c for c in rep.configs if c.sharpe is not None]
+    assert len(valued) < len(configs)  # degenerate config가 정말 존재(픽스처 전제)
+    assert rep.sharpe_variance is not None and rep.expected_max_sharpe is not None
+    # identity: full-N(3)으로 차감 — valued-only(2)였다면 더 낮은 benchmark = 과소차감
+    assert rep.expected_max_sharpe == pytest.approx(
+        expected_max_sharpe(len(configs), rep.sharpe_variance)
+    )
+    assert rep.expected_max_sharpe > expected_max_sharpe(len(valued), rep.sharpe_variance)
