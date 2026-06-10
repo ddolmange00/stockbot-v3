@@ -511,11 +511,39 @@ def test_reject_record_to_dict_is_json_serializable():
 # ── A2: size-aware(유동성 인지) 측정비용 — round_trip_for / is_missed(cost_pct) ──
 
 
-def test_round_trip_for_none_or_nonpositive_falls_back_to_flat():
-    p = VerdictParams(round_trip_cost_pct=0.33)
-    assert p.round_trip_for(None) == pytest.approx(0.33)
-    assert p.round_trip_for(0.0) == pytest.approx(0.33)
-    assert p.round_trip_for(-100.0) == pytest.approx(0.33)
+def test_round_trip_for_none_returns_conservative_floor_not_optimistic_flat():
+    # A6a: turnover 미상(비-KRX intraday/test bar 등)을 flat보다 낮게(낙관적으로) 측정하지 않는다 —
+    # '거래 하한 + 최대 tier 스프레드' 얇은 종목 size-aware 비용과 flat 중 큰 값(기존 비보수 fallback 해소).
+    p = VerdictParams(round_trip_cost_pct=0.0)            # flat 0 → 보수 floor가 지배
+    floor = p.round_trip_for(None)
+    assert floor > 0.0                                    # 미상을 0(공짜)으로 측정 금지
+    assert p.round_trip_for(0.0) == pytest.approx(floor)  # 0/음수도 동일 보수 fallback
+    assert p.round_trip_for(-100.0) == pytest.approx(floor)
+    # flat이 floor보다 크면 flat이 지배(max)
+    assert VerdictParams(round_trip_cost_pct=99.0).round_trip_for(None) == pytest.approx(99.0)
+
+
+def test_round_trip_for_tiered_spread_charges_thin_names_more():
+    # A6a: 같은 participation이라도 얇은 tier일수록 넓은 대표 스프레드 → 비용↑(LIMIT leg에선 스프레드가
+    # size 신호의 유일 축이라 핵심). tier 없는(=항상 base 10bps) 대조군 대비 얇은 종목이 더 비싸야.
+    base = VerdictParams(spread_tiers_bps=())             # tier 없음 → 항상 base spread
+    tiered = VerdictParams()                              # 기본 tiers (얇으면 40bps)
+    thin_turnover = 1_000_000_000                         # 10억 (<50억 tier → 40bps)
+    assert tiered.round_trip_for(thin_turnover) > base.round_trip_for(thin_turnover)
+    # 유동(≥500억)은 base와 동일(tier 미적용)
+    assert tiered.round_trip_for(1_000_000_000_000) == pytest.approx(base.round_trip_for(1_000_000_000_000))
+
+
+@pytest.mark.parametrize("bad_tiers", [
+    ((10_000_000_000.0, 30.0), (5_000_000_000.0, 40.0)),   # 내림차순 (ascending 위반)
+    ((5_000_000_000.0, 40.0), (5_000_000_000.0, 30.0)),    # 동률 threshold (strict 위반)
+    ((-1.0, 40.0),),                                       # 음수 threshold
+    ((5_000_000_000.0, -1.0),),                            # 음수 spread
+    ((5_000_000_000.0,),),                                 # 길이 != 2
+])
+def test_spread_tiers_validation_rejects_malformed(bad_tiers):
+    with pytest.raises(ValueError):
+        VerdictParams(spread_tiers_bps=bad_tiers)
 
 
 def test_round_trip_for_thin_name_costs_more_than_liquid_and_more_than_flat():
@@ -544,6 +572,8 @@ def test_is_missed_cost_pct_override_and_backward_compat():
     ("assumed_notional_krw", -1.0),
     ("measurement_sigma_daily_bps", -1.0),
     ("measurement_spread_bps", -1.0),
+    ("fallback_thin_turnover_krw", 0.0),
+    ("fallback_thin_turnover_krw", -1.0),
 ])
 def test_verdict_params_size_aware_validation(fieldname, bad):
     with pytest.raises(ValueError):

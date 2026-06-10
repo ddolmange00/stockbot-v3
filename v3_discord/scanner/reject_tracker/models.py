@@ -361,7 +361,21 @@ class VerdictParams:
     # (매직넘버 금지·측정 가정 투명).
     assumed_notional_krw: float = 20_000_000.0   # sizer 기본 max_position_pct(20%) x 기준 equity(모의 1억)
     measurement_sigma_daily_bps: float = 200.0   # 대표 KR 일간 변동성(≈2%/day) — 측정 가정
-    measurement_spread_bps: float = 10.0         # 대표 호가 스프레드 — 측정 가정
+    measurement_spread_bps: float = 10.0         # 유동(≥최상위 tier) 대표 호가 스프레드 — 측정 가정(base)
+    # ── A6a: turnover-tiered 대표 스프레드 — 단일 고정 스프레드는 얇은 소형주 비용을 과소측정한다
+    # (LIMIT leg에선 half-spread가 size 신호의 유일 축이라 특히 위험·원칙 G 거짓안전). 각 tier =
+    # (turnover_upper_krw, spread_bps): turnover < upper 이면 그 spread, 전부 초과(유동)면 base
+    # measurement_spread_bps. ⚠️ 보수 가정값(KR L1 실측 전 — KIS L1 probe는 별도 attended 슬라이스).
+    # config 주입(매직넘버 금지·원칙 D). thresholds 오름차순 강제(__post_init__).
+    spread_tiers_bps: tuple[tuple[float, float], ...] = (
+        (5_000_000_000.0, 40.0),     # < 50억 거래대금 (매우 얇음)
+        (10_000_000_000.0, 30.0),    # < 100억
+        (50_000_000_000.0, 20.0),    # < 500억
+    )                                #  ≥ 500억 → measurement_spread_bps (유동 base)
+    # turnover 미상(예: 비-KRX intraday/test bar) fallback의 보수 floor: 미상을 '거래 하한 + 최대 tier
+    # 스프레드' 얇은 종목으로 간주해 flat round_trip_cost_pct보다 낮게(낙관적으로) 측정하지 않는다
+    # (기존 Codex /codex-quant MAJOR: flat이 size-aware 최저보다 낮을 수 있어 비보수적 — A6a로 해소).
+    fallback_thin_turnover_krw: float = 5_000_000_000.0   # 거래 universe 하한(50억)
 
     def __post_init__(self) -> None:
         if not (self.missed_upside_pct > self.good_upside_pct >= 0):
@@ -378,22 +392,29 @@ class VerdictParams:
             raise ValueError("measurement_sigma_daily_bps must be finite >= 0")
         if not (_finite(self.measurement_spread_bps) and self.measurement_spread_bps >= 0):
             raise ValueError("measurement_spread_bps must be finite >= 0")
+        if not (_finite(self.fallback_thin_turnover_krw) and self.fallback_thin_turnover_krw > 0):
+            raise ValueError("fallback_thin_turnover_krw must be finite > 0")
+        prev_upper = 0.0
+        for tier in self.spread_tiers_bps:
+            if len(tier) != 2:
+                raise ValueError("each spread tier must be (turnover_upper_krw, spread_bps)")
+            upper, bps = tier
+            if not (_finite(upper) and upper > prev_upper):
+                raise ValueError("spread_tiers_bps thresholds must be finite, positive, strictly ascending")
+            if not (_finite(bps) and bps >= 0):
+                raise ValueError("spread_tiers_bps spread_bps must be finite >= 0")
+            prev_upper = upper
 
-    def round_trip_for(self, turnover_krw: float | None) -> float:
-        """종목별 왕복비용(%). turnover(거래대금)가 유한 양수면 size-aware(유동성 인지) 비용을,
-        미상(None/≤0)이면 flat ``round_trip_cost_pct``을 반환(무날조).
+    def _spread_bps_for(self, turnover_krw: float) -> float:
+        """turnover-tiered 대표 스프레드(bps). 얇을수록 넓다(소형주 비용 과소측정 방지). 전 tier 초과
+        (유동)면 ``measurement_spread_bps``(base). A6a — tiers는 오름차순(__post_init__ 강제)이라 첫
+        매칭 tier가 가장 좁은 적용 band."""
+        for upper, bps in self.spread_tiers_bps:
+            if turnover_krw < upper:
+                return bps
+        return self.measurement_spread_bps
 
-        size-aware: 대표 포지션(assumed_notional)이 그 종목 turnover에서 차지하는 participation에
-        Bouchaud 제곱근 충격을 적용 → 얇은 소형주일수록 비용↑(낙관 제거). turnover↑(유동)일수록 비용↓
-        (monotone). 단일 소스(원칙 D): 호출자가 ``is_missed(cost_pct=round_trip_for(turnover))``로 주입.
-
-        ⚠️ fallback 주의(Codex /codex-quant MAJOR): flat ``round_trip_cost_pct``는 size-aware 최저비용
-        (spread/taker floor)보다 **낮을 수 있어** strict 보수가 아니다 — turnover 결측이 많으면 도입
-        효과가 사라진다. 배선 슬라이스에서 fallback 사용률을 리포트에 표면화 + tiered spread/sigma·
-        look-ahead-safe ADV20 영속으로 정교화한다(현 단일 sigma/spread는 소형주 과소penalize 위험).
-        """
-        if turnover_krw is None or not (_finite(turnover_krw) and turnover_krw > 0):
-            return self.round_trip_cost_pct
+    def _size_aware_pct(self, turnover_krw: float, spread_bps: float) -> float:
         # lazy import: models.py module-top을 stdlib-only로 유지(common.quant는 base 레이어, 순환 없음)
         from common.quant.backtest import size_aware_round_trip_pct
         from common.quant.cost_model import DEFAULT_KR_COST
@@ -402,8 +423,30 @@ class VerdictParams:
             notional=self.assumed_notional_krw,
             adv=turnover_krw,
             sigma_daily_bps=self.measurement_sigma_daily_bps,
-            spread_bps=self.measurement_spread_bps,
+            spread_bps=spread_bps,
         )
+
+    def round_trip_for(self, turnover_krw: float | None) -> float:
+        """종목별 왕복비용(%). turnover(거래대금)가 유한 양수면 size-aware(유동성 인지)·turnover-tiered
+        스프레드(A6a) 비용을, 미상(None/≤0)이면 보수 fallback floor를 반환(무날조).
+
+        size-aware: 대표 포지션(assumed_notional)이 그 종목 turnover에서 차지하는 participation에
+        Bouchaud 제곱근 충격 + tiered 호가 스프레드를 적용 → 얇은 소형주일수록 비용↑(낙관 제거).
+        turnover↑(유동)일수록 비용↓(monotone — sqrt 항·스프레드 tier 둘 다 단조 감소). 단일 소스
+        (원칙 D): 호출자가 ``is_missed(cost_pct=round_trip_for(turnover))``로 주입.
+
+        ⚠️ fallback(turnover 미상, 예: 비-KRX intraday/test bar): 미상을 '거래 하한
+        (``fallback_thin_turnover_krw``) + 최대 tier 스프레드' 얇은 종목으로 간주한 size-aware 비용과
+        flat ``round_trip_cost_pct`` 중 **큰 값**을 반환 — flat이 size-aware 최저보다 낮을 수 있는
+        비보수성(기존 Codex /codex-quant MAJOR)을 A6a로 해소(미상을 낙관적으로 측정하지 않는다).
+        """
+        if turnover_krw is None or not (_finite(turnover_krw) and turnover_krw > 0):
+            widest_spread = self.measurement_spread_bps
+            for _, bps in self.spread_tiers_bps:
+                widest_spread = max(widest_spread, bps)
+            thin_floor = self._size_aware_pct(self.fallback_thin_turnover_krw, widest_spread)
+            return max(self.round_trip_cost_pct, thin_floor)
+        return self._size_aware_pct(turnover_krw, self._spread_bps_for(turnover_krw))
 
     def is_missed(self, gross_upside_pct: float, *, cost_pct: float | None = None) -> bool:
         """gross upside(%)가 왕복비용 차감 후에도 MISSED 임계 이상인가 = net-of-cost 정직 판정.

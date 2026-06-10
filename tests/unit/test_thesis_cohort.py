@@ -91,8 +91,10 @@ def test_forward_outcome_max_upside_and_hit():
     assert out is not None
     assert out.gross_upside_pct == 8.0                  # max((10600-10000)/100, (10800-10000)/100)
     assert out.sessions_measured == 2
-    assert out.cost_pct == 0.0
-    assert out.hit is True                              # 8.0 - 0.0 >= 5.0
+    # A6a: turnover 미상도 0(공짜)이 아니라 보수 fallback floor로 측정(낙관 제거).
+    assert out.cost_pct == pytest.approx(_P.round_trip_for(None))
+    assert out.cost_pct > 0.0
+    assert out.hit is True                              # 8.0 - floor(~0.78) >= 5.0
 
 
 def test_forward_outcome_look_ahead_drops_pre_anchor_session():
