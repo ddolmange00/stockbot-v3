@@ -528,3 +528,57 @@ def test_trend_state_always_emits_a_state_tag():
     )
     vote = adapters.trend_state_engine(_classified(flat))
     assert vote.votes == ["STOCK_TREND_SIDEWAYS"]
+
+
+# --------------------------------------------------------------------------- #
+# reversal_confirmation_engine (S4) — always-tag falling-knife cohort 분류축
+# --------------------------------------------------------------------------- #
+
+def _reversal_history(*, reversal: bool, capitulation: bool, n: int = 30) -> tuple[DailyBar, ...]:
+    bars = [DailyBar(f"d{i}", 100.0, 101.0, 99.0, 100.0, 1000.0) for i in range(n - 1)]
+    if reversal:
+        last = DailyBar("d", 98.0, 102.5, 97.5, 102.0, 3000.0 if capitulation else 1000.0)
+    else:
+        last = DailyBar("d", 101.0, 101.5, 97.5, 98.0, 3000.0 if capitulation else 1000.0)
+    return (*bars, last)
+
+
+def test_reversal_engine_no_history_not_evaluated():
+    vote = adapters.reversal_confirmation_engine(_classified(None))
+    assert vote.votes == ["REVERSAL_NOT_EVALUATED:NO_DAILY_HISTORY"]
+    assert vote.family_scores == {}
+
+
+def test_reversal_engine_confirmed_tag():
+    vote = adapters.reversal_confirmation_engine(
+        _classified(_reversal_history(reversal=True, capitulation=False))
+    )
+    assert "REVERSAL_CANDLE_CONFIRMED" in vote.votes
+    assert "CAPITULATION_VOLUME" not in vote.votes
+    assert vote.family_scores == {} and vote.allowed_playbooks == []  # trade-inert
+
+
+def test_reversal_engine_no_reversal_tag():
+    vote = adapters.reversal_confirmation_engine(
+        _classified(_reversal_history(reversal=False, capitulation=False))
+    )
+    assert "NO_REVERSAL_CANDLE" in vote.votes
+
+
+def test_reversal_engine_capitulation_tag():
+    vote = adapters.reversal_confirmation_engine(
+        _classified(_reversal_history(reversal=True, capitulation=True))
+    )
+    assert "REVERSAL_CANDLE_CONFIRMED" in vote.votes
+    assert "CAPITULATION_VOLUME" in vote.votes
+
+
+def test_reversal_engine_no_reversal_with_capitulation():
+    # deep-review S4: 가장 decision-relevant cohort — '패닉 falling knife'(반등 미확정 + 항복거래량).
+    # 지지선이 항복 거래량과 함께 그냥 뚫리는 신호(S1xS3xS4 교차서 held-support와 분리할 대상).
+    vote = adapters.reversal_confirmation_engine(
+        _classified(_reversal_history(reversal=False, capitulation=True))
+    )
+    assert "NO_REVERSAL_CANDLE" in vote.votes
+    assert "CAPITULATION_VOLUME" in vote.votes
+    assert len(vote.votes) == 2  # binary x binary 쿼드런트 정확

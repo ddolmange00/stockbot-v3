@@ -101,7 +101,7 @@ forward edge가 측정된 적 없는 가설**이다. measure-first(원칙 G): �
 | **S1** ✅구현 | per-stock 추세 3-state `STOCK_TREND_{UPTREND,DOWNTREND,SIDEWAYS}` always-tag | specialists/trend_state.py·adapters.py·engine_router·specialist_runner | ✅ | none |
 | **S2** ⏸후순위 | 3-state regime 분류기(MA+**ADX 신규**+ATR, HMM 금지) | kospi_regime.py·scanner 신규 | ✅ | none |
 | **S3** ✅구현 | `level_confluence.py` 클러스터링 + ranker `LEVEL_CONFLUENCE_N` 태그 | scanner 신규·candidate_ranker | ✅ | none |
-| **S4** | falling-knife 판별(rising-trend 경로) | scanner 신규(oversold.py:102 동형) | ✅ | none |
+| **S4** ✅구현 | falling-knife 반전확정 always-tag(`REVERSAL_CANDLE_CONFIRMED`/`NO_REVERSAL_CANDLE`/`CAPITULATION_VOLUME`) | specialists/reversal_confirmation.py·adapters·router·runner | ✅ | none |
 | **S5** | 우량 마스터 월배치+디스크 캐시 | kis_fundamentals.py·신규 배치 | ✅ | **KIS 한도 probe** |
 | **S6** | `fund_flow_composite.py` 섹터 자금흐름 태그 | scanner 신규 | ✅ | none |
 | **S7** | VALUE_PULLBACK VP1-VP3 흡수(하락 regime 칸) | value_pullback_design.md §6 | ✅ | none |

@@ -32,6 +32,7 @@ from v3_discord.scanner.specialists.momentum import (
 )
 from v3_discord.scanner.specialists.oversold import detect_oversold_reversal
 from v3_discord.scanner.specialists.pullback import detect_52w_high_pullback
+from v3_discord.scanner.specialists.reversal_confirmation import compute_reversal_signal
 from v3_discord.scanner.specialists.squeeze import (
     detect_bb_squeeze,
     detect_ttm_squeeze,
@@ -86,6 +87,34 @@ def trend_state_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         engine_name="trend_state_engine",
         family_scores={},
         votes=[f"STOCK_TREND_{result.state.value.upper()}"],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def reversal_confirmation_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """falling-knife / 반전 확정 신호 태그 — S4 cohort 분류축(measure-first, family 무접촉).
+
+    trend_state와 동형 always-tag: history 있으면 REVERSAL_CANDLE_CONFIRMED(반등봉 확정) 또는
+    NO_REVERSAL_CANDLE(아직 미확정=떨어지는 칼 가능)를 항상 emit + 항복거래량이면 CAPITULATION_VOLUME
+    추가. 랭킹/진입/activation 무영향(family={}·playbook 없음) — "지지선이 뚫리는지 vs 지지하는지"를
+    S1(추세)·S3(confluence)와 교차 측정하는 cohort 그룹핑용. history 부재/불충분 → NOT_EVALUATED.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("reversal_confirmation_engine", "REVERSAL", "NO_DAILY_HISTORY")
+    result = compute_reversal_signal(hist)
+    if result is None:
+        return _not_evaluated("reversal_confirmation_engine", "REVERSAL", "UNUSABLE_DAILY_HISTORY")
+    votes = ["REVERSAL_CANDLE_CONFIRMED" if result.is_reversal_candle else "NO_REVERSAL_CANDLE"]
+    if result.has_capitulation:
+        votes.append("CAPITULATION_VOLUME")
+    return SpecialistVote(
+        engine_name="reversal_confirmation_engine",
+        family_scores={},
+        votes=votes,
         key_levels={},
         activation_conditions=[],
         risk_flags=[],

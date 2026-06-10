@@ -32,6 +32,7 @@ _ALWAYS_RUN = ["liquidity_engine", "regime_engine", "close_strength_engine"]
 # unusable history surfaces UNUSABLE_DAILY_HISTORY — missing data never reads as "no pattern".
 _DAILY_STRUCTURE_ENGINES = [
     "trend_state_engine",  # S1: per-stock 추세 cohort 분류축(always-tag, family 무접촉)
+    "reversal_confirmation_engine",  # S4: falling-knife/반전확정 cohort 분류축(always-tag)
     "vcp_engine",
     "oversold_reversal_engine",
     "gapdown_reclaim_engine",
