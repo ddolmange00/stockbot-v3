@@ -58,21 +58,32 @@ class KillSwitch:
             return False
         try:
             data = json.loads(self._path.read_text())
-            return bool(data.get("active", False))
         except (json.JSONDecodeError, OSError):
             log.error(
                 "kill_switch_state_unreadable",
                 extra={"path": str(self._path), "action": "failing_safe_active"},
             )
             return True  # fail-safe: unreadable state → treat as active
+        if not isinstance(data, dict):
+            # valid JSON but not an object (e.g. [], "active", 42, true). data.get would
+            # raise AttributeError and ESCAPE the decode-error guard above, crashing
+            # read_active every tick (and with it the EXIT/trailing-stop path). Treat a
+            # non-dict state like an unreadable one → fail-safe ACTIVE.
+            log.error(
+                "kill_switch_state_not_dict",
+                extra={"path": str(self._path), "action": "failing_safe_active"},
+            )
+            return True
+        return bool(data.get("active", False))
 
     def _read_reason(self) -> str | None:
         if not self._path.exists():
             return None
         try:
-            return json.loads(self._path.read_text()).get("reason")
+            data = json.loads(self._path.read_text())
         except (json.JSONDecodeError, OSError):
             return None
+        return data.get("reason") if isinstance(data, dict) else None
 
 
 def read_active(state_path: Path) -> bool:
