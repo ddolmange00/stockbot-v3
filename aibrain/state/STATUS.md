@@ -302,7 +302,22 @@ Quant-검수 계약, **다음 attended 셰이크아웃 브리프에 명시 의�
 alert 표면화(transition-dedup). MINOR: unknown 폴백=최엄격 행(spread 25bps·vwap 22%)·bool 제외·
 SizingParams fail-loud·문서 2건. baseline **2759 passed**·ruff clean·git clean. ollama narrow=
 타임아웃(모델독립 교차 부재 정직표기), Codex 6/11 리셋 후 order-path gold 교차 권장.
-**다음**: ①번 staged(라이브 --measurement CLI)=attended 권장 그대로 + MINOR 드리프트 3차
+**━━ 2026-06-10 오후 2부: 라이브 --measurement CLI 가동 + 검수정책 ollama→자체 narrow ━━**
+**검수정책 전환(`be08371`, 대표님 지시)**: ollama narrow 강등(deepseek 반복 타임아웃 MCP -32001 실측
++7B 저능력) → narrow 교차 기본 backend=**자체 Claude narrow-verifier**(blind·좁은 TRUE/FALSE·버그
+발명금지, internal_review §4·doctrine §4). 정직 한계: 맥락-독립이지 모델-독립 아님 → 실작동 모델-독립
+교차=Codex 유일(가용 시 의무 가산), ollama=응답 시 보조만(재시도 금지).
+**라이브 --measurement CLI 가동(`be08371`, 타 세션 staged ① 집행)**: execute_measurement_scan=
+run_measurement_scan_once를 build_* 라이브 provider로 조립(신호 4종: daily_history·status HARD필터·
+Piotroski·disclosure), 출력=측정 전용 dir 3종(shared/measurement_*, env 오버라이드 가능)·
+scan_profile="measurement_close" 코호트 식별자·status systemic 백스톱. launchd 평일 16:10 KST
+(`com.stockbot.v3.discord.scan.measurement`, **대표님 승인**으로 보호경로 쓰기+bootstrap 설치).
+**attended 첫 라이브 probe PASS(2026-06-10 15:05-15:22 KST, exit 0)**: universe 2547→측정필터 937→
+scouts 78→**후보 30(전건 market_cap_krw 스탬프=M4 계약 라이브 실증, 소형주<1000억 8건 포함·최소
+327억=거래 universe 탈락분이 측정에 영입됨=M-INTAKE 목적 실현)**·rejects 2517 jsonl 영속·thesis
+store 생성·거래 shared/candidates 무접촉(누수 0 실측)·스키마 파싱 정합·git clean(gitignore 동작).
+2761 passed·ruff clean.
+**다음**: 측정 데이터 누적(launchd 일일) 후 VP2 cohort 태깅·A6b(둘 다 게이트) + MINOR 드리프트 3차
 (_to_float 8벌·Acklam 2벌·"expose via env"·kill_switch 경로/atomic) + ③ confirmed MINOR 잔여
 (dedup first-wins 태그·adjusted-close proxy 문서화).
 
