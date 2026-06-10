@@ -214,3 +214,22 @@ def test_partition_today_after_close_is_complete():
     recs = [CandidateTagRecord("today", (), "20260605", "s")]
     complete, incomplete = partition_by_forward_complete(recs, now, "KR")
     assert {r.symbol for r in complete} == {"today"} and incomplete == []
+
+
+def test_build_tag_report_measures_quality_swing_cohort_tags():
+    # M1a 회귀 가드: tag_verdict는 화이트리스트 없이 모든 engine_votes 태그를 per-tag 측정한다
+    # → S1/S3/S4/S7a cohort 태그(quality-swing)도 자동으로 forward lift 측정 대상이어야 한다.
+    # (미래 누군가 tag_verdict에 태그 화이트리스트를 도입하면 cohort 측정이 조용히 끊기는 것 방지.)
+    cohort_tags = [
+        "STOCK_TREND_UPTREND", "STOCK_TREND_DOWNTREND",      # S1
+        "LEVEL_CONFLUENCE_2", "LEVEL_CONFLUENCE_3",          # S3
+        "REVERSAL_CANDLE_CONFIRMED", "CAPITULATION_VOLUME",  # S4
+        "VALUE_PULLBACK_COHORT", "QUALITY_DIP_ONLY", "REVERSAL_ONLY",  # S7a
+    ]
+    # 각 cohort 태그를 단 hit candidate에 부착 → per_tag에 그 태그가 측정돼 나와야(lift 계산)
+    pairs = [(_rec(f"s{i}", tag), True) for i, tag in enumerate(cohort_tags)]
+    pairs.append((_rec("miss", "OTHER"), False))  # overall_rate < 1 만들기
+    rep = build_tag_report("KR_quality_swing", pairs)
+    measured = {t.tag for t in rep.per_tag}
+    for tag in cohort_tags:
+        assert tag in measured, f"cohort 태그 {tag}가 tag_verdict 측정에서 누락"

@@ -106,7 +106,8 @@ forward edge가 측정된 적 없는 가설**이다. measure-first(원칙 G): �
 | **S6** ⏸보류 | 섹터 자금흐름 태그(`SECTOR_ROTATION_INFLOW`=sector_rs∧supply∧broker) | scanner | ✅ | **supply/broker 라이브 provider 배선(probe-gated)** |
 | **S7a** ✅구현 | VALUE_PULLBACK 3층 cohort(`VALUE_PULLBACK_COHORT`/`QUALITY_DIP_ONLY`/`REVERSAL_ONLY`, 우량×반전·자유문자열·스키마 무변경) | quality_reversal_cohort.py·candidate_ranker | ✅ | none |
 | **S7b** [GATED] | VALUE_PULLBACK candidate_type/playbook 토큰 등재 + opt-out + adapter emit | candidate_schema·activation_policy·adapters | ❌ | 결정 E/B + 측정 통과 |
-| **M1** | forward 측정 cohort 5종(family={}) | thesis_cohort.py·tag_verdict.py 재사용 | ✅ | none |
+| **M1a** ✅구현 | cohort 태그 forward 측정 경로 확인(tag_verdict가 화이트리스트 없이 全 engine_votes per-tag 측정 → S1/S3/S4/S7a 자동) + 회귀 가드 | tag_verdict.py(무변경)·테스트 | ✅ | none |
+| **M1b** 후속 | measurement candidate(소형주) forward verdict 배선 + 교차 cohort(추세×archetype, thesis_cohort) | run_eod_verdict·launchd | ✅ | **measurement 데이터 누적 + launchd 승인** |
 | **L0** | opt-out 메커니즘(SUBTRACTIVE 패스 + corroboration 재주입 차단) | activation_policy.py·defaults.py | ❌ | **측정 통과 + attended** |
 | **L0b** | 측정코호트 오염 방화벽(loader _classify scan_profile 거부) | candidate_loader/loader.py | ❌ | order-path |
 | **L1** | `per_stock_uptrend_ok` activation 조건 신설 | conditions.py | ❌ | 측정 후 |
