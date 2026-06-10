@@ -322,6 +322,18 @@ store 생성·거래 shared/candidates 무접촉(누수 0 실측)·스키마 파
 순서의존(watcher primary 흔들려 PULLBACK_LIMIT vs WATCH 실행 실증)→PLAYBOOK_ORDER canonical 정렬
 (결정론 장치=알파 아님 명시)+end-to-end 핀 ⓑ단일-호라이즌 full-N deflation 미핀(mutation 실증)→
 degenerate config+emax identity 핀. 2763 passed.
+**━━ 발전 로드맵 STAGE 0–5 확정(2026-06-10, 대표님) + Stage0 완결 ━━**
+대표님이 "국장 완성→미장 통합→세계최고" 6-단계(Stage 0–5)를 공식 정의 → **PHASES.md 최상단
+STAGE 표에 SSOT 박음**(비공식 "Stage0/3" 라벨 혼선 제거). 요지: S0 결함청산(이번주)·S1 국장
+라이브검증(섀도우 양성경로=S1 시작점, ~2주)·S2 측정→가중 첫 사이클(family 가중=알파 변곡점,
+1~2달)·S3 국장 prod(소액 실계좌)·S4 미장(파라미터화·probe-first)·S5 세계최고(교차시장 24h).
+**Stage0(결함 청산) 완결**: kill_switch atomic write+deactivate mkdir+절대경로(`b314ec4`,
+audit MINOR 마지막 잔여)로 대표님 Stage0 정의 전건 청산 — 점화차단·M1·측정증거3·M4/M2·MINOR
+드리프트(세션시각·임계·kill_switch). **섀도우 트레이딩 시작 시점 정정**: Stage1 완료 후가 아니라
+Stage1 첫 항목(상승장 attended 양성경로 셰이크아웃)이 곧 섀도우 본격 가동. 2775 passed.
+**다음=Stage1**(Codex 6/11 gold 교차 후 착수): 양성경로 셰이크아웃·L3 probe 2종→L3 완성·
+VALUE_PULLBACK VP1-3·M1 라이브 runner.
+
 **3차 resume 완료(불발 0 — ②③ raw 89건 전수 반증검증 종료)**: 라이브 refuter가 기수정 전건
 역검증(refuted) + 신규 생존 수정 — ②`e73da02`(identity 키 canonical: symbol whitespace·date
 zero-pad fail-loud + WatcherParams 불변식[band≤chase]) ③`65c966d`(**MAJOR cohort 경계 forward-라벨

@@ -8,6 +8,26 @@
 
 ---
 
+## 🗺️ 발전 로드맵 STAGE 0–5 (대표님 확정 2026-06-10, "국장 완성 → 미장 통합 → 세계최고")
+
+> **이 STAGE 표가 "큰 그림 어디까지 왔나"의 SSOT다.** 비공식으로 흩어져 있던 "Stage0/3" 라벨을
+> 대표님이 6-단계로 공식 정의 → 여기 박아 혼선 제거. 세부 작업 단위는 아래 §마스터 플랜 + Phase 절.
+> ⚠️ 섀도우 트레이딩(paper 양성경로 가동)은 **Stage 1의 시작점**이지 "Stage1 완료 후 시작"이 아니다.
+> 섀도우 성과→소액 실계좌는 Stage 2→3 경계(섀도우-퍼스트: 게이트=시점 아닌 성과 기준).
+
+| Stage | 목표 | 핵심 작업 | 상태 |
+|---|---|---|---|
+| **0** | 결함 청산 (즉시·이번 주) | 점화차단 해제(#5/#3/#4/#6+M3)·M1 key_levels playbook-짝(provenance, 레벨 thesis 측정축 획득)·측정증거 3종(M5 DSR n_obs·M6 진입가·M7 비용basis)·M4 tier(시총 계약+sizer 배선)+M2 양봉 게이트·MINOR 드리프트(세션시각 7곳→market_session 수렴·임계 이중정의·kill_switch 절대경로+atomic) | ✅ **완료(2026-06-10)** — 커밋 `7be431f`·`bb9db62`·`0016442`·`2b1993e`·`9dff461`·`d9f2288`·`af67682`·`e73da02`·`65c966d`·`4a0728a`·`6caf62b`·`cb22c38`·`b314ec4`. deep-review ×3회(②③ raw 89건 전수 반증검증)·2775 passed |
+| **1** | 국장 라이브 검증 (게이트 해소·~2주) | 상승장 attended **양성경로 셰이크아웃**(주문→체결→C3 합성스톱→build 실증)·Codex 6/11 gold 교차·장중 L3 probe 2종(KIS 지정가 세션수명·paper 미체결 가시성)→L3(reaper/cancel/reconcile) 완성→워치리스트 풀백 풀가동·VALUE_PULLBACK VP1–VP3(trade-inert)·M1 라이브 runner+verdict/tag 일일누적·frgnmem/VI 장중 probe | 🔜 **다음**(Codex 6/11 후 착수) |
+| **2** | 측정→가중 첫 사이클 (1~2개월) | 누적 데이터 첫 promotion 판정(수정 DSR·size-aware 비용·≥2 disjoint cohort)→통과 신호만 family 가중=**랭킹이 처음으로 측정된 알파 기반**(진짜 변곡점)·C1b/C1c 양방향 제어(안전 방향만)·텔레그램 알림(B-2)·자동 브리핑(A-3)·DART/BOK 잔여 | ⏳ |
+| **3** | 국장 prod 전환 | 소액 실계좌+working-order inquiry(paper 구조적 맹점 해소)+sidecar 영속+prod boot guard 검증+리스크 거버너 order-path 배선(AB-0003)·무인 운영시간 점진 확대 | ⏳ |
+| **4** | 미장 통합 ("이식" 아닌 "파라미터화") | 4a probe-first(KIS 해외 TR/모의지원/시세요율 실측)·4b 시장 추상화(비용모델 패밀리·세션캘린더+DST·호가단위·universe provider·통화/환리스크 회계)·4c 측정-우선(US 신호 family 비우고 historical replay로 라이브 진입 없이 측정 먼저=측정 인프라 최대 레버리지)·4d 한국 밤 시간대=Stage2~3 무인 안전 성숙이 하드 선행 | ⏳ (US 아키타입 13건 PHASES 보존) |
+| **5** | 세계최고 (통합 운영) | 교차시장 포트폴리오 리스크(CVaR/VaR·correlation·drawdown throttle을 KR+US 자본풀 배선)·레짐 기반 자본배분(measure-then-weight)·24h 운영(KR 주간+US 야간)·improvement_loop 승격 owner-승인 반자동·체결품질 실측→비용모델 자가보정 | ⏳ |
+
+> Stage 0의 "세션시각 7곳 수렴"은 Stage 4 시장 추상화의 선행 정지작업이기도 하다(시장별 세션 캘린더로 갈리기 전 단일 SSOT 확보).
+
+---
+
 ## 🗺️ 남은 작업 마스터 플랜 (단일 진입점, 2026-06-02 확정)
 
 > **이 섹션이 "앞으로 뭘 하나"의 SSOT다.** 세부는 아래 Phase 절을 가리킨다(중복 금지).
