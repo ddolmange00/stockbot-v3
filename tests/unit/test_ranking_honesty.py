@@ -184,3 +184,25 @@ def test_vote_without_levels_creates_no_playbook_entry():
     v = _level_vote("nolevel", {}, ["SWING_BREAKOUT"])
     [r] = rank([_scored("X", 70.0, [v])])
     assert "SWING_BREAKOUT" not in r.playbook_levels
+
+
+def test_invalid_level_values_dropped_at_merge_order_independent():
+    """deep-review 2026-06-10: NaN은 min/max 인자 순서 의존(결정론 깨짐), 비양수/inf 1개는 writer
+    self-validate에서 파일 전체를 죽임 → 병합 ingress에서 양수 유한값만 수용(드랍+로그)."""
+    bad = _level_vote("bad", {"support": float("nan"), "resistance": float("inf"),
+                              "prior_low": -5.0, "orb_high": 0.0}, ["SWING_PULLBACK_BUY"])
+    good = _level_vote("good", {"support": 9800.0, "resistance": 12000.0}, ["SWING_PULLBACK_BUY"])
+    [r1] = rank([_scored("X", 70.0, [bad, good])])
+    [r2] = rank([_scored("X", 70.0, [good, bad])])
+    for r in (r1, r2):
+        assert r.key_levels == {"support": 9800.0, "resistance": 12000.0}  # bad 전부 드랍
+        assert r.playbook_levels["SWING_PULLBACK_BUY"] == {
+            "support": 9800.0, "resistance": 12000.0,
+        }
+    assert r1.key_levels == r2.key_levels  # NaN-first/NaN-second 동일(순서 무관)
+
+
+def test_all_invalid_levels_yield_empty_not_poisoned():
+    only_bad = _level_vote("bad", {"support": float("nan")}, ["SWING_PULLBACK_BUY"])
+    [r] = rank([_scored("X", 70.0, [only_bad])])
+    assert r.key_levels == {}  # 빈 dict(honest) — NaN 영속/파일 kill 없음

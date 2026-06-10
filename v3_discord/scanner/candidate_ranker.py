@@ -13,9 +13,14 @@ scout_score의 0.5/0.5·RVOL cap 10x·level 2ATR도 magic이지만 입력이 실
 """
 from __future__ import annotations
 
+import math
+
+from common.utils.logging import get_logger
 from v3_discord.scanner.activation_policy import merge_activation_conditions
 from v3_discord.scanner.family_score_aggregator import aggregate
 from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
+
+log = get_logger(__name__)
 
 # 랭킹 selection policy 식별자(측정 메타 — "검증된 alpha" 아님, 측정 후 교체 대상).
 SELECTION_POLICY = "scout_score_v0"
@@ -31,6 +36,15 @@ _LEVEL_MAX_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_
 
 
 def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
+    # ingress 가드(deep-review 2026-06-10): 양수 유한값만 병합. ①NaN은 min/max가 인자 순서
+    # 의존이라 "결정론" 보장을 깨고(min(nan,x)=nan vs min(x,nan)=x) ②비양수/inf 1개가 writer
+    # self-validate에서 파일 전체를 죽인다(quarantine 약속 위반 — 후보 1개 레벨 버그가 그 스캔의
+    # 모든 후보를 잃게 함). 현 adapter 12곳은 전부 >0 가드를 갖지만(+inf는 통과) seam 차원에서
+    # 차단·로깅(조용한 약화 아님 — 레벨은 optional 필드, 게이트/리스크 화이트리스트와 다름).
+    if not (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0):
+        log.warning("invalid key_level dropped at merge", extra={"key": key, "value": repr(value)})
+        return
     cur = levels.get(key)
     if cur is None:
         levels[key] = value

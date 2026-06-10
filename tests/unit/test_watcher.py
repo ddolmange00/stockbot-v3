@@ -257,3 +257,31 @@ class TestPairedLevels:
         res = _w().evaluate(cand, _snap(12010.0))
         assert res.trigger_ref == 12000.0
         assert res.ref_source == "resistance"
+
+
+class TestSnapshotSourceProvenance:
+    def test_snapshot_vwap_never_labeled_paired(self):
+        """deep-review 2026-06-10: snapshot.* source는 라이브 피드 값 — paired thesis가 있어도
+        'paired.snapshot.vwap'으로 오표기하면 paired-vs-flat 측정 코호트가 오염된다."""
+        cand = _cand("INTRADAY_VWAP_RECLAIM", vwap=90.0)
+        cand = CandidateItem(
+            **{**cand.__dict__, "playbook_levels": {
+                "INTRADAY_VWAP_RECLAIM": KeyLevels(vwap=95.0),
+            }},
+        )
+        res = _w().evaluate(cand, _snap(101.0, vwap=100.0))
+        assert res.trigger_ref == 100.0               # 라이브 snapshot vwap이 트리거(종전과 동일)
+        assert res.ref_source == "snapshot.vwap"      # paired 접두사 금지(라이브 피드 출처)
+
+    def test_key_levels_vwap_fallback_can_be_paired(self):
+        """snapshot vwap이 없으면 두 번째 source(key_levels.vwap)는 파일 데이터 — paired 우선이
+        정당하고 라벨도 paired.key_levels.vwap."""
+        cand = _cand("INTRADAY_VWAP_RECLAIM", vwap=90.0)
+        cand = CandidateItem(
+            **{**cand.__dict__, "playbook_levels": {
+                "INTRADAY_VWAP_RECLAIM": KeyLevels(vwap=95.0),
+            }},
+        )
+        res = _w().evaluate(cand, _snap(101.0))       # snapshot에 vwap 없음
+        assert res.trigger_ref == 95.0                # paired thesis의 vwap
+        assert res.ref_source == "paired.key_levels.vwap"

@@ -92,9 +92,18 @@ def _resolve_trigger(
     cross-engine merge (audit 2026-06-10 M1: the flat field is a conservative merge across ALL
     engines, so an entry priced off it can belong to a different thesis than the playbook's).
     ``ref_source`` is prefixed ``paired.`` when the paired thesis supplied the level, so reports
-    show which source actually priced the trigger."""
+    show which source actually priced the trigger.
+
+    Precedence is PER-SOURCE (stated contract, not an accident): source order is the semantic
+    priority (e.g. resistance before prior_high), and within each source paired beats flat —
+    so a flat level for a HIGHER-priority source outranks a paired level for a lower one.
+
+    ``snapshot.*`` sources read the LIVE feed, not the candidate file — they can never be
+    "paired" (deep-review 2026-06-10: labeling a snapshot read ``paired.snapshot.vwap`` falsely
+    attributed live-feed data to the file thesis, poisoning the paired-vs-flat measurement axis).
+    """
     for source in sources:
-        if paired is not None:
+        if paired is not None and not source.startswith("snapshot."):
             level = _read_source(source, paired, snap)
             if level is not None:
                 return level, f"paired.{source}"
