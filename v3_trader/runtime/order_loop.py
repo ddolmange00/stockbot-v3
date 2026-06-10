@@ -2701,9 +2701,24 @@ def _resolve_kill_switch_path(settings: Settings) -> Path:
     convention KillSwitch documents)."""
     override = settings.get("KILL_SWITCH_PATH")
     if override:
-        return Path(override)
+        return Path(override).resolve()
     state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
-    return Path(state_root) / _KILL_SWITCH_FILE
+    path = (Path(state_root) / _KILL_SWITCH_FILE).resolve()
+    # 절대경로 강제(audit 2026-06-10): 상대 base면 cwd마다 다른 파일을 가리킨다 — order_loop(read)와
+    # dashboard(write)가 다른 cwd에서 돌면 서로 다른 kill 파일을 보고, *존재하는* ACTIVE 스위치를
+    # 못 봐 fail-OPEN(진입 허용)이 된다. .resolve()로 부팅 cwd 기준 절대화하고, base가 상대면 운영자가
+    # 인지하도록 경고(launchd는 WorkingDirectory 고정이라 일관되나, 수동 실행/다중 프로세스 대비).
+    if not Path(state_root).is_absolute():
+        log.warning(
+            "kill_switch_relative_state_root",
+            extra={
+                "state_root": state_root,
+                "resolved": str(path),
+                "detail": "SHARED_STATE_DIR is relative — resolved against cwd; set an absolute "
+                "path so the order loop and dashboard share one kill-switch file regardless of cwd",
+            },
+        )
+    return path
 
 
 def run_supervised_order_loop(

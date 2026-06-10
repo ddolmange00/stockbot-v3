@@ -12,6 +12,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from common.utils.atomic_json import write_json
 from common.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -34,15 +35,20 @@ class KillSwitch:
             "reason": reason,
             "activated_at": datetime.now(UTC).isoformat(),
         }
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(payload, ensure_ascii=False))
+        # atomic write(tempfile+os.replace, parent mkdir 포함) — 비-atomic write_text는 쓰기 중
+        # 크래시 시 truncated 파일을 남기고, 동시 read_active(매 틱)가 부분 파일을 읽을 수 있었다
+        # (audit 2026-06-10). write_json은 reader가 항상 old 또는 complete new만 보게 보장한다.
+        write_json(self._path, payload)
         log.warning("kill_switch_activated", extra={"reason": reason})
 
     def deactivate(self) -> None:
         """Manual reset. Prior activation reason is logged for audit."""
         prior_reason = self._read_reason()
         self._active = False
-        self._path.write_text(json.dumps({"active": False}))
+        # atomic + parent mkdir(write_json) — 기존 write_text는 mkdir이 없어 부모 디렉토리 부재 시
+        # FileNotFoundError로 deactivate가 깨질 수 있었다(audit 2026-06-10). 또 atomic이라 deactivate
+        # 중 크래시해도 old(=active) 상태가 보존된다(안전 방향).
+        write_json(self._path, {"active": False})
         log.warning(
             "kill_switch_deactivated", extra={"prior_reason": prior_reason}
         )
