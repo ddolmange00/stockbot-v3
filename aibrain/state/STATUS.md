@@ -322,6 +322,26 @@ store 생성·거래 shared/candidates 무접촉(누수 0 실측)·스키마 파
 순서의존(watcher primary 흔들려 PULLBACK_LIMIT vs WATCH 실행 실증)→PLAYBOOK_ORDER canonical 정렬
 (결정론 장치=알파 아님 명시)+end-to-end 핀 ⓑ단일-호라이즌 full-N deflation 미핀(mutation 실증)→
 degenerate config+emax identity 핀. 2763 passed.
+**━━ 2026-06-11 이어서: S6 보류·S7a·M1a (trade-inert cohort 묶음 마무리) ━━**
+- **S6(섹터 자금흐름) 보류**: deep-review MAJOR — supply_flow 라이브 provider 미배선(Protocol만,
+  probe-gated)이라 SECTOR_ROTATION_INFLOW 영구 0 샘플=measure-first 위장+dead code(원칙 D). revert.
+  supply/broker 라이브 배선(probe-gated)과 묶어 후속.
+- **S7a `62c92e0`** VALUE_PULLBACK 3층 cohort(quality_reversal_cohort.py: VALUE_PULLBACK_COHORT/
+  QUALITY_DIP_ONLY/REVERSAL_ONLY). 우량×반전 — "우량 필터가 reversal에 edge 더하는가"를 cohort 비교
+  측정(대표님 핵심 우려). deep-review 16 confirmed→distinct 3: ★MAJOR disclosure 누수(우량='BLOCK
+  부재'였는데 DART 미배선 시 차단공시 종목 오염→DISCLOSURE_CLEAR provenance+disclosure_evaluated
+  적극 요구)·MINOR REVERSAL_ONLY가 fundamentals 미평가 흡수(WEAK 적극 요구)·테스트보강. NIT 기각
+  (WARN=설계 block-only). S4 태그 상수화(drift 방지). 입력 라이브 가용 확인(S6 dead 재발 방지).
+- **M1a `5b6f955`** cohort 태그 forward 측정 경로 확인: tag_verdict가 화이트리스트 없이 全 engine_votes
+  per-tag 측정→S1/S3/S4/S7a 자동 측정(코드 0). 회귀 가드 테스트. M1b(measurement 후보 forward verdict
+  배선·교차 cohort)는 데이터 누적+launchd 승인 후.
+→ **trade-inert cohort 묶음 완료(S1·S3·S4·S7a·M1a)**. measure-then-weight 루프가 quality-swing
+  cohort 소비 준비 완료(production 자동·measurement 게이트). 2835 passed·ruff clean.
+**다음**: ①measurement scan 일일 누적(오늘 16:10~)→며칠 후 M1b(measurement verdict)·교차 cohort
+②S5 우량 마스터(KIS 호출한도 probe 게이트, 대표님 입회) ③S2 시장 regime(KOSPI 지수 scanner 배선)
+④order-path L0~L3(opt-out·per_stock_uptrend_ok·워치리스트 투영·분할진입, 측정 통과+attended 게이트)
+⑤S6/supply provider 배선(probe-gated). S4 6렌즈 deep-review resume(rate-limit 해소 후).
+
 **━━ 2026-06-11: quality-swing 통합 설계 + trade-inert 슬라이스 S1/S3/S4 ━━**
 대표님 우려("하락장 저점매수만 고집→추세상승 우량주[삼전·하닉 몇백%] 놓침")→ultracode 61-agent
 조사(그라운딩→4축 병렬→합성→7렌즈 적대검증→등급 B). **설계 SSOT=docs/quality_swing_design.md**
