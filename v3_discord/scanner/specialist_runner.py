@@ -28,6 +28,7 @@ from v3_discord.scanner.specialists.adapters import (
     pocket_pivot_engine,
     pullback_52w_engine,
     tail_reversion_engine,
+    trend_state_engine,
     ttm_squeeze_engine,
     vcp_engine,
     volume_dryup_engine,
@@ -150,6 +151,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "regime_engine": _regime_engine,
     "close_strength_engine": _close_strength_engine,
     # Daily-structure archetype detectors (A-0) — family_scores 비움, vote/level/playbook만.
+    "trend_state_engine": trend_state_engine,  # S1: per-stock 추세 cohort 분류축(always-tag)
     "vcp_engine": vcp_engine,
     "oversold_reversal_engine": oversold_reversal_engine,
     "gapdown_reclaim_engine": gapdown_reclaim_engine,

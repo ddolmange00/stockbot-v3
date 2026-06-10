@@ -31,6 +31,7 @@ _ALWAYS_RUN = ["liquidity_engine", "regime_engine", "close_strength_engine"]
 # wired-but-empty fetch still surfaces an honest NO_DAILY_HISTORY vote and a present-but-
 # unusable history surfaces UNUSABLE_DAILY_HISTORY — missing data never reads as "no pattern".
 _DAILY_STRUCTURE_ENGINES = [
+    "trend_state_engine",  # S1: per-stock 추세 cohort 분류축(always-tag, family 무접촉)
     "vcp_engine",
     "oversold_reversal_engine",
     "gapdown_reclaim_engine",

@@ -37,6 +37,7 @@ from v3_discord.scanner.specialists.squeeze import (
     detect_ttm_squeeze,
 )
 from v3_discord.scanner.specialists.tail_reversion import detect_tail_risk_reversion
+from v3_discord.scanner.specialists.trend_state import compute_trend_state
 from v3_discord.scanner.specialists.vcp import detect_vcp
 from v3_discord.scanner.specialists.volume_dryup import detect_volume_dryup
 from v3_discord.scanner.specialists.volume_surge import detect_volume_money_surge
@@ -60,6 +61,31 @@ def _evaluated_false(engine_name: str, prefix: str) -> SpecialistVote:
         engine_name=engine_name,
         family_scores={},
         votes=[f"{prefix}_EVALUATED_FALSE"],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def trend_state_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """종목 자체 추세 상태(3-state) 태그 — S1 cohort 분류축(measure-first, family 무접촉).
+
+    daily-structure 엔진처럼 history 있으면 항상 실행되되, 발화/미발화가 아니라 **항상 상태 태그**를
+    emit한다(close_strength 동형 always-tag): STOCK_TREND_UPTREND/DOWNTREND/SIDEWAYS. 이 태그는
+    랭킹·activation·진입 무영향(family={}·key_levels={}·playbook 없음) — 측정 cohort 그룹핑용 뿐.
+    history 부재/불충분 → NOT_EVALUATED(honest, "추세 없음" 날조 아님).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("trend_state_engine", "STOCK_TREND", "NO_DAILY_HISTORY")
+    result = compute_trend_state(hist)
+    if result is None:
+        return _not_evaluated("trend_state_engine", "STOCK_TREND", "UNUSABLE_DAILY_HISTORY")
+    return SpecialistVote(
+        engine_name="trend_state_engine",
+        family_scores={},
+        votes=[f"STOCK_TREND_{result.state.value.upper()}"],
         key_levels={},
         activation_conditions=[],
         risk_flags=[],

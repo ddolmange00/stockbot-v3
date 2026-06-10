@@ -481,3 +481,50 @@ def test_route_includes_daily_engines_when_attempted_but_history_none():
     engines = engine_router.route(c)
     for name in engine_router._DAILY_STRUCTURE_ENGINES:
         assert name in engines
+
+
+# --------------------------------------------------------------------------- #
+# trend_state_engine (S1) — always-tag per-stock 추세 cohort 분류축
+# --------------------------------------------------------------------------- #
+
+def _trend_history(start: float, end: float, n: int = 260) -> tuple[DailyBar, ...]:
+    step = (end - start) / (n - 1)
+    return tuple(
+        DailyBar(f"d{i}", start + step * i, (start + step * i) * 1.002,
+                 (start + step * i) * 0.998, start + step * i, 1000.0)
+        for i in range(n)
+    )
+
+
+def test_trend_state_no_history_not_evaluated():
+    vote = adapters.trend_state_engine(_classified(None))
+    assert vote.votes == ["STOCK_TREND_NOT_EVALUATED:NO_DAILY_HISTORY"]
+    assert vote.family_scores == {}
+
+
+def test_trend_state_short_history_not_evaluated():
+    vote = adapters.trend_state_engine(_classified(_short_history()))
+    assert vote.votes == ["STOCK_TREND_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY"]
+
+
+def test_trend_state_uptrend_tag():
+    vote = adapters.trend_state_engine(_classified(_trend_history(100.0, 300.0)))
+    assert vote.votes == ["STOCK_TREND_UPTREND"]
+    # cohort 분류축 뿐 — 랭킹/진입 무영향
+    assert vote.family_scores == {} and vote.key_levels == {}
+    assert vote.allowed_playbooks == [] and vote.activation_conditions == []
+
+
+def test_trend_state_downtrend_tag():
+    vote = adapters.trend_state_engine(_classified(_trend_history(300.0, 100.0)))
+    assert vote.votes == ["STOCK_TREND_DOWNTREND"]
+
+
+def test_trend_state_always_emits_a_state_tag():
+    # 발화/미발화가 아니라 항상 상태 태그 — 모든 daily-history 후보가 cohort에 분류됨
+    flat = tuple(
+        DailyBar(f"d{i}", 200.0, 201.0, 199.0, 200.0 + (i % 2) * 0.5, 1000.0)
+        for i in range(260)
+    )
+    vote = adapters.trend_state_engine(_classified(flat))
+    assert vote.votes == ["STOCK_TREND_SIDEWAYS"]
