@@ -686,6 +686,7 @@ def run_improvement_loop(
     git_sha: str | None = None,
     fetch_fn=None,
     selection_mode: str = "pooled",
+    now_iso: str | None = None,
 ) -> PromotionRecord:
     """Pure core: entries + tag_verdict report → promotion record (network only via ``fetch_fn``).
 
@@ -704,16 +705,25 @@ def run_improvement_loop(
     grid = propose_hypotheses(tag_report, max_hypotheses=max_hypotheses)
     cohorts = split_into_cohorts(entries, n_cohorts=thresholds.min_cohorts)
 
+    # Forward-completeness clock (deep-review 2026-06-10 MAJOR): the MEASUREMENT side now rides the
+    # same session-close gate the tag side already had (partition_by_forward_complete) — a not-yet-
+    # elapsed horizon must not enter the DSR/PBO matrix as a premature VERTICAL. None → wall clock
+    # (live default); tests pass an explicit now to stay clock-independent.
+    resolved_now_iso = now_iso or utc_now_iso()
+
     cohort_reports: list[OverfittingReport] = []
     used_cohorts: list[Cohort] = []
     for cohort in cohorts:
+        path_stats: dict[str, int] = {}
         paths = build_signal_paths(
-            cohort.entries, forward_days=forward_days, fetch_fn=fetch_fn
+            cohort.entries, forward_days=forward_days, fetch_fn=fetch_fn,
+            now_iso=resolved_now_iso, stats=path_stats,
         )
         if not paths:
             log.warning(
-                "improvement_loop: cohort %s has no signal paths (no forward bars) — skipped",
-                cohort.label,
+                "improvement_loop: cohort %s has no signal paths (no forward bars; "
+                "%d incomplete-horizon excluded) — skipped",
+                cohort.label, path_stats.get("excluded_incomplete", 0),
             )
             continue
         report = run_overfitting_analysis(
@@ -722,6 +732,7 @@ def run_improvement_loop(
             paths,
             forward_days=forward_days,
             label=cohort.label,  # so each report self-identifies its cohort
+            excluded_incomplete_count=path_stats.get("excluded_incomplete", 0),
         )
         cohort_reports.append(report)
         used_cohorts.append(cohort)
@@ -941,6 +952,7 @@ def main(argv: list[str] | None = None) -> int:
         label=f"{args.market}_improvement_loop",
         git_sha=args.git_sha,
         selection_mode=selection_mode,
+        now_iso=now_iso,  # same clock as the tag-side completeness gate (single convention)
     )
 
     out = record.to_dict()

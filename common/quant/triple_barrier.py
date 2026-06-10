@@ -68,6 +68,8 @@ def first_touch(
     lows: Sequence[float],
     closes: Sequence[float],
     barriers: Barriers,
+    *,
+    opens: Sequence[float] | None = None,
 ) -> BarrierOutcome:
     """진입 후 봉 경로(순서대로) → 어느 배리어가 먼저 닿았나 + 그 시점 수익률(%).
 
@@ -81,12 +83,20 @@ def first_touch(
     - close가 유한하면 high/low 깨짐과 무관하게 terminal close로 추적(vertical 가격 출처).
     - 어떤 horizontal도 horizon 내 미접촉 → VERTICAL: touch_index=horizon-1(시간 배리어),
       수익률=마지막 유효 close. 유효 close 전무 → NONE. 봉 0개 → NONE.
+
+    ``opens`` (optional, deep-review 2026-06-10 MAJOR — 갭스루 체결가 정직화): LOWER 터치 봉의
+    시가가 이미 lower_level 이하면(갭다운 스루) 실체결가는 스톱가가 아니라 **그 시가**(또는 그 이하)
+    — 수익률을 lower_pct가 아닌 시가 기준으로 기재한다(항상 ≤ lower_pct = 보수 방향만). UPPER의
+    갭업 스루는 target보다 *좋게* 체결되므로 target 기재가 이미 보수적 → 변경 없음(비대칭 의도).
+    opens 미제공 = 기존 동작(스톱 레벨 기재; 일봉 OHLC의 봉-단위 한계 명시). 길이는 동일해야 한다.
     """
     if not (_finite(entry_price) and entry_price > 0):
         raise ValueError(f"entry_price must be finite > 0, got {entry_price!r}")
     n = len(highs)
     if not (len(lows) == n and len(closes) == n):
         raise ValueError("highs/lows/closes must be equal length")
+    if opens is not None and len(opens) != n:
+        raise ValueError("opens must match highs/lows/closes length when provided")
     if n == 0:
         return BarrierOutcome(TouchLabel.NONE, 0.0, -1)
 
@@ -102,7 +112,14 @@ def first_touch(
             last_valid_close = c
         # 알려진 손절(adverse) 우선 — high 깨졌어도 존중(Codex HIGH #1)
         if lower_level is not None and _finite(low) and low <= lower_level:
-            return BarrierOutcome(TouchLabel.LOWER, float(barriers.lower_pct), i)
+            # 갭스루 정직화: 시가가 이미 스톱 이하면 실체결 ≈ 시가(스톱가 체결 불가) — 더 나쁜
+            # 쪽만 반영(min), 낙관 방향 변경 없음. opens 미제공/비유한 → 기존 스톱 레벨 기재.
+            ret = float(barriers.lower_pct)
+            if opens is not None:
+                o = opens[i]
+                if _finite(o) and o <= lower_level:
+                    ret = min(ret, (o - entry_price) / entry_price * 100.0)
+            return BarrierOutcome(TouchLabel.LOWER, ret, i)
         # UPPER는 손절 배제 가능할 때만(low 깨져 stop 불확실하면 보류)
         if (
             upper_level is not None and _finite(h) and h >= upper_level

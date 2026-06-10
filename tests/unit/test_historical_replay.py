@@ -52,6 +52,9 @@ _FUTURE = "20260608"
 _FUTURE_POISON_PRICE = 77_777.0
 
 
+
+_TEST_NOW = "2026-12-31T10:00:00+00:00"  # all fixture forward sessions complete
+
 def _row(t: str, px: float, vol: float, cap: float = 5e11) -> OhlcvSnapshotRow:
     return OhlcvSnapshotRow(
         ticker=t, open=px, high=px * 1.02, low=px * 0.98, close=px, volume=vol, market_cap_krw=cap
@@ -356,7 +359,7 @@ def test_end_to_end_replay_feeds_overfitting_runner():
 
     # The backtest runner consumes those entries unchanged → a report (chain is non-dangling).
     configs = discover_configs(entries, topk=2)
-    paths = build_signal_paths(entries, forward_days=3, fetch_fn=_forward_frame_fetch)
+    paths = build_signal_paths(entries, forward_days=3, fetch_fn=_forward_frame_fetch, now_iso=_TEST_NOW)
     assert paths, "forward signal paths must build from injected forward history"
     report = run_overfitting_analysis(entries, configs, paths, forward_days=3)
     assert report.n_obs >= 1

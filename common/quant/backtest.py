@@ -63,6 +63,10 @@ class SignalPath:
     closes: Sequence[float]
     label: str = ""  # optional provenance (symbol/date/tag) — 집계엔 무관, 추적용
     warmup_bars: Sequence[tuple[float, float, float]] | None = None
+    # Forward bar OPENS (optional, 동일 길이) — triple-barrier LOWER 갭스루 체결가 정직화 입력
+    # (open<=stop 갭다운이면 스톱가가 아닌 시가로 손실 기재 = 보수). None = 기존 동작.
+    # ChandelierExit는 자체 스톱 시뮬(별도 검수 경로)이라 미적용 — 한계 정직 명시.
+    opens: Sequence[float] | None = None
     # 진입 직전(참조) 세션의 거래대금(원) — size-aware 비용(round_trip_for) 입력. None = 미상
     # (보수 fallback). run_backtest 자체는 사용하지 않음(flat cost) — 소비자가 rebase에 쓴다.
     turnover_krw: float | None = None
@@ -86,7 +90,10 @@ class TripleBarrierExit:
     barriers: Barriers
 
     def evaluate(self, path: SignalPath) -> BarrierOutcome:
-        return first_touch(path.entry_price, path.highs, path.lows, path.closes, self.barriers)
+        return first_touch(
+            path.entry_price, path.highs, path.lows, path.closes, self.barriers,
+            opens=path.opens,
+        )
 
 
 @dataclass(frozen=True)
@@ -173,7 +180,9 @@ def label_signal(
     / win / MFE-MAE are computed identically on the rule's ``BarrierOutcome``.
     """
     if exit_rule is None:
-        outcome = first_touch(path.entry_price, path.highs, path.lows, path.closes, barriers)
+        outcome = first_touch(
+            path.entry_price, path.highs, path.lows, path.closes, barriers, opens=path.opens
+        )
     else:
         outcome = exit_rule.evaluate(path)
     evaluable = outcome.label is not TouchLabel.NONE

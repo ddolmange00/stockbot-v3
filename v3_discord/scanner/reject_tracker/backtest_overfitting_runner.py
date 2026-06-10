@@ -42,7 +42,7 @@ import math
 import statistics
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from common.market_data.daily_bar import DailyBar
@@ -65,6 +65,7 @@ from common.utils.time_utils import market_trading_date
 from v3_discord.scanner.krx_ohlcv import fetch_ohlcv_history
 from v3_discord.scanner.krx_session import authenticate_krx
 from v3_discord.scanner.reject_tracker.models import VerdictParams
+from v3_discord.scanner.reject_tracker.tag_verdict import forward_session_complete
 from v3_discord.scanner.reject_tracker.verdict_runner import (
     _is_premarket_eod_eligible,
     _preimport_pykrx_quietly,
@@ -178,6 +179,10 @@ class OverfittingReport:
     # M7 transparency: signals whose turnover was unknown → conservative thin-floor cost (A6a),
     # NOT an optimistic flat assumption. High counts = the turnover plumbing needs attention.
     cost_flat_fallback_count: int = 0
+    # Forward-completeness transparency (deep-review 2026-06-10 MAJOR): signals excluded upstream
+    # because their forward horizon had not fully elapsed (premature-VERTICAL guard). Parity with
+    # TagReport's excluded_incomplete — surfaced, never silently dropped.
+    excluded_incomplete_count: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -186,6 +191,7 @@ class OverfittingReport:
             "n_obs": self.n_obs,
             "n_signal_rows": self.n_signal_rows,
             "cost_flat_fallback_count": self.cost_flat_fallback_count,
+            "excluded_incomplete_count": self.excluded_incomplete_count,
             "forward_days": self.forward_days,
             "configs": [c.to_dict() for c in self.configs],
             "best_config": self.best_config,
@@ -333,7 +339,14 @@ def _forward_window_after(
     turnover: float | None = None
     if math.isfinite(prior.close) and prior.close > 0 and math.isfinite(prior.volume) and prior.volume > 0:
         turnover = prior.close * prior.volume
-    return entry_ref, [b.high for b in fwd], [b.low for b in fwd], [b.close for b in fwd], turnover
+    return (
+        entry_ref,
+        [b.high for b in fwd],
+        [b.low for b in fwd],
+        [b.close for b in fwd],
+        [b.open for b in fwd],  # 갭스루 LOWER 체결가 정직화 입력(first_touch opens)
+        turnover,
+    )
 
 
 def build_signal_paths(
@@ -342,6 +355,9 @@ def build_signal_paths(
     forward_days: int = _DEFAULT_FORWARD_DAYS,
     fetch_fn: Callable[..., Any] | None = None,
     entry_basis: str = "open",
+    now_iso: str,
+    market: str = "KR",
+    stats: dict[str, int] | None = None,
 ) -> dict[tuple[str, str], SignalPath]:
     """Each unique (symbol, entry_date) → a SignalPath from KRX adjusted forward bars.
 
@@ -353,9 +369,23 @@ def build_signal_paths(
     session's turnover proxy rides on ``SignalPath.turnover_krw`` for size-aware costing (M7).
     Symbols with no evaluable path are omitted (honest — never a fabricated flat path). ``fetch_fn``
     injection → no-network test.
+
+    FORWARD-COMPLETENESS GATE (deep-review 2026-06-10 MAJOR — required ``now_iso``): a signal is
+    evaluable ONLY when its full ``forward_days`` horizon has elapsed — the window must contain
+    ``forward_days`` forward bars AND the LAST forward session must be closed per
+    ``forward_session_complete`` (same clock rule as tag_verdict — single source). Without this,
+    a not-yet-elapsed horizon got a premature VERTICAL label at the latest (possibly today-PARTIAL)
+    close and the DSR/PBO matrix became a function of WHEN the runner executed (irreproducible
+    promotion evidence; recent entries systematically truncated). Excluded-incomplete signals are
+    counted in ``stats["excluded_incomplete"]`` when a ``stats`` dict is passed (surfaced, never
+    silently dropped). Trade-off stated honestly: a symbol whose bars END early (suspension/
+    delisting) is also excluded — its outcome is real but unmeasurable from daily bars (never
+    fabricated). ``now_iso`` has NO default — fail-closed (a forgotten clock must not silently
+    disable the gate).
     """
     keys = {(e.symbol, e.entry_date) for e in entries}
     out: dict[tuple[str, str], SignalPath] = {}
+    excluded_incomplete = 0
     for symbol, entry_date in sorted(keys):
         d = datetime.strptime(entry_date, "%Y%m%d").date()
         # start well before entry_date (to land at least one PRIOR completed session as the entry
@@ -368,15 +398,33 @@ def build_signal_paths(
         except Exception as exc:  # fail-soft per symbol (one bad fetch must not kill the run)
             log.warning("history fetch failed for %s [%s..%s]: %s", symbol, start, end, exc)
             continue
+        # 완성 게이트: forward_days개의 forward 봉이 전부 존재하고 마지막 forward 세션이 마감됐을
+        # 때만 평가 가능(동일 윈도우 규칙: entry_date 포함 이후 [:forward_days]). 부족(미경과/정지)
+        # 또는 마지막 세션 미마감(오늘 partial 봉) → 제외+카운트(라벨이 실행 시각의 함수가 되는
+        # premature VERTICAL 차단).
+        fwd_dates = [b.date for b in bars if b.date >= entry_date][:forward_days]
+        if len(fwd_dates) < forward_days or not forward_session_complete(
+            fwd_dates[-1], now_iso, market
+        ):
+            excluded_incomplete += 1
+            continue
         win = _forward_window_after(bars, entry_date, forward_days, entry_basis=entry_basis)
         if win is None:
             continue
-        entry_ref, highs, lows, closes, turnover = win
+        entry_ref, highs, lows, closes, opens, turnover = win
         out[(symbol, entry_date)] = SignalPath(
             entry_price=entry_ref, highs=highs, lows=lows, closes=closes,
             label=f"{symbol}@{entry_date}",
+            opens=opens,
             turnover_krw=turnover,
         )
+    if excluded_incomplete:
+        log.info(
+            "build_signal_paths: %d signal(s) excluded — forward horizon not yet complete "
+            "(forward_days=%d, now=%s)", excluded_incomplete, forward_days, now_iso,
+        )
+    if stats is not None:
+        stats["excluded_incomplete"] = excluded_incomplete
     return out
 
 
@@ -573,6 +621,7 @@ def run_overfitting_analysis(
     lower_pct: float = _DEFAULT_LOWER_PCT,
     label: str = "KR_backtest_overfitting",
     n_partitions: int | None = None,
+    excluded_incomplete_count: int = 0,
 ) -> OverfittingReport:
     """Per-config Sharpe + DSR(best) + PBO over ONE TxN per-period return matrix (single basis).
 
@@ -749,6 +798,7 @@ def run_overfitting_analysis(
         n_obs=t,
         n_signal_rows=n_signal_rows,
         cost_flat_fallback_count=cost_flat_fallback_count,
+        excluded_incomplete_count=excluded_incomplete_count,
         forward_days=forward_days,
         configs=tuple(config_results),
         best_config=best_name,
@@ -805,7 +855,9 @@ class HorizonDsr:
     n_obs: int
     best_config: str | None
     best_sharpe: float | None
-    n_trials: int                     # = number of valued configs AT THIS HORIZON (within-horizon N)
+    n_trials: int                     # = FULL config count N (within-horizon; never valued-only —
+    #                                   deep-review 2026-06-10: valued-only conditions the trial
+    #                                   count on observed results = under-deflation)
     expected_max_sharpe: float | None
     deflated_sharpe_ratio: float | None
     dsr_significant: bool             # within-horizon DSR > 0.95 (NOT cross-horizon corrected)
@@ -885,12 +937,18 @@ class MultiHorizonReport:
     global_deflated_sharpe_ratio: float | None
     global_dsr_significant: bool            # best-of-(N·H) DSR > 0.95 (cross-horizon corrected)
     caveat: str
+    # Transparency parity with OverfittingReport (deep-review 2026-06-10 MINOR — '동형 적용' 계약):
+    # M7 thin-floor fallback uses + upstream forward-incomplete exclusions, surfaced here too.
+    cost_flat_fallback_count: int = 0
+    excluded_incomplete_count: int = 0
 
     def to_dict(self) -> dict:
         return {
             "label": self.label,
             "n_obs": self.n_obs,
             "n_configs": self.n_configs,
+            "cost_flat_fallback_count": self.cost_flat_fallback_count,
+            "excluded_incomplete_count": self.excluded_incomplete_count,
             "horizons": list(self.horizons),
             "grid": [g.to_dict() for g in self.grid],
             "per_horizon_dsr": [d.to_dict() for d in self.per_horizon_dsr],
@@ -926,6 +984,7 @@ def run_multi_horizon_analysis(
     upper_pct: float = _DEFAULT_UPPER_PCT,
     lower_pct: float = _DEFAULT_LOWER_PCT,
     label: str = "KR_multi_horizon",
+    excluded_incomplete_count: int = 0,
 ) -> MultiHorizonReport:
     """Per-config forward edge at EACH horizon + the N·H-deflated global "optimal holding period".
 
@@ -982,10 +1041,14 @@ def run_multi_horizon_analysis(
     # runner: net = gross - cost is linear, so net_size = net_flat + flat - size_aware, exactly.
     vparams = VerdictParams()
     flat_cost_pct = DEFAULT_KR_COST.round_trip_pct()
+    cost_flat_fallback_count = 0
     signal_net_h: dict[tuple[str, str], dict[int, float]] = {}
     for key in row_keys:
         nets = net_by_horizon(paths[key], barriers_template, hs, DEFAULT_KR_COST)
-        size_cost_pct = vparams.round_trip_for(paths[key].turnover_krw)
+        turnover = paths[key].turnover_krw
+        if turnover is None or not (math.isfinite(turnover) and turnover > 0):
+            cost_flat_fallback_count += 1  # M7 동형 표면화(단일-호라이즌 runner와 같은 조건)
+        size_cost_pct = vparams.round_trip_for(turnover)
         signal_net_h[key] = {
             h: (nets[h].net_return_pct + flat_cost_pct - size_cost_pct)
             if nets[h].evaluable else 0.0
@@ -1022,7 +1085,11 @@ def run_multi_horizon_analysis(
                 )
             )
 
-    # ── Per-horizon DSR: best-of-N within each horizon, deflated by N (within-horizon trials). ──
+    # ── Per-horizon DSR: best-of-N within each horizon, deflated by the FULL config count N —
+    #    NOT the valued-only count (deep-review 2026-06-10 MAJOR: conditioning the trial count on
+    #    observed results under-deflates = the single-horizon M5/MINOR-2 convention, mirrored). The
+    #    trial-Sharpe variance is still over the VALUED Sharpes (degenerate columns have UNDEFINED
+    #    Sharpe — including them as 0 would fabricate a value), same as the global N·H DSR. ──
     per_horizon_dsr: list[HorizonDsr] = []
     for h in hs:
         valued = [(name, s) for name, s in sharpe_by[h].items() if s is not None]
@@ -1031,7 +1098,7 @@ def run_multi_horizon_analysis(
         dsr_sig = False
         if valued:
             best_name, best_sharpe = max(valued, key=lambda kv: kv[1])
-        n_trials_h = len(valued)
+        n_trials_h = len(configs)  # FULL searched set at this horizon (never valued-only)
         if best_name is not None and best_sharpe is not None and len(valued) >= 2:
             var_h = statistics.variance([s for _, s in valued])  # ddof=1
             best_col = col_by[h][best_name]
@@ -1161,6 +1228,8 @@ def run_multi_horizon_analysis(
         global_deflated_sharpe_ratio=g_dsr,
         global_dsr_significant=g_dsr_sig,
         caveat=_MULTI_HORIZON_CAVEAT,
+        cost_flat_fallback_count=cost_flat_fallback_count,
+        excluded_incomplete_count=excluded_incomplete_count,
     )
 
 
@@ -1200,16 +1269,31 @@ def main(argv: list[str] | None = None) -> int:
 
     configs = discover_configs(entries, topk=args.topk)
     # When --horizons is set, fetch the forward path ONCE to the MAX horizon so every horizon's bars
-    # are available for truncation (no per-horizon re-fetch). Otherwise the single-horizon window.
-    fetch_days = max(args.horizons) if args.horizons else args.forward_days
-    paths = build_signal_paths(entries, forward_days=fetch_days)
+    # are available for truncation (no per-horizon re-fetch). Never BELOW forward_days — a smaller
+    # max(horizons) must not silently shrink the single-horizon report's window (deep-review MINOR).
+    fetch_days = (
+        max(max(args.horizons), args.forward_days) if args.horizons else args.forward_days
+    )
+    # Wall clock for the forward-completeness gate (premature-VERTICAL guard): signals whose full
+    # fetch_days horizon hasn't elapsed are excluded + surfaced, so the report does not depend on
+    # WHEN this runner executed.
+    now_iso = datetime.now(UTC).isoformat()
+    path_stats: dict[str, int] = {}
+    paths = build_signal_paths(
+        entries, forward_days=fetch_days, now_iso=now_iso, market=args.market, stats=path_stats,
+    )
+    excluded_incomplete = path_stats.get("excluded_incomplete", 0)
     if not paths:
-        log.error("no signal paths built (forward bars unavailable) — analysis empty")
+        log.error(
+            "no signal paths built (forward bars unavailable / %d incomplete-horizon excluded) "
+            "— analysis empty", excluded_incomplete,
+        )
         return 1
 
     report = run_overfitting_analysis(
         entries, configs, paths, forward_days=args.forward_days,
         label=f"{args.market}_backtest_overfitting",
+        excluded_incomplete_count=excluded_incomplete,
     )
     out = report.to_dict()
     if args.horizons:
@@ -1217,6 +1301,7 @@ def main(argv: list[str] | None = None) -> int:
         mh = run_multi_horizon_analysis(
             entries, configs, paths, horizons=args.horizons,
             label=f"{args.market}_multi_horizon",
+            excluded_incomplete_count=excluded_incomplete,
         )
         out = {"single_horizon": out, "multi_horizon": mh.to_dict()}
     if args.out:

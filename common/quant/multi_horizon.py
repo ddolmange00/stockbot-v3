@@ -68,6 +68,10 @@ def _truncate(path: SignalPath, h: int) -> SignalPath:
         closes=path.closes[:h],
         label=path.label,
         warmup_bars=path.warmup_bars,
+        # 진입-시점 메타(turnover)·갭스루 입력(opens)도 보존 — truncation은 forward-window 연산일
+        # 뿐, 경로 메타를 떨구면 안 된다(deep-review: 떨굼 = 소비자별 침묵 flat-cost 강등 위험).
+        opens=path.opens[:h] if path.opens is not None else None,
+        turnover_krw=path.turnover_krw,
     )
 
 

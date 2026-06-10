@@ -179,3 +179,60 @@ def test_barriers_validation():
         Barriers(upper_pct=5.0, lower_pct=-100.0, max_bars=5)  # lower_pct <= -100 = impossible stop
     with pytest.raises(ValueError):
         Barriers(upper_pct=5.0, lower_pct=-150.0, max_bars=5)
+
+
+# ── gap-through stop fill honesty (deep-review 2026-06-10 MAJOR) ──────────────────────
+
+
+def test_lower_gap_through_open_reprices_loss_at_open():
+    # entry 100, stop -3% (level 97). Next bar OPENS at 88 (gap-down through the stop):
+    # the realizable exit is the open, not the stop level -> -12%, never -3%.
+    out = first_touch(
+        100.0, highs=[89.0], lows=[85.0], closes=[86.0],
+        barriers=Barriers(upper_pct=5.0, lower_pct=-3.0, max_bars=5),
+        opens=[88.0],
+    )
+    assert out.label is TouchLabel.LOWER
+    assert out.return_pct == -12.0
+
+
+def test_lower_intrabar_touch_keeps_stop_level_price():
+    # Open ABOVE the stop (no gap): an intrabar stop hit fills ~at the stop level -> lower_pct.
+    out = first_touch(
+        100.0, highs=[101.0], lows=[96.0], closes=[98.0],
+        barriers=Barriers(upper_pct=5.0, lower_pct=-3.0, max_bars=5),
+        opens=[100.0],
+    )
+    assert out.label is TouchLabel.LOWER
+    assert out.return_pct == -3.0
+
+
+def test_lower_without_opens_keeps_legacy_stop_level():
+    # opens omitted -> prior behavior (stop-level credit), documented bar-level limitation.
+    out = first_touch(
+        100.0, highs=[89.0], lows=[85.0], closes=[86.0],
+        barriers=Barriers(upper_pct=5.0, lower_pct=-3.0, max_bars=5),
+    )
+    assert out.label is TouchLabel.LOWER
+    assert out.return_pct == -3.0
+
+
+def test_upper_gap_up_stays_at_target_conservative():
+    # Gap-up THROUGH the target fills BETTER than the target; crediting the target is the
+    # conservative side -> intentionally unchanged (asymmetry documented).
+    out = first_touch(
+        100.0, highs=[110.0], lows=[107.5], closes=[109.0],
+        barriers=Barriers(upper_pct=5.0, lower_pct=-3.0, max_bars=5),
+        opens=[108.0],
+    )
+    assert out.label is TouchLabel.UPPER
+    assert out.return_pct == 5.0
+
+
+def test_opens_length_mismatch_raises():
+    with pytest.raises(ValueError):
+        first_touch(
+            100.0, highs=[101.0], lows=[99.0], closes=[100.0],
+            barriers=Barriers(upper_pct=5.0, lower_pct=-3.0, max_bars=5),
+            opens=[100.0, 100.0],
+        )

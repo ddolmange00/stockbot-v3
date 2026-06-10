@@ -168,11 +168,13 @@ def load_candidate_tags(path: str, market: str = "KR") -> list[CandidateTagRecor
     return out
 
 
-def _forward_session_complete(forward_date: str, now_iso: str, market: str) -> bool:
+def forward_session_complete(forward_date: str, now_iso: str, market: str) -> bool:
     """Is the forward_date trading session already closed (so its daily high is final)?
 
     past date → True; today(KST) → only after the 15:30 KST close; future → False. Prevents
     a same-day run (e.g. today's premarket file before 15:30) from scoring on a partial high.
+    Public (deep-review 2026-06-10): backtest_overfitting_runner's forward-completeness gate
+    reuses this exact session-close rule (single source — no second clock convention).
     """
     now = datetime.fromisoformat(now_iso).astimezone(ZoneInfo(MARKET_TIMEZONES[market]))
     fdate = datetime.strptime(forward_date, "%Y%m%d").date()
@@ -181,6 +183,9 @@ def _forward_session_complete(forward_date: str, now_iso: str, market: str) -> b
     if fdate == now.date():
         return now.timetz().replace(tzinfo=None) >= _KR_SESSION_CLOSE
     return False
+
+
+_forward_session_complete = forward_session_complete  # back-compat alias (module-internal callers)
 
 
 def run_tag_verdicts(

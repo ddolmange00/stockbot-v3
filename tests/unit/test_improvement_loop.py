@@ -28,6 +28,9 @@ from v3_discord.scanner.reject_tracker.tag_verdict import TagReport, TagStat
 # ── synthetic tag_verdict report (the edge signal) ─────────────────────────────────
 
 
+
+_TEST_NOW = "2026-12-31T10:00:00+00:00"  # all fixture forward sessions complete
+
 def _tag_report(stats: list[TagStat], overall_rate: float | None = 0.30) -> TagReport:
     return TagReport(
         label="KR_tag_verdict",
@@ -200,7 +203,7 @@ def test_evaluate_cohort_requires_best_config_for_dsr():
     history, entries = _persistent_leader_cohort(["20260602", "20260603", "20260604", "20260605"])
     from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import build_signal_paths
 
-    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = [StrategyConfig("all"), StrategyConfig("tag:LEAD"), StrategyConfig("tag:LAG")]
     report = run_overfitting_analysis(entries, configs, paths, forward_days=1, label="c1", n_partitions=4)
     thr = ProbationThresholds()
@@ -232,7 +235,8 @@ def test_lucky_oneshot_and_highpbo_not_promoted_but_persistent_is():
     # correctly, promote nothing here — proven separately below).
     thr = ProbationThresholds(dsr_promote=0.10, pbo_promote=0.60, min_sharpe=0.0, min_lift=1.0, min_cohorts=2)
     rec = run_improvement_loop(
-        entries, report, forward_days=1, thresholds=thr, fetch_fn=_make_fetch(history)
+        entries, report, forward_days=1, thresholds=thr, fetch_fn=_make_fetch(history),
+        now_iso=_TEST_NOW,
     )
     assert rec.n_cohorts == 2
     promoted_names = {v.config_name for v in rec.promoted}
@@ -249,7 +253,8 @@ def test_strict_default_bar_promotes_nothing_at_tiny_t():
     dates = ["20260602", "20260603", "20260609", "20260610"]
     history, entries = _persistent_leader_cohort(dates)
     rec = run_improvement_loop(
-        entries, _tag_report([_sig("LEAD", 2.5)]), forward_days=1, fetch_fn=_make_fetch(history)
+        entries, _tag_report([_sig("LEAD", 2.5)]), forward_days=1, fetch_fn=_make_fetch(history),
+        now_iso=_TEST_NOW,
     )
     assert rec.promoted == ()
     assert rec.insufficient_evidence is True
@@ -268,6 +273,7 @@ def test_single_cohort_is_insufficient_evidence():
         forward_days=1,
         thresholds=ProbationThresholds(dsr_promote=0.10, pbo_promote=0.9, min_cohorts=2),
         fetch_fn=_make_fetch(history),
+        now_iso=_TEST_NOW,
     )
     assert rec.n_cohorts == 1
     assert rec.promoted == ()
@@ -287,6 +293,7 @@ def test_promotion_record_shape_and_json_roundtrip():
         thresholds=ProbationThresholds(dsr_promote=0.10, pbo_promote=0.6, min_cohorts=2),
         fetch_fn=_make_fetch(history),
         git_sha="deadbeef",
+        now_iso=_TEST_NOW,
     )
     d = rec.to_dict()
     json.dumps(d)  # serializable
@@ -335,7 +342,8 @@ def test_loop_calls_run_overfitting_analysis(monkeypatch):
     monkeypatch.setattr(mod, "run_overfitting_analysis", _spy)
     history, entries = _persistent_leader_cohort(["20260602", "20260603", "20260609", "20260610"])
     run_improvement_loop(
-        entries, _tag_report([_sig("LEAD", 2.5)]), forward_days=1, fetch_fn=_make_fetch(history)
+        entries, _tag_report([_sig("LEAD", 2.5)]), forward_days=1, fetch_fn=_make_fetch(history),
+        now_iso=_TEST_NOW,
     )
     assert calls["n"] == 2  # one per independent cohort — the runner is what measures
 
@@ -386,7 +394,7 @@ def test_adjudicate_requires_min_cohorts_even_if_one_cohort_clears():
     )
 
     grid = propose_hypotheses(_tag_report([_sig("LEAD", 2.5)]), topk_grid=(1,))
-    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     rep = run_overfitting_analysis(entries, grid.configs, paths, forward_days=1, label="only", n_partitions=4)
     thr = ProbationThresholds(dsr_promote=0.10, pbo_promote=0.9, min_cohorts=2)
     verdicts = adjudicate(grid, [rep], thr)  # only ONE cohort report

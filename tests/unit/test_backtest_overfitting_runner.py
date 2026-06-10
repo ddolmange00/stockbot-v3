@@ -20,6 +20,9 @@ from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
 # ── fake KRX history (no network) ──────────────────────────────────────────────────
 
 
+
+_TEST_NOW = "2026-12-31T10:00:00+00:00"  # all fixture forward sessions complete
+
 class _FrameStub:
     """Minimal pandas-like frame: .empty, .columns, .index, __getitem__ → column dict."""
 
@@ -67,8 +70,9 @@ def test_forward_window_default_entry_is_entry_session_open():
     ]
     win = _forward_window_after(bars, "20260602", forward_days=5)
     assert win is not None
-    entry_ref, highs, lows, closes, turnover = win
+    entry_ref, highs, lows, closes, opens, turnover = win
     assert entry_ref == 100.0                   # entry-date OPEN (fillable, gap excluded)
+    assert opens == [100, 105]                  # forward bar OPENS (gap-through stop input)
     assert highs == [106, 108]                  # entry_date session ONWARD (unseen at premarket)
     assert closes == [105.0, 107.0]
     assert lows == [100, 104]
@@ -112,7 +116,7 @@ def test_forward_window_respects_forward_days_cap():
         DailyBar(f"2026060{2+i}", 100, 100 + i, 99, 100.0 + i, 1) for i in range(5)
     ]
     win = _forward_window_after(bars, "20260602", forward_days=2)
-    _, highs, _, _, _ = win
+    _, highs, _, _, _, _ = win
     assert len(highs) == 2  # capped at forward_days (entry_date session + 1)
 
 
@@ -132,7 +136,9 @@ def test_build_signal_paths_injected_fetch():
         CandidateEntry("AAA", "20260602", rank=1, tags=("T1",)),
         CandidateEntry("BBB", "20260602", rank=2, tags=("T2",)),
     ]
-    paths = build_signal_paths(entries, forward_days=5, fetch_fn=_make_fetch(history))
+    # forward_days=2: the completeness gate requires the FULL horizon to have elapsed —
+    # AAA's fixture has exactly 2 forward bars (entry session + 1).
+    paths = build_signal_paths(entries, forward_days=2, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     assert set(paths) == {("AAA", "20260602")}      # BBB omitted honestly (no prior reference)
     p = paths[("AAA", "20260602")]
     assert p.entry_price == 100.0                   # entry-date session OPEN (M6 default basis)
@@ -268,7 +274,7 @@ def _winner_history(n_days: int, n_symbols: int, leader_idx: int = 0):
 def test_run_overfitting_analysis_robust_leader_pbo_zero():
     # a genuinely robust leader wins IS and OS on every split → PBO == 0 (no overfitting).
     history, entries = _winner_history(n_days=10, n_symbols=4, leader_idx=0)
-    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = discover_configs(entries, topk=1)
     report = run_overfitting_analysis(
         entries, configs, paths, forward_days=1, n_partitions=4,
@@ -319,7 +325,7 @@ def test_run_overfitting_analysis_noise_pbo_nonzero_on_average():
     pbos = []
     for seed in range(12):
         history, entries = _noise_history(n_days=12, n_symbols=4, seed=seed)
-        paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+        paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
         configs = discover_configs(entries, topk=1)
         report = run_overfitting_analysis(entries, configs, paths, forward_days=1, n_partitions=4)
         if report.pbo is not None and report.pbo["pbo"] is not None:
@@ -331,7 +337,7 @@ def test_run_overfitting_analysis_noise_pbo_nonzero_on_average():
 def test_run_overfitting_analysis_matrix_alignment_pads_unselected():
     # tag-config selects a subset; the TxN matrix pads 0.0 where a config didn't select a signal.
     history, entries = _winner_history(n_days=6, n_symbols=3, leader_idx=0)
-    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = [StrategyConfig("all"), StrategyConfig("tag:LEAD"), StrategyConfig("tag:LAG")]
     report = run_overfitting_analysis(entries, configs, paths, forward_days=1, n_partitions=4)
     by_name = {c.name: c for c in report.configs}
@@ -359,7 +365,7 @@ def test_run_overfitting_analysis_handles_tiny_t_without_crash():
         CandidateEntry("AAA", "20260610", 1, ("T1",)),
         CandidateEntry("BBB", "20260610", 2, ("T2",)),
     ]
-    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = discover_configs(entries, topk=1)
     report = run_overfitting_analysis(entries, configs, paths, forward_days=1)
     assert report.n_obs == 1          # both signals share ONE session (M5: periods = sessions)
@@ -594,7 +600,7 @@ def test_multi_horizon_finds_horizon_dependent_edge():
     # leader touches +5% only at forward bar index 2 (= 3rd forward session). So horizon 1 sees no
     # win (VERTICAL flat), horizon 3+ sees UPPER. The per-horizon grid must reflect that.
     history, entries = _multibar_history(n_days=8, n_symbols=3, touch_bar=2, max_bar=9)
-    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = discover_configs(entries, topk=1)
     rep = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 3, 5, 10])
 
@@ -628,7 +634,7 @@ def test_multi_horizon_global_benchmark_uses_n_times_h_trials_no_understatement(
     )
 
     history, entries = _multibar_history(n_days=10, n_symbols=4, touch_bar=0, max_bar=9)
-    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = discover_configs(entries, topk=1)
     rep = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 2, 3, 5, 10])
 
@@ -648,7 +654,7 @@ def test_multi_horizon_more_horizons_deflate_no_easier():
     )
 
     history, entries = _multibar_history(n_days=10, n_symbols=4, touch_bar=0, max_bar=9)
-    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = discover_configs(entries, topk=1)
     rep_few = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 2])
     rep_many = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 2, 3, 5, 10])
@@ -669,7 +675,7 @@ def test_multi_horizon_n_trials_is_configs_times_horizons():
     )
 
     history, entries = _multibar_history(n_days=6, n_symbols=3, touch_bar=1, max_bar=5)
-    paths = build_signal_paths(entries, forward_days=6, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=6, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = discover_configs(entries, topk=1)
     rep = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 3, 5])
     # global_n_trials must be exactly N (configs) x H (horizons) — the full searched grid.
@@ -690,7 +696,7 @@ def test_multi_horizon_only_global_winner_can_be_determined():
     )
 
     history, entries = _multibar_history(n_days=20, n_symbols=4, touch_bar=2, max_bar=9)
-    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = discover_configs(entries, topk=1)
     rep = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 3, 5, 10])
 
@@ -741,7 +747,7 @@ def test_multi_horizon_horizon_h_column_equals_single_horizon_run():
     )
 
     history, entries = _multibar_history(n_days=8, n_symbols=3, touch_bar=2, max_bar=9)
-    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = discover_configs(entries, topk=1)
     mh = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 3, 5])
     grid = {(g.horizon, g.config_name): g.sharpe for g in mh.grid}
@@ -759,7 +765,7 @@ def test_run_overfitting_analysis_default_unchanged_regression():
     # The multi-horizon work is ADDITIVE: run_overfitting_analysis with no horizons must be
     # byte-identical to its prior behavior. Pin the full to_dict() output as the regression anchor.
     history, entries = _winner_history(n_days=8, n_symbols=3, leader_idx=0)
-    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = discover_configs(entries, topk=1)
     a = run_overfitting_analysis(entries, configs, paths, forward_days=1, n_partitions=4).to_dict()
     b = run_overfitting_analysis(entries, configs, paths, forward_days=1, n_partitions=4).to_dict()
@@ -769,6 +775,7 @@ def test_run_overfitting_analysis_default_unchanged_regression():
     assert "global_deflated_sharpe_ratio" not in a
     assert set(a) == {
         "label", "n_configs", "n_obs", "n_signal_rows", "cost_flat_fallback_count",
+        "excluded_incomplete_count",
         "forward_days", "configs", "best_config", "best_sharpe",
         "sharpe_variance", "expected_max_sharpe", "deflated_sharpe_ratio", "dsr_significant",
         "pbo", "purged_pbo", "rank_ic_per_date", "rank_icir", "rank_ic_mean", "caveat",
@@ -810,7 +817,7 @@ def test_thin_name_pays_more_cost_than_liquid_name():
         CandidateEntry("THIN", "20260602", rank=1, tags=("T",)),
         CandidateEntry("LIQ", "20260602", rank=2, tags=("T",)),
     ]
-    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = [StrategyConfig("all"), StrategyConfig("tag:T")]
     report = run_overfitting_analysis(entries, configs, paths, forward_days=1)
     # both hit the +5% barrier (same gross); the session sum < 2x the liquid-only net because the
@@ -847,9 +854,10 @@ def test_entry_open_basis_excludes_overnight_gap():
         ],
     }
     entries = [CandidateEntry("GAP", "20260602", rank=1, tags=("T",))]
-    open_paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    open_paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     pc_paths = build_signal_paths(
-        entries, forward_days=1, fetch_fn=_make_fetch(history), entry_basis="prior_close"
+        entries, forward_days=1, fetch_fn=_make_fetch(history), entry_basis="prior_close",
+        now_iso=_TEST_NOW,
     )
     assert open_paths[("GAP", "20260602")].entry_price == 104.0
     assert pc_paths[("GAP", "20260602")].entry_price == 100.0
@@ -875,10 +883,94 @@ def test_same_day_signals_are_one_session_period():
         for i in range(8)
     }
     entries = [CandidateEntry(f"S{i}", "20260602", rank=i + 1, tags=("T",)) for i in range(8)]
-    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history))
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     report = run_overfitting_analysis(
         entries, [StrategyConfig("all"), StrategyConfig("tag:T")], paths, forward_days=1
     )
     assert report.n_signal_rows == 8
     assert report.n_obs == 1                       # ONE session — 8 simultaneous positions
     assert report.deflated_sharpe_ratio is None    # 1 session can never support DSR
+
+
+# ── forward-completeness gate (deep-review 2026-06-10 MAJOR: premature-VERTICAL guard) ──
+
+
+def test_incomplete_horizon_excluded_and_surfaced():
+    """A signal whose full forward_days horizon has NOT elapsed must not enter the matrix —
+    re-running later must never CHANGE an already-reported label (reproducible evidence)."""
+    history = {
+        "AAA": [
+            _bar("20260601", 100, 101, 99, 100.0),   # prior
+            _bar("20260602", 100, 101, 99, 100.5),   # entry session = forward +0
+            _bar("20260603", 100, 101, 99, 100.7),   # forward +1 (only 2 of 5 bars exist)
+        ],
+    }
+    entries = [CandidateEntry("AAA", "20260602", rank=1, tags=("T",))]
+    stats: dict[str, int] = {}
+    paths = build_signal_paths(
+        entries, forward_days=5, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW, stats=stats,
+    )
+    assert paths == {}                       # horizon not elapsed -> no premature VERTICAL
+    assert stats["excluded_incomplete"] == 1  # surfaced, never silently dropped
+
+
+def test_last_forward_session_must_be_closed():
+    """Full bar count but the LAST forward session is TODAY before the 15:30 KST close (a partial
+    bar) -> excluded; after the close -> included. The label must not depend on run time."""
+    history = {
+        "AAA": [
+            _bar("20260601", 100, 101, 99, 100.0),
+            _bar("20260602", 100, 101, 99, 100.5),
+            _bar("20260603", 100, 101, 99, 100.7),
+        ],
+    }
+    entries = [CandidateEntry("AAA", "20260602", rank=1, tags=("T",))]
+    # 2026-06-03 14:00 KST = 05:00 UTC — last forward session (0603) still open.
+    before_close = build_signal_paths(
+        entries, forward_days=2, fetch_fn=_make_fetch(history),
+        now_iso="2026-06-03T05:00:00+00:00",
+    )
+    assert before_close == {}
+    # 2026-06-03 16:00 KST = 07:00 UTC — session closed, label final.
+    after_close = build_signal_paths(
+        entries, forward_days=2, fetch_fn=_make_fetch(history),
+        now_iso="2026-06-03T07:00:00+00:00",
+    )
+    assert set(after_close) == {("AAA", "20260602")}
+
+
+def test_excluded_incomplete_count_rides_report():
+    history, entries = _winner_history(n_days=8, n_symbols=3, leader_idx=0)
+    paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
+    configs = discover_configs(entries, topk=1)
+    rep = run_overfitting_analysis(
+        entries, configs, paths, forward_days=1, excluded_incomplete_count=7,
+    )
+    assert rep.to_dict()["excluded_incomplete_count"] == 7
+
+
+# ── per-horizon DSR deflates by the FULL config count (deep-review MAJOR) ──────────────
+
+
+def test_per_horizon_dsr_n_trials_is_full_config_count():
+    """A degenerate config (all-flat column -> undefined Sharpe) must still COUNT as a trial —
+    valued-only counting conditions N on observed results = under-deflation."""
+    from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+        StrategyConfig,
+        run_multi_horizon_analysis,
+    )
+
+    history, entries = _multibar_history(n_days=8, n_symbols=3, touch_bar=2, max_bar=9)
+    paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
+    configs = [
+        StrategyConfig("all"),
+        StrategyConfig("tag:LEAD"),
+        StrategyConfig("tag:NEVER_MATCHES"),  # selects nothing -> degenerate column everywhere
+    ]
+    rep = run_multi_horizon_analysis(entries, configs, paths, horizons=[1, 3])
+    for d in rep.per_horizon_dsr:
+        assert d.n_trials == len(configs)  # full N, even with a degenerate config
+    # transparency fields ride the multi-horizon report too (M7 동형)
+    out = rep.to_dict()
+    assert "cost_flat_fallback_count" in out
+    assert "excluded_incomplete_count" in out
