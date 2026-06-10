@@ -75,7 +75,7 @@ from v3_trader.position.models import (
     PositionState,
 )
 from v3_trader.position.position_manager import PositionManager
-from v3_trader.position.risk_sizer import RiskSizer, SizingResult
+from v3_trader.position.risk_sizer import RiskSizer, SizingResult, classify_market_cap_tier
 from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
 from v3_trader.risk.risk_engine import RiskEngine
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
@@ -101,10 +101,12 @@ class LoopParams:
     """Neutral stand-ins for risk inputs with no live producer this slice.
 
     These only ever ADD a soft penalty (a downsize) or, for spread, BLOCK conservatively --
-    none can fabricate a PASS that manufactures an entry.
+    none can fabricate a PASS that manufactures an entry. Tier is NOT a param anymore (audit
+    2026-06-10 M4 parity): the paper loop derives it per candidate from market_cap_krw exactly
+    like the live order loop — shadow-first gating needs the paper loop to size the way live
+    would, or shadow performance is unrepresentative.
     """
 
-    tier: str = "large"
     neutral_sector_score: float = 50.0   # no sector feed -> neutral; soft penalty only
     missing_spread_pct: float = 999.0     # absent/crossed book -> spread_too_wide block
 
@@ -347,6 +349,9 @@ class TradingLoop:
 
         raw_rvol = self._finite_or_zero(self._indicators.get_rvol(symbol))
         signals = assemble_signals(candidate, snapshot)
+        # Tier from the candidate's stamped market cap (M4 parity with the live loop) — one
+        # derivation shared by activation and the sizer this attempt.
+        tier = classify_market_cap_tier(candidate.market_cap_krw)
         activation = self._activation.evaluate(
             ActivationContext(
                 symbol=symbol,
@@ -354,7 +359,7 @@ class TradingLoop:
                 activation_required=candidate.activation_required,
                 raw_rvol=raw_rvol,
                 signals=signals,
-                tier=self._p.tier,
+                tier=tier,
             )
         )
 
@@ -376,7 +381,7 @@ class TradingLoop:
                 entry_price=snapshot.price,
                 atr=self._finite_or_zero(self._indicators.get_atr(symbol)),
                 account_equity=self.equity_krw,
-                tier=self._p.tier,
+                tier=tier,
             )
             if sizing.sizable:
                 risk = self._risk_engine.evaluate(
@@ -389,7 +394,7 @@ class TradingLoop:
         else:
             sizing = self._sizer.size_long(  # produces a non-sizable result off-trigger
                 entry_price=snapshot.price, atr=0.0,
-                account_equity=self.equity_krw, tier=self._p.tier,
+                account_equity=self.equity_krw, tier=tier,
             )
             risk = RiskResult.passed((), rr_checked=False)
 

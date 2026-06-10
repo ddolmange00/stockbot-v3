@@ -17,13 +17,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from common.utils.env_loader import Settings
+from common.utils.env_loader import KIS_PAPER_URLS, Settings
 
-# KIS paper (모의투자) base hosts. Mirrors env_loader._KIS_PAPER_URLS.
-_PAPER_HOSTS = (
-    "https://openapivts.koreainvestment.com:29443",
-    "https://openapivts.koreainvestment.com",
-)
+# KIS paper (모의투자) base hosts — canonical SSOT = env_loader.KIS_PAPER_URLS
+# (리터럴 재선언 금지, audit 2026-06-10 MINOR 드리프트 차단). membership 체크만이라 순서 무관.
+_PAPER_HOSTS = KIS_PAPER_URLS
 
 
 class KisConfigError(Exception):

@@ -194,6 +194,10 @@ _KIS_PAPER_URLS = frozenset({
     "https://openapivts.koreainvestment.com",
 })
 
+# 공개 alias — KIS paper host의 canonical SSOT(audit 2026-06-10 MINOR: common/kis/config.py가
+# 같은 호스트를 리터럴 재선언 = 드리프트 경로). 소비처는 이걸 import한다.
+KIS_PAPER_URLS = _KIS_PAPER_URLS
+
 
 class DiscordEnvGuard:
     """Verifies a discord env grants quotes-only KIS access, never trading.

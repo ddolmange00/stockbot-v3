@@ -108,6 +108,7 @@ from v3_trader.execution.paper_broker import OrderType, PaperFill, Side
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
 from v3_trader.feed.models import IndicatorFeed, PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed
+from v3_trader.loop.orchestrator import LoopParams
 from v3_trader.loop.position_factory import build_position
 from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
 from v3_trader.position.models import (
@@ -151,7 +152,9 @@ log = get_logger(__name__)
 # via classify_market_cap_tier; missing cap -> "unknown" -> each consumer's conservative
 # fallback (sizer 2.0xATR, activation 30bps/25%).
 _NEUTRAL_SECTOR_SCORE = 50.0
-_MISSING_SPREAD_PCT = 999.0          # absent/crossed book -> spread_too_wide hard block
+# absent/crossed book -> spread_too_wide hard block. 단일 출처 = LoopParams.missing_spread_pct
+# (orchestrator와 같은 sentinel — 이중정의 드리프트 차단, audit 2026-06-10 MINOR).
+_MISSING_SPREAD_PCT = LoopParams.missing_spread_pct
 _RISK_SCORE_LOG_NAME = "risk_score_log.jsonl"
 _RECONCILE_LOG_NAME = "reconciliation_log.jsonl"
 _ALERT_LOG_NAME = "alerts.jsonl"     # durable CRITICAL-alert sink (naked / daily-loss / halt / ...)
