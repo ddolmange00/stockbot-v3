@@ -269,3 +269,24 @@ class TestPlaybookLevels:
         path = write_candidate_file([ranked], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
         raw = json.loads(path.read_text())
         assert list(raw["candidates"][0]["playbook_levels"]) == ["SWING_PULLBACK_BUY"]
+
+
+# ---------------------------------------------------------------------------
+# market_cap_krw stamping (audit 2026-06-10 M4)
+# ---------------------------------------------------------------------------
+
+class TestMarketCapStamping:
+    def test_bar_market_cap_stamped_on_item(self, tmp_path):
+        ranked = _make_ranked("005930", 1)  # _make_bar default cap = 500조
+        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        cf = parse_candidate_file(json.loads(path.read_text()))
+        assert cf.candidates[0].market_cap_krw == 500_000_000_000_000
+
+    def test_invalid_bar_cap_omitted_as_none(self, tmp_path):
+        # 비-KRX 소스(분봉/테스트 bar)의 0 시총은 날조 금지 → None(파일에서 omit)
+        ranked = _make_ranked("005930", 1)
+        ranked.scored.classified.scout.bar.market_cap_krw = 0.0
+        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        raw = json.loads(path.read_text())
+        assert "market_cap_krw" not in raw["candidates"][0]
+        assert parse_candidate_file(raw).candidates[0].market_cap_krw is None

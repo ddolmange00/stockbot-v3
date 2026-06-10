@@ -119,7 +119,7 @@ from v3_trader.position.models import (
     PositionState,
 )
 from v3_trader.position.position_manager import PositionManager
-from v3_trader.position.risk_sizer import RiskSizer
+from v3_trader.position.risk_sizer import RiskSizer, classify_market_cap_tier
 from v3_trader.risk.kill_switch import read_active
 from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
 from v3_trader.risk.risk_engine import RiskEngine, RiskParams
@@ -146,8 +146,10 @@ log = get_logger(__name__)
 # Entry-decision neutral stand-ins — parity with the paper orchestrator's LoopParams. With no
 # live sector / MTF / RSI producer these can only ADD a soft penalty (a downsize) or BLOCK
 # conservatively (an absent book -> spread_too_wide); none can fabricate a PASS that
-# manufactures an entry. ``_ENTRY_TIER`` mirrors observe's _DRY_RUN_TIER and the sizer default.
-_ENTRY_TIER = "large"
+# manufactures an entry. Tier is no longer a constant (audit 2026-06-10 M4: "large" 고정이
+# 소형주 스톱 과소·수량 ~2배) — it is derived per candidate from the contract's market_cap_krw
+# via classify_market_cap_tier; missing cap -> "unknown" -> each consumer's conservative
+# fallback (sizer 2.0xATR, activation 30bps/25%).
 _NEUTRAL_SECTOR_SCORE = 50.0
 _MISSING_SPREAD_PCT = 999.0          # absent/crossed book -> spread_too_wide hard block
 _RISK_SCORE_LOG_NAME = "risk_score_log.jsonl"
@@ -1752,6 +1754,9 @@ def _evaluate_and_submit_entry(
     # call is a cache hit (one index fetch per day). None (no feed / KIS error / stale) omits the
     # kospi_* keys -> kospi_trend_ok NA -> no entry, matching the structural-0 default.
     regime = rt.kospi_regime_feed.get_regime() if rt.kospi_regime_feed is not None else None
+    # Tier from the candidate's stamped market cap (M4) — one derivation, shared by the
+    # activation gates and the sizer so both see the same tier this tick.
+    tier = classify_market_cap_tier(candidate.market_cap_krw)
     activation = rt.observe.activation.evaluate(
         ActivationContext(
             symbol=symbol,
@@ -1759,7 +1764,7 @@ def _evaluate_and_submit_entry(
             activation_required=candidate.activation_required,
             raw_rvol=raw_rvol,
             signals={**assemble_signals(candidate, snapshot), **kospi_regime_signals(regime)},
-            tier=_ENTRY_TIER,
+            tier=tier,
         )
     )
     watch = rt.observe.watcher.evaluate(candidate, snapshot)
@@ -1803,7 +1808,7 @@ def _evaluate_and_submit_entry(
         entry_price=entry_px,
         atr=_finite_or_zero(rt.indicators.get_atr(symbol)),
         account_equity=account_equity,
-        tier=_ENTRY_TIER,
+        tier=tier,
     )
     if sizing.sizable:
         risk = rt.risk_engine.evaluate(

@@ -1,7 +1,14 @@
 """Tests for RiskSizer -- ATR stop + risk-budget-fixed sizing."""
 from __future__ import annotations
 
-from v3_trader.position.risk_sizer import RiskSizer, SizingParams
+import pytest
+
+from v3_trader.position.risk_sizer import (
+    RiskSizer,
+    SizingParams,
+    TierBoundaries,
+    classify_market_cap_tier,
+)
 
 
 def _sizer(**kw) -> RiskSizer:
@@ -146,3 +153,48 @@ def test_notional_cap_below_one_share_no_entry(tmp_path=None):
     # cap = 200,000 < entry 300,000 -> qty 0
     assert s.qty == 0
     assert s.reason == "notional_cap_below_one_share"
+
+
+# --------------------------- classify_market_cap_tier (M4) ---------------------------
+# V2 KR boundaries (engine/tier_config.py:_BOUNDARIES_KR USD x 1400 reference):
+# mega >=280조 / large >=42조 / mid >=7조 / small >=7000억 / micro below.
+
+def test_classify_tier_boundaries():
+    assert classify_market_cap_tier(300_000_000_000_000) == "mega"   # 300조 (삼성전자급)
+    assert classify_market_cap_tier(280_000_000_000_000) == "mega"   # floor inclusive
+    assert classify_market_cap_tier(50_000_000_000_000) == "large"   # 50조
+    assert classify_market_cap_tier(42_000_000_000_000) == "large"
+    assert classify_market_cap_tier(10_000_000_000_000) == "mid"     # 10조
+    assert classify_market_cap_tier(7_000_000_000_000) == "mid"
+    assert classify_market_cap_tier(1_000_000_000_000) == "small"    # 1조
+    assert classify_market_cap_tier(700_000_000_000) == "small"      # 7000억 floor
+    assert classify_market_cap_tier(200_000_000_000) == "micro"      # 2000억
+    assert classify_market_cap_tier(100_000_000_000) == "micro"      # 1000억 = 거래 universe 하한
+
+
+def test_classify_tier_unknown_for_missing_or_invalid():
+    # None / 0 / negative / NaN / inf -> "unknown", never a fabricated tier (audit M4).
+    assert classify_market_cap_tier(None) == "unknown"
+    assert classify_market_cap_tier(0.0) == "unknown"
+    assert classify_market_cap_tier(-1.0) == "unknown"
+    assert classify_market_cap_tier(float("nan")) == "unknown"
+    assert classify_market_cap_tier(float("inf")) == "unknown"
+
+
+def test_classify_tier_unknown_rides_sizer_fallback():
+    # The "unknown" tier must land on atr_mult_fallback (2.0), wider than "large" 1.2 ->
+    # fewer shares = the conservative direction for a cap-less candidate.
+    s = _sizer().size_long(
+        entry_price=70_000, atr=500, account_equity=10_000_000,
+        tier=classify_market_cap_tier(None),
+    )
+    assert s.atr_mult_used == 2.0
+
+
+def test_tier_boundaries_validation():
+    with pytest.raises(ValueError):
+        TierBoundaries(floors_krw=(("mega", 1.0), ("large", 2.0)))  # not descending
+    with pytest.raises(ValueError):
+        TierBoundaries(floors_krw=(("mega", float("nan")),))       # non-finite
+    with pytest.raises(ValueError):
+        TierBoundaries(floors_krw=(("mega", -5.0),))               # non-positive

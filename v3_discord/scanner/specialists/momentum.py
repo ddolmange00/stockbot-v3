@@ -8,8 +8,9 @@ high-recall 셋업 탐지 — 확정 트리거(돌파 순간 진입)는 trader a
 매직넘버0(전부 MomentumParams)·honest-None(불충분/손상 → None)·look-ahead 금지(52주 고가·
 base·거래량 평균을 전부 "오늘 제외" 윈도우로 잡아 오늘 봉이 자기 기준에 새지 않게 한다).
 
-V2 식 1:1: 52주 고가 = High[-252:-1].max()(오늘 제외), 종가 ≥ 고가 * 0.99, 직전 30일 close의
-std/mean < 0.06(타이트 base), vrat = Vol[-1] / mean(Vol[-21:-1]) ≥ 2.0. pocket = 양봉 ∧
+V2 식 1:1: 52주 고가 = High[-252:-1].max()(오늘 제외), 종가 ≥ 고가 * 0.99, 양봉(close > open;
+V2 momentum.py:373-375 `if cur <= last_open: return None` — 대량 음봉 distribution 바 차단), 직전
+30일 close의 std/mean < 0.06(타이트 base), vrat = Vol[-1] / mean(Vol[-21:-1]) ≥ 2.0. pocket = 양봉 ∧
 오늘 거래량 > 직전 10일 음봉 최대 거래량 ∧ 3M(63일) 수익률 ≥ 10%.
 """
 from __future__ import annotations
@@ -77,7 +78,7 @@ def _vrat_today_excluded(bars: Sequence[DailyBarLike], window: int) -> float | N
 def detect_52w_breakout(
     bars: Sequence[DailyBarLike], params: MomentumParams | None = None
 ) -> Breakout52wResult | None:
-    """52주 신고가 돌파 + 타이트 base + 거래량 확인(Minervini). 불충분/손상 → None."""
+    """52주 신고가 돌파 + 양봉 + 타이트 base + 거래량 확인(Minervini). 불충분/손상 → None."""
     p = params or MomentumParams()
     if len(bars) < p.breakout_min_bars or not bars_finite_valid(bars):
         return None
@@ -96,17 +97,20 @@ def detect_52w_breakout(
     if vrat is None:
         return None
     near_high = close >= high_52w * p.breakout_proximity
+    bullish = close > bars[-1].open  # V2 momentum.py:373-375 양봉 의무 — 음봉 distribution 바 차단
     tight_base = base_cv < p.base_max_cv
     vol_ok = vrat >= p.breakout_min_vrat
     reasons: list[str] = []
     if not near_high:
         reasons.append("below_52w_proximity")
+    if not bullish:
+        reasons.append("not_bullish_close")
     if not tight_base:
         reasons.append("base_too_wide")
     if not vol_ok:
         reasons.append("volume_insufficient")
     return Breakout52wResult(
-        is_breakout=near_high and tight_base and vol_ok,
+        is_breakout=near_high and bullish and tight_base and vol_ok,
         close=close, high_52w=high_52w, base_cv=base_cv, vrat=vrat,
         reasons=tuple(reasons),
     )

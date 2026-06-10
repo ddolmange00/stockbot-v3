@@ -12,6 +12,7 @@ exercise the submission path that live data structurally never reaches.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
@@ -703,3 +704,34 @@ def test_naive_expires_at_does_not_crash_order_tick(tmp_path):
     )
     assert naive_expired.symbol not in report.entry_evals  # naive past → expired → skip (no crash)
     assert report.orders_submitted == 0
+
+
+# --------------------------- M4: tier derived from market cap ---------------------------
+
+
+def test_tier_derived_from_market_cap_reaches_sizer(tmp_path):
+    """audit 2026-06-10 M4: a 2000억(micro) candidate must be sized as micro (2.5xATR stop),
+    not the old hardcoded "large" (1.2xATR). atr=1000, price 72600 -> stop 72600-2500=70100."""
+    runtime, rt, _ = _rt(tmp_path)
+    ledger = LoopLedger()
+    cand = _candidate()
+    cand = replace(cand, market_cap_krw=200_000_000_000.0)  # 2000억 -> micro
+    report = order_tick(
+        runtime, rt, {}, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY,
+        ledger=ledger,
+    )
+    assert report.submissions[TARGET].submitted is True
+    assert ledger.open_buys[TARGET].stop_loss == 72600.0 - 2.5 * 1000.0
+
+
+def test_missing_market_cap_falls_back_to_unknown_tier(tmp_path):
+    """No stamped cap -> tier "unknown" -> sizer atr_mult_fallback 2.0 (wider than the old
+    "large" 1.2 = conservative direction), entry still possible."""
+    runtime, rt, _ = _rt(tmp_path)
+    ledger = LoopLedger()
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY,
+        ledger=ledger,
+    )
+    assert report.submissions[TARGET].submitted is True
+    assert ledger.open_buys[TARGET].stop_loss == 72600.0 - 2.0 * 1000.0

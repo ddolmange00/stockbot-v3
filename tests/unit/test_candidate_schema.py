@@ -417,3 +417,44 @@ class TestPlaybookLevels:
         raw["candidates"][0]["playbook_levels"] = {"INTRADAY_ORB": {"support": -5.0}}
         with pytest.raises(CandidateSchemaError):
             parse_candidate_file(raw)
+
+
+# ---------------------------------------------------------------------------
+# market_cap_krw (audit 2026-06-10 M4: tier fact for trader-side classification)
+# ---------------------------------------------------------------------------
+
+class TestMarketCapKrw:
+    def test_absent_parses_to_none(self):
+        cf = parse_candidate_file(_sample())  # older files have no market_cap_krw
+        assert cf.candidates[0].market_cap_krw is None
+
+    def test_roundtrip(self):
+        raw = _sample()
+        raw["candidates"][0]["market_cap_krw"] = 250_000_000_000.0
+        cf = parse_candidate_file(raw)
+        assert cf.candidates[0].market_cap_krw == 250_000_000_000.0
+        out = cf.to_dict()
+        assert out["candidates"][0]["market_cap_krw"] == 250_000_000_000.0
+        assert parse_candidate_file(out).candidates[0].market_cap_krw == 250_000_000_000.0
+
+    def test_none_omitted_from_serialization(self):
+        cf = parse_candidate_file(_sample())
+        assert "market_cap_krw" not in cf.to_dict()["candidates"][0]
+
+    def test_non_number_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["market_cap_krw"] = "big"
+        with pytest.raises(CandidateSchemaError, match="market_cap_krw"):
+            parse_candidate_file(raw)
+
+    def test_bool_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["market_cap_krw"] = True
+        with pytest.raises(CandidateSchemaError, match="market_cap_krw"):
+            parse_candidate_file(raw)
+
+    def test_nonpositive_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["market_cap_krw"] = 0
+        with pytest.raises(CandidateSchemaError, match="market_cap_krw"):
+            parse_candidate_file(raw)

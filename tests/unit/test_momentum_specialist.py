@@ -34,9 +34,10 @@ def _breakout_bars() -> list[DailyBar]:
     # 직전 30일 타이트 base ~100 (std/mean 작게)
     for i in range(30):
         bars.append(_bar(100.0 + (i % 2) * 0.3, vol=1000.0))  # 미세 변동(cv<6%)
-    # 오늘: 신고가 돌파(>= max(prior high)*0.99) + 거래량 2.5x
+    # 오늘: 신고가 돌파(>= max(prior high)*0.99) + 거래량 2.5x + 양봉(close>open, V2 의무)
     prior_high = max(b.high for b in bars)
-    bars.append(_bar(prior_high * 1.02, vol=2500.0, high=prior_high * 1.02))
+    today_close = prior_high * 1.02
+    bars.append(_bar(today_close, vol=2500.0, open_=today_close * 0.98, high=today_close))
     return bars
 
 
@@ -61,6 +62,28 @@ def test_breakout_wide_base_not_breakout():
     assert res is not None
     assert res.is_breakout is False
     assert "base_too_wide" in res.reasons
+
+
+def test_breakout_bearish_close_not_breakout():
+    # V2 momentum.py:373-375 양봉 의무 — 음봉(close<open) 신고가 돌파는 distribution 바 → 차단
+    bars = _breakout_bars()
+    today = bars[-1]
+    bars[-1] = _bar(today.close, vol=2500.0, open_=today.close * 1.01, high=today.close * 1.01)
+    res = detect_52w_breakout(bars)
+    assert res is not None
+    assert res.is_breakout is False
+    assert "not_bullish_close" in res.reasons
+
+
+def test_breakout_doji_close_not_breakout():
+    # 경계: close == open (도지) → V2 `cur <= last_open` 동형으로 차단
+    bars = _breakout_bars()
+    today = bars[-1]
+    bars[-1] = _bar(today.close, vol=2500.0, high=today.close)  # open_=close 기본
+    res = detect_52w_breakout(bars)
+    assert res is not None
+    assert res.is_breakout is False
+    assert "not_bullish_close" in res.reasons
 
 
 def test_breakout_low_volume_not_breakout():

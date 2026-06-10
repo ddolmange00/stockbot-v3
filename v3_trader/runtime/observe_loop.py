@@ -68,6 +68,7 @@ from v3_trader.execution.order_state_machine import OrderStateMachine
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
 from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
 from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
+from v3_trader.position.risk_sizer import classify_market_cap_tier
 from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
 from v3_trader.watch.watcher import Watcher
 
@@ -75,7 +76,8 @@ from v3_trader.watch.watcher import Watcher
 # producer for KIS yet, so the dry-run feeds raw_rvol=0.0 exactly as the loop's
 # NullIndicatorFeed would — activation then honestly reports rvol_confirm as unmet rather
 # than fabricating a band. The dry-run's value is the WATCHER firing on live prices.
-_DRY_RUN_TIER = "large"
+# Tier mirrors the live loop's M4 derivation (classify_market_cap_tier from the candidate's
+# stamped market cap) so the dry-run predicts the same activation gates the loop would apply.
 _DRY_RUN_RAW_RVOL = 0.0
 _TRIGGERING_INTENTS = frozenset({TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT})
 _RVOL_BAND_LOG_NAME = "rvol_band_log.jsonl"
@@ -302,7 +304,7 @@ def _dry_run_entry(
             activation_required=candidate.activation_required,
             raw_rvol=_DRY_RUN_RAW_RVOL,
             signals={**assemble_signals(candidate, snapshot), **kospi_regime_signals(regime)},
-            tier=_DRY_RUN_TIER,
+            tier=classify_market_cap_tier(candidate.market_cap_krw),
         )
     )
     watch = obs.watcher.evaluate(candidate, snapshot)

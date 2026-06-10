@@ -45,6 +45,59 @@ _V2_ATR_SL_MULT_BY_TIER: dict[str, float] = {
 }
 _DEFAULT_TIER = "large"
 
+# V2-grounded KR market-cap tier boundaries (engine/tier_config.py:_BOUNDARIES_KR, USD:
+# mega $200B / large $30B / mid $5B / small $500M, micro below).  V2 converted KR caps to
+# USD at runtime FX; V3 has no FX feed, so the KRW defaults below freeze a documented
+# REFERENCE rate of 1,400 KRW/USD (assumption, not V2-verbatim -- override via
+# TierBoundaries if the rate drifts materially).  Note honestly: V2's *scanner-side*
+# estimate_tier (scanner_common.py:604) returned a hardcoded "mid" for every KR ticker --
+# _BOUNDARIES_KR is the real V2 classification source (engine side).
+_V2_KR_TIER_FLOORS_KRW: tuple[tuple[str, float], ...] = (
+    ("mega", 280_000_000_000_000),   # $200B x 1400
+    ("large", 42_000_000_000_000),   # $30B  x 1400
+    ("mid", 7_000_000_000_000),      # $5B   x 1400
+    ("small", 700_000_000_000),      # $500M x 1400
+    # micro: below small floor
+)
+
+
+@dataclass(frozen=True)
+class TierBoundaries:
+    """KR market-cap tier floors (KRW), descending.  Defaults = V2 _BOUNDARIES_KR x 1400."""
+
+    floors_krw: tuple[tuple[str, float], ...] = _V2_KR_TIER_FLOORS_KRW
+
+    def __post_init__(self) -> None:
+        prev = math.inf
+        for name, floor in self.floors_krw:
+            if not (isinstance(floor, (int, float)) and math.isfinite(floor) and floor > 0):
+                raise ValueError(f"TierBoundaries floor for {name!r} must be positive finite")
+            if floor >= prev:
+                raise ValueError("TierBoundaries floors must be strictly descending")
+            prev = floor
+
+
+def classify_market_cap_tier(
+    market_cap_krw: float | None, boundaries: TierBoundaries | None = None
+) -> str:
+    """Market cap (KRW) -> tier string (mega/large/mid/small/micro).
+
+    None / non-finite / <=0 -> "unknown" -- NOT a fabricated "large" (audit 2026-06-10 M4:
+    every entry was sized as "large" = 1.2xATR, under-stopping small caps ~2x).  "unknown"
+    rides each consumer's documented conservative fallback: sizer atr_mult_fallback=2.0
+    (wider stop, fewer shares), activation spread_reject_bps_fallback=30 / vwap cap 25.
+    """
+    if market_cap_krw is None or not (
+        isinstance(market_cap_krw, (int, float)) and math.isfinite(market_cap_krw)
+        and market_cap_krw > 0
+    ):
+        return "unknown"
+    b = boundaries or TierBoundaries()
+    for name, floor in b.floors_krw:
+        if market_cap_krw >= floor:
+            return name
+    return "micro"
+
 
 @dataclass(frozen=True)
 class SizingParams:

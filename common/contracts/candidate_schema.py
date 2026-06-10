@@ -139,6 +139,11 @@ class CandidateItem:
     # candidate's primary playbook and falls back to the flat merge. Keys MUST be a subset of
     # ``allowed_playbooks``. Optional (older files parse to {}).
     playbook_levels: dict = field(default_factory=dict)
+    # 시가총액(KRW, 사실값) — audit 2026-06-10 M4: 트레이더 사이징/activation tier가 전종목
+    # "large" 고정이던 근본 원인 = 계약에 시총 부재. 스캐너가 KRX 스냅샷의 시총을 그대로 스탬프
+    # (파생 라벨 아님 — tier 분류는 트레이더 정책). Optional: 구파일/시총 미제공 소스는 None →
+    # 트레이더는 tier "unknown"으로 각 소비처의 보수 폴백을 탄다.
+    market_cap_krw: float | None = None
     # 만료 시각(ISO8601) — CandidateFile 루트의 expires_at을 LOADER가 per-item에 부착한다(C1).
     # 트레이더 order_tick이 per-tick 만료 후보를 진입서 제외하는 데 쓴다(부팅 스냅샷 고정 → 만료
     # 스캔으로 진입하던 갭 차단). 파일 JSON엔 per-item 없음(루트 expires_at가 SSOT) → to_dict 미포함.
@@ -163,6 +168,8 @@ class CandidateItem:
             out["playbook_levels"] = {
                 pb: kl.to_dict() for pb, kl in sorted(self.playbook_levels.items())
             }
+        if self.market_cap_krw is not None:  # omitted when absent (older-file byte stability)
+            out["market_cap_krw"] = self.market_cap_krw
         return out
 
 
@@ -420,6 +427,20 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         raise CandidateSchemaError(f"candidates[{idx}].engine_votes must be list")
     engine_votes = tuple(ev_raw)
 
+    # 시가총액(optional, M4): 부재 → None(구파일 하위호환). 존재하면 양수 유한 숫자 강제 —
+    # writer가 무효값을 emit하지 않는 계약이므로 위반은 fail-loud(조용한 None 강등 금지, 원칙 A).
+    mc_raw = raw.get("market_cap_krw")
+    market_cap_krw: float | None = None
+    if mc_raw is not None:
+        if not isinstance(mc_raw, (int, float)) or isinstance(mc_raw, bool):
+            raise CandidateSchemaError(f"candidates[{idx}].market_cap_krw must be number")
+        mc_val = float(mc_raw)
+        if not math.isfinite(mc_val) or mc_val <= 0:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].market_cap_krw must be positive finite, got {mc_raw!r}"
+            )
+        market_cap_krw = mc_val
+
     return CandidateItem(
         symbol=symbol,
         rank=rank,
@@ -434,6 +455,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         risk_flags=risk_flags,
         engine_votes=engine_votes,
         playbook_levels=playbook_levels,
+        market_cap_krw=market_cap_krw,
     )
 
 

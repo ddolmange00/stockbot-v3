@@ -1,6 +1,7 @@
 """Write ranked candidates as candidate.v1 JSON to shared/candidates/."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from common.contracts.candidate_schema import (
@@ -203,4 +204,12 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
         risk_flags=tuple(ranked.risk_flags),
         engine_votes=tuple(ranked.engine_votes),
         playbook_levels=playbook_levels,
+        # 시총 사실값 스탬프(M4): KRX 스냅샷 외 소스(분봉/테스트 bar)는 0/NaN일 수 있음 →
+        # 무효는 None(omit)으로 정직 강등(스키마가 양수 유한만 허용, 날조 금지).
+        market_cap_krw=(
+            bar.market_cap_krw
+            if isinstance(bar.market_cap_krw, (int, float))
+            and math.isfinite(bar.market_cap_krw) and bar.market_cap_krw > 0
+            else None
+        ),
     )
