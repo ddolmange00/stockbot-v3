@@ -38,11 +38,11 @@ def _cand(symbol: str, *, context_score: float = 80.0) -> CandidateItem:
 def _eval(
     symbol: str, *, state: str = "activated", activated: bool = True,
     unmet: tuple[str, ...] = (), trigger_intent: str = "immediate",
-    gate_allowed: bool = True, would_trigger: bool = False,
+    gate_allowed: bool = True, would_trigger: bool = False, limit_price: float | None = None,
 ) -> EntryEvalRow:
     return EntryEvalRow(
         symbol=symbol, activation_state=state, activated=activated, unmet=unmet,
-        trigger_intent=trigger_intent, limit_price=None, gate_allowed=gate_allowed,
+        trigger_intent=trigger_intent, limit_price=limit_price, gate_allowed=gate_allowed,
         would_trigger=would_trigger,
     )
 
@@ -139,6 +139,36 @@ def test_spread_computed_from_book_else_none():
     rows = {r.symbol: r for r in state.watchlist}
     assert rows["A"].spread_pct is not None and rows["A"].spread_pct > 0
     assert rows["B"].spread_pct is None  # no bid/ask -> no fabricated spread
+
+
+def test_dash2_observation_context_current_support_target():
+    # DASH-2: live price (snapshot), support (candidate key level), and the pullback target
+    # (limit_price) are surfaced; a breakout/immediate trigger leaves target None (honest blank).
+    report = _report(
+        entry_evals={
+            "A": _eval("A", trigger_intent="pullback_limit", limit_price=69500.0),  # pullback target
+            "B": _eval("B", trigger_intent="immediate"),                            # breakout: no target
+        },
+        gate_decisions={"A": GateDecision(allowed=True, reasons=()),
+                        "B": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A", price=70200.0), "B": _snap("B", price=71000.0)},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"), _cand("B")), generated_at=_TS)
+    rows = {r.symbol: r for r in state.watchlist}
+    assert rows["A"].current_price == 70200.0
+    assert rows["A"].support == 70000.0          # from candidate.key_levels.support
+    assert rows["A"].target_price == 69500.0     # pullback fill target
+    assert rows["B"].target_price is None        # breakout/immediate -> honest blank
+
+
+def test_dash2_current_price_blank_when_unpriced():
+    report = _report(
+        entry_evals={"A": _eval("A")},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": None},  # transient gap
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS)
+    assert state.watchlist[0].current_price is None  # never fabricated
 
 
 def test_roundtrips_through_dashboard_contract():

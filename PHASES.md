@@ -85,8 +85,14 @@
   main()이 매 패스 루트 `shared/state/dashboard.json` 영속. 패널이 후보별 **state·score·판단(READY_ENTER/
   WATCH:/OBSERVING/BLOCKED)·spread·못 산 이유(unmet/gate reasons)**로 살아남(`loop_running=True`로 템플릿
   unblank). sl/tp/rr=정직 빈칸(dry-run 사이징 전). 읽기전용·주문0·order-path 무관. 8 테스트.
-- [ ] **DASH-2** 필드 확장: `WatchlistView`에 **현재가·예상 지지라인·포착시점 가격/거래량** 추가 →
-  observe가 snapshot/candidate.key_levels/provenance에서 채움. 템플릿 stWatch 컬럼 + '못 산 이유'(unmet) 컬럼 추가.
+- [x] **DASH-2** 필드 확장(트레이더 측 가능분) ✅ **완료(2026-06-11)**: `WatchlistView`에 **현재가
+  (current_price)·예상 지지라인(support=key_levels.support)·목표진입가(target_price=limit_price 풀백 타겟)**
+  추가(optional·하위호환·정직 None blank). observe 빌더가 snapshot/candidate에서 채움 + 템플릿 stWatch에
+  현재가·지지·목표진입·**미충족(missing_confirmations)** 컬럼 + 패널 라벨 정정. 라이브 검증(임시 state·port 9123):
+  005930 현재가 55,700/지지 55,000/목표 55,000(WATCH:pullback). +2 테스트. **2885 passed**.
+- [ ] **DASH-2b** **포착시점 가격/거래량**: per-candidate 미저장(provenance=file-level) → **스캐너(v3_discord)가
+  스캔 순간 price/volume를 candidate에 스탬프**해야(candidate_schema 필드 + 생산자 변경) → 트레이더가 읽어 표시.
+  producer-side 변경이라 별도 슬라이스(원칙 D: 소스 없이 날조 금지).
 - [ ] **DASH-3** 예상 라인 dry-run 산출: sizer/decider를 주문 없이 돌려 **예상 손절/익절(sl/tp1/rr)** 채움.
   1·2·3차 진입라인은 분할진입(W-시리즈) 측정 통과 전이라 **'미산출' 정직 빈칸 유지**(대표님 결정).
 - [ ] **DASH-4** '못 산 이유' 일별 영속 → 데이터 축적: 매일 후보별 미진입 사유를 누적(시계열) → "왜 안 됐나"가

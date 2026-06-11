@@ -154,6 +154,13 @@ class WatchlistView:
     rr: float | None
     spread_pct: float | None
     data_age_sec: float | None
+    # DASH-2: live observation context — the live price, the candidate's support level (예상 지지라인),
+    # and the pullback target the watcher would enter at (목표진입가, when a PULLBACK_LIMIT trigger is
+    # set; None for a breakout/immediate trigger). Optional (default None) so the paper orchestrator
+    # and older state files stay valid — an absent field renders as an honest blank, never fabricated.
+    current_price: float | None = None
+    support: float | None = None
+    target_price: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -168,6 +175,9 @@ class WatchlistView:
             "rr": self.rr,
             "spread_pct": self.spread_pct,
             "data_age_sec": self.data_age_sec,
+            "current_price": self.current_price,
+            "support": self.support,
+            "target_price": self.target_price,
         }
 
     @classmethod
@@ -184,6 +194,9 @@ class WatchlistView:
             rr=_finite_or_none(d.get("rr")),
             spread_pct=_finite_or_none(d.get("spread_pct")),
             data_age_sec=_finite_or_none(d.get("data_age_sec")),
+            current_price=_finite_or_none(d.get("current_price")),
+            support=_finite_or_none(d.get("support")),
+            target_price=_finite_or_none(d.get("target_price")),
         )
 
 

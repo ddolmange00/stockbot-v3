@@ -381,6 +381,18 @@ def build_observe_dashboard_state(
         gate = report.gate_decisions.get(symbol)
         gate_allowed = gate.allowed if gate is not None else True
         cand = by_symbol.get(symbol)
+        snap = report.snapshots.get(symbol)
+        # DASH-2 observation context: live price, the candidate's support level (예상 지지라인), and
+        # the pullback target the watcher would fill at (목표진입가; None for a breakout/immediate
+        # trigger). All honest blanks (None) when unavailable — never fabricated (principle D).
+        current_price = (
+            snap.price if snap is not None and snap.has_finite_price() else None
+        )
+        support = (
+            cand.key_levels.support
+            if cand is not None and cand.key_levels is not None
+            else None
+        )
         watchlist.append(
             WatchlistView(
                 symbol=symbol,
@@ -389,9 +401,12 @@ def build_observe_dashboard_state(
                 decision=_observe_decision(ev, gate_allowed),
                 missing_confirmations=ev.unmet,
                 hard_blocks=gate.reasons if (gate is not None and not gate.allowed) else (),
-                sl=None, tp1=None, rr=None,  # dry-run sizing not run yet (Phase 3) — honest blanks
-                spread_pct=_observe_spread_pct(report.snapshots.get(symbol)),
+                sl=None, tp1=None, rr=None,  # dry-run sizing not run yet (DASH-3) — honest blanks
+                spread_pct=_observe_spread_pct(snap),
                 data_age_sec=None,
+                current_price=current_price,
+                support=support,
+                target_price=ev.limit_price,  # pullback fill target (None for breakout/immediate)
             )
         )
     # Kill state is not stored on the report; derive it from the gate reasons (when the kill switch
