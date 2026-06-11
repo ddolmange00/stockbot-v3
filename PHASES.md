@@ -133,10 +133,22 @@
   + `classify_tier`(actionable intent/activated/prox 경계, ARMED 아님 FIX) + `candidate_family`(INTRADAY/SWING)
   + cadence 테이블(HOT 2s/5s·WARM 10s/30s·COLD 30s/90s) + `ObserveScheduler`(next_check_at·예산 bound·HOT 우선·
   non-HOT 예약 공정성 FIX·실패 backoff·prune). measure-first(observe 전용·주문 무관·원칙 G).
-- [ ] **AC-4** observe 루프 배선(**다음·신중**): run_observe_loop 균일 sleep→base_tick+scheduler.select_due,
-  observe_once가 due∪held만 스냅샷 폴(depth OFF=1콜 FIX), _dry_run_entry가 proximity/tier 계산→record→
-  EntryEvalRow 노출. **show-all 캐시**(폴 안 된 후보도 last 상태+tier로 대시보드 표시, flicker 방지)가 핵심 난점.
+- [ ] **AC-4** observe 루프 배선(**다음 1순위·신중=라이브 read-only 루프 rework**). 구체 touchpoints(설계
+  워크플로우 9-agent 산출, output ephemeral이라 여기 박음):
+  - `observe_loop.py` run_observe_loop while-loop(균일 `sleep_fn(interval_sec)`)→ `ObserveScheduler`(패스 간
+    보유) + base_tick(2s) + `scheduler.select_due(now_mono, candidate_syms, held)`. `--interval`=base_tick 재해석.
+  - `observe_once` snapshots dict-comp(`for s in watch`=전 후보 폴)→ **due∪held만** 폴. `with_depth=False` 강제
+    (관찰=1콜/스냅샷, depth 켜지면 예산 2배 — 설계 FIX#1). 신규 `poll_symbols` 파라미터(None=전체=하위호환 테스트).
+  - `_dry_run_entry`: `compute_proximity(watch, snap.price, WatcherParams())` + `classify_tier(prox, intent,
+    activation.activated)` + `candidate_family(cand)` 계산 → `scheduler.record(sym, tier, family, prox, now_mono,
+    fetch_ok)` + EntryEvalRow에 proximity/tier 노출(`observe_loop.py` EntryEvalRow에 필드 추가).
+  - **show-all 캐시(핵심 난점)**: run_observe_loop이 후보별 last EntryEvalRow+snapshot+tier+last_seen 캐시 유지.
+    폴된 후보=fresh 갱신, 안 된 후보=last 유지 → dashboard/observation_history는 **전 후보**를 캐시서 빌드(flicker
+    방지·tier+last-seen-age 표시). scheduler.entry(sym).tier/last_proximity 재사용.
+  - ⚠️**중간 상태(현재)**: AC-1 후보확장은 적용됐으나 AC-4 미배선 → 다음 평일 launchd observe는 **wide+uniform**
+    (60후보 균일 120s 폴 = 패스당 ~90s, 느리나 동작·rate OK). AC-4가 wide+adaptive로 전환.
 - [ ] **AC-5** 대시보드: stWatch에 tier(🔴HOT/🟡WARM/🟢COLD)·근접도·last-seen 컬럼 + ObservationRecord에 tier 영속.
+  관찰이력 패널에 tier별 집계도 고려.
 
 ## 🌐 Regime 안정수익(상승·하락·횡보) 보강 로드맵 (2026-06-11 조사·Codex 2-관점 토론 수렴)
 
