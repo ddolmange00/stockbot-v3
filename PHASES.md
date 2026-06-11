@@ -118,6 +118,26 @@
   ~/Library/LaunchAgents/com.stockbot.v3.trader.observe.plist` → (테스트) `launchctl kickstart -k gui/$(id -u)/com.stockbot.v3.trader.observe`.
   설치 시 다음 평일 09:00부터 일별 자동누적 시작. 미설치 시에도 수동 observe 실행으로 누적 가능(대표님 env 보유).
 
+## 🎯 적응형 관찰 cadence — 후보 확장 + 티어드 스케줄러 (2026-06-11, 대표님 spec·설계 워크플로우 9-agent)
+
+> **대표님 비전**: 후보를 균일 관찰 X. (종목 타입 × 진입 근접도) 2축 차등 — 단타(INTRADAY)=타이트·스윙
+> (SWING)=널널, 지지선/트리거 **근접=초단위(좋은 자리 놓침 방지)**·거리 멂=널널. 근접도 변하면 tier 재평가.
+> **설계 워크플로우(매핑→설계→적대검증)가 실결함 4건 적발·수정** — 특히 풀백 하락접근이 prox=0(COLD)에 묶여
+> 분할매수 자리 놓치던 결함을 등급화로 수정.
+
+- [x] **AC-1** 후보 확장(scanner) ✅ **완료(`scan_runner.py`)**: top_n 10→`SCAN_TOP_N`(기본 60=scout-gate 통과
+  ~44+여유) + 분봉 fetch 분리(`INTRADAY_FETCH_TOP_N` 기본 20=비싼 페이지네이션 독립 상한). 임의 top-10 컷 폐기,
+  scout 기준 통과 전부 후보 등재(candidate=워치리스트 계약). env 튜닝.
+- [x] **AC-2/3** 핵심 스케줄러 모듈 ✅ **완료(`observe_scheduler.py`, 순수·18 테스트)**: `compute_proximity`
+  (WatchResult+price→[0,1], watcher 무변경=order-path 위험 회피, **풀백 하락접근 등급화 FIX**, crash-proof None)
+  + `classify_tier`(actionable intent/activated/prox 경계, ARMED 아님 FIX) + `candidate_family`(INTRADAY/SWING)
+  + cadence 테이블(HOT 2s/5s·WARM 10s/30s·COLD 30s/90s) + `ObserveScheduler`(next_check_at·예산 bound·HOT 우선·
+  non-HOT 예약 공정성 FIX·실패 backoff·prune). measure-first(observe 전용·주문 무관·원칙 G).
+- [ ] **AC-4** observe 루프 배선(**다음·신중**): run_observe_loop 균일 sleep→base_tick+scheduler.select_due,
+  observe_once가 due∪held만 스냅샷 폴(depth OFF=1콜 FIX), _dry_run_entry가 proximity/tier 계산→record→
+  EntryEvalRow 노출. **show-all 캐시**(폴 안 된 후보도 last 상태+tier로 대시보드 표시, flicker 방지)가 핵심 난점.
+- [ ] **AC-5** 대시보드: stWatch에 tier(🔴HOT/🟡WARM/🟢COLD)·근접도·last-seen 컬럼 + ObservationRecord에 tier 영속.
+
 ## 🌐 Regime 안정수익(상승·하락·횡보) 보강 로드맵 (2026-06-11 조사·Codex 2-관점 토론 수렴)
 
 > **배경**: 라이브 음성경로 검증서 `kospi_trend_ok`가 universal hard gate(conditions.py `price>ma20 ∧ ret>1%`)라

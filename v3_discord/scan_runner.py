@@ -860,12 +860,15 @@ def execute_live_scan(
         scan_mode = policy.legacy_scan_mode
         scan_profile = str(policy.profile)
         expires = policy.expires_hours_from_open
-    # Cap intraday minute-bar fetch to the written-candidate set + quarantine headroom. The top
-    # (top_n + margin) scouts by scout_score are a superset of the written top_n even after the
-    # writer backfills past quarantined candidates (see _INTRADAY_FETCH_MARGIN), so every emitted
-    # candidate is enriched while the long tail of quota-rejects skips the expensive pagination.
+    # 분봉 enrich(종목당 4-13콜 페이지네이션)를 후보 리스트(top_n)와 분리해 독립 상한으로 bound한다.
+    # 관찰 후보군을 넓혀도(top_n↑=scout-gate 통과 전부 등재) 분봉 fetch는 폭증하지 않게: 상위
+    # INTRADAY_FETCH_TOP_N(기본 20)만 ORB/VWAP 분봉 태그를 받고, rank가 그보다 깊은 후보는 scout_score+
+    # 일봉 레벨로 후보 등재(intraday 태그는 free engine_votes=후보 validity 무관, 관찰은 스냅샷으로).
+    # min(top_n+margin, cap): top_n이 작으면(<=cap-margin) 기존처럼 전 후보 enrich(하위호환), 넓히면 cap.
+    intraday_fetch_cap = settings.get_int("INTRADAY_FETCH_TOP_N", 20)
     intraday_top_n = (
-        top_n + _INTRADAY_FETCH_MARGIN if intraday_provider is not None else None
+        min(top_n + _INTRADAY_FETCH_MARGIN, intraday_fetch_cap)
+        if intraday_provider is not None else None
     )
 
     news_provider = build_news_provider(settings)
@@ -1156,7 +1159,10 @@ def main(argv: list[str] | None = None) -> int:
         settings,
         market=args.market,
         profile=profile,
-        top_n=args.top_n if args.top_n is not None else 10,
+        # 관찰 후보군 = scout-gate 통과한 유력 후보 전부(임의 top-10 컷 폐기). env SCAN_TOP_N로 튜닝
+        # (기본 60=오늘 scout 통과 ~44 + 여유, rate-limit 안전상한). CLI --top-n이 있으면 그게 우선.
+        # candidate 파일=워치리스트 계약(매수신호 아님)이라 넓혀도 됨; 진입은 트레이더 게이트가 제한.
+        top_n=args.top_n if args.top_n is not None else settings.get_int("SCAN_TOP_N", 60),
         capture_rejects=True,  # launchd 스케줄 = Track2 reject 데이터 영속
     )
     return 0
