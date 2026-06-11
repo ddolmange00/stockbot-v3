@@ -177,6 +177,13 @@ class TradingLoop:
         # entry cash outlay (positive KRW, incl. commission) still attributable to each open
         # symbol; used to allocate cost basis when a partial/full exit realizes P&L.
         self._entry_cost: dict[str, float] = {}
+        # go-flat-failed UNMANAGED inventory: shares bought but neither manageable (build_position
+        # rejected) nor sellable (the go-flat sell-back was rejected). symbol -> (qty, cost_price).
+        # It has NO managed Position yet is REAL committed exposure, so it must count toward the
+        # RG-M2 gross cap (see _gross_exposure_krw) -- mirrors the live order_loop counting naked
+        # holdings via the broker balance. Accumulates across ticks; never auto-cleared (manual
+        # flatten is out-of-loop, and dropping it would re-open the cap fail-open).
+        self._unmanaged_inventory: dict[str, tuple[int, float]] = {}
         self._realized_pnl_krw = 0.0
         self._tick_count = 0
 
@@ -499,6 +506,24 @@ class TradingLoop:
             )
         except PaperBrokerError as exc:
             self._realized_pnl_krw += entry_fill.net_cash_krw  # entry outflow is real
+            # REAL bought shares with no managed Position -> track them so the RG-M2 gross cap
+            # counts this naked exposure (a new entry must not pile risk on top while the cap
+            # reads the book as empty -- the exact fail-open the live _compute_gross_exposure
+            # closes by counting balance holdings). Cost basis = snapshot.price (the MARKET price
+            # when we bought), NOT entry_fill.fill_price: the fill can be non-finite/<=0 on a
+            # NONFINITE_INPUT go-flat (a faulted broker), which would make gross NaN -> `NaN > cap`
+            # is always False -> cap silently fail-OPEN. snapshot.price is finite & > 0 by the
+            # has_finite_price() gate in _attempt_entry, so the gross stays finite and conservative
+            # (market value at failure; it is NOT re-priced on later ticks -- a fault-only CRITICAL
+            # state already demanding a manual flatten). A repeat same-symbol failure is a distinct
+            # lot -> accumulate qty (risk-summed; this symbol is not duplicate-blocked for a managed
+            # re-entry, but both lots count toward gross so total risk stays bounded). Only a real
+            # (>= 1) bought qty is tracked: a faulted broker returning qty <= 0 has no inventory, and
+            # a negative qty would UNDER-count gross (fail-open) -- so guard it (parity with the
+            # managed side's qty_initial >= 1 invariant).
+            if entry_fill.qty >= 1:
+                prev_qty, _ = self._unmanaged_inventory.get(symbol, (0, snapshot.price))
+                self._unmanaged_inventory[symbol] = (prev_qty + entry_fill.qty, snapshot.price)
             self._alert_now(
                 f"CRITICAL GO-FLAT FAILED {symbol}: bought {entry_fill.qty} (unmanageable: "
                 f"{detail}) but the sell-back order was rejected ({exc}). "
@@ -535,6 +560,57 @@ class TradingLoop:
             sector_score=self._p.neutral_sector_score,
         )
 
+    def _gross_price(self, symbol: str, cost_basis: float) -> float:
+        """Per-symbol MARKET-value price for the gross cap: the latest priced sighting if finite
+        and > 0, else ``cost_basis`` (never fabricate). Mirrors the live order_loop pricing chain
+        (snap/last_price preferred; cost basis only as the finite fallback).
+
+        CONTRACT: callers MUST pass a finite, > 0 ``cost_basis`` (managed: Position.entry_price,
+        finite by invariant and > 0 from a real fill; unmanaged: snapshot.price, finite & > 0 by
+        the has_finite_price() gate). A NaN/negative result would make gross NaN/under-counted and
+        the cap fail-OPEN, so the fallback is only ever a sound positive price."""
+        px = self._last_price.get(symbol)
+        if px is not None and math.isfinite(px) and px > 0:
+            return px
+        return cost_basis
+
+    def _gross_exposure_krw(self) -> float:
+        """Committed gross notional (KRW) of ALL bot-owned exposure — RG-M2 parity with the live
+        order-path :func:`order_loop._compute_gross_exposure`, ported to the paper model.
+
+        Counts two sources, exactly as the live cap counts every capital-committing holding:
+          1. managed ``self._positions`` (``qty_open * price``). Held positions all carry
+             ``qty_open >= 1`` (zero/exited ones are popped in :meth:`_apply_manage_result`).
+          2. go-flat-failed ``self._unmanaged_inventory`` — REAL bought shares with no managed
+             Position. The live computation counts naked/unmanaged holdings via the broker balance
+             so a new entry can't pile risk on top while the cap reads the book as empty (Codex
+             /codex-safety CRITICAL); the paper model has no balance ledger, so this tracks them.
+             A managed re-entry of the same symbol is a SEPARATE real lot, so the two are SUMMED
+             (a lot is only ever in one dict — never double-counted).
+
+        The paper loop holds NO working/resting BUY commitments: every entry is an immediate market
+        fill (:meth:`_fill_and_build`) and PULLBACK_LIMIT is routed to ``rejected`` rather than left
+        resting (see :meth:`_route_decision`). So the live open-BUY term has no analog here.
+
+        Price is MARKET value with a finite fallback (:meth:`_gross_price`): the latest priced
+        sighting (``_last_price``, refreshed for every held symbol earlier this tick in
+        :meth:`_manage_open_positions`) else the cost basis (entry/fill price — a Position guarantees
+        entry_price finite). Same-tick entries are bound because ``self._positions`` /
+        ``self._unmanaged_inventory`` grow as candidates fill/fail and :meth:`_portfolio_state`
+        re-reads them on each attempt (the proposed entry is added by the RiskEngine as
+        ``proposed_notional`` and is NOT yet in ``_positions`` — no double count; entries reaching
+        the gross check are always NEW *managed* symbols via the candidate-loop skip and
+        ``_chk_duplicate``, which key on ``_positions`` only — an unmanaged-but-not-managed symbol
+        can be re-attempted, and then its proposed adds to its own already-counted unmanaged lot,
+        which is the conservative direction for a cap). Every term is non-negative.
+        """
+        total = 0.0
+        for symbol, position in self._positions.items():
+            total += position.qty_open * self._gross_price(symbol, position.entry_price)
+        for symbol, (qty, cost) in self._unmanaged_inventory.items():
+            total += qty * self._gross_price(symbol, cost)
+        return total
+
     def _portfolio_state(self) -> PortfolioState:
         return PortfolioState(
             kill_switch_active=self._kill_switch_active(),
@@ -542,6 +618,9 @@ class TradingLoop:
             open_symbols=frozenset(self._positions),
             account_equity=self.equity_krw,
             data_quality_status=self._data_quality_status(),
+            # RG-M2: 라이브 order-path와 동일한 gross 노출 cap을 섀도우 paper 경로에도 집행 — 5*20% 같은
+            # 누적 과노출이 paper P&L에서만 허용되어 라이브 리스크 프로파일과 발산하던 갭 차단.
+            gross_exposure_krw=self._gross_exposure_krw(),
         )
 
     def _spread_pct(self, snapshot: PriceSnapshot) -> float:

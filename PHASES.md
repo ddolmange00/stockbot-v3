@@ -124,9 +124,12 @@
   - **잔여(정직 표기)·점화 preflight 조건**: ⓐ stale 양수 equity 분모(live_equity=None+fallback)=**선재 systemic**(sizer/
     daily-loss/drawdown 동일·C8 CRITICAL alert) → 점화 preflight=live equity 소싱 확인·`--account-equity 0`. ⓑ legacy
     open-buy intent(commit_price=None, 이번 배포 前 durable state)+snapshot 실패=stop floor 잔존(watch-list로 대부분 닫힘)
-    → preflight=open_buys 전부 commit_price 보유(또는 in-flight 없는 cold boot). ⓒ **paper orchestrator gross 미집행**
-    (`_portfolio_state` default 0=inert)=shadow가 live 미러 안 함(MINOR) → **후속**=orchestrator에 gross 배선(섀도우-퍼스트
-    성과 게이트 충실도). 데이터=paper 양성경로(상승장) 실제 분포 누적 후 대표님 cap 숫자 확정.
+    → preflight=open_buys 전부 commit_price 보유(또는 in-flight 없는 cold boot). ⓒ **paper orchestrator gross 배선
+    ✅ 완료(2026-06-11, Codex /codex-safety 3R GO)**: `TradingLoop._portfolio_state`가 `_gross_exposure_krw()`(managed
+    `_positions` + go-flat 실패 `_unmanaged_inventory` naked 재고, `_gross_price` market-value fallback) 주입 → 섀도우도
+    라이브와 동일 cap 집행. Codex가 적발한 fail-open(go-flat 실패 naked 재고 누락→cap 우회, faulted fill_price=nan→
+    `NaN>cap` 침묵 무력화) 수정=`snapshot.price`(finite>0 보장) cost+qty≥1 가드. 신규 4테스트, 2883 passed. 데이터=
+    paper 양성경로(상승장) 실제 분포 누적 후 대표님 cap 숫자 확정.
 
 ### 측정 라벨만 (행동 무영향)
 - [ ] **RG-M3** 시장 regime **state 라벨** — KospiRegime(현 price/ma20/20d 숫자)을 BULL/SIDEWAYS/BEAR 3-state 라벨로
