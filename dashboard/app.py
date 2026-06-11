@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from dashboard.crypto_reader import CryptoReader
+from dashboard.observation_reader import ObservationReader
 from dashboard.scan_reader import ScanReader
 from dashboard.shadow_reader import ShadowReader
 from dashboard.state_reader import DEFAULT_EVENT_LIMIT, DashboardReader
@@ -78,6 +79,8 @@ def create_app(
     # turns 6-digit codes into Korean names (pykrx, background-cached) for display.
     name_cache = Path(candidates_dir).parent / "dashboard_cache" / "ticker_names.json"
     scan = ScanReader(candidates_dir, name_resolver=TickerNameResolver(name_cache))
+    # DASH-4b: the accumulated daily observation history (왜 그날 못 샀나) under the same state_dir.
+    observation = ObservationReader(state_dir)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
@@ -126,6 +129,11 @@ def create_app(
     def shadow_state() -> JSONResponse:
         """주식봇 섀도우/성과: 페이퍼 원장 집계 + reject_tracker forward 측정(read-only)."""
         return JSONResponse(shadow.state())
+
+    @app.get("/api/observation_history")
+    def observation_history(date: str | None = None) -> JSONResponse:
+        """관찰 이력(DASH-4): 후보별 일별 미진입 사유 누적(read-only). date 미지정=오늘 KR 거래일."""
+        return JSONResponse(observation.state(date))
 
     @app.get("/api/crypto")
     def crypto_state() -> JSONResponse:

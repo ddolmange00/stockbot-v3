@@ -52,7 +52,7 @@ from common.contracts.dashboard_state import (
 from common.utils.atomic_json import append_jsonl, write_json
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
-from common.utils.time_utils import utc_now_iso
+from common.utils.time_utils import market_trading_date, utc_now_iso
 from v3_trader.activation.activation_engine import ActivationEngine
 from v3_trader.activation.conditions import build_default_conditions
 from v3_trader.activation.defaults import DEFAULT_CORROBORATION_MAP
@@ -77,6 +77,10 @@ from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
 from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
 from v3_trader.position.risk_sizer import classify_market_cap_tier
 from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
+from v3_trader.runtime.observation_history import (
+    ObservationHistoryStore,
+    update_observation_day,
+)
 from v3_trader.watch.watcher import Watcher
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
@@ -632,12 +636,23 @@ def main(argv: list[str] | None = None) -> None:
     # the per-candidate judgment/state/blocks instead of leaving it blank (the data was log-only).
     state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
     dashboard_path = Path(state_root) / "dashboard.json"
+    # DASH-4: accumulate per-candidate '왜 진입 안 됐나' per trading day under
+    # <state_root>/observation_history/<date>.json. Disk is the accumulator (load→update→save each
+    # pass) so a restart resumes the day; multiple days build the time series the operator wants and
+    # the cohort axis RG-M1 will read once enough days accrue.
+    obs_history = ObservationHistoryStore(state_root)
 
     def _write_dashboard(report: ObserveReport) -> None:
-        state = build_observe_dashboard_state(
-            report, observe_candidates, generated_at=utc_now_iso()
-        )
+        now = utc_now_iso()
+        state = build_observe_dashboard_state(report, observe_candidates, generated_at=now)
         write_json(dashboard_path, state.to_dict())
+        # Persist the day's accumulated observation (same WatchlistView projection — one source).
+        trading_date = market_trading_date("KR")
+        day = update_observation_day(
+            obs_history.load(trading_date), state.watchlist,
+            trading_date=trading_date, now_utc=now,
+        )
+        obs_history.save(trading_date, day)
 
     run_observe_loop(
         runtime,

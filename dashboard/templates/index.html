@@ -190,6 +190,14 @@
           <div id="stEvents" style="margin-top:10px"></div>
         </div>
       </section>
+
+      <!-- 관찰 이력 — 일별 미진입 사유 누적 (DASH-4) -->
+      <section>
+        <h2>📊 관찰 이력 — 왜 그날 못 샀나 <span class="hint muted" id="obsMeta">후보별 일별 미진입 사유 누적(observe 가동 시 쌓임)</span></h2>
+        <div class="body">
+          <div id="obsHistory"></div>
+        </div>
+      </section>
     </div>
 
     <!-- ============== STOCK · 핵심 진단 (지금 정상인가 한눈에) ============== -->
@@ -1529,6 +1537,27 @@
       ], true);
     }
 
+    // 관찰 이력 — 후보별 일별 미진입 사유 누적 (DASH-4). observe 가동 시 매 패스 쌓임.
+    function paintObservationHistory(obs) {
+      if (!obs || !obs.rows || !obs.rows.length) {
+        $("obsMeta").textContent = obs && obs.trading_date ? `${obs.trading_date} — 아직 기록 없음(observe 미가동)` : "observe 가동 시 일별 미진입 사유가 쌓입니다";
+        $("obsHistory").innerHTML = '<div class="empty">관찰 이력 없음 — observe_loop 가동 시 후보별 "왜 못 샀나"가 일자별로 누적됩니다.</div>';
+        return;
+      }
+      const days = (obs.available_dates||[]).length;
+      $("obsMeta").textContent = `${obs.trading_date} · ${obs.count}종목 · 누적 ${days}일`;
+      $("obsHistory").innerHTML = table(obs.rows, [
+        { key:"symbol",label:"symbol" },
+        { key:"ever_ready",label:"준비도달",render:v=>v?'<b class="ok">✓</b>':'<span class="muted">—</span>' },
+        { key:"reason",label:"미진입 사유" },
+        { key:"last_decision",label:"최근 판단" },
+        { key:"passes",label:"관측",num:true },
+        { key:"last_price",label:"현재가",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"low_price",label:"저가",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"high_price",label:"고가",num:true,render:v=>v!=null?num(v,0):"—" },
+      ]);
+    }
+
     async function refresh() {
       // crypto (isolated: failure shouldn't blank stock)
       let crypto = null;
@@ -1551,10 +1580,10 @@
 
       // 주식봇: 안전보드 → 스캐너 품질 → 시그널 → 후보 → 페이퍼 P&L → 트레이딩 루프(휴면).
       // allSettled로 fetch — 한 엔드포인트만 실패해도 나머지 패널은 갱신(이전 2-블록 격리 복원, Codex MAJOR).
-      const stockPaths = ["/api/scan","/api/shadow","/api/status","/api/alerts","/api/positions","/api/watchlist","/api/orders","/api/events"];
+      const stockPaths = ["/api/scan","/api/shadow","/api/status","/api/alerts","/api/positions","/api/watchlist","/api/orders","/api/events","/api/observation_history"];
       const settled = await Promise.allSettled(stockPaths.map(getJSON));
       const ok = settled.map(r => r.status === "fulfilled" ? r.value : null);
-      const [scan, shadow, status, alerts, positions, watchlist, orders, events] = ok;
+      const [scan, shadow, status, alerts, positions, watchlist, orders, events, obsHistory] = ok;
       const fails = settled.filter(r => r.status === "rejected").length;
       if (scan !== null) latestScan = scan;
       if (shadow !== null) latestShadow = shadow;
@@ -1562,6 +1591,7 @@
       if (shadow !== null) paintShadow(shadow);            // 게이트 기회비용 + 시그널 lift + 페이퍼 P&L + 비용모델
       if (scan !== null) { paintSignalInventory(scan); paintCandidates(scan); }  // ⑤b 측정상태 + ④ 후보
       if (status !== null) paintStock(status, alerts, positions, watchlist, orders, events);  // 트레이딩 루프(휴면)
+      paintObservationHistory(obsHistory);  // 관찰 이력 — 왜 그날 못 샀나 (DASH-4)
       const stt = (scan && scan.status) || {}, f = stt.freshness;
       if (scan === null) {
         $("stockPill").className = "pill bad"; $("stockPill").textContent = "stock fetch err";

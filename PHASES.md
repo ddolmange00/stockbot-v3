@@ -95,9 +95,15 @@
   producer-side 변경이라 별도 슬라이스(원칙 D: 소스 없이 날조 금지).
 - [ ] **DASH-3** 예상 라인 dry-run 산출: sizer/decider를 주문 없이 돌려 **예상 손절/익절(sl/tp1/rr)** 채움.
   1·2·3차 진입라인은 분할진입(W-시리즈) 측정 통과 전이라 **'미산출' 정직 빈칸 유지**(대표님 결정).
-- [ ] **DASH-4** '못 산 이유' 일별 영속 → 데이터 축적: 매일 후보별 미진입 사유를 누적(시계열) → "왜 안 됐나"가
-  데이터로 쌓임(reject_tracker/measurement 연결). 대표님 "데이터가 쌓이고 장중 작동 파악" 요구 충족.
-- ⓘ **order_loop도 동형 배선 후보**(양성경로 점화 시 positions/mtm 포함 richer) — observe 빌더 재사용. DASH-2 후.
+- [x] **DASH-4** '못 산 이유' 일별 영속 → 데이터 축적 ✅ **완료(2026-06-11)**: **4a 영속**=`observation_history.py`
+  (ObservationRecord + `update_observation_day` 순수 누적[passes·reason_counts·ever_ready latch·price range] +
+  ObservationHistoryStore 일별 atomic JSON, WatchlistView 입력 재사용=단일소스). observe sink가 매 패스
+  `<state>/observation_history/<date>.json` load→update→save(disk=accumulator·restart 재개·market_trading_date
+  KR 키). **4b view**=`dashboard/observation_reader.py`(tolerant·미진입 사유 요약[ever_ready→"준비도달(관찰모드)"
+  /최빈 blocking reason]·not-ready 우선정렬) + `/api/observation_history?date=` + 템플릿 '📊 관찰 이력—왜 그날 못
+  샀나' 패널(준비도달·사유·최근판단·관측수·현재가/저가/고가·누적일수). 라이브 검증(임시 state·9124). **RG-M1이
+  기다리는 데이터 누적 substrate 가동 시작**. 10 테스트. **2895 passed**.
+- ⓘ **order_loop도 동형 배선 후보**(양성경로 점화 시 positions/mtm 포함 richer) — observe 빌더 재사용. 양성경로 점화 후.
 
 ## 🌐 Regime 안정수익(상승·하락·횡보) 보강 로드맵 (2026-06-11 조사·Codex 2-관점 토론 수렴)
 

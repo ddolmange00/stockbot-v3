@@ -280,11 +280,15 @@ state·score·판단(READY_ENTER/WATCH/OBSERVING/BLOCKED)·spread·못 산 이�
 unblank). 읽기전용·주문0·order-path 무관·8 테스트(`7ba6dad`). **DASH-2 완료**: WatchlistView에 현재가
 (current_price)·지지(key_levels.support)·목표진입가(limit) + 템플릿 stWatch 컬럼(현재가/지지/목표진입/미충족) +
 라벨 정정. 라이브 검증(임시 state port 9123): 005930 현재가55,700/지지55,000/목표55,000(WATCH:pullback). +2 테스트·
-**2885 passed**. sl/tp/rr=정직 빈칸(DASH-3). **잔여**: DASH-2b(포착시점가/거래량=스캐너 producer 스탬프 필요·
-candidate_schema 필드)·DASH-3(예상 손절익절 dry-run 사이징)·DASH-4(못-산-이유 일별 영속=**RG-M1이 기다리는
-데이터 누적 substrate**)·order_loop 동형배선(양성경로 점화 시). 동시 세션(paper orchestrator gross ⓒ)은 `898dc1e`
-마무리 커밋·워크트리 클린. **우선순위 판단**: RG-M1 consumer(데이터 누적 게이트)·양성경로 점화(상승장+attended
-게이트) 둘 다 지금 자율불가 → 게이트 없는 DASH 계속(DASH-4가 RG-M1 데이터 누적 준비). 대표님 결정=단계적·있는것만.
+**2885 passed**. **DASH-4 완료(못-산-이유 일별 영속=데이터 축적)**: 4a `observation_history.py`(update_observation_day
+순수 누적[passes·reason_counts·ever_ready latch·price range]+ObservationHistoryStore 일별 atomic, WatchlistView
+재사용)+observe sink가 매 패스 observation_history/<date>.json load→update→save. 4b `dashboard/observation_reader.py`
+(tolerant·미진입 사유 요약·not-ready 우선정렬)+`/api/observation_history`+템플릿 '📊 관찰이력—왜 그날 못 샀나' 패널.
+라이브 검증(임시 state 9124): 005930 kospi_trend_ok 4관측 55,000~55,800·000660 준비도달·247540 symbol_blocked. **RG-M1
+데이터 누적 substrate 가동 시작**. 10 테스트·**2895 passed**. **잔여 DASH**: DASH-2b(포착가/거래량=스캐너 producer
+스탬프)·DASH-3(예상 손절익절 dry-run=observe에 KisIndicatorFeed ATR 선행)·order_loop 동형배선(양성경로 점화 시).
+**우선순위 판단(유지)**: RG-M1 consumer(데이터 누적 게이트)·양성경로 점화(상승장+attended) 둘 다 지금 자율불가 →
+DASH-4가 RG-M1 데이터 누적 준비·관찰 가시성 충족. 다음 actionable=DASH-2b/DASH-3 또는 운영(observe launchd 일별누적).
 
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
