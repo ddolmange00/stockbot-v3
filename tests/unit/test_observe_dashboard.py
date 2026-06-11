@@ -1,0 +1,155 @@
+"""Phase 1 — observe pass → dashboard projection (build_observe_dashboard_state).
+
+The observe loop produces per-candidate judgment (activation/watcher/gate) but only LOGGED it,
+leaving the dashboard's '트레이딩 루프 실시간' panel blank. This bridge maps a pass onto the existing
+DashboardState contract so the live panel shows decision/state/unmet/blocks per candidate.
+"""
+from __future__ import annotations
+
+from common.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from common.contracts.dashboard_state import DASHBOARD_STATE_SCHEMA, DashboardState
+from v3_trader.execution.entry_gate import GateDecision
+from v3_trader.execution.position_ownership import classify_holdings
+from v3_trader.feed.models import PriceSnapshot
+from v3_trader.runtime.observe_loop import (
+    EntryEvalRow,
+    ObserveReport,
+    build_observe_dashboard_state,
+)
+
+_TS = "2026-06-11T06:00:00+00:00"
+
+
+def _cand(symbol: str, *, context_score: float = 80.0) -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=context_score, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+    )
+
+
+def _eval(
+    symbol: str, *, state: str = "activated", activated: bool = True,
+    unmet: tuple[str, ...] = (), trigger_intent: str = "immediate",
+    gate_allowed: bool = True, would_trigger: bool = False,
+) -> EntryEvalRow:
+    return EntryEvalRow(
+        symbol=symbol, activation_state=state, activated=activated, unmet=unmet,
+        trigger_intent=trigger_intent, limit_price=None, gate_allowed=gate_allowed,
+        would_trigger=would_trigger,
+    )
+
+
+def _snap(symbol: str, *, price: float = 72600.0, bid: float | None = None,
+          ask: float | None = None) -> PriceSnapshot:
+    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price, bid=bid, ask=ask)
+
+
+def _report(*, entry_evals, gate_decisions, snapshots, auth_ok: bool = True) -> ObserveReport:
+    return ObserveReport(
+        run_id="paper-obs-1", auth_ok=auth_ok, holdings=(),
+        ownership=classify_holdings((), ()), reconcile_findings=(),
+        blocked_symbols=frozenset(), snapshots=snapshots,
+        gate_decisions=gate_decisions, entry_evals=entry_evals,
+    )
+
+
+def test_loop_running_true_unblanks_panel():
+    # The template blanks the panel unless system.loop_running — an observe pass IS running.
+    report = _report(entry_evals={}, gate_decisions={}, snapshots={})
+    state = build_observe_dashboard_state(report, (), generated_at=_TS)
+    assert state.system.loop_running is True
+    assert state.system.broker_connection == "connected"
+    assert state.positions == ()  # observe is read-only — no managed positions
+
+
+def test_decision_ready_enter_when_would_trigger():
+    report = _report(
+        entry_evals={"A": _eval("A", would_trigger=True)},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS)
+    row = state.watchlist[0]
+    assert row.symbol == "A"
+    assert row.decision == "READY_ENTER"
+    assert row.score == 80.0
+    assert row.sl is None and row.tp1 is None and row.rr is None  # honest blanks (Phase 3)
+
+
+def test_decision_watch_when_activated_not_triggering():
+    report = _report(
+        entry_evals={"A": _eval("A", activated=True, would_trigger=False, trigger_intent="watch_trigger")},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS)
+    assert state.watchlist[0].decision == "WATCH:watch_trigger"
+
+
+def test_decision_observing_when_not_activated_surfaces_unmet():
+    report = _report(
+        entry_evals={"A": _eval("A", state="context_only", activated=False, unmet=("rvol_confirm", "kospi_trend_ok"))},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS)
+    row = state.watchlist[0]
+    assert row.decision == "OBSERVING"
+    assert row.missing_confirmations == ("rvol_confirm", "kospi_trend_ok")  # 왜 진입 안 되는지
+
+
+def test_decision_blocked_carries_gate_reasons():
+    report = _report(
+        entry_evals={"A": _eval("A", gate_allowed=False)},
+        gate_decisions={"A": GateDecision(allowed=False, reasons=("symbol_blocked",))},
+        snapshots={"A": _snap("A")},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS)
+    row = state.watchlist[0]
+    assert row.decision == "BLOCKED"
+    assert row.hard_blocks == ("symbol_blocked",)
+
+
+def test_kill_switch_derived_from_gate_reasons():
+    report = _report(
+        entry_evals={"A": _eval("A", gate_allowed=False)},
+        gate_decisions={"A": GateDecision(allowed=False, reasons=("kill_switch_active",))},
+        snapshots={"A": _snap("A")},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS)
+    assert state.system.kill_switch_active is True
+
+
+def test_spread_computed_from_book_else_none():
+    report = _report(
+        entry_evals={"A": _eval("A"), "B": _eval("B")},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=()),
+                        "B": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A", price=1000.0, bid=999.0, ask=1001.0), "B": _snap("B")},  # B: no book
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"), _cand("B")), generated_at=_TS)
+    rows = {r.symbol: r for r in state.watchlist}
+    assert rows["A"].spread_pct is not None and rows["A"].spread_pct > 0
+    assert rows["B"].spread_pct is None  # no bid/ask -> no fabricated spread
+
+
+def test_roundtrips_through_dashboard_contract():
+    # The dashboard reads the written JSON via DashboardState.parse — must survive the round trip.
+    report = _report(
+        entry_evals={"A": _eval("A", would_trigger=True)},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS)
+    parsed = DashboardState.parse(state.to_dict())
+    assert parsed.schema_version == DASHBOARD_STATE_SCHEMA
+    assert parsed.system.loop_running is True
+    assert parsed.watchlist[0].symbol == "A" and parsed.watchlist[0].decision == "READY_ENTER"

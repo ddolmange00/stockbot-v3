@@ -73,6 +73,26 @@
 
 ---
 
+## 📡 대시보드 관찰 가시성 — 트레이딩 루프 실시간 패널 채우기 (2026-06-11, 대표님 지시)
+
+> **배경**: 대시보드 '트레이딩 루프 실시간'이 계속 빈칸. 근본=observe_loop이 후보별 판단(activation/
+> watcher/gate)을 만들지만 `log.info`로만 내보내고, 대시보드가 읽는 `shared/state/dashboard.json`은
+> 오직 (휴면) paper orchestrator만 씀 → 라이브 관찰을 돌려도 패널에 안 닿음. 대표님 결정=**단계적**·
+> **있는 것만 표시(빈칸 정직, 날조 금지=원칙 D)**.
+
+- [x] **DASH-1** observe→dashboard 다리 잇기 ✅ **완료(2026-06-11)**: `build_observe_dashboard_state`
+  (observe_loop.py, ObserveReport→DashboardState 계약 투영) + `run_observe_loop(dashboard_sink=)` 주입 +
+  main()이 매 패스 루트 `shared/state/dashboard.json` 영속. 패널이 후보별 **state·score·판단(READY_ENTER/
+  WATCH:/OBSERVING/BLOCKED)·spread·못 산 이유(unmet/gate reasons)**로 살아남(`loop_running=True`로 템플릿
+  unblank). sl/tp/rr=정직 빈칸(dry-run 사이징 전). 읽기전용·주문0·order-path 무관. 8 테스트.
+- [ ] **DASH-2** 필드 확장: `WatchlistView`에 **현재가·예상 지지라인·포착시점 가격/거래량** 추가 →
+  observe가 snapshot/candidate.key_levels/provenance에서 채움. 템플릿 stWatch 컬럼 + '못 산 이유'(unmet) 컬럼 추가.
+- [ ] **DASH-3** 예상 라인 dry-run 산출: sizer/decider를 주문 없이 돌려 **예상 손절/익절(sl/tp1/rr)** 채움.
+  1·2·3차 진입라인은 분할진입(W-시리즈) 측정 통과 전이라 **'미산출' 정직 빈칸 유지**(대표님 결정).
+- [ ] **DASH-4** '못 산 이유' 일별 영속 → 데이터 축적: 매일 후보별 미진입 사유를 누적(시계열) → "왜 안 됐나"가
+  데이터로 쌓임(reject_tracker/measurement 연결). 대표님 "데이터가 쌓이고 장중 작동 파악" 요구 충족.
+- ⓘ **order_loop도 동형 배선 후보**(양성경로 점화 시 positions/mtm 포함 richer) — observe 빌더 재사용. DASH-2 후.
+
 ## 🌐 Regime 안정수익(상승·하락·횡보) 보강 로드맵 (2026-06-11 조사·Codex 2-관점 토론 수렴)
 
 > **배경**: 라이브 음성경로 검증서 `kospi_trend_ok`가 universal hard gate(conditions.py `price>ma20 ∧ ret>1%`)라

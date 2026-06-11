@@ -34,6 +34,7 @@ authenticate or cannot trust the balance must surface loudly, not press on.
 from __future__ import annotations
 
 import argparse
+import math
 import secrets
 import sys
 import time
@@ -42,7 +43,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from common.contracts.candidate_schema import CandidateItem
-from common.utils.atomic_json import append_jsonl
+from common.contracts.dashboard_state import (
+    DASHBOARD_STATE_SCHEMA,
+    DashboardState,
+    SystemStatus,
+    WatchlistView,
+)
+from common.utils.atomic_json import append_jsonl, write_json
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import utc_now_iso
@@ -321,6 +328,95 @@ def _dry_run_entry(
     )
 
 
+def _observe_spread_pct(snap: PriceSnapshot | None) -> float | None:
+    """(ask - bid) / mid * 100 from a snapshot, or None when the book is absent/crossed."""
+    if snap is None:
+        return None
+    bid, ask = snap.bid, snap.ask
+    if bid is None or ask is None or not math.isfinite(bid) or not math.isfinite(ask):
+        return None
+    if ask < bid:
+        return None  # crossed book = bad data, don't fabricate a spread
+    mid = (bid + ask) / 2.0
+    return (ask - bid) / mid * 100.0 if mid > 0 else None
+
+
+def _observe_decision(ev: EntryEvalRow, gate_allowed: bool) -> str:
+    """A human-readable judgment for one candidate this pass (read-only — NEVER an order).
+
+    BLOCKED       — a hard gate (kill / blocked / external) refuses entry.
+    READY_ENTER   — every precursor aligned (activated ∧ fillable trigger ∧ gate open); the
+                    order loop WOULD submit here. Observe does not.
+    WATCH:<intent>— activated and the watcher is tracking a trigger/pullback level (목표진입가 관찰).
+    OBSERVING     — not yet activated (precursors unmet); pure observation.
+    """
+    if not gate_allowed:
+        return "BLOCKED"
+    if ev.would_trigger:
+        return "READY_ENTER"
+    if ev.activated:
+        return f"WATCH:{ev.trigger_intent}"
+    return "OBSERVING"
+
+
+def build_observe_dashboard_state(
+    report: ObserveReport,
+    candidates: Sequence[CandidateItem],
+    *,
+    generated_at: str,
+) -> DashboardState:
+    """Project ONE read-only observe pass into the dashboard's DashboardState contract.
+
+    Bridges the gap that left the dashboard's '트레이딩 루프 실시간' panel blank: observe_once
+    already produces the per-candidate judgment (activation/watcher/gate), but it was only LOGGED.
+    This maps it onto the existing WatchlistView so the live panel shows, per candidate: the
+    activation state, a decision (READY_ENTER / WATCH / OBSERVING / BLOCKED), the unmet
+    confirmations (왜 진입 안 되는지), and any hard gate blocks. No orders, no positions (observe is
+    read-only — positions are the order loop's domain), and sl/tp/rr stay None until the dry-run
+    sizing slice (Phase 3); they are surfaced as honest blanks, never fabricated (principle D).
+    """
+    by_symbol = {c.symbol: c for c in candidates}
+    watchlist: list[WatchlistView] = []
+    for symbol, ev in report.entry_evals.items():
+        gate = report.gate_decisions.get(symbol)
+        gate_allowed = gate.allowed if gate is not None else True
+        cand = by_symbol.get(symbol)
+        watchlist.append(
+            WatchlistView(
+                symbol=symbol,
+                state=ev.activation_state,
+                score=cand.context_score if cand is not None else 0.0,
+                decision=_observe_decision(ev, gate_allowed),
+                missing_confirmations=ev.unmet,
+                hard_blocks=gate.reasons if (gate is not None and not gate.allowed) else (),
+                sl=None, tp1=None, rr=None,  # dry-run sizing not run yet (Phase 3) — honest blanks
+                spread_pct=_observe_spread_pct(report.snapshots.get(symbol)),
+                data_age_sec=None,
+            )
+        )
+    # Kill state is not stored on the report; derive it from the gate reasons (when the kill switch
+    # is on, every entry gate carries 'kill_switch_active'), so the status bar reflects it honestly.
+    kill_active = any(
+        "kill_switch_active" in d.reasons for d in report.gate_decisions.values()
+    )
+    system = SystemStatus(
+        loop_running=True,  # an observe pass IS running — unblanks the panel (template gate)
+        kill_switch_active=kill_active,
+        kill_switch_reason=None,
+        data_quality="ok" if report.auth_ok else "unknown",
+        broker_connection="connected" if report.auth_ok else "disconnected",
+        daily_pnl_krw=0.0,  # observe has no realized/MTM P&L (no positions)
+        updated_at_utc=generated_at,
+    )
+    return DashboardState(
+        schema_version=DASHBOARD_STATE_SCHEMA,
+        generated_at_utc=generated_at,
+        system=system,
+        positions=(),  # read-only observe: no managed positions (order loop's domain)
+        watchlist=tuple(watchlist),
+    )
+
+
 def run_observe_loop(
     runtime: LiveRuntime,
     obs: ObserveRuntime,
@@ -332,25 +428,31 @@ def run_observe_loop(
     max_passes: int | None = None,
     interval_sec: float = 5.0,
     sleep_fn: Callable[[float], None] = time.sleep,
+    dashboard_sink: Callable[[ObserveReport], None] | None = None,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
     The kill-switch / blocked / bot-owned inputs are CALLABLES re-read each pass so a kill
     switch flipped mid-run is observed on the next pass. Submits no orders on any pass.
+    ``dashboard_sink`` (when set) receives each pass's report — main() wires it to project the
+    pass into the dashboard's DashboardState and atomically write shared/state/dashboard.json so
+    the live '트레이딩 루프 실시간' panel reflects the observation (injected so the loop stays I/O-free
+    and testable).
     """
     reports: list[ObserveReport] = []
     n = 0
     while max_passes is None or n < max_passes:
-        reports.append(
-            observe_once(
-                runtime,
-                obs,
-                candidates=candidates,
-                kill_switch_active=kill_switch_active(),
-                protective_blocked=protective_blocked(),
-                bot_owned_symbols=bot_owned_symbols(),
-            )
+        report = observe_once(
+            runtime,
+            obs,
+            candidates=candidates,
+            kill_switch_active=kill_switch_active(),
+            protective_blocked=protective_blocked(),
+            bot_owned_symbols=bot_owned_symbols(),
         )
+        reports.append(report)
+        if dashboard_sink is not None:
+            dashboard_sink(report)
         n += 1
         if max_passes is not None and n >= max_passes:
             break
@@ -508,12 +610,27 @@ def main(argv: list[str] | None = None) -> None:
         enable_kospi_regime=True,  # observe is order-free -> safe to evaluate kospi_trend_ok live
     )
 
+    observe_candidates = _load_candidates(settings)
+    # Bridge the observation to the dashboard: project each pass into DashboardState and write the
+    # ROOT shared/state/dashboard.json (NOT the mode partition — the dashboard reads the root, same
+    # as the orchestrator's write_dashboard). This lights up the live '트레이딩 루프 실시간' panel with
+    # the per-candidate judgment/state/blocks instead of leaving it blank (the data was log-only).
+    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    dashboard_path = Path(state_root) / "dashboard.json"
+
+    def _write_dashboard(report: ObserveReport) -> None:
+        state = build_observe_dashboard_state(
+            report, observe_candidates, generated_at=utc_now_iso()
+        )
+        write_json(dashboard_path, state.to_dict())
+
     run_observe_loop(
         runtime,
         obs,
-        candidates=_load_candidates(settings),
+        candidates=observe_candidates,
         max_passes=args.max_passes,
         interval_sec=args.interval,
+        dashboard_sink=_write_dashboard,
     )
 
 
