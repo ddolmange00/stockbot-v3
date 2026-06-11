@@ -1521,9 +1521,11 @@
       $("stWatch").innerHTML = table(watchlist, [
         { key:"symbol",label:"symbol" },{ key:"state",label:"state" },
         { key:"score",label:"score",num:true,render:v=>num(v,1) },{ key:"decision",label:"판단" },
+        { key:"capture_price",label:"포착가",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"current_price",label:"현재가",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"support",label:"지지",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"target_price",label:"목표진입",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"capture_volume",label:"포착거래량",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"missing_confirmations",label:"미충족",render:v=>(v&&v.length)?esc(v.join(",")):"—" },
         { key:"hard_blocks",label:"blocks",render:v=>(v&&v.length)?esc(v.join(",")):"—" },
       ]);

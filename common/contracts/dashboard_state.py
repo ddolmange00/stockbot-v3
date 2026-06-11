@@ -38,6 +38,16 @@ def _finite_or_none(value: Any) -> float | None:
     return fv if math.isfinite(fv) else None
 
 
+def _int_or_none(value: Any) -> int | None:
+    """Coerce to an int or None. Used for optional integer display fields (e.g. capture_volume)."""
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _str_tuple(value: Any) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -161,6 +171,11 @@ class WatchlistView:
     current_price: float | None = None
     support: float | None = None
     target_price: float | None = None
+    # DASH-2b: the price/volume captured when the scanner flagged the candidate (포착시점). Lets the
+    # panel show "flagged at X, now at Y". Optional (default None) — honest blank when the candidate
+    # file predates the field or the producer couldn't stamp it.
+    capture_price: float | None = None
+    capture_volume: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -178,6 +193,8 @@ class WatchlistView:
             "current_price": self.current_price,
             "support": self.support,
             "target_price": self.target_price,
+            "capture_price": self.capture_price,
+            "capture_volume": self.capture_volume,
         }
 
     @classmethod
@@ -197,6 +214,8 @@ class WatchlistView:
             current_price=_finite_or_none(d.get("current_price")),
             support=_finite_or_none(d.get("support")),
             target_price=_finite_or_none(d.get("target_price")),
+            capture_price=_finite_or_none(d.get("capture_price")),
+            capture_volume=_int_or_none(d.get("capture_volume")),
         )
 
 

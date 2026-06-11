@@ -460,6 +460,51 @@ class TestMarketCapKrw:
             parse_candidate_file(raw)
 
 
+# ---------------------------------------------------------------------------
+# capture_price / capture_volume (DASH-2b: scan-time price/volume, observability)
+# ---------------------------------------------------------------------------
+
+class TestCaptureFields:
+    def test_absent_parses_to_none(self):
+        cf = parse_candidate_file(_sample())  # older files have no capture fields
+        assert cf.candidates[0].capture_price is None
+        assert cf.candidates[0].capture_volume is None
+
+    def test_roundtrip(self):
+        raw = _sample()
+        raw["candidates"][0]["capture_price"] = 55700.0
+        raw["candidates"][0]["capture_volume"] = 1234567
+        cf = parse_candidate_file(raw)
+        assert cf.candidates[0].capture_price == 55700.0
+        assert cf.candidates[0].capture_volume == 1234567
+        out = cf.to_dict()
+        assert out["candidates"][0]["capture_price"] == 55700.0
+        assert out["candidates"][0]["capture_volume"] == 1234567
+        reparsed = parse_candidate_file(out).candidates[0]
+        assert reparsed.capture_price == 55700.0 and reparsed.capture_volume == 1234567
+
+    def test_none_omitted_from_serialization(self):
+        out = parse_candidate_file(_sample()).to_dict()["candidates"][0]
+        assert "capture_price" not in out and "capture_volume" not in out
+
+    def test_zero_volume_allowed(self):
+        raw = _sample()
+        raw["candidates"][0]["capture_volume"] = 0  # a halted/illiquid name can have 0 volume
+        assert parse_candidate_file(raw).candidates[0].capture_volume == 0
+
+    def test_nonpositive_price_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["capture_price"] = 0
+        with pytest.raises(CandidateSchemaError, match="capture_price"):
+            parse_candidate_file(raw)
+
+    def test_non_integer_volume_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["capture_volume"] = 1234.5
+        with pytest.raises(CandidateSchemaError, match="capture_volume"):
+            parse_candidate_file(raw)
+
+
 class TestIdentityKeyCanonicalization:
     def test_padded_symbol_rejected(self):
         # symbol은 identity 키(보유/중복/만료 비교 전부 문자열 동등) — ' NVDA' silent 불일치 차단

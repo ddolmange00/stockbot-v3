@@ -285,10 +285,15 @@ unblank). 읽기전용·주문0·order-path 무관·8 테스트(`7ba6dad`). **DA
 재사용)+observe sink가 매 패스 observation_history/<date>.json load→update→save. 4b `dashboard/observation_reader.py`
 (tolerant·미진입 사유 요약·not-ready 우선정렬)+`/api/observation_history`+템플릿 '📊 관찰이력—왜 그날 못 샀나' 패널.
 라이브 검증(임시 state 9124): 005930 kospi_trend_ok 4관측 55,000~55,800·000660 준비도달·247540 symbol_blocked. **RG-M1
-데이터 누적 substrate 가동 시작**. 10 테스트·**2895 passed**. **잔여 DASH**: DASH-2b(포착가/거래량=스캐너 producer
-스탬프)·DASH-3(예상 손절익절 dry-run=observe에 KisIndicatorFeed ATR 선행)·order_loop 동형배선(양성경로 점화 시).
-**우선순위 판단(유지)**: RG-M1 consumer(데이터 누적 게이트)·양성경로 점화(상승장+attended) 둘 다 지금 자율불가 →
-DASH-4가 RG-M1 데이터 누적 준비·관찰 가시성 충족. 다음 actionable=DASH-2b/DASH-3 또는 운영(observe launchd 일별누적).
+데이터 누적 substrate 가동 시작**. 10 테스트·**2895 passed**. **DASH-2b 완료(포착시점 가격/거래량)**: CandidateItem
+`capture_price`/`capture_volume`(optional·사실값·trade-inert) + 스캐너 candidate_writer가 bar.close/volume 스탬프 +
+WatchlistView/observe 빌더/템플릿 stWatch 컬럼(포착가·포착거래량). 하위호환·+7 테스트·**2902 passed**(다음 스캔부터
+스탬프 시작). **잔여 DASH**: DASH-3(예상 손절익절)=**ATR 사이징 선행 필요**(observe에 KisIndicatorFeed 배선+dry-run
+sizer — bot 자체가 ATR 없이 못 사이징=라이브 진입 structural-0과 동일 의존, "dashboard 마무리"보다 Stage-1 인프라).
+"있는것만 표시"라 honest blank 유지 권장(매 패스 ATR fetch 비용도 큼). order_loop 동형배선=양성경로 점화 시.
+**우선순위 판단(유지)**: RG-M1 consumer·양성경로 점화 둘 다 게이트(자율불가). 대시보드는 honestly-computable 전부
+마무리(현재가·포착가/거래량·지지·목표진입·판단·못-산-이유·관찰이력) — DASH-3만 ATR 인프라 대기. 다음=observe launchd
+(데이터 자동누적 시작)·또는 ATR 피드(DASH-3+라이브 진입 동시 해금, Stage-1).
 
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.

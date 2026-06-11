@@ -155,6 +155,11 @@ class CandidateItem:
     # 트레이더 order_tick이 per-tick 만료 후보를 진입서 제외하는 데 쓴다(부팅 스냅샷 고정 → 만료
     # 스캔으로 진입하던 갭 차단). 파일 JSON엔 per-item 없음(루트 expires_at가 SSOT) → to_dict 미포함.
     expires_at: str | None = None
+    # 포착시점 가격/거래량(DASH-2b 관찰 가시성) — 스캐너가 스캔 순간 bar의 close/volume을 그대로 스탬프
+    # (사실값·관찰 메타데이터, 매매 지시 아님 → 계약 위반 아님). 대시보드가 "포착 때 얼마였고 지금 얼마"를
+    # 보여주는 데 쓴다. Optional: 부재 → None(구파일/미제공 하위호환). 트레이더 로직은 사용 안 함(trade-inert).
+    capture_price: float | None = None
+    capture_volume: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -177,6 +182,10 @@ class CandidateItem:
             }
         if self.market_cap_krw is not None:  # omitted when absent (older-file byte stability)
             out["market_cap_krw"] = self.market_cap_krw
+        if self.capture_price is not None:  # DASH-2b: omitted when absent (older-file byte stability)
+            out["capture_price"] = self.capture_price
+        if self.capture_volume is not None:
+            out["capture_volume"] = self.capture_volume
         return out
 
 
@@ -461,6 +470,30 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
             )
         market_cap_krw = mc_val
 
+    # 포착시점 가격/거래량(optional, DASH-2b): 부재 → None(하위호환). 존재하면 유한 양수 강제(관찰
+    # 메타데이터지만 무효값 silent None 강등 금지, 원칙 A). 거래량은 정수.
+    capture_price: float | None = None
+    cp_raw = raw.get("capture_price")
+    if cp_raw is not None:
+        if not isinstance(cp_raw, (int, float)) or isinstance(cp_raw, bool):
+            raise CandidateSchemaError(f"candidates[{idx}].capture_price must be number")
+        cp_val = float(cp_raw)
+        if not math.isfinite(cp_val) or cp_val <= 0:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].capture_price must be positive finite, got {cp_raw!r}"
+            )
+        capture_price = cp_val
+    capture_volume: int | None = None
+    cv_raw = raw.get("capture_volume")
+    if cv_raw is not None:
+        if not isinstance(cv_raw, int) or isinstance(cv_raw, bool):
+            raise CandidateSchemaError(f"candidates[{idx}].capture_volume must be an integer")
+        if cv_raw < 0:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].capture_volume must be >= 0, got {cv_raw!r}"
+            )
+        capture_volume = cv_raw
+
     return CandidateItem(
         symbol=symbol,
         rank=rank,
@@ -476,6 +509,8 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         engine_votes=engine_votes,
         playbook_levels=playbook_levels,
         market_cap_krw=market_cap_krw,
+        capture_price=capture_price,
+        capture_volume=capture_volume,
     )
 
 

@@ -290,3 +290,11 @@ class TestMarketCapStamping:
         raw = json.loads(path.read_text())
         assert "market_cap_krw" not in raw["candidates"][0]
         assert parse_candidate_file(raw).candidates[0].market_cap_krw is None
+
+    def test_bar_capture_price_volume_stamped_on_item(self, tmp_path):
+        # DASH-2b: 스캔 순간 bar의 close/volume이 후보에 포착 사실값으로 스탬프된다.
+        ranked = _make_ranked("005930", 1)  # _make_bar default close=75500, volume=2_000_000
+        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        assert item.capture_price == 75500.0
+        assert item.capture_volume == 2_000_000

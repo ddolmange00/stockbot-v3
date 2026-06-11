@@ -411,6 +411,8 @@ def build_observe_dashboard_state(
                 current_price=current_price,
                 support=support,
                 target_price=ev.limit_price,  # pullback fill target (None for breakout/immediate)
+                capture_price=cand.capture_price if cand is not None else None,
+                capture_volume=cand.capture_volume if cand is not None else None,
             )
         )
     # Kill state is not stored on the report; derive it from the gate reasons (when the kill switch

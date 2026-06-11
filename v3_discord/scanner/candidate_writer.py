@@ -215,4 +215,13 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
             and math.isfinite(bar.market_cap_krw) and bar.market_cap_krw > 0
             else None
         ),
+        # 포착시점 가격/거래량 스탬프(DASH-2b): 스캔 순간 bar의 close/volume(사실값·관찰 메타·trade-inert).
+        # 무효(0/NaN/음수)는 None으로 정직 강등(스키마가 양수 유한/≥0 정수만 허용, 날조 금지).
+        capture_price=(
+            float(bar.close)
+            if math.isfinite(bar.close) and bar.close > 0 else None
+        ),
+        capture_volume=(
+            int(bar.volume) if isinstance(bar.volume, int) and bar.volume >= 0 else None
+        ),
     )

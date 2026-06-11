@@ -24,7 +24,10 @@ from v3_trader.runtime.observe_loop import (
 _TS = "2026-06-11T06:00:00+00:00"
 
 
-def _cand(symbol: str, *, context_score: float = 80.0) -> CandidateItem:
+def _cand(
+    symbol: str, *, context_score: float = 80.0,
+    capture_price: float | None = None, capture_volume: int | None = None,
+) -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=context_score, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
@@ -32,6 +35,7 @@ def _cand(symbol: str, *, context_score: float = 80.0) -> CandidateItem:
         allowed_playbooks=("INTRADAY_ORB",),
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
         activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        capture_price=capture_price, capture_volume=capture_volume,
     )
 
 
@@ -159,6 +163,22 @@ def test_dash2_observation_context_current_support_target():
     assert rows["A"].support == 70000.0          # from candidate.key_levels.support
     assert rows["A"].target_price == 69500.0     # pullback fill target
     assert rows["B"].target_price is None        # breakout/immediate -> honest blank
+
+
+def test_dash2b_capture_price_volume_surfaced():
+    # DASH-2b: the scan-time price/volume stamped on the candidate flows to the panel ('포착 때 얼마').
+    report = _report(
+        entry_evals={"A": _eval("A")},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A", price=72600.0)},
+    )
+    state = build_observe_dashboard_state(
+        report, (_cand("A", capture_price=70000.0, capture_volume=1500000),), generated_at=_TS,
+    )
+    row = state.watchlist[0]
+    assert row.capture_price == 70000.0
+    assert row.capture_volume == 1500000
+    assert row.current_price == 72600.0  # vs captured 70000 -> moved up since flagged
 
 
 def test_dash2_current_price_blank_when_unpriced():
