@@ -294,7 +294,10 @@ PHASES `🌐 Regime 안정수익` 섹션 신설(RG-M1~M3·G1~G5·X1, `d757dd1`).
 engine_votes 아님=비평가 권고 준수). Codex 검수 CRITICAL/MAJOR 0(measure-first 정합·look-ahead 없음·하위호환·
 dangling 허용=git_sha 동류), 가드 5건·**2844 passed**. **잔여**: RG-M1 consumer(tag_verdict regime stratify —
 ⚠️Codex 잔여위험: provenance.market_regime만 읽고 verdict 시점 재계산 금지=시점 혼입 차단, 데이터 누적 후 M1
-동형)·RG-M2 gross exposure hard cap(report→대표님 승인 숫자→hard-block). **order_loop 음성경로 점화**=6/9 동일
+동형)·RG-M2 gross exposure hard cap(**구현 청사진 PHASES 확정**=A3 drawdown breaker 동형 2단계[단계A
+_compute_gross_exposure 관측·단계B RiskEngine _chk_gross_exposure hard-block]. ⚠️발견=OpenBuyIntent에 order
+price 없음[order_id/symbol/qty/stop_loss만]→working BUY notional=snapshot 근사/stop_loss 보수 fallback 설계 필요.
+order-path=Codex /codex-safety 비타협→깨끗한 세션 구현 권장). **order_loop 음성경로 점화**=6/9 동일
 조건 PASS + 변경분(C1a/C3/A3/A4)이 양성경로 로직이라 음성경로(진입0)서 안 탐 → 지금 재점화 가치 낮음(Codex
 safety CRITICAL 0 확인)→양성경로(상승장 진입→체결→C3 합성스톱→build)와 함께로 보류.
 
