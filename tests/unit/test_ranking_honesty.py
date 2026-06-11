@@ -161,6 +161,23 @@ def test_key_levels_merge_is_conservative_and_order_independent():
     assert r1.key_levels == r2.key_levels
 
 
+def test_pocket_pivot_vote_only_candidate_stays_context_only():
+    """pocket-only(vote-only) 후보: ranker가 allowed_playbooks 비우고 playbook_levels 없음 →
+    트레이더 watcher가 _WATCH_NONE(CONTEXT_ONLY, dangling 진입 계약 제거). 단 POCKET_PIVOT_DETECTED
+    vote는 engine_votes로 보존(measure-then-weight: 진입 미배선이어도 forward edge 측정 태그 유지).
+    2026-06-11 라이브 음성경로 검증서 적발한 SWING_TREND_FOLLOW↔watcher 불일치 수정의 회귀 가드."""
+    pocket = SpecialistVote(
+        engine_name="pocket_pivot_engine", family_scores={},
+        votes=["POCKET_PIVOT_DETECTED"], key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+    [r] = rank([_scored("X", 70.0, [pocket])])
+    assert r.allowed_playbooks == []                    # 진입 playbook 없음 → CONTEXT_ONLY
+    assert "POCKET_PIVOT_DETECTED" in r.engine_votes    # 측정 태그 보존
+    assert "SWING_TREND_FOLLOW" not in r.playbook_levels  # dangling paired 레벨 없음
+    assert r.key_levels == {}                           # 레벨 날조 없음
+
+
 def test_playbook_levels_preserve_each_engine_thesis():
     """flat 병합이 섞여도 playbook_levels는 그 playbook을 emit한 vote의 레벨을 그대로 보존
     (M1 본체: 트레이더가 SWING_PULLBACK_BUY 진입가를 dryup thesis의 support로 읽을 수 있다)."""

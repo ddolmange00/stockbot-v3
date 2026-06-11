@@ -74,9 +74,10 @@ def test_merge_preserves_existing_order_and_dedups():
     assert "spread_ok" in merged and "kospi_trend_ok" in merged
 
 
-def test_pocket_pivot_rvol_stays_producer_specific():
-    # SWING_TREND_FOLLOW baseline엔 rvol_confirm 없음(일반 추세추종 보존). pocket pivot의
-    # rvol_confirm은 어댑터가 직접 emit → merge의 existing으로 들어와 보존됨.
+def test_producer_specific_rvol_confirm_preserved():
+    # SWING_TREND_FOLLOW baseline엔 rvol_confirm 없음(일반 추세추종 보존). volume_money_surge 같은
+    # producer가 직접 emit한 rvol_confirm은 merge의 existing으로 들어와 보존됨(pocket_pivot은
+    # 2026-06-11 vote-only 전환 후 더는 activation을 emit하지 않음 — adapters.py 참조).
     baseline = baseline_conditions(["SWING_TREND"], ["SWING_TREND_FOLLOW"])
     assert "rvol_confirm" not in baseline
     merged = merge_activation_conditions(["rvol_confirm"], ["SWING_TREND"], ["SWING_TREND_FOLLOW"])

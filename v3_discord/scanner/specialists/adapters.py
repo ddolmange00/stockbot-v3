@@ -267,10 +267,14 @@ def momentum_breakout_engine(classified: ClassifiedCandidate) -> SpecialistVote:
 
 
 def pocket_pivot_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    """포켓 피벗 디텍터 → vote. 상승추세 내 매집 재개(O'Neil) → SWING_TREND_FOLLOW.
+    """포켓 피벗 디텍터 → **vote-only 태그**(playbook/activation/key_levels 없음).
 
-    clean한 돌파 레벨이 없는 추세-내 진입이라 key_levels는 비운다(gapdown 선례 — level 날조 금지).
-    거래량이 신호의 핵심이므로 activation은 rvol_confirm.
+    상승추세 내 매집 재개(O'Neil) 신호이나 clean한 진입 레벨이 없다(레벨 날조 금지). watcher는
+    SWING_TREND_FOLLOW를 support 기반 PULLBACK으로만 해석하므로(watcher.py _PLAYBOOK_SPEC),
+    support 없이 이 playbook을 달면 트레이더에서 trigger=None → 영구 WATCH가 되는 dangling 진입
+    계약이 된다(2026-06-11 라이브 음성경로 검증서 적발, Codex 교차확인). gap_up_continuation 선례와
+    동형 — 진입 주장(playbook/activation) 없이 측정 태그만 emit하고, 실제 진입은 pocket pivot 전용
+    진입 계약(검증된 invalidation level + watcher/sizer 배선)을 measure-then-weight 통과 후 정의한다.
     """
     hist = classified.completed_daily_history
     if hist is None:
@@ -286,9 +290,9 @@ def pocket_pivot_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         family_scores={},
         votes=["POCKET_PIVOT_DETECTED"],
         key_levels={},
-        activation_conditions=["rvol_confirm"],
+        activation_conditions=[],
         risk_flags=[],
-        allowed_playbooks=["SWING_TREND_FOLLOW"],
+        allowed_playbooks=[],
     )
 
 

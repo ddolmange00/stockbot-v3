@@ -46,7 +46,7 @@ class ActivationPolicy:
         "SWING_BREAKOUT": ("level_respect", "rvol_confirm"),
         # mean-reversion → rvol_confirm 금지(조용한 흡수형 보존).
         "SWING_PULLBACK": ("level_respect",),
-        "SWING_TREND": (),               # 일반 추세추종: producer-specific(pocket pivot)에 위임
+        "SWING_TREND": (),               # 일반 추세추종: producer-specific(volume_money_surge 등)에 위임
         "EVENT_DRIVEN": ("catalyst_confirm",),
         "GAP_FOLLOW": (),                # fill(reversal) vs continuation 모호 → playbook이 결정
     })
@@ -57,7 +57,7 @@ class ActivationPolicy:
         "INTRADAY_MOMENTUM_CHASE": ("vwap_control", "rvol_confirm"),
         "SWING_BREAKOUT": ("level_respect", "rvol_confirm"),
         "SWING_PULLBACK_BUY": ("level_respect",),       # oversold reversal: rvol_confirm 금지
-        "SWING_TREND_FOLLOW": (),                        # pocket pivot은 어댑터가 rvol_confirm 직접 emit
+        "SWING_TREND_FOLLOW": (),                        # volume_money_surge가 rvol_confirm 직접 emit(pocket_pivot은 vote-only)
         "EVENT_GAP_FILL": ("vwap_control",),             # gapdown reclaim: rvol_confirm 금지(continuation 아님)
         "EVENT_CONTINUATION": ("catalyst_confirm", "rvol_confirm"),
     })

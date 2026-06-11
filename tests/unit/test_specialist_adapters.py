@@ -23,6 +23,7 @@ from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 from v3_discord.scanner.specialist_runner import run_specialist
 from v3_discord.scanner.specialists import adapters
 from v3_discord.scanner.specialists.gapdown import GapdownResult
+from v3_discord.scanner.specialists.momentum import PocketPivotResult
 from v3_discord.scanner.specialists.oversold import OversoldResult
 from v3_discord.scanner.specialists.pullback import PullbackResult
 from v3_discord.scanner.specialists.squeeze import BBSqueezeResult, TTMSqueezeResult
@@ -316,11 +317,31 @@ def _pullback_result(**over) -> PullbackResult:
     return PullbackResult(**base)
 
 
+def _pocket_result(**over) -> PocketPivotResult:
+    base = {"is_pocket_pivot": True, "close": 5_000.0, "cur_vol": 1_000_000.0,
+            "max_down_vol": 400_000.0, "return_3m_pct": 12.0, "reasons": []}
+    base.update(over)
+    return PocketPivotResult(**base)
+
+
 def _tailrev_result(**over) -> TailReversionResult:
     base = {"is_tail_reversion": True, "drop_pct": -6.0, "vrat": 4.0, "rsi": 12.0,
             "low_52w": 70.0, "above_floor": True, "reasons": []}
     base.update(over)
     return TailReversionResult(**base)
+
+
+def test_pocket_pivot_detected_is_vote_only(monkeypatch):
+    # pocket pivot은 clean한 진입 레벨이 없어 vote-only(playbook/activation/key_levels 없음).
+    # support 없는 SWING_TREND_FOLLOW는 watcher에서 trigger=None → 영구 WATCH가 되는 dangling
+    # 진입 계약이므로 gap_up_continuation 선례처럼 측정 태그만 emit(2026-06-11 음성경로 검증·Codex 교차).
+    monkeypatch.setattr(adapters, "detect_pocket_pivot", lambda *a, **k: _pocket_result())
+    vote = adapters.pocket_pivot_engine(_classified(_short_history()))
+    assert vote.votes == ["POCKET_PIVOT_DETECTED"]
+    assert vote.allowed_playbooks == []
+    assert vote.activation_conditions == []
+    assert vote.key_levels == {}
+    assert vote.family_scores == {}
 
 
 def test_volume_surge_detected_mapping(monkeypatch):
