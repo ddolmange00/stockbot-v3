@@ -238,6 +238,19 @@ diff·블로킹0)·비판적 수용(anchored_vwap도 자체 playbook無→357880
 support 동반 producer(volume_money_surge)만 SWING_TREND_FOLLOW 진입 후보로 남음. 다음 PREMARKET 스캔부터 반영·
 **2839 passed**·ruff clean. 잔여=order_loop 음성경로 점화(watch/queue 지지선 추적·attended+Codex gold 교차) 대기.
 
+**스캔 품질·regime 안정수익 전수 조사 + RG-M1 producer(2026-06-11, Codex 2-관점 토론)**: 스캔 실측=top_n=10
+하드코딩(candidate_writer)·랭킹 scout_score(RVOL+레벨)만·우량주/단타/스윙은 태그만 랭킹 무영향(family 비움,
+measure-first 정직 상태). Codex 전략조사(regime=exposure router)↔measure-first 적대비평 토론 수렴=**측정 먼저,
+행동변경은 측정 통과 후**(regime router/whitelist/인버스ETF는 80+ knob 과적합→DSR/PBO/≥2 cohort 게이트 뒤).
+PHASES `🌐 Regime 안정수익` 섹션 신설(RG-M1~M3·G1~G5·X1, `d757dd1`). **RG-M1 producer 완료(`2117154`)**=scan
+시점 regime(breadth_health)을 candidate provenance.market_regime에 **file-level cohort axis** 각인(per-candidate
+engine_votes 아님=비평가 권고 준수). Codex 검수 CRITICAL/MAJOR 0(measure-first 정합·look-ahead 없음·하위호환·
+dangling 허용=git_sha 동류), 가드 5건·**2844 passed**. **잔여**: RG-M1 consumer(tag_verdict regime stratify —
+⚠️Codex 잔여위험: provenance.market_regime만 읽고 verdict 시점 재계산 금지=시점 혼입 차단, 데이터 누적 후 M1
+동형)·RG-M2 gross exposure hard cap(report→대표님 승인 숫자→hard-block). **order_loop 음성경로 점화**=6/9 동일
+조건 PASS + 변경분(C1a/C3/A3/A4)이 양성경로 로직이라 음성경로(진입0)서 안 탐 → 지금 재점화 가치 낮음(Codex
+safety CRITICAL 0 확인)→양성경로(상승장 진입→체결→C3 합성스톱→build)와 함께로 보류.
+
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
 - **T2 aibrain control-plane**(engine v0.7.0 + V3 거버넌스 + 강제기 재배선 + seed backlog) — 커밋 `e0d83e9`.
