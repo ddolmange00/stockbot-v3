@@ -6,8 +6,12 @@
   READ-ONLY · 주문 0건(구조적): 주문 클라이언트 미import. 매 패스 balance/snapshot을 읽어 후보별
   판단을 평가하고 shared/state/dashboard.json + shared/state/observation_history/<date>.json 영속.
   ENABLE_TRADING=false·KIS_ENV=paper(trader.paper.env) — 무인 BUY 리스크 없음.
-  평일 KST 09:00 1회 기동 → interval 120s × 180패스(≈장 세션) 후 종료(1 process/day). 휴장일도
-  기동되나 read-only라 무해. KeepAlive 없음(크래시 시 익일 재기동).
+  평일 KST 09:00 1회 기동 → 적응형 관찰(AC-4): --interval=base tick(2s, HOT tier 존중), 후보별 폴
+  cadence는 tier(집중/접근/대기)로 차등. --max-runtime-sec=23400(6.5h)로 15:30경 결정론적 종료
+  (폴 시간 가변에도 다음날 09:00 기동을 막지 않게 max-passes 대신 벽시계 종료). 휴장일도 기동되나
+  read-only라 무해. KeepAlive 없음(크래시 시 익일 재기동).
+  ⚠️ AC-4 배선 후 --interval 의미가 "패스 간격"→"base tick"으로 바뀜 — 구버전(--interval 120
+  --max-passes 180)이 설치돼 있으면 reinstall(bootout→bootstrap) 해야 적응형 cadence가 작동.
   설치(대표님):
     cp logs/com.stockbot.v3.trader.observe.plist scripts/launchd/   # (선택) 레포 보관
     cp logs/com.stockbot.v3.trader.observe.plist ~/Library/LaunchAgents/
@@ -29,9 +33,9 @@
     <string>--env-file</string>
     <string>/Users/ljm/STOCKBOT_V3/env/trader.paper.env</string>
     <string>--interval</string>
-    <string>120</string>
-    <string>--max-passes</string>
-    <string>180</string>
+    <string>2</string>
+    <string>--max-runtime-sec</string>
+    <string>23400</string>
     <string>--log-json</string>
   </array>
 

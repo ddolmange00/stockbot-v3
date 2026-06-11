@@ -18,6 +18,7 @@ from v3_trader.feed.models import PriceSnapshot
 from v3_trader.runtime.observe_loop import (
     EntryEvalRow,
     ObserveReport,
+    _ShowAllCache,
     build_observe_dashboard_state,
 )
 
@@ -229,3 +230,71 @@ def test_roundtrips_through_dashboard_contract():
     assert parsed.schema_version == DASHBOARD_STATE_SCHEMA
     assert parsed.system.loop_running is True
     assert parsed.watchlist[0].symbol == "A" and parsed.watchlist[0].decision == "READY_ENTER"
+
+
+# --------------------------- AC-4/AC-5: tier + last-seen age ---------------------------
+
+
+def _eval_tiered(symbol: str, *, tier: str, proximity: float | None) -> EntryEvalRow:
+    return EntryEvalRow(
+        symbol=symbol, activation_state="context_only", activated=False, unmet=("rvol_confirm",),
+        trigger_intent="watch", limit_price=None, gate_allowed=True, would_trigger=False,
+        proximity=proximity, tier=tier,
+    )
+
+
+def test_ac5_tier_and_age_surface_on_watchlist():
+    report = _report(
+        entry_evals={"A": _eval_tiered("A", tier="hot", proximity=0.8)},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    state = build_observe_dashboard_state(
+        report, (_cand("A"),), generated_at=_TS, age_by_symbol={"A": 45.0},
+    )
+    row = state.watchlist[0]
+    assert row.tier == "hot"
+    assert row.data_age_sec == 45.0
+    # tier must survive the JSON round trip the dashboard reads
+    assert DashboardState.parse(state.to_dict()).watchlist[0].tier == "hot"
+
+
+def test_ac5_age_none_when_not_provided():
+    # uniform polling passes no ages -> data_age_sec is an honest None (always-fresh), tier blank
+    report = _report(
+        entry_evals={"A": _eval("A")},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS)
+    row = state.watchlist[0]
+    assert row.data_age_sec is None
+    assert row.tier is None  # _eval() sets no tier -> honest blank, never fabricated
+
+
+def test_watchlistview_tier_absent_from_dict_is_none():
+    # An older state file / external JSON without the optional 'tier' key must not crash from_dict.
+    from common.contracts.dashboard_state import WatchlistView
+    row = WatchlistView.from_dict({"symbol": "A", "state": "x", "decision": "OBSERVING"})
+    assert row.tier is None  # absent -> honest None, no KeyError
+
+
+def test_show_all_cache_keeps_good_snapshot_when_fresh_unpriced():
+    # deep-review MINOR: a polled-but-unpriced candidate (fresh snapshot None) must keep its last-good
+    # cached snapshot in the merged view, not overwrite it with None (coherent stale row + advancing age).
+    cache = _ShowAllCache()
+    r1 = _report(
+        entry_evals={"A": _eval("A")},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A", price=1000.0)},
+    )
+    cache.update(r1, now_mono=0.0)
+    r2 = _report(  # next pass: A polled but feed returned no price -> not evaluated, snapshot None
+        entry_evals={},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": None},
+    )
+    merged = cache.merged_report(r2, ["A"])
+    assert "A" in merged.entry_evals                       # cached eval persists
+    assert merged.snapshots["A"] is not None               # cached good price NOT blanked by fresh None
+    assert merged.snapshots["A"].price == 1000.0

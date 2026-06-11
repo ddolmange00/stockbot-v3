@@ -25,9 +25,15 @@ from v3_trader.execution.kis_order_records import BalanceParseError
 from v3_trader.execution.position_ownership import OwnershipStatus
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.observe_loop import (
+    ObservePassView,
     build_observe_runtime,
     observe_once,
     run_observe_loop,
+)
+from v3_trader.runtime.observe_scheduler import (
+    ObserveScheduler,
+    SchedulerParams,
+    Tier,
 )
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -331,3 +337,192 @@ def test_run_observe_loop_rereads_kill_switch(tmp_path):
         )
     assert reports[0].gate_decisions["000660"].allowed is True
     assert reports[1].gate_decisions["000660"].allowed is False
+
+
+# --------------------------- AC-4: adaptive observation cadence ---------------------------
+
+
+def _no_holdings_balance() -> dict:
+    """The live balance fixture but with NO holdings — isolates candidate polling from the held
+    force-poll so the budget/coverage assertions are about candidates only."""
+    bal = _balance_fixture()
+    bal["output1"] = []
+    return bal
+
+
+def _mono(values):
+    """A deterministic monotonic clock for the loop (start tick + one per pass)."""
+    it = iter(values)
+    return lambda: next(it)
+
+
+def test_observe_once_poll_symbols_restricts_candidate_snapshots(tmp_path):
+    # poll_symbols limits WHICH candidate snapshots are fetched; an unpolled candidate is skipped
+    # entirely (no snapshot, no eval) so its schedule/cache stay untouched this pass.
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(
+            rt, obs, candidates=[_candidate("000660"), _candidate("000661")],
+            poll_symbols=["000660"],
+        )
+    assert "000660" in report.snapshots and "000661" not in report.snapshots
+    assert set(report.entry_evals) == {"000660"}
+    # the gate is still evaluated for BOTH (cheap, no fetch) so blocks surface for unpolled too
+    assert set(report.gate_decisions) == {"000660", "000661"}
+
+
+def test_observe_once_records_tier_to_scheduler(tmp_path):
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=8), jitter=lambda: 1.0)
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(
+            rt, obs, candidates=[_candidate("000660", orb_high=72000.0)],  # price 72600 >= orb -> IMMEDIATE
+            poll_symbols=["000660"], scheduler=sched, now_mono=10.0,
+        )
+    row = report.entry_evals["000660"]
+    assert row.tier == "hot"  # IMMEDIATE intent is actionable -> HOT regardless of proximity
+    assert row.proximity is not None and 0.0 <= row.proximity <= 1.0
+    entry = sched.entry("000660")
+    assert entry is not None and entry.tier is Tier.HOT
+
+
+def test_observe_once_fetch_failure_backs_off_scheduler(tmp_path):
+    # a polled candidate with no usable price = fetch gap -> recorded fetch_ok=False so cadence backs off
+    rt, http = _runtime(
+        tmp_path, _router(price={"rt_cd": "0", "output": {}}, balance=_no_holdings_balance())
+    )
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=8), jitter=lambda: 1.0)
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(
+            rt, obs, candidates=[_candidate("000660")],
+            poll_symbols=["000660"], scheduler=sched, now_mono=0.0,
+        )
+    assert report.snapshots["000660"] is None
+    assert "000660" not in report.entry_evals
+    entry = sched.entry("000660")
+    assert entry is not None and entry.stale_mult > 1.0  # backed off, not re-hammered
+
+
+def test_adaptive_loop_budget_coverage_and_show_all_cache(tmp_path):
+    # 4 COLD candidates (orb far above price -> WATCH, prox 0), budget 2/tick. Over passes the loop
+    # covers all 4, and the show-all cache makes the MERGED report span every candidate (no flicker)
+    # while FRESH holds only this pass's polled subset; ages reflect staleness.
+    cands = [_candidate(f"00010{i}", orb_high=80000.0) for i in range(4)]
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=2), jitter=lambda: 1.0)
+    views: list[ObservePassView] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        reports = run_observe_loop(
+            rt, obs, candidates=cands, scheduler=sched, max_passes=4,
+            sleep_fn=lambda _s: None, mono_fn=_mono([0, 0, 100, 200, 300]),
+            dashboard_sink=views.append,
+        )
+    syms = {c.symbol for c in cands}
+    assert len(views) == 4
+    assert all(r.orders_submitted == 0 for r in reports)
+    # each pass polls at most the budget (FRESH = real observation this pass)
+    assert all(len(v.fresh.entry_evals) <= 2 for v in views)
+    # over the passes every candidate gets polled at least once (coverage, no permanent starvation)
+    polled = set().union(*(set(v.fresh.entry_evals) for v in views))
+    assert polled == syms
+    # the LAST merged report shows ALL candidates (cached + fresh) even those not polled this pass
+    last = views[-1]
+    assert set(last.merged.entry_evals) == syms
+    assert set(last.fresh.entry_evals) <= syms and len(last.fresh.entry_evals) <= 2
+    # ages: candidates polled this pass are fresh (0.0); cached-but-not-polled are stale (>0)
+    assert set(last.age_by_symbol) == syms
+    assert any(a == 0.0 for a in last.age_by_symbol.values())
+    assert any(a > 0.0 for a in last.age_by_symbol.values())
+    # every observed candidate carries a tier (COLD here: far from the breakout level)
+    assert all(row.tier == "cold" for row in last.merged.entry_evals.values())
+
+
+def test_adaptive_loop_always_polls_held(tmp_path):
+    # held (the manual 빙그레 holding) is force-polled EVERY pass even though it is not a candidate
+    # and never "due" — synthetic-stop / external-position monitoring must not be starved by budget.
+    rt, http = _runtime(tmp_path, _router())  # default balance carries the 빙그레 holding
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=1), jitter=lambda: 1.0)
+    views: list[ObservePassView] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=[_candidate("000660"), _candidate("000661")],
+            scheduler=sched, max_passes=3, sleep_fn=lambda _s: None,
+            mono_fn=_mono([0, 0, 100, 200]), dashboard_sink=views.append,
+        )
+    assert all(BINGGRAE in v.fresh.snapshots for v in views)
+
+
+def test_adaptive_loop_held_does_not_starve_candidate_budget(tmp_path):
+    # deep-review MAJOR: a held position is force-polled by observe_once but must NOT consume the
+    # candidate poll budget. With 1 holding (빙그레) + calls_per_tick=1, a candidate is still polled
+    # EVERY pass (the old held=last_held made pass 2+ poll only 빙그레 and starved candidates).
+    rt, http = _runtime(tmp_path, _router())  # default balance carries the 빙그레 holding
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=1), jitter=lambda: 1.0)
+    views: list[ObservePassView] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=[_candidate("000660"), _candidate("000661")],
+            scheduler=sched, max_passes=3, sleep_fn=lambda _s: None,
+            mono_fn=_mono([0, 0, 100, 200]), dashboard_sink=views.append,
+        )
+    assert all(len(v.fresh.entry_evals) >= 1 for v in views)  # a candidate polled every pass
+    assert all(BINGGRAE in v.fresh.snapshots for v in views)  # held still force-polled on top
+
+
+def test_adaptive_loop_max_runtime_sec_stops(tmp_path):
+    # the wall-clock bound stops the loop deterministically regardless of pass count
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=8), jitter=lambda: 1.0)
+    with http:
+        obs = build_observe_runtime(rt)
+        reports = run_observe_loop(
+            rt, obs, candidates=[_candidate("000660")], scheduler=sched,
+            sleep_fn=lambda _s: None, mono_fn=_mono([0, 0, 5, 50]),
+            max_runtime_sec=10.0, max_passes=None,
+        )
+    # start=0; pass1 tick=0 (<10) runs, pass2 tick=5 (<10) runs, pass3 tick=50 (>=10) breaks
+    assert len(reports) == 2
+
+
+def test_adaptive_loop_drops_removed_candidate_from_show_all(tmp_path):
+    # Codex MAJOR fix: candidate_symbols is recomputed each pass, so a candidate removed from the live
+    # list is pruned from the show-all cache the next pass (no lingering row with a default-open gate).
+    cands = [_candidate("000660", orb_high=80000.0), _candidate("000661", orb_high=80000.0)]
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=8), jitter=lambda: 1.0)
+    views: list[ObservePassView] = []
+
+    def sink(v: ObservePassView) -> None:
+        views.append(v)
+        if len(views) == 1:
+            cands.pop()  # drop 000661 after the first pass
+
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=cands, scheduler=sched, max_passes=2,
+            sleep_fn=lambda _s: None, mono_fn=_mono([0, 0, 100]), dashboard_sink=sink,
+        )
+    assert set(views[0].merged.entry_evals) == {"000660", "000661"}  # both observed pass 1
+    assert set(views[1].merged.entry_evals) == {"000660"}            # 000661 pruned after the drop
+    assert "000661" not in views[1].age_by_symbol
+
+
+def test_uniform_loop_passview_fresh_is_merged(tmp_path):
+    # scheduler=None -> uniform polling -> the sink gets fresh IS merged and no staleness ages
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    views: list[ObservePassView] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=[_candidate("000660")], max_passes=1,
+            sleep_fn=lambda _s: None, dashboard_sink=views.append,
+        )
+    assert views[0].fresh is views[0].merged
+    assert views[0].age_by_symbol == {}

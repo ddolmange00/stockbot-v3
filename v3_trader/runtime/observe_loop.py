@@ -38,7 +38,7 @@ import math
 import secrets
 import sys
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -86,7 +86,16 @@ from v3_trader.runtime.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
 )
-from v3_trader.watch.watcher import Watcher
+from v3_trader.runtime.observe_scheduler import (
+    ObserveScheduler,
+    SchedulerParams,
+    Tier,
+    candidate_family,
+    classify_tier,
+    compute_proximity,
+    default_jitter,
+)
+from v3_trader.watch.watcher import Watcher, WatcherParams
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
 # producer for KIS yet, so the dry-run feeds raw_rvol=0.0 exactly as the loop's
@@ -97,6 +106,11 @@ from v3_trader.watch.watcher import Watcher
 _DRY_RUN_RAW_RVOL = 0.0
 _TRIGGERING_INTENTS = frozenset({TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT})
 _RVOL_BAND_LOG_NAME = "rvol_band_log.jsonl"
+# Single source of watcher params: the SAME instance configures the observe Watcher AND the adaptive
+# proximity calc, so the tier the scheduler records can never silently diverge from the levels the
+# watcher actually fired on (AC-4). compute_proximity is pure/read-only — it only decides HOW OFTEN to
+# snapshot a candidate, never IF/WHAT to trade (principle G).
+_WATCHER_PARAMS = WatcherParams()
 
 log = get_logger(__name__)
 
@@ -136,6 +150,11 @@ class EntryEvalRow:
     limit_price: float | None
     gate_allowed: bool
     would_trigger: bool
+    # AC-4: adaptive cadence telemetry — proximity[0,1] to the entry zone and the resulting poll tier
+    # (hot/warm/cold). Optional (default None) so callers/tests that build a row directly stay valid;
+    # set by the dry-run when proximity is computed. Display + scheduling only — never an order input.
+    proximity: float | None = None
+    tier: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -147,6 +166,8 @@ class EntryEvalRow:
             "limit_price": self.limit_price,
             "gate_allowed": self.gate_allowed,
             "would_trigger": self.would_trigger,
+            "proximity": self.proximity,
+            "tier": self.tier,
         }
 
 
@@ -182,6 +203,87 @@ class ObserveReport:
         }
 
 
+@dataclass(frozen=True)
+class ObservePassView:
+    """What ``run_observe_loop`` hands the dashboard sink each pass (AC-4 show-all bridge).
+
+    Under adaptive scheduling a pass polls only a budget-bounded subset, so two reports are exposed:
+
+    - ``fresh``  — THIS pass's REAL observation (the polled subset only). The truthful accounting
+      input: observation_history must count actual polls, never cached repaints (else ``passes`` and
+      reason counts inflate for symbols that weren't re-read this pass).
+    - ``merged`` — the show-all projection (cached + fresh) for the flicker-free panel: every observed
+      candidate, freshly-polled ones updated, the rest holding their last value.
+    - ``age_by_symbol`` — seconds since each candidate's last fresh poll (0.0 = polled this pass), so
+      the panel can show staleness honestly.
+
+    Under uniform (non-adaptive) polling ``fresh is merged`` and ``age_by_symbol`` is empty (every
+    candidate is polled every pass, so nothing is stale)."""
+
+    fresh: ObserveReport
+    merged: ObserveReport
+    age_by_symbol: dict[str, float]
+
+
+class _ShowAllCache:
+    """Per-candidate last-observation cache for the flicker-free 'show-all' dashboard (AC-4).
+
+    Adaptive scheduling polls only ``calls_per_tick`` candidates per pass, so projecting a single
+    pass's ``entry_evals`` would make the panel flicker (a different handful of rows each pass). This
+    cache holds each candidate's LAST successful eval + snapshot + last-seen monotonic time, so the
+    dashboard shows EVERY observed candidate: freshly-polled ones update, the rest keep their last
+    value tagged with a last-seen age (staleness is surfaced, never fabricated — principle D).
+    """
+
+    def __init__(self) -> None:
+        self._evals: dict[str, EntryEvalRow] = {}
+        self._snaps: dict[str, PriceSnapshot | None] = {}
+        self._last_seen_mono: dict[str, float] = {}
+
+    def update(self, report: ObserveReport, now_mono: float) -> None:
+        """Absorb this pass's freshly-evaluated candidates (entry_evals = the polled+priced subset)."""
+        for sym, ev in report.entry_evals.items():
+            self._evals[sym] = ev
+            self._snaps[sym] = report.snapshots.get(sym)
+            self._last_seen_mono[sym] = now_mono
+
+    def prune(self, live_symbols: Iterable[str]) -> None:
+        """Drop symbols no longer in the candidate set (stop showing a dropped candidate)."""
+        live = set(live_symbols)
+        self._evals = {s: e for s, e in self._evals.items() if s in live}
+        self._snaps = {s: v for s, v in self._snaps.items() if s in live}
+        self._last_seen_mono = {s: v for s, v in self._last_seen_mono.items() if s in live}
+
+    def merged_report(
+        self, fresh: ObserveReport, candidate_symbols: Sequence[str]
+    ) -> ObserveReport:
+        """A report whose entry_evals/snapshots span ALL observed candidates (cached + this pass).
+
+        ``gate_decisions``/holdings/ownership/reconcile stay the FRESH pass's — those are recomputed
+        every pass for ALL candidates (cheap, no fetch), so a kill switch / new block reacts
+        immediately even on a row whose price is cached-stale."""
+        evals = {s: self._evals[s] for s in candidate_symbols if s in self._evals}
+        snaps: dict[str, PriceSnapshot | None] = {
+            s: self._snaps[s] for s in candidate_symbols if s in self._snaps
+        }
+        # Overlay only USABLE fresh snapshots — a polled-but-unpriced candidate (fresh value None) keeps
+        # its last-good cached snapshot rather than blanking it, so the merged row stays coherent (the
+        # cached eval + its cached price from the same poll) and its advancing last-seen age already
+        # signals the staleness (deep-review MINOR: snaps.update(fresh.snapshots) overwrote a good cached
+        # price with a fresh None, pairing a stale eval with a blank price).
+        snaps.update({s: v for s, v in fresh.snapshots.items() if v is not None})
+        return replace(fresh, entry_evals=evals, snapshots=snaps)
+
+    def age_by_symbol(
+        self, now_mono: float, candidate_symbols: Sequence[str]
+    ) -> dict[str, float]:
+        return {
+            s: max(0.0, now_mono - self._last_seen_mono[s])
+            for s in candidate_symbols
+            if s in self._last_seen_mono
+        }
+
+
 def build_observe_runtime(
     runtime: LiveRuntime,
     *,
@@ -210,7 +312,7 @@ def build_observe_runtime(
         build_default_conditions(),
         DEFAULT_CORROBORATION_MAP,
     )
-    watcher = Watcher()
+    watcher = Watcher(_WATCHER_PARAMS)  # shared params: tier proximity can't diverge from the watcher
     # KOSPI regime is read-only (index daily fetch) and order-free, so observe can evaluate
     # kospi_trend_ok live for the dry-run. Opt-in: the loop's main() enables it; tests and the
     # order-loop (which uses its own opt-in regime paired with live indicators) leave it off.
@@ -229,6 +331,9 @@ def observe_once(
     kill_switch_active: bool = False,
     protective_blocked: Iterable[str] = (),
     bot_owned_symbols: Iterable[str] = (),
+    poll_symbols: Iterable[str] | None = None,
+    scheduler: ObserveScheduler | None = None,
+    now_mono: float | None = None,
 ) -> ObserveReport:
     """Run ONE read-only observe pass. Submits no orders.
 
@@ -236,8 +341,16 @@ def observe_once(
     error on the balance read (KisApiError), or an unparseable holding (BalanceParseError)
     propagate — an observe pass that cannot authenticate or cannot trust the balance must
     surface loudly rather than press on with fabricated state.
+
+    Adaptive cadence (AC-4): ``poll_symbols`` restricts which CANDIDATE snapshots are fetched this
+    pass (held symbols are ALWAYS polled — synthetic-stop / external monitoring). ``None`` = poll every
+    candidate (the uniform default / back-compat). When a ``scheduler`` + ``now_mono`` are supplied the
+    pass records each polled candidate's tier so the scheduler can re-prioritise its next poll; a
+    polled candidate with no usable price is recorded as a fetch failure (cadence backs off). The gate
+    is still evaluated for ALL candidates (cheap, no fetch) so blocks surface even for unpolled ones.
     """
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
+    poll_set = None if poll_symbols is None else set(poll_symbols)
 
     # 1. AUTH PROBE — fail-fast before any balance/quote logic. Shares the token manager
     #    the client's transport uses, so this is the single real issuance for the pass.
@@ -255,8 +368,14 @@ def observe_once(
     findings = obs.reconciler.reconcile_all(views)
     blocked = union_blocked_symbols(obs.reconciler.symbols_blocked(), protective_blocked)
 
-    # 5. SNAPSHOTS — held + candidate symbols (dedup, stable order). None = transient gap.
-    watch = list(dict.fromkeys([h.symbol for h in holdings] + candidate_symbols))
+    # 5. SNAPSHOTS — held are ALWAYS polled; candidates are polled in full (poll_set None) or limited
+    #    to the scheduler-selected subset (adaptive). Dedup, stable order. None = transient gap.
+    held_symbols = [h.symbol for h in holdings]
+    if poll_set is None:
+        watch = held_symbols + candidate_symbols
+    else:
+        watch = held_symbols + [s for s in candidate_symbols if s in poll_set]
+    watch = list(dict.fromkeys(watch))
     snapshots: dict[str, PriceSnapshot | None] = {s: obs.feed.get_snapshot(s) for s in watch}
 
     # 6. GATE — observe only. The decision is recorded, never acted on (no order client).
@@ -271,15 +390,26 @@ def observe_once(
         for s in candidate_symbols
     }
 
-    # 7. ENTRY DRY-RUN — run the real activation + watcher on live prices (no order). Skips a
-    #    candidate with no usable snapshot (transient gap) — cannot evaluate without a price.
+    # 7. ENTRY DRY-RUN — run the real activation + watcher on live prices (no order). Only candidates
+    #    polled this pass have a snapshot (``sym in snapshots``); the rest keep their schedule + cache
+    #    untouched. A polled candidate with no usable price (transient gap) cannot be evaluated, and is
+    #    recorded as a fetch failure so the scheduler backs its cadence off instead of re-hammering it.
     entry_evals: dict[str, EntryEvalRow] = {}
     for candidate in candidates:
-        snap = snapshots.get(candidate.symbol)
+        sym = candidate.symbol
+        if sym not in snapshots:
+            continue  # not polled this pass (adaptive) — leave its schedule/cache as-is
+        snap = snapshots[sym]
         if snap is None or not snap.has_finite_price():
+            if scheduler is not None and now_mono is not None:
+                scheduler.record(
+                    sym, tier=Tier.COLD, family=candidate_family(candidate),
+                    proximity=None, now=now_mono, fetch_ok=False,
+                )
             continue
-        entry_evals[candidate.symbol] = _dry_run_entry(
-            obs, candidate, snap, gate_decisions[candidate.symbol].allowed
+        entry_evals[sym] = _dry_run_entry(
+            obs, candidate, snap, gate_decisions[sym].allowed,
+            scheduler=scheduler, now_mono=now_mono,
         )
 
     report = ObserveReport(
@@ -302,12 +432,19 @@ def _dry_run_entry(
     candidate: CandidateItem,
     snapshot: PriceSnapshot,
     gate_allowed: bool,
+    *,
+    scheduler: ObserveScheduler | None = None,
+    now_mono: float | None = None,
 ) -> EntryEvalRow:
     """Evaluate the activation + watcher precursors for one candidate on a live snapshot.
 
     No sizing/risk/order — raw_rvol is the honest no-producer 0.0 (mirrors NullIndicatorFeed),
     so activation surfaces rvol_confirm as unmet rather than fabricating a band. The watcher
     intent IS live and meaningful (real price vs the candidate's key levels).
+
+    AC-4: also derives the adaptive-poll proximity[0,1] + tier from the SAME watcher verdict, and (when
+    a scheduler + now_mono are supplied) records them so the scheduler re-schedules this candidate's
+    next poll. Pure/read-only — proximity/tier set HOW OFTEN we snapshot, never IF/WHAT to trade.
     """
     primary_type = candidate.candidate_types[0] if candidate.candidate_types else ""
     # Market-wide KOSPI regime (cached once per trading date). None -> kospi_* omitted ->
@@ -325,6 +462,15 @@ def _dry_run_entry(
     )
     watch = obs.watcher.evaluate(candidate, snapshot)
     triggering = watch.intent in _TRIGGERING_INTENTS
+    # Adaptive cadence (observe-only): proximity to the entry zone + tier (hot/warm/cold) from the SAME
+    # watcher verdict the activation used. Recorded (fetch_ok=True) so the scheduler re-prioritises.
+    proximity = compute_proximity(watch, snapshot.price, _WATCHER_PARAMS)
+    tier = classify_tier(proximity, watch.intent, activation.activated)
+    if scheduler is not None and now_mono is not None:
+        scheduler.record(
+            candidate.symbol, tier=tier, family=candidate_family(candidate),
+            proximity=proximity, now=now_mono, fetch_ok=True,
+        )
     return EntryEvalRow(
         symbol=candidate.symbol,
         activation_state=activation.state.value,
@@ -334,6 +480,8 @@ def _dry_run_entry(
         limit_price=watch.limit_price,
         gate_allowed=gate_allowed,
         would_trigger=activation.activated and triggering and gate_allowed,
+        proximity=proximity,
+        tier=tier.value,
     )
 
 
@@ -398,6 +546,7 @@ def build_observe_dashboard_state(
     candidates: Sequence[CandidateItem],
     *,
     generated_at: str,
+    age_by_symbol: Mapping[str, float] | None = None,
 ) -> DashboardState:
     """Project ONE read-only observe pass into the dashboard's DashboardState contract.
 
@@ -437,12 +586,15 @@ def build_observe_dashboard_state(
                 hard_blocks=gate.reasons if (gate is not None and not gate.allowed) else (),
                 sl=None, tp1=None, rr=None,  # dry-run sizing not run yet (DASH-3) — honest blanks
                 spread_pct=_observe_spread_pct(snap),
-                data_age_sec=None,
+                # AC-4: seconds since this candidate's last fresh poll (None when not provided / uniform
+                # polling = always fresh). Lets the panel flag a cached-stale row honestly.
+                data_age_sec=age_by_symbol.get(symbol) if age_by_symbol is not None else None,
                 current_price=current_price,
                 support=support,
                 target_price=ev.limit_price,  # pullback fill target (None for breakout/immediate)
                 capture_price=cand.capture_price if cand is not None else None,
                 capture_volume=cand.capture_volume if cand is not None else None,
+                tier=ev.tier,  # AC-5: adaptive poll tier (hot/warm/cold), honest blank when absent
             )
         )
     # Kill state is not stored on the report; derive it from the gate reasons (when the kill switch
@@ -485,20 +637,55 @@ def run_observe_loop(
     max_passes: int | None = None,
     interval_sec: float = 5.0,
     sleep_fn: Callable[[float], None] = time.sleep,
-    dashboard_sink: Callable[[ObserveReport], None] | None = None,
+    dashboard_sink: Callable[[ObservePassView], None] | None = None,
+    scheduler: ObserveScheduler | None = None,
+    mono_fn: Callable[[], float] = time.monotonic,
+    max_runtime_sec: float | None = None,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
     The kill-switch / blocked / bot-owned inputs are CALLABLES re-read each pass so a kill
     switch flipped mid-run is observed on the next pass. Submits no orders on any pass.
-    ``dashboard_sink`` (when set) receives each pass's report — main() wires it to project the
-    pass into the dashboard's DashboardState and atomically write shared/state/dashboard.json so
-    the live '트레이딩 루프 실시간' panel reflects the observation (injected so the loop stays I/O-free
-    and testable).
+
+    Scheduling (AC-4):
+    - ``scheduler is None`` (default): UNIFORM — every candidate is polled every pass, ``interval_sec``
+      between passes. Back-compat behaviour.
+    - ``scheduler`` set: ADAPTIVE — ``interval_sec`` is the base tick (loop cadence granularity); each
+      pass ``select_due`` picks a budget-bounded CANDIDATE subset (due/HOT-first; current holdings are
+      force-polled by ``observe_once`` on top, never via the budget), and the ``_ShowAllCache`` lets the
+      dashboard still show ALL candidates (cached + fresh) without flicker.
+
+    ``dashboard_sink`` (when set) receives an :class:`ObservePassView` each pass — main() wires it to
+    write the merged show-all DashboardState (dashboard.json) and accumulate the FRESH pass into
+    observation_history (injected so the loop stays I/O-free and testable).
+
+    ``max_runtime_sec`` (when set) stops the loop once that many wall-clock seconds elapse (measured on
+    ``mono_fn``), bounding a launchd run deterministically regardless of per-pass KIS latency — safer
+    than ``max_passes`` whose wall-clock length swings with how long each poll batch takes.
     """
     reports: list[ObserveReport] = []
+    cache = _ShowAllCache()
+    start_mono = mono_fn()
     n = 0
     while max_passes is None or n < max_passes:
+        tick_mono = mono_fn()
+        if max_runtime_sec is not None and (tick_mono - start_mono) >= max_runtime_sec:
+            break
+        # Recompute the candidate symbol set EACH pass so prune/select_due/merged/age all track the
+        # CURRENT candidates — if the candidate list ever changes mid-run (a future observe-side live
+        # reload), a dropped candidate is pruned from the cache the next pass (Codex review MAJOR: a
+        # one-time snapshot let a dropped candidate linger in the merged view with a default-open gate).
+        candidate_symbols = [c.symbol for c in candidates]
+        if scheduler is None:
+            poll_symbols: list[str] | None = None
+            now_mono: float | None = None
+        else:
+            now_mono = tick_mono
+            scheduler.prune(candidate_symbols)  # held aren't scheduler entries (only candidates are)
+            # held=() — the whole calls_per_tick budget goes to CANDIDATES. observe_once force-polls the
+            # current holdings on top regardless, so feeding held into select_due would only steal
+            # candidate slots (deep-review MAJOR: N external holdings could starve candidate polling).
+            poll_symbols = scheduler.select_due(now_mono, candidate_symbols, held=())
         report = observe_once(
             runtime,
             obs,
@@ -506,10 +693,23 @@ def run_observe_loop(
             kill_switch_active=kill_switch_active(),
             protective_blocked=protective_blocked(),
             bot_owned_symbols=bot_owned_symbols(),
+            poll_symbols=poll_symbols,
+            scheduler=scheduler,
+            now_mono=now_mono,
         )
         reports.append(report)
         if dashboard_sink is not None:
-            dashboard_sink(report)
+            if scheduler is None:
+                view = ObservePassView(fresh=report, merged=report, age_by_symbol={})
+            else:
+                cache.update(report, now_mono)  # type: ignore[arg-type]  # now_mono is float here
+                cache.prune(candidate_symbols)
+                view = ObservePassView(
+                    fresh=report,
+                    merged=cache.merged_report(report, candidate_symbols),
+                    age_by_symbol=cache.age_by_symbol(now_mono, candidate_symbols),  # type: ignore[arg-type]
+                )
+            dashboard_sink(view)
         n += 1
         if max_passes is not None and n >= max_passes:
             break
@@ -628,10 +828,19 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         description="v3_trader read-only observe loop (b3-②, submits no orders)"
     )
     parser.add_argument("--env-file", required=True, help="Path to trader env file")
-    parser.add_argument("--interval", type=float, default=5.0, help="Seconds between passes")
+    parser.add_argument(
+        "--interval", type=float, default=2.0,
+        help="Base tick: seconds between adaptive scheduling cycles (per-candidate poll cadence is "
+        "derived from tier, not this). ~2s honours the HOT tier.",
+    )
     parser.add_argument(
         "--max-passes", type=int, default=None,
-        help="Stop after N passes (default: run until interrupted)",
+        help="Stop after N scheduling cycles (default: run until interrupted / --max-runtime-sec)",
+    )
+    parser.add_argument(
+        "--max-runtime-sec", type=float, default=None,
+        help="Stop after this many wall-clock seconds — bounds a launchd run deterministically "
+        "regardless of KIS latency (e.g. 23400 = 6.5h for a 09:00-15:30 session).",
     )
     parser.add_argument("--log-json", action="store_true", help="Force JSON log lines")
     return parser.parse_args(argv)
@@ -665,6 +874,19 @@ def main(argv: list[str] | None = None) -> None:
         runtime,
         finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
         enable_kospi_regime=True,  # observe is order-free -> safe to evaluate kospi_trend_ok live
+        with_depth=False,  # AC-4 FIX#1: 1 KIS call/snapshot so calls_per_tick == symbols/tick (depth
+        # would double the poll budget). Spread is then an honest blank, not fabricated.
+    )
+
+    # AC-4 adaptive poll scheduler (held across passes). calls_per_tick = max CANDIDATE snapshots per
+    # cycle (current holdings are ALWAYS polled on top, so total snapshots = budget + #holdings — in
+    # observe that is ~0-1); env-tunable; per-candidate cadence emerges from tier + KIS latency.
+    scheduler = ObserveScheduler(
+        SchedulerParams(
+            calls_per_tick=int(settings.get("OBSERVE_CALLS_PER_TICK", "8") or "8"),
+            base_tick_sec=args.interval,
+        ),
+        jitter=default_jitter,
     )
 
     observe_candidates = _load_candidates(settings)
@@ -680,14 +902,24 @@ def main(argv: list[str] | None = None) -> None:
     # the cohort axis RG-M1 will read once enough days accrue.
     obs_history = ObservationHistoryStore(state_root)
 
-    def _write_dashboard(report: ObserveReport) -> None:
+    def _write_dashboard(view: ObservePassView) -> None:
         now = utc_now_iso()
-        state = build_observe_dashboard_state(report, observe_candidates, generated_at=now)
-        write_json(dashboard_path, state.to_dict())
-        # Persist the day's accumulated observation (same WatchlistView projection — one source).
+        # Dashboard: the MERGED show-all projection (cached + fresh) so the panel shows every candidate
+        # without flicker, tagged with tier + last-seen age (AC-4/AC-5).
+        merged_state = build_observe_dashboard_state(
+            view.merged, observe_candidates, generated_at=now, age_by_symbol=view.age_by_symbol,
+        )
+        write_json(dashboard_path, merged_state.to_dict())
+        # observation_history: accumulate ONLY the FRESH candidates this pass — the priced + dry-run-
+        # evaluated polls (a price-less fetch gap has no decision to record, so it is honestly not
+        # counted). Never cached repaints, so 'passes' / reason counts never inflate for symbols not
+        # re-read this cycle.
+        fresh_state = build_observe_dashboard_state(
+            view.fresh, observe_candidates, generated_at=now,
+        )
         trading_date = market_trading_date("KR")
         day = update_observation_day(
-            obs_history.load(trading_date), state.watchlist,
+            obs_history.load(trading_date), fresh_state.watchlist,
             trading_date=trading_date, now_utc=now,
         )
         obs_history.save(trading_date, day)
@@ -699,6 +931,8 @@ def main(argv: list[str] | None = None) -> None:
         max_passes=args.max_passes,
         interval_sec=args.interval,
         dashboard_sink=_write_dashboard,
+        scheduler=scheduler,
+        max_runtime_sec=args.max_runtime_sec,
     )
 
 

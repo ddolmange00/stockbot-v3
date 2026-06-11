@@ -176,6 +176,10 @@ class WatchlistView:
     # file predates the field or the producer couldn't stamp it.
     capture_price: float | None = None
     capture_volume: int | None = None
+    # AC-5: adaptive-observation tier (hot/warm/cold) — how close this candidate is to its entry zone
+    # and therefore how often observe is polling it. Optional (default None) so uniform/paper paths and
+    # older state files stay valid; rendered as an honest blank when absent (never fabricated).
+    tier: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -195,6 +199,7 @@ class WatchlistView:
             "target_price": self.target_price,
             "capture_price": self.capture_price,
             "capture_volume": self.capture_volume,
+            "tier": self.tier,
         }
 
     @classmethod
@@ -216,6 +221,7 @@ class WatchlistView:
             target_price=_finite_or_none(d.get("target_price")),
             capture_price=_finite_or_none(d.get("capture_price")),
             capture_volume=_int_or_none(d.get("capture_volume")),
+            tier=(str(d.get("tier")) if d.get("tier") is not None else None),
         )
 
 

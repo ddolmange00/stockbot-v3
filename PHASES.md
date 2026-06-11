@@ -133,22 +133,33 @@
   + `classify_tier`(actionable intent/activated/prox 경계, ARMED 아님 FIX) + `candidate_family`(INTRADAY/SWING)
   + cadence 테이블(HOT 2s/5s·WARM 10s/30s·COLD 30s/90s) + `ObserveScheduler`(next_check_at·예산 bound·HOT 우선·
   non-HOT 예약 공정성 FIX·실패 backoff·prune). measure-first(observe 전용·주문 무관·원칙 G).
-- [ ] **AC-4** observe 루프 배선(**다음 1순위·신중=라이브 read-only 루프 rework**). 구체 touchpoints(설계
-  워크플로우 9-agent 산출, output ephemeral이라 여기 박음):
-  - `observe_loop.py` run_observe_loop while-loop(균일 `sleep_fn(interval_sec)`)→ `ObserveScheduler`(패스 간
-    보유) + base_tick(2s) + `scheduler.select_due(now_mono, candidate_syms, held)`. `--interval`=base_tick 재해석.
-  - `observe_once` snapshots dict-comp(`for s in watch`=전 후보 폴)→ **due∪held만** 폴. `with_depth=False` 강제
-    (관찰=1콜/스냅샷, depth 켜지면 예산 2배 — 설계 FIX#1). 신규 `poll_symbols` 파라미터(None=전체=하위호환 테스트).
-  - `_dry_run_entry`: `compute_proximity(watch, snap.price, WatcherParams())` + `classify_tier(prox, intent,
-    activation.activated)` + `candidate_family(cand)` 계산 → `scheduler.record(sym, tier, family, prox, now_mono,
-    fetch_ok)` + EntryEvalRow에 proximity/tier 노출(`observe_loop.py` EntryEvalRow에 필드 추가).
-  - **show-all 캐시(핵심 난점)**: run_observe_loop이 후보별 last EntryEvalRow+snapshot+tier+last_seen 캐시 유지.
-    폴된 후보=fresh 갱신, 안 된 후보=last 유지 → dashboard/observation_history는 **전 후보**를 캐시서 빌드(flicker
-    방지·tier+last-seen-age 표시). scheduler.entry(sym).tier/last_proximity 재사용.
-  - ⚠️**중간 상태(현재)**: AC-1 후보확장은 적용됐으나 AC-4 미배선 → 다음 평일 launchd observe는 **wide+uniform**
-    (60후보 균일 120s 폴 = 패스당 ~90s, 느리나 동작·rate OK). AC-4가 wide+adaptive로 전환.
-- [ ] **AC-5** 대시보드: stWatch에 tier(🔴HOT/🟡WARM/🟢COLD)·근접도·last-seen 컬럼 + ObservationRecord에 tier 영속.
-  관찰이력 패널에 tier별 집계도 고려.
+- [x] **AC-4** observe 루프 배선 ✅ **완료(`observe_loop.py`)**: `run_observe_loop`에 `scheduler`/`mono_fn`/
+  `max_runtime_sec` 추가 — scheduler 주입 시 매 패스 `select_due(now_mono, candidate_syms, held=())`로 예산-bound
+  CANDIDATE 폴 선택(held는 observe_once가 force-poll, 예산 무소비), `_ShowAllCache`로 dashboard는 전 후보 표시
+  (cached+fresh, flicker 방지·tier+last-seen-age). `observe_once`에 `poll_symbols`/`scheduler`/`now_mono`(None=전체
+  =하위호환), held∪폴만 스냅샷, fetch 실패→record(fetch_ok=False) backoff. `_dry_run_entry`가 compute_proximity+
+  classify_tier 계산→record + EntryEvalRow.proximity/tier. main()=with_depth=False(1콜/스냅샷)+ObserveScheduler
+  (env `OBSERVE_CALLS_PER_TICK` 기본 8)+sink는 dashboard=merged·observation_history=fresh ONLY(stale 중복집계 차단).
+  `--interval`=base tick(기본 2s) 재해석·plist staging 갱신(`--interval 2 --max-runtime-sec 23400`, ⚠️소유자
+  bootout→bootstrap 재설치 필요). **검수=Codex /codex-safety(CRITICAL 0·order-path 구조적 부재 확인) + deep-review
+  19-agent**: 둘 다 실결함 적발·수정 — MAJOR(held가 candidate 예산 잠식→`held=()`로 분리)·MINOR(merged가 fresh None
+  스냅샷으로 cached good 덮어씀→non-None만 overlay)·candidate_symbols 매 패스 재계산(dropped 후보 linger 차단)·
+  from_dict tier d.get 가드. **2937 passed**·ruff clean.
+- [x] **AC-5** 대시보드 ✅ **완료(`index.html`)**: stWatch에 tier(🔴집중/🟡접근/🟢대기) + 갱신전(last-seen age,
+  >120s=neg) 컬럼 + `WatchlistView.tier`(optional, to_dict/from_dict 라운드트립) + build_observe_dashboard_state
+  `age_by_symbol`→data_age_sec. 라이브 preview 검증(temp state): hot/warm/cold 배지·age 버킷(방금/N초전/N분전) 정확
+  렌더·API가 tier/age 서빙. (ObservationRecord에 tier 영속·관찰이력 tier별 집계는 미착수=불필요 — watchlist 패널이
+  tier 소비, observation_history는 tier 없이 무손상).
+- [ ] **AC-6(deep-review 적발 follow-up·별도 슬라이스)** observe 후보 라이브 reload + 만료 처리. **근본(pre-existing,
+  AC-4 무관·읽기전용 무자본위험이나 AC-4 목적·RG-M1 측정 substrate 오염)**: observe `main()`이 `_load_candidates`로
+  **부팅 1회 고정**(CandidateReloader 미사용=line 존재하나 order_loop만 씀)·`expires_at` per-item 부착하나 observe
+  **런타임 미판독** → 09:00 launchd run이 장전/첫스캔 후보를 6.5h 고정 관찰(intraday 4회 재스캔 무시·만료 후보 계속
+  폴/스케줄/대시보드/observation_history 누적). **수정 청사진**: run_observe_loop에 `candidates_provider` seam(또는
+  CandidateReloader 주입)+매 패스 `reloader.current()`로 후보 갱신(candidate_symbols 이미 매 패스 재계산=plumbing
+  준비됨)·만료 후보 per-pass 필터(order_tick `is_expired` 동형). order_loop의 C1/C1a 동형 = "observe C1a". 설계질문
+  포함(만료 후보 observation_history 집계 중단?·scheduler prune?)이라 별도 슬라이스·검수 동반. ⚠️staleness 튜닝
+  레버=`OBSERVE_CALLS_PER_TICK`(60후보·budget 8·HOT-heavy 세션서 COLD tail age 길어짐, age 컬럼이 정직 노출하나
+  상한 미보장 — 후보 많으면 budget 상향).
 
 ## 🌐 Regime 안정수익(상승·하락·횡보) 보강 로드맵 (2026-06-11 조사·Codex 2-관점 토론 수렴)
 
