@@ -54,8 +54,10 @@ from common.utils.atomic_json import append_jsonl, write_json
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import (
+    is_expired,
     is_kr_continuous_session,
     market_trading_date,
+    utc_now,
     utc_now_iso,
 )
 from v3_trader.activation.activation_engine import ActivationEngine
@@ -216,6 +218,9 @@ class ObservePassView:
       candidate, freshly-polled ones updated, the rest holding their last value.
     - ``age_by_symbol`` — seconds since each candidate's last fresh poll (0.0 = polled this pass), so
       the panel can show staleness honestly.
+    - ``candidates`` — the ACTIVE candidate set this pass (after live reload + expiry filter, AC-6), so
+      the sink projects the dashboard against the same candidates the pass actually observed (an expired
+      / dropped candidate is absent here, hence absent from the panel and observation_history).
 
     Under uniform (non-adaptive) polling ``fresh is merged`` and ``age_by_symbol`` is empty (every
     candidate is polled every pass, so nothing is stale)."""
@@ -223,6 +228,7 @@ class ObservePassView:
     fresh: ObserveReport
     merged: ObserveReport
     age_by_symbol: dict[str, float]
+    candidates: tuple[CandidateItem, ...] = ()
 
 
 class _ShowAllCache:
@@ -641,6 +647,8 @@ def run_observe_loop(
     scheduler: ObserveScheduler | None = None,
     mono_fn: Callable[[], float] = time.monotonic,
     max_runtime_sec: float | None = None,
+    candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
+    now_fn: Callable[[], datetime] = utc_now,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -653,7 +661,25 @@ def run_observe_loop(
     - ``scheduler`` set: ADAPTIVE — ``interval_sec`` is the base tick (loop cadence granularity); each
       pass ``select_due`` picks a budget-bounded CANDIDATE subset (due/HOT-first; current holdings are
       force-polled by ``observe_once`` on top, never via the budget), and the ``_ShowAllCache`` lets the
-      dashboard still show ALL candidates (cached + fresh) without flicker.
+      dashboard still show all OBSERVED candidates (cached + fresh) without flicker — a brand-new
+      candidate not yet polled (budget) has no row until its first successful poll, then fills in.
+
+    Candidate sourcing (AC-6): each pass sources its candidate set fresh —
+    - ``candidate_reloader`` (when set, mirrors the order loop's C1a) is called every pass so an
+      intraday rescan that overwrites the candidate file is picked up live, instead of the loop being
+      pinned to the boot snapshot for the whole session. With no reloader the static ``candidates`` is
+      used (tests / one-shot). The reloader MUST be fail-soft (it is called unguarded each pass, as in
+      the order loop) — the production ``CandidateReloader.current`` returns ``[]`` on a read error,
+      which simply observes only holdings that pass and self-heals next pass.
+    - expired candidates are dropped each pass (``expires_at`` past ``now_fn()``, mirrors the order
+      loop's per-tick ``is_expired`` skip), so an expired scan is no longer polled / scheduled /
+      dashboarded / accumulated into observation_history. (A record from earlier passes — when the
+      candidate was still valid — correctly remains in the day's history; expiry only stops further
+      accumulation.) ``now_fn`` is the wall clock (``expires_at`` is wall time), distinct from the
+      scheduler's monotonic ``mono_fn``; injectable for deterministic tests. It governs the EXPIRY
+      FILTER only — the dashboard / observation_history sink stamps its own ``utc_now`` for record
+      timestamps and the trading-date day-file (in production both are ``utc_now``, so consistent; a
+      test injecting ``now_fn`` determinizes which candidates are dropped, not the record timestamps).
 
     ``dashboard_sink`` (when set) receives an :class:`ObservePassView` each pass — main() wires it to
     write the merged show-all DashboardState (dashboard.json) and accumulate the FRESH pass into
@@ -671,11 +697,17 @@ def run_observe_loop(
         tick_mono = mono_fn()
         if max_runtime_sec is not None and (tick_mono - start_mono) >= max_runtime_sec:
             break
-        # Recompute the candidate symbol set EACH pass so prune/select_due/merged/age all track the
-        # CURRENT candidates — if the candidate list ever changes mid-run (a future observe-side live
-        # reload), a dropped candidate is pruned from the cache the next pass (Codex review MAJOR: a
+        # Source candidates FRESH each pass (AC-6): live reload (intraday rescans) + drop expired, so
+        # the loop tracks the CURRENT tradeable set, never a frozen boot snapshot. Recomputing the
+        # symbol set each pass also prunes a dropped candidate from the cache next pass (Codex MAJOR: a
         # one-time snapshot let a dropped candidate linger in the merged view with a default-open gate).
-        candidate_symbols = [c.symbol for c in candidates]
+        source = candidate_reloader() if candidate_reloader is not None else candidates
+        wall_now = now_fn()
+        active_candidates = tuple(
+            c for c in source
+            if c.expires_at is None or not is_expired(c.expires_at, wall_now)
+        )
+        candidate_symbols = [c.symbol for c in active_candidates]
         if scheduler is None:
             poll_symbols: list[str] | None = None
             now_mono: float | None = None
@@ -689,7 +721,7 @@ def run_observe_loop(
         report = observe_once(
             runtime,
             obs,
-            candidates=candidates,
+            candidates=active_candidates,
             kill_switch_active=kill_switch_active(),
             protective_blocked=protective_blocked(),
             bot_owned_symbols=bot_owned_symbols(),
@@ -700,7 +732,9 @@ def run_observe_loop(
         reports.append(report)
         if dashboard_sink is not None:
             if scheduler is None:
-                view = ObservePassView(fresh=report, merged=report, age_by_symbol={})
+                view = ObservePassView(
+                    fresh=report, merged=report, age_by_symbol={}, candidates=active_candidates,
+                )
             else:
                 cache.update(report, now_mono)  # type: ignore[arg-type]  # now_mono is float here
                 cache.prune(candidate_symbols)
@@ -708,6 +742,7 @@ def run_observe_loop(
                     fresh=report,
                     merged=cache.merged_report(report, candidate_symbols),
                     age_by_symbol=cache.age_by_symbol(now_mono, candidate_symbols),  # type: ignore[arg-type]
+                    candidates=active_candidates,
                 )
             dashboard_sink(view)
         n += 1
@@ -751,9 +786,9 @@ class CandidateReloader:
     The trader boots ONCE but scans refresh through the day — the INTRADAY scan runs 4x and each
     run OVERWRITES the day's ``{MARKET}_{PROFILE}_{DATE}.json``. Without live reload the trader
     trades the STALE boot snapshot for the whole session and never sees the newer scans (C1-minimal
-    only stops EXPIRED candidates from driving entries; it does not surface fresh ones). ``poll``
-    returns a freshly-loaded candidate list when the candidate files changed since the last poll,
-    else ``None`` (a cheap no-op — a handful of ``stat()`` calls).
+    only stops EXPIRED candidates from driving entries; it does not surface fresh ones). ``current()``
+    returns the latest loaded candidate list — re-reading the files only when they changed since the
+    last call, else returning the cache (a cheap no-op — a handful of ``stat()`` calls).
 
     The change signature is the sorted set of ``(name, mtime_ns, size)`` over ``*.json`` in the dir,
     so an add / remove / overwrite all trigger a reload (size guards the mtime-granularity edge — a
@@ -889,7 +924,12 @@ def main(argv: list[str] | None = None) -> None:
         jitter=default_jitter,
     )
 
-    observe_candidates = _load_candidates(settings)
+    # AC-6: source candidates LIVE through the day (mirrors the order loop's C1a). The trader boots
+    # once but the INTRADAY scan overwrites the candidate file ~4x/session; a one-shot _load_candidates
+    # would pin observe to the 09:00 boot snapshot for 6.5h (ignoring rescans, observing expired scans)
+    # and contaminate observation_history / the RG-M1 substrate. The reloader re-reads only on a file
+    # change (cheap stat() otherwise) and run_observe_loop drops expired candidates each pass.
+    candidate_reloader = CandidateReloader(settings)
     # Bridge the observation to the dashboard: project each pass into DashboardState and write the
     # ROOT shared/state/dashboard.json (NOT the mode partition — the dashboard reads the root, same
     # as the orchestrator's write_dashboard). This lights up the live '트레이딩 루프 실시간' panel with
@@ -904,10 +944,12 @@ def main(argv: list[str] | None = None) -> None:
 
     def _write_dashboard(view: ObservePassView) -> None:
         now = utc_now_iso()
+        # Project against the pass's ACTIVE candidate set (view.candidates = post reload+expiry, AC-6),
+        # so an expired/dropped candidate is gone from the panel and history, not a stale carry-over.
         # Dashboard: the MERGED show-all projection (cached + fresh) so the panel shows every candidate
         # without flicker, tagged with tier + last-seen age (AC-4/AC-5).
         merged_state = build_observe_dashboard_state(
-            view.merged, observe_candidates, generated_at=now, age_by_symbol=view.age_by_symbol,
+            view.merged, view.candidates, generated_at=now, age_by_symbol=view.age_by_symbol,
         )
         write_json(dashboard_path, merged_state.to_dict())
         # observation_history: accumulate ONLY the FRESH candidates this pass — the priced + dry-run-
@@ -915,7 +957,7 @@ def main(argv: list[str] | None = None) -> None:
         # counted). Never cached repaints, so 'passes' / reason counts never inflate for symbols not
         # re-read this cycle.
         fresh_state = build_observe_dashboard_state(
-            view.fresh, observe_candidates, generated_at=now,
+            view.fresh, view.candidates, generated_at=now,
         )
         trading_date = market_trading_date("KR")
         day = update_observation_day(
@@ -927,12 +969,12 @@ def main(argv: list[str] | None = None) -> None:
     run_observe_loop(
         runtime,
         obs,
-        candidates=observe_candidates,
         max_passes=args.max_passes,
         interval_sec=args.interval,
         dashboard_sink=_write_dashboard,
         scheduler=scheduler,
         max_runtime_sec=args.max_runtime_sec,
+        candidate_reloader=candidate_reloader.current,
     )
 
 

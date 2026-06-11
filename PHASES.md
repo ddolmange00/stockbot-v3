@@ -150,16 +150,22 @@
   `age_by_symbol`→data_age_sec. 라이브 preview 검증(temp state): hot/warm/cold 배지·age 버킷(방금/N초전/N분전) 정확
   렌더·API가 tier/age 서빙. (ObservationRecord에 tier 영속·관찰이력 tier별 집계는 미착수=불필요 — watchlist 패널이
   tier 소비, observation_history는 tier 없이 무손상).
-- [ ] **AC-6(deep-review 적발 follow-up·별도 슬라이스)** observe 후보 라이브 reload + 만료 처리. **근본(pre-existing,
-  AC-4 무관·읽기전용 무자본위험이나 AC-4 목적·RG-M1 측정 substrate 오염)**: observe `main()`이 `_load_candidates`로
-  **부팅 1회 고정**(CandidateReloader 미사용=line 존재하나 order_loop만 씀)·`expires_at` per-item 부착하나 observe
-  **런타임 미판독** → 09:00 launchd run이 장전/첫스캔 후보를 6.5h 고정 관찰(intraday 4회 재스캔 무시·만료 후보 계속
-  폴/스케줄/대시보드/observation_history 누적). **수정 청사진**: run_observe_loop에 `candidates_provider` seam(또는
-  CandidateReloader 주입)+매 패스 `reloader.current()`로 후보 갱신(candidate_symbols 이미 매 패스 재계산=plumbing
-  준비됨)·만료 후보 per-pass 필터(order_tick `is_expired` 동형). order_loop의 C1/C1a 동형 = "observe C1a". 설계질문
-  포함(만료 후보 observation_history 집계 중단?·scheduler prune?)이라 별도 슬라이스·검수 동반. ⚠️staleness 튜닝
-  레버=`OBSERVE_CALLS_PER_TICK`(60후보·budget 8·HOT-heavy 세션서 COLD tail age 길어짐, age 컬럼이 정직 노출하나
-  상한 미보장 — 후보 많으면 budget 상향).
+- [x] **AC-6 observe 후보 라이브 reload + 만료 필터 ✅ 완료(`observe_loop.py`)**: deep-review 적발 frozen-snapshot
+  MAJOR 해소. `run_observe_loop`에 `candidate_reloader`(매 패스 `reloader.current()`로 라이브 갱신=intraday 재스캔
+  반영) + `now_fn`(wall-clock, 매 패스 `is_expired(expires_at, now_fn())`로 만료 후보 drop). active set이 폴/스케줄/
+  cache/dashboard/observation_history 전부를 구동(ObservePassView.candidates로 sink가 active set 투영). main()이
+  `_load_candidates` 1회고정→`CandidateReloader(settings)`. order_loop C1/C1a byte-동형(reloader 무가드=fail-soft
+  current() 의존, clock 분리 wall vs mono). **검수=Codex(CRITICAL 0·order-path 부재) + deep-review 13-agent("구현
+  정확·7 불변식 검증")**: 실결함 0(MINOR/NIT만)·문서 정직화(reloader 계약·`poll`→`current()`·"ALL"→"observed"
+  candidates·now_fn 범위) + 만료 mid-session 전이 테스트·fresh⊆candidates 불변식 테스트 추가. **2940 passed**·ruff clean.
+  **acknowledged(무수정)**: build_observe_dashboard_state:571 fail-open gate fallback=pre-existing·display-only(주문0)·
+  correct-by-construction(entry_evals⊆gate_decisions). now_fn은 expiry 필터만 지배(sink는 자체 utc_now=프로덕션 일치).
+- [ ] **AC-7(deep-review Point 3·최고 잔여위험·별도 슬라이스)** 빈-reload health 신호. **위험**: `CandidateReloader.current()`가
+  read-error/부팅이 첫 스캔과 레이스/malformed 파일에 fail-soft `[]` 반환 → observe가 6.5h **0건 누적**(RG-M1 데이터
+  하루 손실)인데 대시보드 노트는 "장중인데 관찰 후보 0건…observe는 정상 가동 중"으로 **정상처럼 오표시**(빈-스캔 vs
+  reload-결함 구분 불가, 유일 신호=launchd 로그 log.warning). **수정 청사진**: reloader가 "직전 load 실패" 플래그 노출
+  (현재 []는 빈-스캔/실패 양쪽) → 연속 빈-reload-실패 N회 시 `_empty_watchlist_note`가 "고장 의심" 분기(W3 인수인계
+  "N스캔후 store 빈채로면 health 신호" 동형). 설계질문(N 임계·노트 문구) 포함이라 별도 슬라이스. order_loop도 동형 적용 검토.
 
 ## 🌐 Regime 안정수익(상승·하락·횡보) 보강 로드맵 (2026-06-11 조사·Codex 2-관점 토론 수렴)
 

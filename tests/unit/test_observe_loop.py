@@ -9,6 +9,8 @@ activation + watcher path on live prices without ordering.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -512,6 +514,75 @@ def test_adaptive_loop_drops_removed_candidate_from_show_all(tmp_path):
     assert set(views[0].merged.entry_evals) == {"000660", "000661"}  # both observed pass 1
     assert set(views[1].merged.entry_evals) == {"000660"}            # 000661 pruned after the drop
     assert "000661" not in views[1].age_by_symbol
+
+
+def test_observe_loop_uses_candidate_reloader_each_pass(tmp_path):
+    # AC-6: candidates are sourced LIVE each pass via the reloader (an intraday rescan that adds a
+    # candidate is picked up mid-run), not pinned to a boot snapshot.
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    sets = [[_candidate("000660")], [_candidate("000660"), _candidate("000661")]]
+    calls = {"n": 0}
+
+    def reloader():
+        batch = sets[min(calls["n"], len(sets) - 1)]
+        calls["n"] += 1
+        return batch
+
+    views: list[ObservePassView] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, max_passes=2, sleep_fn=lambda _s: None,
+            candidate_reloader=reloader, dashboard_sink=views.append,
+        )
+    assert {c.symbol for c in views[0].candidates} == {"000660"}
+    assert {c.symbol for c in views[1].candidates} == {"000660", "000661"}  # live reload picked up B
+    assert "000661" in views[1].fresh.entry_evals                          # newly-reloaded one observed
+    # invariant 7 (deep-review): fresh observations are a subset of the pass's ACTIVE candidate set —
+    # the dashboard/history can never project a candidate the pass did not actually observe.
+    for v in views:
+        assert set(v.fresh.entry_evals) <= {c.symbol for c in v.candidates}
+
+
+def test_observe_loop_expiry_mid_session_stops_accumulation(tmp_path):
+    # AC-6: a candidate valid early (pass 1) but expiring mid-session (pass 2) drops out of the active
+    # set the pass it expires. Pins the "expiry stops further accumulation" path — the default expiry
+    # (16:00 KST) is after the 15:30 launchd run end, so this transition is otherwise never exercised.
+    c = replace(_candidate("000660"), expires_at="2026-06-12T05:00:00+00:00")
+    before = datetime(2026, 6, 12, 4, 0, 0, tzinfo=UTC)  # pass 1: not yet expired
+    after = datetime(2026, 6, 12, 6, 0, 0, tzinfo=UTC)   # pass 2: expired
+    clocks = iter([before, after])
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    views: list[ObservePassView] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=[c], max_passes=2, sleep_fn=lambda _s: None,
+            now_fn=lambda: next(clocks), dashboard_sink=views.append,
+        )
+    assert {x.symbol for x in views[0].candidates} == {"000660"}  # valid pass 1
+    assert views[1].candidates == ()                             # expired pass 2 -> dropped
+    assert views[1].fresh.entry_evals == {}                      # no longer observed/accumulated
+
+
+def test_observe_loop_drops_expired_candidates(tmp_path):
+    # AC-6: an expired candidate (expires_at in the past relative to now_fn) is not observed / polled /
+    # surfaced — mirrors the order loop's per-tick is_expired skip, so it never feeds observation_history.
+    fresh_c = _candidate("000660")  # expires_at None -> never expired
+    expired_c = replace(_candidate("000661"), expires_at="2020-01-01T00:00:00+00:00")
+    fixed_now = datetime(2026, 6, 12, 4, 0, 0, tzinfo=UTC)
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    views: list[ObservePassView] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=[fresh_c, expired_c], max_passes=1, sleep_fn=lambda _s: None,
+            now_fn=lambda: fixed_now, dashboard_sink=views.append,
+        )
+    v = views[0]
+    assert {c.symbol for c in v.candidates} == {"000660"}  # expired 000661 dropped from active set
+    assert "000661" not in v.fresh.entry_evals
+    assert "000661" not in v.fresh.snapshots               # not even polled
 
 
 def test_uniform_loop_passview_fresh_is_merged(tmp_path):

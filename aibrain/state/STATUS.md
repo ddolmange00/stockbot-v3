@@ -331,6 +331,16 @@ per-pass 필터(plumbing은 candidate_symbols 매 패스 재계산으로 준비�
 **게이트(자율불가, 변동없음)**: RG-M1 consumer(데이터 누적 후)·양성경로 점화(상승장+attended)·DASH-3/라이브진입(ATR 피드)·
 L3(장중 probe 2종).
 
+**AC-6 observe 라이브 reload + 만료 필터 완료(2026-06-12, deep-review frozen-snapshot MAJOR 해소)**: `run_observe_loop`에
+`candidate_reloader`(매 패스 `reloader.current()` 라이브 갱신=intraday 재스캔 반영)+`now_fn`(wall-clock 만료 drop).
+active set이 폴/스케줄/cache/dashboard/observation_history 전부 구동(ObservePassView.candidates). main() `_load_candidates`
+1회고정→`CandidateReloader`. order_loop C1/C1a byte-동형(reloader 무가드=fail-soft current() 의존). **검수=Codex(CRITICAL 0·
+order-path 부재)+deep-review 13-agent("구현 정확·7 불변식 검증")**: 실결함 0·문서 정직화·테스트(만료 mid-session 전이·
+fresh⊆candidates) 추가. **2940 passed**·ruff clean. **인수인계**: ①**AC-7(최고 잔여위험)**=빈-reload health 신호 — reloader가
+fail-soft `[]`(read-error/부팅레이스/malformed) 반환 시 observe 6.5h 0건 누적인데 노트는 "정상 가동 중" 오표시(빈-스캔 vs
+결함 구분불가) → reloader "직전 실패" 플래그+연속 빈 N회 시 health 분기(W3 동형, 설계질문 포함 별도 슬라이스) ②plist 재설치
+(owner) ③launchd 누적 지켜보기. **적응형 관찰 AC-1~AC-6 완료**, AC-7만 follow-up.
+
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
 - **T2 aibrain control-plane**(engine v0.7.0 + V3 거버넌스 + 강제기 재배선 + seed backlog) — 커밋 `e0d83e9`.
