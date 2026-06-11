@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  STOCKBOT_V3 v3_trader READ-ONLY observe loop launchd (DASH 데이터 자동누적).
+  READ-ONLY · 주문 0건(구조적): 주문 클라이언트 미import. 매 패스 balance/snapshot을 읽어 후보별
+  판단을 평가하고 shared/state/dashboard.json + shared/state/observation_history/<date>.json 영속.
+  ENABLE_TRADING=false·KIS_ENV=paper(trader.paper.env) — 무인 BUY 리스크 없음.
+  평일 KST 09:00 1회 기동 → interval 120s × 180패스(≈장 세션) 후 종료(1 process/day). 휴장일도
+  기동되나 read-only라 무해. KeepAlive 없음(크래시 시 익일 재기동).
+  설치(대표님):
+    cp logs/com.stockbot.v3.trader.observe.plist scripts/launchd/   # (선택) 레포 보관
+    cp logs/com.stockbot.v3.trader.observe.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.stockbot.v3.trader.observe.plist
+  테스트 1회:  launchctl kickstart -k gui/$(id -u)/com.stockbot.v3.trader.observe
+  해제:        launchctl bootout gui/$(id -u)/com.stockbot.v3.trader.observe
+  로그:        tail -f logs/launchd_observe.out  /  logs/launchd_observe.err
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.stockbot.v3.trader.observe</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
+    <string>-m</string>
+    <string>v3_trader.runtime.observe_loop</string>
+    <string>--env-file</string>
+    <string>/Users/ljm/STOCKBOT_V3/env/trader.paper.env</string>
+    <string>--interval</string>
+    <string>120</string>
+    <string>--max-passes</string>
+    <string>180</string>
+    <string>--log-json</string>
+  </array>
+
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+  </array>
+
+  <key>RunAtLoad</key>
+  <false/>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/ljm/STOCKBOT_V3</string>
+
+  <key>StandardOutPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_observe.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_observe.err</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>/Users/ljm</string>
+  </dict>
+</dict>
+</plist>
