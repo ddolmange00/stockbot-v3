@@ -227,6 +227,17 @@ A6a tiered-spread(models.py)+universe_reconciliation_design.md가 타 세션 미
 공존 — 명시 pathspec 커밋으로 무접촉 보존(pitfall 준수). 대표님 결정(섀도우-퍼스트)=Stage3 게이트를
 시점→**성과 기준**으로: paper 섀도우 성과 통과→소액 실계좌(체결 캘리브레이션 목적)→증액.
 
+**음성경로 지지선 관찰 검증 + pocket_pivot vote-only(2026-06-11 장중, `3948723`)**: observe_loop read-only
+2 pass로 '우량주 스캔→watcher 지지선 관찰' 음성경로 실증(주문0·auth OK·10후보 라이브 시세·crash0·KOSPI 하락장
+price 7730<MA20 7963·20d −1.17%→kospi_trend_ok FAIL=음성경로). 관찰 메커니즘은 정상이나 **갭 적발**: watcher가
+SWING_TREND_FOLLOW를 support-PULLBACK으로만 해석(_PLAYBOOK_SPEC) vs pocket_pivot은 레벨 날조 금지로 support를
+비움 → pocket-only 후보(002220·319660)는 trigger=None→영구 _WATCH_NONE(dangling 진입 계약, 지지선 관찰·진입
+구조적 불가). **A안**=pocket_pivot을 gap_up_continuation 선례 동형 vote-only 전환(POCKET_PIVOT_DETECTED 측정
+태그 유지·measure-then-weight 무손상, 진입 주장[playbook/activation/level]만 제거). Codex 2회 교차(설계+구현
+diff·블로킹0)·비판적 수용(anchored_vwap도 자체 playbook無→357880류는 cross-thesis contamination 제거=손실 아님).
+support 동반 producer(volume_money_surge)만 SWING_TREND_FOLLOW 진입 후보로 남음. 다음 PREMARKET 스캔부터 반영·
+**2839 passed**·ruff clean. 잔여=order_loop 음성경로 점화(watch/queue 지지선 추적·attended+Codex gold 교차) 대기.
+
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
 - **T2 aibrain control-plane**(engine v0.7.0 + V3 거버넌스 + 강제기 재배선 + seed backlog) — 커밋 `e0d83e9`.
