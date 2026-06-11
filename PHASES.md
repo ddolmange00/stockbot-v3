@@ -73,6 +73,49 @@
 
 ---
 
+## 🌐 Regime 안정수익(상승·하락·횡보) 보강 로드맵 (2026-06-11 조사·Codex 2-관점 토론 수렴)
+
+> **배경**: 라이브 음성경로 검증서 `kospi_trend_ok`가 universal hard gate(conditions.py `price>ma20 ∧ ret>1%`)라
+> 하락장 long 전략을 **측정조차 못 함** 적발. Codex 전략조사(regime=exposure router)↔measure-first 적대비평 토론
+> → **수렴: 측정 먼저, 행동변경은 측정 통과 후**. ⛔ 측정 전 행동변경 금지(과적합 표면 경고 = 4 regime×8 type×9
+> playbook whitelist만 68+ 자유도). regime별 multiplier·whitelist·인버스ETF는 DSR/PBO/≥2 disjoint cohort 통과
+> 게이트 뒤. 대표님 우려("3 regime 안정수익")의 **전제 = regime별 edge 측정**(지금은 Track2가 regime 미분리).
+> **스캔 진단(2026-06-11)**: top_n=10 하드코딩(candidate_writer.py)·랭킹=scout_score(RVOL+레벨)만·우량주/단타/스윙은
+> 태그만 랭킹 무영향(family 비움, Stage-1 정직). = "측정 전이라 우선순위 미부여"가 의도된 현 상태.
+
+### 즉시 (measurement-safe, 주문경로 무관 — 두 Codex 공통 허용)
+- [ ] **RG-M1** Track2 **regime별 stratify** — reject_tracker/tag_verdict가 신호 forward edge를 상승/하락/횡보 regime별
+  분리 집계. market-wide regime은 **file/report-level cohort metadata**(per-candidate engine_votes 금지 = 기존 가드
+  scan_orchestrator.py:430·signal_enrichment.py 준수). 재사용=market_breadth·kospi_regime·tag_verdict. → "현 신호가
+  regime별로 정말 다른 edge인가" 측정 = 3-regime 전략·우량주 우선순위 부여의 전제.
+- [ ] **RG-M2** Portfolio **gross exposure hard cap** — managed+working BUY+open intent+proposed notional 집계를 **먼저
+  report/로그** → 대표님 승인 숫자로 `MAX_GROSS_EXPOSURE_PCT` 고정 hard-block(RiskEngine 레벨, regime 무관 자본보존).
+  ⚠️regime별 multiplier 금지(measure-first). 아래 아이디어큐 gross-exposure 항목 승격. 근거=risk_sizer 종목당 20%만·
+  risk_engine 액션별 집계(누적 미반영).
+
+### 측정 라벨만 (행동 무영향)
+- [ ] **RG-M3** 시장 regime **state 라벨** — KospiRegime(현 price/ma20/20d 숫자)을 BULL/SIDEWAYS/BEAR 3-state 라벨로
+  (trend+breadth). PANIC은 VKOSPI 소스 부재(§스캔 VKOSPI)로 보류. report metadata만, 진입 게이트 미연결.
+
+### 측정 통과 후 게이트 (⛔ 지금 켜기 금지 — improvement_loop DSR/PBO/≥2 disjoint cohort 통과 필수)
+- [ ] **RG-G1** `kospi_trend_ok` opt-out/exposure-router — RG-M1 regime별 edge 통과 cohort 한정. quality_swing_design.md
+  종목추세게이트 대체 연결. no-op subtractive opt-out scaffold부터·attended 점화. (두 Codex 토론: "scaffold도 측정 전이면 금지" → 측정 게이트 뒤로 확정)
+- [ ] **RG-G2** **QUALITY_DEFENSIVE** archetype — VALUE_PULLBACK_COHORT(quality_reversal_cohort.py) 측정 통과 후 진입
+  토큰화(현 soft tag→archetype). low-vol/배당/quality 방어 슬롯. (Codex: "BLUECHIP"보다 변동성·재무안정·유동성 본질)
+- [ ] **RG-G3** mean-reversion **regime 제한** — STOCK_TREND_*×archetype forward edge 측정 후 range 전용 게이팅(현
+  oversold=MA200 위 dip만, tail_reversion=tag-only).
+- [ ] **RG-G4** sector/factor **집중 cap** — 측정 report 먼저 → 고정 hard concentration cap(alpha cap 아님). PortfolioState에
+  sector/factor group 필드 신규. sector_rs·factor_momentum 재사용. (현재 MAX_POSITIONS 개수 cap만)
+- [ ] **RG-G5** **volatility targeting** live sizing — closed-trade 누적 후 동적 atr_mult/risk fraction(현 ATR fixed-R, DEFER).
+  Kelly는 full 금지·0.25 cap 또는 drawdown-scaled(Codex). 아래 아이디어큐 Kelly·vol 항목 통합.
+
+### 별도 측정 트랙 (완전 신규·KR 현실 검증 필수)
+- [ ] **RG-X1** 인버스 ETF 전략 — KODEX 인버스 등 long 매수로 하락장 노출(공매도 불가 KR 우회). ⚠️daily-reset·콘탱고·
+  괴리·비용 = **별도 ETF universe+측정 트랙으로 분리**(현 schema 토큰 없음, candidate_schema 미등재). +EV 실증 전 진입
+  금지 — 두 Codex 모두 "새 손실 경로 가능" 경고. 완전 신규.
+
+---
+
 ## 트랙 A 잔여 — v3_discord (스캔/분석/브리핑)
 
 > ✅ 완료분(archive §트랙 A): A-1 데이터 배선 전체·A-0 specialist 결선·A-2-2~4 일봉 디텍터(VCP/Oversold/Gapdown)·A-3-0 봇 상주·A-3-6 /scan 재스캔 일부.
@@ -169,13 +212,13 @@
 | missed_winner 피드백 루프 — activation_rate 자동 조정 | 지나친 hard block이 alpha를 차단할 가능성 | Phase 4+ |
 | 옵션 플로우 데이터 소스 추가 | 대형주 방향성 선행 신호 | Phase 3+ |
 | 외인·기관 쌍끌이 필터 (V2 kr_institutional_flow 참조) | V2에서 win rate 75% 확인된 신호 | Phase 1 specialist |
-| Kelly 동적 fraction (V2 kelly_dynamic 참조) | 연속 손실 시 포지션 축소 자동화 | Phase 3 |
+| Kelly 동적 fraction (V2 kelly_dynamic 참조) | 연속 손실 시 포지션 축소 자동화. full Kelly 금지·0.25 cap/drawdown-scaled(Codex) | → §Regime RG-G5 통합 |
 | 섹터 로테이션 필터 (V2 kr_sector_rotation 참조) | 약세 섹터 종목 score 페널티 | Phase 1 family_score |
 | OllamaAdvisor 뉴스 해석 — scout 상위 후보만 | Phase 1에서 전체 종목 LLM 금지 확정 | Phase 2~3 |
 | RVOL candidate_type 정규화 계수 실데이터 보정 | rvol_band.py 계수 현재 1.0(identity) — EVENT/GAP vs SWING 구조적 RVOL 격차 보정에 실제 분포 필요. 추정 금지 | Phase 4 (paper 로그 누적 후) |
 | 진짜 per-symbol RVOL 히스토리 (Q1-C) | cross-symbol percentile은 종목별 베이스라인 차이 미반영 | Phase 4 |
-| 동적 atr_mult (실현 adverse-excursion-in-ATR percentile) | RiskSizer tier 배수를 closed-trade 결과 기반으로 동적화. **현재 closed-trade 데이터 0건 → cold-start 영구 fallback = dead code + 0데이터 fitting = 오버피팅.** Risk Reviewer 합의: defer 확정. 온라인화 시 tier당 N≥30 closed trade 미만이면 tier base fallback 게이트 필수 | Phase 4 (closed-trade 누적 후) |
-| 포트폴리오 gross-exposure 캡 | RiskSizer max_position_pct=20%는 종목당 한도일 뿐 — 5개 20% 포지션 = 100% 노출. _chk_liquidation_buffer는 call별 total equity 기준이라 누적 미반영. RiskEngine 레벨 집계 캡 필요 | Phase 3~4 RiskEngine |
+| 동적 atr_mult (실현 adverse-excursion-in-ATR percentile) | RiskSizer tier 배수를 closed-trade 결과 기반으로 동적화. **현재 closed-trade 데이터 0건 → cold-start 영구 fallback = dead code + 0데이터 fitting = 오버피팅.** Risk Reviewer 합의: defer 확정. 온라인화 시 tier당 N≥30 closed trade 미만이면 tier base fallback 게이트 필수 | → §Regime RG-G5 통합 (Phase 4) |
+| 포트폴리오 gross-exposure 캡 | RiskSizer max_position_pct=20%는 종목당 한도일 뿐 — 5개 20% 포지션 = 100% 노출. _chk_liquidation_buffer는 call별 total equity 기준이라 누적 미반영. RiskEngine 레벨 집계 캡 필요 | → §Regime RG-M2 통합 (Phase 3~4) |
 | RiskSizer 파라미터 env 와이어링 | risk_per_trade_pct/max_position_pct가 현재 dataclass 하드코딩 default. docstring은 "expose via env" 명시 — 미구현 | Phase 3 (main.py 배선 시) |
 | PaperBroker 호가단위(tick) 반올림 | 체결가를 KR 호가단위로 스냅. tick 테이블이 가격대별 가변 + 제도 변경 이력 → 현재 추정 금지로 미적용. 권위 있는 현행 호가단위 테이블 확보 후 적용 | Phase 4+ |
 | PaperBroker 적응형 슬리피지 | 고정 bps 대신 스프레드/RVOL 기반 동적 슬리피지. paper 체결 로그 누적 후 실제 분포로 보정 | Phase 4 (paper 로그 누적 후) |
