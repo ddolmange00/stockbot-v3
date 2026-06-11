@@ -74,6 +74,32 @@ def test_loop_running_true_unblanks_panel():
     assert state.positions == ()  # observe is read-only — no managed positions
 
 
+def test_empty_watchlist_note_out_of_session():
+    # _TS = 06:00 UTC = 15:00 KST is in-session; use a post-close instant for the out-of-session note.
+    report = _report(entry_evals={}, gate_decisions={}, snapshots={})
+    state = build_observe_dashboard_state(report, (), generated_at="2026-06-11T09:30:00+00:00")  # 18:30 KST
+    assert state.watchlist == ()
+    assert state.watchlist_note is not None
+    assert "장중 아님" in state.watchlist_note  # 마감 후 = 정상 대기
+
+
+def test_empty_watchlist_note_in_session_no_candidates():
+    report = _report(entry_evals={}, gate_decisions={}, snapshots={})
+    # 2026-06-11 04:00 UTC = 13:00 KST (Thu) — within the continuous session.
+    state = build_observe_dashboard_state(report, (), generated_at="2026-06-11T04:00:00+00:00")
+    assert "장중인데 관찰 후보 0건" in (state.watchlist_note or "")
+
+
+def test_no_note_when_watchlist_has_rows():
+    report = _report(
+        entry_evals={"A": _eval("A")},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"),), generated_at="2026-06-11T09:30:00+00:00")
+    assert state.watchlist_note is None  # rows present -> no empty note
+
+
 def test_decision_ready_enter_when_would_trigger():
     report = _report(
         entry_evals={"A": _eval("A", would_trigger=True)},

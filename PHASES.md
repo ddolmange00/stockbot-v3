@@ -106,6 +106,10 @@
   샀나' 패널(준비도달·사유·최근판단·관측수·현재가/저가/고가·누적일수). 라이브 검증(임시 state·9124). **RG-M1이
   기다리는 데이터 누적 substrate 가동 시작**. 10 테스트. **2895 passed**.
 - ⓘ **order_loop도 동형 배선 후보**(양성경로 점화 시 positions/mtm 포함 richer) — observe 빌더 재사용. 양성경로 점화 후.
+- [x] **DASH-1b** 빈-watchlist 사유 노트 ✅ **완료(2026-06-11)**: 빈 패널이 "고장"이 아니라 "정상 대기"임을
+  구분 — `DashboardState.watchlist_note`(observe가 is_kr_continuous_session으로 장중/장외 판정: "장중 아님(장전/
+  마감 후)" vs "장중인데 관찰 후보 0건" vs "후보 있으나 이번 패스 0건") + `/api/status` 노출 + 템플릿 stWatchNote
+  렌더. 마감 후 빈 화면("데이터 없음")이 헷갈린다는 대표님 피드백 반영. +4 테스트.
 - [~] **DASH-OPS** observe launchd(데이터 자동누적) — **plist 작성 완료·설치 대기(owner 승인 경계)**. observe는
   읽기전용·주문0이라 스케줄 안전하나 `scripts/launchd/` 쓰기 + `--env-file env/trader.paper.env`(비밀) 로드가 둘 다
   보안 가드(owner deliberate 운영행위) → 자율 설치 불가. plist staging=`logs/com.stockbot.v3.trader.observe.plist`

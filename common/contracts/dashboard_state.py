@@ -226,6 +226,10 @@ class DashboardState:
     system: SystemStatus
     positions: tuple[PositionView, ...] = ()
     watchlist: tuple[WatchlistView, ...] = field(default_factory=tuple)
+    # A human note explaining WHY the watchlist is empty (장중 아님 / 장중인데 0건 / …), so an empty
+    # panel reads as "정상 대기" vs "고장" instead of a blank. None when the watchlist has rows or the
+    # producer didn't set it (older state files). Display-only — never a trade input.
+    watchlist_note: str | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != DASHBOARD_STATE_SCHEMA:
@@ -240,6 +244,7 @@ class DashboardState:
             "system": self.system.to_dict(),
             "positions": [p.to_dict() for p in self.positions],
             "watchlist": [w.to_dict() for w in self.watchlist],
+            "watchlist_note": self.watchlist_note,
         }
 
     @classmethod
@@ -259,12 +264,14 @@ class DashboardState:
         watchlist = tuple(
             WatchlistView.from_dict(w) for w in d.get("watchlist", []) if isinstance(w, dict)
         )
+        note = d.get("watchlist_note")
         return cls(
             schema_version=DASHBOARD_STATE_SCHEMA,
             generated_at_utc=d.get("generated_at_utc"),
             system=system,
             positions=positions,
             watchlist=watchlist,
+            watchlist_note=str(note) if note is not None else None,
         )
 
     @classmethod

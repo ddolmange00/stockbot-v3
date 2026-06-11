@@ -185,6 +185,7 @@
           <div id="stStatus" class="sysrow"></div>
           <div id="stAlerts" style="margin-top:10px"></div>
           <div id="stPositions" style="margin-top:10px"></div>
+          <div id="stWatchNote"></div>
           <div id="stWatch" style="margin-top:10px"></div>
           <div id="stOrders" style="margin-top:10px"></div>
           <div id="stEvents" style="margin-top:10px"></div>
@@ -1500,8 +1501,8 @@
     function paintStock(status, alerts, positions, watchlist, orders, events) {
       // 셰이크아웃 전 트레이딩 루프는 미가동 → 빈 표 5개 대신 한 줄 정직 노트로 축약.
       if (!status || !status.loop_running) {
-        $("stStatus").innerHTML = '<span class="muted">트레이딩 루프 미가동 — 셰이크아웃(월요일) 점화 시 포지션·주문·이벤트가 여기 표시됩니다.</span>';
-        ["stAlerts","stPositions","stWatch","stOrders","stEvents"].forEach(id => { $(id).innerHTML = ""; });
+        $("stStatus").innerHTML = '<span class="muted">트레이딩 루프 미가동 — observe(관찰) 또는 셰이크아웃 점화 시 후보·판단·이벤트가 여기 표시됩니다.</span>';
+        ["stAlerts","stPositions","stWatchNote","stWatch","stOrders","stEvents"].forEach(id => { $(id).innerHTML = ""; });
         return;
       }
       $("stStatus").innerHTML = [
@@ -1518,6 +1519,10 @@
         { key:"mae_r",label:"MAE",num:true,render:v=>num(v,2) },{ key:"active_sl",label:"SL",num:true },
         { key:"tp1_done",label:"tp1",render:bool },{ key:"next_action",label:"next" },
       ]);
+      // 빈 watchlist면 "왜 비었나"를 한 줄로 — "고장"이 아니라 "정상 대기"임을 구분(DASH 빈상태 노트).
+      const wlNote = (status && status.watchlist_note) || "";
+      $("stWatchNote").innerHTML = (!watchlist || !watchlist.length) && wlNote
+        ? `<div class="muted" style="padding:6px 0">ℹ️ ${esc(wlNote)}</div>` : "";
       $("stWatch").innerHTML = table(watchlist, [
         { key:"symbol",label:"symbol" },{ key:"state",label:"state" },
         { key:"score",label:"score",num:true,render:v=>num(v,1) },{ key:"decision",label:"판단" },

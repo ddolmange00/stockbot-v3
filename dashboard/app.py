@@ -98,7 +98,10 @@ def create_app(
 
     @app.get("/api/status")
     def status() -> JSONResponse:
-        return JSONResponse(reader.state().system.to_dict())
+        st = reader.state()
+        out = st.system.to_dict()
+        out["watchlist_note"] = st.watchlist_note  # 빈 watchlist 사유(장중 아님/장중 0건 등)
+        return JSONResponse(out)
 
     @app.get("/api/watchlist")
     def watchlist() -> JSONResponse:

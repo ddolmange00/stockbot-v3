@@ -40,6 +40,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
 from common.contracts.candidate_schema import CandidateItem
@@ -52,7 +53,11 @@ from common.contracts.dashboard_state import (
 from common.utils.atomic_json import append_jsonl, write_json
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
-from common.utils.time_utils import market_trading_date, utc_now_iso
+from common.utils.time_utils import (
+    is_kr_continuous_session,
+    market_trading_date,
+    utc_now_iso,
+)
 from v3_trader.activation.activation_engine import ActivationEngine
 from v3_trader.activation.conditions import build_default_conditions
 from v3_trader.activation.defaults import DEFAULT_CORROBORATION_MAP
@@ -363,6 +368,31 @@ def _observe_decision(ev: EntryEvalRow, gate_allowed: bool) -> str:
     return "OBSERVING"
 
 
+def _empty_watchlist_note(generated_at: str, *, has_candidates: bool) -> str:
+    """A human reason WHY the live watchlist is empty, so the panel reads '정상 대기' vs '고장'.
+
+    Distinguishes the operationally-different cases an empty panel would otherwise blur: outside the
+    KR continuous session (장전/마감 후 — normal idle) vs in-session (장중 — needs a look). The
+    ``has_candidates`` flag separates 'no candidates loaded at all' (no scan / all expired at boot)
+    from 'candidates exist but none evaluated this pass' (transient price gaps)."""
+    try:
+        in_session = is_kr_continuous_session(datetime.fromisoformat(generated_at))
+    except (ValueError, TypeError):
+        in_session = False
+    if not has_candidates:
+        if in_session:
+            return (
+                "장중인데 관찰 후보 0건 — 스캔 후보가 아직 없거나 전부 만료/거부됨(스캔 상태 확인). "
+                "observe는 정상 가동 중(주문 0)."
+            )
+        return (
+            "장중 아님(장전/마감 후) — 관찰 후보 대기. observe는 정상 가동 중이며 다음 장중"
+            "(평일 09:00~15:20)에 유효 후보로 채워집니다."
+        )
+    # Candidates loaded but none produced a row this pass (e.g. transient unpriced snapshots).
+    return "관찰 후보는 있으나 이번 패스에서 평가 0건 — 일시적 시세 공백일 수 있음(다음 패스 갱신)."
+
+
 def build_observe_dashboard_state(
     report: ObserveReport,
     candidates: Sequence[CandidateItem],
@@ -429,12 +459,18 @@ def build_observe_dashboard_state(
         daily_pnl_krw=0.0,  # observe has no realized/MTM P&L (no positions)
         updated_at_utc=generated_at,
     )
+    # Explain an empty watchlist so the panel reads "정상 대기" vs "고장" (장중 아님 / 장중인데 0건 / …).
+    note = (
+        _empty_watchlist_note(generated_at, has_candidates=bool(candidates))
+        if not watchlist else None
+    )
     return DashboardState(
         schema_version=DASHBOARD_STATE_SCHEMA,
         generated_at_utc=generated_at,
         system=system,
         positions=(),  # read-only observe: no managed positions (order loop's domain)
         watchlist=tuple(watchlist),
+        watchlist_note=note,
     )
 
 
