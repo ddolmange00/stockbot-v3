@@ -17,6 +17,7 @@ class HardBlockCode(StrEnum):
     MISSING_STOP_LOSS = "MISSING_STOP_LOSS"
     DUPLICATE_POSITION = "DUPLICATE_POSITION"
     MAX_POSITIONS_REACHED = "MAX_POSITIONS_REACHED"  # 동시 보유 포지션 수 상한(env MAX_POSITIONS)
+    GROSS_EXPOSURE_EXCEEDED = "GROSS_EXPOSURE_EXCEEDED"  # 포트폴리오 gross 노출 합계 상한(RG-M2)
     DAILY_LOSS_LIMIT_REACHED = "DAILY_LOSS_LIMIT_REACHED"
     CUMULATIVE_DRAWDOWN_LIMIT_REACHED = "CUMULATIVE_DRAWDOWN_LIMIT_REACHED"  # 누적 DD(peak 대비) 한계
     SPREAD_TOO_WIDE = "SPREAD_TOO_WIDE"
@@ -48,6 +49,13 @@ class PortfolioState:
     # daily_pnl_pct(당일 MTM)와 달리 날짜를 넘어 누적 — campaign 자본 보존 circuit-breaker용.
     # 0.0 = 미상/peak에 도달(default: 미배선 호출=비활성, 하위호환).
     cumulative_drawdown_pct: float = 0.0
+    # RG-M2: 이미 커밋된 포트폴리오 gross 노출(KRW) — managed 포지션 + working/open BUY 인텐트의 합계
+    # (제안 중인 이번 진입은 제외; RiskEngine이 proposed_notional을 더해 cap과 비교). risk_sizer의
+    # 종목당 max_position_pct(20%)는 종목당 한도일 뿐 — 5*20% = 100% 노출을 막지 못한다. 이 집계 필드가
+    # RiskEngine 레벨에서 합계 cap(max_gross_exposure_pct)을 집행한다. 0.0 = 미배선 호출(paper 오케스트레이터
+    # /레거시)=비활성(default 100% cap + gross 0 → 절대 차단 안 함, 하위호환). account_equity <= 0이면
+    # %를 계산할 수 없어 체크 자체가 inert(A3 동형).
+    gross_exposure_krw: float = 0.0
 
 
 @dataclass(frozen=True)

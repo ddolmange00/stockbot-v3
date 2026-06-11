@@ -11,6 +11,7 @@ EntryDecider must treat rr_checked=False as uncertain and should apply caution.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from common.utils.logging import get_logger
@@ -41,6 +42,24 @@ class RiskParams:
     min_rr_ratio: float = 1.5            # R:R < this -> RR_BELOW_ABSOLUTE_MIN
     liquidation_buffer_pct: float = 3.0  # position must leave >= this % equity free
     max_positions: int = 5               # open positions >= this (new symbol) -> MAX_POSITIONS_REACHED
+    # RG-M2: 포트폴리오 gross 노출 합계 상한(%). (이미 커밋된 gross + 이번 제안 notional) / equity 가
+    # 이 값을 초과하면 GROSS_EXPOSURE_EXCEEDED. 기본 100% = 무레버리지 상한(현금 100%까지만 노출).
+    # max_position_pct(종목당 20%)는 종목당 한도일 뿐 — 5*20%=100%를 못 막으므로 이 합계 cap이 필요.
+    # measure-first: regime별 multiplier 없이 regime 무관 고정 자본보존(대표님 승인 숫자로 env 조정).
+    max_gross_exposure_pct: float = 100.0
+
+    def __post_init__(self) -> None:
+        # FAIL-CLOSED on a misconfigured gross cap. ``get_float`` accepts ``float('nan')`` /
+        # ``float('inf')`` (an env typo), and ``projected_pct > nan`` / ``> inf`` is ALWAYS False —
+        # which would SILENTLY DISABLE the cap (fail-OPEN into a trade). A safety cap must never
+        # silently turn off: a non-finite / non-positive value raises at construction so the loader
+        # halts loudly for the operator to fix (deep-review MAJOR). >0 (not >=0): a 0% cap would
+        # block every entry, which is a kill switch, not a gross cap — reject it as a likely typo.
+        if not math.isfinite(self.max_gross_exposure_pct) or self.max_gross_exposure_pct <= 0:
+            raise ValueError(
+                f"max_gross_exposure_pct must be a finite number > 0, "
+                f"got {self.max_gross_exposure_pct!r}"
+            )
 
     # Soft penalty thresholds
     rsi_overbought: float = 70.0
@@ -114,6 +133,7 @@ class RiskEngine:
             self._chk_stop_loss,
             self._chk_duplicate,
             self._chk_max_positions,
+            self._chk_gross_exposure,
             self._chk_daily_loss_limit,
             self._chk_cumulative_drawdown,
             self._chk_spread,
@@ -191,6 +211,35 @@ class RiskEngine:
             )
         return None
 
+    def _chk_gross_exposure(
+        self, c: RiskContext, p: PortfolioState, _r: float | None
+    ) -> tuple | None:
+        # RG-M2 포트폴리오 gross 노출 합계 cap. max_positions(개수 cap)·liquidation_buffer(종목당 cap)와
+        # 보완: 이미 커밋된 gross(managed + working/open BUY notional, caller가 집계)에 이번 제안의
+        # notional(proposed_price * qty, _chk_liquidation_buffer와 동일 basis)을 더한 합계가 equity 대비
+        # cap을 넘으면 차단 → 5*20%=100% 같은 누적 과노출을 RiskEngine 레벨에서 집행. account_equity <= 0
+        # (라이브 미소싱 default)이면 %를 계산할 수 없어 inert로 통과(날조 금지·A3 동형) — equity<=0 자체는
+        # 체인 후단 _chk_liquidation_buffer가 LIQUIDATION_BUFFER_BAD로 별도 차단. 기존 심볼 재진입은
+        # _chk_duplicate가 먼저 잡으므로 여기 도달하는 건 NEW 심볼뿐 → gross에 미포함된 proposed를 더하는 게
+        # 정확(중복 합산 없음). caller가 same-tick BUY마다 gross를 GROW시켜 다중 후보 진입도 합계로 bound.
+        # account_equity가 비유한(inf/nan)이거나 <=0이면 %를 신뢰성 있게 계산할 수 없어 inert(A3 동형) —
+        # nan equity는 projected_pct=nan→비교 항상 False=fail-open이 되므로 명시 가드로 차단.
+        if not math.isfinite(p.account_equity) or p.account_equity <= 0:
+            return None
+        proposed_notional = c.proposed_price * c.proposed_qty
+        projected_gross = p.gross_exposure_krw + proposed_notional
+        projected_pct = projected_gross / p.account_equity * 100.0
+        if projected_pct > self._p.max_gross_exposure_pct:
+            return (
+                HardBlockCode.GROSS_EXPOSURE_EXCEEDED,
+                (
+                    f"projected gross exposure {projected_pct:.1f}% "
+                    f"(committed {p.gross_exposure_krw:.0f} + proposed {proposed_notional:.0f} KRW) "
+                    f"> max {self._p.max_gross_exposure_pct:.1f}%"
+                ),
+            )
+        return None
+
     def _chk_daily_loss_limit(
         self, _c: RiskContext, p: PortfolioState, _r: float | None
     ) -> tuple | None:
@@ -250,8 +299,12 @@ class RiskEngine:
     def _chk_liquidation_buffer(
         self, c: RiskContext, p: PortfolioState, _r: float | None
     ) -> tuple | None:
-        if p.account_equity <= 0:
-            return HardBlockCode.LIQUIDATION_BUFFER_BAD, "account_equity is zero or negative"
+        # Non-finite (nan/inf) or non-positive equity cannot yield a trustworthy exposure % —
+        # block (fail-CLOSED) rather than let a nan comparison pass. In the live order path the
+        # RiskSizer already refuses to size against non-finite equity (no entry reaches here), but
+        # this keeps RiskEngine a sound STANDALONE safety boundary (Codex /codex-safety).
+        if not math.isfinite(p.account_equity) or p.account_equity <= 0:
+            return HardBlockCode.LIQUIDATION_BUFFER_BAD, "account_equity is non-finite, zero, or negative"
         position_value = c.proposed_price * c.proposed_qty
         exposure_pct = position_value / p.account_equity * 100.0
         max_allowed = 100.0 - self._p.liquidation_buffer_pct

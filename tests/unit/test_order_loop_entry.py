@@ -652,6 +652,38 @@ def test_max_positions_counts_unknown_buy_as_commitment(tmp_path):
     assert len(ledger.open_buys) == 1
 
 
+def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
+    """RG-M2 (Codex /codex-safety + deep-review): the gross exposure cap GROWS within a tick. The
+    risk check sizes each proposal at the FULL sizing.qty (27 sh * 72_600 = 19.6% of 10M equity); the
+    1st passes a 25% cap and commits (ENTER_SMALL halves it to ~9.4%, recorded as a durable open-buy
+    intent with its commit_price). The 2nd candidate's projected gross = committed 9.4% + proposed
+    19.6% = ~29% > 25% → hard-blocked BEFORE submit (so it never reaches the broker). Same growth
+    mechanism as MAX_POSITIONS, applied to notional."""
+    from v3_trader.risk.risk_engine import RiskParams
+    from v3_trader.runtime.order_loop import LoopLedger
+
+    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    # MAX_POSITIONS high (5) so the gross cap — not the count cap — is what binds.
+    rt = build_order_runtime(
+        runtime, indicators=_StubIndicators(),
+        risk_params=RiskParams(max_positions=5, max_gross_exposure_pct=25.0),
+    )
+    ledger = LoopLedger()
+    report = order_tick(
+        runtime, rt, {},
+        candidates=[_candidate("000660"), _candidate("005930")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
+    )
+    # 1st submits (proposed 19.6% < 25%); 2nd gross-blocked (9.4%+19.6% > 25%) before the broker.
+    assert report.orders_submitted == 1
+    assert len(ledger.open_buys) == 1 and "000660" in ledger.open_buys
+    assert ledger.open_buys["000660"].commit_price == 72600.0  # MARKET commit = entry price
+    blocked = report.submissions["005930"]
+    assert blocked.submitted is False
+    assert "gross exposure" in (blocked.reason or "").lower()
+
+
 def test_account_equity_stale_alerts_when_live_unavailable(tmp_path):
     # C8 (Codex /codex-safety REAL): live equity 소싱 실패(router에 output2.tot_evlu_amt 없음 →
     # get_balance_and_equity live_equity=None) + 양수 fallback(account_equity>0)을 조용히 사용 →

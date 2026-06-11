@@ -1194,3 +1194,47 @@ def test_partial_exit_deficit_no_shares_does_not_consume_tp_rung(tmp_path):
     assert managed[SYM].state == PositionState.INITIAL_RISK   # rung NOT consumed
     assert managed[SYM].current_stop == pos.current_stop       # stop untouched
     assert any("MANAGED DEFICIT" in a for a in alerts)
+
+
+# --------------------------- RG-M2: gross exposure observation ---------------------------
+
+
+def test_order_tick_reports_gross_exposure(tmp_path):
+    """A managed position's market value is surfaced as OrderTickReport.gross_exposure_krw/pct
+    (RG-M2 Stage A observation — no behavior change). 10 shares * 70_000 = 700_000; / 10M = 7%."""
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=70000.0, equity=10_000_000.0
+    )
+    managed = {SYM: _position(qty=10, entry=70000.0, stop=69000.0)}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    assert report.gross_exposure_krw == 700_000.0
+    assert report.gross_exposure_pct == pytest.approx(7.0)
+    assert report.gross_exposure_priced_fully is True
+
+
+def test_order_tick_gross_exposure_inert_without_equity(tmp_path):
+    """With no live equity (output2 absent, account_equity 0) the pct is reported 0 (inert), never
+    a fabricated mark — the gross KRW is still aggregated for observation."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70000.0)  # no equity
+    managed = {SYM: _position(qty=10, entry=70000.0, stop=69000.0)}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    assert report.gross_exposure_krw == 700_000.0
+    assert report.gross_exposure_pct == 0.0  # equity unsourced -> inert
+
+
+def test_order_tick_gross_counts_naked_boot_blocked_holding(tmp_path):
+    """Codex /codex-safety CRITICAL fix: a bot-owned HELD symbol with NO managed Position (a
+    boot-blocked clamp/surplus survivor) still occupies capital and MUST count toward gross — the
+    old managed-only aggregate would have read it as 0 and let a new entry pile on top of it."""
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row("000660", 100, avg=10000.0)], price=10000.0,
+        equity=10_000_000.0,
+    )
+    # managed is EMPTY; the holding is bot-owned only via boot_blocked (not external).
+    report = order_tick(runtime, rt, {}, boot_blocked=["000660"], now=_FRI_MIDDAY)
+
+    assert "000660" not in report.managed_symbols
+    assert report.gross_exposure_krw == 1_000_000.0  # 100 * 10_000, counted despite no Position
+    assert report.gross_exposure_pct == pytest.approx(10.0)

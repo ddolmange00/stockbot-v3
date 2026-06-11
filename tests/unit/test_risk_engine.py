@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
+
+import pytest
 
 from v3_trader.risk.kill_switch import KillSwitch
 from v3_trader.risk.models import (
@@ -25,6 +28,7 @@ def _portfolio(
     account_equity: float = 10_000_000.0,
     data_quality_status: str = "OK",
     cumulative_drawdown_pct: float = 0.0,
+    gross_exposure_krw: float = 0.0,
 ) -> PortfolioState:
     return PortfolioState(
         kill_switch_active=kill_switch_active,
@@ -33,6 +37,7 @@ def _portfolio(
         account_equity=account_equity,
         data_quality_status=data_quality_status,
         cumulative_drawdown_pct=cumulative_drawdown_pct,
+        gross_exposure_krw=gross_exposure_krw,
     )
 
 
@@ -216,9 +221,10 @@ def test_hard_block_rr_none_skipped():
 
 
 def test_hard_block_liquidation_buffer():
-    # account_equity=1_000_000, price=70_000, qty=30 → 70_000*30=2_100_000 > equity
+    # Isolate the liquidation buffer (single-position 97% cap) from the RG-M2 gross cap (100%):
+    # 70_000*14 = 980_000 / 1_000_000 = 98% — passes gross (<100%) but exceeds the 97% buffer.
     result = ENGINE.evaluate(
-        _ctx(proposed_price=70_000.0, proposed_qty=30),
+        _ctx(proposed_price=70_000.0, proposed_qty=14),
         _portfolio(account_equity=1_000_000.0),
     )
     assert result.hard_block == HardBlockCode.LIQUIDATION_BUFFER_BAD
@@ -236,6 +242,96 @@ def test_hard_block_liquidation_buffer_fine():
         _portfolio(account_equity=10_000_000.0),
     )
     assert result.allowed is True
+
+
+# ---------------------------------------------------------------------------
+# RG-M2: portfolio gross exposure cap (committed gross + proposed vs equity)
+# ---------------------------------------------------------------------------
+
+def test_gross_exposure_default_cap_is_100():
+    # No-leverage default: cash 100% ceiling.
+    assert RiskParams().max_gross_exposure_pct == 100.0
+
+
+def test_gross_exposure_under_cap_passes():
+    # committed 5M + proposed 700k = 5.7M / 10M = 57% < 100% → allowed.
+    result = ENGINE.evaluate(
+        _ctx(proposed_price=70_000.0, proposed_qty=10),
+        _portfolio(account_equity=10_000_000.0, gross_exposure_krw=5_000_000.0),
+    )
+    assert result.allowed is True
+
+
+def test_gross_exposure_over_cap_blocks():
+    # committed 9.8M + proposed 700k = 10.5M / 10M = 105% > 100% → blocked.
+    result = ENGINE.evaluate(
+        _ctx(proposed_price=70_000.0, proposed_qty=10),
+        _portfolio(account_equity=10_000_000.0, gross_exposure_krw=9_800_000.0),
+    )
+    assert result.hard_block == HardBlockCode.GROSS_EXPOSURE_EXCEEDED
+
+
+def test_gross_exposure_exactly_at_cap_passes():
+    # committed 9.3M + proposed 700k = 10M / 10M = 100.0% — strict >, so exactly-at-cap is allowed.
+    result = ENGINE.evaluate(
+        _ctx(proposed_price=70_000.0, proposed_qty=10),
+        _portfolio(account_equity=10_000_000.0, gross_exposure_krw=9_300_000.0),
+    )
+    assert result.allowed is True
+
+
+def test_gross_exposure_inert_when_equity_unsourced():
+    # equity<=0: cannot compute % → gross check inert (no fabricated block); the later
+    # liquidation_buffer check owns the equity<=0 case instead (LIQUIDATION_BUFFER_BAD).
+    result = ENGINE.evaluate(
+        _ctx(),
+        _portfolio(account_equity=0.0, gross_exposure_krw=999_000_000.0),
+    )
+    assert result.hard_block == HardBlockCode.LIQUIDATION_BUFFER_BAD
+
+
+def test_gross_exposure_custom_cap_blocks_below_100():
+    # A tighter env cap (50%) blocks a 60% projected gross that the default 100% would allow.
+    engine = RiskEngine(RiskParams(max_gross_exposure_pct=50.0))
+    result = engine.evaluate(
+        _ctx(proposed_price=600_000.0, proposed_qty=10),  # proposed 6M / 10M = 60%
+        _portfolio(account_equity=10_000_000.0),
+    )
+    assert result.hard_block == HardBlockCode.GROSS_EXPOSURE_EXCEEDED
+
+
+def test_gross_exposure_cap_rejects_non_finite_or_non_positive():
+    # FAIL-CLOSED: a misconfigured cap must raise at construction, never silently disable the cap
+    # (projected_pct > nan / > inf is always False -> fail-OPEN). deep-review MAJOR.
+    for bad in (float("nan"), float("inf"), 0.0, -5.0):
+        with pytest.raises(ValueError):
+            RiskParams(max_gross_exposure_pct=bad)
+    # a finite positive cap constructs fine
+    assert RiskParams(max_gross_exposure_pct=50.0).max_gross_exposure_pct == 50.0
+    assert math.isfinite(RiskParams().max_gross_exposure_pct)
+
+
+def test_gross_exposure_inert_when_equity_non_finite():
+    # Non-finite equity (inf/nan) cannot yield a trustworthy % -> the gross check is inert (does NOT
+    # fire GROSS_EXPOSURE_EXCEEDED via a nan-compares-False fail-open); the entry is still
+    # fail-CLOSED downstream by the liquidation buffer (RiskEngine is a sound standalone boundary).
+    for eq in (float("inf"), float("nan")):
+        result = ENGINE.evaluate(
+            _ctx(), _portfolio(account_equity=eq, gross_exposure_krw=999_000_000.0)
+        )
+        assert result.hard_block != HardBlockCode.GROSS_EXPOSURE_EXCEEDED
+        assert result.hard_block == HardBlockCode.LIQUIDATION_BUFFER_BAD  # fail-closed, not allowed
+
+
+def test_gross_exposure_wins_over_liquidation_when_both_violated():
+    # A single 210%-of-equity proposal violates BOTH the gross cap (100%) and the liquidation
+    # buffer (97%). The gross check sits earlier in the chain (next to max_positions), so it wins —
+    # the entry is still hard-blocked either way; this locks the ordering intentionally.
+    result = ENGINE.evaluate(
+        _ctx(proposed_price=70_000.0, proposed_qty=30),  # 2.1M / 1M = 210%
+        _portfolio(account_equity=1_000_000.0),
+    )
+    assert result.hard_block == HardBlockCode.GROSS_EXPOSURE_EXCEEDED
 
 
 # ---------------------------------------------------------------------------

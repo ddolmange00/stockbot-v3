@@ -127,6 +127,14 @@ class OpenBuyIntent:
     run_id: str
     created_at_utc: str
     broker_order_no: str | None = None
+    # RG-M2: the price this BUY will COMMIT at — limit_price for a resting LIMIT, entry_price for a
+    # MARKET. Recorded at submit so the portfolio gross-exposure aggregate has a DETERMINISTIC
+    # notional (qty * commit_price) for an in-flight/resting BUY even when no live snapshot is
+    # available (a resting LIMIT that has dropped out of the candidate scan is in no watch list, so
+    # without this it would be priced off the stop_loss FLOOR and the gross would be UNDER-counted —
+    # a cap bypass, Codex /codex-safety MAJOR). Optional (None) for backward-compat with intents
+    # persisted before this field existed; the gross falls back to snapshot/last/stop for those.
+    commit_price: float | None = None
 
     def __post_init__(self) -> None:
         if not self.order_id.strip():
@@ -139,6 +147,12 @@ class OpenBuyIntent:
             raise StateStoreError(
                 f"OpenBuyIntent.stop_loss must be finite > 0, got {self.stop_loss}"
             )
+        if self.commit_price is not None and (
+            not math.isfinite(self.commit_price) or self.commit_price <= 0
+        ):
+            raise StateStoreError(
+                f"OpenBuyIntent.commit_price must be finite > 0 or None, got {self.commit_price}"
+            )
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -149,12 +163,14 @@ class OpenBuyIntent:
             "run_id": self.run_id,
             "created_at_utc": self.created_at_utc,
             "broker_order_no": self.broker_order_no,
+            "commit_price": self.commit_price,
         }
 
 
 def _open_buy_from_dict(d: Mapping[str, object]) -> OpenBuyIntent:
     try:
         odno = d.get("broker_order_no")
+        commit = d.get("commit_price")  # optional (absent in pre-RG-M2 files) -> None
         return OpenBuyIntent(
             order_id=str(d["order_id"]),
             symbol=str(d["symbol"]),
@@ -163,6 +179,7 @@ def _open_buy_from_dict(d: Mapping[str, object]) -> OpenBuyIntent:
             run_id=str(d["run_id"]),
             created_at_utc=str(d["created_at_utc"]),
             broker_order_no=None if odno is None else str(odno),
+            commit_price=None if commit is None else float(commit),  # type: ignore[arg-type]
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise StateStoreError(f"corrupt persisted open-buy intent: {exc}") from exc

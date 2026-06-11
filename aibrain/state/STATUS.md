@@ -254,6 +254,24 @@ order-path=Codex /codex-safety 비타협→깨끗한 세션 구현 권장). **or
 조건 PASS + 변경분(C1a/C3/A3/A4)이 양성경로 로직이라 음성경로(진입0)서 안 탐 → 지금 재점화 가치 낮음(Codex
 safety CRITICAL 0 확인)→양성경로(상승장 진입→체결→C3 합성스톱→build)와 함께로 보류.
 
+**RG-M2 gross exposure hard cap 단계 A+B 완료(2026-06-11, order-path)**: `MAX_GROSS_EXPOSURE_PCT`(env 기본
+100%=무레버리지) → `RiskEngine._chk_gross_exposure`(체인 max_positions 옆) → (committed_gross+proposed)/equity
+>cap → `GROSS_EXPOSURE_EXCEEDED` HARD BLOCK. 단계 A=`OrderTickReport.gross_exposure_krw/pct/priced_fully` 관측.
+risk_sizer 종목당 20%만이 못 막는 5×20%=100% 누적 과노출을 RiskEngine 레벨서 집행(measure-first·regime 무관).
+**검증=Codex /codex-safety 4라운드 + deep-review 34-agent 병렬, 둘 다 GO 수렴 — 실결함 다수 적발·수정(매우 가치)**:
+①**CRITICAL** managed만 합산→naked/boot-blocked **보유분(balance 실재)** 0원→타종목 cap 우회 → **holdings−external
+(bot-owned held) 기반 재설계**(naked 자동 포함). ②**MAJOR** held fallback이 broker current_price(prpr) 건너뜀→
+appreciated 과소 → snapshot→last_price→current_price→avg 체인. ③**MAJOR** resting-LIMIT 스캔서 빠지면 snapshot
+無→stop floor 과소 → `OpenBuyIntent.commit_price`(limit/entry) durable 추가=결정론 notional + watch list에 open_buys
+포함. ④**MAJOR fail-OPEN** cap=nan/inf면 `>nan`=항상False→침묵 무력화 → `RiskParams.__post_init__` finite>0 검증
+(boot fail-closed)+비유한 equity 가드(gross+liquidation). 심볼별 MAX dedup(부분체결 중복 금지). same-tick BUY마다
+gross GROW(MAX_POSITIONS HIGH-2 동형). 변경=models/risk_engine/order_loop/position_store + 신규 19 테스트.
+**2871 passed**·ruff clean. **잔여·점화 preflight**: ⓐstale 양수 equity 분모=선재 systemic(C8 alert)→preflight=live
+equity 소싱·`--account-equity 0`. ⓑlegacy open-buy(commit_price=None, 배포前 state)=stop floor 잔존(watch-list로
+대부분 닫힘)→preflight=open_buys 전부 commit_price 또는 cold boot. ⓒpaper orchestrator gross 미집행(MINOR)→후속.
+데이터=paper 양성경로 분포 누적 후 대표님 cap 숫자. **다음 우선순위**: RG-M1 consumer(tag_verdict regime stratify,
+데이터 누적 후)·order_loop 양성경로 점화(상승장, attended+Codex gold 교차)·paper orchestrator gross 배선(ⓒ).
+
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
 - **T2 aibrain control-plane**(engine v0.7.0 + V3 거버넌스 + 강제기 재배선 + seed backlog) — 커밋 `e0d83e9`.

@@ -774,6 +774,9 @@ class OrderTickReport:
     cumulative_drawdown_pct: float = 0.0  # A3: live DD vs durable peak equity HWM (0 = at peak / inert)
     peak_equity_krw: float = 0.0          # A3: durable high-water mark this tick
     deposit_cash_krw: float | None = None  # A4: live 예수금(dnca_tot_amt), None when cash view absent
+    gross_exposure_krw: float = 0.0       # RG-M2: committed gross notional (managed + open BUYs)
+    gross_exposure_pct: float = 0.0       # RG-M2: gross / equity * 100 (0 when equity unsourced / inert)
+    gross_exposure_priced_fully: bool = True  # RG-M2: False = some component priced off a fallback
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account already hashed in provenance)."""
@@ -809,6 +812,9 @@ class OrderTickReport:
                 "cumulative_drawdown_pct": self.cumulative_drawdown_pct,
                 "peak_equity_krw": self.peak_equity_krw,
                 "deposit_cash_krw": self.deposit_cash_krw,
+                "gross_exposure_krw": self.gross_exposure_krw,
+                "gross_exposure_pct": self.gross_exposure_pct,
+                "gross_exposure_priced_fully": self.gross_exposure_priced_fully,
             },
             "reconcile": [f.to_dict() for f in self.reconcile_findings],
         }
@@ -1714,6 +1720,98 @@ def _compute_mtm(
     return unrealized, daily_pnl_pct, breached
 
 
+@dataclass(frozen=True)
+class GrossExposure:
+    """Aggregate committed portfolio notional (RG-M2). ``gross_krw`` sums the market value of
+    managed positions + in-flight/open BUY commitments (deduped per symbol). ``priced_fully`` is
+    False when ANY component fell back off a live snapshot price (the sum is then a best-estimate,
+    surfaced so an operator/report knows the gross is approximate). Used both for the
+    OrderTickReport observation (Stage A) and, GROWN per same-tick BUY, the RiskEngine gross-cap
+    (Stage B) — one computation, two consumers (single source)."""
+
+    gross_krw: float
+    priced_fully: bool
+
+
+def _compute_gross_exposure(
+    holdings: tuple[Holding, ...],
+    external: frozenset[str],
+    open_buys: dict[str, OpenBuyIntent],
+    snapshots: dict[str, PriceSnapshot | None],
+    last_price: dict[str, float],
+) -> GrossExposure:
+    """Aggregate committed gross portfolio exposure (KRW) — RG-M2. Sibling of :func:`_compute_mtm`.
+
+    Counts EVERY bot-owned exposure that ties up capital, not just managed positions:
+      1. bot-owned HELD inventory = broker ``holdings`` minus ``external``. The balance is the
+         authoritative truth and naturally includes managed positions AND naked / boot-blocked
+         (clamp/surplus) holdings that have NO managed Position. Counting only ``managed`` would let
+         a new entry on another symbol pile risk on top of an unmanaged held position while the cap
+         read the portfolio as empty (Codex /codex-safety CRITICAL — a cap bypass exactly when the
+         account is in its most dangerous state).
+      2. open / working BUY commitments (resting LIMIT / in-flight MARKET) not yet reflected in the
+         balance — each carries ``commit_price`` (the limit / entry it fills at) so its notional is
+         deterministic even with no live snapshot.
+
+    Per symbol the notional is the MAX of its held and its open-BUY contribution, so a partial fill
+    (some shares held, remainder still working) counts ONCE at the larger (full intended)
+    commitment — never double-counted, never under-counted.
+
+    Pricing — market value, with finite fallbacks (never skip, never fabricate):
+      - held:    ``qty * snap.price`` (priced) else ``* last_price`` (last seen) else
+        ``* current_price`` (broker live ``prpr`` from the same balance) else ``* avg_price``
+        (broker purchase-avg cost basis). The broker current price is preferred over the cost basis
+        because gross is a MARKET-value cap: a position up since entry has higher exposure than its
+        cost (Codex /codex-safety MAJOR — avg-only fallback under-counts an appreciated holding).
+      - open BUY: ``qty * commit_price`` (durable commitment — deterministic) else
+        snap / last_price / ``stop_loss`` floor (legacy intents persisted before ``commit_price``).
+    ``priced_fully`` is False if any component used a non-snapshot, non-commit fallback.
+
+    Returns the gross KRW + ``priced_fully``. The caller derives pct against equity (equity may be
+    0 live; pct is then reported 0 and the RiskEngine gross check is inert — no fabricated mark).
+    """
+    per_symbol: dict[str, float] = {}
+    priced_fully = True
+
+    for h in holdings:
+        if h.symbol in external:
+            continue  # operator-declared / non-bot inventory — not the bot's exposure
+        snap = snapshots.get(h.symbol)
+        if snap is not None and snap.has_finite_price():
+            px = snap.price
+        elif h.symbol in last_price and math.isfinite(last_price[h.symbol]):
+            px = last_price[h.symbol]  # last PRICED sighting (transient gap this tick)
+            priced_fully = False
+        elif h.current_price is not None and math.isfinite(h.current_price) and h.current_price > 0:
+            px = h.current_price  # broker live price (prpr) — market value, beats cost basis
+            priced_fully = False
+        else:
+            px = h.avg_price  # broker cost basis (parse_balance_holdings guarantees finite >= 0)
+            priced_fully = False
+        per_symbol[h.symbol] = h.qty * px
+
+    for symbol, intent in open_buys.items():
+        if intent.commit_price is not None and math.isfinite(intent.commit_price):
+            px = intent.commit_price  # deterministic commitment (limit / entry) — not a fallback
+        else:
+            snap = snapshots.get(symbol)
+            if snap is not None and snap.has_finite_price():
+                px = snap.price
+            elif symbol in last_price and math.isfinite(last_price[symbol]):
+                px = last_price[symbol]
+            else:
+                px = intent.stop_loss  # legacy floor: pre-RG-M2 intent has no commit price
+            priced_fully = False
+        notional = intent.qty * px
+        # MAX per symbol: a partial-build (held) + still-working BUY (open_buy) of the SAME symbol
+        # must count once, at the larger commitment (the full intended position).
+        prev = per_symbol.get(symbol)
+        if prev is None or notional > prev:
+            per_symbol[symbol] = notional
+
+    return GrossExposure(gross_krw=sum(per_symbol.values()), priced_fully=priced_fully)
+
+
 # --------------------------- S5: entry submission ---------------------------
 
 
@@ -1733,6 +1831,7 @@ def _evaluate_and_submit_entry(
     data_quality_status: str,
     trading_date: str,
     cumulative_drawdown_pct: float = 0.0,
+    gross_exposure_krw: float = 0.0,
     alert: Callable[[str], None] | None = None,
 ) -> tuple[EntryEvalRow, EntrySubmissionRow | None]:
     """Evaluate one candidate's entry on live prices and, on an ENTER verdict, submit ONE BUY.
@@ -1846,6 +1945,9 @@ def _evaluate_and_submit_entry(
                 account_equity=account_equity,
                 data_quality_status=data_quality_status,
                 cumulative_drawdown_pct=cumulative_drawdown_pct,  # A3 누적 DD circuit-breaker
+                # RG-M2: 이미 커밋된 gross(managed + open BUYs, caller가 same-tick BUY마다 GROW). RiskEngine이
+                # 여기에 proposed notional을 더해 max_gross_exposure_pct와 비교 → 누적 과노출 hard-block.
+                gross_exposure_krw=gross_exposure_krw,
             ),
             rr_ratio=None,  # rr_checked=False -> decider downsizes, never blocks
         )
@@ -1935,9 +2037,17 @@ def _submit_entry_buy(
     # (UNKNOWN — KIS may still have filled it) leaves the intended stop on record. Persisted at this
     # tick's end (run_order_loop save); a crash before the fill is built into a Position lets boot
     # re-adopt the held shares with this stop instead of HALTing. ODNO attached on ack below.
+    # RG-M2: record the COMMIT price (the price this BUY fills at — limit for LIMIT, entry for
+    # MARKET) so the portfolio gross-exposure aggregate has a deterministic notional for this
+    # in-flight/resting BUY regardless of whether a live snapshot is available later (a resting
+    # LIMIT can drop out of the candidate scan -> no snapshot -> would otherwise be priced off the
+    # stop FLOOR and UNDER-count gross). Both branches are finite > 0 (EntryDecision invariants:
+    # stop < entry; LIMIT requires limit_price).
+    commit_price = decision.limit_price if is_limit else decision.entry_price
     ledger.open_buys[symbol] = OpenBuyIntent(
         order_id=order_id, symbol=symbol, qty=qty, stop_loss=decision.stop_loss,
         run_id=runtime.run_id, created_at_utc=created, broker_order_no=None,
+        commit_price=commit_price,
     )
 
     try:
@@ -2079,10 +2189,19 @@ def order_tick(
     )
 
     # E. SNAPSHOTS — built BEFORE reconcile because the exit-view needs a SELL fill PRICE. managed
-    #    + held + candidate (dedup, stable). A D'-built position's symbol is in `held` (a filled
-    #    BUY shows in the balance), so building here still covers it. None = transient gap.
+    #    + held + candidate + open-BUY intents (dedup, stable). A D'-built position's symbol is in
+    #    `held` (a filled BUY shows in the balance), so building here still covers it. open_buys are
+    #    included so a resting LIMIT / in-flight BUY that has dropped out of the candidate scan still
+    #    gets a live price — its RG-M2 gross contribution is then market-priced, not floored off the
+    #    stop (a legacy intent without a durable commit_price would otherwise UNDER-count the gross
+    #    cap; Codex /codex-safety + deep-review MAJOR). None = transient gap.
     watch = list(
-        dict.fromkeys(list(managed) + [h.symbol for h in holdings] + candidate_symbols)
+        dict.fromkeys(
+            list(managed)
+            + [h.symbol for h in holdings]
+            + candidate_symbols
+            + list(ledger.open_buys)
+        )
     )
     snapshots: dict[str, PriceSnapshot | None] = {
         s: rt.observe.feed.get_snapshot(s) for s in watch
@@ -2460,6 +2579,17 @@ def order_tick(
         skip_submit = (
             candidate.symbol in managed or candidate.symbol in working_order_symbols
         )
+        # RG-M2: committed gross BEFORE this candidate (bot-owned held inventory + open BUYs so far).
+        # Recomputed each iteration from the authoritative ledger.open_buys, which GROWS as BUYs are
+        # submitted within the tick — so the (N+1)th candidate's gross cap accounts for the N already
+        # committed this tick (the MAX_POSITIONS committed_open GROW pattern, applied to notional).
+        # holdings is the tick-start balance (constant within the tick; deferred fills land next
+        # tick), so only the open-BUY leg grows here. The proposed candidate is NEW
+        # (duplicate/skip-guarded) so it is NOT yet held nor in open_buys; the RiskEngine adds its
+        # proposed notional.
+        gross_krw = _compute_gross_exposure(
+            holdings, external, ledger.open_buys, snapshots, ledger.last_price
+        ).gross_krw
         eval_row, submission = _evaluate_and_submit_entry(
             runtime, rt, candidate, snap, gate_open,
             open_symbols=frozenset(committed_open),
@@ -2471,6 +2601,7 @@ def order_tick(
             data_quality_status=data_quality_status,
             trading_date=trading_date,
             cumulative_drawdown_pct=cumulative_drawdown_pct,
+            gross_exposure_krw=gross_krw,
             alert=alert,
         )
         entry_evals[candidate.symbol] = eval_row
@@ -2494,6 +2625,17 @@ def order_tick(
             "candidates_expired_skipped",
             extra={"count": len(expired_skipped), "symbols": expired_skipped},
         )
+
+    # RG-M2 OBSERVATION — final committed gross this tick (bot-owned held inventory + surviving open
+    # BUYs, after the entry submissions + the open-buy prune above). pct against the live equity
+    # (0 when equity unsourced -> inert, no fabricated mark). This is the same computation the
+    # entry-loop cap uses, evaluated once more post-submission for the report (Stage A; cap is B).
+    gross = _compute_gross_exposure(holdings, external, ledger.open_buys, snapshots, ledger.last_price)
+    gross_exposure_pct = (
+        gross.gross_krw / account_equity * 100.0
+        if account_equity > 0 and math.isfinite(account_equity)
+        else 0.0
+    )
 
     # I. REPORT
     report = OrderTickReport(
@@ -2523,6 +2665,9 @@ def order_tick(
         cumulative_drawdown_pct=cumulative_drawdown_pct,
         peak_equity_krw=ledger.peak_equity_krw,
         deposit_cash_krw=live_cash.deposit_cash_krw if live_cash is not None else None,
+        gross_exposure_krw=gross.gross_krw,
+        gross_exposure_pct=gross_exposure_pct,
+        gross_exposure_priced_fully=gross.priced_fully,
     )
     log.info("order_tick", extra={"tick": report.redacted()})
     return report
@@ -2899,7 +3044,14 @@ def main(argv: list[str] | None = None) -> None:
     # MAX_POSITIONS는 env에서 로드(이전엔 RiskEngine 기본값=미집행 갭, Codex HIGH-2). 동시 보유
     # 포지션 수 hard 상한 → worst-case 노출/집중도 제한. (daily_loss_limit_pct는 _DAILY_LOSS_LIMIT_PCT
     # 와 결합돼 기본값 유지; 전체 RiskParams env-load는 별도 follow-up.)
-    risk_params = RiskParams(max_positions=settings.get_int("MAX_POSITIONS", RiskParams().max_positions))
+    # MAX_POSITIONS(개수 cap) + MAX_GROSS_EXPOSURE_PCT(RG-M2 합계 노출 cap). 후자는 종목당 cap이 못 막는
+    # 누적 과노출(5*20%=100%)을 RiskEngine 레벨에서 차단. 기본 100% = 무레버리지 상한(대표님 승인 숫자로 조정).
+    risk_params = RiskParams(
+        max_positions=settings.get_int("MAX_POSITIONS", RiskParams().max_positions),
+        max_gross_exposure_pct=settings.get_float(
+            "MAX_GROSS_EXPOSURE_PCT", RiskParams().max_gross_exposure_pct
+        ),
+    )
     # C1a: source candidates LIVE from a reloader (cached, re-reads only on a scan-file change) so
     # the supervised loop picks up intraday scan refreshes (4x/day) — and recovers the latest set
     # from the cache across a restart — instead of trading the boot snapshot all session. The

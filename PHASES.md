@@ -88,22 +88,25 @@
   분리 집계. market-wide regime은 **file/report-level cohort metadata**(per-candidate engine_votes 금지 = 기존 가드
   scan_orchestrator.py:430·signal_enrichment.py 준수). 재사용=market_breadth·kospi_regime·tag_verdict. → "현 신호가
   regime별로 정말 다른 edge인가" 측정 = 3-regime 전략·우량주 우선순위 부여의 전제.
-- [ ] **RG-M2** Portfolio **gross exposure hard cap** — managed+working BUY+open intent+proposed notional 집계를 **먼저
-  report/로그** → 대표님 승인 숫자로 `MAX_GROSS_EXPOSURE_PCT` 고정 hard-block(RiskEngine 레벨, regime 무관 자본보존).
-  ⚠️regime별 multiplier 금지(measure-first). 아래 아이디어큐 gross-exposure 항목 승격. 근거=risk_sizer 종목당 20%만·
-  risk_engine 액션별 집계(누적 미반영).
-  - **⚙️구현 청사진(2026-06-11 조사 확정, order-path=Codex /codex-safety 비타협)**: A3 drawdown breaker 동형
-    (RiskParams 한도 → PortfolioState 주입 → RiskEngine `_chk` 체인 breach → HARD BLOCK + order_loop durable 집계).
-    **단계 A(measurement, 행동변경0)**: `_compute_gross_exposure(managed, open_buys, snapshots)` 신설(`_compute_mtm`
-    order_loop.py:1682 형제) → managed notional=qty_open×snap.price(priced)/entry_price(unpriced 보수 fallback) +
-    working BUY notional → `OrderTickReport.gross_exposure_krw/pct`(:737) 관측. RiskEngine 무변경.
-    **단계 B(hard-block, Codex /codex-safety)**: `RiskParams.max_gross_exposure_pct`(env, 기본 100%=무레버리지 상한)
-    + `RiskEngine._chk_gross_exposure`(체인 risk_engine.py:116, max_positions 옆) → (gross+proposed)/equity > cap →
-    `GROSS_EXPOSURE_EXCEEDED` HARD BLOCK. order_loop이 same-tick BUY마다 gross GROW(MAX_POSITIONS HIGH-2 패턴 동형).
-    **⚠️핵심 발견**: `OpenBuyIntent`(position_store.py:111)에 **order/entry price 없음**(order_id/symbol/qty/stop_loss/
-    broker_order_no만) → working BUY notional은 **snapshot 현재가×qty 근사**(priced) 또는 **stop_loss×qty 보수 하한**
-    (unpriced) 중 택. 단계 B는 **보수=과대추정**(cap 우회 방지) 방향 — 정밀 설계는 구현 세션에서 Codex /codex-safety와 확정.
-    데이터=paper 양성경로(상승장) 후 실제 분포 → 대표님 cap 숫자.
+- [x] **RG-M2** Portfolio **gross exposure hard cap** ✅ **단계 A+B 완료(2026-06-11, Codex /codex-safety 4R + deep-review
+  34-agent 병렬, 둘 다 GO 수렴)**. `MAX_GROSS_EXPOSURE_PCT`(env, 기본 100%=무레버리지) → `RiskEngine._chk_gross_exposure`
+  (체인 max_positions 옆) → (committed_gross+proposed)/equity>cap → `GROSS_EXPOSURE_EXCEEDED` HARD BLOCK. 단계 A=
+  `OrderTickReport.gross_exposure_krw/pct/priced_fully` 관측. risk_sizer 종목당 20%만이 못 막는 5×20%=100% 누적
+  과노출을 RiskEngine 레벨서 집행. measure-first(regime multiplier 없음).
+  - **★검증이 적발·수정한 실결함(매우 가치)**: ①**CRITICAL** `_compute_gross_exposure`가 managed만 합산 → naked/boot-blocked
+    **보유분(balance 실재)** 0원 계산 → 타종목 진입 시 cap 우회 → **holdings−external(bot-owned held) 기반**으로 재설계
+    (managed보다 권위 소스, naked 자동 포함). ②**MAJOR** held fallback이 broker `current_price`(prpr) 건너뛰고 avg로 →
+    appreciated 보유분 과소 → fallback 체인 snapshot→last_price→current_price→avg. ③**MAJOR** resting-LIMIT가 스캔서
+    빠지면 snapshot 無→stop floor 과소계산 → `OpenBuyIntent.commit_price`(limit/entry) durable 추가=결정론적 notional +
+    snapshot watch list에 open_buys 포함(legacy 커버). ④**MAJOR fail-OPEN** `MAX_GROSS_EXPOSURE_PCT=nan/inf`면 `>nan`=항상
+    False→cap 침묵 무력화 → `RiskParams.__post_init__` finite>0 검증(boot fail-closed) + 비유한 equity 가드(gross+liquidation).
+    심볼별 MAX dedup(부분체결 held+working BUY 동시생존 중복 금지). 신규 19 테스트(단위+order_tick 통합+same-tick growth).
+  - **잔여(정직 표기)·점화 preflight 조건**: ⓐ stale 양수 equity 분모(live_equity=None+fallback)=**선재 systemic**(sizer/
+    daily-loss/drawdown 동일·C8 CRITICAL alert) → 점화 preflight=live equity 소싱 확인·`--account-equity 0`. ⓑ legacy
+    open-buy intent(commit_price=None, 이번 배포 前 durable state)+snapshot 실패=stop floor 잔존(watch-list로 대부분 닫힘)
+    → preflight=open_buys 전부 commit_price 보유(또는 in-flight 없는 cold boot). ⓒ **paper orchestrator gross 미집행**
+    (`_portfolio_state` default 0=inert)=shadow가 live 미러 안 함(MINOR) → **후속**=orchestrator에 gross 배선(섀도우-퍼스트
+    성과 게이트 충실도). 데이터=paper 양성경로(상승장) 실제 분포 누적 후 대표님 cap 숫자 확정.
 
 ### 측정 라벨만 (행동 무영향)
 - [ ] **RG-M3** 시장 regime **state 라벨** — KospiRegime(현 price/ma20/20d 숫자)을 BULL/SIDEWAYS/BEAR 3-state 라벨로
