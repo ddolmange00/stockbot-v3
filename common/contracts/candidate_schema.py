@@ -205,6 +205,11 @@ class Provenance:
     generator: str
     git_sha: str | None = None
     host: str | None = None
+    # RG-M1 (2026-06-11): scan-time market regime/breadth label (e.g. market_breadth health). A
+    # FILE-LEVEL cohort axis for Track2 regime stratify — NOT a per-candidate signal (per-stock
+    # promotion of a market-wide value would misread a regime as a per-stock edge). Optional →
+    # absent on older files. Lives in provenance because it's observability metadata, not trade logic.
+    market_regime: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -333,11 +338,13 @@ def _parse_provenance(raw: Any) -> Provenance | None:
         return None
     git_sha = raw.get("git_sha")
     host = raw.get("host")
+    market_regime = raw.get("market_regime")
     return Provenance(
         run_id=run_id,
         generator=generator,
         git_sha=git_sha if isinstance(git_sha, str) else None,
         host=host if isinstance(host, str) else None,
+        market_regime=market_regime if isinstance(market_regime, str) else None,
     )
 
 

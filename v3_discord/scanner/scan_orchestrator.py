@@ -432,8 +432,10 @@ def run_scan(
     # tag as a per-candidate Bernoulli trial and improvement_loop can auto-promote a significant tag,
     # but a market-wide tag's "lift" measures market TIMING (day-clustered), not stock SELECTION —
     # promoting it would misread a regime as a per-stock edge. So breadth is surfaced as scan-level
-    # CONTEXT only (structured log), keeping it out of the per-tag promotion path entirely. The
-    # provider computes it once (build-once cache); a non-finite/insufficient snapshot is omitted.
+    # CONTEXT — structured log + file-level provenance (RG-M1: provenance.market_regime cohort axis,
+    # read by a future tag_verdict regime stratify), NEVER a per-candidate engine_vote — keeping it
+    # out of the per-tag promotion path entirely. The provider computes it once (build-once cache);
+    # a non-finite/insufficient snapshot is omitted (breadth_health stays None → provenance omits it).
     breadth_health: str | None = None
     if market_breadth_provider is not None:
         try:
@@ -469,6 +471,7 @@ def run_scan(
         expires_hours_from_open=expires_hours_from_open,
         run_id=run_id,
         scan_profile=scan_profile,
+        market_regime=breadth_health,  # RG-M1: scan-time regime → file-level provenance cohort axis
     )
 
     # W3: update the durable watchlist thesis layer FROM the just-written candidate file (the SSOT),

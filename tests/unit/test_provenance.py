@@ -38,6 +38,15 @@ class TestProvenanceContract:
         d = prov.to_dict()
         assert d == {"run_id": "r1", "generator": "g", "git_sha": "abc123", "host": "h"}
 
+    def test_to_dict_keeps_market_regime(self):
+        # RG-M1: scan-time regime label is a file-level cohort axis carried in provenance.
+        prov = Provenance(run_id="r1", generator="g", market_regime="STRONG")
+        assert prov.to_dict()["market_regime"] == "STRONG"
+
+    def test_to_dict_drops_none_market_regime(self):
+        prov = Provenance(run_id="r1", generator="g")
+        assert "market_regime" not in prov.to_dict()
+
 
 def _valid_raw(provenance: dict | None) -> dict:
     raw = {
@@ -77,6 +86,29 @@ class TestParseProvenance:
     def test_non_dict_provenance_dropped(self):
         cf = parse_candidate_file(_valid_raw("not-a-dict"))  # type: ignore[arg-type]
         assert cf.provenance is None
+
+    def test_market_regime_parsed(self):
+        # RG-M1: scan-time regime survives round-trip as a file-level cohort axis (Track2 stratify).
+        cf = parse_candidate_file(
+            _valid_raw({"run_id": "r1", "generator": "v3_discord.scanner",
+                        "market_regime": "STRONG"})
+        )
+        assert cf.provenance is not None
+        assert cf.provenance.market_regime == "STRONG"
+
+    def test_market_regime_absent_is_none(self):
+        cf = parse_candidate_file(
+            _valid_raw({"run_id": "r1", "generator": "v3_discord.scanner"})
+        )
+        assert cf.provenance is not None and cf.provenance.market_regime is None
+
+    def test_market_regime_non_str_is_none(self):
+        # lenient: a malformed regime value drops to None, never raises (observability metadata).
+        cf = parse_candidate_file(
+            _valid_raw({"run_id": "r1", "generator": "v3_discord.scanner",
+                        "market_regime": 123})
+        )
+        assert cf.provenance is not None and cf.provenance.market_regime is None
 
     def test_round_trip_through_to_dict(self):
         cf = parse_candidate_file(

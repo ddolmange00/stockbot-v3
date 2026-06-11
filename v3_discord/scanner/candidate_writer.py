@@ -44,6 +44,7 @@ def write_candidate_file(
     expires_hours_from_open: float = 7.0,
     run_id: str | None = None,
     scan_profile: str | None = None,
+    market_regime: str | None = None,
 ) -> Path:
     """Build CandidateFile and atomic-write to output_dir.
 
@@ -81,6 +82,7 @@ def write_candidate_file(
         generator=_GENERATOR,
         git_sha=current_git_sha(),
         host=hostname(),
+        market_regime=market_regime,
     )
 
     candidate_file = CandidateFile(
