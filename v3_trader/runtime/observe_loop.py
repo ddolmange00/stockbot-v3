@@ -83,6 +83,7 @@ from v3_trader.execution.position_ownership import OwnershipReport, classify_hol
 from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
 from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
 from v3_trader.position.risk_sizer import classify_market_cap_tier
+from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
 from v3_trader.runtime.observation_history import (
     ObservationHistoryStore,
@@ -96,6 +97,11 @@ from v3_trader.runtime.observe_scheduler import (
     classify_tier,
     compute_proximity,
     default_jitter,
+)
+from v3_trader.telegram.alerts import (
+    BackgroundNotifier,
+    TelegramNotifier,
+    make_alert_sink,
 )
 from v3_trader.watch.engine_lens import lens_labels
 from v3_trader.watch.watcher import Watcher, WatcherParams
@@ -118,6 +124,10 @@ _WATCHER_PARAMS = WatcherParams()
 log = get_logger(__name__)
 
 _RECONCILE_LOG_NAME = "reconciliation_log.jsonl"
+# P1-1/P1-5: observe's durable critical-alert sink (same basename as the order loop's; both append
+# to their partition's alerts.jsonl — JSONL appends interleave safely). Carries the AC-7 reload-health
+# alert + any future observe-side critical, mirrored to Telegram via make_alert_sink.
+_ALERT_LOG_NAME = "alerts.jsonl"
 
 
 @dataclass(frozen=True)
@@ -235,6 +245,9 @@ class ObservePassView:
     merged: ObserveReport
     age_by_symbol: dict[str, float]
     candidates: tuple[CandidateItem, ...] = ()
+    # P1-5 (AC-7): the candidate reload for THIS pass failed (fail-soft []) — so an empty watchlist is
+    # "고장 의심", not "정상 0건". Threaded to the dashboard note so the panel distinguishes them.
+    load_failed: bool = False
 
 
 class _ShowAllCache:
@@ -601,13 +614,24 @@ def _observe_decision(ev: EntryEvalRow, gate_allowed: bool) -> str:
     return "OBSERVING"
 
 
-def _empty_watchlist_note(generated_at: str, *, has_candidates: bool) -> str:
+def _empty_watchlist_note(
+    generated_at: str, *, has_candidates: bool, load_failed: bool = False
+) -> str:
     """A human reason WHY the live watchlist is empty, so the panel reads '정상 대기' vs '고장'.
 
     Distinguishes the operationally-different cases an empty panel would otherwise blur: outside the
     KR continuous session (장전/마감 후 — normal idle) vs in-session (장중 — needs a look). The
     ``has_candidates`` flag separates 'no candidates loaded at all' (no scan / all expired at boot)
-    from 'candidates exist but none evaluated this pass' (transient price gaps)."""
+    from 'candidates exist but none evaluated this pass' (transient price gaps).
+
+    P1-5 (AC-7): ``load_failed`` (the candidate reload raised this pass → fail-soft []) overrides —
+    an empty watchlist there is NOT '정상 0건' but a broken scan read, so the panel says '고장 의심'
+    instead of falsely reassuring '정상 대기'."""
+    if load_failed and not has_candidates:
+        return (
+            "⚠️ 후보 로드 실패(스캔 파일 읽기 오류) — 관찰 0건은 '정상 대기'가 아니라 고장 의심. "
+            "스캔 파이프라인/디스크 상태 확인(observe는 진입 PAUSE·다음 정상 읽기에 자동 복구)."
+        )
     try:
         in_session = is_kr_continuous_session(datetime.fromisoformat(generated_at))
     except (ValueError, TypeError):
@@ -632,6 +656,7 @@ def build_observe_dashboard_state(
     *,
     generated_at: str,
     age_by_symbol: Mapping[str, float] | None = None,
+    load_failed: bool = False,
 ) -> DashboardState:
     """Project ONE read-only observe pass into the dashboard's DashboardState contract.
 
@@ -708,7 +733,9 @@ def build_observe_dashboard_state(
     )
     # Explain an empty watchlist so the panel reads "정상 대기" vs "고장" (장중 아님 / 장중인데 0건 / …).
     note = (
-        _empty_watchlist_note(generated_at, has_candidates=bool(candidates))
+        _empty_watchlist_note(
+            generated_at, has_candidates=bool(candidates), load_failed=load_failed
+        )
         if not watchlist else None
     )
     return DashboardState(
@@ -719,6 +746,12 @@ def build_observe_dashboard_state(
         watchlist=tuple(watchlist),
         watchlist_note=note,
     )
+
+
+# P1-5 (AC-7): consecutive failed candidate-reloads before escalating to a Telegram health alert.
+# A single transient read self-heals (fail-soft [] + retry next pass), so one failure is NOT alerted;
+# sustained failure (the broken-scan / unreadable-dir case) is. Conservative small default.
+_RELOAD_FAILURE_ALERT_THRESHOLD = 3
 
 
 def run_observe_loop(
@@ -738,6 +771,9 @@ def run_observe_loop(
     max_runtime_sec: float | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     now_fn: Callable[[], datetime] = utc_now,
+    alert: Callable[[str], None] | None = None,
+    reloader_failed: Callable[[], bool] | None = None,
+    heartbeat: Callable[[int, str], None] | None = None,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -782,6 +818,7 @@ def run_observe_loop(
     cache = _ShowAllCache()
     start_mono = mono_fn()
     n = 0
+    consecutive_load_failures = 0  # P1-5 (AC-7): sustained candidate-reload-failure escalation counter
     while max_passes is None or n < max_passes:
         tick_mono = mono_fn()
         if max_runtime_sec is not None and (tick_mono - start_mono) >= max_runtime_sec:
@@ -791,6 +828,21 @@ def run_observe_loop(
         # symbol set each pass also prunes a dropped candidate from the cache next pass (Codex MAJOR: a
         # one-time snapshot let a dropped candidate linger in the merged view with a default-open gate).
         source = candidate_reloader() if candidate_reloader is not None else candidates
+        # P1-5 (AC-7): a failed candidate reload returns [] (fail-soft) — distinguish it from a
+        # genuinely-empty scan so 6.5h of 0-count accumulation cannot masquerade as "정상 0건" (a
+        # silent measurement-data loss). On SUSTAINED failure (>= threshold consecutive passes) alert
+        # ONCE (episode-dedup via the == check, mirrors the order loop's transition-dedup) and flag
+        # the dashboard note "고장 의심". A good read resets the counter (re-arms for a future episode).
+        load_failed = reloader_failed() if reloader_failed is not None else False
+        if load_failed:
+            consecutive_load_failures += 1
+            if consecutive_load_failures == _RELOAD_FAILURE_ALERT_THRESHOLD and alert is not None:
+                alert(
+                    f"관찰 후보 로드 {consecutive_load_failures}회 연속 실패 — 스캔 파이프라인/디스크 "
+                    f"읽기 고장 의심(observe 0건 누적·진입 PAUSE). 측정 데이터 손실 위험 — 스캔 상태 확인."
+                )
+        else:
+            consecutive_load_failures = 0
         wall_now = now_fn()
         active_candidates = tuple(
             c for c in source
@@ -823,6 +875,7 @@ def run_observe_loop(
             if scheduler is None:
                 view = ObservePassView(
                     fresh=report, merged=report, age_by_symbol={}, candidates=active_candidates,
+                    load_failed=load_failed,
                 )
             else:
                 cache.update(report, now_mono)  # type: ignore[arg-type]  # now_mono is float here
@@ -832,27 +885,50 @@ def run_observe_loop(
                     merged=cache.merged_report(report, candidate_symbols),
                     age_by_symbol=cache.age_by_symbol(now_mono, candidate_symbols),  # type: ignore[arg-type]
                     candidates=active_candidates,
+                    load_failed=load_failed,
                 )
             dashboard_sink(view)
         n += 1
+        # P1-2 liveness heartbeat: stamp after the pass completes (poll + dashboard write). safe_fire so
+        # a heartbeat exception can never crash the pass; the checker alerts if "running" goes stale.
+        safe_fire(heartbeat, n, "running", logger=log)
         if max_passes is not None and n >= max_passes:
             break
         sleep_fn(interval_sec)
+    # Clean exit (max_passes / max_runtime) — stamp "stopped" so the checker treats it as intentional
+    # (a crash skips this, leaving "running" to go stale → alert). Never in a finally (would mask a crash).
+    safe_fire(heartbeat, n, "stopped", logger=log)
     return reports
 
 
 # ------------------------------- entrypoint -------------------------------
 
 
+class CandidateScanCorruptError(Exception):
+    """The scan produced NO usable candidates AND a corruption rejection is present (P1-5/AC-7).
+
+    Raised by ``_load_candidates`` so :class:`CandidateReloader` flags ``last_load_failed`` (→ the
+    observe reload-health alert). Distinguishes a BROKEN scan read (unreadable/schema-invalid/corrupt
+    file) from a legitimately-empty scan (stale date / expired / no_candidates / other-market), which
+    must stay '정상 0건'. The order loop catches it the same way (current() → [] → entries pause),
+    so a corrupt scan never drives entries — the only added behavior is the health flag.
+    """
+
+
 def _load_candidates(settings: Settings) -> list[CandidateItem]:
     """Read accepted candidates from shared/candidates (read-only).
 
     Reuses the intake's market filter + market-local trading date so the observe gate +
-    entry dry-run see the same candidates the trader would. Any load problem is non-fatal:
-    the held symbols are still observed, the gate/dry-run simply have no candidates this run.
+    entry dry-run see the same candidates the trader would. A legitimately-empty load (no scan /
+    all expired / wrong date) returns [] (non-fatal: held symbols are still observed). But a BROKEN
+    read — a scan file present yet unreadable / schema-invalid / data-corrupt, which load_report
+    REJECTS rather than raises — that produced ZERO usable candidates RAISES
+    :class:`CandidateScanCorruptError`, so the reloader can flag it instead of silently reporting
+    '정상 0건' (P1-5/AC-7). Partial success (any accepted) never raises.
     """
     # imported lazily to avoid coupling module import to the intake entrypoint
     from v3_trader.candidate_loader import load_report
+    from v3_trader.candidate_loader.models import RejectReason
     from v3_trader.main import expected_trading_date, parse_markets
 
     markets = parse_markets(settings.get("TRADER_MARKETS"))
@@ -862,11 +938,26 @@ def _load_candidates(settings: Settings) -> list[CandidateItem]:
     )
     # C1: 파일 루트의 expires_at을 per-item에 부착(평탄화하며 파일별 만료시각 보존) → order_tick이
     # per-tick 만료 후보를 진입서 제외(부팅 스냅샷 고정으로 만료 스캔이 진입 구동하던 갭 차단).
-    return [
+    accepted = [
         replace(c, expires_at=cf.expires_at)
         for cf in report.accepted
         for c in cf.candidates
     ]
+    # P1-5 (AC-7): a corrupt/unreadable scan file is a RejectedFile (not a raise) — so without this a
+    # broken scan looks like '정상 0건'. Only when the load yielded NO usable candidates AND a corruption
+    # rejection is present do we signal failure (UNREADABLE_JSON / SCHEMA_INVALID / DATA_CORRUPT — NOT
+    # the legitimate stale-date / expired / no_candidates / other-market reasons).
+    if not accepted:
+        _corrupt_reasons = {
+            RejectReason.UNREADABLE_JSON, RejectReason.SCHEMA_INVALID, RejectReason.DATA_CORRUPT,
+        }
+        broken = [r for r in report.rejected if r.reason in _corrupt_reasons]
+        if broken:
+            raise CandidateScanCorruptError(
+                f"{len(broken)} scan file(s) corrupt/unreadable: "
+                + "; ".join(f"{Path(r.path).name}:{r.reason.value}" for r in broken[:3])
+            )
+    return accepted
 
 
 class CandidateReloader:
@@ -909,6 +1000,12 @@ class CandidateReloader:
         self._signature: tuple[tuple[str, int, int], ...] | None = None
         self._cache: list[CandidateItem] = []
         self._loaded = False
+        # P1-5 (AC-7): record whether the MOST RECENT load attempt failed, so a consumer can tell a
+        # genuinely-empty scan ("정상 0건") from a broken read ("[]" masking a failure). A fail-soft []
+        # otherwise reads as "normal 0 candidates" and the loop accumulates 0 for the whole session
+        # with no health signal. NOT a CRITICAL state on its own (one transient read self-heals) — the
+        # consumer escalates only on SUSTAINED failure.
+        self._last_load_failed = False
 
     def _current_signature(self) -> tuple[tuple[str, int, int], ...] | None:
         try:
@@ -939,12 +1036,23 @@ class CandidateReloader:
                 loaded = self._load_fn(self._settings)
             except Exception:
                 log.warning("candidates_reload_failed", exc_info=True)
+                self._last_load_failed = True  # P1-5: flag the failure for the health consumer
                 return []  # pause entries this tick; signature untouched -> retried next poll
             self._signature = sig
             self._cache = loaded
             self._loaded = True
+            self._last_load_failed = False  # P1-5: a good load clears the failure flag (re-arms)
             log.info("candidates_reloaded", extra={"count": len(self._cache)})
         return self._cache
+
+    def last_load_failed(self) -> bool:
+        """P1-5 (AC-7): True iff the most recent ``current()`` load attempt raised (fail-soft []).
+
+        The no-change path (signature unchanged → cache returned without a load attempt) leaves this
+        at its last value, so a steady cache reads as healthy; a persistent dir-unreadable error
+        re-attempts (and re-fails) every pass, so the consumer sees sustained True and can escalate.
+        """
+        return self._last_load_failed
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -994,6 +1102,16 @@ def main(argv: list[str] | None = None) -> None:
     log.info("observe_boot", extra={"boot": runtime.redacted()})
 
     reconcile_log = runtime.partition.log_dir / _RECONCILE_LOG_NAME
+    # P1-1/P1-5: observe's critical-alert sink → durable alerts.jsonl + NON-BLOCKING Telegram fan-out
+    # (BackgroundNotifier daemon thread; the loop never blocks on network). Disabled-gracefully without
+    # token/chat_id (no-op). Carries the AC-7 reload-health alert. timeout=4.0 bounds each background
+    # POST under flush()'s 10s exit budget (a slow final send must finish before exit, not be lost).
+    notifier = BackgroundNotifier(TelegramNotifier.from_settings(settings, timeout=4.0))
+    alert = make_alert_sink(
+        durable_log=runtime.partition.log_dir / _ALERT_LOG_NAME,
+        notify=notifier.send,
+        logger=log,
+    )
     # Paper-only regime-soft (REGIME_SOFT_PAPER): in a down market the dry-run then shows candidates
     # as READY/ACTIVATED with kospi_trend_ok recorded in soft_unmet instead of hard-blocking them,
     # so the dashboard reflects what paper entry would do and observation accrues across regimes.
@@ -1033,6 +1151,8 @@ def main(argv: list[str] | None = None) -> None:
     # the per-candidate judgment/state/blocks instead of leaving it blank (the data was log-only).
     state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
     dashboard_path = Path(state_root) / "dashboard.json"
+    # P1-2: per-pass liveness heartbeat at <SHARED_STATE_DIR>/heartbeat_observe.json (shared root).
+    heartbeat = make_heartbeat_writer(state_root, "observe", env=runtime.config.env)
     # DASH-4: accumulate per-candidate '왜 진입 안 됐나' per trading day under
     # <state_root>/observation_history/<date>.json. Disk is the accumulator (load→update→save each
     # pass) so a restart resumes the day; multiple days build the time series the operator wants and
@@ -1047,6 +1167,7 @@ def main(argv: list[str] | None = None) -> None:
         # without flicker, tagged with tier + last-seen age (AC-4/AC-5).
         merged_state = build_observe_dashboard_state(
             view.merged, view.candidates, generated_at=now, age_by_symbol=view.age_by_symbol,
+            load_failed=view.load_failed,  # P1-5: empty + load_failed → '고장 의심' note (not '정상 0건')
         )
         write_json(dashboard_path, merged_state.to_dict())
         # observation_history: accumulate ONLY the FRESH candidates this pass — the priced + dry-run-
@@ -1072,7 +1193,13 @@ def main(argv: list[str] | None = None) -> None:
         scheduler=scheduler,
         max_runtime_sec=args.max_runtime_sec,
         candidate_reloader=candidate_reloader.current,
+        reloader_failed=candidate_reloader.last_load_failed,  # P1-5: sustained-failure health alert
+        alert=alert,                                          # P1-1/P1-5: → durable log + Telegram
+        heartbeat=heartbeat,                                 # P1-2: per-pass liveness stamp
     )
+    # P1-1: flush the background Telegram queue before exit so a final enqueued alert is delivered
+    # (10s budget > the 4s per-send timeout so an in-flight send completes before the process exits).
+    notifier.flush(timeout=10.0)
 
 
 if __name__ == "__main__":

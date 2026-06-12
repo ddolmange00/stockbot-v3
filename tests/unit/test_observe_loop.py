@@ -27,7 +27,10 @@ from v3_trader.execution.kis_order_records import BalanceParseError
 from v3_trader.execution.position_ownership import OwnershipStatus
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.observe_loop import (
+    CandidateReloader,
+    CandidateScanCorruptError,
     ObservePassView,
+    _load_candidates,
     build_observe_runtime,
     observe_once,
     run_observe_loop,
@@ -339,6 +342,100 @@ def test_run_observe_loop_rereads_kill_switch(tmp_path):
         )
     assert reports[0].gate_decisions["000660"].allowed is True
     assert reports[1].gate_decisions["000660"].allowed is False
+
+
+# --------------------------- P1-5 (AC-7): reload-failure health ---------------------------
+def test_candidate_reloader_last_load_failed_flag(tmp_path):
+    # A raising load → current() returns [] (fail-soft) AND flags last_load_failed; a subsequent good
+    # (even empty) load clears the flag. The dir is absent so the signature stays None → re-attempts.
+    settings = Settings({"CANDIDATE_INPUT_DIR": str(tmp_path / "cand")}, "test")
+    calls = {"n": 0}
+
+    def _flaky(_s):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("scan file read error")
+        return []
+
+    r = CandidateReloader(settings, load_fn=_flaky)
+    assert r.current() == []
+    assert r.last_load_failed() is True          # 1st attempt raised
+    assert r.current() == []
+    assert r.last_load_failed() is False         # 2nd attempt succeeded (empty) → flag cleared
+
+
+def test_run_observe_loop_alerts_once_on_sustained_reload_failure(tmp_path):
+    # Sustained reload failure (>= threshold consecutive) escalates to ONE alert (episode-dedup),
+    # not one per pass — and the message says 고장 의심, never a false '정상 0건'.
+    rt, http = _runtime(tmp_path, _router())
+    alerts: list[str] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs,
+            candidate_reloader=lambda: [],     # no candidates this pass (fail-soft [])
+            reloader_failed=lambda: True,      # every pass reports a load failure
+            alert=lambda m: alerts.append(m),
+            max_passes=5, sleep_fn=lambda _s: None,
+        )
+    assert len(alerts) == 1                     # alerted once at the threshold, not 5x
+    assert "고장 의심" in alerts[0]
+
+
+def test_run_observe_loop_no_alert_when_reload_healthy(tmp_path):
+    # A healthy reloader (no failures) never escalates, even with an empty candidate set ('정상 0건').
+    rt, http = _runtime(tmp_path, _router())
+    alerts: list[str] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs,
+            candidate_reloader=lambda: [],
+            reloader_failed=lambda: False,
+            alert=lambda m: alerts.append(m),
+            max_passes=5, sleep_fn=lambda _s: None,
+        )
+    assert alerts == []
+
+
+def test_load_candidates_raises_on_corrupt_scan_file(tmp_path):
+    # P1-5 (Codex MAJOR): a corrupt/unreadable scan file is REJECTED by load_report (not raised). With
+    # ZERO accepted + a corruption rejection, _load_candidates RAISES so the reloader can flag it —
+    # otherwise a broken scan masquerades as '정상 0건'.
+    (tmp_path / "KR_INTRADAY_2026-05-29.json").write_text("{not valid json", encoding="utf-8")
+    settings = Settings({"CANDIDATE_INPUT_DIR": str(tmp_path), "TRADER_MARKETS": "KR"}, "test")
+    with pytest.raises(CandidateScanCorruptError):
+        _load_candidates(settings)
+
+
+def test_load_candidates_empty_dir_does_not_raise(tmp_path):
+    # A legitimately-empty load (no scan files at all) is '정상 0건' — returns [] without raising.
+    settings = Settings({"CANDIDATE_INPUT_DIR": str(tmp_path), "TRADER_MARKETS": "KR"}, "test")
+    assert _load_candidates(settings) == []
+
+
+def test_run_observe_loop_writes_heartbeat_running_then_stopped(tmp_path):
+    """P1-2: observe stamps 'running' each pass and 'stopped' on the clean max_passes exit."""
+    rt, http = _runtime(tmp_path, _router())
+    beats: list[tuple[int, str]] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=[_candidate()], max_passes=2, sleep_fn=lambda _s: None,
+            heartbeat=lambda tick, status: beats.append((tick, status)),
+        )
+    assert (1, "running") in beats
+    assert beats[-1] == (2, "stopped")
+
+
+def test_candidate_reloader_flags_corrupt_scan_end_to_end(tmp_path):
+    # End-to-end Fix #5: a corrupt scan file → real _load_candidates raises → current() catches → []
+    # AND last_load_failed() True (the health signal the AC-7 feature exists for).
+    (tmp_path / "KR_INTRADAY_2026-05-29.json").write_text("{not valid json", encoding="utf-8")
+    settings = Settings({"CANDIDATE_INPUT_DIR": str(tmp_path), "TRADER_MARKETS": "KR"}, "test")
+    r = CandidateReloader(settings)  # uses the real _load_candidates
+    assert r.current() == []
+    assert r.last_load_failed() is True
 
 
 # --------------------------- AC-4: adaptive observation cadence ---------------------------

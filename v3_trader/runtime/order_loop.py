@@ -127,6 +127,7 @@ from v3_trader.risk.kill_switch import read_active
 from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
 from v3_trader.risk.risk_engine import RiskEngine, RiskParams
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
+from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
 from v3_trader.runtime.observe_loop import (
     CandidateReloader,
@@ -145,6 +146,11 @@ from v3_trader.runtime.position_store import (
     build_rehydrate_plan,
 )
 from v3_trader.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
+from v3_trader.telegram.alerts import (
+    BackgroundNotifier,
+    TelegramNotifier,
+    make_alert_sink,
+)
 
 log = get_logger(__name__)
 
@@ -1573,6 +1579,16 @@ def _apply_exit_fills(
             ledger.exited_order_ids.add(record.order_id)
             if new_position_qty <= 0:  # FULL exit complete -> pop
                 managed.pop(record.symbol, None)
+                # The synthetic stop's data-gap backstop state (_stale_protection) is keyed by
+                # symbol and belongs to the position that just closed. Clear it on the pop, mirroring
+                # the naked_ticks / exit_deferred_ticks / protect_unknown_ticks prune patterns. Left
+                # behind, a high staleness count + a last_price near the OLD stop would LEAK into a
+                # same-symbol RE-ENTRY: the fresh position's first unpriced managed tick would inherit
+                # the leaked count (already past the threshold) and read the stale last_price, tripping
+                # a spurious protective SELL that flattens a brand-new, healthy position.
+                ledger.staleness.pop(record.symbol, None)
+                ledger.last_price.pop(record.symbol, None)
+                ledger.alerted_stale.discard(record.symbol)
                 log.info(
                     "exit_fill_closed",
                     extra={"symbol": record.symbol, "qty": cum,
@@ -2722,6 +2738,62 @@ def order_tick(
     return report
 
 
+def _state_label(state: object) -> str:
+    """Best-effort string for a PositionState (StrEnum ``.value`` or its ``str``). Pure, never raises."""
+    return getattr(state, "value", None) or str(state)
+
+
+def _detect_transitions(
+    prev: dict[str, tuple[int, str]], managed: dict[str, Position]
+) -> list[str]:
+    """PURE diff of the managed set (before vs after a tick) → calm transition lines (P1-3).
+
+    OBSERVATIONAL ONLY — never mutates managed / ledger / orders; reads the post-tick ``managed``
+    against a ``prev`` snapshot mapping ``symbol -> (qty_open, state_label)`` taken BEFORE the tick.
+    Emits, per symbol, only on a DISCRETE transition (a calm tick yields []):
+      - 진입(build):    appeared in managed (a fill built a new Position)
+      - 청산(full):     disappeared from managed (closed / popped)
+      - 부분청산:        qty_open decreased but is still > 0 (scale-out / TP)
+      - 추가매수(grow):  qty_open increased (불타기 — a same-symbol add filled)
+      - 상태 변화:       PositionState changed (BE move / TP1 lock / trail start)
+    A real TP1 fill (qty_open decreases AND state→TP1_LOCKED in one tick) emits BOTH a 부분청산 and a
+    상태 변화 line — intentional, the two facts are distinct.
+
+    Keyed on the discrete STATE, NOT the raw ``current_stop`` value: a trailing stop ratchets up
+    every tick price makes a new high, so a raw-stop diff would push a Telegram message each tick of
+    a rally (spam + a 4s-timeout block per push). The meaningful stop moves (breakeven / TP1 lock /
+    trail-arm) are state changes, so those are surfaced while the continuous ratchet stays silent —
+    matching the operator's "전이 즉시만 (calm=조용)" policy.
+    """
+    lines: list[str] = []
+    for sym, p in managed.items():
+        if sym not in prev:
+            lines.append(
+                f"🟢 진입 체결: {sym} {p.qty_open}주 @ {p.entry_price:.0f} (스톱 {p.current_stop:.0f})"
+            )
+            continue
+        old_qty, old_state = prev[sym]
+        if p.qty_open < old_qty:
+            lines.append(
+                f"📉 부분 청산: {sym} {old_qty}→{p.qty_open}주 잔여 (스톱 {p.current_stop:.0f})"
+            )
+        elif p.qty_open > old_qty:
+            # GROW / 불타기 (a same-symbol add filled, qty_open increased; profit-only per the
+            # position rules). A genuine position change the operator should see — surfaced too.
+            lines.append(
+                f"📈 추가 매수(불타기): {sym} {old_qty}→{p.qty_open}주 (스톱 {p.current_stop:.0f})"
+            )
+        new_state = _state_label(p.state)
+        if new_state != old_state:
+            lines.append(
+                f"🔁 상태 변화: {sym} {old_state}→{new_state} (스톱 {p.current_stop:.0f})"
+            )
+    for sym in prev:
+        if sym not in managed:
+            lines.append(f"🔴 청산 완료: {sym}")
+    return lines
+
+
 def run_order_loop(
     runtime: LiveRuntime,
     rt: OrderRuntime,
@@ -2742,6 +2814,8 @@ def run_order_loop(
     mono_fn: Callable[[], float] = time.monotonic,
     stale_protection: StaleProtectionParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
+    heartbeat: Callable[[int, str], None] | None = None,
+    notify_transition: Callable[[str], None] | None = None,
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -2820,6 +2894,12 @@ def run_order_loop(
         if candidate_reloader is not None:
             active_candidates = candidate_reloader()
         kill = read_active(kill_switch_path) if kill_switch_path is not None else False
+        # P1-3: snapshot the managed set BEFORE the tick (order_tick evolves it in place) so the
+        # post-tick diff can surface discrete state transitions. (qty_open, state) only — observational.
+        prev_managed = (
+            {sym: (p.qty_open, _state_label(p.state)) for sym, p in managed.items()}
+            if notify_transition is not None else None
+        )
         reports.append(
             order_tick(
                 runtime,
@@ -2861,7 +2941,22 @@ def run_order_loop(
                     f"Loop continues (synthetic stops still run); a restart would re-boot from the "
                     f"last good save + balance reconcile. Operator: check the state disk."
                 )
+        # P1-3 calm transition push (after the durable save, observational): surface discrete state
+        # transitions (진입/청산/부분청산/상태변화) to the operator. A calm tick (no change) is silent.
+        # Sender is fail-soft (built fail-soft in main); placed after save so a notification can never
+        # precede the durable record of the state it describes.
+        if notify_transition is not None and prev_managed is not None:
+            _lines = _detect_transitions(prev_managed, managed)
+            if _lines:
+                # Batch all of THIS tick's transitions into ONE push (one enqueue, not one per line).
+                # safe_fire: a transition-notify exception must never reach the loop (defense-in-depth).
+                safe_fire(notify_transition, "\n".join(_lines), logger=log)
         n += 1
+        # P1-2 liveness heartbeat: stamp AFTER the tick's durable save so a fresh stamp means a full
+        # tick (poll + manage + persist) completed. safe_fire: the writer is internally fail-soft, but
+        # the loop must not DEPEND on that — a heartbeat exception can never crash the tick. The
+        # external checker alerts if this goes stale while status is still "running".
+        safe_fire(heartbeat, n, "running", logger=log)
         if max_ticks is not None and n >= max_ticks:
             break
         # Deterministic session stop for unattended daily scheduling (mirrors run_observe_loop):
@@ -2870,30 +2965,35 @@ def run_order_loop(
         if max_runtime_sec is not None and (mono_fn() - start_mono) >= max_runtime_sec:
             break
         sleep_fn(interval_sec)
+    # Clean exit (max_ticks / max_runtime reached) — stamp "stopped" so the checker knows this was an
+    # INTENTIONAL stop, not a hang. A crash skips this (the loop raises out), leaving the last
+    # "running" stamp to go stale → the checker alerts. (Never stamp "stopped" in a finally — that
+    # would mask a genuine crash as a clean stop.)
+    safe_fire(heartbeat, n, "stopped", logger=log)
     return reports
 
 
 # --------------------------- S7: supervised entrypoint ---------------------------
 
 
-def _make_alert(alert_log: Path) -> Callable[[str], None]:
+def _make_alert(
+    alert_log: Path, *, notify: Callable[[str], bool] | None = None
+) -> Callable[[str], None]:
     """A DURABLE CRITICAL-alert sink: append to ``alerts.jsonl`` AND log at CRITICAL.
 
     Operationally important alerts (naked inventory, daily-loss breach, submit failures, stale
     protective exits, a supervisor halt) must never live only in volatile memory. A disk error
     on the durable append must not crash the loop — the CRITICAL log line already surfaced the
-    alert — so it degrades to a logged write failure, never silently swallowed. A Telegram fan-out
-    is a clean follow-up (compose this callback); the durable log is the floor, not the ceiling.
+    alert — so it degrades to a logged write failure, never silently swallowed.
+
+    P1-1: ``notify`` (when given) fans the SAME message out to Telegram (the operator's phone) AFTER
+    the durable write — the durable log is the floor, the fan-out the ceiling, so a slow/failing
+    notifier can never cost the durable record or crash the loop. Delegates to the single shared
+    sink factory (:func:`v3_trader.telegram.alerts.make_alert_sink`) so the order loop and the
+    observe loop share ONE alert-channel implementation; ``logger=log`` keeps the CRITICAL line
+    attributed to the order loop (unchanged behavior for callers that pass no notifier).
     """
-
-    def _alert(message: str) -> None:
-        log.critical("loop_alert", extra={"alert": message})
-        try:
-            append_jsonl(alert_log, {"at_utc": utc_now_iso(), "message": message})
-        except OSError as exc:
-            log.error("alert_log_write_failed", extra={"error": repr(exc)})
-
-    return _alert
+    return make_alert_sink(durable_log=alert_log, notify=notify, logger=log)
 
 
 def _resolve_kill_switch_path(settings: Settings) -> Path:
@@ -2948,6 +3048,8 @@ def run_supervised_order_loop(
     stale_protection: StaleProtectionParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     regime_soft_conditions: frozenset[str] = frozenset(),
+    heartbeat: Callable[[int, str], None] | None = None,
+    notify_transition: Callable[[str], None] | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -3010,6 +3112,8 @@ def run_supervised_order_loop(
                 now_fn=now_fn,
                 stale_protection=stale_protection,
                 candidate_reloader=candidate_reloader,
+                heartbeat=heartbeat,
+                notify_transition=notify_transition,
             )
         except OrderGateError as exc:
             log.critical("order_gate_closed", extra={"reason": str(exc)})
@@ -3102,7 +3206,17 @@ def main(argv: list[str] | None = None) -> None:
     log.info("order_boot", extra={"boot": runtime.redacted()})
 
     reconcile_log = runtime.partition.log_dir / _RECONCILE_LOG_NAME
-    alert = _make_alert(runtime.partition.log_dir / _ALERT_LOG_NAME)
+    # P1-1: CRITICAL alerts (naked / daily-loss / drawdown / equity-stale / kill-resting-buy / halt /
+    # submit failures …) fan out to Telegram so the operator learns of a hazard WITHOUT watching the
+    # dashboard. The fan-out is NON-BLOCKING (BackgroundNotifier: a daemon thread does the POST) — the
+    # alert sink is invoked from inside order_tick (a DATA_STALE alert fires BEFORE the stale protective
+    # SELL), so a synchronous Telegram POST would delay a protective exit (Codex CRITICAL). The durable
+    # alerts.jsonl write still happens synchronously BEFORE the enqueue (the floor). Disabled-gracefully
+    # when token/chat_id are unset/placeholder (send() no-op). Token is never logged (httpx logger raised).
+    # timeout=4.0 BOUNDS each background POST so it stays under flush()'s 10s exit budget — else a slow
+    # terminal alert would still be in-flight when flush() returns and be lost at exit (Codex MAJOR).
+    notifier = BackgroundNotifier(TelegramNotifier.from_settings(settings, timeout=4.0))
+    alert = _make_alert(runtime.partition.log_dir / _ALERT_LOG_NAME, notify=notifier.send)
 
     # Live indicator feed is OPT-IN (attended shakeout): without --enable-live-indicators the
     # default NullIndicatorFeed keeps live entries a structural 0. Lazy import keeps the live
@@ -3202,6 +3316,24 @@ def main(argv: list[str] | None = None) -> None:
     regime_soft = resolve_regime_soft_conditions(settings, env=runtime.config.env)
     if regime_soft:
         log.warning("regime_soft_active_order_path", extra={"conditions": sorted(regime_soft)})
+    # P1-2: per-tick liveness heartbeat at <SHARED_STATE_DIR>/heartbeat_order.json (shared root, like
+    # kill_switch.json — one external checker covers all loops). The external checker (launchd) alerts
+    # if this stays "running" but goes stale = a hung/crashed loop that can't announce its own death.
+    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    heartbeat = make_heartbeat_writer(state_root, "order", env=runtime.config.env)
+
+    # P1-3: calm STATE-TRANSITION pushes (진입/청산/부분청산/상태변화) — INFORMATIONAL, distinct from the
+    # CRITICAL alert channel: logs at INFO and pushes to Telegram, never touches alerts.jsonl (those are
+    # hazards). Only a discrete transition fires (a calm tick is silent → no trailing-stop spam), policy
+    # "전이 즉시만". Disabled-gracefully with the notifier (send() no-op); fail-soft (a notify outage can
+    # never crash the loop — the durable position state already persisted before this runs).
+    def _notify_transition(message: str) -> None:
+        log.info("loop_transition", extra={"transition": message})
+        try:
+            notifier.send(message)
+        except Exception as exc:  # a calm notification must never propagate into the trading loop
+            log.error("transition_notify_failed", extra={"error": type(exc).__name__})
+
     report = run_supervised_order_loop(
         runtime,
         candidates=(),
@@ -3221,6 +3353,8 @@ def main(argv: list[str] | None = None) -> None:
         candidate_reloader=candidate_reloader.current,
         regime_soft_conditions=regime_soft,
         max_runtime_sec=args.max_runtime_sec,
+        heartbeat=heartbeat,
+        notify_transition=_notify_transition,
     )
     log.info(
         "order_loop_supervisor_exit",
@@ -3229,6 +3363,11 @@ def main(argv: list[str] | None = None) -> None:
             "halted": report.halted, "halt_reason": report.halt_reason,
         },
     )
+    # P1-1: flush the background Telegram queue before the process exits, so a TERMINAL alert
+    # (HALT / order-gate-closed / corrupt-store, enqueued right before this clean return) is delivered
+    # rather than lost when the daemon sender thread is killed at exit (Codex MAJOR — async regression).
+    # 10s budget > the 4s per-send timeout so an in-flight terminal send completes before exit.
+    notifier.flush(timeout=10.0)
 
 
 if __name__ == "__main__":

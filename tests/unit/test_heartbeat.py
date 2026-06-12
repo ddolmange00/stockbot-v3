@@ -1,0 +1,190 @@
+"""v3_trader.runtime.heartbeat + heartbeat_check — liveness heartbeat (P1-2).
+
+검증 좌표(원칙 H): write/read 라운드트립·age 계산(naive→UTC·bad→None)·FAIL-SOFT(쓰기 실패 시 raise X)
+· check_loop 상태머신(ok/stale/stopped/absent/unknown)·에피소드 dedup(같은 at_utc 1회)·복구 재무장.
+shared/ 미접촉(tmp_path만). 네트워크 미접촉(FakeNotifier).
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from common.utils.atomic_json import write_json
+from v3_trader.runtime import heartbeat as hb
+from v3_trader.runtime import heartbeat_check as hc
+
+
+class _FakeNotifier:
+    """Duck-typed TelegramNotifier: records sends instead of hitting the network."""
+
+    def __init__(self, ok: bool = True) -> None:
+        self.sent: list[str] = []
+        self._ok = ok
+
+    def send(self, text: str) -> bool:
+        self.sent.append(text)
+        return self._ok
+
+
+def _write_hb(state_root, loop, *, status, at_utc, tick=1, pid=999):
+    write_json(
+        hb.heartbeat_path(state_root, loop),
+        {"loop": loop, "status": status, "tick": tick, "pid": pid, "env": "paper", "at_utc": at_utc},
+    )
+
+
+_NOW = datetime(2026, 6, 12, 5, 0, 0, tzinfo=UTC)
+
+
+# --------------------------------------------------------------------------- #
+# heartbeat module
+# --------------------------------------------------------------------------- #
+def test_writer_then_read_roundtrip(tmp_path):
+    writer = hb.make_heartbeat_writer(tmp_path, "order", env="paper")
+    writer(7, hb.RUNNING)
+    data = hb.read_heartbeat(tmp_path, "order")
+    assert data is not None
+    assert data["loop"] == "order"
+    assert data["status"] == hb.RUNNING
+    assert data["tick"] == 7
+    assert data["env"] == "paper"
+    assert isinstance(data["at_utc"], str)
+
+
+def test_read_absent_is_none(tmp_path):
+    assert hb.read_heartbeat(tmp_path, "observe") is None
+
+
+def test_read_malformed_is_none_not_crash(tmp_path):
+    p = hb.heartbeat_path(tmp_path, "order")
+    p.write_text("{not json", encoding="utf-8")
+    assert hb.read_heartbeat(tmp_path, "order") is None
+
+
+def test_age_seconds_basic_and_naive_and_bad():
+    stamped = (_NOW - timedelta(seconds=42)).isoformat()
+    assert abs(hb.heartbeat_age_seconds({"at_utc": stamped}, now=_NOW) - 42.0) < 0.01
+    # naive (no offset) interpreted as UTC -> no crash, sensible age
+    naive = (_NOW - timedelta(seconds=10)).replace(tzinfo=None).isoformat()
+    assert abs(hb.heartbeat_age_seconds({"at_utc": naive}, now=_NOW) - 10.0) < 0.01
+    assert hb.heartbeat_age_seconds({"at_utc": None}, now=_NOW) is None
+    assert hb.heartbeat_age_seconds({"at_utc": "garbage"}, now=_NOW) is None
+    assert hb.heartbeat_age_seconds({}, now=_NOW) is None
+
+
+def test_writer_fail_soft_does_not_raise(tmp_path):
+    # parent is a FILE → write_json's mkdir/replace fails → writer logs + swallows (never raises).
+    blocker = tmp_path / "blocked"
+    blocker.write_text("x", encoding="utf-8")
+    writer = hb.make_heartbeat_writer(blocker, "order")  # heartbeat_path = blocked/heartbeat_order.json
+    writer(1, hb.RUNNING)  # must not raise
+
+
+# --------------------------------------------------------------------------- #
+# heartbeat_check.check_loop — state machine + episode dedup
+# --------------------------------------------------------------------------- #
+def test_check_running_fresh_is_ok_no_alert(tmp_path):
+    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=5)).isoformat())
+    n = _FakeNotifier()
+    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert res.status == "ok"
+    assert res.alerted is False
+    assert n.sent == []
+
+
+def test_check_running_stale_alerts_once(tmp_path):
+    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
+    n = _FakeNotifier()
+    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert res.status == "stale"
+    assert res.alerted is True
+    assert len(n.sent) == 1
+    assert "봇 응답 없음" in n.sent[0]
+    # second run, SAME frozen heartbeat → episode dedup → no second alert
+    res2 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert res2.alerted is False
+    assert len(n.sent) == 1
+
+
+def test_check_stopped_is_silent_and_clears_marker(tmp_path):
+    # first a stale alert writes a marker...
+    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
+    n = _FakeNotifier()
+    hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert hc._marker_path(tmp_path, "order").exists()
+    # ...then a clean stop clears it and never alerts
+    _write_hb(tmp_path, "order", status="stopped", at_utc=_NOW.isoformat())
+    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert res.status == "stopped"
+    assert res.alerted is False
+    assert not hc._marker_path(tmp_path, "order").exists()
+    assert len(n.sent) == 1  # no new send
+
+
+def test_check_recovery_rearms_alert(tmp_path):
+    n = _FakeNotifier()
+    # episode 1: stale at t0 → alert
+    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
+    hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert len(n.sent) == 1
+    # recovery: a fresh stamp clears the marker
+    _write_hb(tmp_path, "order", status="running", at_utc=_NOW.isoformat(), tick=2)
+    hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert not hc._marker_path(tmp_path, "order").exists()
+    # episode 2: a NEW stale stamp (different at_utc) → alerts again (re-armed)
+    later = _NOW + timedelta(seconds=600)
+    _write_hb(tmp_path, "order", status="running", at_utc=(later - timedelta(seconds=400)).isoformat(), tick=3)
+    hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=later, notify=n)
+    assert len(n.sent) == 2
+
+
+def test_check_absent_heartbeat_is_silent(tmp_path):
+    n = _FakeNotifier()
+    res = hc.check_loop(tmp_path, "observe", threshold_sec=180.0, now=_NOW, notify=n)
+    assert res.status == "absent"
+    assert res.alerted is False
+    assert n.sent == []
+
+
+def test_check_unknown_status_no_alert(tmp_path):
+    _write_hb(tmp_path, "order", status="weird", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
+    n = _FakeNotifier()
+    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
+    assert res.status == "unknown"
+    assert res.alerted is False
+    assert n.sent == []
+
+
+def test_check_no_notifier_still_marks_episode(tmp_path):
+    # notify=None (disabled creds): still records the episode marker so a later run with creds dedups.
+    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
+    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=None)
+    assert res.alerted is True
+    assert hc._marker_path(tmp_path, "order").exists()
+
+
+def test_check_send_failure_still_writes_marker(tmp_path):
+    # P1-2 (Codex MAJOR): a notifier whose send raises must NOT prevent the dedup marker (else the
+    # checker re-alerts the same frozen heartbeat every run). check_loop must not crash either.
+    class _BoomNotifier:
+        def send(self, text):
+            raise RuntimeError("telegram down")
+
+    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
+    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=_BoomNotifier())
+    assert res.alerted is True                       # did not crash
+    assert hc._marker_path(tmp_path, "order").exists()  # marker written despite send failure
+
+
+# --------------------------------------------------------------------------- #
+# safe_fire — side-channel call-site guard
+# --------------------------------------------------------------------------- #
+def test_safe_fire_calls_then_swallows_and_handles_none():
+    calls = []
+    hb.safe_fire(lambda a, b: calls.append((a, b)), 3, "running")
+    assert calls == [(3, "running")]
+
+    def _boom(*_):
+        raise RuntimeError("callback exploded")
+
+    hb.safe_fire(_boom, 1, "x")  # must NOT raise
+    hb.safe_fire(None, 1, "x")   # None callback is a no-op

@@ -91,6 +91,17 @@ def test_empty_watchlist_note_in_session_no_candidates():
     assert "장중인데 관찰 후보 0건" in (state.watchlist_note or "")
 
 
+def test_empty_watchlist_note_load_failed_says_broken():
+    # P1-5 (AC-7): load_failed overrides the calm '정상 0건' note with '고장 의심' — an empty panel
+    # from a broken scan read must not falsely reassure.
+    report = _report(entry_evals={}, gate_decisions={}, snapshots={})
+    state = build_observe_dashboard_state(
+        report, (), generated_at="2026-06-11T04:00:00+00:00", load_failed=True
+    )
+    assert "고장 의심" in (state.watchlist_note or "")
+    assert "후보 로드 실패" in (state.watchlist_note or "")
+
+
 def test_no_note_when_watchlist_has_rows():
     report = _report(
         entry_evals={"A": _eval("A")},

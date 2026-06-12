@@ -35,6 +35,21 @@ RUNNING = "running"
 STOPPED = "stopped"
 
 
+def safe_fire(cb: Callable[..., object] | None, *args: object, logger: object = None) -> None:
+    """Call a fail-soft side-channel callback (heartbeat / transition notify), swallowing ANY
+    ``Exception`` — a side-channel outage must NEVER crash or alter the trading loop (defense-in-depth
+    at the call site; the production callables are already internally fail-soft, but the loop must not
+    DEPEND on that — Codex MAJOR). ``BaseException`` (KeyboardInterrupt / SystemExit) still propagates
+    so a real stop is honoured. ``logger`` (a module logger) attributes the error to the caller.
+    """
+    if cb is None:
+        return
+    try:
+        cb(*args)
+    except Exception as exc:
+        (logger or log).error("side_channel_failed", extra={"error": type(exc).__name__})
+
+
 def heartbeat_path(state_root: str | Path, loop: str) -> Path:
     """Resolve the heartbeat file for *loop* under the shared state root (absolute path).
 
@@ -55,6 +70,17 @@ def make_heartbeat_writer(
     """
     path = heartbeat_path(state_root, loop)
     pid = os.getpid()
+    # Parity with _resolve_kill_switch_path: a RELATIVE state root resolves against each process's cwd,
+    # so the writer (loop) and reader (heartbeat_check) would split if launched from different cwds and
+    # the checker would read a different (absent) file → silently blind. The launchd jobs pin an
+    # absolute WorkingDirectory so they agree; warn so a manual run from elsewhere is noticed (Codex MAJOR).
+    if not Path(state_root).is_absolute():
+        log.warning(
+            "heartbeat_relative_state_root",
+            extra={"loop": loop, "state_root": str(state_root), "resolved": str(path),
+                   "detail": "SHARED_STATE_DIR is relative — resolved against cwd; set an absolute path "
+                   "so the loop's heartbeat writer and the checker agree regardless of cwd"},
+        )
 
     def _write(tick: int, status: str) -> None:
         try:

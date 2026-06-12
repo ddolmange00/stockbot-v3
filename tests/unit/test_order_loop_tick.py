@@ -11,6 +11,7 @@ default NullIndicatorFeed never activates, so no entry submits and no position e
 """
 from __future__ import annotations
 
+from dataclasses import replace as _dc_replace
 from datetime import UTC, datetime
 
 import httpx
@@ -29,8 +30,10 @@ from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
     LoopLedger,
     OrderLoopHalt,
+    _detect_transitions,
     _make_alert,
     _resolve_kill_switch_path,
+    _state_label,
     boot_rehydrate_or_halt,
     build_order_runtime,
     main,
@@ -666,6 +669,130 @@ def test_make_alert_writes_durable_log_and_degrades(tmp_path):
 
     # a path that cannot be written (it is an existing directory) must NOT raise
     _make_alert(tmp_path)("this must not crash")
+
+
+def test_make_alert_fans_out_to_notify(tmp_path):
+    """P1-1: _make_alert with a notify callback fans the message out (Telegram) after the durable write."""
+    sent: list[str] = []
+    alert = _make_alert(tmp_path / "alerts.jsonl", notify=lambda m: sent.append(m) or True)
+    alert("daily loss limit breached")
+    assert sent == ["daily loss limit breached"]
+    assert "daily loss limit breached" in (tmp_path / "alerts.jsonl").read_text()
+
+
+# --------------------------------------------------------------------------- #
+# P1-3: _detect_transitions (pure managed-set diff → calm transition lines)
+# --------------------------------------------------------------------------- #
+def test_detect_transitions_build():
+    managed = {"005930": _position(qty=10)}
+    lines = _detect_transitions({}, managed)
+    assert len(lines) == 1
+    assert "진입 체결" in lines[0] and "005930" in lines[0]
+
+
+def test_detect_transitions_full_exit():
+    prev = {"005930": (10, _state_label(PositionState.INITIAL_RISK))}
+    lines = _detect_transitions(prev, {})
+    assert lines == ["🔴 청산 완료: 005930"]
+
+
+def test_detect_transitions_scale_out():
+    p = _position(qty=10)
+    prev = {"005930": (10, _state_label(p.state))}
+    managed = {"005930": _dc_replace(p, qty_open=5)}
+    lines = _detect_transitions(prev, managed)
+    assert len(lines) == 1
+    assert "부분 청산" in lines[0] and "10→5" in lines[0]
+
+
+def test_detect_transitions_state_change():
+    p = _position(qty=10)
+    prev = {"005930": (10, _state_label(p.state))}  # initial_risk
+    managed = {"005930": _dc_replace(p, state=PositionState.TP1_LOCKED)}
+    lines = _detect_transitions(prev, managed)
+    assert len(lines) == 1
+    assert "상태 변화" in lines[0] and "initial_risk→tp1_locked" in lines[0]
+
+
+def test_detect_transitions_calm_tick_is_silent():
+    # No change (a trailing micro-raise of current_stop without a state change is intentionally NOT
+    # a transition — only the discrete state matters, so a rally doesn't spam).
+    p = _position(qty=10)
+    prev = {"005930": (10, _state_label(p.state))}
+    managed = {"005930": _dc_replace(p, current_stop=p.current_stop + 500.0, high_water_price=p.entry_price + 1000)}
+    assert _detect_transitions(prev, managed) == []
+
+
+def test_detect_transitions_tp1_combined_emits_both():
+    # A real TP1 fill: qty_open decreases AND state→TP1_LOCKED in one tick → BOTH lines (distinct facts).
+    p = _position(qty=10)
+    prev = {"005930": (10, _state_label(p.state))}
+    managed = {"005930": _dc_replace(p, qty_open=6, state=PositionState.TP1_LOCKED)}
+    lines = _detect_transitions(prev, managed)
+    assert len(lines) == 2
+    assert any("부분 청산" in x for x in lines)
+    assert any("상태 변화" in x for x in lines)
+
+
+def test_detect_transitions_grow():
+    # 불타기 (qty_open increases) is surfaced as a distinct '추가 매수' line.
+    p = _position(qty=10)
+    prev = {"005930": (10, _state_label(p.state))}
+    managed = {"005930": _dc_replace(p, qty_open=15, qty_initial=15)}
+    lines = _detect_transitions(prev, managed)
+    assert len(lines) == 1
+    assert "추가 매수" in lines[0] and "10→15" in lines[0]
+
+
+def test_run_order_loop_crash_leaves_running_not_stopped(tmp_path):
+    """P1-2 invariant #4 (load-bearing): a CRASH (exception out of the loop) must NOT stamp 'stopped' —
+    the last 'running' stays so the external checker detects the hang (no finally writes 'stopped')."""
+    runtime, rt = _rt(tmp_path)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    beats: list[tuple[int, str]] = []
+
+    def _boom_sleep(_s):
+        raise RuntimeError("simulated crash between ticks")
+
+    with pytest.raises(RuntimeError):
+        run_order_loop(
+            runtime, rt, boot, max_ticks=None,  # unbounded → reaches sleep_fn after tick 1
+            sleep_fn=_boom_sleep, now_fn=lambda: _FRI_MIDDAY,
+            heartbeat=lambda tick, status: beats.append((tick, status)),
+        )
+    statuses = [s for _, s in beats]
+    assert "running" in statuses
+    assert "stopped" not in statuses  # the CRASH path must never stamp 'stopped'
+
+
+def test_run_order_loop_raising_heartbeat_does_not_crash(tmp_path):
+    """P1-2 safe_fire: a RAISING heartbeat callback must NOT crash the loop (defense-in-depth)."""
+    runtime, rt = _rt(tmp_path)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+
+    def _boom_hb(tick, status):
+        raise RuntimeError("heartbeat write exploded")
+
+    reports = run_order_loop(
+        runtime, rt, boot, max_ticks=2,
+        sleep_fn=lambda _s: None, now_fn=lambda: _FRI_MIDDAY, heartbeat=_boom_hb,
+    )
+    assert len(reports) == 2  # loop survived the raising side-channel
+
+
+def test_run_order_loop_writes_heartbeat_running_then_stopped(tmp_path):
+    """P1-2: the loop stamps a 'running' heartbeat each tick and a 'stopped' on the clean max_ticks exit."""
+    runtime, rt = _rt(tmp_path)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    beats: list[tuple[int, str]] = []
+    run_order_loop(
+        runtime, rt, boot, max_ticks=2,
+        sleep_fn=lambda _s: None, now_fn=lambda: _FRI_MIDDAY,
+        heartbeat=lambda tick, status: beats.append((tick, status)),
+    )
+    assert ("running") in [s for _, s in beats]
+    assert beats[-1] == (2, "stopped")  # clean exit stamps 'stopped' last
+    assert beats.count((1, "running")) == 1 and beats.count((2, "running")) == 1
 
 
 def test_main_boot_guard_failure_exits_nonzero(tmp_path):

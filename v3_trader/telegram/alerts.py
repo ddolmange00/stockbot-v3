@@ -18,6 +18,9 @@ Safety contract (this is a NON-critical side channel; it must never affect tradi
 from __future__ import annotations
 
 import logging
+import queue
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -158,3 +161,82 @@ class TelegramNotifier:
 
     def notify_load_report(self, report: LoadReport) -> bool:
         return self.send(format_load_report(report))
+
+
+class BackgroundNotifier:
+    """NON-BLOCKING Telegram fan-out for the trading loops (P1-1 safety, Codex CRITICAL).
+
+    ``send(text)`` ENQUEUES and returns immediately; a daemon thread drains the queue and performs the
+    blocking POST off the hot path. The order loop must NEVER block on network I/O — the alert sink is
+    invoked from inside ``order_tick`` (e.g. a DATA_STALE alert fires BEFORE the stale protective SELL),
+    so a slow Telegram POST (up to the notifier's timeout) would delay a protective exit / synthetic
+    stop. With this wrapper the loop pays only a queue ``put`` (microseconds).
+
+    Durability is unaffected: ``make_alert_sink`` writes the durable ``alerts.jsonl`` BEFORE calling
+    ``notify`` (the floor), so a dropped/slow background send only costs the phone push, never the
+    record. Bounded queue: if the sender stalls and the queue fills, the message is dropped with a log
+    (back-pressure must never block the trading loop). NEVER raises into the caller. The wrapped
+    notifier is the single source of enabled/disabled + secret hygiene (token never logged).
+    """
+
+    def __init__(self, notifier: TelegramNotifier, *, maxsize: int = 512) -> None:
+        self._notifier = notifier
+        self._q: queue.Queue[str] = queue.Queue(maxsize=maxsize)
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._notifier.enabled
+
+    def send(self, text: str) -> bool:
+        """Enqueue *text* for background delivery. Returns False if disabled or the queue is full."""
+        if not self._notifier.enabled:
+            return False
+        self._ensure_thread()
+        try:
+            self._q.put_nowait(text)
+            return True
+        except queue.Full:
+            # back-pressure: never block the trading loop. The durable alerts.jsonl already has it.
+            log.warning("telegram_queue_full_dropped", extra={"chars": len(text)})
+            return False
+
+    def _ensure_thread(self) -> None:
+        # Lazily start (and restart if it ever died) the daemon drainer. Daemon so it never blocks
+        # process exit; persists across supervised order-loop restarts (built once in main()).
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._drain, name="telegram-notify", daemon=True
+                )
+                self._thread.start()
+
+    def _drain(self) -> None:
+        while True:
+            text = self._q.get()
+            try:
+                self._notifier.send(text)
+            except Exception as exc:  # the notifier already swallows HTTP errors; belt-and-suspenders
+                log.error("telegram_drain_failed", extra={"error": type(exc).__name__})
+            finally:
+                self._q.task_done()  # let flush() know this item finished (delivered or failed)
+
+    def flush(self, timeout: float = 5.0) -> None:
+        """Best-effort: block up to ``timeout`` seconds for the queue to drain before the process exits.
+
+        A TERMINAL alert (HALT / order-gate-closed / corrupt-store, enqueued right before a CLEAN
+        process exit) would otherwise be LOST — the daemon thread is killed at exit before its POST
+        completes (the durable alerts.jsonl survives, but the phone push is exactly the one the operator
+        needs). Call this AFTER the supervised loop returns. Never raises; no-op if disabled / never
+        started. Uses ``Queue.unfinished_tasks`` (what ``Queue.join`` waits on; ``task_done`` in _drain
+        decrements it) so it returns as soon as every enqueued send finished, not on a fixed sleep.
+        """
+        if self._thread is None:
+            return
+        try:
+            end = time.monotonic() + max(0.0, timeout)
+            while self._q.unfinished_tasks > 0 and time.monotonic() < end:
+                time.sleep(0.02)
+        except Exception as exc:
+            log.error("telegram_flush_failed", extra={"error": type(exc).__name__})

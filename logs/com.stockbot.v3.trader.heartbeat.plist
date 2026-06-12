@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  STOCKBOT_V3 v3_trader LIVENESS heartbeat checker launchd (P1-2).
+  READ-ONLY · 주문 0건: heartbeat 파일만 읽고, 'running'인데 stale인 루프가 있으면 텔레그램으로
+  "봇 응답 없음"을 푸시한다(에피소드 dedup — 한 행/크래시당 1회). order/observe 루프가 매 틱
+  <SHARED_STATE_DIR>/heartbeat_<loop>.json 을 갱신하므로, 그게 멈추면(행/크래시) 이 체커가 알린다.
+  봇이 죽으면 죽었다고 알려줄 유일한 외부 주체.
+
+  StartInterval=300(5분)로 주기 실행되는 1-shot(실행 후 즉시 종료). status 기반이라 24/7 안전:
+  - 정상 종료(status='stopped', 15:30 max-runtime) → 경보 없음
+  - 부팅 전(heartbeat 부재) → 경보 없음
+  - 'running'인데 threshold(기본 180s) 초과 무응답 → 경보(행/크래시)
+  KeepAlive 없음(1-shot). 휴장·장외에도 안전(루프가 'stopped'거나 부재).
+
+  설치(대표님):
+    cp logs/com.stockbot.v3.trader.heartbeat.plist scripts/launchd/   # (선택) 레포 보관
+    cp logs/com.stockbot.v3.trader.heartbeat.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.stockbot.v3.trader.heartbeat.plist
+  테스트 1회:  launchctl kickstart -k gui/$(id -u)/com.stockbot.v3.trader.heartbeat
+  해제:        launchctl bootout gui/$(id -u)/com.stockbot.v3.trader.heartbeat
+  로그:        tail -f logs/launchd_heartbeat.out  /  logs/launchd_heartbeat.err
+  ⚠️ Telegram 자격(TELEGRAM_BOT_TOKEN/CHAT_ID)이 trader.paper.env에 있어야 푸시됨(없으면 no-op + 로그).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.stockbot.v3.trader.heartbeat</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
+    <string>-m</string>
+    <string>v3_trader.runtime.heartbeat_check</string>
+    <string>--env-file</string>
+    <string>/Users/ljm/STOCKBOT_V3/env/trader.paper.env</string>
+    <string>--threshold-sec</string>
+    <string>180</string>
+    <string>--log-json</string>
+  </array>
+
+  <key>StartInterval</key>
+  <integer>300</integer>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/ljm/STOCKBOT_V3</string>
+
+  <key>StandardOutPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_heartbeat.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_heartbeat.err</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>/Users/ljm</string>
+  </dict>
+</dict>
+</plist>
