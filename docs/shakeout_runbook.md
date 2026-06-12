@@ -1,22 +1,35 @@
-# b3-④ Attended Paper Shakeout Runbook (게이트 0 / B-1-3)
+# b3-④ Attended Paper Shakeout Runbook (P4 / B-1-3)
 
 > 첫 라이브(모의계좌) 주문이 나가는 단계. **반드시 대표님이 지켜보는 attended 운영**.
-> 마지막 업데이트: 2026-06-02. 코드 기준 커밋: 안전감사 후 MAX_POSITIONS/open_buys 수정 반영분.
+> 마지막 업데이트: 2026-06-13. 코드 기준: P4 preflight ⓐⓑⓒ + B-1-4 trading-arm + B-1-6① 캘린더 + auth single-flight 반영분.
 
-## ✅ 양성경로 실행 카드 (2026-06-11 갱신)
+## ✅ 월요일(2026-06-15) 통합 attended 세션 플랜 — P4 장중-게이트 전부 한 세션에
 
-> **음성경로 PASS(2026-06-09 화 attended)**: 하락장(KOSPI 7484 < MA20 7938)이라 진입 0건 =
-> 점화 게이트 개방/롤백·라이브 KisIndicatorFeed wiring·regime 정확 차단·naked []·supervisor
-> clean stop이 정상 작동 실증. **양성경로(주문→체결→C3 합성스톱 무장→position build 실증) 잔여** —
-> 진입이 *일어나야* 검증되므로 **상승장**(09:00 개장 후 `kospi_trend_ok=True`)이 전제. 하락장이면
-> 음성경로 반복(진입 0)이라 양성경로 검증 불가 = 점화 가치 낮음.
+> **음성경로 PASS(2026-06-09 화 attended)**: 진입 0건으로 게이트 개방/롤백·라이브 indicator wiring·
+> regime 차단·naked []·supervisor clean stop 실증. **양성경로(주문→체결→C3 합성스톱 무장→position
+> build) 잔여.** ⚠️**"상승장 전제"는 정정됨(2026-06-12 대표님)**: `REGIME_SOFT_PAPER=true`(paper 전용,
+> 이미 설정)가 하락장에서 kospi_trend_ok를 non-blocking으로 만들어 **하락장에도 진입 발화** —
+> 양성경로 검증에 시장 방향 불요. 게이트 = 장중 + attended + kill-switch 대기 + preflight뿐.
 
-- **실행일시**: 가장 가까운 **상승장** 거래일 **10:00 KST attended**(대표님 관찰 필수). 09:00 개장 후
-  `kospi_trend_ok` 라이브 확인 → True면 당일 10:00 점화, False(하락장)면 연기. (개장 변동성 09:00–09:30 회피)
-- **MAX_POSITIONS**: **2** / **account-equity**: 라이브 모의 1억(CLI 무효, §1) → 기본 SizerParams 1트레이드 리스크 100만(1%)·명목 cap 2천만(20%) / **`--max-ticks 20 --interval 5`**.
-- **candidate**: 당일 08:30 launchd 장전 스캔 산출분(전일 후보는 16:00 KST 만료=loader EXPIRED reject 정상).
-- **점화 전 안전감사**(의무, 2026-06-11): ① **자체 deep-review order-path 렌즈 완료** — 23 raw 중 메인 ground-truth: `kill_switch` non-dict valid JSON fail-safe 결함 1건 수정(`76181f0`), 나머지 refuted/by-design/known-residual, **점화 차단 CRITICAL = 0**. ② **Codex `/codex-safety` gold 교차**(모델독립 백스톱, 09:26 리셋 후). ③ observe 1회 read-path clean 재확인.
-- **점화 절차**: env `MAX_POSITIONS=2` + `ENABLE_TRADING=true` → §2 명령 실행 → §3 관찰 → **사후 `ENABLE_TRADING=false` 즉시 롤백**.
+**한 세션에 처리할 P4 잔여(전부 장중-게이트):**
+1. **B-1-3 양성경로**: 주문 제출→체결→C3 합성스톱 같은 틱 무장→managed Position 빌드 실증(§2-3).
+2. **L3 probe ①**: 체결 안 될 가격의 resting LIMIT 1건 제출 → 15:30 마감 후 **세션수명 관찰**
+   (자동소멸 vs carryover — L3 reaper 설계의 결정 입력). HTS/앱에서도 교차 확인.
+3. **L3 probe ②**: 그 미체결 LIMIT이 **paper 잔고/조회에서 보이는지**(working-order 가시성 —
+   reconcile confirm_cancel 설계의 결정 입력).
+4. **B-1-1**: inquire-daily paper 응답 필드 잔여 probe(장중 실데이터).
+5. **B-3-2**: 라이브 루프 → dashboard_state 실데이터 검증(점화 중 dashboard.json 관찰).
+
+- **실행일시**: 2026-06-15(월) **10:00 KST attended**(개장 변동성 09:00–09:30 회피). ⚠️launchd order
+  잡이 09:00에 이미 자동 기동함(§7) — attended 수동 실행과 **동시 가동 금지**: 수동 점화 전
+  `launchctl bootout gui/$(id -u)/com.stockbot.v3.trader.order` 또는 09:00 런 종료 확인.
+- **MAX_POSITIONS=2** / account-equity는 라이브 소싱(모의 1억, CLI는 0 유지=ⓐ) / `--max-ticks 20 --interval 5`.
+- **B-1-4 arm**(opt-in): env에 `REQUIRE_TRADING_ARM=true`를 켰다면 `--arm-minutes 480` 동반(미설정=현행).
+- **candidate**: 당일 08:30 launchd 장전 스캔 산출분.
+- **점화 전 안전감사**(의무): ①`/codex-safety` 최종 홀리스틱(점화 직전) ②observe 1회 read-path clean
+  ③`alerts.jsonl`·durable store 잔여 0 확인. (P4 preflight ⓐⓑⓒ·B-1-4·boot-storm auth 수정은 완료 상태)
+- **점화 절차**: env `MAX_POSITIONS=2`+`ENABLE_TRADING=true`(이미 true=섀도우 설정) → §2 명령 → §3 관찰
+  → 사후: launchd 일일 가동을 계속할 거면 ENABLE_TRADING 유지(섀도우-퍼스트), 아니면 false 롤백.
 
 ## 0. 목적
 `order_loop`을 라이브 indicator(KisIndicatorFeed)로 켜서, KIS **모의투자** 계좌에 실제
@@ -29,7 +42,7 @@ kill switch)가 실거래 직전 의도대로 작동함을 증명한다.
 - [ ] **`ENABLE_TRADING=true`로 변경** (현재 false). 이게 주문을 여는 유일 스위치 + `--enable-live-indicators` 둘 다 필요(이중게이트).
 - [ ] **(하락장 데이터 수집 시)** `REGIME_SOFT_PAPER=true` 추가 → `kospi_trend_ok`가 하드 게이트에서 soft로 바뀌어 **하락장에도 진입**(soft_unmet에 기록). ⚠️**paper 전용**: `KIS_ENV!=paper`면 `build_observe_runtime`이 부팅 거부(구조적 백스톱). 상승장 검증만 원하면 이 줄 생략(기존 strict 게이팅).
 - [ ] 모의계좌 잔고/포지션 **초기화 확인**(이전 셰이크아웃 잔여 없게). 보유분 있으면 boot이 재채택 또는 HALT.
-- [ ] `MAX_POSITIONS` env에서 **2로 변경**(기본 5; 2026-06-05 확정). ⚠️`MAX_POSITION_SIZE_PCT`/risk_per_trade_pct는 **현재 order_loop이 env-load 안 함**(max_positions만 로드) → `RiskSizer()` 기본값(risk 1%/notional 20%) 사용. 전체 RiskParams env-load는 follow-up.
+- [ ] `MAX_POSITIONS` env에서 **2로 변경**(기본 5; 2026-06-05 확정). RiskParams/SizingParams 전체가 env 배선됨(P3-1, `b7e4205`) — 미설정 키는 코드 기본값(risk 1%/notional 20%).
 - [ ] ⚠️**`--account-equity`는 라이브 우선이라 사실상 무효**(2026-06-11 코드 재확인, order_loop.py:2046-2049): 매 부팅 `get_balance_and_equity()`(A4로 **3-tuple**=holdings/live_equity/live_cash)가 모의계좌 `tot_evlu_amt`를 소싱→`live_equity is not None`이면 CLI 값을 덮어씀. **모의계좌 equity=100,000,000 KRW**(KIS 모의 기본자본, read-only 확인). → sizing 기준=1억, 기본 SizerParams로 1트레이드 리스크 100만·포지션 명목 cap 2천만. CLI는 라이브 equity가 None일 때의 fallback일 뿐(생략 가능).
 - [ ] **수동 매매 금지**(셰이크아웃 중 같은 모의계좌를 사람이 건드리지 말 것 — stale open-buy intent와 외부보유 충돌 회피, Codex 조건부 HIGH).
 - [ ] candidate 파일 존재(`shared/candidates/KR_PREMARKET_<오늘>.json`) — 장전 스캔(launchd 08:30) 산출분. 없으면 진입 후보 0.
@@ -71,5 +84,19 @@ ENABLE_TRADING=true 는 env 파일에서 설정(권장) — 아래는 그 상태
 ## 6. 알려진 한계 (코드 기준, 셰이크아웃엔 attended로 수용)
 - **crash-window**: BUY 제출 직후 crash→restart 시, fill이 잔고에 나타나면 open-buy intent로 bot-owned 분류(합성스톱 재무장 또는 naked 표면화). attended라 관찰 가능.
 - **stale open-buy intent**: paper엔 working-order 조회가 없어 죽은 intent를 자동 prune 못 함 → **셰이크아웃 중 수동매매 금지**로 회피. prod는 working-order inquiry로 해결(follow-up).
-- **daily_loss_limit_pct**: main 경로는 RiskParams 기본(2.0)과 정렬. env 커스텀값은 아직 미로드(전체 RiskParams env-load는 follow-up).
-- **launchd 자동화 금지**: 이 셰이크아웃이 통과하기 전엔 order_loop을 launchd로 무인 실행하지 않는다(B-1-4는 그 후, one-shot/timebox 가드 동반).
+- **resting-LIMIT vs stale 게이트**: equity-stale/kill 직전 이미 제출된 resting LIMIT은 체결→build를 게이트가 못 막음(선재 잔여, L3 reaper가 공통 fix — 이번 세션의 probe ①②가 그 설계 입력).
+
+## 7. 운영 주기(cadence) 맵 — B-3-3 문서화 (2026-06-13 기준 실측)
+
+| 프로세스 | 트리거 | 주기 | 비고 |
+|---|---|---|---|
+| trader.observe | launchd 평일 09:00 | base tick **2s**(`--interval 2`), 적응형 폴(ObserveScheduler, `OBSERVE_CALLS_PER_TICK=8`) | `--max-runtime-sec 23400`(~15:30 종료). 읽기전용·dashboard.json 생산 |
+| trader.order | launchd 평일 09:00 | tick **5s**(`--interval 5`), candidate 폴 예산(P2-2, 12스냅샷/틱) | `--max-runtime-sec 23400`. ENABLE_TRADING+--enable-live-indicators 이중게이트 |
+| discord scan(장전) | launchd 평일 08:30 | 1회 | candidate 파일 생산 |
+| discord scan(intraday) | launchd 평일 10:00/11:30/13:30/14:45 | 4회 | INTRADAY_HOT 재스캔(CandidateReloader가 trader에 라이브 반영) |
+| discord scan(measurement) | launchd 평일 16:10 | 1회 | 측정 universe 누적(거래 무관) |
+| EOD verdict | launchd 평일 16:00 | 1회 | reject/tag forward verdict |
+| heartbeat 체커 | launchd 주기 | — | running인데 >180s stale → 텔레그램 1회/에피소드 |
+| KIS 토큰 | 발급 후 24h−10min | 거래일 1회(09:00 cohort) | single-flight flock+공유캐시(`323d0b2`) — 동시부팅 1-POST |
+| KOSPI regime | 거래일 1회 캐시 | — | 거래일-인지 stale 판정(B-1-6① 캘린더, prod quote 키) |
+| 거래일 캘린더 | 거래일당 base별 1회 | — | CTCA0903R(prod quote 키 전용, paper=None→fallback) |
