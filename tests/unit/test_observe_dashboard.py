@@ -11,7 +11,11 @@ from common.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from common.contracts.dashboard_state import DASHBOARD_STATE_SCHEMA, DashboardState
+from common.contracts.dashboard_state import (
+    DASHBOARD_STATE_SCHEMA,
+    DashboardState,
+    SystemStatus,
+)
 from v3_trader.execution.entry_gate import GateDecision
 from v3_trader.execution.position_ownership import classify_holdings
 from v3_trader.feed.models import PriceSnapshot
@@ -57,12 +61,16 @@ def _snap(symbol: str, *, price: float = 72600.0, bid: float | None = None,
     return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price, bid=bid, ask=ask)
 
 
-def _report(*, entry_evals, gate_decisions, snapshots, auth_ok: bool = True) -> ObserveReport:
+def _report(
+    *, entry_evals, gate_decisions, snapshots, auth_ok: bool = True,
+    kis_calls_in_window: int = 0,
+) -> ObserveReport:
     return ObserveReport(
         run_id="paper-obs-1", auth_ok=auth_ok, holdings=(),
         ownership=classify_holdings((), ()), reconcile_findings=(),
         blocked_symbols=frozenset(), snapshots=snapshots,
         gate_decisions=gate_decisions, entry_evals=entry_evals,
+        kis_calls_in_window=kis_calls_in_window,
     )
 
 
@@ -72,6 +80,17 @@ def test_loop_running_true_unblanks_panel():
     state = build_observe_dashboard_state(report, (), generated_at=_TS)
     assert state.system.loop_running is True
     assert state.system.broker_connection == "connected"
+
+
+def test_dashboard_surfaces_kis_call_count():
+    # P2-7: the observe pass's rolling KIS call count (last 60s) flows to SystemStatus.kis_calls_per_min
+    # for rate-limit observability (per-process; cross-process total is P2-6), and survives the
+    # to_dict/from_dict dashboard-JSON roundtrip.
+    report = _report(entry_evals={}, gate_decisions={}, snapshots={}, kis_calls_in_window=42)
+    state = build_observe_dashboard_state(report, (), generated_at=_TS)
+    assert state.system.kis_calls_per_min == 42
+    assert state.system.to_dict()["kis_calls_per_min"] == 42
+    assert SystemStatus.from_dict(state.system.to_dict()).kis_calls_per_min == 42
     assert state.positions == ()  # observe is read-only — no managed positions
 
 
