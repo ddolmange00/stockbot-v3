@@ -239,8 +239,9 @@ def test_full_exit_submit_failure_marks_unknown(tmp_path):
 
 def test_partial_exit_submits_sell_and_advances_stop_state(tmp_path):
     """S6b: TP1 hit -> PARTIAL_EXIT submits ONE market SELL for the partial exit_qty AND advances
-    the stop (breakeven) + state (TP1_LOCKED) IN PLACE at submit; the qty reduction is deferred to
-    the fill. (Raise-only stop + non-terminal state are safe to apply before the partial confirms.)"""
+    the stop (breakeven) + state (TP1_LOCKED) IN PLACE on a CONFIRMED submit; the qty reduction is
+    deferred to the fill. (The stop-raise + state advance are atomic with a SELL that actually
+    landed — a failed submit must NOT retire the rung; see the submit-failure test below.)"""
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71000.0)
     pos = _position()  # entry 70000, R 1000 -> tp1 71000, tp1_fraction 0.4 -> exit_qty 4
     managed = {SYM: pos}
@@ -254,6 +255,43 @@ def test_partial_exit_submits_sell_and_advances_stop_state(tmp_path):
     assert managed[SYM].current_stop == 70000.0                # stop raised to breakeven IN PLACE
     assert managed[SYM].state == PositionState.TP1_LOCKED      # state advanced IN PLACE
     assert managed[SYM].qty_open == 10                         # qty reduction DEFERRED to the fill
+
+
+def test_partial_exit_submit_failure_does_not_consume_tp_rung(tmp_path):
+    """Codex/deep-review: a TP1 PARTIAL_EXIT whose SELL submit RAISES (broker reject -> OSM SELL
+    UNKNOWN, action='submit_error') must NOT advance the rung. The stop-raise + state advance are
+    ONE atomic transition with the partial sale; applying them when ZERO shares were sold would mark
+    TP1 done forever (manage() only re-asks TP1 from INITIAL_RISK) and silently desync the scale-out
+    ladder from reality until an operator triages the UNKNOWN. The RUNG (state + stop) must stay at
+    INITIAL_RISK / the ORIGINAL (wider) stop so it re-fires once the UNKNOWN is resolved (operator-
+    driven), while the original stop protects meanwhile (never naked). high_water, being a pure
+    observation, still advances (Codex MAJOR). Contrast the success path above (submitted=True ->
+    advances the rung) and FULL_EXIT (never mutates before submit)."""
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=71000.0, order_response=_REJECT
+    )
+    alerts: list[str] = []
+    pos = _position()  # entry 70000, R 1000 -> TP1 at 71000, tp1_fraction 0.4 -> exit_qty 4
+    managed = {SYM: pos}
+    report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
+
+    ev = report.manage_evals[SYM]
+    assert ev.action == PositionAction.PARTIAL_EXIT.value and ev.would_exit is True  # TP1 DID fire
+    assert report.exits_submitted == 0                          # but nothing landed
+    sub = report.exit_submissions[SYM]
+    assert sub.submitted is False and sub.action == "submit_error"
+    sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
+    assert len(sells) == 1 and sells[0].state is OrderState.UNKNOWN
+    # THE FIX: the RUNG is NOT consumed — state stays INITIAL_RISK and the stop stays at the original
+    # (wider) level, so the next tick re-asks TP1 once the UNKNOWN clears instead of skipping to TP2
+    # forever. (qty_open unchanged — the reduction is deferred to a fill that never comes.)
+    assert managed[SYM].state == PositionState.INITIAL_RISK
+    assert managed[SYM].current_stop == 69000.0                 # NOT raised to breakeven (no sale)
+    assert managed[SYM].qty_open == 10
+    # but high_water IS advanced (Codex MAJOR): a pure max-price observation independent of the
+    # failed sale, so a later trail is computed from the true MFE (71000), not a stale low (70000).
+    assert managed[SYM].high_water_price == 71000.0
+    assert any("UNKNOWN" in a for a in alerts)
 
 
 # --------------------------- deferred SELL fill application (D'') ---------------------------

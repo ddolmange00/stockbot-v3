@@ -872,8 +872,9 @@ def _manage_position(
         A SELL already working on the symbol -> skip (no double-exit). EXIT is NEVER gated by
         kill/session — a synthetic stop must be free to fire (entry_gate's EXIT-always-allowed).
       * PARTIAL_EXIT (TP1/TP2, S6b) -> submit a market SELL for the partial exit_qty (working-SELL
-        guarded) and apply the stop-raise + state advance IN PLACE at submit (raise-only-safe);
-        the deferred fill reduces qty to qty_at_submit - exit_qty and keeps managing the remainder.
+        guarded), then apply the stop-raise + state advance IN PLACE ONLY on a CONFIRMED submit (a
+        submit that raised -> OSM UNKNOWN, or a deficit with nothing attributable, must NOT retire
+        the rung); the deferred fill reduces qty to qty_at_submit - exit_qty and keeps the remainder.
       * HOLD / TRAIL / TIGHTEN_SL -> apply the stop/high-water/state update IN PLACE. These only
         raise the synthetic stop (raise-only, validated by Position.__post_init__) or advance the
         high-water — safe to apply immediately, no broker order. This is the synthetic stop
@@ -927,38 +928,45 @@ def _manage_position(
 
     if result.action is PositionAction.PARTIAL_EXIT:
         # S6b — TP1/TP2 profit-taking. Submit a market SELL for the PARTIAL exit_qty (the deferred
-        # fill reduces the position to qty_at_submit - filled, not to 0). A SELL already working
-        # on the symbol -> skip (one ladder step at a time; no double-sell). Apply the stop-raise +
-        # state advance IN PLACE NOW (raise-only-safe + non-terminal): they make the synthetic stop
-        # TIGHTER regardless of whether the partial fills, so a rejected partial leaves the
-        # remainder MORE protected, never less. The qty reduction is deferred to the fill (D'').
+        # fill reduces the position to qty_at_submit - filled, not to 0). A SELL already working on
+        # the symbol -> skip (one ladder step at a time; no double-sell).
         if has_working_sell:
             return eval_row, ExitSubmissionRow(
                 symbol=position.symbol, submitted=False, action="skip_working",
                 reason="exit SELL already working on symbol",
             )
-        if sell_qty_at_submit <= 0:
-            # Deficit with NOTHING attributable (deep-review NIT): _submit_market_sell will refuse
-            # (deficit_no_shares). Do NOT consume the TP rung in place — advancing state/stop for a
-            # SELL that was never submitted would mark TP1 "done" with zero shares sold and the
-            # manager would never re-ask the rung once the deficit is triaged.
-            return eval_row, _submit_market_sell(
-                runtime, rt, position, sell_qty_at_submit,
-                sell_qty=result.exit_qty, reason=result.reason,
-                action="partial_exit", alert=alert,
-            )
-        managed[position.symbol] = replace(
-            position,
-            current_stop=result.new_stop_loss,
-            high_water_price=result.new_high_water,
-            state=result.new_state,
-            # qty_open is NOT reduced here — the deferred fill (D'') reduces it when the SELL lands.
-        )
         submission = _submit_market_sell(
             runtime, rt, position, sell_qty_at_submit,
             sell_qty=result.exit_qty, reason=result.reason,
             action="partial_exit", alert=alert,
         )
+        # THE RUNG (stop-raise to breakeven + state advance, e.g. -> TP1_LOCKED) advances IN PLACE
+        # only AFTER a CONFIRMED submit. Together with the partial sale it is ONE atomic transition
+        # in position_manager (branch 4/5) meaning "TP1 actually happened". On a submit that did NOT
+        # land — submit_error (KIS raised -> OSM SELL UNKNOWN, BLOCKING) or deficit_no_shares —
+        # retiring the rung would mark the ladder step done with ZERO shares sold: manage() only
+        # re-asks TP1 from INITIAL_RISK, so a never-executed partial would never re-fire (profit leak
+        # + breakeven over-protection desynced from reality). Keeping it gated lets the rung re-fire
+        # once the UNKNOWN SELL is resolved (operator-driven — the reconciler holds UNKNOWN as
+        # AWAITING_RESOLUTION and never auto-clears it; the working-SELL guard blocks a duplicate
+        # meanwhile). The original (wider) stop still protects until then (never naked) — mirrors
+        # FULL_EXIT, which never mutates before submit.
+        #
+        # high_water, by contrast, is a PURE observation (max price seen, monotonic) — NOT part of
+        # the rung. Advance it on EVERY valid priced tick regardless of submit outcome (parity with
+        # HOLD/TRAIL) so a later trail (TP2/RUNNER stop = high_water - k*R) is computed from the true
+        # MFE, not a stale low (Codex MAJOR). qty reduction stays deferred to the fill (D'').
+        if submission.submitted:
+            managed[position.symbol] = replace(
+                position,
+                current_stop=result.new_stop_loss,
+                high_water_price=result.new_high_water,
+                state=result.new_state,
+            )
+        else:
+            managed[position.symbol] = replace(
+                position, high_water_price=result.new_high_water,
+            )
         return eval_row, submission
 
     # HOLD / TRAIL / TIGHTEN_SL — apply the synthetic-stop update in place (raise-only safe;
