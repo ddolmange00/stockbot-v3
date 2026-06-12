@@ -128,7 +128,12 @@ from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
 from v3_trader.risk.risk_engine import RiskEngine, RiskParams
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
-from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
+from v3_trader.runtime.live_boot import (
+    LiveRuntime,
+    QuoteStack,
+    build_live_runtime,
+    build_quote_stack,
+)
 from v3_trader.runtime.observe_loop import (
     _WATCHER_PARAMS,  # the EXACT WatcherParams the watcher was built with → proximity can't diverge
     CandidateReloader,
@@ -326,6 +331,7 @@ def build_order_runtime(
     risk_params: RiskParams | None = None,
     alert: Callable[[str], None] | None = None,
     regime_soft_conditions: frozenset[str] = frozenset(),
+    quote_stack: QuoteStack | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -353,17 +359,22 @@ def build_order_runtime(
         runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth,
         activation_params=activation_params,  # P3-1/P3-2: env-tuned activation gate thresholds
         regime_soft_conditions=regime_soft_conditions,  # paper-only; asserted inside the builder
+        quote_stack=quote_stack,  # P2-6: snapshot/regime polling on the second quote-only key
     )
+    # P2-6: the live indicator feed (daily-bar baselines) is quote-type traffic too -> route it
+    # through the SAME client the snapshot feed uses (quote client when split, main otherwise).
+    quote_or_main_client = observe.quote_client or observe.client
     if indicators is None and indicators_factory is not None:
-        indicators = indicators_factory(observe.client)
+        indicators = indicators_factory(quote_or_main_client)
         # Pair the live KOSPI regime with the live indicators: a live entry needs BOTH rvol/atr
         # (indicators) AND the kospi_trend_ok gate's regime, so turning indicators live also turns
         # the regime live (unless a test injected one). Without it kospi_trend_ok stays NA -> no
         # entry — the same structural-0 default as NullIndicatorFeed.
         if kospi_regime_feed is None:
             # alert wired through (audit 2026-06-10 M3): the feed's transient-failure escalation
-            # must reach the operator alert sink, not just the log.
-            kospi_regime_feed = KospiRegimeFeed(observe.client, alert=alert)
+            # must reach the operator alert sink, not just the log. Quote-type read -> quote
+            # client when the P2-6 split is active.
+            kospi_regime_feed = KospiRegimeFeed(quote_or_main_client, alert=alert)
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
         rate_limiter=runtime.rate_limiter,  # P2-4: SAME limiter as the read client (one per-process throttle)
@@ -2829,9 +2840,14 @@ def order_tick(
     # I. REPORT. P2-7: surface THIS process's rolling KIS call count (last 60s) for rate-limit
     # observability. Sourced from the ONE per-process limiter on the LiveRuntime (live_boot: shared by
     # the read-only + order clients), null-safe (0 when no limiter is wired — e.g. tests). It counts
-    # only THIS process's calls (observe + order run as separate processes with separate limiters; a
-    # cross-process total is P2-6's concern), and excludes token issuance (rare, own cooldown).
+    # only THIS process's calls (observe + order run as separate processes with separate limiters;
+    # within the process the P2-6 quote-split limiter is summed below), and excludes token
+    # issuance (rare, own cooldown).
     kis_calls = runtime.rate_limiter.calls_in_window() if runtime.rate_limiter is not None else 0
+    if rt.observe.quote_rate_limiter is not None:
+        # P2-6 quote-split: the process's true KIS load spans two app keys — sum for observation
+        # (throttling stays per-key; only the counter is combined).
+        kis_calls += rt.observe.quote_rate_limiter.calls_in_window()
     report = OrderTickReport(
         run_id=runtime.run_id,
         auth_ok=True,
@@ -3188,6 +3204,7 @@ def run_supervised_order_loop(
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
+    quote_stack: QuoteStack | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -3226,6 +3243,7 @@ def run_supervised_order_loop(
             activation_params=activation_params,
             alert=alert,
             regime_soft_conditions=regime_soft_conditions,  # paper-only; asserted in the builder
+            quote_stack=quote_stack,  # P2-6: quote-split survives supervised restarts (rebuilt runtimes reuse it)
         )
 
     def _target() -> None:
@@ -3492,6 +3510,21 @@ def main(argv: list[str] | None = None) -> None:
         jitter=default_jitter,
     )
 
+    # P2-6 quote-split (opt-in via KIS_QUOTE_* env): config errors fail-closed (operator just edited
+    # env = the moment to fail loudly); a TOTAL auth failure on the boot probe falls back to the
+    # single-key path with a CRITICAL alert — a transient KIS outage must not kill the trading day.
+    quote_stack = None
+    try:
+        quote_stack = build_quote_stack(settings, http=runtime.http, probe_auth=True)
+    except KisAuthError as exc:
+        log.error("quote_split_auth_failed_fallback_single_key", extra={"error": str(exc)})
+        alert(
+            "QUOTE-SPLIT auth failed (KIS_QUOTE_* credential) — order loop falls back to the "
+            "MAIN app key for this run (single-key polling; rate-limit relief OFF)"
+        )
+    if quote_stack is not None:
+        log.info("quote_split_active", extra={"quote": quote_stack.redacted()})
+
     report = run_supervised_order_loop(
         runtime,
         candidates=(),
@@ -3514,6 +3547,7 @@ def main(argv: list[str] | None = None) -> None:
         heartbeat=heartbeat,
         notify_transition=_notify_transition,
         scheduler=scheduler,
+        quote_stack=quote_stack,
     )
     log.info(
         "order_loop_supervisor_exit",

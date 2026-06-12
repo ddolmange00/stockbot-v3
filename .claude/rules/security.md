@@ -7,6 +7,16 @@
 - 한 프로세스에는 한 종류의 KIS 키만 주입
 - paper/prod 키를 같은 프로세스에 동시에 넣지 않음
 
+> **P2-6 명시 예외(대표님 승인 2026-06-12, quote-split)**: v3_trader 프로세스(observe/order)는
+> 주(paper) 키에 **더해** `KIS_QUOTE_*` 네임스페이스의 **계좌 없는 시세 전용** 2번째 앱키(보통
+> 남는 실계좌 prod 앱키)를 가질 수 있다 — 단일 앱키 rate-limit 합산 해소 목적. 규칙의 의도
+> (paper/prod 오거래 방지)는 구조로 보존된다: ①quote 키는 `KisQuoteOnlyConfig`로만 빌드되며
+> 이 dataclass엔 **계좌 필드 자체가 없음**(잔고·주문 구조적 불가, order client 생성 불가)
+> ②주문 경로(`KisOrderClient`)는 여전히 주 paper 키/계좌만 사용 ③`KIS_QUOTE_*`는 `KIS_*`와
+> 분리된 네임스페이스라 TraderEnvGuard의 주-키 env/URL 정합 검사와 무간섭 ④quote 네임스페이스에
+> 계좌 변수가 절반-설정되면 config 빌더가 fail-closed. 이 예외는 **시세 read 전용 분리**에만
+> 적용되며, 두 개의 "거래 가능" 키 동시 주입은 여전히 절대 금지.
+
 ## v3_discord Boot Guard
 
 **Phase 1-B 완화(2026-05-31):** 스캐너가 라이브 KR 시세를 받으려면 **읽기 전용 KIS 앱키**가 필요하다. 따라서 `KIS_APP_KEY`/`KIS_APP_SECRET`은 **허용**으로 변경. 거래 능력을 여는 것만 hard-block 유지:

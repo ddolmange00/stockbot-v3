@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from common.utils.env_loader import KIS_PAPER_URLS, Settings
+from common.utils.env_loader import KIS_PAPER_URLS, KIS_PROD_URLS, Settings
 
 # KIS paper (모의투자) base hosts — canonical SSOT = env_loader.KIS_PAPER_URLS
 # (리터럴 재선언 금지, audit 2026-06-10 MINOR 드리프트 차단). membership 체크만이라 순서 무관.
@@ -163,7 +163,7 @@ class KisQuoteOnlyConfig:
     (same secret discipline as KisConfig).
     """
 
-    env: str           # "paper" in SCAN-6 (prod read-only quote = later, own guard)
+    env: str           # "paper" (SCAN-6) | "prod" (P2-6 trader quote-split, account-less)
     base_url: str
     app_key: str
     app_secret: str
@@ -229,4 +229,74 @@ def from_quote_settings(settings: Settings) -> KisQuoteOnlyConfig:
         app_key=app_key,
         app_secret=app_secret,
         tr_ids=PAPER_TR_IDS,
+    )
+
+
+def from_trader_quote_settings(settings: Settings) -> KisQuoteOnlyConfig | None:
+    """Optional SECOND quote-only credential for the trader process (P2-6 Option A).
+
+    대표님 결정(2026-06-12): observe/order의 "시세 폴"만 별도 appkey로 분리해 단일 appkey
+    rate-limit 합산을 해소한다. 계좌/주문/잔고 콜은 계속 주(paper) 키 — 모의 주문은 모의
+    키로만 가능하고, 이 config에는 계좌 필드 자체가 없어(주문·잔고 구조적 불가) 분리가
+    안전 방향으로만 작동한다.
+
+    Reads the ``KIS_QUOTE_*`` namespace (deliberately disjoint from ``KIS_*`` so the
+    TraderEnvGuard's env/base-URL consistency checks on the MAIN credential are untouched):
+
+    - ``KIS_QUOTE_APP_KEY`` absent/blank -> ``None`` (opt-in seam; caller keeps today's
+      single-key behaviour).
+    - present -> ``KIS_QUOTE_APP_SECRET``, ``KIS_QUOTE_ENV`` ("paper"|"prod") and
+      ``KIS_QUOTE_BASE_URL`` (must match the env's host whitelist) become REQUIRED,
+      fail-closed — a half-configured split is an operator error worth a loud boot
+      failure, not a silent fallback.
+
+    prod is allowed HERE (unlike :func:`from_quote_settings`) because this config is
+    account-less by construction: quote TR_IDs (FH*) are shared paper/prod (see the
+    TR table note above); the V-prefixed paper order TR_IDs in the reused table are
+    inert on a quote stack (no order client is ever built from this config — building
+    one would require account fields this dataclass does not have).
+    """
+    app_key = settings.get("KIS_QUOTE_APP_KEY", "").strip()
+    if not app_key:
+        return None  # opt-in seam: split not configured
+
+    # Structural firewall (from_quote_settings 동형, Codex MAJOR-1): the quote namespace is
+    # quote-ONLY — an account/trading variable in it means the operator is trying to make the
+    # second credential tradable, which this split must never allow. Fail loudly at boot.
+    for forbidden in (
+        "KIS_QUOTE_ACCOUNT_NO", "KIS_QUOTE_ACCOUNT_PD", "KIS_QUOTE_ENABLE_TRADING",
+        # KIS 원문 필드명 변형도 차단(Codex MINOR hardening — 현재 소비자 없으나 명명 혼동 방지)
+        "KIS_QUOTE_CANO", "KIS_QUOTE_ACNT_PRDT_CD",
+    ):
+        if forbidden in settings:
+            raise KisConfigError(
+                f"the KIS_QUOTE_* namespace is quote-only; {forbidden} must not be set "
+                "(the second credential can never carry an account or trading capability)"
+            )
+
+    env = settings.get("KIS_QUOTE_ENV", "").strip().lower()
+    if env not in ("paper", "prod"):
+        raise KisConfigError(
+            f"KIS_QUOTE_ENV must be 'paper' or 'prod' when KIS_QUOTE_APP_KEY is set; got {env!r}"
+        )
+
+    base_url = settings.get("KIS_QUOTE_BASE_URL", "").rstrip("/")
+    allowed = KIS_PROD_URLS if env == "prod" else KIS_PAPER_URLS
+    if base_url not in allowed:
+        raise KisConfigError(
+            f"KIS_QUOTE_ENV={env} requires a matching {env} base URL; got {base_url!r}"
+        )
+
+    app_secret = settings.get("KIS_QUOTE_APP_SECRET", "").strip()
+    if not app_secret:
+        raise KisConfigError(
+            "KIS_QUOTE_APP_SECRET is required when KIS_QUOTE_APP_KEY is set"
+        )
+
+    return KisQuoteOnlyConfig(
+        env=env,
+        base_url=base_url,
+        app_key=app_key,
+        app_secret=app_secret,
+        tr_ids=PAPER_TR_IDS,  # quote ids shared paper/prod; order ids inert (no order client here)
     )

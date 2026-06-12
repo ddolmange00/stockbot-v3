@@ -50,6 +50,8 @@ from common.contracts.dashboard_state import (
     SystemStatus,
     WatchlistView,
 )
+from common.kis.auth import KisAuthError
+from common.kis.rate_limiter import KisRateLimiter
 from common.utils.atomic_json import append_jsonl, write_json
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
@@ -72,7 +74,7 @@ from v3_trader.execution.entry_gate import (
     evaluate_gate,
     union_blocked_symbols,
 )
-from v3_trader.execution.kis_client import KisReadOnlyClient
+from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.kis_paper_broker_view import build_paper_broker_views
@@ -84,7 +86,12 @@ from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
 from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
 from v3_trader.position.risk_sizer import classify_market_cap_tier
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
-from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
+from v3_trader.runtime.live_boot import (
+    LiveRuntime,
+    QuoteStack,
+    build_live_runtime,
+    build_quote_stack,
+)
 from v3_trader.runtime.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
@@ -130,6 +137,36 @@ _RECONCILE_LOG_NAME = "reconciliation_log.jsonl"
 _ALERT_LOG_NAME = "alerts.jsonl"
 
 
+class AuthFailSoftQuoteClient:
+    """Quote-split 전용 래퍼: quote 키의 ``KisAuthError``를 ``KisApiError``로 강등한다 (P2-6, Codex CRITICAL).
+
+    근거: quote 키는 보호 경로(잔고/주문/reconcile=주 키)에 **비필수**다. 그런데 transport의
+    토큰 재발급은 ``query()`` 안에서 일어나고, 세 quote 소비자(KisDataFeed / KospiRegimeFeed /
+    KisIndicatorFeed)는 전부 ``KisApiError``만 fail-soft 처리한다 — quote 키가 장중에 인증
+    사망(secret 폐기·권한 차단)하면 ``KisAuthError``가 order_tick의 스냅샷 sweep까지 전파돼
+    supervisor crash-restart-storm → halt → **합성스톱 보호 루프 정지**가 된다(주문 루프 전체가
+    선택 기능 때문에 죽는 역전). 이 래퍼가 KisAuthError를 KisApiError로 바꿔 기존 per-symbol
+    fail-soft에 태우면: 스냅샷 None(신규진입 0) + stale-protection이 보유 보호 = 안전 방향 강등.
+
+    주(paper) 키의 fail-loud 계약(AUTH PROBE·balance 전파)은 이 래퍼를 통과하지 않으므로 불변.
+    계좌 메서드는 의도적으로 위임하지 않는다(quote config에 계좌가 없어 어차피 구조적 불가).
+    """
+
+    def __init__(self, inner: KisReadOnlyClient) -> None:
+        self._inner = inner
+
+    @property
+    def config(self):  # feeds read .config.tr_ids
+        return self._inner.config
+
+    def query(self, *, tr_id: str, path: str, params: dict[str, str]) -> dict:
+        try:
+            return self._inner.query(tr_id=tr_id, path=path, params=params)
+        except KisAuthError as exc:
+            log.error("quote_key_auth_failed_degraded", extra={"path": path})
+            raise KisApiError(f"quote-key auth failed (degraded fail-soft): {exc}") from exc
+
+
 @dataclass(frozen=True)
 class ObserveRuntime:
     """The read-only collaborators assembled from a :class:`LiveRuntime`. No order path."""
@@ -141,6 +178,13 @@ class ObserveRuntime:
     activation: ActivationEngine
     watcher: Watcher
     kospi_regime_feed: KospiRegimeFeed | None = None  # market-wide KOSPI regime (kospi_trend_ok dry-run)
+    # P2-6 quote-split: when a second quote-only credential is wired, the snapshot feed runs on
+    # quote_client and quote_rate_limiter counts its calls (the main runtime.rate_limiter then
+    # only sees account-path calls). None = single-key mode (feed shares the main client/limiter).
+    # quote_client is account-less by construction (KisQuoteOnlyConfig has no account field) and
+    # auth-fail-soft wrapped (AuthFailSoftQuoteClient) — duck-types KisReadOnlyClient's read seam.
+    quote_client: AuthFailSoftQuoteClient | None = None
+    quote_rate_limiter: KisRateLimiter | None = None
 
 
 @dataclass(frozen=True)
@@ -376,12 +420,20 @@ def build_observe_runtime(
     enable_kospi_regime: bool = False,
     activation_params: ActivationParams | None = None,
     regime_soft_conditions: frozenset[str] = frozenset(),
+    quote_stack: QuoteStack | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
     The client + feed share the runtime's token manager and httpx client (single token
     issuance). A fresh OrderStateMachine is created empty: b3-② tracks no orders, but the
     reconciler still sweeps it so the seam is exercised against live balance data.
+
+    ``quote_stack`` (P2-6, optional): a SECOND quote-only credential. When given, the
+    snapshot feed and the KOSPI regime feed run on a client built from it (own token,
+    own rate limiter) so heavy quote polling stops drawing on the main app key's
+    rate-limit; balance/holdings/reconcile stay on the main client (the quote config is
+    account-less by construction, so this split can only move read-only traffic). None
+    keeps today's single-key behaviour byte-identical.
 
     ``regime_soft_conditions`` (default empty) makes the named activation conditions non-blocking
     (e.g. {"kospi_trend_ok"} so paper data-gathering enters in down markets too). SAFETY: this is
@@ -399,7 +451,15 @@ def build_observe_runtime(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
         rate_limiter=runtime.rate_limiter,  # P2-4: shared per-process KIS throttle/counter
     )
-    feed = KisDataFeed(client, with_depth=with_depth)
+    # P2-6 quote-split: snapshot polling (the call-volume bulk) runs on the second quote-only
+    # credential when configured; the main client keeps account-path calls (balance/reconcile).
+    quote_client: AuthFailSoftQuoteClient | None = None
+    if quote_stack is not None:
+        quote_client = AuthFailSoftQuoteClient(KisReadOnlyClient(
+            quote_stack.config, quote_stack.token_manager, runtime.http, sleep_fn=sleep_fn,
+            rate_limiter=quote_stack.rate_limiter,  # per-app-key throttle: must NOT share the main one
+        ))
+    feed = KisDataFeed(quote_client or client, with_depth=with_depth)
     osm = OrderStateMachine()
     reconciler = Reconciler(osm, finding_sink=finding_sink)
     # Entry dry-run collaborators (pure). The rvol band classifier only READS its log to
@@ -415,10 +475,16 @@ def build_observe_runtime(
     # KOSPI regime is read-only (index daily fetch) and order-free, so observe can evaluate
     # kospi_trend_ok live for the dry-run. Opt-in: the loop's main() enables it; tests and the
     # order-loop (which uses its own opt-in regime paired with live indicators) leave it off.
-    kospi_regime_feed = KospiRegimeFeed(client) if enable_kospi_regime else None
+    # KOSPI index daily fetch is a quote-type read -> quote client when split (1콜/거래일, tiny
+    # but keeps the main key purely account-path).
+    kospi_regime_feed = (
+        KospiRegimeFeed(quote_client or client) if enable_kospi_regime else None
+    )
     return ObserveRuntime(
         client=client, feed=feed, osm=osm, reconciler=reconciler,
         activation=activation, watcher=watcher, kospi_regime_feed=kospi_regime_feed,
+        quote_client=quote_client,
+        quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
     )
 
 
@@ -514,7 +580,11 @@ def observe_once(
     # P2-7: THIS process's rolling KIS call count (last 60s) from the per-process limiter (null-safe:
     # 0 when no limiter — tests). Surfaced on the report + the dashboard SystemStatus for rate-limit
     # observability; counts only this process's calls (cross-process total is P2-6).
+    # P2-7 counter: sum BOTH limiters when the quote-split is active (the process's true KIS
+    # load spans two app keys; per-key throttling stays separate, only the observation sums).
     kis_calls = runtime.rate_limiter.calls_in_window() if runtime.rate_limiter is not None else 0
+    if obs.quote_rate_limiter is not None:
+        kis_calls += obs.quote_rate_limiter.calls_in_window()
     report = ObserveReport(
         run_id=runtime.run_id,
         auth_ok=True,
@@ -1124,6 +1194,21 @@ def main(argv: list[str] | None = None) -> None:
     # as READY/ACTIVATED with kospi_trend_ok recorded in soft_unmet instead of hard-blocking them,
     # so the dashboard reflects what paper entry would do and observation accrues across regimes.
     regime_soft = resolve_regime_soft_conditions(settings, env=runtime.config.env)
+    # P2-6 quote-split (opt-in via KIS_QUOTE_* env): config errors fail-closed (operator just
+    # edited env = the moment to fail loudly), but a TOTAL auth failure on the probe falls back
+    # to single-key mode with a CRITICAL alert — a transient KIS outage must not kill the whole
+    # observation day; the split silently OFF is observable (boot log + P2-7 counter).
+    quote_stack = None
+    try:
+        quote_stack = build_quote_stack(settings, http=runtime.http, probe_auth=True)
+    except KisAuthError as exc:
+        log.error("quote_split_auth_failed_fallback_single_key", extra={"error": str(exc)})
+        alert(
+            "QUOTE-SPLIT auth failed (KIS_QUOTE_* credential) — observe falls back to the "
+            "MAIN app key for this run (single-key polling; rate-limit relief OFF)"
+        )
+    if quote_stack is not None:
+        log.info("quote_split_active", extra={"quote": quote_stack.redacted()})
     obs = build_observe_runtime(
         runtime,
         finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
@@ -1132,6 +1217,7 @@ def main(argv: list[str] | None = None) -> None:
         # would double the poll budget). Spread is then an honest blank, not fabricated.
         activation_params=load_activation_params(settings),
         regime_soft_conditions=regime_soft,
+        quote_stack=quote_stack,
     )
     if regime_soft:
         log.info("regime_soft_active", extra={"conditions": sorted(regime_soft)})

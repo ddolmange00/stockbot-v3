@@ -28,6 +28,7 @@ from dataclasses import dataclass
 import httpx
 
 from common.kis.auth import token_cache_path
+from common.kis.config import KisQuoteOnlyConfig, from_trader_quote_settings
 from common.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
 from common.utils.env_loader import Settings
 
@@ -43,7 +44,7 @@ from v3_trader.runtime.run_mode import (
     resolve_partition,
 )
 
-__all__ = ["LiveRuntime", "build_live_runtime"]
+__all__ = ["LiveRuntime", "QuoteStack", "build_live_runtime", "build_quote_stack"]
 
 # 5D market is KR-cash, long-only. US is a future market on the same seam.
 _MARKET = "KR"
@@ -92,6 +93,63 @@ class LiveRuntime:
                 else None
             ),
         }
+
+
+@dataclass(frozen=True)
+class QuoteStack:
+    """Optional SECOND quote-only KIS stack for the trader process (P2-6 Option A).
+
+    Account-less by construction (KisQuoteOnlyConfig has no account field — building an
+    order client from it is structurally impossible), so the split moves ONLY read-only
+    snapshot/quote traffic onto the second app key; balance/order/reconcile stay on the
+    main paper credential. Own token manager (fingerprint-keyed disk cache, P2-3 동형)
+    and own rate limiter (env ``KIS_QUOTE_CALLS_PER_SEC``) — a throttle is per-app-key,
+    so the two keys must NOT share one limiter.
+    """
+
+    config: KisQuoteOnlyConfig   # holds secrets — never log (redacted __repr__)
+    token_manager: KisTokenManager
+    rate_limiter: KisRateLimiter
+
+    def redacted(self) -> dict[str, object]:
+        """Secret-free boot summary (safe to log)."""
+        return {
+            "config": self.config.redacted(),
+            "kis_quote_rate_cap": self.rate_limiter.proactive_cap_enabled,
+        }
+
+
+def build_quote_stack(
+    settings: Settings,
+    *,
+    http: httpx.Client,
+    probe_auth: bool = False,
+) -> QuoteStack | None:
+    """Assemble the optional quote-split stack from ``KIS_QUOTE_*`` env (None = not configured).
+
+    Fail-closed on a HALF-configured namespace (missing secret / env / wrong host →
+    KisConfigError from the config builder propagates: the operator just edited env,
+    that is the moment to fail loudly). ``probe_auth=True`` eagerly issues the token so
+    a TOTAL quote-auth failure surfaces at boot as :class:`KisAuthError` — the caller
+    decides whether to fall back to the single-key path (observe/order mains do, with a
+    CRITICAL log: a transient KIS outage must not kill the whole data day) or abort.
+
+    The httpx client is SHARED with the main runtime (connection pooling across hosts is
+    safe); the token cache is fingerprint-keyed (P2-3) so the second credential gets its
+    own cache file and never clobbers the paper token.
+    """
+    config = from_trader_quote_settings(settings)
+    if config is None:
+        return None
+    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    token_cache = token_cache_path(state_root, config.env, config.app_key, config.app_secret)
+    token_manager = KisTokenManager(config, http, cache_path=token_cache)
+    if probe_auth:
+        token_manager.token()  # raises KisAuthError on total auth failure (값 캡처 금지)
+    rate_limiter = KisRateLimiter(
+        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_QUOTE_CALLS_PER_SEC"))
+    )
+    return QuoteStack(config=config, token_manager=token_manager, rate_limiter=rate_limiter)
 
 
 def build_live_runtime(

@@ -197,6 +197,9 @@ _KIS_PAPER_URLS = frozenset({
 # 공개 alias — KIS paper host의 canonical SSOT(audit 2026-06-10 MINOR: common/kis/config.py가
 # 같은 호스트를 리터럴 재선언 = 드리프트 경로). 소비처는 이걸 import한다.
 KIS_PAPER_URLS = _KIS_PAPER_URLS
+# P2-6: prod host도 공개 alias — quote-only(계좌 없는 시세 전용) prod config 빌더가 화이트리스트로
+# 사용한다. prod "주문" 경로는 여전히 Phase 6 게이트(이 alias는 read-only quote 검증용일 뿐).
+KIS_PROD_URLS = _KIS_PROD_URLS
 
 
 class DiscordEnvGuard:
