@@ -179,6 +179,14 @@ class KisTokenManager:
             payload = resp.json()
         except ValueError as exc:
             raise KisAuthError("token response was not JSON") from exc
+        if not isinstance(payload, dict):
+            # A 200 token body that is a JSON array/scalar would AttributeError on payload.get
+            # below — NOT a KisAuthError, so a force-refresh during an order submit (transport
+            # token(force=True)) would ESCAPE the submit wrappers' (KisApiError, KisAuthError)
+            # guard and crash the loop after durable state is written (Codex #5-adjacent). Raise
+            # KisAuthError so it stays fail-loud at the AUTH PROBE (pre-write) AND graceful at the
+            # post-write submit boundary — symmetric with the non-JSON token-body case above.
+            raise KisAuthError("token response JSON was not an object")
 
         token = payload.get("access_token")
         if not isinstance(token, str) or not token:

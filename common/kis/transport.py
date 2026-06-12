@@ -33,6 +33,16 @@ _TOKEN_EXPIRED_CODES = frozenset({"EGW00121", "EGW00123"})
 # match here and is removed for semantic correctness (the token-issuance cooldown
 # in auth.py is what actually handles EGW00133).
 _RATE_LIMIT_CODES = frozenset({"EGW00201"})
+# V2 (data/brokers/kis.py:_is_rate_limit_response) matched the per-second throttle by the
+# human-readable msg1/msg TEXT as well as the code — KIS has surfaced it both ways. Mirrored
+# so a text-signalled throttle whose msg_cd is absent/other still trips the process-wide BRAKE
+# (note_rate_limited). The documented EGW00201 message is "초당 거래건수 초과"; we use the
+# specific phrase "거래건수 초과" rather than V2's bare "거래건수" (Codex review) so an unrelated
+# reject that merely mentions a transaction count cannot false-trip the brake — the real throttle
+# is still fully covered (초당 / EGW00201 / HTTP 429). English phrases are stored lowercase
+# (matched against a .lower()ed message); Korean is unaffected by lowercasing. Detection only
+# WIDENS the brake — never the retry/raise control flow.
+_RATE_LIMIT_MSG_SUBSTRINGS = ("초당", "거래건수 초과", "rate limit", "too many requests")
 
 
 class KisApiError(Exception):
@@ -46,14 +56,39 @@ class KisApiError(Exception):
         self.http_status = http_status
 
 
-def _safe_codes(resp: httpx.Response) -> tuple[str | None, str | None]:
+def _safe_json(resp: httpx.Response) -> dict | None:
+    """Parse the response body as a JSON object, or None (non-JSON / non-dict).
+
+    Never raises and never logs the body (may echo secrets) — a malformed body is
+    just "no parseable envelope", not a crash.
+    """
     try:
         data = resp.json()
     except ValueError:
-        return None, None
-    if not isinstance(data, dict):
-        return None, None
-    return data.get("rt_cd"), data.get("msg_cd")
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _is_rate_limited(http_status: int, payload: dict | None) -> bool:
+    """True when a KIS response signals the per-second request throttle.
+
+    Mirrors V2's detection (data/brokers/kis.py:_is_rate_limit_response): the EGW00201
+    code OR a throttle phrase in the msg1/msg text. ALSO treats a raw HTTP 429 as a
+    throttle so a NON-envelope body (an intermediary proxy/CDN 429 with no parseable
+    rt_cd/msg_cd — _safe_json -> None) still trips the BRAKE instead of a no-op
+    (deep-review #1). This widens ONLY the process-wide cooldown (note_rate_limited),
+    never the retry/raise control flow: orders still raise on the first throttle and
+    never re-POST. A false positive (some unrelated 429) is harmless — it only adds a
+    brief process cooldown; the call still raises its KisApiError.
+    """
+    if http_status == 429:
+        return True
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("msg_cd") in _RATE_LIMIT_CODES:
+        return True
+    msg_l = str(payload.get("msg1") or payload.get("msg") or "").lower()
+    return any(sub in msg_l for sub in _RATE_LIMIT_MSG_SUBSTRINGS)
 
 
 class KisTransport:
@@ -160,12 +195,20 @@ class KisTransport:
                     payload = resp.json()
                 except ValueError as exc:
                     raise KisApiError("response was not JSON", http_status=200) from exc
+                if not isinstance(payload, dict):
+                    # A 200 whose body is a JSON array/scalar (not the KIS envelope object) would
+                    # otherwise AttributeError on payload.get below — NOT a KisApiError, so it would
+                    # ESCAPE the order submit wrappers' (KisApiError, KisAuthError) guard AFTER durable
+                    # state is written and crash the loop (Codex order-path #5-adjacent). Convert it to
+                    # a KisApiError so the malformed-200 case converges on the SAME graceful UNKNOWN +
+                    # reconcile contract as a non-JSON body (symmetric with the non-200 _safe_json path).
+                    raise KisApiError("response JSON was not an object", http_status=200)
                 rt_cd = payload.get("rt_cd")
                 if rt_cd == "0":
                     return payload
                 msg_cd = payload.get("msg_cd")
-                if msg_cd in _RATE_LIMIT_CODES and self._rate_limiter is not None:
-                    self._rate_limiter.note_rate_limited()  # brake the whole process
+                if self._rate_limiter is not None and _is_rate_limited(200, payload):
+                    self._rate_limiter.note_rate_limited()  # brake the whole process (code OR text)
                 if msg_cd in _TOKEN_EXPIRED_CODES and attempt < self._max_retries:
                     force_token = True
                 elif (
@@ -182,9 +225,12 @@ class KisTransport:
                     f"KIS rt_cd={rt_cd} msg_cd={msg_cd}", rt_cd=rt_cd, msg_cd=msg_cd
                 )
             else:
-                rt_cd, msg_cd = _safe_codes(resp)
-                if msg_cd in _RATE_LIMIT_CODES and self._rate_limiter is not None:
-                    self._rate_limiter.note_rate_limited()  # brake the whole process
+                payload = _safe_json(resp)
+                rt_cd = payload.get("rt_cd") if payload is not None else None
+                msg_cd = payload.get("msg_cd") if payload is not None else None
+                if self._rate_limiter is not None and _is_rate_limited(resp.status_code, payload):
+                    # brake the whole process (code OR text OR raw 429 with no envelope, #1)
+                    self._rate_limiter.note_rate_limited()
                 retryable = (
                     (msg_cd in _RATE_LIMIT_CODES and retry_on_rate_limit)
                     or msg_cd in _TOKEN_EXPIRED_CODES

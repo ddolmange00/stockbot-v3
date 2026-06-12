@@ -96,6 +96,7 @@ from v3_trader.execution.entry_gate import (
     evaluate_gate,
     union_blocked_symbols,
 )
+from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_client import KisReadOnlyClient
 from v3_trader.execution.kis_order_client import KisOrderClient, OrderGateError
 from v3_trader.execution.kis_order_records import Holding
@@ -997,6 +998,16 @@ def _submit_market_sell(
     may have accepted it. We mark the OSM SELL UNKNOWN (BLOCKING) and let reconcile resolve it
     against broker truth; we never assume "still fully held" (would risk re-submitting and
     over-selling) NOR "already flat" (would risk dropping a still-open position).
+
+    KisAuthError is caught HERE too (deep-review #5): it is NOT a KisApiError subclass, so a
+    token-expiry force-refresh that FAILS inside the submit transport (transport.py force=True ->
+    auth._issue raise) would otherwise escape this guard, propagate past order_tick (no try there
+    after the AUTH PROBE), and CRASH the live loop — bypassing the graceful UNKNOWN + reconcile
+    flow even though durable state (OSM/sidecar) is already written. Folding it into the SAME
+    contract is fails-SAFE: a token-expiry reject is a gateway PRE-acceptance auth refusal (the
+    broker never processed the order -> no double-fill), and the force-refresh already failed so
+    there was no re-POST (no naked). The AUTH PROBE (order_tick, BEFORE any durable write) keeps
+    its own fail-loud propagate — only the post-write submit boundary is made graceful.
     """
     symbol = position.symbol
     qty = sell_qty
@@ -1054,7 +1065,7 @@ def _submit_market_sell(
 
     try:
         ack = rt.order_client.submit_sell(symbol, qty, order_type=OrderType.MARKET)
-    except KisApiError as exc:
+    except (KisApiError, KisAuthError) as exc:
         rt.observe.osm.mark_unknown(order_id, detail=f"submit_sell raised: {exc}")
         log.critical(
             "exit_submit_failed",
@@ -2032,6 +2043,16 @@ def _submit_entry_buy(
     KIS may have accepted it. We mark the OSM order UNKNOWN (BLOCKING: freezes new entries on
     the symbol) and let the reconcile sweep resolve it against broker truth; we never assume
     "still flat", which would risk a naked, unmanaged position.
+
+    KisAuthError is caught HERE too (deep-review #5): it is NOT a KisApiError subclass, so a
+    token-expiry force-refresh that FAILS inside the submit transport (transport.py force=True ->
+    auth._issue raise) would otherwise escape this guard, propagate past order_tick (no try there
+    after the AUTH PROBE), and CRASH the live loop — bypassing the graceful UNKNOWN + reconcile
+    flow even though durable state (OSM/sidecar/open_buys) is already written. Folding it into the
+    SAME contract is fails-SAFE: a token-expiry reject is a gateway PRE-acceptance auth refusal
+    (the broker never processed the order -> no double-fill), and the force-refresh already failed
+    so there was no re-POST (no naked). The AUTH PROBE (order_tick, BEFORE any durable write)
+    keeps its own fail-loud propagate — only the post-write submit boundary is made graceful.
     """
     symbol = decision.symbol
     qty = decision.qty
@@ -2076,7 +2097,7 @@ def _submit_entry_buy(
 
     try:
         ack = rt.order_client.submit_buy(symbol, qty, order_type=order_type, limit_price=limit_price)
-    except KisApiError as exc:
+    except (KisApiError, KisAuthError) as exc:
         rt.observe.osm.mark_unknown(order_id, detail=f"submit_buy raised: {exc}")
         log.critical(
             "entry_submit_failed",
@@ -2148,9 +2169,12 @@ def order_tick(
     MUTATED in place (D' adds, D'' / F evolve); ``ledger`` carries the cross-tick accounting
     (resurrection guard, realized P&L, naked-alert dedup) — a fresh one per call if not supplied.
 
-    Fail-fast / fail-loud (same contract as observe_once): a token failure (KisAuthError), a
-    balance KisApiError, or an unparseable holding (BalanceParseError) propagate. A working SELL
-    whose sidecar is missing would raise in exit_context — a fail-loud wiring tripwire.
+    Fail-fast / fail-loud (same contract as observe_once): a token failure (KisAuthError) at the
+    AUTH PROBE (step A, BEFORE any durable write), a balance KisApiError, or an unparseable holding
+    (BalanceParseError) propagate. A working SELL whose sidecar is missing would raise in
+    exit_context — a fail-loud wiring tripwire. (A KisAuthError raised LATER, inside an order
+    submit transport — AFTER durable state is written — is NOT fail-loud: the submit wrappers fold
+    it into the graceful UNKNOWN + reconcile contract, deep-review #5.)
     """
     ledger = ledger if ledger is not None else LoopLedger()
     stale_params = stale_protection if stale_protection is not None else StaleProtectionParams()

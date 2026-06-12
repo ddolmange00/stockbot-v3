@@ -195,3 +195,17 @@ def test_missing_access_token_raises():
         mgr = KisTokenManager(_config(), http, now_fn=clock)
         with pytest.raises(KisAuthError):
             mgr.token()
+
+
+def test_non_object_token_body_raises_kisautherror():
+    """Codex order-path #5-adjacent: a 200 token body that is a JSON array/scalar (not the
+    envelope object) must raise KisAuthError — NOT AttributeError on payload.get — so a
+    force-refresh during an order submit converges on the graceful (KisApiError, KisAuthError)
+    submit guard instead of escaping and crashing the live loop after durable state is written.
+    (At the AUTH PROBE, BEFORE any durable write, the same KisAuthError stays fail-loud.)"""
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    transport, _ = _transport([["not", "an", "object"]])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(_config(), http, now_fn=clock)
+        with pytest.raises(KisAuthError):
+            mgr.token()

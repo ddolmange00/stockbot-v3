@@ -23,6 +23,8 @@ from common.contracts.candidate_schema import (
     KeyLevels,
 )
 from common.utils.env_loader import Settings
+from v3_trader.execution.kis_auth import KisAuthError
+from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.execution.order_state_machine import OrderState
 from v3_trader.execution.paper_broker import OrderType, Side
 from v3_trader.feed.replay_feed import NullIndicatorFeed
@@ -31,6 +33,7 @@ from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
     LoopLedger,
     _build_position_on_fill,
+    _submit_market_sell,
     _synthesize_fill,
     build_order_runtime,
     order_tick,
@@ -300,6 +303,66 @@ def test_submit_rejection_marks_order_unknown(tmp_path):
     rec = rt.observe.osm.all_orders()[0]
     assert rec.state is OrderState.UNKNOWN
     assert TARGET in rt.observe.osm.symbols_blocking_new_orders()
+    assert any("UNKNOWN" in a for a in alerts)
+
+
+def test_kisautherror_is_not_kisapierror_premise():
+    """deep-review #5 premise (원칙 A): KisAuthError is NOT a KisApiError subclass, so the
+    submit wrappers' `except KisApiError` did NOT catch it — it escaped to crash the loop. The
+    fix widens those guards to `except (KisApiError, KisAuthError)`; this locks the premise so a
+    future re-parenting of the exceptions makes the dependency explicit rather than silently inert."""
+    assert not issubclass(KisAuthError, KisApiError)
+
+
+def test_submit_buy_auth_error_marks_unknown_no_escape(tmp_path, monkeypatch):
+    """deep-review #5 (BUY, end-to-end): a KisAuthError raised inside submit_buy — a token-expiry
+    force-refresh that FAILED inside the submit transport, AFTER durable state was written — must
+    NOT escape order_tick and crash the live loop. It is folded into the SAME graceful UNKNOWN +
+    reconcile contract as a KisApiError (the AUTH PROBE at step A keeps its own fail-loud, which
+    this test does not trip because the probe token succeeds)."""
+    runtime, rt, _ = _rt(tmp_path)
+
+    def _raise_auth(*_a, **_k):
+        raise KisAuthError("token http 500 msg_cd=EGW00133")
+
+    monkeypatch.setattr(rt.order_client, "submit_buy", _raise_auth)
+    alerts: list[str] = []
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        alert=alerts.append, now=_FRI_MIDDAY,
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is False
+    assert sub.action == "submit_error"
+    assert report.orders_submitted == 0
+
+    rec = rt.observe.osm.all_orders()[0]
+    assert rec.state is OrderState.UNKNOWN  # graceful — never assumed flat
+    assert TARGET in rt.observe.osm.symbols_blocking_new_orders()
+    assert any("UNKNOWN" in a for a in alerts)
+
+
+def test_submit_sell_auth_error_marks_unknown_no_escape(tmp_path, monkeypatch):
+    """deep-review #5 (SELL): a KisAuthError raised inside submit_sell (force-refresh failed,
+    durable OSM/sidecar already written) must NOT escape — the protective exit is marked UNKNOWN
+    (BLOCKING) and reconcile owns its fate, never crashing the loop nor assuming flat/held."""
+    runtime, rt, _ = _rt(tmp_path)
+    pos = _position()
+
+    def _raise_auth(*_a, **_k):
+        raise KisAuthError("token http 500 msg_cd=EGW00133")
+
+    monkeypatch.setattr(rt.order_client, "submit_sell", _raise_auth)
+    alerts: list[str] = []
+    row = _submit_market_sell(
+        runtime, rt, pos, pos.qty_open, sell_qty=pos.qty_open,
+        reason="synthetic_stop", alert=alerts.append,
+    )
+    assert row.submitted is False
+    assert row.action == "submit_error"
+
+    rec = rt.observe.osm.all_orders()[0]
+    assert rec.state is OrderState.UNKNOWN
     assert any("UNKNOWN" in a for a in alerts)
 
 

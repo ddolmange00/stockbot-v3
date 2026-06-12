@@ -310,6 +310,83 @@ def test_order_persistent_rate_limit_single_post_then_raise():
     assert spy.rate_limited == 1
 
 
+def test_order_raw_429_non_json_still_brakes():
+    """deep-review #1: a raw HTTP 429 with a NON-envelope body (an intermediary proxy/CDN
+    page — _safe_json -> None -> no rt_cd/msg_cd) used to NO-OP the brake (the gate was
+    `msg_cd in _RATE_LIMIT_CODES`, and msg_cd was None). It now trips the process-wide brake
+    on the 429 status so a throttle storm still slows the SHARED limiter (protective reads).
+    The order still RAISES (1 POST, no re-send) — widening the brake never touches retry."""
+    spy = _OrderSpyLimiter()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        return httpx.Response(429, text="<html>429 Too Many Requests</html>")
+
+    client, http = _client_with_limiter(httpx.MockTransport(handler), spy)
+    with http, pytest.raises(KisApiError) as exc:
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert exc.value.http_status == 429
+    assert spy.rate_limited == 1   # brake fired despite no parseable envelope
+
+
+def test_order_text_signalled_rate_limit_brakes_without_code():
+    """deep-review #1 (V2-grounded): KIS has surfaced the per-second throttle in the msg1 TEXT,
+    not only via EGW00201 (V2 data/brokers/kis.py:_is_rate_limit_response matched both). A
+    reject whose msg_cd is NOT EGW00201 but whose msg1 says "초당 거래건수 초과" now trips the
+    brake — before the fix the code-only gate let it slip. The order still raises (1 POST)."""
+    spy = _OrderSpyLimiter()
+    rl = {"rt_cd": "1", "msg_cd": "OTHER", "msg1": "초당 거래건수 초과"}
+    transport, seen = _seq_recorder([(200, rl), (200, _ACK)])
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError):
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert len(seen) == 1          # raised, never re-POSTed
+    assert spy.rate_limited == 1   # text match tripped the brake even with msg_cd != EGW00201
+
+
+def test_order_non_rate_limit_error_does_not_brake():
+    """The widened detection must NOT over-fire: an ordinary reject (insufficient funds) is not
+    a throttle, so the brake stays silent (no false-positive process cooldown). The order
+    still raises its KisApiError as before."""
+    spy = _OrderSpyLimiter()
+    rej = {"rt_cd": "1", "msg_cd": "40570000", "msg1": "주문가능금액 부족"}
+    transport, seen = _seq_recorder([(200, rej)])
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError):
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert len(seen) == 1
+    assert spy.rate_limited == 0   # not a throttle -> no false-positive brake
+
+
+def test_order_non_object_200_body_raises_kisapierror():
+    """Codex order-path #5-adjacent: a 200 order response whose body is a JSON array (not the KIS
+    envelope object) must raise KisApiError — NOT AttributeError on payload.get — so the order
+    submit wrappers' (KisApiError, KisAuthError) guard catches it (graceful UNKNOWN + reconcile)
+    instead of an AttributeError escaping and crashing the loop AFTER durable state is written."""
+    spy = _OrderSpyLimiter()
+    transport, seen = _seq_recorder([(200, ["not", "an", "object"])])
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError) as exc:
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert exc.value.http_status == 200
+    assert len(seen) == 1          # one POST, no retry on a malformed body
+
+
+def test_order_count_mention_without_excess_does_not_brake():
+    """The tightened text pattern ("거래건수 초과", not bare "거래건수" — Codex review) must NOT
+    brake on an ordinary reject that merely mentions a transaction count without the throttle
+    phrase, so an unrelated rejection cannot false-trip a process-wide cooldown."""
+    spy = _OrderSpyLimiter()
+    rej = {"rt_cd": "1", "msg_cd": "OTHER", "msg1": "주문가능 거래건수 조건 미충족"}
+    transport, seen = _seq_recorder([(200, rej)])
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError):
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert len(seen) == 1
+    assert spy.rate_limited == 0   # bare "거래건수" no longer false-trips the brake
+
+
 def test_order_token_expiry_still_retried_after_refresh():
     """Option b keeps token-expiry retry ON for orders: an auth-time reject (EGW00123)
     is structurally pre-acceptance — the broker never processed the order — so the
