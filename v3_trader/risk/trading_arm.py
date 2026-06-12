@@ -17,11 +17,10 @@ off (default) the arm is not consulted and behaviour is unchanged.
 """
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from common.utils.atomic_json import write_json
+from common.utils.atomic_json import JsonStateRead, read_json_state, write_json
 from common.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -52,27 +51,31 @@ def read_trading_arm(state_path: Path, now: datetime) -> bool:
     Re-read EACH tick (like ``read_active`` for the kill switch) so an operator arming mid-run is
     observed, and so an arm EXPIRING mid-session disarms new entries on the very next tick.
     """
-    # ANY failure to read/parse/validate the arm → fail-CLOSED (disarmed). This read runs EACH tick
-    # BEFORE order_tick (the protective-exit section), so an exception here would propagate out and
-    # freeze the synthetic-stop SELL — strictly worse than a disarmed false-negative. So the whole
-    # read+parse is wrapped in ONE broad guard. Codex /codex-safety hardened the narrow
-    # ``(JSONDecodeError, OSError)`` catch which let through: ``read_text`` UnicodeDecodeError on
-    # non-UTF-8 bytes, ``json.loads`` ValueError (3.11 int-digit-limit) / RecursionError (deep
-    # nesting), and ``exists()``/``read_text`` PermissionError (an OSError raised by exists() was
-    # outside the old try). ``ValueError`` subsumes JSONDecodeError + UnicodeDecodeError + the
-    # int-digit + fromisoformat-format errors; OSError covers IO; RecursionError/TypeError the rest.
+    # The file read/parse uses the shared fail-safe reader: read_json_state NEVER raises (the broad
+    # ``(OSError, ValueError, TypeError, RecursionError)`` guard + exists()-inside-try live ONCE there,
+    # shared with the kill switch, so the two gates cannot drift apart again — the kill switch once had
+    # a narrow catch that let UnicodeDecodeError / huge-int ValueError / RecursionError / exists()
+    # OSError ESCAPE). This runs EACH tick BEFORE order_tick (the protective-exit section), so it must
+    # never propagate — a disarmed false-negative is strictly safer than crashing the protective SELL.
+    state = read_json_state(state_path)
+    if state is JsonStateRead.MISSING:
+        return False  # not armed yet — the normal "no arm" state (silent, no per-tick log spam)
+    if state is JsonStateRead.UNREADABLE:
+        log.error(
+            "trading_arm_state_unreadable",
+            extra={"path": str(state_path), "action": "failing_closed_disarmed"},
+        )
+        return False
+    raw = state.get("armed_until_utc") if isinstance(state, dict) else None
+    if not isinstance(raw, str):
+        return False  # valid file but no usable arm timestamp → disarmed (silent)
     try:
-        if not state_path.exists():
-            return False  # not armed yet — the normal "no arm" state (silent, no per-tick log spam)
-        data = json.loads(state_path.read_text())
-        raw = data.get("armed_until_utc") if isinstance(data, dict) else None
-        if not isinstance(raw, str):
-            return False  # valid file but no usable arm timestamp → disarmed
         armed_until = _coerce_utc(datetime.fromisoformat(raw))
-    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
-        # OverflowError: fromisoformat SUCCEEDS for an extreme value (e.g. 0001-01-01T00:00:00+23:59)
-        # but _coerce_utc's astimezone(UTC) shifts it out of datetime's range → OverflowError, which is
-        # none of the above (Codex /codex-safety round-3). Folded into the same fail-CLOSED guard.
+    except (ValueError, TypeError, OverflowError):
+        # The timestamp parse is the only step left that can raise: fromisoformat raises ValueError/
+        # TypeError on a bad-format string; _coerce_utc's astimezone(UTC) can raise OverflowError for
+        # an extreme value (e.g. 0001-01-01T00:00:00+23:59) shifted out of datetime's range (Codex
+        # /codex-safety round-3). All → fail-CLOSED disarmed.
         log.error(
             "trading_arm_state_unreadable",
             extra={"path": str(state_path), "action": "failing_closed_disarmed"},

@@ -11,12 +11,54 @@ import json
 import os
 import tempfile
 from datetime import UTC, datetime
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
 
 class AtomicWriteError(OSError):
     pass
+
+
+# The full set of read/parse failures a small JSON state file can raise when DAMAGED/corrupt
+# (Python 3.11): OSError (IO/permission — incl. Path.exists()), ValueError (json.JSONDecodeError +
+# UnicodeDecodeError on non-UTF-8 bytes + the int-string digit-limit on a huge integer), TypeError,
+# and RecursionError (deeply nested JSON). Named ONCE here so the fail-safe state readers — the kill
+# switch (fail-SAFE ACTIVE) and the trading arm (fail-CLOSED disarmed), both read EACH order-loop
+# tick BEFORE the protective-exit section — can never drift apart again: the kill switch once had a
+# narrow ``(JSONDecodeError, OSError)`` catch that let several of these ESCAPE and crash the loop.
+# Note: OverflowError is intentionally NOT here — it arises only in caller-specific coercion AFTER
+# this read (e.g. the arm's datetime ``astimezone``), which the caller guards itself.
+JSON_STATE_READ_ERRORS = (OSError, ValueError, TypeError, RecursionError)
+
+
+class JsonStateRead(Enum):
+    """Non-value outcomes of :func:`read_json_state` — kept DISTINCT from any ``json.loads`` result
+    (json never returns an enum) and from each other, because fail-safe callers map MISSING and
+    UNREADABLE to OPPOSITE safe directions (the kill switch: missing→inactive, damaged→ACTIVE)."""
+
+    MISSING = "missing"        # file does not exist — the normal "no state yet"
+    UNREADABLE = "unreadable"  # present but unreadable / unparseable — a DAMAGED file
+
+
+def read_json_state(path: str | Path) -> Any | JsonStateRead:
+    """Fail-safe read of a small JSON state file. NEVER raises.
+
+    Returns the parsed JSON value (ANY type — the caller validates the shape and maps the result to
+    its own safe direction), or ``JsonStateRead.MISSING`` (file absent) / ``JsonStateRead.UNREADABLE``
+    (present but a read/parse failure in :data:`JSON_STATE_READ_ERRORS`). ``exists()`` + ``read`` +
+    ``json.loads`` are wrapped in ONE guard so an ``exists()`` OSError (e.g. PermissionError) also
+    fails safe rather than propagating. UTF-8 is explicit (matches :func:`write_json`'s encoding).
+    ``Path(path)`` is inside the guard too, so even a non-pathlike caller input fails safe to
+    UNREADABLE (TypeError) rather than crashing the order-loop tick — honouring the never-raise
+    contract (Codex /codex-safety 2026-06-13)."""
+    try:
+        dest = Path(path)
+        if not dest.exists():
+            return JsonStateRead.MISSING
+        return json.loads(dest.read_text(encoding="utf-8"))
+    except JSON_STATE_READ_ERRORS:
+        return JsonStateRead.UNREADABLE
 
 
 def write_json(path: str | Path, data: dict[str, Any], *, indent: int = 2) -> None:

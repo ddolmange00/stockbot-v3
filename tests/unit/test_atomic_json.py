@@ -5,9 +5,11 @@ import threading
 import pytest
 
 from common.utils.atomic_json import (
+    JsonStateRead,
     append_jsonl,
     read_json,
     read_json_or_none,
+    read_json_state,
     read_jsonl,
     write_json,
 )
@@ -135,3 +137,77 @@ class TestJsonl:
         append_jsonl(dest, {"sym": "삼성전자"})
         result = read_jsonl(dest)
         assert result[0]["sym"] == "삼성전자"
+
+
+# ---------------------------------------------------------------------------
+# read_json_state — the fail-safe shared state reader (kill switch + trading arm).
+# It must NEVER raise, and must keep MISSING distinct from UNREADABLE (callers map them to
+# OPPOSITE safe directions). Each case below would have crashed the narrow (JSONDecodeError,
+# OSError) catch the gates used to copy independently.
+# ---------------------------------------------------------------------------
+
+class TestReadJsonState:
+    def test_missing_file_is_missing_sentinel(self, tmp_path):
+        assert read_json_state(tmp_path / "nope.json") is JsonStateRead.MISSING
+
+    def test_valid_object_returned_as_dict(self, tmp_path):
+        p = tmp_path / "s.json"
+        write_json(p, {"active": True, "reason": "삼성"})  # unicode round-trips via utf-8
+        out = read_json_state(p)
+        assert out == {"active": True, "reason": "삼성"}
+
+    def test_valid_non_object_returned_verbatim(self, tmp_path):
+        # A present-but-non-object payload is NOT unreadable — it parses fine; the CALLER decides it
+        # is unusable (so json.loads results like list/int are returned as-is, never a sentinel).
+        p = tmp_path / "s.json"
+        p.write_text("[1, 2, 3]", encoding="utf-8")
+        assert read_json_state(p) == [1, 2, 3]
+
+    def test_malformed_json_is_unreadable(self, tmp_path):
+        p = tmp_path / "s.json"
+        p.write_text("{ not json", encoding="utf-8")
+        assert read_json_state(p) is JsonStateRead.UNREADABLE
+
+    def test_non_utf8_bytes_is_unreadable(self, tmp_path):
+        # read_text raises UnicodeDecodeError (a ValueError, NOT OSError/JSONDecodeError).
+        p = tmp_path / "s.json"
+        p.write_bytes(b"\xff\xfe\x00 not utf-8")
+        assert read_json_state(p) is JsonStateRead.UNREADABLE
+
+    def test_huge_int_is_unreadable(self, tmp_path):
+        # json.loads raises a bare ValueError (Python 3.11 int-string digit limit).
+        p = tmp_path / "s.json"
+        p.write_text("1" * 4400, encoding="utf-8")
+        assert read_json_state(p) is JsonStateRead.UNREADABLE
+
+    def test_deeply_nested_is_unreadable(self, tmp_path):
+        # Deep nesting overflows the JSON scanner recursion → RecursionError.
+        p = tmp_path / "s.json"
+        p.write_text("[" * 60000 + "]" * 60000, encoding="utf-8")
+        assert read_json_state(p) is JsonStateRead.UNREADABLE
+
+    def test_exists_oserror_is_unreadable(self, tmp_path, monkeypatch):
+        # exists() is INSIDE the guard, so an OSError it raises (e.g. PermissionError) fails safe to
+        # UNREADABLE rather than propagating.
+        from pathlib import Path
+
+        p = tmp_path / "s.json"
+        p.write_text("{}", encoding="utf-8")
+
+        def boom(self):
+            raise PermissionError("traverse denied")
+
+        monkeypatch.setattr(Path, "exists", boom)
+        assert read_json_state(p) is JsonStateRead.UNREADABLE
+
+    def test_missing_and_unreadable_are_distinct(self, tmp_path):
+        # The whole point of the sentinel: the kill switch maps MISSING→inactive but UNREADABLE→ACTIVE
+        # (opposite directions), so the two must never collapse.
+        assert JsonStateRead.MISSING is not JsonStateRead.UNREADABLE
+
+    def test_non_pathlike_input_is_unreadable_not_crash(self):
+        # The never-raise contract holds even for a bad (non-pathlike) caller input — Path(None)
+        # raises TypeError INSIDE the guard → UNREADABLE (a damaged-state safe direction for both
+        # gates), never crashing the order-loop tick (Codex /codex-safety 2026-06-13).
+        assert read_json_state(None) is JsonStateRead.UNREADABLE
+        assert read_json_state(123) is JsonStateRead.UNREADABLE

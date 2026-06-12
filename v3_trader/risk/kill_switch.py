@@ -10,11 +10,10 @@ rather than failing open. Exits/protective stops are never gated by the kill swi
 """
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from common.utils.atomic_json import write_json
+from common.utils.atomic_json import JsonStateRead, read_json_state, write_json
 from common.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -56,47 +55,40 @@ class KillSwitch:
         )
 
     def _load(self) -> bool:
-        # ANY failure to read/parse the state → fail-SAFE ACTIVE (block new entries). This load runs
-        # at the construction of every read_active() — called EACH tick BEFORE order_tick (the
-        # protective-exit / synthetic-stop SELL section). An exception escaping here would propagate
-        # out of read_active and skip that tick's protective SELL; repeated, the supervisor circuit
-        # breaker HALTs the loop and stops the software stop on held positions — strictly worse than a
-        # fail-safe entry-block. So the whole exists+read+parse is wrapped in ONE broad guard (mirrors
-        # trading_arm.read_trading_arm, the inverse gate, fail-CLOSED). The old narrow
-        # ``(JSONDecodeError, OSError)`` let through: ``read_text`` UnicodeDecodeError on non-UTF-8
-        # bytes, ``json.loads`` ValueError (3.11 int-string digit limit) / RecursionError (deep
-        # nesting), and an ``exists()`` OSError (PermissionError; exists() was outside the old try).
-        # ValueError subsumes JSONDecodeError + UnicodeDecodeError + the int-digit error; OSError
-        # covers IO; RecursionError/TypeError the rest. A MISSING file is the normal "not tripped"
-        # state → False (inside the try so an exists() OSError still fails SAFE).
-        try:
-            if not self._path.exists():
-                return False
-            data = json.loads(self._path.read_text())
-        except (OSError, ValueError, TypeError, RecursionError):
+        # Fail-SAFE ACTIVE on any damaged state. read_json_state() runs at the construction of every
+        # read_active() — called EACH tick BEFORE order_tick (the protective-exit / synthetic-stop
+        # SELL section); it NEVER raises (the broad read/parse guard + exists()-inside-try now live
+        # ONCE in read_json_state, so the kill switch and the trading arm cannot drift apart again —
+        # the kill switch once had a narrow (JSONDecodeError, OSError) catch that let UnicodeDecodeError
+        # / huge-int ValueError / RecursionError / exists() OSError ESCAPE and crash the loop). A
+        # corrupt file can therefore no longer skip the protective SELL (which, repeated, would HALT
+        # the loop via the supervisor). MISSING is the normal "not tripped" → inactive; UNREADABLE /
+        # non-dict / non-bool "active" are all a DAMAGED switch → ACTIVE (block NEW entries) rather
+        # than fail OPEN. Exits are NEVER gated by the kill switch (entry_gate EXIT is unconditionally
+        # allowed), so ACTIVE only freezes entries — never the protective SELL.
+        state = read_json_state(self._path)
+        if state is JsonStateRead.MISSING:
+            return False
+        if state is JsonStateRead.UNREADABLE:
             log.error(
                 "kill_switch_state_unreadable",
                 extra={"path": str(self._path), "action": "failing_safe_active"},
             )
-            return True  # fail-safe: unreadable state → treat as active
-        if not isinstance(data, dict):
-            # valid JSON but not an object (e.g. [], "active", 42, true). data.get would
-            # raise AttributeError and ESCAPE the decode-error guard above, crashing
-            # read_active every tick (and with it the EXIT/trailing-stop path). Treat a
-            # non-dict state like an unreadable one → fail-safe ACTIVE.
+            return True
+        if not isinstance(state, dict):
+            # valid JSON but not an object (e.g. [], "active", 42, true) → treat like unreadable.
             log.error(
                 "kill_switch_state_not_dict",
                 extra={"path": str(self._path), "action": "failing_safe_active"},
             )
             return True
-        active = data.get("active")
+        active = state.get("active")
         if not isinstance(active, bool):
             # The bot only ever writes a real bool here (activate→True, deactivate→False). A missing
             # or non-bool "active" (null / 0 / [] / "true") is a DAMAGED kill state, not a clean
-            # "inactive" — fail-safe ACTIVE rather than fail OPEN on a corrupt switch (Codex
-            # /codex-safety 2026-06-13; honours this module's own "a damaged kill switch freezes new
-            # entries rather than failing open" contract). A clean deactivate writes {"active": false}
-            # → real bool False → correctly inactive, so legitimate flows are unaffected.
+            # "inactive" — fail-safe ACTIVE rather than fail OPEN (Codex /codex-safety 2026-06-13;
+            # honours this module's "a damaged kill switch freezes new entries rather than failing
+            # open" contract). A clean deactivate writes {"active": false} → real bool → inactive.
             log.error(
                 "kill_switch_state_malformed_active",
                 extra={"path": str(self._path), "action": "failing_safe_active"},
@@ -105,16 +97,11 @@ class KillSwitch:
         return active
 
     def _read_reason(self) -> str | None:
-        # Best-effort audit lookup during deactivate(). Same broad guard as _load (exists+read+parse
-        # in one try): a corrupt/unreadable state file must not raise out of deactivate() and block
-        # the operator's manual reset — the prior reason is just for the audit log. Any failure → None.
-        try:
-            if not self._path.exists():
-                return None
-            data = json.loads(self._path.read_text())
-        except (OSError, ValueError, TypeError, RecursionError):
-            return None
-        return data.get("reason") if isinstance(data, dict) else None
+        # Best-effort audit lookup during deactivate(); never raises (read_json_state is total). Any
+        # missing / unreadable / non-dict state → None, so a corrupt file cannot block the operator's
+        # manual reset — the prior reason is only for the audit log.
+        state = read_json_state(self._path)
+        return state.get("reason") if isinstance(state, dict) else None
 
 
 def read_active(state_path: Path) -> bool:
