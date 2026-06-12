@@ -2,359 +2,215 @@
 
 > 이 파일 = **살아있는 미완료 작업**만. 완료 기록(역사·근거)은 [`docs/phases_archive.md`](docs/phases_archive.md).
 > 살아있는 문서 — 대화 중 "Phase N에서 고려" 발언이 나오면 즉시 해당 절에 추가한다. 완료=✅ / 진행=🔄 / 보류·결정필요=⚠️.
-> 마지막 업데이트: 2026-06-11 (2파일 분리: 839줄/157KB → 완료 박제를 archive로 이관)
+> 마지막 업데이트: 2026-06-12 (**P1~P9 실행 페이즈 재편** — 전체 시스템 6축 감사 + 4축 워크플로우 사실수집[하드코딩 28건·rate-limit·regime·비전갭] 반영, 대표님 지시)
 
 ---
 
 ## 📍 SSOT 인덱스 — 어디를 보나
 
-- **큰 그림 진척** = 아래 §STAGE 0–5 표
-- **미완 세부 작업** = 아래 §게이트 0 / §스캔 잔여 / §트랙 A·B 잔여 / §Phase 6
+- **실행 단위(세션 1개=페이즈 1개)** = 아래 §실행 페이즈 P1–P9. 새 세션에서 **"P2 진행해"** 한 마디가 작업 계약.
+- **큰 그림 진척** = 아래 §STAGE 0–5 표 (P↔STAGE 매핑은 P 마스터 표에)
 - **진행 커서**(지금 무엇을 하는 중) = `aibrain/state/STATUS.md` (손으로 안 적음, sync 자동)
 - **backlog** = `aibrain/state/backlog/AB-*.md`
-- **완료 기록·근거 이력** = [`docs/phases_archive.md`](docs/phases_archive.md) (Phase 0–5·SCAN-1~9·트랙 A/B 완료분·V2 포팅 매트릭스)
+- **완료 기록·근거 이력** = [`docs/phases_archive.md`](docs/phases_archive.md)
 - 계획은 **이 파일 + archive** 두 곳으로만 본다 — 그 외 별도 계획 파일 만들지 않는다(분산=누락).
 
 ---
 
 ## 🗺️ 발전 로드맵 STAGE 0–5 (대표님 확정 2026-06-10, "국장 완성 → 미장 통합 → 세계최고")
 
-> **이 STAGE 표가 "큰 그림 어디까지 왔나"의 SSOT다.** 비공식으로 흩어져 있던 "Stage0/3" 라벨을
-> 대표님이 6-단계로 공식 정의 → 여기 박아 혼선 제거. 세부 작업 단위는 아래 §미완 트랙 절.
-> ⚠️ 섀도우 트레이딩(paper 양성경로 가동)은 **Stage 1의 시작점**이지 "Stage1 완료 후 시작"이 아니다.
-> 섀도우 성과→소액 실계좌는 Stage 2→3 경계(섀도우-퍼스트: 게이트=시점 아닌 성과 기준).
+| Stage | 목표 | 상태 |
+|---|---|---|
+| **0** | 결함 청산 | ✅ **완료(2026-06-10)** — 상세 archive |
+| **1** | 국장 라이브 검증 (양성경로·L3) | 🔜 = **P4** (선행: P2 과부하 방지) |
+| **2** | 측정→가중 첫 사이클 (랭킹이 처음으로 측정된 알파 기반) | ⏳ = **P7** |
+| **3** | 국장 prod 전환 (소액 실계좌·working-order inquiry) | ⏳ = **P9** |
+| **4** | 미장 통합 ("이식" 아닌 "파라미터화") | ⏳ (US 아키타입 13건 archive 보존) |
+| **5** | 세계최고 (교차시장 포트폴리오·24h·자가보정) | ⏳ |
 
-| Stage | 목표 | 핵심 작업 | 상태 |
-|---|---|---|---|
-| **0** | 결함 청산 (즉시·이번 주) | 점화차단 해제(#5/#3/#4/#6+M3)·M1 key_levels playbook-짝(provenance, 레벨 thesis 측정축 획득)·측정증거 3종(M5 DSR n_obs·M6 진입가·M7 비용basis)·M4 tier(시총 계약+sizer 배선)+M2 양봉 게이트·MINOR 드리프트(세션시각 7곳→market_session 수렴·임계 이중정의·kill_switch 절대경로+atomic) | ✅ **완료(2026-06-10)** — 커밋 `7be431f`·`bb9db62`·`0016442`·`2b1993e`·`9dff461`·`d9f2288`·`af67682`·`e73da02`·`65c966d`·`4a0728a`·`6caf62b`·`cb22c38`·`b314ec4`. deep-review ×3회(②③ raw 89건 전수 반증검증)·2775 passed |
-| **1** | 국장 라이브 검증 (게이트 해소·~2주) | 상승장 attended **양성경로 셰이크아웃**(주문→체결→C3 합성스톱→build 실증)·Codex 6/11 gold 교차·장중 L3 probe 2종(KIS 지정가 세션수명·paper 미체결 가시성)→L3(reaper/cancel/reconcile) 완성→워치리스트 풀백 풀가동·VALUE_PULLBACK VP1–VP3(trade-inert)·M1 라이브 runner+verdict/tag 일일누적·frgnmem/VI 장중 probe | 🔜 **다음**(Codex 6/11 후 착수) |
-| **2** | 측정→가중 첫 사이클 (1~2개월) | 누적 데이터 첫 promotion 판정(수정 DSR·size-aware 비용·≥2 disjoint cohort)→통과 신호만 family 가중=**랭킹이 처음으로 측정된 알파 기반**(진짜 변곡점)·C1b/C1c 양방향 제어(안전 방향만)·텔레그램 알림(B-2)·자동 브리핑(A-3)·DART/BOK 잔여 | ⏳ |
-| **3** | 국장 prod 전환 | 소액 실계좌+working-order inquiry(paper 구조적 맹점 해소)+sidecar 영속+prod boot guard 검증+리스크 거버너 order-path 배선(AB-0003)·무인 운영시간 점진 확대 | ⏳ |
-| **4** | 미장 통합 ("이식" 아닌 "파라미터화") | 4a probe-first(KIS 해외 TR/모의지원/시세요율 실측)·4b 시장 추상화(비용모델 패밀리·세션캘린더+DST·호가단위·universe provider·통화/환리스크 회계)·4c 측정-우선(US 신호 family 비우고 historical replay로 라이브 진입 없이 측정 먼저=측정 인프라 최대 레버리지)·4d 한국 밤 시간대=Stage2~3 무인 안전 성숙이 하드 선행 | ⏳ (US 아키타입 13건 archive 보존) |
-| **5** | 세계최고 (통합 운영) | 교차시장 포트폴리오 리스크(CVaR/VaR·correlation·drawdown throttle을 KR+US 자본풀 배선)·레짐 기반 자본배분(measure-then-weight)·24h 운영(KR 주간+US 야간)·improvement_loop 승격 owner-승인 반자동·체결품질 실측→비용모델 자가보정 | ⏳ |
-
-> Stage 0의 "세션시각 7곳 수렴"은 Stage 4 시장 추상화의 선행 정지작업이기도 하다(시장별 세션 캘린더로 갈리기 전 단일 SSOT 확보).
+> ⚠️ 섀도우 트레이딩(paper 양성경로)은 Stage 1의 **시작점**. 섀도우 성과→소액 실계좌가 Stage 2→3 경계(게이트=시점 아닌 성과).
 
 ---
 
 ## ⚙️ 모든 작업 공통 의무 — Codex 교차검수 (2026-06-02 대표님 지침)
 
-**아래 모든 작업 단위는 Codex 검수를 거치지 않으면 "완료"가 아니다.** Pro 쿼터는 널널하니
-토큰 아끼지 말고 적극 쓴다. 상세 규칙 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출".
-- **메인 루프**: 코드/슬라이스 작성 → `mcp__codex__codex`(gpt-5.5, read-only, `xhigh`)로 적대적 검수 + 아이디어 수렴 → 채택/기각 1줄 근거 → pytest/ruff 검증. 설계 단계엔 GPT Pro 심층조사 동원.
-- **서브에이전트**: spawn 시 프롬프트에 "막히거나 검수 필요하면 Codex를 read-only로 호출하라"를 **반드시** 깔고, output에 "Codex 사용 여부 + 채택/기각" 보고를 의무화.
+**아래 모든 작업 단위는 Codex 검수를 거치지 않으면 "완료"가 아니다.** 상세 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출".
+- 메인: 코드/슬라이스 작성 → `mcp__codex__codex`(gpt-5.5, read-only, `xhigh`) 적대 검수 → 채택/기각 1줄 → pytest/ruff.
+- 서브에이전트 spawn 시 Codex 호출 권한 임베드 + output에 사용/채택·기각 보고 강제.
 - **맹신 금지**(원칙 A/E): Codex 지적도 실코드 1차대조 후 진짜만 채택.
-- **Codex-optional 티어드 검증**(2026-06-09): scanner-side·focused = `deep-review` + 자체 narrow-verifier 자급. order-path·라이브 점화 = 가용한 가장 센 독립검증(Codex 가산, 영구 차단 아님). 상세 → `.claude/rules/internal_review.md`.
+- **Codex-optional 티어드**: scanner-side = `deep-review`+narrow-verifier 자급 / **order-path·라이브 점화 = 가용한 가장 센 독립검증**(Codex 가산). 상세 → `.claude/rules/internal_review.md`.
+- **원칙 G 불변(전 페이즈)**: "구현"과 "활성화(가중·진입)"를 분리한다. 하락장 매수·테마·인버스 등 신규 전략도 **코드는 먼저, 켜는 것은 측정(DSR/PBO/≥2 disjoint cohort) 통과 후**.
 
 ---
 
-## 🚦 게이트 0 잔여 — 라이브 매매 점화 (= STAGE 1)
+## 🚀 실행 페이즈 P1–P9 (2026-06-12 재편)
 
-다른 모든 트랙의 안전 전제. → 상세·근거 archive §게이트 0 / §Phase 5.
-> ✅ 완료분(archive): B-1-2 order_loop main 배선·B-1-6 kospi_trend_ok 게이트 슬라이스1-3 라이브 가동·셰이크아웃 음성경로 PASS(2026-06-09)·셰이크아웃 전 Codex 안전감사(MAX_POSITIONS 집행·crash-window naked 수정).
+> **사용법**: 새 세션에서 `P3 진행해` → 아래 해당 블록이 그대로 작업 계약(목표/작업/게이트/검증 포함). 한 세션 = 한 페이즈(또는 한 페이즈의 명시 슬라이스).
+> **순서 논리**: P1·P2·P3 = 게이트 없음·즉시(병렬 가능, 서로 독립) → P4 = 라이브 게이트 → P5~P8 = P4/데이터 게이트 의존. **P2가 P4보다 앞인 이유 = order_loop launchd가 이미 평일 자동 가동 중**(2026-06-12 plist 실측)이라 과부하 위험이 현재진행형.
 
-- [ ] **B-1-1** inquire-daily **paper** 응답 필드 라이브 잔여 probe (원칙 A, V2는 prod 기준)
-- [ ] **B-1-3** 통제 셰이크아웃 **양성경로** — 상승장 attended·소액·`--enable-live-indicators`·`--max-ticks`로 **주문→체결→C3 합성스톱→build 실증**. runbook=`docs/shakeout_runbook.md`. (음성경로=하락장 0진입은 2026-06-09 PASS, 양성경로만 잔여)
-- [ ] **B-1-4** launchd plist(order_loop) 활성 — main 엔트리 생긴 뒤. ⚠️ 자동화 전 one-shot confirmation/timebox/`--max-ticks` 가드 필수(무인 BUY 방지).
-- [~] **B-1-5** sidecar 영속 = **prod 단계 연기**(paper working-order 조회불가=소비자 부재)
-- [~] **B-1-6 잔여**(슬라이스1-3 라이브 가동 완료): ①stale 거래일 캘린더 근본수정(현재 11캘린더일 완화책=KR 장기연휴 커버, 근본=거래일 캘린더 부재, 원칙 C) ②specialist_runner가 rvol_confirm을 activation_required에 안 넣는 정책 재검토(진입 품질)
-
----
-
-## 🔭 스캔 시스템 잔여
-
-> ✅ SCAN-1~9 거의 완료(SCAN-6 분봉 provider·intraday_signals·SCAN-8 일봉 디텍터 매트릭스·SCAN-9 종가강도/sector RS 포함) → archive §스캔 시스템.
-
-- [ ] **SCAN-2 NXT slice B**(NXT 활성): ⓐafter-hours 신호 펀넬 신규(거래대금 velocity·KRX종가 대비 이동·NXT 세션 윈도우 분봉[15:40-20:00 / 08:00-08:50] — intraday_signals 정규장 필터와 별도) ⓑ파일명 profile-키 전환(NXT_AFTER↔CLOSE_REVIEW 충돌 해소, scan.py·run_eod_verdict.py 읽기 경로+operator glob 갱신) ⓒNXT_AFTER `runnable=True` ⓓNXT_PRE 익일 장전 probe 선행 필수(원칙 A, 08:00-08:50 UN 분봉 미검증) ⓔ선행: /scan INTRADAY→INTRADAY_HOT 라우팅 별도 task
-- [ ] **DART 펀더멘털 어댑터** (from-scratch API, kr_dart_pead FAIL 재설계 — 자체 설계 세션)
-- [ ] **BOK 매크로 어댑터** (post-shakeout)
-- [ ] **VKOSPI 공포지수 소스** (4소스 전멸=소스 확보 후, regime 공포 절반)
-- 발전 제안(GPT Pro, 측정후가중 규율 하): ①confluence meta ②sector RS rotation ③event half-life ④regime-aware quota ⑤gap statistics warehouse
+| P | 이름 | 게이트/선결 | STAGE |
+|---|---|---|---|
+| **P1** | 운영 생존성: CRITICAL 알림·헬스·PnL 그래프 | 없음 — **최우선** | 1 지원 |
+| **P2** | KIS 과부하 방지 (rate-limit) | 없음 — **현재 위험 활성** | 1 선행 |
+| **P3** | 하드코딩 청산·env 배선 (28건 감사 반영) | 없음 | 0 잔여 |
+| **P4** | 라이브 점화 + 주문 회수 L3 (구 §게이트 0) | 상승장 attended·장중 probe 2종 | **1** |
+| **P5** | 레짐 3-state + 하락장 우량주 트랙 (VALUE_PULLBACK) | 일부 즉시 / 활성화=측정 | 1~2 |
+| **P6** | 계획 분할진입 EntryPlan (1·2·3차) | **P4의 L3 선결** | 2~3 |
+| **P7** | 측정→가중 첫 사이클 + 슬롯 경합 우선순위 | 데이터 누적(시간 게이트) | **2** |
+| **P8** | 표면·전략 확장 (LLM brief·테마·인버스ETF·NXT·Discord) | 항목별 상이 | 2~4 |
+| **P9** | 실계좌 연결 조회 only (구 Phase 6) | P4 완료 + 2주 안정 | **3** |
 
 ---
 
-## 📡 대시보드 관찰 가시성 — 트레이딩 루프 실시간 패널 채우기 (2026-06-11, 대표님 지시)
+### P1 — 운영 생존성: 알림·헬스·가시성 (게이트 없음, 최우선)
 
-> **배경**: 대시보드 '트레이딩 루프 실시간'이 계속 빈칸. 근본=observe_loop이 후보별 판단(activation/
-> watcher/gate)을 만들지만 `log.info`로만 내보내고, 대시보드가 읽는 `shared/state/dashboard.json`은
-> 오직 (휴면) paper orchestrator만 씀 → 라이브 관찰을 돌려도 패널에 안 닿음. 대표님 결정=**단계적**·
-> **있는 것만 표시(빈칸 정직, 날조 금지=원칙 D)**.
+> 근거: 2026-06-12 감사 — CRITICAL(kill-switch·daily-loss·naked·equity-stale)이 **대시보드에만** 표시되고 텔레그램 발화는 `notify_load_report` 1곳뿐(`v3_trader/telegram/alerts.py:117`). 화면을 안 보면 사고를 모른다. order_loop이 이미 매일 자동 가동되므로 **점화 전 필수에서 "지금 필수"로 격상**.
 
-- [x] **DASH-1** observe→dashboard 다리 잇기 ✅ **완료(2026-06-11)**: `build_observe_dashboard_state`
-  (observe_loop.py, ObserveReport→DashboardState 계약 투영) + `run_observe_loop(dashboard_sink=)` 주입 +
-  main()이 매 패스 루트 `shared/state/dashboard.json` 영속. 패널이 후보별 **state·score·판단(READY_ENTER/
-  WATCH:/OBSERVING/BLOCKED)·spread·못 산 이유(unmet/gate reasons)**로 살아남(`loop_running=True`로 템플릿
-  unblank). sl/tp/rr=정직 빈칸(dry-run 사이징 전). 읽기전용·주문0·order-path 무관. 8 테스트.
-- [x] **DASH-2** 필드 확장(트레이더 측 가능분) ✅ **완료(2026-06-11)**: `WatchlistView`에 **현재가
-  (current_price)·예상 지지라인(support=key_levels.support)·목표진입가(target_price=limit_price 풀백 타겟)**
-  추가(optional·하위호환·정직 None blank). observe 빌더가 snapshot/candidate에서 채움 + 템플릿 stWatch에
-  현재가·지지·목표진입·**미충족(missing_confirmations)** 컬럼 + 패널 라벨 정정. 라이브 검증(임시 state·port 9123):
-  005930 현재가 55,700/지지 55,000/목표 55,000(WATCH:pullback). +2 테스트. **2885 passed**.
-- [x] **DASH-2b** **포착시점 가격/거래량** ✅ **완료(2026-06-11)**: CandidateItem에 `capture_price`·`capture_volume`
-  (optional·사실값·trade-inert·to_dict omit-when-None·파서 유한>0/≥0정수 강제) + 스캐너 candidate_writer가 스캔
-  순간 `bar.close`/`bar.volume` 스탬프(무효=None 정직강등) + WatchlistView/observe 빌더/템플릿 stWatch 컬럼(포착가·
-  포착거래량 → "포착 때 얼마, 지금 얼마"). 전 레이어 테스트(schema round-trip·writer bar 스탬프·observe 빌더). 하위호환
-  (구파일/구 candidate=None blank). +7 테스트. **2902 passed**. (라이브: 다음 스캔부터 candidate에 스탬프 시작)
-- [ ] **DASH-3** 예상 라인 dry-run 산출: sizer/decider를 주문 없이 돌려 **예상 손절/익절(sl/tp1/rr)** 채움.
-  1·2·3차 진입라인은 분할진입(W-시리즈) 측정 통과 전이라 **'미산출' 정직 빈칸 유지**(대표님 결정).
-- [x] **DASH-4** '못 산 이유' 일별 영속 → 데이터 축적 ✅ **완료(2026-06-11)**: **4a 영속**=`observation_history.py`
-  (ObservationRecord + `update_observation_day` 순수 누적[passes·reason_counts·ever_ready latch·price range] +
-  ObservationHistoryStore 일별 atomic JSON, WatchlistView 입력 재사용=단일소스). observe sink가 매 패스
-  `<state>/observation_history/<date>.json` load→update→save(disk=accumulator·restart 재개·market_trading_date
-  KR 키). **4b view**=`dashboard/observation_reader.py`(tolerant·미진입 사유 요약[ever_ready→"준비도달(관찰모드)"
-  /최빈 blocking reason]·not-ready 우선정렬) + `/api/observation_history?date=` + 템플릿 '📊 관찰 이력—왜 그날 못
-  샀나' 패널(준비도달·사유·최근판단·관측수·현재가/저가/고가·누적일수). 라이브 검증(임시 state·9124). **RG-M1이
-  기다리는 데이터 누적 substrate 가동 시작**. 10 테스트. **2895 passed**.
-- ⓘ **order_loop도 동형 배선 후보**(양성경로 점화 시 positions/mtm 포함 richer) — observe 빌더 재사용. 양성경로 점화 후.
-- [x] **DASH-1b** 빈-watchlist 사유 노트 ✅ **완료(2026-06-11)**: 빈 패널이 "고장"이 아니라 "정상 대기"임을
-  구분 — `DashboardState.watchlist_note`(observe가 is_kr_continuous_session으로 장중/장외 판정: "장중 아님(장전/
-  마감 후)" vs "장중인데 관찰 후보 0건" vs "후보 있으나 이번 패스 0건") + `/api/status` 노출 + 템플릿 stWatchNote
-  렌더. 마감 후 빈 화면("데이터 없음")이 헷갈린다는 대표님 피드백 반영. +4 테스트.
-- [~] **DASH-OPS** observe launchd(데이터 자동누적) — **plist 작성 완료·설치 대기(owner 승인 경계)**. observe는
-  읽기전용·주문0이라 스케줄 안전하나 `scripts/launchd/` 쓰기 + `--env-file env/trader.paper.env`(비밀) 로드가 둘 다
-  보안 가드(owner deliberate 운영행위) → 자율 설치 불가. plist staging=`logs/com.stockbot.v3.trader.observe.plist`
-  (평일 KST 09:00 기동·interval 120s×180패스≈장 세션·1 process/day·매 패스 dashboard.json+observation_history 영속).
-  **대표님 설치**: `cp logs/com.stockbot.v3.trader.observe.plist ~/Library/LaunchAgents/` → `launchctl bootstrap gui/$(id -u)
-  ~/Library/LaunchAgents/com.stockbot.v3.trader.observe.plist` → (테스트) `launchctl kickstart -k gui/$(id -u)/com.stockbot.v3.trader.observe`.
-  설치 시 다음 평일 09:00부터 일별 자동누적 시작. 미설치 시에도 수동 observe 실행으로 누적 가능(대표님 env 보유).
+- [ ] **P1-1** `notify_risk_event()` — CRITICAL 4종(kill-switch flip·daily-loss/drawdown 도달·naked 탐지·equity-stale[C8]) order_loop alert 경로 → 텔레그램 즉시 푸시. transition-dedup(기존 alert cadence 재사용), 토큰 로깅 금지 유지. (구 B-2-2/B-2-3 흡수)
+- [ ] **P1-2** heartbeat — order_loop/observe가 매 틱 `shared/state/.heartbeat` 갱신 + 외부 체커(launchd N분 주기)가 stale이면 텔레그램 "봇 응답 없음". 봇이 죽으면 죽었다고 알려줄 주체가 현재 없음.
+- [ ] **P1-3** READY_ENTER/체결/청산 전이 푸시 — 상태변화시만(calm=조용), (a)전이 (b)hourly digest (c)ARMED 임박 발화 정책은 대표님 확정 후(구 B-2-1). 포지션 상태 변동(스톱 raise·BE·scale-out)도 대상.
+- [ ] **P1-4** 대시보드 **주식 봇 PnL 그래프 + 봇 발전 그래프** — ⓐequity-curve/누적 PnL 시계열(백엔드 페어링은 `dashboard/shadow_reader.py:105-165`에 이미 존재, **렌더만 부재** — 크립토 ctPnlChart 동형으로 추가) ⓑ측정 누적·promotion 이력 패널(`improvement_loop` 산출 reader 신설). 못 산 이유·관찰이력 패널은 완료(archive DASH-1~4).
+- [ ] **P1-5** AC-7 빈-reload health — `CandidateReloader.current()` fail-soft `[]`가 "정상 0건"으로 위장(observe 6.5h 0건 누적=측정 데이터 하루 손실 무증상). reloader "직전 load 실패" 플래그 → 연속 N회 시 `_empty_watchlist_note` "고장 의심" 분기 + P1-1 텔레그램 라우팅. **P7(측정 사이클)의 데이터 무결성 전제**이기도 함.
+- [~] B-2-4 "마지막 체크 시각" 헬스 표시 = P1-2에 흡수. B-2-5 브리핑 채널 연동 = P8-1 선행 후.
+- 검증: pytest 전체 PASS + 실발화 1회 수동 확인(토큰 비출력) + ruff. order_loop 접촉분은 `/codex-safety`.
 
-## 🎯 적응형 관찰 cadence — 후보 확장 + 티어드 스케줄러 (2026-06-11, 대표님 spec·설계 워크플로우 9-agent)
+### P2 — KIS API 과부하 방지 (게이트 없음, **현재 위험 활성**)
 
-> **대표님 비전**: 후보를 균일 관찰 X. (종목 타입 × 진입 근접도) 2축 차등 — 단타(INTRADAY)=타이트·스윙
-> (SWING)=널널, 지지선/트리거 **근접=초단위(좋은 자리 놓침 방지)**·거리 멂=널널. 근접도 변하면 tier 재평가.
-> **설계 워크플로우(매핑→설계→적대검증)가 실결함 4건 적발·수정** — 특히 풀백 하락접근이 prox=0(COLD)에 묶여
-> 분할매수 자리 놓치던 결함을 등급화로 수정.
+> 근거(2026-06-12 워크플로우 실측): ①order_tick이 **후보 전 심볼을 매 틱 무예산 폴**(`order_loop.py:2201-2210`) × SCAN_TOP_N 60 × with_depth=True 2콜/심볼(`order_loop.py:287`) ≈ **121콜/5s 틱**(이론 ~1,450콜/분) — observe만 AC-4 예산(8콜/틱)을 받았고 order_loop 미적용. ②observe(2s)+order(5s)+intraday 스캔 burst(14:45 ~320콜)가 **단일 paper 앱키 한도 공유**(discord.env=trader.paper.env 동일 키, 워크플로우 지문 실측) — 코드 자체 가정 한도 ~5콜/s(`observe_scheduler.py:150` 주석) 명백 초과 구조. ③클라이언트측 콜/초 리미터 **부재**(grep 0건, `rate_limiter.py` 파일 미존재 — archive:713에 '계획'으로만). ④order_loop launchd **설치·평일 09:00 자동가동 확인**(plutil 실측, --interval 5 --enable-live-indicators) → 위험이 매일 실제 발생 중.
 
-- [x] **AC-1** 후보 확장(scanner) ✅ **완료(`scan_runner.py`)**: top_n 10→`SCAN_TOP_N`(기본 60=scout-gate 통과
-  ~44+여유) + 분봉 fetch 분리(`INTRADAY_FETCH_TOP_N` 기본 20=비싼 페이지네이션 독립 상한). 임의 top-10 컷 폐기,
-  scout 기준 통과 전부 후보 등재(candidate=워치리스트 계약). env 튜닝.
-- [x] **AC-2/3** 핵심 스케줄러 모듈 ✅ **완료(`observe_scheduler.py`, 순수·18 테스트)**: `compute_proximity`
-  (WatchResult+price→[0,1], watcher 무변경=order-path 위험 회피, **풀백 하락접근 등급화 FIX**, crash-proof None)
-  + `classify_tier`(actionable intent/activated/prox 경계, ARMED 아님 FIX) + `candidate_family`(INTRADAY/SWING)
-  + cadence 테이블(HOT 2s/5s·WARM 10s/30s·COLD 30s/90s) + `ObserveScheduler`(next_check_at·예산 bound·HOT 우선·
-  non-HOT 예약 공정성 FIX·실패 backoff·prune). measure-first(observe 전용·주문 무관·원칙 G).
-- [x] **AC-4** observe 루프 배선 ✅ **완료(`observe_loop.py`)**: `run_observe_loop`에 `scheduler`/`mono_fn`/
-  `max_runtime_sec` 추가 — scheduler 주입 시 매 패스 `select_due(now_mono, candidate_syms, held=())`로 예산-bound
-  CANDIDATE 폴 선택(held는 observe_once가 force-poll, 예산 무소비), `_ShowAllCache`로 dashboard는 전 후보 표시
-  (cached+fresh, flicker 방지·tier+last-seen-age). `observe_once`에 `poll_symbols`/`scheduler`/`now_mono`(None=전체
-  =하위호환), held∪폴만 스냅샷, fetch 실패→record(fetch_ok=False) backoff. `_dry_run_entry`가 compute_proximity+
-  classify_tier 계산→record + EntryEvalRow.proximity/tier. main()=with_depth=False(1콜/스냅샷)+ObserveScheduler
-  (env `OBSERVE_CALLS_PER_TICK` 기본 8)+sink는 dashboard=merged·observation_history=fresh ONLY(stale 중복집계 차단).
-  `--interval`=base tick(기본 2s) 재해석·plist staging 갱신(`--interval 2 --max-runtime-sec 23400`, ⚠️소유자
-  bootout→bootstrap 재설치 필요). **검수=Codex /codex-safety(CRITICAL 0·order-path 구조적 부재 확인) + deep-review
-  19-agent**: 둘 다 실결함 적발·수정 — MAJOR(held가 candidate 예산 잠식→`held=()`로 분리)·MINOR(merged가 fresh None
-  스냅샷으로 cached good 덮어씀→non-None만 overlay)·candidate_symbols 매 패스 재계산(dropped 후보 linger 차단)·
-  from_dict tier d.get 가드. **2937 passed**·ruff clean.
-- [x] **AC-5** 대시보드 ✅ **완료(`index.html`)**: stWatch에 tier(🔴집중/🟡접근/🟢대기) + 갱신전(last-seen age,
-  >120s=neg) 컬럼 + `WatchlistView.tier`(optional, to_dict/from_dict 라운드트립) + build_observe_dashboard_state
-  `age_by_symbol`→data_age_sec. 라이브 preview 검증(temp state): hot/warm/cold 배지·age 버킷(방금/N초전/N분전) 정확
-  렌더·API가 tier/age 서빙. (ObservationRecord에 tier 영속·관찰이력 tier별 집계는 미착수=불필요 — watchlist 패널이
-  tier 소비, observation_history는 tier 없이 무손상).
-- [x] **AC-6 observe 후보 라이브 reload + 만료 필터 ✅ 완료(`observe_loop.py`)**: deep-review 적발 frozen-snapshot
-  MAJOR 해소. `run_observe_loop`에 `candidate_reloader`(매 패스 `reloader.current()`로 라이브 갱신=intraday 재스캔
-  반영) + `now_fn`(wall-clock, 매 패스 `is_expired(expires_at, now_fn())`로 만료 후보 drop). active set이 폴/스케줄/
-  cache/dashboard/observation_history 전부를 구동(ObservePassView.candidates로 sink가 active set 투영). main()이
-  `_load_candidates` 1회고정→`CandidateReloader(settings)`. order_loop C1/C1a byte-동형(reloader 무가드=fail-soft
-  current() 의존, clock 분리 wall vs mono). **검수=Codex(CRITICAL 0·order-path 부재) + deep-review 13-agent("구현
-  정확·7 불변식 검증")**: 실결함 0(MINOR/NIT만)·문서 정직화(reloader 계약·`poll`→`current()`·"ALL"→"observed"
-  candidates·now_fn 범위) + 만료 mid-session 전이 테스트·fresh⊆candidates 불변식 테스트 추가. **2940 passed**·ruff clean.
-  **acknowledged(무수정)**: build_observe_dashboard_state:571 fail-open gate fallback=pre-existing·display-only(주문0)·
-  correct-by-construction(entry_evals⊆gate_decisions). now_fn은 expiry 필터만 지배(sink는 자체 utc_now=프로덕션 일치).
-- [ ] **AC-7(deep-review Point 3·최고 잔여위험·별도 슬라이스)** 빈-reload health 신호. **위험**: `CandidateReloader.current()`가
-  read-error/부팅이 첫 스캔과 레이스/malformed 파일에 fail-soft `[]` 반환 → observe가 6.5h **0건 누적**(RG-M1 데이터
-  하루 손실)인데 대시보드 노트는 "장중인데 관찰 후보 0건…observe는 정상 가동 중"으로 **정상처럼 오표시**(빈-스캔 vs
-  reload-결함 구분 불가, 유일 신호=launchd 로그 log.warning). **수정 청사진**: reloader가 "직전 load 실패" 플래그 노출
-  (현재 []는 빈-스캔/실패 양쪽) → 연속 빈-reload-실패 N회 시 `_empty_watchlist_note`가 "고장 의심" 분기(W3 인수인계
-  "N스캔후 store 빈채로면 health 신호" 동형). 설계질문(N 임계·노트 문구) 포함이라 별도 슬라이스. order_loop도 동형 적용 검토.
+- [ ] **P2-1 [하·즉효]** order_loop 후보 스냅샷 depth 정책 — 후보는 depth 없이 1콜(진입평가에 bid/ask 필수 여부 점검 후), managed/held/open_buys만 depth 유지. 틱당 121→~61콜. `kis_feed.py`가 depth 실패 시 이미 bid/ask honest-None이라 스키마 무영향. ⚠️ order-path → `/codex-safety`.
+- [ ] **P2-2 [중·본질]** order_loop 후보 폴 예산 — `ObserveScheduler`(순수 모듈) 동형 주입: **managed/held/open_buys는 무조건 폴**(합성스톱·RG-M2 불변), 후보만 calls_per_tick 예산+tier cadence. 진입 기회 vs 한도 트레이드오프 설계질문 포함 → deep-review + `/codex-safety` 비타협.
+- [ ] **P2-3 [하]** 공유 토큰 디스크캐시 — `auth.py:100-119`에 fingerprint-바인딩 캐시가 **이미 구현**돼 있는데 생산 호출부 양쪽 다 cache_path 미주입(`live_boot.py:121`·`kis_quote_feed.py:61`) → `shared/state/kis_token.<env>.json`(0600, atomic) 주입으로 3프로세스 1발급 공유. 발급 경합(EGW00133) 제거.
+- [ ] **P2-4 [중]** transport 토큰버킷 — `common/kis/transport.py`에 콜/초 한도(env `KIS_CALLS_PER_SEC`, paper 기본 ~4, 프로세스별 분할치) + EGW00201 수신 시 backoff 0.5s→수 초 강화·전역 쿨다운(현재 재시도가 한도 초과 상태에서 콜 +2배 증폭, `transport.py:134,165`). 단일 모듈 수정으로 3프로세스 전부 커버.
+- [ ] **P2-5 [하]** 스캔 burst 평탄화 — intraday fetch per-symbol 소 sleep(0.2~0.3s) 또는 시간대별 INTRADAY_FETCH_TOP_N 차등(14:45=페이지 최다) + **R1 status 콜 (symbol,거래일) 캐시**(scout 통과분 ~40콜/스캔 × 4회 재조회 제거, credit_provider 캐시 동형).
+- [ ] **P2-6 [정책]** observe↔order_loop 동시가동 — 두 루프가 같은 후보를 각자 폴(중복 fetch). 단기: 동시 가동 시 `OBSERVE_CALLS_PER_TICK` 하향(env만). 장기: order_loop 단일 폴러로 통합(observe의 dashboard 빌더 재사용) — 설계 검토 후 대표님 결정.
+- [ ] **P2-7 [관측]** 콜 카운터 — 프로세스별 분당 KIS 콜 수를 OrderTickReport/ObserveReport에 노출 + 대시보드 표시(한도 대비 사용률). 최적화 효과 측정의 분모.
+- 검증: pytest + 장중 1세션 launchd 로그에서 EGW00201 발생 0 확인 + 틱 소요시간 비교(전/후).
 
-## 🌐 Regime 안정수익(상승·하락·횡보) 보강 로드맵 (2026-06-11 조사·Codex 2-관점 토론 수렴)
+### P3 — 하드코딩 청산·env 배선 (게이트 없음, 원칙 D)
 
-> **배경**: 라이브 음성경로 검증서 `kospi_trend_ok`가 universal hard gate(conditions.py `price>ma20 ∧ ret>1%`)라
-> 하락장 long 전략을 **측정조차 못 함** 적발. Codex 전략조사(regime=exposure router)↔measure-first 적대비평 토론
-> → **수렴: 측정 먼저, 행동변경은 측정 통과 후**. ⛔ 측정 전 행동변경 금지(과적합 표면 경고 = 4 regime×8 type×9
-> playbook whitelist만 68+ 자유도). regime별 multiplier·whitelist·인버스ETF는 DSR/PBO/≥2 disjoint cohort 통과
-> 게이트 뒤. 대표님 우려("3 regime 안정수익")의 **전제 = regime별 edge 측정**(지금은 Track2가 regime 미분리).
-> **스캔 진단(2026-06-11)**: top_n=10 하드코딩(candidate_writer.py)·랭킹=scout_score(RVOL+레벨)만·우량주/단타/스윙은
-> 태그만 랭킹 무영향(family 비움, Stage-1 정직). = "측정 전이라 우선순위 미부여"가 의도된 현 상태.
+> 근거(2026-06-12 하드코딩 28건 전수감사): env 실배선 6개뿐(MAX_POSITIONS·MAX_GROSS_EXPOSURE_PCT·SCAN_TOP_N·INTRADAY_FETCH_TOP_N·RS_RATING_TOP_N·OBSERVE_CALLS_PER_TICK·REGIME_SOFT_PAPER). **docstring이 env 노출을 주장하나 미구현인 dataclass 6종** = 문서-코드 거짓말(원칙 A급).
+> ⚠️ **env 배선 ≠ 값 변경.** 기본값은 전부 유지 — 값 튜닝은 측정/대표님 결정(원칙 G). 이 페이즈는 "조정 가능하게 만들기+문서 정직화"만.
 
-### 즉시 (measurement-safe, 주문경로 무관 — 두 Codex 공통 허용)
-- [ ] **RG-M1** Track2 **regime별 stratify** — reject_tracker/tag_verdict가 신호 forward edge를 상승/하락/횡보 regime별
-  분리 집계. market-wide regime은 **file/report-level cohort metadata**(per-candidate engine_votes 금지 = 기존 가드
-  scan_orchestrator.py:430·signal_enrichment.py 준수). 재사용=market_breadth·kospi_regime·tag_verdict. → "현 신호가
-  regime별로 정말 다른 edge인가" 측정 = 3-regime 전략·우량주 우선순위 부여의 전제.
-- [x] **RG-M2** Portfolio **gross exposure hard cap** ✅ **단계 A+B 완료(2026-06-11, Codex /codex-safety 4R + deep-review
-  34-agent 병렬, 둘 다 GO 수렴)**. `MAX_GROSS_EXPOSURE_PCT`(env, 기본 100%=무레버리지) → `RiskEngine._chk_gross_exposure`
-  (체인 max_positions 옆) → (committed_gross+proposed)/equity>cap → `GROSS_EXPOSURE_EXCEEDED` HARD BLOCK. 단계 A=
-  `OrderTickReport.gross_exposure_krw/pct/priced_fully` 관측. risk_sizer 종목당 20%만이 못 막는 5×20%=100% 누적
-  과노출을 RiskEngine 레벨서 집행. measure-first(regime multiplier 없음).
-  - **★검증이 적발·수정한 실결함(매우 가치)**: ①**CRITICAL** `_compute_gross_exposure`가 managed만 합산 → naked/boot-blocked
-    **보유분(balance 실재)** 0원 계산 → 타종목 진입 시 cap 우회 → **holdings−external(bot-owned held) 기반**으로 재설계
-    (managed보다 권위 소스, naked 자동 포함). ②**MAJOR** held fallback이 broker `current_price`(prpr) 건너뛰고 avg로 →
-    appreciated 보유분 과소 → fallback 체인 snapshot→last_price→current_price→avg. ③**MAJOR** resting-LIMIT가 스캔서
-    빠지면 snapshot 無→stop floor 과소계산 → `OpenBuyIntent.commit_price`(limit/entry) durable 추가=결정론적 notional +
-    snapshot watch list에 open_buys 포함(legacy 커버). ④**MAJOR fail-OPEN** `MAX_GROSS_EXPOSURE_PCT=nan/inf`면 `>nan`=항상
-    False→cap 침묵 무력화 → `RiskParams.__post_init__` finite>0 검증(boot fail-closed) + 비유한 equity 가드(gross+liquidation).
-    심볼별 MAX dedup(부분체결 held+working BUY 동시생존 중복 금지). 신규 19 테스트(단위+order_tick 통합+same-tick growth).
-  - **잔여(정직 표기)·점화 preflight 조건**: ⓐ stale 양수 equity 분모(live_equity=None+fallback)=**선재 systemic**(sizer/
-    daily-loss/drawdown 동일·C8 CRITICAL alert) → 점화 preflight=live equity 소싱 확인·`--account-equity 0`. ⓑ legacy
-    open-buy intent(commit_price=None, 이번 배포 前 durable state)+snapshot 실패=stop floor 잔존(watch-list로 대부분 닫힘)
-    → preflight=open_buys 전부 commit_price 보유(또는 in-flight 없는 cold boot). ⓒ **paper orchestrator gross 배선
-    ✅ 완료(2026-06-11, Codex /codex-safety 3R GO)**: `TradingLoop._portfolio_state`가 `_gross_exposure_krw()`(managed
-    `_positions` + go-flat 실패 `_unmanaged_inventory` naked 재고, `_gross_price` market-value fallback) 주입 → 섀도우도
-    라이브와 동일 cap 집행. Codex가 적발한 fail-open(go-flat 실패 naked 재고 누락→cap 우회, faulted fill_price=nan→
-    `NaN>cap` 침묵 무력화) 수정=`snapshot.price`(finite>0 보장) cost+qty≥1 가드. 신규 4테스트, 2883 passed. 데이터=
-    paper 양성경로(상승장) 실제 분포 누적 후 대표님 cap 숫자 확정.
+- [ ] **P3-1 [high]** docstring-거짓 dataclass 6종 env 배선: `ManageParams`(models.py:57-66, tp1_r/fraction/tp2/trail) · `SizingParams`(risk_sizer.py:104-113, risk_per_trade 1%/max_position 20%) · `DeciderParams`(entry_decider.py:62, small_size_fraction) · `StaleProtectionParams`(order_loop.py:186-205, ticks 3/proximity 0.5R/data_stale 12) · `ActivationParams`(conditions.py:67-129, 8게이트 임계) · `RiskParams` 잔여(risk_engine.py:34-72, daily_loss 2%/drawdown 8%/spread/rr/buffer/soft 가중). `__post_init__` 범위검증 필수(음수 fraction→무한 HOLD, 구 아이디어큐 항목). ⚠️ **alert 미러 desync**: `order_loop.py:171/176`이 RiskParams 기본값을 별도 상수로 미러 — 배선 시 단일소스로 수렴.
+- [ ] **P3-2 [high]** `kospi_trend_min_20d_return_pct`(conditions.py:97, 1.0%) env 배선 — 하락장 전면 sit-out 경계를 결정하는 단일 임계값(음성경로 0진입의 직접 파라미터)인데 조정 불가 상태. P5-1 히스테리시스의 선행 정지작업.
+- [ ] **P3-3 [high]** scout 게이트 env 배선 — `_RVOL_MIN` 1.5/`_SCOUT_SCORE_MIN` 40(cheap_scout_runner.py:11-12). verdict 측정이 **over-filter 의심으로 지목한 게이트**(scout_score soft 49.2%=base 1.6배)인데 호출부(scan_orchestrator.py:258) 인자 미전달=상수 고정.
+- [ ] **P3-4 [med]** universe 하한 4종 env(krx_universe.py:23-26: 시총 1000억/거래대금 50억/가격 500~50만) + 측정 스캔 300억 별도 하드코딩(scan_runner.py:526) 단일소스 수렴. ⚠️ KR_MAX_PRICE 50만은 우량 고가주 배제 가능 — 값 변경은 대표님 결정.
+- [ ] **P3-5 [low]** env example 문서화 — 배선 완료 키 포함 전수(`trader.paper.env.example`은 현재 MAX_POSITIONS 1건만 문서화). 신규 키 전부 추가.
+- 검증: pytest(파라미터 주입 라운드트립 테스트) + ruff + "기본값 불변" diff 확인(behavior 회귀 0). order-path 접촉분 `/codex-safety`.
 
-### 측정 라벨만 (행동 무영향)
-- [ ] **RG-M3** 시장 regime **state 라벨** — KospiRegime(현 price/ma20/20d 숫자)을 BULL/SIDEWAYS/BEAR 3-state 라벨로
-  (trend+breadth). PANIC은 VKOSPI 소스 부재(§스캔 VKOSPI)로 보류. report metadata만, 진입 게이트 미연결.
+### P4 — 라이브 점화 + 주문 회수 L3 (= STAGE 1, 구 §게이트 0) [게이트: 상승장 attended + 장중 probe]
 
-### 측정 통과 후 게이트 (⛔ 지금 켜기 금지 — improvement_loop DSR/PBO/≥2 disjoint cohort 통과 필수)
-- [ ] **RG-G1** `kospi_trend_ok` opt-out/exposure-router — RG-M1 regime별 edge 통과 cohort 한정. quality_swing_design.md
-  종목추세게이트 대체 연결. no-op subtractive opt-out scaffold부터·attended 점화. (두 Codex 토론: "scaffold도 측정 전이면 금지" → 측정 게이트 뒤로 확정)
-- [ ] **RG-G2** **QUALITY_DEFENSIVE** archetype — VALUE_PULLBACK_COHORT(quality_reversal_cohort.py) 측정 통과 후 진입
-  토큰화(현 soft tag→archetype). low-vol/배당/quality 방어 슬롯. (Codex: "BLUECHIP"보다 변동성·재무안정·유동성 본질)
-- [ ] **RG-G3** mean-reversion **regime 제한** — STOCK_TREND_*×archetype forward edge 측정 후 range 전용 게이팅(현
-  oversold=MA200 위 dip만, tail_reversion=tag-only).
-- [ ] **RG-G4** sector/factor **집중 cap** — 측정 report 먼저 → 고정 hard concentration cap(alpha cap 아님). PortfolioState에
-  sector/factor group 필드 신규. sector_rs·factor_momentum 재사용. (현재 MAX_POSITIONS 개수 cap만)
-- [ ] **RG-G5** **volatility targeting** live sizing — closed-trade 누적 후 동적 atr_mult/risk fraction(현 ATR fixed-R, DEFER).
-  Kelly는 full 금지·0.25 cap 또는 drawdown-scaled(Codex). 아래 아이디어큐 Kelly·vol 항목 통합.
+> 선행 권고: **P1-1(CRITICAL 푸시)·P2-1(콜 절감) 완료 후 점화** — 알림 없는 점화는 첫 사고를 늦게 알고, 121콜/틱은 점화 중 rate-limit 사고 위험.
 
-### 별도 측정 트랙 (완전 신규·KR 현실 검증 필수)
-- [ ] **RG-X1** 인버스 ETF 전략 — KODEX 인버스 등 long 매수로 하락장 노출(공매도 불가 KR 우회). ⚠️daily-reset·콘탱고·
-  괴리·비용 = **별도 ETF universe+측정 트랙으로 분리**(현 schema 토큰 없음, candidate_schema 미등재). +EV 실증 전 진입
-  금지 — 두 Codex 모두 "새 손실 경로 가능" 경고. 완전 신규.
+- [ ] **B-1-1** inquire-daily paper 응답 필드 라이브 잔여 probe (원칙 A)
+- [ ] **B-1-3** 통제 셰이크아웃 **양성경로** — 상승장 attended·소액·`--enable-live-indicators`·`--max-ticks`로 **주문→체결→C3 합성스톱→build 실증**. runbook=`docs/shakeout_runbook.md`. (음성경로 PASS 2026-06-09)
+- [x] **B-1-4** launchd plist(order_loop) — ✅ **설치·평일 09:00 자동가동 확인(2026-06-12 plutil 실측**, --interval 5·--enable-live-indicators·--max-runtime-sec 23400·RunAtLoad false). ⚠️ one-shot confirmation/timebox 가드 검토 잔여(무인 BUY 방지 — 현재 paper+ENABLE_TRADING 게이트 의존).
+- [ ] **L3 probe 2종**(장중): ①KIS 지정가 세션수명(마감 자동소멸 vs carryover) ②paper 미체결주문 가시성 → 실측 후:
+- [ ] **L3 본구현**: `_reap_stale_limits` reaper(논제 무효화·timeout 시 resting LIMIT cancel)·CRITICAL-2 부분체결 cancel 레이스·CRITICAL-3 reconcile confirm_cancel·reap cooldown. **kill-switch 완전성의 잔여 구멍**(현재 kill 후에도 resting LIMIT 체결 가능, `order_loop.py:2511-2533` 경보만) + **P6 분할진입의 선결**.
+- [ ] **점화 preflight**(RG-M2 잔여): ⓐlive equity 소싱 확인·`--account-equity 0` ⓑopen_buys 전부 commit_price 보유(또는 cold boot) ⓒequity-stale 시 신규 진입 자동 PAUSE 검토(현재 alert만).
+- [~] **B-1-5** sidecar 영속 = prod 단계 연기(P9). **B-1-6 잔여**: ①stale 거래일 캘린더 근본수정 ②rvol_confirm activation 정책 재검토.
+- [ ] **B-3-2** 라이브 루프 → dashboard_state 실데이터 검증(점화 후) / **B-3-3** monitor cycle 문서화.
+- 검증: `/codex-safety` + `/codex-redteam` 필수(라이브 점화 전), attended + kill-switch 대기.
+
+### P5 — 레짐 3-state + 하락장 우량주 트랙 (대표님 비전 핵심: "하락장=기회")
+
+> 대표님 지침(2026-06-12): 좋은 주식 선별 → 하락장에 지지선 근처 매수 시나리오 → 며칠~몇 주 스윙. 전날 하락이 다음날 하락을 보장하지 않는다 → 이진 게이트(현 price>MA20 ∧ 20d>1%)를 3-state+히스테리시스로.
+> **현황(2026-06-12 실측)**: 부품 대부분 존재 — S1 추세 3-state(`trend_state.py`)·S3 지지 confluence(`level_confluence.py`)·S4 반전확정(`reversal_confirmation.py`)·S7a VALUE_PULLBACK cohort(`quality_reversal_cohort.py`)·W-시리즈 thesis·L1/L2 resting-LIMIT 전부 구현(trade-inert). **활성화만 측정 게이트.** 단 ⚠️ regime 게이트가 **2겹**: 정책 baseline(activation_policy, 동시 세션이 working tree에서 1겹 해소 진행 중 — 충돌 주의) + **specialist `_regime_engine`이 전 후보에 kospi_trend_ok vote 강제 스탬프**(engine_router.py:24 _ALWAYS_RUN → specialist_runner.py:91-108 → ranker merge에 제거 개념 없음, candidate_ranker.py:141-150) — 1겹만 풀면 효과 없음.
+
+- [ ] **P5-1** RG-M3 → **KOSPI 3-state(BULL/SIDEWAYS/BEAR) + 히스테리시스** — 현재 무상태 이진 비교(conditions.py:225-233, 히스테리시스 grep 0건. 완충은 "완료봉=하루 1회 변동"뿐, 경계 ±0.1%대 일별 플리커 무방비). 변경 좌표(워크플로우 박제): kospi_regime.py(state 분류+dwell, 종목용 trend_state.py 패턴 재사용)·conditions.py(state별 임계)·candidate_schema.py:57-58(신규 조건 토큰 화이트리스트)·signals_assembler.py:86-102·kospi_regime_feed.py·specialist_runner.py:91-108·activation_policy.py(archetype→허용 state)·observe_loop.py:300(REGIME_SOFT 상수 동기). 라벨/측정 먼저, 행동변경은 RG-G 게이트(아래).
+- [ ] **P5-2** regime vote 2겹 해소 — `_regime_engine`의 activation_conditions 부착을 archetype-aware로(전 후보 일괄 스탬프 폐지: vote-only 전환[pocket_pivot `3948723` 동형, 측정 태그는 유지] 또는 ranker merge에 opt-out 메커니즘 신설 — 현 ActivationPolicy는 additive만). ⚠️ working tree 미커밋 activation_policy diff(동시 세션)와 정합 필수 — 착수 전 git status 확인.
+- [ ] **P5-3** VALUE_PULLBACK **S7b 진입 토큰화** — S1(추세)×S3(지지영역)×S4(반전확정)×S7a(우량 cohort) 교차의 forward edge 측정 통과 시 BEAR에서도 후보 생존+진입 허용. 리스크 불변식: 지지선 직하 타이트SL·보수 사이징·물타기 금지(분할진입은 P6 EntryPlan으로만). 며칠~몇주 보유는 ManageParams 스윙 프로파일(P3-1 env 배선 활용)+time-stop 검토.
+- [ ] **P5-4** RG-M1 consumer — tag_verdict regime stratify(provenance.market_regime만 읽기, verdict 시점 재계산 금지=시점 혼입 차단). 데이터 누적 후.
+- [ ] **P5-5** 대형주 단타 측정축 — classifier는 **이미 시총 무관**(candidate_type_classifier.py:16-49, RVOL≥2.0→INTRADAY_MOMENTUM — 대형주 단타 구조적 차단 없음 실측). 남은 것 = 대형주×INTRADAY 조합 forward edge 측정 cohort 축만 추가(file-level metadata, RG-M1 동형).
+- [ ] **P5-6** 하락장 **보유** 대응(보수-방향 한정) — BEAR 전환 시 트레일 타이트닝(trail_r 축소)·신규진입 PAUSE 등 "안전 방향만" 검토. 진입 게이트는 막으면서 보유 노출은 무대응인 현 비대칭 해소. 측정 전이라도 보수-방향 단방향은 대표님 결정으로 가능.
+- 측정 통과 후 게이트(⛔ 지금 켜기 금지, improvement_loop DSR/PBO/≥2 cohort 필수): **RG-G1** kospi 게이트 opt-out/exposure-router · **RG-G2** QUALITY_DEFENSIVE archetype · **RG-G3** mean-reversion regime 제한 · **RG-G4** sector/factor 집중 cap(현 MAX_POSITIONS 개수 cap만 — 같은 섹터 5종목 가능, KR 테마 동조성 위험) · **RG-G5** volatility targeting live sizing(Kelly full 금지·0.25 cap).
+- 검증: scanner-side=deep-review 자급, activation/order-path 접촉=`/codex-safety`. family 비움·trade-inert 불변식 테스트.
+
+### P6 — 계획 분할진입 EntryPlan (1·2·3차) [선결: **P4의 L3**]
+
+> 대표님 비전: 최초 진입 전부터 계획된 1·2·3차 분할(지지선 사다리). 감정적 물타기 금지.
+> 현황: **코드 0건**(grep EntryPlan/tranche 0)·설계 카탈로그만(docs/watchlist_scalein_design_catalog.md, 안전충돌 25건 분석). 루트 블로커=Position 단일트랜치 immutable(models.py:101-108)+DUPLICATE_POSITION(risk_engine.py:168-173)+EntryAction enum. **L3가 선결인 이유**: 1차 체결 후 계획 무효화 시 미체결 2·3차 resting LIMIT을 전량 cancel해야 함 — 회수 능력 없이 켜면 죽은 계획의 LIMIT이 시장에 잔존(최악 조합).
+
+- [ ] **P6-1** `TranchePlan` 모델 — 진입 결정 시점에 1·2·3차(가격·수량·트리거) **전체를 사전 확정**. 총 리스크=전 트랜치 합산 1R로 사이징(1차만 보고 사이징 후 추가 금지). plan_id 영속(durable store).
+- [ ] **P6-2** anti-martingale 구조 강제 — 하위 트랜치 단가<평단이면 수량 비증가(1:1:1 또는 체감). "평단 아래 물량 확대로 리스크 증액" 경로는 enum/검증 차원에서 부재시킴(카탈로그 근원① 10건 해소).
+- [ ] **P6-3** 계획 무효화 규칙 — 합산 스톱 하회 시 미체결 잔여 트랜치 **전량 cancel**(L3 reaper 재사용) + 보유분 정상 청산 경로.
+- [ ] **P6-4** DUPLICATE_POSITION plan_id 예외 — 같은 plan 소속 트랜치만 허용(계획/반응 구분, 카탈로그 근원③ 해소). 부수: **계획된 재진입**(스톱-털림 후 재돌파 plan)도 같은 메커니즘으로 — 현 "당일 재진입 구조적 불가"의 기회비용 해소(2026-06-12 감사 C-2).
+- [ ] **P6-5** `_grow_position`(같은 주문 부분체결)과 트랜치 체결(다른 주문) 책임 분리 — 합성스톱/qty 회계 침범 금지.
+- 게이트: paper에서 측정 먼저(분할 vs 단일 진입 forward 비교) → 대표님 결정 → 라이브. `/codex-safety`+deep-review order-path 비타협. DASH-3(예상 1·2·3차 라인 표시)는 이 페이즈에서 해금.
+
+### P7 — 측정→가중 첫 사이클 (= STAGE 2, "랭킹이 처음으로 알파 기반"이 되는 변곡점)
+
+> **시간 게이트**(노력 아님): launchd 일일 누적(verdict·tag_verdict·observation_history·thesis)이 분모. **P1-5(AC-7)가 데이터 무결성 전제.** 외부 비판 수용(2026-06-12): "돈 버는 태그를 찾아 랭킹에 반영"이 V3의 진짜 시작 — 단 자동 가중 금지, deflation 게이트 통과분만(원칙 G).
+
+- [ ] **P7-1** 첫 promotion 판정 — 누적 데이터로 improvement_loop(수정 DSR·size-aware 비용·≥2 disjoint cohort) 첫 실행 → 통과 신호만 family 가중. ⛔ 신호 추가 동결: 측정 통과 전 새 specialist/indicator/뉴스모델 추가 금지(태그 생산>>검증 소비 상태).
+- [ ] **P7-2** 가중을 **진입 슬롯 경합**에도 반영 — 현재 같은 틱 다수 READY 시 scout_score 순(rank 순회, order_loop.py:2567)이 잔여 슬롯 선점. 측정된 기대값 순으로 교체(2026-06-12 감사: "무엇을 먼저 사는가"의 현 답=RVOL+레벨뿐).
+- [ ] **P7-3** 섹터 RS **로테이션**(자금이동 선행) — 현 sector_rs는 당일 스냅샷 rank만. RS 시계열 영속→일자간 delta/전환점 신호(LEADING 진입/이탈) 추가, soft 태그→측정→가중(대표님 "섹터 자금 이동 파악해 미리 움직이기"의 측정-우선 구현).
+- [ ] **P7-4** M1 라이브 runner(thesis cohort forward)·cohort DSR/purged-PBO·F2 held-out — 데이터 누적 후 배선(기존 인수인계 항목).
+- [ ] **P7-5** C1b/C1c 양방향 제어(안전 방향만: 진입 veto·일시정지·스톱 강화 / 강제매매·SL완화 구조 차단) + A-2-8 family calibration.
+- 검증: `/codex-quant` 필수(look-ahead·deflation·표본하한) + 측정 리포트 박제.
+
+### P8 — 표면·전략 확장 (항목별 독립, 게이트 상이)
+
+- [ ] **P8-1 LLM 브리핑(A-3)** — `CandidateBrief` 계약(common/contracts)+brief_writer+7섹션(판단/근거/진입조건/무효화/리스크/데이터품질/다음관찰)+채널 포맷터(Discord/Telegram/dashboard). **LLM(ollama) 역할=설명 생성만**(주문권 없음, 아키텍처 불변) — 대표님 "선정 이유 간단 설명". 현재 ollama 배선 grep 0건. A-3-1~5 흡수.
+- [ ] **P8-2 테마/이벤트 발굴** — **absent 확인**(2026-06-12): 종목별 news_velocity만 있고 테마 횡단 연결 0. 이벤트→테마→수혜종목 매핑(뉴스 키워드 클러스터링+테마-종목 사전 또는 LLM 분류+cross-symbol 동시 surge 탐지). 대표님 "전쟁→석유/건설" 비전. soft 태그→측정 트랙(원칙 G).
+- [ ] **P8-3 인버스 ETF(RG-X1)** — KODEX 인버스 등 long 매수로 하락장 노출. ⚠️ daily-reset·콘탱고·괴리·비용 = **별도 ETF universe+측정 트랙**(candidate_schema 토큰 미등재). +EV 실증 전 진입 금지.
+- [ ] **P8-4 Discord 운영 커맨드(A-4)** — A-4-1 `/journal`·`/watchlist`(thesis read-only) [MED] · A-4-2 `/perf`·`/pnl`·`/health` [MED] · A-4-3 `/chart` PNG [MED] · A-4-4 `/news`·`/disclosure` [LOW] · A-4-5 예약 브리핑(P8-1 선행) · A-4-6 `/mtf`·`/compare` 대기. trade-control 커맨드는 프로세스 경계상 제외.
+- [ ] **P8-5 스캔 잔여** — SCAN-2 NXT slice B(ⓐafter-hours 신호 ⓑ파일명 profile-키 ⓒNXT_AFTER runnable ⓓNXT_PRE probe ⓔ/scan 라우팅) · DART 펀더멘털 어댑터(from-scratch) · BOK 매크로(post-shakeout) · VKOSPI 소스(4소스 전멸=확보 후, PANIC state 전제) · A-2-5 ORB/VWAP specialist(분봉) · A-2-6 confluence meta.
+- [ ] **P8-6 DASH-3** 예상 손절/익절 dry-run(sl/tp1/rr) — ATR 사이징 선행(observe에 KisIndicatorFeed+dry-run sizer). 1·2·3차 라인은 P6 후.
+
+### P9 — 실계좌 연결 조회 only (구 Phase 6, = STAGE 3) [게이트: P4 + 2주 안정]
+
+**목표:** 실계좌 잔고·포지션 조회. ENABLE_TRADING=false 유지. 소액 실거래는 완전 검증 후 검토(D-2).
+- [ ] Prod boot guard 강화: prod+false→조회만 / prod+true+CONFIRM 없음→부팅 실패 / prod env에서 v3_discord import 차단
+- [ ] `quotation_client.py` 잔고·포지션·주문 조회(read-only) + Dashboard 연동 + Telegram 계좌 요약
+- [ ] sidecar 영속(B-1-5)·working-order inquiry(paper 구조적 맹점 해소)·리스크 거버너 order-path 배선(AB-0003)
+- [ ] tests/unit/test_prod_boot_guard.py + 실계좌 조회 smoke(CI 제외)
+- 서브에이전트: Security Threat Model + Risk/Safety Reviewer 필수. ⚠️ prod env 절대 커밋 금지 · 소액 실거래는 2주 안정 운영 후 · D-2 대표님 결정.
 
 ---
 
-## 트랙 A 잔여 — v3_discord (스캔/분석/브리핑)
+## 공통 / 대표님 결정 필요
 
-> ✅ 완료분(archive §트랙 A): A-1 데이터 배선 전체·A-0 specialist 결선·A-2-2~4 일봉 디텍터(VCP/Oversold/Gapdown)·A-3-0 봇 상주·A-3-6 /scan 재스캔 일부.
-
-- [ ] **A-2-5** L4 SPECIALIST: ORB / VWAP Reclaim (intraday — 분봉 provider 의존)
-- [ ] **A-2-6** L5 Confluence 메타(specialist cross-validation → family_score_aggregator)
-- [~] **A-2-7** DART/BOK soft context 어댑터(Naver 뉴스 velocity ✅ 라이브 완료. **잔여**: DART 재무·BOK 매크로 2종)
-- [ ] **A-2-8** family score 가중 **calibration**(reject_tracker forward verdict 누적 후, 매직넘버 금지·원칙 G)
-- ⚠️ 각 specialist fixture 50건+(정상/경계/이상)가 코드보다 비쌈 — 작업량에 fixture 포함
-- [ ] **A-3 브리핑 시스템** (현재 embed formatter만. 7섹션·`CandidateBrief` 없음):
-  - [ ] A-3-1 `common/contracts/candidate_brief.py` 신설(seam=common이어야 양쪽 import, to_dict/from_dict)
-  - [ ] A-3-2 brief_writer(`shared/candidates/briefs/*.json` atomic, candidate_writer 통합/분리 결정)
-  - [ ] A-3-3 7섹션 고정 양식(판단/선정근거/진입조건/무효화조건/주요리스크/데이터품질/다음관찰)
-  - [ ] A-3-4 채널별 포맷터(Discord embed / Telegram / dashboard 동일 brief)
-  - [ ] A-3-5 `/scan` 커맨드 brief 소비 확장(현재 읽기만)
-- [ ] **A-4 Discord 명령어 이관** (V2 ~75 cog → V3 `/scan` 1개뿐. 02 감사 §4 MISSING·aibrain `AB-0005`(T7 운영표면) PHASES 분해. 프로세스 경계: 분석/가시성=v3_discord OK / trade-control[xbuy·xsell·autoexec·kill·buy·pos·tpanel·monitor]=v3_trader gated **제외**. 전부 read-only UX·측정후가중 무관):
-  - [ ] A-4-1 워치리스트/funnel 조회(`/journal`·`/watchlist`) — thesis_store/tracker funnel(watching→ready→retired·days_tracked·score_history) read-only 노출. 쓰기(add/remove)는 thesis scanner-private라 제외. 데이터 이미 존재(`thesis_store.py`)=이식 최용이 [MED]
-  - [ ] A-4-2 성과/손익/리스크 가시성(`/perf`·`/pnl`·`/health`·`/risk`) — `shared/state/dashboard.json`+`shared/logs/*.jsonl` tail, `dashboard/state_reader.py` 재사용. ⚠️STAGE1 paper 점화 후라야 데이터 채워짐(점화 전 빈 상태 정직표시) [MED]
-  - [ ] A-4-3 종목 차트 이미지(`/chart`) — KIS read-only 시세·`daily_bar` OHLCV+MA(20/50/200)+RSI PNG. mplfinance 차팅 레이어만 신규(데이터는 있음) [MED]
-  - [ ] A-4-4 종목 뉴스/공시(`/news`·`/disclosure`) — `naver_news.py`·`dart_client.py` per-ticker wrapper(KR 한정, US 애그리게이터·FinBERT 부재) [LOW]
-  - [ ] A-4-5 예약 브리핑 채널 분배(V2 `BRIEFING_SCHEDULE` 17타이머·`_route_channel` 대체) — 08:00 kr_preopen·15:30 kr_close·16:00 daily_pnl 시각별 채널 push. **A-3 양식 완료 선행**. launchd/봇타이머 [MED]
-  - [ ] A-4-6 MTF/비교/딥분석(`/mtf`·`/compare`·`/d`) — ⚠️통합 분석엔진 부재+단일100점 anti-pattern·측정후가중 충돌 회피 설계 선행 = **대기** [LOW]
-
----
-
-## 트랙 B 잔여 — v3_trader (매매/텔레그램/운영)
-
-> B-1 매매 점화 = §게이트 0. ✅ B-3-1 crypto 대시보드 커밋(`caa4beb`) → archive.
-
-- [ ] **B-2 텔레그램 알림** (현재 인테이크 `notify_load_report` 1곳뿐, 라이브 루프 이벤트 알림 전무):
-  - [ ] B-2-1 알림 발화 정책 확정((a)상태변화시만 (b)hourly digest (c)ARMED 임박 — calm=조용=정상). **발화 대상 후보: 후보 갱신·진입·체결·청산 + 포지션 상태 변동(스톱 raise·breakeven 이동·scale-out·EXTEND/PROMOTE)**(대표님 2026-06-11)
-  - [ ] B-2-2 체결/청산/진입 알림(order_loop fill/exit 이벤트 → 텔레그램, 토큰 로깅 금지 유지)
-  - [ ] B-2-3 CRITICAL 경보 라우팅(naked·daily-loss·DATA_STALE·kill-switch flip 즉시)
-  - [ ] B-2-4 "마지막 체크 시각" 헬스 표시(봇 생존 확인)
-  - [ ] B-2-5 브리핑 채널 연동(A-3 brief를 텔레그램으로)
-- [ ] **B-3-2** 라이브 루프 → dashboard_state 실데이터 검증(게이트 0 후)
-- [ ] **B-3-3** monitor cycle 명시·문서화(observe 5s / scan 30s 기존 유지)
-
----
-
-## 공통 / 대표님 결정 필요 (검토 보고서 §5)
-
-- [ ] CandidateBrief seam 위치 → `common/contracts/` 확정 권고(A-3-1)
+- [ ] CandidateBrief seam 위치 → `common/contracts/` 확정 권고(P8-1)
 - [ ] EntryReadiness → 신규 enum ❌, 기존 `ActivationState+EntryAction+Archetype` derived view(중복 금지)
-- [ ] replay/백테스트 인프라 → (a)신규 (b)V2 흡수 (c)외부도구 — V3에 replay 모듈 부재 (AB-0001 historical replay feed로 일부 해소, 잔여 검토)
-- [ ] OpenAlice 통합 보고서 합본 여부(별도 Phase / 통합 / 일부 흡수)
-- [ ] CRYPTO IMP-228/229/289 흡수(R-multiple 불변·position_reconstructor·EXTEND_ON_PROOF)
-
----
-
-## Phase 6 — 실계좌 연결 (조회 only) ⏳ (= STAGE 3)
-
-**목표:** 실계좌 잔고·포지션 조회. ENABLE_TRADING=false 유지. 소액 실거래는 이 Phase 완전 검증 후에만 검토.
-
-**완료 기준:**
-- prod env boot guard 검증 통과
-- 실계좌 잔고·보유 포지션 조회 정상
-- ENABLE_TRADING=false → 주문 코드 진입 불가 확인
-- 대표님 결정 전까지 실주문 코드 실행 없음
-
-### 할일
-
-#### Prod Boot Guard 강화
-- [ ] KIS_ENV=prod + ENABLE_TRADING=false → 조회만 허용 확인
-- [ ] KIS_ENV=prod + ENABLE_TRADING=true + CONFIRM 없음 → 부팅 실패 확인
-- [ ] prod env에서 v3_discord import 시도 → 차단 확인
-
-#### 실계좌 조회
-- [ ] `v3_trader/execution/quotation_client.py` — 잔고·포지션·주문 조회 (read-only)
-- [ ] Dashboard에 실계좌 데이터 연동
-- [ ] Telegram에 계좌 요약 알림
-
-#### 테스트
-- [ ] tests/unit/test_prod_boot_guard.py
-- [ ] tests/integration/ — KIS 실계좌 조회 smoke test (CI 제외)
-
-### 서브 에이전트
-- **Security Threat Model** — 실계좌 연결 전 threat model 필수
-- **Risk/Safety Reviewer** — prod boot guard 우회 경로 검토
-
-### 고려사항·주의
-- ⚠️ 소액 실거래 검토는 이 Phase 2주 이상 안정 운영 후에만
-- ⚠️ prod env 파일은 절대 git commit 금지
-- ⚠️ 대표님 결정 필요: 실거래 전환 시점 및 초기 포지션 크기 한도
+- [ ] replay/백테스트 인프라 → (a)신규 (b)V2 흡수 (c)외부도구 (AB-0001 historical replay feed로 일부 해소, 잔여 검토)
+- [ ] OpenAlice 통합 보고서 합본 여부 / CRYPTO IMP-228/229/289 흡수(R-multiple·position_reconstructor·EXTEND_ON_PROOF)
+- [ ] P2-6 observe↔order 통합 여부 / P1-3 알림 발화 정책 / P3-4 universe 가격 상한 50만 조정 여부
 
 ---
 
 ## 아이디어 큐 (미확정 — Phase 미정)
 
-> 구현 확정 전 대기 목록. 대표님과 논의 후 해당 Phase로 이동.
+> 구현 확정 전 대기. 논의 후 해당 P로 이동.
 
-| 아이디어 | 근거 | 후보 Phase |
+| 아이디어 | 근거 | 후보 P |
 |---|---|---|
-| missed_winner 피드백 루프 — activation_rate 자동 조정 | 지나친 hard block이 alpha를 차단할 가능성 | Phase 4+ |
-| 옵션 플로우 데이터 소스 추가 | 대형주 방향성 선행 신호 | Phase 3+ |
-| 외인·기관 쌍끌이 필터 (V2 kr_institutional_flow 참조) | V2에서 win rate 75% 확인된 신호 | Phase 1 specialist |
-| Kelly 동적 fraction (V2 kelly_dynamic 참조) | 연속 손실 시 포지션 축소 자동화. full Kelly 금지·0.25 cap/drawdown-scaled(Codex) | → §Regime RG-G5 통합 |
-| 섹터 로테이션 필터 (V2 kr_sector_rotation 참조) | 약세 섹터 종목 score 페널티 | Phase 1 family_score |
-| OllamaAdvisor 뉴스 해석 — scout 상위 후보만 | Phase 1에서 전체 종목 LLM 금지 확정 | Phase 2~3 |
-| RVOL candidate_type 정규화 계수 실데이터 보정 | rvol_band.py 계수 현재 1.0(identity) — EVENT/GAP vs SWING 구조적 RVOL 격차 보정에 실제 분포 필요. 추정 금지 | Phase 4 (paper 로그 누적 후) |
-| 진짜 per-symbol RVOL 히스토리 (Q1-C) | cross-symbol percentile은 종목별 베이스라인 차이 미반영 | Phase 4 |
-| 동적 atr_mult (실현 adverse-excursion-in-ATR percentile) | RiskSizer tier 배수를 closed-trade 결과 기반으로 동적화. **현재 closed-trade 데이터 0건 → cold-start 영구 fallback = dead code + 0데이터 fitting = 오버피팅.** Risk Reviewer 합의: defer 확정. 온라인화 시 tier당 N≥30 closed trade 미만이면 tier base fallback 게이트 필수 | → §Regime RG-G5 통합 (Phase 4) |
-| 포트폴리오 gross-exposure 캡 | RiskSizer max_position_pct=20%는 종목당 한도일 뿐 — 5개 20% 포지션 = 100% 노출. _chk_liquidation_buffer는 call별 total equity 기준이라 누적 미반영. RiskEngine 레벨 집계 캡 필요 | → §Regime RG-M2 통합 (Phase 3~4) |
-| RiskSizer 파라미터 env 와이어링 | risk_per_trade_pct/max_position_pct가 현재 dataclass 하드코딩 default. docstring은 "expose via env" 명시 — 미구현 | Phase 3 (main.py 배선 시) |
-| PaperBroker 호가단위(tick) 반올림 | 체결가를 KR 호가단위로 스냅. tick 테이블이 가격대별 가변 + 제도 변경 이력 → 현재 추정 금지로 미적용. 권위 있는 현행 호가단위 테이블 확보 후 적용 | Phase 4+ |
-| PaperBroker 적응형 슬리피지 | 고정 bps 대신 스프레드/RVOL 기반 동적 슬리피지. paper 체결 로그 누적 후 실제 분포로 보정 | Phase 4 (paper 로그 누적 후) |
-| PositionManager 시간기반 기회비용 청산(time-stop) | INITIAL_RISK에서 예상 보유기간을 넘겨 TP1 미도달 시 리스크예산·자본이 묶임. 보유시간 초과 시 부분 디리스크/청산으로 자본회전율↑. **보유기간 분포는 paper 로그 없이는 추정 → defer.** 도입 시 candidate_type별(INTRADAY 짧게/SWING 길게) 호라이즌 + 청산은 리스크 라우팅이므로 Risk Reviewer 합의 필수 | Phase 4 (paper 로그 누적 후) |
-| PaperBroker env 비용율 와이어링 | PaperBrokerParams(commission_rate_pct/tax_rate_pct/slippage_bps)가 dataclass default. env(PAPER_*) 배선 미구현 — RiskSizer와 동일 패턴 | Phase 3 (main.py 배선 시) |
-| PositionManager env 와이어링 + ManageParams 범위검증 | ManageParams(tp1_r/tp1_fraction/tp2_r/tp2_fraction/trail_r) dataclass default. env 노출 시 __post_init__ 범위체크 필수(음수 fraction → 무한 HOLD). Risk Reviewer NIT-1 | Phase 3 (main.py 배선 시) |
-| Watcher limit_price 호가단위 반올림 | QUEUE/PULLBACK_LIMIT의 pullback target은 raw 레벨값. KR 호가단위로 반올림 안 하면 KIS가 거부. PaperBroker tick 반올림과 동일 테이블 공유 | Phase 5 (KIS broker 배선 시) |
-| Watcher pullback band(1%)·reclaim cap(1.5%) paper 검증 | WatcherParams.pullback_band_pct=1.0, reclaim_chase_cap_pct=1.5는 V2 직접 근거 없음(chase_cap 3%·buffer 0.5%만 V2). paper 체결 분포로 확정. Quant 검토 defer-to-paper | Phase 4 (paper 로그 누적 후) |
-| Watcher/ActivationParams env-binding | WatcherParams·ActivationParams 모두 dataclass default. reader 없는 env 키 = dead config 회피로 미배선. 라이브 루프 배선 시 일괄 | Phase 5 |
+| missed_winner 피드백 루프 — activation_rate 자동 조정 | 지나친 hard block의 alpha 차단 가능성 | P7+ |
+| 옵션 플로우 데이터 소스 | 대형주 방향성 선행 | P8+ |
+| 외인·기관 쌍끌이 필터 (V2 kr_institutional_flow) | V2 win rate 75% 신호 | P7 측정 트랙 |
+| Kelly 동적 fraction (full 금지·0.25 cap) | 연속 손실 시 축소 | RG-G5 통합 |
+| OllamaAdvisor 뉴스 해석 — scout 상위만 | 전 종목 LLM 금지 확정 | P8-1 |
+| RVOL 정규화 계수 실데이터 보정 / per-symbol RVOL 히스토리 | rvol_band 계수 1.0 identity | P7 (로그 누적 후) |
+| 동적 atr_mult (adverse-excursion percentile) | closed-trade 0건 → defer 확정 | RG-G5 |
+| PaperBroker 호가단위 tick 반올림 / Watcher limit_price 동일 | 권위 테이블 확보 후 | P4~P6 |
+| PaperBroker 적응형 슬리피지 | paper 체결 로그 분포로 보정 | P7 후 |
+| time-stop (TP1 미도달 자본 회전) | 측정 없이도 자본회전율 확정 비용 — P5-3 스윙 프로파일과 동시 검토 | P5/P7 |
+| Watcher pullback band(1%)·reclaim cap(1.5%) paper 검증 | V2 직접 근거 없음 | P7 (체결 분포) |
 
 ---
 
 ## 결정 대기 (D-항목)
 
-> 대표님 결정이 필요한 항목. 결정되면 해당 절 할일로 이동.
-> ✅ 결정 완료분(archive): D-1(대시보드 포트 9101)·D-3(US 시장=STAGE 4 미장 통합 채택)·D-5 세율(증권거래세 0.20% A1 확정)·D-6(MAX_POSITION_SIZE_PCT 단위 정합 완료).
-
-| # | 내용 | 관련 Phase |
+| # | 내용 | 관련 P |
 |---|---|---|
-| D-2 | 실거래 전환 시점 및 초기 포지션 크기 한도 | Phase 6 / STAGE 3 |
-| D-4 | Ollama 모델 확정 (llama3 기본값) | Phase 2~3 |
-| D-5′ | 위탁수수료율(브로커별) 권위값 — 증권거래세는 0.20% 확정, 수수료율만 잔여 | Phase 3~6 |
+| D-2 | 실거래 전환 시점·초기 포지션 한도 | P9 |
+| D-4 | Ollama 모델 확정 (llama3 기본값) | P8-1 |
+| D-5′ | 위탁수수료율(브로커별) 권위값 — 거래세 0.20%는 확정 | P9 |
+| D-7 | RG-M2 gross cap 숫자 확정 | paper 분포 누적 후 |
 
 ---
 
 > 📦 **완료 작업 전체 기록** = [`docs/phases_archive.md`](docs/phases_archive.md)
-> (Phase 0–5 · SCAN-1~9 · 게이트 0/트랙 A·B 완료분 · V2 포팅 매트릭스 · 권장 실행 순서 원본).
+> (Phase 0–5 · SCAN-1~9 · 게이트 0/트랙 A·B 완료분 · DASH-1/2/2b/4/1b · AC-1~6 · RG-M2 · V2 포팅 매트릭스).
+> 2026-06-12 재편에서 P 구조로 흡수된 구 절: §게이트 0→P4 · §대시보드 관찰 가시성(잔여 DASH-3)→P8-6 · §적응형 관찰(잔여 AC-7)→P1-5 · §Regime 로드맵→P5/P7 · §트랙 A→P8 · §트랙 B→P1/P4 · §Phase 6→P9.
