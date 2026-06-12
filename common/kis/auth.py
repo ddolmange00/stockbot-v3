@@ -17,8 +17,11 @@ httpx.Client, so tests drive issuance/expiry deterministically with a mock trans
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
+import os
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,6 +32,13 @@ from common.kis.config import KisConfig
 from common.utils.atomic_json import read_json_or_none, write_json
 from common.utils.time_utils import utc_now
 
+try:  # POSIX advisory lock for the cross-process issuance single-flight (darwin/linux).
+    import fcntl
+
+    _HAS_FLOCK = True
+except ImportError:  # pragma: no cover - non-POSIX fallback: degrade to uncoordinated issuance
+    _HAS_FLOCK = False
+
 # Mute HTTP client loggers — their INFO/DEBUG records embed the request URL and
 # can leak the token-issuance payload. Authenticated modules own this muting.
 for _name in ("httpx", "httpcore"):
@@ -38,6 +48,8 @@ _TOKEN_PATH = "/oauth2/tokenP"
 _DEFAULT_EXPIRES_IN = 86400
 _DEFAULT_MARGIN_SEC = 600
 _DEFAULT_COOLDOWN_SEC = 60
+_DEFAULT_LOCK_TIMEOUT_SEC = 15.0  # issuance POST is ~1s; a waiter only needs to outlast one issuance
+_LOCK_POLL_SEC = 0.2
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +91,8 @@ class KisTokenManager:
         cache_path: str | Path | None = None,
         refresh_margin_sec: int = _DEFAULT_MARGIN_SEC,
         reissue_cooldown_sec: int = _DEFAULT_COOLDOWN_SEC,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        lock_timeout_sec: float = _DEFAULT_LOCK_TIMEOUT_SEC,
     ) -> None:
         self._config = config
         self._http = http
@@ -86,6 +100,8 @@ class KisTokenManager:
         self._cache_path = Path(cache_path) if cache_path is not None else None
         self._margin = timedelta(seconds=refresh_margin_sec)
         self._cooldown = timedelta(seconds=reissue_cooldown_sec)
+        self._sleep_fn = sleep_fn
+        self._lock_timeout = lock_timeout_sec
         self._fp = _fingerprint(config.app_key, config.app_secret)
 
         self._access_token: str | None = None
@@ -101,7 +117,102 @@ class KisTokenManager:
             return self._access_token  # type: ignore[return-value]
         if not force and self._load_cache(now):
             return self._access_token  # type: ignore[return-value]
+        return self._issue_coordinated(now, force=force)
+
+    # -- cross-process single-flight (2026-06-13 09:00 boot-storm root fix) -----
+    #
+    # observe + order(+ scanner) launchd jobs boot the SAME second with the SAME app key, and the
+    # 09:00-issued token expires at ~08:50 the NEXT day (24h - margin), so every weekday boot is a
+    # guaranteed simultaneous cache-miss. KIS rate-limits issuance to 1/key/min: the loser got
+    # http 403, crashed the loop, and the supervisor's 2/4/8/16s restarts all landed inside the
+    # 60s client cooldown -> 5 crashes -> permanent breaker halt 38s after boot (2026-06-12 실측,
+    # logs/launchd_order.out). The fix is coordination, not pacing:
+    #   * an flock around issuance makes one process the single issuer; waiters then RE-CHECK the
+    #     cache (the winner persisted before releasing) and adopt its token — no second POST,
+    #     no 403, regardless of which process wins the ms-level boot race.
+    #   * a cooldown that would previously raise immediately now WAITS (bounded, once) and
+    #     re-checks the cache before retrying — a transient issuance failure self-heals in <=60s
+    #     instead of feeding the supervisor's restart window. A persistent failure still raises
+    #     (fail-loud) and halts, which is correct for a real auth outage.
+
+    def _issue_coordinated(self, now: datetime, *, force: bool) -> str:
+        """Single-flight issuance: lock -> re-check cache -> (cooldown-wait) -> issue."""
+        if self._cache_path is None:
+            # No shared cache -> no cross-process coordination possible; legacy behavior
+            # (tests / ad-hoc tools). The cooldown then raises immediately as before.
+            return self._issue(now, force=force)
+        # Under force the server just REJECTED self._access_token; the cache is only useful if
+        # another process already refreshed it to a DIFFERENT token. (None never equals a str,
+        # so the non-force path adopts any valid cached token.)
+        rejected = self._access_token if force else None
+        lock_fd = self._try_lock()
+        try:
+            now = self._now_fn()  # re-read: lock acquisition may have waited on the winner
+            if self._load_cache(now) and self._access_token != rejected:
+                return self._access_token  # type: ignore[return-value]  # winner's fresh token
+            return self._issue_after_cooldown_wait(now, force=force)
+        finally:
+            self._release_lock(lock_fd)
+
+    def _issue_after_cooldown_wait(self, now: datetime, *, force: bool) -> str:
+        """Wait out a live reissue-cooldown (bounded, once) instead of raising, then issue.
+
+        The cooldown exists to respect KIS's 1/min issuance limit — but raising while a
+        supervisor restarts every few seconds turns one transient 403 into a restart storm and
+        a permanent breaker halt. Waiting the REMAINDER (<= cooldown) converts that into a
+        single bounded stall on the boot path (mid-session calls hold a valid in-memory token
+        and never reach here). After the wait the cache is re-checked — another process may
+        have issued meanwhile. force skips the wait (it bypasses the cooldown by contract)."""
+        if not force and self._last_attempt is not None:
+            remaining = (self._cooldown - (now - self._last_attempt)).total_seconds()
+            if remaining > 0:
+                wait = min(remaining, self._cooldown.total_seconds())
+                logger.warning(
+                    "kis token issuance in cooldown — waiting %.0fs before retry", wait
+                )
+                self._sleep_fn(wait)
+                now = self._now_fn()
+                if self._load_cache(now):
+                    return self._access_token  # type: ignore[return-value]
         return self._issue(now, force=force)
+
+    def _try_lock(self) -> int | None:
+        """Acquire the issuance flock (bounded). None = proceed UNLOCKED (degrade, never deadlock).
+
+        flock is released by the OS when the holder's fd closes — including on crash — so there
+        is no stale-lock state. A waiter that outlives ``lock_timeout_sec`` proceeds without the
+        lock (the pre-fix uncoordinated behavior): the protective loop must never deadlock on a
+        token-cache lock file."""
+        if not _HAS_FLOCK or self._cache_path is None:
+            return None
+        lock_path = Path(f"{self._cache_path}.lock")
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        except OSError:
+            return None  # unlockable path -> degrade to uncoordinated issuance
+        deadline = time.monotonic() + self._lock_timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except OSError:
+                if time.monotonic() >= deadline:
+                    os.close(fd)
+                    logger.warning("kis token issuance lock timeout — proceeding unlocked")
+                    return None
+                self._sleep_fn(_LOCK_POLL_SEC)
+
+    @staticmethod
+    def _release_lock(fd: int | None) -> None:
+        if fd is None:
+            return
+        # unlock/close failures are harmless — closing the fd releases the flock anyway,
+        # and on process death the OS does it for us (no stale-lock state possible).
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        with contextlib.suppress(OSError):
+            os.close(fd)
 
     # -- internals -------------------------------------------------------------
 

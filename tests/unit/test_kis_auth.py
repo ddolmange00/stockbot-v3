@@ -209,3 +209,192 @@ def test_non_object_token_body_raises_kisautherror():
         mgr = KisTokenManager(_config(), http, now_fn=clock)
         with pytest.raises(KisAuthError):
             mgr.token()
+
+
+# --------------------------------------------------------------------------------------
+# 2026-06-13 09:00 boot-storm root fix — cross-process single-flight + cooldown-wait.
+# 실측(6/12): observe/order가 같은 초 부팅 → 동시 발급 → KIS 1/min 제한 → order 403 →
+# supervisor 2/4/8/16s 재시작이 전부 60s cooldown 안 → 5크래시 → 영구 halt(38초).
+# --------------------------------------------------------------------------------------
+
+
+def _write_cache(cache, token, expires_at, app_key="k" * 36, app_secret="s" * 180):
+    """A valid cache file as another process's KisTokenManager would persist it."""
+    import json
+
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({
+        "fingerprint": _fingerprint(app_key, app_secret),
+        "access_token": token,
+        "expires_at_iso": expires_at.isoformat(),
+    }))
+
+
+def test_concurrent_issuance_single_flight_one_post(tmp_path):
+    """Two managers (two 'processes') sharing one cache: both cold-miss and call token()
+    CONCURRENTLY. The flock single-flight must produce EXACTLY ONE issuance POST — the loser
+    waits on the lock, re-checks the cache, and adopts the winner's token (the 09:00
+    observe/order collision, fixed: no 403, no crash)."""
+    import threading
+    import time as time_mod
+
+    cache = tmp_path / "tok.json"
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        time_mod.sleep(0.25)  # widen the race window: the loser MUST hit the lock while we issue
+        return httpx.Response(200, json=_ok_body(token="winner-token"))
+
+    transport = httpx.MockTransport(handler)
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    with httpx.Client(transport=transport) as http1, httpx.Client(transport=transport) as http2:
+        m1 = KisTokenManager(_config(), http1, now_fn=clock, cache_path=cache)
+        m2 = KisTokenManager(_config(), http2, now_fn=clock, cache_path=cache)
+        results: dict[str, str] = {}
+        barrier = threading.Barrier(2)
+
+        def run(name, mgr):
+            barrier.wait()
+            results[name] = mgr.token()
+
+        t1 = threading.Thread(target=run, args=("a", m1))
+        t2 = threading.Thread(target=run, args=("b", m2))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+    assert calls["n"] == 1  # single flight: exactly one POST for the whole cohort
+    assert results["a"] == "winner-token" and results["b"] == "winner-token"
+
+
+def test_cooldown_waits_and_retries_with_cache_path(tmp_path):
+    """With a shared cache wired, a cooldown that previously raised immediately now WAITS the
+    remainder (bounded) and retries — a transient 403 self-heals in <=cooldown instead of
+    feeding the supervisor restart storm into a permanent halt."""
+    cache = tmp_path / "tok.json"
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    sleeps: list[float] = []
+
+    def fake_sleep(sec: float) -> None:
+        sleeps.append(sec)
+        clock.advance(sec)  # the wall clock moves while we sleep
+
+    transport, calls = _transport([(403, {"msg_cd": "EGW00133"}), _ok_body(token="t-recovered")])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(
+            _config(), http, now_fn=clock, cache_path=cache,
+            reissue_cooldown_sec=60, sleep_fn=fake_sleep,
+        )
+        with pytest.raises(KisAuthError):  # first attempt: rate-limited 403, loud
+            mgr.token()
+        clock.advance(2)  # supervisor-style quick restart, still inside the 60s cooldown
+        assert mgr.token() == "t-recovered"  # waited ~58s, then reissued — no raise
+    assert calls["n"] == 2
+    assert sleeps and 50 <= sleeps[0] <= 60  # waited the cooldown REMAINDER, not a fixed 60
+
+
+def test_cooldown_wait_adopts_cache_written_meanwhile(tmp_path):
+    """If ANOTHER process issues while we wait out the cooldown, the post-wait cache re-check
+    adopts its token — no second POST at all."""
+    cache = tmp_path / "tok.json"
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+
+    def sleep_and_let_other_process_win(sec: float) -> None:
+        clock.advance(sec)
+        _write_cache(cache, "other-proc-token", clock.now + timedelta(hours=23))
+
+    transport, calls = _transport([(403, {"msg_cd": "EGW00133"}), _ok_body(token="never-used")])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(
+            _config(), http, now_fn=clock, cache_path=cache,
+            reissue_cooldown_sec=60, sleep_fn=sleep_and_let_other_process_win,
+        )
+        with pytest.raises(KisAuthError):
+            mgr.token()
+        clock.advance(1)
+        assert mgr.token() == "other-proc-token"
+    assert calls["n"] == 1  # the wait ended in a cache adoption, not a reissue
+
+
+def test_cooldown_without_cache_path_still_raises_immediately():
+    """Legacy contract preserved: with NO shared cache there is no cross-process winner to wait
+    for — the cooldown raises immediately exactly as before (test_cooldown_blocks_reissue...)."""
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    transport, calls = _transport([(403, {"msg_cd": "EGW00133"}), _ok_body()])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(_config(), http, now_fn=clock, reissue_cooldown_sec=60)
+        with pytest.raises(KisAuthError):
+            mgr.token()
+        clock.advance(2)
+        with pytest.raises(KisAuthError):  # still inside cooldown -> immediate raise (no wait)
+            mgr.token()
+    assert calls["n"] == 1
+
+
+def test_force_adopts_other_process_refresh_from_cache(tmp_path):
+    """force=True means the server rejected OUR token. If the cache meanwhile holds a DIFFERENT
+    valid token (another process already force-refreshed), adopt it instead of double-issuing."""
+    cache = tmp_path / "tok.json"
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    transport, calls = _transport([_ok_body(token="t-old"), _ok_body(token="t-mine")])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(_config(), http, now_fn=clock, cache_path=cache)
+        assert mgr.token() == "t-old"  # POST #1
+        # another process force-refreshed and persisted a NEW token
+        _write_cache(cache, "t-other", clock.now + timedelta(hours=23))
+        assert mgr.token(force=True) == "t-other"  # adopted, no POST #2
+    assert calls["n"] == 1
+
+
+def test_force_reissues_when_cache_holds_same_rejected_token(tmp_path):
+    """force=True with the cache still holding the SAME rejected token must reissue (the cache
+    is stale evidence, not a fresher credential)."""
+    cache = tmp_path / "tok.json"
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    transport, calls = _transport([_ok_body(token="t-rejected"), _ok_body(token="t-fresh")])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(_config(), http, now_fn=clock, cache_path=cache)
+        assert mgr.token() == "t-rejected"      # POST #1 (also persisted to cache)
+        assert mgr.token(force=True) == "t-fresh"  # cache == rejected -> reissue, POST #2
+    assert calls["n"] == 2
+
+
+def test_lock_timeout_degrades_to_unlocked_issue(tmp_path):
+    """A waiter that cannot acquire the issuance lock within lock_timeout_sec proceeds WITHOUT
+    it (pre-fix uncoordinated behavior) — the protective loop must never deadlock on the lock."""
+    import fcntl as fcntl_mod
+
+    cache = tmp_path / "tok.json"
+    lock_path = tmp_path / "tok.json.lock"
+    lock_path.write_text("")
+    held = open(lock_path)  # noqa: SIM115 - intentionally held across the call
+    try:
+        fcntl_mod.flock(held.fileno(), fcntl_mod.LOCK_EX)  # simulate a stuck holder
+        clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+        transport, calls = _transport([_ok_body(token="t-unlocked")])
+        with httpx.Client(transport=transport) as http:
+            mgr = KisTokenManager(
+                _config(), http, now_fn=clock, cache_path=cache,
+                sleep_fn=lambda _s: None, lock_timeout_sec=0.05,
+            )
+            assert mgr.token() == "t-unlocked"  # degraded but NOT deadlocked
+        assert calls["n"] == 1
+    finally:
+        held.close()
+
+
+def test_no_flock_platform_degrades_to_unlocked_issue(tmp_path, monkeypatch):
+    """Non-POSIX platforms (no fcntl) skip the lock entirely — issuance still works, identical
+    to the pre-fix uncoordinated behavior (Codex F: pin the _HAS_FLOCK=False degrade)."""
+    import common.kis.auth as auth_mod
+
+    monkeypatch.setattr(auth_mod, "_HAS_FLOCK", False)
+    cache = tmp_path / "tok.json"
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    transport, calls = _transport([_ok_body(token="t-noflock")])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(_config(), http, now_fn=clock, cache_path=cache)
+        assert mgr.token() == "t-noflock"
+    assert calls["n"] == 1 and cache.exists()  # issued + persisted, just without coordination
