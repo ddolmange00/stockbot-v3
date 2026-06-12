@@ -177,3 +177,46 @@ class TestReadOnly:
         html = client.get("/").text.lower()
         assert "<form" not in html
         assert 'method="post"' not in html
+
+
+class TestImprovement:
+    """P1-4b: /api/improvement — improvement_loop promotion 기록(offline 기본, live 시 latest+history)."""
+
+    def test_offline_when_no_records(self, tmp_path):
+        # 명시 improvement_dir(tmp) → shared/ 미접촉. 기록 없음 = offline.
+        state_dir, log_dir = tmp_path / "s", tmp_path / "l"
+        state_dir.mkdir()
+        log_dir.mkdir()
+        improvement_dir = tmp_path / "improvement"
+        improvement_dir.mkdir()
+        client = TestClient(create_app(state_dir, log_dir, improvement_dir=improvement_dir))
+        body = client.get("/api/improvement").json()
+        assert body["data_status"] == "offline"
+        assert body["latest"] is None
+
+    def test_live_record_surfaced(self, tmp_path):
+        state_dir, log_dir = tmp_path / "s", tmp_path / "l"
+        state_dir.mkdir()
+        log_dir.mkdir()
+        improvement_dir = tmp_path / "improvement"
+        improvement_dir.mkdir()
+        rec = {
+            "label": "improve-2026-06-12", "generated_at_utc": "2026-06-12T00:00:00+00:00",
+            "git_sha": "deadbeef", "forward_days": 5, "n_cohorts": 2, "cohort_dates": [],
+            "n_configs_tested": 1, "significant_tags": ["VCP_DETECTED"],
+            "promoted": [{
+                "config_name": "tag:VCP_DETECTED", "promoted": True,
+                "n_cohorts_cleared": 2, "n_cohorts_evaluated": 2, "summary": "ok",
+            }],
+            "not_promoted": [], "insufficient_evidence": False,
+            "selection_mode": "held_out", "f2_caveat_applies": False, "note": "evidence",
+        }
+        write_json(improvement_dir / "promotion_record_20260612T000000Z.json", rec)
+        client = TestClient(create_app(state_dir, log_dir, improvement_dir=improvement_dir))
+        body = client.get("/api/improvement").json()
+        assert body["data_status"] == "live"
+        assert body["latest"]["label"] == "improve-2026-06-12"
+        assert body["latest"]["promoted"][0]["config_name"] == "tag:VCP_DETECTED"
+
+    def test_post_rejected(self, client):
+        assert client.post("/api/improvement").status_code == 405

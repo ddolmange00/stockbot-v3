@@ -14,6 +14,7 @@ from dashboard.shadow_reader import (
     _eod_date_from_name,
     aggregate_by_action,
     eod_series,
+    equity_curve,
     pair_fills,
     shape_over_filter,
     shape_tag_verdict,
@@ -288,6 +289,63 @@ def test_reader_live_ledger(tmp_path):
     assert state["data_status"]["ledger"] == "live"
     assert state["ledger"]["summary"]["closed_count"] == 1
     assert state["ledger"]["summary"]["total_net_pnl_krw"] == 1000.0
+
+
+# --------------------------------------------------------------------------- #
+# equity_curve (P1-4) — 일별 실현 + 누적 곡선
+# --------------------------------------------------------------------------- #
+def _closed(net, exit_at):
+    return {"net_pnl_krw": net, "exit_at_utc": exit_at}
+
+
+def test_equity_curve_buckets_by_day_and_accumulates():
+    closed = [
+        _closed(100.0, "2026-06-08T00:30:00+00:00"),
+        _closed(-40.0, "2026-06-08T06:00:00+00:00"),  # 같은 날 → 합산
+        _closed(25.0, "2026-06-09T01:00:00+00:00"),   # 다음 날
+    ]
+    curve = equity_curve(closed)
+    assert [r["date"] for r in curve] == ["2026-06-08", "2026-06-09"]
+    assert curve[0]["realized_pnl_krw"] == 60.0       # 100 - 40
+    assert curve[0]["closed_count"] == 2
+    assert curve[0]["cumulative_pnl_krw"] == 60.0
+    assert curve[1]["realized_pnl_krw"] == 25.0
+    assert curve[1]["closed_count"] == 1
+    assert curve[1]["cumulative_pnl_krw"] == 85.0     # 60 + 25 = 누적
+
+
+def test_equity_curve_empty_when_no_closed():
+    assert equity_curve([]) == []
+
+
+def test_equity_curve_skips_timestampless_closed():
+    # exit_at_utc 부재/짧음 = 시간축에 못 놓음 → 곡선 제외(날조 금지, docstring 표면화). None net→0 가드.
+    closed = [
+        _closed(50.0, "2026-06-08T00:30:00+00:00"),
+        _closed(999.0, None),
+        _closed(7.0, "bad"),
+        {"exit_at_utc": "2026-06-08T07:00:00+00:00"},  # net_pnl_krw 부재 → 0 취급
+    ]
+    curve = equity_curve(closed)
+    assert len(curve) == 1
+    assert curve[0]["date"] == "2026-06-08"
+    assert curve[0]["realized_pnl_krw"] == 50.0
+    assert curve[0]["closed_count"] == 2  # 50짜리 + net 부재(0)짜리 = 같은 날 2건
+
+
+def test_ledger_exposes_pnl_curve(tmp_path):
+    # ledger()가 FULL closed에서 곡선을 산출해 노출(상한 미적용) — 라우트가 읽는 키.
+    (tmp_path / PAPER_ORDER_LOG).write_text(
+        json.dumps(_buy("A", 10, 1000.0, -10000.0, "2026-06-08T00:00:00+00:00")) + "\n"
+        + json.dumps(_sell("A", 10, 1100.0, 11000.0, "2026-06-08T00:30:00+00:00")) + "\n",
+        encoding="utf-8",
+    )
+    led = ShadowReader(tmp_path, tmp_path).ledger()
+    assert "pnl_curve" in led
+    assert led["pnl_curve"] == [{
+        "date": "2026-06-08", "realized_pnl_krw": 1000.0,
+        "cumulative_pnl_krw": 1000.0, "closed_count": 1,
+    }]
 
 
 # --------------------------------------------------------------------------- #

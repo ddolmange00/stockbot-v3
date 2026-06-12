@@ -266,6 +266,44 @@ def aggregate_by_action(closed: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def equity_curve(closed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """청산 트레이드를 청산일별로 묶어 일별 실현손익 + 누적 곡선 산출 (P1-4 PnL 그래프 소스).
+
+    crypto의 daily P&L 곡선과 동형 — bar(기간 실현) + line(누적 실현). 청산일 = ``exit_at_utc``의
+    날짜(앞 10자 ``YYYY-MM-DD``). KR 정규장 청산은 KST 09:00~15:30 = UTC 00:00~06:30이라 UTC 날짜 ==
+    KST 날짜(eod_series·observation_history와 동일 일자 정의). ``net_pnl_krw``를 일별 합산하고 시간순
+    누적한다. look-ahead 없음(기록된 과거 청산만). 점화 전이면 빈 리스트(정직 offline).
+
+    타임스탬프가 없는/깨진 청산(``exit_at_utc`` 부재)은 시간축에 놓을 수 없어 곡선에서 제외된다 —
+    헤드라인 합계(``summarize.total_net_pnl_krw``)는 전수라, 그런 행이 있으면 곡선 최종 누적이 헤드라인과
+    미세하게 어긋날 수 있다(페이퍼 fill은 항상 ``filled_at_utc``를 찍어 실무상 0건). 조용히 버리지 않고
+    이 docstring으로 표면화한다(날조 금지).
+    """
+    by_date: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"realized_pnl_krw": 0.0, "closed_count": 0}
+    )
+    for t in closed:
+        exit_at = t.get("exit_at_utc")
+        date = exit_at[:10] if isinstance(exit_at, str) and len(exit_at) >= 10 else None
+        if date is None:
+            continue
+        b = by_date[date]
+        b["realized_pnl_krw"] += t.get("net_pnl_krw") or 0.0
+        b["closed_count"] += 1
+    series: list[dict[str, Any]] = []
+    cumulative = 0.0
+    for date in sorted(by_date):
+        b = by_date[date]
+        cumulative += b["realized_pnl_krw"]
+        series.append({
+            "date": date,
+            "realized_pnl_krw": round(b["realized_pnl_krw"], 2),
+            "cumulative_pnl_krw": round(cumulative, 2),
+            "closed_count": b["closed_count"],
+        })
+    return series
+
+
 def summarize(closed: list[dict[str, Any]], open_legs: list[dict[str, Any]]) -> dict[str, Any]:
     """원장 헤드라인 KPI(win-rate·net P&L·profit factor·평균 보유)."""
     wins = [t for t in closed if (t.get("net_pnl_krw") or 0.0) > 0]
@@ -509,6 +547,8 @@ class ShadowReader:
             "closed_trades": closed_sorted,
             "open_legs": open_legs[:_MAX_OPEN_ROWS],
             "by_action": by_action,
+            # P1-4: 일별 실현/누적 손익 곡선 — FULL closed(상한 미적용)에서 산출(곡선은 전수, 행 표시만 캡).
+            "pnl_curve": equity_curve(closed),
             "anomalies": anomalies,
             "has_data": bool(fills),
         }

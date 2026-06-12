@@ -23,6 +23,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from dashboard.crypto_reader import CryptoReader
+from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
 from dashboard.scan_reader import ScanReader
 from dashboard.shadow_reader import ShadowReader
@@ -36,6 +37,8 @@ DEFAULT_CRYPTO_STATE = "/Users/ljm/CRYPTO_PROJECT/data/crypto_dashboard.json"
 DEFAULT_VERDICT_DIR = "shared/verdict_reports"
 # v3_discord scanner writes candidate files here (the live "주식봇" output); env overrides.
 DEFAULT_CANDIDATES_DIR = "shared/candidates"
+# improvement_loop writes promotion records here (measure-then-weight evidence); env overrides.
+DEFAULT_IMPROVEMENT_DIR = "shared/improvement"
 _TEMPLATE = Path(__file__).parent / "templates" / "index.html"
 
 
@@ -68,6 +71,7 @@ def create_app(
     crypto_state_path: str | Path = DEFAULT_CRYPTO_STATE,
     verdict_dir: str | Path = DEFAULT_VERDICT_DIR,
     candidates_dir: str | Path = DEFAULT_CANDIDATES_DIR,
+    improvement_dir: str | Path = DEFAULT_IMPROVEMENT_DIR,
 ) -> FastAPI:
     reader = DashboardReader(state_dir, log_dir)
     crypto = CryptoReader(crypto_state_path)
@@ -81,6 +85,9 @@ def create_app(
     scan = ScanReader(candidates_dir, name_resolver=TickerNameResolver(name_cache))
     # DASH-4b: the accumulated daily observation history (왜 그날 못 샀나) under the same state_dir.
     observation = ObservationReader(state_dir)
+    # P1-4: improvement_loop promotion records (measure-then-weight evidence — what cleared DSR/PBO
+    # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
+    improvement = ImprovementReader(improvement_dir)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)
 
     # localhost only -- the dashboard is an operator-local view, never exposed.
@@ -138,6 +145,11 @@ def create_app(
         """관찰 이력(DASH-4): 후보별 일별 미진입 사유 누적(read-only). date 미지정=오늘 KR 거래일."""
         return JSONResponse(observation.state(date))
 
+    @app.get("/api/improvement")
+    def improvement_state() -> JSONResponse:
+        """봇 발전(P1-4): improvement_loop promotion 기록 — 측정 통과한 가중 후보 증거(read-only)."""
+        return JSONResponse(improvement.state())
+
     @app.get("/api/crypto")
     def crypto_state() -> JSONResponse:
         """Crypto bot's exported snapshot (system/pnl/engines/diagnostics/alerts)."""
@@ -176,8 +188,9 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     crypto_state = settings.get("CRYPTO_DASHBOARD_STATE", DEFAULT_CRYPTO_STATE) or DEFAULT_CRYPTO_STATE
     verdict_dir = settings.get("DASHBOARD_VERDICT_DIR", DEFAULT_VERDICT_DIR) or DEFAULT_VERDICT_DIR
     candidates_dir = settings.get("DASHBOARD_CANDIDATES_DIR", DEFAULT_CANDIDATES_DIR) or DEFAULT_CANDIDATES_DIR
+    improvement_dir = settings.get("DASHBOARD_IMPROVEMENT_DIR", DEFAULT_IMPROVEMENT_DIR) or DEFAULT_IMPROVEMENT_DIR
     port = settings.get_int("DASHBOARD_PORT", DEFAULT_PORT)
-    app = create_app(state_dir, log_dir, crypto_state, verdict_dir, candidates_dir)
+    app = create_app(state_dir, log_dir, crypto_state, verdict_dir, candidates_dir, improvement_dir)
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 
