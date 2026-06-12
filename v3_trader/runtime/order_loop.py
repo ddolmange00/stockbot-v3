@@ -77,6 +77,7 @@ from pathlib import Path
 
 from common.contracts.candidate_schema import CandidateItem
 from common.contracts.entry_decision_schema import EntryAction, EntryDecision
+from common.kis.holiday_calendar import KrTradingCalendar
 from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
@@ -278,6 +279,9 @@ class OrderRuntime:
     decider: EntryDecider                # (activation+trigger+risk+sizing) -> EntryDecision
     risk_tracker: RiskScoreTracker       # dynamic ENTER_NOW/ENTER_SMALL threshold
     kospi_regime_feed: KospiRegimeFeed | None = None  # market-wide KOSPI regime (kospi_trend_ok); None -> NA -> no entry
+    # B-1-6①: KR 거래일 캘린더(KIS CTCA0903R, prod quote 키에서만 작동). 휴장일 session_open 차단
+    # (진입만; 청산은 session 무게이트) + KospiRegimeFeed 거래일-인지 stale 판정. None/모름 = 기존 동작.
+    trading_calendar: KrTradingCalendar | None = None
 
 
 @dataclass(frozen=True)
@@ -370,6 +374,10 @@ def build_order_runtime(
     # P2-6: the live indicator feed (daily-bar baselines) is quote-type traffic too -> route it
     # through the SAME client the snapshot feed uses (quote client when split, main otherwise).
     quote_or_main_client = observe.quote_client or observe.client
+    # B-1-6①: KR 거래일 캘린더 — 휴장일 API(CTCA0903R)는 prod quote 키에서만 작동(paper 메인 키
+    # =EGW02006 → 캘린더가 honest-None을 주고 모든 소비자가 기존 동작으로 fallback, probe 실측).
+    # 거래일당 1회 lazy fetch라 생성 비용 0. session_open 휴장일 차단 + regime stale 판정에 공급.
+    trading_calendar = KrTradingCalendar(quote_or_main_client)
     if indicators is None and indicators_factory is not None:
         indicators = indicators_factory(quote_or_main_client)
         # Pair the live KOSPI regime with the live indicators: a live entry needs BOTH rvol/atr
@@ -379,8 +387,10 @@ def build_order_runtime(
         if kospi_regime_feed is None:
             # alert wired through (audit 2026-06-10 M3): the feed's transient-failure escalation
             # must reach the operator alert sink, not just the log. Quote-type read -> quote
-            # client when the P2-6 split is active.
-            kospi_regime_feed = KospiRegimeFeed(quote_or_main_client, alert=alert)
+            # client when the P2-6 split is active. calendar = 거래일-인지 stale 판정(B-1-6①).
+            kospi_regime_feed = KospiRegimeFeed(
+                quote_or_main_client, alert=alert, calendar=trading_calendar
+            )
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
         rate_limiter=runtime.rate_limiter,  # P2-4: SAME limiter as the read client (one per-process throttle)
@@ -397,6 +407,7 @@ def build_order_runtime(
         decider=EntryDecider(decider_params),
         risk_tracker=RiskScoreTracker(runtime.partition.log_dir / _RISK_SCORE_LOG_NAME),
         kospi_regime_feed=kospi_regime_feed,
+        trading_calendar=trading_calendar,
     )
 
 
@@ -841,6 +852,9 @@ class OrderTickReport:
     # B-1-4: REQUIRE_TRADING_ARM on + no fresh arm → new entries PAUSED this tick (exits unaffected).
     # Observability so an unattended launchd run that correctly placed no BUYs is visible in the tick log.
     trading_disarmed: bool = False
+    # B-1-6①: session_open=False가 "시간외/주말"이 아니라 "KIS 캘린더가 휴장 확정"으로 닫힌 것임을
+    # 구분(운영자가 평일 장중인데 진입이 멈춘 이유를 재구성, Codex LOW 관측성 갭).
+    holiday_closed: bool = False
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account already hashed in provenance)."""
@@ -848,6 +862,7 @@ class OrderTickReport:
             "run_id": self.run_id,
             "auth_ok": self.auth_ok,
             "session_open": self.session_open,
+            "holiday_closed": self.holiday_closed,
             "trading_disarmed": self.trading_disarmed,
             "kis_calls_in_window": self.kis_calls_in_window,
             "orders_submitted": self.orders_submitted,
@@ -2741,6 +2756,21 @@ def order_tick(
     else:
         ledger.kill_resting_buy_alerted = False  # released -> a re-activation re-alerts
 
+    # B-1-6① 휴장일 인지(진입 전용): is_kr_continuous_session은 요일/시각만 본다 — 공휴일(평일 휴장)에
+    # INTRADAY로 오라벨돼 닫힌 시장에 진입 주문을 시도하던 갭. 캘린더가 "휴장 확정(False)"일 때만 닫고,
+    # 모름(None — paper 키 미지원/장애)은 기존 동작 유지(날조 금지). ⚠️ 배치가 계약이다(Codex HIGH):
+    # 캘린더의 첫 조회는 네트워크 read(거래일당 1회, 이후 메모)라 보호청산 섹션 F **뒤**·진입 게이트 G
+    # **직전**에서만 호출한다 — holiday endpoint가 스톨해도 synthetic stop/청산 실행이 지연되지 않는다.
+    # session_open 소비처(gate_open·report)는 전부 이 지점 이후라 의미 동일.
+    holiday_closed = False
+    if (
+        session_open
+        and rt.trading_calendar is not None
+        and rt.trading_calendar.is_open_day(trading_date.replace("-", "")) is False
+    ):
+        session_open = False
+        holiday_closed = True  # 관측: 시간외/주말이 아니라 "캘린더가 휴장 확정"이 닫은 것
+
     # G. ENTRY GATE — kill / blocked-union (incl. naked) / external AND the continuous-session
     #    window. Entry only: exits above are never gated.
     gate_decisions = {
@@ -2889,6 +2919,7 @@ def order_tick(
         run_id=runtime.run_id,
         auth_ok=True,
         session_open=session_open,
+        holiday_closed=holiday_closed,  # B-1-6①: 캘린더-확정 휴장으로 닫힘(시간외/주말과 구분)
         trading_disarmed=trading_disarmed,  # B-1-4: arm gate state (observability)
         kis_calls_in_window=kis_calls,
         holdings=holdings,

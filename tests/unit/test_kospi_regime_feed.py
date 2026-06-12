@@ -191,3 +191,68 @@ def test_feed_consecutive_failures_escalate_once_per_date():
     assert client.calls >= 3
     assert len(alerts) == 1
     assert "FAILING" in alerts[0]
+
+
+# --------------------------------------------------------------------------- #
+# B-1-6① 거래일-인지 stale 판정 (KrTradingCalendar 주입)
+# --------------------------------------------------------------------------- #
+
+def _bars_ending(last_date_str: str, n: int = 25):
+    """n개 완료봉이 last_date_str에서 끝나도록(newest-first). 날짜는 단순 감소(달력 연속)."""
+    from datetime import timedelta as _td
+    last = datetime.strptime(last_date_str, "%Y%m%d")
+    pairs = []
+    for i in range(n):
+        d = (last - _td(days=i)).strftime("%Y%m%d")
+        pairs.append((d, 124.0 - i))
+    return pairs  # newest-first
+
+
+class _StubCalendar:
+    """open_days_between이 고정값을 돌려주는 캘린더(주입 검증용)."""
+
+    def __init__(self, missed):
+        self._missed = missed
+        self.calls = []
+
+    def open_days_between(self, a, b):
+        self.calls.append((a, b))
+        return self._missed
+
+
+def test_feed_calendar_missed_open_days_stale_within_11d_window():
+    """TIGHTENING 핀: 마지막 봉이 7캘린더일 전(=기존 11일 근사로는 fresh)이어도 캘린더가
+    '개장일 5일 비었다'고 하면 stale → None + alert. dead-feed regime이 최대 11일간 침묵
+    통과하던 갭을 거래일-인지로 닫는다."""
+    client = _FakeClient(_payload(_bars_ending("20260527")))  # td 20260603 - 7일
+    alerts: list[str] = []
+    feed = KospiRegimeFeed(
+        client, now_fn=_now, alert=alerts.append, calendar=_StubCalendar(5)
+    )
+    assert feed.get_regime() is None
+    assert len(alerts) == 1
+    assert _StubCalendar  # (가독용 no-op)
+
+
+def test_feed_calendar_zero_missed_is_fresh():
+    """주말/연휴만 끼면 missed=0 → fresh (마지막 봉이 어제가 아니어도 거래일 기준 무결)."""
+    client = _FakeClient(_payload(_bars_ending("20260602")))
+    cal = _StubCalendar(0)
+    feed = KospiRegimeFeed(client, now_fn=_now, calendar=cal)
+    assert feed.get_regime() is not None
+    assert cal.calls == [("20260602", "20260603")]  # (마지막봉, 오늘) 구간으로 질의
+
+
+def test_feed_calendar_one_missed_within_tolerance():
+    """tolerance(기본 1) 이내 missed=1 → fresh (아침 발행 지연 허용)."""
+    client = _FakeClient(_payload(_bars_ending("20260601")))
+    feed = KospiRegimeFeed(client, now_fn=_now, calendar=_StubCalendar(1))
+    assert feed.get_regime() is not None
+
+
+def test_feed_calendar_unavailable_falls_back_to_11d():
+    """캘린더 None(모름 — paper 키 미지원/장애) → 기존 11캘린더일 근사로 honest fallback:
+    7일 전 봉은 fresh(11 이내)."""
+    client = _FakeClient(_payload(_bars_ending("20260527")))
+    feed = KospiRegimeFeed(client, now_fn=_now, calendar=_StubCalendar(None))
+    assert feed.get_regime() is not None  # fallback: 7 ≤ 11 → fresh (기존 동작 보존)

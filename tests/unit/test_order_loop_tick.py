@@ -1007,6 +1007,57 @@ def test_boot_no_legacy_alert_when_open_buy_has_commit_price(tmp_path):
     assert not any("NO commit_price" in a for a in alerts)
 
 
+# --------------------------- B-1-6① 휴장일 캘린더 session 게이트 ---------------------------
+
+
+class _StubTradingCalendar:
+    """is_open_day가 고정값(True/False/None)을 돌려주는 KR 거래일 캘린더 스텁."""
+
+    def __init__(self, open_day):
+        self._open = open_day
+        self.queried: list[str] = []
+
+    def is_open_day(self, yyyymmdd: str):
+        self.queried.append(yyyymmdd)
+        return self._open
+
+
+def test_holiday_calendar_closes_session_entry_gate(tmp_path):
+    """B-1-6①: 평일 장중 시각이라도 캘린더가 '휴장 확정(False)'이면 session_open=False →
+    진입 게이트 닫힘(공휴일에 INTRADAY 오라벨로 닫힌 시장에 주문 시도하던 갭). 청산은 session
+    무게이트라 무관(EXIT-always-allowed 기존 테스트가 고정)."""
+    from dataclasses import replace as dc_replace
+
+    runtime, rt = _rt(tmp_path)
+    cal = _StubTradingCalendar(False)  # 공휴일(평일인데 휴장)
+    rt2 = dc_replace(rt, trading_calendar=cal)
+    report = order_tick(runtime, rt2, {}, now=_FRI_MIDDAY)
+    assert report.session_open is False
+    assert report.holiday_closed is True   # 시간외/주말이 아니라 캘린더-확정 휴장(관측 구분)
+    assert cal.queried == ["20260529"]  # trading_date(YYYYMMDD)로 질의
+
+
+def test_holiday_calendar_unknown_keeps_session_open(tmp_path):
+    """캘린더 모름(None — paper 키 미지원/장애)이면 기존 요일/시각 라벨 유지(날조 금지)."""
+    from dataclasses import replace as dc_replace
+
+    runtime, rt = _rt(tmp_path)
+    rt2 = dc_replace(rt, trading_calendar=_StubTradingCalendar(None))
+    report = order_tick(runtime, rt2, {}, now=_FRI_MIDDAY)
+    assert report.session_open is True  # 평일 장중 + 모름 → 현행 유지
+    assert report.holiday_closed is False
+
+
+def test_holiday_calendar_open_day_unchanged(tmp_path):
+    """개장일 확정(True)은 현행과 동일(게이트 무영향)."""
+    from dataclasses import replace as dc_replace
+
+    runtime, rt = _rt(tmp_path)
+    rt2 = dc_replace(rt, trading_calendar=_StubTradingCalendar(True))
+    report = order_tick(runtime, rt2, {}, now=_FRI_MIDDAY)
+    assert report.session_open is True
+
+
 # --------------------------- B-1-4 trading arm (unattended-BUY defense) ---------------------------
 
 

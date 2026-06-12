@@ -61,11 +61,15 @@ class KospiRegimeFeed:
         fail_alert_threshold: int = _FAIL_ALERT_THRESHOLD,
         now_fn: Callable[[], datetime] = utc_now,
         alert: Callable[[str], None] | None = None,
+        calendar: object | None = None,  # KrTradingCalendar duck-type (B-1-6①); None = 11일 근사만
+        max_missed_open_days: int = 1,
     ) -> None:
         self._client = client
         self._iscd = index_iscd
         self._window = ma_window
         self._max_staleness = max_bar_staleness_days
+        self._calendar = calendar
+        self._max_missed_open = max_missed_open_days
         self._retry_cooldown_s = retry_cooldown_s
         self._fail_alert_threshold = fail_alert_threshold
         self._now_fn = now_fn
@@ -73,6 +77,7 @@ class KospiRegimeFeed:
         self._tr = client.config.tr_ids.index_chart
         self._cache: dict[str, KospiRegime] = {}  # successes ONLY (failures retry, never pinned)
         self._stale_alerted: set[str] = set()  # one-shot per trading date
+        self._stale_reason: str | None = None  # 마지막 stale 판정 사유(alert 문구 정확화)
         self._fail_alerted: set[str] = set()   # one-shot per trading date (transient escalation)
         self._fail_date: str | None = None
         self._fail_count = 0
@@ -151,11 +156,26 @@ class KospiRegimeFeed:
         return compute_kospi_regime(closes, window=self._window)
 
     def _is_stale(self, last_completed_date: str, trading_date_yyyymmdd: str) -> bool:
-        # ⚠️ CALENDAR-DAY approximation, not trading-day. The default (11) covers KR long-holiday
+        # B-1-6① 거래일-인지 stale 판정(우선): KR 거래일 캘린더(KIS CTCA0903R, prod quote 키)가
+        # 가용하면 "마지막 완료봉과 오늘 사이에 놓친 개장일 수"로 정확 판정 — 주말/연휴는 0이라
+        # fresh, 정작 개장일 봉이 2일+ 비면 stale(기존 11캘린더일 근사는 이 케이스를 최대 11일간
+        # 침묵 통과 = dead-feed regime이 진입을 게이팅). tolerance 1일 = 아침 발행 지연 허용.
+        # 캘린더 미가용(paper 키 EGW02006/장애 → None)이면 아래 캘린더일 근사로 honest fallback.
+        if self._calendar is not None:
+            missed = self._calendar.open_days_between(last_completed_date, trading_date_yyyymmdd)
+            if missed is not None:
+                stale = missed > self._max_missed_open
+                if stale:
+                    # alert 문구 정확화(Codex MEDIUM): 캘린더 경로가 판정했으면 "11캘린더일" 레거시
+                    # 문구가 아니라 실제 사유(놓친 개장일 수)를 운영자에게 말한다.
+                    self._stale_reason = (
+                        f"{missed} open trading day(s) have no bar "
+                        f"(> tolerance {self._max_missed_open}, KIS holiday calendar)"
+                    )
+                return stale
+        # ⚠️ CALENDAR-DAY approximation fallback. The default (11) covers KR long-holiday
         # clusters (Chuseok/Seollal + adjacent weekend + temp holiday ran ~8-10 cal days in 2025)
-        # so the first session back isn't falsely starved of a regime. The proper fix is a KR
-        # trading-day calendar (the discord side uses a KOSPI-1001 by_date calendar; the trader has
-        # no such infra yet). Tracked in PHASES (kospi_trend_ok follow-up). Beyond the window we
+        # so the first session back isn't falsely starved of a regime. Beyond the window we
         # still fail to None (stale -> kospi_trend_ok NA -> conservative no-entry), so a too-large
         # window risks entering on a dead-feed stale regime — hence not set arbitrarily high.
         try:
@@ -163,7 +183,10 @@ class KospiRegimeFeed:
             ref = datetime.strptime(trading_date_yyyymmdd, "%Y%m%d")
         except ValueError:
             return False
-        return (ref - last).days > self._max_staleness
+        stale = (ref - last).days > self._max_staleness
+        if stale:
+            self._stale_reason = f"more than {self._max_staleness} calendar days (approximation)"
+        return stale
 
     def _emit_unavailable_alert(self, trading_date: str) -> None:
         if trading_date in self._fail_alerted:
@@ -182,9 +205,12 @@ class KospiRegimeFeed:
         if trading_date_yyyymmdd in self._stale_alerted:
             return
         self._stale_alerted.add(trading_date_yyyymmdd)
+        # 사유는 stale을 판정한 경로(_is_stale)가 기록한 그대로 — 캘린더 판정인데 "11캘린더일"이라고
+        # 거짓 설명하던 문구 정정(Codex MEDIUM). 미기록(이론상 불가) 시 보수적 일반 문구.
+        reason = self._stale_reason or "stale relative to the trading date"
         msg = (
-            f"KOSPI regime stale: newest completed index bar {last_date} is more than "
-            f"{self._max_staleness} calendar days before {trading_date_yyyymmdd}"
+            f"KOSPI regime stale: newest completed index bar {last_date} vs "
+            f"{trading_date_yyyymmdd} — {reason}"
         )
         logger.warning(msg)
         if self._alert is not None:
