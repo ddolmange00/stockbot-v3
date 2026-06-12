@@ -43,7 +43,8 @@
 | v3_discord/bot/commands/scan.py | /scan 슬래시 커맨드 (ScanCommands Cog) | 2026-05-29 |
 | v3_trader/risk/models.py | HardBlockCode(10종) / SoftPenaltyCode(7종) / PortfolioState / RiskContext / RiskResult | 2026-05-29 |
 | v3_trader/risk/risk_engine.py | RiskEngine.evaluate() — hard block 체인 + soft penalty 수집, RiskParams | 2026-05-29 |
-| v3_trader/risk/kill_switch.py | KillSwitch — 파일 기반 persistent gate, fail-safe active on corrupt state. +`read_active(path)`(5D-2b-3 S0d): 매 호출 파일 재독→external flip 관측(KillSwitch는 생성시 1회 캐시·미재독이라 long-lived 루프가 외부 트립 놓침=b3 비평 MAJOR), 루프가 매틱 호출. fail-safe active 재사용 | 2026-05-29 |
+| v3_trader/risk/kill_switch.py | KillSwitch — 파일 기반 persistent gate, fail-safe active on corrupt state. +`read_active(path)`(5D-2b-3 S0d): 매 호출 파일 재독→external flip 관측(KillSwitch는 생성시 1회 캐시·미재독이라 long-lived 루프가 외부 트립 놓침=b3 비평 MAJOR), 루프가 매틱 호출. fail-safe active 재사용. ⚠️ narrow except 갭(비-UTF-8/int-digit/overflow→크래시)=task 등록(trading_arm 패턴으로 견고화 예정) | 2026-05-29 |
+| v3_trader/risk/trading_arm.py | **B-1-4 무인 BUY 방어 — 만료형 trading-arm**(opt-in, kill-switch 역게이트). `read_trading_arm(path,now)`=FAIL-CLOSED(absent/unreadable/non-dict/unparseable/expired/비-UTF-8/int-digit/overflow→disarmed, broad except로 매 틱 보호경로 크래시 차단)·`write_trading_arm`(atomic)·`arm_for_minutes`(MAX_ARM_MINUTES=720 클램프=fat-finger 다일 arm 차단). REQUIRE_TRADING_ARM on이면 신규 진입이 신선한 arm 요구→attended 1회 무장→만료→다음날 무인 실행 매수0. order_tick `skip_submit |= trading_disarmed`(entry-only·청산 무관). Codex 4R+deep-review 30-agent | 2026-06-13 |
 | v3_trader/risk/risk_score_tracker.py | RiskScoreTracker — DynamicThresholdTracker(BELOW)에 위임 (ENTER_NOW vs ENTER_SMALL) | 2026-05-29 |
 | v3_trader/adaptive/dynamic_threshold.py | 제네릭 rolling-percentile 트래커 — floor/ceiling clamp, direction-aware meets() | 2026-05-29 |
 | v3_trader/activation/rvol_band.py | RVOL 멀티밴드 분류기 (CONFIRMED/SOFT_ZONE/WEAK) + candidate_type 정규화 | 2026-05-29 |
