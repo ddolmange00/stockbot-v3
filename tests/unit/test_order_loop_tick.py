@@ -961,6 +961,51 @@ def test_in_flight_intent_survives_boot_not_wiped(tmp_path):
     assert "005930" in reloaded.open_buys  # NOT wiped by the per-tick save
 
 
+def test_boot_alerts_on_legacy_open_buy_without_commit_price(tmp_path):
+    """ⓑ 점화 preflight(P4): commit_price 없는(pre-RG-M2) surviving open-BUY 인텐트는 RG-M2 gross 노출이
+    FLOOR(stop_loss)로 UNDER-count되므로(그 종목분 cap이 헐거움) 부팅 시 1회 표면화한다(차단 아님 — 진입은
+    막지 않되 침묵하지 않는다). 보유 안 된 심볼이라 surviving_open_buys로 살아남고, commit_price=None이라
+    legacy alert 발화."""
+    runtime, rt = _rt(tmp_path, balance_rows=[], price=70500.0)  # nothing held -> intent survives
+    rt.position_store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"005930": OpenBuyIntent(
+            order_id="paper-x:005930:1", symbol="005930", qty=10, stop_loss=69000.0,
+            run_id=runtime.run_id, created_at_utc=NOW, broker_order_no="0000117057",
+            # commit_price 미지정 = None (legacy pre-RG-M2 durable state)
+        )},
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    assert "005930" in boot.open_buys
+    alerts: list[str] = []
+    run_order_loop(
+        runtime, rt, boot, max_ticks=1, alert=alerts.append,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert any("NO commit_price" in a for a in alerts), alerts
+
+
+def test_boot_no_legacy_alert_when_open_buy_has_commit_price(tmp_path):
+    """대조: commit_price를 가진 인텐트(RG-M2 이후)는 gross가 결정론적(qty*commit_price)이라 legacy alert가
+    발화하지 않는다 — ⓑ 경고가 진짜 under-count 케이스에만 한정됨을 고정."""
+    runtime, rt = _rt(tmp_path, balance_rows=[], price=70500.0)
+    rt.position_store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        open_buys={"005930": OpenBuyIntent(
+            order_id="paper-x:005930:1", symbol="005930", qty=10, stop_loss=69000.0,
+            run_id=runtime.run_id, created_at_utc=NOW, broker_order_no="0000117057",
+            commit_price=71000.0,  # RG-M2 결정론 commitment
+        )},
+    ))
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    alerts: list[str] = []
+    run_order_loop(
+        runtime, rt, boot, max_ticks=1, alert=alerts.append,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert not any("NO commit_price" in a for a in alerts)
+
+
 def test_boot_recovery_alerts_operator(tmp_path):
     """A crash-window recovery must ALERT the operator (a Position was reconstructed from balance +
     intent, to be verified against the broker)."""

@@ -3045,6 +3045,28 @@ def run_order_loop(
             f"open-order intent — Position rebuilt at the broker's fill price with the intended "
             f"stop (synthetic stop re-armed). Verify against the broker."
         )
+    # ⓑ 점화 preflight (P4): RG-M2 gross-exposure cap은 open-BUY 인텐트 notional을 commit_price(limit/
+    # entry, 결정론)로 센다. 배포 이전(pre-RG-M2) durable state에서 살아남은 인텐트는 commit_price가 없어
+    # (None/비유한) _compute_gross_exposure가 snap/last/stop_loss FLOOR로 대체 → notional UNDER-count
+    # (stop은 entry 아래)이고 그 종목분만큼 gross cap이 헐거워진다. 부팅 1회 표면화(차단 아님 — 진입은
+    # 막지 않되 침묵하지 않는다). 조건은 gross 계산의 FLOOR 분기와 동일(commit_price is None or not isfinite).
+    # ⚠️ 해소 경로(Codex /codex-safety LOW 정정): 정상 재시작은 이 인텐트를 durable state서 다시 로드하므로
+    # "cold boot로 clear"가 아니다 — fresh OSM엔 이 레거시 order_id가 없어 prune 조건(:2473)도 안 맞는다.
+    # BUY가 체결되면 boot이 실 entry가로 Position 재입양하며 자연 prune되고, broker서 죽은 주문이면 운영자가
+    # reconcile 후 durable intent를 수동 정리해야 한다.
+    legacy_open_buys = sorted(
+        sym for sym, intent in ledger.open_buys.items()
+        if intent.commit_price is None or not math.isfinite(intent.commit_price)
+    )
+    if legacy_open_buys and alert is not None:
+        log.warning("boot_legacy_open_buys_no_commit_price", extra={"symbols": legacy_open_buys})
+        alert(
+            f"BOOT: open-BUY intent(s) {legacy_open_buys} have NO commit_price (legacy pre-RG-M2 "
+            f"durable state) — their gross-exposure notional is a FLOOR (UNDER-counted), so the gross "
+            f"cap is looser for them. They PERSIST in durable state until the BUY fills (boot then "
+            f"re-adopts a real Position) — a normal restart does NOT clear them. If the order is dead "
+            f"at the broker, reconcile against the broker and clear the durable intent manually."
+        )
     reports: list[OrderTickReport] = []
     # C1a forward full-reload: when a ``candidate_reloader`` is wired, the candidate set is sourced
     # LIVE from it each tick (the INTRADAY scan refreshes the day's file 4x/day; without this the
@@ -3346,7 +3368,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--account-equity", type=float, default=0.0,
-        help="Equity base for the MTM daily-loss bridge (0 = inert; output2 sourcing deferred)",
+        help=(
+            "Equity base for sizing + the MTM daily-loss/drawdown gates. 0 (default) = LIVE-sourced "
+            "from output2.tot_evlu_amt each tick — the operational value for live ignition. A POSITIVE "
+            "value is a TEST inject: it is OVERWRITTEN by live equity when sourcing succeeds, and if "
+            "sourcing fails it becomes a STALE fallback that PAUSES new entries (EQUITY_SOURCE_STALE). "
+            "Use 0 for live."
+        ),
     )
     parser.add_argument("--log-json", action="store_true", help="Force JSON log lines")
     parser.add_argument(
@@ -3394,6 +3422,19 @@ def main(argv: list[str] | None = None) -> None:
     # terminal alert would still be in-flight when flush() returns and be lost at exit (Codex MAJOR).
     notifier = BackgroundNotifier(TelegramNotifier.from_settings(settings, timeout=4.0))
     alert = _make_alert(runtime.partition.log_dir / _ALERT_LOG_NAME, notify=notifier.send)
+
+    # ⓐ 점화 preflight (P4): --account-equity는 라이브 잔고(output2.tot_evlu_amt)가 소싱되면 매 틱 그
+    # 값으로 덮어쓰이는 TEST inject다. 양수 inject가 라이브에서 의미를 갖는 유일한 경우 = 소싱 실패로 stale
+    # fallback이 되는 때인데, 그건 이제 EQUITY_SOURCE_STALE로 신규 진입이 PAUSE된다(ⓒ). 즉 healthy run엔
+    # 무의미·소싱실패 run엔 진입차단 trigger일 뿐 → 라이브 점화엔 0(=live-sourced)을 쓰라고 부팅 1회 경고.
+    if args.account_equity > 0:
+        log.warning("account_equity_injected", extra={"account_equity": args.account_equity})
+        alert(
+            f"PREFLIGHT: --account-equity {args.account_equity:.0f} is a TEST inject — it is "
+            f"OVERWRITTEN by live equity (output2.tot_evlu_amt) when sourcing succeeds, and if "
+            f"sourcing fails it is a STALE fallback that PAUSES new entries (EQUITY_SOURCE_STALE). "
+            f"Use 0 (the default = live-sourced) for live ignition."
+        )
 
     # Live indicator feed is OPT-IN (attended shakeout): without --enable-live-indicators the
     # default NullIndicatorFeed keeps live entries a structural 0. Lazy import keeps the live
