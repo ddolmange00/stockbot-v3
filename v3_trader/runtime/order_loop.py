@@ -821,6 +821,10 @@ class OrderTickReport:
     mtm_realized_krw: float = 0.0
     daily_pnl_pct: float = 0.0
     daily_loss_breached: bool = False
+    # C8 점화 preflight: 라이브 equity 소싱 실패(live_equity=None) + 양수 fallback → 신규 진입을
+    # EQUITY_SOURCE_STALE로 PAUSE 중. 형제 차단기(daily_loss_breached·cumulative_drawdown_pct)와 동일하게
+    # report에 노출해, 한 번만 발화하는 alert를 놓쳐도 대시보드/운영자가 지속 PAUSE 상태를 재구성할 수 있게 한다.
+    equity_source_stale: bool = False
     cumulative_drawdown_pct: float = 0.0  # A3: live DD vs durable peak equity HWM (0 = at peak / inert)
     peak_equity_krw: float = 0.0          # A3: durable high-water mark this tick
     deposit_cash_krw: float | None = None  # A4: live 예수금(dnca_tot_amt), None when cash view absent
@@ -861,6 +865,7 @@ class OrderTickReport:
                 "realized_krw": self.mtm_realized_krw,
                 "daily_pnl_pct": self.daily_pnl_pct,
                 "daily_loss_breached": self.daily_loss_breached,
+                "equity_source_stale": self.equity_source_stale,
                 "cumulative_drawdown_pct": self.cumulative_drawdown_pct,
                 "peak_equity_krw": self.peak_equity_krw,
                 "deposit_cash_krw": self.deposit_cash_krw,
@@ -1917,6 +1922,7 @@ def _evaluate_and_submit_entry(
     trading_date: str,
     cumulative_drawdown_pct: float = 0.0,
     gross_exposure_krw: float = 0.0,
+    equity_source_stale: bool = False,
     alert: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
@@ -2049,6 +2055,9 @@ def _evaluate_and_submit_entry(
                 # RG-M2: 이미 커밋된 gross(managed + open BUYs, caller가 same-tick BUY마다 GROW). RiskEngine이
                 # 여기에 proposed notional을 더해 max_gross_exposure_pct와 비교 → 누적 과노출 hard-block.
                 gross_exposure_krw=gross_exposure_krw,
+                # C8 점화 preflight: 라이브 equity 소싱 실패 + 양수 fallback이면 분모 신뢰불가 →
+                # EQUITY_SOURCE_STALE로 신규 진입 PAUSE(보유 관리 불변). caller가 equity_stale로 세움.
+                equity_source_stale=equity_source_stale,
             ),
             rr_ratio=None,  # rr_checked=False -> decider downsizes, never blocks
         )
@@ -2646,27 +2655,34 @@ def order_tick(
     #     Unlike the daily-loss gate (today's MTM, reset each trading day) this PERSISTS across days,
     #     catching a slow campaign bleed (many small losing days that each stay under the daily limit).
     #     The peak is restored at boot and re-saved every tick, so a restart NEVER resets the drawdown
-    #     to 0 (the daily-loss MAJOR-2 lesson applied to the HWM). With account_equity <= 0 (equity
-    #     unsourced) the HWM cannot advance and the % is 0 -> inert, no fabricated mark (the
-    #     gate_inert / equity_stale alerts above already surface a missing/stale equity feed). The
-    #     breach HARD-BLOCKS new entries in the entry RiskEngine; the kill switch is NOT auto-tripped
-    #     (operator decision) and existing positions keep being managed. ``math.isfinite`` guards the
-    #     HWM against a non-finite injected equity (e.g. ``--account-equity inf``) poisoning the
-    #     durable peak (Codex /codex-safety MINOR). Documented residuals (Codex /codex-safety MAJOR,
-    #     both consistent with existing patterns, NOT new holes): (1) if the live equity feed fails
-    #     and a STALE positive fallback is used, the DD is computed against stale equity — the same
-    #     equity source the daily-loss gate + sizer use, surfaced LOUDLY by the C8 `equity_stale`
-    #     CRITICAL alert above (operator restores the feed); (2) a new in-tick HWM is persisted only
-    #     by the post-tick save, so a crash between the max() here and that save loses ONE tick's new
-    #     high — the same compute-in-tick/save-after-tick window as the durable daily P&L; the error
-    #     direction is an UNDERSTATED DD (more lenient, never a false block) and self-heals on the
-    #     next priced tick. No deposit/withdrawal adjustment (paper = no cash flows; a real account
-    #     would distort the HWM and need flow-netting).
-    if account_equity > 0 and math.isfinite(account_equity):
+    #     to 0 (the daily-loss MAJOR-2 lesson applied to the HWM). When the equity is UNTRUSTED — either
+    #     account_equity <= 0 (unsourced) OR equity_stale (live source failed while a POSITIVE fallback
+    #     is used) — the HWM cannot advance and the % is 0 -> inert, no fabricated mark (the gate_inert /
+    #     equity_stale alerts above already surface a missing/stale equity feed). The breach HARD-BLOCKS
+    #     new entries in the entry RiskEngine; the kill switch is NOT auto-tripped (operator decision)
+    #     and existing positions keep being managed. ``math.isfinite`` guards the HWM against a non-finite
+    #     injected equity (e.g. ``--account-equity inf``) poisoning the durable peak (Codex /codex-safety
+    #     MINOR). Stale-equity residual RESOLVED (Codex /codex-safety MAJOR, this slice): a STALE positive
+    #     fallback no longer advances the HWM nor computes the DD against it (see ``equity_trusted`` below)
+    #     — otherwise the stale-high peak persisted durably and falsely blocked entries after the live feed
+    #     recovered to a lower real value. Remaining residual (NOT a new hole): a new in-tick HWM is
+    #     persisted only by the post-tick save, so a crash between the max() here and that save loses ONE
+    #     tick's new high — the same compute-in-tick/save-after-tick window as the durable daily P&L; the
+    #     error direction is an UNDERSTATED DD (more lenient, never a false block) and self-heals on the
+    #     next priced tick. No deposit/withdrawal adjustment (paper = no cash flows; a real account would
+    #     distort the HWM and need flow-netting).
+    # equity_stale(라이브 소싱 실패 + 양수 fallback)이면 분모를 신뢰할 수 없으므로 — 신규 진입을 막는
+    # 바로 그 이유와 동일하게 — HWM 전진/DD 계산에도 그 stale 양수를 쓰지 않는다. 안 그러면 stale 양수가
+    # durable peak를 부풀려, live equity가 (더 낮은 실값으로) 복구된 뒤 거짓 CUMULATIVE_DRAWDOWN 차단이
+    # durable하게 지속된다(EQUITY_SOURCE_STALE 진입차단의 복구가 self-clearing 안 되는 구멍 — Codex
+    # /codex-safety MAJOR). stale면 이 틱 DD는 inert(무날조·account_equity<=0와 동형) — 진입은
+    # EQUITY_SOURCE_STALE가 이미 막고, 복구되면 마지막 TRUSTED peak 대비 정상 DD로 자동 재개된다.
+    equity_trusted = account_equity > 0 and math.isfinite(account_equity) and not equity_stale
+    if equity_trusted:
         ledger.peak_equity_krw = max(ledger.peak_equity_krw, account_equity)
     cumulative_drawdown_pct = (
         (ledger.peak_equity_krw - account_equity) / ledger.peak_equity_krw * 100.0
-        if ledger.peak_equity_krw > 0 and account_equity > 0 and math.isfinite(account_equity)
+        if ledger.peak_equity_krw > 0 and equity_trusted
         else 0.0
     )
     dd_breached = cumulative_drawdown_pct >= rt.risk_engine.params.cumulative_drawdown_limit_pct
@@ -2800,6 +2816,9 @@ def order_tick(
             trading_date=trading_date,
             cumulative_drawdown_pct=cumulative_drawdown_pct,
             gross_exposure_krw=gross_krw,
+            # C8: live equity 소싱 실패(live_equity=None) + 양수 fallback이면 신규 진입 PAUSE. 같은
+            # equity_stale가 위 C8 CRITICAL alert도 발화 → alert(가시성) + block(리스크 제거) 단일 소스.
+            equity_source_stale=equity_stale,
             alert=alert,
             scheduler=scheduler,  # P2-2: record this polled candidate's tier (fetch_ok=True) for cadence
             now_mono=now_mono,
@@ -2873,6 +2892,7 @@ def order_tick(
         mtm_realized_krw=ledger.realized_pnl_krw,
         daily_pnl_pct=mtm_daily_pnl_pct,
         daily_loss_breached=daily_loss_breached,
+        equity_source_stale=equity_stale,  # C8: 지속 PAUSE 관측(형제 차단기와 동일 표면)
         cumulative_drawdown_pct=cumulative_drawdown_pct,
         peak_equity_krw=ledger.peak_equity_krw,
         deposit_cash_krw=live_cash.deposit_cash_krw if live_cash is not None else None,

@@ -20,6 +20,10 @@ class HardBlockCode(StrEnum):
     GROSS_EXPOSURE_EXCEEDED = "GROSS_EXPOSURE_EXCEEDED"  # 포트폴리오 gross 노출 합계 상한(RG-M2)
     DAILY_LOSS_LIMIT_REACHED = "DAILY_LOSS_LIMIT_REACHED"
     CUMULATIVE_DRAWDOWN_LIMIT_REACHED = "CUMULATIVE_DRAWDOWN_LIMIT_REACHED"  # 누적 DD(peak 대비) 한계
+    # 라이브 잔고 equity 소싱 실패(get_balance_and_equity → None)인데 양수 fallback을 sizer·daily-loss
+    # 분모로 쓰는 상태(C8). 분모를 신뢰할 수 없으므로 신규 진입을 PAUSE(보유 관리/청산은 불변; daily-loss·
+    # drawdown과 동일 정책). 소싱 복구 시 자동 해제. 같은 조건이 C8 CRITICAL alert도 발화(단일 소스).
+    EQUITY_SOURCE_STALE = "EQUITY_SOURCE_STALE"
     SPREAD_TOO_WIDE = "SPREAD_TOO_WIDE"
     LIQUIDITY_TOO_LOW = "LIQUIDITY_TOO_LOW"
     RR_BELOW_ABSOLUTE_MIN = "RR_BELOW_ABSOLUTE_MIN"
@@ -59,6 +63,11 @@ class PortfolioState:
     # 호출=비활성(default 100% cap + gross 0 → 절대 차단 안 함, 하위호환). account_equity <= 0이면 %를
     # 계산할 수 없어 체크 자체가 inert(A3 동형).
     gross_exposure_krw: float = 0.0
+    # C8 점화 preflight: 라이브 잔고 equity 소싱이 실패(live_equity=None)인데 양수 fallback을
+    # account_equity로 쓰는 상태(stale 분모). True면 RiskEngine이 EQUITY_SOURCE_STALE로 신규 진입을
+    # hard-block — 분모를 신뢰할 수 없는 채로 사이징/진입하지 않는다(보유 관리·청산은 불변). default
+    # False = 미배선/레거시 호출(하위호환). 라이브 정상 run은 live_equity가 실값이라 항상 False.
+    equity_source_stale: bool = False
 
 
 @dataclass(frozen=True)

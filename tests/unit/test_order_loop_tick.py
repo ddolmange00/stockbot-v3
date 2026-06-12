@@ -100,9 +100,21 @@ _ACK = {
 }
 
 
-def _router(*, balance_rows=(), price: float | None = None) -> httpx.MockTransport:
+def _router(*, balance_rows=(), price: float | None = None,
+            live_equity: float | None = None) -> httpx.MockTransport:
     """price: a single live price returned for every inquire-price (None -> empty output =
-    no snapshot). Tests drive one symbol's price at a time, mirroring the observe harness."""
+    no snapshot). Tests drive one symbol's price at a time, mirroring the observe harness.
+
+    ``live_equity`` -> output2 ``tot_evlu_amt`` (총평가금액). None (default) returns an EMPTY
+    output2 = no live equity summary (live_equity=None): the injected ``account_equity`` is then
+    authoritative AND, when positive, is treated as a STALE fallback (equity_source_stale=True).
+    A drawdown/HWM test that wants its positive equity TRUSTED must pass live_equity so the loop
+    sees a real balance feed (a real paper account always returns tot_evlu_amt)."""
+    balance_summary = (
+        []
+        if live_equity is None
+        else [{"tot_evlu_amt": str(int(live_equity)), "dnca_tot_amt": str(int(live_equity))}]
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -110,7 +122,7 @@ def _router(*, balance_rows=(), price: float | None = None) -> httpx.MockTranspo
             return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
         if "inquire-balance" in path:
             return httpx.Response(
-                200, json={"rt_cd": "0", "output1": list(balance_rows), "output2": []}
+                200, json={"rt_cd": "0", "output1": list(balance_rows), "output2": balance_summary}
             )
         if "inquire-price" in path:
             if price is None:
@@ -131,8 +143,10 @@ def _router(*, balance_rows=(), price: float | None = None) -> httpx.MockTranspo
     return httpx.MockTransport(handler)
 
 
-def _rt(tmp_path, *, balance_rows=(), price=None, enable_trading="true"):
-    http = httpx.Client(transport=_router(balance_rows=balance_rows, price=price))
+def _rt(tmp_path, *, balance_rows=(), price=None, enable_trading="true", live_equity=None):
+    http = httpx.Client(
+        transport=_router(balance_rows=balance_rows, price=price, live_equity=live_equity)
+    )
     runtime = build_live_runtime(
         _settings(tmp_path, enable_trading=enable_trading),
         now_iso=NOW, nonce="ab12", http=http,
@@ -336,7 +350,8 @@ def test_entry_dry_run_skipped_when_unpriced(tmp_path):
 
 def test_tick_cumulative_drawdown_breach_computes_and_alerts(tmp_path):
     # prior HWM 1억, 라이브 equity 91M = 9% 하락 >= 8% 한계 → DD 계산 + 운영자 alert(킬 자동 X).
-    runtime, rt = _rt(tmp_path)
+    # live_equity=91M → 실 balance 피드(equity_source_stale=False)라 DD가 TRUSTED equity로 계산된다.
+    runtime, rt = _rt(tmp_path, live_equity=91_000_000.0)
     ledger = LoopLedger(peak_equity_krw=100_000_000.0)
     alerts: list[str] = []
     report = order_tick(
@@ -351,7 +366,8 @@ def test_tick_cumulative_drawdown_breach_computes_and_alerts(tmp_path):
 
 def test_tick_new_equity_high_advances_hwm_no_alert(tmp_path):
     # 라이브 equity가 직전 peak 위 → HWM 전진, DD 0, alert 없음. ledger 갱신(persist 대상).
-    runtime, rt = _rt(tmp_path)
+    # live_equity=110M → 실 balance 피드(TRUSTED)라 HWM 전진이 stale 가드에 막히지 않는다.
+    runtime, rt = _rt(tmp_path, live_equity=110_000_000.0)
     ledger = LoopLedger(peak_equity_krw=100_000_000.0)
     alerts: list[str] = []
     report = order_tick(
@@ -382,6 +398,32 @@ def test_tick_non_finite_equity_does_not_poison_hwm(tmp_path):
     )
     assert ledger.peak_equity_krw == 100_000_000.0  # 오염 안 됨(저장돼도 다음 load fail-loud 회피)
     assert report.cumulative_drawdown_pct == 0.0
+
+
+def test_tick_stale_equity_does_not_poison_hwm_then_recovers(tmp_path):
+    # Codex /codex-safety MAJOR: equity_stale(live 소싱 실패 + 양수 fallback)일 때 stale 양수가 durable
+    # HWM를 부풀리면, live가 더 낮은 실값으로 복구된 뒤 거짓 CUMULATIVE_DRAWDOWN이 durable하게 지속된다
+    # (EQUITY_SOURCE_STALE 진입차단의 복구가 self-clearing 안 되는 구멍). 수정: stale면 HWM 미전진 + DD
+    # inert; 복구 후엔 마지막 TRUSTED peak 대비 정상 DD로 재개. 미수정시 tick1이 HWM를 100M로 올려 tick2가
+    # 50% DD로 차단됐을 것.
+    ledger = LoopLedger(peak_equity_krw=50_000_000.0)  # 마지막 TRUSTED peak = 실계좌 50M
+    # tick 1 — STALE: live 소싱 실패(live_equity=None) + 양수 inject 100M(예: --account-equity 오설정).
+    runtime, rt = _rt(tmp_path, live_equity=None)
+    r1 = order_tick(
+        runtime, rt, {}, now=_FRI_MIDDAY, ledger=ledger, account_equity=100_000_000.0,
+    )
+    assert ledger.peak_equity_krw == 50_000_000.0  # stale 양수가 HWM 미오염(전진 차단)
+    assert r1.cumulative_drawdown_pct == 0.0        # stale → DD inert(무날조)
+    # tick 2 — RECOVERED: live 50M 실값. HWM 50M 그대로, DD 0 → 거짓 차단 없음(self-clearing).
+    runtime2, rt2 = _rt(tmp_path, live_equity=50_000_000.0)
+    alerts: list[str] = []
+    r2 = order_tick(
+        runtime2, rt2, {}, now=_FRI_MIDDAY, ledger=ledger,
+        account_equity=50_000_000.0, alert=alerts.append,
+    )
+    assert ledger.peak_equity_krw == 50_000_000.0
+    assert r2.cumulative_drawdown_pct == 0.0
+    assert not any("CUMULATIVE DRAWDOWN" in a for a in alerts)  # 거짓 DD 차단 alert 없음
 
 
 # --------------------------- redaction ---------------------------

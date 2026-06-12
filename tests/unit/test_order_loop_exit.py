@@ -213,6 +213,21 @@ def test_full_exit_is_not_gated_by_kill_or_session(tmp_path):
     assert report.exits_submitted == 1  # exit fired regardless of kill + closed session
 
 
+def test_full_exit_not_frozen_by_equity_stale_gate(tmp_path):
+    """EXIT-always-allowed under the EQUITY_SOURCE_STALE entry PAUSE (이 슬라이스의 가장 안전-critical
+    불변식). equity-stale 가드는 신규 진입만 막고(분모 신뢰불가) 보호 청산은 절대 얼리지 않는다 — 떨어지는
+    가격에 스톱이 얼면 naked 손실. 게이트 ARMED: equity=None(output2 summary 없음→live_equity=None) +
+    양수 account_equity → equity_stale=True. 발화하는 스톱(price 68000 <= stop)은 그래도 SELL을 제출한다.
+    equity_source_stale은 entry RiskEngine에만 흐르고 manage/exit 경로엔 안 들어간다(구조적 분리)."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)  # equity=None
+    managed = {SYM: _position()}
+    report = order_tick(runtime, rt, managed, account_equity=10_000_000.0, now=_FRI_MIDDAY)
+    assert report.equity_source_stale is True   # 게이트 armed(신규 진입이면 차단됐을 상태)
+    assert report.exits_submitted == 1          # 보호 SELL은 얼지 않음(발화)
+    assert report.exit_submissions[SYM].submitted is True
+    assert report.exit_submissions[SYM].action == "full_exit"
+
+
 def test_full_exit_submit_failure_marks_unknown(tmp_path):
     """submit_sell raising (broker reject) does NOT prove the position is gone OR still held: the
     OSM SELL goes UNKNOWN (BLOCKING), an alert fires, the position is retained, reconcile owns it."""

@@ -29,6 +29,7 @@ def _portfolio(
     data_quality_status: str = "OK",
     cumulative_drawdown_pct: float = 0.0,
     gross_exposure_krw: float = 0.0,
+    equity_source_stale: bool = False,
 ) -> PortfolioState:
     return PortfolioState(
         kill_switch_active=kill_switch_active,
@@ -38,6 +39,7 @@ def _portfolio(
         data_quality_status=data_quality_status,
         cumulative_drawdown_pct=cumulative_drawdown_pct,
         gross_exposure_krw=gross_exposure_krw,
+        equity_source_stale=equity_source_stale,
     )
 
 
@@ -185,6 +187,43 @@ def test_daily_loss_checked_before_cumulative_drawdown():
         _ctx(), _portfolio(daily_pnl_pct=-5.0, cumulative_drawdown_pct=20.0)
     )
     assert result.hard_block == HardBlockCode.DAILY_LOSS_LIMIT_REACHED
+
+
+# ---------------------------------------------------------------------------
+# C8 점화 preflight — equity-source-stale hard block (live 소싱 실패 + 양수 fallback)
+# ---------------------------------------------------------------------------
+
+def test_hard_block_equity_source_stale():
+    # 라이브 잔고 equity 소싱 실패 + 양수 fallback → 분모 신뢰불가 → 신규 진입 PAUSE
+    result = ENGINE.evaluate(_ctx(), _portfolio(equity_source_stale=True))
+    assert result.allowed is False
+    assert result.hard_block == HardBlockCode.EQUITY_SOURCE_STALE
+
+
+def test_equity_source_stale_default_false_is_inert():
+    # 미배선 호출(default False)은 절대 차단하지 않는다(하위호환). 라이브 정상 run은 live_equity가
+    # 실값이라 항상 False → 평소엔 무영향.
+    result = ENGINE.evaluate(_ctx(), _portfolio())  # equity_source_stale defaults to False
+    assert result.allowed is True
+    assert result.hard_block is None
+
+
+def test_equity_source_stale_checked_before_proposal_valid():
+    # equity-stale은 data_quality 직후, proposal_valid 앞 — 분모를 모르면 제안 검증 전에 거부.
+    # qty=0(INVALID_PROPOSAL 후보)이어도 equity-stale이 먼저 잡힌다(체인 순서 고정 검증).
+    result = ENGINE.evaluate(
+        _ctx(proposed_qty=0), _portfolio(equity_source_stale=True)
+    )
+    assert result.hard_block == HardBlockCode.EQUITY_SOURCE_STALE
+
+
+def test_equity_source_stale_after_data_quality():
+    # data_quality(STALE)가 equity-stale보다 먼저(체인 순서) — 둘 다 무결성 거부라 의미상 동등하나
+    # data_quality가 상단. 둘 다 set이면 DATA_STALE_OR_CORRUPT가 보고된다.
+    result = ENGINE.evaluate(
+        _ctx(), _portfolio(data_quality_status="STALE", equity_source_stale=True)
+    )
+    assert result.hard_block == HardBlockCode.DATA_STALE_OR_CORRUPT
 
 
 def test_hard_block_spread_too_wide():

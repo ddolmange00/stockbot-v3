@@ -168,6 +168,7 @@ class RiskEngine:
         checks = (
             self._chk_kill_switch,
             self._chk_data_quality,
+            self._chk_equity_source_stale,
             self._chk_proposal_valid,
             self._chk_stop_loss,
             self._chk_duplicate,
@@ -200,6 +201,24 @@ class RiskEngine:
             return (
                 HardBlockCode.DATA_STALE_OR_CORRUPT,
                 f"data quality is {p.data_quality_status} -- refusing entry",
+            )
+        return None
+
+    def _chk_equity_source_stale(
+        self, _c: RiskContext, p: PortfolioState, _r: float | None
+    ) -> tuple | None:
+        # C8 점화 preflight: 라이브 잔고 equity 소싱이 실패했는데 양수 fallback을 sizing·daily-loss 분모로
+        # 쓰는 상태(order_loop이 live_equity=None ∧ account_equity>0일 때 True로 세움). 분모를 신뢰할 수
+        # 없으면 사이징이 과대/과소이고 daily-loss %도 오염되므로 신규 진입을 PAUSE한다 — daily-loss·
+        # drawdown과 동일하게 진입만 막고 청산/킬스위치는 강제하지 않는다(보유 포지션 관리 불변). 소싱이
+        # 복구되면 자동 해제. 같은 조건이 C8 CRITICAL alert도 발화(order_loop) → 운영자 가시성 + 리스크
+        # 제거가 단일 소스. data_quality 바로 다음에 둬 "분모를 모르면 거래하지 않는다" 무결성 게이트를
+        # 체인 상단에 묶는다(원칙 B: 경고가 아니라 제거).
+        if p.equity_source_stale:
+            return (
+                HardBlockCode.EQUITY_SOURCE_STALE,
+                "live account equity source stale (using a positive fallback) -- refusing NEW "
+                "entry until the balance equity feed is restored",
             )
         return None
 

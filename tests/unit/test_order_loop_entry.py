@@ -108,9 +108,20 @@ def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
     )
 
 
-def _router(*, holdings_box, price=None, order_response=None, vwap=None) -> httpx.MockTransport:
+def _router(*, holdings_box, price=None, order_response=None, vwap=None,
+            live_equity: float | None = _EQUITY) -> httpx.MockTransport:
     """holdings_box is a mutable {"rows": [...]} so a simulated fill can appear on the NEXT
-    balance poll (deferred-fill). order_response overrides the order-cash body (default ack)."""
+    balance poll (deferred-fill). order_response overrides the order-cash body (default ack).
+
+    ``live_equity`` -> output2 ``tot_evlu_amt`` (총평가금액). A REAL paper account ALWAYS returns
+    this, so the default mirrors a healthy account (no equity-stale block). ``None`` returns an
+    EMPTY output2 = a balance-summary sourcing failure (live_equity=None) — the C8 condition the
+    equity-stale alert + EQUITY_SOURCE_STALE entry block fire on (tests that exercise that path)."""
+    balance_summary = (
+        []
+        if live_equity is None
+        else [{"tot_evlu_amt": str(int(live_equity)), "dnca_tot_amt": str(int(live_equity))}]
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -118,7 +129,8 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None) -> http
             return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
         if "inquire-balance" in path:
             return httpx.Response(
-                200, json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": []}
+                200,
+                json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": balance_summary},
             )
         if "inquire-price" in path:
             if price is None:
@@ -140,10 +152,11 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None) -> http
 
 
 def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_response=None,
-        vwap=None):
+        vwap=None, live_equity: float | None = _EQUITY):
     box = holdings_box if holdings_box is not None else {"rows": []}
     http = httpx.Client(
-        transport=_router(holdings_box=box, price=price, order_response=order_response, vwap=vwap)
+        transport=_router(holdings_box=box, price=price, order_response=order_response, vwap=vwap,
+                          live_equity=live_equity)
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators())
@@ -392,14 +405,21 @@ def test_zero_atr_is_not_sizable_no_submit(tmp_path):
 
 
 def test_zero_account_equity_is_not_sizable_no_submit(tmp_path):
-    """account_equity 0 (the inject default before the equity-sourcing slice) -> sizing not
-    sizable -> no order. An extra safety on top of the rvol/atr gate."""
-    runtime, rt, _ = _rt(tmp_path)
+    """account_equity 0 (the --account-equity 0 live default) -> sizing not sizable -> no order.
+    An extra safety on top of the rvol/atr gate. live_equity=None (no balance summary) so the
+    injected 0 is authoritative; equity_source_stale stays False (0 is not > 0) — the structural
+    no-size path, NOT the equity-stale block (which targets a POSITIVE stale fallback)."""
+    runtime, rt, _ = _rt(tmp_path, live_equity=None)
     report = order_tick(
         runtime, rt, {}, candidates=[_candidate()], account_equity=0.0, now=_FRI_MIDDAY
     )
-    assert report.submissions[TARGET].submitted is False
+    sub = report.submissions[TARGET]
+    assert sub.submitted is False
     assert report.orders_submitted == 0
+    # 경계 고정(>0 vs >=0 mutant 사살): account_equity=0은 equity_stale=False(0 not > 0) → 이건 no-size
+    # 경로지 EQUITY_SOURCE_STALE 차단이 아니다. mutant가 `> 0`을 `>= 0`으로 뒤집으면 stale 차단이 돼 reason에
+    # 'stale'이 들어오므로 이 단언이 잡는다.
+    assert "stale" not in (sub.reason or "").lower()
 
 
 def test_non_immediate_trigger_does_not_submit(tmp_path):
@@ -751,13 +771,32 @@ def test_account_equity_stale_alerts_when_live_unavailable(tmp_path):
     # C8 (Codex /codex-safety REAL): live equity 소싱 실패(router에 output2.tot_evlu_amt 없음 →
     # get_balance_and_equity live_equity=None) + 양수 fallback(account_equity>0)을 조용히 사용 →
     # CRITICAL account_equity_stale alert로 표면화(양수 stale 침묵 금지, gate_inert[<=0]와 별개).
-    runtime, rt, _ = _rt(tmp_path, indicators=NullIndicatorFeed())
+    runtime, rt, _ = _rt(tmp_path, indicators=NullIndicatorFeed(), live_equity=None)
     alerts: list[str] = []
     order_tick(
         runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
         now=_FRI_MIDDAY, alert=alerts.append,
     )
     assert any("EQUITY STALE" in a for a in alerts), alerts
+
+
+def test_equity_stale_blocks_new_entry(tmp_path):
+    # C8 점화 preflight (이 슬라이스): live equity 소싱 실패(live_equity=None) + 양수 fallback이면
+    # 분모를 신뢰할 수 없으므로 would_trigger 후보라도 신규 진입을 PAUSE한다(EQUITY_SOURCE_STALE 하드블록).
+    # _StubIndicators(would_trigger=True) + live_equity=None + 양수 account_equity = 정확히 그 조건.
+    # alert(C8)도 같은 조건에 발화 → 가시성 + 리스크 제거가 단일 소스. 보유 포지션 관리는 불변(여기선
+    # 보유 없음). live_equity가 정상이면(test_stub_indicator_submits_one_market_buy) 동일 후보가 진입.
+    runtime, rt, _ = _rt(tmp_path, live_equity=None)  # stub indicators (would_trigger) by default
+    alerts: list[str] = []
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        now=_FRI_MIDDAY, alert=alerts.append,
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is False
+    assert report.orders_submitted == 0
+    assert "equity" in (sub.reason or "").lower() and "stale" in (sub.reason or "").lower()
+    assert any("EQUITY STALE" in a for a in alerts), alerts  # block + alert from one condition
 
 
 def test_expired_candidate_skipped_from_entry(tmp_path):

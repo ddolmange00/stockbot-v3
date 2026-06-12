@@ -53,7 +53,7 @@
 | **P1** | 운영 생존성: CRITICAL 알림·헬스·PnL 그래프 | 없음 — **최우선** | 1 지원 |
 | **P2** | KIS 과부하 방지 (rate-limit) | 없음 — **현재 위험 활성** | 1 선행 |
 | **P3** | 하드코딩 청산·env 배선 (28건 감사 반영) | 없음 | 0 잔여 |
-| **P4** | 라이브 점화 + 주문 회수 L3 (구 §게이트 0) | 상승장 attended·장중 probe 2종 | **1** |
+| **P4** | 라이브 점화 + 주문 회수 L3 (구 §게이트 0) | attended·장중 probe 2종 (하락장 무관=REGIME_SOFT_PAPER) | **1** |
 | **P5** | 레짐 3-state + 하락장 우량주 트랙 (VALUE_PULLBACK) | 일부 즉시 / 활성화=측정 | 1~2 |
 | **P6** | 계획 분할진입 EntryPlan (1·2·3차) | **P4의 L3 선결** | 2~3 |
 | **P7** | 측정→가중 첫 사이클 + 슬롯 경합 우선순위 | 데이터 누적(시간 게이트) | **2** |
@@ -100,16 +100,17 @@
 - [x] **P3-5 ✅ `b7e4205`+P2-6 보강** env example 전수 문서화(RiskEngine/sizing/TP/stale/activation 임계 + KIS_QUOTE_*·KIS_CALLS_PER_SEC + A1 세율 0.20 정정[0.18 stale 잔재]).
 - 검증 완료: test_p3_env_wiring 203줄 라운드트립 + 기본값 불변(동작 회귀 0) + 3,164 passed·ruff clean. ⚠️owner 확인 권장: 실 env 파일의 `PAPER_TAX_RATE_PCT`가 0.18이면 0.20으로(2026 법정세율, cost_model과 정합).
 
-### P4 — 라이브 점화 + 주문 회수 L3 (= STAGE 1, 구 §게이트 0) [게이트: 상승장 attended + 장중 probe]
+### P4 — 라이브 점화 + 주문 회수 L3 (= STAGE 1, 구 §게이트 0) [게이트: attended + 장중 probe (하락장 무관)]
 
+> ⚠️ **"상승장" 게이트 오류 정정(2026-06-12)**: paper 점화는 **상승장을 요구하지 않는다**. `REGIME_SOFT_PAPER=true`(paper 전용, plist env에 이미 설정)가 하락장에서 `kospi_trend_ok`를 non-blocking으로 만들어 진입이 발화되고 `soft_unmet`에 "하락장 미충족"으로만 기록된다(observe_loop.py:369·791, order_loop도 적용). 이게 P5 "하락장=기회"의 작동 메커니즘. 따라서 점화 게이트 = **장중(라이브 시세) + attended + kill-switch + 점화 preflight 완료**뿐 — regime은 무관.
 > 선행 권고 충족(2026-06-12): P1(CRITICAL 푸시·heartbeat)·P2(폴 예산+quote-split) 완료 — 점화 전 잔여 owner 액션 = 텔레그램 자격 실값 정정(현재 placeholder=DISABLED)·KIS_QUOTE_* 키 주입(선택).
 
 - [ ] **B-1-1** inquire-daily paper 응답 필드 라이브 잔여 probe (원칙 A)
-- [ ] **B-1-3** 통제 셰이크아웃 **양성경로** — 상승장 attended·소액·`--enable-live-indicators`·`--max-ticks`로 **주문→체결→C3 합성스톱→build 실증**. runbook=`docs/shakeout_runbook.md`. (음성경로 PASS 2026-06-09)
+- [ ] **B-1-3** 통제 셰이크아웃 **양성경로** — attended·소액·`--enable-live-indicators`·`--max-ticks`로 **주문→체결→C3 합성스톱→build 실증**. 하락장도 가능(REGIME_SOFT_PAPER → kospi_trend_ok non-blocking). runbook=`docs/shakeout_runbook.md`. (음성경로 PASS 2026-06-09)
 - [x] **B-1-4** launchd plist(order_loop) — ✅ **설치·평일 09:00 자동가동 확인(2026-06-12 plutil 실측**, --interval 5·--enable-live-indicators·--max-runtime-sec 23400·RunAtLoad false). ⚠️ one-shot confirmation/timebox 가드 검토 잔여(무인 BUY 방지 — 현재 paper+ENABLE_TRADING 게이트 의존).
 - [ ] **L3 probe 2종**(장중): ①KIS 지정가 세션수명(마감 자동소멸 vs carryover) ②paper 미체결주문 가시성 → 실측 후:
 - [ ] **L3 본구현**: `_reap_stale_limits` reaper(논제 무효화·timeout 시 resting LIMIT cancel)·CRITICAL-2 부분체결 cancel 레이스·CRITICAL-3 reconcile confirm_cancel·reap cooldown. **kill-switch 완전성의 잔여 구멍**(현재 kill 후에도 resting LIMIT 체결 가능, `order_loop.py:2511-2533` 경보만) + **P6 분할진입의 선결**.
-- [ ] **점화 preflight**(RG-M2 잔여): ⓐlive equity 소싱 확인·`--account-equity 0` ⓑopen_buys 전부 commit_price 보유(또는 cold boot) ⓒequity-stale 시 신규 진입 자동 PAUSE 검토(현재 alert만).
+- [~] **점화 preflight**(RG-M2 잔여): **ⓒ ✅ 완료(2026-06-12)** = equity-stale(라이브 소싱 실패 + 양수 fallback) 시 신규 진입 **EQUITY_SOURCE_STALE 하드블록**(이전 alert-only 갭 해소, 보유 관리/청산 불변·daily-loss/drawdown 동일 정책). 같은 조건이 HWM 전진/DD도 inert화(Codex MAJOR: stale 양수가 durable peak 오염→복구 후 거짓 DD 차단 지속 차단). OrderTickReport에 노출. 검증=Codex /codex-safety GO + deep-review 27-agent(전건 MINOR/NIT). 3171 passed. **잔여 ⓐⓑ**: ⓐlive equity 소싱 확인·`--account-equity 0`(ⓒ가 stale-inject를 차단하므로 안전성은 닫힘, 운영 권장값만) ⓑopen_buys 전부 commit_price 보유(또는 cold boot). **잔여 residual(정직)**: resting-LIMIT(L1/L2)이 stale 直前 이미 제출됐으면 체결→build는 stale 게이트가 안 막음(kill-switch resting-BUY와 동류 선재 잔여, L3가 공통 fix·C8 alert가 수동 cancel 경로).
 - [~] **B-1-5** sidecar 영속 = prod 단계 연기(P9). **B-1-6 잔여**: ①stale 거래일 캘린더 근본수정 ②rvol_confirm activation 정책 재검토.
 - [ ] **B-3-2** 라이브 루프 → dashboard_state 실데이터 검증(점화 후) / **B-3-3** monitor cycle 문서화.
 - 검증: `/codex-safety` + `/codex-redteam` 필수(라이브 점화 전), attended + kill-switch 대기.
