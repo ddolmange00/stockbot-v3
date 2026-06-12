@@ -20,9 +20,10 @@ import logging
 
 import httpx
 
-from common.kis.auth import KisTokenManager
+from common.kis.auth import KisTokenManager, token_cache_path
 from common.kis.client import KisReadOnlyClient
 from common.kis.config import from_quote_settings
+from common.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
 from common.market_data.kis_minute_records import (
     MINUTE_CHART_PATH,
     MinuteBar,
@@ -45,8 +46,12 @@ def build_quote_client(
 
     `from_quote_settings` raises KisConfigError on non-paper / missing credentials,
     so a scanner that wires this gets a working client or a loud failure — never a
-    silent no-op. The token manager has no on-disk cache (fresh issuance per process;
-    a single scan issues one token — within KIS issuance limits).
+    silent no-op. The token manager shares an on-disk cache (P2-3) keyed by env with
+    the trader's observe/order processes: when they hold the SAME paper app key the
+    fingerprint binding lets all three reuse ONE issuance (cuts EGW00133 issuance
+    contention); a different key degrades safely to per-process issuance. The client
+    also carries the per-process KIS call throttle/counter (P2-4, cap opt-in via
+    KIS_CALLS_PER_SEC).
 
     ``probe_auth``: when True, eagerly issue the access token HERE (at assembly) so a
     TOTAL auth failure — keys present but token issuance fails (expired/invalid app key,
@@ -58,10 +63,15 @@ def build_quote_client(
     """
     config = from_quote_settings(settings)  # paper-only, no account, fail-closed
     client = http if http is not None else httpx.Client(timeout=_HTTP_TIMEOUT_SEC)
-    token_manager = KisTokenManager(config, client)
+    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    token_cache = token_cache_path(state_root, config.env, config.app_key, config.app_secret)
+    token_manager = KisTokenManager(config, client, cache_path=token_cache)
     if probe_auth:
         token_manager.token()  # raises KisAuthError on total auth failure (캡처 금지)
-    return KisReadOnlyClient(config, token_manager, client)
+    rate_limiter = KisRateLimiter(
+        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC"))
+    )
+    return KisReadOnlyClient(config, token_manager, client, rate_limiter=rate_limiter)
 
 
 def fetch_intraday_minute_bars(

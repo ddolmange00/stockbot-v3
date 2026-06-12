@@ -30,6 +30,7 @@ from common.kis.order_records import (
     parse_account_equity,
     parse_balance_holdings,
 )
+from common.kis.rate_limiter import KisRateLimiter
 
 # KisApiError is re-exported here for back-compat (callers import it from kis_client).
 from common.kis.transport import KisApiError, KisTransport
@@ -53,10 +54,12 @@ class KisReadOnlyClient:
         sleep_fn: Callable[[float], None] = time.sleep,
         max_retries: int = 2,
         backoff_base_sec: float = 0.5,
+        rate_limiter: KisRateLimiter | None = None,
     ) -> None:
         self._transport = KisTransport(
             config, token_manager, http,
             sleep_fn=sleep_fn, max_retries=max_retries, backoff_base_sec=backoff_base_sec,
+            rate_limiter=rate_limiter,
         )
         self._config = config
 

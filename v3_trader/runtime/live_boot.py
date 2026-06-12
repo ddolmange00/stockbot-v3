@@ -27,6 +27,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from common.kis.auth import token_cache_path
+from common.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
 from common.utils.env_loader import Settings
 
 # kis_auth imported first so its logger muting is active before any KIS HTTP.
@@ -67,6 +69,13 @@ class LiveRuntime:
     run_context: RunContext    # provenance stamped onto every persisted record
     http: httpx.Client
     token_manager: KisTokenManager
+    # P2-4: one KIS call throttle + counter for THIS process, shared by the read-only
+    # client and the order client (both built from this runtime) so they draw on ONE
+    # throttle/counter, not one each. NOTE: this is per-process only — it does NOT
+    # coordinate across the scanner/observe/order processes; each throttles itself to
+    # its own KIS_CALLS_PER_SEC share (cross-process budget = P2-6, future). None only
+    # in legacy/test runtimes built directly.
+    rate_limiter: KisRateLimiter | None = None
 
     def redacted(self) -> dict[str, object]:
         """Secret-free boot summary (safe to log)."""
@@ -77,6 +86,11 @@ class LiveRuntime:
             "log_dir": str(self.partition.log_dir),
             "provenance": self.run_context.to_dict(),
             "config": self.config.redacted(),
+            "kis_rate_cap": (
+                self.rate_limiter.proactive_cap_enabled
+                if self.rate_limiter is not None
+                else None
+            ),
         }
 
 
@@ -118,7 +132,18 @@ def build_live_runtime(
     )
 
     client = http if http is not None else httpx.Client(timeout=15.0)
-    token_manager = KisTokenManager(config, client)
+    # P2-3: shared on-disk token cache under SHARED_STATE_DIR (NOT the mode partition)
+    # so the scanner + observe + order processes that share the paper app key reuse ONE
+    # issuance. Keyed by env AND credential fingerprint, so different keys never clobber
+    # one file (the fingerprint binding inside also refuses a foreign token). atomic
+    # write -> file mode 0600 (mkstemp).
+    token_cache = token_cache_path(state_root, config.env, config.app_key, config.app_secret)
+    token_manager = KisTokenManager(config, client, cache_path=token_cache)
+    # P2-4: proactive cap is opt-in (env KIS_CALLS_PER_SEC, per-process share);
+    # unset = cap disabled, leaving the reactive cooldown + call counter active.
+    rate_limiter = KisRateLimiter(
+        max_calls_per_sec=parse_calls_per_sec(settings.get("KIS_CALLS_PER_SEC"))
+    )
 
     return LiveRuntime(
         config=config,
@@ -128,4 +153,5 @@ def build_live_runtime(
         run_context=run_context,
         http=client,
         token_manager=token_manager,
+        rate_limiter=rate_limiter,
     )

@@ -307,16 +307,17 @@ def test_run_scan_once_no_news_now_skips_news(tmp_path: Path):
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 
 
-def _quote_settings() -> Settings:
-    return Settings(
-        {
-            "KIS_ENV": "paper",
-            "KIS_BASE_URL": PAPER_URL,
-            "KIS_APP_KEY": "k" * 36,
-            "KIS_APP_SECRET": "s" * 180,
-        },
-        "test",
-    )
+def _quote_settings(state_dir=None) -> Settings:
+    base = {
+        "KIS_ENV": "paper",
+        "KIS_BASE_URL": PAPER_URL,
+        "KIS_APP_KEY": "k" * 36,
+        "KIS_APP_SECRET": "s" * 180,
+    }
+    if state_dir is not None:
+        # P2-3: isolate the on-disk token cache to tmp (away from real shared/state).
+        base["SHARED_STATE_DIR"] = str(state_dir)
+    return Settings(base, "test")
 
 
 def _intraday_http(*, token_status: int, minute_rt_cd: str = "0") -> httpx.Client:
@@ -337,22 +338,23 @@ def _intraday_http(*, token_status: int, minute_rt_cd: str = "0") -> httpx.Clien
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-def test_build_live_intraday_provider_total_auth_outage_fails_loud():
+def test_build_live_intraday_provider_total_auth_outage_fails_loud(tmp_path):
     """전면 인증 실패(토큰 발급 불가) → KisAuthError로 시끄럽게 실패(조립 시점, 파일 쓰기 전).
 
     이것이 정직성 게이트: 키는 있으나 토큰이 전혀 안 나오면 "intraday 스캔했으나 신호 없음"
-    오인 파일(scan_profile=intraday_hot) 대신 시끄러운 실패가 나야 한다.
+    오인 파일(scan_profile=intraday_hot) 대신 시끄러운 실패가 나야 한다. (빈 tmp 캐시로 격리해
+    디스크 캐시 hit가 발급 실패를 가리지 않게 한다.)
     """
     from common.kis.auth import KisAuthError
     from v3_discord.scan_runner import build_live_intraday_provider
 
     with pytest.raises(KisAuthError):
         build_live_intraday_provider(
-            _quote_settings(), http=_intraday_http(token_status=500)
+            _quote_settings(tmp_path), http=_intraday_http(token_status=500)
         )
 
 
-def test_build_live_intraday_provider_probe_ok_then_per_symbol_transient_soft():
+def test_build_live_intraday_provider_probe_ok_then_per_symbol_transient_soft(tmp_path):
     """probe 성공 후의 종목별 일시 실패는 per-symbol fail-soft(slice4 불변식 유지).
 
     토큰은 정상 발급(probe 통과) → provider 조립 성공. 이후 한 종목 분봉 fetch가
@@ -362,12 +364,12 @@ def test_build_live_intraday_provider_probe_ok_then_per_symbol_transient_soft():
     from v3_discord.scan_runner import build_live_intraday_provider
 
     prov = build_live_intraday_provider(
-        _quote_settings(), http=_intraday_http(token_status=200, minute_rt_cd="1")
+        _quote_settings(tmp_path), http=_intraday_http(token_status=200, minute_rt_cd="1")
     )
     assert prov.get_intraday_bars("005930") is None  # soft, scan proceeds
 
 
-def test_build_order_book_provider_reuses_intraday_client_no_second_probe():
+def test_build_order_book_provider_reuses_intraday_client_no_second_probe(tmp_path):
     """OBI provider는 분봉 provider의 auth-probed client를 재사용한다(Codex MAJOR fix).
 
     분봉 조립이 토큰을 1회 발급(probe) → 같은 client를 OBI에 넘기면 2차 토큰 발급/2차 auth
@@ -379,11 +381,11 @@ def test_build_order_book_provider_reuses_intraday_client_no_second_probe():
     )
 
     intraday = build_live_intraday_provider(
-        _quote_settings(), http=_intraday_http(token_status=200)
+        _quote_settings(tmp_path), http=_intraday_http(token_status=200)
     )
     # client= 재사용 경로: settings 자격증명을 다시 안 보고 같은 client를 탄다(2차 probe 없음).
     ob = build_order_book_provider(
-        _quote_settings(), client=intraday.client
+        _quote_settings(tmp_path), client=intraday.client
     )
     assert ob.name == "kis_order_book"
     assert "order_book" in ob.capabilities

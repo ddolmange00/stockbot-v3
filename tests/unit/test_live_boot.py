@@ -113,3 +113,28 @@ def test_boot_asserts_run_id_mode_matches_partition(tmp_path, monkeypatch):
     http = _http()
     with http, pytest.raises(RunModeError):
         build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+
+
+def test_boot_attaches_rate_limiter_disabled_by_default(tmp_path):
+    """P2-4: boot attaches a per-process limiter; the proactive cap is OFF unless
+    KIS_CALLS_PER_SEC is set (guards against silent regression to legacy no-throttle)."""
+    from common.kis.rate_limiter import KisRateLimiter
+
+    rt, http = _build(tmp_path)
+    with http:
+        assert isinstance(rt.rate_limiter, KisRateLimiter)
+        assert rt.rate_limiter.proactive_cap_enabled is False
+
+
+def test_boot_wires_kis_calls_per_sec(tmp_path):
+    """KIS_CALLS_PER_SEC enables the proactive cap (env is actually read at boot)."""
+    rt, http = _build(tmp_path, KIS_CALLS_PER_SEC="4")
+    with http:
+        assert rt.rate_limiter.proactive_cap_enabled is True
+
+
+def test_boot_below_floor_cap_disabled(tmp_path):
+    """A below-floor KIS_CALLS_PER_SEC is treated as misconfig -> cap disabled (safe)."""
+    rt, http = _build(tmp_path, KIS_CALLS_PER_SEC="0.01")
+    with http:
+        assert rt.rate_limiter.proactive_cap_enabled is False

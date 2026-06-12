@@ -156,30 +156,40 @@ def test_build_quote_client_default_is_lazy_no_token_call():
     assert rec.token_calls == 0
 
 
-def test_build_quote_client_probe_auth_issues_token_once():
-    """probe_auth=True → 조립 시 토큰 1회 강제 발급(성공 시 정상 클라이언트 반환)."""
+def test_build_quote_client_probe_auth_issues_token_once(tmp_path):
+    """probe_auth=True → 조립 시 토큰 1회 강제 발급(성공 시 정상 클라이언트 반환).
+
+    SHARED_STATE_DIR=tmp_path: P2-3 디스크 토큰캐시를 실 shared/state 밖으로 격리(테스트 오염 방지).
+    """
     rec = _RecordingTokenHttp()
-    client = build_quote_client(_quote_settings(), http=rec.client(), probe_auth=True)
+    client = build_quote_client(
+        _quote_settings(SHARED_STATE_DIR=str(tmp_path)), http=rec.client(), probe_auth=True
+    )
     assert isinstance(client, KisReadOnlyClient)
     assert rec.token_calls == 1
 
 
-def test_build_quote_client_probe_auth_total_failure_fails_loud():
+def test_build_quote_client_probe_auth_total_failure_fails_loud(tmp_path):
     """전면 인증 실패(토큰 발급 비-200) → KisAuthError 전파(시끄러운 실패, 캡처 금지).
 
     이것이 정직성 게이트의 핵심: 키는 있으나 토큰 발급이 전면 실패하면 조립이 시끄럽게
-    실패해, "intraday 스캔했으나 신호 없음" 오인 파일이 쓰이는 것을 막는다.
+    실패해, "intraday 스캔했으나 신호 없음" 오인 파일이 쓰이는 것을 막는다. (캐시 비어있는 tmp로
+    격리해 디스크 캐시 hit가 발급 실패를 가리지 않게 한다.)
     """
     rec = _RecordingTokenHttp(token_status=500)
     with pytest.raises(KisAuthError):
-        build_quote_client(_quote_settings(), http=rec.client(), probe_auth=True)
+        build_quote_client(
+            _quote_settings(SHARED_STATE_DIR=str(tmp_path)), http=rec.client(), probe_auth=True
+        )
 
 
-def test_build_quote_client_probe_then_query_reuses_token():
+def test_build_quote_client_probe_then_query_reuses_token(tmp_path):
     """probe로 발급된 토큰은 in-memory 캐시 → 이후 query가 재발급 없이 재사용(slice4 불변식의
     토대: per-symbol 실패는 토큰 재발급이 아니라 transport/rt_cd 실패만)."""
     rec = _RecordingTokenHttp()
-    client = build_quote_client(_quote_settings(), http=rec.client(), probe_auth=True)
+    client = build_quote_client(
+        _quote_settings(SHARED_STATE_DIR=str(tmp_path)), http=rec.client(), probe_auth=True
+    )
     assert rec.token_calls == 1
     client.query(tr_id="X", path="/uapi/domestic-stock/v1/quotations/foo", params={})
     assert rec.token_calls == 1  # cached token reused, NOT re-issued

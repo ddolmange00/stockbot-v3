@@ -51,6 +51,22 @@ def _fingerprint(app_key: str, app_secret: str) -> str:
     return digest[:16]
 
 
+def token_cache_path(
+    state_dir: str | Path, env: str, app_key: str, app_secret: str
+) -> Path:
+    """Path to the shared on-disk token cache (P2-3), keyed by env AND credential.
+
+    The credential fingerprint is in the FILENAME (not only bound inside the file):
+    processes holding DIFFERENT app keys then use SEPARATE files and never
+    ping-pong-overwrite one shared cache (deep-review token-cache-cross-credential
+    -thrash). Processes holding the SAME key share one file — the intended
+    cross-process single-issuance. The fingerprint is a non-secret 16-hex SHA-256
+    prefix; the token / appsecret are never part of the path.
+    """
+    fp = _fingerprint(app_key, app_secret)
+    return Path(state_dir) / f"kis_token.{env}.{fp}.json"
+
+
 class KisTokenManager:
     """Issues, caches, and refreshes the KIS access token for one KisConfig."""
 
@@ -99,7 +115,14 @@ class KisTokenManager:
     def _load_cache(self, now: datetime) -> bool:
         if self._cache_path is None:
             return False
-        data = read_json_or_none(self._cache_path)
+        try:
+            data = read_json_or_none(self._cache_path)
+        except (ValueError, OSError):
+            # A corrupt / unreadable cache (truncated JSON, bad perms, partial external
+            # write) is a cache MISS, never a crash: a damaged token cache must not take
+            # down a live order-loop auth probe (it would reissue under the cooldown).
+            # JSONDecodeError is a ValueError; never log the file contents (may hold a token).
+            return False
         if not isinstance(data, dict):
             return False
         if data.get("fingerprint") != self._fp:
@@ -176,14 +199,25 @@ class KisTokenManager:
     def _persist_cache(self) -> None:
         if self._cache_path is None or self._expires_at is None or self._access_token is None:
             return
-        write_json(
-            self._cache_path,
-            {
-                "fingerprint": self._fp,
-                "access_token": self._access_token,
-                "expires_at_iso": self._expires_at.isoformat(),
-            },
-        )
+        try:
+            write_json(
+                self._cache_path,
+                {
+                    "fingerprint": self._fp,
+                    "access_token": self._access_token,
+                    "expires_at_iso": self._expires_at.isoformat(),
+                },
+            )
+        except OSError as exc:
+            # Persisting the token is an optimisation (cross-process reuse); a write
+            # failure (disk full / unwritable SHARED_STATE_DIR) must NOT turn a freshly
+            # issued, in-memory token into an auth failure that stops live protection.
+            # Log the error TYPE only — never the token/path contents. (AtomicWriteError
+            # subclasses OSError.)
+            logger.warning(
+                "kis token cache persist failed (%s) — continuing on in-memory token",
+                type(exc).__name__,
+            )
 
 
 def _safe_msg_cd(resp: httpx.Response) -> str:

@@ -14,6 +14,33 @@ from typing import Any
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _guard_real_state_token_cache():
+    """Fail loudly if a test writes the REAL on-disk KIS token cache (P2-3 isolation).
+
+    The token cache (``shared/state/kis_token.<env>.json``) defaults to the real
+    shared dir in production; a test that issues a token without pointing
+    ``SHARED_STATE_DIR`` at ``tmp_path`` would silently corrupt it AND mask
+    auth-failure tests via a stale cache hit (the exact bug P2-3 wiring first hit).
+    This converts that silent pollution into a loud failure naming the offending
+    test. Only NEW files are removed/flagged, so a pre-existing real cache (from an
+    actual run) is left untouched rather than clobbered by the test session.
+    """
+    state_dir = Path("shared/state")
+    pattern = "kis_token.*.json"
+    before = set(state_dir.glob(pattern)) if state_dir.exists() else set()
+    yield
+    after = set(state_dir.glob(pattern)) if state_dir.exists() else set()
+    new = sorted(str(p) for p in (after - before))
+    for p in new:
+        Path(p).unlink(missing_ok=True)
+    assert not new, (
+        f"test created the REAL KIS token cache {new} — point SHARED_STATE_DIR at "
+        "tmp_path so the on-disk token cache is isolated (P2-3)"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Sample candidate fixture (matches shared/candidates/sample_US_PREMARKET_*.json)
 # ---------------------------------------------------------------------------

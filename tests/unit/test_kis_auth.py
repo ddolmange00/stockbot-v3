@@ -116,6 +116,51 @@ def test_cache_fingerprint_mismatch_ignored(tmp_path):
     assert calls["n"] == 1
 
 
+def test_token_cache_path_keyed_by_env_and_fingerprint(tmp_path):
+    """The cache filename includes the credential fingerprint, so DIFFERENT app keys
+    use SEPARATE files (no cross-credential thrash) and the SAME key shares one file."""
+    from common.kis.auth import _fingerprint, token_cache_path
+
+    p1 = token_cache_path(tmp_path, "paper", "keyA", "secA")
+    p2 = token_cache_path(tmp_path, "paper", "keyB", "secB")  # different creds
+    p1_again = token_cache_path(tmp_path, "paper", "keyA", "secA")  # same creds
+    assert p1 != p2                       # different keys -> different files
+    assert p1 == p1_again                 # same key -> one shared file
+    assert _fingerprint("keyA", "secA") in p1.name
+    assert "keyA" not in str(p1) and "secA" not in str(p1)  # secret never in the path
+
+
+def test_corrupt_cache_treated_as_miss_and_reissues(tmp_path):
+    """A truncated/garbage cache file is a MISS, not a crash (Codex /codex-safety MAJOR).
+
+    Enabling the disk cache (P2-3) must not let a damaged file take down a live auth probe.
+    """
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    cache = tmp_path / "tok.json"
+    cache.write_text("{not valid json")  # corrupt / partial write
+    transport, calls = _transport([_ok_body(token="reissued")])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(_config(), http, now_fn=clock, cache_path=cache)
+        assert mgr.token() == "reissued"  # corrupt cache ignored, reissued via HTTP
+    assert calls["n"] == 1
+
+
+def test_persist_failure_returns_in_memory_token(tmp_path):
+    """A token-cache WRITE failure must not turn a freshly issued token into an auth
+    failure (Codex /codex-safety MAJOR). cache parent is a regular file → write raises
+    AtomicWriteError → best-effort persist swallows it and returns the in-memory token."""
+    clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
+    blocker = tmp_path / "blocked"
+    blocker.write_text("i am a file, not a dir")
+    cache = blocker / "tok.json"  # parent is a file -> mkdir/write fails
+    transport, calls = _transport([_ok_body(token="tok-abc")])
+    with httpx.Client(transport=transport) as http:
+        mgr = KisTokenManager(_config(), http, now_fn=clock, cache_path=cache)
+        assert mgr.token() == "tok-abc"  # issued + returned despite persist failure
+    assert calls["n"] == 1
+    assert not cache.exists()  # nothing was persisted
+
+
 def test_cooldown_blocks_reissue_without_valid_token():
     clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
     # first issue ok but already expired (expires_in tiny), forcing reissue need

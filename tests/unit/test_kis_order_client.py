@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 
+from common.kis.rate_limiter import KisRateLimiter
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_config import PAPER_TR_IDS, KisConfig
 from v3_trader.execution.kis_order_client import KisOrderClient, OrderGateError
@@ -213,3 +214,207 @@ def test_replace_rejects_bad_qty_price():
             client.replace("O", "G", order_type=OrderType.LIMIT, new_qty=0, new_price=100.0)
         with pytest.raises(ValueError):
             client.replace("O", "G", order_type=OrderType.LIMIT, new_qty=1, new_price=0.0)
+
+
+# -- rate limiter on the ORDER path (P2-4 wiring + re-POST regression locks) --------
+
+
+class _OrderSpyLimiter:
+    """Records the order transport's limiter calls (wiring assertions)."""
+
+    def __init__(self) -> None:
+        self.acquires = 0
+        self.rate_limited = 0
+
+    def acquire(self) -> None:
+        self.acquires += 1
+
+    def note_rate_limited(self) -> None:
+        self.rate_limited += 1
+
+
+def _seq_recorder(responses):
+    """Mock transport serving the token endpoint + a SEQUENCE of order-cash responses.
+
+    responses: list of (status, json_body); the last entry repeats once exhausted.
+    Returns (transport, seen) where seen records each non-token POST body.
+    """
+    seen = []
+    state = {"i": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        seen.append(json.loads(request.content) if request.content else None)
+        i = min(state["i"], len(responses) - 1)
+        state["i"] += 1
+        status, payload = responses[i]
+        return httpx.Response(status, json=payload)
+
+    return httpx.MockTransport(handler), seen
+
+
+def _client_with_limiter(transport, limiter, cfg=None):
+    cfg = cfg or _config()
+    http = httpx.Client(transport=transport)
+    tokens = KisTokenManager(cfg, http)
+    client = KisOrderClient(
+        cfg, tokens, http, sleep_fn=lambda _s: None, rate_limiter=limiter
+    )
+    return client, http
+
+
+def test_order_post_goes_through_limiter_acquire():
+    """The order POST is throttled/counted by the SAME limiter the read client uses."""
+    spy = _OrderSpyLimiter()
+    transport, seen = _seq_recorder([(200, _ACK)])
+    client, http = _client_with_limiter(transport, spy)
+    with http:
+        ack = client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert ack.order_id == "0000117057"
+    assert len(seen) == 1        # one order POST reached KIS
+    assert spy.acquires == 1     # acquire() ran before that POST
+    assert spy.rate_limited == 0
+
+
+def test_order_rate_limit_raises_immediately_not_reposted():
+    """REGRESSION LOCK (owner decision 2026-06-12, option b+c): an ORDER POST is NOT
+    re-POSTed on an rt_cd rate-limit (EGW00201). retry_on_rate_limit=False makes the
+    transport raise on the FIRST rate-limit, so a re-POST can never become a silent
+    double-submit — the order body carries no broker idempotency key and KIS gives no
+    documented post-acceptance guarantee for EGW00201. The process-wide brake
+    (note_rate_limited) STILL fires; the caller marks the order UNKNOWN + BLOCKING and
+    reconciles against broker truth. The second (ACK) response must NEVER be reached."""
+    spy = _OrderSpyLimiter()
+    rl = {"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "초당 거래건수 초과"}
+    transport, seen = _seq_recorder([(200, rl), (200, _ACK)])
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError) as exc:
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert exc.value.msg_cd == "EGW00201"
+    assert len(seen) == 1          # ONE POST — never re-sent (no double-submit window)
+    assert spy.rate_limited == 1   # brake still fired on the code
+
+
+def test_order_persistent_rate_limit_single_post_then_raise():
+    """REGRESSION LOCK: persistent EGW00201 → exactly 1 order POST then KisApiError
+    (no max_retries re-POSTs for state-changing orders). Locks the no-retry policy so a
+    future frozenset / retry-flag change is caught and decided deliberately."""
+    spy = _OrderSpyLimiter()
+    rl = {"rt_cd": "1", "msg_cd": "EGW00201"}
+    transport, seen = _seq_recorder([(200, rl)])  # always rate-limited
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError):
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert len(seen) == 1          # 1 attempt, no re-POST
+    assert spy.rate_limited == 1
+
+
+def test_order_token_expiry_still_retried_after_refresh():
+    """Option b keeps token-expiry retry ON for orders: an auth-time reject (EGW00123)
+    is structurally pre-acceptance — the broker never processed the order — so the
+    transport force-refreshes the token and re-POSTs once, which is safe. EGW00123-
+    then-ACK → 2 order POSTs, success. Contrast the rate-limit path, which never
+    retries an order."""
+    spy = _OrderSpyLimiter()
+    expired = {"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "token expired"}
+    transport, seen = _seq_recorder([(200, expired), (200, _ACK)])
+    client, http = _client_with_limiter(transport, spy)
+    with http:
+        ack = client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert ack.order_id == "0000117057"
+    assert len(seen) == 2          # token refreshed -> ONE re-POST (pre-acceptance safe)
+    assert spy.rate_limited == 0   # token-expiry is not a rate-limit code
+
+
+def test_cancel_rate_limit_not_reposted():
+    """cancel and replace are SEPARATE call sites that both POST to order-rvsecncl and
+    both pass retry_on_rate_limit=False (same policy, distinct methods): a rate-limit on
+    a cancel raises immediately rather than re-POSTing."""
+    spy = _OrderSpyLimiter()
+    rl = {"rt_cd": "1", "msg_cd": "EGW00201"}
+    transport, seen = _seq_recorder([(200, rl), (200, _ACK)])
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError):
+        client.cancel("0000117057", "91252")
+    assert len(seen) == 1
+    assert spy.rate_limited == 1
+
+
+def test_replace_rate_limit_not_reposted():
+    """replace() is a DISTINCT call site from cancel() (Codex review) but carries the
+    same retry_on_rate_limit=False policy: a rate-limit on a replace raises immediately
+    rather than re-POSTing the (state-changing) amend."""
+    spy = _OrderSpyLimiter()
+    rl = {"rt_cd": "1", "msg_cd": "EGW00201"}
+    transport, seen = _seq_recorder([(200, rl), (200, _ACK)])
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError):
+        client.replace("0000117057", "91252", order_type=OrderType.LIMIT,
+                       new_qty=5, new_price=70000)
+    assert len(seen) == 1
+    assert spy.rate_limited == 1
+
+
+def test_order_non200_rate_limit_not_reposted():
+    """The NON-200 branch of transport.request() must honour retry_on_rate_limit=False
+    for orders identically to the 200/rt_cd!=0 branch (Codex review: orders only tested
+    the 200 branch). An HTTP 429 carrying EGW00201 on an order POST does exactly ONE
+    POST then raises (no re-POST window), and the process brake still fires."""
+    spy = _OrderSpyLimiter()
+    rl = {"rt_cd": "1", "msg_cd": "EGW00201"}
+    transport, seen = _seq_recorder([(429, rl), (200, _ACK)])
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError) as exc:
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert exc.value.http_status == 429
+    assert exc.value.msg_cd == "EGW00201"
+    assert len(seen) == 1          # ONE POST — non-200 branch also blocks the re-POST
+    assert spy.rate_limited == 1
+
+
+def test_order_token_expiry_forces_real_reauth_then_reposts():
+    """Strengthens the token-expiry order path (Codex review: POST count alone does not
+    prove a real re-auth). Assert the token endpoint is hit TWICE (initial issue + one
+    FORCED refresh) and the second order POST carries the NEW Bearer token — option b's
+    order token retry does a genuine re-authentication, not a blind re-POST of a stale
+    token."""
+    auth_calls = {"n": 0}
+    order_auths: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            auth_calls["n"] += 1
+            return httpx.Response(200, json={
+                "access_token": f"tok{auth_calls['n']}", "expires_in": 86400})
+        order_auths.append(request.headers.get("authorization"))
+        if len(order_auths) == 1:
+            return httpx.Response(200, json={
+                "rt_cd": "1", "msg_cd": "EGW00123", "msg1": "token expired"})
+        return httpx.Response(200, json=_ACK)
+
+    spy = _OrderSpyLimiter()
+    client, http = _client_with_limiter(httpx.MockTransport(handler), spy)
+    with http:
+        ack = client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert ack.order_id == "0000117057"
+    assert auth_calls["n"] == 2                              # issue + ONE forced refresh
+    assert order_auths == ["Bearer tok1", "Bearer tok2"]    # re-POST used the NEW token
+    assert spy.rate_limited == 0                             # token-expiry is not rate-limit
+
+
+def test_order_and_read_share_one_limiter_instance():
+    """The single-shared-instance contract: in the trader, the read client and the
+    order client must receive the SAME limiter object (one per-process budget)."""
+    from v3_trader.execution.kis_client import KisReadOnlyClient
+
+    limiter = KisRateLimiter()
+    cfg = _config()
+    transport, _ = _seq_recorder([(200, _ACK)])
+    http = httpx.Client(transport=transport)
+    tokens = KisTokenManager(cfg, http)
+    read = KisReadOnlyClient(cfg, tokens, http, rate_limiter=limiter)
+    order = KisOrderClient(cfg, tokens, http, rate_limiter=limiter)
+    # both transports hold the identical limiter object (not a copy)
+    assert read._transport._rate_limiter is order._transport._rate_limiter is limiter
+    http.close()

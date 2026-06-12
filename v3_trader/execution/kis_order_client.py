@@ -30,6 +30,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from common.kis.rate_limiter import KisRateLimiter
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_config import KisConfig
 from v3_trader.execution.kis_transport import KisApiError, KisTransport
@@ -87,12 +88,14 @@ class KisOrderClient:
         sleep_fn: Callable[[float], None] = time.sleep,
         max_retries: int = 2,
         backoff_base_sec: float = 0.5,
+        rate_limiter: KisRateLimiter | None = None,
     ) -> None:
         self._config = config
         self._assert_can_trade()  # fail-fast at construction
         self._transport = KisTransport(
             config, token_manager, http,
             sleep_fn=sleep_fn, max_retries=max_retries, backoff_base_sec=backoff_base_sec,
+            rate_limiter=rate_limiter,
         )
 
     def _assert_can_trade(self) -> None:
@@ -145,7 +148,7 @@ class KisOrderClient:
         }
         payload = self._transport.request(
             "POST", _ORDER_CASH_PATH, tr_id=tr_id, json_body=body,
-            retry_on_transport_error=False,
+            retry_on_transport_error=False, retry_on_rate_limit=False,
         )
         return self._parse_ack(payload)
 
@@ -161,7 +164,7 @@ class KisOrderClient:
         payload = self._transport.request(
             "POST", _ORDER_RVSECNCL_PATH,
             tr_id=self._config.tr_ids.order_rvsecncl, json_body=body,
-            retry_on_transport_error=False,
+            retry_on_transport_error=False, retry_on_rate_limit=False,
         )
         return self._parse_ack(payload)
 
@@ -197,7 +200,7 @@ class KisOrderClient:
         payload = self._transport.request(
             "POST", _ORDER_RVSECNCL_PATH,
             tr_id=self._config.tr_ids.order_rvsecncl, json_body=body,
-            retry_on_transport_error=False,
+            retry_on_transport_error=False, retry_on_rate_limit=False,
         )
         return self._parse_ack(payload)
 

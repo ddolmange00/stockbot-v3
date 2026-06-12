@@ -21,10 +21,18 @@ import httpx
 
 from common.kis.auth import KisTokenManager
 from common.kis.config import KisConfig
+from common.kis.rate_limiter import KisRateLimiter
 
 # KIS msg_cd families (from KIS docs / V2 broker error handling).
 _TOKEN_EXPIRED_CODES = frozenset({"EGW00121", "EGW00123"})
-_RATE_LIMIT_CODES = frozenset({"EGW00201", "EGW00133"})
+# EGW00201 = "초당 거래건수 초과" (per-second request throttle) — a pre-acceptance
+# gateway reject. The V2 broker adapter treated ONLY this code as a retryable
+# data-path rate-limit (data/brokers/kis.py:_is_rate_limit_response). EGW00133 is
+# the TOKEN-ISSUANCE 1/min limit (auth.py:6) returned by /oauth2/tokenP, NOT by a
+# data/order call, so it does not belong in this data-path set — it was a dead
+# match here and is removed for semantic correctness (the token-issuance cooldown
+# in auth.py is what actually handles EGW00133).
+_RATE_LIMIT_CODES = frozenset({"EGW00201"})
 
 
 class KisApiError(Exception):
@@ -60,6 +68,7 @@ class KisTransport:
         sleep_fn: Callable[[float], None] = time.sleep,
         max_retries: int = 2,
         backoff_base_sec: float = 0.5,
+        rate_limiter: KisRateLimiter | None = None,
     ) -> None:
         self._config = config
         self._tokens = token_manager
@@ -67,6 +76,11 @@ class KisTransport:
         self._sleep = sleep_fn
         self._max_retries = max_retries
         self._backoff = backoff_base_sec
+        # Per-process KIS call throttle (P2-4). None = no throttle/counter (legacy
+        # callers + tests). Shared across this process's read + order transports so
+        # the single-app-key budget is honoured. acquire() before every HTTP attempt;
+        # note_rate_limited() on a KIS rate-limit code to brake the whole process.
+        self._rate_limiter = rate_limiter
 
     @property
     def config(self) -> KisConfig:
@@ -91,6 +105,7 @@ class KisTransport:
         params: dict[str, str] | None = None,
         json_body: dict[str, str] | None = None,
         retry_on_transport_error: bool = True,
+        retry_on_rate_limit: bool = True,
     ) -> dict:
         """Execute one authenticated KIS call, returning the envelope on rt_cd==0.
 
@@ -99,17 +114,37 @@ class KisTransport:
         order POST is AMBIGUOUS — the order may have reached the broker — so
         retrying could double-submit. State-changing callers pass False; the
         error is raised immediately and the caller reconciles against broker truth
-        rather than blindly re-sending. (rt_cd rejections like rate-limit/token-
-        expiry are explicit non-executions and are still retried safely.)
+        rather than blindly re-sending.
+
+        retry_on_rate_limit: whether an rt_cd rate-limit rejection (EGW00201) is
+        retried in-place. True (default) for idempotent reads. State-changing ORDER
+        callers pass False: EGW00201 is "초당 거래건수 초과" — almost certainly a
+        pre-acceptance throttle, but KIS gives NO documented guarantee it can never
+        be returned AFTER an order was accepted at the broker, and the order body
+        carries no client idempotency key, so a re-POST that crossed that line would
+        be a silent double-submit. The order path therefore raises on the FIRST
+        rate-limit (the caller marks the order UNKNOWN + BLOCKING and lets reconcile
+        resolve it against broker truth) instead of re-sending. The process-wide
+        rate-limiter brake (note_rate_limited) still fires regardless, and
+        token-expiry refresh+retry stays ON for orders — an auth-time reject is
+        structurally pre-acceptance, so a re-POST after refresh is safe.
         """
         url = f"{self._config.base_url}{path}"
         last_err: KisApiError | None = None
 
         for attempt in range(self._max_retries + 1):
             force_token = False
+            # Build headers (which issues/refreshes the token via auth.py's own POST)
+            # BEFORE the throttle: the token call is NOT routed through the limiter, so
+            # the cooldown must not delay it, and a token-issuance failure must not be
+            # counted as a data call. acquire() then throttles + counts only the actual
+            # data/order request, on EVERY attempt (a retry honours the brake set below).
+            headers = self._headers(tr_id)
+            if self._rate_limiter is not None:
+                self._rate_limiter.acquire()
             try:
                 resp = self._http.request(
-                    method, url, headers=self._headers(tr_id),
+                    method, url, headers=headers,
                     params=params, json=json_body,
                 )
             except httpx.HTTPError as exc:
@@ -129,10 +164,16 @@ class KisTransport:
                 if rt_cd == "0":
                     return payload
                 msg_cd = payload.get("msg_cd")
+                if msg_cd in _RATE_LIMIT_CODES and self._rate_limiter is not None:
+                    self._rate_limiter.note_rate_limited()  # brake the whole process
                 if msg_cd in _TOKEN_EXPIRED_CODES and attempt < self._max_retries:
                     force_token = True
-                elif msg_cd in _RATE_LIMIT_CODES and attempt < self._max_retries:
-                    pass  # fall through to backoff
+                elif (
+                    msg_cd in _RATE_LIMIT_CODES
+                    and retry_on_rate_limit
+                    and attempt < self._max_retries
+                ):
+                    pass  # fall through to backoff (reads only; orders pass False -> raise)
                 else:
                     raise KisApiError(
                         f"KIS rt_cd={rt_cd} msg_cd={msg_cd}", rt_cd=rt_cd, msg_cd=msg_cd
@@ -142,8 +183,11 @@ class KisTransport:
                 )
             else:
                 rt_cd, msg_cd = _safe_codes(resp)
+                if msg_cd in _RATE_LIMIT_CODES and self._rate_limiter is not None:
+                    self._rate_limiter.note_rate_limited()  # brake the whole process
                 retryable = (
-                    msg_cd in _RATE_LIMIT_CODES or msg_cd in _TOKEN_EXPIRED_CODES
+                    (msg_cd in _RATE_LIMIT_CODES and retry_on_rate_limit)
+                    or msg_cd in _TOKEN_EXPIRED_CODES
                 )
                 if not (retryable and attempt < self._max_retries):
                     raise KisApiError(
