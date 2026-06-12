@@ -15,9 +15,11 @@ mean-reversion(pullback/oversold→SWING_PULLBACK_BUY/gapdown reclaim→EVENT_GA
 스캐너 필터가 아니라 트레이더 게이트라 조건 추가가 recall을 해치지 않는다(진입에 확인을 요구할
 뿐). 조건을 더할수록 트레이더는 더 보수적 = 더 안전.
 
-universal baseline(KR long): spread_ok(미시구조)+kospi_trend_ok(시장 추세). route 정상경로의
-liquidity/regime 엔진에 의존하지 않고 정책이 보장한다(profile/custom runner 우회 대비). 신호
-부재 시 트레이더에서 NA→pending이라 data-honest(deprecated market_regime_ok·producer 없는
+universal baseline(KR long): spread_ok(미시구조)만. kospi_trend_ok는 SWING_TREND 타입에만
+유지한다 — "추세 추종" archetype만 KOSPI 대세 조건이 thesis의 일부이고, SWING_PULLBACK(지지선
+매수)·INTRADAY(분봉 확인)·SWING_BREAKOUT(레벨 돌파)는 개별 종목/분봉 조건으로 자립한다.
+하락장에서도 우량주 지지선 매수가 가능하도록 설계(VALUE_PULLBACK 아키타입 포함).
+신호 부재 시 트레이더에서 NA→pending이라 data-honest(deprecated market_regime_ok·producer 없는
 sector_alignment는 baseline 금지).
 
 이 모듈은 순수(외부의존 0). 매핑은 config-overridable(ActivationPolicy)이고 모든 조건은
@@ -37,16 +39,18 @@ class ActivationPolicy:
     조건 토큰은 candidate_schema.ACTIVATION_CONDITIONS 화이트리스트 값만(테스트 강제).
     """
 
-    universal: tuple[str, ...] = ("spread_ok", "kospi_trend_ok")
+    universal: tuple[str, ...] = ("spread_ok",)
     by_candidate_type: dict[str, tuple[str, ...]] = field(default_factory=lambda: {
         # 참여도/거래량이 thesis인 type → rvol_confirm 요구.
         "INTRADAY_MOMENTUM": ("rvol_confirm", "vwap_control"),
         "INTRADAY_ORB": ("orb_hold", "rvol_confirm"),
         "INTRADAY_VWAP": ("vwap_control",),
         "SWING_BREAKOUT": ("level_respect", "rvol_confirm"),
-        # mean-reversion → rvol_confirm 금지(조용한 흡수형 보존).
+        # mean-reversion / 지지선 매수 → rvol_confirm 금지 + kospi_trend_ok 불요.
+        # 하락장에서 우량주 지지선 매수(VALUE_PULLBACK)가 주력 사냥터.
         "SWING_PULLBACK": ("level_respect",),
-        "SWING_TREND": (),               # 일반 추세추종: producer-specific(volume_money_surge 등)에 위임
+        # 추세 추종: KOSPI 대세 상승이 thesis → kospi_trend_ok 유지.
+        "SWING_TREND": ("kospi_trend_ok",),
         "EVENT_DRIVEN": ("catalyst_confirm",),
         "GAP_FOLLOW": (),                # fill(reversal) vs continuation 모호 → playbook이 결정
     })
