@@ -87,8 +87,9 @@ from common.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from v3_trader.activation.conditions import ActivationParams
 from v3_trader.activation.models import ActivationContext
-from v3_trader.entry.entry_decider import EntryDecider, TriggerIntent
+from v3_trader.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
 from v3_trader.execution.entry_gate import (
     GateAction,
     GateDecision,
@@ -120,7 +121,7 @@ from v3_trader.position.models import (
     PositionState,
 )
 from v3_trader.position.position_manager import PositionManager
-from v3_trader.position.risk_sizer import RiskSizer, classify_market_cap_tier
+from v3_trader.position.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
 from v3_trader.risk.kill_switch import read_active
 from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
 from v3_trader.risk.risk_engine import RiskEngine, RiskParams
@@ -131,6 +132,7 @@ from v3_trader.runtime.observe_loop import (
     EntryEvalRow,
     ObserveRuntime,
     build_observe_runtime,
+    load_activation_params,
     resolve_regime_soft_conditions,
 )
 from v3_trader.runtime.position_store import (
@@ -164,16 +166,12 @@ _ALERT_LOG_NAME = "alerts.jsonl"     # durable CRITICAL-alert sink (naked / dail
 # operator all read+flip the same file; the loop re-reads it each tick (read_active, fail-safe
 # active). Overridable via KILL_SWITCH_PATH for non-default layouts.
 _KILL_SWITCH_FILE = "kill_switch.json"
-# Daily-loss alert threshold (S6 MTM bridge): mirrors the default RiskEngine's
-# daily_loss_limit_pct so the loop ALERTS on the same breach the entry RiskEngine HARD-BLOCKS
-# on. The loop builds RiskEngine() with defaults (build_order_runtime), so the two align. The
-# kill switch is NOT auto-tripped here (operator decision): compute + alert + RiskEngine-block.
-_DAILY_LOSS_LIMIT_PCT = RiskParams().daily_loss_limit_pct
-# A3 cumulative-drawdown alert threshold: mirrors the default RiskEngine's
-# cumulative_drawdown_limit_pct so the loop ALERTS on the same breach the entry RiskEngine
-# HARD-BLOCKS on (same default-aligned pattern as the daily-loss constant above). Kill switch
-# is NOT auto-tripped (operator decision): compute + alert + RiskEngine-block new entries only.
-_CUMULATIVE_DRAWDOWN_LIMIT_PCT = RiskParams().cumulative_drawdown_limit_pct
+# Daily-loss / cumulative-drawdown ALERT thresholds are NOT module constants anymore (P3-1): the
+# loop reads them LIVE from the active RiskEngine's params (``rt.risk_engine.params``), so the alert
+# the loop EMITS and the breach the entry RiskEngine HARD-BLOCKS on are ALWAYS the same value — even
+# when env overrides DAILY_LOSS_LIMIT_PCT / CUMULATIVE_DRAWDOWN_LIMIT_PCT. (Previously a module
+# constant froze the *default* at import time and silently desynced from an env-tuned RiskEngine.)
+# Kill switch is NOT auto-tripped (operator decision): compute + alert + RiskEngine-block only.
 
 # Naked-inventory re-alert cadence (S6, Fix C): a held bot position with no synthetic stop is a
 # standing safety hazard, so a SINGLE one-shot alert is too quiet — if it is missed (or its durable
@@ -205,6 +203,22 @@ class StaleProtectionParams:
     #                             so a persistently-blind position is never SILENTLY held forever
     #                             (b3: "지속 None은 DATA_STALE 에스컬레이션 필수"). A far-from-stop
     #                             position is alerted (operator: the feed is down), not auto-exited.
+
+    def __post_init__(self) -> None:
+        # P3-1: env-tunable. ticks<1이면 매 틱 즉시 강제청산(폭주), proximity_r<=0이면 danger
+        # zone이 공집합(backstop 무력), 비유한이면 비교 무력. 기본 3/0.5/12는 통과.
+        # isfinite 포함(Codex MAJOR): ticks/data_stale_ticks는 int이나 public seam에서 float('nan')/inf가
+        # 들어오면 `nan < 1`이 False라 통과 → `stale >= nan`도 항상 False → 데이터갭 backstop·DATA_STALE
+        # alert가 침묵 무력화된다(합성스톱 실패모드 가드가 꺼짐).
+        for _name, _val in (("ticks", self.ticks), ("data_stale_ticks", self.data_stale_ticks)):
+            if not (math.isfinite(_val) and _val >= 1):
+                raise ValueError(
+                    f"StaleProtectionParams.{_name} must be a finite number >= 1, got {_val!r}"
+                )
+        if not (math.isfinite(self.proximity_r) and self.proximity_r > 0):
+            raise ValueError(
+                f"StaleProtectionParams.proximity_r must be a finite number > 0, got {self.proximity_r!r}"
+            )
 
 
 class OrderLoopHalt(Exception):
@@ -286,6 +300,9 @@ def build_order_runtime(
     sleep_fn: Callable[[float], None] = time.sleep,
     with_depth: bool = True,
     manage_params: ManageParams | None = None,
+    sizing_params: SizingParams | None = None,
+    decider_params: DeciderParams | None = None,
+    activation_params: ActivationParams | None = None,
     indicators: IndicatorFeed | None = None,
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
     kospi_regime_feed: KospiRegimeFeed | None = None,
@@ -317,6 +334,7 @@ def build_order_runtime(
     """
     observe = build_observe_runtime(
         runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth,
+        activation_params=activation_params,  # P3-1/P3-2: env-tuned activation gate thresholds
         regime_soft_conditions=regime_soft_conditions,  # paper-only; asserted inside the builder
     )
     if indicators is None and indicators_factory is not None:
@@ -330,7 +348,8 @@ def build_order_runtime(
             # must reach the operator alert sink, not just the log.
             kospi_regime_feed = KospiRegimeFeed(observe.client, alert=alert)
     order_client = KisOrderClient(
-        runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn
+        runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
+        rate_limiter=runtime.rate_limiter,  # P2-4: SAME limiter as the read client (one per-process throttle)
     )
     return OrderRuntime(
         observe=observe,
@@ -339,9 +358,9 @@ def build_order_runtime(
         position_store=RuntimeStateStore(runtime.partition.state_dir),
         position_manager=PositionManager(manage_params),
         indicators=indicators or NullIndicatorFeed(),
-        sizer=RiskSizer(),
+        sizer=RiskSizer(sizing_params),
         risk_engine=RiskEngine(risk_params),  # max_positions 등 env 주입(None=기본값)
-        decider=EntryDecider(),
+        decider=EntryDecider(decider_params),
         risk_tracker=RiskScoreTracker(runtime.partition.log_dir / _RISK_SCORE_LOG_NAME),
         kospi_regime_feed=kospi_regime_feed,
     )
@@ -1694,6 +1713,8 @@ def _compute_mtm(
     ledger: LoopLedger,
     account_equity: float,
     fallback_pnl_pct: float,
+    *,
+    daily_loss_limit_pct: float,
 ) -> tuple[float, float, bool]:
     """Mark-to-market daily P&L: realized (closed exits) + unrealized (open positions).
 
@@ -1719,7 +1740,7 @@ def _compute_mtm(
         daily_pnl_pct = mtm_total / account_equity * 100.0
     else:
         daily_pnl_pct = fallback_pnl_pct
-    breached = daily_pnl_pct <= -_DAILY_LOSS_LIMIT_PCT
+    breached = daily_pnl_pct <= -daily_loss_limit_pct
     return unrealized, daily_pnl_pct, breached
 
 
@@ -2400,7 +2421,8 @@ def order_tick(
     #       daily-loss alert. Computed AFTER F (stops may have moved; exits are deferred so qty is
     #       stable). The kill switch is NOT auto-tripped — compute + alert + RiskEngine-block only.
     mtm_unrealized, mtm_daily_pnl_pct, daily_loss_breached = _compute_mtm(
-        managed, snapshots, ledger, account_equity, daily_pnl_pct
+        managed, snapshots, ledger, account_equity, daily_pnl_pct,
+        daily_loss_limit_pct=rt.risk_engine.params.daily_loss_limit_pct,
     )
     # Risk Reviewer MAJOR-2 is now CLOSED: the equity denominator is sourced LIVE from the balance
     # (output2.tot_evlu_amt, step B) so it tracks the account, and the realized P&L is durable +
@@ -2413,8 +2435,8 @@ def order_tick(
         if alert is not None:
             alert(
                 f"daily loss limit breached: daily_pnl_pct={mtm_daily_pnl_pct:.2f}% <= "
-                f"-{_DAILY_LOSS_LIMIT_PCT:.2f}% — new entries BLOCKED by RiskEngine "
-                f"(kill switch NOT auto-tripped)"
+                f"-{rt.risk_engine.params.daily_loss_limit_pct:.2f}% — new entries BLOCKED by "
+                f"RiskEngine (kill switch NOT auto-tripped)"
             )
     elif not daily_loss_breached:
         ledger.daily_loss_alerted = False  # cleared -> a fresh re-breach re-alerts
@@ -2487,7 +2509,7 @@ def order_tick(
         if ledger.peak_equity_krw > 0 and account_equity > 0 and math.isfinite(account_equity)
         else 0.0
     )
-    dd_breached = cumulative_drawdown_pct >= _CUMULATIVE_DRAWDOWN_LIMIT_PCT
+    dd_breached = cumulative_drawdown_pct >= rt.risk_engine.params.cumulative_drawdown_limit_pct
     if dd_breached and not ledger.cumulative_dd_alerted:
         ledger.cumulative_dd_alerted = True
         log.critical(
@@ -2502,8 +2524,8 @@ def order_tick(
             alert(
                 f"CUMULATIVE DRAWDOWN limit breached: drawdown {cumulative_drawdown_pct:.2f}% from "
                 f"peak {ledger.peak_equity_krw:.0f} KRW (equity {account_equity:.0f}) >= "
-                f"{_CUMULATIVE_DRAWDOWN_LIMIT_PCT:.2f}% — new entries BLOCKED by RiskEngine (kill "
-                f"switch NOT auto-tripped; existing positions managed normally)"
+                f"{rt.risk_engine.params.cumulative_drawdown_limit_pct:.2f}% — new entries BLOCKED "
+                f"by RiskEngine (kill switch NOT auto-tripped; existing positions managed normally)"
             )
     elif not dd_breached:
         ledger.cumulative_dd_alerted = False  # recovered below limit -> a fresh re-breach re-alerts
@@ -2895,6 +2917,11 @@ def run_supervised_order_loop(
     build_runtime: Callable[[], OrderRuntime] | None = None,
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
     risk_params: RiskParams | None = None,
+    manage_params: ManageParams | None = None,
+    sizing_params: SizingParams | None = None,
+    decider_params: DeciderParams | None = None,
+    activation_params: ActivationParams | None = None,
+    stale_protection: StaleProtectionParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     regime_soft_conditions: frozenset[str] = frozenset(),
 ) -> SupervisorReport:
@@ -2929,6 +2956,10 @@ def run_supervised_order_loop(
             runtime, finding_sink=finding_sink, sleep_fn=sleep_fn,
             indicators_factory=indicators_factory,
             risk_params=risk_params,
+            manage_params=manage_params,
+            sizing_params=sizing_params,
+            decider_params=decider_params,
+            activation_params=activation_params,
             alert=alert,
             regime_soft_conditions=regime_soft_conditions,  # paper-only; asserted in the builder
         )
@@ -2953,6 +2984,7 @@ def run_supervised_order_loop(
                 interval_sec=interval_sec,
                 sleep_fn=sleep_fn,
                 now_fn=now_fn,
+                stale_protection=stale_protection,
                 candidate_reloader=candidate_reloader,
             )
         except OrderGateError as exc:
@@ -3063,17 +3095,78 @@ def main(argv: list[str] | None = None) -> None:
             extra={"note": "rvol/atr now live — live entries are POSSIBLE (attended shakeout)"},
         )
 
-    # MAX_POSITIONS는 env에서 로드(이전엔 RiskEngine 기본값=미집행 갭, Codex HIGH-2). 동시 보유
-    # 포지션 수 hard 상한 → worst-case 노출/집중도 제한. (daily_loss_limit_pct는 _DAILY_LOSS_LIMIT_PCT
-    # 와 결합돼 기본값 유지; 전체 RiskParams env-load는 별도 follow-up.)
-    # MAX_POSITIONS(개수 cap) + MAX_GROSS_EXPOSURE_PCT(RG-M2 합계 노출 cap). 후자는 종목당 cap이 못 막는
-    # 누적 과노출(5*20%=100%)을 RiskEngine 레벨에서 차단. 기본 100% = 무레버리지 상한(대표님 승인 숫자로 조정).
+    # P3-1: RiskParams 전체를 env에서 로드(이전엔 max_positions/max_gross만=비대칭 갭). hard-block
+    # 임계(spread/daily-loss/drawdown/rr/buffer/positions/gross)·soft 임계·penalty 가중 전부 조정
+    # 가능. env 미설정 시 _rp_def(=RiskParams 기본값)로 떨어져 동작 불변(원칙 G: 배선이지 값 변경 아님).
+    # __post_init__가 모든 값을 범위검증 → 잘못된 env는 boot에서 fail-loud. daily_loss/drawdown 임계는
+    # 루프 alert가 rt.risk_engine.params에서 LIVE로 읽으므로 alert↔block 단일소스(P3-1 desync 해소).
+    _rp_def = RiskParams()
     risk_params = RiskParams(
-        max_positions=settings.get_int("MAX_POSITIONS", RiskParams().max_positions),
+        spread_max_pct=settings.get_float("SPREAD_MAX_PCT", _rp_def.spread_max_pct),
+        daily_loss_limit_pct=settings.get_float("DAILY_LOSS_LIMIT_PCT", _rp_def.daily_loss_limit_pct),
+        cumulative_drawdown_limit_pct=settings.get_float(
+            "CUMULATIVE_DRAWDOWN_LIMIT_PCT", _rp_def.cumulative_drawdown_limit_pct
+        ),
+        min_rr_ratio=settings.get_float("MIN_RR_RATIO", _rp_def.min_rr_ratio),
+        liquidation_buffer_pct=settings.get_float(
+            "LIQUIDATION_BUFFER_PCT", _rp_def.liquidation_buffer_pct
+        ),
+        max_positions=settings.get_int("MAX_POSITIONS", _rp_def.max_positions),
         max_gross_exposure_pct=settings.get_float(
-            "MAX_GROSS_EXPOSURE_PCT", RiskParams().max_gross_exposure_pct
+            "MAX_GROSS_EXPOSURE_PCT", _rp_def.max_gross_exposure_pct
+        ),
+        rsi_overbought=settings.get_float("RSI_OVERBOUGHT", _rp_def.rsi_overbought),
+        volume_ratio_min=settings.get_float("VOLUME_RATIO_MIN", _rp_def.volume_ratio_min),
+        sector_score_weak=settings.get_float("SECTOR_SCORE_WEAK", _rp_def.sector_score_weak),
+        penalty_data_warn=settings.get_float("PENALTY_DATA_WARN", _rp_def.penalty_data_warn),
+        penalty_rsi_overbought=settings.get_float(
+            "PENALTY_RSI_OVERBOUGHT", _rp_def.penalty_rsi_overbought
+        ),
+        penalty_mtf_misaligned=settings.get_float(
+            "PENALTY_MTF_MISALIGNED", _rp_def.penalty_mtf_misaligned
+        ),
+        penalty_volume_low=settings.get_float("PENALTY_VOLUME_LOW", _rp_def.penalty_volume_low),
+        penalty_sector_weak=settings.get_float("PENALTY_SECTOR_WEAK", _rp_def.penalty_sector_weak),
+        penalty_regime_weak=settings.get_float("PENALTY_REGIME_WEAK", _rp_def.penalty_regime_weak),
+        penalty_risk_flag=settings.get_float("PENALTY_RISK_FLAG", _rp_def.penalty_risk_flag),
+    )
+    # P3-1: 나머지 order-path 파라미터도 env 배선(이전엔 build_order_runtime/order_tick에서 default()로
+    # 고정). manage(TP/trail R)·sizing(risk%/notional%/atr fallback)·decider(ENTER_SMALL fraction)·
+    # stale(데이터갭 backstop). env 미설정 시 각 dataclass 기본값으로 동작 불변. __post_init__가 범위검증
+    # → 잘못된 env는 boot fail-loud. SizingParams.atr_mult_by_tier(dict)는 JSON 파싱 필요라 env 미노출
+    # (기본 V2 tier 유지) — scalar 임계만 조정 가능.
+    _mp_def = ManageParams()
+    manage_params = ManageParams(
+        tp1_r=settings.get_float("TP1_R", _mp_def.tp1_r),
+        tp1_fraction=settings.get_float("TP1_FRACTION", _mp_def.tp1_fraction),
+        tp2_r=settings.get_float("TP2_R", _mp_def.tp2_r),
+        tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
+        trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
+    )
+    _sz_def = SizingParams()
+    sizing_params = SizingParams(
+        risk_per_trade_pct=settings.get_float("SIZING_RISK_PER_TRADE_PCT", _sz_def.risk_per_trade_pct),
+        max_position_pct=settings.get_float("SIZING_MAX_POSITION_PCT", _sz_def.max_position_pct),
+        atr_mult_fallback=settings.get_float("SIZING_ATR_MULT_FALLBACK", _sz_def.atr_mult_fallback),
+    )
+    _dc_def = DeciderParams()
+    decider_params = DeciderParams(
+        small_size_fraction=settings.get_float(
+            "DECIDER_SMALL_SIZE_FRACTION", _dc_def.small_size_fraction
         ),
     )
+    _stale_def = StaleProtectionParams()
+    stale_protection = StaleProtectionParams(
+        enabled=settings.get_bool("STALE_PROTECTION_ENABLED", _stale_def.enabled),
+        ticks=settings.get_int("STALE_PROTECTION_TICKS", _stale_def.ticks),
+        proximity_r=settings.get_float("STALE_PROTECTION_PROXIMITY_R", _stale_def.proximity_r),
+        data_stale_ticks=settings.get_int(
+            "STALE_PROTECTION_DATA_STALE_TICKS", _stale_def.data_stale_ticks
+        ),
+    )
+    # P3-1/P3-2: activation 게이트 임계(kospi_trend_min_20d_return_pct 포함)를 observe와 동일 헬퍼로
+    # env 로드 → 라이브 진입 게이트와 observe dry-run이 같은 임계를 공유한다(단일소스). 미설정 시 기본값.
+    activation_params = load_activation_params(settings)
     # C1a: source candidates LIVE from a reloader (cached, re-reads only on a scan-file change) so
     # the supervised loop picks up intraday scan refreshes (4x/day) — and recovers the latest set
     # from the cache across a restart — instead of trading the boot snapshot all session. The
@@ -3096,6 +3189,11 @@ def main(argv: list[str] | None = None) -> None:
         interval_sec=args.interval,
         indicators_factory=indicators_factory,
         risk_params=risk_params,
+        manage_params=manage_params,
+        sizing_params=sizing_params,
+        decider_params=decider_params,
+        activation_params=activation_params,
+        stale_protection=stale_protection,
         candidate_reloader=candidate_reloader.current,
         regime_soft_conditions=regime_soft,
         max_runtime_sec=args.max_runtime_sec,

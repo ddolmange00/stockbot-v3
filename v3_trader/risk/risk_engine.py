@@ -60,6 +60,38 @@ class RiskParams:
                 f"max_gross_exposure_pct must be a finite number > 0, "
                 f"got {self.max_gross_exposure_pct!r}"
             )
+        # P3-1: 잔여 임계/가중도 env-tunable이므로 boot에서 범위검증한다(기본값은 전부 통과). hard/soft
+        # threshold는 >0(0이면 항상 트리거=무력), penalty 가중은 >=0(0=penalty off 유효), max_positions는
+        # 정수 >=1. 비유한은 전부 거부(NaN 비교가 gross cap을 침묵 무력화한 교훈을 다른 필드에도 적용).
+        for _name, _val in (
+            ("spread_max_pct", self.spread_max_pct),
+            ("daily_loss_limit_pct", self.daily_loss_limit_pct),
+            ("cumulative_drawdown_limit_pct", self.cumulative_drawdown_limit_pct),
+            ("min_rr_ratio", self.min_rr_ratio),
+            ("rsi_overbought", self.rsi_overbought),
+            ("volume_ratio_min", self.volume_ratio_min),
+        ):
+            if not (math.isfinite(_val) and _val > 0):
+                raise ValueError(f"RiskParams.{_name} must be a finite number > 0, got {_val!r}")
+        for _name, _val in (
+            ("liquidation_buffer_pct", self.liquidation_buffer_pct),
+            ("sector_score_weak", self.sector_score_weak),
+            ("penalty_data_warn", self.penalty_data_warn),
+            ("penalty_rsi_overbought", self.penalty_rsi_overbought),
+            ("penalty_mtf_misaligned", self.penalty_mtf_misaligned),
+            ("penalty_volume_low", self.penalty_volume_low),
+            ("penalty_sector_weak", self.penalty_sector_weak),
+            ("penalty_regime_weak", self.penalty_regime_weak),
+            ("penalty_risk_flag", self.penalty_risk_flag),
+        ):
+            if not (math.isfinite(_val) and _val >= 0):
+                raise ValueError(f"RiskParams.{_name} must be a finite number >= 0, got {_val!r}")
+        # isfinite 포함(Codex MAJOR): max_positions는 int이나 public seam에서 float('nan')/inf가 들어오면
+        # `nan < 1`이 False라 통과 → `len(open) >= nan`도 항상 False → MAX_POSITIONS cap이 침묵 무력화된다.
+        if not (math.isfinite(self.max_positions) and self.max_positions >= 1):
+            raise ValueError(
+                f"RiskParams.max_positions must be a finite number >= 1, got {self.max_positions!r}"
+            )
 
     # Soft penalty thresholds
     rsi_overbought: float = 70.0
@@ -81,6 +113,13 @@ class RiskEngine:
 
     def __init__(self, params: RiskParams | None = None) -> None:
         self._p = params or RiskParams()
+
+    @property
+    def params(self) -> RiskParams:
+        """The active RiskParams — the SINGLE source for both the hard-block thresholds AND the
+        order loop's daily-loss / cumulative-drawdown ALERT thresholds (P3-1: the loop reads these
+        live from here so an env override can never desync the alert from the block)."""
+        return self._p
 
     def evaluate(
         self,

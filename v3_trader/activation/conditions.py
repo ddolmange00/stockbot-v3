@@ -124,6 +124,36 @@ class ActivationParams:
     # "fresh boost" scoring tier, not the gate).  Default ~ a 6.5h KR session.
     catalyst_max_age_sec: float = 23400.0
 
+    def __post_init__(self) -> None:
+        # P3-1/P3-2: scalar 임계가 env-tunable이므로 boot에서 범위검증한다(기본값은 전부 통과).
+        # spread/vwap/fear/drift/catalyst는 >0(0이면 게이트가 무의미), sector/tol/buffer는 >=0
+        # (0=strict 허용, orb_tol 기본이 0.0), kospi 20d return은 음수 허용(하락장 진입 튜닝)이라
+        # finite만. dict tier 테이블·frozenset(breakout types)은 env 미노출이라 검증 제외.
+        for _name, _val in (
+            ("spread_reject_bps_fallback", self.spread_reject_bps_fallback),
+            ("vwap_overext_cap_pct_fallback", self.vwap_overext_cap_pct_fallback),
+            ("regime_fear_normal_max", self.regime_fear_normal_max),
+            ("regime_fear_panic", self.regime_fear_panic),
+            ("pre_range_drift_cap_pct", self.pre_range_drift_cap_pct),
+            ("catalyst_max_age_sec", self.catalyst_max_age_sec),
+        ):
+            if not (math.isfinite(_val) and _val > 0):
+                raise ValueError(f"ActivationParams.{_name} must be a finite number > 0, got {_val!r}")
+        for _name, _val in (
+            ("sector_pass_score", self.sector_pass_score),
+            ("level_support_tol_pct", self.level_support_tol_pct),
+            ("level_breakout_buffer_pct", self.level_breakout_buffer_pct),
+            ("orb_tol_pct", self.orb_tol_pct),
+            ("pre_range_pmh_tol_pct", self.pre_range_pmh_tol_pct),
+        ):
+            if not (math.isfinite(_val) and _val >= 0):
+                raise ValueError(f"ActivationParams.{_name} must be a finite number >= 0, got {_val!r}")
+        if not math.isfinite(self.kospi_trend_min_20d_return_pct):
+            raise ValueError(
+                f"ActivationParams.kospi_trend_min_20d_return_pct must be finite, "
+                f"got {self.kospi_trend_min_20d_return_pct!r}"
+            )
+
 
 # --------------------------------------------------------------------------- #
 # conditions

@@ -191,6 +191,8 @@ def run_scan(
     market_breadth_provider: MarketBreadthProvider | None = None,
     thesis_store: WatchlistStore | None = None,
     universe_params: UniverseParams | None = None,
+    scout_rvol_min: float | None = None,
+    scout_score_min: float | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -255,7 +257,13 @@ def run_scan(
     dirty = set(quality.stale_symbols)
     clean = {sym: bar for sym, bar in universe.items() if sym not in dirty}
 
-    scouts_all = run_scout(clean)
+    # P3-3: scout 게이트 임계 env 주입(None=run_scout 기본값 DEFAULT_SCOUT_* 유지 → 동작 불변).
+    scout_kwargs: dict[str, float] = {}
+    if scout_rvol_min is not None:
+        scout_kwargs["min_rvol"] = scout_rvol_min
+    if scout_score_min is not None:
+        scout_kwargs["min_scout_score"] = scout_score_min
+    scouts_all = run_scout(clean, **scout_kwargs)
     # scout_symbols = scout 점수 통과 전체(status 필터 前) — SCOUT_SCORE reject 귀속의 기준.
     scout_symbols = {sc.symbol for sc in scouts_all}
 

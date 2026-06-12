@@ -62,6 +62,14 @@ class TriggerIntent(StrEnum):
 class DeciderParams:
     small_size_fraction: float = 0.5  # ENTER_SMALL size vs full; reasoned default, NOT V2
 
+    def __post_init__(self) -> None:
+        # P3-1: env-tunable. 0이면 ENTER_SMALL이 math.floor(qty*0)=0주(silent REJECT), >1이면
+        # downsize가 아니라 확대(무의미). boot에서 fail-loud; 기본 0.5는 통과.
+        if not (math.isfinite(self.small_size_fraction) and 0.0 < self.small_size_fraction <= 1.0):
+            raise ValueError(
+                f"DeciderParams.small_size_fraction must be in (0, 1], got {self.small_size_fraction!r}"
+            )
+
 
 class EntryDecider:
     def __init__(self, params: DeciderParams | None = None) -> None:

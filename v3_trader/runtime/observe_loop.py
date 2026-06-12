@@ -61,7 +61,7 @@ from common.utils.time_utils import (
     utc_now_iso,
 )
 from v3_trader.activation.activation_engine import ActivationEngine
-from v3_trader.activation.conditions import build_default_conditions
+from v3_trader.activation.conditions import ActivationParams, build_default_conditions
 from v3_trader.activation.defaults import DEFAULT_CORROBORATION_MAP
 from v3_trader.activation.models import ActivationContext
 from v3_trader.activation.rvol_band import RvolBandClassifier
@@ -312,6 +312,46 @@ def resolve_regime_soft_conditions(settings: Settings, *, env: str) -> frozenset
     return frozenset()
 
 
+def load_activation_params(settings: Settings) -> ActivationParams:
+    """env(``ACTIVATION_*``)에서 ActivationParams의 scalar 임계를 로드한다(P3-1/P3-2). dict(tier 테이블)·
+    frozenset(breakout types)은 JSON 파싱이 필요해 env 미노출 = 기본 V2 값 유지. env 미설정 시 전부
+    기본값이라 게이트 동작 불변(원칙 G: 배선이지 값 변경 아님). __post_init__가 범위검증 → boot fail-loud.
+    observe(dry-run)와 order_loop(라이브 진입) 양쪽이 호출해 같은 게이트 임계를 공유한다."""
+    d = ActivationParams()
+    return ActivationParams(
+        spread_reject_bps_fallback=settings.get_float(
+            "ACTIVATION_SPREAD_REJECT_BPS_FALLBACK", d.spread_reject_bps_fallback
+        ),
+        vwap_overext_cap_pct_fallback=settings.get_float(
+            "ACTIVATION_VWAP_OVEREXT_CAP_PCT_FALLBACK", d.vwap_overext_cap_pct_fallback
+        ),
+        sector_pass_score=settings.get_float("ACTIVATION_SECTOR_PASS_SCORE", d.sector_pass_score),
+        regime_fear_normal_max=settings.get_float(
+            "ACTIVATION_REGIME_FEAR_NORMAL_MAX", d.regime_fear_normal_max
+        ),
+        regime_fear_panic=settings.get_float("ACTIVATION_REGIME_FEAR_PANIC", d.regime_fear_panic),
+        kospi_trend_min_20d_return_pct=settings.get_float(
+            "ACTIVATION_KOSPI_TREND_MIN_20D_RETURN_PCT", d.kospi_trend_min_20d_return_pct
+        ),
+        level_support_tol_pct=settings.get_float(
+            "ACTIVATION_LEVEL_SUPPORT_TOL_PCT", d.level_support_tol_pct
+        ),
+        level_breakout_buffer_pct=settings.get_float(
+            "ACTIVATION_LEVEL_BREAKOUT_BUFFER_PCT", d.level_breakout_buffer_pct
+        ),
+        orb_tol_pct=settings.get_float("ACTIVATION_ORB_TOL_PCT", d.orb_tol_pct),
+        pre_range_pmh_tol_pct=settings.get_float(
+            "ACTIVATION_PRE_RANGE_PMH_TOL_PCT", d.pre_range_pmh_tol_pct
+        ),
+        pre_range_drift_cap_pct=settings.get_float(
+            "ACTIVATION_PRE_RANGE_DRIFT_CAP_PCT", d.pre_range_drift_cap_pct
+        ),
+        catalyst_max_age_sec=settings.get_float(
+            "ACTIVATION_CATALYST_MAX_AGE_SEC", d.catalyst_max_age_sec
+        ),
+    )
+
+
 def build_observe_runtime(
     runtime: LiveRuntime,
     *,
@@ -319,6 +359,7 @@ def build_observe_runtime(
     sleep_fn: Callable[[float], None] = time.sleep,
     with_depth: bool = True,
     enable_kospi_regime: bool = False,
+    activation_params: ActivationParams | None = None,
     regime_soft_conditions: frozenset[str] = frozenset(),
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
@@ -340,7 +381,8 @@ def build_observe_runtime(
             "on a non-paper process)"
         )
     client = KisReadOnlyClient(
-        runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn
+        runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
+        rate_limiter=runtime.rate_limiter,  # P2-4: shared per-process KIS throttle/counter
     )
     feed = KisDataFeed(client, with_depth=with_depth)
     osm = OrderStateMachine()
@@ -350,7 +392,7 @@ def build_observe_runtime(
     # empty/short log simply yields the fallback thresholds.
     activation = ActivationEngine(
         RvolBandClassifier(runtime.partition.log_dir / _RVOL_BAND_LOG_NAME),
-        build_default_conditions(),
+        build_default_conditions(activation_params),
         DEFAULT_CORROBORATION_MAP,
         soft_conditions=regime_soft_conditions,
     )
@@ -962,6 +1004,7 @@ def main(argv: list[str] | None = None) -> None:
         enable_kospi_regime=True,  # observe is order-free -> safe to evaluate kospi_trend_ok live
         with_depth=False,  # AC-4 FIX#1: 1 KIS call/snapshot so calls_per_tick == symbols/tick (depth
         # would double the poll budget). Spread is then an honest blank, not fabricated.
+        activation_params=load_activation_params(settings),
         regime_soft_conditions=regime_soft,
     )
     if regime_soft:

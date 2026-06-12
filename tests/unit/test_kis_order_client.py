@@ -403,6 +403,58 @@ def test_order_token_expiry_forces_real_reauth_then_reposts():
     assert spy.rate_limited == 0                             # token-expiry is not rate-limit
 
 
+def test_egw00133_is_terminal_not_rate_limited_on_data_path():
+    """REGRESSION LOCK (deep-review, option c): EGW00133 is the token-ISSUANCE 1/min code
+    (auth.py), NOT a data/order rate-limit — it was removed from _RATE_LIMIT_CODES. A
+    data/order response carrying it must raise TERMINALLY (no rate-limit treatment) and
+    must NOT engage the process rate-limit brake. Re-adding EGW00133 to the set would flip
+    spy.rate_limited to 1 and fail this test (the negative lock the removal lacked)."""
+    spy = _OrderSpyLimiter()
+    iss = {"rt_cd": "1", "msg_cd": "EGW00133", "msg1": "1분당 1회"}
+    transport, seen = _seq_recorder([(200, iss), (200, _ACK)])
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError) as exc:
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert exc.value.msg_cd == "EGW00133"
+    assert len(seen) == 1          # terminal — not retried
+    assert spy.rate_limited == 0   # NOT braked — EGW00133 is not a data-path rate-limit
+
+
+def test_order_non200_token_expiry_forces_refresh_and_retries():
+    """The NON-200 token-expiry order branch (deep-review coverage gap) + EGW00121 coverage
+    (every other token test uses EGW00123). An HTTP 401 carrying EGW00121 on an order POST
+    force-refreshes the token and re-POSTs once (pre-acceptance safe), then succeeds —
+    locking transport's non-200 force_token path for orders."""
+    spy = _OrderSpyLimiter()
+    expired = {"rt_cd": "1", "msg_cd": "EGW00121", "msg1": "token expired"}
+    transport, seen = _seq_recorder([(401, expired), (200, _ACK)])
+    client, http = _client_with_limiter(transport, spy)
+    with http:
+        ack = client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert ack.order_id == "0000117057"
+    assert len(seen) == 2          # non-200 token-expiry -> force-refresh -> ONE re-POST
+    assert spy.rate_limited == 0
+
+
+def test_order_persistent_token_expiry_bounded_repost_count():
+    """REGRESSION LOCK (deep-review): option b keeps token-expiry retry ON for orders, so a
+    PERSISTENT EGW00123 re-POSTs the SAME order up to max_retries+1 = 3 times then raises.
+    This is the pre-acceptance retry policy (an auth-time reject means the broker never
+    processed the order). The test PINS the bound so any change to the order token-retry
+    count is a deliberate decision, mirroring the EGW00201 persistent lock. (Note: the
+    safety of this re-POST rests on token-expiry being a gateway pre-routing reject; the
+    rate-limit path was hardened to raise-on-first precisely because EGW00201 has no such
+    guarantee — the asymmetry is the owner's option b+c decision.)"""
+    spy = _OrderSpyLimiter()
+    expired = {"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "token expired"}
+    transport, seen = _seq_recorder([(200, expired)])  # always token-expired
+    client, http = _client_with_limiter(transport, spy)
+    with http, pytest.raises(KisApiError):
+        client.submit_buy("005930", 10, order_type=OrderType.MARKET)
+    assert len(seen) == 3          # bounded: max_retries(2) + 1 = 3 POSTs
+    assert spy.rate_limited == 0   # token-expiry is not a rate-limit
+
+
 def test_order_and_read_share_one_limiter_instance():
     """The single-shared-instance contract: in the trader, the read client and the
     order client must receive the SAME limiter object (one per-process budget)."""

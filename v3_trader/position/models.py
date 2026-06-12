@@ -65,6 +65,16 @@ class ManageParams:
     tp2_fraction: float = 0.5   # take half of the remainder at TP2
     trail_r: float = 1.0        # runner trail distance: stop = high_water - trail_r*R
 
+    def __post_init__(self) -> None:
+        # P3-1: env-tunable이라 잘못된 값을 boot에서 fail-loud로 거부한다(음수 R→음수 target,
+        # 0/음수 fraction→scale-out 0주, 비유한→NaN 전파). 정상 기본값은 전부 통과한다.
+        for _name, _val in (("tp1_r", self.tp1_r), ("tp2_r", self.tp2_r), ("trail_r", self.trail_r)):
+            if not (math.isfinite(_val) and _val > 0):
+                raise ValueError(f"ManageParams.{_name} must be a finite number > 0, got {_val!r}")
+        for _name, _val in (("tp1_fraction", self.tp1_fraction), ("tp2_fraction", self.tp2_fraction)):
+            if not (math.isfinite(_val) and 0.0 < _val <= 1.0):
+                raise ValueError(f"ManageParams.{_name} must be in (0, 1], got {_val!r}")
+
 
 @dataclass(frozen=True)
 class Position:

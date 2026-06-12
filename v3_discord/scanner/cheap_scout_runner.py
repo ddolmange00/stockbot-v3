@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from v3_discord.scanner.models import BarData, ScoutResult
 
-_RVOL_MIN = 1.5
-_SCOUT_SCORE_MIN = 40.0
+DEFAULT_SCOUT_RVOL_MIN = 1.5    # P3-3: env SCOUT_RVOL_MIN의 기본값(단일 소스)
+DEFAULT_SCOUT_SCORE_MIN = 40.0  # P3-3: env SCOUT_SCORE_MIN의 기본값(단일 소스)
 _RVOL_WEIGHT = 0.50
 _LEVEL_WEIGHT = 0.50
 _RVOL_NORMALIZE_CAP = 10.0  # 10x RVOL maps to 100 score
@@ -17,8 +17,8 @@ _RVOL_NORMALIZE_CAP = 10.0  # 10x RVOL maps to 100 score
 
 def run_scout(
     bars: dict[str, BarData],
-    min_rvol: float = _RVOL_MIN,
-    min_scout_score: float = _SCOUT_SCORE_MIN,
+    min_rvol: float = DEFAULT_SCOUT_RVOL_MIN,
+    min_scout_score: float = DEFAULT_SCOUT_SCORE_MIN,
 ) -> list[ScoutResult]:
     """Return sorted ScoutResults for bars that exceed thresholds."""
     results = []

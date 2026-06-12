@@ -38,6 +38,10 @@ from common.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from v3_discord.scanner.cheap_scout_runner import (
+    DEFAULT_SCOUT_RVOL_MIN,
+    DEFAULT_SCOUT_SCORE_MIN,
+)
 from v3_discord.scanner.dart_client import DartDisclosureProvider
 from v3_discord.scanner.dart_disclosure import DisclosureAssessment
 from v3_discord.scanner.kis_broker_provider import KisBrokerFlowProvider
@@ -56,7 +60,11 @@ from v3_discord.scanner.krx_sector import (
     fetch_sector_classifications,
 )
 from v3_discord.scanner.krx_session import authenticate_krx
-from v3_discord.scanner.krx_universe import UniverseParams
+from v3_discord.scanner.krx_universe import (
+    KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
+    KR_MEASUREMENT_MIN_TURNOVER_KRW,
+    UniverseParams,
+)
 from v3_discord.scanner.naver_news import NaverNewsProvider
 from v3_discord.scanner.reject_tracker.models import RejectRecord
 from v3_discord.scanner.scan_orchestrator import (
@@ -449,6 +457,8 @@ def run_scan_once(
     market_breadth_provider: MarketBreadthProvider | None = None,
     thesis_store: WatchlistStore | None = None,
     universe_params: UniverseParams | None = None,
+    scout_rvol_min: float | None = None,
+    scout_score_min: float | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -499,6 +509,8 @@ def run_scan_once(
         market_breadth_provider=market_breadth_provider,
         thesis_store=thesis_store,
         universe_params=universe_params,
+        scout_rvol_min=scout_rvol_min,
+        scout_score_min=scout_score_min,
     )
     log.info(
         "scan_runner_done",
@@ -523,8 +535,8 @@ def run_scan_once(
 # equity 1억·max_position_pct 20%(2천만) 기준 participation 2%로 거래해도 ≤2% ADV 안전권(측정 하한이지
 # 거래 하한 아님). per-symbol 데이터 fetch 비용↑이라 EOD 1회·top_n cap으로 bound한다(운영).
 WATCH_UNIVERSE = UniverseParams(
-    min_market_cap=30_000_000_000.0,   # 300억 (거래 universe 1000억 불변; 측정만 낮춤)
-    min_turnover=1_000_000_000.0,      # 10억  (거래 universe 50억 불변)
+    min_market_cap=KR_MEASUREMENT_MIN_MARKET_CAP_KRW,  # 300억 (거래 universe 1000억 불변; 측정만 낮춤)
+    min_turnover=KR_MEASUREMENT_MIN_TURNOVER_KRW,      # 10억  (거래 universe 50억 불변)
 )
 
 # 거래 universe candidate 디렉토리(트레이더가 glob). 측정 스캔이 여기에 쓰면 소형주가 트레이더로 누수
@@ -775,6 +787,18 @@ def resolve_runnable_scan_profile(
     return _LEGACY_MODE_TO_RUNNABLE_PROFILE.get(resolved, ScanProfile.CLOSE_REVIEW)
 
 
+def _load_universe_params(settings: Settings) -> UniverseParams:
+    """P3-4: 거래 universe 하한 4종을 env 로드(기본=krx_universe 상수 → 동작 불변). UniverseParams
+    __post_init__가 범위검증(max_price>min_price 등) → 잘못된 env는 boot fail-loud."""
+    d = UniverseParams()
+    return UniverseParams(
+        min_market_cap=settings.get_float("KR_MIN_MARKET_CAP_KRW", d.min_market_cap),
+        min_turnover=settings.get_float("KR_MIN_TURNOVER_KRW", d.min_turnover),
+        min_price=settings.get_float("KR_MIN_PRICE", d.min_price),
+        max_price=settings.get_float("KR_MAX_PRICE", d.max_price),
+    )
+
+
 def execute_live_scan(
     settings: Settings,
     *,
@@ -954,6 +978,12 @@ def execute_live_scan(
     # status 1콜. 키 부재→None→필터 omit(레거시 동작, 빈 스캔 안 만듦, 원칙 D dangling 회피).
     status_provider = build_status_provider(settings)
 
+    # P3-3/P3-4: scout 게이트·universe 하한을 env에서 로드(기본=DEFAULT_SCOUT_*/krx_universe 상수 →
+    # 동작 불변, 원칙 G). production capture·on-demand 두 경로가 같은 값을 공유.
+    scout_rvol_min = settings.get_float("SCOUT_RVOL_MIN", DEFAULT_SCOUT_RVOL_MIN)
+    scout_score_min = settings.get_float("SCOUT_SCORE_MIN", DEFAULT_SCOUT_SCORE_MIN)
+    universe_params = _load_universe_params(settings)
+
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
         # W3: durable watchlist thesis layer. Scanner-private (the trader never reads it; not under
@@ -990,6 +1020,9 @@ def execute_live_scan(
             dynamic_momentum_provider=factor_momentum_provider,
             market_breadth_provider=market_breadth_provider,
             thesis_store=thesis_store,
+            universe_params=universe_params,
+            scout_rvol_min=scout_rvol_min,
+            scout_score_min=scout_score_min,
         )
     else:
         # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
@@ -1022,6 +1055,9 @@ def execute_live_scan(
             residual_momentum_provider=factor_momentum_provider,
             dynamic_momentum_provider=factor_momentum_provider,
             market_breadth_provider=market_breadth_provider,
+            universe_params=universe_params,
+            scout_rvol_min=scout_rvol_min,
+            scout_score_min=scout_score_min,
         )
 
     # Honesty back-stop to the assembly auth probe (Codex MAJOR): the probe confirms a token

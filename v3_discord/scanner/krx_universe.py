@@ -25,6 +25,11 @@ KR_MIN_TURNOVER_KRW = 5_000_000_000  # 50억 KRW 일거래대금
 KR_MIN_PRICE = 500  # 500 KRW
 KR_MAX_PRICE = 500_000  # 50만 KRW
 
+# 측정-전용(M-INTAKE) 소형주 하한 — 거래 universe(위)와 별개·trade-inert. **단일 소스**: scan_runner의
+# WATCH_UNIVERSE가 인라인 매직 대신 이 상수를 참조(P3-4). 거래 하한은 절대 안 낮추고 측정 펀넬만 넓힌다.
+KR_MEASUREMENT_MIN_MARKET_CAP_KRW = 30_000_000_000  # 300억 KRW
+KR_MEASUREMENT_MIN_TURNOVER_KRW = 1_000_000_000  # 10억 KRW
+
 # 라이브 실측 컬럼명(2026-05-31 authed probe). 추정 아님.
 _COL_CLOSE = "종가"
 _COL_MCAP = "시가총액"
@@ -57,6 +62,22 @@ class UniverseParams:
     min_turnover: float = KR_MIN_TURNOVER_KRW
     min_price: float = KR_MIN_PRICE
     max_price: float = KR_MAX_PRICE
+
+    def __post_init__(self) -> None:
+        # P3-4: env-tunable이므로 boot에서 범위검증한다(기본값은 통과). 하한은 finite >=0, max_price는
+        # finite이고 min_price 초과여야 한다(역전이면 가격 밴드 공집합 → universe 0종목).
+        for _name, _val in (
+            ("min_market_cap", self.min_market_cap),
+            ("min_turnover", self.min_turnover),
+            ("min_price", self.min_price),
+        ):
+            if not (math.isfinite(_val) and _val >= 0):
+                raise ValueError(f"UniverseParams.{_name} must be a finite number >= 0, got {_val!r}")
+        if not (math.isfinite(self.max_price) and self.max_price > self.min_price):
+            raise ValueError(
+                f"UniverseParams.max_price must be finite and > min_price "
+                f"({self.min_price}), got {self.max_price!r}"
+            )
 
 
 def _finite(x: object) -> bool:

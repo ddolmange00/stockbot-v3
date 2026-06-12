@@ -113,6 +113,14 @@ class SizingParams:
     atr_mult_fallback: float = 2.0    # unknown tier -> V2 default sl_atr_mult (buy_handler.py:72)
 
     def __post_init__(self) -> None:
+        # P3-1: env-tunable이므로 risk%/notional%는 boot에서 범위검증(<=0이면 무포지션/음수 사이징,
+        # 비유한이면 NaN 전파). 기본 1.0/20.0은 통과.
+        for _name, _val in (
+            ("risk_per_trade_pct", self.risk_per_trade_pct),
+            ("max_position_pct", self.max_position_pct),
+        ):
+            if not (math.isfinite(_val) and _val > 0):
+                raise ValueError(f"SizingParams.{_name} must be a finite number > 0, got {_val!r}")
         # deep-review 2026-06-10: _atr_mult's invalid-multiple guard falls back to THIS value —
         # a non-positive fallback would pass the guard and crash size_long mid-tick
         # (ZeroDivisionError). Validate at construction (fail-loud at boot, not in the order tick).
