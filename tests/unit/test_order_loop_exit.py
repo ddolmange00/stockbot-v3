@@ -37,6 +37,7 @@ from v3_trader.runtime.order_loop import (
     _NAKED_REALERT_TICKS,
     LoopLedger,
     StaleProtectionParams,
+    _apply_exit_fills,
     _build_position_on_fill,
     _detect_naked,
     _stale_protection,
@@ -983,6 +984,139 @@ def test_prolonged_blindness_emits_data_stale_alert(tmp_path):
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=params,
                alert=alerts.append, now=_FRI_MIDDAY)
     assert SYM not in ledger.alerted_stale
+
+
+def test_full_exit_pop_clears_stale_ledger_state(tmp_path):
+    """A FULL exit that POPS a position CLEARS its single-consumer stale-protection counts
+    (staleness / alerted_stale) right at the pop, mirroring the naked_ticks / exit_deferred_ticks /
+    protect_unknown_ticks prunes — otherwise the count leaks into a same-symbol re-entry (see the
+    end-to-end test below). ``last_price`` is INTENTIONALLY preserved here: it is also the
+    gross-exposure market-price fallback, so it is pruned by bot-relevance in ``order_tick`` (once the
+    symbol carries no bot exposure), not unconditionally on the pop."""
+    runtime, rt, _, _ = _rt(tmp_path)
+    ledger = LoopLedger()
+    managed = {SYM: _stale_pos()}  # entry 70000, stop 60000
+    # Simulate the tail of a >=ticks blind episode that ended with the position near its stop.
+    ledger.staleness[SYM] = 5
+    ledger.last_price[SYM] = 63000.0
+    ledger.alerted_stale.add(SYM)
+    # A FILLED protective SELL for the WHOLE position (position_qty_at_submit == qty_open) -> full pop.
+    rt.observe.osm.register(
+        order_id="sell-old", run_id=runtime.run_id, symbol=SYM, side=Side.SELL,
+        order_type=OrderType.MARKET, order_qty=10,
+    )
+    rt.observe.osm.submit("sell-old")
+    rt.observe.osm.acknowledge("sell-old")
+    rt.observe.osm.record_fill("sell-old", fill_qty=10, fill_price=62000.0)
+    rt.sidecar.register_intent(
+        order_id="sell-old", symbol=SYM, side=Side.SELL, qty_at_submit=10,
+        created_at_utc="2026-05-29T05:00:00+00:00", position_qty_at_submit=10,
+    )
+
+    rows = _apply_exit_fills(rt, managed, ledger, alert=None)
+
+    assert SYM not in managed  # full exit popped the position
+    assert rows and rows[0].closed is True
+    # the single-consumer stale-protection counts are GONE (no carry-over to a re-entry)
+    assert SYM not in ledger.staleness
+    assert SYM not in ledger.alerted_stale
+    # last_price is the dual-consumer market cache — NOT cleared at the pop (order_tick prunes it)
+    assert ledger.last_price[SYM] == 63000.0
+
+
+def test_reentry_after_stale_pop_fires_no_spurious_sell(tmp_path):
+    """End-to-end: a position closed DURING a blind episode (staleness >= ticks, last_price near its
+    stop), then the SAME symbol RE-ENTERS. The fresh position's first unpriced tick must NOT inherit
+    the closed position's leaked staleness/last_price and fire a spurious protective SELL — the pop
+    cleared the per-symbol stale-protection ledger state. Without the fix this flattens a brand-new,
+    healthy position (r5.exits_submitted == 1)."""
+    runtime, rt, hbox, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=63000.0)
+    ledger = LoopLedger()
+    alerts: list[str] = []
+    managed = {SYM: _stale_pos()}  # entry 70000, stop 60000 -> danger zone 60000 < last <= 65000
+
+    # ticks 1-3: record a last_price in the danger zone, go blind, escalate to a stale protective SELL.
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+               alert=alerts.append, now=_FRI_MIDDAY)  # priced 63000 -> last_price recorded
+    assert ledger.last_price[SYM] == 63000.0
+    pbox["price"] = None
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+               alert=alerts.append, now=_FRI_MIDDAY)  # staleness 1 < 2
+    r3 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+                    alert=alerts.append, now=_FRI_MIDDAY)  # staleness 2 >= 2 -> stale protective SELL
+    assert r3.exits_submitted == 1
+
+    # tick 4: the feed recovers and the SELL fills (balance flat) -> the position POPS while its
+    # staleness/last_price still hold the blind-episode values (D'' pops before F could reset them).
+    pbox["price"] = 63000.0
+    hbox["rows"] = []
+    order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+               alert=alerts.append, now=_FRI_MIDDAY)
+    assert SYM not in managed  # closed
+    assert SYM not in ledger.staleness and SYM not in ledger.last_price  # cleared on the pop
+
+    # tick 5: the SAME symbol RE-ENTERS (a fresh BUY fills) and the tick is unpriced. The fresh
+    # position's danger zone again contains the OLD last_price (63000); the leaked staleness would be
+    # >= ticks. The pop's clearing is what keeps a spurious protective SELL from firing.
+    rt.observe.osm.register(
+        order_id="buy-reentry", run_id=runtime.run_id, symbol=SYM, side=Side.BUY,
+        order_type=OrderType.MARKET, order_qty=10,
+    )
+    rt.observe.osm.submit("buy-reentry")
+    rt.observe.osm.acknowledge("buy-reentry")
+    rt.observe.osm.record_fill("buy-reentry", fill_qty=10, fill_price=70000.0)
+    rt.sidecar.register_intent(
+        order_id="buy-reentry", symbol=SYM, side=Side.BUY, qty_at_submit=0,
+        created_at_utc="2026-05-29T05:00:00+00:00",
+        decision=_decision(runtime.run_id, entry=70000.0, stop=60000.0),
+    )
+    hbox["rows"] = [_balance_row(SYM, 10)]
+    pbox["price"] = None  # unpriced re-entry tick -> goes through _stale_protection
+    r5 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
+                    alert=alerts.append, now=_FRI_MIDDAY)
+
+    assert SYM in managed                      # the fresh position was built
+    assert managed[SYM].current_stop == 60000.0  # the NEW position's stop (not a leftover)
+    assert ledger.staleness[SYM] == 1          # fresh count starts from 0, not the leaked 2
+    assert r5.exits_submitted == 0             # NO spurious protective SELL
+    sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
+    assert len(sells) == 1  # only the OLD (filled) stale SELL — none for the healthy re-entry
+
+
+def test_full_exit_with_residual_holding_preserves_last_price_for_gross(tmp_path):
+    """Codex /codex-safety MAJOR: ``last_price`` is NOT stale-protection-only — it is ALSO the
+    gross-exposure market-price fallback (_compute_gross_exposure). A FULL exit can leave RESIDUAL
+    bot-owned shares (the holding exceeded the managed qty — the documented divergence). last_price
+    must SURVIVE the pop while that residual exposure remains, else the RG-M2 gross cap under-marks
+    the residual naked inventory off cost basis / a zero broker price. It is pruned only once the
+    symbol carries no bot exposure (which is also when a re-entry first becomes possible)."""
+    # tick 1: priced -> record last_price; managed 10 while the broker holds 12 (2 unmanaged bot shares).
+    runtime, rt, hbox, pbox = _rt(tmp_path, rows=[_balance_row(SYM, 12, avg=50000.0)], price=63000.0)
+    ledger = LoopLedger()
+    managed = {SYM: _position(qty=10, entry=70000.0, stop=60000.0)}  # 63000 > stop -> HOLD
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert ledger.last_price[SYM] == 63000.0
+
+    # Force a FULL exit of the managed 10 (seed a FILLED SELL keyed off the position baseline); 2 shares
+    # remain. Go unpriced (no snapshot) with cost basis 50000 so gross MUST use a fallback.
+    rt.observe.osm.register(order_id="sell-x", run_id=runtime.run_id, symbol=SYM, side=Side.SELL,
+                            order_type=OrderType.MARKET, order_qty=10)
+    rt.observe.osm.submit("sell-x")
+    rt.observe.osm.acknowledge("sell-x")
+    rt.observe.osm.record_fill("sell-x", fill_qty=10, fill_price=62000.0)
+    rt.sidecar.register_intent(order_id="sell-x", symbol=SYM, side=Side.SELL, qty_at_submit=12,
+                               created_at_utc="2026-05-29T05:00:00+00:00", position_qty_at_submit=10)
+    hbox["rows"] = [_balance_row(SYM, 2, avg=50000.0)]  # 2 residual bot-owned shares
+    pbox["price"] = None  # unpriced -> gross falls back
+    report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+
+    assert SYM not in managed                                  # full exit popped the position
+    assert ledger.last_price[SYM] == 63000.0                  # PRESERVED — residual bot exposure remains
+    assert any(r.symbol == SYM and r.qty == 2 for r in report.naked_findings)  # residual surfaced (fail-loud)
+    # the gross cap marks the 2 residual shares at the preserved market sighting (63000), NOT cost basis
+    # 50000 (which clearing last_price would have forced) — conservative for an appreciated holding.
+    assert report.gross_exposure_krw == pytest.approx(2 * 63000.0)
+    assert report.gross_exposure_priced_fully is False
 
 
 # --------------------------- S8 Risk Reviewer fixes ---------------------------

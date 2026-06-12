@@ -1579,15 +1579,18 @@ def _apply_exit_fills(
             ledger.exited_order_ids.add(record.order_id)
             if new_position_qty <= 0:  # FULL exit complete -> pop
                 managed.pop(record.symbol, None)
-                # The synthetic stop's data-gap backstop state (_stale_protection) is keyed by
-                # symbol and belongs to the position that just closed. Clear it on the pop, mirroring
-                # the naked_ticks / exit_deferred_ticks / protect_unknown_ticks prune patterns. Left
-                # behind, a high staleness count + a last_price near the OLD stop would LEAK into a
-                # same-symbol RE-ENTRY: the fresh position's first unpriced managed tick would inherit
-                # the leaked count (already past the threshold) and read the stale last_price, tripping
-                # a spurious protective SELL that flattens a brand-new, healthy position.
+                # The synthetic stop's data-gap backstop counts (_stale_protection) belong to the
+                # position that just closed. Clear them on the pop so a same-symbol RE-ENTRY starts its
+                # blind-count from 0 and never inherits the closed position's count — a leaked count
+                # already past the threshold would trip a spurious protective SELL on the fresh
+                # position's first unpriced tick (mirrors the naked_ticks / exit_deferred_ticks /
+                # protect_unknown_ticks prunes). ``last_price`` is NOT cleared here: it is ALSO the
+                # gross-exposure market-price fallback (_compute_gross_exposure) and must survive while
+                # the symbol still carries bot exposure (a full exit can leave residual naked shares,
+                # the documented divergence above). It is pruned by bot-relevance in ``order_tick``
+                # once the symbol is fully gone — which is also exactly when a re-entry first becomes
+                # possible (residual held shares NAKED-block new entries), so no stale price leaks in.
                 ledger.staleness.pop(record.symbol, None)
-                ledger.last_price.pop(record.symbol, None)
                 ledger.alerted_stale.discard(record.symbol)
                 log.info(
                     "exit_fill_closed",
@@ -2456,6 +2459,32 @@ def order_tick(
                 )
     for symbol in [s for s in ledger.protect_unknown_ticks if s not in escalate_unknown]:
         del ledger.protect_unknown_ticks[symbol]
+
+    # PRUNE the per-symbol market-price cache (``last_price``). Unlike staleness/alerted_stale (single
+    # consumer = _stale_protection, cleared on the exit pop), ``last_price`` has TWO consumers: the
+    # stale-protection danger check AND the gross-exposure market-value fallback (_compute_gross_exposure,
+    # below). So it is a SYMBOL-level cache that must outlive a managed Position whenever the symbol still
+    # carries bot exposure — bot-owned held shares (a full exit can leave residual naked shares) or an
+    # open BUY commitment — and is dropped only when the symbol is fully gone. Dropping it then keeps a
+    # later same-symbol re-entry from inheriting a stale sighting; preserving it while exposure remains
+    # keeps the gross cap from under-marking residual naked inventory off a stale/zero broker price.
+    priced_relevant = (
+        set(managed)
+        | {s for s, q in held_qty.items() if q > 0 and s not in external}
+        | set(ledger.open_buys)
+    )
+    for symbol in [s for s in ledger.last_price if s not in priced_relevant]:
+        del ledger.last_price[symbol]
+
+    # The single-consumer stale-protection counts (staleness / alerted_stale) are cleared at the exit
+    # pop (the only managed-removal site today). Prune them HERE too as a structural BACKSTOP so the
+    # invariant "a stale-protection count exists only for a LIVE managed symbol" is enforced every tick
+    # rather than left to every future managed-removal path remembering to clear (deep-review residual
+    # risk). Section F above (re)stamps a managed symbol's count, so pruning the non-managed remainder
+    # is safe and idempotent — and structurally prevents the spurious-protective-SELL-on-re-entry leak.
+    for symbol in [s for s in ledger.staleness if s not in managed]:
+        del ledger.staleness[symbol]
+    ledger.alerted_stale &= set(managed)
 
     # MTM — mark-to-market daily P&L (realized + unrealized) bridges to the entry RiskEngine and the
     #       daily-loss alert. Computed AFTER F (stops may have moved; exits are deferred so qty is
