@@ -7,6 +7,7 @@ Fail-safe: an unreadable/corrupt state file is treated as ACTIVE.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from v3_trader.risk.kill_switch import KillSwitch, read_active
 
@@ -84,6 +85,104 @@ def test_deactivate_creates_parent_and_is_atomic(tmp_path):
     ks.deactivate()  # 부모 미존재 상태에서 호출해도 raise 안 함
     assert nested.exists()
     assert read_active(nested) is False
+
+
+# ── broadened fail-safe guard (2026-06-13) ─────────────────────────────────────────────
+# The old narrow ``except (json.JSONDecodeError, OSError)`` let several read/parse failures ESCAPE
+# and crash read_active — which runs EACH tick BEFORE the protective-exit/synthetic-stop SELL. Each
+# case below produces an error that is NOT a JSONDecodeError/OSError, so it would have propagated
+# under the old guard; all must now fail-SAFE ACTIVE (True). (kill_switch.py:_load broadened to
+# (OSError, ValueError, TypeError, RecursionError), mirroring trading_arm fail-CLOSED.)
+
+
+def test_read_active_non_utf8_bytes_is_fail_safe_active(tmp_path):
+    # read_text() raises UnicodeDecodeError (a ValueError, NOT OSError/JSONDecodeError).
+    p = _path(tmp_path)
+    p.write_bytes(b"\xff\xfe\x00\x01 not utf-8")
+    assert read_active(p) is True
+
+
+def test_read_active_huge_int_is_fail_safe_active(tmp_path):
+    # json.loads raises a bare ValueError (Python 3.11 int-string digit limit, >4300 digits) — not a
+    # JSONDecodeError. Both a bare huge number and one embedded as a dict value hit the same scanner.
+    p = _path(tmp_path)
+    p.write_text("1" * 4400, encoding="utf-8")
+    assert read_active(p) is True
+    p.write_text('{"active": ' + "1" * 4400 + "}", encoding="utf-8")
+    assert read_active(p) is True
+
+
+def test_read_active_huge_float_is_fail_safe_active(tmp_path):
+    # An enormous exponent parses to float('inf') — not a dict → non-dict fail-safe (the "overflow"
+    # family input; for the kill switch there is no datetime coercion so it never raises OverflowError,
+    # but the input must still be handled, never crash).
+    p = _path(tmp_path)
+    p.write_text("1e999999", encoding="utf-8")
+    assert read_active(p) is True
+
+
+def test_read_active_deeply_nested_is_fail_safe_active(tmp_path):
+    # Deep nesting overflows the JSON scanner's recursion → RecursionError (NOT a ValueError/OSError).
+    p = _path(tmp_path)
+    p.write_text("[" * 60000 + "]" * 60000, encoding="utf-8")
+    assert read_active(p) is True
+
+
+def test_read_active_exists_permission_error_is_fail_safe_active(tmp_path, monkeypatch):
+    # The specific gap: exists() was OUTSIDE the old try, so an OSError it raises (e.g. PermissionError
+    # on a parent dir lacking traverse permission — EACCES is NOT in pathlib's ignore list, so exists()
+    # re-raises) would crash read_active. Now exists() is inside the broadened guard → fail-safe ACTIVE.
+    p = _path(tmp_path)
+    p.write_text(json.dumps({"active": False}), encoding="utf-8")
+
+    def boom(self):
+        raise PermissionError("traverse denied")
+
+    monkeypatch.setattr(Path, "exists", boom)
+    assert read_active(p) is True
+
+
+def test_read_active_backstop_on_unexpected_construction_error(tmp_path, monkeypatch):
+    # Defense-in-depth: even if KillSwitch construction raised something _load does NOT enumerate
+    # (here a KeyError — not OSError/ValueError/TypeError/RecursionError), read_active's outer backstop
+    # must still fail-safe ACTIVE rather than propagate into the protective-exit tick.
+    p = _path(tmp_path)
+
+    def boom(self):
+        raise KeyError("unforeseen")
+
+    monkeypatch.setattr(KillSwitch, "_load", boom)
+    assert read_active(p) is True
+
+
+def test_read_active_malformed_active_value_is_fail_safe_active(tmp_path):
+    # Valid dict but a non-bool / missing "active" is a DAMAGED kill state, not a clean inactive —
+    # bool(None/0/[]) == False used to fail OPEN (entries proceed) on a corrupt switch. Now anything
+    # that is not a real bool fails SAFE ACTIVE (Codex /codex-safety 2026-06-13). A real bool False
+    # (what deactivate writes) stays inactive — covered by test_read_active_true_and_false.
+    p = _path(tmp_path)
+    for payload in (
+        "{}",                       # missing "active"
+        '{"active": null}',
+        '{"active": 0}',
+        '{"active": 1}',            # int 1 is NOT a bool
+        '{"active": "true"}',       # string, not bool
+        '{"active": []}',
+        '{"other": "field"}',
+    ):
+        p.write_text(payload, encoding="utf-8")
+        assert read_active(p) is True, f"malformed active {payload!r} must fail-safe ACTIVE"
+
+
+def test_deactivate_tolerates_corrupt_non_utf8_state(tmp_path):
+    # _read_reason (audit lookup during deactivate) must tolerate a non-UTF-8 / unparseable state,
+    # not just a non-dict one — a corrupt file must never block the operator's manual reset.
+    p = _path(tmp_path)
+    p.write_bytes(b"\xff\xfe corrupt")
+    ks = KillSwitch(p)
+    assert ks.is_active() is True  # corrupt → fail-safe active
+    ks.deactivate()  # must not raise even though the prior state is unreadable
+    assert read_active(p) is False
 
 
 def test_resolve_kill_switch_path_is_absolute(tmp_path, monkeypatch):
