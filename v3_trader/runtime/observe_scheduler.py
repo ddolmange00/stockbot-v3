@@ -150,6 +150,20 @@ class SchedulerParams:
     calls_per_tick: int = 8        # 사이클당 최대 스냅샷 콜(KIS ~5/s·순차 레이턴시 — env로 튜닝)
     stale_cap_sec: float = 60.0    # fetch 실패 backoff 상한
 
+    def __post_init__(self) -> None:
+        # Boot-time range check (was the ONE order-path param dataclass without one — Codex + deep-review
+        # MAJOR). calls_per_tick flows straight from env (ORDER_CANDIDATE_SNAPSHOTS_PER_TICK /
+        # OBSERVE_CALLS_PER_TICK) via int(); a misconfigured 0 would silently freeze ALL entries forever
+        # (budget 0 → select_due returns []) and a NEGATIVE value would slice `held_list[:neg]` and drop
+        # held — both must fail LOUD at boot, not degrade silently. Mirrors the order_loop dataclasses'
+        # fail-closed __post_init__.
+        if self.calls_per_tick < 1:
+            raise ValueError(f"calls_per_tick must be >= 1 (got {self.calls_per_tick})")
+        if not math.isfinite(self.base_tick_sec) or self.base_tick_sec <= 0:
+            raise ValueError(f"base_tick_sec must be a finite > 0 (got {self.base_tick_sec})")
+        if not math.isfinite(self.stale_cap_sec) or self.stale_cap_sec <= 0:
+            raise ValueError(f"stale_cap_sec must be a finite > 0 (got {self.stale_cap_sec})")
+
 
 class ObserveScheduler:
     """후보별 next_check_at 기반 적응형 폴 스케줄러.
@@ -179,26 +193,56 @@ class ObserveScheduler:
         budget = self._p.calls_per_tick - len(selected)
         if budget <= 0:
             return selected
-        # due = next_check_at 도래분 + 신규(엔트리 없음=첫 폴 필요). (sym, sort_key, urgent)
-        urgent: list[tuple[float, str]] = []   # HOT-tier 또는 신규(즉시 평가 필요)
-        relaxed: list[tuple[float, str]] = []  # WARM/COLD-tier
-        for s in candidate_symbols:
+        # Three buckets: never-polled NEW (no entry yet), HOT-tier due, and WARM/COLD due. NEW is
+        # split OUT of the old shared "urgent" bucket: when >= budget candidates stay HOT and due
+        # every tick (a saturated near-entry set), a NEW candidate — which sorted AFTER the overdue
+        # HOT rows (key=now vs their key<now) — would NEVER win a slot, so a first poll could be
+        # starved INDEFINITELY (deep-review/Codex MAJOR). Giving NEW its own reserved slice (like the
+        # existing non-HOT reserve) bounds the wait so every candidate gets a first snapshot even
+        # under HOT saturation.
+        new: list[str] = []                       # e is None -> never polled (first-poll prompt)
+        hot_due: list[tuple[float, str]] = []     # HOT-tier, due (near-entry — top priority)
+        relaxed: list[tuple[float, str]] = []     # WARM/COLD-tier, due
+        # Dedup the candidate symbols defensively: both production callers already pass a
+        # ``dict.fromkeys``-deduped list, but a duplicate here would bucket a symbol twice and emit a
+        # duplicate poll (wasted budget / a same-symbol over-select). dict.fromkeys preserves order.
+        for s in dict.fromkeys(candidate_symbols):
             if s in held_set:
                 continue
             e = self._entries.get(s)
             if e is None:
-                urgent.append((now, s))           # 신규 -> 첫 폴 prompt
+                new.append(s)
             elif e.next_check_at <= now:
-                key = e.next_check_at              # 오래 기다린 것 우선(공정성)
-                (urgent if e.tier is Tier.HOT else relaxed).append((key, s))
-        urgent.sort()
+                key = e.next_check_at             # 오래 기다린 것 우선(공정성)
+                (hot_due if e.tier is Tier.HOT else relaxed).append((key, s))
+        hot_due.sort()
         relaxed.sort()
-        # non-HOT을 굶기지 않게 예산의 일부 예약(due가 있을 때만). 나머지는 urgent 우선.
-        reserve = min(len(relaxed), max(1, budget // 4)) if relaxed else 0
-        urgent_take = min(len(urgent), budget - reserve)
-        selected += [s for _, s in urgent[:urgent_take]]
-        remaining = budget - urgent_take
-        selected += [s for _, s in relaxed[:remaining]]
+        # Reserve a slice for NEW and for non-HOT so a HOT-saturated set cannot STARVE either, then give
+        # HOT (near-entry) PRIORITY for the rest, then spill any leftover. Allocated as a strict running
+        # ``remaining`` (never negative) so the total can NEVER exceed the budget — a naive
+        # ``budget - new_reserve - relaxed_reserve`` goes NEGATIVE at tiny budgets and a negative Python
+        # slice ``hot_due[:-1]`` would silently OVER-select (Codex CRITICAL). The two-pass shape also
+        # makes the non-HOT reserve a REAL guarantee: NEW grabbing all the leftover before non-HOT was
+        # taken would starve WARM/COLD even with a reserve (Codex MAJOR) — here each reserve is taken
+        # BEFORE the HOT-priority fill.
+        new_reserve = min(len(new), max(1, budget // 4)) if new else 0
+        relaxed_reserve = min(len(relaxed), max(1, budget // 4)) if relaxed else 0
+        remaining = budget
+        take_new = min(len(new), new_reserve, remaining)        # NEW reserve first (first-poll matters most)
+        remaining -= take_new
+        take_relaxed = min(len(relaxed), relaxed_reserve, remaining)  # then the non-HOT reserve
+        remaining -= take_relaxed
+        take_hot = min(len(hot_due), remaining)                 # HOT priority for the rest (near-entry)
+        remaining -= take_hot
+        spill = min(len(new) - take_new, remaining)             # leftover (small/empty bucket): NEW then non-HOT
+        take_new += spill
+        remaining -= spill
+        spill = min(len(relaxed) - take_relaxed, remaining)
+        take_relaxed += spill
+        remaining -= spill
+        selected += [s for _, s in hot_due[:take_hot]]
+        selected += new[:take_new]
+        selected += [s for _, s in relaxed[:take_relaxed]]
         return selected
 
     def record(

@@ -130,12 +130,22 @@ from v3_trader.risk.risk_score_tracker import RiskScoreTracker
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import LiveRuntime, build_live_runtime
 from v3_trader.runtime.observe_loop import (
+    _WATCHER_PARAMS,  # the EXACT WatcherParams the watcher was built with → proximity can't diverge
     CandidateReloader,
     EntryEvalRow,
     ObserveRuntime,
     build_observe_runtime,
     load_activation_params,
     resolve_regime_soft_conditions,
+)
+from v3_trader.runtime.observe_scheduler import (
+    ObserveScheduler,
+    SchedulerParams,
+    Tier,
+    candidate_family,
+    classify_tier,
+    compute_proximity,
+    default_jitter,
 )
 from v3_trader.runtime.position_store import (
     OpenBuyIntent,
@@ -1895,6 +1905,8 @@ def _evaluate_and_submit_entry(
     cumulative_drawdown_pct: float = 0.0,
     gross_exposure_krw: float = 0.0,
     alert: Callable[[str], None] | None = None,
+    scheduler: ObserveScheduler | None = None,
+    now_mono: float | None = None,
 ) -> tuple[EntryEvalRow, EntrySubmissionRow | None]:
     """Evaluate one candidate's entry on live prices and, on an ENTER verdict, submit ONE BUY.
 
@@ -1941,6 +1953,20 @@ def _evaluate_and_submit_entry(
     )
     watch = rt.observe.watcher.evaluate(candidate, snapshot)
     trigger = watch.intent
+    # P2-2 adaptive cadence: derive the poll proximity[0,1] + tier from the SAME watcher verdict the
+    # entry decision uses (so the recorded tier can never diverge from the levels the watcher fired on),
+    # and record it (fetch_ok=True — this candidate WAS polled with a usable price) so the scheduler
+    # re-prioritises its next poll. Pure/read-only — it sets HOW OFTEN we snapshot, never IF/WHAT to
+    # trade (the order decision below is unchanged). ``_WATCHER_PARAMS`` is the exact instance the
+    # watcher was built with (build_observe_runtime), so proximity bands match the trigger bands. NOTE:
+    # ``tier`` above is the MARKET-CAP tier (sizing); ``poll_tier`` here is the cadence tier — distinct.
+    if scheduler is not None and now_mono is not None:
+        proximity = compute_proximity(watch, snapshot.price, _WATCHER_PARAMS)
+        poll_tier = classify_tier(proximity, watch.intent, activation.activated)
+        scheduler.record(
+            symbol, tier=poll_tier, family=candidate_family(candidate),
+            proximity=proximity, now=now_mono, fetch_ok=True,
+        )
     triggering = trigger in (TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT)
     would_trigger = activation.activated and triggering and gate_open
     eval_row = EntryEvalRow(
@@ -2172,6 +2198,8 @@ def order_tick(
     now: datetime | None = None,
     ledger: LoopLedger | None = None,
     stale_protection: StaleProtectionParams | None = None,
+    scheduler: ObserveScheduler | None = None,
+    now_mono: float | None = None,
 ) -> OrderTickReport:
     """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
@@ -2207,6 +2235,22 @@ def order_tick(
     stale_params = stale_protection if stale_protection is not None else StaleProtectionParams()
     effective_now = now if now is not None else utc_now()
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
+    # C1 expiry, computed ONCE up front (was only inline in the entry loop): an expired scan cannot
+    # produce a new entry, so its symbols must not consume a poll-budget slot either (P2-2 invariant
+    # #3 — mirrors observe_loop's per-pass expiry drop). Reused by the adaptive-poll exclusion below
+    # AND the entry loop's skip/aggregate-log (single source). Keyed on the FIRST row per symbol (the
+    # dedup winner the entry loop evaluates — ``submitted_this_tick`` lets only the first row through),
+    # so a symbol with a FRESH first row stays tradeable even if a later duplicate row is expired, and
+    # an expired first row blocks it — EXACTLY the pre-P2-2 per-candidate behaviour (Codex MINOR: a
+    # naive "any row expired" over-blocked a fresh dedup-winner). effective_now is the injected/wall
+    # clock (expires_at is wall time); None expires_at = legacy/test = never expired.
+    _first_row: dict[str, CandidateItem] = {}
+    for _c in candidates:
+        _first_row.setdefault(_c.symbol, _c)
+    expired_symbols = frozenset(
+        sym for sym, c in _first_row.items()
+        if c.expires_at is not None and is_expired(c.expires_at, effective_now)
+    )
     session_open = is_kr_continuous_session(effective_now)
     trading_date = market_trading_date("KR", effective_now)
 
@@ -2270,14 +2314,40 @@ def order_tick(
     #    gets a live price — its RG-M2 gross contribution is then market-priced, not floored off the
     #    stop (a legacy intent without a durable commit_price would otherwise UNDER-count the gross
     #    cap; Codex /codex-safety + deep-review MAJOR). None = transient gap.
-    watch = list(
-        dict.fromkeys(
-            list(managed)
-            + [h.symbol for h in holdings]
-            + candidate_symbols
-            + list(ledger.open_buys)
-        )
+    # P2-2 ADAPTIVE POLL BUDGET. managed / held / open-BUY symbols are the MANDATORY watch — ALWAYS
+    # polled (synthetic-stop price, gross-exposure mark, exit-fill price, resting-LIMIT monitor) and
+    # NEVER charged to the candidate budget (invariant #1: a saturated candidate set must never starve
+    # a protective poll; held is force-polled here, NOT fed to select_due whose `held` arg is itself
+    # budget-clipped). Only the CANDIDATE portion is budget-limited by the scheduler; with NO scheduler
+    # (tests / uniform) every candidate is polled (back-compat — order_tick's contract is unchanged).
+    # Each poll keeps FULL depth (with_depth=True → 2 KIS calls/snapshot) so spread_ok / the RiskEngine
+    # spread are never degraded — the budget counts SNAPSHOTS (ORDER_CANDIDATE_SNAPSHOTS_PER_TICK), not
+    # calls (invariant #4). An UNPOLLED candidate simply has no snapshot this tick → the entry loop (H)
+    # skips it (it is re-polled on a later tick per its tier cadence); the gate is still evaluated for
+    # ALL candidates below (cheap, no fetch) so blocks surface even for unpolled ones.
+    mandatory_watch = list(
+        dict.fromkeys(list(managed) + [h.symbol for h in holdings] + list(ledger.open_buys))
     )
+    if scheduler is not None and now_mono is not None:
+        mandatory_set = set(mandatory_watch)
+        # Prune the scheduler to the live NON-EXPIRED candidate set so a dropped/expired symbol's stale
+        # tier is forgotten (mirrors observe). Schedulable = non-expired candidates NOT already force-
+        # polled (mandatory) — so the budget buys only genuinely-new candidate snapshots (invariant #3:
+        # an expired scan cannot enter, so it must not spend a slot). held=() → whole budget to
+        # candidates; the mandatory set is unioned back in unconditionally below (invariant #1).
+        non_expired_candidates = [s for s in candidate_symbols if s not in expired_symbols]
+        scheduler.prune(non_expired_candidates)
+        budgetable = [s for s in non_expired_candidates if s not in mandatory_set]
+        poll_set: frozenset[str] | None = frozenset(
+            scheduler.select_due(now_mono, budgetable, held=())
+        )
+    else:
+        poll_set = None  # uniform / back-compat: poll every candidate
+    candidate_watch = (
+        candidate_symbols if poll_set is None
+        else [s for s in candidate_symbols if s in poll_set]
+    )
+    watch = list(dict.fromkeys(mandatory_watch + candidate_watch))
     snapshots: dict[str, PriceSnapshot | None] = {
         s: rt.observe.feed.get_snapshot(s) for s in watch
     }
@@ -2667,15 +2737,28 @@ def order_tick(
         if candidate.symbol in submitted_this_tick:
             continue  # already evaluated this symbol this tick — no duplicate submission
         submitted_this_tick.add(candidate.symbol)
-        # C1 (만료 후보 진입 차단): 후보는 부팅 시 1회 로드돼 고정되므로, 그 스캔의 expires_at이 지나면
-        # 그 후보는 stale 스캔 근거다 — 만료된 후보로는 신규 진입을 평가하지 않는다(보유 포지션 관리는
-        # 별개로 계속). expires_at은 로더가 CandidateFile 루트에서 부착(None=레거시 호출=만료체크 없음).
-        # effective_now(테스트 주입 가능) 기준 결정론. EXPIRED 스캔으로 진입하던 갭(감사 D1-#2) 차단.
-        if candidate.expires_at is not None and is_expired(candidate.expires_at, effective_now):
+        # C1 (만료 후보 진입 차단): 만료된 스캔 근거로는 신규 진입을 평가하지 않는다(보유 포지션 관리는
+        # 별개로 계속). expired_symbols는 위에서 effective_now 기준 1회 산출한 단일 소스(만료 후보는
+        # 폴 예산도 소모하지 않음 — invariant #3). EXPIRED 스캔으로 진입하던 갭(감사 D1-#2) 차단.
+        if candidate.symbol in expired_symbols:
             expired_skipped.append(candidate.symbol)
             continue
-        snap = snapshots.get(candidate.symbol)
+        # P2-2: an UNPOLLED candidate (budget did not select it this tick) is skipped WITHOUT touching
+        # its schedule — `snapshots` simply has no entry for it. It must NOT be recorded as a fetch
+        # failure (it was never fetched; that would wrongly back its cadence off). Mirrors observe_once's
+        # `sym not in snapshots` guard. With NO scheduler every candidate IS in `snapshots`, so this
+        # never fires (uniform back-compat).
+        if candidate.symbol not in snapshots:
+            continue
+        snap = snapshots[candidate.symbol]
         if snap is None or not snap.has_finite_price():
+            # POLLED but no usable price (transient gap): record a fetch failure so the scheduler backs
+            # its cadence off instead of re-hammering it next tick (invariant #5, observe_loop parity).
+            if scheduler is not None and now_mono is not None:
+                scheduler.record(
+                    candidate.symbol, tier=Tier.COLD, family=candidate_family(candidate),
+                    proximity=None, now=now_mono, fetch_ok=False,
+                )
             continue  # cannot evaluate an entry without a price
         gate_open = gate_decisions[candidate.symbol].allowed and session_open
         skip_submit = (
@@ -2705,6 +2788,8 @@ def order_tick(
             cumulative_drawdown_pct=cumulative_drawdown_pct,
             gross_exposure_krw=gross_krw,
             alert=alert,
+            scheduler=scheduler,  # P2-2: record this polled candidate's tier (fetch_ok=True) for cadence
+            now_mono=now_mono,
         )
         entry_evals[candidate.symbol] = eval_row
         if submission is not None:
@@ -2853,6 +2938,7 @@ def run_order_loop(
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
+    scheduler: ObserveScheduler | None = None,
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -2928,6 +3014,7 @@ def run_order_loop(
     n = 0
     start_mono = mono_fn()  # wall-clock anchor for the optional --max-runtime-sec session stop
     while max_ticks is None or n < max_ticks:
+        tick_mono = mono_fn()  # P2-2: monotonic clock for the adaptive poll scheduler (one read/tick)
         if candidate_reloader is not None:
             active_candidates = candidate_reloader()
         kill = read_active(kill_switch_path) if kill_switch_path is not None else False
@@ -2954,6 +3041,8 @@ def run_order_loop(
                 now=now_fn(),
                 ledger=ledger,
                 stale_protection=stale_protection,
+                scheduler=scheduler,       # P2-2: None → uniform poll (back-compat); set → adaptive budget
+                now_mono=tick_mono,
             )
         )
         # Persist the post-tick managed set so a restart re-derives the CURRENT positions (not the
@@ -2998,7 +3087,10 @@ def run_order_loop(
             break
         # Deterministic session stop for unattended daily scheduling (mirrors run_observe_loop):
         # exit once the wall-clock budget elapses so the launchd job ends near market close instead
-        # of running into the night. Checked AFTER the tick so at least one tick always runs.
+        # of running into the night. Read FRESH here (NOT the start-of-tick ``tick_mono``) so a long
+        # tick that itself crosses the budget stops immediately — measuring at tick START would let one
+        # EXTRA order-capable tick run past the deadline (Codex MAJOR). Checked AFTER the tick body so
+        # at least one tick always runs (n already incremented).
         if max_runtime_sec is not None and (mono_fn() - start_mono) >= max_runtime_sec:
             break
         sleep_fn(interval_sec)
@@ -3087,6 +3179,7 @@ def run_supervised_order_loop(
     regime_soft_conditions: frozenset[str] = frozenset(),
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
+    scheduler: ObserveScheduler | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -3151,6 +3244,7 @@ def run_supervised_order_loop(
                 candidate_reloader=candidate_reloader,
                 heartbeat=heartbeat,
                 notify_transition=notify_transition,
+                scheduler=scheduler,  # P2-2: persistent across supervised restarts (monotonic clock continuous)
             )
         except OrderGateError as exc:
             log.critical("order_gate_closed", extra={"reason": str(exc)})
@@ -3371,6 +3465,25 @@ def main(argv: list[str] | None = None) -> None:
         except Exception as exc:  # a calm notification must never propagate into the trading loop
             log.error("transition_notify_failed", extra={"error": type(exc).__name__})
 
+    # P2-2 ADAPTIVE POLL BUDGET (AC-4 sibling, order-path). The order loop polls FULL-depth snapshots
+    # (with_depth=True → 2 KIS calls/snapshot: price + orderbook for spread_ok), so the universe of
+    # candidates x 2 calls saturates the KIS rate limit each tick (~120 calls measured → the P2-4
+    # proactive cap stays OFF until this lands). The scheduler caps CANDIDATE snapshots per tick to a
+    # tier-prioritised budget; managed / held / open-BUY symbols are force-polled ON TOP, NEVER charged
+    # to the budget (order_tick mandatory_watch). Budget unit = SNAPSHOTS (each = 2 calls), so the
+    # default 12 ≈ 24 calls/tick (the "~25" target); ORDER_CANDIDATE_SNAPSHOTS_PER_TICK tunes it once
+    # the owner sees live KIS latency. base_tick_sec = --interval (loop cadence granularity; per-symbol
+    # cadence emerges from tier + latency). Built ONCE and threaded through the supervised wrapper so it
+    # PERSISTS across crash-restarts (the monotonic clock is process-continuous). default_jitter spreads
+    # poll timing (thundering-herd avoidance). Full depth per poll = spread safety never degraded.
+    scheduler = ObserveScheduler(
+        SchedulerParams(
+            calls_per_tick=int(settings.get("ORDER_CANDIDATE_SNAPSHOTS_PER_TICK", "12") or "12"),
+            base_tick_sec=args.interval,
+        ),
+        jitter=default_jitter,
+    )
+
     report = run_supervised_order_loop(
         runtime,
         candidates=(),
@@ -3392,6 +3505,7 @@ def main(argv: list[str] | None = None) -> None:
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
         notify_transition=_notify_transition,
+        scheduler=scheduler,
     )
     log.info(
         "order_loop_supervisor_exit",

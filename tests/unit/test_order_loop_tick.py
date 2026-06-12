@@ -27,6 +27,7 @@ from v3_trader.execution.kis_order_client import OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.position.models import Position, PositionAction, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
+from v3_trader.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
 from v3_trader.runtime.order_loop import (
     LoopLedger,
     OrderLoopHalt,
@@ -416,13 +417,15 @@ def test_run_order_loop_bounded_and_no_orders(tmp_path):
 def test_run_order_loop_stops_at_max_runtime_sec(tmp_path):
     """Wall-clock session stop (unattended daily scheduling): the loop ends once the budget elapses.
 
-    mono_fn is consumed once for the start anchor, then once per tick at the post-tick check. With a
-    10s budget and an injected clock at 0 (start) → 5 (tick1) → 12 (tick2, >=10), the loop runs
-    exactly 2 ticks then breaks (the check is AFTER the tick, so at least one tick always runs).
+    mono_fn is consumed once for the start anchor, then TWICE per tick: tick_mono at the tick START
+    (the adaptive-poll scheduler clock, P2-2) and a FRESH read at the post-tick budget check (so a
+    long tick that itself crosses the budget stops immediately, not one tick late). With a 10s budget
+    and an injected clock 0 (start) → [1 tick1-start, 5 tick1-end<10] → [6 tick2-start, 12 tick2-end>=10],
+    the loop runs exactly 2 ticks then breaks (the check is AFTER the tick, so at least one always runs).
     """
     runtime, rt = _rt(tmp_path)
     boot = boot_rehydrate_or_halt(rt, holdings=())
-    clock = iter([0.0, 5.0, 12.0, 99.0])
+    clock = iter([0.0, 1.0, 5.0, 6.0, 12.0, 99.0])
     reports = run_order_loop(
         runtime, rt, boot,
         max_runtime_sec=10.0,
@@ -1091,3 +1094,164 @@ def test_boot_recovery_caps_qty_at_intent(tmp_path):
     pos = boot.managed["005930"]
     assert pos.qty_open == 10 and pos.qty_initial == 10   # capped at the intent, NOT the held 25
     assert pos.current_stop == pytest.approx(69000.0)
+
+
+# --------------------------- P2-2: adaptive candidate poll budget ---------------------------
+
+
+def _many_candidates(n: int):
+    """n distinct INTRADAY candidates (6-digit symbols). orb_high 72000 < the test price 72600 so the
+    watcher fires IMMEDIATE → poll-tier HOT; activation never fires (no rvol producer) so no order."""
+    return [_candidate(f"00{i:04d}") for i in range(n)]
+
+
+def test_order_tick_uniform_polls_all_candidates_without_scheduler(tmp_path):
+    """Back-compat: with NO scheduler, every candidate is polled (order_tick's pre-P2-2 contract)."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    cands = _many_candidates(6)
+    report = order_tick(runtime, rt, {}, candidates=cands, now=_FRI_MIDDAY)
+    polled = set(report.snapshots) & {c.symbol for c in cands}
+    assert len(polled) == 6  # all candidates polled (uniform)
+
+
+def test_order_tick_scheduler_limits_candidate_polls_to_budget(tmp_path):
+    """With a scheduler, only a budget-bounded subset of candidates is polled this tick (the other
+    candidates get NO snapshot and are skipped by the entry loop — re-polled later per cadence)."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=3))
+    cands = _many_candidates(10)
+    report = order_tick(
+        runtime, rt, {}, candidates=cands, now=_FRI_MIDDAY, scheduler=sched, now_mono=100.0,
+    )
+    polled = set(report.snapshots) & {c.symbol for c in cands}
+    assert len(polled) == 3  # exactly the budget — NOT all 10
+    # The entry GATE is still evaluated for ALL candidates (cheap, no fetch) so a block surfaces even
+    # for an UNPOLLED candidate — the budget only limits the price snapshot, not the gate.
+    assert {c.symbol for c in cands} <= set(report.gate_decisions)
+
+
+def test_order_tick_managed_always_polled_outside_budget(tmp_path):
+    """Invariant #1: a managed position is force-polled (synthetic-stop price) EVERY tick and never
+    consumes the candidate budget — the budget still buys the full N candidate snapshots on top."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 10)], price=72600.0)
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=2))
+    managed = {"005930": _position("005930", 10)}
+    cands = _many_candidates(8)
+    report = order_tick(
+        runtime, rt, managed, candidates=cands, now=_FRI_MIDDAY, scheduler=sched, now_mono=100.0,
+    )
+    assert "005930" in report.snapshots  # managed force-polled (mandatory), regardless of budget
+    polled_cands = set(report.snapshots) & {c.symbol for c in cands}
+    assert len(polled_cands) == 2  # full candidate budget preserved (managed did NOT steal a slot)
+    # the managed symbol is NOT a scheduler entry (force-polled, never budgeted)
+    assert sched.entry("005930") is None
+
+
+def test_order_tick_expired_candidate_not_polled_or_scheduled(tmp_path):
+    """Invariant #3: an expired candidate consumes NO poll budget (it cannot enter) and is not even
+    scheduled — even when the budget had room for it."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=8))  # budget > #candidates (room to spare)
+    fresh = _candidate("000660")
+    expired = _dc_replace(_candidate("000111"), expires_at="2026-05-29T04:00:00+00:00")  # 1h before now
+    report = order_tick(
+        runtime, rt, {}, candidates=[fresh, expired], now=_FRI_MIDDAY,
+        scheduler=sched, now_mono=100.0,
+    )
+    assert "000660" in report.snapshots      # fresh polled
+    assert "000111" not in report.snapshots  # expired NOT polled despite spare budget
+    assert sched.entry("000111") is None     # and never scheduled
+
+
+def test_order_tick_records_polled_candidate_tier(tmp_path):
+    """A polled candidate's poll-tier is recorded so the scheduler re-prioritises its next poll. price
+    72600 > orb_high 72000 → watcher IMMEDIATE → actionable intent → HOT, scheduled forward."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=4))
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate("000660", orb_high=72000.0)],
+        now=_FRI_MIDDAY, scheduler=sched, now_mono=100.0,
+    )
+    assert "000660" in report.snapshots
+    e = sched.entry("000660")
+    assert e is not None
+    assert e.tier is Tier.HOT          # IMMEDIATE trigger → HOT cadence
+    assert e.next_check_at > 100.0     # scheduled forward (cadence applied)
+
+
+def test_order_tick_fetch_failure_backs_off_only_polled(tmp_path):
+    """Invariant #5: a POLLED candidate with no usable price is recorded as a fetch failure (cadence
+    backs off); an UNPOLLED candidate (not selected this tick) keeps a clean schedule — never recorded
+    as a failure it didn't have. price=None → every snapshot is a None (no-price) gap."""
+    runtime, rt = _rt(tmp_path, price=None)  # inquire-price returns empty → snapshot None
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=2))
+    cands = _many_candidates(6)
+    report = order_tick(
+        runtime, rt, {}, candidates=cands, now=_FRI_MIDDAY, scheduler=sched, now_mono=100.0,
+    )
+    polled = set(report.snapshots) & {c.symbol for c in cands}
+    assert len(polled) == 2  # budget
+    for sym in polled:  # polled-but-priceless → recorded fetch_ok=False → backed off
+        e = sched.entry(sym)
+        assert e is not None and e.stale_mult > 1.0
+    for sym in {c.symbol for c in cands} - polled:  # unpolled → schedule untouched (no entry created)
+        assert sched.entry(sym) is None
+
+
+def test_order_tick_fresh_first_row_survives_duplicate_expired_row(tmp_path):
+    """Codex MINOR fix: expiry is keyed on the FIRST row per symbol (the dedup winner the entry loop
+    evaluates), so a FRESH first row is NOT blocked by a later duplicate row that happens to be
+    expired — exactly the pre-P2-2 per-candidate behaviour, restored after the symbol-level refactor."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=8))
+    fresh = _candidate("000660")  # no expires_at → fresh
+    dup_expired = _dc_replace(_candidate("000660"), expires_at="2026-05-29T04:00:00+00:00")  # 1h ago
+    report = order_tick(
+        runtime, rt, {}, candidates=[fresh, dup_expired], now=_FRI_MIDDAY,
+        scheduler=sched, now_mono=100.0,
+    )
+    assert "000660" in report.snapshots        # fresh first row keeps the symbol polled/tradeable
+    assert sched.entry("000660") is not None   # and scheduled (recorded)
+
+
+def test_order_tick_expired_first_row_blocks_symbol(tmp_path):
+    """The inverse: when the dedup-winning FIRST row is expired, the symbol is blocked (not polled,
+    not scheduled) even if a later duplicate row is fresh — matching the old first-row-wins skip."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=8))
+    expired_first = _dc_replace(_candidate("000660"), expires_at="2026-05-29T04:00:00+00:00")
+    fresh_later = _candidate("000660")
+    report = order_tick(
+        runtime, rt, {}, candidates=[expired_first, fresh_later], now=_FRI_MIDDAY,
+        scheduler=sched, now_mono=100.0,
+    )
+    assert "000660" not in report.snapshots    # expired first row (dedup winner) blocks the symbol
+    assert sched.entry("000660") is None
+
+
+def test_run_order_loop_threads_scheduler_across_ticks(tmp_path):
+    """Integration (deep-review coverage gap): run_order_loop threads the scheduler + per-tick tick_mono
+    into order_tick, so the budget applies and tiers are RECORDED across ticks via the PRODUCTION path
+    (not a hand-injected now_mono). 5 candidates, budget 2, 2 ticks → each tick polls exactly 2, and the
+    scheduler accrues entries for the polled symbols across ticks (cross-tick cadence is real)."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    sched = ObserveScheduler(SchedulerParams(calls_per_tick=2))
+    cands = _many_candidates(5)
+    mono = iter([10.0, 11.0, 12.0, 13.0])  # start anchor + one tick_mono per tick (no max_runtime read)
+    reports = run_order_loop(
+        runtime, rt, boot,
+        candidates=cands,
+        max_ticks=2,
+        sleep_fn=lambda _: None,
+        now_fn=lambda: _FRI_MIDDAY,
+        mono_fn=lambda: next(mono),
+        scheduler=sched,
+    )
+    assert len(reports) == 2
+    for rep in reports:  # the budget applied EACH tick through the production threading
+        polled = set(rep.snapshots) & {c.symbol for c in cands}
+        assert len(polled) == 2
+    # tick 1's polled symbols are not due again at tick 2 (cadence 2s > the 1s mono step), so tick 2
+    # polls DIFFERENT candidates → the scheduler accrued >= 3 distinct entries across the two ticks.
+    assert len({c.symbol for c in cands if sched.entry(c.symbol) is not None}) >= 3
