@@ -12,7 +12,7 @@ default NullIndicatorFeed never activates, so no entry submits and no position e
 from __future__ import annotations
 
 from dataclasses import replace as _dc_replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -26,6 +26,7 @@ from common.utils.env_loader import Settings
 from v3_trader.execution.kis_order_client import OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.position.models import Position, PositionAction, PositionState
+from v3_trader.risk.trading_arm import arm_for_minutes
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
 from v3_trader.runtime.order_loop import (
@@ -1004,6 +1005,81 @@ def test_boot_no_legacy_alert_when_open_buy_has_commit_price(tmp_path):
         sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
     )
     assert not any("NO commit_price" in a for a in alerts)
+
+
+# --------------------------- B-1-4 trading arm (unattended-BUY defense) ---------------------------
+
+
+def _boot(rt):
+    return boot_rehydrate_or_halt(rt, holdings=())
+
+
+def test_run_order_loop_disarmed_when_require_arm_and_no_arm(tmp_path):
+    """REQUIRE_TRADING_ARM on + no (fresh) arm file → the tick is DISARMED: new entries paused.
+    The unattended launchd case — even ENABLE_TRADING left on places no BUYs without a fresh arm."""
+    runtime, rt = _rt(tmp_path)
+    reports = run_order_loop(
+        runtime, rt, _boot(rt), max_ticks=1,
+        require_trading_arm=True, arm_path=tmp_path / "trading_arm.json",  # absent → disarmed
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert reports[0].trading_disarmed is True
+    assert reports[0].orders_submitted == 0
+
+
+def test_run_order_loop_armed_with_fresh_arm(tmp_path):
+    """REQUIRE_TRADING_ARM on + a FRESH arm (armed_until in the future) → NOT disarmed (entries
+    allowed). The attended-session case: the operator armed via --arm-minutes."""
+    arm_path = tmp_path / "trading_arm.json"
+    arm_for_minutes(arm_path, 60.0, _FRI_MIDDAY)  # armed for 60 min from the loop's clock
+    runtime, rt = _rt(tmp_path)
+    reports = run_order_loop(
+        runtime, rt, _boot(rt), max_ticks=1,
+        require_trading_arm=True, arm_path=arm_path,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert reports[0].trading_disarmed is False
+
+
+def test_run_order_loop_disarmed_when_require_arm_and_arm_path_none(tmp_path):
+    """Misconfig fail-CLOSED: REQUIRE_TRADING_ARM on but arm_path is None (no resolvable arm file) →
+    DISARMED, never fail-open into trading. `require_arm and (arm_path is None or ...)` short-circuits."""
+    runtime, rt = _rt(tmp_path)
+    reports = run_order_loop(
+        runtime, rt, _boot(rt), max_ticks=1,
+        require_trading_arm=True, arm_path=None,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert reports[0].trading_disarmed is True
+
+
+def test_run_order_loop_arm_not_consulted_when_require_off(tmp_path):
+    """Opt-in: REQUIRE_TRADING_ARM off (default) → the arm is never consulted; trading_disarmed is
+    always False even with no arm file. Existing behaviour is unchanged."""
+    runtime, rt = _rt(tmp_path)
+    reports = run_order_loop(
+        runtime, rt, _boot(rt), max_ticks=1,
+        require_trading_arm=False, arm_path=tmp_path / "trading_arm.json",  # absent, but ignored
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert reports[0].trading_disarmed is False
+
+
+def test_run_order_loop_disarms_when_arm_expires_midsession(tmp_path):
+    """An arm valid 10 min disarms once the clock passes it (re-read each tick): armed at t0,
+    disarmed at t0+11min. Pins the mid-session expiry path."""
+    arm_path = tmp_path / "trading_arm.json"
+    arm_for_minutes(arm_path, 10.0, _FRI_MIDDAY)
+    runtime, rt = _rt(tmp_path)
+    # tick 1 at _FRI_MIDDAY (armed), tick 2 at +11 min (expired → disarmed)
+    clock = iter([_FRI_MIDDAY, _FRI_MIDDAY + timedelta(minutes=11)])
+    reports = run_order_loop(
+        runtime, rt, _boot(rt), max_ticks=2,
+        require_trading_arm=True, arm_path=arm_path,
+        sleep_fn=lambda _: None, now_fn=lambda: next(clock),
+    )
+    assert reports[0].trading_disarmed is False  # within the 10-min window
+    assert reports[1].trading_disarmed is True   # expired → disarmed
 
 
 def test_boot_recovery_alerts_operator(tmp_path):

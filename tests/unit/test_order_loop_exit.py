@@ -228,6 +228,17 @@ def test_full_exit_not_frozen_by_equity_stale_gate(tmp_path):
     assert report.exit_submissions[SYM].action == "full_exit"
 
 
+def test_full_exit_not_frozen_by_trading_disarm(tmp_path):
+    """B-1-4 trading arm은 신규 진입만 막고 보호 청산은 절대 얼리지 않는다(trading_disarmed는 section H
+    entry loop의 skip_submit에만 작용, 청산은 section F에서 이미 실행). 발화하는 스톱은 disarmed여도 SELL."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    managed = {SYM: _position()}
+    report = order_tick(runtime, rt, managed, trading_disarmed=True, now=_FRI_MIDDAY)
+    assert report.trading_disarmed is True
+    assert report.exits_submitted == 1          # 보호 SELL은 얼지 않음
+    assert report.exit_submissions[SYM].action == "full_exit"
+
+
 def test_full_exit_submit_failure_marks_unknown(tmp_path):
     """submit_sell raising (broker reject) does NOT prove the position is gone OR still held: the
     OSM SELL goes UNKNOWN (BLOCKING), an alert fires, the position is retained, reconcile owns it."""

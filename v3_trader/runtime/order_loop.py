@@ -127,6 +127,12 @@ from v3_trader.risk.kill_switch import read_active
 from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
 from v3_trader.risk.risk_engine import RiskEngine, RiskParams
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
+from v3_trader.risk.trading_arm import (
+    MAX_ARM_MINUTES,
+    TRADING_ARM_FILE,
+    arm_for_minutes,
+    read_trading_arm,
+)
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import (
     LiveRuntime,
@@ -832,6 +838,9 @@ class OrderTickReport:
     gross_exposure_pct: float = 0.0       # RG-M2: gross / equity * 100 (0 when equity unsourced / inert)
     gross_exposure_priced_fully: bool = True  # RG-M2: False = some component priced off a fallback
     kis_calls_in_window: int = 0          # P2-7: THIS process's KIS calls in the last 60s (rate-limit obs.)
+    # B-1-4: REQUIRE_TRADING_ARM on + no fresh arm → new entries PAUSED this tick (exits unaffected).
+    # Observability so an unattended launchd run that correctly placed no BUYs is visible in the tick log.
+    trading_disarmed: bool = False
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account already hashed in provenance)."""
@@ -839,6 +848,7 @@ class OrderTickReport:
             "run_id": self.run_id,
             "auth_ok": self.auth_ok,
             "session_open": self.session_open,
+            "trading_disarmed": self.trading_disarmed,
             "kis_calls_in_window": self.kis_calls_in_window,
             "orders_submitted": self.orders_submitted,
             "exits_submitted": self.exits_submitted,
@@ -2210,6 +2220,7 @@ def order_tick(
     *,
     candidates: Sequence[CandidateItem] = (),
     kill_switch_active: bool = False,
+    trading_disarmed: bool = False,  # B-1-4: REQUIRE_TRADING_ARM on + no fresh arm -> entries PAUSED
     boot_blocked: Iterable[str] = (),
     quarantined: Iterable[str] = (),
     protective_blocked: Iterable[str] = (),
@@ -2790,8 +2801,15 @@ def order_tick(
                 )
             continue  # cannot evaluate an entry without a price
         gate_open = gate_decisions[candidate.symbol].allowed and session_open
+        # B-1-4 trading arm: when disarmed (REQUIRE_TRADING_ARM on + no fresh arm) every candidate is
+        # still EVALUATED (entry_evals populated for observability) but submits NOTHING — the same
+        # evaluate-don't-submit path the managed/working-order skip uses. Exits/management already ran
+        # in section F (never arm-gated). A normal restart re-reads the arm; an expired arm disarms on
+        # the next tick.
         skip_submit = (
-            candidate.symbol in managed or candidate.symbol in working_order_symbols
+            trading_disarmed
+            or candidate.symbol in managed
+            or candidate.symbol in working_order_symbols
         )
         # RG-M2: committed gross BEFORE this candidate (bot-owned held inventory + open BUYs so far).
         # Recomputed each iteration from the authoritative ledger.open_buys, which GROWS as BUYs are
@@ -2871,6 +2889,7 @@ def order_tick(
         run_id=runtime.run_id,
         auth_ok=True,
         session_open=session_open,
+        trading_disarmed=trading_disarmed,  # B-1-4: arm gate state (observability)
         kis_calls_in_window=kis_calls,
         holdings=holdings,
         ownership=ownership,
@@ -2967,6 +2986,8 @@ def run_order_loop(
     *,
     candidates: Sequence[CandidateItem] = (),
     kill_switch_path: Path | None = None,
+    require_trading_arm: bool = False,  # B-1-4: opt-in expiring-arm gate (default off = unchanged)
+    arm_path: Path | None = None,       # B-1-4: where the trading arm is read (shared state root)
     protective_blocked: Callable[[], Iterable[str]] = tuple,
     account_equity: float = 0.0,
     daily_pnl_pct: float = 0.0,
@@ -3077,6 +3098,15 @@ def run_order_loop(
     # affects NEW entries (managed positions are independent); a transient load error yields [] which
     # PAUSES entries — fail-safe, self-healing on the next good read.
     active_candidates: Sequence[CandidateItem] = candidates
+    # B-1-4: note ONCE at boot that the arm gate is active (so an operator reading the log knows new
+    # entries require a fresh arm). Log-only (no telegram) — a disarmed launchd run is the EXPECTED
+    # guarded state, not an incident; the per-tick report ``trading_disarmed`` flag carries the actual
+    # armed/disarmed state (no extra now_fn read here keeps the wall-clock strictly one read per tick).
+    if require_trading_arm:
+        log.warning(
+            "trading_arm_gate_active",
+            extra={"arm_path": str(arm_path) if arm_path else None},
+        )
     n = 0
     start_mono = mono_fn()  # wall-clock anchor for the optional --max-runtime-sec session stop
     while max_ticks is None or n < max_ticks:
@@ -3084,6 +3114,14 @@ def run_order_loop(
         if candidate_reloader is not None:
             active_candidates = candidate_reloader()
         kill = read_active(kill_switch_path) if kill_switch_path is not None else False
+        tick_now = now_fn()  # ONE wall-clock read this tick — arm expiry + order_tick.now share it
+        # B-1-4 trading arm: re-read EACH tick (like the kill switch) so an operator arming mid-run is
+        # observed and an arm EXPIRING mid-session disarms entries on the next tick. Opt-in: with
+        # require_trading_arm off the arm is never consulted (disarmed=False → unchanged). Fail-CLOSED:
+        # require_arm on but no arm_path (misconfig) → disarmed (block), never fail-open into trading.
+        disarmed = require_trading_arm and (
+            arm_path is None or not read_trading_arm(arm_path, tick_now)
+        )
         # P1-3: snapshot the managed set BEFORE the tick (order_tick evolves it in place) so the
         # post-tick diff can surface discrete state transitions. (qty_open, state) only — observational.
         prev_managed = (
@@ -3097,6 +3135,7 @@ def run_order_loop(
                 managed,
                 candidates=active_candidates,
                 kill_switch_active=kill,
+                trading_disarmed=disarmed,
                 boot_blocked=boot.blocked_symbols,
                 quarantined=boot.quarantined,
                 protective_blocked=protective_blocked(),
@@ -3104,7 +3143,7 @@ def run_order_loop(
                 daily_pnl_pct=daily_pnl_pct,
                 data_quality_status=data_quality_status,
                 alert=alert,
-                now=now_fn(),
+                now=tick_now,
                 ledger=ledger,
                 stale_protection=stale_protection,
                 scheduler=scheduler,       # P2-2: None → uniform poll (back-compat); set → adaptive budget
@@ -3218,12 +3257,42 @@ def _resolve_kill_switch_path(settings: Settings) -> Path:
     return path
 
 
+def _resolve_trading_arm_path(settings: Settings) -> Path:
+    """B-1-4: the trading-arm file the operator writes (``--arm-minutes``) and the loop reads each
+    tick. Like the kill switch it is ONE operator control at the SHARED state root (not a run
+    artifact). ``TRADING_ARM_PATH`` overrides; else SHARED_STATE_DIR/trading_arm.json. Absolute so
+    the arming process and the loop see the SAME file regardless of cwd (fail-closed=disarmed if not)."""
+    override = settings.get("TRADING_ARM_PATH")
+    if override:
+        return Path(override).resolve()
+    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    path = (Path(state_root) / TRADING_ARM_FILE).resolve()
+    # Absolute-path warning (mirrors _resolve_kill_switch_path): a relative SHARED_STATE_DIR resolves
+    # against cwd, so the ARMING process (operator, possibly a different cwd) and the loop could point
+    # at DIFFERENT files — the operator arms file A while the loop reads file B (absent → DISARMED).
+    # That mis-resolution fails SAFE (disarmed) but silently defeats an intended arm, so warn the
+    # operator to set an absolute path (launchd fixes WorkingDirectory, so it is consistent there).
+    if not Path(state_root).is_absolute():
+        log.warning(
+            "trading_arm_relative_state_root",
+            extra={
+                "state_root": state_root,
+                "resolved": str(path),
+                "detail": "SHARED_STATE_DIR is relative — resolved against cwd; set an absolute path "
+                "so the arming process and the order loop share one trading-arm file regardless of cwd",
+            },
+        )
+    return path
+
+
 def run_supervised_order_loop(
     runtime: LiveRuntime,
     *,
     candidates: Sequence[CandidateItem] = (),
     finding_sink: Callable[[dict[str, object]], None] | None = None,
     kill_switch_path: Path | None = None,
+    require_trading_arm: bool = False,  # B-1-4
+    arm_path: Path | None = None,       # B-1-4
     account_equity: float = 0.0,
     alert: Callable[[str], None] | None = None,
     max_ticks: int | None = None,
@@ -3301,6 +3370,8 @@ def run_supervised_order_loop(
                 runtime, rt, boot,
                 candidates=candidates,
                 kill_switch_path=kill_switch_path,
+                require_trading_arm=require_trading_arm,
+                arm_path=arm_path,
                 account_equity=account_equity,
                 alert=alert,
                 max_ticks=max_ticks,
@@ -3378,6 +3449,16 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--log-json", action="store_true", help="Force JSON log lines")
     parser.add_argument(
+        "--arm-minutes", type=float, default=0.0,
+        help=(
+            "B-1-4 trading arm: arm NEW entries for N minutes from boot (writes the shared trading-arm "
+            "file). ONLY consulted when REQUIRE_TRADING_ARM=true; then entries are PAUSED unless a FRESH "
+            "arm exists, so an unattended launchd run (which never passes this) places no BUYs even if "
+            "ENABLE_TRADING is left on. Arm one attended session (e.g. 480 ≈ 8h); it EXPIRES afterward. "
+            "Exits / kill switch / position management are NEVER arm-gated. 0 (default) = do not arm."
+        ),
+    )
+    parser.add_argument(
         "--enable-live-indicators", action="store_true",
         help=(
             "Inject the live KIS indicator feed (rvol/atr). WITHOUT this flag rvol/atr are 0 and "
@@ -3435,6 +3516,38 @@ def main(argv: list[str] | None = None) -> None:
             f"sourcing fails it is a STALE fallback that PAUSES new entries (EQUITY_SOURCE_STALE). "
             f"Use 0 (the default = live-sourced) for live ignition."
         )
+
+    # B-1-4 trading arm (opt-in 무인 BUY 방어): REQUIRE_TRADING_ARM이 켜져 있으면 신규 진입은 '신선한
+    # arm'(미래 만료시각)이 있어야만 제출된다. --arm-minutes N으로 attended 세션 1회 무장하면 N분 뒤
+    # 만료 → 다음날 무인 launchd 실행(이 플래그 미전달)은 arm 없음→매수 0(ENABLE_TRADING 방치해도 구조적
+    # 차단). exits/kill/관리는 arm 무관. require_arm OFF(기본)면 arm 미참조=기존 동작 불변.
+    require_trading_arm = settings.get_bool("REQUIRE_TRADING_ARM", False)
+    arm_path = _resolve_trading_arm_path(settings)
+    if args.arm_minutes > 0:
+        # write_json raises AtomicWriteError (⊂ OSError) on disk-full/permission. Don't let an arm
+        # WRITE failure crash main() before the loop boots — that would also abandon management of
+        # any EXISTING positions. Degrade SAFELY: alert + proceed; with no arm written the loop runs
+        # DISARMED (require_arm on → entries paused, exits/management still run). Fail-closed (deep-
+        # review completeness: arm write-failure path).
+        try:
+            armed_until = arm_for_minutes(arm_path, args.arm_minutes, utc_now())
+            log.warning(
+                "trading_arm_written",
+                extra={"arm_minutes": args.arm_minutes, "armed_until_utc": armed_until.isoformat()},
+            )
+            alert(
+                f"TRADING ARMED for {min(args.arm_minutes, MAX_ARM_MINUTES):.0f} min "
+                f"(until {armed_until.isoformat()}). New entries are allowed until then; the arm "
+                f"EXPIRES afterward so an unattended run places no BUYs. "
+                f"{'REQUIRE_TRADING_ARM is OFF — the arm is not enforced (set it true to gate).' if not require_trading_arm else ''}"
+            )
+        except OSError as exc:
+            log.error("trading_arm_write_failed", extra={"error": str(exc)})
+            alert(
+                f"TRADING ARM WRITE FAILED ({exc}) — no arm written. The loop proceeds "
+                f"{'DISARMED (REQUIRE_TRADING_ARM on → new entries PAUSED; exits/management unaffected)' if require_trading_arm else '(REQUIRE_TRADING_ARM off → unchanged)'}. "
+                f"Fix the state dir and re-arm."
+            )
 
     # Live indicator feed is OPT-IN (attended shakeout): without --enable-live-indicators the
     # default NullIndicatorFeed keeps live entries a structural 0. Lazy import keeps the live
@@ -3591,6 +3704,8 @@ def main(argv: list[str] | None = None) -> None:
         candidates=(),
         finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
         kill_switch_path=_resolve_kill_switch_path(settings),
+        require_trading_arm=require_trading_arm,
+        arm_path=arm_path,
         account_equity=args.account_equity,
         alert=alert,
         max_ticks=args.max_ticks,

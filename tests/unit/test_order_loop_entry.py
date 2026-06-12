@@ -299,6 +299,22 @@ def test_stub_indicator_submits_one_market_buy(tmp_path):
     assert sidecar.decision is not None and sidecar.decision.is_entering
 
 
+def test_trading_disarmed_pauses_entry_submission(tmp_path):
+    """B-1-4: with trading_disarmed=True the SAME would_trigger candidate is still EVALUATED
+    (entry_eval populated for observability) but submits NOTHING — the unattended-BUY defense. The
+    exact contrast to test_stub_indicator_submits_one_market_buy (default trading_disarmed=False)."""
+    runtime, rt, _ = _rt(tmp_path)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        now=_FRI_MIDDAY, trading_disarmed=True,
+    )
+    assert report.trading_disarmed is True
+    assert report.orders_submitted == 0
+    assert TARGET not in report.submissions          # skip_submit → no submission row
+    assert TARGET in report.entry_evals              # still evaluated (observability preserved)
+    assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.BUY]  # no BUY order placed
+
+
 def test_submit_rejection_marks_order_unknown(tmp_path):
     """A KIS rejection (rt_cd != 0) raises KisApiError. MAJOR-2: never assume flat — the OSM
     order is marked UNKNOWN (BLOCKING) and the symbol is frozen for new entries."""
