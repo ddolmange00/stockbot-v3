@@ -816,6 +816,7 @@ class OrderTickReport:
     gross_exposure_krw: float = 0.0       # RG-M2: committed gross notional (managed + open BUYs)
     gross_exposure_pct: float = 0.0       # RG-M2: gross / equity * 100 (0 when equity unsourced / inert)
     gross_exposure_priced_fully: bool = True  # RG-M2: False = some component priced off a fallback
+    kis_calls_in_window: int = 0          # P2-7: THIS process's KIS calls in the last 60s (rate-limit obs.)
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account already hashed in provenance)."""
@@ -823,6 +824,7 @@ class OrderTickReport:
             "run_id": self.run_id,
             "auth_ok": self.auth_ok,
             "session_open": self.session_open,
+            "kis_calls_in_window": self.kis_calls_in_window,
             "orders_submitted": self.orders_submitted,
             "exits_submitted": self.exits_submitted,
             "holdings": [{"symbol": h.symbol, "qty": h.qty} for h in self.holdings],
@@ -2824,11 +2826,17 @@ def order_tick(
         else 0.0
     )
 
-    # I. REPORT
+    # I. REPORT. P2-7: surface THIS process's rolling KIS call count (last 60s) for rate-limit
+    # observability. Sourced from the ONE per-process limiter on the LiveRuntime (live_boot: shared by
+    # the read-only + order clients), null-safe (0 when no limiter is wired — e.g. tests). It counts
+    # only THIS process's calls (observe + order run as separate processes with separate limiters; a
+    # cross-process total is P2-6's concern), and excludes token issuance (rare, own cooldown).
+    kis_calls = runtime.rate_limiter.calls_in_window() if runtime.rate_limiter is not None else 0
     report = OrderTickReport(
         run_id=runtime.run_id,
         auth_ok=True,
         session_open=session_open,
+        kis_calls_in_window=kis_calls,
         holdings=holdings,
         ownership=ownership,
         reconcile_findings=findings,

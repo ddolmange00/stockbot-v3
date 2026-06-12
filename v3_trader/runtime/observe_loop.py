@@ -203,6 +203,7 @@ class ObserveReport:
     gate_decisions: dict[str, GateDecision]
     entry_evals: dict[str, EntryEvalRow]
     orders_submitted: int = 0  # structural: this module has no order client
+    kis_calls_in_window: int = 0  # P2-7: THIS process's KIS calls in the last 60s (rate-limit obs.)
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account is already hashed in provenance)."""
@@ -210,6 +211,7 @@ class ObserveReport:
             "run_id": self.run_id,
             "auth_ok": self.auth_ok,
             "orders_submitted": self.orders_submitted,
+            "kis_calls_in_window": self.kis_calls_in_window,
             "holdings": [{"symbol": h.symbol, "qty": h.qty} for h in self.holdings],
             "ownership": self.ownership.to_dict(),
             "blocked_symbols": sorted(self.blocked_symbols),
@@ -509,6 +511,10 @@ def observe_once(
             scheduler=scheduler, now_mono=now_mono,
         )
 
+    # P2-7: THIS process's rolling KIS call count (last 60s) from the per-process limiter (null-safe:
+    # 0 when no limiter — tests). Surfaced on the report + the dashboard SystemStatus for rate-limit
+    # observability; counts only this process's calls (cross-process total is P2-6).
+    kis_calls = runtime.rate_limiter.calls_in_window() if runtime.rate_limiter is not None else 0
     report = ObserveReport(
         run_id=runtime.run_id,
         auth_ok=True,
@@ -519,6 +525,7 @@ def observe_once(
         snapshots=snapshots,
         gate_decisions=gate_decisions,
         entry_evals=entry_evals,
+        kis_calls_in_window=kis_calls,
     )
     log.info("observe_pass", extra={"observe": report.redacted()})
     return report
@@ -730,6 +737,7 @@ def build_observe_dashboard_state(
         broker_connection="connected" if report.auth_ok else "disconnected",
         daily_pnl_krw=0.0,  # observe has no realized/MTM P&L (no positions)
         updated_at_utc=generated_at,
+        kis_calls_per_min=report.kis_calls_in_window,  # P2-7: observe process's KIS load (last 60s)
     )
     # Explain an empty watchlist so the panel reads "정상 대기" vs "고장" (장중 아님 / 장중인데 0건 / …).
     note = (

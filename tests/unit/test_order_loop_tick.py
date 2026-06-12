@@ -1255,3 +1255,13 @@ def test_run_order_loop_threads_scheduler_across_ticks(tmp_path):
     # tick 1's polled symbols are not due again at tick 2 (cadence 2s > the 1s mono step), so tick 2
     # polls DIFFERENT candidates → the scheduler accrued >= 3 distinct entries across the two ticks.
     assert len({c.symbol for c in cands if sched.entry(c.symbol) is not None}) >= 3
+
+
+def test_order_tick_reports_kis_call_count(tmp_path):
+    """P2-7: OrderTickReport carries THIS process's rolling KIS call count (last 60s), sourced from the
+    per-process limiter on the LiveRuntime, surfaced in redacted(). A tick makes >=1 data call
+    (balance + snapshots) counted by the transport's limiter.acquire()."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    report = order_tick(runtime, rt, {}, candidates=[_candidate()], now=_FRI_MIDDAY)
+    assert report.kis_calls_in_window > 0
+    assert "kis_calls_in_window" in report.redacted()

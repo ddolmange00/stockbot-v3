@@ -694,3 +694,15 @@ def test_uniform_loop_passview_fresh_is_merged(tmp_path):
         )
     assert views[0].fresh is views[0].merged
     assert views[0].age_by_symbol == {}
+
+
+def test_observe_once_reports_kis_call_count(tmp_path):
+    """P2-7: the report carries THIS process's rolling KIS call count (last 60s) from the per-process
+    limiter, surfaced in redacted(). An observe pass makes >=1 data call (balance + snapshots) that the
+    transport counts via the limiter's acquire()."""
+    rt, http = _runtime(tmp_path, _router(balance=_no_holdings_balance()))
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(rt, obs, candidates=[_candidate()])
+    assert report.kis_calls_in_window > 0  # balance + snapshot calls counted by the limiter
+    assert "kis_calls_in_window" in report.redacted()

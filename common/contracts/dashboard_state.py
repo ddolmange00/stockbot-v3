@@ -67,6 +67,9 @@ class SystemStatus:
     broker_connection: str    # "connected" / "disconnected" / "unknown"
     daily_pnl_krw: float
     updated_at_utc: str | None
+    # P2-7: rolling KIS call count (last 60s) of the process that WROTE this state — rate-limit
+    # observability. Defaulted so existing writers (paper orchestrator) and offline() stay valid.
+    kis_calls_per_min: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +80,7 @@ class SystemStatus:
             "broker_connection": self.broker_connection,
             "daily_pnl_krw": self.daily_pnl_krw,
             "updated_at_utc": self.updated_at_utc,
+            "kis_calls_per_min": self.kis_calls_per_min,
         }
 
     @classmethod
@@ -89,6 +93,7 @@ class SystemStatus:
             broker_connection=str(d.get("broker_connection", "unknown")),
             daily_pnl_krw=_finite_or_none(d.get("daily_pnl_krw", 0.0)) or 0.0,
             updated_at_utc=d.get("updated_at_utc"),
+            kis_calls_per_min=int(d.get("kis_calls_per_min", 0) or 0),
         )
 
     @classmethod

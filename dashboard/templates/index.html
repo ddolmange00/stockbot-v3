@@ -1619,6 +1619,10 @@
         `data <b class="${status.data_quality==='ok'?'ok':'warn'}">${esc(status.data_quality)}</b>`,
         `broker <b class="${status.broker_connection==='connected'?'ok':'warn'}">${esc(status.broker_connection)}</b>`,
         `일손익 <b class="${cls(status.daily_pnl_krw)}">${fmt(status.daily_pnl_krw)} KRW</b>`,
+        // P2-7: KIS calls in the last 60s of the process that WROTE this dashboard state (observe).
+        // Labelled '(관찰)' so it is not misread as the appkey TOTAL — observe + order are separate
+        // processes with separate limiters; the order process's calls are not summed here (P2-6).
+        `KIS콜/분(관찰) <b>${fmt(status.kis_calls_per_min||0)}</b>`,
       ].map(s => `<span>${s}</span>`).join("");
       $("stAlerts").innerHTML = alertCards((alerts||[]).map(a => ({ ...a, message: a.detail })));
       $("stPositions").innerHTML = table(positions, [
