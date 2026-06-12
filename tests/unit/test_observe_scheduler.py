@@ -178,3 +178,103 @@ def test_prune_drops_stale_symbols():
     s.record("B", tier=Tier.HOT, family=INTRADAY, proximity=0.9, now=0.0)
     s.prune(["A"])
     assert s.entry("A") is not None and s.entry("B") is None
+
+
+def test_new_not_starved_by_saturated_hot():
+    # P2-2 invariant #2: when >= budget candidates stay HOT and due every tick (a saturated near-entry
+    # set), a NEVER-polled NEW candidate (sorts AFTER the overdue HOT rows) must STILL win a slot — a
+    # first poll can never be permanently starved. budget 4, 8 HOT all due, 3 new → NEW reserve = 1.
+    s = _sched(calls=4)
+    for i in range(8):
+        s.record(f"H{i}", tier=Tier.HOT, family=INTRADAY, proximity=0.9, now=0.0)  # next=2.0 (due @100)
+    due = s.select_due(100.0, [f"H{i}" for i in range(8)] + ["N0", "N1", "N2"], held=[])
+    assert len(due) == 4
+    assert sum(1 for d in due if d.startswith("N")) >= 1  # NEW reserved → not starved (the FIX)
+    assert sum(1 for d in due if d.startswith("H")) >= 1  # HOT still takes the majority
+
+
+def test_hot_takes_full_budget_when_no_new_or_relaxed():
+    # P2-2: a reserve only applies when that bucket has waiters; with NO new and NO relaxed, the whole
+    # budget goes to HOT — an unused reserve must never waste a slot. 8 HOT due, budget 8 → all 8 HOT.
+    s = _sched(calls=8)
+    for i in range(8):
+        s.record(f"H{i}", tier=Tier.HOT, family=INTRADAY, proximity=0.9, now=0.0)
+    due = s.select_due(100.0, [f"H{i}" for i in range(8)], held=[])
+    assert len(due) == 8
+    assert all(d.startswith("H") for d in due)
+
+
+def test_select_due_dedups_duplicate_input_symbols():
+    # Codex MINOR: callers pre-dedup, but a duplicate input must never produce a duplicate poll
+    # (double snapshot / over-budget). Defensive dict.fromkeys at the bucket loop.
+    s = _sched(calls=3)
+    due = s.select_due(0.0, ["N0", "N0", "N1"], held=[])
+    assert due == ["N0", "N1"]  # deduped, order preserved, never ["N0","N0","N1"]
+
+
+def test_scheduler_params_reject_bad_budget():
+    # Codex + deep-review MAJOR: a misconfigured env must fail LOUD at boot, not silently freeze entries
+    # (calls_per_tick 0 → budget 0 → no candidate ever polled) or drop held (negative slice).
+    import pytest
+    with pytest.raises(ValueError):
+        SchedulerParams(calls_per_tick=0)
+    with pytest.raises(ValueError):
+        SchedulerParams(calls_per_tick=-1)
+    with pytest.raises(ValueError):
+        SchedulerParams(base_tick_sec=0.0)
+    with pytest.raises(ValueError):
+        SchedulerParams(stale_cap_sec=float("inf"))
+    SchedulerParams(calls_per_tick=1)  # the tight throttle is valid (and now budget-safe)
+
+
+def test_new_drains_over_ticks_under_hot_saturation():
+    # The first-poll reserve BOUNDS the wait (not just >=1 once): a fresh batch of N new candidates
+    # under permanent HOT saturation drains across ticks rather than never. budget 4, 4 HOT (always
+    # due), 4 new → 1 new/tick reserve → all 4 new polled within 4 ticks.
+    s = _sched(calls=4)
+    for i in range(4):
+        s.record(f"H{i}", tier=Tier.HOT, family=INTRADAY, proximity=0.9, now=0.0)
+    new_syms = {"N0", "N1", "N2", "N3"}
+    polled_new: set[str] = set()
+    for tick in range(4):
+        t = 100.0 + tick
+        for i in range(4):  # keep HOT permanently due (re-arm each tick at the prior tier)
+            s.record(f"H{i}", tier=Tier.HOT, family=INTRADAY, proximity=0.9, now=t - 0.5)
+        due = s.select_due(t, [f"H{i}" for i in range(4)] + sorted(new_syms - polled_new), held=[])
+        for d in due:
+            if d in new_syms:
+                polled_new.add(d)
+                s.record(d, tier=Tier.COLD, family=SWING, proximity=0.1, now=t)  # polled → no longer new
+    assert polled_new == new_syms  # every new candidate got a first poll within N ticks (not starved)
+
+
+def test_select_due_never_exceeds_budget_even_tiny():
+    # Codex CRITICAL: with NEW and non-HOT reserves both forced to >=1 at a tiny budget, a naive
+    # ``budget - new_reserve - relaxed_reserve`` went NEGATIVE and a negative Python slice
+    # ``hot_due[:-1]`` silently OVER-selected (e.g. budget=1 returned 6). The hard invariant across
+    # every bucket mix: |select_due| <= calls_per_tick, no duplicates, only input symbols.
+    for calls in (1, 2, 3, 4, 8):
+        s = ObserveScheduler(SchedulerParams(calls_per_tick=calls))
+        for i in range(5):
+            s.record(f"H{i}", tier=Tier.HOT, family=INTRADAY, proximity=0.9, now=0.0)   # HOT due
+            s.record(f"C{i}", tier=Tier.COLD, family=SWING, proximity=0.1, now=0.0)      # WARM/COLD due
+        syms = [f"H{i}" for i in range(5)] + [f"C{i}" for i in range(5)] + [f"N{i}" for i in range(5)]
+        due = s.select_due(100.0, syms, held=[])
+        assert len(due) <= calls            # never exceeds budget (the CRITICAL fix)
+        assert len(set(due)) == len(due)    # no duplicates
+        assert set(due) <= set(syms)        # only input symbols, never a fabricated one
+
+
+def test_non_hot_reserved_even_with_new_present():
+    # Codex MAJOR: NEW grabbing all the leftover budget starved WARM/COLD even though a reserve was
+    # computed — the reserve must be a REAL guarantee. budget 12; 20 HOT + 20 COLD + 20 NEW all due.
+    s = _sched(calls=12)
+    for i in range(20):
+        s.record(f"H{i}", tier=Tier.HOT, family=INTRADAY, proximity=0.9, now=0.0)
+        s.record(f"C{i}", tier=Tier.COLD, family=SWING, proximity=0.1, now=0.0)
+    syms = [f"H{i}" for i in range(20)] + [f"C{i}" for i in range(20)] + [f"N{i}" for i in range(20)]
+    due = s.select_due(100.0, syms, held=[])
+    assert len(due) == 12
+    assert sum(1 for d in due if d.startswith("C")) >= 1  # non-HOT reserved despite NEW present (FIX)
+    assert sum(1 for d in due if d.startswith("N")) >= 1  # NEW still reserved
+    assert sum(1 for d in due if d.startswith("H")) >= 1  # HOT still gets a share
