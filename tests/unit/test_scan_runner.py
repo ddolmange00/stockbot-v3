@@ -688,10 +688,10 @@ def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path
     built: dict[str, bool] = {}
     monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _MeasKrx())
     monkeypatch.setattr(
-        sr, "build_status_provider", lambda s: built.setdefault("status", True) and None
+        sr, "build_status_provider", lambda s, **kw: built.setdefault("status", True) and None
     )
     monkeypatch.setattr(
-        sr, "build_fundamentals_provider", lambda s: built.setdefault("fund", True) and None
+        sr, "build_fundamentals_provider", lambda s, **kw: built.setdefault("fund", True) and None
     )
     monkeypatch.setattr(
         sr,
@@ -738,3 +738,34 @@ def test_cli_measurement_flag_routes(monkeypatch, tmp_path: Path):
     rc = sr.main(["--env-file", str(tmp_path / "x.env"), "--measurement"])
     assert rc == 0
     assert calls == {"market": "KR", "top_n": 30}
+
+
+def test_soft_providers_share_injected_quote_client(tmp_path: Path):
+    """P2-5: fundamentals/credit/status 빌더가 주입된 client를 그대로 재사용한다.
+
+    (이전엔 빌더마다 build_quote_client를 호출해 client별 KisRateLimiter가 생겨
+    P2-4 '프로세스당 하나의 스로틀'이 스캐너 안에서 단편화됐다 — Codex 적발.)
+    """
+    import v3_discord.scan_runner as sr
+
+
+    class _StubClient:
+        class _Cfg:
+            class _Tr:
+                price = "FHKST01010100"
+
+            tr_ids = _Tr()
+
+        config = _Cfg()
+
+        def query(self, **kw):  # pragma: no cover - shape only
+            return {}
+
+    stub = _StubClient()
+    empty = Settings({}, "test")  # KIS 키 없음 — 주입 없으면 전부 None이 되는 환경
+    fund = sr.build_fundamentals_provider(empty, client=stub)
+    credit = sr.build_credit_provider(empty, client=stub)
+    status = sr.build_status_provider(empty, client=stub)
+    assert fund is not None and credit is not None and status is not None
+    # 키 없는 standalone 경로는 여전히 soft-None(기존 동작 보존)
+    assert sr.build_status_provider(empty) is None

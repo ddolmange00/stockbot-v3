@@ -317,44 +317,64 @@ def build_market_breadth_provider(
     return KrxMarketBreadthProvider(latest_completed_date, market=market)
 
 
-def build_fundamentals_provider(settings: Settings) -> FundamentalsProvider | None:
+def _shared_quote_client_or_none(settings: Settings) -> KisReadOnlyClient | None:
+    """P2-5: soft-신호 provider들이 공유할 단일 quote client (자격증명 부재 → None).
+
+    이전엔 fundamentals/credit/status 빌더가 **각자** build_quote_client를 호출해 client마다
+    별도 KisRateLimiter가 생겼다 — P2-4의 "프로세스당 하나의 스로틀" 의도가 스캐너 안에서
+    단편화(Codex /codex-review 적발). 호출부가 이걸 1회 만들어 주입하면 스캔 프로세스의 모든
+    soft-신호 KIS 콜이 한 limiter/토큰을 공유한다(토큰은 P2-3 디스크캐시로 이미 1발급).
+    """
+    try:
+        return build_quote_client(settings)
+    except KisConfigError:
+        return None
+
+
+def build_fundamentals_provider(
+    settings: Settings, *, client: KisReadOnlyClient | None = None
+) -> FundamentalsProvider | None:
     """라이브 KIS 재무 provider(T6, **daily profile 전용** — 연간 cadence·5콜/종목이라 INTRADAY 부적합).
 
-    discord.env read-only KIS 키로 quote client 조립 → KisFundamentalsProvider(거래일 캐시·fail-soft).
-    자격증명 부재 → None(omit, build_quote_client KisConfigError를 soft 처리: 펀더는 보조 신호라 스캔
-    중단 금지). probe(scripts/probe_kis_fundamentals.py)로 5종 endpoint·필드 라이브 검증 완료."""
-    try:
-        client = build_quote_client(settings)
-    except KisConfigError:
+    ``client`` 주입 시 그 read-only 클라이언트를 재사용한다(P2-5 limiter 공유 정규 경로).
+    미주입(standalone) 시 자체 조립 — 자격증명 부재 → None(omit, KisConfigError soft 처리:
+    펀더는 보조 신호라 스캔 중단 금지). probe로 5종 endpoint·필드 라이브 검증 완료."""
+    if client is None:
+        client = _shared_quote_client_or_none(settings)
+    if client is None:
         log.warning("fundamentals: KIS quote 키 부재 — Piotroski/SUE 태그 omit")
         return None
     return KisFundamentalsProvider(client)
 
 
-def build_credit_provider(settings: Settings) -> CreditBalanceProvider | None:
+def build_credit_provider(
+    settings: Settings, *, client: KisReadOnlyClient | None = None
+) -> CreditBalanceProvider | None:
     """라이브 KIS 신용잔고 provider(**daily profile 전용** — 신용잔고는 daily cadence).
 
-    discord.env read-only KIS 키로 quote client 조립 → KisCreditBalanceProvider(거래일 캐시·fail-soft).
-    자격증명 부재 → None(omit, KisConfigError soft 처리: 신용잔고는 보조 신호라 스캔 중단 금지).
+    ``client`` 주입 시 재사용(P2-5 limiter 공유 정규 경로); 미주입 시 자체 조립.
+    자격증명 부재 → None(omit, soft: 신용잔고는 보조 신호라 스캔 중단 금지).
     probe(daily-credit-balance FHPST04760000)로 응답 필드 라이브 검증 완료(원칙 A)."""
-    try:
-        client = build_quote_client(settings)
-    except KisConfigError:
+    if client is None:
+        client = _shared_quote_client_or_none(settings)
+    if client is None:
         log.warning("credit_balance: KIS quote 키 부재 — 신용잔고 급감 태그 omit")
         return None
     return KisCreditBalanceProvider(client)
 
 
-def build_status_provider(settings: Settings) -> StockStatusProvider | None:
+def build_status_provider(
+    settings: Settings, *, client: KisReadOnlyClient | None = None
+) -> StockStatusProvider | None:
     """라이브 KIS 종목상태 HARD-filter provider(R1 — 全 라이브 profile, 거래정지/관리는 시점 무관 거래불가).
 
-    discord.env read-only KIS 키로 quote client 조립 → KisStockStatusProvider(scout 통과분에 inquire-price
-    status 1콜, 거래일 캐시·fail-soft=통과). 자격증명 부재 → None(omit, KisConfigError soft: 키 없으면
-    status 필터 미적용=레거시 동작이고 빈 스캔 만들지 않음). probe(inquire-price FHKST01010100, 2026-06-01
-    paper)로 상태 필드 라이브 검증 완료(원칙 A)."""
-    try:
-        client = build_quote_client(settings)
-    except KisConfigError:
+    ``client`` 주입 시 재사용(P2-5 limiter 공유 정규 경로); 미주입 시 자체 조립. 자격증명 부재 →
+    None(omit, soft: 키 없으면 status 필터 미적용=레거시 동작이고 빈 스캔 만들지 않음).
+    probe(inquire-price FHKST01010100, 2026-06-01 paper)로 상태 필드 라이브 검증 완료(원칙 A).
+    ⚠️상태 캐시는 per-scan 인스턴스 유지(장중 거래정지 포착) — 종일 캐시는 안전상 금지(P2-5 기각)."""
+    if client is None:
+        client = _shared_quote_client_or_none(settings)
+    if client is None:
         log.warning("stock_status: KIS quote 키 부재 — 거래정지/관리 hard 필터 omit")
         return None
     return KisStockStatusProvider(client)
@@ -653,8 +673,10 @@ def execute_measurement_scan(
     latest_dash = provider.latest_completed_date
     latest_yyyymmdd = latest_dash.replace("-", "") if latest_dash is not None else None
 
-    status_provider = build_status_provider(settings)
-    fundamentals_provider = build_fundamentals_provider(settings)
+    # P2-5: 측정 스캔도 단일 quote client 공유(빌더별 limiter 단편화 제거)
+    shared_quote = _shared_quote_client_or_none(settings)
+    status_provider = build_status_provider(settings, client=shared_quote)
+    fundamentals_provider = build_fundamentals_provider(settings, client=shared_quote)
     disclosure_provider = (
         build_disclosure_provider(settings, as_of_yyyymmdd=latest_yyyymmdd)
         if latest_yyyymmdd is not None
@@ -947,10 +969,19 @@ def execute_live_scan(
         else None
     )
 
+    # P2-5: soft-신호 provider(fundamentals/credit/status)가 공유할 단일 quote client.
+    # INTRADAY_HOT이면 이미 auth-probed인 분봉 client를 재사용(OBI/거래원과 동일 패턴),
+    # daily profile이면 1회 soft 조립 — 이전엔 빌더마다 별도 client(=별도 limiter)가 생겨
+    # P2-4 스로틀이 스캔 프로세스 안에서 단편화됐다(Codex 적발).
+    shared_quote = (
+        intraday_provider.client if intraday_provider is not None
+        else _shared_quote_client_or_none(settings)
+    )
+
     # 펀더멘털(Piotroski/SUE, T6): KIS 재무는 연간 cadence·5콜/종목이라 **daily profile 명시 시만**
     # (INTRADAY_HOT 제외 — 매회 과도. legacy profile=None은 보수적으로 omit). launchd는 명시 profile 사용.
     fundamentals_provider = (
-        build_fundamentals_provider(settings)
+        build_fundamentals_provider(settings, client=shared_quote)
         if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
         else None
     )
@@ -968,7 +999,7 @@ def execute_live_scan(
     # **daily profile 명시 시만** 주입(INTRADAY 매회 재조회 무의미). per-symbol 1콜(scout 통과분).
     # 키 부재→None→omit. legacy profile=None은 보수적 omit.
     credit_provider = (
-        build_credit_provider(settings)
+        build_credit_provider(settings, client=shared_quote)
         if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
         else None
     )
@@ -976,7 +1007,7 @@ def execute_live_scan(
     # R1 거래정지/관리/투자위험·경고/정리매매 HARD 필터: 거래불가는 시점 무관 객관사실이라 全 라이브
     # profile에 적용(PREMARKET_DAILY/CLOSE_REVIEW/INTRADAY_HOT). scout 통과분에만 KIS inquire-price
     # status 1콜. 키 부재→None→필터 omit(레거시 동작, 빈 스캔 안 만듦, 원칙 D dangling 회피).
-    status_provider = build_status_provider(settings)
+    status_provider = build_status_provider(settings, client=shared_quote)
 
     # P3-3/P3-4: scout 게이트·universe 하한을 env에서 로드(기본=DEFAULT_SCOUT_*/krx_universe 상수 →
     # 동작 불변, 원칙 G). production capture·on-demand 두 경로가 같은 값을 공유.
