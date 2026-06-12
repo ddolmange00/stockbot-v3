@@ -400,7 +400,9 @@
     const fmtTs = (s) => { if (!s) return "—"; const d = new Date(s);
       return Number.isNaN(d.getTime()) ? esc(s) : d.toLocaleString("ko-KR", { month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit" }); };
     // AC-5: adaptive-observation tier badge (close-to-entry → polled more often) + last-seen age.
-    const tierBadge = (t) => { if (!t) return '<span class="muted">—</span>';
+    // NOTE: named stockTierBadge to avoid colliding with the crypto `function tierBadge` below —
+    // two top-level `tierBadge` declarations in one <script> is a SyntaxError that kills ALL page JS.
+    const stockTierBadge = (t) => { if (!t) return '<span class="muted">—</span>';
       const m = { hot:["🔴","집중"], warm:["🟡","접근"], cold:["🟢","대기"] }[String(t).toLowerCase()];
       return m ? `${m[0]} <span class="muted">${m[1]}</span>` : esc(t); };
     const ageLabel = (sec) => { if (sec === null || sec === undefined) return '<span class="muted">방금</span>';
@@ -1533,8 +1535,12 @@
         ? `<div class="muted" style="padding:6px 0">ℹ️ ${esc(wlNote)}</div>` : "";
       $("stWatch").innerHTML = table(watchlist, [
         { key:"symbol",label:"symbol" },{ key:"state",label:"state" },
-        { key:"tier",label:"관찰",render:v=>tierBadge(v) },
+        { key:"tier",label:"관찰",render:v=>stockTierBadge(v) },
         { key:"score",label:"score",num:true,render:v=>num(v,1) },{ key:"decision",label:"판단" },
+        { key:"watch_lens",label:"관점(엔진→주시)",render:v=>(v&&v.length)?v.map(s=>{
+            const caut=String(s).startsWith("⚠️");
+            return `<div style="font-size:10.5px;${caut?'color:var(--amber)':''}">${esc(s)}</div>`;
+          }).join(""):"—" },
         { key:"capture_price",label:"포착가",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"current_price",label:"현재가",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"support",label:"지지",num:true,render:v=>v!=null?num(v,0):"—" },

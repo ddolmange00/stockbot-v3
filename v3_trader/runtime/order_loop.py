@@ -131,6 +131,7 @@ from v3_trader.runtime.observe_loop import (
     EntryEvalRow,
     ObserveRuntime,
     build_observe_runtime,
+    resolve_regime_soft_conditions,
 )
 from v3_trader.runtime.position_store import (
     OpenBuyIntent,
@@ -290,6 +291,7 @@ def build_order_runtime(
     kospi_regime_feed: KospiRegimeFeed | None = None,
     risk_params: RiskParams | None = None,
     alert: Callable[[str], None] | None = None,
+    regime_soft_conditions: frozenset[str] = frozenset(),
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -314,7 +316,8 @@ def build_order_runtime(
     (main's ``--enable-live-indicators``).
     """
     observe = build_observe_runtime(
-        runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth
+        runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth,
+        regime_soft_conditions=regime_soft_conditions,  # paper-only; asserted inside the builder
     )
     if indicators is None and indicators_factory is not None:
         indicators = indicators_factory(observe.client)
@@ -2686,9 +2689,11 @@ def run_order_loop(
     data_quality_status: str = "OK",
     alert: Callable[[str], None] | None = None,
     max_ticks: int | None = None,
+    max_runtime_sec: float | None = None,
     interval_sec: float = 5.0,
     sleep_fn: Callable[[float], None] = time.sleep,
     now_fn: Callable[[], datetime] = utc_now,
+    mono_fn: Callable[[], float] = time.monotonic,
     stale_protection: StaleProtectionParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
 ) -> list[OrderTickReport]:
@@ -2764,6 +2769,7 @@ def run_order_loop(
     # PAUSES entries — fail-safe, self-healing on the next good read.
     active_candidates: Sequence[CandidateItem] = candidates
     n = 0
+    start_mono = mono_fn()  # wall-clock anchor for the optional --max-runtime-sec session stop
     while max_ticks is None or n < max_ticks:
         if candidate_reloader is not None:
             active_candidates = candidate_reloader()
@@ -2811,6 +2817,11 @@ def run_order_loop(
                 )
         n += 1
         if max_ticks is not None and n >= max_ticks:
+            break
+        # Deterministic session stop for unattended daily scheduling (mirrors run_observe_loop):
+        # exit once the wall-clock budget elapses so the launchd job ends near market close instead
+        # of running into the night. Checked AFTER the tick so at least one tick always runs.
+        if max_runtime_sec is not None and (mono_fn() - start_mono) >= max_runtime_sec:
             break
         sleep_fn(interval_sec)
     return reports
@@ -2875,6 +2886,7 @@ def run_supervised_order_loop(
     account_equity: float = 0.0,
     alert: Callable[[str], None] | None = None,
     max_ticks: int | None = None,
+    max_runtime_sec: float | None = None,
     interval_sec: float = 5.0,
     sleep_fn: Callable[[float], None] = time.sleep,
     now_fn: Callable[[], datetime] = utc_now,
@@ -2884,6 +2896,7 @@ def run_supervised_order_loop(
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
     risk_params: RiskParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
+    regime_soft_conditions: frozenset[str] = frozenset(),
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -2917,6 +2930,7 @@ def run_supervised_order_loop(
             indicators_factory=indicators_factory,
             risk_params=risk_params,
             alert=alert,
+            regime_soft_conditions=regime_soft_conditions,  # paper-only; asserted in the builder
         )
 
     def _target() -> None:
@@ -2935,6 +2949,7 @@ def run_supervised_order_loop(
                 account_equity=account_equity,
                 alert=alert,
                 max_ticks=max_ticks,
+                max_runtime_sec=max_runtime_sec,
                 interval_sec=interval_sec,
                 sleep_fn=sleep_fn,
                 now_fn=now_fn,
@@ -2984,6 +2999,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--max-ticks", type=int, default=None,
         help="Stop after N ticks (default: run until stopped / crash)",
+    )
+    parser.add_argument(
+        "--max-runtime-sec", type=float, default=None,
+        help=(
+            "Stop after N wall-clock seconds (deterministic session end for unattended daily "
+            "scheduling — e.g. 23400 ≈ 6.5h from a 09:00 start). Default: no wall-clock limit."
+        ),
     )
     parser.add_argument(
         "--account-equity", type=float, default=0.0,
@@ -3057,6 +3079,12 @@ def main(argv: list[str] | None = None) -> None:
     # from the cache across a restart — instead of trading the boot snapshot all session. The
     # reloader's first current() does the boot load, so no separate boot snapshot is needed.
     candidate_reloader = CandidateReloader(settings)
+    # Paper-only regime-soft: REGIME_SOFT_PAPER lets paper entries fire in down markets (kospi_trend_ok
+    # non-blocking) so trade data accrues across regimes. resolve_* returns empty unless env==paper,
+    # and build_observe_runtime re-asserts paper-only — a non-paper run can never soften the gate.
+    regime_soft = resolve_regime_soft_conditions(settings, env=runtime.config.env)
+    if regime_soft:
+        log.warning("regime_soft_active_order_path", extra={"conditions": sorted(regime_soft)})
     report = run_supervised_order_loop(
         runtime,
         candidates=(),
@@ -3069,6 +3097,8 @@ def main(argv: list[str] | None = None) -> None:
         indicators_factory=indicators_factory,
         risk_params=risk_params,
         candidate_reloader=candidate_reloader.current,
+        regime_soft_conditions=regime_soft,
+        max_runtime_sec=args.max_runtime_sec,
     )
     log.info(
         "order_loop_supervisor_exit",

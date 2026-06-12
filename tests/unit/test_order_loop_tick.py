@@ -410,6 +410,26 @@ def test_run_order_loop_bounded_and_no_orders(tmp_path):
     assert all(r.orders_submitted == 0 for r in reports)
 
 
+def test_run_order_loop_stops_at_max_runtime_sec(tmp_path):
+    """Wall-clock session stop (unattended daily scheduling): the loop ends once the budget elapses.
+
+    mono_fn is consumed once for the start anchor, then once per tick at the post-tick check. With a
+    10s budget and an injected clock at 0 (start) → 5 (tick1) → 12 (tick2, >=10), the loop runs
+    exactly 2 ticks then breaks (the check is AFTER the tick, so at least one tick always runs).
+    """
+    runtime, rt = _rt(tmp_path)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    clock = iter([0.0, 5.0, 12.0, 99.0])
+    reports = run_order_loop(
+        runtime, rt, boot,
+        max_runtime_sec=10.0,
+        sleep_fn=lambda _: None,
+        now_fn=lambda: _FRI_MIDDAY,
+        mono_fn=lambda: next(clock),
+    )
+    assert len(reports) == 2
+
+
 def test_run_order_loop_rereads_kill_switch_each_tick(tmp_path):
     """An externally-flipped kill switch is observed on the NEXT tick (read_active per tick)."""
     runtime, rt = _rt(tmp_path, price=72600.0)

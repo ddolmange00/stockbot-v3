@@ -180,6 +180,11 @@ class WatchlistView:
     # and therefore how often observe is polling it. Optional (default None) so uniform/paper paths and
     # older state files stay valid; rendered as an honest blank when absent (never fabricated).
     tier: str | None = None
+    # Engine-perspective lenses: '엔진 → 주시포인트' strings derived from the candidate's engine_votes
+    # (v3_trader/watch/engine_lens.py) — which engine flagged it and what to watch carefully (positive
+    # setups first, ⚠️ risk cautions last). Trade-inert (display/measurement only, never gates entry).
+    # Optional (default ()) so paper/uniform paths and older state files stay valid (honest blank).
+    watch_lens: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -200,6 +205,7 @@ class WatchlistView:
             "capture_price": self.capture_price,
             "capture_volume": self.capture_volume,
             "tier": self.tier,
+            "watch_lens": list(self.watch_lens),
         }
 
     @classmethod
@@ -222,6 +228,7 @@ class WatchlistView:
             capture_price=_finite_or_none(d.get("capture_price")),
             capture_volume=_int_or_none(d.get("capture_volume")),
             tier=(str(d.get("tier")) if d.get("tier") is not None else None),
+            watch_lens=_str_tuple(d.get("watch_lens")),
         )
 
 

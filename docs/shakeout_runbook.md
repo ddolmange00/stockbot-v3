@@ -27,6 +27,7 @@ kill switch)가 실거래 직전 의도대로 작동함을 증명한다.
 - [ ] **장중** (KRX 연속매매 09:00–15:20 KST, 평일). 장외엔 미체결·실시세 없음 = 무의미.
 - [ ] `env/trader.paper.env`: `KIS_ENV=paper`, `KIS_BASE_URL=https://openapivts...`(모의), `KIS_ACCOUNT_NO` 모의계좌.
 - [ ] **`ENABLE_TRADING=true`로 변경** (현재 false). 이게 주문을 여는 유일 스위치 + `--enable-live-indicators` 둘 다 필요(이중게이트).
+- [ ] **(하락장 데이터 수집 시)** `REGIME_SOFT_PAPER=true` 추가 → `kospi_trend_ok`가 하드 게이트에서 soft로 바뀌어 **하락장에도 진입**(soft_unmet에 기록). ⚠️**paper 전용**: `KIS_ENV!=paper`면 `build_observe_runtime`이 부팅 거부(구조적 백스톱). 상승장 검증만 원하면 이 줄 생략(기존 strict 게이팅).
 - [ ] 모의계좌 잔고/포지션 **초기화 확인**(이전 셰이크아웃 잔여 없게). 보유분 있으면 boot이 재채택 또는 HALT.
 - [ ] `MAX_POSITIONS` env에서 **2로 변경**(기본 5; 2026-06-05 확정). ⚠️`MAX_POSITION_SIZE_PCT`/risk_per_trade_pct는 **현재 order_loop이 env-load 안 함**(max_positions만 로드) → `RiskSizer()` 기본값(risk 1%/notional 20%) 사용. 전체 RiskParams env-load는 follow-up.
 - [ ] ⚠️**`--account-equity`는 라이브 우선이라 사실상 무효**(2026-06-11 코드 재확인, order_loop.py:2046-2049): 매 부팅 `get_balance_and_equity()`(A4로 **3-tuple**=holdings/live_equity/live_cash)가 모의계좌 `tot_evlu_amt`를 소싱→`live_equity is not None`이면 CLI 값을 덮어씀. **모의계좌 equity=100,000,000 KRW**(KIS 모의 기본자본, read-only 확인). → sizing 기준=1억, 기본 SizerParams로 1트레이드 리스크 100만·포지션 명목 cap 2천만. CLI는 라이브 equity가 None일 때의 fallback일 뿐(생략 가능).

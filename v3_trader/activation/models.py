@@ -61,8 +61,12 @@ class ActivationContext:
 class ActivationResult:
     state: ActivationState
     outcomes: dict[str, ConditionOutcome]
-    unmet: tuple[str, ...]
+    unmet: tuple[str, ...]  # HARD-blocking conditions that did not PASS (keep candidate PENDING)
     rvol_band: str | None  # the RvolBand value when rvol_confirm was gated, else None
+    # Soft-gated conditions that did NOT pass but were configured non-blocking (e.g. the regime
+    # gate in paper data-gathering): they do NOT keep the candidate PENDING, but are recorded so an
+    # entry made despite them is honest ("entered in a down regime"). Default () = no soft gating.
+    soft_unmet: tuple[str, ...] = ()
 
     @property
     def activated(self) -> bool:

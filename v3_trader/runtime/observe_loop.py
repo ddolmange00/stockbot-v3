@@ -97,6 +97,7 @@ from v3_trader.runtime.observe_scheduler import (
     compute_proximity,
     default_jitter,
 )
+from v3_trader.watch.engine_lens import lens_labels
 from v3_trader.watch.watcher import Watcher, WatcherParams
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
@@ -157,6 +158,10 @@ class EntryEvalRow:
     # set by the dry-run when proximity is computed. Display + scheduling only — never an order input.
     proximity: float | None = None
     tier: str | None = None
+    # Regime-soft (paper-only): conditions that FAILed but were configured non-blocking, so the
+    # candidate activated anyway (e.g. kospi_trend_ok in a down market). Recorded for honesty —
+    # an entry that fired despite a soft regime miss is surfaced, not hidden. Default () = strict.
+    soft_unmet: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -170,6 +175,7 @@ class EntryEvalRow:
             "would_trigger": self.would_trigger,
             "proximity": self.proximity,
             "tier": self.tier,
+            "soft_unmet": list(self.soft_unmet),
         }
 
 
@@ -290,6 +296,22 @@ class _ShowAllCache:
         }
 
 
+# The single regime condition eligible for paper-only softening (down-market data gathering).
+REGIME_SOFT_CONDITION = "kospi_trend_ok"
+
+
+def resolve_regime_soft_conditions(settings: Settings, *, env: str) -> frozenset[str]:
+    """Paper-only regime-soft set from the ``REGIME_SOFT_PAPER`` flag.
+
+    Returns ``{"kospi_trend_ok"}`` ONLY when the flag is truthy AND ``env == "paper"``; otherwise
+    an empty set (strict gating). This is the caller-side gate; ``build_observe_runtime`` re-asserts
+    paper-only as the structural backstop, so a softened regime gate cannot reach a non-paper run.
+    """
+    if env == "paper" and settings.get_bool("REGIME_SOFT_PAPER", False):
+        return frozenset({REGIME_SOFT_CONDITION})
+    return frozenset()
+
+
 def build_observe_runtime(
     runtime: LiveRuntime,
     *,
@@ -297,13 +319,26 @@ def build_observe_runtime(
     sleep_fn: Callable[[float], None] = time.sleep,
     with_depth: bool = True,
     enable_kospi_regime: bool = False,
+    regime_soft_conditions: frozenset[str] = frozenset(),
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
     The client + feed share the runtime's token manager and httpx client (single token
     issuance). A fresh OrderStateMachine is created empty: b3-② tracks no orders, but the
     reconciler still sweeps it so the seam is exercised against live balance data.
+
+    ``regime_soft_conditions`` (default empty) makes the named activation conditions non-blocking
+    (e.g. {"kospi_trend_ok"} so paper data-gathering enters in down markets too). SAFETY: this is
+    paper-only — a non-empty set on a non-paper runtime is a fail-closed boot error, so the regime
+    gate can NEVER be silently softened on a prod/real-money process (defence-in-depth: the callers
+    also gate on KIS_ENV, and this assertion is the structural backstop).
     """
+    if regime_soft_conditions and runtime.config.env != "paper":
+        raise ValueError(
+            "regime_soft_conditions is paper-only; refusing to soften the activation "
+            f"regime gate on env={runtime.config.env!r} (would enable down-market entries "
+            "on a non-paper process)"
+        )
     client = KisReadOnlyClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn
     )
@@ -317,6 +352,7 @@ def build_observe_runtime(
         RvolBandClassifier(runtime.partition.log_dir / _RVOL_BAND_LOG_NAME),
         build_default_conditions(),
         DEFAULT_CORROBORATION_MAP,
+        soft_conditions=regime_soft_conditions,
     )
     watcher = Watcher(_WATCHER_PARAMS)  # shared params: tier proximity can't diverge from the watcher
     # KOSPI regime is read-only (index daily fetch) and order-free, so observe can evaluate
@@ -488,6 +524,7 @@ def _dry_run_entry(
         would_trigger=activation.activated and triggering and gate_allowed,
         proximity=proximity,
         tier=tier.value,
+        soft_unmet=activation.soft_unmet,
     )
 
 
@@ -601,6 +638,16 @@ def build_observe_dashboard_state(
                 capture_price=cand.capture_price if cand is not None else None,
                 capture_volume=cand.capture_volume if cand is not None else None,
                 tier=ev.tier,  # AC-5: adaptive poll tier (hot/warm/cold), honest blank when absent
+                # Engine-perspective lenses: which engine flagged this candidate + what to watch
+                # carefully, from the curated engine_votes map. Trade-inert (display/measurement
+                # only — never gates entry). Empty () when the candidate is absent or carries no
+                # actionable vote (all diagnostics) — an honest blank, never fabricated. A paper-only
+                # regime-soft entry (down-market) is prepended as a ⚠️ note so it is never hidden.
+                watch_lens=(
+                    ((f"⚠️ regime-soft 진입 → {','.join(ev.soft_unmet)} 미충족(하락장)",)
+                     if ev.soft_unmet else ())
+                    + (lens_labels(cand.engine_votes) if cand is not None else ())
+                ),
             )
         )
     # Kill state is not stored on the report; derive it from the gate reasons (when the kill switch
@@ -905,13 +952,20 @@ def main(argv: list[str] | None = None) -> None:
     log.info("observe_boot", extra={"boot": runtime.redacted()})
 
     reconcile_log = runtime.partition.log_dir / _RECONCILE_LOG_NAME
+    # Paper-only regime-soft (REGIME_SOFT_PAPER): in a down market the dry-run then shows candidates
+    # as READY/ACTIVATED with kospi_trend_ok recorded in soft_unmet instead of hard-blocking them,
+    # so the dashboard reflects what paper entry would do and observation accrues across regimes.
+    regime_soft = resolve_regime_soft_conditions(settings, env=runtime.config.env)
     obs = build_observe_runtime(
         runtime,
         finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
         enable_kospi_regime=True,  # observe is order-free -> safe to evaluate kospi_trend_ok live
         with_depth=False,  # AC-4 FIX#1: 1 KIS call/snapshot so calls_per_tick == symbols/tick (depth
         # would double the poll budget). Spread is then an honest blank, not fabricated.
+        regime_soft_conditions=regime_soft,
     )
+    if regime_soft:
+        log.info("regime_soft_active", extra={"conditions": sorted(regime_soft)})
 
     # AC-4 adaptive poll scheduler (held across passes). calls_per_tick = max CANDIDATE snapshots per
     # cycle (current holdings are ALWAYS polled on top, so total snapshots = budget + #holdings — in
