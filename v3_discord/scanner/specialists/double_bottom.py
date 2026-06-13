@@ -161,7 +161,7 @@ def detect_double_bottom(
     close = base[-1].close
     latest_low = base[-1].low
 
-    swings = detect_swings(base, _swing_params(p))
+    swings = detect_swings(base[:-1], _swing_params(p))  # exclude latest bar from pivot confirmation (look-ahead: the last bar must only drive breakout/proximity, not confirm a structural swing — Codex)
     lhl = _last_lhl(swings)
     if lhl is None:
         # no two-bottom structure to evaluate -> honest-None (nothing to measure, not a fabricated

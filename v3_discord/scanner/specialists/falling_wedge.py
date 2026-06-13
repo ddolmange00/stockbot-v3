@@ -180,7 +180,7 @@ def detect_falling_wedge(
     last_idx = n - 1
     close = base[-1].close
 
-    swings = detect_swings(base, _swing_params(p))
+    swings = detect_swings(base[:-1], _swing_params(p))  # exclude latest bar from pivot confirmation (look-ahead: the last bar must only drive breakout/proximity, not confirm a structural swing — Codex)
     highs: list[Swing] = [s for s in swings if s.kind == "H"]
     lows: list[Swing] = [s for s in swings if s.kind == "L"]
 

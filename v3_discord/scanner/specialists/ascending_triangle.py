@@ -170,7 +170,7 @@ def detect_ascending_triangle(
         return None
     close = base[-1].close
 
-    swings = detect_swings(base, _swing_params(p))
+    swings = detect_swings(base[:-1], _swing_params(p))  # exclude latest bar from pivot confirmation (look-ahead: the last bar must only drive breakout/proximity, not confirm a structural swing — Codex)
     highs = [s for s in swings if s.kind == "H"]
     # Support troughs are the pullbacks FROM the flat ceiling, so only swing lows that occur AFTER
     # the first confirmed swing high count as structure. This drops the phantom boundary low the

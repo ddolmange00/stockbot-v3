@@ -196,7 +196,7 @@ def detect_inverse_head_shoulders(
     latest_low = base[-1].low
     last_idx = len(base) - 1
 
-    swings = detect_swings(base, _swing_params(p))
+    swings = detect_swings(base[:-1], _swing_params(p))  # exclude latest bar from pivot confirmation (look-ahead: the last bar must only drive breakout/proximity, not confirm a structural swing — Codex)
     quint = _last_lhlhl(swings)
     if quint is None:
         # no left-head-right structure to evaluate -> honest-None (nothing to measure, not a
