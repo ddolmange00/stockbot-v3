@@ -63,16 +63,44 @@ def test_roundtrip_with_llm() -> None:
     assert CandidateBrief.from_dict(d) == b
 
 
-def test_from_dict_rejects_forbidden_trade_field() -> None:
+@pytest.mark.parametrize("field", ["action", "buy", "sell", "order_side", "order_type",
+                                   "trade_eligible", "entry_signal", "buy_signal"])
+def test_from_dict_rejects_forbidden_trade_field(field: str) -> None:
     d = _brief().to_dict()
-    d["action"] = "buy"  # smuggled order field
+    d[field] = "x"  # smuggled order field
     with pytest.raises(CandidateBriefError, match="forbidden"):
+        CandidateBrief.from_dict(d)
+
+
+def test_from_dict_rejects_bool_rank() -> None:
+    d = _brief().to_dict()
+    d["rank"] = True  # int(True)==1 would silently pass
+    with pytest.raises(CandidateBriefError):
+        CandidateBrief.from_dict(d)
+
+
+def test_from_dict_rejects_null_section() -> None:
+    d = _brief().to_dict()
+    d["verdict"] = None  # str(None)=="None" would smuggle a fake section past non-empty check
+    with pytest.raises(CandidateBriefError):
         CandidateBrief.from_dict(d)
 
 
 def test_from_dict_corrupt_raises() -> None:
     with pytest.raises(CandidateBriefError):
         CandidateBrief.from_dict({"symbol": "X"})  # missing sections
+
+
+def test_brief_file_rejects_wrong_schema() -> None:
+    bf = BriefFile(
+        schema_version=SCHEMA_VERSION, market="KR", mode="CLOSE",
+        scan_kst_date="2026-06-15", generated_at_utc="2026-06-15T00:00:00+00:00",
+        briefs=(_brief(),),
+    )
+    d = bf.to_dict()
+    d["schema_version"] = "candidate_brief.v999"
+    with pytest.raises(CandidateBriefError, match="schema_version"):
+        BriefFile.from_dict(d)
 
 
 # --------------------------------------------------------------------------- #

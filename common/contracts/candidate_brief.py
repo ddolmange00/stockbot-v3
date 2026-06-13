@@ -39,11 +39,33 @@ class CandidateBriefError(ValueError):
     """Raised when a CandidateBrief/BriefFile fails a construction or parse invariant."""
 
 
-# Fields that would turn a briefing into a trade instruction — forbidden, mirroring candidate.v1
-# (security.md "Candidate 파일 계약" 금지 필드). A brief explains; it never orders.
+# Fields that would turn a briefing into a trade instruction — forbidden, mirroring candidate.v1's
+# _FORBIDDEN_FIELDS EXACTLY (candidate_schema.py; security.md "Candidate 파일 계약" 금지 필드).
+# Includes order_type (Codex: a brief must reject the same trade fields candidate.v1 does). A
+# brief explains; it never orders.
 _FORBIDDEN_KEYS = frozenset(
-    {"action", "buy", "sell", "order_side", "trade_eligible", "entry_signal", "buy_signal"}
+    {
+        "action", "buy", "sell", "order_side", "trade_eligible",
+        "entry_signal", "buy_signal", "order_type",
+    }
 )
+
+
+def _req_str(d: dict[str, Any], key: str) -> str:
+    """Require a real string (reject None/number/bool). ``str(None)`` would smuggle a "None"
+    section past the non-empty check, and ``str(1)`` would coerce a number — fail loud instead."""
+    v = d[key]
+    if not isinstance(v, str):
+        raise CandidateBriefError(f"{key} must be a string, got {type(v).__name__}")
+    return v
+
+
+def _req_rank(d: dict[str, Any]) -> int:
+    """Require an integer rank (reject bool: ``int(True)`` would silently become 1)."""
+    v = d["rank"]
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise CandidateBriefError(f"rank must be an int, got {v!r}")
+    return v
 
 
 @dataclass(frozen=True)
@@ -102,15 +124,15 @@ class CandidateBrief:
             raise CandidateBriefError(f"brief carries forbidden trade field(s): {sorted(forbidden)}")
         try:
             return cls(
-                symbol=str(d["symbol"]),
-                rank=int(d["rank"]),
-                verdict=str(d["verdict"]),
-                rationale=str(d["rationale"]),
-                entry_conditions=str(d["entry_conditions"]),
-                invalidation=str(d["invalidation"]),
-                risks=str(d["risks"]),
-                data_quality=str(d["data_quality"]),
-                next_watch=str(d["next_watch"]),
+                symbol=_req_str(d, "symbol"),
+                rank=_req_rank(d),
+                verdict=_req_str(d, "verdict"),
+                rationale=_req_str(d, "rationale"),
+                entry_conditions=_req_str(d, "entry_conditions"),
+                invalidation=_req_str(d, "invalidation"),
+                risks=_req_str(d, "risks"),
+                data_quality=_req_str(d, "data_quality"),
+                next_watch=_req_str(d, "next_watch"),
                 llm_summary=(None if d.get("llm_summary") is None else str(d["llm_summary"])),
                 generated_at_utc=str(d.get("generated_at_utc", "")),
             )
@@ -145,10 +167,17 @@ class BriefFile:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> BriefFile:
+        # Fail loud on a wrong/old/future schema version (candidate.v1 does the same) — an
+        # unrecognized file must not parse as if it were a valid current contract.
+        version = str(d.get("schema_version", ""))
+        if version != SCHEMA_VERSION:
+            raise CandidateBriefError(
+                f"schema_version must be {SCHEMA_VERSION!r}, got {version!r}"
+            )
         try:
             briefs = tuple(CandidateBrief.from_dict(x) for x in d["briefs"])
             return cls(
-                schema_version=str(d["schema_version"]),
+                schema_version=version,
                 market=str(d["market"]),
                 mode=str(d["mode"]),
                 scan_kst_date=str(d["scan_kst_date"]),

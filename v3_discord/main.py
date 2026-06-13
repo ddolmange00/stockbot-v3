@@ -46,6 +46,9 @@ async def _main(env_file: str, log_json: bool) -> None:
 
     token = settings.require("DISCORD_TOKEN")
     candidates_dir = Path(settings.get("SHARED_CANDIDATES_DIR", "shared/candidates"))
+    state_dir = Path(settings.get("SHARED_STATE_DIR", "shared/state"))
+    log_dir = Path(settings.get("SHARED_LOG_DIR", "shared/logs"))
+    thesis_dir = Path(settings.get("SHARED_THESIS_DIR", "shared/watchlist_thesis"))
 
     intents = discord.Intents.default()
     bot = commands.Bot(command_prefix="!", intents=intents)
@@ -59,6 +62,18 @@ async def _main(env_file: str, log_json: bool) -> None:
     # (the boot guard already proved this process has no order/account capability).
     from v3_discord.bot.commands.scan import setup as setup_scan
     await setup_scan(bot, candidates_dir, settings)
+
+    # P8-4: read-only ops commands (/watchlist /journal /health /pnl /brief). All display-only;
+    # the boot guard already proved this process has no order/account capability.
+    from v3_discord.bot.commands.ops import setup as setup_ops
+    await setup_ops(
+        bot,
+        candidates_dir=candidates_dir,
+        state_dir=state_dir,
+        log_dir=log_dir,
+        thesis_dir=thesis_dir,
+        settings=settings,
+    )
 
     await bot.start(token)
 
