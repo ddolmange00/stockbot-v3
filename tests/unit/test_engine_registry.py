@@ -26,6 +26,8 @@ _EXPECTED_DAILY = [
     "trend_state_engine", "reversal_confirmation_engine", "vcp_engine", "cup_handle_engine",
     "rectangle_breakout_engine", "ascending_triangle_engine", "bull_flag_engine",
     "falling_wedge_engine", "double_bottom_engine",
+    "symmetrical_triangle_engine", "bull_pennant_engine", "inverse_head_shoulders_engine",
+    "triple_bottom_engine", "rounding_bottom_engine",
     "oversold_reversal_engine", "gapdown_reclaim_engine", "gap_up_continuation_engine",
     "momentum_breakout_engine", "pocket_pivot_engine", "bb_squeeze_engine",
     "ttm_squeeze_engine", "volume_money_surge_engine", "volume_dryup_engine",

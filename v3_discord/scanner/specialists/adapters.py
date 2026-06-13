@@ -26,11 +26,13 @@ from v3_discord.scanner.connors_rsi import compute_connors_rsi
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.ascending_triangle import detect_ascending_triangle
 from v3_discord.scanner.specialists.bull_flag import detect_bull_flag
+from v3_discord.scanner.specialists.bull_pennant import detect_bull_pennant
 from v3_discord.scanner.specialists.cup_handle import detect_cup_handle
 from v3_discord.scanner.specialists.double_bottom import detect_double_bottom
 from v3_discord.scanner.specialists.falling_wedge import detect_falling_wedge
 from v3_discord.scanner.specialists.gapdown import detect_gapdown_reclaim
 from v3_discord.scanner.specialists.gapup_continuation import detect_gap_up_continuation
+from v3_discord.scanner.specialists.inverse_head_shoulders import detect_inverse_head_shoulders
 from v3_discord.scanner.specialists.momentum import (
     detect_52w_breakout,
     detect_pocket_pivot,
@@ -44,12 +46,15 @@ from v3_discord.scanner.specialists.reversal_confirmation import (
     TAG_REVERSAL_CONFIRMED,
     compute_reversal_signal,
 )
+from v3_discord.scanner.specialists.rounding_bottom import detect_rounding_bottom
 from v3_discord.scanner.specialists.squeeze import (
     detect_bb_squeeze,
     detect_ttm_squeeze,
 )
+from v3_discord.scanner.specialists.symmetrical_triangle import detect_symmetrical_triangle
 from v3_discord.scanner.specialists.tail_reversion import detect_tail_risk_reversion
 from v3_discord.scanner.specialists.trend_state import compute_trend_state
+from v3_discord.scanner.specialists.triple_bottom import detect_triple_bottom
 from v3_discord.scanner.specialists.vcp import detect_vcp
 from v3_discord.scanner.specialists.volume_dryup import detect_volume_dryup
 from v3_discord.scanner.specialists.volume_surge import detect_volume_money_surge
@@ -298,6 +303,101 @@ def double_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         "double_bottom_engine", "DOUBLE_BOTTOM",
         detected=result.is_double_bottom, near=result.near_neckline,
         resistance=result.neckline_price, support=result.support_price,
+    )
+
+
+def bull_pennant_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """불 페넌트(flagpole 후 소형 수렴 삼각형) → vote. resistance=pennant_upper·support=pennant_lower."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("bull_pennant_engine", "BULL_PENNANT", "NO_DAILY_HISTORY")
+    result = detect_bull_pennant(hist)
+    if result is None:
+        return _not_evaluated("bull_pennant_engine", "BULL_PENNANT", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "bull_pennant_engine", "BULL_PENNANT",
+        detected=result.is_bull_pennant, near=result.near_breakout,
+        resistance=result.pennant_upper, support=result.pennant_lower,
+    )
+
+
+def inverse_head_shoulders_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """역헤드앤숄더(반전) neckline 돌파 → vote. resistance=neckline·support=우어깨 저점."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("inverse_head_shoulders_engine", "INVERSE_HS", "NO_DAILY_HISTORY")
+    result = detect_inverse_head_shoulders(hist)
+    if result is None:
+        return _not_evaluated("inverse_head_shoulders_engine", "INVERSE_HS", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "inverse_head_shoulders_engine", "INVERSE_HS",
+        detected=result.is_inverse_hs, near=result.near_neckline,
+        resistance=result.neckline_price, support=result.support_price,
+    )
+
+
+def triple_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """트리플바텀(세 유사 저점+neckline) 돌파 → vote. resistance=neckline·support=저점 cluster."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("triple_bottom_engine", "TRIPLE_BOTTOM", "NO_DAILY_HISTORY")
+    result = detect_triple_bottom(hist)
+    if result is None:
+        return _not_evaluated("triple_bottom_engine", "TRIPLE_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "triple_bottom_engine", "TRIPLE_BOTTOM",
+        detected=result.is_triple_bottom, near=result.near_neckline,
+        resistance=result.neckline_price, support=result.support_price,
+    )
+
+
+def rounding_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """라운딩바텀/소서(완만 U자) → vote. resistance=left rim·support=saucer low. SWING_BREAKOUT."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("rounding_bottom_engine", "ROUNDING_BOTTOM", "NO_DAILY_HISTORY")
+    result = detect_rounding_bottom(hist)
+    if result is None:
+        return _not_evaluated("rounding_bottom_engine", "ROUNDING_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "rounding_bottom_engine", "ROUNDING_BOTTOM",
+        detected=result.is_rounding_bottom, near=result.near_rim,
+        resistance=result.left_rim, support=result.saucer_low,
+    )
+
+
+def symmetrical_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """대칭삼각형(coil, neutral) → vote. 상방 돌파만 진입 setup(SWING_BREAKOUT), 하방/forming은 측정 태그.
+
+    resistance=upper_line_now·support=lower_line_now. 방향 중립이라 breakout_direction이 'up'일 때만
+    playbook/activation을 단다(돌파 방향 예단 금지·measure-first). family_scores 비움(원칙 G)."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("symmetrical_triangle_engine", "SYM_TRIANGLE", "NO_DAILY_HISTORY")
+    result = detect_symmetrical_triangle(hist)
+    if result is None:
+        return _not_evaluated("symmetrical_triangle_engine", "SYM_TRIANGLE", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_symmetrical_triangle:
+        return _evaluated_false("symmetrical_triangle_engine", "SYM_TRIANGLE")
+    votes = ["SYM_TRIANGLE_DETECTED"]
+    is_up = result.breakout_direction == "up"
+    if is_up:
+        votes.append("SYM_TRIANGLE_BREAKOUT_UP")
+    elif result.breakout_direction == "down":
+        votes.append("SYM_TRIANGLE_BREAKOUT_DOWN")
+    key_levels: dict[str, float] = {}
+    if result.upper_line_now > 0:
+        key_levels["resistance"] = result.upper_line_now
+    if result.lower_line_now > 0:
+        key_levels["support"] = result.lower_line_now
+    return SpecialistVote(
+        engine_name="symmetrical_triangle_engine",
+        family_scores={},
+        votes=votes,
+        key_levels=key_levels,
+        activation_conditions=["level_respect", "rvol_confirm"] if is_up else [],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"] if is_up else [],
     )
 
 
