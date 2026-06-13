@@ -4,11 +4,12 @@ signal_enrichment 패키지 분할(2026-06-14): god-file → 도메인 서브모
 """
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
 
 
+@runtime_checkable
 class MarketBreadthProvider(Protocol):
     """Market-WIDE breadth seam (SCAN-LEVEL, no symbol arg). The live adapter computes the
     MarketBreadthSnapshot ONCE per scan over the whole-market snapshot; scan_orchestrator reads it

@@ -4,7 +4,7 @@ signal_enrichment 패키지 분할(2026-06-14): god-file → 도메인 서브모
 """
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from v3_discord.scanner.factor_momentum import (
     DynamicMomentumSignal,
@@ -38,6 +38,7 @@ TAG_DYNAMIC_MOMENTUM_LEADER = "DYNAMIC_MOMENTUM_LEADER"
 TAG_DYNAMIC_MOMENTUM_LAGGARD = "DYNAMIC_MOMENTUM_LAGGARD"
 
 
+@runtime_checkable
 class SectorRsProvider(Protocol):
     """Cross-sectional sector RS seam. The live KRX-authed adapter builds the
     {sector: SectorRsSignal} map ONCE per scan (classifications + N-day-ago closes) and
@@ -87,6 +88,7 @@ def enrich_sector(
     return [v] if v is not None else []
 
 
+@runtime_checkable
 class RsRatingProvider(Protocol):
     """Per-stock IBD RS Rating seam (cross-sectional 1-99 momentum). The live KRX-authed adapter
     (``KrxRsRatingProvider``) builds the {symbol: RsRatingSignal} map ONCE per scan (top-N liquid
@@ -138,6 +140,7 @@ def enrich_rs_rating(
     return [v] if v is not None else []
 
 
+@runtime_checkable
 class ResidualMomentumProvider(Protocol):
     """Per-stock residual-momentum seam (Blitz-Huij-Martens, cross-sectional 1-99). The live KRX-
     authed adapter builds the {symbol: ResidualMomentumSignal} map ONCE per scan (top-N liquid
@@ -148,6 +151,7 @@ class ResidualMomentumProvider(Protocol):
         ...
 
 
+@runtime_checkable
 class DynamicMomentumProvider(Protocol):
     """Per-stock vol-scaled-momentum seam (Daniel-Moskowitz, cross-sectional 1-99). Same build
     contract as ResidualMomentumProvider (one map per scan). None = unranked / no data (omit)."""

@@ -5,7 +5,7 @@ signal_enrichment 패키지 분할(2026-06-14): god-file → 도메인 서브모
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from v3_discord.scanner.broker_flow import (
     BrokerFlowParams,
@@ -63,6 +63,7 @@ TAG_FOREIGN_MEMBER_ACCUM = "FOREIGN_MEMBER_ACCUMULATION"
 TAG_FOREIGN_MEMBER_DISTRIB = "FOREIGN_MEMBER_DISTRIBUTION"
 
 
+@runtime_checkable
 class SupplyFlowProvider(Protocol):
     """종목별 투자자 순매수 시계열 seam. 라이브=KRX authed 어댑터(월요일)."""
 
@@ -70,6 +71,7 @@ class SupplyFlowProvider(Protocol):
         ...
 
 
+@runtime_checkable
 class ShortInterestProvider(Protocol):
     """종목별 공매도 잔고 시계열 seam. 라이브=KRX authed 어댑터(월요일)."""
 
@@ -151,6 +153,7 @@ def enrich_supply_short(
     return votes
 
 
+@runtime_checkable
 class CreditBalanceProvider(Protocol):
     """종목별 일별 신용잔고(CreditBalanceDay) 시계열 seam. 라이브=KisCreditBalanceProvider(FHPST04760000).
 
@@ -203,6 +206,7 @@ def enrich_credit_balance(
     return [v] if v is not None else []
 
 
+@runtime_checkable
 class BrokerFlowProvider(Protocol):
     """종목별 거래원(회원사) 외국계 snapshot(BrokerMemberSnapshot) seam. 라이브=KisBrokerFlowProvider.
 
@@ -254,6 +258,7 @@ def enrich_broker_flow(
     return [v] if v is not None else []
 
 
+@runtime_checkable
 class ForeignMemberProvider(Protocol):
     """종목별 외국계 순매수 추세 시계열(ForeignMemberSample, newest→oldest) seam.
     라이브=KisForeignMemberProvider(frgnmem-pchs-trend, TR FHKST644400C0).

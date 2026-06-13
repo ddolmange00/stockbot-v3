@@ -5,7 +5,7 @@ signal_enrichment 패키지 분할(2026-06-14): god-file → 도메인 서브모
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from v3_discord.scanner.execution_strength import (
     ExecutionStrengthParams,
@@ -46,6 +46,7 @@ TAG_OBI_BID_HEAVY = "OBI_BID_HEAVY"
 TAG_OBI_ASK_HEAVY = "OBI_ASK_HEAVY"
 
 
+@runtime_checkable
 class IntradayBarsProvider(Protocol):
     """종목별 당일 분봉(MinuteBar) 시계열 seam. 라이브=KIS quote feed(UN 통합, SCAN-6).
 
@@ -153,6 +154,7 @@ def enrich_intraday(
     return out
 
 
+@runtime_checkable
 class OrderBookProvider(Protocol):
     """종목별 당일 호가 잔량 스냅샷(OrderBookSnapshot) seam. 라이브=KisOrderBookProvider('J' 호가).
 

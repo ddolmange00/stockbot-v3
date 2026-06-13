@@ -246,3 +246,38 @@ def test_enrich_intraday_none_bars_omits():
 def test_enrich_intraday_empty_bars_omits():
     prov = _FakeIntradayProvider({"005930": []})
     assert enrich_intraday("005930", intraday_provider=prov) == []
+
+
+# ── Provider Protocol @runtime_checkable 가드 (2026-06-14 AST 데코레이터 누락 버그 회귀방지) ──
+# signal_enrichment god-file→패키지 분할 시 ast.get_source_segment가 @runtime_checkable를
+# 드롭했던 잠복버그(isinstance 미사용이라 기존 테스트 미적발). 모든 Provider가 runtime-checkable임을 고정.
+import pytest as _pytest  # noqa: E402
+
+from v3_discord.scanner.signal_enrichment import (  # noqa: E402
+    BrokerFlowProvider,
+    CreditBalanceProvider,
+    DisclosureProvider,
+    DynamicMomentumProvider,
+    ForeignMemberProvider,
+    FundamentalsProvider,
+    IntradayBarsProvider,
+    MarketBreadthProvider,
+    NewsVelocityProvider,
+    OrderBookProvider,
+    ResidualMomentumProvider,
+    RsRatingProvider,
+    SectorRsProvider,
+    ShortInterestProvider,
+    SupplyFlowProvider,
+)
+
+
+@_pytest.mark.parametrize("proto", [
+    SupplyFlowProvider, ShortInterestProvider, NewsVelocityProvider, IntradayBarsProvider,
+    SectorRsProvider, FundamentalsProvider, DisclosureProvider, RsRatingProvider,
+    OrderBookProvider, CreditBalanceProvider, BrokerFlowProvider, ForeignMemberProvider,
+    ResidualMomentumProvider, DynamicMomentumProvider, MarketBreadthProvider,
+])
+def test_provider_protocols_are_runtime_checkable(proto):
+    # @runtime_checkable이 살아있으면 isinstance가 TypeError 없이 동작한다(빈 객체는 False).
+    assert isinstance(object(), proto) is False

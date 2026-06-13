@@ -4,7 +4,7 @@ signal_enrichment 패키지 분할(2026-06-14): god-file → 도메인 서브모
 """
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from v3_discord.scanner.dart_disclosure import DisclosureAssessment
 from v3_discord.scanner.kis_fundamentals import eps_series_annual, piotroski_inputs
@@ -33,6 +33,7 @@ TAG_DISCLOSURE_WARN_RISK = "DISCLOSURE_WARN_RISK"
 TAG_DISCLOSURE_CLEAR = "DISCLOSURE_CLEAR"
 
 
+@runtime_checkable
 class FundamentalsProvider(Protocol):
     """종목별 KIS 재무 5종 묶음(`kis_fundamentals.fetch_fundamentals` 산출 {label:{yymm:row}}) seam.
 
@@ -102,6 +103,7 @@ def enrich_fundamentals(
     return [v] if v is not None else []
 
 
+@runtime_checkable
 class DisclosureProvider(Protocol):
     """종목별 최근 DART 공시 부정성 판정(DisclosureAssessment) seam.
 

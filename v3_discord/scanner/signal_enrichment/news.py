@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from v3_discord.scanner.models import SpecialistVote
 from v3_discord.scanner.news_velocity import (
@@ -19,6 +19,7 @@ from v3_discord.scanner.news_velocity import (
 TAG_NEWS_VELOCITY = "NEWS_VELOCITY_SURGE"
 
 
+@runtime_checkable
 class NewsVelocityProvider(Protocol):
     """종목별 뉴스 기사 시계열 seam. 라이브=Naver News API 어댑터."""
 
