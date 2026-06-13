@@ -33,7 +33,8 @@
 ## 슬라이스 시퀀스 (안전순 — 각 슬라이스 pytest 그린 + ruff + order-path는 Codex)
 1. ✅ **[완료]** `signal_enrichment.py` → `signal_enrichment/` 패키지(flow/momentum/intraday/fundamentals/
    news/breadth). 모듈→패키지(공개 API `__init__` 재노출=소비처 무변경). AST byte-identical 분할.
-2. ⬜ 스캐너 god-file 분할: scan_runner · scan_orchestrator · specialists/adapters (제자리 패키지화).
+2. 🔄 스캐너 god-file 분할: ✅`specialists/adapters`(936→cohort/chart_patterns/breakout_volume/
+   reversion/_helpers, slice 2) · ⬜`scan_orchestrator` · ⬜`scan_runner` (제자리 패키지화).
 3. ⬜ 측정 god-file 분할: backtest_overfitting_runner · improvement_loop (trade-inert).
 4. ⬜ env 정책 정리(#4): STALE_PROTECTION/OLLAMA 시스템토글 고정화 (order-path adjacent=Codex /codex-safety).
 5. ⬜ 스캐너 펀넬 폴더 재배치: gates/signals/context/scoring/pipeline/measurement (순수 이동+import).
@@ -43,3 +44,10 @@
 ## 원칙 (불변)
 - 분할은 **동작 보존**(byte-identical 바디). 측정-후-가중(원칙 G)·프로세스 방화벽·order-path 게이트 불변.
 - 잔재는 슬라이스마다 즉시 제거/백업(누적 금지). 신규 env-gated 시스템 생성 금지(기존 수정만).
+
+## 분할 교훈 (slice 2 디버그)
+- **모듈→패키지 분할 전 monkeypatch seam 확인 필수**: 모듈-레벨 import를 `monkeypatch.setattr(<module>,
+  "name", ...)`로 패치하는 테스트는, 그 name이 서브모듈로 이동하면 패치 대상이 깨진다(adapters의 detector
+  22 테스트 실패→사용처 서브모듈로 재지정해 해결). **분할 착수 전 `grep "setattr(<module>" tests/` + 다중행
+  `setattr(\n  <module>,` 형태**도 확인. 프로덕션 소비처는 `__init__` 재노출로 무변경이나 테스트 패치 seam은
+  사용처를 따라간다.
