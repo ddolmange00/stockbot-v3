@@ -50,8 +50,9 @@
 - **N2. aibrain 인테이크/분류 시스템**: 들어오는 자료(연구·아이디어·외부파일)를 "어떤 모듈/시스템에 적용할지"
   분류·인덱싱·적용추적(경량 마크다운+스키마, github_2026-06-14가 worked example). ⚠️engine/ 자율수정 금지=
   데이터/state 평면. 기존 backlog·META_LOG·원칙F 아이디어와 역할분담.
-- **N3. PHASES 3분할**: 현 2파일(live+archive) → ①전체 간단 진행도(at-a-glance) ②완료항목 ③디테일 항목.
-  aibrain STATUS.md 커서(진행 SSOT)와 분담.
+- **N3. PHASES 3분할 ✅완료(2026-06-14)**: `PHASES.md`(at-a-glance 51줄)·`docs/phases_detail.md`(상세 211줄·
+  verbatim)·`docs/phases_archive.md`(완료). [x]/[~]/[ ] 3상태 카운트([~]≠done). 포인터 4곳 갱신(CLAUDE·
+  workflow·AUTHORITY·archive). drift/sync/validate/manifest 통과. STATUS.md 커서 불변.
 
 ## 원칙 (불변)
 - 분할은 **동작 보존**(byte-identical 바디). 측정-후-가중(원칙 G)·프로세스 방화벽·order-path 게이트 불변.

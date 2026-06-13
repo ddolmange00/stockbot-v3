@@ -1,6 +1,6 @@
 # STOCKBOT V3 — 완료 작업 아카이브 (Phase 기록 박제)
 
-> 이 파일 = PHASES.md에서 분리한 **완료/역사 기록**. 살아있는 미완료 작업은 [`PHASES.md`](../PHASES.md).
+> 이 파일 = **완료/역사 기록**(완료 단일 SSOT). 진행도 한눈에 = [`PHASES.md`](../PHASES.md) / 살아있는 미완 상세 = [`docs/phases_detail.md`](phases_detail.md) (2026-06-14 3파일 분할). 완료(`[x]`)는 detail에서 이 파일 하단에 verbatim 누적.
 > **2026-06-11 분리**: PHASES.md가 839줄/157KB로 비대해져 완료 로그가 계획 시야를 가림 →
 > 완료된 마스터플랜 세부(SCAN-1~9·트랙 A/B 완료분) + V2 포팅 매트릭스 + Phase 0–5 전체를
 > 여기 verbatim 보존. PHASES.md는 STAGE 표 + 미완 항목 + Phase 6 + 아이디어/결정만 유지.

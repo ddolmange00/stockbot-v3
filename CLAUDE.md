@@ -31,7 +31,7 @@
 아키텍처 상세 → `.claude/rules/architecture.md`
 워크플로우·토큰효율 → `.claude/rules/workflow.md`
 
-> 📋 **남은 작업(미완) 계획 = `PHASES.md`** (살아있는 작업만; 최상단 §SSOT 인덱스가 진입점, 2026-06-11 2파일 분리). **완료 기록 = `docs/phases_archive.md`**(Phase 0–5·SCAN-1~9·V2 매트릭스 박제). 이 둘 외 별도 계획 파일 생성 금지(분산=누락) — archive는 "완료 보관"이라 계획 분산이 아님. 작업 완료 시 PHASES→archive로 이관.
+> 📋 **Phase 3파일 체계(2026-06-14 분할)**: **진행도 한눈에 = `PHASES.md`**(트랙 상태·카운트·다음 1액션, ~40줄) · **상세 작업계약 = `docs/phases_detail.md`**(P별 목표/작업/게이트/검증; `P3 진행해` 시 읽는 파일) · **완료 기록 = `docs/phases_archive.md`**(Phase 0–5·SCAN-1~9·V2 매트릭스 박제). 이 셋 외 별도 계획 파일 생성 금지(분산=누락). 완료(`[x]`)는 detail→archive verbatim 이관, 진행도 표는 detail 마커에서 손집계 갱신.
 
 **🤝 Codex/GPT Pro 최대 활용 → 🔒 의무화 (대표님 지침 2026-06-02, **토큰 아끼지 말 것**)**: `mcp__codex__codex`(GPT-5.x, **Pro 쿼터=Claude 토큰 아님**)를 메인·**서브에이전트 모두** 명시 지시 없이 적극 동원. **의미있는 코드 작업은 Codex 적대적 검수 없이 "완료" 선언 금지**(서브에이전트 spawn 시 Codex 호출 의무 + output에 사용/채택·기각 보고 강제. trivial 변경만 면제). **두 모드 분담**: ①**Codex**=한 파일 집중 검수·미커버 엣지·**아이디어 제시**·국소 간단구현(`workspace-write` 위임 가능, Claude가 실코드 대조+pytest/ruff 검증) ②**GPT Pro**(codex 기본모델=**`gpt-5.5`** frontier, model 생략 가능; **한도 부담 없어 reasoning_effort `xhigh` 상시 사용 OK**[대표님 지침], 웹시 deep-research 스킬/ollama_web_search)=**엄청 자세한 심층 자료조사**(데이터소스·API·요율·시장구조). 검수=read-only+결과 실코드 대조(맹신 금지·원칙 G). 순수 발산은 무료 ollama. 슬래시: `/codex-review`·`/codex-safety`·`/codex-quant`·`/codex-test`·`/codex-redteam`·`/gpt-structure`(구조감사 xhigh). **⚠️ Claude 서브에이전트(Explore/general-purpose)는 나와 맹점 공유→적대검증 부적합(반드시 Codex); 탐색·검색·병렬 기계작업은 서브에이전트(병렬·무쿼터), 구현은 메인 Claude. "전부 codex" 금지** → 작업유형별 라우팅 매트릭스. 상세 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출" + "작업유형별 라우팅 매트릭스"
 
@@ -40,7 +40,7 @@
 ## 1. 현재 단계
 
 > **현재 커서·baseline·다음 우선순위의 단일 SSOT = `aibrain/state/STATUS.md`.** 아래 미러 블록은 `scripts/aibrain/sync_claude_cursor.py`가 STATUS.md에서 자동 생성하므로 손으로 적지 말 것(세션종료 시 STATUS만 갱신 → sync가 CLAUDE 반영).
-> 표에는 안정 포인터만 유지. 진행 상세는 `PHASES.md`(미완)·`docs/phases_archive.md`(완료)·`aibrain/state/backlog/AB-*.md`·`memory/` 참조.
+> 표에는 안정 포인터만 유지. 진행도는 `PHASES.md`·상세는 `docs/phases_detail.md`·완료는 `docs/phases_archive.md`·`aibrain/state/backlog/AB-*.md`·`memory/` 참조.
 
 | 항목 | 내용 |
 |---|---|

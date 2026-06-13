@@ -147,20 +147,22 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 
 ---
 
-## PHASES.md 업데이트 규칙 (2026-06-11 2파일 체계)
+## PHASES 업데이트 규칙 (2026-06-14 3파일 체계)
 
-> `PHASES.md` = **살아있는 미완 작업만**. `docs/phases_archive.md` = **완료 박제**(역사·근거). 두 파일 외 별도 계획 파일 금지.
+> **진행도 한눈에 = `PHASES.md`**(트랙 상태·카운트·다음 1액션). **상세 작업계약 = `docs/phases_detail.md`**(P별 목표/작업/게이트/검증; 살아있는 미완 작업). **완료 박제 = `docs/phases_archive.md`**(역사·근거, 완료 단일 SSOT). 이 셋 외 별도 계획 파일 금지. 진행 커서(이번 턴·baseline)=`aibrain/state/STATUS.md`(별개 SSOT).
 
-**대화 중 "Phase N에서 고려" 언급이 나오면 즉시 `PHASES.md` 해당 절에 항목 추가.**
+**대화 중 "Phase N에서 고려" 언급이 나오면 즉시 `docs/phases_detail.md` 해당 절에 항목 추가.**
 말로만 언급하고 파일 미업데이트 = 잊어버린 것과 같다.
 
-업데이트 트리거:
+업데이트 트리거(→ `docs/phases_detail.md`):
 - "Phase N에서 ~해야 한다" 발언
 - 설계 결정으로 파생된 후속 작업
 - 대표님이 나중에 하자고 결정한 항목
 - 리스크 발견 → 해당 절 주의사항 추가
 
-**완료 시 이관 규칙**: 작업이 완료되면 PHASES.md 본문에 장황한 완료 로그를 누적하지 말고 → 1줄 `✅` 처리 후 상세는 `docs/phases_archive.md` 하단에 verbatim 이관(완료 근거는 archive에 보존, PHASES는 슬림 유지). 큰 블록은 추정 재작성 대신 `sed`로 원본 추출(원칙 A).
+**완료 시 이관 규칙**: 작업 완료 시 `docs/phases_detail.md` 본문에 장황한 완료 로그를 누적하지 말고 → 1줄 `[x]` 처리 후 상세는 `docs/phases_archive.md` 하단에 verbatim 이관(완료 근거는 archive에 보존, detail은 슬림 유지). 큰 블록은 추정 재작성 대신 `sed`로 원본 추출(원칙 A).
+
+**진행도 갱신**: `PHASES.md` 트랙 표는 `docs/phases_detail.md`의 `[x]`/`[~]`/`[ ]` 마커 수에서 **손집계**(자동화=과설계). **`[~]`(부분=게이트 대기)는 완료에 합산 금지**(진척 과대표시 차단).
 
 ---
 
