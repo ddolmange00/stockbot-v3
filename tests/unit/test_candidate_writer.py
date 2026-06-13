@@ -298,3 +298,35 @@ class TestMarketCapStamping:
         item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
         assert item.capture_price == 75500.0
         assert item.capture_volume == 2_000_000
+
+
+# ---------------------------------------------------------------------------
+# S3 / A-2-6 confluence zone 전파 — ranker가 flat key_levels에 stamp한 zone이 파일까지 살아남는가.
+# (지지/저항 zone 모두. writer가 KeyLevels 필드를 누락하면 측정축이 파일에서 사라지는 회귀 핀.)
+# ---------------------------------------------------------------------------
+
+class TestConfluenceZonePropagation:
+    def _ranked_with_zones(self, symbol: str) -> RankedCandidate:
+        import dataclasses
+        base = _make_ranked(symbol, 1)
+        return dataclasses.replace(base, key_levels={
+            "support": 74500.0,
+            "support_zone_lo": 74000.0, "support_zone_hi": 74600.0, "support_zone_count": 2,
+            "resistance_zone_lo": 76200.0, "resistance_zone_hi": 76900.0, "resistance_zone_count": 3,
+        })
+
+    def test_both_zones_survive_to_file(self, tmp_path):
+        ranked = self._ranked_with_zones("005930")
+        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        kl = parse_candidate_file(json.loads(path.read_text())).candidates[0].key_levels
+        assert (kl.support_zone_lo, kl.support_zone_hi, kl.support_zone_count) == (74000.0, 74600.0, 2)
+        assert (kl.resistance_zone_lo, kl.resistance_zone_hi, kl.resistance_zone_count) == (
+            76200.0, 76900.0, 3)
+
+    def test_no_zone_keys_when_absent(self, tmp_path):
+        # zone 미stamp 후보(기본 _make_ranked) → 파일 key_levels에 zone 키 미출현(byte-동일).
+        ranked = _make_ranked("005930", 1)
+        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        kl = json.loads(path.read_text())["candidates"][0]["key_levels"]
+        assert "support_zone_lo" not in kl
+        assert "resistance_zone_lo" not in kl

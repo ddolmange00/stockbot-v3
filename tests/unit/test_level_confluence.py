@@ -14,6 +14,7 @@ from v3_discord.scanner.level_confluence import (
 def test_empty_levels_empty_result():
     r = compute_level_confluence([], price=100.0, atr=2.0)
     assert r.zones == () and r.max_count == 0 and r.nearest_support_zone is None
+    assert r.nearest_resistance_zone is None
 
 
 def test_all_invalid_levels_dropped():
@@ -53,6 +54,49 @@ def test_nearest_support_zone_below_price():
     )
     assert r.nearest_support_zone is not None
     assert r.nearest_support_zone.center < 10000.0
+
+
+def test_nearest_resistance_zone_above_price():
+    # A-2-6: price 10000 → 위 zone(10500±) = nearest_resistance, 아래 zone(9800±)은 저항 아님.
+    r = compute_level_confluence(
+        [9800.0, 9820.0, 10500.0, 10510.0], price=10000.0, atr=100.0
+    )
+    assert r.nearest_resistance_zone is not None
+    assert r.nearest_resistance_zone.center > 10000.0
+    # support와 resistance가 동시에 각각 가까운 zone을 가리킨다(대칭).
+    assert r.nearest_support_zone is not None
+    assert r.nearest_support_zone.center < r.nearest_resistance_zone.center
+
+
+def test_no_resistance_zone_when_all_below_price():
+    # 모든 confluence zone이 현재가 아래면 nearest_resistance_zone=None(돌파할 벽 없음).
+    r = compute_level_confluence([9800.0, 9820.0], price=10000.0, atr=100.0)
+    assert r.nearest_resistance_zone is None
+    assert r.nearest_support_zone is not None
+
+
+def test_resistance_zone_none_without_price():
+    # price 비유한 → support/resistance nearest 모두 None(price 없이는 위/아래 판단 불가).
+    r = compute_level_confluence([9800.0, 9820.0], price=float("nan"), atr=100.0)
+    assert r.nearest_resistance_zone is None and r.nearest_support_zone is None
+    assert r.max_count == 2  # zone 자체는 계산됨(price-agnostic)
+
+
+def test_straddle_zone_excluded_from_both_sides():
+    # Codex 2026-06-14 MAJOR 회귀 핀: price를 가로지르는 zone([99,101]@100, center==price)은
+    # zone 전체가 한쪽에 있지 않으므로 support(hi<=price)도 resistance(lo>=price)도 아니다 →
+    # 양쪽 None(이전엔 center==price라 둘 다 잡혀 측정축 오염). 99는 이미 돌파된 레벨.
+    r = compute_level_confluence([99.0, 101.0], price=100.0, atr=4.0)
+    assert r.max_count == 2  # zone 자체는 존재
+    assert r.nearest_support_zone is None
+    assert r.nearest_resistance_zone is None
+
+
+def test_touch_at_price_counts_as_support():
+    # 경계: hi==price인 zone은 지지(동일가 터치는 floor). [98,100]@100 → support, resistance 아님.
+    r = compute_level_confluence([98.0, 100.0], price=100.0, atr=8.0)
+    assert r.nearest_support_zone is not None and r.nearest_support_zone.hi == 100.0
+    assert r.nearest_resistance_zone is None
 
 
 def test_zero_atr_exact_dups_corroborate():

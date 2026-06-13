@@ -36,6 +36,9 @@ SELECTION_POLICY = "scout_score_v0"
 # 미지의 키는 first-writer(엔진 순서 고정 = 결정론). thesis 짝 자체는 playbook_levels가 보존.
 _LEVEL_MIN_KEYS = frozenset({"support", "prior_low", "premarket_low", "orb_low"})
 _LEVEL_MAX_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_high", "vwap"})
+# A-2-6 resistance confluence 소스 = break-ABOVE 정적 레벨만(돌파 기준). vwap은 동적 지지/저항이라
+# 한 가격대 "벽 두께" 측정에 부적합 → 제외(_LEVEL_MAX_KEYS - vwap).
+_RESISTANCE_CONFLUENCE_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_high"})
 
 
 def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
@@ -137,6 +140,27 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
         key_levels["support_zone_lo"] = zone.lo
         key_levels["support_zone_hi"] = zone.hi
         key_levels["support_zone_count"] = zone.count
+
+    # A-2-6: resistance(break-ABOVE) confluence cohort 태그(measure-first·trade-inert, family 무접촉).
+    # 16 차트패턴 adapter(_breakout_vote)는 패턴별 돌파 기준(box_top/pivot/neckline/52w high/flag_upper/
+    # upper_line…)을 전부 "resistance" 키 하나로 정규화해 emit → 그 좌표들이 한 가격대에 몇 개나 겹치는가
+    # = "돌파해야 할 벽의 두께". support confluence와 대칭(현재가 '위' nearest zone). vwap은 동적
+    # 지지/저항이라 돌파 confluence에서 제외(_RESISTANCE_CONFLUENCE_KEYS = _LEVEL_MAX_KEYS - {vwap}).
+    # 측정축(원칙 G — count↑→돌파 follow-through↑인지는 forward verdict로). 랭킹/진입 무영향(votes 태그 +
+    # flat key_levels만).
+    resistance_cands: list[float] = []
+    for vote in candidate.specialist_votes:
+        for k in _RESISTANCE_CONFLUENCE_KEYS:
+            lv = vote.key_levels.get(k)
+            if lv is not None:
+                resistance_cands.append(lv)
+    rconfl = compute_level_confluence(resistance_cands, price=bar.close, atr=bar.atr_14)
+    rzone = rconfl.nearest_resistance_zone
+    if rzone is not None and rzone.count >= 2:
+        votes.append(f"RESISTANCE_CONFLUENCE_{rzone.count}")
+        key_levels["resistance_zone_lo"] = rzone.lo
+        key_levels["resistance_zone_hi"] = rzone.hi
+        key_levels["resistance_zone_count"] = rzone.count
 
     # S7a: VALUE_PULLBACK 3층 측정 cohort 태그(measure-first·trade-inert, family 무접촉). 우량
     # (FUND_QUALITY_STRONG∧¬DISCLOSURE_BLOCK_RISK)x반전(S4 REVERSAL_CANDLE_CONFIRMED) 조합으로

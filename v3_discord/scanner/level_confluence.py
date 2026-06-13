@@ -38,6 +38,10 @@ class ConfluenceResult:
     zones: tuple[ConfluenceZone, ...]          # count 내림차순, 동률은 center 오름차순(결정론)
     max_count: int                             # 가장 많이 겹친 zone의 count(없으면 0)
     nearest_support_zone: ConfluenceZone | None  # 현재가 아래(또는 동일) 가장 가까운 confluence zone
+    # 현재가 위(또는 동일) 가장 가까운 confluence zone — break-ABOVE 저항 밀집도(A-2-6 resistance
+    # confluence). 차트패턴 16종이 emit하는 돌파 기준(box_top/pivot/neckline/52w high/flag_upper…)이
+    # 한 가격대에 몇 개나 겹치는가 = "돌파해야 할 벽의 두께" 측정축. support와 대칭(center>=price 최소).
+    nearest_resistance_zone: ConfluenceZone | None = None
 
 
 def _finite_pos(x: float) -> bool:
@@ -64,7 +68,9 @@ def compute_level_confluence(
     # 넣어 same-source 중복이 구조적으로 없으므로, 정렬만 하고 dedup하지 않는다(cross-source 보존).
     valid = sorted(float(x) for x in levels if _finite_pos(x))
     if not valid:
-        return ConfluenceResult(zones=(), max_count=0, nearest_support_zone=None)
+        return ConfluenceResult(
+            zones=(), max_count=0, nearest_support_zone=None, nearest_resistance_zone=None
+        )
     tol = atr * p.tolerance_atr_mult if (_finite_pos(atr)) else 0.0
 
     # 클러스터: 다음 레벨이 현 클러스터 **첫값(최저) + tol 이내**면 같은 zone(deep-review 2026-06-11
@@ -87,12 +93,26 @@ def compute_level_confluence(
     zones.sort(key=lambda z: (-z.count, z.center))
     max_count = max((z.count for z in zones), default=0)
 
-    # 현재가 아래(지지)·동일가 포함 가장 가까운 confluence zone(center 기준 price 이하 최댓값)
+    # 현재가 아래(지지)·동일가 포함 가장 가까운 confluence zone. 판정은 zone **전체**가 한쪽에
+    # 있어야 한다(z.hi <= price) — center만 보면 price를 가로지르는 straddle zone([99,101]@100)이
+    # support와 resistance에 동시에 잡혀 측정축을 오염시킨다(Codex 2026-06-14 MAJOR: 99는 이미 돌파된
+    # 레벨인데 101과 묶여 '돌파 벽 count2'로 기록). price가 클러스터 '안'에 있으면 깨끗한 floor도
+    # ceiling도 아니므로 양쪽에서 제외(=straddle은 confluence 판정 보류). 동일가 터치(hi==price)는 지지.
+    # zero-width exact touch(lo==hi==price)는 양쪽 inclusive라 둘 다 잡힌다 — 의도(현재가 정확히 그
+    # 레벨 위면 즉시 floor이자 ceiling). measure-zero·ranker가 support/resistance 소스셋을 분리 호출하므로
+    # 한 입력이 양 측정축을 오염시키는 경로 없음(Codex 2026-06-14 확인). 분리 필요 시 resistance만
+    # z.lo > price로 좁히면 됨(현재는 대칭 inclusive 유지).
     nearest = None
+    nearest_resistance = None
     if _finite_pos(price):
-        below = [z for z in zones if z.center <= price]
+        below = [z for z in zones if z.hi <= price]
         if below:
             nearest = max(below, key=lambda z: z.center)
+        # 현재가 위(저항)·동일가 포함 가장 가까운 confluence zone(zone 전체가 price 이상: z.lo >= price)
+        above = [z for z in zones if z.lo >= price]
+        if above:
+            nearest_resistance = min(above, key=lambda z: z.center)
     return ConfluenceResult(
-        zones=tuple(zones), max_count=max_count, nearest_support_zone=nearest
+        zones=tuple(zones), max_count=max_count, nearest_support_zone=nearest,
+        nearest_resistance_zone=nearest_resistance,
     )

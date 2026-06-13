@@ -372,3 +372,53 @@ def test_single_support_no_zone_stamp():
     assert "support_zone_lo" not in r.key_levels
     assert "support_zone_hi" not in r.key_levels
     assert "support_zone_count" not in r.key_levels
+
+
+# --------------------------------------------------------------------------- #
+# A-2-6 돌파 저항 confluence ZONE — ranker가 RESISTANCE_CONFLUENCE 태그 + key_levels stamp
+# (measure-first·trade-inert. 차트패턴 16종이 'resistance' 키로 정규화한 돌파 기준 밀집도.)
+# --------------------------------------------------------------------------- #
+
+def _resistance_vote(val: float) -> SpecialistVote:
+    # 차트패턴 adapter(_breakout_vote)가 전부 'resistance' 키로 정규화 → 그 분포 모사.
+    return SpecialistVote(engine_name="rv", family_scores={}, votes=[],
+                          key_levels={"resistance": val}, activation_conditions=[],
+                          risk_flags=[], allowed_playbooks=[])
+
+
+def test_resistance_confluence_stamped_when_walls_cluster():
+    # 두 돌파 기준(105.0·105.5, tol=atr_14*0.5=1.0 이내·price=100 위) → resistance confluence(count2).
+    [r] = rank([_scored("Z", 70.0, [_resistance_vote(105.0), _resistance_vote(105.5)])])
+    assert "RESISTANCE_CONFLUENCE_2" in r.engine_votes
+    assert r.key_levels["resistance_zone_lo"] == 105.0
+    assert r.key_levels["resistance_zone_hi"] == 105.5
+    assert r.key_levels["resistance_zone_count"] == 2
+    # trade-inert: 랭킹 score 무영향·family 무접촉.
+    assert r.context_score == 70.0
+    assert all(s == 0.0 for s in r.engine_family_scores.values())
+
+
+def test_resistance_confluence_excludes_below_price():
+    # 돌파 기준이 전부 현재가(100) '아래'(95.0/95.5 = 이미 돌파한 지지)면 nearest_resistance 없음 →
+    # RESISTANCE_CONFLUENCE 미발화·zone 미stamp(현재가 위 '벽'만 측정).
+    [r] = rank([_scored("Z", 70.0, [_resistance_vote(95.0), _resistance_vote(95.5)])])
+    assert not any(v.startswith("RESISTANCE_CONFLUENCE") for v in r.engine_votes)
+    assert "resistance_zone_lo" not in r.key_levels
+
+
+def test_single_resistance_no_zone_stamp():
+    # 단일 돌파 기준(count<2) → zone 미stamp.
+    [r] = rank([_scored("Z", 70.0, [_resistance_vote(105.0)])])
+    assert not any(v.startswith("RESISTANCE_CONFLUENCE") for v in r.engine_votes)
+    assert "resistance_zone_lo" not in r.key_levels
+
+
+def test_resistance_and_support_confluence_coexist():
+    # 같은 후보가 아래 지지 밀집(95.0/95.5)·위 저항 밀집(105.0/105.5) 동시 → 둘 다 stamp(독립).
+    votes = [_support_vote(95.0), _support_vote(95.5),
+             _resistance_vote(105.0), _resistance_vote(105.5)]
+    [r] = rank([_scored("Z", 70.0, votes)])
+    assert "LEVEL_CONFLUENCE_2" in r.engine_votes
+    assert "RESISTANCE_CONFLUENCE_2" in r.engine_votes
+    assert r.key_levels["support_zone_hi"] == 95.5
+    assert r.key_levels["resistance_zone_lo"] == 105.0

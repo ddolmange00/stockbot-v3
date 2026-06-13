@@ -104,6 +104,13 @@ class KeyLevels:
     support_zone_lo: float | None = None
     support_zone_hi: float | None = None
     support_zone_count: int | None = None
+    # A-2-6 resistance(break-above) confluence ZONE: 여러 specialist/차트패턴이 emit한 돌파 기준
+    # (box_top·pivot·neckline·52w high·flag_upper…)이 한 가격대에 겹친 구간 [lo, hi] + 독립 count.
+    # support_zone 동형 additive-optional(셋 다 None = 부재, 구파일 byte-동일). measure-first(원칙 G):
+    # confluence_count↑ → 돌파 후 follow-through↑ 인지는 forward verdict로만 확정. trade-inert.
+    resistance_zone_lo: float | None = None
+    resistance_zone_hi: float | None = None
+    resistance_zone_count: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -565,27 +572,27 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
             )
         return float(v)
 
-    def _opt_zone() -> tuple[float | None, float | None, int | None]:
-        """지지 confluence zone (lo, hi, count) — all-or-nothing 트리플 검증.
+    def _opt_zone(prefix: str) -> tuple[float | None, float | None, int | None]:
+        """confluence zone (lo, hi, count) — all-or-nothing 트리플 검증. ``prefix`` =
+        "support_zone" (지지 밀집) 또는 "resistance_zone" (돌파 저항 밀집, A-2-6).
 
         규칙: ①셋 다 present 또는 셋 다 absent(부분 = 손상 → raise) ②lo/hi finite>0 ③lo<=hi
         (lo==hi 합법 = degenerate 단일선 zone) ④count int>=2(confluence). **의도적으로 빠진 규칙**:
-        scalar .support 와의 교차검증(lo<=support<=hi) 안 함 — zone은 .support(min-merge)보다 넓은
-        좌표 집합을 클러스터링하므로 .support가 nearest zone 밖에 있는 건 정상이고, 그런 가드는 합법
-        후보 파일을 통째로 reject하는 자가-DoS다(실측 재현). KR ±30% 일일제한도 안 씀 — 그건 전일종가
-        대비 가격제한이지 한 후보 내 두 정적 지지 간 간격 제한이 아니다(category error)."""
-        lo_raw = raw.get("support_zone_lo")
-        hi_raw = raw.get("support_zone_hi")
-        cnt_raw = raw.get("support_zone_count")
+        scalar .support/.resistance 와의 교차검증 안 함 — zone은 더 넓은 좌표 집합을 클러스터링하므로
+        scalar가 nearest zone 밖에 있는 건 정상이고, 그런 가드는 합법 후보 파일을 통째로 reject하는
+        자가-DoS다(실측 재현). KR ±30% 일일제한도 안 씀 — category error."""
+        lo_raw = raw.get(f"{prefix}_lo")
+        hi_raw = raw.get(f"{prefix}_hi")
+        cnt_raw = raw.get(f"{prefix}_count")
         present = [x is not None for x in (lo_raw, hi_raw, cnt_raw)]
         if not any(present):
             return None, None, None
         if not all(present):
             raise CandidateSchemaError(
-                f"candidates[{idx}].key_levels.support_zone_* must be all present or all absent "
+                f"candidates[{idx}].key_levels.{prefix}_* must be all present or all absent "
                 f"(lo={lo_raw}, hi={hi_raw}, count={cnt_raw})"
             )
-        for nm, v in (("support_zone_lo", lo_raw), ("support_zone_hi", hi_raw)):
+        for nm, v in ((f"{prefix}_lo", lo_raw), (f"{prefix}_hi", hi_raw)):
             if (
                 not isinstance(v, (int, float))
                 or isinstance(v, bool)
@@ -598,17 +605,17 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         lo, hi = float(lo_raw), float(hi_raw)
         if lo > hi:
             raise CandidateSchemaError(
-                f"candidates[{idx}].key_levels.support_zone_lo ({lo}) must be <= "
-                f"support_zone_hi ({hi})"
+                f"candidates[{idx}].key_levels.{prefix}_lo ({lo}) must be <= {prefix}_hi ({hi})"
             )
         if isinstance(cnt_raw, bool) or not isinstance(cnt_raw, int) or cnt_raw < 2:
             raise CandidateSchemaError(
-                f"candidates[{idx}].key_levels.support_zone_count must be an int >= 2 "
+                f"candidates[{idx}].key_levels.{prefix}_count must be an int >= 2 "
                 f"(got {cnt_raw!r})"
             )
         return lo, hi, int(cnt_raw)
 
-    zone_lo, zone_hi, zone_count = _opt_zone()
+    zone_lo, zone_hi, zone_count = _opt_zone("support_zone")
+    rzone_lo, rzone_hi, rzone_count = _opt_zone("resistance_zone")
     return KeyLevels(
         prior_high=_opt_price("prior_high"),
         prior_low=_opt_price("prior_low"),
@@ -622,6 +629,9 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         support_zone_lo=zone_lo,
         support_zone_hi=zone_hi,
         support_zone_count=zone_count,
+        resistance_zone_lo=rzone_lo,
+        resistance_zone_hi=rzone_hi,
+        resistance_zone_count=rzone_count,
     )
 
 

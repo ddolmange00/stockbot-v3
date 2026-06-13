@@ -163,6 +163,10 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
         support_zone_lo=ranked.key_levels.get("support_zone_lo"),
         support_zone_hi=ranked.key_levels.get("support_zone_hi"),
         support_zone_count=ranked.key_levels.get("support_zone_count"),
+        # A-2-6 돌파 저항 confluence zone(ranker stamp, support_zone 동형·bar 백필 없음).
+        resistance_zone_lo=ranked.key_levels.get("resistance_zone_lo"),
+        resistance_zone_hi=ranked.key_levels.get("resistance_zone_hi"),
+        resistance_zone_count=ranked.key_levels.get("resistance_zone_count"),
     )
 
     # Playbook-짝 레벨(M1): 엔진 thesis 그대로 — bar 백필 없음(백필은 flat 합성 필드의 편의일 뿐,

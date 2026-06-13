@@ -147,6 +147,70 @@ class TestSupportZone:
 
 
 # ---------------------------------------------------------------------------
+# A-2-6 돌파 저항 confluence ZONE (resistance_zone_lo/hi/count) — _opt_zone("resistance_zone")
+# prefix 배선 확인. 검증 규칙 자체는 공유 _opt_zone(TestSupportZone가 전수)라 여기선
+# prefix가 실제로 살아있는지(round-trip·byte-동일·대표 reject 1개)만 핀.
+# ---------------------------------------------------------------------------
+
+class TestResistanceZone:
+    def _with_rzone(self, lo, hi, count) -> dict:
+        raw = _sample()
+        kl = raw["candidates"][0]["key_levels"]
+        kl["resistance_zone_lo"] = lo
+        kl["resistance_zone_hi"] = hi
+        kl["resistance_zone_count"] = count
+        return raw
+
+    def test_rzone_absent_is_none_and_byte_identical(self):
+        cf = parse_candidate_file(_sample())
+        kl = cf.candidates[0].key_levels
+        assert kl.resistance_zone_lo is None
+        assert kl.resistance_zone_hi is None
+        assert kl.resistance_zone_count is None
+        out = cf.to_dict()["candidates"][0]["key_levels"]
+        assert "resistance_zone_lo" not in out
+        assert "resistance_zone_hi" not in out
+        assert "resistance_zone_count" not in out
+
+    def test_rzone_roundtrip(self):
+        cf = parse_candidate_file(self._with_rzone(130.0, 132.0, 4))
+        kl = cf.candidates[0].key_levels
+        assert (
+            kl.resistance_zone_lo,
+            kl.resistance_zone_hi,
+            kl.resistance_zone_count,
+        ) == (130.0, 132.0, 4)
+        kl2 = parse_candidate_file(cf.to_dict()).candidates[0].key_levels
+        assert (
+            kl2.resistance_zone_lo,
+            kl2.resistance_zone_hi,
+            kl2.resistance_zone_count,
+        ) == (130.0, 132.0, 4)
+
+    def test_rzone_independent_of_support_zone(self):
+        # support_zone 과 resistance_zone 동시 present — 서로 간섭 없이 둘 다 round-trip.
+        raw = self._with_rzone(130.0, 132.0, 4)
+        kl_raw = raw["candidates"][0]["key_levels"]
+        kl_raw["support_zone_lo"] = 95.0
+        kl_raw["support_zone_hi"] = 96.0
+        kl_raw["support_zone_count"] = 2
+        kl = parse_candidate_file(raw).candidates[0].key_levels
+        assert (kl.support_zone_lo, kl.support_zone_count) == (95.0, 2)
+        assert (kl.resistance_zone_lo, kl.resistance_zone_count) == (130.0, 4)
+
+    def test_rzone_half_zone_rejected(self):
+        # all-or-nothing: prefix가 실제로 _opt_zone 검증을 탄다는 증거(lo만 → raise).
+        raw = _sample()
+        raw["candidates"][0]["key_levels"]["resistance_zone_lo"] = 130.0
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(raw)
+
+    def test_rzone_lo_greater_than_hi_rejected(self):
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_rzone(132.0, 130.0, 2))
+
+
+# ---------------------------------------------------------------------------
 # Happy path
 # ---------------------------------------------------------------------------
 
