@@ -9,6 +9,7 @@
 | common/utils/atomic_json.py | write_json(atomic) / append_jsonl / read_jsonl | 2026-05-29 |
 | common/utils/env_loader.py | load_env / Settings / DiscordEnvGuard / TraderEnvGuard. **DiscordEnvGuard 완화(2026-05-31 Phase 1-B)**: KIS_APP_KEY/SECRET 허용(읽기전용 시세), `KIS_ACCOUNT_NO`(CANO=balance/order 방화벽)·ENABLE_TRADING만 hard-block. DART/BOK/Naver 분석키 영향없음. `_DISCORD_FORBIDDEN_KIS_KEYS={KIS_ACCOUNT_NO}` | 2026-05-29 |
 | common/utils/logging.py | JSON structured logging / get_logger. JsonFormatter: 표준 LogRecord 인스턴스 속성(process/thread/funcName/pathname 등)을 makeLogRecord 도출 집합으로 정확 제외(누출 버그 수정), caller extra만 출력, json default=str(non-serializable 크래시 방지) | 2026-05-29 |
+| common/utils/kr_tick.py | KRX 호가가격단위(tick) 유틸: kr_tick_size·round_to_kr_tick(매수 down/매도 up/nearest, 경계 공배수 유효)·is_kr_tick_aligned. post-2023-01-25 표(KOSPI=KOSDAQ=NXT 일원화·2 권위출처 검증). 순수·stdlib. kis_order_client `_submit` 송신점 정렬에 사용(⚠️라이브 점화 전 `scripts/probe_kis_tick.py`로 표 확정) | 2026-06-13 |
 | common/utils/time_utils.py | utc_now / trading_date_str / is_expired | 2026-05-29 |
 | v3_discord/main.py | Discord bot 진입점, DiscordEnvGuard, asyncio 부팅. **✅ 라이브 상주 연결(2026-06-03)**: launchd(`scripts/launchd/com.stockbot.v3.discord.bot.plist`, KeepAlive·재부팅 자동시작) 봇=복사기#0768, /scan 슬래시커맨드(read-only 조회, 주문0). DISCORD_TOKEN=V2 분석봇 이관 | 2026-05-29 |
 | v3_discord/scanner/models.py | 파이프라인 내부 데이터모델 (BarData, ScoutResult 등) | 2026-05-29 |
