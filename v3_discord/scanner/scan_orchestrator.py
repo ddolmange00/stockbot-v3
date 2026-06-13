@@ -38,6 +38,7 @@ from v3_discord.scanner.candidate_writer import write_candidate_file
 from v3_discord.scanner.cheap_scout_runner import run_scout
 from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.data_quality_gate import check_quality
+from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.engine_router import route
 from v3_discord.scanner.krx_universe import UniverseParams
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
@@ -193,6 +194,7 @@ def run_scan(
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
+    engine_toggle: EngineToggleConfig | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -320,7 +322,7 @@ def run_scan(
                 completed_daily_history=history,
                 daily_history_attempted=True,
             )
-        engines = route(classified)
+        engines = route(classified, engine_toggle)
         votes = run_all_specialists(engines, classified)
         # Per-symbol soft enrichment (provider-backed) is ISOLATED (Codex 종합감사 MAJOR + GAP A):
         # every enricher reads an external provider, and a single symbol's unexpected non-KIS

@@ -44,6 +44,7 @@ from v3_discord.scanner.cheap_scout_runner import (
 )
 from v3_discord.scanner.dart_client import DartDisclosureProvider
 from v3_discord.scanner.dart_disclosure import DisclosureAssessment
+from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.kis_broker_provider import KisBrokerFlowProvider
 from v3_discord.scanner.kis_credit_provider import KisCreditBalanceProvider
 from v3_discord.scanner.kis_fundamentals import KisFundamentalsProvider
@@ -479,6 +480,7 @@ def run_scan_once(
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
+    engine_toggle: EngineToggleConfig | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -531,6 +533,7 @@ def run_scan_once(
         universe_params=universe_params,
         scout_rvol_min=scout_rvol_min,
         scout_score_min=scout_score_min,
+        engine_toggle=engine_toggle,
     )
     log.info(
         "scan_runner_done",
@@ -849,6 +852,10 @@ def execute_live_scan(
     launchd 1회 스캔의 reject만 측정 대상으로 본다(원칙: 측정 데이터 무결성).
     """
     trading_date = market_trading_date(market)
+    # Engine on/off toggle (env SCAN_DISABLED_ENGINES) — lets an operator disable specialist engines
+    # by name without code changes. None of this changes ranking/weighting (family_scores stay {});
+    # it only controls whether an engine's vote/tag/level is produced (원칙 G measure-first 보존).
+    engine_toggle = EngineToggleConfig.from_settings(settings)
     now_iso = now_iso or utc_now_iso()
     run_id = new_run_id()
 
@@ -1023,6 +1030,7 @@ def execute_live_scan(
         thesis_store = WatchlistStore(settings.get("SHARED_THESIS_DIR", "shared/watchlist_thesis"))
         report = run_scan_once(
             provider,
+            engine_toggle=engine_toggle,
             market=market,
             scan_mode=scan_mode,
             trading_date=trading_date,
@@ -1089,6 +1097,7 @@ def execute_live_scan(
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
+            engine_toggle=engine_toggle,
         )
 
     # Honesty back-stop to the assembly auth probe (Codex MAJOR): the probe confirms a token
