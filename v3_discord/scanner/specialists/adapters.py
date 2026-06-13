@@ -28,16 +28,21 @@ from v3_discord.scanner.specialists.ascending_triangle import detect_ascending_t
 from v3_discord.scanner.specialists.bull_flag import detect_bull_flag
 from v3_discord.scanner.specialists.bull_pennant import detect_bull_pennant
 from v3_discord.scanner.specialists.cup_handle import detect_cup_handle
+from v3_discord.scanner.specialists.descending_triangle import detect_descending_triangle
 from v3_discord.scanner.specialists.double_bottom import detect_double_bottom
+from v3_discord.scanner.specialists.double_top import detect_double_top
 from v3_discord.scanner.specialists.falling_wedge import detect_falling_wedge
 from v3_discord.scanner.specialists.gapdown import detect_gapdown_reclaim
 from v3_discord.scanner.specialists.gapup_continuation import detect_gap_up_continuation
+from v3_discord.scanner.specialists.head_shoulders_top import detect_head_shoulders_top
 from v3_discord.scanner.specialists.inverse_head_shoulders import detect_inverse_head_shoulders
+from v3_discord.scanner.specialists.island_bottom import detect_island_bottom
 from v3_discord.scanner.specialists.momentum import (
     detect_52w_breakout,
     detect_pocket_pivot,
 )
 from v3_discord.scanner.specialists.oversold import detect_oversold_reversal
+from v3_discord.scanner.specialists.price_channel import detect_price_channel
 from v3_discord.scanner.specialists.pullback import detect_52w_high_pullback
 from v3_discord.scanner.specialists.rectangle_breakout import detect_rectangle_breakout
 from v3_discord.scanner.specialists.reversal_confirmation import (
@@ -398,6 +403,107 @@ def symmetrical_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVo
         activation_conditions=["level_respect", "rvol_confirm"] if is_up else [],
         risk_flags=[],
         allowed_playbooks=["SWING_BREAKOUT"] if is_up else [],
+    )
+
+
+def _context_vote(
+    engine_name: str, votes: list[str], *, resistance: float = 0.0, support: float = 0.0,
+) -> SpecialistVote:
+    """Measurement-only vote for CONTEXT patterns (bearish-risk topping patterns + channels): emit
+    the tag + levels but NO playbook/activation. A bearish topping pattern is a long-AVOID / measure
+    signal in a long-only book — whether to suppress a long (or, later, feed a short) is decided
+    downstream after forward-verdict measurement (원칙 G), never an entry claim here."""
+    key_levels: dict[str, float] = {}
+    if resistance > 0:
+        key_levels["resistance"] = resistance
+    if support > 0:
+        key_levels["support"] = support
+    return SpecialistVote(
+        engine_name=engine_name, family_scores={}, votes=votes, key_levels=key_levels,
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+
+
+def descending_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """하락삼각형(bearish risk, 롱 회피/측정) → vote-only. support=flat lower·resistance=하락 상단선."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("descending_triangle_engine", "DESC_TRIANGLE", "NO_DAILY_HISTORY")
+    result = detect_descending_triangle(hist)
+    if result is None:
+        return _not_evaluated("descending_triangle_engine", "DESC_TRIANGLE", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_descending_triangle:
+        return _evaluated_false("descending_triangle_engine", "DESC_TRIANGLE")
+    votes = ["DESC_TRIANGLE_DETECTED"]
+    if result.breakdown:
+        votes.append("DESC_TRIANGLE_BREAKDOWN")
+    elif result.near_support:
+        votes.append("DESC_TRIANGLE_NEAR_SUPPORT")
+    return _context_vote("descending_triangle_engine", votes,
+                         resistance=result.resistance, support=result.support)
+
+
+def double_top_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """더블탑 M(bearish risk, 롱 회피/측정) → vote-only. support=neckline·resistance=double-top cap."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("double_top_engine", "DOUBLE_TOP", "NO_DAILY_HISTORY")
+    result = detect_double_top(hist)
+    if result is None:
+        return _not_evaluated("double_top_engine", "DOUBLE_TOP", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_double_top:
+        return _evaluated_false("double_top_engine", "DOUBLE_TOP")
+    votes = ["DOUBLE_TOP_DETECTED"]
+    if result.near_neckline:
+        votes.append("DOUBLE_TOP_NEAR_NECKLINE")
+    return _context_vote("double_top_engine", votes,
+                         resistance=result.resistance_price, support=result.neckline_price)
+
+
+def head_shoulders_top_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """헤드앤숄더 탑(bearish risk, 롱 회피/측정) → vote-only. support=neckline·resistance=head."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("head_shoulders_top_engine", "HS_TOP", "NO_DAILY_HISTORY")
+    result = detect_head_shoulders_top(hist)
+    if result is None:
+        return _not_evaluated("head_shoulders_top_engine", "HS_TOP", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_hs_top:
+        return _evaluated_false("head_shoulders_top_engine", "HS_TOP")
+    votes = ["HS_TOP_DETECTED"]
+    if result.near_neckline:
+        votes.append("HS_TOP_NEAR_NECKLINE")
+    return _context_vote("head_shoulders_top_engine", votes,
+                         resistance=result.resistance_price, support=result.neckline_price)
+
+
+def price_channel_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """가격 채널(context, 진입 단독 아님) → vote-only. resistance=upper line·support=lower line."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("price_channel_engine", "PRICE_CHANNEL", "NO_DAILY_HISTORY")
+    result = detect_price_channel(hist)
+    if result is None:
+        return _not_evaluated("price_channel_engine", "PRICE_CHANNEL", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_price_channel:
+        return _evaluated_false("price_channel_engine", "PRICE_CHANNEL")
+    votes = [f"PRICE_CHANNEL_{str(result.channel_type).upper()}"]
+    return _context_vote("price_channel_engine", votes,
+                         resistance=result.upper_line_now, support=result.lower_line_now)
+
+
+def island_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """아일랜드 바텀(bullish 반전) → vote. resistance=갭업봉 저가·support=island low. SWING_BREAKOUT."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("island_bottom_engine", "ISLAND_BOTTOM", "NO_DAILY_HISTORY")
+    result = detect_island_bottom(hist)
+    if result is None:
+        return _not_evaluated("island_bottom_engine", "ISLAND_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "island_bottom_engine", "ISLAND_BOTTOM",
+        detected=result.is_island_bottom, near=result.near_resistance,
+        resistance=result.gap_up_low, support=result.support_price,
     )
 
 
