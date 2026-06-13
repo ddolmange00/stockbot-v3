@@ -41,6 +41,18 @@
 6. ⬜ 트레이더 진입전/중/후 폴더 재배치: preentry/inentry/postentry (순수 이동+import).
 7. ⬜ 🔴 `order_loop.py` 분할(entry-submit/exit-manage/fills-reconcile/tick) — **attended + Codex /codex-safety**.
 
+## 신규 워크스트림 (2026-06-14 대표님 추가 — 설계 workflow 진행 중)
+대표님 추가 지시 3건. `reorg-design` Workflow(understand→design→review 9에이전트)로 exhaustive 설계 중,
+완료 시 아래를 구체 슬라이스로 확정·집행.
+- **N1. 외부시스템 관리 폴더**: 대시보드(top-level `dashboard/` 이미 분리)·텔레그램(`v3_trader/telegram`)·
+  디스코드봇(`v3_discord/{bot,formatters,llm}`)을 각 프로세스 내 `interface/`로 정리. ⚠️방화벽상 디스코드+텔레그램
+  한 폴더 불가 → 프로세스별 분리 유지.
+- **N2. aibrain 인테이크/분류 시스템**: 들어오는 자료(연구·아이디어·외부파일)를 "어떤 모듈/시스템에 적용할지"
+  분류·인덱싱·적용추적(경량 마크다운+스키마, github_2026-06-14가 worked example). ⚠️engine/ 자율수정 금지=
+  데이터/state 평면. 기존 backlog·META_LOG·원칙F 아이디어와 역할분담.
+- **N3. PHASES 3분할**: 현 2파일(live+archive) → ①전체 간단 진행도(at-a-glance) ②완료항목 ③디테일 항목.
+  aibrain STATUS.md 커서(진행 SSOT)와 분담.
+
 ## 원칙 (불변)
 - 분할은 **동작 보존**(byte-identical 바디). 측정-후-가중(원칙 G)·프로세스 방화벽·order-path 게이트 불변.
 - 잔재는 슬라이스마다 즉시 제거/백업(누적 금지). 신규 env-gated 시스템 생성 금지(기존 수정만).
