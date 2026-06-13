@@ -24,7 +24,11 @@ from __future__ import annotations
 from v3_discord.scanner.anchored_vwap import compute_anchored_vwap
 from v3_discord.scanner.connors_rsi import compute_connors_rsi
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
+from v3_discord.scanner.specialists.ascending_triangle import detect_ascending_triangle
+from v3_discord.scanner.specialists.bull_flag import detect_bull_flag
 from v3_discord.scanner.specialists.cup_handle import detect_cup_handle
+from v3_discord.scanner.specialists.double_bottom import detect_double_bottom
+from v3_discord.scanner.specialists.falling_wedge import detect_falling_wedge
 from v3_discord.scanner.specialists.gapdown import detect_gapdown_reclaim
 from v3_discord.scanner.specialists.gapup_continuation import detect_gap_up_continuation
 from v3_discord.scanner.specialists.momentum import (
@@ -33,6 +37,7 @@ from v3_discord.scanner.specialists.momentum import (
 )
 from v3_discord.scanner.specialists.oversold import detect_oversold_reversal
 from v3_discord.scanner.specialists.pullback import detect_52w_high_pullback
+from v3_discord.scanner.specialists.rectangle_breakout import detect_rectangle_breakout
 from v3_discord.scanner.specialists.reversal_confirmation import (
     TAG_CAPITULATION_VOLUME,
     TAG_NO_REVERSAL,
@@ -189,6 +194,110 @@ def cup_handle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         activation_conditions=["level_respect", "rvol_confirm"],
         risk_flags=[],
         allowed_playbooks=["SWING_BREAKOUT"],
+    )
+
+
+def _breakout_vote(
+    engine_name: str, tag: str, *, detected: bool, near: bool,
+    resistance: float, support: float,
+) -> SpecialistVote:
+    """Shared mapping for breakout-class chart patterns: DETECTED (confirmed break) or NEAR (forming,
+    watcher tracks the break) both surface the levels + SWING_BREAKOUT playbook (level_respect +
+    rvol_confirm); neither → EVALUATED_FALSE. family_scores empty (measure-first, 원칙 G)."""
+    if detected:
+        votes = [f"{tag}_DETECTED"]
+    elif near:
+        votes = [f"{tag}_NEAR_BREAKOUT"]
+    else:
+        return _evaluated_false(engine_name, tag)
+    key_levels: dict[str, float] = {}
+    if resistance > 0:
+        key_levels["resistance"] = resistance
+    if support > 0:
+        key_levels["support"] = support
+    return SpecialistVote(
+        engine_name=engine_name,
+        family_scores={},
+        votes=votes,
+        key_levels=key_levels,
+        activation_conditions=["level_respect", "rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"],
+    )
+
+
+def rectangle_breakout_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """사각형/박스 돌파 → vote. resistance=box_top·support=box_bottom. SWING_BREAKOUT."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("rectangle_breakout_engine", "RECTANGLE", "NO_DAILY_HISTORY")
+    result = detect_rectangle_breakout(hist)
+    if result is None:
+        return _not_evaluated("rectangle_breakout_engine", "RECTANGLE", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "rectangle_breakout_engine", "RECTANGLE",
+        detected=result.is_rectangle_breakout, near=result.near_breakout,
+        resistance=result.box_top, support=result.box_bottom,
+    )
+
+
+def ascending_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """상승삼각형(평평 저항+상승 저점) → vote. resistance=flat upper·support=rising trendline now."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("ascending_triangle_engine", "ASC_TRIANGLE", "NO_DAILY_HISTORY")
+    result = detect_ascending_triangle(hist)
+    if result is None:
+        return _not_evaluated("ascending_triangle_engine", "ASC_TRIANGLE", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "ascending_triangle_engine", "ASC_TRIANGLE",
+        detected=result.is_ascending_triangle, near=result.near_resistance,
+        resistance=result.resistance, support=result.support,
+    )
+
+
+def bull_flag_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """불 플래그(flagpole 후 좁은 평행 채널) → vote. resistance=flag_upper·support=flag_lower."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("bull_flag_engine", "BULL_FLAG", "NO_DAILY_HISTORY")
+    result = detect_bull_flag(hist)
+    if result is None:
+        return _not_evaluated("bull_flag_engine", "BULL_FLAG", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "bull_flag_engine", "BULL_FLAG",
+        detected=result.is_bull_flag, near=result.near_breakout,
+        resistance=result.flag_upper, support=result.flag_lower,
+    )
+
+
+def falling_wedge_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """하락쐐기(수렴 하락) 상단 돌파 → vote. resistance=upper_line_now·support=lower_line_now."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("falling_wedge_engine", "FALLING_WEDGE", "NO_DAILY_HISTORY")
+    result = detect_falling_wedge(hist)
+    if result is None:
+        return _not_evaluated("falling_wedge_engine", "FALLING_WEDGE", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "falling_wedge_engine", "FALLING_WEDGE",
+        detected=result.is_falling_wedge, near=(result.state == "near_breakout"),
+        resistance=result.upper_line_now, support=result.lower_line_now,
+    )
+
+
+def double_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """더블바텀 W(두 저점+neckline) → vote. resistance=neckline·support=min(L1,L2). SWING_BREAKOUT."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("double_bottom_engine", "DOUBLE_BOTTOM", "NO_DAILY_HISTORY")
+    result = detect_double_bottom(hist)
+    if result is None:
+        return _not_evaluated("double_bottom_engine", "DOUBLE_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "double_bottom_engine", "DOUBLE_BOTTOM",
+        detected=result.is_double_bottom, near=result.near_neckline,
+        resistance=result.neckline_price, support=result.support_price,
     )
 
 

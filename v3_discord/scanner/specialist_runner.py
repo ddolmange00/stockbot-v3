@@ -18,9 +18,13 @@ from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.adapters import (
     anchored_vwap_engine,
+    ascending_triangle_engine,
     bb_squeeze_engine,
+    bull_flag_engine,
     connors_rsi_engine,
     cup_handle_engine,
+    double_bottom_engine,
+    falling_wedge_engine,
     gap_up_continuation_engine,
     gapdown_reclaim_engine,
     momentum_breakout_engine,
@@ -28,6 +32,7 @@ from v3_discord.scanner.specialists.adapters import (
     oversold_reversal_engine,
     pocket_pivot_engine,
     pullback_52w_engine,
+    rectangle_breakout_engine,
     reversal_confirmation_engine,
     tail_reversion_engine,
     trend_state_engine,
@@ -159,6 +164,11 @@ _ENGINES: dict[str, EngineFunc] = {
     "reversal_confirmation_engine": reversal_confirmation_engine,  # S4: falling-knife cohort(always-tag)
     "vcp_engine": vcp_engine,
     "cup_handle_engine": cup_handle_engine,
+    "rectangle_breakout_engine": rectangle_breakout_engine,
+    "ascending_triangle_engine": ascending_triangle_engine,
+    "bull_flag_engine": bull_flag_engine,
+    "falling_wedge_engine": falling_wedge_engine,
+    "double_bottom_engine": double_bottom_engine,
     "oversold_reversal_engine": oversold_reversal_engine,
     "gapdown_reclaim_engine": gapdown_reclaim_engine,
     "gap_up_continuation_engine": gap_up_continuation_engine,
