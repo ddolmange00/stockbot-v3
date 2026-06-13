@@ -23,7 +23,7 @@ from v3_discord.scanner.specialist_runner import _ENGINES
 # The exact legacy lists route() used to return (behavior-invariance pins).
 _EXPECTED_ALWAYS = ["liquidity_engine", "regime_engine", "close_strength_engine"]
 _EXPECTED_DAILY = [
-    "trend_state_engine", "reversal_confirmation_engine", "vcp_engine",
+    "trend_state_engine", "reversal_confirmation_engine", "vcp_engine", "cup_handle_engine",
     "oversold_reversal_engine", "gapdown_reclaim_engine", "gap_up_continuation_engine",
     "momentum_breakout_engine", "pocket_pivot_engine", "bb_squeeze_engine",
     "ttm_squeeze_engine", "volume_money_surge_engine", "volume_dryup_engine",

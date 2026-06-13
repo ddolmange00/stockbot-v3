@@ -24,6 +24,7 @@ from __future__ import annotations
 from v3_discord.scanner.anchored_vwap import compute_anchored_vwap
 from v3_discord.scanner.connors_rsi import compute_connors_rsi
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
+from v3_discord.scanner.specialists.cup_handle import detect_cup_handle
 from v3_discord.scanner.specialists.gapdown import detect_gapdown_reclaim
 from v3_discord.scanner.specialists.gapup_continuation import detect_gap_up_continuation
 from v3_discord.scanner.specialists.momentum import (
@@ -148,6 +149,40 @@ def vcp_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels["support"] = result.base_low
     return SpecialistVote(
         engine_name="vcp_engine",
+        family_scores={},
+        votes=votes,
+        key_levels=key_levels,
+        activation_conditions=["level_respect", "rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"],
+    )
+
+
+def cup_handle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """Cup-and-handle (O'Neil) base → vote. resistance=pivot(handle/right-rim high), support=handle low.
+
+    돌파 setup(SWING_BREAKOUT)이므로 activation=level_respect+rvol_confirm(돌파 거래량 확인) —
+    vcp/momentum_breakout 동형. family_scores 비움 = 측정후가중(원칙 G). 패턴 부재/이력 부족은 honest.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("cup_handle_engine", "CUP_HANDLE", "NO_DAILY_HISTORY")
+    result = detect_cup_handle(hist)
+    if result is None:
+        return _not_evaluated("cup_handle_engine", "CUP_HANDLE", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_cup_handle:
+        return _evaluated_false("cup_handle_engine", "CUP_HANDLE")
+
+    votes = ["CUP_HANDLE_DETECTED"]
+    if result.near_pivot:
+        votes.append("CUP_HANDLE_NEAR_PIVOT")
+    key_levels: dict[str, float] = {}
+    if result.pivot_price > 0:
+        key_levels["resistance"] = result.pivot_price
+    if result.handle_low > 0:
+        key_levels["support"] = result.handle_low
+    return SpecialistVote(
+        engine_name="cup_handle_engine",
         family_scores={},
         votes=votes,
         key_levels=key_levels,

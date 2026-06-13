@@ -20,6 +20,7 @@ from v3_discord.scanner.specialists.adapters import (
     anchored_vwap_engine,
     bb_squeeze_engine,
     connors_rsi_engine,
+    cup_handle_engine,
     gap_up_continuation_engine,
     gapdown_reclaim_engine,
     momentum_breakout_engine,
@@ -157,6 +158,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "trend_state_engine": trend_state_engine,  # S1: per-stock 추세 cohort 분류축(always-tag)
     "reversal_confirmation_engine": reversal_confirmation_engine,  # S4: falling-knife cohort(always-tag)
     "vcp_engine": vcp_engine,
+    "cup_handle_engine": cup_handle_engine,
     "oversold_reversal_engine": oversold_reversal_engine,
     "gapdown_reclaim_engine": gapdown_reclaim_engine,
     "gap_up_continuation_engine": gap_up_continuation_engine,
