@@ -37,7 +37,12 @@ from dataclasses import dataclass, field
 from statistics import median
 from typing import Literal
 
-from common.indicators.daily_indicators import wilder_atr
+from v3_discord.scanner.specialists._swings import (
+    Swing,
+    SwingParams,
+    contraction_depths,
+    detect_swings,
+)
 from v3_discord.scanner.specialists._util import DailyBarLike, bars_finite_valid, sma
 
 VcpState = Literal["forming", "near_pivot", "already_above_pivot"]
@@ -116,80 +121,16 @@ class VcpResult:
     reasons: list[str] = field(default_factory=list)  # why is_vcp is False (calibration aid)
 
 
-# --------------------------------------------------------------------------- #
-# causal zigzag swing detection
-# --------------------------------------------------------------------------- #
+# Swing detection now lives in the shared _swings module (the SSOT every chart-pattern detector
+# reuses — no duplicate zigzag logic, 원칙 D). VCP maps its swing-related params onto SwingParams.
 
-@dataclass
-class _Swing:
-    idx: int
-    kind: Literal["H", "L"]
-    price: float
-
-
-def _reversal_threshold(bars: Sequence[DailyBarLike], i: int, p: VcpParams) -> float:
-    """Reversal fraction required to confirm a swing AT bar i — causal: ATR uses only
-    bars[:i+1]. Falls back to the floor pct when ATR is not yet computable."""
-    atr = wilder_atr(bars[: i + 1], p.atr_period)
-    close = bars[i].close
-    if atr is None or close <= 0:
-        return p.reversal_min_pct
-    return max(p.reversal_min_pct, p.reversal_atr_mult * (atr / close))
-
-
-def _detect_swings(bars: Sequence[DailyBarLike], p: VcpParams) -> list[_Swing]:
-    """Causal zigzag. Direction transitions on CLOSE crossing the reversal threshold
-    away from the running extreme; the confirmed swing PRICE is the high/low extreme of
-    that leg. Only confirmed swings are returned (the trailing active leg is excluded —
-    it would otherwise be a look-ahead-confirmed pivot)."""
-    n = len(bars)
-    if n < 2:
-        return []
-    swings: list[_Swing] = []
-    direction: Literal[None, "up", "down"] = None
-    ext_high, ext_high_idx = bars[0].high, 0
-    ext_low, ext_low_idx = bars[0].low, 0
-
-    for i in range(1, n):
-        th = _reversal_threshold(bars, i, p)
-        b = bars[i]
-        if direction in (None, "up") and b.high >= ext_high:
-            ext_high, ext_high_idx = b.high, i
-        if direction in (None, "down") and b.low <= ext_low:
-            ext_low, ext_low_idx = b.low, i
-
-        # reversal DOWN -> confirm a swing HIGH
-        if (
-            direction in (None, "up")
-            and b.close <= ext_high * (1.0 - th)
-            and (i - ext_high_idx) >= p.min_leg_bars
-        ):
-            swings.append(_Swing(ext_high_idx, "H", ext_high))
-            direction = "down"
-            ext_low, ext_low_idx = b.low, i
-            continue
-        # reversal UP -> confirm a swing LOW
-        if (
-            direction in (None, "down")
-            and b.close >= ext_low * (1.0 + th)
-            and (i - ext_low_idx) >= p.min_leg_bars
-        ):
-            swings.append(_Swing(ext_low_idx, "L", ext_low))
-            direction = "up"
-            ext_high, ext_high_idx = b.high, i
-            continue
-
-    return swings
-
-
-def _contraction_depths(swings: Sequence[_Swing]) -> list[float]:
-    """Pullback depths (H -> following L): (H - L) / H, chronological (recent last)."""
-    depths: list[float] = []
-    for j in range(len(swings) - 1):
-        a, b = swings[j], swings[j + 1]
-        if a.kind == "H" and b.kind == "L" and a.price > 0:
-            depths.append((a.price - b.price) / a.price)
-    return depths
+def _swing_params(p: VcpParams) -> SwingParams:
+    return SwingParams(
+        atr_period=p.atr_period,
+        reversal_min_pct=p.reversal_min_pct,
+        reversal_atr_mult=p.reversal_atr_mult,
+        min_leg_bars=p.min_leg_bars,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -230,8 +171,8 @@ def detect_vcp(bars: Sequence[DailyBarLike], params: VcpParams | None = None) ->
     base_high = max(b.high for b in base)
     base_low = min(b.low for b in base)
 
-    swings = _detect_swings(base, p)
-    depths_all = _contraction_depths(swings)
+    swings = detect_swings(base, _swing_params(p))
+    depths_all = contraction_depths(swings)
     depths = depths_all[-p.max_contractions_considered:]
 
     # most recent confirmed swing HIGH = pivot (breakout reference)
@@ -244,7 +185,7 @@ def detect_vcp(bars: Sequence[DailyBarLike], params: VcpParams | None = None) ->
     # instead would hide a high-volume pullback (Codex code review 2026-06-02).
     base_vols = [b.volume for b in base]
     volume_baseline = median(base_vols) if base_vols else 0.0
-    last_pair: tuple[_Swing, _Swing] | None = None
+    last_pair: tuple[Swing, Swing] | None = None
     for j in range(len(swings) - 1):
         if swings[j].kind == "H" and swings[j + 1].kind == "L":
             last_pair = (swings[j], swings[j + 1])
