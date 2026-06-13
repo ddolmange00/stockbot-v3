@@ -63,6 +63,15 @@
 - 분할은 **동작 보존**(byte-identical 바디). 측정-후-가중(원칙 G)·프로세스 방화벽·order-path 게이트 불변.
 - 잔재는 슬라이스마다 즉시 제거/백업(누적 금지). 신규 env-gated 시스템 생성 금지(기존 수정만).
 
+## 폴더 이동(git mv) 교훈 (N1-b 디버그)
+- **BSD(macOS) sed는 `\b` 미지원** → import 치환은 `sed`(특히 word-boundary) 대신 **Python str.replace**로.
+  `v3_discord.bot`→`v3_discord.interface.bot`는 부분매치 없어 idempotent 안전.
+- **`git add <이동돼-없는-옛경로>`는 전체 git add를 abort** → 수정분 미스테이징·rename만 커밋(working tree만
+  통과·커밋된 실제 깨짐=사고패턴). git mv 후 staging은 **존재하는 경로만**(`git add v3_discord/interface ...`),
+  옛 경로는 git mv가 이미 rename으로 스테이징. 커밋 후 `git show HEAD:<new>` 로 stale import 0 확인.
+- **monkeypatch seam**: 폴더 *이동*은 module→package *분할*과 달리 패치 대상 이름이 모듈과 함께 이동 →
+  alias(`import ... as mod`) 경로만 갱신하면 setattr 타깃 유효(adapters 분할처럼 재지정 불필요).
+
 ## 분할 교훈 (slice 2 디버그)
 - **모듈→패키지 분할 전 monkeypatch seam 확인 필수**: 모듈-레벨 import를 `monkeypatch.setattr(<module>,
   "name", ...)`로 패치하는 테스트는, 그 name이 서브모듈로 이동하면 패치 대상이 깨진다(adapters의 detector
