@@ -47,9 +47,11 @@
 - **N1. 외부시스템 관리 폴더**: 대시보드(top-level `dashboard/` 이미 분리)·텔레그램(`v3_trader/telegram`)·
   디스코드봇(`v3_discord/{bot,formatters,llm}`)을 각 프로세스 내 `interface/`로 정리. ⚠️방화벽상 디스코드+텔레그램
   한 폴더 불가 → 프로세스별 분리 유지.
-- **N2. aibrain 인테이크/분류 시스템**: 들어오는 자료(연구·아이디어·외부파일)를 "어떤 모듈/시스템에 적용할지"
-  분류·인덱싱·적용추적(경량 마크다운+스키마, github_2026-06-14가 worked example). ⚠️engine/ 자율수정 금지=
-  데이터/state 평면. 기존 backlog·META_LOG·원칙F 아이디어와 역할분담.
+- **N2. aibrain 인테이크/분류 시스템 ✅완료(2026-06-14)**: `aibrain/intake/`(IN-*.md frontmatter[필수 5종]·
+  자동 `INDEX.md`·`_schema.md` SSOT+vocab·`README.md` 승격규칙) + `scripts/aibrain/intake_index.py`
+  (--generate/--check, frontmatter 파서 **독립복제**[validate_state 미import]·INDEX 그룹핑 임계 10·terminal
+  접힘) + github 연구 worked example IN-0001~4. engine 무접촉(manifest 핀 제외)·backlog/ideas 역할분담·
+  measurement_gate는 승격 시 backlog trial 이관. 12 테스트·aibrain 게이트 무손상.
 - **N3. PHASES 3분할 ✅완료(2026-06-14)**: `PHASES.md`(at-a-glance 51줄)·`docs/phases_detail.md`(상세 211줄·
   verbatim)·`docs/phases_archive.md`(완료). [x]/[~]/[ ] 3상태 카운트([~]≠done). 포인터 4곳 갱신(CLAUDE·
   workflow·AUTHORITY·archive). drift/sync/validate/manifest 통과. STATUS.md 커서 불변.
