@@ -357,6 +357,22 @@ clean·index.html(동시세션 P8-6) 무접촉 보존. **잔여=전부 게이트
 attended)·P8-1 생산자 배선·P8-2 title 피드+cohort 측정(데이터 누적)·P8-4 /chart·/news·/disclosure(후속). 다음 우선순위
 변동없음: RG-M1 consumer·양성경로 점화·L3 probe(월요일 attended).
 
+**엔진 토글 + 차트패턴 + LLM 최적화 3-사이클 완료(2026-06-13, /loop 큰 자율 트랙)**: 전체 매매 알고리즘
+9파트 정밀 감사(미흡·갭 색출) 후 3 사이클 자율 구현. baseline 3357→**3529 passed**(+172, 회귀 0). **사이클1
+=엔진 on/off 토글 인프라**(대표님 #1 비전): `engine_registry.py`(EngineSpec 메타 SSOT 32엔진=specialist 20+
+enrich 12·category·role[ENTRY_SETUP/CONTEXT/COHORT_AXIS/INFRA=언제 어떻게 참고]·pattern·EngineToggleConfig
+env SCAN_DISABLED_ENGINES)·route registry 파생(동작 불변)·specialist+enrich(ORB/VWAP=intraday_signals)
+양경로 토글. 토글=vote 생성 on/off만(family={}·랭킹/가중 무변경·원칙G). Codex 검증 specialist 경로 전건
+통과 (`5e1c162`·`d5159c6`). **사이클2=컵앤핸들(O'Neil) 신규 엔진**(대표님 명시 차트패턴): `specialists/
+cup_handle.py`(둥근 U자 컵+얕은 핸들+pivot 돌파·VCP 동형 look-ahead-safe·레지스트리 위 엔진 추가 시연)·
+Codex 2 MAJOR 수정(min_handle_bars 실적용·핸들깊이 pivot기준)+`/engines` 디스코드 커맨드(비전② 엔진 역할·
+on/off 가시화) (`f3acfdf`·`e01ff37`). **사이클3=LLM 배선+classifier config화**: OllamaAdvisor 모델 정정
+(llama3→llama3.1:8b 설치태그·항상 None이던 근본수정)+from_settings env+/brief OLLAMA_ENABLED 토글(기본
+off=동작불변·fail-soft·주문권0)·candidate_type 임계 7개 ClassifierParams+SCAN_CLASSIFY_* env(진입 게이트
+결정 매직넘버 config화·원칙G 동작불변) (`4bc4353`·`a921440`). **감사 잔여 미착수(다음)**: 장중 ORB 진입
+배선(orb_high producer·order-path attended)·포지션 관리 보완(time-stop·소형 TP1 구멍·order-path)·M1 thesis
+runner·cross-process rate 예산·regime soft-weight producer. ruff clean·각 커밋 명시 pathspec.
+
 이미 완료(이식):
 - **T1 측정 프리미티브**(common/quant cost_model·multiple_testing, net-of-cost·FDR) — 커밋 `0836733`.
 - **T2 aibrain control-plane**(engine v0.7.0 + V3 거버넌스 + 강제기 재배선 + seed backlog) — 커밋 `e0d83e9`.

@@ -23,8 +23,10 @@
 | v3_discord/scanner/data_quality_gate.py | STALE/CORRUPT 감지, DataQuality 반환 | 2026-05-29 |
 | v3_discord/scanner/cheap_scout_runner.py | RVOL+레벨근접도 경량 스캔 | 2026-05-29 |
 | v3_discord/scanner/candidate_type_classifier.py | INTRADAY/SWING/EVENT 분류 | 2026-05-29 |
-| v3_discord/scanner/engine_router.py | candidate_type → 전문 엔진 라우팅 | 2026-05-29 |
-| v3_discord/scanner/specialist_runner.py | 전문 엔진 실행기 (Phase 1: liquidity/regime 구현, 나머지 stub) | 2026-05-29 |
+| v3_discord/scanner/engine_router.py | candidate_type → 전문 엔진 라우팅. **(갱신 2026-06-13) registry 파생**: route(classified, toggle)가 engine_registry에서 ALWAYS+DAILY_STRUCTURE enabled 엔진 반환(_ALWAYS_RUN/_DAILY_STRUCTURE_ENGINES=backward-compat alias). toggle 미설정=byte-동작불변 | 2026-05-29 |
+| v3_discord/scanner/engine_registry.py | **엔진 통합 레지스트리 + on/off 토글 SSOT**(`5e1c162`·`d5159c6`, 대표님 비전①②). EngineSpec(name·category[ALWAYS/DAILY_STRUCTURE/ENRICH]·role[ENTRY_SETUP/CONTEXT/COHORT_AXIS/INFRA=언제 어떻게 참고]·pattern·emits_playbooks·default_enabled·measured) 32엔진 선언(specialist 20+enrich 12 ORB/VWAP 포함). EngineToggleConfig(env SCAN_DISABLED_ENGINES 콤마)·registry_engine_names·SPECIALIST_CATEGORIES(드리프트 가드는 specialist만=_ENGINES). 토글=vote 생성 on/off만(family_scores={}·랭킹/가중 무변경·원칙G). 23 테스트 | 2026-06-13 |
+| v3_discord/scanner/specialists/cup_handle.py | **컵앤핸들(O'Neil) detector**(`f3acfdf`, 대표님 명시 차트패턴). detect_cup_handle — 둥근 U자 컵+얕은 핸들+pivot 돌파. VCP 동형(look-ahead-safe 고정 base_window argmax/argmin·honest-None·params config). resistance=pivot·support=handle low. cup_handle_engine(adapters)=ENTRY_SETUP·SWING_BREAKOUT·family={}. Codex 2 MAJOR 수정(min_handle_bars 실적용·핸들깊이 pivot기준). 8 테스트 | 2026-06-13 |
+| v3_discord/scanner/specialist_runner.py | 전문 엔진 실행기 (Phase 1: liquidity/regime 구현, 나머지 stub). _ENGINES=함수 테이블(registry 이름과 드리프트 가드로 일치 강제) | 2026-05-29 |
 | v3_discord/scanner/family_score_aggregator.py | family별 max 점수 집계 (평균 금지), risk 역전 | 2026-05-29 |
 | v3_discord/scanner/candidate_ranker.py | context_score 가중합 계산 + 정렬 | 2026-05-29 |
 | v3_discord/scanner/candidate_writer.py | CandidateFile → shared/candidates/ atomic write. **+`scan_profile` 스탬프(SCAN-2 slice A, 2026-06-05)**: run_scan→write_candidate_file로 producing profile을 파일에 각인. **파일명은 무변경**(`{market}_{scan_mode}_{date}.json`) — profile-키 파일명은 NXT 활성(slice B)의 precondition으로 연기(충돌 휴면+직접조합 소비자 다수, 원칙 D) | 2026-05-29 |
