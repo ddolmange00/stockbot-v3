@@ -329,12 +329,12 @@
         <div class="body"><div id="ctPaired"></div></div>
       </section>
       <section>
-        <h2>₿ CRYPTO — 진입 엔진 인벤토리 <span class="hint muted" id="ctEngMeta"></span></h2>
-        <div class="body"><div id="ctEngines"></div></div>
-      </section>
-      <section>
         <h2>₿ CRYPTO — 현재 보유 포지션 <span class="hint muted" id="ctOpenMeta"></span></h2>
         <div class="body"><div id="ctOpenPos"></div></div>
+      </section>
+      <section>
+        <h2>🧠 CRYPTO — 진입 생각 과정 <span class="hint muted">A/B/C 시나리오 · EQS 자리품질 · BTC/알트 관찰 (observe 가시화)</span></h2>
+        <div class="body"><div class="crypto-banner">₿ CRYPTO</div><div id="ccObservePanel"></div></div>
       </section>
       <section>
         <h2>₿ CRYPTO — 최근 청산 내역</h2>
@@ -355,6 +355,10 @@
       <section>
         <h2>🧬 CRYPTO — 신규 차별화 엣지 관측 <span class="hint muted">동적 z baseline 누적 · 심볼별 구조편향</span></h2>
         <div class="body"><div id="ccEdgeObserve"></div></div>
+      </section>
+      <section>
+        <h2>₿ CRYPTO — 진입 엔진 인벤토리 <span class="hint muted" id="ctEngMeta"></span></h2>
+        <div class="body"><div id="ctEngines"></div></div>
       </section>
       <section>
         <h2>₿ CRYPTO — 진입 차단 요약 (게이트별)</h2>
@@ -498,6 +502,86 @@
         + `<div class="rq-hint muted" style="margin-bottom:6px">median = 그 심볼 리테일의 만성 쏠림(+과롱/−과숏). 동적 z는 이 분포 대비 ±2σ에서만 발화 → 고정임계 오신호 방지.</div>`
         + `<div class="subhead">positioning (군중↔스마트머니 LSR 괴리)</div>` + renderBaseline('positioning', eo.baselines.positioning)
         + `<div class="subhead" style="margin-top:8px">CVD (spot↔perp taker 흐름 괴리)</div>` + renderBaseline('cvd', eo.baselines.cvd);
+    }
+    // CRYPTO 진입 '생각 과정' 패널 (observe_panel) — A/B/C 시나리오 · EQS · BTC/알트 관찰. RENDER ONLY.
+    // 진입 '생각 과정' — 의사결정 순서(시장→시나리오→자리→액션→이유) 카드형. RENDER ONLY.
+    function observePanelCard(op) {
+      if (!op || !op.n) return '<div class="empty">진입 생각과정 데이터 없음 — 봇 가동 후 누적</div>';
+      const SC = { A_hold:{i:'🟢',n:'HOLD',c:'var(--green)'}, B_sweep:{i:'🟡',n:'SWEEP',c:'var(--gold)'},
+                   C_break:{i:'🔴',n:'BREAK',c:'var(--red)'}, neutral:{i:'⚪',n:'중립',c:'var(--muted)'} };
+      const bar = (pct,color) => `<div style="background:var(--line);border-radius:4px;height:7px;overflow:hidden">`
+        + `<div style="width:${Math.max(0,Math.min(100,pct||0))}%;height:100%;background:${color}"></div></div>`;
+      const eqsColor = e => e==null?'var(--muted)':(e>=80?'var(--green)':(e>=55?'var(--gold)':'var(--red)'));
+      const btcStr = bb => bb ? `${bb.dir==='bear'?'🐻':(bb.dir==='bull'?'🐂':'➖')} ${bb.dir==='bear'?'BEAR':(bb.dir==='bull'?'BULL':'—')} ${bb.pct}%` : '—';
+      // ── 시장 레벨 요약 ──
+      const sp = op.scenario_pct || {};
+      const mkt = ['A_hold','B_sweep','C_break','neutral'].filter(k=>sp[k]!=null)
+        .map(k=>`<b style="color:${SC[k].c}">${SC[k].i} ${SC[k].n} ${sp[k]}%</b>`).join('&nbsp;&nbsp;') || '—';
+      const mssRate = op.mss_aligned_rate!=null ? Math.round(op.mss_aligned_rate*100)+'%' : '—';
+      const summary = `<div style="display:flex;flex-wrap:wrap;gap:18px;padding:10px 12px;margin-bottom:12px;`
+        + `border:1px solid var(--line);border-radius:8px;background:var(--panel)">`
+        + `<div><div style="font-size:10px;color:var(--muted);margin-bottom:2px">시장 시나리오</div><div>${mkt}</div></div>`
+        + `<div><div style="font-size:10px;color:var(--muted);margin-bottom:2px">GOOD EQS</div><b>${op.eqs_good_count||0} / ${op.n}</b></div>`
+        + `<div><div style="font-size:10px;color:var(--muted);margin-bottom:2px">MSS ACTIVE</div><b>${mssRate}</b></div></div>`;
+      // ── 심볼별 Trade Thesis 카드 (Engine→Style→Current→Zone→Status→Scenario→SL/TP→Thesis→Action) ──
+      const pf = n => n==null ? '—' : String(+(+n).toPrecision(5));
+      const cards = (op.by_symbol||[]).map(s => {
+        const sc = SC[s.scenario_dominant] || SC.neutral;
+        const ph = s.scenario_p_hold!=null ? Math.round(s.scenario_p_hold*100) : null;
+        const pbk = s.scenario_p_break!=null ? Math.round(s.scenario_p_break*100) : null;
+        const eqs = s.eqs_score, zp = s.zone_progress;
+        const act = s.action || '—';
+        // ② action 색상: ENTER NOW/ENTER(zone)=green, AVOID=red, HOLD(보유중)=blue, ARM/WATCH/SWEEP=gold.
+        const actC = act.indexOf('ENTER')===0 ? 'var(--green)' : (act==='AVOID' ? 'var(--red)'
+          : (act.indexOf('HOLD')===0 ? 'var(--blue)' : 'var(--gold)'));
+        // ③ 보유 포지션 교차참조 뱃지(이미 보유=신규진입 중복가드 차단, 라이브 mark 표시).
+        const inPos = s.in_position === true;
+        const posSide = (s.pos_side||'').toUpperCase();
+        const posBadge = inPos
+          ? `<div style="font-size:10px;margin:-2px 0 7px;padding:3px 6px;border-radius:4px;background:rgba(96,165,250,.12);border:1px solid var(--blue)">`
+            + `<b style="color:var(--blue)">📌 보유중</b> `
+            + `<b style="color:${posSide==='LONG'?'var(--green)':(posSide==='SHORT'?'var(--red)':'var(--muted)')}">${esc(posSide||'—')}</b> `
+            + `${pf(s.pos_entry)}→${pf(s.pos_mark)} `
+            + (s.pos_roe_pct!=null ? `<span style="color:${s.pos_roe_pct>=0?'var(--green)':'var(--red)'}">${s.pos_roe_pct>=0?'+':''}${s.pos_roe_pct}%</span> ` : '')
+            + `<span style="color:var(--muted)">· ${esc(s.pos_engine||'')}</span></div>`
+          : '';
+        const side = (s.side||'').toUpperCase();
+        const sideC = side==='LONG'?'var(--green)':(side==='SHORT'?'var(--red)':'var(--muted)');
+        const status = s.status || '—';
+        const statusC = status==='IN ZONE'?'var(--green)':(status==='WAIT ENTRY'?'var(--gold)':'var(--muted)');
+        const mssBadge = s.mss_aligned===true ? '<span class="rq-badge ready" style="margin-left:4px">⚡MSS</span>' : '';
+        const scenLine = (ph!=null)
+          ? `<div style="font-size:11px;margin-bottom:3px"><b style="color:var(--green)">A ${esc(s.hold_label||'유지')} ${ph}%</b>`
+            + `&nbsp;<b style="color:var(--red)">C 붕괴${pbk!=null?' '+pbk+'%':''}</b>`
+            + (s.scenario_sweep ? '&nbsp;<span style="color:var(--gold)">B sweep</span>' : '') + `</div>` + bar(ph,'var(--green)')
+          : `<div style="font-size:11px;color:var(--muted);margin-bottom:3px">${sc.i} ${sc.n}${s.scenario_sweep?' · sweep 위험':''}</div>`;
+        const thesis = (s.thesis||[]).map(t=>`<div style="font-size:10px;color:var(--muted)">· ${esc(t)}</div>`).join('');
+        const row = (l,r,lc,rc) => `<div style="display:flex;justify-content:space-between;font-size:11px"><span style="color:${lc||'var(--muted)'}">${l}</span><b style="color:${rc||'var(--txt)'}">${r}</b></div>`;
+        return `<div style="border:1px solid var(--line);border-radius:8px;padding:11px;background:var(--panel)">`
+          + `<div style="display:flex;justify-content:space-between;align-items:baseline"><b style="font-size:14px">${esc(s.symbol)}</b>`
+            + `<span style="font-size:10px;color:var(--muted)">BTC ${btcStr(s.btc_bias)}</span></div>`
+          + `<div style="font-size:10px;margin-bottom:7px"><b style="color:${sideC}">${side||'—'}</b>`
+            + ` · <span style="color:var(--blue)">${esc((s.trade_style||'—').toUpperCase())}</span>`
+            + ` · <span style="color:var(--muted)">${esc(s.engine||'—')}</span>${mssBadge}</div>`
+          + posBadge
+          + row('평가가', pf(s.current))
+          + row('Entry', pf(s.enter1)+'~'+pf(s.enter2))
+          + (zp!=null ? `<div style="margin:2px 0">${bar(zp,'var(--blue)')}<span style="font-size:9px;color:var(--muted)">Zone ${zp}%</span></div>` : '')
+          + `<div style="font-size:11px;margin:3px 0"><span style="color:var(--muted)">상태</span> <b style="color:${statusC}">${esc(status)}</b></div>`
+          + `<div style="border-top:1px solid var(--line);margin:6px 0;padding-top:6px"></div>`
+          + scenLine
+          + `<div style="display:flex;justify-content:space-between;font-size:11px;margin-top:5px"><span style="color:var(--red)">SL ${pf(s.sl)}</span><span style="color:var(--green)">TP ${pf(s.tp1)}${s.tp2!=null?' / '+pf(s.tp2):''}</span></div>`
+          + `<div style="display:flex;justify-content:space-between;align-items:center;margin:6px 0 2px"><span style="font-size:10px;color:var(--muted)">EQS</span><b style="color:${eqsColor(eqs)};font-size:14px">${eqs!=null?eqs:'—'} <span style="font-size:9px;color:var(--muted)">${esc((s.eqs_grade||'').toUpperCase())}</span></b></div>`
+          + bar(eqs, eqsColor(eqs))
+          + (thesis ? `<div style="margin-top:7px;line-height:1.5">${thesis}</div>` : '')
+          + `<div style="margin-top:7px;padding-top:6px;border-top:1px solid var(--line)"><span style="font-size:10px;color:var(--muted)">ACTION</span> <b style="color:${actC};font-size:12px">${esc(act)}</b></div>`
+          + `</div>`;
+      }).join('');
+      const grid = cards
+        ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:11px">${cards}</div>`
+        : '<div class="empty">심볼별 관찰 대기</div>';
+      return `<div class="rq-hint muted" style="margin-bottom:8px">최근 ${op.n}건 · 의사결정 순서(시장→시나리오→자리→액션→이유) · ${esc(op.note||'')}</div>`
+        + summary + grid;
     }
     function bars(obj, opts = {}) {
       const entries = Object.entries(obj || {});
@@ -683,7 +767,7 @@
       renderGateAb(c);
       renderPaired(c);
       renderOpenPositions(st.open_positions || []);
-      renderEngines(st.entry_algorithms || [], st.entry_algorithm_meta || {});
+      $("ccObservePanel").innerHTML = observePanelCard(c.observe_panel);
       renderCryptoTrades(st.recent_trades || []);
     }
 
@@ -994,9 +1078,11 @@
     // ════════ CRYPTO · 핵심 진단 ════════
     function paintCryptoCore(c) {
       const d = c.diagnostics || {};
+      const st = c.status || {};
       $("ccAlerts").innerHTML = alertCards(c.alerts);
       $("ccReviewQueue").innerHTML = reviewQueueCards(c.review_queue);
       $("ccEdgeObserve").innerHTML = edgeObserveCard(c.edge_observe);
+      renderEngines(st.entry_algorithms || [], st.entry_algorithm_meta || {});
       $("ccBlocks").innerHTML = bars(d.block_counts, { danger: true });
       const hzNote = d.horizon_sample_n
         ? `🎯 충실측정(horizon ${fmt(d.horizon_sample_n)}건, geometry-무관): 평균 MFE ${pct(d.mean_mfe_pct)} / MAE ${pct(d.mean_mae_pct)} / 종료수익 ${pct(d.mean_horizon_return_pct)} — 신호 방향 edge`
