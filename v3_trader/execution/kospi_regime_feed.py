@@ -18,10 +18,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from common.utils.time_utils import market_trading_date, utc_now
-from v3_trader.activation.kospi_regime import KospiRegime, compute_kospi_regime
+from v3_trader.activation.kospi_regime import (
+    KospiRegime,
+    KospiRegimeStateParams,
+    classify_kospi_state,
+    compute_kospi_regime,
+)
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_index_records import parse_index_daily_bars
 
@@ -63,6 +69,7 @@ class KospiRegimeFeed:
         alert: Callable[[str], None] | None = None,
         calendar: object | None = None,  # KrTradingCalendar duck-type (B-1-6①); None = 11일 근사만
         max_missed_open_days: int = 1,
+        state_params: KospiRegimeStateParams | None = None,  # P5-1 3-state 라벨 파라미터
     ) -> None:
         self._client = client
         self._iscd = index_iscd
@@ -70,6 +77,11 @@ class KospiRegimeFeed:
         self._max_staleness = max_bar_staleness_days
         self._calendar = calendar
         self._max_missed_open = max_missed_open_days
+        # P5-1: the LABEL must use the SAME MA window as the regime NUMBERS (else BULL/BEAR could
+        # disagree with the price>ma20 numbers it refines — deep-review window-divergence). Force
+        # window=ma_window onto whatever state_params the caller gave (bull/bear/dwell stay theirs).
+        base_state = state_params or KospiRegimeStateParams()
+        self._state_params = replace(base_state, window=ma_window)
         self._retry_cooldown_s = retry_cooldown_s
         self._fail_alert_threshold = fail_alert_threshold
         self._now_fn = now_fn
@@ -140,9 +152,12 @@ class KospiRegimeFeed:
             return None
 
         bars = parse_index_daily_bars(payload)
-        # Exclude today's partial bar: on a trading day the latest row is intraday and must not
-        # enter the completed-bar regime window. On a holiday no today-row exists -> nothing dropped.
-        completed = [b for b in bars if b.date != td]
+        # Keep only COMPLETED bars = strictly BEFORE today (b.date < td, lexicographic on YYYYMMDD).
+        # This drops today's partial intraday bar AND any FUTURE-dated bar (clock skew / bad data)
+        # that ``!= td`` would have let through as the "latest" close — a look-ahead leak into both
+        # the regime numbers and the 3-state label (deep-review). On a holiday no today/future row
+        # exists -> nothing dropped.
+        completed = [b for b in bars if b.date < td]
         if len(completed) < self._window + 1:
             return None
 
@@ -153,7 +168,20 @@ class KospiRegimeFeed:
             return None
 
         closes = [b.close for b in completed]
-        return compute_kospi_regime(closes, window=self._window)
+        regime = compute_kospi_regime(closes, window=self._window)
+        if regime is None:
+            return None
+        # P5-1 (RG-M3): attach the 3-state hysteresis LABEL from the SAME close window (measure-first
+        # — observability/cohort axis, NOT a gate; kospi_trend_ok behaviour unchanged). state None
+        # (short warmup) is fine — the regime NUMBERS still feed the gate. Defensive try (deep-review):
+        # the label is a non-essential overlay — a classify exception must NEVER drop the whole regime
+        # (and with it the live gate), so degrade to state=None, never propagate.
+        try:
+            state = classify_kospi_state(closes, self._state_params)
+        except Exception:  # label is best-effort; must never crash the regime/gate path
+            logger.warning("kospi regime state classify failed — label omitted this tick")
+            state = None
+        return replace(regime, state=state)
 
     def _is_stale(self, last_completed_date: str, trading_date_yyyymmdd: str) -> bool:
         # B-1-6① 거래일-인지 stale 판정(우선): KR 거래일 캘린더(KIS CTCA0903R, prod quote 키)가

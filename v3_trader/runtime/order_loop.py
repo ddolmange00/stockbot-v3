@@ -855,6 +855,9 @@ class OrderTickReport:
     # B-1-6①: session_open=False가 "시간외/주말"이 아니라 "KIS 캘린더가 휴장 확정"으로 닫힌 것임을
     # 구분(운영자가 평일 장중인데 진입이 멈춘 이유를 재구성, Codex LOW 관측성 갭).
     holiday_closed: bool = False
+    # P5-1 (RG-M3): market-wide KOSPI 3-state regime label (bull/sideways/bear) this tick. None =
+    # regime unavailable/unclassified. Observability only (measure-first) — does NOT gate.
+    kospi_regime_state: str | None = None
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account already hashed in provenance)."""
@@ -863,6 +866,7 @@ class OrderTickReport:
             "auth_ok": self.auth_ok,
             "session_open": self.session_open,
             "holiday_closed": self.holiday_closed,
+            "kospi_regime_state": self.kospi_regime_state,
             "trading_disarmed": self.trading_disarmed,
             "kis_calls_in_window": self.kis_calls_in_window,
             "orders_submitted": self.orders_submitted,
@@ -2915,11 +2919,18 @@ def order_tick(
         # P2-6 quote-split: the process's true KIS load spans two app keys — sum for observation
         # (throttling stays per-key; only the counter is combined).
         kis_calls += rt.observe.quote_rate_limiter.calls_in_window()
+    # P5-1: market-wide KOSPI regime label for the tick (cache hit per trading date; read-only).
+    _tick_regime = rt.kospi_regime_feed.get_regime() if rt.kospi_regime_feed is not None else None
     report = OrderTickReport(
         run_id=runtime.run_id,
         auth_ok=True,
         session_open=session_open,
         holiday_closed=holiday_closed,  # B-1-6①: 캘린더-확정 휴장으로 닫힘(시간외/주말과 구분)
+        kospi_regime_state=(  # P5-1: market-wide regime label (cache hit; read-only, no gate)
+            _tick_regime.state.value
+            if (_tick_regime is not None and _tick_regime.state is not None)
+            else None
+        ),
         trading_disarmed=trading_disarmed,  # B-1-4: arm gate state (observability)
         kis_calls_in_window=kis_calls,
         holdings=holdings,

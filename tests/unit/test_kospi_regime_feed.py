@@ -256,3 +256,66 @@ def test_feed_calendar_unavailable_falls_back_to_11d():
     client = _FakeClient(_payload(_bars_ending("20260527")))
     feed = KospiRegimeFeed(client, now_fn=_now, calendar=_StubCalendar(None))
     assert feed.get_regime() is not None  # fallback: 7 ≤ 11 → fresh (기존 동작 보존)
+
+
+# --------------------------------------------------------------------------- #
+# P5-1 (RG-M3): get_regime() carries the 3-state label
+# --------------------------------------------------------------------------- #
+
+def _ascending(n: int):
+    """n ascending completed bars (newest-first) ending 20260602 (< td 20260603 → fresh). n >= 40
+    (window 20 + lookback 20) yields a confirmed state."""
+    from datetime import date, timedelta
+    end = date(2026, 6, 2)
+    # i=0 → latest date / highest close → newest-first, ascending in time.
+    return [((end - timedelta(days=i)).strftime("%Y%m%d"), 200.0 - i) for i in range(n)]
+
+
+def test_feed_attaches_bull_state():
+    # 45 ascending completed bars (>= window+lookback) → BULL every classifiable day → confirmed BULL.
+    from v3_trader.activation.kospi_regime import KospiRegimeState
+    feed = KospiRegimeFeed(_FakeClient(_payload(_ascending(45))), now_fn=_now)
+    reg = feed.get_regime()
+    assert reg is not None
+    assert reg.state is KospiRegimeState.BULL
+
+
+def test_feed_short_warmup_state_none_numbers_present():
+    # measurement-integrity (deep-review): a SHORT payload (25 bars < window+lookback 40)
+    # → honest-None state, but the regime NUMBERS (need only window+1) still come through so
+    # kospi_trend_ok keeps working. The label is absent, never seed-polluted.
+    feed = KospiRegimeFeed(_FakeClient(_payload(_completed_25())), now_fn=_now)
+    reg = feed.get_regime()
+    assert reg is not None       # numbers present (gate unaffected)
+    assert reg.state is None     # label honest-None below the warmup floor
+    assert reg.price == 124.0    # numbers intact
+
+
+def test_feed_today_partial_does_not_change_state():
+    # look-ahead at the feed boundary (Codex /codex-quant LOW): today's PARTIAL bar (20260603) is
+    # excluded from the state path just like the regime numbers — a wild intraday value must not
+    # alter the 3-state label. Same completed bars → same state.
+    completed = _ascending(45)  # enough warmup → a real BULL state to compare (not trivially None)
+    feed_clean = KospiRegimeFeed(_FakeClient(_payload(completed)), now_fn=_now)
+    feed_partial = KospiRegimeFeed(
+        _FakeClient(_payload([("20260603", 999999.0), *completed])), now_fn=_now
+    )
+    a = feed_clean.get_regime()
+    b = feed_partial.get_regime()
+    assert a is not None and b is not None
+    assert a.state is not None and a.state is b.state  # today's partial excluded from state too
+    assert b.price == a.price  # (and from the numbers)
+
+
+def test_feed_forces_state_window_to_ma_window():
+    # deep-review window-divergence: the LABEL must use the same MA window as the regime NUMBERS.
+    # A caller passing a divergent state_params.window is overridden to ma_window (bull/bear/dwell
+    # are kept), so BULL/BEAR can't disagree with the price>ma20 numbers they refine.
+    from v3_trader.activation.kospi_regime import KospiRegimeStateParams
+    feed = KospiRegimeFeed(
+        _FakeClient(_payload(_ascending(45))), now_fn=_now,
+        ma_window=20, state_params=KospiRegimeStateParams(window=5, dwell_days=3),
+    )
+    assert feed._state_params.window == 20      # forced to ma_window
+    assert feed._state_params.dwell_days == 3   # caller's other params preserved
+    assert feed.get_regime() is not None        # no crash

@@ -248,6 +248,9 @@ class ObserveReport:
     entry_evals: dict[str, EntryEvalRow]
     orders_submitted: int = 0  # structural: this module has no order client
     kis_calls_in_window: int = 0  # P2-7: THIS process's KIS calls in the last 60s (rate-limit obs.)
+    # P5-1 (RG-M3): market-wide KOSPI 3-state regime label (bull/sideways/bear) this pass. None =
+    # regime unavailable/unclassified. Observability only (measure-first) — NOT a gate.
+    kospi_regime_state: str | None = None
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account is already hashed in provenance)."""
@@ -256,6 +259,7 @@ class ObserveReport:
             "auth_ok": self.auth_ok,
             "orders_submitted": self.orders_submitted,
             "kis_calls_in_window": self.kis_calls_in_window,
+            "kospi_regime_state": self.kospi_regime_state,
             "holdings": [{"symbol": h.symbol, "qty": h.qty} for h in self.holdings],
             "ownership": self.ownership.to_dict(),
             "blocked_symbols": sorted(self.blocked_symbols),
@@ -585,6 +589,10 @@ def observe_once(
     kis_calls = runtime.rate_limiter.calls_in_window() if runtime.rate_limiter is not None else 0
     if obs.quote_rate_limiter is not None:
         kis_calls += obs.quote_rate_limiter.calls_in_window()
+    # P5-1: market-wide KOSPI regime state for the pass (cached per trading date in the feed, so this
+    # is a cache hit). None when the feed is absent/unavailable. read-only label, no gate effect.
+    _regime = obs.kospi_regime_feed.get_regime() if obs.kospi_regime_feed is not None else None
+    kospi_state = _regime.state.value if (_regime is not None and _regime.state is not None) else None
     report = ObserveReport(
         run_id=runtime.run_id,
         auth_ok=True,
@@ -596,6 +604,7 @@ def observe_once(
         gate_decisions=gate_decisions,
         entry_evals=entry_evals,
         kis_calls_in_window=kis_calls,
+        kospi_regime_state=kospi_state,
     )
     log.info("observe_pass", extra={"observe": report.redacted()})
     return report

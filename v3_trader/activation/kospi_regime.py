@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 
 # V2 market_regime.py requires len(close) >= 25 because it also derives p60/index_60d.
 # kospi_trend_ok needs only ma20 (20 bars) and p20 (the 21st-from-last bar), so the honest
@@ -32,13 +33,73 @@ from dataclasses import dataclass
 _DEFAULT_WINDOW = 20
 
 
+class KospiRegimeState(StrEnum):
+    """3-state market regime LABEL (P5-1 / RG-M3). measure-first(원칙 G): a cohort axis for
+    measuring forward edge by market state — NOT a gate. The binary ``kospi_trend_ok`` gate is
+    UNCHANGED; behaviour change (state-specific gating / exposure) is RG-G, gated on measurement.
+
+    BULL ≡ the existing kospi_trend_ok PASS basis (price>ma20 ∧ 20d return > bull threshold), so the
+    label refines current behaviour rather than contradicting it. BEAR is the symmetric opposite;
+    SIDEWAYS is the dead-zone between (mixed: above MA but weak return, or below MA but mild drop).
+    """
+
+    BULL = "bull"
+    SIDEWAYS = "sideways"
+    BEAR = "bear"
+
+
+@dataclass(frozen=True)
+class KospiRegimeStateParams:
+    """3-state classification + dwell-hysteresis params. Defaults: BULL threshold = the
+    ActivationParams kospi_trend_min default (1.0) so BULL aligns with kospi_trend_ok; BEAR
+    symmetric (-1.0); dwell 2 trading days (a 1-day boundary blip never flips the state)."""
+
+    window: int = _DEFAULT_WINDOW
+    bull_return_pct: float = 1.0    # BULL: price>ma20 ∧ 20d return > this
+    bear_return_pct: float = -1.0   # BEAR: price<ma20 ∧ 20d return < this (dead-zone = [bear, bull])
+    dwell_days: int = 2             # a state must hold this many CONSECUTIVE days to confirm
+    # FIXED lookback for the confirmed-state scan (≈ 1 MA window = 1 regime timescale). The label =
+    # the most recent dwell-run within EXACTLY these last N classifiable days, so the result is
+    # DETERMINISTIC regardless of how many bars KIS returns (no oldest-day seed dependence — Codex
+    # MAJOR). Must fit inside the feed's ~34 classifiable days (80 cal-day fetch); 20 is comfortable.
+    lookback_days: int = _DEFAULT_WINDOW
+
+    def __post_init__(self) -> None:
+        if self.window < 1:
+            raise ValueError(f"window must be >= 1, got {self.window}")
+        if self.dwell_days < 1:
+            raise ValueError(f"dwell_days must be >= 1, got {self.dwell_days}")
+        if self.lookback_days < self.dwell_days:
+            raise ValueError(
+                f"lookback_days ({self.lookback_days}) must be >= dwell_days ({self.dwell_days}) "
+                f"— else no dwell-run can ever fit in the lookback"
+            )
+        if not (math.isfinite(self.bull_return_pct) and math.isfinite(self.bear_return_pct)):
+            raise ValueError(
+                f"return thresholds must be finite, got bull={self.bull_return_pct} "
+                f"bear={self.bear_return_pct}"
+            )
+        if not (self.bear_return_pct < self.bull_return_pct):
+            raise ValueError(
+                f"bear_return_pct ({self.bear_return_pct}) must be < bull_return_pct "
+                f"({self.bull_return_pct}) — else the SIDEWAYS dead-zone is empty/inverted"
+            )
+
+
 @dataclass(frozen=True)
 class KospiRegime:
-    """Derived KOSPI regime numbers. All finite; the condition does the thresholding."""
+    """Derived KOSPI regime numbers. All finite; the condition does the thresholding.
+
+    ``state`` is the optional 3-state hysteresis label (P5-1). ``compute_kospi_regime`` leaves it
+    None (single-day numbers can't carry dwell history); :class:`KospiRegimeFeed` populates it from
+    ``classify_kospi_state`` over the close window. Optional → back-compat with callers/tests that
+    build a regime from numbers alone.
+    """
 
     price: float            # latest completed index close
     ma20: float             # mean of the last `window` closes (includes latest)
     return_20d_pct: float   # (price / close_`window`_ago - 1) * 100
+    state: KospiRegimeState | None = None  # P5-1 3-state label (dwell-hysteresis); None = unclassified
 
     @property
     def above_ma20(self) -> bool:
@@ -76,3 +137,76 @@ def compute_kospi_regime(
         return None
 
     return KospiRegime(price=price, ma20=ma, return_20d_pct=return_pct)
+
+
+def _raw_state(
+    closes_upto: Sequence[float], params: KospiRegimeStateParams
+) -> KospiRegimeState | None:
+    """One day's RAW (pre-hysteresis) 3-state, from closes ending that day (look-ahead-safe:
+    uses only closes_upto). None if the regime is uncomputable for that day."""
+    reg = compute_kospi_regime(closes_upto, window=params.window)
+    if reg is None:
+        return None
+    # Symmetric strict comparisons (price > ma20 for BULL, price < ma20 for BEAR), so price == ma20
+    # is the dead-zone (SIDEWAYS) on BOTH sides — never asymmetrically BEAR-eligible (Codex quant).
+    if reg.price > reg.ma20 and reg.return_20d_pct > params.bull_return_pct:
+        return KospiRegimeState.BULL
+    if reg.price < reg.ma20 and reg.return_20d_pct < params.bear_return_pct:
+        return KospiRegimeState.BEAR
+    return KospiRegimeState.SIDEWAYS
+
+
+def classify_kospi_state(
+    closes: Sequence[float], params: KospiRegimeStateParams | None = None
+) -> KospiRegimeState | None:
+    """Dwell-hysteresis 3-state regime from chronological (oldest-first) index closes.
+
+    The confirmed state is the MOST RECENT state that held ``dwell_days`` CONSECUTIVE trading days
+    within a FIXED ``lookback_days`` window — i.e. the last regime that "confirmed". A 1-day blip
+    never forms a run, so it's ignored; a state that holds dwell_days persists until a different
+    state confirms (standard dwell hysteresis), but bounded to the lookback so memory is finite.
+
+    Look-ahead-safe: each day's raw state uses only its own trailing closes (closes[:end], causal),
+    and the backward scan is over past days — today's label depends only on past closes.
+
+    DETERMINISTIC by construction (deep-review/Codex MAJOR — the earlier forward-fold seeded from the
+    OLDEST classifiable day, so when the raw sequence OSCILLATES with no run the seed persisted and
+    the result depended on HOW MANY bars KIS returned). Here the scan looks at EXACTLY the last
+    ``lookback_days`` classifiable days, so any payload with enough bars yields the SAME label
+    (the seed is gone). Short payloads (< window + lookback_days usable bars) → honest-None, never a
+    payload-dependent label; the regime NUMBERS (need only window+1) are unaffected and still feed
+    kospi_trend_ok. ``dwell_days == 1`` ⇒ no hysteresis: the confirmed state is simply today's raw.
+
+    None when bars are insufficient for a full lookback, OR no state held dwell_days within it (a
+    genuinely choppy/indeterminate market — honest "no confirmed regime", excluded from cohorts).
+    """
+    p = params or KospiRegimeStateParams()
+    n = len(closes)
+    if n < p.window + p.lookback_days:
+        return None  # not enough usable bars for a full, deterministic lookback
+
+    raw_seq: list[KospiRegimeState] = []
+    for end in range(n - p.lookback_days + 1, n + 1):  # EXACTLY the last lookback_days classifiable days
+        raw = _raw_state(closes[:end], p)
+        if raw is None:
+            return None  # a corrupt bar inside a window we already passed the count guard for
+        raw_seq.append(raw)
+    return _most_recent_dwell_run(raw_seq, p.dwell_days)
+
+
+def _most_recent_dwell_run(
+    raw_seq: Sequence[KospiRegimeState], dwell_days: int
+) -> KospiRegimeState | None:
+    """The state of the MOST RECENT run of ``dwell_days`` CONSECUTIVE identical raw states (scanning
+    backward from today). That run is the last regime to "confirm"; it equals the standard
+    dwell-debounced confirmed state, but read off a finite window so it never carries a stale seed.
+    None if no such run exists in ``raw_seq`` (oscillating/indeterminate) — honest no-confirmed-state.
+    ``dwell_days == 1`` ⇒ a 1-day "run" = today's raw (no hysteresis)."""
+    n = len(raw_seq)
+    if n < dwell_days:
+        return None
+    for i in range(n - 1, dwell_days - 2, -1):  # latest window [i-dwell+1 .. i] that is all-identical
+        first = raw_seq[i - dwell_days + 1]
+        if all(raw_seq[j] == first for j in range(i - dwell_days + 1, i + 1)):
+            return first
+    return None
