@@ -1,0 +1,340 @@
+"""라이브 provider 빌더 — settings → KIS/KRX authed provider 조립 (scan_runner에서 추출, 2026-06-14).
+
+scan_runner의 '라이브 wiring' 관심사(build_*_provider)를 '스캔 실행/CLI'에서 분리. 동작 불변
+(byte-identical 추출). 외부 소비처 0(scan_runner 실행코드만 호출) — scan_runner가 import-back.
+⚠️ 방화벽: v3_discord 스캐너 내부, v3_trader 미import.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+import httpx
+
+from common.kis.client import KisReadOnlyClient
+from common.kis.config import KisConfigError
+from common.utils.env_loader import Settings
+from common.utils.logging import get_logger
+from v3_discord.scanner.dart_client import DartDisclosureProvider
+from v3_discord.scanner.dart_disclosure import DisclosureAssessment
+from v3_discord.scanner.kis_broker_provider import KisBrokerFlowProvider
+from v3_discord.scanner.kis_credit_provider import KisCreditBalanceProvider
+from v3_discord.scanner.kis_fundamentals import KisFundamentalsProvider
+from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
+from v3_discord.scanner.kis_order_book_provider import KisOrderBookProvider
+from v3_discord.scanner.kis_quote_feed import build_quote_client
+from v3_discord.scanner.kis_stock_status_provider import KisStockStatusProvider
+from v3_discord.scanner.krx_bar_provider import KrxBarProvider
+from v3_discord.scanner.krx_breadth_provider import KrxMarketBreadthProvider
+from v3_discord.scanner.krx_factor_provider import KrxFactorMomentumProvider
+from v3_discord.scanner.krx_rs_provider import KrxRsRatingProvider
+from v3_discord.scanner.krx_sector import (
+    build_sector_members,
+    fetch_sector_classifications,
+)
+from v3_discord.scanner.krx_session import authenticate_krx
+from v3_discord.scanner.naver_news import NaverNewsProvider
+from v3_discord.scanner.scan_orchestrator import (
+    StockStatusProvider,
+)
+from v3_discord.scanner.sector_rs import SectorRsLookup
+from v3_discord.scanner.signal_enrichment import (
+    CreditBalanceProvider,
+    DisclosureProvider,
+    FundamentalsProvider,
+    RsRatingProvider,
+)
+
+log = get_logger(__name__)
+
+
+def build_live_provider(settings: Settings, market: str = "KR") -> KrxBarProvider:
+    """라이브 KRX 일봉 universe-bar + 일봉 history provider (A-1, KRX-first).
+
+    KRX authed 세션을 먼저 설치(KRX_ID/KRX_PW, env/discord.env)한 뒤 KrxBarProvider 반환.
+    이 provider는 BarProvider(get_universe_bars) + DailyHistoryProvider(get_daily_history)를
+    둘 다 구현 → premarket 일봉 스캔 + VCP/oversold/gapdown specialist 일봉 history 공급.
+
+    KIS 키 불요(env/discord.env엔 KRX creds만). intraday VWAP/분봉은 KIS common 승격(A-2-5).
+    """
+    authenticate_krx(settings)
+    return KrxBarProvider(market)
+
+
+def build_live_intraday_provider(
+    settings: Settings, market: str = "KR", *, http: httpx.Client | None = None
+) -> KisIntradayBarsProvider:
+    """라이브 KIS 분봉(UN 통합) provider (SCAN-6 슬라이스4, INTRADAY_HOT 전용).
+
+    discord.env의 읽기전용 KIS 앱키로 quote 클라이언트를 빌드(계좌 없음 — DiscordEnvGuard가
+    KIS_ACCOUNT_NO 차단 → 주문/잔고 구조적 불가). 자격증명 부재 시 build_quote_client가
+    KisConfigError로 fail-loud(원칙 D: half-built 금지 — INTRADAY_HOT은 KIS 분봉이 필수이므로
+    키 없으면 빈 스캔 대신 실패). scout 통과분에만 분봉 fetch(rate-limit).
+
+    **auth probe (정직성 게이트, probe_auth=True)**: INTRADAY_HOT의 정의 능력(minute_bars)은
+    KIS 토큰이 실제로 발급돼야 성립한다. 키는 있으나 토큰 발급이 전면 실패(만료/무효/KIS 인증
+    장애)하면 모든 종목 분봉 fetch가 per-symbol fail-soft로 None이 되어, 실제론 인증이 한 번도
+    안 됐는데 "intraday 스캔했으나 신호 없음"처럼 보이는 scan_profile=intraday_hot 파일이 쓰인다.
+    조립 시점에 토큰을 1회 강제 발급해 **전면 인증 실패는 파일 쓰기 전에 KisAuthError로 시끄럽게
+    실패**시킨다(ensure_runnable 능력 게이트와 동형: 능력이 실제로 없으면 빈/오인 스캔 날조 금지,
+    원칙 B/D). 발급된 토큰은 in-memory 캐시로 스캔이 재사용하므로 probe 성공 후의 일시적 실패는
+    여전히 per-symbol fail-soft로 흡수된다(slice4 불변식: 한 종목 transient가 스캔 전체를 안 죽임).
+    http=주입(결정론 테스트, MockTransport).
+    """
+    client = build_quote_client(settings, http=http, probe_auth=True)
+    return KisIntradayBarsProvider(client, market=market)
+
+
+def build_order_book_provider(
+    settings: Settings,
+    market: str = "KR",
+    *,
+    http: httpx.Client | None = None,
+    client: KisReadOnlyClient | None = None,
+) -> KisOrderBookProvider:
+    """라이브 KIS 호가(OBI 임밸런스) provider ("OFI" gate, T4/AB-0002, INTRADAY 전용).
+
+    호가 임밸런스는 intraday 미시구조 스냅샷이라 장전/장후엔 무의미 → INTRADAY_HOT에서만 조립
+    (build_live_intraday_provider와 동일 게이팅). 단일 스냅샷(분봉 페이지네이션 없음)이라 per-symbol
+    1콜로 가볍다.
+
+    ``client`` 주입 시 그 read-only 클라이언트를 재사용한다 — **이것이 INTRADAY_HOT의 정규
+    경로다**(execute_live_scan): 분봉 provider가 이미 auth-probed 클라이언트를 빌드하므로
+    (build_live_intraday_provider) 같은 토큰을 재사용해 ⑴2차 토큰 발급을 피하고 ⑵**2차 auth
+    probe 실패점을 제거**한다(OBI는 additive soft 신호라 자체 조립 실패가 분봉 스캔을 막으면 안
+    된다 — Codex MAJOR). 미주입(standalone) 시에만 build_quote_client로 자체 조립(자격증명
+    부재 → KisConfigError로 fail-loud, 원칙 D: half-built 금지). market 인자는 호출 일관성용
+    (KIS 호가는 'J' 고정, provider 내부 market_div). http=주입(결정론 테스트, MockTransport)."""
+    if client is None:
+        client = build_quote_client(settings, http=http, probe_auth=True)
+    return KisOrderBookProvider(client)
+
+
+def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
+    """NAVER 키가 있으면 라이브 NaverNewsProvider, 없으면 None(뉴스 태그 omit).
+
+    키 부재 = data-honest omit(스캔은 정상, 뉴스 soft 태그만 빠짐). 키 누출 위험 없음
+    (분석 키, KIS-scope 아님 — DiscordEnvGuard 허용). 미설정도 정상 운영(원칙 D: dangling
+    아님 — provider None이면 enrich_news 자체가 omit).
+    """
+    cid = settings.get("NAVER_CLIENT_ID", "")
+    sec = settings.get("NAVER_CLIENT_SECRET", "")
+    if not cid or not sec:
+        return None
+    return NaverNewsProvider(cid, sec)
+
+
+def build_sector_rs_provider(
+    ref_date_yyyymmdd: str, market: str = "KR"
+) -> SectorRsLookup | None:
+    """라이브 KRX 섹터 RS provider(1일 sector RS, SCAN-9). ref_date 세션의 업종 분류(등락률)로
+    cross-section RS 맵을 1회 구성 → 종목→자기섹터 RS 룩업. authed KRX 선행(build_live_provider).
+
+    KR=KOSPI+KOSDAQ 분류 머지. **전 market 성공 필수**(Codex MAJOR): 한쪽 fetch 실패 시 RS의
+    benchmark universe가 KR전체→KOSPI-only로 바뀌는데 SECTOR_LEADING/LAGGING 태그·Track2 cohort엔
+    그 차이가 안 남아 측정 데이터가 오염된다. partial 시 None→sector 태그 전체 omit(data-honest).
+    멤버 0(데이터 없음)도 None.
+    """
+    pykrx_markets = ["KOSPI", "KOSDAQ"] if market == "KR" else [market]
+    rows = {}
+    for mkt in pykrx_markets:
+        try:
+            rows.update(fetch_sector_classifications(ref_date_yyyymmdd, mkt))
+        except Exception as exc:
+            log.warning(
+                "sector_rs: classification fetch failed for %s@%s: %s — omitting all sector "
+                "tags (partial universe would contaminate the RS benchmark)",
+                mkt, ref_date_yyyymmdd, exc,
+            )
+            return None
+    members = build_sector_members(rows)
+    if not members:
+        log.warning("sector_rs: no members for %s — sector tags omitted", ref_date_yyyymmdd)
+        return None
+    return SectorRsLookup(members)
+
+
+def build_rs_rating_provider(
+    settings: Settings, *, latest_completed_date: str, market: str = "KR"
+) -> RsRatingProvider | None:
+    """라이브 KRX IBD RS Rating provider(T4/AB-0002, **PREMARKET_DAILY 전용**).
+
+    per-stock cross-sectional momentum(1-99). latest_completed_date(YYYYMMDD, 최신 완료 세션)를
+    anchor로 top-N 유동 종목의 **수정주가** 일봉(252+봉)을 lazy하게 1회 fetch → RS 맵 구성 →
+    종목→자기 RS 룩업. authed KRX 선행(build_live_provider). per-symbol fetch가 비싸므로(top_n개
+    by_date 호출) 08:30 premarket 배치에서만 게이트(CLOSE_REVIEW/INTRADAY 부적합).
+
+    top_n은 env(RS_RATING_TOP_N)로 튜닝 가능, 기본 500(유동성 상위만 = 스캐너가 실제 트레이드하는
+    cross-section). 데이터 부재/유니버스 fetch 실패는 provider 내부서 빈 맵(전 종목 None, honest)으로
+    흡수 → 항상 provider 반환(omit은 enrich_rs_rating이 None vote에서 처리). market="KR"=KOSPI+KOSDAQ.
+    """
+    top_n_raw = settings.get("RS_RATING_TOP_N", "") or ""
+    try:
+        top_n = int(top_n_raw) if top_n_raw else 500
+    except ValueError:
+        log.warning("rs_rating: RS_RATING_TOP_N=%r invalid — defaulting to 500", top_n_raw)
+        top_n = 500
+    return KrxRsRatingProvider(latest_completed_date, top_n=top_n, market=market)
+
+
+def build_factor_momentum_provider(
+    settings: Settings, *, latest_completed_date: str, market: str = "KR"
+) -> KrxFactorMomentumProvider:
+    """라이브 KRX residual/dynamic 모멘텀 provider(V2 factor port, **PREMARKET_DAILY 전용**).
+
+    잔차 모멘텀(Blitz-Huij-Martens, KOSPI beta hedge) + 변동성-스케일 모멘텀(Daniel-Moskowitz).
+    RS rating과 동형으로 top-N 유동 종목의 **수정주가** 일봉(252+봉)을 lazy하게 1회 fetch + KOSPI
+    지수 시계열(1001, beta hedge)을 1회 fetch → 두 cross-section 맵 구성. per-symbol fetch가
+    비싸므로(top_n개 by_date) 08:30 premarket 배치에서만 게이트(RS rating과 동일 cadence).
+
+    top_n은 RS_RATING_TOP_N env를 공유(같은 유동성 풀 = 같은 cross-section 벤치마크). authed KRX
+    선행(build_live_provider). 데이터/지수 fetch 실패는 provider 내부서 빈 맵(전 종목 None, honest)으로
+    흡수 → 항상 provider 반환(omit은 enrich가 None vote에서 처리). market="KR"=KOSPI+KOSDAQ.
+    """
+    top_n_raw = settings.get("RS_RATING_TOP_N", "") or ""
+    try:
+        top_n = int(top_n_raw) if top_n_raw else 500
+    except ValueError:
+        log.warning("factor_momentum: RS_RATING_TOP_N=%r invalid — defaulting to 500", top_n_raw)
+        top_n = 500
+    return KrxFactorMomentumProvider(latest_completed_date, top_n=top_n, market=market)
+
+
+def build_market_breadth_provider(
+    *, latest_completed_date: str, market: str = "KR"
+) -> KrxMarketBreadthProvider:
+    """라이브 KRX 시장 폭(breadth) provider(V2 breadth_engine port, daily profile).
+
+    최신 완료 세션의 전종목 스냅샷(open/close/시총)으로 advance/decline + top-N 시총 쏠림 →
+    1회 regime 산출. **scan-level CONTEXT로만 소비**(Codex MAJOR): scan_orchestrator가 스캔당 1회
+    get_market_breadth()로 읽어 snapshot.health를 로그로 남기고, 후보 engine_votes에는 절대 안 찍는다
+    (market-wide regime을 per-tag promotion이 stock-selection edge로 오승격하는 것 방지). per-symbol
+    fetch 없음(전종목 스냅샷 1회/서브마켓 = sector RS와 동형, rate-limit 가벼움) → daily profile에서
+    주입. 데이터 부재/소표본은 provider 내부서 None으로 흡수(orchestrator가 omit). authed KRX 선행."""
+    return KrxMarketBreadthProvider(latest_completed_date, market=market)
+
+
+def _shared_quote_client_or_none(settings: Settings) -> KisReadOnlyClient | None:
+    """P2-5: soft-신호 provider들이 공유할 단일 quote client (자격증명 부재 → None).
+
+    이전엔 fundamentals/credit/status 빌더가 **각자** build_quote_client를 호출해 client마다
+    별도 KisRateLimiter가 생겼다 — P2-4의 "프로세스당 하나의 스로틀" 의도가 스캐너 안에서
+    단편화(Codex /codex-review 적발). 호출부가 이걸 1회 만들어 주입하면 스캔 프로세스의 모든
+    soft-신호 KIS 콜이 한 limiter/토큰을 공유한다(토큰은 P2-3 디스크캐시로 이미 1발급).
+    """
+    try:
+        return build_quote_client(settings)
+    except KisConfigError:
+        return None
+
+
+def build_fundamentals_provider(
+    settings: Settings, *, client: KisReadOnlyClient | None = None
+) -> FundamentalsProvider | None:
+    """라이브 KIS 재무 provider(T6, **daily profile 전용** — 연간 cadence·5콜/종목이라 INTRADAY 부적합).
+
+    ``client`` 주입 시 그 read-only 클라이언트를 재사용한다(P2-5 limiter 공유 정규 경로).
+    미주입(standalone) 시 자체 조립 — 자격증명 부재 → None(omit, KisConfigError soft 처리:
+    펀더는 보조 신호라 스캔 중단 금지). probe로 5종 endpoint·필드 라이브 검증 완료."""
+    if client is None:
+        client = _shared_quote_client_or_none(settings)
+    if client is None:
+        log.warning("fundamentals: KIS quote 키 부재 — Piotroski/SUE 태그 omit")
+        return None
+    return KisFundamentalsProvider(client)
+
+
+def build_credit_provider(
+    settings: Settings, *, client: KisReadOnlyClient | None = None
+) -> CreditBalanceProvider | None:
+    """라이브 KIS 신용잔고 provider(**daily profile 전용** — 신용잔고는 daily cadence).
+
+    ``client`` 주입 시 재사용(P2-5 limiter 공유 정규 경로); 미주입 시 자체 조립.
+    자격증명 부재 → None(omit, soft: 신용잔고는 보조 신호라 스캔 중단 금지).
+    probe(daily-credit-balance FHPST04760000)로 응답 필드 라이브 검증 완료(원칙 A)."""
+    if client is None:
+        client = _shared_quote_client_or_none(settings)
+    if client is None:
+        log.warning("credit_balance: KIS quote 키 부재 — 신용잔고 급감 태그 omit")
+        return None
+    return KisCreditBalanceProvider(client)
+
+
+def build_status_provider(
+    settings: Settings, *, client: KisReadOnlyClient | None = None
+) -> StockStatusProvider | None:
+    """라이브 KIS 종목상태 HARD-filter provider(R1 — 全 라이브 profile, 거래정지/관리는 시점 무관 거래불가).
+
+    ``client`` 주입 시 재사용(P2-5 limiter 공유 정규 경로); 미주입 시 자체 조립. 자격증명 부재 →
+    None(omit, soft: 키 없으면 status 필터 미적용=레거시 동작이고 빈 스캔 만들지 않음).
+    probe(inquire-price FHKST01010100, 2026-06-01 paper)로 상태 필드 라이브 검증 완료(원칙 A).
+    ⚠️상태 캐시는 per-scan 인스턴스 유지(장중 거래정지 포착) — 종일 캐시는 안전상 금지(P2-5 기각)."""
+    if client is None:
+        client = _shared_quote_client_or_none(settings)
+    if client is None:
+        log.warning("stock_status: KIS quote 키 부재 — 거래정지/관리 hard 필터 omit")
+        return None
+    return KisStockStatusProvider(client)
+
+
+def build_broker_provider(
+    settings: Settings,
+    *,
+    client: KisReadOnlyClient | None = None,
+) -> KisBrokerFlowProvider:
+    """라이브 KIS 거래원(회원사) provider(**INTRADAY_HOT 전용** — 회원사 누적은 장중 갱신).
+
+    거래원 외국계 우위는 intraday-ish 스냅샷(회원사 누적 장중 갱신) → 분봉/OBI와 같은 INTRADAY_HOT
+    게이트에서만 조립(장전/장후 마감 스냅샷은 거래원 흐름 측정 의미 약함). 외국계 순매수는 보조 soft
+    신호(family 비움)라 required_capabilities에 추가하지 않는다 — additive enrichment.
+
+    ``client`` 주입 시 그 read-only 클라이언트를 재사용한다(INTRADAY_HOT 정규 경로): 분봉 provider가
+    이미 auth-probed 클라이언트를 빌드하므로 같은 토큰을 재사용해 2차 토큰 발급·2차 auth probe 실패점을
+    제거한다(OBI build_order_book_provider와 동형, Codex MAJOR). 미주입(standalone) 시에만
+    build_quote_client로 자체 조립(자격증명 부재 → KisConfigError로 fail-loud, 원칙 D).
+    probe(inquire-member FHKST01010600)로 glob_*/seln_mbcr_glob_yn 필드 라이브 검증 완료(원칙 A)."""
+    if client is None:
+        client = build_quote_client(settings, probe_auth=True)
+    return KisBrokerFlowProvider(client)
+
+
+@dataclass(frozen=True)
+class _WindowedDisclosure:
+    """DartDisclosureProvider를 (bgn,end) 윈도우 baked-in DisclosureProvider로 어댑트.
+
+    DisclosureProvider Protocol은 get_disclosure_risk(symbol)만 받으므로(uniform enrich seam),
+    공시검색 날짜윈도우는 스캔 as_of 기준으로 여기서 고정한다(per-symbol 1콜)."""
+
+    inner: DartDisclosureProvider
+    bgn_de: str
+    end_de: str
+
+    def get_disclosure_risk(self, symbol: str) -> DisclosureAssessment | None:
+        return self.inner.get_assessment(symbol, bgn_de=self.bgn_de, end_de=self.end_de)
+
+
+def build_disclosure_provider(
+    settings: Settings, *, as_of_yyyymmdd: str, lookback_days: int = 90
+) -> DisclosureProvider | None:
+    """라이브 DART 부정공시 provider(T6, **daily profile 전용** — 공시는 daily-cadence).
+
+    discord.env DART_API_KEY(분석키, KIS-scope 아님)로 corpCode 매핑 + list.json 공시검색을 바인딩.
+    키 부재 → None(omit, 부정공시는 보조 신호라 스캔 중단 금지). 공시검색 윈도우=[as_of-lookback, as_of]
+    (DartSeverityParams.max_age_days=90과 정렬). probe(scripts/probe_dart.py)로 응답 구조 라이브 검증 완료."""
+    key = settings.get("DART_API_KEY", "") or ""
+    if not key:
+        log.warning("disclosure: DART_API_KEY 부재 — 부정공시 태그 omit")
+        return None
+
+    def _get_bytes(url: str, params: dict[str, str]) -> bytes:
+        return httpx.get(url, params=params, timeout=30.0).content
+
+    def _get_json(url: str, params: dict[str, str]) -> dict:
+        return httpx.get(url, params=params, timeout=30.0).json()
+
+    inner = DartDisclosureProvider(key, get_bytes=_get_bytes, get_json=_get_json)
+    end_de = as_of_yyyymmdd
+    bgn_de = (
+        datetime.strptime(end_de, "%Y%m%d").date() - timedelta(days=lookback_days)
+    ).strftime("%Y%m%d")
+    return _WindowedDisclosure(inner, bgn_de, end_de)

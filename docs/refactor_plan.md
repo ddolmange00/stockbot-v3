@@ -33,8 +33,10 @@
 ## 슬라이스 시퀀스 (안전순 — 각 슬라이스 pytest 그린 + ruff + order-path는 Codex)
 1. ✅ **[완료]** `signal_enrichment.py` → `signal_enrichment/` 패키지(flow/momentum/intraday/fundamentals/
    news/breadth). 모듈→패키지(공개 API `__init__` 재노출=소비처 무변경). AST byte-identical 분할.
-2. 🔄 스캐너 god-file 분할: ✅`specialists/adapters`(936→cohort/chart_patterns/breakout_volume/
-   reversion/_helpers, slice 2) · ⬜`scan_orchestrator` · ⬜`scan_runner` (제자리 패키지화).
+2. ✅ 스캐너 god-file 분할: `specialists/adapters`(slice 2) · `scan_runner`(1254→983, provider builder
+   13종+_WindowedDisclosure → `scanner/live_providers.py` 338줄 추출, 외부 churn 0·import-back 14) ·
+   `scan_orchestrator`=**판단 skip**(핵심이 단일 거대함수 run_scan 370줄 = "여러 모듈 혼재" 아님,
+   억지 분할 금지). ⚠️AST 추출이 slice1 signal_enrichment·live_providers 데코레이터 드롭 → 복원(아래 교훈).
 3. ⬜ 측정 god-file 분할: backtest_overfitting_runner · improvement_loop (trade-inert).
 4. ⬜ env 정책 정리(#4): STALE_PROTECTION/OLLAMA 시스템토글 고정화 (order-path adjacent=Codex /codex-safety).
 5. ⬜ 스캐너 펀넬 폴더 재배치: gates/signals/context/scoring/pipeline/measurement (순수 이동+import).
@@ -64,6 +66,15 @@
 ## 원칙 (불변)
 - 분할은 **동작 보존**(byte-identical 바디). 측정-후-가중(원칙 G)·프로세스 방화벽·order-path 게이트 불변.
 - 잔재는 슬라이스마다 즉시 제거/백업(누적 금지). 신규 env-gated 시스템 생성 금지(기존 수정만).
+
+## AST 추출 교훈 (scan_runner 분할 디버그 — slice1 잠복버그 적발)
+- **`ast.get_source_segment(text, node)`는 데코레이터를 제외**한다(node.lineno=def/class 라인, 데코레이터는
+  그 위). → 데코레이터 있는 def/class를 이 방식으로 추출하면 `@dataclass`·`@runtime_checkable` 등이 **silent
+  드롭**. signal_enrichment(slice1)의 Provider Protocol 15종 `@runtime_checkable`가 전부 누락됐었음(isinstance
+  미사용이라 테스트 미적발=잠복). live_providers `_WindowedDisclosure` `@dataclass`도 드롭(이건 즉시 TypeError).
+- **수정/예방**: AST 추출 시 데코레이터 포함하려면 `lines[start-1:end]` 슬라이스(start=decorator_list[0].lineno).
+  추출 후 **데코레이터 수 검증**(원본 `@` 카운트 == 결과 카운트) 필수. 회귀 가드=Protocol runtime_checkable
+  isinstance 테스트 추가(test_signal_enrichment). ruff가 미사용 import(runtime_checkable)까지 프루닝해 이중 누락.
 
 ## 폴더 이동(git mv) 교훈 (N1-b 디버그)
 - **BSD(macOS) sed는 `\b` 미지원** → import 치환은 `sed`(특히 word-boundary) 대신 **Python str.replace**로.
