@@ -189,7 +189,7 @@
 - [ ] **P8-3 인버스 ETF(RG-X1)** — KODEX 인버스 등 long 매수로 하락장 노출. ⚠️ daily-reset·콘탱고·괴리·비용 = **별도 ETF universe+측정 트랙**(candidate_schema 토큰 미등재). +EV 실증 전 진입 금지.
 - [ ] **P8-4 Discord 운영 커맨드(A-4)** — A-4-1 `/journal`·`/watchlist`(thesis read-only) [MED] · A-4-2 `/perf`·`/pnl`·`/health` [MED] · A-4-3 `/chart` PNG [MED] · A-4-4 `/news`·`/disclosure` [LOW] · A-4-5 예약 브리핑(P8-1 선행) · A-4-6 `/mtf`·`/compare` 대기. trade-control 커맨드는 프로세스 경계상 제외.
 - [ ] **P8-5 스캔 잔여** — SCAN-2 NXT slice B(ⓐafter-hours 신호 ⓑ파일명 profile-키 ⓒNXT_AFTER runnable ⓓNXT_PRE probe ⓔ/scan 라우팅) · DART 펀더멘털 어댑터(from-scratch) · BOK 매크로(post-shakeout) · VKOSPI 소스(4소스 전멸=확보 후, PANIC state 전제) · A-2-5 ORB/VWAP specialist(분봉) · A-2-6 confluence meta.
-- [ ] **P8-6 DASH-3** 예상 손절/익절 dry-run(sl/tp1/rr) — ATR 사이징 선행(observe에 KisIndicatorFeed+dry-run sizer). 1·2·3차 라인은 P6 후.
+- [~] **P8-6 DASH-3 백엔드 ✅ 완료(`c2d2069`)** 예상 손절/익절/R:R — **ATR 사이징 대신 스캐너 레벨 기준 채택**(라이브 ATR fetch 0=KIS rate-limit 무부담, 우려했던 매 패스 비용 회피·'있는것만 표시' 정합). `_setup_risk_reward`(순수): entry=목표진입가·sl=지지 하단(zone_lo 우선)·tp1=범위 상단(resistance)·rr=셋업 risk:reward, 레벨 부재/무의미는 honest blank. 봇 trailing 청산이라 '구조 기준' 참조(고정 TP 아님). WatchlistView.sl/tp1/rr populate → `/api/watchlist` JSON에 흐름. +4 테스트. **잔여(trivial, 미착수)**: stWatch 표에 SL/TP/RR 컬럼 3줄(`dashboard/templates/index.html`) — **동시 세션이 index.html 편집 중이라 무접촉**(파일 free 시 추가). 1·2·3차 라인은 P6 후.
 
 ### P9 — 실계좌 연결 조회 only (구 Phase 6, = STAGE 3) [게이트: P4 + 2주 안정]
 
