@@ -130,6 +130,13 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     zone = confl.nearest_support_zone
     if zone is not None and zone.count >= 2:
         votes.append(f"LEVEL_CONFLUENCE_{zone.count}")
+        # 지지 confluence zone(lo/hi/count)을 flat key_levels에 stamp — watcher(L1)가 진입 기하
+        # (target=zone_hi·stop floor=zone_lo)로, sizer(L2)가 stop 깊이로 소비할 candidate-level
+        # 좌표. zone은 여러 thesis의 support 좌표 집계라 per-playbook 아닌 flat에만 둔다. count는
+        # 측정축(LEVEL_CONFLUENCE_n과 동일 값). 이 슬라이스(W)선 trade-inert(소비자 없음·진입 무영향).
+        key_levels["support_zone_lo"] = zone.lo
+        key_levels["support_zone_hi"] = zone.hi
+        key_levels["support_zone_count"] = zone.count
 
     # S7a: VALUE_PULLBACK 3층 측정 cohort 태그(measure-first·trade-inert, family 무접촉). 우량
     # (FUND_QUALITY_STRONG∧¬DISCLOSURE_BLOCK_RISK)x반전(S4 REVERSAL_CANDLE_CONFIRMED) 조합으로

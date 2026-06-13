@@ -159,6 +159,10 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
         vwap=ranked.key_levels.get("vwap") or bar.vwap,
         orb_high=ranked.key_levels.get("orb_high"),
         orb_low=ranked.key_levels.get("orb_low"),
+        # S3 지지 confluence zone(ranker stamp, bar 백필 없음 — 계산값이지 bar 필드 아님).
+        support_zone_lo=ranked.key_levels.get("support_zone_lo"),
+        support_zone_hi=ranked.key_levels.get("support_zone_hi"),
+        support_zone_count=ranked.key_levels.get("support_zone_count"),
     )
 
     # Playbook-짝 레벨(M1): 엔진 thesis 그대로 — bar 백필 없음(백필은 flat 합성 필드의 편의일 뿐,

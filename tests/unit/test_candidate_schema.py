@@ -72,6 +72,81 @@ def _sample() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# S3 지지 confluence ZONE (support_zone_lo/hi/count) — additive·back-compat·self-DoS 회귀
+# ---------------------------------------------------------------------------
+
+class TestSupportZone:
+    """지지선 '구간' 필드: additive-optional·zone-부재 byte-동일·_opt_zone 검증·self-DoS 핀."""
+
+    def _with_zone(self, lo, hi, count) -> dict:
+        raw = _sample()
+        kl = raw["candidates"][0]["key_levels"]
+        kl["support_zone_lo"] = lo
+        kl["support_zone_hi"] = hi
+        kl["support_zone_count"] = count
+        return raw
+
+    def test_zone_absent_is_none_and_byte_identical(self):
+        # 구파일(zone 키 없음) → 3 필드 None·to_dict에 zone 키 미출현(byte-동일).
+        cf = parse_candidate_file(_sample())
+        kl = cf.candidates[0].key_levels
+        assert kl.support_zone_lo is None
+        assert kl.support_zone_hi is None
+        assert kl.support_zone_count is None
+        out = cf.to_dict()["candidates"][0]["key_levels"]
+        assert "support_zone_lo" not in out
+        assert "support_zone_hi" not in out
+        assert "support_zone_count" not in out
+
+    def test_zone_roundtrip(self):
+        cf = parse_candidate_file(self._with_zone(118.0, 121.5, 3))
+        kl = cf.candidates[0].key_levels
+        assert (kl.support_zone_lo, kl.support_zone_hi, kl.support_zone_count) == (118.0, 121.5, 3)
+        kl2 = parse_candidate_file(cf.to_dict()).candidates[0].key_levels
+        assert (kl2.support_zone_lo, kl2.support_zone_hi, kl2.support_zone_count) == (118.0, 121.5, 3)
+
+    def test_degenerate_lo_equals_hi_is_legal(self):
+        # 단일 지지선 = lo==hi인 degenerate zone(합법 — '선'은 폭 0 zone).
+        cf = parse_candidate_file(self._with_zone(120.0, 120.0, 2))
+        kl = cf.candidates[0].key_levels
+        assert kl.support_zone_lo == 120.0 and kl.support_zone_hi == 120.0
+
+    def test_zone_outside_scalar_support_parses_no_self_dos(self):
+        # CRITICAL 회귀 핀: zone이 scalar .support 밖이어도 PARSE 성공. zone은 .support(min-merge)
+        # 보다 넓은 좌표 집합을 클러스터링하므로 .support(121)가 nearest zone(150~151) 밖인 건 정상.
+        # 드롭된 lo<=support<=hi 가드(또는 ±30% 가드)가 되살아나면 이 테스트가 실패=자가-DoS 재발 차단.
+        cf = parse_candidate_file(self._with_zone(150.0, 151.0, 2))  # .support=121 (샘플), 격차 >20%
+        kl = cf.candidates[0].key_levels
+        assert kl.support == 121.0 and kl.support_zone_lo == 150.0  # 둘 다 보존·reject 안 함
+
+    def test_lo_greater_than_hi_rejected(self):
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_zone(122.0, 120.0, 2))
+
+    def test_half_zone_rejected(self):
+        # all-or-nothing: lo만 있고 hi/count 없음 → 손상 raise.
+        raw = _sample()
+        raw["candidates"][0]["key_levels"]["support_zone_lo"] = 120.0
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(raw)
+
+    def test_count_below_two_rejected(self):
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_zone(118.0, 121.0, 1))
+
+    def test_count_non_int_rejected(self):
+        # count는 int>=2 — float 2.0·bool 거부(confluence 카운트는 정수).
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_zone(118.0, 121.0, 2.0))
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_zone(118.0, 121.0, True))
+
+    def test_zone_lo_non_positive_rejected(self):
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_zone(0.0, 121.0, 2))
+
+
+# ---------------------------------------------------------------------------
 # Happy path
 # ---------------------------------------------------------------------------
 

@@ -344,3 +344,31 @@ def test_no_cohort_when_disclosure_unwired():
     [r] = rank([_scored("X", 70.0, [v])])
     assert not any(t in r.engine_votes for t in
                    ("VALUE_PULLBACK_COHORT", "QUALITY_DIP_ONLY", "REVERSAL_ONLY"))
+
+
+# --------------------------------------------------------------------------- #
+# S3 지지 confluence ZONE — ranker가 key_levels에 stamp (trade-inert·진입 기하 소비축)
+# --------------------------------------------------------------------------- #
+
+def _support_vote(val: float) -> SpecialistVote:
+    return SpecialistVote(engine_name="s", family_scores={}, votes=[],
+                          key_levels={"support": val}, activation_conditions=[],
+                          risk_flags=[], allowed_playbooks=[])
+
+
+def test_confluence_zone_stamped_into_key_levels():
+    # 두 지지 좌표(95.0·95.5, tol=atr_14*0.5=1.0 이내·price=100 이하) → confluence zone(count2)
+    # → ranker가 key_levels에 support_zone_lo/hi/count stamp(watcher/sizer 진입 기하 소비축).
+    [r] = rank([_scored("Z", 70.0, [_support_vote(95.0), _support_vote(95.5)])])
+    assert r.key_levels["support_zone_lo"] == 95.0
+    assert r.key_levels["support_zone_hi"] == 95.5
+    assert r.key_levels["support_zone_count"] == 2
+    assert "LEVEL_CONFLUENCE_2" in r.engine_votes
+
+
+def test_single_support_no_zone_stamp():
+    # 단일 지지(count<2) → zone 미stamp(degenerate 단일선은 zone 부재로 둠·byte-동일).
+    [r] = rank([_scored("Z", 70.0, [_support_vote(95.0)])])
+    assert "support_zone_lo" not in r.key_levels
+    assert "support_zone_hi" not in r.key_levels
+    assert "support_zone_count" not in r.key_levels

@@ -95,6 +95,15 @@ class KeyLevels:
     vwap: float | None = None
     orb_high: float | None = None
     orb_low: float | None = None
+    # S3 지지 confluence ZONE (지지선 '선'이 아니라 '구간'): [lo, hi] 범위 + 한 가격대에 겹친 독립
+    # 지지 수(count). 단일 지지선 = lo==hi인 degenerate zone(level_confluence가 이미 lo==hi 허용)이라
+    # zone은 '선'의 일반화다. additive-optional: 셋 다 None = zone 부재(구파일·비-confluence 후보
+    # byte-동일). scalar .support는 미변경(독립 계산 — zone은 더 넓은 좌표 집합 클러스터). count는
+    # confluence 강도 측정축(LEVEL_CONFLUENCE_n과 동일). scanner-side·trade-inert(진입 소비는
+    # watcher/sizer 별도 슬라이스)·measure-first(원칙 G). 2026-06-13 대표님 지시.
+    support_zone_lo: float | None = None
+    support_zone_hi: float | None = None
+    support_zone_count: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -556,6 +565,50 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
             )
         return float(v)
 
+    def _opt_zone() -> tuple[float | None, float | None, int | None]:
+        """지지 confluence zone (lo, hi, count) — all-or-nothing 트리플 검증.
+
+        규칙: ①셋 다 present 또는 셋 다 absent(부분 = 손상 → raise) ②lo/hi finite>0 ③lo<=hi
+        (lo==hi 합법 = degenerate 단일선 zone) ④count int>=2(confluence). **의도적으로 빠진 규칙**:
+        scalar .support 와의 교차검증(lo<=support<=hi) 안 함 — zone은 .support(min-merge)보다 넓은
+        좌표 집합을 클러스터링하므로 .support가 nearest zone 밖에 있는 건 정상이고, 그런 가드는 합법
+        후보 파일을 통째로 reject하는 자가-DoS다(실측 재현). KR ±30% 일일제한도 안 씀 — 그건 전일종가
+        대비 가격제한이지 한 후보 내 두 정적 지지 간 간격 제한이 아니다(category error)."""
+        lo_raw = raw.get("support_zone_lo")
+        hi_raw = raw.get("support_zone_hi")
+        cnt_raw = raw.get("support_zone_count")
+        present = [x is not None for x in (lo_raw, hi_raw, cnt_raw)]
+        if not any(present):
+            return None, None, None
+        if not all(present):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.support_zone_* must be all present or all absent "
+                f"(lo={lo_raw}, hi={hi_raw}, count={cnt_raw})"
+            )
+        for nm, v in (("support_zone_lo", lo_raw), ("support_zone_hi", hi_raw)):
+            if (
+                not isinstance(v, (int, float))
+                or isinstance(v, bool)
+                or not math.isfinite(v)
+                or v <= 0
+            ):
+                raise CandidateSchemaError(
+                    f"candidates[{idx}].key_levels.{nm} must be finite positive number"
+                )
+        lo, hi = float(lo_raw), float(hi_raw)
+        if lo > hi:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.support_zone_lo ({lo}) must be <= "
+                f"support_zone_hi ({hi})"
+            )
+        if isinstance(cnt_raw, bool) or not isinstance(cnt_raw, int) or cnt_raw < 2:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.support_zone_count must be an int >= 2 "
+                f"(got {cnt_raw!r})"
+            )
+        return lo, hi, int(cnt_raw)
+
+    zone_lo, zone_hi, zone_count = _opt_zone()
     return KeyLevels(
         prior_high=_opt_price("prior_high"),
         prior_low=_opt_price("prior_low"),
@@ -566,6 +619,9 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         vwap=_opt_price("vwap"),
         orb_high=_opt_price("orb_high"),
         orb_low=_opt_price("orb_low"),
+        support_zone_lo=zone_lo,
+        support_zone_hi=zone_hi,
+        support_zone_count=zone_count,
     )
 
 
