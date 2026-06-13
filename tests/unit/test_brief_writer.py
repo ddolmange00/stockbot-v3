@@ -169,6 +169,37 @@ def test_advisor_params_validation() -> None:
         OllamaAdvisorParams(max_tokens=0)
 
 
+def test_advisor_params_default_model_installed_tag() -> None:
+    # default must be an installed tag (not bare "llama3" which resolves to the un-pulled latest)
+    assert OllamaAdvisorParams().model == "llama3.1:8b"
+
+
+def test_advisor_params_from_settings() -> None:
+    from common.utils.env_loader import Settings
+    s = Settings(
+        {"OLLAMA_MODEL": "qwen2.5:7b", "OLLAMA_BASE_URL": "http://h:1", "OLLAMA_TIMEOUT_SEC": "5"},
+        "test",
+    )
+    p = OllamaAdvisorParams.from_settings(s)
+    assert p.model == "qwen2.5:7b"
+    assert p.host == "http://h:1"
+    assert p.timeout_sec == 5.0
+
+
+def test_advisor_params_from_settings_defaults() -> None:
+    from common.utils.env_loader import Settings
+    p = OllamaAdvisorParams.from_settings(Settings({}, "test"))
+    assert p.model == "llama3.1:8b"
+    assert p.host is None
+    assert p.timeout_sec == 20.0
+
+
+def test_advisor_params_from_settings_bad_timeout() -> None:
+    from common.utils.env_loader import Settings
+    p = OllamaAdvisorParams.from_settings(Settings({"OLLAMA_TIMEOUT_SEC": "abc"}, "test"))
+    assert p.timeout_sec == 20.0  # fall back, no crash
+
+
 def test_advisor_empty_facts_returns_none() -> None:
     assert OllamaAdvisor().summarize("   ") is None
 

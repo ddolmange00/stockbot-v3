@@ -226,3 +226,19 @@ def test_load_engines_via_cog(tmp_path: Path) -> None:
     emb = _cog(tmp_path)._load_engines()  # no settings => all enabled
     assert emb["title"].startswith("🔧")
     assert emb["fields"]
+
+
+def test_brief_advisor_off_by_default(tmp_path: Path) -> None:
+    # no settings => advisor None (deterministic brief, no LLM call)
+    assert _cog(tmp_path)._build_advisor() is None
+
+
+def test_brief_advisor_on_when_enabled(tmp_path: Path) -> None:
+    from common.utils.env_loader import Settings
+    from v3_discord.llm.ollama_advisor import OllamaAdvisor
+    cog = OpsCommands(
+        None,  # type: ignore[arg-type]
+        candidates_dir=tmp_path, state_dir=tmp_path, log_dir=tmp_path, thesis_dir=tmp_path,
+        settings=Settings({"OLLAMA_ENABLED": "true", "OLLAMA_MODEL": "llama3.1:8b"}, "test"),
+    )
+    assert isinstance(cog._build_advisor(), OllamaAdvisor)

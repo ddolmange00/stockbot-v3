@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 import ollama
 
+from common.utils.env_loader import Settings
 from common.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -42,12 +43,17 @@ _DEFAULT_MAX_TOKENS = 220
 _DEFAULT_CHARS_CAP = 600
 
 
+_DEFAULT_MODEL = "llama3.1:8b"  # an ACTUALLY-installed tag (ollama list). Bare "llama3" resolves to
+#                                "llama3:latest" which is NOT pulled → every call would fail-soft to
+#                                None (PHASES D-4 정정: model 기본을 설치 태그로). Override via env.
+
+
 @dataclass(frozen=True)
 class OllamaAdvisorParams:
-    """Config. model default = llama3 (PHASES D-4). host None = ollama's default (localhost:11434).
-    timeout keeps a slow/hung daemon from stalling the scan."""
+    """Config. model default = an installed tag. host None = ollama's default (localhost:11434).
+    timeout keeps a slow/hung daemon from stalling the scan. Built from env via from_settings."""
 
-    model: str = "llama3"
+    model: str = _DEFAULT_MODEL
     host: str | None = None
     timeout_sec: float = 20.0
     max_tokens: int = _DEFAULT_MAX_TOKENS
@@ -62,6 +68,24 @@ class OllamaAdvisorParams:
             raise ValueError(f"max_tokens must be int >= 1, got {self.max_tokens!r}")
         if not (isinstance(self.chars_cap, int) and self.chars_cap >= 1):
             raise ValueError(f"chars_cap must be int >= 1, got {self.chars_cap!r}")
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> OllamaAdvisorParams:
+        """Build from env (OLLAMA_MODEL / OLLAMA_BASE_URL / OLLAMA_TIMEOUT_SEC — the keys already in
+        discord.env.example). Unset → defaults. A non-numeric timeout falls back to the default
+        rather than crashing the (best-effort) advisor."""
+        model = settings.get("OLLAMA_MODEL") or _DEFAULT_MODEL
+        host = settings.get("OLLAMA_BASE_URL") or None
+        timeout = 20.0
+        raw_timeout = settings.get("OLLAMA_TIMEOUT_SEC")
+        if raw_timeout:
+            try:
+                parsed = float(raw_timeout)
+                if parsed > 0:
+                    timeout = parsed
+            except ValueError:
+                timeout = 20.0
+        return cls(model=model, host=host, timeout_sec=timeout)
 
 
 class OllamaAdvisor:

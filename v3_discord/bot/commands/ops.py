@@ -31,6 +31,7 @@ from v3_discord.formatters.ops_formatter import (
     format_pnl_embed,
     format_watchlist_embed,
 )
+from v3_discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 from v3_discord.scanner.brief_writer import build_candidate_brief
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.thesis_store import ThesisStoreError, WatchlistStore
@@ -213,6 +214,7 @@ class OpsCommands(commands.Cog):
             await interaction.followup.send(f"❌ 실패: {exc}", ephemeral=True)
 
     def _load_brief(self, symbol: str, market: str) -> dict | None:
+        advisor = self._build_advisor()
         date = market_trading_date(market)
         for mode in _MODE_FALLBACK_ORDER:
             raw = read_json_or_none(self._candidates_dir / f"{market}_{mode}_{date}.json")
@@ -225,9 +227,19 @@ class OpsCommands(commands.Cog):
                         item,
                         generated_at_utc=utc_now_iso(),
                         data_quality=cf.data_quality,
+                        advisor=advisor,
                     )
                     return format_brief_embed(brief)
         return None
+
+    def _build_advisor(self) -> OllamaAdvisor | None:
+        """Construct the LLM advisor ONLY when explicitly enabled (OLLAMA_ENABLED=true, the key in
+        discord.env.example). Default off → deterministic 7-section brief, no LLM call (current
+        behavior). Even when on, the advisor is fail-soft (offline/timeout/missing-model →
+        llm_summary None), and the LLM has no order权."""
+        if self._settings is None or not self._settings.get_bool("OLLAMA_ENABLED", False):
+            return None
+        return OllamaAdvisor(OllamaAdvisorParams.from_settings(self._settings))
 
 
 async def setup(
