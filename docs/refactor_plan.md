@@ -1,0 +1,45 @@
+# V3 아키텍처 리팩토링 로드맵 (2026-06-14 착수, /loop)
+
+> 대표님 지시: 업그레이드 시 신규 env-gated 시스템을 만들지 말고 **기존 알고리즘을 수정**.
+> god-file을 함수화·분리하고, 잔재는 삭제/외부백업해 **항시 최신만** 남긴다. 폴더는 프로세스 내
+> 단계별로 정리. 토글은 게이트/진입엔진에만. **본 문서 = 실행 로드맵(슬라이스 체크리스트)**.
+
+## 확정 결정 (대표님 승인 2026-06-14)
+- **폴더 타깃 = 프로세스 내 단계폴더 (D안)**: 방화벽(v3_discord↔v3_trader) 유지 + trader=진입전/중/후
+  (preentry/inentry/postentry), scanner=펀넬(gates/signals/context/scoring/pipeline/measurement).
+- **백업 = repo 밖 외부 폴더** `/Users/ljm/STOCKBOT_V3_archive/` (삭제/잔재 이동처).
+
+## 정찰 핵심 사실 (원칙 A, 실측)
+- **per-engine 토글(#3)은 이미 완성**: `engine_registry.py`가 48엔진을 `SCAN_DISABLED_ENGINES`로 개별
+  on/off(off=vote/playbook 미생성=매매 불참). 차트패턴 엔진들도 이미 개별 파일(specialists/).
+- **dead 파일 0개**: 모든 모듈이 참조됨(import 그래프 검증). "잔재"=고아파일이 아니라 **god-file 내부
+  혼재 + 파일 내 dead/중복 코드**(분할 과정에서 제거).
+- **env 중앙화**: scattered getenv 거의 없음(config dataclass `from_settings`). 대부분 합법(고정수치·키·
+  엔진토글). **위반 후보 = `STALE_PROTECTION_ENABLED`·`OLLAMA_ENABLED`**(시스템 통째 on/off → #4 위반).
+- **진짜 남은 일 = god-file 분할(#2) + 폴더 재배치(#2) + env 시스템토글 2개 제거(#4)**.
+
+## God-file 목록 (라인수·위험도)
+| 파일 | 줄 | 위험 | 비고 |
+|---|---|---|---|
+| `v3_trader/runtime/order_loop.py` | 3805 | 🔴 최고 | 라이브 주문경로 — **맨 마지막·attended+Codex** |
+| `v3_trader/runtime/observe_loop.py` | 1374 | 🟡 | trader runtime |
+| `scanner/reject_tracker/backtest_overfitting_runner.py` | 1357 | 🟢 | 측정(trade-inert) |
+| `v3_discord/scan_runner.py` | 1254 | 🟢 | 스캐너 오케스트레이션 |
+| `scanner/reject_tracker/improvement_loop.py` | 1001 | 🟢 | 측정 |
+| `scanner/specialists/adapters.py` | 936 | 🟢 | specialist 어댑터 |
+| ~~`scanner/signal_enrichment.py`~~ | ~~934~~ | ✅ | **분할 완료(slice 1)** → 패키지 |
+| `scanner/scan_orchestrator.py` | 708 | 🟢 | 스캐너 오케스트레이션 |
+
+## 슬라이스 시퀀스 (안전순 — 각 슬라이스 pytest 그린 + ruff + order-path는 Codex)
+1. ✅ **[완료]** `signal_enrichment.py` → `signal_enrichment/` 패키지(flow/momentum/intraday/fundamentals/
+   news/breadth). 모듈→패키지(공개 API `__init__` 재노출=소비처 무변경). AST byte-identical 분할.
+2. ⬜ 스캐너 god-file 분할: scan_runner · scan_orchestrator · specialists/adapters (제자리 패키지화).
+3. ⬜ 측정 god-file 분할: backtest_overfitting_runner · improvement_loop (trade-inert).
+4. ⬜ env 정책 정리(#4): STALE_PROTECTION/OLLAMA 시스템토글 고정화 (order-path adjacent=Codex /codex-safety).
+5. ⬜ 스캐너 펀넬 폴더 재배치: gates/signals/context/scoring/pipeline/measurement (순수 이동+import).
+6. ⬜ 트레이더 진입전/중/후 폴더 재배치: preentry/inentry/postentry (순수 이동+import).
+7. ⬜ 🔴 `order_loop.py` 분할(entry-submit/exit-manage/fills-reconcile/tick) — **attended + Codex /codex-safety**.
+
+## 원칙 (불변)
+- 분할은 **동작 보존**(byte-identical 바디). 측정-후-가중(원칙 G)·프로세스 방화벽·order-path 게이트 불변.
+- 잔재는 슬라이스마다 즉시 제거/백업(누적 금지). 신규 env-gated 시스템 생성 금지(기존 수정만).
