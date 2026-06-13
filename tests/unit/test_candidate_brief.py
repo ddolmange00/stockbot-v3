@@ -9,7 +9,7 @@ from common.contracts.candidate_brief import (
     CandidateBrief,
     CandidateBriefError,
 )
-from v3_discord.formatters.brief_formatter import format_brief_embed, format_brief_text
+from v3_discord.interface.formatters.brief_formatter import format_brief_embed, format_brief_text
 
 
 def _brief(**kw) -> CandidateBrief:

@@ -10,7 +10,7 @@ from common.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from v3_discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
+from v3_discord.interface.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 from v3_discord.scanner.brief_writer import (
     build_brief_file,
     build_candidate_brief,

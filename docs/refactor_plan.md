@@ -44,9 +44,12 @@
 ## 신규 워크스트림 (2026-06-14 대표님 추가 — 설계 workflow 진행 중)
 대표님 추가 지시 3건. `reorg-design` Workflow(understand→design→review 9에이전트)로 exhaustive 설계 중,
 완료 시 아래를 구체 슬라이스로 확정·집행.
-- **N1. 외부시스템 관리 폴더**: 대시보드(top-level `dashboard/` 이미 분리)·텔레그램(`v3_trader/telegram`)·
-  디스코드봇(`v3_discord/{bot,formatters,llm}`)을 각 프로세스 내 `interface/`로 정리. ⚠️방화벽상 디스코드+텔레그램
-  한 폴더 불가 → 프로세스별 분리 유지.
+- **N1. 외부시스템 관리 폴더** (방화벽상 프로세스별 분리·no-shim 전 importer 갱신):
+  - ✅ **N1-b 완료(2026-06-14)**: `v3_discord/{bot,formatters,llm}` → `v3_discord/interface/{bot,formatters,llm}`
+    (atomic git mv·rename 추적·9 importer 치환[외부+내부 self-import+llm __init__]·monkeypatch seam 무손상=
+    경로이동이라 alias 유지). 방화벽 가드(test_process_boundary) 통과·3804 passed.
+  - ⬜ **N1-a**: `v3_trader/telegram` → `v3_trader/interface/telegram` (order_loop.py:172 import+3285 docstring
+    터치 → /codex-safety 1회). ⬜ N1-c(대시보드 reader 그룹화)=드롭(과설계).
 - **N2. aibrain 인테이크/분류 시스템 ✅완료(2026-06-14)**: `aibrain/intake/`(IN-*.md frontmatter[필수 5종]·
   자동 `INDEX.md`·`_schema.md` SSOT+vocab·`README.md` 승격규칙) + `scripts/aibrain/intake_index.py`
   (--generate/--check, frontmatter 파서 **독립복제**[validate_state 미import]·INDEX 그룹핑 임계 10·terminal

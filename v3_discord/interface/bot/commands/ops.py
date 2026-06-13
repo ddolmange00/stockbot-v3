@@ -22,8 +22,8 @@ from common.utils.atomic_json import read_json_or_none
 from common.utils.env_loader import Settings
 from common.utils.logging import get_logger
 from common.utils.time_utils import market_trading_date, utc_now_iso
-from v3_discord.formatters.brief_formatter import format_brief_embed
-from v3_discord.formatters.ops_formatter import (
+from v3_discord.interface.formatters.brief_formatter import format_brief_embed
+from v3_discord.interface.formatters.ops_formatter import (
     format_engines_embed,
     format_health_embed,
     format_health_offline,
@@ -31,7 +31,7 @@ from v3_discord.formatters.ops_formatter import (
     format_pnl_embed,
     format_watchlist_embed,
 )
-from v3_discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
+from v3_discord.interface.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 from v3_discord.scanner.brief_writer import build_candidate_brief
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.thesis_store import ThesisStoreError, WatchlistStore

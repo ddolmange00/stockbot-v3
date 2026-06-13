@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-import v3_discord.bot.commands.scan as scan_mod
-from v3_discord.bot.commands.scan import ScanCommands
+import v3_discord.interface.bot.commands.scan as scan_mod
+from v3_discord.interface.bot.commands.scan import ScanCommands
 
 
 def _cog(tmp_path: Path, settings=None) -> ScanCommands:
