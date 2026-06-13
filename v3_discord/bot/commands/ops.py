@@ -24,6 +24,7 @@ from common.utils.logging import get_logger
 from common.utils.time_utils import market_trading_date, utc_now_iso
 from v3_discord.formatters.brief_formatter import format_brief_embed
 from v3_discord.formatters.ops_formatter import (
+    format_engines_embed,
     format_health_embed,
     format_health_offline,
     format_journal_embed,
@@ -31,6 +32,7 @@ from v3_discord.formatters.ops_formatter import (
     format_watchlist_embed,
 )
 from v3_discord.scanner.brief_writer import build_candidate_brief
+from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.thesis_store import ThesisStoreError, WatchlistStore
 
 log = get_logger(__name__)
@@ -167,6 +169,27 @@ class OpsCommands(commands.Cog):
                 if isinstance(row, dict):
                     out.append(row)
         return out
+
+    # ------------------------------------------------------------------- /engines
+    @app_commands.command(
+        name="engines", description="스캐너 진입 시그널 엔진 목록·역할·on/off 상태"
+    )
+    async def engines(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(thinking=True)
+        try:
+            embed_data = await asyncio.to_thread(self._load_engines)
+            await interaction.followup.send(embed=discord.Embed.from_dict(embed_data))
+        except Exception as exc:
+            log.exception("engines command failed: %s", exc)
+            await interaction.followup.send(f"❌ 실패: {exc}", ephemeral=True)
+
+    def _load_engines(self) -> dict:
+        toggle = (
+            EngineToggleConfig.from_settings(self._settings)
+            if self._settings is not None
+            else EngineToggleConfig()
+        )
+        return format_engines_embed(toggle)
 
     # --------------------------------------------------------------------- /brief
     @app_commands.command(

@@ -11,15 +11,29 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from common.contracts.dashboard_state import SystemStatus
+from v3_discord.scanner.engine_registry import (
+    ENGINE_REGISTRY,
+    EngineRole,
+    EngineToggleConfig,
+)
 from v3_discord.scanner.thesis_store import ThesisRecord, ThesisState
 
 __all__ = [
+    "format_engines_embed",
     "format_health_embed",
     "format_health_offline",
     "format_journal_embed",
     "format_pnl_embed",
     "format_watchlist_embed",
 ]
+
+# How each engine role feeds trading — the answer to 대표님 비전 ② "언제 어떻게 참고".
+_ROLE_LABEL = {
+    EngineRole.ENTRY_SETUP: "진입셋업(playbook+레벨)",
+    EngineRole.CONTEXT: "측정 컨텍스트(태그)",
+    EngineRole.COHORT_AXIS: "측정 분류축",
+    EngineRole.INFRA: "펀넬 인프라",
+}
 
 _FIELD_VALUE_MAX = 1024
 _FIELD_NAME_MAX = 256
@@ -109,6 +123,42 @@ def format_health_offline() -> dict:
         "description": "⚪ 루프 상태 파일 없음 (트레이더 미가동 또는 dashboard.json 부재)",
         "color": 0x9E9E9E,
         "fields": [],
+    }
+
+
+def format_engines_embed(toggle: EngineToggleConfig) -> dict:
+    """List all scanner engines grouped by role, with on/off state. 대표님 비전 ②: 각 엔진이 무슨
+    패턴을 검출하고(pattern) 어떻게 참고되는지(role) + 켜짐/꺼짐(toggle)을 한눈에. display-only.
+
+    ⚠️ 모든 엔진은 측정-전 가중 0(family_scores={}) — '켜짐'은 vote/태그/레벨 생성을 뜻하지 랭킹/진입
+    가중이 붙는다는 뜻이 아니다(원칙 G). 진입 셋업(ENTRY_SETUP)만 playbook/레벨을 watcher에 제공한다.
+    """
+    # group by role in a stable order
+    order = [EngineRole.ENTRY_SETUP, EngineRole.CONTEXT, EngineRole.COHORT_AXIS, EngineRole.INFRA]
+    fields = []
+    enabled_n = sum(1 for s in ENGINE_REGISTRY if toggle.is_enabled(s.name))
+    for role in order:
+        specs = [s for s in ENGINE_REGISTRY if s.role is role]
+        if not specs:
+            continue
+        lines = []
+        for s in specs:
+            mark = "✅" if toggle.is_enabled(s.name) else "⛔"
+            lines.append(f"{mark} `{s.name}` — {s.pattern}")
+        value = "\n".join(lines)
+        fields.append({
+            "name": _ROLE_LABEL.get(role, role.value)[:_FIELD_NAME_MAX],
+            "value": value[:_FIELD_VALUE_MAX],
+        })
+    disabled_n = len(ENGINE_REGISTRY) - enabled_n
+    return {
+        "title": "🔧 스캐너 엔진 (on/off·역할·패턴)",
+        "description": (
+            f"총 {len(ENGINE_REGISTRY)} · 켜짐 {enabled_n} · 꺼짐 {disabled_n}. "
+            "✅=태그 생성·⛔=꺼짐. 모두 측정-전 가중 0(원칙 G)."
+        ),
+        "color": 0x7E57C2,
+        "fields": fields[:_MAX_FIELDS],
     }
 
 

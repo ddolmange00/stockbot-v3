@@ -13,12 +13,14 @@ from common.contracts.dashboard_state import (
 from common.utils.atomic_json import write_json
 from v3_discord.bot.commands.ops import OpsCommands
 from v3_discord.formatters.ops_formatter import (
+    format_engines_embed,
     format_health_embed,
     format_health_offline,
     format_journal_embed,
     format_pnl_embed,
     format_watchlist_embed,
 )
+from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.thesis_store import (
     ThesisRecord,
     ThesisState,
@@ -195,3 +197,32 @@ def test_load_health_corrupt_raises(tmp_path: Path) -> None:
 def test_load_brief_not_in_scan(tmp_path: Path) -> None:
     # no candidate files => brief returns None (honest "not in scan")
     assert _cog(tmp_path)._load_brief("005930", "KR") is None
+
+
+# --------------------------------------------------------------------------- #
+# /engines (대표님 비전 ②: 엔진 역할·on/off 가시화)
+# --------------------------------------------------------------------------- #
+def test_engines_embed_lists_all() -> None:
+    emb = format_engines_embed(EngineToggleConfig())
+    # all engines enabled by default
+    assert "켜짐" in emb["description"]
+    # ENTRY_SETUP engines (vcp/cup_handle) appear with a pattern
+    text = " ".join(f["value"] for f in emb["fields"])
+    assert "vcp_engine" in text
+    assert "cup_handle_engine" in text
+    assert "원칙 G" in emb["description"]
+
+
+def test_engines_embed_shows_disabled() -> None:
+    cfg = EngineToggleConfig(disabled=frozenset({"vcp_engine"}))
+    emb = format_engines_embed(cfg)
+    text = " ".join(f["value"] for f in emb["fields"])
+    # vcp shown with the disabled mark
+    assert "⛔ `vcp_engine`" in text
+    assert "✅ `cup_handle_engine`" in text
+
+
+def test_load_engines_via_cog(tmp_path: Path) -> None:
+    emb = _cog(tmp_path)._load_engines()  # no settings => all enabled
+    assert emb["title"].startswith("🔧")
+    assert emb["fields"]
