@@ -140,10 +140,12 @@
 
 - [x] **W ✅ 완료(`a167cbf`, 스캐너·trade-inert)** `KeyLevels +support_zone_lo/hi/count`(additive·zone부재 byte-동일·_opt_zone)
   + `candidate_ranker` nearest_support_zone stamp(flat) + writer 매핑. +12 테스트(self-DoS 회귀 핀 포함). 3293 passed.
-- [ ] **L1 (order-path·/codex-safety)** `WatchResult +support_floor` · `watcher._pullback` zone-aware(target=zone_hi·
-  support_floor=zone_lo·zone 부재 단일선 폴백·**band 메커니즘 미변경**=proximity lockstep 유지) · `order_loop` support_floor 스레딩.
-- [ ] **L2 (order-path·/codex-safety, THE critical)** `risk_sizer +support_floor` · stop=min(atr_stop, zone_lo−atr*0.5) lowering-only ·
-  **per_share_risk=entry−stop 재계산**(현 risk_sizer.py:198 stop_distance만=실버그·zone 깊은 stop이 qty 미축소→예산초과) · post-min 가드.
+- [x] **L1 ✅ 완료(`03194b1`, order-path)** `WatchResult +support_floor` · `watcher._support_zone_override`(ref_source=='support'
+  ∧ zone_lo<=trigger<=zone_hi=thesis-safe 게이트) · `_pullback` zone-aware(anchor=zone_hi·support_floor=zone_lo·단일선 폴백·band
+  메커니즘 불변=proximity lockstep) · `order_loop` support_floor 스레딩. Codex /codex-safety CRITICAL/MAJOR 0.
+- [x] **L2 ✅ 완료(`03194b1`, order-path, THE critical)** `risk_sizer +support_floor` · stop=min(atr_stop, zone_lo−zone_stop_buffer_atr*atr)
+  lowering-only · **per_share_risk=entry−stop 재계산**(이전 stop_distance 고정=zone 깊은 stop이 qty 미축소→예산초과 실버그 수정) ·
+  post-min 가드 · `zone_stop_buffer_atr=0.5`(env). support_floor=None=byte-동일. Codex /codex-safety GO. +9 테스트·3302 passed.
 - [ ] **L3 (DEFER)** `LevelRespect` zone band(conditions + signals_assembler) — L1/L2 검증 후.
 - [ ] **Slice-0 (BLOCKED)** KR 호가단위 round-to-tick + ±30% clamp를 `kis_order_client` 단일 송신점에. **권위 호가단위 1차출처
   확보 전 구현 금지**(원칙 A)·owner+probe. zone 독립(단일선 limit도 현 int() 절삭).
