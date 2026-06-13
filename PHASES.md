@@ -67,7 +67,7 @@
 > 근거: 2026-06-12 감사 — CRITICAL(kill-switch·daily-loss·naked·equity-stale)이 **대시보드에만** 표시되고 텔레그램 발화는 `notify_load_report` 1곳뿐(`v3_trader/telegram/alerts.py:117`). 화면을 안 보면 사고를 모른다. order_loop이 이미 매일 자동 가동되므로 **점화 전 필수에서 "지금 필수"로 격상**.
 
 - [x] **P1-1 ✅ `7ef91da`** `make_alert_sink` — CRITICAL(kill-switch·daily-loss/drawdown·naked·equity-stale·submit 실패·HALT) → durable alerts.jsonl + **BackgroundNotifier 비차단 텔레그램 fan-out**(데몬 스레드, 보호 SELL 지연 금지=Codex CRITICAL 반영·flush 종료예산·토큰 비로깅). observe/order 양쪽 main 배선. (구 B-2-2/B-2-3 흡수)
-- [x] **P1-2 ✅ `7ef91da`** heartbeat — `heartbeat.py`(매 틱 `heartbeat_<loop>.json` atomic, 정상 종료만 stopped=crash는 stale로 경보) + `heartbeat_check.py`(외부 체커, running인데 >180s stale→텔레그램 1회/에피소드). 체커 plist **owner 설치·kickstart 완료**(STATUS 2026-06-12). ⚠️**잔여=텔레그램 자격**: env의 TELEGRAM_BOT_TOKEN/CHAT_ID가 placeholder→DISABLED 적발 — 실값 정정 후 실발화 확인.
+- [x] **P1-2 ✅ `7ef91da`** heartbeat — `heartbeat.py`(매 틱 `heartbeat_<loop>.json` atomic, 정상 종료만 stopped=crash는 stale로 경보) + `heartbeat_check.py`(외부 체커, running인데 >180s stale→텔레그램 1회/에피소드). 체커 plist **owner 설치·kickstart 완료**(STATUS 2026-06-12). **텔레그램 자격 ✅ 실값 주입 확인(2026-06-13)**: `trader.paper.env`의 TELEGRAM_BOT_TOKEN/CHAT_ID 둘 다 non-placeholder → `notifier.enabled=True`(앱 `_is_placeholder` 로직으로 값 미노출 확인, 구 6/12 "DISABLED" 로그는 stale). 잔여=실발화 1회 end-to-end 확인(토큰이 Telegram서 실제 유효·chat 도달 여부는 실제 발송으로만 최종 확정).
 - [x] **P1-3 ✅ `7ef91da`** 전이 푸시 — managed-set/상태 변화시만 notify_transition(calm=조용). 발화 정책 기본=(a)전이; digest/ARMED-임박은 대표님 추후 조정 가능.
 - [x] **P1-4 ✅ `5b5f14f`** 대시보드 — ⓐ페이퍼 누적 PnL 곡선(shadow_reader 페어링 시계열 렌더) ⓑ봇 발전 패널(`improvement_reader.py`: promotion 기록=DSR/PBO 통과 증거 표시).
 - [x] **P1-5 ✅ `7ef91da`** AC-7 — reloader `load_failed` 플래그 → `_empty_watchlist_note` "고장 의심" 분기 + alert 라우팅(빈-스캔 vs reload-결함 구분).
@@ -103,7 +103,7 @@
 ### P4 — 라이브 점화 + 주문 회수 L3 (= STAGE 1, 구 §게이트 0) [게이트: attended + 장중 probe (하락장 무관)]
 
 > ⚠️ **"상승장" 게이트 오류 정정(2026-06-12)**: paper 점화는 **상승장을 요구하지 않는다**. `REGIME_SOFT_PAPER=true`(paper 전용, plist env에 이미 설정)가 하락장에서 `kospi_trend_ok`를 non-blocking으로 만들어 진입이 발화되고 `soft_unmet`에 "하락장 미충족"으로만 기록된다(observe_loop.py:369·791, order_loop도 적용). 이게 P5 "하락장=기회"의 작동 메커니즘. 따라서 점화 게이트 = **장중(라이브 시세) + attended + kill-switch + 점화 preflight 완료**뿐 — regime은 무관.
-> 선행 권고 충족(2026-06-12): P1(CRITICAL 푸시·heartbeat)·P2(폴 예산+quote-split) 완료 — 점화 전 잔여 owner 액션 = 텔레그램 자격 실값 정정(현재 placeholder=DISABLED)·KIS_QUOTE_* 키 주입(선택).
+> 선행 권고 충족(2026-06-12): P1(CRITICAL 푸시·heartbeat)·P2(폴 예산+quote-split) 완료 — 점화 전 잔여 owner 액션 = 텔레그램 실발화 1회 확인(자격 실값 주입은 ✅ 2026-06-13 확인·enabled=True)·KIS_QUOTE_* 키 주입(선택).
 
 > **잔여 = 월요일(6/15) 통합 attended 세션 1개로 수렴(2026-06-13)**: B-1-3 양성경로 + L3 probe 2종 + B-1-1 + B-3-2를 한 세션에 — 플랜/절차 = `docs/shakeout_runbook.md` §월요일 통합 세션. 비-게이트 항목(preflight ⓐⓑⓒ·B-1-4·B-1-6①②·B-3-3·boot-storm auth)은 전부 완료.
 
