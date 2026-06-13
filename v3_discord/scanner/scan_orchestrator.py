@@ -33,7 +33,7 @@ from common.utils.atomic_json import read_json_or_none
 from common.utils.logging import get_logger
 from common.utils.provenance import current_git_sha, new_run_id
 from v3_discord.scanner.candidate_ranker import SELECTION_POLICY, rank
-from v3_discord.scanner.candidate_type_classifier import classify
+from v3_discord.scanner.candidate_type_classifier import ClassifierParams, classify
 from v3_discord.scanner.candidate_writer import write_candidate_file
 from v3_discord.scanner.cheap_scout_runner import run_scout
 from v3_discord.scanner.close_strength import compute_close_strength
@@ -204,6 +204,7 @@ def run_scan(
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
     engine_toggle: EngineToggleConfig | None = None,
+    classifier_params: ClassifierParams | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -318,7 +319,7 @@ def run_scan(
 
     scored: list[ScoredCandidate] = []
     for sc in scouts:
-        classified = classify(sc)
+        classified = classify(sc, classifier_params)
         # 완료 일봉 history 부착(scout 통과분만 = rate-limit 보호). 공급자 미주입 →
         # attempted=False → daily-structure 엔진 routed 안 됨(behavior 불변). 공급자 주입 시
         # attempted=True를 각인 → history가 None이어도 엔진이 NO_DAILY_HISTORY로 정직 기록

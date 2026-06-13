@@ -1,7 +1,45 @@
 """Tests for v3_discord/scanner/candidate_type_classifier.py."""
 
-from v3_discord.scanner.candidate_type_classifier import classify
+import pytest
+
+from common.utils.env_loader import Settings
+from v3_discord.scanner.candidate_type_classifier import ClassifierParams, classify
 from v3_discord.scanner.models import BarData, ScoutResult
+
+
+def test_classifier_params_defaults_preserve_behavior() -> None:
+    # default params == legacy hardcoded values (behavior invariance)
+    p = ClassifierParams()
+    assert p.rvol_momentum_min == 2.0
+    assert p.rvol_orb_min == 1.5
+    assert p.rvol_event_min == 5.0
+    assert p.gap_pct_threshold == 0.01
+
+
+def test_classifier_params_from_settings() -> None:
+    s = Settings({"SCAN_CLASSIFY_RVOL_EVENT_MIN": "8.0", "SCAN_CLASSIFY_RVOL_ORB_MIN": "1.2"}, "test")
+    p = ClassifierParams.from_settings(s)
+    assert p.rvol_event_min == 8.0
+    assert p.rvol_orb_min == 1.2
+    assert p.rvol_momentum_min == 2.0  # unset → default
+
+
+def test_classifier_params_from_settings_bad_value() -> None:
+    p = ClassifierParams.from_settings(Settings({"SCAN_CLASSIFY_RVOL_ORB_MIN": "x"}, "test"))
+    assert p.rvol_orb_min == 1.5  # fall back, no crash
+
+
+def test_classifier_params_rejects_nonpositive() -> None:
+    with pytest.raises(ValueError):
+        ClassifierParams(rvol_orb_min=0)
+
+
+def test_classify_honors_params() -> None:
+    # with default rvol_event_min=5, rvol=6 → EVENT_DRIVEN (reuse the module's _scout fixture)
+    assert "EVENT_DRIVEN" in classify(_scout(rvol=6.0)).candidate_types
+    # raise the threshold to 10 → rvol=6 no longer EVENT_DRIVEN (config drives the gate)
+    strict = ClassifierParams(rvol_event_min=10.0)
+    assert "EVENT_DRIVEN" not in classify(_scout(rvol=6.0), strict).candidate_types
 
 
 def _scout(

@@ -38,6 +38,7 @@ from common.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from v3_discord.scanner.candidate_type_classifier import ClassifierParams
 from v3_discord.scanner.cheap_scout_runner import (
     DEFAULT_SCOUT_RVOL_MIN,
     DEFAULT_SCOUT_SCORE_MIN,
@@ -481,6 +482,7 @@ def run_scan_once(
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
     engine_toggle: EngineToggleConfig | None = None,
+    classifier_params: ClassifierParams | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -534,6 +536,7 @@ def run_scan_once(
         scout_rvol_min=scout_rvol_min,
         scout_score_min=scout_score_min,
         engine_toggle=engine_toggle,
+        classifier_params=classifier_params,
     )
     log.info(
         "scan_runner_done",
@@ -856,6 +859,7 @@ def execute_live_scan(
     # by name without code changes. None of this changes ranking/weighting (family_scores stay {});
     # it only controls whether an engine's vote/tag/level is produced (원칙 G measure-first 보존).
     engine_toggle = EngineToggleConfig.from_settings(settings)
+    classifier_params = ClassifierParams.from_settings(settings)
     now_iso = now_iso or utc_now_iso()
     run_id = new_run_id()
 
@@ -1031,6 +1035,7 @@ def execute_live_scan(
         report = run_scan_once(
             provider,
             engine_toggle=engine_toggle,
+            classifier_params=classifier_params,
             market=market,
             scan_mode=scan_mode,
             trading_date=trading_date,
@@ -1098,6 +1103,7 @@ def execute_live_scan(
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
             engine_toggle=engine_toggle,
+            classifier_params=classifier_params,
         )
 
     # Honesty back-stop to the assembly auth probe (Codex MAJOR): the probe confirms a token
