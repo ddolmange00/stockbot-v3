@@ -8,6 +8,7 @@ import pytest
 from common.utils.env_loader import Settings
 from v3_discord.scanner.engine_registry import (
     ENGINE_REGISTRY,
+    SPECIALIST_CATEGORIES,
     EngineCategory,
     EngineRole,
     EngineSpec,
@@ -39,11 +40,14 @@ def _classified(*, attempted: bool, history=None):
 # DRIFT GUARD — registry names must exactly match the function table
 # --------------------------------------------------------------------------- #
 def test_registry_names_match_engine_functions() -> None:
-    registry = set(all_engine_names())
+    # only SPECIALIST categories (ALWAYS/DAILY_STRUCTURE) map to specialist_runner._ENGINES;
+    # ENRICH lives on the separate enrich_* path.
+    specialist = {
+        spec.name for spec in ENGINE_REGISTRY if spec.category in SPECIALIST_CATEGORIES
+    }
     functions = set(_ENGINES.keys())
-    # every spec must have a function and every function must have a spec
-    assert registry == functions, (
-        f"registry-only={registry - functions}, functions-only={functions - registry}"
+    assert specialist == functions, (
+        f"registry-only={specialist - functions}, functions-only={functions - specialist}"
     )
 
 
@@ -151,3 +155,28 @@ def test_spec_rejects_empty_name() -> None:
 def test_get_engine_spec() -> None:
     assert get_engine_spec("vcp_engine").role is EngineRole.ENTRY_SETUP
     assert get_engine_spec("nope") is None
+
+
+# --------------------------------------------------------------------------- #
+# ENRICH engines (provider-gated path: ORB/VWAP, supply, news, ...)
+# --------------------------------------------------------------------------- #
+def test_enrich_engines_registered() -> None:
+    enrich = set(registry_engine_names(EngineCategory.ENRICH))
+    # 대표님 명시 ORB/VWAP = intraday_signals must be toggleable
+    assert "intraday_signals" in enrich
+    assert "supply_short" in enrich
+    assert "news_velocity" in enrich
+    assert "dart_disclosure" in enrich
+
+
+def test_enrich_toggle_disables_intraday() -> None:
+    cfg = EngineToggleConfig(disabled=frozenset({"intraday_signals"}))
+    assert cfg.is_enabled("intraday_signals") is False
+    assert cfg.is_enabled("sector_rs") is True  # others unaffected
+
+
+def test_enrich_not_in_route() -> None:
+    # ENRICH engines are gated at the orchestrator's enrich branch, NOT via route()
+    got = route(_classified(attempted=True))
+    assert "intraday_signals" not in got
+    assert "supply_short" not in got

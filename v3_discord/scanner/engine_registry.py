@@ -31,6 +31,7 @@ from common.utils.env_loader import Settings
 
 __all__ = [
     "ENGINE_REGISTRY",
+    "SPECIALIST_CATEGORIES",
     "EngineCategory",
     "EngineRole",
     "EngineSpec",
@@ -42,10 +43,25 @@ __all__ = [
 
 
 class EngineCategory(StrEnum):
-    """When an engine runs (its cadence in the funnel)."""
+    """When an engine runs (its cadence in the funnel).
+
+    ALWAYS + DAILY_STRUCTURE are the specialist_runner._ENGINES path (uniform
+    (ClassifiedCandidate)->SpecialistVote). ENRICH is the signal_enrichment path (provider-gated,
+    (symbol,...,provider)->list[SpecialistVote]) — a different signature, so it is toggled at the
+    orchestrator's enrich branch rather than via route(). Both paths share one toggle namespace so
+    an operator disables ANY engine by name (대표님 비전: ORB 등 분봉 엔진도 끌 수 있게)."""
 
     ALWAYS = "always"            # every scout-passed candidate (liquidity/regime/close_strength)
     DAILY_STRUCTURE = "daily"    # when daily history was wired/attached (archetype detectors)
+    ENRICH = "enrich"            # provider-gated soft signals (supply/news/intraday ORB/VWAP/...)
+
+
+# Categories whose names must have a matching function in specialist_runner._ENGINES (the uniform
+# path). ENRICH lives on the separate enrich_* path, so it is excluded from that drift guard.
+SPECIALIST_CATEGORIES: tuple[EngineCategory, ...] = (
+    EngineCategory.ALWAYS,
+    EngineCategory.DAILY_STRUCTURE,
+)
 
 
 class EngineRole(StrEnum):
@@ -148,6 +164,43 @@ ENGINE_REGISTRY: tuple[EngineSpec, ...] = (
                emits_playbooks=()),
     EngineSpec("mtf_confluence_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
                "다중 시간프레임(일봉∧주봉) 추세 합치 — 다른 setup을 강화하는 CONTEXT 필터",
+               emits_playbooks=()),
+    # --- ENRICH: provider-gated soft signals (signal_enrichment path) ---
+    EngineSpec("supply_short", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "외인/기관 동반매수 streak(수급) + 공매도 잔고 급감/급증",
+               emits_playbooks=()),
+    EngineSpec("news_velocity", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "뉴스 발행 속도 surge(이벤트 관심도)",
+               emits_playbooks=()),
+    EngineSpec("intraday_signals", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "분봉 ORB 돌파 / VWAP 리클레임 / VWAP 상회(장중 진입 setup 후보)",
+               emits_playbooks=()),
+    EngineSpec("order_book_imbalance", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "호가 임밸런스(OFI/OBI, Cont-Kukanov-Stoikov)",
+               emits_playbooks=()),
+    EngineSpec("broker_flow", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "외국계 거래원 순매수 우위(broker flow)",
+               emits_playbooks=()),
+    EngineSpec("foreign_member", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "외국계 회원사 순매수 추세(장중 시계열)",
+               emits_playbooks=()),
+    EngineSpec("sector_rs", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "섹터 상대강도(cross-sectional, leading/lagging)",
+               emits_playbooks=()),
+    EngineSpec("rs_rating", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "IBD RS Rating(per-stock cross-sectional 상대강도 백분위)",
+               emits_playbooks=()),
+    EngineSpec("factor_momentum", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "residual/dynamic 팩터 모멘텀(시장·섹터 제거 잔차 모멘텀)",
+               emits_playbooks=()),
+    EngineSpec("fundamentals", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "펀더멘털(Piotroski F-score / SUE earnings surprise)",
+               emits_playbooks=()),
+    EngineSpec("dart_disclosure", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "DART 공시 리스크(상폐/횡령/감사거절 BLOCK·증자 WARN)",
+               emits_playbooks=()),
+    EngineSpec("credit_balance", EngineCategory.ENRICH, EngineRole.CONTEXT,
+               "신용잔고 급감(반대매매 압력 해소 신호)",
                emits_playbooks=()),
 )
 
