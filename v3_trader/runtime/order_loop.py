@@ -80,6 +80,7 @@ from common.contracts.entry_decision_schema import EntryAction, EntryDecision
 from common.kis.holiday_calendar import KrTradingCalendar
 from common.utils.atomic_json import append_jsonl
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
+from common.utils.kr_tick import round_to_kr_tick
 from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import (
     is_expired,
@@ -2046,9 +2047,22 @@ def _evaluate_and_submit_entry(
                 symbol=symbol, submitted=False, action="no_submit",
                 reason="pullback_limit_missing_price",
             )
-        entry_px = watch.limit_price
+        # KR 호가단위 정렬을 sizing 前에(Codex MAJOR): 매수 LIMIT을 미리 내림(down)해 sizing·stop·decider
+        # 가드(stop<entry)·체결-vs-stop 판정이 모두 wire가 보낼 가격과 동일하게 한다. wire에서만 내리면
+        # raw entry로 stop<entry를 통과해도 rounded fill이 stop 아래로 떨어져 naked(체결 주식·stop 거절)가
+        # 될 수 있다. wire(_submit)도 동일 down 정렬이라 entry_px == 송신가 == 체결상한.
+        entry_px = float(round_to_kr_tick(watch.limit_price, "down"))
+        if entry_px <= 0:  # sub-tick(<1원) 비현실 입력 방어 — 정렬 결과 무효면 무진입
+            return eval_row, EntrySubmissionRow(
+                symbol=symbol, submitted=False, action="no_submit",
+                reason="pullback_limit_rounds_to_zero",
+            )
+        # 정렬된 진입가를 decision/commit/wire 단일 소스로 — OSM·commit_price·송신가가 모두 entry_px와
+        # 일치(raw watch.limit_price를 쓰면 OSM/commit은 raw, wire는 rounded라 reconcile 불일치·Codex).
+        submit_limit: float | None = entry_px
     else:  # IMMEDIATE
         entry_px = snapshot.price
+        submit_limit = watch.limit_price  # breakout IMMEDIATE = None(market·limit 무시)
 
     sizing = rt.sizer.size_long(
         entry_price=entry_px,
@@ -2106,7 +2120,7 @@ def _evaluate_and_submit_entry(
         sizing=sizing,
         entry_price=entry_px,
         enter_small_threshold=rt.risk_tracker.get_dynamic_threshold(),
-        limit_price=watch.limit_price,
+        limit_price=submit_limit,
     )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)

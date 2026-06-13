@@ -512,6 +512,21 @@ def test_pullback_limit_submits_resting_limit_buy(tmp_path):
     assert ledger.open_buys[TARGET].stop_loss < 72000.0   # durable stop below the limit fill (no naked)
 
 
+def test_pullback_limit_non_tick_aligned_rounds_consistently(tmp_path):
+    """Slice0(Codex MAJOR): raw support 72,055(tick 100, 격자 밖). 진입가를 sizing 前에 내림 정렬 →
+    entry_px=72,000으로 OSM limit·stop·송신가가 모두 일치(raw로 sizing 후 wire만 내리면 stop이 raw와
+    rounded 사이에 끼어 체결가 아래로 떨어지는 naked 윈도우). price 72,400은 [72,055, 72,055*1.01] 안."""
+    runtime, rt, _ = _rt(tmp_path, price=72_400.0)
+    ledger = LoopLedger()
+    report = order_tick(runtime, rt, {}, candidates=[_pullback_candidate(support=72_055.0)],
+                        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger)
+    sub = report.submissions.get(TARGET)
+    assert sub is not None and sub.submitted is True
+    order = rt.observe.osm.get(sub.osm_order_id)
+    assert order.limit_price == 72_000.0                  # 내림 정렬(raw 72,055 아님) = OSM·wire 단일
+    assert ledger.open_buys[TARGET].stop_loss < 72_000.0  # stop이 정렬 진입가 아래 → 체결가 아래 → no naked
+
+
 def test_pullback_limit_sizes_stop_on_limit_not_snapshot(tmp_path):
     """CRITICAL-1: the stop is sized on the LIMIT (72000), not the live price (72360). With a small
     atr the snapshot-based stop (72360 - k*atr) would sit ABOVE the 72000 fill (naked); sizing on the

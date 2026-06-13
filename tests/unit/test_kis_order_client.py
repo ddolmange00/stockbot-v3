@@ -106,6 +106,24 @@ def test_submit_sell_limit_body():
     assert req["body"]["ORD_UNPR"] == "71000"
 
 
+def test_submit_buy_limit_rounds_price_down_to_kr_tick():
+    # 매수 LIMIT raw 70,005원(tick 100, 격자 밖) → 내림 70,000 정렬 송신(KIS 거부 방지·초과매수 금지).
+    transport, seen = _recorder(_ACK)
+    client, http = _client(transport)
+    with http:
+        client.submit_buy("005930", 5, order_type=OrderType.LIMIT, limit_price=70_005.0)
+    assert seen[-1]["body"]["ORD_UNPR"] == "70000"
+
+
+def test_submit_sell_limit_rounds_price_up_to_kr_tick():
+    # 매도 LIMIT raw 70,005원 → 올림 70,100(매도가 미만 금지 — 기존 int() 절삭 70,000 불리 버그 수정).
+    transport, seen = _recorder(_ACK)
+    client, http = _client(transport)
+    with http:
+        client.submit_sell("005930", 5, order_type=OrderType.LIMIT, limit_price=70_005.0)
+    assert seen[-1]["body"]["ORD_UNPR"] == "70100"
+
+
 def test_submit_limit_requires_price():
     transport, _ = _recorder(_ACK)
     client, http = _client(transport)
