@@ -75,6 +75,10 @@ def assemble_signals(candidate: CandidateItem, snapshot: PriceSnapshot) -> dict[
         ("resistance", kl.resistance),
         ("orb_high", kl.orb_high),
         ("premarket_high", kl.premarket_high),
+        # 지지 confluence zone(L3): level_respect가 '존중' 하한을 단일선이 아니라 지지 구간 하단
+        # (zone_lo)으로 잡게 한다 — watcher 진입(zone_hi)·sizer stop(zone_lo)과 동일 영역=게이트/진입 정합.
+        ("support_zone_lo", kl.support_zone_lo),
+        ("support_zone_hi", kl.support_zone_hi),
     ):
         lv = _finite(level)
         if lv is not None:

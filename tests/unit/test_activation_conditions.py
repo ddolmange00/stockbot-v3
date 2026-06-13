@@ -186,6 +186,43 @@ class TestLevelRespect:
     def test_no_level_is_na(self):
         assert LevelRespect(P).evaluate(_ctx({"price": 100.0})) is NA
 
+    # --- 지지 confluence zone 하단(L3) ------------------------------------- #
+    def test_zone_lo_widens_respect_floor_when_support_inside_zone(self):
+        # support=100이 zone[95,101] 안 → 기준을 zone 하단 95로(watcher 진입 게이트와 동일 조건). 단일선
+        # floor 99면 price 96 FAIL이나, zone floor 94.05 → price 96 PASS. 활성화↔진입 정합.
+        assert LevelRespect(P).evaluate(
+            _ctx({"price": 96.0, "support": 100.0})
+        ) is FAIL  # 단일선이면 FAIL
+        assert LevelRespect(P).evaluate(
+            _ctx({"price": 96.0, "support": 100.0, "support_zone_lo": 95.0, "support_zone_hi": 101.0})
+        ) is PASS  # zone이 support 포함 → zone 하단 기준 → PASS
+
+    def test_zone_different_cluster_uses_single_line(self):
+        # zone[80,81]이 support=100을 포함 안 함(다른/더 낮은 클러스터) → watcher도 zone 진입 안 하므로
+        # 활성화도 단일선 verbatim(Codex MINOR: 비정합 제거). floor 99 → price 96 FAIL.
+        assert LevelRespect(P).evaluate(
+            _ctx({"price": 96.0, "support": 100.0, "support_zone_lo": 80.0, "support_zone_hi": 81.0})
+        ) is FAIL
+
+    def test_zone_only_no_support_anchor_is_na(self):
+        # .support 없고 zone만 → support 앵커 부재 → NA(watcher도 .support 없으면 무트리거 = 진입 불가,
+        # 정합). zone-only 후보를 활성화시켜도 진입할 수 없으므로 활성화도 NA가 정직.
+        assert LevelRespect(P).evaluate(
+            _ctx({"price": 94.5, "support_zone_lo": 95.0, "support_zone_hi": 101.0})
+        ) is NA
+
+    def test_no_zone_is_single_line_byte_identical(self):
+        # zone 부재 → 기존 단일선 동작 그대로(floor = support*(1-tol)).
+        assert LevelRespect(P).evaluate(_ctx({"price": 99.5, "support": 100.0})) is PASS
+        assert LevelRespect(P).evaluate(_ctx({"price": 98.0, "support": 100.0})) is FAIL
+
+    def test_breakout_unaffected_by_support_zone(self):
+        # 지지 zone은 support hold-test만 — breakout 후보는 여전히 resistance로 테스트(zone 무시).
+        assert LevelRespect(P).evaluate(
+            _ctx({"price": 150.0, "support": 100.0, "resistance": 200.0,
+                  "support_zone_lo": 90.0, "support_zone_hi": 101.0}, candidate_type="SWING_BREAKOUT")
+        ) is FAIL  # resistance 미돌파 → FAIL (zone이 PASS로 못 만든다)
+
     def test_missing_price_is_na(self):
         assert LevelRespect(P).evaluate(_ctx({"support": 100.0})) is NA
 

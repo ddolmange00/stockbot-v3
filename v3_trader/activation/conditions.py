@@ -289,18 +289,35 @@ class LevelRespect:
             return ConditionOutcome.NA
         support = _signal(ctx, "support")
         resistance = _signal(ctx, "resistance")
+        # 지지 confluence zone(L3): support hold-test의 기준 레벨을 단일선이 아니라 지지 구간 하단
+        # (zone_lo)으로 쓴다 — watcher 진입(zone_hi)·sizer stop(zone_lo)이 쓰는 같은 지지 영역과 정합.
+        zone_lo = _signal(ctx, "support_zone_lo")
+        zone_hi = _signal(ctx, "support_zone_hi")
         is_breakout = ctx.candidate_type in self._p.level_respect_breakout_types
         # ("resistance", value) is the breakout-clear test; ("support", value) is the hold test.
         candidates = [("resistance", resistance), ("support", support)]
         if not is_breakout:
             candidates.reverse()  # pullback/other -> try support first
         for kind, level in candidates:
-            if level is None or level <= 0:
-                continue
             if kind == "resistance":
+                if level is None or level <= 0:
+                    continue
                 trigger = level * (1.0 + self._p.level_breakout_buffer_pct / 100.0)
                 return ConditionOutcome.PASS if price >= trigger else ConditionOutcome.FAIL
-            floor = level * (1.0 - self._p.level_support_tol_pct / 100.0)
+            # support hold-test. zone이 이 support 앵커를 포함할 때만(watcher 진입 게이트와 **동일** 조건:
+            # zone_lo<=support<=zone_hi) 기준을 zone 하단으로 — 그래야 활성화와 진입이 같은 영역을 쓴다.
+            # .support 없거나 zone이 다른(더 낮은) 클러스터면 단일선 verbatim(watcher도 단일선/무트리거).
+            # 이 정합성이 L3의 본취지(불일치 = 활성화는 zone, 진입은 단일선 = 비정합, Codex MINOR).
+            if level is None or level <= 0:
+                continue
+            ref = level
+            if (
+                zone_lo is not None and zone_lo > 0
+                and zone_hi is not None
+                and zone_lo <= level <= zone_hi
+            ):
+                ref = zone_lo
+            floor = ref * (1.0 - self._p.level_support_tol_pct / 100.0)
             return ConditionOutcome.PASS if price >= floor else ConditionOutcome.FAIL
         return ConditionOutcome.NA
 
