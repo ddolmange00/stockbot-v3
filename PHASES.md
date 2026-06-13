@@ -164,12 +164,10 @@
 > 대표님 비전: 최초 진입 전부터 계획된 1·2·3차 분할(지지선 사다리). 감정적 물타기 금지.
 > 현황: **코드 0건**(grep EntryPlan/tranche 0)·설계 카탈로그만(docs/watchlist_scalein_design_catalog.md, 안전충돌 25건 분석). 루트 블로커=Position 단일트랜치 immutable(models.py:101-108)+DUPLICATE_POSITION(risk_engine.py:168-173)+EntryAction enum. **L3가 선결인 이유**: 1차 체결 후 계획 무효화 시 미체결 2·3차 resting LIMIT을 전량 cancel해야 함 — 회수 능력 없이 켜면 죽은 계획의 LIMIT이 시장에 잔존(최악 조합).
 
-- [ ] **P6-1** `TranchePlan` 모델 — 진입 결정 시점에 1·2·3차(가격·수량·트리거) **전체를 사전 확정**. 총 리스크=전 트랜치 합산 1R로 사이징(1차만 보고 사이징 후 추가 금지). plan_id 영속(durable store).
-- [ ] **P6-2** anti-martingale 구조 강제 — 하위 트랜치 단가<평단이면 수량 비증가(1:1:1 또는 체감). "평단 아래 물량 확대로 리스크 증액" 경로는 enum/검증 차원에서 부재시킴(카탈로그 근원① 10건 해소).
-- [ ] **P6-3** 계획 무효화 규칙 — 합산 스톱 하회 시 미체결 잔여 트랜치 **전량 cancel**(L3 reaper 재사용) + 보유분 정상 청산 경로.
-- [ ] **P6-4** DUPLICATE_POSITION plan_id 예외 — 같은 plan 소속 트랜치만 허용(계획/반응 구분, 카탈로그 근원③ 해소). 부수: **계획된 재진입**(스톱-털림 후 재돌파 plan)도 같은 메커니즘으로 — 현 "당일 재진입 구조적 불가"의 기회비용 해소(2026-06-12 감사 C-2).
-- [ ] **P6-5** `_grow_position`(같은 주문 부분체결)과 트랜치 체결(다른 주문) 책임 분리 — 합성스톱/qty 회계 침범 금지.
-- 게이트: paper에서 측정 먼저(분할 vs 단일 진입 forward 비교) → 대표님 결정 → 라이브. `/codex-safety`+deep-review order-path 비타협. DASH-3(예상 1·2·3차 라인 표시)는 이 페이즈에서 해금.
+- [~] **P6-1/2/3 substrate ✅ (`c0d6570`, pure·trade-inert)** `v3_trader/entry/tranche_plan.py`+`limit_reaper.py`: `TranchePlan`(plan_id+tranche_id 키=symbol-collapse 차단)·anti-martingale 구조보장(가격 strict 내림차순 ∧ 수량 non-increasing, __post_init__ 거부+planner 미생성)·총리스크 1R 고정(단일 plan_stop, base scalar로 risk+notional cap 동시 바인딩)·`plan_reap_targets`(L3 reaper 순수판정 소비, PLAN_INVALIDATED>STALE_TIMEOUT precedence). Codex /codex-safety+quant CRITICAL/HIGH 0. **잔여=order-path 배선**(실제 트랜치 제출·durable 영속·실제 cancel 실행)·측정·DASH-3 1·2·3차 라인. L3 본구현(실제 KIS cancel cadence)은 probe 게이트.
+- [ ] **P6-4** DUPLICATE_POSITION plan_id 예외 — 같은 plan 소속 트랜치만 허용(계획/반응 구분, 카탈로그 근원③ 해소). 부수: **계획된 재진입**(스톱-털림 후 재돌파 plan)도 같은 메커니즘으로 — 현 "당일 재진입 구조적 불가"의 기회비용 해소(2026-06-12 감사 C-2). (order-path 배선=게이트)
+- [ ] **P6-5** `_grow_position`(같은 주문 부분체결)과 트랜치 체결(다른 주문) 책임 분리 — 합성스톱/qty 회계 침범 금지. (order-path 배선=게이트)
+- 게이트: paper에서 측정 먼저(분할 vs 단일 진입 forward 비교) → 대표님 결정 → 라이브. `/codex-safety`+deep-review order-path 비타협. DASH-3(예상 1·2·3차 라인 표시)는 이 페이즈에서 해금. substrate(모델/검증/판정)는 완료, **order-path 배선·측정·라이브가 전부 게이트**(probe BLOCKED L3 + attended).
 
 ### P7 — 측정→가중 첫 사이클 (= STAGE 2, "랭킹이 처음으로 알파 기반"이 되는 변곡점)
 
@@ -184,10 +182,10 @@
 
 ### P8 — 표면·전략 확장 (항목별 독립, 게이트 상이)
 
-- [ ] **P8-1 LLM 브리핑(A-3)** — `CandidateBrief` 계약(common/contracts)+brief_writer+7섹션(판단/근거/진입조건/무효화/리스크/데이터품질/다음관찰)+채널 포맷터(Discord/Telegram/dashboard). **LLM(ollama) 역할=설명 생성만**(주문권 없음, 아키텍처 불변) — 대표님 "선정 이유 간단 설명". 현재 ollama 배선 grep 0건. A-3-1~5 흡수.
-- [ ] **P8-2 테마/이벤트 발굴** — **absent 확인**(2026-06-12): 종목별 news_velocity만 있고 테마 횡단 연결 0. 이벤트→테마→수혜종목 매핑(뉴스 키워드 클러스터링+테마-종목 사전 또는 LLM 분류+cross-symbol 동시 surge 탐지). 대표님 "전쟁→석유/건설" 비전. soft 태그→측정 트랙(원칙 G).
+- [x] **P8-1 LLM 브리핑(A-3) ✅ (`f3a9ab6`+`e326bb3` 하드닝, scanner-side·trade-inert)** `common/contracts/candidate_brief.py`(CandidateBrief/BriefFile, 주문 enum 0·forbidden 트레이드 필드 거부=candidate.v1 정합·schema_version fail-loud)+`v3_discord/scanner/brief_writer.py`(결정론 7섹션)+`v3_discord/llm/ollama_advisor.py`(fail-soft·LLM=설명만·주문권 0 구조보장·llama3 기본 D-4)+`brief_formatter.py`(Discord embed+텍스트). Codex 검증 주문경로/import/LLM영향 위반 0. **잔여=프로덕션 생산자**(scan_runner 배선 또는 /brief on-demand로 일부 해소)·예약 브리핑(A-4-5).
+- [~] **P8-2 테마/이벤트 발굴 substrate ✅ (`974fa3f`, scanner-side·measure-first)** `v3_discord/scanner/theme_cluster.py`: tokenize_title+detect_theme_clusters(같은 스캔 ≥min_symbols 공유 키워드=cross-symbol 테마, 순수·family 0·feed-agnostic). Codex measure-first/look-ahead/dead-code 통과. **잔여=title 피드 배선**(NewsArticleRow는 pub_date만)+file-level cohort 측정(day-cluster 보정, 데이터 누적 후 P7 동형, 자동 promotion 금지=원칙 G).
 - [ ] **P8-3 인버스 ETF(RG-X1)** — KODEX 인버스 등 long 매수로 하락장 노출. ⚠️ daily-reset·콘탱고·괴리·비용 = **별도 ETF universe+측정 트랙**(candidate_schema 토큰 미등재). +EV 실증 전 진입 금지.
-- [ ] **P8-4 Discord 운영 커맨드(A-4)** — A-4-1 `/journal`·`/watchlist`(thesis read-only) [MED] · A-4-2 `/perf`·`/pnl`·`/health` [MED] · A-4-3 `/chart` PNG [MED] · A-4-4 `/news`·`/disclosure` [LOW] · A-4-5 예약 브리핑(P8-1 선행) · A-4-6 `/mtf`·`/compare` 대기. trade-control 커맨드는 프로세스 경계상 제외.
+- [~] **P8-4 Discord 운영 커맨드(A-4) ✅ 핵심 5 (`e326bb3`, read-only·display·주문 0)** `v3_discord/bot/commands/ops.py`: `/watchlist`·`/journal`(thesis read-only)·`/health`(dashboard.json)·`/pnl`(paper log tolerant 집계)·`/brief`(P8-1 소비). shared 파일 직접 읽기(v3_trader·dashboard import 0=단방향 경계, process_boundary 가드 통과). **잔여=A-4-3 `/chart` PNG**(matplotlib)·**A-4-4 `/news`·`/disclosure`**[LOW]·A-4-5 예약 브리핑·A-4-6 `/mtf`·`/compare`. trade-control은 프로세스 경계상 제외.
 - [ ] **P8-5 스캔 잔여** — SCAN-2 NXT slice B(ⓐafter-hours 신호 ⓑ파일명 profile-키 ⓒNXT_AFTER runnable ⓓNXT_PRE probe ⓔ/scan 라우팅) · DART 펀더멘털 어댑터(from-scratch) · BOK 매크로(post-shakeout) · VKOSPI 소스(4소스 전멸=확보 후, PANIC state 전제) · A-2-5 ORB/VWAP specialist(분봉) · A-2-6 confluence meta.
 - [~] **P8-6 DASH-3 백엔드 ✅ 완료(`c2d2069`)** 예상 손절/익절/R:R — **ATR 사이징 대신 스캐너 레벨 기준 채택**(라이브 ATR fetch 0=KIS rate-limit 무부담, 우려했던 매 패스 비용 회피·'있는것만 표시' 정합). `_setup_risk_reward`(순수): entry=목표진입가·sl=지지 하단(zone_lo 우선)·tp1=범위 상단(resistance)·rr=셋업 risk:reward, 레벨 부재/무의미는 honest blank. 봇 trailing 청산이라 '구조 기준' 참조(고정 TP 아님). WatchlistView.sl/tp1/rr populate → `/api/watchlist` JSON에 흐름. +4 테스트. **잔여(trivial, 미착수)**: stWatch 표에 SL/TP/RR 컬럼 3줄(`dashboard/templates/index.html`) — **동시 세션이 index.html 편집 중이라 무접촉**(파일 free 시 추가). 1·2·3차 라인은 P6 후.
 
