@@ -22,6 +22,15 @@ from v3_discord.scanner import engine_router
 from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 from v3_discord.scanner.specialist_runner import run_specialist
 from v3_discord.scanner.specialists import adapters
+from v3_discord.scanner.specialists.adapters import (
+    breakout_volume as _bv_engines,
+)
+from v3_discord.scanner.specialists.adapters import (
+    chart_patterns as _cp_engines,
+)
+from v3_discord.scanner.specialists.adapters import (
+    reversion as _rev_engines,
+)
 from v3_discord.scanner.specialists.gapdown import GapdownResult
 from v3_discord.scanner.specialists.momentum import PocketPivotResult
 from v3_discord.scanner.specialists.oversold import OversoldResult
@@ -146,7 +155,7 @@ def test_short_history_is_not_evaluated(engine, prefix):
 # --------------------------------------------------------------------------- #
 
 def test_vcp_evaluated_false(monkeypatch):
-    monkeypatch.setattr(adapters, "detect_vcp", lambda *a, **k: _vcp_result(is_vcp=False))
+    monkeypatch.setattr(_cp_engines, "detect_vcp", lambda *a, **k: _vcp_result(is_vcp=False))
     vote = adapters.vcp_engine(_classified(_short_history()))
     assert vote.votes == ["VCP_EVALUATED_FALSE"]
     assert vote.allowed_playbooks == []
@@ -156,7 +165,7 @@ def test_vcp_evaluated_false(monkeypatch):
 
 def test_oversold_evaluated_false(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_oversold_reversal",
+        _bv_engines, "detect_oversold_reversal",
         lambda *a, **k: _oversold_result(is_oversold_reversal=False),
     )
     vote = adapters.oversold_reversal_engine(_classified(_short_history()))
@@ -166,7 +175,7 @@ def test_oversold_evaluated_false(monkeypatch):
 
 def test_gapdown_evaluated_false(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_gapdown_reclaim",
+        _bv_engines, "detect_gapdown_reclaim",
         lambda *a, **k: _gapdown_result(is_gapdown_reclaim=False),
     )
     vote = adapters.gapdown_reclaim_engine(_classified(_short_history()))
@@ -180,7 +189,7 @@ def test_gapdown_evaluated_false(monkeypatch):
 
 def test_vcp_detected_mapping(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_vcp",
+        _cp_engines, "detect_vcp",
         lambda *a, **k: _vcp_result(is_vcp=True, near_pivot=True, state="near_pivot",
                                     pivot_price=205.0, base_low=185.0),
     )
@@ -196,7 +205,7 @@ def test_vcp_detected_mapping(monkeypatch):
 
 def test_vcp_detected_forming_state_no_near_pivot(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_vcp",
+        _cp_engines, "detect_vcp",
         lambda *a, **k: _vcp_result(is_vcp=True, near_pivot=False, state="forming"),
     )
     vote = adapters.vcp_engine(_classified(_short_history()))
@@ -206,7 +215,7 @@ def test_vcp_detected_forming_state_no_near_pivot(monkeypatch):
 
 def test_vcp_detected_omits_nonpositive_levels(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_vcp",
+        _cp_engines, "detect_vcp",
         lambda *a, **k: _vcp_result(is_vcp=True, pivot_price=0.0, base_low=0.0),
     )
     vote = adapters.vcp_engine(_classified(_short_history()))
@@ -215,7 +224,7 @@ def test_vcp_detected_omits_nonpositive_levels(monkeypatch):
 
 def test_oversold_detected_mapping(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_oversold_reversal",
+        _bv_engines, "detect_oversold_reversal",
         lambda *a, **k: _oversold_result(is_oversold_reversal=True, recent_low=190.0),
     )
     vote = adapters.oversold_reversal_engine(_classified(_short_history()))
@@ -228,7 +237,7 @@ def test_oversold_detected_mapping(monkeypatch):
 
 def test_gapdown_detected_mapping(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_gapdown_reclaim",
+        _bv_engines, "detect_gapdown_reclaim",
         lambda *a, **k: _gapdown_result(is_gapdown_reclaim=True),
     )
     vote = adapters.gapdown_reclaim_engine(_classified(_short_history()))
@@ -259,7 +268,7 @@ def _ttm_result(**over) -> TTMSqueezeResult:
 
 
 def test_bb_squeeze_detected_mapping(monkeypatch):
-    monkeypatch.setattr(adapters, "detect_bb_squeeze", lambda *a, **k: _bb_result())
+    monkeypatch.setattr(_bv_engines, "detect_bb_squeeze", lambda *a, **k: _bb_result())
     vote = adapters.bb_squeeze_engine(_classified(_short_history()))
     assert vote.votes == ["BB_SQUEEZE_BREAKOUT_DETECTED"]
     assert vote.key_levels == {"resistance": 205.0}  # yesterday's upper band = breakout ref
@@ -270,7 +279,7 @@ def test_bb_squeeze_detected_mapping(monkeypatch):
 
 def test_bb_squeeze_evaluated_false(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_bb_squeeze",
+        _bv_engines, "detect_bb_squeeze",
         lambda *a, **k: _bb_result(is_bb_squeeze_breakout=False, reasons=["no_breakout"]),
     )
     vote = adapters.bb_squeeze_engine(_classified(_short_history()))
@@ -279,13 +288,13 @@ def test_bb_squeeze_evaluated_false(monkeypatch):
 
 
 def test_bb_squeeze_omits_nonpositive_resistance(monkeypatch):
-    monkeypatch.setattr(adapters, "detect_bb_squeeze", lambda *a, **k: _bb_result(bb_upper_yest=0.0))
+    monkeypatch.setattr(_bv_engines, "detect_bb_squeeze", lambda *a, **k: _bb_result(bb_upper_yest=0.0))
     vote = adapters.bb_squeeze_engine(_classified(_short_history()))
     assert vote.key_levels == {}  # no fabricated level
 
 
 def test_ttm_squeeze_detected_mapping(monkeypatch):
-    monkeypatch.setattr(adapters, "detect_ttm_squeeze", lambda *a, **k: _ttm_result())
+    monkeypatch.setattr(_bv_engines, "detect_ttm_squeeze", lambda *a, **k: _ttm_result())
     vote = adapters.ttm_squeeze_engine(_classified(_short_history()))
     assert vote.votes == ["TTM_SQUEEZE_FIRE_DETECTED"]
     assert vote.key_levels == {"support": 198.0}  # BB midline price sits above
@@ -296,7 +305,7 @@ def test_ttm_squeeze_detected_mapping(monkeypatch):
 
 def test_ttm_squeeze_evaluated_false(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_ttm_squeeze",
+        _bv_engines, "detect_ttm_squeeze",
         lambda *a, **k: _ttm_result(is_ttm_fire=False, reasons=["weak_momentum"]),
     )
     vote = adapters.ttm_squeeze_engine(_classified(_short_history()))
@@ -335,7 +344,7 @@ def test_pocket_pivot_detected_is_vote_only(monkeypatch):
     # pocket pivot은 clean한 진입 레벨이 없어 vote-only(playbook/activation/key_levels 없음).
     # support 없는 SWING_TREND_FOLLOW는 watcher에서 trigger=None → 영구 WATCH가 되는 dangling
     # 진입 계약이므로 gap_up_continuation 선례처럼 측정 태그만 emit(2026-06-11 음성경로 검증·Codex 교차).
-    monkeypatch.setattr(adapters, "detect_pocket_pivot", lambda *a, **k: _pocket_result())
+    monkeypatch.setattr(_bv_engines, "detect_pocket_pivot", lambda *a, **k: _pocket_result())
     vote = adapters.pocket_pivot_engine(_classified(_short_history()))
     assert vote.votes == ["POCKET_PIVOT_DETECTED"]
     assert vote.allowed_playbooks == []
@@ -345,7 +354,7 @@ def test_pocket_pivot_detected_is_vote_only(monkeypatch):
 
 
 def test_volume_surge_detected_mapping(monkeypatch):
-    monkeypatch.setattr(adapters, "detect_volume_money_surge", lambda *a, **k: _vsurge_result())
+    monkeypatch.setattr(_bv_engines, "detect_volume_money_surge", lambda *a, **k: _vsurge_result())
     vote = adapters.volume_money_surge_engine(_classified(_short_history()))
     assert vote.votes == ["VOLUME_MONEY_SURGE_DETECTED"]
     assert vote.key_levels == {"support": 49_500.0}  # surge-bar low (watcher trigger ref)
@@ -356,7 +365,7 @@ def test_volume_surge_detected_mapping(monkeypatch):
 
 def test_volume_surge_omits_nonpositive_support(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_volume_money_surge", lambda *a, **k: _vsurge_result(surge_low=0.0)
+        _bv_engines, "detect_volume_money_surge", lambda *a, **k: _vsurge_result(surge_low=0.0)
     )
     vote = adapters.volume_money_surge_engine(_classified(_short_history()))
     assert vote.key_levels == {}
@@ -364,7 +373,7 @@ def test_volume_surge_omits_nonpositive_support(monkeypatch):
 
 def test_volume_surge_evaluated_false(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_volume_money_surge",
+        _bv_engines, "detect_volume_money_surge",
         lambda *a, **k: _vsurge_result(is_money_surge=False, reasons=["no_green"]),
     )
     vote = adapters.volume_money_surge_engine(_classified(_short_history()))
@@ -372,7 +381,7 @@ def test_volume_surge_evaluated_false(monkeypatch):
 
 
 def test_pullback_detected_mapping(monkeypatch):
-    monkeypatch.setattr(adapters, "detect_52w_high_pullback", lambda *a, **k: _pullback_result())
+    monkeypatch.setattr(_bv_engines, "detect_52w_high_pullback", lambda *a, **k: _pullback_result())
     vote = adapters.pullback_52w_engine(_classified(_short_history()))
     assert vote.votes == ["PULLBACK_52W_DETECTED"]
     assert vote.key_levels == {"resistance": 205.0, "support": 178.0}
@@ -383,7 +392,7 @@ def test_pullback_detected_mapping(monkeypatch):
 
 def test_pullback_omits_nonpositive_levels(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_52w_high_pullback",
+        _bv_engines, "detect_52w_high_pullback",
         lambda *a, **k: _pullback_result(high_52w=0.0, ma_fast_value=0.0),
     )
     vote = adapters.pullback_52w_engine(_classified(_short_history()))
@@ -391,7 +400,7 @@ def test_pullback_omits_nonpositive_levels(monkeypatch):
 
 
 def test_tail_reversion_detected_mapping(monkeypatch):
-    monkeypatch.setattr(adapters, "detect_tail_risk_reversion", lambda *a, **k: _tailrev_result())
+    monkeypatch.setattr(_rev_engines, "detect_tail_risk_reversion", lambda *a, **k: _tailrev_result())
     vote = adapters.tail_reversion_engine(_classified(_short_history()))
     assert vote.votes == ["TAIL_REVERSION_DETECTED"]
     # tag-only: no playbook/level (52w-low is a risk floor, not an entry — would invert thesis)
@@ -403,7 +412,7 @@ def test_tail_reversion_detected_mapping(monkeypatch):
 
 def test_tail_reversion_evaluated_false(monkeypatch):
     monkeypatch.setattr(
-        adapters, "detect_tail_risk_reversion",
+        _rev_engines, "detect_tail_risk_reversion",
         lambda *a, **k: _tailrev_result(is_tail_reversion=False, reasons=["no_panic_drop"]),
     )
     vote = adapters.tail_reversion_engine(_classified(_short_history()))
@@ -415,16 +424,16 @@ def test_tail_reversion_evaluated_false(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 def test_emitted_playbooks_and_activations_are_whitelisted(monkeypatch):
-    monkeypatch.setattr(adapters, "detect_vcp", lambda *a, **k: _vcp_result(is_vcp=True))
-    monkeypatch.setattr(adapters, "detect_oversold_reversal",
+    monkeypatch.setattr(_cp_engines, "detect_vcp", lambda *a, **k: _vcp_result(is_vcp=True))
+    monkeypatch.setattr(_bv_engines, "detect_oversold_reversal",
                         lambda *a, **k: _oversold_result(is_oversold_reversal=True))
-    monkeypatch.setattr(adapters, "detect_gapdown_reclaim",
+    monkeypatch.setattr(_bv_engines, "detect_gapdown_reclaim",
                         lambda *a, **k: _gapdown_result(is_gapdown_reclaim=True))
-    monkeypatch.setattr(adapters, "detect_bb_squeeze", lambda *a, **k: _bb_result())
-    monkeypatch.setattr(adapters, "detect_ttm_squeeze", lambda *a, **k: _ttm_result())
-    monkeypatch.setattr(adapters, "detect_volume_money_surge", lambda *a, **k: _vsurge_result())
-    monkeypatch.setattr(adapters, "detect_52w_high_pullback", lambda *a, **k: _pullback_result())
-    monkeypatch.setattr(adapters, "detect_tail_risk_reversion", lambda *a, **k: _tailrev_result())
+    monkeypatch.setattr(_bv_engines, "detect_bb_squeeze", lambda *a, **k: _bb_result())
+    monkeypatch.setattr(_bv_engines, "detect_ttm_squeeze", lambda *a, **k: _ttm_result())
+    monkeypatch.setattr(_bv_engines, "detect_volume_money_surge", lambda *a, **k: _vsurge_result())
+    monkeypatch.setattr(_bv_engines, "detect_52w_high_pullback", lambda *a, **k: _pullback_result())
+    monkeypatch.setattr(_rev_engines, "detect_tail_risk_reversion", lambda *a, **k: _tailrev_result())
     for engine in (adapters.vcp_engine, adapters.oversold_reversal_engine,
                    adapters.gapdown_reclaim_engine, adapters.bb_squeeze_engine,
                    adapters.ttm_squeeze_engine, adapters.volume_money_surge_engine,

@@ -1,0 +1,347 @@
+"""차트패턴 엔진 어댑터(VCP·컵앤핸들·삼각형/플래그/쐐기/더블·트리플바텀·역H&S·라운딩·아일랜드 + bearish 컨텍스트).
+
+adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동작·API 불변.
+"""
+from __future__ import annotations
+
+from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
+from v3_discord.scanner.specialists.adapters._helpers import (
+    _breakout_vote,
+    _context_vote,
+    _evaluated_false,
+    _not_evaluated,
+)
+from v3_discord.scanner.specialists.ascending_triangle import detect_ascending_triangle
+from v3_discord.scanner.specialists.bull_flag import detect_bull_flag
+from v3_discord.scanner.specialists.bull_pennant import detect_bull_pennant
+from v3_discord.scanner.specialists.cup_handle import detect_cup_handle
+from v3_discord.scanner.specialists.descending_triangle import detect_descending_triangle
+from v3_discord.scanner.specialists.double_bottom import detect_double_bottom
+from v3_discord.scanner.specialists.double_top import detect_double_top
+from v3_discord.scanner.specialists.falling_wedge import detect_falling_wedge
+from v3_discord.scanner.specialists.head_shoulders_top import detect_head_shoulders_top
+from v3_discord.scanner.specialists.inverse_head_shoulders import detect_inverse_head_shoulders
+from v3_discord.scanner.specialists.island_bottom import detect_island_bottom
+from v3_discord.scanner.specialists.price_channel import detect_price_channel
+from v3_discord.scanner.specialists.rectangle_breakout import detect_rectangle_breakout
+from v3_discord.scanner.specialists.rounding_bottom import detect_rounding_bottom
+from v3_discord.scanner.specialists.symmetrical_triangle import detect_symmetrical_triangle
+from v3_discord.scanner.specialists.triple_bottom import detect_triple_bottom
+from v3_discord.scanner.specialists.vcp import detect_vcp
+
+
+def vcp_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """VCP base detector → vote. resistance=pivot (breakout ref), support=base low."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("vcp_engine", "VCP", "NO_DAILY_HISTORY")
+    result = detect_vcp(hist)
+    if result is None:
+        return _not_evaluated("vcp_engine", "VCP", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_vcp:
+        return _evaluated_false("vcp_engine", "VCP")
+
+    votes = ["VCP_DETECTED", f"VCP_STATE_{result.state.upper()}"]
+    if result.near_pivot:
+        votes.append("VCP_NEAR_PIVOT")
+    key_levels: dict[str, float] = {}
+    if result.pivot_price > 0:
+        key_levels["resistance"] = result.pivot_price
+    if result.base_low > 0:
+        key_levels["support"] = result.base_low
+    return SpecialistVote(
+        engine_name="vcp_engine",
+        family_scores={},
+        votes=votes,
+        key_levels=key_levels,
+        activation_conditions=["level_respect", "rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"],
+    )
+
+
+def cup_handle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """Cup-and-handle (O'Neil) base → vote. resistance=pivot(handle/right-rim high), support=handle low.
+
+    돌파 setup(SWING_BREAKOUT)이므로 activation=level_respect+rvol_confirm(돌파 거래량 확인) —
+    vcp/momentum_breakout 동형. family_scores 비움 = 측정후가중(원칙 G). 패턴 부재/이력 부족은 honest.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("cup_handle_engine", "CUP_HANDLE", "NO_DAILY_HISTORY")
+    result = detect_cup_handle(hist)
+    if result is None:
+        return _not_evaluated("cup_handle_engine", "CUP_HANDLE", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_cup_handle:
+        return _evaluated_false("cup_handle_engine", "CUP_HANDLE")
+
+    votes = ["CUP_HANDLE_DETECTED"]
+    if result.near_pivot:
+        votes.append("CUP_HANDLE_NEAR_PIVOT")
+    key_levels: dict[str, float] = {}
+    if result.pivot_price > 0:
+        key_levels["resistance"] = result.pivot_price
+    if result.handle_low > 0:
+        key_levels["support"] = result.handle_low
+    return SpecialistVote(
+        engine_name="cup_handle_engine",
+        family_scores={},
+        votes=votes,
+        key_levels=key_levels,
+        activation_conditions=["level_respect", "rvol_confirm"],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"],
+    )
+
+
+def rectangle_breakout_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """사각형/박스 돌파 → vote. resistance=box_top·support=box_bottom. SWING_BREAKOUT."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("rectangle_breakout_engine", "RECTANGLE", "NO_DAILY_HISTORY")
+    result = detect_rectangle_breakout(hist)
+    if result is None:
+        return _not_evaluated("rectangle_breakout_engine", "RECTANGLE", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "rectangle_breakout_engine", "RECTANGLE",
+        detected=result.is_rectangle_breakout, near=result.near_breakout,
+        resistance=result.box_top, support=result.box_bottom,
+    )
+
+
+def ascending_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """상승삼각형(평평 저항+상승 저점) → vote. resistance=flat upper·support=rising trendline now."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("ascending_triangle_engine", "ASC_TRIANGLE", "NO_DAILY_HISTORY")
+    result = detect_ascending_triangle(hist)
+    if result is None:
+        return _not_evaluated("ascending_triangle_engine", "ASC_TRIANGLE", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "ascending_triangle_engine", "ASC_TRIANGLE",
+        detected=result.is_ascending_triangle, near=result.near_resistance,
+        resistance=result.resistance, support=result.support,
+    )
+
+
+def bull_flag_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """불 플래그(flagpole 후 좁은 평행 채널) → vote. resistance=flag_upper·support=flag_lower."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("bull_flag_engine", "BULL_FLAG", "NO_DAILY_HISTORY")
+    result = detect_bull_flag(hist)
+    if result is None:
+        return _not_evaluated("bull_flag_engine", "BULL_FLAG", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "bull_flag_engine", "BULL_FLAG",
+        detected=result.is_bull_flag, near=result.near_breakout,
+        resistance=result.flag_upper, support=result.flag_lower,
+    )
+
+
+def falling_wedge_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """하락쐐기(수렴 하락) 상단 돌파 → vote. resistance=upper_line_now·support=lower_line_now."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("falling_wedge_engine", "FALLING_WEDGE", "NO_DAILY_HISTORY")
+    result = detect_falling_wedge(hist)
+    if result is None:
+        return _not_evaluated("falling_wedge_engine", "FALLING_WEDGE", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "falling_wedge_engine", "FALLING_WEDGE",
+        detected=result.is_falling_wedge, near=(result.state == "near_breakout"),
+        resistance=result.upper_line_now, support=result.lower_line_now,
+    )
+
+
+def double_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """더블바텀 W(두 저점+neckline) → vote. resistance=neckline·support=min(L1,L2). SWING_BREAKOUT."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("double_bottom_engine", "DOUBLE_BOTTOM", "NO_DAILY_HISTORY")
+    result = detect_double_bottom(hist)
+    if result is None:
+        return _not_evaluated("double_bottom_engine", "DOUBLE_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "double_bottom_engine", "DOUBLE_BOTTOM",
+        detected=result.is_double_bottom, near=result.near_neckline,
+        resistance=result.neckline_price, support=result.support_price,
+    )
+
+
+def bull_pennant_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """불 페넌트(flagpole 후 소형 수렴 삼각형) → vote. resistance=pennant_upper·support=pennant_lower."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("bull_pennant_engine", "BULL_PENNANT", "NO_DAILY_HISTORY")
+    result = detect_bull_pennant(hist)
+    if result is None:
+        return _not_evaluated("bull_pennant_engine", "BULL_PENNANT", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "bull_pennant_engine", "BULL_PENNANT",
+        detected=result.is_bull_pennant, near=result.near_breakout,
+        resistance=result.pennant_upper, support=result.pennant_lower,
+    )
+
+
+def inverse_head_shoulders_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """역헤드앤숄더(반전) neckline 돌파 → vote. resistance=neckline·support=우어깨 저점."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("inverse_head_shoulders_engine", "INVERSE_HS", "NO_DAILY_HISTORY")
+    result = detect_inverse_head_shoulders(hist)
+    if result is None:
+        return _not_evaluated("inverse_head_shoulders_engine", "INVERSE_HS", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "inverse_head_shoulders_engine", "INVERSE_HS",
+        detected=result.is_inverse_hs, near=result.near_neckline,
+        resistance=result.neckline_price, support=result.support_price,
+    )
+
+
+def triple_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """트리플바텀(세 유사 저점+neckline) 돌파 → vote. resistance=neckline·support=저점 cluster."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("triple_bottom_engine", "TRIPLE_BOTTOM", "NO_DAILY_HISTORY")
+    result = detect_triple_bottom(hist)
+    if result is None:
+        return _not_evaluated("triple_bottom_engine", "TRIPLE_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "triple_bottom_engine", "TRIPLE_BOTTOM",
+        detected=result.is_triple_bottom, near=result.near_neckline,
+        resistance=result.neckline_price, support=result.support_price,
+    )
+
+
+def rounding_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """라운딩바텀/소서(완만 U자) → vote. resistance=left rim·support=saucer low. SWING_BREAKOUT."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("rounding_bottom_engine", "ROUNDING_BOTTOM", "NO_DAILY_HISTORY")
+    result = detect_rounding_bottom(hist)
+    if result is None:
+        return _not_evaluated("rounding_bottom_engine", "ROUNDING_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "rounding_bottom_engine", "ROUNDING_BOTTOM",
+        detected=result.is_rounding_bottom, near=result.near_rim,
+        resistance=result.left_rim, support=result.saucer_low,
+    )
+
+
+def symmetrical_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """대칭삼각형(coil, neutral) → vote. 상방 돌파만 진입 setup(SWING_BREAKOUT), 하방/forming은 측정 태그.
+
+    resistance=upper_line_now·support=lower_line_now. 방향 중립이라 breakout_direction이 'up'일 때만
+    playbook/activation을 단다(돌파 방향 예단 금지·measure-first). family_scores 비움(원칙 G)."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("symmetrical_triangle_engine", "SYM_TRIANGLE", "NO_DAILY_HISTORY")
+    result = detect_symmetrical_triangle(hist)
+    if result is None:
+        return _not_evaluated("symmetrical_triangle_engine", "SYM_TRIANGLE", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_symmetrical_triangle:
+        return _evaluated_false("symmetrical_triangle_engine", "SYM_TRIANGLE")
+    votes = ["SYM_TRIANGLE_DETECTED"]
+    is_up = result.breakout_direction == "up"
+    if is_up:
+        votes.append("SYM_TRIANGLE_BREAKOUT_UP")
+    elif result.breakout_direction == "down":
+        votes.append("SYM_TRIANGLE_BREAKOUT_DOWN")
+    key_levels: dict[str, float] = {}
+    if result.upper_line_now > 0:
+        key_levels["resistance"] = result.upper_line_now
+    if result.lower_line_now > 0:
+        key_levels["support"] = result.lower_line_now
+    return SpecialistVote(
+        engine_name="symmetrical_triangle_engine",
+        family_scores={},
+        votes=votes,
+        key_levels=key_levels,
+        activation_conditions=["level_respect", "rvol_confirm"] if is_up else [],
+        risk_flags=[],
+        allowed_playbooks=["SWING_BREAKOUT"] if is_up else [],
+    )
+
+
+def island_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """아일랜드 바텀(bullish 반전) → vote. resistance=갭업봉 저가·support=island low. SWING_BREAKOUT."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("island_bottom_engine", "ISLAND_BOTTOM", "NO_DAILY_HISTORY")
+    result = detect_island_bottom(hist)
+    if result is None:
+        return _not_evaluated("island_bottom_engine", "ISLAND_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    return _breakout_vote(
+        "island_bottom_engine", "ISLAND_BOTTOM",
+        detected=result.is_island_bottom, near=result.near_resistance,
+        resistance=result.gap_up_low, support=result.support_price,
+    )
+
+
+def descending_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """하락삼각형(bearish risk, 롱 회피/측정) → vote-only. support=flat lower·resistance=하락 상단선."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("descending_triangle_engine", "DESC_TRIANGLE", "NO_DAILY_HISTORY")
+    result = detect_descending_triangle(hist)
+    if result is None:
+        return _not_evaluated("descending_triangle_engine", "DESC_TRIANGLE", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_descending_triangle:
+        return _evaluated_false("descending_triangle_engine", "DESC_TRIANGLE")
+    votes = ["DESC_TRIANGLE_DETECTED"]
+    if result.breakdown:
+        votes.append("DESC_TRIANGLE_BREAKDOWN")
+    elif result.near_support:
+        votes.append("DESC_TRIANGLE_NEAR_SUPPORT")
+    return _context_vote("descending_triangle_engine", votes,
+                         resistance=result.resistance, support=result.support)
+
+
+def double_top_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """더블탑 M(bearish risk, 롱 회피/측정) → vote-only. support=neckline·resistance=double-top cap."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("double_top_engine", "DOUBLE_TOP", "NO_DAILY_HISTORY")
+    result = detect_double_top(hist)
+    if result is None:
+        return _not_evaluated("double_top_engine", "DOUBLE_TOP", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_double_top:
+        return _evaluated_false("double_top_engine", "DOUBLE_TOP")
+    votes = ["DOUBLE_TOP_DETECTED"]
+    if result.near_neckline:
+        votes.append("DOUBLE_TOP_NEAR_NECKLINE")
+    return _context_vote("double_top_engine", votes,
+                         resistance=result.resistance_price, support=result.neckline_price)
+
+
+def head_shoulders_top_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """헤드앤숄더 탑(bearish risk, 롱 회피/측정) → vote-only. support=neckline·resistance=head."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("head_shoulders_top_engine", "HS_TOP", "NO_DAILY_HISTORY")
+    result = detect_head_shoulders_top(hist)
+    if result is None:
+        return _not_evaluated("head_shoulders_top_engine", "HS_TOP", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_hs_top:
+        return _evaluated_false("head_shoulders_top_engine", "HS_TOP")
+    votes = ["HS_TOP_DETECTED"]
+    if result.near_neckline:
+        votes.append("HS_TOP_NEAR_NECKLINE")
+    return _context_vote("head_shoulders_top_engine", votes,
+                         resistance=result.resistance_price, support=result.neckline_price)
+
+
+def price_channel_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """가격 채널(context, 진입 단독 아님) → vote-only. resistance=upper line·support=lower line."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("price_channel_engine", "PRICE_CHANNEL", "NO_DAILY_HISTORY")
+    result = detect_price_channel(hist)
+    if result is None:
+        return _not_evaluated("price_channel_engine", "PRICE_CHANNEL", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_price_channel:
+        return _evaluated_false("price_channel_engine", "PRICE_CHANNEL")
+    votes = [f"PRICE_CHANNEL_{str(result.channel_type).upper()}"]
+    return _context_vote("price_channel_engine", votes,
+                         resistance=result.upper_line_now, support=result.lower_line_now)
