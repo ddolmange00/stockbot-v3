@@ -146,7 +146,10 @@
 - [x] **L2 ✅ 완료(`03194b1`, order-path, THE critical)** `risk_sizer +support_floor` · stop=min(atr_stop, zone_lo−zone_stop_buffer_atr*atr)
   lowering-only · **per_share_risk=entry−stop 재계산**(이전 stop_distance 고정=zone 깊은 stop이 qty 미축소→예산초과 실버그 수정) ·
   post-min 가드 · `zone_stop_buffer_atr=0.5`(env). support_floor=None=byte-동일. Codex /codex-safety GO. +9 테스트·3302 passed.
-- [ ] **L3 (DEFER)** `LevelRespect` zone band(conditions + signals_assembler) — L1/L2 검증 후.
+- [x] **L3 ✅ 완료(`bd06b84`, order-path activation)** `signals_assembler` support_zone_lo/hi emit · `LevelRespect` support
+  hold-test가 zone이 .support 앵커를 포함할 때(watcher 진입 게이트와 **동일** 조건 zone_lo<=support<=zone_hi) 기준을 zone
+  하단으로 → 활성화 floor가 진입(zone_hi)·stop(zone_lo)과 같은 지지 영역. Codex /codex-safety safety-neutral·적발 MINOR
+  비정합(활성화 zone vs 진입 단일선)을 watcher 게이트 미러로 해소. +5 테스트·3307 passed.
 - [ ] **Slice-0 (BLOCKED)** KR 호가단위 round-to-tick + ±30% clamp를 `kis_order_client` 단일 송신점에. **권위 호가단위 1차출처
   확보 전 구현 금지**(원칙 A)·owner+probe. zone 독립(단일선 limit도 현 int() 절삭).
 - [ ] **M (데이터 누적 후)** zone-vs-line·zone_width/ATR·confluence_count forward edge DSR/PBO. ⚠️현 tag_verdict(prior-close→high)는
