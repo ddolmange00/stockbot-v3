@@ -150,8 +150,11 @@
   hold-test가 zone이 .support 앵커를 포함할 때(watcher 진입 게이트와 **동일** 조건 zone_lo<=support<=zone_hi) 기준을 zone
   하단으로 → 활성화 floor가 진입(zone_hi)·stop(zone_lo)과 같은 지지 영역. Codex /codex-safety safety-neutral·적발 MINOR
   비정합(활성화 zone vs 진입 단일선)을 watcher 게이트 미러로 해소. +5 테스트·3307 passed.
-- [ ] **Slice-0 (BLOCKED)** KR 호가단위 round-to-tick + ±30% clamp를 `kis_order_client` 단일 송신점에. **권위 호가단위 1차출처
-  확보 전 구현 금지**(원칙 A)·owner+probe. zone 독립(단일선 limit도 현 int() 절삭).
+- [x] **Slice-0 ✅ 대부분 완료(un-blocked)** KR 호가단위 정렬. **권위 표 검증**(2023-01-25 개편 공지 2 출처 수렴→`common/utils/kr_tick.py`,
+  `bacdb7b`) + **order-path 통합**(`18721b8`: `_submit` round_to_kr_tick[매수 down·매도 up]·order_loop PULLBACK_LIMIT sizing-前 정렬=
+  Codex MAJOR naked 윈도우 해소·OSM/commit/wire 단일소스) + **probe 스크립트**(`scripts/probe_kis_tick.py`=호가 사다리 간격 실측 대조,
+  owner 장중 실행). 잔여: ⓐ**owner: 장중 `probe_kis_tick` 실행해 표 최종확정**(원칙 A·라이브 점화 전) ⓑ±30% 일일제한 fail-loud(reference
+  가격 plumbing, 후속). +23 테스트.
 - [ ] **M (데이터 누적 후)** zone-vs-line·zone_width/ATR·confluence_count forward edge DSR/PBO. ⚠️현 tag_verdict(prior-close→high)는
   entry-price 독립→zone ENTRY 경제성(fill/MAE/R)은 per-trade 추적 신설 필요. confluence_count→bounce는 현 substrate로 측정 가능.
 - 대표님 결정(설계 doc §결정): limit=zone_hi(채택)·측정 전 섀도우 출하(STOP=순수 리스크 기하·ENTRY=대표님 의도 정합·RANKING alpha 미추가).
