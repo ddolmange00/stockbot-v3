@@ -131,6 +131,26 @@
 - 측정 통과 후 게이트(⛔ 지금 켜기 금지, improvement_loop DSR/PBO/≥2 cohort 필수): **RG-G1** kospi 게이트 opt-out/exposure-router · **RG-G2** QUALITY_DEFENSIVE archetype · **RG-G3** mean-reversion regime 제한 · **RG-G4** sector/factor 집중 cap(현 MAX_POSITIONS 개수 cap만 — 같은 섹터 5종목 가능, KR 테마 동조성 위험) · **RG-G5** volatility targeting live sizing(Kelly full 금지·0.25 cap).
 - 검증: scanner-side=deep-review 자급, activation/order-path 접촉=`/codex-safety`. family 비움·trade-inert 불변식 테스트.
 
+### P5-Z — 지지/저항 "선 → 구간(zone)" (대표님 지시 2026-06-13) [설계 SSOT=`docs/support_zone_design.md`]
+
+> 단일 지지선 = `lo==hi`인 degenerate zone. `level_confluence.py`가 이미 ATR-cluster zone(lo/hi/count)을 만들지만
+> trade-inert였음 → 진입 기하 좌표로 승격(target=zone_hi·stop=zone_lo−버퍼·sizing=실 entry-stop 거리). measure-first:
+> 선=폭0 zone의 환원이라 family/랭킹 무접촉. 조사=Codex GPT Pro 심층 + 워크플로(14에이전트) 적대검증 4렌즈가 설계결함
+> 다수 적발→실코드 재현 검증 후 수정(특히 `lo<=support<=hi` 자가-DoS·±30% category error 드롭).
+
+- [x] **W ✅ 완료(`a167cbf`, 스캐너·trade-inert)** `KeyLevels +support_zone_lo/hi/count`(additive·zone부재 byte-동일·_opt_zone)
+  + `candidate_ranker` nearest_support_zone stamp(flat) + writer 매핑. +12 테스트(self-DoS 회귀 핀 포함). 3293 passed.
+- [ ] **L1 (order-path·/codex-safety)** `WatchResult +support_floor` · `watcher._pullback` zone-aware(target=zone_hi·
+  support_floor=zone_lo·zone 부재 단일선 폴백·**band 메커니즘 미변경**=proximity lockstep 유지) · `order_loop` support_floor 스레딩.
+- [ ] **L2 (order-path·/codex-safety, THE critical)** `risk_sizer +support_floor` · stop=min(atr_stop, zone_lo−atr*0.5) lowering-only ·
+  **per_share_risk=entry−stop 재계산**(현 risk_sizer.py:198 stop_distance만=실버그·zone 깊은 stop이 qty 미축소→예산초과) · post-min 가드.
+- [ ] **L3 (DEFER)** `LevelRespect` zone band(conditions + signals_assembler) — L1/L2 검증 후.
+- [ ] **Slice-0 (BLOCKED)** KR 호가단위 round-to-tick + ±30% clamp를 `kis_order_client` 단일 송신점에. **권위 호가단위 1차출처
+  확보 전 구현 금지**(원칙 A)·owner+probe. zone 독립(단일선 limit도 현 int() 절삭).
+- [ ] **M (데이터 누적 후)** zone-vs-line·zone_width/ATR·confluence_count forward edge DSR/PBO. ⚠️현 tag_verdict(prior-close→high)는
+  entry-price 독립→zone ENTRY 경제성(fill/MAE/R)은 per-trade 추적 신설 필요. confluence_count→bounce는 현 substrate로 측정 가능.
+- 대표님 결정(설계 doc §결정): limit=zone_hi(채택)·측정 전 섀도우 출하(STOP=순수 리스크 기하·ENTRY=대표님 의도 정합·RANKING alpha 미추가).
+
 ### P6 — 계획 분할진입 EntryPlan (1·2·3차) [선결: **P4의 L3**]
 
 > 대표님 비전: 최초 진입 전부터 계획된 1·2·3차 분할(지지선 사다리). 감정적 물타기 금지.
