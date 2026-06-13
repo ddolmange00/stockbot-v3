@@ -298,3 +298,56 @@ class TestWatcherParamsInvariants:
     def test_nonpositive_param_rejected(self):
         with pytest.raises(ValueError):
             WatcherParams(chase_cap_pct=0.0)
+
+
+# --- PULLBACK 지지 ZONE 진입 (L1) ---------------------------------------------
+
+class TestPullbackSupportZone:
+    """지지선 '구간' 진입: flat support 앵커가 zone 안이면 target=zone_hi·stop floor=zone_lo."""
+
+    def test_zone_override_uses_zone_hi_and_carries_floor(self):
+        # flat support=100(앵커)·zone(98~101,count2). trigger 100 ∈ zone → target=zone_hi=101·
+        # stop floor=zone_lo=98. price=101.5 ∈ [101, 101*1.01] → PULLBACK_LIMIT at zone_hi.
+        c = _cand("SWING_PULLBACK_BUY", support=100.0,
+                  support_zone_lo=98.0, support_zone_hi=101.0, support_zone_count=2)
+        r = _w().evaluate(c, _snap(101.5))
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+        assert r.limit_price == 101.0          # zone_hi(지지 구간 첫 터치)
+        assert r.trigger_ref == 101.0          # proximity lockstep
+        assert r.support_floor == 98.0         # zone_lo(sizer stop floor)
+        assert r.ref_source == "support.zone"
+
+    def test_no_zone_fields_single_line_no_floor(self):
+        # zone 필드 없음 → 단일선 verbatim(support_floor=None). price=100.5 → limit=100(byte-동일).
+        r = _w().evaluate(_cand("SWING_PULLBACK_BUY", support=100.0), _snap(100.5))
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+        assert r.limit_price == 100.0
+        assert r.support_floor is None
+        assert r.ref_source == "support"
+
+    def test_trigger_outside_zone_no_override(self):
+        # 앵커(support=100)가 zone(150~151) 밖 → override 안 함(무관 클러스터로 점프 차단)=단일선.
+        c = _cand("SWING_PULLBACK_BUY", support=100.0,
+                  support_zone_lo=150.0, support_zone_hi=151.0, support_zone_count=2)
+        r = _w().evaluate(c, _snap(100.5))
+        assert r.limit_price == 100.0
+        assert r.support_floor is None
+        assert r.ref_source == "support"
+
+    def test_paired_support_anchor_no_zone_override(self):
+        # paired thesis support → ref_source="paired.support" → flat zone override 안 함(M1 audit:
+        # paired 정밀 레벨을 flat 집계 zone과 mismatch 금지).
+        c = CandidateItem(
+            symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+            swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+            engine_family_scores=EngineFamilyScores(liquidity=90.0),
+            allowed_playbooks=("SWING_PULLBACK_BUY",),
+            key_levels=KeyLevels(support=100.0, support_zone_lo=98.0, support_zone_hi=101.0,
+                                 support_zone_count=2),
+            playbook_levels={"SWING_PULLBACK_BUY": KeyLevels(support=100.0)},
+            activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        )
+        r = _w().evaluate(c, _snap(100.5))
+        assert r.ref_source == "paired.support"
+        assert r.support_floor is None
+        assert r.limit_price == 100.0

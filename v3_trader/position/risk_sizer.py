@@ -111,6 +111,10 @@ class SizingParams:
         default_factory=lambda: dict(_V2_ATR_SL_MULT_BY_TIER)
     )
     atr_mult_fallback: float = 2.0    # unknown tier -> V2 default sl_atr_mult (buy_handler.py:72)
+    # 지지 zone(L2): support_floor(zone_lo)이 주어지면 stop을 zone 하단보다 이 ATR 배수만큼 아래로
+    # 내릴 수 있다(진짜 zone 이탈 vs wick 구분). ConfluenceParams.tolerance_atr_mult(0.5)와 동일 스케일
+    # 재사용(zone 폭<=0.5 ATR과 정합). lowering-only(stop을 절대 올리지 않음). >=0(0=zone 하단 정각).
+    zone_stop_buffer_atr: float = 0.5
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이므로 risk%/notional%는 boot에서 범위검증(<=0이면 무포지션/음수 사이징,
@@ -127,6 +131,13 @@ class SizingParams:
         if not (isinstance(self.atr_mult_fallback, (int, float))
                 and math.isfinite(self.atr_mult_fallback) and self.atr_mult_fallback > 0):
             raise ValueError(f"atr_mult_fallback must be positive finite, got {self.atr_mult_fallback!r}")
+        # zone_stop_buffer_atr는 0 허용(zone 하단 정각 stop)이나 음수/비유한이면 stop을 zone 위로
+        # 올려(min이 무효) 의도와 어긋남 → boot fail-loud.
+        if not (isinstance(self.zone_stop_buffer_atr, (int, float))
+                and math.isfinite(self.zone_stop_buffer_atr) and self.zone_stop_buffer_atr >= 0):
+            raise ValueError(
+                f"zone_stop_buffer_atr must be a finite number >= 0, got {self.zone_stop_buffer_atr!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -171,8 +182,15 @@ class RiskSizer:
         atr: float,
         account_equity: float,
         tier: str = _DEFAULT_TIER,
+        support_floor: float | None = None,
     ) -> SizingResult:
-        """Compute (stop_loss, qty) for a long entry under a fixed krw risk budget."""
+        """Compute (stop_loss, qty) for a long entry under a fixed krw risk budget.
+
+        ``support_floor`` (지지 zone 하단 = zone_lo, L1 watcher가 운반): 주어지면 초기 stop을 zone
+        하단 - 버퍼까지 LOWERING-ONLY로 내릴 수 있다(진짜 zone 이탈에서만 손절). per_share_risk는
+        실제 stop 거리로 재계산되어 qty가 줄어 예산을 지킨다. None(기본·IMMEDIATE·breakout)이면
+        순수 ATR stop = 기존 동작 byte-동일.
+        """
         atr_mult = self._atr_mult(tier)
 
         # --- boundary cases (architecture rule H: enumerate before computing) ---
@@ -191,11 +209,25 @@ class RiskSizer:
 
         stop_distance = atr_mult * atr
         stop_loss = entry_price - stop_distance
+        # 지지 zone stop floor(L2): support_floor(zone_lo)이 유효하면 stop을 zone 하단 - 버퍼까지
+        # 내릴 수 있다(LOWERING-ONLY: ATR stop보다 깊을 때만 채택, 절대 위로 안 올림 = 진입 시점 초기
+        # stop 선택일 뿐 "SL 올리기만" 위반 아님). support_floor가 비유한/<=0/>=entry면 무시 — zone이
+        # 진입가 위면 지지가 아니다. 깊어진 stop은 아래 per_share_risk 재계산이 qty로 흡수.
+        if (
+            support_floor is not None
+            and math.isfinite(support_floor)
+            and 0.0 < support_floor < entry_price
+        ):
+            stop_loss = min(stop_loss, support_floor - self._p.zone_stop_buffer_atr * atr)
         if stop_loss <= 0:
-            # ATR so large the stop sits at/below zero -- cannot place a valid long stop.
+            # ATR(또는 zone floor)이 너무 깊어 stop이 0 이하 -- 유효한 long stop 불가.
             return self._no_entry(atr_mult, "stop_below_zero")
 
-        per_share_risk = stop_distance  # entry_price - stop_loss
+        # per_share_risk = 실제 stop 거리(entry - stop_loss). zone floor가 stop을 ATR 거리보다 깊게
+        # 내리면 risk/share가 커지므로 qty가 줄어야 예산을 지킨다(이전엔 stop_distance로 굳어 zone-
+        # floored 깊은 stop에서 qty 미축소 → 실위험 예산초과 = 적대검증·실측 확인 버그). support_floor
+        # None이면 stop_loss = entry - stop_distance라 per_share_risk == stop_distance = 기존과 동일.
+        per_share_risk = entry_price - stop_loss
         risk_amount = account_equity * self._p.risk_per_trade_pct / 100.0
         raw_qty = math.floor(risk_amount / per_share_risk)
         if raw_qty < 1:

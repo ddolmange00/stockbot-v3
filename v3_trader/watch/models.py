@@ -29,4 +29,8 @@ class WatchResult:
     limit_price: float | None
     archetype: Archetype | None
     trigger_ref: float | None
-    ref_source: str  # e.g. "orb_high", "snapshot.vwap", "key_levels.vwap", "none"
+    ref_source: str  # e.g. "orb_high", "snapshot.vwap", "key_levels.vwap", "support.zone", "none"
+    # 지지 zone 진입(L1): PULLBACK이 지지 confluence zone으로 트리거됐을 때 zone 하단(zone_lo)을
+    # 운반한다 → risk_sizer가 stop을 zone 아래로 깊게 두고 그 거리로 사이징(L2). None = zone 미적용
+    # (단일선·breakout·IMMEDIATE) → sizer 순수 ATR stop. default None이라 기존 생성자 전부 무변경.
+    support_floor: float | None = None

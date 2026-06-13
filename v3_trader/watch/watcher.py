@@ -96,6 +96,31 @@ def _read_source(source: str, kl: KeyLevels, snap: PriceSnapshot) -> float | Non
     return _finite_pos(getattr(kl, source, None))
 
 
+def _support_zone_override(
+    kl: KeyLevels, ref_source: str, trigger: float
+) -> tuple[float | None, float | None]:
+    """지지 confluence zone(flat)을 PULLBACK 진입 기하로 쓸지 결정 — 둘 다 충족 시만(thesis-safe):
+
+    ① ``ref_source == "support"`` — FLAT 지지 앵커일 때만. paired thesis(playbook_levels[primary])는
+       자체 정밀 단일 레벨을 유지한다(flat 집계 zone과 mismatch 금지 — M1 audit 2026-06-10).
+    ② ``zone_lo <= trigger <= zone_hi`` — 앵커가 zone 안에 있을 때만. zone이 이 앵커의 지지 영역을
+       실제로 대표함을 보장(zone_hi로의 점프가 무관한 다른 클러스터로 튀지 않음 — nearest_support_zone
+       이 .support와 다른 클러스터일 수 있다=실측).
+
+    충족 → (zone_lo, zone_hi): _pullback이 target=zone_hi(지지 구간 첫 터치)·stop floor=zone_lo로 전환.
+    미충족 → (None, None): 단일선 verbatim 폴백(behavior 무변경).
+    """
+    if ref_source != "support":
+        return None, None
+    lo = _finite_pos(kl.support_zone_lo)
+    hi = _finite_pos(kl.support_zone_hi)
+    if lo is None or hi is None:
+        return None, None
+    if not (lo <= trigger <= hi):
+        return None, None
+    return lo, hi
+
+
 def _resolve_trigger(
     sources: tuple[str, ...],
     paired: KeyLevels | None,
@@ -151,7 +176,8 @@ class Watcher:
 
         price = snapshot.price
         if archetype is _PULLBACK:
-            return self._pullback(price, trigger, ref_source)
+            zone_lo, zone_hi = _support_zone_override(candidate.key_levels, ref_source, trigger)
+            return self._pullback(price, trigger, ref_source, zone_lo, zone_hi)
         cap = (
             self._p.reclaim_chase_cap_pct
             if archetype is _RECLAIM
@@ -176,18 +202,33 @@ class Watcher:
             trigger_ref=trigger, ref_source=ref_source,
         )
 
-    def _pullback(self, price: float, target: float, ref_source: str) -> WatchResult:
-        band_high = target * (1.0 + self._p.pullback_band_pct / 100.0)
-        chase_high = target * (1.0 + self._p.chase_cap_pct / 100.0)
-        if price < target:
+    def _pullback(
+        self, price: float, target: float, ref_source: str,
+        zone_lo: float | None = None, zone_hi: float | None = None,
+    ) -> WatchResult:
+        # 지지 zone이 있으면 진입 기하를 zone 상단(zone_hi = 지지 구간 첫 터치, "풀백을 지지에 매수")으로
+        # 옮기고 stop floor=zone_lo를 운반한다. band/chase 메커니즘은 동일 pct로 새 anchor에 적용 →
+        # observe_scheduler proximity가 trigger_ref(=anchor)+pullback_band_pct로 자동 lockstep(발산 없음).
+        # zone 없으면 단일선 target verbatim(support_floor=None → sizer ATR-only stop, byte-동일).
+        if zone_lo is not None and zone_hi is not None:
+            anchor: float = zone_hi
+            support_floor: float | None = zone_lo
+            ref = f"{ref_source}.zone"
+        else:
+            anchor = target
+            support_floor = None
+            ref = ref_source
+        band_high = anchor * (1.0 + self._p.pullback_band_pct / 100.0)
+        chase_high = anchor * (1.0 + self._p.chase_cap_pct / 100.0)
+        if price < anchor:
             intent, limit = TriggerIntent.WATCH, None
         elif price <= band_high:
-            intent, limit = TriggerIntent.PULLBACK_LIMIT, target
+            intent, limit = TriggerIntent.PULLBACK_LIMIT, anchor
         elif price <= chase_high:
-            intent, limit = TriggerIntent.QUEUE, target
+            intent, limit = TriggerIntent.QUEUE, anchor
         else:
             intent, limit = TriggerIntent.WATCH, None
         return WatchResult(
             intent=intent, limit_price=limit, archetype=Archetype.PULLBACK,
-            trigger_ref=target, ref_source=ref_source,
+            trigger_ref=anchor, ref_source=ref, support_floor=support_floor,
         )

@@ -2055,6 +2055,9 @@ def _evaluate_and_submit_entry(
         atr=_finite_or_zero(rt.indicators.get_atr(symbol)),
         account_equity=account_equity,
         tier=tier,
+        # 지지 zone 진입(L1·L2): watcher가 zone으로 트리거했으면 zone 하단(zone_lo)을 stop floor로
+        # 운반(없으면 None → 순수 ATR stop, byte-동일). PULLBACK_LIMIT만 zone을 운반·IMMEDIATE는 None.
+        support_floor=watch.support_floor,
     )
     if sizing.sizable:
         risk = rt.risk_engine.evaluate(
@@ -3659,6 +3662,9 @@ def main(argv: list[str] | None = None) -> None:
         risk_per_trade_pct=settings.get_float("SIZING_RISK_PER_TRADE_PCT", _sz_def.risk_per_trade_pct),
         max_position_pct=settings.get_float("SIZING_MAX_POSITION_PCT", _sz_def.max_position_pct),
         atr_mult_fallback=settings.get_float("SIZING_ATR_MULT_FALLBACK", _sz_def.atr_mult_fallback),
+        zone_stop_buffer_atr=settings.get_float(
+            "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
+        ),
     )
     _dc_def = DeciderParams()
     decider_params = DeciderParams(

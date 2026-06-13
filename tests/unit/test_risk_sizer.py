@@ -213,3 +213,48 @@ def test_sizing_params_rejects_invalid_fallback():
         SizingParams(atr_mult_fallback=0.0)
     with pytest.raises(ValueError):
         SizingParams(atr_mult_fallback=float("nan"))
+
+
+# --- 지지 zone stop floor (L2) ------------------------------------------------
+
+def test_support_floor_deepens_stop_and_recomputes_per_share_risk():
+    # THE critical 핀: zone floor가 stop을 ATR 거리보다 깊게 내리면 per_share_risk=entry-stop로
+    # 재계산되어 qty가 줄어야 예산을 지킨다(이전 버그: per_share_risk=stop_distance로 굳어 qty 미축소).
+    # entry=10000·atr=300·mega(1.0)→atr_stop=9700. support_floor=8500→zone_stop=8500-0.5*300=8350.
+    s = _sizer(max_position_pct=1000.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=8_500)
+    assert s.stop_loss == 8_350.0          # min(9700, 8350) = zone floor
+    assert s.per_share_risk == 1_650.0     # entry - stop (NOT 300 = stop_distance)
+    assert s.qty == 60                     # floor(100000/1650), 깊은 stop → 작은 qty
+
+
+def test_support_floor_none_byte_identical_to_atr_only():
+    base = _sizer(max_position_pct=1000.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega")
+    same = _sizer(max_position_pct=1000.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=None)
+    assert (base.stop_loss, base.per_share_risk, base.qty) == (9_700.0, 300.0, 333)
+    assert (same.stop_loss, same.per_share_risk, same.qty) == (9_700.0, 300.0, 333)
+
+
+def test_support_floor_shallow_is_lowering_only():
+    # support_floor가 ATR stop보다 얕으면(zone_stop > atr_stop) min이 atr_stop 유지 — 위로 안 올림.
+    # entry=10000·atr=300·atr_stop=9700, support_floor=9900→zone_stop=9750>9700.
+    s = _sizer(max_position_pct=1000.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=9_900)
+    assert s.stop_loss == 9_700.0
+    assert s.per_share_risk == 300.0
+
+
+def test_support_floor_at_or_above_entry_ignored():
+    s = _sizer(max_position_pct=1000.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=10_500)
+    assert s.stop_loss == 9_700.0          # support_floor>=entry → 무시(지지 아님)
+
+
+def test_support_floor_driving_stop_below_zero_no_entry():
+    # zone floor가 너무 깊어 stop<=0 → 무진입(stop_below_zero).
+    s = _sizer().size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=100)
+    assert not s.sizable
+    assert s.reason == "stop_below_zero"
