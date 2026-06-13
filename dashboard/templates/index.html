@@ -183,7 +183,7 @@
       </section>
       <!-- 트레이딩 루프 실시간 (observe 관찰 또는 점화 시 갱신) -->
       <section>
-        <h2>📡 트레이딩 루프 실시간 <span class="hint muted">관찰(observe) 가동 또는 점화 시 후보별 판단·현재가·지지·목표진입·못 산 이유 갱신</span></h2>
+        <h2>📡 트레이딩 루프 실시간 <span class="hint muted">관찰(observe) 가동 또는 점화 시 후보별 판단·현재가·지지·목표진입·예상손절/익절·R:R·못 산 이유 갱신</span></h2>
         <div class="body">
           <div id="stStatus" class="sysrow"></div>
           <div id="stAlerts" style="margin-top:10px"></div>
@@ -1735,6 +1735,9 @@
         { key:"current_price",label:"현재가",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"support",label:"지지",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"target_price",label:"목표진입",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"sl",label:"예상손절",num:true,render:v=>v!=null?`<span class="neg">${num(v,0)}</span>`:"—" },
+        { key:"tp1",label:"예상익절",num:true,render:v=>v!=null?`<span class="pos">${num(v,0)}</span>`:"—" },
+        { key:"rr",label:"R:R",num:true,render:v=>v!=null?num(v,2):"—" },
         { key:"capture_volume",label:"포착거래량",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"data_age_sec",label:"갱신전",num:true,render:v=>ageLabel(v) },
         { key:"missing_confirmations",label:"미충족",render:v=>(v&&v.length)?esc(v.join(",")):"—" },
