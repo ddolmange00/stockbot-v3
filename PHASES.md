@@ -72,7 +72,7 @@
 - [x] **P1-4 ✅ `5b5f14f`** 대시보드 — ⓐ페이퍼 누적 PnL 곡선(shadow_reader 페어링 시계열 렌더) ⓑ봇 발전 패널(`improvement_reader.py`: promotion 기록=DSR/PBO 통과 증거 표시).
 - [x] **P1-5 ✅ `7ef91da`** AC-7 — reloader `load_failed` 플래그 → `_empty_watchlist_note` "고장 의심" 분기 + alert 라우팅(빈-스캔 vs reload-결함 구분).
 - [~] B-2-4 = P1-2에 흡수 완료. B-2-5 브리핑 채널 연동 = P8-1 선행 후.
-- [ ] **P1-6(후속, 2026-06-12 라이브 실측)** observe 가용성 — 잔고 read의 일시 네트워크 ConnectError(transport 재시도 2회로 못 덮는 순단)가 observe를 fail-loud 종료시키고 **launchd 재기동이 없어 남은 데이터 데이 손실**(6/12 장중 2회 실측, err 로그 잔재). 완화 후보: ⓐlaunchd KeepAlive(crash-only) ⓑobserve에 supervisor 래퍼(order_loop 동형) ⓒbalance read만 pass-skip 백오프(fail-loud 계약 약화라 설계 검토 필요). heartbeat 체커가 죽음은 알리지만(텔레그램) 되살리진 않음. 설계질문 포함=별도 슬라이스.
+- [x] **P1-6 ✅ 완료(`95a3796`, 2026-06-13)** observe 가용성 — 잔고 read의 일시 네트워크 ConnectError(transport 2-retry 초과→KisApiError)가 read-only observe를 fail-loud 종료시켜 그날 데이터 손실(6/12 2회 실측)하던 갭. **채택=ⓒ-done-right(per-pass transient 내성+에스컬레이션)**: `run_observe_loop`이 observe_once를 (KisApiError·KisAuthError·BalanceParseError) 3종만 잡아 그 패스 skip+재시도(observe는 주문0이라 보호청산 누락 없음=안전), 지속(≥3 연속)만 Telegram 에스컬레이션(AC-7 동형), 프로그래밍 버그는 전파→크래시→heartbeat 경보(코드결함 fail-loud 유지)+ENTRY heartbeat로 first-pass 크래시 사각 폐쇄(Codex LOW). 검증=Codex /codex-safety safety-neutral(order_loop 무변경 확인)·+5 테스트. **잔여 옵션(미채택, 불요)**: ⓐlaunchd KeepAlive·ⓑsupervisor 래퍼=ⓒ로 충분(transient 자가치유+버그는 여전히 표면화).
 - 검증 완료: 3,163+ passed·ruff clean·deep-review+Codex(커밋 메시지 참조). **잔여 owner 액션**: heartbeat plist 설치 + 텔레그램 실발화 1회 육안 확인(실 토큰 환경).
 
 ### P2 — KIS API 과부하 방지 (게이트 없음, **현재 위험 활성**)
