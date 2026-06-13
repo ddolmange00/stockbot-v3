@@ -1,9 +1,20 @@
-"""Pure Connors RSI(2) composite detector over completed daily bars.
+"""Pure Connors-RSI composite detector (V2 RSI(2) variant) over completed daily bars.
 
-Ports the FULL Connors-Alvarez (2009) composite from V2 ``engine/connors_rsi.py`` — V3's
+Ports the FULL 3-component composite from V2 ``engine/connors_rsi.py`` — V3's
 ``specialists/oversold.py`` only uses a bare RSI(2) as one corroborating fact, so the
 3-component composite was genuinely missing (V2-deletability audit). Connors RSI is the
 mean of three 0-100 components:
+
+⚠️ Naming/parameter precision (2026-06-14 cross-validation audit, Codex-confirmed): the CANONICAL
+Connors RSI (Connors Research, ~2012; StockCharts reference) is ``CRSI(3, 2, 100)`` — price RSI
+period **3**, streak RSI 2, percent-rank 100. The 2009 book "Short Term Trading Strategies That
+Work" (Connors & Alvarez) is the bare **RSI(2)** mean-reversion strategy, which PRE-DATES the CRSI
+composite. V3's default ``rsi_period=2`` is therefore a deliberate **V2 RSI(2)-variant**, NOT the
+canonical CRSI price period. The composite ARITHMETIC (mean of the 3 normalized components) is
+identical to canonical; only the price-RSI period default differs. ``rsi_period`` is configurable,
+so to numerically reproduce a canonical CRSI(3,2,100) golden reference (e.g. cinar/indicator's CSV
+vectors) pass ``ConnorsRsiParams(rsi_period=3)``. The default stays 2 for V2 parity — changing it is
+a measure-then-weight decision (§G), not a doc fix.
 
   1. RSI(rsi_period)        — Wilder RSI of price (period=2 = very sensitive, mean-reversion core)
   2. Streak RSI            — Wilder RSI of the up/down STREAK-length series
@@ -31,7 +42,10 @@ V3 discipline (mirrors ``rs_rating.py`` / ``specialists/oversold.py``):
 
 family_scores 무관 (펀넬 vote = signal_enrichment/adapters, 측정후가중 V3 ⑤).
 
-학술 backing: Connors & Alvarez (2009) "Short Term Trading Strategies That Work".
+학술 backing: bare RSI(2) = Connors & Alvarez (2009) "Short Term Trading Strategies That Work";
+the CRSI composite structure (mean of price-RSI + streak-RSI + percent-rank) = Connors Research
+(~2012). Canonical CRSI = (3, 2, 100); this module defaults to the V2 RSI(2) variant — see the
+parameter-precision note above.
 """
 from __future__ import annotations
 
@@ -54,9 +68,10 @@ ConnorsSignal = Literal[
 
 @dataclass(frozen=True)
 class ConnorsRsiParams:
-    """Detector thresholds. Defaults = V2 ``engine/connors_rsi.py`` (Connors-Alvarez standard)."""
+    """Detector thresholds. Defaults = V2 ``engine/connors_rsi.py`` (RSI(2) variant; canonical
+    Connors RSI is CRSI(3,2,100) — see module docstring's parameter-precision note)."""
 
-    rsi_period: int = 2            # V2 rsi_period — price RSI(2)
+    rsi_period: int = 2            # V2 rsi_period — price RSI(2). Canonical CRSI uses 3 (configurable)
     streak_period: int = 2         # V2 streak_period — Streak RSI(2)
     lookback_pr: int = 100         # V2 lookback_pr — percent-rank window (1-day returns)
 

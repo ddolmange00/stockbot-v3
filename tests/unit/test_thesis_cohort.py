@@ -78,6 +78,19 @@ def test_velocity_reduces_multiple_points_per_day_to_last():
     assert compute_thesis_velocity(rec) == 1.0
 
 
+def test_velocity_drops_post_anchor_score_point():
+    # A malformed/backfilled record carries a point dated AFTER last_seen (2026-06-03). Velocity must
+    # IGNORE it — that point is inside the forward window (a look-ahead leak otherwise). With it dropped,
+    # only 06-01(rank5)→06-02(rank3) remain → climbed → 1.0. If the post-anchor rank-1 point were read,
+    # the trajectory [5,3,1] would still be 1.0, so make the post-anchor point a FALL that would change
+    # the answer: 06-01(rank1)→06-02(rank3) = fell → 0.0; a post-anchor rank-1 would make [1,3,1] = 0.5.
+    rec = _rec(
+        last_seen="2026-06-02",
+        points=(_pt("2026-06-01", 1), _pt("2026-06-02", 3), _pt("2026-06-05", 1)),
+    )
+    assert compute_thesis_velocity(rec) == 0.0  # post-anchor 06-05 point dropped → only [1,3] → fell
+
+
 # --------------------------- forward outcome ---------------------------
 
 _P = VerdictParams()   # missed_upside_pct=5.0, round_trip_cost_pct=0.0 (flat, turnover None)

@@ -22,7 +22,9 @@ peeks at bar t+1. A forward path is walked in order; the first bar whose LOW bre
 *previously-set* (prior-bar) stop is the exit (a stop placed from bars up to t can only be hit on
 t+1 onward — checking it against bar t's own low would be using that bar to both set and trigger the
 stop). The exit price is the stop level (a stop order fills at the stop, modulo slippage the caller
-adds). If no stop is ever broken within the horizon, the exit is the last close (time exit) — the
+adds) — UNLESS that bar's open gapped through the stop, in which case the optional ``opens`` input
+books the fill at the worse open (gap-through honesty, identical to ``triple_barrier.first_touch``).
+If no stop is ever broken within the horizon, the exit is the last close (time exit) — the
 SAME vertical-barrier semantics as ``triple_barrier``.
 
 Pure: stdlib only, consumes ``common.indicators.wilder_atr``, no upward imports (common/ rule).
@@ -154,8 +156,9 @@ class ChandelierOutcome:
 
     ``label``       = LOWER (the trailing stop was hit), VERTICAL (held to the horizon → last close),
                       or NONE (no evaluable path / never enough bars to even arm a stop).
-    ``return_pct``  = signed % vs entry at the exit (GROSS — caller subtracts round-trip cost), the
-                      stop level on a LOWER hit, the last close on VERTICAL.
+    ``return_pct``  = signed % vs entry at the exit (GROSS — caller subtracts round-trip cost): the
+                      stop level on a LOWER hit (or the worse gap-through open when ``opens`` shows the
+                      bar opened at/below the stop), the last close on VERTICAL.
     ``touch_index`` = 0-based forward-bar index of the exit; -1 if NONE.
     ``stop_at_exit``= the stop level that triggered (LOWER) or the last armed stop (VERTICAL); None if
                       a stop was never armed within the horizon.
@@ -175,6 +178,7 @@ def chandelier_exit_outcome(
     params: ChandelierParams = ChandelierParams(),
     *,
     warmup_bars: Sequence[tuple[float, float, float]] | None = None,
+    opens: Sequence[float] | None = None,
 ) -> ChandelierOutcome:
     """Simulate the LONG Chandelier trailing stop over a forward path → exit return (GROSS %).
 
@@ -192,6 +196,16 @@ def chandelier_exit_outcome(
         already have the prior month of daily bars). Without warmup, the stop only arms once
         ``period + 1`` FORWARD bars exist (so a short forward window yields VERTICAL/NONE — honest, not
         a fabricated early stop).
+      - ``opens`` = OPTIONAL forward-bar opens (same length as ``highs``), for gap-through fill
+        honesty — IDENTICAL semantics to ``triple_barrier.first_touch``'s ``opens``. When a LOWER
+        stop-out bar's OPEN is already at/below the resting stop (a gap-down THROUGH the stop), a real
+        stop order cannot fill at the stop level — it fills at the (worse) open. The exit is then booked
+        at the open instead of the stop (``min`` — conservative direction only). Without ``opens`` the
+        exit is booked at the stop level (the daily-OHLC bar-granularity limitation). This keeps the
+        trailing-exit labeler SYMMETRIC with the fixed-barrier labeler so the measure-then-weight
+        exit-rule COMPARISON (``backtest.run_backtest``) is not biased toward the trailing stop on
+        gap-down days (the asymmetry a cross-validation audit caught — first_touch already priced
+        gap-through, chandelier did not).
 
     CAUSALITY (the load-bearing invariant, proven by test):
       The stop checked against forward bar t's LOW is the stop computed from all bars STRICTLY BEFORE
@@ -202,7 +216,9 @@ def chandelier_exit_outcome(
 
     Resolution (long basis, conservative like ``first_touch``):
       - The FIRST forward bar whose low <= the prior (already-armed) stop → LOWER, exit at the stop
-        level (a resting stop fills at the stop). return_pct = (stop - entry)/entry·100.
+        level (a resting stop fills at the stop). return_pct = (stop - entry)/entry·100. If ``opens``
+        is given and that bar's open already gapped at/below the stop, the exit is booked at the open
+        (worse) instead — ``min`` of the two, conservative only.
       - If no armed stop is ever broken within the horizon (== ``len(forward)`` bars), the exit is the
         last finite close → VERTICAL (same as the triple-barrier vertical).
       - No forward bars, or never enough history to arm a stop AND no finite close → NONE.
@@ -217,6 +233,8 @@ def chandelier_exit_outcome(
     n = len(highs)
     if not (len(lows) == n and len(closes) == n):
         raise ValueError("highs/lows/closes must be equal length")
+    if opens is not None and len(opens) != n:
+        raise ValueError("opens must match highs/lows/closes length when provided")
 
     # Build the warmup prefix (pre-entry bars). These are history the stop may use to arm at bar 0 but
     # are NEVER themselves exit bars (the trade is not held before entry).
@@ -258,6 +276,13 @@ def chandelier_exit_outcome(
         # 1. Check the CURRENT bar's low against the stop armed by PRIOR bars (causal trigger).
         if prev_stop is not None and _finite(low) and low <= prev_stop:
             ret = (prev_stop - entry_price) / entry_price * 100.0
+            # Gap-through honesty (mirror of triple_barrier.first_touch): if this bar's OPEN already
+            # gapped at/below the resting stop, a stop order fills at the (worse) open, not the stop.
+            # Book the worse of the two (min) — conservative only. opens absent/non-finite → stop level.
+            if opens is not None:
+                o = opens[i]
+                if _finite(o) and o <= prev_stop:
+                    ret = min(ret, (o - entry_price) / entry_price * 100.0)
             return ChandelierOutcome(TouchLabel.LOWER, ret, i, prev_stop)
         # 2. Track terminal close for the vertical exit (independent of high/low validity).
         if _finite(c):

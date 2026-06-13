@@ -107,6 +107,52 @@ def test_trail_never_loosens():
     assert out.stop_at_exit == pytest.approx(14.0)
 
 
+# ── opens gap-through honesty (2026-06-14 cross-validation audit: symmetry with first_touch) ──
+
+def test_gap_down_open_through_stop_books_at_open_not_stop():
+    # Same path as test_trail_ratchets_up_and_exits_on_touch: stop ratchets to 14, bar3 low 10 breaks
+    # it. But bar3 OPENS at 8 — a gap DOWN through the resting stop 14. A real stop order cannot fill
+    # at 14; it fills at the (worse) open 8. The labeler must book 8, not 14 (else it flatters the
+    # trailing exit on gap days vs the fixed-barrier labeler, which already prices gap-through).
+    out = chandelier_exit_outcome(
+        100.0, highs=[14, 15, 16, 16], lows=[13, 14, 15, 10], closes=[14, 15, 16, 11],
+        params=_P, warmup_bars=_WARM, opens=[14, 15, 16, 8],
+    )
+    assert out.label is TouchLabel.LOWER
+    assert out.touch_index == 3
+    assert out.stop_at_exit == pytest.approx(14.0)  # the stop that triggered is unchanged
+    # Fill booked at the gap-down open 8, not the stop 14.
+    assert out.return_pct == pytest.approx((8.0 - 100.0) / 100.0 * 100.0)
+
+
+def test_open_at_or_above_stop_is_not_gap_through_books_at_stop():
+    # bar3 opens at 14.5 (ABOVE the stop 14) then trades down to low 10 — a normal intrabar stop-out,
+    # NOT a gap-through. The fill stays at the stop level 14 (open 14.5 > stop → no adjustment).
+    out = chandelier_exit_outcome(
+        100.0, highs=[14, 15, 16, 16], lows=[13, 14, 15, 10], closes=[14, 15, 16, 11],
+        params=_P, warmup_bars=_WARM, opens=[14, 15, 16, 14.5],
+    )
+    assert out.label is TouchLabel.LOWER
+    assert out.return_pct == pytest.approx((14.0 - 100.0) / 100.0 * 100.0)
+
+
+def test_non_finite_open_falls_back_to_stop_level():
+    # A corrupt (NaN) open on the stop-out bar is ignored → fill at the stop level (existing behavior).
+    out = chandelier_exit_outcome(
+        100.0, highs=[14, 15, 16, 16], lows=[13, 14, 15, 10], closes=[14, 15, 16, 11],
+        params=_P, warmup_bars=_WARM, opens=[14, 15, 16, float("nan")],
+    )
+    assert out.label is TouchLabel.LOWER
+    assert out.return_pct == pytest.approx((14.0 - 100.0) / 100.0 * 100.0)
+
+
+def test_opens_length_mismatch_raises():
+    with pytest.raises(ValueError, match="opens must match"):
+        chandelier_exit_outcome(
+            100.0, highs=[14, 15], lows=[13, 14], closes=[14, 15], params=_P, opens=[14],
+        )
+
+
 def test_vertical_when_no_stop_break():
     # Monotone rise, never breaks the trailing stop → VERTICAL at the last close.
     out = chandelier_exit_outcome(

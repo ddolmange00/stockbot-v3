@@ -63,9 +63,11 @@ class SignalPath:
     closes: Sequence[float]
     label: str = ""  # optional provenance (symbol/date/tag) — 집계엔 무관, 추적용
     warmup_bars: Sequence[tuple[float, float, float]] | None = None
-    # Forward bar OPENS (optional, 동일 길이) — triple-barrier LOWER 갭스루 체결가 정직화 입력
-    # (open<=stop 갭다운이면 스톱가가 아닌 시가로 손실 기재 = 보수). None = 기존 동작.
-    # ChandelierExit는 자체 스톱 시뮬(별도 검수 경로)이라 미적용 — 한계 정직 명시.
+    # Forward bar OPENS (optional, 동일 길이) — LOWER 갭스루 체결가 정직화 입력: open<=stop 갭다운이면
+    # 스톱가가 아닌 시가로 손실 기재 = 보수. None = 기존 동작(스톱/배리어 레벨 기재). BOTH exit rules가
+    # 동일 적용 — first_touch(고정배리어)와 chandelier_exit_outcome(트레일링) 둘 다 opens=path.opens를
+    # 받아 갭다운을 시가로 체결한다(2026-06-14 교차검증 감사: 둘이 비대칭이면 트레일링 비교가 갭일에
+    # 유리하게 편향됨 → 대칭화). 일봉 OHLC 봉-단위 한계는 opens 미제공 시에만 잔존.
     opens: Sequence[float] | None = None
     # 진입 직전(참조) 세션의 거래대금(원) — size-aware 비용(round_trip_for) 입력. None = 미상
     # (보수 fallback). run_backtest 자체는 사용하지 않음(flat cost) — 소비자가 rebase에 쓴다.
@@ -110,7 +112,7 @@ class ChandelierExit:
     def evaluate(self, path: SignalPath) -> BarrierOutcome:
         out = chandelier_exit_outcome(
             path.entry_price, path.highs, path.lows, path.closes, self.params,
-            warmup_bars=path.warmup_bars,
+            warmup_bars=path.warmup_bars, opens=path.opens,
         )
         return BarrierOutcome(
             label=out.label, return_pct=out.return_pct, touch_index=out.touch_index

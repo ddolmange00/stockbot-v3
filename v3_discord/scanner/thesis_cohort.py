@@ -66,9 +66,18 @@ def compute_thesis_velocity(record: ThesisRecord) -> float | None:
     on upsert, but ThesisRecord.from_dict does NOT re-sort, so a hand-edited/foreign file could load
     out of order. We take each trading_date's LATEST observation (max observed_at_utc) as that day's
     final rank, then measure climbs across DISTINCT days in date order.
+
+    The "all dated <= last_seen" claim above is ENFORCED, not merely assumed (cross-validation audit
+    MINOR): a malformed/backfilled record could carry a score point dated AFTER last_seen, which would
+    otherwise let velocity read from inside the forward window (a look-ahead leak, since velocity is a
+    bucketing feature finalized at the anchor). We drop any such point. The comparison is lexicographic
+    on the ISO ``YYYY-MM-DD`` strings (chronological for ISO dates) — no parse, so no new failure mode
+    on a malformed last_seen; for the realistic valid-but-future-dated case it is exact.
     """
     by_date: dict[str, int] = {}
     for p in sorted(record.score_history, key=lambda q: datetime.fromisoformat(q.observed_at_utc)):
+        if p.trading_date > record.last_seen:     # post-anchor point → outside the feature window, drop
+            continue
         by_date[p.trading_date] = p.rank          # later observed_at_utc overwrites → day's final rank
     ranks = [by_date[d] for d in sorted(by_date)]  # distinct days, chronological
     if len(ranks) < 2:
