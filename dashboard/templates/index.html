@@ -548,7 +548,8 @@
         const side = (s.side||'').toUpperCase();
         const sideC = side==='LONG'?'var(--green)':(side==='SHORT'?'var(--red)':'var(--muted)');
         const status = s.status || '—';
-        const statusC = status==='IN ZONE'?'var(--green)':(status==='WAIT ENTRY'?'var(--gold)':'var(--muted)');
+        const statusC = status==='IN ZONE'?'var(--green)':(status==='WAIT ENTRY'?'var(--gold)'
+          :(status==='보유중'?'var(--blue)':'var(--muted)'));
         const mssBadge = s.mss_aligned===true ? '<span class="rq-badge ready" style="margin-left:4px">⚡MSS</span>' : '';
         const scenLine = (ph!=null)
           ? `<div style="font-size:11px;margin-bottom:3px"><b style="color:var(--green)">A ${esc(s.hold_label||'유지')} ${ph}%</b>`
