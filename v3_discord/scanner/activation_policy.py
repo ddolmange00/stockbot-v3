@@ -15,10 +15,14 @@ mean-reversion(pullback/oversold→SWING_PULLBACK_BUY/gapdown reclaim→EVENT_GA
 스캐너 필터가 아니라 트레이더 게이트라 조건 추가가 recall을 해치지 않는다(진입에 확인을 요구할
 뿐). 조건을 더할수록 트레이더는 더 보수적 = 더 안전.
 
-universal baseline(KR long): spread_ok(미시구조)+kospi_trend_ok(시장 추세). route 정상경로의
-liquidity/regime 엔진에 의존하지 않고 정책이 보장한다(profile/custom runner 우회 대비). 신호
-부재 시 트레이더에서 NA→pending이라 data-honest(deprecated market_regime_ok·producer 없는
-sector_alignment는 baseline 금지).
+universal baseline(KR long): spread_ok(미시구조 GARBAGE 필터)만. **시장 추세(kospi_trend_ok)는
+universal 게이트에서 제거**(2026-06-13 대표님 지침): 시장 레짐은 진입을 전역 차단하는 hard gate가
+아니라 trader-side 소프트 가중치(RiskEngine REGIME_WEAK risk_score) + P5-1 KospiRegimeState
+BULL/SIDEWAYS/BEAR 코호트 측정축으로 분리한다 — 하락장이라고 좋은 가격에 도달한 좋은 종목을
+차단하지 않는다(value/pullback 사냥터 보존). 안전(stop/kill/daily-loss/drawdown/gross/equity)·
+쓰레기(spread/liquidity)만 hard block; 전략 신호(regime/RSI/MTF/volume/sector)는 전부 soft weight.
+archetype별 setup-trigger(level_respect/rvol_confirm 등)는 "좋은 가격에 산다"의 진입 트리거라
+유지(보수적 차단 아님). deprecated market_regime_ok·producer 없는 sector_alignment는 baseline 금지.
 
 이 모듈은 순수(외부의존 0). 매핑은 config-overridable(ActivationPolicy)이고 모든 조건은
 candidate_schema의 ACTIVATION_CONDITIONS 화이트리스트에 속한다(테스트가 강제).
@@ -37,7 +41,7 @@ class ActivationPolicy:
     조건 토큰은 candidate_schema.ACTIVATION_CONDITIONS 화이트리스트 값만(테스트 강제).
     """
 
-    universal: tuple[str, ...] = ("spread_ok", "kospi_trend_ok")
+    universal: tuple[str, ...] = ("spread_ok",)  # 미시구조 GARBAGE 필터만; 시장추세는 게이트 아님(소프트 가중치)
     by_candidate_type: dict[str, tuple[str, ...]] = field(default_factory=lambda: {
         # 참여도/거래량이 thesis인 type → rvol_confirm 요구.
         "INTRADAY_MOMENTUM": ("rvol_confirm", "vwap_control"),

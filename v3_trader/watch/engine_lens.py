@@ -12,7 +12,7 @@ engine saw it and what to watch carefully (positive setups) or watch out for (ri
 DISCIPLINE
   - **Curated, not a dump.** The overwhelming majority of ``engine_votes`` are diagnostics —
     ``*_EVALUATED_FALSE`` (engine ran, no pattern) / ``*_NOT_EVALUATED:*`` (no data) / context
-    tags (``LIQUIDITY_ASSESSED``, ``KOSPI_TREND_GATE_ATTACHED``). Those carry no observation
+    tags (``LIQUIDITY_ASSESSED``, ``KOSPI_REGIME_SOFT_WEIGHT``). Those carry no observation
     perspective, so :func:`lenses_for` maps ONLY the curated positive/risk tags and silently
     skips everything else (an unmapped vote yields no lens — never a fabricated one, principle A).
   - **Trade-inert (principle G).** This is an observation/display + future-measurement axis. It

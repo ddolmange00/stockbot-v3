@@ -89,20 +89,22 @@ def _liquidity_engine(classified: ClassifiedCandidate) -> SpecialistVote:
 
 
 def _regime_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    """시장 레짐 게이트를 candidate에 부착(평가는 trader activation에서 라이브 KOSPI 지수로).
+    """시장 레짐을 **vote-only soft 마커**로 부착(activation 게이트 아님).
 
-    `kospi_trend_ok` = KOSPI 지수가 20일선 위 ∧ 20일 수익률 > 1%(V2 'bull' 추세 절반).
-    이전 `market_regime_ok`(VKOSPI 공포지수 포함)는 신뢰 가능한 라이브 VKOSPI 소스 부재
-    (2026-06-03 KRX/yfinance/FDR/pykrx 전부 실패)로 영구 NA가 되어, 추세 절반만 게이트로
-    전환. 공포(VKOSPI) 절반은 별도 슬라이스(소스 확보 후). family_scores는 비운다 —
-    레짐은 hard gate(activation_required)이지 ranking 점수가 아니다(§6.7 측정 전 점수화 금지).
+    2026-06-13 대표님 지침: 시장 추세(kospi_trend_ok)는 진입을 전역 차단하는 hard gate에서
+    제거됐다 — 하락장이라고 좋은 가격에 도달한 좋은 종목을 차단하면 value/pullback 진입을 죽인다.
+    레짐은 ①trader-side 소프트 가중치(RiskEngine REGIME_WEAK risk_score, 차단 아님) ②P5-1
+    KospiRegimeState BULL/SIDEWAYS/BEAR 코호트 측정축(forward edge를 레짐별로 측정)으로 분리된다.
+    스캐너는 라이브 KOSPI 지수를 갖지 않으므로(레짐 평가는 trader-side) 여기선 게이트도 점수도
+    달지 않고, 게이트가 의도적으로 제거됐음을 표시하는 감사 마커만 emit한다(family_scores·
+    activation_conditions·key_levels 전부 비움 — pocket_pivot vote-only 선례 3948723 동형).
     """
     return SpecialistVote(
         engine_name="regime_engine",
         family_scores={},
-        votes=["KOSPI_TREND_GATE_ATTACHED"],
+        votes=["KOSPI_REGIME_SOFT_WEIGHT"],
         key_levels={},
-        activation_conditions=["kospi_trend_ok"],
+        activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],
     )

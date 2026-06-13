@@ -61,12 +61,13 @@ def test_all_type_routed_phase2_engines_are_not_implemented():
         assert vote.votes == [f"NOT_IMPLEMENTED:{name}"]
 
 
-def test_regime_engine_attaches_kospi_trend_gate_no_score():
+def test_regime_engine_is_vote_only_soft_not_a_gate():
+    # 2026-06-13: 시장 추세(kospi_trend_ok)는 전역 hard gate에서 제거 — regime_engine은
+    # vote-only 마커만 emit하고 activation을 달지 않는다(레짐=소프트 가중치+코호트, 차단 아님).
     vote = run_specialist("regime_engine", _classified("X"))
-    assert vote.family_scores == {}  # regime은 hard gate, ranking 점수 날조 안 함
-    assert vote.votes == ["KOSPI_TREND_GATE_ATTACHED"]
-    # 게이트는 trader activation에서 라이브 KOSPI 지수로 평가(kospi_trend_ok).
-    assert vote.activation_conditions == ["kospi_trend_ok"]
+    assert vote.family_scores == {}              # ranking 점수 날조 안 함(측정 전 점수화 금지)
+    assert vote.votes == ["KOSPI_REGIME_SOFT_WEIGHT"]
+    assert vote.activation_conditions == []      # 게이트 제거(전역 차단 아님)
 
 
 def test_liquidity_engine_emits_no_fabricated_score():
@@ -77,11 +78,11 @@ def test_liquidity_engine_emits_no_fabricated_score():
 
 def test_rank_applies_scan7_baseline_activation_for_momentum_with_no_pattern():
     # 패턴 미검출(votes=[]) INTRADAY_MOMENTUM 후보도 ranker가 baseline activation을 붙여
-    # rvol_confirm + universal(spread_ok/kospi_trend_ok)을 갖는다(SCAN-7 갭 해소, no-op 아님).
+    # rvol_confirm + universal(spread_ok)을 갖는다(SCAN-7 갭 해소, no-op 아님).
     [r] = rank([_scored("M", 70.0, [])])
     assert "rvol_confirm" in r.activation_conditions
     assert "spread_ok" in r.activation_conditions
-    assert "kospi_trend_ok" in r.activation_conditions
+    assert "kospi_trend_ok" not in r.activation_conditions  # 레짐=소프트, 게이트 아님
 
 
 # --------------------------------------------------------------------------- #

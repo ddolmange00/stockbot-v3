@@ -35,7 +35,7 @@ def test_diagnostic_and_noise_votes_are_skipped() -> None:
         "VCP_EVALUATED_FALSE",
         "BB_SQUEEZE_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY",
         "LIQUIDITY_ASSESSED",
-        "KOSPI_TREND_GATE_ATTACHED",
+        "KOSPI_REGIME_SOFT_WEIGHT",
         "NO_DAILY_HISTORY",
         "STOCK_TREND_SIDEWAYS",
     ]

@@ -1,6 +1,6 @@
 """Baseline activation 정책 테스트 (SCAN-7).
 
-핵심 불변식: ①universal(spread_ok/kospi_trend_ok) 항상 ②참여도 thesis archetype만
+핵심 불변식: ①universal(spread_ok)만 항상 — 시장추세(kospi_trend_ok)는 게이트 아님(소프트 가중치 분리) ②참여도 thesis archetype만
 rvol_confirm ③mean-reversion(pullback/oversold→SWING_PULLBACK_BUY/gapdown→EVENT_GAP_FILL)은
 rvol_confirm 미요구 ④모든 정책 조건은 candidate_schema 화이트리스트 ⑤기존 조건 순서보존 병합.
 순수(외부의존 0).
@@ -27,17 +27,20 @@ def test_all_policy_conditions_are_whitelisted():
     assert not unknown, f"정책에 화이트리스트 밖 조건: {unknown}"
 
 
-def test_universal_always_present():
+def test_universal_is_spread_ok_only_regime_not_a_gate():
+    # 2026-06-13: 시장추세(kospi_trend_ok)는 universal hard 게이트에서 제거 — 미시구조
+    # GARBAGE 필터(spread_ok)만 universal. 레짐은 trader-side 소프트 가중치+코호트로 분리.
     conds = baseline_conditions([], [])
-    assert "spread_ok" in conds
-    assert "kospi_trend_ok" in conds
+    assert "spread_ok" in conds                  # 미시구조 GARBAGE 필터(유일 universal)
+    assert "kospi_trend_ok" not in conds         # 시장 추세는 게이트 아님(전역 차단 제거)
 
 
 def test_momentum_type_requires_rvol_confirm():
     # 패턴 미검출이어도 INTRADAY_MOMENTUM type이면 rvol_confirm 요구(갭 해소).
     conds = baseline_conditions(["INTRADAY_MOMENTUM"], [])
     assert "rvol_confirm" in conds
-    assert "spread_ok" in conds and "kospi_trend_ok" in conds
+    assert "spread_ok" in conds
+    assert "kospi_trend_ok" not in conds         # 레짐은 게이트 아님
 
 
 def test_swing_breakout_requires_rvol_and_level():
@@ -58,7 +61,7 @@ def test_mean_reversion_does_not_require_rvol_confirm():
 
 def test_unknown_archetype_gets_universal_only():
     conds = baseline_conditions(["__nonexistent__"], ["__nope__"])
-    assert set(conds) == {"spread_ok", "kospi_trend_ok"}
+    assert set(conds) == {"spread_ok"}   # universal = spread_ok only (regime는 게이트 아님)
 
 
 def test_merge_preserves_existing_order_and_dedups():
@@ -71,7 +74,8 @@ def test_merge_preserves_existing_order_and_dedups():
     assert merged[0] == "rvol_confirm"
     assert merged[1] == "level_respect"
     assert merged.count("rvol_confirm") == 1   # dedup
-    assert "spread_ok" in merged and "kospi_trend_ok" in merged
+    assert "spread_ok" in merged
+    assert "kospi_trend_ok" not in merged   # 레짐은 게이트 아님(전역 차단 제거)
 
 
 def test_producer_specific_rvol_confirm_preserved():

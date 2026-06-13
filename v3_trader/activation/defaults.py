@@ -11,8 +11,12 @@ trade thesis and the V2 directional logic that backs it (Quant Researcher review
     INTRADAY_VWAP     -> vwap_control   a VWAP-reclaim lives or dies on holding VWAP.
     SWING_BREAKOUT    -> level_respect  validity = clean break/hold of resistance, not volume.
     SWING_PULLBACK    -> level_respect  thesis = price respecting support on the retest.
-    SWING_TREND       -> kospi_trend_ok  multi-day trend depends on the broad KOSPI regime
-                                        (index above 20-day MA + positive 20-day return).
+    SWING_TREND       -> level_respect  trend-follow entry is a pullback to support (the watcher
+                                        reads SWING_TREND_FOLLOW as support-based); a borderline-
+                                        volume entry confirms on price respecting its support, NOT
+                                        the broad market regime. (2026-06-13 대표님 지침: 시장
+                                        레짐은 소프트 가중치이지 게이트가 아니다 — 이전 corroborator
+                                        였던 kospi_trend_ok는 숨은 잔여 regime 게이트였다.)
     EVENT_DRIVEN      -> catalyst_confirm  the setup IS the catalyst.
     GAP_FOLLOW        -> pre_range_hold  gap continuation needs the premarket range to hold.
 
@@ -28,7 +32,7 @@ DEFAULT_CORROBORATION_MAP: dict[str, str] = {
     "INTRADAY_VWAP": "vwap_control",
     "SWING_BREAKOUT": "level_respect",
     "SWING_PULLBACK": "level_respect",
-    "SWING_TREND": "kospi_trend_ok",
+    "SWING_TREND": "level_respect",  # 2026-06-13: regime은 게이트 아님(소프트 가중치) — setup 레벨로 corroborate
     "EVENT_DRIVEN": "catalyst_confirm",
     "GAP_FOLLOW": "pre_range_hold",
 }
