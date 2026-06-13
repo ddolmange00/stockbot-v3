@@ -18,13 +18,13 @@ from common.contracts.candidate_schema import (
 from common.utils.atomic_json import read_jsonl, write_json
 from common.utils.env_loader import BootGuardError
 from common.utils.time_utils import market_trading_date
+from v3_trader.interface.telegram.alerts import TelegramNotifier
 from v3_trader.main import (
     _import_log_record,
     expected_trading_date,
     parse_markets,
     run_once,
 )
-from v3_trader.telegram.alerts import TelegramNotifier
 
 _TODAY = "2026-05-29"
 

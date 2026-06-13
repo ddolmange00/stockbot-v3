@@ -48,8 +48,10 @@
   - ✅ **N1-b 완료(2026-06-14)**: `v3_discord/{bot,formatters,llm}` → `v3_discord/interface/{bot,formatters,llm}`
     (atomic git mv·rename 추적·9 importer 치환[외부+내부 self-import+llm __init__]·monkeypatch seam 무손상=
     경로이동이라 alias 유지). 방화벽 가드(test_process_boundary) 통과·3804 passed.
-  - ⬜ **N1-a**: `v3_trader/telegram` → `v3_trader/interface/telegram` (order_loop.py:172 import+3285 docstring
-    터치 → /codex-safety 1회). ⬜ N1-c(대시보드 reader 그룹화)=드롭(과설계).
+  - ✅ **N1-a 완료(2026-06-14)**: `v3_trader/telegram` → `v3_trader/interface/telegram` (git mv·7 importer
+    치환·ruff import 재정렬). order_loop.py:172 import+:3285 docstring 터치 → **/codex-safety 통과**(4항목
+    TRUE: 기능 변경 0·방화벽 불변·import 무결성·알림 비차단 보호SELL 무영향). 3804 passed. ⬜ N1-c(대시보드
+    reader 그룹화)=드롭(과설계).
 - **N2. aibrain 인테이크/분류 시스템 ✅완료(2026-06-14)**: `aibrain/intake/`(IN-*.md frontmatter[필수 5종]·
   자동 `INDEX.md`·`_schema.md` SSOT+vocab·`README.md` 승격규칙) + `scripts/aibrain/intake_index.py`
   (--generate/--check, frontmatter 파서 **독립복제**[validate_state 미import]·INDEX 그룹핑 임계 10·terminal

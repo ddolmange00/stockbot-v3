@@ -31,7 +31,7 @@ from common.utils.env_loader import BootGuardError, Settings, TraderEnvGuard, lo
 from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import market_trading_date, trading_date_str
 from v3_trader.candidate_loader import LoadReport, load_report
-from v3_trader.telegram.alerts import TelegramNotifier
+from v3_trader.interface.telegram.alerts import TelegramNotifier
 
 log = get_logger(__name__)
 

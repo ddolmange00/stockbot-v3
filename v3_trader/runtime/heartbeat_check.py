@@ -27,6 +27,7 @@ from common.utils.atomic_json import AtomicWriteError, read_json_or_none, write_
 from common.utils.env_loader import load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import utc_now
+from v3_trader.interface.telegram.alerts import TelegramNotifier
 from v3_trader.runtime.heartbeat import (
     HEARTBEAT_LOOPS,
     RUNNING,
@@ -34,7 +35,6 @@ from v3_trader.runtime.heartbeat import (
     heartbeat_age_seconds,
     read_heartbeat,
 )
-from v3_trader.telegram.alerts import TelegramNotifier
 
 log = get_logger(__name__)
 

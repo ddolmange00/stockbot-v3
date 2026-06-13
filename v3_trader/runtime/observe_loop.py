@@ -83,6 +83,11 @@ from v3_trader.execution.order_reconciler import ReconcileFinding, Reconciler
 from v3_trader.execution.order_state_machine import OrderStateMachine
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
 from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
+from v3_trader.interface.telegram.alerts import (
+    BackgroundNotifier,
+    TelegramNotifier,
+    make_alert_sink,
+)
 from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
 from v3_trader.position.risk_sizer import classify_market_cap_tier
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
@@ -104,11 +109,6 @@ from v3_trader.runtime.observe_scheduler import (
     classify_tier,
     compute_proximity,
     default_jitter,
-)
-from v3_trader.telegram.alerts import (
-    BackgroundNotifier,
-    TelegramNotifier,
-    make_alert_sink,
 )
 from v3_trader.watch.engine_lens import lens_labels
 from v3_trader.watch.watcher import Watcher, WatcherParams

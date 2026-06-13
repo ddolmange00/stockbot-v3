@@ -112,6 +112,11 @@ from v3_trader.execution.paper_broker import OrderType, PaperFill, Side
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
 from v3_trader.feed.models import IndicatorFeed, PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed
+from v3_trader.interface.telegram.alerts import (
+    BackgroundNotifier,
+    TelegramNotifier,
+    make_alert_sink,
+)
 from v3_trader.loop.orchestrator import LoopParams
 from v3_trader.loop.position_factory import build_position
 from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
@@ -169,11 +174,6 @@ from v3_trader.runtime.position_store import (
     build_rehydrate_plan,
 )
 from v3_trader.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
-from v3_trader.telegram.alerts import (
-    BackgroundNotifier,
-    TelegramNotifier,
-    make_alert_sink,
-)
 
 log = get_logger(__name__)
 
@@ -3282,7 +3282,7 @@ def _make_alert(
     P1-1: ``notify`` (when given) fans the SAME message out to Telegram (the operator's phone) AFTER
     the durable write — the durable log is the floor, the fan-out the ceiling, so a slow/failing
     notifier can never cost the durable record or crash the loop. Delegates to the single shared
-    sink factory (:func:`v3_trader.telegram.alerts.make_alert_sink`) so the order loop and the
+    sink factory (:func:`v3_trader.interface.telegram.alerts.make_alert_sink`) so the order loop and the
     observe loop share ONE alert-channel implementation; ``logger=log`` keeps the CRITICAL line
     attributed to the order loop (unchanged behavior for callers that pass no notifier).
     """
