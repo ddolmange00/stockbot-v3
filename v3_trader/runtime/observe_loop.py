@@ -669,6 +669,34 @@ def _dry_run_entry(
     )
 
 
+def _setup_risk_reward(
+    candidate: CandidateItem | None, entry: float | None
+) -> tuple[float | None, float | None, float | None]:
+    """DASH-3: 예상 손절(sl)·1차 익절(tp1)·셋업 R:R(rr)을 스캐너 key_levels로 산출 — **라이브 ATR fetch
+    0**(KIS rate-limit 무부담, '있는 것만 표시' 정합).
+
+    entry = 목표진입가(watcher fill·zone_hi). sl = 진입 아래 지지 하단(support_zone_lo 우선, 없으면
+    support). tp1 = 범위 상단(resistance)이 진입보다 위일 때만(upside 존재). rr = (tp1-entry)/(entry-sl)
+    = 셋업 risk:reward. 레벨 부재/무의미(sl>=entry·tp1<=entry·entry 없음)는 honest None(원칙 D, 날조 금지).
+    ⚠️ 봇은 trailing 청산이라 이는 '구조 기준' 셋업 참조(고정 TP 아님 — 정확한 stop은 진입 시 ATR 버퍼
+    만큼 더 아래). 순수·side-effect 0.
+    """
+    if candidate is None or candidate.key_levels is None:
+        return None, None, None
+    if entry is None or not math.isfinite(entry) or entry <= 0:
+        return None, None, None
+    kl = candidate.key_levels
+    floor = kl.support_zone_lo if kl.support_zone_lo is not None else kl.support
+    sl = floor if (floor is not None and math.isfinite(floor) and 0.0 < floor < entry) else None
+    tp1 = (
+        kl.resistance
+        if (kl.resistance is not None and math.isfinite(kl.resistance) and kl.resistance > entry)
+        else None
+    )
+    rr = round((tp1 - entry) / (entry - sl), 2) if (sl is not None and tp1 is not None) else None
+    return sl, tp1, rr
+
+
 def _observe_spread_pct(snap: PriceSnapshot | None) -> float | None:
     """(ask - bid) / mid * 100 from a snapshot, or None when the book is absent/crossed."""
     if snap is None:
@@ -751,8 +779,9 @@ def build_observe_dashboard_state(
     This maps it onto the existing WatchlistView so the live panel shows, per candidate: the
     activation state, a decision (READY_ENTER / WATCH / OBSERVING / BLOCKED), the unmet
     confirmations (왜 진입 안 되는지), and any hard gate blocks. No orders, no positions (observe is
-    read-only — positions are the order loop's domain), and sl/tp/rr stay None until the dry-run
-    sizing slice (Phase 3); they are surfaced as honest blanks, never fabricated (principle D).
+    read-only — positions are the order loop's domain). DASH-3: sl/tp1/rr = 셋업 손절/익절/R:R을 스캐너
+    레벨로 산출(`_setup_risk_reward`, 라이브 ATR fetch 0)·triggering일 때만(WATCH·레벨 부재는 honest
+    blank, 원칙 D 날조 금지). ⚠️봇은 trailing 청산이라 '구조 기준' 참조(고정 TP 아님).
     """
     by_symbol = {c.symbol: c for c in candidates}
     watchlist: list[WatchlistView] = []
@@ -772,6 +801,8 @@ def build_observe_dashboard_state(
             if cand is not None and cand.key_levels is not None
             else None
         )
+        # DASH-3: 예상 손절/익절/R:R(스캐너 레벨 기준·라이브 ATR fetch 0). entry=목표진입가(ev.limit_price).
+        sl, tp1, rr = _setup_risk_reward(cand, ev.limit_price)
         watchlist.append(
             WatchlistView(
                 symbol=symbol,
@@ -780,7 +811,7 @@ def build_observe_dashboard_state(
                 decision=_observe_decision(ev, gate_allowed),
                 missing_confirmations=ev.unmet,
                 hard_blocks=gate.reasons if (gate is not None and not gate.allowed) else (),
-                sl=None, tp1=None, rr=None,  # dry-run sizing not run yet (DASH-3) — honest blanks
+                sl=sl, tp1=tp1, rr=rr,  # DASH-3: 셋업 손절/익절/R:R(레벨 기준, triggering일 때 — honest blank)
                 spread_pct=_observe_spread_pct(snap),
                 # AC-4: seconds since this candidate's last fresh poll (None when not provided / uniform
                 # polling = always fresh). Lets the panel flag a cached-stale row honestly.

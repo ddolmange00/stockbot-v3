@@ -6,6 +6,8 @@ DashboardState contract so the live panel shows decision/state/unmet/blocks per 
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from common.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -142,7 +144,50 @@ def test_decision_ready_enter_when_would_trigger():
     assert row.symbol == "A"
     assert row.decision == "READY_ENTER"
     assert row.score == 80.0
-    assert row.sl is None and row.tp1 is None and row.rr is None  # honest blanks (Phase 3)
+    assert row.sl is None and row.tp1 is None and row.rr is None  # limit_price 없음(미triggering) → blank
+
+
+# --------------------------- DASH-3: 예상 손절/익절/R:R (스캐너 레벨) ---------------------------
+def test_dash3_setup_risk_reward_populated_when_triggering():
+    # 목표진입가(limit_price)가 있으면 셋업 손절/익절/R:R 산출. _cand: support=70,000·resistance=80,000.
+    # entry=72,000 → sl=70,000·tp1=80,000·rr=(80,000-72,000)/(72,000-70,000)=4.0. 라이브 ATR fetch 0.
+    report = _report(
+        entry_evals={"A": _eval("A", would_trigger=True, limit_price=72000.0)},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    row = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS).watchlist[0]
+    assert row.sl == 70000.0      # 지지(support)
+    assert row.tp1 == 80000.0     # 범위 상단(resistance)
+    assert row.rr == 4.0
+
+
+def test_dash3_setup_risk_reward_unit_and_blanks():
+    from v3_trader.runtime.observe_loop import _setup_risk_reward
+    assert _setup_risk_reward(_cand("A"), 72000.0) == (70000.0, 80000.0, 4.0)
+    assert _setup_risk_reward(_cand("A"), None) == (None, None, None)   # entry 없음
+    assert _setup_risk_reward(None, 72000.0) == (None, None, None)      # candidate 없음
+
+
+def test_dash3_zone_lo_preferred_over_single_support():
+    from v3_trader.runtime.observe_loop import _setup_risk_reward
+    cand = replace(_cand("A"), key_levels=KeyLevels(
+        support=70000.0, resistance=80000.0,
+        support_zone_lo=71000.0, support_zone_hi=72500.0, support_zone_count=2,
+    ))
+    sl, tp1, rr = _setup_risk_reward(cand, 73000.0)
+    assert sl == 71000.0          # zone 하단 우선(단일 support 70,000 아님)
+    assert tp1 == 80000.0
+    assert rr == round((80000.0 - 73000.0) / (73000.0 - 71000.0), 2)
+
+
+def test_dash3_honest_blank_when_no_upside_to_resistance():
+    # resistance가 진입 이하(upside 없음·breakout류)면 tp1·rr blank(원칙 D), sl은 여전히 산출.
+    from v3_trader.runtime.observe_loop import _setup_risk_reward
+    cand = replace(_cand("A"), key_levels=KeyLevels(support=70000.0, resistance=71000.0))
+    sl, tp1, rr = _setup_risk_reward(cand, 72000.0)  # entry 72,000 > resistance 71,000
+    assert sl == 70000.0
+    assert tp1 is None and rr is None
 
 
 def test_decision_watch_when_activated_not_triggering():
