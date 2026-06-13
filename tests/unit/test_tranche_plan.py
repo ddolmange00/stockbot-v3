@@ -1,0 +1,333 @@
+"""Tests for TranchePlan — planned scale-in ladder, anti-martingale, plan reap (P6)."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from itertools import pairwise
+
+import pytest
+
+from v3_trader.entry.limit_reaper import ReapTrigger
+from v3_trader.entry.tranche_plan import (
+    MAX_TRANCHES,
+    TrancheLeg,
+    TranchePlan,
+    TranchePlanError,
+    TrancheStatus,
+    TrancheTrigger,
+    build_tranche_plan,
+    plan_reap_targets,
+)
+
+_NOW = "2026-06-15T00:00:00+00:00"
+
+
+def _leg(tid: int, price: float, qty: int, trig=TrancheTrigger.PULLBACK_LIMIT) -> TrancheLeg:
+    return TrancheLeg(tranche_id=tid, trigger_price=price, qty=qty, trigger=trig)
+
+
+def _plan(legs, plan_stop=900.0, equity=100_000_000.0) -> TranchePlan:
+    return TranchePlan(
+        plan_id="P1",
+        symbol="005930",
+        legs=tuple(legs),
+        plan_stop=plan_stop,
+        account_equity_at_plan=equity,
+        created_at_utc=_NOW,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# TrancheLeg invariants
+# --------------------------------------------------------------------------- #
+def test_leg_rejects_zero_qty() -> None:
+    with pytest.raises(TranchePlanError):
+        _leg(1, 1000, 0)
+
+
+def test_leg_rejects_bool_qty() -> None:
+    with pytest.raises(TranchePlanError):
+        TrancheLeg(tranche_id=1, trigger_price=1000, qty=True, trigger=TrancheTrigger.IMMEDIATE)
+
+
+def test_leg_rejects_nonfinite_price() -> None:
+    with pytest.raises(TranchePlanError):
+        _leg(1, float("nan"), 5)
+
+
+def test_leg_rejects_string_status() -> None:
+    # a bare string status would pass dataclass typing but break `is TrancheStatus.PENDING`
+    # identity in pending_legs() => leg silently excluded from reap. Must fail loud.
+    with pytest.raises(TranchePlanError, match="status"):
+        TrancheLeg(
+            tranche_id=1, trigger_price=1000, qty=1,
+            trigger=TrancheTrigger.IMMEDIATE, status="pending",  # type: ignore[arg-type]
+        )
+
+
+def test_leg_rejects_string_trigger() -> None:
+    with pytest.raises(TranchePlanError, match="trigger"):
+        TrancheLeg(
+            tranche_id=1, trigger_price=1000, qty=1,
+            trigger="immediate",  # type: ignore[arg-type]
+        )
+
+
+def test_from_dict_rejects_fractional_qty() -> None:
+    # int(2.9) would silently truncate to 2 — a corrupt persisted qty must fail loud
+    d = {
+        "tranche_id": 1, "trigger_price": 1000.0, "qty": 2.9,
+        "trigger": "immediate", "status": "pending",
+    }
+    with pytest.raises(TranchePlanError):
+        TrancheLeg.from_dict(d)
+
+
+def test_from_dict_accepts_integral_float_qty() -> None:
+    # JSON may carry 2.0; an integral float is fine
+    d = {
+        "tranche_id": 1, "trigger_price": 1000.0, "qty": 2.0,
+        "trigger": "immediate", "status": "pending",
+    }
+    assert TrancheLeg.from_dict(d).qty == 2
+
+
+# --------------------------------------------------------------------------- #
+# TranchePlan invariants
+# --------------------------------------------------------------------------- #
+def test_valid_plan_aggregates() -> None:
+    p = _plan([_leg(1, 1100, 3, TrancheTrigger.IMMEDIATE), _leg(2, 1050, 2), _leg(3, 1000, 1)])
+    assert p.total_qty() == 6
+    # risk = 3*(1100-900) + 2*(1050-900) + 1*(1000-900) = 600 + 300 + 100 = 1000
+    assert p.total_risk_krw() == pytest.approx(1000.0)
+    # weighted entry = (3*1100 + 2*1050 + 1*1000) / 6
+    assert p.weighted_entry() == pytest.approx((3300 + 2100 + 1000) / 6)
+
+
+def test_anti_martingale_rejects_increasing_qty() -> None:
+    # qty increasing down the ladder (1,2,3) = martingale => rejected
+    with pytest.raises(TranchePlanError, match="anti-martingale"):
+        _plan([_leg(1, 1100, 1, TrancheTrigger.IMMEDIATE), _leg(2, 1050, 2), _leg(3, 1000, 3)])
+
+
+def test_equal_qty_allowed() -> None:
+    # non-increasing INCLUDES equal (1:1:1)
+    p = _plan([_leg(1, 1100, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1050, 2), _leg(3, 1000, 2)])
+    assert p.total_qty() == 6
+
+
+def test_prices_must_strictly_descend() -> None:
+    with pytest.raises(TranchePlanError, match="descend"):
+        _plan([_leg(1, 1000, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1000, 1)])
+    with pytest.raises(TranchePlanError, match="descend"):
+        _plan([_leg(1, 1000, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1050, 1)])
+
+
+def test_plan_stop_must_be_below_lowest_tranche() -> None:
+    with pytest.raises(TranchePlanError, match="plan_stop"):
+        _plan([_leg(1, 1100, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1000, 1)], plan_stop=1000)
+
+
+def test_tranche_ids_must_be_ascending_1_to_n() -> None:
+    with pytest.raises(TranchePlanError, match="ascending"):
+        _plan([_leg(2, 1100, 2, TrancheTrigger.IMMEDIATE), _leg(3, 1000, 1)])
+
+
+def test_too_many_legs_rejected() -> None:
+    legs = [_leg(i + 1, 1100 - i * 10, 1) for i in range(MAX_TRANCHES + 1)]
+    with pytest.raises(TranchePlanError, match="legs must be"):
+        _plan(legs)
+
+
+def test_roundtrip_to_from_dict() -> None:
+    p = _plan([_leg(1, 1100, 3, TrancheTrigger.IMMEDIATE), _leg(2, 1000, 1)])
+    p2 = TranchePlan.from_dict(p.to_dict())
+    assert p2 == p
+
+
+def test_from_dict_corrupt_raises() -> None:
+    with pytest.raises(TranchePlanError):
+        TranchePlan.from_dict({"plan_id": "P1"})  # missing fields
+
+
+def test_pending_legs_filters_status() -> None:
+    legs = [
+        _leg(1, 1100, 2, TrancheTrigger.IMMEDIATE).with_status(TrancheStatus.FILLED),
+        _leg(2, 1000, 1),
+    ]
+    p = _plan(legs)
+    assert tuple(leg.tranche_id for leg in p.pending_legs()) == (2,)
+
+
+# --------------------------------------------------------------------------- #
+# build_tranche_plan (planner)
+# --------------------------------------------------------------------------- #
+def test_build_equal_weights_anti_martingale() -> None:
+    # equal weights => equal qty (non-increasing trivially). budget bounds the base scalar.
+    p = build_tranche_plan(
+        plan_id="P1",
+        symbol="005930",
+        ladder_prices=[1100, 1050, 1000],
+        plan_stop=900,
+        total_risk_budget_krw=1_000_000,
+        account_equity=1_000_000_000,
+        created_at_utc=_NOW,
+    )
+    assert p is not None
+    qtys = [leg.qty for leg in p.legs]
+    # non-increasing
+    assert all(a >= b for a, b in pairwise(qtys))
+    # total risk within budget
+    assert p.total_risk_krw() <= 1_000_000 + 1e-6
+    # first tranche is IMMEDIATE
+    assert p.legs[0].trigger is TrancheTrigger.IMMEDIATE
+    assert p.legs[1].trigger is TrancheTrigger.PULLBACK_LIMIT
+
+
+def test_build_front_loaded_weights() -> None:
+    p = build_tranche_plan(
+        plan_id="P1",
+        symbol="005930",
+        ladder_prices=[1100, 1050, 1000],
+        plan_stop=900,
+        total_risk_budget_krw=2_000_000,
+        account_equity=1_000_000_000,
+        created_at_utc=_NOW,
+        weights=[3, 2, 1],
+    )
+    assert p is not None
+    qtys = [leg.qty for leg in p.legs]
+    assert qtys[0] >= qtys[1] >= qtys[2]
+
+
+def test_build_rejects_martingale_weights() -> None:
+    # increasing weights are refused at the planner (cannot construct a martingale plan)
+    p = build_tranche_plan(
+        plan_id="P1",
+        symbol="005930",
+        ladder_prices=[1100, 1050, 1000],
+        plan_stop=900,
+        total_risk_budget_krw=1_000_000,
+        account_equity=1_000_000_000,
+        created_at_utc=_NOW,
+        weights=[1, 2, 3],
+    )
+    assert p is None
+
+
+def test_build_respects_notional_cap() -> None:
+    # tiny equity => notional cap binds, qty shrinks (or no plan)
+    p = build_tranche_plan(
+        plan_id="P1",
+        symbol="005930",
+        ladder_prices=[1100, 1050, 1000],
+        plan_stop=900,
+        total_risk_budget_krw=10_000_000,
+        account_equity=10_000,  # 20% = 2000 KRW notional cap — below one share
+        created_at_utc=_NOW,
+    )
+    assert p is None  # cannot fund even one share within the cap
+
+
+def test_build_drops_thin_tail() -> None:
+    # budget funds the head tranches but not the tail => smaller valid ladder
+    p = build_tranche_plan(
+        plan_id="P1",
+        symbol="005930",
+        ladder_prices=[1100, 1050, 1000],
+        plan_stop=1000.0 - 1.0,  # plan_stop just below lowest => huge per-share-risk on tail
+        total_risk_budget_krw=400,  # ~ enough for first tranche only
+        account_equity=1_000_000_000,
+        created_at_utc=_NOW,
+        weights=[3, 2, 1],
+    )
+    # whatever survives must still be a valid (non-increasing, descending) plan
+    if p is not None:
+        qtys = [leg.qty for leg in p.legs]
+        assert all(a >= b for a, b in pairwise(qtys))
+        assert len(p.legs) <= 3
+
+
+def test_build_none_when_stop_above_lowest() -> None:
+    assert build_tranche_plan(
+        plan_id="P1", symbol="X", ladder_prices=[1100, 1000], plan_stop=1000,
+        total_risk_budget_krw=1_000_000, account_equity=1_000_000_000, created_at_utc=_NOW,
+    ) is None
+
+
+def test_build_none_on_non_descending_prices() -> None:
+    assert build_tranche_plan(
+        plan_id="P1", symbol="X", ladder_prices=[1000, 1100], plan_stop=900,
+        total_risk_budget_krw=1_000_000, account_equity=1_000_000_000, created_at_utc=_NOW,
+    ) is None
+
+
+# --------------------------------------------------------------------------- #
+# plan_reap_targets (P6-3 consumer of limit_reaper)
+# --------------------------------------------------------------------------- #
+def _now_dt() -> datetime:
+    return datetime(2026, 6, 15, 9, 5, 0, tzinfo=UTC)
+
+
+def test_plan_invalidation_reaps_all_pending() -> None:
+    p = _plan([_leg(1, 1100, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1050, 1), _leg(3, 1000, 1)])
+    targets = plan_reap_targets(p, reference_price=899, now=_now_dt())  # below plan_stop 900
+    assert {t.tranche_id for t in targets} == {1, 2, 3}
+    assert all(t.decision.trigger is ReapTrigger.PLAN_INVALIDATED for t in targets)
+
+
+def test_invalidation_only_reaps_pending_not_filled() -> None:
+    legs = [
+        _leg(1, 1100, 2, TrancheTrigger.IMMEDIATE).with_status(TrancheStatus.FILLED),
+        _leg(2, 1050, 1),
+        _leg(3, 1000, 1),
+    ]
+    p = _plan(legs)
+    targets = plan_reap_targets(p, reference_price=899, now=_now_dt())
+    assert {t.tranche_id for t in targets} == {2, 3}  # filled leg 1 not reaped
+
+
+def test_no_invalidation_above_stop_no_stale_inputs() -> None:
+    p = _plan([_leg(1, 1100, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1000, 1)])
+    # price above plan_stop and no stale-timeout config => nothing reaped
+    assert plan_reap_targets(p, reference_price=1050, now=_now_dt()) == ()
+
+
+def test_stale_timeout_reaps_individual_tranche() -> None:
+    p = _plan([_leg(1, 1100, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1000, 1)])
+    submitted = {2: datetime(2026, 6, 15, 9, 0, 0, tzinfo=UTC)}  # 5 min ago at _now_dt()
+    targets = plan_reap_targets(
+        p,
+        reference_price=1050,  # above stop — no invalidation
+        now=_now_dt(),
+        submitted_ats=submitted,
+        stale_timeout_sec=60,
+    )
+    assert {t.tranche_id for t in targets} == {2}
+    assert targets[0].decision.trigger is ReapTrigger.STALE_TIMEOUT
+
+
+def test_invalidation_precedence_over_stale() -> None:
+    p = _plan([_leg(1, 1100, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1000, 1)])
+    submitted = {1: datetime(2026, 6, 15, 9, 0, 0, tzinfo=UTC),
+                 2: datetime(2026, 6, 15, 9, 0, 0, tzinfo=UTC)}
+    targets = plan_reap_targets(
+        p,
+        reference_price=899,  # below stop => invalidation dominates
+        now=_now_dt(),
+        submitted_ats=submitted,
+        stale_timeout_sec=60,
+    )
+    # all pending reaped under PLAN_INVALIDATED, not STALE_TIMEOUT
+    assert all(t.decision.trigger is ReapTrigger.PLAN_INVALIDATED for t in targets)
+
+
+def test_tranche_without_submitted_at_not_stale_reaped() -> None:
+    p = _plan([_leg(1, 1100, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1000, 1)])
+    targets = plan_reap_targets(
+        p,
+        reference_price=1050,
+        now=_now_dt(),
+        submitted_ats={},  # nothing on the book
+        stale_timeout_sec=60,
+    )
+    assert targets == ()
