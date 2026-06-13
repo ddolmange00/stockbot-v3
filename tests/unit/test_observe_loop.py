@@ -23,6 +23,7 @@ from common.contracts.candidate_schema import (
 )
 from common.utils.env_loader import Settings
 from v3_trader.execution.kis_auth import KisAuthError
+from v3_trader.execution.kis_client import KisApiError
 from v3_trader.execution.kis_order_records import BalanceParseError
 from v3_trader.execution.position_ownership import OwnershipStatus
 from v3_trader.runtime.live_boot import build_live_runtime
@@ -396,6 +397,111 @@ def test_run_observe_loop_no_alert_when_reload_healthy(tmp_path):
             max_passes=5, sleep_fn=lambda _s: None,
         )
     assert alerts == []
+
+
+# --------------------------- P1-6: transient KIS-read pass-failure resilience ---------------------------
+def test_run_observe_loop_survives_transient_kis_read_failure(tmp_path, monkeypatch):
+    # observe_once의 transient KIS read 실패(KisApiError)가 read-only 루프를 죽이지 않는다 — 그 패스만
+    # skip·다음 패스 재시도. 첫 2패스 실패 후 성공 → 루프 완주(5패스 전부 실행, 성공 3패스만 report).
+    rt, http = _runtime(tmp_path, _router())
+    calls = {"n": 0}
+
+    def _flaky(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise KisApiError("transport error: ConnectError")
+        return observe_once(*a, **kw)
+
+    monkeypatch.setattr("v3_trader.runtime.observe_loop.observe_once", _flaky)
+    alerts: list[str] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        reports = run_observe_loop(
+            rt, obs, candidates=[_candidate()],
+            alert=alerts.append, max_passes=5, sleep_fn=lambda _s: None,
+        )
+    assert calls["n"] == 5      # 모든 패스 실행(루프 안 죽음)
+    assert len(reports) == 3    # 성공 3패스만 report(실패 2패스 skip)
+    assert alerts == []         # 최대 연속 2 < threshold 3
+
+
+def test_run_observe_loop_escalates_once_on_sustained_pass_failure(tmp_path, monkeypatch):
+    # 지속 KIS read 실패(매 패스 KisApiError)는 threshold(3)서 ONE alert(에피소드 dedup)·루프는 생존.
+    rt, http = _runtime(tmp_path, _router())
+
+    def _always_fail(*a, **kw):
+        raise KisApiError("transport error: ConnectError")
+
+    monkeypatch.setattr("v3_trader.runtime.observe_loop.observe_once", _always_fail)
+    alerts: list[str] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        reports = run_observe_loop(
+            rt, obs, candidates=[_candidate()],
+            alert=alerts.append, max_passes=5, sleep_fn=lambda _s: None,
+        )
+    assert reports == []        # 전 패스 실패 → report 0(그래도 루프 완주)
+    assert len(alerts) == 1     # threshold서 1회만(매 패스 X)
+    assert "연속 실패" in alerts[0]
+
+
+def test_run_observe_loop_pass_failure_recovery_resets_counter(tmp_path, monkeypatch):
+    # 2 실패 → 성공 → 2 실패: 연속 3 도달 안 함(성공이 카운터 리셋) → 에스컬레이션 없음.
+    rt, http = _runtime(tmp_path, _router())
+    seq = iter([True, True, False, True, True])  # True=fail
+
+    def _patterned(*a, **kw):
+        if next(seq):
+            raise KisApiError("transport error: ConnectError")
+        return observe_once(*a, **kw)
+
+    monkeypatch.setattr("v3_trader.runtime.observe_loop.observe_once", _patterned)
+    alerts: list[str] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        run_observe_loop(
+            rt, obs, candidates=[_candidate()],
+            alert=alerts.append, max_passes=5, sleep_fn=lambda _s: None,
+        )
+    assert alerts == []         # 최대 연속 2 < 3
+
+
+def test_run_observe_loop_propagates_non_kis_error_fail_loud(tmp_path, monkeypatch):
+    # 프로그래밍 버그(KIS 데이터레이어 아닌 예외)는 잡지 않고 전파 — fail-loud(크래시→heartbeat 경보) 유지.
+    rt, http = _runtime(tmp_path, _router())
+
+    def _bug(*a, **kw):
+        raise ValueError("programming bug")
+
+    monkeypatch.setattr("v3_trader.runtime.observe_loop.observe_once", _bug)
+    with http:
+        obs = build_observe_runtime(rt)
+        with pytest.raises(ValueError):
+            run_observe_loop(
+                rt, obs, candidates=[_candidate()],
+                max_passes=5, sleep_fn=lambda _s: None,
+            )
+
+
+def test_run_observe_loop_stamps_entry_heartbeat_before_first_pass(tmp_path, monkeypatch):
+    # P1-6 (Codex LOW): 첫 패스에서 크래시해도(per-pass stamp 전) ENTRY "running" stamp가 남아 체커가
+    # staleness로 검출 가능 — first-pass liveness 사각 폐쇄.
+    rt, http = _runtime(tmp_path, _router())
+    beats: list[tuple[int, str]] = []
+
+    def _bug(*a, **kw):
+        raise ValueError("first-pass crash")
+
+    monkeypatch.setattr("v3_trader.runtime.observe_loop.observe_once", _bug)
+    with http:
+        obs = build_observe_runtime(rt)
+        with pytest.raises(ValueError):
+            run_observe_loop(
+                rt, obs, candidates=[_candidate()],
+                heartbeat=lambda n, s: beats.append((n, s)),
+                max_passes=5, sleep_fn=lambda _s: None,
+            )
+    assert beats and beats[0] == (0, "running")   # 크래시 전 entry stamp 존재
 
 
 def test_load_candidates_raises_on_corrupt_scan_file(tmp_path):

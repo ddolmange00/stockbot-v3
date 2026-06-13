@@ -76,7 +76,7 @@ from v3_trader.execution.entry_gate import (
 )
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed
-from v3_trader.execution.kis_order_records import Holding
+from v3_trader.execution.kis_order_records import BalanceParseError, Holding
 from v3_trader.execution.kis_paper_broker_view import build_paper_broker_views
 from v3_trader.execution.kospi_regime_feed import KospiRegimeFeed
 from v3_trader.execution.order_reconciler import ReconcileFinding, Reconciler
@@ -840,6 +840,12 @@ def build_observe_dashboard_state(
 # sustained failure (the broken-scan / unreadable-dir case) is. Conservative small default.
 _RELOAD_FAILURE_ALERT_THRESHOLD = 3
 
+# P1-6 (2026-06-13 라이브 실측): observe 패스의 KIS read 실패(일시 네트워크 ConnectError→KisApiError·
+# 토큰 블립 KisAuthError·일시 파싱 BalanceParseError)가 read-only observe를 fail-loud 종료시켜 launchd
+# 재기동 없이 그날 데이터를 잃던 갭. observe는 주문 0이라 패스를 건너뛰어도 보호청산을 놓치지 않으므로,
+# transient는 그 패스만 skip+재시도(self-heal), 지속 실패(>= threshold 연속)만 Telegram 에스컬레이션.
+_PASS_FAILURE_ALERT_THRESHOLD = 3
+
 
 def run_observe_loop(
     runtime: LiveRuntime,
@@ -906,6 +912,10 @@ def run_observe_loop(
     start_mono = mono_fn()
     n = 0
     consecutive_load_failures = 0  # P1-5 (AC-7): sustained candidate-reload-failure escalation counter
+    consecutive_pass_failures = 0  # P1-6: sustained observe-pass(KIS read)-failure escalation counter
+    # P1-6 (Codex LOW): 루프 ENTRY에서 liveness heartbeat 1회 — 첫 패스에서(per-pass stamp 전) 크래시해도
+    # "running" stamp가 남아 stale→체커 경보로 검출(first-pass 사각 폐쇄). None heartbeat는 safe_fire no-op.
+    safe_fire(heartbeat, 0, "running", logger=log)
     while max_passes is None or n < max_passes:
         tick_mono = mono_fn()
         if max_runtime_sec is not None and (tick_mono - start_mono) >= max_runtime_sec:
@@ -946,38 +956,62 @@ def run_observe_loop(
             # current holdings on top regardless, so feeding held into select_due would only steal
             # candidate slots (deep-review MAJOR: N external holdings could starve candidate polling).
             poll_symbols = scheduler.select_due(now_mono, candidate_symbols, held=())
-        report = observe_once(
-            runtime,
-            obs,
-            candidates=active_candidates,
-            kill_switch_active=kill_switch_active(),
-            protective_blocked=protective_blocked(),
-            bot_owned_symbols=bot_owned_symbols(),
-            poll_symbols=poll_symbols,
-            scheduler=scheduler,
-            now_mono=now_mono,
-        )
-        reports.append(report)
-        if dashboard_sink is not None:
-            if scheduler is None:
-                view = ObservePassView(
-                    fresh=report, merged=report, age_by_symbol={}, candidates=active_candidates,
-                    load_failed=load_failed,
+        # P1-6: observe는 read-only(주문 0)이라 단일 패스의 KIS read 실패로 그날 전체를 죽일 이유가 없다
+        # — fail-loud 계약은 '신뢰 못 할 데이터로 행동'을 막는 것인데 observe는 행동(주문/보호청산)을 하지
+        # 않는다. transient(ConnectError→KisApiError·토큰 블립 KisAuthError·일시 BalanceParseError)는 그
+        # 패스만 skip하고 다음 패스 재시도(self-heal), 지속 실패(>= threshold 연속)만 Telegram 에스컬레이션
+        # (silent 데이터 손실 차단). **프로그래밍 버그(다른 예외)는 잡지 않고 전파**→크래시→heartbeat stale
+        # →체커 경보로 진짜 결함을 표면화(fail-loud 계약은 코드결함에 대해 유지).
+        try:
+            report = observe_once(
+                runtime,
+                obs,
+                candidates=active_candidates,
+                kill_switch_active=kill_switch_active(),
+                protective_blocked=protective_blocked(),
+                bot_owned_symbols=bot_owned_symbols(),
+                poll_symbols=poll_symbols,
+                scheduler=scheduler,
+                now_mono=now_mono,
+            )
+        except (KisApiError, KisAuthError, BalanceParseError) as exc:
+            consecutive_pass_failures += 1
+            log.warning(
+                "observe_pass_failed",
+                extra={
+                    "error": type(exc).__name__,
+                    "detail": str(exc)[:200],
+                    "consecutive": consecutive_pass_failures,
+                },
+            )
+            if consecutive_pass_failures == _PASS_FAILURE_ALERT_THRESHOLD and alert is not None:
+                alert(
+                    f"관찰 패스 {consecutive_pass_failures}회 연속 실패({type(exc).__name__}) — KIS read "
+                    f"순단/인증/파싱 장애 의심(observe 데이터 누적 중단). 네트워크·장·KIS 상태 확인."
                 )
-            else:
-                cache.update(report, now_mono)  # type: ignore[arg-type]  # now_mono is float here
-                cache.prune(candidate_symbols)
-                view = ObservePassView(
-                    fresh=report,
-                    merged=cache.merged_report(report, candidate_symbols),
-                    age_by_symbol=cache.age_by_symbol(now_mono, candidate_symbols),  # type: ignore[arg-type]
-                    candidates=active_candidates,
-                    load_failed=load_failed,
-                )
-            dashboard_sink(view)
+        else:
+            consecutive_pass_failures = 0
+            reports.append(report)
+            if dashboard_sink is not None:
+                if scheduler is None:
+                    view = ObservePassView(
+                        fresh=report, merged=report, age_by_symbol={}, candidates=active_candidates,
+                        load_failed=load_failed,
+                    )
+                else:
+                    cache.update(report, now_mono)  # type: ignore[arg-type]  # now_mono is float here
+                    cache.prune(candidate_symbols)
+                    view = ObservePassView(
+                        fresh=report,
+                        merged=cache.merged_report(report, candidate_symbols),
+                        age_by_symbol=cache.age_by_symbol(now_mono, candidate_symbols),  # type: ignore[arg-type]
+                        candidates=active_candidates,
+                        load_failed=load_failed,
+                    )
+                dashboard_sink(view)
         n += 1
-        # P1-2 liveness heartbeat: stamp after the pass completes (poll + dashboard write). safe_fire so
-        # a heartbeat exception can never crash the pass; the checker alerts if "running" goes stale.
+        # P1-2 liveness heartbeat: 패스 성공·실패 무관하게 stamp(루프는 살아있음 — transient 실패 패스가
+        # hung으로 오인돼 거짓 경보 나지 않게). safe_fire라 heartbeat 예외도 패스를 죽이지 않는다.
         safe_fire(heartbeat, n, "running", logger=log)
         if max_passes is not None and n >= max_passes:
             break
