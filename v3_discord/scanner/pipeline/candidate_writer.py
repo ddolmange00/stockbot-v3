@@ -23,6 +23,7 @@ from common.utils.logging import get_logger
 from common.utils.provenance import current_git_sha, hostname, new_run_id
 from common.utils.time_utils import candidate_expires_at, utc_now_iso
 from v3_discord.scanner.models import RankedCandidate
+from v3_discord.scanner.pipeline.thesis_classifier import classify_thesis
 
 log = get_logger(__name__)
 
@@ -187,6 +188,15 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
             orb_low=levels.get("orb_low"),
         )
 
+    # 슬라이스 1b: 매매 논리 메타를 결정론적으로 도출해 stamp(trade-inert 분류·랭킹 무영향, 원칙 G).
+    # 입력은 이미 만든 candidate_types/playbooks/votes/key_levels — 새 데이터 fetch 없음.
+    thesis = classify_thesis(
+        ranked.scored.classified.candidate_types,
+        ranked.allowed_playbooks,
+        ranked.engine_votes,
+        key_levels,
+    )
+
     efs = ranked.engine_family_scores
     engine_family_scores = EngineFamilyScores(
         liquidity=efs.get("liquidity", 0.0),
@@ -232,4 +242,11 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
         capture_volume=(
             int(bar.volume) if isinstance(bar.volume, int) and bar.volume >= 0 else None
         ),
+        # 슬라이스 1b 매매 논리 메타(thesis_classifier 결정론 도출, trade-inert). thesis_text/state/
+        # days_tracked는 thesis_store 전달(슬라이스 1b-2)이라 여기선 비움(None).
+        thesis_type=thesis.thesis_type,
+        style=thesis.style,
+        invalidation=thesis.invalidation,
+        expected_path=thesis.expected_path,
+        do_not_chase_above=thesis.do_not_chase_above,
     )
