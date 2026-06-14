@@ -27,15 +27,12 @@ caveats. Nothing here touches emission/ranking/entry.
 """
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from common.quant.stratified_test import (
-    DEFAULT_MIN_INFORMATIVE_STRATA,
-    stratified_2x2_test,
-)
+from common.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
 from common.utils.logging import get_logger
+from v3_discord.scanner.reject_tracker.tag_day_stratified import compute_tag_stratified
 from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
 from v3_discord.scanner.signal_enrichment.momentum import TAG_SECTOR_LEADING
 
@@ -59,6 +56,10 @@ _SECTOR_CAVEATS = (
     "independent either — the effective sample size is closer to sector-DAYS than treatment-STOCKS. A "
     "tiny p from few days of correlated names can overstate significance (Codex /codex-quant E); the >=2 "
     "disjoint-cohort probation below is what actually guards this.",
+    "across-day PERSISTENCE: sector leadership persists, so the same names carry SECTOR_LEADING on "
+    "ADJACENT forward_dates (overlapping treatment episodes, serial autocorrelation) — another reason the "
+    "effective sample size is below the day-stock row count. Disjoint-cohort probation (different time "
+    "windows) is the guard, not the within-day stratification.",
     "measurement-gap heuristic, not proof: all_days_zero_treatment=True means NO accepted candidate "
     "carried SECTOR_LEADING on any measured day — usually an unwired sector_rs provider, but possibly a "
     "genuine (rare) sample where no leading-sector name was accepted. Read it as 'check the provider', "
@@ -125,53 +126,6 @@ class SectorStratifiedReport:
         }
 
 
-@dataclass(frozen=True)
-class _DayObs:
-    """One (forward_date, symbol) observation after dedup. ``hit`` is None when forward is unknown."""
-
-    is_treatment: bool
-    hit: bool | None
-
-
-def _collapse_observations(
-    pairs: Sequence[tuple[CandidateTagRecord, bool | None]],
-    treatment_tag: str,
-) -> tuple[dict[str, dict[str, _DayObs]], int]:
-    """Collapse pairs to one observation per (forward_date, symbol).
-
-    A symbol can appear in multiple candidate files for the same forward_date (e.g. two premarket scan
-    runs). Counting it twice in the same day's 2x2 would inflate n. ``load_candidate_tags`` already gates
-    EVERY record to ``created_at_utc < 09:00 KST`` (tag_verdict.py), so all colliding records are pre-open
-    snapshots of the SAME session — collapsing is look-ahead-safe (not an intraday/post-open leak). Both
-    same-day records also share the IDENTICAL forward outcome (the hit is derived purely from the
-    forward_date snapshot), so only ``tags`` could differ across scans. Rule (ORDER-INDEPENDENT, so the
-    estimate is reproducible regardless of how the caller concatenates files — Codex /codex-quant B):
-      - treatment status = OR over same-day records (leading in ANY pre-open snapshot → treated). This is
-        order-independent and CONSERVATIVE: a borderline name flickering in/out of the leading rank is
-        pulled into treatment, diluting a real effect toward control rather than inflating it.
-      - outcome = the first KNOWN hit; an early unknown is upgraded by a later known one so a real outcome
-        is never lost to ordering. All known hits for a (date, symbol) are equal by construction, so this
-        is order-independent too.
-    Returns (by_date[date][symbol] -> _DayObs, n_dedup_collisions).
-    """
-    by_date: dict[str, dict[str, _DayObs]] = defaultdict(dict)
-    collisions = 0
-    for rec, hit in pairs:
-        date_obs = by_date[rec.forward_date]
-        prior = date_obs.get(rec.symbol)
-        is_treat = treatment_tag in rec.tags
-        if prior is None:
-            date_obs[rec.symbol] = _DayObs(is_treatment=is_treat, hit=hit)
-            continue
-        collisions += 1
-        # OR treatment status (order-independent) + upgrade an unknown outcome to a later known one
-        merged_hit = prior.hit if prior.hit is not None else hit
-        date_obs[rec.symbol] = _DayObs(
-            is_treatment=prior.is_treatment or is_treat, hit=merged_hit
-        )
-    return by_date, collisions
-
-
 def measure_sector_edge(
     pairs: Sequence[tuple[CandidateTagRecord, bool | None]],
     *,
@@ -183,49 +137,24 @@ def measure_sector_edge(
 
     For each forward_date a 2x2 stratum (treatment=SECTOR_LEADING vs control=other-accepted) x
     (hit vs miss) is built from the deduped same-day observations; unknown-forward observations are
-    dropped (counted, not silent). The strata are delegated to ``stratified_2x2_test``, which combines
-    the within-day evidence exactly and drops degenerate days. Pure / trade-inert (family empty, 원칙 G).
+    dropped (counted, not silent). The strata are delegated to ``stratified_2x2_test`` (via the shared
+    ``compute_tag_stratified`` core), which combines the within-day evidence exactly and drops degenerate
+    days. This wrapper adds only the SECTOR-specific label, caveats, and provider-unwired warning. Pure /
+    trade-inert (family empty, 원칙 G).
     """
-    by_date, collisions = _collapse_observations(pairs, treatment_tag)
-
-    strata: list[tuple[int, int, int, int]] = []
-    lead_share: list[tuple[str, float]] = []
-    n_unknown = 0
-    git_shas: set[str] = set()
-    for _rec, _hit in pairs:
-        if _rec.git_sha:
-            git_shas.add(str(_rec.git_sha))
-
-    for fdate in sorted(by_date):
-        a = b = c = d = 0  # treat_hit, treat_miss, control_hit, control_miss
-        for obs in by_date[fdate].values():
-            if obs.hit is None:
-                n_unknown += 1
-                continue
-            if obs.is_treatment:
-                a += 1 if obs.hit else 0
-                b += 0 if obs.hit else 1
-            else:
-                c += 1 if obs.hit else 0
-                d += 0 if obs.hit else 1
-        total = a + b + c + d
-        if total == 0:
-            continue  # the whole day is unknown — no stratum (stratified_test would ignore it anyway)
-        strata.append((a, b, c, d))
-        lead_share.append((fdate, (a + b) / total))
-
-    res = stratified_2x2_test(strata, min_informative_strata=min_informative_strata)
-    all_zero_treat = res.n_strata > 0 and res.treat_n == 0
-    if all_zero_treat:
+    res = compute_tag_stratified(
+        pairs, treatment_tag=treatment_tag, min_informative_strata=min_informative_strata
+    )
+    if res.all_days_zero_treatment:
         log.warning(
             "%s: no SECTOR_LEADING candidate on any of %d measured day(s) — sector_rs provider is likely "
-            "unwired (heuristic). Reading as 'check the provider', not 'no edge'.", label, res.n_strata,
+            "unwired (heuristic). Reading as 'check the provider', not 'no edge'.", label, res.n_days,
         )
 
     return SectorStratifiedReport(
         label=label,
         treatment_tag=treatment_tag,
-        n_days=res.n_strata,
+        n_days=res.n_days,
         n_informative=res.n_informative,
         n_dropped_no_treatment=res.n_dropped_no_treatment,
         n_dropped_no_control=res.n_dropped_no_control,
@@ -238,10 +167,10 @@ def measure_sector_edge(
         pooled_control_rate=res.pooled_control_rate,
         odds_ratio_mh=res.odds_ratio_mh,
         p_value=res.p_value,
-        lead_share_by_day=tuple(lead_share),
-        all_days_zero_treatment=all_zero_treat,
-        n_unknown_forward=n_unknown,
-        n_dedup_collisions=collisions,
-        git_shas=tuple(sorted(git_shas)),
-        min_informative_strata=min_informative_strata,
+        lead_share_by_day=res.share_by_day,
+        all_days_zero_treatment=res.all_days_zero_treatment,
+        n_unknown_forward=res.n_unknown_forward,
+        n_dedup_collisions=res.n_dedup_collisions,
+        git_shas=res.git_shas,
+        min_informative_strata=res.min_informative_strata,
     )
