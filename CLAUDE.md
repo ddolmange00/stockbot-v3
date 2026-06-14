@@ -53,7 +53,7 @@
 현재: **[2026-06-14 measure-first 트랙 착수 — 대표님 명시 지시 "Sector Strength가 돈 버는가 증명"]**
 대표님이 IN-0005 measure-first 정제(Conviction AUC 0.49 교훈="그럴듯한 점수≠돈 버는 점수", 구현순서
 Macro→Sector→Theme→Flow→**Measure→Cohort→Edge**→EV→EQS, 1순위 Sector RS, EV는 마지막)로 **"점수 만들기"가
-아니라 "edge 증명"을 먼저** 지시 → 자율 착수(scanner-side·trade-inert·family={}·order-path 무관). **4 슬라이스 완료**:
+아니라 "edge 증명"을 먼저** 지시 → 자율 착수(scanner-side·trade-inert·family={}·order-path 무관). **5 슬라이스 완료**:
 ①`stratified_test.py`(`b53b38f`)=day-clustering-correct exact 2x2(같은 forward_date 종목=regime 공유→pooled
 binomial=거짓 edge; hypergeometric+convolution=exact conditional CMH+MH OR). ②`sector_cohort.py`(`87214da`)=
 SECTOR_LEADING edge(priority①). ③flow_cohort+generic 추출(`4b9ea54`)=priority③ 수급(sector 코어를
@@ -64,12 +64,19 @@ p→BHY q across family→significant). tag_verdict binomial lift의 day-cluster
 2R 핵심수정 C**: edge를 pooled rate diff로 하면 dropped strata+Simpson's paradox로 significant p와 sign 역전(반례
 OR 2.25지만 naive RD=-0.47)→**edge=MH stratum-weighted risk difference**(rd_num≡Σ(aᵢ-E[aᵢ])=exact test centered
 statistic→sign GUARANTEED 일치). fdr_level∈(0,0.5)=significant⟹edge>0 보장(#4 footgun 차단). pooled rate=DESCRIPTIVE only.
-+21 tests. **3891 passed**·ruff clean. (⚠️동시세션 dashboard/index.html 미접촉 보존=명시 pathspec 8파일만 커밋)
-**다음 슬라이스 후보(grounded)**: 차트패턴/specialist 태그를 signal_unit_registry에 등록(verbatim 확인 후)→edge table
-확장·theme(theme_cluster) edge 측정(Layer 4). ⚠️**breadth(priority ②)=DAY_LEVEL→tag_day_stratified 라우팅 금지**
-(within-day 2x2 불가, between-day 별도 설계). **측정 데이터 launchd 누적 중**(forward runner 배선=데이터 충분 후,
-지금 small-T no-op; measure_tag_edges는 run_tag_verdicts pairs 소비=runner 가동 시 즉시 edge table 산출). **큰 결정
-레이어(EV/EQS·strength 가중 승격)는 여전히 대표님 attended**(원칙 G: forward edge[DSR/PBO/≥2 disjoint cohort] 통과 후).
++21 tests. ⑤**차트패턴+detector 태그 registry 등록(`d2ad9dd`)**=대표님 "차트패턴 16종"=detector *_DETECTED 27종
+(chart_pattern 16·breakout_volume 10·reversion 1)을 signal_unit_registry에 추가→edge table 어휘 31→58. 어댑터
+importable 상수 부재(inline f-string)→리터럴이되 **drift-guarded**(test가 어댑터 소스 AST+regex 재파싱해 등록셋
+EQUAL=원칙 A는 import 아닌 가드로 충족). 비-_DETECTED specialist(ANCHORED_VWAP/CONNORS_RSI/MTF/trend/reversal)=
+heterogeneous→deferred. Codex /codex-quant(1/2/3/4 TRUE)+자체 완성도검증(원칙 E·parse 누락 0). +2 tests. **3893 passed**·
+ruff clean. (⚠️동시세션 dashboard/index.html 미접촉 보존=명시 pathspec)
+**measure-first substrate 사실상 완성**(stratified core + sector/flow/generic + 다중-태그 FDR edge table + 58태그 registry).
+**다음 actionable 후보**: ①비-_DETECTED specialist 태그 registry 등록(ANCHORED_VWAP/CONNORS_RSI/MTF/trend/reversal,
+heterogeneous=per-tag verbatim) ②theme(theme_cluster) edge 측정(Layer 4). ⚠️**breadth(priority ②)=DAY_LEVEL→
+tag_day_stratified 라우팅 금지**(within-day 2x2 불가, between-day 별도 설계). **측정 데이터 launchd 누적 중**(forward
+runner 배선=데이터 충분 후 small-T 탈출; measure_tag_edges는 run_tag_verdicts pairs 소비=runner 가동 시 즉시 edge
+table 산출). **큰 결정 레이어(EV/EQS·strength 가중 승격)는 여전히 대표님 attended**(원칙 G: forward edge[DSR/PBO/≥2
+disjoint cohort] 통과 후). → 잔여는 데이터-게이트(runner/promotion) + owner-attended(theme/EV/breadth 설계)로 수렴.
 ─────────────────────────────────────────
 **V2 완전성 감사(`docs/v2_migration/07_completeness_audit.md`) → V2 아직 삭제 불가 확정.**
 이번 턴 이식분(DART·Piotroski/SUE·RS·OFI/OBI·DSR/PBO·env 루트수정·종합 적대검증 6건, 커밋
