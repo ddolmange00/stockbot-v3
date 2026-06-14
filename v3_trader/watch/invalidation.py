@@ -1,0 +1,290 @@
+"""무효화(invalidation) 평가 — 진입 대기 후보의 thesis가 깨졌는지 tri-state로 판정.
+
+슬라이스 2(매매 논리 레이어, 2026-06-14 대표님 "후보를 매매 논리로"). 후보 계약의
+``invalidation`` 어휘(:data:`INVALIDATION_CONDITIONS`)를 트레이더가 매 틱 평가해 "이
+thesis는 무효인가"를 판정한다. **순수·결정론·stateless**(watcher와 동형 계약) — order_loop
+틱에서 호출되며(S2-c 배선) snapshot/raw_rvol/regime/now를 받는다. watcher를 stateful로 만들지
+않는다(가격기하 책임경계 보존).
+
+설계 결정(2026-06-15, 5-관점 설계 워크플로우 + 대표님 4결정):
+- **평가 위치** = order_loop 틱의 별도 순수 함수(watcher 밖). 본 모듈이 그 순수 함수.
+- **액션** = 진입 게이트만(S2-d). 보유 포지션 청산 절대 무접촉(PositionManager 단일경로,
+  ``EXIT is unconditionally allowed`` 불변식 보존). 본 모듈은 판정만 한다.
+- ***_break_close 어휘** = 트레이더에 종가(close)가 없음(PriceSnapshot은 장중가만, 종가
+  장중 미확정) → 장중 근사 ``price < level·(1-buffer)``로 평가하고 semantics를
+  ``intraday_approx``로 정직 표기(계약이 거짓말 안 하도록). N틱 지속은 stateless 평가기 밖
+  (S2-c 배선이 연속 INVALIDATED 카운터로 처리).
+- **tri-state honest-skip** = 데이터 부재(트레이더 장중 sector RS feed 없음·rvol 생산자
+  없음)는 침묵 false가 아니라 :attr:`InvalidationStatus.SKIPPED`(사유 표면화)로, **절대
+  발동하지 않는다**(fail-open per token). 라이브로 평가돼 INVALIDATED인 토큰만 무효를 구동.
+- **regime_flip_bearish** = 대표님 "어휘 제외"(소프트게이트 정책 보존, 2026-06-13 커밋
+  b1bbb73 kospi_trend_ok 전역 hard 게이트 제거와 정합) → 항상 SKIPPED(excluded_policy).
+
+measure-first(원칙 G): 버퍼/threshold는 family를 비우듯 보수적 기본값만 두고 forward 측정
+후 가중한다(:class:`InvalidationParams`). 본 모듈은 **trade-inert**(랭킹/사이징/주문 무영향)
+— S2-c가 OBSERVE_ONLY로 켜서 섀도우 측정하고 S2-d가 진입 veto로 배선한다.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from enum import StrEnum
+
+from common.contracts.candidate_schema import KeyLevels
+
+
+class InvalidationStatus(StrEnum):
+    """한 무효화 토큰의 평가 결과(tri-state)."""
+
+    INVALIDATED = "invalidated"          # 라이브 데이터가 조건 충족 → thesis 무효
+    NOT_INVALIDATED = "not_invalidated"  # 라이브 데이터가 조건 미충족
+    SKIPPED = "skipped"                  # 평가 불가(데이터 부재/정책 제외) → 절대 발동 안 함
+
+
+# SKIPPED 사유(reason). 침묵 false 금지(원칙 D) — 운영자가 '평가 못함'과 '무효 아님'을
+# 구분하도록 표면화한다. INVALIDATED는 reason에 근거 문자열을 담는다.
+REASON_NO_LEVEL = "no_level"                          # support 레벨이 후보 계약에 없음
+REASON_NO_TRIGGER_REF = "no_trigger_ref"             # watcher가 해소한 trigger 레벨 미전달
+REASON_NO_VWAP = "no_vwap"                            # snapshot.vwap None(라이브 미수신)
+REASON_NO_PRICE = "no_price"                          # snapshot.price 비유한(평가 불가)
+REASON_RVOL_NO_PRODUCER = "rvol_no_producer"          # raw get_rvol None — footgun 차단(아래 참조)
+REASON_SECTOR_UNSUPPORTED = "sector_rs_unsupported"   # 트레이더 장중 sector RS feed 구조적 부재
+REASON_EXCLUDED_POLICY = "excluded_by_owner_policy"   # regime_flip_bearish — 대표님 어휘 제외
+REASON_HANDLED_UPSTREAM = "handled_upstream_c1"       # time_stop_expired — C1 expires_at가 이미 집행
+REASON_UNKNOWN = "unknown_condition"                  # 어휘 밖 토큰(방어, 침묵 무시 금지)
+
+# semantics 라벨(verdict.semantics) — 평가가 '진짜 그것'인지 근사인지 정직 표기.
+SEM_INTRADAY_APPROX = "intraday_approx"  # *_break_close를 장중 price로 근사(종가 아님)
+SEM_LIVE = "live"                        # 라이브 값 그대로(rvol)
+SEM_UNSUPPORTED = "unsupported"          # 데이터 생산자 자체 부재
+SEM_EXCLUDED = "excluded_policy"         # 정책상 평가 제외
+SEM_UPSTREAM = "handled_upstream"        # 상위 게이트가 이미 집행
+
+# 평가 어휘 = 계약 SSOT(INVALIDATION_CONDITIONS) 정본 토큰만. 종가가 없으므로 *_break_close를
+# 장중 price로 근사하되 semantics='intraday_approx'로 정직 표기한다. ⚠️ ``_intraday`` 정직화
+# (대표님 결정 2)는 S2-a에서 frozenset 추가와 **함께** 도입한다 — SSOT보다 앞서 alias를 받으면
+# 파서가 거부하는 토큰(candidate_schema.py:591)이 veto를 만들어 drift가 된다(Codex F1).
+_SUPPORT_BREAK = frozenset({"support_break_close", "zone_break_close"})
+_ZONE_BREAK = frozenset({"zone_break_close"})
+_TRIGGER_BREAK = frozenset({"trigger_level_break_close"})
+_VWAP_LOSS = frozenset({"vwap_loss_close"})
+
+
+@dataclass(frozen=True)
+class InvalidationParams:
+    """무효화 임계값. measure-first: 보수적 기본값만, forward 측정 후 가중(원칙 G).
+
+    퍼센트는 'level 아래 이 %를 벗어나야 발동'(whipsaw 가드). ratio는 rvol 배수.
+    """
+
+    support_break_buffer_pct: float = 0.5   # 지지 아래 이 %까지는 노이즈
+    trigger_break_buffer_pct: float = 0.5   # 돌파레벨 아래 이 % 복귀 = failed breakout
+    vwap_loss_buffer_pct: float = 0.3       # vwap 아래 이 % = 이탈
+    rvol_collapse_ratio: float = 0.5        # rvol이 이 배수 미만 = 거래량 붕괴
+
+    def __post_init__(self) -> None:
+        # 버퍼는 [0, 100) % — 100% 이상이면 threshold<=0이 되어 양수 가격에선 절대 발동 안 함
+        # (무효화를 조용히 비활성화 = 원칙 D 위반, Codex F5).
+        for name in (
+            "support_break_buffer_pct",
+            "trigger_break_buffer_pct",
+            "vwap_loss_buffer_pct",
+        ):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(f"InvalidationParams.{name} must be a number, got {v!r}")
+            vf = float(v)
+            if not math.isfinite(vf) or not (0.0 <= vf < 100.0):
+                raise ValueError(f"InvalidationParams.{name} must be in [0, 100), got {v!r}")
+        # rvol 배수는 > 0 — 0이면 genuine collapse(rvol<0 불가)를 절대 못 잡음(조용한 비활성화).
+        ratio = self.rvol_collapse_ratio
+        if isinstance(ratio, bool) or not isinstance(ratio, (int, float)):
+            raise ValueError(f"InvalidationParams.rvol_collapse_ratio must be a number, got {ratio!r}")
+        rf = float(ratio)
+        if not math.isfinite(rf) or rf <= 0.0:
+            raise ValueError(f"InvalidationParams.rvol_collapse_ratio must be finite > 0, got {ratio!r}")
+
+
+_DEFAULT_PARAMS = InvalidationParams()
+
+
+@dataclass(frozen=True)
+class ConditionVerdict:
+    """한 무효화 토큰의 판정."""
+
+    condition: str                    # 계약 토큰(예: support_break_close)
+    status: InvalidationStatus
+    reason: str | None = None         # SKIPPED 사유 또는 INVALIDATED 근거
+    semantics: str | None = None      # SEM_* — 평가 정확도 표기
+
+    @property
+    def fired(self) -> bool:
+        return self.status is InvalidationStatus.INVALIDATED
+
+
+@dataclass(frozen=True)
+class InvalidationReport:
+    """후보 전체 무효화 판정(평가가능 토큰의 OR)."""
+
+    verdicts: tuple[ConditionVerdict, ...]
+
+    @property
+    def invalidated(self) -> bool:
+        """평가가능 토큰 중 하나라도 INVALIDATED면 thesis 무효(OR). SKIPPED는 발동 안 함."""
+        return any(v.fired for v in self.verdicts)
+
+    @property
+    def fired(self) -> tuple[str, ...]:
+        return tuple(v.condition for v in self.verdicts if v.fired)
+
+    @property
+    def skipped(self) -> tuple[str, ...]:
+        return tuple(
+            v.condition for v in self.verdicts if v.status is InvalidationStatus.SKIPPED
+        )
+
+    @property
+    def evaluated(self) -> tuple[str, ...]:
+        """실제 라이브 평가된 토큰(SKIPPED 아님) — '평가 못함 ≠ 무효 아님' 구분용."""
+        return tuple(
+            v.condition for v in self.verdicts if v.status is not InvalidationStatus.SKIPPED
+        )
+
+
+def _finite_pos(x: float | None) -> float | None:
+    """유한 양수면 그 값, 아니면 None(레벨/가격은 양수만 의미 있음)."""
+    if x is None or isinstance(x, bool):
+        return None
+    try:
+        xf = float(x)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(xf) or xf <= 0.0:
+        return None
+    return xf
+
+
+def evaluate_invalidation(
+    invalidation: tuple[str, ...],
+    *,
+    price: float | None,
+    key_levels: KeyLevels,
+    vwap: float | None = None,
+    raw_rvol: float | None = None,
+    trigger_ref: float | None = None,
+    params: InvalidationParams = _DEFAULT_PARAMS,
+) -> InvalidationReport:
+    """후보 invalidation 어휘를 매 틱 tri-state 평가한다.
+
+    Args:
+        invalidation: 후보 계약의 ``invalidation`` 토큰들(INVALIDATION_CONDITIONS 부분집합).
+        price: snapshot.price(장중가). 비유한이면 price-기반 토큰은 SKIPPED(no_price).
+        key_levels: 후보 계약 key_levels(support·support_zone_lo·resistance·orb_high·prior_high).
+        vwap: snapshot.vwap(라이브, None 가능).
+        raw_rvol: ⚠️ ``get_rvol``의 **RAW Optional**(생산자 없으면 None). order_loop의
+            ``_finite_or_zero(...)``로 0.0 변환된 값을 넘기지 **말 것** — '생산자 없음'을
+            '거래량 붕괴'로 오판하는 footgun(NullIndicatorFeed.get_rvol→None→0.0).
+        trigger_ref: watcher가 해소한 돌파/트리거 레벨. trigger_level_break는 **이 값만** 쓴다
+            (없으면 SKIPPED — flat key_levels 폴백은 playbook별 트리거 기준을 어겨 제거됨, Codex F3).
+        params: 임계값(measure-first 보수 기본).
+
+    Returns:
+        :class:`InvalidationReport` — 토큰별 verdict + OR 판정. trade-inert(소비는 배선 슬라이스).
+    """
+    p = _finite_pos(price)
+    verdicts = tuple(
+        _evaluate_one(cond, p, key_levels, vwap, raw_rvol, trigger_ref, params)
+        for cond in invalidation
+    )
+    return InvalidationReport(verdicts=verdicts)
+
+
+def _evaluate_one(
+    cond: str,
+    p: float | None,
+    kl: KeyLevels,
+    vwap: float | None,
+    raw_rvol: float | None,
+    trigger_ref: float | None,
+    params: InvalidationParams,
+) -> ConditionVerdict:
+    if cond in _SUPPORT_BREAK:
+        level = _support_level(cond, kl)
+        return _eval_level_break(cond, p, level, params.support_break_buffer_pct)
+    if cond in _TRIGGER_BREAK:
+        # 트리거 레벨 = watcher가 해소한 trigger_ref만. flat key_levels 폴백 금지 — playbook별
+        # 트리거 기준이 달라(ORB=orb_high만·momentum=prior_high만, watcher _PLAYBOOK_SPEC)
+        # flat merge 레벨로 잘못 무효화할 수 있음(Codex F3). 미전달이면 honest-skip.
+        return _eval_level_break(
+            cond, p, _finite_pos(trigger_ref), params.trigger_break_buffer_pct,
+            no_level_reason=REASON_NO_TRIGGER_REF,
+        )
+    if cond in _VWAP_LOSS:
+        return _eval_level_break(
+            cond, p, _finite_pos(vwap), params.vwap_loss_buffer_pct, no_level_reason=REASON_NO_VWAP
+        )
+    if cond == "rvol_collapse":
+        return _eval_rvol(cond, raw_rvol, params.rvol_collapse_ratio)
+    if cond == "sector_rs_break":
+        # 트레이더에 장중 sector RS feed 구조적 부재(order_loop sector_score=50.0 placeholder).
+        return ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_SECTOR_UNSUPPORTED, SEM_UNSUPPORTED)
+    if cond == "regime_flip_bearish":
+        # 대표님 결정(2026-06-15): 어휘 제외 — 소프트게이트 정책(kospi_trend_ok 강등) 보존.
+        return ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_EXCLUDED_POLICY, SEM_EXCLUDED)
+    if cond == "time_stop_expired":
+        # C1 expires_at 게이트(order_loop)가 만료 후보 진입을 이미 차단 → 이중 집행 안 함.
+        return ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_HANDLED_UPSTREAM, SEM_UPSTREAM)
+    return ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_UNKNOWN, None)
+
+
+def _support_level(cond: str, kl: KeyLevels) -> float | None:
+    """zone_break은 zone_lo 우선, support_break은 단일 support 우선(상호 폴백)."""
+    support = _finite_pos(kl.support)
+    zone_lo = _finite_pos(kl.support_zone_lo)
+    if cond in _ZONE_BREAK:
+        return zone_lo if zone_lo is not None else support
+    return support if support is not None else zone_lo
+
+
+def _eval_level_break(
+    cond: str,
+    p: float | None,
+    level: float | None,
+    buffer_pct: float,
+    *,
+    no_level_reason: str = REASON_NO_LEVEL,
+) -> ConditionVerdict:
+    """price < level·(1-buffer)면 INVALIDATED(장중 근사). 레벨/가격 부재면 SKIPPED."""
+    if level is None:
+        return ConditionVerdict(cond, InvalidationStatus.SKIPPED, no_level_reason, SEM_INTRADAY_APPROX)
+    if p is None:
+        return ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_NO_PRICE, SEM_INTRADAY_APPROX)
+    threshold = level * (1.0 - buffer_pct / 100.0)
+    if p < threshold:
+        return ConditionVerdict(
+            cond,
+            InvalidationStatus.INVALIDATED,
+            f"price={p:.4g} < {threshold:.4g} (level={level:.4g}, buffer={buffer_pct}%)",
+            SEM_INTRADAY_APPROX,
+        )
+    return ConditionVerdict(cond, InvalidationStatus.NOT_INVALIDATED, None, SEM_INTRADAY_APPROX)
+
+
+def _eval_rvol(cond: str, raw_rvol: float | None, ratio: float) -> ConditionVerdict:
+    """rvol < ratio면 거래량 붕괴(INVALIDATED). ⚠️ raw None은 '생산자 없음' → SKIPPED(footgun)."""
+    if raw_rvol is None or isinstance(raw_rvol, bool):
+        # FOOTGUN 차단: NullIndicatorFeed.get_rvol→None을 _finite_or_zero가 0.0으로 바꾸면
+        # '거래량 붕괴'로 오판해 상시 발동 → 해당 archetype 진입 전멸. raw None은 미평가.
+        # semantics=unsupported(생산자 없음을 live 평가로 집계하지 않음, Codex F4).
+        return ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_RVOL_NO_PRODUCER, SEM_UNSUPPORTED)
+    try:
+        r = float(raw_rvol)
+    except (TypeError, ValueError):
+        return ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_RVOL_NO_PRODUCER, SEM_UNSUPPORTED)
+    if not math.isfinite(r) or r < 0.0:
+        return ConditionVerdict(cond, InvalidationStatus.SKIPPED, REASON_RVOL_NO_PRODUCER, SEM_UNSUPPORTED)
+    if r < ratio:
+        return ConditionVerdict(
+            cond, InvalidationStatus.INVALIDATED, f"rvol={r:.4g} < {ratio}", SEM_LIVE
+        )
+    return ConditionVerdict(cond, InvalidationStatus.NOT_INVALIDATED, None, SEM_LIVE)
