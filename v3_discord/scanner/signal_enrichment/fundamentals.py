@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from v3_discord.scanner.dart_disclosure import DisclosureAssessment
-from v3_discord.scanner.kis_fundamentals import eps_series_annual, piotroski_inputs
+from v3_discord.scanner.datasources.kis_fundamentals import eps_series_annual, piotroski_inputs
 from v3_discord.scanner.models import SpecialistVote
 from v3_discord.scanner.piotroski import compute_piotroski_f_score
 from v3_discord.scanner.sue_pead import compute_sue

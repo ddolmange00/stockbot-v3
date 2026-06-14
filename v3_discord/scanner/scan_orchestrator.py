@@ -36,13 +36,13 @@ from v3_discord.scanner.candidate_ranker import SELECTION_POLICY, rank
 from v3_discord.scanner.candidate_type_classifier import ClassifierParams, classify
 from v3_discord.scanner.candidate_writer import write_candidate_file
 from v3_discord.scanner.close_strength import compute_close_strength
+from v3_discord.scanner.datasources.krx_universe import UniverseParams
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.engine_router import route
 from v3_discord.scanner.gates.cheap_scout_runner import run_scout
 from v3_discord.scanner.gates.data_quality_gate import check_quality
 from v3_discord.scanner.gates.stock_status import StockStatus
 from v3_discord.scanner.gates.universe_filter import filter_universe
-from v3_discord.scanner.krx_universe import UniverseParams
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
 from v3_discord.scanner.reject_tracker.models import (
     Gate,

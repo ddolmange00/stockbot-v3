@@ -17,6 +17,7 @@ import pytest
 
 from common.market_data.daily_bar import DailyBar
 from common.utils.atomic_json import read_json
+from v3_discord.scanner.datasources.krx_ohlcv import OhlcvSnapshotRow
 from v3_discord.scanner.historical_replay import (
     HistoricalBarProvider,
     _premarket_instant,
@@ -25,7 +26,6 @@ from v3_discord.scanner.historical_replay import (
     replay_date,
     replay_dates,
 )
-from v3_discord.scanner.krx_ohlcv import OhlcvSnapshotRow
 from v3_discord.scanner.models import BarData
 from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
     build_signal_paths,

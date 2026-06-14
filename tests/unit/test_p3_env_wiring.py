@@ -15,7 +15,7 @@ import pytest
 
 from common.utils.env_loader import Settings
 from v3_discord.scan_runner import _load_universe_params
-from v3_discord.scanner.krx_universe import (
+from v3_discord.scanner.datasources.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     KR_MIN_MARKET_CAP_KRW,

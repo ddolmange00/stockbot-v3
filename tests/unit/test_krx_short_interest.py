@@ -10,7 +10,7 @@ import math
 import pandas as pd
 import pytest
 
-from v3_discord.scanner.krx_short_interest import (
+from v3_discord.scanner.datasources.krx_short_interest import (
     KrxShortParseError,
     fetch_short_balance,
     parse_short_balance_frame,

@@ -43,8 +43,8 @@ from datetime import datetime, timedelta
 
 from common.market_data.daily_bar import DailyBar
 from common.utils.logging import get_logger
-from v3_discord.scanner.krx_ohlcv import fetch_ohlcv_history, fetch_symbols_concurrent
-from v3_discord.scanner.krx_universe import (
+from v3_discord.scanner.datasources.krx_ohlcv import fetch_ohlcv_history, fetch_symbols_concurrent
+from v3_discord.scanner.datasources.krx_universe import (
     UniverseRow,
     fetch_universe,
     filter_universe_rows,

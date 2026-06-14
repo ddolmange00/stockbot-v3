@@ -20,7 +20,7 @@ import math
 import pandas as pd
 import pytest
 
-from v3_discord.scanner.krx_investor_flow import (
+from v3_discord.scanner.datasources.krx_investor_flow import (
     KrxFlowParseError,
     fetch_investor_flow,
     parse_investor_flow_frame,

@@ -62,8 +62,8 @@ from common.utils.atomic_json import read_json_or_none, write_json
 from common.utils.env_loader import DiscordEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.time_utils import market_trading_date
-from v3_discord.scanner.krx_ohlcv import fetch_ohlcv_history
-from v3_discord.scanner.krx_session import authenticate_krx
+from v3_discord.scanner.datasources.krx_ohlcv import fetch_ohlcv_history
+from v3_discord.scanner.datasources.krx_session import authenticate_krx
 from v3_discord.scanner.reject_tracker.models import VerdictParams, resolve_turnover_krw
 from v3_discord.scanner.reject_tracker.tag_verdict import forward_session_complete
 from v3_discord.scanner.reject_tracker.verdict_runner import (

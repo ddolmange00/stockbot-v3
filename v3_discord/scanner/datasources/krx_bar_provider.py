@@ -26,7 +26,7 @@ from common.market_data.daily_bar import DailyBar
 from common.market_data.market_session import latest_completed_session
 from common.utils.logging import get_logger
 from common.utils.time_utils import market_trading_date, utc_now
-from v3_discord.scanner.krx_ohlcv import (
+from v3_discord.scanner.datasources.krx_ohlcv import (
     OhlcvSnapshotRow,
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,

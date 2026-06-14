@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from common.kis.auth import KisAuthError
 from common.kis.client import KisApiError
-from v3_discord.scanner.kis_stock_status_provider import KisStockStatusProvider
+from v3_discord.scanner.datasources.kis_stock_status_provider import KisStockStatusProvider
 
 
 class _FakeClient:

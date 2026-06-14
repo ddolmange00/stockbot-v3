@@ -11,7 +11,7 @@ import pytest
 from common.kis.auth import KisAuthError
 from common.kis.client import KisApiError
 from v3_discord.scanner.credit_balance import compute_credit_balance_signal
-from v3_discord.scanner.kis_credit_provider import KisCreditBalanceProvider
+from v3_discord.scanner.datasources.kis_credit_provider import KisCreditBalanceProvider
 
 
 def _row(deal_date: str, gvrt: str):

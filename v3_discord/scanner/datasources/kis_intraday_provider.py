@@ -30,7 +30,7 @@ from common.kis.client import KisApiError, KisReadOnlyClient
 from common.market_data.kis_minute_records import MinuteBar
 from common.utils.logging import get_logger
 from common.utils.time_utils import utc_now
-from v3_discord.scanner.kis_quote_feed import fetch_intraday_minute_bars
+from v3_discord.scanner.datasources.kis_quote_feed import fetch_intraday_minute_bars
 from v3_discord.scanner.scan_profile import CAP_MINUTE_BARS
 
 log = get_logger(__name__)

@@ -9,8 +9,8 @@ import pytest
 
 from common.kis.auth import KisAuthError
 from common.kis.client import KisApiError
+from v3_discord.scanner.datasources.kis_frgnmem_provider import KisForeignMemberProvider
 from v3_discord.scanner.foreign_member_trend import compute_foreign_member_trend
-from v3_discord.scanner.kis_frgnmem_provider import KisForeignMemberProvider
 
 
 class _FakeClient:

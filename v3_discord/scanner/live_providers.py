@@ -15,25 +15,25 @@ from common.kis.client import KisReadOnlyClient
 from common.kis.config import KisConfigError
 from common.utils.env_loader import Settings
 from common.utils.logging import get_logger
-from v3_discord.scanner.dart_client import DartDisclosureProvider
 from v3_discord.scanner.dart_disclosure import DisclosureAssessment
-from v3_discord.scanner.kis_broker_provider import KisBrokerFlowProvider
-from v3_discord.scanner.kis_credit_provider import KisCreditBalanceProvider
-from v3_discord.scanner.kis_fundamentals import KisFundamentalsProvider
-from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
-from v3_discord.scanner.kis_order_book_provider import KisOrderBookProvider
-from v3_discord.scanner.kis_quote_feed import build_quote_client
-from v3_discord.scanner.kis_stock_status_provider import KisStockStatusProvider
-from v3_discord.scanner.krx_bar_provider import KrxBarProvider
-from v3_discord.scanner.krx_breadth_provider import KrxMarketBreadthProvider
-from v3_discord.scanner.krx_factor_provider import KrxFactorMomentumProvider
-from v3_discord.scanner.krx_rs_provider import KrxRsRatingProvider
-from v3_discord.scanner.krx_sector import (
+from v3_discord.scanner.datasources.dart_client import DartDisclosureProvider
+from v3_discord.scanner.datasources.kis_broker_provider import KisBrokerFlowProvider
+from v3_discord.scanner.datasources.kis_credit_provider import KisCreditBalanceProvider
+from v3_discord.scanner.datasources.kis_fundamentals import KisFundamentalsProvider
+from v3_discord.scanner.datasources.kis_intraday_provider import KisIntradayBarsProvider
+from v3_discord.scanner.datasources.kis_order_book_provider import KisOrderBookProvider
+from v3_discord.scanner.datasources.kis_quote_feed import build_quote_client
+from v3_discord.scanner.datasources.kis_stock_status_provider import KisStockStatusProvider
+from v3_discord.scanner.datasources.krx_bar_provider import KrxBarProvider
+from v3_discord.scanner.datasources.krx_breadth_provider import KrxMarketBreadthProvider
+from v3_discord.scanner.datasources.krx_factor_provider import KrxFactorMomentumProvider
+from v3_discord.scanner.datasources.krx_rs_provider import KrxRsRatingProvider
+from v3_discord.scanner.datasources.krx_sector import (
     build_sector_members,
     fetch_sector_classifications,
 )
-from v3_discord.scanner.krx_session import authenticate_krx
-from v3_discord.scanner.naver_news import NaverNewsProvider
+from v3_discord.scanner.datasources.krx_session import authenticate_krx
+from v3_discord.scanner.datasources.naver_news import NaverNewsProvider
 from v3_discord.scanner.scan_orchestrator import (
     StockStatusProvider,
 )

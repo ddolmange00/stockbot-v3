@@ -14,7 +14,7 @@ from datetime import date, timedelta
 import httpx
 
 from common.utils.env_loader import load_env
-from v3_discord.scanner.dart_client import (
+from v3_discord.scanner.datasources.dart_client import (
     _CORPCODE_URL,
     _LIST_URL,
     parse_corp_code_zip,

@@ -12,12 +12,12 @@ import math
 import pytest
 
 from common.market_data.daily_bar import DailyBar
+from v3_discord.scanner.datasources.krx_factor_provider import KrxFactorMomentumProvider
+from v3_discord.scanner.datasources.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
 from v3_discord.scanner.factor_momentum import (
     DynamicMomentumParams,
     ResidualMomentumParams,
 )
-from v3_discord.scanner.krx_factor_provider import KrxFactorMomentumProvider
-from v3_discord.scanner.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
 
 LATEST = "20260605"
 _OK_TURNOVER = KR_MIN_TURNOVER_KRW * 2
@@ -138,7 +138,7 @@ def test_lookahead_future_bar_excluded_from_stock_and_index():
 
     captured: dict[str, list[float]] = {}
     captured_index: list[list[float]] = []
-    import v3_discord.scanner.krx_factor_provider as mod
+    import v3_discord.scanner.datasources.krx_factor_provider as mod
     real_res = mod.compute_residual_momentum_map
 
     def spy(symbol_to_closes, market_closes, params=None):

@@ -10,7 +10,7 @@ from __future__ import annotations
 import sys
 
 from common.utils.env_loader import DiscordEnvGuard, load_env
-from v3_discord.scanner.kis_quote_feed import build_quote_client
+from v3_discord.scanner.datasources.kis_quote_feed import build_quote_client
 
 _ORDERBOOK_PATH = "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn"
 

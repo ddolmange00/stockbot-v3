@@ -51,12 +51,12 @@ from common.utils.atomic_json import read_json, write_json
 from common.utils.env_loader import DiscordEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.provenance import new_run_id
-from v3_discord.scanner.krx_bar_provider import (
+from v3_discord.scanner.datasources.krx_bar_provider import (
     KrxBarProvider,
     _dash,
     _default_calendar_fn,
 )
-from v3_discord.scanner.krx_ohlcv import (
+from v3_discord.scanner.datasources.krx_ohlcv import (
     OhlcvSnapshotRow,
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,
@@ -458,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
     # KIS-firewalled env load + KRX MDC login (same gate the verdict/backtest runners use).
     settings = load_env(args.env_file)
     DiscordEnvGuard.check(settings)
-    from v3_discord.scanner.krx_session import authenticate_krx
+    from v3_discord.scanner.datasources.krx_session import authenticate_krx
 
     authenticate_krx(settings)
 

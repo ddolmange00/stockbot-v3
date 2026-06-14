@@ -12,7 +12,7 @@ import pytest
 
 from common.kis.auth import KisAuthError
 from common.kis.client import KisApiError
-from v3_discord.scanner.kis_intraday_provider import KisIntradayBarsProvider
+from v3_discord.scanner.datasources.kis_intraday_provider import KisIntradayBarsProvider
 
 
 def _payload(rows):

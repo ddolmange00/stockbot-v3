@@ -10,7 +10,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from v3_discord.scanner.krx_universe import (
+from v3_discord.scanner.datasources.krx_universe import (
     KR_MIN_MARKET_CAP_KRW,
     KR_MIN_TURNOVER_KRW,
     KrxUniverseParseError,

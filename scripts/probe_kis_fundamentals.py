@@ -21,7 +21,7 @@ import argparse
 
 from common.utils.env_loader import DiscordEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
-from v3_discord.scanner.kis_quote_feed import build_quote_client
+from v3_discord.scanner.datasources.kis_quote_feed import build_quote_client
 
 log = get_logger(__name__)
 

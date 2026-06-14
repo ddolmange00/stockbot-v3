@@ -11,7 +11,7 @@ import pytest
 
 from common.kis.auth import KisAuthError
 from common.kis.client import KisApiError
-from v3_discord.scanner.kis_order_book_provider import (
+from v3_discord.scanner.datasources.kis_order_book_provider import (
     KisOrderBookProvider,
     _parse_snapshot,
 )

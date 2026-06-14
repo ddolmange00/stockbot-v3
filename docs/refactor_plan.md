@@ -44,8 +44,10 @@
    남은 평면 65파일을 관심사별 점진 그룹화(한 그룹=한 슬라이스):
    - ✅ **gates/ 완료(2026-06-14)**: data_quality_gate·stock_status·universe_filter·cheap_scout_runner
      (펀넬 필터링 단계, 소비처 ~6, git mv·3819 passed).
-   - ⬜ datasources/ (kis_*·krx_*·naver_news·dart_client ≈22 — **소비처 35·provider↔signal 결합 = 큰 churn,
-     확정 후**) · ⬜ pipeline/ (router·registry·runner·aggregator·ranker·writer·orchestrator).
+   - ✅ **datasources/ 완료(2026-06-14)**: kis_*(8)·krx_*(10)·naver_news·dart_client = 20 provider/fetcher
+     → scanner/datasources/ (엔진/데이터배관 분리). signal 수식(broker_flow·news_velocity·dart_disclosure
+     등)은 scanner/ 잔류(provider만 이동). 46 consumer 치환·seam-safe(문자열-patch 0)·scanner 평면 65→41.
+   - ⬜ pipeline/ (router·registry·runner·aggregator·ranker·writer·orchestrator) — 다음.
 6. ⬜ 트레이더 진입전/중/후 폴더 재배치: preentry/inentry/postentry (순수 이동+import).
 7. ⬜ 🔴 `order_loop.py` 분할(entry-submit/exit-manage/fills-reconcile/tick) — **attended + Codex /codex-safety**.
 
