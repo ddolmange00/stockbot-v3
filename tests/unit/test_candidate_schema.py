@@ -658,3 +658,94 @@ class TestIdentityKeyCanonicalization:
         raw["trading_date"] = "2026-5-9"
         with pytest.raises(CandidateSchemaError, match="zero-padded"):
             parse_candidate_file(raw)
+
+
+# ---------------------------------------------------------------------------
+# 매매 논리 레이어 (슬라이스 1, 2026-06-14): thesis_type/style/invalidation/
+# expected_path/do_not_chase_above/thesis_text/thesis_state/thesis_days_tracked
+# — additive·하위호환·화이트리스트·trade-inert
+# ---------------------------------------------------------------------------
+
+class TestTradingLogicMeta:
+    """매매 논리 계약 메타: 부재 byte-동일·round-trip·화이트리스트 검증·무효값 fail-loud."""
+
+    def _with_meta(self, **fields) -> dict:
+        raw = _sample()
+        raw["candidates"][0].update(fields)
+        return raw
+
+    def test_absent_is_none_and_byte_identical(self):
+        # 구파일(매매논리 키 없음) → 전부 None/()·to_dict에 키 미출현(byte-동일).
+        cf = parse_candidate_file(_sample())
+        c = cf.candidates[0]
+        assert c.thesis_type is None and c.style is None and c.expected_path is None
+        assert c.invalidation == () and c.do_not_chase_above is None
+        assert c.thesis_text is None and c.thesis_state is None and c.thesis_days_tracked is None
+        out = cf.to_dict()["candidates"][0]
+        for k in ("thesis_type", "style", "invalidation", "expected_path",
+                  "do_not_chase_above", "thesis_text", "thesis_state", "thesis_days_tracked"):
+            assert k not in out
+
+    def test_full_roundtrip(self):
+        raw = self._with_meta(
+            thesis_type="pullback_to_support_long", style="SWING",
+            invalidation=["zone_break_close", "sector_rs_break"],
+            expected_path="pullback_to_support_rebound", do_not_chase_above=74200.0,
+            thesis_text="PULLBACK; support 72000; tracked 3d", thesis_state="READY",
+            thesis_days_tracked=3,
+        )
+        c = parse_candidate_file(raw).candidates[0]
+        assert c.thesis_type == "pullback_to_support_long" and c.style == "SWING"
+        assert c.invalidation == ("zone_break_close", "sector_rs_break")
+        assert c.expected_path == "pullback_to_support_rebound"
+        assert c.do_not_chase_above == 74200.0 and c.thesis_state == "READY"
+        assert c.thesis_days_tracked == 3
+        # round-trip through to_dict is stable
+        c2 = parse_candidate_file(parse_candidate_file(raw).to_dict()).candidates[0]
+        assert c2.invalidation == c.invalidation and c2.thesis_type == c.thesis_type
+
+    def test_empty_invalidation_omitted(self):
+        raw = self._with_meta(invalidation=[], thesis_type="breakout_momentum_long")
+        out = parse_candidate_file(raw).to_dict()["candidates"][0]
+        assert "invalidation" not in out          # 빈 tuple → 생략(byte 안정)
+        assert out["thesis_type"] == "breakout_momentum_long"
+
+    def test_unknown_thesis_type_rejected(self):
+        with pytest.raises(CandidateSchemaError, match="thesis_type"):
+            parse_candidate_file(self._with_meta(thesis_type="moon_long"))
+
+    def test_unknown_style_rejected(self):
+        with pytest.raises(CandidateSchemaError, match="style"):
+            parse_candidate_file(self._with_meta(style="SCALP"))
+
+    def test_unknown_invalidation_rejected(self):
+        with pytest.raises(CandidateSchemaError, match="invalidation"):
+            parse_candidate_file(self._with_meta(invalidation=["zone_break_close", "vibes_bad"]))
+
+    def test_unknown_expected_path_rejected(self):
+        with pytest.raises(CandidateSchemaError, match="expected_path"):
+            parse_candidate_file(self._with_meta(expected_path="to_the_moon"))
+
+    def test_unknown_thesis_state_rejected(self):
+        with pytest.raises(CandidateSchemaError, match="thesis_state"):
+            parse_candidate_file(self._with_meta(thesis_state="MAYBE"))
+
+    def test_do_not_chase_non_positive_rejected(self):
+        with pytest.raises(CandidateSchemaError, match="do_not_chase_above"):
+            parse_candidate_file(self._with_meta(do_not_chase_above=0.0))
+        with pytest.raises(CandidateSchemaError, match="do_not_chase_above"):
+            parse_candidate_file(self._with_meta(do_not_chase_above=float("inf")))
+
+    def test_thesis_days_tracked_validation(self):
+        with pytest.raises(CandidateSchemaError, match="thesis_days_tracked"):
+            parse_candidate_file(self._with_meta(thesis_days_tracked=-1))
+        with pytest.raises(CandidateSchemaError, match="thesis_days_tracked"):
+            parse_candidate_file(self._with_meta(thesis_days_tracked=True))
+
+    def test_invalidation_must_be_list(self):
+        with pytest.raises(CandidateSchemaError, match="invalidation"):
+            parse_candidate_file(self._with_meta(invalidation="zone_break_close"))
+
+    def test_thesis_text_must_be_string(self):
+        with pytest.raises(CandidateSchemaError, match="thesis_text"):
+            parse_candidate_file(self._with_meta(thesis_text=123))

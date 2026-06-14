@@ -74,6 +74,46 @@ RISK_FLAGS = frozenset({
     "market_regime_bearish",
 })
 
+# ── 매매 논리 레이어 어휘 (2026-06-14 대표님 "후보 → Thesis/Action") ─────────────────────────
+# 후보를 "왜 감시·어디서 진입·무엇이면 무효"로 올리는 trade-inert 계약 메타의 화이트리스트.
+# ⚠️ 전부 LABEL/계약이지 SCORE 아님 — 랭킹·사이징에 영향 없음(원칙 G). 트레이더는 알려진 값만
+# 소비(드리프트·오타 방지). 초기 어휘이며 매매 철학에 따라 확장 가능(대표님 승인 2026-06-14).
+STYLES = frozenset({"DAY", "SWING"})
+THESIS_TYPES = frozenset({
+    "pullback_to_support_long",
+    "breakout_momentum_long",
+    "oversold_reversion_long",
+    "sector_strength_long",
+    "supply_accumulation_long",
+    "gap_continuation_long",
+    "range_breakout_long",
+    "trend_follow_long",
+    "event_catalyst_long",
+})
+# 트레이더가 진입 대기/보유 중 평가할 무효 조건(슬라이스 2 watcher가 소비). 종가 기준이 다수 —
+# 일중 노이즈가 아니라 확정된 이탈만 무효 처리하기 위함.
+INVALIDATION_CONDITIONS = frozenset({
+    "zone_break_close",
+    "support_break_close",
+    "trigger_level_break_close",
+    "sector_rs_break",
+    "vwap_loss_close",
+    "rvol_collapse",
+    "time_stop_expired",
+    "regime_flip_bearish",
+})
+# 기대 시나리오(슬라이스 4 Zone Learning이 "실제로 그 경로였나"를 forward 측정·검증).
+EXPECTED_PATHS = frozenset({
+    "pullback_to_support_rebound",
+    "breakout_extension",
+    "gap_fill_continue",
+    "reclaim_continuation",
+    "range_break_expansion",
+    "oversold_snapback",
+})
+# W2 thesis 상태머신 라벨(scanner-private store → 계약으로 트레이더에 전달).
+THESIS_STATES = frozenset({"WATCHING", "READY", "RETIRED"})
+
 _FORBIDDEN_FIELDS = frozenset({
     "action", "buy", "sell", "order_side", "trade_eligible",
     "entry_signal", "buy_signal", "order_type",
@@ -176,6 +216,19 @@ class CandidateItem:
     # 보여주는 데 쓴다. Optional: 부재 → None(구파일/미제공 하위호환). 트레이더 로직은 사용 안 함(trade-inert).
     capture_price: float | None = None
     capture_volume: int | None = None
+    # 매매 논리 레이어(슬라이스 1, 2026-06-14 대표님 "후보를 매매 논리로"). 후보를 "왜 감시하고
+    # 어디서 진입하고 무엇이면 무효인가"로 올리는 trade-inert 계약 메타. 전부 optional·하위호환
+    # (구파일 byte-동일)·랭킹/사이징 무영향(원칙 G: 분류·계약이지 가중 아님). watch_zone은
+    # key_levels.support_zone_*, trigger는 activation_required를 재활용하므로 새 필드는 thesis 의미·
+    # 무효화·추격캡·thesis 전달에 한정. 채우는 주체 = 슬라이스 1b thesis_classifier(결정론 도출).
+    thesis_type: str | None = None           # THESIS_TYPES — 왜 이 종목인가(의미 분류)
+    style: str | None = None                 # STYLES — DAY | SWING
+    invalidation: tuple = ()                 # INVALIDATION_CONDITIONS — 무효 조건(트레이더 평가)
+    expected_path: str | None = None         # EXPECTED_PATHS — 기대 시나리오(슬라이스4 측정 검증)
+    do_not_chase_above: float | None = None  # 후보별 절대 추격 상한가(watcher % 캡 보강)
+    thesis_text: str | None = None           # W2 build_thesis_text — 왜 감시하는가(트레이더 전달)
+    thesis_state: str | None = None          # THESIS_STATES — WATCHING|READY|RETIRED(W2 성숙도)
+    thesis_days_tracked: int | None = None   # 며칠째 추적(W1)
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -202,6 +255,23 @@ class CandidateItem:
             out["capture_price"] = self.capture_price
         if self.capture_volume is not None:
             out["capture_volume"] = self.capture_volume
+        # 매매 논리 메타: 부재 시 키 생략(구파일 byte-동일). invalidation은 빈 tuple도 생략.
+        if self.thesis_type is not None:
+            out["thesis_type"] = self.thesis_type
+        if self.style is not None:
+            out["style"] = self.style
+        if self.invalidation:
+            out["invalidation"] = list(self.invalidation)
+        if self.expected_path is not None:
+            out["expected_path"] = self.expected_path
+        if self.do_not_chase_above is not None:
+            out["do_not_chase_above"] = self.do_not_chase_above
+        if self.thesis_text is not None:
+            out["thesis_text"] = self.thesis_text
+        if self.thesis_state is not None:
+            out["thesis_state"] = self.thesis_state
+        if self.thesis_days_tracked is not None:
+            out["thesis_days_tracked"] = self.thesis_days_tracked
         return out
 
 
@@ -510,6 +580,43 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
             )
         capture_volume = cv_raw
 
+    # 매매 논리 메타(슬라이스 1): optional·하위호환·화이트리스트 검증·무효값 fail-loud(원칙 A).
+    thesis_type = _opt_enum(raw.get("thesis_type"), THESIS_TYPES, "thesis_type", idx)
+    style = _opt_enum(raw.get("style"), STYLES, "style", idx)
+    expected_path = _opt_enum(raw.get("expected_path"), EXPECTED_PATHS, "expected_path", idx)
+    thesis_state = _opt_enum(raw.get("thesis_state"), THESIS_STATES, "thesis_state", idx)
+    inv_raw = raw.get("invalidation", [])
+    if not isinstance(inv_raw, list):
+        raise CandidateSchemaError(f"candidates[{idx}].invalidation must be list")
+    for iv in inv_raw:
+        if iv not in INVALIDATION_CONDITIONS:
+            raise CandidateSchemaError(f"candidates[{idx}].invalidation unknown value {iv!r}")
+    invalidation = tuple(inv_raw)
+    do_not_chase_above: float | None = None
+    dnc_raw = raw.get("do_not_chase_above")
+    if dnc_raw is not None:
+        if not isinstance(dnc_raw, (int, float)) or isinstance(dnc_raw, bool):
+            raise CandidateSchemaError(f"candidates[{idx}].do_not_chase_above must be number")
+        dnc_val = float(dnc_raw)
+        if not math.isfinite(dnc_val) or dnc_val <= 0:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].do_not_chase_above must be positive finite, got {dnc_raw!r}"
+            )
+        do_not_chase_above = dnc_val
+    thesis_text = raw.get("thesis_text")
+    if thesis_text is not None and not isinstance(thesis_text, str):
+        raise CandidateSchemaError(f"candidates[{idx}].thesis_text must be a string")
+    thesis_days_tracked: int | None = None
+    tdt_raw = raw.get("thesis_days_tracked")
+    if tdt_raw is not None:
+        if not isinstance(tdt_raw, int) or isinstance(tdt_raw, bool):
+            raise CandidateSchemaError(f"candidates[{idx}].thesis_days_tracked must be an integer")
+        if tdt_raw < 0:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].thesis_days_tracked must be >= 0, got {tdt_raw!r}"
+            )
+        thesis_days_tracked = tdt_raw
+
     return CandidateItem(
         symbol=symbol,
         rank=rank,
@@ -527,7 +634,24 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         market_cap_krw=market_cap_krw,
         capture_price=capture_price,
         capture_volume=capture_volume,
+        thesis_type=thesis_type,
+        style=style,
+        invalidation=invalidation,
+        expected_path=expected_path,
+        do_not_chase_above=do_not_chase_above,
+        thesis_text=thesis_text,
+        thesis_state=thesis_state,
+        thesis_days_tracked=thesis_days_tracked,
     )
+
+
+def _opt_enum(val: object, allowed: frozenset[str], name: str, idx: int) -> str | None:
+    """Optional 화이트리스트 문자열: None→None, 알려진 값만 통과, 그 외 fail-loud(원칙 A·드리프트 차단)."""
+    if val is None:
+        return None
+    if not isinstance(val, str) or val not in allowed:
+        raise CandidateSchemaError(f"candidates[{idx}].{name} unknown value {val!r}")
+    return val
 
 
 def _parse_family_scores(raw: dict[str, Any], idx: int) -> EngineFamilyScores:
