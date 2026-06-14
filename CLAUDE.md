@@ -50,7 +50,33 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-06-14 measure-first 트랙 착수 — 대표님 명시 지시 "Sector Strength가 돈 버는가 증명"]**
+현재: **[2026-06-14 매매 논리 레이어 트랙 — 대표님 "후보를 매매 논리로" + 섀도우-측정-우선 정책 전환]**
+대표님 신규 지시: 후보를 Candidate→Thesis→Projection→Watch Zone→Trigger→Invalidation→Action **매매 논리**로 올려라.
+**정책 전환=섀도우-측정-우선**(빈 family={} 대신 사전 historical backtest 기반 초기 가중치 prior→섀도우 forward 보정;
+구현은 제대로·Codex 검수 슬라이스마다, **만든 건 켜서 섀도우 작동**[off/env-disable로 박아두기 금지], order-path 안전
+코드는 라이브 동일 유지, 라이브 자본은 섀도우 몇 달 후). 상세=memory [[feedback-shadow-first-weighting-20260614]]·
+[[project-trading-logic-layer-20260614]].
+**gap-map(6-reader Workflow)**: ~65% 이미 존재(watch_zone=support_zone·trigger=activation_required·chase cap=watcher·
+thesis W1/W2/M1·market map 7/11·측정 인프라). 진짜 갭=invalidation(계약+watcher 둘 다)·expected_path·do_not_chase 계약·
+thesis→트레이더 전달·진입타이밍 R측정(Zone Learning)·market map 4(매물대/상한가/VI/테마heat)·Action 명시.
+**슬라이스 1 완료(3928 passed·ruff clean)**: ①1a 계약 8필드(`c030635`, thesis_type·style·invalidation[]·expected_path·
+do_not_chase_above·thesis_text/state/days_tracked, 어휘 화이트리스트·trade-inert·하위호환) ②1b-1 thesis_classifier
+(`52311b0`, candidate_types/playbooks/votes/levels→ThesisMeta 결정론 도출·랭킹 무영향·honest-None, writer 배선)
+③1b-2 thesis 전달(`342aabf`, prior thesis_store state/days/text를 후보에 stamp; 기존 "thesis 후보계약 격리" 불변식→
+**"trade-inert 메타 전달" 재정의**[랭킹/engine_votes 무영향은 더 엄격]; fail-soft broad·Codex /codex-review 1-5 TRUE).
+**슬라이스 2(무효화 — 가장 중요한 갭) 설계 중·미완**: 대표님 "제대로(다중 전문가+Codex/GPT 검수)" 지시로 5-관점
+(퀀트·주식·아키텍처·안전·데이터) 설계 Workflow(`wrafp8d2j`) 가동했으나 **0바이트 미완 → 다음 세션 재가동**
+(scriptPath=…/workflows/scripts/slice2-invalidation-design-wf_7ebe3a47-d8a.js; resume 안 되면 재실행). **그라운딩 확정
+핵심 제약**: PriceSnapshot에 종가(close) 없음(장중 미확정)·sector RS/RVOL 트레이더 장중 feed 부재 → 무효화 조건 부분만
+평가가능(time_stop·regime_flip[KospiRegimeFeed]·vwap_loss[price<vwap]·price-level break 가능 / sector_rs_break·
+rvol_collapse 데이터부재 / "종가" semantics 장중 근사뿐). **미결정(설계 합의 필요)**=평가위치(watcher stateful vs
+order_loop 매틱)·종가 vs 장중 이탈·데이터없는 조건 honest-skip·fail-open(진입허용) vs fail-closed(진입차단) default.
+**━━ 다음 세션 인수인계 ━━**: ①슬라이스 2 설계 Workflow 재가동→5-관점 결과 합성→대표님께 설계 제시(위 미결정 4개
+결정)→합의 후 **무효화 구현**(watcher/order_loop, order-path 인접 → Codex /codex-safety 필수·라이브와 동일 코드 유지)
+②이후 Market Map 보강·Zone Learning(진입 타이밍별 R 측정)·가중치(historical backtest prior로 켜서 섀도우). baseline
+**3928 passed**·git clean(of mine; ⚠️dashboard/index.html=동시세션 미접촉·명시 pathspec 준수).
+─────────────────────────────────────────
+**[직전 완료 트랙: measure-first edge 측정 6슬라이스 — 상세 박제 ↓]** 원래 커서: **[2026-06-14 measure-first 트랙 착수 — 대표님 "Sector Strength가 돈 버는가 증명"]**
 대표님이 IN-0005 measure-first 정제(Conviction AUC 0.49 교훈="그럴듯한 점수≠돈 버는 점수", 구현순서
 Macro→Sector→Theme→Flow→**Measure→Cohort→Edge**→EV→EQS, 1순위 Sector RS, EV는 마지막)로 **"점수 만들기"가
 아니라 "edge 증명"을 먼저** 지시 → 자율 착수(scanner-side·trade-inert·family={}·order-path 무관). **6 슬라이스 완료**:
