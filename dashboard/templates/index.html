@@ -525,6 +525,71 @@
         + `<div><div style="font-size:10px;color:var(--muted);margin-bottom:2px">MSS ACTIVE</div><b>${mssRate}</b></div></div>`;
       // ── 심볼별 Trade Thesis 카드 (Engine→Style→Current→Zone→Status→Scenario→SL/TP→Thesis→Action) ──
       const pf = n => n==null ? '—' : String(+(+n).toPrecision(5));
+      // #dashboard(2026-06-14): 트레이드 thesis 가격 사다리(SVG) — 큰/근접 S/R · 1·2차 진입 · 현재가 · 손절.
+      // 데이터(near/major S/R 등) 없으면 '' 반환 → 카드가 기존 텍스트 행으로 graceful fallback(무회귀).
+      const trBadge = (lbl, dir) => {
+        if (!dir) return '';
+        const u = dir==='bullish', d = dir==='bearish';
+        const c = u?'var(--green)':(d?'var(--red)':'var(--gold)'), a = u?'▲':(d?'▼':'▶');
+        return `<span style="font-size:9px;color:${c};margin-left:6px">${lbl}${a}</span>`;
+      };
+      const ladder = (s) => {
+        const inPos = s.in_position === true;
+        const cur = +(inPos ? (s.pos_mark!=null?s.pos_mark:s.current) : s.current);
+        const ent = inPos ? +s.pos_entry : NaN;
+        const e1=+s.enter1, e2=+s.enter2, sl=+s.sl, tp=+s.tp1;
+        // per-TF S/R(재시작 후) 우선, 없으면 기존 near/major 로 fallback → 재시작 전에도 사다리 표시.
+        const s15s=(+s.sr_15m_sup)||(+s.near_support), s15r=(+s.sr_15m_res)||(+s.near_resistance);
+        const s1s=+s.sr_1h_sup, s1r=+s.sr_1h_res;
+        const s4s=(+s.sr_4h_sup)||(+s.major_support), s4r=(+s.sr_4h_res)||(+s.major_resistance);
+        const t15=(s.sr_15m_sup!=null||s.sr_15m_res!=null)?'15m':'단기', t4=(s.sr_4h_sup!=null||s.sr_4h_res!=null)?'4h':'큰';
+        // 스케일 = 실행권역(현재가 + 15m/1h S/R + 진입/포지션). 4h 는 멀면 chip(스케일 제외).
+        const scaleSet=(inPos?[cur,ent,sl,tp,s15s,s15r,s1s,s1r]:[cur,s15s,s15r,s1s,s1r,e1,e2]).filter(v=>isFinite(v)&&v>0);
+        if(!isFinite(cur)||cur<=0||scaleSet.length<2) return '';
+        let lo=Math.min(...scaleSet), hi=Math.max(...scaleSet);
+        if(hi<=lo){lo*=0.997;hi*=1.003;}
+        const pad=(hi-lo)*0.06; lo-=pad; hi+=pad;
+        const W=240,H=190,AX=90,TOP=15,BOT=15,PH=H-TOP-BOT, RX=W-4;
+        const inSc=p=>isFinite(p)&&p>0&&p>=lo&&p<=hi;
+        const y=p=>TOP+(PH-((p-lo)/(hi-lo))*PH);
+        let g=`<svg viewBox="0 0 ${W} ${H}" width="100%" style="margin:6px 0 2px">`;
+        // 15m S/R = 색칠 band — **실제 zone 폭(lo~hi)** 으로 색칠(고정 % 아님). lo/hi 미가용(재시작 전·
+        // 구 데이터) 시에만 center ±0.12% fallback. 뒤에 깔림. clampY=차트 영역 밖 zone 경계 클램프.
+        const clampY=v=>Math.max(TOP,Math.min(H-BOT,v));
+        const band=(lo,hi,ctr,fill)=>{ if(!inSc(ctr)) return '';
+          let a,b;
+          if(isFinite(lo)&&isFinite(hi)&&lo>0&&hi>0&&hi>lo){ a=clampY(y(hi)); b=clampY(y(lo)); }
+          else { a=y(ctr*1.0012); b=y(ctr*0.9988); }   // fallback: 실폭 미가용 시 ±0.12%
+          return `<rect x="${AX}" y="${Math.min(a,b).toFixed(1)}" width="${RX-AX}" height="${Math.max(2.5,Math.abs(b-a)).toFixed(1)}" fill="${fill}" opacity="0.16"/>`; };
+        g+=band(+s.sr_15m_res_lo,+s.sr_15m_res_hi,s15r,'var(--red)')+band(+s.sr_15m_sup_lo,+s.sr_15m_sup_hi,s15s,'var(--green)');
+        g+=`<line x1="${AX}" y1="${TOP}" x2="${AX}" y2="${H-BOT}" stroke="var(--line)"/>`;
+        // 레벨 수집(라인 true y, 라벨 분산). 15m=band+center, 1h=dashed, 4h=굵은 dashed/chip.
+        const L=[];
+        const add=(p,c,tag,dash,lw)=>{ if(inSc(p)) L.push({p,c,tag,dash:dash||'',lw:lw||1,yy:y(p)}); };
+        add(s15r,'var(--red)',t15+'저항','',1.3); add(s15s,'var(--green)',t15+'지지','',1.3);
+        add(s1r,'var(--red)','1h저항','4 3',1); add(s1s,'var(--green)','1h지지','4 3',1);
+        add(s4r,'var(--red)',t4+'저항','6 3',2); add(s4s,'var(--green)',t4+'지지','6 3',2);
+        if(inPos){ add(tp,'var(--green)','TP','2 2',1); add(ent,'var(--blue)','진입','',1.5); add(sl,'var(--red)','손절','2 2',1); }
+        else { add(e1,'var(--blue)','1차','3 2',1); add(e2,'var(--blue)','2차','3 2',1); }
+        const GAP=12; L.sort((a,b)=>a.yy-b.yy);
+        let prev=-99; for(const o of L){ o.ly=Math.max(o.yy,prev+GAP); prev=o.ly; }
+        const over=(L.length?L[L.length-1].ly:0)-(H-5); if(over>0) for(const o of L) o.ly-=over;
+        // 4h S/R 스케일 밖 → 상/하 마진 chip.
+        const chip=(p,c,lab,top)=>(!isFinite(p)||p<=0||inSc(p))?'':`<text x="${AX+6}" y="${top?10:H-3}" font-size="8" fill="${c}">${lab} ${pf(p)} ${top?'↑':'↓'}</text>`;
+        g+=chip(s4r,'var(--red)',t4+'저항',true)+chip(s4s,'var(--green)',t4+'지지',false);
+        for(const o of L){
+          g+=`<line x1="${AX}" y1="${o.yy.toFixed(1)}" x2="${RX}" y2="${o.yy.toFixed(1)}" stroke="${o.c}" stroke-width="${o.lw}"${o.dash?` stroke-dasharray="${o.dash}"`:''}/>`;
+          if(Math.abs(o.ly-o.yy)>2) g+=`<line x1="${AX}" y1="${o.yy.toFixed(1)}" x2="${AX-6}" y2="${o.ly.toFixed(1)}" stroke="${o.c}" stroke-width="0.5" opacity="0.45"/>`;
+          g+=`<text x="${AX-8}" y="${(o.ly+3).toFixed(1)}" text-anchor="end" font-size="8" fill="var(--muted)" font-family="monospace">${pf(o.p)}</text>`;
+          g+=`<text x="${AX+6}" y="${(o.ly+3).toFixed(1)}" font-size="7.5" fill="${o.c}">${o.tag}</text>`;
+        }
+        const yc=y(cur);
+        g+=`<line x1="${AX}" y1="${yc.toFixed(1)}" x2="${RX}" y2="${yc.toFixed(1)}" stroke="var(--gold)" stroke-width="1.5"/>`;
+        g+=`<polygon points="${AX-9},${(yc-4).toFixed(1)} ${AX-9},${(yc+4).toFixed(1)} ${AX-1},${yc.toFixed(1)}" fill="var(--gold)"/>`;
+        g+=`<text x="${RX}" y="${(yc-3).toFixed(1)}" text-anchor="end" font-size="8" fill="var(--gold)">now ${pf(cur)}</text>`;
+        g+=`</svg>`;
+        return g;
+      };
       const cards = (op.by_symbol||[]).map(s => {
         const sc = SC[s.scenario_dominant] || SC.neutral;
         const ph = s.scenario_p_hold!=null ? Math.round(s.scenario_p_hold*100) : null;
@@ -548,13 +613,18 @@
         const side = (s.side||'').toUpperCase();
         const sideC = side==='LONG'?'var(--green)':(side==='SHORT'?'var(--red)':'var(--muted)');
         const status = s.status || '—';
+        const lad = ladder(s);
         const statusC = status==='IN ZONE'?'var(--green)':(status==='WAIT ENTRY'?'var(--gold)'
           :(status==='보유중'?'var(--blue)':'var(--muted)'));
         const mssBadge = s.mss_aligned===true ? '<span class="rq-badge ready" style="margin-left:4px">⚡MSS</span>' : '';
+        const _isSup=s.approaching==='support', _isRes=s.approaching==='resistance';
+        const _holdLbl=_isSup?'지지유지 ↑반등':(_isRes?'저항거부 ↓반락':(esc(s.hold_label||'유지')));
+        const _brkLbl=_isSup?'지지이탈 ↓하락':(_isRes?'저항돌파 ↑상승':'붕괴');
+        const _holdC=_isRes?'var(--red)':'var(--green)', _brkC=_isRes?'var(--green)':'var(--red)';
         const scenLine = (ph!=null)
-          ? `<div style="font-size:11px;margin-bottom:3px"><b style="color:var(--green)">A ${esc(s.hold_label||'유지')} ${ph}%</b>`
-            + `&nbsp;<b style="color:var(--red)">C 붕괴${pbk!=null?' '+pbk+'%':''}</b>`
-            + (s.scenario_sweep ? '&nbsp;<span style="color:var(--gold)">B sweep</span>' : '') + `</div>` + bar(ph,'var(--green)')
+          ? `<div style="font-size:11px;margin-bottom:3px"><b style="color:${_holdC}">${_holdLbl} ${ph}%</b>`
+            + `&nbsp;<b style="color:${_brkC}">${_brkLbl}${pbk!=null?' '+pbk+'%':''}</b>`
+            + (s.scenario_sweep ? '&nbsp;<span style="color:var(--gold)">B sweep</span>' : '') + `</div>` + bar(ph,_holdC)
           : `<div style="font-size:11px;color:var(--muted);margin-bottom:3px">${sc.i} ${sc.n}${s.scenario_sweep?' · sweep 위험':''}</div>`;
         const thesis = (s.thesis||[]).map(t=>`<div style="font-size:10px;color:var(--muted)">· ${esc(t)}</div>`).join('');
         const row = (l,r,lc,rc) => `<div style="display:flex;justify-content:space-between;font-size:11px"><span style="color:${lc||'var(--muted)'}">${l}</span><b style="color:${rc||'var(--txt)'}">${r}</b></div>`;
@@ -563,15 +633,15 @@
             + `<span style="font-size:10px;color:var(--muted)">BTC ${btcStr(s.btc_bias)}</span></div>`
           + `<div style="font-size:10px;margin-bottom:7px"><b style="color:${sideC}">${side||'—'}</b>`
             + ` · <span style="color:var(--blue)">${esc((s.trade_style||'—').toUpperCase())}</span>`
-            + ` · <span style="color:var(--muted)">${esc(s.engine||'—')}</span>${mssBadge}</div>`
+            + ` · <span style="color:var(--muted)">${esc(s.engine||'—')}</span>${mssBadge}${trBadge('4h',s.trend_4h)}${trBadge('1h',s.trend_1h)}${trBadge('15m',s.trend_15m)}</div>`
           + posBadge
-          + row('평가가', pf(s.current))
-          + row('Entry', pf(s.enter1)+'~'+pf(s.enter2))
-          + (zp!=null ? `<div style="margin:2px 0">${bar(zp,'var(--blue)')}<span style="font-size:9px;color:var(--muted)">Zone ${zp}%</span></div>` : '')
+          + (lad || (row('평가가', pf(s.current))
+            + row('Entry', pf(s.enter1)+'~'+pf(s.enter2))
+            + (zp!=null ? `<div style="margin:2px 0">${bar(zp,'var(--blue)')}<span style="font-size:9px;color:var(--muted)">Zone ${zp}%</span></div>` : '')))
           + `<div style="font-size:11px;margin:3px 0"><span style="color:var(--muted)">상태</span> <b style="color:${statusC}">${esc(status)}</b></div>`
           + `<div style="border-top:1px solid var(--line);margin:6px 0;padding-top:6px"></div>`
           + scenLine
-          + `<div style="display:flex;justify-content:space-between;font-size:11px;margin-top:5px"><span style="color:var(--red)">SL ${pf(s.sl)}</span><span style="color:var(--green)">TP ${pf(s.tp1)}${s.tp2!=null?' / '+pf(s.tp2):''}</span></div>`
+          + (lad ? (inPos ? '' : `<div style="font-size:9px;color:var(--muted);margin-top:2px">계획 · SL ${pf(s.sl)} · TP ${pf(s.tp1)}</div>`) : `<div style="display:flex;justify-content:space-between;font-size:11px;margin-top:5px"><span style="color:var(--red)">SL ${pf(s.sl)}</span><span style="color:var(--green)">TP ${pf(s.tp1)}${s.tp2!=null?' / '+pf(s.tp2):''}</span></div>`)
           + `<div style="display:flex;justify-content:space-between;align-items:center;margin:6px 0 2px"><span style="font-size:10px;color:var(--muted)">EQS</span><b style="color:${eqsColor(eqs)};font-size:14px">${eqs!=null?eqs:'—'} <span style="font-size:9px;color:var(--muted)">${esc((s.eqs_grade||'').toUpperCase())}</span></b></div>`
           + bar(eqs, eqsColor(eqs))
           + (thesis ? `<div style="margin-top:7px;line-height:1.5">${thesis}</div>` : '')
