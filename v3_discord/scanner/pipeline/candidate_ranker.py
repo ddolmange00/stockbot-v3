@@ -18,9 +18,9 @@ import math
 from common.contracts.candidate_schema import PLAYBOOK_ORDER
 from common.utils.logging import get_logger
 from v3_discord.scanner.activation_policy import merge_activation_conditions
-from v3_discord.scanner.family_score_aggregator import aggregate
 from v3_discord.scanner.level_confluence import compute_level_confluence
 from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
+from v3_discord.scanner.pipeline.family_score_aggregator import aggregate
 from v3_discord.scanner.quality_reversal_cohort import compute_quality_reversal_cohort
 
 log = get_logger(__name__)

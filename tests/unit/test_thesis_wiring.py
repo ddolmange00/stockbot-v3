@@ -22,7 +22,7 @@ from common.contracts.candidate_schema import (
 )
 from common.utils.atomic_json import read_json, write_json
 from v3_discord.scanner.models import BarData
-from v3_discord.scanner.scan_orchestrator import _update_thesis_tracking, run_scan
+from v3_discord.scanner.pipeline.scan_orchestrator import _update_thesis_tracking, run_scan
 from v3_discord.scanner.thesis_store import ThesisState, WatchlistStore
 
 TDATE = "2026-06-01"

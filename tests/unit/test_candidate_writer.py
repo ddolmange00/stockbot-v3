@@ -2,7 +2,6 @@
 import json
 
 from common.contracts.candidate_schema import DataQuality, parse_candidate_file
-from v3_discord.scanner.candidate_writer import write_candidate_file
 from v3_discord.scanner.models import (
     BarData,
     ClassifiedCandidate,
@@ -11,6 +10,7 @@ from v3_discord.scanner.models import (
     ScoutResult,
     SpecialistVote,
 )
+from v3_discord.scanner.pipeline.candidate_writer import write_candidate_file
 
 
 def _make_bar(symbol: str, market_cap: float = 500_000_000_000_000) -> BarData:

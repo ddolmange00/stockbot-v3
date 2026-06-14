@@ -27,13 +27,13 @@ from v3_discord.scanner.historical_replay import (
     replay_dates,
 )
 from v3_discord.scanner.models import BarData
+from v3_discord.scanner.pipeline.scan_orchestrator import BarProvider, DailyHistoryProvider
 from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
     build_signal_paths,
     discover_configs,
     load_candidate_entries,
     run_overfitting_analysis,
 )
-from v3_discord.scanner.scan_orchestrator import BarProvider, DailyHistoryProvider
 
 # A run of consecutive (fictional) trading dates. Treated AS the trading-day calendar by the
 # injected calendar_fn — no weekday/holiday math, the calendar IS the source of truth.

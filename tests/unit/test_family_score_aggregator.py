@@ -1,6 +1,5 @@
 """Tests for v3_discord/scanner/family_score_aggregator.py."""
 
-from v3_discord.scanner.family_score_aggregator import aggregate
 from v3_discord.scanner.models import (
     BarData,
     ClassifiedCandidate,
@@ -8,6 +7,7 @@ from v3_discord.scanner.models import (
     ScoutResult,
     SpecialistVote,
 )
+from v3_discord.scanner.pipeline.family_score_aggregator import aggregate
 
 
 def _make_candidate(votes: list[SpecialistVote]) -> ScoredCandidate:

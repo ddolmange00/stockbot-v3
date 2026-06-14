@@ -33,7 +33,6 @@ from common.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
-from v3_discord.scanner.candidate_type_classifier import ClassifierParams
 from v3_discord.scanner.datasources.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
@@ -60,8 +59,8 @@ from v3_discord.scanner.live_providers import (
     build_sector_rs_provider,
     build_status_provider,
 )
-from v3_discord.scanner.reject_tracker.models import RejectRecord
-from v3_discord.scanner.scan_orchestrator import (
+from v3_discord.scanner.pipeline.candidate_type_classifier import ClassifierParams
+from v3_discord.scanner.pipeline.scan_orchestrator import (
     BarProvider,
     DailyHistoryProvider,
     RejectSink,
@@ -69,6 +68,7 @@ from v3_discord.scanner.scan_orchestrator import (
     StockStatusProvider,
     run_scan,
 )
+from v3_discord.scanner.reject_tracker.models import RejectRecord
 from v3_discord.scanner.scan_profile import (
     CAP_MINUTE_BARS,
     ScanProfilePolicy,

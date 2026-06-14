@@ -47,7 +47,11 @@
    - ✅ **datasources/ 완료(2026-06-14)**: kis_*(8)·krx_*(10)·naver_news·dart_client = 20 provider/fetcher
      → scanner/datasources/ (엔진/데이터배관 분리). signal 수식(broker_flow·news_velocity·dart_disclosure
      등)은 scanner/ 잔류(provider만 이동). 46 consumer 치환·seam-safe(문자열-patch 0)·scanner 평면 65→41.
-   - ⬜ pipeline/ (router·registry·runner·aggregator·ranker·writer·orchestrator) — 다음.
+   - ✅ **pipeline/ 완료(2026-06-14)**: engine_router·specialist_runner·candidate_type_classifier·
+     family_score_aggregator·candidate_ranker·candidate_writer·scan_orchestrator(펀넬 처리단계 7) →
+     scanner/pipeline/. ⚠️engine_registry(토글 SSOT)·scan_profile·activation_policy·historical_replay는
+     config/policy라 scanner/ **잔류**(대표님 지침). scanner 평면 41→34. seam-safe.
+   - ⬜ signals/(connors_rsi·anchored_vwap·market_breadth 등 신호수식 ≈22) — 검토 후.
 6. ⬜ 트레이더 진입전/중/후 폴더 재배치: preentry/inentry/postentry (순수 이동+import).
 7. ⬜ 🔴 `order_loop.py` 분할(entry-submit/exit-manage/fills-reconcile/tick) — **attended + Codex /codex-safety**.
 
@@ -85,6 +89,10 @@
   isinstance 테스트 추가(test_signal_enrichment). ruff가 미사용 import(runtime_checkable)까지 프루닝해 이중 누락.
 
 ## 폴더 이동(git mv) 교훈 (N1-b·gates 디버그)
+- **`from 패키지 import 서브모듈` 스타일 누락(pipeline 디버그)**: 모듈 X를 P→P.sub로 이동 시 dotted-path
+  `P.X` 치환만으론 부족. `from v3_discord.scanner import engine_router`(패키지가 서브모듈을 이름으로 import)는
+  `P.X` 부분문자열이 없어 치환·stale-check 둘 다 놓침 → pytest **collection error**(import 실패로 수집 중단).
+  → 이동 후 반드시 `from <P> import <X>`도 `from <P.sub> import <X>`로 치환 + stale-check에 두 패턴 모두 포함.
 - **zsh는 unquoted `$VAR` 워드분할 안 함**(bash와 다름) → `for f in $FILES; do git mv ...`가 zsh에선 전체를
   한 단어로 → git mv 실패. 명시적 파일명 나열 또는 `${=VAR}`(zsh) 사용. (gates 이동서 적발: 파일 미이동인데
   import만 갱신돼 broken — 명시 git mv로 교정. 항상 이동 후 import 스모크 + git status R 확인.)

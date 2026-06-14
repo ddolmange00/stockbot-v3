@@ -42,13 +42,13 @@ from common.utils.env_loader import DiscordEnvGuard, load_env
 from common.utils.logging import configure_logging, get_logger
 from common.utils.provenance import current_git_sha
 from common.utils.time_utils import MARKET_TIMEZONES, market_trading_date
-from v3_discord.scanner.candidate_ranker import SELECTION_POLICY
 from v3_discord.scanner.datasources.krx_ohlcv import (
     OhlcvSnapshotRow,
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,
 )
 from v3_discord.scanner.datasources.krx_session import authenticate_krx
+from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY
 from v3_discord.scanner.reject_tracker.baseline import SymbolForward, compute_baseline
 from v3_discord.scanner.reject_tracker.forward import compute_eod
 from v3_discord.scanner.reject_tracker.loader import load_reject_records

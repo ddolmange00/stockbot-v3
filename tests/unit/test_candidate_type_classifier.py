@@ -3,8 +3,8 @@
 import pytest
 
 from common.utils.env_loader import Settings
-from v3_discord.scanner.candidate_type_classifier import ClassifierParams, classify
 from v3_discord.scanner.models import BarData, ScoutResult
+from v3_discord.scanner.pipeline.candidate_type_classifier import ClassifierParams, classify
 
 
 def test_classifier_params_defaults_preserve_behavior() -> None:

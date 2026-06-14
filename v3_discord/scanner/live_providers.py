@@ -34,7 +34,7 @@ from v3_discord.scanner.datasources.krx_sector import (
 )
 from v3_discord.scanner.datasources.krx_session import authenticate_krx
 from v3_discord.scanner.datasources.naver_news import NaverNewsProvider
-from v3_discord.scanner.scan_orchestrator import (
+from v3_discord.scanner.pipeline.scan_orchestrator import (
     StockStatusProvider,
 )
 from v3_discord.scanner.sector_rs import SectorRsLookup
