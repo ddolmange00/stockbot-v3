@@ -50,7 +50,19 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **V2 완전성 감사(`docs/v2_migration/07_completeness_audit.md`) → V2 아직 삭제 불가 확정.**
+현재: **[2026-06-14 리팩토링 트랙 완료 — 대표님 /loop]** god-file 분할 전체(signal_enrichment·adapters·
+scan_runner→live_providers; scan_orchestrator=단일거대함수라 억지분할 skip)·외부 interface 폴더(디스코드
+`v3_discord/interface`·텔레그램 `v3_trader/interface`·대시보드 top-level)·aibrain **intake 시스템**(IN-*.md+
+INDEX+intake_index.py, IN-0001~5 분류[**IN-0005=대표님 Ultimate Equity 비전**: 거시→섹터→테마→종목 top-down])·
+**PHASES 3분할**(진행도 PHASES.md/상세 docs/phases_detail.md/완료 archive)·스캐너 **역할별 6 서브패키지**
+(datasources/gates/pipeline/signal_enrichment/specialists/reject_tracker, 평면 65→34). slice1 데코레이터
+잠복버그(@runtime_checkable 15종 silent 드롭) 적발·수정+가드 15. baseline **3819 passed**·ruff clean·
+Codex 안전감사 통과(N1-a order_loop). signals/ flat 그룹화=비전(레이어기반) 충돌소지 **보류**. SSOT=
+docs/refactor_plan.md(교훈 섹션: AST 데코레이터 드롭·BSD sed \b·zsh $VAR·git add 옛경로 abort·from-패키지-import).
+**다음 고가치=Sector/Theme/수급 forward edge 측정**(비전 핵심·코인봇 차별화, 토대 존재[sector_rs·breadth·수급·
+theme_cluster·RG-M1], 원칙 G measure-first substrate[family={} cohort 축], **대표님 명시 지시 대기=attended**).
+─────────────────────────────────────────
+**V2 완전성 감사(`docs/v2_migration/07_completeness_audit.md`) → V2 아직 삭제 불가 확정.**
 이번 턴 이식분(DART·Piotroski/SUE·RS·OFI/OBI·DSR/PBO·env 루트수정·종합 적대검증 6건, 커밋
 `d5690bb`~`6410696`)은 라이브 probe+Codex 검수 완료. **그러나 5-auditor 전수감사가 T1-T7 계획이
 놓친 미이식 알고리즘 다수 적발**(synthesis 재검증+Codex 반증: OFI/OBI·CSCV-PBO는 이식됨=오탐 정정).
