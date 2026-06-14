@@ -174,6 +174,7 @@ from v3_trader.runtime.position_store import (
     build_rehydrate_plan,
 )
 from v3_trader.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
+from v3_trader.watch.invalidation import evaluate_candidate_invalidation
 
 log = get_logger(__name__)
 
@@ -1982,7 +1983,12 @@ def _evaluate_and_submit_entry(
     symbol = candidate.symbol
     # Today's volume (RVOL numerator) is reused from the snapshot the loop already pulled, so a
     # KisIndicatorFeed makes no duplicate quote call; feeds that don't need it ignore the kwarg.
-    raw_rvol = _finite_or_zero(rt.indicators.get_rvol(symbol, today_volume=snapshot.volume))
+    # ``raw_rvol_opt`` keeps the get_rvol RAW Optional (None = no producer) for the invalidation
+    # evaluator (S2-c, footgun F2: feeding the _finite_or_zero'd 0.0 would misread "no producer"
+    # as "volume collapse"). The existing activation/sizing path keeps the 0.0-normalised value
+    # UNCHANGED. One get_rvol call, both values derived.
+    raw_rvol_opt = rt.indicators.get_rvol(symbol, today_volume=snapshot.volume)
+    raw_rvol = _finite_or_zero(raw_rvol_opt)
     # KOSPI regime is market-wide; the feed caches once per trading date so this per-candidate
     # call is a cache hit (one index fetch per day). None (no feed / KIS error / stale) omits the
     # kospi_* keys -> kospi_trend_ok NA -> no entry, matching the structural-0 default.
@@ -2018,6 +2024,13 @@ def _evaluate_and_submit_entry(
         )
     triggering = trigger in (TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT)
     would_trigger = activation.activated and triggering and gate_open
+    # 슬라이스 2-c 무효화 (OBSERVE_ONLY): 후보 thesis가 깨졌는지 tri-state 평가해 **기록만** 한다.
+    # raw_rvol_opt(get_rvol RAW Optional, None=생산자 없음 — _finite_or_zero 거친 값 아님, footgun F2)
+    # 와 watcher가 해소한 trigger_ref를 넘긴다. fail-soft(예외→빈 report). ⚠️ would_trigger/진입 결정에
+    # 영향 없음 — 진입 veto는 S2-d(attended·/codex-safety). 섀도우 측정용 EntryEvalRow 기록.
+    inval = evaluate_candidate_invalidation(
+        candidate, snapshot, raw_rvol=raw_rvol_opt, trigger_ref=watch.trigger_ref,
+    )
     eval_row = EntryEvalRow(
         symbol=symbol,
         activation_state=activation.state.value,
@@ -2027,6 +2040,9 @@ def _evaluate_and_submit_entry(
         limit_price=watch.limit_price,
         gate_allowed=gate_open,
         would_trigger=would_trigger,
+        invalidated=inval.invalidated,
+        invalidation_fired=inval.fired,
+        invalidation_skipped=inval.skipped,
     )
 
     # Observe-only (not armed/triggered/gated) or already committed (held OR a working order on

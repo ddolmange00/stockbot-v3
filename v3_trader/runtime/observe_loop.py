@@ -111,6 +111,7 @@ from v3_trader.runtime.observe_scheduler import (
     default_jitter,
 )
 from v3_trader.watch.engine_lens import lens_labels
+from v3_trader.watch.invalidation import evaluate_candidate_invalidation
 from v3_trader.watch.watcher import Watcher, WatcherParams
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
@@ -216,6 +217,13 @@ class EntryEvalRow:
     # candidate activated anyway (e.g. kospi_trend_ok in a down market). Recorded for honesty —
     # an entry that fired despite a soft regime miss is surfaced, not hidden. Default () = strict.
     soft_unmet: tuple[str, ...] = ()
+    # 슬라이스 2-c (무효화 OBSERVE_ONLY): 후보 thesis가 깨졌는지의 tri-state 기록. ``invalidated``는
+    # 평가가능 토큰 중 하나라도 발동했는가(OR), ``fired``=발동 토큰, ``skipped``=평가 불가(데이터
+    # 부재/정책 제외) 토큰. ⚠️ OBSERVE_ONLY — would_trigger/진입 결정에 **영향 없음**(섀도우 측정·
+    # 진입 veto 배선은 S2-d). default(False/()) = 하위호환(직접 생성 caller/test 무변경).
+    invalidated: bool = False
+    invalidation_fired: tuple[str, ...] = ()
+    invalidation_skipped: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -230,6 +238,9 @@ class EntryEvalRow:
             "proximity": self.proximity,
             "tier": self.tier,
             "soft_unmet": list(self.soft_unmet),
+            "invalidated": self.invalidated,
+            "invalidation_fired": list(self.invalidation_fired),
+            "invalidation_skipped": list(self.invalidation_skipped),
         }
 
 
@@ -645,6 +656,12 @@ def _dry_run_entry(
     )
     watch = obs.watcher.evaluate(candidate, snapshot)
     triggering = watch.intent in _TRIGGERING_INTENTS
+    # 슬라이스 2-c 무효화 (OBSERVE_ONLY, shadow): order_loop과 동일 코드(evaluate_candidate_invalidation)로
+    # 후보 thesis 무효 여부를 tri-state 기록만 한다. observe엔 라이브 rvol 생산자가 없으므로 raw_rvol=None
+    # (rvol_collapse honest-skip — _DRY_RUN_RAW_RVOL 0.0 sentinel을 넘기지 않음, footgun F2). 진입 결정 무관.
+    inval = evaluate_candidate_invalidation(
+        candidate, snapshot, raw_rvol=None, trigger_ref=watch.trigger_ref,
+    )
     # Adaptive cadence (observe-only): proximity to the entry zone + tier (hot/warm/cold) from the SAME
     # watcher verdict the activation used. Recorded (fetch_ok=True) so the scheduler re-prioritises.
     proximity = compute_proximity(watch, snapshot.price, _WATCHER_PARAMS)
@@ -666,6 +683,9 @@ def _dry_run_entry(
         proximity=proximity,
         tier=tier.value,
         soft_unmet=activation.soft_unmet,
+        invalidated=inval.invalidated,
+        invalidation_fired=inval.fired,
+        invalidation_skipped=inval.skipped,
     )
 
 

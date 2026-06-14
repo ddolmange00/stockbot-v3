@@ -7,6 +7,8 @@ quarantine / HALT. No real orders — this module wires no submit call (S5/S6).
 """
 from __future__ import annotations
 
+import inspect
+
 import httpx
 import pytest
 
@@ -15,6 +17,7 @@ from v3_trader.execution.kis_order_client import OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.position.models import Position, PositionState
+from v3_trader.runtime import order_loop as order_loop_mod
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
     OrderLoopHalt,
@@ -237,3 +240,21 @@ def test_boot_redacted_is_secret_free(tmp_path):
     assert red["managed"] == ["005930"]
     blob = repr(red)
     assert "s" * 180 not in blob and "k" * 36 not in blob  # no app secret/key
+
+
+def test_invalidation_is_observe_only_not_entry_gate():
+    """S2-c OBSERVE_ONLY 계약 드리프트 가드(Codex /codex-safety 권고): 무효화는 진입 결정에 영향 0
+    — would_trigger 식·제출 게이트가 inval을 참조하지 않고, inval은 EntryEvalRow 기록에만 쓰인다.
+    진입 veto는 S2-d(별도·attended)에서 의도적으로 이 가드를 갱신하며 붙인다."""
+    src = inspect.getsource(order_loop_mod._evaluate_and_submit_entry)
+    # would_trigger 식은 무효화를 참조하지 않는다(기존 식 그대로)
+    assert "would_trigger = activation.activated and triggering and gate_open" in src
+    # 제출 게이트는 would_trigger/skip_submit만 — inval/invalidated 미참조
+    assert "if not would_trigger or skip_submit:" in src
+    # 무효화 계산은 실제로 일어나되, ``inval.``는 EntryEvalRow 기록 3필드에만 등장한다
+    inval_attr_lines = [ln.strip() for ln in src.splitlines() if "inval." in ln]
+    assert inval_attr_lines  # 계산/기록이 실재(비공허)
+    assert all(
+        ln.startswith(("invalidated=inval", "invalidation_fired=inval", "invalidation_skipped=inval"))
+        for ln in inval_attr_lines
+    ), inval_attr_lines

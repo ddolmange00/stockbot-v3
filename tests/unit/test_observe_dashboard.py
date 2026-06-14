@@ -58,6 +58,27 @@ def _eval(
     )
 
 
+def test_entry_eval_row_invalidation_fields_default_and_to_dict():
+    """S2-c: 무효화 필드는 default(False/())라 직접 생성 caller/test 무변경(하위호환), to_dict에 노출."""
+    row = _eval("005930")  # 신규 필드 미지정 → default
+    assert row.invalidated is False
+    assert row.invalidation_fired == () and row.invalidation_skipped == ()
+    d = row.to_dict()
+    assert d["invalidated"] is False
+    assert d["invalidation_fired"] == [] and d["invalidation_skipped"] == []
+    # 명시 값도 직렬화(리스트로)
+    row2 = EntryEvalRow(
+        symbol="000660", activation_state="activated", activated=True, unmet=(),
+        trigger_intent="immediate", limit_price=None, gate_allowed=True, would_trigger=False,
+        invalidated=True, invalidation_fired=("support_break_intraday",),
+        invalidation_skipped=("sector_rs_break",),
+    )
+    d2 = row2.to_dict()
+    assert d2["invalidated"] is True
+    assert d2["invalidation_fired"] == ["support_break_intraday"]
+    assert d2["invalidation_skipped"] == ["sector_rs_break"]
+
+
 def _snap(symbol: str, *, price: float = 72600.0, bid: float | None = None,
           ask: float | None = None) -> PriceSnapshot:
     return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price, bid=bid, ask=ask)

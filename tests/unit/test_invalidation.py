@@ -12,6 +12,7 @@ regime_flip·time_stop·unknown)과 대표님 4결정의 불변식을 고정한�
 from __future__ import annotations
 
 import math
+import types
 
 import pytest
 
@@ -32,6 +33,7 @@ from v3_trader.watch.invalidation import (
     SEM_UNSUPPORTED,
     InvalidationParams,
     InvalidationStatus,
+    evaluate_candidate_invalidation,
     evaluate_invalidation,
 )
 
@@ -335,3 +337,60 @@ def test_custom_params_widen_buffer():
         ("support_break_close",), price=96.0, key_levels=kl, params=params
     )
     assert _verdict(report, "support_break_close").status is InvalidationStatus.NOT_INVALIDATED
+
+
+# --------------------------------------------------------------------------- #
+# evaluate_candidate_invalidation — fail-soft 공통 래퍼 (S2-c, order_loop·observe 단일소스)
+# --------------------------------------------------------------------------- #
+def _cand(invalidation, key_levels, symbol="005930"):
+    return types.SimpleNamespace(invalidation=invalidation, key_levels=key_levels, symbol=symbol)
+
+
+def _snap(price, vwap=None):
+    return types.SimpleNamespace(price=price, vwap=vwap)
+
+
+def test_candidate_wrapper_normal_path():
+    rep = evaluate_candidate_invalidation(
+        _cand(("support_break_intraday",), KeyLevels(support=100.0)),
+        _snap(99.0),
+        raw_rvol=None,
+    )
+    assert rep.invalidated is True
+    assert rep.fired == ("support_break_intraday",)
+
+
+def test_candidate_wrapper_failsoft_on_bad_input(caplog):
+    """invalidation=None → tuple(None) TypeError → fail-soft 빈 report(크래시 X, 로그 O)."""
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        rep = evaluate_candidate_invalidation(
+            _cand(None, KeyLevels(support=100.0)),
+            _snap(99.0),
+            raw_rvol=None,
+        )
+    assert rep.verdicts == ()
+    assert rep.invalidated is False
+    assert any("invalidation eval failed" in r.message for r in caplog.records)
+
+
+def test_candidate_wrapper_rvol_none_honest_skip():
+    """observe 경로(라이브 rvol 생산자 없음)에서 raw_rvol=None → rvol_collapse SKIPPED, 발동 X."""
+    rep = evaluate_candidate_invalidation(
+        _cand(("rvol_collapse",), KeyLevels()),
+        _snap(100.0),
+        raw_rvol=None,
+    )
+    assert "rvol_collapse" in rep.skipped
+    assert rep.invalidated is False
+
+
+def test_candidate_wrapper_trigger_ref_threaded():
+    rep = evaluate_candidate_invalidation(
+        _cand(("trigger_level_break_intraday",), KeyLevels()),
+        _snap(129.0),
+        raw_rvol=None,
+        trigger_ref=130.0,
+    )
+    assert rep.invalidated is True  # price 129 < 130*(1-0.5%)=129.35

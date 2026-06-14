@@ -26,11 +26,19 @@ measure-first(원칙 G): 버퍼/threshold는 family를 비우듯 보수적 기�
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import TYPE_CHECKING
 
 from common.contracts.candidate_schema import KeyLevels
+
+if TYPE_CHECKING:
+    from common.contracts.candidate_schema import CandidateItem
+    from v3_trader.feed.models import PriceSnapshot
+
+_log = logging.getLogger(__name__)
 
 
 class InvalidationStatus(StrEnum):
@@ -197,6 +205,43 @@ def evaluate_invalidation(
         for cond in invalidation
     )
     return InvalidationReport(verdicts=verdicts)
+
+
+def evaluate_candidate_invalidation(
+    candidate: CandidateItem,
+    snapshot: PriceSnapshot,
+    *,
+    raw_rvol: float | None,
+    trigger_ref: float | None = None,
+    params: InvalidationParams = _DEFAULT_PARAMS,
+) -> InvalidationReport:
+    """CandidateItem+PriceSnapshot에서 무효화 평가 — fail-soft 래퍼(order_loop·observe 공통 소스).
+
+    order_loop 틱과 observe dry-run이 **동일 코드**로 무효화를 계산하도록 하는 단일 진입점
+    (shadow==live 정직성). 예외 시 빈 report(무효화 0)로 fail-soft — 무효화는 관찰/기록 레이어라
+    어떤 결함도 order_tick을 죽이면 안 된다(W3 _update_thesis·thesis 전달과 동형, 침묵 아님·로그).
+
+    ⚠️ raw_rvol = ``get_rvol``의 RAW Optional(생산자 없으면 None). order_loop의
+    ``_finite_or_zero(...)``로 0.0 변환된 값을 넘기지 말 것(footgun). observe는 라이브 rvol
+    생산자가 없으므로 None을 넘긴다(rvol_collapse honest-skip).
+    """
+    try:
+        return evaluate_invalidation(
+            tuple(candidate.invalidation),
+            price=snapshot.price,
+            key_levels=candidate.key_levels,
+            vwap=snapshot.vwap,
+            raw_rvol=raw_rvol,
+            trigger_ref=trigger_ref,
+            params=params,
+        )
+    except Exception:  # fail-soft: 무효화 결함이 order_tick/observe를 죽이면 안 됨(로그·빈 report)
+        _log.warning(
+            "invalidation eval failed for %s; treating as no-invalidation",
+            getattr(candidate, "symbol", "?"),
+            exc_info=True,
+        )
+        return InvalidationReport(verdicts=())
 
 
 def _evaluate_one(
