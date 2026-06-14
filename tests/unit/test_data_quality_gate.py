@@ -1,6 +1,6 @@
 """Tests for v3_discord/scanner/data_quality_gate.py."""
 
-from v3_discord.scanner.data_quality_gate import check_quality
+from v3_discord.scanner.gates.data_quality_gate import check_quality
 from v3_discord.scanner.models import BarData
 
 

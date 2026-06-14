@@ -39,7 +39,13 @@
    억지 분할 금지). ⚠️AST 추출이 slice1 signal_enrichment·live_providers 데코레이터 드롭 → 복원(아래 교훈).
 3. ⬜ 측정 god-file 분할: backtest_overfitting_runner · improvement_loop (trade-inert).
 4. ⬜ env 정책 정리(#4): STALE_PROTECTION/OLLAMA 시스템토글 고정화 (order-path adjacent=Codex /codex-safety).
-5. ⬜ 스캐너 펀넬 폴더 재배치: gates/signals/context/scoring/pipeline/measurement (순수 이동+import).
+5. 🔄 스캐너 역할별 그룹화 (대표님 정제 2026-06-14: "signal/gate 엔진 전용 파일"=full 펀넬 reorg보다
+   간단·안전). 엔진은 이미 대부분 그룹화(specialists/·adapters/·signal_enrichment/·engine_registry 카탈로그).
+   남은 평면 65파일을 관심사별 점진 그룹화(한 그룹=한 슬라이스):
+   - ✅ **gates/ 완료(2026-06-14)**: data_quality_gate·stock_status·universe_filter·cheap_scout_runner
+     (펀넬 필터링 단계, 소비처 ~6, git mv·3819 passed).
+   - ⬜ datasources/ (kis_*·krx_*·naver_news·dart_client ≈22 — **소비처 35·provider↔signal 결합 = 큰 churn,
+     확정 후**) · ⬜ pipeline/ (router·registry·runner·aggregator·ranker·writer·orchestrator).
 6. ⬜ 트레이더 진입전/중/후 폴더 재배치: preentry/inentry/postentry (순수 이동+import).
 7. ⬜ 🔴 `order_loop.py` 분할(entry-submit/exit-manage/fills-reconcile/tick) — **attended + Codex /codex-safety**.
 
@@ -76,7 +82,10 @@
   추출 후 **데코레이터 수 검증**(원본 `@` 카운트 == 결과 카운트) 필수. 회귀 가드=Protocol runtime_checkable
   isinstance 테스트 추가(test_signal_enrichment). ruff가 미사용 import(runtime_checkable)까지 프루닝해 이중 누락.
 
-## 폴더 이동(git mv) 교훈 (N1-b 디버그)
+## 폴더 이동(git mv) 교훈 (N1-b·gates 디버그)
+- **zsh는 unquoted `$VAR` 워드분할 안 함**(bash와 다름) → `for f in $FILES; do git mv ...`가 zsh에선 전체를
+  한 단어로 → git mv 실패. 명시적 파일명 나열 또는 `${=VAR}`(zsh) 사용. (gates 이동서 적발: 파일 미이동인데
+  import만 갱신돼 broken — 명시 git mv로 교정. 항상 이동 후 import 스모크 + git status R 확인.)
 - **BSD(macOS) sed는 `\b` 미지원** → import 치환은 `sed`(특히 word-boundary) 대신 **Python str.replace**로.
   `v3_discord.bot`→`v3_discord.interface.bot`는 부분매치 없어 idempotent 안전.
 - **`git add <이동돼-없는-옛경로>`는 전체 git add를 abort** → 수정분 미스테이징·rename만 커밋(working tree만

@@ -34,11 +34,11 @@ from common.utils.time_utils import (
     utc_now_iso,
 )
 from v3_discord.scanner.candidate_type_classifier import ClassifierParams
-from v3_discord.scanner.cheap_scout_runner import (
+from v3_discord.scanner.engine_registry import EngineToggleConfig
+from v3_discord.scanner.gates.cheap_scout_runner import (
     DEFAULT_SCOUT_RVOL_MIN,
     DEFAULT_SCOUT_SCORE_MIN,
 )
-from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,

@@ -29,7 +29,7 @@ from __future__ import annotations
 from common.kis.auth import KisAuthError
 from common.kis.client import KisApiError, KisReadOnlyClient
 from common.utils.logging import get_logger
-from v3_discord.scanner.stock_status import StockStatus, parse_kis_status
+from v3_discord.scanner.gates.stock_status import StockStatus, parse_kis_status
 
 log = get_logger(__name__)
 
