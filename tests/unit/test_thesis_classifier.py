@@ -23,7 +23,7 @@ def test_pullback_playbook_maps_full_thesis():
     assert m.thesis_type == "pullback_to_support_long"
     assert m.style == "SWING"
     assert m.expected_path == "pullback_to_support_rebound"
-    assert "support_break_close" in m.invalidation
+    assert "support_break_intraday" in m.invalidation  # S2-a: 정직화된 정본 토큰
     # 눌림형 추격상한 = support_zone_hi x 1.02
     assert m.do_not_chase_above == pytest.approx(72800.0 * 1.02, rel=1e-6)
 
@@ -91,6 +91,22 @@ def test_all_mapped_outputs_in_contract_whitelists():
     assert seen_paths <= EXPECTED_PATHS
     assert seen_inv <= INVALIDATION_CONDITIONS
     assert len(seen_types) >= 6   # 실제로 다양한 type을 도출하는지(비공허)
+
+
+def test_regime_excluded_and_intraday_vocab_stamped():
+    """S2-a 회귀: regime_flip_bearish는 어휘 제외(어디에도 스탬프 X), deprecated *_break_close도
+    스탬프 안 함 — 트레이더 장중 평가용 *_intraday 정본만 발행한다."""
+    seen_inv: set[str] = set()
+    for pb in ("SWING_PULLBACK_BUY", "SWING_BREAKOUT", "INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM",
+               "SWING_TREND_FOLLOW", "EVENT_GAP_FILL", "EVENT_CONTINUATION",
+               "INTRADAY_PULLBACK_RETEST", "INTRADAY_MOMENTUM_CHASE"):
+        seen_inv.update(_classify(playbooks=(pb,)).invalidation)
+    for v in ("CONNORS_RSI_OVERSOLD", "SUPPLY_FOREIGN_INST_STREAK"):
+        seen_inv.update(_classify(playbooks=("EVENT_CONTINUATION",), votes=(v,)).invalidation)
+    assert "regime_flip_bearish" not in seen_inv
+    assert not any(t.endswith("_break_close") or t == "vwap_loss_close" for t in seen_inv)
+    # 정직화된 정본 3종이 모두 실제로 발행되는지(_close→_intraday 전수 전환 회귀)
+    assert {"support_break_intraday", "trigger_level_break_intraday", "vwap_loss_intraday"} <= seen_inv
 
 
 def test_ranking_inert_pure_function():

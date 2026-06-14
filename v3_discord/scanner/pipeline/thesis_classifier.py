@@ -60,17 +60,21 @@ _THESIS_PATH: dict[str, str] = {
     "event_catalyst_long": "breakout_extension",
 }
 
-# thesis_type → 무효 조건(트레이더 watcher가 슬라이스 2에서 평가). 종가 기준 다수(일중 노이즈 배제).
+# thesis_type → 무효 조건(트레이더 평가기가 슬라이스 2에서 매 틱 평가). 트레이더에 종가가 없어
+# *_intraday(장중 근사)를 정본으로 스탬프한다(S2-a, 대표님 결정 2026-06-15). regime_flip_bearish는
+# 어휘 제외(소프트게이트 정책 보존, b1bbb73) → 매핑에서 제거(트레이더는 어차피 SKIP, 종목별 아닌
+# 시장 신호라 종목 무효화에 부적합). sector_rs_break·rvol_collapse는 데이터/상태 조건이라 유지
+# (트레이더가 sector_rs는 honest-skip·rvol은 라이브 평가).
 _THESIS_INVALIDATION: dict[str, tuple[str, ...]] = {
-    "pullback_to_support_long": ("support_break_close", "sector_rs_break"),
-    "breakout_momentum_long": ("trigger_level_break_close", "rvol_collapse"),
-    "oversold_reversion_long": ("support_break_close", "rvol_collapse"),
-    "sector_strength_long": ("sector_rs_break", "support_break_close"),
-    "supply_accumulation_long": ("support_break_close", "regime_flip_bearish"),
-    "gap_continuation_long": ("trigger_level_break_close", "vwap_loss_close"),
-    "trend_follow_long": ("vwap_loss_close", "regime_flip_bearish"),
-    "range_breakout_long": ("trigger_level_break_close", "rvol_collapse"),
-    "event_catalyst_long": ("trigger_level_break_close", "regime_flip_bearish"),
+    "pullback_to_support_long": ("support_break_intraday", "sector_rs_break"),
+    "breakout_momentum_long": ("trigger_level_break_intraday", "rvol_collapse"),
+    "oversold_reversion_long": ("support_break_intraday", "rvol_collapse"),
+    "sector_strength_long": ("sector_rs_break", "support_break_intraday"),
+    "supply_accumulation_long": ("support_break_intraday",),
+    "gap_continuation_long": ("trigger_level_break_intraday", "vwap_loss_intraday"),
+    "trend_follow_long": ("vwap_loss_intraday",),
+    "range_breakout_long": ("trigger_level_break_intraday", "rvol_collapse"),
+    "event_catalyst_long": ("trigger_level_break_intraday",),
 }
 
 # 상승 추격형(돌파/추세) vs 눌림형(되돌림 대기). do_not_chase 도출 시 기준 레벨과 버퍼가 다르다.

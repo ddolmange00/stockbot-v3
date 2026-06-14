@@ -90,14 +90,23 @@ THESIS_TYPES = frozenset({
     "trend_follow_long",
     "event_catalyst_long",
 })
-# 트레이더가 진입 대기/보유 중 평가할 무효 조건(슬라이스 2 watcher가 소비). 종가 기준이 다수 —
-# 일중 노이즈가 아니라 확정된 이탈만 무효 처리하기 위함.
+# 트레이더가 진입 대기 중 평가할 무효 조건(슬라이스 2 평가기가 소비). 트레이더에 종가(close)가
+# 없으므로(PriceSnapshot 장중가만) *_break_close는 장중 근사로만 평가 가능 → 정직화를 위해
+# *_intraday를 정본으로 둔다(S2-a, 대표님 결정 2026-06-15). *_break_close는 하위호환 deprecated
+# (구파일 파싱 유지)이고 classifier는 *_intraday를 스탬프한다. regime_flip_bearish는 트레이더
+# 평가에서 제외(소프트게이트 정책 보존, 커밋 b1bbb73)되나 frozenset엔 하위호환으로 잔존(평가기 SKIP).
 INVALIDATION_CONDITIONS = frozenset({
+    # 정본(트레이더 장중 평가) — *_intraday
+    "support_break_intraday",
+    "trigger_level_break_intraday",
+    "vwap_loss_intraday",
+    # deprecated(하위호환, 옛 '종가' 의미였으나 트레이더는 장중 근사로 평가) — *_break_close
     "zone_break_close",
     "support_break_close",
     "trigger_level_break_close",
-    "sector_rs_break",
     "vwap_loss_close",
+    # 데이터/상태 조건
+    "sector_rs_break",
     "rvol_collapse",
     "time_stop_expired",
     "regime_flip_bearish",

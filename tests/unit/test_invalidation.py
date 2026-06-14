@@ -89,13 +89,24 @@ def test_zone_break_uses_zone_lo():
     assert _verdict(report2, "support_break_close").status is InvalidationStatus.INVALIDATED
 
 
-def test_alias_outside_contract_is_skipped_unknown():
-    """SSOT 정합(Codex F1): ``_intraday`` alias는 계약 frozenset 밖(파서가 거부)이므로
-    평가기도 정본만 인정 — alias는 SKIPPED(unknown), veto를 만들지 않음. S2-a에서 frozenset과
-    함께 도입할 때 평가가능으로 전환한다."""
+def test_intraday_token_evaluated_as_approx():
+    """S2-a: *_intraday는 계약 정본(frozenset 내)이므로 장중 근사로 평가된다."""
     kl = KeyLevels(support=100.0)
     report = evaluate_invalidation(("support_break_intraday",), price=99.0, key_levels=kl)
     v = _verdict(report, "support_break_intraday")
+    assert v.status is InvalidationStatus.INVALIDATED
+    assert v.semantics == SEM_INTRADAY_APPROX
+    # close(deprecated)와 동일 로직
+    r_close = evaluate_invalidation(("support_break_close",), price=99.0, key_levels=kl)
+    assert _verdict(r_close, "support_break_close").status is InvalidationStatus.INVALIDATED
+
+
+def test_unknown_outside_contract_is_skipped_unknown():
+    """SSOT 정합(Codex F1): 계약 frozenset 밖 토큰(파서가 거부)은 평가기도 SKIPPED(unknown),
+    veto를 만들지 않음 — 침묵 무시 금지."""
+    kl = KeyLevels(support=100.0)
+    report = evaluate_invalidation(("support_break_eod",), price=99.0, key_levels=kl)
+    v = _verdict(report, "support_break_eod")
     assert v.status is InvalidationStatus.SKIPPED
     assert v.reason == REASON_UNKNOWN
     assert report.invalidated is False

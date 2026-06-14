@@ -60,14 +60,14 @@ SEM_UNSUPPORTED = "unsupported"          # 데이터 생산자 자체 부재
 SEM_EXCLUDED = "excluded_policy"         # 정책상 평가 제외
 SEM_UPSTREAM = "handled_upstream"        # 상위 게이트가 이미 집행
 
-# 평가 어휘 = 계약 SSOT(INVALIDATION_CONDITIONS) 정본 토큰만. 종가가 없으므로 *_break_close를
-# 장중 price로 근사하되 semantics='intraday_approx'로 정직 표기한다. ⚠️ ``_intraday`` 정직화
-# (대표님 결정 2)는 S2-a에서 frozenset 추가와 **함께** 도입한다 — SSOT보다 앞서 alias를 받으면
-# 파서가 거부하는 토큰(candidate_schema.py:591)이 veto를 만들어 drift가 된다(Codex F1).
-_SUPPORT_BREAK = frozenset({"support_break_close", "zone_break_close"})
+# 평가 어휘 = 계약 SSOT(INVALIDATION_CONDITIONS). *_intraday(정본, S2-a classifier가 스탬프)와
+# *_break_close(deprecated 하위호환) 둘 다 동일한 장중 근사 로직으로 평가한다 — 트레이더에 종가가
+# 없으므로 어느 스펠링이든 장중 price 기반이고 semantics='intraday_approx'로 정직 표기한다.
+# zone_break은 _intraday 변형을 스탬프하지 않으므로(dangling 회피) close만 인정한다.
+_SUPPORT_BREAK = frozenset({"support_break_intraday", "support_break_close", "zone_break_close"})
 _ZONE_BREAK = frozenset({"zone_break_close"})
-_TRIGGER_BREAK = frozenset({"trigger_level_break_close"})
-_VWAP_LOSS = frozenset({"vwap_loss_close"})
+_TRIGGER_BREAK = frozenset({"trigger_level_break_intraday", "trigger_level_break_close"})
+_VWAP_LOSS = frozenset({"vwap_loss_intraday", "vwap_loss_close"})
 
 
 @dataclass(frozen=True)
