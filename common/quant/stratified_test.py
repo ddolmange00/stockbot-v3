@@ -70,6 +70,13 @@ class StratifiedResult:
     pooled_treat_rate / pooled_control_rate = naive pooled rates (DESCRIPTIVE only — the pooled
                             comparison is the anti-conservative one this test exists to replace;
                             shown so the caller can see how far the stratified p departs from naive).
+    risk_diff_mh          = Mantel-Haenszel (stratum-weighted) risk difference over the INFORMATIVE
+                            strata (None if none). THE signed effect size to read: its numerator is
+                            exactly Σaᵢ - Σ E[aᵢ], the same centered statistic the one-sided exact test
+                            uses, so its sign is GUARANTEED to agree with a significant p — unlike a
+                            pooled rate difference, which can sign-reverse via dropped strata OR Simpson's
+                            paradox (differing per-stratum base rates). Range (-1, 1); >0 = treatment
+                            out-performs control.
     odds_ratio_mh         = Mantel-Haenszel common odds ratio (None if its denominator is 0).
     p_value               = exact one-sided conditional p (None if n_informative < min floor, i.e.
                             un-identifiable in this sample — NOT a negative result).
@@ -86,6 +93,7 @@ class StratifiedResult:
     control_n: int
     pooled_treat_rate: float | None
     pooled_control_rate: float | None
+    risk_diff_mh: float | None
     odds_ratio_mh: float | None
     p_value: float | None
 
@@ -102,6 +110,7 @@ class StratifiedResult:
             "control_n": self.control_n,
             "pooled_treat_rate": self.pooled_treat_rate,
             "pooled_control_rate": self.pooled_control_rate,
+            "risk_diff_mh": self.risk_diff_mh,
             "odds_ratio_mh": self.odds_ratio_mh,
             "p_value": self.p_value,
         }
@@ -161,6 +170,10 @@ def stratified_2x2_test(
     n_info = 0
     drop_no_treat = drop_no_ctrl = drop_zero_var = 0
     treat_hits = treat_n = control_hits = control_n = 0
+    # Mantel-Haenszel risk-difference accumulators over INFORMATIVE strata (the sign-consistent effect
+    # size — see StratifiedResult.risk_diff_mh). rd_num_i = (aᵢ·n0ᵢ - cᵢ·n1ᵢ)/Nᵢ = aᵢ - E[aᵢ] (the exact
+    # test's own centered statistic), rd_den_i = n1ᵢ·n0ᵢ/Nᵢ. Both are 0 for any dropped stratum.
+    rd_num = rd_den = 0.0
     # Exact-test accumulators (informative strata only).
     t_obs = 0
     info_pmfs: list[dict[int, float]] = []
@@ -197,6 +210,9 @@ def stratified_2x2_test(
             continue
         # Informative: a's conditional null distribution is Hypergeometric(n_i, col_hit, row_treat).
         n_info += 1
+        # MH risk-difference: n1=row_treat, n0=row_ctrl, N=n_i (all > 0 here → no division by zero).
+        rd_num += (a * row_ctrl - c * row_treat) / n_i
+        rd_den += (row_treat * row_ctrl) / n_i
         t_obs += a
         info_pmfs.append(_hypergeom_pmf(n_i, col_hit, row_treat))
 
@@ -219,6 +235,7 @@ def stratified_2x2_test(
         control_n=control_n,
         pooled_treat_rate=(treat_hits / treat_n) if treat_n > 0 else None,
         pooled_control_rate=(control_hits / control_n) if control_n > 0 else None,
+        risk_diff_mh=(rd_num / rd_den) if rd_den > 0 else None,
         odds_ratio_mh=or_mh,
         p_value=p_value,
     )

@@ -81,7 +81,7 @@ class SectorStratifiedReport:
     n_dropped_no_treatment: int   # days with no SECTOR_LEADING candidate (sector_tags_absent)
     n_dropped_no_control: int     # days where ALL accepted carried the tag (no within-day contrast)
     n_dropped_zero_variance: int  # days all-hit or all-miss (no outcome contrast)
-    # pooled descriptives (across informative strata)
+    # pooled descriptives (over ALL non-empty strata, not just informative — naive, DESCRIPTIVE only)
     treat_n: int
     treat_hits: int
     control_n: int

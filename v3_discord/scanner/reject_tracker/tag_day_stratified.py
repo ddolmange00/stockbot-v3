@@ -56,6 +56,7 @@ class TagStratifiedResult:
     control_hits: int
     pooled_treat_rate: float | None
     pooled_control_rate: float | None
+    risk_diff_mh: float | None         # MH stratum-weighted risk difference (sign-consistent with p)
     odds_ratio_mh: float | None        # Mantel-Haenszel common odds ratio (None if undefined)
     p_value: float | None              # exact stratified one-sided p; None below floor / un-identifiable
     share_by_day: tuple[tuple[str, float], ...]  # (forward_date, treatment fraction) sorted by date
@@ -157,6 +158,7 @@ def compute_tag_stratified(
         control_hits=res.control_hits,
         pooled_treat_rate=res.pooled_treat_rate,
         pooled_control_rate=res.pooled_control_rate,
+        risk_diff_mh=res.risk_diff_mh,
         odds_ratio_mh=res.odds_ratio_mh,
         p_value=res.p_value,
         share_by_day=tuple(share_by_day),

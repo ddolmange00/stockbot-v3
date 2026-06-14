@@ -26,6 +26,35 @@ def test_single_stratum_equals_fisher_exact():
     assert r.pooled_control_rate == pytest.approx(1 / 4)
 
 
+def test_risk_diff_mh_perfect_separation_is_unit():
+    # [5,0,0,5]: treatment all hit, control all miss → MH risk difference = +1.0.
+    r = stratified_2x2_test([(5, 0, 0, 5)], min_informative_strata=1)
+    assert r.risk_diff_mh == pytest.approx(1.0)
+    # bearish mirror: treatment all miss, control all hit → -1.0.
+    r2 = stratified_2x2_test([(0, 5, 5, 0)], min_informative_strata=1)
+    assert r2.risk_diff_mh == pytest.approx(-1.0)
+
+
+def test_risk_diff_mh_sign_consistent_under_simpson():
+    # Codex /codex-quant C counterexample: each stratum favors treatment (OR=2.25), but the NAIVE pooled
+    # risk difference reverses to negative (Simpson). The MH risk difference stays POSITIVE and agrees
+    # with the (favorable) test direction — its numerator IS the test's centered statistic.
+    r = stratified_2x2_test([(40, 160, 2, 18), (18, 2, 160, 40)], min_informative_strata=2)
+    assert r.odds_ratio_mh == pytest.approx(2.25)
+    assert r.risk_diff_mh == pytest.approx(0.10)          # MH-weighted: POSITIVE (treatment favored)
+    # the naive pooled risk difference reverses (the trap the MH RD avoids):
+    naive = r.pooled_treat_rate - r.pooled_control_rate
+    assert naive < 0                                      # ≈ -0.4727, opposite sign to the real effect
+    # and the test agrees with the MH RD direction, not the naive pool
+    assert r.p_value is not None and r.p_value < 0.10
+
+
+def test_risk_diff_mh_none_when_no_informative_stratum():
+    r = stratified_2x2_test([(0, 0, 3, 2)], min_informative_strata=1)  # no_treatment only
+    assert r.n_informative == 0
+    assert r.risk_diff_mh is None
+
+
 def test_perfect_within_day_separation_is_significant():
     # treatment all hit, control all miss SAME DAY → real per-stock edge (not market move).
     # Hypergeom(10, 5, 5): P(X>=5) = C(5,5)C(5,0)/C(10,5) = 1/252.
