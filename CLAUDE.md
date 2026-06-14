@@ -64,17 +64,21 @@ do_not_chase_above·thesis_text/state/days_tracked, 어휘 화이트리스트·t
 (`52311b0`, candidate_types/playbooks/votes/levels→ThesisMeta 결정론 도출·랭킹 무영향·honest-None, writer 배선)
 ③1b-2 thesis 전달(`342aabf`, prior thesis_store state/days/text를 후보에 stamp; 기존 "thesis 후보계약 격리" 불변식→
 **"trade-inert 메타 전달" 재정의**[랭킹/engine_votes 무영향은 더 엄격]; fail-soft broad·Codex /codex-review 1-5 TRUE).
-**슬라이스 2(무효화 — 가장 중요한 갭) 설계 중·미완**: 대표님 "제대로(다중 전문가+Codex/GPT 검수)" 지시로 5-관점
-(퀀트·주식·아키텍처·안전·데이터) 설계 Workflow(`wrafp8d2j`) 가동했으나 **0바이트 미완 → 다음 세션 재가동**
-(scriptPath=…/workflows/scripts/slice2-invalidation-design-wf_7ebe3a47-d8a.js; resume 안 되면 재실행). **그라운딩 확정
-핵심 제약**: PriceSnapshot에 종가(close) 없음(장중 미확정)·sector RS/RVOL 트레이더 장중 feed 부재 → 무효화 조건 부분만
-평가가능(time_stop·regime_flip[KospiRegimeFeed]·vwap_loss[price<vwap]·price-level break 가능 / sector_rs_break·
-rvol_collapse 데이터부재 / "종가" semantics 장중 근사뿐). **미결정(설계 합의 필요)**=평가위치(watcher stateful vs
-order_loop 매틱)·종가 vs 장중 이탈·데이터없는 조건 honest-skip·fail-open(진입허용) vs fail-closed(진입차단) default.
-**━━ 다음 세션 인수인계 ━━**: ①슬라이스 2 설계 Workflow 재가동→5-관점 결과 합성→대표님께 설계 제시(위 미결정 4개
-결정)→합의 후 **무효화 구현**(watcher/order_loop, order-path 인접 → Codex /codex-safety 필수·라이브와 동일 코드 유지)
-②이후 Market Map 보강·Zone Learning(진입 타이밍별 R 측정)·가중치(historical backtest prior로 켜서 섀도우). baseline
-**3928 passed**·git clean(of mine; ⚠️dashboard/index.html=동시세션 미접촉·명시 pathspec 준수).
+**슬라이스 2(무효화) 설계+S2-a/b/c 완료(3974 passed·ruff clean·전부 커밋)**: 설계 Workflow 재가동(`wf_254bfdfd`, 5-관점
+퀀트/주식/아키텍처/안전/데이터 각자 Codex 교차)→합성→대표님 **4결정 확정**: ①평가위치=order_loop 틱 별도 순수함수
+(watcher stateful 아님·5/5 만장일치) ②regime_flip_bearish=**어휘 제외**(소프트게이트 b1bbb73 보존) ③*_break_close=종가
+부재→**장중 근사 _intraday**(semantics 정직표기) ④데이터 결손=**tri-state honest-skip**(SKIPPED 절대 발동 X) ⑤범위=**진입
+게이트만**(보유청산 무접촉·EXIT 불변 보존). 구현 3슬라이스: **S2-b(`3f2ecb2`)** 순수 평가기 `v3_trader/watch/invalidation.py`
+(tri-state·footgun raw None→SKIP·Codex /codex-review 2R 5건 채택) · **S2-a(`7d8336c`)** 어휘 _intraday 정직화+regime 스탬프
+제거(classifier+frozenset·SSOT 가드 유지·하위호환) · **S2-c(`c1446ee`)** order_loop+observe **OBSERVE_ONLY 배선**(평가기 매 틱
+기록만·would_trigger/submit/EXIT 무변경·raw_rvol_opt F2 raw 캡처·fail-soft·shadow==live 단일소스 evaluate_candidate_invalidation
+·**/codex-safety CRITICAL0** 6검증+OBSERVE_ONLY 드리프트 가드). **섀도우 측정 ON**(order_loop 틱·observe 매 패스 invalidated/
+fired/skipped 기록=launchd 일별 누적, env off 아님=섀도우-first 정합).
+**━━ 다음 세션 인수인계 ━━**: ①**S2-d(진입 veto)**=would_trigger에 `and not inval.invalidated` 배선 — **order-path 실behavior
+변경 → attended(대표님 입회)+Codex gold + 섀도우 데이터 며칠 누적 후 권장**(무효화가 sensible 발동하는지 EntryEvalRow 기록으로
+확인 후, OBSERVE_ONLY 드리프트 가드는 의도적 갱신하며). ②이후 Market Map 보강(매물대/상한가/VI/테마heat)·Zone Learning(진입
+타이밍별 R)·가중치(historical backtest prior로 켜서 섀도우). baseline **3974 passed**·git clean(of mine; ⚠️dashboard/index.html
+=동시세션이 `6f19109`로 직접 커밋, 내 무접촉·명시 pathspec 준수).
 ─────────────────────────────────────────
 **[직전 완료 트랙: measure-first edge 측정 6슬라이스 — 상세 박제 ↓]** 원래 커서: **[2026-06-14 measure-first 트랙 착수 — 대표님 "Sector Strength가 돈 버는가 증명"]**
 대표님이 IN-0005 measure-first 정제(Conviction AUC 0.49 교훈="그럴듯한 점수≠돈 버는 점수", 구현순서
