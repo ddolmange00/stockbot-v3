@@ -540,8 +540,11 @@
         const e1=+s.enter1, e2=+s.enter2, sl=+s.sl, tp=+s.tp1;
         // per-TF S/R(재시작 후) 우선, 없으면 기존 near/major 로 fallback → 재시작 전에도 사다리 표시.
         const s15s=(+s.sr_15m_sup)||(+s.near_support), s15r=(+s.sr_15m_res)||(+s.near_resistance);
-        const s1s=+s.sr_1h_sup, s1r=+s.sr_1h_res;
-        const s4s=(+s.sr_4h_sup)||(+s.major_support), s4r=(+s.sr_4h_res)||(+s.major_resistance);
+        // #structure(2026-06-15): 1h/4h 는 prominence 상위 *구조* 레벨(sig) 우선 — nearest 미세스윙이
+        // 전 TF 현재가에 뭉치던 것 해소(CRYPTO 대표님 지적). sig 미가용(재시작 전·구 데이터) 시 nearest fallback.
+        // 15m 은 즉시 entry zone 이라 nearest 유지. 실제 진입좌표(enter1/SL/TP)는 아래서 별도 그림(거울).
+        const s1s=(+s.sr_1h_sig_sup)||(+s.sr_1h_sup), s1r=(+s.sr_1h_sig_res)||(+s.sr_1h_res);
+        const s4s=(+s.sr_4h_sig_sup)||(+s.sr_4h_sup)||(+s.major_support), s4r=(+s.sr_4h_sig_res)||(+s.sr_4h_res)||(+s.major_resistance);
         const t15=(s.sr_15m_sup!=null||s.sr_15m_res!=null)?'15m':'단기', t4=(s.sr_4h_sup!=null||s.sr_4h_res!=null)?'4h':'큰';
         // 스케일 = 실행권역(현재가 + 15m/1h S/R + 진입/포지션). 4h 는 멀면 chip(스케일 제외).
         const scaleSet=(inPos?[cur,ent,sl,tp,s15s,s15r,s1s,s1r]:[cur,s15s,s15r,s1s,s1r,e1,e2]).filter(v=>isFinite(v)&&v>0);
