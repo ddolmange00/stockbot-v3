@@ -50,17 +50,24 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-06-14 리팩토링 트랙 완료 — 대표님 /loop]** god-file 분할 전체(signal_enrichment·adapters·
-scan_runner→live_providers; scan_orchestrator=단일거대함수라 억지분할 skip)·외부 interface 폴더(디스코드
-`v3_discord/interface`·텔레그램 `v3_trader/interface`·대시보드 top-level)·aibrain **intake 시스템**(IN-*.md+
-INDEX+intake_index.py, IN-0001~5 분류[**IN-0005=대표님 Ultimate Equity 비전**: 거시→섹터→테마→종목 top-down])·
-**PHASES 3분할**(진행도 PHASES.md/상세 docs/phases_detail.md/완료 archive)·스캐너 **역할별 6 서브패키지**
-(datasources/gates/pipeline/signal_enrichment/specialists/reject_tracker, 평면 65→34). slice1 데코레이터
-잠복버그(@runtime_checkable 15종 silent 드롭) 적발·수정+가드 15. baseline **3819 passed**·ruff clean·
-Codex 안전감사 통과(N1-a order_loop). signals/ flat 그룹화=비전(레이어기반) 충돌소지 **보류**. SSOT=
-docs/refactor_plan.md(교훈 섹션: AST 데코레이터 드롭·BSD sed \b·zsh $VAR·git add 옛경로 abort·from-패키지-import).
-**다음 고가치=Sector/Theme/수급 forward edge 측정**(비전 핵심·코인봇 차별화, 토대 존재[sector_rs·breadth·수급·
-theme_cluster·RG-M1], 원칙 G measure-first substrate[family={} cohort 축], **대표님 명시 지시 대기=attended**).
+현재: **[2026-06-14 measure-first 트랙 착수 — 대표님 명시 지시 "Sector Strength가 돈 버는가 증명"]**
+대표님이 IN-0005 measure-first 정제(Conviction AUC 0.49 교훈="그럴듯한 점수≠돈 버는 점수", 구현순서
+Macro→Sector→Theme→Flow→**Measure→Cohort→Edge**→EV→EQS, 1순위 Sector RS, EV는 마지막)로 **"점수 만들기"가
+아니라 "edge 증명"을 먼저** 지시 → 자율 착수(scanner-side·trade-inert·family={}·order-path 무관). **2 슬라이스 완료**:
+①**`common/quant/stratified_test.py`(`b53b38f`)**=day-clustering-correct exact stratified 2x2(같은 forward_date
+종목=regime 공유→독립 아님→pooled binomial=거짓 edge; per-stratum hypergeometric+convolution=exact conditional
+CMH+MH OR). Codex /codex-quant 수학 독립검증·bool guard 수정. 17 tests. ②**`reject_tracker/sector_cohort.py`(`87214da`)**=
+첫 소비자, **SECTOR_LEADING이 forward edge 갖는지 측정**(점수 안 만듦). run_tag_verdicts pairs→forward_date별 2x2
+(treatment=SECTOR_LEADING vs same-day other-accepted)층화→stratified_2x2_test 위임. 동조 강세일 drop="시장이 올랐다"
+≠"섹터 edge". tag_verdict.py:281이 미룬 fix의 소비자. Codex /codex-quant 3건 채택(B dedup OR=order-independent·D
+all_days_zero_treatment 휴리스틱화·E residual within-sector 공동변동 caveat). 17 tests. **3852 passed**·ruff clean.
+**다음 슬라이스(grounded, 자율 가능)**: ③**flow_cohort**(priority ③ 외인·기관 수급)=flow.py 실재 per-stock 태그
+(FOREIGN_BROKER_NET_BUY·FOREIGN_MEMBER_ACCUMULATION·SUPPLY_FOREIGN_INST_STREAK)에 **동일 stratified 방법** 적용 —
+다중 소비자 생겼으므로 sector_cohort 코어를 generic `tag_day_stratified`로 추출(YAGNI 임계 통과) 후 thin 호출.
+⚠️**breadth(priority ②)는 DAY_LEVEL**(시장당 1값)=within-day 2x2 불가→between-day 다른 설계 필요(별도 신중 슬라이스).
+**측정 데이터는 launchd 누적 중**(forward runner 배선=데이터 충분 후, 지금 small-T). **큰 결정 레이어(EV/EQS/Scenario·
+strength 가중 승격)는 여전히 대표님 attended**(원칙 G: forward edge[DSR/PBO/≥2 cohort] 통과 후만). 리팩토링 트랙(직전)=
+god-file 분할·interface 폴더·intake·PHASES 3분할·스캐너 6 서브패키지 완료(SSOT=docs/refactor_plan.md, module_map 갱신됨).
 ─────────────────────────────────────────
 **V2 완전성 감사(`docs/v2_migration/07_completeness_audit.md`) → V2 아직 삭제 불가 확정.**
 이번 턴 이식분(DART·Piotroski/SUE·RS·OFI/OBI·DSR/PBO·env 루트수정·종합 적대검증 6건, 커밋
