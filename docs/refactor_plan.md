@@ -51,7 +51,16 @@
      family_score_aggregator·candidate_ranker·candidate_writer·scan_orchestrator(펀넬 처리단계 7) →
      scanner/pipeline/. ⚠️engine_registry(토글 SSOT)·scan_profile·activation_policy·historical_replay는
      config/policy라 scanner/ **잔류**(대표님 지침). scanner 평면 41→34. seam-safe.
-   - ⬜ signals/(connors_rsi·anchored_vwap·market_breadth 등 신호수식 ≈22) — 검토 후.
+   - ⏸️ **signals/ 보류(2026-06-14 결정)**: 신호수식 flat 그룹화는 대표님 Ultimate Equity 비전(IN-0005,
+     레이어 기반 거시→지수→섹터→테마→종목)과 충돌소지(sector_rs[섹터레이어]+connors_rsi[종목신호]가 한
+     폴더로 섞임). 미래 레이어-재배치와 어긋날 수 있어 무리한 그룹화 보류. **스캐너 청소는 정착점 도달**
+     (6 서브패키지·평면 65→34·god-file 전부 분할 = "검수/관리 편함" 달성).
+   - ✅ **module_map.md 갱신(2026-06-14)**: 32 경로 치환(gates/datasources/pipeline)+패키지 2전환+재구성
+     헤더 노트(외부 interface·스캐너 서브패키지·intake·signals 보류).
+
+## 다음 고가치 (비전 IN-0005, 대표님 지시 대기 — 원칙 G 큰 트랙=attended)
+- **Sector/Theme/수급 forward edge 측정** = 코인봇과 차별화 핵심. 토대 존재(sector_rs·breadth·수급·
+  theme_cluster·RG-M1). measure-first substrate(family={} cohort 축)로 시작 — 자율 시작 금지, 대표님 명시 지시 시.
 6. ⬜ 트레이더 진입전/중/후 폴더 재배치: preentry/inentry/postentry (순수 이동+import).
 7. ⬜ 🔴 `order_loop.py` 분할(entry-submit/exit-manage/fills-reconcile/tick) — **attended + Codex /codex-safety**.
 
