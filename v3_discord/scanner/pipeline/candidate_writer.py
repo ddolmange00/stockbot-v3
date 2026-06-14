@@ -24,6 +24,7 @@ from common.utils.provenance import current_git_sha, hostname, new_run_id
 from common.utils.time_utils import candidate_expires_at, utc_now_iso
 from v3_discord.scanner.models import RankedCandidate
 from v3_discord.scanner.pipeline.thesis_classifier import classify_thesis
+from v3_discord.scanner.thesis_store import ThesisRecord, WatchlistStore
 
 log = get_logger(__name__)
 
@@ -46,6 +47,7 @@ def write_candidate_file(
     run_id: str | None = None,
     scan_profile: str | None = None,
     market_regime: str | None = None,
+    thesis_store: WatchlistStore | None = None,
 ) -> Path:
     """Build CandidateFile and atomic-write to output_dir.
 
@@ -68,11 +70,24 @@ def write_candidate_file(
     # per-candidate quarantine(Codex): 비화이트리스트 값을 가진 후보는 그 후보만 skip(전체
     # scan을 raise로 죽이지 않음)+log.error 표면화, 다음 ranked로 top_n을 채운다. 조용한 drop은
     # 금지(activation/risk_flag drop이 게이트·리스크컨트롤을 약화시킴).
+    # 슬라이스 1b-2: prior thesis store(어제까지 누적)를 1회 로드해 후보에 state/days/text 전달.
+    # 후보 쓰기 후 _update_thesis_tracking이 store를 갱신하므로(W3) 이 시점 load = prior가 맞다
+    # ("어제까지 며칠 watching"을 stamp). fail-soft: thesis 못 읽어도 후보 생산은 계속(trade-inert).
+    prior_thesis: dict[str, ThesisRecord] = {}
+    if thesis_store is not None:
+        try:
+            prior_thesis = thesis_store.load()
+        except Exception as exc:  # thesis=파생 측정 레이어 — 절대 후보 생산 abort 금지(W3 _update와 동형)
+            log.warning(
+                "thesis_store_load_failed_stamp_skipped",
+                extra={"error_type": type(exc).__name__, "error": str(exc)},
+            )
+
     items: list[CandidateItem] = []
     for r in ranked:
         if len(items) >= top_n:
             break
-        item = _to_candidate_item(r)
+        item = _to_candidate_item(r, prior_thesis)
         if item is not None:
             items.append(item)
 
@@ -130,7 +145,9 @@ def write_candidate_file(
     return dest
 
 
-def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
+def _to_candidate_item(
+    ranked: RankedCandidate, prior_thesis: dict[str, ThesisRecord] | None = None
+) -> CandidateItem | None:
     bar = ranked.scored.classified.scout.bar
 
     # 화이트리스트 위반 검출 → 그 후보 quarantine(None 반환, 호출자가 skip+다음으로 채움).
@@ -196,6 +213,9 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
         ranked.engine_votes,
         key_levels,
     )
+    # 슬라이스 1b-2: prior thesis record(어제까지 누적)의 state/days/text 전달. 없으면 None(honest —
+    # 오늘 처음 보는 종목은 아직 thesis 없음). state는 StrEnum.value(WATCHING/READY/RETIRED).
+    trec = (prior_thesis or {}).get(bar.symbol)
 
     efs = ranked.engine_family_scores
     engine_family_scores = EngineFamilyScores(
@@ -249,4 +269,7 @@ def _to_candidate_item(ranked: RankedCandidate) -> CandidateItem | None:
         invalidation=thesis.invalidation,
         expected_path=thesis.expected_path,
         do_not_chase_above=thesis.do_not_chase_above,
+        thesis_text=((trec.thesis_text or None) if trec is not None else None),
+        thesis_state=(trec.state.value if trec is not None else None),
+        thesis_days_tracked=(trec.days_tracked if trec is not None else None),
     )

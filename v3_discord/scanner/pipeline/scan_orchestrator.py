@@ -495,6 +495,7 @@ def run_scan(
         run_id=run_id,
         scan_profile=scan_profile,
         market_regime=breadth_health,  # RG-M1: scan-time regime → file-level provenance cohort axis
+        thesis_store=thesis_store,     # 1b-2: prior thesis(state/days/text)를 후보에 stamp(쓰기 후 W3 갱신)
     )
 
     # W3: update the durable watchlist thesis layer FROM the just-written candidate file (the SSOT),

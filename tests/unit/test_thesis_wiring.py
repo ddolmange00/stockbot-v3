@@ -143,9 +143,10 @@ def test_failed_update_preserves_prior_store(tmp_path: Path):
     assert "005930" in WatchlistStore(thesis_dir).load()        # prior store intact (save never ran)
 
 
-def test_principle_g_same_symbol_with_prior_thesis(tmp_path: Path):
-    # maximally adversarial 원칙 G: a candidate's OWN multi-day thesis must not feed back into its
-    # ranking/emission. Build a thesis for 005930, then re-emit it with vs without the store.
+def test_prior_thesis_is_inert_meta_only(tmp_path: Path):
+    # 슬라이스 1b-2 (대표님 2026-06-14): prior thesis(state/days/text)는 트레이더 전달을 위해 후보에
+    # stamp되되, 랭킹/순서/점수/votes/levels 같은 emission에는 영향이 없어야 한다(trade-inert, 원칙 G
+    # 핵심 유지). store有/無가 thesis 메타 필드 외에는 byte-동일.
     store = WatchlistStore(tmp_path / "thesis")
     run_scan(FakeProvider({"005930": _bar("005930", TDATE)}), "KR", "CLOSE", TDATE, tmp_path / "d1",
              thesis_store=store)
@@ -154,22 +155,36 @@ def test_principle_g_same_symbol_with_prior_thesis(tmp_path: Path):
     prov2 = FakeProvider({"005930": _bar("005930", TDATE2), "000660": _bar("000660", TDATE2)})
     rep_store = run_scan(prov2, "KR", "CLOSE", TDATE2, tmp_path / "d2s", thesis_store=store)
     rep_none = run_scan(prov2, "KR", "CLOSE", TDATE2, tmp_path / "d2n")  # identical inputs, no store
-    assert read_json(rep_store.path)["candidates"] == read_json(rep_none.path)["candidates"]
+    cs = read_json(rep_store.path)["candidates"]
+    cn = read_json(rep_none.path)["candidates"]
+    _THESIS_META = {"thesis_state", "thesis_text", "thesis_days_tracked"}
+
+    def _strip(c):
+        return {k: v for k, v in c.items() if k not in _THESIS_META}
+
+    # 랭킹 입력(symbol/rank/scores/votes/levels/activation/thesis_type 등)은 thesis 유무로 동일
+    assert [_strip(c) for c in cs] == [_strip(c) for c in cn]
+    # 그리고 005930엔 prior thesis 메타가 실제로 실린다(전달 확인)
+    c930 = next(c for c in cs if c["symbol"] == "005930")
+    assert c930.get("thesis_state") in ("WATCHING", "READY", "RETIRED")
 
 
-def test_candidate_json_carries_no_thesis_state_field(tmp_path: Path):
-    # 원칙 G leak guard: thesis state (READY/WATCHING) must NEVER appear in the emitted candidate file.
+def test_thesis_state_is_meta_not_a_ranking_vote(tmp_path: Path):
+    # 대표님 2026-06-14: thesis_state는 trade-inert 메타로 후보에 전달되되, engine_votes(측정/랭킹 축)나
+    # 파일 루트 thesis/watchlist 블록으로 새지 않는다(원칙 G — votes에 thesis 라벨 오염 금지).
     store = WatchlistStore(tmp_path / "thesis")
     run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, tmp_path / "d1",
              thesis_store=store)
     rep = run_scan(FakeProvider({"005930": _bar("005930", TDATE2)}), "KR", "CLOSE", TDATE2,
                    tmp_path / "d2", thesis_store=store)
     data = read_json(rep.path)
-    assert "thesis" not in data and "watchlist" not in data
+    assert "thesis" not in data and "watchlist" not in data    # 파일 루트 thesis 블록 없음(유지)
     for c in data["candidates"]:
-        assert "state" not in c and "thesis_state" not in c
         votes = c.get("engine_votes", [])
         assert "READY" not in votes and "WATCHING" not in votes and "RETIRED" not in votes
+    # thesis_state는 메타 필드로는 전달됨(트레이더가 "왜/얼마나 감시 중"을 알게)
+    c930 = next(c for c in data["candidates"] if c["symbol"] == "005930")
+    assert c930.get("thesis_state") in ("WATCHING", "READY", "RETIRED")
 
 
 # --------------------------- W3 end-to-end through the real candidate-file round-trip ---------------------------
