@@ -1,9 +1,10 @@
 """Multi-tag, FDR-controlled, day-stratified edge report (measure-first, trade-inert) — pure core.
 
-Realizes the owner's "edge table" (IN-0005): measure EVERY per-stock signal tag's forward edge at once and
-surface which ones actually out-perform their same-day peers — instead of hand-weighting a plausible-
-looking score (the AUC-0.49 trap). It is the DAY-CLUSTERING-CORRECT, FDR-CONTROLLED upgrade of
-``tag_verdict.build_tag_report``:
+Realizes the owner's "edge table" (IN-0005): measure each REGISTERED per-stock signal tag's forward edge
+at once (the signal_unit_registry family — NOT every conceivable tag; the non-``_DETECTED`` specialist
+signals are a documented deferral there) and surface which ones actually out-perform their same-day peers
+— instead of hand-weighting a plausible-looking score (the AUC-0.49 trap). It is the DAY-CLUSTERING-
+CORRECT, FDR-CONTROLLED upgrade of ``tag_verdict.build_tag_report``:
   - tag_verdict: per-tag hit-rate lift vs the pooled rate, screened by a one-sided BINOMIAL p (anti-
     conservative under day-clustering, which build_tag_report itself flags) then BHY across tags.
   - this:        per-tag WITHIN-DAY STRATIFIED p (compute_tag_stratified — the day-clustering confound is

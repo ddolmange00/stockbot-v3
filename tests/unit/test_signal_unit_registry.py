@@ -14,18 +14,23 @@ def test_per_stock_tags_unique_nonempty_strings():
     assert all(isinstance(t, str) and t.strip() for t in tags)  # non-empty strings
 
 
+_FAMILIES = {
+    "momentum", "flow", "fundamental", "news", "intraday_micro",
+    "chart_pattern", "breakout_volume", "reversion",
+}
+
+
 def test_family_groups_partition_per_stock_tags():
     # every PER_STOCK tag has exactly one family; families are disjoint and cover the set.
     grouped = (
         reg.MOMENTUM_TAGS + reg.FLOW_TAGS + reg.FUNDAMENTAL_TAGS
         + reg.NEWS_TAGS + reg.INTRADAY_MICRO_TAGS
+        + reg.CHART_PATTERN_TAGS + reg.BREAKOUT_VOLUME_TAGS + reg.REVERSION_TAGS
     )
     assert set(grouped) == set(reg.PER_STOCK_TAGS)
     assert len(grouped) == len(reg.PER_STOCK_TAGS)             # disjoint (no tag in two families)
     for tag in reg.PER_STOCK_TAGS:
-        assert reg.TAG_FAMILY[tag] in {
-            "momentum", "flow", "fundamental", "news", "intraday_micro"
-        }
+        assert reg.TAG_FAMILY[tag] in _FAMILIES
 
 
 def test_family_of_known_and_unknown():
@@ -56,11 +61,71 @@ def test_day_level_signals_excluded_invariant():
 
 
 def test_expected_family_counts():
-    # locks the current curated family sizes (signal_enrichment): momentum 8, flow 8, fundamental 7,
-    # news 1, intraday_micro 7 = 31. A change here is intentional curation, not silent drift.
+    # locks the current curated family sizes. A change here is intentional curation, not silent drift.
     assert len(reg.MOMENTUM_TAGS) == 8
     assert len(reg.FLOW_TAGS) == 8
     assert len(reg.FUNDAMENTAL_TAGS) == 7
     assert len(reg.NEWS_TAGS) == 1
     assert len(reg.INTRADAY_MICRO_TAGS) == 7
-    assert len(reg.PER_STOCK_TAGS) == 31
+    assert len(reg.CHART_PATTERN_TAGS) == 16          # the owner's "차트패턴 16종"
+    assert len(reg.BREAKOUT_VOLUME_TAGS) == 10
+    assert len(reg.REVERSION_TAGS) == 1
+    assert len(reg.PER_STOCK_TAGS) == 58
+
+
+# ── drift guard for the detector tags (no adapter constant → verified against parsed source) ──────────
+
+def _parse_detected_tags_by_file() -> dict[str, set[str]]:
+    """Re-derive each adapter's emitted ``*_DETECTED`` tags from source (AST for the ``_breakout_vote``
+    convention {prefix}_DETECTED — positional OR ``tag=`` keyword — + a quote-agnostic literal regex for
+    direct/context emissions). Ground truth the registry literals are checked against — a new/renamed
+    detector tag breaks the assertion below. Assumption (current adapter convention): the prefix/tag is a
+    string LITERAL; a variable-prefix emission would not be parseable here and is not used today."""
+    import ast
+    import pathlib
+    import re
+
+    def _breakout_prefix(node: ast.Call) -> str | None:
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "_breakout_vote"):
+            return None
+        if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant):  # positional (engine, tag, ...)
+            return node.args[1].value
+        for kw in node.keywords:                                            # tag= keyword form
+            if kw.arg == "tag" and isinstance(kw.value, ast.Constant):
+                return kw.value.value
+        return None
+
+    adir = pathlib.Path("v3_discord/scanner/specialists/adapters")
+    out: dict[str, set[str]] = {}
+    for f in sorted(adir.glob("*.py")):
+        if f.name.startswith("_"):
+            continue
+        src = f.read_text()
+        tags: set[str] = set()
+        for node in ast.walk(ast.parse(src)):
+            prefix = _breakout_prefix(node) if isinstance(node, ast.Call) else None
+            if prefix is not None:
+                tags.add(f"{prefix}_DETECTED")
+        tags.update(re.findall(r'["\']([A-Z][A-Z_0-9]*_DETECTED)["\']', src))  # both quote styles
+        if tags:
+            out[f.stem] = tags
+    return out
+
+
+def test_detector_tags_match_adapter_source():
+    parsed = _parse_detected_tags_by_file()
+    assert set(reg.CHART_PATTERN_TAGS) == parsed["chart_patterns"]
+    assert set(reg.BREAKOUT_VOLUME_TAGS) == parsed["breakout_volume"]
+    assert set(reg.REVERSION_TAGS) == parsed["reversion"]
+    # and the union of registered detector tags == all *_DETECTED the adapters actually emit (no orphan).
+    all_detected = set().union(*parsed.values())
+    registered = set(reg.CHART_PATTERN_TAGS) | set(reg.BREAKOUT_VOLUME_TAGS) | set(reg.REVERSION_TAGS)
+    assert registered == all_detected
+
+
+def test_detector_tags_are_per_stock_not_diagnostic():
+    # _DETECTED = a real pattern-present signal; NOT_EVALUATED / EVALUATED_FALSE / NEAR are diagnostics
+    # or refinements and must NOT be in the family.
+    detector = set(reg.CHART_PATTERN_TAGS) | set(reg.BREAKOUT_VOLUME_TAGS) | set(reg.REVERSION_TAGS)
+    assert all(t.endswith("_DETECTED") for t in detector)
+    assert not any("NOT_EVALUATED" in t or "EVALUATED_FALSE" in t or "_NEAR" in t for t in detector)

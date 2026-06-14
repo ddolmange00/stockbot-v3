@@ -13,11 +13,19 @@ RG-M1 market_regime lives on file-level ``provenance``, also not an engine_vote.
 that reaches ``CandidateTagRecord.tags`` is per-stock. This registry makes that EXPLICIT (the curated
 measurement family — no blind "measure every string from the data") and is drift-guarded by a test.
 
-DEFERRED FAMILY (per-stock, SHOULD join this registry — not yet enumerated here): chart-pattern detector
-tags (specialists/adapters, ``*_DETECTED`` / breakout votes — 16+) and the structural specialists (VCP,
-Connors RSI2, Anchored VWAP, MTF, cup-handle, gap-up, pocket-pivot). They live in a different module tree;
-add them once each tag constant is confirmed verbatim (원칙 A). ``measure_tag_edges`` accepts any tag set,
-so they can be measured by passing them explicitly before they are registered here.
+DETECTOR FAMILY (specialists/adapters ``*_DETECTED`` signal-present tags — added 2026-06-14): the 16
+geometric chart patterns + 10 breakout/volume + 1 reversion detector tags. The adapters emit these as
+INLINE f-strings (``_breakout_vote`` → ``{prefix}_DETECTED``) / list literals — there is NO importable
+constant for them. So they are listed here as literals but DRIFT-GUARDED: ``test_signal_unit_registry``
+re-parses the adapter source (AST + ``*_DETECTED`` regex) and asserts the parsed set EQUALS these tuples
+(the prompt_drift_audit pattern). A new/renamed detector tag fails that test until registered — so the
+literals can never silently go stale (원칙 A satisfied by the guard, not by an import).
+
+DEFERRED (still not registered): the NON-``_DETECTED`` specialist signals — Anchored VWAP (``*_RECLAIM`` /
+``*_ABOVE_BOTH`` …), Connors RSI2 (``*_OVERSOLD`` / ``*_OVERBOUGHT`` …), ``MTF_ALIGNED``, trend-state
+(``STOCK_TREND_*``), reversal-candle (``REVERSAL_CANDLE_CONFIRMED`` …) — heterogeneous semantics (level /
+state / confirmation, not a single "detected" rule), so each needs per-tag verbatim handling. They are
+measurable now by passing them to ``measure_tag_edges`` explicitly; registration is a follow-up.
 """
 from __future__ import annotations
 
@@ -90,12 +98,35 @@ INTRADAY_MICRO_TAGS: tuple[str, ...] = (
     TAG_OBI_BID_HEAVY, TAG_OBI_ASK_HEAVY,
 )
 
+# Detector ``*_DETECTED`` signal-present tags — literals (no adapter constant exists), drift-guarded by
+# ``test_signal_unit_registry`` which re-parses the adapter source. Grouped by producing adapter file.
+# Direction is NOT pre-judged: DOUBLE_TOP / HS_TOP / DESC_TRIANGLE are topping patterns but carry no
+# bearish label here — their direction is read from the measured edge (measure-first).
+CHART_PATTERN_TAGS: tuple[str, ...] = (   # specialists/adapters/chart_patterns.py — 16 geometric patterns
+    "ASC_TRIANGLE_DETECTED", "BULL_FLAG_DETECTED", "BULL_PENNANT_DETECTED", "CUP_HANDLE_DETECTED",
+    "DESC_TRIANGLE_DETECTED", "DOUBLE_BOTTOM_DETECTED", "DOUBLE_TOP_DETECTED", "FALLING_WEDGE_DETECTED",
+    "HS_TOP_DETECTED", "INVERSE_HS_DETECTED", "ISLAND_BOTTOM_DETECTED", "RECTANGLE_DETECTED",
+    "ROUNDING_BOTTOM_DETECTED", "SYM_TRIANGLE_DETECTED", "TRIPLE_BOTTOM_DETECTED", "VCP_DETECTED",
+)
+BREAKOUT_VOLUME_TAGS: tuple[str, ...] = (   # specialists/adapters/breakout_volume.py
+    "BB_SQUEEZE_BREAKOUT_DETECTED", "GAPDOWN_RECLAIM_DETECTED", "GAP_UP_CONTINUATION_DETECTED",
+    "MOMENTUM_52W_BREAKOUT_DETECTED", "OVERSOLD_REVERSAL_DETECTED", "POCKET_PIVOT_DETECTED",
+    "PULLBACK_52W_DETECTED", "TTM_SQUEEZE_FIRE_DETECTED", "VOLUME_DRYUP_PULLBACK_DETECTED",
+    "VOLUME_MONEY_SURGE_DETECTED",
+)
+REVERSION_TAGS: tuple[str, ...] = (   # specialists/adapters/reversion.py (only its _DETECTED tag)
+    "TAIL_REVERSION_DETECTED",
+)
+
 _FAMILY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("momentum", MOMENTUM_TAGS),
     ("flow", FLOW_TAGS),
     ("fundamental", FUNDAMENTAL_TAGS),
     ("news", NEWS_TAGS),
     ("intraday_micro", INTRADAY_MICRO_TAGS),
+    ("chart_pattern", CHART_PATTERN_TAGS),
+    ("breakout_volume", BREAKOUT_VOLUME_TAGS),
+    ("reversion", REVERSION_TAGS),
 )
 
 # tag -> producing family (deterministic; the first group that lists the tag wins — groups are disjoint).
