@@ -50,7 +50,24 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-06-15 섀도우 기본거래 전환 — 대표님 "매매 0건, 데이터 언제 쌓냐" + kospi_trend_ok 게이트 영구 제거]**
+현재: **[2026-06-15 섀도우 기본거래 전환 + 첫 attended paper 점화 + 매매 시나리오 레이어]**
+**① 첫 attended paper 양성경로 점화 성공(`launchctl kickstart`, PID 10527)**: 구 launchd order(PID 45589·
+구코드·--enable-live-indicators·매매0)를 SIGTERM 정지 후 plist에서 폐기 플래그 제거→신 코드 reload+kickstart.
+검증: auth_ok·session_open·**라이브 rvol 실값**(0.4~1.18, 이전 0)·**regime=bull 라벨only(게이트 아님)**·무효화 veto
+측정·crash0·방화벽3중 무접촉. 0주문=**정직한 0**(셋업 트리거 미도달, regime 차단 아님 — 이제 어떤 후보든
+rvol_confirm+level_respect+트리거 충족 시 레짐무관 발화). 데이터=매 틱 entry_evals/invalidation/regime 라벨 누적.
+**다음**: launchd 09:00 자동기동(plist 수정완료)으로 일별 누적·tick 느림(~7분, P2-2 폴예산 튜닝 별개)·양성 주문 관측.
+**② 매매 시나리오 레이어 완료(`ef1b8d6`, Action 슬라이스)**: 대표님 "대시보드는 실제 매매 과정을 보여줘야·진입
+전 시나리오를 스캐너가 산출·대시보드는 읽기만". 빈칸 근본=대시보드가 SL/TP/R:R 즉석계산(_setup_risk_reward·풀백
+지정가 종속). **S1** CandidateItem scenario_entry/stop/target/rr/basis(평면·optional·trade-inert)+SCENARIO_BASES.
+**S2** thesis_classifier.derive_scenario — 진입 geometry를 **watcher _PLAYBOOK_SPEC와 동일축**(돌파/VWAP리클레임/
+풀백)에서 도출='계획 진입가==트레이더가 노릴 진입가'·stop=지지하단-0.5×bar.atr_14·target=최근접 저항·상한가 클램프·
+honest-None·드리프트 가드(scanner==watcher). **S3** observe _setup_risk_reward 삭제→scenario read-only 투영(빈칸 해소).
+4박사(`wf_54db9f23`)→Codex /codex-quant(apply-with-fixes·MAJOR-1 paired+zone override·MAJOR-2 최근접 target·MINOR
+2건 전건수정). 4052 passed. **⚠️오늘 후보파일(08:51)은 시나리오 레이어 前 작성→대시보드 빈칸은 다음 스캔부터 채워짐**
+(capture_price/DASH-2b 동형). 상세 memory [[project-shadow-default-trading-20260615]]·[[project-trade-scenario-layer-20260615]].
+─────────────────────────────────────────
+**[직전: 섀도우 기본거래 전환 코드 — kospi_trend_ok 게이트 영구 제거]**
 **대표님 격노 지적이 정곡**: 장중 2회 켰는데 매매 0건 → 측정-우선이 정작 측정할 매매를 구조적으로 막는 자기모순.
 진짜 원인=기본값이 전부 OFF로 박힘(NullIndicatorFeed 기본·--enable-live-indicators opt-in·REGIME_SOFT_PAPER off).
 **집행(`f986348`, 4033 passed·ruff clean)**: 갈아엎을 11파일 외부백업(`/Users/ljm/STOCKBOT_V3_backups/shadow-default-*`)
