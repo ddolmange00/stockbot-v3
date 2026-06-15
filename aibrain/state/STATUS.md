@@ -38,6 +38,17 @@ EXIT 무접촉·AST 가드 청산 4함수 inval 미참조). **무효화 레이�
 라이브 검증 ②**veto 효과 측정**(invalidation_verdict consumer·thesis_cohort 패턴·day-stratified·ENTRY_INVALIDATED 정책장부, 데이터
 누적 후) ③세부수치 튜닝(false-veto율→buffer/N틱, 원칙 G) ④Market Map(매물대/상한가/VI/테마heat)·Zone Learning·가중치(backtest
 prior). baseline **3976 passed**·git clean(of mine; ⚠️dashboard/index.html=동시세션 `6f19109` 커밋·내 무접촉·명시 pathspec).
+**[Market Map 매물대 슬라이스 완료(`d01364c`, 2026-06-15 — Projection 레이어 착수)]**: 무효화 다음 갭 = Market Map(7/11→
+매물대 추가). 후보 "현재가 위 어디에 거래량 매물이 쌓여 상승이 막히나"를 완료 일봉 **daily-OHLCV imputed VAP**로 추정 →
+OVERHEAD_SUPPLY_HEAVY/LIGHT/CLEAR. resistance_zone(구조 레벨·volume 무관)·supply_flow(수급)와 별개 거래량 질량 측정축.
+신규 `specialists/overhead_supply.py`(uniform 분배·ATR bin·overhead prominence-peak+half 병합·strength∈(0,1]·HEAVY=strength≥
+0.15∧dist≤1ATR∧zone≥3세션·honest-None·look-ahead-safe) + `overhead_supply_engine`(DAILY_STRUCTURE·CONTEXT·family={}·
+key_levels supply_zone_lo/hi/strength) + KeyLevels 3필드(_opt_supply_zone strength 별도검증)·writer 전파·engine_registry
+(48→49)·signal_unit_registry(import 상수·PER_STOCK 58→61 → **tag_edge_report day-stratified 자동측정**·measure-first 원칙 G).
+**방법=대표님 SOP 풀루프**([[feedback-full-process-sop-20260615]]): 5 박사 토론(`wf_888942c4`)→Codex 4R 검수/아이디어/재구현
+→최고등급(engine 패턴·OVERHEAD_* 네임스페이스·MAJOR false-CLEAR[overhead 좌측비교]·MEDIUM 단일 spike[overlap>0 세션]·MINOR
+param). **4013 passed**·ruff clean. **다음 Market Map**: 상한가(prior_close×1.30·history series[-2].close)·VI(vi_cls_code 코드표
+probe)·테마heat(theme_cluster 확장) 각 독립 슬라이스 + 분봉 VAP(데이터-게이트). 매물대 효과 측정은 forward 데이터 누적 후.
 ─────────────────────────────────────────
 **[직전 완료 트랙: measure-first edge 측정 6슬라이스 — 상세 박제 ↓]** 원래 커서: **[2026-06-14 measure-first 트랙 착수 — 대표님 "Sector Strength가 돈 버는가 증명"]**
 대표님이 IN-0005 measure-first 정제(Conviction AUC 0.49 교훈="그럴듯한 점수≠돈 버는 점수", 구현순서
