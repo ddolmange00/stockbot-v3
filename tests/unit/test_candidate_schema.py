@@ -256,6 +256,37 @@ class TestSupplyZone:
 
 
 # ---------------------------------------------------------------------------
+# 상한가 (limit_up_price 단일 가격) — 거리는 KeyLevels에 안 둠(상한가 마감 dist==0 드롭, Codex MAJOR)
+# ---------------------------------------------------------------------------
+
+class TestLimitUp:
+    """상한가: limit_up_price 단일 optional 가격(거리는 KeyLevels에 안 둠 — 상한가 마감 dist==0이
+    ranker value<=0 드롭에 걸려 계약 깨짐, Codex MAJOR). additive·byte-compat·finite>0 검증."""
+
+    def _with_lu(self, price) -> dict:
+        raw = _sample()
+        raw["candidates"][0]["key_levels"]["limit_up_price"] = price
+        return raw
+
+    def test_absent_byte_identical(self):
+        cf = parse_candidate_file(_sample())
+        assert cf.candidates[0].key_levels.limit_up_price is None
+        out = cf.to_dict()["candidates"][0]["key_levels"]
+        assert "limit_up_price" not in out
+
+    def test_roundtrip(self):
+        cf = parse_candidate_file(self._with_lu(64800.0))
+        assert cf.candidates[0].key_levels.limit_up_price == 64800.0
+        kl2 = parse_candidate_file(cf.to_dict()).candidates[0].key_levels
+        assert kl2.limit_up_price == 64800.0
+
+    @pytest.mark.parametrize("bad", [0.0, -1.0, "x", True])
+    def test_invalid_price_rejected(self, bad):
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_lu(bad))
+
+
+# ---------------------------------------------------------------------------
 # Happy path
 # ---------------------------------------------------------------------------
 

@@ -121,6 +121,9 @@ ENGINE_REGISTRY: tuple[EngineSpec, ...] = (
     EngineSpec("overhead_supply_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
                "매물대(현재가 위 daily-OHLCV imputed VAP 거래량 천장) HEAVY/LIGHT/CLEAR 측정축",
                emits_playbooks=()),
+    EngineSpec("limit_up_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
+               "상한가 거리(KR ±30% 하드 천장 prior_close x1.30까지 남은 상방) NEAR/MID/FAR 측정축",
+               emits_playbooks=()),
     # --- DAILY_STRUCTURE: entry setups (playbook + level emit) ---
     EngineSpec("vcp_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.ENTRY_SETUP,
                "VCP(변동성 수축 패턴) 베이스 → pivot 돌파. resistance=pivot·support=base low",

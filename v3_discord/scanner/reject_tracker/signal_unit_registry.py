@@ -68,6 +68,7 @@ from v3_discord.scanner.signal_enrichment.momentum import (
     TAG_SECTOR_LEADING,
 )
 from v3_discord.scanner.signal_enrichment.news import TAG_NEWS_VELOCITY
+from v3_discord.scanner.specialists.limit_up import LIMIT_UP_TAGS
 from v3_discord.scanner.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
 
 # Family groupings (for the edge table). NOTE: this is the producing DOMAIN, NOT a bullish/bearish verdict
@@ -131,6 +132,8 @@ _FAMILY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # 매물대(overhead supply VAP 천장): import 가능 상수로 등록 → drift-guard를 가드 아닌 import로 충족
     # (원칙 A, Codex). CONTEXT 측정 신호라 PER_STOCK 측정 패밀리(tag_edge_report day-stratified 자동측정).
     ("overhead_supply", OVERHEAD_SUPPLY_TAGS),
+    # 상한가 거리(±30% 하드 천장 NEAR/MID/FAR): 동형 import 상수 PER_STOCK 측정 패밀리.
+    ("limit_up", LIMIT_UP_TAGS),
 )
 
 # tag -> producing family (deterministic; the first group that lists the tag wins — groups are disjoint).

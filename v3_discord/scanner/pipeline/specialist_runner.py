@@ -33,6 +33,7 @@ from v3_discord.scanner.specialists.adapters import (
     head_shoulders_top_engine,
     inverse_head_shoulders_engine,
     island_bottom_engine,
+    limit_up_engine,
     momentum_breakout_engine,
     mtf_confluence_engine,
     overhead_supply_engine,
@@ -174,6 +175,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "trend_state_engine": trend_state_engine,  # S1: per-stock 추세 cohort 분류축(always-tag)
     "reversal_confirmation_engine": reversal_confirmation_engine,  # S4: falling-knife cohort(always-tag)
     "overhead_supply_engine": overhead_supply_engine,  # 매물대(VAP 천장) CONTEXT 측정축(always-tag)
+    "limit_up_engine": limit_up_engine,  # 상한가 거리(±30% 하드 천장) CONTEXT 측정축(always-tag)
     "vcp_engine": vcp_engine,
     "cup_handle_engine": cup_handle_engine,
     "rectangle_breakout_engine": rectangle_breakout_engine,

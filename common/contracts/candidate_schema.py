@@ -169,6 +169,13 @@ class KeyLevels:
     supply_zone_lo: float | None = None
     supply_zone_hi: float | None = None
     supply_zone_strength: float | None = None
+    # 상한가(KR ±30% 하드 천장, 2026-06-15): limit_up_price = 오늘 상한가(prior_close x1.30 호가내림·원).
+    # 매물대(소프트 거래량 천장)와 별개 하드 가격 천장. additive-optional(None=부재, 구파일 byte-동일).
+    # ⚠️ 거리(% 남은 상방)는 KeyLevels에 안 둔다 — 상한가 마감(price==limit_up)이면 dist==0인데 ranker
+    # _merge_level이 value<=0 key를 드롭해 계약이 깨짐(Codex MAJOR). 거리는 버킷 태그(LIMIT_UP_NEAR/MID/FAR)
+    # 가 측정 담당이고 단일 가격(항상>0)만 stamp. scanner-side·trade-inert(do_not_chase cap 소비는 별 슬라이스)·
+    # measure-first(원칙 G·family={}). limit_up.py 디텍터 산출.
+    limit_up_price: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -799,9 +806,27 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
             )
         return lo, hi, float(st_raw)
 
+    def _opt_limit_up() -> float | None:
+        """상한가 limit_up_price — 단일 optional 가격(finite>0). 거리는 KeyLevels에 안 둠(상한가 마감
+        dist==0이 ranker value<=0 드롭에 걸려 계약 깨짐, Codex MAJOR) → 버킷 태그가 측정 담당."""
+        lp_raw = raw.get("limit_up_price")
+        if lp_raw is None:
+            return None
+        if (
+            not isinstance(lp_raw, (int, float))
+            or isinstance(lp_raw, bool)
+            or not math.isfinite(lp_raw)
+            or lp_raw <= 0
+        ):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.limit_up_price must be finite positive number"
+            )
+        return float(lp_raw)
+
     zone_lo, zone_hi, zone_count = _opt_zone("support_zone")
     rzone_lo, rzone_hi, rzone_count = _opt_zone("resistance_zone")
     szone_lo, szone_hi, szone_strength = _opt_supply_zone()
+    lu_price = _opt_limit_up()
     return KeyLevels(
         prior_high=_opt_price("prior_high"),
         prior_low=_opt_price("prior_low"),
@@ -821,6 +846,7 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         supply_zone_lo=szone_lo,
         supply_zone_hi=szone_hi,
         supply_zone_strength=szone_strength,
+        limit_up_price=lu_price,
     )
 
 

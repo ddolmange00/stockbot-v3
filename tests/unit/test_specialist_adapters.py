@@ -645,3 +645,32 @@ def test_overhead_supply_engine_emits_zone_and_tag():
     if vote.votes[0] != "OVERHEAD_SUPPLY_CLEAR":  # 매물 존재면 key_levels 스탬프
         assert "supply_zone_lo" in vote.key_levels
         assert 0.0 < vote.key_levels["supply_zone_strength"] <= 1.0
+
+
+# --------------------------------------------------------------------------- #
+# limit_up_engine (상한가 거리 ±30% 하드 천장 — CONTEXT 측정축, family={})
+# --------------------------------------------------------------------------- #
+
+def _limit_up_history() -> tuple[DailyBar, ...]:
+    # 평탄 100 다수 + prior 100 + 현재 125(25% 상승·표준) → 상한가 130, 거리 (130-125)/125=0.04 → NEAR
+    bars = [DailyBar(f"d{i}", 100.0, 101.0, 99.0, 100.0, 1000.0) for i in range(20)]
+    bars.append(DailyBar("p", 100.0, 101.0, 99.0, 100.0, 1000.0))
+    bars.append(DailyBar("t", 124.0, 126.0, 123.0, 125.0, 2000.0))
+    return tuple(bars)
+
+
+def test_limit_up_engine_no_history():
+    vote = adapters.limit_up_engine(_classified(None))
+    assert vote.votes == ["LIMIT_UP_NOT_EVALUATED:NO_DAILY_HISTORY"]
+    assert vote.family_scores == {} and vote.key_levels == {}
+
+
+def test_limit_up_engine_emits_tag_and_levels():
+    from v3_discord.scanner.specialists.limit_up import LIMIT_UP_TAGS
+
+    vote = adapters.limit_up_engine(_classified(_limit_up_history()))
+    assert len(vote.votes) == 1 and vote.votes[0] in LIMIT_UP_TAGS
+    assert vote.family_scores == {}  # measure-first 무가중
+    # 거리는 KeyLevels에 안 둠(Codex MAJOR: 상한가 마감 dist==0 드롭), 단일 가격만(항상>0)
+    assert "limit_up_price" in vote.key_levels and "limit_up_dist_pct" not in vote.key_levels
+    assert vote.key_levels["limit_up_price"] > 0.0

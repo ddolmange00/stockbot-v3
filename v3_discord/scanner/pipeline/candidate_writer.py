@@ -190,6 +190,8 @@ def _to_candidate_item(
         supply_zone_lo=ranked.key_levels.get("supply_zone_lo"),
         supply_zone_hi=ranked.key_levels.get("supply_zone_hi"),
         supply_zone_strength=ranked.key_levels.get("supply_zone_strength"),
+        # 상한가(limit_up_engine stamp·±30% 하드 천장, bar 백필 없음). 전파 회귀 핀(supply_zone 동형).
+        limit_up_price=ranked.key_levels.get("limit_up_price"),
     )
 
     # Playbook-짝 레벨(M1): 엔진 thesis 그대로 — bar 백필 없음(백필은 flat 합성 필드의 편의일 뿐,
