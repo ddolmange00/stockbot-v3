@@ -11,17 +11,19 @@
   watch panel. observe = read-only dashboard feed; this = trading. The discord scanner stays a
   SEPARATE process (security firewall: no account creds).
 
-  GATING (paper-only, double-gate + structural backstop):
-    1. trader.paper.env must set KIS_ENV=paper, ENABLE_TRADING=true (the only switch that opens
-       orders); the program also needs the enable-live-indicators flag below (dual gate).
-    2. REGIME_SOFT_PAPER=true (env) lets paper entries fire in down markets (kospi_trend_ok becomes
-       non-blocking, recorded in soft_unmet). build_observe_runtime REFUSES a soft regime gate on a
-       non-paper env (fail-closed), so this can never enable down-market buys on a real account.
+  GATING (paper-only, 2026-06-15 섀도우 기본거래 전환):
+    1. trader.paper.env must set KIS_ENV=paper, ENABLE_TRADING=true (the switch that opens orders).
+       SHADOW DEFAULT: a paper run wires the live indicator feed (rvol/atr) AUTOMATICALLY — there is
+       NO --enable-live-indicators flag any more. The real-capital firewall (env!='paper' ->
+       OrderGateError / KisConfigError) is untouched, so this can never trade a real account.
+    2. Market regime is NOT a gate: kospi_trend_ok / market_regime_ok and REGIME_SOFT_PAPER were
+       permanently removed. Entries fire across regimes (down markets included) by default — KOSPI
+       regime survives only as the BULL/SIDEWAYS/BEAR cohort measurement label.
     3. max-runtime-sec 23400 = ~6.5h from a 09:00 start, so the job ends near the 15:20 KST close
        instead of running into the night. Weekdays only; holidays boot but find no fresh candidates.
 
-  ProgramArguments run: order_loop with env-file trader.paper.env, enable-live-indicators,
-  interval 5, max-runtime-sec 23400, log-json.
+  ProgramArguments run: order_loop with env-file trader.paper.env, interval 5,
+  max-runtime-sec 23400, log-json (live indicators are the paper default — no flag).
 
   INSTALL (owner — loads secret KIS env, deliberate operations action):
     cp logs/com.stockbot.v3.trader.order.plist ~/Library/LaunchAgents/
@@ -42,7 +44,6 @@
     <string>v3_trader.runtime.order_loop</string>
     <string>--env-file</string>
     <string>/Users/ljm/STOCKBOT_V3/env/trader.paper.env</string>
-    <string>--enable-live-indicators</string>
     <string>--interval</string>
     <string>5</string>
     <string>--max-runtime-sec</string>
