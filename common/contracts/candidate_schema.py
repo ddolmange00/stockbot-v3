@@ -134,6 +134,14 @@ EXPECTED_PATHS = frozenset({
 })
 # W2 thesis 상태머신 라벨(scanner-private store → 계약으로 트레이더에 전달).
 THESIS_STATES = frozenset({"WATCHING", "READY", "RETIRED"})
+# 매매 시나리오 진입 근거(Action 슬라이스, 2026-06-15 대표님 "대시보드는 실제 매매 과정을 보여줘야").
+# 스캐너가 진입 geometry(돌파/VWAP리클레임/풀백 — watcher _PLAYBOOK_SPEC와 동일 축)에서 도출한
+# scenario_entry의 산식 근거 라벨. 3 archetype 1:1. scenario_entry가 실제 산출됐을 때만 stamp(honest).
+SCENARIO_BASES = frozenset({
+    "breakout_level",   # 돌파형 — 저항/ORB/전고 돌파 기준가
+    "pullback_zone",    # 눌림형 — 지지(구간) 되돌림 매수가
+    "vwap_reclaim",     # VWAP 리클레임 — VWAP 회복 기준가(스캐너는 정적 key_levels.vwap)
+})
 
 _FORBIDDEN_FIELDS = frozenset({
     "action", "buy", "sell", "order_side", "trade_eligible",
@@ -266,6 +274,16 @@ class CandidateItem:
     thesis_text: str | None = None           # W2 build_thesis_text — 왜 감시하는가(트레이더 전달)
     thesis_state: str | None = None          # THESIS_STATES — WATCHING|READY|RETIRED(W2 성숙도)
     thesis_days_tracked: int | None = None   # 며칠째 추적(W1)
+    # 매매 시나리오(Action 슬라이스, 2026-06-15): "진입 전에 짠 계획"을 스캐너가 산출해 박는다 →
+    # 대시보드는 읽기만(대표님 "대시보드는 실제 매매 과정을 보여줘야"). 진입 geometry는 watcher
+    # _PLAYBOOK_SPEC와 동일 축(돌파/리클레임/풀백)에서 도출 = "계획 진입가 == 트레이더가 노릴 진입가".
+    # ⚠️ KeyLevels 아님 — 시나리오 가격은 평면 필드(KeyLevels는 ranker가 value<=0 키를 드롭). 전부
+    # optional·하위호환·trade-inert(랭킹/사이징 무영향, 원칙 G: 측정 통과 후에만 트레이더 소비).
+    scenario_entry: float | None = None      # 계획 진입가(원, KR 호가 정렬)
+    scenario_stop: float | None = None       # 계획 손절가(지지 하단 - ATR 버퍼)
+    scenario_target: float | None = None     # 1차 목표가(구조 저항·상한가 클램프, '고정 TP 아님')
+    scenario_rr: float | None = None         # 셋업 R:R = (target-entry)/(entry-stop)
+    scenario_basis: str | None = None        # SCENARIO_BASES — 진입가 산식 근거
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -309,6 +327,17 @@ class CandidateItem:
             out["thesis_state"] = self.thesis_state
         if self.thesis_days_tracked is not None:
             out["thesis_days_tracked"] = self.thesis_days_tracked
+        # 시나리오: 부재 시 키 생략(구파일 byte-동일).
+        if self.scenario_entry is not None:
+            out["scenario_entry"] = self.scenario_entry
+        if self.scenario_stop is not None:
+            out["scenario_stop"] = self.scenario_stop
+        if self.scenario_target is not None:
+            out["scenario_target"] = self.scenario_target
+        if self.scenario_rr is not None:
+            out["scenario_rr"] = self.scenario_rr
+        if self.scenario_basis is not None:
+            out["scenario_basis"] = self.scenario_basis
         return out
 
 
@@ -666,6 +695,13 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
             )
         thesis_days_tracked = tdt_raw
 
+    # 시나리오(Action 슬라이스): 가격 4종은 양수 유한 optional, basis는 화이트리스트.
+    scenario_entry = _opt_pos_number(raw.get("scenario_entry"), "scenario_entry", idx)
+    scenario_stop = _opt_pos_number(raw.get("scenario_stop"), "scenario_stop", idx)
+    scenario_target = _opt_pos_number(raw.get("scenario_target"), "scenario_target", idx)
+    scenario_rr = _opt_pos_number(raw.get("scenario_rr"), "scenario_rr", idx)
+    scenario_basis = _opt_enum(raw.get("scenario_basis"), SCENARIO_BASES, "scenario_basis", idx)
+
     return CandidateItem(
         symbol=symbol,
         rank=rank,
@@ -691,6 +727,11 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         thesis_text=thesis_text,
         thesis_state=thesis_state,
         thesis_days_tracked=thesis_days_tracked,
+        scenario_entry=scenario_entry,
+        scenario_stop=scenario_stop,
+        scenario_target=scenario_target,
+        scenario_rr=scenario_rr,
+        scenario_basis=scenario_basis,
     )
 
 
@@ -701,6 +742,18 @@ def _opt_enum(val: object, allowed: frozenset[str], name: str, idx: int) -> str 
     if not isinstance(val, str) or val not in allowed:
         raise CandidateSchemaError(f"candidates[{idx}].{name} unknown value {val!r}")
     return val
+
+
+def _opt_pos_number(val: object, name: str, idx: int) -> float | None:
+    """Optional 양수 유한 float: None→None, 그 외는 number이고 finite>0이어야 함(fail-loud, 원칙 A·D)."""
+    if val is None:
+        return None
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        raise CandidateSchemaError(f"candidates[{idx}].{name} must be number")
+    fv = float(val)
+    if not math.isfinite(fv) or fv <= 0:
+        raise CandidateSchemaError(f"candidates[{idx}].{name} must be positive finite, got {val!r}")
+    return fv
 
 
 def _parse_family_scores(raw: dict[str, Any], idx: int) -> EngineFamilyScores:

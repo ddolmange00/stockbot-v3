@@ -658,34 +658,6 @@ def _dry_run_entry(
     )
 
 
-def _setup_risk_reward(
-    candidate: CandidateItem | None, entry: float | None
-) -> tuple[float | None, float | None, float | None]:
-    """DASH-3: 예상 손절(sl)·1차 익절(tp1)·셋업 R:R(rr)을 스캐너 key_levels로 산출 — **라이브 ATR fetch
-    0**(KIS rate-limit 무부담, '있는 것만 표시' 정합).
-
-    entry = 목표진입가(watcher fill·zone_hi). sl = 진입 아래 지지 하단(support_zone_lo 우선, 없으면
-    support). tp1 = 범위 상단(resistance)이 진입보다 위일 때만(upside 존재). rr = (tp1-entry)/(entry-sl)
-    = 셋업 risk:reward. 레벨 부재/무의미(sl>=entry·tp1<=entry·entry 없음)는 honest None(원칙 D, 날조 금지).
-    ⚠️ 봇은 trailing 청산이라 이는 '구조 기준' 셋업 참조(고정 TP 아님 — 정확한 stop은 진입 시 ATR 버퍼
-    만큼 더 아래). 순수·side-effect 0.
-    """
-    if candidate is None or candidate.key_levels is None:
-        return None, None, None
-    if entry is None or not math.isfinite(entry) or entry <= 0:
-        return None, None, None
-    kl = candidate.key_levels
-    floor = kl.support_zone_lo if kl.support_zone_lo is not None else kl.support
-    sl = floor if (floor is not None and math.isfinite(floor) and 0.0 < floor < entry) else None
-    tp1 = (
-        kl.resistance
-        if (kl.resistance is not None and math.isfinite(kl.resistance) and kl.resistance > entry)
-        else None
-    )
-    rr = round((tp1 - entry) / (entry - sl), 2) if (sl is not None and tp1 is not None) else None
-    return sl, tp1, rr
-
-
 def _observe_spread_pct(snap: PriceSnapshot | None) -> float | None:
     """(ask - bid) / mid * 100 from a snapshot, or None when the book is absent/crossed."""
     if snap is None:
@@ -773,9 +745,9 @@ def build_observe_dashboard_state(
     This maps it onto the existing WatchlistView so the live panel shows, per candidate: the
     activation state, a decision (READY_ENTER / WATCH / OBSERVING / BLOCKED), the unmet
     confirmations (왜 진입 안 되는지), and any hard gate blocks. No orders, no positions (observe is
-    read-only — positions are the order loop's domain). DASH-3: sl/tp1/rr = 셋업 손절/익절/R:R을 스캐너
-    레벨로 산출(`_setup_risk_reward`, 라이브 ATR fetch 0)·triggering일 때만(WATCH·레벨 부재는 honest
-    blank, 원칙 D 날조 금지). ⚠️봇은 trailing 청산이라 '구조 기준' 참조(고정 TP 아님).
+    read-only — positions are the order loop's domain). Action 슬라이스(2026-06-15): sl/tp1/rr/목표진입은
+    대시보드가 계산하지 않는다 — 스캐너가 후보에 박은 매매 시나리오(scenario_*)를 read-only 투영(빈칸=
+    시나리오 산출 불가 honest, 원칙 D). ⚠️봇은 trailing 청산이라 '구조 기준' 참조(고정 TP 아님).
     """
     by_symbol = {c.symbol: c for c in candidates}
     watchlist: list[WatchlistView] = []
@@ -795,8 +767,15 @@ def build_observe_dashboard_state(
             if cand is not None and cand.key_levels is not None
             else None
         )
-        # DASH-3: 예상 손절/익절/R:R(스캐너 레벨 기준·라이브 ATR fetch 0). entry=목표진입가(ev.limit_price).
-        sl, tp1, rr = _setup_risk_reward(cand, ev.limit_price)
+        # Action 슬라이스(2026-06-15 대표님 "대시보드는 실제 매매 과정을 보여줘야"): 손절/익절/R:R/계획
+        # 진입가는 대시보드가 계산하지 않는다 — 스캐너가 후보에 박은 매매 시나리오(scenario_*)를 read-only
+        # 투영한다. 빈칸 = '시나리오 산출 불가'(honest, 진입 불가 아님). cand None → 전부 None.
+        sl = cand.scenario_stop if cand is not None else None
+        tp1 = cand.scenario_target if cand is not None else None
+        rr = cand.scenario_rr if cand is not None else None
+        # 목표진입가 = 스캐너 계획 진입가(scenario_entry, watcher와 동일 geometry); 부재 시 watcher 라이브
+        # 풀백 목표(ev.limit_price)로 폴백. 돌파/리클레임/풀백 모든 후보에서 채워짐(빈칸 해소 핵심).
+        planned_entry = cand.scenario_entry if cand is not None else None
         watchlist.append(
             WatchlistView(
                 symbol=symbol,
@@ -812,7 +791,8 @@ def build_observe_dashboard_state(
                 data_age_sec=age_by_symbol.get(symbol) if age_by_symbol is not None else None,
                 current_price=current_price,
                 support=support,
-                target_price=ev.limit_price,  # pullback fill target (None for breakout/immediate)
+                # 계획 진입가(스캐너 시나리오) 우선, 없으면 watcher 라이브 풀백 목표.
+                target_price=(planned_entry if planned_entry is not None else ev.limit_price),
                 capture_price=cand.capture_price if cand is not None else None,
                 capture_volume=cand.capture_volume if cand is not None else None,
                 tier=ev.tier,  # AC-5: adaptive poll tier (hot/warm/cold), honest blank when absent

@@ -116,3 +116,117 @@ def test_ranking_inert_pure_function():
     a = classify_thesis(types, pbs, votes, kl)
     b = classify_thesis(types, pbs, votes, kl)
     assert a == b
+
+
+# ---------------------------------------------------------------------------
+# 매매 시나리오(Action 슬라이스, 2026-06-15) — derive_scenario + 드리프트 가드
+# ---------------------------------------------------------------------------
+from v3_discord.scanner.pipeline.thesis_classifier import (  # noqa: E402
+    _SCENARIO_GEOMETRY,
+    derive_scenario,
+)
+
+
+def test_scenario_breakout_entry_is_resistance():
+    kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
+    e, s, t, rr, b = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
+    assert e == 80000.0           # 진입 = 저항(돌파 기준가)
+    assert s == 73000.0           # 손절 = support(74000) - 0.5*ATR(2000) = 73000
+    assert t == 88000.0           # 목표 = 전고
+    assert rr == round((88000 - 80000) / (80000 - 73000), 2)
+    assert b == "breakout_level"
+
+
+def test_scenario_vwap_reclaim_entry_is_vwap_not_support():
+    """Codex MAJOR-1 회귀: VWAP_RECLAIM 진입은 VWAP이지 support가 아니다(watcher archetype 정합)."""
+    kl = KeyLevels(vwap=50000.0, support=47000.0, resistance=55000.0)
+    e, _s, t, _rr, b = derive_scenario("INTRADAY_VWAP_RECLAIM", kl, daily_atr=1000.0)
+    assert e == 50000.0           # VWAP — support(47000) 아님
+    assert t == 55000.0
+    assert b == "vwap_reclaim"
+
+
+def test_scenario_pullback_entry_is_support():
+    kl = KeyLevels(support=30000.0, support_zone_lo=29000.0, resistance=34000.0)
+    e, s, t, _rr, b = derive_scenario("SWING_PULLBACK_BUY", kl, daily_atr=800.0)
+    assert e == 30000.0
+    assert s == 28600.0           # support_zone_lo(29000) - 0.5*800
+    assert t == 34000.0
+    assert b == "pullback_zone"
+
+
+def test_scenario_honest_none_without_atr():
+    kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
+    e, s, t, rr, _b = derive_scenario("SWING_BREAKOUT", kl, daily_atr=None)
+    assert e == 80000.0 and t == 88000.0   # entry/target는 ATR 무관
+    assert s is None and rr is None        # 손절/RR은 ATR 부재 → honest-None(날조 금지)
+
+
+def test_scenario_none_for_unmapped_playbook():
+    assert derive_scenario("NOPE", KeyLevels(resistance=1.0)) == (None, None, None, None, None)
+
+
+def test_scenario_target_clamped_to_limit_up():
+    # 목표가 상한가 위면 상한가로 클램프(KR ±30% 하드 천장)
+    kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=200000.0, limit_up_price=90000.0)
+    _e, _s, t, _rr, _b = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
+    assert t == 90000.0           # prior_high 200000 → 상한가 90000으로 클램프
+
+
+def test_scenario_stop_none_when_above_entry():
+    # 지지가 진입보다 높으면(degenerate) 손절 None(naked 방지)
+    kl = KeyLevels(resistance=80000.0, support=85000.0, prior_high=88000.0)
+    _e, s, _t, rr, _b = derive_scenario("SWING_BREAKOUT", kl, daily_atr=100.0)
+    assert s is None and rr is None
+
+
+def test_scenario_geometry_matches_watcher_playbook_spec():
+    """드리프트 가드(Codex MAJOR-1/MED-1): 스캐너 진입 geometry가 트레이더 watcher와 어긋나면 RED.
+    프로세스 경계라 production 코드는 import 안 하지만, test는 둘을 대조해 일관성을 강제한다."""
+    from v3_trader.watch.watcher import _PLAYBOOK_SPEC
+    assert set(_SCENARIO_GEOMETRY) == set(_PLAYBOOK_SPEC)  # 커버리지 동일
+    for pb, (arch, sources) in _PLAYBOOK_SPEC.items():
+        sc_arch, sc_sources = _SCENARIO_GEOMETRY[pb]
+        assert sc_arch == arch.value, f"{pb}: archetype 불일치 {sc_arch} != {arch.value}"
+        # 스캐너는 라이브 snapshot.* 소스를 못 쓰므로 그것만 제외하고 EQUAL이어야 한다.
+        expected = tuple(s for s in sources if not s.startswith("snapshot."))
+        assert sc_sources == expected, f"{pb}: 소스 체인 불일치 {sc_sources} != {expected}"
+
+
+def test_classify_thesis_stamps_scenario():
+    kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
+    m = classify_thesis(("SWING_BREAKOUT",), ("SWING_BREAKOUT",), (), kl, daily_atr=2000.0)
+    assert m.scenario_entry == 80000.0
+    assert m.scenario_basis == "breakout_level"
+    assert m.scenario_rr is not None
+
+
+def test_scenario_entry_paired_level_wins_over_flat():
+    """Codex MAJOR-1: watcher처럼 playbook_levels[primary](paired)가 flat key_levels보다 우선."""
+    flat = KeyLevels(resistance=80000.0, support=74000.0)
+    paired = KeyLevels(resistance=81000.0)  # paired thesis 정밀 레벨
+    e, *_ = derive_scenario("SWING_BREAKOUT", flat, paired, daily_atr=2000.0)
+    assert e == 81000.0   # paired 우선(flat 80000 아님)
+
+
+def test_scenario_pullback_zone_override_anchors_zone_hi():
+    """Codex MAJOR-1: FLAT support가 지지 zone 안이면 진입 앵커=zone_hi·stop floor=zone_lo(watcher 미러)."""
+    kl = KeyLevels(support=30000.0, support_zone_lo=29500.0, support_zone_hi=30500.0, resistance=34000.0)
+    e, s, _t, _rr, _b = derive_scenario("SWING_PULLBACK_BUY", kl, None, daily_atr=400.0)
+    assert e == 30500.0   # zone_hi (단일 support 30000 아님)
+    assert s == 29300.0   # floor=zone_lo(29500) - 0.5*400 = 29300
+
+
+def test_scenario_pullback_no_override_when_support_outside_zone():
+    # support가 zone 밖이면 override 안 함(다른 클러스터 — watcher와 동일 가드).
+    kl = KeyLevels(support=30000.0, support_zone_lo=40000.0, support_zone_hi=41000.0, resistance=44000.0)
+    e, *_ = derive_scenario("SWING_PULLBACK_BUY", kl, None, daily_atr=400.0)
+    assert e == 30000.0   # 단일 support verbatim(zone 무관)
+
+
+def test_scenario_target_picks_nearest_above_entry():
+    """Codex MAJOR-2: 순서가 아니라 entry 위 최솟값(가까운 저항) — R:R 과대표시 차단."""
+    # reclaim: entry=vwap=50000, target candidates=(resistance 55000, resistance_zone_lo 52000) → min=52000
+    kl = KeyLevels(vwap=50000.0, support=47000.0, resistance=55000.0, resistance_zone_lo=52000.0)
+    _e, _s, t, _rr, _b = derive_scenario("INTRADAY_VWAP_RECLAIM", kl, None, daily_atr=1000.0)
+    assert t == 52000.0   # 가까운 저항(55000 아님)

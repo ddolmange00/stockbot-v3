@@ -857,3 +857,42 @@ class TestDeprecatedActivationStrip:
     def test_genuinely_unknown_token_still_fails_loud(self):
         with pytest.raises(CandidateSchemaError, match="unknown value"):
             parse_candidate_file(self._with_act(["spread_ok", "not_a_real_condition"]))
+
+
+# ---------------------------------------------------------------------------
+# 매매 시나리오(Action 슬라이스) — 계약 roundtrip·하위호환·검증 (Codex MINOR-2)
+# ---------------------------------------------------------------------------
+
+class TestScenarioContract:
+    def _with_scenario(self, **fields) -> dict:
+        raw = _sample()
+        raw["candidates"][0].update(fields)
+        return raw
+
+    def test_scenario_roundtrip(self):
+        cf = parse_candidate_file(self._with_scenario(
+            scenario_entry=80000.0, scenario_stop=73000.0, scenario_target=88000.0,
+            scenario_rr=1.14, scenario_basis="breakout_level",
+        ))
+        c = cf.candidates[0]
+        assert (c.scenario_entry, c.scenario_stop, c.scenario_target, c.scenario_rr) == \
+            (80000.0, 73000.0, 88000.0, 1.14)
+        assert c.scenario_basis == "breakout_level"
+        # to_dict 라운드트립 byte-동일
+        assert parse_candidate_file(cf.to_dict()).candidates[0].scenario_entry == 80000.0
+
+    def test_scenario_absent_omitted_byte_identical(self):
+        cf = parse_candidate_file(_sample())
+        c = cf.candidates[0]
+        assert c.scenario_entry is None and c.scenario_basis is None
+        out = cf.to_dict()["candidates"][0]
+        assert not any(k.startswith("scenario_") for k in out)  # 구파일 byte-동일
+
+    def test_scenario_invalid_basis_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="scenario_basis"):
+            parse_candidate_file(self._with_scenario(scenario_basis="not_a_basis"))
+
+    @pytest.mark.parametrize("bad", [0.0, -1.0, "x", True])
+    def test_scenario_nonpositive_or_nonnumber_fails(self, bad):
+        with pytest.raises(CandidateSchemaError, match="scenario_entry"):
+            parse_candidate_file(self._with_scenario(scenario_entry=bad))

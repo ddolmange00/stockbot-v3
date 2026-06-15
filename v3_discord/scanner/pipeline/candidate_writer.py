@@ -219,6 +219,8 @@ def _to_candidate_item(
         ranked.allowed_playbooks,
         ranked.engine_votes,
         key_levels,
+        daily_atr=bar.atr_14,  # 시나리오 손절 ATR 버퍼(완료봉·look-ahead-safe·이미 부착=fetch 0)
+        playbook_levels=playbook_levels,  # 진입 앵커 paired 우선(watcher 정합, Codex MAJOR-1)
     )
     # 슬라이스 1b-2: prior thesis record(어제까지 누적)의 state/days/text 전달. 없으면 None(honest —
     # 오늘 처음 보는 종목은 아직 thesis 없음). state는 StrEnum.value(WATCHING/READY/RETIRED).
@@ -279,4 +281,10 @@ def _to_candidate_item(
         thesis_text=((trec.thesis_text or None) if trec is not None else None),
         thesis_state=(trec.state.value if trec is not None else None),
         thesis_days_tracked=(trec.days_tracked if trec is not None else None),
+        # 매매 시나리오(Action 슬라이스, trade-inert). 대시보드가 읽기만 — 스캐너가 계획 산출.
+        scenario_entry=thesis.scenario_entry,
+        scenario_stop=thesis.scenario_stop,
+        scenario_target=thesis.scenario_target,
+        scenario_rr=thesis.scenario_rr,
+        scenario_basis=thesis.scenario_basis,
     )
