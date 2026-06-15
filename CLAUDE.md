@@ -94,8 +94,17 @@ key_levels supply_zone_lo/hi/strength) + KeyLevels 3필드(_opt_supply_zone stre
 (48→49)·signal_unit_registry(import 상수·PER_STOCK 58→61 → **tag_edge_report day-stratified 자동측정**·measure-first 원칙 G).
 **방법=대표님 SOP 풀루프**([[feedback-full-process-sop-20260615]]): 5 박사 토론(`wf_888942c4`)→Codex 4R 검수/아이디어/재구현
 →최고등급(engine 패턴·OVERHEAD_* 네임스페이스·MAJOR false-CLEAR[overhead 좌측비교]·MEDIUM 단일 spike[overlap>0 세션]·MINOR
-param). **4013 passed**·ruff clean. **다음 Market Map**: 상한가(prior_close×1.30·history series[-2].close)·VI(vi_cls_code 코드표
-probe)·테마heat(theme_cluster 확장) 각 독립 슬라이스 + 분봉 VAP(데이터-게이트). 매물대 효과 측정은 forward 데이터 누적 후.
+param). **4013 passed**·ruff clean.
+**[Market Map 상한가 거리 슬라이스 완료(`8327935`, 2026-06-15 — 하드 천장)]**: 매물대(소프트 천장) 다음. 후보가 오늘
+상한가(prior_close×1.30 호가내림)에 얼마나 가까운가 = 남은 상방. 신규 `specialists/limit_up.py`(base=series[-2].close·
+price=series[-1].close 분리[같으면 30% 퇴화]·round_to_kr_tick SSOT·dist=(limit_up-price)/price·NEAR≤5%/MID/FAR>15%·
+비표준 게이트[최근 N봉 close-to-close>±30.5%→None: ETF/ETN/신규상장]·dist<0 backstop·ATR 불필요·honest-None·look-ahead-safe)
++ `limit_up_engine`(DAILY_STRUCTURE·CONTEXT·family={}). KeyLevels **limit_up_price 단일 가격만**(거리는 stamp 안 함 —
+상한가 마감 dist==0이 ranker value≤0 드롭에 걸림=Codex MAJOR). engine 49→50·signal_unit PER_STOCK 61→64 → tag_edge_report
+자동측정. regime-dependent 2가설(momentum/exhaustion)→family={} 측정. **방법=SOP 풀루프**: 4 박사(`wf_3ef77445`)→Codex 3R
+검수/아이디어/재구현(MAJOR dist==0 드롭·NON_STANDARD 명명·게이트 recent window)→최고등급. **4040 passed**·ruff clean.
+**다음 Market Map**: VI(vi_cls_code 코드표 probe)·테마heat(theme_cluster 확장) 각 독립 슬라이스 + 분봉 VAP·장중 상한가
+(KIS 현재가)=데이터-게이트. do_not_chase cap(limit_up_price 소비)=별 슬라이스. 매물대·상한가 효과 측정은 forward 데이터 누적 후.
 ─────────────────────────────────────────
 **[직전 완료 트랙: measure-first edge 측정 6슬라이스 — 상세 박제 ↓]** 원래 커서: **[2026-06-14 measure-first 트랙 착수 — 대표님 "Sector Strength가 돈 버는가 증명"]**
 대표님이 IN-0005 measure-first 정제(Conviction AUC 0.49 교훈="그럴듯한 점수≠돈 버는 점수", 구현순서
