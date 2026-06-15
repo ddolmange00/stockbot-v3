@@ -111,10 +111,14 @@ class _SentinelIndicators:
         return None
 
 
-def test_build_order_runtime_default_indicators_is_null(tmp_path):
-    # No indicators / no factory -> NullIndicatorFeed -> live entries structural 0.
+def test_build_order_runtime_default_indicators_is_live_in_paper(tmp_path):
+    # SHADOW DEFAULT (2026-06-15): a paper build with no indicators/factory auto-wires the LIVE
+    # KisIndicatorFeed (paper trades by default — no flag). The structural-0 NullIndicatorFeed is
+    # now the opt-out (--no-live-indicators), not the default.
+    from v3_trader.execution.kis_indicator_feed import KisIndicatorFeed
     rt = _order_runtime(tmp_path)
-    assert isinstance(rt.indicators, NullIndicatorFeed)
+    assert isinstance(rt.indicators, KisIndicatorFeed)
+    assert rt.kospi_regime_feed is not None  # regime LABEL feed paired with the live indicators
 
 
 def test_indicators_factory_receives_observe_client(tmp_path):

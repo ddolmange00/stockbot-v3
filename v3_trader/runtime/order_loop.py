@@ -37,12 +37,13 @@ shares with no synthetic stop (CRITICAL alert + block; NO auto-flatten — opera
 alert (the kill switch is NOT auto-tripped). The cross-tick ``LoopLedger`` holds the resurrection
 guard (a popped position must not rebuild from its stale FILLED BUY), realized P&L, and alert dedup.
 
-Structural 0 orders REMAINS true on live data: raw_rvol/atr come from the IndicatorFeed, and
-the live feed is :class:`NullIndicatorFeed` (-> 0) until the KIS indicator slice — so activation
-never activates, sizing is never sizable, no entry submits, no position exists, and so no exit
-fires. The order paths are exercised by tests injecting a stub feed / seeding positions. A submit
-that raises KisApiError marks the OSM order UNKNOWN (fail-closed, BLOCKING) — never assume "still
-flat" / "fully held" (MAJOR-2).
+SHADOW DEFAULT (2026-06-15): a paper run TRADES BY DEFAULT — build_order_runtime builds the live
+:class:`KisIndicatorFeed` automatically when env==paper, so raw_rvol/atr are live, activation can
+fire, and paper entries submit (accruing forward data). Entries fall back to a structural 0 only
+when the feed is :class:`NullIndicatorFeed` — i.e. ``--no-live-indicators`` (tests/debug) or a
+non-paper construction. The order paths are also exercised by tests injecting a stub feed / seeding
+positions. A submit that raises KisApiError marks the OSM order UNKNOWN (fail-closed, BLOCKING) —
+never assume "still flat" / "fully held" (MAJOR-2).
 
 S7 adds the SUPERVISED ENTRYPOINT: ``main`` (TraderEnvGuard boot guard -> build_live_runtime ->
 ``run_supervised_order_loop``) and ``run_supervised_order_loop`` itself, which runs
@@ -119,7 +120,7 @@ from v3_trader.interface.telegram.alerts import (
 )
 from v3_trader.loop.orchestrator import LoopParams
 from v3_trader.loop.position_factory import build_position
-from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
+from v3_trader.loop.signals_assembler import assemble_signals
 from v3_trader.position.models import (
     ManageContext,
     ManageParams,
@@ -154,7 +155,6 @@ from v3_trader.runtime.observe_loop import (
     ObserveRuntime,
     build_observe_runtime,
     load_activation_params,
-    resolve_regime_soft_conditions,
 )
 from v3_trader.runtime.observe_scheduler import (
     ObserveScheduler,
@@ -275,12 +275,12 @@ class OrderRuntime:
     sidecar: OrderSidecarRegistry        # per-order ODNO/org_no, qty_at_submit, decision
     position_store: RuntimeStateStore    # durable managed positions + declared_external
     position_manager: PositionManager    # synthetic-stop manage() decider
-    indicators: IndicatorFeed            # rvol/atr; NullIndicatorFeed live -> 0 -> no entry (S5)
+    indicators: IndicatorFeed            # rvol/atr; live KisIndicatorFeed by default in paper (S5)
     sizer: RiskSizer                     # fixed-risk-budget long sizing (atr-derived stop)
     risk_engine: RiskEngine              # hard-block chain + soft penalties on an entry proposal
     decider: EntryDecider                # (activation+trigger+risk+sizing) -> EntryDecision
     risk_tracker: RiskScoreTracker       # dynamic ENTER_NOW/ENTER_SMALL threshold
-    kospi_regime_feed: KospiRegimeFeed | None = None  # market-wide KOSPI regime (kospi_trend_ok); None -> NA -> no entry
+    kospi_regime_feed: KospiRegimeFeed | None = None  # KOSPI regime: cohort LABEL only (NOT a gate)
     # B-1-6①: KR 거래일 캘린더(KIS CTCA0903R, prod quote 키에서만 작동). 휴장일 session_open 차단
     # (진입만; 청산은 session 무게이트) + KospiRegimeFeed 거래일-인지 stale 판정. None/모름 = 기존 동작.
     trading_calendar: KrTradingCalendar | None = None
@@ -342,7 +342,6 @@ def build_order_runtime(
     kospi_regime_feed: KospiRegimeFeed | None = None,
     risk_params: RiskParams | None = None,
     alert: Callable[[str], None] | None = None,
-    regime_soft_conditions: frozenset[str] = frozenset(),
     quote_stack: QuoteStack | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
@@ -354,23 +353,20 @@ def build_order_runtime(
     env=="paper" AND enable_trading — so this function fails loudly in a non-trading process
     rather than returning a runtime that silently cannot trade.
 
-    ``indicators`` defaults to :class:`NullIndicatorFeed` (rvol/atr -> None -> 0), which is what
-    keeps live orders a structural 0: with no rvol the activation never activates and with no
-    atr the sizing is never sizable, so the submission path is dead until the KIS indicator
-    slice injects a real feed. Tests inject a stub feed to exercise the submission path.
-
-    ``indicators_factory`` is the LIVE opt-in: the read-only client is built INTERNALLY (inside
-    ``build_observe_runtime``), so an instance cannot be pre-injected by the caller — instead the
-    operator passes a factory that receives that client and returns the live feed (e.g.
-    ``KisIndicatorFeed``). It is applied ONLY when ``indicators`` is not already given, so an
-    explicit instance (tests) still wins. With NEITHER set the feed stays NullIndicatorFeed, so
-    live entries remain a structural 0 until the operator opts in for an attended shakeout
-    (main's ``--enable-live-indicators``).
+    SHADOW DEFAULT (2026-06-15): paper TRADES BY DEFAULT. The live :class:`KisIndicatorFeed`
+    (rvol/atr) is built automatically when ``runtime.config.env == "paper"`` — no flag — so
+    activation can actually fire and paper entries accrue forward data. The branch keys on the
+    MAIN (order) ``config.env``, NEVER a P2-6 quote-split config: a prod quote-only key may feed
+    read-only data, but the order path is paper (the KisOrderClient OrderGateError backstops prod,
+    and config.from_settings rejects a prod order config outright). ``--no-live-indicators`` opts
+    OUT (tests/debug). An explicit ``indicators`` instance (tests) still wins; an
+    ``indicators_factory`` is honoured for back-compat. With ``--no-live-indicators`` on a paper
+    run (or any non-paper construction) the feed stays NullIndicatorFeed and entries are a
+    structural 0.
     """
     observe = build_observe_runtime(
         runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth,
         activation_params=activation_params,  # P3-1/P3-2: env-tuned activation gate thresholds
-        regime_soft_conditions=regime_soft_conditions,  # paper-only; asserted inside the builder
         quote_stack=quote_stack,  # P2-6: snapshot/regime polling on the second quote-only key
     )
     # P2-6: the live indicator feed (daily-bar baselines) is quote-type traffic too -> route it
@@ -380,19 +376,34 @@ def build_order_runtime(
     # =EGW02006 → 캘린더가 honest-None을 주고 모든 소비자가 기존 동작으로 fallback, probe 실측).
     # 거래일당 1회 lazy fetch라 생성 비용 0. session_open 휴장일 차단 + regime stale 판정에 공급.
     trading_calendar = KrTradingCalendar(quote_or_main_client)
-    if indicators is None and indicators_factory is not None:
-        indicators = indicators_factory(quote_or_main_client)
-        # Pair the live KOSPI regime with the live indicators: a live entry needs BOTH rvol/atr
-        # (indicators) AND the kospi_trend_ok gate's regime, so turning indicators live also turns
-        # the regime live (unless a test injected one). Without it kospi_trend_ok stays NA -> no
-        # entry — the same structural-0 default as NullIndicatorFeed.
-        if kospi_regime_feed is None:
-            # alert wired through (audit 2026-06-10 M3): the feed's transient-failure escalation
-            # must reach the operator alert sink, not just the log. Quote-type read -> quote
-            # client when the P2-6 split is active. calendar = 거래일-인지 stale 판정(B-1-6①).
-            kospi_regime_feed = KospiRegimeFeed(
-                quote_or_main_client, alert=alert, calendar=trading_calendar
-            )
+    # SHADOW DEFAULT: build a live indicator feed when none was injected. An explicit factory
+    # (back-compat) wins; otherwise a paper order runtime defaults to KisIndicatorFeed so rvol/atr
+    # are live without any flag. Branch on the MAIN config.env only (never the quote-split env).
+    # Did WE build a genuinely-live feed in THIS function? Default False; set True only inside the
+    # build branch below for a non-Null result. An explicitly INJECTED feed (tests) skips the branch
+    # -> stays False; the --no-live-indicators opt-out injects a NullIndicatorFeed via its factory ->
+    # non-Null check leaves it False. So a Null feed never triggers a stray KOSPI index read (Codex
+    # MINOR-2), and an injected stub never auto-builds a regime feed.
+    live_feed_built = False
+    if indicators is None:
+        if indicators_factory is not None:
+            indicators = indicators_factory(quote_or_main_client)
+        elif runtime.config.env == "paper":
+            # Lazy import keeps the live feed out of the module's default import graph.
+            from v3_trader.execution.kis_indicator_feed import KisIndicatorFeed
+            indicators = KisIndicatorFeed(quote_or_main_client, alert=alert)
+        live_feed_built = indicators is not None and not isinstance(indicators, NullIndicatorFeed)
+    # KospiRegimeState cohort LABEL (measure-first axis, NOT a gate after the kospi_trend_ok
+    # removal): pair the regime feed with a freshly-built LIVE indicator feed so the
+    # BULL/SIDEWAYS/BEAR label can be stamped on ticks/entries for regime-stratified forward-edge
+    # measurement. Skipped when a test injected `indicators` directly (no live data to label).
+    if kospi_regime_feed is None and live_feed_built:
+        # alert wired through (audit 2026-06-10 M3): the feed's transient-failure escalation must
+        # reach the operator alert sink. Quote-type read -> quote client when the P2-6 split is
+        # active. calendar = 거래일-인지 stale 판정(B-1-6①).
+        kospi_regime_feed = KospiRegimeFeed(
+            quote_or_main_client, alert=alert, calendar=trading_calendar
+        )
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
         rate_limiter=runtime.rate_limiter,  # P2-4: SAME limiter as the read client (one per-process throttle)
@@ -1967,9 +1978,9 @@ def _evaluate_and_submit_entry(
     per-candidate tier derivation; the live loop additionally forks PULLBACK_LIMIT sizing on the
     LIMIT price and submits a resting LIMIT (the paper orchestrator sizes on the snapshot) — and
     the fill differs — a paper broker fills instantly, here we submit to KIS and the fill lands later via
-    reconcile (deferred). raw_rvol / atr from the live NullIndicatorFeed are 0, so activation
-    never activates and sizing is never sizable -> a None submission -> structural 0 orders until
-    the KIS indicator slice.
+    reconcile (deferred). SHADOW DEFAULT: in paper raw_rvol/atr are LIVE (KisIndicatorFeed built by
+    default), so activation fires and paper entries submit. Only ``--no-live-indicators`` (or a
+    non-paper construction) leaves a NullIndicatorFeed at 0 -> a structural 0 orders.
 
     Returns ``(eval_row, submission)``. ``submission`` is None when the candidate is observe-only
     (not would_trigger) or ``skip_submit`` (already managed OR a working order already on this
@@ -1989,10 +2000,9 @@ def _evaluate_and_submit_entry(
     # UNCHANGED. One get_rvol call, both values derived.
     raw_rvol_opt = rt.indicators.get_rvol(symbol, today_volume=snapshot.volume)
     raw_rvol = _finite_or_zero(raw_rvol_opt)
-    # KOSPI regime is market-wide; the feed caches once per trading date so this per-candidate
-    # call is a cache hit (one index fetch per day). None (no feed / KIS error / stale) omits the
-    # kospi_* keys -> kospi_trend_ok NA -> no entry, matching the structural-0 default.
-    regime = rt.kospi_regime_feed.get_regime() if rt.kospi_regime_feed is not None else None
+    # Market regime is NOT a gate (2026-06-15 섀도우 기본거래 전환): no kospi_* signal is injected into
+    # activation. The KOSPI regime survives only as the per-tick cohort LABEL (kospi_regime_state,
+    # stamped in order_tick), never as an entry condition.
     # Tier from the candidate's stamped market cap (M4) — one derivation, shared by the
     # activation gates and the sizer so both see the same tier this tick.
     tier = classify_market_cap_tier(candidate.market_cap_krw)
@@ -2002,7 +2012,7 @@ def _evaluate_and_submit_entry(
             candidate_type=candidate.candidate_types[0] if candidate.candidate_types else "",
             activation_required=candidate.activation_required,
             raw_rvol=raw_rvol,
-            signals={**assemble_signals(candidate, snapshot), **kospi_regime_signals(regime)},
+            signals=assemble_signals(candidate, snapshot),
             tier=tier,
         )
     )
@@ -2836,8 +2846,9 @@ def order_tick(
 
     # H. ENTRY SUBMISSION (S5) — a would_trigger candidate runs the FULL decision path and submits
     #    ONE market BUY on an ENTER verdict, using the MTM daily P&L (live mark, not a static
-    #    inject). raw_rvol/atr are 0 live (NullIndicatorFeed) -> 0 orders. A symbol already managed
-    #    OR with a working order is skipped (no double-entry / no concurrent duplicate).
+    #    inject). SHADOW DEFAULT: in paper raw_rvol/atr are LIVE (KisIndicatorFeed by default) so
+    #    entries fire; --no-live-indicators forces a NullIndicatorFeed (0 -> 0 orders). A symbol
+    #    already managed OR with a working order is skipped (no double-entry / no concurrent dup).
     #    DEDUP within the tick (Risk Reviewer MINOR-3): the working-order set is read ONCE before
     #    this loop, so two candidate rows for the SAME symbol would both pass skip_submit and
     #    double-submit. Process each symbol at most once per tick (first row wins), independent of
@@ -3399,7 +3410,6 @@ def run_supervised_order_loop(
     activation_params: ActivationParams | None = None,
     stale_protection: StaleProtectionParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
-    regime_soft_conditions: frozenset[str] = frozenset(),
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
@@ -3441,7 +3451,6 @@ def run_supervised_order_loop(
             decider_params=decider_params,
             activation_params=activation_params,
             alert=alert,
-            regime_soft_conditions=regime_soft_conditions,  # paper-only; asserted in the builder
             quote_stack=quote_stack,  # P2-6: quote-split survives supervised restarts (rebuilt runtimes reuse it)
         )
 
@@ -3547,10 +3556,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "--enable-live-indicators", action="store_true",
+        "--no-live-indicators", action="store_true",
         help=(
-            "Inject the live KIS indicator feed (rvol/atr). WITHOUT this flag rvol/atr are 0 and "
-            "live entries are a structural 0 — this is the attended-shakeout opt-in (B-1-2)."
+            "SHADOW DEFAULT opt-OUT (tests/debug). By default a paper run builds the live KIS "
+            "indicator feed (rvol/atr) so activation fires and paper entries accrue forward data. "
+            "Pass this to force NullIndicatorFeed (rvol/atr 0 -> live entries a structural 0)."
         ),
     )
     return parser.parse_args(argv)
@@ -3637,19 +3647,19 @@ def main(argv: list[str] | None = None) -> None:
                 f"Fix the state dir and re-arm."
             )
 
-    # Live indicator feed is OPT-IN (attended shakeout): without --enable-live-indicators the
-    # default NullIndicatorFeed keeps live entries a structural 0. Lazy import keeps the live
-    # feed out of the default path; the factory binds the read-only client built per restart.
+    # SHADOW DEFAULT (2026-06-15): a paper run builds the live KIS indicator feed AUTOMATICALLY
+    # inside build_order_runtime (env==paper) — no flag — so rvol/atr are live, activation fires,
+    # and paper entries accrue forward data. `--no-live-indicators` is the opt-OUT (tests/debug):
+    # pass an explicit NullIndicatorFeed factory (wins over the paper default) so rvol/atr are 0 and
+    # live entries are a structural 0. Default (factory None) -> the builder's paper-default feed.
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None
-    if args.enable_live_indicators:
-        from v3_trader.execution.kis_indicator_feed import KisIndicatorFeed
-
+    if args.no_live_indicators:
         def indicators_factory(client: KisReadOnlyClient) -> IndicatorFeed:
-            return KisIndicatorFeed(client, alert=alert)
+            return NullIndicatorFeed()
 
         log.warning(
-            "live_indicators_enabled",
-            extra={"note": "rvol/atr now live — live entries are POSSIBLE (attended shakeout)"},
+            "live_indicators_disabled",
+            extra={"note": "--no-live-indicators: rvol/atr forced to 0 — live entries are a structural 0"},
         )
 
     # P3-1: RiskParams 전체를 env에서 로드(이전엔 max_positions/max_gross만=비대칭 갭). hard-block
@@ -3732,12 +3742,6 @@ def main(argv: list[str] | None = None) -> None:
     # from the cache across a restart — instead of trading the boot snapshot all session. The
     # reloader's first current() does the boot load, so no separate boot snapshot is needed.
     candidate_reloader = CandidateReloader(settings)
-    # Paper-only regime-soft: REGIME_SOFT_PAPER lets paper entries fire in down markets (kospi_trend_ok
-    # non-blocking) so trade data accrues across regimes. resolve_* returns empty unless env==paper,
-    # and build_observe_runtime re-asserts paper-only — a non-paper run can never soften the gate.
-    regime_soft = resolve_regime_soft_conditions(settings, env=runtime.config.env)
-    if regime_soft:
-        log.warning("regime_soft_active_order_path", extra={"conditions": sorted(regime_soft)})
     # P1-2: per-tick liveness heartbeat at <SHARED_STATE_DIR>/heartbeat_order.json (shared root, like
     # kill_switch.json — one external checker covers all loops). The external checker (launchd) alerts
     # if this stays "running" but goes stale = a hung/crashed loop that can't announce its own death.
@@ -3809,7 +3813,6 @@ def main(argv: list[str] | None = None) -> None:
         activation_params=activation_params,
         stale_protection=stale_protection,
         candidate_reloader=candidate_reloader.current,
-        regime_soft_conditions=regime_soft,
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
         notify_transition=_notify_transition,

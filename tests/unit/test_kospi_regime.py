@@ -2,15 +2,16 @@
 
 - parse_index_daily_bars: probe-confirmed fields, newest-first -> chronological, honest skip
 - compute_kospi_regime: V2-parity ma20/return_20d, honest-None on insufficient/non-finite
-- KospiTrendOk condition: PASS/FAIL/NA matrix
+
+NOTE(2026-06-15): the KospiTrendOk activation gate was permanently removed — regime is NOT a gate.
+compute_kospi_regime survives only to derive the KospiRegimeState cohort label (see
+test_kospi_regime_state.py).
 """
 from __future__ import annotations
 
 import pytest
 
-from v3_trader.activation.conditions import ActivationParams, KospiTrendOk
 from v3_trader.activation.kospi_regime import compute_kospi_regime
-from v3_trader.activation.models import ActivationContext
 from v3_trader.execution.kis_index_records import parse_index_daily_bars
 
 # --------------------------------------------------------------------------- #
@@ -115,58 +116,17 @@ def test_regime_small_window():
 
 
 def test_regime_return_rounded_v2_parity():
-    # V2 rounds index_20d to 2 decimals before `> 1`. raw 1.004% -> 1.00 -> NOT > 1 -> FAIL.
+    # V2 rounds index_20d to 2 decimals. raw 1.004% -> rounds to 1.0.
     # 21 closes: anchor=closes[-21]=100, latest=101.004 -> raw 1.004% -> rounds to 1.0.
     reg = compute_kospi_regime([100.0] * 20 + [101.004], window=20)
     assert reg is not None
     assert reg.return_20d_pct == 1.0  # rounded down from 1.004 (V2 parity)
-    # and the condition then FAILs the strict `> 1` (price>ma20 but return rounds to exactly 1.0)
-    out = KospiTrendOk(ActivationParams()).evaluate(
-        _ctx(kospi_price=reg.price, kospi_ma20=reg.ma20, kospi_return_20d_pct=reg.return_20d_pct)
-    )
-    assert out.value == "fail"
 
 
-# --------------------------------------------------------------------------- #
-# KospiTrendOk condition
-# --------------------------------------------------------------------------- #
-
-def _ctx(**signals) -> ActivationContext:
-    return ActivationContext(
-        symbol="X", candidate_type="EVENT_DRIVEN", tier="large",
-        raw_rvol=0.0, signals=dict(signals), activation_required=("kospi_trend_ok",),
-    )
-
-
-def _outcome(**signals):
-    return KospiTrendOk(ActivationParams()).evaluate(_ctx(**signals)).value
-
-
-def test_kospi_trend_pass():
-    # price>ma20 AND return>1
-    assert _outcome(kospi_price=110.0, kospi_ma20=100.0, kospi_return_20d_pct=2.0) == "pass"
-
-
-def test_kospi_trend_fail_below_ma():
-    assert _outcome(kospi_price=95.0, kospi_ma20=100.0, kospi_return_20d_pct=2.0) == "fail"
-
-
-def test_kospi_trend_fail_weak_return():
-    # above ma20 but return not > 1
-    assert _outcome(kospi_price=110.0, kospi_ma20=100.0, kospi_return_20d_pct=0.5) == "fail"
-
-
-def test_kospi_trend_fail_return_exactly_one():
-    # strict >: exactly 1.0 must FAIL (V2 `index_20d > 1`)
-    assert _outcome(kospi_price=110.0, kospi_ma20=100.0, kospi_return_20d_pct=1.0) == "fail"
-
-
-def test_kospi_trend_na_when_signal_absent():
-    assert _outcome(kospi_price=110.0, kospi_ma20=100.0) == "na"           # no return
-    assert _outcome(kospi_ma20=100.0, kospi_return_20d_pct=2.0) == "na"    # no price
-    assert _outcome() == "na"                                             # nothing
-
-
-def test_kospi_trend_registered_in_defaults():
+def test_kospi_trend_ok_gate_removed():
+    """The regime activation gate is permanently removed — no KospiTrendOk/market_regime_ok
+    condition is registered, so neither can re-gate an entry (2026-06-15 섀도우 기본거래 전환)."""
     from v3_trader.activation.conditions import build_default_conditions
-    assert "kospi_trend_ok" in build_default_conditions()
+    built = build_default_conditions()
+    assert "kospi_trend_ok" not in built
+    assert "market_regime_ok" not in built

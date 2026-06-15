@@ -203,9 +203,9 @@ class KospiRegimeFeed:
                 return stale
         # ⚠️ CALENDAR-DAY approximation fallback. The default (11) covers KR long-holiday
         # clusters (Chuseok/Seollal + adjacent weekend + temp holiday ran ~8-10 cal days in 2025)
-        # so the first session back isn't falsely starved of a regime. Beyond the window we
-        # still fail to None (stale -> kospi_trend_ok NA -> conservative no-entry), so a too-large
-        # window risks entering on a dead-feed stale regime — hence not set arbitrarily high.
+        # so the first session back isn't falsely starved of a regime LABEL. Beyond the window we
+        # still fail to None (stale -> no regime label this pass; the label is measure-first, NOT a
+        # gate, so a stale feed costs a cohort-stratification gap, never an entry block).
         try:
             last = datetime.strptime(last_completed_date, "%Y%m%d")
             ref = datetime.strptime(trading_date_yyyymmdd, "%Y%m%d")
@@ -222,7 +222,8 @@ class KospiRegimeFeed:
         self._fail_alerted.add(trading_date)
         msg = (
             f"KOSPI regime feed FAILING: {self._fail_count} consecutive failed fetches on "
-            f"{trading_date} — kospi_trend_ok stays NA (no new entries) until the feed recovers. "
+            f"{trading_date} — the BULL/SIDEWAYS/BEAR cohort LABEL is missing (measurement gap, NOT "
+            f"an entry block) until the feed recovers. "
             f"Retrying every {self._retry_cooldown_s:.0f}s; operator: check KIS connectivity."
         )
         logger.critical(msg)

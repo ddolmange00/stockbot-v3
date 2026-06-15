@@ -47,7 +47,7 @@ def _cand(
         engine_family_scores=EngineFamilyScores(),
         allowed_playbooks=("SWING_PULLBACK_BUY",),
         key_levels=KeyLevels(support=support),
-        activation_required=("kospi_trend_ok",),
+        activation_required=("level_respect",),
         risk_flags=(),
         engine_votes=votes,
     )

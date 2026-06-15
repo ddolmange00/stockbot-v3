@@ -42,7 +42,7 @@ def test_defaults_construct_unchanged():
     assert rp.daily_loss_limit_pct == 2.0
     assert rp.cumulative_drawdown_limit_pct == 8.0
     assert rp.penalty_risk_flag == 8.0
-    assert ActivationParams().kospi_trend_min_20d_return_pct == 1.0
+    assert ActivationParams().sector_pass_score == 7.0
     assert UniverseParams().min_market_cap == KR_MIN_MARKET_CAP_KRW
 
 
@@ -105,20 +105,19 @@ def test_risk_params_zero_buffer_and_penalty_allowed():
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"spread_reject_bps_fallback": 0.0}, {"regime_fear_panic": -1.0},
+    {"spread_reject_bps_fallback": 0.0}, {"vwap_overext_cap_pct_fallback": -1.0},
     {"catalyst_max_age_sec": math.nan}, {"sector_pass_score": -1.0},
-    {"pre_range_drift_cap_pct": 0.0}, {"kospi_trend_min_20d_return_pct": math.inf},
+    {"pre_range_drift_cap_pct": 0.0}, {"level_support_tol_pct": -0.1},
 ])
 def test_activation_params_rejects_invalid(kwargs):
     with pytest.raises(ValueError):
         ActivationParams(**kwargs)
 
 
-def test_activation_orb_tol_zero_and_negative_kospi_allowed():
-    # orb_tol_pct 기본 0.0(>=0) + kospi_trend_min 음수(하락장 진입 튜닝)는 유효.
-    p = ActivationParams(orb_tol_pct=0.0, kospi_trend_min_20d_return_pct=-3.0)
+def test_activation_orb_tol_zero_allowed():
+    # orb_tol_pct 기본 0.0(>=0 strict 허용)는 유효.
+    p = ActivationParams(orb_tol_pct=0.0)
     assert p.orb_tol_pct == 0.0
-    assert p.kospi_trend_min_20d_return_pct == -3.0
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -136,16 +135,14 @@ def test_universe_params_rejects_invalid(kwargs):
 # --------------------------------------------------------------------------- #
 def test_load_activation_params_roundtrip():
     s = Settings({
-        "ACTIVATION_KOSPI_TREND_MIN_20D_RETURN_PCT": "-2.5",  # 음수 허용
         "ACTIVATION_SECTOR_PASS_SCORE": "6.0",
         "ACTIVATION_CATALYST_MAX_AGE_SEC": "1800",
     }, "test")
     p = load_activation_params(s)
-    assert p.kospi_trend_min_20d_return_pct == -2.5
     assert p.sector_pass_score == 6.0
     assert p.catalyst_max_age_sec == 1800.0
     # 미설정 필드는 기본값 유지(동작 불변).
-    assert p.regime_fear_panic == ActivationParams().regime_fear_panic
+    assert p.level_support_tol_pct == ActivationParams().level_support_tol_pct
     # dict tier 테이블은 env 미노출 → 기본 유지.
     assert p.spread_reject_bps_by_tier == ActivationParams().spread_reject_bps_by_tier
 

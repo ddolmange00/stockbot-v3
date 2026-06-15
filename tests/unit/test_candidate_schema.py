@@ -825,3 +825,35 @@ class TestTradingLogicMeta:
     def test_thesis_text_must_be_string(self):
         with pytest.raises(CandidateSchemaError, match="thesis_text"):
             parse_candidate_file(self._with_meta(thesis_text=123))
+
+
+# ---------------------------------------------------------------------------
+# 2026-06-15 섀도우 기본거래 전환: 폐기된 regime 게이트 토큰 strip(legacy 후보 무파손)
+# ---------------------------------------------------------------------------
+
+class TestDeprecatedActivationStrip:
+    """kospi_trend_ok / market_regime_ok는 폐기된 regime 게이트 잔재. legacy/in-flight 후보파일이
+    아직 들고 있어도 reject(=스캔 PAUSE)하지 않고 조용히 strip한다(재-stamp돼도 무력 = 영구 제거)."""
+
+    def _with_act(self, conds: list[str]) -> dict:
+        raw = _sample()
+        raw["candidates"][0]["activation_required"] = conds
+        return raw
+
+    def test_deprecated_token_stripped_not_rejected(self):
+        cf = parse_candidate_file(self._with_act(["spread_ok", "kospi_trend_ok", "rvol_confirm"]))
+        ar = cf.candidates[0].activation_required
+        assert "kospi_trend_ok" not in ar          # 폐기 토큰 drop
+        assert ar == ("spread_ok", "rvol_confirm")  # 유효 토큰은 순서보존
+
+    def test_market_regime_ok_also_stripped(self):
+        cf = parse_candidate_file(self._with_act(["market_regime_ok", "spread_ok"]))
+        assert cf.candidates[0].activation_required == ("spread_ok",)
+
+    def test_only_deprecated_tokens_yields_empty(self):
+        cf = parse_candidate_file(self._with_act(["kospi_trend_ok", "market_regime_ok"]))
+        assert cf.candidates[0].activation_required == ()
+
+    def test_genuinely_unknown_token_still_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="unknown value"):
+            parse_candidate_file(self._with_act(["spread_ok", "not_a_real_condition"]))

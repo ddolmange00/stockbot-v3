@@ -169,8 +169,8 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     votes.extend(compute_quality_reversal_cohort(votes))
 
 
-    # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(universal spread_ok/
-    # kospi_trend_ok + candidate_type/playbook별). 패턴 미검출 candidate도 candidate_type에 맞는
+    # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(universal spread_ok +
+    # candidate_type/playbook별; 시장 regime은 게이트 아님 — activation_policy 참조). 패턴 미검출 candidate도 candidate_type에 맞는
     # 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장. mean-reversion은
     # rvol_confirm 미요구(activation_policy 참조). 책임경계 A: recall 무영향(트레이더 게이트).
     activation_conditions = merge_activation_conditions(

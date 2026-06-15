@@ -5,10 +5,10 @@ path: a would_trigger candidate runs activation -> watcher -> sizing -> risk -> 
 an ENTER verdict, submits ONE market BUY. The KIS fill lands LATER via reconcile and becomes a
 managed Position (deferred-fill).
 
-The defining property — structural 0 orders on live data — is preserved by the IndicatorFeed:
-the live feed is NullIndicatorFeed (rvol/atr -> 0 -> never activated / never sizable), so these
-tests INJECT a stub IndicatorFeed (rvol 2.0 >= the 1.5 cold-start CONFIRMED bar, atr 1000) to
-exercise the submission path that live data structurally never reaches.
+SHADOW DEFAULT (2026-06-15): paper TRADES BY DEFAULT — build_order_runtime auto-wires the live
+KisIndicatorFeed when env==paper, so the submission path is reachable on live data (no flag). These
+tests INJECT a stub IndicatorFeed (rvol 2.0 >= the 1.5 cold-start CONFIRMED bar, atr 1000) for
+determinism. A NullIndicatorFeed (rvol/atr -> 0) is the structural-0 opt-out (--no-live-indicators).
 """
 from __future__ import annotations
 
@@ -200,7 +200,7 @@ def test_null_indicator_feed_submits_no_order(tmp_path):
     assert TARGET not in report.submissions
 
 
-# --------------------------- kospi_trend_ok regime wiring (slice 3) ------------------------
+# --------------------- SHADOW DEFAULT: paper trades by default, regime is NOT a gate ----------
 
 
 class _StubRegimeFeed:
@@ -211,58 +211,59 @@ class _StubRegimeFeed:
         return self._r
 
 
-def _candidate_kospi(symbol: str = TARGET, *, orb_high: float = 72000.0) -> CandidateItem:
-    """Like _candidate but also requires kospi_trend_ok (rvol_confirm passes via _StubIndicators
-    rvol 2.0), so the kospi regime injection is what decides activation."""
-    return CandidateItem(
-        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("INTRADAY_ORB",),
-        key_levels=KeyLevels(orb_high=orb_high, support=70000.0, resistance=80000.0),
-        activation_required=("rvol_confirm", "kospi_trend_ok"), risk_flags=(), engine_votes=(),
-    )
+def test_paper_default_builds_live_indicator_feed(tmp_path):
+    """SHADOW DEFAULT (2026-06-15): a paper build with NO injected feed/factory auto-wires the LIVE
+    KisIndicatorFeed (rvol/atr live -> activation can fire -> paper entries accrue data) AND the
+    paired KOSPI regime LABEL feed. This is the single load-bearing reversal: paper trades by
+    default, with no flag — the prior structural-0 NullIndicatorFeed default is gone for paper."""
+    from v3_trader.execution.kis_indicator_feed import KisIndicatorFeed
+    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    rt = build_order_runtime(runtime)  # no indicators, no factory -> paper default
+    assert isinstance(rt.indicators, KisIndicatorFeed)
+    assert rt.kospi_regime_feed is not None  # regime LABEL feed paired with the live indicators
+
+
+def test_no_live_indicators_forces_null_feed(tmp_path):
+    """opt-OUT: an explicit NullIndicatorFeed factory (what --no-live-indicators passes) wins over
+    the paper default, restoring a structural-0 entry path for tests/debug."""
+    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    rt = build_order_runtime(runtime, indicators_factory=lambda c: NullIndicatorFeed())
+    assert isinstance(rt.indicators, NullIndicatorFeed)
 
 
 def test_build_order_runtime_pairs_regime_with_indicators_factory(tmp_path):
-    """Live indicators (factory) auto-creates the paired KOSPI regime feed."""
+    """An explicit live-indicators factory still auto-creates the paired KOSPI regime LABEL feed."""
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(runtime, indicators_factory=lambda c: _StubIndicators())
     assert rt.kospi_regime_feed is not None
 
 
-def test_no_indicators_factory_leaves_regime_none(tmp_path):
-    """NullIndicatorFeed mode (no factory) -> regime None -> kospi_trend_ok NA: structural-0."""
-    _runtime, rt, _ = _rt(tmp_path)  # indicators injected directly, no factory
+def test_injected_indicators_leave_regime_none(tmp_path):
+    """An explicitly INJECTED indicator instance (tests) is not a freshly-built live feed, so no
+    regime LABEL feed is auto-created — no surprise KIS index calls in a stub test."""
+    _runtime, rt, _ = _rt(tmp_path)  # indicators injected directly
     assert rt.kospi_regime_feed is None
 
 
-def test_injected_bullish_regime_unblocks_kospi_trend_ok(tmp_path):
-    """A bullish injected regime (price>ma20, return>1) makes kospi_trend_ok PASS end-to-end."""
+def test_entry_fires_in_bear_regime(tmp_path):
+    """Regime is NOT a gate (2026-06-15 섀도우 기본거래 전환): a valid candidate activates AND
+    would_trigger even in a BEAR market — the down-market regime is recorded as a cohort label,
+    never blocks the entry. This is the behaviour the user demanded: 하락장이라고 안 막는다."""
     from v3_trader.activation.kospi_regime import KospiRegime
-    regime = KospiRegime(price=8800.0, ma20=8000.0, return_20d_pct=10.0)
+    bear = KospiRegime(price=7000.0, ma20=8000.0, return_20d_pct=-12.0)  # below MA, negative return
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(
-        runtime, indicators=_StubIndicators(), kospi_regime_feed=_StubRegimeFeed(regime)
+        runtime, indicators=_StubIndicators(), kospi_regime_feed=_StubRegimeFeed(bear)
     )
     report = order_tick(
-        runtime, rt, {}, candidates=[_candidate_kospi()], account_equity=_EQUITY, now=_FRI_MIDDAY
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
     )
-    assert "kospi_trend_ok" not in report.entry_evals[TARGET].unmet
-    assert report.entry_evals[TARGET].activated is True
-
-
-def test_no_regime_leaves_kospi_trend_ok_na_blocking(tmp_path):
-    """No regime feed -> kospi_* omitted -> kospi_trend_ok NA -> activation blocked (no entry)."""
-    runtime, rt, _ = _rt(tmp_path)  # kospi_regime_feed is None
-    report = order_tick(
-        runtime, rt, {}, candidates=[_candidate_kospi()], account_equity=_EQUITY, now=_FRI_MIDDAY
-    )
-    assert "kospi_trend_ok" in report.entry_evals[TARGET].unmet
-    assert report.entry_evals[TARGET].activated is False
-    assert report.orders_submitted == 0
+    assert report.entry_evals[TARGET].activated is True       # regime did not block activation
+    assert report.entry_evals[TARGET].would_trigger is True   # entry fires in a down market
 
 
 # --------------------------- entry submission (stub indicators) ---------------------------

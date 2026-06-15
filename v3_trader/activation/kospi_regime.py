@@ -1,4 +1,9 @@
-"""KOSPI market-regime computation (pure) — feeds the kospi_trend_ok activation gate.
+"""KOSPI market-regime computation (pure) — derives the BULL/SIDEWAYS/BEAR cohort LABEL.
+
+2026-06-15 섀도우 기본거래 전환: market regime is NOT a gate. The kospi_trend_ok / market_regime_ok
+activation conditions were permanently removed; this module survives only to derive the
+KospiRegimeState cohort label (measure-first axis, RG-M3) for regime-stratified forward-edge
+measurement. Nothing here blocks an entry.
 
 V2 parity (engine/market_regime.py:417,419,426,428, line-confirmed 2026-06-03):
 
@@ -8,14 +13,12 @@ V2 parity (engine/market_regime.py:417,419,426,428, line-confirmed 2026-06-03):
     index_20d  = (price_now / p20 - 1) * 100      # 20-day index return, %
     above_ma20 = price_now > ma20
 
-``kospi_trend_ok`` (the V2 "bull" trend half, fear/VKOSPI split into a later slice) is
-``above_ma20 AND index_20d > min_return_pct``. This module only DERIVES the three numbers;
-the threshold comparison lives in the activation condition (KospiTrendOk) so the gate's
-magic number stays in ActivationParams, not here (§6.7 no-magic-number).
+``classify_kospi_state`` maps these to BULL (above_ma20 AND index_20d > bull threshold) /
+BEAR (symmetric opposite) / SIDEWAYS (between). The thresholds live in KospiRegimeStateParams.
 
 Honest-None: too-few bars (< window+1), or a non-finite / non-positive close anywhere in
-the window, yields None — the regime is "couldn't compute", never a fabricated neutral.
-The feed then leaves kospi_* signals absent so KospiTrendOk reports NA (no silent pass).
+the window, yields None — the regime is "couldn't compute", never a fabricated neutral. A None
+regime simply leaves the label unstamped this pass (a measurement gap, never an entry block).
 
 Inputs are plain closes (Sequence[float], chronological oldest-first) so this stays free of
 any KIS/index-bar import — the feed extracts ``[b.close for b in bars]`` before calling.
@@ -35,12 +38,11 @@ _DEFAULT_WINDOW = 20
 
 class KospiRegimeState(StrEnum):
     """3-state market regime LABEL (P5-1 / RG-M3). measure-first(원칙 G): a cohort axis for
-    measuring forward edge by market state — NOT a gate. The binary ``kospi_trend_ok`` gate is
-    UNCHANGED; behaviour change (state-specific gating / exposure) is RG-G, gated on measurement.
+    measuring forward edge by market state — NOT a gate (the regime activation gate was removed
+    2026-06-15). Any state-specific behaviour change (exposure/sizing) is RG-G, gated on measurement.
 
-    BULL ≡ the existing kospi_trend_ok PASS basis (price>ma20 ∧ 20d return > bull threshold), so the
-    label refines current behaviour rather than contradicting it. BEAR is the symmetric opposite;
-    SIDEWAYS is the dead-zone between (mixed: above MA but weak return, or below MA but mild drop).
+    BULL = price>ma20 ∧ 20d return > bull threshold; BEAR is the symmetric opposite; SIDEWAYS is the
+    dead-zone between (mixed: above MA but weak return, or below MA but mild drop).
     """
 
     BULL = "bull"

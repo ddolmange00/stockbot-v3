@@ -1,9 +1,10 @@
 """TradingArm — an EXPIRING per-session confirmation that gates NEW entries (B-1-4).
 
-The order loop's launchd job auto-starts every weekday and (with ENABLE_TRADING +
---enable-live-indicators) is order-capable. The ONLY thing keeping it from trading UNATTENDED is
-the operator remembering to roll ENABLE_TRADING back — a missed roll-back means unattended BUYs
-with nobody watching the kill switch. The trading arm is the structural defense: when
+The order loop's launchd job auto-starts every weekday and (with ENABLE_TRADING, plus the
+SHADOW DEFAULT live indicators that a paper run wires automatically) is order-capable. The ONLY
+thing keeping it from trading UNATTENDED is the operator remembering to roll ENABLE_TRADING back —
+a missed roll-back means unattended BUYs with nobody watching the kill switch. The trading arm is
+the structural defense: when
 ``REQUIRE_TRADING_ARM`` is on, NEW entries require a FRESH arm (``armed_until_utc`` in the future).
 The operator arms one attended session (``--arm-minutes N``); the arm EXPIRES, so the next day's
 unattended run finds it stale and places no BUYs — even if ENABLE_TRADING was left on. Exits, the

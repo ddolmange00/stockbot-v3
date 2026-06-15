@@ -42,23 +42,22 @@ class ActivationEngine:
         rvol_classifier: RvolBandClassifier,
         conditions: Mapping[str, ActivationCondition],
         corroboration_map: Mapping[str, str],
-        soft_conditions: frozenset[str] = frozenset(),
     ) -> None:
         """
         Args:
             rvol_classifier: drives the rvol_confirm tri-band.
             conditions: name -> ActivationCondition for the 8 non-RVOL conditions.
             corroboration_map: candidate_type -> condition name used to confirm a SOFT_ZONE RVOL.
-            soft_conditions: condition names treated as NON-BLOCKING — a FAIL/NA on one of these
-                does NOT keep the candidate PENDING; it is recorded in ``soft_unmet`` instead. Used
-                for paper-only regime data-gathering (e.g. {"kospi_trend_ok"} → enter in down markets
-                so forward edge accrues across regimes). Default frozenset() = current strict gating
-                (every required condition hard-blocks), so existing callers are unchanged.
+
+        Every condition in ``activation_required`` HARD-blocks: any FAIL/NA keeps the candidate
+        PENDING (strict gating). The old paper-only ``soft_conditions`` mechanism existed solely to
+        soften the regime gate; that gate was removed (2026-06-15 섀도우 기본거래 전환), so there is
+        nothing left to soften. ``ActivationResult.soft_unmet`` is retained as always-() for
+        serialization back-compat.
         """
         self._rvol = rvol_classifier
         self._conditions = dict(conditions)
         self._corroboration = dict(corroboration_map)
-        self._soft_conditions = frozenset(soft_conditions)
 
     def evaluate(self, ctx: ActivationContext) -> ActivationResult:
         outcomes: dict[str, ConditionOutcome] = {}
@@ -71,15 +70,11 @@ class ActivationEngine:
             else:
                 outcomes[name] = self._eval_plain(name, ctx)
 
-        not_passing = tuple(
+        # Every required condition hard-blocks: any non-PASS keeps the candidate PENDING.
+        unmet = tuple(
             name for name in ctx.activation_required
             if outcomes[name] is not ConditionOutcome.PASS
         )
-        # Split the failures: soft-gated conditions do NOT block activation (recorded for honesty);
-        # everything else hard-blocks. With no soft_conditions configured, soft_unmet is empty and
-        # ``unmet`` == every non-PASS condition (identical to the prior strict behaviour).
-        unmet = tuple(n for n in not_passing if n not in self._soft_conditions)
-        soft_unmet = tuple(n for n in not_passing if n in self._soft_conditions)
         state = (
             ActivationState.ACTIVATED if not unmet
             else ActivationState.ACTIVATION_PENDING
@@ -92,7 +87,6 @@ class ActivationEngine:
                 "candidate_type": ctx.candidate_type,
                 "state": state.value,
                 "unmet": list(unmet),
-                "soft_unmet": list(soft_unmet),
                 "rvol_band": rvol_band,
             },
         )
@@ -101,7 +95,6 @@ class ActivationEngine:
             outcomes=outcomes,
             unmet=unmet,
             rvol_band=rvol_band,
-            soft_unmet=soft_unmet,
         )
 
     # ------------------------------------------------------------------ #

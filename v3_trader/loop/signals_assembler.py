@@ -33,7 +33,6 @@ from __future__ import annotations
 import math
 
 from common.contracts.candidate_schema import CandidateItem
-from v3_trader.activation.kospi_regime import KospiRegime
 from v3_trader.feed.models import PriceSnapshot
 
 
@@ -85,22 +84,3 @@ def assemble_signals(candidate: CandidateItem, snapshot: PriceSnapshot) -> dict[
             signals[key] = lv
 
     return signals
-
-
-def kospi_regime_signals(regime: KospiRegime | None) -> dict[str, float]:
-    """Market-wide KOSPI regime -> the signal keys kospi_trend_ok reads. None -> {} (omit -> NA).
-
-    The KOSPI regime is identical for every candidate this tick, so the loop computes it ONCE per
-    tick (KospiRegimeFeed, cached per trading date) and merges this dict into each candidate's
-    per-candidate ``assemble_signals`` map. None (KIS error / too-short history / stale bar /
-    holiday-thin feed) omits all three keys, so kospi_trend_ok reports NA rather than a fabricated
-    pass. Kept separate from assemble_signals because assemble_signals is per-candidate and pure;
-    this is a market-wide overlay the loop applies on top.
-    """
-    if regime is None:
-        return {}
-    return {
-        "kospi_price": regime.price,
-        "kospi_ma20": regime.ma20,
-        "kospi_return_20d_pct": regime.return_20d_pct,
-    }

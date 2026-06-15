@@ -1,17 +1,16 @@
-"""KospiRegimeFeed (live KIS index regime) + kospi_regime_signals helper tests.
+"""KospiRegimeFeed (live KIS index regime) tests.
 
 Fake client (query injected) -> no network. Covers: regime compute, today-partial exclusion,
-per-date cache, short-history/KIS-error/stale -> None, and the signals overlay helper.
+per-date cache, short-history/KIS-error/stale -> None. The feed now produces the
+KospiRegimeState cohort LABEL only (2026-06-15: regime is NOT a gate).
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from v3_trader.activation.kospi_regime import KospiRegime
 from v3_trader.execution.kis_client import KisApiError
 from v3_trader.execution.kospi_regime_feed import KospiRegimeFeed
-from v3_trader.loop.signals_assembler import kospi_regime_signals
 
 UTC = timezone.utc  # noqa: UP017
 # 2026-06-03 05:00 UTC = 14:00 KST -> KR trading date 2026-06-03
@@ -125,22 +124,6 @@ def test_feed_empty_payload_none():
     assert feed.get_regime() is None
 
 
-# --------------------------------------------------------------------------- #
-# kospi_regime_signals helper
-# --------------------------------------------------------------------------- #
-
-def test_helper_maps_regime_to_signals():
-    reg = KospiRegime(price=8800.0, ma20=8000.0, return_20d_pct=10.0)
-    sig = kospi_regime_signals(reg)
-    assert sig == {
-        "kospi_price": 8800.0,
-        "kospi_ma20": 8000.0,
-        "kospi_return_20d_pct": 10.0,
-    }
-
-
-def test_helper_none_omits_all():
-    assert kospi_regime_signals(None) == {}
 
 
 # --------------------------------------------------------------------------- #
@@ -282,11 +265,11 @@ def test_feed_attaches_bull_state():
 
 def test_feed_short_warmup_state_none_numbers_present():
     # measurement-integrity (deep-review): a SHORT payload (25 bars < window+lookback 40)
-    # → honest-None state, but the regime NUMBERS (need only window+1) still come through so
-    # kospi_trend_ok keeps working. The label is absent, never seed-polluted.
+    # → honest-None state, but the regime NUMBERS (need only window+1) still come through.
+    # The label is absent, never seed-polluted.
     feed = KospiRegimeFeed(_FakeClient(_payload(_completed_25())), now_fn=_now)
     reg = feed.get_regime()
-    assert reg is not None       # numbers present (gate unaffected)
+    assert reg is not None       # numbers present
     assert reg.state is None     # label honest-None below the warmup floor
     assert reg.price == 124.0    # numbers intact
 

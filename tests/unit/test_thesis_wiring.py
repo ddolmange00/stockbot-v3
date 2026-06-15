@@ -196,7 +196,7 @@ def _make_candidate_file(path: Path, *, symbol: str, votes: list[str], trading_d
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=80.0, candidate_types=("SWING_PULLBACK",),
         engine_family_scores=EngineFamilyScores(), allowed_playbooks=("SWING_PULLBACK_BUY",),
-        key_levels=KeyLevels(support=70000.0), activation_required=("kospi_trend_ok",),
+        key_levels=KeyLevels(support=70000.0), activation_required=("level_respect",),
         risk_flags=(), engine_votes=tuple(votes),
     )
     cf = CandidateFile(

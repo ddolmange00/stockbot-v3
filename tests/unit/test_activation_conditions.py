@@ -18,7 +18,6 @@ from v3_trader.activation.conditions import (
     ActivationParams,
     CatalystConfirm,
     LevelRespect,
-    MarketRegimeOk,
     OrbHold,
     PreRangeHold,
     SectorAlignment,
@@ -118,26 +117,9 @@ class TestSectorAlignment:
         assert SectorAlignment(P).evaluate(_ctx({})) is NA
 
 
-# --------------------------------------------------------------------------- #
-# market_regime_ok (price>20MA AND fear<normal, panic hard-fails)
-# --------------------------------------------------------------------------- #
-
-class TestMarketRegimeOk:
-    def test_uptrend_calm_passes(self):
-        assert MarketRegimeOk(P).evaluate(_ctx({"price": 110.0, "ma20": 100.0, "fear_index": 20.0})) is PASS
-
-    def test_below_ma_fails(self):
-        assert MarketRegimeOk(P).evaluate(_ctx({"price": 95.0, "ma20": 100.0, "fear_index": 20.0})) is FAIL
-
-    def test_elevated_fear_fails(self):
-        assert MarketRegimeOk(P).evaluate(_ctx({"price": 110.0, "ma20": 100.0, "fear_index": 30.0})) is FAIL
-
-    def test_panic_fails_even_in_uptrend(self):
-        assert MarketRegimeOk(P).evaluate(_ctx({"price": 200.0, "ma20": 100.0, "fear_index": 40.0})) is FAIL
-
-    def test_missing_any_is_na(self):
-        assert MarketRegimeOk(P).evaluate(_ctx({"price": 110.0, "ma20": 100.0})) is NA
-        assert MarketRegimeOk(P).evaluate(_ctx({"price": 110.0, "fear_index": 20.0})) is NA
+# market_regime_ok / kospi_trend_ok were permanently removed (2026-06-15 섀도우 기본거래 전환):
+# market regime is NOT an entry gate. The drift guard below + test_shadow_default.py assert they
+# can never re-gate; KOSPI regime survives only as the KospiRegimeState cohort label.
 
 
 # --------------------------------------------------------------------------- #
@@ -310,10 +292,10 @@ def test_build_default_conditions_covers_non_rvol_conditions():
     from common.contracts.candidate_schema import ACTIVATION_CONDITIONS
     built = build_default_conditions()
     assert set(built) == set(ACTIVATION_CONDITIONS) - {"rvol_confirm"}
-    # 8 originals + kospi_trend_ok (market_regime_ok kept registered for back-compat).
-    assert len(built) == 9
-    assert "kospi_trend_ok" in built
-    assert "market_regime_ok" in built
+    assert len(built) == 7  # spread/vwap/sector/level/orb/pre_range/catalyst (rvol_confirm in the engine)
+    # The regime gates are permanently removed — never built, never registrable.
+    assert "kospi_trend_ok" not in built
+    assert "market_regime_ok" not in built
 
 
 def test_build_default_conditions_names_match_keys():

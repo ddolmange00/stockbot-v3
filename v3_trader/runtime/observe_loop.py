@@ -88,7 +88,7 @@ from v3_trader.interface.telegram.alerts import (
     TelegramNotifier,
     make_alert_sink,
 )
-from v3_trader.loop.signals_assembler import assemble_signals, kospi_regime_signals
+from v3_trader.loop.signals_assembler import assemble_signals
 from v3_trader.position.risk_sizer import classify_market_cap_tier
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import (
@@ -370,22 +370,6 @@ class _ShowAllCache:
         }
 
 
-# The single regime condition eligible for paper-only softening (down-market data gathering).
-REGIME_SOFT_CONDITION = "kospi_trend_ok"
-
-
-def resolve_regime_soft_conditions(settings: Settings, *, env: str) -> frozenset[str]:
-    """Paper-only regime-soft set from the ``REGIME_SOFT_PAPER`` flag.
-
-    Returns ``{"kospi_trend_ok"}`` ONLY when the flag is truthy AND ``env == "paper"``; otherwise
-    an empty set (strict gating). This is the caller-side gate; ``build_observe_runtime`` re-asserts
-    paper-only as the structural backstop, so a softened regime gate cannot reach a non-paper run.
-    """
-    if env == "paper" and settings.get_bool("REGIME_SOFT_PAPER", False):
-        return frozenset({REGIME_SOFT_CONDITION})
-    return frozenset()
-
-
 def load_activation_params(settings: Settings) -> ActivationParams:
     """env(``ACTIVATION_*``)에서 ActivationParams의 scalar 임계를 로드한다(P3-1/P3-2). dict(tier 테이블)·
     frozenset(breakout types)은 JSON 파싱이 필요해 env 미노출 = 기본 V2 값 유지. env 미설정 시 전부
@@ -400,13 +384,8 @@ def load_activation_params(settings: Settings) -> ActivationParams:
             "ACTIVATION_VWAP_OVEREXT_CAP_PCT_FALLBACK", d.vwap_overext_cap_pct_fallback
         ),
         sector_pass_score=settings.get_float("ACTIVATION_SECTOR_PASS_SCORE", d.sector_pass_score),
-        regime_fear_normal_max=settings.get_float(
-            "ACTIVATION_REGIME_FEAR_NORMAL_MAX", d.regime_fear_normal_max
-        ),
-        regime_fear_panic=settings.get_float("ACTIVATION_REGIME_FEAR_PANIC", d.regime_fear_panic),
-        kospi_trend_min_20d_return_pct=settings.get_float(
-            "ACTIVATION_KOSPI_TREND_MIN_20D_RETURN_PCT", d.kospi_trend_min_20d_return_pct
-        ),
+        # NOTE(2026-06-15): regime gate removed — ACTIVATION_REGIME_FEAR_* /
+        # ACTIVATION_KOSPI_TREND_MIN_20D_RETURN_PCT are no longer ActivationParams fields.
         level_support_tol_pct=settings.get_float(
             "ACTIVATION_LEVEL_SUPPORT_TOL_PCT", d.level_support_tol_pct
         ),
@@ -434,7 +413,6 @@ def build_observe_runtime(
     with_depth: bool = True,
     enable_kospi_regime: bool = False,
     activation_params: ActivationParams | None = None,
-    regime_soft_conditions: frozenset[str] = frozenset(),
     quote_stack: QuoteStack | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
@@ -450,18 +428,11 @@ def build_observe_runtime(
     account-less by construction, so this split can only move read-only traffic). None
     keeps today's single-key behaviour byte-identical.
 
-    ``regime_soft_conditions`` (default empty) makes the named activation conditions non-blocking
-    (e.g. {"kospi_trend_ok"} so paper data-gathering enters in down markets too). SAFETY: this is
-    paper-only — a non-empty set on a non-paper runtime is a fail-closed boot error, so the regime
-    gate can NEVER be silently softened on a prod/real-money process (defence-in-depth: the callers
-    also gate on KIS_ENV, and this assertion is the structural backstop).
+    Market regime is NOT a gate (2026-06-15 섀도우 기본거래 전환): the regime activation condition
+    and its paper-only softening mechanism were removed. ``enable_kospi_regime`` still wires the
+    KospiRegimeFeed, but only to surface the BULL/SIDEWAYS/BEAR cohort LABEL (measurement axis),
+    never to gate an entry.
     """
-    if regime_soft_conditions and runtime.config.env != "paper":
-        raise ValueError(
-            "regime_soft_conditions is paper-only; refusing to soften the activation "
-            f"regime gate on env={runtime.config.env!r} (would enable down-market entries "
-            "on a non-paper process)"
-        )
     client = KisReadOnlyClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
         rate_limiter=runtime.rate_limiter,  # P2-4: shared per-process KIS throttle/counter
@@ -484,14 +455,12 @@ def build_observe_runtime(
         RvolBandClassifier(runtime.partition.log_dir / _RVOL_BAND_LOG_NAME),
         build_default_conditions(activation_params),
         DEFAULT_CORROBORATION_MAP,
-        soft_conditions=regime_soft_conditions,
     )
     watcher = Watcher(_WATCHER_PARAMS)  # shared params: tier proximity can't diverge from the watcher
-    # KOSPI regime is read-only (index daily fetch) and order-free, so observe can evaluate
-    # kospi_trend_ok live for the dry-run. Opt-in: the loop's main() enables it; tests and the
-    # order-loop (which uses its own opt-in regime paired with live indicators) leave it off.
-    # KOSPI index daily fetch is a quote-type read -> quote client when split (1콜/거래일, tiny
-    # but keeps the main key purely account-path).
+    # KOSPI regime is read-only (index daily fetch) and order-free. Opt-in: the loop's main() enables
+    # it to surface the BULL/SIDEWAYS/BEAR cohort LABEL (measure-first axis, NOT a gate); tests and
+    # the order-loop wire their own. KOSPI index daily fetch is a quote-type read -> quote client when
+    # split (1콜/거래일, tiny but keeps the main key purely account-path).
     kospi_regime_feed = (
         KospiRegimeFeed(quote_client or client) if enable_kospi_regime else None
     )
@@ -641,16 +610,15 @@ def _dry_run_entry(
     next poll. Pure/read-only — proximity/tier set HOW OFTEN we snapshot, never IF/WHAT to trade.
     """
     primary_type = candidate.candidate_types[0] if candidate.candidate_types else ""
-    # Market-wide KOSPI regime (cached once per trading date). None -> kospi_* omitted ->
-    # kospi_trend_ok NA. With it enabled the dry-run shows the real kospi_trend_ok verdict.
-    regime = obs.kospi_regime_feed.get_regime() if obs.kospi_regime_feed is not None else None
+    # Market regime is NOT a gate (2026-06-15): no kospi_* signal is injected into activation —
+    # the KOSPI regime survives only as the cohort LABEL on the pass report (kospi_regime_state).
     activation = obs.activation.evaluate(
         ActivationContext(
             symbol=candidate.symbol,
             candidate_type=primary_type,
             activation_required=candidate.activation_required,
             raw_rvol=_DRY_RUN_RAW_RVOL,
-            signals={**assemble_signals(candidate, snapshot), **kospi_regime_signals(regime)},
+            signals=assemble_signals(candidate, snapshot),
             tier=classify_market_cap_tier(candidate.market_cap_krw),
         )
     )
@@ -851,13 +819,8 @@ def build_observe_dashboard_state(
                 # Engine-perspective lenses: which engine flagged this candidate + what to watch
                 # carefully, from the curated engine_votes map. Trade-inert (display/measurement
                 # only — never gates entry). Empty () when the candidate is absent or carries no
-                # actionable vote (all diagnostics) — an honest blank, never fabricated. A paper-only
-                # regime-soft entry (down-market) is prepended as a ⚠️ note so it is never hidden.
-                watch_lens=(
-                    ((f"⚠️ regime-soft 진입 → {','.join(ev.soft_unmet)} 미충족(하락장)",)
-                     if ev.soft_unmet else ())
-                    + (lens_labels(cand.engine_votes) if cand is not None else ())
-                ),
+                # actionable vote (all diagnostics) — an honest blank, never fabricated.
+                watch_lens=lens_labels(cand.engine_votes) if cand is not None else (),
             )
         )
     # Kill state is not stored on the report; derive it from the gate reasons (when the kill switch
@@ -1290,10 +1253,6 @@ def main(argv: list[str] | None = None) -> None:
         notify=notifier.send,
         logger=log,
     )
-    # Paper-only regime-soft (REGIME_SOFT_PAPER): in a down market the dry-run then shows candidates
-    # as READY/ACTIVATED with kospi_trend_ok recorded in soft_unmet instead of hard-blocking them,
-    # so the dashboard reflects what paper entry would do and observation accrues across regimes.
-    regime_soft = resolve_regime_soft_conditions(settings, env=runtime.config.env)
     # P2-6 quote-split (opt-in via KIS_QUOTE_* env): config errors fail-closed (operator just
     # edited env = the moment to fail loudly), but a TOTAL auth failure on the probe falls back
     # to single-key mode with a CRITICAL alert — a transient KIS outage must not kill the whole
@@ -1312,15 +1271,12 @@ def main(argv: list[str] | None = None) -> None:
     obs = build_observe_runtime(
         runtime,
         finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
-        enable_kospi_regime=True,  # observe is order-free -> safe to evaluate kospi_trend_ok live
+        enable_kospi_regime=True,  # surfaces the BULL/SIDEWAYS/BEAR cohort LABEL (measure-first, not a gate)
         with_depth=False,  # AC-4 FIX#1: 1 KIS call/snapshot so calls_per_tick == symbols/tick (depth
         # would double the poll budget). Spread is then an honest blank, not fabricated.
         activation_params=load_activation_params(settings),
-        regime_soft_conditions=regime_soft,
         quote_stack=quote_stack,
     )
-    if regime_soft:
-        log.info("regime_soft_active", extra={"conditions": sorted(regime_soft)})
 
     # AC-4 adaptive poll scheduler (held across passes). calls_per_tick = max CANDIDATE snapshots per
     # cycle (current holdings are ALWAYS polled on top, so total snapshots = budget + #holdings — in

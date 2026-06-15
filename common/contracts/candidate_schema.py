@@ -13,6 +13,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from common.utils.logging import get_logger
+
+log = get_logger(__name__)
+
 SCHEMA_VERSION = "candidate.v1"
 
 MARKETS = frozenset({"US", "KR", "CRYPTO"})
@@ -54,12 +58,20 @@ ACTIVATION_CONDITIONS = frozenset({
     "rvol_confirm",
     "vwap_control",
     "sector_alignment",
-    "market_regime_ok",  # deprecated: needs ma20+fear_index (no live VKOSPI) -> superseded by kospi_trend_ok
-    "kospi_trend_ok",
     "pre_range_hold",
     "orb_hold",
     "level_respect",
     "catalyst_confirm",
+})
+
+# 2026-06-15 섀도우 기본거래 전환: 시장 regime은 진입 GATE가 아니다. 이 두 토큰은 영구 폐기된 regime
+# 게이트의 잔재 — 신선 후보엔 더 이상 emit되지 않지만, in-flight/legacy 후보파일이 아직 들고 있을 수
+# 있다. 화이트리스트에서 하드 제거하면 그런 파일이 CandidateSchemaError -> 스캔 전체 reject -> 진입
+# PAUSE가 되어 "기본 거래" 지시와 충돌하므로, 파싱 시점에 **조용히 strip**(아래 count는 로그로 표면화)
+# 한다. strip이라 재-stamp돼도 자동 무력화 = "다시 박히면 안 됨"과 정합. 진짜 미등록 토큰은 fail-loud.
+DEPRECATED_ACTIVATION_CONDITIONS = frozenset({
+    "kospi_trend_ok",
+    "market_regime_ok",
 })
 
 RISK_FLAGS = frozenset({
@@ -545,12 +557,24 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     act_raw = raw.get("activation_required", [])
     if not isinstance(act_raw, list):
         raise CandidateSchemaError(f"candidates[{idx}].activation_required must be list")
+    kept: list[str] = []
+    stripped: list[str] = []
     for ac in act_raw:
+        if ac in DEPRECATED_ACTIVATION_CONDITIONS:
+            stripped.append(ac)  # 폐기된 regime 게이트 토큰 — 조용히 drop(재-stamp돼도 무력)
+            continue
         if ac not in ACTIVATION_CONDITIONS:
             raise CandidateSchemaError(
                 f"candidates[{idx}].activation_required unknown value {ac!r}"
             )
-    activation_required = tuple(act_raw)
+        kept.append(ac)
+    if stripped:
+        # 원칙 D: silent strip 금지 — 무엇을 몇 개 떨궜는지 표면화(legacy 파일이 흘러드는지 관찰).
+        log.info(
+            "activation_required_deprecated_stripped",
+            extra={"index": idx, "stripped": stripped, "count": len(stripped)},
+        )
+    activation_required = tuple(kept)
 
     rf_raw = raw.get("risk_flags", [])
     if not isinstance(rf_raw, list):

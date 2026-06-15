@@ -83,18 +83,10 @@ class ActivationParams:
     # (filter-junk-first; never inflate a borderline sector).
     sector_pass_score: float = 7.0
 
-    # market_regime_ok -- price above its 20-period MA and the fear index below the normal cap;
-    # a panic reading hard-fails regardless [V2검증 market_regime.py:428,34,60,47].
-    # Defaults are KR (VKOSPI 30/35); a US trader constructs with VIX 28/35.
-    regime_fear_normal_max: float = 30.0
-    regime_fear_panic: float = 35.0
-
-    # kospi_trend_ok -- the V2 "bull" TREND half: KOSPI index above its 20-day MA AND a
-    # positive 20-day index return [V2검증 market_regime.py:428,498] (`above_ma20 and
-    # index_20d > 1`). The fear/VKOSPI half is a later slice: as of 2026-06-03 no reliable
-    # live VKOSPI source exists (KRX direct 403, yfinance/FDR 404, pykrx has no vol index),
-    # so folding fear in here would force every candidate to NA. min return = V2's `> 1` (%).
-    kospi_trend_min_20d_return_pct: float = 1.0
+    # NOTE(2026-06-15 섀도우 기본거래 전환): 시장 regime은 진입 GATE가 아니다. KospiTrendOk·
+    # MarketRegimeOk 조건과 그 임계(kospi_trend_min_20d_return_pct·regime_fear_*)는 영구 제거됨 —
+    # KOSPI regime은 KospiRegimeState(BULL/SIDEWAYS/BEAR) 코호트 측정 라벨로만 보존(게이트 아님).
+    # 하락장이라고 좋은 가격에 도달한 좋은 종목을 막지 않는다([[feedback-soft-gate-philosophy]]).
 
     # level_respect [V2검증 trigger_engine.py:80,84]:
     #   support hold tolerance 1.0% (price may dip up to 1% below support and still "respect" it),
@@ -126,14 +118,12 @@ class ActivationParams:
 
     def __post_init__(self) -> None:
         # P3-1/P3-2: scalar 임계가 env-tunable이므로 boot에서 범위검증한다(기본값은 전부 통과).
-        # spread/vwap/fear/drift/catalyst는 >0(0이면 게이트가 무의미), sector/tol/buffer는 >=0
-        # (0=strict 허용, orb_tol 기본이 0.0), kospi 20d return은 음수 허용(하락장 진입 튜닝)이라
-        # finite만. dict tier 테이블·frozenset(breakout types)은 env 미노출이라 검증 제외.
+        # spread/vwap/drift/catalyst는 >0(0이면 게이트가 무의미), sector/tol/buffer는 >=0
+        # (0=strict 허용, orb_tol 기본이 0.0). dict tier 테이블·frozenset(breakout types)은 env
+        # 미노출이라 검증 제외.
         for _name, _val in (
             ("spread_reject_bps_fallback", self.spread_reject_bps_fallback),
             ("vwap_overext_cap_pct_fallback", self.vwap_overext_cap_pct_fallback),
-            ("regime_fear_normal_max", self.regime_fear_normal_max),
-            ("regime_fear_panic", self.regime_fear_panic),
             ("pre_range_drift_cap_pct", self.pre_range_drift_cap_pct),
             ("catalyst_max_age_sec", self.catalyst_max_age_sec),
         ):
@@ -148,11 +138,6 @@ class ActivationParams:
         ):
             if not (math.isfinite(_val) and _val >= 0):
                 raise ValueError(f"ActivationParams.{_name} must be a finite number >= 0, got {_val!r}")
-        if not math.isfinite(self.kospi_trend_min_20d_return_pct):
-            raise ValueError(
-                f"ActivationParams.kospi_trend_min_20d_return_pct must be finite, "
-                f"got {self.kospi_trend_min_20d_return_pct!r}"
-            )
 
 
 # --------------------------------------------------------------------------- #
@@ -208,59 +193,6 @@ class SectorAlignment:
         if score is None:
             return ConditionOutcome.NA
         return ConditionOutcome.PASS if score >= self._p.sector_pass_score else ConditionOutcome.FAIL
-
-
-class MarketRegimeOk:
-    """PASS when price is above its 20MA and the fear index is below the normal cap.
-
-    A panic-level fear reading hard-fails even if price is above its MA -- a market-wide panic
-    overrides a single name's trend.
-    """
-
-    name = "market_regime_ok"
-
-    def __init__(self, params: ActivationParams) -> None:
-        self._p = params
-
-    def evaluate(self, ctx: ActivationContext) -> ConditionOutcome:
-        price = _signal(ctx, "price")
-        ma20 = _signal(ctx, "ma20")
-        fear = _signal(ctx, "fear_index")
-        if price is None or ma20 is None or fear is None:
-            return ConditionOutcome.NA
-        if fear >= self._p.regime_fear_panic:
-            return ConditionOutcome.FAIL
-        if price <= ma20:
-            return ConditionOutcome.FAIL
-        return ConditionOutcome.PASS if fear < self._p.regime_fear_normal_max else ConditionOutcome.FAIL
-
-
-class KospiTrendOk:
-    """PASS when the KOSPI index is in an uptrend: index above its 20-day MA AND a positive
-    20-day index return above the min threshold.
-
-    This is the V2 "bull" TREND half (market_regime.py:498 `above_ma20 and index_20d > 1`),
-    with the fear/VKOSPI half deliberately split off (no live VKOSPI source as of 2026-06-03).
-    The three inputs are market-wide (identical for every candidate this tick) — the loop
-    computes one KospiRegime per tick and injects kospi_price / kospi_ma20 /
-    kospi_return_20d_pct into every candidate's signals. Any absent or non-finite input -> NA
-    (a regime we couldn't read is never a silent pass).
-    """
-
-    name = "kospi_trend_ok"
-
-    def __init__(self, params: ActivationParams) -> None:
-        self._p = params
-
-    def evaluate(self, ctx: ActivationContext) -> ConditionOutcome:
-        price = _signal(ctx, "kospi_price")
-        ma20 = _signal(ctx, "kospi_ma20")
-        ret = _signal(ctx, "kospi_return_20d_pct")
-        if price is None or ma20 is None or ret is None:
-            return ConditionOutcome.NA
-        if price > ma20 and ret > self._p.kospi_trend_min_20d_return_pct:
-            return ConditionOutcome.PASS
-        return ConditionOutcome.FAIL
 
 
 class LevelRespect:
@@ -387,15 +319,15 @@ def build_default_conditions(
 ) -> dict[str, ActivationCondition]:
     """The non-RVOL conditions keyed by name, ready to inject into ActivationEngine.
 
-    Both MarketRegimeOk and KospiTrendOk are registered: the scanner now emits
-    ``kospi_trend_ok`` (live KOSPI index trend, no VKOSPI dependency), but MarketRegimeOk is
-    kept so any older candidate still requiring ``market_regime_ok`` resolves to a real
-    condition (it returns NA without ma20/fear_index — the honest no-entry path) rather than
-    a missing-condition KeyError in the engine.
+    Market regime is NOT a gate (2026-06-15 섀도우 기본거래 전환): the KospiTrendOk and
+    MarketRegimeOk conditions were permanently removed. The candidate parser strips any
+    deprecated ``kospi_trend_ok`` / ``market_regime_ok`` token from a legacy candidate's
+    activation_required, so neither can re-gate; KOSPI regime survives only as the
+    KospiRegimeState cohort label (measurement axis, never a gate).
     """
     p = params or ActivationParams()
     built: list[ActivationCondition] = [
-        SpreadOk(p), VwapControl(p), SectorAlignment(p), MarketRegimeOk(p), KospiTrendOk(p),
+        SpreadOk(p), VwapControl(p), SectorAlignment(p),
         LevelRespect(p), OrbHold(p), PreRangeHold(p), CatalystConfirm(p),
     ]
     return {c.name: c for c in built}

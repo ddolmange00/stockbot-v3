@@ -192,11 +192,10 @@ def test_classify_non_finite_close_none():
     assert classify_kospi_state(closes, _BULL_DWELL2) is None
 
 
-def test_state_params_default_bull_aligns_with_kospi_trend_min():
-    # BULL threshold default == the ActivationParams kospi_trend_min default (1.0): the label's BULL
-    # is the same basis as kospi_trend_ok PASS, so the 3-state refines (not contradicts) the gate.
-    from v3_trader.activation.conditions import ActivationParams
-    assert KospiRegimeStateParams().bull_return_pct == ActivationParams().kospi_trend_min_20d_return_pct
+def test_state_params_default_bull_threshold():
+    # BULL threshold default = 1.0% 20-day index return (the V2 "bull" basis). The regime gate was
+    # removed (2026-06-15); this label threshold is now self-contained in KospiRegimeStateParams.
+    assert KospiRegimeStateParams().bull_return_pct == 1.0
 
 
 def test_classify_invalid_window_raises():
