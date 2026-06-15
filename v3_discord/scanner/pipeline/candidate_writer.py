@@ -185,6 +185,11 @@ def _to_candidate_item(
         resistance_zone_lo=ranked.key_levels.get("resistance_zone_lo"),
         resistance_zone_hi=ranked.key_levels.get("resistance_zone_hi"),
         resistance_zone_count=ranked.key_levels.get("resistance_zone_count"),
+        # 매물대(overhead_supply_engine stamp·daily VAP 천장, bar 백필 없음). 전파 누락 시 측정축이
+        # 파일에서 소실(A-2-6 resistance 실버그 재발 — 회귀 테스트로 고정, Codex MF-4).
+        supply_zone_lo=ranked.key_levels.get("supply_zone_lo"),
+        supply_zone_hi=ranked.key_levels.get("supply_zone_hi"),
+        supply_zone_strength=ranked.key_levels.get("supply_zone_strength"),
     )
 
     # Playbook-짝 레벨(M1): 엔진 thesis 그대로 — bar 백필 없음(백필은 flat 합성 필드의 편의일 뿐,

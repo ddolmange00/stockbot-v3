@@ -313,6 +313,8 @@ class TestConfluenceZonePropagation:
             "support": 74500.0,
             "support_zone_lo": 74000.0, "support_zone_hi": 74600.0, "support_zone_count": 2,
             "resistance_zone_lo": 76200.0, "resistance_zone_hi": 76900.0, "resistance_zone_count": 3,
+            # 매물대(overhead_supply_engine stamp) — 전파 누락 시 측정축 소실(Codex MF-4 회귀 핀)
+            "supply_zone_lo": 77000.0, "supply_zone_hi": 77800.0, "supply_zone_strength": 0.22,
         })
 
     def test_both_zones_survive_to_file(self, tmp_path):
@@ -322,6 +324,8 @@ class TestConfluenceZonePropagation:
         assert (kl.support_zone_lo, kl.support_zone_hi, kl.support_zone_count) == (74000.0, 74600.0, 2)
         assert (kl.resistance_zone_lo, kl.resistance_zone_hi, kl.resistance_zone_count) == (
             76200.0, 76900.0, 3)
+        # 매물대도 파일까지 살아남는다(전파 회귀 핀)
+        assert (kl.supply_zone_lo, kl.supply_zone_hi, kl.supply_zone_strength) == (77000.0, 77800.0, 0.22)
 
     def test_no_zone_keys_when_absent(self, tmp_path):
         # zone 미stamp 후보(기본 _make_ranked) → 파일 key_levels에 zone 키 미출현(byte-동일).
@@ -330,3 +334,4 @@ class TestConfluenceZonePropagation:
         kl = json.loads(path.read_text())["candidates"][0]["key_levels"]
         assert "support_zone_lo" not in kl
         assert "resistance_zone_lo" not in kl
+        assert "supply_zone_lo" not in kl

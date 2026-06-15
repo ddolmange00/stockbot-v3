@@ -37,6 +37,7 @@ from v3_discord.scanner.specialists.adapters.chart_patterns import (
     vcp_engine,
 )
 from v3_discord.scanner.specialists.adapters.cohort import (
+    overhead_supply_engine,
     reversal_confirmation_engine,
     trend_state_engine,
 )
@@ -68,6 +69,7 @@ __all__ = [
     "mtf_confluence_engine",
     "oversold_reversal_engine",
     "pocket_pivot_engine",
+    "overhead_supply_engine",
     "price_channel_engine",
     "pullback_52w_engine",
     "rectangle_breakout_engine",

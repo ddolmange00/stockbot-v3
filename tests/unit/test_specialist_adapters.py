@@ -612,3 +612,36 @@ def test_reversal_engine_no_reversal_with_capitulation():
     assert "NO_REVERSAL_CANDLE" in vote.votes
     assert "CAPITULATION_VOLUME" in vote.votes
     assert len(vote.votes) == 2  # binary x binary 쿼드런트 정확
+
+
+# --------------------------------------------------------------------------- #
+# overhead_supply_engine (매물대 VAP 천장 — CONTEXT 측정축, family={})
+# --------------------------------------------------------------------------- #
+
+def _overhead_supply_history() -> tuple[DailyBar, ...]:
+    # 현재가(마지막 종가 99.5) 바로 위 [101,103] 두꺼운 매물 + 아래 [98,100] 소량.
+    bars = [DailyBar(f"u{i}", 102.0, 103.0, 101.0, 102.0, 1000.0) for i in range(40)]
+    bars += [DailyBar(f"d{i}", 99.0, 100.0, 98.0, 99.5, 100.0) for i in range(25)]
+    return tuple(bars)
+
+
+def test_overhead_supply_engine_no_history():
+    vote = adapters.overhead_supply_engine(_classified(None))
+    assert vote.votes == ["OVERHEAD_SUPPLY_NOT_EVALUATED:NO_DAILY_HISTORY"]
+    assert vote.family_scores == {} and vote.key_levels == {}
+
+
+def test_overhead_supply_engine_short_history_not_evaluated():
+    vote = adapters.overhead_supply_engine(_classified(_short_history()))
+    assert vote.votes[0].startswith("OVERHEAD_SUPPLY_NOT_EVALUATED")
+
+
+def test_overhead_supply_engine_emits_zone_and_tag():
+    from v3_discord.scanner.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
+
+    vote = adapters.overhead_supply_engine(_classified(_overhead_supply_history()))
+    assert len(vote.votes) == 1 and vote.votes[0] in OVERHEAD_SUPPLY_TAGS
+    assert vote.family_scores == {}  # measure-first 무가중
+    if vote.votes[0] != "OVERHEAD_SUPPLY_CLEAR":  # 매물 존재면 key_levels 스탬프
+        assert "supply_zone_lo" in vote.key_levels
+        assert 0.0 < vote.key_levels["supply_zone_strength"] <= 1.0

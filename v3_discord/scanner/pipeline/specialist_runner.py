@@ -35,6 +35,7 @@ from v3_discord.scanner.specialists.adapters import (
     island_bottom_engine,
     momentum_breakout_engine,
     mtf_confluence_engine,
+    overhead_supply_engine,
     oversold_reversal_engine,
     pocket_pivot_engine,
     price_channel_engine,
@@ -172,6 +173,7 @@ _ENGINES: dict[str, EngineFunc] = {
     # Daily-structure archetype detectors (A-0) — family_scores 비움, vote/level/playbook만.
     "trend_state_engine": trend_state_engine,  # S1: per-stock 추세 cohort 분류축(always-tag)
     "reversal_confirmation_engine": reversal_confirmation_engine,  # S4: falling-knife cohort(always-tag)
+    "overhead_supply_engine": overhead_supply_engine,  # 매물대(VAP 천장) CONTEXT 측정축(always-tag)
     "vcp_engine": vcp_engine,
     "cup_handle_engine": cup_handle_engine,
     "rectangle_breakout_engine": rectangle_breakout_engine,

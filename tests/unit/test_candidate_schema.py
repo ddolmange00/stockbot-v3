@@ -211,6 +211,51 @@ class TestResistanceZone:
 
 
 # ---------------------------------------------------------------------------
+# 매물대 zone (supply_zone_lo/hi/strength) — strength는 float ∈(0,1] (count 아님, Codex MF-3)
+# ---------------------------------------------------------------------------
+
+class TestSupplyZone:
+    """매물대 구간: additive·byte-compat·strength(float) 별도 검증(_opt_zone count 재사용 금지)."""
+
+    def _with_szone(self, lo, hi, strength) -> dict:
+        raw = _sample()
+        kl = raw["candidates"][0]["key_levels"]
+        kl["supply_zone_lo"] = lo
+        kl["supply_zone_hi"] = hi
+        kl["supply_zone_strength"] = strength
+        return raw
+
+    def test_absent_is_none_and_byte_identical(self):
+        cf = parse_candidate_file(_sample())
+        kl = cf.candidates[0].key_levels
+        assert kl.supply_zone_lo is None and kl.supply_zone_strength is None
+        out = cf.to_dict()["candidates"][0]["key_levels"]
+        assert "supply_zone_lo" not in out and "supply_zone_strength" not in out
+
+    def test_roundtrip(self):
+        cf = parse_candidate_file(self._with_szone(118.0, 121.5, 0.25))
+        kl = cf.candidates[0].key_levels
+        assert (kl.supply_zone_lo, kl.supply_zone_hi, kl.supply_zone_strength) == (118.0, 121.5, 0.25)
+        kl2 = parse_candidate_file(cf.to_dict()).candidates[0].key_levels
+        assert (kl2.supply_zone_lo, kl2.supply_zone_hi, kl2.supply_zone_strength) == (118.0, 121.5, 0.25)
+
+    def test_partial_fields_rejected(self):
+        raw = _sample()
+        raw["candidates"][0]["key_levels"]["supply_zone_lo"] = 100.0  # hi/strength 누락
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(raw)
+
+    @pytest.mark.parametrize("bad", [0.0, -0.1, 1.5, "x", True])
+    def test_strength_out_of_range_rejected(self, bad):
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_szone(118.0, 121.5, bad))
+
+    def test_lo_gt_hi_rejected(self):
+        with pytest.raises(CandidateSchemaError):
+            parse_candidate_file(self._with_szone(122.0, 120.0, 0.3))
+
+
+# ---------------------------------------------------------------------------
 # Happy path
 # ---------------------------------------------------------------------------
 

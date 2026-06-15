@@ -16,7 +16,7 @@ def test_per_stock_tags_unique_nonempty_strings():
 
 _FAMILIES = {
     "momentum", "flow", "fundamental", "news", "intraday_micro",
-    "chart_pattern", "breakout_volume", "reversion",
+    "chart_pattern", "breakout_volume", "reversion", "overhead_supply",
 }
 
 
@@ -26,6 +26,7 @@ def test_family_groups_partition_per_stock_tags():
         reg.MOMENTUM_TAGS + reg.FLOW_TAGS + reg.FUNDAMENTAL_TAGS
         + reg.NEWS_TAGS + reg.INTRADAY_MICRO_TAGS
         + reg.CHART_PATTERN_TAGS + reg.BREAKOUT_VOLUME_TAGS + reg.REVERSION_TAGS
+        + reg.OVERHEAD_SUPPLY_TAGS
     )
     assert set(grouped) == set(reg.PER_STOCK_TAGS)
     assert len(grouped) == len(reg.PER_STOCK_TAGS)             # disjoint (no tag in two families)
@@ -70,7 +71,8 @@ def test_expected_family_counts():
     assert len(reg.CHART_PATTERN_TAGS) == 16          # the owner's "차트패턴 16종"
     assert len(reg.BREAKOUT_VOLUME_TAGS) == 10
     assert len(reg.REVERSION_TAGS) == 1
-    assert len(reg.PER_STOCK_TAGS) == 58
+    assert len(reg.OVERHEAD_SUPPLY_TAGS) == 3   # 매물대 HEAVY/LIGHT/CLEAR
+    assert len(reg.PER_STOCK_TAGS) == 61
 
 
 # ── drift guard for the detector tags (no adapter constant → verified against parsed source) ──────────

@@ -4,10 +4,12 @@ adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동�
 """
 from __future__ import annotations
 
+from common.indicators.daily_indicators import wilder_atr
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.adapters._helpers import (
     _not_evaluated,
 )
+from v3_discord.scanner.specialists.overhead_supply import compute_overhead_supply
 from v3_discord.scanner.specialists.reversal_confirmation import (
     TAG_CAPITULATION_VOLUME,
     TAG_NO_REVERSAL,
@@ -64,6 +66,42 @@ def reversal_confirmation_engine(classified: ClassifiedCandidate) -> SpecialistV
         family_scores={},
         votes=votes,
         key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def overhead_supply_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """매물대(현재가 위 거래량 천장) 태그 — Market Map/Projection 측정축(measure-first·CONTEXT role).
+
+    완료 일봉 VAP로 현재가(hist 마지막 완료봉 종가) 위 가까운 매물벽을 추정 → OVERHEAD_SUPPLY_
+    HEAVY/LIGHT/CLEAR 태그 + key_levels(supply_zone_lo/hi/strength) emit. 랭킹/activation/진입 무영향
+    (family={}·playbook 없음) — forward edge(매물 두꺼우면 상승 막히나·CLEAR면 더 오르나)를 측정하는
+    cohort 그룹핑용. price/atr 모두 완료 일봉(hist)에서만 도출 = look-ahead-safe. history 부재/불충분/
+    손상(bars_finite_valid 실패·atr None) → NOT_EVALUATED(honest, "매물 없음" 날조 아님).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("overhead_supply_engine", "OVERHEAD_SUPPLY", "NO_DAILY_HISTORY")
+    atr = wilder_atr(hist, 14)
+    if atr is None:
+        return _not_evaluated("overhead_supply_engine", "OVERHEAD_SUPPLY", "UNUSABLE_DAILY_HISTORY")
+    result = compute_overhead_supply(hist, price=hist[-1].close, atr=atr)
+    if result is None:
+        return _not_evaluated("overhead_supply_engine", "OVERHEAD_SUPPLY", "UNUSABLE_DAILY_HISTORY")
+    key_levels: dict[str, float] = {}
+    if result.zone_lo is not None and result.zone_hi is not None and result.zone_strength is not None:
+        key_levels = {
+            "supply_zone_lo": result.zone_lo,
+            "supply_zone_hi": result.zone_hi,
+            "supply_zone_strength": result.zone_strength,
+        }
+    return SpecialistVote(
+        engine_name="overhead_supply_engine",
+        family_scores={},
+        votes=[result.bucket],
+        key_levels=key_levels,
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],

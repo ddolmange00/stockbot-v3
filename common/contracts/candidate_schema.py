@@ -160,6 +160,15 @@ class KeyLevels:
     resistance_zone_lo: float | None = None
     resistance_zone_hi: float | None = None
     resistance_zone_count: int | None = None
+    # 매물대(overhead supply / daily-OHLCV imputed VAP, 2026-06-15): 현재가 위 거래량이 쌓인 매물
+    # 천장 [lo, hi] + strength(zone 거래량 / 윈도우 총거래량 ∈ (0,1]). resistance_zone(구조적 레벨
+    # confluence·volume 무관)과 **별개 측정축 = 거래량 질량**. additive-optional(셋 다 None = 부재,
+    # 구파일 byte-동일). count(int)가 아닌 **strength(float)** — 매물대 본질은 '겹친 레벨 수'가 아니라
+    # '거래량 두께'(원칙 A: 의미 차이를 타입으로 표면화). scanner-side·trade-inert(진입 소비는 측정
+    # 통과 후 별 슬라이스)·measure-first(원칙 G·family={}). overhead_supply.py 디텍터 산출.
+    supply_zone_lo: float | None = None
+    supply_zone_hi: float | None = None
+    supply_zone_strength: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -747,8 +756,52 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
             )
         return lo, hi, int(cnt_raw)
 
+    def _opt_supply_zone() -> tuple[float | None, float | None, float | None]:
+        """매물대 zone (lo, hi, strength) — all-or-nothing. _opt_zone과 달리 셋째가 count(int>=2)가
+        아니라 **strength(float ∈ (0,1])** — 매물대는 '겹친 레벨 수'가 아니라 '거래량 비중'이라 검증이
+        다르다(원칙 A: _opt_zone 재사용 금지, Codex MF-3). 규칙: ①셋 다 present/absent ②lo/hi finite>0
+        ③lo<=hi ④0<strength<=1(bool 거부)."""
+        lo_raw = raw.get("supply_zone_lo")
+        hi_raw = raw.get("supply_zone_hi")
+        st_raw = raw.get("supply_zone_strength")
+        present = [x is not None for x in (lo_raw, hi_raw, st_raw)]
+        if not any(present):
+            return None, None, None
+        if not all(present):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.supply_zone_* must be all present or all absent "
+                f"(lo={lo_raw}, hi={hi_raw}, strength={st_raw})"
+            )
+        for nm, v in (("supply_zone_lo", lo_raw), ("supply_zone_hi", hi_raw)):
+            if (
+                not isinstance(v, (int, float))
+                or isinstance(v, bool)
+                or not math.isfinite(v)
+                or v <= 0
+            ):
+                raise CandidateSchemaError(
+                    f"candidates[{idx}].key_levels.{nm} must be finite positive number"
+                )
+        lo, hi = float(lo_raw), float(hi_raw)
+        if lo > hi:
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.supply_zone_lo ({lo}) must be <= supply_zone_hi ({hi})"
+            )
+        if (
+            isinstance(st_raw, bool)
+            or not isinstance(st_raw, (int, float))
+            or not math.isfinite(st_raw)
+            or not (0.0 < float(st_raw) <= 1.0)
+        ):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.supply_zone_strength must be a float in (0, 1] "
+                f"(got {st_raw!r})"
+            )
+        return lo, hi, float(st_raw)
+
     zone_lo, zone_hi, zone_count = _opt_zone("support_zone")
     rzone_lo, rzone_hi, rzone_count = _opt_zone("resistance_zone")
+    szone_lo, szone_hi, szone_strength = _opt_supply_zone()
     return KeyLevels(
         prior_high=_opt_price("prior_high"),
         prior_low=_opt_price("prior_low"),
@@ -765,6 +818,9 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         resistance_zone_lo=rzone_lo,
         resistance_zone_hi=rzone_hi,
         resistance_zone_count=rzone_count,
+        supply_zone_lo=szone_lo,
+        supply_zone_hi=szone_hi,
+        supply_zone_strength=szone_strength,
     )
 
 
