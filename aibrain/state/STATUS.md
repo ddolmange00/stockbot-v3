@@ -17,21 +17,27 @@ do_not_chase_above·thesis_text/state/days_tracked, 어휘 화이트리스트·t
 (`52311b0`, candidate_types/playbooks/votes/levels→ThesisMeta 결정론 도출·랭킹 무영향·honest-None, writer 배선)
 ③1b-2 thesis 전달(`342aabf`, prior thesis_store state/days/text를 후보에 stamp; 기존 "thesis 후보계약 격리" 불변식→
 **"trade-inert 메타 전달" 재정의**[랭킹/engine_votes 무영향은 더 엄격]; fail-soft broad·Codex /codex-review 1-5 TRUE).
-**슬라이스 2(무효화) 설계+S2-a/b/c 완료(3974 passed·ruff clean·전부 커밋)**: 설계 Workflow 재가동(`wf_254bfdfd`, 5-관점
+**슬라이스 2(무효화) 설계+S2-a/b/c/d 완료(3976 passed·ruff clean·전부 커밋)**: 설계 Workflow 재가동(`wf_254bfdfd`, 5-관점
 퀀트/주식/아키텍처/안전/데이터 각자 Codex 교차)→합성→대표님 **4결정 확정**: ①평가위치=order_loop 틱 별도 순수함수
 (watcher stateful 아님·5/5 만장일치) ②regime_flip_bearish=**어휘 제외**(소프트게이트 b1bbb73 보존) ③*_break_close=종가
 부재→**장중 근사 _intraday**(semantics 정직표기) ④데이터 결손=**tri-state honest-skip**(SKIPPED 절대 발동 X) ⑤범위=**진입
-게이트만**(보유청산 무접촉·EXIT 불변 보존). 구현 3슬라이스: **S2-b(`3f2ecb2`)** 순수 평가기 `v3_trader/watch/invalidation.py`
+게이트만**(보유청산 무접촉·EXIT 불변 보존). 구현 4슬라이스(S2-d ↓ 별단락): **S2-b(`3f2ecb2`)** 순수 평가기 `v3_trader/watch/invalidation.py`
 (tri-state·footgun raw None→SKIP·Codex /codex-review 2R 5건 채택) · **S2-a(`7d8336c`)** 어휘 _intraday 정직화+regime 스탬프
 제거(classifier+frozenset·SSOT 가드 유지·하위호환) · **S2-c(`c1446ee`)** order_loop+observe **OBSERVE_ONLY 배선**(평가기 매 틱
 기록만·would_trigger/submit/EXIT 무변경·raw_rvol_opt F2 raw 캡처·fail-soft·shadow==live 단일소스 evaluate_candidate_invalidation
 ·**/codex-safety CRITICAL0** 6검증+OBSERVE_ONLY 드리프트 가드). **섀도우 측정 ON**(order_loop 틱·observe 매 패스 invalidated/
 fired/skipped 기록=launchd 일별 누적, env off 아님=섀도우-first 정합).
-**━━ 다음 세션 인수인계 ━━**: ①**S2-d(진입 veto)**=would_trigger에 `and not inval.invalidated` 배선 — **order-path 실behavior
-변경 → attended(대표님 입회)+Codex gold + 섀도우 데이터 며칠 누적 후 권장**(무효화가 sensible 발동하는지 EntryEvalRow 기록으로
-확인 후, OBSERVE_ONLY 드리프트 가드는 의도적 갱신하며). ②이후 Market Map 보강(매물대/상한가/VI/테마heat)·Zone Learning(진입
-타이밍별 R)·가중치(historical backtest prior로 켜서 섀도우). baseline **3974 passed**·git clean(of mine; ⚠️dashboard/index.html
-=동시세션이 `6f19109`로 직접 커밋, 내 무접촉·명시 pathspec 준수).
+**S2-d(`4923bac`) 무효화 진입 veto 섀도우 실작동(대표님 "코드만 짜놓기 금지·섀도우면 켜서 작동"·OBSERVE_ONLY 갈아엎기)**:
+제출게이트 분리 veto(would_trigger 순수 유지=counterfactual 측정 표본·`if inval.invalidated: return EntrySubmissionRow(no_submit,
+reason=invalidated_veto:<token>)`, sizing 前=entry-only)·observe INVALIDATED 라벨(vetoed vs watching)·fail-open 전건·1틱 즉시·
+세부수치 measure-first 보수 유지. **5 박사 토론(`wf_a47baf9e` 경제/주식/퀀트/안전/아키텍처)→Codex 3R 검수/아이디어/재구현
+루프→최고등급**(MAJOR-1 veto 분리·MAJOR-2 _close 유지[제거 시 파싱 reject·zone 무대응]·풀백 self-invalidation 실재無[진입존
+[support,×1.01] vs veto<×0.995 비중첩, Codex 입증]·behavioral sizer-미호출 증명). /codex-safety CRITICAL/MAJOR 0(veto entry-only·
+EXIT 무접촉·AST 가드 청산 4함수 inval 미참조). **무효화 레이어 섀도우 실작동 ON**(현 structural-0→양성경로[live indicator] 점화 시 실발동).
+**━━ 다음 인수인계 ━━**: ①**양성경로 점화**(live KisIndicatorFeed→would_trigger 가능→veto 실발동, 상승장+attended) end-to-end
+라이브 검증 ②**veto 효과 측정**(invalidation_verdict consumer·thesis_cohort 패턴·day-stratified·ENTRY_INVALIDATED 정책장부, 데이터
+누적 후) ③세부수치 튜닝(false-veto율→buffer/N틱, 원칙 G) ④Market Map(매물대/상한가/VI/테마heat)·Zone Learning·가중치(backtest
+prior). baseline **3976 passed**·git clean(of mine; ⚠️dashboard/index.html=동시세션 `6f19109` 커밋·내 무접촉·명시 pathspec).
 ─────────────────────────────────────────
 **[직전 완료 트랙: measure-first edge 측정 6슬라이스 — 상세 박제 ↓]** 원래 커서: **[2026-06-14 measure-first 트랙 착수 — 대표님 "Sector Strength가 돈 버는가 증명"]**
 대표님이 IN-0005 measure-first 정제(Conviction AUC 0.49 교훈="그럴듯한 점수≠돈 버는 점수", 구현순서
