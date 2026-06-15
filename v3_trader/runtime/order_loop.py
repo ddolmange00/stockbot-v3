@@ -2024,10 +2024,11 @@ def _evaluate_and_submit_entry(
         )
     triggering = trigger in (TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT)
     would_trigger = activation.activated and triggering and gate_open
-    # 슬라이스 2-c 무효화 (OBSERVE_ONLY): 후보 thesis가 깨졌는지 tri-state 평가해 **기록만** 한다.
-    # raw_rvol_opt(get_rvol RAW Optional, None=생산자 없음 — _finite_or_zero 거친 값 아님, footgun F2)
-    # 와 watcher가 해소한 trigger_ref를 넘긴다. fail-soft(예외→빈 report). ⚠️ would_trigger/진입 결정에
-    # 영향 없음 — 진입 veto는 S2-d(attended·/codex-safety). 섀도우 측정용 EntryEvalRow 기록.
+    # 슬라이스 2-d 무효화 veto (섀도우 실작동): 후보 thesis가 깨졌는지 tri-state 평가한다. would_trigger는
+    # 순수 진입조건 정렬로 유지(EntryEvalRow 기록·would_trigger ∧ invalidated = veto counterfactual 측정
+    # 표본). 진입 veto는 아래 제출 게이트에서 집행. raw_rvol_opt(get_rvol RAW Optional, None=생산자 없음 —
+    # _finite_or_zero 거친 값 아님, footgun F2)와 watcher trigger_ref를 넘긴다. fail-soft(예외→빈 report=
+    # invalidated False=진입 허용=fail-open).
     inval = evaluate_candidate_invalidation(
         candidate, snapshot, raw_rvol=raw_rvol_opt, trigger_ref=watch.trigger_ref,
     )
@@ -2049,6 +2050,18 @@ def _evaluate_and_submit_entry(
     # this symbol) -> evaluate, do not submit. No double-entry, no concurrent duplicate order.
     if not would_trigger or skip_submit:
         return eval_row, None
+
+    # 무효화 veto (S2-d): would_trigger ∧ ¬skip_submit 후보 중 thesis가 깨진 것은 진입만 차단한다. 이 게이트는
+    # sizing/risk/decide/submit(아래) 前이라 entry-only — EXIT/청산(섹션 F, 이미 위에서 실행)·합성스톱·naked
+    # 가드에 구조적으로 무접촉. 침묵 None 아닌 명시 row(reason=첫 fired 토큰)로 남겨 섀도우 측정이 'veto가 몇
+    # 번·어느 토큰으로 막았나'를 본다(원칙 D). fail-open: invalidated False(예외/SKIPPED/데이터부재)면 통과.
+    if inval.invalidated:
+        return eval_row, EntrySubmissionRow(
+            symbol=symbol,
+            submitted=False,
+            action="no_submit",
+            reason=f"invalidated_veto:{inval.fired[0]}" if inval.fired else "invalidated_veto",
+        )
 
     # Entry price for SIZING/RISK/DECIDE (CRITICAL-1): IMMEDIATE sizes on the live price; a resting
     # PULLBACK_LIMIT sizes on its LIMIT (the pullback target it would FILL at), NOT the live price —

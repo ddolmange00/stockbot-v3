@@ -242,19 +242,83 @@ def test_boot_redacted_is_secret_free(tmp_path):
     assert "s" * 180 not in blob and "k" * 36 not in blob  # no app secret/key
 
 
-def test_invalidation_is_observe_only_not_entry_gate():
-    """S2-c OBSERVE_ONLY 계약 드리프트 가드(Codex /codex-safety 권고): 무효화는 진입 결정에 영향 0
-    — would_trigger 식·제출 게이트가 inval을 참조하지 않고, inval은 EntryEvalRow 기록에만 쓰인다.
-    진입 veto는 S2-d(별도·attended)에서 의도적으로 이 가드를 갱신하며 붙인다."""
-    src = inspect.getsource(order_loop_mod._evaluate_and_submit_entry)
-    # would_trigger 식은 무효화를 참조하지 않는다(기존 식 그대로)
-    assert "would_trigger = activation.activated and triggering and gate_open" in src
-    # 제출 게이트는 would_trigger/skip_submit만 — inval/invalidated 미참조
-    assert "if not would_trigger or skip_submit:" in src
-    # 무효화 계산은 실제로 일어나되, ``inval.``는 EntryEvalRow 기록 3필드에만 등장한다
-    inval_attr_lines = [ln.strip() for ln in src.splitlines() if "inval." in ln]
-    assert inval_attr_lines  # 계산/기록이 실재(비공허)
-    assert all(
-        ln.startswith(("invalidated=inval", "invalidation_fired=inval", "invalidation_skipped=inval"))
-        for ln in inval_attr_lines
-    ), inval_attr_lines
+def test_invalidation_vetoes_entry_only_not_exit():
+    """S2-d 드리프트/안전 가드: 무효화는 **진입만** veto하고 EXIT/청산엔 구조적으로 무접촉.
+    (1) would_trigger는 순수 진입조건 정렬 유지(무효화 미참조 → counterfactual 측정 표본 보존)
+    (2) 무효화 veto는 would_trigger/skip_submit 게이트와 **별개의 진입-전용 게이트**로 집행(명시 row)
+    (3) inval(무효화 보고)은 청산/관리 함수(_manage_position·_submit_market_sell·_apply_exit_fills·
+        _stale_protection)에 절대 등장하지 않는다 = EXIT 무조건허용 불변식 보존."""
+    entry_src = inspect.getsource(order_loop_mod._evaluate_and_submit_entry)
+    # (1) would_trigger 순수 — 무효화 미참조(EntryEvalRow에 그대로 기록)
+    assert "would_trigger = activation.activated and triggering and gate_open" in entry_src
+    # (2) 무효화 veto = would_trigger/skip_submit 게이트와 분리된 진입-전용 게이트
+    assert "if not would_trigger or skip_submit:" in entry_src
+    assert "if inval.invalidated:" in entry_src
+    assert "invalidated_veto" in entry_src
+    # (3) 청산/관리 경로는 무효화 보고를 절대 소비하지 않는다(진입만 닿음 = EXIT 안전)
+    for fn_name in ("_manage_position", "_submit_market_sell", "_apply_exit_fills", "_stale_protection"):
+        src = inspect.getsource(getattr(order_loop_mod, fn_name))
+        assert "evaluate_candidate_invalidation" not in src, f"{fn_name} computes invalidation"
+        assert "inval.invalidated" not in src and "inval.fired" not in src, f"{fn_name} consumes inval"
+
+
+def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
+    """S2-d behavioral: would_trigger ∧ inval.invalidated이면 sizer/decider/submit이 호출되지 않고
+    EntrySubmissionRow(submitted=False, reason='invalidated_veto:<token>')만 반환 — veto가 진입을
+    실제로 막는다(sizer를 폭발 스텁으로 둬 '미호출'을 증명). would_trigger는 순수 유지(precursor 정렬)."""
+    import dataclasses
+
+    from common.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+    from v3_trader.activation.models import ActivationResult, ActivationState
+    from v3_trader.entry.entry_decider import TriggerIntent
+    from v3_trader.feed.models import PriceSnapshot
+    from v3_trader.runtime.order_loop import LoopLedger
+    from v3_trader.watch.models import WatchResult
+
+    class _StubActivation:
+        def evaluate(self, ctx):
+            return ActivationResult(
+                state=ActivationState.ACTIVATED, outcomes={}, unmet=(), rvol_band=None,
+            )
+
+    class _StubWatcher:
+        def evaluate(self, candidate, snapshot):
+            return WatchResult(
+                intent=TriggerIntent.IMMEDIATE, limit_price=None, archetype=None,
+                trigger_ref=100.0, ref_source="test",
+            )
+
+    class _ExplodingSizer:
+        def size_long(self, **kwargs):
+            raise AssertionError("sizer must NOT run when invalidation vetoes entry")
+
+    http = httpx.Client(transport=_transport())
+    live = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    rt = build_order_runtime(live)
+    rt = dataclasses.replace(
+        rt,
+        observe=dataclasses.replace(rt.observe, activation=_StubActivation(), watcher=_StubWatcher()),
+        sizer=_ExplodingSizer(),
+    )
+
+    candidate = CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_ORB",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0), allowed_playbooks=(),
+        key_levels=KeyLevels(support=100.0), activation_required=(), risk_flags=(),
+        engine_votes=(), invalidation=("support_break_intraday",),
+    )
+    # price 98 < support 100*(1-0.5%)=99.5 → support_break_intraday INVALIDATED → 진입 veto
+    snap = PriceSnapshot(symbol="005930", ts_iso=NOW, price=98.0, vwap=None)
+
+    eval_row, submission = order_loop_mod._evaluate_and_submit_entry(
+        live, rt, candidate, snap, True,
+        open_symbols=frozenset(), ledger=LoopLedger(), skip_submit=False,
+        account_equity=1e8, kill_switch_active=False, daily_pnl_pct=0.0,
+        data_quality_status="ok", trading_date="2026-06-15",
+    )
+    assert eval_row.would_trigger is True       # precursor 정렬은 순수 유지
+    assert eval_row.invalidated is True
+    assert submission is not None and submission.submitted is False
+    assert submission.action == "no_submit"
+    assert submission.reason == "invalidated_veto:support_break_intraday"

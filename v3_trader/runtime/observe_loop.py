@@ -656,9 +656,10 @@ def _dry_run_entry(
     )
     watch = obs.watcher.evaluate(candidate, snapshot)
     triggering = watch.intent in _TRIGGERING_INTENTS
-    # 슬라이스 2-c 무효화 (OBSERVE_ONLY, shadow): order_loop과 동일 코드(evaluate_candidate_invalidation)로
-    # 후보 thesis 무효 여부를 tri-state 기록만 한다. observe엔 라이브 rvol 생산자가 없으므로 raw_rvol=None
-    # (rvol_collapse honest-skip — _DRY_RUN_RAW_RVOL 0.0 sentinel을 넘기지 않음, footgun F2). 진입 결정 무관.
+    # 슬라이스 2-d 무효화 (shadow): order_loop과 동일 코드(evaluate_candidate_invalidation)로 후보 thesis
+    # 무효 여부를 tri-state 평가해 EntryEvalRow에 기록 + _observe_decision이 INVALIDATED 라벨로 표면화한다
+    # (observe는 0 orders라 집행은 없고 라벨/측정만 — would_trigger는 순수 정렬 유지). observe엔 라이브 rvol
+    # 생산자가 없으므로 raw_rvol=None(rvol_collapse honest-skip — _DRY_RUN_RAW_RVOL 0.0 sentinel 안 넘김, F2).
     inval = evaluate_candidate_invalidation(
         candidate, snapshot, raw_rvol=None, trigger_ref=watch.trigger_ref,
     )
@@ -734,13 +735,18 @@ def _observe_decision(ev: EntryEvalRow, gate_allowed: bool) -> str:
     """A human-readable judgment for one candidate this pass (read-only — NEVER an order).
 
     BLOCKED       — a hard gate (kill / blocked / external) refuses entry.
-    READY_ENTER   — every precursor aligned (activated ∧ fillable trigger ∧ gate open); the
-                    order loop WOULD submit here. Observe does not.
+    INVALIDATED   — precursors aligned (would_trigger) BUT the thesis is invalidated (지지/돌파/vwap
+                    이탈 등) → the order loop VETOES this entry (S2-d). Distinguishes vetoed from
+                    watching so the panel honestly shows '준비됐지만 thesis 깨져 안 삼'.
+    READY_ENTER   — every precursor aligned (activated ∧ fillable trigger ∧ gate open) AND not
+                    invalidated; the order loop WOULD submit here. Observe does not.
     WATCH:<intent>— activated and the watcher is tracking a trigger/pullback level (목표진입가 관찰).
     OBSERVING     — not yet activated (precursors unmet); pure observation.
     """
     if not gate_allowed:
         return "BLOCKED"
+    if ev.would_trigger and ev.invalidated:
+        return "INVALIDATED"
     if ev.would_trigger:
         return "READY_ENTER"
     if ev.activated:

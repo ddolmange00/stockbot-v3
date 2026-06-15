@@ -79,6 +79,29 @@ def test_entry_eval_row_invalidation_fields_default_and_to_dict():
     assert d2["invalidation_skipped"] == ["sector_rs_break"]
 
 
+def test_observe_decision_invalidated_label():
+    """S2-d: would_trigger ∧ invalidated → INVALIDATED 라벨(vetoed를 watching/ready와 구분 표면화)."""
+    from v3_trader.runtime.observe_loop import _observe_decision
+
+    # would_trigger=True, invalidated=False → READY_ENTER (기존 동작 무변경)
+    ready = _eval("A", would_trigger=True)
+    assert _observe_decision(ready, gate_allowed=True) == "READY_ENTER"
+    # would_trigger=True, invalidated=True → INVALIDATED (진입 veto 표면화)
+    vetoed = EntryEvalRow(
+        symbol="A", activation_state="activated", activated=True, unmet=(),
+        trigger_intent="immediate", limit_price=None, gate_allowed=True, would_trigger=True,
+        invalidated=True, invalidation_fired=("support_break_intraday",),
+    )
+    assert _observe_decision(vetoed, gate_allowed=True) == "INVALIDATED"
+    # invalidated이지만 would_trigger=False → 진입 결정점 아님 → INVALIDATED 아님(WATCH/OBSERVING)
+    not_ready = EntryEvalRow(
+        symbol="A", activation_state="activated", activated=True, unmet=(),
+        trigger_intent="watch", limit_price=None, gate_allowed=True, would_trigger=False,
+        invalidated=True,
+    )
+    assert _observe_decision(not_ready, gate_allowed=True) != "INVALIDATED"
+
+
 def _snap(symbol: str, *, price: float = 72600.0, bid: float | None = None,
           ask: float | None = None) -> PriceSnapshot:
     return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price, bid=bid, ask=ask)
