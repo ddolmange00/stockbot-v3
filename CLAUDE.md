@@ -50,7 +50,27 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-06-14 매매 논리 레이어 트랙 — 대표님 "후보를 매매 논리로" + 섀도우-측정-우선 정책 전환]**
+현재: **[2026-06-15 섀도우 기본거래 전환 — 대표님 "매매 0건, 데이터 언제 쌓냐" + kospi_trend_ok 게이트 영구 제거]**
+**대표님 격노 지적이 정곡**: 장중 2회 켰는데 매매 0건 → 측정-우선이 정작 측정할 매매를 구조적으로 막는 자기모순.
+진짜 원인=기본값이 전부 OFF로 박힘(NullIndicatorFeed 기본·--enable-live-indicators opt-in·REGIME_SOFT_PAPER off).
+**집행(`f986348`, 4033 passed·ruff clean)**: 갈아엎을 11파일 외부백업(`/Users/ljm/STOCKBOT_V3_backups/shadow-default-*`)
+후 ①**반전#1 라이브 지표 paper 기본 ON**(build_order_runtime이 indicators/factory 없고 runtime.config.env=="paper"면
+KisIndicatorFeed 기본생성 — MAIN config.env 기준=quote-split prod 누설 차단·Codex MINOR; NullIndicatorFeed는 이제
+`--no-live-indicators` opt-out). 0거래 진짜원인(rvol/atr=0→activation 미발화→would_trigger 영구False) 제거=섀도우가
+실매매로 forward 표본 생성. ②**반전#2 kospi_trend_ok/market_regime_ok 게이트 영구 제거**(KospiTrendOk/MarketRegimeOk
+조건·params·REGIME_SOFT_PAPER 토글·resolve_regime_soft_conditions·soft_conditions 머신·kospi_regime_signals 주입 전부
+삭제; candidate_schema는 legacy 토큰 reject→**strip**[count 로그]·진짜 미등록은 fail-loud; KospiRegime/Feed는 BULL/
+SIDEWAYS/BEAR 코호트 LABEL로 보존=measure-first 축, 게이트 아님). **불가침**=KisOrderClient(env!='paper'→OrderGateError)·
+config(prod→KisConfigError)·TraderEnvGuard 3중 무접촉·합성스톱/kill/reconcile/veto(S2-d)/naked/EXIT 라이브 유지(regime 미참조).
+**방법=대표님 SOP 풀루프**: 4박사 설계토론(`wf_37bc2c2c`)→합성→Codex /codex-safety xhigh(CRITICAL/MAJOR 0·방화벽 라인단위
+실증·apply-with-fixes)→MINOR 2+발전아이디어 반영(live_feed_built가 Null factory엔 regime feed 미생성·stale 주석 정정·
+드리프트 가드 소스전체). 신규 `test_shadow_default.py` 드리프트 가드("다시 박히면 안 됨" CI 강제: regime 조건 재등록 금지·
+REGIME_SOFT_PAPER/--enable-live-indicators 부활 금지·방화벽 핀). **━━ 다음 ━━**: ①**첫 attended paper 양성경로 점화**
+(env=paper+ENABLE_TRADING, 라이브 지표 기본 ON·소액·kill-switch·/codex-safety 입회 — would_trigger 첫 LIVE 전이) ②검증 후
+launchd 무인 일일 paper 스케줄(매 장중 자동→regime 전반 거래데이터 매일 축적=섀도우 데이터가 진짜로 쌓이기 시작)
+③누적 후 thesis/regime cohort forward edge 측정→가중(원칙 G). 라이브 자본은 섀도우 몇 달 후.
+─────────────────────────────────────────
+**[직전 트랙: 매매 논리 레이어 — Candidate→Thesis→Projection]**
 대표님 신규 지시: 후보를 Candidate→Thesis→Projection→Watch Zone→Trigger→Invalidation→Action **매매 논리**로 올려라.
 **정책 전환=섀도우-측정-우선**(빈 family={} 대신 사전 historical backtest 기반 초기 가중치 prior→섀도우 forward 보정;
 구현은 제대로·Codex 검수 슬라이스마다, **만든 건 켜서 섀도우 작동**[off/env-disable로 박아두기 금지], order-path 안전
