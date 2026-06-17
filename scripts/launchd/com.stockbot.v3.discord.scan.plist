@@ -5,7 +5,7 @@
   STOCKBOT_V3 v3_discord 장전 스캔 launchd 스케줄 (A-1-4).
 
   READ-ONLY: scan_runner는 라이브 KRX 일봉으로 candidate/reject 파일만 생산한다(주문 0,
-  KIS 계좌 없음 — DiscordEnvGuard가 KIS_ACCOUNT_NO/ENABLE_TRADING 차단). 따라서 무인 BUY
+  KIS 계좌 없음 — DiscordEnvGuard가 KIS_ACCOUNT_NO 차단). 따라서 무인 BUY
   리스크 없음(order_loop launchd와 다름). 스케줄 one-shot(KeepAlive 아님 — 매 실행 1회 종료).
 
   스케줄: 평일(월~금) 08:30 KST. 머신 TZ=Asia/Seoul 이므로 launchd 시각=KST.
@@ -27,6 +27,9 @@
 <dict>
   <key>Label</key>
   <string>com.stockbot.v3.discord.scan</string>
+
+  <key>Disabled</key>
+  <true/>
 
   <key>ProgramArguments</key>
   <array>

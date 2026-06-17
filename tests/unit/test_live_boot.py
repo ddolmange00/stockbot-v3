@@ -22,7 +22,6 @@ def _settings(tmp_path, **overrides):
         "KIS_APP_SECRET": "s" * 180,
         "KIS_ACCOUNT_NO": ACCT,
         "KIS_ACCOUNT_PD": "01",
-        "ENABLE_TRADING": "false",
         "SHARED_STATE_DIR": str(tmp_path / "state"),
         "SHARED_LOG_DIR": str(tmp_path / "logs"),
     }

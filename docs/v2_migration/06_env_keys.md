@@ -112,7 +112,7 @@ V2 channel IDs present (all real, len-19 snowflakes): `ANALYSIS_CHANNEL_ID`, `BR
 - **`env/trader.paper.env`**: `KIS_APP_KEY`/`SECRET`/`ACCOUNT_NO`/`ACCOUNT_PD` (all **paper/mock**), `KIS_ENV=paper`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, plus trader tuning (`MAX_POSITIONS`, `DAILY_LOSS_LIMIT_PCT`, sizing, paper-cost rates, `OLLAMA_*`).
 - **`env/naver.env`**: `NAVER_CLIENT_ID`, `NAVER_CLIENT_SECRET`.
 
-> Boot-guard compliance: discord.env holds **no** `KIS_ACCOUNT_NO` and **no** `ENABLE_TRADING=true` ✅.
+> Boot-guard compliance: discord.env holds **no** `KIS_ACCOUNT_NO` ✅.
 > trader.paper.env holds account no but `KIS_ENV=paper` ✅. Isolation intact.
 
 ---

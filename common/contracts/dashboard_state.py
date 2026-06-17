@@ -190,6 +190,10 @@ class WatchlistView:
     # setups first, ⚠️ risk cautions last). Trade-inert (display/measurement only, never gates entry).
     # Optional (default ()) so paper/uniform paths and older state files stay valid (honest blank).
     watch_lens: tuple[str, ...] = ()
+    # Trading-spine derived lifecycle state (INVALIDATED/BLOCKED/ENTRY_ELIGIBLE/ARMED/WATCHING).
+    # Optional and display/measurement-only. The legacy ``state`` field remains the raw activation
+    # state, so older consumers do not silently reinterpret activation as lifecycle.
+    candidate_state: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -211,6 +215,7 @@ class WatchlistView:
             "capture_volume": self.capture_volume,
             "tier": self.tier,
             "watch_lens": list(self.watch_lens),
+            "candidate_state": self.candidate_state,
         }
 
     @classmethod
@@ -234,6 +239,9 @@ class WatchlistView:
             capture_volume=_int_or_none(d.get("capture_volume")),
             tier=(str(d.get("tier")) if d.get("tier") is not None else None),
             watch_lens=_str_tuple(d.get("watch_lens")),
+            candidate_state=(
+                str(d.get("candidate_state")) if d.get("candidate_state") is not None else None
+            ),
         )
 
 

@@ -16,11 +16,10 @@ from v3_trader.execution.paper_broker import OrderType
 BASE = "https://openapivts.koreainvestment.com:29443"
 
 
-def _config(*, env="paper", enable_trading=True):
+def _config(*, env="paper"):
     return KisConfig(
         env=env, base_url=BASE, app_key="K", app_secret="S",
         account_no="12345678", account_pd="01", tr_ids=PAPER_TR_IDS,
-        enable_trading=enable_trading,
     )
 
 
@@ -47,7 +46,7 @@ def _client(transport, cfg=None):
     cfg = cfg or _config()
     http = httpx.Client(transport=transport)
     tokens = KisTokenManager(cfg, http)
-    return KisOrderClient(cfg, tokens, http, sleep_fn=lambda _s: None), http
+    return KisOrderClient(cfg, tokens, http, allow_orders=True, sleep_fn=lambda _s: None), http
 
 
 _ACK = {"rt_cd": "0", "msg_cd": "APBK", "output": {
@@ -56,23 +55,31 @@ _ACK = {"rt_cd": "0", "msg_cd": "APBK", "output": {
 
 # -- gating ------------------------------------------------------------------
 
-def test_gate_refuses_when_trading_disabled():
+def test_gate_refuses_without_execution_allow():
     transport, _ = _recorder(_ACK)
     http = httpx.Client(transport=transport)
-    cfg = _config(enable_trading=False)
+    cfg = _config()
     tokens = KisTokenManager(cfg, http)
     with pytest.raises(OrderGateError):
         KisOrderClient(cfg, tokens, http)
     http.close()
 
 
+def test_allow_orders_authorizes_paper_order_client():
+    transport, _ = _recorder(_ACK)
+    client, http = _client(transport, cfg=_config())
+    with http:
+        ack = client.submit_buy("005930", 1, order_type=OrderType.MARKET)
+    assert ack.order_id == "0000117057"
+
+
 def test_gate_refuses_non_paper_env():
     transport, _ = _recorder(_ACK)
     http = httpx.Client(transport=transport)
-    cfg = _config(env="prod", enable_trading=True)
+    cfg = _config(env="prod")
     tokens = KisTokenManager(cfg, http)
     with pytest.raises(OrderGateError):
-        KisOrderClient(cfg, tokens, http)
+        KisOrderClient(cfg, tokens, http, allow_orders=True)
     http.close()
 
 
@@ -277,7 +284,7 @@ def _client_with_limiter(transport, limiter, cfg=None):
     http = httpx.Client(transport=transport)
     tokens = KisTokenManager(cfg, http)
     client = KisOrderClient(
-        cfg, tokens, http, sleep_fn=lambda _s: None, rate_limiter=limiter
+        cfg, tokens, http, allow_orders=True, sleep_fn=lambda _s: None, rate_limiter=limiter
     )
     return client, http
 
@@ -561,7 +568,7 @@ def test_order_and_read_share_one_limiter_instance():
     http = httpx.Client(transport=transport)
     tokens = KisTokenManager(cfg, http)
     read = KisReadOnlyClient(cfg, tokens, http, rate_limiter=limiter)
-    order = KisOrderClient(cfg, tokens, http, rate_limiter=limiter)
+    order = KisOrderClient(cfg, tokens, http, allow_orders=True, rate_limiter=limiter)
     # both transports hold the identical limiter object (not a copy)
     assert read._transport._rate_limiter is order._transport._rate_limiter is limiter
     http.close()

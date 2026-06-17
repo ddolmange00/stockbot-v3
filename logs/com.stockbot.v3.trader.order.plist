@@ -2,28 +2,27 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
   "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  STOCKBOT_V3 v3_trader ORDER loop launchd (PAPER auto-trading, daily). STAGING copy — owner reviews
+  STOCKBOT_V3 v3_trader unified trading loop launchd (shadow_record daily). STAGING copy — owner reviews
   then installs (scripts/launchd is an approval-gated path; this logs/ copy is the staging seam).
 
-  This is the trading process: order_loop reuses the observe read-path AND places orders. KEEP the
+  This process reuses the observe read-path and evaluates the trading system. In the default
+  shadow_record mode it records would-orders and creates no KIS order client. KEEP the
   trader.observe job running ALONGSIDE this — order_loop does NOT write shared/state/dashboard.json
   (only observe's _write_dashboard sink does), so booting observe out would blank the live dashboard
-  watch panel. observe = read-only dashboard feed; this = trading. The discord scanner stays a
+  watch panel. observe = read-only dashboard feed; this = trading-system evaluation. The discord scanner stays a
   SEPARATE process (security firewall: no account creds).
 
-  GATING (paper-only, 2026-06-15 섀도우 기본거래 전환):
-    1. trader.paper.env must set KIS_ENV=paper, ENABLE_TRADING=true (the switch that opens orders).
-       SHADOW DEFAULT: a paper run wires the live indicator feed (rvol/atr) AUTOMATICALLY — there is
-       NO --enable-live-indicators flag any more. The real-capital firewall (env!='paper' ->
-       OrderGateError / KisConfigError) is untouched, so this can never trade a real account.
-    2. Market regime is NOT a gate: kospi_trend_ok / market_regime_ok and REGIME_SOFT_PAPER were
-       permanently removed. Entries fire across regimes (down markets included) by default — KOSPI
+  GATING (paper-only credentials, 2026-06-16 단일 system mode 전환):
+    1. trader.paper.env carries KIS credentials/account only; it is NOT the order-authority switch.
+       Default system-mode shadow_record wires live indicators but records would-orders only.
+       To submit KIS paper orders, run explicitly with system-mode paper_execution.
+    2. Market regime is NOT a gate. Entries fire across regimes (down markets included) by default — KOSPI
        regime survives only as the BULL/SIDEWAYS/BEAR cohort measurement label.
     3. max-runtime-sec 23400 = ~6.5h from a 09:00 start, so the job ends near the 15:20 KST close
        instead of running into the night. Weekdays only; holidays boot but find no fresh candidates.
 
   ProgramArguments run: order_loop with env-file trader.paper.env, interval 5,
-  max-runtime-sec 23400, log-json (live indicators are the paper default — no flag).
+  max-runtime-sec 23400, log-json, system-mode shadow_record.
 
   INSTALL (owner — loads secret KIS env, deliberate operations action):
     cp logs/com.stockbot.v3.trader.order.plist ~/Library/LaunchAgents/
@@ -37,6 +36,9 @@
   <key>Label</key>
   <string>com.stockbot.v3.trader.order</string>
 
+  <key>Disabled</key>
+  <true/>
+
   <key>ProgramArguments</key>
   <array>
     <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
@@ -47,8 +49,10 @@
     <string>--interval</string>
     <string>5</string>
     <string>--max-runtime-sec</string>
-    <string>23400</string>
-    <string>--log-json</string>
+	    <string>23400</string>
+	    <string>--system-mode</string>
+	    <string>shadow_record</string>
+	    <string>--log-json</string>
   </array>
 
   <key>StartCalendarInterval</key>

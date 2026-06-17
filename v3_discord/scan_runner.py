@@ -5,7 +5,7 @@ Usage:
 
 Boot:
     1. load_env(--env-file)
-    2. DiscordEnvGuard.check() — KIS 계좌/ENABLE_TRADING 차단(읽기전용 앱키만 허용)
+    2. DiscordEnvGuard.check() — KIS 계좌번호 차단(읽기전용 앱키만 허용)
     3. build_live_provider() — 라이브 KIS universe-bar provider
     4. run_scan_once() — 펀넬 1회 + candidate 파일 + reject jsonl 영속
 
@@ -646,16 +646,13 @@ def execute_live_scan(
         scan_mode = policy.legacy_scan_mode
         scan_profile = str(policy.profile)
         expires = policy.expires_hours_from_open
-    # 분봉 enrich(종목당 4-13콜 페이지네이션)를 후보 리스트(top_n)와 분리해 독립 상한으로 bound한다.
-    # 관찰 후보군을 넓혀도(top_n↑=scout-gate 통과 전부 등재) 분봉 fetch는 폭증하지 않게: 상위
-    # INTRADAY_FETCH_TOP_N(기본 20)만 ORB/VWAP 분봉 태그를 받고, rank가 그보다 깊은 후보는 scout_score+
-    # 일봉 레벨로 후보 등재(intraday 태그는 free engine_votes=후보 validity 무관, 관찰은 스냅샷으로).
+    # 비싼 per-symbol enrichment(분봉 4-13콜/종목, KIS 신용잔고 1콜/종목)를 후보 리스트(top_n)와
+    # 분리해 독립 상한으로 bound한다. 관찰 후보군을 넓혀도(top_n↑=scout-gate 통과 전부 등재)
+    # 상위 INTRADAY_FETCH_TOP_N(기본 20)만 soft 태그를 받고, rank가 그보다 깊은 후보는 scout_score+
+    # 일봉 레벨로 후보 등재한다(해당 태그는 free engine_votes=후보 validity 무관).
     # min(top_n+margin, cap): top_n이 작으면(<=cap-margin) 기존처럼 전 후보 enrich(하위호환), 넓히면 cap.
     intraday_fetch_cap = settings.get_int("INTRADAY_FETCH_TOP_N", 20)
-    intraday_top_n = (
-        min(top_n + _INTRADAY_FETCH_MARGIN, intraday_fetch_cap)
-        if intraday_provider is not None else None
-    )
+    intraday_top_n = min(top_n + _INTRADAY_FETCH_MARGIN, intraday_fetch_cap)
 
     news_provider = build_news_provider(settings)
     news_now = datetime.fromisoformat(now_iso) if news_provider is not None else None

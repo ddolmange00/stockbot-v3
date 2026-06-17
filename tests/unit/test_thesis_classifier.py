@@ -230,3 +230,15 @@ def test_scenario_target_picks_nearest_above_entry():
     kl = KeyLevels(vwap=50000.0, support=47000.0, resistance=55000.0, resistance_zone_lo=52000.0)
     _e, _s, t, _rr, _b = derive_scenario("INTRADAY_VWAP_RECLAIM", kl, None, daily_atr=1000.0)
     assert t == 52000.0   # 가까운 저항(55000 아님)
+
+
+def test_scenario_rr_omits_tiny_positive_value_after_rounding():
+    """writer 스키마는 scenario_rr를 optional-positive로 검증한다.
+    실제 RR이 양수여도 2자리 반올림 결과가 0.0이면 actionable RR이 아니므로 honest-None이어야 한다."""
+    kl = KeyLevels(resistance=100000.0, support=50000.0, prior_high=100100.0)
+    e, s, t, rr, b = derive_scenario("SWING_BREAKOUT", kl, None, daily_atr=100.0)
+    assert e == 100000.0
+    assert s == 49950.0
+    assert t == 100100.0
+    assert rr is None
+    assert b == "breakout_level"

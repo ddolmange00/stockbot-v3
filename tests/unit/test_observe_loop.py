@@ -81,7 +81,7 @@ def _settings(tmp_path, **overrides):
     base = {
         "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
         "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
-        "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01", "ENABLE_TRADING": "false",
+        "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
         "SHARED_STATE_DIR": str(tmp_path / "state"),
         "SHARED_LOG_DIR": str(tmp_path / "logs"),
     }

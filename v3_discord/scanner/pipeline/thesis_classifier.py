@@ -275,7 +275,8 @@ def derive_scenario(
 
     rr: float | None = None
     if stop is not None and target is not None and entry > stop and target > entry:
-        rr = round((target - entry) / (entry - stop), 2)
+        rounded_rr = round((target - entry) / (entry - stop), 2)
+        rr = rounded_rr if rounded_rr > 0 else None
 
     return entry, stop, target, rr, basis
 

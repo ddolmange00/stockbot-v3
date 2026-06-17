@@ -420,8 +420,7 @@ class VerdictParams:
 
     def _size_aware_pct(self, turnover_krw: float, spread_bps: float) -> float:
         # lazy import: models.py module-top을 stdlib-only로 유지(common.quant는 base 레이어, 순환 없음)
-        from common.quant.backtest import size_aware_round_trip_pct
-        from common.quant.cost_model import DEFAULT_KR_COST
+        from common.quant.cost_model import DEFAULT_KR_COST, size_aware_round_trip_pct
         return size_aware_round_trip_pct(
             DEFAULT_KR_COST,
             notional=self.assumed_notional_krw,

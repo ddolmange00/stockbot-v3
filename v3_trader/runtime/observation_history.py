@@ -19,6 +19,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from common.contracts.candidate_lifecycle import is_entry_eligible_state
 from common.contracts.dashboard_state import WatchlistView
 from common.utils.atomic_json import read_json_or_none, write_json
 
@@ -52,9 +53,12 @@ class ObservationRecord:
     last_seen_utc: str
     last_decision: str                # latest pass's decision (READY_ENTER / WATCH / OBSERVING / BLOCKED)
     ever_ready: bool                  # reached READY_ENTER at least once today
+    last_candidate_state: str | None  # latest derived lifecycle state (WATCHING/ARMED/ENTRY_ELIGIBLE/...)
+    ever_entry_eligible: bool         # reached ENTRY_ELIGIBLE at least once today
     last_unmet: tuple[str, ...]       # latest pass's unmet activation confirmations
     last_blocks: tuple[str, ...]      # latest pass's hard gate blocks
     reason_counts: dict[str, int]     # running count of every blocking reason (unmet + block) seen
+    state_counts: dict[str, int]      # running count of candidate_state observations
     last_price: float | None
     low_price: float | None           # min observed current price today
     high_price: float | None          # max observed current price today
@@ -68,9 +72,12 @@ class ObservationRecord:
             "last_seen_utc": self.last_seen_utc,
             "last_decision": self.last_decision,
             "ever_ready": self.ever_ready,
+            "last_candidate_state": self.last_candidate_state,
+            "ever_entry_eligible": self.ever_entry_eligible,
             "last_unmet": list(self.last_unmet),
             "last_blocks": list(self.last_blocks),
             "reason_counts": dict(self.reason_counts),
+            "state_counts": dict(self.state_counts),
             "last_price": self.last_price,
             "low_price": self.low_price,
             "high_price": self.high_price,
@@ -82,6 +89,10 @@ class ObservationRecord:
             raw_counts = d.get("reason_counts") or {}
             if not isinstance(raw_counts, Mapping):
                 raise ObservationHistoryError("reason_counts is not an object")
+            raw_state_counts = d.get("state_counts") or {}
+            if not isinstance(raw_state_counts, Mapping):
+                raise ObservationHistoryError("state_counts is not an object")
+            raw_candidate_state = d.get("last_candidate_state")
             return cls(
                 symbol=str(d["symbol"]),
                 trading_date=str(d["trading_date"]),
@@ -90,9 +101,16 @@ class ObservationRecord:
                 last_seen_utc=str(d["last_seen_utc"]),
                 last_decision=str(d.get("last_decision", "")),
                 ever_ready=bool(d.get("ever_ready", False)),
+                last_candidate_state=(
+                    str(raw_candidate_state) if raw_candidate_state is not None else None
+                ),
+                ever_entry_eligible=bool(d.get("ever_entry_eligible", False)),
                 last_unmet=tuple(str(x) for x in (d.get("last_unmet") or ())),
                 last_blocks=tuple(str(x) for x in (d.get("last_blocks") or ())),
                 reason_counts={str(k): int(v) for k, v in raw_counts.items()},  # type: ignore[arg-type]
+                state_counts={
+                    str(k): int(v) for k, v in raw_state_counts.items()  # type: ignore[arg-type]
+                },
                 last_price=_opt_float(d.get("last_price")),
                 low_price=_opt_float(d.get("low_price")),
                 high_price=_opt_float(d.get("high_price")),
@@ -121,30 +139,40 @@ def update_observation_day(
     out: dict[str, ObservationRecord] = dict(prior)
     for w in watchlist:
         ready = w.decision == READY_DECISION
+        entry_eligible = is_entry_eligible_state(w.candidate_state)
         reasons = tuple(w.missing_confirmations) + tuple(w.hard_blocks)
+        states = (w.candidate_state,) if w.candidate_state is not None else ()
         prev = out.get(w.symbol)
         if prev is None:
             out[w.symbol] = ObservationRecord(
                 symbol=w.symbol, trading_date=trading_date, passes=1,
                 first_seen_utc=now_utc, last_seen_utc=now_utc,
                 last_decision=w.decision, ever_ready=ready,
+                last_candidate_state=w.candidate_state, ever_entry_eligible=entry_eligible,
                 last_unmet=tuple(w.missing_confirmations), last_blocks=tuple(w.hard_blocks),
                 reason_counts=dict.fromkeys(reasons, 1),
+                state_counts=dict.fromkeys(states, 1),
                 last_price=w.current_price, low_price=w.current_price, high_price=w.current_price,
             )
         else:
             counts = dict(prev.reason_counts)
             for r in reasons:
                 counts[r] = counts.get(r, 0) + 1
+            state_counts = dict(prev.state_counts)
+            for state in states:
+                state_counts[state] = state_counts.get(state, 0) + 1
             out[w.symbol] = replace(
                 prev,
                 passes=prev.passes + 1,
                 last_seen_utc=now_utc,
                 last_decision=w.decision,
                 ever_ready=prev.ever_ready or ready,
+                last_candidate_state=w.candidate_state,
+                ever_entry_eligible=prev.ever_entry_eligible or entry_eligible,
                 last_unmet=tuple(w.missing_confirmations),
                 last_blocks=tuple(w.hard_blocks),
                 reason_counts=counts,
+                state_counts=state_counts,
                 last_price=w.current_price,
                 low_price=_min_opt(prev.low_price, w.current_price),
                 high_price=_max_opt(prev.high_price, w.current_price),

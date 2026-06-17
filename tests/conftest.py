@@ -134,7 +134,6 @@ def trader_paper_env_file(tmp_path: Path) -> Path:
         "KIS_APP_KEY=test-paper-key\n"
         "KIS_APP_SECRET=test-paper-secret\n"
         "KIS_ACCOUNT_NO=test-account\n"
-        "ENABLE_TRADING=false\n"
         "TELEGRAM_BOT_TOKEN=test-tg-token\n"
         "TELEGRAM_CHAT_ID=12345\n"
         "LOG_LEVEL=DEBUG\n"

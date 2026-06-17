@@ -1797,7 +1797,9 @@
       $("stWatchNote").innerHTML = (!watchlist || !watchlist.length) && wlNote
         ? `<div class="muted" style="padding:6px 0">ℹ️ ${esc(wlNote)}</div>` : "";
       $("stWatch").innerHTML = table(watchlist, [
-        { key:"symbol",label:"symbol" },{ key:"state",label:"state" },
+        { key:"symbol",label:"symbol" },
+        { key:"candidate_state",label:"후보상태",render:v=>v?esc(v):"—" },
+        { key:"state",label:"activation" },
         { key:"tier",label:"관찰",render:v=>stockTierBadge(v) },
         { key:"score",label:"score",num:true,render:v=>num(v,1) },{ key:"decision",label:"판단" },
         { key:"watch_lens",label:"관점(엔진→주시)",render:v=>(v&&v.length)?v.map(s=>{
@@ -1834,10 +1836,17 @@
         return;
       }
       const days = (obs.available_dates||[]).length;
-      $("obsMeta").textContent = `${obs.trading_date} · ${obs.count}종목 · 누적 ${days}일`;
+      const stateCounts = obs.state_counts || {};
+      const stateSummary = ["WATCHING","ARMED","ENTRY_ELIGIBLE","BLOCKED","INVALIDATED"]
+        .filter(k => stateCounts[k])
+        .map(k => `${k}:${stateCounts[k]}`)
+        .join(" · ");
+      $("obsMeta").textContent = `${obs.trading_date} · ${obs.count}종목 · 누적 ${days}일${stateSummary ? ` · ${stateSummary}` : ""}`;
       $("obsHistory").innerHTML = table(obs.rows, [
         { key:"symbol",label:"symbol" },
         { key:"ever_ready",label:"준비도달",render:v=>v?'<b class="ok">✓</b>':'<span class="muted">—</span>' },
+        { key:"ever_entry_eligible",label:"진입가능도달",render:v=>v?'<b class="ok">✓</b>':'<span class="muted">—</span>' },
+        { key:"last_candidate_state",label:"최근 후보상태",render:v=>v?esc(v):"—" },
         { key:"reason",label:"미진입 사유" },
         { key:"last_decision",label:"최근 판단" },
         { key:"passes",label:"관측",num:true },

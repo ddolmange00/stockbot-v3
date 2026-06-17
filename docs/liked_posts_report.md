@@ -23,7 +23,7 @@
 
 ### V3가 이미 보유한 기관 패턴
 - 적대적 검증 (Risk Reviewer 서브에이전트 + reconciler)
-- 휴먼 리뷰 게이트 (ENABLE_TRADING + CONFIRM_LIVE_TRADING 이중게이트, attended 셰이크아웃)
+- 휴먼 리뷰 게이트 (`TradingSystemMode`: 기본 `shadow_record`, 명시적 `paper_execution` + attended 셰이크아웃)
 - lookahead bias 제거 원칙 (signals_assembler 날조 금지)
 - "신호만 출력, 주문 직접 실행 안 함" 루프 (observe_loop = 주문 0건 구조적)
 - 구조화 JSON 신호 + 스키마 검증 (contract-first, Ollama illegal action 무시)
@@ -79,7 +79,7 @@
 | 기관 패턴 | V3 상태 | 판정 |
 |---|---|---|
 | Adversarial challenge agent | Risk Reviewer 서브에이전트 + reconciler 적대 검증 | ✅ 보유 |
-| Human review gate | ENABLE_TRADING + CONFIRM_LIVE_TRADING 이중게이트 | ✅ 보유 |
+| Human review gate | 기본 `shadow_record`, 명시적 `paper_execution` + attended 셰이크아웃 | ✅ 보유 |
 | Walk-forward / no lookahead | principles.md + signals_assembler omit=날조금지 | ✅ 원칙화 |
 | "신호만 출력, 주문 직접 X" | observe_loop 주문 0건 구조적 | ✅ 동일 설계 |
 | 구조화 JSON 신호 | contract-first 스키마 + Ollama JSON 검증 | ✅ 보유 |
@@ -203,3 +203,59 @@
 - 한국 크립토: 업비트/빗썸 CCXT 연동 — 크립토봇 청사진에 반영.
 
 **종합:** 새 즉시도입 레포 없음. 소득 = ①drift 모니터 정당성 강화 ②다중 페르소나 advisor 창의안 ③QuantDinger식 자율진화는 명시적 금지 ④OpenBB 데이터 참고.
+
+---
+
+## 배치 #7 (2026-06-16) — 전체 좋아요 재추출 + V3 구조 대조 [관련도 ★★★★☆]
+
+> 추출 명령: `twitter status`, `twitter whoami --json`, `twitter likes ddolmange00 -n 167 --json -o /tmp/stockbot_twitter_likes_ddolmange00_20260616.json`, 재검증 `-n 200`.
+> 인증 계정: `@ddolmange00`. 프로필 표시 likes=167, CLI 반환=165. `-n 167`과 `-n 200` 결과의 id 목록은 동일했다. 반환되지 않은 2건은 삭제/비공개/접근불가/플랫폼 카운트 지연 중 하나로 보며 원인 단정 금지.
+> 기간: 2026-04-08T05:31:42Z ~ 2026-06-15T14:22:37Z. 언어 분포: en 92, ko 25, zh 18, es 14, ja 8, zxx 6, tr 2.
+
+### 프로젝트 구조 대조 결과
+
+- `common/`: 공통 계약, KIS 읽기 코어, 시장데이터 타입, 지표/퀀트 검증 수학. 신규 통계·검증 primitive는 여기 또는 `v3_discord/scanner/reject_tracker/`가 우선 위치.
+- `v3_discord/scanner/`: 후보 생성·데이터소스·gates·pipeline·specialists·signal_enrichment·reject_tracker가 이미 분리돼 있다. 좋아요에서 나온 새 신호는 여기서 **family_scores 비움 + tag/measurement 먼저**가 원칙.
+- `v3_trader/`: activation, watch, entry, risk, execution, runtime이 분리돼 있다. 좋아요 기반 아이디어를 trader에 넣을 때는 **진입/청산 권한을 넓히지 말고**, 먼저 관측·veto·sizing advisory로만 배선해야 한다.
+- `dashboard/`, `shared/`: 실행 상태와 scan/verdict 산출물을 읽는 표면. 새 인사이트는 대시보드 즉석 계산보다 scanner/trader가 산출한 필드를 읽게 해야 한다.
+- 현재 진행 커서상 V3는 섀도우 기본거래, thesis/scenario/invalidation, Market Map, measure-first edge 측정 substrate가 이미 있다. 따라서 배치 #7의 핵심은 "새 시스템"이 아니라 **기존 substrate에 측정 후보를 꽂는 것**이다.
+
+### 핵심 채택 후보
+
+| 후보 | 출처 예시 | V3 판정 | 적용 위치 |
+|---|---|---|---|
+| **시장 메모리/자기상관 라벨** | `@L1vsun` autocorrelation test, Markov state tweets | 즉시 주문 gate 금지. 현재 시장이 trend/range/choppy인지 **label/cohort**로 측정할 가치 큼. | `common/quant` primitive + `reject_tracker/tag_edge_report` 또는 `market_breadth` 계열 |
+| **비상관 playbook 포트폴리오** | `@ZorveX_Trader` uncorrelated strategies | PF/Recovery Factor 주장은 미검증. 다만 V3의 archetype quota와 P7 측정→가중에 잘 맞음. | P7: tag/playbook correlation, drawdown-aware quota |
+| **주간 베이스/10·20MA rider** | `@investingluc`, `@VCPSwing` weekly base/strong stock scan | V3에 `weekly_bars`, VCP, trend_state, rs_rating 토대가 있다. 새 gate가 아니라 **trend-continuation specialist/tag** 후보. | `v3_discord/scanner/specialists/` + forward edge |
+| **스마트머니 선행 축적 탐지** | `@RohOnChain` pre-announcement smart money theme | 논문/성과 주장은 미검증. V3에는 foreign_member, broker_flow, credit_balance, OBI, DART가 있어 KR식 축적 관측 후보로 전환 가능. | flow/broker/credit/DART event-window cohort |
+| **시장 급락 + 신호비율 역전 가드** | `@breakawaych` 지수 급락·매수/매도 신호 비율 | 예전 kospi gate처럼 hard 차단하면 섀도우 표본이 죽는다. **regime/breadth/signal-ratio label**로 먼저 측정해야 한다. | breadth between-day edge, dashboard alert, advisory only |
+| **박스권 청산 보류** | `@danjang1205` SK텔레콤 청산보류 | 손절/합성스톱 완화는 금지. 다만 이익실현/조기청산 보류의 range label로는 측정 가능. | exit analytics, take-profit deferral 후보 |
+| **상한가/매물대/do-not-chase 보강** | breakout, VWAP, chart cheatsheet 계열 | 이미 Market Map 상한가·매물대와 watcher/scenario가 생겼다. 좋아요는 방향 검증에 가깝고 즉시 새 기능은 아님. | 기존 Market Map 효과 측정 우선 |
+| **한국 리포트/뉴스 데이터 소스 후보** | `@DeepDive_KR` 한국 커버리지 리포트 언급 | 트윗 주장만으로 채택 금지. 서비스 접근·라이선스·커버리지 실측 후, advisor-only 요약 데이터로 제한. | 별도 probe 후 `aibrain/intake` 또는 docs 후보 |
+
+### 에이전트 지침 후보
+
+1. **좋아요/외부 글은 곧바로 PHASES에 넣지 않는다.** 먼저 `aibrain/intake/IN-*.md` 식으로 출처·주장·V3 적합성·검증 방법을 분리하고, 측정 가능한 것만 detail/backlog로 승격한다.
+2. **LLM 트레이딩 에이전트 글은 "조언자 패턴"만 채택한다.** TradingAgents, ai-hedge-fund, Claude/Gemini stock prompt류는 반복 등장하지만 V3의 LLM=advisor only 원칙을 바꾸는 근거는 아니다.
+3. **무료/로컬 모델·opencode류는 개발 보조 후보일 뿐 매매판단 후보가 아니다.** local coder/model fallback은 검토 가능하지만 order-path 검수·계좌 의사결정 권한을 주면 안 된다.
+4. **스킬/MCP/메모리 도구는 유용하지만 자동 적재를 늘리면 안 된다.** agent-reach는 이번 추출에 실제로 유효했다. 반대로 skill-cleaner, CodeGraph, Memanto류는 도입 전 Python 지원·실제 토큰/시간 절감 실측이 필요하다.
+5. **작업일지/implementation notes 패턴은 V3에 이미 맞다.** STATUS.md, PHASES 3분할, refactor_plan 교훈처럼 장기 작업의 결정 이유와 금지사항을 남기는 방식은 유지한다.
+6. **보안/런치 전 감사 스킬류는 order-path에 한해 강화 가치가 있다.** 단, 자동 "통과" 선언 금지. 실제 코드를 대조하고 `/codex-safety` 또는 현재 internal_review 티어와 결합해야 한다.
+
+### 명시 기각/보류
+
+- **"프롬프트 3개로 수익", "좋아요+리트윗+DM", "무료 PDF" 계열**: 소스 검증 불가·광고성 패턴. V3 입력으로 쓰지 않는다.
+- **RL/자율진화/LLM trader**: V3 원칙 G와 LLM=advisor only에 반함. 연구 참고만 가능.
+- **Polymarket/crypto latency arbitrage**: 도메인·체결구조가 KR 주식/KIS와 다르다. 아키텍처 참고 외 즉시 적용 없음.
+- **TradingView 자동조작**: V3는 자체 scanner/trader와 KIS read/order seam이 있다. 외부 UI 자동조작은 운영 리스크만 늘어난다.
+
+### 우선순위 제안
+
+1. **가장 V3다운 첫 작업**: `market_memory_state` 또는 `signal_ratio_regime`을 **tag/cohort 측정축**으로 추가한다. hard gate 금지, family_scores 비움, P7 edge table에서 검증.
+2. **두 번째**: playbook 간 상관/동시 drawdown을 측정해 archetype quota의 근거를 만든다. "비상관 전략" 트윗의 안전한 V3식 번역이다.
+3. **세 번째**: 주간 베이스/MA rider를 기존 VCP·weekly_bars·trend_state 위에 얇은 specialist로 설계하되, activation 승격은 forward edge 확인 뒤로 둔다.
+
+### 소스 메모
+
+- Twitter likes raw extract: `/tmp/stockbot_twitter_likes_ddolmange00_20260616.json`, 재검증본 `/tmp/stockbot_twitter_likes_ddolmange00_20260616_n200.json`.
+- 주요 예시 링크: `https://x.com/ZorveX_Trader/status/2066140418585014707`, `https://x.com/L1vsun/status/2064050386085028011`, `https://x.com/L1vsun/status/2061475741078839655`, `https://x.com/investingluc/status/2060832499014439039`, `https://x.com/VCPSwing/status/2055170079340573064`, `https://x.com/breakawaych/status/2055632893528121775`, `https://x.com/danjang1205/status/2049768270354628933`, `https://x.com/RohOnChain/status/2066220156804837408`, `https://x.com/FakeMaidenMaker/status/2066082968242667904`, `https://x.com/lucas_flatwhite/status/2050966098875703679`.

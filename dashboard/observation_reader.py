@@ -37,12 +37,31 @@ def _project(rec: dict[str, Any]) -> dict[str, Any]:
         "passes": rec.get("passes", 0),
         "last_decision": rec.get("last_decision", ""),
         "ever_ready": bool(rec.get("ever_ready", False)),
+        "last_candidate_state": rec.get("last_candidate_state"),
+        "ever_entry_eligible": bool(rec.get("ever_entry_eligible", False)),
+        "state_counts": rec.get("state_counts") if isinstance(rec.get("state_counts"), dict) else {},
         "reason": _dominant_reason(rec),
         "last_price": rec.get("last_price"),
         "low_price": rec.get("low_price"),
         "high_price": rec.get("high_price"),
         "last_seen_utc": rec.get("last_seen_utc", ""),
     }
+
+
+def _aggregate_state_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        state_counts = row.get("state_counts")
+        if not isinstance(state_counts, dict):
+            continue
+        for state, count in state_counts.items():
+            try:
+                n = int(count)
+            except (TypeError, ValueError):
+                continue
+            if n > 0:
+                counts[str(state)] = counts.get(str(state), 0) + n
+    return counts
 
 
 class ObservationReader:
@@ -75,6 +94,7 @@ class ObservationReader:
         return {
             "trading_date": trading_date,
             "rows": rows,
+            "state_counts": _aggregate_state_counts(rows),
             "available_dates": self._available_dates(),
             "count": len(rows),
         }

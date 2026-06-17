@@ -1,15 +1,16 @@
-"""DRIFT GUARDS — 섀도우 기본거래 전환(2026-06-15, 대표님 지시)이 되돌려지지 않게 강제하는 CI 핀.
+"""DRIFT GUARDS — 단일 trading-system mode 전환(2026-06-16, 대표님 지시) CI 핀.
 
 대표님 지시 핵심:
   1) market regime(kospi_trend_ok/market_regime_ok)은 진입 GATE가 아니다 — 영구 제거, "다시 박히면 안 됨".
-  2) paper(섀도우)는 토글이 아니라 DEFAULT가 거래(라이브 지표 paper 기본 ON).
-  3) 실자본 방화벽(env=='paper' AND enable_trading)은 불가침.
+  2) 기본은 주문 없는 shadow_record다. paper_execution은 명시 모드에서만 가능하다.
+  3) 실자본 방화벽(env=='paper')은 불가침이지만 ENABLE_TRADING env가 주문 권한 주체가 되면 안 된다.
 
 이 테스트들은 위 셋이 코드에서 역행하면 RED가 된다(regime 조건이 다시 등록되거나, REGIME_SOFT 토글이
 부활하거나, 스캐너가 폐기 토큰을 다시 emit하면).
 """
 from __future__ import annotations
 
+import plistlib
 import re
 from pathlib import Path
 
@@ -64,7 +65,7 @@ def test_activation_policy_baseline_has_no_regime_gate():
 
 
 # --------------------------------------------------------------------------- #
-# ③ off-by-default 토글(REGIME_SOFT_PAPER / --enable-live-indicators)은 소스에서 사라졌다
+# ③ env/flag 토글이 주문 권한 주체로 돌아오면 안 된다
 # --------------------------------------------------------------------------- #
 
 def _source_files():
@@ -76,7 +77,7 @@ def test_regime_soft_paper_toggle_gone():
     # 하락장 거래를 "켜는" env 토글 패턴이 코드에 남아 있으면 RED(섀도우는 토글이 아니라 default).
     for f in _source_files():
         assert "REGIME_SOFT_PAPER" not in f.read_text(encoding="utf-8"), (
-            f"{f}에 REGIME_SOFT_PAPER 토글이 남아 있음(섀도우는 DEFAULT 거래여야 함)"
+            f"{f}에 REGIME_SOFT_PAPER 토글이 남아 있음(섀도우는 DEFAULT 기록 모드여야 함)"
         )
 
 
@@ -91,12 +92,81 @@ def test_enable_live_indicators_optin_flag_gone():
     assert "--no-live-indicators" in order_loop
 
 
+def test_active_operational_files_do_not_mention_deprecated_order_toggles():
+    banned = (
+        "ENABLE_TRADING",
+        "CONFIRM_LIVE_TRADING",
+        "REQUIRE_TRADING_ARM",
+        "--arm-minutes",
+        "--enable-live-indicators",
+        "REGIME_SOFT_PAPER",
+    )
+    paths = [
+        _REPO / "PHASES.md",
+        _REPO / "docs/phases_detail.md",
+        _REPO / "docs/shakeout_runbook.md",
+        _REPO / "env/discord.env.example",
+        _REPO / "env/trader.paper.env.example",
+        _REPO / "env/trader.prod.env.example",
+        _REPO / "logs/com.stockbot.v3.trader.order.plist",
+        _REPO / "logs/com.stockbot.v3.trader.observe.plist",
+        *(_REPO / "scripts/launchd").glob("*.plist"),
+    ]
+    for path in paths:
+        src = path.read_text(encoding="utf-8")
+        for token in banned:
+            assert token not in src, f"{path} contains deprecated order toggle {token}"
+
+
+def test_launchd_plists_ship_disabled_for_manual_terminal_operation():
+    paths = [
+        *(_REPO / "scripts/launchd").glob("*.plist"),
+        _REPO / "logs/com.stockbot.v3.trader.order.plist",
+        _REPO / "logs/com.stockbot.v3.trader.observe.plist",
+        _REPO / "logs/com.stockbot.v3.trader.heartbeat.plist",
+    ]
+    for path in paths:
+        payload = plistlib.loads(path.read_bytes())
+        assert payload.get("Disabled") is True, (
+            f"{path} must default to Disabled=true; run loops manually from v3_trader.main"
+        )
+
+
+def test_order_loop_cli_default_system_mode_is_shadow_record():
+    # 대표님 지시(2026-06-17): 기본은 무조건 shadow. 수동 실행이 실주문을 내면 안 된다.
+    src = (_REPO / "v3_trader/runtime/order_loop.py").read_text(encoding="utf-8")
+    assert "default=TradingSystemMode.SHADOW_RECORD.value" in src
+    assert "default=TradingSystemMode.PAPER_EXECUTION.value" not in src
+
+
+def test_enable_trading_not_order_authority():
+    order_loop = (_REPO / "v3_trader/runtime/order_loop.py").read_text(encoding="utf-8")
+    kis_order_client = (_REPO / "v3_trader/execution/kis_order_client.py").read_text(encoding="utf-8")
+    assert "ENABLE_TRADING" not in order_loop
+    assert "self._config.enable_trading" not in kis_order_client
+
+
+def test_order_loop_does_not_wire_legacy_trading_arm():
+    # TradingSystemMode is the single order-authority switch. The old expiring arm helper may
+    # exist as an isolated utility, but the active order loop must not import, resolve, or consult
+    # it; otherwise a second env/file-driven entry gate can drift back into production.
+    order_loop = (_REPO / "v3_trader/runtime/order_loop.py").read_text(encoding="utf-8")
+    assert "read_trading_arm" not in order_loop
+    assert "TRADING_ARM_FILE" not in order_loop
+    assert "require_trading_arm" not in order_loop
+    assert "_resolve_trading_arm_path" not in order_loop
+
+
+def test_legacy_trading_arm_module_removed():
+    assert not (_REPO / "v3_trader/risk/trading_arm.py").exists()
+
+
 # --------------------------------------------------------------------------- #
 # ④ 실자본 방화벽 불가침 — env!='paper'는 여전히 구조적으로 거부
 # --------------------------------------------------------------------------- #
 
 def test_order_client_still_gates_non_paper():
-    # KisOrderClient는 env!='paper' / not enable_trading를 OrderGateError로 거부해야 한다(불가침).
+    # KisOrderClient는 env!='paper'를 OrderGateError로 거부해야 한다(불가침).
     src = (_REPO / "v3_trader/execution/kis_order_client.py").read_text(encoding="utf-8")
     assert re.search(r"env\s*!=\s*[\"']paper[\"']", src), "주문 클라이언트의 paper 방화벽이 사라짐"
 

@@ -201,7 +201,7 @@ V3가 이미 가진 정직한 신호에 **반드시** 묶는다:
 - **ACTIVATION.md 사상**: "동시 enforce = 귀속불가 → 한 번에 하나"를 V3 게이트 승격에 그대로 적용.
 
 ### 5.4 가드레일 (V3 매핑)
-- T0(주인님만): KIS 실주문 게이트·MAX_POSITIONS·kill_switch·`ENABLE_TRADING`·prod 부팅·실거래 차단. EVOLUTION/TIER_REGISTRY 자체.
+- T0(주인님만): KIS 실주문 게이트·명시적 실행모드·MAX_POSITIONS·kill_switch·prod 부팅·실거래 차단. EVOLUTION/TIER_REGISTRY 자체.
 - T1(제안→증거→Codex→승인): principles/architecture rules 의미, candidate.v1 스키마, family score 가중치 *정책*, activation 게이트 의미.
 - T2(자율): backlog 동급정렬, 관측순서, journal 임계, 재시도(상한 내).
 - **APPROVAL 경계 V3 추가**: `env/*.env`·KIS 키·DISCORD/TELEGRAM 토큰·launchd plist 활성화·shared/candidates 외부 publish·prod 점화.

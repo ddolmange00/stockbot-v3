@@ -23,8 +23,8 @@ frgnmem(FHKST644400C0)·VI(FHPST01390000)는 애프터아워 rt_cd=0이나 outpu
 SSOT=`docs/shakeout_runbook.md`. 현재 order-path(Phase5: OSM·ProtectiveOrderManager·Reconciler·
 KillSwitch·KIS paper broker)를 **AS-IS로** 라이브 검증(변경 전 검증=order-path를 먼저 안정 확인).
 ```
-# env MAX_POSITIONS=2 + ENABLE_TRADING=true → /codex-safety → observe 재확인 →
-# order_loop --enable-live-indicators --max-ticks 20 → 사후 ENABLE_TRADING=false 롤백
+# env MAX_POSITIONS=2 → /codex-safety → observe 재확인 →
+# order_loop --system-mode paper_execution --max-ticks 20 → 사후 기본 shadow_record 복귀 확인
 ```
 - **검증 게이트**: auth OK·reconcile clean·주문경로 정상·비밀 미노출·kill switch 동작. /codex-safety GO.
 - ⚠️ 이 단계가 order-path를 검증한 **후에야** 단계 2(order-path 변경) 가능(shakeout-first 규율).

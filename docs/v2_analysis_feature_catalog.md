@@ -3,7 +3,7 @@
 > 출처: V2(`/Users/ljm/STOCKBOT_V2`)·V2_1 전수 탐색(5 Explore 에이전트, 2026-05-31).
 > ⚠️ 평가 기준 = **V3 제약**: KR 시장 · 반(反)과적합 · hard filter↔soft score 분리.
 > ✅ **자격증명 승계(2026-05-31 확정)**: V3=V2 후속이므로 V2 `.env`의 키를 승계 사용. 실제 보유 확인(값 미출력): **`DART_API_KEY`(KR 재무)·`BOK_API_KEY`(KR 매크로)·`NEWS_API_KEY`·`FRED_API_KEY`·Discord 채널IDs·Telegram·KIS 실/모의키** 모두 존재. → DART/BOK 의존 기능이 "data-gated"에서 "가능"으로 상향.
-> ⚠️ **단, V2 monolithic .env를 통째 복사 금지**: V3 존재 이유 자체가 "Discord/주문 키 혼합 → 분리"(boot guard). 키는 **프로세스별로 분류 주입** — discord=데이터읽기키(DART/BOK/NEWS/Discord)+KIS 읽기전용, trader=KIS 모의/주문. ENABLE_TRADING/주문키는 discord 금지.
+> ⚠️ **단, V2 monolithic .env를 통째 복사 금지**: V3 존재 이유 자체가 "Discord/주문 키 혼합 → 분리"(boot guard). 키는 **프로세스별로 분류 주입** — discord=데이터읽기키(DART/BOK/NEWS/Discord)+KIS 읽기전용(계좌번호 없음), trader=KIS 모의/주문. 주문 가능 여부는 env 토글이 아니라 `TradingSystemMode`로만 결정한다.
 > ⚠️ "키 있음 ≠ KR 유용": Finnhub/Polygon/Tiingo/AlphaVantage/NewsAPI(영문)=US 전용. KR 매크로는 BOK.
 > ⚠️ V2의 alpha 수치는 **V2 자체 주장**이며 V3에서 재검증 전엔 운영 결정 근거로 쓰지 않음(원칙 G).
 > 데이터 가용성 표기: 🟢 keyless 즉시 / 🟡 KIS키(실측 필요) / 🔴 외부키·미보유(DART/FRED/yfinance 등) / ⛔ US 전용.

@@ -102,7 +102,7 @@ class TestLoadEnv:
 
     def test_unmatched_opening_quote_raises(self, tmp_path):
         # malformed value must fail loud, not silently recover (boot-guard input)
-        p = _write_env(tmp_path, ['ENABLE_TRADING="true  # x'])
+        p = _write_env(tmp_path, ['FLAG="true  # x'])
         with pytest.raises(EnvLoadError, match="unmatched opening quote"):
             load_env(p)
 
@@ -145,16 +145,16 @@ class TestLoadEnv:
         assert s.get_bool("MISSING", default=False) is False
 
     def test_unrecognized_bool_fails_closed(self, tmp_path):
-        # a typo'd ENABLE_TRADING must NOT silently become False
-        p = _write_env(tmp_path, ["ENABLE_TRADING=ture"])
+        # a typo'd boolean must NOT silently become False.
+        p = _write_env(tmp_path, ["FLAG=ture"])
         s = load_env(p)
         with pytest.raises(EnvLoadError, match="must be a boolean"):
-            s.get_bool("ENABLE_TRADING")
+            s.get_bool("FLAG")
 
     def test_inline_comment_bool_still_true(self, tmp_path):
-        p = _write_env(tmp_path, ["ENABLE_TRADING=true  # turn on"])
+        p = _write_env(tmp_path, ["FLAG=true  # turn on"])
         s = load_env(p)
-        assert s.get_bool("ENABLE_TRADING") is True
+        assert s.get_bool("FLAG") is True
 
     def test_require_present(self, tmp_path):
         p = _write_env(tmp_path, ["TOKEN=secret"])
@@ -272,24 +272,6 @@ class TestDiscordEnvGuard:
         s = load_env(p)
         DiscordEnvGuard.check(s)  # should not raise
 
-    def test_enable_trading_true_rejected(self, tmp_path):
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            "ENABLE_TRADING=true",
-        ])
-        s = load_env(p)
-        with pytest.raises(BootGuardError, match="ENABLE_TRADING"):
-            DiscordEnvGuard.check(s)
-
-    def test_enable_trading_false_passes(self, tmp_path):
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            "ENABLE_TRADING=false",
-        ])
-        s = load_env(p)
-        DiscordEnvGuard.check(s)  # should not raise
-
-
 # ---------------------------------------------------------------------------
 # TraderEnvGuard
 # ---------------------------------------------------------------------------
@@ -299,47 +281,17 @@ class TestTraderEnvGuard:
         p = _write_env(tmp_path, [
             "KIS_ENV=paper",
             "KIS_BASE_URL=https://openapivts.koreainvestment.com:29443",
-            "ENABLE_TRADING=false",
         ])
         s = load_env(p)
         TraderEnvGuard.check(s)
 
-    def test_prod_trading_disabled_passes(self, tmp_path):
+    def test_prod_env_passes_guard_but_order_config_remains_separate(self, tmp_path):
         p = _write_env(tmp_path, [
             "KIS_ENV=prod",
             "KIS_BASE_URL=https://openapi.koreainvestment.com:9443",
-            "ENABLE_TRADING=false",
         ])
         s = load_env(p)
         TraderEnvGuard.check(s)
-
-    def test_prod_trading_enabled_with_confirm_passes(self, tmp_path):
-        p = _write_env(tmp_path, [
-            "KIS_ENV=prod",
-            "ENABLE_TRADING=true",
-            "CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND",
-        ])
-        s = load_env(p)
-        TraderEnvGuard.check(s)
-
-    def test_prod_trading_enabled_without_confirm_raises(self, tmp_path):
-        p = _write_env(tmp_path, [
-            "KIS_ENV=prod",
-            "ENABLE_TRADING=true",
-        ])
-        s = load_env(p)
-        with pytest.raises(BootGuardError, match="CONFIRM_LIVE_TRADING"):
-            TraderEnvGuard.check(s)
-
-    def test_prod_trading_enabled_wrong_confirm_raises(self, tmp_path):
-        p = _write_env(tmp_path, [
-            "KIS_ENV=prod",
-            "ENABLE_TRADING=true",
-            "CONFIRM_LIVE_TRADING=yes",
-        ])
-        s = load_env(p)
-        with pytest.raises(BootGuardError, match="CONFIRM_LIVE_TRADING"):
-            TraderEnvGuard.check(s)
 
     def test_invalid_kis_env_raises(self, tmp_path):
         p = _write_env(tmp_path, ["KIS_ENV=staging"])
@@ -348,7 +300,7 @@ class TestTraderEnvGuard:
             TraderEnvGuard.check(s)
 
     def test_missing_kis_env_raises(self, tmp_path):
-        p = _write_env(tmp_path, ["ENABLE_TRADING=false"])
+        p = _write_env(tmp_path, ["SOME_OTHER_KEY=false"])
         s = load_env(p)
         with pytest.raises(BootGuardError, match="KIS_ENV"):
             TraderEnvGuard.check(s)
@@ -357,7 +309,6 @@ class TestTraderEnvGuard:
         p = _write_env(tmp_path, [
             "KIS_ENV=paper",
             "KIS_BASE_URL=https://openapi.koreainvestment.com:9443",
-            "ENABLE_TRADING=false",
         ])
         s = load_env(p)
         with pytest.raises(BootGuardError, match="prod"):

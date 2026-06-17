@@ -335,8 +335,10 @@ def test_supply_enrichment_does_not_change_rank_score(tmp_path: Path):
 class _FakeCreditProvider:
     def __init__(self, days):
         self._days = days
+        self.calls: list[str] = []
 
     def get_credit_balances(self, symbol: str, trading_date: str):
+        self.calls.append(symbol)
         return self._days
 
 
@@ -360,6 +362,31 @@ def test_credit_provider_threads_tag_to_candidate(tmp_path: Path):
                    credit_provider=_FakeCreditProvider(days))
     data = read_json(rep.path)
     assert "CREDIT_BALANCE_DROP" in data["candidates"][0]["engine_votes"]
+
+
+def test_credit_provider_uses_top_n_cap_when_provided(tmp_path: Path):
+    """credit_balance는 랭킹 무영향 soft tag라 expensive top-N cap 밖의 scout에는 KIS 호출하지 않는다."""
+    from v3_discord.scanner.credit_balance import CreditBalanceDay
+
+    days = [CreditBalanceDay("20260531", 100.0), CreditBalanceDay("20260601", 90.0)]
+    bars = {
+        "AAA": _bar("AAA", rvol=12.0),
+        "BBB": _bar("BBB", rvol=10.0),
+        "CCC": _bar("CCC", rvol=8.0),
+        "DDD": _bar("DDD", rvol=6.0),
+    }
+    credit = _FakeCreditProvider(days)
+    run_scan(
+        FakeProvider(bars),
+        "KR",
+        "PREMARKET",
+        TDATE,
+        tmp_path,
+        top_n=2,
+        credit_provider=credit,
+        intraday_top_n=2,
+    )
+    assert set(credit.calls) == {"AAA", "BBB"}
 
 
 def test_no_credit_provider_omits_credit_tag(tmp_path: Path):

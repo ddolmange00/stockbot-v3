@@ -13,12 +13,16 @@ from v3_trader.runtime.observation_history import (
 _DATE = "2026-06-11"
 
 
-def _w(symbol: str, *, decision: str, unmet=(), blocks=(), price: float | None = None) -> WatchlistView:
+def _w(
+    symbol: str, *, decision: str, unmet=(), blocks=(), price: float | None = None,
+    candidate_state: str | None = None,
+) -> WatchlistView:
     return WatchlistView(
         symbol=symbol, state="x", score=0.0, decision=decision,
         missing_confirmations=tuple(unmet), hard_blocks=tuple(blocks),
         sl=None, tp1=None, rr=None, spread_pct=None, data_age_sec=None,
         current_price=price, support=None, target_price=None,
+        candidate_state=candidate_state,
     )
 
 
@@ -63,6 +67,25 @@ def test_ever_ready_latches_true():
     assert rec.reason_counts.get("kill_switch_active") == 1
 
 
+def test_candidate_state_accumulates_and_entry_eligible_latches():
+    out = update_observation_day(
+        {}, [_w("A", decision="OBSERVING", candidate_state="WATCHING")],
+        trading_date=_DATE, now_utc="t0",
+    )
+    out = update_observation_day(
+        out, [_w("A", decision="READY_ENTER", candidate_state="ENTRY_ELIGIBLE")],
+        trading_date=_DATE, now_utc="t1",
+    )
+    out = update_observation_day(
+        out, [_w("A", decision="BLOCKED", blocks=("kill_switch_active",), candidate_state="BLOCKED")],
+        trading_date=_DATE, now_utc="t2",
+    )
+    rec = out["A"]
+    assert rec.last_candidate_state == "BLOCKED"
+    assert rec.ever_entry_eligible is True
+    assert rec.state_counts == {"WATCHING": 1, "ENTRY_ELIGIBLE": 1, "BLOCKED": 1}
+
+
 def test_symbol_absent_from_pass_keeps_prior():
     out = update_observation_day({}, [_w("A", decision="OBSERVING"), _w("B", decision="READY_ENTER")],
                                  trading_date=_DATE, now_utc="t0")
@@ -83,8 +106,22 @@ def test_store_roundtrip(tmp_path):
     assert set(loaded) == {"A", "B"}
     assert loaded["A"].reason_counts == {"kospi_trend_ok": 1}
     assert loaded["B"].ever_ready is True and loaded["B"].last_price == 200.0
+    assert loaded["B"].ever_entry_eligible is False  # old rows without candidate_state stay honest
     # absent day -> empty (fresh), never an error
     assert store.load("2099-01-01") == {}
+
+
+def test_store_roundtrip_preserves_candidate_state(tmp_path):
+    store = ObservationHistoryStore(tmp_path)
+    day = update_observation_day(
+        {}, [_w("A", decision="READY_ENTER", candidate_state="ENTRY_ELIGIBLE")],
+        trading_date=_DATE, now_utc="t0",
+    )
+    store.save(_DATE, day)
+    loaded = store.load(_DATE)["A"]
+    assert loaded.last_candidate_state == "ENTRY_ELIGIBLE"
+    assert loaded.ever_entry_eligible is True
+    assert loaded.state_counts == {"ENTRY_ELIGIBLE": 1}
 
 
 def test_corrupt_day_file_raises(tmp_path):

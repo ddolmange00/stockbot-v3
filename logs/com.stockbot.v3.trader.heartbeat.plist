@@ -28,6 +28,9 @@
   <key>Label</key>
   <string>com.stockbot.v3.trader.heartbeat</string>
 
+  <key>Disabled</key>
+  <true/>
+
   <key>ProgramArguments</key>
   <array>
     <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>

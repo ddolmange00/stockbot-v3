@@ -1,9 +1,9 @@
-"""Tests for the order-capable loop runtime assembly + boot reconcile (S4a).
+"""Tests for the unified trading-loop runtime assembly + boot reconcile (S4a).
 
-Builds an OrderRuntime against a MockTransport with ENABLE_TRADING=true (the only way the
-gated KisOrderClient will construct), then drives boot_rehydrate_or_halt with injected
-holdings to exercise every RehydratePlan bucket: re_adopt / clamp / surplus / drop /
-quarantine / HALT. No real orders — this module wires no submit call (S5/S6).
+Builds an OrderRuntime against a MockTransport, then drives boot_rehydrate_or_halt with injected
+holdings to exercise every RehydratePlan bucket: re_adopt / clamp / surplus / drop / quarantine /
+HALT. No real orders — this module wires no submit call (S5/S6). Broker order capability is selected
+by TradingSystemMode, not by env flags.
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from common.utils.env_loader import Settings
-from v3_trader.execution.kis_order_client import OrderGateError
+from v3_trader.execution.kis_order_client import KisOrderClient
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.position.models import Position, PositionState
@@ -26,18 +26,18 @@ from v3_trader.runtime.order_loop import (
     build_order_runtime,
 )
 from v3_trader.runtime.position_store import RuntimeState
+from v3_trader.runtime.trading_system_mode import TradingSystemMode
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
 ACCT = "12345678"
 
 
-def _settings(tmp_path, *, enable_trading="true", **overrides):
+def _settings(tmp_path, **overrides):
     base = {
         "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
         "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
         "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
-        "ENABLE_TRADING": enable_trading,
         "SHARED_STATE_DIR": str(tmp_path / "state"),
         "SHARED_LOG_DIR": str(tmp_path / "logs"),
     }
@@ -54,10 +54,10 @@ def _transport():
     return httpx.MockTransport(handler)
 
 
-def _order_runtime(tmp_path, *, enable_trading="true") -> OrderRuntime:
+def _order_runtime(tmp_path) -> OrderRuntime:
     http = httpx.Client(transport=_transport())
     rt = build_live_runtime(
-        _settings(tmp_path, enable_trading=enable_trading), now_iso=NOW, nonce="ab12", http=http
+        _settings(tmp_path), now_iso=NOW, nonce="ab12", http=http
     )
     return build_order_runtime(rt)
 
@@ -81,12 +81,13 @@ def _h(symbol, qty, avg=70000.0):
     return Holding(symbol=symbol, qty=qty, avg_price=avg, current_price=avg)
 
 
-# -- build_order_runtime (ENABLE_TRADING enforced by construction) -----------
+# -- build_order_runtime (single trading system mode, env does not choose orders) -----------
 
-def test_build_order_runtime_assembles_when_trading_enabled(tmp_path):
+def test_build_order_runtime_defaults_to_shadow_record_without_order_client(tmp_path):
     rt = _order_runtime(tmp_path)
     assert isinstance(rt, OrderRuntime)
-    assert rt.order_client is not None
+    assert rt.system_mode is TradingSystemMode.SHADOW_RECORD
+    assert rt.order_client is None
     assert rt.sidecar is not None
     assert rt.position_store is not None
     assert rt.position_manager is not None
@@ -94,9 +95,14 @@ def test_build_order_runtime_assembles_when_trading_enabled(tmp_path):
     assert rt.observe.client is not None
 
 
-def test_build_order_runtime_refuses_without_enable_trading(tmp_path):
-    with pytest.raises(OrderGateError):
-        _order_runtime(tmp_path, enable_trading="false")
+def test_build_order_runtime_paper_execution_explicitly_attaches_order_client(tmp_path):
+    http = httpx.Client(transport=_transport())
+    runtime = build_live_runtime(
+        _settings(tmp_path), now_iso=NOW, nonce="ab12", http=http
+    )
+    rt = build_order_runtime(runtime, system_mode=TradingSystemMode.PAPER_EXECUTION)
+    assert rt.system_mode is TradingSystemMode.PAPER_EXECUTION
+    assert isinstance(rt.order_client, KisOrderClient)
 
 
 # -- indicators_factory (B-1-2 live opt-in; default stays structural-0) -------
@@ -112,9 +118,8 @@ class _SentinelIndicators:
 
 
 def test_build_order_runtime_default_indicators_is_live_in_paper(tmp_path):
-    # SHADOW DEFAULT (2026-06-15): a paper build with no indicators/factory auto-wires the LIVE
-    # KisIndicatorFeed (paper trades by default — no flag). The structural-0 NullIndicatorFeed is
-    # now the opt-out (--no-live-indicators), not the default.
+    # SHADOW DEFAULT (2026-06-16): a paper build with no indicators/factory auto-wires the LIVE
+    # KisIndicatorFeed so activation can be evaluated. Broker submission remains mode-gated.
     from v3_trader.execution.kis_indicator_feed import KisIndicatorFeed
     rt = _order_runtime(tmp_path)
     assert isinstance(rt.indicators, KisIndicatorFeed)
@@ -326,3 +331,5 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     assert submission is not None and submission.submitted is False
     assert submission.action == "no_submit"
     assert submission.reason == "invalidated_veto:support_break_intraday"
+    assert submission.candidate_state == "INVALIDATED"
+    assert submission.to_dict()["candidate_state"] == "INVALIDATED"

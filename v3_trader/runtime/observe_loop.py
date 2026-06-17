@@ -43,6 +43,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+from common.contracts.candidate_lifecycle import candidate_state_from_observe_eval
 from common.contracts.candidate_schema import CandidateItem
 from common.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
@@ -224,6 +225,8 @@ class EntryEvalRow:
     invalidated: bool = False
     invalidation_fired: tuple[str, ...] = ()
     invalidation_skipped: tuple[str, ...] = ()
+    # Shared lifecycle state for dashboard/measurement. Optional for direct-construction backcompat.
+    candidate_state: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -241,6 +244,7 @@ class EntryEvalRow:
             "invalidated": self.invalidated,
             "invalidation_fired": list(self.invalidation_fired),
             "invalidation_skipped": list(self.invalidation_skipped),
+            "candidate_state": self.candidate_state,
         }
 
 
@@ -640,6 +644,7 @@ def _dry_run_entry(
             candidate.symbol, tier=tier, family=candidate_family(candidate),
             proximity=proximity, now=now_mono, fetch_ok=True,
         )
+    would_trigger = activation.activated and triggering and gate_allowed
     return EntryEvalRow(
         symbol=candidate.symbol,
         activation_state=activation.state.value,
@@ -648,13 +653,19 @@ def _dry_run_entry(
         trigger_intent=watch.intent.value,
         limit_price=watch.limit_price,
         gate_allowed=gate_allowed,
-        would_trigger=activation.activated and triggering and gate_allowed,
+        would_trigger=would_trigger,
         proximity=proximity,
         tier=tier.value,
         soft_unmet=activation.soft_unmet,
         invalidated=inval.invalidated,
         invalidation_fired=inval.fired,
         invalidation_skipped=inval.skipped,
+        candidate_state=candidate_state_from_observe_eval(
+            invalidated=inval.invalidated,
+            gate_allowed=gate_allowed,
+            would_trigger=would_trigger,
+            activated=activation.activated,
+        ).value,
     )
 
 
@@ -692,6 +703,22 @@ def _observe_decision(ev: EntryEvalRow, gate_allowed: bool) -> str:
     if ev.activated:
         return f"WATCH:{ev.trigger_intent}"
     return "OBSERVING"
+
+
+def _observe_candidate_state(ev: EntryEvalRow, gate_allowed: bool) -> str:
+    """Derived trading-spine lifecycle label for dashboard/measurement only.
+
+    Keep this separate from ``_observe_decision`` and from order submission. ``state`` on the
+    dashboard row remains the raw activation state; this additive field is the lifecycle view.
+    """
+    if ev.candidate_state is not None:
+        return ev.candidate_state
+    return candidate_state_from_observe_eval(
+        invalidated=ev.invalidated,
+        gate_allowed=gate_allowed,
+        would_trigger=ev.would_trigger,
+        activated=ev.activated,
+    ).value
 
 
 def _empty_watchlist_note(
@@ -801,6 +828,7 @@ def build_observe_dashboard_state(
                 # only — never gates entry). Empty () when the candidate is absent or carries no
                 # actionable vote (all diagnostics) — an honest blank, never fabricated.
                 watch_lens=lens_labels(cand.engine_votes) if cand is not None else (),
+                candidate_state=_observe_candidate_state(ev, gate_allowed),
             )
         )
     # Kill state is not stored on the report; derive it from the gate reasons (when the kill switch

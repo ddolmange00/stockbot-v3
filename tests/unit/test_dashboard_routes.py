@@ -58,7 +58,7 @@ def _full_state() -> DashboardState:
             WatchlistView(
                 symbol="000660", state="armed", score=82.0, decision="watch_trigger",
                 missing_confirmations=("volume",), hard_blocks=(), sl=99_000.0, tp1=105_000.0,
-                rr=2.1, spread_pct=0.3, data_age_sec=4.0,
+                rr=2.1, spread_pct=0.3, data_age_sec=4.0, candidate_state="ARMED",
             ),
         ),
     )
@@ -100,6 +100,7 @@ class TestPopulated:
         assert len(pos) == 1 and pos[0]["symbol"] == "005930" and pos[0]["r_now"] == 1.0
         wl = client.get("/api/watchlist").json()
         assert wl[0]["state"] == "armed" and wl[0]["missing_confirmations"] == ["volume"]
+        assert wl[0]["candidate_state"] == "ARMED"
 
 
 # --- corrupt snapshot must not crash the dashboard ---------------------------

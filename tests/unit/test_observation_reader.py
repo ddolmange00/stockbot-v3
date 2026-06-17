@@ -11,12 +11,13 @@ from v3_trader.runtime.observation_history import (
 _DATE = "2026-06-11"
 
 
-def _w(symbol, *, decision, unmet=(), blocks=(), price=None):
+def _w(symbol, *, decision, unmet=(), blocks=(), price=None, candidate_state=None):
     return WatchlistView(
         symbol=symbol, state="x", score=0.0, decision=decision,
         missing_confirmations=tuple(unmet), hard_blocks=tuple(blocks),
         sl=None, tp1=None, rr=None, spread_pct=None, data_age_sec=None,
         current_price=price, support=None, target_price=None,
+        candidate_state=candidate_state,
     )
 
 
@@ -24,12 +25,12 @@ def _seed(tmp_path):
     store = ObservationHistoryStore(tmp_path)
     day = update_observation_day(
         {},
-        [_w("A", decision="OBSERVING", unmet=("kospi_trend_ok",), price=100.0),
-         _w("B", decision="READY_ENTER", price=200.0)],
+        [_w("A", decision="OBSERVING", unmet=("kospi_trend_ok",), price=100.0, candidate_state="WATCHING"),
+         _w("B", decision="READY_ENTER", price=200.0, candidate_state="ENTRY_ELIGIBLE")],
         trading_date=_DATE, now_utc="t0",
     )
     day = update_observation_day(
-        day, [_w("A", decision="OBSERVING", unmet=("kospi_trend_ok",), price=98.0)],
+        day, [_w("A", decision="OBSERVING", unmet=("kospi_trend_ok",), price=98.0, candidate_state="WATCHING")],
         trading_date=_DATE, now_utc="t1",
     )
     store.save(_DATE, day)
@@ -49,9 +50,14 @@ def test_reads_and_projects_no_entry_reason(tmp_path):
     assert rows["A"]["reason"] == "kospi_trend_ok"
     assert rows["A"]["passes"] == 2
     assert rows["A"]["low_price"] == 98.0 and rows["A"]["high_price"] == 100.0
+    assert rows["A"]["last_candidate_state"] == "WATCHING"
+    assert rows["A"]["state_counts"] == {"WATCHING": 2}
     # B: reached READY -> honest "준비도달(관찰모드)" (observe never enters).
     assert rows["B"]["ever_ready"] is True
+    assert rows["B"]["ever_entry_eligible"] is True
+    assert rows["B"]["last_candidate_state"] == "ENTRY_ELIGIBLE"
     assert rows["B"]["reason"] == "준비도달(관찰모드)"
+    assert r["state_counts"] == {"WATCHING": 2, "ENTRY_ELIGIBLE": 1}
     assert _DATE in r["available_dates"]
 
 

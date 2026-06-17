@@ -14,7 +14,7 @@ BASE = "https://openapivts.koreainvestment.com:29443"
 def _config():
     return KisConfig(
         env="paper", base_url=BASE, app_key="K", app_secret="S",
-        account_no="12345678", account_pd="01", tr_ids=PAPER_TR_IDS, enable_trading=False,
+        account_no="12345678", account_pd="01", tr_ids=PAPER_TR_IDS,
     )
 
 

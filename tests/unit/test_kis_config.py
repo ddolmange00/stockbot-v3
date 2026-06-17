@@ -21,7 +21,6 @@ def _settings(**overrides):
         "KIS_APP_SECRET": "s" * 180,
         "KIS_ACCOUNT_NO": "12345678",
         "KIS_ACCOUNT_PD": "01",
-        "ENABLE_TRADING": "false",
     }
     base.update(overrides)
     # drop keys explicitly set to None (to simulate "missing")
@@ -36,7 +35,7 @@ def test_from_settings_paper_ok():
     assert cfg.account_pd == "01"
     assert cfg.tr_ids is PAPER_TR_IDS
     assert cfg.tr_ids.balance == "VTTC8434R"
-    assert cfg.enable_trading is False
+    assert not hasattr(cfg, "enable_trading")
 
 
 def test_from_settings_refuses_prod():
@@ -60,8 +59,8 @@ def test_account_pd_defaults_to_01():
     assert cfg.account_pd == "01"
 
 
-def test_redacted_has_no_secret():
-    cfg = from_settings(_settings(ENABLE_TRADING="true"))
+def test_redacted_has_no_secret_or_order_authority_flag():
+    cfg = from_settings(_settings())
     red = cfg.redacted()
     blob = str(red)
     assert cfg.app_key not in blob
@@ -69,7 +68,7 @@ def test_redacted_has_no_secret():
     assert cfg.account_no not in blob  # full account number absent
     assert red["account_no_tail"] == "78"
     assert red["app_key_len"] == 36
-    assert red["enable_trading"] is True
+    assert "enable_trading" not in red
 
 
 def test_repr_does_not_leak_secrets():
@@ -135,11 +134,6 @@ def test_from_quote_settings_refuses_account_no():
     넘겨도 quote 빌더 자체가 거부 — read-only 경계를 config 빌더의 속성으로."""
     with pytest.raises(KisConfigError):
         from_quote_settings(_quote_settings(KIS_ACCOUNT_NO="12345678-01"))
-
-
-def test_from_quote_settings_refuses_enable_trading():
-    with pytest.raises(KisConfigError):
-        from_quote_settings(_quote_settings(ENABLE_TRADING="true"))
 
 
 def test_quote_config_redacted_and_repr_no_secret():

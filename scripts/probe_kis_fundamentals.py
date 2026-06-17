@@ -55,7 +55,7 @@ def _rows(envelope: dict) -> list[dict]:
 
 def probe(env_file: str, ticker: str) -> int:
     settings = load_env(env_file)
-    DiscordEnvGuard.check(settings)  # 계좌/ENABLE_TRADING 없는 read-only 키만
+    DiscordEnvGuard.check(settings)  # 계좌번호 없는 read-only 키만
     client = build_quote_client(settings)
     params = {
         "FID_DIV_CLS_CODE": "0",          # 0=연결 연간

@@ -5,7 +5,7 @@
   STOCKBOT_V3 v3_discord Discord 봇 상주 launchd.
 
   READ-ONLY: 이 봇은 /scan 슬래시 커맨드로 candidate 파일을 읽어 보여주기만 한다(주문 0,
-  KIS 계좌 없음 — DiscordEnvGuard가 KIS_ACCOUNT_NO/ENABLE_TRADING 차단). 무인 BUY 리스크
+  KIS 계좌 없음 — DiscordEnvGuard가 KIS_ACCOUNT_NO 차단). 무인 BUY 리스크
   없음(order_loop launchd와 다름, 스캔 plist와 동일 근거).
 
   상주(one-shot 아님): KeepAlive=true(봇 프로세스가 죽으면 재시작), RunAtLoad=true(로드/
@@ -25,6 +25,9 @@
 <dict>
   <key>Label</key>
   <string>com.stockbot.v3.discord.bot</string>
+
+  <key>Disabled</key>
+  <true/>
 
   <key>ProgramArguments</key>
   <array>

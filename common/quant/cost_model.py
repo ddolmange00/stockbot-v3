@@ -20,12 +20,18 @@ placeholder. ``commission_rate_pct`` (a KIS broker-schedule rate) and the FLAT `
 remain to-be-tuned: the flat slippage is the conservative fallback only — the measurement path
 should prefer the size-aware model (common/quant/slippage.py) when ADV/sigma are known.
 
-Pure: stdlib only, no upward imports (common/ dependency rule).
+Pure: stdlib + sibling ``slippage`` (same common/quant layer); no upward imports (common/ rule).
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+
+from common.quant.slippage import (
+    DEFAULT_SIZE_AWARE_SLIPPAGE,
+    SizeAwareSlippageModel,
+    size_aware_slippage_bps,
+)
 
 
 def _finite_nonneg(x: float) -> bool:
@@ -80,6 +86,41 @@ class KrCostModel:
         slip = self.slippage_pct()
         slippage = slip * ((1.0 if market_entry else 0.0) + (1.0 if market_exit else 0.0))
         return commission + tax + slippage
+
+
+def size_aware_round_trip_pct(
+    cost: KrCostModel,
+    *,
+    notional: float,
+    adv: float,
+    sigma_daily_bps: float,
+    spread_bps: float,
+    market_entry: bool = True,
+    market_exit: bool = True,
+    slippage_model: SizeAwareSlippageModel = DEFAULT_SIZE_AWARE_SLIPPAGE,
+) -> float:
+    """Round-trip cost % using DEPTH/SIZE-AWARE slippage instead of ``cost``'s flat slippage_bps.
+
+    Commission (both sides) + 증권거래세 (sell) come from ``cost`` UNCHANGED; the slippage on each
+    MARKET leg is replaced by ``size_aware_slippage_bps`` (grows with notional/ADV — a large order
+    pays more). This is the opt-in honest-cost basis for a measurement that knows the order's size
+    and the name's liquidity; callers without size/ADV keep using ``cost.round_trip_pct()`` (flat).
+
+    Returns the % to SUBTRACT from a gross move (same meaning as ``KrCostModel.round_trip_pct``).
+    Does NOT mutate ``cost`` — ``KrCostModel`` behavior is unchanged (slippage is additive).
+    Raises via the underlying validators on malformed size/liquidity inputs.
+    """
+    commission = cost.commission_rate_pct * 2.0
+    tax = cost.tax_rate_pct
+    slip_pct = 0.0
+    for is_market in (market_entry, market_exit):
+        if is_market:
+            bps = size_aware_slippage_bps(
+                notional=notional, adv=adv, sigma_daily_bps=sigma_daily_bps,
+                spread_bps=spread_bps, is_market_order=True, model=slippage_model,
+            )
+            slip_pct += bps / 100.0  # bps → %
+    return commission + tax + slip_pct
 
 
 # Module-level default so callers (verdict runners) get the same number without re-deriving it.

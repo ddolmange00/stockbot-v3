@@ -16,7 +16,7 @@ probe 실측(scripts/probe_kis_holiday.py, 2026-06-13 — 원칙 A):
 
 설계: 시도는 거래일당 base_date별 1회(실패 포함 메모)로 캡 — paper 키의 영구 EGW02006이 틱마다
 재호출되지 않는다. fail-soft: 어떤 실패도 raise 하지 않고 None(이 read는 진입 게이트 경로에 있어
-크래시가 보호청산 틱을 죽일 수 있다 — kill_switch/trading_arm과 같은 규율).
+크래시가 보호청산 틱을 죽일 수 있다 — kill_switch와 같은 fail-safe 규율).
 """
 from __future__ import annotations
 

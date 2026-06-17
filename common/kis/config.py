@@ -85,7 +85,6 @@ class KisConfig:
     account_no: str    # CANO (8-digit account front)
     account_pd: str    # ACNT_PRDT_CD (product code, e.g. "01")
     tr_ids: TrIds
-    enable_trading: bool
 
     def __repr__(self) -> str:
         return f"KisConfig({self.redacted()})"
@@ -97,7 +96,6 @@ class KisConfig:
             "base_url": self.base_url,
             "account_no_tail": self.account_no[-2:] if len(self.account_no) >= 2 else "??",
             "account_pd": self.account_pd,
-            "enable_trading": self.enable_trading,
             "app_key_len": len(self.app_key),
         }
 
@@ -129,10 +127,6 @@ def from_settings(settings: Settings) -> KisConfig:
 
     account_pd = settings.get("KIS_ACCOUNT_PD", "01") or "01"
 
-    # 5D-1 stays read-only even if the env permits trading; the order-submission
-    # path is 5D-2 and is gated separately. We record the flag for that gate.
-    enable_trading = settings.get_bool("ENABLE_TRADING")
-
     return KisConfig(
         env="paper",
         base_url=base_url,
@@ -141,7 +135,6 @@ def from_settings(settings: Settings) -> KisConfig:
         account_no=account_no,
         account_pd=account_pd,
         tr_ids=PAPER_TR_IDS,
-        enable_trading=enable_trading,
     )
 
 
@@ -152,7 +145,7 @@ class KisQuoteOnlyConfig:
     v3_discord scans need live KIS quotes (price/orderbook/minute) but must NEVER
     hold an account — DiscordEnvGuard hard-blocks KIS_ACCOUNT_NO so balance/order is
     structurally impossible. This config carries ONLY what query()/auth/transport
-    read (base_url, app_key, app_secret, tr_ids): no account_no, no enable_trading.
+    read (base_url, app_key, app_secret, tr_ids): no account_no, no order-authority flag.
 
     It is structurally usable wherever KisReadOnlyClient.query()/KisTokenManager/
     KisTransport read the config (those touch only base_url/app_key/app_secret/tr_ids).
@@ -196,21 +189,15 @@ def from_quote_settings(settings: Settings) -> KisQuoteOnlyConfig:
         )
 
     # Structural firewall (defense-in-depth beyond DiscordEnvGuard): refuse to build a quote
-    # config from account-bearing or trading-enabled settings, even for a direct caller that
-    # bypassed the process boot guard. The config is already account-less (no account_no field),
-    # but rejecting loudly here — rather than silently dropping an account the operator clearly
-    # did not intend on a read-only path — keeps the read-only boundary a property of the config
-    # builder itself, not only of the entrypoint guard. Mirrors DiscordEnvGuard's checks.
+    # config from account-bearing settings, even for a direct caller that bypassed the process
+    # boot guard. The config is already account-less (no account_no field), but rejecting loudly
+    # here — rather than silently dropping an account the operator clearly did not intend on a
+    # read-only path — keeps the read-only boundary a property of the config builder itself.
     if "KIS_ACCOUNT_NO" in settings:
         raise KisConfigError(
             "quote-only KIS config must not carry KIS_ACCOUNT_NO (CANO unlocks "
             "inquire-balance/order-cash); the scanner path is read-only"
         )
-    if settings.get_bool("ENABLE_TRADING"):
-        raise KisConfigError(
-            "quote-only KIS config must not have ENABLE_TRADING=true (read-only scanner)"
-        )
-
     base_url = settings.get("KIS_BASE_URL", "").rstrip("/")
     if base_url not in _PAPER_HOSTS:
         raise KisConfigError(
@@ -261,10 +248,10 @@ def from_trader_quote_settings(settings: Settings) -> KisQuoteOnlyConfig | None:
         return None  # opt-in seam: split not configured
 
     # Structural firewall (from_quote_settings 동형, Codex MAJOR-1): the quote namespace is
-    # quote-ONLY — an account/trading variable in it means the operator is trying to make the
-    # second credential tradable, which this split must never allow. Fail loudly at boot.
+    # quote-ONLY — an account variable in it means the operator is trying to make the second
+    # credential tradable, which this split must never allow. Fail loudly at boot.
     for forbidden in (
-        "KIS_QUOTE_ACCOUNT_NO", "KIS_QUOTE_ACCOUNT_PD", "KIS_QUOTE_ENABLE_TRADING",
+        "KIS_QUOTE_ACCOUNT_NO", "KIS_QUOTE_ACCOUNT_PD",
         # KIS 원문 필드명 변형도 차단(Codex MINOR hardening — 현재 소비자 없으나 명명 혼동 방지)
         "KIS_QUOTE_CANO", "KIS_QUOTE_ACNT_PRDT_CD",
     ):

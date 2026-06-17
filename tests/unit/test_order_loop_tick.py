@@ -1,18 +1,16 @@
 """Tests for the order-loop per-tick cycle (order_tick) + driver (Phase 5D-2b-3, S4b/S6).
 
 Drives order_tick / run_order_loop against the same MockTransport KIS paper endpoints the
-observe loop uses (token / balance / price / orderbook / order-cash), with ENABLE_TRADING=true
-so the gated OrderRuntime constructs. Covers the tick STRUCTURE: the read path, the synthetic-
-stop manage step (now EXECUTING — a stop hit submits a deferred SELL, S6), the continuous-session
-entry gate, kill/blocked/external gating, and the driver's per-tick kill-switch re-read +
-clean-return-under-supervise. The entry-submission path is covered in test_order_loop_entry.py
-and the exit / naked / MTM paths in test_order_loop_exit.py; live data stays structural-0 (the
-default NullIndicatorFeed never activates, so no entry submits and no position exists to exit).
+observe loop uses (token / balance / price / orderbook / order-cash). Tests that need broker
+mutation explicitly build ``TradingSystemMode.PAPER_EXECUTION``. Covers the tick STRUCTURE: the read path, synthetic-stop
+management, the continuous-session entry gate, kill/blocked/external gating, and the driver's
+per-tick kill-switch re-read + clean-return-under-supervise. The entry-submission path is covered
+in test_order_loop_entry.py and the exit / naked / MTM paths in test_order_loop_exit.py.
 """
 from __future__ import annotations
 
 from dataclasses import replace as _dc_replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -22,11 +20,11 @@ from common.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from common.utils.atomic_json import read_json
 from common.utils.env_loader import Settings
 from v3_trader.execution.kis_order_client import OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.position.models import Position, PositionAction, PositionState
-from v3_trader.risk.trading_arm import arm_for_minutes
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
 from v3_trader.runtime.order_loop import (
@@ -45,6 +43,7 @@ from v3_trader.runtime.order_loop import (
 )
 from v3_trader.runtime.position_store import OpenBuyIntent, RuntimeState
 from v3_trader.runtime.supervisor import supervise
+from v3_trader.runtime.trading_system_mode import TradingSystemMode
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -80,13 +79,12 @@ def _balance_row(symbol: str, qty: int, avg: float = 70000.0) -> dict[str, str]:
     }
 
 
-def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
+def _settings(tmp_path) -> Settings:
     return Settings(
         {
             "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
-            "ENABLE_TRADING": enable_trading,
             "SHARED_STATE_DIR": str(tmp_path / "state"),
             "SHARED_LOG_DIR": str(tmp_path / "logs"),
         },
@@ -144,15 +142,18 @@ def _router(*, balance_rows=(), price: float | None = None,
     return httpx.MockTransport(handler)
 
 
-def _rt(tmp_path, *, balance_rows=(), price=None, enable_trading="true", live_equity=None):
+def _rt(
+    tmp_path, *, balance_rows=(), price=None, live_equity=None,
+    system_mode: TradingSystemMode = TradingSystemMode.PAPER_EXECUTION,
+):
     http = httpx.Client(
         transport=_router(balance_rows=balance_rows, price=price, live_equity=live_equity)
     )
     runtime = build_live_runtime(
-        _settings(tmp_path, enable_trading=enable_trading),
+        _settings(tmp_path),
         now_iso=NOW, nonce="ab12", http=http,
     )
-    return runtime, build_order_runtime(runtime)
+    return runtime, build_order_runtime(runtime, system_mode=system_mode)
 
 
 def _h(symbol: str, qty: int, avg: float = 70000.0) -> Holding:
@@ -267,6 +268,29 @@ def test_manage_stop_hit_submits_sell_deferred(tmp_path):
     # the OSM now carries a working SELL on the symbol
     sells = [o for o in rt.observe.osm.all_orders() if o.symbol == "005930" and o.side.value == "sell"]
     assert len(sells) == 1 and not sells[0].is_terminal
+
+
+def test_shadow_record_stop_hit_records_would_exit_without_broker_mutation(tmp_path):
+    runtime, rt = _rt(
+        tmp_path,
+        balance_rows=[_balance_row("005930", 10)],
+        price=68000.0,
+        system_mode=TradingSystemMode.SHADOW_RECORD,
+    )
+    pos = _position("005930", 10)  # stop 69000
+    managed = {"005930": pos}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    ev = report.manage_evals["005930"]
+    assert ev.action == PositionAction.FULL_EXIT.value
+    assert ev.would_exit is True
+    row = report.exit_submissions["005930"]
+    assert row.submitted is False
+    assert row.action == "shadow_record"
+    assert row.qty == 10
+    assert report.exits_submitted == 0
+    assert rt.observe.osm.all_orders() == ()
+    assert managed["005930"] is pos
 
 
 def test_manage_unpriced_surfaces_protection_gap(tmp_path):
@@ -645,10 +669,10 @@ def test_supervised_corrupt_store_is_clean_stop(tmp_path):
 
 
 def test_supervised_order_gate_closed_is_clean_stop(tmp_path):
-    """A non-trading env (env!=paper or ENABLE_TRADING off) makes the gated KisOrderClient raise
-    OrderGateError during _build(). That is a DELIBERATE config stop, not a crash: restarting
-    would re-raise the same gate error until the breaker trips. run_supervised catches it and
-    returns cleanly (alerted), so supervise does NOT restart-storm. Codex MINOR (2026-06-02)."""
+    """A non-trading order runtime makes KisOrderClient raise OrderGateError during _build().
+    That is a DELIBERATE config stop, not a crash: restarting would re-raise the same gate error
+    until the breaker trips. run_supervised catches it and returns cleanly (alerted), so supervise
+    does NOT restart-storm. Codex MINOR (2026-06-02)."""
     runtime, _ = _rt(tmp_path)
     builds: list[int] = []
 
@@ -878,6 +902,25 @@ def test_loop_persists_positions_for_restart_readopt(tmp_path):
     assert "005930" in reloaded.positions  # the run persisted the current managed set
 
 
+def test_loop_writes_dashboard_positions_for_manual_main_visibility(tmp_path):
+    """Manual main runs only the order loop, so the order loop itself must publish managed
+    positions to shared/state/dashboard.json for the dashboard /api/positions view."""
+    runtime, rt = _rt(tmp_path, price=70500.0)
+    rt.position_store.save(
+        RuntimeState(positions={"005930": _position("005930", 10)}, declared_external=frozenset())
+    )
+    boot = boot_rehydrate_or_halt(rt, holdings=(_h("005930", 10),))
+
+    run_order_loop(
+        runtime, rt, boot, max_ticks=1, sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY
+    )
+
+    dashboard = read_json(tmp_path / "state" / "dashboard.json")
+    assert dashboard["system"]["loop_running"] is True
+    assert dashboard["positions"][0]["symbol"] == "005930"
+    assert dashboard["positions"][0]["current_price"] == 70500.0
+
+
 def test_persist_preserves_declared_external(tmp_path):
     """Re-saving bot positions each tick must PRESERVE the operator's declared_external (the
     quarantine declaration is never dropped just because the loop re-wrote its own positions)."""
@@ -1056,81 +1099,6 @@ def test_holiday_calendar_open_day_unchanged(tmp_path):
     rt2 = dc_replace(rt, trading_calendar=_StubTradingCalendar(True))
     report = order_tick(runtime, rt2, {}, now=_FRI_MIDDAY)
     assert report.session_open is True
-
-
-# --------------------------- B-1-4 trading arm (unattended-BUY defense) ---------------------------
-
-
-def _boot(rt):
-    return boot_rehydrate_or_halt(rt, holdings=())
-
-
-def test_run_order_loop_disarmed_when_require_arm_and_no_arm(tmp_path):
-    """REQUIRE_TRADING_ARM on + no (fresh) arm file → the tick is DISARMED: new entries paused.
-    The unattended launchd case — even ENABLE_TRADING left on places no BUYs without a fresh arm."""
-    runtime, rt = _rt(tmp_path)
-    reports = run_order_loop(
-        runtime, rt, _boot(rt), max_ticks=1,
-        require_trading_arm=True, arm_path=tmp_path / "trading_arm.json",  # absent → disarmed
-        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
-    )
-    assert reports[0].trading_disarmed is True
-    assert reports[0].orders_submitted == 0
-
-
-def test_run_order_loop_armed_with_fresh_arm(tmp_path):
-    """REQUIRE_TRADING_ARM on + a FRESH arm (armed_until in the future) → NOT disarmed (entries
-    allowed). The attended-session case: the operator armed via --arm-minutes."""
-    arm_path = tmp_path / "trading_arm.json"
-    arm_for_minutes(arm_path, 60.0, _FRI_MIDDAY)  # armed for 60 min from the loop's clock
-    runtime, rt = _rt(tmp_path)
-    reports = run_order_loop(
-        runtime, rt, _boot(rt), max_ticks=1,
-        require_trading_arm=True, arm_path=arm_path,
-        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
-    )
-    assert reports[0].trading_disarmed is False
-
-
-def test_run_order_loop_disarmed_when_require_arm_and_arm_path_none(tmp_path):
-    """Misconfig fail-CLOSED: REQUIRE_TRADING_ARM on but arm_path is None (no resolvable arm file) →
-    DISARMED, never fail-open into trading. `require_arm and (arm_path is None or ...)` short-circuits."""
-    runtime, rt = _rt(tmp_path)
-    reports = run_order_loop(
-        runtime, rt, _boot(rt), max_ticks=1,
-        require_trading_arm=True, arm_path=None,
-        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
-    )
-    assert reports[0].trading_disarmed is True
-
-
-def test_run_order_loop_arm_not_consulted_when_require_off(tmp_path):
-    """Opt-in: REQUIRE_TRADING_ARM off (default) → the arm is never consulted; trading_disarmed is
-    always False even with no arm file. Existing behaviour is unchanged."""
-    runtime, rt = _rt(tmp_path)
-    reports = run_order_loop(
-        runtime, rt, _boot(rt), max_ticks=1,
-        require_trading_arm=False, arm_path=tmp_path / "trading_arm.json",  # absent, but ignored
-        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
-    )
-    assert reports[0].trading_disarmed is False
-
-
-def test_run_order_loop_disarms_when_arm_expires_midsession(tmp_path):
-    """An arm valid 10 min disarms once the clock passes it (re-read each tick): armed at t0,
-    disarmed at t0+11min. Pins the mid-session expiry path."""
-    arm_path = tmp_path / "trading_arm.json"
-    arm_for_minutes(arm_path, 10.0, _FRI_MIDDAY)
-    runtime, rt = _rt(tmp_path)
-    # tick 1 at _FRI_MIDDAY (armed), tick 2 at +11 min (expired → disarmed)
-    clock = iter([_FRI_MIDDAY, _FRI_MIDDAY + timedelta(minutes=11)])
-    reports = run_order_loop(
-        runtime, rt, _boot(rt), max_ticks=2,
-        require_trading_arm=True, arm_path=arm_path,
-        sleep_fn=lambda _: None, now_fn=lambda: next(clock),
-    )
-    assert reports[0].trading_disarmed is False  # within the 10-min window
-    assert reports[1].trading_disarmed is True   # expired → disarmed
 
 
 def test_boot_recovery_alerts_operator(tmp_path):

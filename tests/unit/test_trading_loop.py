@@ -300,6 +300,7 @@ def test_dashboard_watchlist_row_when_no_entry(tmp_path: Path) -> None:
     wl = state.watchlist[0]
     assert wl.symbol == _SYM
     assert wl.decision == "REJECT"
+    assert wl.candidate_state == "WATCHING"
 
 
 # --------------------- RG-M2 gross exposure cap (shadow path) ---------------------
@@ -398,6 +399,9 @@ def test_gross_cap_blocks_second_same_tick_entry(tmp_path: Path) -> None:
     ]
     assert blocked
     assert blocked[-1]["hard_block"] == HardBlockCode.GROSS_EXPOSURE_EXCEEDED.value
+    state = loop.dashboard_state()
+    rows = {w.symbol: w for w in state.watchlist}
+    assert rows[sym_b].candidate_state == "BLOCKED"
 
 
 def test_goflat_failed_unmanaged_inventory_counts_toward_gross(tmp_path: Path) -> None:

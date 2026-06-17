@@ -34,7 +34,7 @@ _PATH = "/uapi/domestic-stock/v1/quotations/chk-holiday"
 def _build_client(settings, *, quote_namespace: bool):
     """read-only 클라이언트. quote_namespace=True면 KIS_QUOTE_*(P2-6, 계좌 없는 prod quote 키)로
     빌드(observe와 동일 패턴: KisQuoteOnlyConfig=계좌 필드 자체가 없어 주문 구조적 불가). False면
-    discord read-only 키(DiscordEnvGuard로 계좌/ENABLE_TRADING 부재 검증)."""
+    discord read-only 키(DiscordEnvGuard로 계좌번호 부재 검증)."""
     if not quote_namespace:
         DiscordEnvGuard.check(settings)
         return build_quote_client(settings), settings.get("KIS_ENV")

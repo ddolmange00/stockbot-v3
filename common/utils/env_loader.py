@@ -7,8 +7,7 @@ Usage:
 
 Boot guards:
     DiscordEnvGuard.check(settings)   — raises if KIS keys present
-    TraderEnvGuard.check(settings)    — raises if KIS_ENV mismatch or
-                                        prod+ENABLE_TRADING without confirm
+    TraderEnvGuard.check(settings)    — raises if KIS_ENV/base-url mismatch
 """
 from __future__ import annotations
 
@@ -121,9 +120,8 @@ class Settings:
             return True
         if token in _FALSE_TOKENS:
             return False
-        # Present but unrecognized → fail closed (do NOT silently treat a typo'd
-        # ENABLE_TRADING as False and defeat the boot guard). Value not echoed
-        # (uniform "never print an env value" rule).
+        # Present but unrecognized → fail loud. Value not echoed (uniform
+        # "never print an env value" rule).
         raise EnvLoadError(f"{key} must be a boolean (true/false)")
 
     def has(self, key: str) -> bool:
@@ -209,7 +207,7 @@ class DiscordEnvGuard:
     (KIS_APP_KEY / KIS_APP_SECRET) for live KR quotes, so those are now permitted.
     What stays hard-blocked is anything that turns a quote key into an
     order/balance key — KIS_ACCOUNT_NO (CANO unlocks inquire-balance and
-    order-cash) and ENABLE_TRADING=true. With no account number injected the
+    order-cash). With no account number injected the
     credentials are structurally incapable of placing an order or reading a
     balance, so the relaxation does not give the scanner trading power. DART /
     BOK / Naver / other analysis keys were never blocked and are unaffected.
@@ -224,11 +222,6 @@ class DiscordEnvGuard:
                 f"quotes-only and must never hold an account number (CANO unlocks "
                 f"inquire-balance / order-cash): {found}"
             )
-        if settings.get_bool("ENABLE_TRADING"):
-            raise BootGuardError(
-                "v3_discord: ENABLE_TRADING=true is not allowed in the discord process"
-            )
-
 
 class TraderEnvGuard:
     """Verifies trader env consistency before boot."""
@@ -243,20 +236,10 @@ class TraderEnvGuard:
 
         base_url = settings.get("KIS_BASE_URL", "").rstrip("/")
 
-        if kis_env == "PROD":
-            if base_url and base_url not in _KIS_PROD_URLS:
-                raise BootGuardError(
-                    f"v3_trader: KIS_ENV=prod but KIS_BASE_URL looks like paper: {base_url!r}"
-                )
-            enable_trading = settings.get_bool("ENABLE_TRADING")
-            if enable_trading:
-                confirm = settings.get("CONFIRM_LIVE_TRADING", "")
-                if confirm != "YES_I_UNDERSTAND":
-                    raise BootGuardError(
-                        "v3_trader: ENABLE_TRADING=true with KIS_ENV=prod requires "
-                        "CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND"
-                    )
-
+        if kis_env == "PROD" and base_url and base_url not in _KIS_PROD_URLS:
+            raise BootGuardError(
+                f"v3_trader: KIS_ENV=prod but KIS_BASE_URL looks like paper: {base_url!r}"
+            )
         if kis_env == "PAPER" and base_url and base_url not in _KIS_PAPER_URLS and base_url in _KIS_PROD_URLS:
             raise BootGuardError(
                 f"v3_trader: KIS_ENV=paper but KIS_BASE_URL looks like prod: {base_url!r}"

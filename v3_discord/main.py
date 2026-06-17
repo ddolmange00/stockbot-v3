@@ -27,7 +27,7 @@ log = get_logger(__name__)
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="v3_discord bot")
-    parser.add_argument("--env-file", required=True, help="Path to discord.env file")
+    parser.add_argument("--env-file", default="env/discord.env", help="Path to discord.env file")
     parser.add_argument("--log-json", action="store_true", help="Emit JSON log lines")
     return parser.parse_args(argv)
 

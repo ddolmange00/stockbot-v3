@@ -5,7 +5,7 @@
 
 현재: **[2026-06-15 섀도우 기본거래 전환 + 첫 attended paper 점화 + 매매 시나리오 레이어]**
 **① 첫 attended paper 양성경로 점화 성공(`launchctl kickstart`, PID 10527)**: 구 launchd order(PID 45589·
-구코드·--enable-live-indicators·매매0)를 SIGTERM 정지 후 plist에서 폐기 플래그 제거→신 코드 reload+kickstart.
+구코드·폐기된 live-indicator opt-in 플래그·매매0)를 SIGTERM 정지 후 plist에서 폐기 플래그 제거→신 코드 reload+kickstart.
 검증: auth_ok·session_open·**라이브 rvol 실값**(0.4~1.18, 이전 0)·**regime=bull 라벨only(게이트 아님)**·무효화 veto
 측정·crash0·방화벽3중 무접촉. 0주문=**정직한 0**(셋업 트리거 미도달, regime 차단 아님 — 이제 어떤 후보든
 rvol_confirm+level_respect+트리거 충족 시 레짐무관 발화). 데이터=매 틱 entry_evals/invalidation/regime 라벨 누적.
@@ -22,21 +22,21 @@ honest-None·드리프트 가드(scanner==watcher). **S3** observe _setup_risk_r
 ─────────────────────────────────────────
 **[직전: 섀도우 기본거래 전환 코드 — kospi_trend_ok 게이트 영구 제거]**
 **대표님 격노 지적이 정곡**: 장중 2회 켰는데 매매 0건 → 측정-우선이 정작 측정할 매매를 구조적으로 막는 자기모순.
-진짜 원인=기본값이 전부 OFF로 박힘(NullIndicatorFeed 기본·--enable-live-indicators opt-in·REGIME_SOFT_PAPER off).
+진짜 원인=당시 기본값이 전부 OFF로 박힘(NullIndicatorFeed 기본·live-indicator opt-in·regime soft 토글 off).
 **집행(`f986348`, 4033 passed·ruff clean)**: 갈아엎을 11파일 외부백업(`/Users/ljm/STOCKBOT_V3_backups/shadow-default-*`)
 후 ①**반전#1 라이브 지표 paper 기본 ON**(build_order_runtime이 indicators/factory 없고 runtime.config.env=="paper"면
 KisIndicatorFeed 기본생성 — MAIN config.env 기준=quote-split prod 누설 차단·Codex MINOR; NullIndicatorFeed는 이제
 `--no-live-indicators` opt-out). 0거래 진짜원인(rvol/atr=0→activation 미발화→would_trigger 영구False) 제거=섀도우가
 실매매로 forward 표본 생성. ②**반전#2 kospi_trend_ok/market_regime_ok 게이트 영구 제거**(KospiTrendOk/MarketRegimeOk
-조건·params·REGIME_SOFT_PAPER 토글·resolve_regime_soft_conditions·soft_conditions 머신·kospi_regime_signals 주입 전부
+조건·params·당시 regime soft 토글·resolve_regime_soft_conditions·soft_conditions 머신·kospi_regime_signals 주입 전부
 삭제; candidate_schema는 legacy 토큰 reject→**strip**[count 로그]·진짜 미등록은 fail-loud; KospiRegime/Feed는 BULL/
 SIDEWAYS/BEAR 코호트 LABEL로 보존=measure-first 축, 게이트 아님). **불가침**=KisOrderClient(env!='paper'→OrderGateError)·
 config(prod→KisConfigError)·TraderEnvGuard 3중 무접촉·합성스톱/kill/reconcile/veto(S2-d)/naked/EXIT 라이브 유지(regime 미참조).
 **방법=대표님 SOP 풀루프**: 4박사 설계토론(`wf_37bc2c2c`)→합성→Codex /codex-safety xhigh(CRITICAL/MAJOR 0·방화벽 라인단위
 실증·apply-with-fixes)→MINOR 2+발전아이디어 반영(live_feed_built가 Null factory엔 regime feed 미생성·stale 주석 정정·
 드리프트 가드 소스전체). 신규 `test_shadow_default.py` 드리프트 가드("다시 박히면 안 됨" CI 강제: regime 조건 재등록 금지·
-REGIME_SOFT_PAPER/--enable-live-indicators 부활 금지·방화벽 핀). **━━ 다음 ━━**: ①**첫 attended paper 양성경로 점화**
-(env=paper+ENABLE_TRADING, 라이브 지표 기본 ON·소액·kill-switch·/codex-safety 입회 — would_trigger 첫 LIVE 전이) ②검증 후
+폐기된 regime/live-indicator 토글 부활 금지·방화벽 핀). **━━ 다음 ━━**: ①**첫 attended paper 양성경로 점화**
+(`--system-mode paper_execution`, 라이브 지표 기본 ON·소액·kill-switch·/codex-safety 입회 — would_trigger 첫 LIVE 전이) ②검증 후
 launchd 무인 일일 paper 스케줄(매 장중 자동→regime 전반 거래데이터 매일 축적=섀도우 데이터가 진짜로 쌓이기 시작)
 ③누적 후 thesis/regime cohort forward edge 측정→가중(원칙 G). 라이브 자본은 섀도우 몇 달 후.
 ─────────────────────────────────────────
@@ -183,7 +183,7 @@ fail-loud, partial-cancel terminal 관측불가→완전체결까지 청산defer
 
 **T5 attended 셰이크아웃 음성경로 PASS(2026-06-09 화, owner attended)**: 첫 order-capable 점화. 하락장
 (KOSPI 7484<MA20 7938·20d −0.08%→kospi_trend_ok 종일 FAIL)이라 진입 0건 예측→실현(라이브 probe로 확정,
-NA 아닌 진짜 FAIL). 검증: ENABLE_TRADING=true boot 게이트 정확개방→런후 false 롤백·라이브 KisIndicatorFeed
+NA 아닌 진짜 FAIL). 검증: 당시 env 게이트 boot 개방→런후 롤백·라이브 KisIndicatorFeed
 wiring 무크래시·regime 게이트가 전 후보 정확차단·naked 매틱 []·KIS transient 4건(ConnectTimeout/Error)
 fail-soft 흡수·supervisor 20틱 clean stop·durable runtime_state positions{}/open_buys{}·alert 0·reconcile 0·
 git clean. **미검증=양성경로(주문제출→체결→C3 합성스톱무장→position build)=상승장 재실행 대기.** 점화前 의무
@@ -684,7 +684,7 @@ funnel·A-4-2 perf/pnl·A-4-3 chart·A-4-4 news·A-4-5 예약브리핑·A-4-6 mt
 v3_trader gated 제외. B-2-1 포지션 변동 알림 보강. baseline **2837 passed**.
 **다음 세션 인수인계**: 대표님 결정 = **음성경로 점화 + 우량주/지지선 cohort 관찰**(미실행).
 ①Codex gold 교차(09:26+, `/codex-safety`로 자체스택 PROVISIONAL 닫기) ②order_loop 음성경로
-점화(ENABLE_TRADING=true·`--enable-live-indicators`·`--max-ticks 20`·attended, kospi FAIL이라
+점화(`--system-mode paper_execution`·`--max-ticks 20`·attended, kospi FAIL이라
 진입 0 예상)하며 후보 cohort 태그(우량 FUND_QUALITY_STRONG·지지선 LEVEL_CONFLUENCE·S1/S4)+
 order_loop watch/queue 지지선 추적이 잘 관찰되는지 확인 ③양성경로(주문→체결→C3 합성스톱→build)는
 상승장 거래일 대기. ⚠️라이브 KIS 명령(observe/order_loop)은 secret guard로 **대표님 터미널 직접
@@ -755,7 +755,7 @@ baseline **3,164 passed**·ruff clean. **owner 액션**: ①텔레그램 자격 
 4키 주입(선택, example 참조 — 미주입=현행 단일키) ③실 env PAPER_TAX_RATE_PCT 0.18→0.20 확인.
 
 **P4 점화 preflight ⓒ 완료(2026-06-12, order-path)**: **"상승장" 게이트 오류부터 정정** — paper 점화는 상승장
-불요. `REGIME_SOFT_PAPER=true`(paper 전용, plist env 기설정)가 하락장에서 kospi_trend_ok를 non-blocking으로
+불요. 당시 paper 전용 regime soft 설정이 하락장에서 kospi_trend_ok를 non-blocking으로
 만들어 진입 발화(soft_unmet 기록만, observe_loop.py:369·791·order_loop 적용) = P5 "하락장=기회" 메커니즘.
 P4 점화 게이트 = **장중(라이브 시세)+attended+kill-switch+preflight**뿐, regime 무관. **본 작업 = equity-stale
 신규 진입 자동 PAUSE**: `equity_stale = live_equity is None and account_equity > 0`(라이브 잔고 소싱 실패 +
@@ -779,21 +779,18 @@ attribution noise(MINOR, defer 동의).
 ⓐ `--account-equity` help 명확화 + 양수 inject 부팅 경고(테스트용·live 성공 시 덮어쓰임·실패 시 ⓒ가 PAUSE,
 라이브 점화엔 0). ⓑ 부팅 시 legacy(pre-RG-M2) open-BUY 인텐트(commit_price=None) 표면화(gross stop FLOOR
 under-count). Codex /codex-safety GO + LOW 정정(legacy open_buy는 정상 재시작 안 지움=fill 재입양/수동 reconcile).
-**B-1-4 무인 BUY 가드(`549c3cc`, 만료형 trading-arm opt-in 기본 OFF)**=`v3_trader/risk/trading_arm.py`(read=FAIL-CLOSED·
-write·arm_for_minutes, kill-switch 역게이트) + REQUIRE_TRADING_ARM env + --arm-minutes N(MAX_ARM_MINUTES=720 클램프).
-켜면 신규 진입이 신선한 arm 요구 → attended 1회 무장→만료→다음날 무인 실행(플래그 미전달)은 매수0(ENABLE_TRADING
-방치해도 구조적 차단). order_tick skip_submit|=trading_disarmed(entry-only·청산/kill/관리 무관)·매 틱 재read.
+**B-1-4 무인 BUY 가드(`549c3cc`, 2026-06-17 superseded)**=초기에는 만료형 trading-arm opt-in 구조였으나,
+현재 active order_loop에서는 제거됐다. 주문 권한 SSOT는 `TradingSystemMode`이며 기본 `shadow_record`는 주문 없이
+would-order만 기록하고, 모의 주문은 명시적 `--system-mode paper_execution`에서만 가능하다.
 **검증=Codex /codex-safety 4라운드 + deep-review 30-agent**: 실결함 적발·근본수정 — fail-closed 크래시 갭 3종
 (비-UTF-8 UnicodeDecodeError·3.11 int-digit ValueError·astimezone OverflowError→broad except로 매 틱 보호경로
 크래시 차단=CRITICAL)·**MAJOR --arm-minutes 상한 없음**(fat-finger 다일 arm=방어 자체 footgun→720 클램프)·arm write
-실패 graceful·relative cwd 경고. **3,196 passed**·ruff clean·+34 테스트. **⚠️ owner 액션(미적용=B-1-4 방어 OFF)**:
-①`env/trader.paper.env`에 `REQUIRE_TRADING_ARM=true`(example 참조) ②attended 점화 시 `--arm-minutes 480`
-③**deployed env에 ENABLE_TRADING=true 적발(Codex)** — 의도 아니면 false. kill_switch.py 동일 except 갭=별도 task 등록(선재).
+실패 graceful·relative cwd 경고. **3,196 passed**·ruff clean·+34 테스트. 위 owner 액션은 폐기됐다.
+kill_switch.py 동일 except 갭=별도 task 등록(선재).
 **→ P4 점화 preflight 전체(ⓐⓑⓒ) + B-1-4 완료**.
 
 **6/12 09:00 order-루프 사고 근본규명+수정(2026-06-13, `323d0b2`)**: 대표님 지적("섀도우 의도로 true")이
-맞았음 — ENABLE_TRADING=true는 의도된 섀도우 설정(6/12 로그로 확정: enable_trading:true+live indicators+
-regime_soft). **진짜 문제 = order 루프가 부팅 38초 만에 죽어 섀도우가 실제로 안 돌고 있었음**(주문 0).
+맞았음 — 당시 env true는 섀도우 의도였으나, 현재 구조에서는 주문권한이 아니다. **진짜 문제 = order 루프가 부팅 38초 만에 죽어 섀도우가 실제로 안 돌고 있었음**(주문 0).
 근본인과(전부 실측): ①observe/order launchd 같은 초 부팅(같은 paper 키)+전일 09:00 토큰이 08:50 만료
 (24h−10min)→매 영업일 동시 캐시미스→동시발급→KIS 1키/1분→order 403 ②당시 HEAD(b16fefa)는 P2-3 캐시
 이전 ③supervisor 재시작 2/4/8/16s(30s)<60s cooldown→전부 차단→5크래시 브레이커 영구 halt. P2-3 배포 후에도

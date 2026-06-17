@@ -6,7 +6,7 @@
 
   READ-ONLY: scan_runner는 라이브 KRX 일봉(universe/scout) + 라이브 KIS UN 분봉(ORB/VWAP
   soft 태그)으로 candidate/reject 파일만 생산한다(주문 0, KIS 계좌 없음 — DiscordEnvGuard가
-  KIS_ACCOUNT_NO/ENABLE_TRADING 차단). 무인 BUY 리스크 없음. one-shot(매 실행 1회 종료).
+  KIS_ACCOUNT_NO 차단). 무인 BUY 리스크 없음. one-shot(매 실행 1회 종료).
 
   profile=intraday_hot → execute_live_scan이 KIS 분봉 provider를 조립(build_quote_client,
   계좌없는 read-only). 분봉 fetch는 scout_score 상위 (top_n+margin)종목에만(rate-limit cap).
@@ -43,6 +43,9 @@
 <dict>
   <key>Label</key>
   <string>com.stockbot.v3.discord.scan.intraday</string>
+
+  <key>Disabled</key>
+  <true/>
 
   <key>ProgramArguments</key>
   <array>

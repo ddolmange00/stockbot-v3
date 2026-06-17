@@ -15,6 +15,7 @@ from common.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
     SystemStatus,
+    WatchlistView,
 )
 from v3_trader.execution.entry_gate import GateDecision
 from v3_trader.execution.position_ownership import classify_holdings
@@ -69,6 +70,8 @@ def test_entry_eval_row_invalidation_fields_default_and_to_dict():
     d = row.to_dict()
     assert d["invalidated"] is False
     assert d["invalidation_fired"] == [] and d["invalidation_skipped"] == []
+    assert row.candidate_state is None
+    assert d["candidate_state"] is None
     # 명시 값도 직렬화(리스트로)
     row2 = EntryEvalRow(
         symbol="000660", activation_state="activated", activated=True, unmet=(),
@@ -192,6 +195,63 @@ def test_decision_ready_enter_when_would_trigger():
     assert row.decision == "READY_ENTER"
     assert row.score == 80.0
     assert row.sl is None and row.tp1 is None and row.rr is None  # 후보에 시나리오 없음 → blank
+
+
+def test_candidate_state_derived_from_observe_entry_eval():
+    report = _report(
+        entry_evals={
+            "A": _eval("A", would_trigger=True),
+            "B": _eval("B", activated=True, would_trigger=False, trigger_intent="pullback_limit"),
+            "C": _eval("C", state="context_only", activated=False, unmet=("rvol_confirm",)),
+        },
+        gate_decisions={
+            "A": GateDecision(allowed=True, reasons=()),
+            "B": GateDecision(allowed=True, reasons=()),
+            "C": GateDecision(allowed=True, reasons=()),
+        },
+        snapshots={"A": _snap("A"), "B": _snap("B"), "C": _snap("C")},
+    )
+    state = build_observe_dashboard_state(
+        report, (_cand("A"), _cand("B"), _cand("C")), generated_at=_TS,
+    )
+    rows = {r.symbol: r for r in state.watchlist}
+    assert rows["A"].candidate_state == "ENTRY_ELIGIBLE"
+    assert rows["B"].candidate_state == "ARMED"
+    assert rows["C"].candidate_state == "WATCHING"
+    # Existing activation-state field remains unchanged; candidate_state is an additive lifecycle view.
+    assert rows["A"].state == "activated"
+
+
+def test_candidate_state_invalidated_and_blocked_are_distinct():
+    report = _report(
+        entry_evals={
+            "A": EntryEvalRow(
+                symbol="A", activation_state="activated", activated=True, unmet=(),
+                trigger_intent="immediate", limit_price=None, gate_allowed=True,
+                would_trigger=True, invalidated=True,
+                invalidation_fired=("support_break_intraday",),
+            ),
+            "B": _eval("B", gate_allowed=False, would_trigger=True),
+        },
+        gate_decisions={
+            "A": GateDecision(allowed=True, reasons=()),
+            "B": GateDecision(allowed=False, reasons=("symbol_blocked",)),
+        },
+        snapshots={"A": _snap("A"), "B": _snap("B")},
+    )
+    state = build_observe_dashboard_state(report, (_cand("A"), _cand("B")), generated_at=_TS)
+    rows = {r.symbol: r for r in state.watchlist}
+    assert rows["A"].candidate_state == "INVALIDATED"
+    assert rows["B"].candidate_state == "BLOCKED"
+
+
+def test_candidate_state_roundtrips_and_old_json_defaults_blank():
+    row = WatchlistView.from_dict({
+        "symbol": "A", "state": "activated", "decision": "READY_ENTER",
+        "candidate_state": "ENTRY_ELIGIBLE",
+    })
+    assert row.candidate_state == "ENTRY_ELIGIBLE"
+    assert WatchlistView.from_dict({"symbol": "B", "state": "x", "decision": "OBSERVING"}).candidate_state is None
 
 
 # ----------- Action 슬라이스: 대시보드는 스캐너 시나리오(scenario_*)를 read-only 투영 -----------

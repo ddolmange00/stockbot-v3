@@ -44,6 +44,7 @@ from v3_trader.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
+from v3_trader.runtime.trading_system_mode import TradingSystemMode
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -82,13 +83,12 @@ def _balance_row(symbol: str, qty: int, avg: float = 70000.0) -> dict[str, str]:
     }
 
 
-def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
+def _settings(tmp_path) -> Settings:
     return Settings(
         {
             "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
-            "ENABLE_TRADING": enable_trading,
             "SHARED_STATE_DIR": str(tmp_path / "state"),
             "SHARED_LOG_DIR": str(tmp_path / "logs"),
         },
@@ -145,7 +145,10 @@ def _router(*, holdings_box, price_box, order_response=None, equity=None) -> htt
     return httpx.MockTransport(handler)
 
 
-def _rt(tmp_path, *, rows=(), price=None, order_response=None, equity=None):
+def _rt(
+    tmp_path, *, rows=(), price=None, order_response=None, equity=None,
+    system_mode: TradingSystemMode = TradingSystemMode.PAPER_EXECUTION,
+):
     holdings_box = {"rows": list(rows)}
     price_box = {"price": price}
     http = httpx.Client(
@@ -155,7 +158,7 @@ def _rt(tmp_path, *, rows=(), price=None, order_response=None, equity=None):
         )
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    return runtime, build_order_runtime(runtime), holdings_box, price_box
+    return runtime, build_order_runtime(runtime, system_mode=system_mode), holdings_box, price_box
 
 
 def _position(

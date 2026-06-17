@@ -25,7 +25,6 @@ def _config(app_key="k" * 36, app_secret="s" * 180):
         account_no="12345678",
         account_pd="01",
         tr_ids=PAPER_TR_IDS,
-        enable_trading=False,
     )
 
 

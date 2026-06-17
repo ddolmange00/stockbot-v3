@@ -41,7 +41,7 @@ def _settings(tmp_path, **overrides):
     base = {
         "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
         "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
-        "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01", "ENABLE_TRADING": "false",
+        "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
         "SHARED_STATE_DIR": str(tmp_path / "state"),
         "SHARED_LOG_DIR": str(tmp_path / "logs"),
     }
@@ -117,11 +117,9 @@ def test_bad_env_value_fails_closed(tmp_path):
         ))
 
 
-@pytest.mark.parametrize(
-    "forbidden", ["KIS_QUOTE_ACCOUNT_NO", "KIS_QUOTE_ACCOUNT_PD", "KIS_QUOTE_ENABLE_TRADING"]
-)
+@pytest.mark.parametrize("forbidden", ["KIS_QUOTE_ACCOUNT_NO", "KIS_QUOTE_ACCOUNT_PD"])
 def test_account_vars_in_quote_namespace_fail_closed(tmp_path, forbidden):
-    """quote 네임스페이스에 계좌/거래 변수 = 2번째 키를 거래 가능하게 만들려는 시도 → 부팅 거부.
+    """quote 네임스페이스에 계좌 변수 = 2번째 키를 거래 가능하게 만들려는 시도 → 부팅 거부.
 
     (Codex MAJOR-1: security.md의 '계좌 변수 fail-closed' 서술을 코드로 실현하는 구조 방화벽.)
     """
@@ -215,7 +213,7 @@ def test_observe_runtime_routes_feed_through_quote_client(tmp_path):
 def test_order_runtime_indicators_factory_gets_quote_client(tmp_path):
     from v3_trader.runtime.order_loop import build_order_runtime
 
-    s = _settings(tmp_path, **QUOTE_KEYS, ENABLE_TRADING="true")
+    s = _settings(tmp_path, **QUOTE_KEYS)
     rt, http = _live_runtime(tmp_path, s)
     seen = []
 
@@ -269,12 +267,15 @@ def test_quote_auth_death_degrades_to_none_snapshot_not_crash(tmp_path):
 def test_order_client_always_uses_main_paper_config(tmp_path):
     """주문 클라이언트는 quote-split 여부와 무관하게 주(paper) 계좌 config로만 구성된다."""
     from v3_trader.runtime.order_loop import build_order_runtime
+    from v3_trader.runtime.trading_system_mode import TradingSystemMode
 
-    s = _settings(tmp_path, **QUOTE_KEYS, ENABLE_TRADING="true")
+    s = _settings(tmp_path, **QUOTE_KEYS)
     rt, http = _live_runtime(tmp_path, s)
     with http:
         stack = build_quote_stack(s, http=rt.http)
-        ort = build_order_runtime(rt, quote_stack=stack)
+        ort = build_order_runtime(
+            rt, quote_stack=stack, system_mode=TradingSystemMode.PAPER_EXECUTION
+        )
     assert ort.order_client._config is rt.config  # 주문 경로 = 주 키/계좌, quote config 불개입
     assert ort.order_client._config.env == "paper"
 
@@ -282,7 +283,7 @@ def test_order_client_always_uses_main_paper_config(tmp_path):
 def test_order_runtime_without_stack_factory_gets_main_client(tmp_path):
     from v3_trader.runtime.order_loop import build_order_runtime
 
-    s = _settings(tmp_path, ENABLE_TRADING="true")
+    s = _settings(tmp_path)
     rt, http = _live_runtime(tmp_path, s)
     seen = []
 

@@ -38,6 +38,7 @@ from v3_trader.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
+from v3_trader.runtime.trading_system_mode import TradingSystemMode
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -94,13 +95,12 @@ def _balance_row(symbol: str, qty: int, avg: float = 72600.0) -> dict[str, str]:
     }
 
 
-def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
+def _settings(tmp_path) -> Settings:
     return Settings(
         {
             "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
-            "ENABLE_TRADING": enable_trading,
             "SHARED_STATE_DIR": str(tmp_path / "state"),
             "SHARED_LOG_DIR": str(tmp_path / "logs"),
         },
@@ -152,14 +152,17 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None,
 
 
 def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_response=None,
-        vwap=None, live_equity: float | None = _EQUITY):
+        vwap=None, live_equity: float | None = _EQUITY,
+        system_mode: TradingSystemMode = TradingSystemMode.PAPER_EXECUTION):
     box = holdings_box if holdings_box is not None else {"rows": []}
     http = httpx.Client(
         transport=_router(holdings_box=box, price=price, order_response=order_response, vwap=vwap,
                           live_equity=live_equity)
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators())
+    rt = build_order_runtime(
+        runtime, indicators=indicators or _StubIndicators(), system_mode=system_mode
+    )
     return runtime, rt, box
 
 
@@ -196,6 +199,8 @@ def test_null_indicator_feed_submits_no_order(tmp_path):
     )
     assert report.entry_evals[TARGET].activated is False
     assert report.entry_evals[TARGET].would_trigger is False
+    assert report.entry_evals[TARGET].candidate_state == "WATCHING"
+    assert report.entry_evals[TARGET].to_dict()["candidate_state"] == "WATCHING"
     assert report.orders_submitted == 0
     assert TARGET not in report.submissions
 
@@ -298,6 +303,31 @@ def test_stub_indicator_submits_one_market_buy(tmp_path):
     assert sidecar is not None
     assert sidecar.broker_order_no == "0000117057"
     assert sidecar.decision is not None and sidecar.decision.is_entering
+
+
+def test_shadow_record_does_not_submit_or_create_open_buy(tmp_path):
+    """Default shadow mode evaluates the full entry path but records the would-order only.
+
+    It must not call KIS order-cash, create an OSM order, attach sidecar state, or persist an
+    open BUY intent. Those mutations belong only to paper_execution.
+    """
+    runtime, rt, _ = _rt(tmp_path, system_mode=TradingSystemMode.SHADOW_RECORD)
+    ledger = LoopLedger()
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        now=_FRI_MIDDAY, ledger=ledger,
+    )
+    sub = report.submissions[TARGET]
+    assert report.entry_evals[TARGET].would_trigger is True
+    assert report.entry_evals[TARGET].candidate_state == "ENTRY_ELIGIBLE"
+    assert sub.submitted is False
+    assert sub.action == "shadow_record"
+    assert sub.candidate_state == "ENTRY_ELIGIBLE"
+    assert sub.to_dict()["candidate_state"] == "ENTRY_ELIGIBLE"
+    assert sub.qty > 0
+    assert sub.osm_order_id is None
+    assert rt.observe.osm.all_orders() == ()
+    assert ledger.open_buys == {}
 
 
 def test_trading_disarmed_pauses_entry_submission(tmp_path):
@@ -713,7 +743,8 @@ def test_max_positions_bounds_same_tick_entries(tmp_path):
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(
-        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1)
+        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1),
+        system_mode=TradingSystemMode.PAPER_EXECUTION,
     )
     report = order_tick(
         runtime, rt, {},
@@ -731,7 +762,8 @@ def test_max_positions_blocks_all_when_already_full(tmp_path):
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(
-        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1)
+        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1),
+        system_mode=TradingSystemMode.PAPER_EXECUTION,
     )
     managed = {"005930": _position(symbol="005930")}  # already at cap (1)
     report = order_tick(
@@ -755,7 +787,8 @@ def test_max_positions_counts_unknown_buy_as_commitment(tmp_path):
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(
-        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1)
+        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1),
+        system_mode=TradingSystemMode.PAPER_EXECUTION,
     )
     ledger = LoopLedger()
     order_tick(
@@ -783,6 +816,7 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     rt = build_order_runtime(
         runtime, indicators=_StubIndicators(),
         risk_params=RiskParams(max_positions=5, max_gross_exposure_pct=25.0),
+        system_mode=TradingSystemMode.PAPER_EXECUTION,
     )
     ledger = LoopLedger()
     report = order_tick(

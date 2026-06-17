@@ -15,7 +15,7 @@
 > `AUTHORITY.md`→`state/STATUS.md`→최근 `state/JOURNAL/`, 그 다음 boot pre-flight
 > `.venv/bin/python scripts/aibrain/validate_state.py` + `manifest.py --verify`). **평소엔 위 ⛔ 대로 대기**(읽기만,
 > 추정 브리핑 금지와 정합). backlog SSOT=`aibrain/state/backlog/AB-*.md`(남은 마이그레이션 T3-T7 추적).
-> 측정 게이트=원칙 G(forward verdict/observe, 백테스트 아님). 엔진(`aibrain/engine/*`) 자율수정 금지.
+> 운영 원칙=원칙 G(검증된 엔진 기본 ON·shadow 실환경 기록으로 튜닝, 측정-우선/family 비우기 폐기). 엔진(`aibrain/engine/*`) 자율수정 금지.
 
 ---
 
@@ -52,7 +52,7 @@
 
 현재: **[2026-06-15 섀도우 기본거래 전환 + 첫 attended paper 점화 + 매매 시나리오 레이어]**
 **① 첫 attended paper 양성경로 점화 성공(`launchctl kickstart`, PID 10527)**: 구 launchd order(PID 45589·
-구코드·--enable-live-indicators·매매0)를 SIGTERM 정지 후 plist에서 폐기 플래그 제거→신 코드 reload+kickstart.
+구코드·폐기된 live-indicator opt-in 플래그·매매0)를 SIGTERM 정지 후 plist에서 폐기 플래그 제거→신 코드 reload+kickstart.
 검증: auth_ok·session_open·**라이브 rvol 실값**(0.4~1.18, 이전 0)·**regime=bull 라벨only(게이트 아님)**·무효화 veto
 측정·crash0·방화벽3중 무접촉. 0주문=**정직한 0**(셋업 트리거 미도달, regime 차단 아님 — 이제 어떤 후보든
 rvol_confirm+level_respect+트리거 충족 시 레짐무관 발화). 데이터=매 틱 entry_evals/invalidation/regime 라벨 누적.
@@ -69,21 +69,21 @@ honest-None·드리프트 가드(scanner==watcher). **S3** observe _setup_risk_r
 ─────────────────────────────────────────
 **[직전: 섀도우 기본거래 전환 코드 — kospi_trend_ok 게이트 영구 제거]**
 **대표님 격노 지적이 정곡**: 장중 2회 켰는데 매매 0건 → 측정-우선이 정작 측정할 매매를 구조적으로 막는 자기모순.
-진짜 원인=기본값이 전부 OFF로 박힘(NullIndicatorFeed 기본·--enable-live-indicators opt-in·REGIME_SOFT_PAPER off).
+진짜 원인=당시 기본값이 전부 OFF로 박힘(NullIndicatorFeed 기본·live-indicator opt-in·regime soft 토글 off).
 **집행(`f986348`, 4033 passed·ruff clean)**: 갈아엎을 11파일 외부백업(`/Users/ljm/STOCKBOT_V3_backups/shadow-default-*`)
 후 ①**반전#1 라이브 지표 paper 기본 ON**(build_order_runtime이 indicators/factory 없고 runtime.config.env=="paper"면
 KisIndicatorFeed 기본생성 — MAIN config.env 기준=quote-split prod 누설 차단·Codex MINOR; NullIndicatorFeed는 이제
 `--no-live-indicators` opt-out). 0거래 진짜원인(rvol/atr=0→activation 미발화→would_trigger 영구False) 제거=섀도우가
 실매매로 forward 표본 생성. ②**반전#2 kospi_trend_ok/market_regime_ok 게이트 영구 제거**(KospiTrendOk/MarketRegimeOk
-조건·params·REGIME_SOFT_PAPER 토글·resolve_regime_soft_conditions·soft_conditions 머신·kospi_regime_signals 주입 전부
+조건·params·당시 regime soft 토글·resolve_regime_soft_conditions·soft_conditions 머신·kospi_regime_signals 주입 전부
 삭제; candidate_schema는 legacy 토큰 reject→**strip**[count 로그]·진짜 미등록은 fail-loud; KospiRegime/Feed는 BULL/
 SIDEWAYS/BEAR 코호트 LABEL로 보존=measure-first 축, 게이트 아님). **불가침**=KisOrderClient(env!='paper'→OrderGateError)·
 config(prod→KisConfigError)·TraderEnvGuard 3중 무접촉·합성스톱/kill/reconcile/veto(S2-d)/naked/EXIT 라이브 유지(regime 미참조).
 **방법=대표님 SOP 풀루프**: 4박사 설계토론(`wf_37bc2c2c`)→합성→Codex /codex-safety xhigh(CRITICAL/MAJOR 0·방화벽 라인단위
 실증·apply-with-fixes)→MINOR 2+발전아이디어 반영(live_feed_built가 Null factory엔 regime feed 미생성·stale 주석 정정·
 드리프트 가드 소스전체). 신규 `test_shadow_default.py` 드리프트 가드("다시 박히면 안 됨" CI 강제: regime 조건 재등록 금지·
-REGIME_SOFT_PAPER/--enable-live-indicators 부활 금지·방화벽 핀). **━━ 다음 ━━**: ①**첫 attended paper 양성경로 점화**
-(env=paper+ENABLE_TRADING, 라이브 지표 기본 ON·소액·kill-switch·/codex-safety 입회 — would_trigger 첫 LIVE 전이) ②검증 후
+폐기된 regime/live-indicator 토글 부활 금지·방화벽 핀). **━━ 다음 ━━**: ①**첫 attended paper 양성경로 점화**
+(`--system-mode paper_execution`, 라이브 지표 기본 ON·소액·kill-switch·/codex-safety 입회 — would_trigger 첫 LIVE 전이) ②검증 후
 launchd 무인 일일 paper 스케줄(매 장중 자동→regime 전반 거래데이터 매일 축적=섀도우 데이터가 진짜로 쌓이기 시작)
 ③누적 후 thesis/regime cohort forward edge 측정→가중(원칙 G). 라이브 자본은 섀도우 몇 달 후.
 ─────────────────────────────────────────
@@ -230,7 +230,7 @@ fail-loud, partial-cancel terminal 관측불가→완전체결까지 청산defer
 
 **T5 attended 셰이크아웃 음성경로 PASS(2026-06-09 화, owner attended)**: 첫 order-capable 점화. 하락장
 (KOSPI 7484<MA20 7938·20d −0.08%→kospi_trend_ok 종일 FAIL)이라 진입 0건 예측→실현(라이브 probe로 확정,
-NA 아닌 진짜 FAIL). 검증: ENABLE_TRADING=true boot 게이트 정확개방→런후 false 롤백·라이브 KisIndicatorFeed
+NA 아닌 진짜 FAIL). 검증: 당시 env 게이트 boot 개방→런후 롤백·라이브 KisIndicatorFeed
 wiring 무크래시·regime 게이트가 전 후보 정확차단·naked 매틱 []·KIS transient 4건(ConnectTimeout/Error)
 fail-soft 흡수·supervisor 20틱 clean stop·durable runtime_state positions{}/open_buys{}·alert 0·reconcile 0·
 git clean. **미검증=양성경로(주문제출→체결→C3 합성스톱무장→position build)=상승장 재실행 대기.** 점화前 의무

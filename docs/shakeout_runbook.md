@@ -1,15 +1,13 @@
 # b3-④ Attended Paper Shakeout Runbook (P4 / B-1-3)
 
 > 첫 라이브(모의계좌) 주문이 나가는 단계. **반드시 대표님이 지켜보는 attended 운영**.
-> 마지막 업데이트: 2026-06-13. 코드 기준: P4 preflight ⓐⓑⓒ + B-1-4 trading-arm + B-1-6① 캘린더 + auth single-flight 반영분.
+> 마지막 업데이트: 2026-06-16. 코드 기준: unified `TradingSystemMode` 반영분.
 
 ## ✅ 월요일(2026-06-15) 통합 attended 세션 플랜 — P4 장중-게이트 전부 한 세션에
 
 > **음성경로 PASS(2026-06-09 화 attended)**: 진입 0건으로 게이트 개방/롤백·라이브 indicator wiring·
 > regime 차단·naked []·supervisor clean stop 실증. **양성경로(주문→체결→C3 합성스톱 무장→position
-> build) 잔여.** ⚠️**"상승장 전제"는 정정됨(2026-06-12 대표님)**: `REGIME_SOFT_PAPER=true`(paper 전용,
-> 이미 설정)가 하락장에서 kospi_trend_ok를 non-blocking으로 만들어 **하락장에도 진입 발화** —
-> 양성경로 검증에 시장 방향 불요. 게이트 = 장중 + attended + kill-switch 대기 + preflight뿐.
+> build) 잔여.** 주문 권한은 env가 아니라 `--system-mode paper_execution`으로만 열린다.
 
 **한 세션에 처리할 P4 잔여(전부 장중-게이트):**
 1. **B-1-3 양성경로**: 주문 제출→체결→C3 합성스톱 같은 틱 무장→managed Position 빌드 실증(§2-3).
@@ -24,23 +22,21 @@
   잡이 09:00에 이미 자동 기동함(§7) — attended 수동 실행과 **동시 가동 금지**: 수동 점화 전
   `launchctl bootout gui/$(id -u)/com.stockbot.v3.trader.order` 또는 09:00 런 종료 확인.
 - **MAX_POSITIONS=2** / account-equity는 라이브 소싱(모의 1억, CLI는 0 유지=ⓐ) / `--max-ticks 20 --interval 5`.
-- **B-1-4 arm**(opt-in): env에 `REQUIRE_TRADING_ARM=true`를 켰다면 `--arm-minutes 480` 동반(미설정=현행).
 - **candidate**: 당일 08:30 launchd 장전 스캔 산출분.
 - **점화 전 안전감사**(의무): ①`/codex-safety` 최종 홀리스틱(점화 직전) ②observe 1회 read-path clean
   ③`alerts.jsonl`·durable store 잔여 0 확인. (P4 preflight ⓐⓑⓒ·B-1-4·boot-storm auth 수정은 완료 상태)
-- **점화 절차**: env `MAX_POSITIONS=2`+`ENABLE_TRADING=true`(이미 true=섀도우 설정) → §2 명령 → §3 관찰
-  → 사후: launchd 일일 가동을 계속할 거면 ENABLE_TRADING 유지(섀도우-퍼스트), 아니면 false 롤백.
+- **점화 절차**: env `MAX_POSITIONS=2` 확인 → §2 명령에서 `--system-mode paper_execution` 명시 → §3 관찰
+  → 사후: launchd는 `shadow_record` 기본 plist로 되돌려 주문 없는 기록 모드 유지.
 
 ## 0. 목적
 `order_loop`을 라이브 indicator(KisIndicatorFeed)로 켜서, KIS **모의투자** 계좌에 실제
-주문이 안전하게 나가는지 1일 통제 검증. 안전 아키텍처(이중게이트·합성스톱·naked·MAX_POSITIONS·
-kill switch)가 실거래 직전 의도대로 작동함을 증명한다.
+주문이 안전하게 나가는지 1일 통제 검증. 안전 아키텍처(system-mode·paper 방화벽·합성스톱·naked·
+MAX_POSITIONS·kill switch)가 실거래 직전 의도대로 작동함을 증명한다.
 
 ## 1. 전제 조건 (실행 전 전부 확인)
 - [ ] **장중** (KRX 연속매매 09:00–15:20 KST, 평일). 장외엔 미체결·실시세 없음 = 무의미.
 - [ ] `env/trader.paper.env`: `KIS_ENV=paper`, `KIS_BASE_URL=https://openapivts...`(모의), `KIS_ACCOUNT_NO` 모의계좌.
-- [ ] **`ENABLE_TRADING=true`로 변경** (현재 false). 이게 주문을 여는 유일 스위치 + `--enable-live-indicators` 둘 다 필요(이중게이트).
-- [ ] **(하락장 데이터 수집 시)** `REGIME_SOFT_PAPER=true` 추가 → `kospi_trend_ok`가 하드 게이트에서 soft로 바뀌어 **하락장에도 진입**(soft_unmet에 기록). ⚠️**paper 전용**: `KIS_ENV!=paper`면 `build_observe_runtime`이 부팅 거부(구조적 백스톱). 상승장 검증만 원하면 이 줄 생략(기존 strict 게이팅).
+- [ ] 주문 점화는 env 변경이 아니라 실행 명령의 `--system-mode paper_execution`으로만 수행.
 - [ ] 모의계좌 잔고/포지션 **초기화 확인**(이전 셰이크아웃 잔여 없게). 보유분 있으면 boot이 재채택 또는 HALT.
 - [ ] `MAX_POSITIONS` env에서 **2로 변경**(기본 5; 2026-06-05 확정). RiskParams/SizingParams 전체가 env 배선됨(P3-1, `b7e4205`) — 미설정 키는 코드 기본값(risk 1%/notional 20%).
 - [ ] ⚠️**`--account-equity`는 라이브 우선이라 사실상 무효**(2026-06-11 코드 재확인, order_loop.py:2046-2049): 매 부팅 `get_balance_and_equity()`(A4로 **3-tuple**=holdings/live_equity/live_cash)가 모의계좌 `tot_evlu_amt`를 소싱→`live_equity is not None`이면 CLI 값을 덮어씀. **모의계좌 equity=100,000,000 KRW**(KIS 모의 기본자본, read-only 확인). → sizing 기준=1억, 기본 SizerParams로 1트레이드 리스크 100만·포지션 명목 cap 2천만. CLI는 라이브 equity가 None일 때의 fallback일 뿐(생략 가능).
@@ -50,18 +46,17 @@ kill switch)가 실거래 직전 의도대로 작동함을 증명한다.
 ## 2. 실행 명령 (timebox 필수)
 ```bash
 cd /Users/ljm/STOCKBOT_V3
-ENABLE_TRADING=true 는 env 파일에서 설정(권장) — 아래는 그 상태 가정.
 .venv/bin/python -m v3_trader.runtime.order_loop \
     --env-file env/trader.paper.env \
-    --enable-live-indicators \
+    --system-mode paper_execution \
     --max-ticks 20 \
     --interval 5 \
-    --account-equity <소액KRW> \
+    --account-equity 0 \
     --log-json
 ```
 - `--max-ticks 20`: **필수**. timebox(약 20×5초≈100초). 생략 시 무한 실행 = 무인 위험.
   ⚠️ supervisor가 crash 시 재시작하면 max-ticks는 "재시작 run당"이라 총 ticks가 늘 수 있음 — 관찰 필수.
-- `--enable-live-indicators`: 이게 있어야 rvol/atr가 라이브 → 진입 가능. 없으면 NullIndicatorFeed=구조적 0주문(무의미).
+- 기본은 live indicator 사용. 구조적 0주문 디버그가 필요할 때만 `--no-live-indicators`를 추가한다.
 
 ## 3. 관찰 항목 (실행 중)
 - `order_boot` 로그: redacted boot 요약(비밀 없음), run_id가 `paper:` stamp.
@@ -77,7 +72,7 @@ ENABLE_TRADING=true 는 env 파일에서 설정(권장) — 아래는 그 상태
 - 프로세스 종료: Ctrl-C(KeyboardInterrupt 전파 → supervisor clean stop). max-ticks 도달 시 자동 clean stop(무재시작).
 
 ## 5. 롤백 / 사후
-- `ENABLE_TRADING=false`로 되돌림(검증 후 즉시).
+- launchd order plist가 `--system-mode shadow_record`인지 재확인한다.
 - 모의계좌 잔여 포지션: 다음 셰이크아웃 전 정리(또는 boot 재채택 확인).
 - `shared/state/`(durable position_store)·`reconciliation_log`·`alerts.jsonl` 검토.
 
@@ -91,7 +86,7 @@ ENABLE_TRADING=true 는 env 파일에서 설정(권장) — 아래는 그 상태
 | 프로세스 | 트리거 | 주기 | 비고 |
 |---|---|---|---|
 | trader.observe | launchd 평일 09:00 | base tick **2s**(`--interval 2`), 적응형 폴(ObserveScheduler, `OBSERVE_CALLS_PER_TICK=8`) | `--max-runtime-sec 23400`(~15:30 종료). 읽기전용·dashboard.json 생산 |
-| trader.order | launchd 평일 09:00 | tick **5s**(`--interval 5`), candidate 폴 예산(P2-2, 12스냅샷/틱) | `--max-runtime-sec 23400`. ENABLE_TRADING+--enable-live-indicators 이중게이트 |
+| trader.order | launchd 평일 09:00 | tick **5s**(`--interval 5`), candidate 폴 예산(P2-2, 12스냅샷/틱) | 기본 `--system-mode shadow_record`; 모의 주문은 attended 수동 실행에서만 `paper_execution` |
 | discord scan(장전) | launchd 평일 08:30 | 1회 | candidate 파일 생산 |
 | discord scan(intraday) | launchd 평일 10:00/11:30/13:30/14:45 | 4회 | INTRADAY_HOT 재스캔(CandidateReloader가 trader에 라이브 반영) |
 | discord scan(measurement) | launchd 평일 16:10 | 1회 | 측정 universe 누적(거래 무관) |

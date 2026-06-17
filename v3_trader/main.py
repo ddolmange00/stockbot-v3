@@ -1,29 +1,21 @@
-"""v3_trader entry point -- the candidate-intake boot slice.
+"""v3_trader manual entry point.
 
 Usage:
-    python -m v3_trader.main --env-file env/trader.paper.env
+    python -m v3_trader.main
+    python -m v3_trader.main --intake-once
 
 Boot sequence:
-    1. Parse --env-file argument
-    2. load_env(path) -- explicit path, no auto-discovery
-    3. TraderEnvGuard.check() -- raises if KIS_ENV / prod-confirm invariants are violated
-    4. run_once(): load_report(shared/candidates) -> append import log -> Telegram notify
-
-Scope: this is the INTAKE slice only. The live trading loop (watcher -> ActivationEngine ->
-EntryDecider -> RiskEngine -> PaperBroker -> PositionManager) needs a price feed (seam ③,
-DataFeedProtocol) that does not exist until the KIS adapter in Phase 5, so it is intentionally
-NOT wired here. run_once is read-only over shared/candidates and appends only to the audit log;
-it never sends an order.
-
-The market filter (TRADER_MARKETS env) is the consumer of architecture seam ① -- a KR-first
-trader passes markets={"KR"} and other markets' candidate files are skipped, so the same
-shared/ directory can later serve a separate US process without any core change.
+    Default: delegate to v3_trader.runtime.order_loop in paper_execution mode.
+    --intake-once: legacy candidate import audit slice, read-only over shared/candidates.
 """
 from __future__ import annotations
 
 import argparse
 import sys
 from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from common.contracts.candidate_schema import MARKETS
 from common.utils.atomic_json import append_jsonl
@@ -116,11 +108,47 @@ def run_once(
     return report
 
 
-def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+def _parse_intake_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="v3_trader candidate intake")
-    parser.add_argument("--env-file", required=True, help="Path to trader env file")
+    parser.add_argument(
+        "--intake-once",
+        action="store_true",
+        help="Run the legacy candidate import audit once instead of the live order loop",
+    )
+    parser.add_argument("--env-file", default="env/trader.paper.env", help="Path to trader env file")
     parser.add_argument("--log-json", action="store_true", help="Force JSON log lines")
     return parser.parse_args(argv)
+
+
+def _manual_help_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "v3_trader manual paper trading entrypoint "
+            "(default: shadow_record — real environment, no real orders)"
+        )
+    )
+    parser.add_argument("--env-file", default="env/trader.paper.env", help="Path to trader env file")
+    parser.add_argument("--interval", type=float, default=5.0, help="Seconds between ticks")
+    parser.add_argument("--max-ticks", type=int, default=None, help="Stop after N ticks")
+    parser.add_argument("--max-runtime-sec", type=float, default=None, help="Stop after N seconds")
+    parser.add_argument("--account-equity", type=float, default=0.0, help="Sizing equity override")
+    parser.add_argument("--log-json", action="store_true", help="Force JSON log lines")
+    parser.add_argument(
+        "--system-mode",
+        choices=("paper_execution", "shadow_record"),
+        default="shadow_record",
+        help=(
+            "Manual main default is shadow_record (real environment, no real orders). "
+            "Pass paper_execution explicitly to submit KIS paper orders."
+        ),
+    )
+    parser.add_argument("--no-live-indicators", action="store_true", help="Force NullIndicatorFeed")
+    parser.add_argument(
+        "--intake-once",
+        action="store_true",
+        help="Run the legacy candidate import audit once instead of the trading loop",
+    )
+    return parser
 
 
 def _boot(env_file: str, force_log_json: bool) -> Settings:
@@ -138,9 +166,8 @@ def _boot(env_file: str, force_log_json: bool) -> Settings:
     return settings
 
 
-def main(argv: list[str] | None = None) -> None:
-    args = _parse_args(argv)
-    settings = _boot(args.env_file, args.log_json)
+def _run_intake_once(env_file: str, log_json: bool) -> None:
+    settings = _boot(env_file, log_json)
 
     try:
         markets = parse_markets(settings.get("TRADER_MARKETS"))
@@ -159,6 +186,25 @@ def main(argv: list[str] | None = None) -> None:
         import_log_path=log_dir / _IMPORT_LOG_NAME,
         today=expected_trading_date(markets),
     )
+
+
+def _run_order_loop(argv: list[str] | None = None) -> None:
+    from v3_trader.runtime.order_loop import main as order_loop_main
+
+    order_loop_main(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if "--intake-once" not in raw_argv and ("--help" in raw_argv or "-h" in raw_argv):
+        _manual_help_parser().print_help()
+        return
+    if "--intake-once" not in raw_argv:
+        _run_order_loop(raw_argv)
+        return
+
+    args = _parse_intake_args(raw_argv)
+    _run_intake_once(args.env_file, args.log_json)
 
 
 if __name__ == "__main__":

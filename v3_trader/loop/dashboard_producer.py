@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from common.contracts.candidate_lifecycle import candidate_state_from_entry_action
 from common.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
@@ -118,6 +119,7 @@ def build_watchlist_view(row: WatchRow) -> WatchlistView:
         rr=None,
         spread_pct=row.spread_pct,
         data_age_sec=None,  # no per-snapshot age tracked yet
+        candidate_state=candidate_state_from_entry_action(row.decision).value,
     )
 
 

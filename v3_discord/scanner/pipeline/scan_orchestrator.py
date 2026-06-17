@@ -232,12 +232,12 @@ def run_scan(
     per-symbol 1콜(단일 스냅샷, 분봉 페이지네이션 없음) → intraday와 같은 top-N cap을 공유. 미주입
     시 omit(behavior 불변).
 
-    intraday_top_n: 분봉 fetch는 종목당 ~4-13 KIS 콜(페이지네이션)이라 1콜/종목인 daily history와
-    달리 전체 scout(~66)에 돌리면 수 분·rate-limit. scout_score 상위 N개에만 enrich → 그 N개는
-    candidate_ranker가 정렬하는 바로 그 키(-round(scout_score,2), symbol)의 prefix이므로 ranked
-    top_n의 superset. ⚠️writer가 quarantine된 후보를 건너뛰고 backfill하면 written 후보가 rank>top_n에
-    올 수 있으므로 호출자는 writer top_n보다 margin 큰 N을 준다(scan_runner). None=cap 없음(전체
-    scout enrich, 기존 호출부 호환).
+    intraday_top_n: 랭킹 무영향 expensive per-symbol enrichment cap. 분봉 fetch는 종목당 ~4-13
+    KIS 콜(페이지네이션), 신용잔고도 1 KIS 콜/종목이라 전체 scout(~66)에 돌리면 수 분·rate-limit.
+    scout_score 상위 N개에만 enrich → 그 N개는 candidate_ranker가 정렬하는 바로 그 키
+    (-round(scout_score,2), symbol)의 prefix이므로 ranked top_n의 superset. ⚠️writer가 quarantine된
+    후보를 건너뛰고 backfill하면 written 후보가 rank>top_n에 올 수 있으므로 호출자는 writer top_n보다
+    margin 큰 N을 준다(scan_runner). None=cap 없음(전체 scout enrich, 기존 호출부 호환).
 
     expected_bar_date(YYYY-MM-DD): 스캔 데이터가 반영해야 할 최신 완료 세션. 주입 시 그보다
     오래된 봉만 STALE(주말/공휴일 안전). 라이브 premarket(trading_date=오늘 > 최신 완료봉)에서
@@ -297,25 +297,23 @@ def run_scan(
     else:
         scouts = scouts_all
 
-    # intraday rate-limit cap: only the top scouts get the expensive minute-bar fetch. The key
-    # MUST match candidate_ranker.rank exactly — (-round(scout_score, 2), symbol) — so this prefix
-    # is a true superset of the ranked top_n (intraday tags don't affect ranking). Using raw
-    # scout_score instead would diverge at a rounding tie straddling the cap boundary and could
+    # Expensive per-symbol enrichment cap: only the top scouts get KIS/Naver calls that do not
+    # affect ranking (family_scores empty). The key MUST match candidate_ranker.rank exactly —
+    # (-round(scout_score, 2), symbol) — so this prefix is a true superset of the ranked top_n.
+    # Using raw scout_score would diverge at a rounding tie straddling the cap boundary and could
     # drop a written candidate's enrichment. Note the WRITER may backfill past quarantined
     # candidates (written set can reach rank > top_n), so the caller passes intraday_top_n with a
     # margin above writer top_n to cover that (scan_runner._INTRADAY_FETCH_MARGIN).
-    # Both the minute-bar fetch and the order-book snapshot are per-symbol KIS calls, so the same
-    # top-N cap gates both (the order book is 1 call/symbol — cheaper than minute pagination — but
-    # still skips the long quota-reject tail). One cap set covers both intraday families.
-    intraday_symbols: set[str] | None = None
+    capped_enrichment_symbols: set[str] | None = None
     if (
         intraday_provider is not None
         or order_book_provider is not None
         or broker_provider is not None
         or foreign_member_provider is not None
+        or credit_provider is not None
     ) and (intraday_top_n is not None):
         ordered = sorted(scouts, key=lambda s: (-round(s.scout_score, 2), s.symbol))
-        intraday_symbols = {s.symbol for s in ordered[:intraday_top_n]}
+        capped_enrichment_symbols = {s.symbol for s in ordered[:intraday_top_n]}
 
     scored: list[ScoredCandidate] = []
     for sc in scouts:
@@ -355,22 +353,26 @@ def run_scan(
                     and _enrich_on(engine_toggle, "news_velocity")):
                 votes.extend(enrich_news(sc.symbol, news_now, news_provider=news_provider))
             if (intraday_provider is not None
-                    and (intraday_symbols is None or sc.symbol in intraday_symbols)
+                    and (capped_enrichment_symbols is None
+                         or sc.symbol in capped_enrichment_symbols)
                     and _enrich_on(engine_toggle, "intraday_signals")):
                 votes.extend(enrich_intraday(sc.symbol, intraday_provider=intraday_provider))
             # OBI 호가 임밸런스(per-symbol 1콜) — intraday와 같은 top-N cap을 공유(둘 다 KIS per-symbol).
             if (order_book_provider is not None
-                    and (intraday_symbols is None or sc.symbol in intraday_symbols)
+                    and (capped_enrichment_symbols is None
+                         or sc.symbol in capped_enrichment_symbols)
                     and _enrich_on(engine_toggle, "order_book_imbalance")):
                 votes.extend(enrich_obi(sc.symbol, order_book_provider=order_book_provider))
             # 거래원 외국계 우위(per-symbol 1콜, intraday-ish 스냅샷) — OBI와 같은 top-N cap을 공유.
             if (broker_provider is not None
-                    and (intraday_symbols is None or sc.symbol in intraday_symbols)
+                    and (capped_enrichment_symbols is None
+                         or sc.symbol in capped_enrichment_symbols)
                     and _enrich_on(engine_toggle, "broker_flow")):
                 votes.extend(enrich_broker_flow(sc.symbol, broker_provider=broker_provider))
             # 외국계 회원사 순매수 추세(per-symbol 1콜, intraday 시계열) — broker/OBI와 같은 top-N cap 공유.
             if (foreign_member_provider is not None
-                    and (intraday_symbols is None or sc.symbol in intraday_symbols)
+                    and (capped_enrichment_symbols is None
+                         or sc.symbol in capped_enrichment_symbols)
                     and _enrich_on(engine_toggle, "foreign_member")):
                 votes.extend(
                     enrich_foreign_member(
@@ -405,8 +407,11 @@ def run_scan(
                 )
             if disclosure_provider is not None and _enrich_on(engine_toggle, "dart_disclosure"):
                 votes.extend(enrich_disclosure(sc.symbol, disclosure_provider=disclosure_provider))
-            # 신용잔고 급감(per-symbol 1콜, daily cadence) — daily history와 동형(rate-limit cap 무관).
-            if credit_provider is not None and _enrich_on(engine_toggle, "credit_balance"):
+            # 신용잔고 급감(per-symbol 1콜, daily cadence) — 랭킹 무영향 soft tag라 expensive cap 공유.
+            if (credit_provider is not None
+                    and (capped_enrichment_symbols is None
+                         or sc.symbol in capped_enrichment_symbols)
+                    and _enrich_on(engine_toggle, "credit_balance")):
                 votes.extend(
                     enrich_credit_balance(
                         sc.symbol, trading_date, credit_provider=credit_provider

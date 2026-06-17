@@ -11,6 +11,8 @@
 - **완료 기록·근거** = `docs/phases_archive.md` (완료 단일 SSOT)
 - **진행 커서·baseline** = `aibrain/state/STATUS.md` (sync_claude_cursor.py가 CLAUDE §1 미러)
 - **리팩토링 진행** = `docs/refactor_plan.md` (god-file 분할·폴더 재배치·외부폴더·aibrain intake 슬라이스)
+- **매매 시스템 척추 설계** = `docs/trading_system_spine_design.md` (장전/장중/관찰/진입/포지션관리 상태기계 — 실행상태 권위 아님)
+- **알고리즘 시스템 통합 설계** = `docs/algorithm_system_unification_design.md` (엔진/지표 추가·on/off·provider 배선 통합 — 실행상태 권위 아님)
 
 ## 🗺️ 발전 로드맵 STAGE 0–5 (대표님 확정 2026-06-10, "국장 완성 → 미장 통합 → 세계최고")
 

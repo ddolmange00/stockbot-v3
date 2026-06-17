@@ -4,11 +4,14 @@ This is the ONLY module in 5D that sends state-changing requests to KIS. It is
 deliberately separate from KisReadOnlyClient so the read path keeps its "no order
 method" property; both share the same KisTransport for identical auth/retry.
 
-GATING (security.md): orders are sent only when env=="paper" AND enable_trading.
-The gate is asserted at construction (fail-fast — the loop only builds this client
-when trading is enabled) AND re-checked before every order call (defense-in-depth).
-Prod live trading is Phase 6 and cannot reach here: KisConfig.from_settings already
-refuses non-paper, and this client double-checks env=="paper".
+GATING (security.md): orders are sent only when the caller explicitly constructs
+this client with ``allow_orders=True`` and the KIS config is ``env=="paper"``.
+The trading-system entrypoint only does that in ``paper_execution`` mode. Env files
+carry credentials and fixed settings; they do not authorize broker orders. The gate
+is asserted at construction (fail-fast) and before every order call
+(defense-in-depth). Prod live trading is Phase 6 and cannot reach here:
+KisConfig.from_settings already refuses non-paper, and this client double-checks
+env=="paper".
 
 OrderAck carries the KIS order identifiers (ODNO + KRX_FWDG_ORD_ORGNO + ORD_TMD)
 needed to track the order in the OSM and to cancel/replace it later. An order
@@ -87,12 +90,14 @@ class KisOrderClient:
         token_manager: KisTokenManager,
         http: httpx.Client,
         *,
+        allow_orders: bool = False,
         sleep_fn: Callable[[float], None] = time.sleep,
         max_retries: int = 2,
         backoff_base_sec: float = 0.5,
         rate_limiter: KisRateLimiter | None = None,
     ) -> None:
         self._config = config
+        self._allow_orders = allow_orders
         self._assert_can_trade()  # fail-fast at construction
         self._transport = KisTransport(
             config, token_manager, http,
@@ -106,9 +111,9 @@ class KisOrderClient:
                 f"order client refuses non-paper env {self._config.env!r} "
                 f"(live trading is Phase 6)"
             )
-        if not self._config.enable_trading:
+        if not self._allow_orders:
             raise OrderGateError(
-                "order client refuses to send orders: ENABLE_TRADING is not true"
+                "order client refuses to send orders: paper_execution mode is not active"
             )
 
     # -- submit -----------------------------------------------------------------

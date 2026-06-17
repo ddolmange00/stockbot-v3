@@ -92,7 +92,7 @@ def test_deactivate_creates_parent_and_is_atomic(tmp_path):
 # and crash read_active — which runs EACH tick BEFORE the protective-exit/synthetic-stop SELL. Each
 # case below produces an error that is NOT a JSONDecodeError/OSError, so it would have propagated
 # under the old guard; all must now fail-SAFE ACTIVE (True). (kill_switch.py:_load broadened to
-# (OSError, ValueError, TypeError, RecursionError), mirroring trading_arm fail-CLOSED.)
+# (OSError, ValueError, TypeError, RecursionError), so malformed state cannot kill protection.)
 
 
 def test_read_active_non_utf8_bytes_is_fail_safe_active(tmp_path):

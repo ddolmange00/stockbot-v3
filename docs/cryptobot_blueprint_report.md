@@ -59,7 +59,7 @@
 
 크립토는 변동성·24/7 때문에 안전이 더 절실하다. V3가 이미 만든 다음을 그대로 이식:
 
-1. **dry-run/live 방화벽 + 이중게이트** — Freqtrade dry-run = V3 paper/counterfactual. `ENABLE_TRADING`+확인토큰 이중게이트 이식. live 전 **paper trading 필수**(자료 위험경고 일치).
+1. **dry-run/live 방화벽 + 명시적 실행모드** — Freqtrade dry-run = V3 shadow/counterfactual. 기본은 주문 없는 기록 모드, 주문 가능 모드는 별도 명시(`TradingSystemMode`식) + attended 확인으로만 열 것. live 전 **paper trading 필수**(자료 위험경고 일치).
 2. **LLM = advisor only, 최종주문 금지** — TradingAgents는 LLM이 trader지만, V3 교훈상 **결정권은 룰+리스크엔진**. LLM은 sentiment/veto/설명만.
 3. **rule-based 우선, RL 신중** — FinRL DRL은 과적합·blackbox. 크립토 노이즈에선 더 위험. adaptive threshold 우선.
 4. **킬스위치 + drawdown HALT + Sharpe 저하 모니터** — 배치 #1 `check_system_health` 이식. **24/7이라 자동 트립이 V3보다 더 중요.** 무휴장 = 사람이 못 볼 때 사고 → supervisor(crash-restart+서킷브레이커) 필수.

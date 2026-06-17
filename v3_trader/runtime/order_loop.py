@@ -4,10 +4,10 @@ This is the order-capable sibling of the read-only :mod:`observe_loop`. It is th
 module that can submit orders — so every safety property the design review demanded is
 structural here, not aspirational:
 
-  * ENABLE_TRADING is enforced by CONSTRUCTION: :class:`OrderRuntime` holds a
-    :class:`KisOrderClient`, whose constructor refuses to exist unless env=="paper" AND
-    enable_trading (OrderGateError otherwise). An OrderRuntime therefore cannot be built
-    in a non-trading process — the gate is the type, not a runtime check.
+  * Broker order capability is selected by ``TradingSystemMode``: the default
+    ``shadow_record`` runtime has no :class:`KisOrderClient`; explicit
+    ``paper_execution`` is the only path that attaches one. Env carries credentials,
+    not the order-authority switch.
   * BOOT is fail-CLOSED: ``boot_rehydrate_or_halt`` loads the durable state, reconciles it
     against the live balance via ``build_rehydrate_plan`` (S0), and HALTS the loop before it
     can trade if ANY held inventory is unattributable. A held position is NEVER silently
@@ -37,13 +37,12 @@ shares with no synthetic stop (CRITICAL alert + block; NO auto-flatten — opera
 alert (the kill switch is NOT auto-tripped). The cross-tick ``LoopLedger`` holds the resurrection
 guard (a popped position must not rebuild from its stale FILLED BUY), realized P&L, and alert dedup.
 
-SHADOW DEFAULT (2026-06-15): a paper run TRADES BY DEFAULT — build_order_runtime builds the live
-:class:`KisIndicatorFeed` automatically when env==paper, so raw_rvol/atr are live, activation can
-fire, and paper entries submit (accruing forward data). Entries fall back to a structural 0 only
-when the feed is :class:`NullIndicatorFeed` — i.e. ``--no-live-indicators`` (tests/debug) or a
-non-paper construction. The order paths are also exercised by tests injecting a stub feed / seeding
-positions. A submit that raises KisApiError marks the OSM order UNKNOWN (fail-closed, BLOCKING) —
-never assume "still flat" / "fully held" (MAJOR-2).
+SHADOW DEFAULT (2026-06-16): a paper runtime builds live indicators by default but records
+would-orders unless the entrypoint explicitly selects ``paper_execution``. In shadow mode the
+entry path still evaluates activation -> watcher -> sizing -> risk -> decide, then emits an
+``EntrySubmissionRow(action="shadow_record")`` without OSM/sidecar/open-BUY mutation or a broker
+POST. In paper execution, a submit that raises KisApiError marks the OSM order UNKNOWN
+(fail-closed, BLOCKING) — never assume "still flat" / "fully held" (MAJOR-2).
 
 S7 adds the SUPERVISED ENTRYPOINT: ``main`` (TraderEnvGuard boot guard -> build_live_runtime ->
 ``run_supervised_order_loop``) and ``run_supervised_order_loop`` itself, which runs
@@ -76,10 +75,15 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from common.contracts.candidate_lifecycle import (
+    CandidateState,
+    candidate_state_from_entry_action,
+    candidate_state_from_observe_eval,
+)
 from common.contracts.candidate_schema import CandidateItem
 from common.contracts.entry_decision_schema import EntryAction, EntryDecision
 from common.kis.holiday_calendar import KrTradingCalendar
-from common.utils.atomic_json import append_jsonl
+from common.utils.atomic_json import append_jsonl, write_json
 from common.utils.env_loader import Settings, TraderEnvGuard, load_env
 from common.utils.kr_tick import round_to_kr_tick
 from common.utils.logging import configure_logging, get_logger
@@ -118,6 +122,11 @@ from v3_trader.interface.telegram.alerts import (
     TelegramNotifier,
     make_alert_sink,
 )
+from v3_trader.loop.dashboard_producer import (
+    build_dashboard_state,
+    build_position_view,
+    build_system_status,
+)
 from v3_trader.loop.orchestrator import LoopParams
 from v3_trader.loop.position_factory import build_position
 from v3_trader.loop.signals_assembler import assemble_signals
@@ -135,12 +144,6 @@ from v3_trader.risk.kill_switch import read_active
 from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
 from v3_trader.risk.risk_engine import RiskEngine, RiskParams
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
-from v3_trader.risk.trading_arm import (
-    MAX_ARM_MINUTES,
-    TRADING_ARM_FILE,
-    arm_for_minutes,
-    read_trading_arm,
-)
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import (
     LiveRuntime,
@@ -174,6 +177,7 @@ from v3_trader.runtime.position_store import (
     build_rehydrate_plan,
 )
 from v3_trader.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
+from v3_trader.runtime.trading_system_mode import TradingSystemMode
 from v3_trader.watch.invalidation import evaluate_candidate_invalidation
 
 log = get_logger(__name__)
@@ -264,14 +268,17 @@ class OrderLoopHalt(Exception):
 
 @dataclass(frozen=True)
 class OrderRuntime:
-    """Order-capable runtime = the read-only :class:`ObserveRuntime` + the order/exec parts.
+    """Trading runtime = the read-only :class:`ObserveRuntime` + position/entry machinery.
 
-    Holding ``order_client`` (gated at construction) is what makes this a trading runtime;
-    it cannot be assembled unless trading is enabled+paper.
+    ``system_mode`` is the single authority for broker order capability. The default
+    ``shadow_record`` mode evaluates entries and records decisions without a
+    state-changing KIS client. ``paper_execution`` is the only mode that attaches
+    ``order_client``.
     """
 
     observe: ObserveRuntime              # read path: client/feed/osm/reconciler/activation/watcher
-    order_client: KisOrderClient         # the ONLY state-changing KIS path (gated at construction)
+    system_mode: TradingSystemMode
+    order_client: KisOrderClient | None  # None in shadow_record; ONLY state-changing KIS path otherwise
     sidecar: OrderSidecarRegistry        # per-order ODNO/org_no, qty_at_submit, decision
     position_store: RuntimeStateStore    # durable managed positions + declared_external
     position_manager: PositionManager    # synthetic-stop manage() decider
@@ -343,22 +350,22 @@ def build_order_runtime(
     risk_params: RiskParams | None = None,
     alert: Callable[[str], None] | None = None,
     quote_stack: QuoteStack | None = None,
+    system_mode: TradingSystemMode = TradingSystemMode.SHADOW_RECORD,
 ) -> OrderRuntime:
-    """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
+    """Assemble a trading runtime from a booted :class:`LiveRuntime`.
 
-    Reuses ``build_observe_runtime`` for the read path (DRY), then adds the order client,
-    sidecar registry, durable state store, position manager, and the S5 entry-decision
-    collaborators (sizer / risk engine / decider / risk-score tracker). Constructing the
-    :class:`KisOrderClient` ENFORCES the trading gate — it raises ``OrderGateError`` unless
-    env=="paper" AND enable_trading — so this function fails loudly in a non-trading process
-    rather than returning a runtime that silently cannot trade.
+    Reuses ``build_observe_runtime`` for the read path (DRY), then adds the sidecar registry,
+    durable state store, position manager, and the S5 entry-decision collaborators (sizer / risk
+    engine / decider / risk-score tracker). ``system_mode`` is the single runtime switch:
+    ``shadow_record`` builds no broker order client; ``paper_execution`` attaches a
+    :class:`KisOrderClient` after the paper-env firewall passes.
 
-    SHADOW DEFAULT (2026-06-15): paper TRADES BY DEFAULT. The live :class:`KisIndicatorFeed`
-    (rvol/atr) is built automatically when ``runtime.config.env == "paper"`` — no flag — so
-    activation can actually fire and paper entries accrue forward data. The branch keys on the
-    MAIN (order) ``config.env``, NEVER a P2-6 quote-split config: a prod quote-only key may feed
-    read-only data, but the order path is paper (the KisOrderClient OrderGateError backstops prod,
-    and config.from_settings rejects a prod order config outright). ``--no-live-indicators`` opts
+    SHADOW DEFAULT (2026-06-16): live :class:`KisIndicatorFeed` data is built automatically when
+    ``runtime.config.env == "paper"``, but the default mode records would-orders instead of
+    constructing a broker order client. Only explicit ``paper_execution`` attaches
+    :class:`KisOrderClient`. The branch keys on the MAIN (order) ``config.env``, NEVER a P2-6
+    quote-split config: a prod quote-only key may feed read-only data, but the order path is paper
+    and config.from_settings rejects a prod order config outright. ``--no-live-indicators`` opts
     OUT (tests/debug). An explicit ``indicators`` instance (tests) still wins; an
     ``indicators_factory`` is honoured for back-compat. With ``--no-live-indicators`` on a paper
     run (or any non-paper construction) the feed stays NullIndicatorFeed and entries are a
@@ -404,12 +411,22 @@ def build_order_runtime(
         kospi_regime_feed = KospiRegimeFeed(
             quote_or_main_client, alert=alert, calendar=trading_calendar
         )
-    order_client = KisOrderClient(
-        runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
-        rate_limiter=runtime.rate_limiter,  # P2-4: SAME limiter as the read client (one per-process throttle)
+    if system_mode is TradingSystemMode.PAPER_EXECUTION and runtime.config.env != "paper":
+        raise ValueError(f"paper_execution requires a paper KIS config, got {runtime.config.env!r}")
+    order_client = (
+        KisOrderClient(
+            runtime.config,
+            runtime.token_manager,
+            runtime.http,
+            allow_orders=True,
+            sleep_fn=sleep_fn,
+            rate_limiter=runtime.rate_limiter,  # P2-4: SAME limiter as the read client (one per-process throttle)
+        )
+        if system_mode is TradingSystemMode.PAPER_EXECUTION else None
     )
     return OrderRuntime(
         observe=observe,
+        system_mode=system_mode,
         order_client=order_client,
         sidecar=OrderSidecarRegistry(),
         position_store=RuntimeStateStore(runtime.partition.state_dir),
@@ -713,6 +730,7 @@ class EntrySubmissionRow:
     qty: int = 0
     osm_order_id: str | None = None
     broker_order_no: str | None = None
+    candidate_state: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -723,6 +741,7 @@ class EntrySubmissionRow:
             "qty": self.qty,
             "osm_order_id": self.osm_order_id,
             "broker_order_no": self.broker_order_no,
+            "candidate_state": self.candidate_state,
         }
 
 
@@ -862,8 +881,8 @@ class OrderTickReport:
     gross_exposure_pct: float = 0.0       # RG-M2: gross / equity * 100 (0 when equity unsourced / inert)
     gross_exposure_priced_fully: bool = True  # RG-M2: False = some component priced off a fallback
     kis_calls_in_window: int = 0          # P2-7: THIS process's KIS calls in the last 60s (rate-limit obs.)
-    # B-1-4: REQUIRE_TRADING_ARM on + no fresh arm → new entries PAUSED this tick (exits unaffected).
-    # Observability so an unattended launchd run that correctly placed no BUYs is visible in the tick log.
+    # Optional operator/session pause: new entries PAUSED this tick (exits unaffected). Observability
+    # so a run that correctly placed no BUYs is visible in the tick log.
     trading_disarmed: bool = False
     # B-1-6①: session_open=False가 "시간외/주말"이 아니라 "KIS 캘린더가 휴장 확정"으로 닫힌 것임을
     # 구분(운영자가 평일 장중인데 진입이 멈춘 이유를 재구성, Codex LOW 관측성 갭).
@@ -1095,6 +1114,14 @@ def _submit_market_sell(
     """
     symbol = position.symbol
     qty = sell_qty
+    if rt.system_mode is TradingSystemMode.SHADOW_RECORD:
+        return ExitSubmissionRow(
+            symbol=symbol,
+            submitted=False,
+            action=TradingSystemMode.SHADOW_RECORD.value,
+            reason=reason,
+            qty=qty,
+        )
     if qty_at_submit < qty:
         # IN-RUN MANAGED DEFICIT (Codex shakeout #5): the bot-attributable holding is SMALLER than
         # the SELL this exit wants. Submitting the full qty would over-sell -> broker REJECT ->
@@ -1979,8 +2006,9 @@ def _evaluate_and_submit_entry(
     LIMIT price and submits a resting LIMIT (the paper orchestrator sizes on the snapshot) — and
     the fill differs — a paper broker fills instantly, here we submit to KIS and the fill lands later via
     reconcile (deferred). SHADOW DEFAULT: in paper raw_rvol/atr are LIVE (KisIndicatorFeed built by
-    default), so activation fires and paper entries submit. Only ``--no-live-indicators`` (or a
-    non-paper construction) leaves a NullIndicatorFeed at 0 -> a structural 0 orders.
+    default), so activation can fire and would-orders are recorded. Only explicit
+    ``paper_execution`` can submit broker orders; ``--no-live-indicators`` leaves a
+    NullIndicatorFeed at 0 -> a structural 0 orders.
 
     Returns ``(eval_row, submission)``. ``submission`` is None when the candidate is observe-only
     (not would_trigger) or ``skip_submit`` (already managed OR a working order already on this
@@ -2054,6 +2082,12 @@ def _evaluate_and_submit_entry(
         invalidated=inval.invalidated,
         invalidation_fired=inval.fired,
         invalidation_skipped=inval.skipped,
+        candidate_state=candidate_state_from_observe_eval(
+            invalidated=inval.invalidated,
+            gate_allowed=gate_open,
+            would_trigger=would_trigger,
+            activated=activation.activated,
+        ).value,
     )
 
     # Observe-only (not armed/triggered/gated) or already committed (held OR a working order on
@@ -2071,6 +2105,7 @@ def _evaluate_and_submit_entry(
             submitted=False,
             action="no_submit",
             reason=f"invalidated_veto:{inval.fired[0]}" if inval.fired else "invalidated_veto",
+            candidate_state=CandidateState.INVALIDATED.value,
         )
 
     # Entry price for SIZING/RISK/DECIDE (CRITICAL-1): IMMEDIATE sizes on the live price; a resting
@@ -2085,6 +2120,7 @@ def _evaluate_and_submit_entry(
             return eval_row, EntrySubmissionRow(
                 symbol=symbol, submitted=False, action="no_submit",
                 reason="pullback_limit_missing_price",
+                candidate_state=CandidateState.BLOCKED.value,
             )
         # KR 호가단위 정렬을 sizing 前에(Codex MAJOR): 매수 LIMIT을 미리 내림(down)해 sizing·stop·decider
         # 가드(stop<entry)·체결-vs-stop 판정이 모두 wire가 보낼 가격과 동일하게 한다. wire에서만 내리면
@@ -2095,6 +2131,7 @@ def _evaluate_and_submit_entry(
             return eval_row, EntrySubmissionRow(
                 symbol=symbol, submitted=False, action="no_submit",
                 reason="pullback_limit_rounds_to_zero",
+                candidate_state=CandidateState.BLOCKED.value,
             )
         # 정렬된 진입가를 decision/commit/wire 단일 소스로 — OSM·commit_price·송신가가 모두 entry_px와
         # 일치(raw watch.limit_price를 쓰면 OSM/commit은 raw, wire는 rounded라 reconcile 불일치·Codex).
@@ -2168,6 +2205,17 @@ def _evaluate_and_submit_entry(
         return eval_row, EntrySubmissionRow(
             symbol=symbol, submitted=False,
             action=decision.action.value, reason=decision.reason,
+            candidate_state=candidate_state_from_entry_action(decision.action).value,
+        )
+
+    if rt.system_mode is TradingSystemMode.SHADOW_RECORD:
+        return eval_row, EntrySubmissionRow(
+            symbol=symbol,
+            submitted=False,
+            action=TradingSystemMode.SHADOW_RECORD.value,
+            reason=decision.reason,
+            qty=decision.qty,
+            candidate_state=CandidateState.ENTRY_ELIGIBLE.value,
         )
 
     # ENTER_NOW / ENTER_SMALL -> ONE market BUY; ENTER_LIMIT_PULLBACK -> ONE resting LIMIT BUY.
@@ -2271,6 +2319,7 @@ def _submit_entry_buy(
         return EntrySubmissionRow(
             symbol=symbol, submitted=False, action="submit_error",
             reason=str(exc), qty=qty, osm_order_id=order_id,
+            candidate_state=CandidateState.ENTRY_ELIGIBLE.value,
         )
 
     rt.observe.osm.acknowledge(order_id)
@@ -2285,6 +2334,7 @@ def _submit_entry_buy(
     return EntrySubmissionRow(
         symbol=symbol, submitted=True, action=decision.action.value,
         reason="submitted", qty=qty, osm_order_id=order_id, broker_order_no=ack.order_id,
+        candidate_state=CandidateState.ENTRY_ELIGIBLE.value,
     )
 
 
@@ -2295,7 +2345,7 @@ def order_tick(
     *,
     candidates: Sequence[CandidateItem] = (),
     kill_switch_active: bool = False,
-    trading_disarmed: bool = False,  # B-1-4: REQUIRE_TRADING_ARM on + no fresh arm -> entries PAUSED
+    trading_disarmed: bool = False,  # optional operator/session pause: entries PAUSED, exits unaffected
     boot_blocked: Iterable[str] = (),
     quarantined: Iterable[str] = (),
     protective_blocked: Iterable[str] = (),
@@ -2847,7 +2897,8 @@ def order_tick(
     # H. ENTRY SUBMISSION (S5) — a would_trigger candidate runs the FULL decision path and submits
     #    ONE market BUY on an ENTER verdict, using the MTM daily P&L (live mark, not a static
     #    inject). SHADOW DEFAULT: in paper raw_rvol/atr are LIVE (KisIndicatorFeed by default) so
-    #    entries fire; --no-live-indicators forces a NullIndicatorFeed (0 -> 0 orders). A symbol
+    #    activation can fire and would-orders are recorded; broker submission requires explicit
+    #    paper_execution. --no-live-indicators forces a NullIndicatorFeed (0 -> 0 orders). A symbol
     #    already managed OR with a working order is skipped (no double-entry / no concurrent dup).
     #    DEDUP within the tick (Risk Reviewer MINOR-3): the working-order set is read ONCE before
     #    this loop, so two candidate rows for the SAME symbol would both pass skip_submit and
@@ -2892,11 +2943,10 @@ def order_tick(
                 )
             continue  # cannot evaluate an entry without a price
         gate_open = gate_decisions[candidate.symbol].allowed and session_open
-        # B-1-4 trading arm: when disarmed (REQUIRE_TRADING_ARM on + no fresh arm) every candidate is
-        # still EVALUATED (entry_evals populated for observability) but submits NOTHING — the same
-        # evaluate-don't-submit path the managed/working-order skip uses. Exits/management already ran
-        # in section F (never arm-gated). A normal restart re-reads the arm; an expired arm disarms on
-        # the next tick.
+        # Optional operator/session pause: every candidate is still EVALUATED (entry_evals populated
+        # for observability) but submits NOTHING — the same evaluate-don't-submit path the
+        # managed/working-order skip uses. Exits/management already ran in section F (never
+        # pause-gated).
         skip_submit = (
             trading_disarmed
             or candidate.symbol in managed
@@ -3085,8 +3135,6 @@ def run_order_loop(
     *,
     candidates: Sequence[CandidateItem] = (),
     kill_switch_path: Path | None = None,
-    require_trading_arm: bool = False,  # B-1-4: opt-in expiring-arm gate (default off = unchanged)
-    arm_path: Path | None = None,       # B-1-4: where the trading arm is read (shared state root)
     protective_blocked: Callable[[], Iterable[str]] = tuple,
     account_equity: float = 0.0,
     daily_pnl_pct: float = 0.0,
@@ -3197,15 +3245,6 @@ def run_order_loop(
     # affects NEW entries (managed positions are independent); a transient load error yields [] which
     # PAUSES entries — fail-safe, self-healing on the next good read.
     active_candidates: Sequence[CandidateItem] = candidates
-    # B-1-4: note ONCE at boot that the arm gate is active (so an operator reading the log knows new
-    # entries require a fresh arm). Log-only (no telegram) — a disarmed launchd run is the EXPECTED
-    # guarded state, not an incident; the per-tick report ``trading_disarmed`` flag carries the actual
-    # armed/disarmed state (no extra now_fn read here keeps the wall-clock strictly one read per tick).
-    if require_trading_arm:
-        log.warning(
-            "trading_arm_gate_active",
-            extra={"arm_path": str(arm_path) if arm_path else None},
-        )
     n = 0
     start_mono = mono_fn()  # wall-clock anchor for the optional --max-runtime-sec session stop
     while max_ticks is None or n < max_ticks:
@@ -3213,42 +3252,34 @@ def run_order_loop(
         if candidate_reloader is not None:
             active_candidates = candidate_reloader()
         kill = read_active(kill_switch_path) if kill_switch_path is not None else False
-        tick_now = now_fn()  # ONE wall-clock read this tick — arm expiry + order_tick.now share it
-        # B-1-4 trading arm: re-read EACH tick (like the kill switch) so an operator arming mid-run is
-        # observed and an arm EXPIRING mid-session disarms entries on the next tick. Opt-in: with
-        # require_trading_arm off the arm is never consulted (disarmed=False → unchanged). Fail-CLOSED:
-        # require_arm on but no arm_path (misconfig) → disarmed (block), never fail-open into trading.
-        disarmed = require_trading_arm and (
-            arm_path is None or not read_trading_arm(arm_path, tick_now)
-        )
+        tick_now = now_fn()  # ONE wall-clock read this tick — order_tick.now uses it
         # P1-3: snapshot the managed set BEFORE the tick (order_tick evolves it in place) so the
         # post-tick diff can surface discrete state transitions. (qty_open, state) only — observational.
         prev_managed = (
             {sym: (p.qty_open, _state_label(p.state)) for sym, p in managed.items()}
             if notify_transition is not None else None
         )
-        reports.append(
-            order_tick(
-                runtime,
-                rt,
-                managed,
-                candidates=active_candidates,
-                kill_switch_active=kill,
-                trading_disarmed=disarmed,
-                boot_blocked=boot.blocked_symbols,
-                quarantined=boot.quarantined,
-                protective_blocked=protective_blocked(),
-                account_equity=account_equity,
-                daily_pnl_pct=daily_pnl_pct,
-                data_quality_status=data_quality_status,
-                alert=alert,
-                now=tick_now,
-                ledger=ledger,
-                stale_protection=stale_protection,
-                scheduler=scheduler,       # P2-2: None → uniform poll (back-compat); set → adaptive budget
-                now_mono=tick_mono,
-            )
+        tick_report = order_tick(
+            runtime,
+            rt,
+            managed,
+            candidates=active_candidates,
+            kill_switch_active=kill,
+            trading_disarmed=False,
+            boot_blocked=boot.blocked_symbols,
+            quarantined=boot.quarantined,
+            protective_blocked=protective_blocked(),
+            account_equity=account_equity,
+            daily_pnl_pct=daily_pnl_pct,
+            data_quality_status=data_quality_status,
+            alert=alert,
+            now=tick_now,
+            ledger=ledger,
+            stale_protection=stale_protection,
+            scheduler=scheduler,       # P2-2: None → uniform poll (back-compat); set → adaptive budget
+            now_mono=tick_mono,
         )
+        reports.append(tick_report)
         # Persist the post-tick managed set so a restart re-derives the CURRENT positions (not the
         # boot snapshot). declared_external is preserved (re-saving bot positions must never drop
         # the operator's declaration). A persist failure is loud but non-fatal (see docstring).
@@ -3270,6 +3301,15 @@ def run_order_loop(
                     f"DURABLE PERSIST FAILED: {exc} — managed positions were NOT saved this tick. "
                     f"Loop continues (synthetic stops still run); a restart would re-boot from the "
                     f"last good save + balance reconcile. Operator: check the state disk."
+                )
+        try:
+            _write_order_dashboard(runtime, tick_report, managed)
+        except OSError as exc:
+            log.critical("dashboard_write_failed", extra={"error": repr(exc)})
+            if alert is not None:
+                alert(
+                    f"DASHBOARD WRITE FAILED: {exc} — order loop keeps managing positions, but "
+                    f"shared/state/dashboard.json was not updated this tick."
                 )
         # P1-3 calm transition push (after the durable save, observational): surface discrete state
         # transitions (진입/청산/부분청산/상태변화) to the operator. A calm tick (no change) is silent.
@@ -3356,32 +3396,52 @@ def _resolve_kill_switch_path(settings: Settings) -> Path:
     return path
 
 
-def _resolve_trading_arm_path(settings: Settings) -> Path:
-    """B-1-4: the trading-arm file the operator writes (``--arm-minutes``) and the loop reads each
-    tick. Like the kill switch it is ONE operator control at the SHARED state root (not a run
-    artifact). ``TRADING_ARM_PATH`` overrides; else SHARED_STATE_DIR/trading_arm.json. Absolute so
-    the arming process and the loop see the SAME file regardless of cwd (fail-closed=disarmed if not)."""
-    override = settings.get("TRADING_ARM_PATH")
-    if override:
-        return Path(override).resolve()
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
-    path = (Path(state_root) / TRADING_ARM_FILE).resolve()
-    # Absolute-path warning (mirrors _resolve_kill_switch_path): a relative SHARED_STATE_DIR resolves
-    # against cwd, so the ARMING process (operator, possibly a different cwd) and the loop could point
-    # at DIFFERENT files — the operator arms file A while the loop reads file B (absent → DISARMED).
-    # That mis-resolution fails SAFE (disarmed) but silently defeats an intended arm, so warn the
-    # operator to set an absolute path (launchd fixes WorkingDirectory, so it is consistent there).
-    if not Path(state_root).is_absolute():
-        log.warning(
-            "trading_arm_relative_state_root",
-            extra={
-                "state_root": state_root,
-                "resolved": str(path),
-                "detail": "SHARED_STATE_DIR is relative — resolved against cwd; set an absolute path "
-                "so the arming process and the order loop share one trading-arm file regardless of cwd",
-            },
+def _write_order_dashboard(
+    runtime: LiveRuntime,
+    report: OrderTickReport,
+    managed: dict[str, Position],
+) -> None:
+    """Publish order-loop positions to the root dashboard snapshot.
+
+    The authoritative trading state remains in the secured paper partition. The dashboard reads
+    root ``shared/state/dashboard.json``, so manual main runs need this bridge without relying on a
+    separate observe process.
+    """
+    positions = []
+    for symbol, position in managed.items():
+        snap = report.snapshots.get(symbol)
+        current_price = snap.price if snap is not None and snap.has_finite_price() else None
+        manage_eval = report.manage_evals.get(symbol)
+        positions.append(
+            build_position_view(
+                position,
+                current_price=current_price,
+                low_water=None,
+                next_action=(
+                    manage_eval.action
+                    if manage_eval is not None
+                    else PositionAction.HOLD.value
+                ),
+            )
         )
-    return path
+    kill_active = any(
+        "kill_switch_active" in decision.reasons
+        for decision in report.gate_decisions.values()
+    )
+    system = build_system_status(
+        kill_switch_active=kill_active,
+        kill_switch_reason=None,
+        data_quality_raw="OK" if report.auth_ok else "STALE",
+        daily_pnl_krw=report.mtm_realized_krw + report.mtm_unrealized_krw,
+        generated_at=utc_now_iso(),
+    )
+    state = build_dashboard_state(
+        system=system,
+        positions=tuple(positions),
+        watchlist=(),
+        generated_at=system.updated_at_utc,
+    )
+    write_json(runtime.partition.state_dir.parent / "dashboard.json", state.to_dict())
 
 
 def run_supervised_order_loop(
@@ -3390,8 +3450,6 @@ def run_supervised_order_loop(
     candidates: Sequence[CandidateItem] = (),
     finding_sink: Callable[[dict[str, object]], None] | None = None,
     kill_switch_path: Path | None = None,
-    require_trading_arm: bool = False,  # B-1-4
-    arm_path: Path | None = None,       # B-1-4
     account_equity: float = 0.0,
     alert: Callable[[str], None] | None = None,
     max_ticks: int | None = None,
@@ -3414,6 +3472,7 @@ def run_supervised_order_loop(
     notify_transition: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
     quote_stack: QuoteStack | None = None,
+    system_mode: TradingSystemMode = TradingSystemMode.SHADOW_RECORD,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -3452,12 +3511,13 @@ def run_supervised_order_loop(
             activation_params=activation_params,
             alert=alert,
             quote_stack=quote_stack,  # P2-6: quote-split survives supervised restarts (rebuilt runtimes reuse it)
+            system_mode=system_mode,
         )
 
     def _target() -> None:
         try:
             # _build() is INSIDE the try: constructing the gated KisOrderClient raises
-            # OrderGateError when env!=paper or ENABLE_TRADING is off. That is a deliberate
+            # OrderGateError when explicit paper_execution cannot build an order client. That is a deliberate
             # config stop (a non-trading env running the order entrypoint), NOT a crash to
             # retry — restarting would just re-raise the same gate error until the breaker
             # trips. Treat it like HALT / StateStoreError: clean return, no restart-storm.
@@ -3467,8 +3527,6 @@ def run_supervised_order_loop(
                 runtime, rt, boot,
                 candidates=candidates,
                 kill_switch_path=kill_switch_path,
-                require_trading_arm=require_trading_arm,
-                arm_path=arm_path,
                 account_equity=account_equity,
                 alert=alert,
                 max_ticks=max_ticks,
@@ -3486,8 +3544,8 @@ def run_supervised_order_loop(
             log.critical("order_gate_closed", extra={"reason": str(exc)})
             if alert is not None:
                 alert(
-                    f"ORDER GATE CLOSED: {exc} — env is not a trading env (needs env==paper AND "
-                    f"ENABLE_TRADING); order loop NOT started. NOT auto-restarted."
+                    f"ORDER GATE CLOSED: {exc} — paper_execution could not attach a broker order "
+                    f"client; order loop NOT started. NOT auto-restarted."
                 )
             return  # clean return: deliberate config stop, never a restart-storm
         except OrderLoopHalt as exc:
@@ -3519,9 +3577,9 @@ def run_supervised_order_loop(
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="v3_trader order-capable live loop (S7, gated paper: env==paper AND ENABLE_TRADING)"
+        description="v3_trader unified trading loop (default shadow_record — real environment, no real orders)"
     )
-    parser.add_argument("--env-file", required=True, help="Path to trader env file")
+    parser.add_argument("--env-file", default="env/trader.paper.env", help="Path to trader env file")
     parser.add_argument("--interval", type=float, default=5.0, help="Seconds between ticks")
     parser.add_argument(
         "--max-ticks", type=int, default=None,
@@ -3546,20 +3604,20 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--log-json", action="store_true", help="Force JSON log lines")
     parser.add_argument(
-        "--arm-minutes", type=float, default=0.0,
+        "--system-mode",
+        choices=[m.value for m in TradingSystemMode],
+        default=TradingSystemMode.SHADOW_RECORD.value,
         help=(
-            "B-1-4 trading arm: arm NEW entries for N minutes from boot (writes the shared trading-arm "
-            "file). ONLY consulted when REQUIRE_TRADING_ARM=true; then entries are PAUSED unless a FRESH "
-            "arm exists, so an unattended launchd run (which never passes this) places no BUYs even if "
-            "ENABLE_TRADING is left on. Arm one attended session (e.g. 480 ≈ 8h); it EXPIRES afterward. "
-            "Exits / kill switch / position management are NEVER arm-gated. 0 (default) = do not arm."
+            "Single trading-system mode. Default shadow_record evaluates and records "
+            "would-orders without a KIS order client (real environment, no real orders). "
+            "Pass paper_execution explicitly to submit KIS paper orders."
         ),
     )
     parser.add_argument(
         "--no-live-indicators", action="store_true",
         help=(
             "SHADOW DEFAULT opt-OUT (tests/debug). By default a paper run builds the live KIS "
-            "indicator feed (rvol/atr) so activation fires and paper entries accrue forward data. "
+            "indicator feed (rvol/atr) so activation can fire and would-orders are recorded. "
             "Pass this to force NullIndicatorFeed (rvol/atr 0 -> live entries a structural 0)."
         ),
     )
@@ -3567,12 +3625,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Boot the gated paper runtime and run the ORDER-CAPABLE loop under crash-restart supervision.
+    """Boot the unified paper runtime and run it under crash-restart supervision.
 
     Boot guard runs FIRST (TraderEnvGuard); then build_live_runtime secures the mode partition
-    before anything writes. The order client's construction (inside build_order_runtime, per
-    restart) RE-ASSERTS the env==paper AND ENABLE_TRADING gate, so a non-trading env fails loudly
-    rather than running a loop that silently cannot trade.
+    before anything writes. The trading-system mode, not env, decides whether a KIS order client
+    is constructed. CLI default is shadow_record (real environment, no real orders).
     """
     args = _parse_args(argv)
     settings = load_env(args.env_file)
@@ -3587,7 +3644,8 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     runtime = build_live_runtime(settings, now_iso=utc_now_iso(), nonce=secrets.token_hex(2))
-    log.info("order_boot", extra={"boot": runtime.redacted()})
+    system_mode = TradingSystemMode.parse(args.system_mode)
+    log.info("order_boot", extra={"boot": runtime.redacted(), "system_mode": system_mode.value})
 
     reconcile_log = runtime.partition.log_dir / _RECONCILE_LOG_NAME
     # P1-1: CRITICAL alerts (naked / daily-loss / drawdown / equity-stale / kill-resting-buy / halt /
@@ -3615,43 +3673,11 @@ def main(argv: list[str] | None = None) -> None:
             f"Use 0 (the default = live-sourced) for live ignition."
         )
 
-    # B-1-4 trading arm (opt-in 무인 BUY 방어): REQUIRE_TRADING_ARM이 켜져 있으면 신규 진입은 '신선한
-    # arm'(미래 만료시각)이 있어야만 제출된다. --arm-minutes N으로 attended 세션 1회 무장하면 N분 뒤
-    # 만료 → 다음날 무인 launchd 실행(이 플래그 미전달)은 arm 없음→매수 0(ENABLE_TRADING 방치해도 구조적
-    # 차단). exits/kill/관리는 arm 무관. require_arm OFF(기본)면 arm 미참조=기존 동작 불변.
-    require_trading_arm = settings.get_bool("REQUIRE_TRADING_ARM", False)
-    arm_path = _resolve_trading_arm_path(settings)
-    if args.arm_minutes > 0:
-        # write_json raises AtomicWriteError (⊂ OSError) on disk-full/permission. Don't let an arm
-        # WRITE failure crash main() before the loop boots — that would also abandon management of
-        # any EXISTING positions. Degrade SAFELY: alert + proceed; with no arm written the loop runs
-        # DISARMED (require_arm on → entries paused, exits/management still run). Fail-closed (deep-
-        # review completeness: arm write-failure path).
-        try:
-            armed_until = arm_for_minutes(arm_path, args.arm_minutes, utc_now())
-            log.warning(
-                "trading_arm_written",
-                extra={"arm_minutes": args.arm_minutes, "armed_until_utc": armed_until.isoformat()},
-            )
-            alert(
-                f"TRADING ARMED for {min(args.arm_minutes, MAX_ARM_MINUTES):.0f} min "
-                f"(until {armed_until.isoformat()}). New entries are allowed until then; the arm "
-                f"EXPIRES afterward so an unattended run places no BUYs. "
-                f"{'REQUIRE_TRADING_ARM is OFF — the arm is not enforced (set it true to gate).' if not require_trading_arm else ''}"
-            )
-        except OSError as exc:
-            log.error("trading_arm_write_failed", extra={"error": str(exc)})
-            alert(
-                f"TRADING ARM WRITE FAILED ({exc}) — no arm written. The loop proceeds "
-                f"{'DISARMED (REQUIRE_TRADING_ARM on → new entries PAUSED; exits/management unaffected)' if require_trading_arm else '(REQUIRE_TRADING_ARM off → unchanged)'}. "
-                f"Fix the state dir and re-arm."
-            )
-
-    # SHADOW DEFAULT (2026-06-15): a paper run builds the live KIS indicator feed AUTOMATICALLY
-    # inside build_order_runtime (env==paper) — no flag — so rvol/atr are live, activation fires,
-    # and paper entries accrue forward data. `--no-live-indicators` is the opt-OUT (tests/debug):
-    # pass an explicit NullIndicatorFeed factory (wins over the paper default) so rvol/atr are 0 and
-    # live entries are a structural 0. Default (factory None) -> the builder's paper-default feed.
+    # SHADOW DEFAULT (2026-06-16): a paper run builds the live KIS indicator feed AUTOMATICALLY
+    # inside build_order_runtime (env==paper) — no flag — so rvol/atr are live and activation can
+    # fire. It still records would-orders unless `--system-mode paper_execution` is explicit.
+    # `--no-live-indicators` is the opt-OUT (tests/debug): pass an explicit NullIndicatorFeed factory
+    # (wins over the paper default) so rvol/atr are 0 and live entries are a structural 0.
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None
     if args.no_live_indicators:
         def indicators_factory(client: KisReadOnlyClient) -> IndicatorFeed:
@@ -3799,8 +3825,6 @@ def main(argv: list[str] | None = None) -> None:
         candidates=(),
         finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
         kill_switch_path=_resolve_kill_switch_path(settings),
-        require_trading_arm=require_trading_arm,
-        arm_path=arm_path,
         account_equity=args.account_equity,
         alert=alert,
         max_ticks=args.max_ticks,
@@ -3818,6 +3842,7 @@ def main(argv: list[str] | None = None) -> None:
         notify_transition=_notify_transition,
         scheduler=scheduler,
         quote_stack=quote_stack,
+        system_mode=system_mode,
     )
     log.info(
         "order_loop_supervisor_exit",

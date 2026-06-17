@@ -5,6 +5,10 @@ shared/ is never touched. The notifier is disabled (no credentials) so no networ
 """
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from common.contracts.candidate_schema import (
@@ -22,6 +26,7 @@ from v3_trader.interface.telegram.alerts import TelegramNotifier
 from v3_trader.main import (
     _import_log_record,
     expected_trading_date,
+    main,
     parse_markets,
     run_once,
 )
@@ -169,3 +174,66 @@ def test_import_log_record_is_compact_and_secret_free(tmp_path):
     rec = _import_log_record(report)
     # accepted entries are summaries (no full key_levels/scores payload)
     assert set(rec["accepted"][0].keys()) == {"market", "scan_mode", "trading_date", "n", "symbols"}
+
+
+# --------------------------------------------------------------------------- #
+# main dispatch -- manual terminal entrypoint
+# --------------------------------------------------------------------------- #
+
+def test_main_defaults_to_order_loop(monkeypatch):
+    import v3_trader.main as mod
+
+    seen = {}
+    monkeypatch.setattr(mod, "_run_order_loop", lambda argv: seen.setdefault("argv", argv))
+
+    main(["--interval", "5", "--log-json"])
+
+    assert seen["argv"] == ["--interval", "5", "--log-json"]
+
+
+def test_main_preserves_explicit_system_mode(monkeypatch):
+    import v3_trader.main as mod
+
+    seen = {}
+    monkeypatch.setattr(mod, "_run_order_loop", lambda argv: seen.setdefault("argv", argv))
+
+    main(["--env-file", "env/trader.paper.env", "--system-mode", "shadow_record"])
+
+    assert seen["argv"] == ["--env-file", "env/trader.paper.env", "--system-mode", "shadow_record"]
+
+
+def test_main_intake_once_keeps_legacy_candidate_import(monkeypatch):
+    import v3_trader.main as mod
+
+    seen = {}
+    monkeypatch.setattr(mod, "_run_intake_once", lambda env_file, log_json: seen.update({
+        "env_file": env_file,
+        "log_json": log_json,
+    }))
+
+    main(["--intake-once", "--env-file", "env/trader.paper.env", "--log-json"])
+
+    assert seen == {"env_file": "env/trader.paper.env", "log_json": True}
+
+
+def test_main_file_path_help_works_from_repo_root():
+    result = subprocess.run(
+        [sys.executable, "v3_trader/main.py", "--help"],
+        cwd=Path(__file__).resolve().parents[2],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0
+    assert "manual paper trading entrypoint" in result.stdout
+    assert "paper_execution" in result.stdout
+
+
+def test_trader_order_loop_cli_defaults_to_shadow_record_without_env_arg():
+    from v3_trader.runtime.order_loop import _parse_args
+
+    args = _parse_args(["--max-ticks", "1"])
+
+    assert args.env_file == "env/trader.paper.env"
+    assert args.system_mode == "shadow_record"
