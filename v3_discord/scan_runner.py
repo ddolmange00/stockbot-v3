@@ -60,6 +60,7 @@ from v3_discord.scanner.live_providers import (
     build_status_provider,
 )
 from v3_discord.scanner.pipeline.candidate_type_classifier import ClassifierParams
+from v3_discord.scanner.pipeline.provider_bundle import ScannerProviderBundle
 from v3_discord.scanner.pipeline.scan_orchestrator import (
     BarProvider,
     DailyHistoryProvider,
@@ -755,6 +756,27 @@ def execute_live_scan(
     scout_score_min = settings.get_float("SCOUT_SCORE_MIN", DEFAULT_SCOUT_SCORE_MIN)
     universe_params = _load_universe_params(settings)
 
+    # U1: the enrichment providers assembled above, threaded as ONE bundle into both the capture
+    # (run_scan_once) and on-demand (run_scan) calls below — instead of repeating the provider list
+    # in each. as_run_scan_kwargs() expands to the exact *_provider kwargs they already accept (unset
+    # = None, identical to the prior explicit passing). supply/short stay None (not wired in live).
+    provider_kwargs = ScannerProviderBundle(
+        daily_history=provider,
+        status=status_provider,
+        news=news_provider,
+        intraday=intraday_provider,
+        order_book=order_book_provider,
+        sector_rs=sector_rs_provider,
+        rs_rating=rs_rating_provider,
+        fundamentals=fundamentals_provider,
+        disclosure=disclosure_provider,
+        credit=credit_provider,
+        broker=broker_provider,
+        residual_momentum=factor_momentum_provider,
+        dynamic_momentum=factor_momentum_provider,
+        market_breadth=market_breadth_provider,
+    ).as_run_scan_kwargs()
+
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
         # W3: durable watchlist thesis layer. Scanner-private (the trader never reads it; not under
@@ -775,27 +797,14 @@ def execute_live_scan(
             run_id=run_id,
             expires_hours_from_open=expires,
             scan_profile=scan_profile,
-            daily_history_provider=provider,
-            status_provider=status_provider,
             expected_bar_date=provider.latest_completed_date,
-            news_provider=news_provider,
             news_now=news_now,
-            intraday_provider=intraday_provider,
             intraday_top_n=intraday_top_n,
-            order_book_provider=order_book_provider,
-            sector_rs_provider=sector_rs_provider,
-            rs_rating_provider=rs_rating_provider,
-            fundamentals_provider=fundamentals_provider,
-            disclosure_provider=disclosure_provider,
-            credit_provider=credit_provider,
-            broker_provider=broker_provider,
-            residual_momentum_provider=factor_momentum_provider,
-            dynamic_momentum_provider=factor_momentum_provider,
-            market_breadth_provider=market_breadth_provider,
             thesis_store=thesis_store,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
+            **provider_kwargs,
         )
     else:
         # on-demand: reject_sink 생략(영속 안 함). now_iso는 줘도 sink None이면 count만 — jsonl 무기록.
@@ -811,28 +820,15 @@ def execute_live_scan(
             scan_profile=scan_profile,
             now_iso=now_iso,
             reject_sink=None,
-            daily_history_provider=provider,
-            status_provider=status_provider,
             expected_bar_date=provider.latest_completed_date,
-            news_provider=news_provider,
             news_now=news_now,
-            intraday_provider=intraday_provider,
             intraday_top_n=intraday_top_n,
-            order_book_provider=order_book_provider,
-            sector_rs_provider=sector_rs_provider,
-            rs_rating_provider=rs_rating_provider,
-            fundamentals_provider=fundamentals_provider,
-            disclosure_provider=disclosure_provider,
-            credit_provider=credit_provider,
-            broker_provider=broker_provider,
-            residual_momentum_provider=factor_momentum_provider,
-            dynamic_momentum_provider=factor_momentum_provider,
-            market_breadth_provider=market_breadth_provider,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
             engine_toggle=engine_toggle,
             classifier_params=classifier_params,
+            **provider_kwargs,
         )
 
     # Honesty back-stop to the assembly auth probe (Codex MAJOR): the probe confirms a token
