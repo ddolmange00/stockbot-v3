@@ -44,6 +44,7 @@ from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank
 from v3_discord.scanner.pipeline.candidate_type_classifier import ClassifierParams, classify
 from v3_discord.scanner.pipeline.candidate_writer import write_candidate_file
 from v3_discord.scanner.pipeline.engine_router import route
+from v3_discord.scanner.pipeline.enrich_runner import EnrichContext, run_enrichers
 from v3_discord.scanner.pipeline.specialist_runner import run_all_specialists
 from v3_discord.scanner.reject_tracker.models import (
     Gate,
@@ -68,18 +69,6 @@ from v3_discord.scanner.signal_enrichment import (
     SectorRsProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
-    enrich_broker_flow,
-    enrich_credit_balance,
-    enrich_disclosure,
-    enrich_factor_momentum,
-    enrich_foreign_member,
-    enrich_fundamentals,
-    enrich_intraday,
-    enrich_news,
-    enrich_obi,
-    enrich_rs_rating,
-    enrich_sector,
-    enrich_supply_short,
 )
 from v3_discord.scanner.thesis_store import WatchlistStore
 from v3_discord.scanner.thesis_tracker import update_thesis_tracking
@@ -155,15 +144,6 @@ class ScanReport:
     scout_count: int         # scout 통과
     candidate_count: int     # 파일에 기록(top_n)
     reject_count: int        # reject_tracker 캡처한 거른 종목(now_iso 미주입 시 0)
-
-
-def _enrich_on(toggle: EngineToggleConfig | None, name: str) -> bool:
-    """ENRICH 엔진 토글 게이트. None(미설정)이면 on(동작 불변), 아니면 registry is_enabled.
-
-    대표님 비전: ORB/VWAP(intraday_signals)·수급·뉴스 등 provider-게이팅 엔진도 SCAN_DISABLED_ENGINES로
-    함수 꼬임 없이 끌 수 있게. 끄면 그 enrich 호출만 skip — vote/태그 생성 안 함(랭킹·가중 무변경, 원칙 G).
-    """
-    return toggle is None or toggle.is_enabled(name)
 
 
 def run_scan(
@@ -342,76 +322,30 @@ def run_scan(
         # whatever votes accumulated and move on. A persistent wiring bug surfaces as repeated
         # warnings (every symbol), not a single silent crash.
         try:
-            if _enrich_on(engine_toggle, "supply_short"):
-                votes.extend(
-                    enrich_supply_short(
-                        sc.symbol,
-                        trading_date,
-                        supply_provider=supply_provider,
-                        short_provider=short_provider,
-                    )
-                )
-            if (news_provider is not None and news_now is not None
-                    and _enrich_on(engine_toggle, "news_velocity")):
-                votes.extend(enrich_news(sc.symbol, news_now, news_provider=news_provider))
-            if (intraday_provider is not None
-                    and (intraday_symbols is None or sc.symbol in intraday_symbols)
-                    and _enrich_on(engine_toggle, "intraday_signals")):
-                votes.extend(enrich_intraday(sc.symbol, intraday_provider=intraday_provider))
-            # OBI 호가 임밸런스(per-symbol 1콜) — intraday와 같은 top-N cap을 공유(둘 다 KIS per-symbol).
-            if (order_book_provider is not None
-                    and (intraday_symbols is None or sc.symbol in intraday_symbols)
-                    and _enrich_on(engine_toggle, "order_book_imbalance")):
-                votes.extend(enrich_obi(sc.symbol, order_book_provider=order_book_provider))
-            # 거래원 외국계 우위(per-symbol 1콜, intraday-ish 스냅샷) — OBI와 같은 top-N cap을 공유.
-            if (broker_provider is not None
-                    and (intraday_symbols is None or sc.symbol in intraday_symbols)
-                    and _enrich_on(engine_toggle, "broker_flow")):
-                votes.extend(enrich_broker_flow(sc.symbol, broker_provider=broker_provider))
-            # 외국계 회원사 순매수 추세(per-symbol 1콜, intraday 시계열) — broker/OBI와 같은 top-N cap 공유.
-            if (foreign_member_provider is not None
-                    and (intraday_symbols is None or sc.symbol in intraday_symbols)
-                    and _enrich_on(engine_toggle, "foreign_member")):
-                votes.extend(
-                    enrich_foreign_member(
-                        sc.symbol, foreign_member_provider=foreign_member_provider
-                    )
-                )
-            # sector RS = cross-sectional 룩업(provider가 스캔당 1회 map 계산, per-symbol fetch 없음)
-            # → rate-limit 무관, 전 scout 통과분에 적용.
-            if sector_rs_provider is not None and _enrich_on(engine_toggle, "sector_rs"):
-                votes.extend(enrich_sector(sc.symbol, sector_rs_provider=sector_rs_provider))
-            # IBD RS Rating = per-stock cross-sectional 룩업(provider가 스캔당 1회 map 계산, lazy build
-            # 1회뒤 캐시) → rate-limit 무관, 전 scout 통과분에 적용(sector RS와 동형).
-            if rs_rating_provider is not None and _enrich_on(engine_toggle, "rs_rating"):
-                votes.extend(enrich_rs_rating(sc.symbol, rs_rating_provider=rs_rating_provider))
-            # residual/dynamic factor momentum = per-stock cross-sectional 룩업(provider가 스캔당 1회
-            # map 계산, lazy build 1회뒤 캐시) → rate-limit 무관, 전 scout 통과분에 적용(RS rating 동형).
-            if (
-                (residual_momentum_provider is not None
-                 or dynamic_momentum_provider is not None)
-                and _enrich_on(engine_toggle, "factor_momentum")
-            ):
-                votes.extend(
-                    enrich_factor_momentum(
-                        sc.symbol,
-                        residual_momentum_provider=residual_momentum_provider,
-                        dynamic_momentum_provider=dynamic_momentum_provider,
-                    )
-                )
-            if fundamentals_provider is not None and _enrich_on(engine_toggle, "fundamentals"):
-                votes.extend(
-                    enrich_fundamentals(sc.symbol, fundamentals_provider=fundamentals_provider)
-                )
-            if disclosure_provider is not None and _enrich_on(engine_toggle, "dart_disclosure"):
-                votes.extend(enrich_disclosure(sc.symbol, disclosure_provider=disclosure_provider))
-            # 신용잔고 급감(per-symbol 1콜, daily cadence) — daily history와 동형(rate-limit cap 무관).
-            if credit_provider is not None and _enrich_on(engine_toggle, "credit_balance"):
-                votes.extend(
-                    enrich_credit_balance(
-                        sc.symbol, trading_date, credit_provider=credit_provider
-                    )
-                )
+            run_enrichers(
+                votes,
+                EnrichContext(
+                    symbol=sc.symbol,
+                    trading_date=trading_date,
+                    news_now=news_now,
+                    intraday_eligible=(intraday_symbols is None or sc.symbol in intraday_symbols),
+                    supply=supply_provider,
+                    short=short_provider,
+                    news=news_provider,
+                    intraday=intraday_provider,
+                    order_book=order_book_provider,
+                    broker=broker_provider,
+                    foreign_member=foreign_member_provider,
+                    sector_rs=sector_rs_provider,
+                    rs_rating=rs_rating_provider,
+                    residual_momentum=residual_momentum_provider,
+                    dynamic_momentum=dynamic_momentum_provider,
+                    fundamentals=fundamentals_provider,
+                    disclosure=disclosure_provider,
+                    credit=credit_provider,
+                ),
+                engine_toggle,
+            )
         except Exception as exc:   # soft enrichment must never abort candidate production
             log.warning(
                 "soft_enrichment_failed",
