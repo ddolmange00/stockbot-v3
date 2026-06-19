@@ -90,6 +90,10 @@ from v3_trader.interface.telegram.alerts import (
 )
 from v3_trader.loop.signals_assembler import assemble_signals
 from v3_trader.position.risk_sizer import classify_market_cap_tier
+from v3_trader.runtime.candidate_state import (
+    RuntimeCandidateState,
+    derive_runtime_candidate_state,
+)
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import (
     LiveRuntime,
@@ -683,13 +687,23 @@ def _observe_decision(ev: EntryEvalRow, gate_allowed: bool) -> str:
     WATCH:<intent>— activated and the watcher is tracking a trigger/pullback level (목표진입가 관찰).
     OBSERVING     — not yet activated (precursors unmet); pure observation.
     """
-    if not gate_allowed:
+    state = derive_runtime_candidate_state(
+        gate_allowed=gate_allowed,
+        would_trigger=ev.would_trigger,
+        invalidated=ev.invalidated,
+        activated=ev.activated,
+    )
+    # Map the canonical runtime_candidate_state → this panel's existing human strings, BYTE-IDENTICAL
+    # to the prior inline logic (pinned by test_candidate_state). The reducer is now the single source
+    # of the lifecycle state; this function is its presentation layer. (expired/RETIRED is never
+    # passed here — observe drops expired candidates before eval — so it cannot change these strings.)
+    if state is RuntimeCandidateState.BLOCKED:
         return "BLOCKED"
-    if ev.would_trigger and ev.invalidated:
+    if state is RuntimeCandidateState.INVALIDATED:
         return "INVALIDATED"
-    if ev.would_trigger:
+    if state is RuntimeCandidateState.ENTRY_ELIGIBLE:
         return "READY_ENTER"
-    if ev.activated:
+    if state is RuntimeCandidateState.ARMED:
         return f"WATCH:{ev.trigger_intent}"
     return "OBSERVING"
 
