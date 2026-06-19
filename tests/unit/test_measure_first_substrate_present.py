@@ -1,0 +1,89 @@
+"""Guard: the measure-first substrate must not be silently deleted (skeleton §5.2 / §9 S-E2).
+
+WHY THIS EXISTS — the 2026-06-17 recovery incident (memory project-refactor-recovery-20260617):
+a prior session deleted ~15 of these modules (~15k lines) believing they were unused "garbage."
+They are NOT garbage — they are **dangling by design**: the forward-edge measurement substrate
+(DSR/PBO/purged-CPCV/stratified/FDR/cohort/verdict) has no production *consumer* yet ONLY because
+원칙 G forbids weighting any signal before it passes forward measurement. Deleting this substrate
+removes the project's entire overfitting defense and silently breaks dangling consumers
+(scripts/run_eod_verdict imports verdict_runner; dashboard reads its reports).
+
+This test does NOT prevent a deliberate removal — it makes one **deliberate**: deleting a module
+here fails this guard, forcing the author to also edit this file, which surfaces the intent in the
+diff (instead of a silent ~15k-line amputation slipping through). If a removal is genuinely
+intended, update this list in the same change with a clear reason.
+"""
+from __future__ import annotations
+
+import importlib
+
+import pytest
+
+# The measure-first substrate that the botched refactor wrongly deleted (now recovered). Each must
+# stay importable. Grouped: common/quant math · reject_tracker cohort/verdict · scanner measurement.
+_SUBSTRATE_MODULES: tuple[str, ...] = (
+    # common/quant — overfitting defense + measurement math
+    "common.quant.backtest",
+    "common.quant.chandelier",
+    "common.quant.cross_validation",
+    "common.quant.information_coefficient",
+    "common.quant.multi_horizon",
+    "common.quant.multiple_testing",
+    "common.quant.overfitting",
+    "common.quant.risk_metrics",
+    "common.quant.stratified_test",
+    "common.quant.trade_attribution",
+    "common.quant.triple_barrier",
+    # reject_tracker — cohort / verdict / promotion measurement
+    "v3_discord.scanner.reject_tracker.verdict_runner",
+    "v3_discord.scanner.reject_tracker.tag_verdict",
+    "v3_discord.scanner.reject_tracker.tag_edge_report",
+    "v3_discord.scanner.reject_tracker.tag_day_stratified",
+    "v3_discord.scanner.reject_tracker.signal_unit_registry",
+    "v3_discord.scanner.reject_tracker.sector_cohort",
+    "v3_discord.scanner.reject_tracker.flow_cohort",
+    "v3_discord.scanner.reject_tracker.breadth_cohort",
+    "v3_discord.scanner.reject_tracker.improvement_loop",
+    "v3_discord.scanner.reject_tracker.backtest_overfitting_runner",
+    # scanner — multi-day / theme / replay measurement
+    "v3_discord.scanner.thesis_cohort",
+    "v3_discord.scanner.theme_cluster",
+    "v3_discord.scanner.historical_replay",
+)
+
+# Core overfitting-defense entry points (원칙 G's enforcement) — pinned so a module can't be gutted
+# to an empty-but-importable shell without this guard noticing. Names verified against source.
+_CORE_DEFENSE_SYMBOLS: tuple[tuple[str, str], ...] = (
+    ("common.quant.overfitting", "deflated_sharpe_ratio"),
+    ("common.quant.overfitting", "probability_backtest_overfitting"),
+    ("common.quant.stratified_test", "stratified_2x2_test"),
+    ("common.quant.multiple_testing", "bhy_qvalues"),
+    ("common.quant.information_coefficient", "spearman_ic"),
+    ("common.quant.triple_barrier", "first_touch"),
+    ("v3_discord.scanner.reject_tracker.tag_edge_report", "measure_tag_edges"),
+)
+
+
+@pytest.mark.parametrize("modpath", _SUBSTRATE_MODULES)
+def test_substrate_module_importable(modpath: str) -> None:
+    """Each measure-first substrate module must import (catches accidental deletion / broken state)."""
+    importlib.import_module(modpath)
+
+
+def test_substrate_inventory_count_pinned() -> None:
+    """Pin the substrate size so a deletion can't quietly drop a list entry too — the count
+    mismatch (or a removed entry) makes the change visible. Update deliberately with a reason.
+    """
+    assert len(_SUBSTRATE_MODULES) == 24
+    assert len(set(_SUBSTRATE_MODULES)) == len(_SUBSTRATE_MODULES), "duplicate module in guard list"
+
+
+@pytest.mark.parametrize(("modpath", "symbol"), _CORE_DEFENSE_SYMBOLS)
+def test_overfitting_defense_primitive_present(modpath: str, symbol: str) -> None:
+    """The DSR/PBO/stratified/FDR/IC/triple-barrier/edge primitives must exist and be callable —
+    they are 원칙 G's enforcement (a signal can't be weighted before passing these). Catches a
+    module surviving import but gutted of its defense function.
+    """
+    mod = importlib.import_module(modpath)
+    assert hasattr(mod, symbol), f"{modpath}.{symbol} missing — overfitting defense gutted"
+    assert callable(getattr(mod, symbol))
