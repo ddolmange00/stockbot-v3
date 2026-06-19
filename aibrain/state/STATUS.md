@@ -3,7 +3,23 @@
 > 사람이 읽는 대시보드. backlog 표는 SSOT 아님 = `aibrain_validate_state.py --fix-status`로 생성된 view.
 > 손으로 status 적지 말 것.
 
-현재: **[2026-06-19 리팩토링·뼈대 재설계 트랙 — 딥리서치 기반 통합 뼈대 설계 정착]**
+현재: **[2026-06-19 뼈대 §9 구현 — Phase 0 완료·main 병합 + Phase 1 U1/U2 + U3 판단(자율 중단)]**
+대표님 지시로 뼈대 §9 구현 자율 진행(슬라이스마다 설계→구현→Codex 모델-독립 검수→커밋, 동작불변·
+byte-identity). **Phase 0 완료·main 병합(`3ba7c64`, 4103 passed)**: U0 inventory guard·S-B1
+runtime_candidate_state reducer(order-inert)·S-E1 PromotionGate 바 SSOT 잠금(+S8 갭 주장 정정=게이트
+이미 완비[CPCV/triple-barrier/effective-trials 전부 구현]·Codex 재교정)·S-E2a substrate 삭제금지
+가드·S-E2b 진입권한 방화벽(CX-5). 전부 저위험 가드/order-inert, 각 Codex 검수. **Phase 1 진행(브랜치
+`refactor/skeleton-phase1`, 4112 passed, ⚠️미병합)**: U1 ScannerProviderBundle(`3aa77af`,
+execute_live_scan provider 2중복 해소)·U2 ENRICH_RUNNERS 테이블(`5449adf`, 12 enrich 분기→테이블+
+run_enrichers in-place extend·U0 가드 동반 갱신). 둘 다 run_scan 본문 무접촉·동작불변, golden/구조
+테스트 + Codex xhigh 6포인트 CONFIRMED. **U3+ 객관판단(자율 중단)**: U3(live assembly 테이블)=auth
+probe fail-fast·shared_quote/intraday.client 공유·capability 누적이 **의도된 올바른 coupling**이라
+테이블화=과설계·위험→**강행 안 함**(인라인이 각 게이트·공유 근거 명확 주석). U4(4-state config 모델=
+미소비 dangling)·U5(candidate 스키마 필드=계약 변경)·U6(트레이더 경계)·doc-lie(env/ protected 편집)=
+설계 결정/owner 판단 필요. **→ Phase 1 깨끗한 동작불변 win(U1·U2) 완료, 나머지는 owner 검토 대기로 멈춤.**
+다음=owner가 refactor/skeleton-phase1 검토→병합, U3+ 진행 여부 결정. 봇 off 유지.
+─────────────────────────────────────────
+**[직전: 2026-06-19 리팩토링·뼈대 재설계 트랙 — 딥리서치 기반 통합 뼈대 설계 정착]**
 **대표님 지시: 새 기능 그만, 얽힌 파일·뼈대 정리·최적화·참조관계 분리(코드 추가보다 복잡).** 세션 착수 시
 직전 세션이 측정·코호트·verdict substrate 전체(~15k줄)를 삭제한 botched working tree(130 미커밋) 발견 →
 대표님 확정(측정모듈 삭제는 의도 아님·원래 의도=기록된 쓰레기 데이터 정리) → **복구**: 전체를
