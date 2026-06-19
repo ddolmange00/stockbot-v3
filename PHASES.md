@@ -11,6 +11,7 @@
 - **완료 기록·근거** = `docs/phases_archive.md` (완료 단일 SSOT)
 - **진행 커서·baseline** = `aibrain/state/STATUS.md` (sync_claude_cursor.py가 CLAUDE §1 미러)
 - **리팩토링 진행** = `docs/refactor_plan.md` (god-file 분할·폴더 재배치·외부폴더·aibrain intake 슬라이스)
+- **🦴 통합 뼈대 설계(신규 2026-06-19, 매매시스템 SSOT)** = [`docs/trading_system_skeleton.md`](docs/trading_system_skeleton.md) (4-job 시간대·Candidate/Trade lifecycle·Allocator·측정승격·모듈통합 U0-U7/T1-T9, §9 구현 슬라이스 Phase 0-3). 근거 = [`docs/design_research_findings.md`](docs/design_research_findings.md)(외부 딥리서치)·[`docs/module_coupling_map.md`](docs/module_coupling_map.md)(결합 실측). 대표님 4결정(NXT read-only·DAY/SWING·4-job·Allocator)·Codex CX-1~6 반영. **다음 1액션 = Phase 0**(U0 inventory guard·S-B1 runtime_candidate_state reducer·S-E1/2 측정승격 방화벽, 저위험·동작불변).
 
 ## 🗺️ 발전 로드맵 STAGE 0–5 (대표님 확정 2026-06-10, "국장 완성 → 미장 통합 → 세계최고")
 

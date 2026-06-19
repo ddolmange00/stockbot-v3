@@ -50,7 +50,25 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-06-15 섀도우 기본거래 전환 + 첫 attended paper 점화 + 매매 시나리오 레이어]**
+현재: **[2026-06-19 리팩토링·뼈대 재설계 트랙 — 딥리서치 기반 통합 뼈대 설계 정착]**
+**대표님 지시: 새 기능 그만, 얽힌 파일·뼈대 정리·최적화·참조관계 분리(코드 추가보다 복잡).** 세션 착수 시
+직전 세션이 측정·코호트·verdict substrate 전체(~15k줄)를 삭제한 botched working tree(130 미커밋) 발견 →
+대표님 확정(측정모듈 삭제는 의도 아님·원래 의도=기록된 쓰레기 데이터 정리) → **복구**: 전체를
+`wip/botched-refactor-20260617`(e8258a1) 무손실 보존 → main baseline(8cc4256) 복귀 → **4052 passed**·ruff
+clean·측정 14모듈 복원(상세 memory [[project-refactor-recovery-20260617]]). **딥리서치 기반 뼈대 설계
+프로그램 완료**(커밋 bebcd58→39f3c0a): ①**결합 지도**(`docs/module_coupling_map.md`, 4-에이전트 실측·엉킴
+T1-T9: run_scan 32kw/19provider·order_tick 733줄 god-function) ②**외부 딥리서치 6클러스터**
+(`docs/design_research_findings.md`, 출처 인용: KR/NXT 세션[NXT 08:00-20:00·기준가 KRX]·역할분담[분담 수렴]·
+차트패턴 TF/lookback·매물대 방법론·워치리스트/시나리오·퀀트 아키텍처) ③**대표님 4결정**(NXT 시세 read-only
+측정만·DAY/SWING 2종·4-job EOD분담·Allocator 별도층) ④**통합 뼈대 SSOT**(`docs/trading_system_skeleton.md`:
+6섹션+충돌해소 C0+구현 슬라이스 Phase 0-3, 다관점 브레인스토밍 wf_f422f549[4제안→2비평→종합] + Codex GPT-5.5
+xhigh 적대검수 CX-1~6 반영[thesis_state 네임스페이스·order_tick blocking-read 순서·capital_accounting 선결·
+manifest 게이트·measure-first 권한필드 방화벽·OSM], 코드사실 전건 grep 검증·원칙 A). **다음**: 뼈대 §9 구현 —
+**Phase 0**(U0 inventory guard·S-B1 runtime_candidate_state reducer·S-E1 PromotionGate·S-E2 measure-first
+방화벽 테스트, 전부 저위험·동작불변·데이터 무관)부터. order-path(order_tick 분해 CX-2=최고위험)는 SHADOW
+데이터 누적+attended+모델독립 교차 후순위. 봇 off 유지(데이터 미생산). ⚠️wip 브랜치 맹목 머지 금지.
+─────────────────────────────────────────
+**[직전: 2026-06-15 섀도우 기본거래 전환 + 첫 attended paper 점화 + 매매 시나리오 레이어]**
 **① 첫 attended paper 양성경로 점화 성공(`launchctl kickstart`, PID 10527)**: 구 launchd order(PID 45589·
 구코드·--enable-live-indicators·매매0)를 SIGTERM 정지 후 plist에서 폐기 플래그 제거→신 코드 reload+kickstart.
 검증: auth_ok·session_open·**라이브 rvol 실값**(0.4~1.18, 이전 0)·**regime=bull 라벨only(게이트 아님)**·무효화 veto
