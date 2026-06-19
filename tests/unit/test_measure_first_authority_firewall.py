@@ -1,0 +1,115 @@
+"""Guard: measure-first authority firewall (skeleton §5 / §9 S-E2b, Codex CX-5).
+
+CX-5 finding: `family_scores={}` alone does NOT make a signal trade-inert. A candidate's
+ENTRY AUTHORITY flows through OTHER fields the trader consumes — chiefly `allowed_playbooks`
+(a watcher acts on the playbook → an entry), and downstream `activation_required` / `risk_flags`.
+A new unmeasured engine that stamps a playbook would gain entry authority with NO forward-edge
+measurement (원칙 G leak).
+
+The firewall is THREE layers, two of which already exist:
+  1. candidate_schema vocabulary whitelist (EXISTS): `PLAYBOOKS`/`ACTIVATION_CONDITIONS`/`RISK_FLAGS`
+     frozensets reject any UNKNOWN authority token at parse time — a new signal can't invent one.
+  2. engine emits_playbooks ⟺ ENTRY_SETUP (EXISTS: test_engine_registry) — only ENTRY_SETUP role
+     stamps a playbook; CONTEXT/COHORT/INFRA cannot.
+  3. THIS FILE — pins the DECLARED authority surface so an unmeasured signal can't silently acquire
+     entry authority by emitting an EXISTING playbook: the playbook vocabulary AND the exact SET of
+     authority-emitting engines are pinned (a swap/add/remove fails here), and every emitted playbook
+     must be executable by the trader (⊆ watcher spec) and schema-valid (⊆ schema PLAYBOOKS). Adding
+     an authority engine or a new entry behavior then fails here = a deliberate, reviewable change
+     (the promotion hook).
+
+SCOPE / RESIDUAL (honest, Codex CX-5 review): this guard pins the engine *registry* authority
+surface (`EngineSpec.emits_playbooks`) — the DECLARED contract. Two deeper surfaces are NOT closed
+here and remain follow-ups (own guards):
+  (i)  actual adapter output: the trader consumes the ranker-merged `SpecialistVote.allowed_playbooks`
+       (candidate_ranker.py:89,106), not `spec.emits_playbooks` — an adapter emitting a playbook while
+       its spec is empty would slip past. Closing this needs a per-engine actual-output pin.
+  (ii) trigger-relevant `key_levels`: a CONTEXT engine (no playbook) can still stamp support/resistance
+       that an EXISTING playbook candidate's watcher falls back to (watcher.py:145,172) — it modulates
+       trigger geometry without granting a NEW entry. (activation_required/risk_flags additions, by
+       contrast, only make a candidate MORE conservative — hard-block conditions — so they don't grant
+       authority.)
+
+Cross-module by design: this test imports both v3_discord (registry) and v3_trader (watcher). That
+is fine in a TEST — the process boundary forbids v3_trader *source* importing v3_discord, not test
+code (test_process_boundary itself imports both).
+"""
+from __future__ import annotations
+
+from common.contracts.candidate_schema import PLAYBOOKS
+from v3_discord.scanner.engine_registry import ENGINE_REGISTRY, EngineRole
+from v3_trader.watch.watcher import _PLAYBOOK_SPEC
+
+# The entry-authority surface engines may grant today (a new entry behavior = a deliberate edit).
+_PINNED_ENGINE_PLAYBOOKS = frozenset(
+    {"SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL"}
+)
+
+# The EXACT set of engines that may stamp a playbook (grant entry authority). Pinned as a SET — not
+# a count — so a swap/add/remove (granting a new signal entry authority) fails here = deliberate.
+_PINNED_AUTHORITY_ENGINES = frozenset({
+    "ascending_triangle_engine", "bb_squeeze_engine", "bull_flag_engine", "bull_pennant_engine",
+    "cup_handle_engine", "double_bottom_engine", "falling_wedge_engine", "gapdown_reclaim_engine",
+    "inverse_head_shoulders_engine", "island_bottom_engine", "momentum_breakout_engine",
+    "oversold_reversal_engine", "pullback_52w_engine", "rectangle_breakout_engine",
+    "rounding_bottom_engine", "symmetrical_triangle_engine", "triple_bottom_engine",
+    "ttm_squeeze_engine", "vcp_engine", "volume_dryup_engine", "volume_money_surge_engine",
+})
+
+
+def _engine_playbooks() -> frozenset[str]:
+    pb: set[str] = set()
+    for spec in ENGINE_REGISTRY:
+        pb |= set(spec.emits_playbooks)
+    return frozenset(pb)
+
+
+def _authority_engines() -> frozenset[str]:
+    return frozenset(spec.name for spec in ENGINE_REGISTRY if spec.emits_playbooks)
+
+
+def test_engine_playbook_vocabulary_pinned() -> None:
+    """The set of playbooks engines can stamp is pinned. A NEW playbook = a new trader entry
+    behavior (the watcher must learn to execute it) → must be a deliberate change here, not a
+    silent capability gained by an unmeasured engine.
+    """
+    assert _engine_playbooks() == _PINNED_ENGINE_PLAYBOOKS
+
+
+def test_authority_engine_set_is_pinned() -> None:
+    """Pin the exact SET of authority-emitting (ENTRY_SETUP) engines so ADDING/SWAPPING one — i.e.
+    granting a new signal entry authority — fails here and forces a deliberate review (the
+    measure-first hook: a new entry-setup signal should clear promotion before it can drive entries).
+    A SET (not a count) so add+remove that keeps the size constant is still caught.
+    """
+    authority = _authority_engines()
+    assert authority == _PINNED_AUTHORITY_ENGINES, {
+        "added": sorted(authority - _PINNED_AUTHORITY_ENGINES),
+        "removed": sorted(_PINNED_AUTHORITY_ENGINES - authority),
+    }
+    # every authority emitter is ENTRY_SETUP (reinforces the schema-side consistency guard)
+    by_name = {s.name: s for s in ENGINE_REGISTRY}
+    assert all(by_name[n].role is EngineRole.ENTRY_SETUP for n in authority)
+
+
+def test_engine_playbooks_executable_by_trader() -> None:
+    """Cross-module CX-5 firewall: every playbook an engine grants MUST be one the trader can
+    execute (⊆ watcher _PLAYBOOK_SPEC). An engine emitting a playbook the watcher doesn't handle
+    would grant DANGLING entry authority (a candidate marked entry-eligible the trader can't act on).
+    """
+    watcher_playbooks = frozenset(_PLAYBOOK_SPEC)
+    leaked = _engine_playbooks() - watcher_playbooks
+    assert not leaked, f"engine playbooks the watcher cannot execute: {sorted(leaked)}"
+
+
+def test_engine_playbooks_valid_in_schema() -> None:
+    """Every emitted playbook is a schema-valid token (⊆ candidate_schema PLAYBOOKS) — so a candidate
+    file carrying it parses (no engine emits a token the schema would reject)."""
+    invalid = _engine_playbooks() - frozenset(PLAYBOOKS)
+    assert not invalid, f"engine playbooks not in candidate_schema PLAYBOOKS: {sorted(invalid)}"
+
+
+# NOTE: "all authority emitters are currently unmeasured" is already pinned by
+# test_engine_registry.test_all_engines_unmeasured (every engine measured=False). Not duplicated here
+# — when an engine is promoted (measured=True), the authority CONTROL is the pinned set above, not the
+# `measured` flag, so this file intentionally does not gate on `measured`.
