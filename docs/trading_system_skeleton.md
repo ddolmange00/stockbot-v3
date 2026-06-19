@@ -302,16 +302,17 @@ order_tick(조립자) =
 
 ### 5.1 핵심 구조
 
-**Promotion 게이트 통일(R6-#2, U7≡S8):** spine S8 권위. U7을 S8 수준으로. ⚠️ **S8 본문도 purged-CPCV·effective trials·triple-barrier가 누락**(비평 2 E-2) → S8 본문 자체를 보강:
+**Promotion 게이트 통일(R6-#2, U7≡S8):** spine S8 권위. U7을 S8 수준으로.
+> ✅ **S-E1 정정(2026-06-19, 코드-우선·원칙 A·Codex 독립확인):** PromotionGate는 **이미 사실상 완비**다 — `improvement_loop`의 `ProbationThresholds`(바) + `evaluate_cohort_for_config`(per-cohort) + `adjudicate`(≥2 **disjoint** cohort). **이미 구현·테스트됨**(test_improvement_loop 26): DSR(best-of-N, **full-N deflated**=effective-trials) · **CPCV**(`backtest_overfitting_runner.purged_pbo_splits`=purged+embargo combinatorial splits, `:463`) · **triple-barrier**(`backtest.label_signal`→`triple_barrier.first_touch` net return으로 Sharpe/DSR/PBO 산출, `:48/185`) · **size-aware net-of-cost**(DEFAULT_KR_COST→`VerdictParams.round_trip_for` rebase) · ≥2 disjoint cohort. 비평 2 E-2의 "effective-trials/purged/CPCV/triple-barrier 누락"은 **전부 코드 대비 과장 → 기각**(Codex가 내 1차 정정의 과장도 재교정). **U7 = 이 게이트 참조**(재구현 금지=드리프트). 바는 `test_promotion_gate`가 SSOT로 잠금. **남은 건 미미**(데이터-게이트): ① local CPCV splits를 공통 `common/quant/cross_validation.purged_cpcv_splits`로 통합(중복 제거, 선택) ② triple-barrier **label-count 기반 meta-labeling**(현재는 first_touch net return 사용=충분, label-count는 선택). tag-lift는 **설계상 tag config 전용**(structural all/topk는 DSR/PBO만).
 ```text
-PromotionGate (권위):
-  net-of-cost(DEFAULT_KR_COST·size-aware)
-  ∧ day-cluster 보정(within-day stratified; breadth는 between-day=DAY_LEVEL)
-  ∧ DSR/PBO(deflated, N·H deflation)
-  ∧ purged-CPCV(embargo)
-  ∧ ≥2 disjoint cohort
-  ∧ 표본 하한
+PromotionGate (이미 구현·완비 = improvement_loop.adjudicate + ProbationThresholds):
+  n_obs ≥ min_obs_per_cohort(4)
+  ∧ DSR(best-of-N, full-N deflated) > 0.95     # effective-trials
+  ∧ purged-PBO ≤ 0.20                           # CPCV: purged+embargo combinatorial splits
+  ∧ Sharpe > 0  ∧ (tag config만) lift > 1.0     # net: triple-barrier first_touch · size-aware
+  ∧ 위를 ≥ 2 DISJOINT cohort에서 clear           # out-of-sample persistence
   → 미달 시 no promotion (≠ family weight)
+  [남은(선택·데이터-게이트): local CPCV→shared primitive 통합 · label-count meta-labeling]
 ```
 
 **4단계 on(unification §1):** OBSERVE_ON → MEASURE_ON → REFERENCE_ON → TRADE_ELIGIBLE. 신규 기본 = OBSERVE_ON+MEASURE_ON. TRADE_ELIGIBLE 자동승격 절대 금지·신규 전략 attended(R6).
@@ -340,15 +341,15 @@ PromotionGate (권위):
 
 ### 5.3 기존문서 대비 변경
 
-- U7을 S8과 **단일 `PromotionGate` 함수로 통합**(S8 권위). **S8 본문에 purged-CPCV/effective trials/triple-barrier 추가**(비평 2 E-2).
+- U7 = **기존 `improvement_loop.adjudicate`+`ProbationThresholds` 게이트를 참조**(S8 권위·재구현 금지). 비평 2 E-2 "S8 본문에 effective-trials/purged 추가"는 **이미 구현됨→기각**(S-E1 정정). 바는 `test_promotion_gate`가 잠금.
 - unification §U6의 risk soft penalty 문구 삭제→dashboard-only.
 - spine §S6 attribution 6항목 명시.
 
 ### 5.4 구현 순서 (S-E)
 
-1. PromotionGate 단일 함수 + S8 본문 보강(계약 정착, 데이터 무관).
-2. REFERENCE_ON dashboard-only 테스트 강제.
-3. dangling 삭제금지 가드 테스트(비평 2 E-3).
+1. [x] **S-E1 PromotionGate SSOT 잠금**(`test_promotion_gate`, 바 pin+floor) + 스켈레톤 S8 갭 주장 정정. 게이트는 이미 구현(improvement_loop)이라 신설 아님(코드-우선). triple-barrier/CPCV 보강은 데이터-게이트.
+2. **S-E2b REFERENCE_ON dashboard-only + measure-first 권한필드 방화벽**(CX-5, allowlist) 테스트 강제 — U4(AlgorithmRuntimeConfig) 선행 필요분은 그 후.
+3. [x] **S-E2a dangling 삭제금지 가드**(`test_measure_first_substrate_present`, 비평 2 E-3·recovery 사고).
 4. (게이트, 봇 켜진 후) ledger→journal→runner→promotion 순 배선. triple-barrier 라벨은 runner 배선 시.
 
 ---
