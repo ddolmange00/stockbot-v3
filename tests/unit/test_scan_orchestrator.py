@@ -794,6 +794,42 @@ def test_market_breadth_is_scan_level_not_a_candidate_tag(tmp_path: Path):
     assert consumed["n"] == 1   # consumed ONCE per scan (scan-level), not per candidate
 
 
+def test_market_context_in_provenance_byte_identical_candidates(tmp_path: Path):
+    """flow/03 byte-identity: breadth → provenance.market_context (scan-level superset).
+
+    후보 body(순서·key_levels·engine_votes)는 breadth 유무와 무관하게 byte 동일 — market_context 는
+    provenance 에만 추가되고, RG-M1 market_regime(str) 은 병행 유지(breadth_cohort 소비 보존).
+    """
+    from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
+    provider = FakeProvider({"005930": _bar("005930")})
+    snap = MarketBreadthSnapshot(
+        advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
+        top_n_concentration_pct=20.0, member_count=40, health="STRONG",
+        is_bullish=True, is_bearish=False,
+    )
+
+    class _Breadth:
+        def get_market_breadth(self):
+            return snap
+
+    rep_no = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path)
+    data_no = read_json(rep_no.path)
+    rep_yes = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_Breadth(),
+    )
+    data_yes = read_json(rep_yes.path)
+
+    # ★ 후보 body 는 breadth 유무와 무관하게 동일(market_context 는 candidate body 무관)
+    assert data_yes["candidates"] == data_no["candidates"]
+    # provenance: 미주입 시 부재, 주입 시 market_context 추가 + market_regime(str) 병행 유지
+    assert "market_context" not in data_no["provenance"]
+    mc = data_yes["provenance"]["market_context"]
+    assert mc["kospi"]["breadth_state"] == "broad_strength"
+    assert mc["kospi"] == mc["kosdaq"]  # 1차: board 동일 stamp
+    assert data_yes["provenance"]["market_regime"] == "STRONG"
+
+
 def test_no_breadth_provider_no_breadth_tag(tmp_path: Path):
     provider = FakeProvider({"005930": _bar("005930")})
     rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path)

@@ -116,3 +116,28 @@ class TestParseProvenance:
         )
         again = parse_candidate_file(cf.to_dict())
         assert again.provenance == cf.provenance
+
+    def test_market_context_parsed(self):
+        # flow/03: scan-level MarketContext superset survives round-trip as a provenance dict.
+        cf = parse_candidate_file(
+            _valid_raw({"run_id": "r1", "generator": "g",
+                        "market_context": {"asof_session": "2026-06-20",
+                                           "kospi": {"microstructure": "normal"}}})
+        )
+        assert cf.provenance is not None
+        assert cf.provenance.market_context is not None
+        assert cf.provenance.market_context["asof_session"] == "2026-06-20"
+
+    def test_market_context_non_dict_is_none(self):
+        # lenient: a malformed market_context drops to None, never raises.
+        cf = parse_candidate_file(
+            _valid_raw({"run_id": "r1", "generator": "g", "market_context": "not-a-dict"})
+        )
+        assert cf.provenance is not None and cf.provenance.market_context is None
+
+    def test_market_context_absent_byte_identity(self):
+        # ★ market_context 미설정 → to_dict() 에 키 부재 (RG-M1 market_regime 무관·byte-identity 보존).
+        cf = parse_candidate_file(_valid_raw({"run_id": "r1", "generator": "g"}))
+        assert cf.provenance is not None
+        assert cf.provenance.market_context is None
+        assert "market_context" not in cf.provenance.to_dict()

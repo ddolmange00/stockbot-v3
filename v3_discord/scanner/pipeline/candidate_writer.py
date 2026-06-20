@@ -47,6 +47,7 @@ def write_candidate_file(
     run_id: str | None = None,
     scan_profile: str | None = None,
     market_regime: str | None = None,
+    market_context: dict | None = None,
     thesis_store: WatchlistStore | None = None,
 ) -> Path:
     """Build CandidateFile and atomic-write to output_dir.
@@ -99,6 +100,7 @@ def write_candidate_file(
         git_sha=current_git_sha(),
         host=hostname(),
         market_regime=market_regime,
+        market_context=market_context,
     )
 
     candidate_file = CandidateFile(

@@ -371,6 +371,11 @@ class Provenance:
     # promotion of a market-wide value would misread a regime as a per-stock edge). Optional →
     # absent on older files. Lives in provenance because it's observability metadata, not trade logic.
     market_regime: str | None = None
+    # flow/03 (2026-06-20): scan-level MarketContext superset (dict, MarketContext.to_dict()).
+    # ★ market_regime(str) 은 RG-M1 breadth_cohort 가 직접 읽으므로 무변경 — market_context 는
+    # 그 옆에 병존하는 신규 optional dict. 결손/구파일 → None (to_dict 가 None 을 생략하므로
+    # market_context 미설정 시 provenance dict 가 종전과 byte 동일 = byte-identity 보존).
+    market_context: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -500,12 +505,14 @@ def _parse_provenance(raw: Any) -> Provenance | None:
     git_sha = raw.get("git_sha")
     host = raw.get("host")
     market_regime = raw.get("market_regime")
+    market_context = raw.get("market_context")
     return Provenance(
         run_id=run_id,
         generator=generator,
         git_sha=git_sha if isinstance(git_sha, str) else None,
         host=host if isinstance(host, str) else None,
         market_regime=market_regime if isinstance(market_regime, str) else None,
+        market_context=market_context if isinstance(market_context, dict) else None,
     )
 
 

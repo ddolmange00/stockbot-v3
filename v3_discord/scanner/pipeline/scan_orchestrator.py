@@ -32,6 +32,7 @@ from common.market_data.daily_bar import DailyBar
 from common.utils.atomic_json import read_json_or_none
 from common.utils.logging import get_logger
 from common.utils.provenance import current_git_sha, new_run_id
+from common.utils.time_utils import utc_now_iso
 from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.datasources.krx_universe import UniverseParams
 from v3_discord.scanner.engine_registry import EngineToggleConfig
@@ -45,6 +46,7 @@ from v3_discord.scanner.pipeline.candidate_type_classifier import ClassifierPara
 from v3_discord.scanner.pipeline.candidate_writer import write_candidate_file
 from v3_discord.scanner.pipeline.engine_router import route
 from v3_discord.scanner.pipeline.enrich_runner import EnrichContext, run_enrichers
+from v3_discord.scanner.pipeline.market_context_builder import build_market_context
 from v3_discord.scanner.pipeline.specialist_runner import run_all_specialists
 from v3_discord.scanner.reject_tracker.models import (
     Gate,
@@ -394,11 +396,15 @@ def run_scan(
     # out of the per-tag promotion path entirely. The provider computes it once (build-once cache);
     # a non-finite/insufficient snapshot is omitted (breadth_health stays None → provenance omits it).
     breadth_health: str | None = None
+    market_context_dict: dict | None = None  # flow/03: breadth → MarketContext superset (provenance)
     if market_breadth_provider is not None:
         try:
             snap = market_breadth_provider.get_market_breadth()
             if snap is not None:
                 breadth_health = snap.health
+                market_context_dict = build_market_context(
+                    snap, asof_session=trading_date, computed_at_utc=now_iso or utc_now_iso()
+                ).to_dict()
                 log.info(
                     "market_breadth_regime",
                     extra={
@@ -429,6 +435,7 @@ def run_scan(
         run_id=run_id,
         scan_profile=scan_profile,
         market_regime=breadth_health,  # RG-M1: scan-time regime → file-level provenance cohort axis
+        market_context=market_context_dict,  # flow/03: breadth superset (market_regime 병행 유지)
         thesis_store=thesis_store,     # 1b-2: prior thesis(state/days/text)를 후보에 stamp(쓰기 후 W3 갱신)
     )
 
