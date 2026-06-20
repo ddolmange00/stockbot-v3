@@ -77,6 +77,19 @@ def rank(candidates: list[ScoredCandidate], top_n: int | None = None) -> list[Ra
     return ranked
 
 
+def _tag_value_cohorts(votes: list[str], candidate: ScoredCandidate, bar) -> None:
+    """value cohort 태그 in-place (measure-first·trade-inert·family 무접촉). flow/04 분해(핫스팟#2 책임7).
+
+    VALUE_PULLBACK 3층(quality_reversal) + 긴 TF 지지 BEAR_ACCUMULATE_NEAR(flow/03 1단계-2). 로직 변경 0.
+    """
+    cohort_tags = compute_quality_reversal_cohort(votes)
+    votes.extend(cohort_tags)
+    htf_zone = compute_htf_support_zone(
+        candidate.classified.completed_daily_history or (), price=bar.close, atr=bar.atr_14
+    )
+    votes.extend(compute_bear_accumulate(cohort_tags, htf_zone))
+
+
 def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     family_scores = aggregate(candidate)  # emit·calibration 용도(랭킹 미사용)
     # 랭킹·schema score 3필드 전부 측정된 scout_score(intraday/swing 분별자 미측정 → 동일값,
@@ -166,18 +179,8 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
         key_levels["resistance_zone_hi"] = rzone.hi
         key_levels["resistance_zone_count"] = rzone.count
 
-    # S7a: VALUE_PULLBACK 3층 측정 cohort 태그(measure-first·trade-inert, family 무접촉). 우량
-    # (FUND_QUALITY_STRONG∧¬DISCLOSURE_BLOCK_RISK)x반전(S4 REVERSAL_CANDLE_CONFIRMED) 조합으로
-    # VALUE_PULLBACK_COHORT/QUALITY_DIP_ONLY/REVERSAL_ONLY 분류 → "우량이 반전에 edge 더하는가"를
-    # cohort 비교 측정(설계 §4.4). 이미 모인 vote 조합이라 비용 0, 진입 토큰은 S7b(게이트).
-    cohort_tags = compute_quality_reversal_cohort(votes)
-    votes.extend(cohort_tags)
-    # flow/03 1단계-2: 긴 TF(일봉+주봉) 지지 zone 근접 and VALUE_PULLBACK -> BEAR_ACCUMULATE_NEAR
-    # (Mode A 항상-ON soft cohort·family 무접촉·measure-first). history 없으면 zone None -> 빈.
-    _htf_zone = compute_htf_support_zone(
-        candidate.classified.completed_daily_history or (), price=bar.close, atr=bar.atr_14
-    )
-    votes.extend(compute_bear_accumulate(cohort_tags, _htf_zone))
+    # value cohort(VALUE_PULLBACK 3층 + 긴 TF 지지 BEAR_ACCUMULATE) — _tag_value_cohorts 참조(flow/04 분해).
+    _tag_value_cohorts(votes, candidate, bar)
 
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(universal spread_ok +

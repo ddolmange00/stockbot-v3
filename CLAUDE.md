@@ -66,8 +66,13 @@ narrow-verifier·서브에이전트)를 마스터플랜 §4에 박음 ④**검�
 **03 진행**: 자투리 보완·커밋 완료 → 03 자료조사 2 Workflow(market_context 6 + 하락장 4주제, 2.2M토큰, `fd9ffef`) →
 대표님 4결정(Q1 매물대유지·Q2 보수weight·Q4 board필드·Q3 하락장=차단X 긴TF지지 분할매수) → **market_context 1차 PR
 완료·커밋(`6ca95fb`)**: scan-level MarketContext provenance(byte-identity·ranking-inert, Codex xhigh 검수 CRITICAL 0·
-MAJOR 2 보완[from_dict tolerant·hard_block reason 검증], 신규테스트 20·전체 baseline 통과). **다음**: B2 candidate board
-필드(universe 전파, Q4)·2단계 sub-state(trend/vol/flow/sector/theme)·하락장 분할매수 playbook(Q3, flow/03/plan/01) 구현. 봇 off.
+MAJOR 2 보완[from_dict tolerant·hard_block reason 검증], 신규테스트 20·전체 baseline 통과). **하락장 playbook
+1단계 완료·커밋(`c049740`)**: 긴 TF(일봉+주봉) 지지 cohort — htf_support(zone producer·hold/broken/reclaim 상태기)·
+compute_bear_accumulate(VALUE_PULLBACK ∧ HTF zone → BEAR_ACCUMULATE_NEAR)·ranker 배선(scanner-side·family={}·랭킹
+inert·Mode A). Codex xhigh 검수 MAJOR 3 보완(주봉 포함 필수·zones 직접선택·avg_vol_window). 신규테스트 17·전체 통과.
+**대표님 /loop 완전 자율권한(2026-06-21)**: 이론 완성까지 개입 없이 자율 루프·자가 업그레이드·매매흐름/파일 자율
+재설계([[feedback-autonomous-loop-20260621]]). **다음(자율)**: market_context 2단계 sub-state(trend/vol — 하락장 Mode B
+트리거) or 04 _build_ranked 분해(핫스팟·동작불변) or 하락장 2단계(데이터 후). flow/00 §3 순서 자율 판단. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
