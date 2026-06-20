@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from v3_discord.scanner.level_confluence import ConfluenceZone
 from v3_discord.scanner.signal_enrichment import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
@@ -38,6 +39,7 @@ from v3_discord.scanner.specialists.reversal_confirmation import (
 TAG_VALUE_PULLBACK_COHORT = "VALUE_PULLBACK_COHORT"   # 우량 ∧ 반전확정(primary)
 TAG_QUALITY_DIP_ONLY = "QUALITY_DIP_ONLY"             # 우량 ∧ 반전 미확정(비교)
 TAG_REVERSAL_ONLY = "REVERSAL_ONLY"                   # 비우량(평가됨) ∧ 반전확정(비교)
+TAG_BEAR_ACCUMULATE_NEAR = "BEAR_ACCUMULATE_NEAR"     # VALUE_PULLBACK ∧ 긴 TF 지지 zone 근접/내부(flow/03 1단계-2)
 
 # disclosure가 '평가됐다'는 증거(셋 중 하나). 미배선/미평가면 셋 다 없음 → 우량 판정 보류.
 _DISCLOSURE_EVALUATED = frozenset(
@@ -71,4 +73,20 @@ def compute_quality_reversal_cohort(votes: Iterable[str]) -> list[str]:
         return [TAG_QUALITY_DIP_ONLY]
     if is_nonquality_measured and is_reversal:
         return [TAG_REVERSAL_ONLY]
+    return []
+
+
+def compute_bear_accumulate(
+    cohort_tags: Iterable[str], htf_zone: ConfluenceZone | None
+) -> list[str]:
+    """VALUE_PULLBACK_COHORT(우량∧반전) ∧ 긴 TF 지지 zone 근접/내부 → BEAR_ACCUMULATE_NEAR 태그.
+
+    flow/03 하락장 playbook 1단계-2 (대표님 Q3: 하락장 = 긴 TF 지지구간 우량주 분할매수 기회).
+    Mode A 항상-ON soft cohort — regime trigger 없음·family={}. 진입 토큰 아님(forward edge 측정용,
+    measure-first 원칙 G). MarketContext composite_regime 켜지면 Mode B(regime 가중)로 자동 격상.
+    ★ 근접/내부 판정은 compute_htf_support_zone 이 내장(zone 반환 자체가 "현재가 근접/내부 긴 TF
+    지지 zone" — Codex MAJOR-2 반영) → 여기선 zone 존재만 확인.
+    """
+    if TAG_VALUE_PULLBACK_COHORT in frozenset(cohort_tags) and htf_zone is not None:
+        return [TAG_BEAR_ACCUMULATE_NEAR]
     return []

@@ -18,10 +18,14 @@ import math
 from common.contracts.candidate_schema import PLAYBOOK_ORDER
 from common.utils.logging import get_logger
 from v3_discord.scanner.activation_policy import merge_activation_conditions
+from v3_discord.scanner.htf_support import compute_htf_support_zone
 from v3_discord.scanner.level_confluence import compute_level_confluence
 from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
 from v3_discord.scanner.pipeline.family_score_aggregator import aggregate
-from v3_discord.scanner.quality_reversal_cohort import compute_quality_reversal_cohort
+from v3_discord.scanner.quality_reversal_cohort import (
+    compute_bear_accumulate,
+    compute_quality_reversal_cohort,
+)
 
 log = get_logger(__name__)
 
@@ -166,7 +170,14 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     # (FUND_QUALITY_STRONG∧¬DISCLOSURE_BLOCK_RISK)x반전(S4 REVERSAL_CANDLE_CONFIRMED) 조합으로
     # VALUE_PULLBACK_COHORT/QUALITY_DIP_ONLY/REVERSAL_ONLY 분류 → "우량이 반전에 edge 더하는가"를
     # cohort 비교 측정(설계 §4.4). 이미 모인 vote 조합이라 비용 0, 진입 토큰은 S7b(게이트).
-    votes.extend(compute_quality_reversal_cohort(votes))
+    cohort_tags = compute_quality_reversal_cohort(votes)
+    votes.extend(cohort_tags)
+    # flow/03 1단계-2: 긴 TF(일봉+주봉) 지지 zone 근접 and VALUE_PULLBACK -> BEAR_ACCUMULATE_NEAR
+    # (Mode A 항상-ON soft cohort·family 무접촉·measure-first). history 없으면 zone None -> 빈.
+    _htf_zone = compute_htf_support_zone(
+        candidate.classified.completed_daily_history or (), price=bar.close, atr=bar.atr_14
+    )
+    votes.extend(compute_bear_accumulate(cohort_tags, _htf_zone))
 
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(universal spread_ok +
