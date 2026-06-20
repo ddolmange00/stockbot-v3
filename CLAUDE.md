@@ -63,8 +63,11 @@ ollama웹검색·deep-research·GPT Pro·Massive Market Data)+**검수단**(Code
 narrow-verifier·서브에이전트)를 마스터플랜 §4에 박음 ④**검수 규율 3 SSOT**(`_SHARED_DOCTRINE`·`internal_review`·
 `workflow.md`) 정리=검수 강화(order-path 강도 최상)·**attended 점화게이트/order-path 후순위/measure-first 절차주의
 제거**(Codex 일괄검수 CRITICAL 0·검수 약화 0 확인 + MAJOR 보완 반영: _SHARED_DOCTRINE §5·internal_review §3/§6/§7·flow §0).
-**다음**: 자투리 보완(STATUS 직전트랙 절차주의 슬림·workflow sub-agent output 항목 보강) → 변경파일 커밋 →
-**03_market_context**(시장맥락 단일레이어 추출) 자료조사 착수(무기고 총동원). 봇 off.
+**03 진행**: 자투리 보완·커밋 완료 → 03 자료조사 2 Workflow(market_context 6 + 하락장 4주제, 2.2M토큰, `fd9ffef`) →
+대표님 4결정(Q1 매물대유지·Q2 보수weight·Q4 board필드·Q3 하락장=차단X 긴TF지지 분할매수) → **market_context 1차 PR
+완료·커밋(`6ca95fb`)**: scan-level MarketContext provenance(byte-identity·ranking-inert, Codex xhigh 검수 CRITICAL 0·
+MAJOR 2 보완[from_dict tolerant·hard_block reason 검증], 신규테스트 20·전체 baseline 통과). **다음**: B2 candidate board
+필드(universe 전파, Q4)·2단계 sub-state(trend/vol/flow/sector/theme)·하락장 분할매수 playbook(Q3, flow/03/plan/01) 구현. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
