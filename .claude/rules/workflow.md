@@ -17,15 +17,15 @@ Read("common/contracts/candidate_schema.py", offset=155, limit=40)
 
 ## 토큰 효율 — 세션 분리 기준
 
-세션은 Phase 단위로 분리한다.
+세션은 작업 단위(flow stage 또는 슬라이스)로 분리한다 — 한 세션에 한 단위(자료조사→구현계획→갈아엎기→검수).
 
 | 세션 | 내용 |
 |---|---|
-| 세션 A | Phase 1 완결 (scanner funnel + candidate_writer) |
-| 세션 B | Phase 2 완결 (v3_trader candidate loader) |
-| 세션 C | Phase 3 완결 (paper loop) |
+| 세션 A | flow stage 1개 완결 (자료조사→구현계획→갈아엎기→검수) |
+| 세션 B | 다음 stage 완결 |
+| 세션 C | 다음 stage 완결 |
 
-한 세션에 두 Phase 이상 담지 않는다.
+한 세션에 두 stage 이상 담지 않는다.
 세션이 길어지면 컨텍스트 압축이 발생해 이전 결정이 뭉개진다.
 
 세션 시작 루틴:
@@ -91,16 +91,16 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 | 코드 검수 일반 (diff/모듈 완성 후) | Codex 적대적 단일파일 검수 | `/codex-review` |
 | QA Tester (테스트 빈틈) | Codex 미커버 엣지케이스 사냥 | `/codex-test` |
 | Quant Researcher (수식·과적합·look-ahead) | Codex 독립검증 + GPT Pro 근거조사 | `/codex-quant` |
-| 동적 실패 시나리오 (라이브 점화 전) | Codex 레드팀 | `/codex-redteam` |
+| 동적 실패 시나리오 (order-path 고위험 변경) | Codex 레드팀 | `/codex-redteam` |
 | 새 데이터소스·지표·API 자료조사 | **GPT Pro 심층조사** | — |
 | 대용량 로그·백테스트 결과 해석 | GPT Pro 요약(Claude 토큰 절약) | — |
 
 **가드 (반드시 동반):**
 - **맹신 금지** — Codex·GPT Pro도 환각한다. 모든 지적·조사결과를 실코드/1차출처로 직접 대조 후 진짜만 채택, 오탐 기각(원칙 A/E). 채택·기각 근거 1줄씩 남긴다. 조사결과를 봇 로직에 반영할 땐 원칙 G.
 - **검수는 read-only 고정** — 적대적 검수·조사는 파일 수정 불가. 구현 위임은 명시적으로 `workspace-write`로 분리하고 Claude가 검증.
-- **의미있는 시점에만** — 슬라이스/모듈 완성, 막힘, 라이브 점화 전 등. 매틱·매 편집마다 호출 금지(쿼터·소음 방지).
+- **의미있는 시점에만** — 슬라이스/모듈 완성, 막힘, order-path 고위험 변경 등. 매틱·매 편집마다 호출 금지(쿼터·소음 방지).
 - **순수 발산은 무료 ollama** — 가벼운 브레인스토밍은 `mcp__ollama__ollama_chat`. Pro 쿼터는 검수·심층조사·집중 아이디어에.
-- **Codex-optional 티어드 검증(2026-06-09 정정)** → SSOT `.claude/rules/internal_review.md` + `.claude/agents/_SHARED_DOCTRINE.md §4`. **V3는 Codex 구독과 무관하게 견고**(대표님 지침: 과의존 회피). scanner-side·focused = 규율 + `deep-review` 하니스(`.claude/workflows/deep-review.js`, 다관점 find→refute) + ollama narrow(deepseek-r1 **좁은 TRUE/FALSE만**, 모델 독립) = **완전 자급**. **order-path·라이브 점화** = 가용한 가장 센 독립검증: 기본 = 자체 스택(deep-review order-path 렌즈 + ollama narrow + 규율 + read-only 구조강제 + **attended 점화**), Codex 구독 중이면 gold 가산(순수 additive). Codex 없다고 점화 *영구 차단 아님* — verdict에 모델-독립 잔여위험 명시 + 거짓 완전검증 금지. 자체 spawn 방법론 = `.claude/agents/_ROLE_PLAYBOOKS.md`.
+- **검수 = Codex 및 자체 둘 다 꼼꼼히 (대표님 지시)** → SSOT `.claude/rules/internal_review.md` + `.claude/agents/_SHARED_DOCTRINE.md §4`. 의미 있는 변경은 `deep-review` 하니스(`.claude/workflows/deep-review.js`, 다관점 find→refute) + 자체 narrow-verifier(blind·좁은 TRUE/FALSE) + Codex 적대검수를 **둘 다** 받는다. **order-path·risk·kill_switch** = 검수 강도 **최상**(`/codex-safety` + `/gemini-review` 함께). Codex/gemini 가용 시 모델-독립 가산, 없으면 자체 스택(맥락-독립)으로 *할 수 있는 만큼* + 잔여위험 명시(작업은 막지 않음). 자체 spawn 방법론 = `.claude/agents/_ROLE_PLAYBOOKS.md`.
 
 서브에이전트가 Codex/GPT Pro를 호출했으면, **sub-agent output 필수 항목에 "Codex/GPT 사용 여부 + 채택/기각 요약"을 포함**한다.
 
@@ -118,7 +118,8 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 3. Facts checked (직접 확인한 사실만)
 4. Files changed (없으면 `none`)
 5. Risks found
-6. Recommendation: apply now / defer / reject
+6. 검증 backend + 채택/기각 (Codex / deep-review / narrow-verifier + 채택·기각 1줄씩, 맹신 금지)
+7. Recommendation: apply now / defer / reject
 
 ### 작업유형별 라우팅 매트릭스 (2026-06-03 확정 — V3 모듈 기준)
 
@@ -131,7 +132,7 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 | 작업 | 라우팅 | V3 대상 / 근거 |
 |---|---|---|
 | **코드 작성·수정** | 🟦 메인 Claude (항상) | 구현은 Claude 책임. Codex 검수는 read-only(`workspace-write` 위임 시도 Claude가 pytest/ruff 검증·책임) |
-| **안전 크리티컬 검증** | 🟪 **Codex** `/codex-safety`·`/codex-review` | `v3_trader/risk`(RiskEngine·kill_switch·sizer)·`v3_trader/runtime`(order_loop·supervisor)·`v3_trader/execution`(kis_order_client·order_reconciler·broker_view)·`v3_trader/entry`·`v3_trader/activation`·`v3_trader/position`(position_store·SL/TP). 라이브 주문 경로 = 독립 모델만 맹점 잡음. 라이브 점화 전 `/codex-safety`+`/codex-redteam` 필수 |
+| **안전 크리티컬 검증** | 🟪 **Codex** `/codex-safety`·`/codex-review` | `v3_trader/risk`(RiskEngine·kill_switch·sizer)·`v3_trader/runtime`(order_loop·supervisor)·`v3_trader/execution`(kis_order_client·order_reconciler·broker_view)·`v3_trader/entry`·`v3_trader/activation`·`v3_trader/position`(position_store·SL/TP). 라이브 주문 경로 = 독립 모델만 맹점 잡음. order-path 변경 시 `/codex-safety`+`/codex-redteam` 필수 |
 | **퀀트·수식·lookahead 검증** | 🟪 **Codex** `/codex-quant` | `v3_discord/scanner/specialists`(VCP·Oversold·Gapdown)·`v3_trader/feed`(KisIndicatorFeed ATR/RVOL·honest-None)·`reject_tracker` 일봉/분봉 verdict·calibration. 미완료봉 lookahead·과적합·KR 세션(09:00–15:20) 검증 |
 | **아키텍처·구조 오염 감사** | 🟪 **GPT Structure** (xhigh) `/gpt-structure` | 프로세스 경계(`v3_discord`↔`v3_trader`)·candidate 스키마 계약·펀넬·상태머신·calibration 체인. 독립 고추론 구조 시야 (신규 커맨드) |
 | **코드베이스 탐색·검색·V2 레퍼런스 추적** | 🟦 **Claude Explore** (병렬) | "X 어디 있나"·호출부 추적·V2 포팅 레퍼런스 매핑. 독립성 불필요·넓이 필요 → **Pro 쿼터 0** |

@@ -23,30 +23,21 @@
 
 ## 3. 맹신 금지 (라벨 신뢰 금지)
 - **모든 finding**(Codex·ollama·Claude·자기 자신 무관)을 실코드 `grep`/`Read`로 직접 대조한다.
-  ①사실인가 ②V3 맥락(원칙·안전·measure-then-weight)에 옳은가 — **2단계 통과만 채택.**
+  ①사실인가 ②V3 맥락(원칙·뼈대 정확성·수익 최대화)에 옳은가 — **2단계 통과만 채택.**
 - 채택도 기각도 **각각 1줄 근거**를 남긴다(판단했음을 표면화). 오탐은 근거 달고 기각.
 - **ollama는 라벨 말고 추론을 읽는다**(dogfood: 라벨 뒤집힘). narrow TRUE/FALSE 질의에만 쓴다(자유형 검수 금지=오탐 폭발).
 
-## 4. 독립성 티어 (`.claude/rules/internal_review.md`) — Codex 구독과 무관하게 견고
+## 4. 검수단 — 의미 있는 코드 작업은 Codex **및** 자체 에이전트로 꼼꼼히 (대표님 지시)
 적대검증의 가치 = **독립성**(내 맹점 잡기). 두 종류 — **맥락 독립**(deep-review = 다른 컨텍스트의 Claude 렌즈,
-저자 추론에 안 물듦) + **모델 독립**(다른 모델계열 = 다른 맹점). *가용한 가장 센 독립검증*을 쓰되, V3는
-**Codex에 의존하지 않고도 견고**해야 한다(구독 불확실).
-- **scanner-side·측정·trade-inert** = 규율 + `deep-review` 하니스(다관점 find→refute) + **자체
-  narrow-verifier**(internal_review §4 — 2026-06-10 ollama 강등: deepseek 반복 타임아웃+7B 저능력,
-  대표님 지시로 backend를 자체 spawn으로 교체; 맥락-독립이되 모델-독립 아님 정직표기) = **자급**.
-- **order-path**(`v3_trader/{risk,runtime,execution,entry,position}`)·라이브 점화 = *가용한 가장 센 독립
-  적대검증* 필수:
-  - **Codex-free 기본 스택(자체)**: `deep-review`(order-path 렌즈=money-loss/동시성/stop·kill·contract-lie)
-    + 자체 narrow-verifier(안전 불변식 TRUE/FALSE — 맥락-독립, ⚠️모델-독립 아님) + 규율 체크리스트 + **read-only 구조강제**.
-    이것이 V3의 기본 검증이다 — *할 수 있는 만큼* 적대검증하고 verdict에 **모델-독립 잔여위험을 정직히 명시**
-    (`deep-review-verified, no frontier cross-model`).
-  - **모델-독립 교차(weakness #2, 가산)**: `/codex-safety`(Codex=gold frontier, 6/11 쿼터 — **유일한
-    실작동 모델-독립**) + ollama narrow(비상관이나 타임아웃 빈발=응답 시만 보조) + `/gemini-review`(Gemini=비상관 계열; ⚠️무료 OAuth 티어 quota 부족 실측→AI Studio
-    키 확보 시만 가용, internal_review §7). 비상관 계열 겹칠수록 공유 맹점↓. 전부 순수 가산 — 없다고 점화를
-    *영원히* 막지 않는다(잔여위험 명시 + attended).
-  - **라이브 점화는 항상 attended**(주인님 입회 + 소액 + kill-switch + 셰이크아웃) — 모델검증을 보완하는 운영
-    안전층. 거짓 "완전검증" 위장 금지(잔여위험 표기). 7B로 frontier를 *대체*했다 주장 금지(dogfood: 미묘
-    다파일 결함엔 약함 — 그래서 attended + 구조강제가 백스톱).
+저자 추론에 안 물듦) + **모델 독립**(다른 모델계열 = 다른 맹점). **의미 있는 변경은 Codex 와 자체 에이전트를
+둘 다** 건다 — 하나로 끝내지 않는다(flow `00_OVERVIEW §4.2` 검수단 SSOT).
+- **검수단(총동원)**: `deep-review` 하니스(다관점 find→refute→completeness critic) + 자체 narrow-verifier
+  (`Agent(general-purpose)` blind·좁은 TRUE/FALSE 불변식) + Codex 적대검수(`/codex-review`·`-safety`·
+  `-quant`·`-test`·`-redteam`, 모델-독립 gpt-5.5) + `/gemini-review`(비상관 계열, 가용 시) + `/gpt-structure`(구조).
+  scanner-side·order-path 구분 없이 의미 있는 변경엔 **Codex + 자체를 둘 다**.
+- **모델-독립 가산**: Codex(gold frontier) + gemini(비상관) — 비상관 계열 겹칠수록 공유 맹점↓. 자체 스택
+  (deep-review + narrow)은 *맥락* 독립이되 *모델* 독립 아님 → verdict에 정직 표기. Codex/gemini 가용 시 가산하되
+  없다고 작업을 막지 않는다(자체 스택으로 *할 수 있는 만큼* 검수 + 잔여위험 명시).
 - 같은 Claude 계열 서브에이전트끼리는 맹점 공유 → deep-review는 *맥락* 독립이지 *모델* 독립 아님(이게 잔여).
 
 ## 5. 출력 계약 (sub-agent 필수 항목)
@@ -57,7 +48,7 @@
 5. **Findings** — 심각도순 `[CRITICAL/MAJOR/MINOR] 파일:라인 — 증상 — 근본원인 — 권고`
 6. **검증 backend + verdict tier + 채택/기각** — `Codex / ollama-narrow / 규율` + `FULL`(Codex 독립검증) 또는
    `PROVISIONAL`(쿼터소진) + 채택·기각 1줄씩
-7. **Recommendation** — apply now / defer / reject (+점화 차단 항목 명시)
+7. **Recommendation** — apply now / defer / reject
 - **칭찬·감탄·요약 멘트 금지. 발견만.** CRITICAL 0이어도 "무엇을 확인했는지"는 명시.
 
 ## 6. 드리프트 방지

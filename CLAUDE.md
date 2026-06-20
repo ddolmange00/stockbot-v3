@@ -15,7 +15,7 @@
 > `AUTHORITY.md`→`state/STATUS.md`→최근 `state/JOURNAL/`, 그 다음 boot pre-flight
 > `.venv/bin/python scripts/aibrain/validate_state.py` + `manifest.py --verify`). **평소엔 위 ⛔ 대로 대기**(읽기만,
 > 추정 브리핑 금지와 정합). backlog SSOT=`aibrain/state/backlog/AB-*.md`(남은 마이그레이션 T3-T7 추적).
-> 측정 게이트=원칙 G(forward verdict/observe, 백테스트 아님). 엔진(`aibrain/engine/*`) 자율수정 금지.
+> 현 트랙=**뼈대 통합**(`flow/00_OVERVIEW.md` SSOT — 이론-완벽 설계 먼저 → 갈아엎기 → 봇 가동 후 사후 튜닝, 목표=**수익 최대화**). 봇 가동·측정은 뼈대 완성 후. 엔진(`aibrain/engine/*`) 자율수정 금지.
 
 ---
 
@@ -50,7 +50,23 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-06-19 뼈대 §9 구현 — Phase 0 완료·main 병합 + Phase 1 U1/U2 + U3 판단(자율 중단)]**
+현재: **[2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]**
+대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
+연결→살→돌리며 사후튜닝. 목표=**최고 수익률**(안전 추구 아님). 단계 워크플로우=자료조사(flow/NN/research)→
+구현계획(flow/NN/plan)→갈아엎기→검수(Codex+자체 둘 다 꼼꼼히)→보완→재검수. **이번 산출**: ①**진단**(발굴
+스캐너=건강[엉킴 2: _build_ranked 다책임·시장맥락 5곳 분산], 실행=order_tick 733줄 god-function 압착,
+**수익학습 루프[19 청산→attribution→04 환류] 물리 단절**[trade_journal·shared/events 부재], MISSING=시장맥락
+단일레이어/Allocator/time-stop/carry-seed) ②**flow/ 12단계 체계 + 마스터플랜 SSOT**(`flow/00_OVERVIEW.md`:
+뼈대지도·진단·통합순서·워크플로우·§7 골든불변식; Codex gpt-5.5 xhigh 검수로 사실오류 5건 정정[env 방화벽=활성
+fail-closed·11 verdict배선·4-job명칭·9 WRITE 명시·Allocator 범위]) ③**자료조사 무기고**(twitter CLI·yt-dlp·
+ollama웹검색·deep-research·GPT Pro·Massive Market Data)+**검수단**(Codex 5종·gemini·gpt-structure·deep-review·
+narrow-verifier·서브에이전트)를 마스터플랜 §4에 박음 ④**검수 규율 3 SSOT**(`_SHARED_DOCTRINE`·`internal_review`·
+`workflow.md`) 정리=검수 강화(order-path 강도 최상)·**attended 점화게이트/order-path 후순위/measure-first 절차주의
+제거**(Codex 일괄검수 CRITICAL 0·검수 약화 0 확인 + MAJOR 보완 반영: _SHARED_DOCTRINE §5·internal_review §3/§6/§7·flow §0).
+**다음**: 자투리 보완(STATUS 직전트랙 절차주의 슬림·workflow sub-agent output 항목 보강) → 변경파일 커밋 →
+**03_market_context**(시장맥락 단일레이어 추출) 자료조사 착수(무기고 총동원). 봇 off.
+─────────────────────────────────────────
+**[직전: 2026-06-19 뼈대 §9 구현 — Phase 0 완료·main 병합 + Phase 1 U1/U2 + U3 판단(자율 중단)]**
 대표님 지시로 뼈대 §9 구현 자율 진행(슬라이스마다 설계→구현→Codex 모델-독립 검수→커밋, 동작불변·
 byte-identity). **Phase 0 완료·main 병합(`3ba7c64`, 4103 passed)**: U0 inventory guard·S-B1
 runtime_candidate_state reducer(order-inert)·S-E1 PromotionGate 바 SSOT 잠금(+S8 갭 주장 정정=게이트
@@ -609,8 +625,8 @@ batch별 facts(base_low/high) 누수 정밀화(reporting-only MINOR)·후속 패
 
 ## 다음 시드
 - 고정 우선순위(LOOP ④): owner-pinned > safety/실거래 > failing checks > blocker > impact backlog.
-- T3 백테스트 하니스(AB-0001)가 T1 측정 프리미티브의 소비처이자 측정 substrate 완성 — 우선 후보.
-- 라이브 점화(셰이크아웃) 관련 AB-0003은 주인님 attended + /codex-safety 필수.
+- 현 우선순위: **뼈대 통합 12단계**(`flow/00_OVERVIEW.md §3` 순서) — 첫 타깃 `03_market_context`.
+- 각 stage = 자료조사(무기고 총동원)→구현계획→갈아엎기→검수(Codex+자체 둘 다)→보완→재검수. 봇 가동·실자본은 뼈대 완성 후.
 
 ## 승인 대기
 - (없음)
@@ -620,15 +636,8 @@ batch별 facts(base_low/high) 누수 정밀화(reporting-only MINOR)·후속 패
 
 ## 2. Phase 로드맵
 
-| Phase | 내용 | 상태 |
-|---|---|---|
-| 0 | common/contracts · utils · env · tests | ✅ |
-| 1 | v3_discord boot guard · scanner funnel · candidate_writer | 🔜 |
-| 2 | v3_trader candidate loader · schema 검증 · Telegram 알림 | ⏳ |
-| 3 | paper loop (ActivationEngine → EntryDecider → RiskEngine → PaperBroker → PositionManager) | ⏳ |
-| 4 | Read-only dashboard | ✅ |
-| 5 | OrderStateMachine · ProtectiveOrderManager · Reconciler · KillSwitch · KIS paper broker | ⏳ |
-| 6 | 실계좌 조회 only · prod boot guard 검증 | ⏳ |
+> **현 진행 = 뼈대 통합 12단계** → `PHASES.md` + [`flow/00_OVERVIEW.md`](flow/00_OVERVIEW.md)(SSOT). 봇 가동·실자본은 뼈대 완성 후.
+> 과거 아키텍처 빌드 Phase 0–6(common→discord→trader→paper→dashboard→OSM→prod)=완료/이관 → `docs/phases_archive.md`.
 
 ---
 

@@ -1,0 +1,172 @@
+# STOCKBOT V3 — 매매 뼈대 통합 마스터플랜 (flow SSOT)
+
+> **목표**: 이론적으로 최고 수익률을 내는 한국주식 자동매매 시스템.
+> **방법**: "안전을 위해 관찰 먼저 하고 그 다음 실거래에 올린다"는 절차주의를 폐기하고,
+> **먼저 뼈대를 이론적으로 완벽하게 설계·통합한 뒤, 봇을 돌리며 세부 수치만 사후 튜닝**한다.
+> 작성: 2026-06-20 · 대표님 지시(/goal) · Codex(gpt-5.5) 모델-독립 적대검수 반영(사실오류 5건 정정).
+> **이 문서가 뼈대 작업의 단일 진실원천(SSOT)**.
+> 입력 근거(절차주의 서술은 폐기, file:line 사실만 차용): `docs/trading_flow_audit.md`(19단계 감사)·
+> `docs/module_coupling_map.md`(T1–T9 엉킴)·`docs/trading_system_skeleton.md`(stage 명세).
+
+---
+
+## 0. 패러다임 — 직전 철학 폐기
+
+**폐기한다** (지침·코드·문서 전반에서 제거):
+- measure-first 게이트 (`family={}` 강제, "측정 통과 전 가중 금지")
+- SHADOW 선행 / attended 점화 / order-path 후순위 / "봇 off에서만"
+- "위험하니 관찰 모드로 먼저 측정하고 실제 매매에 올린다"는 단계적 절차주의 일체
+
+**이유**: env 게이트가 활성 fail-closed(`kis_order_client.py:104` env≠paper→OrderGateError)라 라이브 주문이 구조적으로 불가 + 실거래 계좌 잔고 0원(대표님 확인 2026-06-20). 지금은 **이론 설계 단계**다.
+안전을 쫓는 것은 목표가 아니다. 목표 함수는 **기대수익 최대화** 단 하나다.
+
+**유지한다** (수익 목표와 무관하게 깨면 손해 — "안전 절차주의"가 아니라 §7 골든 불변식):
+- 프로세스 경계 (`v3_discord ↔ v3_trader` import 0, 파일 경계 `shared/candidates`)
+- env 게이트 **코드** — **활성 fail-closed 가드** (`kis_order_client.py:104` env≠paper→OrderGateError·
+  `config.py:8` FAIL-CLOSED on anything but paper). 0원 계좌라 무해한 게 아니라, paper/prod 오거래를
+  구조적으로 막는 활성 가드다. 물리 삭제 금지(수익과 무관·재작성 비용만 큼).
+- **동작 정확성** — 갈아엎되 깨진 채 두지 않는다. 구조는 테스트로 핀, 세부 수치만 사후 튜닝.
+
+---
+
+## 1. 뼈대 지도 — 다이어그램 → 12 stage
+
+```text
+[발굴 A] 01 discovery → 02 signals → 03 market_context → 04 ranking_scenario
+                                                                │
+                       [경계] 05 boundary_write_manifest (9 WRITE atomic + shared/candidates/*.json, import 0)
+                                                                │
+[실행 B·C·D] 06 activation_watch → 07 risk_allocation → 08 entry_execution
+                              → 09 position_management → 10 exit_attribution
+                                                                │
+[환류 E] 11 measurement_promotion ──(forward edge)──┘  (10의 trade_journal을 먹고 04 랭킹으로 환류)
+
+[시간축] 12 time_orchestration : 4-job + manifest carry/delta
+```
+
+| stage | 포함 단계(19) | 입력 → 출력 계약 | 현 상태 | 통합 타깃 |
+|---|---|---|---|---|
+| **01 discovery** | 1 universe·2 gate·3 scout·4 classify | 시총DF → `ClassifiedCandidate[]` | CLEAN | 유지 (NXT venue 축은 자료조사) |
+| **02 signals** | 5 route·specialist 40+·6 enrich | → `SpecialistVote[]`+enrich | CLEAN | EngineSpec에 TF/lookback/hold_horizon 메타 |
+| **03 market_context** | 7 regime·breadth·sector·매물대·상한가 | → `MarketContext` | **MISSING (5곳 분산 + 테마 dangling)** | **단일 레이어로 추출** + 테마heat 소비자 배선 |
+| **04 ranking_scenario** | 8 aggregate·rank·9 scenario·10 thesis | → `RankedCandidate[]`+scenario | rank TANGLED | `_build_ranked` 분해·scenario enum |
+| **05 boundary_write_manifest** | **9 WRITE**(atomic·quarantine)·manifest·carry-seed | → `candidates/*.json` | WRITE CLEAN / manifest PARTIAL | manifest/PIT 헤더·carry-seed |
+| **06 activation_watch** | 11 load·12 activation·13 watch·14 inval | → `WatchResult`+`InvalidationReport` | 모듈 CLEAN / 위치 TANGLED | reloader 이관·세션인지·retest 4상태 |
+| **07 risk_allocation** | 15 risk·sizing·Allocator·capital | → `RiskResult`+`SizingResult` | per-order risk/gross CLEAN / **cross-candidate Allocator MISSING** | **Allocator 신설**·`ord_psbl_cash` cap |
+| **08 entry_execution** | 16 decide·17 submit·OSM·reaper·tranche | → `EntrySubmissionRow` | PARTIAL | **order_tick 분해**·L3 reaper·tranche |
+| **09 position_management** | 18 manage·stop·TP·time-stop | → `ManageResult` | core CLEAN / live TANGLED | time-stop·post-entry 청산·**MFE/MAE 추적** |
+| **10 exit_attribution** | 19 exit·trade_journal·attribution | → `TradeJournal` | EXIT PARTIAL / **ATTR MISSING** | **종단 고리 연결 (수익 학습)** |
+| **11 measurement_promotion** | verdict·cohort·edge·승격 | → `PromotionRecord` | verdict 배선 / cohort·improvement runner 미배선 | cohort production runner 배선 |
+| **12 time_orchestration** | 4-job·manifest·carry/delta·flock | → job 산출물 | 현재 4-job 가동 / carry-seed·delta MISSING | carry-seed·PRE_OPEN delta·멱등 |
+
+> **4-job 명칭(현재 vs 목표)**: 현재 운영 = 08:30 PREMARKET full scan · 장중 INTRADAY scan · 09:00 order loop ·
+> 16:00 verdict + 16:10 measurement. 목표(감사문서 spine) = `EOD_PRECOMPUTE → PRE_OPEN_DELTA → INTRADAY → CLOSE_REVIEW`
+> + carry 단방향 불변식. PRE_OPEN_DELTA·carry-seed는 아직 미구현(12 통합 타깃).
+
+---
+
+## 2. 진단 — 뼈대가 어디서 끊기고 엉켰나 (실측)
+
+- **발굴(01–04)**: 건강. 엉킴 2 —
+  - `_build_ranked`(`candidate_ranker.py:76`)가 랭킹 외 다수 책임 흡입: aggregate 호출·vote/key_level/playbook/
+    activation/risk 병합·level merge·playbook sort·support confluence·resistance confluence·value cohort·activation merge.
+  - **시장맥락이 단일 레이어 없이 5곳 분산**: specialist(regime/매물대/상한가)·enrich(sector)·scan-level(breadth)·
+    ranker 내부(level confluence)·trader-side(regime 실평가). + `theme_cluster`는 production consumer 0(dangling).
+- **실행(06–10)**: `order_tick`(`order_loop.py:2291`, ~733줄)에 11·13–18·reconcile·naked·MTM·gross·청산 압착(T7).
+  진입평가 *순수 로직*은 모듈로 CLEAN한데 **조립자만 비대** → 동작 정확성 유지하며 분해 가능.
+- **종단 단절(10)**: 19 EXIT→ATTRIBUTION 물리적 끊김. 라이브 exit row(`order_loop.py:765`)에 exit_reason·비용·세금·
+  slippage·MFE/MAE 없음. `trade_journal`·`shared/events/` 부재 → **수익 학습 루프 없음** (최우선 공백).
+- **MISSING 레이어**: 03 시장맥락 단일레이어 / 07 cross-candidate Allocator·`ord_psbl_cash` cap / 09 time-stop·MFE/MAE
+  (`ManageContext`=`last_price`/`data_ok`만 `position/models.py:127`) / 12 carry-seed·manifest/PIT.
+- **참조 잡음**: `CandidateReloader`가 observe 모듈(`observe_loop.py:1098`)에 정의되어 order가 cross-import
+  (`order_loop.py:151`) = v3_trader **내부** 위치 결합(프로세스 경계 위반 아님) / `do_not_chase_above` 생산O 소비X
+  (watcher는 % cap만 `watcher.py:64`) / dangling cohort runner(데이터 대기, 삭제 금지).
+
+---
+
+## 3. 통합 순서 — 흩어진 거 모으기 (다이어그램대로 연결)
+
+각 항목은 §4 워크플로우(자료조사→구현계획→갈아엎기→검수→보완→검수)를 그대로 탄다.
+**수익 학습 루프(10)는 의존성 때문에 2단계로 쪼갠다** — sink/스키마는 먼저(저렴·무위험), 완성은 08/09 후.
+
+1. **마스터플랜 사실 정정** — (이 문서, 완료: env·11·4-job·9 WRITE·Allocator·테마).
+2. **03 market_context 레이어 추출** — 5곳 분산 → 단일 stage. **vote byte-identity 핀 필수**(overhead/limit_up이 writer 직결).
+3. **04 `_build_ranked` 분해** — rank=순수 정렬, cohort/게이트/scenario 분리. byte-identity 테스트.
+4. **05 boundary 명확화** — 9 WRITE를 독립 stage로 + manifest/PIT 헤더(asof_session·code_sha) 스키마.
+5. **10 trade_journal 스키마 + event sink** — `shared/events/`에 exit-reason taxonomy·journal 스키마만 먼저(라이브 미배선).
+6. **08 order_tick phase 분해** — god-function → `sync→protect→assess→entry`. **CX-2 골든 순서 핀**(protect 뒤 calendar read). reloader를 candidate_loader 패키지로 이관.
+7. **09 Position metadata 확장** — `ManageContext`에 entry_time·bars_held·MFE/MAE 계약 추가 (time-stop·attribution 선결).
+8. **10 full attribution → 11 promotion → 04 랭킹 환류 연결** — 수익 학습 루프 닫기 (08·09 완료 후).
+9. **07 Allocator·12 carry-seed** — MISSING 레이어 신설. 참조 정리(doc-lie·dangling runner).
+
+> 직전 철학은 수익 환류를 "데이터 누적 후"로 미뤘으나, 이 루프가 뼈대의 핵심이라 스키마/sink는 앞으로 당기되
+> 완성은 선결(08/09)을 지킨다(Codex CRITICAL-2 반영).
+
+---
+
+## 4. 단계 워크플로우 (각 stage마다 반복)
+
+```
+자료조사(§4.1 무기고 총동원·풍부하고 방대하게)  →  flow/NN/research/
+  → 구현계획(이론 최적 설계)                  →  flow/NN/plan/
+  → 갈아엎기 구현                            →  소스
+  → 검수(§4.2 검수단 총동원·꼼꼼하게)
+  → 보완(검수 반영)
+  → 재검수
+```
+
+### 4.1 자료조사 무기고 (한 stage당 총동원 · 출처 인용 → `flow/NN/research/`)
+
+실측 확인된 설치 도구를 **전부** 쓴다. 한두 개로 끝내지 말 것 (대표님 지시: 가능한 모든 방법 동원).
+
+- **`twitter` CLI** (`~/.local/bin/twitter`) — X/트위터 실시간 시장 센티먼트·트레이더 실전 기법·종목 토픽.
+  `twitter -c search "<query>"` (`-c`=compact·LLM-friendly), 그리고 `feed`·`list`·`article`.
+- **`yt-dlp`** (`~/.local/bin/yt-dlp`) — 유튜브 트레이딩 강의·전략·차트분석 영상.
+  탐색 `yt-dlp "ytsearchN:<query>" --skip-download --print "%(title)s | %(id)s"` → 자막 추출(`--write-auto-subs --sub-lang ko,en`)해 내용 분석.
+- **웹검색**: `mcp__ollama__ollama_web_search`(무료·무제한) + `WebSearch`(내장), 본문은 `ollama_web_fetch`/`WebFetch`.
+- **`deep-research` 스킬** — fan-out 다중소스 + 적대 검증 + 인용 리포트.
+- **GPT Pro** (`mcp__codex__codex`, model 생략=gpt-5.5, `model_reasoning_effort=xhigh`) — 도메인/API/시장구조 심층 정리.
+- **`mcp__Massive_Market_Data`** — 시세·지표·시장 데이터 실측.
+- 학술/논문은 web_search→fetch로 1차출처 확보. 모든 산출물에 **출처 URL/핸들 인용**(원칙 A).
+
+### 4.2 검수단 (각 구현 후 꼼꼼하게 — Codex **및** 자체 에이전트, 하나로 끝내지 말 것)
+
+대표님 지시: Codex **및 자체 에이전트로도 제대로 꼼꼼하게**. 의미 있는 코드 작업은 검수단 통과 전 "완료" 선언 금지.
+
+- **Codex 적대검수** (모델-독립 gpt-5.5): `/codex-review`(일반)·`/codex-safety`(order-path)·`/codex-quant`(수식·look-ahead)·`/codex-test`(엣지)·`/codex-redteam`(실패 시나리오).
+- **`/gemini-review`** — Claude·Codex와 비상관 모델 계열(가용 시 가산).
+- **`/gpt-structure`** — 아키텍처·경계 오염 구조 감사.
+- **`deep-review` 스킬** — 자체 다관점 적대 self-review(다양한 실패 페르소나 → find→refute → completeness critic).
+- **자체 narrow-verifier** — `Agent(general-purpose)` blind·좁은 TRUE/FALSE 불변식 교차.
+- **`v3-safety-reviewer`·`v3-quant-verifier`** 서브에이전트.
+- 규율: 모든 finding은 실코드 grep/Read로 직접 대조 후 채택/기각(맹신 금지·원칙 A/E), 각 1줄 근거. 검수에서 나온 **보완 아이디어**도 같은 기준으로 채택.
+
+---
+
+## 5. 사후 튜닝 원칙 (뼈대 ≠ 세부 수치)
+
+- **뼈대(구조·계약·연결)** = 지금 이론으로 확정. 테스트로 핀.
+- **세부 수치(임계값·버퍼·N틱·사이징 %)** = 봇 가동 후 성과·차단신호 분석으로 사후 조정.
+  - → 따라서 모든 수치는 env/config로 노출(**하드코딩 금지**).
+  - → 차단/거절 사유는 반드시 기록(왜 차단됐는지 → 임계값 조정 근거). 이게 10 attribution·11 measurement의 입력.
+- "이 임계 낮추면 좋겠다 / 여기까진 올려야겠다"를 데이터로 판단 가능하게 substrate를 깐다.
+
+---
+
+## 6. flow 디렉토리 규약
+
+- `flow/00_OVERVIEW.md` = **SSOT**(이 문서). 뼈대 지도·진단·순서·워크플로우.
+- `flow/NN_stage/research/` = 자료조사 산출물. `flow/NN_stage/plan/` = 구현계획.
+- 기존 `docs/*`(skeleton·flow_audit·coupling)는 **사실 근거(file:line)로만 참조**, 절차주의 서술은 폐기 대상.
+
+---
+
+## 7. 골든 불변식 (갈아엎기가 깨뜨리면 안 되는 것 — "안전 절차주의"와 구분)
+
+이것들은 안전을 위한 보수주의가 아니라, **깨지면 수익·동작이 즉시 망가지는 구조 계약**이다. 분해/재설계 시 테스트로 핀한다.
+
+1. **프로세스 경계** — `v3_trader → v3_discord` import 0 (`tests/unit/test_process_boundary.py:49`). candidate 파일은 buy signal이 아니며 `_FORBIDDEN_FIELDS`(action/buy/sell) 유지(`candidate_schema.py:146`).
+2. **protect ⊥ entry 순서** — 합성스톱 무장(protect)이 진입 게이트보다 먼저, calendar network read는 protect 뒤·entry 직전(`order_loop.py:2819`). order_tick 분해 시 순서 핀 필수(CX-2).
+3. **exit은 kill/session 게이트에 막히지 않는다** — 보유 포지션 청산은 차단 무관(`order_loop.py:2328`). 이건 자본 보존=수익 직결.
+4. **market_context vote byte-identity** — 시장맥락 stage 이동 시 vote 바이트 동일(측정 누적 호환, overhead/limit_up writer 직결).
+5. **manifest/PIT 없이 time orchestration "닫힘" 선언 금지** — asof_session·cutoff_ts·code_sha 없으면 look-ahead 가드 불가(carry/delta 불변식).

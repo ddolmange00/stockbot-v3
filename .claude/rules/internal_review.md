@@ -27,12 +27,12 @@
 ## 2. 철칙 (모든 티어 공통)
 1. **맹신 금지(원칙 A/E) — 라벨 신뢰 금지**: 모든 finding(Codex·ollama·Claude 무관)을 실코드 grep/Read로 직접 대조. ①사실인가 ②V3 맥락 옳은가 2단계 통과만 채택. 채택·기각 각 1줄 근거. ollama는 **라벨 말고 추론**을 읽는다(dogfood: 라벨 뒤집힘).
 2. **narrow는 narrow-only**(backend 무관 — 자체 narrow-verifier·ollama 공통): 특정 주장 1개를 TRUE/FALSE+이유로 좁혀 질의. 자유형 "이 코드 검수해줘" 금지(오탐 폭발). 권위 아닌 보조 신호.
-3. **고위험은 가용한 가장 센 독립검증 필수 (Codex-optional, 2026-06-09 정정)**: order-path(`v3_trader/{risk,runtime,execution,entry,position}`)·라이브 점화는 *가용한 가장 센 독립 적대검증*을 받는다. **Codex 구독 중이면 gold(모델 독립 frontier, 순수 가산)**. **Codex 없어도 V3는 견고해야 함**(구독 불확실, 대표님 지침) → **Codex-free 기본 스택 = `deep-review` 하니스(order-path 렌즈, 다관점 find→refute) + 자체 narrow-verifier(§4, 맥락-독립) + 규율 + read-only 구조강제 + attended 점화**. ⚠️이 스택엔 모델-독립 교차가 없다(2026-06-10 ollama 강등 후) — verdict에 명시하고, Codex 가용 시 의무 가산. 그래서 attended + 구조강제가 백스톱.
-4. **정직 표기, 거짓 통과 금지**: Codex가 없거나 막히면 자체 스택으로 *할 수 있는 만큼* 검수하고 verdict에 **모델-독립 잔여위험을 명시**(`deep-review-verified, no frontier cross-model`). 라이브 점화는 **attended로 진행**(주인님 입회+소액+kill-switch+셰이크아웃이 운영 안전층) — *영구 차단 아님*. 절대 "완전검증/통과"로 위장 금지.
+3. **의미 있는 코드는 Codex 및 자체 에이전트로 꼼꼼히 (대표님 지시)**: scanner-side·order-path 구분 없이, 의미 있는 변경은 `deep-review` 하니스(다관점 find→refute) + 자체 narrow-verifier(§4) + Codex 적대검수를 **둘 다** 받는다. order-path(`v3_trader/{risk,runtime,execution,entry,position}`)·risk·kill_switch는 검수 강도 **최상**. **Codex 구독 중이면 gold(모델-독립 frontier, 순수 가산)**, 없어도 V3는 자체 스택으로 견고해야 함(자급). ⚠️자체 스택엔 모델-독립 교차 부족 → verdict에 명시, Codex/gemini 가용 시 가산.
+4. **정직 표기, 거짓 통과 금지**: Codex가 없거나 막히면 자체 스택으로 *할 수 있는 만큼* 검수하고 verdict에 **모델-독립 잔여위험을 명시**(`deep-review-verified, no frontier cross-model`). 절대 "완전검증/통과"로 위장 금지.
 
 ## 3. 라우팅 (검수)
-- **scanner-side·측정·focused 불변식**(reject_tracker·thesis_store·signal·indicator): 규율 + `deep-review` + 자체 narrow-verifier(§4) = **자급(Claude 토큰만)**. Codex 불필요(있으면 미묘 케이스에 가산).
-- **order-path·risk·kill_switch·라이브 점화**: 기본 = **자체 스택**(`deep-review` order-path 렌즈[blind 포함] + 자체 narrow-verifier + 규율 + read-only 구조강제) + attended 점화 + 잔여위험 명시. **모델-독립 교차(weakness #2)**: `/gemini-review`(Gemini=Claude·Codex와 비상관, authed 시) + Codex 구독 중이면 `/codex-safety`(gold) — 둘 다 순수 additive, 비상관 계열 겹칠수록 공유 맹점↓. 점화 영구 차단 아님. ⚠️ gemini 미인증 시 UNAVAILABLE 정직 표기·codex/ollama 폴백.
+- **scanner-side·측정·focused 불변식**(reject_tracker·thesis_store·signal·indicator): 규율 + `deep-review` + 자체 narrow-verifier(§4) + Codex 적대검수 — **Codex와 자체 둘 다(대표님 지시)**. (자체 스택으로 자급 가능하나 Codex 가용 시 반드시 가산.)
+- **order-path·risk·kill_switch**(`v3_trader/{risk,runtime,execution,entry,position}`): 검수 강도 **최상** — `deep-review` order-path 렌즈[blind 포함] + 자체 narrow-verifier + 규율 + read-only 구조강제, 그리고 **모델-독립 교차** `/codex-safety`(Codex gold) + `/gemini-review`(Gemini=비상관, authed 시)를 **함께**. 자체 스택은 맥락-독립이되 모델-독립 아님 → 잔여위험 명시. ⚠️ gemini 미인증 시 UNAVAILABLE 정직 표기·codex 폴백.
 - **순수 발산·체크리스트**: ollama_chat 무료.
 
 ## 4. narrow-check 패턴 (2026-06-10 backend 교체: ollama → 자체 Claude narrow-verifier)
@@ -55,7 +55,7 @@ CLAIM: <검증할 구체 주장 1개>. True?
 
 ## 6. 적용
 - **공유 규율 SSOT = `.claude/agents/_SHARED_DOCTRINE.md`**(모든 서브에이전트 임베드), **역할 방법론 = `.claude/agents/_ROLE_PLAYBOOKS.md`**(자체 spawn explore/test-gap/parallel-impl/adversarial-review). 메인 spawn 시 한 줄 임베드.
-- reviewer 서브에이전트(`v3-safety-reviewer`·`v3-quant-verifier`)가 doctrine §4 백엔드 라우팅 참조: **기본=자체 스택**(deep-review + 자체 narrow-verifier + 규율 + read-only 구조강제) → Codex 구독 중이면 gold 가산. 점화 attended + 잔여위험 명시(영구 차단 아님).
+- reviewer 서브에이전트(`v3-safety-reviewer`·`v3-quant-verifier`)가 doctrine §4 백엔드 라우팅 참조: deep-review + 자체 narrow-verifier + 규율 + read-only 구조강제 + Codex 적대검수 — **Codex와 자체 둘 다(가용 시 의무 가산)**. 모델-독립 잔여위험 명시.
 - 실측 근거 memory = `reference-internal-review-tiers-20260609`.
 
 ## 7. deep-review 하니스 (Claude 서브 병렬 티어의 표준 프로토콜, 2026-06-09 대표님 지시로 강화)
@@ -70,7 +70,7 @@ CLAIM: <검증할 구체 주장 1개>. True?
 5. **cold·적대 프레이밍**: 저자의 self-assessment("SOUND" 결론·커밋메시지)를 reviewer에 **먹이지 않는다**(권위/anchoring 편향 차단). args.context엔 의도·계약만, 결론 금지.
 6. **메인이 전부 ground-truth**(맹신 금지, 원칙 A/E): 살아남은 finding을 실코드 grep/Read로 직접 재검 후에만 채택.
 
-**한계(정직 선언, 정책 §2-3과 정합):** deep-review는 **맥락 독립**을 준다(저자 추론에 안 물듦) — 그러나 **모델 독립은 아니다**(같은 Claude 계열=상관된 맹점). scanner-side·측정·trade-inert에는 충분(자급). **order-path·라이브 점화의 미묘 안전결함**은 비상관 2차 모델이 잡는다 → 최고위험 confirmed 항목은 **Codex(쿼터 가용 시) 또는 ollama narrow(약하지만 다른 계열)** 교차를 권장, 불가 시 PROVISIONAL+점화 차단(§2-4). deep-review는 Codex의 *대체*가 아니라 *상시 기본 + 쿼터 자급 최대화*다.
+**한계(정직 선언, 정책 §2-3과 정합):** deep-review는 **맥락 독립**을 준다(저자 추론에 안 물듦) — 그러나 **모델 독립은 아니다**(같은 Claude 계열=상관된 맹점). **order-path의 미묘 안전결함**은 비상관 2차 모델이 잡는다 → confirmed 항목은 **Codex + `/gemini-review`(비상관 계열)** 교차를 함께(가용 시 의무 가산), 없으면 모델-독립 잔여위험 명시. deep-review는 Codex의 *대체*가 아니라 *상시 기본 + 모델-독립 가산*이다.
 
 **호출 예:** `Workflow({scriptPath:"/Users/ljm/STOCKBOT_V3/.claude/workflows/deep-review.js", args:{files:["<abs>"...], context:"<무엇·계약·불변식, 결론 제외>", design_refs:["<abs §>"...], focus:"order-path"|"scanner-side"|"general"}})` → confirmed/refuted/could_not_break/completeness 반환.
 
