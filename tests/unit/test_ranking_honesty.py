@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
 from engine.signals.route.specialist_runner import run_specialist
 from v3_discord.scanner.models import (
     BarData,
@@ -16,7 +17,6 @@ from v3_discord.scanner.models import (
     ScoutResult,
     SpecialistVote,
 )
-from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank
 
 
 def _bar(symbol: str) -> BarData:

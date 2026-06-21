@@ -34,6 +34,7 @@ from engine.discovery.gates.stock_status import StockStatus
 from engine.discovery.gates.universe_filter import filter_universe
 from engine.discovery.providers.krx_universe import UniverseParams
 from engine.market_context.market_context_builder import build_market_context
+from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
 from engine.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json_or_none
@@ -63,7 +64,6 @@ from engine.signals.route.engine_router import route
 from engine.signals.route.specialist_runner import run_all_specialists
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
-from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank
 from v3_discord.scanner.pipeline.candidate_writer import write_candidate_file
 from v3_discord.scanner.reject_tracker.models import (
     Gate,
