@@ -8,6 +8,11 @@ from __future__ import annotations
 
 import pytest
 
+from engine.entry.execution.order_sidecar import (
+    OrderSidecar,
+    OrderSidecarError,
+    OrderSidecarRegistry,
+)
 from engine.entry.execution.paper_broker import Side
 from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
@@ -15,11 +20,6 @@ from engine.shared.contracts.entry_decision_schema import (
     EntryDecision,
 )
 from v3_trader.execution.kis_paper_broker_view import ExitContext
-from v3_trader.execution.order_sidecar import (
-    OrderSidecar,
-    OrderSidecarError,
-    OrderSidecarRegistry,
-)
 
 RID = "paper-20260530T0600Z-ab12"
 

@@ -45,5 +45,10 @@ order_reconciler.py(512줄·Reconciler) git mv → engine/entry/execution(R100 S
 자기 의존=broker_order_view·OSM[이미 engine]·transitional 0. +codex-safety.md order_reconciler 경로 갱신(drift).
 /codex-safety+/codex-redteam clean(PRICE_UNAVAILABLE fail-closed·divergence blocked-set·naked guard 보존·순환 0). pytest 4331.
 
+## order_sidecar ✅(커밋 예정)
+order_sidecar.py(271줄·OrderSidecarRegistry) git mv → engine/entry/execution(R100 blob 동일). 재배선 2(order_loop·test).
+자기 의존=paper_broker[engine]·entry_decision_schema + **kis_paper_broker_view(미이동 형제)=engine→v3_trader 과도기 backward ref**(순환 0).
+/codex-safety+/codex-redteam clean(import-only·과도기 단방향). pytest 4331.
+
 ## 다음
-order_sidecar(2 소비).
+protective_order_manager(1 소비·합성스톱).

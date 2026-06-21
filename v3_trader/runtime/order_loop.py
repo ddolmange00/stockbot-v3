@@ -81,6 +81,7 @@ from engine.activation.activation.models import ActivationContext
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
 from engine.entry.execution.order_reconciler import ReconcileFinding
+from engine.entry.execution.order_sidecar import OrderSidecarRegistry
 from engine.entry.execution.order_state_machine import OrderRecord, OrderState
 from engine.entry.execution.paper_broker import OrderType, PaperFill, Side
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
@@ -122,7 +123,6 @@ from v3_trader.execution.kis_order_client import KisOrderClient, OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.kis_paper_broker_view import ExitContext, build_paper_broker_views
 from v3_trader.execution.kis_transport import KisApiError
-from v3_trader.execution.order_sidecar import OrderSidecarRegistry
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
 from v3_trader.feed.models import IndicatorFeed, PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed
