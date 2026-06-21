@@ -47,7 +47,7 @@ _SUBSTRATE_MODULES: tuple[str, ...] = (
     "v3_discord.scanner.reject_tracker.backtest_overfitting_runner",
     # scanner — multi-day / theme / replay measurement
     "v3_discord.scanner.thesis_cohort",
-    "v3_discord.scanner.theme_cluster",
+    "engine.market_context.theme_cluster",
     "v3_discord.scanner.historical_replay",
 )
 

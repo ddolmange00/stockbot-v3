@@ -97,7 +97,8 @@ containment·vcp base_vols] 적발→R2 수정; 회귀테스트 2[head_shoulders
 진입**: `breadth 재이관 완료`(engine/signals/enrich/breadth → engine/market_context/breadth·R100·Codex clean·enrich __init__
 re-export market_context로 repoint·engine/market_context 패키지 정착). **market_breadth ✅**(scanner→market_context·R100·
 breadth 과도기 ref 해소·Codex clean). **sector_rs ✅**(scanner→market_context·R100·소비처 3+test[live_providers·krx_sector·
-enrich/momentum]·cross-stage engine→engine forward dep 정상·Codex clean). **다음 03 ❎**: theme_cluster(scanner 루트)·
+enrich/momentum]·cross-stage engine→engine forward dep 정상·Codex clean). **theme_cluster ✅**(scanner→market_context·R100·
+measure-first substrate[P8-2 dangling by design]·substrate inventory 경로 갱신·count pin 불변·Codex 코드 clean). **다음 03 ❎**:
 pipeline/market_context_builder·activation/kospi_regime·execution/{kospi_regime_feed,kis_index_records}(v3_trader prefix) → engine/market_context/.
 shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote·

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_discord.scanner.theme_cluster import (
+from engine.market_context.theme_cluster import (
     ThemeCluster,
     ThemeClusterParams,
     detect_theme_clusters,
