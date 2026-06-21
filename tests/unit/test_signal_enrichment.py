@@ -5,9 +5,7 @@ provider 미주입 omit(data-honest).
 """
 from __future__ import annotations
 
-from engine.signals.flow_signals.short_interest import ShortBalanceDay, ShortSignal
-from engine.signals.flow_signals.supply_flow import InvestorFlowDay, SupplyFlowSignal
-from v3_discord.scanner.signal_enrichment import (
+from engine.signals.enrich import (
     TAG_SHORT_COVER,
     TAG_SHORT_SURGE,
     TAG_SUPPLY_ACCEL,
@@ -16,6 +14,8 @@ from v3_discord.scanner.signal_enrichment import (
     short_interest_vote,
     supply_flow_vote,
 )
+from engine.signals.flow_signals.short_interest import ShortBalanceDay, ShortSignal
+from engine.signals.flow_signals.supply_flow import InvestorFlowDay, SupplyFlowSignal
 
 # === supply_flow_vote ===
 
@@ -151,7 +151,7 @@ from datetime import datetime as _dt  # noqa: E402
 from zoneinfo import ZoneInfo as _ZI  # noqa: E402
 
 from engine.shared.market_data.kis_minute_records import MinuteBar  # noqa: E402
-from v3_discord.scanner.signal_enrichment import (  # noqa: E402
+from engine.signals.enrich import (  # noqa: E402
     TAG_INTRADAY_ABOVE_VWAP,
     TAG_INTRADAY_ORB_BREAKOUT,
     TAG_INTRADAY_VWAP_RECLAIM,
@@ -253,7 +253,7 @@ def test_enrich_intraday_empty_bars_omits():
 # 드롭했던 잠복버그(isinstance 미사용이라 기존 테스트 미적발). 모든 Provider가 runtime-checkable임을 고정.
 import pytest as _pytest  # noqa: E402
 
-from v3_discord.scanner.signal_enrichment import (  # noqa: E402
+from engine.signals.enrich import (  # noqa: E402
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,

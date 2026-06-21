@@ -24,14 +24,14 @@ from dataclasses import dataclass
 
 from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
 from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.reject_tracker.tag_day_stratified import compute_tag_stratified
-from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
-from v3_discord.scanner.signal_enrichment.flow import (
+from engine.signals.enrich.flow import (
     TAG_FOREIGN_BROKER_NET_BUY,
     TAG_FOREIGN_MEMBER_ACCUM,
     TAG_SUPPLY_ACCEL,
     TAG_SUPPLY_STREAK,
 )
+from v3_discord.scanner.reject_tracker.tag_day_stratified import compute_tag_stratified
+from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
 
 log = get_logger(__name__)
 

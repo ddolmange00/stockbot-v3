@@ -17,17 +17,17 @@ from engine.discovery.providers.krx_sector import (
     build_sector_members,
     parse_sector_classifications,
 )
+from engine.signals.enrich import (
+    TAG_SECTOR_LAGGING,
+    TAG_SECTOR_LEADING,
+    enrich_sector,
+    sector_rs_vote,
+)
 from v3_discord.scanner.sector_rs import (
     SectorMemberReturn,
     SectorRsLookup,
     SectorRsParams,
     compute_sector_rs_map,
-)
-from v3_discord.scanner.signal_enrichment import (
-    TAG_SECTOR_LAGGING,
-    TAG_SECTOR_LEADING,
-    enrich_sector,
-    sector_rs_vote,
 )
 
 

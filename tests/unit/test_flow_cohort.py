@@ -7,18 +7,18 @@ from __future__ import annotations
 
 import pytest
 
+from engine.signals.enrich.flow import (
+    TAG_FOREIGN_BROKER_NET_BUY,
+    TAG_FOREIGN_MEMBER_ACCUM,
+    TAG_SUPPLY_ACCEL,
+    TAG_SUPPLY_STREAK,
+)
 from v3_discord.scanner.reject_tracker.flow_cohort import (
     DEFAULT_FLOW_TAGS,
     FlowStratifiedReport,
     measure_flow_edge,
 )
 from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
-from v3_discord.scanner.signal_enrichment.flow import (
-    TAG_FOREIGN_BROKER_NET_BUY,
-    TAG_FOREIGN_MEMBER_ACCUM,
-    TAG_SUPPLY_ACCEL,
-    TAG_SUPPLY_STREAK,
-)
 
 _BROKER = TAG_FOREIGN_BROKER_NET_BUY  # "FOREIGN_BROKER_NET_BUY" — SSOT, no literal
 

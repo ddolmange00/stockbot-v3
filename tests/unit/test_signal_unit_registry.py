@@ -41,9 +41,9 @@ def test_family_of_known_and_unknown():
 
 def test_tags_are_the_real_sourced_constants():
     # 원칙 A: the registry holds the producing modules' actual constants, not re-typed literals.
-    from v3_discord.scanner.signal_enrichment.flow import TAG_FOREIGN_BROKER_NET_BUY
-    from v3_discord.scanner.signal_enrichment.fundamentals import TAG_FUND_QUALITY_STRONG
-    from v3_discord.scanner.signal_enrichment.momentum import TAG_RS_LEADER
+    from engine.signals.enrich.flow import TAG_FOREIGN_BROKER_NET_BUY
+    from engine.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
+    from engine.signals.enrich.momentum import TAG_RS_LEADER
 
     assert TAG_RS_LEADER in reg.PER_STOCK_TAGS and reg.TAG_FAMILY[TAG_RS_LEADER] == "momentum"
     assert TAG_FOREIGN_BROKER_NET_BUY in reg.PER_STOCK_TAGS

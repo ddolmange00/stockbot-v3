@@ -32,9 +32,9 @@ from dataclasses import dataclass
 
 from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
 from engine.shared.utils.logging import get_logger
+from engine.signals.enrich.momentum import TAG_SECTOR_LEADING
 from v3_discord.scanner.reject_tracker.tag_day_stratified import compute_tag_stratified
 from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
-from v3_discord.scanner.signal_enrichment.momentum import TAG_SECTOR_LEADING
 
 log = get_logger(__name__)
 

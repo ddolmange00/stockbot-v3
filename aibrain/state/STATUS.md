@@ -38,8 +38,10 @@ R100·Codex 이동 clean; Codex E[SUE stale-EPS]·F[DART as_of=완료봉→주�
 모듈·**§5b 추적**·이동 무관). **⚠️§5b backlog 5건 누적**(전부 providers/scan_runner/05 data-pipeline·이동과 무관 pre-existing:
 #1 krx_bar owner·C count 05·D credit lookahead·E SUE stale·F DART as-of risk) → providers stage 후 **data-pipeline 하드닝
 패스** 권고(owner 판단·F는 risk-relevant). **`signals/event` 완료**(news_velocity byte-identical R100·Codex clean).
-**다음 02 ❎**: enrich(signal_enrichment flow/momentum/intraday/fundamentals/news 5 + pipeline/enrich_runner)·
-route(engine_router·specialist_runner)·indicator_feed(kis_indicator_feed)·specialists(32+adapters+루트·후순위). 봇 off. 문서 구경로=migration-end 일괄.
+**`signals/enrich` 완료**(signal_enrichment 패키지 6서브+enrich_runner R100·Codex clean·re-export 73 보존; ⚠️breadth
+[03 소속] transitional 동거→03 market_context서 engine/market_context로 재이관·MIGRATION 03 노트). **다음 02 ❎**:
+route(pipeline/engine_router·specialist_runner)·indicator_feed(execution/kis_indicator_feed)·specialists(scanner/specialists
+32+adapters+루트 신호 10·큰 유닛 후순위). 봇 off. 문서 구경로=migration-end 일괄. §5b backlog 5건·owner T1 대기.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

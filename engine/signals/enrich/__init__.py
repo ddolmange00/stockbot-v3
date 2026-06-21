@@ -5,10 +5,10 @@
 각 서브모듈: flow(수급/외인/신용)·momentum(RS/팩터)·intraday(분봉/호가)·fundamentals(재무/공시)·
 news(뉴스속도)·breadth(시장폭 scan-level). 규율(soft 태그·family={}·measure-then-weight)은 불변.
 """
-from v3_discord.scanner.signal_enrichment.breadth import (
+from engine.signals.enrich.breadth import (
     MarketBreadthProvider,
 )
-from v3_discord.scanner.signal_enrichment.flow import (
+from engine.signals.enrich.flow import (
     TAG_CREDIT_BALANCE_DROP,
     TAG_FOREIGN_BROKER_NET_BUY,
     TAG_FOREIGN_MEMBER_ACCUM,
@@ -32,7 +32,7 @@ from v3_discord.scanner.signal_enrichment.flow import (
     short_interest_vote,
     supply_flow_vote,
 )
-from v3_discord.scanner.signal_enrichment.fundamentals import (
+from engine.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
     TAG_DISCLOSURE_WARN_RISK,
@@ -47,7 +47,7 @@ from v3_discord.scanner.signal_enrichment.fundamentals import (
     enrich_fundamentals,
     fundamentals_vote,
 )
-from v3_discord.scanner.signal_enrichment.intraday import (
+from engine.signals.enrich.intraday import (
     TAG_EXEC_STRONG_BUY,
     TAG_EXEC_STRONG_SELL,
     TAG_INTRADAY_ABOVE_VWAP,
@@ -63,7 +63,7 @@ from v3_discord.scanner.signal_enrichment.intraday import (
     intraday_vote,
     obi_vote,
 )
-from v3_discord.scanner.signal_enrichment.momentum import (
+from engine.signals.enrich.momentum import (
     TAG_DYNAMIC_MOMENTUM_LAGGARD,
     TAG_DYNAMIC_MOMENTUM_LEADER,
     TAG_RESIDUAL_MOMENTUM_LAGGARD,
@@ -84,7 +84,7 @@ from v3_discord.scanner.signal_enrichment.momentum import (
     rs_rating_vote,
     sector_rs_vote,
 )
-from v3_discord.scanner.signal_enrichment.news import (
+from engine.signals.enrich.news import (
     TAG_NEWS_VELOCITY,
     NewsVelocityProvider,
     enrich_news,

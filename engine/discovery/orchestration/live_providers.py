@@ -36,14 +36,14 @@ from engine.shared.kis.client import KisReadOnlyClient
 from engine.shared.kis.config import KisConfigError
 from engine.shared.utils.env_loader import Settings
 from engine.shared.utils.logging import get_logger
-from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
-from v3_discord.scanner.sector_rs import SectorRsLookup
-from v3_discord.scanner.signal_enrichment import (
+from engine.signals.enrich import (
     CreditBalanceProvider,
     DisclosureProvider,
     FundamentalsProvider,
     RsRatingProvider,
 )
+from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
+from v3_discord.scanner.sector_rs import SectorRsLookup
 
 log = get_logger(__name__)
 

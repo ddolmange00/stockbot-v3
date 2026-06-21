@@ -29,7 +29,7 @@ measurable now by passing them to ``measure_tag_edges`` explicitly; registration
 """
 from __future__ import annotations
 
-from v3_discord.scanner.signal_enrichment.flow import (
+from engine.signals.enrich.flow import (
     TAG_CREDIT_BALANCE_DROP,
     TAG_FOREIGN_BROKER_NET_BUY,
     TAG_FOREIGN_MEMBER_ACCUM,
@@ -39,7 +39,7 @@ from v3_discord.scanner.signal_enrichment.flow import (
     TAG_SUPPLY_ACCEL,
     TAG_SUPPLY_STREAK,
 )
-from v3_discord.scanner.signal_enrichment.fundamentals import (
+from engine.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
     TAG_DISCLOSURE_WARN_RISK,
@@ -48,7 +48,7 @@ from v3_discord.scanner.signal_enrichment.fundamentals import (
     TAG_SUE_DRIFT,
     TAG_SUE_PREMIUM,
 )
-from v3_discord.scanner.signal_enrichment.intraday import (
+from engine.signals.enrich.intraday import (
     TAG_EXEC_STRONG_BUY,
     TAG_EXEC_STRONG_SELL,
     TAG_INTRADAY_ABOVE_VWAP,
@@ -57,7 +57,7 @@ from v3_discord.scanner.signal_enrichment.intraday import (
     TAG_OBI_ASK_HEAVY,
     TAG_OBI_BID_HEAVY,
 )
-from v3_discord.scanner.signal_enrichment.momentum import (
+from engine.signals.enrich.momentum import (
     TAG_DYNAMIC_MOMENTUM_LAGGARD,
     TAG_DYNAMIC_MOMENTUM_LEADER,
     TAG_RESIDUAL_MOMENTUM_LAGGARD,
@@ -67,7 +67,7 @@ from v3_discord.scanner.signal_enrichment.momentum import (
     TAG_SECTOR_LAGGING,
     TAG_SECTOR_LEADING,
 )
-from v3_discord.scanner.signal_enrichment.news import TAG_NEWS_VELOCITY
+from engine.signals.enrich.news import TAG_NEWS_VELOCITY
 from v3_discord.scanner.specialists.limit_up import LIMIT_UP_TAGS
 from v3_discord.scanner.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
 

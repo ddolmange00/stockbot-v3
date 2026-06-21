@@ -5,18 +5,18 @@ import math
 
 import pytest
 
+from engine.signals.enrich import (
+    TAG_RS_LAGGARD,
+    TAG_RS_LEADER,
+    enrich_rs_rating,
+    rs_rating_vote,
+)
 from engine.signals.factors.rs_rating import (
     RsRatingParams,
     RsRatingSignal,
     _percentile_rank,
     compute_rs_ratings,
     compute_weighted_return,
-)
-from v3_discord.scanner.signal_enrichment import (
-    TAG_RS_LAGGARD,
-    TAG_RS_LEADER,
-    enrich_rs_rating,
-    rs_rating_vote,
 )
 
 

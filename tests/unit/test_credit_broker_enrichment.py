@@ -1,6 +1,14 @@
 """신용잔고/거래원 외국계 soft-tag enrichment (V2 포팅, measure-then-weight)."""
 from __future__ import annotations
 
+from engine.signals.enrich import (
+    TAG_CREDIT_BALANCE_DROP,
+    TAG_FOREIGN_BROKER_NET_BUY,
+    broker_flow_vote,
+    credit_balance_vote,
+    enrich_broker_flow,
+    enrich_credit_balance,
+)
 from engine.signals.flow_signals.broker_flow import (
     BrokerMember,
     BrokerMemberSnapshot,
@@ -9,14 +17,6 @@ from engine.signals.flow_signals.broker_flow import (
 from engine.signals.flow_signals.credit_balance import (
     CreditBalanceDay,
     compute_credit_balance_signal,
-)
-from v3_discord.scanner.signal_enrichment import (
-    TAG_CREDIT_BALANCE_DROP,
-    TAG_FOREIGN_BROKER_NET_BUY,
-    broker_flow_vote,
-    credit_balance_vote,
-    enrich_broker_flow,
-    enrich_credit_balance,
 )
 
 # ── credit_balance_vote ───────────────────────────────────────────────────

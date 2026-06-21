@@ -7,15 +7,15 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from engine.shared.market_data.kis_minute_records import MinuteBar
-from engine.signals.flow_signals.execution_strength import (
-    ExecutionStrengthParams,
-    compute_execution_strength,
-)
-from v3_discord.scanner.signal_enrichment import (
+from engine.signals.enrich import (
     TAG_EXEC_STRONG_BUY,
     TAG_EXEC_STRONG_SELL,
     enrich_intraday,
     execution_strength_vote,
+)
+from engine.signals.flow_signals.execution_strength import (
+    ExecutionStrengthParams,
+    compute_execution_strength,
 )
 
 _KST = ZoneInfo("Asia/Seoul")

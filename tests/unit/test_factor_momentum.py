@@ -5,6 +5,15 @@ import math
 
 import pytest
 
+from engine.signals.enrich import (
+    TAG_DYNAMIC_MOMENTUM_LAGGARD,
+    TAG_DYNAMIC_MOMENTUM_LEADER,
+    TAG_RESIDUAL_MOMENTUM_LAGGARD,
+    TAG_RESIDUAL_MOMENTUM_LEADER,
+    dynamic_momentum_vote,
+    enrich_factor_momentum,
+    residual_momentum_vote,
+)
 from engine.signals.factors.factor_momentum import (
     DynamicMomentumParams,
     DynamicMomentumSignal,
@@ -16,15 +25,6 @@ from engine.signals.factors.factor_momentum import (
     compute_dynamic_momentum_value,
     compute_residual_momentum_map,
     compute_residual_momentum_value,
-)
-from v3_discord.scanner.signal_enrichment import (
-    TAG_DYNAMIC_MOMENTUM_LAGGARD,
-    TAG_DYNAMIC_MOMENTUM_LEADER,
-    TAG_RESIDUAL_MOMENTUM_LAGGARD,
-    TAG_RESIDUAL_MOMENTUM_LEADER,
-    dynamic_momentum_vote,
-    enrich_factor_momentum,
-    residual_momentum_vote,
 )
 
 # ─────────────────────────────────────────────────────────────── builders

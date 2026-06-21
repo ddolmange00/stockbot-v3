@@ -23,14 +23,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from v3_discord.scanner.level_confluence import ConfluenceZone
-from v3_discord.scanner.signal_enrichment import (
+from engine.signals.enrich import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
     TAG_DISCLOSURE_WARN_RISK,
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
 )
+from v3_discord.scanner.level_confluence import ConfluenceZone
 from v3_discord.scanner.specialists.reversal_confirmation import (
     TAG_NO_REVERSAL,
     TAG_REVERSAL_CONFIRMED,

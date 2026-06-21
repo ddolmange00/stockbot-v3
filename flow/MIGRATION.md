@@ -80,12 +80,12 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **signals/flow_signals** ← scanner/{broker_flow,supply_flow,foreign_member_trend,credit_balance,short_interest,execution_strength,order_book_imbalance,close_strength} (8모듈 byte-identical R100·Codex 이동 clean·4327) ⚠️Codex credit lookahead(providers)→§5b
 - [x] ✅ **signals/fundamentals** ← scanner/{piotroski,sue_pead,dart_disclosure} (3모듈 byte-identical R100·Codex 이동 clean·4327) ⚠️Codex E/F(인접 모듈)→§5b
 - [x] ✅ **signals/event** ← scanner/news_velocity (byte-identical R100·Codex clean·4327)
-- [ ] ❎ **02/enrich** ← scanner/signal_enrichment/{flow,momentum,intraday,fundamentals,news}(breadth 제외) + scanner/pipeline/enrich_runner
+- [x] ✅ **signals/enrich** ← scanner/signal_enrichment/ 패키지(6 서브+__init__) + scanner/pipeline/enrich_runner (R100·Codex clean·re-export 73 보존·4327) ⚠️breadth transitional 동거→03서 engine/market_context로 재이관
 - [ ] ❎ **02/route** ← scanner/pipeline/{engine_router,specialist_runner}
 - [ ] ❎ **02/indicator_feed** ← execution/kis_indicator_feed(일봉 위 rvol/atr 지표피드)
 
 ### engine/03_market_context/  (regime·breadth·sector·매물대)
-- [ ] ❎ **03/market_context** ← scanner/{sector_rs,market_breadth,theme_cluster} + scanner/signal_enrichment/breadth(폴더 쪼갬 ★D4) + scanner/pipeline/market_context_builder + activation/kospi_regime(LABEL) + execution/{kospi_regime_feed,kis_index_records}(지수 데이터) · shared/quant/market_regime 소비
+- [ ] ❎ **03/market_context** ← scanner/{sector_rs,market_breadth,theme_cluster} + **engine/signals/enrich/breadth**(02서 패키지째 동거→여기로 재이관 + enrich __init__ breadth re-export 정리 ★D4) + scanner/pipeline/market_context_builder + activation/kospi_regime(LABEL) + execution/{kospi_regime_feed,kis_index_records}(지수 데이터) · shared/quant/market_regime 소비
   - 참고: scanner/specialists/{overhead_supply,limit_up}는 per-candidate라 02 잔류 ★D3(권고: 02)
 
 ### engine/04_ranking_scenario/  (aggregate·rank·scenario·thesis)

@@ -39,23 +39,7 @@ from engine.shared.utils.atomic_json import read_json_or_none
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.provenance import current_git_sha, new_run_id
 from engine.shared.utils.time_utils import utc_now_iso
-from engine.signals.flow_signals.close_strength import compute_close_strength
-from v3_discord.scanner.engine_registry import EngineToggleConfig
-from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
-from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank
-from v3_discord.scanner.pipeline.candidate_writer import write_candidate_file
-from v3_discord.scanner.pipeline.engine_router import route
-from v3_discord.scanner.pipeline.enrich_runner import EnrichContext, run_enrichers
-from v3_discord.scanner.pipeline.market_context_builder import build_market_context
-from v3_discord.scanner.pipeline.specialist_runner import run_all_specialists
-from v3_discord.scanner.reject_tracker.models import (
-    Gate,
-    RejectRecord,
-    UniverseBaseline,
-    resolve_turnover_krw,
-)
-from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
-from v3_discord.scanner.signal_enrichment import (
+from engine.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,
@@ -72,6 +56,22 @@ from v3_discord.scanner.signal_enrichment import (
     ShortInterestProvider,
     SupplyFlowProvider,
 )
+from engine.signals.enrich.enrich_runner import EnrichContext, run_enrichers
+from engine.signals.flow_signals.close_strength import compute_close_strength
+from v3_discord.scanner.engine_registry import EngineToggleConfig
+from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
+from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank
+from v3_discord.scanner.pipeline.candidate_writer import write_candidate_file
+from v3_discord.scanner.pipeline.engine_router import route
+from v3_discord.scanner.pipeline.market_context_builder import build_market_context
+from v3_discord.scanner.pipeline.specialist_runner import run_all_specialists
+from v3_discord.scanner.reject_tracker.models import (
+    Gate,
+    RejectRecord,
+    UniverseBaseline,
+    resolve_turnover_krw,
+)
+from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
 from v3_discord.scanner.thesis_store import WatchlistStore
 from v3_discord.scanner.thesis_tracker import update_thesis_tracking
 

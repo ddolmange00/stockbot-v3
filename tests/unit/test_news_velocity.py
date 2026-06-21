@@ -10,16 +10,16 @@ from engine.discovery.providers.naver_news import (
     fetch_naver_news,
     parse_news_articles,
 )
+from engine.signals.enrich import (
+    TAG_NEWS_VELOCITY,
+    enrich_news,
+    news_velocity_vote,
+)
 from engine.signals.event.news_velocity import (
     NewsArticleRow,
     NewsVelocityParams,
     NewsVelocitySignal,
     compute_news_velocity,
-)
-from v3_discord.scanner.signal_enrichment import (
-    TAG_NEWS_VELOCITY,
-    enrich_news,
-    news_velocity_vote,
 )
 
 KST = timezone(timedelta(hours=9))

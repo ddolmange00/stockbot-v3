@@ -68,15 +68,7 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
-from v3_discord.scanner.engine_registry import EngineToggleConfig
-from v3_discord.scanner.reject_tracker.models import RejectRecord
-from v3_discord.scanner.scan_profile import (
-    CAP_MINUTE_BARS,
-    ScanProfilePolicy,
-    ensure_runnable,
-    policy_for,
-)
-from v3_discord.scanner.signal_enrichment import (
+from engine.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,
@@ -91,6 +83,14 @@ from v3_discord.scanner.signal_enrichment import (
     SectorRsProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
+)
+from v3_discord.scanner.engine_registry import EngineToggleConfig
+from v3_discord.scanner.reject_tracker.models import RejectRecord
+from v3_discord.scanner.scan_profile import (
+    CAP_MINUTE_BARS,
+    ScanProfilePolicy,
+    ensure_runnable,
+    policy_for,
 )
 from v3_discord.scanner.thesis_store import WatchlistStore
 

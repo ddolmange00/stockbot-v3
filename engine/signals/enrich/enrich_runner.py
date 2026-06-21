@@ -20,9 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from v3_discord.scanner.engine_registry import EngineToggleConfig
-from v3_discord.scanner.models import SpecialistVote
-from v3_discord.scanner.signal_enrichment import (
+from engine.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,
@@ -50,6 +48,8 @@ from v3_discord.scanner.signal_enrichment import (
     enrich_sector,
     enrich_supply_short,
 )
+from v3_discord.scanner.engine_registry import EngineToggleConfig
+from v3_discord.scanner.models import SpecialistVote
 
 
 def _enrich_on(toggle: EngineToggleConfig | None, name: str) -> bool:

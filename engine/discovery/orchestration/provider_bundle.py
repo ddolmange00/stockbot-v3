@@ -28,7 +28,7 @@ from engine.discovery.orchestration.scan_orchestrator import (
     DailyHistoryProvider,
     StockStatusProvider,
 )
-from v3_discord.scanner.signal_enrichment import (
+from engine.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,
