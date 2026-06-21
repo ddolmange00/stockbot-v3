@@ -34,13 +34,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from v3_trader.execution.broker_order_view import BrokerOrderStatus, BrokerOrderView
-from v3_trader.execution.order_state_machine import (
+from engine.entry.execution.order_state_machine import (
     TERMINAL_STATES,
     OrderRecord,
     OrderState,
     OrderStateMachine,
 )
+from v3_trader.execution.broker_order_view import BrokerOrderStatus, BrokerOrderView
 
 log = logging.getLogger(__name__)
 

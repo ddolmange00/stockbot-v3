@@ -30,5 +30,10 @@ pytest 4331 회귀 0 + ruff + import smoke + **/codex-safety + /codex-redteam**(
 - **Codex /codex-safety + /codex-redteam(xhigh)**: A/B worktree clean(R100·order_loop import-only·순환 0·체결 계약 동일).
   #1 staging 지적=절차적(커밋 add가 전체 스테이징·porcelain 검증). #2/#3/#4 paper_broker 입력검증 갭=**pre-existing byte-identical→§5b-M**
   (음수 limit/fill·float qty·과대 slippage·비현실 입력·shadow·byte-identity 우선 기각·owner 하드닝).
+## order_state_machine ✅(커밋 예정)
+OSM(493줄·OrderStateMachine·OrderState·OrderEvent·OrderRecord) git mv → engine/entry/execution(R100 SHA-256 cmp_exit=0).
+재배선 12 소비처(order_loop·reconciler·protective·kis_paper_broker_view·observe_loop·test). 자기 의존=paper_broker[이미 engine]+shared·transitional 0.
+/codex-safety+/codex-redteam clean(전이 계약 보존·불법→ok=False·overfill fail-closed·순환 0). pytest 4331·drift 통과.
+
 ## 다음
-order_state_machine(다음 base·12 소비).
+broker_order_view(다음 base·7 소비).

@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 
 import httpx
 
+from engine.entry.execution.order_state_machine import OrderState
 from engine.entry.execution.paper_broker import OrderType, Side
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -26,7 +27,6 @@ from engine.shared.contracts.candidate_schema import (
 from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_transport import KisApiError
-from v3_trader.execution.order_state_machine import OrderState
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.position.models import Position, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime

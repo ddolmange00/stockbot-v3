@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
+from engine.entry.execution.order_state_machine import OrderState
 from engine.entry.execution.paper_broker import OrderType, Side
 from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
@@ -30,7 +31,6 @@ from engine.shared.contracts.entry_decision_schema import (
 from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.order_reconciler import MismatchCause, ReconcileOutcome
-from v3_trader.execution.order_state_machine import OrderState
 from v3_trader.position.models import Position, PositionAction, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
