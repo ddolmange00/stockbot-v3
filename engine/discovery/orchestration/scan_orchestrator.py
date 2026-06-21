@@ -58,13 +58,13 @@ from engine.signals.enrich import (
 )
 from engine.signals.enrich.enrich_runner import EnrichContext, run_enrichers
 from engine.signals.flow_signals.close_strength import compute_close_strength
+from engine.signals.route.engine_router import route
+from engine.signals.route.specialist_runner import run_all_specialists
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
 from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank
 from v3_discord.scanner.pipeline.candidate_writer import write_candidate_file
-from v3_discord.scanner.pipeline.engine_router import route
 from v3_discord.scanner.pipeline.market_context_builder import build_market_context
-from v3_discord.scanner.pipeline.specialist_runner import run_all_specialists
 from v3_discord.scanner.reject_tracker.models import (
     Gate,
     RejectRecord,

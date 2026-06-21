@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+from engine.signals.route.specialist_runner import run_specialist
 from v3_discord.scanner.models import (
     BarData,
     ClassifiedCandidate,
@@ -16,7 +17,6 @@ from v3_discord.scanner.models import (
     SpecialistVote,
 )
 from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank
-from v3_discord.scanner.pipeline.specialist_runner import run_specialist
 
 
 def _bar(symbol: str) -> BarData:
@@ -130,7 +130,7 @@ def test_route_does_not_emit_stub_type_engines():
     # A4: type-routed Stage-2 엔진(_STAGE2_TYPE_TO_ENGINES)은 전부 미등록 stub이라 route()가
     # 호출하지 않는다 → candidate engine_votes에 NOT_IMPLEMENTED:* 노이즈가 안 실린다(후보 품질).
     # candidate_type 자체는 classifier가 유지(trader activation은 activation_policy 경유).
-    from v3_discord.scanner.pipeline.engine_router import route
+    from engine.signals.route.engine_router import route
 
     engines = route(_classified("X"))  # candidate_types=["INTRADAY_MOMENTUM"]
     for stub in ("momentum_engine", "orb_engine", "vwap_engine", "gap_engine",

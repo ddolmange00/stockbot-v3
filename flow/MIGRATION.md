@@ -81,7 +81,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **signals/fundamentals** ← scanner/{piotroski,sue_pead,dart_disclosure} (3모듈 byte-identical R100·Codex 이동 clean·4327) ⚠️Codex E/F(인접 모듈)→§5b
 - [x] ✅ **signals/event** ← scanner/news_velocity (byte-identical R100·Codex clean·4327)
 - [x] ✅ **signals/enrich** ← scanner/signal_enrichment/ 패키지(6 서브+__init__) + scanner/pipeline/enrich_runner (R100·Codex clean·re-export 73 보존·4327) ⚠️breadth transitional 동거→03서 engine/market_context로 재이관
-- [ ] ❎ **02/route** ← scanner/pipeline/{engine_router,specialist_runner}
+- [x] ✅ **signals/route** ← scanner/pipeline/{engine_router,specialist_runner} (byte-identical R100·Codex 이동 clean·dot+패키지-import·4327) ⚠️Codex G/H→§5b
 - [ ] ❎ **02/indicator_feed** ← execution/kis_indicator_feed(일봉 위 rvol/atr 지표피드)
 
 ### engine/03_market_context/  (regime·breadth·sector·매물대)
@@ -179,5 +179,7 @@ breadth/sector cohort·Track2 측정 오염). 맹신 금지로 3건 실코드 �
 | D | `kis_credit_provider.py:119,142,54` (providers) | ⏳ **deferred**(MEDIUM·conditional) | `get_credit_balances(symbol,trading_date)`가 trading_date 받지만 `FID_INPUT_DATE_1=""`(최신 30건)·파서 date-cap 없음 → 과거 replay/backfill에 **미래 신용잔고 부착(lookahead)**. ⚠️라이브 scan은 정상(trading_date=today). **권고**: 파서 date-cap `date<=trading_date`(API-knowledge-free·안전) + replay에 live provider 주입경로 실재 확인 + 회귀테스트. Codex 적출·검증완료(2026-06-22 flow_signals 검수 중) |
 | E | `kis_fundamentals.py:115-124` + `signal_enrichment/fundamentals.py:69` | ⏳ **deferred**(MEDIUM) | 최신 annual EPS None이면 `continue`→prior year를 latest로 승격 → SUE-PEAD가 stale EPS를 "현재 실적"으로 계산·태그. **권고**: 최신 결산 결측 시 stale 플래그/SUE omit. Codex 적출·검증완료(fundamentals 검수 중·이동 파일 무관) |
 | F | `scan_runner.py:408,416,732` + `dart_client.py:172` + `live_providers.py:345` | ⏳ **deferred**(MEDIUM-HIGH·risk·owner 설계) | DART 공시 as_of=`latest_completed_date`(가격봉 완료일)로 고정 → 월요일 장전 스캔이 금요일까지만 조회 → **주말/장전 hard-risk 공시(상폐·횡령) fail-open**. ⚠️**설계결정**: PIT 일관성(완료봉 앵커) vs hard-risk 신선도(scan-time DART) — owner 택1. 권고=risk 필터는 scan-time as-of. Codex 적출·검증완료(fundamentals 검수 중·이동 파일 무관) |
+| G | `specialist_runner.py:69,72` + `scan_orchestrator.py:318` | ⏳ **deferred**(MAJOR·availability·우선) | `run_all_specialists` handler 예외 미감쌈·comprehension → **한 specialist 엔진 예외가 전체 스캔 죽임**(zero candidates). enricher는 의도적 fail-soft(scan_orchestrator:317-325 주석·과거 Codex 감사)인데 specialist 미하드닝=평행 리스크(오버사이트 추정). **권고**: enricher 패턴 정렬(per-engine try→loud log+ranking-inert error vote `_not_implemented_engine` 동형)+회귀테스트. behavior 변경→focused 보완. Codex 적출·실코드 검증완료(2026-06-22 route 검수 중) |
+| H | `family_score_aggregator.py:28` + `candidate_ranker.py:115` (04) | ⏳ **deferred**(MEDIUM·latent) | `None` SpecialistVote → vote.family_scores/votes 무조건 접근 crash. 단 현 38 엔진 None 미생산=latent(빈 vote는 clean). 04 ranking 이동 시 가드. Codex 적출 |
 
 > 검증: pytest 4327(4324+신규 3)·ruff clean·Codex 재검수(#2/#3 clean·#1 risk 인정·#3 테스트 충실화 반영).

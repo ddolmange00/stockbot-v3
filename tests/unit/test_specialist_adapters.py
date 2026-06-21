@@ -18,9 +18,9 @@ import pytest
 
 from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
 from engine.shared.market_data.daily_bar import DailyBar
+from engine.signals.route import engine_router
+from engine.signals.route.specialist_runner import run_specialist
 from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
-from v3_discord.scanner.pipeline import engine_router
-from v3_discord.scanner.pipeline.specialist_runner import run_specialist
 from v3_discord.scanner.specialists import adapters
 from v3_discord.scanner.specialists.adapters import (
     breakout_volume as _bv_engines,

@@ -9,8 +9,8 @@ from engine.signals.flow_signals.close_strength import (
     CloseStrengthParams,
     compute_close_strength,
 )
+from engine.signals.route.specialist_runner import run_specialist
 from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
-from v3_discord.scanner.pipeline.specialist_runner import run_specialist
 
 
 def _bar(open_=100.0, high=110.0, low=100.0, close=109.0, atr=5.0) -> BarData:

@@ -12,13 +12,13 @@ import datetime as dt
 
 from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
 from engine.shared.market_data.daily_bar import DailyBar
-from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
-from v3_discord.scanner.pipeline import engine_router
-from v3_discord.scanner.pipeline.specialist_runner import (
+from engine.signals.route import engine_router
+from engine.signals.route.specialist_runner import (
     _ENGINES,
     run_all_specialists,
     run_specialist,
 )
+from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 
 # --------------------------------------------------------------------------- #
 # fixtures

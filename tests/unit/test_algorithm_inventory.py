@@ -16,6 +16,7 @@ behaviorally in ``test_enrich_runner``.
 from __future__ import annotations
 
 from engine.signals.enrich.enrich_runner import ENRICH_RUNNERS
+from engine.signals.route.specialist_runner import _ENGINES
 from v3_discord.scanner.engine_registry import (
     ENGINE_REGISTRY,
     SPECIALIST_CATEGORIES,
@@ -24,7 +25,6 @@ from v3_discord.scanner.engine_registry import (
     all_engine_names,
     registry_engine_names,
 )
-from v3_discord.scanner.pipeline.specialist_runner import _ENGINES
 
 
 def test_registry_partitions_into_specialist_and_enrich() -> None:

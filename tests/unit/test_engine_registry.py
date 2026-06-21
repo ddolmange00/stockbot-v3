@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from engine.shared.utils.env_loader import Settings
+from engine.signals.route.engine_router import route
+from engine.signals.route.specialist_runner import _ENGINES
 from v3_discord.scanner.engine_registry import (
     ENGINE_REGISTRY,
     SPECIALIST_CATEGORIES,
@@ -17,8 +19,6 @@ from v3_discord.scanner.engine_registry import (
     get_engine_spec,
     registry_engine_names,
 )
-from v3_discord.scanner.pipeline.engine_router import route
-from v3_discord.scanner.pipeline.specialist_runner import _ENGINES
 
 # The exact legacy lists route() used to return (behavior-invariance pins).
 _EXPECTED_ALWAYS = ["liquidity_engine", "regime_engine", "close_strength_engine"]
