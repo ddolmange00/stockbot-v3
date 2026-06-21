@@ -92,10 +92,16 @@ zone_state(hold/broken/reclaim)가 빌드·테스트만 되고 소비처 없던 
 층화·family={}·랭킹 inert·look-ahead-safe). Codex CLEAN. 테스트 4신규·4325 passed. **하락장 1단계(htf_zone·
 bear_accumulate·support_zone_state) scanner-side 완성.** (1·2단계 ranker 배선은 c049740에 이미 완료였음 — 트리
 정정.) **대표님 브리핑 지침(2026-06-21)**: 보고는 깔끔한 트리(✅/⬜·테스트수·다음) — [[feedback-briefing-format-tree]].
-**다음(자율·봇 off 한계)**: order-path 구현(time-stop·giveback 배선[09 metadata: Position.opened_at→bars_held·
-inclusive high-water→mfe_r·position_manager 분기·arm_r<tp1_r·TIGHTEN_SL]·would_allocate SHADOW·08 분해·12
-carry-seed)은 **attended/봇 가동 SHADOW 데이터** 단계 → 대표님 봇 가동 결정/attended 세션. 봇 off 잔여=08 plan
-추가 or 05 cutoff_ts(scanner-side·복잡) or 하락장 2단계(forward 게이트). flow/00 §3. 봇 off.
+**flow/09 통합 배선 청사진 완료**(`cc4b0da`, plan/02): ATR-Chandelier 신규 검토→**기존 common/quant/chandelier.py
+존재**(LeBeau·backtest 배선)→신규=중복(원칙D)+parity 깨짐, MFE-giveback trail②도 =기존 trail_stop 수학적 동일
+→ **exit/stop 영역 포화·추가 governor 중복**. 대신 통합 청사진(메타 단일확장 ManageContext[bars_held·mfe_r 공유·
+atr]·우선순위 체인+상호작용 해소[arm_r<tp1_r·time-stop⊥giveback mfe 배타·chandelier vs fixed-R=max]·SHADOW 승격
+게이트·chandelier parity·배선 순서). **⇒ flow/09 pure substrate 완비**(기존 protective/TP/trail+chandelier +
+신규 time-stop/giveback). Codex 자문 기반(thread 019ee95a). 코드 무변경.
+**다음(자율·봇 off 한계)**: **봇-off pure substrate 대체로 소진**. flow/09 잔여=전부 attended 배선(청사진 plan/02)
++봇 가동 SHADOW 측정→대표님 봇 가동 결정. 봇-off 비-중복 잔여=carry-seed(MISSING 4/4·order-path 결합)·05
+cutoff_ts(scanner-side·복잡)·하락장 2단계(forward 게이트). order-path 구현(would_allocate·08 분해·12)=attended.
+flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
