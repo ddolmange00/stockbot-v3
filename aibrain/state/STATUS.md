@@ -15,7 +15,10 @@ datasources→01/providers·D11 order_loop 분해=attended 후순위(나중에 �
 이동 `git mv common engine/shared`·259 .py import 재배선·잔여 common 0·pytest 4323 회귀 0·ruff clean·import smoke OK·
 prompt-drift/manifest 무결성 OK; Codex 적대검수 clean+부수 4건[Makefile·test_shadow_default·test_aibrain_state 정정,
 validate_state regex+manifest re-bless=owner T1 deferred·MIGRATION §5]). shared는 cross-dep+516소비처라 통째=1유닛(예외).
-**다음=Stage 2 `01_discovery`**(흐름순·1폴더/루프). 예상 35–40 루프. 봇 off.
+**engine/ 패키지명=숫자 제거 결정**(대표님 2026-06-22: Python 숫자시작 패키지 import 불가[검증]→clean name:
+discovery·signals·market_context·ranking·boundary·activation·risk·entry·position·exit_attribution·measurement·
+orchestration; flow/ 문서 폴더는 01~12 유지·MIGRATION §1.5 매핑표). **다음=Stage 2 `engine/discovery/gates`**
+(← scanner/gates 4파일·1폴더/루프). 예상 35–40 루프. 봇 off.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

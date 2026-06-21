@@ -34,6 +34,26 @@ shared(=common) 먼저 → 01→12 흐름순 → 출력폴더(discord/telegram/d
 
 ---
 
+## 1.5 engine/ 패키지명 — 숫자 제거 (대표님 결정 2026-06-22)
+
+Python 패키지명은 숫자로 시작 불가(`import engine.01_discovery` = SyntaxError, 검증됨).
+→ engine/ **코드** 폴더 = 유효 식별자(clean name). flow/ **문서** 폴더는 `01_discovery` 등 숫자 유지(import 안 됨).
+**이하 체크리스트의 `engine/NN_stage/`·`NN/...` 표기는 아래 clean name으로 생성한다:**
+
+| flow stage(문서) | engine 코드 패키지 | flow stage(문서) | engine 코드 패키지 |
+|---|---|---|---|
+| 00 shared | `engine/shared` ✅ | 06 activation_watch | `engine/activation` |
+| 01 discovery | `engine/discovery` | 07 risk_allocation | `engine/risk` |
+| 02 signals | `engine/signals` | 08 entry_execution | `engine/entry` |
+| 03 market_context | `engine/market_context` | 09 position_management | `engine/position` |
+| 04 ranking_scenario | `engine/ranking` | 10 exit_attribution | `engine/exit_attribution` |
+| 05 boundary_write | `engine/boundary` | 11 measurement_promotion | `engine/measurement` |
+|  |  | 12 time_orchestration | `engine/orchestration` |
+
+import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<sub>.<X>`. 순서/번호는 flow/ 문서 + 이 표로 보존.
+
+---
+
 ## 2. 배치 매핑 + 진행 체크리스트
 
 > 각 `■ engine/<경로>` = 1 루프 단위. 상태: `❎` 미착수 / `🔧` 진행중 / `✅` 완료.
