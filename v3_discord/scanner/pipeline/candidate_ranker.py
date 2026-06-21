@@ -90,12 +90,15 @@ def _tag_value_cohorts(votes: list[str], candidate: ScoredCandidate, bar) -> Non
     votes.extend(compute_bear_accumulate(cohort_tags, htf_zone))
 
 
-def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
-    family_scores = aggregate(candidate)  # emit·calibration 용도(랭킹 미사용)
-    # 랭킹·schema score 3필드 전부 측정된 scout_score(intraday/swing 분별자 미측정 → 동일값,
-    # 정직. schema v2에서 nullable/selection_score 분리는 별도).
-    scout_score = candidate.classified.scout.scout_score
+def _merge_specialist_votes(
+    candidate: ScoredCandidate,
+) -> tuple[list[str], dict[str, float], dict[str, dict[str, float]], list[str], list[str], list[str]]:
+    """specialist vote 합집합 병합 + playbook 결정론 정렬 (flow/04 분해 책임3·4, 로직 변경 0).
 
+    각 specialist vote의 votes/key_levels(보수 병합)/playbook_levels(thesis 짝)/activation/risk/
+    allowed_playbooks 를 dedup-append 순서 보존으로 합친다. allowed_playbooks 는 PLAYBOOK_ORDER
+    canonical 순(vote 순서 무관 동일 출력).
+    """
     votes: list[str] = []
     key_levels: dict[str, float] = {}
     playbook_levels: dict[str, dict[str, float]] = {}
@@ -132,11 +135,21 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     _order = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
     allowed_playbooks.sort(key=lambda pb: (_order.get(pb, len(PLAYBOOK_ORDER)), pb))
 
+    return votes, key_levels, playbook_levels, activation_conditions, risk_flags, allowed_playbooks
+
+
+def _tag_confluence_cohorts(
+    votes: list[str], key_levels: dict[str, float], candidate: ScoredCandidate, bar
+) -> None:
+    """support/resistance confluence cohort 태그 in-place (flow/04 분해 책임5·6, 로직 변경 0).
+
+    measure-first·trade-inert·family 무접촉. 현재가 이하 지지(LEVEL_CONFLUENCE_n)·현재가 위 저항
+    (RESISTANCE_CONFLUENCE_n) zone count 를 votes 태그 + flat key_levels(zone_lo/hi/count)로 표면화.
+    """
     # S3: support confluence cohort 태그(measure-first·trade-inert, family 무접촉). 여러 specialist가
     # 병합 전 개별 emit한 buy-below 지지 좌표(_LEVEL_MIN_KEYS)를 ATR-비례로 클러스터링 → 몇 개의 독립
     # 지지가 한 가격대에 겹치는가(confluence_count)를 engine_votes 버킷 태그로 표면화. "단일 vs 범위"
     # 측정축(원칙 G — count↑→바운스 hit↑인지는 M1 forward로). 랭킹/진입 무영향(votes 태그만).
-    bar = candidate.classified.scout.bar
     support_cands: list[float] = []
     for vote in candidate.specialist_votes:
         for k in _LEVEL_MIN_KEYS:
@@ -179,14 +192,26 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
         key_levels["resistance_zone_hi"] = rzone.hi
         key_levels["resistance_zone_count"] = rzone.count
 
-    # value cohort(VALUE_PULLBACK 3층 + 긴 TF 지지 BEAR_ACCUMULATE) — _tag_value_cohorts 참조(flow/04 분해).
+
+def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
+    family_scores = aggregate(candidate)  # emit·calibration 용도(랭킹 미사용)
+    # 랭킹·schema score 3필드 전부 측정된 scout_score(intraday/swing 분별자 미측정 → 동일값,
+    # 정직. schema v2에서 nullable/selection_score 분리는 별도).
+    scout_score = candidate.classified.scout.scout_score
+
+    votes, key_levels, playbook_levels, activation_conditions, risk_flags, allowed_playbooks = (
+        _merge_specialist_votes(candidate)
+    )
+
+    bar = candidate.classified.scout.bar
+    _tag_confluence_cohorts(votes, key_levels, candidate, bar)  # 책임5·6 (support/resistance confluence)
+
+    # value cohort(VALUE_PULLBACK 3층 + 긴 TF 지지 BEAR_ACCUMULATE) — 책임7.
     _tag_value_cohorts(votes, candidate, bar)
 
-
-    # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(universal spread_ok +
-    # candidate_type/playbook별; 시장 regime은 게이트 아님 — activation_policy 참조). 패턴 미검출 candidate도 candidate_type에 맞는
-    # 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장. mean-reversion은
-    # rvol_confirm 미요구(activation_policy 참조). 책임경계 A: recall 무영향(트레이더 게이트).
+    # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(책임8). 패턴 미검출 candidate도
+    # candidate_type에 맞는 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장.
+    # mean-reversion은 rvol_confirm 미요구(activation_policy 참조). 책임경계 A: recall 무영향.
     activation_conditions = merge_activation_conditions(
         activation_conditions,
         candidate.classified.candidate_types,
