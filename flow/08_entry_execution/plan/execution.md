@@ -40,5 +40,10 @@ broker_order_view.py(90줄·BrokerOrderView·BrokerOrderStatus) git mv → engin
 재배선 7 소비처(kis_order_view·kis_paper_broker_view·order_reconciler·test). 자기 의존=paper_broker[이미 engine]·transitional 0.
 /codex-safety+/codex-redteam clean(import-only·순환 0). pytest 4331·drift 통과.
 
+## order_reconciler ✅(커밋 예정)
+order_reconciler.py(512줄·Reconciler) git mv → engine/entry/execution(R100 SHA256). 재배선 5(order_loop·observe_loop·test).
+자기 의존=broker_order_view·OSM[이미 engine]·transitional 0. +codex-safety.md order_reconciler 경로 갱신(drift).
+/codex-safety+/codex-redteam clean(PRICE_UNAVAILABLE fail-closed·divergence blocked-set·naked guard 보존·순환 0). pytest 4331.
+
 ## 다음
-order_reconciler(5 소비·reconcile).
+order_sidecar(2 소비).
