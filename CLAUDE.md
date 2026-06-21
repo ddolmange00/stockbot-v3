@@ -109,7 +109,9 @@ fail-loud]+MINOR 3[signed_drawdown_frac·zero_base 라벨·overflow 가드]). su
 order_loop 무접촉·Codex MINOR 2 반영[overflow 가드·strict reason]). **다음(자율)**: portfolio_allocator
 liquidity 통합(cap_notional=min(allocator,liquidity)) or capital_accounting 추출(_compute_gross_exposure
 [order_loop.py:1868] 공유·CX-3 선결·**order-path byte-identity·검수 최상·attended·ultracode Workflow 다관점**)
-or 하락장 2단계. sector/corr는 measure 후. flow/00 §3. 봇 off.
+or 하락장 2단계. **deep-review 교차정합성 검수 완료**(`4d072ae`, ultracode Workflow 34 agent·6렌즈 →
+이번 세션 substrate 7파일 confirmed 2 MINOR 하드닝[market_context._opt_float non-finite→None·EntrySnapshot
+feature_snapshot defensive copy]; 종합 검수 통과). sector/corr는 measure 후. flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
