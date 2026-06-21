@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from engine.boundary.candidate_writer import write_candidate_file
 from engine.discovery.classify.candidate_type_classifier import ClassifierParams, classify
 from engine.discovery.gates.cheap_scout_runner import run_scout
 from engine.discovery.gates.data_quality_gate import check_quality
@@ -66,7 +67,6 @@ from engine.signals.route.engine_router import route
 from engine.signals.route.specialist_runner import run_all_specialists
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
-from v3_discord.scanner.pipeline.candidate_writer import write_candidate_file
 from v3_discord.scanner.reject_tracker.models import (
     Gate,
     RejectRecord,
