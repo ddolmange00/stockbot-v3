@@ -51,6 +51,7 @@ from engine.activation.activation.rvol_band import RvolBandClassifier
 from engine.activation.watch.engine_lens import lens_labels
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.watcher import Watcher, WatcherParams
+from engine.entry.entry_decider import TriggerIntent
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.risk.risk_sizer import classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
@@ -72,7 +73,6 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
-from v3_trader.entry.entry_decider import TriggerIntent
 from v3_trader.execution.entry_gate import (
     GateAction,
     GateDecision,

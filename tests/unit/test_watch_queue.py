@@ -5,7 +5,7 @@ import pytest
 
 from engine.activation.watch.models import Archetype, WatchResult
 from engine.activation.watch.watch_queue import QueueTransition, WatchQueue
-from v3_trader.entry.entry_decider import TriggerIntent
+from engine.entry.entry_decider import TriggerIntent
 
 _TS = "2026-05-29T01:00:00+00:00"
 

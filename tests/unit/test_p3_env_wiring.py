@@ -20,11 +20,11 @@ from engine.discovery.providers.krx_universe import (
     KR_MIN_MARKET_CAP_KRW,
     UniverseParams,
 )
+from engine.entry.entry_decider import DeciderParams
 from engine.risk.risk_engine import RiskEngine, RiskParams
 from engine.risk.risk_sizer import SizingParams
 from engine.shared.utils.env_loader import Settings
 from v3_discord.scan_runner import _load_universe_params
-from v3_trader.entry.entry_decider import DeciderParams
 from v3_trader.position.models import ManageParams
 from v3_trader.runtime.observe_loop import load_activation_params
 from v3_trader.runtime.order_loop import LoopLedger, StaleProtectionParams, _compute_mtm

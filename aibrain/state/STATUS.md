@@ -98,12 +98,15 @@ order-path[order_loop:144·entry_decider·orchestrator·observe_loop·position _
 order_loop:145 import-only·feed.models/position_store 과도기 backward ref[순환 0]·/codex-safety clean·14 passed). **portfolio_allocator ✅**
 (engine.shared.quant→engine/risk·engine-내·R100 SHA-256 cmp_exit=0·measure-first substrate·소비처 test만·risk_metrics/slippage 잔류[forward dep]·
 순환 0·계약 fail-loud[0예산→0cap·dup/ADV0/NaN→ValueError]·Codex clean·20 passed). **⇒ 07 risk_allocation stage 종료(risk·sizing·capital 3 ✅).**
-**다음 = 08 entry 진입**(engine/08_entry_execution→**engine/entry** §1.5·★order-path 최고위험·/codex-safety+/codex-redteam): **08/entry ❎**(trader/entry/
-{entry_decider,limit_reaper,tranche_plan})→**08/execution ❎**(trader/execution/{kis_order_client[gated submit],order_state_machine,order_reconciler,
-order_sidecar,protective_order_manager,entry_gate,broker_order_view,kis_order_view,position_ownership,paper_broker,kis_paper_broker_view}). 신규 engine/entry 패키지.
+**08 entry_execution 진입**(engine/entry 신설). **08/entry ✅**(trader/entry 패키지 통째→engine/entry·entry_decider R100·로직 byte-identical·
+order-path[order_loop:109·observe_loop:75·orchestrator·observe_scheduler] import-only·entry_decider 의존 전부 engine.*[과도기 0]·**watch
+과도기 ref engine→engine 해소**·순환 0·/codex-safety+/codex-redteam: migration clean·B-1 MAJOR=**§5b-L**[entry_decider:185 trigger fail-open·
+pre-existing·현 Watcher enum→unreachable·order-path fail-open MAJOR·권고 fail-closed]). **다음 08 ❎(마지막)**: 08/execution(trader/execution/ 11파일·
+kis_order_client[gated submit·env 이중게이트]·order_state_machine·order_reconciler·order_sidecar·protective_order_manager·entry_gate·broker_order_view·
+kis_order_view·position_ownership·paper_broker·kis_paper_broker_view→engine/entry·파일 1개/루프·각 /codex-safety+/codex-redteam). 완료 시 08 종료→09 position.
 ⚠️models.py 충돌→sub-package 유지(risk).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
-**⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·
+**⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─

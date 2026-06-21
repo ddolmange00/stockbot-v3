@@ -37,7 +37,7 @@ from enum import StrEnum
 from itertools import pairwise
 from typing import Any
 
-from v3_trader.entry.limit_reaper import (
+from engine.entry.limit_reaper import (
     ReapDecision,
     decide_plan_invalidation,
     decide_stale_timeout,

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from engine.activation.watch.models import Archetype, WatchResult
-from v3_trader.entry.entry_decider import TriggerIntent
+from engine.entry.entry_decider import TriggerIntent
 
 _QUEUEABLE = (TriggerIntent.QUEUE, TriggerIntent.PULLBACK_LIMIT)
 

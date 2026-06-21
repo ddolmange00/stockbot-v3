@@ -79,6 +79,7 @@ from pathlib import Path
 from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
+from engine.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.risk.capital_accounting import compute_gross_exposure
 from engine.risk.kill_switch import read_active
@@ -106,7 +107,6 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
-from v3_trader.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
 from v3_trader.execution.entry_gate import (
     GateAction,
     GateDecision,

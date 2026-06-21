@@ -18,7 +18,7 @@ cancel via kis_order_client.cancel + OSM request_cancel/confirm_cancel) is a sep
 attended/probe-gated slice — KIS resting-limit session lifetime is an unverified live probe
 (PHASES.md L3 probe), so wiring a cancel cadence on an ASSUMED lifetime would violate 원칙 A.
 
-CONSUMER (principle D — not dangling): v3_trader/entry/tranche_plan.py's plan-reap helper
+CONSUMER (principle D — not dangling): engine/entry/tranche_plan.py's plan-reap helper
 imports BOTH decision functions here. STALE_TIMEOUT gates a single resting tranche; the
 plan-invalidation gate fans out to all pending tranches of an invalidated TranchePlan.
 

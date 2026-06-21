@@ -21,8 +21,8 @@ from enum import StrEnum
 
 from engine.activation.watch.models import Archetype, WatchResult
 from engine.activation.watch.watcher import WatcherParams
+from engine.entry.entry_decider import TriggerIntent
 from engine.shared.contracts.candidate_schema import CandidateItem
-from v3_trader.entry.entry_decider import TriggerIntent
 
 
 class Tier(StrEnum):

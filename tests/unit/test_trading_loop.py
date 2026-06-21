@@ -24,6 +24,7 @@ from engine.activation.activation.conditions import build_default_conditions
 from engine.activation.activation.defaults import DEFAULT_CORROBORATION_MAP
 from engine.activation.activation.rvol_band import RvolBandClassifier
 from engine.activation.watch.watcher import Watcher
+from engine.entry.entry_decider import EntryDecider
 from engine.risk.models import HardBlockCode
 from engine.risk.risk_engine import RiskEngine, RiskParams
 from engine.risk.risk_score_tracker import RiskScoreTracker
@@ -36,7 +37,6 @@ from engine.shared.utils.atomic_json import (
     read_jsonl,
 )
 from v3_trader.audit.event_logs import ENTRY_DECISION_LOG, EventLogWriter
-from v3_trader.entry.entry_decider import EntryDecider
 from v3_trader.execution.paper_broker import (
     PaperBroker,
     PaperBrokerError,

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from v3_trader.entry.entry_decider import TriggerIntent
+from engine.entry.entry_decider import TriggerIntent
 
 
 class Archetype(StrEnum):

@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from engine.activation.watch.models import Archetype, WatchResult
 from engine.activation.watch.watcher import WatcherParams
+from engine.entry.entry_decider import TriggerIntent
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from v3_trader.entry.entry_decider import TriggerIntent
 from v3_trader.runtime.observe_scheduler import (
     INTRADAY,
     SWING,

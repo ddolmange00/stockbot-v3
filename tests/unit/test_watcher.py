@@ -13,12 +13,12 @@ import pytest
 
 from engine.activation.watch.models import Archetype
 from engine.activation.watch.watcher import Watcher, WatcherParams
+from engine.entry.entry_decider import TriggerIntent
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from v3_trader.entry.entry_decider import TriggerIntent
 from v3_trader.feed.models import PriceSnapshot
 
 _TS = "2026-05-29T01:00:00+00:00"

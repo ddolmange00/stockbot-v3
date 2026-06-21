@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from v3_trader.entry.limit_reaper import (
+from engine.entry.limit_reaper import (
     ReapDecision,
     ReapTrigger,
     decide_plan_invalidation,

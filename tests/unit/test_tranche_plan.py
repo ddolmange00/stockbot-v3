@@ -6,8 +6,8 @@ from itertools import pairwise
 
 import pytest
 
-from v3_trader.entry.limit_reaper import ReapTrigger
-from v3_trader.entry.tranche_plan import (
+from engine.entry.limit_reaper import ReapTrigger
+from engine.entry.tranche_plan import (
     MAX_TRANCHES,
     TrancheLeg,
     TranchePlan,
