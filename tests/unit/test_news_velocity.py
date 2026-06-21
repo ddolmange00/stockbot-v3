@@ -10,7 +10,7 @@ from engine.discovery.providers.naver_news import (
     fetch_naver_news,
     parse_news_articles,
 )
-from v3_discord.scanner.news_velocity import (
+from engine.signals.event.news_velocity import (
     NewsArticleRow,
     NewsVelocityParams,
     NewsVelocitySignal,

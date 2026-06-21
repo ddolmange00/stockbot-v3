@@ -79,7 +79,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **signals/factors** ← scanner/{rs_rating,factor_momentum} (byte-identical R100·Codex clean[이동+lookahead/div0/NaN]·4327 회귀 0)
 - [x] ✅ **signals/flow_signals** ← scanner/{broker_flow,supply_flow,foreign_member_trend,credit_balance,short_interest,execution_strength,order_book_imbalance,close_strength} (8모듈 byte-identical R100·Codex 이동 clean·4327) ⚠️Codex credit lookahead(providers)→§5b
 - [x] ✅ **signals/fundamentals** ← scanner/{piotroski,sue_pead,dart_disclosure} (3모듈 byte-identical R100·Codex 이동 clean·4327) ⚠️Codex E/F(인접 모듈)→§5b
-- [ ] ❎ **02/event** ← scanner/news_velocity
+- [x] ✅ **signals/event** ← scanner/news_velocity (byte-identical R100·Codex clean·4327)
 - [ ] ❎ **02/enrich** ← scanner/signal_enrichment/{flow,momentum,intraday,fundamentals,news}(breadth 제외) + scanner/pipeline/enrich_runner
 - [ ] ❎ **02/route** ← scanner/pipeline/{engine_router,specialist_runner}
 - [ ] ❎ **02/indicator_feed** ← execution/kis_indicator_feed(일봉 위 rvol/atr 지표피드)

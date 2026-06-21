@@ -8,13 +8,13 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from v3_discord.scanner.models import SpecialistVote
-from v3_discord.scanner.news_velocity import (
+from engine.signals.event.news_velocity import (
     NewsArticleRow,
     NewsVelocityParams,
     NewsVelocitySignal,
     compute_news_velocity,
 )
+from v3_discord.scanner.models import SpecialistVote
 
 TAG_NEWS_VELOCITY = "NEWS_VELOCITY_SURGE"
 

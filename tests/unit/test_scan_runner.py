@@ -254,8 +254,8 @@ def test_run_scan_once_without_expected_bar_date_legacy_stale(tmp_path: Path):
 
 from datetime import datetime, timedelta  # noqa: E402
 
+from engine.signals.event.news_velocity import NewsArticleRow  # noqa: E402
 from v3_discord.scan_runner import build_news_provider  # noqa: E402
-from v3_discord.scanner.news_velocity import NewsArticleRow  # noqa: E402
 
 
 class _FakeNewsProvider:

@@ -18,7 +18,7 @@ from collections.abc import Callable, Sequence
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from v3_discord.scanner.news_velocity import NewsArticleRow
+from engine.signals.event.news_velocity import NewsArticleRow
 
 log = logging.getLogger(__name__)
 
