@@ -5,7 +5,7 @@
 각 서브모듈: flow(수급/외인/신용)·momentum(RS/팩터)·intraday(분봉/호가)·fundamentals(재무/공시)·
 news(뉴스속도)·breadth(시장폭 scan-level). 규율(soft 태그·family={}·measure-then-weight)은 불변.
 """
-from engine.signals.enrich.breadth import (
+from engine.market_context.breadth import (
     MarketBreadthProvider,
 )
 from engine.signals.enrich.flow import (

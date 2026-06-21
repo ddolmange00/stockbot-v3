@@ -86,7 +86,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **signals/indicator_feed** ← execution/kis_indicator_feed (byte-identical R100·**Codex /codex-safety clean**[order-path 인접·order_loop API 보존·read-only 불변]·4327)
 
 ### engine/03_market_context/  (regime·breadth·sector·매물대)
-- [ ] ❎ **03/market_context** ← scanner/{sector_rs,market_breadth,theme_cluster} + **engine/signals/enrich/breadth**(02서 패키지째 동거→여기로 재이관 + enrich __init__ breadth re-export 정리 ★D4) + scanner/pipeline/market_context_builder + activation/kospi_regime(LABEL) + execution/{kospi_regime_feed,kis_index_records}(지수 데이터) · shared/quant/market_regime 소비
+- [~] 🔧 **03/market_context** (진행): **breadth ✅ 재이관 완료**(engine/signals/enrich/breadth → engine/market_context/breadth·R100·Codex clean·enrich __init__ re-export market_context로 repoint) · 잔여 ❎ ← scanner/{sector_rs,market_breadth,theme_cluster} + scanner/pipeline/market_context_builder + activation/kospi_regime(LABEL) + execution/{kospi_regime_feed,kis_index_records}(지수) · shared/quant/market_regime 소비
   - 참고: scanner/specialists/{overhead_supply,limit_up}는 per-candidate라 02 잔류 ★D3(권고: 02)
 
 ### engine/04_ranking_scenario/  (aggregate·rank·scenario·thesis)
