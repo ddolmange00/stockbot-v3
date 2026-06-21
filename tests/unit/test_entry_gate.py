@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_trader.execution.entry_gate import (
+from engine.entry.execution.entry_gate import (
     GateAction,
     evaluate_gate,
     union_blocked_symbols,

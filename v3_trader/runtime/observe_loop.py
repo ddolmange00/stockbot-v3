@@ -52,6 +52,12 @@ from engine.activation.watch.engine_lens import lens_labels
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.watcher import Watcher, WatcherParams
 from engine.entry.entry_decider import TriggerIntent
+from engine.entry.execution.entry_gate import (
+    GateAction,
+    GateDecision,
+    evaluate_gate,
+    union_blocked_symbols,
+)
 from engine.entry.execution.order_reconciler import ReconcileFinding, Reconciler
 from engine.entry.execution.order_state_machine import OrderStateMachine
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
@@ -74,12 +80,6 @@ from engine.shared.utils.time_utils import (
     market_trading_date,
     utc_now,
     utc_now_iso,
-)
-from v3_trader.execution.entry_gate import (
-    GateAction,
-    GateDecision,
-    evaluate_gate,
-    union_blocked_symbols,
 )
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed

@@ -55,5 +55,9 @@ protective_order_manager.py(348줄·ProtectiveOrderManager) git mv → engine/en
 order_loop은 _stale_protection 별도). 자기 의존=OSM·paper_broker[engine]·transitional 0. /codex-safety+/codex-redteam:
 이동 순수성 clean. Codex B-1=check_all() blocked-set staleness(incremental·배치 부재 심볼 잔존)=pre-existing·POM 미배선·계약 모호→§5b-N. pytest 4331.
 
+## entry_gate ✅(커밋 예정)
+entry_gate.py(76줄·GateAction·evaluate_gate·union_blocked_symbols) git mv → engine/entry/execution(R100 SHA256·자기완결).
+재배선 4(order_loop·observe_loop·test). transitional 0·순환 0. /codex-safety+/codex-redteam clean(import-only·naked 차단 합집합 보존).
+
 ## 다음
-entry_gate(4 소비).
+position_ownership(5 소비·kis_order_records 과도기).

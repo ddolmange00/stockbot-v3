@@ -6,6 +6,7 @@ DashboardState contract so the live panel shows decision/state/unmet/blocks per 
 """
 from __future__ import annotations
 
+from engine.entry.execution.entry_gate import GateDecision
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -16,7 +17,6 @@ from engine.shared.contracts.dashboard_state import (
     DashboardState,
     SystemStatus,
 )
-from v3_trader.execution.entry_gate import GateDecision
 from v3_trader.execution.position_ownership import classify_holdings
 from v3_trader.feed.models import PriceSnapshot
 from v3_trader.runtime.observe_loop import (

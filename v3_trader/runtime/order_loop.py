@@ -80,6 +80,12 @@ from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
+from engine.entry.execution.entry_gate import (
+    GateAction,
+    GateDecision,
+    evaluate_gate,
+    union_blocked_symbols,
+)
 from engine.entry.execution.order_reconciler import ReconcileFinding
 from engine.entry.execution.order_sidecar import OrderSidecarRegistry
 from engine.entry.execution.order_state_machine import OrderRecord, OrderState
@@ -110,12 +116,6 @@ from engine.shared.utils.time_utils import (
     market_trading_date,
     utc_now,
     utc_now_iso,
-)
-from v3_trader.execution.entry_gate import (
-    GateAction,
-    GateDecision,
-    evaluate_gate,
-    union_blocked_symbols,
 )
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_client import KisReadOnlyClient
