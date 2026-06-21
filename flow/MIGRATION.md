@@ -90,7 +90,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
   - 참고: scanner/specialists/{overhead_supply,limit_up}는 per-candidate라 02 잔류 ★D3(권고: 02)
 
 ### engine/04_ranking_scenario/  (aggregate·rank·scenario·thesis)
-- [ ] ❎ **04/ranking** ← scanner/pipeline/{family_score_aggregator,candidate_ranker} + scanner/activation_policy(scanner-side activation 각인)
+- [~] 🔧 **04/ranking** (진행): **family_score_aggregator ✅**(scanner/pipeline→engine/ranking flat·R100·engine/ranking 패키지 신설·Codex 이동 clean·B 2건[H 재확인·J 신규]→§5b) · 잔여 ❎ ← scanner/pipeline/candidate_ranker + scanner/activation_policy(scanner-side activation 각인)
 - [ ] ❎ **04/thesis** ← scanner/{thesis_store,thesis_tracker} + scanner/pipeline/thesis_classifier
 - [ ] ❎ **04/cohorts** ← scanner/quality_reversal_cohort
 
@@ -181,7 +181,8 @@ breadth/sector cohort·Track2 측정 오염). 맹신 금지로 3건 실코드 �
 | E | `kis_fundamentals.py:115-124` + `signal_enrichment/fundamentals.py:69` | ⏳ **deferred**(MEDIUM) | 최신 annual EPS None이면 `continue`→prior year를 latest로 승격 → SUE-PEAD가 stale EPS를 "현재 실적"으로 계산·태그. **권고**: 최신 결산 결측 시 stale 플래그/SUE omit. Codex 적출·검증완료(fundamentals 검수 중·이동 파일 무관) |
 | F | `scan_runner.py:408,416,732` + `dart_client.py:172` + `live_providers.py:345` | ⏳ **deferred**(MEDIUM-HIGH·risk·owner 설계) | DART 공시 as_of=`latest_completed_date`(가격봉 완료일)로 고정 → 월요일 장전 스캔이 금요일까지만 조회 → **주말/장전 hard-risk 공시(상폐·횡령) fail-open**. ⚠️**설계결정**: PIT 일관성(완료봉 앵커) vs hard-risk 신선도(scan-time DART) — owner 택1. 권고=risk 필터는 scan-time as-of. Codex 적출·검증완료(fundamentals 검수 중·이동 파일 무관) |
 | G | `specialist_runner.py:69,72` + `scan_orchestrator.py:318` | ⏳ **deferred**(MAJOR·availability·우선) | `run_all_specialists` handler 예외 미감쌈·comprehension → **한 specialist 엔진 예외가 전체 스캔 죽임**(zero candidates). enricher는 의도적 fail-soft(scan_orchestrator:317-325 주석·과거 Codex 감사)인데 specialist 미하드닝=평행 리스크(오버사이트 추정). **권고**: enricher 패턴 정렬(per-engine try→loud log+ranking-inert error vote `_not_implemented_engine` 동형)+회귀테스트. behavior 변경→focused 보완. Codex 적출·실코드 검증완료(2026-06-22 route 검수 중) |
-| H | `family_score_aggregator.py:28` + `candidate_ranker.py:115` (04) | ⏳ **deferred**(MEDIUM·latent) | `None` SpecialistVote → vote.family_scores/votes 무조건 접근 crash. 단 현 38 엔진 None 미생산=latent(빈 vote는 clean). 04 ranking 이동 시 가드. Codex 적출 |
+| H | `engine/ranking/family_score_aggregator.py:27-28` + `candidate_ranker.py:115` (04) | ⏳ **deferred**(MEDIUM·latent) | `None` SpecialistVote → vote.family_scores/votes 무조건 접근 crash. 단 현 38 엔진 None 미생산=latent(빈 vote는 clean). 04 ranking 하드닝 패스서 가드. **Codex 재확인**(2026-06-22 family_score_aggregator 이동 검수·byte-identity 우선 보류). |
+| J | `engine/ranking/family_score_aggregator.py:30` (04) | ⏳ **deferred**(LOW·latent) | `aggregate`가 `EngineFamilyScores` 0-100 계약 자체보장 안 함(`float(score)` passthrough). 실경계=`candidate_writer.py:122` self-validate가 쓰기 직전 차단 + family={} 동결로 production inert. Codex 적출(2026-06-22)·byte-identity 우선 보류(owner). |
 | I | `engine/signals/specialists/{head_shoulders_top,triple_bottom,symmetrical_triangle,price_channel,descending_triangle,vcp}.py` | ✅ **fix 완료**(Codex 2R) · ⏳ 4 drift-guard 후속 | 최신봉을 pivot 구조 확정∧breakout 동시사용=circular leak. **6 디텍터 구조 확정을 `base[:-1]`/`bars[:-1]`로 정렬**(double_top/rectangle 동형·최신봉은 breakout 트리거만). Codex R1(pivot 6 정확·repro 무효화)→**잔여 leak 2건 적발**(price_channel containment range(n)·vcp base_vols)→R2 수정 검증. 회귀테스트 2(head_shoulders·triple_bottom·pytest 4329). ⏳follow-up: sym/channel/desc/vcp drift-guard(custom short-final-leg, 테스트 커버리지만·fix는 검증됨). 봇 off |
 
 > 검증: pytest 4327(4324+신규 3)·ruff clean·Codex 재검수(#2/#3 clean·#1 risk 인정·#3 테스트 충실화 반영).

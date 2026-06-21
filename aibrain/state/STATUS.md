@@ -59,11 +59,12 @@ LABEL only·activation gate 아님]·/codex-safety[xhigh] clean·StrEnum 값 byt
 =engine→v3_trader 과도기 backward ref[순환 0 검증]·/codex-safety[xhigh] clean). **kis_index_records ✅**(v3_trader/execution→market_context·
 R100 SHA-256·소비처 2[kospi_regime_feed:32·test]·kospi_regime_feed 과도기 ref **engine→engine 해소**·자기 import kis_order_records._to_float
 과도기 유지[순환 0]·Codex clean·계약 가드[빈 output2→[]·OHLC 양수·날짜 오름차순·lookahead b.date<td]). **⇒ 03 market_context stage 종료(8/8).**
-**다음 = 04 ranking 진입**(engine/ranking/, §1.5): ranking ❎[scanner/pipeline/{family_score_aggregator,candidate_ranker}+scanner/activation_policy] ·
-thesis ❎[scanner/{thesis_store,thesis_tracker}+pipeline/thesis_classifier] · cohorts ❎[scanner/quality_reversal_cohort]. 권장 첫=family_score_aggregator
-→candidate_ranker→activation_policy. candidate_ranker=scanner 핵심(family={} 동결·원칙 G). 봇 off. 문서 구경로=migration-end 일괄.
+**04 ranking 진입**(engine/ranking/·flat·신설). **family_score_aggregator ✅**(scanner/pipeline→engine/ranking·R100·engine/ranking 패키지
+신설[빈 __init__]·소비처 2[candidate_ranker:27·test]·자기 import scanner.models 과도기·순환 0·Codex 이동 clean; Codex B 2건=이동 무관 latent→
+§5b[H None-vote 재확인·J aggregate 0-100 self-validate 부재]·byte-identity 우선 보류). **다음 04 ❎**: candidate_ranker(scanner 핵심·family={}
+동결·원칙 G)→activation_policy→thesis_{store,tracker,classifier}→quality_reversal_cohort. ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv.
 shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
-**⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote·
+**⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+data-pipeline 하드닝 패스 권고.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
