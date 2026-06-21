@@ -50,5 +50,10 @@ order_sidecar.py(271줄·OrderSidecarRegistry) git mv → engine/entry/execution
 자기 의존=paper_broker[engine]·entry_decision_schema + **kis_paper_broker_view(미이동 형제)=engine→v3_trader 과도기 backward ref**(순환 0).
 /codex-safety+/codex-redteam clean(import-only·과도기 단방향). pytest 4331.
 
+## protective_order_manager ✅(커밋 예정)
+protective_order_manager.py(348줄·ProtectiveOrderManager) git mv → engine/entry/execution(R100 SHA256). 재배선 test만(미배선·
+order_loop은 _stale_protection 별도). 자기 의존=OSM·paper_broker[engine]·transitional 0. /codex-safety+/codex-redteam:
+이동 순수성 clean. Codex B-1=check_all() blocked-set staleness(incremental·배치 부재 심볼 잔존)=pre-existing·POM 미배선·계약 모호→§5b-N. pytest 4331.
+
 ## 다음
-protective_order_manager(1 소비·합성스톱).
+entry_gate(4 소비).
