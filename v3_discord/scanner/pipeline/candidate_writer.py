@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
+from engine.ranking.thesis_classifier import classify_thesis
 from engine.ranking.thesis_store import ThesisRecord, WatchlistStore
 from engine.shared.contracts.candidate_schema import (
     ACTIVATION_CONDITIONS,
@@ -24,7 +25,6 @@ from engine.shared.utils.logging import get_logger
 from engine.shared.utils.provenance import current_git_sha, hostname, new_run_id
 from engine.shared.utils.time_utils import candidate_expires_at, utc_now_iso
 from v3_discord.scanner.models import RankedCandidate
-from v3_discord.scanner.pipeline.thesis_classifier import classify_thesis
 
 log = get_logger(__name__)
 

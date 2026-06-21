@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import pytest
 
+from engine.ranking.thesis_classifier import ThesisMeta, classify_thesis
 from engine.shared.contracts.candidate_schema import (
     EXPECTED_PATHS,
     INVALIDATION_CONDITIONS,
     THESIS_TYPES,
     KeyLevels,
 )
-from v3_discord.scanner.pipeline.thesis_classifier import ThesisMeta, classify_thesis
 
 
 def _classify(types=(), playbooks=(), votes=(), kl=None):
@@ -121,7 +121,7 @@ def test_ranking_inert_pure_function():
 # ---------------------------------------------------------------------------
 # 매매 시나리오(Action 슬라이스, 2026-06-15) — derive_scenario + 드리프트 가드
 # ---------------------------------------------------------------------------
-from v3_discord.scanner.pipeline.thesis_classifier import (  # noqa: E402
+from engine.ranking.thesis_classifier import (  # noqa: E402
     _SCENARIO_GEOMETRY,
     derive_scenario,
 )
