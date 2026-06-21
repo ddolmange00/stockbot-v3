@@ -1,6 +1,8 @@
 """적응형 관찰 cadence 스케줄러 테스트 — proximity 공식·tier·family·스케줄러 예산/공정성."""
 from __future__ import annotations
 
+from engine.activation.watch.models import Archetype, WatchResult
+from engine.activation.watch.watcher import WatcherParams
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -18,8 +20,6 @@ from v3_trader.runtime.observe_scheduler import (
     classify_tier,
     compute_proximity,
 )
-from v3_trader.watch.models import Archetype, WatchResult
-from v3_trader.watch.watcher import WatcherParams
 
 _P = WatcherParams()  # chase_cap 3.0, wait_buffer 0.5, reclaim 1.5, pullback_band 1.0
 

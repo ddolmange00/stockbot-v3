@@ -43,6 +43,8 @@ from pathlib import Path
 
 from engine.activation.activation.activation_engine import ActivationEngine
 from engine.activation.activation.models import ActivationContext, ActivationResult
+from engine.activation.watch.watch_queue import WatchQueue
+from engine.activation.watch.watcher import Watcher
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import DashboardState
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
@@ -79,8 +81,6 @@ from v3_trader.position.risk_sizer import RiskSizer, SizingResult, classify_mark
 from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
 from v3_trader.risk.risk_engine import RiskEngine
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
-from v3_trader.watch.watch_queue import WatchQueue
-from v3_trader.watch.watcher import Watcher
 
 log = get_logger(__name__)
 

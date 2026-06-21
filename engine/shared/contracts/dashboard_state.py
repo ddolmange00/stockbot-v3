@@ -186,7 +186,7 @@ class WatchlistView:
     # older state files stay valid; rendered as an honest blank when absent (never fabricated).
     tier: str | None = None
     # Engine-perspective lenses: '엔진 → 주시포인트' strings derived from the candidate's engine_votes
-    # (v3_trader/watch/engine_lens.py) — which engine flagged it and what to watch carefully (positive
+    # (engine/activation/watch/engine_lens.py) — which engine flagged it and what to watch carefully (positive
     # setups first, ⚠️ risk cautions last). Trade-inert (display/measurement only, never gates entry).
     # Optional (default ()) so paper/uniform paths and older state files stay valid (honest blank).
     watch_lens: tuple[str, ...] = ()

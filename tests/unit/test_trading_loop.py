@@ -23,6 +23,7 @@ from engine.activation.activation.activation_engine import ActivationEngine
 from engine.activation.activation.conditions import build_default_conditions
 from engine.activation.activation.defaults import DEFAULT_CORROBORATION_MAP
 from engine.activation.activation.rvol_band import RvolBandClassifier
+from engine.activation.watch.watcher import Watcher
 from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from engine.shared.contracts.dashboard_state import DASHBOARD_STATE_SCHEMA, DashboardState
 from engine.shared.contracts.entry_decision_schema import EntryAction
@@ -46,7 +47,6 @@ from v3_trader.position.risk_sizer import RiskSizer, classify_market_cap_tier
 from v3_trader.risk.models import HardBlockCode
 from v3_trader.risk.risk_engine import RiskEngine, RiskParams
 from v3_trader.risk.risk_score_tracker import RiskScoreTracker
-from v3_trader.watch.watcher import Watcher
 
 _SYM = "005930"
 _RUN = "run-5a2-test"

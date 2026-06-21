@@ -273,6 +273,7 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     import dataclasses
 
     from engine.activation.activation.models import ActivationResult, ActivationState
+    from engine.activation.watch.models import WatchResult
     from engine.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
@@ -281,7 +282,6 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     from v3_trader.entry.entry_decider import TriggerIntent
     from v3_trader.feed.models import PriceSnapshot
     from v3_trader.runtime.order_loop import LoopLedger
-    from v3_trader.watch.models import WatchResult
 
     class _StubActivation:
         def evaluate(self, ctx):

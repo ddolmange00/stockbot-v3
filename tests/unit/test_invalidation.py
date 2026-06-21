@@ -1,4 +1,4 @@
-"""Branch-table tests for v3_trader.watch.invalidation.
+"""Branch-table tests for engine.activation.watch.invalidation.
 
 무효화 평가기는 후보 ``invalidation`` 어휘를 (price + key_levels + raw_rvol)로 tri-state
 판정한다. 테스트는 분기표 각 토큰(support/trigger/vwap break·rvol_collapse·sector_rs·
@@ -16,8 +16,7 @@ import types
 
 import pytest
 
-from engine.shared.contracts.candidate_schema import KeyLevels
-from v3_trader.watch.invalidation import (
+from engine.activation.watch.invalidation import (
     REASON_EXCLUDED_POLICY,
     REASON_HANDLED_UPSTREAM,
     REASON_NO_LEVEL,
@@ -36,6 +35,7 @@ from v3_trader.watch.invalidation import (
     evaluate_candidate_invalidation,
     evaluate_invalidation,
 )
+from engine.shared.contracts.candidate_schema import KeyLevels
 
 
 def _verdict(report, condition):

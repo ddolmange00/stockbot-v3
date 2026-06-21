@@ -48,6 +48,9 @@ from engine.activation.activation.conditions import ActivationParams, build_defa
 from engine.activation.activation.defaults import DEFAULT_CORROBORATION_MAP
 from engine.activation.activation.models import ActivationContext
 from engine.activation.activation.rvol_band import RvolBandClassifier
+from engine.activation.watch.engine_lens import lens_labels
+from engine.activation.watch.invalidation import evaluate_candidate_invalidation
+from engine.activation.watch.watcher import Watcher, WatcherParams
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import (
@@ -114,9 +117,6 @@ from v3_trader.runtime.observe_scheduler import (
     compute_proximity,
     default_jitter,
 )
-from v3_trader.watch.engine_lens import lens_labels
-from v3_trader.watch.invalidation import evaluate_candidate_invalidation
-from v3_trader.watch.watcher import Watcher, WatcherParams
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
 # producer for KIS yet, so the dry-run feeds raw_rvol=0.0 exactly as the loop's

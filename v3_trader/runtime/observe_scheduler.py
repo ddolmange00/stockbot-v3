@@ -19,10 +19,10 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
+from engine.activation.watch.models import Archetype, WatchResult
+from engine.activation.watch.watcher import WatcherParams
 from engine.shared.contracts.candidate_schema import CandidateItem
 from v3_trader.entry.entry_decider import TriggerIntent
-from v3_trader.watch.models import Archetype, WatchResult
-from v3_trader.watch.watcher import WatcherParams
 
 
 class Tier(StrEnum):

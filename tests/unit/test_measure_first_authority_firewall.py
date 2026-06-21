@@ -36,9 +36,9 @@ code (test_process_boundary itself imports both).
 """
 from __future__ import annotations
 
+from engine.activation.watch.watcher import _PLAYBOOK_SPEC
 from engine.shared.contracts.candidate_schema import PLAYBOOKS
 from v3_discord.scanner.engine_registry import ENGINE_REGISTRY, EngineRole
-from v3_trader.watch.watcher import _PLAYBOOK_SPEC
 
 # The entry-authority surface engines may grant today (a new entry behavior = a deliberate edit).
 _PINNED_ENGINE_PLAYBOOKS = frozenset(

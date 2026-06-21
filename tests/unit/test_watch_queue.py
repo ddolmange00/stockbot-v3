@@ -1,11 +1,11 @@
-"""Tests for v3_trader.watch.WatchQueue state transitions."""
+"""Tests for engine.activation.watch.WatchQueue state transitions."""
 from __future__ import annotations
 
 import pytest
 
+from engine.activation.watch.models import Archetype, WatchResult
+from engine.activation.watch.watch_queue import QueueTransition, WatchQueue
 from v3_trader.entry.entry_decider import TriggerIntent
-from v3_trader.watch.models import Archetype, WatchResult
-from v3_trader.watch.watch_queue import QueueTransition, WatchQueue
 
 _TS = "2026-05-29T01:00:00+00:00"
 

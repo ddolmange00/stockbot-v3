@@ -85,8 +85,13 @@ UniverseBaseline.accepted_count/RANK_QUOTA[ranked[top_n:]]도 실제 written set
 /codex-safety[xhigh] clean·순환 0; ⏳candidate_state reducer+observe_loop CandidateReloader 이관[위치결합]=byte-identity 초과 별도 슬라이스 보류).
 **06/activation ✅**(trader/activation 6파일 통째→engine/activation/activation·전부 R100·order-path 소비처[order_loop:94-95·observe_loop:66-70·
 entry_decider:45·orchestrator:50-51] import-only·로직 0·rvol_band→v3_trader.adaptive 과도기 backward ref[순환 0]·/codex-safety[xhigh] clean·
-게이트 계약 보존[unwired→pending·RVOL 경계 불변]). **다음 06 ❎(마지막)**: 06/watch(trader/watch/{watcher,watch_queue,invalidation,
-engine_lens,models}·order-path·watcher 직접 소비)→engine/activation/watch. /codex-safety. 완료 시 06 stage 종료→07 risk. ⚠️models.py 충돌→sub-package 유지.
+게이트 계약 보존[unwired→pending·RVOL 경계 불변]). **06/watch ✅**(trader/watch 6파일 통째→engine/activation/watch·engine_lens/invalidation/
+models R100·order-path[order_loop:178·observe_loop:117-119·orchestrator·observe_scheduler] import-only·watch→v3_trader.entry/feed 과도기 backward
+ref[순환 0·역참조 없음·dashboard_state=주석만]·/codex-safety[xhigh] clean·invalidation veto 위치 불변[order_loop:1974 sizing 전]). **⇒ 06
+activation_watch stage 종료(candidate_loader·activation·watch 3 ✅).** **다음 = 07 risk 진입**(engine/07_risk_allocation→**engine/risk** §1.5·
+★order-path 최고위험·/codex-safety+/codex-redteam): **07/risk ❎**(trader/risk/{risk_engine,risk_score_tracker,kill_switch,trading_arm,models})→
+**07/sizing ❎**(trader/position/risk_sizer)→**07/capital ❎**(trader/runtime/capital_accounting[gross SSOT]·shared/quant/portfolio_allocator[Allocator]).
+⚠️models.py 충돌→sub-package 유지(risk).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.

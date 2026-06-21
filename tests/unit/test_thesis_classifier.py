@@ -183,7 +183,7 @@ def test_scenario_stop_none_when_above_entry():
 def test_scenario_geometry_matches_watcher_playbook_spec():
     """드리프트 가드(Codex MAJOR-1/MED-1): 스캐너 진입 geometry가 트레이더 watcher와 어긋나면 RED.
     프로세스 경계라 production 코드는 import 안 하지만, test는 둘을 대조해 일관성을 강제한다."""
-    from v3_trader.watch.watcher import _PLAYBOOK_SPEC
+    from engine.activation.watch.watcher import _PLAYBOOK_SPEC
     assert set(_SCENARIO_GEOMETRY) == set(_PLAYBOOK_SPEC)  # 커버리지 동일
     for pb, (arch, sources) in _PLAYBOOK_SPEC.items():
         sc_arch, sc_sources = _SCENARIO_GEOMETRY[pb]

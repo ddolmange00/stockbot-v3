@@ -1,4 +1,4 @@
-"""Branch-table tests for v3_trader.watch.Watcher.
+"""Branch-table tests for engine.activation.watch.Watcher.
 
 The watcher maps (candidate primary playbook + key_levels + PriceSnapshot) to a
 TriggerIntent. Tests assert each archetype's zones, the two Quant-review MAJOR
@@ -11,6 +11,8 @@ import math
 
 import pytest
 
+from engine.activation.watch.models import Archetype
+from engine.activation.watch.watcher import Watcher, WatcherParams
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -18,8 +20,6 @@ from engine.shared.contracts.candidate_schema import (
 )
 from v3_trader.entry.entry_decider import TriggerIntent
 from v3_trader.feed.models import PriceSnapshot
-from v3_trader.watch.models import Archetype
-from v3_trader.watch.watcher import Watcher, WatcherParams
 
 _TS = "2026-05-29T01:00:00+00:00"
 

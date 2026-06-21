@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from engine.activation.watch.engine_lens import lens_labels, lenses_for
 from engine.shared.contracts.dashboard_state import WatchlistView
-from v3_trader.watch.engine_lens import lens_labels, lenses_for
 
 
 def test_positive_vote_maps_to_setup_lens() -> None:

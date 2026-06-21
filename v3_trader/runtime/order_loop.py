@@ -78,6 +78,7 @@ from pathlib import Path
 
 from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
+from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
@@ -175,7 +176,6 @@ from v3_trader.runtime.position_store import (
     build_rehydrate_plan,
 )
 from v3_trader.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
-from v3_trader.watch.invalidation import evaluate_candidate_invalidation
 
 log = get_logger(__name__)
 
