@@ -133,8 +133,11 @@ def _excursions_from_dict(d: object) -> Excursions | None:
 def _pnl_from_dict(d: object) -> PnlAttribution | None:
     if not isinstance(d, dict):
         return None
+    # PnlAttribution 전 필드가 float | None — 복원 시 numeric 정규화로 bool/str/nan을 None으로 만든다.
+    # 검증 없이 raw 주입하면 realized_r_multiple=True가 1.0으로 오염되거나 "1.0"(str)이 하류 집계기를
+    # 크래시시킨다(Codex MAJOR). _opt_float: bool/비numeric/non-finite → None, int/float → float.
     names = {f.name for f in dataclasses.fields(PnlAttribution)}
-    return PnlAttribution(**{k: v for k, v in d.items() if k in names})
+    return PnlAttribution(**{k: _opt_float(d[k]) for k in names if k in d})
 
 
 # --------------------------------------------------------------------------------------------------

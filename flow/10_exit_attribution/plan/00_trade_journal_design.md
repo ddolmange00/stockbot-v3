@@ -42,8 +42,8 @@ flow/00 진단의 핵심 결함: **수익 학습 루프(19 청산 → attributio
 | ① | `ExitReason` enum(10종) + `ClosedTrade`/`EntrySnapshot`/`ClosedOutcome` dataclass + 이벤트 스키마 | `common/contracts/trade_journal.py`(신규) | ✗ inert | Codex /codex-quant |
 | ② | efficiency/etd/edge_ratio/giveback **pure 함수**(MFE/MAE 위 파생) | `common/quant/trade_attribution.py`(확장) | ✗ inert | Codex /codex-quant |
 | ③ | 6-way IS 분해 **pure 함수** (parent identity 검증 포함) | `common/quant/trade_attribution.py`(확장) | ✗ inert | Codex /codex-quant |
-| ④ | `closed_trades` 파생 빌더(이벤트 → 행) + cohort 집계기(행 → expectancy/SQN/profit_factor) | `common/quant/trade_journal_cohort.py`(신규) | ✗ inert | Codex + deep-review |
-| ⑤ | order_loop 청산 경로에 sink 호출 배선 = 라이브 데이터 생산 시작 | `order_loop._apply_exit_fills` + sink | ✓ order-path | **/codex-safety 필수** |
+| ④ | cohort 집계기(ClosedTrade[] → setup_archetype별 expectancy_R/SQN/profit_factor/payoff/net R·소표본 shrinkage) | `common/quant/trade_journal_cohort.py`(신규) | ✗ inert | Codex |
+| ⑤ | `closed_trades` 빌더(events → ClosedTrade, payload 계약 정의) + order_loop 청산 sink 배선 = 라이브 데이터 생산 | builder + `order_loop._apply_exit_fills` sink | ✓ order-path | **/codex-safety 필수** |
 | ⑥ | 데이터 누적 후 forward 검증 → 04 랭킹 환류(net R cohort) | reject_tracker 측정기 재사용 | 데이터-게이트 | Codex /codex-quant |
 
 **이번 트랙 범위 = ①②③④**(전부 pure·trade-inert·order_loop 무접촉). ⑤는 라이브 점화와 묶어 별도(봇 off).
@@ -113,15 +113,23 @@ IS = arrival_drift_slippage + fill_quality_residual + missed_opportunity_cost
 - **불변식(테스트 핀)**: `abs(IS - Σchildren) < ε`. drift/fill-quality/impact 합산 중복 금지(raw_slippage는
   로깅용만, impact와 더하지 않음). 이 항등식이 ③의 정확성 게이트.
 
-## 5. ④ 빌더 + cohort 집계기 (common/quant/trade_journal_cohort.py)
+## 5. ④ cohort 집계기 (common/quant/trade_journal_cohort.py — ClosedTrade[] 입력, 순수)
 
-- `build_closed_trades(events) -> list[ClosedTrade]`: trade_id 단위 집계(부분체결 fills[] 보존, 멱등).
-  open trade 제외/OPEN 표기. same-bar entry/exit = 이벤트 ts 순서로 해소.
-- cohort 집계기: `expectancy_R, SQN(=√N·mean(R)/std(R), N>30), profit_factor, payoff, win_rate` by setup_archetype.
-  **net R로 랭킹**(gross hit-rate 아님). risk/data/manual exit은 cohort 제외(alpha 오염 차단).
-- **소표본 반과적합(원칙 G)**: shrinkage(`n/(n+k)·mean + k/(n+k)·global`), day-clustering(같은날 종목 regime 공유),
-  multiple-testing. **재사용**: `stratified_test.py`·`tag_day_stratified.py`(day-clustering exact 2x2),
-  `multiple_testing.py`(BHY q), DSR/PBO·`improvement_loop`(≥2 cohort probation) — realized_R을 이 기계에 먹임.
+> **자율 재설계(2026-06-21)**: 빌더(events→ClosedTrade)는 ⑤ sink의 payload 계약에 의존(payload 구조를
+> sink가 정의) → 빌더를 ⑤로 이동(소비자 없는 dangling 선제생성 회피·원칙 D). ④는 ① 스키마가 정의한
+> ClosedTrade[]만 입력으로 받는 순수 집계기로 한정(trade-inert·즉시 검증 가능).
+
+- 입력: `Sequence[ClosedTrade]`. **alpha_eligible(CLOSED ∧ outcome ∧ 비제외 사유) ∧ realized_r 존재 ∧
+  setup_archetype 존재**만 집계(미청산·risk/data/manual/unknown 청산·R 결손·미상 setup은 alpha 랭킹 오염).
+- 그룹: `entry.setup_archetype` → per setup `CohortStats`: `n, win_rate, expectancy_r=mean(R),
+  expectancy_r_shrunk, sqn(=√n·mean/sample-std[ddof=1], n>=2·std>0 else None; Van Tharp N>30 해석=소표본
+  SQN 참고용), profit_factor(=Σwin R/|Σloss R|, loss 0 →
+  None=무한대 정직), payoff_ratio(=mean(win)/|mean(loss)|, win·loss 둘다 필요), net_r_total`. **net R로 랭킹**.
+- **소표본 반과적합(원칙 G)**: shrinkage `shrunk = n/(n+k)·mean_g + k/(n+k)·global_mean`(전체 eligible R
+  평균으로 수축 — 소표본 cohort의 극단 expectancy를 global로 끌어당겨 과적합 차단). 랭킹 키 = `expectancy_r_shrunk`.
+- **forward 유의성(⑥, 별 슬라이스)**: day-clustering·multiple-testing(BHY q)·DSR/PBO는 가중 *전* 검정 책임 —
+  이미 있는 `stratified_test.py`(exact 2x2)·`multiple_testing.py`(bhy_qvalues)에 realized_R cohort을 R>0
+  binary로 연결. ④ 집계기는 기술통계 + shrinkage(소표본 핵심)까지, family 가중은 ⑥ 통과 후.
 
 ## 6. 검증·커밋 규율
 

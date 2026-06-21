@@ -226,3 +226,16 @@ def test_make_event_id_canonical_no_nonhash_collision():
     assert make_event_id("s", None, None, 1, 2.0, "t") != make_event_id("s", "None", "None", 1, 2.0, "t")
     assert make_event_id("a|b", "c", "d", 1, 2, "t") != make_event_id("a", "b|c", "d", 1, 2, "t")
     assert make_event_id("s", "o", "f", 1, 1, "t") != make_event_id("s", "o", "f", 1, "1", "t")
+
+
+def test_pnl_from_dict_normalizes_bad_numeric():
+    # realized_r = bool/str/nan → None (오염·크래시 방지; Codex MAJOR, ④ cohort 검수에서 발견)
+    d = _outcome().to_dict()
+    d["pnl"]["realized_r_multiple"] = True
+    assert ClosedOutcome.from_dict(d).pnl.realized_r_multiple is None
+    d["pnl"]["realized_r_multiple"] = "1.0"
+    assert ClosedOutcome.from_dict(d).pnl.realized_r_multiple is None
+    d["pnl"]["realized_r_multiple"] = float("nan")
+    assert ClosedOutcome.from_dict(d).pnl.realized_r_multiple is None
+    d["pnl"]["realized_r_multiple"] = 1.9  # 정상 float 보존
+    assert ClosedOutcome.from_dict(d).pnl.realized_r_multiple == pytest.approx(1.9)
