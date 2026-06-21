@@ -6,6 +6,7 @@ from common.contracts.market_context import MarketContext
 from common.market_data.daily_bar import DailyBar
 from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
 from v3_discord.scanner.pipeline.market_context_builder import build_market_context
+from v3_discord.scanner.supply_flow import InvestorFlowDay
 
 
 def _snap(health="STRONG", adr=2.5, conc=20.0) -> MarketBreadthSnapshot:
@@ -125,3 +126,23 @@ def test_board_specific_index_bars():
     assert mc.kospi.trend_state == "bull"
     assert mc.kosdaq.trend_state == "bear"
     assert mc.kospi != mc.kosdaq
+
+
+def _flow_days(foreign_last: float = 1000.0, n: int = 20) -> list[InvestorFlowDay]:
+    days = []
+    for i in range(n):
+        f = foreign_last if i == n - 1 else 0.0
+        d = (datetime.date(2024, 1, 1) + datetime.timedelta(days=i)).strftime("%Y%m%d")
+        days.append(InvestorFlowDay(date=d, foreign_net=f, inst_net=0.0))
+    return days
+
+
+def test_flow_days_fill_kr_flow_state():
+    mc = build_market_context(_snap("STRONG"), "d", "t", kospi_flow_days=_flow_days())
+    assert mc.kospi.kr_flow_state == "foreign_accum"
+    assert mc.kospi.foreign_net_z20 is not None and mc.kospi.foreign_net_z20 > 1.0
+    assert mc.kospi.flow_metrics is not None
+    assert mc.data_sources.get("investor_flow") == "krx_investor_flow"
+    assert mc.kosdaq.kr_flow_state is None  # kosdaq flow 미제공 → None
+    # round-trip (raw provenance 보존)
+    assert MarketContext.from_dict(mc.to_dict()) == mc

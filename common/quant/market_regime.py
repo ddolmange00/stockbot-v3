@@ -405,10 +405,100 @@ def compute_composite_regime(trend_state: str | None, volatility_state: str | No
     return f"{trend_state}_{volatility_state}"
 
 
+# ── kr_flow_state (외인/기관 수급, slice ④) ──────────────────────────────────
+
+_KR_FLOW_WINDOW = 20
+_KR_FLOW_Z_THRESHOLD = 1.0
+
+
+@dataclass(frozen=True)
+class KrFlowMetrics:
+    """수급 분류 raw 입력 (provenance 동결). None = 산출 불가(history 부족·zero-dispersion)."""
+
+    foreign_net_z20: float | None
+    inst_net_z20: float | None
+    foreign_cum5_krw: float | None
+    foreign_cum20_krw: float | None
+
+    def to_dict(self) -> dict:
+        return {
+            "foreign_net_z20": self.foreign_net_z20,
+            "inst_net_z20": self.inst_net_z20,
+            "foreign_cum5_krw": self.foreign_cum5_krw,
+            "foreign_cum20_krw": self.foreign_cum20_krw,
+        }
+
+
+def _zscore_last(vals: Sequence[float], window: int) -> float | None:
+    """마지막 값의 window-기간 z-score = (v[-1] - mean) / std(ddof=1). zero-disp/비유한 → None."""
+    if len(vals) < window:
+        return None
+    seg = list(vals[-window:])
+    if not all(_finite(x) for x in seg):
+        return None
+    n = len(seg)
+    m = sum(seg) / n
+    s = math.sqrt(sum((x - m) ** 2 for x in seg) / (n - 1))
+    if s <= 1e-12:  # zero-dispersion → 변별력 없음(honest None)
+        return None
+    z = (seg[-1] - m) / s
+    return z if _finite(z) else None
+
+
+def _sum_last(vals: Sequence[float], n: int) -> float | None:
+    if len(vals) < n:
+        return None
+    seg = vals[-n:]
+    return sum(seg) if all(_finite(x) for x in seg) else None
+
+
+def compute_kr_flow_state(
+    foreign_nets: Sequence[float],
+    inst_nets: Sequence[float],
+    *,
+    window: int = _KR_FLOW_WINDOW,
+    z_threshold: float = _KR_FLOW_Z_THRESHOLD,
+) -> tuple[str, KrFlowMetrics] | None:
+    """외인/기관 순매수(시장 전체, KRW 부호有) → kr_flow_state + metrics. 결손/zero-disp → None(honest).
+
+    state ∈ {foreign_accum, foreign_distrib, neutral} — 외인 순매수 z-score(현재값 포함 window일 inclusive)
+    중심: z >= +z_threshold accum · z <= -z_threshold distrib · else neutral. inst z·5/20d 누적은 raw 보조.
+    measure-first(원칙 G): label·raw 보존, 가중은 forward 측정 후. primitive 입력(common 단방향 — 호출자가
+    InvestorFlowDay → foreign_nets/inst_nets 변환). window/z_threshold 는 caller param → house-style 검증.
+    """
+    if not (isinstance(window, int) and not isinstance(window, bool) and window >= 2):
+        raise ValueError(f"window must be int >= 2, got {window!r}")
+    if (
+        isinstance(z_threshold, bool)
+        or not isinstance(z_threshold, (int, float))
+        or not (math.isfinite(z_threshold) and z_threshold >= 0)
+    ):
+        raise ValueError(f"z_threshold must be a finite number >= 0, got {z_threshold!r}")
+    fz = _zscore_last(foreign_nets, window)
+    if fz is None:
+        return None
+    iz = _zscore_last(inst_nets, window)
+    metrics = KrFlowMetrics(
+        foreign_net_z20=fz,
+        inst_net_z20=iz,
+        foreign_cum5_krw=_sum_last(foreign_nets, 5),
+        foreign_cum20_krw=_sum_last(foreign_nets, 20),
+    )
+    if fz >= z_threshold:
+        state = "foreign_accum"
+    elif fz <= -z_threshold:
+        state = "foreign_distrib"
+    else:
+        state = "neutral"
+    return state, metrics
+
+
 __all__ = [
+    "KrFlowMetrics",
     "TrendMetrics",
     "VolMetrics",
     "compute_composite_regime",
+    "compute_kr_flow_state",
     "compute_trend_state",
     "compute_volatility_state",
 ]

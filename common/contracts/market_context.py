@@ -65,9 +65,11 @@ class BoardContext:
     foreign_net_z20: float | None = None
     vkospi: float | None = None
     # raw regime metrics (provenance 동결 — state별 forward verdict 측정용; market_regime.TrendMetrics/
-    # VolMetrics.to_dict). label(trend_state/volatility_state)과 별개로 원자료 보존(원칙 G·research §5).
+    # VolMetrics/KrFlowMetrics.to_dict). label(trend_state/volatility_state/kr_flow_state)과 별개로 원자료
+    # 보존(원칙 G·research §5).
     trend_metrics: dict | None = None
     vol_metrics: dict | None = None
+    flow_metrics: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,7 @@ class MarketContext:
         for board_key in ("kospi", "kosdaq"):
             bd = d.get(board_key)
             if isinstance(bd, dict):
-                for mk in ("trend_metrics", "vol_metrics"):
+                for mk in ("trend_metrics", "vol_metrics", "flow_metrics"):
                     if bd.get(mk) is None:
                         bd.pop(mk, None)
         return d
@@ -168,11 +170,13 @@ def _board_from_dict(bd: object) -> BoardContext:
     )
     tm = src.get("trend_metrics")
     vm = src.get("vol_metrics")
+    fm = src.get("flow_metrics")
     return BoardContext(
         sector_leaders=leaders,
         theme_hot=themes,
         trend_metrics=tm if isinstance(tm, dict) else None,
         vol_metrics=vm if isinstance(vm, dict) else None,
+        flow_metrics=fm if isinstance(fm, dict) else None,
         **kwargs,
     )
 

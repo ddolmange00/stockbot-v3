@@ -9,6 +9,7 @@ import pytest
 
 from common.market_data.daily_bar import DailyBar
 from common.quant.market_regime import (
+    KrFlowMetrics,
     TrendMetrics,
     VolMetrics,
     _adx,
@@ -16,6 +17,7 @@ from common.quant.market_regime import (
     _percentile_rank,
     _realized_vol,
     _sma,
+    compute_kr_flow_state,
     compute_trend_state,
     compute_volatility_state,
 )
@@ -234,3 +236,51 @@ def test_constant_series_not_panic():
 def test_percentile_rank_midrank_ties():
     # 동률 mid-rank: [5,5,5,5] 에서 5 의 percentile = (0 + 4)/(2*4)*100 = 50 (not 100)
     assert _percentile_rank([5.0, 5.0, 5.0, 5.0], 5.0) == pytest.approx(50.0)
+
+
+# ── kr_flow_state (slice ④) ──────────────────────────────────────────────
+
+
+def test_kr_flow_accum():
+    res = compute_kr_flow_state([0.0] * 19 + [1000.0], [0.0] * 20)
+    assert res is not None
+    state, m = res
+    assert state == "foreign_accum"
+    assert m.foreign_net_z20 is not None and m.foreign_net_z20 > 1.0
+    assert isinstance(m, KrFlowMetrics)
+
+
+def test_kr_flow_distrib():
+    res = compute_kr_flow_state([0.0] * 19 + [-1000.0], [0.0] * 20)
+    assert res is not None and res[0] == "foreign_distrib"
+
+
+def test_kr_flow_neutral():
+    # 마지막값이 분포 평균 근처 → z 작음 → neutral
+    foreign = [10.0, -10.0] * 9 + [10.0, 0.0]
+    res = compute_kr_flow_state(foreign, [0.0] * 20)
+    assert res is not None and res[0] == "neutral"
+
+
+def test_kr_flow_insufficient_none():
+    assert compute_kr_flow_state([1.0] * 19, [1.0] * 19) is None  # < 20
+
+
+def test_kr_flow_zero_dispersion_none():
+    # 전부 동일 → zero-dispersion z None → state None (honest)
+    assert compute_kr_flow_state([5.0] * 20, [5.0] * 20) is None
+
+
+def test_kr_flow_metrics_keys():
+    _, m = compute_kr_flow_state([0.0] * 19 + [1000.0], [0.0] * 19 + [500.0])
+    assert set(m.to_dict()) == {
+        "foreign_net_z20", "inst_net_z20", "foreign_cum5_krw", "foreign_cum20_krw",
+    }
+
+
+def test_kr_flow_param_guards():
+    # primitive common 함수 param 검증 (Codex MINOR-2)
+    with pytest.raises(ValueError):
+        compute_kr_flow_state([0.0] * 20, [0.0] * 20, window=1)
+    with pytest.raises(ValueError):
+        compute_kr_flow_state([0.0] * 20, [0.0] * 20, z_threshold=float("nan"))
