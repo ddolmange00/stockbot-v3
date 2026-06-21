@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from v3_discord.scanner.factor_momentum import (
+from engine.signals.factors.factor_momentum import (
     DynamicMomentumParams,
     DynamicMomentumSignal,
     ResidualMomentumParams,

@@ -14,7 +14,7 @@ import pytest
 from engine.discovery.providers.krx_factor_provider import KrxFactorMomentumProvider
 from engine.discovery.providers.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
 from engine.shared.market_data.daily_bar import DailyBar
-from v3_discord.scanner.factor_momentum import (
+from engine.signals.factors.factor_momentum import (
     DynamicMomentumParams,
     ResidualMomentumParams,
 )

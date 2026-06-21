@@ -700,7 +700,7 @@ class _FakeRsRatingProvider:
 
 def test_rs_rating_provider_threads_tag_to_candidate(tmp_path: Path):
     """rs_rating_provider 주입 → scout 통과분에 IBD RS Rating 태그 부착(production 배선 검증)."""
-    from v3_discord.scanner.rs_rating import RsRatingSignal
+    from engine.signals.factors.rs_rating import RsRatingSignal
     provider = FakeProvider({"005930": _bar("005930")})
     leader = RsRatingSignal(
         symbol="005930", rating=95, weighted_score=0.5, is_leader=True, is_laggard=False
@@ -737,7 +737,7 @@ class _FakeFactorMomentumProvider:
 
 def test_factor_momentum_provider_threads_tags(tmp_path: Path):
     """residual/dynamic 모멘텀 provider 주입 → scout 통과분에 factor 태그 부착(production 배선 검증)."""
-    from v3_discord.scanner.factor_momentum import (
+    from engine.signals.factors.factor_momentum import (
         DynamicMomentumSignal,
         ResidualMomentumSignal,
     )

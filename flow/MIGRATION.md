@@ -76,7 +76,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 
 ### engine/02_signals/  (route·specialist·enrich)
 - [ ] ❎ **02/specialists** ← scanner/specialists/* (32+adapters) + scanner/{anchored_vwap,connors_rsi,htf_support,weekly_bars,level_confluence,intraday_signals,trend_state? } · per-stock 차트/지표 디텍터
-- [ ] ❎ **02/factors** ← scanner/{rs_rating,factor_momentum}
+- [x] ✅ **signals/factors** ← scanner/{rs_rating,factor_momentum} (byte-identical R100·Codex clean[이동+lookahead/div0/NaN]·4327 회귀 0)
 - [ ] ❎ **02/flow_signals** ← scanner/{broker_flow,supply_flow,foreign_member_trend,credit_balance,short_interest,execution_strength,order_book_imbalance,close_strength} ★결정D1(KR 수급/microstructure 별 폴더 신설 — 권고 YES)
 - [ ] ❎ **02/fundamentals** ← scanner/{piotroski,sue_pead,dart_disclosure} ★결정D2(dart hard-block=산출 scanner-side→02; 소비 의미축 06)
 - [ ] ❎ **02/event** ← scanner/news_velocity

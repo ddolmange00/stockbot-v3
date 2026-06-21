@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from v3_discord.scanner.rs_rating import (
+from engine.signals.factors.rs_rating import (
     RsRatingParams,
     RsRatingSignal,
     _percentile_rank,

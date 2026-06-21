@@ -1,6 +1,6 @@
 """KrxRsRatingProvider — live data source for the IBD RS Rating signal (T4/AB-0002).
 
-Wires the PURE cross-sectional momentum math in :mod:`v3_discord.scanner.rs_rating`
+Wires the PURE cross-sectional momentum math in :mod:`engine.signals.factors.rs_rating`
 (``compute_rs_ratings``) to a live KRX data source. The math module is dangling without this
 adapter; this builds the per-symbol completed-close map ONCE per scan and exposes a
 ``get_rs_rating(symbol)`` lookup (the ``RsRatingProvider`` seam in ``signal_enrichment``).
@@ -49,7 +49,7 @@ from engine.discovery.providers.krx_universe import (
 )
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.rs_rating import (
+from engine.signals.factors.rs_rating import (
     RsRatingParams,
     RsRatingSignal,
     compute_rs_ratings,
