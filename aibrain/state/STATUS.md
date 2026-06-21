@@ -45,9 +45,13 @@ provider 부재·VKOSPI 부재·trend/vol 방법론) → **① trend_state**(`b2
 SMA/Wilder ADX/Donchian 5-vote·ADX 강도게이트; Codex MAJOR[corrupt OHLC fail-closed _bar_ok]) → **②
 volatility_state**(`68a93af`, realized-vol/ATR percentile·mid-rank·zero-disp guard·board 절대값 fallback;
 Codex MAJOR 2[상수 RV panic 오분류 수정·research ATR percentile 축 추가]). 둘 다 pure·trade-inert·order_loop
-무접촉·각 baseline 회귀 0. **다음(자율)**: ③ build_market_context 확장(index_bars optional →
-BoardContext.trend_state/volatility_state + composite_regime + raw metrics provenance, pure) → index OHLCV
-provider(라이브·probe 게이트)·kr_flow_state. 그 후 05 boundary 명확화·하락장 2단계. flow/00 §3. 봇 off.
+무접촉·각 baseline 회귀 0. **③ build_market_context 배선 완료**(`8acd928`, index_bars optional → BoardContext
+trend/vol/composite_regime + raw metrics provenance; index_bars None→stage-1 byte-identical[Codex MAJOR:
+to_dict None-drop]; ranking-inert·board independence 확인). **market_context 2단계 pure substrate(자료조사
+`10ff26d`+①trend `b26b596`+②volatility `68a93af`+③배선 `8acd928`) 완성.** **다음(자율)**: ④ index OHLCV
+provider(krx_index_ohlcv parse + KOSDAQ ticker probe·라이브 fetch=게이트)는 봇 off서 보류 → 05 boundary
+명확화(마스터플랜 item 4·manifest/PIT 헤더·scanner-side) or kr_flow_state(수급 pure) or 하락장 2단계.
+flow/00 §3 순서. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
