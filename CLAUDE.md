@@ -145,10 +145,17 @@ bear_accumulate·support_zone_state) scanner-side 완성.** (1·2단계 ranker �
 atr]·우선순위 체인+상호작용 해소[arm_r<tp1_r·time-stop⊥giveback mfe 배타·chandelier vs fixed-R=max]·SHADOW 승격
 게이트·chandelier parity·배선 순서). **⇒ flow/09 pure substrate 완비**(기존 protective/TP/trail+chandelier +
 신규 time-stop/giveback). Codex 자문 기반(thread 019ee95a). 코드 무변경.
-**다음(자율·봇 off 한계)**: **봇-off pure substrate 대체로 소진**. flow/09 잔여=전부 attended 배선(청사진 plan/02)
-+봇 가동 SHADOW 측정→대표님 봇 가동 결정. 봇-off 비-중복 잔여=carry-seed(MISSING 4/4·order-path 결합)·05
-cutoff_ts(scanner-side·복잡)·하락장 2단계(forward 게이트). order-path 구현(would_allocate·08 분해·12)=attended.
-flow/00 §3. 봇 off.
+**★변곡점 확정(2026-06-21)**: 봇-off **신규-기능** substrate 완전 소진·item-by-item 검증(ATR-Chandelier=기존
+chandelier.py 중복·MFE-giveback trail=trail_stop 동일·carry-seed=오케스트레이션 결합+thesis_store 중복·05
+cutoff_ts=created_at_utc가 이미 look-ahead 앵커[thesis_tracker:218] 중복). 11모듈 정합 검증(dangling0·mfe_r drift0).
+대표님 결정 알림 전송. **봇-off는 신규기능→사전-라이브 안전 하드닝으로 전환.**
+**order-path 통합 감사 완료**(`cf34444`, plan/02 §3.5): 통합 청사진을 order_loop 실제 manage-tick과 대조(Codex
+/codex-safety thread 019ee9a6+실코드 전건 검증) → **5 HIGH 통합위험 적출**(①TIGHTEN_SL이 working-BUY gate 우회
+→entry-terminal 게이트 ②_grow_position VWAP 재도출+high_water monotonic→성장중 mfe_r 불안정 ③bars_held finalized
+기준 ④_manage_position local catch 없음→메타 fail-soft·I/O금지 ⑤giveback-before-TP1 선점→TP1 우선)+blocking
+(TIME_EXIT≠PositionAction→FULL_EXIT 변환). attended 배선 전 위험 사전제거. 코드 무변경.
+**다음(자율)**: 고가치=attended 배선(청사진 plan/02·§3.5 제약 7건)+봇 가동 SHADOW 측정→**대표님 봇 가동 결정**.
+봇-off 잔여=order-path 추가 안전 하드닝 감사(read-only) or 다른 레이어 점검. 신규 기능 중복 금지. flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
