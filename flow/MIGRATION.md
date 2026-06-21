@@ -1,0 +1,135 @@
+# MIGRATION — engine/ 단일 패키지 재구축 SSOT
+
+> Stage 0 산출물 (2026-06-21 자율루프). v3_discord + v3_trader + common → 단일 `engine/` 12단계 패키지.
+> 봇 off · shadow 매매 · 실거래 API 키(모의계좌 X) · 단일 프로세스. 라이브 = env 키 교체 + ENABLE_TRADING 플립.
+> **이 파일 = 진행 SSOT.** 매 루프 시작 시 Read → 다음 `❎` 1개 선택 → 완료 시 `✅` 마킹.
+> 근거: 248개 .py 전수 분류(4 병렬 에이전트, 각 1차 Read) + DEAD 후보 직접 grep 확정.
+
+---
+
+## 0. 핵심 발견 (Stage 0 결론)
+
+- **진짜 중복 = 0건.** 전 트리 public 함수명 교차 스캔(`common/quant`·`common/indicators` ∩ scanner·trader) = 공집합.
+  이름 비슷한 쌍(market_breadth/market_regime, supply_flow/kr_flow_state, thesis_store/trade_journal 등) 8쌍 전부
+  **역할분리**(scanner=배선·per-stock vs common=순수계산·market-wide / thesis=진입前 vs journal=청산後). 합치기 금지.
+- **제거 대상 = 0건.** "산으로 간" 실체 = scanner 루트 35파일 방치 + 빈 폴더 6개 = **배치 무질서**(삭제 아닌 재배치).
+- **미배선 substrate 3종(유지·제거 금지)**: `portfolio_allocator`·`trade_journal_cohort`·`trade_journal`·`thesis_cohort`
+  — importer 0(테스트만)이나 flow/07·10 attended 게이트 substrate. 제거 시 트랙 붕괴.
+- **이동 충격 핫스팟**(import 갱신 부담 大): `scanner/models.py`(80 참조)·`datasources/`(46)·`specialists/`(77)·
+  `reject_tracker/models`(20)·`thesis_store`(20)·`supply_flow`(16)·`dart_disclosure`(14).
+- 35개 scanner 루트 파일 **단 1개도 v3_trader 미import** = 이동 시 프로세스 경계 위반 0.
+
+---
+
+## 1. 이동 전략·순서 (위상정렬)
+
+```
+shared(=common) 먼저 → 01→12 흐름순 → 출력폴더(discord/telegram/dashboard) 마지막
+```
+- **shared 먼저**: 의존 base. common 내부 위상순(logging→utils→market_session→time_utils→market_data→quant[triple_barrier→backtest/chandelier]→contracts[trade_journal는 quant 後]).
+- 각 이동 = ①대상 파일 engine/로 복사·수정(로직 byte-identical, 경로만) ②`grep -rln` 참조 전건 갱신 ③`.venv/bin/pytest tests/ -q` 회귀 0 ④ruff.
+- **import 재배선 규칙**: `common.` → `engine.shared.` / `v3_discord.scanner.<X>` → `engine.<NN>.<sub>.<X>` / `v3_trader.<X>` → `engine.<NN>.<sub>.<X>`. 한 stage 이관 동안 과도기 re-export shim 허용(이관 완료 시 제거).
+- **order-path(07·08·09) = 검수 강도 최상**(/codex-safety + deep-review). shadow 불변식: 실주문 submit은 ENABLE_TRADING 게이트 뒤.
+- 예상 루프 수 ≈ 35–40 (각 = engine 하위폴더 1개).
+
+---
+
+## 2. 배치 매핑 + 진행 체크리스트
+
+> 각 `■ engine/<경로>` = 1 루프 단위. 상태: `❎` 미착수 / `🔧` 진행중 / `✅` 완료.
+
+### engine/shared/  (← common/ 39 + scanner/models + feed/models)
+- [ ] ❎ **shared/utils** ← common/utils/{atomic_json,env_loader,kr_tick,logging,provenance,time_utils} · ⚠️env_loader=boot guard·time_utils↔market_session 의존
+- [ ] ❎ **shared/market_data** ← common/market_data/{daily_bar,kis_minute_records,market_session}
+- [ ] ❎ **shared/indicators** ← common/indicators/daily_indicators
+- [ ] ❎ **shared/quant** ← common/quant/* (15) · portfolio_allocator·trade_journal_cohort=미배선 유지
+- [ ] ❎ **shared/contracts** ← common/contracts/* (6) + scanner/models.py(펀넬 DTO·80참조) + feed/models.py(PriceSnapshot/DataFeedProtocol) · ⚠️candidate_schema=discord↔trader 경계계약
+- [ ] ❎ **shared/kis** ← common/kis/* (8, secret) + execution/{kis_feed,kis_minute_feed,kis_daily_records}(read-only 시세) · ⚠️execution/kis_{auth,client,config,transport,order_records}=이미 common/kis re-export shim → 이관 후 shim 폐기·repoint
+
+### engine/01_discovery/  (universe·gate·scout·classify)
+- [ ] ❎ **01/gates** ← scanner/gates/{data_quality_gate,stock_status,universe_filter,cheap_scout_runner}
+- [ ] ❎ **01/classify** ← scanner/pipeline/candidate_type_classifier
+- [ ] ❎ **01/orchestration** ← scanner/pipeline/{scan_orchestrator,provider_bundle} + scanner/live_providers ★결정D5/D6
+- [ ] ❎ **01/providers** ← scanner/datasources/ (20, fetch 인프라) — 확정: 01/providers (D7)
+
+### engine/02_signals/  (route·specialist·enrich)
+- [ ] ❎ **02/specialists** ← scanner/specialists/* (32+adapters) + scanner/{anchored_vwap,connors_rsi,htf_support,weekly_bars,level_confluence,intraday_signals,trend_state? } · per-stock 차트/지표 디텍터
+- [ ] ❎ **02/factors** ← scanner/{rs_rating,factor_momentum}
+- [ ] ❎ **02/flow_signals** ← scanner/{broker_flow,supply_flow,foreign_member_trend,credit_balance,short_interest,execution_strength,order_book_imbalance,close_strength} ★결정D1(KR 수급/microstructure 별 폴더 신설 — 권고 YES)
+- [ ] ❎ **02/fundamentals** ← scanner/{piotroski,sue_pead,dart_disclosure} ★결정D2(dart hard-block=산출 scanner-side→02; 소비 의미축 06)
+- [ ] ❎ **02/event** ← scanner/news_velocity
+- [ ] ❎ **02/enrich** ← scanner/signal_enrichment/{flow,momentum,intraday,fundamentals,news}(breadth 제외) + scanner/pipeline/enrich_runner
+- [ ] ❎ **02/route** ← scanner/pipeline/{engine_router,specialist_runner}
+- [ ] ❎ **02/indicator_feed** ← execution/kis_indicator_feed(일봉 위 rvol/atr 지표피드)
+
+### engine/03_market_context/  (regime·breadth·sector·매물대)
+- [ ] ❎ **03/market_context** ← scanner/{sector_rs,market_breadth,theme_cluster} + scanner/signal_enrichment/breadth(폴더 쪼갬 ★D4) + scanner/pipeline/market_context_builder + activation/kospi_regime(LABEL) + execution/{kospi_regime_feed,kis_index_records}(지수 데이터) · shared/quant/market_regime 소비
+  - 참고: scanner/specialists/{overhead_supply,limit_up}는 per-candidate라 02 잔류 ★D3(권고: 02)
+
+### engine/04_ranking_scenario/  (aggregate·rank·scenario·thesis)
+- [ ] ❎ **04/ranking** ← scanner/pipeline/{family_score_aggregator,candidate_ranker} + scanner/activation_policy(scanner-side activation 각인)
+- [ ] ❎ **04/thesis** ← scanner/{thesis_store,thesis_tracker} + scanner/pipeline/thesis_classifier
+- [ ] ❎ **04/cohorts** ← scanner/quality_reversal_cohort
+
+### engine/05_boundary_write_manifest/  (WRITE)
+- [ ] ❎ **05/write** ← scanner/pipeline/candidate_writer · ⚠️shared/candidates/*.json 계약·atomic
+
+### engine/06_activation_watch/  (load·activation·watch·invalidation)
+- [ ] ❎ **06/candidate_loader** ← trader/candidate_loader/{loader,models} + runtime/candidate_state(S-B1 reducer) + observe_loop의 CandidateReloader 이관(위치결합 해소)
+- [ ] ❎ **06/activation** ← trader/activation/{activation_engine,conditions,defaults,models,rvol_band}(kospi_regime 제외→03)
+- [ ] ❎ **06/watch** ← trader/watch/{watcher,watch_queue,invalidation,engine_lens,models}
+
+### engine/07_risk_allocation/  (risk·sizing·allocator·capital) ★order-path 검수 최상
+- [ ] ❎ **07/risk** ← trader/risk/{risk_engine,risk_score_tracker,kill_switch,trading_arm,models}
+- [ ] ❎ **07/sizing** ← trader/position/risk_sizer ★D14(폴더 position이나 역할 sizing→07)
+- [ ] ❎ **07/capital** ← trader/runtime/capital_accounting(gross SSOT) · shared/quant/portfolio_allocator(Allocator·SHADOW 배선=attended)
+
+### engine/08_entry_execution/  (decide·submit·OSM·reaper·tranche) ★order-path 검수 최상
+- [ ] ❎ **08/entry** ← trader/entry/{entry_decider,limit_reaper,tranche_plan}
+- [ ] ❎ **08/execution** ← trader/execution/{kis_order_client(gated submit),order_state_machine,order_reconciler,order_sidecar,protective_order_manager,entry_gate,broker_order_view,kis_order_view,position_ownership,paper_broker,kis_paper_broker_view}
+- [ ] ❎ **08/assembly** ← trader/loop/{position_factory,signals_assembler}
+- [ ] ❎ **08/order_loop(08분해)** ← trader/runtime/order_loop의 order_tick 733줄 중 08 부분(decide/submit/manage 조립) ★D11 attended·flow/08 plan(27f7ee8)
+
+### engine/09_position_management/  (manage·stop·TP·time-stop) ★order-path 검수 최상
+- [ ] ❎ **09/position** ← trader/position/{position_manager,stop_manager,take_profit_manager,time_stop,models}
+- [ ] ❎ **09/position_store** ← trader/runtime/position_store(durable state·boot-rehydrate)
+
+### engine/10_exit_attribution/  (exit·trade_journal·attribution)
+- [ ] ❎ **10/attribution** ← shared/contracts/trade_journal + shared/quant/{trade_attribution,trade_journal_cohort} 소비 + **exit sink 신설**(order_loop fill 경로 emit·flow/10 plan e123717) ★attended·order-path
+
+### engine/11_measurement_promotion/  (verdict·cohort·edge·promotion)
+- [ ] ❎ **11/reject_tracker** ← scanner/reject_tracker/* (17)
+- [ ] ❎ **11/cohort** ← scanner/{thesis_cohort(미배선 유지),historical_replay} + trader/{adaptive/dynamic_threshold,audit/event_logs,runtime/observation_history}
+
+### engine/12_time_orchestration/  (4-job·loop·scheduling·carry)
+- [ ] ❎ **12/runtime** ← trader/runtime/{observe_loop,observe_scheduler,supervisor,live_boot,run_mode,run_context,heartbeat,heartbeat_check} + order_loop의 12 부분(틱 루프 시간축)
+- [ ] ❎ **12/orchestration** ← trader/loop/orchestrator(TradingLoop) + scanner/{engine_registry,scan_profile} ★D8(오케스트레이션 메타)
+- [ ] ❎ **12/boot** ← trader/main.py(엔트리포인트)
+
+### 출력폴더 (얇게, 마지막)
+- [ ] ❎ **discord/** ← v3_discord/interface/{bot/commands/{scan,ops},formatters/{brief_formatter,discord_scan_formatter,ops_formatter},llm/ollama_advisor} + scanner/brief_writer(CandidateBrief 생성·ops.py 소비)
+- [ ] ❎ **telegram/** ← trader/interface/telegram/alerts
+- [ ] ❎ **dashboard/** ← trader/loop/dashboard_producer · shared/contracts/dashboard_state 계약
+
+---
+
+## 3. 결정 확정 (LOCKED — 대표님 승인 2026-06-21)
+
+| # | 결정 | **확정** | 이유 |
+|---|---|---|---|
+| D1 | `02/flow_signals` 별 폴더 신설(수급/microstructure 8개) | ✅ **신설** | KR 수급·호가 = 차트패턴과 직교축 |
+| D3 | overhead_supply·limit_up = 02 vs 03 | ✅ **02 잔류** | per-candidate KeyLevels(스캔-와이드 아님) |
+| D7 | datasources(fetch 20) = shared vs 01/providers | ✅ **01/providers** | 데이터 fetch=발굴 입구 |
+| D11 | order_loop 08/12 분해 | ✅ **attended·후순위** | 733줄 god-fn·order-path. ⚠️**나중에 제대로 처리**(대표님 지침) — 봇가동 後 flow/08 plan |
+
+> 그 외(D2 dart→02·fundamentals, D4 breadth 폴더쪼갬→03, D5 orchestrator→01, D6 provider_bundle→01, D8 registry/profile→12,
+> D14 risk_sizer→07/sizing, kospi_regime→03 유지, thesis_cohort→11 유지, re-export shim 폐기)도 권고대로 확정.
+
+---
+
+## 4. 안전·검증 규율
+
+- 각 루프: 자료조사(flow/NN/research/<폴더>.md) → 구현계획(flow/NN/plan/<폴더>.md) → 이동·보완 → 검수(Codex+자체, order-path 최상) → 재검수 → pytest 회귀 0 + ruff → plan을 완료보고서로 → 이 파일 ✅ → 커밋(명시 pathspec).
+- **로직 불변**: 단순 이관은 byte-identical(경로만). 알고리즘 보완은 별도 표기·검수.
+- **shadow 불변식 보존**: 실주문 submit(`kis_order_client`)은 ENABLE_TRADING 게이트 뒤. 0원·off라도 게이트 유지.
+- **dead 아닌 미배선 substrate 4종 제거 금지**: portfolio_allocator·trade_journal_cohort·trade_journal·thesis_cohort.

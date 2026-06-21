@@ -50,7 +50,20 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]**
+현재: **[2026-06-21 engine/ 단일 패키지 재구축 트랙 — discord+trader+common→단일 engine/ 12단계 갈아엎기 (대표님 /loop)]**
+대표님 /loop: discord/trader 프로세스 경계 해체 → 단일 `engine/` 12단계 패키지(`shared`=common 흡수)·출력은
+`discord/`·`telegram/`·`dashboard/` 분리·**shadow 매매**(실거래 API 키·모의계좌 X·단일 프로세스)·라이브=env 키 교체
++ENABLE_TRADING 플립(구조 불변). 작업 단위=engine 하위폴더 1개/루프(자료조사→구현계획→이동·보완→Codex+자체 검수
+[order-path 최상]→pytest 회귀 0+ruff→완료보고서→커밋). **Stage 0 매니페스트 완료·승인**(`flow/MIGRATION.md` SSOT:
+248파일 전수분류[4 병렬 에이전트 각 1차 Read]·**진짜중복 0·제거대상 0**["산으로 감"=배치 무질서, 삭제 아닌 재배치]·
+미배선 substrate 4종 유지[portfolio_allocator·trade_journal_cohort·trade_journal·thesis_cohort, 제거 금지]·이동충격
+핫스팟 models80/specialists77/datasources46). 결정 LOCKED: D1 flow_signals 신설·D3 overhead/limit_up 02잔류·D7
+datasources→01/providers·D11 order_loop 분해=attended 후순위(나중에 제대로 처리). **다음=Stage 1 `shared/utils`**
+(common→engine/shared 위상순[logging→utils→market_session→time_utils→quant→contracts]·과도기 re-export shim·
+byte-identity·import 전건 갱신·pytest 회귀 0). 예상 35–40 루프. 봇 off.
+
+─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
+[2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
 연결→살→돌리며 사후튜닝. 목표=**최고 수익률**(안전 추구 아님). 단계 워크플로우=자료조사(flow/NN/research)→
 구현계획(flow/NN/plan)→갈아엎기→검수(Codex+자체 둘 다 꼼꼼히)→보완→재검수. **이번 산출**: ①**진단**(발굴
