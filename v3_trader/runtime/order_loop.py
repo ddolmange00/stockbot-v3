@@ -391,7 +391,7 @@ def build_order_runtime(
             indicators = indicators_factory(quote_or_main_client)
         elif runtime.config.env == "paper":
             # Lazy import keeps the live feed out of the module's default import graph.
-            from v3_trader.execution.kis_indicator_feed import KisIndicatorFeed
+            from engine.signals.indicator_feed.kis_indicator_feed import KisIndicatorFeed
             indicators = KisIndicatorFeed(quote_or_main_client, alert=alert)
         live_feed_built = indicators is not None and not isinstance(indicators, NullIndicatorFeed)
     # KospiRegimeState cohort LABEL (measure-first axis, NOT a gate after the kospi_trend_ok

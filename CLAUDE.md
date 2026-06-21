@@ -87,8 +87,9 @@ R100·Codex 이동 clean; Codex E[SUE stale-EPS]·F[DART as_of=완료봉→주�
 패스** 권고(owner 판단·F는 risk-relevant). **`signals/event` 완료**(news_velocity byte-identical R100·Codex clean).
 **`signals/enrich` 완료**(signal_enrichment 패키지 6서브+enrich_runner R100·Codex clean·re-export 73 보존; ⚠️breadth
 [03 소속] transitional 동거→03 market_context서 engine/market_context로 재이관·MIGRATION 03 노트). **`signals/route` 완료**
-(engine_router·specialist_runner R100·Codex 이동 clean·패키지-import 처리). **다음 02 ❎**: indicator_feed(execution/
-kis_indicator_feed)·specialists(scanner/specialists 32+adapters+루트 신호 10·큰 유닛). 봇 off. 문서 구경로=migration-end 일괄.
+(engine_router·specialist_runner R100·Codex 이동 clean·패키지-import 처리). **`signals/indicator_feed` 완료**(첫 v3_trader
+이동·kis_indicator_feed R100·**Codex /codex-safety clean**[order-path 인접·order_loop API 보존·read-only 불변]). **다음 02
+❎=specialists**(scanner/specialists 32+adapters+루트 신호 10·**02 마지막·큰 유닛**·G specialist fail-soft과 같은 모듈군). 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog 7건**(이동과 무관 pre-existing·owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist
 fail-soft[MAJOR·availability·한 엔진 예외→전체 스캔 죽음·enricher 패턴 정렬 권고]**·H None-vote latent. owner T1(§5)도. data-pipeline 하드닝 패스 권고.
 

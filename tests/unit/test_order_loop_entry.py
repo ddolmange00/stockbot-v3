@@ -216,7 +216,7 @@ def test_paper_default_builds_live_indicator_feed(tmp_path):
     KisIndicatorFeed (rvol/atr live -> activation can fire -> paper entries accrue data) AND the
     paired KOSPI regime LABEL feed. This is the single load-bearing reversal: paper trades by
     default, with no flag — the prior structural-0 NullIndicatorFeed default is gone for paper."""
-    from v3_trader.execution.kis_indicator_feed import KisIndicatorFeed
+    from engine.signals.indicator_feed.kis_indicator_feed import KisIndicatorFeed
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(runtime)  # no indicators, no factory -> paper default
