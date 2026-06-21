@@ -40,9 +40,14 @@ MAJOR 1 반영[malformed R bool/str 오염·크래시 → _pnl_from_dict numeric
 위반) → ⑤ 빌더+sink는 order-path 묶음(라이브 점화·마스터플랜 08/09 후)으로 보류. **flow/10 pure substrate
 ①②③④ 완성.** **04 _build_ranked 분해 완료**(`73cd8a3`, 마스터플랜 §3 item 3·엉킴#2 해소:
 _merge_specialist_votes[책임3·4]·_tag_confluence_cohorts[책임5·6] 추출·byte-identity·Codex 직접실행 동일
-실증·전체 baseline 회귀 0). **다음(자율)**: market_context 2단계 sub-state(trend/vol/flow — index OHLCV
-provider 자료조사 선결·시장 국면인지=고수익) or 05 boundary 명확화(마스터플랜 item 4·manifest/PIT 헤더).
-flow/00 §3 순서. 봇 off.
+실증·전체 baseline 회귀 0). **market_context 2단계 진행(시장 국면 인지=고수익)**: 자료조사(`10ff26d`, GPT Pro+grep 검증: index OHLCV
+provider 부재·VKOSPI 부재·trend/vol 방법론) → **① trend_state**(`b26b596`, common/quant/market_regime.py:
+SMA/Wilder ADX/Donchian 5-vote·ADX 강도게이트; Codex MAJOR[corrupt OHLC fail-closed _bar_ok]) → **②
+volatility_state**(`68a93af`, realized-vol/ATR percentile·mid-rank·zero-disp guard·board 절대값 fallback;
+Codex MAJOR 2[상수 RV panic 오분류 수정·research ATR percentile 축 추가]). 둘 다 pure·trade-inert·order_loop
+무접촉·각 baseline 회귀 0. **다음(자율)**: ③ build_market_context 확장(index_bars optional →
+BoardContext.trend_state/volatility_state + composite_regime + raw metrics provenance, pure) → index OHLCV
+provider(라이브·probe 게이트)·kr_flow_state. 그 후 05 boundary 명확화·하락장 2단계. flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
