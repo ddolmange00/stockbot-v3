@@ -64,6 +64,10 @@ class BoardContext:
     index_up_breadth_down: bool | None = None  # "지수↑·종목↓" 플래그
     foreign_net_z20: float | None = None
     vkospi: float | None = None
+    # raw regime metrics (provenance 동결 — state별 forward verdict 측정용; market_regime.TrendMetrics/
+    # VolMetrics.to_dict). label(trend_state/volatility_state)과 별개로 원자료 보존(원칙 G·research §5).
+    trend_metrics: dict | None = None
+    vol_metrics: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -86,8 +90,20 @@ class MarketContext:
     hard_block: HardBlock | None = None  # None=거래가능 / not-None=거래소 객관 차단
 
     def to_dict(self) -> dict:
-        """provenance 직렬화용 (provenance.market_context = 이 dict). 결정론."""
-        return asdict(self)
+        """provenance 직렬화용 (provenance.market_context = 이 dict). 결정론.
+
+        trend_metrics/vol_metrics 는 None 일 때 board dict 에서 생략 — index regime 미배선(1차) 시
+        stage-1(breadth-only) 직렬화와 byte-identical 유지(candidate provenance None-drop 패턴 일관,
+        Codex MAJOR). 값이 있을 때만(2단계 index 배선) 직렬화 payload 에 등장.
+        """
+        d = asdict(self)
+        for board_key in ("kospi", "kosdaq"):
+            bd = d.get(board_key)
+            if isinstance(bd, dict):
+                for mk in ("trend_metrics", "vol_metrics"):
+                    if bd.get(mk) is None:
+                        bd.pop(mk, None)
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> MarketContext:
@@ -150,7 +166,15 @@ def _board_from_dict(bd: object) -> BoardContext:
         if isinstance(raw_themes, (list, tuple))
         else ()
     )
-    return BoardContext(sector_leaders=leaders, theme_hot=themes, **kwargs)
+    tm = src.get("trend_metrics")
+    vm = src.get("vol_metrics")
+    return BoardContext(
+        sector_leaders=leaders,
+        theme_hot=themes,
+        trend_metrics=tm if isinstance(tm, dict) else None,
+        vol_metrics=vm if isinstance(vm, dict) else None,
+        **kwargs,
+    )
 
 
 def _hard_block_from_dict(hb: object) -> HardBlock | None:

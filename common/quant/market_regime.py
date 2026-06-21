@@ -395,9 +395,20 @@ def compute_volatility_state(
     return state, metrics
 
 
+def compute_composite_regime(trend_state: str | None, volatility_state: str | None) -> str | None:
+    """trend x volatility -> composite regime LABEL (gate 아님·measure-first, research §4). 한쪽 None -> None.
+
+    예: bear_calm(장기지지 분할매수 기회)·bear_panic(방어). 절대 hard gate 아님 — cohort/soft 실험축(원칙 G).
+    """
+    if trend_state is None or volatility_state is None:
+        return None
+    return f"{trend_state}_{volatility_state}"
+
+
 __all__ = [
     "TrendMetrics",
     "VolMetrics",
+    "compute_composite_regime",
     "compute_trend_state",
     "compute_volatility_state",
 ]

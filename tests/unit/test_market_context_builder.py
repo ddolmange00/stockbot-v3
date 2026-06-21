@@ -1,6 +1,9 @@
 """market_context_builder (flow/03 Slice C) — breadth → MarketContext 구조화."""
 
+import datetime
+
 from common.contracts.market_context import MarketContext
+from common.market_data.daily_bar import DailyBar
 from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
 from v3_discord.scanner.pipeline.market_context_builder import build_market_context
 
@@ -59,3 +62,66 @@ def test_confidence_one_of_seven():
 def test_round_trip_serializable():
     mc = build_market_context(_snap(), "d", "t")
     assert MarketContext.from_dict(mc.to_dict()) == mc
+
+
+# ── 2단계: index regime 배선 ──────────────────────────────────────────────
+
+
+def _index_bars(start: float = 2000.0, step: float = 2.0, n: int = 300) -> list[DailyBar]:
+    bars = []
+    p = start
+    for i in range(n):
+        o, c = p, p + step
+        hi = max(o, c) * 1.008
+        lo = min(o, c) * 0.992
+        d = (datetime.date(2024, 1, 1) + datetime.timedelta(days=i)).strftime("%Y%m%d")
+        bars.append(DailyBar(date=d, open=o, high=hi, low=lo, close=c, volume=1_000_000.0))
+        p = c
+    return bars
+
+
+def test_index_bars_fill_trend_vol_composite():
+    bars = _index_bars()  # 꾸준한 상승추세
+    mc = build_market_context(_snap("STRONG"), "d", "t", kospi_index_bars=bars, kosdaq_index_bars=bars)
+    assert mc.kospi.trend_state == "bull"
+    assert mc.kospi.volatility_state is not None
+    assert mc.kospi.composite_regime is not None and mc.kospi.composite_regime.startswith("bull_")
+    assert mc.kospi.trend_metrics is not None and "vote" in mc.kospi.trend_metrics
+    assert mc.kospi.vol_metrics is not None
+    assert mc.data_sources.get("index_regime") == "krx_index_ohlcv"
+    assert mc.kospi.confidence > 1.0 / 7  # breadth 1 + trend/vol 2 = 3/7
+
+
+def test_no_index_bars_byte_identical_to_stage1():
+    # index_bars 미제공 → 1차 PR(breadth-only)과 동일 provenance (랭킹-inert)
+    mc = build_market_context(_snap("STRONG", 2.5), "d", "t")
+    assert mc.kospi.trend_state is None
+    assert mc.kospi.volatility_state is None
+    assert mc.kospi.composite_regime is None
+    assert mc.kospi.trend_metrics is None
+    assert mc.kospi.vol_metrics is None
+    assert abs(mc.kospi.confidence - 1.0 / 7) < 1e-9
+    assert "index_regime" not in mc.data_sources
+    # 직렬화도 stage-1 byte-identical: 신규 metrics 필드는 None → board dict 에서 생략 (Codex MAJOR)
+    d = mc.to_dict()
+    assert "trend_metrics" not in d["kospi"] and "vol_metrics" not in d["kospi"]
+    assert "trend_metrics" not in d["kosdaq"] and "vol_metrics" not in d["kosdaq"]
+
+
+def test_index_regime_raw_provenance_round_trip():
+    mc = build_market_context(_snap("STRONG"), "d", "t", kospi_index_bars=_index_bars())
+    back = MarketContext.from_dict(mc.to_dict())
+    assert back.kospi.trend_state == mc.kospi.trend_state
+    assert back.kospi.trend_metrics == mc.kospi.trend_metrics
+    assert back.kospi.vol_metrics == mc.kospi.vol_metrics
+    assert back.kospi.composite_regime == mc.kospi.composite_regime
+    assert back == mc
+
+
+def test_board_specific_index_bars():
+    up = _index_bars(2000.0, 2.0, 300)   # bull
+    down = _index_bars(3000.0, -2.0, 300)  # bear
+    mc = build_market_context(_snap("STRONG"), "d", "t", kospi_index_bars=up, kosdaq_index_bars=down)
+    assert mc.kospi.trend_state == "bull"
+    assert mc.kosdaq.trend_state == "bear"
+    assert mc.kospi != mc.kosdaq
