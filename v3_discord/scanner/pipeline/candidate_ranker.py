@@ -18,7 +18,10 @@ import math
 from common.contracts.candidate_schema import PLAYBOOK_ORDER
 from common.utils.logging import get_logger
 from v3_discord.scanner.activation_policy import merge_activation_conditions
-from v3_discord.scanner.htf_support import compute_htf_support_zone
+from v3_discord.scanner.htf_support import (
+    compute_htf_support_zone,
+    compute_support_zone_state_tags,
+)
 from v3_discord.scanner.level_confluence import compute_level_confluence
 from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
 from v3_discord.scanner.pipeline.family_score_aggregator import aggregate
@@ -84,10 +87,12 @@ def _tag_value_cohorts(votes: list[str], candidate: ScoredCandidate, bar) -> Non
     """
     cohort_tags = compute_quality_reversal_cohort(votes)
     votes.extend(cohort_tags)
-    htf_zone = compute_htf_support_zone(
-        candidate.classified.completed_daily_history or (), price=bar.close, atr=bar.atr_14
-    )
+    daily_history = candidate.classified.completed_daily_history or ()
+    htf_zone = compute_htf_support_zone(daily_history, price=bar.close, atr=bar.atr_14)
     votes.extend(compute_bear_accumulate(cohort_tags, htf_zone))
+    # 1단계-3: 지지 zone 상태(hold/broken/reclaim) cohort 태그 — bear-accumulate cohort를 상태로 층화
+    # (reclaim=반전 진입·broken=회피). family={}·랭킹 inert·forward 측정용(원칙 G).
+    votes.extend(compute_support_zone_state_tags(daily_history, htf_zone))
 
 
 def _merge_specialist_votes(
