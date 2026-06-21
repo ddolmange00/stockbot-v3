@@ -46,7 +46,7 @@ __all__ = [
 
 # Chart-maturation vocabulary — the EXACT positive engine_votes strings a specialist emits when a
 # long setup has fired/matured (pullback in, support-hold, squeeze-fire, reversal, breakout-ready).
-# Confirmed verbatim from v3_discord/scanner/specialists/adapters.py (the *_DETECTED / *_NEAR_PIVOT /
+# Confirmed verbatim from engine/signals/specialists/adapters.py (the *_DETECTED / *_NEAR_PIVOT /
 # CONNORS_RSI_*OVERSOLD / ANCHORED_VWAP_* / MTF_ALIGNED votes). Excludes neutral/negative tokens
 # (*_NOT_EVALUATED, *_EVALUATED_FALSE, *_OVERBOUGHT, ANCHORED_VWAP_ABOVE/BELOW_BOTH) and all
 # signal_enrichment risk/lagging tags. LABEL-ONLY: this set never gates ranking/entry (원칙 G).

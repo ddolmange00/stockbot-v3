@@ -75,7 +75,8 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **discovery/providers** ← scanner/datasources/ (20파일·rename datasources→providers·41 재배선·Codex 이동 clean·4324 회귀 0) ⚠️3 MAJOR parser 버그 적출→§5 보완 backlog
 
 ### engine/02_signals/  (route·specialist·enrich)
-- [ ] ❎ **02/specialists** ← scanner/specialists/* (32+adapters) + scanner/{anchored_vwap,connors_rsi,htf_support,weekly_bars,level_confluence,intraday_signals,trend_state? } · per-stock 차트/지표 디텍터
+- [x] ✅ **signals/specialists** ← scanner/specialists/ 폴더(39) + 루트 6(anchored_vwap·connors_rsi·htf_support·weekly_bars·level_confluence·intraday_signals) (45파일 R100·Codex 이동 clean·순환 0·4327) ⚠️Codex I lookahead(6 디텍터)→§5b
+  - **⇒ 02 signals stage 완료** (factors·flow_signals·fundamentals·event·enrich·route·indicator_feed·specialists ✅ · breadth만 03 재이관)
 - [x] ✅ **signals/factors** ← scanner/{rs_rating,factor_momentum} (byte-identical R100·Codex clean[이동+lookahead/div0/NaN]·4327 회귀 0)
 - [x] ✅ **signals/flow_signals** ← scanner/{broker_flow,supply_flow,foreign_member_trend,credit_balance,short_interest,execution_strength,order_book_imbalance,close_strength} (8모듈 byte-identical R100·Codex 이동 clean·4327) ⚠️Codex credit lookahead(providers)→§5b
 - [x] ✅ **signals/fundamentals** ← scanner/{piotroski,sue_pead,dart_disclosure} (3모듈 byte-identical R100·Codex 이동 clean·4327) ⚠️Codex E/F(인접 모듈)→§5b
@@ -181,5 +182,6 @@ breadth/sector cohort·Track2 측정 오염). 맹신 금지로 3건 실코드 �
 | F | `scan_runner.py:408,416,732` + `dart_client.py:172` + `live_providers.py:345` | ⏳ **deferred**(MEDIUM-HIGH·risk·owner 설계) | DART 공시 as_of=`latest_completed_date`(가격봉 완료일)로 고정 → 월요일 장전 스캔이 금요일까지만 조회 → **주말/장전 hard-risk 공시(상폐·횡령) fail-open**. ⚠️**설계결정**: PIT 일관성(완료봉 앵커) vs hard-risk 신선도(scan-time DART) — owner 택1. 권고=risk 필터는 scan-time as-of. Codex 적출·검증완료(fundamentals 검수 중·이동 파일 무관) |
 | G | `specialist_runner.py:69,72` + `scan_orchestrator.py:318` | ⏳ **deferred**(MAJOR·availability·우선) | `run_all_specialists` handler 예외 미감쌈·comprehension → **한 specialist 엔진 예외가 전체 스캔 죽임**(zero candidates). enricher는 의도적 fail-soft(scan_orchestrator:317-325 주석·과거 Codex 감사)인데 specialist 미하드닝=평행 리스크(오버사이트 추정). **권고**: enricher 패턴 정렬(per-engine try→loud log+ranking-inert error vote `_not_implemented_engine` 동형)+회귀테스트. behavior 변경→focused 보완. Codex 적출·실코드 검증완료(2026-06-22 route 검수 중) |
 | H | `family_score_aggregator.py:28` + `candidate_ranker.py:115` (04) | ⏳ **deferred**(MEDIUM·latent) | `None` SpecialistVote → vote.family_scores/votes 무조건 접근 crash. 단 현 38 엔진 None 미생산=latent(빈 vote는 clean). 04 ranking 이동 시 가드. Codex 적출 |
+| I | `engine/signals/specialists/{head_shoulders_top,triple_bottom,symmetrical_triangle,price_channel,descending_triangle,vcp}.py` | ⏳ **다음 우선 보완**(MAJOR·lookahead) | **최신봉을 pivot 구조 확정 ∧ breakout/breakdown 판정에 동시 사용**=circular leak(같은 봉이 패턴 완성+트리거). Codex point-bar repro 확정·precedent grep(double_top·rectangle은 `base[:-1]` 사용, 6 디텍터 0). lookahead=학습루프 오염 top PITFALL. **권고**: 6 디텍터 구조 확정을 `base[:-1]`로 정렬(double_top/rectangle 동형)+회귀테스트(최신봉만 패턴 완성 시 미확정). **다음 iteration focused 보완**. Codex 적출·검증완료(2026-06-22 specialists 검수 중) |
 
 > 검증: pytest 4327(4324+신규 3)·ruff clean·Codex 재검수(#2/#3 clean·#1 risk 인정·#3 테스트 충실화 반영).

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.falling_wedge import (
+from engine.signals.specialists.falling_wedge import (
     FallingWedgeParams,
     detect_falling_wedge,
 )

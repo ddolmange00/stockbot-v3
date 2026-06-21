@@ -7,12 +7,12 @@ bars_finite_valid 불변식(high>={open,close}>=low)을 빌더가 지킨다.
 from __future__ import annotations
 
 from engine.shared.market_data.daily_bar import DailyBar
-from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
-from v3_discord.scanner.specialists.adapters import volume_dryup_engine
-from v3_discord.scanner.specialists.volume_dryup import (
+from engine.signals.specialists.adapters import volume_dryup_engine
+from engine.signals.specialists.volume_dryup import (
     VolumeDryupParams,
     detect_volume_dryup,
 )
+from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 
 
 def _bar(close: float, *, vol: float = 1000.0, open_: float | None = None,

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.specialists.rounding_bottom import (
+from engine.signals.specialists.rounding_bottom import (
     RoundingBottomParams,
     detect_rounding_bottom,
 )

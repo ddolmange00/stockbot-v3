@@ -4,7 +4,7 @@ import datetime
 import math
 
 from engine.shared.market_data.daily_bar import DailyBar
-from v3_discord.scanner.htf_support import compute_htf_support_zone
+from engine.signals.specialists.htf_support import compute_htf_support_zone
 
 
 def _date(i: int) -> str:

@@ -1,4 +1,4 @@
-"""Tests for the pure VCP detector (v3_discord/scanner/specialists/vcp.py).
+"""Tests for the pure VCP detector (engine/signals/specialists/vcp.py).
 
 Synthetic daily-bar fixtures only — no I/O. Verifies the structural verdict, the
 honest-None vs analyzable-non-pattern contract, and the anti-look-ahead guards
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.vcp import VcpParams, detect_vcp
+from engine.signals.specialists.vcp import VcpParams, detect_vcp
 
 
 @dataclass

@@ -17,7 +17,7 @@ from engine.signals.flow_signals.order_book_imbalance import (
     OrderBookSnapshot,
     compute_obi,
 )
-from v3_discord.scanner.intraday_signals import (
+from engine.signals.specialists.intraday_signals import (
     IntradayParams,
     MinuteBarLike,
     compute_orb,

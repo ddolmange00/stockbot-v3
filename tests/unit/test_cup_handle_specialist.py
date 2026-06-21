@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.cup_handle import CupHandleParams, detect_cup_handle
+from engine.signals.specialists.cup_handle import CupHandleParams, detect_cup_handle
 
 
 @dataclass

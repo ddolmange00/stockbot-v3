@@ -88,10 +88,13 @@ R100·Codex 이동 clean; Codex E[SUE stale-EPS]·F[DART as_of=완료봉→주�
 **`signals/enrich` 완료**(signal_enrichment 패키지 6서브+enrich_runner R100·Codex clean·re-export 73 보존; ⚠️breadth
 [03 소속] transitional 동거→03 market_context서 engine/market_context로 재이관·MIGRATION 03 노트). **`signals/route` 완료**
 (engine_router·specialist_runner R100·Codex 이동 clean·패키지-import 처리). **`signals/indicator_feed` 완료**(첫 v3_trader
-이동·kis_indicator_feed R100·**Codex /codex-safety clean**[order-path 인접·order_loop API 보존·read-only 불변]). **다음 02
-❎=specialists**(scanner/specialists 32+adapters+루트 신호 10·**02 마지막·큰 유닛**·G specialist fail-soft과 같은 모듈군). 봇 off. 문서 구경로=migration-end 일괄.
-**⚠️§5b backlog 7건**(이동과 무관 pre-existing·owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist
-fail-soft[MAJOR·availability·한 엔진 예외→전체 스캔 죽음·enricher 패턴 정렬 권고]**·H None-vote latent. owner T1(§5)도. data-pipeline 하드닝 패스 권고.
+이동·kis_indicator_feed R100·**Codex /codex-safety clean**). **`signals/specialists` 완료**(최대 유닛 45파일 R100·Codex
+이동 clean·순환 0; Codex **I lookahead 적출**=6 디텍터[head_shoulders_top·triple_bottom·symmetrical_triangle·price_channel·
+descending_triangle·vcp]가 최신봉을 pivot 확정∧breakout 동시사용=circular leak·repro+precedent[double_top/rectangle은
+base[:-1]] 검증). **⇒ 02 signals stage 완료**(8 하위폴더 ✅). **다음=lookahead 보완 I(focused·우선)**: 6 디텍터 base[:-1]
+정렬+회귀테스트 → 이후 03 market_context(첫=breadth 재이관). 봇 off. 문서 구경로=migration-end 일괄.
+**⚠️§5b backlog 8건**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·
+H None-vote·**I lookahead[MAJOR·6 디텍터·다음 보완]**. owner T1(§5)도. data-pipeline+lookahead 하드닝 패스 권고.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

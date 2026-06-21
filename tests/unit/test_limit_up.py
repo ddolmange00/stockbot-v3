@@ -10,7 +10,7 @@ import types
 
 import pytest
 
-from v3_discord.scanner.specialists.limit_up import (
+from engine.signals.specialists.limit_up import (
     LIMIT_UP_FAR,
     LIMIT_UP_MID,
     LIMIT_UP_NEAR,

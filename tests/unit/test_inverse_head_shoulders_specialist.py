@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.specialists.inverse_head_shoulders import (
+from engine.signals.specialists.inverse_head_shoulders import (
     InverseHsParams,
     detect_inverse_head_shoulders,
 )

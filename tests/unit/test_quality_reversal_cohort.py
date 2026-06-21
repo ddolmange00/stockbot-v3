@@ -13,15 +13,15 @@ from engine.signals.enrich import (
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
 )
+from engine.signals.specialists.reversal_confirmation import (
+    TAG_NO_REVERSAL,
+    TAG_REVERSAL_CONFIRMED,
+)
 from v3_discord.scanner.quality_reversal_cohort import (
     TAG_QUALITY_DIP_ONLY,
     TAG_REVERSAL_ONLY,
     TAG_VALUE_PULLBACK_COHORT,
     compute_quality_reversal_cohort,
-)
-from v3_discord.scanner.specialists.reversal_confirmation import (
-    TAG_NO_REVERSAL,
-    TAG_REVERSAL_CONFIRMED,
 )
 
 _Q = TAG_FUND_QUALITY_STRONG

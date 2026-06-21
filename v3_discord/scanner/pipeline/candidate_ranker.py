@@ -17,12 +17,12 @@ import math
 
 from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.activation_policy import merge_activation_conditions
-from v3_discord.scanner.htf_support import (
+from engine.signals.specialists.htf_support import (
     compute_htf_support_zone,
     compute_support_zone_state_tags,
 )
-from v3_discord.scanner.level_confluence import compute_level_confluence
+from engine.signals.specialists.level_confluence import compute_level_confluence
+from v3_discord.scanner.activation_policy import merge_activation_conditions
 from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
 from v3_discord.scanner.pipeline.family_score_aggregator import aggregate
 from v3_discord.scanner.quality_reversal_cohort import (

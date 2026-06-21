@@ -23,7 +23,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from v3_discord.scanner.intraday_signals import (
+from engine.signals.specialists.intraday_signals import (
     IntradayParams,
     MinuteBarLike,
     _regular_session_bars,

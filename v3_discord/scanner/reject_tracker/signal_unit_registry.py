@@ -68,8 +68,8 @@ from engine.signals.enrich.momentum import (
     TAG_SECTOR_LEADING,
 )
 from engine.signals.enrich.news import TAG_NEWS_VELOCITY
-from v3_discord.scanner.specialists.limit_up import LIMIT_UP_TAGS
-from v3_discord.scanner.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
+from engine.signals.specialists.limit_up import LIMIT_UP_TAGS
+from engine.signals.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
 
 # Family groupings (for the edge table). NOTE: this is the producing DOMAIN, NOT a bullish/bearish verdict
 # — direction is NOT pre-judged here (that is the very "plausible score" anti-pattern measure-first

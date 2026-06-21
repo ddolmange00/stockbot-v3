@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.specialists.descending_triangle import (
+from engine.signals.specialists.descending_triangle import (
     DescendingTriangleParams,
     detect_descending_triangle,
 )

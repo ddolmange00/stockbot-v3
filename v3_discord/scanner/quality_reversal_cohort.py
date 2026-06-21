@@ -30,8 +30,8 @@ from engine.signals.enrich import (
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
 )
-from v3_discord.scanner.level_confluence import ConfluenceZone
-from v3_discord.scanner.specialists.reversal_confirmation import (
+from engine.signals.specialists.level_confluence import ConfluenceZone
+from engine.signals.specialists.reversal_confirmation import (
     TAG_NO_REVERSAL,
     TAG_REVERSAL_CONFIRMED,
 )

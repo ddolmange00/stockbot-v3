@@ -20,25 +20,25 @@ from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAY
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.signals.route import engine_router
 from engine.signals.route.specialist_runner import run_specialist
-from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
-from v3_discord.scanner.specialists import adapters
-from v3_discord.scanner.specialists.adapters import (
+from engine.signals.specialists import adapters
+from engine.signals.specialists.adapters import (
     breakout_volume as _bv_engines,
 )
-from v3_discord.scanner.specialists.adapters import (
+from engine.signals.specialists.adapters import (
     chart_patterns as _cp_engines,
 )
-from v3_discord.scanner.specialists.adapters import (
+from engine.signals.specialists.adapters import (
     reversion as _rev_engines,
 )
-from v3_discord.scanner.specialists.gapdown import GapdownResult
-from v3_discord.scanner.specialists.momentum import PocketPivotResult
-from v3_discord.scanner.specialists.oversold import OversoldResult
-from v3_discord.scanner.specialists.pullback import PullbackResult
-from v3_discord.scanner.specialists.squeeze import BBSqueezeResult, TTMSqueezeResult
-from v3_discord.scanner.specialists.tail_reversion import TailReversionResult
-from v3_discord.scanner.specialists.vcp import VcpResult
-from v3_discord.scanner.specialists.volume_surge import VolumeSurgeResult
+from engine.signals.specialists.gapdown import GapdownResult
+from engine.signals.specialists.momentum import PocketPivotResult
+from engine.signals.specialists.oversold import OversoldResult
+from engine.signals.specialists.pullback import PullbackResult
+from engine.signals.specialists.squeeze import BBSqueezeResult, TTMSqueezeResult
+from engine.signals.specialists.tail_reversion import TailReversionResult
+from engine.signals.specialists.vcp import VcpResult
+from engine.signals.specialists.volume_surge import VolumeSurgeResult
+from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 
 # --------------------------------------------------------------------------- #
 # helpers
@@ -637,7 +637,7 @@ def test_overhead_supply_engine_short_history_not_evaluated():
 
 
 def test_overhead_supply_engine_emits_zone_and_tag():
-    from v3_discord.scanner.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
+    from engine.signals.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
 
     vote = adapters.overhead_supply_engine(_classified(_overhead_supply_history()))
     assert len(vote.votes) == 1 and vote.votes[0] in OVERHEAD_SUPPLY_TAGS
@@ -666,7 +666,7 @@ def test_limit_up_engine_no_history():
 
 
 def test_limit_up_engine_emits_tag_and_levels():
-    from v3_discord.scanner.specialists.limit_up import LIMIT_UP_TAGS
+    from engine.signals.specialists.limit_up import LIMIT_UP_TAGS
 
     vote = adapters.limit_up_engine(_classified(_limit_up_history()))
     assert len(vote.votes) == 1 and vote.votes[0] in LIMIT_UP_TAGS

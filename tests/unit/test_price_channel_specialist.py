@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.price_channel import (
+from engine.signals.specialists.price_channel import (
     PriceChannelParams,
     detect_price_channel,
 )

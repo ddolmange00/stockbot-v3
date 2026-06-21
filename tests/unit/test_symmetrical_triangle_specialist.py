@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.specialists.symmetrical_triangle import (
+from engine.signals.specialists.symmetrical_triangle import (
     SymmetricalTriangleParams,
     detect_symmetrical_triangle,
 )

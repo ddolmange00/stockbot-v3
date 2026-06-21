@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.reversal_confirmation import (
+from engine.signals.specialists.reversal_confirmation import (
     ReversalSignalParams,
     compute_reversal_signal,
 )

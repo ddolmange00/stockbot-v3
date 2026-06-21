@@ -98,7 +98,7 @@ def _parse_detected_tags_by_file() -> dict[str, set[str]]:
                 return kw.value.value
         return None
 
-    adir = pathlib.Path("v3_discord/scanner/specialists/adapters")
+    adir = pathlib.Path("engine/signals/specialists/adapters")
     out: dict[str, set[str]] = {}
     for f in sorted(adir.glob("*.py")):
         if f.name.startswith("_"):

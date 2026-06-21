@@ -8,7 +8,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 
-from v3_discord.scanner.weekly_bars import (
+from engine.signals.specialists.weekly_bars import (
     MtfParams,
     WeeklyAggParams,
     aggregate_weekly,

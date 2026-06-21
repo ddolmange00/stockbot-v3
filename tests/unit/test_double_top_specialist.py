@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.specialists.double_top import (
+from engine.signals.specialists.double_top import (
     DoubleTopParams,
     detect_double_top,
 )

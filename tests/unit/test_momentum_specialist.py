@@ -6,7 +6,7 @@ look-ahead 금지(오늘 제외 윈도우)·honest-None(불충분/손상)·매�
 from __future__ import annotations
 
 from engine.shared.market_data.daily_bar import DailyBar
-from v3_discord.scanner.specialists.momentum import (
+from engine.signals.specialists.momentum import (
     MomentumParams,
     detect_52w_breakout,
     detect_pocket_pivot,

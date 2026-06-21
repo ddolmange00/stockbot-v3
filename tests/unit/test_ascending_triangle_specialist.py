@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.ascending_triangle import (
+from engine.signals.specialists.ascending_triangle import (
     AscendingTriangleParams,
     detect_ascending_triangle,
 )

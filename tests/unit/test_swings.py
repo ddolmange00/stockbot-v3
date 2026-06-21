@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists._swings import (
+from engine.signals.specialists._swings import (
     Swing,
     SwingParams,
     contraction_depths,

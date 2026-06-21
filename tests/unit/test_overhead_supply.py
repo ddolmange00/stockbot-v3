@@ -10,7 +10,7 @@ import types
 
 import pytest
 
-from v3_discord.scanner.specialists.overhead_supply import (
+from engine.signals.specialists.overhead_supply import (
     OVERHEAD_SUPPLY_CLEAR,
     OVERHEAD_SUPPLY_HEAVY,
     OVERHEAD_SUPPLY_LIGHT,

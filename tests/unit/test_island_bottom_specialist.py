@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.specialists.island_bottom import (
+from engine.signals.specialists.island_bottom import (
     IslandBottomParams,
     detect_island_bottom,
 )

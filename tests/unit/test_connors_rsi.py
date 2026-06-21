@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.connors_rsi import (
+from engine.signals.specialists.connors_rsi import (
     ConnorsRsiParams,
     _percent_rank,
     _streak_series,

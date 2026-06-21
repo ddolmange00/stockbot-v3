@@ -7,7 +7,7 @@ will produce these directly. v3_discord cannot import v3_trader, so the daily-ba
 that a common parser yields MUST itself live in common — symmetric with
 :class:`engine.shared.market_data.kis_minute_records.MinuteBar`.
 
-Structurally satisfies ``v3_discord.scanner.specialists._util.DailyBarLike``
+Structurally satisfies ``engine.signals.specialists._util.DailyBarLike``
 (``date``/``open``/``high``/``low``/``close``/``volume``). Validation (finite, positive,
 coherent high/low) is the detector's job via ``bars_finite_valid`` — this model stays a
 plain value object and never fabricates.

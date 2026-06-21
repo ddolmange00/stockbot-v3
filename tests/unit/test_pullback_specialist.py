@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.pullback import (
+from engine.signals.specialists.pullback import (
     PullbackParams,
     detect_52w_high_pullback,
 )

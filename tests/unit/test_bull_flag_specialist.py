@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.bull_flag import BullFlagParams, detect_bull_flag
+from engine.signals.specialists.bull_flag import BullFlagParams, detect_bull_flag
 
 
 @dataclass

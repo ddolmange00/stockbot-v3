@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.volume_surge import (
+from engine.signals.specialists.volume_surge import (
     VolumeSurgeParams,
     detect_volume_money_surge,
 )

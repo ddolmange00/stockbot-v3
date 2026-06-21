@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.trend_state import (
+from engine.signals.specialists.trend_state import (
     TrendState,
     TrendStateParams,
     compute_trend_state,

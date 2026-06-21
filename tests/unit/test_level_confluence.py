@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from v3_discord.scanner.level_confluence import (
+from engine.signals.specialists.level_confluence import (
     ConfluenceParams,
     compute_level_confluence,
 )

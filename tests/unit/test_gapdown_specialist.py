@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.gapdown import detect_gapdown_reclaim
+from engine.signals.specialists.gapdown import detect_gapdown_reclaim
 
 
 @dataclass

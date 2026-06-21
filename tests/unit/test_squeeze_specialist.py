@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.squeeze import (
+from engine.signals.specialists.squeeze import (
     SqueezeParams,
     _percentile,
     detect_bb_squeeze,

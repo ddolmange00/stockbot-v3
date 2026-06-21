@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.bull_pennant import (
+from engine.signals.specialists.bull_pennant import (
     BullPennantParams,
     detect_bull_pennant,
 )

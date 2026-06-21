@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.oversold import detect_oversold_reversal
+from engine.signals.specialists.oversold import detect_oversold_reversal
 
 
 @dataclass

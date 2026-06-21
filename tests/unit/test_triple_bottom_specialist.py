@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.specialists.triple_bottom import (
+from engine.signals.specialists.triple_bottom import (
     TripleBottomParams,
     detect_triple_bottom,
 )

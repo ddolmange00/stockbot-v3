@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.anchored_vwap import (
+from engine.signals.specialists.anchored_vwap import (
     AnchoredVwapParams,
     _compute_anchored_vwap,
     _find_extreme_anchor_idx,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.tail_reversion import (
+from engine.signals.specialists.tail_reversion import (
     TailReversionParams,
     detect_tail_risk_reversion,
 )

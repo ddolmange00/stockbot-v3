@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.specialists.double_bottom import (
+from engine.signals.specialists.double_bottom import (
     DoubleBottomParams,
     detect_double_bottom,
 )

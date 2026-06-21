@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.specialists.rectangle_breakout import (
+from engine.signals.specialists.rectangle_breakout import (
     RectangleParams,
     detect_rectangle_breakout,
 )

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from v3_discord.scanner.specialists.head_shoulders_top import (
+from engine.signals.specialists.head_shoulders_top import (
     HeadShouldersTopParams,
     detect_head_shoulders_top,
 )
