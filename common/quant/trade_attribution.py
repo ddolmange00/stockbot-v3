@@ -176,4 +176,55 @@ class TradeAttribution:
         }
 
 
-__all__ = ["Excursions", "TradeAttribution", "compute_mfe_mae"]
+@dataclass(frozen=True)
+class PnlAttribution:
+    """6(8)-way implementation-shortfall decomposition of one closed trade (KRW, long basis).
+
+    A PURE container — the decomposition math lives in ``compute_pnl_attribution`` (slice 3). Every
+    field is ``None`` by default = "not computable" (honest, never a fabricated 0; a real 0 is a real
+    0). The PARENT identity (Perold 1988) is ``implementation_shortfall = paper_gross - realized_net``;
+    it must equal the SUM of the children (drift + fill-quality + missed-opportunity + commission +
+    STT + surtax + temp-impact + perm-impact). ``entry_slippage_krw`` / ``exit_slippage_krw`` are the
+    RAW per-leg slippage for logging/diagnosis ONLY — they are NOT summed into IS (that would double
+    count: raw = drift + fill-quality-residual + impact, and those three are the summed children).
+    """
+
+    paper_gross_pnl_krw: float | None = None          # s*Q*(a_x - a_e), no cost/slippage ideal
+    realized_gross_pnl_krw: float | None = None       # s*q*(f_x - f_e), real fills, pre-cost
+    realized_net_pnl_krw: float | None = None         # gross - commission - stt - surtax
+    realized_r_multiple: float | None = None          # net / (R*qty), Van Tharp expectancy input
+    implementation_shortfall_krw: float | None = None  # PARENT = paper_gross - realized_net
+    # IS children (summed) ---------------------------------------------------------------------
+    arrival_drift_slippage_krw: float | None = None   # 1a: market drifted entry->fill
+    fill_quality_residual_krw: float | None = None    # 1b: residual after drift+impact (Perold)
+    missed_opportunity_cost_krw: float | None = None   # 3: s*(Q-q)*(a_x-a_e), can be negative
+    commission_krw: float | None = None               # 4: both legs
+    securities_transaction_tax_krw: float | None = None  # 5a: sell-side STT
+    agriculture_surtax_krw: float | None = None       # 5b: sell-side 농특세 (None until split)
+    temporary_market_impact_krw: float | None = None  # 6a: recovers post-trade
+    permanent_market_impact_krw: float | None = None  # 6b: does not recover
+    # RAW per-leg slippage (logging only — NOT summed into IS) -----------------------------------
+    entry_slippage_krw: float | None = None           # s*q*(f_e - a_e)
+    exit_slippage_krw: float | None = None            # -s*q*(f_x - a_x)
+
+    def to_dict(self) -> dict:
+        return {
+            "paper_gross_pnl_krw": self.paper_gross_pnl_krw,
+            "realized_gross_pnl_krw": self.realized_gross_pnl_krw,
+            "realized_net_pnl_krw": self.realized_net_pnl_krw,
+            "realized_r_multiple": self.realized_r_multiple,
+            "implementation_shortfall_krw": self.implementation_shortfall_krw,
+            "arrival_drift_slippage_krw": self.arrival_drift_slippage_krw,
+            "fill_quality_residual_krw": self.fill_quality_residual_krw,
+            "missed_opportunity_cost_krw": self.missed_opportunity_cost_krw,
+            "commission_krw": self.commission_krw,
+            "securities_transaction_tax_krw": self.securities_transaction_tax_krw,
+            "agriculture_surtax_krw": self.agriculture_surtax_krw,
+            "temporary_market_impact_krw": self.temporary_market_impact_krw,
+            "permanent_market_impact_krw": self.permanent_market_impact_krw,
+            "entry_slippage_krw": self.entry_slippage_krw,
+            "exit_slippage_krw": self.exit_slippage_krw,
+        }
+
+
+__all__ = ["Excursions", "PnlAttribution", "TradeAttribution", "compute_mfe_mae"]
