@@ -15,9 +15,9 @@ Coverage map (per the classify() transition table):
 
 from __future__ import annotations
 
+from engine.entry.execution.broker_order_view import BrokerOrderStatus, BrokerOrderView
 from engine.entry.execution.order_state_machine import OrderState, OrderStateMachine
 from engine.entry.execution.paper_broker import OrderType, Side
-from v3_trader.execution.broker_order_view import BrokerOrderStatus, BrokerOrderView
 from v3_trader.execution.order_reconciler import (
     MismatchCause,
     ReconcileOutcome,

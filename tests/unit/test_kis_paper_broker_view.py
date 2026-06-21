@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import pytest
 
+from engine.entry.execution.broker_order_view import BrokerOrderStatus
 from engine.entry.execution.order_state_machine import OrderStateMachine
 from engine.entry.execution.paper_broker import OrderType, Side
-from v3_trader.execution.broker_order_view import BrokerOrderStatus
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.kis_paper_broker_view import (
     ExitContext,

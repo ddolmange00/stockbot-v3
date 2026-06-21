@@ -298,8 +298,8 @@ def test_all_sidecars_snapshot_and_to_dict():
 # -- integration: registry ExitContext drives build_paper_broker_views (S1) --
 
 def test_registry_exit_context_drives_exit_view():
+    from engine.entry.execution.broker_order_view import BrokerOrderStatus
     from engine.entry.execution.order_state_machine import OrderStateMachine, OrderType
-    from v3_trader.execution.broker_order_view import BrokerOrderStatus
     from v3_trader.execution.kis_paper_broker_view import build_paper_broker_views
 
     osm = OrderStateMachine()

@@ -35,5 +35,10 @@ OSM(493줄·OrderStateMachine·OrderState·OrderEvent·OrderRecord) git mv → e
 재배선 12 소비처(order_loop·reconciler·protective·kis_paper_broker_view·observe_loop·test). 자기 의존=paper_broker[이미 engine]+shared·transitional 0.
 /codex-safety+/codex-redteam clean(전이 계약 보존·불법→ok=False·overfill fail-closed·순환 0). pytest 4331·drift 통과.
 
+## broker_order_view ✅(커밋 예정)
+broker_order_view.py(90줄·BrokerOrderView·BrokerOrderStatus) git mv → engine/entry/execution(R100 SHA256 cmp_exit=0).
+재배선 7 소비처(kis_order_view·kis_paper_broker_view·order_reconciler·test). 자기 의존=paper_broker[이미 engine]·transitional 0.
+/codex-safety+/codex-redteam clean(import-only·순환 0). pytest 4331·drift 통과.
+
 ## 다음
-broker_order_view(다음 base·7 소비).
+order_reconciler(5 소비·reconcile).

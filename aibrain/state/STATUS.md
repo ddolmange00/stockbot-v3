@@ -106,8 +106,9 @@ sub-package): **paper_broker ✅**(R100·base·engine.shared.*만·25 소비처[
 /codex-safety+/codex-redteam A/B clean; #2/#3/#4 입력검증 갭[음수 limit/fill·float qty·과대 slippage]=pre-existing byte-identical→**§5b-M**·owner 하드닝).
 ⚠️**execution=20파일**: 11 order-path→engine/entry/execution·**8 KIS read-only stack**(kis_auth/client/config/transport/feed/daily_records/minute_feed/
 order_records)=**architecture.md대로 잔류**(engine/shared/kis 승격=discord 라이브피드 배선과 묶어 deferred·선제이동 dangling 금지).
-**order_state_machine ✅**(OSM·R100 SHA-256·12 소비처 import-only·전이 계약 보존·/codex-safety+/codex-redteam clean). **다음 08 ❎**:
-broker_order_view(base·7)→order_reconciler→order_sidecar→protective_order_manager→entry_gate→position_ownership→
+**order_state_machine ✅**(OSM·R100·12 소비처·전이 계약 보존·/codex-safety+/codex-redteam clean). **broker_order_view ✅**(R100 SHA256·base·7 소비처
+import-only·/codex-safety+/codex-redteam clean). **다음 08 ❎**:
+order_reconciler→order_sidecar→protective_order_manager→entry_gate→position_ownership→
 kis_order_view→kis_paper_broker_view→kis_order_client[gated submit·11→8 KIS 과도기 ref]. 파일 1개/루프·각 /codex-safety+/codex-redteam. 완료 시 08 종료→09 position.
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
