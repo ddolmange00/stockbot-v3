@@ -167,8 +167,13 @@ PROTECTIVE/TRAILING)·trade_id 페어링·builder(events→ClosedTrade→cohort�
 19 청산→attribution→04 환류 연결. 가산 sink·byte-identity·fail-soft.
 **⇒ attended-prep 4 plan 완비**(flow/09 manage·flow/07 entry·flow/08 분해·flow/10 ⑤ 학습루프) — 봇 가동 시
 governor 배선·Allocator SHADOW·order_tick 리팩토링·학습루프 sink 전부 spec+통합제약 준비 완료.
-**다음(자율)**: **봇-off attended-prep 완비**. 고가치=attended 배선(4 plan·제약 준수)+봇 가동 SHADOW 측정→
-**대표님 봇 가동 결정**이 유일한 다음 큰 게이트. 봇-off 잔여=한계(추가=중복/marginal). flow/00 §3. 봇 off.
+**capstone: attended 구현 프로그램 교차정합·순서 완료**(`1ba5583`, flow/ATTENDED_PROGRAM.md): 4 plan을 하나의
+일관 프로그램으로 통합·**교차정합 충돌 1건 적출·해소**(flow/10 EntrySnapshot "첫 build" emit이 _grow_position
+VWAP 재도출과 충돌→entry-terminal finalize 정정·flow/09 게이트와 공유)·공유계약 5건·마스터 순서(분해→공유계약→
+sink→governor SHADOW→측정후 승격).
+**다음(자율)**: **봇-off attended-prep+capstone 완비**. **builder 봇-off 구현 가능**(payload=to_dict/from_dict로
+고정 → events→ClosedTrade 순수함수, sink 의존 해소 — 학습루프 read-side pure 마지막 조각). 그 외 고가치=attended
+배선+봇 가동 SHADOW→**대표님 봇 가동 결정**. 봇-off 신규=builder 외 한계(중복/marginal). flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
