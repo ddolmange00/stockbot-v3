@@ -7,8 +7,15 @@ exactly one place and is trivially auditable.
 
 `trail_stop` computes the runner trailing stop (high_water - trail_r * R) and then clamps
 it through `raise_only`, so a falling high-water can never drag the stop down.
+
+`arm_breakeven_stop` closes a pre-TP1 leak: in INITIAL_RISK the stop never moves (breakeven is
+raised only AT TP1), so a position that ran to nearly +1R and gave it all back keeps its stop at
+entry-R and can become a full -1R loss. Once the max favorable excursion reaches `arm_r`, it raises
+the stop toward breakeven -- still raise-only clamped.
 """
 from __future__ import annotations
+
+import math
 
 
 def raise_only(current_stop: float, candidate_stop: float) -> float:
@@ -24,4 +31,55 @@ def breakeven_stop(current_stop: float, entry_price: float) -> float:
 def trail_stop(current_stop: float, high_water: float, per_share_risk: float, trail_r: float) -> float:
     """Runner trailing stop: trail_r R below the high-water mark, raise-only clamped."""
     candidate = high_water - trail_r * per_share_risk
+    return raise_only(current_stop, candidate)
+
+
+def arm_breakeven_stop(
+    current_stop: float,
+    entry_price: float,
+    per_share_risk: float,
+    mfe_r: float | None,
+    arm_r: float,
+    lock_r: float = 0.0,
+) -> float:
+    """Pre-TP1 giveback protection: once the max favorable excursion reaches ``arm_r`` (in R), raise
+    the stop to ``entry + lock_r*R`` (lock_r=0 -> breakeven), raise-only clamped. Closes the
+    INITIAL_RISK leak where a position that ran to nearly +1R can give it all back to a -1R loss with
+    the stop still at entry-R (position_manager raises the stop only AT TP1). Pure stop geometry; the
+    caller wires it into the manage chain (BEFORE TP1, after the protective check) and emits
+    TIGHTEN_SL when it raises. See flow/09_position_management/plan/01_breakeven_arm.md.
+
+    Contract: ``arm_r``/``lock_r`` (config) AND ``entry_price``/``per_share_risk`` (geometry) are
+    validated UNCONDITIONALLY -- a misconfiguration or corrupt R/entry fails loud on any call, not only
+    on ticks that carry MFE. ``mfe_r`` (data) is the current-tick-inclusive high-water excursion
+    (>= 0; None when unavailable): a None mfe_r is a NO-OP (never raise a stop on absent data); a
+    negative/non-finite mfe_r fails loud. lock_r is bounded to [0, arm_r]: < 0 would lock in a loss,
+    > arm_r would place the stop above the excursion that armed it.
+    """
+    # Config first, unconditionally -- bad arm_r/lock_r must raise even when there is no MFE this tick.
+    if type(arm_r) is bool or not isinstance(arm_r, (int, float)) or not math.isfinite(arm_r) or arm_r <= 0:
+        raise ValueError(f"arm_r must be a finite number > 0, got {arm_r!r}")
+    if type(lock_r) is bool or not isinstance(lock_r, (int, float)) or not math.isfinite(lock_r) \
+            or lock_r < 0 or lock_r > arm_r:
+        raise ValueError(f"lock_r must be a finite number in [0, arm_r={arm_r}], got {lock_r!r}")
+
+    # Geometry (entry_price/per_share_risk) scales the armed stop -> validate it unconditionally too.
+    # This function advertises fail-loud, so it guards EVERY stop-scaling input, not only the tunables:
+    # a corrupt entry/R (a caller bypassing the validated Position boundary) must raise, never silently
+    # no-op (raise_only(max(stop, NaN)) == stop) or arm a +inf / loss-locking (negative-R) stop.
+    if type(entry_price) is bool or not isinstance(entry_price, (int, float)) or not math.isfinite(entry_price):
+        raise ValueError(f"entry_price must be a finite number, got {entry_price!r}")
+    if type(per_share_risk) is bool or not isinstance(per_share_risk, (int, float)) \
+            or not math.isfinite(per_share_risk) or per_share_risk <= 0:
+        raise ValueError(f"per_share_risk must be a finite number > 0, got {per_share_risk!r}")
+
+    # Data: absent excursion -> no-op (never arm on missing data); present-but-invalid -> fail loud.
+    if mfe_r is None:
+        return current_stop
+    if type(mfe_r) is bool or not isinstance(mfe_r, (int, float)) or not math.isfinite(mfe_r) or mfe_r < 0:
+        raise ValueError(f"mfe_r must be a finite number >= 0 or None, got {mfe_r!r}")
+
+    if mfe_r < arm_r:
+        return current_stop  # excursion has not reached the arming threshold yet
+    candidate = entry_price + lock_r * per_share_risk
     return raise_only(current_stop, candidate)
