@@ -11,12 +11,12 @@ from __future__ import annotations
 import pytest
 
 from engine.ranking.thesis_store import ThesisRecord, ThesisState, WatchlistStore
-from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from v3_discord.scanner.thesis_tracker import (
+from engine.ranking.thesis_tracker import (
     ThesisTrackerConfig,
     build_thesis_text,
     update_thesis_tracking,
 )
+from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 
 _MATURE = "PULLBACK_52W_DETECTED"   # a real maturation vote (specialists/adapters.py:377)
 _BLOCK = "DISCLOSURE_BLOCK_RISK"    # signal_enrichment.TAG_DISCLOSURE_BLOCK_RISK

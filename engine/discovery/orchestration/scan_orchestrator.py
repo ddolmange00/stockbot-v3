@@ -36,6 +36,7 @@ from engine.discovery.providers.krx_universe import UniverseParams
 from engine.market_context.market_context_builder import build_market_context
 from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
 from engine.ranking.thesis_store import WatchlistStore
+from engine.ranking.thesis_tracker import update_thesis_tracking
 from engine.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json_or_none
@@ -73,7 +74,6 @@ from v3_discord.scanner.reject_tracker.models import (
     resolve_turnover_krw,
 )
 from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
-from v3_discord.scanner.thesis_tracker import update_thesis_tracking
 
 log = get_logger(__name__)
 

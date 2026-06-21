@@ -91,7 +91,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 
 ### engine/04_ranking_scenario/  (aggregate·rank·scenario·thesis)
 - [x] ✅ **04/ranking** (완료): **family_score_aggregator ✅**(scanner/pipeline→engine/ranking flat·R100·engine/ranking 패키지 신설·Codex 이동 clean·B 2건[H 재확인·J 신규]→§5b) · **candidate_ranker ✅**(scanner/pipeline→engine/ranking·R100 SHA·소비처 3·순환 0·family 동결 유지·Codex clean·과도기 ref 3[models·quality_reversal_cohort 잔여]) · **activation_policy ✅**(scanner→engine/ranking·R100 SHA·소비처 3·candidate_ranker 과도기 ref engine→engine 해소·순환 0·Codex clean)
-- [~] 🔧 **04/thesis** (진행): **thesis_store ✅**(scanner→engine/ranking·R100 SHA·소비처 12 재배선·순환 0·Codex 이동 clean·B-1 MAJOR[load() corrupt-file 예외 정규화 누락]→§5b-K) · 잔여 ❎ ← scanner/thesis_tracker + scanner/pipeline/thesis_classifier
+- [~] 🔧 **04/thesis** (진행): **thesis_store ✅**(scanner→engine/ranking·R100 SHA·소비처 12 재배선·순환 0·Codex 이동 clean·B-1 MAJOR[load() corrupt-file 예외 정규화 누락]→§5b-K) · **thesis_tracker ✅**(scanner→engine/ranking·R100 SHA·소비처 2·순환 0·lookahead 없음·Codex clean) · 잔여 ❎ ← scanner/pipeline/thesis_classifier
 - [ ] ❎ **04/cohorts** ← scanner/quality_reversal_cohort
 
 ### engine/05_boundary_write_manifest/  (WRITE)

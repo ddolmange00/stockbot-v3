@@ -68,8 +68,9 @@ Codex clean·§5b-H 무접촉). **activation_policy ✅**(scanner→engine/ranki
 test_shadow_default]·candidate_ranker 과도기 ref engine→engine 해소·순환 0·Codex clean). **⇒ 04/ranking work-unit 완료(3 ✅).**
 **04/thesis 진행**: **thesis_store ✅**(scanner→engine/ranking·R100 SHA·소비처 12 재배선[scan_orchestrator·ops·scan_runner·candidate_writer·
 thesis_cohort·thesis_tracker + 6 test]·순환 0·Codex 이동 clean; B-1 MAJOR=load() corrupt-file 예외 정규화 누락[JSONDecodeError만]→**§5b-K**·
-byte-identity 우선 기각). **다음 04 ❎**: thesis_tracker(thesis_store 소비·forward ref)→thesis_classifier→quality_reversal_cohort.
-⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv.
+byte-identity 우선 기각). **thesis_tracker ✅**(scanner→engine/ranking·R100 blob SHA·소비처 2[scan_orchestrator:76·test]·내부 import 둘 다
+engine.*[thesis_store·candidate_schema]·과도기 ref 0·순환 0·lookahead 없음·Codex clean). **다음 04 ❎**: thesis_classifier(scanner/pipeline/thesis_classifier)
+→quality_reversal_cohort(scanner 루트·candidate_ranker 과도기 ref 해소). ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv.
 shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
