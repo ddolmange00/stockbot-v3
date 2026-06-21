@@ -14,8 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from engine.shared.utils.logging import get_logger
-from v3_trader.risk.models import (
+from engine.risk.models import (
     HardBlockCode,
     PortfolioState,
     RiskContext,
@@ -23,6 +22,7 @@ from v3_trader.risk.models import (
     SoftPenalty,
     SoftPenaltyCode,
 )
+from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

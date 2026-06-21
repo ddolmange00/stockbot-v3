@@ -135,9 +135,12 @@ entry_decider:45·orchestrator:50-51] import-only·로직 0·rvol_band→v3_trad
 게이트 계약 보존[unwired→pending·RVOL 경계 불변]). **06/watch ✅**(trader/watch 6파일 통째→engine/activation/watch·engine_lens/invalidation/
 models R100·order-path[order_loop:178·observe_loop:117-119·orchestrator·observe_scheduler] import-only·watch→v3_trader.entry/feed 과도기 backward
 ref[순환 0·역참조 없음·dashboard_state=주석만]·/codex-safety[xhigh] clean·invalidation veto 위치 불변[order_loop:1974 sizing 전]). **⇒ 06
-activation_watch stage 종료(candidate_loader·activation·watch 3 ✅).** **다음 = 07 risk 진입**(engine/07_risk_allocation→**engine/risk** §1.5·
-★order-path 최고위험·/codex-safety+/codex-redteam): **07/risk ❎**(trader/risk/{risk_engine,risk_score_tracker,kill_switch,trading_arm,models})→
-**07/sizing ❎**(trader/position/risk_sizer)→**07/capital ❎**(trader/runtime/capital_accounting[gross SSOT]·shared/quant/portfolio_allocator[Allocator]).
+activation_watch stage 종료(candidate_loader·activation·watch 3 ✅).** **07 risk 진입**(engine/risk·flat 채택[07 충돌-free·risk/risk 회피]).
+**07/risk ✅**(trader/risk 5모듈 flat→engine/risk·4 byte-identical+risk_engine intra-import·order-path[order_loop:135-139·entry_decider·orchestrator]
+import-only·risk_score_tracker→v3_trader.adaptive 과도기[순환 0]·**/codex-safety+/codex-redteam[xhigh] clean**: hard-block 체인 순서 보존·
+kill_switch fail-safe[missing=false·unreadable=true]·trading_arm MAX_ARM_MINUTES=720·kill_switch 파일경로 무손상; +drift audit 적출
+.claude/commands/codex-safety.md kill_switch 경로 engine/risk 갱신[test 강제]). **다음 07 ❎**: 07/sizing(trader/position/risk_sizer→engine/risk·★D14)→
+07/capital(trader/runtime/capital_accounting[gross SSOT]·shared/quant/portfolio_allocator[Allocator·이동만]). 완료 시 07 종료→08 entry.
 ⚠️models.py 충돌→sub-package 유지(risk).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·

@@ -103,7 +103,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **06/watch** ← trader/watch/{watcher,watch_queue,invalidation,engine_lens,models} → engine/activation/watch (패키지 통째·engine_lens/invalidation/models R100·order-path[order_loop:178·observe_loop:117-119·orchestrator·observe_scheduler] import-only·watch→entry_decider/feed 과도기·순환 0·/codex-safety clean·invalidation veto 위치 불변) · **⇒ 06 activation_watch stage 종료(3 work-unit ✅)**
 
 ### engine/07_risk_allocation/  (risk·sizing·allocator·capital) ★order-path 검수 최상
-- [ ] ❎ **07/risk** ← trader/risk/{risk_engine,risk_score_tracker,kill_switch,trading_arm,models}
+- [x] ✅ **07/risk** ← trader/risk/{risk_engine,risk_score_tracker,kill_switch,trading_arm,models} → engine/risk (flat·collision-free·4 byte-identical+risk_engine intra-import·order-path[order_loop:135-139·entry_decider·orchestrator] import-only·adaptive 과도기·순환 0·hard-block 순서 보존·kill_switch fail-safe·MAX_ARM_MINUTES=720·**/codex-safety+/codex-redteam clean**·codex-safety.md 경로 갱신[drift audit])
 - [ ] ❎ **07/sizing** ← trader/position/risk_sizer ★D14(폴더 position이나 역할 sizing→07)
 - [ ] ❎ **07/capital** ← trader/runtime/capital_accounting(gross SSOT) · shared/quant/portfolio_allocator(Allocator·SHADOW 배선=attended)
 

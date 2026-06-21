@@ -1,4 +1,4 @@
-"""Tests for the kill-switch re-reading helper (v3_trader/risk/kill_switch.py, S0d).
+"""Tests for the kill-switch re-reading helper (engine/risk/kill_switch.py, S0d).
 
 read_active() re-reads the state file each call so an externally-flipped switch is
 observed mid-run (KillSwitch caches its state at construction and never re-reads).
@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from v3_trader.risk.kill_switch import KillSwitch, read_active
+from engine.risk.kill_switch import KillSwitch, read_active
 
 
 def _path(tmp_path):

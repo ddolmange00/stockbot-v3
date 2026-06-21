@@ -708,7 +708,7 @@ def test_max_positions_bounds_same_tick_entries(tmp_path):
     """Codex HIGH-2: max_positions=1 + two triggering candidates in ONE tick → exactly ONE BUY
     submits; the second is hard-blocked (committed_open grows within the tick, not a static
     frozenset(managed) that let every candidate see the same sub-cap count)."""
-    from v3_trader.risk.risk_engine import RiskParams
+    from engine.risk.risk_engine import RiskParams
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -726,7 +726,7 @@ def test_max_positions_bounds_same_tick_entries(tmp_path):
 def test_max_positions_blocks_all_when_already_full(tmp_path):
     """max_positions=1 with one already-managed position → a new triggering candidate is blocked
     (no BUY) even though it would otherwise ENTER."""
-    from v3_trader.risk.risk_engine import RiskParams
+    from engine.risk.risk_engine import RiskParams
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -746,7 +746,7 @@ def test_max_positions_counts_unknown_buy_as_commitment(tmp_path):
     """Codex must-fix: a submit-error/UNKNOWN BUY still leaves a durable open-buy intent, so it counts
     as a commitment — the 2nd candidate this tick is still MAX_POSITIONS-blocked (UNKNOWN is never
     assumed flat). Exactly ONE symbol ends up with an open-buy intent (the 2nd never reached submit)."""
-    from v3_trader.risk.risk_engine import RiskParams
+    from engine.risk.risk_engine import RiskParams
     from v3_trader.runtime.order_loop import LoopLedger
 
     err = {"rt_cd": "1", "msg_cd": "ERR", "msg1": "rejected", "output": {}}
@@ -774,7 +774,7 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     intent with its commit_price). The 2nd candidate's projected gross = committed 9.4% + proposed
     19.6% = ~29% > 25% → hard-blocked BEFORE submit (so it never reaches the broker). Same growth
     mechanism as MAX_POSITIONS, applied to notional."""
-    from v3_trader.risk.risk_engine import RiskParams
+    from engine.risk.risk_engine import RiskParams
     from v3_trader.runtime.order_loop import LoopLedger
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))

@@ -80,6 +80,16 @@ from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
+from engine.risk.kill_switch import read_active
+from engine.risk.models import PortfolioState, RiskContext, RiskResult
+from engine.risk.risk_engine import RiskEngine, RiskParams
+from engine.risk.risk_score_tracker import RiskScoreTracker
+from engine.risk.trading_arm import (
+    MAX_ARM_MINUTES,
+    TRADING_ARM_FILE,
+    arm_for_minutes,
+    read_trading_arm,
+)
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
 from engine.shared.kis.holiday_calendar import KrTradingCalendar
@@ -132,16 +142,6 @@ from v3_trader.position.models import (
 )
 from v3_trader.position.position_manager import PositionManager
 from v3_trader.position.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
-from v3_trader.risk.kill_switch import read_active
-from v3_trader.risk.models import PortfolioState, RiskContext, RiskResult
-from v3_trader.risk.risk_engine import RiskEngine, RiskParams
-from v3_trader.risk.risk_score_tracker import RiskScoreTracker
-from v3_trader.risk.trading_arm import (
-    MAX_ARM_MINUTES,
-    TRADING_ARM_FILE,
-    arm_for_minutes,
-    read_trading_arm,
-)
 from v3_trader.runtime.capital_accounting import compute_gross_exposure
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import (

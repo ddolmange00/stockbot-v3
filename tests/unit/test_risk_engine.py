@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from v3_trader.risk.kill_switch import KillSwitch
-from v3_trader.risk.models import (
+from engine.risk.kill_switch import KillSwitch
+from engine.risk.models import (
     HardBlockCode,
     PortfolioState,
     RiskContext,
     SoftPenaltyCode,
 )
-from v3_trader.risk.risk_engine import RiskEngine, RiskParams
+from engine.risk.risk_engine import RiskEngine, RiskParams
 
 # ---------------------------------------------------------------------------
 # Helpers
