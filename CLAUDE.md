@@ -116,9 +116,20 @@ cap invariant 보존)·CRITICAL[untracked→git add]+MAJOR[test_gross_exposure i
 gross SSOT 분리=Allocator 선결 충족. **would_allocate SHADOW 배선 plan 작성 완료**(`e5c92f4`, flow/07/plan/02:
 entry phase에 allocate_portfolio 순회前 1회·OrderTickReport.allocation_plan SHADOW 필드·주문 qty 무변경
 counterfactual·검수단 명세). **★봇 off 단계 scanner-side pure substrate 대량 완성**(flow/00 §3 진척 `8321d35`:
-item 1·2·3·5·9 ✅). **다음(자율·봇 off 한계)**: order-path 구현(would_allocate SHADOW·08 분해·09 metadata·12
-carry-seed)은 **attended/봇 가동 SHADOW 데이터** 단계 → 대표님 봇 가동 결정/attended 세션. 봇 off 잔여=08/09/12
-plan 추가 작성 or 05 cutoff_ts(scanner-side·복잡) or 하락장 2단계(forward 게이트). flow/00 §3. 봇 off.
+item 1·2·3·5·9 ✅). **★time-stop governor 순수 decider 완료**(`912d921`, flow/09 — MISSING 4종[시장맥락·
+Allocator·time-stop·carry-seed] 중 time-stop 채움): v3_trader/position/time_stop.py `compute_time_stop` —
+dead-money **조건부 vertical barrier**(López de Prado triple-barrier 라이브 적용; INITIAL_RISK ∧ bars≥stall_bars
+∧ mfe_r<min_mfe_r → TIME_EXIT[ExitReason.TIME_STOP]). protective stop=loser·trail/TP=winner가 비우는 중간
+(기회비용)을 회수=자본 재배치(수익 직결). MFE 게이트가 모든 분기에서 winner 보호·current_r record echo만·
+honest-None·계약위반 fail-loud·order_loop 무접촉(invalidation.py 선례). 자료조사·plan flow/09/{research,plan}.
+검수 둘 다: Codex gpt-5.5 xhigh 2R(MAJOR[StrEnum 값-동등 footgun raw "initial_risk"→live exit] 수정·최종
+sound CRITICAL 0) + ultracode Workflow deep-review 23 agent(3 confirmed→**Design 1 수렴**: MFE-독립 hard
+horizon이 high-MFE INITIAL_RISK winner flush[실코드 order_loop.py:954-961 검증]→max_bars 제거 단일 stall·
+min_mfe_r>0 강제[stall unreachable footgun]). 테스트 37(winner-protection-at-horizon 회귀핀)·4285 passed·회귀 0.
+**다음(자율·봇 off 한계)**: order-path 구현(time-stop 배선[09 metadata: Position.opened_at→bars_held·
+position_manager 분기]·would_allocate SHADOW·08 분해·12 carry-seed)은 **attended/봇 가동 SHADOW 데이터** 단계
+→ 대표님 봇 가동 결정/attended 세션. 봇 off 잔여=08 plan 추가 or 05 cutoff_ts(scanner-side·복잡) or 하락장
+2단계(forward 게이트). flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
