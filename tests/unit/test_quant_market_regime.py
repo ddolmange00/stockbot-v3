@@ -10,10 +10,14 @@ import pytest
 from common.market_data.daily_bar import DailyBar
 from common.quant.market_regime import (
     TrendMetrics,
+    VolMetrics,
     _adx,
     _donchian_pos,
+    _percentile_rank,
+    _realized_vol,
     _sma,
     compute_trend_state,
+    compute_volatility_state,
 )
 
 
@@ -131,3 +135,102 @@ def test_adx_strong_in_trend_weak_in_range():
 
 def test_adx_insufficient_none():
     assert _adx(_bars(1000.0, 2.0, 20), 14) is None  # < 2*14+1
+
+
+# ── volatility_state (slice ②) ──────────────────────────────────────────────
+
+
+def _vol_bars(n: int, base: float = 1000.0, amp: float = 50.0) -> list[DailyBar]:
+    """고변동 합성: close 가 base±amp 번갈아(약 ±5%/day) → 큰 realized vol."""
+    bars = []
+    for i in range(n):
+        c = base + (amp if i % 2 == 0 else -amp)
+        o = base
+        hi = max(o, c) * 1.01
+        lo = min(o, c) * 0.99
+        bars.append(DailyBar(date=_date(i), open=o, high=hi, low=lo, close=c, volume=1_000_000.0))
+    return bars
+
+
+def test_low_vol_is_calm():
+    # 저변동(거의 일정 상승) + KOSPI history<252 → 절대값 fallback rv20<12 → calm
+    res = compute_volatility_state(_bars(1000.0, 0.3, 100, atr_pct=0.002), board="KOSPI")
+    assert res is not None
+    state, m = res
+    assert state == "calm"
+    assert m.rv20_annual_pct is not None and m.rv20_annual_pct < 12.0
+    assert m.rv20_percentile is None  # history < 252
+
+
+def test_high_vol_is_panic():
+    # 고변동(±5%/day) + KOSPI 절대값 → rv20 >= 35 → panic
+    res = compute_volatility_state(_vol_bars(100), board="KOSPI")
+    assert res is not None
+    state, m = res
+    assert state == "panic"
+    assert m.rv20_annual_pct is not None and m.rv20_annual_pct >= 35.0
+
+
+def test_kosdaq_short_history_none():
+    # KOSDAQ은 절대값 금지 → history < 252 면 분류 불가 None(honest)
+    assert compute_volatility_state(_bars(1000.0, 0.3, 100), board="KOSDAQ") is None
+
+
+def test_invalid_board_raises():
+    with pytest.raises(ValueError):
+        compute_volatility_state(_bars(1000.0, 0.3, 100), board="NASDAQ")
+
+
+def test_vol_insufficient_bars_none():
+    assert compute_volatility_state(_bars(1000.0, 0.3, 60), board="KOSPI") is None  # < 61
+
+
+def test_vol_corrupt_ohlc_none():
+    bars = _bars(1000.0, 0.3, 100)
+    b = bars[-1]
+    bars[-1] = DailyBar(date=b.date, open=b.open, high=b.low * 0.9, low=b.low, close=b.close, volume=b.volume)
+    assert compute_volatility_state(bars, board="KOSPI") is None
+
+
+def test_percentile_rank_unit():
+    # mid-rank: [1,2,3,4,5] 에서 3 → (below=2 + at_or_below=3)/(2*5)*100 = 50
+    assert _percentile_rank([1.0, 2.0, 3.0, 4.0, 5.0], 3.0) == pytest.approx(50.0)
+    assert _percentile_rank([1.0, 2.0, 3.0], 5.0) == pytest.approx(100.0)  # 모두 5 미만
+    assert _percentile_rank([], 1.0) is None
+
+
+def test_realized_vol_unit():
+    # 일정 비율 상승 → log-return 일정 → std ~0 → rv ~0
+    closes = [1000.0 * (1.001 ** i) for i in range(30)]
+    rv = _realized_vol(closes, 20)
+    assert rv is not None and rv < 1.0
+    assert _realized_vol([1000.0], 20) is None  # 부족
+
+
+def test_vol_metrics_to_dict_keys():
+    _, m = compute_volatility_state(_vol_bars(100), board="KOSPI")
+    assert set(m.to_dict()) == {
+        "rv20_annual_pct", "rv60_annual_pct", "atr_pct", "rv20_percentile",
+        "atr_percentile", "vol_of_vol_z",
+    }
+    assert isinstance(m, VolMetrics)
+
+
+def test_constant_series_not_panic():
+    # 273봉 완전 상수 → zero-dispersion percentile(변별력 0) → None → 절대값 fallback → calm.
+    # (Codex MAJOR: strict `<=` percentile은 상수를 100→panic 으로 오분류했다.)
+    bars = [
+        DailyBar(date=_date(i), open=1000.0, high=1000.0, low=1000.0, close=1000.0, volume=1e6)
+        for i in range(273)
+    ]
+    res = compute_volatility_state(bars, board="KOSPI")
+    assert res is not None
+    state, m = res
+    assert state != "panic"
+    assert state == "calm"  # rv20 = 0 < 12 (절대값)
+    assert m.rv20_percentile is None  # zero-dispersion → percentile 미산출
+
+
+def test_percentile_rank_midrank_ties():
+    # 동률 mid-rank: [5,5,5,5] 에서 5 의 percentile = (0 + 4)/(2*4)*100 = 50 (not 100)
+    assert _percentile_rank([5.0, 5.0, 5.0, 5.0], 5.0) == pytest.approx(50.0)

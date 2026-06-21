@@ -14,6 +14,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from common.indicators.daily_indicators import wilder_atr
 from common.market_data.daily_bar import DailyBar
 
 # SMA200 + ret63(close[-64]) + slope20(SMA200 20봉 전) → 최소 264 완료봉 필요.
@@ -214,4 +215,189 @@ def compute_trend_state(bars: Sequence[DailyBar]) -> tuple[str, TrendMetrics] | 
     return state, metrics
 
 
-__all__ = ["TrendMetrics", "compute_trend_state"]
+# ── volatility_state (slice ②) ──────────────────────────────────────────────
+
+_ANNUALIZE = math.sqrt(252.0)
+_MIN_VOL_BARS = 61               # rv60 = 60 log-returns → 61 closes
+_MIN_HISTORY_PCTILE = 252        # percentile rule 활성 최소 rv20 표본(약 1년)
+_VOV_WINDOW = 20                 # vol-of-vol z-score lookback
+# 절대값 fallback 임계 (history 부족 시, KOSPI 기준 — research §2). KOSDAQ은 구조적 고변동이라 절대값
+# 금지 → history 부족 시 honest None.
+_RV_KOSPI_ABS = (12.0, 22.0, 35.0)  # calm<12 · normal<22 · elevated<35 · panic>=35
+_VALID_BOARDS = ("KOSPI", "KOSDAQ")
+
+
+@dataclass(frozen=True)
+class VolMetrics:
+    """volatility 분류 raw 입력 (provenance 동결). None = 산출 불가(history 부족·degenerate)."""
+
+    rv20_annual_pct: float | None
+    rv60_annual_pct: float | None
+    atr_pct: float | None
+    rv20_percentile: float | None   # 0~100, history >= _MIN_HISTORY_PCTILE 일 때만
+    atr_percentile: float | None    # 0~100, ATR% history percentile (calm/elevated 보조축)
+    vol_of_vol_z: float | None
+
+    def to_dict(self) -> dict:
+        return {
+            "rv20_annual_pct": self.rv20_annual_pct,
+            "rv60_annual_pct": self.rv60_annual_pct,
+            "atr_pct": self.atr_pct,
+            "rv20_percentile": self.rv20_percentile,
+            "atr_percentile": self.atr_percentile,
+            "vol_of_vol_z": self.vol_of_vol_z,
+        }
+
+
+def _realized_vol(closes: Sequence[float], window: int) -> float | None:
+    """annualized realized volatility (%) over last `window` log-returns. close<=0/부족 → None."""
+    if window < 2 or len(closes) < window + 1:
+        return None
+    seg = closes[-(window + 1):]
+    rets: list[float] = []
+    for i in range(1, len(seg)):
+        if not (seg[i - 1] > 0 and seg[i] > 0) or not (_finite(seg[i - 1]) and _finite(seg[i])):
+            return None
+        ratio = seg[i] / seg[i - 1]
+        if not (ratio > 0 and _finite(ratio)):
+            return None
+        r = math.log(ratio)
+        if not _finite(r):  # 병적 close(1e-308/1e308 교대 등)에서 domain error/nan 방지 (Codex MINOR)
+            return None
+        rets.append(r)
+    n = len(rets)
+    if n < 2:
+        return None
+    mean = sum(rets) / n
+    var = sum((r - mean) ** 2 for r in rets) / (n - 1)  # sample (ddof=1)
+    return math.sqrt(var) * _ANNUALIZE * 100.0
+
+
+def _rv_series(closes: Sequence[float], window: int) -> list[float]:
+    """각 완료봉 시점의 rv(window) 시계열 (percentile/vol-of-vol 입력). O(N·window)."""
+    out: list[float] = []
+    for t in range(window + 1, len(closes) + 1):
+        rv = _realized_vol(closes[:t], window)
+        if rv is not None:
+            out.append(rv)
+    return out
+
+
+def _percentile_rank(series: Sequence[float], value: float) -> float | None:
+    """value 의 mid-rank percentile (0~100) = (#(x<value) + #(x<=value)) / (2N) · 100.
+
+    동률을 중간으로 보정한다(상수/동률 series가 strict `<=` 에서 100 → panic 오분류되는 것을 차단,
+    Codex MAJOR). 완전 zero-dispersion(전 구간 동일)은 변별력이 없어 호출자가 별도로 None 처리한다.
+    empty → None.
+    """
+    if not series:
+        return None
+    n = len(series)
+    below = sum(1 for x in series if x < value)
+    at_or_below = sum(1 for x in series if x <= value)
+    return (below + at_or_below) / (2 * n) * 100.0
+
+
+def _atr_pct_series(bars: Sequence[DailyBar], period: int = 14) -> list[float]:
+    """각 완료봉 시점의 ATR%(=ATR/close·100) 시계열 (atr percentile 입력). O(N^2·period) — 스캔당 1회."""
+    out: list[float] = []
+    for t in range(2 * period + 1, len(bars) + 1):
+        atr = wilder_atr(bars[:t], period)
+        c = bars[t - 1].close
+        if atr is not None and c > 0:
+            out.append(atr / c * 100.0)
+    return out
+
+
+def _classify_vol(
+    rv20: float | None,
+    rv_pctile: float | None,
+    atr_pctile: float | None,
+    vov_z: float | None,
+    board: str,
+) -> str | None:
+    """percentile 우선(rv history 충분), 없으면 board 절대값 fallback. KOSDAQ 절대값 금지 → None.
+
+    research §2: calm = rv_pctile<=20 and atr_pctile<=30; elevated = rv_pctile>=75 or atr_pctile>=80;
+    panic = rv_pctile>=95 or (vov_z>=2 and rv_pctile>=75). atr_pctile은 보조축(없으면 rv만).
+    """
+    if rv_pctile is not None:
+        if rv_pctile >= 95.0 or (vov_z is not None and vov_z >= 2.0 and rv_pctile >= 75.0):
+            return "panic"
+        if rv_pctile >= 75.0 or (atr_pctile is not None and atr_pctile >= 80.0):
+            return "elevated"
+        if rv_pctile <= 20.0 and (atr_pctile is None or atr_pctile <= 30.0):
+            return "calm"
+        return "normal"
+    # 절대값 fallback — KOSPI만(KOSDAQ 구조적 고변동 → 절대값 금지·honest None)
+    if board == "KOSPI" and rv20 is not None:
+        calm, normal, elevated = _RV_KOSPI_ABS
+        if rv20 >= elevated:
+            return "panic"
+        if rv20 >= normal:
+            return "elevated"
+        if rv20 < calm:
+            return "calm"
+        return "normal"
+    return None
+
+
+def compute_volatility_state(
+    bars: Sequence[DailyBar], *, board: str = "KOSPI"
+) -> tuple[str, VolMetrics] | None:
+    """index 완료봉 → (volatility_state, VolMetrics). bars 부족/손상/미분류 → None(honest).
+
+    state ∈ {calm, normal, elevated, panic}. percentile 우선(rv20 history >= ~1년), 없으면 board 절대값
+    fallback(KOSPI만; KOSDAQ은 절대값 금지 → history 부족 시 None). raw metrics 보존(forward 측정·원칙 G).
+    """
+    if board not in _VALID_BOARDS:
+        raise ValueError(f"board must be one of {_VALID_BOARDS}, got {board!r}")
+    if len(bars) < _MIN_VOL_BARS:
+        return None
+    if not all(_bar_ok(b) for b in bars):  # data-honest (slice ① 게이트 재사용)
+        return None
+    closes = [b.close for b in bars]
+
+    rv20 = _realized_vol(closes, 20)
+    rv60 = _realized_vol(closes, 60)
+    atr = wilder_atr(bars, 14)
+    atr_pct = (atr / closes[-1] * 100.0) if (atr is not None and closes[-1] > 0) else None
+
+    rv_series = _rv_series(closes, 20)
+    pctile: float | None = None
+    atr_pctile: float | None = None
+    vov_z: float | None = None
+    if len(rv_series) >= _MIN_HISTORY_PCTILE and rv20 is not None:
+        # zero-dispersion guard: 전 구간 rv가 동일하면 percentile은 변별력 0 → None(절대값 fallback)로,
+        # 상수 series가 panic 으로 오분류되는 것 차단(Codex MAJOR).
+        if max(rv_series) - min(rv_series) > 1e-9:
+            pctile = _percentile_rank(rv_series, rv_series[-1])
+        recent = rv_series[-_VOV_WINDOW:]
+        if len(recent) >= 2:
+            vm = sum(recent) / len(recent)
+            vs = math.sqrt(sum((x - vm) ** 2 for x in recent) / (len(recent) - 1))
+            vov_z = (rv_series[-1] - vm) / vs if vs > 1e-12 else None
+    atr_series = _atr_pct_series(bars, 14)
+    if len(atr_series) >= _MIN_HISTORY_PCTILE and atr_pct is not None and max(atr_series) - min(atr_series) > 1e-9:
+        atr_pctile = _percentile_rank(atr_series, atr_series[-1])
+
+    state = _classify_vol(rv20, pctile, atr_pctile, vov_z, board)
+    if state is None:
+        return None
+    metrics = VolMetrics(
+        rv20_annual_pct=rv20,
+        rv60_annual_pct=rv60,
+        atr_pct=atr_pct,
+        rv20_percentile=pctile,
+        atr_percentile=atr_pctile,
+        vol_of_vol_z=vov_z,
+    )
+    return state, metrics
+
+
+__all__ = [
+    "TrendMetrics",
+    "VolMetrics",
+    "compute_trend_state",
+    "compute_volatility_state",
+]
