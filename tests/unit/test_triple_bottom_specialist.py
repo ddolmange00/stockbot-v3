@@ -227,3 +227,13 @@ def test_dip_inside_support_band_not_invalidated() -> None:
     assert r is not None
     assert not r.invalidated, f"support={support} third={third} latest_low={mid}"
     assert "invalidated_below_support" not in r.reasons
+
+
+def test_no_lookahead_last_bar_cannot_confirm_pivot() -> None:
+    """Regression (Codex lookahead 2026-06-22, double_top/rectangle 동형): the latest completed bar
+    must never CONFIRM the third bottom (L3) while that same close is the breakout trigger. With a
+    SHORT final recovery leg (up3_n small), L3 is only confirmable once the last bar recovers — and
+    that last close also breaks out above resistance. Structure is read from base[:-1], so this must
+    NOT be reported as a confirmed triple bottom."""
+    r = detect_triple_bottom(_build(up3_n=4, last=130.0))
+    assert r is None or not r.is_triple_bottom

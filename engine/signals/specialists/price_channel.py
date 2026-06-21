@@ -255,7 +255,15 @@ def detect_price_channel(
     last_idx = n - 1
     close = base[-1].close
 
-    swings = detect_swings(base, _swing_params(p))
+    # STRUCTURE (channel rails) from strictly-PAST bars (latest completed bar EXCLUDED): base[-1] is
+    # the breakout trigger only, never a swing that defines a rail (double_top/rectangle 동형, Codex
+    # lookahead 2026-06-22). Rails are fit on past swings then extrapolated to last_idx (now). The
+    # containment loop over the full window stays conservative — a breakout bar outside the band can
+    # only LOWER inside_ratio, never fabricate a channel.
+    structure_bars = base[:-1]
+    if len(structure_bars) < 2:
+        return None
+    swings = detect_swings(structure_bars, _swing_params(p))
     highs: list[Swing] = [s for s in swings if s.kind == "H"]
     lows: list[Swing] = [s for s in swings if s.kind == "L"]
 
@@ -327,7 +335,11 @@ def detect_price_channel(
     # is causal — every bar's index <= last_idx, so no future bar is consulted). Overlap (not strict
     # containment) tolerates a single wick poking out while the body stays in the channel.
     inside_count = 0
-    for x in range(n):
+    # containment over STRUCTURE bars only (latest completed bar EXCLUDED): the latest bar is the
+    # breakout bar — its position outside the band (on a real breakout) must not flip the channel
+    # verdict via inside_ratio (Codex lookahead 2026-06-22). structure_bars is a prefix so base[x]
+    # addresses the same bars.
+    for x in range(len(structure_bars)):
         lo_line = lower_at(x)
         hi_line = upper_at(x)
         if hi_line < lo_line:  # extrapolated band inverted at this index → that bar cannot be inside
@@ -336,7 +348,7 @@ def detect_price_channel(
         # [b.low, b.high] overlaps [lo_line, hi_line] iff low <= hi_line and high >= lo_line.
         if b.low <= hi_line and b.high >= lo_line:
             inside_count += 1
-    inside_ratio = inside_count / n if n > 0 else 0.0
+    inside_ratio = inside_count / len(structure_bars) if structure_bars else 0.0
 
     upper_gap = (close - upper_line_now) / upper_line_now if upper_line_now > 0 else 0.0
     lower_gap = (close - lower_line_now) / lower_line_now if lower_line_now > 0 else 0.0

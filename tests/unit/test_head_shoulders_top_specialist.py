@@ -257,3 +257,13 @@ def test_inf_window_rejected() -> None:
 def test_float_window_rejected() -> None:
     with pytest.raises(ValueError):
         HeadShouldersTopParams(base_window=10.5)
+
+
+def test_no_lookahead_last_bar_cannot_confirm_pivot() -> None:
+    """Regression (Codex lookahead 2026-06-22, double_top/rectangle 동형): the latest completed bar
+    must never CONFIRM the RIGHT shoulder (RS) while that same close is the breakdown trigger. With a
+    SHORT final breakdown leg (down3_n small), RS is only confirmable once the last bar rolls over —
+    and that last close also breaks the neckline. Structure is read from base[:-1], so a single bar
+    cannot do double duty: this must NOT be reported as a confirmed H&S top."""
+    r = detect_head_shoulders_top(_build(down3_n=4, last=108.0))
+    assert r is None or not r.is_hs_top

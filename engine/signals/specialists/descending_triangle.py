@@ -228,7 +228,11 @@ def detect_descending_triangle(
     # excluded), and selecting idx >= base_start consults no future bar — no look-ahead introduced.
     # (Mirrors the same latent boundary-phantom issue in ascending_triangle's kind-ordering filter,
     # which this avoids structurally instead of with a kind heuristic.)
-    full_swings = detect_swings(bars, _swing_params(p))
+    # ...over bars[:-1]: the latest completed bar is EXCLUDED from structure (it is the breakdown
+    # trigger only, never a pivot that completes the descending triangle — double_top/rectangle 동형,
+    # Codex lookahead 2026-06-22: base[-1]'s close confirming a flat-base low while that SAME close
+    # breaks down would be circular). Pre-base history still feeds the zigzag (boundary-phantom kill).
+    full_swings = detect_swings(bars[:-1], _swing_params(p))
     swings = [
         Swing(s.idx - base_start, s.kind, s.price)
         for s in full_swings

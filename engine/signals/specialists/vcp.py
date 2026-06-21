@@ -168,10 +168,19 @@ def detect_vcp(bars: Sequence[DailyBarLike], params: VcpParams | None = None) ->
 
     # base = fixed trailing window
     base = bars[-p.base_window:] if len(bars) >= p.base_window else bars
-    base_high = max(b.high for b in base)
-    base_low = min(b.low for b in base)
+    # STRUCTURE (contractions / pivot HIGH) from strictly-PAST bars (latest completed bar EXCLUDED):
+    # base[-1] is the breakout trigger only, never a swing HIGH that becomes the pivot (double_top/
+    # rectangle 동형, Codex lookahead 2026-06-22) — its close confirming the pivot while that SAME
+    # close breaks out above it would be circular. base_high/low (pivot fallback) are likewise
+    # past-only. (Volume-span indexing into ``base`` below is unaffected: structure_bars is a prefix,
+    # so swing indices ≤ len(base)-2 address the same bars.)
+    structure_bars = base[:-1]
+    if len(structure_bars) < 2:
+        return None
+    base_high = max(b.high for b in structure_bars)
+    base_low = min(b.low for b in structure_bars)
 
-    swings = detect_swings(base, _swing_params(p))
+    swings = detect_swings(structure_bars, _swing_params(p))
     depths_all = contraction_depths(swings)
     depths = depths_all[-p.max_contractions_considered:]
 
@@ -183,7 +192,10 @@ def detect_vcp(bars: Sequence[DailyBarLike], params: VcpParams | None = None) ->
     # volume dry-up: median over the FINAL CONTRACTION down-leg (the last H->L span,
     # aligned with final_depth) vs the base median. Measuring the recovery/rally leg
     # instead would hide a high-volume pullback (Codex code review 2026-06-02).
-    base_vols = [b.volume for b in base]
+    # baseline median over STRUCTURE bars only (latest completed bar EXCLUDED): the dry-up baseline
+    # is a strictly-past structure fact — the latest bar's volume must not flip no_volume_dryup
+    # (Codex lookahead 2026-06-22). The final-contraction span below indexes ``base`` (prefix), valid.
+    base_vols = [b.volume for b in structure_bars]
     volume_baseline = median(base_vols) if base_vols else 0.0
     last_pair: tuple[Swing, Swing] | None = None
     for j in range(len(swings) - 1):

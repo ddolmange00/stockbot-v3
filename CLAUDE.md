@@ -91,10 +91,12 @@ R100·Codex 이동 clean; Codex E[SUE stale-EPS]·F[DART as_of=완료봉→주�
 이동·kis_indicator_feed R100·**Codex /codex-safety clean**). **`signals/specialists` 완료**(최대 유닛 45파일 R100·Codex
 이동 clean·순환 0; Codex **I lookahead 적출**=6 디텍터[head_shoulders_top·triple_bottom·symmetrical_triangle·price_channel·
 descending_triangle·vcp]가 최신봉을 pivot 확정∧breakout 동시사용=circular leak·repro+precedent[double_top/rectangle은
-base[:-1]] 검증). **⇒ 02 signals stage 완료**(8 하위폴더 ✅). **다음=lookahead 보완 I(focused·우선)**: 6 디텍터 base[:-1]
-정렬+회귀테스트 → 이후 03 market_context(첫=breadth 재이관). 봇 off. 문서 구경로=migration-end 일괄.
-**⚠️§5b backlog 8건**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·
-H None-vote·**I lookahead[MAJOR·6 디텍터·다음 보완]**. owner T1(§5)도. data-pipeline+lookahead 하드닝 패스 권고.
+base[:-1]] 검증). **⇒ 02 signals stage 완료**(8 하위폴더 ✅). **lookahead 보완 I 완료**(6 디텍터 구조 확정을 base[:-1]/
+bars[:-1]로 정렬·최신봉=breakout 트리거만; Codex 2R 검증=R1 pivot 6 정확·repro 무효화→잔여 leak 2건[price_channel
+containment·vcp base_vols] 적발→R2 수정; 회귀테스트 2[head_shoulders·triple_bottom]·**pytest 4329**). **다음=03 market_context**
+(첫=engine/signals/enrich/breadth → engine/market_context 재이관). 봇 off. 문서 구경로=migration-end 일괄.
+**⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote·
+**I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+data-pipeline 하드닝 패스 권고.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

@@ -234,7 +234,14 @@ def detect_symmetrical_triangle(
     last_idx = n - 1
     close = base[-1].close
 
-    swings = detect_swings(base, _swing_params(p))
+    # STRUCTURE (converging trendlines) from strictly-PAST bars (latest completed bar EXCLUDED):
+    # base[-1] is the breakout trigger only, never a swing that defines a trendline (double_top/
+    # rectangle 동형, Codex lookahead 2026-06-22). Lines are fit on past swings then extrapolated to
+    # last_idx (now) for the breakout test.
+    structure_bars = base[:-1]
+    if len(structure_bars) < 2:
+        return None
+    swings = detect_swings(structure_bars, _swing_params(p))
     highs: list[Swing] = [s for s in swings if s.kind == "H"]
     lows: list[Swing] = [s for s in swings if s.kind == "L"]
 

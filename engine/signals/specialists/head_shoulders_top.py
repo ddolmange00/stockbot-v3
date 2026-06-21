@@ -208,13 +208,21 @@ def detect_head_shoulders_top(
         return None
 
     base = list(bars[-p.base_window:]) if len(bars) >= p.base_window else list(bars)
-    base_low = min(b.low for b in base)
-    base_high = max(b.high for b in base)
+    # STRUCTURE from strictly-PAST bars (latest completed bar EXCLUDED): base[-1] is the breakdown
+    # trigger only, never a pivot that completes the H-L-H-L-H (double_top/rectangle 동형, Codex
+    # lookahead 2026-06-22). detect_swings drops the trailing active leg, but its confirmation could
+    # otherwise let base[-1] confirm the RIGHT shoulder while that SAME close triggers the breakdown
+    # (circular). Excluding base[-1] makes the topping structure a function of the past only.
+    structure_bars = base[:-1]
+    if len(structure_bars) < 2:
+        return None
+    base_low = min(b.low for b in structure_bars)
+    base_high = max(b.high for b in structure_bars)
     close = base[-1].close
     latest_high = base[-1].high
     last_idx = len(base) - 1
 
-    swings = detect_swings(base, _swing_params(p))
+    swings = detect_swings(structure_bars, _swing_params(p))
     quint = _last_hlhlh(swings)
     if quint is None:
         # no left-head-right topping structure to evaluate -> honest-None (nothing to measure, not a

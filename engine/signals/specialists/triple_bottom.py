@@ -183,12 +183,19 @@ def detect_triple_bottom(
         return None
 
     base = list(bars[-p.base_window:]) if len(bars) >= p.base_window else list(bars)
-    base_low = min(b.low for b in base)
-    base_high = max(b.high for b in base)
+    # STRUCTURE from strictly-PAST bars (latest completed bar EXCLUDED): base[-1] is the breakout
+    # trigger only, never a pivot that completes the L-H-L-H-L (double_top/rectangle 동형, Codex
+    # lookahead 2026-06-22) — its close confirming the third bottom while that same close also
+    # breaks out would be circular. The structure is a function of the past only.
+    structure_bars = base[:-1]
+    if len(structure_bars) < 2:
+        return None
+    base_low = min(b.low for b in structure_bars)
+    base_high = max(b.high for b in structure_bars)
     close = base[-1].close
     latest_low = base[-1].low
 
-    swings = detect_swings(base, _swing_params(p))
+    swings = detect_swings(structure_bars, _swing_params(p))
     lhlhl = _last_lhlhl(swings)
     if lhlhl is None:
         # no three-bottom structure to evaluate -> honest-None (nothing to measure, not a fabricated

@@ -20,7 +20,15 @@ pytest 4327 회귀 0 + ruff + import smoke + Codex 적대 배치(이동 순수�
   C)**MAJOR lookahead 재현**(이동 무관·이 unit 모듈): 6 디텍터(head_shoulders_top·triple_bottom·symmetrical_triangle·
   price_channel·descending_triangle·vcp)가 **최신봉을 pivot 확정 ∧ breakout 판정에 동시 사용**=circular leak. → §5b I.
 - **검증(맹신)**: Codex point-bar repro + precedent grep 확인(double_top·rectangle은 `base[:-1]` 사용, 6 디텍터는 0).
-  → **다음 iteration 우선 focused 보완**(6 디텍터 base[:-1] 정렬 + 회귀테스트, double_top/rectangle 동형).
+
+## 보완 I — lookahead circular leak 수정 완료 (2026-06-22)
+6 디텍터 구조 확정을 strictly-past(`base[:-1]`/`bars[:-1]`)로 정렬·최신봉은 breakout 트리거로만. **Codex 2라운드 검증**:
+- R1: pivot/swing 6개 base[:-1] 정확·repro 무효화(hs/tri/sym/channel None·desc/vcp False) — 단 **잔여 leak 2건 적발**.
+- 잔여 수정: ①price_channel containment 루프 `range(n)`→structure bars(최신봉이 inside_ratio gate 뒤집던 것) ②vcp
+  `base_vols` `for b in base`→`structure_bars`(최신봉 volume이 no_volume_dryup 뒤집던 것). R2 검증.
+- 회귀테스트: head_shoulders·triple_bottom `test_no_lookahead_last_bar_cannot_confirm_pivot`(short final leg·double_top 동형, 2 신규·pytest 4329).
+- ⏳ **잔여 follow-up**: sym_triangle·price_channel·descending_triangle·vcp drift-guard 테스트(_build에 final-leg param 없어 custom
+  short-final-leg 구성 필요 — fix는 6개 전부 적용·Codex 검증됨, 이 4개는 테스트 커버리지만 후속). MIGRATION §5b I.
 
 ## ⇒ 02 signals stage 완료 (8 하위폴더 ✅: factors·flow_signals·fundamentals·event·enrich·route·indicator_feed·specialists)
 - breadth만 03서 engine/signals/enrich→engine/market_context 재이관. 다음=**lookahead 보완(I)** → 03 market_context.
