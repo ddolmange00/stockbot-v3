@@ -32,9 +32,13 @@ TradeEvent 멱등원장·make_event_id·common/quant PnlAttribution 컨테이너
 look-ahead 가드·required fail-loud·nan→None·event_id canonical-JSON]) → **②③ 함수**(`9fd5a75`,
 compute_trade_efficiency[Chande]+compute_pnl_attribution[6-way IS parent identity EXACT 테스트핀]; Codex MAJOR 2
 반영[Excursions 부호 invariant·non-finite 검증]). 전부 pure·trade-inert·order_loop 무접촉(byte-identity). 각
-전체 baseline 회귀 0. **다음(자율)**: ④ 빌더(events→ClosedTrade)+cohort 집계기(expectancy_R/SQN/net R 랭킹·
-소표본 shrinkage/day-clustering 재사용). ⑤ order_loop sink 배선(라이브)·⑥ 04 환류=데이터 누적/별 슬라이스.
-그 후 market_context 2단계·04 _build_ranked 분해·하락장 2단계. flow/00 §3 순서 자율 판단. 봇 off.
+전체 baseline 회귀 0. → **④ cohort 집계기**(`59076c7`, common/quant/trade_journal_cohort.py:
+build_cohort_stats — setup별 expectancy_R/SQN/PF/payoff/net R·소표본 shrinkage·alpha_eligible 필터; Codex
+MAJOR 1 반영[malformed R bool/str 오염·크래시 → _pnl_from_dict numeric 정규화 + 집계기 bool/비numeric 가드]).
+자율 재설계: 빌더는 sink payload 의존이라 ⑤로 이동(dangling 회피·원칙 D), ④=ClosedTrade[] 입력 순수 집계기.
+**다음(자율)**: ⑤ 빌더(events→ClosedTrade, payload 계약 SSOT, pure·order_loop 실필드 대조) → ⑤b sink 배선
+(order-path·게이트)·⑥ 04 환류(데이터 후). 그 후 market_context 2단계·04 _build_ranked 분해·하락장 2단계.
+flow/00 §3 순서 자율 판단. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
