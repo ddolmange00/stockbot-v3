@@ -56,8 +56,12 @@ measure-first substrate[P8-2 dangling by design]·substrate inventory 경로 갱
 (v3_trader/activation→market_context·R100·**첫 v3_trader→engine 이동**·소비처 5[kospi_regime_feed:25 + 4 test]·order_loop/observe_loop **무변경**[regime=report
 LABEL only·activation gate 아님]·/codex-safety[xhigh] clean·StrEnum 값 byte-identical·lookahead 없음). **kospi_regime_feed ✅**
 (v3_trader/execution→market_context·R100 SHA-256·소비처 3[order_loop:108·observe_loop:81 import-only·test]·자기 import kis_client/kis_index_records
-=engine→v3_trader 과도기 backward ref[순환 0 검증]·/codex-safety[xhigh] clean). **다음 03 ❎(마지막)**:
-execution/kis_index_records(v3_trader/execution·지수 OHLCV records) → engine/market_context/ → 03 stage 완료 → 04 ranking.
+=engine→v3_trader 과도기 backward ref[순환 0 검증]·/codex-safety[xhigh] clean). **kis_index_records ✅**(v3_trader/execution→market_context·
+R100 SHA-256·소비처 2[kospi_regime_feed:32·test]·kospi_regime_feed 과도기 ref **engine→engine 해소**·자기 import kis_order_records._to_float
+과도기 유지[순환 0]·Codex clean·계약 가드[빈 output2→[]·OHLC 양수·날짜 오름차순·lookahead b.date<td]). **⇒ 03 market_context stage 종료(8/8).**
+**다음 = 04 ranking 진입**(engine/ranking/, §1.5): ranking ❎[scanner/pipeline/{family_score_aggregator,candidate_ranker}+scanner/activation_policy] ·
+thesis ❎[scanner/{thesis_store,thesis_tracker}+pipeline/thesis_classifier] · cohorts ❎[scanner/quality_reversal_cohort]. 권장 첫=family_score_aggregator
+→candidate_ranker→activation_policy. candidate_ranker=scanner 핵심(family={} 동결·원칙 G). 봇 off. 문서 구경로=migration-end 일괄.
 shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+data-pipeline 하드닝 패스 권고.
