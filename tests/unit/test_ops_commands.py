@@ -5,6 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from engine.ranking.thesis_store import (
+    ThesisRecord,
+    ThesisState,
+    WatchlistStore,
+)
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
@@ -21,11 +26,6 @@ from v3_discord.interface.formatters.ops_formatter import (
     format_watchlist_embed,
 )
 from v3_discord.scanner.engine_registry import EngineToggleConfig
-from v3_discord.scanner.thesis_store import (
-    ThesisRecord,
-    ThesisState,
-    WatchlistStore,
-)
 
 
 def _record(symbol="005930", state=ThesisState.WATCHING, days=("2026-06-10", "2026-06-13")) -> ThesisRecord:

@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from engine.discovery.orchestration.scan_orchestrator import _update_thesis_tracking, run_scan
+from engine.ranking.thesis_store import ThesisState, WatchlistStore
 from engine.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
@@ -23,7 +24,6 @@ from engine.shared.contracts.candidate_schema import (
 )
 from engine.shared.utils.atomic_json import read_json, write_json
 from v3_discord.scanner.models import BarData
-from v3_discord.scanner.thesis_store import ThesisState, WatchlistStore
 
 TDATE = "2026-06-01"
 TDATE2 = "2026-06-02"

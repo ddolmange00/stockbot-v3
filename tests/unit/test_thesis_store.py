@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from v3_discord.scanner.thesis_store import (
+from engine.ranking.thesis_store import (
     ThesisRecord,
     ThesisScorePoint,
     ThesisState,

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 
+from engine.ranking.thesis_store import ThesisRecord, ThesisState, WatchlistStore
 from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from v3_discord.scanner.thesis_store import ThesisRecord, ThesisState, WatchlistStore
 from v3_discord.scanner.thesis_tracker import (
     ThesisTrackerConfig,
     build_thesis_text,

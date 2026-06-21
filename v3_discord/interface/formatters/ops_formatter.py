@@ -10,13 +10,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from engine.ranking.thesis_store import ThesisRecord, ThesisState
 from engine.shared.contracts.dashboard_state import SystemStatus
 from v3_discord.scanner.engine_registry import (
     ENGINE_REGISTRY,
     EngineRole,
     EngineToggleConfig,
 )
-from v3_discord.scanner.thesis_store import ThesisRecord, ThesisState
 
 __all__ = [
     "format_engines_embed",

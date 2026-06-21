@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from engine.ranking.thesis_store import ThesisRecord, ThesisScorePoint, ThesisState
 from v3_discord.scanner.reject_tracker.models import VerdictParams
 from v3_discord.scanner.thesis_cohort import (
     ForwardSession,
@@ -17,7 +18,6 @@ from v3_discord.scanner.thesis_cohort import (
     compute_thesis_velocity,
     thesis_forward_outcome,
 )
-from v3_discord.scanner.thesis_store import ThesisRecord, ThesisScorePoint, ThesisState
 
 _UTC = "2026-06-01T23:30:00+00:00"
 

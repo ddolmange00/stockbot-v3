@@ -57,6 +57,7 @@ from engine.discovery.providers.krx_universe import (
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     UniverseParams,
 )
+from engine.ranking.thesis_store import WatchlistStore
 from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from engine.shared.utils.atomic_json import append_jsonl
 from engine.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
@@ -92,7 +93,6 @@ from v3_discord.scanner.scan_profile import (
     ensure_runnable,
     policy_for,
 )
-from v3_discord.scanner.thesis_store import WatchlistStore
 
 log = get_logger(__name__)
 

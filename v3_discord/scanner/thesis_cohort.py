@@ -38,10 +38,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from engine.ranking.thesis_store import ThesisRecord, ThesisState
 from engine.shared.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_ge
 from v3_discord.scanner.reject_tracker.forward import compute_eod
 from v3_discord.scanner.reject_tracker.models import VerdictParams
-from v3_discord.scanner.thesis_store import ThesisRecord, ThesisState
 
 __all__ = [
     "ForwardSession",

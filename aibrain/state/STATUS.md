@@ -65,12 +65,14 @@ R100 SHA-256·소비처 2[kospi_regime_feed:32·test]·kospi_regime_feed 과도�
 scanner/pipeline→engine/ranking·R100 SHA 동일·239줄·소비처 3[scan_orchestrator:66·test·verdict_runner:51]·순환 import 0[3 backward ref
 activation_policy/models/quality_reversal_cohort=docstring 언급만]·family={} 동결 유지[정렬=(-context_score,symbol)·aggregate emit-only]·
 Codex clean·§5b-H 무접촉). **activation_policy ✅**(scanner→engine/ranking·R100 SHA-256·소비처 3[candidate_ranker:26·test_activation_policy·
-test_shadow_default]·candidate_ranker 과도기 ref engine→engine 해소·순환 0·Codex clean). **⇒ 04/ranking work-unit 완료(3 ✅).** **다음 04 ❎**:
-thesis_{store,tracker,classifier}(scanner/{thesis_store,thesis_tracker}+pipeline/thesis_classifier)→quality_reversal_cohort(scanner 루트·candidate_ranker 과도기 ref).
+test_shadow_default]·candidate_ranker 과도기 ref engine→engine 해소·순환 0·Codex clean). **⇒ 04/ranking work-unit 완료(3 ✅).**
+**04/thesis 진행**: **thesis_store ✅**(scanner→engine/ranking·R100 SHA·소비처 12 재배선[scan_orchestrator·ops·scan_runner·candidate_writer·
+thesis_cohort·thesis_tracker + 6 test]·순환 0·Codex 이동 clean; B-1 MAJOR=load() corrupt-file 예외 정규화 누락[JSONDecodeError만]→**§5b-K**·
+byte-identity 우선 기각). **다음 04 ❎**: thesis_tracker(thesis_store 소비·forward ref)→thesis_classifier→quality_reversal_cohort.
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv.
 shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
-**⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·
-**I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+data-pipeline 하드닝 패스 권고.
+**⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·
+**I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
