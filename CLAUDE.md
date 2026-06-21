@@ -101,8 +101,10 @@ enrich/momentum]·cross-stage engine→engine forward dep 정상·Codex clean). 
 measure-first substrate[P8-2 dangling by design]·substrate inventory 경로 갱신·count pin 불변·Codex 코드 clean). **market_context_builder ✅**
 (scanner/pipeline→market_context flat·R100·소비처 2[scan_orchestrator·test]·자기 import 이미 engine.*·순환 없음[TYPE_CHECKING]·Codex clean). **kospi_regime ✅**
 (v3_trader/activation→market_context·R100·**첫 v3_trader→engine 이동**·소비처 5[kospi_regime_feed:25 + 4 test]·order_loop/observe_loop **무변경**[regime=report
-LABEL only·activation gate 아님]·/codex-safety[xhigh] clean·StrEnum 값 byte-identical·lookahead 없음). **다음 03 ❎**:
-execution/{kospi_regime_feed,kis_index_records}(v3_trader/execution prefix·지수) → engine/market_context/.
+LABEL only·activation gate 아님]·/codex-safety[xhigh] clean·StrEnum 값 byte-identical·lookahead 없음). **kospi_regime_feed ✅**
+(v3_trader/execution→market_context·R100 SHA-256·소비처 3[order_loop:108·observe_loop:81 import-only·test]·자기 import kis_client/kis_index_records
+=engine→v3_trader 과도기 backward ref[순환 0 검증]·/codex-safety[xhigh] clean). **다음 03 ❎(마지막)**:
+execution/kis_index_records(v3_trader/execution·지수 OHLCV records) → engine/market_context/ → 03 stage 완료 → 04 ranking.
 shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+data-pipeline 하드닝 패스 권고.

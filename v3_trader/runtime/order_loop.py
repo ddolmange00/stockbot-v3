@@ -76,6 +76,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
 from engine.shared.kis.holiday_calendar import KrTradingCalendar
@@ -105,7 +106,6 @@ from v3_trader.execution.kis_order_client import KisOrderClient, OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.kis_paper_broker_view import ExitContext, build_paper_broker_views
 from v3_trader.execution.kis_transport import KisApiError
-from v3_trader.execution.kospi_regime_feed import KospiRegimeFeed
 from v3_trader.execution.order_reconciler import ReconcileFinding
 from v3_trader.execution.order_sidecar import OrderSidecarRegistry
 from v3_trader.execution.order_state_machine import OrderRecord, OrderState

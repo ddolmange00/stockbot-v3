@@ -43,6 +43,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
@@ -78,7 +79,6 @@ from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed
 from v3_trader.execution.kis_order_records import BalanceParseError, Holding
 from v3_trader.execution.kis_paper_broker_view import build_paper_broker_views
-from v3_trader.execution.kospi_regime_feed import KospiRegimeFeed
 from v3_trader.execution.order_reconciler import ReconcileFinding, Reconciler
 from v3_trader.execution.order_state_machine import OrderStateMachine
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
