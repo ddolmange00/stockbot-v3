@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.shared.quant.portfolio_allocator import (
+from engine.risk.portfolio_allocator import (
     AllocationCap,
     AllocationPlan,
     LiquidityCap,
