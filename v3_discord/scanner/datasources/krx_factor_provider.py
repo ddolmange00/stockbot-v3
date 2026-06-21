@@ -36,7 +36,7 @@ Mirrors ``KrxRsRatingProvider`` EXACTLY (same data-sourcing decisions):
 measure-then-weight (V3 ⑤): this module only produces the factor maps. The funnel votes set
 ``family_scores={}`` so the factors have ZERO ranking / activation weight until Track2 measures edge.
 
-Pure-ish: depends only on common/ + scanner siblings + injected fetch callables. No network at
+Pure-ish: depends only on engine/shared/ + scanner siblings + injected fetch callables. No network at
 import; all fetches accept injected functions so unit tests run with no I/O. authed KRX session is a
 precondition of the live default fetchers (installed once at boot by ``build_live_provider``).
 """
@@ -46,8 +46,8 @@ import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from common.market_data.daily_bar import DailyBar
-from common.utils.logging import get_logger
+from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.datasources.krx_ohlcv import (
     fetch_ohlcv_history,
     fetch_symbols_concurrent,

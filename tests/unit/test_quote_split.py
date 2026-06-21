@@ -19,9 +19,9 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from common.kis.auth import KisAuthError
-from common.kis.config import KisConfigError, from_trader_quote_settings
-from common.utils.env_loader import Settings
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.config import KisConfigError, from_trader_quote_settings
+from engine.shared.utils.env_loader import Settings
 from v3_trader.runtime.live_boot import build_live_runtime, build_quote_stack
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"

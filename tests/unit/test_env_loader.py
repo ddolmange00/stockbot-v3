@@ -1,9 +1,9 @@
-"""Tests for common/utils/env_loader.py — including boot guards."""
+"""Tests for engine/shared/utils/env_loader.py — including boot guards."""
 from pathlib import Path
 
 import pytest
 
-from common.utils.env_loader import (
+from engine.shared.utils.env_loader import (
     BootGuardError,
     DiscordEnvGuard,
     EnvLoadError,

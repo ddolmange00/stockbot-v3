@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.contracts.trade_journal import (
+from engine.shared.contracts.trade_journal import (
     ClosedOutcome,
     ClosedTrade,
     EntrySnapshot,
@@ -14,8 +14,8 @@ from common.contracts.trade_journal import (
     TradeSide,
     TradeStatus,
 )
-from common.quant.trade_attribution import PnlAttribution
-from common.quant.trade_journal_cohort import CohortStats, build_cohort_stats
+from engine.shared.quant.trade_attribution import PnlAttribution
+from engine.shared.quant.trade_journal_cohort import CohortStats, build_cohort_stats
 
 
 def _trade(

@@ -1,6 +1,6 @@
 """Live KIS minute-bar fetch — binds the read-only client to the common paginator.
 
-The pagination + parsing core lives in ``common/market_data/kis_minute_records.py`` so BOTH
+The pagination + parsing core lives in ``engine/shared/market_data/kis_minute_records.py`` so BOTH
 processes share it (v3_discord cannot import v3_trader). This module is the trader-side LIVE
 binding: it wires ``KisReadOnlyClient.query`` (tr_id = minute_chart) into the injected
 ``fetch_page`` seam of the common paginator. The discord scanner's forward-verdict 2차 will bind
@@ -8,13 +8,13 @@ the SAME common paginator to its own (future common-promoted) read-only client �
 identical, only the client differs.
 
 Param/field names are LIVE-confirmed (2026-06-01 paper probe, principle A); see
-``common.market_data.kis_minute_records`` for the recorded endpoint shape.
+``engine.shared.market_data.kis_minute_records`` for the recorded endpoint shape.
 """
 from __future__ import annotations
 
 import logging
 
-from common.market_data.kis_minute_records import (
+from engine.shared.market_data.kis_minute_records import (
     MINUTE_CHART_PATH,
     MinuteBar,
     build_minute_chart_params,

@@ -6,7 +6,7 @@ bars_finite_valid 불변식(high>={open,close}>=low)을 빌더가 지킨다.
 """
 from __future__ import annotations
 
-from common.market_data.daily_bar import DailyBar
+from engine.shared.market_data.daily_bar import DailyBar
 from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 from v3_discord.scanner.specialists.adapters import volume_dryup_engine
 from v3_discord.scanner.specialists.volume_dryup import (

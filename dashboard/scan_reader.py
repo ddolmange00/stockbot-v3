@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from common.utils.atomic_json import read_json_or_none
+from engine.shared.utils.atomic_json import read_json_or_none
 
 SCAN_DASHBOARD_SCHEMA = "scan_dashboard.v1"
 

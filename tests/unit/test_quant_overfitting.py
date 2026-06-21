@@ -8,7 +8,7 @@ import statistics
 
 import pytest
 
-from common.quant.overfitting import (
+from engine.shared.quant.overfitting import (
     PboResult,
     _norm_cdf,
     _norm_ppf,

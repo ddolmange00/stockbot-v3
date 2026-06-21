@@ -1,6 +1,6 @@
-"""Re-export shim — KisReadOnlyClient promoted to common/kis/client.py (SCAN-4).
+"""Re-export shim — KisReadOnlyClient promoted to engine/shared/kis/client.py (SCAN-4).
 
-Implementation moved to ``common.kis.client`` so v3_discord can share the
+Implementation moved to ``engine.shared.kis.client`` so v3_discord can share the
 read-only KIS client (it cannot import v3_trader). KisReadOnlyClient has no order
 methods — order submission stays in v3_trader.execution.kis_order_client. This
 shim preserves existing ``v3_trader.execution.kis_client`` imports unchanged
@@ -8,6 +8,6 @@ shim preserves existing ``v3_trader.execution.kis_client`` imports unchanged
 """
 from __future__ import annotations
 
-from common.kis.client import Holding, KisApiError, KisReadOnlyClient
+from engine.shared.kis.client import Holding, KisApiError, KisReadOnlyClient
 
 __all__ = ["Holding", "KisApiError", "KisReadOnlyClient"]

@@ -20,7 +20,7 @@ $ARGUMENTS
 ## 감사 축 (라인 버그 아니라 구조)
 프롬프트에 레포를 직접 읽고 다음 **아키텍처 오염**을 적대적으로 찾으라고 지시:
 
-1. **프로세스 경계 침식(V3 1순위)** — `v3_discord`(스캔·읽기전용 KIS·계좌 없음)와 `v3_trader`(주문·계좌·prod 키)의 경계. discord 가 계좌번호/주문 능력을 얻거나, trader 가 discord 내부에 의존하거나, 둘이 `shared/candidates/*.json` 파일 외의 경로로 결합되면 CRITICAL. import 방향: `common/` ← `v3_discord`/`v3_trader` ← `shared/`(파일 경계). 역참조·사이클 금지.
+1. **프로세스 경계 침식(V3 1순위)** — `v3_discord`(스캔·읽기전용 KIS·계좌 없음)와 `v3_trader`(주문·계좌·prod 키)의 경계. discord 가 계좌번호/주문 능력을 얻거나, trader 가 discord 내부에 의존하거나, 둘이 `shared/candidates/*.json` 파일 외의 경로로 결합되면 CRITICAL. import 방향: `engine/shared/` ← `v3_discord`/`v3_trader` ← `shared/`(파일 경계). 역참조·사이클 금지.
 2. **candidate 스키마 계약 드리프트** — writer(생산) ↔ candidate_loader(소비) 필드 정합. 허용 필드(symbol/rank/scores/key_levels/playbooks/activation/risk) 밖으로 `action/buy/sell/trade_eligible/entry_signal` 같은 **매매 판단 필드가 discord 쪽에서 새어 trader 로 흐르면** 책임경계 붕괴(CRITICAL). V2에서 VWAP 필드명 불일치로 신호 100% 불발 사고가 있었음 — 추정 필드명/계약 의심.
 3. **SSOT 침식** — 같은 임계/설정/매핑이 여러 곳 중복(env vs 하드코딩), 진실원이 둘. 계획은 `PHASES.md` 한 파일만이 SSOT — 구두 결정·다른 파일에 흩어진 "나중에 Phase N" 금지.
 4. **중복/죽은 엔진** — 같은 일을 하는 scout/specialist/게이트가 분기로 난립, no-op 경로, 도달 불가 코드, evaluate-all vs short-circuit 이중 경로 불일치.

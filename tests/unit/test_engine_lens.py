@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from common.contracts.dashboard_state import WatchlistView
+from engine.shared.contracts.dashboard_state import WatchlistView
 from v3_trader.watch.engine_lens import lens_labels, lenses_for
 
 

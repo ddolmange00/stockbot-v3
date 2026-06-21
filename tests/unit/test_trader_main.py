@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -15,9 +15,9 @@ from common.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from common.utils.atomic_json import read_jsonl, write_json
-from common.utils.env_loader import BootGuardError
-from common.utils.time_utils import market_trading_date
+from engine.shared.utils.atomic_json import read_jsonl, write_json
+from engine.shared.utils.env_loader import BootGuardError
+from engine.shared.utils.time_utils import market_trading_date
 from v3_trader.interface.telegram.alerts import TelegramNotifier
 from v3_trader.main import (
     _import_log_record,
@@ -88,14 +88,14 @@ def test_expected_trading_date_single_market_uses_local_tz():
 
 
 def test_expected_trading_date_none_falls_back_to_utc(caplog):
-    from common.utils.time_utils import trading_date_str
+    from engine.shared.utils.time_utils import trading_date_str
     with caplog.at_level("WARNING"):
         assert expected_trading_date(None) == trading_date_str()
     assert "trading_date_utc_fallback" in caplog.text
 
 
 def test_expected_trading_date_multi_market_falls_back_to_utc():
-    from common.utils.time_utils import trading_date_str
+    from engine.shared.utils.time_utils import trading_date_str
     assert expected_trading_date(frozenset({"KR", "US"})) == trading_date_str()
 
 

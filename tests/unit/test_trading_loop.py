@@ -19,10 +19,10 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from common.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from common.contracts.dashboard_state import DASHBOARD_STATE_SCHEMA, DashboardState
-from common.contracts.entry_decision_schema import EntryAction
-from common.utils.atomic_json import (
+from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from engine.shared.contracts.dashboard_state import DASHBOARD_STATE_SCHEMA, DashboardState
+from engine.shared.contracts.entry_decision_schema import EntryAction
+from engine.shared.utils.atomic_json import (
     read_json_or_none,
     read_jsonl,
 )

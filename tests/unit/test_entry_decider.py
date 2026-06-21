@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.contracts.entry_decision_schema import EntryAction
+from engine.shared.contracts.entry_decision_schema import EntryAction
 from v3_trader.activation.models import ActivationResult, ActivationState
 from v3_trader.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
 from v3_trader.position.risk_sizer import SizingResult

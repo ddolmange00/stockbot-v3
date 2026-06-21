@@ -3,7 +3,7 @@
 import datetime
 import math
 
-from common.market_data.daily_bar import DailyBar
+from engine.shared.market_data.daily_bar import DailyBar
 from v3_discord.scanner.htf_support import compute_htf_support_zone
 
 

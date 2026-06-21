@@ -10,16 +10,16 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from common.contracts.dashboard_state import (
+from dashboard.app import create_app
+from dashboard.state_reader import DASHBOARD_STATE_FILE
+from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
     PositionView,
     SystemStatus,
     WatchlistView,
 )
-from common.utils.atomic_json import append_jsonl, write_json
-from dashboard.app import create_app
-from dashboard.state_reader import DASHBOARD_STATE_FILE
+from engine.shared.utils.atomic_json import append_jsonl, write_json
 from v3_trader.audit.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
 
 

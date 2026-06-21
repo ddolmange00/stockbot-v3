@@ -6,7 +6,7 @@ from itertools import combinations
 
 import pytest
 
-from common.quant.cross_validation import purged_cpcv_splits, walk_forward_splits
+from engine.shared.quant.cross_validation import purged_cpcv_splits, walk_forward_splits
 
 # ──────────────────────────────────────────────────────── walk_forward_splits
 

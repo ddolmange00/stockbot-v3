@@ -34,7 +34,7 @@ import threading
 from dataclasses import dataclass, replace
 from typing import Any
 
-from common.contracts.entry_decision_schema import EntryDecision
+from engine.shared.contracts.entry_decision_schema import EntryDecision
 from v3_trader.execution.kis_paper_broker_view import ExitContext
 from v3_trader.execution.paper_broker import Side
 

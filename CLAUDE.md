@@ -58,9 +58,11 @@
 248파일 전수분류[4 병렬 에이전트 각 1차 Read]·**진짜중복 0·제거대상 0**["산으로 감"=배치 무질서, 삭제 아닌 재배치]·
 미배선 substrate 4종 유지[portfolio_allocator·trade_journal_cohort·trade_journal·thesis_cohort, 제거 금지]·이동충격
 핫스팟 models80/specialists77/datasources46). 결정 LOCKED: D1 flow_signals 신설·D3 overhead/limit_up 02잔류·D7
-datasources→01/providers·D11 order_loop 분해=attended 후순위(나중에 제대로 처리). **다음=Stage 1 `shared/utils`**
-(common→engine/shared 위상순[logging→utils→market_session→time_utils→quant→contracts]·과도기 re-export shim·
-byte-identity·import 전건 갱신·pytest 회귀 0). 예상 35–40 루프. 봇 off.
+datasources→01/providers·D11 order_loop 분해=attended 후순위(나중에 제대로 처리). **Stage 1 `shared` 완료**(통째
+이동 `git mv common engine/shared`·259 .py import 재배선·잔여 common 0·pytest 4323 회귀 0·ruff clean·import smoke OK·
+prompt-drift/manifest 무결성 OK; Codex 적대검수 clean+부수 4건[Makefile·test_shadow_default·test_aibrain_state 정정,
+validate_state regex+manifest re-bless=owner T1 deferred·MIGRATION §5]). shared는 cross-dep+516소비처라 통째=1유닛(예외).
+**다음=Stage 2 `01_discovery`**(흐름순·1폴더/루프). 예상 35–40 루프. 봇 off.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

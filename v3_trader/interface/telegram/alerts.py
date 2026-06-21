@@ -26,8 +26,8 @@ from pathlib import Path
 
 import httpx
 
-from common.utils.atomic_json import append_jsonl, utc_now_iso
-from common.utils.logging import get_logger
+from engine.shared.utils.atomic_json import append_jsonl, utc_now_iso
+from engine.shared.utils.logging import get_logger
 from v3_trader.candidate_loader.models import LoadReport
 
 log = get_logger(__name__)
@@ -127,7 +127,7 @@ class TelegramNotifier:
 
     @classmethod
     def from_settings(cls, settings, **kw) -> TelegramNotifier:
-        """Build from a common.utils.env_loader.Settings (reads TELEGRAM_BOT_TOKEN/CHAT_ID)."""
+        """Build from a engine.shared.utils.env_loader.Settings (reads TELEGRAM_BOT_TOKEN/CHAT_ID)."""
         return cls(
             settings.get("TELEGRAM_BOT_TOKEN"),
             settings.get("TELEGRAM_CHAT_ID"),

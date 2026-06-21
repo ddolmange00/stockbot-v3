@@ -8,11 +8,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from common.contracts.candidate_schema import parse_candidate_file
-from common.utils.atomic_json import read_json_or_none
-from common.utils.env_loader import Settings
-from common.utils.logging import get_logger
-from common.utils.time_utils import market_trading_date
+from engine.shared.contracts.candidate_schema import parse_candidate_file
+from engine.shared.utils.atomic_json import read_json_or_none
+from engine.shared.utils.env_loader import Settings
+from engine.shared.utils.logging import get_logger
+from engine.shared.utils.time_utils import market_trading_date
 from v3_discord.interface.formatters.discord_scan_formatter import format_scan_embed
 
 log = get_logger(__name__)

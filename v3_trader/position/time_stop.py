@@ -7,7 +7,7 @@ a position that filled, sat for many bars, NEVER reached a meaningful favorable 
 now just occupying capital. That dead money is an opportunity cost -- the capital could fund a
 better setup. The time-stop frees it.
 
-This is the LIVE-position analogue of the vertical (time) barrier in ``common/quant/triple_barrier.py``
+This is the LIVE-position analogue of the vertical (time) barrier in ``engine/shared/quant/triple_barrier.py``
 (Lopez de Prado triple-barrier), but made CONDITIONAL: the time horizon fires ONLY for dead money
 (a sub-threshold max-favorable-excursion), never for a position that actually moved. A pure
 calendar cap that flushes a position regardless of excursion is deliberately NOT implemented -- it
@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from common.contracts.trade_journal import ExitReason
+from engine.shared.contracts.trade_journal import ExitReason
 from v3_trader.position.models import PositionState
 
 

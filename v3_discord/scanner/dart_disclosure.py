@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from common.utils.logging import get_logger
+from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

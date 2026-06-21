@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from common.market_data.market_session import ScanProfile
+from engine.shared.market_data.market_session import ScanProfile
 from v3_discord.scanner.scan_profile import (
     CAP_DAILY_BARS,
     CAP_DAILY_HISTORY,

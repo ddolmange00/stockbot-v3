@@ -17,14 +17,14 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     EXPECTED_PATHS,
     INVALIDATION_CONDITIONS,
     SCENARIO_BASES,
     THESIS_TYPES,
     KeyLevels,
 )
-from common.utils.kr_tick import round_to_kr_tick
+from engine.shared.utils.kr_tick import round_to_kr_tick
 
 # ── 매매 시나리오 진입 geometry (Action 슬라이스, 2026-06-15) ──────────────────────────────────
 # 대표님 "대시보드는 실제 매매 과정을 보여줘야". 진입 geometry는 트레이더 watcher(_PLAYBOOK_SPEC)가

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.market_data.kis_minute_records import (
+from engine.shared.market_data.kis_minute_records import (
     MINUTE_CHART_PATH,
     build_minute_chart_params,
     fetch_minute_bars,

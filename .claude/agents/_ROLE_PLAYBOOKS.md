@@ -52,5 +52,5 @@
 ## §safety / §quant — 안전·퀀트 검증 (코드화 에이전트 사용, 신규 spawn 금지)
 이 둘은 **read-only 도구경계 구조강제**가 필요 → 코드화 에이전트로 호출(generic spawn 금지):
 - order-path(risk/kill/execution/position/runtime) → `Agent(subagent_type="v3-safety-reviewer")`
-- 신호·측정·reject_tracker·common/quant·indicator → `Agent(subagent_type="v3-quant-verifier")`
+- 신호·측정·reject_tracker·engine/shared/quant·indicator → `Agent(subagent_type="v3-quant-verifier")`
 두 에이전트가 본문에서 doctrine + 고유 검사 + 위 §adversarial-review 스택을 적용한다.

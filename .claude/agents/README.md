@@ -14,7 +14,7 @@
 | 에이전트 | 계열 | tools | 발동(CHECKS class) | 권위 SSOT |
 |---|---|---|---|---|
 | `v3-safety-reviewer` | 🟪 Codex 위임(독립) | read-only(+codex, no Edit/Write) | risk/safety — v3_trader 주문경로·risk·kill_switch·execution·position·runtime | `codex-safety.md`·CHECKS·security.md |
-| `v3-quant-verifier` | 🟪 Codex 위임(독립) | read-only(+codex, no Edit/Write) | signal/quant·learning-loop — scanner 신호·reject_tracker·enrichment·common/quant·indicator | `v3-quant-design` 스킬·`codex-quant.md`·MISSION §G |
+| `v3-quant-verifier` | 🟪 Codex 위임(독립) | read-only(+codex, no Edit/Write) | signal/quant·learning-loop — scanner 신호·reject_tracker·enrichment·engine/shared/quant·indicator | `v3-quant-design` 스킬·`codex-quant.md`·MISSION §G |
 
 ## aibrain LOOP ⑤ VERIFY 호출 매핑
 

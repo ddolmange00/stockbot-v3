@@ -6,7 +6,7 @@ from itertools import pairwise
 
 import pytest
 
-from common.quant.slippage import (
+from engine.shared.quant.slippage import (
     DEFAULT_SIZE_AWARE_SLIPPAGE,
     SizeAwareSlippageModel,
     size_aware_slippage_bps,

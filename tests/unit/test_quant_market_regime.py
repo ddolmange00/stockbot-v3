@@ -7,8 +7,8 @@ import math
 
 import pytest
 
-from common.market_data.daily_bar import DailyBar
-from common.quant.market_regime import (
+from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.quant.market_regime import (
     KrFlowMetrics,
     TrendMetrics,
     VolMetrics,

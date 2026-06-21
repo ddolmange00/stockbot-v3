@@ -1,4 +1,4 @@
-"""Tests for the JSON structured-logging formatter (common/utils/logging.py).
+"""Tests for the JSON structured-logging formatter (engine/shared/utils/logging.py).
 
 Pins the two fixed bugs: standard-attr leakage and non-serializable-arg crashes.
 """
@@ -8,7 +8,7 @@ import json
 import logging
 import sys
 
-from common.utils.logging import JsonFormatter
+from engine.shared.utils.logging import JsonFormatter
 
 
 def _fmt(attrs: dict) -> dict:

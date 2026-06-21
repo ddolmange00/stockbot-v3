@@ -6,8 +6,8 @@ mrkt_warn_cls_code·sltr_yn·temp_stop_yn·mang_issu_cls_code)로 tradeable 판�
 """
 from __future__ import annotations
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError
 from v3_discord.scanner.datasources.kis_stock_status_provider import KisStockStatusProvider
 
 

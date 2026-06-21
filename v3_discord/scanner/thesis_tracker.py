@@ -28,7 +28,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 
-from common.contracts.candidate_schema import CandidateItem
+from engine.shared.contracts.candidate_schema import CandidateItem
 from v3_discord.scanner.thesis_store import (
     MAX_SCORE_HISTORY,
     ThesisRecord,

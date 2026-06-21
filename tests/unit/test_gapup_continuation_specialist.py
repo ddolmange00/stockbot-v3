@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.market_data.daily_bar import DailyBar
+from engine.shared.market_data.daily_bar import DailyBar
 from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 from v3_discord.scanner.specialists.adapters import gap_up_continuation_engine
 from v3_discord.scanner.specialists.gapup_continuation import (

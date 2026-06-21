@@ -27,8 +27,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from common.quant.multiple_testing import bhy_qvalues
-from common.utils.logging import get_logger
+from engine.shared.quant.multiple_testing import bhy_qvalues
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.reject_tracker.signal_unit_registry import (
     PER_STOCK_TAGS,
     family_of,

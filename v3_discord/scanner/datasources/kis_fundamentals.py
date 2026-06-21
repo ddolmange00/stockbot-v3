@@ -134,7 +134,7 @@ class KisFundamentalsProvider:
     """라이브 KIS 재무 provider(FundamentalsProvider 구현). KIS 재무는 연간 cadence(intra-day 불변)
     → **scan 1회 per-symbol 캐시**로 중복 fetch 회피(5콜/종목). fail-soft(soft 태그라 per-symbol None).
 
-    client = common/kis KisReadOnlyClient(quote 키, 계좌·주문 무관). query 덕타이핑(import 불요)."""
+    client = engine/shared/kis KisReadOnlyClient(quote 키, 계좌·주문 무관). query 덕타이핑(import 불요)."""
 
     name = "kis_fundamentals"
     capabilities = frozenset({"fundamentals"})

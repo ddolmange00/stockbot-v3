@@ -32,10 +32,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from common.contracts.candidate_schema import KeyLevels
+from engine.shared.contracts.candidate_schema import KeyLevels
 
 if TYPE_CHECKING:
-    from common.contracts.candidate_schema import CandidateItem
+    from engine.shared.contracts.candidate_schema import CandidateItem
     from v3_trader.feed.models import PriceSnapshot
 
 _log = logging.getLogger(__name__)

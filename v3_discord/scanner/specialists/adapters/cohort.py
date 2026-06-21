@@ -4,7 +4,7 @@ adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동�
 """
 from __future__ import annotations
 
-from common.indicators.daily_indicators import wilder_atr
+from engine.shared.indicators.daily_indicators import wilder_atr
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.adapters._helpers import (
     _not_evaluated,

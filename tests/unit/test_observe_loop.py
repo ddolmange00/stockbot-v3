@@ -16,12 +16,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from common.utils.env_loader import Settings
+from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_client import KisApiError
 from v3_trader.execution.kis_order_records import BalanceParseError

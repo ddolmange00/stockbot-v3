@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import math
 
-from common.utils.logging import get_logger
-from common.utils.time_utils import utc_now_iso
+from engine.shared.utils.logging import get_logger
+from engine.shared.utils.time_utils import utc_now_iso
 from v3_trader.position.models import (
     ManageContext,
     ManageParams,

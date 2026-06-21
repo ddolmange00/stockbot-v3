@@ -5,7 +5,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from common.market_data.market_session import (
+from engine.shared.market_data.market_session import (
     ScanProfile,
     SessionPhase,
     latest_completed_session,

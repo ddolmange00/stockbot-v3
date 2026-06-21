@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.contracts.candidate_brief import (
+from engine.shared.contracts.candidate_brief import (
     SCHEMA_VERSION,
     BriefFile,
     CandidateBrief,

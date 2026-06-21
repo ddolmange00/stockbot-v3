@@ -43,6 +43,6 @@ def test_audit_catches_a_broken_reference(tmp_path):
     mod = _load()
     agents = tmp_path / ".claude" / "agents"
     agents.mkdir(parents=True)
-    (agents / "bogus.md").write_text("see `common/does_not_exist_xyz.py` for details", encoding="utf-8")
+    (agents / "bogus.md").write_text("see `engine/shared/does_not_exist_xyz.py` for details", encoding="utf-8")
     misses = mod.audit(tmp_path)
-    assert (".claude/agents/bogus.md", "common/does_not_exist_xyz.py") in misses
+    assert (".claude/agents/bogus.md", "engine/shared/does_not_exist_xyz.py") in misses

@@ -6,10 +6,10 @@
 
 ```bash
 # Step 1: 위치 확인 (토큰 0)
-grep -n "def parse_candidate\|class CandidateFile" common/contracts/candidate_schema.py
+grep -n "def parse_candidate\|class CandidateFile" engine/shared/contracts/candidate_schema.py
 
 # Step 2: 해당 줄만 Read
-Read("common/contracts/candidate_schema.py", offset=155, limit=40)
+Read("engine/shared/contracts/candidate_schema.py", offset=155, limit=40)
 ```
 
 전체 파일 Read는 최후 수단. 400줄 파일을 통째로 읽으면 ~300 토큰 즉시 소비.
@@ -106,7 +106,7 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 
 ### 단일 패스로 처리하는 것
 
-- common/ 스키마·유틸 수정
+- engine/shared/ 스키마·유틸 수정
 - env_loader, atomic_json 같은 독립 유틸
 - 오탈자, 문서, env example 수정
 - 테스트 파일 추가 (신규 모듈과 같이 작성할 때)

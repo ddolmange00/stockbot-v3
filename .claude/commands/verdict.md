@@ -27,7 +27,7 @@ $ARGUMENTS (비어 있으면 오늘 KST 거래일)
 ## 해석 가드 (맹신 금지 — 측정 정직성)
 - **KRX 인증 필수**: by_ticker forward 는 KRX 로그인게이트 → `--env-file` 없으면 전부 UNKNOWN(과거 "keyless naver" 가정이 실측서 뒤집힘). env 의 KRX_ID/KRX_PW 확인.
 - **시간게이트**: premarket 코호트만 EOD(`created_at_utc < 09:00 KST`). 장중/on-demand 혼입은 look-ahead.
-- **net-of-cost**: lift/missed 판정은 `common/quant` cost_model(KR 왕복비용) 적용값으로 읽어라(gross 5.2% → net 4.89% 류 강등이 정상). T1 multiple_testing per-tag p/q-value·significant.
+- **net-of-cost**: lift/missed 판정은 `engine/shared/quant` cost_model(KR 왕복비용) 적용값으로 읽어라(gross 5.2% → net 4.89% 류 강등이 정상). T1 multiple_testing per-tag p/q-value·significant.
 - **표본하한**: n 극소 → lift 는 **방향만**(CLOSE_STRONG 양/CLOSE_WEAK 음 류). significant 단정은 며칠 누적 후(원칙 G). calibration 전 가중 부여 금지.
 - 산출물 `shared/verdict_reports/`(gitignore). 가중 승격(family_scores 부여)은 **주인님 승인**(measure-then-weight·APPROVAL) — 이 커맨드는 측정 표면화까지만.
 

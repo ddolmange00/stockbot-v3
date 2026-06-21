@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from common.utils.env_loader import Settings
+from engine.shared.utils.env_loader import Settings
 from v3_discord.scanner.engine_registry import (
     ENGINE_REGISTRY,
     SPECIALIST_CATEGORIES,

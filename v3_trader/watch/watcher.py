@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from common.contracts.candidate_schema import CandidateItem, KeyLevels
+from engine.shared.contracts.candidate_schema import CandidateItem, KeyLevels
 from v3_trader.entry.entry_decider import TriggerIntent
 from v3_trader.feed.models import PriceSnapshot
 from v3_trader.watch.models import Archetype, WatchResult

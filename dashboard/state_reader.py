@@ -17,8 +17,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from common.contracts.dashboard_state import DashboardState, DashboardStateError
-from common.utils.atomic_json import read_json_or_none, read_jsonl
+from engine.shared.contracts.dashboard_state import DashboardState, DashboardStateError
+from engine.shared.utils.atomic_json import read_json_or_none, read_jsonl
 from v3_trader.audit.event_logs import (
     ENTRY_DECISION_LOG,
     MISSED_WINNER_LOG,

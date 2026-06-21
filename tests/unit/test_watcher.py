@@ -11,7 +11,7 @@ import math
 
 import pytest
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,

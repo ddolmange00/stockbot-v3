@@ -7,7 +7,7 @@ intents, deduped per symbol at the MAX commitment. Feeds both the OrderTickRepor
 """
 from __future__ import annotations
 
-from common.kis.order_records import Holding
+from engine.shared.kis.order_records import Holding
 from v3_trader.feed.models import PriceSnapshot
 from v3_trader.runtime.capital_accounting import GrossExposure, compute_gross_exposure
 from v3_trader.runtime.position_store import OpenBuyIntent

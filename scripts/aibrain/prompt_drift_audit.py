@@ -19,7 +19,7 @@ from pathlib import Path
 
 # repo top-level dirs whose paths we treat as real file references
 _TOP_DIRS = (
-    "common", "v3_discord", "v3_trader", "shared", "scripts", "docs", "tests", "web", "dashboard",
+    "engine", "common", "v3_discord", "v3_trader", "shared", "scripts", "docs", "tests", "web", "dashboard",
     "aibrain", ".claude",
 )
 # a path token = <top-dir>/<rest>. The regex always STARTS at a top-dir, so the leading char is part

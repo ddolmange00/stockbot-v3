@@ -10,7 +10,7 @@ import math
 import pandas as pd
 import pytest
 
-from common.market_data.daily_bar import DailyBar
+from engine.shared.market_data.daily_bar import DailyBar
 from v3_discord.scanner.datasources.krx_ohlcv import (
     KrxOhlcvParseError,
     OhlcvSnapshotRow,

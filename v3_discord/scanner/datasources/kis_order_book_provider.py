@@ -28,21 +28,21 @@ Design (kis_intraday_provider.py 동형):
 The quote client is built once (one token issuance per scan) and shared across symbols.
 Credentials come from discord.env (KIS_APP_KEY/SECRET, account-less — DiscordEnvGuard blocks
 KIS_ACCOUNT_NO so order/balance is structurally impossible here). v3_discord MUST NOT import
-v3_trader — the read-only client comes from common/kis via kis_quote_feed.
+v3_trader — the read-only client comes from engine/shared/kis via kis_quote_feed.
 """
 from __future__ import annotations
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError, KisReadOnlyClient
-from common.market_data.kis_minute_records import _to_float
-from common.utils.logging import get_logger
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError, KisReadOnlyClient
+from engine.shared.market_data.kis_minute_records import _to_float
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.order_book_imbalance import OrderBookSnapshot
 from v3_discord.scanner.scan_profile import CAP_ORDER_BOOK
 
 log = get_logger(__name__)
 
 # probe-verified path/TR (FHKST01010200, KRX 'J'). v3_trader.execution.kis_feed uses the same
-# path; we live in v3_discord so we call it via the common/kis client (no v3_trader import).
+# path; we live in v3_discord so we call it via the engine/shared/kis client (no v3_trader import).
 _ORDERBOOK_PATH = "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn"
 _MARKET_DIV = "J"
 _BOOK_DEPTH = 10  # KIS asking-price book is 10-deep (bidp_rsqn1..10 / askp_rsqn1..10)

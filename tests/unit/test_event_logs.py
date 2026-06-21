@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import pytest
 
-from common.contracts.entry_decision_schema import (
+from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
 )
-from common.utils.atomic_json import read_jsonl
+from engine.shared.utils.atomic_json import read_jsonl
 from v3_trader.audit.event_logs import (
     ENTRY_DECISION_LOG,
     MISSED_WINNER_LOG,

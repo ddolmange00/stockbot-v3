@@ -1,4 +1,4 @@
-"""KIS 호가단위 probe — `common/utils/kr_tick.py` 표를 라이브 KIS 호가 격자로 확정 (원칙 A).
+"""KIS 호가단위 probe — `engine/shared/utils/kr_tick.py` 표를 라이브 KIS 호가 격자로 확정 (원칙 A).
 
 배경: kr_tick.py의 호가단위 표는 문서(2023-01-25 개편 공지 2 출처)로 검증했으나, **최종 권위는
 KIS가 실제로 쓰는 격자**다. 이 probe는 read-only 호가(orderbook) 조회로 종목별 호가 사다리(askp1..10·
@@ -15,8 +15,8 @@ from __future__ import annotations
 import sys
 from itertools import pairwise
 
-from common.utils.env_loader import DiscordEnvGuard, load_env
-from common.utils.kr_tick import kr_tick_size
+from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
+from engine.shared.utils.kr_tick import kr_tick_size
 from v3_discord.scanner.datasources.kis_quote_feed import build_quote_client
 
 _ORDERBOOK_PATH = "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn"

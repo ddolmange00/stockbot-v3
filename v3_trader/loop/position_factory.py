@@ -32,7 +32,7 @@ import math
 from dataclasses import dataclass
 from enum import StrEnum
 
-from common.contracts.entry_decision_schema import EntryDecision
+from engine.shared.contracts.entry_decision_schema import EntryDecision
 from v3_trader.execution.paper_broker import PaperFill, Side
 from v3_trader.position.models import Position, PositionError, PositionState
 

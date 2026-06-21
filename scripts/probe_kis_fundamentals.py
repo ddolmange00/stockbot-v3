@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """KIS 펀더멘털 5종 endpoint paper probe (T6 데이터경로 unblock 도구).
 
-V3의 read-only KIS 스택(common/kis, 계좌 없는 quote 키)으로 KIS 재무 5종 endpoint를 호출해 **paper
+V3의 read-only KIS 스택(engine/shared/kis, 계좌 없는 quote 키)으로 KIS 재무 5종 endpoint를 호출해 **paper
 응답의 실제 필드명**을 출력한다. 목적: Piotroski/SUE 순수 모듈(v3_discord/scanner/{piotroski,sue_pead}.py)
 이 기대하는 KIS 필드명(thtr_ntin·op_prfi·cptl_ntin_rate·lblt_rate·crnt_rate·cpfn·sale_totl_rate·
 sale_account·total_aset)이 **paper에서도 동일한지 실측 검증**(원칙 A — 추정 금지, V2 vwap 사고 방지).
@@ -19,8 +19,8 @@ from __future__ import annotations
 
 import argparse
 
-from common.utils.env_loader import DiscordEnvGuard, load_env
-from common.utils.logging import configure_logging, get_logger
+from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
+from engine.shared.utils.logging import configure_logging, get_logger
 from v3_discord.scanner.datasources.kis_quote_feed import build_quote_client
 
 log = get_logger(__name__)

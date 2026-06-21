@@ -21,8 +21,8 @@ from __future__ import annotations
 import argparse
 import json
 
-from common.utils.env_loader import DiscordEnvGuard, load_env
-from common.utils.logging import configure_logging, get_logger
+from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
+from engine.shared.utils.logging import configure_logging, get_logger
 from v3_discord.scanner.datasources.kis_quote_feed import build_quote_client
 
 log = get_logger(__name__)
@@ -40,7 +40,7 @@ def _build_client(settings, *, quote_namespace: bool):
         return build_quote_client(settings), settings.get("KIS_ENV")
     import httpx
 
-    from common.kis.client import KisReadOnlyClient
+    from engine.shared.kis.client import KisReadOnlyClient
     from v3_trader.runtime.live_boot import build_quote_stack
 
     stack = build_quote_stack(settings, http=httpx.Client())

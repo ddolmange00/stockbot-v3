@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.contracts.entry_decision_schema import (
+from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,

@@ -1,8 +1,8 @@
-"""Tests for common/utils/provenance.py and the candidate Provenance contract."""
+"""Tests for engine/shared/utils/provenance.py and the candidate Provenance contract."""
 from __future__ import annotations
 
-from common.contracts.candidate_schema import Provenance, parse_candidate_file
-from common.utils.provenance import current_git_sha, hostname, new_run_id
+from engine.shared.contracts.candidate_schema import Provenance, parse_candidate_file
+from engine.shared.utils.provenance import current_git_sha, hostname, new_run_id
 
 
 class TestPrimitives:

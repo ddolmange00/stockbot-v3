@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from common.contracts.market_context import BoardContext, MarketContext
-from common.quant.market_regime import (
+from engine.shared.contracts.market_context import BoardContext, MarketContext
+from engine.shared.quant.market_regime import (
     compute_composite_regime,
     compute_kr_flow_state,
     compute_trend_state,
@@ -23,7 +23,7 @@ from common.quant.market_regime import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from common.market_data.daily_bar import DailyBar
+    from engine.shared.market_data.daily_bar import DailyBar
     from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
     from v3_discord.scanner.supply_flow import InvestorFlowDay
 

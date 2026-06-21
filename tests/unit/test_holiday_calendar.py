@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from common.kis.holiday_calendar import KrTradingCalendar, parse_holiday_rows
+from engine.shared.kis.holiday_calendar import KrTradingCalendar, parse_holiday_rows
 
 _NOW = datetime(2026, 6, 13, 1, 0, tzinfo=UTC)
 

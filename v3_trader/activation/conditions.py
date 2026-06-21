@@ -24,7 +24,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from common.utils.logging import get_logger
+from engine.shared.utils.logging import get_logger
 from v3_trader.activation.models import (
     ActivationCondition,
     ActivationContext,

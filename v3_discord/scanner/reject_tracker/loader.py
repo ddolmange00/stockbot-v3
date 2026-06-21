@@ -17,8 +17,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from common.utils.atomic_json import read_jsonl
-from common.utils.logging import get_logger
+from engine.shared.utils.atomic_json import read_jsonl
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.reject_tracker.models import RejectRecord
 
 log = get_logger(__name__)

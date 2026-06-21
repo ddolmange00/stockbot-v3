@@ -1,6 +1,6 @@
 """Strategy-comparison driver: DSR + PBO over accumulated candidate cohorts (V2-migration gate).
 
-This is the CONSUMER that makes ``common.quant.overfitting`` live (so DSR/PBO are not dangling —
+This is the CONSUMER that makes ``engine.shared.quant.overfitting`` live (so DSR/PBO are not dangling —
 원칙 D). It treats each candidate-SELECTION rule as a competing "strategy config" and measures,
 honestly, whether the best-looking config is real skill or backtest overfitting:
 
@@ -45,23 +45,23 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from common.market_data.daily_bar import DailyBar
-from common.quant.backtest import SignalPath, run_backtest
-from common.quant.cost_model import DEFAULT_KR_COST
-from common.quant.information_coefficient import icir, spearman_ic
-from common.quant.multi_horizon import net_by_horizon, validate_horizons
-from common.quant.overfitting import (
+from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.quant.backtest import SignalPath, run_backtest
+from engine.shared.quant.cost_model import DEFAULT_KR_COST
+from engine.shared.quant.information_coefficient import icir, spearman_ic
+from engine.shared.quant.multi_horizon import net_by_horizon, validate_horizons
+from engine.shared.quant.overfitting import (
     deflated_sharpe_ratio,
     expected_max_sharpe,
     probability_backtest_overfitting,
     sample_sharpe,
     sample_skew_kurt,
 )
-from common.quant.triple_barrier import Barriers
-from common.utils.atomic_json import read_json_or_none, write_json
-from common.utils.env_loader import DiscordEnvGuard, load_env
-from common.utils.logging import configure_logging, get_logger
-from common.utils.time_utils import market_trading_date
+from engine.shared.quant.triple_barrier import Barriers
+from engine.shared.utils.atomic_json import read_json_or_none, write_json
+from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
+from engine.shared.utils.logging import configure_logging, get_logger
+from engine.shared.utils.time_utils import market_trading_date
 from v3_discord.scanner.datasources.krx_ohlcv import fetch_ohlcv_history
 from v3_discord.scanner.datasources.krx_session import authenticate_krx
 from v3_discord.scanner.reject_tracker.models import VerdictParams, resolve_turnover_krw
@@ -556,7 +556,7 @@ def compute_purged_pbo(
 ) -> dict | None:
     """Leak-safe PBO over EXPLICIT purged/embargoed splits (consumes ``purged_pbo_splits``).
 
-    Same CSCV logit statistic as ``common.quant.overfitting.probability_backtest_overfitting``
+    Same CSCV logit statistic as ``engine.shared.quant.overfitting.probability_backtest_overfitting``
     (rank the IS-best config among the FULL N-config OS population, λ = logit of its OS
     rank-fraction, PBO = fraction with λ<=0), but over the SUPPLIED purged splits instead of plain
     contiguous blocks — so train labels overlapping the test window are already removed (no

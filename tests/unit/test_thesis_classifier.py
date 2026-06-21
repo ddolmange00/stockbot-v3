@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     EXPECTED_PATHS,
     INVALIDATION_CONDITIONS,
     THESIS_TYPES,

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.market_data.daily_bar import DailyBar
+from engine.shared.market_data.daily_bar import DailyBar
 from v3_discord.scanner.datasources.krx_rs_provider import KrxRsRatingProvider
 from v3_discord.scanner.datasources.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
 from v3_discord.scanner.rs_rating import RsRatingParams

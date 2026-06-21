@@ -4,7 +4,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from common.utils.env_loader import Settings
+from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_config import KisConfigError
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.run_mode import SENTINEL_NAME, RunMode
@@ -118,7 +118,7 @@ def test_boot_asserts_run_id_mode_matches_partition(tmp_path, monkeypatch):
 def test_boot_attaches_rate_limiter_disabled_by_default(tmp_path):
     """P2-4: boot attaches a per-process limiter; the proactive cap is OFF unless
     KIS_CALLS_PER_SEC is set (guards against silent regression to legacy no-throttle)."""
-    from common.kis.rate_limiter import KisRateLimiter
+    from engine.shared.kis.rate_limiter import KisRateLimiter
 
     rt, http = _build(tmp_path)
     with http:

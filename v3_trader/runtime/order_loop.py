@@ -76,14 +76,14 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from common.contracts.candidate_schema import CandidateItem
-from common.contracts.entry_decision_schema import EntryAction, EntryDecision
-from common.kis.holiday_calendar import KrTradingCalendar
-from common.utils.atomic_json import append_jsonl
-from common.utils.env_loader import Settings, TraderEnvGuard, load_env
-from common.utils.kr_tick import round_to_kr_tick
-from common.utils.logging import configure_logging, get_logger
-from common.utils.time_utils import (
+from engine.shared.contracts.candidate_schema import CandidateItem
+from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
+from engine.shared.kis.holiday_calendar import KrTradingCalendar
+from engine.shared.utils.atomic_json import append_jsonl
+from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from engine.shared.utils.kr_tick import round_to_kr_tick
+from engine.shared.utils.logging import configure_logging, get_logger
+from engine.shared.utils.time_utils import (
     is_expired,
     is_kr_continuous_session,
     market_trading_date,

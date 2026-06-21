@@ -1,7 +1,7 @@
 """Tests for v3_discord/scanner/candidate_writer.py."""
 import json
 
-from common.contracts.candidate_schema import DataQuality, parse_candidate_file
+from engine.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
 from v3_discord.scanner.models import (
     BarData,
     ClassifiedCandidate,

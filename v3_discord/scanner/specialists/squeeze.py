@@ -20,7 +20,7 @@ bar's close vs the prior bar's band; the BB-width percentile baseline EXCLUDES t
 width; the volume baseline EXCLUDES the latest bar.
 
 **Deviation from V2 (deliberate, Codex-flagged)**: V2's Keltner ATR is an SMA-of-TR; V3
-standardizes on ``common.indicators.daily_indicators.wilder_atr`` (Wilder RMA) — the one ATR
+standardizes on ``engine.shared.indicators.daily_indicators.wilder_atr`` (Wilder RMA) — the one ATR
 implementation shared across V3 detectors (DRY, §D). Because the squeeze ON/OFF test is a
 strict band comparison (``bb_upper < kc_upper``), the smoother Wilder KC can **flip** the
 TTM verdict vs V2 in EITHER direction on borderline bars — this is NOT mere drift, so do
@@ -35,7 +35,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from common.indicators.daily_indicators import avg_volume, wilder_atr
+from engine.shared.indicators.daily_indicators import avg_volume, wilder_atr
 from v3_discord.scanner.specialists._util import DailyBarLike, bars_finite_valid
 
 

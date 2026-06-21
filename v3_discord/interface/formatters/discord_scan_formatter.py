@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from common.contracts.candidate_schema import CandidateFile
-from common.utils.time_utils import utc_now
+from engine.shared.contracts.candidate_schema import CandidateFile
+from engine.shared.utils.time_utils import utc_now
 
 _STATUS_EMOJI = {"OK": "✅", "WARN": "⚠️", "STALE": "🕐", "CORRUPT": "❌"}
 _STATUS_COLOR = {

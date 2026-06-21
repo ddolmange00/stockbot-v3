@@ -11,7 +11,7 @@ import sys
 
 import httpx
 
-from common.utils.env_loader import load_env
+from engine.shared.utils.env_loader import load_env
 
 _BASE = "https://ecos.bok.or.kr/api"
 

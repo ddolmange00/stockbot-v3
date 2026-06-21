@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
+from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
 from v3_discord.scanner.reject_tracker.sector_cohort import (
     SectorStratifiedReport,
     measure_sector_edge,

@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from common.market_data.daily_bar import DailyBar
+from engine.shared.market_data.daily_bar import DailyBar
 from v3_discord.scanner.datasources.krx_bar_provider import KrxBarProvider
 from v3_discord.scanner.datasources.krx_ohlcv import OhlcvSnapshotRow
 

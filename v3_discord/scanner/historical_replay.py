@@ -1,10 +1,10 @@
 """HistoricalBarProvider — look-ahead-gated as-of replay feed (AB-0001, T3 backtest substrate).
 
 Runs the LIVE scanner funnel over PAST trading dates so the just-built measurement engine
-(``common.quant`` DSR/PBO/purged-CPCV/rank-IC, consumed by
+(``engine.shared.quant`` DSR/PBO/purged-CPCV/rank-IC, consumed by
 ``reject_tracker.backtest_overfitting_runner``) has enough observations (T) to be informative NOW,
 instead of waiting weeks for live accumulation. This is the V2_1 ``HistoricalMarketDataProvider``
-pattern (see ``common/quant/backtest.py`` docstring, which names this as the next AB-0001 slice).
+pattern (see ``engine/shared/quant/backtest.py`` docstring, which names this as the next AB-0001 slice).
 
 PRIME DIRECTIVE — NO LOOK-AHEAD (원칙 A/G). When replaying trading date ``D``, the scanner must see
 ONLY data that existed at ``D``'s PREMARKET reference time — i.e. completed daily bars with
@@ -45,12 +45,12 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from common.contracts.candidate_schema import parse_candidate_file
-from common.market_data.daily_bar import DailyBar
-from common.utils.atomic_json import read_json, write_json
-from common.utils.env_loader import DiscordEnvGuard, load_env
-from common.utils.logging import configure_logging, get_logger
-from common.utils.provenance import new_run_id
+from engine.shared.contracts.candidate_schema import parse_candidate_file
+from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.utils.atomic_json import read_json, write_json
+from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
+from engine.shared.utils.logging import configure_logging, get_logger
+from engine.shared.utils.provenance import new_run_id
 from v3_discord.scanner.datasources.krx_bar_provider import (
     KrxBarProvider,
     _dash,

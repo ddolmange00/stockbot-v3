@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import math
 
-from common.contracts.candidate_schema import PLAYBOOK_ORDER
-from common.utils.logging import get_logger
+from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.activation_policy import merge_activation_conditions
 from v3_discord.scanner.htf_support import (
     compute_htf_support_zone,

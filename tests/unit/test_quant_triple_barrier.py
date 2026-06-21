@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from common.quant.triple_barrier import (
+from engine.shared.quant.triple_barrier import (
     BarrierOutcome,
     Barriers,
     TouchLabel,

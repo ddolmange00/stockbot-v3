@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import math
 
-from common.contracts.candidate_schema import CandidateItem
+from engine.shared.contracts.candidate_schema import CandidateItem
 from v3_trader.feed.models import PriceSnapshot
 
 

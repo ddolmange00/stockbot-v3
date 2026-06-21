@@ -27,7 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from common.utils.env_loader import Settings
+from engine.shared.utils.env_loader import Settings
 
 __all__ = [
     "ENGINE_REGISTRY",

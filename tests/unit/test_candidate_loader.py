@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -16,8 +16,8 @@ from common.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from common.utils.atomic_json import write_json
-from common.utils.time_utils import candidate_expires_at
+from engine.shared.utils.atomic_json import write_json
+from engine.shared.utils.time_utils import candidate_expires_at
 from v3_trader.candidate_loader import (
     RejectReason,
     SkipReason,
@@ -241,7 +241,7 @@ def test_candidate_reloader_detects_change(tmp_path):
     boot snapshot."""
     import os
 
-    from common.utils.env_loader import Settings
+    from engine.shared.utils.env_loader import Settings
     from v3_trader.runtime.observe_loop import CandidateReloader
 
     cdir = tmp_path / "cands"
@@ -273,7 +273,7 @@ def test_candidate_reloader_same_mtime_size_change_triggers_reload(tmp_path):
     when the byte size differs (mtime granularity edge on coarse filesystems)."""
     import os
 
-    from common.utils.env_loader import Settings
+    from engine.shared.utils.env_loader import Settings
     from v3_trader.runtime.observe_loop import CandidateReloader
 
     cdir = tmp_path / "cands"
@@ -297,7 +297,7 @@ def test_candidate_reloader_raising_load_pauses_then_retries(tmp_path):
     """Codex shakeout #4 (defense-in-depth): a load_fn that RAISES inside the order tick must not
     crash the loop — current() yields [] for that tick (entries PAUSE, fail-safe) WITHOUT consuming
     the signature, so the next poll retries and self-heals."""
-    from common.utils.env_loader import Settings
+    from engine.shared.utils.env_loader import Settings
     from v3_trader.runtime.observe_loop import CandidateReloader
 
     cdir = tmp_path / "cands"

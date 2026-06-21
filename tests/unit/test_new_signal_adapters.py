@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from common.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
-from common.market_data.daily_bar import DailyBar
+from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
+from engine.shared.market_data.daily_bar import DailyBar
 from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 from v3_discord.scanner.pipeline import engine_router
 from v3_discord.scanner.pipeline.specialist_runner import (

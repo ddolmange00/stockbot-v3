@@ -1,6 +1,6 @@
 """compute_support_zone_state (flow/03 1단계-3) — hold/broken/reclaim (scanner-side 완료 일봉 종가)."""
 
-from common.market_data.daily_bar import DailyBar
+from engine.shared.market_data.daily_bar import DailyBar
 from v3_discord.scanner.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
     TAG_SUPPORT_ZONE_HOLD,

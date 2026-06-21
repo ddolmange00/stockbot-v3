@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from common.quant.information_coefficient import icir, spearman_ic
+from engine.shared.quant.information_coefficient import icir, spearman_ic
 
 # ──────────────────────────────────────────────────────────────── spearman_ic
 

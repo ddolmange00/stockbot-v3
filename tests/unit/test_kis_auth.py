@@ -103,7 +103,7 @@ def test_cache_fingerprint_mismatch_ignored(tmp_path):
     clock = _Clock(datetime(2026, 5, 29, tzinfo=UTC))
     cache = tmp_path / "tok.json"
     # seed cache with a token bound to different credentials
-    from common.utils.atomic_json import write_json
+    from engine.shared.utils.atomic_json import write_json
     write_json(cache, {
         "fingerprint": _fingerprint("other", "creds"),
         "access_token": "stale",
@@ -119,7 +119,7 @@ def test_cache_fingerprint_mismatch_ignored(tmp_path):
 def test_token_cache_path_keyed_by_env_and_fingerprint(tmp_path):
     """The cache filename includes the credential fingerprint, so DIFFERENT app keys
     use SEPARATE files (no cross-credential thrash) and the SAME key shares one file."""
-    from common.kis.auth import _fingerprint, token_cache_path
+    from engine.shared.kis.auth import _fingerprint, token_cache_path
 
     p1 = token_cache_path(tmp_path, "paper", "keyA", "secA")
     p2 = token_cache_path(tmp_path, "paper", "keyB", "secB")  # different creds
@@ -388,7 +388,7 @@ def test_lock_timeout_degrades_to_unlocked_issue(tmp_path):
 def test_no_flock_platform_degrades_to_unlocked_issue(tmp_path, monkeypatch):
     """Non-POSIX platforms (no fcntl) skip the lock entirely — issuance still works, identical
     to the pre-fix uncoordinated behavior (Codex F: pin the _HAS_FLOCK=False degrade)."""
-    import common.kis.auth as auth_mod
+    import engine.shared.kis.auth as auth_mod
 
     monkeypatch.setattr(auth_mod, "_HAS_FLOCK", False)
     cache = tmp_path / "tok.json"

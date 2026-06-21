@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from common.market_data.kis_minute_records import parse_minute_bars
+from engine.shared.market_data.kis_minute_records import parse_minute_bars
 from v3_discord.scanner.reject_tracker.forward import compute_forward_windows
 
 

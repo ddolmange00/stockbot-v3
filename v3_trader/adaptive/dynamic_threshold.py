@@ -28,8 +28,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from common.utils.atomic_json import append_jsonl, read_jsonl
-from common.utils.logging import get_logger
+from engine.shared.utils.atomic_json import append_jsonl, read_jsonl
+from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

@@ -30,7 +30,7 @@ measure-then-weight (V3 ⑤): this module only produces the rating map. The funn
 (``signal_enrichment.rs_rating_vote``) sets ``family_scores={}`` so RS has ZERO ranking /
 activation weight until the Track2 forward verdict measures its edge.
 
-Pure-ish: depends only on common/ + scanner siblings (krx_ohlcv/krx_universe/rs_rating) and the
+Pure-ish: depends only on engine/shared/ + scanner siblings (krx_ohlcv/krx_universe/rs_rating) and the
 injected fetch callables. No network at import; all fetches accept injected functions so unit
 tests run with no I/O. authed KRX session is a precondition of the live default fetchers
 (``krx_session.authenticate_krx``), installed once at boot by ``build_live_provider``.
@@ -41,8 +41,8 @@ import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from common.market_data.daily_bar import DailyBar
-from common.utils.logging import get_logger
+from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.datasources.krx_ohlcv import fetch_ohlcv_history, fetch_symbols_concurrent
 from v3_discord.scanner.datasources.krx_universe import (
     UniverseRow,

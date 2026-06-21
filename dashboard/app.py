@@ -176,7 +176,7 @@ def create_app(
 def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     import uvicorn
 
-    from common.utils.env_loader import Settings, load_env
+    from engine.shared.utils.env_loader import Settings, load_env
 
     # The dashboard reads NO secrets (it only reads shared/state + shared/logs files), so it
     # must boot with defaults even when .env is absent. load_env raises if the file is missing,

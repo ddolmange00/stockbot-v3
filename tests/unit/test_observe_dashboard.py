@@ -6,12 +6,12 @@ DashboardState contract so the live panel shows decision/state/unmet/blocks per 
 """
 from __future__ import annotations
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from common.contracts.dashboard_state import (
+from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
     SystemStatus,
@@ -394,7 +394,7 @@ def test_ac5_age_none_when_not_provided():
 
 def test_watchlistview_tier_absent_from_dict_is_none():
     # An older state file / external JSON without the optional 'tier' key must not crash from_dict.
-    from common.contracts.dashboard_state import WatchlistView
+    from engine.shared.contracts.dashboard_state import WatchlistView
     row = WatchlistView.from_dict({"symbol": "A", "state": "x", "decision": "OBSERVING"})
     assert row.tier is None  # absent -> honest None, no KeyError
 

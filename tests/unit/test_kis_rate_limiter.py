@@ -11,7 +11,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from common.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
+from engine.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_client import KisReadOnlyClient
 from v3_trader.execution.kis_config import PAPER_TR_IDS, KisConfig

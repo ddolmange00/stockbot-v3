@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from common.market_data.daily_bar import DailyBar
-from common.utils.atomic_json import read_json
+from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.utils.atomic_json import read_json
 from v3_discord.scanner.datasources.krx_ohlcv import OhlcvSnapshotRow
 from v3_discord.scanner.historical_replay import (
     HistoricalBarProvider,

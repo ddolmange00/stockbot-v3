@@ -6,7 +6,7 @@ description: Codex에게 금융/퀀트 로직 독립검증을 위임한다(수�
 
 ## 대상
 $ARGUMENTS
-(예: `common/indicators/daily_indicators.py`의 Wilder ATR, `kis_indicator_feed.py`의 세션정규화 RVOL, `risk_sizer.py`의 R-기반 사이징, family score 집계 등)
+(예: `engine/shared/indicators/daily_indicators.py`의 Wilder ATR, `kis_indicator_feed.py`의 세션정규화 RVOL, `risk_sizer.py`의 R-기반 사이징, family score 집계 등)
 
 ## 실행
 `mcp__codex__codex` 호출: `cwd=/Users/ljm/STOCKBOT_V3`, `sandbox=read-only`, `approval-policy=never`.

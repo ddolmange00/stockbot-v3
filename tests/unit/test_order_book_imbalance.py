@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError
 from v3_discord.scanner.datasources.kis_order_book_provider import (
     KisOrderBookProvider,
     _parse_snapshot,
@@ -202,7 +202,7 @@ def test_parse_non_dict_row_is_none():
 # --------------------------------------------------------------------------- #
 
 class _FakeClient:
-    """common.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
+    """engine.shared.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
 
     def __init__(self, payload=None, *, raise_exc=None):
         self.config = SimpleNamespace(tr_ids=SimpleNamespace(orderbook="FHKST01010200"))

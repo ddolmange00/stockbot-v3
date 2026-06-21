@@ -1,10 +1,10 @@
-"""Tests for common/utils/atomic_json.py."""
+"""Tests for engine/shared/utils/atomic_json.py."""
 import json
 import threading
 
 import pytest
 
-from common.utils.atomic_json import (
+from engine.shared.utils.atomic_json import (
     JsonStateRead,
     append_jsonl,
     read_json,

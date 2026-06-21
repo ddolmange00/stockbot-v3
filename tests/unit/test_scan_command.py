@@ -58,7 +58,7 @@ def test_load_scan_embed_not_found_raises(tmp_path, _stub_parse_format):
 
 def test_run_live_scan_uses_current_profile_when_none(tmp_path, monkeypatch, _stub_parse_format):
     """refresh with no mode -> execute_live_scan is called with the clock-resolved runnable profile."""
-    from common.market_data.market_session import ScanProfile
+    from engine.shared.market_data.market_session import ScanProfile
 
     captured = {}
 
@@ -84,7 +84,7 @@ def test_run_live_scan_uses_current_profile_when_none(tmp_path, monkeypatch, _st
 
 def test_run_live_scan_intraday_routes_to_intraday_hot(tmp_path, monkeypatch, _stub_parse_format):
     """explicit INTRADAY -> INTRADAY_HOT (SCAN-6 슬라이스4: KRX 일봉 + KIS UN 분봉, no degrade)."""
-    from common.market_data.market_session import ScanProfile
+    from engine.shared.market_data.market_session import ScanProfile
 
     captured = {}
 

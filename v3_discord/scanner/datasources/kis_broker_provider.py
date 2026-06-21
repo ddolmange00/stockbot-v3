@@ -28,15 +28,15 @@ Design (kis_order_book_provider 동형 — single-snapshot, no pagination):
   - intraday cadence (회원사 누적은 장중 갱신) → NOT cached across the scan (unlike daily
     credit/fundamentals); one fetch per scout-passing symbol per scan.
 
-v3_discord MUST NOT import v3_trader — the read-only client comes from common/kis via
+v3_discord MUST NOT import v3_trader — the read-only client comes from engine/shared/kis via
 kis_quote_feed. Credentials = discord.env (account-less; DiscordEnvGuard blocks KIS_ACCOUNT_NO).
 """
 from __future__ import annotations
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError, KisReadOnlyClient
-from common.market_data.kis_minute_records import _to_float
-from common.utils.logging import get_logger
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError, KisReadOnlyClient
+from engine.shared.market_data.kis_minute_records import _to_float
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.broker_flow import BrokerMember, BrokerMemberSnapshot
 
 log = get_logger(__name__)

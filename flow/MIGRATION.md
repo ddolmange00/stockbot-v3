@@ -38,13 +38,14 @@ shared(=common) 먼저 → 01→12 흐름순 → 출력폴더(discord/telegram/d
 
 > 각 `■ engine/<경로>` = 1 루프 단위. 상태: `❎` 미착수 / `🔧` 진행중 / `✅` 완료.
 
-### engine/shared/  (← common/ 39 + scanner/models + feed/models)
-- [ ] ❎ **shared/utils** ← common/utils/{atomic_json,env_loader,kr_tick,logging,provenance,time_utils} · ⚠️env_loader=boot guard·time_utils↔market_session 의존
-- [ ] ❎ **shared/market_data** ← common/market_data/{daily_bar,kis_minute_records,market_session}
-- [ ] ❎ **shared/indicators** ← common/indicators/daily_indicators
-- [ ] ❎ **shared/quant** ← common/quant/* (15) · portfolio_allocator·trade_journal_cohort=미배선 유지
-- [ ] ❎ **shared/contracts** ← common/contracts/* (6) + scanner/models.py(펀넬 DTO·80참조) + feed/models.py(PriceSnapshot/DataFeedProtocol) · ⚠️candidate_schema=discord↔trader 경계계약
-- [ ] ❎ **shared/kis** ← common/kis/* (8, secret) + execution/{kis_feed,kis_minute_feed,kis_daily_records}(read-only 시세) · ⚠️execution/kis_{auth,client,config,transport,order_records}=이미 common/kis re-export shim → 이관 후 shim 폐기·repoint
+### engine/shared/  (← common/ — Stage 1 ✅ 통째 이동 `git mv common engine/shared` · `eb8f00c`+다음커밋 · 4323 회귀 0)
+- [x] ✅ **shared/utils** ← common/utils/* (logging·env_loader·kr_tick·provenance·time_utils·atomic_json)
+- [x] ✅ **shared/market_data** ← common/market_data/* (daily_bar·kis_minute_records·market_session)
+- [x] ✅ **shared/indicators** ← common/indicators/daily_indicators
+- [x] ✅ **shared/quant** ← common/quant/* (portfolio_allocator·trade_journal_cohort 미배선 유지)
+- [x] ✅ **shared/contracts** ← common/contracts/* (candidate_schema 경계계약 포함)
+- [x] ✅ **shared/kis** ← common/kis/* (8, secret)
+- [ ] ❎ **shared/+합류 대기**(각 소스 stage 이동 시): scanner/models.py(펀넬 DTO)·feed/models.py(PriceSnapshot)·execution/kis read-only 스택(kis_feed/minute/daily/index)·execution/kis_{auth,client,config,transport,order_records} re-export shim 폐기
 
 ### engine/01_discovery/  (universe·gate·scout·classify)
 - [ ] ❎ **01/gates** ← scanner/gates/{data_quality_gate,stock_status,universe_filter,cheap_scout_runner}
@@ -133,3 +134,11 @@ shared(=common) 먼저 → 01→12 흐름순 → 출력폴더(discord/telegram/d
 - **로직 불변**: 단순 이관은 byte-identical(경로만). 알고리즘 보완은 별도 표기·검수.
 - **shadow 불변식 보존**: 실주문 submit(`kis_order_client`)은 ENABLE_TRADING 게이트 뒤. 0원·off라도 게이트 유지.
 - **dead 아닌 미배선 substrate 4종 제거 금지**: portfolio_allocator·trade_journal_cohort·trade_journal·thesis_cohort.
+
+---
+
+## 5. Deferred (owner 게이트)
+
+| 항목 | 사유 | 처리 |
+|---|---|---|
+| `scripts/aibrain/validate_state.py` regex `common/kis\|common/quant` → `engine/shared/kis\|quant` + `aibrain/engine/MANIFEST.sha256` re-bless | manifest 보호 파일 + protected_path(T1) · 훅이 자율 `manifest.py --generate` 차단 | **owner T1**: 순수 경로 rename 한정 자동 re-bless 승인됨(2026-06-22). owner가 `python scripts/aibrain/manifest.py --generate` 1회(또는 훅 우회) 실행 시 묶어 적용. order-path 안전분류는 파일명 기반이라 현재 무영향 |

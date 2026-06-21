@@ -17,12 +17,12 @@ from datetime import UTC, datetime
 
 import httpx
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from common.utils.env_loader import Settings
+from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.execution.order_state_machine import OrderState
@@ -688,7 +688,7 @@ def test_duplicate_candidate_rows_submit_once(tmp_path):
 
 def _make_decision(run_id: str, *, entry: float = 72600.0, stop: float = 71000.0):
     """A minimal ENTER_NOW EntryDecision for the deferred-fill unit tests."""
-    from common.contracts.entry_decision_schema import (
+    from engine.shared.contracts.entry_decision_schema import (
         SCHEMA_VERSION,
         EntryAction,
         EntryDecision,

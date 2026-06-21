@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from common.market_data.daily_bar import DailyBar
-from common.utils.atomic_json import read_json
+from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.utils.atomic_json import read_json
 from v3_discord.scanner.models import BarData
 from v3_discord.scanner.pipeline.scan_orchestrator import (
     BarProvider,
@@ -496,7 +496,7 @@ def test_daily_provider_returning_none_records_no_daily_history(tmp_path: Path):
 def test_daily_detection_flows_to_candidate_file_and_parses(tmp_path: Path):
     """실제 VCP 베이스 → 전 펀넬 → 파일에 VCP_DETECTED + SWING_BREAKOUT playbook,
     그리고 written 파일이 candidate 스키마로 round-trip parse(화이트리스트 conformance 잠금)."""
-    from common.contracts.candidate_schema import parse_candidate_file
+    from engine.shared.contracts.candidate_schema import parse_candidate_file
 
     provider = FakeProvider({"005930": _bar("005930")})
     hist_provider = FakeDailyHistoryProvider({"005930": _clean_vcp_daily()})
@@ -531,7 +531,7 @@ def _orb_minute_bars():
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    from common.market_data.kis_minute_records import MinuteBar
+    from engine.shared.market_data.kis_minute_records import MinuteBar
     kst = ZoneInfo("Asia/Seoul")
 
     def mb(hh, mm, close, *, vol=2_000_000.0, high=None, low=None):

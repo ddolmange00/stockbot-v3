@@ -22,8 +22,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from common.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
-from common.utils.logging import get_logger
+from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.reject_tracker.tag_day_stratified import compute_tag_stratified
 from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
 from v3_discord.scanner.signal_enrichment.flow import (

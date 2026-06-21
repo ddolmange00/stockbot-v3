@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from common.quant.cost_model import DEFAULT_KR_COST, DEFAULT_ROUND_TRIP_PCT, KrCostModel
+from engine.shared.quant.cost_model import DEFAULT_KR_COST, DEFAULT_ROUND_TRIP_PCT, KrCostModel
 
 
 def test_default_round_trip_matches_components():

@@ -6,7 +6,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from common.quant.trade_attribution import (
+from engine.shared.quant.trade_attribution import (
     Excursions,
     PnlAttribution,
     TradeAttribution,

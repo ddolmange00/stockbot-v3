@@ -6,7 +6,7 @@ facts render an honest "정보 없음" rather than an invented claim (원칙 A).
 ``llm_summary`` is a fail-soft restatement of those same facts; when no advisor is supplied (or it
 returns None) the brief is still complete.
 
-trade-inert / scanner-side: imports only common.contracts + the (scanner-local) OllamaAdvisor.
+trade-inert / scanner-side: imports only engine.shared.contracts + the (scanner-local) OllamaAdvisor.
 No v3_trader import, no order intent, no family_scores. The brief EXPLAINS a candidate; it never
 instructs a trade (the CandidateBrief contract forbids order fields).
 """
@@ -14,8 +14,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from common.contracts.candidate_brief import SCHEMA_VERSION, BriefFile, CandidateBrief
-from common.contracts.candidate_schema import CandidateItem, DataQuality, KeyLevels
+from engine.shared.contracts.candidate_brief import SCHEMA_VERSION, BriefFile, CandidateBrief
+from engine.shared.contracts.candidate_schema import CandidateItem, DataQuality, KeyLevels
 
 __all__ = ["build_brief_file", "build_candidate_brief", "render_brief_facts"]
 

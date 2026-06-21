@@ -26,7 +26,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from common.quant.stratified_test import (
+from engine.shared.quant.stratified_test import (
     DEFAULT_MIN_INFORMATIVE_STRATA,
     stratified_2x2_test,
 )

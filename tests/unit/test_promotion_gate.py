@@ -12,7 +12,7 @@ trial count (effective-trials); purged-PBO is computed over purged+embargo COMBI
 first_touch (backtest.label_signal); cost is size-aware net (DEFAULT_KR_COST → round_trip_for). So
 the skeleton's claim that S8 "lacks effective-trials / purged / CPCV / triple-barrier" is OVERSTATED
 vs the code (corrected in the skeleton). Remaining work is minor and data-gated: consolidate the
-local CPCV splits onto the shared common/quant/cross_validation primitive, and (optional)
+local CPCV splits onto the shared engine/shared/quant/cross_validation primitive, and (optional)
 label-count meta-labeling. The tag-lift gate is by-design tag-only (structural configs skip it).
 
 This guard does NOT re-test the gate's behavior (test_improvement_loop owns that). It pins the

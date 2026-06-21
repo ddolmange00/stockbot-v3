@@ -22,13 +22,13 @@ Design (kis_credit_provider 동형):
     전수 실패(스키마 드리프트·전면 장애)를 표면화해 "조용히 필터 무력화"를 막는다(Codex MAJOR 동형).
 
 Credentials = discord.env (KIS_APP_KEY/SECRET, account-less — DiscordEnvGuard blocks KIS_ACCOUNT_NO,
-주문/잔고 구조적 불가). v3_discord MUST NOT import v3_trader — read-only client은 common/kis 경유.
+주문/잔고 구조적 불가). v3_discord MUST NOT import v3_trader — read-only client은 engine/shared/kis 경유.
 """
 from __future__ import annotations
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError, KisReadOnlyClient
-from common.utils.logging import get_logger
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError, KisReadOnlyClient
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.gates.stock_status import StockStatus, parse_kis_status
 
 log = get_logger(__name__)

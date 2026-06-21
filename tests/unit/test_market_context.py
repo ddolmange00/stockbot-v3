@@ -2,7 +2,7 @@
 
 import json
 
-from common.contracts.market_context import (
+from engine.shared.contracts.market_context import (
     BOARDS,
     HARD_BLOCK_REASONS,
     BoardContext,

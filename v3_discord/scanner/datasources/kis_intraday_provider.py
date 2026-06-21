@@ -25,11 +25,11 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError, KisReadOnlyClient
-from common.market_data.kis_minute_records import MinuteBar
-from common.utils.logging import get_logger
-from common.utils.time_utils import utc_now
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError, KisReadOnlyClient
+from engine.shared.market_data.kis_minute_records import MinuteBar
+from engine.shared.utils.logging import get_logger
+from engine.shared.utils.time_utils import utc_now
 from v3_discord.scanner.datasources.kis_quote_feed import fetch_intraday_minute_bars
 from v3_discord.scanner.scan_profile import CAP_MINUTE_BARS
 

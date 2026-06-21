@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from common.utils.time_utils import market_trading_date, utc_now
+from engine.shared.utils.time_utils import market_trading_date, utc_now
 from v3_trader.activation.kospi_regime import (
     KospiRegime,
     KospiRegimeStateParams,

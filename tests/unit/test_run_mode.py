@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from common.utils.atomic_json import write_json
+from engine.shared.utils.atomic_json import write_json
 from v3_trader.runtime.run_mode import (
     SENTINEL_NAME,
     ModePartitionGuard,

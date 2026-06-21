@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from common.kis.rate_limiter import KisRateLimiter
+from engine.shared.kis.rate_limiter import KisRateLimiter
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_config import PAPER_TR_IDS, KisConfig
 from v3_trader.execution.kis_order_client import KisOrderClient, OrderGateError

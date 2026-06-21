@@ -35,13 +35,13 @@ import math
 from dataclasses import dataclass
 from enum import StrEnum
 
-from common.contracts.entry_decision_schema import (
+from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
 )
-from common.utils.logging import get_logger
-from common.utils.time_utils import utc_now_iso
+from engine.shared.utils.logging import get_logger
+from engine.shared.utils.time_utils import utc_now_iso
 from v3_trader.activation.models import ActivationResult
 from v3_trader.position.risk_sizer import SizingResult
 from v3_trader.risk.models import RiskResult

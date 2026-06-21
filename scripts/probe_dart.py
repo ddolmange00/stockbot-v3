@@ -13,7 +13,7 @@ from datetime import date, timedelta
 
 import httpx
 
-from common.utils.env_loader import load_env
+from engine.shared.utils.env_loader import load_env
 from v3_discord.scanner.datasources.dart_client import (
     _CORPCODE_URL,
     _LIST_URL,

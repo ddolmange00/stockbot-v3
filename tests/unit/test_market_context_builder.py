@@ -2,8 +2,8 @@
 
 import datetime
 
-from common.contracts.market_context import MarketContext
-from common.market_data.daily_bar import DailyBar
+from engine.shared.contracts.market_context import MarketContext
+from engine.shared.market_data.daily_bar import DailyBar
 from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
 from v3_discord.scanner.pipeline.market_context_builder import build_market_context
 from v3_discord.scanner.supply_flow import InvestorFlowDay

@@ -1,8 +1,8 @@
 """DASH-4b: dashboard observation history reader (read-only, offline-tolerant)."""
 from __future__ import annotations
 
-from common.contracts.dashboard_state import WatchlistView
 from dashboard.observation_reader import ObservationReader
+from engine.shared.contracts.dashboard_state import WatchlistView
 from v3_trader.runtime.observation_history import (
     ObservationHistoryStore,
     update_observation_day,

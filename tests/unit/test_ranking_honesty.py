@@ -230,7 +230,7 @@ def test_allowed_playbooks_order_independent_and_watcher_identical():
     """deep-review 2026-06-10 MAJOR(실행 실증): key_levels만 순서무관이고 allowed_playbooks는
     vote 순서 의존이라 watcher primary(=[0])가 흔들려 같은 vote 집합이 PULLBACK_LIMIT(limit=
     10500) vs WATCH(미진입)로 갈렸다. PLAYBOOK_ORDER canonical 정렬로 고정 — end-to-end까지 핀."""
-    from common.contracts.candidate_schema import (
+    from engine.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,

@@ -25,7 +25,7 @@ is NOT a per-candidate tag — a market-wide regime would otherwise be auto-prom
 verdict/improvement loop as a per-stock selection edge (it's market TIMING, day-clustered). So
 scan_orchestrator consumes it ONCE per scan and logs ``snapshot.health`` as scan-level CONTEXT only.
 
-Pure-ish: depends only on common/ + scanner siblings + the injected fetch callable. No network at
+Pure-ish: depends only on engine/shared/ + scanner siblings + the injected fetch callable. No network at
 import; the fetch accepts an injected function so unit tests run with no I/O. authed KRX session is
 a precondition of the live default fetcher (installed once at boot by ``build_live_provider``).
 """
@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from common.utils.logging import get_logger
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.datasources.krx_ohlcv import OhlcvSnapshotRow, fetch_ohlcv_by_ticker
 from v3_discord.scanner.market_breadth import (
     BreadthMember,

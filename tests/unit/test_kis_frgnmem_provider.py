@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError
 from v3_discord.scanner.datasources.kis_frgnmem_provider import KisForeignMemberProvider
 from v3_discord.scanner.foreign_member_trend import compute_foreign_member_trend
 

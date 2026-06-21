@@ -1,6 +1,6 @@
 """Multi-horizon forward-edge labeling (pure layer) — horizon-dependent edge + look-ahead safety.
 
-Proves the core claims of common/quant/multi_horizon:
+Proves the core claims of engine/shared/quant/multi_horizon:
   - the SAME forward path labeled at different horizons gives horizon-DEPENDENT outcomes (the whole
     point: an edge that lives at hold=3 but not hold=1);
   - truncating to horizon h uses ONLY forward bars [0:h] (look-ahead-safe — shorter = less future);
@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import pytest
 
-from common.quant.backtest import SignalPath, label_signal
-from common.quant.cost_model import KrCostModel
-from common.quant.multi_horizon import (
+from engine.shared.quant.backtest import SignalPath, label_signal
+from engine.shared.quant.cost_model import KrCostModel
+from engine.shared.quant.multi_horizon import (
     label_signal_multi_horizon,
     net_by_horizon,
 )
-from common.quant.triple_barrier import Barriers, TouchLabel
+from engine.shared.quant.triple_barrier import Barriers, TouchLabel
 
 ZERO_COST = KrCostModel(commission_rate_pct=0.0, tax_rate_pct=0.0, slippage_bps=0.0)
 

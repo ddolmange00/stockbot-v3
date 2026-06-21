@@ -11,7 +11,7 @@ import threading
 import httpx
 import pytest
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,

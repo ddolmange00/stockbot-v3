@@ -119,7 +119,7 @@ def test_security_hooks_block_critical_cases():
     allow_bash = [
         ".venv/bin/pytest tests/ -q",
         "python -m v3_discord.scan_runner --env-file env/discord.env",
-        "grep -n KIS_APP_KEY common/kis/kis_config.py",
+        "grep -n KIS_APP_KEY engine/shared/kis/config.py",
     ]
     for cmd in allow_bash:
         assert not _hook_denies(HOOK_BASH, {"tool_name": "Bash", "tool_input": {"command": cmd}}), cmd

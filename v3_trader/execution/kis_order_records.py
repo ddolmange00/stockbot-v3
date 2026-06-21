@@ -1,4 +1,4 @@
-"""Re-export shim — KIS read parsers promoted to common/kis/order_records.py (SCAN-4).
+"""Re-export shim — KIS read parsers promoted to engine/shared/kis/order_records.py (SCAN-4).
 
 Read-only response parsers (balance holdings, account equity, ccld summary) +
 shared numeric helpers. Despite the "order" name these submit nothing; they moved
@@ -7,7 +7,7 @@ every existing ``v3_trader.execution.kis_order_records`` import working unchange
 """
 from __future__ import annotations
 
-from common.kis.order_records import (
+from engine.shared.kis.order_records import (
     AccountCash,
     BalanceParseError,
     CcldSummary,

@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from common.utils.atomic_json import read_json_or_none, write_json
+from engine.shared.utils.atomic_json import read_json_or_none, write_json
 
 SENTINEL_NAME = ".run_mode"
 

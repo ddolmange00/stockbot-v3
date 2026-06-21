@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from common.contracts.candidate_schema import CandidateFile
+from engine.shared.contracts.candidate_schema import CandidateFile
 
 
 class RejectReason(StrEnum):

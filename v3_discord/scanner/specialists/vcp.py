@@ -26,7 +26,7 @@ Honest-None vs analyzable-non-pattern:
     ``VcpResult(is_vcp=False, ...)`` with the measured facts, so the forward-verdict
     tracker can learn from rejects too.
 
-Reuses the True-Range Wilder ATR from :mod:`common.indicators.daily_indicators`
+Reuses the True-Range Wilder ATR from :mod:`engine.shared.indicators.daily_indicators`
 (TR-based ATR is required so KR gap / limit days are not under-counted).
 """
 from __future__ import annotations

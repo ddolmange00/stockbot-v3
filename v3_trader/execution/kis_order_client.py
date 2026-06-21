@@ -30,8 +30,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from common.kis.rate_limiter import KisRateLimiter
-from common.utils.kr_tick import round_to_kr_tick
+from engine.shared.kis.rate_limiter import KisRateLimiter
+from engine.shared.utils.kr_tick import round_to_kr_tick
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_config import KisConfig
 from v3_trader.execution.kis_transport import KisApiError, KisTransport
@@ -78,7 +78,7 @@ class KisOrderClient:
     PRICE ASSUMPTION (Slice0 갱신): KR 주식은 정수 원 + 가격대별 호가단위(tick)로 거래된다. _submit이
     송신 직전 ``round_to_kr_tick``으로 LIMIT 가격을 유효 격자에 정렬한다(매수=내림·매도=올림). 따라서
     caller는 raw float 가격을 넘겨도 된다(이전엔 int() 절삭이라 caller가 tick-aligned를 보장해야 했고
-    매도에 불리했음). ⚠️ tick 표는 문서 검증분 — 라이브 점화 전 KIS probe로 확정(common.utils.kr_tick).
+    매도에 불리했음). ⚠️ tick 표는 문서 검증분 — 라이브 점화 전 KIS probe로 확정(engine.shared.utils.kr_tick).
     """
 
     def __init__(
@@ -138,7 +138,7 @@ class KisOrderClient:
             # KR 호가단위 정렬(Slice0): raw 가격(지지 zone_hi·support 등)은 호가 격자 밖이라 KIS가 거부한다
             # → 송신 직전 단일 지점에서 유효가로 정렬. 매수 LIMIT=내림(원하는 매수가 초과 금지), 매도
             # LIMIT=올림(원하는 매도가 미만 금지 — 기존 int() 절삭이 매도가를 낮추던 PRICE ASSUMPTION 버그
-            # 수정). 표=common.utils.kr_tick(2023-01-25 개편 검증, ⚠️라이브 점화 전 KIS probe 확정).
+            # 수정). 표=engine.shared.utils.kr_tick(2023-01-25 개편 검증, ⚠️라이브 점화 전 KIS probe 확정).
             direction = "down" if side is Side.BUY else "up"
             rounded = round_to_kr_tick(limit_price, direction)
             if rounded <= 0:  # sub-tick(<1원) 매수 내림 등 비현실 입력 — LIMIT 0가 금지(시장가 필드 오인)

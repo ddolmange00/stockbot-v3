@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from common.contracts.candidate_schema import ACTIVATION_CONDITIONS
+from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
 from v3_trader.activation.conditions import build_default_conditions
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -68,7 +68,7 @@ def test_activation_policy_baseline_has_no_regime_gate():
 # --------------------------------------------------------------------------- #
 
 def _source_files():
-    for base in ("v3_trader", "v3_discord", "common"):
+    for base in ("v3_trader", "v3_discord", "engine"):
         yield from (_REPO / base).rglob("*.py")
 
 
@@ -103,5 +103,5 @@ def test_order_client_still_gates_non_paper():
 
 def test_config_still_rejects_prod_order_build():
     # config.from_settings는 prod 주문 config를 KisConfigError로 거부해야 한다(2차 방화벽).
-    src = (_REPO / "common/kis/config.py").read_text(encoding="utf-8")
+    src = (_REPO / "engine/shared/kis/config.py").read_text(encoding="utf-8")
     assert re.search(r"env\s*!=\s*[\"']paper[\"']", src), "config의 paper-only 방화벽이 사라짐"

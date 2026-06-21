@@ -43,19 +43,19 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from common.contracts.candidate_schema import CandidateItem
-from common.contracts.dashboard_state import (
+from engine.shared.contracts.candidate_schema import CandidateItem
+from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
     SystemStatus,
     WatchlistView,
 )
-from common.kis.auth import KisAuthError
-from common.kis.rate_limiter import KisRateLimiter
-from common.utils.atomic_json import append_jsonl, write_json
-from common.utils.env_loader import Settings, TraderEnvGuard, load_env
-from common.utils.logging import configure_logging, get_logger
-from common.utils.time_utils import (
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.rate_limiter import KisRateLimiter
+from engine.shared.utils.atomic_json import append_jsonl, write_json
+from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from engine.shared.utils.logging import configure_logging, get_logger
+from engine.shared.utils.time_utils import (
     is_expired,
     is_kr_continuous_session,
     market_trading_date,

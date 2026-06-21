@@ -21,12 +21,12 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from common.contracts.entry_decision_schema import (
+from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
 )
-from common.utils.env_loader import Settings
+from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.order_reconciler import MismatchCause, ReconcileOutcome
 from v3_trader.execution.order_state_machine import OrderState

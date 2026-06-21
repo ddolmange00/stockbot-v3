@@ -5,8 +5,8 @@ import math
 
 import pytest
 
-from common.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
-from common.quant.cost_model import DEFAULT_KR_COST
+from engine.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
+from engine.shared.quant.cost_model import DEFAULT_KR_COST
 from v3_trader.execution.paper_broker import (
     OrderType,
     PaperBroker,

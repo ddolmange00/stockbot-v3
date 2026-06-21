@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError
 from v3_discord.scanner.credit_balance import compute_credit_balance_signal
 from v3_discord.scanner.datasources.kis_credit_provider import KisCreditBalanceProvider
 

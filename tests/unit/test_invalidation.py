@@ -16,7 +16,7 @@ import types
 
 import pytest
 
-from common.contracts.candidate_schema import KeyLevels
+from engine.shared.contracts.candidate_schema import KeyLevels
 from v3_trader.watch.invalidation import (
     REASON_EXCLUDED_POLICY,
     REASON_HANDLED_UPSTREAM,

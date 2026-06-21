@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.utils.kr_tick import (
+from engine.shared.utils.kr_tick import (
     is_kr_tick_aligned,
     kr_tick_size,
     round_to_kr_tick,

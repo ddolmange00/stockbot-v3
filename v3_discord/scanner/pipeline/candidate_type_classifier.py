@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from common.utils.env_loader import Settings
+from engine.shared.utils.env_loader import Settings
 from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 
 

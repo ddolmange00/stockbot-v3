@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     ACTIVATION_CONDITIONS,
     PLAYBOOKS,
     RISK_FLAGS,
@@ -18,10 +18,10 @@ from common.contracts.candidate_schema import (
     Provenance,
     parse_candidate_file,
 )
-from common.utils.atomic_json import write_json
-from common.utils.logging import get_logger
-from common.utils.provenance import current_git_sha, hostname, new_run_id
-from common.utils.time_utils import candidate_expires_at, utc_now_iso
+from engine.shared.utils.atomic_json import write_json
+from engine.shared.utils.logging import get_logger
+from engine.shared.utils.provenance import current_git_sha, hostname, new_run_id
+from engine.shared.utils.time_utils import candidate_expires_at, utc_now_iso
 from v3_discord.scanner.models import RankedCandidate
 from v3_discord.scanner.pipeline.thesis_classifier import classify_thesis
 from v3_discord.scanner.thesis_store import ThesisRecord, WatchlistStore

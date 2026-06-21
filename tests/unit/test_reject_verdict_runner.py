@@ -15,7 +15,7 @@ import json
 import pandas as pd
 import pytest
 
-from common.utils.atomic_json import append_jsonl
+from engine.shared.utils.atomic_json import append_jsonl
 from v3_discord.scanner.reject_tracker.loader import load_reject_records
 from v3_discord.scanner.reject_tracker.models import (
     GATES_IN_ORDER,

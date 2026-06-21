@@ -24,7 +24,7 @@ from __future__ import annotations
 import contextlib
 import io
 
-from common.utils.env_loader import Settings
+from engine.shared.utils.env_loader import Settings
 
 
 class KrxAuthError(RuntimeError):

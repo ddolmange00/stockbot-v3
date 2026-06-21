@@ -20,20 +20,20 @@ import importlib
 import pytest
 
 # The measure-first substrate that the botched refactor wrongly deleted (now recovered). Each must
-# stay importable. Grouped: common/quant math · reject_tracker cohort/verdict · scanner measurement.
+# stay importable. Grouped: engine/shared/quant math · reject_tracker cohort/verdict · scanner measurement.
 _SUBSTRATE_MODULES: tuple[str, ...] = (
-    # common/quant — overfitting defense + measurement math
-    "common.quant.backtest",
-    "common.quant.chandelier",
-    "common.quant.cross_validation",
-    "common.quant.information_coefficient",
-    "common.quant.multi_horizon",
-    "common.quant.multiple_testing",
-    "common.quant.overfitting",
-    "common.quant.risk_metrics",
-    "common.quant.stratified_test",
-    "common.quant.trade_attribution",
-    "common.quant.triple_barrier",
+    # engine/shared/quant — overfitting defense + measurement math
+    "engine.shared.quant.backtest",
+    "engine.shared.quant.chandelier",
+    "engine.shared.quant.cross_validation",
+    "engine.shared.quant.information_coefficient",
+    "engine.shared.quant.multi_horizon",
+    "engine.shared.quant.multiple_testing",
+    "engine.shared.quant.overfitting",
+    "engine.shared.quant.risk_metrics",
+    "engine.shared.quant.stratified_test",
+    "engine.shared.quant.trade_attribution",
+    "engine.shared.quant.triple_barrier",
     # reject_tracker — cohort / verdict / promotion measurement
     "v3_discord.scanner.reject_tracker.verdict_runner",
     "v3_discord.scanner.reject_tracker.tag_verdict",
@@ -54,12 +54,12 @@ _SUBSTRATE_MODULES: tuple[str, ...] = (
 # Core overfitting-defense entry points (원칙 G's enforcement) — pinned so a module can't be gutted
 # to an empty-but-importable shell without this guard noticing. Names verified against source.
 _CORE_DEFENSE_SYMBOLS: tuple[tuple[str, str], ...] = (
-    ("common.quant.overfitting", "deflated_sharpe_ratio"),
-    ("common.quant.overfitting", "probability_backtest_overfitting"),
-    ("common.quant.stratified_test", "stratified_2x2_test"),
-    ("common.quant.multiple_testing", "bhy_qvalues"),
-    ("common.quant.information_coefficient", "spearman_ic"),
-    ("common.quant.triple_barrier", "first_touch"),
+    ("engine.shared.quant.overfitting", "deflated_sharpe_ratio"),
+    ("engine.shared.quant.overfitting", "probability_backtest_overfitting"),
+    ("engine.shared.quant.stratified_test", "stratified_2x2_test"),
+    ("engine.shared.quant.multiple_testing", "bhy_qvalues"),
+    ("engine.shared.quant.information_coefficient", "spearman_ic"),
+    ("engine.shared.quant.triple_barrier", "first_touch"),
     ("v3_discord.scanner.reject_tracker.tag_edge_report", "measure_tag_edges"),
 )
 

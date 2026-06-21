@@ -11,7 +11,7 @@ import math
 
 import pytest
 
-from common.contracts.trade_journal import ExitReason
+from engine.shared.contracts.trade_journal import ExitReason
 from v3_trader.position.models import PositionState
 from v3_trader.position.time_stop import (
     REASON_MAKING_PROGRESS,

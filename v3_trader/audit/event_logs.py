@@ -1,7 +1,7 @@
 """Audit log writers + the MissedWinner contract.
 
 Each log is a type-segregated JSONL file under a single log directory. The
-writer appends one line per event via common.utils.atomic_json.append_jsonl.
+writer appends one line per event via engine.shared.utils.atomic_json.append_jsonl.
 Records carry run_id provenance (memory feedback-traceability). No secrets ever
 reach these files — the source artifacts' to_dict() are already secret-free.
 
@@ -21,9 +21,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from common.contracts.entry_decision_schema import EntryAction, EntryDecision
-from common.utils.atomic_json import append_jsonl
-from common.utils.time_utils import utc_now_iso
+from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
+from engine.shared.utils.atomic_json import append_jsonl
+from engine.shared.utils.time_utils import utc_now_iso
 from v3_trader.execution.paper_broker import PaperFill
 from v3_trader.position.models import ManageResult
 

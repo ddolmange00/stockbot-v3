@@ -1,12 +1,12 @@
 """Live KIS quote feed for the v3_discord scanner (SCAN-6).
 
 v3_discord cannot import v3_trader, so it builds its OWN read-only KIS quote stack
-from the shared `common/kis` primitives + an account-less `KisQuoteOnlyConfig`
+from the shared `engine/shared/kis` primitives + an account-less `KisQuoteOnlyConfig`
 (DiscordEnvGuard blocks KIS_ACCOUNT_NO → balance/order is structurally impossible
 here; only `query()` is exercised, never the balance methods).
 
 `fetch_intraday_minute_bars` binds the SAME common paginator the trader uses
-(`common.market_data.kis_minute_records.fetch_minute_bars`) to this quote client,
+(`engine.shared.market_data.kis_minute_records.fetch_minute_bars`) to this quote client,
 defaulting to **market_div='UN'** — the unified KRX+NXT quote confirmed live on
 2026-06-04 (docs/kis_nxt_probe_20260604.md): UN acml_vol == KRX + NXT, all three
 TRs accept UN, existing parsers unchanged. The trader order path stays on 'J'.
@@ -20,17 +20,17 @@ import logging
 
 import httpx
 
-from common.kis.auth import KisTokenManager, token_cache_path
-from common.kis.client import KisReadOnlyClient
-from common.kis.config import from_quote_settings
-from common.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
-from common.market_data.kis_minute_records import (
+from engine.shared.kis.auth import KisTokenManager, token_cache_path
+from engine.shared.kis.client import KisReadOnlyClient
+from engine.shared.kis.config import from_quote_settings
+from engine.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
+from engine.shared.market_data.kis_minute_records import (
     MINUTE_CHART_PATH,
     MinuteBar,
     build_minute_chart_params,
     fetch_minute_bars,
 )
-from common.utils.env_loader import Settings
+from engine.shared.utils.env_loader import Settings
 
 logger = logging.getLogger(__name__)
 

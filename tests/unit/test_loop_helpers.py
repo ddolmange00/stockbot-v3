@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import math
 
-from common.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from common.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
+from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from engine.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
 from v3_trader.execution.paper_broker import (
     OrderType,
     PaperBroker,

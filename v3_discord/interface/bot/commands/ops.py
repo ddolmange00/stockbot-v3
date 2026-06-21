@@ -16,12 +16,12 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from common.contracts.candidate_schema import parse_candidate_file
-from common.contracts.dashboard_state import DashboardState, DashboardStateError
-from common.utils.atomic_json import read_json_or_none
-from common.utils.env_loader import Settings
-from common.utils.logging import get_logger
-from common.utils.time_utils import market_trading_date, utc_now_iso
+from engine.shared.contracts.candidate_schema import parse_candidate_file
+from engine.shared.contracts.dashboard_state import DashboardState, DashboardStateError
+from engine.shared.utils.atomic_json import read_json_or_none
+from engine.shared.utils.env_loader import Settings
+from engine.shared.utils.logging import get_logger
+from engine.shared.utils.time_utils import market_trading_date, utc_now_iso
 from v3_discord.interface.formatters.brief_formatter import format_brief_embed
 from v3_discord.interface.formatters.ops_formatter import (
     format_engines_embed,
@@ -152,7 +152,7 @@ class OpsCommands(commands.Cog):
     def _read_fills_tolerant(path: Path) -> list[dict]:
         """Read paper fills, SKIPPING corrupt lines. The paper log is an append-only
         observability log — a single malformed line (e.g. a partial write) must not blank the
-        whole /pnl summary. (common.read_jsonl raises on a bad line, which is right for the
+        whole /pnl summary. (engine.shared.read_jsonl raises on a bad line, which is right for the
         trader's own parsing but too strict for a read-only display command.)"""
         if not path.exists():
             return []

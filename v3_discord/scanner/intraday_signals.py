@@ -1,6 +1,6 @@
 """Intraday minute-bar signals (SCAN-6 slice 3): ORB / VWAP / RVOL-pace.
 
-Pure detectors over ``common.market_data.kis_minute_records.MinuteBar`` rows (tz-aware
+Pure detectors over ``engine.shared.market_data.kis_minute_records.MinuteBar`` rows (tz-aware
 KST + OHLCV). The data layer (slice 1+2: KisQuoteOnlyConfig + fetch_intraday_minute_bars)
 is LIVE-verified (2026-06-04, UN intraday 240 bars). This module is the COMPUTE layer;
 the funnel wiring (engine_votes with EMPTY family_scores = 측정후가중, intraday_provider
@@ -29,8 +29,8 @@ from datetime import datetime, time
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from common.market_data.market_session import KR_CONTINUOUS_OPEN, KR_SESSION_COMPLETE
-from common.utils.time_utils import MARKET_TIMEZONES
+from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, KR_SESSION_COMPLETE
+from engine.shared.utils.time_utils import MARKET_TIMEZONES
 
 _KST = ZoneInfo(MARKET_TIMEZONES["KR"])
 
@@ -38,7 +38,7 @@ _KST = ZoneInfo(MARKET_TIMEZONES["KR"])
 class MinuteBarLike(Protocol):
     """Structural type: a 1-minute OHLCV bar with a tz-aware timestamp.
 
-    ``common.market_data.kis_minute_records.MinuteBar`` satisfies this; the detectors
+    ``engine.shared.market_data.kis_minute_records.MinuteBar`` satisfies this; the detectors
     duck-type so tests can pass any compatible row.
     """
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from common.contracts.dashboard_state import WatchlistView
+from engine.shared.contracts.dashboard_state import WatchlistView
 from v3_trader.runtime.observation_history import (
     ObservationHistoryError,
     ObservationHistoryStore,

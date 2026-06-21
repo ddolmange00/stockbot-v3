@@ -31,14 +31,14 @@ Design (kis_fundamentals / kis_order_book_provider 동형):
 
 Credentials come from discord.env (KIS_APP_KEY/SECRET, account-less — DiscordEnvGuard blocks
 KIS_ACCOUNT_NO so order/balance is structurally impossible). v3_discord MUST NOT import
-v3_trader — the read-only client comes from common/kis via kis_quote_feed.
+v3_trader — the read-only client comes from engine/shared/kis via kis_quote_feed.
 """
 from __future__ import annotations
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError, KisReadOnlyClient
-from common.market_data.kis_minute_records import _to_float
-from common.utils.logging import get_logger
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError, KisReadOnlyClient
+from engine.shared.market_data.kis_minute_records import _to_float
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.credit_balance import CreditBalanceDay
 
 log = get_logger(__name__)
@@ -78,7 +78,7 @@ def _parse_days(payload: dict) -> list[CreditBalanceDay] | None:
 class KisCreditBalanceProvider:
     """CreditBalanceProvider over the live KIS quote feed (per-symbol daily credit-balance series).
 
-    client = common/kis KisReadOnlyClient(quote 키, 계좌·주문 무관). 거래일 캐시(daily cadence)."""
+    client = engine/shared/kis KisReadOnlyClient(quote 키, 계좌·주문 무관). 거래일 캐시(daily cadence)."""
 
     name = "kis_credit_balance"
     capabilities = frozenset({"credit_balance"})

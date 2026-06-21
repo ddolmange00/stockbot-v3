@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from datetime import UTC, datetime, timedelta
 
-from common.contracts.candidate_schema import DataQuality
+from engine.shared.contracts.candidate_schema import DataQuality
 from v3_discord.scanner.models import BarData
 
 

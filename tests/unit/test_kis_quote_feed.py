@@ -14,10 +14,10 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError, KisReadOnlyClient
-from common.kis.config import KisConfigError, KisQuoteOnlyConfig
-from common.utils.env_loader import Settings
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError, KisReadOnlyClient
+from engine.shared.kis.config import KisConfigError, KisQuoteOnlyConfig
+from engine.shared.utils.env_loader import Settings
 from v3_discord.scanner.datasources.kis_quote_feed import (
     build_quote_client,
     fetch_intraday_minute_bars,

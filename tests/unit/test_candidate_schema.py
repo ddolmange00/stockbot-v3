@@ -1,9 +1,9 @@
-"""Tests for common/contracts/candidate_schema.py."""
+"""Tests for engine/shared/contracts/candidate_schema.py."""
 import copy
 
 import pytest
 
-from common.contracts.candidate_schema import (
+from engine.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateSchemaError,
     parse_candidate_file,

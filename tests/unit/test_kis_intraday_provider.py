@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from common.kis.auth import KisAuthError
-from common.kis.client import KisApiError
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError
 from v3_discord.scanner.datasources.kis_intraday_provider import KisIntradayBarsProvider
 
 
@@ -32,7 +32,7 @@ def _row(hhmmss, close):
 
 
 class _FakeClient:
-    """common.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
+    """engine.shared.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
 
     def __init__(self, payload=None, *, raise_exc=None):
         self.config = SimpleNamespace(tr_ids=SimpleNamespace(minute_chart="FAKE_TR"))

@@ -30,10 +30,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from common.contracts.candidate_schema import CandidateFile, parse_candidate_file
-from common.utils.atomic_json import read_json
-from common.utils.logging import get_logger
-from common.utils.time_utils import is_expired, trading_date_str, utc_now_iso
+from engine.shared.contracts.candidate_schema import CandidateFile, parse_candidate_file
+from engine.shared.utils.atomic_json import read_json
+from engine.shared.utils.logging import get_logger
+from engine.shared.utils.time_utils import is_expired, trading_date_str, utc_now_iso
 from v3_trader.candidate_loader.models import (
     LoadReport,
     RejectedFile,

@@ -31,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from common.market_data.market_session import ScanProfile, resolve_scan_profile
+from engine.shared.market_data.market_session import ScanProfile, resolve_scan_profile
 
 # Capability 어휘 — provider가 advertise하는 **데이터** 능력만. profile.required_capabilities가
 # 이 집합의 부분집합일 때만 실행 가능. 새 데이터소스 추가 시 여기에 토큰을 더한다. 신호 펀넬
