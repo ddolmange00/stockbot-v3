@@ -985,7 +985,7 @@ def test_reject_context_stamps_isolation_keys(tmp_path: Path):
 # === R1 stock_status HARD 필터 ===
 
 def _fake_status_provider(blocked: set[str]):
-    from v3_discord.scanner.gates.stock_status import StockStatus
+    from engine.discovery.gates.stock_status import StockStatus
 
     def _mk(tradeable: bool, reasons: list[str]) -> StockStatus:
         return StockStatus(

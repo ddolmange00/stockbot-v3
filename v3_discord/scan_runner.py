@@ -22,6 +22,10 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from engine.discovery.gates.cheap_scout_runner import (
+    DEFAULT_SCOUT_RVOL_MIN,
+    DEFAULT_SCOUT_SCORE_MIN,
+)
 from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from engine.shared.utils.atomic_json import append_jsonl
 from engine.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
@@ -39,10 +43,6 @@ from v3_discord.scanner.datasources.krx_universe import (
     UniverseParams,
 )
 from v3_discord.scanner.engine_registry import EngineToggleConfig
-from v3_discord.scanner.gates.cheap_scout_runner import (
-    DEFAULT_SCOUT_RVOL_MIN,
-    DEFAULT_SCOUT_SCORE_MIN,
-)
 from v3_discord.scanner.live_providers import (
     _shared_quote_client_or_none,
     build_broker_provider,

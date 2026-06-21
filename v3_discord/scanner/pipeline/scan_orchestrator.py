@@ -27,6 +27,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from engine.discovery.gates.cheap_scout_runner import run_scout
+from engine.discovery.gates.data_quality_gate import check_quality
+from engine.discovery.gates.stock_status import StockStatus
+from engine.discovery.gates.universe_filter import filter_universe
 from engine.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json_or_none
@@ -36,10 +40,6 @@ from engine.shared.utils.time_utils import utc_now_iso
 from v3_discord.scanner.close_strength import compute_close_strength
 from v3_discord.scanner.datasources.krx_universe import UniverseParams
 from v3_discord.scanner.engine_registry import EngineToggleConfig
-from v3_discord.scanner.gates.cheap_scout_runner import run_scout
-from v3_discord.scanner.gates.data_quality_gate import check_quality
-from v3_discord.scanner.gates.stock_status import StockStatus
-from v3_discord.scanner.gates.universe_filter import filter_universe
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
 from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank
 from v3_discord.scanner.pipeline.candidate_type_classifier import ClassifierParams, classify

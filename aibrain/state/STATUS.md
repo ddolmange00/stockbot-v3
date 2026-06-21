@@ -17,8 +17,10 @@ prompt-drift/manifest 무결성 OK; Codex 적대검수 clean+부수 4건[Makefil
 validate_state regex+manifest re-bless=owner T1 deferred·MIGRATION §5]). shared는 cross-dep+516소비처라 통째=1유닛(예외).
 **engine/ 패키지명=숫자 제거 결정**(대표님 2026-06-22: Python 숫자시작 패키지 import 불가[검증]→clean name:
 discovery·signals·market_context·ranking·boundary·activation·risk·entry·position·exit_attribution·measurement·
-orchestration; flow/ 문서 폴더는 01~12 유지·MIGRATION §1.5 매핑표). **다음=Stage 2 `engine/discovery/gates`**
-(← scanner/gates 4파일·1폴더/루프). 예상 35–40 루프. 봇 off.
+orchestration; flow/ 문서 폴더는 01~12 유지·MIGRATION §1.5 매핑표). **Stage 2 `discovery/gates` 완료**(scanner/gates
+4모듈 byte-identical 이동·7 소비처 재배선·scout 가중/임계 동결[원칙 G]·Codex clean·4323 회귀 0). **다음=engine/discovery
+나머지**(classify ← pipeline/candidate_type_classifier · providers ← datasources · orchestration ← pipeline/scan_orchestrator,
+흐름순). 예상 35–40 루프. 봇 off. 문서 구경로 참조는 migration-end 일괄 재조정(MIGRATION §5).
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

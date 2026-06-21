@@ -26,10 +26,10 @@ Credentials = discord.env (KIS_APP_KEY/SECRET, account-less — DiscordEnvGuard 
 """
 from __future__ import annotations
 
+from engine.discovery.gates.stock_status import StockStatus, parse_kis_status
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.client import KisApiError, KisReadOnlyClient
 from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.gates.stock_status import StockStatus, parse_kis_status
 
 log = get_logger(__name__)
 

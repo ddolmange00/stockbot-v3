@@ -68,7 +68,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [ ] ❎ **shared/+합류 대기**(각 소스 stage 이동 시): scanner/models.py(펀넬 DTO)·feed/models.py(PriceSnapshot)·execution/kis read-only 스택(kis_feed/minute/daily/index)·execution/kis_{auth,client,config,transport,order_records} re-export shim 폐기
 
 ### engine/01_discovery/  (universe·gate·scout·classify)
-- [ ] ❎ **01/gates** ← scanner/gates/{data_quality_gate,stock_status,universe_filter,cheap_scout_runner}
+- [x] ✅ **discovery/gates** ← scanner/gates/* (4모듈·byte-identical·7 소비처 재배선·Codex clean·4323 회귀 0)
 - [ ] ❎ **01/classify** ← scanner/pipeline/candidate_type_classifier
 - [ ] ❎ **01/orchestration** ← scanner/pipeline/{scan_orchestrator,provider_bundle} + scanner/live_providers ★결정D5/D6
 - [ ] ❎ **01/providers** ← scanner/datasources/ (20, fetch 인프라) — 확정: 01/providers (D7)
@@ -162,3 +162,4 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 | 항목 | 사유 | 처리 |
 |---|---|---|
 | `scripts/aibrain/validate_state.py` regex `common/kis\|common/quant` → `engine/shared/kis\|quant` + `aibrain/engine/MANIFEST.sha256` re-bless | manifest 보호 파일 + protected_path(T1) · 훅이 자율 `manifest.py --generate` 차단 | **owner T1**: 순수 경로 rename 한정 자동 re-bless 승인됨(2026-06-22). owner가 `python scripts/aibrain/manifest.py --generate` 1회(또는 훅 우회) 실행 시 묶어 적용. order-path 안전분류는 파일명 기반이라 현재 무영향 |
+| 서술 문서의 구경로 참조(`docs/module_map.md`·flow research citation 등 `v3_discord.scanner.*`/`v3_trader.*`) | v3_discord/v3_trader 구조 전체가 이동 중 → per-stage 갱신=낭비·일관성 깨짐 | **migration-end 일괄 재조정**(module_map은 engine/ 구조로 재작성). 드리프트 감사(.claude/ 범위)·pytest 무영향이라 비차단. provenance 표기("← scanner/X")는 정상=유지 |
