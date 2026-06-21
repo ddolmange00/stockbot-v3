@@ -19,6 +19,10 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+from engine.activation.activation.activation_engine import ActivationEngine
+from engine.activation.activation.conditions import build_default_conditions
+from engine.activation.activation.defaults import DEFAULT_CORROBORATION_MAP
+from engine.activation.activation.rvol_band import RvolBandClassifier
 from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from engine.shared.contracts.dashboard_state import DASHBOARD_STATE_SCHEMA, DashboardState
 from engine.shared.contracts.entry_decision_schema import EntryAction
@@ -26,10 +30,6 @@ from engine.shared.utils.atomic_json import (
     read_json_or_none,
     read_jsonl,
 )
-from v3_trader.activation.activation_engine import ActivationEngine
-from v3_trader.activation.conditions import build_default_conditions
-from v3_trader.activation.defaults import DEFAULT_CORROBORATION_MAP
-from v3_trader.activation.rvol_band import RvolBandClassifier
 from v3_trader.audit.event_logs import ENTRY_DECISION_LOG, EventLogWriter
 from v3_trader.entry.entry_decider import EntryDecider
 from v3_trader.execution.paper_broker import (

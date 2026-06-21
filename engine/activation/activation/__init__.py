@@ -1,8 +1,8 @@
 """ActivationEngine package: promotes watch candidates to ACTIVATED."""
 from __future__ import annotations
 
-from v3_trader.activation.activation_engine import ActivationEngine
-from v3_trader.activation.conditions import (
+from engine.activation.activation.activation_engine import ActivationEngine
+from engine.activation.activation.conditions import (
     ActivationParams,
     CatalystConfirm,
     LevelRespect,
@@ -13,15 +13,15 @@ from v3_trader.activation.conditions import (
     VwapControl,
     build_default_conditions,
 )
-from v3_trader.activation.defaults import DEFAULT_CORROBORATION_MAP
-from v3_trader.activation.models import (
+from engine.activation.activation.defaults import DEFAULT_CORROBORATION_MAP
+from engine.activation.activation.models import (
     ActivationCondition,
     ActivationContext,
     ActivationResult,
     ActivationState,
     ConditionOutcome,
 )
-from v3_trader.activation.rvol_band import (
+from engine.activation.activation.rvol_band import (
     RvolBand,
     RvolBandClassifier,
     RvolBandParams,

@@ -99,7 +99,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 
 ### engine/06_activation_watch/  (load·activation·watch·invalidation)
 - [~] 🔧 **06/candidate_loader**: **패키지 이동 ✅**(trader/candidate_loader{loader,models,__init__} 통째→engine/activation/candidate_loader·models R100·소비처 6 재배선·observe_loop lazy import·/codex-safety clean) · ⏳ candidate_state(S-B1 reducer)+observe_loop CandidateReloader 이관(위치결합 해소)=byte-identity 초과 별도 슬라이스 보류
-- [ ] ❎ **06/activation** ← trader/activation/{activation_engine,conditions,defaults,models,rvol_band}(kospi_regime 제외→03)
+- [x] ✅ **06/activation** ← trader/activation/{activation_engine,conditions,defaults,models,rvol_band} → engine/activation/activation (패키지 통째 R100·order-path 소비처[order_loop:94-95·observe_loop:66-70·entry_decider·orchestrator] import-only·rvol_band→adaptive 과도기·순환 0·/codex-safety clean·게이트 계약 보존)
 - [ ] ❎ **06/watch** ← trader/watch/{watcher,watch_queue,invalidation,engine_lens,models}
 
 ### engine/07_risk_allocation/  (risk·sizing·allocator·capital) ★order-path 검수 최상

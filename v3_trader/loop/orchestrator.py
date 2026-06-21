@@ -41,14 +41,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from engine.activation.activation.activation_engine import ActivationEngine
+from engine.activation.activation.models import ActivationContext, ActivationResult
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import DashboardState
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
 from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
-from v3_trader.activation.activation_engine import ActivationEngine
-from v3_trader.activation.models import ActivationContext, ActivationResult
 from v3_trader.audit.event_logs import EventLogWriter
 from v3_trader.entry.entry_decider import EntryDecider, TriggerIntent
 from v3_trader.execution.paper_broker import (

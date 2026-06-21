@@ -13,6 +13,7 @@ import math
 
 import pytest
 
+from engine.activation.activation.conditions import ActivationParams
 from engine.discovery.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
@@ -21,7 +22,6 @@ from engine.discovery.providers.krx_universe import (
 )
 from engine.shared.utils.env_loader import Settings
 from v3_discord.scan_runner import _load_universe_params
-from v3_trader.activation.conditions import ActivationParams
 from v3_trader.entry.entry_decider import DeciderParams
 from v3_trader.position.models import ManageParams
 from v3_trader.position.risk_sizer import SizingParams

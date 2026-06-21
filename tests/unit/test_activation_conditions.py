@@ -14,7 +14,7 @@ import math
 
 import pytest
 
-from v3_trader.activation.conditions import (
+from engine.activation.activation.conditions import (
     ActivationParams,
     CatalystConfirm,
     LevelRespect,
@@ -25,7 +25,7 @@ from v3_trader.activation.conditions import (
     VwapControl,
     build_default_conditions,
 )
-from v3_trader.activation.models import ActivationContext, ConditionOutcome
+from engine.activation.activation.models import ActivationContext, ConditionOutcome
 
 P = ActivationParams()
 PASS = ConditionOutcome.PASS
@@ -305,7 +305,7 @@ def test_build_default_conditions_names_match_keys():
 
 def test_built_conditions_integrate_with_engine(tmp_path):
     # the eight conditions satisfy the ActivationCondition protocol the engine consumes.
-    from v3_trader.activation import (
+    from engine.activation.activation import (
         ActivationEngine,
         ActivationState,
         RvolBandClassifier,

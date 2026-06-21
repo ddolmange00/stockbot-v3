@@ -76,6 +76,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from engine.activation.activation.conditions import ActivationParams
+from engine.activation.activation.models import ActivationContext
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
@@ -91,8 +93,6 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
-from v3_trader.activation.conditions import ActivationParams
-from v3_trader.activation.models import ActivationContext
 from v3_trader.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
 from v3_trader.execution.entry_gate import (
     GateAction,

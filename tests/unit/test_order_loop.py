@@ -272,12 +272,12 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     실제로 막는다(sizer를 폭발 스텁으로 둬 '미호출'을 증명). would_trigger는 순수 유지(precursor 정렬)."""
     import dataclasses
 
+    from engine.activation.activation.models import ActivationResult, ActivationState
     from engine.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
     )
-    from v3_trader.activation.models import ActivationResult, ActivationState
     from v3_trader.entry.entry_decider import TriggerIntent
     from v3_trader.feed.models import PriceSnapshot
     from v3_trader.runtime.order_loop import LoopLedger

@@ -21,15 +21,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from engine.shared.utils.logging import get_logger
-from v3_trader.activation.models import (
+from engine.activation.activation.models import (
     ActivationCondition,
     ActivationContext,
     ActivationResult,
     ActivationState,
     ConditionOutcome,
 )
-from v3_trader.activation.rvol_band import RvolBand, RvolBandClassifier
+from engine.activation.activation.rvol_band import RvolBand, RvolBandClassifier
+from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

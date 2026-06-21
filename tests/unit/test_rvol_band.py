@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from v3_trader.activation.rvol_band import (
+from engine.activation.activation.rvol_band import (
     RvolBand,
     RvolBandClassifier,
     RvolBandParams,
