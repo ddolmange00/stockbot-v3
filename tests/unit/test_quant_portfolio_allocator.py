@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from common.quant.portfolio_allocator import AllocationCap, AllocationPlan, allocate_portfolio
+from common.quant.portfolio_allocator import (
+    AllocationCap,
+    AllocationPlan,
+    LiquidityCap,
+    allocate_portfolio,
+    compute_liquidity_cap,
+)
 
 
 def test_passthrough_when_budget_ample():
@@ -118,3 +124,57 @@ def test_budget_overflow_raises():
         allocate_portfolio(
             equity_krw=1e308, open_risk_krw=0, candidate_risks=[], portfolio_risk_budget_pct=1e308,
         )
+
+
+# ── liquidity cap ──────────────────────────────────────────────────────────
+
+
+def test_liquidity_participation_capped():
+    # base 10M, ADV 100M, max 1% → cap 1M (참여율 제한)
+    lc = compute_liquidity_cap(10_000_000, 100_000_000, max_participation_pct=1.0)
+    assert lc.capped_notional_krw == pytest.approx(1_000_000)
+    assert lc.participation_ratio == pytest.approx(0.1)  # 10M/100M
+    assert lc.reason_codes == ("participation_capped",)
+    assert lc.impact_bps_estimate is None  # sigma 미제공
+
+
+def test_liquidity_ok_under_cap():
+    # base 500k < cap 1M → base 그대로
+    lc = compute_liquidity_cap(500_000, 100_000_000)
+    assert lc.capped_notional_krw == pytest.approx(500_000)
+    assert lc.reason_codes == ("liquidity_ok",)
+
+
+def test_liquidity_impact_estimate():
+    lc = compute_liquidity_cap(10_000_000, 100_000_000, sigma_daily_bps=200.0)
+    assert lc.impact_bps_estimate is not None and lc.impact_bps_estimate > 0
+
+
+def test_liquidity_raises_bad_input():
+    with pytest.raises(ValueError):
+        compute_liquidity_cap(1e6, 0)  # ADV <= 0 (유동성 미정의)
+    with pytest.raises(ValueError):
+        compute_liquidity_cap(-1, 1e8)  # base < 0
+    with pytest.raises(ValueError):
+        compute_liquidity_cap(1e6, 1e8, sigma_daily_bps=float("nan"))
+
+
+def test_liquidity_cap_to_dict():
+    lc = compute_liquidity_cap(1e6, 1e8)
+    assert set(lc.to_dict()) == {
+        "capped_notional_krw", "participation_ratio", "impact_bps_estimate", "reason_codes",
+    }
+    assert isinstance(lc, LiquidityCap)
+
+
+def test_liquidity_overflow_raises():
+    # adv*(pct/100) 가 진짜 inf 면 fail-loud (Codex MINOR-1; 좌결합 우회는 막되 진짜 overflow는 raise)
+    with pytest.raises(ValueError):
+        compute_liquidity_cap(1e308, 1e308, max_participation_pct=1e308)
+
+
+def test_liquidity_strict_reason_at_eps():
+    # _EPS 이내라도 실제 capped → participation_capped (strict reason, Codex MINOR-2)
+    lc = compute_liquidity_cap(1.0 + 0.5e-9, 100.0, max_participation_pct=1.0)  # cap = 1.0
+    assert lc.capped_notional_krw == pytest.approx(1.0)
+    assert lc.reason_codes == ("participation_capped",)

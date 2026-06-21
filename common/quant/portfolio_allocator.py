@@ -19,10 +19,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from common.quant.risk_metrics import drawdown_throttle
+from common.quant.slippage import square_root_impact_bps
 
 # 초기 총 포트폴리오 R 예산(% of equity). RiskEngine max_positions 5 * per-trade 1R = 5% 에 약간의 여유.
 # 측정 후 튜닝(원칙 G·모듈 상수). hard-coded 아님 — caller param 으로 주입 가능.
 _DEFAULT_PORTFOLIO_RISK_BUDGET_PCT = 6.0
+# ADV(평균 거래대금) 참여율 cap — 소형주 주문이 일중 유동성을 과점하지 않게(research §4: liquidity cap > alpha).
+# 보수적 1% 기본·측정 후 튜닝. 유동성 제약은 alpha 측정과 무관(과적합 아님).
+_DEFAULT_MAX_PARTICIPATION_PCT = 1.0
 _EPS = 1e-9
 
 
@@ -153,4 +157,78 @@ def allocate_portfolio(
     return AllocationPlan(caps=tuple(caps), total_budget_risk_krw=budget_r, throttle_mult=throttle)
 
 
-__all__ = ["AllocationCap", "AllocationPlan", "allocate_portfolio"]
+# ── liquidity cap (research §3-6 — ADV 참여율·sqrt-law impact, allocator notional cap의 한 축) ──────
+
+
+@dataclass(frozen=True)
+class LiquidityCap:
+    """유동성 기반 주문 notional cap (소형주 보호·order_loop 무접촉 substrate).
+
+    ``capped_notional_krw`` = min(base, ADV·max_participation). ``participation_ratio`` = base/ADV.
+    ``impact_bps_estimate`` = capped notional의 Bouchaud sqrt-law impact(sigma 주어질 때만). cap_dict
+    소비자(portfolio_allocator)는 후속 슬라이스에서 cap_notional = min(allocator cap, liquidity cap).
+    """
+
+    capped_notional_krw: float
+    participation_ratio: float
+    impact_bps_estimate: float | None
+    reason_codes: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return {
+            "capped_notional_krw": self.capped_notional_krw,
+            "participation_ratio": self.participation_ratio,
+            "impact_bps_estimate": self.impact_bps_estimate,
+            "reason_codes": list(self.reason_codes),
+        }
+
+
+def compute_liquidity_cap(
+    base_notional_krw: float,
+    adv_krw: float,
+    *,
+    max_participation_pct: float = _DEFAULT_MAX_PARTICIPATION_PCT,
+    sigma_daily_bps: float | None = None,
+) -> LiquidityCap:
+    """주문 notional 을 ADV 참여율로 cap (소형주 유동성 보호). pure. sqrt-law impact 추정(optional).
+
+    ``adv_krw`` = 평균 일거래대금(> 0 — 0/음수는 유동성 미정의·fail-loud, do not divide by zero).
+    ``max_participation_pct`` = ADV 참여 상한(%). ``sigma_daily_bps`` 주어지면 capped notional 의 sqrt-law
+    impact(bps)를 추정해 진단축으로 보존(가중 아님·measure-first). 결손/non-finite 입력 fail-loud.
+    """
+    if not (_finite(base_notional_krw) and base_notional_krw >= 0):
+        raise ValueError(f"base_notional_krw must be finite >= 0, got {base_notional_krw!r}")
+    if not (_finite(adv_krw) and adv_krw > 0):
+        raise ValueError(f"adv_krw must be finite > 0 (liquidity undefined otherwise), got {adv_krw!r}")
+    if not (_finite(max_participation_pct) and max_participation_pct > 0):
+        raise ValueError(f"max_participation_pct must be finite > 0, got {max_participation_pct!r}")
+
+    cap = adv_krw * (max_participation_pct / 100.0)  # 좌결합 adv*pct overflow 회피(Codex MINOR-1)
+    if not math.isfinite(cap):
+        raise ValueError(f"liquidity cap overflow (non-finite): adv={adv_krw!r}, pct={max_participation_pct!r}")
+    capped = min(base_notional_krw, cap)
+    participation = base_notional_krw / adv_krw
+    # strict: _EPS 이내라도 실제 capped 면 participation_capped (reason = strict truth, Codex MINOR-2)
+    reasons = ("participation_capped",) if capped < base_notional_krw else ("liquidity_ok",)
+
+    impact: float | None = None
+    if sigma_daily_bps is not None:
+        if not (_finite(sigma_daily_bps) and sigma_daily_bps >= 0):
+            raise ValueError(f"sigma_daily_bps must be finite >= 0 or None, got {sigma_daily_bps!r}")
+        impact = square_root_impact_bps(capped, adv_krw, sigma_daily_bps)
+
+    return LiquidityCap(
+        capped_notional_krw=capped,
+        participation_ratio=participation,
+        impact_bps_estimate=impact,
+        reason_codes=reasons,
+    )
+
+
+__all__ = [
+    "AllocationCap",
+    "AllocationPlan",
+    "LiquidityCap",
+    "allocate_portfolio",
+    "compute_liquidity_cap",
+]
