@@ -17,6 +17,10 @@ import math
 
 from engine.ranking.activation_policy import merge_activation_conditions
 from engine.ranking.family_score_aggregator import aggregate
+from engine.ranking.quality_reversal_cohort import (
+    compute_bear_accumulate,
+    compute_quality_reversal_cohort,
+)
 from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from engine.shared.utils.logging import get_logger
 from engine.signals.specialists.htf_support import (
@@ -25,10 +29,6 @@ from engine.signals.specialists.htf_support import (
 )
 from engine.signals.specialists.level_confluence import compute_level_confluence
 from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
-from v3_discord.scanner.quality_reversal_cohort import (
-    compute_bear_accumulate,
-    compute_quality_reversal_cohort,
-)
 
 log = get_logger(__name__)
 

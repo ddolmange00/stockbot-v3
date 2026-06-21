@@ -71,8 +71,12 @@ thesis_cohort·thesis_tracker + 6 test]·순환 0·Codex 이동 clean; B-1 MAJOR
 byte-identity 우선 기각). **thesis_tracker ✅**(scanner→engine/ranking·R100 blob SHA·소비처 2[scan_orchestrator:76·test]·내부 import 둘 다
 engine.*[thesis_store·candidate_schema]·과도기 ref 0·순환 0·lookahead 없음·Codex clean). **thesis_classifier ✅**(scanner/pipeline→engine/ranking·
 R100 SHA·소비처 2[candidate_writer:27·test]·내부 import 둘 다 engine.*[candidate_schema·kr_tick]·순환 0·geometry 가드[_first_finite·entry>stop·
-target>entry]·order-path 소비 없음·Codex clean). **⇒ 04/thesis work-unit 완료(3 ✅).** **다음 04 ❎(마지막)**: quality_reversal_cohort
-(scanner 루트·candidate_ranker 과도기 ref 해소) → 04 stage 종료 → 05 boundary. ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv.
+target>entry]·order-path 소비 없음·Codex clean). **⇒ 04/thesis work-unit 완료(3 ✅).** **quality_reversal_cohort ✅**(scanner→engine/ranking·
+R100 blob SHA·소비처 3[candidate_ranker:28·test 2]·candidate_ranker 과도기 ref **engine→engine 해소**[잔여=scanner.models만]·내부 import 전부
+engine.signals.*·순환 0·family inert·Codex clean). **⇒ 04 ranking_scenario stage 종료(04/ranking·04/thesis·04/cohorts 3 work-unit ✅).**
+**다음 = 05 boundary 진입**(engine/05_boundary_write_manifest→engine/boundary §1.5): **05/write ❎** ← scanner/pipeline/candidate_writer(shared/candidates/*.json
+계약·atomic write·**§5b-C[ScanReport count vs writer quarantine backfill 불일치] 이때 수정**·order-path 아님). 신규 engine/boundary 패키지=mkdir+__init__ 선생성.
+⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv.
 shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.

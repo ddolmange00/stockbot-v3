@@ -6,6 +6,12 @@ VALUE_PULLBACK_COHORT / QUALITY_DIP_ONLY / REVERSAL_ONLY. 미평가(disclosure �
 """
 from __future__ import annotations
 
+from engine.ranking.quality_reversal_cohort import (
+    TAG_QUALITY_DIP_ONLY,
+    TAG_REVERSAL_ONLY,
+    TAG_VALUE_PULLBACK_COHORT,
+    compute_quality_reversal_cohort,
+)
 from engine.signals.enrich import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
@@ -16,12 +22,6 @@ from engine.signals.enrich import (
 from engine.signals.specialists.reversal_confirmation import (
     TAG_NO_REVERSAL,
     TAG_REVERSAL_CONFIRMED,
-)
-from v3_discord.scanner.quality_reversal_cohort import (
-    TAG_QUALITY_DIP_ONLY,
-    TAG_REVERSAL_ONLY,
-    TAG_VALUE_PULLBACK_COHORT,
-    compute_quality_reversal_cohort,
 )
 
 _Q = TAG_FUND_QUALITY_STRONG
