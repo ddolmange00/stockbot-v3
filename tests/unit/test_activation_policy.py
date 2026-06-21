@@ -7,12 +7,12 @@ rvol_confirm 미요구 ④모든 정책 조건은 candidate_schema 화이트리�
 """
 from __future__ import annotations
 
-from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
-from v3_discord.scanner.activation_policy import (
+from engine.ranking.activation_policy import (
     DEFAULT_ACTIVATION_POLICY,
     baseline_conditions,
     merge_activation_conditions,
 )
+from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
 
 
 def test_all_policy_conditions_are_whitelisted():

@@ -90,7 +90,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
   - 참고: scanner/specialists/{overhead_supply,limit_up}는 per-candidate라 02 잔류 ★D3(권고: 02)
 
 ### engine/04_ranking_scenario/  (aggregate·rank·scenario·thesis)
-- [~] 🔧 **04/ranking** (진행): **family_score_aggregator ✅**(scanner/pipeline→engine/ranking flat·R100·engine/ranking 패키지 신설·Codex 이동 clean·B 2건[H 재확인·J 신규]→§5b) · **candidate_ranker ✅**(scanner/pipeline→engine/ranking·R100 SHA·소비처 3·순환 0·family 동결 유지·Codex clean·과도기 ref 3[activation_policy·models·quality_reversal_cohort]) · 잔여 ❎ ← scanner/activation_policy(scanner-side activation 각인)
+- [x] ✅ **04/ranking** (완료): **family_score_aggregator ✅**(scanner/pipeline→engine/ranking flat·R100·engine/ranking 패키지 신설·Codex 이동 clean·B 2건[H 재확인·J 신규]→§5b) · **candidate_ranker ✅**(scanner/pipeline→engine/ranking·R100 SHA·소비처 3·순환 0·family 동결 유지·Codex clean·과도기 ref 3[models·quality_reversal_cohort 잔여]) · **activation_policy ✅**(scanner→engine/ranking·R100 SHA·소비처 3·candidate_ranker 과도기 ref engine→engine 해소·순환 0·Codex clean)
 - [ ] ❎ **04/thesis** ← scanner/{thesis_store,thesis_tracker} + scanner/pipeline/thesis_classifier
 - [ ] ❎ **04/cohorts** ← scanner/quality_reversal_cohort
 

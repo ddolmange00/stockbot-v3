@@ -48,7 +48,7 @@ def test_no_activation_condition_named_after_a_regime_gate():
 # --------------------------------------------------------------------------- #
 
 def test_activation_policy_baseline_has_no_regime_gate():
-    from v3_discord.scanner.activation_policy import (
+    from engine.ranking.activation_policy import (
         DEFAULT_ACTIVATION_POLICY,
         baseline_conditions,
     )
