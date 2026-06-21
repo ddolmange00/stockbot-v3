@@ -356,6 +356,14 @@ def run_scan(
         scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
     ranked = rank(scored)  # 전체 랭킹; writer가 top_n으로 절단
+    # PRE-WRITE 추정: universe→ranked에서 top_n로 절단된 수. ⚠️writer의 실제 기록 수(write_result.
+    # written_count)와 다를 수 있다(write-time whitelist-quarantine drop∧thin-ranked·§5b-C) —
+    # ScanReport.candidate_count='파일 기록 수' 주장은 write 후 write_result.written_count로 채운다(아래·해소).
+    # ⚠️§5b-C2(deferred): reject UniverseBaseline.accepted_count(="후보로 채택된 수", reject_tracker/models.py)
+    # 와 RANK_QUOTA(ranked[top_n:] 위치 기준)는 여전히 이 추정을 쓴다 → quarantine∧backfill 시 실제 written
+    # set과 어긋나 accepted_hit_rate 분모/RANK_QUOTA 분류가 왜곡될 수 있다(verdict_runner:364). 근본 해결은
+    # writer가 accepted_symbols를 노출하고 reject를 실제 written set 기준으로 계산(+reject 블록을 write 후로
+    # 재배치) — measure-integrity 재설계라 focused 슬라이스로 분리(owner). 이 추정은 그때까지 유지.
     accepted_count = min(len(ranked), top_n)
 
     # reject_tracker: 거른 종목 캡처(now_iso 주입 시에만 — 결정론 시각).
@@ -423,7 +431,7 @@ def run_scan(
                 extra={"error_type": type(exc).__name__, "error": str(exc)},
             )
 
-    path = write_candidate_file(
+    write_result = write_candidate_file(
         ranked,
         trading_date,
         market,
@@ -438,6 +446,7 @@ def run_scan(
         market_context=market_context_dict,  # flow/03: breadth superset (market_regime 병행 유지)
         thesis_store=thesis_store,     # 1b-2: prior thesis(state/days/text)를 후보에 stamp(쓰기 후 W3 갱신)
     )
+    path = write_result.path  # §5b-C: written_count는 ScanReport.candidate_count(파일 기록 수)에 사용
 
     # W3: update the durable watchlist thesis layer FROM the just-written candidate file (the SSOT),
     # strictly AFTER emission. Opt-in (thesis_store=None → skip). Fail-soft + trade-inert (원칙 G):
@@ -456,7 +465,7 @@ def run_scan(
         filtered_count=len(universe),
         clean_count=len(clean),
         scout_count=len(scout_symbols),  # scout 점수 통과 수(status 필터 前 — 순수 scout 성능)
-        candidate_count=accepted_count,
+        candidate_count=write_result.written_count,  # §5b-C: 파일에 실제 기록된 수(quarantine 반영)
         reject_count=len(reject_records),
     )
     log.info(

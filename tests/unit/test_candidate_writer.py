@@ -65,10 +65,16 @@ def _make_ranked(symbol: str, rank: int, context_score: float = 65.0) -> RankedC
 _DQ_OK = DataQuality(status="OK", provider="test", stale_symbols=())
 
 
+def _write_path(*args, **kwargs):
+    """write_candidate_file는 이제 CandidateWriteResult(path, written_count)를 반환(§5b-C).
+    경로만 쓰는 기존 테스트용 얇은 어댑터."""
+    return write_candidate_file(*args, **kwargs).path
+
+
 class TestWriteCandidateFile:
     def test_creates_file(self, tmp_path):
         ranked = [_make_ranked("005930", 1)]
-        path = write_candidate_file(
+        path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
         )
         assert path.exists()
@@ -76,7 +82,7 @@ class TestWriteCandidateFile:
 
     def test_valid_schema(self, tmp_path):
         ranked = [_make_ranked("005930", 1), _make_ranked("000660", 2, 55.0)]
-        path = write_candidate_file(
+        path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
         )
         raw = json.loads(path.read_text())
@@ -86,7 +92,7 @@ class TestWriteCandidateFile:
 
     def test_top_n_limit(self, tmp_path):
         ranked = [_make_ranked(f"SYM{i}", i + 1) for i in range(15)]
-        path = write_candidate_file(
+        path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path, top_n=5
         )
         raw = json.loads(path.read_text())
@@ -94,7 +100,7 @@ class TestWriteCandidateFile:
 
     def test_rank_preserved(self, tmp_path):
         ranked = [_make_ranked("005930", 1, 80.0), _make_ranked("000660", 2, 60.0)]
-        path = write_candidate_file(
+        path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
         )
         raw = json.loads(path.read_text())
@@ -111,7 +117,7 @@ class TestWriteCandidateFile:
     def test_data_quality_embedded(self, tmp_path):
         dq = DataQuality(status="WARN", provider="pykrx", stale_symbols=("TEST",))
         ranked = [_make_ranked("005930", 1)]
-        path = write_candidate_file(
+        path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", dq, tmp_path
         )
         raw = json.loads(path.read_text())
@@ -120,7 +126,7 @@ class TestWriteCandidateFile:
 
     def test_no_forbidden_fields(self, tmp_path):
         ranked = [_make_ranked("005930", 1)]
-        path = write_candidate_file(
+        path = _write_path(
             ranked, "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
         )
         raw = json.loads(path.read_text())
@@ -138,7 +144,7 @@ class TestWriteCandidateFile:
         assert tmp_files == []
 
     def test_empty_ranked_writes_empty_candidates(self, tmp_path):
-        path = write_candidate_file(
+        path = _write_path(
             [], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path
         )
         raw = json.loads(path.read_text())
@@ -147,7 +153,7 @@ class TestWriteCandidateFile:
 
 class TestProvenanceStamp:
     def test_explicit_run_id_round_trips(self, tmp_path):
-        path = write_candidate_file(
+        path = _write_path(
             [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY",
             _DQ_OK, tmp_path, run_id="trace999",
         )
@@ -157,7 +163,7 @@ class TestProvenanceStamp:
         assert cf.provenance.generator == "v3_discord.scanner"
 
     def test_auto_run_id_when_omitted(self, tmp_path):
-        path = write_candidate_file(
+        path = _write_path(
             [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY",
             _DQ_OK, tmp_path,
         )
@@ -168,7 +174,7 @@ class TestProvenanceStamp:
 
     def test_provenance_is_not_a_trade_signal(self, tmp_path):
         # provenance is observability only — must never smuggle directional fields
-        path = write_candidate_file(
+        path = _write_path(
             [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY",
             _DQ_OK, tmp_path, run_id="t1",
         )
@@ -179,7 +185,7 @@ class TestProvenanceStamp:
     def test_scan_profile_stamped_when_given(self, tmp_path):
         # SCAN-2: scan_profile is stamped into the file (canonical identity) while the
         # FILENAME still keys on scan_mode (profile-keyed filename deferred to slice B).
-        path = write_candidate_file(
+        path = _write_path(
             [_make_ranked("005930", 1)], "2026-05-29", "KR", "CLOSE",
             _DQ_OK, tmp_path, scan_profile="nxt_after",
         )
@@ -189,7 +195,7 @@ class TestProvenanceStamp:
 
     def test_scan_profile_omitted_when_none(self, tmp_path):
         # On-demand /scan (no profile) writes no scan_profile key — backward compatible.
-        path = write_candidate_file(
+        path = _write_path(
             [_make_ranked("005930", 1)], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path,
         )
         assert "scan_profile" not in json.loads(path.read_text())
@@ -248,7 +254,7 @@ class TestPlaybookLevels:
         ranked = _make_ranked("005930", 1)
         ranked.allowed_playbooks = ["SWING_PULLBACK_BUY"]
         ranked.playbook_levels = {"SWING_PULLBACK_BUY": {"support": 74800.0}}
-        path = write_candidate_file(ranked := [ranked], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
+        path = _write_path(ranked := [ranked], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
         raw = json.loads(path.read_text())
         pl = raw["candidates"][0]["playbook_levels"]["SWING_PULLBACK_BUY"]
         assert pl == {"support": 74800.0}
@@ -266,7 +272,7 @@ class TestPlaybookLevels:
             "SWING_PULLBACK_BUY": {"support": 74800.0},
             "SWING_BREAKOUT": {"resistance": 76000.0},
         }
-        path = write_candidate_file([ranked], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
+        path = _write_path([ranked], "2026-05-29", "KR", "INTRADAY", _DQ_OK, tmp_path)
         raw = json.loads(path.read_text())
         assert list(raw["candidates"][0]["playbook_levels"]) == ["SWING_PULLBACK_BUY"]
 
@@ -278,7 +284,7 @@ class TestPlaybookLevels:
 class TestMarketCapStamping:
     def test_bar_market_cap_stamped_on_item(self, tmp_path):
         ranked = _make_ranked("005930", 1)  # _make_bar default cap = 500조
-        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
         cf = parse_candidate_file(json.loads(path.read_text()))
         assert cf.candidates[0].market_cap_krw == 500_000_000_000_000
 
@@ -286,7 +292,7 @@ class TestMarketCapStamping:
         # 비-KRX 소스(분봉/테스트 bar)의 0 시총은 날조 금지 → None(파일에서 omit)
         ranked = _make_ranked("005930", 1)
         ranked.scored.classified.scout.bar.market_cap_krw = 0.0
-        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
         raw = json.loads(path.read_text())
         assert "market_cap_krw" not in raw["candidates"][0]
         assert parse_candidate_file(raw).candidates[0].market_cap_krw is None
@@ -294,7 +300,7 @@ class TestMarketCapStamping:
     def test_bar_capture_price_volume_stamped_on_item(self, tmp_path):
         # DASH-2b: 스캔 순간 bar의 close/volume이 후보에 포착 사실값으로 스탬프된다.
         ranked = _make_ranked("005930", 1)  # _make_bar default close=75500, volume=2_000_000
-        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
         item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
         assert item.capture_price == 75500.0
         assert item.capture_volume == 2_000_000
@@ -321,7 +327,7 @@ class TestConfluenceZonePropagation:
 
     def test_both_zones_survive_to_file(self, tmp_path):
         ranked = self._ranked_with_zones("005930")
-        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
         kl = parse_candidate_file(json.loads(path.read_text())).candidates[0].key_levels
         assert (kl.support_zone_lo, kl.support_zone_hi, kl.support_zone_count) == (74000.0, 74600.0, 2)
         assert (kl.resistance_zone_lo, kl.resistance_zone_hi, kl.resistance_zone_count) == (
@@ -334,9 +340,38 @@ class TestConfluenceZonePropagation:
     def test_no_zone_keys_when_absent(self, tmp_path):
         # zone 미stamp 후보(기본 _make_ranked) → 파일 key_levels에 zone 키 미출현(byte-동일).
         ranked = _make_ranked("005930", 1)
-        path = write_candidate_file([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
         kl = json.loads(path.read_text())["candidates"][0]["key_levels"]
         assert "support_zone_lo" not in kl
         assert "resistance_zone_lo" not in kl
         assert "supply_zone_lo" not in kl
         assert "limit_up_price" not in kl
+
+
+class TestWriteResultCount:
+    """§5b-C: write_candidate_file이 CandidateWriteResult(path, written_count)를 반환해
+    orchestrator가 ScanReport.candidate_count='파일 기록 수'를 진실되게 채운다. quarantine∧thin-ranked
+    시 written_count < min(len(ranked), top_n)(pre-write 추정)."""
+
+    def test_written_count_equals_file_count(self, tmp_path):
+        ranked = [_make_ranked(f"S{i}", i + 1) for i in range(3)]
+        result = write_candidate_file(
+            ranked, "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
+        )
+        assert result.written_count == 2
+        data = json.loads(result.path.read_text())
+        assert len(data["candidates"]) == result.written_count
+
+    def test_written_count_lt_estimate_on_quarantine_thin_ranked(self, tmp_path):
+        # §5b-C 재현: quarantine 후 backfill할 ranked가 없음 → written_count(1) < min(len=2, top_n=2).
+        r1 = _make_ranked("R1", 1)
+        r2 = _make_ranked("R2", 2)
+        r2.activation_conditions = ["bogus_condition"]  # quarantine, R3 없음=backfill 불가
+        result = write_candidate_file(
+            [r1, r2], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
+        )
+        assert result.written_count == 1
+        assert result.written_count < min(2, 2)  # pre-write accepted 추정보다 적음
+        data = json.loads(result.path.read_text())
+        assert len(data["candidates"]) == result.written_count  # 계약: count==파일 후보 수
+        assert {c["symbol"] for c in data["candidates"]} == {"R1"}

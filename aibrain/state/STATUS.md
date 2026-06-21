@@ -74,11 +74,15 @@ R100 SHA·소비처 2[candidate_writer:27·test]·내부 import 둘 다 engine.*
 target>entry]·order-path 소비 없음·Codex clean). **⇒ 04/thesis work-unit 완료(3 ✅).** **quality_reversal_cohort ✅**(scanner→engine/ranking·
 R100 blob SHA·소비처 3[candidate_ranker:28·test 2]·candidate_ranker 과도기 ref **engine→engine 해소**[잔여=scanner.models만]·내부 import 전부
 engine.signals.*·순환 0·family inert·Codex clean). **⇒ 04 ranking_scenario stage 종료(04/ranking·04/thesis·04/cohorts 3 work-unit ✅).**
-**다음 = 05 boundary 진입**(engine/05_boundary_write_manifest→engine/boundary §1.5): **05/write ❎** ← scanner/pipeline/candidate_writer(shared/candidates/*.json
-계약·atomic write·**§5b-C[ScanReport count vs writer quarantine backfill 불일치] 이때 수정**·order-path 아님). 신규 engine/boundary 패키지=mkdir+__init__ 선생성.
-⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv.
-shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
-**⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·
+**05 boundary stage 종료**(engine/boundary 신설): **candidate_writer ✅** — ①이동 R100 byte-identical(`9d2c0f9`·소비처 2 재배선·scanner.models 과도기)
+②**§5b-C fix**(write_candidate_file→`CandidateWriteResult(path, written_count)`·orchestrator candidate_count=written_count[파일 기록 수 truthful]·
+회귀테스트 2·**baseline 4329→4331**·Codex A/B clean). **§5b-C 해소**. ⚠️**§5b-C2 신규 deferred**(Codex 채택·맹신 금지 ①사실검증: reject
+UniverseBaseline.accepted_count/RANK_QUOTA[ranked[top_n:]]도 실제 written set 기준이어야=accepted_hit_rate 분모/분류 왜곡[verdict_runner:364]·
+내 "reorder 불가" 오판 정정[market_breadth:404<write:430→reject를 write 後 재배치 feasible]·근본=writer accepted_symbols 노출=measure-integrity
+재설계·focused/owner). **baseline pytest = 4331**. **다음 = 06 activation 진입**(engine/06_activation_watch→engine/activation §1.5):
+06/candidate_loader·06/activation·06/watch ← trader/{candidate_loader,activation,watch} (order-path 인접 다수→/codex-safety).
+⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
+**⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─

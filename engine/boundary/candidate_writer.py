@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 from engine.ranking.thesis_classifier import classify_thesis
@@ -35,6 +36,19 @@ class CandidateWriterError(RuntimeError):
     """writer가 스키마-무효 파일을 만들려 함(writer/엔진 버그 — fail-loud)."""
 
 
+@dataclass(frozen=True)
+class CandidateWriteResult:
+    """write_candidate_file 반환계약. ``written_count`` = 파일에 실제 기록된 후보 수.
+
+    §5b-C: per-candidate whitelist-quarantine가 후보를 drop하고 ranked가 thin하면(backfill 부족)
+    실제 기록 수가 ``min(len(ranked), top_n)`` 보다 적어질 수 있다(희귀). 호출자(orchestrator)가
+    ScanReport.candidate_count='파일에 기록' 주장을 진실되게 채우려면 이 실제 count가 필요하다.
+    """
+
+    path: Path
+    written_count: int
+
+
 def write_candidate_file(
     ranked: list[RankedCandidate],
     trading_date: str,
@@ -49,7 +63,7 @@ def write_candidate_file(
     market_regime: str | None = None,
     market_context: dict | None = None,
     thesis_store: WatchlistStore | None = None,
-) -> Path:
+) -> CandidateWriteResult:
     """Build CandidateFile and atomic-write to output_dir.
 
     Stamps a Provenance block (run_id/generator/git_sha/host) so the file can
@@ -63,7 +77,10 @@ def write_candidate_file(
     collision is dormant while NXT is not runnable; see scan_profile.py). None on
     on-demand /scan paths that don't carry a profile.
 
-    Returns the Path of the written file.
+    Returns CandidateWriteResult(path, written_count) — ``written_count`` is the ACTUAL number of
+    candidates written (<= top_n; can be < min(len(ranked), top_n) when whitelist-quarantine drops
+    candidates and ``ranked`` is too thin to backfill). §5b-C: lets the orchestrator report a
+    truthful file-content count instead of the pre-write ``min(len(ranked), top_n)`` estimate.
     Raises AtomicWriteError on write failure.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -144,7 +161,7 @@ def write_candidate_file(
             "git_sha": provenance.git_sha,
         },
     )
-    return dest
+    return CandidateWriteResult(path=dest, written_count=len(items))
 
 
 def _to_candidate_item(

@@ -25,5 +25,15 @@ symbol/rank/scores 허용·per-candidate quarantine(whitelist 위반→그 후�
 ## 검증
 각 커밋: pytest 4329 회귀 0(②는 +N 신규)+ruff+import smoke. Codex: ①이동 순수성 ②count 수정 정확성(원칙 D·계약).
 
-## 완료 후
-MIGRATION 05/write ✅ + §5b-C resolved · STATUS. 다음 = 06 activation(candidate_loader 등).
+## 완료 (Stage 05 · 2 커밋)
+- **커밋 1 이동**(`9d2c0f9`): candidate_writer R100 byte-identical → engine/boundary(패키지 신설)·소비처 2 재배선·4329.
+- **커밋 2 §5b-C fix**: write_candidate_file → `CandidateWriteResult(path, written_count)` 반환·orchestrator
+  candidate_count=written_count(파일 기록 수 truthful). 회귀테스트 2·_write_path 어댑터·**baseline 4331**(+2).
+- Codex 검수(xhigh): A/B clean(written_count==파일수·path 전 소비처 보존·호출부 전수). **C 지적 채택**(맹신 금지 ①사실=
+  verdict_runner:364 "실제 채택 수 일치" 확인·내 "reorder 불가" 오판 정정[market_breadth:404<write:430→reject를 write 後 재배치 feasible]):
+  reject accepted_count/RANK_QUOTA(ranked[top_n:])도 실제 written set 기준이어야=measure-integrity 재설계 →
+  **§5b-C2 분리**(deferred·writer accepted_symbols 노출 필요·focused/owner). candidate_count 수정 유지+주석 정정.
+- ⇒ §5b-C(candidate_count) ✅ 해소 · §5b-C2(reject-side) deferred.
+
+## 다음
+06 activation(candidate_loader 등) → engine/activation. §5b-C2는 measure-integrity 슬라이스(owner/focused).
