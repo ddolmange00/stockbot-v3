@@ -99,8 +99,12 @@ to_dict None-drop]; ranking-inert·board independence 확인). **market_context 
 common 단방향 유지; Codex SOUND·MINOR 2). **market_context 2단계 sub-state 4축(breadth+trend+volatility+
 kr_flow) 완성**(provenance·ranking-inert·각 byte-identity·forward 측정용 raw metrics 동결). **다음(자율)**:
 index/flow OHLCV provider(라이브 fetch·KOSDAQ ticker probe=게이트)·sector/theme/microstructure sub-state는
-봇 off서 보류 → 05 boundary 명확화(마스터플랜 item 4·manifest/PIT 헤더·scanner-side) or 하락장 2단계 or
-order-path substrate(time-stop/Allocator pure 판정함수). flow/00 §3 순서. 봇 off.
+봇 off서 보류. **05 boundary PIT 충족 확인**(asof_session=trading_date·code_sha=git_sha 이미 candidate_writer
+주입·reject_tracker가 git_sha cohort 측정중; 추가 cutoff_ts/manifest는 후속). **Allocator 자료조사 완료**
+(`bc48b0a`, flow/07: fixed-R 기본·Kelly 후속 ≤0.25·capital_accounting 선결·SHADOW·소형주 liquidity cap>alpha·
+regime soft label; skeleton D/C0-6/CX-3 정합). **다음(자율)**: ① capital_accounting 순수모듈 추출
+(_compute_gross_exposure[order_loop.py:1868] 공유·CX-3 선결·order-path byte-identity·검수 최상) → ②
+portfolio_allocator pure(equal-R passthrough SHADOW cap-dict). or 하락장 2단계·05 cutoff_ts. flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
