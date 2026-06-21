@@ -16,7 +16,7 @@ import math
 
 import pytest
 
-from v3_discord.scanner.short_interest import (
+from engine.signals.flow_signals.short_interest import (
     ShortBalanceDay,
     ShortInterestParams,
     compute_short_signal,

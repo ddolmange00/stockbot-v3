@@ -20,7 +20,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from v3_discord.scanner.supply_flow import InvestorFlowDay
+from engine.signals.flow_signals.supply_flow import InvestorFlowDay
 
 # 라이브 실측 컬럼명(2026-05-31 authed probe). 추정 아님.
 _COL_FOREIGN = "외국인합계"

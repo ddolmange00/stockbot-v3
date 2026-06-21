@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from v3_discord.scanner.close_strength import (
+from engine.signals.flow_signals.close_strength import (
     CloseStrengthParams,
     compute_close_strength,
 )

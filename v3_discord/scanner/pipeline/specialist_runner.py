@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from v3_discord.scanner.close_strength import compute_close_strength
+from engine.signals.flow_signals.close_strength import compute_close_strength
 from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 from v3_discord.scanner.specialists.adapters import (
     anchored_vwap_engine,

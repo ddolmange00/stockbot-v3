@@ -39,7 +39,7 @@ from engine.shared.utils.atomic_json import read_json_or_none
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.provenance import current_git_sha, new_run_id
 from engine.shared.utils.time_utils import utc_now_iso
-from v3_discord.scanner.close_strength import compute_close_strength
+from engine.signals.flow_signals.close_strength import compute_close_strength
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
 from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank

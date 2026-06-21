@@ -5,7 +5,8 @@ provider 미주입 omit(data-honest).
 """
 from __future__ import annotations
 
-from v3_discord.scanner.short_interest import ShortBalanceDay, ShortSignal
+from engine.signals.flow_signals.short_interest import ShortBalanceDay, ShortSignal
+from engine.signals.flow_signals.supply_flow import InvestorFlowDay, SupplyFlowSignal
 from v3_discord.scanner.signal_enrichment import (
     TAG_SHORT_COVER,
     TAG_SHORT_SURGE,
@@ -15,7 +16,6 @@ from v3_discord.scanner.signal_enrichment import (
     short_interest_vote,
     supply_flow_vote,
 )
-from v3_discord.scanner.supply_flow import InvestorFlowDay, SupplyFlowSignal
 
 # === supply_flow_vote ===
 

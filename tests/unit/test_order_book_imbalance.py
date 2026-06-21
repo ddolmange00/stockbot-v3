@@ -15,7 +15,7 @@ from engine.discovery.providers.kis_order_book_provider import (
 )
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.client import KisApiError
-from v3_discord.scanner.order_book_imbalance import (
+from engine.signals.flow_signals.order_book_imbalance import (
     ObiParams,
     OrderBookSnapshot,
     compute_obi,

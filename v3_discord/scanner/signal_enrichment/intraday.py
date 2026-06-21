@@ -7,9 +7,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
-from v3_discord.scanner.execution_strength import (
+from engine.signals.flow_signals.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,
+)
+from engine.signals.flow_signals.order_book_imbalance import (
+    ObiParams,
+    ObiSignal,
+    OrderBookSnapshot,
+    compute_obi,
 )
 from v3_discord.scanner.intraday_signals import (
     IntradayParams,
@@ -18,12 +24,6 @@ from v3_discord.scanner.intraday_signals import (
     compute_vwap,
 )
 from v3_discord.scanner.models import SpecialistVote
-from v3_discord.scanner.order_book_imbalance import (
-    ObiParams,
-    ObiSignal,
-    OrderBookSnapshot,
-    compute_obi,
-)
 
 TAG_INTRADAY_ORB_BREAKOUT = "INTRADAY_ORB_BREAKOUT"
 

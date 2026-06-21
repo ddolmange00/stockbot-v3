@@ -77,7 +77,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 ### engine/02_signals/  (route·specialist·enrich)
 - [ ] ❎ **02/specialists** ← scanner/specialists/* (32+adapters) + scanner/{anchored_vwap,connors_rsi,htf_support,weekly_bars,level_confluence,intraday_signals,trend_state? } · per-stock 차트/지표 디텍터
 - [x] ✅ **signals/factors** ← scanner/{rs_rating,factor_momentum} (byte-identical R100·Codex clean[이동+lookahead/div0/NaN]·4327 회귀 0)
-- [ ] ❎ **02/flow_signals** ← scanner/{broker_flow,supply_flow,foreign_member_trend,credit_balance,short_interest,execution_strength,order_book_imbalance,close_strength} ★결정D1(KR 수급/microstructure 별 폴더 신설 — 권고 YES)
+- [x] ✅ **signals/flow_signals** ← scanner/{broker_flow,supply_flow,foreign_member_trend,credit_balance,short_interest,execution_strength,order_book_imbalance,close_strength} (8모듈 byte-identical R100·Codex 이동 clean·4327) ⚠️Codex credit lookahead(providers)→§5b
 - [ ] ❎ **02/fundamentals** ← scanner/{piotroski,sue_pead,dart_disclosure} ★결정D2(dart hard-block=산출 scanner-side→02; 소비 의미축 06)
 - [ ] ❎ **02/event** ← scanner/news_velocity
 - [ ] ❎ **02/enrich** ← scanner/signal_enrichment/{flow,momentum,intraday,fundamentals,news}(breadth 제외) + scanner/pipeline/enrich_runner
@@ -176,5 +176,6 @@ breadth/sector cohort·Track2 측정 오염). 맹신 금지로 3건 실코드 �
 | 3 | `live_providers.build_sector_rs_provider` | ✅ **fix** | per-market `if not mkt_rows: return None`(build_sector_members 전)·신규 test_live_providers.py(valid SectorClassRow로 실버그 충실 재현·Codex 지적 반영). Codex clean |
 | 1 | `krx_bar_provider.get_universe_bars` | ⚠️ **owner 결정**(미적용·REVERT) | **실제 production 위험**(KR 계약=KOSPI+KOSDAQ인데 floor가 merged TOTAL만 검사→KOSDAQ outage 시 KOSPI-only universe로 소형주 통째 누락). 단 #2/#3 같은 docstring 계약 부재 + 기존 test fixture가 KOSDAQ={} 의존 + **universe provider 실패정책=정책결정**(fail-loud abort=그날 후보 0 vs degraded KOSPI-only+alert). 권고=fail-loud(데이터무결성). owner 택1 시 가드+fixture rework |
 | C | `scan_orchestrator.py:359,459` + `candidate_writer.py`(05) | ⏳ **05 deferred**(LOW) | ScanReport.candidate_count·reject accepted_count = `min(len(ranked),top_n)` 사전계산인데 writer가 whitelist 위반 후보 quarantine→backfill. 불일치는 quarantine ∧ thin-ranked(backfill 부족) 조건만(희귀). 근본=writer가 path만 반환. **05 candidate_writer 이동 시** writer 실제 count 반환+orchestrator 배선+회귀테스트(반환계약 변경=그 유닛이 clean). Codex 적출·검증완료 |
+| D | `kis_credit_provider.py:119,142,54` (providers) | ⏳ **deferred**(MEDIUM·conditional) | `get_credit_balances(symbol,trading_date)`가 trading_date 받지만 `FID_INPUT_DATE_1=""`(최신 30건)·파서 date-cap 없음 → 과거 replay/backfill에 **미래 신용잔고 부착(lookahead)**. ⚠️라이브 scan은 정상(trading_date=today). **권고**: 파서 date-cap `date<=trading_date`(API-knowledge-free·안전) + replay에 live provider 주입경로 실재 확인 + 회귀테스트. Codex 적출·검증완료(2026-06-22 flow_signals 검수 중) |
 
 > 검증: pytest 4327(4324+신규 3)·ruff clean·Codex 재검수(#2/#3 clean·#1 risk 인정·#3 테스트 충실화 반영).

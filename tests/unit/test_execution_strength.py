@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from engine.shared.market_data.kis_minute_records import MinuteBar
-from v3_discord.scanner.execution_strength import (
+from engine.signals.flow_signals.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,
 )

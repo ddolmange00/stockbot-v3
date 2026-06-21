@@ -14,9 +14,9 @@ from engine.discovery.orchestration.scan_orchestrator import (
 )
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json
+from engine.signals.flow_signals.supply_flow import InvestorFlowDay
 from v3_discord.scanner.models import BarData
 from v3_discord.scanner.reject_tracker.models import Gate, GateResult
-from v3_discord.scanner.supply_flow import InvestorFlowDay
 
 TDATE = "2026-06-01"
 NOW_ISO = "2026-06-01T08:30:00+09:00"  # 장전 스캔 시각(forward window 기준점)
@@ -353,7 +353,7 @@ class _FakeBrokerProvider:
 
 def test_credit_provider_threads_tag_to_candidate(tmp_path: Path):
     """credit_provider 주입 + 급감 시계열 → engine_votes에 CREDIT_BALANCE_DROP 태그."""
-    from v3_discord.scanner.credit_balance import CreditBalanceDay
+    from engine.signals.flow_signals.credit_balance import CreditBalanceDay
 
     days = [CreditBalanceDay("20260531", 100.0), CreditBalanceDay("20260601", 90.0)]
     rep = run_scan(FakeProvider({"BIG": _bar("BIG")}), "KR", "INTRADAY", TDATE, tmp_path,
@@ -371,7 +371,7 @@ def test_no_credit_provider_omits_credit_tag(tmp_path: Path):
 
 def test_broker_provider_threads_tag_to_candidate(tmp_path: Path):
     """broker_provider 주입 + 외국계 순매수 우위 → engine_votes에 FOREIGN_BROKER_NET_BUY 태그."""
-    from v3_discord.scanner.broker_flow import BrokerMember, BrokerMemberSnapshot
+    from engine.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
 
     snap = BrokerMemberSnapshot(
         members=(
@@ -395,8 +395,8 @@ def test_no_broker_provider_omits_broker_tag(tmp_path: Path):
 
 def test_credit_broker_enrichment_does_not_change_rank_score(tmp_path: Path):
     """family_scores 비움 → context_score는 provider 유무와 무관(V3 ⑤ 측정 후 가중)."""
-    from v3_discord.scanner.broker_flow import BrokerMember, BrokerMemberSnapshot
-    from v3_discord.scanner.credit_balance import CreditBalanceDay
+    from engine.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
+    from engine.signals.flow_signals.credit_balance import CreditBalanceDay
 
     bars = {"BIG": _bar("BIG")}
     rep0 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a")
@@ -571,7 +571,7 @@ class _FakeOrderBookProvider:
 
 
 def _bid_heavy_snapshot():
-    from v3_discord.scanner.order_book_imbalance import OrderBookSnapshot
+    from engine.signals.flow_signals.order_book_imbalance import OrderBookSnapshot
     return OrderBookSnapshot(bid_sizes=[100, 90, 80, 70, 60], ask_sizes=[10, 9, 8, 7, 6])
 
 

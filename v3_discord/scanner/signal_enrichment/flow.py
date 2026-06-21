@@ -7,37 +7,37 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
-from v3_discord.scanner.broker_flow import (
+from engine.signals.flow_signals.broker_flow import (
     BrokerFlowParams,
     BrokerFlowSignal,
     BrokerMemberSnapshot,
     compute_broker_flow_signal,
 )
-from v3_discord.scanner.credit_balance import (
+from engine.signals.flow_signals.credit_balance import (
     CreditBalanceDay,
     CreditBalanceParams,
     CreditBalanceSignal,
     compute_credit_balance_signal,
 )
-from v3_discord.scanner.foreign_member_trend import (
+from engine.signals.flow_signals.foreign_member_trend import (
     ForeignMemberSample,
     ForeignMemberTrendParams,
     ForeignMemberTrendSignal,
     compute_foreign_member_trend,
 )
-from v3_discord.scanner.models import SpecialistVote
-from v3_discord.scanner.short_interest import (
+from engine.signals.flow_signals.short_interest import (
     ShortBalanceDay,
     ShortInterestParams,
     ShortSignal,
     compute_short_signal,
 )
-from v3_discord.scanner.supply_flow import (
+from engine.signals.flow_signals.supply_flow import (
     InvestorFlowDay,
     SupplyFlowParams,
     SupplyFlowSignal,
     compute_supply_flow_signal,
 )
+from v3_discord.scanner.models import SpecialistVote
 
 TAG_SUPPLY_STREAK = "SUPPLY_FOREIGN_INST_STREAK"
 

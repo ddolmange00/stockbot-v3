@@ -36,7 +36,7 @@ from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.client import KisApiError, KisReadOnlyClient
 from engine.shared.market_data.kis_minute_records import _to_float
 from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.order_book_imbalance import OrderBookSnapshot
+from engine.signals.flow_signals.order_book_imbalance import OrderBookSnapshot
 from v3_discord.scanner.scan_profile import CAP_ORDER_BOOK
 
 log = get_logger(__name__)

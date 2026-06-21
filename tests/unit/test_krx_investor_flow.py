@@ -25,7 +25,7 @@ from engine.discovery.providers.krx_investor_flow import (
     fetch_investor_flow,
     parse_investor_flow_frame,
 )
-from v3_discord.scanner.supply_flow import compute_supply_flow_signal
+from engine.signals.flow_signals.supply_flow import compute_supply_flow_signal
 
 
 def _frame(rows: list[tuple[str, float, float]]) -> pd.DataFrame:

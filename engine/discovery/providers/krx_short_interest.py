@@ -15,7 +15,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from v3_discord.scanner.short_interest import ShortBalanceDay
+from engine.signals.flow_signals.short_interest import ShortBalanceDay
 
 # 라이브 실측 컬럼명(2026-05-31 authed probe). 추정 아님.
 _COL_RATIO = "비중"

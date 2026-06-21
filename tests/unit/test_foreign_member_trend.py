@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_discord.scanner.foreign_member_trend import (
+from engine.signals.flow_signals.foreign_member_trend import (
     ForeignMemberSample,
     ForeignMemberTrendParams,
     compute_foreign_member_trend,

@@ -24,8 +24,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from engine.shared.market_data.daily_bar import DailyBar
+    from engine.signals.flow_signals.supply_flow import InvestorFlowDay
     from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
-    from v3_discord.scanner.supply_flow import InvestorFlowDay
 
 # health(STRONG/NORMAL/WEAK/DETERIORATING) → breadth_state. NORMAL 은 4종(broad_strength/
 # narrow_strength/broad_weakness/washout_rebound) 어디에도 안 맞는 중립이라 None.

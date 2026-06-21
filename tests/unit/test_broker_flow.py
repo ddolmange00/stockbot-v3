@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from v3_discord.scanner.broker_flow import (
+from engine.signals.flow_signals.broker_flow import (
     BrokerFlowParams,
     BrokerMember,
     BrokerMemberSnapshot,

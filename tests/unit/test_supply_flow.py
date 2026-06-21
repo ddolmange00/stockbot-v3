@@ -15,7 +15,7 @@ import math
 
 import pytest
 
-from v3_discord.scanner.supply_flow import (
+from engine.signals.flow_signals.supply_flow import (
     InvestorFlowDay,
     SupplyFlowParams,
     compute_supply_flow_signal,

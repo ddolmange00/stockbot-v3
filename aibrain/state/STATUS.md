@@ -31,9 +31,11 @@ provider_bundle+live_providers byte-identical 이동·Codex 이동 clean·순환
 quarantine backfill 불일치·LOW]=05 candidate_writer 이동 시 수정·§5b). **⇒ discovery stage 완료**(gates·classify·
 providers·orchestration ✅; 잔여 #1 krx_bar owner·C count 05). **02 signals 진입**: `signals/factors` 완료
 (rs_rating·factor_momentum byte-identical R100·engine/signals 패키지 정착·Codex clean[lookahead/div0/NaN 가드 확인]·
-4327 회귀 0). **다음 02 ❎**(MIGRATION §2): specialists(scanner/specialists 32+adapters+루트 신호)·flow_signals(8)·
-fundamentals(piotroski·sue_pead·dart)·event(news_velocity)·enrich(signal_enrichment 5+enrich_runner)·route(engine_router·
-specialist_runner)·indicator_feed(kis_indicator_feed). 예상 35–40 루프. 봇 off. 문서 구경로=migration-end 일괄.
+4327 회귀 0). **`signals/flow_signals` 완료**(8 KR 수급/microstructure byte-identical R100·Codex 이동 clean; Codex
+credit_balance lookahead 적출=`kis_credit_provider` FID_INPUT_DATE_1="" 파서 date-cap 부재·conditional MEDIUM·라이브
+정상·**§5b D deferred**·이 unit 무관). **다음 02 ❎**(MIGRATION §2): fundamentals(piotroski·sue_pead·dart)·event
+(news_velocity)·enrich(signal_enrichment 5+enrich_runner)·route(engine_router·specialist_runner)·indicator_feed
+(kis_indicator_feed)·specialists(32+adapters+루트 신호·큰 유닛 후순위). 예상 35–40 루프. 봇 off. 문서 구경로=migration-end 일괄.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

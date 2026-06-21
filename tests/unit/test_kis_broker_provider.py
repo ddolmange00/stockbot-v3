@@ -9,7 +9,7 @@ from __future__ import annotations
 from engine.discovery.providers.kis_broker_provider import KisBrokerFlowProvider
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.client import KisApiError
-from v3_discord.scanner.broker_flow import compute_broker_flow_signal
+from engine.signals.flow_signals.broker_flow import compute_broker_flow_signal
 
 
 class _FakeClient:

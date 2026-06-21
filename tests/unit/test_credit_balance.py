@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from v3_discord.scanner.credit_balance import (
+from engine.signals.flow_signals.credit_balance import (
     CreditBalanceDay,
     CreditBalanceParams,
     compute_credit_balance_signal,

@@ -1,12 +1,12 @@
 """신용잔고/거래원 외국계 soft-tag enrichment (V2 포팅, measure-then-weight)."""
 from __future__ import annotations
 
-from v3_discord.scanner.broker_flow import (
+from engine.signals.flow_signals.broker_flow import (
     BrokerMember,
     BrokerMemberSnapshot,
     compute_broker_flow_signal,
 )
-from v3_discord.scanner.credit_balance import (
+from engine.signals.flow_signals.credit_balance import (
     CreditBalanceDay,
     compute_credit_balance_signal,
 )

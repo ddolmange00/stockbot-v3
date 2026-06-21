@@ -39,7 +39,7 @@ from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.client import KisApiError, KisReadOnlyClient
 from engine.shared.market_data.kis_minute_records import _to_float
 from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.credit_balance import CreditBalanceDay
+from engine.signals.flow_signals.credit_balance import CreditBalanceDay
 
 log = get_logger(__name__)
 
