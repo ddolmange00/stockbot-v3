@@ -4,7 +4,7 @@ Why this lives in ``engine/shared/``: the cost of a hypothetical trade must be s
 process-isolated places that cannot import each other — the v3_trader PaperBroker fill path
 (real KR costs on a simulated fill) and the v3_discord measurement path (reject_tracker /
 tag_verdict, which judge whether a *missed* move was a tradeable edge NET of cost). V3 had a KR
-cost model only inside ``v3_trader/execution/paper_broker.py`` (PaperBrokerParams); the scanner
+cost model only inside ``engine/entry/execution/paper_broker.py`` (PaperBrokerParams); the scanner
 side could not reach it (process isolation), so the forward verdict measured GROSS upside —
 optimistic. This module is the shared, pure primitive both sides use.
 

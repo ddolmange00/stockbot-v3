@@ -15,6 +15,7 @@ Coverage map (per the classify() transition table):
 
 from __future__ import annotations
 
+from engine.entry.execution.paper_broker import OrderType, Side
 from v3_trader.execution.broker_order_view import BrokerOrderStatus, BrokerOrderView
 from v3_trader.execution.order_reconciler import (
     MismatchCause,
@@ -23,7 +24,6 @@ from v3_trader.execution.order_reconciler import (
     classify,
 )
 from v3_trader.execution.order_state_machine import OrderState, OrderStateMachine
-from v3_trader.execution.paper_broker import OrderType, Side
 
 _SYM = "005930"
 _RUN = "run-recon"

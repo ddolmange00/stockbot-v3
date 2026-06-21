@@ -5,15 +5,15 @@ import math
 
 import pytest
 
-from engine.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
-from engine.shared.quant.cost_model import DEFAULT_KR_COST
-from v3_trader.execution.paper_broker import (
+from engine.entry.execution.paper_broker import (
     OrderType,
     PaperBroker,
     PaperBrokerError,
     PaperBrokerParams,
     Side,
 )
+from engine.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
+from engine.shared.quant.cost_model import DEFAULT_KR_COST
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

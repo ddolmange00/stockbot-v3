@@ -21,10 +21,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from engine.entry.execution.paper_broker import PaperFill
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
 from engine.shared.utils.atomic_json import append_jsonl
 from engine.shared.utils.time_utils import utc_now_iso
-from v3_trader.execution.paper_broker import PaperFill
 from v3_trader.position.models import ManageResult
 
 ENTRY_DECISION_LOG = "entry_decision_log.jsonl"

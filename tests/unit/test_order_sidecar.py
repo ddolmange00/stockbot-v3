@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+from engine.entry.execution.paper_broker import Side
 from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
@@ -19,7 +20,6 @@ from v3_trader.execution.order_sidecar import (
     OrderSidecarError,
     OrderSidecarRegistry,
 )
-from v3_trader.execution.paper_broker import Side
 
 RID = "paper-20260530T0600Z-ab12"
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from engine.entry.execution.paper_broker import PaperBroker, PaperBrokerParams
 from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
@@ -23,7 +24,6 @@ from v3_trader.audit.event_logs import (
     MissedWinnerError,
     MissReason,
 )
-from v3_trader.execution.paper_broker import PaperBroker, PaperBrokerParams
 from v3_trader.position.models import ManageResult, PositionAction, PositionState
 
 _RUN = "run-2026-05-29-001"

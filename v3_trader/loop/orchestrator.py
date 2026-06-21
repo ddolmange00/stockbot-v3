@@ -46,6 +46,12 @@ from engine.activation.activation.models import ActivationContext, ActivationRes
 from engine.activation.watch.watch_queue import WatchQueue
 from engine.activation.watch.watcher import Watcher
 from engine.entry.entry_decider import EntryDecider, TriggerIntent
+from engine.entry.execution.paper_broker import (
+    OrderType,
+    PaperBroker,
+    PaperBrokerError,
+    PaperFill,
+)
 from engine.risk.models import PortfolioState, RiskContext, RiskResult
 from engine.risk.risk_engine import RiskEngine
 from engine.risk.risk_score_tracker import RiskScoreTracker
@@ -57,12 +63,6 @@ from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
 from v3_trader.audit.event_logs import EventLogWriter
-from v3_trader.execution.paper_broker import (
-    OrderType,
-    PaperBroker,
-    PaperBrokerError,
-    PaperFill,
-)
 from v3_trader.feed.models import DataFeedProtocol, IndicatorFeed, PriceSnapshot
 from v3_trader.loop.dashboard_producer import (
     WatchRow,

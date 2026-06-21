@@ -1,0 +1,34 @@
+# 구현계획 — entry/execution/* (← trader/execution order-path 11) ★최고위험·파일별
+
+> Stage 08 execution. trader/execution 20파일 중 **11 order-path** → engine/entry/execution/ sub-package(파일별·bases-first
+> 토폴로지컬). **8 KIS read-only stack**(kis_auth·kis_client·kis_config·kis_transport·kis_feed·kis_daily_records·
+> kis_minute_feed·kis_order_records)는 **잔류**(architecture.md: engine/shared/kis 승격=discord 라이브피드 배선과 묶어 deferred·
+> 선제이동 dangling 금지). 11→8 KIS 과도기 ref 3파일(kis_order_client→auth/config/transport·position_ownership/
+> kis_paper_broker_view→order_records)·8 KIS→11 역참조 0(순환 0).
+
+## bases-first 순서(backward-transitional 최소)
+paper_broker(base·25소비·engine.shared만)→order_state_machine(12)→broker_order_view(7)→나머지(reconciler·sidecar·
+protective·entry_gate·position_ownership·kis_order_view·kis_paper_broker_view·kis_order_client). base 먼저=소비처가 engine forward 참조.
+
+## 이번 유닛: paper_broker
+218줄·Side·OrderType·PaperBrokerError·PaperBrokerParams·PaperFill·PaperBroker. import=engine.shared.*(entry_decision_schema·
+cost_model·logging·time_utils)만=순수 base(transitional 0). order-path 소비(order_loop:125·fills). 임계 동결.
+
+## 방식
+1. engine/entry/execution/__init__.py 신설(mkdir -p+__init__ 선생성).
+2. `git mv v3_trader/execution/paper_broker.py engine/entry/execution/paper_broker.py`.
+3. 재배선 `v3_trader.execution.paper_broker` → `engine.entry.execution.paper_broker`(dot+슬래시·25 소비처 + execution/__init__ re-export).
+4. 로직 변경 0. Side/OrderType/PaperFill 계약·체결 시뮬 동작 불변.
+
+## 검증
+pytest 4331 회귀 0 + ruff + import smoke + **/codex-safety + /codex-redteam**(order_loop import·체결 계약·cost model·동작 불변) + drift audit + 순환 0.
+
+## 완료 (paper_broker · 커밋 예정)
+- 신설: engine/entry/execution/__init__.py(빈 sub-package). 이동: paper_broker.py `git mv` → R100·byte-identical·218줄.
+  재배선 25 소비처(order_loop:125·execution 형제 10·execution/__init__ re-export·external). 로직 변경 0.
+- 검증: import smoke OK · pytest 4331 회귀 0 · ruff clean(23) · drift 통과 · 구경로 잔여 0.
+- **Codex /codex-safety + /codex-redteam(xhigh)**: A/B worktree clean(R100·order_loop import-only·순환 0·체결 계약 동일).
+  #1 staging 지적=절차적(커밋 add가 전체 스테이징·porcelain 검증). #2/#3/#4 paper_broker 입력검증 갭=**pre-existing byte-identical→§5b-M**
+  (음수 limit/fill·float qty·과대 slippage·비현실 입력·shadow·byte-identity 우선 기각·owner 하드닝).
+## 다음
+order_state_machine(다음 base·12 소비).

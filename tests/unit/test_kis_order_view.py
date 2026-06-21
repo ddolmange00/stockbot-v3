@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import pytest
 
+from engine.entry.execution.paper_broker import Side
 from v3_trader.execution.broker_order_view import BrokerOrderStatus
 from v3_trader.execution.kis_order_view import build_broker_view, derive_broker_status
-from v3_trader.execution.paper_broker import Side
 
 S = BrokerOrderStatus
 

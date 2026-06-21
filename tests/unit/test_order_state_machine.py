@@ -12,6 +12,7 @@ import threading
 
 import pytest
 
+from engine.entry.execution.paper_broker import OrderType, Side
 from v3_trader.execution.order_state_machine import (
     BLOCKING_STATES,
     TERMINAL_STATES,
@@ -20,7 +21,6 @@ from v3_trader.execution.order_state_machine import (
     OrderStateError,
     OrderStateMachine,
 )
-from v3_trader.execution.paper_broker import OrderType, Side
 
 _RUN = "run-5b-test"
 _SYM = "005930"

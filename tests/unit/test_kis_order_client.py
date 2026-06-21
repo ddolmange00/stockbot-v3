@@ -6,12 +6,12 @@ import json
 import httpx
 import pytest
 
+from engine.entry.execution.paper_broker import OrderType
 from engine.shared.kis.rate_limiter import KisRateLimiter
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_config import PAPER_TR_IDS, KisConfig
 from v3_trader.execution.kis_order_client import KisOrderClient, OrderGateError
 from v3_trader.execution.kis_transport import KisApiError
-from v3_trader.execution.paper_broker import OrderType
 
 BASE = "https://openapivts.koreainvestment.com:29443"
 

@@ -12,15 +12,15 @@ from __future__ import annotations
 
 import math
 
-from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from engine.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
-from v3_trader.execution.paper_broker import (
+from engine.entry.execution.paper_broker import (
     OrderType,
     PaperBroker,
     PaperBrokerParams,
     PaperFill,
     Side,
 )
+from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from engine.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
 from v3_trader.feed.models import PriceSnapshot
 from v3_trader.loop.position_factory import (
     PositionBuildReject,

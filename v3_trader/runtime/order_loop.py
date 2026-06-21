@@ -80,6 +80,7 @@ from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
+from engine.entry.execution.paper_broker import OrderType, PaperFill, Side
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.risk.capital_accounting import compute_gross_exposure
 from engine.risk.kill_switch import read_active
@@ -122,7 +123,6 @@ from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.execution.order_reconciler import ReconcileFinding
 from v3_trader.execution.order_sidecar import OrderSidecarRegistry
 from v3_trader.execution.order_state_machine import OrderRecord, OrderState
-from v3_trader.execution.paper_broker import OrderType, PaperFill, Side
 from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
 from v3_trader.feed.models import IndicatorFeed, PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed

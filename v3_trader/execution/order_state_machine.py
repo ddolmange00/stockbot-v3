@@ -40,9 +40,9 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
+from engine.entry.execution.paper_broker import OrderType, Side
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
-from v3_trader.execution.paper_broker import OrderType, Side
 
 log = get_logger(__name__)
 

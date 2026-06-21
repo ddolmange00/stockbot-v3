@@ -57,12 +57,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from engine.entry.execution.paper_broker import Side
 from v3_trader.execution.order_state_machine import (
     OrderRecord,
     OrderState,
     OrderStateMachine,
 )
-from v3_trader.execution.paper_broker import Side
 
 log = logging.getLogger(__name__)
 

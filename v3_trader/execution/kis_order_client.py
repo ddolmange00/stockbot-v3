@@ -30,12 +30,12 @@ from dataclasses import dataclass
 
 import httpx
 
+from engine.entry.execution.paper_broker import OrderType, Side
 from engine.shared.kis.rate_limiter import KisRateLimiter
 from engine.shared.utils.kr_tick import round_to_kr_tick
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_config import KisConfig
 from v3_trader.execution.kis_transport import KisApiError, KisTransport
-from v3_trader.execution.paper_broker import OrderType, Side
 
 _ORDER_CASH_PATH = "/uapi/domestic-stock/v1/trading/order-cash"
 _ORDER_RVSECNCL_PATH = "/uapi/domestic-stock/v1/trading/order-rvsecncl"

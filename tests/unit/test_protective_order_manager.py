@@ -12,8 +12,8 @@ Coverage map:
 
 from __future__ import annotations
 
+from engine.entry.execution.paper_broker import OrderType, Side
 from v3_trader.execution.order_state_machine import OrderRecord, OrderState, OrderStateMachine
-from v3_trader.execution.paper_broker import OrderType, Side
 from v3_trader.execution.protective_order_manager import (
     ProtectionCause,
     ProtectionIntent,
