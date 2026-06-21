@@ -71,8 +71,17 @@ MAJOR 2 보완[from_dict tolerant·hard_block reason 검증], 신규테스트 20
 compute_bear_accumulate(VALUE_PULLBACK ∧ HTF zone → BEAR_ACCUMULATE_NEAR)·ranker 배선(scanner-side·family={}·랭킹
 inert·Mode A). Codex xhigh 검수 MAJOR 3 보완(주봉 포함 필수·zones 직접선택·avg_vol_window). 신규테스트 17·전체 통과.
 **대표님 /loop 완전 자율권한(2026-06-21)**: 이론 완성까지 개입 없이 자율 루프·자가 업그레이드·매매흐름/파일 자율
-재설계([[feedback-autonomous-loop-20260621]]). **다음(자율)**: market_context 2단계 sub-state(trend/vol — 하락장 Mode B
-트리거) or 04 _build_ranked 분해(핫스팟·동작불변) or 하락장 2단계(데이터 후). flow/00 §3 순서 자율 판단. 봇 off.
+재설계([[feedback-autonomous-loop-20260621]]). **flow/10 수익학습 루프 복구 진행(2026-06-21)**: trade_journal substrate
+— 현 청산 경로(`_apply_exit_fills`)가 gross realized만 남기고 exit_reason/MFE-MAE/비용분해/entry snapshot을 버려
+물리 단절. 자료조사 4(Workflow synth는 API 529 불발→메인 직접 종합, `d326dc6`) → **① 스키마**(`49cdaa4`,
+common/contracts/trade_journal.py: ExitReason taxonomy 10·EntrySnapshot vs ClosedOutcome look-ahead 구조분리·
+TradeEvent 멱등원장·make_event_id·common/quant PnlAttribution 컨테이너; Codex MAJOR 4 반영[feature_snapshot
+look-ahead 가드·required fail-loud·nan→None·event_id canonical-JSON]) → **②③ 함수**(`9fd5a75`,
+compute_trade_efficiency[Chande]+compute_pnl_attribution[6-way IS parent identity EXACT 테스트핀]; Codex MAJOR 2
+반영[Excursions 부호 invariant·non-finite 검증]). 전부 pure·trade-inert·order_loop 무접촉(byte-identity). 각
+전체 baseline 회귀 0. **다음(자율)**: ④ 빌더(events→ClosedTrade)+cohort 집계기(expectancy_R/SQN/net R 랭킹·
+소표본 shrinkage/day-clustering 재사용). ⑤ order_loop sink 배선(라이브)·⑥ 04 환류=데이터 누적/별 슬라이스.
+그 후 market_context 2단계·04 _build_ranked 분해·하락장 2단계. flow/00 §3 순서 자율 판단. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
