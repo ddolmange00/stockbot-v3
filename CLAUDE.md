@@ -133,6 +133,12 @@ geometry(order_loop 무접촉). ⚠️정직: breakeven stop은 보편적 선 �
 expectancy 개선 입증해야 live(원칙G)·BE-lock/MFE-giveback/ATR-Chandelier 3정책 SHADOW 비교는 plan에. 검수
 둘 다: Codex CLEAN(해석점→config-first) + deep-review 23agent 2MINOR[entry/per_share_risk 미검증→nan silent
 no-op·+inf 강제청산·음수R loss-lock→geometry 무조건 fail-loud 가드]+NIT 반영. 테스트 36·전체 4321 passed·회귀 0.
+**하락장 1단계-3 support_zone_state 배선 완료**(`3c58c9b`, 대표님이 트리로 띄운 dangling 해소): compute_support_
+zone_state(hold/broken/reclaim)가 빌드·테스트만 되고 소비처 없던 것 → htf_support.compute_support_zone_state_tags
++ candidate_ranker._tag_value_cohorts 배선(SUPPORT_ZONE_{HOLD,BROKEN,RECLAIM} cohort 태그=BEAR_ACCUMULATE
+층화·family={}·랭킹 inert·look-ahead-safe). Codex CLEAN. 테스트 4신규·4325 passed. **하락장 1단계(htf_zone·
+bear_accumulate·support_zone_state) scanner-side 완성.** (1·2단계 ranker 배선은 c049740에 이미 완료였음 — 트리
+정정.) **대표님 브리핑 지침(2026-06-21)**: 보고는 깔끔한 트리(✅/⬜·테스트수·다음) — [[feedback-briefing-format-tree]].
 **다음(자율·봇 off 한계)**: order-path 구현(time-stop·giveback 배선[09 metadata: Position.opened_at→bars_held·
 inclusive high-water→mfe_r·position_manager 분기·arm_r<tp1_r·TIGHTEN_SL]·would_allocate SHADOW·08 분해·12
 carry-seed)은 **attended/봇 가동 SHADOW 데이터** 단계 → 대표님 봇 가동 결정/attended 세션. 봇 off 잔여=08 plan
