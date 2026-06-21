@@ -15,8 +15,12 @@
 > **계약: 기존 fill/realized/포지션 경로 1bit 무변경**. sink는 순수 **가산 관측**(emit만, 결정 무영향).
 | emit 지점 (order_loop) | 이벤트 | payload(EntrySnapshot/ClosedOutcome 필드) |
 |---|---|---|
-| `_build_position_on_fill` **첫 build**(:443) | FILL + **EntrySnapshot** | trade_id·symbol·side·entry_decision_ts·target_qty·entry_avg_fill_price(=holding.avg_price)·initial_stop·initial_risk_per_share(=fill-stop)·setup_archetype·**feature_snapshot**(candidate provenance: market_regime/scan_profile/scout_score/rank/turnover — scan-time 동결)·policy_version(git_sha) |
-| `_build_position_on_fill` grow(:607) | PARTIAL_FILL | qty·price·fill_id (멱등) |
+| `_build_position_on_fill` 각 fill(build·grow) | FILL/PARTIAL_FILL | qty·price·fill_id (멱등·체결 이력) |
+| **entry BUY terminal**(has_working_buy=False·entry_applied_cum 최종) | **EntrySnapshot** | trade_id·symbol·side·entry_decision_ts·target_qty·entry_avg_fill_price(**최종 VWAP**)·initial_stop·initial_risk_per_share(=VWAP entry-stop)·setup_archetype·**feature_snapshot**(candidate provenance: market_regime/scan_profile/scout_score/rank/turnover — scan-time 동결)·policy_version(git_sha) |
+> ⚠️ **EntrySnapshot은 entry-terminal에서 finalize**(첫 partial 아님): `_grow_position`이 VWAP 재도출하므로
+> entry_avg_fill_price/initial_risk_per_share는 BUY가 terminal일 때만 최종(flow/09 §3.5 #2 정합·교차정합 충돌
+> 해소). FILL 이벤트는 각 partial마다(이력), EntrySnapshot은 terminal 1회. **flow/09 governor와 동일한
+> entry-terminal 게이트를 공유**(→ flow/ATTENDED_PROGRAM.md).
 | manage stop raise(TRAIL/TIGHTEN_SL) | STOP_MOVED | new_stop·이전 stop (MFE/trail 추적) |
 | manage exit 결정(FULL/PARTIAL_EXIT) | EXIT_SIGNAL | reason→ExitReason(§3)·exit_decision_ts |
 | `_apply_exit_fills` 부분/완전 청산 | FILL/PARTIAL_FILL; **완전 청산→TRADE_CLOSED + ClosedOutcome** | exit_reason·exit_tier·closed_qty·exit_avg_fill_price·final_stop·holding_seconds·excursions(high_water→MFE/MAE)·giveback_r·pnl(`compute_pnl_attribution`) |
