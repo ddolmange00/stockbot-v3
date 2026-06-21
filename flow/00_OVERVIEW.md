@@ -89,15 +89,24 @@
 각 항목은 §4 워크플로우(자료조사→구현계획→갈아엎기→검수→보완→검수)를 그대로 탄다.
 **수익 학습 루프(10)는 의존성 때문에 2단계로 쪼갠다** — sink/스키마는 먼저(저렴·무위험), 완성은 08/09 후.
 
-1. **마스터플랜 사실 정정** — (이 문서, 완료: env·11·4-job·9 WRITE·Allocator·테마).
-2. **03 market_context 레이어 추출** — 5곳 분산 → 단일 stage. **vote byte-identity 핀 필수**(overhead/limit_up이 writer 직결).
-3. **04 `_build_ranked` 분해** — rank=순수 정렬, cohort/게이트/scenario 분리. byte-identity 테스트.
-4. **05 boundary 명확화** — 9 WRITE를 독립 stage로 + manifest/PIT 헤더(asof_session·code_sha) 스키마.
-5. **10 trade_journal 스키마 + event sink** — `shared/events/`에 exit-reason taxonomy·journal 스키마만 먼저(라이브 미배선).
-6. **08 order_tick phase 분해** — god-function → `sync→protect→assess→entry`. **CX-2 골든 순서 핀**(protect 뒤 calendar read). reloader를 candidate_loader 패키지로 이관.
-7. **09 Position metadata 확장** — `ManageContext`에 entry_time·bars_held·MFE/MAE 계약 추가 (time-stop·attribution 선결).
-8. **10 full attribution → 11 promotion → 04 랭킹 환류 연결** — 수익 학습 루프 닫기 (08·09 완료 후).
-9. **07 Allocator·12 carry-seed** — MISSING 레이어 신설. 참조 정리(doc-lie·dangling runner).
+> **진척 (2026-06-21 자율루프 38커밋, 봇 off·전부 Codex 모델-독립 + Workflow 다관점 이중 검수·baseline 회귀 0)**:
+> scanner-side·pure substrate는 거의 완성. order-path 배선·08 분해·forward 환류는 SHADOW 데이터/attended/봇 가동 게이트.
+
+1. **마스터플랜 사실 정정** — ✅ 완료(이 문서).
+2. **03 market_context 레이어 추출** — ✅ **완료**. 1단계(`6ca95fb` scan-level provenance)+2단계 sub-state 4축
+   (trend `b26b596`/vol `68a93af`/배선 `8acd928`/kr_flow `1932639`·ranking-inert·index/flow None=stage-1 byte-identity).
+   index/flow provider 라이브 fetch·sector/theme/microstructure = 후속.
+3. **04 `_build_ranked` 분해** — ✅ **완료**(`73cd8a3` _merge_specialist_votes·_tag_confluence_cohorts·byte-identity Codex 실증).
+4. **05 boundary 명확화** — ⏳ **부분**: PIT 헤더 asof_session(=trading_date)·code_sha(=git_sha)는 이미 충족
+   (candidate_writer 주입·reject_tracker cohort 측정 중). 9 WRITE 독립 stage·cutoff_ts/manifest는 잔여(후속).
+5. **10 trade_journal 스키마 + event sink** — ✅ **스키마 완료**(①`49cdaa4` 스키마+look-ahead 구조분리·②③`9fd5a75`
+   efficiency+6-way IS parent identity·④`59076c7` cohort expectancy/SQN). 라이브 sink ⑤·빌더는 08/09 후 게이트.
+6. **08 order_tick phase 분해** — ⏳ order-path·SHADOW 데이터 후·attended(CX-2). 선결 `capital_accounting` 추출 완료(`cc3e64c`).
+7. **09 Position metadata 확장** — ⏳ order-path·attended(time-stop·attribution 선결).
+8. **10 full attribution → 11 promotion → 04 랭킹 환류** — ⏳ 08·09 후·forward 데이터 게이트.
+9. **07 Allocator·12 carry-seed** — ✅ **Allocator pure substrate 완결**(자료조사 `bc48b0a`·portfolio_allocator
+   `a8ef013`·liquidity `cc0982c`·통합 `18c5e61`·capital_accounting gross SSOT `cc3e64c`·전부 SHADOW·order_loop
+   무접촉/byte-identity). would_allocate 배선=attended/SHADOW·12 carry-seed=잔여(order-path).
 
 > 직전 철학은 수익 환류를 "데이터 누적 후"로 미뤘으나, 이 루프가 뼈대의 핵심이라 스키마/sink는 앞으로 당기되
 > 완성은 선결(08/09)을 지킨다(Codex CRITICAL-2 반영).
