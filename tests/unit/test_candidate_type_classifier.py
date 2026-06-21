@@ -2,9 +2,9 @@
 
 import pytest
 
+from engine.discovery.classify.candidate_type_classifier import ClassifierParams, classify
 from engine.shared.utils.env_loader import Settings
 from v3_discord.scanner.models import BarData, ScoutResult
-from v3_discord.scanner.pipeline.candidate_type_classifier import ClassifierParams, classify
 
 
 def test_classifier_params_defaults_preserve_behavior() -> None:
@@ -96,6 +96,12 @@ class TestClassify:
 
     def test_far_from_vwap_no_vwap_type(self):
         result = classify(_scout(vwap=70000.0, close=75500.0))
+        assert "INTRADAY_VWAP" not in result.candidate_types
+
+    def test_zero_vwap_no_crash(self):
+        # vwap=0 (degenerate provider data, not caught by data_quality_gate) must not
+        # divide-by-zero in _near_vwap; classify skips INTRADAY_VWAP safely (보완).
+        result = classify(_scout(vwap=0.0, close=75500.0))
         assert "INTRADAY_VWAP" not in result.candidate_types
 
     def test_gap_up_adds_gap_follow(self):

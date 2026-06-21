@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from engine.discovery.classify.candidate_type_classifier import ClassifierParams, classify
 from engine.discovery.gates.cheap_scout_runner import run_scout
 from engine.discovery.gates.data_quality_gate import check_quality
 from engine.discovery.gates.stock_status import StockStatus
@@ -42,7 +43,6 @@ from v3_discord.scanner.datasources.krx_universe import UniverseParams
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
 from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY, rank
-from v3_discord.scanner.pipeline.candidate_type_classifier import ClassifierParams, classify
 from v3_discord.scanner.pipeline.candidate_writer import write_candidate_file
 from v3_discord.scanner.pipeline.engine_router import route
 from v3_discord.scanner.pipeline.enrich_runner import EnrichContext, run_enrichers

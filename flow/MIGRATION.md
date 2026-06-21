@@ -69,7 +69,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 
 ### engine/01_discovery/  (universe·gate·scout·classify)
 - [x] ✅ **discovery/gates** ← scanner/gates/* (4모듈·byte-identical·7 소비처 재배선·Codex clean·4323 회귀 0)
-- [ ] ❎ **01/classify** ← scanner/pipeline/candidate_type_classifier
+- [x] ✅ **discovery/classify** ← scanner/pipeline/candidate_type_classifier (byte-identical + 보완[vwap div-by-zero 가드]·Codex clean·pytest 4324)
 - [ ] ❎ **01/orchestration** ← scanner/pipeline/{scan_orchestrator,provider_bundle} + scanner/live_providers ★결정D5/D6
 - [ ] ❎ **01/providers** ← scanner/datasources/ (20, fetch 인프라) — 확정: 01/providers (D7)
 

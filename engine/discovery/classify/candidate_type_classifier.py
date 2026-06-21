@@ -80,7 +80,7 @@ def classify(scout: ScoutResult, params: ClassifierParams | None = None) -> Clas
     if bar.rvol >= p.rvol_orb_min:
         types.append("INTRADAY_ORB")
 
-    if bar.vwap is not None and _near_vwap(bar.close, bar.vwap, p.vwap_tolerance_pct):
+    if bar.vwap is not None and bar.vwap > 0 and _near_vwap(bar.close, bar.vwap, p.vwap_tolerance_pct):
         types.append("INTRADAY_VWAP")
 
     if (bar.prior_high is not None and bar.atr_14 > 0

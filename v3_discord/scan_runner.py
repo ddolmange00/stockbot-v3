@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from engine.discovery.classify.candidate_type_classifier import ClassifierParams
 from engine.discovery.gates.cheap_scout_runner import (
     DEFAULT_SCOUT_RVOL_MIN,
     DEFAULT_SCOUT_SCORE_MIN,
@@ -59,7 +60,6 @@ from v3_discord.scanner.live_providers import (
     build_sector_rs_provider,
     build_status_provider,
 )
-from v3_discord.scanner.pipeline.candidate_type_classifier import ClassifierParams
 from v3_discord.scanner.pipeline.provider_bundle import ScannerProviderBundle
 from v3_discord.scanner.pipeline.scan_orchestrator import (
     BarProvider,

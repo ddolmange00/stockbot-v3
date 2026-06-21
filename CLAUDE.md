@@ -65,9 +65,10 @@ validate_state regex+manifest re-bless=owner T1 deferred·MIGRATION §5]). share
 **engine/ 패키지명=숫자 제거 결정**(대표님 2026-06-22: Python 숫자시작 패키지 import 불가[검증]→clean name:
 discovery·signals·market_context·ranking·boundary·activation·risk·entry·position·exit_attribution·measurement·
 orchestration; flow/ 문서 폴더는 01~12 유지·MIGRATION §1.5 매핑표). **Stage 2 `discovery/gates` 완료**(scanner/gates
-4모듈 byte-identical 이동·7 소비처 재배선·scout 가중/임계 동결[원칙 G]·Codex clean·4323 회귀 0). **다음=engine/discovery
-나머지**(classify ← pipeline/candidate_type_classifier · providers ← datasources · orchestration ← pipeline/scan_orchestrator,
-흐름순). 예상 35–40 루프. 봇 off. 문서 구경로 참조는 migration-end 일괄 재조정(MIGRATION §5).
+4모듈 byte-identical·7 소비처 재배선·Codex clean). **`discovery/classify` 완료**(candidate_type_classifier 이동 +
+보완[INTRADAY_VWAP 분기 vwap>0 가드=div-by-zero 차단·crash→skip·valid 불변]+신규테스트 → pytest **4324**·Codex clean).
+가중/임계 동결[원칙 G]. **다음=engine/discovery 나머지**(providers ← datasources[20파일·충격 大] · orchestration ←
+pipeline/scan_orchestrator). 예상 35–40 루프. 봇 off. 문서 구경로 참조는 migration-end 일괄 재조정(MIGRATION §5).
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
