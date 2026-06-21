@@ -3,10 +3,10 @@
 import datetime
 
 from engine.market_context.market_breadth import MarketBreadthSnapshot
+from engine.market_context.market_context_builder import build_market_context
 from engine.shared.contracts.market_context import MarketContext
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.signals.flow_signals.supply_flow import InvestorFlowDay
-from v3_discord.scanner.pipeline.market_context_builder import build_market_context
 
 
 def _snap(health="STRONG", adr=2.5, conc=20.0) -> MarketBreadthSnapshot:
