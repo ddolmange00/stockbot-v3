@@ -43,10 +43,36 @@ RUNNER:
   └ trail: max(fixed-R trail_stop, chandelier_stop) [config로 선택·측정 비교] → TRAIL
 ```
 **상호작용 불변식**:
-- `0 ≤ lock_r ≤ arm_r < tp1_r`(giveback plan) → armed_stop이 TP1 partial을 선점 못 함.
+- `0 ≤ lock_r ≤ arm_r < tp1_r`(giveback plan)로 armed_stop **레벨**은 TP1 아래. ⚠️**단 체크 순서 위험**(§3.5 #5):
+  price≥tp1_target 틱에서 giveback TIGHTEN_SL이 먼저 돌면 TP1 partial 대신 stop만 올림 → **TP1 체크를
+  giveback보다 먼저** 또는 `price<tp1_target`일 때만 arm(Codex #5).
 - time-stop(mfe_r<min_mfe_r=죽은 돈)과 giveback-arm(mfe_r≥arm_r=움직임)은 **상호배타**(mfe 조건 반대) →
   같은 틱 충돌 없음. arm_r ≤ min_mfe_r이면 경계 중첩 0(권장 제약: arm_r ≤ min_mfe_r 또는 명시 우선순위).
 - chandelier vs fixed-R trail: 둘 다 raise_only → `max(둘)`은 항상 더 타이트(보수). 측정으로 단일 선택 or 병행.
+
+## 3.5 통합 제약 (order_loop 실제 복잡도 — Codex 감사 thread 019ee9a6·전건 실코드 검증)
+> ⚠️ §3 체인은 순수 decider(position_manager) 기준. 라이브 manage-tick(order_loop)은 C3 S6b
+> build-then-grow·working-BUY exit gate·VWAP 재도출이 있어 아래 제약 없이는 배선 시 위험. 각 HIGH.
+1. **entry-terminal 게이트 (HIGH)**: working-BUY exit gate(order_loop.py:966 `would_exit`)는 **exit만** defer하고
+   **TIGHTEN_SL은 미게이트**(:1043 in-place). giveback-arm TIGHTEN_SL이 entry BUY working·성장 중 stop을 올림
+   → 신규 INITIAL_RISK governor(time-stop·giveback)는 **live-action을 `not has_working_buy`(entry_finalized)로 게이트**.
+   SHADOW would-fire 기록은 working 중에도 가능(단 `entry_finalized=false` 스탬프).
+2. **mfe_r entry-finalized (HIGH)**: `_grow_position`(:1354)이 entry_price/per_share_risk를 **VWAP 재도출**하는데
+   high_water는 monotonic 생존(:1026·max) → 성장 중 mfe_r=(high_water-entry)/R **불안정**(작은 첫 partial의
+   high_water가 큰 최종 포지션을 오-arm 가능). actionable mfe_r는 **entry terminal 후만**; 그 전은 shadow-only.
+3. **bars_held finalized 기준 (HIGH)**: `bars_held=None` until entry terminal; finalized-entry 세션부터 카운트
+   (첫 partial fill 아님) — 안 그러면 갓 완료된 진입을 time-stop이 청산.
+4. **fail-soft 메타·I/O 금지 (HIGH/CRITICAL)**: order_tick→_manage_position에 **local catch 없음** → 예외는
+   supervisor crash-restart. ManageContext 신규 필드 default None·**finite-guard·honest-None·manage 구간 네트워크
+   I/O 금지**(KIS ATR fetch 블록/throw → crash). config 오류는 **boot에서** fail(mid-manage 아님).
+5. **giveback-before-TP1 비선점 (HIGH)**: TP1(position_manager.py:83)보다 giveback이 먼저면 TP1 위 틱에서 partial
+   대신 stop을 올림 → **TP1 체크를 giveback TIGHTEN_SL보다 먼저** 또는 `price < tp1_target`일 때만 arm. 반전 후
+   armed-stop FULL_EXIT은 TP1 전 허용.
+6. **chandelier RUNNER-only (확인=안전)**: RUNNER는 TP2 후(entry terminal)라 working-buy 무관. RUNNER-only·
+   raise-only·None no-op·manage 구간 동기 ATR fetch 금지 유지.
+7. **TIME_EXIT→PositionAction 변환 (blocking)**: `TimeStopAction.TIME_EXIT`은 PositionAction이 아님; `would_exit`은
+   PositionAction.PARTIAL/FULL_EXIT만 인식(:966). 배선은 TIME_EXIT을 **`PositionAction.FULL_EXIT`(reason=time_stop)로
+   변환**(exit 경로·working-buy gate·executor·report 전부 정합).
 
 ## 4. SHADOW 측정 → 승격 게이트 (governor별·원칙 G)
 - 각 governor는 **would-fire 기록**(counterfactual·주문 무변경) → trade_journal cohort(`build_cohort_stats`)로
@@ -64,12 +90,15 @@ RUNNER:
 - ATR math = `common.indicators.wilder_atr`(daily_indicators.py:43) 재사용. TIER_ATR_MULT(mega3.0→micro1.7)
   =소형주 타이트(과적합 자유도라 1차는 DEFAULT_ATR_MULT=3.0 고정 측정).
 
-## 6. 배선 순서 (attended 세션)
-1. ManageContext 확장(bars_held·mfe_r·atr) + Position.opened_session — order_loop manage-tick 생산.
-2. position_manager 체인에 giveback-arm·time-stop 분기(§3 우선순위) + RUNNER chandelier 옵션(parity §5).
-3. SHADOW would-fire 기록(OrderTickReport 필드) → trade_journal sink(⑤).
+## 6. 배선 순서 (attended 세션 — **§3.5 통합 제약 7건 필수 준수**)
+1. ManageContext 확장(bars_held·mfe_r·atr default None·fail-soft §3.5 #4) + Position.opened_session +
+   `entry_finalized`(=not has_working_buy) 메타 — order_loop manage-tick 생산(I/O 금지·honest-None).
+2. position_manager 체인에 giveback-arm·time-stop 분기(§3 우선순위·**entry-terminal 게이트 §3.5 #1·TP1-우선
+   §3.5 #5**) + TIME_EXIT→FULL_EXIT 변환(§3.5 #7) + RUNNER chandelier 옵션(parity §5·RUNNER-only §3.5 #6).
+3. SHADOW would-fire 기록(OrderTickReport 필드·working 중도 기록 단 `entry_finalized=false` §3.5 #2·#3) →
+   trade_journal sink(⑤).
 4. forward cohort 측정 → governor별 승격(별 슬라이스·측정 통과 후).
-- 검수 최상: /codex-safety(order-path) + Workflow deep-review(byte-identity 주문 무변경 실증).
+- 검수 최상: /codex-safety(order-path) + Workflow deep-review(byte-identity 주문 무변경 실증) + §3.5 제약 7건 체크.
 
 ## 결론
 flow/09 position-management의 **pure substrate(protective/TP/trail 기존 + chandelier 기존 + time-stop·giveback
