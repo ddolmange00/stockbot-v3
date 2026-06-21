@@ -185,8 +185,16 @@ class PnlAttribution:
     0). The PARENT identity (Perold 1988) is ``implementation_shortfall = paper_gross - realized_net``;
     it must equal the SUM of the children (drift + fill-quality + missed-opportunity + commission +
     STT + surtax + temp-impact + perm-impact). ``entry_slippage_krw`` / ``exit_slippage_krw`` are the
-    RAW per-leg slippage for logging/diagnosis ONLY — they are NOT summed into IS (that would double
-    count: raw = drift + fill-quality-residual + impact, and those three are the summed children).
+    RAW per-leg slippage for logging/diagnosis. TWO decomposition modes decide whether they are an
+    IS child or logging-only:
+      (b) IMPACT-SPLIT (needs calibration: unimpacted mid + Y/kappa): IS = drift + fill-quality +
+          temp-impact + perm-impact + missed + commission + STT + surtax. Here raw slippage is
+          logging ONLY (summing it too = double-count, since raw = drift + fill-quality + impact).
+      (a) IMPACT-UNSPLIT (current — no calibration): drift/fill-quality/temp/perm stay None and the
+          RAW slippage total (entry+exit) REPRESENTS that unsplit bundle, so the identity is
+          IS = (entry_slippage + exit_slippage) + missed + commission + STT + surtax.
+    ``compute_pnl_attribution`` fills mode (a). Invariant: never both raw AND split children non-None
+    (that is the double-count trap).
     """
 
     paper_gross_pnl_krw: float | None = None          # s*Q*(a_x - a_e), no cost/slippage ideal
@@ -203,7 +211,8 @@ class PnlAttribution:
     agriculture_surtax_krw: float | None = None       # 5b: sell-side 농특세 (None until split)
     temporary_market_impact_krw: float | None = None  # 6a: recovers post-trade
     permanent_market_impact_krw: float | None = None  # 6b: does not recover
-    # RAW per-leg slippage (logging only — NOT summed into IS) -----------------------------------
+    # RAW per-leg slippage. Mode (b): logging only (do NOT sum into IS). Mode (a): the raw total IS
+    # the unsplit IS child bundle — see class docstring (Codex MINOR: avoid stale "logging only") ---
     entry_slippage_krw: float | None = None           # s*q*(f_e - a_e)
     exit_slippage_krw: float | None = None            # -s*q*(f_x - a_x)
 
@@ -227,4 +236,217 @@ class PnlAttribution:
         }
 
 
-__all__ = ["Excursions", "PnlAttribution", "TradeAttribution", "compute_mfe_mae"]
+@dataclass(frozen=True)
+class TradeEfficiency:
+    """Chande-style trade efficiency + edge-ratio + giveback (per-trade, long basis).
+
+    All derived purely from one ``Excursions`` + entry/exit price (+ optional realized_r). Diagnoses
+    entry/exit quality and stop/target tuning — MEASUREMENT ONLY, never an auto-applied weight
+    (원칙 G). ``None`` = not computable (zero excursion range / zero denominator / missing R), never a
+    fabricated value. Formulas follow Chande "Beyond Technical Analysis" §1.7 conventions; the exact
+    book formulas are web-unverified (research §7) — re-confirm at the live-measurement wiring slice.
+
+    Definitions (favorable = mfe, adverse = mae as price moves from entry; range = favorable - adverse):
+      entry_efficiency = favorable / range          (1 = entry at the trade low)
+      exit_efficiency  = (realized_move - adverse) / range   (1 = exit at the trade high)
+      total_efficiency = realized_move / range
+      etd_pct          = (favorable - realized_move) / entry * 100   (giveback off the high, % of entry)
+      capture_ratio    = realized_move / favorable   (fraction of the MFE actually realized)
+      edge_ratio       = mfe_pct / |mae_pct|         (per-trade E-ratio; ATR normalization cancels)
+      giveback_r       = mfe_r - realized_r          (R-unit pullback from the peak)
+    """
+
+    entry_efficiency: float | None
+    exit_efficiency: float | None
+    total_efficiency: float | None
+    etd_pct: float | None
+    capture_ratio: float | None
+    edge_ratio: float | None
+    giveback_r: float | None
+
+    def to_dict(self) -> dict:
+        return {
+            "entry_efficiency": self.entry_efficiency,
+            "exit_efficiency": self.exit_efficiency,
+            "total_efficiency": self.total_efficiency,
+            "etd_pct": self.etd_pct,
+            "capture_ratio": self.capture_ratio,
+            "edge_ratio": self.edge_ratio,
+            "giveback_r": self.giveback_r,
+        }
+
+
+def compute_trade_efficiency(
+    excursions: Excursions,
+    *,
+    entry_price: float,
+    exit_price: float,
+    realized_r: float | None = None,
+) -> TradeEfficiency:
+    """Per-trade efficiency from one ``Excursions`` + entry/exit price. Pure. Raises on malformed
+    numeric input (caller bug); returns None *fields* for genuinely non-computable ratios."""
+    if not (_finite(entry_price) and entry_price > 0):
+        raise ValueError(f"entry_price must be finite > 0, got {entry_price!r}")
+    if not _finite(exit_price):
+        raise ValueError(f"exit_price must be finite, got {exit_price!r}")
+    # Excursions sign invariants (compute_mfe_mae guarantees mfe>=0, mae<=0; a directly-built or
+    # round-tripped Excursions could violate them, or carry inf/nan, and yield bogus/inf/nan
+    # efficiency — fail loud, Codex MAJOR). realized_r is a caller input → finite-checked like prices.
+    if not (_finite(excursions.mfe_pct) and excursions.mfe_pct >= 0):
+        raise ValueError(f"excursions.mfe_pct must be finite >= 0, got {excursions.mfe_pct!r}")
+    if not (_finite(excursions.mae_pct) and excursions.mae_pct <= 0):
+        raise ValueError(f"excursions.mae_pct must be finite <= 0, got {excursions.mae_pct!r}")
+    if excursions.mfe_r is not None and not (_finite(excursions.mfe_r) and excursions.mfe_r >= 0):
+        raise ValueError(f"excursions.mfe_r must be finite >= 0 or None, got {excursions.mfe_r!r}")
+    if excursions.mae_r is not None and not (_finite(excursions.mae_r) and excursions.mae_r <= 0):
+        raise ValueError(f"excursions.mae_r must be finite <= 0 or None, got {excursions.mae_r!r}")
+    if realized_r is not None and not _finite(realized_r):
+        raise ValueError(f"realized_r must be finite or None, got {realized_r!r}")
+    eps = 1e-9
+    favorable = excursions.mfe_pct / 100.0 * entry_price   # >= 0
+    adverse = excursions.mae_pct / 100.0 * entry_price     # <= 0
+    rng = favorable - adverse                              # >= 0
+    realized_move = exit_price - entry_price
+    if rng > eps:
+        entry_eff: float | None = favorable / rng
+        exit_eff: float | None = (realized_move - adverse) / rng
+        total_eff: float | None = realized_move / rng
+    else:
+        entry_eff = exit_eff = total_eff = None
+    etd_pct = (favorable - realized_move) / entry_price * 100.0
+    capture = realized_move / favorable if favorable > eps else None
+    edge_ratio = (
+        excursions.mfe_pct / abs(excursions.mae_pct) if abs(excursions.mae_pct) > eps else None
+    )
+    giveback_r = (
+        excursions.mfe_r - realized_r
+        if excursions.mfe_r is not None and realized_r is not None
+        else None
+    )
+    return TradeEfficiency(
+        entry_efficiency=entry_eff,
+        exit_efficiency=exit_eff,
+        total_efficiency=total_eff,
+        etd_pct=etd_pct,
+        capture_ratio=capture,
+        edge_ratio=edge_ratio,
+        giveback_r=giveback_r,
+    )
+
+
+def _opt_cost(v: float | None, name: str) -> float | None:
+    if v is None:
+        return None
+    if not (_finite(v) and v >= 0):
+        raise ValueError(f"{name} must be finite >= 0 or None, got {v!r}")
+    return float(v)
+
+
+def compute_pnl_attribution(
+    *,
+    target_qty: int,
+    closed_qty: int,
+    entry_avg_fill_price: float,
+    exit_avg_fill_price: float,
+    entry_arrival_price: float | None = None,
+    exit_arrival_price: float | None = None,
+    commission_krw: float | None = None,
+    securities_transaction_tax_krw: float | None = None,
+    agriculture_surtax_krw: float | None = None,
+    initial_risk_per_share_krw: float | None = None,
+) -> PnlAttribution:
+    """6-way implementation-shortfall decomposition (mode a: impact-unsplit). Pure, long basis.
+
+    Fills the measurable children; drift/fill-quality/temp/perm market-impact stay None (need
+    calibration — unimpacted mid + Y/kappa, research §2.5). The RAW slippage total then represents
+    that unsplit bundle, so the PARENT identity holds EXACTLY (verified algebraically and by test):
+        IS = paper_gross - realized_net
+           = (entry_slippage + exit_slippage) + missed_opportunity + commission + STT + surtax.
+
+    Arrival prices (a_e/a_x) are optional: when absent, paper_gross / missed_opportunity / that leg's
+    slippage / IS are None (not computable — honest, not fabricated). Costs absent => realized_net /
+    realized_r / IS None (an incomplete net is not a real net). A real 0 cost is a real 0.
+
+    Raises (house style) on non-finite/negative qty or non-finite/non-positive fill prices.
+    """
+    if not (isinstance(target_qty, int) and not isinstance(target_qty, bool) and target_qty >= 0):
+        raise ValueError(f"target_qty must be a non-negative int, got {target_qty!r}")
+    if not (isinstance(closed_qty, int) and not isinstance(closed_qty, bool) and closed_qty >= 0):
+        raise ValueError(f"closed_qty must be a non-negative int, got {closed_qty!r}")
+    if closed_qty > target_qty:
+        raise ValueError(f"closed_qty ({closed_qty}) cannot exceed target_qty ({target_qty})")
+    for nm, px in (("entry_avg_fill_price", entry_avg_fill_price), ("exit_avg_fill_price", exit_avg_fill_price)):
+        if not (_finite(px) and px > 0):
+            raise ValueError(f"{nm} must be finite > 0, got {px!r}")
+    for nm, px in (("entry_arrival_price", entry_arrival_price), ("exit_arrival_price", exit_arrival_price)):
+        if px is not None and not (_finite(px) and px > 0):
+            raise ValueError(f"{nm} must be finite > 0 or None, got {px!r}")
+    if initial_risk_per_share_krw is not None and not (_finite(initial_risk_per_share_krw) and initial_risk_per_share_krw > 0):
+        raise ValueError(f"initial_risk_per_share_krw must be finite > 0 or None, got {initial_risk_per_share_krw!r}")
+
+    s = 1.0  # long-only
+    commission = _opt_cost(commission_krw, "commission_krw")
+    stt = _opt_cost(securities_transaction_tax_krw, "securities_transaction_tax_krw")
+    surtax = _opt_cost(agriculture_surtax_krw, "agriculture_surtax_krw")
+
+    realized_gross = s * closed_qty * (exit_avg_fill_price - entry_avg_fill_price)
+    costs = (commission, stt, surtax)
+    realized_net = (
+        realized_gross - sum(c for c in costs if c is not None)
+        if all(c is not None for c in costs)
+        else None
+    )
+
+    if entry_arrival_price is not None and exit_arrival_price is not None:
+        paper_gross: float | None = s * target_qty * (exit_arrival_price - entry_arrival_price)
+        missed: float | None = s * (target_qty - closed_qty) * (exit_arrival_price - entry_arrival_price)
+    else:
+        paper_gross = None
+        missed = None
+    entry_slip = (
+        s * closed_qty * (entry_avg_fill_price - entry_arrival_price)
+        if entry_arrival_price is not None
+        else None
+    )
+    exit_slip = (
+        -s * closed_qty * (exit_avg_fill_price - exit_arrival_price)
+        if exit_arrival_price is not None
+        else None
+    )
+    impl_shortfall = (
+        paper_gross - realized_net if paper_gross is not None and realized_net is not None else None
+    )
+    realized_r = (
+        realized_net / (initial_risk_per_share_krw * closed_qty)
+        if realized_net is not None and initial_risk_per_share_krw is not None and closed_qty > 0
+        else None
+    )
+
+    return PnlAttribution(
+        paper_gross_pnl_krw=paper_gross,
+        realized_gross_pnl_krw=realized_gross,
+        realized_net_pnl_krw=realized_net,
+        realized_r_multiple=realized_r,
+        implementation_shortfall_krw=impl_shortfall,
+        arrival_drift_slippage_krw=None,   # mode (a): unsplit — needs calibration
+        fill_quality_residual_krw=None,
+        missed_opportunity_cost_krw=missed,
+        commission_krw=commission,
+        securities_transaction_tax_krw=stt,
+        agriculture_surtax_krw=surtax,
+        temporary_market_impact_krw=None,
+        permanent_market_impact_krw=None,
+        entry_slippage_krw=entry_slip,
+        exit_slippage_krw=exit_slip,
+    )
+
+
+__all__ = [
+    "Excursions",
+    "PnlAttribution",
+    "TradeAttribution",
+    "TradeEfficiency",
+    "compute_mfe_mae",
+    "compute_pnl_attribution",
+    "compute_trade_efficiency",
+]

@@ -8,8 +8,12 @@ import pytest
 
 from common.quant.trade_attribution import (
     Excursions,
+    PnlAttribution,
     TradeAttribution,
+    TradeEfficiency,
     compute_mfe_mae,
+    compute_pnl_attribution,
+    compute_trade_efficiency,
 )
 
 # ──────────────────────────────────────────────────────────── compute_mfe_mae
@@ -141,3 +145,141 @@ def test_excursions_dataclass_is_frozen():
     ex = Excursions(mfe_pct=1.0, mae_pct=-1.0, mfe_r=None, mae_r=None, mfe_bar=0, mae_bar=0)
     with pytest.raises(FrozenInstanceError):
         ex.mfe_pct = 2.0  # type: ignore[misc]
+
+
+# ──────────────────────────────────────────────── compute_pnl_attribution (6-way IS, mode a)
+
+
+def _is_children_sum(pnl: PnlAttribution) -> float:
+    # mode (a) identity: IS = (entry_slip + exit_slip) + missed + comm + STT + surtax
+    return (
+        pnl.entry_slippage_krw
+        + pnl.exit_slippage_krw
+        + pnl.missed_opportunity_cost_krw
+        + pnl.commission_krw
+        + pnl.securities_transaction_tax_krw
+        + pnl.agriculture_surtax_krw
+    )
+
+
+def test_pnl_attribution_parent_identity_full_fill():
+    pnl = compute_pnl_attribution(
+        target_qty=100, closed_qty=100,
+        entry_arrival_price=1000.0, entry_avg_fill_price=1002.0,
+        exit_arrival_price=1100.0, exit_avg_fill_price=1098.0,
+        commission_krw=300.0, securities_transaction_tax_krw=220.0, agriculture_surtax_krw=0.0,
+        initial_risk_per_share_krw=50.0,
+    )
+    # paper_gross=10000, realized_gross=9600, net=9080, IS=920
+    assert pnl.implementation_shortfall_krw == pytest.approx(920.0)
+    assert pnl.implementation_shortfall_krw == pytest.approx(_is_children_sum(pnl))
+    # split children stay None (mode a — no calibration), so no double-count with raw slippage
+    assert pnl.arrival_drift_slippage_krw is None
+    assert pnl.fill_quality_residual_krw is None
+    assert pnl.temporary_market_impact_krw is None
+    assert pnl.permanent_market_impact_krw is None
+
+
+def test_pnl_attribution_identity_partial_fill():
+    pnl = compute_pnl_attribution(
+        target_qty=100, closed_qty=60,
+        entry_arrival_price=1000.0, entry_avg_fill_price=1000.0,
+        exit_arrival_price=1100.0, exit_avg_fill_price=1100.0,
+        commission_krw=0.0, securities_transaction_tax_krw=0.0, agriculture_surtax_krw=0.0,
+    )
+    assert pnl.missed_opportunity_cost_krw == pytest.approx(4000.0)  # (100-60)*(1100-1000)
+    assert pnl.implementation_shortfall_krw == pytest.approx(_is_children_sum(pnl))
+
+
+def test_pnl_attribution_no_arrival_none_fields():
+    pnl = compute_pnl_attribution(
+        target_qty=100, closed_qty=100,
+        entry_avg_fill_price=1000.0, exit_avg_fill_price=1100.0,
+        commission_krw=0.0, securities_transaction_tax_krw=0.0, agriculture_surtax_krw=0.0,
+    )
+    assert pnl.paper_gross_pnl_krw is None
+    assert pnl.missed_opportunity_cost_krw is None
+    assert pnl.entry_slippage_krw is None
+    assert pnl.exit_slippage_krw is None
+    assert pnl.implementation_shortfall_krw is None  # IS needs paper_gross
+    assert pnl.realized_gross_pnl_krw == pytest.approx(10000.0)  # fills alone still give gross
+    assert pnl.realized_net_pnl_krw == pytest.approx(10000.0)
+
+
+def test_pnl_attribution_missing_cost_net_none():
+    pnl = compute_pnl_attribution(
+        target_qty=100, closed_qty=100,
+        entry_arrival_price=1000.0, entry_avg_fill_price=1000.0,
+        exit_arrival_price=1100.0, exit_avg_fill_price=1100.0,
+        commission_krw=300.0,  # stt/surtax omitted -> incomplete net
+    )
+    assert pnl.realized_net_pnl_krw is None
+    assert pnl.implementation_shortfall_krw is None
+    assert pnl.realized_r_multiple is None
+    assert pnl.realized_gross_pnl_krw == pytest.approx(10000.0)
+
+
+def test_pnl_attribution_realized_r():
+    pnl = compute_pnl_attribution(
+        target_qty=10, closed_qty=10,
+        entry_arrival_price=1000.0, entry_avg_fill_price=1000.0,
+        exit_arrival_price=1100.0, exit_avg_fill_price=1100.0,
+        commission_krw=0.0, securities_transaction_tax_krw=0.0, agriculture_surtax_krw=0.0,
+        initial_risk_per_share_krw=50.0,
+    )
+    # net=1000, R*q=500 -> 2.0R
+    assert pnl.realized_r_multiple == pytest.approx(2.0)
+
+
+def test_pnl_attribution_raises_on_bad_input():
+    with pytest.raises(ValueError):  # closed > target
+        compute_pnl_attribution(target_qty=10, closed_qty=20, entry_avg_fill_price=1000.0, exit_avg_fill_price=1100.0)
+    with pytest.raises(ValueError):  # non-positive fill price
+        compute_pnl_attribution(target_qty=10, closed_qty=5, entry_avg_fill_price=0.0, exit_avg_fill_price=1100.0)
+
+
+# ──────────────────────────────────────────────── compute_trade_efficiency
+
+
+def test_trade_efficiency_known():
+    ex = Excursions(mfe_pct=10.0, mae_pct=-5.0, mfe_r=2.0, mae_r=-1.0, mfe_bar=1, mae_bar=0)
+    eff = compute_trade_efficiency(ex, entry_price=100.0, exit_price=108.0, realized_r=1.6)
+    # favorable=10, adverse=-5, range=15, realized_move=8
+    assert eff.entry_efficiency == pytest.approx(10 / 15)
+    assert eff.exit_efficiency == pytest.approx(13 / 15)
+    assert eff.total_efficiency == pytest.approx(8 / 15)
+    assert eff.etd_pct == pytest.approx(2.0)
+    assert eff.capture_ratio == pytest.approx(0.8)
+    assert eff.edge_ratio == pytest.approx(2.0)
+    assert eff.giveback_r == pytest.approx(0.4)
+
+
+def test_trade_efficiency_zero_range_none():
+    ex = Excursions(mfe_pct=0.0, mae_pct=0.0, mfe_r=None, mae_r=None, mfe_bar=-1, mae_bar=-1)
+    eff = compute_trade_efficiency(ex, entry_price=100.0, exit_price=100.0)
+    assert eff.entry_efficiency is None
+    assert eff.exit_efficiency is None
+    assert eff.total_efficiency is None
+    assert eff.edge_ratio is None
+    assert eff.capture_ratio is None
+    assert eff.giveback_r is None
+    assert isinstance(eff, TradeEfficiency)
+
+
+def test_trade_efficiency_raises_bad_entry():
+    ex = Excursions(mfe_pct=1.0, mae_pct=-1.0, mfe_r=None, mae_r=None, mfe_bar=0, mae_bar=0)
+    with pytest.raises(ValueError):
+        compute_trade_efficiency(ex, entry_price=0.0, exit_price=100.0)
+
+
+def test_trade_efficiency_raises_on_bad_excursions():
+    # Excursions sign / finite invariants enforced (Codex MAJOR — bogus/inf/nan efficiency 차단)
+    good = {"entry_price": 100.0, "exit_price": 108.0}
+    with pytest.raises(ValueError):  # mfe_pct must be >= 0
+        compute_trade_efficiency(Excursions(-10.0, -5.0, None, None, 0, 0), **good)
+    with pytest.raises(ValueError):  # mae_pct must be <= 0
+        compute_trade_efficiency(Excursions(10.0, 5.0, None, None, 0, 0), **good)
+    with pytest.raises(ValueError):  # mfe_r inf
+        compute_trade_efficiency(Excursions(10.0, -5.0, math.inf, -1.0, 1, 0), **good)
+    with pytest.raises(ValueError):  # realized_r nan
+        compute_trade_efficiency(Excursions(10.0, -5.0, 2.0, -1.0, 1, 0), realized_r=math.nan, **good)
