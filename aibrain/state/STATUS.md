@@ -36,9 +36,13 @@ compute_trade_efficiency[Chande]+compute_pnl_attribution[6-way IS parent identit
 build_cohort_stats — setup별 expectancy_R/SQN/PF/payoff/net R·소표본 shrinkage·alpha_eligible 필터; Codex
 MAJOR 1 반영[malformed R bool/str 오염·크래시 → _pnl_from_dict numeric 정규화 + 집계기 bool/비numeric 가드]).
 자율 재설계: 빌더는 sink payload 의존이라 ⑤로 이동(dangling 회피·원칙 D), ④=ClosedTrade[] 입력 순수 집계기.
-**다음(자율)**: ⑤ 빌더(events→ClosedTrade, payload 계약 SSOT, pure·order_loop 실필드 대조) → ⑤b sink 배선
-(order-path·게이트)·⑥ 04 환류(데이터 후). 그 후 market_context 2단계·04 _build_ranked 분해·하락장 2단계.
-flow/00 §3 순서 자율 판단. 봇 off.
+**flow/10 ⑤ 빌더+sink 판단**: payload 계약이 order_loop sink 구현에 의존(빌더 단독 = payload 추정·원칙 A
+위반) → ⑤ 빌더+sink는 order-path 묶음(라이브 점화·마스터플랜 08/09 후)으로 보류. **flow/10 pure substrate
+①②③④ 완성.** **04 _build_ranked 분해 완료**(`73cd8a3`, 마스터플랜 §3 item 3·엉킴#2 해소:
+_merge_specialist_votes[책임3·4]·_tag_confluence_cohorts[책임5·6] 추출·byte-identity·Codex 직접실행 동일
+실증·전체 baseline 회귀 0). **다음(자율)**: market_context 2단계 sub-state(trend/vol/flow — index OHLCV
+provider 자료조사 선결·시장 국면인지=고수익) or 05 boundary 명확화(마스터플랜 item 4·manifest/PIT 헤더).
+flow/00 §3 순서. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
