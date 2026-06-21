@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
+from engine.market_context.market_breadth import MarketBreadthSnapshot
 
 
 @runtime_checkable

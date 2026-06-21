@@ -771,7 +771,7 @@ def test_market_breadth_is_scan_level_not_a_candidate_tag(tmp_path: Path):
     """breadth provider 주입 → scan-level context로만 소비(Codex MAJOR): 시장-전체 regime은 모든
     candidate에 동일하므로 per-candidate engine_vote로 찍지 않는다(tag_verdict per-tag promotion 회피).
     candidate engine_votes에는 BREADTH_* 가 절대 없어야 한다(provider를 줘도)."""
-    from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
+    from engine.market_context.market_breadth import MarketBreadthSnapshot
     provider = FakeProvider({"005930": _bar("005930")})
     snap = MarketBreadthSnapshot(
         advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
@@ -800,7 +800,7 @@ def test_market_context_in_provenance_byte_identical_candidates(tmp_path: Path):
     후보 body(순서·key_levels·engine_votes)는 breadth 유무와 무관하게 byte 동일 — market_context 는
     provenance 에만 추가되고, RG-M1 market_regime(str) 은 병행 유지(breadth_cohort 소비 보존).
     """
-    from v3_discord.scanner.market_breadth import MarketBreadthSnapshot
+    from engine.market_context.market_breadth import MarketBreadthSnapshot
     provider = FakeProvider({"005930": _bar("005930")})
     snap = MarketBreadthSnapshot(
         advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,

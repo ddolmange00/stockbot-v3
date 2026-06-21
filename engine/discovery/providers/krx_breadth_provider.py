@@ -1,6 +1,6 @@
 """KrxMarketBreadthProvider — live data source for market breadth (V2 breadth_engine port).
 
-Wires the PURE breadth math in :mod:`v3_discord.scanner.market_breadth`
+Wires the PURE breadth math in :mod:`engine.market_context.market_breadth`
 (``compute_market_breadth``) to a live KRX data source. Computes ONE MarketBreadthSnapshot per
 scan over the WHOLE-market completed-session snapshot — the MarketBreadthProvider seam in
 ``signal_enrichment`` (``get_market_breadth``, no symbol arg). scan_orchestrator reads it ONCE per
@@ -34,13 +34,13 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow, fetch_ohlcv_by_ticker
-from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.market_breadth import (
+from engine.market_context.market_breadth import (
     BreadthMember,
     MarketBreadthParams,
     MarketBreadthSnapshot,
     compute_market_breadth,
 )
+from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

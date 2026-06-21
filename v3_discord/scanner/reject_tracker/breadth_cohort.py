@@ -39,9 +39,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import get_args
 
+from engine.market_context.market_breadth import BreadthHealth
 from engine.shared.quant.information_coefficient import spearman_ic
 from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.market_breadth import BreadthHealth
 from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
 
 log = get_logger(__name__)
