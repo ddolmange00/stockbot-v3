@@ -15,7 +15,7 @@ liquidity/regime/gross cap 은 후속(forward cohort 측정 후·입력 optional
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from common.quant.risk_metrics import drawdown_throttle
@@ -80,6 +80,7 @@ def allocate_portfolio(
     candidate_risks: Sequence[tuple[str, float, float]],
     signed_drawdown_frac: float = 0.0,
     portfolio_risk_budget_pct: float = _DEFAULT_PORTFOLIO_RISK_BUDGET_PCT,
+    liquidity_stats: Mapping[str, float] | None = None,
     shadow_only: bool = True,
 ) -> AllocationPlan:
     """ranked 후보들에 총 R 예산을 배분 → cap-dict(AllocationPlan). pure·SHADOW.
@@ -89,9 +90,11 @@ def allocate_portfolio(
     얹어 상위 후보부터 예산을 소진(ranked-priority); 예산 초과분은 축소(budget_constrained)·0. 증액은 안 함.
     **심볼 고유 필수**(중복은 by_symbol()에서 상위 row 붕괴 → fail-loud, Codex MAJOR).
 
-    ``signed_drawdown_frac`` = SIGNED(음수) drawdown fraction(magnitude/percent 아님 — 이름 명확화로
-    sign/unit footgun 차단; -0.12 = -12%). → Bridgewater throttle(risk_metrics). ``open_risk_krw`` = 이미
-    보유/주문중 포지션의 총 R(Σ qty·per_share_risk). 결손/non-finite 입력 fail-loud(house style).
+    ``liquidity_stats`` = ``{symbol: adv_krw}`` 주어지면 각 후보 notional 을 ADV 참여율 cap 으로 추가 제약
+    (research §4: liquidity cap > alpha — 소형주 유동성 보호). notional 축소 시 risk 도 비례 축소(정합). adv
+    결손 symbol 은 미적용. ``signed_drawdown_frac`` = SIGNED(음수) drawdown fraction(magnitude/percent 아님 —
+    이름 명확화로 sign/unit footgun 차단; -0.12 = -12%). → Bridgewater throttle(risk_metrics). ``open_risk_krw``
+    = 이미 보유/주문중 포지션의 총 R(Σ qty·per_share_risk). 결손/non-finite 입력 fail-loud(house style).
     """
     if not (_finite(equity_krw) and equity_krw >= 0):
         raise ValueError(f"equity_krw must be finite >= 0, got {equity_krw!r}")
@@ -141,8 +144,19 @@ def allocate_portfolio(
         if cap_risk < base_risk - _EPS:
             reasons.append("budget_constrained")
         else:
-            reasons.append("passthrough")
+            reasons.append("budget_passthrough")  # budget 단계 무제약 — liquidity 등 후속 단계 reason과 구분(Codex MINOR)
         cap_notional = base_notional * (cap_risk / base_risk)
+
+        # liquidity cap 통합(research §4: liquidity cap > alpha). notional 을 ADV 참여율로 추가 제약 —
+        # notional 축소 시 risk(=qty·per_share_risk)도 비례 축소(정합). adv 결손 symbol 은 미적용.
+        if liquidity_stats is not None and symbol in liquidity_stats:
+            liq = compute_liquidity_cap(cap_notional, liquidity_stats[symbol])
+            if cap_notional > _EPS and liq.capped_notional_krw < cap_notional:
+                scale_liq = liq.capped_notional_krw / cap_notional
+                cap_risk *= scale_liq
+                cap_notional = liq.capped_notional_krw
+                reasons.append("liquidity_capped")
+
         caps.append(
             AllocationCap(
                 symbol=symbol,

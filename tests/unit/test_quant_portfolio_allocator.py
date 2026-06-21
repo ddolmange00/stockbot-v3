@@ -23,7 +23,7 @@ def test_passthrough_when_budget_ample():
     by = plan.by_symbol()
     assert by["A"].cap_risk_krw == pytest.approx(10_000)
     assert by["A"].cap_notional_krw == pytest.approx(100_000)
-    assert "passthrough" in by["A"].reason_codes
+    assert "budget_passthrough" in by["A"].reason_codes
     assert plan.throttle_mult == 1.0
     assert plan.total_budget_risk_krw == pytest.approx(60_000)
 
@@ -178,3 +178,40 @@ def test_liquidity_strict_reason_at_eps():
     lc = compute_liquidity_cap(1.0 + 0.5e-9, 100.0, max_participation_pct=1.0)  # cap = 1.0
     assert lc.capped_notional_krw == pytest.approx(1.0)
     assert lc.reason_codes == ("participation_capped",)
+
+
+# ── allocate_portfolio x liquidity 통합 ──────────────────────────────────────
+
+
+def test_allocate_with_liquidity_cap_shrinks_risk_proportionally():
+    # A base_risk 10k(< budget 60k → passthrough), notional 5M. ADV 100M·1% cap = 1M < 5M →
+    # cap_notional 1M, cap_risk 10k*(1M/5M)=2k 비례 축소.
+    plan = allocate_portfolio(
+        equity_krw=1_000_000, open_risk_krw=0,
+        candidate_risks=[("A", 10_000, 5_000_000)],
+        liquidity_stats={"A": 100_000_000},
+    )
+    cap = plan.by_symbol()["A"]
+    assert cap.cap_notional_krw == pytest.approx(1_000_000)
+    assert cap.cap_risk_krw == pytest.approx(2_000)
+    assert "liquidity_capped" in cap.reason_codes
+
+
+def test_allocate_liquidity_not_applied_under_cap():
+    plan = allocate_portfolio(
+        equity_krw=1_000_000, open_risk_krw=0,
+        candidate_risks=[("A", 10_000, 100_000)],  # notional 100k < cap 1M
+        liquidity_stats={"A": 100_000_000},
+    )
+    cap = plan.by_symbol()["A"]
+    assert cap.cap_notional_krw == pytest.approx(100_000)
+    assert "liquidity_capped" not in cap.reason_codes
+
+
+def test_allocate_liquidity_missing_symbol_no_effect():
+    plan = allocate_portfolio(
+        equity_krw=1_000_000, open_risk_krw=0,
+        candidate_risks=[("A", 10_000, 5_000_000)],
+        liquidity_stats={"B": 100_000_000},  # A 미포함 → 미적용
+    )
+    assert "liquidity_capped" not in plan.by_symbol()["A"].reason_codes
