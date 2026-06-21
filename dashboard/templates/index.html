@@ -648,7 +648,9 @@
           + `<div style="display:flex;justify-content:space-between;align-items:center;margin:6px 0 2px"><span style="font-size:10px;color:var(--muted)">EQS</span><b style="color:${eqsColor(eqs)};font-size:14px">${eqs!=null?eqs:'—'} <span style="font-size:9px;color:var(--muted)">${esc((s.eqs_grade||'').toUpperCase())}</span></b></div>`
           + bar(eqs, eqsColor(eqs))
           + (thesis ? `<div style="margin-top:7px;line-height:1.5">${thesis}</div>` : '')
-          + `<div style="margin-top:7px;padding-top:6px;border-top:1px solid var(--line)"><span style="font-size:10px;color:var(--muted)">ACTION</span> <b style="color:${actC};font-size:12px">${esc(act)}</b></div>`
+          + `<div style="margin-top:7px;padding-top:6px;border-top:1px solid var(--line)"><span style="font-size:10px;color:var(--muted)">ACTION</span> <b style="color:${actC};font-size:12px">${esc(act)}</b>`
+            + ((side==='LONG'||side==='SHORT') ? ` <b style="color:${sideC};font-size:11px">${side==='LONG'?'▲ LONG':'▼ SHORT'}</b><span style="font-size:9px;color:var(--muted)"> 후보방향</span>` : '')
+            + `</div>`
           + `</div>`;
       }).join('');
       const grid = cards
