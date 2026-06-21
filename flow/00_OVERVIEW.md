@@ -102,10 +102,13 @@
 5. **10 trade_journal 스키마 + event sink** — ✅ **스키마 완료**(①`49cdaa4` 스키마+look-ahead 구조분리·②③`9fd5a75`
    efficiency+6-way IS parent identity·④`59076c7` cohort expectancy/SQN). 라이브 sink ⑤·빌더는 08/09 후 게이트.
 6. **08 order_tick phase 분해** — ⏳ order-path·SHADOW 데이터 후·attended(CX-2). 선결 `capital_accounting` 추출 완료(`cc3e64c`).
-7. **09 Position metadata + time-stop** — ✅ **time-stop 순수 decider 완료**(`912d921` time_stop.py: dead-money
-   조건부 vertical barrier·INITIAL_RISK·MFE 게이트 winner 보호·order_loop 무접촉; Codex MAJOR[StrEnum footgun]+
-   deep-review 23agent[winner-flush 모순→단일 stall 수렴]). ⏳ 잔여=metadata 생산(Position.opened_at→bars_held·
-   inclusive high-water→mfe_r)·position_manager 분기=order-path·attended·SHADOW 후.
+7. **09 Position metadata + exit/stop governors** — ✅ **순수 decider 2종 완료**: ①**time-stop**(`912d921`
+   time_stop.py: dead-money 조건부 vertical barrier·INITIAL_RISK·MFE 게이트 winner 보호; Codex MAJOR[StrEnum
+   footgun]+deep-review[winner-flush 모순→단일 stall]) ②**MFE-armed breakeven**(`b6052dd` stop_manager.
+   arm_breakeven_stop: pre-TP1 giveback 보호=+0.9R→-1R 무방비 갭 차단·raise-only·entry/R/config 전부 fail-loud;
+   Codex CLEAN+deep-review 2MINOR[geometry 가드]). 둘 다 order_loop 무접촉·봇 off. ⏳ 잔여=metadata 생산
+   (Position.opened_at→bars_held·inclusive high-water→mfe_r)·position_manager 분기(arm_r<tp1_r·TIGHTEN_SL·신규-
+   포지션 rollout)=order-path·attended·SHADOW 후.
 8. **10 full attribution → 11 promotion → 04 랭킹 환류** — ⏳ 08·09 후·forward 데이터 게이트.
 9. **07 Allocator·12 carry-seed** — ✅ **Allocator pure substrate 완결**(자료조사 `bc48b0a`·portfolio_allocator
    `a8ef013`·liquidity `cc0982c`·통합 `18c5e61`·capital_accounting gross SSOT `cc3e64c`·전부 SHADOW·order_loop

@@ -79,10 +79,17 @@ honest-None·계약위반 fail-loud·order_loop 무접촉(invalidation.py 선례
 sound CRITICAL 0) + ultracode Workflow deep-review 23 agent(3 confirmed→**Design 1 수렴**: MFE-독립 hard
 horizon이 high-MFE INITIAL_RISK winner flush[실코드 order_loop.py:954-961 검증]→max_bars 제거 단일 stall·
 min_mfe_r>0 강제[stall unreachable footgun]). 테스트 37(winner-protection-at-horizon 회귀핀)·4285 passed·회귀 0.
-**다음(자율·봇 off 한계)**: order-path 구현(time-stop 배선[09 metadata: Position.opened_at→bars_held·
-position_manager 분기]·would_allocate SHADOW·08 분해·12 carry-seed)은 **attended/봇 가동 SHADOW 데이터** 단계
-→ 대표님 봇 가동 결정/attended 세션. 봇 off 잔여=08 plan 추가 or 05 cutoff_ts(scanner-side·복잡) or 하락장
-2단계(forward 게이트). flow/00 §3. 봇 off.
+**★MFE-armed breakeven stop(giveback 보호) 완료**(`b6052dd`, flow/09 — time-stop과 짝): stop_manager.
+arm_breakeven_stop — pre-TP1 giveback 갭(현 체인은 breakeven=TP1만·trail=RUNNER만 → INITIAL_RISK서 +0.9R가
+-1R로 1.9R swing 무방비) 차단. mfe_r≥arm_r면 stop을 entry+lock_r·R(=breakeven)로 raise_only. 순수 stop
+geometry(order_loop 무접촉). ⚠️정직: breakeven stop은 보편적 선 아님(Kaminski&Lo)→측정 도구·forward가 net
+expectancy 개선 입증해야 live(원칙G)·BE-lock/MFE-giveback/ATR-Chandelier 3정책 SHADOW 비교는 plan에. 검수
+둘 다: Codex CLEAN(해석점→config-first) + deep-review 23agent 2MINOR[entry/per_share_risk 미검증→nan silent
+no-op·+inf 강제청산·음수R loss-lock→geometry 무조건 fail-loud 가드]+NIT 반영. 테스트 36·전체 4321 passed·회귀 0.
+**다음(자율·봇 off 한계)**: order-path 구현(time-stop·giveback 배선[09 metadata: Position.opened_at→bars_held·
+inclusive high-water→mfe_r·position_manager 분기·arm_r<tp1_r·TIGHTEN_SL]·would_allocate SHADOW·08 분해·12
+carry-seed)은 **attended/봇 가동 SHADOW 데이터** 단계 → 대표님 봇 가동 결정/attended 세션. 봇 off 잔여=08 plan
+추가 or 05 cutoff_ts(scanner-side·복잡) or 하락장 2단계(forward 게이트). flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
