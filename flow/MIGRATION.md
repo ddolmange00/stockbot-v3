@@ -86,7 +86,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **signals/indicator_feed** ← execution/kis_indicator_feed (byte-identical R100·**Codex /codex-safety clean**[order-path 인접·order_loop API 보존·read-only 불변]·4327)
 
 ### engine/03_market_context/  (regime·breadth·sector·매물대)
-- [~] 🔧 **03/market_context** (진행): **breadth ✅**(enrich→market_context 재이관·R100) · **market_breadth ✅**(scanner→market_context·R100·breadth 과도기 ref 해소·Codex clean) · **sector_rs ✅**(scanner→market_context·R100·소비처 3+test·Codex clean) · **theme_cluster ✅**(scanner→market_context·R100·measure-first substrate·inventory 경로 갱신·Codex clean) · **market_context_builder ✅**(scanner/pipeline→market_context flat·R100·소비처 2[scan_orchestrator·test]·순환 없음·Codex clean) · 잔여 ❎ ← activation/kospi_regime(LABEL) + execution/{kospi_regime_feed,kis_index_records}(지수) · shared/quant/market_regime 소비
+- [~] 🔧 **03/market_context** (진행): **breadth ✅**(enrich→market_context 재이관·R100) · **market_breadth ✅**(scanner→market_context·R100·breadth 과도기 ref 해소·Codex clean) · **sector_rs ✅**(scanner→market_context·R100·소비처 3+test·Codex clean) · **theme_cluster ✅**(scanner→market_context·R100·measure-first substrate·inventory 경로 갱신·Codex clean) · **market_context_builder ✅**(scanner/pipeline→market_context flat·R100·소비처 2[scan_orchestrator·test]·순환 없음·Codex clean) · **kospi_regime ✅**(v3_trader/activation→market_context·R100·첫 v3_trader→engine·order_loop/observe_loop 무변경[regime=LABEL only]·/codex-safety clean) · 잔여 ❎ ← execution/{kospi_regime_feed,kis_index_records}(지수) · shared/quant/market_regime 소비
   - 참고: scanner/specialists/{overhead_supply,limit_up}는 per-candidate라 02 잔류 ★D3(권고: 02)
 
 ### engine/04_ranking_scenario/  (aggregate·rank·scenario·thesis)

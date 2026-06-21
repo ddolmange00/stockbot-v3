@@ -21,13 +21,13 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from engine.shared.utils.time_utils import market_trading_date, utc_now
-from v3_trader.activation.kospi_regime import (
+from engine.market_context.kospi_regime import (
     KospiRegime,
     KospiRegimeStateParams,
     classify_kospi_state,
     compute_kospi_regime,
 )
+from engine.shared.utils.time_utils import market_trading_date, utc_now
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_index_records import parse_index_daily_bars
 

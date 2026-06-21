@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_trader.activation.kospi_regime import compute_kospi_regime
+from engine.market_context.kospi_regime import compute_kospi_regime
 from v3_trader.execution.kis_index_records import parse_index_daily_bars
 
 # --------------------------------------------------------------------------- #

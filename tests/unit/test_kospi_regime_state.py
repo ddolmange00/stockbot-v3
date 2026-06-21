@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_trader.activation.kospi_regime import (
+from engine.market_context.kospi_regime import (
     KospiRegimeState,
     KospiRegimeStateParams,
     _most_recent_dwell_run,

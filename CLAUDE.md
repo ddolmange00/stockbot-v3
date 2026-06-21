@@ -99,8 +99,10 @@ re-export market_context로 repoint·engine/market_context 패키지 정착). **
 breadth 과도기 ref 해소·Codex clean). **sector_rs ✅**(scanner→market_context·R100·소비처 3+test[live_providers·krx_sector·
 enrich/momentum]·cross-stage engine→engine forward dep 정상·Codex clean). **theme_cluster ✅**(scanner→market_context·R100·
 measure-first substrate[P8-2 dangling by design]·substrate inventory 경로 갱신·count pin 불변·Codex 코드 clean). **market_context_builder ✅**
-(scanner/pipeline→market_context flat·R100·소비처 2[scan_orchestrator·test]·자기 import 이미 engine.*·순환 없음[TYPE_CHECKING]·Codex clean). **다음 03 ❎**:
-activation/kospi_regime(LABEL)·execution/{kospi_regime_feed,kis_index_records}(v3_trader prefix·지수) → engine/market_context/.
+(scanner/pipeline→market_context flat·R100·소비처 2[scan_orchestrator·test]·자기 import 이미 engine.*·순환 없음[TYPE_CHECKING]·Codex clean). **kospi_regime ✅**
+(v3_trader/activation→market_context·R100·**첫 v3_trader→engine 이동**·소비처 5[kospi_regime_feed:25 + 4 test]·order_loop/observe_loop **무변경**[regime=report
+LABEL only·activation gate 아님]·/codex-safety[xhigh] clean·StrEnum 값 byte-identical·lookahead 없음). **다음 03 ❎**:
+execution/{kospi_regime_feed,kis_index_records}(v3_trader/execution prefix·지수) → engine/market_context/.
 shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+data-pipeline 하드닝 패스 권고.

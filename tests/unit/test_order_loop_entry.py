@@ -252,7 +252,7 @@ def test_entry_fires_in_bear_regime(tmp_path):
     """Regime is NOT a gate (2026-06-15 섀도우 기본거래 전환): a valid candidate activates AND
     would_trigger even in a BEAR market — the down-market regime is recorded as a cohort label,
     never blocks the entry. This is the behaviour the user demanded: 하락장이라고 안 막는다."""
-    from v3_trader.activation.kospi_regime import KospiRegime
+    from engine.market_context.kospi_regime import KospiRegime
     bear = KospiRegime(price=7000.0, ma20=8000.0, return_20d_pct=-12.0)  # below MA, negative return
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
