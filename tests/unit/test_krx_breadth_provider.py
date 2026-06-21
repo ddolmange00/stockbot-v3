@@ -79,6 +79,15 @@ def test_empty_snapshot_is_none():
     )
 
 
+def test_partial_submarket_empty_is_none():
+    # 보완(데이터무결성): 한 submarket(KOSDAQ)이라도 빈 응답이면 KOSPI-only breadth가 KR-wide로
+    # 둔갑하지 않도록 None. (구버전: ALL-empty만 검사해 partial-empty를 STRONG breadth로 오인.)
+    def partial_fetch(date: str, mkt: str):
+        return _strong_snapshot(date, mkt) if mkt == "KOSPI" else {}
+
+    assert KrxMarketBreadthProvider(LATEST, snapshot_fetch=partial_fetch).get_market_breadth() is None
+
+
 def test_too_few_members_is_none():
     def fetch(date, mkt):
         # only 4 names total across both submarkets → < min_members (20) → None

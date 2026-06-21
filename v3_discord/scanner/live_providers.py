@@ -139,7 +139,7 @@ def build_sector_rs_provider(
     rows = {}
     for mkt in pykrx_markets:
         try:
-            rows.update(fetch_sector_classifications(ref_date_yyyymmdd, mkt))
+            mkt_rows = fetch_sector_classifications(ref_date_yyyymmdd, mkt)
         except Exception as exc:
             log.warning(
                 "sector_rs: classification fetch failed for %s@%s: %s — omitting all sector "
@@ -147,6 +147,15 @@ def build_sector_rs_provider(
                 mkt, ref_date_yyyymmdd, exc,
             )
             return None
+        # 부분시장 결손 가드: 한 market이라도 빈 응답이면 None(KOSPI-only benchmark가 KR-wide로 둔갑 방지·docstring 계약).
+        if not mkt_rows:
+            log.warning(
+                "sector_rs: empty classification for %s@%s — omitting all sector tags "
+                "(partial universe would contaminate the RS benchmark)",
+                mkt, ref_date_yyyymmdd,
+            )
+            return None
+        rows.update(mkt_rows)
     members = build_sector_members(rows)
     if not members:
         log.warning("sector_rs: no members for %s — sector tags omitted", ref_date_yyyymmdd)

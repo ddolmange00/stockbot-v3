@@ -101,17 +101,25 @@ class KrxMarketBreadthProvider:
         return self._snapshot
 
     def _build(self) -> MarketBreadthSnapshot | None:
-        """Whole-market completed snapshot → MarketBreadthSnapshot. Fetch failure / empty → None."""
+        """Whole-market completed snapshot → MarketBreadthSnapshot. Fetch failure / any-submarket-empty → None."""
         rows: dict[str, OhlcvSnapshotRow] = {}
         for sub in self._submarkets:
             try:
-                rows.update(self._snapshot_fetch(self._latest, sub))
+                sub_rows = self._snapshot_fetch(self._latest, sub)
             except Exception as exc:
                 log.warning(
                     "market_breadth: snapshot fetch failed for %s@%s: %s — breadth tag omitted",
                     sub, self._latest, exc,
                 )
                 return None
+            # 부분시장 결손 가드: 한 submarket이라도 빈 응답이면 None(KOSPI-only breadth가 KR-wide로 둔갑 방지).
+            if not sub_rows:
+                log.warning(
+                    "market_breadth: empty snapshot for submarket %s@%s — breadth tag omitted",
+                    sub, self._latest,
+                )
+                return None
+            rows.update(sub_rows)
         if not rows:
             log.warning("market_breadth: empty snapshot for %s — breadth tag omitted", self._latest)
             return None

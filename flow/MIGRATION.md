@@ -164,14 +164,15 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 | `scripts/aibrain/validate_state.py` regex `common/kis\|common/quant` → `engine/shared/kis\|quant` + `aibrain/engine/MANIFEST.sha256` re-bless | manifest 보호 파일 + protected_path(T1) · 훅이 자율 `manifest.py --generate` 차단 | **owner T1**: 순수 경로 rename 한정 자동 re-bless 승인됨(2026-06-22). owner가 `python scripts/aibrain/manifest.py --generate` 1회(또는 훅 우회) 실행 시 묶어 적용. order-path 안전분류는 파일명 기반이라 현재 무영향 |
 | 서술 문서의 구경로 참조(`docs/module_map.md`·flow research citation 등 `v3_discord.scanner.*`/`v3_trader.*`) | v3_discord/v3_trader 구조 전체가 이동 중 → per-stage 갱신=낭비·일관성 깨짐 | **migration-end 일괄 재조정**(module_map은 engine/ 구조로 재작성). 드리프트 감사(.claude/ 범위)·pytest 무영향이라 비차단. provenance 표기("← scanner/X")는 정상=유지 |
 
-## 5b. 데이터무결성 보완 backlog (Codex 적출 2026-06-22 · 우선순위 safety>mechanical)
+## 5b. 데이터무결성 보완 (Codex 적출 2026-06-22 · 부분시장 빈응답 계약위반)
 
-providers(datasources) 이동 검수 중 Codex 배치 스캔이 적출한 **부분시장(KOSDAQ) 빈응답 계약 위반** 3건. 전부
-"한 submarket이라도 빈응답이면 None"(docstring 계약) 미집행 → KOSPI-only 데이터가 KR-wide로 둔갑 → 후보/breadth/
-sector cohort·Track2 측정 오염. **다음 iteration에서 검증+수정**(per-submarket non-empty 가드 + 회귀테스트):
+providers 이동 검수 중 Codex 배치 스캔이 적출한 **부분시장(KOSDAQ) 빈응답** 3건(KOSPI-only가 KR-wide로 둔갑 →
+breadth/sector cohort·Track2 측정 오염). 맹신 금지로 3건 실코드 검증 → **#2·#3 수정완료, #1=owner 정책결정**.
 
-| # | 위치 | 상태 | 증상 |
+| # | 위치 | 상태 | 처리 |
 |---|---|---|---|
-| 1 | `engine/discovery/providers/krx_bar_provider.py:219,228` | Codex-flagged | KOSDAQ 빈응답 → KOSPI-only universe 통과(merged count만 검사) |
-| 2 | `engine/discovery/providers/krx_breadth_provider.py:103` | **verified**(_build이 ALL-empty `not rows`만 검사) | partial-empty → KOSPI-only breadth(STRONG 둔갑) |
-| 3 | `v3_discord/scanner/live_providers.py:133,138` | Codex-flagged | sector RS partial-empty → KOSPI-only benchmark(SECTOR_LEADING/LAGGING 오염) |
+| 2 | `krx_breadth_provider.py` | ✅ **fix** | per-submarket `if not sub_rows: return None`(merge 전)·docstring "any-submarket-empty→None"·회귀 test_partial_submarket_empty_is_none. Codex clean(both-present 불변) |
+| 3 | `live_providers.build_sector_rs_provider` | ✅ **fix** | per-market `if not mkt_rows: return None`(build_sector_members 전)·신규 test_live_providers.py(valid SectorClassRow로 실버그 충실 재현·Codex 지적 반영). Codex clean |
+| 1 | `krx_bar_provider.get_universe_bars` | ⚠️ **owner 결정**(미적용·REVERT) | **실제 production 위험**(KR 계약=KOSPI+KOSDAQ인데 floor가 merged TOTAL만 검사→KOSDAQ outage 시 KOSPI-only universe로 소형주 통째 누락). 단 #2/#3 같은 docstring 계약 부재 + 기존 test fixture가 KOSDAQ={} 의존 + **universe provider 실패정책=정책결정**(fail-loud abort=그날 후보 0 vs degraded KOSPI-only+alert). 권고=fail-loud(데이터무결성). owner 택1 시 가드+fixture rework |
+
+> 검증: pytest 4327(4324+신규 3)·ruff clean·Codex 재검수(#2/#3 clean·#1 risk 인정·#3 테스트 충실화 반영).

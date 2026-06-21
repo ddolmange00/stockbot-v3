@@ -21,6 +21,11 @@
   ALL-empty만 검사→partial-empty 시 KOSPI-only breadth) ③ `live_providers`(sector RS partial-empty→KOSPI-only benchmark).
   krx_ohlcv/universe/fundamentals/quote/factor/rs div0·None·lookahead = clean.
 
-## 보완 (다음 iteration 우선 — 데이터무결성 > mechanical)
-3건 전부 "한 submarket이라도 빈응답이면 None"(docstring 계약) 미집행 → per-submarket non-empty 가드 + 회귀테스트.
-#2 verified, #1·#3 차기 검증+수정. MIGRATION §5 backlog.
+## 보완 완료 (데이터무결성 — Codex 적출 3건, 2026-06-22)
+3건 실코드 검증(맹신 금지 2단계) → **#2·#3 수정완료, #1 owner 정책결정**(MIGRATION §5b):
+- **#2 krx_breadth**: per-submarket `if not sub_rows: return None`(merge 전)·docstring "any-submarket-empty→None"·회귀테스트.
+- **#3 sector_rs**: per-market `if not mkt_rows: return None`(build_sector_members 전)·신규 test_live_providers.py
+  (Codex 지적 반영해 valid SectorClassRow로 실버그[KOSPI-only benchmark 둔갑] 충실 재현).
+- **#1 krx_bar(REVERT·미적용)**: 실제 위험이나 계약 부재+기존 test가 KOSDAQ={} 의존+universe 실패정책(fail-loud vs
+  degraded)=owner 판단. "버그 아님" 아니라 **owner-accepted risk**로 격상(Codex 재검 반론 반영).
+- 검증: pytest **4327**(4324+신규 3)·ruff clean·Codex 재검수(#2/#3 clean).
