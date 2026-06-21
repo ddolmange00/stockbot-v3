@@ -84,6 +84,7 @@ from engine.risk.kill_switch import read_active
 from engine.risk.models import PortfolioState, RiskContext, RiskResult
 from engine.risk.risk_engine import RiskEngine, RiskParams
 from engine.risk.risk_score_tracker import RiskScoreTracker
+from engine.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
 from engine.risk.trading_arm import (
     MAX_ARM_MINUTES,
     TRADING_ARM_FILE,
@@ -141,7 +142,6 @@ from v3_trader.position.models import (
     PositionState,
 )
 from v3_trader.position.position_manager import PositionManager
-from v3_trader.position.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
 from v3_trader.runtime.capital_accounting import compute_gross_exposure
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import (

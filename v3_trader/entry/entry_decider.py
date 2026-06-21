@@ -37,6 +37,7 @@ from enum import StrEnum
 
 from engine.activation.activation.models import ActivationResult
 from engine.risk.models import RiskResult
+from engine.risk.risk_sizer import SizingResult
 from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
@@ -44,7 +45,6 @@ from engine.shared.contracts.entry_decision_schema import (
 )
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
-from v3_trader.position.risk_sizer import SizingResult
 
 log = get_logger(__name__)
 

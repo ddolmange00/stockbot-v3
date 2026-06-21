@@ -5,9 +5,9 @@ import pytest
 
 from engine.activation.activation.models import ActivationResult, ActivationState
 from engine.risk.models import HardBlockCode, RiskResult, SoftPenalty, SoftPenaltyCode
+from engine.risk.risk_sizer import SizingResult
 from engine.shared.contracts.entry_decision_schema import EntryAction
 from v3_trader.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
-from v3_trader.position.risk_sizer import SizingResult
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

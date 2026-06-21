@@ -104,7 +104,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 
 ### engine/07_risk_allocation/  (risk·sizing·allocator·capital) ★order-path 검수 최상
 - [x] ✅ **07/risk** ← trader/risk/{risk_engine,risk_score_tracker,kill_switch,trading_arm,models} → engine/risk (flat·collision-free·4 byte-identical+risk_engine intra-import·order-path[order_loop:135-139·entry_decider·orchestrator] import-only·adaptive 과도기·순환 0·hard-block 순서 보존·kill_switch fail-safe·MAX_ARM_MINUTES=720·**/codex-safety+/codex-redteam clean**·codex-safety.md 경로 갱신[drift audit])
-- [ ] ❎ **07/sizing** ← trader/position/risk_sizer ★D14(폴더 position이나 역할 sizing→07)
+- [x] ✅ **07/sizing** ← trader/position/risk_sizer → engine/risk/risk_sizer (★D14·R100 SHA256·order-path[order_loop:144·entry_decider·orchestrator·observe_loop·position __init__ re-export] import-only·SL↔수량 역비례+1R 고정·tier 경계 불변·순환 0·/codex-safety clean)
 - [ ] ❎ **07/capital** ← trader/runtime/capital_accounting(gross SSOT) · shared/quant/portfolio_allocator(Allocator·SHADOW 배선=attended)
 
 ### engine/08_entry_execution/  (decide·submit·OSM·reaper·tranche) ★order-path 검수 최상

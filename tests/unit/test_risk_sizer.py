@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_trader.position.risk_sizer import (
+from engine.risk.risk_sizer import (
     RiskSizer,
     SizingParams,
     TierBoundaries,

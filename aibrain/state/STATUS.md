@@ -92,8 +92,10 @@ activation_watch stage 종료(candidate_loader·activation·watch 3 ✅).** **07
 **07/risk ✅**(trader/risk 5모듈 flat→engine/risk·4 byte-identical+risk_engine intra-import·order-path[order_loop:135-139·entry_decider·orchestrator]
 import-only·risk_score_tracker→v3_trader.adaptive 과도기[순환 0]·**/codex-safety+/codex-redteam[xhigh] clean**: hard-block 체인 순서 보존·
 kill_switch fail-safe[missing=false·unreadable=true]·trading_arm MAX_ARM_MINUTES=720·kill_switch 파일경로 무손상; +drift audit 적출
-.claude/commands/codex-safety.md kill_switch 경로 engine/risk 갱신[test 강제]). **다음 07 ❎**: 07/sizing(trader/position/risk_sizer→engine/risk·★D14)→
-07/capital(trader/runtime/capital_accounting[gross SSOT]·shared/quant/portfolio_allocator[Allocator·이동만]). 완료 시 07 종료→08 entry.
+.claude/commands/codex-safety.md kill_switch 경로 engine/risk 갱신[test 강제]). **07/sizing ✅**(risk_sizer trader/position→engine/risk·R100 SHA256·★D14·
+order-path[order_loop:144·entry_decider·orchestrator·observe_loop·position __init__ re-export] import-only·SL↔수량 역비례+1R 고정·tier 경계 불변·
+/codex-safety clean). **다음 07 ❎(마지막)**: 07/capital(trader/runtime/capital_accounting[gross SSOT·order_loop 소비·/codex-safety]·
+shared/quant/portfolio_allocator[Allocator measure-first substrate·이동만]→engine/risk flat). 완료 시 07 종료→08 entry.
 ⚠️models.py 충돌→sub-package 유지(risk).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·

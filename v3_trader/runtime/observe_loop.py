@@ -52,6 +52,7 @@ from engine.activation.watch.engine_lens import lens_labels
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.watcher import Watcher, WatcherParams
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
+from engine.risk.risk_sizer import classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
@@ -92,7 +93,6 @@ from v3_trader.interface.telegram.alerts import (
     make_alert_sink,
 )
 from v3_trader.loop.signals_assembler import assemble_signals
-from v3_trader.position.risk_sizer import classify_market_cap_tier
 from v3_trader.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,

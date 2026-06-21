@@ -48,6 +48,7 @@ from engine.activation.watch.watcher import Watcher
 from engine.risk.models import PortfolioState, RiskContext, RiskResult
 from engine.risk.risk_engine import RiskEngine
 from engine.risk.risk_score_tracker import RiskScoreTracker
+from engine.risk.risk_sizer import RiskSizer, SizingResult, classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import DashboardState
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
@@ -80,7 +81,6 @@ from v3_trader.position.models import (
     PositionState,
 )
 from v3_trader.position.position_manager import PositionManager
-from v3_trader.position.risk_sizer import RiskSizer, SizingResult, classify_market_cap_tier
 
 log = get_logger(__name__)
 
