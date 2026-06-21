@@ -62,11 +62,13 @@ fail-loud]+MINOR 3[signed_drawdown_frac·zero_base 라벨·overflow 가드]). su
 order_loop 무접촉·Codex MINOR 2). **★Allocator pure substrate 완결**(`18c5e61` liquidity 통합 — 자료조사
 +portfolio_allocator+liquidity cap+통합·notional 축소시 risk 비례·ranked 예산 재분배·Codex SOUND·MINOR
 budget_passthrough). **deep-review 교차정합성 검수 완료**(`4d072ae`, ultracode Workflow 34 agent·6렌즈 →
-substrate 7파일 confirmed 2 MINOR 하드닝[_opt_float non-finite·feature_snapshot defensive copy]). **다음(자율)**: capital_accounting 추출 — **plan 작성 완료**(`92cfad2`, flow/07/plan/01: _compute_gross_exposure
-[order_loop.py:1868]+GrossExposure[1856]→v3_trader/runtime/capital_accounting.py·호출부 2곳[2913·2961]·verbatim
-sed 추출·검수단[전체 baseline+/codex-safety Codex gold+ultracode Workflow order-path 6렌즈+byte-identity
-직접실행 대조]). **order-path(order_loop=라이브 주문경로) 최고위험 byte-identity → 신선·집중 세션서 구현**(긴
-세션 압축 위험 회피). or 하락장 2단계(forward 게이트). order-path 배선·sector/corr/Kelly는 후속. flow/00 §3. 봇 off.
+substrate 7파일 confirmed 2 MINOR 하드닝[_opt_float non-finite·feature_snapshot defensive copy]). **★capital_accounting 추출 완료**(`cc3e64c`, plan `92cfad2`: order_loop._compute_gross_exposure+GrossExposure
+→ v3_trader/runtime/capital_accounting.py·verbatim sed byte-identity·호출부 2곳·order_loop import만). Codex
+/codex-safety(order-path) **byte-identity PASS**(CLASS/FUNCTION IDENTICAL·call-site 동일·import cycle 0·RG-M2
+cap invariant 보존)·CRITICAL[untracked→git add]+MAJOR[test_gross_exposure import 갱신] 반영·baseline 회귀 0.
+gross SSOT 분리=Allocator 선결 충족. **다음(자율)**: order-path 배선(entry would_allocate=allocate_portfolio
+SHADOW·gross/cash 소비)은 attended/SHADOW 후순위 or 하락장 2단계(forward 게이트) or 05 cutoff_ts. sector/corr/
+Kelly는 forward 후. flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
