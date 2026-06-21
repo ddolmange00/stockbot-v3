@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
+from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json
-from v3_discord.scanner.datasources.krx_ohlcv import OhlcvSnapshotRow
 from v3_discord.scanner.historical_replay import (
     HistoricalBarProvider,
     _premarket_instant,

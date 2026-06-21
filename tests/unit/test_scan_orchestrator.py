@@ -111,7 +111,7 @@ def test_universe_params_lowers_floor_for_measurement(tmp_path: Path):
     # M-INTAKE seam: 500억 소형주(거래대금 100억 ≥ 둘 다)는 생산 하한(시총 1000억)엔 탈락하나
     # 측정-전용 WATCH 하한(300억)을 universe_params로 주입하면 펀넬에 영입된다. universe_params=None
     # (기본)은 생산 동작 불변 — 거래 universe는 절대 안 낮춘다(설계 universe_reconciliation §3).
-    from v3_discord.scanner.datasources.krx_universe import UniverseParams
+    from engine.discovery.providers.krx_universe import UniverseParams
 
     small = _bar("SMALL", market_cap_krw=50_000_000_000)   # 500억 (300억 < x < 1000억)
     prov = FakeProvider({"SMALL": small})

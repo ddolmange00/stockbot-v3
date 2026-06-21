@@ -6,10 +6,10 @@ glob_total_shnu_qty·glob_total_seln_qty·seln_mbcr_name1..5·seln_mbcr_glob_yn_
 """
 from __future__ import annotations
 
+from engine.discovery.providers.kis_broker_provider import KisBrokerFlowProvider
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.client import KisApiError
 from v3_discord.scanner.broker_flow import compute_broker_flow_signal
-from v3_discord.scanner.datasources.kis_broker_provider import KisBrokerFlowProvider
 
 
 class _FakeClient:

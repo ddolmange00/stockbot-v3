@@ -27,6 +27,11 @@ from engine.discovery.gates.cheap_scout_runner import (
     DEFAULT_SCOUT_RVOL_MIN,
     DEFAULT_SCOUT_SCORE_MIN,
 )
+from engine.discovery.providers.krx_universe import (
+    KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
+    KR_MEASUREMENT_MIN_TURNOVER_KRW,
+    UniverseParams,
+)
 from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from engine.shared.utils.atomic_json import append_jsonl
 from engine.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
@@ -37,11 +42,6 @@ from engine.shared.utils.time_utils import (
     market_trading_date,
     utc_now,
     utc_now_iso,
-)
-from v3_discord.scanner.datasources.krx_universe import (
-    KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
-    KR_MEASUREMENT_MIN_TURNOVER_KRW,
-    UniverseParams,
 )
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.live_providers import (

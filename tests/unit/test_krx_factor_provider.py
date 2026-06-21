@@ -11,9 +11,9 @@ import math
 
 import pytest
 
+from engine.discovery.providers.krx_factor_provider import KrxFactorMomentumProvider
+from engine.discovery.providers.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
 from engine.shared.market_data.daily_bar import DailyBar
-from v3_discord.scanner.datasources.krx_factor_provider import KrxFactorMomentumProvider
-from v3_discord.scanner.datasources.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
 from v3_discord.scanner.factor_momentum import (
     DynamicMomentumParams,
     ResidualMomentumParams,
@@ -138,7 +138,7 @@ def test_lookahead_future_bar_excluded_from_stock_and_index():
 
     captured: dict[str, list[float]] = {}
     captured_index: list[list[float]] = []
-    import v3_discord.scanner.datasources.krx_factor_provider as mod
+    import engine.discovery.providers.krx_factor_provider as mod
     real_res = mod.compute_residual_momentum_map
 
     def spy(symbol_to_closes, market_closes, params=None):

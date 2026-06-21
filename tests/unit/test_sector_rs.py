@@ -11,7 +11,7 @@ import math
 import pandas as pd
 import pytest
 
-from v3_discord.scanner.datasources.krx_sector import (
+from engine.discovery.providers.krx_sector import (
     KrxSectorParseError,
     SectorClassRow,
     build_sector_members,

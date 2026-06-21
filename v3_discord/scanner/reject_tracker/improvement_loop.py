@@ -891,7 +891,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
 
-    from v3_discord.scanner.datasources.krx_session import authenticate_krx
+    from engine.discovery.providers.krx_session import authenticate_krx
     from v3_discord.scanner.reject_tracker.verdict_runner import _preimport_pykrx_quietly
 
     _preimport_pykrx_quietly()

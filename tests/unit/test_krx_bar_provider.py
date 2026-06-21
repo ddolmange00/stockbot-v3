@@ -8,9 +8,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from engine.discovery.providers.krx_bar_provider import KrxBarProvider
+from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow
 from engine.shared.market_data.daily_bar import DailyBar
-from v3_discord.scanner.datasources.krx_bar_provider import KrxBarProvider
-from v3_discord.scanner.datasources.krx_ohlcv import OhlcvSnapshotRow
 
 TODAY = "20260202"
 _KST = ZoneInfo("Asia/Seoul")
@@ -191,7 +191,7 @@ def test_floor_guard_fails_loud_on_degenerate_universe():
     """최신 세션 유효종목이 floor 미만 → KrxProviderError(잘못된 거래일/대량실패 표면화)."""
     import pytest
 
-    from v3_discord.scanner.datasources.krx_bar_provider import KrxProviderError
+    from engine.discovery.providers.krx_bar_provider import KrxProviderError
     all_dates = _sessions(24)
 
     def by_ticker_fn(date, market):  # 종목 2개뿐(< floor 500)

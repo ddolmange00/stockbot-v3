@@ -9,12 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.shared.kis.auth import KisAuthError
-from engine.shared.kis.client import KisApiError
-from v3_discord.scanner.datasources.kis_order_book_provider import (
+from engine.discovery.providers.kis_order_book_provider import (
     KisOrderBookProvider,
     _parse_snapshot,
 )
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError
 from v3_discord.scanner.order_book_imbalance import (
     ObiParams,
     OrderBookSnapshot,

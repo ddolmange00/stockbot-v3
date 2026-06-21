@@ -12,7 +12,7 @@ import types
 
 import pytest
 
-from v3_discord.scanner.datasources.krx_session import KrxAuthError, authenticate_krx
+from engine.discovery.providers.krx_session import KrxAuthError, authenticate_krx
 
 
 def test_missing_creds_raises_without_stdout(capsys):

@@ -1,7 +1,7 @@
 """KIS 펀더 fetch + assemble → Piotroski/SUE 입력 (T6, probe 검증 필드)."""
 from __future__ import annotations
 
-from v3_discord.scanner.datasources.kis_fundamentals import (
+from engine.discovery.providers.kis_fundamentals import (
     FINANCE_ENDPOINTS,
     assemble_snapshot,
     eps_series_annual,

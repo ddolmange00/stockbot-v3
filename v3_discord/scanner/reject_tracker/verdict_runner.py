@@ -35,6 +35,12 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
+from engine.discovery.providers.krx_ohlcv import (
+    OhlcvSnapshotRow,
+    fetch_ohlcv_by_ticker,
+    fetch_ohlcv_history,
+)
+from engine.discovery.providers.krx_session import authenticate_krx
 from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN
 from engine.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from engine.shared.utils.atomic_json import read_json_or_none, read_jsonl, write_json
@@ -42,12 +48,6 @@ from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.provenance import current_git_sha
 from engine.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date
-from v3_discord.scanner.datasources.krx_ohlcv import (
-    OhlcvSnapshotRow,
-    fetch_ohlcv_by_ticker,
-    fetch_ohlcv_history,
-)
-from v3_discord.scanner.datasources.krx_session import authenticate_krx
 from v3_discord.scanner.pipeline.candidate_ranker import SELECTION_POLICY
 from v3_discord.scanner.reject_tracker.baseline import SymbolForward, compute_baseline
 from v3_discord.scanner.reject_tracker.forward import compute_eod

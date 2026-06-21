@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from engine.discovery.providers.kis_intraday_provider import KisIntradayBarsProvider
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.client import KisApiError
-from v3_discord.scanner.datasources.kis_intraday_provider import KisIntradayBarsProvider
 
 
 def _payload(rows):

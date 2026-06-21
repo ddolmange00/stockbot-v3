@@ -45,22 +45,22 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from engine.discovery.providers.krx_bar_provider import (
+    KrxBarProvider,
+    _dash,
+    _default_calendar_fn,
+)
+from engine.discovery.providers.krx_ohlcv import (
+    OhlcvSnapshotRow,
+    fetch_ohlcv_by_ticker,
+    fetch_ohlcv_history,
+)
 from engine.shared.contracts.candidate_schema import parse_candidate_file
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json, write_json
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.provenance import new_run_id
-from v3_discord.scanner.datasources.krx_bar_provider import (
-    KrxBarProvider,
-    _dash,
-    _default_calendar_fn,
-)
-from v3_discord.scanner.datasources.krx_ohlcv import (
-    OhlcvSnapshotRow,
-    fetch_ohlcv_by_ticker,
-    fetch_ohlcv_history,
-)
 from v3_discord.scanner.models import BarData
 from v3_discord.scanner.pipeline.scan_orchestrator import ScanReport, run_scan
 
@@ -458,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
     # KIS-firewalled env load + KRX MDC login (same gate the verdict/backtest runners use).
     settings = load_env(args.env_file)
     DiscordEnvGuard.check(settings)
-    from v3_discord.scanner.datasources.krx_session import authenticate_krx
+    from engine.discovery.providers.krx_session import authenticate_krx
 
     authenticate_krx(settings)
 

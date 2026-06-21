@@ -71,7 +71,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **discovery/gates** ← scanner/gates/* (4모듈·byte-identical·7 소비처 재배선·Codex clean·4323 회귀 0)
 - [x] ✅ **discovery/classify** ← scanner/pipeline/candidate_type_classifier (byte-identical + 보완[vwap div-by-zero 가드]·Codex clean·pytest 4324)
 - [ ] ❎ **01/orchestration** ← scanner/pipeline/{scan_orchestrator,provider_bundle} + scanner/live_providers ★결정D5/D6
-- [ ] ❎ **01/providers** ← scanner/datasources/ (20, fetch 인프라) — 확정: 01/providers (D7)
+- [x] ✅ **discovery/providers** ← scanner/datasources/ (20파일·rename datasources→providers·41 재배선·Codex 이동 clean·4324 회귀 0) ⚠️3 MAJOR parser 버그 적출→§5 보완 backlog
 
 ### engine/02_signals/  (route·specialist·enrich)
 - [ ] ❎ **02/specialists** ← scanner/specialists/* (32+adapters) + scanner/{anchored_vwap,connors_rsi,htf_support,weekly_bars,level_confluence,intraday_signals,trend_state? } · per-stock 차트/지표 디텍터
@@ -163,3 +163,15 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 |---|---|---|
 | `scripts/aibrain/validate_state.py` regex `common/kis\|common/quant` → `engine/shared/kis\|quant` + `aibrain/engine/MANIFEST.sha256` re-bless | manifest 보호 파일 + protected_path(T1) · 훅이 자율 `manifest.py --generate` 차단 | **owner T1**: 순수 경로 rename 한정 자동 re-bless 승인됨(2026-06-22). owner가 `python scripts/aibrain/manifest.py --generate` 1회(또는 훅 우회) 실행 시 묶어 적용. order-path 안전분류는 파일명 기반이라 현재 무영향 |
 | 서술 문서의 구경로 참조(`docs/module_map.md`·flow research citation 등 `v3_discord.scanner.*`/`v3_trader.*`) | v3_discord/v3_trader 구조 전체가 이동 중 → per-stage 갱신=낭비·일관성 깨짐 | **migration-end 일괄 재조정**(module_map은 engine/ 구조로 재작성). 드리프트 감사(.claude/ 범위)·pytest 무영향이라 비차단. provenance 표기("← scanner/X")는 정상=유지 |
+
+## 5b. 데이터무결성 보완 backlog (Codex 적출 2026-06-22 · 우선순위 safety>mechanical)
+
+providers(datasources) 이동 검수 중 Codex 배치 스캔이 적출한 **부분시장(KOSDAQ) 빈응답 계약 위반** 3건. 전부
+"한 submarket이라도 빈응답이면 None"(docstring 계약) 미집행 → KOSPI-only 데이터가 KR-wide로 둔갑 → 후보/breadth/
+sector cohort·Track2 측정 오염. **다음 iteration에서 검증+수정**(per-submarket non-empty 가드 + 회귀테스트):
+
+| # | 위치 | 상태 | 증상 |
+|---|---|---|---|
+| 1 | `engine/discovery/providers/krx_bar_provider.py:219,228` | Codex-flagged | KOSDAQ 빈응답 → KOSPI-only universe 통과(merged count만 검사) |
+| 2 | `engine/discovery/providers/krx_breadth_provider.py:103` | **verified**(_build이 ALL-empty `not rows`만 검사) | partial-empty → KOSPI-only breadth(STRONG 둔갑) |
+| 3 | `v3_discord/scanner/live_providers.py:133,138` | Codex-flagged | sector RS partial-empty → KOSPI-only benchmark(SECTOR_LEADING/LAGGING 오염) |

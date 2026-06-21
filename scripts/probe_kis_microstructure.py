@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
-from v3_discord.scanner.datasources.kis_quote_feed import build_quote_client
+from engine.discovery.providers.kis_quote_feed import build_quote_client
 
 _TICKER = "005930"
 

@@ -45,6 +45,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from engine.discovery.providers.krx_ohlcv import fetch_ohlcv_history
+from engine.discovery.providers.krx_session import authenticate_krx
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.quant.backtest import SignalPath, run_backtest
 from engine.shared.quant.cost_model import DEFAULT_KR_COST
@@ -62,8 +64,6 @@ from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.time_utils import market_trading_date
-from v3_discord.scanner.datasources.krx_ohlcv import fetch_ohlcv_history
-from v3_discord.scanner.datasources.krx_session import authenticate_krx
 from v3_discord.scanner.reject_tracker.models import VerdictParams, resolve_turnover_krw
 from v3_discord.scanner.reject_tracker.tag_verdict import forward_session_complete
 from v3_discord.scanner.reject_tracker.verdict_runner import (

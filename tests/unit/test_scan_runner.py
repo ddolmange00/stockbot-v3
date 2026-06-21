@@ -71,11 +71,11 @@ def test_measurement_scan_surfaces_small_cap_and_no_leak(tmp_path: Path):
 
 def test_watch_universe_below_trade_floor_but_positive():
     # 측정 하한 < 거래 하한(절대 안 낮춤) ∧ 양수(생존 상장 경계).
-    from v3_discord.scan_runner import WATCH_UNIVERSE
-    from v3_discord.scanner.datasources.krx_universe import (
+    from engine.discovery.providers.krx_universe import (
         KR_MIN_MARKET_CAP_KRW,
         KR_MIN_TURNOVER_KRW,
     )
+    from v3_discord.scan_runner import WATCH_UNIVERSE
 
     assert 0 < WATCH_UNIVERSE.min_market_cap < KR_MIN_MARKET_CAP_KRW
     assert 0 < WATCH_UNIVERSE.min_turnover < KR_MIN_TURNOVER_KRW
@@ -87,7 +87,7 @@ def test_build_live_provider_requires_krx_auth():
     A-1: build_live_provider가 NotImplementedError stub → KRX provider 배선으로 전환됨.
     빈 스캔 dangling 대신, 인증 실패를 명시적으로 표면화(자격증명 미누출).
     """
-    from v3_discord.scanner.datasources.krx_session import KrxAuthError
+    from engine.discovery.providers.krx_session import KrxAuthError
 
     with pytest.raises(KrxAuthError):
         build_live_provider(Settings({}, "test"))
@@ -271,7 +271,7 @@ def test_build_news_provider_returns_none_without_keys():
 
 
 def test_build_news_provider_with_keys():
-    from v3_discord.scanner.datasources.naver_news import NaverNewsProvider
+    from engine.discovery.providers.naver_news import NaverNewsProvider
 
     p = build_news_provider(
         Settings({"NAVER_CLIENT_ID": "x", "NAVER_CLIENT_SECRET": "y"}, "test")
@@ -434,9 +434,9 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     from types import SimpleNamespace
 
     import v3_discord.scan_runner as sr
+    from engine.discovery.providers.kis_intraday_provider import KisIntradayBarsProvider
     from engine.shared.kis.client import KisApiError
     from engine.shared.market_data.market_session import ScanProfile
-    from v3_discord.scanner.datasources.kis_intraday_provider import KisIntradayBarsProvider
     from v3_discord.scanner.scan_profile import CAP_DAILY_BARS
 
     out = tmp_path / "c"
@@ -465,7 +465,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
         def query(self, *, tr_id, path, params):
             return {"output1": []}  # empty book → None (success, not an error)
 
-    from v3_discord.scanner.datasources.kis_order_book_provider import KisOrderBookProvider
+    from engine.discovery.providers.kis_order_book_provider import KisOrderBookProvider
 
     monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _FakeKrx())
     monkeypatch.setattr(

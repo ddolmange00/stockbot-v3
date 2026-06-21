@@ -10,8 +10,7 @@ import math
 import pandas as pd
 import pytest
 
-from engine.shared.market_data.daily_bar import DailyBar
-from v3_discord.scanner.datasources.krx_ohlcv import (
+from engine.discovery.providers.krx_ohlcv import (
     KrxOhlcvParseError,
     OhlcvSnapshotRow,
     fetch_ohlcv_by_ticker,
@@ -19,6 +18,7 @@ from v3_discord.scanner.datasources.krx_ohlcv import (
     parse_ohlcv_by_ticker_frame,
     parse_ohlcv_history_frame,
 )
+from engine.shared.market_data.daily_bar import DailyBar
 
 _BY_TICKER_COLS = ["시가", "고가", "저가", "종가", "거래량", "거래대금", "등락률", "시가총액"]
 _BY_DATE_COLS = ["시가", "고가", "저가", "종가", "거래량", "등락률"]

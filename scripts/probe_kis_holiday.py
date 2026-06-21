@@ -23,7 +23,7 @@ import json
 
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
-from v3_discord.scanner.datasources.kis_quote_feed import build_quote_client
+from engine.discovery.providers.kis_quote_feed import build_quote_client
 
 log = get_logger(__name__)
 

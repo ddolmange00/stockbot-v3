@@ -33,8 +33,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow, fetch_ohlcv_by_ticker
 from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.datasources.krx_ohlcv import OhlcvSnapshotRow, fetch_ohlcv_by_ticker
 from v3_discord.scanner.market_breadth import (
     BreadthMember,
     MarketBreadthParams,

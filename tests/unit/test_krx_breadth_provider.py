@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from v3_discord.scanner.datasources.krx_breadth_provider import KrxMarketBreadthProvider
-from v3_discord.scanner.datasources.krx_ohlcv import OhlcvSnapshotRow
+from engine.discovery.providers.krx_breadth_provider import KrxMarketBreadthProvider
+from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow
 
 LATEST = "20260605"
 

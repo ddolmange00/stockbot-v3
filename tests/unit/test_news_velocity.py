@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from v3_discord.scanner.datasources.naver_news import (
+from engine.discovery.providers.naver_news import (
     NaverNewsParseError,
     fetch_naver_news,
     parse_news_articles,
@@ -253,7 +253,7 @@ def test_enrich_news_no_surge_returns_empty():
 
 def test_provider_resolves_name_and_searches():
     """티커 → 종목명 변환 후 그 종목명으로 검색."""
-    from v3_discord.scanner.datasources.naver_news import NaverNewsProvider
+    from engine.discovery.providers.naver_news import NaverNewsProvider
 
     captured = {}
 
@@ -273,7 +273,7 @@ def test_provider_resolves_name_and_searches():
 
 def test_provider_caches_name_lookup():
     """같은 티커 2회 → ticker_name_fn 1회만 호출(캐시)."""
-    from v3_discord.scanner.datasources.naver_news import NaverNewsProvider
+    from engine.discovery.providers.naver_news import NaverNewsProvider
 
     calls = []
 
@@ -291,7 +291,7 @@ def test_provider_caches_name_lookup():
 
 def test_provider_name_lookup_failure_returns_empty():
     """종목명 조회 예외 → [](fail-soft, 스캔 보호)."""
-    from v3_discord.scanner.datasources.naver_news import NaverNewsProvider
+    from engine.discovery.providers.naver_news import NaverNewsProvider
 
     def boom(t):
         raise RuntimeError("krx down")
@@ -304,7 +304,7 @@ def test_provider_name_lookup_failure_returns_empty():
 
 def test_provider_empty_name_returns_empty():
     """종목명이 빈/None → [](검색 skip)."""
-    from v3_discord.scanner.datasources.naver_news import NaverNewsProvider
+    from engine.discovery.providers.naver_news import NaverNewsProvider
 
     provider = NaverNewsProvider(
         "id", "sec", ticker_name_fn=lambda t: "", fetch_fn=lambda u, p, h: {"items": []}
@@ -320,7 +320,7 @@ def test_provider_non_str_name_returns_empty():
     """
     import pandas as pd
 
-    from v3_discord.scanner.datasources.naver_news import NaverNewsProvider
+    from engine.discovery.providers.naver_news import NaverNewsProvider
 
     provider = NaverNewsProvider(
         "id", "sec",
@@ -332,7 +332,7 @@ def test_provider_non_str_name_returns_empty():
 
 def test_provider_fetch_failure_returns_empty():
     """뉴스 fetch 예외(NaverNewsError) → [](fail-soft)."""
-    from v3_discord.scanner.datasources.naver_news import NaverNewsError, NaverNewsProvider
+    from engine.discovery.providers.naver_news import NaverNewsError, NaverNewsProvider
 
     def bad_fetch(url, params, headers):
         raise NaverNewsError("rate limited")
@@ -345,7 +345,7 @@ def test_provider_fetch_failure_returns_empty():
 
 def test_provider_unexpected_fetch_exception_returns_empty():
     """예상외 예외(NaverNewsError 아님)도 [](fail-soft 계약: 스캔 보호)."""
-    from v3_discord.scanner.datasources.naver_news import NaverNewsProvider
+    from engine.discovery.providers.naver_news import NaverNewsProvider
 
     def boom_fetch(url, params, headers):
         raise ValueError("unexpected parse failure")

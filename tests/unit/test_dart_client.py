@@ -6,7 +6,7 @@ import zipfile
 
 import pytest
 
-from v3_discord.scanner.datasources.dart_client import (
+from engine.discovery.providers.dart_client import (
     DartApiError,
     DartDisclosureProvider,
     fetch_corp_code_map,

@@ -41,14 +41,14 @@ import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from engine.shared.market_data.daily_bar import DailyBar
-from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.datasources.krx_ohlcv import fetch_ohlcv_history, fetch_symbols_concurrent
-from v3_discord.scanner.datasources.krx_universe import (
+from engine.discovery.providers.krx_ohlcv import fetch_ohlcv_history, fetch_symbols_concurrent
+from engine.discovery.providers.krx_universe import (
     UniverseRow,
     fetch_universe,
     filter_universe_rows,
 )
+from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.rs_rating import (
     RsRatingParams,
     RsRatingSignal,
