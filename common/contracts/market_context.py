@@ -10,6 +10,7 @@ common 승격(architecture.md 정합·단방향 base).
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 
 BOARDS = frozenset({"KOSPI", "KOSDAQ"})
@@ -145,7 +146,11 @@ _BOARD_SCALAR_FIELDS = (
 
 
 def _opt_float(v: object) -> float | None:
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    # finite only — non-finite(nan/inf)는 None. 'None=산출 불가 정직' 계약 + trade_journal._opt_float 정합
+    # (deep-review drift trap): 2단계 cohort 소비자가 nan/inf 로 regime-sliced aggregate 를 오염하는 것 차단.
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return float(v)
 
 
 def _theme_from_dict(t: object) -> ThemeHeat | None:

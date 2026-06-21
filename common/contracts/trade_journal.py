@@ -213,6 +213,10 @@ class EntrySnapshot:
     policy_version: str | None = None
 
     def __post_init__(self) -> None:
+        # frozen dataclass라 caller dict가 by-reference로 저장됨 → 생성 후 caller가 mutate하면 아래
+        # look-ahead guard를 우회(deep-review aliasing hole). defensive copy로 구조 가드를 self-contained
+        # 하게(생성 시점 이후 caller mutation이 to_dict 직렬화에 새지 않음).
+        object.__setattr__(self, "feature_snapshot", dict(self.feature_snapshot))
         leaked = sorted(
             k for k in self.feature_snapshot if str(k).startswith(_LOOKAHEAD_SNAPSHOT_PREFIXES)
         )

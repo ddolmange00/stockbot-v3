@@ -119,3 +119,10 @@ def test_hard_block_invalid_reason_dropped():
     assert MarketContext.from_dict({"hard_block": {"reason": "panic"}}).hard_block is None
     ok = MarketContext.from_dict({"hard_block": {"reason": "sidecar", "detail": "x"}})
     assert ok.hard_block is not None and ok.hard_block.reason == "sidecar"
+
+
+def test_from_dict_rejects_nonfinite_numeric():
+    # non-finite(nan/inf) → None (finite only·trade_journal._opt_float 정합, deep-review drift trap)
+    assert MarketContext.from_dict({"cross_board_divergence_20d": float("nan")}).cross_board_divergence_20d is None
+    assert MarketContext.from_dict({"cross_board_divergence_20d": float("inf")}).cross_board_divergence_20d is None
+    assert MarketContext.from_dict({"cross_board_divergence_20d": 0.5}).cross_board_divergence_20d == 0.5

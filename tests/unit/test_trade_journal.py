@@ -215,6 +215,14 @@ def test_feature_snapshot_rejects_lookahead_keys():
     EntrySnapshot(**_entry_kwargs(feature_snapshot={"market_regime": "broad_strength", "scout_score": 0.8, "rank": 3}))
 
 
+def test_feature_snapshot_defensive_copy_blocks_post_construction_mutation():
+    # 생성 후 caller dict mutation이 EntrySnapshot 직렬화에 새면 안 됨 (deep-review aliasing hole)
+    d = {"scout_score": 0.8}
+    es = EntrySnapshot(**_entry_kwargs(feature_snapshot=d))
+    d["realized_net_pnl_krw"] = 99999.0  # caller가 생성 후 look-ahead 키 주입
+    assert "realized_net_pnl_krw" not in es.to_dict()["feature_snapshot"]  # defensive copy로 차단
+
+
 def test_unknown_event_type_raises():
     # event_type엔 honest-unknown 멤버 없음 → CORRECTION 발명 대신 raise (Codex MINOR-1)
     with pytest.raises(ValueError):
