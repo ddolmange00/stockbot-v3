@@ -24,7 +24,7 @@ from typing import Any
 
 # DailyHistoryProvider / StockStatusProvider are Protocols defined in scan_orchestrator. Importing
 # the names here is safe (scan_orchestrator does NOT import this module — no cycle).
-from v3_discord.scanner.pipeline.scan_orchestrator import (
+from engine.discovery.orchestration.scan_orchestrator import (
     DailyHistoryProvider,
     StockStatusProvider,
 )

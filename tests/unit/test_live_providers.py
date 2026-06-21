@@ -7,7 +7,7 @@ LAGGING 태그·Track2 cohort를 오염시켰다. network 0(fetch_sector_classif
 """
 from __future__ import annotations
 
-import v3_discord.scanner.live_providers as lp
+import engine.discovery.orchestration.live_providers as lp
 from engine.discovery.providers.krx_sector import SectorClassRow
 
 

@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from engine.discovery.orchestration.scan_orchestrator import ScanReport, run_scan
 from engine.discovery.providers.krx_bar_provider import (
     KrxBarProvider,
     _dash,
@@ -62,7 +63,6 @@ from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.provenance import new_run_id
 from v3_discord.scanner.models import BarData
-from v3_discord.scanner.pipeline.scan_orchestrator import ScanReport, run_scan
 
 log = get_logger(__name__)
 

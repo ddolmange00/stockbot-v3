@@ -70,7 +70,8 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 ### engine/01_discovery/  (universe·gate·scout·classify)
 - [x] ✅ **discovery/gates** ← scanner/gates/* (4모듈·byte-identical·7 소비처 재배선·Codex clean·4323 회귀 0)
 - [x] ✅ **discovery/classify** ← scanner/pipeline/candidate_type_classifier (byte-identical + 보완[vwap div-by-zero 가드]·Codex clean·pytest 4324)
-- [ ] ❎ **01/orchestration** ← scanner/pipeline/{scan_orchestrator,provider_bundle} + scanner/live_providers ★결정D5/D6
+- [x] ✅ **discovery/orchestration** ← scanner/pipeline/{scan_orchestrator,provider_bundle} + scanner/live_providers (3모듈 byte-identical·Codex 이동 clean·순환 0·4327 회귀 0) ⚠️Codex C count-mismatch→§5b deferred(05)
+  - **⇒ discovery stage 완료** (gates·classify·providers·orchestration ✅)
 - [x] ✅ **discovery/providers** ← scanner/datasources/ (20파일·rename datasources→providers·41 재배선·Codex 이동 clean·4324 회귀 0) ⚠️3 MAJOR parser 버그 적출→§5 보완 backlog
 
 ### engine/02_signals/  (route·specialist·enrich)
@@ -174,5 +175,6 @@ breadth/sector cohort·Track2 측정 오염). 맹신 금지로 3건 실코드 �
 | 2 | `krx_breadth_provider.py` | ✅ **fix** | per-submarket `if not sub_rows: return None`(merge 전)·docstring "any-submarket-empty→None"·회귀 test_partial_submarket_empty_is_none. Codex clean(both-present 불변) |
 | 3 | `live_providers.build_sector_rs_provider` | ✅ **fix** | per-market `if not mkt_rows: return None`(build_sector_members 전)·신규 test_live_providers.py(valid SectorClassRow로 실버그 충실 재현·Codex 지적 반영). Codex clean |
 | 1 | `krx_bar_provider.get_universe_bars` | ⚠️ **owner 결정**(미적용·REVERT) | **실제 production 위험**(KR 계약=KOSPI+KOSDAQ인데 floor가 merged TOTAL만 검사→KOSDAQ outage 시 KOSPI-only universe로 소형주 통째 누락). 단 #2/#3 같은 docstring 계약 부재 + 기존 test fixture가 KOSDAQ={} 의존 + **universe provider 실패정책=정책결정**(fail-loud abort=그날 후보 0 vs degraded KOSPI-only+alert). 권고=fail-loud(데이터무결성). owner 택1 시 가드+fixture rework |
+| C | `scan_orchestrator.py:359,459` + `candidate_writer.py`(05) | ⏳ **05 deferred**(LOW) | ScanReport.candidate_count·reject accepted_count = `min(len(ranked),top_n)` 사전계산인데 writer가 whitelist 위반 후보 quarantine→backfill. 불일치는 quarantine ∧ thin-ranked(backfill 부족) 조건만(희귀). 근본=writer가 path만 반환. **05 candidate_writer 이동 시** writer 실제 count 반환+orchestrator 배선+회귀테스트(반환계약 변경=그 유닛이 clean). Codex 적출·검증완료 |
 
 > 검증: pytest 4327(4324+신규 3)·ruff clean·Codex 재검수(#2/#3 clean·#1 risk 인정·#3 테스트 충실화 반영).

@@ -27,6 +27,31 @@ from engine.discovery.gates.cheap_scout_runner import (
     DEFAULT_SCOUT_RVOL_MIN,
     DEFAULT_SCOUT_SCORE_MIN,
 )
+from engine.discovery.orchestration.live_providers import (
+    _shared_quote_client_or_none,
+    build_broker_provider,
+    build_credit_provider,
+    build_disclosure_provider,
+    build_factor_momentum_provider,
+    build_fundamentals_provider,
+    build_live_intraday_provider,
+    build_live_provider,
+    build_market_breadth_provider,
+    build_news_provider,
+    build_order_book_provider,
+    build_rs_rating_provider,
+    build_sector_rs_provider,
+    build_status_provider,
+)
+from engine.discovery.orchestration.provider_bundle import ScannerProviderBundle
+from engine.discovery.orchestration.scan_orchestrator import (
+    BarProvider,
+    DailyHistoryProvider,
+    RejectSink,
+    ScanReport,
+    StockStatusProvider,
+    run_scan,
+)
 from engine.discovery.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
@@ -44,31 +69,6 @@ from engine.shared.utils.time_utils import (
     utc_now_iso,
 )
 from v3_discord.scanner.engine_registry import EngineToggleConfig
-from v3_discord.scanner.live_providers import (
-    _shared_quote_client_or_none,
-    build_broker_provider,
-    build_credit_provider,
-    build_disclosure_provider,
-    build_factor_momentum_provider,
-    build_fundamentals_provider,
-    build_live_intraday_provider,
-    build_live_provider,
-    build_market_breadth_provider,
-    build_news_provider,
-    build_order_book_provider,
-    build_rs_rating_provider,
-    build_sector_rs_provider,
-    build_status_provider,
-)
-from v3_discord.scanner.pipeline.provider_bundle import ScannerProviderBundle
-from v3_discord.scanner.pipeline.scan_orchestrator import (
-    BarProvider,
-    DailyHistoryProvider,
-    RejectSink,
-    ScanReport,
-    StockStatusProvider,
-    run_scan,
-)
 from v3_discord.scanner.reject_tracker.models import RejectRecord
 from v3_discord.scanner.scan_profile import (
     CAP_MINUTE_BARS,

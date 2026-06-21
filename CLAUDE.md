@@ -73,8 +73,12 @@ orchestration; flow/ 문서 폴더는 01~12 유지·MIGRATION §1.5 매핑표). 
 둔갑·cohort 오염). **데이터무결성 보완 완료**(맹신 금지 2단계 검증): **#2 krx_breadth·#3 sector_rs(live_providers)
 수정**(per-submarket/market non-empty→None·회귀테스트 3·Codex 재검 clean·#3 valid SectorClassRow 충실화)·**#1 krx_bar
 =owner 정책결정**(REVERT — 실제 위험이나 계약부재+기존 test KOSDAQ={} 의존+universe 실패정책[fail-loud vs degraded]
-=owner 판단·MIGRATION §5b). pytest **4327**(4324+3). **다음=engine/discovery/orchestration**(← pipeline/scan_orchestrator,
-provider_bundle·scan_profile·live_providers 동반 검토) → 이후 02 signals. 예상 35–40 루프. 봇 off. 문서 구경로=migration-end 일괄.
+=owner 판단·MIGRATION §5b). pytest **4327**(4324+3). **`discovery/orchestration` 완료**(scan_orchestrator 650줄+
+provider_bundle+live_providers byte-identical 이동·Codex 이동 clean·순환 0; Codex C[ScanReport count vs writer
+quarantine backfill 불일치·LOW]=05 candidate_writer 이동 시 수정·§5b). **⇒ discovery stage 완료**(gates·classify·
+providers·orchestration ✅; 잔여 #1 krx_bar owner·C count 05). **다음 stage=02 signals**(첫 ❎=02/specialists ← scanner/
+specialists 32+adapters, 또는 02/factors·flow_signals·fundamentals·event·enrich·route·indicator_feed). 예상 35–40 루프.
+봇 off. 문서 구경로=migration-end 일괄.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from engine.discovery.orchestration.scan_orchestrator import BarProvider, DailyHistoryProvider
 from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json
@@ -27,7 +28,6 @@ from v3_discord.scanner.historical_replay import (
     replay_dates,
 )
 from v3_discord.scanner.models import BarData
-from v3_discord.scanner.pipeline.scan_orchestrator import BarProvider, DailyHistoryProvider
 from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
     build_signal_paths,
     discover_configs,

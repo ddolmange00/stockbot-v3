@@ -7,14 +7,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from engine.shared.market_data.daily_bar import DailyBar
-from engine.shared.utils.atomic_json import read_json
-from v3_discord.scanner.models import BarData
-from v3_discord.scanner.pipeline.scan_orchestrator import (
+from engine.discovery.orchestration.scan_orchestrator import (
     BarProvider,
     DailyHistoryProvider,
     run_scan,
 )
+from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.utils.atomic_json import read_json
+from v3_discord.scanner.models import BarData
 from v3_discord.scanner.reject_tracker.models import Gate, GateResult
 from v3_discord.scanner.supply_flow import InvestorFlowDay
 

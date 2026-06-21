@@ -11,6 +11,9 @@ from datetime import datetime, timedelta
 
 import httpx
 
+from engine.discovery.orchestration.scan_orchestrator import (
+    StockStatusProvider,
+)
 from engine.discovery.providers.dart_client import DartDisclosureProvider
 from engine.discovery.providers.kis_broker_provider import KisBrokerFlowProvider
 from engine.discovery.providers.kis_credit_provider import KisCreditBalanceProvider
@@ -34,9 +37,6 @@ from engine.shared.kis.config import KisConfigError
 from engine.shared.utils.env_loader import Settings
 from engine.shared.utils.logging import get_logger
 from v3_discord.scanner.dart_disclosure import DisclosureAssessment
-from v3_discord.scanner.pipeline.scan_orchestrator import (
-    StockStatusProvider,
-)
 from v3_discord.scanner.sector_rs import SectorRsLookup
 from v3_discord.scanner.signal_enrichment import (
     CreditBalanceProvider,
