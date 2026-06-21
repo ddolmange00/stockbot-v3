@@ -11,6 +11,13 @@ import threading
 import httpx
 import pytest
 
+from engine.activation.candidate_loader.models import (
+    LoadReport,
+    RejectedFile,
+    RejectReason,
+    SkippedFile,
+    SkipReason,
+)
 from engine.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
@@ -18,13 +25,6 @@ from engine.shared.contracts.candidate_schema import (
     DataQuality,
     EngineFamilyScores,
     KeyLevels,
-)
-from v3_trader.candidate_loader.models import (
-    LoadReport,
-    RejectedFile,
-    RejectReason,
-    SkippedFile,
-    SkipReason,
 )
 from v3_trader.interface.telegram.alerts import (
     BackgroundNotifier,

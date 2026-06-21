@@ -1,4 +1,4 @@
-"""Tests for v3_trader.candidate_loader.load_report -- the watchlist input boundary.
+"""Tests for engine.activation.candidate_loader.load_report -- the watchlist input boundary.
 
 Covers the C1-C10 branch table in loader.py. Files are written to tmp_path only; shared/
 is never touched. _valid() builds a schema-valid candidate.v1 dict via the contract
@@ -8,6 +8,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from engine.activation.candidate_loader import (
+    RejectReason,
+    SkipReason,
+    load_report,
+)
 from engine.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
@@ -18,11 +23,6 @@ from engine.shared.contracts.candidate_schema import (
 )
 from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.time_utils import candidate_expires_at
-from v3_trader.candidate_loader import (
-    RejectReason,
-    SkipReason,
-    load_report,
-)
 
 _TODAY = "2026-05-29"
 

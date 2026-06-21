@@ -26,9 +26,9 @@ from pathlib import Path
 
 import httpx
 
+from engine.activation.candidate_loader.models import LoadReport
 from engine.shared.utils.atomic_json import append_jsonl, utc_now_iso
 from engine.shared.utils.logging import get_logger
-from v3_trader.candidate_loader.models import LoadReport
 
 log = get_logger(__name__)
 

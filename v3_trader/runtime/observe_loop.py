@@ -1062,8 +1062,8 @@ def _load_candidates(settings: Settings) -> list[CandidateItem]:
     '정상 0건' (P1-5/AC-7). Partial success (any accepted) never raises.
     """
     # imported lazily to avoid coupling module import to the intake entrypoint
-    from v3_trader.candidate_loader import load_report
-    from v3_trader.candidate_loader.models import RejectReason
+    from engine.activation.candidate_loader import load_report
+    from engine.activation.candidate_loader.models import RejectReason
     from v3_trader.main import expected_trading_date, parse_markets
 
     markets = parse_markets(settings.get("TRADER_MARKETS"))

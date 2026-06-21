@@ -98,7 +98,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **05/write** ← scanner/pipeline/candidate_writer → engine/boundary (이동 R100 `9d2c0f9` + §5b-C fix[CandidateWriteResult written_count·ScanReport.candidate_count truthful·회귀 2·4331]·Codex A/B clean·§5b-C2[reject-side] deferred) · ⚠️shared/candidates/*.json 계약·atomic 보존 · **⇒ 05 boundary stage 종료**
 
 ### engine/06_activation_watch/  (load·activation·watch·invalidation)
-- [ ] ❎ **06/candidate_loader** ← trader/candidate_loader/{loader,models} + runtime/candidate_state(S-B1 reducer) + observe_loop의 CandidateReloader 이관(위치결합 해소)
+- [~] 🔧 **06/candidate_loader**: **패키지 이동 ✅**(trader/candidate_loader{loader,models,__init__} 통째→engine/activation/candidate_loader·models R100·소비처 6 재배선·observe_loop lazy import·/codex-safety clean) · ⏳ candidate_state(S-B1 reducer)+observe_loop CandidateReloader 이관(위치결합 해소)=byte-identity 초과 별도 슬라이스 보류
 - [ ] ❎ **06/activation** ← trader/activation/{activation_engine,conditions,defaults,models,rvol_band}(kospi_regime 제외→03)
 - [ ] ❎ **06/watch** ← trader/watch/{watcher,watch_queue,invalidation,engine_lens,models}
 

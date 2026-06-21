@@ -79,8 +79,12 @@ engine.signals.*·순환 0·family inert·Codex clean). **⇒ 04 ranking_scenari
 회귀테스트 2·**baseline 4329→4331**·Codex A/B clean). **§5b-C 해소**. ⚠️**§5b-C2 신규 deferred**(Codex 채택·맹신 금지 ①사실검증: reject
 UniverseBaseline.accepted_count/RANK_QUOTA[ranked[top_n:]]도 실제 written set 기준이어야=accepted_hit_rate 분모/분류 왜곡[verdict_runner:364]·
 내 "reorder 불가" 오판 정정[market_breadth:404<write:430→reject를 write 後 재배치 feasible]·근본=writer accepted_symbols 노출=measure-integrity
-재설계·focused/owner). **baseline pytest = 4331**. **다음 = 06 activation 진입**(engine/06_activation_watch→engine/activation §1.5):
-06/candidate_loader·06/activation·06/watch ← trader/{candidate_loader,activation,watch} (order-path 인접 다수→/codex-safety).
+재설계·focused/owner). **baseline pytest = 4331**.
+**06 activation 진입**(engine/activation 신설). **06/candidate_loader 패키지 이동 ✅**(trader/candidate_loader{loader,models,__init__}
+통째→engine/activation/candidate_loader·models R100·소비처 6 재배선[observe_loop:1065-1066 lazy import·main:33·alerts:31·test 2]·
+/codex-safety[xhigh] clean·순환 0; ⏳candidate_state reducer+observe_loop CandidateReloader 이관[위치결합]=byte-identity 초과 별도 슬라이스 보류).
+**다음 06 ❎**: 06/activation(trader/activation/{activation_engine,conditions,defaults,models,rvol_band}·kospi_regime 제외=03 완료·order-path)→
+06/watch(trader/watch/{watcher,watch_queue,invalidation,engine_lens,models}·order-path). 각 /codex-safety. ⚠️models.py 충돌→sub-package 유지.
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
