@@ -96,8 +96,9 @@ bars[:-1]로 정렬·최신봉=breakout 트리거만; Codex 2R 검증=R1 pivot 6
 containment·vcp base_vols] 적발→R2 수정; 회귀테스트 2[head_shoulders·triple_bottom]·**pytest 4329**). **03 market_context
 진입**: `breadth 재이관 완료`(engine/signals/enrich/breadth → engine/market_context/breadth·R100·Codex clean·enrich __init__
 re-export market_context로 repoint·engine/market_context 패키지 정착). **market_breadth ✅**(scanner→market_context·R100·
-breadth 과도기 ref 해소·Codex clean). **다음 03 ❎**: sector_rs·theme_cluster(scanner 루트)·pipeline/market_context_builder·
-activation/kospi_regime·execution/{kospi_regime_feed,kis_index_records}(v3_trader prefix) → engine/market_context/.
+breadth 과도기 ref 해소·Codex clean). **sector_rs ✅**(scanner→market_context·R100·소비처 3+test[live_providers·krx_sector·
+enrich/momentum]·cross-stage engine→engine forward dep 정상·Codex clean). **다음 03 ❎**: theme_cluster(scanner 루트)·
+pipeline/market_context_builder·activation/kospi_regime·execution/{kospi_regime_feed,kis_index_records}(v3_trader prefix) → engine/market_context/.
 shared/quant/market_regime 소비. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·C count·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+data-pipeline 하드닝 패스 권고.

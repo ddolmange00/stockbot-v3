@@ -32,6 +32,7 @@ from engine.discovery.providers.krx_sector import (
 )
 from engine.discovery.providers.krx_session import authenticate_krx
 from engine.discovery.providers.naver_news import NaverNewsProvider
+from engine.market_context.sector_rs import SectorRsLookup
 from engine.shared.kis.client import KisReadOnlyClient
 from engine.shared.kis.config import KisConfigError
 from engine.shared.utils.env_loader import Settings
@@ -43,7 +44,6 @@ from engine.signals.enrich import (
     RsRatingProvider,
 )
 from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
-from v3_discord.scanner.sector_rs import SectorRsLookup
 
 log = get_logger(__name__)
 
