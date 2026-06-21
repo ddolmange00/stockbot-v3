@@ -36,7 +36,7 @@ from engine.shared.kis.client import KisReadOnlyClient
 from engine.shared.kis.config import KisConfigError
 from engine.shared.utils.env_loader import Settings
 from engine.shared.utils.logging import get_logger
-from v3_discord.scanner.dart_disclosure import DisclosureAssessment
+from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from v3_discord.scanner.sector_rs import SectorRsLookup
 from v3_discord.scanner.signal_enrichment import (
     CreditBalanceProvider,

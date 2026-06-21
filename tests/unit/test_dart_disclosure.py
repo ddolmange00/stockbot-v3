@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_discord.scanner.dart_disclosure import (
+from engine.signals.fundamentals.dart_disclosure import (
     DartSeverityParams,
     DisclosureRecord,
     assess_recent_disclosures,

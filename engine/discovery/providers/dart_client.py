@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
 
-from v3_discord.scanner.dart_disclosure import (
+from engine.signals.fundamentals.dart_disclosure import (
     DartSeverityParams,
     DisclosureAssessment,
     DisclosureRecord,

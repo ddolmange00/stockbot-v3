@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from v3_discord.scanner.sue_pead import SueParams, compute_sue
+from engine.signals.fundamentals.sue_pead import SueParams, compute_sue
 
 
 def test_insufficient_quarters_is_none():

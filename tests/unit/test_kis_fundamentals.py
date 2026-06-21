@@ -9,7 +9,7 @@ from engine.discovery.providers.kis_fundamentals import (
     parse_finance_rows,
     piotroski_inputs,
 )
-from v3_discord.scanner.piotroski import compute_piotroski_f_score
+from engine.signals.fundamentals.piotroski import compute_piotroski_f_score
 
 
 def _env(rows):

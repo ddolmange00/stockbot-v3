@@ -1,7 +1,7 @@
 """DART 부정공시 soft-tag enrichment (T6d, measure-then-weight)."""
 from __future__ import annotations
 
-from v3_discord.scanner.dart_disclosure import DisclosureRecord, assess_recent_disclosures
+from engine.signals.fundamentals.dart_disclosure import DisclosureRecord, assess_recent_disclosures
 from v3_discord.scanner.signal_enrichment import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,

@@ -667,7 +667,7 @@ class _FakeDisclosureProvider:
 
 def test_disclosure_provider_threads_tag_to_candidate(tmp_path: Path):
     """disclosure_provider 주입 → scout 통과분에 DART 부정공시 risk 태그 부착(production 배선 검증)."""
-    from v3_discord.scanner.dart_disclosure import (
+    from engine.signals.fundamentals.dart_disclosure import (
         DisclosureRecord,
         assess_recent_disclosures,
     )

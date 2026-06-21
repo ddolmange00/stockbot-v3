@@ -491,11 +491,11 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
 
 
 # --- DART disclosure provider (T6d) ---------------------------------------
-from v3_discord.scan_runner import build_disclosure_provider  # noqa: E402
-from v3_discord.scanner.dart_disclosure import (  # noqa: E402
+from engine.signals.fundamentals.dart_disclosure import (  # noqa: E402
     DisclosureRecord,
     assess_recent_disclosures,
 )
+from v3_discord.scan_runner import build_disclosure_provider  # noqa: E402
 
 
 def test_build_disclosure_provider_none_without_key():

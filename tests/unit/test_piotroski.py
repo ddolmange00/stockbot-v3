@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from v3_discord.scanner.piotroski import (
+from engine.signals.fundamentals.piotroski import (
     FundamentalsSnapshot,
     compute_piotroski_f_score,
 )
