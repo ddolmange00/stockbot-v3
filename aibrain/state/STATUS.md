@@ -111,9 +111,13 @@ cutoff_ts=created_at_utc가 이미 look-ahead 앵커[thesis_tracker:218] 중복)
 검증 → **6 통합위험**(①ranked 전체 upfront sizing 불가[entry_px per-candidate 확정]→scope-limited·base_risk=
 qty·per_share_risk ②allocate ValueError+local catch 없음→fail-soft ③SHADOW report-only ④start-of-tick
 counterfactual 라벨 ⑤open_risk=managed+open_buys ⑥equity 재사용). 2 HIGH 사전제거. 코드 무변경.
-**⇒ attended 배선 2대 plan(flow/09 manage·flow/07 entry) 통합제약 하드닝 완료** — 봇 가동 시 안전 배선 준비됨.
-**다음(자율)**: 고가치=attended 배선(plan/02 ×2·제약 준수)+봇 가동 SHADOW 측정→**대표님 봇 가동 결정**.
-봇-off 잔여=order-path 추가 하드닝 감사(kill_switch·reconcile·08 분해 등) or 다른 레이어. 신규기능 중복 금지. flow/00 §3. 봇 off.
+**08 order_tick 분해 plan 완료**(`27f7ee8`, flow/08/plan/00): god-function(733줄) 4-phase 맵(SYNC/PROTECT/
+ASSESS/ENTRY·실측 라인)·**shared-state 의존 그래프**(managed dict in-place·ledger·로컬 누적=byte-identity
+핵심난제)·점진 verbatim 추출 전략(capital_accounting 선례)·CX-2 보존. 실행=attended·governor 배선 後.
+**⇒ attended order-path 3 plan 완비**(flow/09 manage 청사진·flow/07 entry would_allocate·flow/08 분해) —
+봇 가동 시 안전 배선·리팩토링 준비 완료.
+**다음(자율)**: 고가치=attended 배선/분해(3 plan·제약 준수)+봇 가동 SHADOW 측정→**대표님 봇 가동 결정**.
+봇-off attended-prep 사실상 완비. 잔여=09 metadata 계약 plan or 다른 레이어 점검(중복 금지). flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.

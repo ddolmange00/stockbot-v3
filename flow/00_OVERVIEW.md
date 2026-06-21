@@ -101,7 +101,9 @@
    (candidate_writer 주입·reject_tracker cohort 측정 중). 9 WRITE 독립 stage·cutoff_ts/manifest는 잔여(후속).
 5. **10 trade_journal 스키마 + event sink** — ✅ **스키마 완료**(①`49cdaa4` 스키마+look-ahead 구조분리·②③`9fd5a75`
    efficiency+6-way IS parent identity·④`59076c7` cohort expectancy/SQN). 라이브 sink ⑤·빌더는 08/09 후 게이트.
-6. **08 order_tick phase 분해** — ⏳ order-path·SHADOW 데이터 후·attended(CX-2). 선결 `capital_accounting` 추출 완료(`cc3e64c`).
+6. **08 order_tick phase 분해** — 🔵 **분해 plan 완료**(`27f7ee8`, flow/08/plan/00: 4-phase 맵[SYNC/PROTECT/
+   ASSESS/ENTRY]·shared-state 의존 그래프·byte-identity 점진추출 전략·CX-2 보존). 실행=⏳ attended·order-path·
+   governor 배선 後 우선순위. 선결 `capital_accounting` 추출 완료(`cc3e64c`).
 7. **09 Position metadata + exit/stop governors** — ✅ **순수 decider 2종 완료**: ①**time-stop**(`912d921`
    time_stop.py: dead-money 조건부 vertical barrier·INITIAL_RISK·MFE 게이트 winner 보호; Codex MAJOR[StrEnum
    footgun]+deep-review[winner-flush 모순→단일 stall]) ②**MFE-armed breakeven**(`b6052dd` stop_manager.
