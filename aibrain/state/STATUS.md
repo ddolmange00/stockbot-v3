@@ -114,10 +114,14 @@ counterfactual 라벨 ⑤open_risk=managed+open_buys ⑥equity 재사용). 2 HIG
 **08 order_tick 분해 plan 완료**(`27f7ee8`, flow/08/plan/00): god-function(733줄) 4-phase 맵(SYNC/PROTECT/
 ASSESS/ENTRY·실측 라인)·**shared-state 의존 그래프**(managed dict in-place·ledger·로컬 누적=byte-identity
 핵심난제)·점진 verbatim 추출 전략(capital_accounting 선례)·CX-2 보존. 실행=attended·governor 배선 後.
-**⇒ attended order-path 3 plan 완비**(flow/09 manage 청사진·flow/07 entry would_allocate·flow/08 분해) —
-봇 가동 시 안전 배선·리팩토링 준비 완료.
-**다음(자율)**: 고가치=attended 배선/분해(3 plan·제약 준수)+봇 가동 SHADOW 측정→**대표님 봇 가동 결정**.
-봇-off attended-prep 사실상 완비. 잔여=09 metadata 계약 plan or 다른 레이어 점검(중복 금지). flow/00 §3. 봇 off.
+**flow/10 ⑤ sink+builder plan 완료**(`e123717`): 학습루프 물리 단절 복구 spec — order_loop fill 경로 가산 emit
+(EntrySnapshot/STOP_MOVED/EXIT_SIGNAL/TRADE_CLOSED+ClosedOutcome)·reason→ExitReason 매핑(stop_hit→current==initial
+PROTECTIVE/TRAILING)·trade_id 페어링·builder(events→ClosedTrade→cohort④)·payload 계약으로 빌더 dangling 해소.
+19 청산→attribution→04 환류 연결. 가산 sink·byte-identity·fail-soft.
+**⇒ attended-prep 4 plan 완비**(flow/09 manage·flow/07 entry·flow/08 분해·flow/10 ⑤ 학습루프) — 봇 가동 시
+governor 배선·Allocator SHADOW·order_tick 리팩토링·학습루프 sink 전부 spec+통합제약 준비 완료.
+**다음(자율)**: **봇-off attended-prep 완비**. 고가치=attended 배선(4 plan·제약 준수)+봇 가동 SHADOW 측정→
+**대표님 봇 가동 결정**이 유일한 다음 큰 게이트. 봇-off 잔여=한계(추가=중복/marginal). flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.

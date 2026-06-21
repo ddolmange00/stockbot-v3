@@ -99,8 +99,10 @@
 3. **04 `_build_ranked` 분해** — ✅ **완료**(`73cd8a3` _merge_specialist_votes·_tag_confluence_cohorts·byte-identity Codex 실증).
 4. **05 boundary 명확화** — ⏳ **부분**: PIT 헤더 asof_session(=trading_date)·code_sha(=git_sha)는 이미 충족
    (candidate_writer 주입·reject_tracker cohort 측정 중). 9 WRITE 독립 stage·cutoff_ts/manifest는 잔여(후속).
-5. **10 trade_journal 스키마 + event sink** — ✅ **스키마 완료**(①`49cdaa4` 스키마+look-ahead 구조분리·②③`9fd5a75`
-   efficiency+6-way IS parent identity·④`59076c7` cohort expectancy/SQN). 라이브 sink ⑤·빌더는 08/09 후 게이트.
+5. **10 trade_journal 스키마 + event sink** — ✅ **substrate ①②③④ 완료**(①`49cdaa4` 스키마+look-ahead 구조분리·
+   ②③`9fd5a75` efficiency+6-way IS·④`59076c7` cohort expectancy/SQN) + 🔵 **⑤ sink+builder plan 완료**(`e123717`,
+   flow/10/plan/01: emit 지점·reason→ExitReason 매핑·trade_id 페어링·builder·payload 계약으로 dangling 해소). 라이브
+   sink ⑤ 실행=attended·order-path(가산 emit·byte-identity)·봇 가동 후. 19 청산→attribution→04 환류 연결 spec 완비.
 6. **08 order_tick phase 분해** — 🔵 **분해 plan 완료**(`27f7ee8`, flow/08/plan/00: 4-phase 맵[SYNC/PROTECT/
    ASSESS/ENTRY]·shared-state 의존 그래프·byte-identity 점진추출 전략·CX-2 보존). 실행=⏳ attended·order-path·
    governor 배선 後 우선순위. 선결 `capital_accounting` 추출 완료(`cc3e64c`).
