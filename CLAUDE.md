@@ -171,9 +171,12 @@ governor 배선·Allocator SHADOW·order_tick 리팩토링·학습루프 sink �
 일관 프로그램으로 통합·**교차정합 충돌 1건 적출·해소**(flow/10 EntrySnapshot "첫 build" emit이 _grow_position
 VWAP 재도출과 충돌→entry-terminal finalize 정정·flow/09 게이트와 공유)·공유계약 5건·마스터 순서(분해→공유계약→
 sink→governor SHADOW→측정후 승격).
-**다음(자율)**: **봇-off attended-prep+capstone 완비**. **builder 봇-off 구현 가능**(payload=to_dict/from_dict로
-고정 → events→ClosedTrade 순수함수, sink 의존 해소 — 학습루프 read-side pure 마지막 조각). 그 외 고가치=attended
-배선+봇 가동 SHADOW→**대표님 봇 가동 결정**. 봇-off 신규=builder 외 한계(중복/marginal). flow/00 §3. 봇 off.
+**다음(자율)**: **봇-off attended-prep+capstone 완비**. ⚠️**builder 봇-off 판단 정정(원칙A)**: from_dict는 전
+타입 존재하나 **어느 event가 EntrySnapshot 담는지 규약 부재**(구현 enum에 snapshot 타입 無·research는 다른
+taxonomy POSITION_OPENED/PATH_SNAPSHOT=불일치) → builder는 sink와 event-taxonomy 함께 결정해야(단독=추정) →
+**builder=attended**(봇-off 아님). **진짜 봇-off CODE 잔여=flow/08 order_tick 분해**(byte-identity·capital_accounting
+`cc3e64c` 선례=Codex 직접실행 대조로 봇 미가동 검증 가능·동작불변). 그 외 고가치=attended 배선+봇 가동 SHADOW→
+**대표님 봇 가동 결정**. 봇-off 신규기능=한계(중복/marginal). flow/00 §3. 봇 off.
 ─────────────────────────────────────────
 > **과거 트랙 history**(2026-06-19 이전: measure-first·관찰-선행 철학 기록)는 슬림화로 제거.
 > 완료 근거·이력 = `memory/MEMORY.md`(인덱스)·`docs/phases_archive.md`·git log.
