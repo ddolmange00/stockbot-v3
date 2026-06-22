@@ -97,7 +97,7 @@ def test_enable_live_indicators_optin_flag_gone():
 
 def test_order_client_still_gates_non_paper():
     # KisOrderClient는 env!='paper' / not enable_trading를 OrderGateError로 거부해야 한다(불가침).
-    src = (_REPO / "v3_trader/execution/kis_order_client.py").read_text(encoding="utf-8")
+    src = (_REPO / "engine/entry/execution/kis_order_client.py").read_text(encoding="utf-8")
     assert re.search(r"env\s*!=\s*[\"']paper[\"']", src), "주문 클라이언트의 paper 방화벽이 사라짐"
 
 

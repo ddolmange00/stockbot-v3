@@ -73,5 +73,15 @@ kis_paper_broker_view.py(239줄·build_paper_broker_views·ExitContext) git mv �
 kis_order_records(KIS stack) 과도기 유지·순환 0. 검증: pytest 4331·ruff·drift·import smoke·구경로 잔여 0.
 ✅ **/codex-safety+/codex-redteam[xhigh] clean**: CRITICAL/MAJOR 0·byte-identity 확정(old/new blob 동일·diff exit0)·순환 import 재현 안 됨·re-export surface 변경 0·SELL exit-view 행위 불변. MINOR=문서 stale ref 2건(AGENTS.md:149·docs/module_map.md:134 구경로)=런타임 무관→migration-end 일괄.
 
+## kis_order_client ✅(커밋·검수 완료·gated submit 마지막)
+kis_order_client.py(KisOrderClient — gated buy/sell/cancel/replace·OrderGateError) git mv → engine/entry/execution(R100·byte-identical·blob 동일).
+재배선 4(order_loop:124+test 3). 자기 의존 kis_auth/kis_config/kis_transport(8 KIS read-only stack) 과도기 backward ref(engine→v3_trader·순환 0). 부수 갱신:
+codex-safety.md:9 경로(drift 가드)·kis_client.py/__init__.py docstring·test_shadow_default 드리프트 가드 경로. 검증: pytest 4331·ruff·drift·import smoke·구경로 잔여 0.
+✅ **/codex-safety+/codex-redteam[xhigh] clean**(order-path 최상): CRITICAL/MAJOR 0·byte-identity 확정·게이트 불변(env!='paper'·not enable_trading→OrderGateError·매 호출 재검사)·tick 방향(buy↓sell↑)·주문 POST no-retry(이중제출 가드)·ODNO/ORGNO 부재 fail-closed·순환 0. MINOR=문서 stale 3건(AGENTS.md·module_map.md·phases_archive.md)→migration-end 일괄.
+
+## ⇒ 08/execution sub-package 종료 (11 order-path 모듈 ✅)
+paper_broker·order_state_machine·broker_order_view·order_reconciler·order_sidecar·protective_order_manager·entry_gate·position_ownership·kis_order_view·kis_paper_broker_view·kis_order_client.
+8 KIS read-only stack(kis_auth/client/config/transport/feed/daily_records/minute_feed/order_records)=architecture.md대로 잔류(engine/shared/kis 승격 deferred).
+
 ## 다음
-kis_order_client[gated submit·11번째·마지막] → 완료 시 08 종료.
+08/assembly[trader/loop/position_factory·signals_assembler] · 08/order_loop 분해[order_tick 733줄·★D11 attended] · 그 후 09 position.

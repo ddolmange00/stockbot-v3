@@ -12,8 +12,8 @@ import inspect
 import httpx
 import pytest
 
+from engine.entry.execution.kis_order_client import OrderGateError
 from engine.shared.utils.env_loader import Settings
-from v3_trader.execution.kis_order_client import OrderGateError
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.position.models import Position, PositionState
