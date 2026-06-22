@@ -2225,6 +2225,154 @@ class AssessPhaseResult:
     session_open: bool
 
 
+@dataclass
+class ProtectPhaseResult:
+    """order_tick PROTECT phase(F manage+execute·escalation·prune) 산출 — REPORT가 읽는 필드(flow/08 분해 step3).
+
+    managed(in-place)·ledger 변형은 동일 참조로 지속하므로 반환 불필요. manage_evals/exit_submissions만 REPORT가 읽음.
+    """
+
+    manage_evals: dict[str, ManageEvalRow]
+    exit_submissions: dict[str, ExitSubmissionRow]
+
+
+def _tick_protect(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    *,
+    managed: dict[str, Position],
+    external: frozenset[str],
+    held_qty: dict[str, int],
+    working_sell_symbols: frozenset[str],
+    working_buy_symbols: frozenset[str],
+    snapshots: dict[str, PriceSnapshot | None],
+    ledger: LoopLedger,
+    stale_params: StaleProtectionParams,
+    alert: Callable[[str], None] | None,
+) -> ProtectPhaseResult:
+    """PROTECT phase (order_tick F manage+execute·deferred/unknown escalation·last_price/staleness
+    prune) — verbatim 추출(flow/08 분해 step3·byte-identity). managed는 _manage_position이 in-place 변형
+    (TRAIL/HOLD·PARTIAL_EXIT 시 Position 교체; FULL_EXIT는 deferred SELL 제출만, pop은 다음 틱
+    _apply_exit_fills)·ledger 동일 참조로 변형 지속. EXIT는 session/kill 무관(합성스톱 자유).
+    """
+    # F. MANAGE + EXECUTE — run the synthetic stop and ACT. A PRICED position goes through
+    #    _manage_position (FULL_EXIT submits a deferred SELL, TRAIL/HOLD raise the stop in place,
+    #    PARTIAL_EXIT [S6b] submits a partial SELL + advances stop/state); an UNPRICED position goes through _stale_protection (the
+    #    data-gap backstop: preemptively flatten if blind too long while near the stop). The
+    #    per-symbol staleness/last-price is tracked in the ledger across ticks. EXIT is NOT
+    #    session/kill-gated. The SELL's qty_at_submit baseline is the bot-attributable holding
+    #    (held minus any external) so the exit-view reduction is measured against broker truth.
+    manage_evals: dict[str, ManageEvalRow] = {}
+    exit_submissions: dict[str, ExitSubmissionRow] = {}
+    for symbol, position in list(managed.items()):
+        attributable = 0 if symbol in external else held_qty.get(symbol, 0)
+        has_ws = symbol in working_sell_symbols
+        has_wb = symbol in working_buy_symbols
+        snap = snapshots.get(symbol)
+        if snap is not None and snap.has_finite_price():
+            ledger.last_price[symbol] = snap.price
+            ledger.staleness[symbol] = 0
+            ledger.alerted_stale.discard(symbol)  # feed recovered -> re-arm the DATA_STALE alert
+            eval_row, exit_sub = _manage_position(
+                runtime, rt, managed, position, snap,
+                sell_qty_at_submit=attributable, has_working_sell=has_ws,
+                has_working_buy=has_wb, alert=alert,
+            )
+        else:
+            ledger.staleness[symbol] = ledger.staleness.get(symbol, 0) + 1
+            eval_row, exit_sub = _stale_protection(
+                runtime, rt, position, ledger, stale_params,
+                sell_qty_at_submit=attributable, has_working_sell=has_ws,
+                has_working_buy=has_wb, alert=alert,
+            )
+        manage_evals[symbol] = eval_row
+        if exit_sub is not None:
+            exit_submissions[symbol] = exit_sub
+
+    # DEFERRED PROTECTIVE-EXIT ESCALATION (C3 S6b). A synthetic stop fired but its SELL was DEFERRED
+    # because the entry BUY is still working (a SELL must not coexist with a growing BUY). The shares
+    # ARE held with a stop that wants to fire, so this is a real (if brief) exposure: escalate on a
+    # cadence (first tick + every _NAKED_REALERT_TICKS) until the BUY goes terminal and the SELL
+    # fires. The per-symbol counter resets when the deferral clears. (A market BUY completes in
+    # seconds, so this normally fires once; a stuck partial keeps it loud for operator triage.)
+    deferred_exit_symbols = frozenset(
+        sym for sym, row in exit_submissions.items() if row.action == "defer_working_buy"
+    )
+    for symbol in sorted(deferred_exit_symbols):
+        d = ledger.exit_deferred_ticks.get(symbol, 0) + 1
+        ledger.exit_deferred_ticks[symbol] = d
+        if d == 1 or d % _NAKED_REALERT_TICKS == 0:
+            log.critical("protective_exit_deferred", extra={"symbol": symbol, "ticks": d})
+            if alert is not None:
+                alert(
+                    f"PROTECTIVE EXIT DEFERRED {symbol} (tick {d}): the synthetic stop fired but the "
+                    f"entry BUY is still working — a SELL must not coexist with a growing BUY (paper "
+                    f"fill accounting). The held shares ARE stop-breached; the SELL fires the instant "
+                    f"the BUY is terminal. Operator: a long-stuck partial may need manual triage."
+                )
+    for symbol in [s for s in ledger.exit_deferred_ticks if s not in deferred_exit_symbols]:
+        del ledger.exit_deferred_ticks[symbol]
+
+    # E. UNKNOWN PROTECTIVE-EXIT ESCALATION (re-read AFTER F, which may have just marked a SELL
+    #    UNKNOWN). A SELL marked UNKNOWN (its submit raised; MAJOR-2) is the bot's protective exit
+    #    whose fate is unresolved: it may never have reached the broker, yet it stays non-terminal so
+    #    has_working_sell is True and _manage_position/_stale_protection treat it as in-flight and
+    #    will NOT re-fire the synthetic stop. We must NOT auto-resubmit (double-sell risk), but a held
+    #    position guarded only by a possibly-phantom exit must not be silently trusted — escalate on a
+    #    cadence (first tick + every _NAKED_REALERT_TICKS) until the order resolves (reconcile) or the
+    #    position is gone. The counter resets when the symbol is no longer UNKNOWN.
+    unknown_sell_symbols = frozenset(
+        r.symbol for r in rt.observe.osm.all_orders()
+        if r.side is Side.SELL and r.state is OrderState.UNKNOWN
+    )
+    escalate_unknown = unknown_sell_symbols & frozenset(managed)
+    for symbol in sorted(escalate_unknown):
+        un = ledger.protect_unknown_ticks.get(symbol, 0) + 1
+        ledger.protect_unknown_ticks[symbol] = un
+        if un == 1 or un % _NAKED_REALERT_TICKS == 0:
+            log.critical("protective_exit_unknown", extra={"symbol": symbol, "ticks": un})
+            if alert is not None:
+                alert(
+                    f"PROTECTIVE EXIT UNKNOWN {symbol} (tick {un}): the protective SELL's submit "
+                    f"raised; its fate is unresolved (may not have reached the broker). NOT "
+                    f"auto-resubmitted (double-sell risk) — reconcile owns it. The synthetic stop "
+                    f"cannot re-fire while this SELL is working. Operator triage."
+                )
+    for symbol in [s for s in ledger.protect_unknown_ticks if s not in escalate_unknown]:
+        del ledger.protect_unknown_ticks[symbol]
+
+    # PRUNE the per-symbol market-price cache (``last_price``). Unlike staleness/alerted_stale (single
+    # consumer = _stale_protection, cleared on the exit pop), ``last_price`` has TWO consumers: the
+    # stale-protection danger check AND the gross-exposure market-value fallback (_compute_gross_exposure,
+    # below). So it is a SYMBOL-level cache that must outlive a managed Position whenever the symbol still
+    # carries bot exposure — bot-owned held shares (a full exit can leave residual naked shares) or an
+    # open BUY commitment — and is dropped only when the symbol is fully gone. Dropping it then keeps a
+    # later same-symbol re-entry from inheriting a stale sighting; preserving it while exposure remains
+    # keeps the gross cap from under-marking residual naked inventory off a stale/zero broker price.
+    priced_relevant = (
+        set(managed)
+        | {s for s, q in held_qty.items() if q > 0 and s not in external}
+        | set(ledger.open_buys)
+    )
+    for symbol in [s for s in ledger.last_price if s not in priced_relevant]:
+        del ledger.last_price[symbol]
+
+    # The single-consumer stale-protection counts (staleness / alerted_stale) are cleared at the exit
+    # pop (the only managed-removal site today). Prune them HERE too as a structural BACKSTOP so the
+    # invariant "a stale-protection count exists only for a LIVE managed symbol" is enforced every tick
+    # rather than left to every future managed-removal path remembering to clear (deep-review residual
+    # risk). Section F above (re)stamps a managed symbol's count, so pruning the non-managed remainder
+    # is safe and idempotent — and structurally prevents the spurious-protective-SELL-on-re-entry leak.
+    for symbol in [s for s in ledger.staleness if s not in managed]:
+        del ledger.staleness[symbol]
+    ledger.alerted_stale &= set(managed)
+
+    return ProtectPhaseResult(
+        manage_evals=manage_evals,
+        exit_submissions=exit_submissions,
+    )
+
+
 def _tick_assess(
     rt: OrderRuntime,
     *,
@@ -2859,117 +3007,14 @@ def order_tick(
         if order_done and (sym in managed or held_qty.get(sym, 0) == 0):
             del ledger.open_buys[sym]
 
-    # F. MANAGE + EXECUTE — run the synthetic stop and ACT. A PRICED position goes through
-    #    _manage_position (FULL_EXIT submits a deferred SELL, TRAIL/HOLD raise the stop in place,
-    #    PARTIAL_EXIT [S6b] submits a partial SELL + advances stop/state); an UNPRICED position goes through _stale_protection (the
-    #    data-gap backstop: preemptively flatten if blind too long while near the stop). The
-    #    per-symbol staleness/last-price is tracked in the ledger across ticks. EXIT is NOT
-    #    session/kill-gated. The SELL's qty_at_submit baseline is the bot-attributable holding
-    #    (held minus any external) so the exit-view reduction is measured against broker truth.
-    manage_evals: dict[str, ManageEvalRow] = {}
-    exit_submissions: dict[str, ExitSubmissionRow] = {}
-    for symbol, position in list(managed.items()):
-        attributable = 0 if symbol in external else held_qty.get(symbol, 0)
-        has_ws = symbol in working_sell_symbols
-        has_wb = symbol in working_buy_symbols
-        snap = snapshots.get(symbol)
-        if snap is not None and snap.has_finite_price():
-            ledger.last_price[symbol] = snap.price
-            ledger.staleness[symbol] = 0
-            ledger.alerted_stale.discard(symbol)  # feed recovered -> re-arm the DATA_STALE alert
-            eval_row, exit_sub = _manage_position(
-                runtime, rt, managed, position, snap,
-                sell_qty_at_submit=attributable, has_working_sell=has_ws,
-                has_working_buy=has_wb, alert=alert,
-            )
-        else:
-            ledger.staleness[symbol] = ledger.staleness.get(symbol, 0) + 1
-            eval_row, exit_sub = _stale_protection(
-                runtime, rt, position, ledger, stale_params,
-                sell_qty_at_submit=attributable, has_working_sell=has_ws,
-                has_working_buy=has_wb, alert=alert,
-            )
-        manage_evals[symbol] = eval_row
-        if exit_sub is not None:
-            exit_submissions[symbol] = exit_sub
-
-    # DEFERRED PROTECTIVE-EXIT ESCALATION (C3 S6b). A synthetic stop fired but its SELL was DEFERRED
-    # because the entry BUY is still working (a SELL must not coexist with a growing BUY). The shares
-    # ARE held with a stop that wants to fire, so this is a real (if brief) exposure: escalate on a
-    # cadence (first tick + every _NAKED_REALERT_TICKS) until the BUY goes terminal and the SELL
-    # fires. The per-symbol counter resets when the deferral clears. (A market BUY completes in
-    # seconds, so this normally fires once; a stuck partial keeps it loud for operator triage.)
-    deferred_exit_symbols = frozenset(
-        sym for sym, row in exit_submissions.items() if row.action == "defer_working_buy"
+    protect_phase = _tick_protect(
+        runtime, rt,
+        managed=managed, external=external, held_qty=held_qty,
+        working_sell_symbols=working_sell_symbols, working_buy_symbols=working_buy_symbols,
+        snapshots=snapshots, ledger=ledger, stale_params=stale_params, alert=alert,
     )
-    for symbol in sorted(deferred_exit_symbols):
-        d = ledger.exit_deferred_ticks.get(symbol, 0) + 1
-        ledger.exit_deferred_ticks[symbol] = d
-        if d == 1 or d % _NAKED_REALERT_TICKS == 0:
-            log.critical("protective_exit_deferred", extra={"symbol": symbol, "ticks": d})
-            if alert is not None:
-                alert(
-                    f"PROTECTIVE EXIT DEFERRED {symbol} (tick {d}): the synthetic stop fired but the "
-                    f"entry BUY is still working — a SELL must not coexist with a growing BUY (paper "
-                    f"fill accounting). The held shares ARE stop-breached; the SELL fires the instant "
-                    f"the BUY is terminal. Operator: a long-stuck partial may need manual triage."
-                )
-    for symbol in [s for s in ledger.exit_deferred_ticks if s not in deferred_exit_symbols]:
-        del ledger.exit_deferred_ticks[symbol]
-
-    # E. UNKNOWN PROTECTIVE-EXIT ESCALATION (re-read AFTER F, which may have just marked a SELL
-    #    UNKNOWN). A SELL marked UNKNOWN (its submit raised; MAJOR-2) is the bot's protective exit
-    #    whose fate is unresolved: it may never have reached the broker, yet it stays non-terminal so
-    #    has_working_sell is True and _manage_position/_stale_protection treat it as in-flight and
-    #    will NOT re-fire the synthetic stop. We must NOT auto-resubmit (double-sell risk), but a held
-    #    position guarded only by a possibly-phantom exit must not be silently trusted — escalate on a
-    #    cadence (first tick + every _NAKED_REALERT_TICKS) until the order resolves (reconcile) or the
-    #    position is gone. The counter resets when the symbol is no longer UNKNOWN.
-    unknown_sell_symbols = frozenset(
-        r.symbol for r in rt.observe.osm.all_orders()
-        if r.side is Side.SELL and r.state is OrderState.UNKNOWN
-    )
-    escalate_unknown = unknown_sell_symbols & frozenset(managed)
-    for symbol in sorted(escalate_unknown):
-        un = ledger.protect_unknown_ticks.get(symbol, 0) + 1
-        ledger.protect_unknown_ticks[symbol] = un
-        if un == 1 or un % _NAKED_REALERT_TICKS == 0:
-            log.critical("protective_exit_unknown", extra={"symbol": symbol, "ticks": un})
-            if alert is not None:
-                alert(
-                    f"PROTECTIVE EXIT UNKNOWN {symbol} (tick {un}): the protective SELL's submit "
-                    f"raised; its fate is unresolved (may not have reached the broker). NOT "
-                    f"auto-resubmitted (double-sell risk) — reconcile owns it. The synthetic stop "
-                    f"cannot re-fire while this SELL is working. Operator triage."
-                )
-    for symbol in [s for s in ledger.protect_unknown_ticks if s not in escalate_unknown]:
-        del ledger.protect_unknown_ticks[symbol]
-
-    # PRUNE the per-symbol market-price cache (``last_price``). Unlike staleness/alerted_stale (single
-    # consumer = _stale_protection, cleared on the exit pop), ``last_price`` has TWO consumers: the
-    # stale-protection danger check AND the gross-exposure market-value fallback (_compute_gross_exposure,
-    # below). So it is a SYMBOL-level cache that must outlive a managed Position whenever the symbol still
-    # carries bot exposure — bot-owned held shares (a full exit can leave residual naked shares) or an
-    # open BUY commitment — and is dropped only when the symbol is fully gone. Dropping it then keeps a
-    # later same-symbol re-entry from inheriting a stale sighting; preserving it while exposure remains
-    # keeps the gross cap from under-marking residual naked inventory off a stale/zero broker price.
-    priced_relevant = (
-        set(managed)
-        | {s for s, q in held_qty.items() if q > 0 and s not in external}
-        | set(ledger.open_buys)
-    )
-    for symbol in [s for s in ledger.last_price if s not in priced_relevant]:
-        del ledger.last_price[symbol]
-
-    # The single-consumer stale-protection counts (staleness / alerted_stale) are cleared at the exit
-    # pop (the only managed-removal site today). Prune them HERE too as a structural BACKSTOP so the
-    # invariant "a stale-protection count exists only for a LIVE managed symbol" is enforced every tick
-    # rather than left to every future managed-removal path remembering to clear (deep-review residual
-    # risk). Section F above (re)stamps a managed symbol's count, so pruning the non-managed remainder
-    # is safe and idempotent — and structurally prevents the spurious-protective-SELL-on-re-entry leak.
-    for symbol in [s for s in ledger.staleness if s not in managed]:
-        del ledger.staleness[symbol]
-    ledger.alerted_stale &= set(managed)
+    manage_evals = protect_phase.manage_evals
+    exit_submissions = protect_phase.exit_submissions
 
     assess_phase = _tick_assess(
         rt,
