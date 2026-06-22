@@ -147,7 +147,7 @@ from out_telegram.alerts import (
 )
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_client import KisReadOnlyClient
-from v3_trader.execution.kis_order_records import Holding
+from v3_trader.execution.kis_order_records import AccountCash, Holding
 from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.loop.orchestrator import LoopParams
@@ -2236,6 +2236,271 @@ class ProtectPhaseResult:
     exit_submissions: dict[str, ExitSubmissionRow]
 
 
+@dataclass
+class SyncPhaseResult:
+    """order_tick SYNC phase(auth·balance·ownership·snapshot·reconcile·D'·D''·naked) 산출(flow/08 분해 step4).
+
+    managed/ledger in-place 변형(D' build·D'' apply·prune intents)은 동일 참조로 지속. 16 필드를 order_tick에 재주입.
+    account_equity는 live_equity 소싱 시 재할당되므로 입력이자 출력.
+    """
+
+    holdings: tuple[Holding, ...]
+    held_qty: dict[str, int]
+    account_equity: float
+    live_equity: float | None
+    live_cash: AccountCash | None
+    external: frozenset[str]
+    ownership: OwnershipReport
+    snapshots: dict[str, PriceSnapshot | None]
+    findings: tuple[ReconcileFinding, ...]
+    fill_rows: tuple[FillBuildRow, ...]
+    exit_fills: tuple[ExitFillRow, ...]
+    working_order_symbols: frozenset[str]
+    working_sell_symbols: frozenset[str]
+    working_buy_symbols: frozenset[str]
+    naked_findings: tuple[NakedFindingRow, ...]
+    blocked: frozenset[str]
+
+
+def _tick_sync(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    *,
+    managed: dict[str, Position],
+    ledger: LoopLedger,
+    boot_blocked: Iterable[str],
+    quarantined: Iterable[str],
+    protective_blocked: Iterable[str],
+    candidate_symbols: list[str],
+    expired_symbols: frozenset[str],
+    scheduler: ObserveScheduler | None,
+    now_mono: float | None,
+    account_equity: float,
+    alert: Callable[[str], None] | None,
+    trading_date: str,
+) -> SyncPhaseResult:
+    """SYNC phase (order_tick daily-reset·A auth·B balance·C ownership·E snapshot/poll·D reconcile·
+    D' build/grow fill·D'' apply exit·working-sets·naked·prune intents) — verbatim 추출(flow/08
+    분해 step4·byte-identity). managed/ledger 동일 참조로 변형 지속. fail-loud(auth/balance 예외 전파).
+    """
+    # DAILY P&L RESET (durable daily-loss gate): the realized P&L is keyed by trading date. A new
+    # trading day (the date rolled over mid-run, OR boot restored yesterday's figure) resets it to
+    # 0 so the daily-loss limit is genuinely DAILY, not cumulative-since-boot. Within the same day
+    # a restart restores it (run_order_loop seeds the ledger from the durable store).
+    if ledger.realized_pnl_date != trading_date:
+        ledger.realized_pnl_krw = 0.0
+        ledger.realized_pnl_date = trading_date
+
+    # A. AUTH PROBE — fail-fast before any balance/quote logic (shared token issuance).
+    runtime.token_manager.token()
+
+    # B. BALANCE POLL — propagates BalanceParseError (no silent 0 cost basis) / KisApiError. The
+    #    SAME envelope yields the total account equity (output2.tot_evlu_amt). Source it LIVE so the
+    #    daily-loss MTM gate + the sizer track the real account; fall back to the injected value when
+    #    the summary is absent (tests). Live equity + durable date-keyed realized P&L close MAJOR-2.
+    #    A4: the SAME envelope also yields the cash/deposit view (AccountCash) — sourced + observed
+    #    (OrderTickReport) as the cash-accounting foundation; it does NOT gate sizing yet (the
+    #    capital-pool buying-power cap is the watchlist/scale-in design's job, gated on ord_psbl_cash).
+    holdings_list, live_equity, live_cash = rt.observe.client.get_balance_and_equity()
+    holdings = tuple(holdings_list)
+    if live_equity is not None:
+        account_equity = live_equity
+    held_qty = {h.symbol: h.qty for h in holdings}
+
+    # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on OR boot froze as a
+    #    clamp/surplus survivor. A BUY awaiting its fill is not yet a managed Position but IS ours;
+    #    without counting OSM order symbols its holding would misclassify EXTERNAL, the broker-view
+    #    would subtract it as someone else's, and the reconcile sweep could never see the fill — a
+    #    deferred-fill DEADLOCK. **boot_blocked (clamp/surplus survivors) are likewise bot-owned**:
+    #    a position partially sold during a crash is re-read as a held symbol that is NOT in
+    #    `managed` (re-protection is deferred); without this union it would classify EXTERNAL and
+    #    the naked detector would SUPPRESS it (external is never naked) — silently abandoning real
+    #    bot inventory with no synthetic stop (Risk Reviewer MAJOR-1). Counting it bot-owned makes
+    #    `_detect_naked` surface it LOUDLY (CRITICAL alert + blocked) instead. The boot-declared
+    #    quarantine set is unioned into external so a declared-external symbol stays quarantined.
+    #    Durable OPEN-BUY INTENTS are bot-owned too (Codex CRITICAL-1): a BUY submitted then lost
+    #    to a crash leaves a fresh-restart OSM with NO record of it, but the durable intent survives
+    #    in ledger.open_buys. If its fill lands in the balance AFTER reboot, counting open_buys here
+    #    keeps it bot-owned so _detect_naked surfaces it LOUDLY instead of misclassifying EXTERNAL
+    #    (which would silently abandon it with no synthetic stop across the crash window).
+    orders = rt.observe.osm.all_orders()
+    open_buy_syms = frozenset(ledger.open_buys)  # ledger normalized non-None at tick start
+    bot_owned = (
+        frozenset(managed)
+        | frozenset(r.symbol for r in orders)
+        | frozenset(s for s in boot_blocked if s and s.strip())
+        | open_buy_syms
+    )
+    ownership = classify_holdings(holdings, bot_owned)
+    external = ownership.external_symbols | frozenset(
+        s for s in quarantined if s and s.strip()
+    )
+
+    # E. SNAPSHOTS — built BEFORE reconcile because the exit-view needs a SELL fill PRICE. managed
+    #    + held + candidate + open-BUY intents (dedup, stable). A D'-built position's symbol is in
+    #    `held` (a filled BUY shows in the balance), so building here still covers it. open_buys are
+    #    included so a resting LIMIT / in-flight BUY that has dropped out of the candidate scan still
+    #    gets a live price — its RG-M2 gross contribution is then market-priced, not floored off the
+    #    stop (a legacy intent without a durable commit_price would otherwise UNDER-count the gross
+    #    cap; Codex /codex-safety + deep-review MAJOR). None = transient gap.
+    # P2-2 ADAPTIVE POLL BUDGET. managed / held / open-BUY symbols are the MANDATORY watch — ALWAYS
+    # polled (synthetic-stop price, gross-exposure mark, exit-fill price, resting-LIMIT monitor) and
+    # NEVER charged to the candidate budget (invariant #1: a saturated candidate set must never starve
+    # a protective poll; held is force-polled here, NOT fed to select_due whose `held` arg is itself
+    # budget-clipped). Only the CANDIDATE portion is budget-limited by the scheduler; with NO scheduler
+    # (tests / uniform) every candidate is polled (back-compat — order_tick's contract is unchanged).
+    # Each poll keeps FULL depth (with_depth=True → 2 KIS calls/snapshot) so spread_ok / the RiskEngine
+    # spread are never degraded — the budget counts SNAPSHOTS (ORDER_CANDIDATE_SNAPSHOTS_PER_TICK), not
+    # calls (invariant #4). An UNPOLLED candidate simply has no snapshot this tick → the entry loop (H)
+    # skips it (it is re-polled on a later tick per its tier cadence); the gate is still evaluated for
+    # ALL candidates below (cheap, no fetch) so blocks surface even for unpolled ones.
+    mandatory_watch = list(
+        dict.fromkeys(list(managed) + [h.symbol for h in holdings] + list(ledger.open_buys))
+    )
+    if scheduler is not None and now_mono is not None:
+        mandatory_set = set(mandatory_watch)
+        # Prune the scheduler to the live NON-EXPIRED candidate set so a dropped/expired symbol's stale
+        # tier is forgotten (mirrors observe). Schedulable = non-expired candidates NOT already force-
+        # polled (mandatory) — so the budget buys only genuinely-new candidate snapshots (invariant #3:
+        # an expired scan cannot enter, so it must not spend a slot). held=() → whole budget to
+        # candidates; the mandatory set is unioned back in unconditionally below (invariant #1).
+        non_expired_candidates = [s for s in candidate_symbols if s not in expired_symbols]
+        scheduler.prune(non_expired_candidates)
+        budgetable = [s for s in non_expired_candidates if s not in mandatory_set]
+        poll_set: frozenset[str] | None = frozenset(
+            scheduler.select_due(now_mono, budgetable, held=())
+        )
+    else:
+        poll_set = None  # uniform / back-compat: poll every candidate
+    candidate_watch = (
+        candidate_symbols if poll_set is None
+        else [s for s in candidate_symbols if s in poll_set]
+    )
+    watch = list(dict.fromkeys(mandatory_watch + candidate_watch))
+    snapshots: dict[str, PriceSnapshot | None] = {
+        s: rt.observe.feed.get_snapshot(s) for s in watch
+    }
+
+    # D. RECONCILE — exit_context now SOURCED (S6): for each working SELL, the sidecar's
+    #    qty_at_submit + a fill_price taken from THIS tick's snapshot (output2 sourcing deferred).
+    #    A None price (transient gap) flows through as PRICE_UNAVAILABLE -> the reconciler DIVERGES
+    #    (fail-closed halt on that order) rather than fabricating a sell price (CRITICAL #2). A
+    #    working SELL with no sidecar raises in exit_context — a fail-loud wiring tripwire.
+    exit_contexts: dict[str, ExitContext] = {}
+    for o in orders:
+        if o.side is Side.SELL and not o.is_terminal and o.state is not OrderState.CREATED:
+            snap = snapshots.get(o.symbol)
+            price = snap.price if snap is not None and snap.has_finite_price() else None
+            exit_contexts[o.order_id] = rt.sidecar.exit_context(o.order_id, fill_price=price)
+    views = build_paper_broker_views(orders, holdings, external, exit_context=exit_contexts)
+    findings = rt.observe.reconciler.reconcile_all(views)
+
+    # D'. BUILD/GROW POSITIONS ON ENTRY FILL (C3 S6b) — a BUY with ANY filled shares becomes a
+    #     managed Position on its FIRST share (synthetic stop armed by F this tick — closing the
+    #     partial-fill naked window to one tick) and GROWS as later partials land on the same order.
+    fill_rows = _build_position_on_fill(rt, managed, ledger, alert=alert)
+
+    # D''. APPLY EXIT FILLS — a SELL the sweep just filled reduces/closes its managed Position
+    #      (deferred-fill mirror): full fill realizes P&L + pops; a partial reduces qty_open.
+    exit_fills = _apply_exit_fills(rt, managed, ledger, alert=alert)
+
+    # Working-order sets (re-read AFTER reconcile/D'/D''): a symbol mid-entry or mid-exit is owned
+    # and tracked — never naked, never double-ordered.
+    post_orders = rt.observe.osm.all_orders()
+    working_order_symbols = frozenset(r.symbol for r in post_orders if not r.is_terminal)
+    working_sell_symbols = frozenset(
+        r.symbol for r in post_orders if r.side is Side.SELL and not r.is_terminal
+    )
+    # Fate-unresolved orders (UNKNOWN / FAILED_SAFE_MODE): non-terminal, so in working_order_symbols,
+    # but they do NOT legitimately account for held shares (an UNKNOWN BUY can neither grow its
+    # Position nor be cancelled). A working order must NOT excuse held shares (no-position OR managed-
+    # surplus) when it is one of these (Codex safety) — passed to _detect_naked to override exemptions.
+    unresolved_symbols = frozenset(
+        r.symbol for r in post_orders
+        if r.state in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
+    )
+    # A still-FILLABLE entry BUY (C3 S6b): its protective exits are GATED (a SELL must not coexist
+    # with a BUY that can still acquire more shares — paper-view fill accounting). Passed to
+    # manage/stale so the synthetic stop is evaluated but its SELL is deferred until the BUY is done.
+    # UNKNOWN / FAILED_SAFE_MODE BUYs are EXCLUDED (Codex safety CRITICAL): their fate never
+    # self-resolves, so counting them here would defer a stop-breached position's protective SELL
+    # FOREVER. An UNKNOWN BUY's held shares are surfaced as naked instead (``unresolved_buy_held``).
+    working_buy_symbols = frozenset(
+        r.symbol for r in post_orders
+        if r.side is Side.BUY and not r.is_terminal
+        and r.state not in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
+    )
+    # A partially-filled entry BUY now BUILDS a managed Position on its first share (C3 S6b), so its
+    # filled shares carry a synthetic stop and are NOT naked. This set therefore catches only the
+    # residual gap: a partial BUY whose FIRST build was REJECTED (W2 — born past its stop) and so is
+    # still held with NO managed Position. ``r.symbol not in managed`` excludes the built ones; the
+    # "working order -> not naked" pass below must still NOT excuse these rejected filled shares.
+    partial_entry_unbuilt = frozenset(
+        r.symbol for r in post_orders
+        if r.side is Side.BUY and not r.is_terminal and r.cum_filled_qty > 0
+        and r.symbol not in managed
+    )
+    # A fate-unresolved entry BUY (UNKNOWN / FAILED_SAFE_MODE) that nonetheless HOLDS shares (the
+    # broker may have filled it despite the submit error) but has NO managed Position (Codex safety
+    # CRITICAL). The "working order -> not naked" pass would otherwise exempt it (UNKNOWN is
+    # non-terminal), silently stranding real shares with no synthetic stop. Surface them naked.
+    unresolved_buy_held = frozenset(
+        r.symbol for r in post_orders
+        if r.side is Side.BUY
+        and r.state in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
+        and r.symbol not in managed and held_qty.get(r.symbol, 0) > 0
+    )
+
+    # NAKED — held bot shares with no managed Position and no working order (synthetic-stop gap).
+    #         Detect + CRITICAL alert + BLOCK new entries on the symbol; NO auto-flatten (operator).
+    #         A working order does NOT excuse a build-rejected partial (``partial_entry_unbuilt``)
+    #         NOR a fate-unresolved BUY holding shares (``unresolved_buy_held``) — both are real gaps.
+    naked_findings = _detect_naked(
+        holdings, external, managed, working_order_symbols,
+        partial_entry_unbuilt | unresolved_buy_held, ledger,
+        unresolved_symbols=unresolved_symbols,
+        alert=alert,
+    )
+    naked_blocked = frozenset(r.symbol for r in naked_findings)
+    blocked = union_blocked_symbols(
+        rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked, naked_blocked
+    )
+
+    # PRUNE open-BUY intents (Fix D + C3 S6b): an intent survives a crash while a BUY entry is
+    # in-flight. Drop it once the order is TERMINAL — either with a built Position (symbol in managed;
+    # the per-tick save persists the Position, so a restart re-adopts via re_adopt, not recovery) or
+    # with nothing held (entry died unfilled). KEEP it while the BUY order is still working — even
+    # after a Position is built on a PARTIAL fill (C3 S6b): the remainder is still in flight, so the
+    # durable intent must survive a crash-window until the order completes. Boot drops a managed
+    # symbol's surviving intent (recover only fires for held-but-unbuilt), so keeping it in-run does
+    # not leak across restart. Also KEEP a terminal-but-shares-held intent (a W2-rejected fill that
+    # boot must still recover as naked, never silently abandon).
+    order_terminal = {r.order_id: r.is_terminal for r in post_orders}
+    for sym, intent in list(ledger.open_buys.items()):
+        order_done = order_terminal.get(intent.order_id, False)
+        if order_done and (sym in managed or held_qty.get(sym, 0) == 0):
+            del ledger.open_buys[sym]
+
+    return SyncPhaseResult(
+        holdings=holdings,
+        held_qty=held_qty,
+        account_equity=account_equity,
+        live_equity=live_equity,
+        live_cash=live_cash,
+        external=external,
+        ownership=ownership,
+        snapshots=snapshots,
+        findings=findings,
+        fill_rows=fill_rows,
+        exit_fills=exit_fills,
+        working_order_symbols=working_order_symbols,
+        working_sell_symbols=working_sell_symbols,
+        working_buy_symbols=working_buy_symbols,
+        naked_findings=naked_findings,
+        blocked=blocked,
+    )
+
+
 def _tick_protect(
     runtime: LiveRuntime,
     rt: OrderRuntime,
@@ -2809,203 +3074,30 @@ def order_tick(
     session_open = is_kr_continuous_session(effective_now)
     trading_date = market_trading_date("KR", effective_now)
 
-    # DAILY P&L RESET (durable daily-loss gate): the realized P&L is keyed by trading date. A new
-    # trading day (the date rolled over mid-run, OR boot restored yesterday's figure) resets it to
-    # 0 so the daily-loss limit is genuinely DAILY, not cumulative-since-boot. Within the same day
-    # a restart restores it (run_order_loop seeds the ledger from the durable store).
-    if ledger.realized_pnl_date != trading_date:
-        ledger.realized_pnl_krw = 0.0
-        ledger.realized_pnl_date = trading_date
-
-    # A. AUTH PROBE — fail-fast before any balance/quote logic (shared token issuance).
-    runtime.token_manager.token()
-
-    # B. BALANCE POLL — propagates BalanceParseError (no silent 0 cost basis) / KisApiError. The
-    #    SAME envelope yields the total account equity (output2.tot_evlu_amt). Source it LIVE so the
-    #    daily-loss MTM gate + the sizer track the real account; fall back to the injected value when
-    #    the summary is absent (tests). Live equity + durable date-keyed realized P&L close MAJOR-2.
-    #    A4: the SAME envelope also yields the cash/deposit view (AccountCash) — sourced + observed
-    #    (OrderTickReport) as the cash-accounting foundation; it does NOT gate sizing yet (the
-    #    capital-pool buying-power cap is the watchlist/scale-in design's job, gated on ord_psbl_cash).
-    holdings_list, live_equity, live_cash = rt.observe.client.get_balance_and_equity()
-    holdings = tuple(holdings_list)
-    if live_equity is not None:
-        account_equity = live_equity
-    held_qty = {h.symbol: h.qty for h in holdings}
-
-    # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on OR boot froze as a
-    #    clamp/surplus survivor. A BUY awaiting its fill is not yet a managed Position but IS ours;
-    #    without counting OSM order symbols its holding would misclassify EXTERNAL, the broker-view
-    #    would subtract it as someone else's, and the reconcile sweep could never see the fill — a
-    #    deferred-fill DEADLOCK. **boot_blocked (clamp/surplus survivors) are likewise bot-owned**:
-    #    a position partially sold during a crash is re-read as a held symbol that is NOT in
-    #    `managed` (re-protection is deferred); without this union it would classify EXTERNAL and
-    #    the naked detector would SUPPRESS it (external is never naked) — silently abandoning real
-    #    bot inventory with no synthetic stop (Risk Reviewer MAJOR-1). Counting it bot-owned makes
-    #    `_detect_naked` surface it LOUDLY (CRITICAL alert + blocked) instead. The boot-declared
-    #    quarantine set is unioned into external so a declared-external symbol stays quarantined.
-    #    Durable OPEN-BUY INTENTS are bot-owned too (Codex CRITICAL-1): a BUY submitted then lost
-    #    to a crash leaves a fresh-restart OSM with NO record of it, but the durable intent survives
-    #    in ledger.open_buys. If its fill lands in the balance AFTER reboot, counting open_buys here
-    #    keeps it bot-owned so _detect_naked surfaces it LOUDLY instead of misclassifying EXTERNAL
-    #    (which would silently abandon it with no synthetic stop across the crash window).
-    orders = rt.observe.osm.all_orders()
-    open_buy_syms = frozenset(ledger.open_buys)  # ledger normalized non-None at tick start
-    bot_owned = (
-        frozenset(managed)
-        | frozenset(r.symbol for r in orders)
-        | frozenset(s for s in boot_blocked if s and s.strip())
-        | open_buy_syms
+    sync_phase = _tick_sync(
+        runtime, rt,
+        managed=managed, ledger=ledger, boot_blocked=boot_blocked,
+        quarantined=quarantined, protective_blocked=protective_blocked,
+        candidate_symbols=candidate_symbols, expired_symbols=expired_symbols,
+        scheduler=scheduler, now_mono=now_mono, account_equity=account_equity,
+        alert=alert, trading_date=trading_date,
     )
-    ownership = classify_holdings(holdings, bot_owned)
-    external = ownership.external_symbols | frozenset(
-        s for s in quarantined if s and s.strip()
-    )
-
-    # E. SNAPSHOTS — built BEFORE reconcile because the exit-view needs a SELL fill PRICE. managed
-    #    + held + candidate + open-BUY intents (dedup, stable). A D'-built position's symbol is in
-    #    `held` (a filled BUY shows in the balance), so building here still covers it. open_buys are
-    #    included so a resting LIMIT / in-flight BUY that has dropped out of the candidate scan still
-    #    gets a live price — its RG-M2 gross contribution is then market-priced, not floored off the
-    #    stop (a legacy intent without a durable commit_price would otherwise UNDER-count the gross
-    #    cap; Codex /codex-safety + deep-review MAJOR). None = transient gap.
-    # P2-2 ADAPTIVE POLL BUDGET. managed / held / open-BUY symbols are the MANDATORY watch — ALWAYS
-    # polled (synthetic-stop price, gross-exposure mark, exit-fill price, resting-LIMIT monitor) and
-    # NEVER charged to the candidate budget (invariant #1: a saturated candidate set must never starve
-    # a protective poll; held is force-polled here, NOT fed to select_due whose `held` arg is itself
-    # budget-clipped). Only the CANDIDATE portion is budget-limited by the scheduler; with NO scheduler
-    # (tests / uniform) every candidate is polled (back-compat — order_tick's contract is unchanged).
-    # Each poll keeps FULL depth (with_depth=True → 2 KIS calls/snapshot) so spread_ok / the RiskEngine
-    # spread are never degraded — the budget counts SNAPSHOTS (ORDER_CANDIDATE_SNAPSHOTS_PER_TICK), not
-    # calls (invariant #4). An UNPOLLED candidate simply has no snapshot this tick → the entry loop (H)
-    # skips it (it is re-polled on a later tick per its tier cadence); the gate is still evaluated for
-    # ALL candidates below (cheap, no fetch) so blocks surface even for unpolled ones.
-    mandatory_watch = list(
-        dict.fromkeys(list(managed) + [h.symbol for h in holdings] + list(ledger.open_buys))
-    )
-    if scheduler is not None and now_mono is not None:
-        mandatory_set = set(mandatory_watch)
-        # Prune the scheduler to the live NON-EXPIRED candidate set so a dropped/expired symbol's stale
-        # tier is forgotten (mirrors observe). Schedulable = non-expired candidates NOT already force-
-        # polled (mandatory) — so the budget buys only genuinely-new candidate snapshots (invariant #3:
-        # an expired scan cannot enter, so it must not spend a slot). held=() → whole budget to
-        # candidates; the mandatory set is unioned back in unconditionally below (invariant #1).
-        non_expired_candidates = [s for s in candidate_symbols if s not in expired_symbols]
-        scheduler.prune(non_expired_candidates)
-        budgetable = [s for s in non_expired_candidates if s not in mandatory_set]
-        poll_set: frozenset[str] | None = frozenset(
-            scheduler.select_due(now_mono, budgetable, held=())
-        )
-    else:
-        poll_set = None  # uniform / back-compat: poll every candidate
-    candidate_watch = (
-        candidate_symbols if poll_set is None
-        else [s for s in candidate_symbols if s in poll_set]
-    )
-    watch = list(dict.fromkeys(mandatory_watch + candidate_watch))
-    snapshots: dict[str, PriceSnapshot | None] = {
-        s: rt.observe.feed.get_snapshot(s) for s in watch
-    }
-
-    # D. RECONCILE — exit_context now SOURCED (S6): for each working SELL, the sidecar's
-    #    qty_at_submit + a fill_price taken from THIS tick's snapshot (output2 sourcing deferred).
-    #    A None price (transient gap) flows through as PRICE_UNAVAILABLE -> the reconciler DIVERGES
-    #    (fail-closed halt on that order) rather than fabricating a sell price (CRITICAL #2). A
-    #    working SELL with no sidecar raises in exit_context — a fail-loud wiring tripwire.
-    exit_contexts: dict[str, ExitContext] = {}
-    for o in orders:
-        if o.side is Side.SELL and not o.is_terminal and o.state is not OrderState.CREATED:
-            snap = snapshots.get(o.symbol)
-            price = snap.price if snap is not None and snap.has_finite_price() else None
-            exit_contexts[o.order_id] = rt.sidecar.exit_context(o.order_id, fill_price=price)
-    views = build_paper_broker_views(orders, holdings, external, exit_context=exit_contexts)
-    findings = rt.observe.reconciler.reconcile_all(views)
-
-    # D'. BUILD/GROW POSITIONS ON ENTRY FILL (C3 S6b) — a BUY with ANY filled shares becomes a
-    #     managed Position on its FIRST share (synthetic stop armed by F this tick — closing the
-    #     partial-fill naked window to one tick) and GROWS as later partials land on the same order.
-    fill_rows = _build_position_on_fill(rt, managed, ledger, alert=alert)
-
-    # D''. APPLY EXIT FILLS — a SELL the sweep just filled reduces/closes its managed Position
-    #      (deferred-fill mirror): full fill realizes P&L + pops; a partial reduces qty_open.
-    exit_fills = _apply_exit_fills(rt, managed, ledger, alert=alert)
-
-    # Working-order sets (re-read AFTER reconcile/D'/D''): a symbol mid-entry or mid-exit is owned
-    # and tracked — never naked, never double-ordered.
-    post_orders = rt.observe.osm.all_orders()
-    working_order_symbols = frozenset(r.symbol for r in post_orders if not r.is_terminal)
-    working_sell_symbols = frozenset(
-        r.symbol for r in post_orders if r.side is Side.SELL and not r.is_terminal
-    )
-    # Fate-unresolved orders (UNKNOWN / FAILED_SAFE_MODE): non-terminal, so in working_order_symbols,
-    # but they do NOT legitimately account for held shares (an UNKNOWN BUY can neither grow its
-    # Position nor be cancelled). A working order must NOT excuse held shares (no-position OR managed-
-    # surplus) when it is one of these (Codex safety) — passed to _detect_naked to override exemptions.
-    unresolved_symbols = frozenset(
-        r.symbol for r in post_orders
-        if r.state in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
-    )
-    # A still-FILLABLE entry BUY (C3 S6b): its protective exits are GATED (a SELL must not coexist
-    # with a BUY that can still acquire more shares — paper-view fill accounting). Passed to
-    # manage/stale so the synthetic stop is evaluated but its SELL is deferred until the BUY is done.
-    # UNKNOWN / FAILED_SAFE_MODE BUYs are EXCLUDED (Codex safety CRITICAL): their fate never
-    # self-resolves, so counting them here would defer a stop-breached position's protective SELL
-    # FOREVER. An UNKNOWN BUY's held shares are surfaced as naked instead (``unresolved_buy_held``).
-    working_buy_symbols = frozenset(
-        r.symbol for r in post_orders
-        if r.side is Side.BUY and not r.is_terminal
-        and r.state not in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
-    )
-    # A partially-filled entry BUY now BUILDS a managed Position on its first share (C3 S6b), so its
-    # filled shares carry a synthetic stop and are NOT naked. This set therefore catches only the
-    # residual gap: a partial BUY whose FIRST build was REJECTED (W2 — born past its stop) and so is
-    # still held with NO managed Position. ``r.symbol not in managed`` excludes the built ones; the
-    # "working order -> not naked" pass below must still NOT excuse these rejected filled shares.
-    partial_entry_unbuilt = frozenset(
-        r.symbol for r in post_orders
-        if r.side is Side.BUY and not r.is_terminal and r.cum_filled_qty > 0
-        and r.symbol not in managed
-    )
-    # A fate-unresolved entry BUY (UNKNOWN / FAILED_SAFE_MODE) that nonetheless HOLDS shares (the
-    # broker may have filled it despite the submit error) but has NO managed Position (Codex safety
-    # CRITICAL). The "working order -> not naked" pass would otherwise exempt it (UNKNOWN is
-    # non-terminal), silently stranding real shares with no synthetic stop. Surface them naked.
-    unresolved_buy_held = frozenset(
-        r.symbol for r in post_orders
-        if r.side is Side.BUY
-        and r.state in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
-        and r.symbol not in managed and held_qty.get(r.symbol, 0) > 0
-    )
-
-    # NAKED — held bot shares with no managed Position and no working order (synthetic-stop gap).
-    #         Detect + CRITICAL alert + BLOCK new entries on the symbol; NO auto-flatten (operator).
-    #         A working order does NOT excuse a build-rejected partial (``partial_entry_unbuilt``)
-    #         NOR a fate-unresolved BUY holding shares (``unresolved_buy_held``) — both are real gaps.
-    naked_findings = _detect_naked(
-        holdings, external, managed, working_order_symbols,
-        partial_entry_unbuilt | unresolved_buy_held, ledger,
-        unresolved_symbols=unresolved_symbols,
-        alert=alert,
-    )
-    naked_blocked = frozenset(r.symbol for r in naked_findings)
-    blocked = union_blocked_symbols(
-        rt.observe.reconciler.symbols_blocked(), protective_blocked, boot_blocked, naked_blocked
-    )
-
-    # PRUNE open-BUY intents (Fix D + C3 S6b): an intent survives a crash while a BUY entry is
-    # in-flight. Drop it once the order is TERMINAL — either with a built Position (symbol in managed;
-    # the per-tick save persists the Position, so a restart re-adopts via re_adopt, not recovery) or
-    # with nothing held (entry died unfilled). KEEP it while the BUY order is still working — even
-    # after a Position is built on a PARTIAL fill (C3 S6b): the remainder is still in flight, so the
-    # durable intent must survive a crash-window until the order completes. Boot drops a managed
-    # symbol's surviving intent (recover only fires for held-but-unbuilt), so keeping it in-run does
-    # not leak across restart. Also KEEP a terminal-but-shares-held intent (a W2-rejected fill that
-    # boot must still recover as naked, never silently abandon).
-    order_terminal = {r.order_id: r.is_terminal for r in post_orders}
-    for sym, intent in list(ledger.open_buys.items()):
-        order_done = order_terminal.get(intent.order_id, False)
-        if order_done and (sym in managed or held_qty.get(sym, 0) == 0):
-            del ledger.open_buys[sym]
+    holdings = sync_phase.holdings
+    held_qty = sync_phase.held_qty
+    account_equity = sync_phase.account_equity
+    live_equity = sync_phase.live_equity
+    live_cash = sync_phase.live_cash
+    external = sync_phase.external
+    ownership = sync_phase.ownership
+    snapshots = sync_phase.snapshots
+    findings = sync_phase.findings
+    fill_rows = sync_phase.fill_rows
+    exit_fills = sync_phase.exit_fills
+    working_order_symbols = sync_phase.working_order_symbols
+    working_sell_symbols = sync_phase.working_sell_symbols
+    working_buy_symbols = sync_phase.working_buy_symbols
+    naked_findings = sync_phase.naked_findings
+    blocked = sync_phase.blocked
 
     protect_phase = _tick_protect(
         runtime, rt,
