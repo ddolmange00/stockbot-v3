@@ -86,6 +86,7 @@ from engine.entry.execution.entry_gate import (
     evaluate_gate,
     union_blocked_symbols,
 )
+from engine.entry.execution.kis_paper_broker_view import ExitContext, build_paper_broker_views
 from engine.entry.execution.order_reconciler import ReconcileFinding
 from engine.entry.execution.order_sidecar import OrderSidecarRegistry
 from engine.entry.execution.order_state_machine import OrderRecord, OrderState
@@ -122,7 +123,6 @@ from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_client import KisReadOnlyClient
 from v3_trader.execution.kis_order_client import KisOrderClient, OrderGateError
 from v3_trader.execution.kis_order_records import Holding
-from v3_trader.execution.kis_paper_broker_view import ExitContext, build_paper_broker_views
 from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.feed.models import IndicatorFeed, PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed

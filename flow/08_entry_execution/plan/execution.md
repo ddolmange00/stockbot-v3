@@ -67,5 +67,11 @@ position_ownership.py(76줄·bot/external 소유권 격리) git mv → engine/en
 ## kis_order_view ✅(커밋 예정)
 kis_order_view.py(100줄) git mv → engine/entry/execution(R100 SHA 동일). 재배선 test만(order_loop 미배선). 자기 의존 둘 다 engine.entry.execution·transitional 0. Codex clean(순환 0·None 가드). pytest 4331.
 
+## kis_paper_broker_view ✅(커밋·검수 완료)
+kis_paper_broker_view.py(239줄·build_paper_broker_views·ExitContext) git mv → engine/entry/execution(R100·byte-identical).
+재배선 5(order_loop·observe_loop·order_sidecar[engine]·test). **order_sidecar 과도기 ref engine→engine 해소**. 자기 의존
+kis_order_records(KIS stack) 과도기 유지·순환 0. 검증: pytest 4331·ruff·drift·import smoke·구경로 잔여 0.
+✅ **/codex-safety+/codex-redteam[xhigh] clean**: CRITICAL/MAJOR 0·byte-identity 확정(old/new blob 동일·diff exit0)·순환 import 재현 안 됨·re-export surface 변경 0·SELL exit-view 행위 불변. MINOR=문서 stale ref 2건(AGENTS.md:149·docs/module_map.md:134 구경로)=런타임 무관→migration-end 일괄.
+
 ## 다음
-kis_paper_broker_view(5 소비·kis_order_records 과도기).
+kis_order_client[gated submit·11번째·마지막] → 완료 시 08 종료.

@@ -34,9 +34,9 @@ import threading
 from dataclasses import dataclass, replace
 from typing import Any
 
+from engine.entry.execution.kis_paper_broker_view import ExitContext
 from engine.entry.execution.paper_broker import Side
 from engine.shared.contracts.entry_decision_schema import EntryDecision
-from v3_trader.execution.kis_paper_broker_view import ExitContext
 
 
 class OrderSidecarError(Exception):

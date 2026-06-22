@@ -58,6 +58,7 @@ from engine.entry.execution.entry_gate import (
     evaluate_gate,
     union_blocked_symbols,
 )
+from engine.entry.execution.kis_paper_broker_view import build_paper_broker_views
 from engine.entry.execution.order_reconciler import ReconcileFinding, Reconciler
 from engine.entry.execution.order_state_machine import OrderStateMachine
 from engine.entry.execution.position_ownership import OwnershipReport, classify_holdings
@@ -85,7 +86,6 @@ from engine.shared.utils.time_utils import (
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed
 from v3_trader.execution.kis_order_records import BalanceParseError, Holding
-from v3_trader.execution.kis_paper_broker_view import build_paper_broker_views
 from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
 from v3_trader.interface.telegram.alerts import (
     BackgroundNotifier,
