@@ -1,4 +1,4 @@
-"""Tests for v3_trader.interface.telegram.alerts -- the non-critical Telegram notifier.
+"""Tests for out_telegram.alerts -- the non-critical Telegram notifier.
 
 Network is never hit: httpx.MockTransport handlers simulate 200 / non-200 / connection error.
 The contract under test: disabled without real credentials, never raises on failure, and the
@@ -26,7 +26,7 @@ from engine.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from v3_trader.interface.telegram.alerts import (
+from out_telegram.alerts import (
     BackgroundNotifier,
     TelegramNotifier,
     format_load_report,

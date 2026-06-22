@@ -27,7 +27,7 @@ from engine.shared.utils.atomic_json import AtomicWriteError, read_json_or_none,
 from engine.shared.utils.env_loader import load_env
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.time_utils import utc_now
-from v3_trader.interface.telegram.alerts import TelegramNotifier
+from out_telegram.alerts import TelegramNotifier
 from v3_trader.runtime.heartbeat import (
     HEARTBEAT_LOOPS,
     RUNNING,

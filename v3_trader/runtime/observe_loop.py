@@ -88,15 +88,15 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
-from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
-from v3_trader.execution.kis_feed import KisDataFeed
-from v3_trader.execution.kis_order_records import BalanceParseError, Holding
-from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
-from v3_trader.interface.telegram.alerts import (
+from out_telegram.alerts import (
     BackgroundNotifier,
     TelegramNotifier,
     make_alert_sink,
 )
+from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
+from v3_trader.execution.kis_feed import KisDataFeed
+from v3_trader.execution.kis_order_records import BalanceParseError, Holding
+from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
 from v3_trader.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,

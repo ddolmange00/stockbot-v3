@@ -18,7 +18,7 @@ from engine.shared.contracts.candidate_schema import (
 from engine.shared.utils.atomic_json import read_jsonl, write_json
 from engine.shared.utils.env_loader import BootGuardError
 from engine.shared.utils.time_utils import market_trading_date
-from v3_trader.interface.telegram.alerts import TelegramNotifier
+from out_telegram.alerts import TelegramNotifier
 from v3_trader.main import (
     _import_log_record,
     expected_trading_date,
