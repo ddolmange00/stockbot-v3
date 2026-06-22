@@ -19,7 +19,7 @@ from engine.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from v3_trader.feed.models import PriceSnapshot
+from engine.shared.contracts.feed_models import PriceSnapshot
 
 _TS = "2026-05-29T01:00:00+00:00"
 

@@ -76,6 +76,7 @@ from engine.shared.contracts.dashboard_state import (
     SystemStatus,
     WatchlistView,
 )
+from engine.shared.contracts.feed_models import DataFeedProtocol, PriceSnapshot
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.rate_limiter import KisRateLimiter
 from engine.shared.utils.atomic_json import append_jsonl, write_json
@@ -96,7 +97,6 @@ from out_telegram.alerts import (
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed
 from v3_trader.execution.kis_order_records import BalanceParseError, Holding
-from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
 from v3_trader.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,

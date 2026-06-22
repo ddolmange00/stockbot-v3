@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from engine.position.position_store import OpenBuyIntent
 from engine.risk.capital_accounting import GrossExposure, compute_gross_exposure
+from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.kis.order_records import Holding
-from v3_trader.feed.models import PriceSnapshot
 
 _RUN = "paper-20260611T0600Z-ab12"
 _TS = "2026-06-11T06:00:00+00:00"

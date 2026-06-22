@@ -280,7 +280,7 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
         EngineFamilyScores,
         KeyLevels,
     )
-    from v3_trader.feed.models import PriceSnapshot
+    from engine.shared.contracts.feed_models import PriceSnapshot
     from v3_trader.runtime.order_loop import LoopLedger
 
     class _StubActivation:

@@ -77,10 +77,10 @@ from engine.risk.risk_sizer import RiskSizer, SizingResult, classify_market_cap_
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import DashboardState
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
+from engine.shared.contracts.feed_models import DataFeedProtocol, IndicatorFeed, PriceSnapshot
 from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
-from v3_trader.feed.models import DataFeedProtocol, IndicatorFeed, PriceSnapshot
 
 log = get_logger(__name__)
 

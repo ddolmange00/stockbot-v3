@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from engine.activation.watch.models import Archetype, WatchResult
 from engine.entry.entry_decider import TriggerIntent
 from engine.shared.contracts.candidate_schema import CandidateItem, KeyLevels
-from v3_trader.feed.models import PriceSnapshot
+from engine.shared.contracts.feed_models import PriceSnapshot
 
 _BREAKOUT = Archetype.BREAKOUT
 _RECLAIM = Archetype.RECLAIM

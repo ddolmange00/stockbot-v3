@@ -36,7 +36,7 @@ from engine.shared.contracts.candidate_schema import KeyLevels
 
 if TYPE_CHECKING:
     from engine.shared.contracts.candidate_schema import CandidateItem
-    from v3_trader.feed.models import PriceSnapshot
+    from engine.shared.contracts.feed_models import PriceSnapshot
 
 _log = logging.getLogger(__name__)
 

@@ -236,7 +236,7 @@ def test_allowed_playbooks_order_independent_and_watcher_identical():
         EngineFamilyScores,
         KeyLevels,
     )
-    from v3_trader.feed.models import PriceSnapshot
+    from engine.shared.contracts.feed_models import PriceSnapshot
 
     a = _level_vote("dryup", {"support": 10500.0, "resistance": 12000.0}, ["SWING_PULLBACK_BUY"])
     b = _level_vote("avwap", {"support": 9800.0, "resistance": 12500.0}, ["SWING_TREND_FOLLOW"])

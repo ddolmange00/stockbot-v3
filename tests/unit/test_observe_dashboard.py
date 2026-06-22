@@ -18,7 +18,7 @@ from engine.shared.contracts.dashboard_state import (
     DashboardState,
     SystemStatus,
 )
-from v3_trader.feed.models import PriceSnapshot
+from engine.shared.contracts.feed_models import PriceSnapshot
 from v3_trader.runtime.observe_loop import (
     EntryEvalRow,
     ObserveReport,

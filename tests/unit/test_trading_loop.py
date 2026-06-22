@@ -40,11 +40,11 @@ from engine.risk.risk_sizer import RiskSizer, classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from engine.shared.contracts.dashboard_state import DASHBOARD_STATE_SCHEMA, DashboardState
 from engine.shared.contracts.entry_decision_schema import EntryAction
+from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.utils.atomic_json import (
     read_json_or_none,
     read_jsonl,
 )
-from v3_trader.feed.models import PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed, ReplayFeed, ReplayTick
 from v3_trader.loop.orchestrator import TradingLoop
 

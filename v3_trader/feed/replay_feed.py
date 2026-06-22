@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from v3_trader.feed.models import PriceSnapshot
+from engine.shared.contracts.feed_models import PriceSnapshot
 
 
 @dataclass(frozen=True)

@@ -127,6 +127,7 @@ from engine.risk.trading_arm import (
 )
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
+from engine.shared.contracts.feed_models import IndicatorFeed, PriceSnapshot
 from engine.shared.kis.holiday_calendar import KrTradingCalendar
 from engine.shared.utils.atomic_json import append_jsonl
 from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
@@ -148,7 +149,6 @@ from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_client import KisReadOnlyClient
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.execution.kis_transport import KisApiError
-from v3_trader.feed.models import IndicatorFeed, PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.loop.orchestrator import LoopParams
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
