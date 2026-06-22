@@ -64,5 +64,8 @@ position_ownership.py(76줄·bot/external 소유권 격리) git mv → engine/en
 자기 의존=v3_trader.execution.kis_order_records(Holding·KIS shim·engine.shared.kis re-export)=과도기 backward ref(순환 0).
 /codex-safety+/codex-redteam clean(import-only·BOT_OWNED/EXTERNAL 격리 보존). pytest 4331.
 
+## kis_order_view ✅(커밋 예정)
+kis_order_view.py(100줄) git mv → engine/entry/execution(R100 SHA 동일). 재배선 test만(order_loop 미배선). 자기 의존 둘 다 engine.entry.execution·transitional 0. Codex clean(순환 0·None 가드). pytest 4331.
+
 ## 다음
-kis_order_view(1 소비).
+kis_paper_broker_view(5 소비·kis_order_records 과도기).
