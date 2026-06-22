@@ -29,7 +29,7 @@ unstable). This is acceptable and intentional — same posture as Track2's "며�
 The machinery is the deliverable; it tightens as cohorts accumulate. Do NOT flip any bot parameter
 on an early DSR/PBO reading (§G).
 
-CLI: ``python -m v3_discord.scanner.reject_tracker.backtest_overfitting_runner
+CLI: ``python -m engine.measurement.reject_tracker.backtest_overfitting_runner
 --candidates-file <f...> --env-file <env> [--forward-days N] [--topk K] [--out report.json]``.
 Reuses DiscordEnvGuard (KIS-firewalled) + authenticate_krx (KRX MDC login gate for adjusted bars).
 """
@@ -47,6 +47,12 @@ from typing import Any
 
 from engine.discovery.providers.krx_ohlcv import fetch_ohlcv_history
 from engine.discovery.providers.krx_session import authenticate_krx
+from engine.measurement.reject_tracker.models import VerdictParams, resolve_turnover_krw
+from engine.measurement.reject_tracker.tag_verdict import forward_session_complete
+from engine.measurement.reject_tracker.verdict_runner import (
+    _is_premarket_eod_eligible,
+    _preimport_pykrx_quietly,
+)
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.quant.backtest import SignalPath, run_backtest
 from engine.shared.quant.cost_model import DEFAULT_KR_COST
@@ -64,12 +70,6 @@ from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.time_utils import market_trading_date
-from v3_discord.scanner.reject_tracker.models import VerdictParams, resolve_turnover_krw
-from v3_discord.scanner.reject_tracker.tag_verdict import forward_session_complete
-from v3_discord.scanner.reject_tracker.verdict_runner import (
-    _is_premarket_eod_eligible,
-    _preimport_pykrx_quietly,
-)
 
 log = get_logger(__name__)
 

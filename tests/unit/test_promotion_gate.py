@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_discord.scanner.reject_tracker.improvement_loop import (
+from engine.measurement.reject_tracker.improvement_loop import (
     ProbationThresholds,
     adjudicate,
     build_promotion_record,

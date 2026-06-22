@@ -35,6 +35,13 @@ from engine.discovery.gates.stock_status import StockStatus
 from engine.discovery.gates.universe_filter import filter_universe
 from engine.discovery.providers.krx_universe import UniverseParams
 from engine.market_context.market_context_builder import build_market_context
+from engine.measurement.reject_tracker.models import (
+    Gate,
+    RejectRecord,
+    UniverseBaseline,
+    resolve_turnover_krw,
+)
+from engine.measurement.reject_tracker.recorder import GateChainRecorder
 from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
 from engine.ranking.thesis_store import WatchlistStore
 from engine.ranking.thesis_tracker import update_thesis_tracking
@@ -67,13 +74,6 @@ from engine.signals.route.engine_router import route
 from engine.signals.route.specialist_runner import run_all_specialists
 from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
-from v3_discord.scanner.reject_tracker.models import (
-    Gate,
-    RejectRecord,
-    UniverseBaseline,
-    resolve_turnover_krw,
-)
-from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
 
 log = get_logger(__name__)
 

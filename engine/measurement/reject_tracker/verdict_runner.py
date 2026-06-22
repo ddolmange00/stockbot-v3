@@ -19,7 +19,7 @@ baseline(universe/accepted hit율)은 accepted forward snapshot 별도 영속이
 ③로 defer. 현재는 rejected MISSED율 + blocked_gate별 분해로 1차 over-filter 진단(baseline=None).
 
 실행 시점: reject 다음 거래일(forward 일봉이 완성된 뒤). CLI = `python -m
-v3_discord.scanner.reject_tracker.verdict_runner --reject-file <jsonl> --env-file <env>
+engine.measurement.reject_tracker.verdict_runner --reject-file <jsonl> --env-file <env>
 [--git-sha <sha>]`. by_ticker forward는 KRX MDC 로그인 게이트 → --env-file(KRX_ID/PW) 필수.
 """
 from __future__ import annotations
@@ -41,6 +41,18 @@ from engine.discovery.providers.krx_ohlcv import (
     fetch_ohlcv_history,
 )
 from engine.discovery.providers.krx_session import authenticate_krx
+from engine.measurement.reject_tracker.baseline import SymbolForward, compute_baseline
+from engine.measurement.reject_tracker.forward import compute_eod
+from engine.measurement.reject_tracker.loader import load_reject_records
+from engine.measurement.reject_tracker.models import (
+    RejectRecord,
+    RejectVerdict,
+    UniverseBaseline,
+    VerdictParams,
+    resolve_turnover_krw,
+)
+from engine.measurement.reject_tracker.report import build_report
+from engine.measurement.reject_tracker.verdict import judge
 from engine.ranking.candidate_ranker import SELECTION_POLICY
 from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN
 from engine.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
@@ -49,18 +61,6 @@ from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.provenance import current_git_sha
 from engine.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date
-from v3_discord.scanner.reject_tracker.baseline import SymbolForward, compute_baseline
-from v3_discord.scanner.reject_tracker.forward import compute_eod
-from v3_discord.scanner.reject_tracker.loader import load_reject_records
-from v3_discord.scanner.reject_tracker.models import (
-    RejectRecord,
-    RejectVerdict,
-    UniverseBaseline,
-    VerdictParams,
-    resolve_turnover_krw,
-)
-from v3_discord.scanner.reject_tracker.report import build_report
-from v3_discord.scanner.reject_tracker.verdict import judge
 
 log = get_logger(__name__)
 

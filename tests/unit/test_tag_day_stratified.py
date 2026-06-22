@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import pytest
 
-from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
-from v3_discord.scanner.reject_tracker.tag_day_stratified import (
+from engine.measurement.reject_tracker.tag_day_stratified import (
     TagStratifiedResult,
     compute_tag_stratified,
 )
-from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
+from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
+from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
 
 _TAG = "ANY_PER_STOCK_TAG"
 

@@ -28,7 +28,7 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from v3_discord.scanner.reject_tracker.verdict_runner import (  # noqa: E402
+from engine.measurement.reject_tracker.verdict_runner import (  # noqa: E402
     main as verdict_main,
 )
 

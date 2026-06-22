@@ -22,6 +22,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from engine.measurement.reject_tracker.tag_day_stratified import compute_tag_stratified
+from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
 from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
 from engine.shared.utils.logging import get_logger
 from engine.signals.enrich.flow import (
@@ -30,8 +32,6 @@ from engine.signals.enrich.flow import (
     TAG_SUPPLY_ACCEL,
     TAG_SUPPLY_STREAK,
 )
-from v3_discord.scanner.reject_tracker.tag_day_stratified import compute_tag_stratified
-from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
 
 log = get_logger(__name__)
 

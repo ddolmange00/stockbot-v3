@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from v3_discord.scanner.reject_tracker import signal_unit_registry as reg
+from engine.measurement.reject_tracker import signal_unit_registry as reg
 
 
 def test_per_stock_tags_unique_nonempty_strings():

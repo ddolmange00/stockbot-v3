@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
+from engine.measurement.reject_tracker.models import VerdictParams
 from engine.ranking.thesis_store import ThesisRecord, ThesisScorePoint, ThesisState
-from v3_discord.scanner.reject_tracker.models import VerdictParams
 from v3_discord.scanner.thesis_cohort import (
     ForwardSession,
     ThesisForwardOutcome,

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from engine.measurement.reject_tracker.forward import compute_forward_windows
 from engine.shared.market_data.kis_minute_records import parse_minute_bars
-from v3_discord.scanner.reject_tracker.forward import compute_forward_windows
 
 
 def _row(date: str, hhmmss: str, o="100", h="110", low="90", prpr="105", vol="1000"):

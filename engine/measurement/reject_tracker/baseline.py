@@ -13,12 +13,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from v3_discord.scanner.reject_tracker.models import (
+from engine.measurement.reject_tracker.models import (
     RejectVerdict,
     UniverseBaseline,
     VerdictParams,
 )
-from v3_discord.scanner.reject_tracker.verdict import decisive_upside
+from engine.measurement.reject_tracker.verdict import decisive_upside
 
 
 @dataclass(frozen=True)

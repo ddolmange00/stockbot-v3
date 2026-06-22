@@ -26,11 +26,11 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
 from engine.shared.quant.stratified_test import (
     DEFAULT_MIN_INFORMATIVE_STRATA,
     stratified_2x2_test,
 )
-from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
 
 
 @dataclass(frozen=True)

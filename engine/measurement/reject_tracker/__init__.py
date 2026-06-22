@@ -7,20 +7,20 @@
 - look-ahead 차단: forward window는 reject_time 이후 bar만.
 - 순수 코어 + 주입형 bar provider seam. 라이브 KIS 분봉 어댑터는 거래일 probe 후 배선.
 
-Private to v3_discord/scanner/. v3_trader에서 import 금지.
+engine/measurement/reject_tracker (11_measurement_promotion). 발굴 스캔이 소비.
 """
 from __future__ import annotations
 
-from v3_discord.scanner.reject_tracker.baseline import (
+from engine.measurement.reject_tracker.baseline import (
     SymbolForward,
     compute_baseline,
     did_hit,
 )
-from v3_discord.scanner.reject_tracker.forward import (
+from engine.measurement.reject_tracker.forward import (
     compute_eod,
     compute_forward_windows,
 )
-from v3_discord.scanner.reject_tracker.models import (
+from engine.measurement.reject_tracker.models import (
     Gate,
     GateOutcome,
     GateResult,
@@ -31,13 +31,13 @@ from v3_discord.scanner.reject_tracker.models import (
     VerdictParams,
     VerdictSource,
 )
-from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder
-from v3_discord.scanner.reject_tracker.report import (
+from engine.measurement.reject_tracker.recorder import GateChainRecorder
+from engine.measurement.reject_tracker.report import (
     GateReport,
     P0Report,
     build_report,
 )
-from v3_discord.scanner.reject_tracker.verdict import (
+from engine.measurement.reject_tracker.verdict import (
     decisive_upside,
     judge,
 )

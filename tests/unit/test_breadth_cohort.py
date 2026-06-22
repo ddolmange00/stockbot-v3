@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import pytest
 
-from v3_discord.scanner.reject_tracker.breadth_cohort import (
+from engine.measurement.reject_tracker.breadth_cohort import (
     BreadthEdgeReport,
     measure_breadth_edge,
 )
-from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
+from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
 
 
 def _rec(symbol, date, sha="abc"):

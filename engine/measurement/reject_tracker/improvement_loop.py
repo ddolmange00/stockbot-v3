@@ -65,7 +65,7 @@ v3_discord-only (never imports v3_trader). No look-ahead: the loop consumes ``ru
 / ``historical_replay`` / ``tag_verdict``, which are ALREADY look-ahead-gated — it adds NO new data
 path that bypasses their gates.
 
-CLI: ``python -m v3_discord.scanner.reject_tracker.improvement_loop --env-file <env>
+CLI: ``python -m engine.measurement.reject_tracker.improvement_loop --env-file <env>
 [--candidates-file <f...>] [--last-n-days N] [--min-cohorts M] [--out <record.json>]``.
 """
 from __future__ import annotations
@@ -78,15 +78,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from engine.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
-from engine.shared.utils.atomic_json import write_json
-from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
-from engine.shared.utils.logging import configure_logging, get_logger
-from engine.shared.utils.time_utils import utc_now_iso
-from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+from engine.measurement.reject_tracker.backtest_overfitting_runner import (
     _DEFAULT_FORWARD_DAYS as _RUNNER_DEFAULT_FORWARD_DAYS,
 )
-from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
+from engine.measurement.reject_tracker.backtest_overfitting_runner import (
     CandidateEntry,
     OverfittingReport,
     StrategyConfig,
@@ -94,14 +89,19 @@ from v3_discord.scanner.reject_tracker.backtest_overfitting_runner import (
     load_candidate_entries,
     run_overfitting_analysis,
 )
-from v3_discord.scanner.reject_tracker.models import VerdictParams
-from v3_discord.scanner.reject_tracker.tag_verdict import (
+from engine.measurement.reject_tracker.models import VerdictParams
+from engine.measurement.reject_tracker.tag_verdict import (
     TagReport,
     build_tag_report,
     load_candidate_tags,
     partition_by_forward_complete,
     run_tag_verdicts,
 )
+from engine.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
+from engine.shared.utils.atomic_json import write_json
+from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
+from engine.shared.utils.logging import configure_logging, get_logger
+from engine.shared.utils.time_utils import utc_now_iso
 
 log = get_logger(__name__)
 
@@ -892,7 +892,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(level="INFO", json_output=args.log_json)
 
     from engine.discovery.providers.krx_session import authenticate_krx
-    from v3_discord.scanner.reject_tracker.verdict_runner import _preimport_pykrx_quietly
+    from engine.measurement.reject_tracker.verdict_runner import _preimport_pykrx_quietly
 
     _preimport_pykrx_quietly()
     settings = load_env(args.env_file)

@@ -35,16 +35,16 @@ _SUBSTRATE_MODULES: tuple[str, ...] = (
     "engine.shared.quant.trade_attribution",
     "engine.shared.quant.triple_barrier",
     # reject_tracker — cohort / verdict / promotion measurement
-    "v3_discord.scanner.reject_tracker.verdict_runner",
-    "v3_discord.scanner.reject_tracker.tag_verdict",
-    "v3_discord.scanner.reject_tracker.tag_edge_report",
-    "v3_discord.scanner.reject_tracker.tag_day_stratified",
-    "v3_discord.scanner.reject_tracker.signal_unit_registry",
-    "v3_discord.scanner.reject_tracker.sector_cohort",
-    "v3_discord.scanner.reject_tracker.flow_cohort",
-    "v3_discord.scanner.reject_tracker.breadth_cohort",
-    "v3_discord.scanner.reject_tracker.improvement_loop",
-    "v3_discord.scanner.reject_tracker.backtest_overfitting_runner",
+    "engine.measurement.reject_tracker.verdict_runner",
+    "engine.measurement.reject_tracker.tag_verdict",
+    "engine.measurement.reject_tracker.tag_edge_report",
+    "engine.measurement.reject_tracker.tag_day_stratified",
+    "engine.measurement.reject_tracker.signal_unit_registry",
+    "engine.measurement.reject_tracker.sector_cohort",
+    "engine.measurement.reject_tracker.flow_cohort",
+    "engine.measurement.reject_tracker.breadth_cohort",
+    "engine.measurement.reject_tracker.improvement_loop",
+    "engine.measurement.reject_tracker.backtest_overfitting_runner",
     # scanner — multi-day / theme / replay measurement
     "v3_discord.scanner.thesis_cohort",
     "engine.market_context.theme_cluster",
@@ -60,7 +60,7 @@ _CORE_DEFENSE_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("engine.shared.quant.multiple_testing", "bhy_qvalues"),
     ("engine.shared.quant.information_coefficient", "spearman_ic"),
     ("engine.shared.quant.triple_barrier", "first_touch"),
-    ("v3_discord.scanner.reject_tracker.tag_edge_report", "measure_tag_edges"),
+    ("engine.measurement.reject_tracker.tag_edge_report", "measure_tag_edges"),
 )
 
 

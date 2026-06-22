@@ -11,7 +11,7 @@ evaluate-all(귀속 깨끗) 모드는 P4 정책 결정 후 확장(미결 정책�
 """
 from __future__ import annotations
 
-from v3_discord.scanner.reject_tracker.models import (
+from engine.measurement.reject_tracker.models import (
     GATES_IN_ORDER,
     Gate,
     GateOutcome,

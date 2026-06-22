@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import pytest
 
-from v3_discord.scanner.reject_tracker.signal_unit_registry import PER_STOCK_TAGS, family_of
-from v3_discord.scanner.reject_tracker.tag_edge_report import (
+from engine.measurement.reject_tracker.signal_unit_registry import PER_STOCK_TAGS, family_of
+from engine.measurement.reject_tracker.tag_edge_report import (
     TagEdgeReport,
     TagEdgeRow,
     measure_tag_edges,
 )
-from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
+from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
 
 _A = "TAG_A"
 _B = "TAG_B"

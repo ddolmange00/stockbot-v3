@@ -16,7 +16,7 @@ scan, so same-day forward is clean (identical guard to the reject EOD verdict). 
 files are skipped. Forward fetch reuses the reject verdict's full-coverage / reference primitives
 (authed KRX by_ticker) — no per-symbol calls. n-per-tag is small early; the loop accumulates daily.
 
-CLI: ``python -m v3_discord.scanner.reject_tracker.tag_verdict --candidates-file <f...>
+CLI: ``python -m engine.measurement.reject_tracker.tag_verdict --candidates-file <f...>
 --env-file <env> [--out <report.json>]``.
 """
 from __future__ import annotations
@@ -32,6 +32,14 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from engine.discovery.providers.krx_session import authenticate_krx
+from engine.measurement.reject_tracker.forward import compute_eod
+from engine.measurement.reject_tracker.models import VerdictParams, resolve_turnover_krw
+from engine.measurement.reject_tracker.verdict_runner import (
+    _full_coverage_snapshot,
+    _is_premarket_eod_eligible,
+    _preimport_pykrx_quietly,
+    _resolve_reference_snapshot,
+)
 from engine.shared.market_data.market_session import KR_SESSION_COMPLETE
 from engine.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from engine.shared.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_ge
@@ -39,14 +47,6 @@ from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now_iso
-from v3_discord.scanner.reject_tracker.forward import compute_eod
-from v3_discord.scanner.reject_tracker.models import VerdictParams, resolve_turnover_krw
-from v3_discord.scanner.reject_tracker.verdict_runner import (
-    _full_coverage_snapshot,
-    _is_premarket_eod_eligible,
-    _preimport_pykrx_quietly,
-    _resolve_reference_snapshot,
-)
 
 log = get_logger(__name__)
 

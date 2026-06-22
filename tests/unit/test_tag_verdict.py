@@ -9,8 +9,8 @@ import json
 
 import pandas as pd
 
-from v3_discord.scanner.reject_tracker.models import VerdictParams
-from v3_discord.scanner.reject_tracker.tag_verdict import (
+from engine.measurement.reject_tracker.models import VerdictParams
+from engine.measurement.reject_tracker.tag_verdict import (
     CandidateTagRecord,
     build_tag_report,
     load_candidate_tags,

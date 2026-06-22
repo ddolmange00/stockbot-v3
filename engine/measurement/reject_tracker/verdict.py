@@ -6,7 +6,7 @@ verdict_source 우선순위: minute(시간버킷) > eod(보조) > UNKNOWN.
 """
 from __future__ import annotations
 
-from v3_discord.scanner.reject_tracker.models import (
+from engine.measurement.reject_tracker.models import (
     ForwardWindow,
     RejectVerdict,
     Verdict,

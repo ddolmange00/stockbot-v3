@@ -12,9 +12,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from v3_discord.scanner.reject_tracker import forward as fwd
-from v3_discord.scanner.reject_tracker import verdict as vj
-from v3_discord.scanner.reject_tracker.models import (
+from engine.measurement.reject_tracker import forward as fwd
+from engine.measurement.reject_tracker import verdict as vj
+from engine.measurement.reject_tracker.models import (
     Gate,
     GateOutcome,
     GateResult,
@@ -38,7 +38,7 @@ class _Bar:
 
 def _chain(blocked: Gate, *, downstream_eval: bool = False) -> tuple[GateOutcome, ...]:
     """blocked 게이트까지 PASS, blocked=BLOCK, 이후는 NOT_EVALUATED(또는 PASS)."""
-    from v3_discord.scanner.reject_tracker.models import GATES_IN_ORDER
+    from engine.measurement.reject_tracker.models import GATES_IN_ORDER
 
     outcomes = []
     for g in GATES_IN_ORDER:
@@ -298,8 +298,8 @@ def test_verdict_params_validation():
 
 # ── baseline sampler ───────────────────────────────────────────────────
 
-from v3_discord.scanner.reject_tracker import baseline as bl  # noqa: E402
-from v3_discord.scanner.reject_tracker import report as rp  # noqa: E402
+from engine.measurement.reject_tracker import baseline as bl  # noqa: E402
+from engine.measurement.reject_tracker import report as rp  # noqa: E402
 
 
 def _verdict_with_upside(symbol: str, up: float, dd: float = -1.0):
@@ -423,7 +423,7 @@ def test_report_to_dict_serializable():
 
 # ── gate chain recorder (step 4) ───────────────────────────────────────
 
-from v3_discord.scanner.reject_tracker.recorder import GateChainRecorder  # noqa: E402
+from engine.measurement.reject_tracker.recorder import GateChainRecorder  # noqa: E402
 
 
 def test_recorder_builds_record_with_not_evaluated_downstream():
@@ -647,7 +647,7 @@ def test_report_surfaces_cost_flat_fallback_count():
 def test_resolve_turnover_krw_prefers_official_then_proxy_then_none():
     """3 verdict 경로(reject/universe/tag)가 동일 basis로 유동성을 산출 — 공식 거래대금 우선,
     무효면 close*volume proxy, 둘 다 무효면 None(Codex MAJOR: basis 불일치 제거)."""
-    from v3_discord.scanner.reject_tracker.models import resolve_turnover_krw
+    from engine.measurement.reject_tracker.models import resolve_turnover_krw
     # 공식 거래대금 유효 → close*volume보다 우선
     assert resolve_turnover_krw(5.0e11, close=100.0, volume=1.0e8) == 5.0e11
     # 공식 무효(None/NaN/≤0) → close*volume proxy

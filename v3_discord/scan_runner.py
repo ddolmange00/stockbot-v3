@@ -57,6 +57,7 @@ from engine.discovery.providers.krx_universe import (
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     UniverseParams,
 )
+from engine.measurement.reject_tracker.models import RejectRecord
 from engine.ranking.thesis_store import WatchlistStore
 from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from engine.shared.utils.atomic_json import append_jsonl
@@ -86,7 +87,6 @@ from engine.signals.enrich import (
     SupplyFlowProvider,
 )
 from v3_discord.scanner.engine_registry import EngineToggleConfig
-from v3_discord.scanner.reject_tracker.models import RejectRecord
 from v3_discord.scanner.scan_profile import (
     CAP_MINUTE_BARS,
     ScanProfilePolicy,

@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import pytest
 
-from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
-from engine.signals.enrich.momentum import TAG_SECTOR_LEADING
-from v3_discord.scanner.reject_tracker.sector_cohort import (
+from engine.measurement.reject_tracker.sector_cohort import (
     SectorStratifiedReport,
     measure_sector_edge,
 )
-from v3_discord.scanner.reject_tracker.tag_verdict import CandidateTagRecord
+from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
+from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
+from engine.signals.enrich.momentum import TAG_SECTOR_LEADING
 
 _LEAD = TAG_SECTOR_LEADING  # "SECTOR_LEADING" — SSOT, no literal
 

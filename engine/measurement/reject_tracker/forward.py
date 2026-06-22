@@ -13,7 +13,7 @@ import math
 from datetime import datetime, timedelta
 from typing import Protocol
 
-from v3_discord.scanner.reject_tracker.models import ForwardWindow
+from engine.measurement.reject_tracker.models import ForwardWindow
 
 
 class MinuteBarLike(Protocol):
