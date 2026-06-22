@@ -65,7 +65,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [x] ✅ **shared/quant** ← common/quant/* (portfolio_allocator·trade_journal_cohort 미배선 유지)
 - [x] ✅ **shared/contracts** ← common/contracts/* (candidate_schema 경계계약 포함)
 - [x] ✅ **shared/kis** ← common/kis/* (8, secret)
-- [ ] ❎ **shared/+합류 대기**(각 소스 stage 이동 시): scanner/models.py(펀넬 DTO)·feed/models.py(PriceSnapshot)·execution/kis read-only 스택(kis_feed/minute/daily/index)·execution/kis_{auth,client,config,transport,order_records} re-export shim 폐기
+- [~] 🔄 **shared/+합류 대기**(각 소스 stage 이동 시): **scanner/models.py(펀넬 DTO) ✅**(`281edde`→engine/shared/contracts/scanner_models·R100 byte-identical·소비처 38 import-only·과도기 backward ref 다수 해소[historical_replay BarData 등]·순환 0·Codex clean) · **잔여**: feed/models.py(PriceSnapshot)·execution/kis read-only 스택(kis_feed/minute/daily/index)·execution/kis_{auth,client,config,transport,order_records} re-export shim 폐기
 
 ### engine/01_discovery/  (universe·gate·scout·classify)
 - [x] ✅ **discovery/gates** ← scanner/gates/* (4모듈·byte-identical·7 소비처 재배선·Codex clean·4323 회귀 0)
