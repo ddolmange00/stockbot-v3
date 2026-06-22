@@ -41,6 +41,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from dashboard.dashboard_producer import (
+    WatchRow,
+    build_dashboard_state,
+    build_position_view,
+    build_system_status,
+    build_watchlist_view,
+)
 from engine.activation.activation.activation_engine import ActivationEngine
 from engine.activation.activation.models import ActivationContext, ActivationResult
 from engine.activation.watch.watch_queue import WatchQueue
@@ -74,13 +81,6 @@ from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
 from v3_trader.feed.models import DataFeedProtocol, IndicatorFeed, PriceSnapshot
-from v3_trader.loop.dashboard_producer import (
-    WatchRow,
-    build_dashboard_state,
-    build_position_view,
-    build_system_status,
-    build_watchlist_view,
-)
 
 log = get_logger(__name__)
 
