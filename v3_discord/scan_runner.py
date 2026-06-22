@@ -58,6 +58,13 @@ from engine.discovery.providers.krx_universe import (
     UniverseParams,
 )
 from engine.measurement.reject_tracker.models import RejectRecord
+from engine.orchestration.engine_registry import EngineToggleConfig
+from engine.orchestration.scan_profile import (
+    CAP_MINUTE_BARS,
+    ScanProfilePolicy,
+    ensure_runnable,
+    policy_for,
+)
 from engine.ranking.thesis_store import WatchlistStore
 from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from engine.shared.utils.atomic_json import append_jsonl
@@ -85,13 +92,6 @@ from engine.signals.enrich import (
     SectorRsProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
-)
-from v3_discord.scanner.engine_registry import EngineToggleConfig
-from v3_discord.scanner.scan_profile import (
-    CAP_MINUTE_BARS,
-    ScanProfilePolicy,
-    ensure_runnable,
-    policy_for,
 )
 
 log = get_logger(__name__)

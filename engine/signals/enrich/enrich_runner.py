@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
+from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
@@ -48,7 +49,6 @@ from engine.signals.enrich import (
     enrich_sector,
     enrich_supply_short,
 )
-from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.models import SpecialistVote
 
 

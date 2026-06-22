@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.ranking.thesis_store import (
     ThesisRecord,
     ThesisState,
@@ -25,7 +26,6 @@ from v3_discord.interface.formatters.ops_formatter import (
     format_pnl_embed,
     format_watchlist_embed,
 )
-from v3_discord.scanner.engine_registry import EngineToggleConfig
 
 
 def _record(symbol="005930", state=ThesisState.WATCHING, days=("2026-06-10", "2026-06-13")) -> ThesisRecord:

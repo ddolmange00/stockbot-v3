@@ -102,9 +102,9 @@ def test_execute_live_scan_nxt_fails_fast_before_provider_build(tmp_path: Path):
     오류가 정직한 'slice B 미배선' 사유를 가린다(Codex MAJOR-1). 따라서 여기선 KrxAuthError가
     아니라 ScanProfileUnavailable이 나야 한다.
     """
+    from engine.orchestration.scan_profile import ScanProfileUnavailable
     from engine.shared.market_data.market_session import ScanProfile
     from v3_discord.scan_runner import execute_live_scan
-    from v3_discord.scanner.scan_profile import ScanProfileUnavailable
 
     settings = Settings({"SHARED_CANDIDATES_DIR": str(tmp_path / "c")}, "test")
     with pytest.raises(ScanProfileUnavailable) as exc:
@@ -435,9 +435,9 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
 
     import v3_discord.scan_runner as sr
     from engine.discovery.providers.kis_intraday_provider import KisIntradayBarsProvider
+    from engine.orchestration.scan_profile import CAP_DAILY_BARS
     from engine.shared.kis.client import KisApiError
     from engine.shared.market_data.market_session import ScanProfile
-    from v3_discord.scanner.scan_profile import CAP_DAILY_BARS
 
     out = tmp_path / "c"
     settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
@@ -578,8 +578,8 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
     """완료 세션 0(latest_completed_date=None) → sector_rs/rs_rating/disclosure를 omit하고
     크래시하지 않는다(Codex MAJOR: 과거 무가드 .replace()가 AttributeError 유발). 근본수정 검증."""
     import v3_discord.scan_runner as sr
+    from engine.orchestration.scan_profile import CAP_DAILY_BARS
     from engine.shared.market_data.market_session import ScanProfile
-    from v3_discord.scanner.scan_profile import CAP_DAILY_BARS
 
     out = tmp_path / "c"
     settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
@@ -625,8 +625,8 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, monkeypatch):
     """PREMARKET_DAILY + 완료 세션 존재 → build_rs_rating_provider가 anchor와 함께 호출된다."""
     import v3_discord.scan_runner as sr
+    from engine.orchestration.scan_profile import CAP_DAILY_BARS
     from engine.shared.market_data.market_session import ScanProfile
-    from v3_discord.scanner.scan_profile import CAP_DAILY_BARS
 
     out = tmp_path / "c"
     settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")

@@ -14,7 +14,7 @@ is actually implemented, add an EngineSpec to the registry and a function to spe
 """
 from __future__ import annotations
 
-from v3_discord.scanner.engine_registry import (
+from engine.orchestration.engine_registry import (
     EngineCategory,
     EngineToggleConfig,
     registry_engine_names,

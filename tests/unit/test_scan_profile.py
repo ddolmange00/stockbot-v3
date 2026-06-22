@@ -10,8 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from engine.shared.market_data.market_session import ScanProfile
-from v3_discord.scanner.scan_profile import (
+from engine.orchestration.scan_profile import (
     CAP_DAILY_BARS,
     CAP_DAILY_HISTORY,
     CAP_MINUTE_BARS,
@@ -20,6 +19,7 @@ from v3_discord.scanner.scan_profile import (
     policy_for,
     resolve_active_policy,
 )
+from engine.shared.market_data.market_session import ScanProfile
 
 _KST = ZoneInfo("Asia/Seoul")
 _KRX_DAILY = frozenset({CAP_DAILY_BARS, CAP_DAILY_HISTORY})  # KrxBarProvider가 advertise

@@ -16,6 +16,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.ranking.thesis_store import ThesisStoreError, WatchlistStore
 from engine.shared.contracts.candidate_schema import parse_candidate_file
 from engine.shared.contracts.dashboard_state import DashboardState, DashboardStateError
@@ -34,7 +35,6 @@ from v3_discord.interface.formatters.ops_formatter import (
 )
 from v3_discord.interface.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 from v3_discord.scanner.brief_writer import build_candidate_brief
-from v3_discord.scanner.engine_registry import EngineToggleConfig
 
 log = get_logger(__name__)
 

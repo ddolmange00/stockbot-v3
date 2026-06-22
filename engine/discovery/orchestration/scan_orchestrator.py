@@ -42,6 +42,7 @@ from engine.measurement.reject_tracker.models import (
     resolve_turnover_krw,
 )
 from engine.measurement.reject_tracker.recorder import GateChainRecorder
+from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
 from engine.ranking.thesis_store import WatchlistStore
 from engine.ranking.thesis_tracker import update_thesis_tracking
@@ -72,7 +73,6 @@ from engine.signals.enrich.enrich_runner import EnrichContext, run_enrichers
 from engine.signals.flow_signals.close_strength import compute_close_strength
 from engine.signals.route.engine_router import route
 from engine.signals.route.specialist_runner import run_all_specialists
-from v3_discord.scanner.engine_registry import EngineToggleConfig
 from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
 
 log = get_logger(__name__)

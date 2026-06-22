@@ -11,13 +11,13 @@ from datetime import datetime
 
 import pytest
 
+from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.signals.enrich import enrich_runner
 from engine.signals.enrich.enrich_runner import (
     ENRICH_RUNNERS,
     EnrichContext,
     run_enrichers,
 )
-from v3_discord.scanner.engine_registry import EngineToggleConfig
 
 # enrich function name → the toggle name its table row uses (function name ≠ toggle name for several)
 _FN_TO_TOGGLE = {
