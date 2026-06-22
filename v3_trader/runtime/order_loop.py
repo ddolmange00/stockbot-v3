@@ -2209,6 +2209,209 @@ class EntryPhaseResult:
     gross_exposure_pct: float
 
 
+@dataclass
+class AssessPhaseResult:
+    """order_tick ASSESS phase(MTM·daily-loss·drawdown·kill-vs-resting·holiday) 산출(flow/08 분해 step2).
+
+    session_open은 holiday 확정 시 False로 재할당되므로 입력이자 출력(ENTRY/REPORT가 읽음).
+    """
+
+    mtm_unrealized: float
+    mtm_daily_pnl_pct: float
+    daily_loss_breached: bool
+    equity_stale: bool
+    cumulative_drawdown_pct: float
+    holiday_closed: bool
+    session_open: bool
+
+
+def _tick_assess(
+    rt: OrderRuntime,
+    *,
+    managed: dict[str, Position],
+    snapshots: dict[str, PriceSnapshot | None],
+    ledger: LoopLedger,
+    account_equity: float,
+    daily_pnl_pct: float,
+    live_equity: float | None,
+    kill_switch_active: bool,
+    session_open: bool,
+    trading_date: str,
+    alert: Callable[[str], None] | None,
+) -> AssessPhaseResult:
+    """ASSESS phase (order_tick MTM/daily-loss/drawdown/kill-resting/holiday) — verbatim 추출
+    (flow/08 분해 step2·byte-identity). ledger 동일 참조로 *_alerted/peak_equity 변형 지속.
+    """
+    # MTM — mark-to-market daily P&L (realized + unrealized) bridges to the entry RiskEngine and the
+    #       daily-loss alert. Computed AFTER F (stops may have moved; exits are deferred so qty is
+    #       stable). The kill switch is NOT auto-tripped — compute + alert + RiskEngine-block only.
+    mtm_unrealized, mtm_daily_pnl_pct, daily_loss_breached = _compute_mtm(
+        managed, snapshots, ledger, account_equity, daily_pnl_pct,
+        daily_loss_limit_pct=rt.risk_engine.params.daily_loss_limit_pct,
+    )
+    # Risk Reviewer MAJOR-2 is now CLOSED: the equity denominator is sourced LIVE from the balance
+    # (output2.tot_evlu_amt, step B) so it tracks the account, and the realized P&L is durable +
+    # date-keyed (the store), so a restart no longer zeroes the day's losses. The daily-loss gate is
+    # a real circuit-breaker (modulo gross-vs-net cost: realized P&L ignores KR fees/tax, a small
+    # documented optimism). The earlier static-equity advisory is removed.
+    if daily_loss_breached and not ledger.daily_loss_alerted:
+        ledger.daily_loss_alerted = True
+        log.critical("daily_loss_breached", extra={"daily_pnl_pct": mtm_daily_pnl_pct})
+        if alert is not None:
+            alert(
+                f"daily loss limit breached: daily_pnl_pct={mtm_daily_pnl_pct:.2f}% <= "
+                f"-{rt.risk_engine.params.daily_loss_limit_pct:.2f}% — new entries BLOCKED by "
+                f"RiskEngine (kill switch NOT auto-tripped)"
+            )
+    elif not daily_loss_breached:
+        ledger.daily_loss_alerted = False  # cleared -> a fresh re-breach re-alerts
+
+    # I. DAILY-LOSS GATE INERT — with no live equity (account_equity <= 0) the daily-loss % cannot
+    #    be computed, so _compute_mtm falls back and the breach comparison can never fire: the gate
+    #    is silently OFF. That is only dangerous when there IS a loss it would otherwise catch, so
+    #    surface it explicitly when equity is unavailable AND the MTM P&L is negative (alert on
+    #    transition; cleared when equity returns or P&L is non-negative).
+    gate_inert = account_equity <= 0 and (ledger.realized_pnl_krw + mtm_unrealized) < 0
+    if gate_inert and not ledger.gate_inert_alerted:
+        ledger.gate_inert_alerted = True
+        log.critical(
+            "daily_loss_gate_inert",
+            extra={"mtm_total_krw": ledger.realized_pnl_krw + mtm_unrealized},
+        )
+        if alert is not None:
+            alert(
+                f"DAILY-LOSS GATE INERT: live account equity unavailable (<=0) while MTM P&L is "
+                f"NEGATIVE ({ledger.realized_pnl_krw + mtm_unrealized:.0f} KRW) — the daily-loss "
+                f"limit cannot be evaluated and is NOT blocking entries. Operator: restore the "
+                f"balance equity feed (output2.tot_evlu_amt)."
+            )
+    elif not gate_inert:
+        ledger.gate_inert_alerted = False
+
+    # C8 (Codex /codex-safety REAL): live equity 소싱이 실패(get_balance_and_equity → live_equity=None)
+    #    했는데 sizer·daily-loss 분모로 양수 fallback(account_equity > 0, 예: --account-equity 또는
+    #    이전 주입값)을 조용히 쓰는 경로. gate_inert(<=0)와 달리 양수 stale는 침묵 → 실제 equity가
+    #    줄어도 daily-loss %는 과소·sizer는 과대. live source 복구 전까지 transition CRITICAL로 표면화.
+    #    (paper/live 정상 run은 live_equity가 1억 등 실값을 주므로 None이 아님 → 진짜 소싱실패만 발화.)
+    equity_stale = live_equity is None and account_equity > 0
+    if equity_stale and not ledger.equity_stale_alerted:
+        ledger.equity_stale_alerted = True
+        log.critical("account_equity_stale", extra={"fallback_equity_krw": account_equity})
+        if alert is not None:
+            alert(
+                f"ACCOUNT EQUITY STALE: live balance equity (output2.tot_evlu_amt) unavailable — "
+                f"sizing & the daily-loss gate are using a STALE/injected fallback "
+                f"({account_equity:.0f} KRW). 실제 equity가 다르면 과대/과소 sizing + daily-loss "
+                f"분모 오염. Operator: restore the balance equity feed."
+            )
+    elif not equity_stale:
+        ledger.equity_stale_alerted = False
+
+    # A3. CUMULATIVE DRAWDOWN — durable high-water mark (peak account_equity) vs the live equity.
+    #     Unlike the daily-loss gate (today's MTM, reset each trading day) this PERSISTS across days,
+    #     catching a slow campaign bleed (many small losing days that each stay under the daily limit).
+    #     The peak is restored at boot and re-saved every tick, so a restart NEVER resets the drawdown
+    #     to 0 (the daily-loss MAJOR-2 lesson applied to the HWM). When the equity is UNTRUSTED — either
+    #     account_equity <= 0 (unsourced) OR equity_stale (live source failed while a POSITIVE fallback
+    #     is used) — the HWM cannot advance and the % is 0 -> inert, no fabricated mark (the gate_inert /
+    #     equity_stale alerts above already surface a missing/stale equity feed). The breach HARD-BLOCKS
+    #     new entries in the entry RiskEngine; the kill switch is NOT auto-tripped (operator decision)
+    #     and existing positions keep being managed. ``math.isfinite`` guards the HWM against a non-finite
+    #     injected equity (e.g. ``--account-equity inf``) poisoning the durable peak (Codex /codex-safety
+    #     MINOR). Stale-equity residual RESOLVED (Codex /codex-safety MAJOR, this slice): a STALE positive
+    #     fallback no longer advances the HWM nor computes the DD against it (see ``equity_trusted`` below)
+    #     — otherwise the stale-high peak persisted durably and falsely blocked entries after the live feed
+    #     recovered to a lower real value. Remaining residual (NOT a new hole): a new in-tick HWM is
+    #     persisted only by the post-tick save, so a crash between the max() here and that save loses ONE
+    #     tick's new high — the same compute-in-tick/save-after-tick window as the durable daily P&L; the
+    #     error direction is an UNDERSTATED DD (more lenient, never a false block) and self-heals on the
+    #     next priced tick. No deposit/withdrawal adjustment (paper = no cash flows; a real account would
+    #     distort the HWM and need flow-netting).
+    # equity_stale(라이브 소싱 실패 + 양수 fallback)이면 분모를 신뢰할 수 없으므로 — 신규 진입을 막는
+    # 바로 그 이유와 동일하게 — HWM 전진/DD 계산에도 그 stale 양수를 쓰지 않는다. 안 그러면 stale 양수가
+    # durable peak를 부풀려, live equity가 (더 낮은 실값으로) 복구된 뒤 거짓 CUMULATIVE_DRAWDOWN 차단이
+    # durable하게 지속된다(EQUITY_SOURCE_STALE 진입차단의 복구가 self-clearing 안 되는 구멍 — Codex
+    # /codex-safety MAJOR). stale면 이 틱 DD는 inert(무날조·account_equity<=0와 동형) — 진입은
+    # EQUITY_SOURCE_STALE가 이미 막고, 복구되면 마지막 TRUSTED peak 대비 정상 DD로 자동 재개된다.
+    equity_trusted = account_equity > 0 and math.isfinite(account_equity) and not equity_stale
+    if equity_trusted:
+        ledger.peak_equity_krw = max(ledger.peak_equity_krw, account_equity)
+    cumulative_drawdown_pct = (
+        (ledger.peak_equity_krw - account_equity) / ledger.peak_equity_krw * 100.0
+        if ledger.peak_equity_krw > 0 and equity_trusted
+        else 0.0
+    )
+    dd_breached = cumulative_drawdown_pct >= rt.risk_engine.params.cumulative_drawdown_limit_pct
+    if dd_breached and not ledger.cumulative_dd_alerted:
+        ledger.cumulative_dd_alerted = True
+        log.critical(
+            "cumulative_drawdown_breached",
+            extra={
+                "cumulative_drawdown_pct": cumulative_drawdown_pct,
+                "peak_equity_krw": ledger.peak_equity_krw,
+                "account_equity_krw": account_equity,
+            },
+        )
+        if alert is not None:
+            alert(
+                f"CUMULATIVE DRAWDOWN limit breached: drawdown {cumulative_drawdown_pct:.2f}% from "
+                f"peak {ledger.peak_equity_krw:.0f} KRW (equity {account_equity:.0f}) >= "
+                f"{rt.risk_engine.params.cumulative_drawdown_limit_pct:.2f}% — new entries BLOCKED "
+                f"by RiskEngine (kill switch NOT auto-tripped; existing positions managed normally)"
+            )
+    elif not dd_breached:
+        ledger.cumulative_dd_alerted = False  # recovered below limit -> a fresh re-breach re-alerts
+
+    # G-0. KILL SWITCH vs RESTING BUYs (deep-review 2026-06-10 MAJOR): the gate below stops NEW
+    #    submissions, but a previously-submitted resting LIMIT BUY (L1/L2 pullback) is ALREADY at
+    #    the broker and can still fill — new exposure after the red button. Auto-cancel is L3
+    #    (probe-gated cancel/confirm path), so surface it as CRITICAL for the operator to cancel
+    #    manually (HTS). Transition-dedup: alerts once per kill activation while such BUYs rest.
+    if kill_switch_active:
+        resting_buys = sorted({
+            rec.symbol for rec in rt.observe.osm.all_orders()
+            if rec.side is Side.BUY and not rec.is_terminal
+        })
+        if resting_buys and not ledger.kill_resting_buy_alerted:
+            ledger.kill_resting_buy_alerted = True
+            if alert is not None:
+                alert(
+                    f"KILL SWITCH active but {len(resting_buys)} non-terminal BUY order(s) are "
+                    f"resting at the broker {resting_buys} — they can STILL FILL (new exposure "
+                    f"after the red button). Cancel them manually (HTS); auto-cancel lands with "
+                    f"the L3 cancel/confirm slice (probe-gated)."
+                )
+        elif not resting_buys:
+            ledger.kill_resting_buy_alerted = False  # all resolved -> re-arm for a future episode
+    else:
+        ledger.kill_resting_buy_alerted = False  # released -> a re-activation re-alerts
+
+    # B-1-6① 휴장일 인지(진입 전용): is_kr_continuous_session은 요일/시각만 본다 — 공휴일(평일 휴장)에
+    # INTRADAY로 오라벨돼 닫힌 시장에 진입 주문을 시도하던 갭. 캘린더가 "휴장 확정(False)"일 때만 닫고,
+    # 모름(None — paper 키 미지원/장애)은 기존 동작 유지(날조 금지). ⚠️ 배치가 계약이다(Codex HIGH):
+    # 캘린더의 첫 조회는 네트워크 read(거래일당 1회, 이후 메모)라 보호청산 섹션 F **뒤**·진입 게이트 G
+    # **직전**에서만 호출한다 — holiday endpoint가 스톨해도 synthetic stop/청산 실행이 지연되지 않는다.
+    # session_open 소비처(gate_open·report)는 전부 이 지점 이후라 의미 동일.
+    holiday_closed = False
+    if (
+        session_open
+        and rt.trading_calendar is not None
+        and rt.trading_calendar.is_open_day(trading_date.replace("-", "")) is False
+    ):
+        session_open = False
+        holiday_closed = True  # 관측: 시간외/주말이 아니라 "캘린더가 휴장 확정"이 닫은 것
+
+    return AssessPhaseResult(
+        mtm_unrealized=mtm_unrealized,
+        mtm_daily_pnl_pct=mtm_daily_pnl_pct,
+        daily_loss_breached=daily_loss_breached,
+        equity_stale=equity_stale,
+        cumulative_drawdown_pct=cumulative_drawdown_pct,
+        holiday_closed=holiday_closed,
+        session_open=session_open,
+    )
+
+
 def _tick_entry(
     runtime: LiveRuntime,
     rt: OrderRuntime,
@@ -2768,164 +2971,20 @@ def order_tick(
         del ledger.staleness[symbol]
     ledger.alerted_stale &= set(managed)
 
-    # MTM — mark-to-market daily P&L (realized + unrealized) bridges to the entry RiskEngine and the
-    #       daily-loss alert. Computed AFTER F (stops may have moved; exits are deferred so qty is
-    #       stable). The kill switch is NOT auto-tripped — compute + alert + RiskEngine-block only.
-    mtm_unrealized, mtm_daily_pnl_pct, daily_loss_breached = _compute_mtm(
-        managed, snapshots, ledger, account_equity, daily_pnl_pct,
-        daily_loss_limit_pct=rt.risk_engine.params.daily_loss_limit_pct,
+    assess_phase = _tick_assess(
+        rt,
+        managed=managed, snapshots=snapshots, ledger=ledger,
+        account_equity=account_equity, daily_pnl_pct=daily_pnl_pct,
+        live_equity=live_equity, kill_switch_active=kill_switch_active,
+        session_open=session_open, trading_date=trading_date, alert=alert,
     )
-    # Risk Reviewer MAJOR-2 is now CLOSED: the equity denominator is sourced LIVE from the balance
-    # (output2.tot_evlu_amt, step B) so it tracks the account, and the realized P&L is durable +
-    # date-keyed (the store), so a restart no longer zeroes the day's losses. The daily-loss gate is
-    # a real circuit-breaker (modulo gross-vs-net cost: realized P&L ignores KR fees/tax, a small
-    # documented optimism). The earlier static-equity advisory is removed.
-    if daily_loss_breached and not ledger.daily_loss_alerted:
-        ledger.daily_loss_alerted = True
-        log.critical("daily_loss_breached", extra={"daily_pnl_pct": mtm_daily_pnl_pct})
-        if alert is not None:
-            alert(
-                f"daily loss limit breached: daily_pnl_pct={mtm_daily_pnl_pct:.2f}% <= "
-                f"-{rt.risk_engine.params.daily_loss_limit_pct:.2f}% — new entries BLOCKED by "
-                f"RiskEngine (kill switch NOT auto-tripped)"
-            )
-    elif not daily_loss_breached:
-        ledger.daily_loss_alerted = False  # cleared -> a fresh re-breach re-alerts
-
-    # I. DAILY-LOSS GATE INERT — with no live equity (account_equity <= 0) the daily-loss % cannot
-    #    be computed, so _compute_mtm falls back and the breach comparison can never fire: the gate
-    #    is silently OFF. That is only dangerous when there IS a loss it would otherwise catch, so
-    #    surface it explicitly when equity is unavailable AND the MTM P&L is negative (alert on
-    #    transition; cleared when equity returns or P&L is non-negative).
-    gate_inert = account_equity <= 0 and (ledger.realized_pnl_krw + mtm_unrealized) < 0
-    if gate_inert and not ledger.gate_inert_alerted:
-        ledger.gate_inert_alerted = True
-        log.critical(
-            "daily_loss_gate_inert",
-            extra={"mtm_total_krw": ledger.realized_pnl_krw + mtm_unrealized},
-        )
-        if alert is not None:
-            alert(
-                f"DAILY-LOSS GATE INERT: live account equity unavailable (<=0) while MTM P&L is "
-                f"NEGATIVE ({ledger.realized_pnl_krw + mtm_unrealized:.0f} KRW) — the daily-loss "
-                f"limit cannot be evaluated and is NOT blocking entries. Operator: restore the "
-                f"balance equity feed (output2.tot_evlu_amt)."
-            )
-    elif not gate_inert:
-        ledger.gate_inert_alerted = False
-
-    # C8 (Codex /codex-safety REAL): live equity 소싱이 실패(get_balance_and_equity → live_equity=None)
-    #    했는데 sizer·daily-loss 분모로 양수 fallback(account_equity > 0, 예: --account-equity 또는
-    #    이전 주입값)을 조용히 쓰는 경로. gate_inert(<=0)와 달리 양수 stale는 침묵 → 실제 equity가
-    #    줄어도 daily-loss %는 과소·sizer는 과대. live source 복구 전까지 transition CRITICAL로 표면화.
-    #    (paper/live 정상 run은 live_equity가 1억 등 실값을 주므로 None이 아님 → 진짜 소싱실패만 발화.)
-    equity_stale = live_equity is None and account_equity > 0
-    if equity_stale and not ledger.equity_stale_alerted:
-        ledger.equity_stale_alerted = True
-        log.critical("account_equity_stale", extra={"fallback_equity_krw": account_equity})
-        if alert is not None:
-            alert(
-                f"ACCOUNT EQUITY STALE: live balance equity (output2.tot_evlu_amt) unavailable — "
-                f"sizing & the daily-loss gate are using a STALE/injected fallback "
-                f"({account_equity:.0f} KRW). 실제 equity가 다르면 과대/과소 sizing + daily-loss "
-                f"분모 오염. Operator: restore the balance equity feed."
-            )
-    elif not equity_stale:
-        ledger.equity_stale_alerted = False
-
-    # A3. CUMULATIVE DRAWDOWN — durable high-water mark (peak account_equity) vs the live equity.
-    #     Unlike the daily-loss gate (today's MTM, reset each trading day) this PERSISTS across days,
-    #     catching a slow campaign bleed (many small losing days that each stay under the daily limit).
-    #     The peak is restored at boot and re-saved every tick, so a restart NEVER resets the drawdown
-    #     to 0 (the daily-loss MAJOR-2 lesson applied to the HWM). When the equity is UNTRUSTED — either
-    #     account_equity <= 0 (unsourced) OR equity_stale (live source failed while a POSITIVE fallback
-    #     is used) — the HWM cannot advance and the % is 0 -> inert, no fabricated mark (the gate_inert /
-    #     equity_stale alerts above already surface a missing/stale equity feed). The breach HARD-BLOCKS
-    #     new entries in the entry RiskEngine; the kill switch is NOT auto-tripped (operator decision)
-    #     and existing positions keep being managed. ``math.isfinite`` guards the HWM against a non-finite
-    #     injected equity (e.g. ``--account-equity inf``) poisoning the durable peak (Codex /codex-safety
-    #     MINOR). Stale-equity residual RESOLVED (Codex /codex-safety MAJOR, this slice): a STALE positive
-    #     fallback no longer advances the HWM nor computes the DD against it (see ``equity_trusted`` below)
-    #     — otherwise the stale-high peak persisted durably and falsely blocked entries after the live feed
-    #     recovered to a lower real value. Remaining residual (NOT a new hole): a new in-tick HWM is
-    #     persisted only by the post-tick save, so a crash between the max() here and that save loses ONE
-    #     tick's new high — the same compute-in-tick/save-after-tick window as the durable daily P&L; the
-    #     error direction is an UNDERSTATED DD (more lenient, never a false block) and self-heals on the
-    #     next priced tick. No deposit/withdrawal adjustment (paper = no cash flows; a real account would
-    #     distort the HWM and need flow-netting).
-    # equity_stale(라이브 소싱 실패 + 양수 fallback)이면 분모를 신뢰할 수 없으므로 — 신규 진입을 막는
-    # 바로 그 이유와 동일하게 — HWM 전진/DD 계산에도 그 stale 양수를 쓰지 않는다. 안 그러면 stale 양수가
-    # durable peak를 부풀려, live equity가 (더 낮은 실값으로) 복구된 뒤 거짓 CUMULATIVE_DRAWDOWN 차단이
-    # durable하게 지속된다(EQUITY_SOURCE_STALE 진입차단의 복구가 self-clearing 안 되는 구멍 — Codex
-    # /codex-safety MAJOR). stale면 이 틱 DD는 inert(무날조·account_equity<=0와 동형) — 진입은
-    # EQUITY_SOURCE_STALE가 이미 막고, 복구되면 마지막 TRUSTED peak 대비 정상 DD로 자동 재개된다.
-    equity_trusted = account_equity > 0 and math.isfinite(account_equity) and not equity_stale
-    if equity_trusted:
-        ledger.peak_equity_krw = max(ledger.peak_equity_krw, account_equity)
-    cumulative_drawdown_pct = (
-        (ledger.peak_equity_krw - account_equity) / ledger.peak_equity_krw * 100.0
-        if ledger.peak_equity_krw > 0 and equity_trusted
-        else 0.0
-    )
-    dd_breached = cumulative_drawdown_pct >= rt.risk_engine.params.cumulative_drawdown_limit_pct
-    if dd_breached and not ledger.cumulative_dd_alerted:
-        ledger.cumulative_dd_alerted = True
-        log.critical(
-            "cumulative_drawdown_breached",
-            extra={
-                "cumulative_drawdown_pct": cumulative_drawdown_pct,
-                "peak_equity_krw": ledger.peak_equity_krw,
-                "account_equity_krw": account_equity,
-            },
-        )
-        if alert is not None:
-            alert(
-                f"CUMULATIVE DRAWDOWN limit breached: drawdown {cumulative_drawdown_pct:.2f}% from "
-                f"peak {ledger.peak_equity_krw:.0f} KRW (equity {account_equity:.0f}) >= "
-                f"{rt.risk_engine.params.cumulative_drawdown_limit_pct:.2f}% — new entries BLOCKED "
-                f"by RiskEngine (kill switch NOT auto-tripped; existing positions managed normally)"
-            )
-    elif not dd_breached:
-        ledger.cumulative_dd_alerted = False  # recovered below limit -> a fresh re-breach re-alerts
-
-    # G-0. KILL SWITCH vs RESTING BUYs (deep-review 2026-06-10 MAJOR): the gate below stops NEW
-    #    submissions, but a previously-submitted resting LIMIT BUY (L1/L2 pullback) is ALREADY at
-    #    the broker and can still fill — new exposure after the red button. Auto-cancel is L3
-    #    (probe-gated cancel/confirm path), so surface it as CRITICAL for the operator to cancel
-    #    manually (HTS). Transition-dedup: alerts once per kill activation while such BUYs rest.
-    if kill_switch_active:
-        resting_buys = sorted({
-            rec.symbol for rec in rt.observe.osm.all_orders()
-            if rec.side is Side.BUY and not rec.is_terminal
-        })
-        if resting_buys and not ledger.kill_resting_buy_alerted:
-            ledger.kill_resting_buy_alerted = True
-            if alert is not None:
-                alert(
-                    f"KILL SWITCH active but {len(resting_buys)} non-terminal BUY order(s) are "
-                    f"resting at the broker {resting_buys} — they can STILL FILL (new exposure "
-                    f"after the red button). Cancel them manually (HTS); auto-cancel lands with "
-                    f"the L3 cancel/confirm slice (probe-gated)."
-                )
-        elif not resting_buys:
-            ledger.kill_resting_buy_alerted = False  # all resolved -> re-arm for a future episode
-    else:
-        ledger.kill_resting_buy_alerted = False  # released -> a re-activation re-alerts
-
-    # B-1-6① 휴장일 인지(진입 전용): is_kr_continuous_session은 요일/시각만 본다 — 공휴일(평일 휴장)에
-    # INTRADAY로 오라벨돼 닫힌 시장에 진입 주문을 시도하던 갭. 캘린더가 "휴장 확정(False)"일 때만 닫고,
-    # 모름(None — paper 키 미지원/장애)은 기존 동작 유지(날조 금지). ⚠️ 배치가 계약이다(Codex HIGH):
-    # 캘린더의 첫 조회는 네트워크 read(거래일당 1회, 이후 메모)라 보호청산 섹션 F **뒤**·진입 게이트 G
-    # **직전**에서만 호출한다 — holiday endpoint가 스톨해도 synthetic stop/청산 실행이 지연되지 않는다.
-    # session_open 소비처(gate_open·report)는 전부 이 지점 이후라 의미 동일.
-    holiday_closed = False
-    if (
-        session_open
-        and rt.trading_calendar is not None
-        and rt.trading_calendar.is_open_day(trading_date.replace("-", "")) is False
-    ):
-        session_open = False
-        holiday_closed = True  # 관측: 시간외/주말이 아니라 "캘린더가 휴장 확정"이 닫은 것
+    mtm_unrealized = assess_phase.mtm_unrealized
+    mtm_daily_pnl_pct = assess_phase.mtm_daily_pnl_pct
+    daily_loss_breached = assess_phase.daily_loss_breached
+    equity_stale = assess_phase.equity_stale
+    cumulative_drawdown_pct = assess_phase.cumulative_drawdown_pct
+    holiday_closed = assess_phase.holiday_closed
+    session_open = assess_phase.session_open
 
     entry_phase = _tick_entry(
         runtime, rt,
