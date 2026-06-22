@@ -108,8 +108,8 @@ sub-package): **paper_broker ✅**(R100·base·engine.shared.*만·25 소비처[
 order_records)=**architecture.md대로 잔류**(engine/shared/kis 승격=discord 라이브피드 배선과 묶어 deferred·선제이동 dangling 금지).
 **order_state_machine ✅**(OSM·R100·12 소비처·전이 계약 보존·/codex-safety+/codex-redteam clean). **broker_order_view ✅**(R100 SHA256·base·7 소비처
 import-only·/codex-safety+/codex-redteam clean). **order_reconciler ✅**(R100 SHA256·512줄·5 소비처 import-only·PRICE_UNAVAILABLE
-fail-closed·divergence blocked-set·naked guard 보존·codex-safety.md 경로 갱신·/codex-safety+/codex-redteam clean). **order_sidecar ✅**(R100 blob·271줄·2 소비처 import-only·kis_paper_broker_view 과도기 backward ref[순환 0]·/codex-safety+/codex-redteam clean). **protective_order_manager ✅**(R100 SHA256·348줄·미배선[test만]·Codex 이동 clean·B-1 check_all staleness→§5b-N). **entry_gate ✅**(R100 SHA256·76줄·자기완결·4 소비처 import-only·naked 차단 합집합 보존·/codex-safety+/codex-redteam clean). **다음 08 ❎**:
-position_ownership→
+fail-closed·divergence blocked-set·naked guard 보존·codex-safety.md 경로 갱신·/codex-safety+/codex-redteam clean). **order_sidecar ✅**(R100 blob·271줄·2 소비처 import-only·kis_paper_broker_view 과도기 backward ref[순환 0]·/codex-safety+/codex-redteam clean). **protective_order_manager ✅**(R100 SHA256·348줄·미배선[test만]·Codex 이동 clean·B-1 check_all staleness→§5b-N). **entry_gate ✅**(R100 SHA256·76줄·자기완결·4 소비처 import-only·naked 차단 합집합 보존·/codex-safety+/codex-redteam clean). **position_ownership ✅**(R100 hash·76줄·5 소비처 import-only·kis_order_records 과도기[shim·순환 0]·/codex-safety+/codex-redteam clean). **다음 08 ❎**:
+
 kis_order_view→kis_paper_broker_view→kis_order_client[gated submit·11→8 KIS 과도기 ref]. 파일 1개/루프·각 /codex-safety+/codex-redteam. 완료 시 08 종료→09 position.
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.

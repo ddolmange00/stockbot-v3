@@ -60,6 +60,7 @@ from engine.entry.execution.entry_gate import (
 )
 from engine.entry.execution.order_reconciler import ReconcileFinding, Reconciler
 from engine.entry.execution.order_state_machine import OrderStateMachine
+from engine.entry.execution.position_ownership import OwnershipReport, classify_holdings
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.risk.risk_sizer import classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
@@ -85,7 +86,6 @@ from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed
 from v3_trader.execution.kis_order_records import BalanceParseError, Holding
 from v3_trader.execution.kis_paper_broker_view import build_paper_broker_views
-from v3_trader.execution.position_ownership import OwnershipReport, classify_holdings
 from v3_trader.feed.models import DataFeedProtocol, PriceSnapshot
 from v3_trader.interface.telegram.alerts import (
     BackgroundNotifier,

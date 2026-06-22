@@ -59,5 +59,10 @@ order_loop은 _stale_protection 별도). 자기 의존=OSM·paper_broker[engine]
 entry_gate.py(76줄·GateAction·evaluate_gate·union_blocked_symbols) git mv → engine/entry/execution(R100 SHA256·자기완결).
 재배선 4(order_loop·observe_loop·test). transitional 0·순환 0. /codex-safety+/codex-redteam clean(import-only·naked 차단 합집합 보존).
 
+## position_ownership ✅(커밋 예정)
+position_ownership.py(76줄·bot/external 소유권 격리) git mv → engine/entry/execution(R100 hash 동일). 재배선 5(order_loop·observe_loop·test).
+자기 의존=v3_trader.execution.kis_order_records(Holding·KIS shim·engine.shared.kis re-export)=과도기 backward ref(순환 0).
+/codex-safety+/codex-redteam clean(import-only·BOT_OWNED/EXTERNAL 격리 보존). pytest 4331.
+
 ## 다음
-position_ownership(5 소비·kis_order_records 과도기).
+kis_order_view(1 소비).

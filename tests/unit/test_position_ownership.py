@@ -1,11 +1,11 @@
 """Tests for external/orphan position classification."""
 from __future__ import annotations
 
-from v3_trader.execution.kis_order_records import Holding
-from v3_trader.execution.position_ownership import (
+from engine.entry.execution.position_ownership import (
     OwnershipStatus,
     classify_holdings,
 )
+from v3_trader.execution.kis_order_records import Holding
 
 
 def _h(symbol, qty=1, avg=1000.0):
