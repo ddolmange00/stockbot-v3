@@ -131,8 +131,8 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 
 ### 출력폴더 (얇게, 마지막)
 > 🚨 **네이밍 충돌 발견(2026-06-22·owner 결정 대기)**: `pyproject.toml`이 `discord.py>=2.3`·`python-telegram-bot[job-queue]>=20.0`를 의존성으로 설치(known-first-party=engine·v3_discord·v3_trader·dashboard, **telegram/discord 제외**). sys.path[0]=''(repo root)가 site-packages보다 앞서므로 최상위 **`discord/`·`telegram/` 패키지는 설치 패키지를 shadow**한다 — **`discord/`는 v3_discord가 `import discord`(discord.py) 실사용 → 하드 브레이크**, `telegram/`은 python-telegram-bot shadow(현재 repo 직접 미사용이나 footgun). **dashboard/는 PyPI 아님→안전.** → discord/telegram 출력폴더는 비충돌 이름 필요(예: `out_discord/`·`notifiers/` 등) — 대표님 네이밍 결정 후 진행.
-- [ ] ❎ **discord/**(⚠️네이밍 충돌·owner) ← v3_discord/interface/{bot/commands/{scan,ops},formatters/{brief_formatter,discord_scan_formatter,ops_formatter},llm/ollama_advisor} + scanner/brief_writer(CandidateBrief 생성·ops.py 소비)
-- [ ] ❎ **telegram/**(⚠️네이밍 충돌·owner) ← trader/interface/telegram/alerts
+- [ ] ❎ **out_discord/**(네이밍 owner 결정: discord/→**out_discord/**·discord.py shadow 회피) ← v3_discord/interface/{bot/commands/{scan,ops},formatters/{brief_formatter,discord_scan_formatter,ops_formatter},llm/ollama_advisor} + scanner/brief_writer(CandidateBrief 생성·ops.py 소비) — pyproject src+known-first-party에 out_discord 등록 필요(out_telegram 선례)
+- [x] ✅ **out_telegram/**(네이밍 owner 결정: telegram/→**out_telegram/**·python-telegram-bot shadow 회피) ← trader/interface/telegram/alerts (`3fcaf9a`·패키지 통째 git mv·alerts.py R100 byte-identical[SHA-256·self-ref 0]·__init__ import-only·v3_trader/interface 제거[dead]·소비처 재배선 import-only[main·order_loop(order-path)·observe_loop·heartbeat_check+test 2]·pyproject ruff src+isort known-first-party 등록·충돌 해소 확인[import out_telegram→repo·telegram→site-packages 독립]·순환 0·pytest 4331 회귀 0·Codex clean[C/M 0])
 - [x] ✅ **dashboard/** ← trader/loop/dashboard_producer → dashboard/ (`1ede7d0`·기존 first-party dashboard/ 패키지에 producer 합류·R100 byte-identical·편집 0·소비처 1[orchestrator] import-only·순환 0[dashboard.app eager load 없음]·pytest 4331 회귀 0·Codex clean; dashboard_state 계약은 engine.shared.contracts 잔류[이미 이동]·잔여 docs prose→migration-end)
 
 ---
