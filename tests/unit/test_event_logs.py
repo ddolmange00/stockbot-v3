@@ -1,4 +1,4 @@
-"""Tests for v3_trader.audit.event_logs — JSONL writers + MissedWinner contract.
+"""Tests for engine.measurement.event_logs — JSONL writers + MissedWinner contract.
 
 All writes go to tmp_path only; shared/ is never touched. Records are read back
 with read_jsonl to assert the persisted shape and run_id provenance.
@@ -8,14 +8,7 @@ from __future__ import annotations
 import pytest
 
 from engine.entry.execution.paper_broker import PaperBroker, PaperBrokerParams
-from engine.position.models import ManageResult, PositionAction, PositionState
-from engine.shared.contracts.entry_decision_schema import (
-    SCHEMA_VERSION,
-    EntryAction,
-    EntryDecision,
-)
-from engine.shared.utils.atomic_json import read_jsonl
-from v3_trader.audit.event_logs import (
+from engine.measurement.event_logs import (
     ENTRY_DECISION_LOG,
     MISSED_WINNER_LOG,
     PAPER_ORDER_LOG,
@@ -25,6 +18,13 @@ from v3_trader.audit.event_logs import (
     MissedWinnerError,
     MissReason,
 )
+from engine.position.models import ManageResult, PositionAction, PositionState
+from engine.shared.contracts.entry_decision_schema import (
+    SCHEMA_VERSION,
+    EntryAction,
+    EntryDecision,
+)
+from engine.shared.utils.atomic_json import read_jsonl
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

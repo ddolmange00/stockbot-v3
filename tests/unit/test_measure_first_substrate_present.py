@@ -46,9 +46,9 @@ _SUBSTRATE_MODULES: tuple[str, ...] = (
     "engine.measurement.reject_tracker.improvement_loop",
     "engine.measurement.reject_tracker.backtest_overfitting_runner",
     # scanner — multi-day / theme / replay measurement
-    "v3_discord.scanner.thesis_cohort",
+    "engine.measurement.thesis_cohort",
     "engine.market_context.theme_cluster",
-    "v3_discord.scanner.historical_replay",
+    "engine.measurement.historical_replay",
 )
 
 # Core overfitting-defense entry points (원칙 G's enforcement) — pinned so a module can't be gutted

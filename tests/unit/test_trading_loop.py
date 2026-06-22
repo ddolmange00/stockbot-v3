@@ -31,6 +31,7 @@ from engine.entry.execution.paper_broker import (
     PaperBrokerParams,
     Side,
 )
+from engine.measurement.event_logs import ENTRY_DECISION_LOG, EventLogWriter
 from engine.position.position_manager import PositionManager
 from engine.risk.models import HardBlockCode
 from engine.risk.risk_engine import RiskEngine, RiskParams
@@ -43,7 +44,6 @@ from engine.shared.utils.atomic_json import (
     read_json_or_none,
     read_jsonl,
 )
-from v3_trader.audit.event_logs import ENTRY_DECISION_LOG, EventLogWriter
 from v3_trader.feed.models import PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed, ReplayFeed, ReplayTick
 from v3_trader.loop.orchestrator import TradingLoop

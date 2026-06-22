@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from dashboard.app import create_app
 from dashboard.state_reader import DASHBOARD_STATE_FILE
+from engine.measurement.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
@@ -20,7 +21,6 @@ from engine.shared.contracts.dashboard_state import (
     WatchlistView,
 )
 from engine.shared.utils.atomic_json import append_jsonl, write_json
-from v3_trader.audit.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
 
 
 @pytest.fixture

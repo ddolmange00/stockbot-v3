@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from dashboard.observation_reader import ObservationReader
-from engine.shared.contracts.dashboard_state import WatchlistView
-from v3_trader.runtime.observation_history import (
+from engine.measurement.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
 )
+from engine.shared.contracts.dashboard_state import WatchlistView
 
 _DATE = "2026-06-11"
 

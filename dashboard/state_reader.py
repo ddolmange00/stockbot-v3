@@ -7,7 +7,7 @@ Two source kinds:
   - shared/logs/*.jsonl         : append-only event streams. Orders come from the paper
     order log; the Recent-Events feed merges all four logs newest-first.
 
-The log file NAMES are imported from v3_trader.audit.event_logs (the producer) so the
+The log file NAMES are imported from engine.measurement.event_logs (the producer) so the
 two stay on one definition (no duplicated string constants). This is a one-way consumer
 dependency (dashboard -> v3_trader), not the forbidden v3_discord <-> v3_trader coupling.
 """
@@ -17,14 +17,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-from engine.shared.contracts.dashboard_state import DashboardState, DashboardStateError
-from engine.shared.utils.atomic_json import read_json_or_none, read_jsonl
-from v3_trader.audit.event_logs import (
+from engine.measurement.event_logs import (
     ENTRY_DECISION_LOG,
     MISSED_WINNER_LOG,
     PAPER_ORDER_LOG,
     POSITION_ACTION_LOG,
 )
+from engine.shared.contracts.dashboard_state import DashboardState, DashboardStateError
+from engine.shared.utils.atomic_json import read_json_or_none, read_jsonl
 
 DASHBOARD_STATE_FILE = "dashboard.json"
 DEFAULT_EVENT_LIMIT = 50

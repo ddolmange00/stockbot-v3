@@ -64,6 +64,10 @@ from engine.entry.execution.order_reconciler import ReconcileFinding, Reconciler
 from engine.entry.execution.order_state_machine import OrderStateMachine
 from engine.entry.execution.position_ownership import OwnershipReport, classify_holdings
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
+from engine.measurement.observation_history import (
+    ObservationHistoryStore,
+    update_observation_day,
+)
 from engine.risk.risk_sizer import classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import (
@@ -103,10 +107,6 @@ from v3_trader.runtime.live_boot import (
     QuoteStack,
     build_live_runtime,
     build_quote_stack,
-)
-from v3_trader.runtime.observation_history import (
-    ObservationHistoryStore,
-    update_observation_day,
 )
 from v3_trader.runtime.observe_scheduler import (
     ObserveScheduler,

@@ -54,6 +54,7 @@ from engine.entry.execution.paper_broker import (
     PaperBrokerError,
     PaperFill,
 )
+from engine.measurement.event_logs import EventLogWriter
 from engine.position.models import (
     ManageContext,
     ManageResult,
@@ -72,7 +73,6 @@ from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDeci
 from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
-from v3_trader.audit.event_logs import EventLogWriter
 from v3_trader.feed.models import DataFeedProtocol, IndicatorFeed, PriceSnapshot
 from v3_trader.loop.dashboard_producer import (
     WatchRow,

@@ -20,7 +20,7 @@ from dashboard.shadow_reader import (
     shape_tag_verdict,
     summarize,
 )
-from v3_trader.audit.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
+from engine.measurement.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
 
 
 def _buy(symbol, qty, fill_price, net_cash, ts, run_id="paper-1"):

@@ -17,6 +17,14 @@ import pytest
 
 from engine.discovery.orchestration.scan_orchestrator import BarProvider, DailyHistoryProvider
 from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow
+from engine.measurement.historical_replay import (
+    HistoricalBarProvider,
+    _premarket_instant,
+    enumerate_trading_dates,
+    last_n_trading_dates,
+    replay_date,
+    replay_dates,
+)
 from engine.measurement.reject_tracker.backtest_overfitting_runner import (
     build_signal_paths,
     discover_configs,
@@ -25,14 +33,6 @@ from engine.measurement.reject_tracker.backtest_overfitting_runner import (
 )
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json
-from v3_discord.scanner.historical_replay import (
-    HistoricalBarProvider,
-    _premarket_instant,
-    enumerate_trading_dates,
-    last_n_trading_dates,
-    replay_date,
-    replay_dates,
-)
 from v3_discord.scanner.models import BarData
 
 # A run of consecutive (fictional) trading dates. Treated AS the trading-day calendar by the
@@ -176,7 +176,7 @@ def test_daily_history_never_includes_bar_on_or_after_D():
 
 def test_by_ticker_guard_blocks_future_date_snapshot():
     """The by-ticker guard hard-stops any snapshot request for a date >= as_of (cutoff-bug backstop)."""
-    from v3_discord.scanner.historical_replay import _guard_by_ticker_fn
+    from engine.measurement.historical_replay import _guard_by_ticker_fn
 
     guarded = _guard_by_ticker_fn(_by_ticker_fn, "20260605")
     # A future-date request returns an empty universe (no poison row enters).
@@ -273,7 +273,7 @@ def test_future_bar_changes_nothing_differential():
 def test_replay_date_rejects_non_trading_day():
     """A direct replay_date for a non-calendar (weekend/holiday) date fails loud — no fictional
     trading_date enters the sample (Codex MAJOR; closed at the public boundary)."""
-    from v3_discord.scanner.historical_replay import NotATradingDayError
+    from engine.measurement.historical_replay import NotATradingDayError
 
     out = Path(_tmp())
     with pytest.raises(NotATradingDayError, match="not a KR trading day"):

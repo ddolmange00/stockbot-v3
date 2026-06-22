@@ -904,7 +904,7 @@ def main(argv: list[str] | None = None) -> int:
         candidate_files = list(args.candidates_file)
     else:
         # No files passed → reuse historical_replay to BUILD a cohort of look-ahead-gated files.
-        from v3_discord.scanner.historical_replay import (
+        from engine.measurement.historical_replay import (
             last_n_trading_dates,
             replay_dates,
         )
