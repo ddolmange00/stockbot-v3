@@ -13,10 +13,11 @@ import httpx
 import pytest
 
 from engine.entry.execution.kis_order_client import OrderGateError
+from engine.position.models import Position, PositionState
+from engine.position.position_store import RuntimeState
 from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.feed.replay_feed import NullIndicatorFeed
-from engine.position.models import Position, PositionState
 from v3_trader.runtime import order_loop as order_loop_mod
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (
@@ -25,7 +26,6 @@ from v3_trader.runtime.order_loop import (
     boot_rehydrate_or_halt,
     build_order_runtime,
 )
-from v3_trader.runtime.position_store import RuntimeState
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -225,7 +225,7 @@ def test_boot_blocks_surplus_position_not_managed(tmp_path):
 
 
 def test_boot_corrupt_store_propagates(tmp_path):
-    from v3_trader.runtime.position_store import StateStoreError
+    from engine.position.position_store import StateStoreError
 
     rt = _order_runtime(tmp_path)
     rt.position_store.path.parent.mkdir(parents=True, exist_ok=True)

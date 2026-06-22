@@ -1,5 +1,5 @@
 """Tests for the durable runtime-state store + boot-rehydrate plan
-(v3_trader/runtime/position_store.py, Phase 5D-2b-3 S0).
+(engine/position/position_store.py, Phase 5D-2b-3 S0).
 
 The safety property under test: a restart never silently abandons held inventory.
 Every held symbol lands in exactly one rehydrate bucket; a corrupt store fails loud
@@ -11,15 +11,15 @@ import json
 
 import pytest
 
-from v3_trader.execution.kis_order_records import Holding
 from engine.position.models import Position, PositionState
-from v3_trader.runtime.position_store import (
+from engine.position.position_store import (
     OpenBuyIntent,
     RuntimeState,
     RuntimeStateStore,
     StateStoreError,
     build_rehydrate_plan,
 )
+from v3_trader.execution.kis_order_records import Holding
 
 BINGGRAE = "005180"
 

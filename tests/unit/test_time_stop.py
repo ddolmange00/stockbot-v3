@@ -11,7 +11,6 @@ import math
 
 import pytest
 
-from engine.shared.contracts.trade_journal import ExitReason
 from engine.position.models import PositionState
 from engine.position.time_stop import (
     REASON_MAKING_PROGRESS,
@@ -26,6 +25,7 @@ from engine.position.time_stop import (
     TimeStopParams,
     compute_time_stop,
 )
+from engine.shared.contracts.trade_journal import ExitReason
 
 _P = TimeStopParams(stall_bars=5, min_mfe_r=0.5)
 
