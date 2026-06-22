@@ -126,7 +126,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 
 ### engine/12_time_orchestration/  (4-job·loop·scheduling·carry)
 - [ ] ❎ **12/runtime** ← trader/runtime/{observe_loop,observe_scheduler,supervisor,live_boot,run_mode,run_context,heartbeat,heartbeat_check} + order_loop의 12 부분(틱 루프 시간축)
-- [ ] ❎ **12/orchestration** ← trader/loop/orchestrator(TradingLoop) + scanner/{engine_registry,scan_profile} ★D8(오케스트레이션 메타)
+- [~] 🔄 **12/orchestration** ← trader/loop/orchestrator(TradingLoop) + scanner/{engine_registry,scan_profile} ★D8(오케스트레이션 메타) — **scanner-config 부분 완료**(`0f83c39`·engine/orchestration 신설·engine_registry+scan_profile 2파일 R100 byte-identical·편집 0·소비처 재배선 import-only[engine.discovery·engine.signals·v3_discord·test 7]·순환 0[__init__ docstring-only→orchestrator eager load 없음]·pytest 4331 회귀 0·Codex clean). **잔여 orchestrator.py(TradingLoop·31K) 연기**=미이동 v3_trader.feed/loop 참조 + order-path 인접 → feed/loop 이동 후 또는 attended.
 - [ ] ❎ **12/boot** ← trader/main.py(엔트리포인트)
 
 ### 출력폴더 (얇게, 마지막)
