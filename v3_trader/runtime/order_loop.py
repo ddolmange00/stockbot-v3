@@ -113,7 +113,7 @@ from engine.position.position_store import (
     StateStoreError,
     build_rehydrate_plan,
 )
-from engine.risk.capital_accounting import compute_gross_exposure
+from engine.risk.capital_accounting import GrossExposure, compute_gross_exposure
 from engine.risk.kill_switch import read_active
 from engine.risk.models import PortfolioState, RiskContext, RiskResult
 from engine.risk.risk_engine import RiskEngine, RiskParams
@@ -2198,6 +2198,192 @@ def _submit_entry_buy(
     )
 
 
+@dataclass
+class EntryPhaseResult:
+    """order_tick ENTRY phase(G/H) 산출 — REPORT 조립이 읽는 필드(flow/08 분해 step1)."""
+
+    gate_decisions: dict[str, GateDecision]
+    entry_evals: dict[str, EntryEvalRow]
+    submissions: dict[str, EntrySubmissionRow]
+    gross: GrossExposure
+    gross_exposure_pct: float
+
+
+def _tick_entry(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    *,
+    candidate_symbols: list[str],
+    candidates: Sequence[CandidateItem],
+    kill_switch_active: bool,
+    blocked: frozenset[str],
+    external: frozenset[str],
+    expired_symbols: frozenset[str],
+    snapshots: dict[str, PriceSnapshot | None],
+    scheduler: ObserveScheduler | None,
+    now_mono: float | None,
+    session_open: bool,
+    trading_disarmed: bool,
+    managed: dict[str, Position],
+    working_order_symbols: frozenset[str],
+    holdings: tuple[Holding, ...],
+    ledger: LoopLedger,
+    account_equity: float,
+    mtm_daily_pnl_pct: float,
+    data_quality_status: str,
+    trading_date: str,
+    cumulative_drawdown_pct: float,
+    equity_stale: bool,
+    alert: Callable[[str], None] | None,
+) -> EntryPhaseResult:
+    """ENTRY phase (order_tick G/H) — verbatim 추출(flow/08 분해 step1·byte-identity).
+
+    G 진입게이트 + H 진입제출(per candidate) + RG-M2 최종 gross 관측. order_tick에서
+    동일 참조(managed·ledger) + 로컬을 받아 동작 1bit 불변. 출력은 REPORT가 읽는 5개.
+    """
+    # G. ENTRY GATE — kill / blocked-union (incl. naked) / external AND the continuous-session
+    #    window. Entry only: exits above are never gated.
+    gate_decisions = {
+        s: evaluate_gate(
+            action=GateAction.ENTRY,
+            symbol=s,
+            kill_switch_active=kill_switch_active,
+            blocked_symbols=blocked,
+            external_symbols=external,
+        )
+        for s in candidate_symbols
+    }
+
+    # H. ENTRY SUBMISSION (S5) — a would_trigger candidate runs the FULL decision path and submits
+    #    ONE market BUY on an ENTER verdict, using the MTM daily P&L (live mark, not a static
+    #    inject). SHADOW DEFAULT: in paper raw_rvol/atr are LIVE (KisIndicatorFeed by default) so
+    #    entries fire; --no-live-indicators forces a NullIndicatorFeed (0 -> 0 orders). A symbol
+    #    already managed OR with a working order is skipped (no double-entry / no concurrent dup).
+    #    DEDUP within the tick (Risk Reviewer MINOR-3): the working-order set is read ONCE before
+    #    this loop, so two candidate rows for the SAME symbol would both pass skip_submit and
+    #    double-submit. Process each symbol at most once per tick (first row wins), independent of
+    #    whether the upstream loader already dedups — order_tick must defend itself.
+    entry_evals: dict[str, EntryEvalRow] = {}
+    submissions: dict[str, EntrySubmissionRow] = {}
+    submitted_this_tick: set[str] = set()
+    # Open-position commitments for the MAX_POSITIONS hard block: managed positions + in-flight
+    # working orders + durable open-buy intents. GROWS as BUYs are submitted within THIS tick so
+    # the (N+1)th new symbol is blocked once the cap is reached (Codex HIGH-2 — a static
+    # frozenset(managed) let every candidate in a tick see the same sub-cap count and all submit).
+    committed_open: set[str] = (
+        set(managed) | set(working_order_symbols) | set(ledger.open_buys)
+    )
+    expired_skipped: list[str] = []
+    for candidate in candidates:
+        if candidate.symbol in submitted_this_tick:
+            continue  # already evaluated this symbol this tick — no duplicate submission
+        submitted_this_tick.add(candidate.symbol)
+        # C1 (만료 후보 진입 차단): 만료된 스캔 근거로는 신규 진입을 평가하지 않는다(보유 포지션 관리는
+        # 별개로 계속). expired_symbols는 위에서 effective_now 기준 1회 산출한 단일 소스(만료 후보는
+        # 폴 예산도 소모하지 않음 — invariant #3). EXPIRED 스캔으로 진입하던 갭(감사 D1-#2) 차단.
+        if candidate.symbol in expired_symbols:
+            expired_skipped.append(candidate.symbol)
+            continue
+        # P2-2: an UNPOLLED candidate (budget did not select it this tick) is skipped WITHOUT touching
+        # its schedule — `snapshots` simply has no entry for it. It must NOT be recorded as a fetch
+        # failure (it was never fetched; that would wrongly back its cadence off). Mirrors observe_once's
+        # `sym not in snapshots` guard. With NO scheduler every candidate IS in `snapshots`, so this
+        # never fires (uniform back-compat).
+        if candidate.symbol not in snapshots:
+            continue
+        snap = snapshots[candidate.symbol]
+        if snap is None or not snap.has_finite_price():
+            # POLLED but no usable price (transient gap): record a fetch failure so the scheduler backs
+            # its cadence off instead of re-hammering it next tick (invariant #5, observe_loop parity).
+            if scheduler is not None and now_mono is not None:
+                scheduler.record(
+                    candidate.symbol, tier=Tier.COLD, family=candidate_family(candidate),
+                    proximity=None, now=now_mono, fetch_ok=False,
+                )
+            continue  # cannot evaluate an entry without a price
+        gate_open = gate_decisions[candidate.symbol].allowed and session_open
+        # B-1-4 trading arm: when disarmed (REQUIRE_TRADING_ARM on + no fresh arm) every candidate is
+        # still EVALUATED (entry_evals populated for observability) but submits NOTHING — the same
+        # evaluate-don't-submit path the managed/working-order skip uses. Exits/management already ran
+        # in section F (never arm-gated). A normal restart re-reads the arm; an expired arm disarms on
+        # the next tick.
+        skip_submit = (
+            trading_disarmed
+            or candidate.symbol in managed
+            or candidate.symbol in working_order_symbols
+        )
+        # RG-M2: committed gross BEFORE this candidate (bot-owned held inventory + open BUYs so far).
+        # Recomputed each iteration from the authoritative ledger.open_buys, which GROWS as BUYs are
+        # submitted within the tick — so the (N+1)th candidate's gross cap accounts for the N already
+        # committed this tick (the MAX_POSITIONS committed_open GROW pattern, applied to notional).
+        # holdings is the tick-start balance (constant within the tick; deferred fills land next
+        # tick), so only the open-BUY leg grows here. The proposed candidate is NEW
+        # (duplicate/skip-guarded) so it is NOT yet held nor in open_buys; the RiskEngine adds its
+        # proposed notional.
+        gross_krw = compute_gross_exposure(
+            holdings, external, ledger.open_buys, snapshots, ledger.last_price
+        ).gross_krw
+        eval_row, submission = _evaluate_and_submit_entry(
+            runtime, rt, candidate, snap, gate_open,
+            open_symbols=frozenset(committed_open),
+            ledger=ledger,
+            skip_submit=skip_submit,
+            account_equity=account_equity,
+            kill_switch_active=kill_switch_active,
+            daily_pnl_pct=mtm_daily_pnl_pct,
+            data_quality_status=data_quality_status,
+            trading_date=trading_date,
+            cumulative_drawdown_pct=cumulative_drawdown_pct,
+            gross_exposure_krw=gross_krw,
+            # C8: live equity 소싱 실패(live_equity=None) + 양수 fallback이면 신규 진입 PAUSE. 같은
+            # equity_stale가 위 C8 CRITICAL alert도 발화 → alert(가시성) + block(리스크 제거) 단일 소스.
+            equity_source_stale=equity_stale,
+            alert=alert,
+            scheduler=scheduler,  # P2-2: record this polled candidate's tier (fetch_ok=True) for cadence
+            now_mono=now_mono,
+        )
+        entry_evals[candidate.symbol] = eval_row
+        if submission is not None:
+            submissions[candidate.symbol] = submission
+        # Re-sync the open commitments from the authoritative durable intent ledger: _submit_entry_buy
+        # records an open-buy intent BEFORE the broker call, so an ACKed BUY *and* a submit-error /
+        # UNKNOWN one both land in ledger.open_buys. Counting from open_buys (not just submission.
+        # submitted) means an UNKNOWN BUY is treated as a commitment too — never assumed flat — so the
+        # NEXT candidate this tick is still bounded by MAX_POSITIONS (Codex must-fix). Monotonic within
+        # the tick (fills are deferred to a later reconcile, so open_buys only grows here).
+        committed_open |= set(ledger.open_buys)
+
+    # Surface stale-scan state: candidates are loaded once at boot and frozen, so they expire as the
+    # day runs on. A per-symbol DEBUG line is invisible at INFO and repeats every tick for the same
+    # frozen candidates; aggregate once per tick instead so an operator who sees "all candidates
+    # expired" knows entries stopped because the scan went stale, not because of a code fault
+    # (Codex safety audit MINOR — silent expiry drop).
+    if expired_skipped:
+        log.info(
+            "candidates_expired_skipped",
+            extra={"count": len(expired_skipped), "symbols": expired_skipped},
+        )
+
+    # RG-M2 OBSERVATION — final committed gross this tick (bot-owned held inventory + surviving open
+    # BUYs, after the entry submissions + the open-buy prune above). pct against the live equity
+    # (0 when equity unsourced -> inert, no fabricated mark). This is the same computation the
+    # entry-loop cap uses, evaluated once more post-submission for the report (Stage A; cap is B).
+    gross = compute_gross_exposure(holdings, external, ledger.open_buys, snapshots, ledger.last_price)
+    gross_exposure_pct = (
+        gross.gross_krw / account_equity * 100.0
+        if account_equity > 0 and math.isfinite(account_equity)
+        else 0.0
+    )
+
+    return EntryPhaseResult(
+        gate_decisions=gate_decisions,
+        entry_evals=entry_evals,
+        submissions=submissions,
+        gross=gross,
+        gross_exposure_pct=gross_exposure_pct,
+    )
+
+
 def order_tick(
     runtime: LiveRuntime,
     rt: OrderRuntime,
@@ -2741,139 +2927,23 @@ def order_tick(
         session_open = False
         holiday_closed = True  # 관측: 시간외/주말이 아니라 "캘린더가 휴장 확정"이 닫은 것
 
-    # G. ENTRY GATE — kill / blocked-union (incl. naked) / external AND the continuous-session
-    #    window. Entry only: exits above are never gated.
-    gate_decisions = {
-        s: evaluate_gate(
-            action=GateAction.ENTRY,
-            symbol=s,
-            kill_switch_active=kill_switch_active,
-            blocked_symbols=blocked,
-            external_symbols=external,
-        )
-        for s in candidate_symbols
-    }
-
-    # H. ENTRY SUBMISSION (S5) — a would_trigger candidate runs the FULL decision path and submits
-    #    ONE market BUY on an ENTER verdict, using the MTM daily P&L (live mark, not a static
-    #    inject). SHADOW DEFAULT: in paper raw_rvol/atr are LIVE (KisIndicatorFeed by default) so
-    #    entries fire; --no-live-indicators forces a NullIndicatorFeed (0 -> 0 orders). A symbol
-    #    already managed OR with a working order is skipped (no double-entry / no concurrent dup).
-    #    DEDUP within the tick (Risk Reviewer MINOR-3): the working-order set is read ONCE before
-    #    this loop, so two candidate rows for the SAME symbol would both pass skip_submit and
-    #    double-submit. Process each symbol at most once per tick (first row wins), independent of
-    #    whether the upstream loader already dedups — order_tick must defend itself.
-    entry_evals: dict[str, EntryEvalRow] = {}
-    submissions: dict[str, EntrySubmissionRow] = {}
-    submitted_this_tick: set[str] = set()
-    # Open-position commitments for the MAX_POSITIONS hard block: managed positions + in-flight
-    # working orders + durable open-buy intents. GROWS as BUYs are submitted within THIS tick so
-    # the (N+1)th new symbol is blocked once the cap is reached (Codex HIGH-2 — a static
-    # frozenset(managed) let every candidate in a tick see the same sub-cap count and all submit).
-    committed_open: set[str] = (
-        set(managed) | set(working_order_symbols) | set(ledger.open_buys)
+    entry_phase = _tick_entry(
+        runtime, rt,
+        candidate_symbols=candidate_symbols, candidates=candidates,
+        kill_switch_active=kill_switch_active, blocked=blocked, external=external,
+        expired_symbols=expired_symbols, snapshots=snapshots, scheduler=scheduler,
+        now_mono=now_mono, session_open=session_open, trading_disarmed=trading_disarmed,
+        managed=managed, working_order_symbols=working_order_symbols, holdings=holdings,
+        ledger=ledger, account_equity=account_equity, mtm_daily_pnl_pct=mtm_daily_pnl_pct,
+        data_quality_status=data_quality_status, trading_date=trading_date,
+        cumulative_drawdown_pct=cumulative_drawdown_pct, equity_stale=equity_stale,
+        alert=alert,
     )
-    expired_skipped: list[str] = []
-    for candidate in candidates:
-        if candidate.symbol in submitted_this_tick:
-            continue  # already evaluated this symbol this tick — no duplicate submission
-        submitted_this_tick.add(candidate.symbol)
-        # C1 (만료 후보 진입 차단): 만료된 스캔 근거로는 신규 진입을 평가하지 않는다(보유 포지션 관리는
-        # 별개로 계속). expired_symbols는 위에서 effective_now 기준 1회 산출한 단일 소스(만료 후보는
-        # 폴 예산도 소모하지 않음 — invariant #3). EXPIRED 스캔으로 진입하던 갭(감사 D1-#2) 차단.
-        if candidate.symbol in expired_symbols:
-            expired_skipped.append(candidate.symbol)
-            continue
-        # P2-2: an UNPOLLED candidate (budget did not select it this tick) is skipped WITHOUT touching
-        # its schedule — `snapshots` simply has no entry for it. It must NOT be recorded as a fetch
-        # failure (it was never fetched; that would wrongly back its cadence off). Mirrors observe_once's
-        # `sym not in snapshots` guard. With NO scheduler every candidate IS in `snapshots`, so this
-        # never fires (uniform back-compat).
-        if candidate.symbol not in snapshots:
-            continue
-        snap = snapshots[candidate.symbol]
-        if snap is None or not snap.has_finite_price():
-            # POLLED but no usable price (transient gap): record a fetch failure so the scheduler backs
-            # its cadence off instead of re-hammering it next tick (invariant #5, observe_loop parity).
-            if scheduler is not None and now_mono is not None:
-                scheduler.record(
-                    candidate.symbol, tier=Tier.COLD, family=candidate_family(candidate),
-                    proximity=None, now=now_mono, fetch_ok=False,
-                )
-            continue  # cannot evaluate an entry without a price
-        gate_open = gate_decisions[candidate.symbol].allowed and session_open
-        # B-1-4 trading arm: when disarmed (REQUIRE_TRADING_ARM on + no fresh arm) every candidate is
-        # still EVALUATED (entry_evals populated for observability) but submits NOTHING — the same
-        # evaluate-don't-submit path the managed/working-order skip uses. Exits/management already ran
-        # in section F (never arm-gated). A normal restart re-reads the arm; an expired arm disarms on
-        # the next tick.
-        skip_submit = (
-            trading_disarmed
-            or candidate.symbol in managed
-            or candidate.symbol in working_order_symbols
-        )
-        # RG-M2: committed gross BEFORE this candidate (bot-owned held inventory + open BUYs so far).
-        # Recomputed each iteration from the authoritative ledger.open_buys, which GROWS as BUYs are
-        # submitted within the tick — so the (N+1)th candidate's gross cap accounts for the N already
-        # committed this tick (the MAX_POSITIONS committed_open GROW pattern, applied to notional).
-        # holdings is the tick-start balance (constant within the tick; deferred fills land next
-        # tick), so only the open-BUY leg grows here. The proposed candidate is NEW
-        # (duplicate/skip-guarded) so it is NOT yet held nor in open_buys; the RiskEngine adds its
-        # proposed notional.
-        gross_krw = compute_gross_exposure(
-            holdings, external, ledger.open_buys, snapshots, ledger.last_price
-        ).gross_krw
-        eval_row, submission = _evaluate_and_submit_entry(
-            runtime, rt, candidate, snap, gate_open,
-            open_symbols=frozenset(committed_open),
-            ledger=ledger,
-            skip_submit=skip_submit,
-            account_equity=account_equity,
-            kill_switch_active=kill_switch_active,
-            daily_pnl_pct=mtm_daily_pnl_pct,
-            data_quality_status=data_quality_status,
-            trading_date=trading_date,
-            cumulative_drawdown_pct=cumulative_drawdown_pct,
-            gross_exposure_krw=gross_krw,
-            # C8: live equity 소싱 실패(live_equity=None) + 양수 fallback이면 신규 진입 PAUSE. 같은
-            # equity_stale가 위 C8 CRITICAL alert도 발화 → alert(가시성) + block(리스크 제거) 단일 소스.
-            equity_source_stale=equity_stale,
-            alert=alert,
-            scheduler=scheduler,  # P2-2: record this polled candidate's tier (fetch_ok=True) for cadence
-            now_mono=now_mono,
-        )
-        entry_evals[candidate.symbol] = eval_row
-        if submission is not None:
-            submissions[candidate.symbol] = submission
-        # Re-sync the open commitments from the authoritative durable intent ledger: _submit_entry_buy
-        # records an open-buy intent BEFORE the broker call, so an ACKed BUY *and* a submit-error /
-        # UNKNOWN one both land in ledger.open_buys. Counting from open_buys (not just submission.
-        # submitted) means an UNKNOWN BUY is treated as a commitment too — never assumed flat — so the
-        # NEXT candidate this tick is still bounded by MAX_POSITIONS (Codex must-fix). Monotonic within
-        # the tick (fills are deferred to a later reconcile, so open_buys only grows here).
-        committed_open |= set(ledger.open_buys)
-
-    # Surface stale-scan state: candidates are loaded once at boot and frozen, so they expire as the
-    # day runs on. A per-symbol DEBUG line is invisible at INFO and repeats every tick for the same
-    # frozen candidates; aggregate once per tick instead so an operator who sees "all candidates
-    # expired" knows entries stopped because the scan went stale, not because of a code fault
-    # (Codex safety audit MINOR — silent expiry drop).
-    if expired_skipped:
-        log.info(
-            "candidates_expired_skipped",
-            extra={"count": len(expired_skipped), "symbols": expired_skipped},
-        )
-
-    # RG-M2 OBSERVATION — final committed gross this tick (bot-owned held inventory + surviving open
-    # BUYs, after the entry submissions + the open-buy prune above). pct against the live equity
-    # (0 when equity unsourced -> inert, no fabricated mark). This is the same computation the
-    # entry-loop cap uses, evaluated once more post-submission for the report (Stage A; cap is B).
-    gross = compute_gross_exposure(holdings, external, ledger.open_buys, snapshots, ledger.last_price)
-    gross_exposure_pct = (
-        gross.gross_krw / account_equity * 100.0
-        if account_equity > 0 and math.isfinite(account_equity)
-        else 0.0
-    )
+    gate_decisions = entry_phase.gate_decisions
+    entry_evals = entry_phase.entry_evals
+    submissions = entry_phase.submissions
+    gross = entry_phase.gross
+    gross_exposure_pct = entry_phase.gross_exposure_pct
 
     # I. REPORT. P2-7: surface THIS process's rolling KIS call count (last 60s) for rate-limit
     # observability. Sourced from the ONE per-process limiter on the LiveRuntime (live_boot: shared by
