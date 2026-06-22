@@ -114,7 +114,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [ ] ❎ **08/order_loop(08분해)** ← trader/runtime/order_loop의 order_tick 733줄 중 08 부분(decide/submit/manage 조립) ★D11 attended·flow/08 plan(27f7ee8)
 
 ### engine/09_position_management/  (manage·stop·TP·time-stop) ★order-path 검수 최상
-- [ ] ❎ **09/position** ← trader/position/{position_manager,stop_manager,take_profit_manager,time_stop,models}
+- [x] ✅ **09/position** ← trader/position/{models,position_manager,stop_manager,take_profit_manager,time_stop} → engine/position (`b3a1a10`·git mv 패키지 통째·5파일 R100 byte-identical[import 경로/정렬만·AST-without-imports 항등 Codex 독립확인]·소비처 6 재배선[order_loop·orchestrator·position_store·position_factory·event_logs·dashboard_producer] import-only+test 12·**08/assembly 과도기 ref engine→engine 해소**[position_factory→position.models]·순환 0[engine.shared/risk/contracts 미참조]·불변식 보존[롱 stop raise-only·보호stop 우선·scale-out floor→HOLD·time_stop INITIAL_RISK-only+MFE 게이트·fail-loud]·pytest 4331 회귀 0·ruff clean·/codex-safety+/codex-redteam[xhigh] clean[C/M/m 0]; 잔여 stale ref=validate_state.py:79 주석·docs/module_map·phases_archive→migration-end/owner T1)
 - [ ] ❎ **09/position_store** ← trader/runtime/position_store(durable state·boot-rehydrate)
 
 ### engine/10_exit_attribution/  (exit·trade_journal·attribution)
