@@ -26,7 +26,7 @@ from engine.shared.contracts.candidate_schema import (
 )
 from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_order_records import Holding
-from v3_trader.position.models import Position, PositionAction, PositionState
+from engine.position.models import Position, PositionAction, PositionState
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
 from v3_trader.runtime.order_loop import (

@@ -24,9 +24,7 @@ from __future__ import annotations
 
 import math
 
-from engine.shared.utils.logging import get_logger
-from engine.shared.utils.time_utils import utc_now_iso
-from v3_trader.position.models import (
+from engine.position.models import (
     ManageContext,
     ManageParams,
     ManageResult,
@@ -34,8 +32,10 @@ from v3_trader.position.models import (
     PositionAction,
     PositionState,
 )
-from v3_trader.position.stop_manager import breakeven_stop, trail_stop
-from v3_trader.position.take_profit_manager import scale_out_qty, tp_target
+from engine.position.stop_manager import breakeven_stop, trail_stop
+from engine.position.take_profit_manager import scale_out_qty, tp_target
+from engine.shared.utils.logging import get_logger
+from engine.shared.utils.time_utils import utc_now_iso
 
 log = get_logger(__name__)
 

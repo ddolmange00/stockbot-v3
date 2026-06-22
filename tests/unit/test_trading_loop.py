@@ -46,7 +46,7 @@ from v3_trader.audit.event_logs import ENTRY_DECISION_LOG, EventLogWriter
 from v3_trader.feed.models import PriceSnapshot
 from v3_trader.feed.replay_feed import NullIndicatorFeed, ReplayFeed, ReplayTick
 from v3_trader.loop.orchestrator import TradingLoop
-from v3_trader.position.position_manager import PositionManager
+from engine.position.position_manager import PositionManager
 
 _SYM = "005930"
 _RUN = "run-5a2-test"

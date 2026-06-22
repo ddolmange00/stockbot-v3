@@ -54,6 +54,14 @@ from engine.entry.execution.paper_broker import (
     PaperBrokerError,
     PaperFill,
 )
+from engine.position.models import (
+    ManageContext,
+    ManageResult,
+    Position,
+    PositionAction,
+    PositionState,
+)
+from engine.position.position_manager import PositionManager
 from engine.risk.models import PortfolioState, RiskContext, RiskResult
 from engine.risk.risk_engine import RiskEngine
 from engine.risk.risk_score_tracker import RiskScoreTracker
@@ -73,14 +81,6 @@ from v3_trader.loop.dashboard_producer import (
     build_system_status,
     build_watchlist_view,
 )
-from v3_trader.position.models import (
-    ManageContext,
-    ManageResult,
-    Position,
-    PositionAction,
-    PositionState,
-)
-from v3_trader.position.position_manager import PositionManager
 
 log = get_logger(__name__)
 

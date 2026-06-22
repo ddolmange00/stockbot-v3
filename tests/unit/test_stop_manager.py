@@ -1,4 +1,4 @@
-"""Tests for arm_breakeven_stop (v3_trader/position/stop_manager.py).
+"""Tests for arm_breakeven_stop (engine/position/stop_manager.py).
 
 Pre-TP1 giveback protection: once MFE reaches arm_r, raise the stop toward breakeven (raise-only).
 The other stop_manager primitives (raise_only/breakeven_stop/trail_stop) are covered via
@@ -10,7 +10,7 @@ import math
 
 import pytest
 
-from v3_trader.position.stop_manager import arm_breakeven_stop
+from engine.position.stop_manager import arm_breakeven_stop
 
 # A canonical long: entry 100, initial stop 90 -> per_share_risk (R) = 10.
 _ENTRY = 100.0

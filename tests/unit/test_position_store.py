@@ -12,7 +12,7 @@ import json
 import pytest
 
 from v3_trader.execution.kis_order_records import Holding
-from v3_trader.position.models import Position, PositionState
+from engine.position.models import Position, PositionState
 from v3_trader.runtime.position_store import (
     OpenBuyIntent,
     RuntimeState,

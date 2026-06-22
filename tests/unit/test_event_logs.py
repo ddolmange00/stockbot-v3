@@ -24,7 +24,7 @@ from v3_trader.audit.event_logs import (
     MissedWinnerError,
     MissReason,
 )
-from v3_trader.position.models import ManageResult, PositionAction, PositionState
+from engine.position.models import ManageResult, PositionAction, PositionState
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

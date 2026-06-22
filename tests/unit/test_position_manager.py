@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_trader.position.models import (
+from engine.position.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -15,9 +15,9 @@ from v3_trader.position.models import (
     PositionError,
     PositionState,
 )
-from v3_trader.position.position_manager import PositionManager
-from v3_trader.position.stop_manager import breakeven_stop, raise_only, trail_stop
-from v3_trader.position.take_profit_manager import scale_out_qty, tp_target
+from engine.position.position_manager import PositionManager
+from engine.position.stop_manager import breakeven_stop, raise_only, trail_stop
+from engine.position.take_profit_manager import scale_out_qty, tp_target
 
 _RUN = "run-2026-05-29-001"
 _SYM = "005930"

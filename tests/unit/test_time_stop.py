@@ -1,4 +1,4 @@
-"""Tests for the time-stop governor (v3_trader/position/time_stop.py).
+"""Tests for the time-stop governor (engine/position/time_stop.py).
 
 Pure decider: a CONDITIONAL vertical barrier. It exits ONLY genuine dead money -- an INITIAL_RISK
 position held past the stall horizon that never reached a meaningful favorable excursion. Winners
@@ -12,8 +12,8 @@ import math
 import pytest
 
 from engine.shared.contracts.trade_journal import ExitReason
-from v3_trader.position.models import PositionState
-from v3_trader.position.time_stop import (
+from engine.position.models import PositionState
+from engine.position.time_stop import (
     REASON_MAKING_PROGRESS,
     REASON_NO_HOLDING_DATA,
     REASON_NO_MFE_DATA,

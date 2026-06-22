@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from engine.position.models import Position, PositionState
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
@@ -22,7 +23,6 @@ from engine.shared.contracts.dashboard_state import (
     SystemStatus,
     WatchlistView,
 )
-from v3_trader.position.models import Position, PositionState
 
 # Lifecycle states in which TP1 has already been taken (stop at >= breakeven).
 _TP1_DONE_STATES = frozenset({PositionState.TP1_LOCKED, PositionState.RUNNER})

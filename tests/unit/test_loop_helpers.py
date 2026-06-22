@@ -27,7 +27,7 @@ from engine.entry.execution.paper_broker import (
 from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from engine.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
 from v3_trader.feed.models import PriceSnapshot
-from v3_trader.position.models import PositionState
+from engine.position.models import PositionState
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

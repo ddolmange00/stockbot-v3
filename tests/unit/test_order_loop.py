@@ -16,7 +16,7 @@ from engine.entry.execution.kis_order_client import OrderGateError
 from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_order_records import Holding
 from v3_trader.feed.replay_feed import NullIndicatorFeed
-from v3_trader.position.models import Position, PositionState
+from engine.position.models import Position, PositionState
 from v3_trader.runtime import order_loop as order_loop_mod
 from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.order_loop import (

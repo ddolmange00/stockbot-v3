@@ -96,6 +96,15 @@ from engine.entry.execution.order_state_machine import OrderRecord, OrderState
 from engine.entry.execution.paper_broker import OrderType, PaperFill, Side
 from engine.entry.execution.position_ownership import OwnershipReport, classify_holdings
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
+from engine.position.models import (
+    ManageContext,
+    ManageParams,
+    Position,
+    PositionAction,
+    PositionError,
+    PositionState,
+)
+from engine.position.position_manager import PositionManager
 from engine.risk.capital_accounting import compute_gross_exposure
 from engine.risk.kill_switch import read_active
 from engine.risk.models import PortfolioState, RiskContext, RiskResult
@@ -134,15 +143,6 @@ from v3_trader.interface.telegram.alerts import (
     make_alert_sink,
 )
 from v3_trader.loop.orchestrator import LoopParams
-from v3_trader.position.models import (
-    ManageContext,
-    ManageParams,
-    Position,
-    PositionAction,
-    PositionError,
-    PositionState,
-)
-from v3_trader.position.position_manager import PositionManager
 from v3_trader.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from v3_trader.runtime.live_boot import (
     LiveRuntime,

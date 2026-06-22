@@ -32,9 +32,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from engine.position.models import Position, PositionError, PositionState
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from v3_trader.execution.kis_order_records import Holding
-from v3_trader.position.models import Position, PositionError, PositionState
 
 __all__ = [
     "OpenBuyIntent",
