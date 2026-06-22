@@ -15,9 +15,9 @@ from __future__ import annotations
 import sys
 from itertools import pairwise
 
+from engine.discovery.providers.kis_quote_feed import build_quote_client
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.kr_tick import kr_tick_size
-from engine.discovery.providers.kis_quote_feed import build_quote_client
 
 _ORDERBOOK_PATH = "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn"
 
