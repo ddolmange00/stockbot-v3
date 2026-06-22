@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from v3_discord.scanner.models import SpecialistVote
+from engine.shared.contracts.scanner_models import SpecialistVote
 
 
 def _not_evaluated(engine_name: str, prefix: str, reason: str) -> SpecialistVote:

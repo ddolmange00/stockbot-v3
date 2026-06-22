@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
+from engine.shared.contracts.scanner_models import SpecialistVote
 from engine.signals.flow_signals.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,
@@ -23,7 +24,6 @@ from engine.signals.specialists.intraday_signals import (
     compute_orb,
     compute_vwap,
 )
-from v3_discord.scanner.models import SpecialistVote
 
 TAG_INTRADAY_ORB_BREAKOUT = "INTRADAY_ORB_BREAKOUT"
 

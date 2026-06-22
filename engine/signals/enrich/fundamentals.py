@@ -7,10 +7,10 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from engine.discovery.providers.kis_fundamentals import eps_series_annual, piotroski_inputs
+from engine.shared.contracts.scanner_models import SpecialistVote
 from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from engine.signals.fundamentals.piotroski import compute_piotroski_f_score
 from engine.signals.fundamentals.sue_pead import compute_sue
-from v3_discord.scanner.models import SpecialistVote
 
 TAG_FUND_QUALITY_STRONG = "FUND_QUALITY_STRONG"
 

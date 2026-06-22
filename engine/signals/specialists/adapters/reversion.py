@@ -4,6 +4,7 @@ adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동�
 """
 from __future__ import annotations
 
+from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
 from engine.signals.specialists.adapters._helpers import (
     _evaluated_false,
     _not_evaluated,
@@ -12,7 +13,6 @@ from engine.signals.specialists.anchored_vwap import compute_anchored_vwap
 from engine.signals.specialists.connors_rsi import compute_connors_rsi
 from engine.signals.specialists.tail_reversion import detect_tail_risk_reversion
 from engine.signals.specialists.weekly_bars import compute_mtf_confluence
-from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 
 
 def tail_reversion_engine(classified: ClassifiedCandidate) -> SpecialistVote:

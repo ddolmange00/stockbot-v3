@@ -5,7 +5,7 @@ import math
 from datetime import UTC, datetime, timedelta
 
 from engine.shared.contracts.candidate_schema import DataQuality
-from v3_discord.scanner.models import BarData
+from engine.shared.contracts.scanner_models import BarData
 
 
 def check_quality(

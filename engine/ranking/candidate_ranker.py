@@ -22,13 +22,13 @@ from engine.ranking.quality_reversal_cohort import (
     compute_quality_reversal_cohort,
 )
 from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
+from engine.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from engine.shared.utils.logging import get_logger
 from engine.signals.specialists.htf_support import (
     compute_htf_support_zone,
     compute_support_zone_state_tags,
 )
 from engine.signals.specialists.level_confluence import compute_level_confluence
-from v3_discord.scanner.models import RankedCandidate, ScoredCandidate
 
 log = get_logger(__name__)
 

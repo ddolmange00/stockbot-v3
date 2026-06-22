@@ -21,11 +21,11 @@ from engine.shared.contracts.candidate_schema import (
     Provenance,
     parse_candidate_file,
 )
+from engine.shared.contracts.scanner_models import RankedCandidate
 from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.provenance import current_git_sha, hostname, new_run_id
 from engine.shared.utils.time_utils import candidate_expires_at, utc_now_iso
-from v3_discord.scanner.models import RankedCandidate
 
 log = get_logger(__name__)
 

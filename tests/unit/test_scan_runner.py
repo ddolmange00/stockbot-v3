@@ -10,11 +10,11 @@ from pathlib import Path
 import httpx
 import pytest
 
+from engine.shared.contracts.scanner_models import BarData
 from engine.shared.utils.atomic_json import read_json, read_jsonl
 from engine.shared.utils.env_loader import Settings
 from engine.signals.flow_signals.supply_flow import InvestorFlowDay
 from v3_discord.scan_runner import build_live_provider, run_scan_once
-from v3_discord.scanner.models import BarData
 
 TDATE = "2026-06-01"
 NOW_ISO = "2026-06-01T08:30:00+09:00"

@@ -31,9 +31,9 @@ from engine.measurement.reject_tracker.backtest_overfitting_runner import (
     load_candidate_entries,
     run_overfitting_analysis,
 )
+from engine.shared.contracts.scanner_models import BarData
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json
-from v3_discord.scanner.models import BarData
 
 # A run of consecutive (fictional) trading dates. Treated AS the trading-day calendar by the
 # injected calendar_fn — no weekday/holiday math, the calendar IS the source of truth.

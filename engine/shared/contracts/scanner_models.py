@@ -1,6 +1,7 @@
-"""Internal scanner pipeline data models.
+"""Discovery funnel pipeline data models (BarData → Scout → Classified → Scored → Ranked).
 
-Private to v3_discord/scanner/. Never import these from v3_trader.
+Shared base-layer DTOs (engine/shared/contracts): the scan funnel produces these and the
+downstream stages (signals/ranking/boundary/measurement) consume them.
 """
 from __future__ import annotations
 

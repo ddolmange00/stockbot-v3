@@ -3,7 +3,7 @@ import json
 
 from engine.boundary.candidate_writer import write_candidate_file
 from engine.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
-from v3_discord.scanner.models import (
+from engine.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     RankedCandidate,

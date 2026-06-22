@@ -16,7 +16,7 @@ from engine.discovery.providers.krx_universe import (
     KR_MIN_TURNOVER_KRW,
     passes_kr_universe,
 )
-from v3_discord.scanner.models import BarData
+from engine.shared.contracts.scanner_models import BarData
 
 
 def _effective_turnover(bar: BarData) -> float:

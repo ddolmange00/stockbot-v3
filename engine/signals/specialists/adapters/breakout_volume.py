@@ -4,6 +4,7 @@ adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동�
 """
 from __future__ import annotations
 
+from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
 from engine.signals.specialists.adapters._helpers import (
     _evaluated_false,
     _not_evaluated,
@@ -22,7 +23,6 @@ from engine.signals.specialists.squeeze import (
 )
 from engine.signals.specialists.volume_dryup import detect_volume_dryup
 from engine.signals.specialists.volume_surge import detect_volume_money_surge
-from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 
 
 def oversold_reversal_engine(classified: ClassifiedCandidate) -> SpecialistVote:

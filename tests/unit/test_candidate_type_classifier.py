@@ -3,8 +3,8 @@
 import pytest
 
 from engine.discovery.classify.candidate_type_classifier import ClassifierParams, classify
+from engine.shared.contracts.scanner_models import BarData, ScoutResult
 from engine.shared.utils.env_loader import Settings
-from v3_discord.scanner.models import BarData, ScoutResult
 
 
 def test_classifier_params_defaults_preserve_behavior() -> None:

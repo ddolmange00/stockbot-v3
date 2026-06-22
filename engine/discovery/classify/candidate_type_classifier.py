@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from engine.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
 from engine.shared.utils.env_loader import Settings
-from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 
 
 @dataclass(frozen=True)

@@ -47,6 +47,7 @@ from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
 from engine.ranking.thesis_store import WatchlistStore
 from engine.ranking.thesis_tracker import update_thesis_tracking
 from engine.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
+from engine.shared.contracts.scanner_models import BarData, RankedCandidate, ScoredCandidate
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json_or_none
 from engine.shared.utils.logging import get_logger
@@ -73,7 +74,6 @@ from engine.signals.enrich.enrich_runner import EnrichContext, run_enrichers
 from engine.signals.flow_signals.close_strength import compute_close_strength
 from engine.signals.route.engine_router import route
 from engine.signals.route.specialist_runner import run_all_specialists
-from v3_discord.scanner.models import BarData, RankedCandidate, ScoredCandidate
 
 log = get_logger(__name__)
 

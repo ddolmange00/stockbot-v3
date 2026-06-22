@@ -8,7 +8,7 @@ All 8 family scores are directionally consistent: higher = better.
 from __future__ import annotations
 
 from engine.shared.contracts.candidate_schema import EngineFamilyScores
-from v3_discord.scanner.models import ScoredCandidate
+from engine.shared.contracts.scanner_models import ScoredCandidate
 
 _FAMILIES = frozenset({"liquidity", "volume", "trend", "level", "event", "regime", "risk", "playbook"})
 

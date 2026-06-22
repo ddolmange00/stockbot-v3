@@ -19,7 +19,7 @@ from engine.orchestration.engine_registry import (
     EngineToggleConfig,
     registry_engine_names,
 )
-from v3_discord.scanner.models import ClassifiedCandidate
+from engine.shared.contracts.scanner_models import ClassifiedCandidate
 
 # Backward-compat aliases — the legacy static lists, now DERIVED from the registry (the SSOT).
 # Existing call sites/tests that reference these names still resolve; the registry is the source of

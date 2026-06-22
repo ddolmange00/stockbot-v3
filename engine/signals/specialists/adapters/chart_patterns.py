@@ -4,6 +4,7 @@ adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동�
 """
 from __future__ import annotations
 
+from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
 from engine.signals.specialists.adapters._helpers import (
     _breakout_vote,
     _context_vote,
@@ -27,7 +28,6 @@ from engine.signals.specialists.rounding_bottom import detect_rounding_bottom
 from engine.signals.specialists.symmetrical_triangle import detect_symmetrical_triangle
 from engine.signals.specialists.triple_bottom import detect_triple_bottom
 from engine.signals.specialists.vcp import detect_vcp
-from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 
 
 def vcp_engine(classified: ClassifiedCandidate) -> SpecialistVote:

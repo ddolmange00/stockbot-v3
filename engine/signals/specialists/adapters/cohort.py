@@ -4,6 +4,7 @@ adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동�
 """
 from __future__ import annotations
 
+from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
 from engine.shared.indicators.daily_indicators import wilder_atr
 from engine.signals.specialists.adapters._helpers import (
     _not_evaluated,
@@ -17,7 +18,6 @@ from engine.signals.specialists.reversal_confirmation import (
     compute_reversal_signal,
 )
 from engine.signals.specialists.trend_state import compute_trend_state
-from v3_discord.scanner.models import ClassifiedCandidate, SpecialistVote
 
 
 def trend_state_engine(classified: ClassifiedCandidate) -> SpecialistVote:

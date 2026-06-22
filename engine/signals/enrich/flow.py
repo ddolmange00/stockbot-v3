@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
+from engine.shared.contracts.scanner_models import SpecialistVote
 from engine.signals.flow_signals.broker_flow import (
     BrokerFlowParams,
     BrokerFlowSignal,
@@ -37,7 +38,6 @@ from engine.signals.flow_signals.supply_flow import (
     SupplyFlowSignal,
     compute_supply_flow_signal,
 )
-from v3_discord.scanner.models import SpecialistVote
 
 TAG_SUPPLY_STREAK = "SUPPLY_FOREIGN_INST_STREAK"
 

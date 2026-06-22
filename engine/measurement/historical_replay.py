@@ -57,12 +57,12 @@ from engine.discovery.providers.krx_ohlcv import (
     fetch_ohlcv_history,
 )
 from engine.shared.contracts.candidate_schema import parse_candidate_file
+from engine.shared.contracts.scanner_models import BarData
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.utils.atomic_json import read_json, write_json
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.provenance import new_run_id
-from v3_discord.scanner.models import BarData
 
 log = get_logger(__name__)
 

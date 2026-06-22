@@ -6,7 +6,7 @@ Phase 1 defaults (Quant Researcher review pending):
 """
 from __future__ import annotations
 
-from v3_discord.scanner.models import BarData, ScoutResult
+from engine.shared.contracts.scanner_models import BarData, ScoutResult
 
 DEFAULT_SCOUT_RVOL_MIN = 1.5    # P3-3: env SCOUT_RVOL_MIN의 기본값(단일 소스)
 DEFAULT_SCOUT_SCORE_MIN = 40.0  # P3-3: env SCOUT_SCORE_MIN의 기본값(단일 소스)

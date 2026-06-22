@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from engine.orchestration.engine_registry import EngineToggleConfig
+from engine.shared.contracts.scanner_models import SpecialistVote
 from engine.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
@@ -49,7 +50,6 @@ from engine.signals.enrich import (
     enrich_sector,
     enrich_supply_short,
 )
-from v3_discord.scanner.models import SpecialistVote
 
 
 def _enrich_on(toggle: EngineToggleConfig | None, name: str) -> bool:

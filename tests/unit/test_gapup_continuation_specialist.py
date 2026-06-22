@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import pytest
 
+from engine.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.signals.specialists.adapters import gap_up_continuation_engine
 from engine.signals.specialists.gapup_continuation import (
     GapUpContinuationParams,
     detect_gap_up_continuation,
 )
-from v3_discord.scanner.models import BarData, ClassifiedCandidate, ScoutResult
 
 
 def _bars(*, today_open, today_high, today_close, today_vol, today_low=None, n_base=24):

@@ -26,12 +26,12 @@ from engine.discovery.providers.krx_ohlcv import (
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,
 )
+from engine.shared.contracts.scanner_models import BarData
 from engine.shared.indicators.daily_indicators import avg_volume, wilder_atr
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.shared.market_data.market_session import latest_completed_session
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import market_trading_date, utc_now
-from v3_discord.scanner.models import BarData
 
 log = get_logger(__name__)
 

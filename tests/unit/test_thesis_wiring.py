@@ -22,8 +22,8 @@ from engine.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from engine.shared.contracts.scanner_models import BarData
 from engine.shared.utils.atomic_json import read_json, write_json
-from v3_discord.scanner.models import BarData
 
 TDATE = "2026-06-01"
 TDATE2 = "2026-06-02"

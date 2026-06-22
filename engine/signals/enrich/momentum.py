@@ -7,12 +7,12 @@ from __future__ import annotations
 from typing import Protocol, runtime_checkable
 
 from engine.market_context.sector_rs import SectorRsSignal
+from engine.shared.contracts.scanner_models import SpecialistVote
 from engine.signals.factors.factor_momentum import (
     DynamicMomentumSignal,
     ResidualMomentumSignal,
 )
 from engine.signals.factors.rs_rating import RsRatingSignal
-from v3_discord.scanner.models import SpecialistVote
 
 TAG_SECTOR_LEADING = "SECTOR_LEADING"
 
