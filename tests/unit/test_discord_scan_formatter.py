@@ -16,7 +16,7 @@ from engine.shared.contracts.candidate_schema import (
     KeyLevels,
     Provenance,
 )
-from v3_discord.interface.formatters.discord_scan_formatter import format_scan_embed
+from out_discord.formatters.discord_scan_formatter import format_scan_embed
 
 NOW = datetime(2026, 6, 1, 3, 30, tzinfo=UTC)
 

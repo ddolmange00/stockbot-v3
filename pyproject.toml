@@ -54,7 +54,7 @@ addopts = "--tb=short -q"
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-src = ["engine", "v3_discord", "v3_trader", "dashboard", "out_telegram", "tests"]
+src = ["engine", "v3_discord", "v3_trader", "dashboard", "out_telegram", "out_discord", "tests"]
 
 [tool.ruff.lint]
 select = [
@@ -75,7 +75,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["engine", "v3_discord", "v3_trader", "dashboard", "out_telegram"]
+known-first-party = ["engine", "v3_discord", "v3_trader", "dashboard", "out_telegram", "out_discord"]
 
 [tool.ruff.format]
 quote-style = "double"

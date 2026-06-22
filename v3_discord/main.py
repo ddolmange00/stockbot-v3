@@ -60,12 +60,12 @@ async def _main(env_file: str, log_json: bool) -> None:
 
     # Register commands. settings is passed so /scan refresh:true can run a live on-demand scan
     # (the boot guard already proved this process has no order/account capability).
-    from v3_discord.interface.bot.commands.scan import setup as setup_scan
+    from out_discord.bot.commands.scan import setup as setup_scan
     await setup_scan(bot, candidates_dir, settings)
 
     # P8-4: read-only ops commands (/watchlist /journal /health /pnl /brief). All display-only;
     # the boot guard already proved this process has no order/account capability.
-    from v3_discord.interface.bot.commands.ops import setup as setup_ops
+    from out_discord.bot.commands.ops import setup as setup_ops
     await setup_ops(
         bot,
         candidates_dir=candidates_dir,

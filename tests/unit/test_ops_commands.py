@@ -17,8 +17,8 @@ from engine.shared.contracts.dashboard_state import (
     SystemStatus,
 )
 from engine.shared.utils.atomic_json import write_json
-from v3_discord.interface.bot.commands.ops import OpsCommands
-from v3_discord.interface.formatters.ops_formatter import (
+from out_discord.bot.commands.ops import OpsCommands
+from out_discord.formatters.ops_formatter import (
     format_engines_embed,
     format_health_embed,
     format_health_offline,
@@ -235,7 +235,7 @@ def test_brief_advisor_off_by_default(tmp_path: Path) -> None:
 
 def test_brief_advisor_on_when_enabled(tmp_path: Path) -> None:
     from engine.shared.utils.env_loader import Settings
-    from v3_discord.interface.llm.ollama_advisor import OllamaAdvisor
+    from out_discord.llm.ollama_advisor import OllamaAdvisor
     cog = OpsCommands(
         None,  # type: ignore[arg-type]
         candidates_dir=tmp_path, state_dir=tmp_path, log_dir=tmp_path, thesis_dir=tmp_path,

@@ -13,7 +13,7 @@ from engine.shared.utils.atomic_json import read_json_or_none
 from engine.shared.utils.env_loader import Settings
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import market_trading_date
-from v3_discord.interface.formatters.discord_scan_formatter import format_scan_embed
+from out_discord.formatters.discord_scan_formatter import format_scan_embed
 
 log = get_logger(__name__)
 
