@@ -121,7 +121,7 @@ import 재배선: `v3_discord.scanner.<X>`/`v3_trader.<X>` → `engine.<stage>.<
 - [ ] ❎ **10/attribution** ← shared/contracts/trade_journal + shared/quant/{trade_attribution,trade_journal_cohort} 소비 + **exit sink 신설**(order_loop fill 경로 emit·flow/10 plan e123717) ★attended·order-path
 
 ### engine/11_measurement_promotion/  (verdict·cohort·edge·promotion)
-- [ ] ❎ **11/reject_tracker** ← scanner/reject_tracker/* (17)
+- [x] ✅ **11/reject_tracker** ← scanner/reject_tracker/* (17) → engine/measurement/reject_tracker (`1b94ae4`·engine/measurement 신설[첫 11 유닛]·git mv 패키지 통째 18파일·**전부 import-only**[AST-without-imports 항등 Codex 독립확인·models·signal_unit_registry 순수 rename·나머지 경로/정렬만]·측정 무결성[verdict·forward·cohort·stratified·FDR·look-ahead] 로직 무변경·소비처 재배선[scan_orchestrator ★engine→engine·scan_runner·thesis_cohort·run_eod_verdict+test 17]·과도기 backward ref 1건[improvement_loop:907 deferred 함수내부 `v3_discord.scanner.historical_replay`=미래 11/cohort·import-time 순환 0]·순환 0[engine.shared/discovery/quant 미역참조·smoke green]·git ls-files로 worktree 무접촉·pytest 4331 회귀 0·touched-set ruff clean·Codex 적대검수 clean·__init__ stale 주석 정정; 잔여 kis_minute_records:31 docstring→migration-end·무관 pre-existing scripts/probe_*.py I001 6건)
 - [ ] ❎ **11/cohort** ← scanner/{thesis_cohort(미배선 유지),historical_replay} + trader/{adaptive/dynamic_threshold,audit/event_logs,runtime/observation_history}
 
 ### engine/12_time_orchestration/  (4-job·loop·scheduling·carry)
