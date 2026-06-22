@@ -306,6 +306,7 @@ taxonomy POSITION_OPENED/PATH_SNAPSHOT=불일치) → builder는 sink와 event-t
 | AB-0006 | §6.3 aibrain 자가강제 강화 (pytest attes | backlog | P2 |
 | AB-0007 | T-env Discord 채널 ID 이관 (GUILD/SCAN | backlog | P3 |
 | AB-0008 | PM portfolio-level Allocator 배선 (w | backlog | P1 |
+| AB-0009 | 확신도×과열도 진입 매트릭스 배선 + 단타/스윙 차별화 (th | backlog | P1 |
 
 > done: AB-0001
 
