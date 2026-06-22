@@ -51,6 +51,7 @@ from engine.activation.activation.rvol_band import RvolBandClassifier
 from engine.activation.watch.engine_lens import lens_labels
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.watcher import Watcher, WatcherParams
+from engine.entry.assembly.signals_assembler import assemble_signals
 from engine.entry.entry_decider import TriggerIntent
 from engine.entry.execution.entry_gate import (
     GateAction,
@@ -92,7 +93,6 @@ from v3_trader.interface.telegram.alerts import (
     TelegramNotifier,
     make_alert_sink,
 )
-from v3_trader.loop.signals_assembler import assemble_signals
 from v3_trader.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,

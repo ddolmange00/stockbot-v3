@@ -12,6 +12,11 @@ from __future__ import annotations
 
 import math
 
+from engine.entry.assembly.position_factory import (
+    PositionBuildReject,
+    build_position,
+)
+from engine.entry.assembly.signals_assembler import assemble_signals
 from engine.entry.execution.paper_broker import (
     OrderType,
     PaperBroker,
@@ -22,11 +27,6 @@ from engine.entry.execution.paper_broker import (
 from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from engine.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
 from v3_trader.feed.models import PriceSnapshot
-from v3_trader.loop.position_factory import (
-    PositionBuildReject,
-    build_position,
-)
-from v3_trader.loop.signals_assembler import assemble_signals
 from v3_trader.position.models import PositionState
 
 _RUN = "run-2026-05-29-001"

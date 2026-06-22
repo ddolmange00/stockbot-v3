@@ -79,6 +79,8 @@ from pathlib import Path
 from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
+from engine.entry.assembly.position_factory import build_position
+from engine.entry.assembly.signals_assembler import assemble_signals
 from engine.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
 from engine.entry.execution.entry_gate import (
     GateAction,
@@ -132,8 +134,6 @@ from v3_trader.interface.telegram.alerts import (
     make_alert_sink,
 )
 from v3_trader.loop.orchestrator import LoopParams
-from v3_trader.loop.position_factory import build_position
-from v3_trader.loop.signals_assembler import assemble_signals
 from v3_trader.position.models import (
     ManageContext,
     ManageParams,

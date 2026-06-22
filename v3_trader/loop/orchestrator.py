@@ -45,6 +45,8 @@ from engine.activation.activation.activation_engine import ActivationEngine
 from engine.activation.activation.models import ActivationContext, ActivationResult
 from engine.activation.watch.watch_queue import WatchQueue
 from engine.activation.watch.watcher import Watcher
+from engine.entry.assembly.position_factory import PositionBuildReject, build_position
+from engine.entry.assembly.signals_assembler import assemble_signals
 from engine.entry.entry_decider import EntryDecider, TriggerIntent
 from engine.entry.execution.paper_broker import (
     OrderType,
@@ -71,8 +73,6 @@ from v3_trader.loop.dashboard_producer import (
     build_system_status,
     build_watchlist_view,
 )
-from v3_trader.loop.position_factory import PositionBuildReject, build_position
-from v3_trader.loop.signals_assembler import assemble_signals
 from v3_trader.position.models import (
     ManageContext,
     ManageResult,
