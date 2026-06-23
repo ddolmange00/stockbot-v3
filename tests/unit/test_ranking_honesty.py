@@ -455,8 +455,8 @@ def test_s3_day_score_separates_from_scout():
 
 
 def test_s3_swing_score_scout_fallback_no_swing_raw():
-    """S3: swing raw(connors_rsi) 부재 후보 → swing coverage 0 → swing_context_score = scout fallback
-    (SWING_PROFILE에 connors_rsi가 있어도 intraday-only 후보는 swing 신호가 없어 fallback)."""
+    """S3: swing raw(reversion family) 부재 후보 → 가용 family 0 → swing_context_score = scout fallback
+    (intraday-only 후보는 connors/pullback raw가 없어 swing family score 없음)."""
     cands = [_scored(f"S{i:02d}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
              for i in range(35)]
     ranked = rank(cands)
@@ -517,7 +517,7 @@ def test_s3b_swing_reversion_band_zero_at_extremes():
 
 
 def test_s3b_connors_does_not_pollute_day_score():
-    """S3b-2 축 분리 drift-guard: connors_rsi는 SWING_SCORERS 전용(DAY_PROFILE 미포함) → 같은 후보에
+    """S3b-2 축 분리 drift-guard: connors_rsi는 swing family 전용(DAY_PROFILE 미포함) → 같은 후보에
     connors raw를 추가해도 day score(intraday raw mid-rank)는 byte-동일. swing만 band로 분리."""
     intraday_only = [_scored(f"D{i:02d}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
                      for i in range(35)]
@@ -529,3 +529,54 @@ def test_s3b_connors_does_not_pollute_day_score():
     day_after = [r.intraday_potential_score for r in ranked_both]
     assert day_before == day_after                      # connors가 day score 오염 안 함
     assert all(r.swing_context_score == 100.0 for r in ranked_both)  # swing은 band로 분리
+
+
+# ── S3b-3: reversion family 2-level 합성 (connors + pullback·박사토론 §10/§156) ──
+
+
+def _swing_raw_vote(**raw: float) -> SpecialistVote:
+    # swing measurement vote(연결 무관) — 임의 swing raw factor를 직접 주입(밴드/합성 단위검증).
+    return SpecialistVote(
+        engine_name="swing_measurement", family_scores={}, votes=[], key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[], raw_factors=raw,
+    )
+
+
+def test_s3b3_pullback_band_separates_in_zone():
+    """S3b-3: pullback_ratio in [0.90,0.95] → reversion family=100(눌림 sweet)·scout(50) 분리.
+    경계 0.95는 closed(detect_52w_high_pullback `ratio<=hi` 계약) → hi_inclusive로 100."""
+    cands = [_scored(f"P{i:02d}", 50.0, [_swing_raw_vote(pullback_ratio=0.92)]) for i in range(18)]
+    cands += [_scored(f"Q{i:02d}", 50.0, [_swing_raw_vote(pullback_ratio=0.95)]) for i in range(17)]
+    for r in rank(cands):
+        assert r.swing_context_score == 100.0           # in-zone(0.95 포함) = sweet
+        assert r.context_score == 50.0                  # 정렬 불변
+
+
+def test_s3b3_pullback_band_zero_out_of_zone():
+    """S3b-3: pullback_ratio < 0.90(깊은 낙폭) 또는 > 0.95(고점 근접) → reversion band 0."""
+    deep = [_scored(f"D{i:02d}", 50.0, [_swing_raw_vote(pullback_ratio=0.80)]) for i in range(18)]
+    near = [_scored(f"N{i:02d}", 50.0, [_swing_raw_vote(pullback_ratio=0.99)]) for i in range(17)]
+    for r in rank(deep + near):
+        assert r.swing_context_score == 0.0
+
+
+def test_s3b3_reversion_family_within_mean_combines_connors_and_pullback():
+    """S3b-3 핵심: connors와 pullback은 같은 reversion family → family 내 available-mean.
+    connors sweet(band 100) + pullback out(band 0) → reversion family = mean(100,0)=50."""
+    cands = [_scored(f"C{i:02d}", 50.0, [_swing_raw_vote(connors_rsi=10.0, pullback_ratio=0.80)])
+             for i in range(35)]
+    for r in rank(cands):
+        assert r.swing_context_score == 50.0            # within-family mean(100,0)
+        assert r.context_score == 50.0
+
+
+def test_s3b3_single_factor_no_coverage_regression():
+    """S3b-3 회귀가드: family에 2 factor가 있어도 단일-factor 후보는 fallback되지 않는다(flat
+    coverage 0.60 게이트가 단일을 떨어뜨리던 버그를 family available-mean이 제거). connors-only=100."""
+    only_connors = [_scored(f"K{i:02d}", 50.0, [_swing_raw_vote(connors_rsi=10.0)]) for i in range(35)]
+    for r in rank(only_connors):
+        assert r.swing_context_score == 100.0           # 단일 connors여도 reversion family score 보존
+    only_pullback = [_scored(f"U{i:02d}", 50.0, [_swing_raw_vote(pullback_ratio=0.92)])
+                     for i in range(35)]
+    for r in rank(only_pullback):
+        assert r.swing_context_score == 100.0           # 단일 pullback도 보존

@@ -33,33 +33,40 @@ from engine.signals.specialists.htf_support import (
     compute_support_zone_state_tags,
 )
 from engine.signals.specialists.level_confluence import compute_level_confluence
+from engine.signals.specialists.pullback import PullbackParams
 
 log = get_logger(__name__)
 
 # 랭킹 selection policy 식별자(측정 메타 — "검증된 alpha" 아님, 측정 후 교체 대상).
 SELECTION_POLICY = "scout_score_v0"
 
-# day/swing profile prior v2 (§4 equal-within-family·부호/카테고리). 크기 균등 = 측정 전 손추측 금지
-# (cardinal weight는 forward IC FDR-significant 후·§5 S4 승격). S1 intraday raw만 존재 → DAY_PROFILE만
-# 채워짐; SWING_PROFILE은 swing raw(rs_rating·trend 등 measurement vote·S3b) 합류 후 채운다(현재 빈 →
-# swing score = scout fallback). 부호 전부 +(mid-rank 높을수록 유망); 음수 penalty는 §3 composite 후 별도.
+# day profile prior v2 (§4 equal-within-family·부호/카테고리). 크기 균등 = 측정 전 손추측 금지
+# (cardinal weight는 forward IC FDR-significant 후·§5 S4 승격). day는 횡단면 mid-rank(linear monotone)
+# → DAY_PROFILE weight dict + combine_profile. swing은 비단조라 아래 SWING_FAMILIES(family 2-level)로 분리.
+# 부호 전부 +(mid-rank 높을수록 유망); 음수 penalty는 §3 composite 후 별도.
 DAY_PROFILE: dict[str, float] = {
     "vwap_dev_pct": 1.0,      # intraday momentum (above-vwap 강세, Heston 2010)
     "orb_vol_ratio": 1.0,     # opening-range 거래량 확장 (Gervais 2001)
     "buy_strength_pct": 1.0,  # 체결강도 directional volume
 }
 # swing은 비단조(reversion) 신호라 day의 횡단면 linear mid-rank(normalize_batch)를 그대로 못 쓴다 —
-# raw를 per-candidate band/ordinal/affine 스코어러로 0-100화한 뒤 결합한다(박사토론 §10·S3b-2). LIVE는
-# sign-only·**frozen 경계만**(호출자가 기존 params 주입·신규 상수 0). S3b-2 = reversion connors_rsi
-# (ConnorsRsiParams 경계: moderate oversold [5,15) = mean-reversion sweet·falling knife<5/non-oversold>=15=0).
-_CONNORS = ConnorsRsiParams()  # frozen defaults(oversold_strong=5·oversold=15) — 신규 매직넘버 아님
-SWING_SCORERS: dict[str, Callable[[float | None], float | None]] = {
-    "connors_rsi": lambda v: reversion_band(
-        v, good_lo=_CONNORS.oversold_strong, good_hi=_CONNORS.oversold
-    ),
-}
-SWING_PROFILE: dict[str, float] = {
-    "connors_rsi": 1.0,  # reversion (S3b-2·pullback/trend/momentum은 후속 점진 합류)
+# raw를 신호별 per-candidate band/ordinal 스코어러로 0-100화한 뒤 **family 2-level 합성**(family 내
+# available-mean → family 간 available-mean·박사토론 §10/§156·equal-within-family). LIVE는 sign-only·
+# **frozen 경계만**(호출자가 기존 params 주입·신규 상수 0). flat weight dict는 동일 family 다(多)factor에서
+# coverage 게이트가 단일-factor 후보를 fallback시켜 부적합(§10 "단일 linear dict 못 둠") → family 구조.
+_CONNORS = ConnorsRsiParams()  # frozen(oversold_strong=5·oversold=15·half-open) — 신규 매직넘버 아님
+_PULLBACK = PullbackParams()   # frozen(pullback_lo=0.90·pullback_hi=0.95·closed) — 신규 매직넘버 아님
+# family → {raw factor: per-candidate scorer(raw→0-100|None)}. S3b = reversion(connors·pullback). momentum
+# (provider 횡단면 affine)·trend_quality/value/accumulation/support는 소비처 배선과 함께 후속 점진(원칙 D).
+SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
+    "reversion": {
+        "connors_rsi": lambda v: reversion_band(
+            v, good_lo=_CONNORS.oversold_strong, good_hi=_CONNORS.oversold
+        ),
+        "pullback_ratio": lambda v: reversion_band(
+            v, good_lo=_PULLBACK.pullback_lo, good_hi=_PULLBACK.pullback_hi, hi_inclusive=True
+        ),
+    },
 }
 
 # key_levels 병합 방향 (audit 2026-06-10 M1): 다수 specialist가 같은 레벨 키(support 등)를 서로
@@ -140,15 +147,10 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
     day_normalized: dict[str, dict[str, float | None]] = {
         f: normalize_batch({sym: raw_by_sym[sym].get(f) for sym in raw_by_sym}) for f in DAY_PROFILE
     }
-    # 3. swing: per-candidate 스코어러(비단조 band/ordinal — 횡단면 rank 아님·박사토론 §10). raw→0-100.
-    swing_scored: dict[str, dict[str, float | None]] = {
-        f: {sym: SWING_SCORERS[f](raw_by_sym[sym].get(f)) for sym in raw_by_sym}
-        for f in SWING_PROFILE
-        if f in SWING_SCORERS
-    }
-    # 4. day/swing profile 결합(available-weight 재정규화·coverage<0.6 → None)
+    # 3. day profile 결합(available-weight 재정규화·coverage<0.6 → None)
     day = combine_profile(day_normalized, DAY_PROFILE)
-    swing = combine_profile(swing_scored, SWING_PROFILE)
+    # 4. swing: family 2-level 합성(family 내 available-mean → family 간 available-mean·§10/§156).
+    swing = _swing_family_scores(raw_by_sym)
     # 5. score 주입(None → scout fallback·float 계약; context_score는 안 건드림 = 정렬 불변)
     for r in ranked:
         sym = r.scored.classified.scout.symbol
@@ -157,6 +159,26 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
         s = swing.get(sym)
         r.intraday_potential_score = round(d if d is not None else scout, 2)
         r.swing_context_score = round(s if s is not None else scout, 2)
+
+
+def _swing_family_scores(raw_by_sym: dict[str, dict[str, float]]) -> dict[str, float | None]:
+    """swing family 2-level 합성(§10/§156). family 내 available factor band score의 mean → family 간
+    available family score의 mean. equal-within-family·equal-across-family(sign-only·과적합 0). 가용
+    factor/family 전무 → None(scout fallback). 횡단면 rank 아님 = per-candidate band/ordinal scorer.
+
+    coverage 게이트(combine_profile 0.60)를 쓰지 않는 이유: 같은 family에 다(多) factor가 있을 때
+    단일-factor만 가진 후보가 coverage<0.6로 fallback되어 분리를 잃는다(§10 "단일 linear dict 못 둠").
+    family 단위 available-mean은 신호 1개라도 그 family의 적합도를 정직히 반영.
+    """
+    out: dict[str, float | None] = {}
+    for sym, raw in raw_by_sym.items():
+        fam_scores: list[float] = []
+        for scorers in SWING_FAMILIES.values():
+            factor_scores = [s for f, fn in scorers.items() if (s := fn(raw.get(f))) is not None]
+            if factor_scores:
+                fam_scores.append(sum(factor_scores) / len(factor_scores))
+        out[sym] = sum(fam_scores) / len(fam_scores) if fam_scores else None
+    return out
 
 
 def _tag_value_cohorts(votes: list[str], candidate: ScoredCandidate, bar) -> None:
