@@ -215,9 +215,16 @@ hidden-clock 금지·reject_tracker 동형·replay join 오염 차단)+MINOR byt
 **Codex NO-GO→GO**: 초안(intraday_vote에 raw 직접)이 selection-conditioned 편향[positive-tag 후보에만 raw→S2 분포
 위로 편향] 적출(MAJOR)→raw 수집을 vote 생성과 **분리**(measurement vote: votes=[]·family={})로 해소·below-vwap/neutral도
 raw snapshot 도달·byte-identity(빈 vote _merge/aggregate/tag/writer 무기여·랭킹 불변). 신규 테스트 4(편향 차단 회귀 포함)·
-pytest **4351** 회귀 0·ruff clean. **다음 = S2 정규화·결합 순수함수**(engine/ranking/factor_normalize.py·winsorize→rank
-pct·equal-within-family·안정 universe·N≥30 honest-None)→S3 ranker 통합(229-231 동일복사 해소·점수 채움)→S4 forward IC
-runner(기존 stratified/FDR/DSR 재사용). 그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
+pytest **4351** 회귀 0·ruff clean.
+**[S2+S3 ✅ 완료 (`1b80cb1`) — day score 분리·229-230 해소]**: S2 `factor_normalize.py`(normalize_batch 횡단면
+mid-rank pct·market_regime._percentile_rank 재사용·N≥30 None·zero-disp None·결정론 · combine_profile available-weight
+재정규화·coverage<0.6 None·양수 weight만)·S3 candidate_ranker `_apply_profile_scores`(rank()서 횡단면 batch +
+DAY_PROFILE[intraday raw equal-within-family] 결합 → intraday_potential_score 실제 분리·context_score=scout 유지[정렬·
+top_n·reject 불변·drift-guard 5]·fail-soft·None→scout fallback). **Codex GO-able(C/M/m 0)**. 신규 테스트 14·pytest **4365**
+회귀 0. ⚠️swing_context_score는 SWING_PROFILE 빈(swing raw 부재·S1 intraday만) → scout fallback(231 미해소). **다음 =
+S3b swing measurement vote**(swing 신호 rs_rating·factor_momentum·trend_state·htf 등 raw emit → SWING_PROFILE 채움 →
+swing_context_score 분리·231 해소·day/swing 완전 분리=대표님 목표)→S4 forward IC runner(기존 stratified/FDR/DSR 재사용).
+그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
