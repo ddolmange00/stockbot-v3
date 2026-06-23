@@ -139,3 +139,24 @@ codex thread 019ef292(방법론·실코드). 검증 agent(qlib processor.py·alp
 **MINOR**: `stratified_test.py`=`engine/shared/quant/`·`SELECTION_POLICY`는 score가 quota/정렬 진입 시 분리.
 **첫 슬라이스 권고**: factor_normalize 순수함수 X(off-묵힘) → **S0 측정 snapshot 먼저**(byte-identical·기존 값만). **발전**: 정규화 scope factor별 명시(clean_ohlcv_universe/scout_survivors/intraday_top_cap)·DAY는 intraday_top_cap 내부 rank로 정직 시작·SWING cheap OHLCV/RS만 더 넓은 universe.
 **판정**: REFINE → v3 반영 완료. S0(측정 snapshot)부터 구현(다음 세션·byte-identity·trade-inert).
+
+---
+
+## 10. swing 스코어링 방법 (S3b 설계 — codex 자료조사 2026-06-23·github agent·박사토론 대기)
+
+> day(intraday linear mid-rank)와 달리 swing 신호는 **4종 분리**(codex thread 019ef292·문헌 근거). day 분리(S3·
+> 229-230)는 완료. S3b는 이 방법으로 swing_context_score 분리(231). github factor 스코어링 agent·박사토론·Codex 후 확정.
+
+**4종 스코어링(신호 성격별):**
+- **monotonic percentile(linear)**: momentum(rs_rating·factor_momentum rating 1-99 → `((rating-1)/98)*100`·**후보군 재rank 금지**=full-universe percentile 유지·scout survivor 표본선택 회피)·SUE positive rank. 근거 JT1993·GH2004·Blitz residual.
+- **hump/bucket(비선형)**: reversion(connors_rsi·pullback_ratio·tail drop) `trapezoid_score(bad_lo·good_lo·good_hi·bad_hi)` — 적정 과매도/눌림=100·극단(falling knife·trend break)=0. config bucket prior(connors 5-25=100·pullback 0.90-0.95=100·tail 5-12%=100). 조건부 cap(DOWNTREND∧¬support→≤40·disclosure→≤30). **linear rank 금지**(Lehmann/JT1990 단기반전=loser sort 평균반전·극단↑ 아님).
+- **ordinal map**: trend_state{UPTREND:100·SIDEWAYS:50·DOWNTREND:0}·htf_support{RECLAIM:100·HOLD:80·NEAR:55·BROKEN:0}·piotroski bucket{0-2:0·3-4:25·5-6:55·7:80·8-9:100}. DOWNTREND **hard-exclude 금지**(reversion archetype서 trend_quality=0일 뿐·support reclaim이면 reversion 살아남).
+- **saturating/cohort**: supply streak `100*(1-exp(-streak/3))`·short_cover ordinal(70·강세동반 90)·credit_drop cohort·level_confluence count saturation{1:30·2:65·3:85·4+:100}. **linear 금지**(10일 streak≠2배 alpha).
+
+**합성**: `swing_context_score = mean_available_family_scores(momentum·reversion·trend_quality·value_quality·accumulation·support_structure)` → `apply_bounded_penalties(disclosure·overextension_1m·support_broken)`. equal-within-family(§4)·forward IC 후 차등.
+
+**KR D2 2-prior(pre-register·과적합 회피)**: `global_momentum`(momentum + linear·reversion hump pullback/reversion archetype만·1m overextension penalty) vs `kr_reversion`(momentum capped unless support/trend confirms·reversion hump broader·overextension stronger). shadow 병렬·forward IC/stratified/DSR-PBO 전 승격 금지(Harvey-Liu-Zhu·Bailey-LdP).
+
+**day linear 부적합(별도 처리)**: connors·oversold·tail·pullback·trend·piotroski·streak·short·credit·htf·level. **linear OK**: rs_rating·factor_momentum rating·SUE positive rank·flow intensity.
+
+**구현 함의(S3b)**: SWING_PROFILE을 단일 linear weight dict로 못 둠 → 신호별 스코어러(trapezoid·ordinal·saturating·percentile) + family 합성. factor_normalize에 hump/ordinal/saturating 스코어러 추가 또는 swing 전용 모듈. measurement vote가 raw emit(S1 동형)·스코어러는 ranker. **⚠️규모: day(S3 linear 1함수)보다 큼 — github agent·박사토론·Codex 검수 후 확정·점진 구현.**
