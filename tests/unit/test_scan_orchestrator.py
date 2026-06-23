@@ -12,6 +12,7 @@ from engine.discovery.orchestration.scan_orchestrator import (
     DailyHistoryProvider,
     run_scan,
 )
+from engine.measurement.factor_snapshot import FactorSnapshot
 from engine.measurement.reject_tracker.models import Gate, GateResult
 from engine.shared.contracts.scanner_models import BarData
 from engine.shared.market_data.daily_bar import DailyBar
@@ -1034,3 +1035,96 @@ def test_status_unknown_none_does_not_block(tmp_path: Path):
     rep = run_scan(FakeProvider({"A": _bar("A")}), "KR", "INTRADAY", TDATE, tmp_path,
                    now_iso=NOW_ISO, status_provider=_NoneP())
     assert "A" in {c["symbol"] for c in read_json(rep.path)["candidates"]}
+
+
+# ── flow/04 S0: factor snapshot (day/swing 스코어링 측정 substrate) ──────────
+
+
+def test_factor_snapshot_captures_full_ranked(tmp_path: Path):
+    """factor_snapshot_sink 주입 → ranked 전체(top_n 절단 전)를 종목당 1개 캡처."""
+    bars = {f"S{i:02d}": _bar(f"S{i:02d}") for i in range(8)}
+    captured: list[FactorSnapshot] = []
+    rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
+                   top_n=3, now_iso=NOW_ISO, factor_snapshot_sink=captured.append)
+    assert len(captured) >= rep.candidate_count            # accepted ⊆ full ranked
+    assert len(captured) == len({s.symbol for s in captured})  # 종목당 1
+    assert sorted(s.rank for s in captured) == list(range(1, len(captured) + 1))  # 1..N 연속
+    for s in captured:
+        assert s.run_id == rep.run_id
+        assert s.selection_policy == "scout_score_v0"
+        assert 0.0 <= s.scout_score <= 100.0
+        assert s.asof == NOW_ISO  # forward window 기준점 = now_iso(hidden-clock 금지)
+
+
+def test_factor_snapshot_omitted_without_sink(tmp_path: Path):
+    """sink 미주입 → snapshot 생성 안 함(reject_sink 동형 게이트)·후보는 정상 생성."""
+    bars = {f"S{i:02d}": _bar(f"S{i:02d}") for i in range(4)}
+    rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path, top_n=2)
+    assert rep.candidate_count >= 1
+
+
+def test_factor_snapshot_requires_now_iso(tmp_path: Path):
+    """now_iso 미주입 → snapshot skip(reject_tracker 동형·hidden-clock 금지·Codex MAJOR-2)·후보 정상."""
+    bars = {f"S{i:02d}": _bar(f"S{i:02d}") for i in range(4)}
+    captured: list[FactorSnapshot] = []
+    rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
+                   top_n=2, factor_snapshot_sink=captured.append)  # now_iso 없음
+    assert captured == []            # 게이트로 skip(wall-clock asof 오염 차단)
+    assert rep.candidate_count >= 1  # 후보는 정상 생성
+
+
+def test_factor_snapshot_sink_failure_is_fail_soft(tmp_path: Path):
+    """sink 예외가 candidate production을 막지 않음(trade-inert·Codex MAJOR-1)."""
+    bars = {f"S{i:02d}": _bar(f"S{i:02d}") for i in range(4)}
+
+    def _boom(_s: FactorSnapshot) -> None:
+        raise RuntimeError("sink down")
+
+    rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path,
+                   top_n=2, now_iso=NOW_ISO, factor_snapshot_sink=_boom)
+    assert rep.candidate_count >= 1            # 후보 정상 생산(sink 실패 무관·fail-soft)
+    assert read_json(rep.path)["candidates"]   # candidate 파일 정상 기록
+
+
+def test_factor_snapshot_byte_identical_to_no_sink(tmp_path: Path):
+    """sink 주입이 candidate 생성·reject에 무영향(byte-identity: candidate 점수·reject record 동등)."""
+    bars = {f"S{i:02d}": _bar(f"S{i:02d}") for i in range(8)}
+    rej_a: list = []
+    rep_a = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a",
+                     top_n=3, run_id="fixed", now_iso=NOW_ISO, reject_sink=rej_a.append)
+    rej_b: list = []
+    captured: list[FactorSnapshot] = []
+    rep_b = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "b",
+                     top_n=3, run_id="fixed", now_iso=NOW_ISO, reject_sink=rej_b.append,
+                     factor_snapshot_sink=captured.append)
+    assert rep_a.candidate_count == rep_b.candidate_count
+    assert rep_a.reject_count == rep_b.reject_count
+    assert rep_a.scout_count == rep_b.scout_count
+    body_a = read_json(rep_a.path)
+    body_b = read_json(rep_b.path)
+
+    def _cands(b: dict) -> list:
+        return [(c["symbol"], c["rank"], c["context_score"],
+                 c["intraday_potential_score"], c["swing_context_score"]) for c in b["candidates"]]
+
+    assert _cands(body_a) == _cands(body_b)   # candidate 배열(점수 포함) 동등
+    assert rej_a == rej_b                      # reject record 동등(dataclass eq·now_iso 고정)
+    assert len(captured) > 0                   # sink 주입 시에만 생성
+
+
+def test_factor_snapshot_to_dict_omits_none_signals():
+    """to_dict: None(신호 부재)·scan_profile None은 omit(날조 금지)."""
+    base = {
+        "symbol": "X", "rank": 1, "run_id": "r", "asof": NOW_ISO,
+        "selection_policy": "scout_score_v0", "scout_score": 50.0,
+        "rvol_score": 40.0, "level_proximity_score": 60.0,
+    }
+    d = FactorSnapshot(**base).to_dict()
+    assert "close_range_position" not in d
+    assert "range_expansion_atr" not in d
+    assert "scan_profile" not in d
+    d2 = FactorSnapshot(**base, scan_profile="NXT_CLOSE",
+                        close_range_position=0.8, range_expansion_atr=1.6).to_dict()
+    assert d2["scan_profile"] == "NXT_CLOSE"
+    assert d2["close_range_position"] == 0.8
+    assert d2["range_expansion_atr"] == 1.6

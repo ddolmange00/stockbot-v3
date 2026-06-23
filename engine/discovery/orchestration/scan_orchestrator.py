@@ -35,6 +35,7 @@ from engine.discovery.gates.stock_status import StockStatus
 from engine.discovery.gates.universe_filter import filter_universe
 from engine.discovery.providers.krx_universe import UniverseParams
 from engine.market_context.market_context_builder import build_market_context
+from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
 from engine.measurement.reject_tracker.models import (
     Gate,
     RejectRecord,
@@ -161,6 +162,7 @@ def run_scan(
     scan_profile: str | None = None,
     now_iso: str | None = None,
     reject_sink: RejectSink | None = None,
+    factor_snapshot_sink: FactorSnapshotSink | None = None,
     supply_provider: SupplyFlowProvider | None = None,
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
@@ -393,6 +395,40 @@ def run_scan(
         if reject_sink is not None:
             for rec in reject_records:
                 reject_sink(rec)
+
+    # flow/04 S0: factor snapshot — full ranked(top_n 절단 전)의 per-factor 측정값을 scanner-private
+    # 채널로 캡처(forward-IC substrate 토대). candidate.v1 JSON·랭킹·reject 무영향(가산·측정 전용·trade-inert).
+    # accepted(top_n 안)도 quota-cut과 동일 snapshot을 실어 full ranked가 일관 측정되게 한다(reject record
+    # snapshot은 quota-cut만 담고 accepted는 candidate 파일에 scout 성분 분해가 없음).
+    # ⚠️now_iso 게이트(reject_tracker 동형·hidden-clock 금지·Codex MAJOR-2): asof=forward window 기준점이라
+    # wall clock fallback은 replay 시 과거 trading_date에 현재 시각을 찍어 join을 오염시킨다 → now_iso 없으면 skip.
+    # ⚠️fail-soft(market_breadth·thesis 선례·Codex MAJOR-1): 측정 sink 실패가 candidate production(아래
+    # write_candidate_file)을 절대 막지 않게 격리 — trade-inert 주장의 실코드 보증.
+    if factor_snapshot_sink is not None and now_iso is not None:
+        try:
+            for rc in ranked:
+                sc = rc.scored.classified.scout
+                cs = compute_close_strength(sc.bar)
+                factor_snapshot_sink(
+                    FactorSnapshot(
+                        symbol=sc.symbol,
+                        rank=rc.rank,
+                        run_id=run_id,
+                        asof=now_iso,
+                        selection_policy=SELECTION_POLICY,
+                        scout_score=sc.scout_score,
+                        rvol_score=sc.rvol_score,
+                        level_proximity_score=sc.level_proximity_score,
+                        scan_profile=scan_profile,
+                        close_range_position=cs.close_range_position if cs is not None else None,
+                        range_expansion_atr=cs.range_expansion_atr if cs is not None else None,
+                    )
+                )
+        except Exception as exc:  # 측정 sink 실패가 candidate production을 막지 않게(trade-inert·breadth 선례)
+            log.warning(
+                "factor_snapshot_failed",
+                extra={"run_id": run_id, "error_type": type(exc).__name__, "error": str(exc)},
+            )
 
     # Market breadth = SCAN-LEVEL regime (one value per scan, identical for every candidate). It is
     # NOT attached as a per-candidate engine_vote (Codex MAJOR): tag_verdict treats every engine_vote
