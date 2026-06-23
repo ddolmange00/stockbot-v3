@@ -191,9 +191,20 @@ scout_score` 해소) ③portfolio_allocator → sleeve 위 메타-배분기 확�
 **union**=style의 SWING-collapse와 달리 둘 다 보존→공존) + ThesisMeta 필드 + SSOT 가드 · candidate_writer 스탬프.
 신규 테스트 11(routing 6·schema 5) → **pytest 4342** 회귀 0·ruff clean. **Codex 적대검수 clean**(CRITICAL/MAJOR
 0; MINOR[중복 sleeve 허용] 채택→파서 fail-loud, NIT[module_map drift]=구경로 stale row→migration-end 연기).
-trade-inert 독립 grep 검증(order-path/ranker 누수 0). **다음 = Phase 2-② 스코어링 포크**(candidate_ranker.py:
-229-231 `context_score==intraday_potential_score==swing_context_score==scout_score` 동일복사 해소→day/swing
-profile 실가중·research prior). 그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
+trade-inert 독립 grep 검증(order-path/ranker 누수 0).
+**[2026-06-23 Phase 2-② 스코어링 포크 — 설계 SOP 풀루프 완료(코드0·구현 S0 다음 세션)]**: owner 결정=①차별화
+입력 파이프라인 신설 ②**이론 prior로 채움**(데이터 안쌓고 설계하며 "데이터 채운다"는 논리모순 회피→논문/실코드 근거
+이론값+섀도우 사후검증·"대충 아닌 제대로"). **자료조사 3종**(V3 내부 신호 인벤토리 day/swing 분류·GPT Pro codex 방법론
+[factor edge·부호반전·정규화·가중·KR caveat]·qlib/alphalens 실코드·맹신금지 검증 agent 9/9[codex Choi-Choi-Kang
+1211.6517 환각 적출+KR reversal 우세 보정점]). **설계 SSOT=`flow/04_ranking_scenario/plan/day_swing_scoring.md`**.
+**박사토론 5렌즈(wf_3c069c20)·Codex 2라운드(thread 019ef292) 모두 REFINE→v3 확정**: family_scores 통로 비구현
+(frozen 8필드·max·음수소멸)→**신규 SpecialistVote.raw_factors 채널**·per-factor IC substrate 부재→**측정순서 역전
+(snapshot 먼저)**·None vs score float 0-100 계약충돌(score 0-100 유지·None은 측정 snapshot만)·"안정 universe"가 ranker에
+실재無(rank()=scout survivor만)→**factor별 universe scope(clean_ohlcv/scout_survivors/intraday_top_cap·DAY는
+intraday_top_cap 내부rank)**·cardinal 22수치=과적합→**equal-within-family+부호/카테고리만 prior**·KR momentum↓
+reversion↑ 2-prior pre-register·OBI 강등(static≠OFI)·외인기관 수급 분리. **첫 구현=S0 측정 snapshot(byte-identical·
+기존값만·off-묵힘 회피)→S1 raw_factors→S2/S3 정규화·결합→S4 forward IC runner(기존 stratified/FDR/DSR 재사용)·다음
+세션**. 코드0·**pytest 4342 불변**. 그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
