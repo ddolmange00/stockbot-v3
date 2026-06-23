@@ -422,3 +422,60 @@ def test_resistance_and_support_confluence_coexist():
     assert "RESISTANCE_CONFLUENCE_2" in r.engine_votes
     assert r.key_levels["support_zone_hi"] == 95.5
     assert r.key_levels["resistance_zone_lo"] == 105.0
+
+
+# ── S3: day/swing profile score 분리 (drift-guard·flow/04) ───────────────────
+
+
+def _measurement_vote(vwap_dev: float, orb_vol: float, buy_str: float) -> SpecialistVote:
+    return SpecialistVote(
+        engine_name="intraday_measurement", family_scores={}, votes=[], key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+        raw_factors={"vwap_dev_pct": vwap_dev, "orb_vol_ratio": orb_vol, "buy_strength_pct": buy_str},
+    )
+
+
+def test_s3_context_score_stays_scout():
+    """S3: context_score(정렬 키)는 scout_score 유지 — day/swing 분리가 정렬 안 건드림."""
+    cands = [_scored(f"S{i:02d}", 40.0 + i, [_measurement_vote(float(i), float(i), float(i))])
+             for i in range(35)]
+    ranked = rank(cands)
+    for r in ranked:
+        assert r.context_score == round(r.scored.classified.scout.scout_score, 2)
+
+
+def test_s3_day_score_separates_from_scout():
+    """S3: intraday raw 30+ 후보 → intraday_potential_score가 scout와 분리(횡단면 mid-rank)."""
+    cands = [_scored(f"S{i:02d}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
+             for i in range(35)]
+    ranked = rank(cands)
+    day_scores = [r.intraday_potential_score for r in ranked]
+    assert len(set(day_scores)) > 1                    # scout 동일(50)이나 day score는 raw mid-rank로 분리
+    assert all(0.0 <= d <= 100.0 for d in day_scores)
+
+
+def test_s3_swing_score_scout_fallback_no_swing_raw():
+    """S3: SWING_PROFILE 빈(swing raw 부재) → swing_context_score = scout fallback."""
+    cands = [_scored(f"S{i:02d}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
+             for i in range(35)]
+    ranked = rank(cands)
+    for r in ranked:
+        assert r.swing_context_score == round(r.scored.classified.scout.scout_score, 2)
+
+
+def test_s3_sort_order_by_scout_not_profile():
+    """S3: 정렬 = context_score(scout)·intraday/swing score 무관(drift-guard)."""
+    cands = [_scored(f"S{i:02d}", 40.0 + i, [_measurement_vote(float(35 - i), 0.0, 0.0)])
+             for i in range(35)]
+    ranked = rank(cands)
+    scouts = [r.context_score for r in ranked]
+    assert scouts == sorted(scouts, reverse=True)      # scout 내림차순(day raw 역방향이어도 정렬 불변)
+
+
+def test_s3_below_min_obs_day_score_fallback():
+    """S3: 후보 < 30 → normalize_batch None → day score scout fallback(honest)."""
+    cands = [_scored(f"S{i}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
+             for i in range(10)]
+    ranked = rank(cands)
+    for r in ranked:
+        assert r.intraday_potential_score == round(r.scored.classified.scout.scout_score, 2)
