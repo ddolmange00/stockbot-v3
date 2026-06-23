@@ -63,12 +63,48 @@ def test_honest_none_on_empty_input():
     m = _classify()
     assert m.thesis_type is None and m.style is None and m.expected_path is None
     assert m.invalidation == () and m.do_not_chase_above is None
+    assert m.eligible_sleeves == ()  # 미분류 후보는 어느 sleeve도 라우팅 안 함
 
 
 def test_do_not_chase_none_when_no_level():
     m = _classify(playbooks=("SWING_BREAKOUT",))  # resistance 없음
     assert m.thesis_type == "breakout_momentum_long"
     assert m.do_not_chase_above is None            # honest: 레벨 없으면 None
+
+
+# ── eligible_sleeves 라우팅 (Multi-Sleeve Book §4-A, Phase 2-1) ────────────────────────────────
+def test_eligible_sleeves_intraday_is_day_only():
+    m = _classify(types=("INTRADAY_ORB",), playbooks=("INTRADAY_ORB",))
+    assert m.eligible_sleeves == ("DAY",)
+
+
+def test_eligible_sleeves_swing_is_swing_only():
+    m = _classify(types=("SWING_BREAKOUT",), playbooks=("SWING_BREAKOUT",))
+    assert m.eligible_sleeves == ("SWING",)
+
+
+def test_eligible_sleeves_event_and_gap_are_day():
+    assert _classify(types=("EVENT_DRIVEN",)).eligible_sleeves == ("DAY",)
+    assert _classify(types=("GAP_FOLLOW",)).eligible_sleeves == ("DAY",)
+
+
+def test_eligible_sleeves_union_keeps_both_while_style_collapses():
+    # 핵심: candidate_types에 INTRADAY와 SWING 둘 다 있으면 eligible_sleeves는 둘 다 보존(공존),
+    # 반면 style은 SWING 하나로 collapse(_derive_style SWING 우선). 이 차이가 단위 1의 존재 이유.
+    m = _classify(types=("INTRADAY_MOMENTUM", "SWING_BREAKOUT"))
+    assert m.eligible_sleeves == ("DAY", "SWING")  # 정렬·중복없음
+    assert m.style == "SWING"  # style은 여전히 단일 collapse (회귀 가드)
+
+
+def test_eligible_sleeves_primary_playbook_contributes():
+    # candidate_types가 비어도 primary playbook 성향이 라우팅에 기여(_derive_style과 동축).
+    m = _classify(playbooks=("SWING_PULLBACK_BUY",))
+    assert m.eligible_sleeves == ("SWING",)
+
+
+def test_eligible_sleeves_empty_on_unclassified():
+    m = _classify(types=("MYSTERY_TYPE",))
+    assert m.eligible_sleeves == ()  # honest: 알 수 없는 prefix는 라우팅 안 함
 
 
 def test_all_mapped_outputs_in_contract_whitelists():

@@ -757,8 +757,9 @@ class TestTradingLogicMeta:
         assert c.thesis_type is None and c.style is None and c.expected_path is None
         assert c.invalidation == () and c.do_not_chase_above is None
         assert c.thesis_text is None and c.thesis_state is None and c.thesis_days_tracked is None
+        assert c.eligible_sleeves == ()
         out = cf.to_dict()["candidates"][0]
-        for k in ("thesis_type", "style", "invalidation", "expected_path",
+        for k in ("thesis_type", "style", "eligible_sleeves", "invalidation", "expected_path",
                   "do_not_chase_above", "thesis_text", "thesis_state", "thesis_days_tracked"):
             assert k not in out
 
@@ -785,6 +786,32 @@ class TestTradingLogicMeta:
         out = parse_candidate_file(raw).to_dict()["candidates"][0]
         assert "invalidation" not in out          # 빈 tuple → 생략(byte 안정)
         assert out["thesis_type"] == "breakout_momentum_long"
+
+    def test_eligible_sleeves_roundtrip(self):
+        raw = self._with_meta(eligible_sleeves=["DAY", "SWING"])
+        c = parse_candidate_file(raw).candidates[0]
+        assert c.eligible_sleeves == ("DAY", "SWING")
+        c2 = parse_candidate_file(parse_candidate_file(raw).to_dict()).candidates[0]
+        assert c2.eligible_sleeves == ("DAY", "SWING")
+
+    def test_empty_eligible_sleeves_omitted(self):
+        raw = self._with_meta(eligible_sleeves=[], style="DAY")
+        out = parse_candidate_file(raw).to_dict()["candidates"][0]
+        assert "eligible_sleeves" not in out       # 빈 tuple → 생략(byte 안정)
+        assert out["style"] == "DAY"
+
+    def test_unknown_eligible_sleeve_rejected(self):
+        with pytest.raises(CandidateSchemaError, match="eligible_sleeves"):
+            parse_candidate_file(self._with_meta(eligible_sleeves=["DAY", "SCALP"]))
+
+    def test_eligible_sleeves_non_list_rejected(self):
+        with pytest.raises(CandidateSchemaError, match="eligible_sleeves"):
+            parse_candidate_file(self._with_meta(eligible_sleeves="DAY"))
+
+    def test_eligible_sleeves_duplicate_rejected(self):
+        # 집합 계약: 중복은 fail-loud(조용한 dedup 금지).
+        with pytest.raises(CandidateSchemaError, match="duplicates"):
+            parse_candidate_file(self._with_meta(eligible_sleeves=["DAY", "DAY"]))
 
     def test_unknown_thesis_type_rejected(self):
         with pytest.raises(CandidateSchemaError, match="thesis_type"):

@@ -91,6 +91,15 @@ RISK_FLAGS = frozenset({
 # ⚠️ 전부 LABEL/계약이지 SCORE 아님 — 랭킹·사이징에 영향 없음(원칙 G). 트레이더는 알려진 값만
 # 소비(드리프트·오타 방지). 초기 어휘이며 매매 철학에 따라 확장 가능(대표님 승인 2026-06-14).
 STYLES = frozenset({"DAY", "SWING"})
+# Multi-Sleeve Book (2026-06-23, flow/MULTI_SLEEVE_BOOK.md §4-A): the *sleeve* dimension.
+# ⚠️ NOT the same axis as STYLE. STYLE is the scanner's single primary setup classification
+# (DAY|SWING, _derive_style collapses candidate_types to one). SLEEVE is the trading-team
+# dimension — which independent sleeve(s) MAY act on this candidate. A candidate is routed to a
+# *set* of sleeves (``eligible_sleeves``), so one symbol can be entered by DAY and SWING as
+# separate logical positions (공존, §3-b) and promoted day→swing (§4-E). Position-level (per symbol);
+# the live (symbol x sleeve) ledger is Phase 3 (order-path). Same labels as STYLES today but distinct
+# semantics — kept separate so the two axes can diverge.
+SLEEVES = frozenset({"DAY", "SWING"})
 THESIS_TYPES = frozenset({
     "pullback_to_support_long",
     "breakout_momentum_long",
@@ -267,7 +276,12 @@ class CandidateItem:
     # key_levels.support_zone_*, trigger는 activation_required를 재활용하므로 새 필드는 thesis 의미·
     # 무효화·추격캡·thesis 전달에 한정. 채우는 주체 = 슬라이스 1b thesis_classifier(결정론 도출).
     thesis_type: str | None = None           # THESIS_TYPES — 왜 이 종목인가(의미 분류)
-    style: str | None = None                 # STYLES — DAY | SWING
+    style: str | None = None                 # STYLES — DAY | SWING (단일 primary 셋업 분류)
+    # Multi-Sleeve Book (2026-06-23): 후보가 적격인 sleeve 집합 (DAY 및/또는 SWING). style과 별 축 —
+    # candidate_types의 union으로 도출(collapse 안 함)이라 같은 종목이 두 sleeve 모두 적격일 수 있음
+    # (공존 §3-b). trade-inert·optional·하위호환(빈 tuple도 to_dict 생략). trader-side 실소비는
+    # Phase 3(order-path) — 현재는 후보→트레이더 계약 메타(style/thesis가 그렇게 추가된 선례와 동형).
+    eligible_sleeves: tuple = ()             # SLEEVES — 이 후보를 다룰 수 있는 sleeve(들)
     invalidation: tuple = ()                 # INVALIDATION_CONDITIONS — 무효 조건(트레이더 평가)
     expected_path: str | None = None         # EXPECTED_PATHS — 기대 시나리오(슬라이스4 측정 검증)
     do_not_chase_above: float | None = None  # 후보별 절대 추격 상한가(watcher % 캡 보강)
@@ -315,6 +329,8 @@ class CandidateItem:
             out["thesis_type"] = self.thesis_type
         if self.style is not None:
             out["style"] = self.style
+        if self.eligible_sleeves:  # omit when empty (older-file byte stability)
+            out["eligible_sleeves"] = list(self.eligible_sleeves)
         if self.invalidation:
             out["invalidation"] = list(self.invalidation)
         if self.expected_path is not None:
@@ -668,6 +684,17 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     # 매매 논리 메타(슬라이스 1): optional·하위호환·화이트리스트 검증·무효값 fail-loud(원칙 A).
     thesis_type = _opt_enum(raw.get("thesis_type"), THESIS_TYPES, "thesis_type", idx)
     style = _opt_enum(raw.get("style"), STYLES, "style", idx)
+    es_raw = raw.get("eligible_sleeves", [])
+    if not isinstance(es_raw, list):
+        raise CandidateSchemaError(f"candidates[{idx}].eligible_sleeves must be list")
+    for sv in es_raw:
+        if sv not in SLEEVES:
+            raise CandidateSchemaError(f"candidates[{idx}].eligible_sleeves unknown value {sv!r}")
+    # 집합 계약(set of sleeves): 중복은 fail-loud(프로듀서 _derive_eligible_sleeves는 sorted-unique만
+    # emit → 중복은 손편집/손상 파일 → 인접 unknown-value 거부와 동일 규율로 정직 차단, 조용한 dedup 금지).
+    if len(set(es_raw)) != len(es_raw):
+        raise CandidateSchemaError(f"candidates[{idx}].eligible_sleeves has duplicates: {es_raw!r}")
+    eligible_sleeves = tuple(es_raw)
     expected_path = _opt_enum(raw.get("expected_path"), EXPECTED_PATHS, "expected_path", idx)
     thesis_state = _opt_enum(raw.get("thesis_state"), THESIS_STATES, "thesis_state", idx)
     inv_raw = raw.get("invalidation", [])
@@ -728,6 +755,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         capture_volume=capture_volume,
         thesis_type=thesis_type,
         style=style,
+        eligible_sleeves=eligible_sleeves,
         invalidation=invalidation,
         expected_path=expected_path,
         do_not_chase_above=do_not_chase_above,

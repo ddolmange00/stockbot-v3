@@ -294,6 +294,7 @@ def _to_candidate_item(
         # days_tracked는 thesis_store 전달(슬라이스 1b-2)이라 여기선 비움(None).
         thesis_type=thesis.thesis_type,
         style=thesis.style,
+        eligible_sleeves=thesis.eligible_sleeves,
         invalidation=thesis.invalidation,
         expected_path=thesis.expected_path,
         do_not_chase_above=thesis.do_not_chase_above,

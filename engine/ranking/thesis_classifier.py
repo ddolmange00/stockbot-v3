@@ -21,6 +21,7 @@ from engine.shared.contracts.candidate_schema import (
     EXPECTED_PATHS,
     INVALIDATION_CONDITIONS,
     SCENARIO_BASES,
+    SLEEVES,
     THESIS_TYPES,
     KeyLevels,
 )
@@ -123,6 +124,7 @@ class ThesisMeta:
 
     thesis_type: str | None
     style: str | None
+    eligible_sleeves: tuple[str, ...]
     expected_path: str | None
     invalidation: tuple[str, ...]
     do_not_chase_above: float | None
@@ -159,6 +161,23 @@ def _derive_style(candidate_types: Sequence[str], primary: str | None) -> str | 
     ):
         return "DAY"
     return None
+
+
+def _derive_eligible_sleeves(
+    candidate_types: Sequence[str], primary: str | None
+) -> tuple[str, ...]:
+    """후보가 적격인 sleeve 집합 (Multi-Sleeve Book §4-A). _derive_style의 union 버전 —
+    style은 SWING 우선으로 *하나*만 고르지만, sleeve 라우팅은 candidate_types/primary에 나타난
+    성향을 **둘 다** 보존(SWING_*→SWING, INTRADAY_/EVENT_/GAP_*→DAY)해 같은 종목이 day·swing
+    모두 적격일 수 있게 한다(공존 §3-b). 결정론·정렬된 tuple(("DAY",)·("SWING",)·("DAY","SWING")).
+    둘 다 없으면 빈 tuple(honest — 미분류 후보는 어느 sleeve도 라우팅 안 함)."""
+    sleeves: set[str] = set()
+    for token in (*candidate_types, *( (primary,) if primary else () )):
+        if token.startswith("SWING_"):
+            sleeves.add("SWING")
+        elif token.startswith(("INTRADAY_", "EVENT_", "GAP_")):
+            sleeves.add("DAY")
+    return tuple(sorted(sleeves))
 
 
 def _first_finite(*vals: float | None) -> float | None:
@@ -294,6 +313,7 @@ def classify_thesis(
 
     thesis_type = _derive_thesis_type(primary, votes)
     style = _derive_style(candidate_types, primary)
+    eligible_sleeves = _derive_eligible_sleeves(candidate_types, primary)
     expected_path = _THESIS_PATH.get(thesis_type or "")
     invalidation = _THESIS_INVALIDATION.get(thesis_type or "", ())
     do_not_chase_above = _derive_do_not_chase(thesis_type, key_levels)
@@ -307,6 +327,9 @@ def classify_thesis(
     # SSOT 정합 가드(원칙 A): 매핑 테이블이 계약 화이트리스트를 벗어나면 fail-loud(드리프트 차단).
     if thesis_type is not None and thesis_type not in THESIS_TYPES:
         raise ValueError(f"thesis_type {thesis_type!r} not in candidate_schema.THESIS_TYPES")
+    for sv in eligible_sleeves:
+        if sv not in SLEEVES:
+            raise ValueError(f"eligible_sleeve {sv!r} not in candidate_schema.SLEEVES")
     if expected_path is not None and expected_path not in EXPECTED_PATHS:
         raise ValueError(f"expected_path {expected_path!r} not in candidate_schema.EXPECTED_PATHS")
     for iv in invalidation:
@@ -318,6 +341,7 @@ def classify_thesis(
     return ThesisMeta(
         thesis_type=thesis_type,
         style=style,
+        eligible_sleeves=eligible_sleeves,
         expected_path=expected_path,
         invalidation=invalidation,
         do_not_chase_above=do_not_chase_above,
