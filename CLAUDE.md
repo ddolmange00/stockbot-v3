@@ -202,9 +202,16 @@ trade-inert 독립 grep 검증(order-path/ranker 누수 0).
 (snapshot 먼저)**·None vs score float 0-100 계약충돌(score 0-100 유지·None은 측정 snapshot만)·"안정 universe"가 ranker에
 실재無(rank()=scout survivor만)→**factor별 universe scope(clean_ohlcv/scout_survivors/intraday_top_cap·DAY는
 intraday_top_cap 내부rank)**·cardinal 22수치=과적합→**equal-within-family+부호/카테고리만 prior**·KR momentum↓
-reversion↑ 2-prior pre-register·OBI 강등(static≠OFI)·외인기관 수급 분리. **첫 구현=S0 측정 snapshot(byte-identical·
-기존값만·off-묵힘 회피)→S1 raw_factors→S2/S3 정규화·결합→S4 forward IC runner(기존 stratified/FDR/DSR 재사용)·다음
-세션**. 코드0·**pytest 4342 불변**. 그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
+reversion↑ 2-prior pre-register·OBI 강등(static≠OFI)·외인기관 수급 분리.
+**[Phase 2-② S0 측정 snapshot ✅ 완료 (`262f152`)]**: `engine/measurement/factor_snapshot.py`
+FactorSnapshot(full ranked·top_n 절단 전·byte-identical·trade-inert·측정 전용) + scan_orchestrator
+`factor_snapshot_sink` 배선(forward-IC substrate 토대; 기존 reject record snapshot은 quota-cut만 담아 full
+ranked per-factor 측정 불가였음). **Codex 적대검수 NO-GO→MAJOR 2 반영**: ①fail-soft(sink 예외가 candidate
+production 막지 않게 try/except 격리·market_breadth 선례) ②now_iso 게이트(asof wall-clock fallback 제거·
+hidden-clock 금지·reject_tracker 동형·replay join 오염 차단)+MINOR byte-identity 테스트 강화. 신규 6테스트·
+**pytest 4348** 회귀 0·ruff clean. **다음 = S1 raw_factors 채널**(SpecialistVote raw emit·self-normalize 금지)→
+S2 정규화·결합 순수함수→S3 ranker 통합(229-231 동일복사 해소·점수 채움·equal-within-family prior)→S4 forward
+IC runner(기존 stratified/FDR/DSR 재사용). 그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
