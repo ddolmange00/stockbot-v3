@@ -14,6 +14,7 @@ scout_score의 0.5/0.5·RVOL cap 10x·level 2ATR도 magic이지만 입력이 실
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 from engine.ranking.activation_policy import merge_activation_conditions
 from engine.ranking.factor_normalize import combine_profile, normalize_batch
@@ -22,9 +23,11 @@ from engine.ranking.quality_reversal_cohort import (
     compute_bear_accumulate,
     compute_quality_reversal_cohort,
 )
+from engine.ranking.swing_score import reversion_band
 from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from engine.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from engine.shared.utils.logging import get_logger
+from engine.signals.specialists.connors_rsi import ConnorsRsiParams
 from engine.signals.specialists.htf_support import (
     compute_htf_support_zone,
     compute_support_zone_state_tags,
@@ -45,7 +48,19 @@ DAY_PROFILE: dict[str, float] = {
     "orb_vol_ratio": 1.0,     # opening-range 거래량 확장 (Gervais 2001)
     "buy_strength_pct": 1.0,  # 체결강도 directional volume
 }
-SWING_PROFILE: dict[str, float] = {}  # swing raw 부재(S1 intraday만) → S3b swing measurement vote 후 채움
+# swing은 비단조(reversion) 신호라 day의 횡단면 linear mid-rank(normalize_batch)를 그대로 못 쓴다 —
+# raw를 per-candidate band/ordinal/affine 스코어러로 0-100화한 뒤 결합한다(박사토론 §10·S3b-2). LIVE는
+# sign-only·**frozen 경계만**(호출자가 기존 params 주입·신규 상수 0). S3b-2 = reversion connors_rsi
+# (ConnorsRsiParams 경계: moderate oversold [5,15) = mean-reversion sweet·falling knife<5/non-oversold>=15=0).
+_CONNORS = ConnorsRsiParams()  # frozen defaults(oversold_strong=5·oversold=15) — 신규 매직넘버 아님
+SWING_SCORERS: dict[str, Callable[[float | None], float | None]] = {
+    "connors_rsi": lambda v: reversion_band(
+        v, good_lo=_CONNORS.oversold_strong, good_hi=_CONNORS.oversold
+    ),
+}
+SWING_PROFILE: dict[str, float] = {
+    "connors_rsi": 1.0,  # reversion (S3b-2·pullback/trend/momentum은 후속 점진 합류)
+}
 
 # key_levels 병합 방향 (audit 2026-06-10 M1): 다수 specialist가 같은 레벨 키(support 등)를 서로
 # 다른 thesis 값으로 emit한다. 종전 last-writer-wins는 "엔진 등록 순서"가 트레이더의 진입 레벨을
@@ -107,9 +122,10 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
     """횡단면 batch 정규화 + day/swing profile 결합 → intraday/swing score 분리 주입(S3·flow/04).
 
     context_score(정렬 키)는 scout_score 유지(drift-guard·정렬/top_n/reject 불변). profile coverage 부족
-    (raw 부재·N<30·zero-disp)이면 해당 score는 scout fallback(score float 계약·§3 None 금지). SWING_PROFILE은
-    현재 빈(swing raw 부재) → swing score 전부 scout fallback(S3b swing measurement vote 후 분리). raw는
-    측정 채널(measurement vote)에서만 수집 — 랭킹 정렬·선별 무영향(drift-guard 회귀가 보증).
+    (raw 부재·N<30·zero-disp)이면 해당 score는 scout fallback(score float 계약·§3 None 금지). **day는 횡단면
+    mid-rank(linear monotone), swing은 per-candidate band/ordinal 스코어러**(비단조 reversion — 횡단면 rank가
+    부호를 잘못 인코딩, 박사토론 §10). raw는 측정 채널(measurement vote)에서만 수집 — 랭킹 정렬·선별 무영향
+    (drift-guard 회귀가 보증).
     """
     if not ranked:
         return
@@ -120,17 +136,20 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
         for v in r.scored.specialist_votes:
             merged.update(v.raw_factors)
         raw_by_sym[r.scored.classified.scout.symbol] = merged
-    # 2. factor별 횡단면 정규화(mid-rank pct·N<30/zero-disp → None)
-    factors: set[str] = set()
-    for d in raw_by_sym.values():
-        factors.update(d.keys())
-    normalized: dict[str, dict[str, float | None]] = {
-        f: normalize_batch({sym: raw_by_sym[sym].get(f) for sym in raw_by_sym}) for f in factors
+    # 2. day: factor별 횡단면 정규화(mid-rank pct·N<30/zero-disp → None) — linear monotone 신호
+    day_normalized: dict[str, dict[str, float | None]] = {
+        f: normalize_batch({sym: raw_by_sym[sym].get(f) for sym in raw_by_sym}) for f in DAY_PROFILE
     }
-    # 3. day/swing profile 결합(available-weight 재정규화·coverage<0.6 → None)
-    day = combine_profile({f: normalized[f] for f in DAY_PROFILE if f in normalized}, DAY_PROFILE)
-    swing = combine_profile({f: normalized[f] for f in SWING_PROFILE if f in normalized}, SWING_PROFILE)
-    # 4. score 주입(None → scout fallback·float 계약; context_score는 안 건드림 = 정렬 불변)
+    # 3. swing: per-candidate 스코어러(비단조 band/ordinal — 횡단면 rank 아님·박사토론 §10). raw→0-100.
+    swing_scored: dict[str, dict[str, float | None]] = {
+        f: {sym: SWING_SCORERS[f](raw_by_sym[sym].get(f)) for sym in raw_by_sym}
+        for f in SWING_PROFILE
+        if f in SWING_SCORERS
+    }
+    # 4. day/swing profile 결합(available-weight 재정규화·coverage<0.6 → None)
+    day = combine_profile(day_normalized, DAY_PROFILE)
+    swing = combine_profile(swing_scored, SWING_PROFILE)
+    # 5. score 주입(None → scout fallback·float 계약; context_score는 안 건드림 = 정렬 불변)
     for r in ranked:
         sym = r.scored.classified.scout.symbol
         scout = r.scored.classified.scout.scout_score

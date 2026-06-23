@@ -455,7 +455,8 @@ def test_s3_day_score_separates_from_scout():
 
 
 def test_s3_swing_score_scout_fallback_no_swing_raw():
-    """S3: SWING_PROFILE 빈(swing raw 부재) → swing_context_score = scout fallback."""
+    """S3: swing raw(connors_rsi) 부재 후보 → swing coverage 0 → swing_context_score = scout fallback
+    (SWING_PROFILE에 connors_rsi가 있어도 intraday-only 후보는 swing 신호가 없어 fallback)."""
     cands = [_scored(f"S{i:02d}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
              for i in range(35)]
     ranked = rank(cands)
@@ -479,3 +480,52 @@ def test_s3_below_min_obs_day_score_fallback():
     ranked = rank(cands)
     for r in ranked:
         assert r.intraday_potential_score == round(r.scored.classified.scout.scout_score, 2)
+
+
+# ── S3b-2: swing reversion band 분리 (connors_rsi·박사토론 §10·drift-guard) ─────
+
+
+def _swing_meas_vote(connors: float) -> SpecialistVote:
+    # swing_measurement_vote(S3b-1) 동형 — connors_rsi raw만 담는 측정 전용 vote(votes=[]).
+    return SpecialistVote(
+        engine_name="swing_measurement", family_scores={}, votes=[], key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+        raw_factors={"connors_rsi": connors},
+    )
+
+
+def test_s3b_swing_reversion_band_separates_moderate_oversold():
+    """S3b-2: connors_rsi moderate oversold[5,15) → swing_context_score=100(reversion sweet),
+    scout(50)와 분리. context_score(정렬)·day score는 불변(connors_rsi ∉ DAY_PROFILE)."""
+    cands = [_scored(f"S{i:02d}", 50.0, [_swing_meas_vote(10.0)]) for i in range(35)]
+    ranked = rank(cands)
+    for r in ranked:
+        assert r.swing_context_score == 100.0           # moderate oversold = mean-reversion sweet
+        assert r.context_score == 50.0                  # 정렬 키 불변(scout)
+        assert r.intraday_potential_score == 50.0       # day = scout fallback(connors ∉ DAY_PROFILE)
+
+
+def test_s3b_swing_reversion_band_zero_at_extremes():
+    """S3b-2: falling knife(connors<5)·non-oversold(>=15) → swing_context_score=0(reversion 없음).
+    band 0.0은 None이 아니라 valid 측정값 → scout fallback이 아니라 0(저 swing 적합도)."""
+    extreme = [_scored(f"E{i:02d}", 50.0, [_swing_meas_vote(3.0)]) for i in range(18)]
+    high = [_scored(f"H{i:02d}", 50.0, [_swing_meas_vote(40.0)]) for i in range(17)]
+    ranked = rank(extreme + high)
+    for r in ranked:
+        assert r.swing_context_score == 0.0
+        assert r.context_score == 50.0                  # 정렬 불변
+
+
+def test_s3b_connors_does_not_pollute_day_score():
+    """S3b-2 축 분리 drift-guard: connors_rsi는 SWING_SCORERS 전용(DAY_PROFILE 미포함) → 같은 후보에
+    connors raw를 추가해도 day score(intraday raw mid-rank)는 byte-동일. swing만 band로 분리."""
+    intraday_only = [_scored(f"D{i:02d}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
+                     for i in range(35)]
+    day_before = [r.intraday_potential_score for r in rank(intraday_only)]
+    both = [_scored(f"D{i:02d}", 50.0,
+                    [_measurement_vote(float(i), float(i), float(i)), _swing_meas_vote(10.0)])
+            for i in range(35)]
+    ranked_both = rank(both)
+    day_after = [r.intraday_potential_score for r in ranked_both]
+    assert day_before == day_after                      # connors가 day score 오염 안 함
+    assert all(r.swing_context_score == 100.0 for r in ranked_both)  # swing은 band로 분리
