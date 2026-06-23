@@ -60,6 +60,7 @@ from engine.signals.enrich.intraday import (
     enrich_intraday,
     enrich_obi,
     execution_strength_vote,
+    intraday_measurement_vote,
     intraday_vote,
     obi_vote,
 )
@@ -157,6 +158,7 @@ __all__ = [
     "execution_strength_vote",
     "foreign_member_vote",
     "fundamentals_vote",
+    "intraday_measurement_vote",
     "intraday_vote",
     "news_velocity_vote",
     "obi_vote",

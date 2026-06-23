@@ -1123,8 +1123,11 @@ def test_factor_snapshot_to_dict_omits_none_signals():
     assert "close_range_position" not in d
     assert "range_expansion_atr" not in d
     assert "scan_profile" not in d
+    assert "raw_factors" not in d  # S1: 빈 raw_factors omit
     d2 = FactorSnapshot(**base, scan_profile="NXT_CLOSE",
-                        close_range_position=0.8, range_expansion_atr=1.6).to_dict()
+                        close_range_position=0.8, range_expansion_atr=1.6,
+                        raw_factors={"vwap_dev_pct": -2.5, "buy_strength_pct": 72.0}).to_dict()
     assert d2["scan_profile"] == "NXT_CLOSE"
     assert d2["close_range_position"] == 0.8
     assert d2["range_expansion_atr"] == 1.6
+    assert d2["raw_factors"] == {"vwap_dev_pct": -2.5, "buy_strength_pct": 72.0}  # S1 raw 보존

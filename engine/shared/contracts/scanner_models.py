@@ -92,6 +92,9 @@ class SpecialistVote:
     activation_conditions: list[str]
     risk_flags: list[str]
     allowed_playbooks: list[str]
+    # S1(flow/04 day/swing): per-signal raw 측정값(정규화 X·self-normalize 금지). snapshot 측정 채널이
+    # 수집(랭킹 무영향 = _merge_specialist_votes 미소비·byte-identity). 키=신호명·값=raw(부호 보존).
+    raw_factors: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass

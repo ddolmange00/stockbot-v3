@@ -156,6 +156,7 @@ from engine.signals.enrich import (  # noqa: E402
     TAG_INTRADAY_ORB_BREAKOUT,
     TAG_INTRADAY_VWAP_RECLAIM,
     enrich_intraday,
+    intraday_measurement_vote,
     intraday_vote,
 )
 
@@ -216,6 +217,34 @@ def test_intraday_vote_below_vwap_no_orb_returns_none():
     assert intraday_vote(bars) is None
 
 
+def test_intraday_vote_no_raw_factors_after_split():
+    """S1 raw-vote 분리: intraday_vote는 votes만(raw_factors 빈) — raw는 measurement vote가 담당."""
+    v = intraday_vote(_orb_breakout_bars())
+    assert v is not None
+    assert v.raw_factors == {}                   # raw는 vote 생성과 분리(편향 차단)
+    assert TAG_INTRADAY_ORB_BREAKOUT in v.votes  # votes 동작 불변
+
+
+def test_intraday_measurement_vote_collects_raw():
+    """S1: measurement vote가 vwap_dev_pct·orb_vol_ratio·buy_strength_pct raw를 votes=[]로 수집."""
+    mv = intraday_measurement_vote(_orb_breakout_bars())
+    assert mv is not None
+    assert mv.votes == []                        # 측정 전용·랭킹 무기여
+    assert mv.family_scores == {}
+    assert isinstance(mv.raw_factors["vwap_dev_pct"], float)
+    assert "orb_vol_ratio" in mv.raw_factors
+
+
+def test_intraday_measurement_vote_below_vwap_still_emits_raw():
+    """S1 편향 차단(Codex MAJOR): below-vwap(intraday_vote None)이어도 measurement vote가 raw 수집."""
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    bars.append(_mb(9, 30, 90.0, high=100.0, low=90.0))  # below vwap·no orb → intraday_vote None
+    assert intraday_vote(bars) is None                    # positive tag 없음(랭킹 신호 X)
+    mv = intraday_measurement_vote(bars)
+    assert mv is not None                                 # 그래도 raw 수집(selection-conditioned 편향 차단)
+    assert mv.raw_factors["vwap_dev_pct"] < 0             # below = 음수 dev(snapshot서 누락 안 됨)
+
+
 class _FakeIntradayProvider:
     name = "fake_intraday"
     capabilities = frozenset({"minute_bars"})
@@ -230,8 +259,13 @@ class _FakeIntradayProvider:
 def test_enrich_intraday_attaches_tag():
     prov = _FakeIntradayProvider({"005930": _orb_breakout_bars()})
     votes = enrich_intraday("005930", intraday_provider=prov)
-    assert len(votes) == 1
-    assert TAG_INTRADAY_ORB_BREAKOUT in votes[0].votes
+    engines = {v.engine_name for v in votes}
+    assert "intraday_signals" in engines       # ORB/VWAP tag vote(랭킹 신호)
+    assert "intraday_measurement" in engines    # S1 raw measurement vote(votes=[]·편향 차단)
+    sig_vote = next(v for v in votes if v.engine_name == "intraday_signals")
+    assert TAG_INTRADAY_ORB_BREAKOUT in sig_vote.votes
+    meas = next(v for v in votes if v.engine_name == "intraday_measurement")
+    assert meas.votes == [] and meas.raw_factors  # 측정 전용·raw 수집됨
 
 
 def test_enrich_intraday_no_provider_omits():

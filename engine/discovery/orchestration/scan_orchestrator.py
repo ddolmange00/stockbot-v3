@@ -409,6 +409,10 @@ def run_scan(
             for rc in ranked:
                 sc = rc.scored.classified.scout
                 cs = compute_close_strength(sc.bar)
+                # S1: 후보의 specialist_votes raw_factors를 dict union 병합(키=신호명·정규화 X·랭킹 무영향).
+                merged_raw: dict[str, float] = {}
+                for vote in rc.scored.specialist_votes:
+                    merged_raw.update(vote.raw_factors)
                 factor_snapshot_sink(
                     FactorSnapshot(
                         symbol=sc.symbol,
@@ -422,6 +426,7 @@ def run_scan(
                         scan_profile=scan_profile,
                         close_range_position=cs.close_range_position if cs is not None else None,
                         range_expansion_atr=cs.range_expansion_atr if cs is not None else None,
+                        raw_factors=merged_raw,
                     )
                 )
         except Exception as exc:  # 측정 sink 실패가 candidate production을 막지 않게(trade-inert·breadth 선례)

@@ -127,6 +127,43 @@ def execution_strength_vote(
     )
 
 
+def intraday_measurement_vote(
+    bars: Sequence[MinuteBarLike],
+    *,
+    params: IntradayParams | None = None,
+    exec_params: ExecutionStrengthParams | None = None,
+) -> SpecialistVote | None:
+    """측정 전용 vote — vwap_dev_pct·orb_vol_ratio·buy_strength_pct raw를 votes 생성과 **무관하게** 수집.
+
+    intraday_vote/execution_strength_vote는 positive tag(reclaim·above·ORB·strong-buy)일 때만 vote를 만들어,
+    그 raw가 selection-conditioned로 누락된다(below-vwap·neutral 후보 = snapshot 분포 위로 편향, Codex MAJOR).
+    measurement vote는 signal 측정값이 있으면 votes 무관하게 raw를 항상 emit → S2 횡단면 정규화 표본 편향 차단.
+    votes=[]·family={}·key_levels={}이라 _merge/aggregate/tag 무기여(byte-identity); snapshot 측정 채널만 소비.
+    """
+    raw_factors: dict[str, float] = {}
+    orb = compute_orb(bars, params)
+    if orb is not None and orb.vol_ratio is not None:
+        raw_factors["orb_vol_ratio"] = orb.vol_ratio
+    vwap = compute_vwap(bars, params)
+    if vwap is not None:
+        raw_factors["vwap_dev_pct"] = vwap.vwap_dev_pct
+    sig = compute_execution_strength(bars, exec_params)
+    if sig is not None:
+        raw_factors["buy_strength_pct"] = sig.buy_strength_pct
+    if not raw_factors:
+        return None
+    return SpecialistVote(
+        engine_name="intraday_measurement",
+        family_scores={},
+        votes=[],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+        raw_factors=raw_factors,
+    )
+
+
 def enrich_intraday(
     symbol: str,
     *,
@@ -151,6 +188,11 @@ def enrich_intraday(
     ev = execution_strength_vote(bars)
     if ev is not None:
         out.append(ev)
+    # 측정 전용 raw(편향 차단·Codex MAJOR): votes 생성과 무관하게 vwap_dev_pct·orb_vol_ratio·buy_strength_pct를
+    # 항상 수집(votes=[]·랭킹 무기여). snapshot이 raw union으로 소비 — selection-conditioned 표본 누락 제거.
+    mv = intraday_measurement_vote(bars, params=params)
+    if mv is not None:
+        out.append(mv)
     return out
 
 
