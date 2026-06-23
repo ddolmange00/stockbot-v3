@@ -75,6 +75,7 @@ from engine.signals.enrich.enrich_runner import EnrichContext, run_enrichers
 from engine.signals.flow_signals.close_strength import compute_close_strength
 from engine.signals.route.engine_router import route
 from engine.signals.route.specialist_runner import run_all_specialists
+from engine.signals.specialists.swing_measurement import swing_measurement_vote
 
 log = get_logger(__name__)
 
@@ -353,6 +354,17 @@ def run_scan(
         except Exception as exc:   # soft enrichment must never abort candidate production
             log.warning(
                 "soft_enrichment_failed",
+                extra={"symbol": sc.symbol, "error_type": type(exc).__name__, "error": str(exc)},
+            )
+        # S3b-1: swing measurement vote(완료 일봉 → connors_rsi 등 raw·votes 무관·unconditional·편향 차단).
+        # votes=[]·랭킹 무기여(byte-identity)·snapshot 측정 채널이 소비. fail-soft(측정이 production 막지 않게).
+        try:
+            smv = swing_measurement_vote(classified)
+            if smv is not None:
+                votes.append(smv)
+        except Exception as exc:
+            log.warning(
+                "swing_measurement_failed",
                 extra={"symbol": sc.symbol, "error_type": type(exc).__name__, "error": str(exc)},
             )
         scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
