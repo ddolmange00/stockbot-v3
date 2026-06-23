@@ -134,6 +134,19 @@ pytest 4331 무영향). **⇒ 다음 세션 = Phase 2 구현**(봇-off 실경로
 scout_score` 해소) ③portfolio_allocator → sleeve 위 메타-배분기 확장. 그 후 Phase 3(order-path: (종목×sleeve)
 원장+KIS reconcile[최난]·tranche 배선·확인무효화·연속재평가 manage·승격) = attended+봇 가동 게이트. 한 세션
 =한 작업단위 규율로 Phase 2부터 새 세션.
+**[2026-06-23 Phase 2-1 ✅ sleeve_id 관통 — 후보 라우팅 슬라이스 (`a7b752e`)]**: 대표님 "1번"(sleeve_id 관통).
+**owner 결정 확정: sleeve_id ≠ style**(별도 position-level 차원=독립 매매팀, style=단일 셋업 힌트). 근거: 공존
+§3-b·승격 §4-E가 *같은 종목이 두 sleeve에 독립 존재*를 전제→후보당 단일 style론 구조적으로 깨짐. **scope 경계
+정직**: sleeve_id 자연 소비처 거의 전부 Phase 3/order-path(포지션키)·sink(cohort=EntrySnapshot)·단위3(예산) →
+단위 1의 봇-off·non-order-path·비-dangling 부분 = **후보→sleeve 라우팅 계약뿐**(style/thesis/scenario 추가 선례
+동형). 구현: candidate_schema `SLEEVES` frozenset + `CandidateItem.eligible_sleeves`(optional·byte-stable·집합
+계약 fail-loud[non-list/unknown/중복]) · thesis_classifier `_derive_eligible_sleeves`(candidate_types/primary
+**union**=style의 SWING-collapse와 달리 둘 다 보존→공존) + ThesisMeta 필드 + SSOT 가드 · candidate_writer 스탬프.
+신규 테스트 11(routing 6·schema 5) → **pytest 4342** 회귀 0·ruff clean. **Codex 적대검수 clean**(CRITICAL/MAJOR
+0; MINOR[중복 sleeve 허용] 채택→파서 fail-loud, NIT[module_map drift]=구경로 stale row→migration-end 연기).
+trade-inert 독립 grep 검증(order-path/ranker 누수 0). **다음 = Phase 2-② 스코어링 포크**(candidate_ranker.py:
+229-231 `context_score==intraday_potential_score==swing_context_score==scout_score` 동일복사 해소→day/swing
+profile 실가중·research prior). 그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
