@@ -169,9 +169,20 @@ def test_rs_rating_vote_laggard():
     assert v.votes == [TAG_RS_LAGGARD]
 
 
-def test_rs_rating_vote_neutral_and_none():
-    assert rs_rating_vote(_sig(50)) is None   # mid-pack → omit
-    assert rs_rating_vote(None) is None       # no rating → omit
+def test_rs_rating_vote_neutral_emits_raw_no_tag():
+    # S3b-7: mid-pack은 leader/laggard 태그가 없지만 momentum 스코어링용 rating raw는 emit(votes=[]).
+    # selection-bias 차단(rated 전부 unconditional). signal None만 omit.
+    v = rs_rating_vote(_sig(50))
+    assert v is not None
+    assert v.votes == []                          # 중립 = 태그 없음(랭킹/cohort 무영향)
+    assert v.raw_factors == {"rs_rating": 50.0}   # rating raw는 unconditional
+    assert rs_rating_vote(None) is None           # no rating → omit
+
+
+def test_rs_rating_vote_leader_laggard_carry_raw():
+    # S3b-7: leader/laggard도 같은 raw rating을 함께 emit(momentum affine 입력).
+    assert rs_rating_vote(_sig(95)).raw_factors == {"rs_rating": 95.0}
+    assert rs_rating_vote(_sig(5)).raw_factors == {"rs_rating": 5.0}
 
 
 class _FakeRsProvider:

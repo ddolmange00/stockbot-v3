@@ -100,9 +100,12 @@ class RsRatingProvider(Protocol):
 
 
 def rs_rating_vote(signal: RsRatingSignal | None) -> SpecialistVote | None:
-    """IBD RS Rating → SpecialistVote 태그. leader→RS_LEADER, laggard→RS_LAGGARD, 중립/None →
-    None(omit, data-honest). family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤). leader·laggard는
-    상호배타(rating는 단일 percentile이라 동시 leader·laggard 불가, rs_rating 분위 보장)."""
+    """IBD RS Rating → SpecialistVote. leader→RS_LEADER 태그·laggard→RS_LAGGARD 태그(중립은 무태그).
+    **rating(1-99)은 rated면 무조건 raw_factors로 emit**(S3b-7 momentum 스코어링·flow/04 §167): rs_rating은
+    provider top-N liquid universe 횡단면 percentile이라 ranker가 affine BYPASS-normalize로 0-100화한다.
+    leader/laggard만 raw를 내면 mid-pack이 momentum family서 빠져 selection-conditioned 편향(S1 fix 동형)
+    → rated 전부 unconditional emit(중립도 votes=[]+raw). family_scores 비움 = 랭킹 정렬 무영향(측정 후
+    가중·V3 ⑤). signal None(미랭크/이력부족) → None(omit, honest)."""
     if signal is None:
         return None
     votes: list[str] = []
@@ -110,8 +113,6 @@ def rs_rating_vote(signal: RsRatingSignal | None) -> SpecialistVote | None:
         votes.append(TAG_RS_LEADER)
     if signal.is_laggard:
         votes.append(TAG_RS_LAGGARD)
-    if not votes:
-        return None
     return SpecialistVote(
         engine_name="rs_rating",
         family_scores={},
@@ -120,6 +121,7 @@ def rs_rating_vote(signal: RsRatingSignal | None) -> SpecialistVote | None:
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],
+        raw_factors={"rs_rating": float(signal.rating)},  # 1-99·ranker momentum_affine(BYPASS normalize)
     )
 
 

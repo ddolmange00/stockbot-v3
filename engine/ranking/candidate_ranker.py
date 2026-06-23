@@ -23,7 +23,7 @@ from engine.ranking.quality_reversal_cohort import (
     compute_bear_accumulate,
     compute_quality_reversal_cohort,
 )
-from engine.ranking.swing_score import ordinal_score, reversion_band
+from engine.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
 from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from engine.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from engine.shared.utils.logging import get_logger
@@ -86,8 +86,8 @@ _TAG_ORDINAL_FACTORS: tuple[tuple[dict[str, float], str], ...] = (
     (_SUE_ORD, "sue_ord"),
 )
 # family → {raw factor: per-candidate scorer(raw→0-100|None)}. S3b = reversion(connors·pullback)·
-# trend_quality(trend_state ordinal)·support_structure(support_state ordinal)·value_quality(piotroski·
-# SUE coarse). momentum(provider 횡단면 affine·별 레이어)·accumulation(flow)는 후속(원칙 D — dead 금지).
+# trend_quality(trend_state ordinal)·support_structure(support_state ordinal)·value_quality(piotroski·SUE
+# coarse)·momentum(rs_rating affine·BYPASS normalize). accumulation(flow)는 owner #5 defer(원칙 D — dead 금지).
 SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
     "reversion": {
         "connors_rsi": lambda v: reversion_band(
@@ -112,6 +112,12 @@ SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
         # available-mean(둘 다면 평균·하나면 그 값·둘 다 absent면 family 부재). fundamentals_vote 태그 도출.
         "fund_quality_ord": lambda v: ordinal_score(v, n_levels=len(_FUND_QUALITY_ORD)),
         "sue_ord": lambda v: ordinal_score(v, n_levels=len(_SUE_ORD)),
+    },
+    "momentum": {
+        # rs_rating(1-99·rs_rating_vote raw_factors·provider top-N liquid universe percentile) → affine
+        # 0-100. **normalize_batch BYPASS**(재rank 금지·§167): _swing_family_scores는 per-candidate scorer라
+        # 횡단면 재정규화를 안 거친다 = 이미 universe-percentile인 rating을 그대로 affine(selection-bias 차단).
+        "rs_rating": momentum_affine,
     },
 }
 

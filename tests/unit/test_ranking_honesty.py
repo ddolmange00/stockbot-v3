@@ -708,3 +708,50 @@ def test_s3b6_no_fundamental_tag_value_quality_absent():
              for i in range(35)]
     for r in rank(cands):
         assert r.swing_context_score == round(r.scored.classified.scout.scout_score, 2)  # fallback
+
+
+# ── S3b-7: momentum family (rs_rating affine·BYPASS normalize·§167) ──────────
+
+
+def test_s3b7_momentum_affine_separates():
+    """S3b-7: rs_rating(1-99) → momentum family affine 0/50/100. scout(50) 분리·정렬 불변."""
+    hi = [_scored(f"H{i:02d}", 50.0, [_swing_raw_vote(rs_rating=99.0)]) for i in range(12)]
+    mid = [_scored(f"M{i:02d}", 50.0, [_swing_raw_vote(rs_rating=50.0)]) for i in range(12)]
+    lo = [_scored(f"L{i:02d}", 50.0, [_swing_raw_vote(rs_rating=1.0)]) for i in range(11)]
+    by = {r.scored.classified.scout.symbol: r for r in rank(hi + mid + lo)}
+    assert by["H00"].swing_context_score == 100.0       # rating 99
+    assert by["M00"].swing_context_score == 50.0        # rating 50 (mid-pack도 momentum 점수)
+    assert by["L00"].swing_context_score == 0.0         # rating 1
+    assert all(r.context_score == 50.0 for r in by.values())
+
+
+def test_s3b7_momentum_bypasses_normalize_with_small_n():
+    """S3b-7 BYPASS drift-guard(owner #2): rs_rating은 이미 provider universe percentile이라 affine만
+    적용(normalize_batch N>=30 게이트 미적용) → N=2여도 분리(scout fallback 아님·survivor-rank 아님)."""
+    rs = rank([_scored("A", 50.0, [_swing_raw_vote(rs_rating=99.0)]),
+               _scored("B", 50.0, [_swing_raw_vote(rs_rating=1.0)])])
+    by = {r.scored.classified.scout.symbol: r for r in rs}
+    assert by["A"].swing_context_score == 100.0         # N=2여도 affine(normalize라면 N<30→fallback 50)
+    assert by["B"].swing_context_score == 0.0
+
+
+def test_s3b7_momentum_separate_family_average():
+    """S3b-7 family 간 평균: rating 99(momentum 100) + DOWNTREND(trend_quality 0) → mean(100,0)=50."""
+    cands = [_scored(f"C{i:02d}", 50.0, [_swing_raw_vote(rs_rating=99.0, trend_state_ord=0.0)])
+             for i in range(35)]
+    for r in rank(cands):
+        assert r.swing_context_score == 50.0
+        assert r.context_score == 50.0
+
+
+def test_s3b7_momentum_does_not_pollute_day():
+    """S3b-7 축 분리: rs_rating ∉ DAY_PROFILE → day score byte-동일."""
+    intraday_only = [_scored(f"D{i:02d}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
+                     for i in range(35)]
+    day_before = [r.intraday_potential_score for r in rank(intraday_only)]
+    both = [_scored(f"D{i:02d}", 50.0,
+                    [_measurement_vote(float(i), float(i), float(i)), _swing_raw_vote(rs_rating=99.0)])
+            for i in range(35)]
+    ranked_both = rank(both)
+    assert day_before == [r.intraday_potential_score for r in ranked_both]
+    assert all(r.swing_context_score == 100.0 for r in ranked_both)  # rating 99 → momentum 100

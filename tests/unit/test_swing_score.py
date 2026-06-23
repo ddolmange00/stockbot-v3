@@ -1,7 +1,7 @@
 """swing_score 순수 스코어러 단위테스트 — S3b-2 (reversion coarse band·flow/04·박사토론 §10)."""
 from __future__ import annotations
 
-from engine.ranking.swing_score import ordinal_score, reversion_band
+from engine.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
 
 
 def test_reversion_band_moderate_is_sweet():
@@ -48,3 +48,16 @@ def test_ordinal_score_out_of_range_and_degenerate():
     assert ordinal_score(-1.0, n_levels=3) is None     # index < 0
     assert ordinal_score(1.0, n_levels=1) is None      # n_levels<2 (등간격 불가·div by zero 차단)
     assert ordinal_score(None, n_levels=3) is None
+
+
+def test_momentum_affine_endpoints_and_mid():
+    # §167: universe percentile rating(1-99) → ((r-1)/98)*100 affine. 1→0·50→50·99→100.
+    assert momentum_affine(1.0) == 0.0
+    assert momentum_affine(50.0) == 50.0
+    assert momentum_affine(99.0) == 100.0
+
+
+def test_momentum_affine_out_of_range_and_none():
+    assert momentum_affine(0.0) is None        # rating<1 (계약 위반·percentile 1-99)
+    assert momentum_affine(100.0) is None       # rating>99
+    assert momentum_affine(None) is None

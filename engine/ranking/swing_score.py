@@ -5,14 +5,14 @@ mid-rank(`factor_normalize.normalize_batch`)를 그대로 못 쓴다. raw를 신
 0-100화한 뒤 candidate_ranker가 family 2-level(family 내/간 available-mean·§156)로 합성한다:
 - **reversion**(connors·pullback): 비단조 hump → coarse band(`reversion_band`). 적정 구간=100·극단=0.
 - **trend/support**: categorical StrEnum → equal-step ordinal(`ordinal_score`). UPTREND>SIDEWAYS>DOWNTREND.
-- **momentum**(rs_rating): 이미 universe percentile → affine 매핑(재rank 금지) — 후속.
+- **momentum**(rs_rating): 이미 universe percentile → affine 매핑(`momentum_affine`·normalize BYPASS·재rank 금지).
 
 **LIVE 규율**(박사토론 §10·과적합 0): sign-only·**frozen 경계만**(호출자가 기존 ConnorsRsiParams/
 PullbackParams 주입·신규 상수 0)·equal-step. trapezoid 연속·cardinal 간격·saturating은 shadow/measurement.
 S3b-2/3 = reversion(connors_rsi·pullback_ratio)·S3b-4 = trend_quality(trend_state_ord)·S3b-5 =
-support_structure(support_state_ord)·S3b-6 = value_quality(fund_quality·sue coarse) — 전부 equal-step
-ordinal/band. momentum(횡단면 universe 레이어)·accumulation(flow)는 소비처 배선과 함께 후속 점진
-(원칙 D — dead 스코어러 선제 생성 금지).
+support_structure(support_state_ord)·S3b-6 = value_quality(fund_quality·sue coarse)·S3b-7 = momentum
+(rs_rating affine·BYPASS normalize). accumulation(flow intensity·kr_flow)는 owner #5 defer(소비처
+배선·forward 검증 후). 전부 equal-step ordinal/band/affine·sign-only(원칙 D — dead 스코어러 금지).
 """
 from __future__ import annotations
 
@@ -34,6 +34,21 @@ def reversion_band(
         return None
     in_band = good_lo <= value <= good_hi if hi_inclusive else good_lo <= value < good_hi
     return 100.0 if in_band else 0.0
+
+
+def momentum_affine(rating: float | None) -> float | None:
+    """이미 산출된 universe percentile rating(1-99)을 0-100으로 parameter-free affine 매핑(§167).
+
+    `((rating-1)/98)*100`. rs_rating은 **provider top-N liquid universe** 횡단면 percentile(krx_rs_provider
+    build 시점·rs_rating.py:90-97)이라 이미 정규화돼 있다 → **normalize_batch BYPASS(재rank 금지)**. scout
+    survivor로 재rank하면 `P(F≤x|scout_passed)` selection-conditioned 오염·day-to-day drift(박사토론 (a)
+    만장일치). 단조(momentum monotone). 범위 밖(<1·>99)/None → None(계약 honest·날조 금지).
+    """
+    if rating is None:
+        return None
+    if not 1.0 <= rating <= 99.0:
+        return None
+    return (rating - 1.0) / 98.0 * 100.0
 
 
 def ordinal_score(value: float | None, *, n_levels: int) -> float | None:
