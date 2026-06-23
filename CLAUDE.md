@@ -209,9 +209,15 @@ FactorSnapshot(full ranked·top_n 절단 전·byte-identical·trade-inert·측�
 ranked per-factor 측정 불가였음). **Codex 적대검수 NO-GO→MAJOR 2 반영**: ①fail-soft(sink 예외가 candidate
 production 막지 않게 try/except 격리·market_breadth 선례) ②now_iso 게이트(asof wall-clock fallback 제거·
 hidden-clock 금지·reject_tracker 동형·replay join 오염 차단)+MINOR byte-identity 테스트 강화. 신규 6테스트·
-**pytest 4348** 회귀 0·ruff clean. **다음 = S1 raw_factors 채널**(SpecialistVote raw emit·self-normalize 금지)→
-S2 정규화·결합 순수함수→S3 ranker 통합(229-231 동일복사 해소·점수 채움·equal-within-family prior)→S4 forward
-IC runner(기존 stratified/FDR/DSR 재사용). 그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
+**pytest 4348** 회귀 0·ruff clean.
+**[S1 raw_factors 채널 ✅ 완료 (`702014b`)]**: SpecialistVote.raw_factors 채널 + intraday **measurement-only vote**
+(votes=[]·signal 있으면 votes 무관 raw 수집[vwap_dev_pct·orb_vol_ratio·buy_strength_pct])로 full ranked snapshot 병합.
+**Codex NO-GO→GO**: 초안(intraday_vote에 raw 직접)이 selection-conditioned 편향[positive-tag 후보에만 raw→S2 분포
+위로 편향] 적출(MAJOR)→raw 수집을 vote 생성과 **분리**(measurement vote: votes=[]·family={})로 해소·below-vwap/neutral도
+raw snapshot 도달·byte-identity(빈 vote _merge/aggregate/tag/writer 무기여·랭킹 불변). 신규 테스트 4(편향 차단 회귀 포함)·
+pytest **4351** 회귀 0·ruff clean. **다음 = S2 정규화·결합 순수함수**(engine/ranking/factor_normalize.py·winsorize→rank
+pct·equal-within-family·안정 universe·N≥30 honest-None)→S3 ranker 통합(229-231 동일복사 해소·점수 채움)→S4 forward IC
+runner(기존 stratified/FDR/DSR 재사용). 그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
