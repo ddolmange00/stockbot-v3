@@ -27,6 +27,12 @@ from engine.ranking.swing_score import ordinal_score, reversion_band
 from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from engine.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from engine.shared.utils.logging import get_logger
+from engine.signals.enrich.fundamentals import (
+    TAG_FUND_QUALITY_STRONG,
+    TAG_FUND_QUALITY_WEAK,
+    TAG_SUE_DRIFT,
+    TAG_SUE_PREMIUM,
+)
 from engine.signals.specialists.connors_rsi import ConnorsRsiParams
 from engine.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
@@ -60,17 +66,28 @@ DAY_PROFILE: dict[str, float] = {
 # coverage 게이트가 단일-factor 후보를 fallback시켜 부적합(§10 "단일 linear dict 못 둠") → family 구조.
 _CONNORS = ConnorsRsiParams()  # frozen(oversold_strong=5·oversold=15·half-open) — 신규 매직넘버 아님
 _PULLBACK = PullbackParams()   # frozen(pullback_lo=0.90·pullback_hi=0.95·closed) — 신규 매직넘버 아님
-# SUPPORT_ZONE_* cohort 태그(htf_support·_tag_value_cohorts emit) → equal-step ordinal index(§169
-# 순서/부호만). BROKEN(무효화·회피)=0 < HOLD(사수)=1 < RECLAIM(이탈 후 회복·반전 진입)=2. 태그 상수
-# 재사용(리터럴 금지·원칙 A). compute_support_zone_state는 후보당 최대 1개 상태만 → 태그도 최대 1개.
-_SUPPORT_STATE_ORD: dict[str, float] = {
-    TAG_SUPPORT_ZONE_BROKEN: 0.0,
-    TAG_SUPPORT_ZONE_HOLD: 1.0,
-    TAG_SUPPORT_ZONE_RECLAIM: 2.0,
+# 이미 emit된 cohort 태그(engine_votes) → swing ordinal index(§169 순서/부호만·태그 READ·재compute 0).
+# 각 맵은 후보당 **최대 1개 태그**만 매칭(상호배타 emit) → 결정론. 태그 상수 재사용(리터럴 금지·원칙 A).
+_SUPPORT_STATE_ORD: dict[str, float] = {  # htf_support·_tag_value_cohorts emit (후보당 최대 1상태)
+    TAG_SUPPORT_ZONE_BROKEN: 0.0,   # 무효화(회피)
+    TAG_SUPPORT_ZONE_HOLD: 1.0,     # 사수
+    TAG_SUPPORT_ZONE_RECLAIM: 2.0,  # 이탈 후 회복·반전 진입
 }
+# value_quality(§171): piotroski 품질·SUE 어닝 서프라이즈 coarse 태그(fundamentals_vote emit·라이브
+# 프로파일서 KisFundamentalsProvider 배선 시 흐름). STRONG/WEAK·PREMIUM/DRIFT만 = 2-level binary
+# (중간 f-score는 무태그=absent·honest). raw sue_value monotone rank는 후속(shadow·cross-sectional).
+_FUND_QUALITY_ORD: dict[str, float] = {TAG_FUND_QUALITY_WEAK: 0.0, TAG_FUND_QUALITY_STRONG: 1.0}
+_SUE_ORD: dict[str, float] = {TAG_SUE_DRIFT: 0.0, TAG_SUE_PREMIUM: 1.0}
+# (태그맵, swing raw 키) — _apply_profile_scores가 engine_votes에서 도출(중복 compute 0). family 구성은
+# 아래 SWING_FAMILIES. 같은 family(value_quality)가 다 sub-signal(fund_quality·sue)을 가질 수 있음.
+_TAG_ORDINAL_FACTORS: tuple[tuple[dict[str, float], str], ...] = (
+    (_SUPPORT_STATE_ORD, "support_state_ord"),
+    (_FUND_QUALITY_ORD, "fund_quality_ord"),
+    (_SUE_ORD, "sue_ord"),
+)
 # family → {raw factor: per-candidate scorer(raw→0-100|None)}. S3b = reversion(connors·pullback)·
-# trend_quality(trend_state ordinal)·support_structure(support_state ordinal). momentum(provider 횡단면
-# affine·별 레이어)·value_quality·accumulation는 소비처 배선과 함께 후속 점진(원칙 D — dead 스코어러 금지).
+# trend_quality(trend_state ordinal)·support_structure(support_state ordinal)·value_quality(piotroski·
+# SUE coarse). momentum(provider 횡단면 affine·별 레이어)·accumulation(flow)는 후속(원칙 D — dead 금지).
 SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
     "reversion": {
         "connors_rsi": lambda v: reversion_band(
@@ -89,6 +106,12 @@ SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
         # support_state_ord(0/1/2) → equal-step ordinal 0/50/100. ord는 _apply_profile_scores가 이미
         # emit된 SUPPORT_ZONE_* cohort 태그에서 도출(§169 중복 금지·compute 재호출 0). BROKEN<HOLD<RECLAIM.
         "support_state_ord": lambda v: ordinal_score(v, n_levels=len(_SUPPORT_STATE_ORD)),
+    },
+    "value_quality": {
+        # piotroski 품질·SUE 어닝 서프라이즈 coarse binary(WEAK/DRIFT=0·STRONG/PREMIUM=100). 두 sub-signal
+        # available-mean(둘 다면 평균·하나면 그 값·둘 다 absent면 family 부재). fundamentals_vote 태그 도출.
+        "fund_quality_ord": lambda v: ordinal_score(v, n_levels=len(_FUND_QUALITY_ORD)),
+        "sue_ord": lambda v: ordinal_score(v, n_levels=len(_SUE_ORD)),
     },
 }
 
@@ -165,13 +188,14 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
         merged: dict[str, float] = {}
         for v in r.scored.specialist_votes:
             merged.update(v.raw_factors)
-        # support_structure: SUPPORT_ZONE_* cohort 태그(_tag_value_cohorts가 이미 emit)에서 ordinal 도출
-        # — §169 중복 금지(compute_support_zone_state 재호출 안 함·태그 READ만 = trade-inert). 후보당
-        # 최대 1개 상태 → 첫 매칭에서 종료. 태그 부재(zone 없음/불충분) → support family 부재(fallback).
-        for tag, ord_val in _SUPPORT_STATE_ORD.items():
-            if tag in r.engine_votes:
-                merged["support_state_ord"] = ord_val
-                break
+        # 이미 emit된 cohort 태그(engine_votes)에서 swing ordinal 도출 — §169 중복 금지(상태 compute
+        # 재호출 안 함·태그 READ만 = trade-inert). 맵별 후보당 최대 1개 태그(상호배타) → 첫 매칭 종료.
+        # 태그 부재 → 해당 raw absent(family/sub-signal 부재 = available-mean에서 제외, 0으로 안 끌어내림).
+        for tag_map, raw_key in _TAG_ORDINAL_FACTORS:
+            for tag, ord_val in tag_map.items():
+                if tag in r.engine_votes:
+                    merged[raw_key] = ord_val
+                    break
         raw_by_sym[r.scored.classified.scout.symbol] = merged
     # 2. day: factor별 횡단면 정규화(mid-rank pct·N<30/zero-disp → None) — linear monotone 신호
     day_normalized: dict[str, dict[str, float | None]] = {

@@ -16,6 +16,12 @@ from engine.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
+from engine.signals.enrich.fundamentals import (
+    TAG_FUND_QUALITY_STRONG,
+    TAG_FUND_QUALITY_WEAK,
+    TAG_SUE_DRIFT,
+    TAG_SUE_PREMIUM,
+)
 from engine.signals.route.specialist_runner import run_specialist
 from engine.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
@@ -667,3 +673,38 @@ def test_s3b5_support_tag_read_is_trade_inert():
     assert "SUPPORT_ZONE_RECLAIM" in r.engine_votes      # 태그 보존(소실/중복 없음)
     assert r.context_score == 70.0                       # 정렬 키 불변
     assert r.swing_context_score == 100.0                # support_structure 분리
+
+
+# ── S3b-6: value_quality family (piotroski/SUE coarse 태그 → 2-level ordinal·§171) ──
+
+
+def test_s3b6_value_quality_coarse_separates():
+    """S3b-6: FUND_QUALITY_STRONG/SUE_PREMIUM=100·WEAK/DRIFT=0(coarse binary·중간 f-score는 absent).
+    같은 value_quality family라 두 sub-signal available-mean(STRONG+DRIFT=mean(100,0)=50)."""
+    sp = rank([_scored("A", 50.0, [_cohort_vote([TAG_FUND_QUALITY_STRONG, TAG_SUE_PREMIUM])])])[0]
+    assert sp.swing_context_score == 100.0               # mean(100,100)
+    sd = rank([_scored("B", 50.0, [_cohort_vote([TAG_FUND_QUALITY_STRONG, TAG_SUE_DRIFT])])])[0]
+    assert sd.swing_context_score == 50.0                # within-family mean(100,0)
+    wk = rank([_scored("C", 50.0, [_cohort_vote([TAG_FUND_QUALITY_WEAK])])])[0]
+    assert wk.swing_context_score == 0.0
+    assert all(r.context_score == 50.0 for r in (sp, sd, wk))  # 정렬 불변
+
+
+def test_s3b6_value_quality_separate_family_from_reversion():
+    """S3b-6 family 간 평균: connors sweet(reversion 100) + WEAK fundamentals(value_quality 0) →
+    mean(100, 0)=50(reversion·value_quality 별 family·§156 available-family mean)."""
+    cands = [_scored(f"V{i:02d}", 50.0,
+                     [_swing_raw_vote(connors_rsi=10.0), _cohort_vote([TAG_FUND_QUALITY_WEAK])])
+             for i in range(35)]
+    for r in rank(cands):
+        assert r.swing_context_score == 50.0
+        assert r.context_score == 50.0
+
+
+def test_s3b6_no_fundamental_tag_value_quality_absent():
+    """S3b-6: fundamentals 태그 부재(provider 미배선/중간 f-score) → value_quality family 부재 →
+    swing은 다른 family로만(여기선 전무 → scout fallback). 0으로 끌어내리지 않음(absence≠0)."""
+    cands = [_scored(f"N{i:02d}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
+             for i in range(35)]
+    for r in rank(cands):
+        assert r.swing_context_score == round(r.scored.classified.scout.scout_score, 2)  # fallback
