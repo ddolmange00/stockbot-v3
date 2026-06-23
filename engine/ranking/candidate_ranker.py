@@ -23,7 +23,7 @@ from engine.ranking.quality_reversal_cohort import (
     compute_bear_accumulate,
     compute_quality_reversal_cohort,
 )
-from engine.ranking.swing_score import reversion_band
+from engine.ranking.swing_score import ordinal_score, reversion_band
 from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from engine.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from engine.shared.utils.logging import get_logger
@@ -34,6 +34,7 @@ from engine.signals.specialists.htf_support import (
 )
 from engine.signals.specialists.level_confluence import compute_level_confluence
 from engine.signals.specialists.pullback import PullbackParams
+from engine.signals.specialists.trend_state import TrendState
 
 log = get_logger(__name__)
 
@@ -56,8 +57,9 @@ DAY_PROFILE: dict[str, float] = {
 # coverage 게이트가 단일-factor 후보를 fallback시켜 부적합(§10 "단일 linear dict 못 둠") → family 구조.
 _CONNORS = ConnorsRsiParams()  # frozen(oversold_strong=5·oversold=15·half-open) — 신규 매직넘버 아님
 _PULLBACK = PullbackParams()   # frozen(pullback_lo=0.90·pullback_hi=0.95·closed) — 신규 매직넘버 아님
-# family → {raw factor: per-candidate scorer(raw→0-100|None)}. S3b = reversion(connors·pullback). momentum
-# (provider 횡단면 affine)·trend_quality/value/accumulation/support는 소비처 배선과 함께 후속 점진(원칙 D).
+# family → {raw factor: per-candidate scorer(raw→0-100|None)}. S3b = reversion(connors·pullback)·
+# trend_quality(trend_state ordinal). momentum(provider 횡단면 affine·별 레이어)·value/accumulation/
+# support는 소비처 배선과 함께 후속 점진(원칙 D — dead 스코어러 선제 생성 금지).
 SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
     "reversion": {
         "connors_rsi": lambda v: reversion_band(
@@ -66,6 +68,11 @@ SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
         "pullback_ratio": lambda v: reversion_band(
             v, good_lo=_PULLBACK.pullback_lo, good_hi=_PULLBACK.pullback_hi, hi_inclusive=True
         ),
+    },
+    "trend_quality": {
+        # trend_state_ord(0/1/2·trend_state_engine cohort vote가 함께 emit) → equal-step ordinal
+        # 0/50/100(§169·UPTREND>SIDEWAYS>DOWNTREND·등간격·DOWNTREND=0이되 hard-exclude 아님).
+        "trend_state_ord": lambda v: ordinal_score(v, n_levels=len(TrendState)),
     },
 }
 

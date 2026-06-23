@@ -17,7 +17,16 @@ from engine.signals.specialists.reversal_confirmation import (
     TAG_REVERSAL_CONFIRMED,
     compute_reversal_signal,
 )
-from engine.signals.specialists.trend_state import compute_trend_state
+from engine.signals.specialists.trend_state import TrendState, compute_trend_state
+
+# trend quality 등간격 ordinal(박사토론 §169·flow/04 S3b-4·순서/부호만·fitted gap 없음). UPTREND>SIDEWAYS>
+# DOWNTREND. DOWNTREND **hard-exclude 금지**(trend_quality=0일 뿐·support-reclaim reversion 생존). index는
+# [0, len(TrendState)-1] 범위 → ranker swing_score.ordinal_score가 0-100 equal-step으로 매핑.
+_TREND_ORDINAL: dict[TrendState, float] = {
+    TrendState.DOWNTREND: 0.0,
+    TrendState.SIDEWAYS: 1.0,
+    TrendState.UPTREND: 2.0,
+}
 
 
 def trend_state_engine(classified: ClassifiedCandidate) -> SpecialistVote:
@@ -26,7 +35,9 @@ def trend_state_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     daily-structure 엔진처럼 history 있으면 항상 실행되되, 발화/미발화가 아니라 **항상 상태 태그**를
     emit한다(close_strength 동형 always-tag): STOCK_TREND_UPTREND/DOWNTREND/SIDEWAYS. 이 태그는
     랭킹·activation·진입 무영향(family={}·key_levels={}·playbook 없음) — 측정 cohort 그룹핑용 뿐.
-    history 부재/불충분 → NOT_EVALUATED(honest, "추세 없음" 날조 아님).
+    S3b-4부터는 **같은 compute로** trend_quality 등간격 ordinal raw(`trend_state_ord`)도 함께 실어보낸다
+    (§169 중복 금지 — swing_measurement에서 재계산 안 함). raw_factors는 measurement snapshot(S0)·ranker
+    swing family score(S3b)만 소비 = trade-inert(랭킹 정렬·cohort 태그 불변). 부재/불충분 → NOT_EVALUATED.
     """
     hist = classified.completed_daily_history
     if hist is None:
@@ -42,6 +53,7 @@ def trend_state_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],
+        raw_factors={"trend_state_ord": _TREND_ORDINAL[result.state]},
     )
 
 

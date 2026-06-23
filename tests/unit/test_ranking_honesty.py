@@ -580,3 +580,43 @@ def test_s3b3_single_factor_no_coverage_regression():
                      for i in range(35)]
     for r in rank(only_pullback):
         assert r.swing_context_score == 100.0           # 단일 pullback도 보존
+
+
+# ── S3b-4: trend_quality family (equal-step ordinal·§169) ────────────────────
+
+
+def test_s3b4_trend_quality_ordinal_separates():
+    """S3b-4: trend_state_ord 0/1/2 → trend_quality family 0/50/100(UPTREND>SIDEWAYS>DOWNTREND).
+    scout(50) 분리·정렬 불변. DOWNTREND=0이되 후보 제거 아님(여전히 ranked)."""
+    up = [_scored(f"U{i:02d}", 50.0, [_swing_raw_vote(trend_state_ord=2.0)]) for i in range(12)]
+    side = [_scored(f"S{i:02d}", 50.0, [_swing_raw_vote(trend_state_ord=1.0)]) for i in range(12)]
+    down = [_scored(f"D{i:02d}", 50.0, [_swing_raw_vote(trend_state_ord=0.0)]) for i in range(11)]
+    by = {r.scored.classified.scout.symbol: r for r in rank(up + side + down)}
+    assert by["U00"].swing_context_score == 100.0       # UPTREND
+    assert by["S00"].swing_context_score == 50.0        # SIDEWAYS
+    assert by["D00"].swing_context_score == 0.0         # DOWNTREND (제거 아님·점수만 0)
+    assert all(r.context_score == 50.0 for r in by.values())  # 정렬 불변
+
+
+def test_s3b4_reversion_and_trend_families_average():
+    """S3b-4 family 간 평균: connors sweet(reversion 100) + DOWNTREND(trend_quality 0) →
+    mean(100, 0)=50(reversion·trend_quality는 별 family·§156 available-family mean)."""
+    cands = [_scored(f"C{i:02d}", 50.0, [_swing_raw_vote(connors_rsi=10.0, trend_state_ord=0.0)])
+             for i in range(35)]
+    for r in rank(cands):
+        assert r.swing_context_score == 50.0
+        assert r.context_score == 50.0
+
+
+def test_s3b4_trend_quality_does_not_pollute_day():
+    """S3b-4 축 분리 drift-guard: trend_state_ord ∉ DAY_PROFILE → day score byte-동일."""
+    intraday_only = [_scored(f"D{i:02d}", 50.0, [_measurement_vote(float(i), float(i), float(i))])
+                     for i in range(35)]
+    day_before = [r.intraday_potential_score for r in rank(intraday_only)]
+    both = [_scored(f"D{i:02d}", 50.0,
+                    [_measurement_vote(float(i), float(i), float(i)),
+                     _swing_raw_vote(trend_state_ord=2.0)])
+            for i in range(35)]
+    ranked_both = rank(both)
+    assert day_before == [r.intraday_potential_score for r in ranked_both]
+    assert all(r.swing_context_score == 100.0 for r in ranked_both)  # UPTREND → trend_quality 100

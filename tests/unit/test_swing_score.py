@@ -1,7 +1,7 @@
 """swing_score 순수 스코어러 단위테스트 — S3b-2 (reversion coarse band·flow/04·박사토론 §10)."""
 from __future__ import annotations
 
-from engine.ranking.swing_score import reversion_band
+from engine.ranking.swing_score import ordinal_score, reversion_band
 
 
 def test_reversion_band_moderate_is_sweet():
@@ -34,3 +34,17 @@ def test_reversion_band_hi_inclusive_boundary():
     assert reversion_band(0.95, good_lo=0.90, good_hi=0.95, hi_inclusive=True) == 100.0
     assert reversion_band(0.95, good_lo=0.90, good_hi=0.95) == 0.0          # default half-open 제외
     assert reversion_band(15.0, good_lo=5.0, good_hi=15.0, hi_inclusive=True) == 100.0
+
+
+def test_ordinal_score_equal_step():
+    # §169 등간격: 3-state ordinal 0/1/2 → 0/50/100(fitted gap 없음·cardinal 거리 날조 금지).
+    assert ordinal_score(0.0, n_levels=3) == 0.0
+    assert ordinal_score(1.0, n_levels=3) == 50.0
+    assert ordinal_score(2.0, n_levels=3) == 100.0
+
+
+def test_ordinal_score_out_of_range_and_degenerate():
+    assert ordinal_score(3.0, n_levels=3) is None      # index > n_levels-1
+    assert ordinal_score(-1.0, n_levels=3) is None     # index < 0
+    assert ordinal_score(1.0, n_levels=1) is None      # n_levels<2 (등간격 불가·div by zero 차단)
+    assert ordinal_score(None, n_levels=3) is None

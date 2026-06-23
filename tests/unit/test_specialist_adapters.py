@@ -545,6 +545,23 @@ def test_trend_state_uptrend_tag():
     assert vote.allowed_playbooks == [] and vote.activation_conditions == []
 
 
+def test_trend_state_emits_ordinal_raw_for_swing_scoring():
+    # S3b-4: 같은 compute로 trend_state_ord(등간격 ordinal) raw도 emit(§169 중복 금지). UPTREND→2·DOWNTREND→0.
+    # trade-inert(votes/family/key_levels 불변) — measurement snapshot·ranker swing family만 소비.
+    up = adapters.trend_state_engine(_classified(_trend_history(100.0, 300.0)))
+    assert up.raw_factors == {"trend_state_ord": 2.0}   # UPTREND
+    assert up.votes == ["STOCK_TREND_UPTREND"]           # cohort 태그 불변
+    down = adapters.trend_state_engine(_classified(_trend_history(300.0, 100.0)))
+    assert down.raw_factors == {"trend_state_ord": 0.0}  # DOWNTREND
+    assert down.votes == ["STOCK_TREND_DOWNTREND"]
+
+
+def test_trend_state_not_evaluated_emits_no_ordinal_raw():
+    # 추세 미산출 → trend_state_ord 부재(trend_quality family 부재 → scout fallback·날조 없음).
+    assert adapters.trend_state_engine(_classified(None)).raw_factors == {}
+    assert adapters.trend_state_engine(_classified(_short_history())).raw_factors == {}
+
+
 def test_trend_state_downtrend_tag():
     vote = adapters.trend_state_engine(_classified(_trend_history(300.0, 100.0)))
     assert vote.votes == ["STOCK_TREND_DOWNTREND"]
