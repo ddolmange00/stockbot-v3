@@ -9,9 +9,9 @@ mid-rank(`factor_normalize.normalize_batch`)를 그대로 못 쓴다. raw를 신
 
 **LIVE 규율**(박사토론 §10·과적합 0): sign-only·**frozen 경계만**(호출자가 기존 ConnorsRsiParams/
 PullbackParams 주입·신규 상수 0)·equal-step. trapezoid 연속·cardinal 간격·saturating은 shadow/measurement.
-S3b-2/3 = reversion coarse band(connors_rsi·pullback_ratio)·S3b-4 = trend_quality equal-step ordinal
-(trend_state_ord). momentum(횡단면 universe 레이어)·value/accumulation/support는 소비처 배선과 함께
-후속 점진(원칙 D — dead 스코어러 선제 생성 금지).
+S3b-2/3 = reversion(connors_rsi·pullback_ratio)·S3b-4 = trend_quality(trend_state_ord)·S3b-5 =
+support_structure(support_state_ord) — 전부 equal-step ordinal/band. momentum(횡단면 universe 레이어)·
+value_quality·accumulation는 소비처 배선과 함께 후속 점진(원칙 D — dead 스코어러 선제 생성 금지).
 """
 from __future__ import annotations
 

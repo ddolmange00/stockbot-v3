@@ -17,6 +17,11 @@ from engine.shared.contracts.scanner_models import (
     SpecialistVote,
 )
 from engine.signals.route.specialist_runner import run_specialist
+from engine.signals.specialists.htf_support import (
+    TAG_SUPPORT_ZONE_BROKEN,
+    TAG_SUPPORT_ZONE_HOLD,
+    TAG_SUPPORT_ZONE_RECLAIM,
+)
 
 
 def _bar(symbol: str) -> BarData:
@@ -620,3 +625,45 @@ def test_s3b4_trend_quality_does_not_pollute_day():
     ranked_both = rank(both)
     assert day_before == [r.intraday_potential_score for r in ranked_both]
     assert all(r.swing_context_score == 100.0 for r in ranked_both)  # UPTREND → trend_quality 100
+
+
+# ── S3b-5: support_structure family (SUPPORT_ZONE 태그 → equal-step ordinal·§169) ──
+
+
+def _support_tag_vote(tag: str) -> SpecialistVote:
+    # SUPPORT_ZONE_* cohort 태그를 votes로 emit(htf_support·_tag_value_cohorts 경로 모사 → engine_votes 도달).
+    return SpecialistVote(engine_name="s", family_scores={}, votes=[tag], key_levels={},
+                          activation_conditions=[], risk_flags=[], allowed_playbooks=[])
+
+
+def test_s3b5_support_structure_ordinal_separates():
+    """S3b-5: SUPPORT_ZONE_{BROKEN,HOLD,RECLAIM} → support_structure 0/50/100(equal-step·§169).
+    RECLAIM(반전 진입)>HOLD(사수)>BROKEN(무효화). BROKEN=0이되 후보 제거 아님(점수만 0)."""
+    recl = [_scored(f"R{i:02d}", 50.0, [_support_tag_vote(TAG_SUPPORT_ZONE_RECLAIM)]) for i in range(12)]
+    hold = [_scored(f"H{i:02d}", 50.0, [_support_tag_vote(TAG_SUPPORT_ZONE_HOLD)]) for i in range(12)]
+    brok = [_scored(f"B{i:02d}", 50.0, [_support_tag_vote(TAG_SUPPORT_ZONE_BROKEN)]) for i in range(11)]
+    by = {r.scored.classified.scout.symbol: r for r in rank(recl + hold + brok)}
+    assert by["R00"].swing_context_score == 100.0       # RECLAIM
+    assert by["H00"].swing_context_score == 50.0        # HOLD
+    assert by["B00"].swing_context_score == 0.0         # BROKEN (제거 아님·점수만 0)
+    assert all(r.context_score == 50.0 for r in by.values())  # 정렬 불변
+
+
+def test_s3b5_support_and_reversion_family_average():
+    """S3b-5 family 간 평균: connors sweet(reversion 100) + SUPPORT_ZONE_BROKEN(support 0) →
+    mean(100, 0)=50(reversion·support_structure 별 family·§156 available-family mean)."""
+    cands = [_scored(f"C{i:02d}", 50.0,
+                     [_swing_raw_vote(connors_rsi=10.0), _support_tag_vote(TAG_SUPPORT_ZONE_BROKEN)])
+             for i in range(35)]
+    for r in rank(cands):
+        assert r.swing_context_score == 50.0
+        assert r.context_score == 50.0
+
+
+def test_s3b5_support_tag_read_is_trade_inert():
+    """S3b-5 trade-inert: support 태그는 READ만 — engine_votes에 그대로 보존·정렬 키(scout) 불변.
+    §169 중복 금지(compute_support_zone_state 재호출 없이 기존 태그 도출)."""
+    [r] = rank([_scored("X", 70.0, [_support_tag_vote(TAG_SUPPORT_ZONE_RECLAIM)])])
+    assert "SUPPORT_ZONE_RECLAIM" in r.engine_votes      # 태그 보존(소실/중복 없음)
+    assert r.context_score == 70.0                       # 정렬 키 불변
+    assert r.swing_context_score == 100.0                # support_structure 분리
