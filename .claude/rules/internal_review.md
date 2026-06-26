@@ -63,7 +63,7 @@ CLAIM: <검증할 구체 주장 1개>. True?
 > 자산 = `.claude/workflows/deep-review.js`. 호출 = `Workflow({scriptPath:".../deep-review.js", args:{files,context,design_refs,focus}})` (⚠️ `name` 레지스트리 미등록 실측 → **scriptPath**로; args는 JSON 문자열로 와도 정규화됨).
 
 **무엇이 더 센가 (6 규율):**
-1. **다양한 실패모델 페르소나**(중복 아닌 다양성): order-path={money-loss·동시성/재시작/부분체결·stop/kill·contract-lie·coverage·boundary}, scanner-side={look-ahead·원칙G·measurement-integrity·contract-lie·coverage·boundary}.
+1. **다양한 실패모델 페르소나**(중복 아닌 다양성): order-path={money-loss·동시성/재시작/부분체결·stop/kill·contract-lie·coverage·boundary}, scanner-side={look-ahead·원칙G·measurement-integrity·contract-lie·coverage·boundary}. **렌즈 정식화 = `thinking-models` 스킬**(글로벌, ~/aibrain cc-thinking 차용): 페르소나를 ad-hoc로 짜지 말고 order-path는 pre-mortem+red-team+inversion+margin-of-safety, scanner-side는 bayesian+first-principles+second-order+steel-manning을 references에서 읽어 적용(맹신 금지·렌즈는 권위 아님).
 2. **반증 강제**: 모든 finding은 **구체 재현**(입력·시퀀스·failing test) 의무. 못 내면 UNPROVEN+severity MINOR 상한(7B 오탐 폭발 해독제).
 3. **find→refute 2단**: 모든 finding을 독립 skeptic이 반증 시도(refuted/inflated 폐기).
 4. **completeness critic**: 안 본 차원·미검증 주장·안 읽은 파일·최고 잔여위험 표면화.
