@@ -281,6 +281,28 @@ holding_seconds·compute_pnl_attribution]) + fail-soft try/except. **다음 세�
 byte-identity 증명·deep-review 하니스·자체 스택). git diff로 주문/체결/realized 경로 1bit 무변경 실증.
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
+
+**[2026-06-27 stage 10 order_loop call-site emit 배선 ✅ — flow/10 학습루프 물리 완결 (attended·order-path 최고위험)]**:
+대표님 "1번으로 가자"(emit 배선 착수). order_loop fill/manage/exit 경로 → TradeEvent sink 배선. **아키텍처=order-path
+helper 3종 본문 완전 무접촉(byte-identical)**: `_build_position_on_fill`·`_apply_exit_fills`·`_manage_position` 편집 0
+(diff hunk 전부 helper 밖=import·_tick_sync·_tick_protect·order_tick·run_order_loop). 모든 emit=신규
+`v3_trader/runtime/trade_journal_sink.py`(`TradeJournalSink`) + phase 합성층 가산·fail-soft 호출(2중 try/except)로 격리.
+5 emit: FILL(주문-terminal 1회·sum-correct)·ENTRY_SNAPSHOT(terminal·최종 VWAP+decision provenance)·STOP_MOVED
+(new>prev raise·TP1 breakeven 포함)·EXIT_SIGNAL(map_exit_reason)·TRADE_CLOSED+ClosedOutcome(pre_exit 스냅샷
+capture-before-pop+leg 누적). cross-tick: exit_reason를 SELL order_id로 운반(SELL sidecar decision=None 실측)·trade_id=
+진입 BUY order_id(LoopLedger 무변경·sink 보유). **결정: ManageContext 메타(bars_held/mfe_r/atr) governor 슬라이스로
+보류**(원칙 D·소비자 부재·MFE는 high_water 직접 파생=ATTENDED §2.2; owner 통지). **검수=자체 7렌즈 deep-review
+(find→refute→completeness)+thinking-models, Codex 금지(owner)**: 적출→반영 ①scale-out realized 누락(MAJOR)=전 leg
+누적 fix ②cumulative-fill double-count=terminal-only fix(자체 선적발→refute NOT_A_BUG) ③orphan/restart 페어링(MAJOR)=
+untracked-skip로 메커니즘 무력화(refute MINOR) ④STOP_MOVED breakeven 누락=broaden ⑤exit_reason unbounded=prune
+⑥entry_decision_ts 비대칭=guard. **정직 한계(post-launch 후속)**: 물리경로(writer→file→builder→ClosedTrade)는 E2E 증명·
+**cohort→04 환류는 비활성**(setup_archetype 미plumb+KR 비용 미배선→realized_r None→build_cohort_stats 0)·
+cross-restart/swing 미저널(day-sleeve intraday 완전동작)·excursions None(경로 미보존)·모델-독립 교차 없음(Codex 금지).
+신규 17 테스트(sink E2E 학습경로·order_tick 실 pop TRADE_CLOSED·scale-out·fail-soft 2층·멱등·honest-None). **pytest
+4421→4438 회귀 0·ruff clean·byte-identity git diff 실증**. SSOT=flow/10/plan/02_emit_wiring.md. **⇒⇒ stage 10
+exit_attribution 물리 배선 완결**(map_exit_reason·build_closed_trades·writer·sink·order_loop emit·round-trip). 다음
+attended=12 runtime(observe_loop/supervisor+order_loop의 engine/ 이관)·orchestrator, 또는 봇 가동(shadow)→cohort 활성
+(setup_archetype plumbing+비용 배선=measure 슬라이스). 미커밋→이 세션 커밋.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 

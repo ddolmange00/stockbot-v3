@@ -176,6 +176,7 @@ from v3_trader.runtime.observe_scheduler import (
     default_jitter,
 )
 from v3_trader.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
+from v3_trader.runtime.trade_journal_sink import TradeJournalSink
 
 log = get_logger(__name__)
 
@@ -2278,10 +2279,15 @@ def _tick_sync(
     account_equity: float,
     alert: Callable[[str], None] | None,
     trading_date: str,
+    journal: TradeJournalSink | None = None,
+    now: datetime | None = None,
 ) -> SyncPhaseResult:
     """SYNC phase (order_tick daily-reset·A auth·B balance·C ownership·E snapshot/poll·D reconcile·
     D' build/grow fill·D'' apply exit·working-sets·naked·prune intents) — verbatim 추출(flow/08
     분해 step4·byte-identity). managed/ledger 동일 참조로 변형 지속. fail-loud(auth/balance 예외 전파).
+
+    ``journal`` (flow/10): D'/D'' 확정 후 TradeEvent(FILL/ENTRY_SNAPSHOT/exit-FILL/TRADE_CLOSED)를
+    가산 emit(주문/체결/realized/포지션 경로 무변경·fail-soft). None = standalone/테스트(무emit).
     """
     # DAILY P&L RESET (durable daily-loss gate): the realized P&L is keyed by trading date. A new
     # trading day (the date rolled over mid-run, OR boot restored yesterday's figure) resets it to
@@ -2400,9 +2406,22 @@ def _tick_sync(
     #     partial-fill naked window to one tick) and GROWS as later partials land on the same order.
     fill_rows = _build_position_on_fill(rt, managed, ledger, alert=alert)
 
+    # flow/10: capture the pre-exit position snapshot (frozen dataclasses — cheap dict copy) BEFORE
+    # D'' pops closed positions, so the TRADE_CLOSED ClosedOutcome can read the just-closed position's
+    # entry_price / current_stop / high_water / per_share_risk. Keeps _apply_exit_fills byte-identical.
+    pre_exit_positions = dict(managed) if journal is not None else {}
+
     # D''. APPLY EXIT FILLS — a SELL the sweep just filled reduces/closes its managed Position
     #      (deferred-fill mirror): full fill realizes P&L + pops; a partial reduces qty_open.
     exit_fills = _apply_exit_fills(rt, managed, ledger, alert=alert)
+
+    # flow/10 SINK (가산·fail-soft): D'/D'' 확정 후 TradeEvent emit. 주문/체결/realized/포지션 경로
+    # 무변경(이미 산출된 행 + 변형된 managed/osm/sidecar READ-only). emit 실패가 틱을 죽이지 않게 격리.
+    if journal is not None and now is not None:
+        try:
+            journal.observe_sync(rt, managed, fill_rows, exit_fills, pre_exit_positions, now)
+        except Exception as exc:  # sink 는 주문 경로를 보호한다(emit 실패 ≠ 틱 중단)
+            log.warning("trade_journal_sync_failed", extra={"error": repr(exc)})
 
     # Working-order sets (re-read AFTER reconcile/D'/D''): a symbol mid-entry or mid-exit is owned
     # and tracked — never naked, never double-ordered.
@@ -2514,12 +2533,22 @@ def _tick_protect(
     ledger: LoopLedger,
     stale_params: StaleProtectionParams,
     alert: Callable[[str], None] | None,
+    journal: TradeJournalSink | None = None,
+    now: datetime | None = None,
 ) -> ProtectPhaseResult:
     """PROTECT phase (order_tick F manage+execute·deferred/unknown escalation·last_price/staleness
     prune) — verbatim 추출(flow/08 분해 step3·byte-identity). managed는 _manage_position이 in-place 변형
     (TRAIL/HOLD·PARTIAL_EXIT 시 Position 교체; FULL_EXIT는 deferred SELL 제출만, pop은 다음 틱
     _apply_exit_fills)·ledger 동일 참조로 변형 지속. EXIT는 session/kill 무관(합성스톱 자유).
+
+    ``journal`` (flow/10): manage 확정 후 STOP_MOVED/EXIT_SIGNAL 가산 emit + 제출 청산의 사유 스탬프
+    (ClosedOutcome 운반). None = standalone/테스트(무emit).
     """
+    # flow/10: snapshot current_stop per managed symbol BEFORE _manage_position raises it, so the
+    # STOP_MOVED event can carry prev→new (raise-only). Keeps _manage_position byte-identical.
+    pre_manage_stops = (
+        {sym: pos.current_stop for sym, pos in managed.items()} if journal is not None else {}
+    )
     # F. MANAGE + EXECUTE — run the synthetic stop and ACT. A PRICED position goes through
     #    _manage_position (FULL_EXIT submits a deferred SELL, TRAIL/HOLD raise the stop in place,
     #    PARTIAL_EXIT [S6b] submits a partial SELL + advances stop/state); an UNPRICED position goes through _stale_protection (the
@@ -2631,6 +2660,16 @@ def _tick_protect(
     for symbol in [s for s in ledger.staleness if s not in managed]:
         del ledger.staleness[symbol]
     ledger.alerted_stale &= set(managed)
+
+    # flow/10 SINK (가산·fail-soft): manage 확정 후 STOP_MOVED/EXIT_SIGNAL emit + 청산 사유 스탬프.
+    # 주문/체결 경로 무변경(manage_evals/exit_submissions/managed READ-only). 실패가 틱을 죽이지 않게 격리.
+    if journal is not None and now is not None:
+        try:
+            journal.observe_protect(
+                rt, managed, manage_evals, exit_submissions, pre_manage_stops, now
+            )
+        except Exception as exc:  # sink 는 주문 경로를 보호한다(emit 실패 ≠ 틱 중단)
+            log.warning("trade_journal_protect_failed", extra={"error": repr(exc)})
 
     return ProtectPhaseResult(
         manage_evals=manage_evals,
@@ -3020,6 +3059,7 @@ def order_tick(
     stale_protection: StaleProtectionParams | None = None,
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
+    journal: TradeJournalSink | None = None,
 ) -> OrderTickReport:
     """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
@@ -3080,7 +3120,7 @@ def order_tick(
         quarantined=quarantined, protective_blocked=protective_blocked,
         candidate_symbols=candidate_symbols, expired_symbols=expired_symbols,
         scheduler=scheduler, now_mono=now_mono, account_equity=account_equity,
-        alert=alert, trading_date=trading_date,
+        alert=alert, trading_date=trading_date, journal=journal, now=effective_now,
     )
     holdings = sync_phase.holdings
     held_qty = sync_phase.held_qty
@@ -3104,6 +3144,7 @@ def order_tick(
         managed=managed, external=external, held_qty=held_qty,
         working_sell_symbols=working_sell_symbols, working_buy_symbols=working_buy_symbols,
         snapshots=snapshots, ledger=ledger, stale_params=stale_params, alert=alert,
+        journal=journal, now=effective_now,
     )
     manage_evals = protect_phase.manage_evals
     exit_submissions = protect_phase.exit_submissions
@@ -3321,6 +3362,9 @@ def run_order_loop(
         open_buys=dict(boot.open_buys),  # Fix D: carry surviving in-flight intents across the restart
         peak_equity_krw=boot.peak_equity_krw,  # A3: restore durable cumulative-DD high-water mark
     )
+    # flow/10 학습루프 sink: TradeEvent 를 partition.log_dir/trade_events.jsonl 로 흘린다(alerts.jsonl·
+    # risk_score.jsonl 형제 위치). 가산 관측 — 주문/체결/realized 경로 무변경(order_tick 이 fail-soft 호출).
+    journal = TradeJournalSink(runtime.partition.log_dir)
     # Surface the boot reconcile outcome ONCE up front (Risk Reviewer MAJOR-1): the supervised
     # entry only logged the LiveRuntime summary, so clamp/surplus survivors — real bot inventory
     # held but NOT managed (re-protection deferred) — were never alerted at boot. They are
@@ -3423,6 +3467,7 @@ def run_order_loop(
                 stale_protection=stale_protection,
                 scheduler=scheduler,       # P2-2: None → uniform poll (back-compat); set → adaptive budget
                 now_mono=tick_mono,
+                journal=journal,           # flow/10: 가산 TradeEvent sink(주문 경로 무변경·fail-soft)
             )
         )
         # Persist the post-tick managed set so a restart re-derives the CURRENT positions (not the

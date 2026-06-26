@@ -16,6 +16,7 @@ positions / orders directly to exercise the paths live data never reaches.
 """
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import httpx
@@ -44,6 +45,7 @@ from v3_trader.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
+from v3_trader.runtime.trade_journal_sink import TradeJournalSink
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -1436,3 +1438,98 @@ def test_order_tick_gross_counts_naked_boot_blocked_holding(tmp_path):
     assert "000660" not in report.managed_symbols
     assert report.gross_exposure_krw == 1_000_000.0  # 100 * 10_000, counted despite no Position
     assert report.gross_exposure_pct == pytest.approx(10.0)
+
+
+# --------------------------- flow/10: TradeJournalSink 가산성(order-path 무변경) ---------------------------
+
+
+def test_journal_sink_does_not_change_order_path(tmp_path):
+    """flow/10 가산성: journal=sink 를 붙인 FULL_EXIT 틱이 order-path 결과(제출/포지션/리포트)를 1bit도
+    바꾸지 않고, 부가로 TradeEvent(EXIT_SIGNAL)만 흘린다. 동일 시나리오를 journal 有/無로 각각 돌려
+    (별 OSM/managed) exit_submissions·managed·realized 가 동일함을 실증한다."""
+    # without journal
+    rt_runtime_a, rt_a, _, _ = _rt(tmp_path / "a", rows=[_balance_row(SYM, 10)], price=68000.0)
+    managed_a = {SYM: _position()}
+    rep_a = order_tick(rt_runtime_a, rt_a, managed_a, now=_FRI_MIDDAY)
+
+    # with journal — in-session 진입을 모사해 trade_id 를 부여(seeded 포지션엔 build 이력이 없으므로).
+    rt_runtime_b, rt_b, _, _ = _rt(tmp_path / "b", rows=[_balance_row(SYM, 10)], price=68000.0)
+    sink = TradeJournalSink(tmp_path / "journal")
+    sink.trade_id_by_symbol[SYM] = "entry-oid-1"
+    managed_b = {SYM: _position()}
+    rep_b = order_tick(rt_runtime_b, rt_b, managed_b, now=_FRI_MIDDAY, journal=sink)
+
+    # order-path 결과 동일(가산성): 제출 수·동작·수량·잔존 관리 포지션·realized.
+    assert rep_a.exits_submitted == rep_b.exits_submitted == 1
+    assert rep_a.exit_submissions[SYM].action == rep_b.exit_submissions[SYM].action == "full_exit"
+    assert rep_a.exit_submissions[SYM].qty == rep_b.exit_submissions[SYM].qty == 10
+    assert rep_a.managed_symbols == rep_b.managed_symbols == frozenset({SYM})
+    assert managed_a[SYM].current_stop == managed_b[SYM].current_stop  # 미변형(deferred)
+    assert rep_a.mtm_realized_krw == rep_b.mtm_realized_krw
+
+    # 부가 emit: EXIT_SIGNAL 한 건이 trade_events.jsonl 로 흘렀다(주문 경로 무관·관측 전용).
+    journal_path = tmp_path / "journal" / "trade_events.jsonl"
+    assert journal_path.exists()
+    kinds = [json.loads(line)["event_type"] for line in journal_path.read_text().splitlines() if line]
+    assert "EXIT_SIGNAL" in kinds
+
+
+def test_journal_emit_failure_never_breaks_tick(tmp_path, monkeypatch):
+    """fail-soft: sink emit 이 예외를 던져도 order tick 은 정상 완료(주문 보호 우선)."""
+    rt_runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    sink = TradeJournalSink(tmp_path / "journal")
+
+    def _boom(_event):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sink._writer, "emit", _boom)  # I/O 폭발 모사
+    managed = {SYM: _position()}
+    report = order_tick(rt_runtime, rt, managed, now=_FRI_MIDDAY, journal=sink)
+
+    # emit 이 전부 실패해도 청산 제출은 정상.
+    assert report.exits_submitted == 1
+    assert report.exit_submissions[SYM].submitted is True
+
+
+def test_journal_observe_method_exception_never_breaks_tick(tmp_path, monkeypatch):
+    """fail-soft(call-site 층): observe_sync/observe_protect 자체가 (emit 도달 전) 예외를 던져도 order_loop
+    의 phase try/except 가 잡아 order tick 은 정상 완료. inner _emit 이 아닌 바깥 가드를 직접 검증."""
+    rt_runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=68000.0)
+    sink = TradeJournalSink(tmp_path / "journal")
+    sink.trade_id_by_symbol[SYM] = "entry-oid-1"
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("logic bug inside observe_* before any emit")
+
+    monkeypatch.setattr(sink, "observe_sync", _boom)
+    monkeypatch.setattr(sink, "observe_protect", _boom)
+    managed = {SYM: _position()}
+    report = order_tick(rt_runtime, rt, managed, now=_FRI_MIDDAY, journal=sink)
+
+    assert report.exits_submitted == 1  # observe_* 예외에도 주문 경로 생존
+    assert report.exit_submissions[SYM].submitted is True
+
+
+def test_journal_trade_closed_through_order_tick(tmp_path):
+    """flow/10 통합(finding 5): 실 order_tick 2틱(제출→fill pop)을 거쳐 TRADE_CLOSED 가 기록되고, D'' pop
+    직전 pre_exit 스냅샷에서 읽은 청산 직전 포지션으로 exit_reason(PROTECTIVE=current==initial)·
+    realized_gross 가 정확. pre_exit capture-before-pop 배선의 실증(unit 의 hand-feed 가 아님)."""
+    runtime, rt, hbox, _ = _rt(tmp_path / "rt", rows=[_balance_row(SYM, 10)], price=68000.0)
+    sink = TradeJournalSink(tmp_path / "journal")
+    sink.trade_id_by_symbol[SYM] = "entry-oid-1"  # in-session 진입 추적 모사(seeded 포지션)
+    ledger = LoopLedger()
+    managed = {SYM: _position()}  # current_stop == initial_stop (한 번도 raise 안 됨 → PROTECTIVE)
+
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY, journal=sink)  # 틱1: SELL 제출 + 사유 스탬프
+    hbox["rows"] = []  # SELL 체결 → 잔고 flat
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY, journal=sink)  # 틱2: fill 적용 → pop
+
+    assert SYM not in managed
+    events = [json.loads(line) for line
+              in (tmp_path / "journal" / "trade_events.jsonl").read_text().splitlines() if line]
+    closed = [e for e in events if e["event_type"] == "TRADE_CLOSED"]
+    assert len(closed) == 1
+    out = closed[0]["payload"]
+    assert out["exit_reason"] == "PROTECTIVE_STOP_HIT"  # pre_exit pos: current==initial
+    assert out["closed_qty"] == 10
+    assert out["pnl"]["realized_gross_pnl_krw"] == pytest.approx((68000.0 - 70000.0) * 10)
