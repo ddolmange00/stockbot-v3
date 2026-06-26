@@ -73,6 +73,12 @@ from engine.orchestration.runtime.candidate_state import (
     derive_runtime_candidate_state,
 )
 from engine.orchestration.runtime.heartbeat import make_heartbeat_writer, safe_fire
+from engine.orchestration.runtime.live_boot import (
+    LiveRuntime,
+    QuoteStack,
+    build_live_runtime,
+    build_quote_stack,
+)
 from engine.orchestration.runtime.observe_scheduler import (
     ObserveScheduler,
     SchedulerParams,
@@ -111,12 +117,6 @@ from out_telegram.alerts import (
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed
 from v3_trader.execution.kis_order_records import BalanceParseError, Holding
-from v3_trader.runtime.live_boot import (
-    LiveRuntime,
-    QuoteStack,
-    build_live_runtime,
-    build_quote_stack,
-)
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
 # producer for KIS yet, so the dry-run feeds raw_rvol=0.0 exactly as the loop's

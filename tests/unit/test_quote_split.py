@@ -19,10 +19,10 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from engine.orchestration.runtime.live_boot import build_live_runtime, build_quote_stack
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.config import KisConfigError, from_trader_quote_settings
 from engine.shared.utils.env_loader import Settings
-from v3_trader.runtime.live_boot import build_live_runtime, build_quote_stack
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"

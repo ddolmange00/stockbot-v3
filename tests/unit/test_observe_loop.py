@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from engine.entry.execution.position_ownership import OwnershipStatus
+from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.observe_scheduler import (
     ObserveScheduler,
     SchedulerParams,
@@ -31,7 +32,6 @@ from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_client import KisApiError
 from v3_trader.execution.kis_order_records import BalanceParseError
-from v3_trader.runtime.live_boot import build_live_runtime
 from v3_trader.runtime.observe_loop import (
     CandidateReloader,
     CandidateScanCorruptError,

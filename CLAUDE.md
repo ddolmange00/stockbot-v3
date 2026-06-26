@@ -313,8 +313,10 @@ runtime/`(sub-package·docstring-only __init__). **leaf 7파일**(heartbeat·hea
 observe_scheduler·candidate_state·supervisor) git mv R100·**로직 byte-identical**(원본 blob 대비 비-import/비-pathref
 변경 0)·intra-deps engine→engine clean·transitional backward ref 0·소비처 15 재배선 import-only·codex-safety.md
 supervisor 경로 갱신(drift test 강제)·순환 0·import smoke·pytest 4438 회귀 0·ruff clean·자체검수(Codex 금지=owner).
-**잔여 12/runtime**: live_boot(21소비처)·observe_loop(15·loop)·**order_loop+trade_journal_sink(★order-path crown·
-4000줄·byte-identity 최후·focused 세션)**·orchestrator(TradingLoop)·boot(main.py). 미커밋→이 세션 커밋.
+**live_boot ✅**(git mv R100·로직 byte-identical·run_context/run_mode 이미 engine·v3_trader.execution.kis_* transitional
+backward ref[순환 0]·소비처 11 재배선 import-only·rate_limiter docstring 갱신·pytest 4438 회귀 0·ruff clean).
+**잔여 12/runtime**: observe_loop(15·loop)·**order_loop+trade_journal_sink(★order-path crown·4000줄·byte-identity
+최후·focused 세션 권장)**·orchestrator(TradingLoop)·boot(main.py).
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 

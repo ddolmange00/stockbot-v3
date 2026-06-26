@@ -4,7 +4,7 @@ A per-process throttle shared by EVERY KIS call a process makes. KIS rate-limits
 single app key process-wide (EGW00201), so the limiter is constructed ONCE per
 process and injected into every :class:`~engine.shared.kis.transport.KisTransport`. In the
 trader the read-only client (snapshots) and the order client (submissions) share
-ONE instance via :class:`~v3_trader.runtime.live_boot.LiveRuntime`, so the process
+ONE instance via :class:`~engine.orchestration.runtime.live_boot.LiveRuntime`, so the process
 budget is honoured rather than double-counted; the scanner builds its own.
 
 Two INDEPENDENT behaviours:

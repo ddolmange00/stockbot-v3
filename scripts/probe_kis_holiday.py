@@ -40,8 +40,8 @@ def _build_client(settings, *, quote_namespace: bool):
         return build_quote_client(settings), settings.get("KIS_ENV")
     import httpx
 
+    from engine.orchestration.runtime.live_boot import build_quote_stack
     from engine.shared.kis.client import KisReadOnlyClient
-    from v3_trader.runtime.live_boot import build_quote_stack
 
     stack = build_quote_stack(settings, http=httpx.Client())
     if stack is None:
