@@ -146,6 +146,17 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 
 **정합성:** "안전 크리티컬/퀀트" 행 = Codex 교차호출 의무 영역 → 완료 선언 전 해당 슬래시 1회 필수. 서브에이전트 동원 시 위 "sub-agent output 필수 항목" 준수.
 
+### 차용 글로벌 스킬 (2026-06-26, ~/aibrain) + V3 우선 규칙
+
+대표님 "공격적 차용" 지시로 외부 ~/aibrain의 superpowers·sovereign·cc-thinking 팩을 글로벌 설치(`~/.claude/skills/`, 자동로드). 유용 스킬: **systematic-debugging**(root-cause-tracing·defense-in-depth 기법)·**test-driven-development**·**writing-plans**/**executing-plans**·**verification-before-completion**·**dispatching-parallel-agents**·**subagent-driven-development**·**requesting/receiving-code-review**·**using-git-worktrees**·**code-autopsy**·**pre-push**(push 전 시크릿 12패턴 차단=V3 누출 paranoia와 정합)·**session-checkpoint**·**scope**/**freeze**(스코프 락)·**stepback**·**goal-lock**·**project-check/init**·**thinking-models**(38 멘탈모델)·프로젝트 **brainstorming**(V3-적응).
+
+⚠️**이들은 raw 업스트림 = 다른 하니스 철학**. 호출해 따르되, **V3 SSOT가 항상 우선**(충돌 시 V3 승):
+- **불가침 floor 무시 금지**: 시크릿/KIS키/ENABLE_TRADING 방화벽·order-path 안전(합성스톱·kill·naked)·원칙 A(날조 금지)·원칙 G(미측정 팩터 라이브 가중 금지). 스킬이 이걸 건드리면 floor 우선.
+- **자율루프**: 스킬의 "유저 승인 전 코드 금지" HARD-GATE는 `/loop` 자율권한과 충돌 → autonomous 모드선 설계기록·자가검토만 하고 진행([[feedback-autonomous-loop-20260621]]).
+- **계획 SSOT**: spec/plan은 스킬 기본경로(`docs/superpowers/...`)가 아니라 **`flow/NN_*/plan`**. 별도 계획파일 금지.
+- **검수 SSOT**: requesting/receiving-code-review·verification은 보조. order-path 의무 교차는 여전히 `/codex-safety`+`/codex-redteam`+`deep-review`(internal_review.md 최상 강도).
+- `using-superpowers`(세션 시작 탈취 메타스킬)는 ⛔세션 대기 프로토콜과 충돌 → **비활성**.
+
 ---
 
 ## PHASES 업데이트 규칙 (2026-06-14 3파일 체계)
