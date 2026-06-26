@@ -268,9 +268,17 @@ current==initial isclose[raise-only]→PROTECTIVE/TRAILING·비청산→None·�
 `build_closed_trades`(TradeEvent→ClosedTrade[]·멱등 dedup·correction_of supersede·페어링·OPEN 포함·malformed honest-skip+
 경고·결정론). **계약 갭 해소**: `TradeEventType.ENTRY_SNAPSHOT` 추가(additive·payload=EntrySnapshot.to_dict()·"어느 event가
 snapshot 담는지 규약 부재" 해소). 신규 테스트 16·**pytest 4401→4417** 회귀 0·ruff clean·import smoke·순환 0·자체 적대검수
-(thinking-models 렌즈)clean. ⚠️**모델-독립 교차 없음**(owner Codex 금지 지시)·PURE라 잔여 낮음. **⇒ 잔여 stage 10 = order-path
-슬라이스**(공유계약 `entry_finalized`+ManageContext 확장 + order_loop 4-phase TradeEvent 가산 emit[byte-identity·fail-soft]).
-⚠️**검수 충돌(owner 재확인 필요)**: STATUS는 stage10 "Codex 금지"인데 order-path emit은 표준상 Codex 최상 → emit 슬라이스 착수 전 결정.
+(thinking-models 렌즈)clean. ⚠️**모델-독립 교차 없음**(owner Codex 금지 지시)·PURE라 잔여 낮음.
+**[2026-06-26 sink writer ✅ (`59ec00a`)]**: `TradeJournalWriter`(engine/exit_attribution/journal_writer·TradeEvent→
+trade_events.jsonl append·event_logs.EventLogWriter 패턴+append_jsonl 재사용·원칙 D·세션 멱등 2층·order_loop 무접촉).
+신규 테스트 4(append·멱등·**round-trip writer→파일→read→builder→ClosedTrade**=학습루프 물리 경로 증명)·**pytest 4421**
+회귀 0·ruff clean. **owner 검수 결정=자체 스택만(Codex 계속 금지)**. **⇒ order_loop 무접촉 조각 전부 완료**(map_exit_reason·
+build_closed_trades·TradeJournalWriter·ENTRY_SNAPSHOT 계약·round-trip 증명). **⇒⇒ 잔여 stage 10 = ONLY order_loop
+call-site emit 배선**(byte-identity critical·최고위험): 공유계약 `entry_finalized`+ManageContext 확장(bars_held·mfe_r·atr) +
+4-phase emit 지점(_build_position_on_fill/_grow_position=FILL·_tick_protect manage=STOP_MOVED/EXIT_SIGNAL·entry-terminal=
+EntrySnapshot[has_working_buy=False gate]·_apply_exit_fills 완전청산=TRADE_CLOSED+ClosedOutcome[excursions from high_water·
+holding_seconds·compute_pnl_attribution]) + fail-soft try/except. **다음 세션=이 한 슬라이스 집중**(2641줄 order_loop 정독·
+byte-identity 증명·deep-review 하니스·자체 스택). git diff로 주문/체결/realized 경로 1bit 무변경 실증.
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
