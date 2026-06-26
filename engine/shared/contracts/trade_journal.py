@@ -87,9 +87,13 @@ class TradeEventType(StrEnum):
     ORDER_ACKED = "ORDER_ACKED"
     FILL = "FILL"
     PARTIAL_FILL = "PARTIAL_FILL"
+    # entry BUY terminal(VWAP 확정·flow/10 §2)에서 1회 emit — payload = EntrySnapshot.to_dict().
+    # builder(build_closed_trades)가 trade의 진입 동결을 식별하는 계약 이벤트. STATUS "어느 event가
+    # EntrySnapshot 담는지 규약 부재" 해소(builder·sink 공유 계약, slice 5 sink가 이 타입으로 emit).
+    ENTRY_SNAPSHOT = "ENTRY_SNAPSHOT"
     STOP_MOVED = "STOP_MOVED"
     EXIT_SIGNAL = "EXIT_SIGNAL"
-    TRADE_CLOSED = "TRADE_CLOSED"
+    TRADE_CLOSED = "TRADE_CLOSED"  # payload = ClosedOutcome.to_dict() (완전 청산)
     CORRECTION = "CORRECTION"  # overwrite 아님 — correction_of로 정정 대상 참조
 
 

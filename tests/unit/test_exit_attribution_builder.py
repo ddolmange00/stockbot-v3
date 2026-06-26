@@ -1,0 +1,218 @@
+"""flow/10 exit_attribution 순수 슬라이스 — map_exit_reason + build_closed_trades."""
+
+from __future__ import annotations
+
+from engine.exit_attribution import build_closed_trades, map_exit_reason
+from engine.shared.contracts.trade_journal import (
+    ClosedOutcome,
+    EntrySnapshot,
+    ExitReason,
+    ExitTier,
+    Market,
+    TradeEvent,
+    TradeEventType,
+    TradeFill,
+    TradeSide,
+    TradeStatus,
+    make_event_id,
+)
+
+# ----------------------------------------------------------------------------- map_exit_reason
+
+
+def test_stop_hit_protective_when_stop_not_raised():
+    c = map_exit_reason("stop_hit", current_stop=9000.0, initial_stop=9000.0)
+    assert c is not None
+    assert c.exit_reason is ExitReason.PROTECTIVE_STOP_HIT
+    assert c.exit_tier is ExitTier.FINAL
+
+
+def test_stop_hit_trailing_when_stop_raised():
+    c = map_exit_reason("stop_hit", current_stop=9500.0, initial_stop=9000.0)
+    assert c is not None
+    assert c.exit_reason is ExitReason.TRAILING_STOP_HIT
+    assert c.exit_tier is ExitTier.FINAL
+
+
+def test_stop_hit_protective_within_isclose_tolerance():
+    # raise-only invariant: 부동소수 미세차는 "안 올림"으로(보호) 분류.
+    c = map_exit_reason("stop_hit", current_stop=9000.0 + 1e-12, initial_stop=9000.0)
+    assert c is not None and c.exit_reason is ExitReason.PROTECTIVE_STOP_HIT
+
+
+def test_tp1_maps_take_profit_tier1():
+    c = map_exit_reason("tp1_partial_breakeven_stop", current_stop=9000.0, initial_stop=9000.0)
+    assert c is not None
+    assert c.exit_reason is ExitReason.TAKE_PROFIT
+    assert c.exit_tier is ExitTier.TP1
+
+
+def test_tp2_maps_take_profit_tier2():
+    c = map_exit_reason("tp2_partial_start_trail", current_stop=9500.0, initial_stop=9000.0)
+    assert c is not None
+    assert c.exit_reason is ExitReason.TAKE_PROFIT
+    assert c.exit_tier is ExitTier.TP2
+
+
+def test_non_exit_reasons_return_none():
+    for reason in ("trail_raise", "hold", "data_unreliable_hold", "already_exited"):
+        assert map_exit_reason(reason, 9000.0, 9000.0) is None
+
+
+def test_unmapped_reason_is_honest_unknown_not_fabricated():
+    c = map_exit_reason("some_future_reason", 9000.0, 9000.0)
+    assert c is not None
+    assert c.exit_reason is ExitReason.UNKNOWN_RECONCILED_EXIT
+    assert c.exit_tier is ExitTier.NONE
+
+
+def test_governor_exit_reason_overrides_string():
+    # governor(flow/09)가 typed ExitReason 직접 전달 → string 무시·FINAL leg.
+    c = map_exit_reason(
+        "hold", 9000.0, 9000.0, governor_exit_reason=ExitReason.TIME_STOP
+    )
+    assert c is not None
+    assert c.exit_reason is ExitReason.TIME_STOP
+    assert c.exit_tier is ExitTier.FINAL
+
+
+# ----------------------------------------------------------------------------- build_closed_trades
+
+
+def _entry(trade_id: str, ts: str = "2026-06-26T01:00:00Z") -> EntrySnapshot:
+    return EntrySnapshot(
+        trade_id=trade_id,
+        symbol="005930",
+        market=Market.KOSPI,
+        side=TradeSide.LONG,
+        entry_decision_ts=ts,
+        target_qty=10,
+        entry_avg_fill_price_krw=10000.0,
+        initial_stop_price_krw=9000.0,
+        initial_risk_per_share_krw=1000.0,
+    )
+
+
+def _entry_ev(trade_id: str, ts: str = "2026-06-26T01:00:00Z") -> TradeEvent:
+    return TradeEvent(
+        event_id=make_event_id("entry", trade_id, None, 10, 10000.0, ts),
+        event_type=TradeEventType.ENTRY_SNAPSHOT,
+        trade_id=trade_id,
+        ts=ts,
+        payload=_entry(trade_id, ts).to_dict(),
+    )
+
+
+def _fill_ev(trade_id: str, qty: int, price: float, fill_id: str, ts: str) -> TradeEvent:
+    fill = TradeFill(side=TradeSide.LONG, qty=qty, price_krw=price, ts=ts, fill_id=fill_id)
+    return TradeEvent(
+        event_id=make_event_id("fill", trade_id, fill_id, qty, price, ts),
+        event_type=TradeEventType.FILL,
+        trade_id=trade_id,
+        ts=ts,
+        payload=fill.to_dict(),
+    )
+
+
+def _closed_ev(trade_id: str, ts: str) -> TradeEvent:
+    outcome = ClosedOutcome(
+        exit_reason=ExitReason.TAKE_PROFIT, exit_tier=ExitTier.FINAL, closed_qty=10
+    )
+    return TradeEvent(
+        event_id=make_event_id("closed", trade_id, None, 10, 0.0, ts),
+        event_type=TradeEventType.TRADE_CLOSED,
+        trade_id=trade_id,
+        ts=ts,
+        payload=outcome.to_dict(),
+    )
+
+
+def test_happy_path_closed_trade():
+    events = [
+        _entry_ev("t1"),
+        _fill_ev("t1", 10, 10000.0, "f1", "2026-06-26T01:00:01Z"),
+        _closed_ev("t1", "2026-06-26T02:00:00Z"),
+    ]
+    trades = build_closed_trades(events)
+    assert len(trades) == 1
+    t = trades[0]
+    assert t.status is TradeStatus.CLOSED
+    assert t.entry.trade_id == "t1"
+    assert t.outcome is not None and t.outcome.exit_reason is ExitReason.TAKE_PROFIT
+    assert len(t.fills) == 1 and t.fills[0].qty == 10
+
+
+def test_open_trade_without_close():
+    events = [_entry_ev("t1"), _fill_ev("t1", 5, 10000.0, "f1", "2026-06-26T01:00:01Z")]
+    trades = build_closed_trades(events)
+    assert len(trades) == 1
+    assert trades[0].status is TradeStatus.OPEN
+    assert trades[0].outcome is None
+    assert not trades[0].alpha_eligible  # OPEN → cohort 제외
+
+
+def test_idempotent_duplicate_events_no_double_fill():
+    fill = _fill_ev("t1", 10, 10000.0, "f1", "2026-06-26T01:00:01Z")
+    events = [_entry_ev("t1"), fill, fill, _entry_ev("t1")]  # 재수신 중복
+    trades = build_closed_trades(events)
+    assert len(trades) == 1
+    assert len(trades[0].fills) == 1  # 멱등: 같은 event_id 한 번만
+
+
+def test_pairing_two_trades_routes_fills():
+    events = [
+        _entry_ev("t1", "2026-06-26T01:00:00Z"),
+        _entry_ev("t2", "2026-06-26T03:00:00Z"),
+        _fill_ev("t1", 10, 10000.0, "f1", "2026-06-26T01:00:01Z"),
+        _fill_ev("t2", 7, 20000.0, "f2", "2026-06-26T03:00:01Z"),
+    ]
+    trades = build_closed_trades(events)
+    assert [t.entry.trade_id for t in trades] == ["t1", "t2"]  # 결정론(ts 오름차순)
+    by_id = {t.entry.trade_id: t for t in trades}
+    assert by_id["t1"].fills[0].qty == 10
+    assert by_id["t2"].fills[0].qty == 7
+
+
+def test_trade_without_entry_snapshot_is_skipped():
+    events = [_fill_ev("orphan", 10, 10000.0, "f1", "2026-06-26T01:00:01Z")]
+    assert build_closed_trades(events) == []
+
+
+def test_correction_supersedes_target_fill():
+    bad = _fill_ev("t1", 99, 10000.0, "fbad", "2026-06-26T01:00:01Z")
+    good = TradeEvent(
+        event_id="corr-1",
+        event_type=TradeEventType.FILL,
+        trade_id="t1",
+        ts="2026-06-26T01:00:02Z",
+        payload=TradeFill(
+            side=TradeSide.LONG, qty=10, price_krw=10000.0, ts="2026-06-26T01:00:02Z", fill_id="fgood"
+        ).to_dict(),
+        correction_of=bad.event_id,
+    )
+    trades = build_closed_trades([_entry_ev("t1"), bad, good])
+    assert len(trades) == 1
+    qtys = sorted(f.qty for f in trades[0].fills)
+    assert qtys == [10]  # superseded bad(99) 제외, good(10)만
+
+
+def test_determinism_sorted_by_ts_then_id():
+    events = [
+        _entry_ev("z", "2026-06-26T05:00:00Z"),
+        _entry_ev("a", "2026-06-26T01:00:00Z"),
+        _entry_ev("m", "2026-06-26T01:00:00Z"),
+    ]
+    trades = build_closed_trades(events)
+    assert [t.entry.trade_id for t in trades] == ["a", "m", "z"]
+
+
+def test_malformed_entry_payload_skipped_not_crash():
+    bad_entry = TradeEvent(
+        event_id="e-bad",
+        event_type=TradeEventType.ENTRY_SNAPSHOT,
+        trade_id="t1",
+        ts="2026-06-26T01:00:00Z",
+        payload={"trade_id": "t1"},  # required 필드 누락
+    )
+    # 크래시 없이 skip.
+    assert build_closed_trades([bad_entry]) == []
