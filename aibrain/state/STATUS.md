@@ -215,6 +215,15 @@ observe=**진입-측** shadow(체결無→포지션 관리/청산 라이프사�
 (order_loop 무접촉·순수·단위테스트) → order_loop 4-phase(`_tick_entry`/`_tick_protect`/`_tick_sync`)에 TradeEvent 가산 emit
 (byte-identity·멱등 make_event_id·fail-soft·look-ahead 구조분리). 그 후 12 runtime(loops→engine 이관)/orchestrator. SSOT=
 `flow/ATTENDED_PROGRAM.md`+`flow/10_exit_attribution/plan/01_sink_builder.md`. (flow/08 분해는 이미 완료 `3f618b6`.)
+**[2026-06-26 stage 10 PURE 슬라이스 ✅ (`c1f7842`)]**: order_loop 무접촉 순수 조각 먼저(zero order-path 위험·완전 단위테스트).
+`engine/exit_attribution/` 신설 — `map_exit_reason`(position_manager 실 reason verbatim grep→ExitReason/tier·stop_hit
+current==initial isclose[raise-only]→PROTECTIVE/TRAILING·비청산→None·미매핑→honest UNKNOWN·governor typed override) +
+`build_closed_trades`(TradeEvent→ClosedTrade[]·멱등 dedup·correction_of supersede·페어링·OPEN 포함·malformed honest-skip+
+경고·결정론). **계약 갭 해소**: `TradeEventType.ENTRY_SNAPSHOT` 추가(additive·payload=EntrySnapshot.to_dict()·"어느 event가
+snapshot 담는지 규약 부재" 해소). 신규 테스트 16·**pytest 4401→4417** 회귀 0·ruff clean·import smoke·순환 0·자체 적대검수
+(thinking-models 렌즈)clean. ⚠️**모델-독립 교차 없음**(owner Codex 금지 지시)·PURE라 잔여 낮음. **⇒ 잔여 stage 10 = order-path
+슬라이스**(공유계약 `entry_finalized`+ManageContext 확장 + order_loop 4-phase TradeEvent 가산 emit[byte-identity·fail-soft]).
+⚠️**검수 충돌(owner 재확인 필요)**: STATUS는 stage10 "Codex 금지"인데 order-path emit은 표준상 Codex 최상 → emit 슬라이스 착수 전 결정.
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
