@@ -12,9 +12,12 @@ from __future__ import annotations
 
 from engine.exit_attribution.closed_trade_builder import build_closed_trades
 from engine.exit_attribution.exit_reason_map import ExitClassification, map_exit_reason
+from engine.exit_attribution.journal_writer import TRADE_EVENTS_LOG, TradeJournalWriter
 
 __all__ = [
+    "TRADE_EVENTS_LOG",
     "ExitClassification",
+    "TradeJournalWriter",
     "build_closed_trades",
     "map_exit_reason",
 ]
