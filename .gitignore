@@ -67,3 +67,4 @@ aibrain/state/locks/*.lock
 
 # Claude Code: 머신-로컬 설정 오버라이드(절대경로/로컬 권한). settings.json은 공유=추적.
 .claude/settings.local.json
+.run/
