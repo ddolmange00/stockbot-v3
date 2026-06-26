@@ -178,6 +178,43 @@ top_n·reject 불변·drift-guard 5]·fail-soft·None→scout fallback). **Codex
 S3b swing measurement vote**(swing 신호 rs_rating·factor_momentum·trend_state·htf 등 raw emit → SWING_PROFILE 채움 →
 swing_context_score 분리·231 해소·day/swing 완전 분리=대표님 목표)→S4 forward IC runner(기존 stratified/FDR/DSR 재사용).
 그 후 Phase 2-③ 메타-배분기(portfolio_allocator→sleeve risk-parity+¼-Kelly).
+**[S3b-1~7 ✅ swing family 스코어링 완료 — 231 해소·day/swing 완전 분리 (`ea911af`→`3880baf`)]**: swing은
+day의 linear mid-rank로 못 쓰는 비단조/categorical/percentile 신호라 **family 2-level 합성**(family 내/간
+available-mean·§156·`_swing_family_scores`·coverage 게이트 없음=단일-factor 무회귀)으로 분리. **5/6 family
+완료**: ①reversion(connors band half-open·pullback band closed·`reversion_band` hi_inclusive) ②trend_quality
+(trend_state equal-step ordinal·기존 cohort vote 단일 compute 재사용) ③support_structure(SUPPORT_ZONE 태그
+ordinal·engine_votes READ·재compute 0) ④value_quality(piotroski/SUE coarse 태그 2-level binary) ⑤momentum
+(rs_rating affine `((r-1)/98)*100`·**BYPASS normalize**=per-candidate scorer라 횡단면 재rank 0·rs_rating_vote
+rating raw unconditional emit). 전부 sign-only·frozen 경계·신규 매직 0(§169)·context_score(정렬) 불변·day
+byte-identical·trade-inert·각 Codex /codex-quant[xhigh] GO(C/M 0). 신규 태그→ordinal `_TAG_ORDINAL_FACTORS`
+테이블. **pytest 4401**(4329→4401·회귀 0)·ruff clean. **⛔ 6번째 family accumulation = owner #5 명시
+defer**(flow/OBI·Phase 3 sleeve 소비는 flow 검증 후)·**S4 forward IC = owner #1 defer**(봇-off·forward
+데이터 부재·shadow 가동 필요)·**SUE monotone-rank·quantile-bucket·KR D2 2-prior = §177 후속**. ⚠️momentum
+provider(KrxRsRatingProvider)는 live PREMARKET_DAILY만 배선→measurement_close 경로는 momentum absent→
+fallback(graceful·S4 forward 측정엔 measurement 경로 rs_rating 배선 필요=forward 후속). **⇒ /loop s1~s4
+swing 스코어링 substrate 봇-off ceiling 도달**(theory-complete 5/6 family)·잔여는 전부 owner/봇-가동 게이트.
+**다음(owner 결정)**: accumulation flow 배선 / S4 forward IC(measurement 경로 provider) / Phase 2-③
+메타-배분기(portfolio_allocator→sleeve) / 봇 가동(shadow forward 시작). SSOT=flow/04_ranking_scenario/plan/
+day_swing_scoring.md §10.
+**[2026-06-26 봇 가동 런처 + shadow 결정 — attended 착수 대기 (대표님 "봇 켜고 attended 배선[10→12→orchestrator] 착수")]**:
+봇 실행 명령어 신설 `scripts/restart_bot.sh`(CRYPTO_PROJECT UX: start/--force/--stop/--status/scan/sweep). **세 진입점은
+이미 완전 배선·하드닝**(`v3_discord.main`·`v3_trader.runtime.observe_loop`·`order_loop` main()+`__main__`→run_supervised_order_loop·
+KST 09:00–15:20 세션게이트[is_kr_continuous_session] 내장; STATUS "12 runtime attended"=engine/ **재배치** 미완일 뿐 실행은 가능—
+초기 "미배선" 판단은 grep head 절단 오류·정정). order-path 코드 변경 0 = 순수 셸 런처. **자동 스캔 스케줄러 내장**(KST 08:30
+장전·10:00/11:30 장중·16:10 측정 자동 → scan_runner→shared/candidates→CandidateReloader 자동 픽업·**윈도우 게이트**[15시 기동
+시 밀린 4개 일괄실행 안 함·해당 윈도우 슬롯만·분당 1스캔]·**catch-up**[8:30 이후 켜면 즉시]·**재시작 dedup**[.run/ 마커 날짜별
+디스크 영속→stop_all은 *.pid만 삭제→재시작 중복스캔 0]·3회실패 포기·지난날 마커 청소). 자체 blind 적대 서브에이전트 검수
+(Codex 미호출=owner 지시) GO-with-fixes→MAJOR(orphan sweep 과살상=무관 매매루프 SIGKILL→자동sweep 제거·명시 `sweep` 분리)·
+MINOR(PID재사용 ps cross-check·중복기동 거부·로그 10MB 로테이션) 반영·정직표기 **no cross-model**. **봇 가동 방식 owner 결정=
+shadow 기본**(대표님: paper=KIS 모의 호가창=가짜 체결→실거래와 다름 지적; shadow=observe_loop 실시세 would_trigger 반사실 기록·
+주문/체결 0·ENABLE_TRADING 불필요=실거래 환경에 충실). 런처 default paper→shadow 전환(`MODE=shadow|paper`). 정직 한계:
+observe=**진입-측** shadow(체결無→포지션 관리/청산 라이프사이클 시뮬 안 함)→**풀-라이프사이클 faithful shadow(관리·청산까지
+반사실·실데이터·가짜체결 없이)는 stage 10 + ATTENDED_PROGRAM step4(governor SHADOW) 구축 대상**. `.py` 변경 0→pytest **4401**
+무영향. 미커밋→이 세션 커밋. **다음 세션(owner 지시)=stage 10 통째**(flow/10 학습 sink·order-path·자체 적대검수[Codex 금지]):
+순서=공유계약 `entry_finalized`+ManageContext 메타(bars_held·mfe_r·atr) → `map_exit_reason` 순수+`build_closed_trades` 빌더
+(order_loop 무접촉·순수·단위테스트) → order_loop 4-phase(`_tick_entry`/`_tick_protect`/`_tick_sync`)에 TradeEvent 가산 emit
+(byte-identity·멱등 make_event_id·fail-soft·look-ahead 구조분리). 그 후 12 runtime(loops→engine 이관)/orchestrator. SSOT=
+`flow/ATTENDED_PROGRAM.md`+`flow/10_exit_attribution/plan/01_sink_builder.md`. (flow/08 분해는 이미 완료 `3f618b6`.)
 ⚠️models.py 충돌→sub-package 유지. §5b 추가: L(entry trigger fail-open)·M(paper_broker 입력검증).
 ⚠️교훈: 신규 engine 패키지=mkdir+__init__ 선생성 후 git mv. 봇 off. 문서 구경로=migration-end 일괄.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
