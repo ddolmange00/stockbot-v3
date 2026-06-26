@@ -56,6 +56,12 @@
   코드가 바뀌어도 stale 되지 않게. 특정 라인을 인용하면 인용 시점에 확인한 값만 쓴다.
 - 출처 못 찾으면 **빈칸 + "미확인"** 으로 둔다. 그럴듯하게 채우지 않는다(도구 스키마 *예시*는 출처 아님).
 
+## 7. 차용 자산 활용 (2026-06-26 ~/aibrain 차용 — 새 세션 자동 동원)
+> 규율 신설 아님. 아래 자산을 **활용하라**는 배선(기준 SSOT는 여전히 `.claude/rules/*`). floor 무시 금지(시크릿·order-path·원칙 A·원칙 G).
+- **thinking-models 스킬**(글로벌 38 멘탈모델·`~/.claude/skills/thinking-models`): 적대검수·설계검토 시 ad-hoc 페르소나 대신 **정식 렌즈**를 `references/`에서 읽어 적용. order-path={pre-mortem·red-team·inversion·margin-of-safety}, scanner/quant={bayesian·first-principles·second-order·steel-manning}, 디버깅={five-whys-plus·systematic·scientific-method}. 렌즈는 권위 아님 → 맹신 금지(§3) 유지.
+- **업그레이드된 원칙**(흡수 완료, always-on): 원칙 **I**(체계적 디버깅 — Iron Law·재현우선·**다층 경계 계측**[scan→rank→write·order_tick 4-phase 입출력 로깅으로 어디서 깨지는지 증거부터]·backward tracing·3회 실패=아키텍처 의심) · 원칙 **D**(테스트 안티패턴 — mock 행위테스트/test-only/불완전 mock 금지) · 원칙 **B**("증거 먼저" — 검증 출력 인용 없이 PASS 주장 금지). 버그·테스트·완료 판단 시 이 절차를 따른다.
+- **글로벌 스킬 25종**(superpowers·sovereign·thinking-models) + 프로젝트 `brainstorming`(V3-적응): 필요 시 호출. ⚠️**raw 업스트림 ↔ V3 SSOT 충돌 시 V3 우선**(`workflow.md` 차용 가드레일): 스킬의 HARD-GATE("승인 전 코드 금지")는 /loop 자율과 충돌·spec은 flow/NN/plan(스킬 기본경로 아님)·검수 의무 교차는 여전히 Codex+deep-review. `using-superpowers`(세션탈취 메타)는 비활성.
+
 ## 안티패턴 (이 규율을 어기는 흔한 실패 — 하지 말 것)
 1. **라벨 채택**: Codex/ollama가 "CRITICAL"이라 해서 실코드 대조 없이 보고 → §3 위반(오탐 전파·멀쩡한 코드 파괴).
 2. **vibes 발견**: `파일:라인`·구체 재현 없이 "위험할 수 있음"만 보고 → §1·§5 위반. 재현 없으면 severity 강등.

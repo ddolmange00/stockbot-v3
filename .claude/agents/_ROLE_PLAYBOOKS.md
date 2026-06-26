@@ -25,7 +25,7 @@
 **언제**: 모듈/슬라이스 완성 후 미커버 경로·false-comfort 테스트 식별.
 **방법**:
 1. 분기 테이블(원칙 H)로 입력·상태·시간·데이터가용성 경우의 수 열거 → 어느 케이스가 **테스트 없나**.
-2. **거짓위안 탐지**: 통과하지만 (a)assert가 너무 약함 (b)fixture가 위험경로를 못 태움 (c)구조적으로 항상 참인 tautology (d)이름이 약속한 것보다 적게 검증. 각각 *왜* 거짓위안인지 1줄.
+2. **거짓위안 탐지**: 통과하지만 (a)assert가 너무 약함 (b)fixture가 위험경로를 못 태움 (c)구조적으로 항상 참인 tautology (d)이름이 약속한 것보다 적게 검증. 각각 *왜* 거짓위안인지 1줄. **+ 원칙 D 테스트 안티패턴 카탈로그 적용**: mock 행위테스트·프로덕션 test-only 메서드·불완전 mock(KIS/스키마 형상 미러 안 함)·의존성 미이해 mock·통합테스트 사후처리 = 거짓통과 신호로 지목.
 3. 발견한 빈틈은 **failing-test 스케치**(어떤 입력→무엇을 assert)로 구체화. 작성은 메인 Claude(이 역할은 식별).
 **출력**: 미커버 경로 목록(우선순위) + 각 빈틈의 테스트 스케치 + 거짓위안 테스트 지목. **안티패턴**: "더 많은 테스트 필요"만(구체 케이스 없이).
 
@@ -43,6 +43,7 @@
 1. **1순위 = `deep-review` 워크플로우**(`.claude/workflows/deep-review.js`, `Workflow({scriptPath, args})`):
    다관점 페르소나 → 반증(find→refute) → completeness. focus=`order-path`|`scanner-side`. args.context엔
    **계약·불변식만**(내 결론 주입 금지). 직접 spawn보다 이게 강함(반증 단계가 오탐 폐기).
+   - **페르소나 = thinking-models 정식 렌즈**(ad-hoc 금지·`~/.claude/skills/thinking-models/references/`): order-path={pre-mortem·red-team·inversion·margin-of-safety·via-negativa}, scanner/quant={bayesian·first-principles·second-order·steel-manning}. 충돌 가능 시 병렬(red-team+steel-manning+second-order)=deep-review 렌즈 다양성 규율(`internal_review.md §7`).
 2. **ollama narrow 병행**(모델 독립, 약함): 핵심 안전/측정 불변식 1개씩 **TRUE/FALSE+이유**로 deepseek-r1에
    질의 → **추론을 읽고**(라벨 X) 실코드 대조. order-path는 이게 유일한 *모델* 독립 신호(Codex 없을 때).
 3. **메인이 confirmed 전부 ground-truth**(실코드 grep/Read) 후에만 채택(맹신 금지, doctrine §3).

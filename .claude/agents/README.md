@@ -4,7 +4,7 @@
 
 ## 공유 규율 + 역할 플레이북 (모든 spawn의 기본, 2026-06-09)
 
-- **`_SHARED_DOCTRINE.md`** = 모든 서브에이전트 공유 *규율*(사실·역할경계·맹신금지·**Codex-optional 독립성 티어**·출력계약·드리프트·안티패턴). 코드화 에이전트는 본문 첫 줄에서 가리키고, **임시 spawn은 프롬프트에 한 줄 임베드**.
+- **`_SHARED_DOCTRINE.md`** = 모든 서브에이전트 공유 *규율*(사실·역할경계·맹신금지·**Codex-optional 독립성 티어**·출력계약·드리프트·**§7 차용자산 활용**[thinking-models 렌즈·업그레이드 원칙 I/D/B·글로벌 스킬+V3 우선]·안티패턴). 코드화 에이전트는 본문 첫 줄에서 가리키고, **임시 spawn은 프롬프트에 한 줄 임베드**.
 - **`_ROLE_PLAYBOOKS.md`** = 자체(Claude) spawn 역할별 *방법론*(explore/test-gap/parallel-impl/adversarial-review). Codex 구독과 무관하게 자체 spawn이 정밀히 일하도록(대표님 지침: Codex 과의존 회피).
 - **메인 spawn 시 한 줄 임베드**: `이 작업: .claude/agents/_SHARED_DOCTRINE.md 규율 + _ROLE_PLAYBOOKS.md §<역할>을 따른다(먼저 읽어라).` + 사실만 전달(내 결론 주입 금지=anchoring 차단).
 - **적대 검수 1순위 = `deep-review` 하니스**(`.claude/workflows/deep-review.js`, 다관점 find→refute). 단발 1렌즈보다 강함.
