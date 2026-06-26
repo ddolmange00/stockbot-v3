@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from v3_trader.runtime.supervisor import SupervisorParams, supervise
+from engine.orchestration.runtime.supervisor import SupervisorParams, supervise
 
 
 def _target(behaviors):

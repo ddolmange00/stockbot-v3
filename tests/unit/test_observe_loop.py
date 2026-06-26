@@ -17,6 +17,11 @@ import httpx
 import pytest
 
 from engine.entry.execution.position_ownership import OwnershipStatus
+from engine.orchestration.runtime.observe_scheduler import (
+    ObserveScheduler,
+    SchedulerParams,
+    Tier,
+)
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -35,11 +40,6 @@ from v3_trader.runtime.observe_loop import (
     build_observe_runtime,
     observe_once,
     run_observe_loop,
-)
-from v3_trader.runtime.observe_scheduler import (
-    ObserveScheduler,
-    SchedulerParams,
-    Tier,
 )
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"

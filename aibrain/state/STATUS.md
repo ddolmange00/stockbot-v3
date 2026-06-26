@@ -255,7 +255,19 @@ cross-restart/swing 미저널(day-sleeve intraday 완전동작)·excursions None
 4421→4438 회귀 0·ruff clean·byte-identity git diff 실증**. SSOT=flow/10/plan/02_emit_wiring.md. **⇒⇒ stage 10
 exit_attribution 물리 배선 완결**(map_exit_reason·build_closed_trades·writer·sink·order_loop emit·round-trip). 다음
 attended=12 runtime(observe_loop/supervisor+order_loop의 engine/ 이관)·orchestrator, 또는 봇 가동(shadow)→cohort 활성
-(setup_archetype plumbing+비용 배선=measure 슬라이스). 미커밋→이 세션 커밋.
+(setup_archetype plumbing+비용 배선=measure 슬라이스).
+**[2026-06-27 cohort 환류 봇-게이트 프레이밍 정정 (대표님 지적)]**: 제가 "배선(wiring)"과 "측정(data)"을 뭉쳐 틀리게
+말함. **봇은 코드 완성이 아니라 실거래 trade(숫자)를 만드는 역할일 뿐**. 봇-off 완성 가능(뼈대 flesh): ①setup_archetype
+배선(candidate→decision→EntrySnapshot) ②KR 비용 모델(결정론적 요율→realized_net/R) ③cross-restart/swing durable
+페어링 bridge. 봇/백테스트 데이터 필요(이론 불가): 실제 셋업별 edge **숫자** + family 가중 활성(원칙 G·multi-sleeve
+철학=research prior 시작·0/off 금지). → **archetype·비용·durable 페어링 = 봇-off flesh backlog**(후속 flow/10).
+**[2026-06-27 12/runtime leaf 인프라 이관 ✅ (대표님 "12 runtime 진행하자")]**: trader/runtime → `engine/orchestration/
+runtime/`(sub-package·docstring-only __init__). **leaf 7파일**(heartbeat·heartbeat_check·run_mode·run_context·
+observe_scheduler·candidate_state·supervisor) git mv R100·**로직 byte-identical**(원본 blob 대비 비-import/비-pathref
+변경 0)·intra-deps engine→engine clean·transitional backward ref 0·소비처 15 재배선 import-only·codex-safety.md
+supervisor 경로 갱신(drift test 강제)·순환 0·import smoke·pytest 4438 회귀 0·ruff clean·자체검수(Codex 금지=owner).
+**잔여 12/runtime**: live_boot(21소비처)·observe_loop(15·loop)·**order_loop+trade_journal_sink(★order-path crown·
+4000줄·byte-identity 최후·focused 세션)**·orchestrator(TradingLoop)·boot(main.py). 미커밋→이 세션 커밋.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 

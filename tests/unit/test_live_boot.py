@@ -4,10 +4,10 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from engine.orchestration.runtime.run_mode import SENTINEL_NAME, RunMode
 from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_config import KisConfigError
 from v3_trader.runtime.live_boot import build_live_runtime
-from v3_trader.runtime.run_mode import SENTINEL_NAME, RunMode
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-29T06:00:00+00:00"
@@ -102,7 +102,7 @@ def test_boot_asserts_run_id_mode_matches_partition(tmp_path, monkeypatch):
     resolve_partition ever derive different modes, boot fails closed rather than risk a cross-mode
     record landing in this partition."""
     import v3_trader.runtime.live_boot as lb
-    from v3_trader.runtime.run_mode import RunMode, RunModeError, make_run_id
+    from engine.orchestration.runtime.run_mode import RunMode, RunModeError, make_run_id
 
     # Force the run_id to be COUNTERFACTUAL-stamped while the partition stays PAPER (a simulated
     # derivation drift). The wired assert_run_id_mode must catch the mismatch.

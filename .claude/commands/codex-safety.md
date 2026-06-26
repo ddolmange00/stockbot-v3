@@ -8,7 +8,7 @@ description: Codex에게 라이브 주문경로 안전 감사를 위임한다(�
 - `v3_trader/runtime/order_loop.py` — order_tick A~I, 합성스톱(`_stale_protection`), naked 감지, MTM, build-on-fill, apply-exit-fill, resurrection 가드
 - `engine/entry/execution/kis_order_client.py` — paper AND enable_trading 이중게이트, prod 이중차단, ODNO 부재 fail-closed
 - `engine/entry/execution/order_reconciler.py` + `kis_paper_broker_view.py` — 체결가 소싱(SELL exit_context, PRICE_UNAVAILABLE diverge halt)
-- `engine/position/position_store.py` + `v3_trader/runtime/supervisor.py` — boot-rehydrate 6버킷, 재시작 합성스톱 재무장, crash-loop 서킷브레이커
+- `engine/position/position_store.py` + `engine/orchestration/runtime/supervisor.py` — boot-rehydrate 6버킷, 재시작 합성스톱 재무장, crash-loop 서킷브레이커
 - `engine/risk/kill_switch.py` — 매틱 재독, fail-safe active
 $ARGUMENTS
 

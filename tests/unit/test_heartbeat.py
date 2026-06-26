@@ -1,4 +1,4 @@
-"""v3_trader.runtime.heartbeat + heartbeat_check — liveness heartbeat (P1-2).
+"""engine.orchestration.runtime.heartbeat + heartbeat_check — liveness heartbeat (P1-2).
 
 검증 좌표(원칙 H): write/read 라운드트립·age 계산(naive→UTC·bad→None)·FAIL-SOFT(쓰기 실패 시 raise X)
 · check_loop 상태머신(ok/stale/stopped/absent/unknown)·에피소드 dedup(같은 at_utc 1회)·복구 재무장.
@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from engine.orchestration.runtime import heartbeat as hb
+from engine.orchestration.runtime import heartbeat_check as hc
 from engine.shared.utils.atomic_json import write_json
-from v3_trader.runtime import heartbeat as hb
-from v3_trader.runtime import heartbeat_check as hc
 
 
 class _FakeNotifier:

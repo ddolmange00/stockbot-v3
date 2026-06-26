@@ -4,12 +4,7 @@ from __future__ import annotations
 from engine.activation.watch.models import Archetype, WatchResult
 from engine.activation.watch.watcher import WatcherParams
 from engine.entry.entry_decider import TriggerIntent
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from v3_trader.runtime.observe_scheduler import (
+from engine.orchestration.runtime.observe_scheduler import (
     INTRADAY,
     SWING,
     ObserveScheduler,
@@ -19,6 +14,11 @@ from v3_trader.runtime.observe_scheduler import (
     candidate_family,
     classify_tier,
     compute_proximity,
+)
+from engine.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
 )
 
 _P = WatcherParams()  # chase_cap 3.0, wait_buffer 0.5, reclaim 1.5, pullback_band 1.0
