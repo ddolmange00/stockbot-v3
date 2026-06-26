@@ -89,6 +89,15 @@ context_score = scout_score 유지 (정렬 불변 = drift-guard 테스트로 계
 
 **KR momentum/reversion (D2)**: codex 글로벌(momentum 1순위)과 KR reversal 우세가 충돌 + broad claim low-confidence → **글로벌/KR 2-prior를 named frozen 경쟁가설로 pre-register**(Harvey-Liu-Zhu data-snooping 해독제). prior엔 방향만(momentum block↓·reversion block↑), 수치는 forward A/B. equal-within-family면 두 block 동일가중 시작 + KR 부호.
 
+### 4-b. 외부 차용 prior 후보 (forward A/B 대상·pre-register 2026-06-26, `~/aibrain` stocks 도메인)
+
+> 외부 라이브러리(IBD·Minervini 고전 셋업) 차용. **floor 준수**(원칙 G): sign-only·frozen·**LIVE 가중 0**·S4 forward IC(FDR/DSR joint) 통과 전 승격 금지. KR-적응 caveat 명시. shadow 측정 전용 named 경쟁가설로 등록(손튜닝 통로 차단).
+
+- **`ibd_recency_rs` (momentum family 대체-입력 가설)**: 현 momentum = `rs_rating`(KrxRsRatingProvider top-N liquid percentile). IBD 구성은 **최근 분기 2배 가중** 상대수익 → `rs_raw = (cum_ret×2 + cum_ret_{t-63d}) / 3`, 그 다음 KRX 안정 universe 횡단면 percentile(rank_pct×100). 가설: 최근성 가중이 KR 단기 모멘텀에서 균등 1년 누적보다 forward IC 높다. **A/B = `ibd_recency_rs` vs 현 `rs_rating`**(같은 momentum block, 동일 universe·non-overlapping/purged). frozen 상수 = `{recent_mult:2, lookback_d:252, recent_anchor_d:63}`(US IBD 원전·KR 재추정은 forward 후). ⚠️KR-adapt: S&P 벤치 아닌 KOSPI/KOSDAQ 지수 상대, 거래정지·상장폐지 survivorship 가드. **현 rs_rating affine LIVE 불변**(§168)·이건 측정 후보일 뿐.
+- **`minervini_trend_template` (trend_quality 후보 sub-signal)**: 8-point stage-2 상승추세 boolean — `close>SMA150>SMA200` ∧ `SMA150>SMA150_{t-20}`(150 상승) ∧ `close>SMA50` ∧ `close≥1.3×52wk_low`(52주저 30%+ 위) ∧ `close≥0.75×52wk_high`(52주고 25% 이내). 현 trend_quality = `trend_state`(SMA/ADX/Donchian 5-vote)+weekly MTF. 가설: Minervini 템플릿 통과 여부가 trend_quality 내 추가 +부호 ordinal로 forward IC 기여. sign-only(+)·frozen 경계(US 원전 상수)·equal-within-family. ⚠️KR-adapt: 거래일 기준 SMA 윈도우(252영업일≈52주)·우선주/관리종목 제외. **trapezoid/cardinal 금지**(§175 과적합 가드)·boolean ordinal만.
+
+**둘 다 BUILD 게이트 = S4 forward IC primitive**(measurement 경로 provider 배선·§S4·owner #1). 봇-off·forward 데이터 부재 상태선 정의 등록만(measure-then-weight unfunded 인정·§10 owner #1과 동일 성격).
+
 ---
 
 ## 5. 구현 순서 v3 (S0 측정 substrate 먼저 — codex 권고)
