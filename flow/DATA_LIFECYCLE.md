@@ -4,7 +4,7 @@
 > **경계**: 환류(생성→측정→파라미터 학습)의 *마스터플랜·순서*는 `flow/00_OVERVIEW.md §1·§3 item 8`이 SSOT.
 > 이 문서는 **데이터 운영 관점** = 무엇이 어디에 어떤 스키마/추적메타로 저장되고, 어떻게 retention/정리되며,
 > 집계→환류의 마지막 고리를 봇-off에서 어떻게 구체화할지의 SSOT.
-> ⚠️ 현 단계 = **설계/구체화** (구현 아님). §5 결정 항목 owner 확정 후 §7 순서로 봇-off 구현.
+> ⚠️ 단계: 설계 SOP **확정 완료(2026-06-27)** — §5 D0~D7 owner 확정·자료조사·적대검수 통과. 다음 = §7 순서 구현(D0 faithful-shadow 청산경로부터·별도 plan 세션·봇-off).
 
 ---
 
@@ -82,34 +82,129 @@ trade_events.jsonl ✅ → build_closed_trades ✅ → build_cohort_stats ❌(pr
 
 ---
 
-## 5. 구체화할 결정 항목 (owner 확정 필요 — 다음 세션 풀 SOP)
+## 5. 결정 항목 (풀 SOP 확정 2026-06-27 — 자료조사+적대검수 통과)
 
-> 이 항목들은 **서로 얽혀 있음**(archetype=cohort 키∧sleeve 차원·비용=realized_r·retention=측정데이터 보존기간) → 통합 설계로 한 번에.
+> 항목들은 **서로 얽혀 있음**(archetype=cohort 키·비용=realized_r·retention=보존기간·페어링=swing cohort 선결) → 통합 설계.
+> SOP: 자료조사 2건(KR 비용 1차출처·archetype 입도 표본통계) + 적대 검토 1건(pre-mortem·실코드 file:line 대조) →
+> CRITICAL 1·MAJOR 3·MEDIUM 4 반영. ⚠️**Codex 쿼터 소진 → 모델-독립 교차 0**(맥락-독립 self-review만; order-path
+> 미묘결함 잔여위험 명시·구현 시 Codex 가용하면 가산). 맹신 금지 = 모든 채택 finding 메인이 실코드 직접 재확인함.
 
-- **D1 setup_archetype taxonomy**: 어떻게 정의/도출? (candidate_type/playbook 도출 vs scenario 별도 정의). cohort 집계 키이자 multi-sleeve 차원과 정합 필요. **1차 병목·선결.**
-- **D2 KR 비용모델**: 거래세(STT)·수수료·슬리피지 결정론 요율. `cost_model.py`/`slippage.py` 실측 요율 확정 + ClosedOutcome→realized_net/R 배선 지점. (자료조사: KRX/KIS 요율.)
-- **D3 cohort 집계 runner**: trade_events.jsonl→build_closed_trades→build_cohort_stats→리포트. 스케줄(launchd EOD?)·트리거·출력 경로·RunMode 파티션 정합.
-- **D4 retention/라이프사이클 정책**: JSONL 로테이션(보존기간·날짜 디렉토리·집계후 압축/삭제)·측정데이터 보존기간·housekeeping 스케줄링. **봇 가동 전 필수.**
-- **D5 추적메타 표준**: 모든 artifact에 run_id·git_sha·asof_session·created_at 일관 각인(V2 추적불가 방지). 현 누락분(일부 jsonl) 보강.
-- **D6 구조 정리**: shared/events 고아 제거·dashboard producer-consumer 정합(trade_events 소스로 통일 or 배선)·measurement 이중누적 dedup 강제.
-- **D7 cross-restart/swing durable 페어링**: in-memory 페어링→durable bridge(swing=overnight 필수·multi-sleeve Phase 3 결합).
+### D0 (신규·선결·owner 확정 2026-06-27) — faithful-shadow 청산 라이프사이클
+**적대검수 CRITICAL 적출**: `TradeJournalSink`는 `order_loop.py:3367` 단 한 곳에서만 생성(=paper 전용). `observe_loop`
+(=런처 기본 `MODE=shadow`)에는 trade journal sink **부재**(검증: grep — dashboard/finding/alert sink뿐). ⇒ **shadow는
+trade_events·청산을 생성하지 않음** → D1/D2/D3를 sink에 배선해도 shadow에선 cohort 데이터 0. paper(order_loop)는 가짜
+호가창 체결이라 대표님 거부.
+**owner 결정 = faithful-shadow 청산경로 구축**: `observe_loop`에 반사실 관리·청산 라이프사이클 + `TradeJournalSink` 배선
+→ 가짜 호가창 없이 실시세에서 would_trigger~would_manage~would_exit 전체를 반사실 기록 → cohort 데이터 생성. ATTENDED_PROGRAM
+step4(governor SHADOW) 영역. **D1~D3의 선결**(이게 없으면 D1~D3은 죽은 배선). 상세 설계 plan = 별도 세션(flow/10 또는
+ATTENDED_PROGRAM 연계). 반사실 fill 가격 = 트리거 시점 **실관측 가격**(시뮬 broker 아님).
+
+### D1 setup_archetype taxonomy — primary_playbook 저장·계층 shrinkage
+- **저장(최고 입도) = `setup_archetype` ← `candidate.allowed_playbooks[0]`**(9-value primary_playbook). 진입 시점 watcher가
+  이미 앎(`watcher.py:166`). EntrySnapshot.setup_archetype 필드 이미 존재(`trade_journal.py:214`).
+- **가중 키 = 계층적 shrinkage `global → style(DAY/SWING/EVENT) → playbook(9)`**. ⚠️**적대검수 MAJOR 반영**: rollup 부모를
+  watcher의 3-archetype(BREAKOUT/RECLAIM/PULLBACK = `_PLAYBOOK_SPEC` watcher.py:37-46, **9→3 total map 검증완료**)으로
+  쓰지 **않는다** — 그건 *트리거 역학*이라 SWING_BREAKOUT과 INTRADAY_ORB(무관 엣지·다른 보유기간)를 한 풀로 끌어당겨
+  alpha 오염. style 부모(playbook 이름 prefix INTRADAY_/SWING_/EVENT_)가 정직. `build_cohort_stats`는 현재 flat 1단
+  shrinkage만(`trade_journal_cohort.py:127`) → **계층 shrinkage = 신규 구현**(D3에서).
+- **sleeve 차원 = Phase 3(봇-게이트) 후 추가**: 포지션 레벨 `sleeve_id`는 multi-sleeve Phase 3(order-path) 산물·현재 부재.
+  목표 키는 `(sleeve × style × playbook)`이나 봇-off 현 단계는 `style × playbook`까지. sleeve 합류는 Phase 3.
+- **plumbing = primary_playbook을 candidate→진입결정→sink로 관통**. ⚠️**적대검수 MAJOR 반영**: `EntryDecision`은
+  candidate/playbook 미보유(`entry_decision_schema.py` — action/qty/price/risk만)이고 `decide()` 시그니처에도 candidate
+  없음(`entry_decider.py:78`). order-path 계약 변경 회피 위해 **sidecar/position 메타 side-channel**로 운반(sink는 이미
+  `sidecar.decision`만 읽음 `trade_journal_sink.py:196`). faithful-shadow(D0)는 observe 반사실이 candidate를 직접 보유 →
+  sink가 candidate.allowed_playbooks[0]을 native stamp. **trade-inert**(paper_broker는 decision.entry_price/limit만 읽음 →
+  새 메타 무시·byte-identity 보존 검증).
+
+### D2 KR 비용모델 — 요율 확정·realized_net 배선 (slippage 이중계상 차단)
+- **수수료 `commission_rate_pct=0.015%`/side 유지**(KIS BanKIS 온라인 실측 0.0140527%/side와 정합·미세 보수적·유관기관
+  floor 0.0036%/side는 KIS 수수료에 이미 번들 → 별도 가산 금지=이중계상).
+- **증권거래세 `tax_rate_pct=0.20%`(매도) 유지** — 2026-01-01 시행 정확(KOSPI 0.05%+농특세0.15%, KOSDAQ 0.20%; 양시장
+  총 0.20%). 코드 주석 이미 검증완료 표기.
+- **slippage `5bps` flat = 소/중형주 낙관적**(EXTURE 틱: 5,000–20,000원 1틱=10원≈10bps이라 5bps=반틱). ⚠️**적대검수
+  MEDIUM 반영**: 공유 기본값 `DEFAULT_KR_COST.slippage_bps`를 올리면 **paper fill 가격(주문동작)+verdict 동시 변경**
+  (`paper_broker.py:72`가 이 기본값 사용) → 측정 목적이면 **공유 기본값 옮기지 말고 측정 경로에 별도 cost model 주입**.
+  방향 = size/유동성-aware(`slippage.py`) 우선·flat은 fallback(소형주 캘리브레이션은 봇-가동 후 실체결 로그로·원칙 G).
+- **realized_net 배선 = commission+tax **만** 차감**. ⚠️**적대검수 MEDIUM 확정**: `realized_net = gross − commission − stt −
+  surtax`(`trade_attribution.py:202`), **slippage 미차감**(mode-b 로깅 전용). paper_broker가 slippage를 fill_price에 이미
+  주입(`paper_broker.py:179,193`) → realized_gross가 이미 slippage-net. **slippage.py 출력을 realized_net에서 재차감 금지**
+  (paper 이중계상). slippage 별도 모델은 **shadow 반사실 체결**(실체결 없어 가격에 미반영)에서만 적용. 배선 지점 =
+  `trade_journal_sink.py:349` compute_pnl_attribution에 commission/tax 전달(현재 미전달→realized_net None). 가능하면
+  `PaperFill.commission_krw/tax_krw`(`paper_broker.py:101-102`)를 ExitFillRow에 실어 읽고 parity assert(env override 드리프트
+  차단), 불가 시 cost_model 재계산.
+
+### D3 cohort 집계 runner
+- `trade_events.jsonl → build_closed_trades → build_cohort_stats(계층 shrinkage 신규) → 리포트`. 호출처 현재 production 0
+  (전부 test). 신규 runner.
+- 스케줄 = launchd `StartCalendarInterval` EOD ~03:00 KST(장마감 15:30 후·프리스캔 08:30 전 오프타임·D4 retention 배치와
+  동일 슬롯). 출력 = RunMode 파티션 정합(`<root>/<mode>/`).
+- **weight-flip 자체는 봇-게이트**(원칙 G): forward 유의성(셋업당 n≥100·practitioner 100-trade rule) 전엔 가중 반영 금지.
+  runner는 **측정·리포트까지가 봇-off 범위**, 가중 활성은 데이터 누적 후.
+
+### D4 retention/라이프사이클 — 데이터 클래스별 티어 (봇 가동 전 필수)
+단일 글로벌 TTL 금지 → 클래스별 티어. ⚠️**적대검수 MEDIUM**: 날짜파티션 파일명은 **trade 수명(cross-day span) 인지** 필요
+(swing ENTRY day-1·CLOSE day-3이 다른 파티션 → builder가 파티션 span read·event_id dedup 보존; D7과 결합).
+
+| 데이터 | 클래스 | raw 보존 | 집계후 raw 삭제 | 메커니즘 |
+|---|---|---|---|---|
+| `trade_events.jsonl`(체결/매매) | 감사-필수 | **무한**(볼륨 극소)·90d後 압축 | **금지**(raw 영구·cohort는 가산만) | 일별 파티션 → 90d後 zstd |
+| `reconciliation.jsonl` | 운영감사 | 1–2년 | 아니오 | 일별 → 30–90d後 압축 |
+| `alerts.jsonl` | 디버그/텔레메트리 | 14–30일 | 아니오 | 일별 → cutoff後 삭제 |
+| `risk_score`·`rvol_band.jsonl` | 텔레메트리 | 30–90일 | 선택(일요약 롤업後 raw drop) | 일별 → 요약 |
+| `reject_records.jsonl`(측정) | 리서치/측정 | 90–180일 | **예**(기존 edge/cohort 스택으로 롤업) | 일별 → parquet 롤업 → 180d後 drop |
+| thesis(현행) | 측정 | 30d prune ✓ | — | 유지 |
+
+- **메커니즘**: 앱-레벨 날짜파티션 파일명(`trade_events-YYYY-MM-DD.jsonl`) 우선(copytruncate race 원천 제거·전날=즉시
+  immutable). 압축=닫힌 파티션만(active 미접촉)·zstd. 스케줄=launchd 03:00 KST 멱등 배치(날짜별 `.done` 마커·restart_bot.sh
+  catch-up 철학 정합)·3단계(전날 압축→측정 집계→cutoff raw 삭제).
+- 규제 앵커: 자본시장법 주문기록 10년은 *인가 금융투자업자* 대상 → 개인 봇 비적용·벤치마크 규범. 체결기록 무한보존(압축)이
+  싸게 규제정신 충족.
+
+### D5 추적메타 표준
+모든 artifact에 `run_id·git_sha·asof_session·created_at` 일관 각인(V2 추적불가 방지). 누락 jsonl 보강. ⚠️안전: EntrySnapshot.
+feature_snapshot에 메타 추가는 look-ahead fail-loud 가드(`trade_journal.py:184-230` exit_/realized_/mfe prefix) 비저촉. sink
+`policy_version`(git_sha) 현재 None(`:304`) → 봇-off 배선.
+
+### D6 구조 정리
+- `shared/events/` 고아 제거(engine/ import 0 grep 확인 — 삭제 전 writer 0 재확인).
+- dashboard producer↔consumer 정합. ⚠️**적대검수 MINOR**: shadow 모드 대시보드 소스는 would_trigger/observation이 옳지
+  trade_events 어느 원장도 아닐 수 있음 → **어느 모드 대시보드인지 먼저 확정** 후 정합(`dashboard/shadow_reader.py`=옛
+  paper_order_log 읽음·학습루프=trade_events 씀). D0 faithful-shadow와 결합해 결정.
+- measurement reject 이중누적 dedup 강제(`scan_runner.py:388` scan_id 사후의존→사전 강제).
+
+### D7 cross-restart/swing durable 페어링 — **swing cohort 선결**(D3 앞으로 이동)
+⚠️**적대검수 MAJOR 반영**: sink 페어링 in-memory(`trade_journal_sink.py:80`). 재시작/overnight 진입의 청산은 trade_id
+없어 orphan skip → TRADE_CLOSED 미생성 → status=OPEN → `alpha_eligible`은 CLOSED 요구(`trade_journal.py:341`) → **모든
+swing trade 영구 OPEN·cohort 제외**. multi-sleeve(day+swing) 측정 전제와 모순 → **D7은 마무리 청소가 아니라 swing 측정의
+선결**. 최소판 = sink symbol→trade_id 맵을 파티션에 영속+boot 복원(또는 builder가 file에서 직접 재구성·ENTRY_SNAPSHOT은
+이미 진입 즉시 durable).
 
 ---
 
-## 6. 자료조사 범위 (다음 세션 — 무기고 동원)
-- KR 거래비용 실측 요율(거래세·증권거래세·수수료 체계·슬리피지 모델) — GPT Pro 심층조사.
-- 시계열 이벤트 데이터 retention/aggregation 표준(jsonl 로테이션·집계·cold storage) — 산업 사례.
-- cohort/archetype taxonomy 사례(셋업별 expectancy 분류) — qlib/실코드 + 퀀트 문헌.
+## 6. 자료조사 결과 (2026-06-27 확정)
+- **KR 비용(1차출처)**: 수수료 0.015%/side 유지(KIS BanKIS 0.0140527 정합)·증권거래세 0.20% 2026 정확·slippage 5bps flat은
+  소/중형주 낙관적(틱≥10bps) → size-aware 우선. 유관기관 floor는 KIS 수수료에 번들(이중계상 주의).
+- **retention 표준**: 단일 TTL 금지·클래스별 티어(hot→warm→cold)·체결기록은 무한+압축·앱레벨 날짜파티션>logrotate·launchd
+  오프타임 일배치. (Loki/Vector/Influx 수렴·자본시장법 벤치마크.)
+- **archetype 입도(표본통계)**: net-R SE≈stdev/√n(n=25 ±0.59R·100 ±0.29R) → 버킷 3→9는 증거도달 3배 느림·셋업당 n<30
+  의사결정 금지·100+ 신뢰(practitioner 100-trade rule). 저장은 전 차원·가중은 shrunk 부모 fallback. shrinkage는 정보를
+  만들지 못함(입도 보수성이 1차 방어). 단계적: 부모 풀링 → 지속 증거 시에만 자식 분할.
+- 출처: edgeflo 100-trade rule·Stan/brms partial-pooling·자본시장법§60·EXTURE 틱표·KIS 공식 수수료 스케줄.
 
-## 7. 구현 순서 (설계 확정 후 — 봇-off, 한 슬라이스/세션)
-1. D1 setup_archetype 관통 (cohort 1차 차단 해소)
-2. D2 KR 비용모델 배선 (realized_r 활성·cohort 2차 차단 해소)
-3. D3 cohort 집계 runner (round-trip 데이터로 검증)
-4. D4 retention 정책 + D6 구조 정리 (운영 안전)
-5. (봇 가동 shadow → forward 데이터 축적 → S4 forward IC → 차등 가중: 봇-가동 게이트)
+## 7. 구현 순서 (설계 확정·한 슬라이스/세션 — D0→D7→D1→D2→D3→D4/D6)
+1. **D0 faithful-shadow 청산 라이프사이클**(선결·별도 plan 세션 — observe_loop 반사실 관리·청산+sink). 이게 없으면 이하 전부 죽은 배선.
+2. **D7 durable 페어링**(swing cohort 구조적 선결 — sink 페어링 맵 영속+boot 복원).
+3. **D1 setup_archetype 관통**(candidate→sidecar/observe native stamp·계층 키 저장).
+4. **D2 KR 비용모델 배선**(realized_net=commission+tax only·slippage 이중계상 차단·measure 경로 별도 주입).
+5. **D3 cohort runner**(계층 shrinkage 신규+launchd EOD·측정/리포트까지 봇-off·weight-flip은 봇-게이트).
+6. **D4 retention + D6 구조 정리**(운영 안전·날짜파티션 cross-day span 인지).
+7. (봇 가동 shadow → forward 데이터 → S4 forward IC → 차등 가중: 봇-가동 게이트·원칙 G).
+
+> ⚠️ 적대검수 미반영 잔여: **모델-독립 교차 0**(Codex 쿼터 소진). D0/D1 order-path 인접 슬라이스 구현 시 Codex/gemini 가용하면 적대검수 가산 필수(internal_review.md 최상 강도).
 
 ---
 
 ## 8. 출처
 - 현황 조사 2건(2026-06-27·general-purpose 병렬·실코드 검증): 인벤토리 + 환류 단절점. 핵심 단절 4건 메인 직접 재검(setup_archetype·cohort runner·cost_model·events 고아).
+- 풀 SOP(2026-06-27): 자료조사 2건(KR 비용·archetype 입도) + 적대 검토 1건(pre-mortem·CRITICAL 1·MAJOR 3·MEDIUM 4·실코드 file:line) → D0~D7 확정. Codex 쿼터 소진=모델-독립 교차 미확보(정직 표기).
 - 환류 마스터플랜 = `flow/00_OVERVIEW.md §1·§3`. multi-sleeve 데이터 = `flow/MULTI_SLEEVE_BOOK.md`. day/swing = `flow/04_ranking_scenario/plan/day_swing_scoring.md`.

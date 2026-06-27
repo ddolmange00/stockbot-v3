@@ -344,6 +344,28 @@ setup_archetype taxonomy 선결→D2 KR비용→D3 cohort runner; `flow/DATA_LIF
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 
+**[2026-06-27 DATA_LIFECYCLE 풀 SOP 확정 — D0~D7 결정 (대표님 "진행하자"·설계만·코드 0)]**: 생성데이터
+라이프사이클 D1~D7 풀 SOP. **SOP 실행**: 자료조사 2건(①KR 비용 1차출처 ②archetype 입도 표본통계·각 agent-reach+Codex
+교차) + 적대 검토 1건(pre-mortem·실코드 file:line 대조). 메인이 핵심 사실 직접 재검(맹신 금지·원칙 A). **적대검수가
+프레이밍 재구성**: CRITICAL 1·MAJOR 3·MEDIUM 4 반영. ⚠️**Codex 쿼터 소진=모델-독립 교차 0**(맥락-독립 self만·정직표기).
+**🔑 CRITICAL 적출 → owner 결정**: `TradeJournalSink`는 `order_loop.py:3367`(=paper)에만 존재·`observe_loop`(런처 기본
+shadow)엔 **부재**(grep 검증) → **shadow는 trade_events·청산 생성 0** → D1/D2/D3 배선해도 shadow cohort 데이터 0.
+paper는 가짜 호가창=대표님 거부. **owner 결정=신규 D0 faithful-shadow 청산경로 구축**(observe_loop 반사실 관리·청산+sink·
+실관측가 fill·ATTENDED_PROGRAM step4 governor SHADOW 영역·D1~D3 선결). **확정 결정 7+1**(SSOT=`flow/DATA_LIFECYCLE.md`
+§5): **D0**=faithful-shadow exit lifecycle(선결). **D1**=setup_archetype←candidate.allowed_playbooks[0](9-value 최고입도
+저장)·가중키 계층 shrinkage `global→style(DAY/SWING/EVENT)→playbook(9)`[MAJOR 반영: watcher 3-archetype(_PLAYBOOK_SPEC
+9→3 total 검증)은 *트리거 역학*이라 SWING_BREAKOUT↔INTRADAY_ORB 무관엣지 풀링=alpha오염→style 부모가 정직]·sleeve 차원
+=Phase3 봇게이트 후·plumbing=sidecar/observe native stamp(EntryDecision 계약 변경 회피[MAJOR: decide() candidate 미보유]·
+trade-inert). **D2**=수수료 0.015%/side 유지(KIS BanKIS 정합)·증권거래세 0.20% 2026정확·slippage 5bps flat=소형주 낙관적
+(틱≥10bps)→size-aware 우선·공유기본값 이동 금지(paper-fill 결합)·**realized_net=commission+tax만 차감**[MEDIUM 확정:
+slippage 미차감=trade_attribution.py:202·paper fill_price에 이미 내재→재차감=이중계상]. **D3**=cohort runner(계층 shrinkage
+신규·launchd EOD 03:00 KST·측정/리포트까지 봇off·weight-flip=봇게이트 원칙G). **D4**=retention 클래스별 티어(체결 무한+압축·
+reject 90-180d 집계후삭제·날짜파티션 cross-day span 인지·launchd 멱등배치). **D5**=추적메타 일관각인. **D6**=events 고아제거·
+dashboard 모드확정 후 정합·dedup. **D7**=durable 페어링(**swing cohort 선결→D3 앞 이동**[MAJOR: in-memory 페어링→swing
+overnight orphan skip→영구 OPEN→cohort 제외]). **구현순서 D0→D7→D1→D2→D3→D4/D6**(D0 선결·한슬라이스/세션). 코드 변경
+0(설계문서만)→pytest 4438 무영향·git status=flow/DATA_LIFECYCLE.md만. **다음 세션=D0 faithful-shadow 청산경로 plan**(자료조사
+→구현계획→observe_loop 반사실 라이프사이클+sink; order-path 인접→Codex 가용 시 적대검수 가산 필수).
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
