@@ -59,6 +59,33 @@ def test_boot_secures_partition(tmp_path):
         assert (rt.partition.log_dir / SENTINEL_NAME).exists()
 
 
+def test_boot_counterfactual_mode_routes_to_disjoint_partition(tmp_path):
+    """D0-S1: mode=COUNTERFACTUAL → counterfactual-stamped run_id + 물리 disjoint 파티션(observe
+    faithful-shadow 의 trade_events 가 paper 원장과 절대 같은 경로에 닿지 않게 — V2 dual-ledger 死 방화벽).
+    config 는 여전히 paper(read-only) — mode 는 run_id stamp + 파티션만 바꾼다."""
+    http = _http()
+    rt = build_live_runtime(
+        _settings(tmp_path), now_iso=NOW, nonce="ab12", http=http,
+        mode=RunMode.COUNTERFACTUAL,
+    )
+    with http:
+        assert rt.mode is RunMode.COUNTERFACTUAL
+        assert rt.run_id == "counterfactual-20260529060000-ab12"
+        assert rt.partition.state_dir == tmp_path / "state" / "counterfactual"
+        assert rt.partition.log_dir == tmp_path / "logs" / "counterfactual"
+        assert (rt.partition.state_dir / SENTINEL_NAME).exists()
+        # paper 파티션은 생성조차 되지 않음(물리 disjoint·교차오염 0)
+        assert not (tmp_path / "logs" / "paper").exists()
+
+
+def test_boot_default_mode_is_paper_byte_identical(tmp_path):
+    """mode 미지정 = PAPER(order_loop 부팅 byte-identical 보존 — 기존 호출부 무변경)."""
+    rt, http = _build(tmp_path)
+    with http:
+        assert rt.mode is RunMode.PAPER
+        assert rt.run_id.startswith("paper-")
+
+
 def test_boot_provenance_account_hashed(tmp_path):
     rt, http = _build(tmp_path)
     with http:

@@ -158,15 +158,23 @@ def build_live_runtime(
     now_iso: str,
     nonce: str,
     http: httpx.Client | None = None,
+    mode: RunMode = RunMode.PAPER,
 ) -> LiveRuntime:
-    """Assemble + partition-secure the live paper runtime. No network, no orders.
+    """Assemble + partition-secure the live runtime. No network, no orders.
 
     Assumes TraderEnvGuard.check(settings) already ran at process boot. Raises
     (KisConfigError / RunModeError / RunContextError) fail-closed on any
     inconsistency so the process refuses to start rather than trade misconfigured.
+
+    ``mode`` (default PAPER = byte-identical to the order loop's boot): the order loop runs
+    PAPER (real KIS mock-account orders → paper partition). ``observe_loop`` (the launcher's
+    no-order shadow runner) passes COUNTERFACTUAL so its faithful-shadow trade_events land in a
+    physically-disjoint ``<root>/counterfactual/`` partition — never the paper ledger (the V2
+    dual-mode-ledger 死 firewall, run_mode.py). The KIS ``config`` stays the SAME paper read-only
+    credential either way (mode only changes the run_id stamp + the write partition, not the data
+    source or order capability). flow/10/plan/03 D0-S1.
     """
-    config = from_settings(settings)                 # paper-only fail-closed
-    mode = RunMode.PAPER                              # single live mode in 5D
+    config = from_settings(settings)                 # paper-only fail-closed (read-only quotes)
 
     run_id = make_run_id(mode, _compact_stamp(now_iso), nonce)
 

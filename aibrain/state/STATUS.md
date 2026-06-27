@@ -388,6 +388,25 @@ snapshot.price,data_ok=True)` byte-identical(`order_loop.py:964`·position_manag
 **4438 무영향**·git=flow/10/plan/03_*.md만. **다음 세션=①owner 파티션 결정(§3) → ②D0-S1 구현**(counterfactual 파티션+
 ShadowBook 골격+진입 emit·order-path 인접→Codex/gemini 가용 시 적대검수 가산 필수).
 
+**[2026-06-27 D0-S1 구현 완료 — 파티션 mode 파라미터 + ShadowBook 진입 (대표님 "COUNTERFACTUAL 파티션으로 진행해")]**:
+owner 파티션 결정=COUNTERFACTUAL 승인. **2 변경**: ①`build_live_runtime`에 `mode: RunMode=RunMode.PAPER` 파라미터
+추가(default PAPER=order_loop 부팅 **byte-identical**·config는 여전히 paper read-only 자격증명·mode는 run_id stamp+
+파티션만 변경·주문/데이터소스 불변). observe faithful-shadow의 trade_events가 paper 원장과 물리 disjoint 파티션
+(`<root>/counterfactual/`)에 닿게=V2 dual-ledger 死 방화벽 보존. ②신규 `engine/orchestration/runtime/shadow_lifecycle.py`
+`ShadowBook.consider_entry`: would_trigger 후보→반사실 Position(실관측가 진입·initial_stop=scenario_stop·
+per_share_risk=entry−stop>0 가드)+ENTRY_SNAPSHOT/FILL emit(counterfactual 파티션 writer). **주문 0**(order client/broker
+구조적 부재·grep 검증)·nominal fixed-R 사이징(floor(budget/per_share_risk)=risk_sizer 핵심식·equity 무·cohort
+R-scale-invariant)·**setup_archetype=allowed_playbooks[0] D1 native stamp**(shadow는 candidate 보유=sink None 대비 이점)·
+결정론 trade_id(run_id:sym:seq)·event_id ts제외 멱등·fail-soft·종목당 1(already-managed 거울)·in-memory(swing=D7)·
+honest-None(net/cost=D2·policy_version git_sha=D5). **스코프 조정**: observe main() counterfactual 전환+shadow 주입은
+S3에서 원자적(중간상태 회피)→S1은 순수 가산(mode 파라미터 default PAPER·신규 모듈, 실행 프로세스 무변경). 신규 17테스트
+(진입 양성/음성·사이징 parametrize·결정론·look-ahead-safe·fail-soft·생성자 가드 + build_live_runtime counterfactual
+파티션 disjoint/default-paper byte-identical). **pytest 4438→4455 회귀 0**·ruff clean·import smoke·PAPER byte-identity
+실증(order_loop 테스트 전부 통과). ⚠️**Codex 쿼터 소진→모델-독립 교차 0**(자체 맥락-독립만·정직표기·S2/S3 고위험은
+full deep-review+Codex 가용 시 대상). SSOT=flow/10_exit_attribution/plan/03_faithful_shadow_lifecycle.md §6.
+**다음 세션=D0-S2**(관리·청산: PositionManager.manage 재사용→STOP_MOVED/TRAIL/PARTIAL/FULL exit 반사실+EXIT_SIGNAL+
+TRADE_CLOSED+ClosedOutcome gross·order-path 인접 검수 최상). 그 후 S3(observe 배선+counterfactual 전환+round-trip).
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
