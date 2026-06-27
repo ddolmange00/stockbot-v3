@@ -349,7 +349,22 @@ relocation AST-항등 증명→deep-review 생략]**. **⇒⇒⇒ flow/12 time_o
 orchestration 3+boot 1; v3_trader/{runtime,loop} 패키지 소멸).
 **엔진 이관 트랙 잔여**(전부 deferred/attended): KIS read-only stack(engine/shared/kis 승격=discord 라이브피드 배선
 묶음)·v3_trader/{execution,feed,interface,risk} 잔류[architecture.md]·v3_discord/scan_runner·scanner/pipeline(봇-off
-후보)·docs migration-end 일괄. **→ 봇 가동(shadow) 또는 잔여 정리 owner 결정.**
+후보)·docs migration-end 일괄.
+
+**[2026-06-27 생성데이터 라이프사이클 구체화 단계 진입 (대표님: 주말·봇 가동 금지[뼈대+살 완성 전·봇은 연결테스트용]·
+지금=뼈대+살+생성데이터 정리/처리 구체화)]**: 현 데이터 실태 병렬 조사 2건(general-purpose·실코드 검증)+메인 직접
+핵심단절 4건 재검(맹신금지). **현황 진단**: ①데이터 루트=shared/·2 분리 방화벽 작동[RunMode 파티션 run_mode.py·
+measurement 스캔분리 scan_runner ValueError fail-closed] ②**물리 생성→파일 ✅·"집계→파라미터 환류" 마지막 고리 전부
+단절**[trade_events.jsonl✅→build_cohort_stats ❌호출자0→04 환류❌; 병목=setup_archetype=None(sink:301 loop 미plumb)
++realized_net/R=None(cost_model.py·slippage.py 존재하나 미배선)·셋 다 봇-off 결정론 해소가능] ③**retention 정책 사실상
+0**[thesis 30일 prune 하나뿐·모든 JSONL 무한증식·housekeeping.py 수동·미스케줄·jsonl 미접촉] ④구조부채[shared/events
+고아 writer0·dashboard producer↔consumer 불일치(order_loop=trade_events 쓰는데 dashboard=옛 paper_order_log 읽음)·
+measurement 이중누적]. **owner 결정=데이터 라이프사이클 통합 설계부터**(얽힌 항목 한번에·산발 구현 방지). **설계 SSOT
+신설 `flow/DATA_LIFECYCLE.md`**(데이터 운영 관점=저장 카탈로그·retention·정리·스키마·추적메타; 환류 마스터플랜은
+00_OVERVIEW §1·§3 포인터·중복회피). 7 결정항목 D1~D7[D1 setup_archetype taxonomy=선결·D2 KR 비용모델·D3 cohort
+runner·D4 retention 정책·D5 추적메타·D6 구조정리·D7 durable 페어링]·봇off/게이트 구분·구현순서. **코드 변경 0(조사+설계
+문서만)·pytest 무영향**. **⇒ 다음 세션=DATA_LIFECYCLE 풀 SOP**(자료조사[KR 거래비용 요율·retention 표준·archetype
+사례]→다관점 토론→Codex 검수→D1~D7 구체값 확정)→그 다음 봇-off 순차 구현(D1→D2→D3→D4/D6).
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 
