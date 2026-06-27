@@ -268,8 +268,13 @@ observe_scheduler·candidate_state·supervisor) git mv R100·**로직 byte-ident
 supervisor 경로 갱신(drift test 강제)·순환 0·import smoke·pytest 4438 회귀 0·ruff clean·자체검수(Codex 금지=owner).
 **live_boot ✅**(git mv R100·로직 byte-identical·run_context/run_mode 이미 engine·v3_trader.execution.kis_* transitional
 backward ref[순환 0]·소비처 11 재배선 import-only·rate_limiter docstring 갱신·pytest 4438 회귀 0·ruff clean).
-**잔여 12/runtime**: observe_loop(15·loop)·**order_loop+trade_journal_sink(★order-path crown·4000줄·byte-identity
-최후·focused 세션 권장)**·orchestrator(TradingLoop)·boot(main.py).
+**observe_loop ✅**(`266a808`·shadow 관측 루프 1350줄 git mv R100·**SHA-256 byte-identical·편집 0**·소비처 8 재배선
+import-only[order_loop forward ref engine←v3_trader·테스트 7 monkeypatch setattr 문자열 경로 포함]·transitional backward
+ref 잔류=KIS read-only stack(kis_client/kis_feed/kis_order_records)+main.py boot[function-local]=architecture.md·live_boot
+선례 동형[순환 0]·drift guard 0·import smoke·ruff clean·pytest 4438 회귀 0·자체검수[owner=Codex 금지·relocation
+byte-identity 증명→deep-review 생략]).
+**잔여 12/runtime**: **order_loop+trade_journal_sink(★order-path crown·~3550줄·byte-identity 최후·focused 세션 권장)**·
+orchestrator(TradingLoop)·boot(main.py).
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 
