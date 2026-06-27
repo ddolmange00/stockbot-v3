@@ -121,6 +121,7 @@ from engine.orchestration.runtime.observe_scheduler import (
     default_jitter,
 )
 from engine.orchestration.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
+from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
 from engine.position.models import (
     ManageContext,
     ManageParams,
@@ -176,7 +177,6 @@ from v3_trader.execution.kis_order_records import AccountCash, Holding
 from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 from v3_trader.loop.orchestrator import LoopParams
-from v3_trader.runtime.trade_journal_sink import TradeJournalSink
 
 log = get_logger(__name__)
 

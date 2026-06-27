@@ -320,8 +320,20 @@ import-only[order_loop forward ref engine←v3_trader·테스트 7 monkeypatch s
 ref 잔류=KIS read-only stack(kis_client/kis_feed/kis_order_records)+main.py boot[function-local]=architecture.md·live_boot
 선례 동형[순환 0]·drift guard 0·import smoke·ruff clean·pytest 4438 회귀 0·자체검수[owner=Codex 금지·relocation
 byte-identity 증명→deep-review 생략]).
-**잔여 12/runtime**: **order_loop+trade_journal_sink(★order-path crown·~3550줄·byte-identity 최후·focused 세션 권장)**·
-orchestrator(TradingLoop)·boot(main.py).
+**order_loop+trade_journal_sink ✅ (★order-path crown 이관 완료·byte-identity 최후 난관 해소)**: order_loop.py(4058줄)
++trade_journal_sink.py(400줄) 상호참조 쌍을 동반 `git mv`로 v3_trader/runtime→engine/orchestration/runtime 이관.
+**코드 로직 1bit 불변=AST-without-imports 항등 기계증명**(Python ast로 import 노드 제거 후 SHA-256 비교: order_loop
+38040a1d·sink 7e46799c 둘 다 HEAD원본=현재 완전일치 → 주문경로·합성스톱·MTM·build/apply-exit-fill·naked·resurrection
+가드 전부 무접촉; import는 경로/정렬만[ruff I001 자동정렬=sink import가 engine 블록·TYPE_CHECKING 내 정렬, 본문 0변경
+diff 사전확인]). 내부 상호 import 2건 engine→engine 재배선(order_loop:179 sink·sink:58 order_loop TYPE_CHECKING=런타임
+순환 0). transitional backward ref 잔류=KIS read-only stack(kis_auth/client/order_records/transport)+replay_feed
+(NullIndicatorFeed)+loop.orchestrator(LoopParams)=architecture.md·observe_loop 선례 동형[순환 0 검증: orchestrator의
+order_loop 언급은 전부 docstring·실 import 0]. 소비처 재배선 import-only: 테스트 9파일(점·슬래시 양 패턴)+restart_bot.sh
+(order_loop+★이전 세션 누락분 observe_loop module 경로 동반수정=실행깨짐 방지·원칙D)+codex-safety.md:8 drift+잔여
+빈 패키지 v3_trader/runtime/__init__.py `git rm`(직접 import 0 확인). 전역 잔여 v3_trader.runtime 참조 0. import
+smoke·순환 0·pytest **4438 회귀 0**·ruff clean·drift guard 통과. **자체검수[owner 결정=Codex 금지·선례 일관·relocation
+AST-항등 증명→deep-review 생략]**. **⇒⇒ 12/runtime order-path crown 이관 완결**(v3_trader/runtime 패키지 소멸).
+**잔여 12/runtime**: orchestrator(TradingLoop·feed/loop 의존)·boot(main.py)=attended.
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 

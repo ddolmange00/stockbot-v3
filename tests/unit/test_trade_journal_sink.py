@@ -14,6 +14,13 @@ from types import SimpleNamespace
 from engine.entry.execution.order_state_machine import OrderRecord, OrderState
 from engine.entry.execution.paper_broker import OrderType, Side
 from engine.exit_attribution import build_closed_trades
+from engine.orchestration.runtime.order_loop import (
+    ExitFillRow,
+    ExitSubmissionRow,
+    FillBuildRow,
+    ManageEvalRow,
+)
+from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
 from engine.position.models import Position, PositionState
 from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
@@ -27,13 +34,6 @@ from engine.shared.contracts.trade_journal import (
     TradeEventType,
     TradeStatus,
 )
-from v3_trader.runtime.order_loop import (
-    ExitFillRow,
-    ExitSubmissionRow,
-    FillBuildRow,
-    ManageEvalRow,
-)
-from v3_trader.runtime.trade_journal_sink import TradeJournalSink
 
 SYM = "005930"
 ENTRY_OID = "run1:005930:2026-05-29T05:00:00+00:00:ab12"

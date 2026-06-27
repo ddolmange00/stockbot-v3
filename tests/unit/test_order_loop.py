@@ -13,19 +13,19 @@ import httpx
 import pytest
 
 from engine.entry.execution.kis_order_client import OrderGateError
+from engine.orchestration.runtime import order_loop as order_loop_mod
 from engine.orchestration.runtime.live_boot import build_live_runtime
-from engine.position.models import Position, PositionState
-from engine.position.position_store import RuntimeState
-from engine.shared.utils.env_loader import Settings
-from v3_trader.execution.kis_order_records import Holding
-from v3_trader.feed.replay_feed import NullIndicatorFeed
-from v3_trader.runtime import order_loop as order_loop_mod
-from v3_trader.runtime.order_loop import (
+from engine.orchestration.runtime.order_loop import (
     OrderLoopHalt,
     OrderRuntime,
     boot_rehydrate_or_halt,
     build_order_runtime,
 )
+from engine.position.models import Position, PositionState
+from engine.position.position_store import RuntimeState
+from engine.shared.utils.env_loader import Settings
+from v3_trader.execution.kis_order_records import Holding
+from v3_trader.feed.replay_feed import NullIndicatorFeed
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -275,13 +275,13 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     from engine.activation.activation.models import ActivationResult, ActivationState
     from engine.activation.watch.models import WatchResult
     from engine.entry.entry_decider import TriggerIntent
+    from engine.orchestration.runtime.order_loop import LoopLedger
     from engine.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
     )
     from engine.shared.contracts.feed_models import PriceSnapshot
-    from v3_trader.runtime.order_loop import LoopLedger
 
     class _StubActivation:
         def evaluate(self, ctx):

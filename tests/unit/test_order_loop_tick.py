@@ -20,18 +20,7 @@ import pytest
 from engine.entry.execution.kis_order_client import OrderGateError
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
-from engine.orchestration.runtime.supervisor import supervise
-from engine.position.models import Position, PositionAction, PositionState
-from engine.position.position_store import OpenBuyIntent, RuntimeState
-from engine.risk.trading_arm import arm_for_minutes
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.utils.env_loader import Settings
-from v3_trader.execution.kis_order_records import Holding
-from v3_trader.runtime.order_loop import (
+from engine.orchestration.runtime.order_loop import (
     LoopLedger,
     OrderLoopHalt,
     _detect_transitions,
@@ -45,6 +34,17 @@ from v3_trader.runtime.order_loop import (
     run_order_loop,
     run_supervised_order_loop,
 )
+from engine.orchestration.runtime.supervisor import supervise
+from engine.position.models import Position, PositionAction, PositionState
+from engine.position.position_store import OpenBuyIntent, RuntimeState
+from engine.risk.trading_arm import arm_for_minutes
+from engine.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from engine.shared.utils.env_loader import Settings
+from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"

@@ -213,7 +213,7 @@ def test_observe_runtime_routes_feed_through_quote_client(tmp_path):
 
 
 def test_order_runtime_indicators_factory_gets_quote_client(tmp_path):
-    from v3_trader.runtime.order_loop import build_order_runtime
+    from engine.orchestration.runtime.order_loop import build_order_runtime
 
     s = _settings(tmp_path, **QUOTE_KEYS, ENABLE_TRADING="true")
     rt, http = _live_runtime(tmp_path, s)
@@ -268,7 +268,7 @@ def test_quote_auth_death_degrades_to_none_snapshot_not_crash(tmp_path):
 
 def test_order_client_always_uses_main_paper_config(tmp_path):
     """주문 클라이언트는 quote-split 여부와 무관하게 주(paper) 계좌 config로만 구성된다."""
-    from v3_trader.runtime.order_loop import build_order_runtime
+    from engine.orchestration.runtime.order_loop import build_order_runtime
 
     s = _settings(tmp_path, **QUOTE_KEYS, ENABLE_TRADING="true")
     rt, http = _live_runtime(tmp_path, s)
@@ -280,7 +280,7 @@ def test_order_client_always_uses_main_paper_config(tmp_path):
 
 
 def test_order_runtime_without_stack_factory_gets_main_client(tmp_path):
-    from v3_trader.runtime.order_loop import build_order_runtime
+    from engine.orchestration.runtime.order_loop import build_order_runtime
 
     s = _settings(tmp_path, ENABLE_TRADING="true")
     rt, http = _live_runtime(tmp_path, s)

@@ -20,6 +20,14 @@ import httpx
 from engine.entry.execution.order_state_machine import OrderState
 from engine.entry.execution.paper_broker import OrderType, Side
 from engine.orchestration.runtime.live_boot import build_live_runtime
+from engine.orchestration.runtime.order_loop import (
+    LoopLedger,
+    _build_position_on_fill,
+    _submit_market_sell,
+    _synthesize_fill,
+    build_order_runtime,
+    order_tick,
+)
 from engine.position.models import Position, PositionState
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -30,14 +38,6 @@ from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.feed.replay_feed import NullIndicatorFeed
-from v3_trader.runtime.order_loop import (
-    LoopLedger,
-    _build_position_on_fill,
-    _submit_market_sell,
-    _synthesize_fill,
-    build_order_runtime,
-    order_tick,
-)
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -746,8 +746,8 @@ def test_max_positions_counts_unknown_buy_as_commitment(tmp_path):
     """Codex must-fix: a submit-error/UNKNOWN BUY still leaves a durable open-buy intent, so it counts
     as a commitment — the 2nd candidate this tick is still MAX_POSITIONS-blocked (UNKNOWN is never
     assumed flat). Exactly ONE symbol ends up with an open-buy intent (the 2nd never reached submit)."""
+    from engine.orchestration.runtime.order_loop import LoopLedger
     from engine.risk.risk_engine import RiskParams
-    from v3_trader.runtime.order_loop import LoopLedger
 
     err = {"rt_cd": "1", "msg_cd": "ERR", "msg1": "rejected", "output": {}}
     http = httpx.Client(
@@ -774,8 +774,8 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     intent with its commit_price). The 2nd candidate's projected gross = committed 9.4% + proposed
     19.6% = ~29% > 25% → hard-blocked BEFORE submit (so it never reaches the broker). Same growth
     mechanism as MAX_POSITIONS, applied to notional."""
+    from engine.orchestration.runtime.order_loop import LoopLedger
     from engine.risk.risk_engine import RiskParams
-    from v3_trader.runtime.order_loop import LoopLedger
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)

@@ -5,7 +5,7 @@ description: Codex에게 라이브 주문경로 안전 감사를 위임한다(�
 너는 Codex MCP 에이전트(`mcp__codex__codex`)를 **라이브 매매 안전 감사관**으로 소환한다. 이 경로는 실계좌(KIS 모의투자 실주문)에 닿는 킬존이라, 너 혼자 검수로 끝내지 않고 독립 2차 모델로 교차한다.
 
 ## 감사 범위 (기본)
-- `v3_trader/runtime/order_loop.py` — order_tick A~I, 합성스톱(`_stale_protection`), naked 감지, MTM, build-on-fill, apply-exit-fill, resurrection 가드
+- `engine/orchestration/runtime/order_loop.py` — order_tick A~I, 합성스톱(`_stale_protection`), naked 감지, MTM, build-on-fill, apply-exit-fill, resurrection 가드
 - `engine/entry/execution/kis_order_client.py` — paper AND enable_trading 이중게이트, prod 이중차단, ODNO 부재 fail-closed
 - `engine/entry/execution/order_reconciler.py` + `kis_paper_broker_view.py` — 체결가 소싱(SELL exit_context, PRICE_UNAVAILABLE diverge halt)
 - `engine/position/position_store.py` + `engine/orchestration/runtime/supervisor.py` — boot-rehydrate 6버킷, 재시작 합성스톱 재무장, crash-loop 서킷브레이커

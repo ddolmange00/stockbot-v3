@@ -87,7 +87,7 @@ def test_enable_live_indicators_optin_flag_gone():
         assert "--enable-live-indicators" not in f.read_text(encoding="utf-8"), (
             f"{f}에 폐기된 --enable-live-indicators 플래그 문자열이 남아 있음"
         )
-    order_loop = (_REPO / "v3_trader/runtime/order_loop.py").read_text(encoding="utf-8")
+    order_loop = (_REPO / "engine/orchestration/runtime/order_loop.py").read_text(encoding="utf-8")
     assert "--no-live-indicators" in order_loop
 
 
