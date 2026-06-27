@@ -366,6 +366,28 @@ overnight orphan skip→영구 OPEN→cohort 제외]). **구현순서 D0→D7→
 0(설계문서만)→pytest 4438 무영향·git status=flow/DATA_LIFECYCLE.md만. **다음 세션=D0 faithful-shadow 청산경로 plan**(자료조사
 →구현계획→observe_loop 반사실 라이프사이클+sink; order-path 인접→Codex 가용 시 적대검수 가산 필수).
 
+**[2026-06-27 D0 faithful-shadow 청산경로 plan 완료 (대표님 "진행"·설계만·코드 0)]**: DATA_LIFECYCLE §5 D0 구현계획.
+실코드 정밀 매핑(메인 직접 정독 sink/observe/run_mode/live_boot/candidate_schema + Explore 2건 order_loop 라이프사이클·
+engine/position deciders 순수성). **확정 사실**: ①observe=순수 진입-측 shadow(positions=()·청산 0·`observe_loop.py:761,846`)
+②`TradeJournalSink`은 `order_loop.py:3367` 단1곳(paper)·observe 부재 ③position deciders 전부 broker-free 순수
+(`PositionManager.manage(Position,ManageContext(last_price,data_ok))`) ④기존 sink `observe_sync/protect`은 order_loop
+구조(OSM/sidecar/*Row) 결합 ⑤observe `main()`이 `build_live_runtime`→**mode=PAPER 하드코딩**(`live_boot.py:169`).
+**설계 결정 4(plan SSOT=`flow/10_exit_attribution/plan/03_faithful_shadow_lifecycle.md`)**: DD-1 순수 deciders
+**그대로** 재사용(time_stop/arm_breakeven은 order_loop도 미배선→D0 제외=현 라이브의 충실한 거울·flow/09 governor는 별도)·
+DD-2 신규 thin shadow 이미터(order_loop-결합 sink 메서드 회피·TradeJournalWriter+계약+compute_pnl/map_exit_reason만
+재사용→D1 archetype/D2 비용 native stamp 가능)·DD-3 반사실 fill=실관측가(시뮬 broker 금지·DD owner 결정)·DD-4 in-memory
+book(cross-restart/swing=D7). 🚨**owner 결정 필요(§3 안전-크리티컬·V2 死 교훈)**: observe=PAPER 파티션→반사실 trade_events가
+실 paper `trade_events.jsonl`과 같은 경로 충돌(dual-ledger 오염)→**권고=COUNTERFACTUAL 파티션 라우팅**(정의 확장
+"offline replay"→"실주문0 모든 반사실"·build_live_runtime mode 파라미터화·런처 MODE=shadow→counterfactual). 충격 작음
+(observe partition write=reconcile/alerts뿐·dashboard/obs_history/heartbeat=shared ROOT·rvol_band는 read-only).
+**구현 슬라이스 3**(D0-S1 파티션+진입·D0-S2 관리/청산·D0-S3 observe 배선+round-trip+회귀0)·각 order-path 인접 검수 최상.
+**맹신금지 직접 검증 2건(load-bearing)**: ✅DD-1 order_loop `_manage_position` 호출 = `ManageContext(last_price=
+snapshot.price,data_ok=True)` byte-identical(`order_loop.py:964`·position_manager time_stop 미호출 확정) ✅§5 cohort
+`build_cohort_stats` 전부 `realized_r_multiple`(qty-독립·비용도 qty 소거→scale-invariant·`trade_journal_cohort.py:72`).
+⚠️**Codex 쿼터 소진→모델-독립 교차 0**(자체 맥락-독립 self만·정직표기·DATA_LIFECYCLE §203 예측대로). 코드 0→pytest
+**4438 무영향**·git=flow/10/plan/03_*.md만. **다음 세션=①owner 파티션 결정(§3) → ②D0-S1 구현**(counterfactual 파티션+
+ShadowBook 골격+진입 emit·order-path 인접→Codex/gemini 가용 시 적대검수 가산 필수).
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
