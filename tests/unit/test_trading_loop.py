@@ -32,6 +32,7 @@ from engine.entry.execution.paper_broker import (
     Side,
 )
 from engine.measurement.event_logs import ENTRY_DECISION_LOG, EventLogWriter
+from engine.orchestration.orchestrator import TradingLoop
 from engine.position.position_manager import PositionManager
 from engine.risk.models import HardBlockCode
 from engine.risk.risk_engine import RiskEngine, RiskParams
@@ -46,7 +47,6 @@ from engine.shared.utils.atomic_json import (
     read_jsonl,
 )
 from v3_trader.feed.replay_feed import NullIndicatorFeed, ReplayFeed, ReplayTick
-from v3_trader.loop.orchestrator import TradingLoop
 
 _SYM = "005930"
 _RUN = "run-5a2-test"

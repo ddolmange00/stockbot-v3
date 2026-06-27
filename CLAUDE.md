@@ -333,7 +333,23 @@ order_loop 언급은 전부 docstring·실 import 0]. 소비처 재배선 import
 빈 패키지 v3_trader/runtime/__init__.py `git rm`(직접 import 0 확인). 전역 잔여 v3_trader.runtime 참조 0. import
 smoke·순환 0·pytest **4438 회귀 0**·ruff clean·drift guard 통과. **자체검수[owner 결정=Codex 금지·선례 일관·relocation
 AST-항등 증명→deep-review 생략]**. **⇒⇒ 12/runtime order-path crown 이관 완결**(v3_trader/runtime 패키지 소멸).
-**잔여 12/runtime**: orchestrator(TradingLoop·feed/loop 의존)·boot(main.py)=attended.
+**orchestrator+boot ✅ (12 stage 완전 종료)**: STATUS의 "feed/loop 의존" 표현은 stale — orchestrator.py(652줄)는
+이전 stage들(feed.models·paper_broker·position 등 engine 이관)로 v3_trader 참조가 **이미 0**이었음(import 전부
+engine.*+dashboard.dashboard_producer[출력 forward 의존]). **orchestrator ✅**(v3_trader/loop/orchestrator→
+engine/orchestration/orchestrator·flat·engine_registry/scan_profile 동거·**SHA-256 완전일치=편집 0·완전 R100**·소비처 2
+재배선[test_trading_loop·★order_loop:179 LoopParams engine→engine 해소=crown transitional ref 추가 해소]·dashboard→
+orchestration 역참조 0=순환 0·v3_trader/loop/__init__ git rm[직접 import 0]). **boot(main.py) ✅**(owner 결정 A=
+engine/orchestration/runtime/main.py[order_loop·observe_loop·live_boot 형제 진입점과 동거; main.py는 그 둘과 100% 동급
+실행 진입점=python -m·main()·__main__]·import 전부 engine.*+out_telegram.alerts[출력 forward]·**SHA-256 완전일치=편집 0**·
+소비처 2 재배선[test_trader_main·★observe_loop:1067 function-local main import engine→engine 해소]·out_telegram→
+orchestration 역참조 0=순환 0). order_loop LoopParams import 정렬 ruff I001 후속(AST-without-imports 항등 38040a1d=코드
+1bit 불변). 전역 코드/실행경로 잔여 v3_trader.{loop,main} 참조 0(잔여 3건=docstring/거버넌스 regex prose→migration-end/
+owner T1). import smoke·순환 0·pytest **4438 회귀 0**·ruff clean. **자체검수[order_loop crown owner 결정 일관 적용·
+relocation AST-항등 증명→deep-review 생략]**. **⇒⇒⇒ flow/12 time_orchestration stage 완전 종료**(runtime 12파일+
+orchestration 3+boot 1; v3_trader/{runtime,loop} 패키지 소멸).
+**엔진 이관 트랙 잔여**(전부 deferred/attended): KIS read-only stack(engine/shared/kis 승격=discord 라이브피드 배선
+묶음)·v3_trader/{execution,feed,interface,risk} 잔류[architecture.md]·v3_discord/scan_runner·scanner/pipeline(봇-off
+후보)·docs migration-end 일괄. **→ 봇 가동(shadow) 또는 잔여 정리 owner 결정.**
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 

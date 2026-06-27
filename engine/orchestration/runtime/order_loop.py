@@ -96,6 +96,7 @@ from engine.entry.execution.order_state_machine import OrderRecord, OrderState
 from engine.entry.execution.paper_broker import OrderType, PaperFill, Side
 from engine.entry.execution.position_ownership import OwnershipReport, classify_holdings
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
+from engine.orchestration.orchestrator import LoopParams
 from engine.orchestration.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from engine.orchestration.runtime.live_boot import (
     LiveRuntime,
@@ -176,7 +177,6 @@ from v3_trader.execution.kis_client import KisReadOnlyClient
 from v3_trader.execution.kis_order_records import AccountCash, Holding
 from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.feed.replay_feed import NullIndicatorFeed
-from v3_trader.loop.orchestrator import LoopParams
 
 log = get_logger(__name__)
 

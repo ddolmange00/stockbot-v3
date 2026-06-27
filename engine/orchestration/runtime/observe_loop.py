@@ -1064,7 +1064,7 @@ def _load_candidates(settings: Settings) -> list[CandidateItem]:
     # imported lazily to avoid coupling module import to the intake entrypoint
     from engine.activation.candidate_loader import load_report
     from engine.activation.candidate_loader.models import RejectReason
-    from v3_trader.main import expected_trading_date, parse_markets
+    from engine.orchestration.runtime.main import expected_trading_date, parse_markets
 
     markets = parse_markets(settings.get("TRADER_MARKETS"))
     candidates_dir = Path(settings.get("CANDIDATE_INPUT_DIR", "shared/candidates"))
