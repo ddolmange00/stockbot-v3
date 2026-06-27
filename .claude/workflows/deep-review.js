@@ -122,6 +122,10 @@ const LENS_SETS = {
 }
 const selected = LENS_SETS[focus] || LENS_SETS.general
 
+// 고위험 렌즈는 reasoning effort 상향(돈-손실/킬스위치/동시성 = 미묘한 결함이라 깊은 추론 필요).
+const HIGH_EFFORT_LENSES = new Set(['money_loss', 'killswitch_risk', 'concurrency'])
+const lensEffort = (key) => (HIGH_EFFORT_LENSES.has(key) ? 'high' : undefined)
+
 const COMMON = `You are an ADVERSARIAL reviewer. Your job is to BREAK the code, not to praise it. Read every file in
 full and reason from the ACTUAL code; cite file:line for every claim. Assume the author already rationalized away the
 bugs — you are NOT given the author's self-assessment on purpose, so do not trust any "this is safe" comment at face value.
@@ -160,32 +164,53 @@ RULES (non-negotiable):
   - Report in could_not_break what you tried and could not break. Ground every claim in a line you read.
     Return STRICT structured output.`
 
-// ── Phase 1: Attack (diverse lenses + one BLIND lens, parallel) ──────────────
+// ── Phase 1: Attack — loop-until-dry (새 결함이 안 나올 때까지 K라운드; 꼬리 결함 포착) ──
+// 매 라운드 = 모든 선택 렌즈 + BLIND 병렬. 이미 찾은 결함은 다음 라운드에 알려 중복 회피하고
+// NEW 결함만 누적. 한 라운드가 fresh=0 이면 dry → 종료. 고위험 렌즈는 effort 상향.
 phase('Attack')
-const attackThunks = selected.map((key) => () =>
-  agent(`${COMMON}\n\nYOUR LENS:\n${LENSES[key]}`, { label: `attack:${key}`, phase: 'Attack', schema: FINDINGS_SCHEMA })
-)
-attackThunks.push(() =>
-  agent(`${BLIND_COMMON}\n\nYOUR LENS: BLIND HARDENING HUNTER — no intent, find the worst real defect.`,
-    { label: 'attack:blind', phase: 'Attack', schema: FINDINGS_SCHEMA })
-)
-const lensReports = (await parallel(attackThunks)).filter(Boolean)
-
+const MAX_ROUNDS = focus === 'order-path' ? 2 : 1
 const allFindings = []
 const couldNotBreak = []
-for (const r of lensReports) {
-  couldNotBreak.push({ lens: r.lens, note: r.could_not_break })
-  for (const f of r.findings || []) allFindings.push({ ...f, lens: r.lens })
+const seenKeys = new Set()
+let dry = 0
+for (let round = 1; round <= MAX_ROUNDS && dry < 1; round++) {
+  const seenBrief = allFindings.length
+    ? `\n\nALREADY-FOUND (do NOT repeat these; hunt NEW/different defects):\n${allFindings.map((f) => `  - ${f.title} (${f.file_line})`).join('\n')}`
+    : ''
+  const thunks = selected.map((key) => () =>
+    agent(`${COMMON}${seenBrief}\n\nYOUR LENS:\n${LENSES[key]}`,
+      { label: `attack:${key}:r${round}`, phase: 'Attack', schema: FINDINGS_SCHEMA, effort: lensEffort(key) })
+  )
+  thunks.push(() =>
+    agent(`${BLIND_COMMON}${seenBrief}\n\nYOUR LENS: BLIND HARDENING HUNTER — no intent, find the worst real defect.`,
+      { label: `attack:blind:r${round}`, phase: 'Attack', schema: FINDINGS_SCHEMA })
+  )
+  const reports = (await parallel(thunks)).filter(Boolean)
+  let fresh = 0
+  for (const r of reports) {
+    couldNotBreak.push({ lens: r.lens, note: r.could_not_break })
+    for (const f of r.findings || []) {
+      // dedup 키 = file:line + 제목(렌즈가 만든 id 는 라운드마다 달라질 수 있어 위치/제목으로).
+      const k = `${(f.file_line || '').trim()}|${(f.title || '').trim().toLowerCase()}`
+      if (seenKeys.has(k)) continue
+      seenKeys.add(k)
+      allFindings.push({ ...f, lens: r.lens })
+      fresh++
+    }
+  }
+  log(`Attack round ${round}/${MAX_ROUNDS}: +${fresh} new (total ${allFindings.length})`)
+  if (fresh === 0) dry++
 }
-log(`Attack: ${selected.length} lenses → ${allFindings.length} raw findings`)
 
-// ── Phase 2: Refute (independent skeptic per finding, parallel) ─────────────
+// ── Phase 2: Refute — order-path 는 finding당 N 독립 skeptic 다수결(오탐 차단 강화) ──
 phase('Refute')
-const verdicts = allFindings.length
-  ? (await parallel(
-      allFindings.map((f) => () =>
-        agent(
-          `You are a SKEPTIC trying to REFUTE a reported defect. Read the actual code (cite file:line) and the repro,
+// 멀티보트는 *고위험(MAJOR+)* finding 에만(order-path). 그 외는 1 skeptic. NIT 는 아예 refute 스킵
+// — NIT 양산이 ×votes·×rounds 로 곱해져 토큰이 폭발하던 것을 차단(2026-06-27 과설계 교정).
+const SEV_ORDER = ['CRITICAL', 'MAJOR', 'MINOR', 'NIT']
+const votesFor = (f) =>
+  (focus === 'order-path' && (f.severity === 'CRITICAL' || f.severity === 'MAJOR')) ? 3 : 1
+const refutePrompt = (f) =>
+  `You are a SKEPTIC trying to REFUTE a reported defect. Read the actual code (cite file:line) and the repro,
 then independently test whether it holds. Default to REFUTED if the repro is vague, the trigger cannot actually occur
 (guarded upstream, unreachable in real operation), or the severity is inflated. Be honest if it IS real.
 
@@ -196,11 +221,31 @@ Reported finding [${f.id}] (lens: ${f.lens}, claimed ${f.severity}):
   where: ${f.file_line}
   claim: ${f.claim}
   concrete_repro: ${f.concrete_repro}
-  why: ${f.why_it_matters}`,
-          { label: `refute:${f.id}`, phase: 'Refute', schema: VERDICT_SCHEMA }
-        ).then((v) => ({ finding: f, verdict: v }))
-      )
-    )).filter(Boolean)
+  why: ${f.why_it_matters}`
+
+// finding 하나를 N 독립 skeptic 으로 심판 → 다수결. N=1 이면 기존과 동일.
+async function adjudicate(f) {
+  const ballots = (await parallel(
+    Array.from({ length: votesFor(f) }, (_, i) => () =>
+      agent(refutePrompt(f), { label: `refute:${f.id}:v${i + 1}`, phase: 'Refute', schema: VERDICT_SCHEMA }))
+  )).filter(Boolean)
+  if (!ballots.length) return null
+  const real = ballots.filter((v) => v.is_real && v.adjusted_severity !== 'NOT_A_BUG')
+  const isReal = real.length > ballots.length / 2 // 과반이 real 이어야 confirmed
+  const severity = isReal
+    ? real.map((v) => v.adjusted_severity).sort((a, b) => SEV_ORDER.indexOf(a) - SEV_ORDER.indexOf(b))[0]
+    : 'NOT_A_BUG'
+  const reason = `[${real.length}/${ballots.length} reviewers confirm] ` + (ballots[0].reason || '')
+  return {
+    finding: f,
+    verdict: { id: f.id, is_real: isReal, repro_valid: real.some((v) => v.repro_valid), adjusted_severity: severity, reason },
+  }
+}
+
+const toRefute = allFindings.filter((f) => f.severity !== 'NIT') // NIT 양산은 refute 안 함(토큰 절약)
+log(`Refute: ${toRefute.length} of ${allFindings.length} findings (NIT ${allFindings.length - toRefute.length} skipped)`)
+const verdicts = toRefute.length
+  ? (await parallel(toRefute.map((f) => () => adjudicate(f)))).filter(Boolean)
   : []
 
 const confirmed = verdicts
