@@ -318,6 +318,29 @@ measurement 이중누적]. **owner 결정=데이터 라이프사이클 통합 �
 runner·D4 retention 정책·D5 추적메타·D6 구조정리·D7 durable 페어링]·봇off/게이트 구분·구현순서. **코드 변경 0(조사+설계
 문서만)·pytest 무영향**. **⇒ 다음 세션=DATA_LIFECYCLE 풀 SOP**(자료조사[KR 거래비용 요율·retention 표준·archetype
 사례]→다관점 토론→Codex 검수→D1~D7 구체값 확정)→그 다음 봇-off 순차 구현(D1→D2→D3→D4/D6).
+
+**[2026-06-27 codex 일몰 대비 검수 자급 스택 + CRYPTO 흡수/aibrain 양방향 환류 (대표님: codex 막힘→무료 대안 탐색→자급 전환)]**:
+codex 막힘/쿼터 대안 탐색(트위터 좋아요 조사 agent-reach)→**외부 무료 LLM 폐기**(Cloudflare GLM-5.2 HTTP408·qwen-coder-32b
+약함[비결함 finding]·gpt-oss-120b reasoning-dump=전부 frontier 미달 + Claude Code classifier가 repo 코드송출 hard-block
+[api.cloudflare.com 포함·사용자 승인 무관])→**자체 deep-review 일원화 확정**. 산출 4: ①**deep-review 강화**(`5372d3b`·
+`/deep-review` 슬래시 커맨드 신설+loop-until-dry+멀티보트 refute[order-path MAJOR+ 3 다수결]+고위험 렌즈 effort high;
+⚠️검증서 228 agent·6.7M 토큰 폭발 즉시 교정[대표님 지적]=라운드 축소[order-path 2R·기타 1R]·멀티보트 MAJOR+ 한정·NIT
+refute skip) ②**/indie-review 흡수**(`b19437e`·CRYPTO `scripts/llm/independent_review.py`→로컬 ollama deepseek-r1 전용·
+외부0·유출0·urllib 의존성0·S0~S3 등급·맹신금지 3분류; groq 외부옵션 제거=STOCKBOT 외부폐기 정책 정합. deep-review
+[맥락독립·모델공유]+indie-review[모델독립·추론약함]=순수 가산. 검증: kill_switch 로컬검수 작동·품질약함[S0 오판=7B 한계]
+→맹신금지로 거름) ③**안전 hook 물리집행**(`96e677e`·CRYPTO hook 흡수: PostToolUse `posttooluse_pycheck`[.py 편집후
+py_compile 자동검증] + PreToolUse `guard_live_trading_code`[실행코드 ENABLE_TRADING truthy 하드코딩·시크릿 실값 리터럴
+도입 DENY·boot guard 런타임 앞단 defense-in-depth]·fail-open·trade-inert·false-positive 0[현코드 전부 env-read]·tests/
+scope밖·prod 도메인은 기존상수 충돌로 제외[후속]·⚠️다음 세션부터 활성[settings 변경=세션시작 로드]·검증 deny/통과/
+py_compile/scope·test_aibrain_state 7 passed) ④**aibrain 양방향 환류 가동**(대표님 비전: ~/aibrain library를 stockbot/
+crypto 두 자매봇 **공통 아카이브**로·환류↔흡수 복리발전·crypto=운영 파일럿[봇가동·net-R 환류 실가동·앞섬]. library/
+ABSORPTION_LEDGER §1-c 3행 등록: indie-review 흡수 + 검수자급 교훈[외부LLM 폐기 실측] + 안전hook 흡수). engine/.py
+로직 변경 0(hook=.claude·script=scripts/llm standalone)→**pytest 4438 baseline 무영향**(test_aibrain_state 7 passed로 검증·
+전체 생략=토큰). memory 신설 2[reference-codex-free-alternative-20260627·project-aibrain-shared-archive]+갱신. 잔여 이식
+후보(crypto→stockbot): weekly_trade_review 양식(봇가동후)·flow↔engine 1:1 미러(**조사결과 부적합=STOCKBOT 숫자순서 가치·
+MIGRATION/STATUS/PHASES가 이미 동등기능·재배치 마찰→권하지 않음**). **다음 우선순위=DATA_LIFECYCLE 풀 SOP**(D1
+setup_archetype taxonomy 선결→D2 KR비용→D3 cohort runner; `flow/DATA_LIFECYCLE.md` SSOT·§5 7결정·§7 순서)=**새 세션
+집중**(이 세션 4작업으로 길어져 분리·세션분리 규율).
 **⚠️§5b backlog**(owner 검토): #1 krx_bar·**C count ✅해소(05)**·**C2 reject accepted_count/RANK_QUOTA(MED·measure-integrity·deferred)**·D credit·E SUE·F DART risk·**G specialist fail-soft[MAJOR avail]**·H None-vote(Codex 재확인 04)·J aggregate 0-100 self-validate·K thesis_store load() corrupt-file 예외 정규화(MAJOR contract)·**L entry_decider trigger fail-open(MAJOR order-path·unreachable)**·
 **I lookahead[fix ✅·4 drift-guard 후속(sym/channel/desc/vcp 테스트 커버리지)]**. owner T1(§5)도. G+K+data-pipeline 하드닝 패스 권고.
 
