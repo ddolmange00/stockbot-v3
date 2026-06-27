@@ -218,3 +218,140 @@ def test_invalid_risk_budget_rejected(tmp_path):
         ShadowBook(tmp_path, run_id=_RUN_ID, risk_budget_krw=0.0)
     with pytest.raises(ValueError):
         ShadowBook(tmp_path, run_id=_RUN_ID, risk_budget_krw=float("nan"))
+
+
+# ================================================================= D0-S2 관리·청산
+# entry=72000 stop=70000 R=2000 qty=50 (budget 100k). tp1=74000 tp2=76000 breakeven=72000.
+def _entered(tmp_path) -> ShadowBook:
+    book = _book(tmp_path)
+    assert book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW) is True
+    return book
+
+
+def test_manage_noop_when_symbol_not_held(tmp_path):
+    book = _book(tmp_path)
+    book.consider_manage("999999", _snap(price=72000.0), now=_NOW)  # 보유 0 → no-op
+    assert _events(tmp_path) == []
+
+
+def test_hold_updates_high_water_no_emit(tmp_path):
+    book = _entered(tmp_path)
+    before = len(_events(tmp_path))
+    book.consider_manage("005930", _snap(price=73000.0), now=_NOW)  # stop<price<tp1 → HOLD
+    assert len(_events(tmp_path)) == before  # 신규 emit 0
+    pos = book.positions["005930"].position
+    assert pos.high_water_price == 73000.0  # high_water 만 상향
+    assert pos.current_stop == 70000.0 and pos.qty_open == 50
+
+
+def test_stop_hit_full_exit_closes_trade(tmp_path):
+    book = _entered(tmp_path)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # price<=stop → FULL_EXIT
+    assert "005930" not in book.positions  # book 에서 제거
+    evs = _events(tmp_path)
+    closed = next(e for e in evs if e["event_type"] == "TRADE_CLOSED")
+    p = closed["payload"]
+    assert p["exit_reason"] == "PROTECTIVE_STOP_HIT"
+    assert p["exit_tier"] == "FINAL"
+    assert p["closed_qty"] == 50
+    assert p["exit_avg_fill_price_krw"] == 69000.0  # 반사실 체결가 = 관측가(DD-3, stop 아님)
+    # realized_gross = (69000-72000)*50 = -150000
+    assert p["pnl"]["realized_gross_pnl_krw"] == pytest.approx(-150000.0)
+    # net/R 은 비용 미배선(D2) → None(honest)
+    assert p["pnl"]["realized_net_pnl_krw"] is None
+    assert p["pnl"]["realized_r_multiple"] is None
+
+
+def test_exit_fill_price_is_observed_not_target(tmp_path):
+    """DD-3: TP 체결가 = 관측가(74500), tp_target(74000) 아님 — 시뮬 broker 없음."""
+    book = _entered(tmp_path)
+    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # price>=tp1 → PARTIAL
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    exit_fill = fills[-1]  # 진입 FILL 후 청산 FILL
+    assert exit_fill["payload"]["price_krw"] == 74500.0  # 관측가(74000 tp_target 아님)
+
+
+def test_tp1_partial_raises_stop_and_keeps_managing(tmp_path):
+    book = _entered(tmp_path)
+    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1
+    sp = book.positions["005930"]  # 아직 보유(부분청산)
+    pos = sp.position
+    assert pos.qty_open == 30  # 50 - floor(50*0.4)=20
+    assert pos.current_stop == 72000.0  # breakeven raise
+    assert pos.state.value == "tp1_locked"
+    evs = _events(tmp_path)
+    assert any(e["event_type"] == "STOP_MOVED" for e in evs)  # breakeven 상향
+    sig = next(e for e in evs if e["event_type"] == "EXIT_SIGNAL")
+    assert sig["payload"]["exit_reason"] == "TAKE_PROFIT"
+    assert sig["payload"]["exit_tier"] == "TP1"
+    assert sig["payload"]["exit_qty"] == 20
+
+
+def test_trail_raise_emits_stop_moved_only(tmp_path):
+    book = _entered(tmp_path)
+    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1 → TP1_LOCKED
+    book.consider_manage("005930", _snap(price=76500.0), now=_NOW)  # tp2 → RUNNER, stop trail
+    assert "005930" in book.positions
+    n_before = len(_events(tmp_path))
+    book.consider_manage("005930", _snap(price=78000.0), now=_NOW)  # RUNNER trail raise
+    new_evs = _events(tmp_path)[n_before:]
+    assert [e["event_type"] for e in new_evs] == ["STOP_MOVED"]  # 청산 아님·stop 상향만
+    assert book.positions["005930"].position.state.value == "runner"
+
+
+def test_multi_leg_full_close_accumulates_all_legs(tmp_path):
+    """TP1(20)→TP2(15)→trailing stop(15) = closed_qty 50·exit VWAP 전 leg 누적(winner ~0R 왜곡 차단)."""
+    book = _entered(tmp_path)
+    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1: 20 @ 74500
+    book.consider_manage("005930", _snap(price=76500.0), now=_NOW)  # tp2: 15 @ 76500, RUNNER, stop→74500
+    book.consider_manage("005930", _snap(price=74000.0), now=_NOW)  # 74000<74500 trailing stop → FULL_EXIT 15 @ 74000
+    assert "005930" not in book.positions
+    closed = next(e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED")
+    p = closed["payload"]
+    assert p["closed_qty"] == 50  # 20+15+15
+    # exit VWAP = (20*74500 + 15*76500 + 15*74000)/50
+    expected_vwap = (20 * 74500 + 15 * 76500 + 15 * 74000) / 50
+    assert p["exit_avg_fill_price_krw"] == pytest.approx(expected_vwap)
+    assert p["exit_reason"] == "TRAILING_STOP_HIT"  # current_stop(74500) > initial(70000)
+    # realized_gross = (vwap - 72000)*50
+    assert p["pnl"]["realized_gross_pnl_krw"] == pytest.approx((expected_vwap - 72000.0) * 50)
+
+
+def test_non_finite_price_holds_no_emit_no_change(tmp_path):
+    book = _entered(tmp_path)
+    before = len(_events(tmp_path))
+    nan_snap = PriceSnapshot(symbol="005930", ts_iso=_TS, price=float("nan"))
+    book.consider_manage("005930", nan_snap, now=_NOW)  # data_ok False → HOLD
+    assert len(_events(tmp_path)) == before
+    pos = book.positions["005930"].position
+    assert pos.qty_open == 50 and pos.current_stop == 70000.0  # 불변
+
+
+def test_round_trip_events_to_closed_trade(tmp_path):
+    """학습루프 물리 경로: shadow emit → trade_events.jsonl → build_closed_trades → ClosedTrade."""
+    from engine.exit_attribution import build_closed_trades
+    from engine.shared.contracts.trade_journal import TradeEvent
+
+    book = _entered(tmp_path)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop_hit full exit
+    raw = [TradeEvent.from_dict(e) for e in _events(tmp_path)]
+    trades = build_closed_trades(raw)
+    assert len(trades) == 1
+    ct = trades[0]
+    assert ct.entry.symbol == "005930"
+    assert ct.entry.setup_archetype == "INTRADAY_ORB"  # D1 native stamp 보존
+    assert ct.outcome is not None
+    assert ct.outcome.exit_reason.value == "PROTECTIVE_STOP_HIT"
+    assert ct.outcome.closed_qty == 50
+
+
+def test_manage_emit_fail_soft(tmp_path):
+    book = _entered(tmp_path)
+
+    def _boom(event):
+        raise OSError("disk full")
+
+    book._writer.emit = _boom  # type: ignore[method-assign]
+    # 청산 처리 중 emit 예외 → 관찰 보호(crash 없음·포지션은 book 에서 제거됨)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    assert "005930" not in book.positions

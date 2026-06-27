@@ -24,16 +24,28 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from engine.exit_attribution import TradeJournalWriter
-from engine.position.models import Position, PositionError, PositionState
+from engine.exit_attribution import TradeJournalWriter, map_exit_reason
+from engine.position.models import (
+    ManageContext,
+    ManageParams,
+    ManageResult,
+    Position,
+    PositionAction,
+    PositionError,
+    PositionState,
+)
+from engine.position.position_manager import PositionManager
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.contracts.trade_journal import (
+    ClosedOutcome,
     EntrySnapshot,
+    ExitReason,
+    ExitTier,
     Market,
     TradeEvent,
     TradeEventType,
@@ -41,6 +53,7 @@ from engine.shared.contracts.trade_journal import (
     TradeSide,
     make_event_id,
 )
+from engine.shared.quant.trade_attribution import compute_pnl_attribution
 
 log = logging.getLogger(__name__)
 
@@ -52,11 +65,17 @@ DEFAULT_SHADOW_RISK_BUDGET_KRW: float = 100_000.0
 
 @dataclass
 class ShadowPosition:
-    """한 반사실 trade 의 in-memory 상태(진입 후 관리/청산까지 운반 · S2 에서 leg 누적 확장)."""
+    """한 반사실 trade 의 in-memory 상태(진입 → 관리/청산까지 운반).
+
+    ``closed_qty_sum``·``exit_notional_sum`` = 모든 청산 leg(TP1/TP2 부분 + 최종)의 누적 — 완전청산 시
+    ClosedOutcome 이 trade 전체(전 leg)의 closed_qty·exit VWAP 을 기록(부분익절 winner ~0R 왜곡 차단·sink 동형).
+    """
 
     position: Position
     trade_id: str
-    entry_decision_ts: str  # 진입 패스의 관측 ts(iso, tz-aware) — holding_seconds(S2) 산출용
+    entry_decision_ts: str  # 진입 패스의 관측 ts(iso, tz-aware) — holding_seconds 산출용
+    closed_qty_sum: int = 0
+    exit_notional_sum: float = 0.0
 
 
 class ShadowBook:
@@ -72,13 +91,18 @@ class ShadowBook:
         *,
         run_id: str,
         risk_budget_krw: float = DEFAULT_SHADOW_RISK_BUDGET_KRW,
+        manage_params: ManageParams | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
         self._writer = TradeJournalWriter(log_dir)
         self._run_id = run_id
         self._risk_budget_krw = float(risk_budget_krw)
-        # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산(S2) 시 제거.
+        # faithful mirror: order_loop 과 동일한 PositionManager(stop_hit/tp1/tp2/trail). ⚠️ manage_params
+        # 미지정 = ManageParams() default(order_loop env 미설정 시와 동일) — observe 배선(S3)이 order_loop 과
+        # 같은 env-tuned params 를 주입해 완전 일치시킨다(현 default = 충실한 baseline).
+        self._manager = PositionManager(manage_params)
+        # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산 시 제거.
         self.positions: dict[str, ShadowPosition] = {}
         self._entry_seq = 0  # 결정론 trade_id 카운터(wall-clock/random 금지)
 
@@ -156,6 +180,106 @@ class ShadowBook:
             return 0
         return int(self._risk_budget_krw // per_share_risk)
 
+    # ------------------------------------------------------------------ 관리·청산
+    def consider_manage(
+        self, symbol: str, snapshot: PriceSnapshot, *, now: datetime
+    ) -> None:
+        """한 반사실 포지션을 관측가로 1틱 관리·청산. order_loop 과 동일한 PositionManager.manage 사용.
+
+        order_loop 은 청산이 deferred(submit SELL → reconcile → ``_apply_exit_fills`` 가 qty 감소·realized)
+        지만, 반사실엔 broker/OSM 가 없으므로 manage 결과를 **즉시 관측가로 체결**(``_manage_position`` 의
+        stop/state/high 갱신 + ``_apply_exit_fills`` 의 qty 감소·realized 를 한 틱에). 실제도 market SELL 이
+        초 단위로 관측가 근처 체결되므로 충실. **반사실 체결가 = 관측가**(``snapshot.price``·시뮬 broker 금지·
+        DD-3): manage 의 ``exit_price``(tp_target/stop)는 트리거 레벨일 뿐, 실 체결은 관측가.
+
+        emit(가산): stop 상향 시 STOP_MOVED · 청산(PARTIAL/FULL) 시 EXIT_SIGNAL + exit FILL · 완전청산 시
+        TRADE_CLOSED + ClosedOutcome(gross·net/cost=D2). 완전청산 = ``new_qty_open <= 0`` (FULL_EXIT 또는
+        PARTIAL 이 잔량을 비운 경우 둘 다 포착).
+        """
+        sp = self.positions.get(symbol)
+        if sp is None:
+            return
+        pos = sp.position  # 적용 前 스냅샷(map_exit_reason 은 이 current/initial stop 으로 사유 분류)
+        price = snapshot.price
+        result = self._manager.manage(
+            pos, ManageContext(last_price=price, data_ok=snapshot.has_finite_price())
+        )
+        ts = now.isoformat()
+
+        # 1) STOP_MOVED: stop 이 실제로 올라간 경우(raise-only·new>prev). TRAIL/TIGHTEN_SL 이산/연속 상향 +
+        #    PARTIAL_EXIT(TP1) breakeven 상향 포착. HOLD(new==prev)·stop_hit(상향 아님)은 자연 제외(sink 동형).
+        if result.new_stop_loss > pos.current_stop:
+            self._emit(
+                TradeEvent(
+                    event_id=make_event_id(
+                        "shadow_stop_moved", sp.trade_id, None, None, result.new_stop_loss, ""
+                    ),
+                    event_type=TradeEventType.STOP_MOVED,
+                    trade_id=sp.trade_id,
+                    ts=ts,
+                    payload={
+                        "symbol": symbol,
+                        "new_stop": result.new_stop_loss,
+                        "prev_stop": pos.current_stop,
+                        "action": result.action.value,
+                        "reason": result.reason,
+                    },
+                )
+            )
+
+        # 2) 청산(PARTIAL/FULL): EXIT_SIGNAL + 관측가 exit FILL + leg 누적.
+        is_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
+        if is_exit and result.exit_qty >= 1:
+            fill_price = price  # 반사실 체결가 = 관측가(DD-3)
+            cls = map_exit_reason(result.reason, pos.current_stop, pos.initial_stop)
+            if cls is not None:
+                self._emit(
+                    TradeEvent(
+                        event_id=make_event_id(
+                            "shadow_exit_signal", sp.trade_id, None, result.exit_qty,
+                            result.new_stop_loss, result.reason,
+                        ),
+                        event_type=TradeEventType.EXIT_SIGNAL,
+                        trade_id=sp.trade_id,
+                        ts=ts,
+                        payload={
+                            "symbol": symbol,
+                            "exit_reason": cls.exit_reason.value,
+                            "exit_tier": cls.exit_tier.value,
+                            "exit_qty": result.exit_qty,
+                            "reason": result.reason,
+                        },
+                    )
+                )
+            self._emit_fill("shadow_exit_fill", sp.trade_id, result.exit_qty, fill_price, ts)
+            sp.closed_qty_sum += result.exit_qty
+            sp.exit_notional_sum += fill_price * result.exit_qty
+
+        # 3) 포지션 적용. 완전청산이면 TRADE_CLOSED + book 제거, 아니면 new_* 로 재구성(계속 관리).
+        if result.new_qty_open <= 0:
+            outcome = self._build_closed_outcome(pos, result, sp, now)
+            self._emit(
+                TradeEvent(
+                    event_id=make_event_id(
+                        "shadow_trade_closed", sp.trade_id, None, sp.closed_qty_sum,
+                        outcome.exit_avg_fill_price_krw, "",
+                    ),
+                    event_type=TradeEventType.TRADE_CLOSED,
+                    trade_id=sp.trade_id,
+                    ts=ts,
+                    payload=outcome.to_dict(),
+                )
+            )
+            del self.positions[symbol]
+        else:
+            sp.position = replace(
+                pos,
+                current_stop=result.new_stop_loss,
+                qty_open=result.new_qty_open,
+                high_water_price=result.new_high_water,
+                state=result.new_state,
+            )
+
     # ------------------------------------------------------------------ emit (fail-soft)
     def _emit(self, event: TradeEvent) -> None:
         """단일 TradeEvent append. I/O/직렬화 실패가 관찰 패스를 죽이지 않게 per-event 격리(honest 로그)."""
@@ -211,6 +335,65 @@ class ShadowBook:
             feature_snapshot=feature_snapshot,
             policy_version=None,  # git_sha 미배선 — D5(run_id 는 feature_snapshot 에)
         )
+
+    def _build_closed_outcome(
+        self, pos: Position, result: ManageResult, sp: ShadowPosition, now: datetime
+    ) -> ClosedOutcome:
+        """완전청산 → ClosedOutcome(trade 전체 leg 합산·gross). 산출 불가 항목 None/UNKNOWN(honest·날조 금지).
+
+        ``pos`` = 청산 트리거 직전 스냅샷(current/initial stop 으로 exit_reason 분류). closed_qty·exit VWAP =
+        모든 leg(TP1/TP2 + 최종) 누적(부분익절 trade 의 realized_gross 충실). 비용(D2)·excursions(경로 미보존)·
+        net/giveback = None.
+        """
+        cls = map_exit_reason(result.reason, pos.current_stop, pos.initial_stop)
+        exit_reason: ExitReason = ExitReason.UNKNOWN_RECONCILED_EXIT
+        exit_tier: ExitTier = ExitTier.NONE
+        if cls is not None:
+            exit_reason, exit_tier = cls.exit_reason, cls.exit_tier
+
+        total_qty = sp.closed_qty_sum
+        exit_vwap = sp.exit_notional_sum / total_qty if total_qty > 0 else None
+
+        pnl = None
+        if exit_vwap is not None and exit_vwap > 0:
+            try:
+                # 비용(commission/STT) loop 미보유 → realized_net/R None(추정 금지·D2). realized_gross 는 채움.
+                pnl = compute_pnl_attribution(
+                    target_qty=max(pos.qty_initial, total_qty),
+                    closed_qty=total_qty,
+                    entry_avg_fill_price=pos.entry_price,
+                    exit_avg_fill_price=exit_vwap,
+                    initial_risk_per_share_krw=pos.per_share_risk,
+                )
+            except ValueError as exc:
+                log.warning("shadow_pnl_skip", extra={"symbol": pos.symbol, "error": repr(exc)})
+
+        return ClosedOutcome(
+            exit_reason=exit_reason,
+            exit_tier=exit_tier,
+            closed_qty=total_qty,
+            exit_decision_ts=None,
+            exit_arrival_price_krw=None,
+            exit_avg_fill_price_krw=exit_vwap,
+            final_stop_price_krw=pos.current_stop,
+            holding_seconds=self._holding_seconds(sp.entry_decision_ts, now),
+            max_data_age_seconds=None,
+            excursions=None,  # 경로 미보존(틱당 1스냅샷) — honest None(봇 가동 후 path 추적 시 enrich)
+            giveback_r=None,  # mfe_r·realized_r(net) 둘 다 None(비용/경로 부재)
+            pnl=pnl,
+        )
+
+    @staticmethod
+    def _holding_seconds(entry_ts: str, now: datetime) -> int | None:
+        """진입 결정 ts ↔ 청산 관측 ts 차(초). tz-naive 혼재/시계 역행 시 None(honest·날조 금지)."""
+        try:
+            entered = datetime.fromisoformat(entry_ts)
+        except ValueError:
+            return None
+        if entered.tzinfo is None or now.tzinfo is None:
+            return None
+        delta = (now - entered).total_seconds()
+        return int(delta) if delta >= 0 else None
 
 
 __all__ = ["DEFAULT_SHADOW_RISK_BUDGET_KRW", "ShadowBook", "ShadowPosition"]

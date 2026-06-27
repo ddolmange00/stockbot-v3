@@ -454,6 +454,24 @@ full deep-review+Codex 가용 시 대상). SSOT=flow/10_exit_attribution/plan/03
 **다음 세션=D0-S2**(관리·청산: PositionManager.manage 재사용→STOP_MOVED/TRAIL/PARTIAL/FULL exit 반사실+EXIT_SIGNAL+
 TRADE_CLOSED+ClosedOutcome gross·order-path 인접 검수 최상). 그 후 S3(observe 배선+counterfactual 전환+round-trip).
 
+**[2026-06-28 D0-S2 구현 완료 — 반사실 관리·청산 라이프사이클 (대표님 "다음 진행하자")]**: `ShadowBook.consider_manage`
+신설(shadow_lifecycle.py). **faithful mirror**: order_loop과 **동일한 `PositionManager.manage(pos, ManageContext(
+last_price=snap.price, data_ok=...))`** 재사용(stop_hit/tp1/tp2/trail·default ManageParams). order_loop은 청산이
+deferred(submit→reconcile→_apply_exit_fills)지만 반사실엔 broker/OSM 없으므로 manage 결과를 **즉시 관측가 체결**
+(_manage_position stop/state/high + _apply_exit_fills qty감소·realized를 한 틱에·실제도 market SELL 초단위 관측가 근처
+체결이라 충실). **DD-3**: 반사실 체결가 = 관측가(snap.price)·manage exit_price(tp_target/stop)는 트리거 레벨일 뿐(테스트:
+tp1 체결 74500 관측가≠74000 target·stop_hit 69000≠70000 stop). emit: stop 상향 STOP_MOVED·청산 EXIT_SIGNAL+관측가 exit
+FILL·완전청산(new_qty≤0) TRADE_CLOSED+ClosedOutcome(전 leg 누적 closed_qty/exit VWAP=부분익절 winner 왜곡 차단·
+realized_gross·net/R None=비용 D2). map_exit_reason(적용-前 pos current/initial stop)·excursions None(경로 미보존)·
+holding_seconds(진입ts→청산ts). 신규 10테스트(noop·HOLD high_water·stop_hit FULL·DD-3 관측가·tp1 partial+breakeven·
+trail STOP_MOVED·multi-leg 3-leg 누적 VWAP·non-finite HOLD·**round-trip events→build_closed_trades→ClosedTrade**
+[setup_archetype 보존]·fail-soft). **pytest 4455→4465 회귀 0**·ruff clean·import smoke. 자체 7점 적대검토(multi-leg/
+DD-3/PARTIAL-empties/stop_hit≠STOP_MOVED/map pre-apply/replace 불변식/fail-soft). ⚠️**Codex 쿼터 소진→모델-독립 교차 0**
+(자체 맥락-독립만·정직). **다음 세션=D0-S3**(observe_loop 배선: run_observe_loop에 shadow_sink 주입[dashboard_sink 패턴]·
+observe main() COUNTERFACTUAL 전환[원자적·중간상태 회피]·consider_entry/consider_manage 패스 호출·fail-soft 2층·
+manage_params를 order_loop과 동일 env에서 주입·E2E round-trip·회귀 0). order-path 인접 라이브 배선=full deep-review+
+Codex 가용 시 적대검수 가산 필수. SSOT=flow/10/plan/03_*.md §6.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
