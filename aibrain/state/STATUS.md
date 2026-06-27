@@ -425,6 +425,26 @@ observe main() COUNTERFACTUAL 전환[원자적·중간상태 회피]·consider_e
 manage_params를 order_loop과 동일 env에서 주입·E2E round-trip·회귀 0). order-path 인접 라이브 배선=full deep-review+
 Codex 가용 시 적대검수 가산 필수. SSOT=flow/10/plan/03_*.md §6.
 
+**[2026-06-28 D0-S3 구현 완료 — observe_loop faithful-shadow 라이브 배선 + counterfactual 전환 (대표님 "진행")]**:
+**⇒ D0 반사실 라이프사이클 배선 완결(S1 진입·S2 관리/청산·S3 observe 구동)**. ①observe `main()`=`build_live_runtime(
+mode=RunMode.COUNTERFACTUAL)` → 반사실 trade_events가 paper 원장과 물리 disjoint `<root>/counterfactual/`(V2 死
+방화벽)·config는 paper read-only 유지. ShadowBook을 env-tuned ManageParams(order_loop과 동일 TP1_R/TP1_FRACTION/
+TP2_R/TP2_FRACTION/TRAIL_R)+nominal R예산(SHADOW_RISK_BUDGET_KRW)으로 생성. ②observe_once에 `shadow_book`/`now`
+파라미터(가산)·shadow 포지션 symbol **force-poll**(watch에 추가→후보 drop돼도 관리 유지)·report 생성 後 `_run_shadow_step`
+(fail-soft try/except). ③`_run_shadow_step`: **manage-before-entry**(order_loop PROTECT-then-ENTRY 거울)·진입 게이트
+=**would_trigger ∧ ¬invalidated**(order_loop 무효화 veto 충실 미러: observe는 would_trigger에 veto 미포함→
+would_trigger∧invalidated=INVALIDATED 라벨=order_loop 진입 안 함)·price-gap skip. ④run_observe_loop shadow_book
+관통(now=wall_now). **shadow_book=None → byte-identical**(기존 94 observe 테스트 통과+명시 no-shadow 테스트로 trade_events
+미생성 실증). 신규 10테스트(_run_shadow_step 배선 6 + observe_once E2E[counterfactual boot·진입·저가패스 청산·
+build_closed_trades round-trip·byte-identity·fail-soft] 4). **pytest 4465→4475 회귀 0**·ruff clean·import smoke. 자체
+맥락-독립 10점 검토(byte-identity/주문0/파티션/fail-soft/invalidation veto/manage순서/force-poll/manage_params parity/
+결정론/in-memory). ⚠️**Codex 쿼터 소진→모델-독립 교차 0**(정직·재시도 ~7/27).
+🚨**정직 한계(다음=D0-S4, 대표님 목표 "shadow 실제 가동"의 게이트)**: observe dry-run은 `raw_rvol=_DRY_RUN_RAW_RVOL=0.0`
+(producer 부재·observe_loop:684,694)→`rvol_confirm` activation 미충족→**실 후보 대부분 would_trigger=False→shadow 진입
+sparse**. order_loop은 라이브 `KisIndicatorFeed` 기본 보유(order_loop:280,358,395). **배선은 완성·정상 작동하나 shadow가
+실제 trade(데이터)를 생성하려면 observe dry-run에 동일 rvol/atr producer 배선 필요(D0-S4=faithful 충실도)**. 그 후 D7
+durable 페어링→D1 archetype native(이미 S1 stamp)→D2 비용→D3 cohort runner. SSOT=flow/10/plan/03_*.md.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
