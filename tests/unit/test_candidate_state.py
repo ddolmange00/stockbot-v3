@@ -8,7 +8,7 @@ from engine.orchestration.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,
 )
-from v3_trader.runtime.observe_loop import _observe_decision
+from engine.orchestration.runtime.observe_loop import _observe_decision
 
 
 def _derive(gate_allowed, would_trigger, invalidated, activated, expired=False):

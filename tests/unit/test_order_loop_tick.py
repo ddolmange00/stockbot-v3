@@ -532,8 +532,8 @@ def test_run_order_loop_restart_recovers_latest_candidates(tmp_path):
     runtime, rt = _rt(tmp_path, price=72600.0)
     boot = boot_rehydrate_or_halt(rt, holdings=())
 
+    from engine.orchestration.runtime.observe_loop import CandidateReloader
     from engine.shared.utils.env_loader import Settings
-    from v3_trader.runtime.observe_loop import CandidateReloader
 
     cdir = tmp_path / "cands"
     cdir.mkdir()

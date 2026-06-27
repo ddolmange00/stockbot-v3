@@ -181,7 +181,7 @@ def _live_runtime(tmp_path, settings):
 
 
 def test_observe_runtime_without_stack_is_single_key(tmp_path):
-    from v3_trader.runtime.observe_loop import build_observe_runtime
+    from engine.orchestration.runtime.observe_loop import build_observe_runtime
 
     rt, http = _live_runtime(tmp_path, _settings(tmp_path))
     with http:
@@ -192,7 +192,7 @@ def test_observe_runtime_without_stack_is_single_key(tmp_path):
 
 
 def test_observe_runtime_routes_feed_through_quote_client(tmp_path):
-    from v3_trader.runtime.observe_loop import build_observe_runtime
+    from engine.orchestration.runtime.observe_loop import build_observe_runtime
 
     s = _settings(tmp_path, **QUOTE_KEYS)
     rt, http = _live_runtime(tmp_path, s)
@@ -246,8 +246,8 @@ def test_quote_auth_death_degrades_to_none_snapshot_not_crash(tmp_path):
     KisApiError만 잡으므로, 래퍼가 KisAuthError를 KisApiError로 강등하지 않으면 비필수
     quote 키의 죽음이 order_tick까지 전파돼 합성스톱 보호 루프를 정지시킨다.)
     """
+    from engine.orchestration.runtime.observe_loop import AuthFailSoftQuoteClient
     from v3_trader.execution.kis_feed import KisDataFeed
-    from v3_trader.runtime.observe_loop import AuthFailSoftQuoteClient
 
     class _DeadAuthClient:
         class _Cfg:
