@@ -1,0 +1,231 @@
+"""flow/10 D0-S3 — observe_loop faithful-shadow 배선 (counterfactual 전환 + 패스별 진입/관리/청산).
+
+(A) `_run_shadow_step` 배선 로직(would_trigger 진입·invalidation veto·manage-before-entry·price-gap skip).
+(B) observe_once E2E: would_trigger → 반사실 진입 → 다음 패스 청산 → counterfactual 파티션 trade_events.jsonl →
+    build_closed_trades(학습루프 물리 경로). run_id = counterfactual.
+(C) shadow_book=None → byte-identity(반사실 부작용 0·trade_events 미생성).
+"""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+
+from engine.exit_attribution import build_closed_trades
+from engine.exit_attribution.journal_writer import TRADE_EVENTS_LOG
+from engine.orchestration.runtime.live_boot import build_live_runtime
+from engine.orchestration.runtime.observe_loop import (
+    EntryEvalRow,
+    _run_shadow_step,
+    build_observe_runtime,
+    observe_once,
+)
+from engine.orchestration.runtime.run_mode import RunMode
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+from engine.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from engine.shared.contracts.feed_models import PriceSnapshot
+from engine.shared.contracts.trade_journal import TradeEvent
+from engine.shared.utils.env_loader import Settings
+
+NOW = "2026-05-29T06:00:00+00:00"
+_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_TS = "2026-06-27T01:00:00+00:00"
+_FIX = Path(__file__).resolve().parents[1] / "fixtures" / "kis"
+
+
+# ============================================================ (A) _run_shadow_step
+def _cand(symbol="000660", *, scenario_stop=70000.0, allowed=("INTRADAY_ORB",)) -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=allowed,
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=scenario_stop,
+    )
+
+
+def _ev(symbol="000660", *, would_trigger=True, invalidated=False) -> EntryEvalRow:
+    return EntryEvalRow(
+        symbol=symbol, activation_state="activated", activated=True, unmet=(),
+        trigger_intent="immediate", limit_price=None, gate_allowed=True,
+        would_trigger=would_trigger, invalidated=invalidated,
+    )
+
+
+def _snap(symbol="000660", *, price=72000.0) -> PriceSnapshot:
+    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price)
+
+
+def _book(tmp_path) -> ShadowBook:
+    return ShadowBook(tmp_path, run_id="counterfactual-x")
+
+
+def test_step_enters_on_would_trigger(tmp_path):
+    book = _book(tmp_path)
+    _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap()}, _NOW)
+    assert "000660" in book.positions
+
+
+def test_step_invalidation_vetoes_entry(tmp_path):
+    """would_trigger ∧ invalidated → 진입 X (order_loop 무효화 veto 거울)."""
+    book = _book(tmp_path)
+    _run_shadow_step(book, [_cand()], {"000660": _ev(invalidated=True)}, {"000660": _snap()}, _NOW)
+    assert book.positions == {}
+
+
+def test_step_no_entry_when_not_would_trigger(tmp_path):
+    book = _book(tmp_path)
+    _run_shadow_step(book, [_cand()], {"000660": _ev(would_trigger=False)}, {"000660": _snap()}, _NOW)
+    assert book.positions == {}
+
+
+def test_step_no_entry_on_price_gap(tmp_path):
+    book = _book(tmp_path)
+    _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": None}, _NOW)  # 미polled
+    assert book.positions == {}
+
+
+def test_step_manages_then_can_reenter(tmp_path):
+    """manage(청산)-before-entry: 보유 포지션이 stop_hit 청산되고 같은 패스 재진입 가능."""
+    book = _book(tmp_path)
+    # 진입(price 72000)
+    _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap(price=72000.0)}, _NOW)
+    assert "000660" in book.positions
+    # 다음 패스: price 69000 < stop 70000 → manage 청산. would_trigger=True라 같은 패스 재진입.
+    _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap(price=69000.0)}, _NOW)
+    # 청산 후 재진입(price 69000 > stop? no — stop 70000 > 69000 → per_share_risk<0 → 재진입 거부)
+    assert "000660" not in book.positions  # 청산됨·재진입은 stop>price라 거부(honest)
+
+
+def test_step_held_position_managed_when_candidate_dropped(tmp_path):
+    """후보에서 빠져도(candidates 빈 리스트) 보유 포지션은 snapshot 있으면 관리된다(force-poll 전제)."""
+    book = _book(tmp_path)
+    _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap(price=72000.0)}, _NOW)
+    # candidates=[]·entry_evals={} 이지만 snapshot 제공 → 관리 계속(stop_hit 청산)
+    _run_shadow_step(book, [], {}, {"000660": _snap(price=69000.0)}, _NOW)
+    assert "000660" not in book.positions
+
+
+# ============================================================ (B) observe_once E2E
+_PRICE_HI = {"rt_cd": "0", "output": {"stck_prpr": "72600", "wghn_avrg_stck_prc": "72500",
+             "stck_hgpr": "73000", "stck_lwpr": "72000", "acml_vol": "1000000"}}
+_PRICE_LO = {"rt_cd": "0", "output": {"stck_prpr": "69000", "wghn_avrg_stck_prc": "69000",
+             "stck_hgpr": "69500", "stck_lwpr": "68500", "acml_vol": "1000000"}}
+_BOOK = {"rt_cd": "0", "output1": {"bidp1": "72500", "askp1": "72600"}}
+
+
+def _settings(tmp_path):
+    return Settings({
+        "KIS_ENV": "paper", "KIS_BASE_URL": "https://openapivts.koreainvestment.com:29443",
+        "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
+        "KIS_ACCOUNT_NO": "12345678", "KIS_ACCOUNT_PD": "01", "ENABLE_TRADING": "false",
+        "SHARED_STATE_DIR": str(tmp_path / "state"), "SHARED_LOG_DIR": str(tmp_path / "logs"),
+    }, "test")
+
+
+def _runtime(tmp_path, price_holder):
+    bal = json.loads((_FIX / "inquire_balance_with_holding.json").read_text())
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        p = req.url.path
+        if p == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        if "inquire-balance" in p:
+            return httpx.Response(200, json=bal)
+        if "inquire-price" in p:
+            return httpx.Response(200, json=price_holder[0])
+        if "inquire-asking-price" in p:
+            return httpx.Response(200, json=_BOOK)
+        return httpx.Response(404, json={"rt_cd": "1"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    rt = build_live_runtime(
+        _settings(tmp_path), now_iso=NOW, nonce="ab12", http=http, mode=RunMode.COUNTERFACTUAL,
+    )
+    return rt, http
+
+
+def _events(log_dir: Path) -> list[dict]:
+    path = log_dir / TRADE_EVENTS_LOG
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def test_observe_once_boots_counterfactual_and_enters(tmp_path):
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        assert rt.mode is RunMode.COUNTERFACTUAL
+        assert rt.run_id.startswith("counterfactual-")
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+        report = observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)
+    # read-only report 정상(주문 0)
+    assert report.orders_submitted == 0
+    assert report.entry_evals["000660"].would_trigger is True
+    # 반사실 진입 발생 + counterfactual 파티션에 ENTRY_SNAPSHOT/FILL
+    assert "000660" in book.positions
+    evs = _events(rt.partition.log_dir)
+    types = {e["event_type"] for e in evs}
+    assert {"ENTRY_SNAPSHOT", "FILL"} <= types
+    snap_ev = next(e for e in evs if e["event_type"] == "ENTRY_SNAPSHOT")
+    assert snap_ev["payload"]["setup_archetype"] == "INTRADAY_ORB"  # D1 native stamp
+
+
+def test_observe_once_e2e_entry_then_exit_round_trip(tmp_path):
+    """E2E 학습 경로: 진입 패스 → 저가 패스 청산 → counterfactual jsonl → build_closed_trades → ClosedTrade."""
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+        observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)  # 진입(72600)
+        assert "000660" in book.positions
+        price[0] = _PRICE_LO  # 다음 패스 가격 69000 < stop 70000 → stop_hit 청산
+        observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)
+    assert "000660" not in book.positions  # 청산됨
+    raw = [TradeEvent.from_dict(e) for e in _events(rt.partition.log_dir)]
+    trades = build_closed_trades(raw)
+    assert len(trades) == 1
+    ct = trades[0]
+    assert ct.entry.symbol == "000660"
+    assert ct.outcome is not None
+    assert ct.outcome.exit_reason.value == "PROTECTIVE_STOP_HIT"
+    assert ct.outcome.closed_qty == ct.entry.target_qty  # 전량 청산
+
+
+def test_observe_once_no_shadow_book_writes_nothing(tmp_path):
+    """(C) shadow_book=None → 반사실 부작용 0·trade_events 미생성(byte-identity)."""
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(rt, obs, candidates=[_cand()])  # shadow_book 미지정
+    assert report.entry_evals["000660"].would_trigger is True  # would_trigger여도
+    assert not (rt.partition.log_dir / TRADE_EVENTS_LOG).exists()  # 반사실 0
+
+
+def test_observe_once_shadow_failure_does_not_kill_pass(tmp_path):
+    """shadow 단계 예외 → 관찰 report 정상 반환(fail-soft 격리)."""
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+
+        def _boom(*a, **k):
+            raise RuntimeError("shadow blew up")
+
+        book.consider_entry = _boom  # type: ignore[method-assign]
+        report = observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)
+    # 관찰 report는 정상(shadow 예외가 패스를 죽이지 않음)
+    assert report.orders_submitted == 0
+    assert report.entry_evals["000660"].would_trigger is True

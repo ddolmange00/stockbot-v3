@@ -88,6 +88,12 @@ from engine.orchestration.runtime.observe_scheduler import (
     compute_proximity,
     default_jitter,
 )
+from engine.orchestration.runtime.run_mode import RunMode
+from engine.orchestration.runtime.shadow_lifecycle import (
+    DEFAULT_SHADOW_RISK_BUDGET_KRW,
+    ShadowBook,
+)
+from engine.position.models import ManageParams
 from engine.risk.risk_sizer import classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import (
@@ -487,8 +493,17 @@ def observe_once(
     poll_symbols: Iterable[str] | None = None,
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
+    shadow_book: ShadowBook | None = None,
+    now: datetime | None = None,
 ) -> ObserveReport:
     """Run ONE read-only observe pass. Submits no orders.
+
+    ``shadow_book`` (D0 faithful-shadow): when set, after the read-only report is built this pass
+    drives a COUNTERFACTUAL position lifecycle (would_trigger → 반사실 진입 → 관리/청산 at observed
+    prices) and journals it to the counterfactual partition. ZERO orders (no order client involved) —
+    purely additive: the shadow symbols are force-polled (so a held shadow position keeps a price even
+    if it drops from the candidate set), and the shadow step is fail-soft (a shadow error never kills
+    the observe pass). ``shadow_book is None`` = byte-identical to the pre-shadow read-only pass.
 
     Fail-fast / fail-loud by design: a token-issuance failure (KisAuthError), a KIS API
     error on the balance read (KisApiError), or an unparseable holding (BalanceParseError)
@@ -524,10 +539,15 @@ def observe_once(
     # 5. SNAPSHOTS — held are ALWAYS polled; candidates are polled in full (poll_set None) or limited
     #    to the scheduler-selected subset (adaptive). Dedup, stable order. None = transient gap.
     held_symbols = [h.symbol for h in holdings]
+    # D0: open counterfactual-shadow positions are ALWAYS polled too (like held) so a shadow position
+    # keeps a fresh price for management even if its candidate drops from the scan/poll budget. Affects
+    # ONLY the quote-poll list — ownership/reconcile/gate use holdings/candidates (untouched). None →
+    # empty → byte-identical.
+    shadow_symbols = list(shadow_book.positions) if shadow_book is not None else []
     if poll_set is None:
-        watch = held_symbols + candidate_symbols
+        watch = held_symbols + shadow_symbols + candidate_symbols
     else:
-        watch = held_symbols + [s for s in candidate_symbols if s in poll_set]
+        watch = held_symbols + shadow_symbols + [s for s in candidate_symbols if s in poll_set]
     watch = list(dict.fromkeys(watch))
     snapshots: dict[str, PriceSnapshot | None] = {s: obs.feed.get_snapshot(s) for s in watch}
 
@@ -591,7 +611,47 @@ def observe_once(
         kospi_regime_state=kospi_state,
     )
     log.info("observe_pass", extra={"observe": report.redacted()})
+
+    # D0 faithful-shadow: drive the counterfactual lifecycle off THIS pass's verdicts (would_trigger +
+    # observed prices). Fail-soft — a shadow error must never degrade the read-only observation (which
+    # is the actual product of this loop). ZERO orders. Additive: report above is already final.
+    if shadow_book is not None:
+        try:
+            _run_shadow_step(shadow_book, candidates, entry_evals, snapshots, now or utc_now())
+        except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
+            log.warning("shadow_step_failed", extra={"error": repr(exc)})
     return report
+
+
+def _run_shadow_step(
+    shadow_book: ShadowBook,
+    candidates: Sequence[CandidateItem],
+    entry_evals: dict[str, EntryEvalRow],
+    snapshots: dict[str, PriceSnapshot | None],
+    now: datetime,
+) -> None:
+    """One counterfactual-shadow tick: manage held shadow positions, then open new would_trigger ones.
+
+    Order mirrors order_loop (PROTECT-before-ENTRY): manage/exit existing positions first, then entries
+    — so a position that fully exits this pass can be re-opened the same pass if it re-triggers. Entry
+    gate = ``would_trigger ∧ ¬invalidated`` (faithful mirror of order_loop's invalidation veto: observe
+    records would_trigger WITHOUT the invalidation veto, so a candidate can be would_trigger ∧ invalidated
+    = the INVALIDATED label = order_loop would NOT enter). Only symbols with a finite price this pass are
+    acted on (a poll gap holds — manage resumes next priced pass).
+    """
+    # 1) manage/exit (protect first) — list() snapshot: consider_manage may del the symbol on full close.
+    for sym in list(shadow_book.positions):
+        snap = snapshots.get(sym)
+        if snap is not None and snap.has_finite_price():
+            shadow_book.consider_manage(sym, snap, now=now)
+    # 2) entries on would_trigger (and not invalidated — order_loop veto mirror).
+    for candidate in candidates:
+        ev = entry_evals.get(candidate.symbol)
+        if ev is None or not ev.would_trigger or ev.invalidated:
+            continue
+        snap = snapshots.get(candidate.symbol)
+        if snap is not None and snap.has_finite_price():
+            shadow_book.consider_entry(candidate, snap, would_trigger=True, now=now)
 
 
 def _dry_run_entry(
@@ -881,6 +941,7 @@ def run_observe_loop(
     alert: Callable[[str], None] | None = None,
     reloader_failed: Callable[[], bool] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
+    shadow_book: ShadowBook | None = None,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -987,6 +1048,8 @@ def run_observe_loop(
                 poll_symbols=poll_symbols,
                 scheduler=scheduler,
                 now_mono=now_mono,
+                shadow_book=shadow_book,
+                now=wall_now,
             )
         except (KisApiError, KisAuthError, BalanceParseError) as exc:
             consecutive_pass_failures += 1
@@ -1231,8 +1294,13 @@ def main(argv: list[str] | None = None) -> None:
         json_output=args.log_json or settings.get_bool("LOG_JSON", True),
     )
 
+    # D0: observe is the no-order SHADOW runner → boot under the COUNTERFACTUAL partition so its
+    # faithful-shadow trade_events land in <root>/counterfactual/, physically disjoint from the order
+    # loop's paper ledger (run_mode V2 dual-mode-ledger 死 firewall). config stays the same paper
+    # read-only credential (mode only changes the run_id stamp + the write partition).
     runtime = build_live_runtime(
-        settings, now_iso=utc_now_iso(), nonce=secrets.token_hex(2)
+        settings, now_iso=utc_now_iso(), nonce=secrets.token_hex(2),
+        mode=RunMode.COUNTERFACTUAL,
     )
     log.info("observe_boot", extra={"boot": runtime.redacted()})
 
@@ -1328,6 +1396,26 @@ def main(argv: list[str] | None = None) -> None:
         )
         obs_history.save(trading_date, day)
 
+    # D0 faithful-shadow book: drives the counterfactual entry→manage→exit lifecycle off each pass's
+    # would_trigger verdicts at observed prices and journals TradeEvents to the counterfactual
+    # partition. ZERO orders. manage params mirror the order loop's env-tuned ManageParams (same
+    # stop_hit/tp1/tp2/trail behaviour); the nominal R budget is a measurement knob (cohort metrics are
+    # R-multiple / scale-invariant). Env-tunable; defaults = order-loop default behaviour.
+    _mp_def = ManageParams()
+    shadow_manage_params = ManageParams(
+        tp1_r=settings.get_float("TP1_R", _mp_def.tp1_r),
+        tp1_fraction=settings.get_float("TP1_FRACTION", _mp_def.tp1_fraction),
+        tp2_r=settings.get_float("TP2_R", _mp_def.tp2_r),
+        tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
+        trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
+    )
+    shadow_book = ShadowBook(
+        runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)
+        run_id=runtime.run_id,
+        risk_budget_krw=settings.get_float("SHADOW_RISK_BUDGET_KRW", DEFAULT_SHADOW_RISK_BUDGET_KRW),
+        manage_params=shadow_manage_params,
+    )
+
     run_observe_loop(
         runtime,
         obs,
@@ -1340,6 +1428,7 @@ def main(argv: list[str] | None = None) -> None:
         reloader_failed=candidate_reloader.last_load_failed,  # P1-5: sustained-failure health alert
         alert=alert,                                          # P1-1/P1-5: → durable log + Telegram
         heartbeat=heartbeat,                                 # P1-2: per-pass liveness stamp
+        shadow_book=shadow_book,                             # D0: counterfactual lifecycle (no orders)
     )
     # P1-1: flush the background Telegram queue before exit so a final enqueued alert is delivered
     # (10s budget > the 4s per-send timeout so an in-flight send completes before the process exits).
