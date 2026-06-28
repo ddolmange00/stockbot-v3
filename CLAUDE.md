@@ -618,6 +618,26 @@ immutable→안전 압축/cutoff). ⚠️**활성 섀도우 sink 쓰기경로+co
 변경 0(plan 문서만)·pytest 4522 무영향**. **다음 세션=D4-S1+S2 구현**(reader span-glob+trade_events writer 날짜파티션·
 byte-동작 보존·round-trip·자체 deep-review order-path 렌즈). 또는 대표님 D6/봇 가동 선택.
 
+**[2026-06-29 D4-S1+S2 구현 완료 — trade_events 날짜파티션 writer + reader span-glob (`0a7023a`·대표님 /goal D4→D6)]**:
+reader 관용화(S1)+writer 날짜파티션(S2) 원자적(전환-안전). **journal_writer**: `trade_events_filename(session_date)`
+파일명 1소스(date 포맷 검증 fail-loud)·`TradeJournalWriter` session_date 키워드(**None=legacy byte-identical default**).
+**cohort_report**: `trade_event_partition_paths`(legacy 단일 + `*-<date>.jsonl`·결정론 정렬·.gz 미포함=raw-only) +
+`read_trade_events_span`(파일별 malformed 합산·손상 raise). **date 소스 = run context trading_date(KST)**: ①order_loop=
+부팅 sink None 생성 + **order_tick 매 틱 `journal.bind_session_date(trading_date)`**(이미 산출한 trading_date 재사용=
+now_fn 추가 read 0·per-tick 1-read 불변식 보존·cross-midnight 자동 회전·순수 경로 스왑 I/O 0·same-date no-op=_seen 보존)
+②ShadowBook=부팅 초기값 + **consider_entry/manage 매 패스 `_rotate_partition(now)`**(★observe 24/7 데몬=session gate 는
+entry 만·consider_manage 는 매 패스→overnight swing 관리 자정 횡단→회전 필수·`now` 주입 결정론). 소비처 전환: run_eod_cohort
+(span)·dashboard ShadowPerfReader(span·라이브 UI 라 손상 honest-skip 유지=cohort raise 와 대비). **order-path 가산성**:
+주문/체결/realized 무변경(sink 파일명만 회전)·`test_journal_sink_does_not_change_order_path`(rep_a==rep_b). **검수=자체
+v3-safety-reviewer(order-path blind·5 claim 전부 confirmed·CRITICAL/MAJOR 0·byte-additive·ShadowBook no-rotate MINOR→
+per-pass 회전으로 해소)**; `self-reviewed, no cross-model`(Codex 영구중단 [[feedback-no-codex-20260628]]). 신규 테스트 28
+(filename·partition discovery·span·cross-day 페어링·sink bind 회전·ShadowBook D4xD7 E2E·dashboard span/corrupt-tolerant)·
+**pytest 4522→4549 회귀 0**·ruff clean·import smoke. 정직 잔여: D7 ShadowBook 복원은 shadow_book.json(단일 state) read=
+trade_events span 무관(plan §2 표현 정정). SSOT=flow/10/plan/05·DATA_LIFECYCLE §5 D4. **남은 D4=S3 retention 배치+
+launchd(압축/cutoff·멱등·trade_events 삭제금지·dry-run·활성 파티션 mtime 가드)·나머지 로그 클래스 파티션·reject parquet**.
+**다음(대표님 /goal)=D6**(Gen1 retire[TradingLoop→EventLogWriter 4 event_logs·라이브 死] + dashboard Gen2 백엔드 이주[옛
+state_reader/shadow_reader paper_order_log → trade_events]·대시보드에 섀도우 데이터 표시). 또는 봇 가동(shadow).
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
