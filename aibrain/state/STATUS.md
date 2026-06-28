@@ -482,6 +482,20 @@ D3. ③`dashboard.json` paper-모드 미생산(observe만 write). ④`reconcilia
 감사). **다음**: 대표님 결정 — (a)봇 가동 shadow(데이터 흐름 정상이라 켜도 됨) / (b)D6 dashboard Gen2 이주(흐름 완전
 정합) / (c)D7→D2→D3(학습루프 완성). SSOT=flow/DATA_LIFECYCLE.md.
 
+**[2026-06-28 주식 대시보드 재설계 프로그램 착수 + S1 Gen2 성과 reader (대표님 "다 너무 좋다 전부 진행")]**:
+owner 방향=**크립토는 그대로 두고**(나중 크립토 세션서 CRYPTO_PROJECT 이전·완벽해 아까움·크립토 트레이딩 뷰가 실은
+주식 레포에 있음=CRYPTO_PROJECT/ops/dashboard.md 확정) **주식만 개선**. 조사: V2(`/Users/ljm/STOCKBOT_V2`·
+V3_DASHBOARD_PLAN.md 포함) 기능 채굴 + V3 주식 대시보드 문제점 감사(2 Explore). 후보 메뉴 "전부 진행". **SSOT 신설
+`docs/dashboard_redesign.md`**(슬라이스 S1~S6·확정 후보). 철학="후보 잘 뽑아도 매매 못하면 꽝"→실매매 성과 핵심+
+후보→매매 전환율. **제거**=채택후보 성과그래프·게이트 기회비용 막대·Gen1 주문/이벤트 행·시기상조패널('측정'탭 접기).
+**추가**=PnL그래프+성장추세3(크립토 ct 차용)·운영KPI·반사실 오픈/청산 피드·전환율·playbook별·히트맵·AI Reasoning·진입위치차트.
+**S1 완료(`3a4e353`·토대)**: `dashboard/shadow_perf_reader.py` — shadow가 counterfactual 파티션에 쓴 trade_events(Gen2)→
+build_closed_trades→실매매 성과 집계(KPI 승률/gross R 기대값/PF/MaxDD/SQN·P&L 일별·누적 시계열·오픈 포지션·청산 피드·
+archetype별)·`/api/shadow_perf` 라우트. 옛 Gen1 paper_order_log(死) 대체. gross 전용(net/R=D2 None 정직)·offline-honest·
+malformed skip. 신규 6테스트(E2E ShadowBook→trade_events→reader)·**pytest 4480→4486 회귀 0**·ruff clean. read-only(주문
+무관). **다음=S2**(index.html 주식 프론트 수술: 제거+시기상조 '측정'탭+💰 패널을 shadow_perf_reader에 연결·크립토 무접촉).
+그 후 S3(PnL/성장 3그래프)·S4(전환율+오픈/청산)·S5(playbook/히트맵)·S6(AI Reasoning/진입위치차트). SSOT=docs/dashboard_redesign.md.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
