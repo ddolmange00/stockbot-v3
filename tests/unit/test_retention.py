@@ -284,3 +284,31 @@ def test_script_compresses_telemetry_and_deletes_old_alerts(tmp_path: Path):
     assert (log_dir / "reconciliation_log-2026-08-01.jsonl.gz").exists()   # 압축
     assert not (log_dir / "alerts-2026-01-01.jsonl").exists()              # 삭제(cutoff)
     assert not (log_dir / "alerts-2026-01-01.jsonl.gz").exists()
+
+
+# ----------------------------------------------------------------------------- reject_records (separator="_")
+def test_reject_policy_separator_underscore():
+    from engine.exit_attribution.retention import REJECT_POLICY
+    assert REJECT_POLICY.separator == "_" and REJECT_POLICY.stem == "KR"
+    assert REJECT_POLICY.compress_after_days == 90 and REJECT_POLICY.delete_after_days == 180
+
+
+def test_reject_parse_underscore_and_rejects_hyphen():
+    from engine.exit_attribution.retention import parse_partition_file
+    assert parse_partition_file(Path("KR_2026-06-29.jsonl"), "KR", _TODAY, separator="_") is not None
+    # 하이픈 구분자(기본)로는 KR_<date> 미매칭(구분자 엄격)
+    assert parse_partition_file(Path("KR_2026-06-29.jsonl"), "KR", _TODAY) is None
+
+
+def test_script_compresses_and_deletes_reject_partitions(tmp_path: Path):
+    mod = _load_script()
+    reject_dir = tmp_path / "reject"
+    _make_partition(reject_dir, "KR_2026-06-15.jsonl", days_old_mtime=107)   # >90d 압축·<180d
+    _make_partition(reject_dir, "KR_2025-01-01.jsonl", days_old_mtime=600)   # >180d 삭제
+    _make_partition(reject_dir, "KR_2026-09-29.jsonl", days_old_mtime=1)     # 최근 유지
+    rc = mod.main(_args(tmp_path, "--reject-dir", str(reject_dir), "--apply"))
+    assert rc == 0
+    assert (reject_dir / "KR_2026-06-15.jsonl.gz").exists()        # 압축
+    assert not (reject_dir / "KR_2025-01-01.jsonl").exists()       # 삭제(cutoff 180d)
+    assert not (reject_dir / "KR_2025-01-01.jsonl.gz").exists()
+    assert (reject_dir / "KR_2026-09-29.jsonl").exists()           # 최근 유지

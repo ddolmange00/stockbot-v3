@@ -34,11 +34,15 @@ class RetentionOp(StrEnum):
 
 @dataclass(frozen=True)
 class RetentionPolicy:
-    """한 데이터 클래스(파일 stem)의 retention 티어. ``delete_after_days=None`` = 영구 보존(삭제 금지)."""
+    """한 데이터 클래스(파일 stem)의 retention 티어. ``delete_after_days=None`` = 영구 보존(삭제 금지).
+
+    ``separator``: 파일명 ``<stem><sep><date>.jsonl`` 구분자. 대부분 ``-``(trade_events 등),
+    reject_records 는 ``<market>_<date>.jsonl`` 이라 ``_``."""
 
     stem: str
     compress_after_days: int
     delete_after_days: int | None  # None = NEVER delete (audit-required, e.g. trade_events)
+    separator: str = "-"
 
     def __post_init__(self) -> None:
         if self.compress_after_days < 0:
@@ -77,6 +81,12 @@ DEFAULT_POLICIES: tuple[RetentionPolicy, ...] = (
     ALERTS_POLICY,
     RECONCILIATION_POLICY,
 )
+# reject_records: 측정/리서치(90-180일). ``<market>_<date>.jsonl``(separator="_"·별도 dir
+# measurement_reject_records). owner 결정=gzip 압축(dep-free·가역)·180d後 cutoff 삭제. parquet 롤업은 후속
+# (pyarrow dep). DEFAULT_POLICIES 와 별개(다른 dir) — run_retention 이 reject_dir 에 따로 적용.
+REJECT_POLICY = RetentionPolicy(
+    stem="KR", compress_after_days=90, delete_after_days=180, separator="_"
+)
 
 
 @dataclass(frozen=True)
@@ -96,14 +106,18 @@ class RetentionAction:
     reason: str
 
 
-def _partition_re(stem: str) -> re.Pattern[str]:
-    # <stem>-YYYY-MM-DD.jsonl[.gz] — legacy <stem>.jsonl 은 하이픈 부재로 미매칭(닫힘 판정 불가→미접촉).
-    return re.compile(rf"^{re.escape(stem)}-(\d{{4}}-\d{{2}}-\d{{2}})\.jsonl(\.gz)?$")
+def _partition_re(stem: str, separator: str = "-") -> re.Pattern[str]:
+    # <stem><sep>YYYY-MM-DD.jsonl[.gz] — legacy <stem>.jsonl 은 sep 부재로 미매칭(닫힘 판정 불가→미접촉).
+    return re.compile(
+        rf"^{re.escape(stem)}{re.escape(separator)}(\d{{4}}-\d{{2}}-\d{{2}})\.jsonl(\.gz)?$"
+    )
 
 
-def parse_partition_file(path: Path, stem: str, mtime_date: date) -> PartitionFile | None:
-    """파일명이 ``<stem>-<date>.jsonl[.gz]`` 면 PartitionFile, 아니면 None(legacy/무관 파일 미접촉)."""
-    m = _partition_re(stem).match(path.name)
+def parse_partition_file(
+    path: Path, stem: str, mtime_date: date, *, separator: str = "-"
+) -> PartitionFile | None:
+    """파일명이 ``<stem><sep><date>.jsonl[.gz]`` 면 PartitionFile, 아니면 None(legacy/무관 파일 미접촉)."""
+    m = _partition_re(stem, separator).match(path.name)
     if m is None:
         return None
     try:
@@ -150,6 +164,7 @@ __all__ = [
     "ALERTS_POLICY",
     "DEFAULT_POLICIES",
     "RECONCILIATION_POLICY",
+    "REJECT_POLICY",
     "RISK_SCORE_POLICY",
     "RVOL_BAND_POLICY",
     "TRADE_EVENTS_POLICY",

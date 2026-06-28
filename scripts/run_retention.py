@@ -29,7 +29,9 @@ if str(_REPO) not in sys.path:
 
 from engine.exit_attribution.retention import (  # noqa: E402
     DEFAULT_POLICIES,
+    REJECT_POLICY,
     RetentionOp,
+    RetentionPolicy,
     parse_partition_file,
     plan_partition_dir,
 )
@@ -47,15 +49,15 @@ def _mtime_date(path: Path) -> date:
     return datetime.fromtimestamp(path.stat().st_mtime, tz=_KST).date()
 
 
-def _collect(partition_dir: Path, stem: str) -> list:
-    """파티션 디렉토리에서 ``<stem>-<date>.jsonl[.gz]`` 만 PartitionFile 로(legacy/무관 파일 미접촉)."""
+def _collect(partition_dir: Path, policy: RetentionPolicy) -> list:
+    """파티션 디렉토리에서 ``<stem><sep><date>.jsonl[.gz]`` 만 PartitionFile 로(legacy/무관 파일 미접촉)."""
     out = []
     if not partition_dir.is_dir():
         return out
     for p in sorted(partition_dir.iterdir()):
         if not p.is_file():
             continue
-        pf = parse_partition_file(p, stem, _mtime_date(p))
+        pf = parse_partition_file(p, policy.stem, _mtime_date(p), separator=policy.separator)
         if pf is not None:
             out.append(pf)
     return out
@@ -80,6 +82,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--log-root", default=str(_REPO / "shared" / "logs"))
     p.add_argument("--apply", action="store_true", help="실제 압축/삭제 수행(미지정=dry-run)")
     p.add_argument("--force", action="store_true", help=".done 마커 무시하고 재실행")
+    p.add_argument(
+        "--reject-dir", default=str(_REPO / "shared" / "measurement_reject_records"),
+        help="reject_records 디렉토리(KR_<date>.jsonl·측정·모드 무관). 압축 90d/삭제 180d",
+    )
     args = p.parse_args(argv)
 
     try:
@@ -104,27 +110,32 @@ def main(argv: list[str] | None = None) -> int:
         print(f"retention already done for {today.isoformat()} ({marker}) — skip (--force to rerun)")
         return 0
 
-    mode_label = "DRY-RUN" if not args.apply else "APPLY"
-    compressed = deleted = kept = skipped = 0
+    # 적용 대상 = (디렉토리, 정책) 목록. 모드 파티션 x log 클래스 정책 + reject_dir(모드 무관·측정).
+    targets: list[tuple[Path, RetentionPolicy]] = []
     for mode in modes:
         partition = resolve_partition(mode, state_root=args.state_root, log_root=args.log_root)
-        for policy in DEFAULT_POLICIES:
-            files = _collect(partition.log_dir, policy.stem)
-            for action in plan_partition_dir(files, policy, today=today):
-                if action.op is RetentionOp.COMPRESS:
-                    compressed += 1
-                    print(f"[{mode_label}] COMPRESS {action.path}  ({action.reason})")
-                    if args.apply:
-                        _compress(action.path)
-                elif action.op is RetentionOp.DELETE:
-                    deleted += 1
-                    print(f"[{mode_label}] DELETE   {action.path}  ({action.reason})")
-                    if args.apply:
-                        action.path.unlink()
-                elif action.op is RetentionOp.KEEP:
-                    kept += 1
-                else:  # SKIP_ACTIVE / SKIP_COMPRESSED
-                    skipped += 1
+        targets.extend((partition.log_dir, policy) for policy in DEFAULT_POLICIES)
+    targets.append((Path(args.reject_dir), REJECT_POLICY))
+
+    mode_label = "DRY-RUN" if not args.apply else "APPLY"
+    compressed = deleted = kept = skipped = 0
+    for partition_dir, policy in targets:
+        files = _collect(partition_dir, policy)
+        for action in plan_partition_dir(files, policy, today=today):
+            if action.op is RetentionOp.COMPRESS:
+                compressed += 1
+                print(f"[{mode_label}] COMPRESS {action.path}  ({action.reason})")
+                if args.apply:
+                    _compress(action.path)
+            elif action.op is RetentionOp.DELETE:
+                deleted += 1
+                print(f"[{mode_label}] DELETE   {action.path}  ({action.reason})")
+                if args.apply:
+                    action.path.unlink()
+            elif action.op is RetentionOp.KEEP:
+                kept += 1
+            else:  # SKIP_ACTIVE / SKIP_COMPRESSED
+                skipped += 1
 
     print(
         f"retention {mode_label} done (today={today.isoformat()} modes={[m.value for m in modes]}): "
