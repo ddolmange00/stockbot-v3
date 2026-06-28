@@ -52,7 +52,10 @@ OHLCV 소스 추가 필요. AI Reasoning=EntrySnapshot.feature_snapshot/decision
   ③반사실 청산 피드 표(📜·`closed_feed` 최근50·종목/셋업/진입·청산가/사유/수량/gross손익/gross R/보유·최신 먼저).
   `reasonBadge`에 Gen2 ExitReason 6종 매핑 추가(PROTECTIVE/TRAILING_STOP_HIT·SIGNAL_INVALIDATION·DATA_STALE·
   UNKNOWN_RECONCILED·UNKNOWN). **검증**: pytest 4488→4490(entries 2테스트)·회귀 0·ruff clean·`node --check` JS OK.
-- **S5**: setup/playbook별 성과 + 일별 수익률 히트맵.
+- **S5 ✅**: ①🏷️ 셋업(playbook)별 성과 표(`by_archetype`·표본/승률/평균 gross R/총 gross·소표본 주의 G)
+  ②🗓️ 일별 수익률 히트맵(`renderHeatmap`·GitHub식 달력 주=열·요일=행·셀색=청산일 gross 강도 🟩/🟥·`pnl_series`
+  만으로 렌더·월요일 정렬·강도=절대손익/maxAbs). reader 무변경(기존 데이터). **검증**: pytest 4490 회귀 0·ruff
+  clean·`node --check` JS OK. (.py 무변경.)
 - **S6**: AI Reasoning Feed + 진입 위치 차트(과거 OHLCV 소스 배선).
 - (크립토 이전 = 별도 크립토 세션·cross-repo·완료 후 주식서 크립토 제거.)
 

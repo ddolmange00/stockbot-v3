@@ -206,6 +206,15 @@
         <h2>📜 반사실 청산 피드 <span class="hint muted">진입→청산·사유·gross R·보유(최근 50건)</span></h2>
         <div class="body"><div id="spClosedFeed"></div></div>
       </section>
+      <!-- 셋업(playbook)별 성과 + 일별 수익률 히트맵 (S5) -->
+      <section>
+        <h2>🏷️ 셋업(playbook)별 성과 <span class="hint muted">archetype별 표본·승률·평균 gross R·총 gross(원칙 G: 소표본 주의)</span></h2>
+        <div class="body"><div id="spByArchetype"></div></div>
+      </section>
+      <section>
+        <h2>🗓️ 일별 수익률 히트맵 <span class="hint muted">청산일별 gross 손익 강도(🟩 양 / 🟥 음)</span></h2>
+        <div class="body"><div id="spHeatmap"></div></div>
+      </section>
       <!-- 오늘의 관찰 후보 -->
       <section>
         <h2>👁️ 오늘의 관찰 후보 <span class="hint muted" id="scCandMeta"></span></h2>
@@ -1528,6 +1537,36 @@
       ], 2, "R");
     }
 
+    // S5: 일별 수익률 히트맵 — GitHub식 달력(주=열·요일=행), 셀 색=청산일 gross 강도. pnl_series 만으로 렌더.
+    function renderHeatmap(series) {
+      const el = $("spHeatmap"); if (!el) return;
+      const rows = (series || []).filter(r => r && r.date);
+      if (!rows.length) { el.innerHTML = '<div class="empty">일별 수익률 데이터 없음 — 섀도우 반사실 청산 누적 후 표시</div>'; return; }
+      const byDate = new Map(rows.map(r => [r.date, Number(r.realized_gross_krw || 0)]));
+      const dates = rows.map(r => r.date).sort();
+      const start = new Date(dates[0] + "T00:00:00"), end = new Date(dates[dates.length - 1] + "T00:00:00");
+      if (isNaN(start.getTime()) || isNaN(end.getTime())) { el.innerHTML = '<div class="empty">날짜 파싱 불가</div>'; return; }
+      const s = new Date(start); const dow0 = (s.getDay() || 7); s.setDate(s.getDate() - (dow0 - 1));  // 월요일 정렬
+      const maxAbs = Math.max(1, ...rows.map(r => Math.abs(Number(r.realized_gross_krw || 0))));
+      const cells = [];
+      for (let d = new Date(s); d <= end; d.setDate(d.getDate() + 1)) {
+        const key = d.toISOString().slice(0, 10);
+        const wd = (d.getDay() || 7);  // 1=월 .. 7=일
+        if (byDate.has(key)) {
+          const v = byDate.get(key);
+          const intensity = Math.min(1, Math.abs(v) / maxAbs);
+          const bg = v >= 0 ? `rgba(63,185,80,${(0.18 + 0.72 * intensity).toFixed(3)})` : `rgba(248,81,73,${(0.18 + 0.72 * intensity).toFixed(3)})`;
+          cells.push(`<div title="${key}: ${fmt(v)} KRW" style="grid-row:${wd};width:12px;height:12px;border-radius:2px;background:${bg}"></div>`);
+        } else {
+          const empty = d < start ? "transparent" : "rgba(139,148,158,0.06)";
+          const tt = d < start ? "" : ` title="${key}: 거래 없음"`;
+          cells.push(`<div${tt} style="grid-row:${wd};width:12px;height:12px;border-radius:2px;background:${empty}"></div>`);
+        }
+      }
+      el.innerHTML = `<div style="display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,12px);gap:3px;overflow-x:auto;padding:4px 0">${cells.join("")}</div>`
+        + '<div class="rq-hint muted" style="margin-top:6px">🟩 양봉일 / 🟥 음봉일 (gross·강도=절대손익) · 회색=거래 없음. 청산일=진입일 근사(swing 정밀화 D7).</div>';
+    }
+
     // S4: 후보→매매 전환 퍼널 — 오늘 후보(scan) vs 반사실 진입(누적·shadow_perf entries). 정직: 동일기간 아님.
     function paintConversion(p) {
       const e = (p && p.entries) || {};
@@ -1589,6 +1628,15 @@
         { key:"gross_r",label:"gross R",num:true,render:v=>rBadge(v) },
         { key:"holding_min",label:"보유",render:v=>holdBadge(v) },
       ], true);
+      // S5: 셋업별 성과 + 일별 수익률 히트맵
+      $("spByArchetype").innerHTML = table(p.by_archetype, [
+        { key:"setup_archetype",label:"셋업(playbook)" },
+        { key:"n",label:"표본",num:true },
+        { key:"win_rate",label:"승률",num:true,render:v=>v==null?"—":pct(v*100,1) },
+        { key:"avg_gross_r",label:"평균 gross R",num:true,render:v=>rBadge(v) },
+        { key:"total_gross_krw",label:"총 gross(KRW)",num:true,render:v=>v==null?"—":`<span class="${cls(v)}">${fmt(v)}</span>` },
+      ]);
+      renderHeatmap(p.pnl_series || []);
     }
 
     // P1-4b: 봇 발전 — improvement_loop promotion 기록(측정 통과 = 가중 *후보 증거*, 자동 가중 아님).
