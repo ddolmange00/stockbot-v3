@@ -26,6 +26,7 @@ from dashboard.crypto_reader import CryptoReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
 from dashboard.scan_reader import ScanReader
+from dashboard.shadow_perf_reader import ShadowPerfReader
 from dashboard.shadow_reader import ShadowReader
 from dashboard.state_reader import DEFAULT_EVENT_LIMIT, DashboardReader
 from dashboard.ticker_names import TickerNameResolver
@@ -78,6 +79,9 @@ def create_app(
     # Shadow reader shares the SAME log_dir as DashboardReader (one source of truth for paper
     # fills) and reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
+    # S1 (dashboard_redesign): Gen2 실매매(반사실) 성과 — shadow가 counterfactual 파티션에 쓴 trade_events
+    # → ClosedTrade 집계(P&L 시계열·KPI·오픈/청산·archetype). 옛 Gen1 paper_order_log(死) 대체. gross 전용(net=D2).
+    shadow_perf = ShadowPerfReader(log_dir, mode="counterfactual")
     # Scan reader surfaces the LIVE scanner output (candidate files) — the actual "주식봇" state,
     # distinct from the (dormant) Phase-5 trading loop that DashboardReader reads. The name resolver
     # turns 6-digit codes into Korean names (pykrx, background-cached) for display.
@@ -139,6 +143,12 @@ def create_app(
     def shadow_state() -> JSONResponse:
         """주식봇 섀도우/성과: 페이퍼 원장 집계 + reject_tracker forward 측정(read-only)."""
         return JSONResponse(shadow.state())
+
+    @app.get("/api/shadow_perf")
+    def shadow_perf_state() -> JSONResponse:
+        """주식봇 실매매(반사실) 성과 — Gen2 trade_events(counterfactual) 집계: P&L 시계열·KPI·오픈/청산·
+        archetype별. gross 전용(비용 D2 미배선·net=None 정직). 봇 미가동 시 available=False(offline-honest)."""
+        return JSONResponse(shadow_perf.state())
 
     @app.get("/api/observation_history")
     def observation_history(date: str | None = None) -> JSONResponse:

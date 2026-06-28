@@ -1,0 +1,143 @@
+"""주식 대시보드 S1 — Gen2 실매매 성과 reader (ShadowPerfReader).
+
+E2E: ShadowBook(반사실 라이프사이클)이 counterfactual 파티션에 trade_events 기록 → ShadowPerfReader가
+build_closed_trades로 집계(KPI·P&L 시계열·오픈/청산·archetype). 봇 미가동 = offline-honest.
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+from dashboard.shadow_perf_reader import ShadowPerfReader
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+from engine.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from engine.shared.contracts.feed_models import PriceSnapshot
+
+_TS = "2026-06-27T01:00:00+00:00"
+_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_RUN = "counterfactual-20260627010000-ab12"
+
+
+def _cand(symbol="005930", *, stop=70000.0, playbook="INTRADAY_ORB") -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=(playbook,),
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=stop,
+    )
+
+
+def _snap(symbol="005930", *, price=72000.0) -> PriceSnapshot:
+    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price)
+
+
+def _partition(tmp_path):
+    """counterfactual 파티션 log_dir 생성 + ShadowBook(거기 직접 write)."""
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    return log_dir, ShadowBook(log_dir, run_id=_RUN)
+
+
+def _reader(tmp_path) -> ShadowPerfReader:
+    return ShadowPerfReader(tmp_path, mode="counterfactual")
+
+
+# ----------------------------------------------------------------- offline
+def test_offline_when_no_trade_events(tmp_path):
+    st = _reader(tmp_path).state()
+    assert st["available"] is False
+    assert st["net_available"] is False
+    assert st["kpis"]["n_closed"] == 0
+    assert st["pnl_series"] == [] and st["open_positions"] == [] and st["closed_feed"] == []
+
+
+# ----------------------------------------------------------------- 청산 trade 집계
+def test_closed_loss_trade_aggregated(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    # 진입 72000(stop 70000·qty=floor(100000/2000)=50) → 69000 stop_hit 전량 청산
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    st = _reader(tmp_path).state()
+    assert st["available"] is True
+    k = st["kpis"]
+    assert k["n_closed"] == 1
+    assert k["win_rate"] == 0.0  # 손실
+    # gross = (69000-72000)*50 = -150000 · gross R = -150000/(2000*50) = -1.5
+    assert k["total_gross_krw"] == pytest.approx(-150000.0)
+    assert k["avg_gross_r"] == pytest.approx(-1.5)
+    feed = st["closed_feed"]
+    assert len(feed) == 1
+    assert feed[0]["symbol"] == "005930"
+    assert feed[0]["exit_reason"] == "PROTECTIVE_STOP_HIT"
+    assert feed[0]["gross_r"] == pytest.approx(-1.5)
+    assert feed[0]["net_pnl_krw"] is None  # D2
+    # archetype 집계
+    arch = {a["setup_archetype"]: a for a in st["by_archetype"]}
+    assert arch["INTRADAY_ORB"]["n"] == 1 and arch["INTRADAY_ORB"]["win_rate"] == 0.0
+
+
+def test_win_trade_and_pnl_series(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    # 진입 72000 → 74500(>=tp1 74000) PARTIAL → 76500(>=tp2) → 80000 trail 청산까지? 단순화: tp1 후 stop 끌어올림
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1 partial(20@74500)·stop→72000
+    book.consider_manage("005930", _snap(price=71900.0), now=_NOW)  # 71900<72000 breakeven stop → 잔량 청산
+    st = _reader(tmp_path).state()
+    k = st["kpis"]
+    assert k["n_closed"] == 1
+    # 전 leg 누적: 20@74500 + 30@71900 → gross=(20*2500)+(30*(-100))=50000-3000=47000
+    assert k["total_gross_krw"] == pytest.approx(47000.0)
+    assert k["win_rate"] == 1.0  # gross>0
+    series = st["pnl_series"]
+    assert len(series) == 1
+    assert series[0]["date"] == "2026-06-27"
+    assert series[0]["realized_gross_krw"] == pytest.approx(47000.0)
+    assert series[0]["cumulative_gross_krw"] == pytest.approx(47000.0)
+
+
+# ----------------------------------------------------------------- 오픈 포지션
+def test_open_position_listed(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)  # 청산 안 함
+    st = _reader(tmp_path).state()
+    assert st["kpis"]["n_closed"] == 0  # 청산 0
+    op = st["open_positions"]
+    assert len(op) == 1
+    assert op[0]["symbol"] == "005930"
+    assert op[0]["entry_price_krw"] == 72000.0
+    assert op[0]["setup_archetype"] == "INTRADAY_ORB"
+    assert op[0]["target_qty"] == 50
+
+
+# ----------------------------------------------------------------- 다종목·archetype 분리
+def test_multi_archetype_aggregation(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand("005930", playbook="INTRADAY_ORB"), _snap("005930", price=72000.0),
+                        would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap("005930", price=69000.0), now=_NOW)  # 손실 청산
+    book.consider_entry(_cand("000660", stop=50000.0, playbook="SWING_BREAKOUT"),
+                        _snap("000660", price=52000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("000660", _snap("000660", price=49000.0), now=_NOW)  # 손실 청산
+    st = _reader(tmp_path).state()
+    assert st["kpis"]["n_closed"] == 2
+    arch = {a["setup_archetype"]: a for a in st["by_archetype"]}
+    assert set(arch) == {"INTRADAY_ORB", "SWING_BREAKOUT"}
+    assert arch["INTRADAY_ORB"]["n"] == 1 and arch["SWING_BREAKOUT"]["n"] == 1
+
+
+def test_malformed_line_skipped(tmp_path):
+    log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    # 손상 라인 추가 → honest-skip(전체 죽지 않음)
+    path = log_dir / "trade_events.jsonl"
+    path.write_text(path.read_text() + "{not valid json\n", encoding="utf-8")
+    st = _reader(tmp_path).state()
+    assert st["kpis"]["n_closed"] == 1  # 정상 trade 그대로

@@ -1,0 +1,213 @@
+"""주식 대시보드 S1 — Gen2 실매매 성과 reader (shadow/counterfactual trade_events 기반·read-only).
+
+대표님 철학: "후보 잘 뽑아도 매매 못하면 꽝" → 후보 성과가 아니라 **실제(반사실) 매매 성과**를 집계한다.
+소스 = ``<log_dir>/<mode>/trade_events.jsonl``(Gen2·D0 shadow가 counterfactual 파티션에 기록) →
+:func:`build_closed_trades`(멱등 페어링·OPEN 포함) → ClosedTrade[] → P&L 시계열·KPI·오픈/청산·archetype 집계.
+
+옛 Gen1(paper_order_log·shadow_reader.py)은 라이브 死(2026-06-28 감사). 이 reader가 Gen2 대체. (docs/dashboard_redesign.md S1.)
+
+정직(날조 금지):
+  - **gross 전용**: 비용(commission/STT)은 D2 미배선 → ``realized_net``/``realized_r_multiple`` = None. 여기서는
+    **gross R** = realized_gross_pnl / (initial_risk_per_share * closed_qty) 로 집계하고 ``net_available=False`` 명시.
+  - **offline-honest**: trade_events 파일 부재(봇 미가동) → ``available=False`` + 빈 집계(가짜 0 아님).
+  - malformed 라인은 honest-skip(전체 죽이지 않음).
+"""
+from __future__ import annotations
+
+import json
+import math
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from engine.exit_attribution import build_closed_trades
+from engine.exit_attribution.journal_writer import TRADE_EVENTS_LOG
+from engine.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
+
+_FEED_LIMIT = 50  # 청산 피드 최근 N건
+
+
+def _gross_pnl(t: ClosedTrade) -> float | None:
+    pnl = t.outcome.pnl if t.outcome is not None else None
+    return pnl.realized_gross_pnl_krw if pnl is not None else None
+
+
+def _gross_r(t: ClosedTrade) -> float | None:
+    """gross R = gross_pnl / (1R * closed_qty). 1R = initial_risk_per_share. 산출 불가 시 None(정직)."""
+    gross = _gross_pnl(t)
+    if gross is None or t.outcome is None:
+        return None
+    per_share_risk = t.entry.initial_risk_per_share_krw
+    qty = t.outcome.closed_qty
+    denom = per_share_risk * qty
+    if denom <= 0 or not math.isfinite(denom):
+        return None
+    r = gross / denom
+    return r if math.isfinite(r) else None
+
+
+def _exit_date(t: ClosedTrade) -> str | None:
+    """청산 귀속일(YYYY-MM-DD) — TRADE_CLOSED 가 없으면 None. entry_decision_ts 의 date 가 아니라 청산일."""
+    ts = t.outcome.exit_decision_ts if t.outcome is not None else None
+    # exit_decision_ts 는 현재 None(D0)·holding_seconds 로만 보유시간 — 청산일은 entry date + holding 근사 대신
+    # entry_decision_ts 의 날짜를 귀속(intraday day-sleeve 는 진입=청산 같은 날이라 정확; swing 은 D7 후 정밀화).
+    ts = t.entry.entry_decision_ts
+    if not isinstance(ts, str) or len(ts) < 10:
+        return None
+    return ts[:10]
+
+
+class ShadowPerfReader:
+    """Gen2 trade_events → 실매매(반사실) 성과 집계. mode 파티션 인지(기본 counterfactual=shadow)."""
+
+    def __init__(self, log_dir: str | Path, *, mode: str = "counterfactual") -> None:
+        self._mode = mode
+        self._path = Path(log_dir) / mode / TRADE_EVENTS_LOG
+
+    # ------------------------------------------------------------------ load
+    def _load_trades(self) -> list[ClosedTrade]:
+        if not self._path.exists():
+            return []
+        events: list[TradeEvent] = []
+        for line in self._path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.append(TradeEvent.from_dict(json.loads(line)))
+            except (ValueError, json.JSONDecodeError):
+                continue  # malformed 라인 honest-skip
+        return build_closed_trades(events)
+
+    # ------------------------------------------------------------------ public
+    def state(self) -> dict[str, Any]:
+        trades = self._load_trades()
+        closed = [
+            t for t in trades
+            if t.status == TradeStatus.CLOSED and t.outcome is not None and _gross_pnl(t) is not None
+        ]
+        open_trades = [t for t in trades if t.status == TradeStatus.OPEN]
+        return {
+            "mode": self._mode,
+            "available": self._path.exists(),
+            "net_available": False,  # 비용 D2 미배선 → net/R None (gross 만 집계·정직)
+            "kpis": self._kpis(closed),
+            "pnl_series": self._pnl_series(closed),
+            "open_positions": [self._open_row(t) for t in open_trades],
+            "closed_feed": [self._closed_row(t) for t in closed[-_FEED_LIMIT:]],
+            "by_archetype": self._by_archetype(closed),
+        }
+
+    # ------------------------------------------------------------------ aggregations
+    def _kpis(self, closed: list[ClosedTrade]) -> dict[str, Any]:
+        n = len(closed)
+        if n == 0:
+            return {"n_closed": 0, "win_rate": None, "avg_gross_r": None, "profit_factor": None,
+                    "expectancy_r": None, "max_drawdown_krw": None, "sqn": None,
+                    "total_gross_krw": 0.0, "avg_holding_min": None}
+        gross = [g for g in (_gross_pnl(t) for t in closed) if g is not None]
+        rs = [r for r in (_gross_r(t) for t in closed) if r is not None]
+        wins = [g for g in gross if g > 0]
+        losses = [g for g in gross if g < 0]
+        win_loss = len(wins) + len(losses)
+        win_rate = (len(wins) / win_loss) if win_loss > 0 else None
+        profit_factor = (sum(wins) / abs(sum(losses))) if losses else None  # 손실 0 → 무한대(소표본)=None
+        expectancy_r = (sum(rs) / len(rs)) if rs else None
+        # SQN(Van Tharp) = sqrt(n)·mean(R)/std(R), sample std(ddof=1), n>=2 & std>0
+        sqn: float | None = None
+        if len(rs) >= 2 and expectancy_r is not None:
+            var = sum((r - expectancy_r) ** 2 for r in rs) / (len(rs) - 1)
+            std = math.sqrt(var)
+            sqn = math.sqrt(len(rs)) * expectancy_r / std if std > 1e-12 else None
+        holds = [t.outcome.holding_seconds for t in closed
+                 if t.outcome is not None and t.outcome.holding_seconds is not None]
+        avg_holding_min = (sum(holds) / len(holds) / 60.0) if holds else None
+        return {
+            "n_closed": n,
+            "win_rate": round(win_rate, 4) if win_rate is not None else None,
+            "avg_gross_r": round(expectancy_r, 4) if expectancy_r is not None else None,
+            "profit_factor": round(profit_factor, 3) if profit_factor is not None else None,
+            "expectancy_r": round(expectancy_r, 4) if expectancy_r is not None else None,
+            "max_drawdown_krw": self._max_drawdown(closed),
+            "sqn": round(sqn, 3) if sqn is not None else None,
+            "total_gross_krw": round(sum(gross), 2),
+            "avg_holding_min": round(avg_holding_min, 1) if avg_holding_min is not None else None,
+        }
+
+    def _pnl_series(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+        """일별 실현 gross + 누적(PnL 그래프: 막대=일별·선=누적). 청산일(entry date 근사) 오름차순."""
+        by_day: dict[str, float] = defaultdict(float)
+        for t in closed:
+            d = _exit_date(t)
+            g = _gross_pnl(t)
+            if d is None or g is None:
+                continue
+            by_day[d] += g
+        cumulative = 0.0
+        out: list[dict[str, Any]] = []
+        for d in sorted(by_day):
+            cumulative += by_day[d]
+            out.append({"date": d, "realized_gross_krw": round(by_day[d], 2),
+                        "cumulative_gross_krw": round(cumulative, 2)})
+        return out
+
+    def _max_drawdown(self, closed: list[ClosedTrade]) -> float | None:
+        series = self._pnl_series(closed)
+        if not series:
+            return None
+        peak = 0.0
+        max_dd = 0.0
+        for row in series:
+            cum = row["cumulative_gross_krw"]
+            peak = max(peak, cum)
+            max_dd = min(max_dd, cum - peak)  # 음수(가장 깊은 낙폭)
+        return round(max_dd, 2)
+
+    def _open_row(self, t: ClosedTrade) -> dict[str, Any]:
+        e = t.entry
+        return {
+            "trade_id": e.trade_id, "symbol": e.symbol,
+            "entry_price_krw": e.entry_avg_fill_price_krw,
+            "initial_stop_krw": e.initial_stop_price_krw,
+            "initial_risk_per_share_krw": e.initial_risk_per_share_krw,
+            "target_qty": e.target_qty,
+            "setup_archetype": e.setup_archetype,
+            "entry_ts": e.entry_decision_ts,
+        }  # 현재가·MFE_R·current stop = 라이브 observe state 결합(S4) — reader 는 진입 동결만(정직)
+
+    def _closed_row(self, t: ClosedTrade) -> dict[str, Any]:
+        e, o = t.entry, t.outcome
+        assert o is not None  # closed 필터 통과
+        return {
+            "trade_id": e.trade_id, "symbol": e.symbol,
+            "setup_archetype": e.setup_archetype,
+            "entry_price_krw": e.entry_avg_fill_price_krw,
+            "exit_price_krw": o.exit_avg_fill_price_krw,
+            "exit_reason": o.exit_reason.value, "exit_tier": o.exit_tier.value,
+            "closed_qty": o.closed_qty,
+            "gross_pnl_krw": _gross_pnl(t),
+            "gross_r": round(_gross_r(t), 3) if _gross_r(t) is not None else None,
+            "holding_min": round(o.holding_seconds / 60.0, 1) if o.holding_seconds is not None else None,
+            "net_pnl_krw": None,  # D2
+        }
+
+    def _by_archetype(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+        groups: dict[str, list[ClosedTrade]] = defaultdict(list)
+        for t in closed:
+            groups[t.entry.setup_archetype or "UNKNOWN"].append(t)
+        out: list[dict[str, Any]] = []
+        for archetype, ts in sorted(groups.items()):
+            gross = [g for g in (_gross_pnl(t) for t in ts) if g is not None]
+            rs = [r for r in (_gross_r(t) for t in ts) if r is not None]
+            wins = sum(1 for g in gross if g > 0)
+            out.append({
+                "setup_archetype": archetype,
+                "n": len(ts),
+                "win_rate": round(wins / len(gross), 4) if gross else None,
+                "avg_gross_r": round(sum(rs) / len(rs), 4) if rs else None,
+                "total_gross_krw": round(sum(gross), 2) if gross else 0.0,
+            })
+        return out
+
+
+__all__ = ["ShadowPerfReader"]

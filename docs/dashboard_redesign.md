@@ -1,0 +1,45 @@
+# 주식 대시보드 재설계 — 다세션 프로그램 (2026-06-28 확정)
+
+> 대표님 결정: 크립토는 **그대로 두고**(나중에 크립토 세션에서 CRYPTO_PROJECT로 이전) **주식만 개선**. 후보 메뉴
+> "다 너무 좋다 전부 진행". 한 세션 한 슬라이스. 통합 `dashboard/templates/index.html`의 **주식 부분만** 수술
+> (크립토 탭/`crypto_reader`/crypto 라우트 무접촉). SSOT = 이 문서.
+>
+> 배경 감사(2026-06-28): 체결기록 2세대 — **Gen1**(TradingLoop→EventLogWriter→4 event_logs) **라이브 死**(인스턴스화
+> production 0), 라이브 writer = **Gen2**(order_loop/observe→`trade_events.jsonl`). dashboard가 Gen1을 읽어 빈 패널.
+> shadow 모드=observe가 **counterfactual 파티션**(`shared/logs/counterfactual/`)에 trade_events 기록.
+
+## 철학 (대표님)
+- **후보 잘 뽑아도 매매 못하면 꽝** → 후보 성과가 아니라 **실제 매매 성과**가 핵심. + **후보→매매 전환율**.
+- UI 슬림: 핵심만, 투머치 제거. 시기상조(데이터 수주 후) 패널은 '측정' 탭으로 접어두기(보존+슬림).
+
+## 확정 후보 (전부 진행)
+**제거**: ①채택후보 성과 그래프(spQualKpis+spTrendChart) ②게이트 기회비용 막대그래프(자세한진단 맨 위 shGateChart)
+③트레이딩 루프 Gen1 주문/이벤트 행(stOrders·stEvents) ④시기상조 측정패널(forward lift·과필터·promotion·게이트
+기회비용)=**'측정' 탭으로 접기**(제거 아님).
+**고침**: 💰 매매 손익 패널 → **Gen2(trade_events·counterfactual)** 배선(실매매 성과 진짜로).
+**추가(대표님 명시·크립토 차용)**: PnL 그래프(일별 막대+누적 선·일/주/월) · 성장추세 3그래프(시드대비 TWR·롤링
+net-R·언더워터 drawdown).
+**추가(V2 채굴+제안)**: 후보→매매 전환율 · 운영 KPI(승률·PF·기대값 R·평균보유·MaxDD·SQN) · 반사실 오픈 포지션
+실시간(진입가·현재가·MFE_R·stop·상태) · 반사실 청산 피드(진입→청산·exit_reason·R·보유) · setup/playbook별 성과 ·
+일별 수익률 히트맵 · AI Reasoning Feed(진입 이유) · 진입 위치 차트(캔들+진입/청산 마커).
+
+## ⚠️ 데이터 의존 (정직)
+S2~ 대부분 **shadow trade_events 데이터 필요** → 봇 가동 후 채워짐. 봇-off선 **구조+렌더+offline 처리**를 구축
+(빈 상태 honest). net-R/비용은 **D2 후**(현재 gross R만). setup_archetype은 S1 stamp 완료(D0-S1). 진입위치차트=과거
+OHLCV 소스 추가 필요. AI Reasoning=EntrySnapshot.feature_snapshot/decision provenance 소비.
+
+## 슬라이스 분해 (순서)
+- **S1 (토대·이 세션)**: ①Gen2 실매매 성과 reader 신설(`trade_events`→`build_closed_trades`→ClosedTrade[]→P&L
+  시계열·KPI·오픈/청산·archetype 집계, counterfactual 파티션 log_dir) + 라우트 + 테스트. **백엔드 키스톤**(모든 패널
+  소비처). index.html 프론트 수술은 S2.
+- **S2 (프론트 수술)**: index.html 주식 제거(채택후보 성과·게이트 막대·Gen1 행) + 시기상조 '측정' 탭 접기 + Gen1
+  죽은 라우트/reader 정리. 💰 손익 패널을 S1 reader에 연결.
+- **S3**: PnL 그래프 + 성장추세 3그래프(ct* 차용·S1 데이터). 운영 KPI 패널.
+- **S4**: 후보→매매 전환율 + 반사실 오픈 포지션 실시간 + 반사실 청산 피드.
+- **S5**: setup/playbook별 성과 + 일별 수익률 히트맵.
+- **S6**: AI Reasoning Feed + 진입 위치 차트(과거 OHLCV 소스 배선).
+- (크립토 이전 = 별도 크립토 세션·cross-repo·완료 후 주식서 크립토 제거.)
+
+## 불변
+- 크립토 무접촉(이번 프로그램). read-only 대시보드(주문/액션 버튼 금지). order-path 무관.
+- shadow는 counterfactual 파티션 — paper와 disjoint(reader도 모드별 파티션 인지).
