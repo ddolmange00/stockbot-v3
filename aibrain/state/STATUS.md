@@ -464,6 +464,24 @@ observe가 counterfactual 파티션+라이브 rvol로 부팅 → would_trigger o
 commission+tax)→D3 cohort runner(계층 shrinkage·launchd EOD). 또는 대표님 **봇 가동(shadow)** 결정→forward 데이터 축적.
 SSOT=flow/DATA_LIFECYCLE.md §5·§7·flow/10/plan/03.
 
+**[2026-06-28 봇 가동 전 데이터 위생감사 + events 고아 제거 (대표님 "데이터 엉뚱한곳/중복/지저분 점검·깔끔히 처리")]**:
+실코드 전수 grep(writer 전수)+서브에이전트 흐름매핑(producer→file→consumer)+메인 직접 검증(맹신금지). **핵심 결론(안심)**:
+봇이 실제 쓰는 데이터(Gen2 `trade_events`)는 **올바른 파티션(`shared/{state,logs}/<mode>/`)에·격리(paper↔counterfactual
+물리 disjoint)·gitignore되어** 저장 — **엉뚱한 곳/누수/오배치 0**(gitignore 43-50줄이 `state/**`·`logs/**`·
+`dashboard_cache/`·`.run_mode` 전부 커버·git 추적=.gitkeep 3개뿐·런타임 데이터 0 추적). **정리 실행**: ①`shared/events/`
+고아 디렉토리 **제거 완료**(`9a3a66a`·writer/reader 0 재확인·`/api/events` 라우트는 event_logs를 log_dir서 읽음=무관·
+dir+.gitkeep git rm+gitignore 2라인). **확정 발견**: ②**체결기록 2세대 공존** — Gen1(옛 `TradingLoop`→`EventLogWriter`→
+4 event_logs `entry_decision/position_action/paper_order/missed_winner_log`) **라이브 死**(`TradingLoop(` 인스턴스화
+production 0·test만; order_loop은 `LoopParams`만 import)인데 **dashboard가 Gen1을 읽음**(state_reader/shadow_reader·
+ROOT log_dir) → 라이브 주문/이벤트/섀도우-성과 패널 **영구 빈 소스**. Gen2(`trade_events`)가 라이브 writer·consumer는
+D3. ③`dashboard.json` paper-모드 미생산(observe만 write). ④`reconciliation`/`alerts`=durable audit sink(reader 없음=
+의도·고아 아님). ⑤measurement_* 미러=의도된 측정 방화벽(중복 아님). **⇒ 잔여 정리=D6 슬라이스**(Gen1 retire[LoopParams
+보존]+dashboard reader Gen2[trade_events→build_closed_trades]·파티션 log_dir축 이주+paper dashboard.json owner 결정)
+— ⚠️**shadow 가동엔 비차단**(shadow 데이터 흐름 정상·격리; observation/watchlist 대시보드 작동·주문패널만 빔=shadow는
+실주문0). 코드 .py 변경 0→**pytest 4480 무영향**. DATA_LIFECYCLE.md §0/§2/§3-3/§6 갱신(file:line). Codex 미호출(read-only
+감사). **다음**: 대표님 결정 — (a)봇 가동 shadow(데이터 흐름 정상이라 켜도 됨) / (b)D6 dashboard Gen2 이주(흐름 완전
+정합) / (c)D7→D2→D3(학습루프 완성). SSOT=flow/DATA_LIFECYCLE.md.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
