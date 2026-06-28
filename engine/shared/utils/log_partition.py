@@ -12,9 +12,15 @@ append-only jsonl 로그를 ``<stem>-YYYY-MM-DD.jsonl`` 날짜파티션으로 �
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from engine.shared.utils.atomic_json import append_jsonl, utc_now_iso
 
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_KST = ZoneInfo("Asia/Seoul")
 
 
 def dated_log_filename(stem: str, session_date: str | None) -> str:
@@ -50,4 +56,43 @@ def dated_log_partition_paths(log_dir: str | Path, stem: str) -> list[Path]:
     return paths
 
 
-__all__ = ["dated_log_filename", "dated_log_glob", "dated_log_partition_paths"]
+def kst_partition_date(at_utc: str) -> str | None:
+    """UTC ISO ts → KST ``YYYY-MM-DD`` 파티션 키. 파싱 불가/naive → None(legacy fallback·날조 금지).
+
+    record 자체 timestamp 로 파티션을 자기-라우팅(per-tick bind 불요·cross-midnight 자동 정확)할 때 쓴다
+    — alerts/reconciliation 처럼 write 시점 ts 를 가진 audit 로그. KR 세션(UTC 00-06h)엔 KST 캘린더일=거래일."""
+    try:
+        dt = datetime.fromisoformat(at_utc)
+    except (ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.astimezone(_KST).strftime("%Y-%m-%d")
+
+
+def dated_partition_path(base_log: Path, at_utc: str) -> Path:
+    """``<dir>/<stem>.jsonl`` 기준 경로 + write-시점 UTC ts → ``<dir>/<stem>-<KST date>.jsonl``.
+
+    ts 파싱 불가 시 legacy ``<stem>.jsonl``(fallback·날조 금지). record-ts 자기-라우팅으로 per-tick bind 없이
+    cross-midnight 정확(각 record 가 자기 날짜 파티션으로)."""
+    return base_log.parent / dated_log_filename(base_log.stem, kst_partition_date(at_utc))
+
+
+def append_dated_jsonl(base_log: Path, record: dict[str, Any]) -> None:
+    """write-시점 ``at_utc`` 를 stamp(없으면)하고 그 KST 날짜 파티션으로 append(자기-라우팅·per-tick bind 불요).
+
+    audit 로그(alerts/reconciliation 등) 공용 — 닫힌 날짜 immutable → retention. record 에 이미 at_utc 가
+    있으면 그걸 파티션 키로(중복 stamp 안 함). I/O 오류 처리는 호출부 책임(이 함수는 append_jsonl 위임)."""
+    at = str(record.get("at_utc") or utc_now_iso())
+    out = record if "at_utc" in record else {"at_utc": at, **record}
+    append_jsonl(dated_partition_path(base_log, at), out)
+
+
+__all__ = [
+    "append_dated_jsonl",
+    "dated_log_filename",
+    "dated_log_glob",
+    "dated_log_partition_paths",
+    "dated_partition_path",
+    "kst_partition_date",
+]

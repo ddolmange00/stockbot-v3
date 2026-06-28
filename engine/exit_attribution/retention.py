@@ -65,10 +65,17 @@ RISK_SCORE_POLICY = RetentionPolicy(
 RVOL_BAND_POLICY = RetentionPolicy(
     stem="rvol_band_log", compress_after_days=30, delete_after_days=90
 )
+# alerts: 운영자-주의 CRITICAL 디버그/텔레메트리(14-30일). reconciliation: 운영 감사(1-2년·삭제 아니오·압축만).
+ALERTS_POLICY = RetentionPolicy(stem="alerts", compress_after_days=7, delete_after_days=30)
+RECONCILIATION_POLICY = RetentionPolicy(
+    stem="reconciliation_log", compress_after_days=30, delete_after_days=None
+)
 DEFAULT_POLICIES: tuple[RetentionPolicy, ...] = (
     TRADE_EVENTS_POLICY,
     RISK_SCORE_POLICY,
     RVOL_BAND_POLICY,
+    ALERTS_POLICY,
+    RECONCILIATION_POLICY,
 )
 
 
@@ -140,7 +147,9 @@ def plan_partition_dir(
 
 
 __all__ = [
+    "ALERTS_POLICY",
     "DEFAULT_POLICIES",
+    "RECONCILIATION_POLICY",
     "RISK_SCORE_POLICY",
     "RVOL_BAND_POLICY",
     "TRADE_EVENTS_POLICY",

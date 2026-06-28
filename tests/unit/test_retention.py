@@ -260,3 +260,27 @@ def test_script_invalid_mode_returns_2(tmp_path: Path):
 def test_script_invalid_today_returns_2(tmp_path: Path):
     mod = _load_script()
     assert mod.main(["--today", "13-99", "--log-root", str(tmp_path / "logs")]) == 2
+
+
+# ----------------------------------------------------------------------------- 다중 클래스 정책 (D4 후속)
+def test_default_policies_cover_all_log_classes():
+    from engine.exit_attribution.retention import DEFAULT_POLICIES
+    stems = {p.stem for p in DEFAULT_POLICIES}
+    assert stems == {"trade_events", "risk_score_log", "rvol_band_log", "alerts", "reconciliation_log"}
+
+
+def test_script_compresses_telemetry_and_deletes_old_alerts(tmp_path: Path):
+    mod = _load_script()
+    log_dir = tmp_path / "logs" / "counterfactual"
+    # risk_score 60일 전(>30d 압축·<90d 미삭제) → COMPRESS
+    _make_partition(log_dir, "risk_score_log-2026-08-01.jsonl", days_old_mtime=60)
+    # alerts 매우 오래됨(>30d 삭제) → DELETE
+    _make_partition(log_dir, "alerts-2026-01-01.jsonl", days_old_mtime=200)
+    # reconciliation 60일(>30d 압축·삭제 없음) → COMPRESS
+    _make_partition(log_dir, "reconciliation_log-2026-08-01.jsonl", days_old_mtime=60)
+    rc = mod.main(_args(tmp_path, "--apply"))
+    assert rc == 0
+    assert (log_dir / "risk_score_log-2026-08-01.jsonl.gz").exists()       # 압축
+    assert (log_dir / "reconciliation_log-2026-08-01.jsonl.gz").exists()   # 압축
+    assert not (log_dir / "alerts-2026-01-01.jsonl").exists()              # 삭제(cutoff)
+    assert not (log_dir / "alerts-2026-01-01.jsonl.gz").exists()

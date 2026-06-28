@@ -109,8 +109,9 @@ from engine.shared.contracts.feed_models import (
 )
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.rate_limiter import KisRateLimiter
-from engine.shared.utils.atomic_json import append_jsonl, write_json
+from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from engine.shared.utils.log_partition import append_dated_jsonl
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.time_utils import (
     is_expired,
@@ -1373,7 +1374,7 @@ def main(argv: list[str] | None = None) -> None:
         log.info("quote_split_active", extra={"quote": quote_stack.redacted()})
     obs = build_observe_runtime(
         runtime,
-        finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
+        finding_sink=lambda rec: append_dated_jsonl(reconcile_log, rec),  # D4 날짜파티션(at_utc 자기-라우팅)
         enable_kospi_regime=True,  # surfaces the BULL/SIDEWAYS/BEAR cohort LABEL (measure-first, not a gate)
         enable_live_indicators=True,  # D0-S4: live rvol → would_trigger parity with the order loop
         # (so faithful-shadow actually fires entries). rvol on the quote client; 1 daily fetch/symbol/day.

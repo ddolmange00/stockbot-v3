@@ -156,9 +156,9 @@ from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
 from engine.shared.contracts.feed_models import IndicatorFeed, PriceSnapshot
 from engine.shared.kis.holiday_calendar import KrTradingCalendar
-from engine.shared.utils.atomic_json import append_jsonl
 from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from engine.shared.utils.kr_tick import round_to_kr_tick
+from engine.shared.utils.log_partition import append_dated_jsonl
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.time_utils import (
     is_expired,
@@ -4025,7 +4025,7 @@ def main(argv: list[str] | None = None) -> None:
     report = run_supervised_order_loop(
         runtime,
         candidates=(),
-        finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
+        finding_sink=lambda rec: append_dated_jsonl(reconcile_log, rec),  # D4 날짜파티션(at_utc 자기-라우팅)
         kill_switch_path=_resolve_kill_switch_path(settings),
         require_trading_arm=require_trading_arm,
         arm_path=arm_path,

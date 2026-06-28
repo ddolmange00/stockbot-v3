@@ -27,7 +27,7 @@ from pathlib import Path
 import httpx
 
 from engine.activation.candidate_loader.models import LoadReport
-from engine.shared.utils.atomic_json import append_jsonl, utc_now_iso
+from engine.shared.utils.log_partition import append_dated_jsonl
 from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -74,7 +74,9 @@ def make_alert_sink(
         sink_log.critical("loop_alert", extra={"alert": message})
         if durable_log is not None:
             try:
-                append_jsonl(durable_log, {"at_utc": utc_now_iso(), "message": message})
+                # D4 날짜파티션: at_utc 의 KST 날짜로 자기-라우팅(<stem>-<date>.jsonl·per-tick bind 불요·
+                # cross-midnight 정확). 파싱 불가 시 legacy(fallback). 닫힌 날짜 immutable → retention.
+                append_dated_jsonl(durable_log, {"message": message})
             except OSError as exc:
                 sink_log.error("alert_log_write_failed", extra={"error": repr(exc)})
         if notify is not None:

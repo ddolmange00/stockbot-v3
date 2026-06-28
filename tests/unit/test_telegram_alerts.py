@@ -73,13 +73,19 @@ def _ok_transport() -> httpx.MockTransport:
 # --------------------------------------------------------------------------- #
 # make_alert_sink (P1-1) — durable log + Telegram fan-out, fail-soft
 # --------------------------------------------------------------------------- #
+def _durable_body(tmp_path, stem: str = "alerts") -> str:
+    # D4: 알림은 날짜파티션(alerts-<date>.jsonl)에 자기-라우팅 → span 으로 전 파티션 읽기.
+    from engine.shared.utils.log_partition import dated_log_partition_paths
+    return "".join(p.read_text(encoding="utf-8") for p in dated_log_partition_paths(tmp_path, stem))
+
+
 def test_alert_sink_writes_durable_and_fans_out(tmp_path):
     sent: list[str] = []
     log_path = tmp_path / "alerts.jsonl"
     alert = make_alert_sink(durable_log=log_path, notify=lambda m: sent.append(m) or True)
     alert("naked surplus 005930")
     assert sent == ["naked surplus 005930"]
-    body = log_path.read_text(encoding="utf-8")
+    body = _durable_body(tmp_path)
     assert "naked surplus 005930" in body
     assert "at_utc" in body
 
@@ -93,7 +99,7 @@ def test_alert_sink_notify_failure_is_swallowed(tmp_path):
 
     alert = make_alert_sink(durable_log=log_path, notify=_boom)
     alert("daily loss breached")  # must not raise
-    assert "daily loss breached" in log_path.read_text(encoding="utf-8")  # durable survived
+    assert "daily loss breached" in _durable_body(tmp_path)  # durable survived
 
 
 def test_alert_sink_durable_failure_still_notifies(tmp_path):

@@ -708,22 +708,29 @@ def test_resolve_kill_switch_path_default_and_override(tmp_path):
 def test_make_alert_writes_durable_log_and_degrades(tmp_path):
     """Alerts append to a durable jsonl AND log CRITICAL; a write failure (here: the path is a
     directory) degrades to a logged error, never crashing the loop."""
+    from engine.shared.utils.log_partition import dated_log_partition_paths
     log_path = tmp_path / "alerts.jsonl"
     alert = _make_alert(log_path)
     alert("naked inventory 005930")
-    assert "naked inventory 005930" in log_path.read_text()
+    # D4: 알림은 날짜파티션(alerts-<date>.jsonl)에 자기-라우팅 → span 으로 읽기.
+    body = "".join(p.read_text() for p in dated_log_partition_paths(tmp_path, "alerts"))
+    assert "naked inventory 005930" in body
 
-    # a path that cannot be written (it is an existing directory) must NOT raise
-    _make_alert(tmp_path)("this must not crash")
+    # a path whose PARENT cannot be created (parent is an existing file) must NOT raise
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    _make_alert(blocker / "alerts.jsonl")("this must not crash")
 
 
 def test_make_alert_fans_out_to_notify(tmp_path):
     """P1-1: _make_alert with a notify callback fans the message out (Telegram) after the durable write."""
+    from engine.shared.utils.log_partition import dated_log_partition_paths
     sent: list[str] = []
     alert = _make_alert(tmp_path / "alerts.jsonl", notify=lambda m: sent.append(m) or True)
     alert("daily loss limit breached")
     assert sent == ["daily loss limit breached"]
-    assert "daily loss limit breached" in (tmp_path / "alerts.jsonl").read_text()
+    body = "".join(p.read_text() for p in dated_log_partition_paths(tmp_path, "alerts"))
+    assert "daily loss limit breached" in body
 
 
 # --------------------------------------------------------------------------- #
