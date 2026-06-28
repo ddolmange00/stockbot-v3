@@ -190,6 +190,22 @@
           </div>
         </div>
       </section>
+      <!-- 후보→매매 전환 + 반사실 오픈/청산 (S4) -->
+      <section>
+        <h2>🔄 후보 → 매매 전환 <span class="hint muted" id="spConvMeta"></span></h2>
+        <div class="body">
+          <div id="spConv" class="kpis"></div>
+          <div class="rq-hint muted" style="margin-top:6px">반사실 진입은 다일 누적(오늘 후보와 동일기간 1:1 아님) — 동일일 전환율 추적은 후속(후보↔진입 일별 링크).</div>
+        </div>
+      </section>
+      <section>
+        <h2>📂 반사실 오픈 포지션 <span class="hint muted">진입 동결값(현재가·MFE는 섀도우 in-memory → 라이브 join 후속)</span></h2>
+        <div class="body"><div id="spOpenPos"></div></div>
+      </section>
+      <section>
+        <h2>📜 반사실 청산 피드 <span class="hint muted">진입→청산·사유·gross R·보유(최근 50건)</span></h2>
+        <div class="body"><div id="spClosedFeed"></div></div>
+      </section>
       <!-- 오늘의 관찰 후보 -->
       <section>
         <h2>👁️ 오늘의 관찰 후보 <span class="hint muted" id="scCandMeta"></span></h2>
@@ -735,6 +751,10 @@
         TP1_HIT:["익절1","pos"], TP2_HIT:["익절2","pos"], TAKE_PROFIT:["익절","pos"],
         REVERSE_SIGNAL_EXIT:["반대신호","neu"], REPAIR_RECONSTRUCTED:["복구재구성","neu"],
         FULL_CLOSE:["전량청산","neu"], PARTIAL_CLOSE:["부분청산","neu"], LIQUIDATION:["강제청산","neg"],
+        // Gen2 ExitReason(engine/shared/contracts/trade_journal.py)
+        PROTECTIVE_STOP_HIT:["보호손절","neg"], TRAILING_STOP_HIT:["추적손절","neg"],
+        SIGNAL_INVALIDATION:["무효청산","neu"], DATA_STALE_FORCED_EXIT:["데이터청산","neu"],
+        UNKNOWN_RECONCILED_EXIT:["복구청산","neu"], UNKNOWN:["미상","neu"],
       };
       const hit = map[r.toUpperCase()];
       if (!hit) return `<span class="muted">${esc(r)}</span>`;
@@ -1508,6 +1528,19 @@
       ], 2, "R");
     }
 
+    // S4: 후보→매매 전환 퍼널 — 오늘 후보(scan) vs 반사실 진입(누적·shadow_perf entries). 정직: 동일기간 아님.
+    function paintConversion(p) {
+      const e = (p && p.entries) || {};
+      const scanCount = (latestScan && latestScan.status && latestScan.status.candidate_count);
+      $("spConvMeta").textContent = "오늘 후보(스캔) vs 반사실 진입(누적)";
+      $("spConv").innerHTML = [
+        kpi("오늘 후보(스캔)", scanCount==null?"—":fmt(scanCount), "muted"),
+        kpi("반사실 진입(누적)", fmt(e.n_total||0), "", `종목 ${fmt(e.n_symbols||0)}`),
+        kpi("오픈", fmt(e.n_open||0)),
+        kpi("청산", fmt(e.n_closed||0)),
+      ].join("");
+    }
+
     // S1/S2: 💰 섀도우(반사실) 매매 손익 패널 — Gen2 /api/shadow_perf(counterfactual trade_events) 집계.
     // 상태 + gross KPI 스트립 + 일별/누적 PnL 곡선. 비용 D2 미배선 → gross만(net=None·정직).
     // 봇-off(available=false) 또는 청산 0 → 빈 KPI("—") + 빈 곡선(가짜 0 아님).
@@ -1534,6 +1567,28 @@
       ].join("");
       renderStockPnl(p.pnl_series || []);  // 일/주/월 막대 + 누적 선 (gross)
       renderStockGrowth(p.growth || {});   // 성장 추세 3그래프 (R-multiple)
+      // S4: 전환 퍼널 + 반사실 오픈/청산 피드
+      paintConversion(p);
+      $("spOpenPos").innerHTML = table(p.open_positions, [
+        { key:"symbol",label:"종목" },
+        { key:"setup_archetype",label:"셋업",render:v=>v?esc(v):'<span class="muted">—</span>' },
+        { key:"entry_price_krw",label:"진입가",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"initial_stop_krw",label:"손절",num:true,render:v=>v!=null?`<span class="neg">${num(v,0)}</span>`:"—" },
+        { key:"initial_risk_per_share_krw",label:"1R/주",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"target_qty",label:"수량",num:true },
+        { key:"entry_ts",label:"진입시각",render:v=>fmtTs(v) },
+      ], true);
+      $("spClosedFeed").innerHTML = table((p.closed_feed||[]).slice().reverse(), [
+        { key:"symbol",label:"종목" },
+        { key:"setup_archetype",label:"셋업",render:v=>v?esc(v):'<span class="muted">—</span>' },
+        { key:"entry_price_krw",label:"진입가",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"exit_price_krw",label:"청산가",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"exit_reason",label:"사유",render:v=>reasonBadge(v) },
+        { key:"closed_qty",label:"수량",num:true },
+        { key:"gross_pnl_krw",label:"gross손익",num:true,render:v=>v==null?"—":`<span class="${cls(v)}">${fmt(v)}</span>` },
+        { key:"gross_r",label:"gross R",num:true,render:v=>rBadge(v) },
+        { key:"holding_min",label:"보유",render:v=>holdBadge(v) },
+      ], true);
     }
 
     // P1-4b: 봇 발전 — improvement_loop promotion 기록(측정 통과 = 가중 *후보 증거*, 자동 가중 아님).

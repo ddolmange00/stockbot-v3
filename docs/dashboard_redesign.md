@@ -46,7 +46,12 @@ OHLCV 소스 추가 필요. AI Reasoning=EntrySnapshot.feature_snapshot/decision
   MaxDD·SQN)=S2 💰 `spfKpis` 8종에 이미 surfaced → 중복 패널 미신설(원칙 D). 정직: 섀도우는 계좌/시드 부재→TWR
   대신 R-equity(seed-invariant)·net=D2. **검증**: pytest 4486→4488(reader growth 2테스트)·회귀 0·ruff clean·`node --check`
   JS OK. (.py=shadow_perf_reader.py만.)
-- **S4**: 후보→매매 전환율 + 반사실 오픈 포지션 실시간 + 반사실 청산 피드.
+- **S4 ✅**: ①후보→매매 전환 퍼널(🔄·`paintConversion`: 오늘 후보[scan candidate_count] vs 반사실 진입[reader 신규
+  `entries`=n_open/n_closed/n_total/n_symbols·전수 distinct]·정직노트="다일 누적·동일일 1:1 아님→일별 링크는 후속")
+  ②반사실 오픈 포지션 표(📂·`open_positions`·진입 동결값; 현재가·MFE는 섀도우 in-memory→라이브 join 후속 명시)
+  ③반사실 청산 피드 표(📜·`closed_feed` 최근50·종목/셋업/진입·청산가/사유/수량/gross손익/gross R/보유·최신 먼저).
+  `reasonBadge`에 Gen2 ExitReason 6종 매핑 추가(PROTECTIVE/TRAILING_STOP_HIT·SIGNAL_INVALIDATION·DATA_STALE·
+  UNKNOWN_RECONCILED·UNKNOWN). **검증**: pytest 4488→4490(entries 2테스트)·회귀 0·ruff clean·`node --check` JS OK.
 - **S5**: setup/playbook별 성과 + 일별 수익률 히트맵.
 - **S6**: AI Reasoning Feed + 진입 위치 차트(과거 OHLCV 소스 배선).
 - (크립토 이전 = 별도 크립토 세션·cross-repo·완료 후 주식서 크립토 제거.)

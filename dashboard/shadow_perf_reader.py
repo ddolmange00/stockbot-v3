@@ -94,6 +94,7 @@ class ShadowPerfReader:
             "kpis": self._kpis(closed),
             "pnl_series": self._pnl_series(closed),
             "growth": self._growth(closed),
+            "entries": self._entries(open_trades, closed),
             "open_positions": [self._open_row(t) for t in open_trades],
             "closed_feed": [self._closed_row(t) for t in closed[-_FEED_LIMIT:]],
             "by_archetype": self._by_archetype(closed),
@@ -208,6 +209,16 @@ class ShadowPerfReader:
             "final_cum_r": round(cum_r, 4) if trades else None,
             "max_drawdown_r": max_dd_r,
             "trades": trades,
+        }
+
+    def _entries(self, open_trades: list[ClosedTrade], closed: list[ClosedTrade]) -> dict[str, Any]:
+        """반사실 진입 요약(S4 전환율 분모용·전수). closed_feed 가 50건 cap 이라 distinct 종목은 여기서 전수 집계."""
+        symbols = {t.entry.symbol for t in open_trades} | {t.entry.symbol for t in closed}
+        return {
+            "n_open": len(open_trades),
+            "n_closed": len(closed),
+            "n_total": len(open_trades) + len(closed),
+            "n_symbols": len(symbols),
         }
 
     def _open_row(self, t: ClosedTrade) -> dict[str, Any]:

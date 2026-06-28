@@ -170,6 +170,23 @@ def test_growth_cumulative_and_underwater(tmp_path):
     assert g["final_cum_r"] == pytest.approx(-3.0)
 
 
+# ----------------------------------------------------------------- S4 진입 요약(전환율 분모)
+def test_entries_summary(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    # 005930 청산 + 000660 오픈(미청산) → n_closed=1·n_open=1·n_total=2·n_symbols=2
+    book.consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap("005930", price=69000.0), now=_NOW)  # 청산
+    book.consider_entry(_cand("000660", stop=50000.0), _snap("000660", price=52000.0),
+                        would_trigger=True, now=_NOW)  # 오픈 유지
+    e = _reader(tmp_path).state()["entries"]
+    assert e["n_open"] == 1 and e["n_closed"] == 1 and e["n_total"] == 2 and e["n_symbols"] == 2
+
+
+def test_entries_empty_offline(tmp_path):
+    e = _reader(tmp_path).state()["entries"]
+    assert e == {"n_open": 0, "n_closed": 0, "n_total": 0, "n_symbols": 0}
+
+
 def test_malformed_line_skipped(tmp_path):
     log_dir, book = _partition(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
