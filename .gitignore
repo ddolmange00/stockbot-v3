@@ -31,7 +31,6 @@ htmlcov/
 shared/candidates/*.json
 shared/state/*.json
 shared/logs/*.jsonl
-shared/events/*.jsonl
 shared/reject_records/*.jsonl
 shared/watchlist_thesis/*.json
 shared/measurement_candidates/*.json
@@ -45,7 +44,6 @@ shared/dashboard_cache/
 # match the partition subdirs + their mode sentinel so live state is never committed.
 shared/state/**/*.json
 shared/logs/**/*.jsonl
-shared/events/**/*.jsonl
 shared/state/**/.run_mode
 shared/logs/**/.run_mode
 

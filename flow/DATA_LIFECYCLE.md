@@ -12,6 +12,7 @@
 
 - 뼈대(engine/ 12단계 이관) = flow/12 stage 완전 종료(`522b8db`). 데이터 *물리 배선*은 대부분 살아있음.
 - **핵심 진단(§3): 물리 생성→파일은 ✅, "집계→파라미터 환류"의 마지막 고리가 전부 끊김.** + retention 정책 사실상 0.
+- **봇 가동 전 위생감사 완료(2026-06-28·D0 완료 후)**: 봇이 실제 쓰는 데이터(Gen2 `trade_events`)는 **올바른 파티션에·격리되어·gitignore되어** 저장 — 엉뚱한 곳/누수/오배치 0(gitignore가 `state/**`·`logs/**`·`dashboard_cache/`·`.run_mode` 전부 커버·추적=.gitkeep 3개뿐). 정리 항목: ①`shared/events/` 고아 **제거 완료** ②Gen1(TradingLoop·4 event_logs) 라이브 死 + dashboard가 Gen1 읽음 = **D6 잔여 슬라이스**(shadow 가동엔 비차단). measurement_* 미러는 의도된 측정 방화벽(중복 아님).
 - 봇 가동 금지(뼈대+살 완성 전). 봇은 연결 테스트용. 따라서 이 단계 = 봇-off에서 가능한 데이터 처리/정리 구체화.
 
 ---
@@ -37,14 +38,18 @@
 | thesis | `shared/watchlist_thesis/thesis_by_symbol.json` | JSON(upsert) | `engine/ranking/thesis_store.py:241` | run_id/record | ✅ thesis_tracker 30일 prune |
 | verdict 측정 | `shared/verdict_reports/KR_*.json` | JSON | `verdict_runner.py:573`·`tag_verdict.py:413` | ✅ git_sha | ⚙️ housekeeping gzip(`--regenerable`) |
 
-### 트레이더 라이브(PAPER)
-| 데이터 | 경로 | 포맷 | 생성주체 | 비고 |
+### 트레이더 라이브 — PAPER(order_loop·실주문) vs COUNTERFACTUAL(observe shadow·주문0)
+> ⚠️ 두 모드는 **상호배타**(런처 MODE 하나)·파티션 **물리 disjoint**(`shared/{state,logs}/<mode>/`). 같은 파일명이
+> 모드별 파티션에 따로 — 교차오염 0(V2 死 방화벽). shadow(2026-06-28 D0 완료)는 counterfactual 파티션에 동형 기록.
+
+| 데이터 | 경로(`<mode>`=paper∨counterfactual) | 포맷 | 생성주체 | 비고 |
 |---|---|---|---|---|
-| **학습루프** | `shared/logs/paper/trade_events.jsonl` | JSONL | `journal_writer.py:42` ← sink `order_loop.py:3367` | TradeEvent 5종(ENTRY_SNAPSHOT/FILL/STOP_MOVED/EXIT_SIGNAL/TRADE_CLOSED)·event_id 멱등 |
-| durable 상태 | `shared/state/paper/runtime_state.json` | JSON(atomic) | `position_store.py:227` | version=3·rehydrate·peak_equity·daily_realized |
-| risk/rvol 로그 | `shared/logs/paper/{risk_score,rvol_band}.jsonl` | JSONL | RiskScoreTracker·RvolBand | → dynamic_threshold 재계산(살아있는 환류) |
-| reconcile/alert | `shared/logs/paper/{reconciliation,alerts}.jsonl` | JSONL | order_loop·observe_loop | 감사/dashboard |
-| 운영 | `shared/state/{dashboard.json,heartbeat_*,kill_switch.json,kis_token.*🔒,observation_history/{date}.json}` | JSON | 각 모듈 | 다중프로세스 공유(ROOT) |
+| **학습루프** | `shared/logs/<mode>/trade_events.jsonl` | JSONL | paper: sink `order_loop.py:3367` / shadow: `shadow_lifecycle.py:98` | TradeEvent 5종·event_id 멱등. consumer=D3(현 production 0) |
+| durable 상태 | `shared/state/paper/runtime_state.json` | JSON(atomic) | `position_store.py:227`(order_loop만) | rehydrate·peak_equity. **shadow=in-memory**(durable 페어링 D7) |
+| risk/rvol 로그 | `shared/logs/<mode>/{risk_score,rvol_band}.jsonl` | JSONL | order_loop: RiskScore/RvolBand write·observe: rvol_band READ-only(미write→counterfactual 빈→fallback 임계) | paper만 dynamic_threshold 환류 |
+| reconcile/alert | `shared/logs/<mode>/{reconciliation,alerts}.jsonl` | JSONL | order_loop·observe | **durable audit sink**(reader 없음=의도) |
+| 운영(ROOT·다중프로세스 공유) | `shared/state/{dashboard.json,heartbeat_*,kill_switch.json,trading_arm.json,kis_token.*🔒,observation_history/{date}.json}` | JSON | 각 모듈 | 파티션 아님(cwd무관 단일·외부체커). dashboard.json=observe만 write |
+| 대시보드 캐시 | `shared/dashboard_cache/ticker_names.json` | JSON | `dashboard/ticker_names.py:52` ← `app.py:84` | ticker 한글명 캐시·gitignore 전체·정상 |
 
 ---
 
@@ -65,8 +70,11 @@ trade_events.jsonl ✅ → build_closed_trades ✅ → build_cohort_stats ❌(pr
 - `scripts/aibrain/housekeeping.py` = 수동·gzip(삭제 아님)·**미스케줄**·JSONL 미접촉("rotation은 소비처 분석 후 별도" `:145`). 어떤 launchd/cron에도 미배선.
 
 ### 3-3. 구조 부채 (정리 대상)
-- `shared/events/` **고아 디렉토리**(writer 0·구 설계 잔재).
-- **dashboard producer↔consumer 불일치**: 라이브 order_loop은 `trade_events.jsonl` 쓰는데, dashboard `state_reader.py:37,62`는 옛 `paper_order_log/entry_decision_log/position_action_log/missed_winner_log.jsonl`(TradingLoop 전용·라이브 entrypoint 아님)을 읽음 → paper-fill 패널 빈 소스.
+- ~~`shared/events/` 고아 디렉토리~~ **✅ 제거(2026-06-28 위생감사)**: writer/reader 0 재확인(`/api/events` 라우트는 event_logs를 log_dir에서 읽음·이 디렉토리와 무관) → dir+.gitkeep git rm·gitignore 2라인 정리.
+- **체결기록 2세대 공존 (핵심 단절·2026-06-28 감사 확정)**: **Gen1**(옛 `orchestrator.py` `TradingLoop`→`EventLogWriter`→4 로그 `entry_decision/position_action/paper_order/missed_winner_log.jsonl`)는 **라이브 死**(`TradingLoop(` 인스턴스화 production 0건·`test_trading_loop.py`만; order_loop은 orchestrator에서 `LoopParams`만 import). **Gen2**(order_loop/observe→`TradeJournalSink`→`trade_events.jsonl`)가 라이브 writer. **dashboard는 Gen1을 읽음**(`state_reader.py`·`shadow_reader.py`가 4 로그·ROOT `shared/logs`에서 — 라이브는 Gen2·파티션 `shared/logs/<mode>/`에 씀) → 라이브 주문/이벤트/섀도우-성과 패널 **영구 빈 소스**. ⇒ 정리=Gen1 retire + dashboard reader를 Gen2(`trade_events`→`build_closed_trades`)·파티션 log_dir축으로 이주(=D6 잔여 슬라이스). ⚠️**shadow 가동엔 무해**: shadow 데이터(trade_events→counterfactual)는 흐름 정상·격리; 대시보드 관측/watchlist 패널(dashboard.json+observation_history·ROOT)은 작동·주문패널만 빔(shadow는 실주문 0).
+- **dashboard.json paper 모드 미생산**: `dashboard.json` writer=observe_loop만(`:1427`·ROOT). order_loop(paper)은 미생산 → paper 모드 대시보드 스냅샷 미갱신(owner: order_loop dashboard producer 배선 vs paper 대시보드 비활성 명시).
+- `trade_events.jsonl` consumer = production 0(`build_closed_trades`/`build_cohort_stats` 테스트만) = 학습루프 마지막 고리(D3 cohort runner).
+- `reconciliation_log`·`alerts.jsonl` = reader 없는 **durable audit sink(의도)** — 고아 아님(카탈로그 명문화).
 - measurement reject jsonl 같은 날 재실행 시 이중누적(`scan_runner.py:388` 실측 사고·dedup은 사후 scan_id 의존).
 
 ---
@@ -166,10 +174,8 @@ feature_snapshot에 메타 추가는 look-ahead fail-loud 가드(`trade_journal.
 `policy_version`(git_sha) 현재 None(`:304`) → 봇-off 배선.
 
 ### D6 구조 정리
-- `shared/events/` 고아 제거(engine/ import 0 grep 확인 — 삭제 전 writer 0 재확인).
-- dashboard producer↔consumer 정합. ⚠️**적대검수 MINOR**: shadow 모드 대시보드 소스는 would_trigger/observation이 옳지
-  trade_events 어느 원장도 아닐 수 있음 → **어느 모드 대시보드인지 먼저 확정** 후 정합(`dashboard/shadow_reader.py`=옛
-  paper_order_log 읽음·학습루프=trade_events 씀). D0 faithful-shadow와 결합해 결정.
+- ✅ **`shared/events/` 고아 제거 완료(2026-06-28)** — dir+.gitkeep git rm·gitignore 2라인 정리(writer/reader 0 재확인).
+- **Gen1 retire + dashboard Gen2 이주 (잔여 D6 주작업·flow 깔끔히 잇기)**: ①옛 `TradingLoop`(orchestrator.py·라이브 死)+`EventLogWriter`+4 event_logs 상수+`test_trading_loop`를 dead-code로 제거(단 `LoopParams`는 같은 파일·라이브 사용→보존). ②dashboard `state_reader.py`/`shadow_reader.py`를 4 event_logs→**`trade_events.jsonl`+`build_closed_trades`**로 이주·log_dir축을 ROOT→**파티션**(`shared/logs/<mode>/`)으로. ③`dashboard.json` paper-모드 미생산 owner 결정(order_loop producer 배선 vs paper 대시보드 비활성). ⚠️ shadow 가동엔 비차단(위 §3-3). 검수=주문/대시보드 경로라 신중(자체+Codex 가용 시).
 - measurement reject 이중누적 dedup 강제(`scan_runner.py:388` scan_id 사후의존→사전 강제).
 
 ### D7 cross-restart/swing durable 페어링 — **swing cohort 선결**(D3 앞으로 이동)
