@@ -81,6 +81,13 @@ class TestOffline:
         assert r.status_code == 200
         assert "STOCKBOT V3" in r.text
 
+    def test_stock_chart_offline_non_code(self, client):
+        # 비-코드 심볼은 pykrx fetch 미트리거(네트워크 0) → pending 빈 candles(offline-honest).
+        r = client.get("/api/stock/chart?symbol=ABC")
+        assert r.status_code == 200
+        d = r.json()
+        assert d["symbol"] == "ABC" and d["available"] is False and d["candles"] == []
+
 
 # --- populated snapshot ------------------------------------------------------
 

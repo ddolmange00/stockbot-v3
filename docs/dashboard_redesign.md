@@ -56,8 +56,21 @@ OHLCV 소스 추가 필요. AI Reasoning=EntrySnapshot.feature_snapshot/decision
   ②🗓️ 일별 수익률 히트맵(`renderHeatmap`·GitHub식 달력 주=열·요일=행·셀색=청산일 gross 강도 🟩/🟥·`pnl_series`
   만으로 렌더·월요일 정렬·강도=절대손익/maxAbs). reader 무변경(기존 데이터). **검증**: pytest 4490 회귀 0·ruff
   clean·`node --check` JS OK. (.py 무변경.)
-- **S6**: AI Reasoning Feed + 진입 위치 차트(과거 OHLCV 소스 배선).
+- **S6 ✅**: ①**S6a AI Reasoning Feed**(🧠·reader 신규 `_reasoning_feed`/`_reasoning_row`=EntrySnapshot.
+  feature_snapshot provenance·candidate_types/playbooks/scenario/market_cap+결과·`renderReasoningFeed` 카드·R:R)
+  ②**S6b 진입 위치 차트**(📍·신규 `dashboard/stock_chart_reader.py` `StockChartReader`=pykrx 무인증 일봉·
+  ticker_names 동형 백그라운드 캐시·fetch 주입가능·offline-honest·시크릿 0[no-secrets 불변 보존] + `/api/stock/chart`
+  라우트 + Lightweight Charts `renderStockEntryChart`=일봉 캔들 + 반사실 진입▲/청산▼/오픈 마커[latestShadowPerf
+  오버레이·closed_row에 entry_ts 추가]·심볼 셀렉터=매매종목). **검증**: pytest 4492→4497(chart reader 4 + route 1)·
+  회귀 0·ruff clean·`node --check` JS OK.
 - (크립토 이전 = 별도 크립토 세션·cross-repo·완료 후 주식서 크립토 제거.)
+
+## ⇒ 프로그램 완료 (2026-06-28, S2~S6 전부)
+S1(reader 토대)~S6(차트) 전 슬라이스 완료. 크립토 무접촉·read-only 불변 유지. **봇-off 한계(정직)**: 모든 패널은
+shadow 가동 후 trade_events가 쌓여야 데이터 표시(현재 빈 상태 honest); net/비용=D2 후(현 gross R); 진입위치차트는
+실 매매종목이 있어야 차트(없으면 빈 상태). 진입위치차트 OHLCV=pykrx(KIS 앱키 불요·대시보드 no-secrets 유지).
+잔여 후속(데이터 누적/봇 가동 게이트): 동일일 후보↔진입 전환율 일별링크·오픈포지션 현재가/MFE 라이브 join(섀도우
+in-memory persist)·swing 청산일 정밀화(D7)·net 비용(D2).
 
 ## 불변
 - 크립토 무접촉(이번 프로그램). read-only 대시보드(주문/액션 버튼 금지). order-path 무관.

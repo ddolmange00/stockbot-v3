@@ -29,6 +29,7 @@ from dashboard.scan_reader import ScanReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
 from dashboard.shadow_reader import ShadowReader
 from dashboard.state_reader import DEFAULT_EVENT_LIMIT, DashboardReader
+from dashboard.stock_chart_reader import StockChartReader
 from dashboard.ticker_names import TickerNameResolver
 
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
@@ -82,6 +83,9 @@ def create_app(
     # S1 (dashboard_redesign): Gen2 실매매(반사실) 성과 — shadow가 counterfactual 파티션에 쓴 trade_events
     # → ClosedTrade 집계(P&L 시계열·KPI·오픈/청산·archetype). 옛 Gen1 paper_order_log(死) 대체. gross 전용(net=D2).
     shadow_perf = ShadowPerfReader(log_dir, mode="counterfactual")
+    # S6b (dashboard_redesign): 진입 위치 차트용 일봉 OHLCV — pykrx(무인증 공개 소스·시크릿 0·ticker_names 동형).
+    # 대시보드는 비밀값을 읽지 않으므로 KIS 앱키 대신 pykrx 일봉을 캔들 소스로 쓴다. 백그라운드 캐시·offline-honest.
+    stock_chart = StockChartReader()
     # Scan reader surfaces the LIVE scanner output (candidate files) — the actual "주식봇" state,
     # distinct from the (dormant) Phase-5 trading loop that DashboardReader reads. The name resolver
     # turns 6-digit codes into Korean names (pykrx, background-cached) for display.
@@ -149,6 +153,12 @@ def create_app(
         """주식봇 실매매(반사실) 성과 — Gen2 trade_events(counterfactual) 집계: P&L 시계열·KPI·오픈/청산·
         archetype별. gross 전용(비용 D2 미배선·net=None 정직). 봇 미가동 시 available=False(offline-honest)."""
         return JSONResponse(shadow_perf.state())
+
+    @app.get("/api/stock/chart")
+    def stock_chart_data(symbol: str) -> JSONResponse:
+        """진입 위치 차트(S6b): 종목 일봉 OHLCV(pykrx·무인증·백그라운드 캐시). 진입/청산 마커는 프론트가
+        /api/shadow_perf(open_positions·closed_feed)에서 해당 심볼만 골라 오버레이. 미적재=pending(빈 candles)."""
+        return JSONResponse(stock_chart.candles(symbol))
 
     @app.get("/api/observation_history")
     def observation_history(date: str | None = None) -> JSONResponse:

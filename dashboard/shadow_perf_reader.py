@@ -240,6 +240,7 @@ class ShadowPerfReader:
         return {
             "trade_id": e.trade_id, "symbol": e.symbol,
             "setup_archetype": e.setup_archetype,
+            "entry_ts": e.entry_decision_ts,  # 진입 위치 차트(S6b) 마커 배치용
             "entry_price_krw": e.entry_avg_fill_price_krw,
             "exit_price_krw": o.exit_avg_fill_price_krw,
             "exit_reason": o.exit_reason.value, "exit_tier": o.exit_tier.value,

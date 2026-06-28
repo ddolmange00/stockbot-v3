@@ -220,6 +220,16 @@
         <h2>🧠 AI Reasoning — 진입 근거 <span class="hint muted">왜 진입했나(scan-time 동결 provenance)·셋업·시나리오 계획·결과(최근 50)</span></h2>
         <div class="body"><div id="spReasoning"></div></div>
       </section>
+      <!-- 진입 위치 차트 (S6b·일봉 pykrx + 진입/청산 마커) -->
+      <section>
+        <h2>📍 진입 위치 차트 <span class="hint muted">일봉(pykrx·무인증) + 반사실 진입(▲)/청산(▼) 마커</span>
+          <select id="scChartSymbol" class="ctrl" style="margin-left:8px"></select>
+        </h2>
+        <div class="body">
+          <div id="scChart" style="height:320px"></div>
+          <div id="scChartEmpty"></div>
+        </div>
+      </section>
       <!-- 오늘의 관찰 후보 -->
       <section>
         <h2>👁️ 오늘의 관찰 후보 <span class="hint muted" id="scCandMeta"></span></h2>
@@ -791,6 +801,7 @@
         if (t === "stock" && latestShadowPerf) {
           renderStockPnl(latestShadowPerf.pnl_series || []);  // 숨김 탭→가시 전환 시 재측정(보이는 캔버스 필요)
           renderStockGrowth(latestShadowPerf.growth || {});
+          renderStockEntryChart();  // 진입 위치 차트(보이는 컨테이너 필요)
         }
         if (t === "stockDetail" && latestShadow && latestShadow.tag_verdict) {
           renderTagLift(latestShadow.tag_verdict.per_tag);
@@ -859,6 +870,79 @@
       document.querySelectorAll("#ecIvToggle button").forEach(x => x.classList.remove("active"));
       b.classList.add("active"); ecInterval = b.dataset.iv; renderEntryChart();
     }));
+
+    // ── 주식 진입 위치 캔들차트 (S6b·Lightweight Charts·pykrx 일봉 + 반사실 진입/청산 마커) ──
+    let scChart = null, scSeries = null, scSymbol = null, scLoading = false;
+    function scTradeSymbols() {
+      const p = latestShadowPerf || {};
+      const set = new Set();
+      (p.open_positions || []).forEach(o => { if (o.symbol) set.add(o.symbol); });
+      (p.closed_feed || []).forEach(c => { if (c.symbol) set.add(c.symbol); });
+      return [...set].sort();
+    }
+    function ensureScChart() {
+      if (scChart || typeof LightweightCharts === "undefined") return;
+      scChart = LightweightCharts.createChart($("scChart"), {
+        layout: { background: { color: "transparent" }, textColor: "#8b949e" },
+        grid: { vertLines: { color: "#22272e" }, horzLines: { color: "#22272e" } },
+        rightPriceScale: { borderColor: "#2a2f3a" },
+        timeScale: { borderColor: "#2a2f3a", timeVisible: false },
+        autoSize: true,
+      });
+      scSeries = scChart.addCandlestickSeries({
+        upColor: "#3fb950", downColor: "#f85149", borderVisible: false,
+        wickUpColor: "#3fb950", wickDownColor: "#f85149",
+      });
+    }
+    async function renderStockEntryChart() {
+      if (typeof LightweightCharts === "undefined") {
+        $("scChartEmpty").innerHTML = '<div class="offline-note">Lightweight Charts 로드 실패 (오프라인/CDN 차단)</div>'; return;
+      }
+      const syms = scTradeSymbols();
+      const sel = $("scChartSymbol");
+      if (!syms.length) {
+        $("scChartEmpty").innerHTML = '<div class="empty">섀도우 매매 종목 없음 — 반사실 진입이 쌓이면 차트 표시</div>';
+        sel.innerHTML = ""; if (scSeries) { scSeries.setData([]); scSeries.setMarkers([]); }
+        return;
+      }
+      if (sel.options.length !== syms.length || ![...sel.options].every((o, i) => o.value === syms[i]))
+        sel.innerHTML = syms.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+      if (!scSymbol || !syms.includes(scSymbol)) scSymbol = syms[0];
+      sel.value = scSymbol;
+      if (scLoading) return;
+      scLoading = true;
+      try {
+        ensureScChart();
+        let d;
+        try { d = await getJSON(`/api/stock/chart?symbol=${encodeURIComponent(scSymbol)}`); }
+        catch (e) { $("scChartEmpty").innerHTML = '<div class="offline-note">차트 데이터 fetch 실패</div>'; return; }
+        if (!d.candles || !d.candles.length) {
+          $("scChartEmpty").innerHTML = `<div class="empty">일봉 적재 중(${esc(d.source||"")}) — pykrx 백그라운드 조회 후 갱신(10s)</div>`;
+          if (scSeries) { scSeries.setData([]); scSeries.setMarkers([]); }
+          return;
+        }
+        $("scChartEmpty").innerHTML = "";
+        scSeries.setData(d.candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })));
+        const span = new Set(d.candles.map(c => c.time));  // 마커는 캔들 존재 날짜에만(LWC 계약)
+        const p = latestShadowPerf || {};
+        const markers = [];
+        (p.closed_feed || []).filter(c => c.symbol === scSymbol).forEach(c => {
+          const t = String(c.entry_ts || "").slice(0, 10);
+          if (!span.has(t)) return;
+          markers.push({ time: t, position: "belowBar", color: "#3fb950", shape: "arrowUp", text: `진입 ${num(c.entry_price_krw, 0)}` });
+          markers.push({ time: t, position: "aboveBar", color: "#f85149", shape: "arrowDown", text: `청산 ${num(c.exit_price_krw, 0)}` });
+        });
+        (p.open_positions || []).filter(o => o.symbol === scSymbol).forEach(o => {
+          const t = String(o.entry_ts || "").slice(0, 10);
+          if (!span.has(t)) return;
+          markers.push({ time: t, position: "belowBar", color: "#58a6ff", shape: "arrowUp", text: `오픈 ${num(o.entry_price_krw, 0)}` });
+        });
+        markers.sort((a, b) => a.time < b.time ? -1 : (a.time > b.time ? 1 : 0));
+        scSeries.setMarkers(markers);
+        scChart.timeScale().fitContent();
+      } finally { scLoading = false; }
+    }
+    $("scChartSymbol").addEventListener("change", (e) => { scSymbol = e.target.value; renderStockEntryChart(); });
 
     // ════════ CRYPTO · 매매현황 ════════
     let latestCrypto = null;
@@ -1998,6 +2082,7 @@
       if (shadowPerf !== null) latestShadowPerf = shadowPerf;
       if (scan !== null || shadow !== null) paintSafety(scan, shadow, status);
       paintShadowPerf(shadowPerf);                         // 💰 섀도우(반사실) 손익 — Gen2(null=offline-honest)
+      if ($("stock").classList.contains("active")) renderStockEntryChart();  // S6b 진입 위치 차트(stock 탭 가시 시)
       if (shadow !== null) paintShadow(shadow);            // 과필터 + 시그널 lift + 비용모델(측정 탭)
       renderImprovement(improvement);                      // P1-4b: 봇 발전(promotion 기록) — null=offline 처리
       if (scan !== null) { paintSignalInventory(scan); paintCandidates(scan); }  // ⑤b 측정상태 + ④ 후보
