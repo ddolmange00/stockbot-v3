@@ -181,8 +181,13 @@ ATTENDED_PROGRAM 연계). 반사실 fill 가격 = 트리거 시점 **실관측 �
 > (**dry-run 기본**·`--apply` 시만 변경). trade_events 90d後 gzip 압축만(가역)·**삭제 금지 코드-집행**(delete_after_days=None
 > →DELETE 0+assert)·**활성 가드 2중**(파일명 date 또는 mtime date >= today→SKIP)·legacy 미접촉·.done 멱등. .gz=아카이브
 > (raw-only reader 미포함). gitignore `*.gz`+`.retention/`. 28테스트·pytest 4552. launchd plist=**주인님 승인 대기**
-> (`com.stockbot.v3.trader.retention`·평일 03:30 KST=cohort 後). **남은 D4=나머지 로그 클래스(alerts/risk_score/rvol_band/
-> reconciliation) 날짜파티션 + reject parquet 롤업(후속 슬라이스)**.
+> (`com.stockbot.v3.trader.retention`·평일 03:30 KST=cohort 後).
+> **D4 후속(나머지 로그 클래스 + reject) ✅ (2026-06-29·owner "4개 전부 + reject gzip")**: 공통 `log_partition.py` 헬퍼
+> 1소스화. risk_score/rvol_band=DynamicThresholdTracker 날짜파티션 write+span read(rolling-window threshold 불변)·
+> compress30/delete90. alerts/reconciliation=record-ts 자기-라우팅(append_dated_jsonl·cross-midnight·per-tick bind
+> 불요)·alerts c7/d30·reconciliation c30/no-delete. reject_records=RetentionPolicy.separator("_") 일반화 + REJECT_POLICY
+> (c90/d180·이미 KR_<date> 파티션). parquet=후속(pyarrow dep). 28테스트·pytest 4578. **⇒ D4 retention 완료**(S1~S3 +
+> 후속 5 클래스). 남은=reject parquet(pyarrow·optional)·계층 shrinkage(D1).
 
 | 데이터 | 클래스 | raw 보존 | 집계후 raw 삭제 | 메커니즘 |
 |---|---|---|---|---|

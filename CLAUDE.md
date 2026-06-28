@@ -669,7 +669,27 @@ no cross-model`(Codex 영구중단·order-path 무관 batch·never-delete 불변
 주인님 승인 대기**(스크래치패드 `com.stockbot.v3.trader.retention.plist`·평일 03:30 KST=cohort 03:00 後 순서보장·--apply·
 scripts/launchd 보호경로). **남은 D4=나머지 로그 클래스(alerts/risk_score/rvol_band/reconciliation) 날짜파티션 + reject
 parquet 롤업(후속 슬라이스)**. SSOT=flow/10/plan/05·DATA_LIFECYCLE §5 D4. **다음(대표님)**: 나머지 로그 클래스 retention /
-봇 가동(shadow)→forward 데이터 축적 / plist 승인.
+봇 가동(shadow)→forward 데이터 축적 / plist 승인. **+ launchd plist 설치 완료**(주인님 승인·bootstrap+kickstart 검증
+runs=1·exit0·no-op compress=0).
+
+**[2026-06-29 D4 후속 — 나머지 로그 클래스(4) 날짜파티션 + reject gzip retention (대표님 /goal·owner "4개 전부+reject gzip")]**:
+3 커밋. **공통 헬퍼 `engine/shared/utils/log_partition.py` 1소스화**(`886e294`): dated_log_filename/partition_paths·
+kst_partition_date(UTC→KST·naive/bad→None)·dated_partition_path·append_dated_jsonl(record-ts 자기-라우팅). trade_events_filename/
+trade_event_partition_paths 위임(behavior-preserving·기존 테스트 가드). ①**risk_score/rvol_band**(`886e294`): DynamicThresholdTracker
+record(partition_date=trading_date) 날짜파티션 write + get_threshold/sample_count span read(legacy+날짜 chronological·
+rolling-window `[-window:]` 선택 불변 → **threshold 값 불변** test_threshold_invariant_partitioned_vs_single 증명)·호출부
+RiskScoreTracker/RvolBandClassifier partition_date 전달·RISK_SCORE/RVOL_BAND_POLICY(compress30/delete90·텔레메트리 raw drop·
+rolling-window 라 최근 미압축만 읽어 임계 무영향). **order/activation-adjacent**(risk 사이징·rvol activation 게이트)이나 threshold
+불변=동작 보존. ②**alerts/reconciliation**(`04def7b`): write-only audit를 **record-ts 자기-라우팅**(append_dated_jsonl=write
+시점 at_utc stamp + 그 KST 날짜 파티션·**per-tick bind 불요**·24/7 데몬 cross-midnight 자동 정확)·make_alert_sink(out_telegram·
+fail-soft 보존)+order_loop/observe reconcile finding_sink·ALERTS(c7/d30)·RECONCILIATION(c30/no-delete)·기존 알림 테스트 span
+읽기 갱신. ③**reject_records**(`8813f75`): 이미 KR_<date>.jsonl 파티션 → RetentionPolicy.separator("_") 일반화 + REJECT_POLICY
+(c90/d180)·run_retention (디렉토리,정책) targets 재구조[모드파티션×log정책 + reject_dir(--reject-dir·모드무관)]·gitignore
+reject .gz·parquet=후속(pyarrow dep·owner gzip 우선). 신규 28테스트(log_partition 12·threshold 불변·alerts/reconcile partition·
+multi-class+reject retention)·**pytest 4552→4578 회귀 0**·ruff clean·import smoke. 검수=`self-reviewed, no cross-model`
+(Codex 영구중단·threshold-invariance 테스트가 order-adjacent 안전 증명). **⇒⇒ D4 retention 완전 완료**(S1 reader·S2 writer·
+S3 배치+launchd·후속 5 로그 클래스). SSOT=flow/10/plan/05·DATA_LIFECYCLE §5 D4. **남은**: reject parquet(pyarrow·optional·owner)·
+계층 shrinkage(D1 taxonomy). **다음(대표님)**: 봇 가동(shadow)→forward 데이터 축적 / D6 잔여 / 새 트랙.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

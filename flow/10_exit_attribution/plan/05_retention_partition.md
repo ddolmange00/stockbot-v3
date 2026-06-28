@@ -64,7 +64,14 @@
    legacy/no-op)·pytest 4524→4552. **launchd plist=주인님 승인 대기**(`com.stockbot.v3.trader.retention`·평일 03:30 KST=
    cohort 03:00 後 순서보장·--apply·scripts/launchd 보호경로·스크래치패드 보존). 검수=자체(dead-code/batch·order-path 무관·
    never-delete 불변식 테스트+assert·dry-run 기본·self-reviewed no cross-model).
-4. (후속) 나머지 로그 클래스(alerts/risk_score/rvol_band/reconciliation) 날짜파티션·reject parquet 롤업.
+4. **나머지 로그 클래스 + reject ✅**(2026-06-29·owner "4개 전부 + reject gzip"): 공통 헬퍼
+   `engine/shared/utils/log_partition.py`(dated_log_filename/partition_paths·kst_partition_date·append_dated_jsonl)
+   1소스화(trade_events 위임). **risk_score/rvol_band**=DynamicThresholdTracker record(partition_date) write +
+   span read(rolling-window threshold **불변** 증명)·policy compress30/delete90. **alerts/reconciliation**=
+   record-ts 자기-라우팅(append_dated_jsonl·per-tick bind 불요·cross-midnight 정확·make_alert_sink+reconcile
+   finding_sink)·policy alerts(c7/d30)·reconciliation(c30/no-delete). **reject_records**=이미 KR_<date>.jsonl
+   파티션 → RetentionPolicy.separator("_") 일반화 + REJECT_POLICY(c90/d180)·run_retention reject_dir 스캔.
+   parquet 롤업=후속(pyarrow dep·owner gzip 우선). gitignore .gz 확장. 신규 28테스트·pytest 4522→4578.
 
 ## 검수 (자체 스택·Codex 영구중단)
 S2 = order-path 인접(shadow sink write) → `/deep-review` order-path 렌즈 + 자체 narrow + byte-동작 grep
