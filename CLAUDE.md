@@ -687,9 +687,15 @@ fail-soft 보존)+order_loop/observe reconcile finding_sink·ALERTS(c7/d30)·REC
 (c90/d180)·run_retention (디렉토리,정책) targets 재구조[모드파티션×log정책 + reject_dir(--reject-dir·모드무관)]·gitignore
 reject .gz·parquet=후속(pyarrow dep·owner gzip 우선). 신규 28테스트(log_partition 12·threshold 불변·alerts/reconcile partition·
 multi-class+reject retention)·**pytest 4552→4578 회귀 0**·ruff clean·import smoke. 검수=`self-reviewed, no cross-model`
-(Codex 영구중단·threshold-invariance 테스트가 order-adjacent 안전 증명). **⇒⇒ D4 retention 완전 완료**(S1 reader·S2 writer·
-S3 배치+launchd·후속 5 로그 클래스). SSOT=flow/10/plan/05·DATA_LIFECYCLE §5 D4. **남은**: reject parquet(pyarrow·optional·owner)·
-계층 shrinkage(D1 taxonomy). **다음(대표님)**: 봇 가동(shadow)→forward 데이터 축적 / D6 잔여 / 새 트랙.
+(Codex 영구중단·threshold-invariance 테스트가 order-adjacent 안전 증명). ④**reject parquet 롤업 ✅(`9650fe2`·graceful-optional)**:
+goal 'reject parquet 롤업' 충족 — owner gzip dep-free 결정 존중 위해 **pyarrow 선택 의존**(`reject_rollup.py`: 순수
+build_reject_rows[중첩→JSON 평탄화]·merge_dedup[first-wins·scan_id/symbol/reject_time 결정론] + parquet I/O[pyarrow lazy];
+run_retention `--parquet-rollup` 옵트인·압축/삭제 前 실행=raw 보존 後 cutoff·pyarrow_available 선체크 → **미설치 graceful
+skip**=배치 생존·exit0·gzip 그대로). 누적+dedup 으로 **180d raw drop 後에도 parquet 이력 보존**. gitignore .parquet. 신규
+6테스트(평탄화·non-dict skip·merge first-wins·누적 보존[importorskip]·graceful skip·pyarrow write)·**pytest 4578→4582
+(+2 skip pyarrow)**·ruff clean·실 dry-run graceful 확인. parquet 활성화=`pip install pyarrow`(owner 선택). **⇒⇒⇒ D4 retention
+완전 완료**(S1 reader·S2 writer·S3 배치+launchd·후속 5 로그 클래스·reject parquet 롤업). SSOT=flow/10/plan/05·DATA_LIFECYCLE
+§5 D4. **남은**: 계층 shrinkage(D1 taxonomy·optional). **다음(대표님)**: 봇 가동(shadow)→forward 데이터 축적 / D6 잔여 / 새 트랙.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]

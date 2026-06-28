@@ -71,7 +71,11 @@
    record-ts 자기-라우팅(append_dated_jsonl·per-tick bind 불요·cross-midnight 정확·make_alert_sink+reconcile
    finding_sink)·policy alerts(c7/d30)·reconciliation(c30/no-delete). **reject_records**=이미 KR_<date>.jsonl
    파티션 → RetentionPolicy.separator("_") 일반화 + REJECT_POLICY(c90/d180)·run_retention reject_dir 스캔.
-   parquet 롤업=후속(pyarrow dep·owner gzip 우선). gitignore .gz 확장. 신규 28테스트·pytest 4522→4578.
+   **reject parquet 롤업 ✅(graceful-optional)**: `engine/measurement/reject_rollup.py`(순수 build_reject_rows[중첩→
+   JSON 평탄화]·merge_dedup[first-wins·scan_id/symbol/reject_time] + parquet I/O[pyarrow lazy]) + run_retention
+   `--parquet-rollup`(압축/삭제 前 실행=raw 보존 後 cutoff·pyarrow_available 선체크 → 미설치 graceful skip=배치 생존·
+   gzip 그대로). 누적+dedup 으로 180d raw drop 後에도 이력 보존. owner gzip dep-free 결정 존중(pyarrow 선택·활성화=
+   `pip install pyarrow`). gitignore .gz/.parquet 확장. 신규 34테스트·pytest 4522→4582(+2 skip pyarrow).
 
 ## 검수 (자체 스택·Codex 영구중단)
 S2 = order-path 인접(shadow sink write) → `/deep-review` order-path 렌즈 + 자체 narrow + byte-동작 grep

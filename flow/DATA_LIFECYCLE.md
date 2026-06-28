@@ -186,8 +186,10 @@ ATTENDED_PROGRAM 연계). 반사실 fill 가격 = 트리거 시점 **실관측 �
 > 1소스화. risk_score/rvol_band=DynamicThresholdTracker 날짜파티션 write+span read(rolling-window threshold 불변)·
 > compress30/delete90. alerts/reconciliation=record-ts 자기-라우팅(append_dated_jsonl·cross-midnight·per-tick bind
 > 불요)·alerts c7/d30·reconciliation c30/no-delete. reject_records=RetentionPolicy.separator("_") 일반화 + REJECT_POLICY
-> (c90/d180·이미 KR_<date> 파티션). parquet=후속(pyarrow dep). 28테스트·pytest 4578. **⇒ D4 retention 완료**(S1~S3 +
-> 후속 5 클래스). 남은=reject parquet(pyarrow·optional)·계층 shrinkage(D1).
+> (c90/d180·이미 KR_<date> 파티션). **reject parquet 롤업 ✅(graceful-optional)**: `reject_rollup.py`(누적+dedup·
+> 180d raw drop 後 이력 보존) + run_retention `--parquet-rollup`(pyarrow_available 선체크→미설치 graceful skip·gzip
+> 그대로·owner gzip dep-free 존중·활성화=`pip install pyarrow`). 34테스트·pytest 4582. **⇒ D4 retention 완전 완료**
+> (S1~S3 + 후속 5 클래스 + reject parquet). 남은=계층 shrinkage(D1 taxonomy·optional).
 
 | 데이터 | 클래스 | raw 보존 | 집계후 raw 삭제 | 메커니즘 |
 |---|---|---|---|---|
