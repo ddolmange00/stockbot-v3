@@ -492,6 +492,25 @@ sparse**. order_loop은 라이브 `KisIndicatorFeed` 기본 보유(order_loop:28
 실제 trade(데이터)를 생성하려면 observe dry-run에 동일 rvol/atr producer 배선 필요(D0-S4=faithful 충실도)**. 그 후 D7
 durable 페어링→D1 archetype native(이미 S1 stamp)→D2 비용→D3 cohort runner. SSOT=flow/10/plan/03_*.md.
 
+**[2026-06-28 D0-S4 라이브 rvol 배선 완료 ⇒⇒ D0 faithful-shadow 완료·shadow 가동 가능 (대표님 "진행")]**: S3 정직
+한계(observe dry-run raw_rvol=0.0 sentinel→rvol_confirm 미충족→would_trigger sparse) 해소. observe dry-run에 라이브
+rvol producer 배선 → would_trigger가 order_loop과 **parity**. ①`build_observe_runtime`에 `enable_live_indicators`
+옵트인(observe main()=True·enable_kospi_regime 선례)+`indicators` 주입(테스트). paper면 `KisIndicatorFeed(quote_client
+or client)` 빌드·default NullIndicatorFeed(rvol None→미충족→**pre-S4 byte-identical**). ②`ObserveRuntime.indicators`
+필드. ③`_dry_run_entry` order_loop 패턴 미러: `raw_rvol_opt=get_rvol(sym, today_volume=snapshot.volume)`(**추가
+price 호출 0**·daily-bar 일별 캐싱=후보당 일1회)→activation엔 `_finite_or_zero`(0 rvol=미충족·날조 없음)·invalidation엔
+raw_opt(None=생산자 없음·F2 honest). `_finite_or_zero` 헬퍼 복제(순환 회피). ④main() enable_live_indicators=True.
+신규 5테스트(_finite_or_zero·null→unmet[byte-identical]·라이브 rvol≥임계 2.0→would_trigger True+snapshot volume
+1M parity·weak 1.0→unmet·**E2E shadow는 라이브 rvol일 때만 진입**). **pytest 4475→4480 회귀 0**·ruff clean·기존 79
+observe 테스트 통과(no-producer byte-identity). 자체 6점 검토. ⚠️Codex 쿼터소진→모델독립교차0(정직). 정직 잔여:
+KisIndicatorFeed fetch 실패→honest-None(under-count·false entry 아님)·alert 미배선(silent·conservative·옵션 하드닝).
+**⇒⇒⇒ D0 faithful-shadow 완료**(S1 진입·S2 관리/청산·S3 observe 배선·S4 rvol parity). **런처 `MODE=shadow` →
+observe가 counterfactual 파티션+라이브 rvol로 부팅 → would_trigger order_loop parity → 반사실 진입→관리→청산 →
+`shared/logs/counterfactual/trade_events.jsonl` → build_closed_trades. 실제 shadow 매매 가동 가능**(대표님 목표 달성).
+**다음(DATA_LIFECYCLE §7 순서)**: D7 durable 페어링(swing cohort 선결·재시작/overnight)→D2 KR 비용모델(realized_net=
+commission+tax)→D3 cohort runner(계층 shrinkage·launchd EOD). 또는 대표님 **봇 가동(shadow)** 결정→forward 데이터 축적.
+SSOT=flow/DATA_LIFECYCLE.md §5·§7·flow/10/plan/03.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
