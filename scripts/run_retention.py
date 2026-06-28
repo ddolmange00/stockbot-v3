@@ -35,6 +35,11 @@ from engine.exit_attribution.retention import (  # noqa: E402
     parse_partition_file,
     plan_partition_dir,
 )
+from engine.measurement.reject_rollup import (  # noqa: E402
+    REJECT_PARQUET_NAME,
+    pyarrow_available,
+    rollup_reject_to_parquet,
+)
 from engine.orchestration.runtime.run_mode import (  # noqa: E402
     RunMode,
     RunModeError,
@@ -86,6 +91,10 @@ def main(argv: list[str] | None = None) -> int:
         "--reject-dir", default=str(_REPO / "shared" / "measurement_reject_records"),
         help="reject_records 디렉토리(KR_<date>.jsonl·측정·모드 무관). 압축 90d/삭제 180d",
     )
+    p.add_argument(
+        "--parquet-rollup", action="store_true",
+        help="reject jsonl→parquet 누적 롤업(pyarrow 필요·미설치 시 graceful skip). 압축/삭제 前 실행",
+    )
     args = p.parse_args(argv)
 
     try:
@@ -110,12 +119,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"retention already done for {today.isoformat()} ({marker}) — skip (--force to rerun)")
         return 0
 
+    reject_dir = Path(args.reject_dir)
+
+    # reject parquet 롤업(옵트인·pyarrow 선택 의존·압축/삭제 前 = raw 보존 後 cutoff). graceful skip.
+    if args.parquet_rollup:
+        raw_rejects = [pf.path for pf in _collect(reject_dir, REJECT_POLICY) if not pf.compressed]
+        if not pyarrow_available():
+            print("parquet rollup skipped: pyarrow 미설치 (gzip retention 은 그대로 적용·owner gzip-우선)")
+        elif not raw_rejects:
+            print(f"parquet rollup: no raw reject jsonl in {reject_dir} — skip")
+        elif args.apply:
+            n = rollup_reject_to_parquet(raw_rejects, reject_dir / REJECT_PARQUET_NAME)
+            print(f"[APPLY] PARQUET rollup {reject_dir / REJECT_PARQUET_NAME} (rows={n})")
+        else:
+            print(f"[DRY-RUN] PARQUET rollup would write {reject_dir / REJECT_PARQUET_NAME} "
+                  f"({len(raw_rejects)} raw partitions)")
+
     # 적용 대상 = (디렉토리, 정책) 목록. 모드 파티션 x log 클래스 정책 + reject_dir(모드 무관·측정).
     targets: list[tuple[Path, RetentionPolicy]] = []
     for mode in modes:
         partition = resolve_partition(mode, state_root=args.state_root, log_root=args.log_root)
         targets.extend((partition.log_dir, policy) for policy in DEFAULT_POLICIES)
-    targets.append((Path(args.reject_dir), REJECT_POLICY))
+    targets.append((reject_dir, REJECT_POLICY))
 
     mode_label = "DRY-RUN" if not args.apply else "APPLY"
     compressed = deleted = kept = skipped = 0
