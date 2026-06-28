@@ -39,15 +39,33 @@ _TS = "2026-06-27T01:00:00+00:00"
 _FIX = Path(__file__).resolve().parents[1] / "fixtures" / "kis"
 
 
+class _FakeIndicators:
+    """Injectable IndicatorFeed stub — fixed rvol, records get_rvol calls (today_volume parity)."""
+
+    def __init__(self, rvol: float | None) -> None:
+        self._rvol = rvol
+        self.calls: list[tuple[str, float | None]] = []
+
+    def get_rvol(self, symbol: str, today_volume: float | None = None) -> float | None:
+        self.calls.append((symbol, today_volume))
+        return self._rvol
+
+    def get_atr(self, symbol: str) -> float | None:
+        return None
+
+
 # ============================================================ (A) _run_shadow_step
-def _cand(symbol="000660", *, scenario_stop=70000.0, allowed=("INTRADAY_ORB",)) -> CandidateItem:
+def _cand(
+    symbol="000660", *, scenario_stop=70000.0, allowed=("INTRADAY_ORB",), activation_required=(),
+) -> CandidateItem:
     return CandidateItem(
         symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
         engine_family_scores=EngineFamilyScores(liquidity=90.0),
         allowed_playbooks=allowed,
         key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
-        activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=scenario_stop,
+        activation_required=activation_required, risk_flags=(), engine_votes=(),
+        scenario_stop=scenario_stop,
     )
 
 
@@ -229,3 +247,77 @@ def test_observe_once_shadow_failure_does_not_kill_pass(tmp_path):
     # 관찰 report는 정상(shadow 예외가 패스를 죽이지 않음)
     assert report.orders_submitted == 0
     assert report.entry_evals["000660"].would_trigger is True
+
+
+# ============================================================ (D) D0-S4 live rvol → would_trigger parity
+def test_finite_or_zero():
+    from engine.orchestration.runtime.observe_loop import _finite_or_zero
+    assert _finite_or_zero(None) == 0.0
+    assert _finite_or_zero(float("nan")) == 0.0
+    assert _finite_or_zero(float("inf")) == 0.0
+    assert _finite_or_zero(2.5) == 2.5
+
+
+def test_rvol_gated_candidate_unmet_without_producer(tmp_path):
+    """rvol_confirm 후보: default(NullIndicatorFeed) → rvol None → activation 미충족 → would_trigger False
+    (pre-S4 byte-identical)."""
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        obs = build_observe_runtime(rt)  # Null default
+        report = observe_once(
+            rt, obs, candidates=[_cand(activation_required=("rvol_confirm",))], now=_NOW,
+        )
+    ev = report.entry_evals["000660"]
+    assert ev.would_trigger is False
+    assert "rvol_confirm" in ev.unmet
+
+
+def test_live_rvol_enables_would_trigger(tmp_path):
+    """D0-S4 핵심: 라이브 rvol producer → rvol_confirm 충족 → would_trigger True (order_loop parity).
+    get_rvol는 snapshot volume(acml_vol)으로 호출(추가 price 호출 0)."""
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    fake = _FakeIndicators(rvol=2.0)  # >= high_threshold → rvol_confirmed
+    with http:
+        obs = build_observe_runtime(rt, indicators=fake)
+        report = observe_once(
+            rt, obs, candidates=[_cand(activation_required=("rvol_confirm",))], now=_NOW,
+        )
+    ev = report.entry_evals["000660"]
+    assert ev.would_trigger is True
+    assert ev.unmet == ()
+    # snapshot volume(=acml_vol 1,000,000)으로 get_rvol 호출 — 추가 inquire-price 없음
+    assert fake.calls == [("000660", 1_000_000.0)]
+
+
+def test_weak_rvol_stays_unmet(tmp_path):
+    """rvol < 임계(rvol_weak) → 여전히 미충족 → would_trigger False (날조 없음)."""
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        obs = build_observe_runtime(rt, indicators=_FakeIndicators(rvol=1.0))
+        report = observe_once(
+            rt, obs, candidates=[_cand(activation_required=("rvol_confirm",))], now=_NOW,
+        )
+    assert report.entry_evals["000660"].would_trigger is False
+
+
+def test_shadow_enters_only_with_live_rvol(tmp_path):
+    """E2E 게이트 증명: rvol_confirm 후보 + shadow_book — Null이면 진입 0, 라이브 rvol이면 반사실 진입.
+    (= D0-S4가 'shadow가 실제 trade를 생성'을 가능케 한다는 실증)."""
+    cand = _cand(activation_required=("rvol_confirm",))
+    # ① Null producer → would_trigger False → shadow 진입 0
+    rt1, http1 = _runtime(tmp_path / "null", [_PRICE_HI])
+    with http1:
+        obs1 = build_observe_runtime(rt1)
+        book1 = ShadowBook(rt1.partition.log_dir, run_id=rt1.run_id)
+        observe_once(rt1, obs1, candidates=[cand], shadow_book=book1, now=_NOW)
+    assert book1.positions == {}
+    # ② 라이브 rvol → would_trigger True → 반사실 진입 발생
+    rt2, http2 = _runtime(tmp_path / "live", [_PRICE_HI])
+    with http2:
+        obs2 = build_observe_runtime(rt2, indicators=_FakeIndicators(rvol=2.0))
+        book2 = ShadowBook(rt2.partition.log_dir, run_id=rt2.run_id)
+        observe_once(rt2, obs2, candidates=[cand], shadow_book=book2, now=_NOW)
+    assert "000660" in book2.positions

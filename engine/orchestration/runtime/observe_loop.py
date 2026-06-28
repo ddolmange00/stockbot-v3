@@ -39,7 +39,7 @@ import secrets
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -102,7 +102,11 @@ from engine.shared.contracts.dashboard_state import (
     SystemStatus,
     WatchlistView,
 )
-from engine.shared.contracts.feed_models import DataFeedProtocol, PriceSnapshot
+from engine.shared.contracts.feed_models import (
+    DataFeedProtocol,
+    IndicatorFeed,
+    PriceSnapshot,
+)
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.rate_limiter import KisRateLimiter
 from engine.shared.utils.atomic_json import append_jsonl, write_json
@@ -123,6 +127,7 @@ from out_telegram.alerts import (
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_feed import KisDataFeed
 from v3_trader.execution.kis_order_records import BalanceParseError, Holding
+from v3_trader.feed.replay_feed import NullIndicatorFeed
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
 # producer for KIS yet, so the dry-run feeds raw_rvol=0.0 exactly as the loop's
@@ -130,7 +135,6 @@ from v3_trader.execution.kis_order_records import BalanceParseError, Holding
 # than fabricating a band. The dry-run's value is the WATCHER firing on live prices.
 # Tier mirrors the live loop's M4 derivation (classify_market_cap_tier from the candidate's
 # stamped market cap) so the dry-run predicts the same activation gates the loop would apply.
-_DRY_RUN_RAW_RVOL = 0.0
 _TRIGGERING_INTENTS = frozenset({TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT})
 _RVOL_BAND_LOG_NAME = "rvol_band_log.jsonl"
 # Single source of watcher params: the SAME instance configures the observe Watcher AND the adaptive
@@ -140,6 +144,16 @@ _RVOL_BAND_LOG_NAME = "rvol_band_log.jsonl"
 _WATCHER_PARAMS = WatcherParams()
 
 log = get_logger(__name__)
+
+
+def _finite_or_zero(value: float | None) -> float:
+    """None / NaN / inf → 0.0 (honest no-producer). Mirrors order_loop._finite_or_zero: a 0 rvol
+    leaves activation unmet (never a fabricated band) — so a missing/failed rvol fetch yields no
+    would_trigger rather than a false entry."""
+    if value is None:
+        return 0.0
+    fv = float(value)
+    return fv if math.isfinite(fv) else 0.0
 
 _RECONCILE_LOG_NAME = "reconciliation_log.jsonl"
 # P1-1/P1-5: observe's durable critical-alert sink (same basename as the order loop's; both append
@@ -188,6 +202,10 @@ class ObserveRuntime:
     reconciler: Reconciler
     activation: ActivationEngine
     watcher: Watcher
+    # D0-S4: live rvol producer for the entry dry-run (faithful would_trigger parity with the order
+    # loop). Default NullIndicatorFeed = no producer (rvol→None→activation unmet), so tests / the
+    # pre-S4 path stay byte-identical; observe main() opts into a live KisIndicatorFeed.
+    indicators: IndicatorFeed = field(default_factory=NullIndicatorFeed)
     kospi_regime_feed: KospiRegimeFeed | None = None  # market-wide KOSPI regime (kospi_trend_ok dry-run)
     # P2-6 quote-split: when a second quote-only credential is wired, the snapshot feed runs on
     # quote_client and quote_rate_limiter counts its calls (the main runtime.rate_limiter then
@@ -422,8 +440,10 @@ def build_observe_runtime(
     sleep_fn: Callable[[float], None] = time.sleep,
     with_depth: bool = True,
     enable_kospi_regime: bool = False,
+    enable_live_indicators: bool = False,
     activation_params: ActivationParams | None = None,
     quote_stack: QuoteStack | None = None,
+    indicators: IndicatorFeed | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -474,9 +494,22 @@ def build_observe_runtime(
     kospi_regime_feed = (
         KospiRegimeFeed(quote_client or client) if enable_kospi_regime else None
     )
+    # D0-S4: live rvol producer for the dry-run so observe's would_trigger matches the order loop
+    # (order_loop defaults to KisIndicatorFeed in paper). Injected feed (tests) wins; else opt-in
+    # builds a live feed on the quote client (rvol = live volume / day-cached KIS daily-bar baseline,
+    # 1 daily fetch / symbol / day — the snapshot's volume is passed in so no extra price call). Default
+    # = NullIndicatorFeed (no producer → rvol None → activation unmet → byte-identical to pre-S4).
+    if indicators is None:
+        if enable_live_indicators and runtime.config.env == "paper":
+            # Lazy import keeps the live feed out of the module's default import graph (order_loop seam).
+            from engine.signals.indicator_feed.kis_indicator_feed import KisIndicatorFeed
+            indicators = KisIndicatorFeed(quote_client or client)
+        else:
+            indicators = NullIndicatorFeed()
     return ObserveRuntime(
         client=client, feed=feed, osm=osm, reconciler=reconciler,
-        activation=activation, watcher=watcher, kospi_regime_feed=kospi_regime_feed,
+        activation=activation, watcher=watcher, indicators=indicators,
+        kospi_regime_feed=kospi_regime_feed,
         quote_client=quote_client,
         quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
     )
@@ -665,15 +698,23 @@ def _dry_run_entry(
 ) -> EntryEvalRow:
     """Evaluate the activation + watcher precursors for one candidate on a live snapshot.
 
-    No sizing/risk/order — raw_rvol is the honest no-producer 0.0 (mirrors NullIndicatorFeed),
-    so activation surfaces rvol_confirm as unmet rather than fabricating a band. The watcher
-    intent IS live and meaningful (real price vs the candidate's key levels).
+    D0-S4: raw_rvol comes from the live indicator feed (``obs.indicators``) — the SAME producer the
+    order loop uses (KisIndicatorFeed in paper) — so observe's would_trigger now MATCHES what the order
+    loop would do (rvol_confirm can actually be met). No producer / failed fetch → None → 0.0 →
+    activation unmet (honest no-entry, never a fabricated band). Still no sizing/order (read-only). The
+    watcher intent IS live and meaningful (real price vs the candidate's key levels).
 
     AC-4: also derives the adaptive-poll proximity[0,1] + tier from the SAME watcher verdict, and (when
     a scheduler + now_mono are supplied) records them so the scheduler re-schedules this candidate's
     next poll. Pure/read-only — proximity/tier set HOW OFTEN we snapshot, never IF/WHAT to trade.
     """
     primary_type = candidate.candidate_types[0] if candidate.candidate_types else ""
+    # rvol from the live feed (mirror order_loop): ONE get_rvol call, both values derived. The snapshot's
+    # volume is passed so no extra inquire-price (the daily-bar baseline is day-cached). ``raw_rvol_opt``
+    # keeps the RAW Optional (None = no producer) for invalidation; activation gets the 0.0-normalised
+    # value (a 0 rvol leaves rvol_confirm unmet — never a fabricated band).
+    raw_rvol_opt = obs.indicators.get_rvol(candidate.symbol, today_volume=snapshot.volume)
+    raw_rvol = _finite_or_zero(raw_rvol_opt)
     # Market regime is NOT a gate (2026-06-15): no kospi_* signal is injected into activation —
     # the KOSPI regime survives only as the cohort LABEL on the pass report (kospi_regime_state).
     activation = obs.activation.evaluate(
@@ -681,19 +722,19 @@ def _dry_run_entry(
             symbol=candidate.symbol,
             candidate_type=primary_type,
             activation_required=candidate.activation_required,
-            raw_rvol=_DRY_RUN_RAW_RVOL,
+            raw_rvol=raw_rvol,
             signals=assemble_signals(candidate, snapshot),
             tier=classify_market_cap_tier(candidate.market_cap_krw),
         )
     )
     watch = obs.watcher.evaluate(candidate, snapshot)
     triggering = watch.intent in _TRIGGERING_INTENTS
-    # 슬라이스 2-d 무효화 (shadow): order_loop과 동일 코드(evaluate_candidate_invalidation)로 후보 thesis
-    # 무효 여부를 tri-state 평가해 EntryEvalRow에 기록 + _observe_decision이 INVALIDATED 라벨로 표면화한다
-    # (observe는 0 orders라 집행은 없고 라벨/측정만 — would_trigger는 순수 정렬 유지). observe엔 라이브 rvol
-    # 생산자가 없으므로 raw_rvol=None(rvol_collapse honest-skip — _DRY_RUN_RAW_RVOL 0.0 sentinel 안 넘김, F2).
+    # 슬라이스 2-d 무효화: order_loop과 동일 코드(evaluate_candidate_invalidation)로 후보 thesis 무효 여부를
+    # tri-state 평가해 EntryEvalRow에 기록 + _observe_decision이 INVALIDATED 라벨로 표면화한다. raw_rvol_opt
+    # (RAW Optional·None=생산자 없음 — order_loop과 동일하게 rvol_collapse veto 입력. 0.0-normalised 값을
+    # 넘기면 "생산자 없음"을 "거래량 붕괴"로 오독 F2 → RAW Optional 전달).
     inval = evaluate_candidate_invalidation(
-        candidate, snapshot, raw_rvol=None, trigger_ref=watch.trigger_ref,
+        candidate, snapshot, raw_rvol=raw_rvol_opt, trigger_ref=watch.trigger_ref,
     )
     # Adaptive cadence (observe-only): proximity to the entry zone + tier (hot/warm/cold) from the SAME
     # watcher verdict the activation used. Recorded (fetch_ok=True) so the scheduler re-prioritises.
@@ -1334,6 +1375,8 @@ def main(argv: list[str] | None = None) -> None:
         runtime,
         finding_sink=lambda rec: append_jsonl(reconcile_log, rec),
         enable_kospi_regime=True,  # surfaces the BULL/SIDEWAYS/BEAR cohort LABEL (measure-first, not a gate)
+        enable_live_indicators=True,  # D0-S4: live rvol → would_trigger parity with the order loop
+        # (so faithful-shadow actually fires entries). rvol on the quote client; 1 daily fetch/symbol/day.
         with_depth=False,  # AC-4 FIX#1: 1 KIS call/snapshot so calls_per_tick == symbols/tick (depth
         # would double the poll budget). Spread is then an honest blank, not fabricated.
         activation_params=load_activation_params(settings),
