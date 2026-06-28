@@ -39,7 +39,13 @@ OHLCV 소스 추가 필요. AI Reasoning=EntrySnapshot.feature_snapshot/decision
   `realized_gross_krw`/`cumulative_gross_krw`로 적응·offline-honest). fetch 목록 `/api/shadow_perf` 추가·죽은
   `/api/orders`·`/api/events` 소비 제거(라우트는 D6서 백엔드 retire·테스트 커플링 보존). 크립토 무접촉. **검증**: 전체
   pytest 4486 회귀 0·ruff clean·`node --check` JS OK·제거 식별자 잔여 grep 0·대시보드 라우트 테스트 통과. (.py 무변경.)
-- **S3**: PnL 그래프 + 성장추세 3그래프(ct* 차용·S1 데이터). 운영 KPI 패널.
+- **S3 ✅**: PnL 그래프 일/주/월 토글(`#spPnlToggle`·crypto `aggregatePnl` 재사용·gross 필드 정규화) + **성장추세
+  3그래프**(crypto `growthLine` 차용·신규 `renderStockGrowth`): 누적 gross R / 롤링20 gross-R / 언더워터 R. 데이터=S1
+  reader 확장 `growth`(신규 `_growth`·**R-multiple equity curve**·시드 무관·Van Tharp·gross_r 산출 가능 청산만·체결일·
+  trade_id 결정론 정렬·cum_r/rolling_r/underwater_r/final_cum_r/max_drawdown_r). 운영 KPI(승률·PF·기대값R·평균보유·
+  MaxDD·SQN)=S2 💰 `spfKpis` 8종에 이미 surfaced → 중복 패널 미신설(원칙 D). 정직: 섀도우는 계좌/시드 부재→TWR
+  대신 R-equity(seed-invariant)·net=D2. **검증**: pytest 4486→4488(reader growth 2테스트)·회귀 0·ruff clean·`node --check`
+  JS OK. (.py=shadow_perf_reader.py만.)
 - **S4**: 후보→매매 전환율 + 반사실 오픈 포지션 실시간 + 반사실 청산 피드.
 - **S5**: setup/playbook별 성과 + 일별 수익률 히트맵.
 - **S6**: AI Reasoning Feed + 진입 위치 차트(과거 OHLCV 소스 배선).

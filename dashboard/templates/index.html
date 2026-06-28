@@ -154,13 +154,40 @@
     <div id="stock" class="tab active">
       <!-- 섀도우(반사실) 매매 손익 (최상단 — 대표님 지시·Gen2 trade_events/counterfactual 파티션) -->
       <section>
-        <h2>💰 섀도우(반사실) 매매 손익 — gross <span class="hint muted">실시세 반사실 체결(counterfactual)·주문 0 · 비용(net)은 D2 후</span></h2>
+        <h2>💰 섀도우(반사실) 매매 손익 — gross
+          <span class="toggle-grp" id="spPnlToggle">
+            <button data-grain="daily" class="active">일별</button>
+            <button data-grain="weekly">주별</button>
+            <button data-grain="monthly">월별</button>
+          </span>
+          <span class="hint muted">실시세 반사실 체결(counterfactual)·주문 0 · 비용(net)은 D2 후</span></h2>
         <div class="body">
           <div id="spfStatus" class="offline-note"></div>
           <div id="spfKpis" class="kpis"></div>
-          <!-- 일별 실현(막대) + 누적 실현(선) gross 손익 곡선 (S1 reader pnl_series) -->
+          <!-- 일/주/월 실현(막대) + 누적 실현(선) gross 손익 곡선 (S1 reader pnl_series) -->
           <div class="chart-wrap" style="height:260px;margin-top:14px"><canvas id="spPnlChart"></canvas></div>
           <div id="spPnlEmpty"></div>
+        </div>
+      </section>
+      <!-- 성장 추세 (S3·R-multiple·시드 무관 반사실 gross) — crypto 성장차트 차용 -->
+      <section>
+        <h2>📈 스톡봇 성장 추세 <span class="hint muted" id="spgMeta"></span></h2>
+        <div class="body">
+          <div id="spgEmpty"></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px">
+            <div>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">누적 gross R (성장) <span class="muted">시드 무관</span></h4>
+              <div class="chart-wrap" style="height:200px"><canvas id="spgCumR"></canvas></div>
+            </div>
+            <div>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">최근 실력 (롤링20 gross-R) · 0선 돌파=발전</h4>
+              <div class="chart-wrap" style="height:200px"><canvas id="spgRollR"></canvas></div>
+            </div>
+            <div>
+              <h4 style="font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:500">낙폭 (R·회복력)</h4>
+              <div class="chart-wrap" style="height:200px"><canvas id="spgUwR"></canvas></div>
+            </div>
+          </div>
         </div>
       </section>
       <!-- 오늘의 관찰 후보 -->
@@ -729,11 +756,12 @@
         const t = btn.dataset.tab;
         if (t === "stock" && latestShadowPerf) {
           renderStockPnl(latestShadowPerf.pnl_series || []);  // 숨김 탭→가시 전환 시 재측정(보이는 캔버스 필요)
+          renderStockGrowth(latestShadowPerf.growth || {});
         }
         if (t === "stockDetail" && latestShadow && latestShadow.tag_verdict) {
           renderTagLift(latestShadow.tag_verdict.per_tag);
         }
-        const stockIds = ({ stock: ["spPnlChart"], stockDetail: ["shTagChart"] })[t];
+        const stockIds = ({ stock: ["spPnlChart","spgCumR","spgRollR","spgUwR"], stockDetail: ["shTagChart"] })[t];
         if (stockIds) fixChartSizes(stockIds);
       });
     });
@@ -801,6 +829,7 @@
     // ════════ CRYPTO · 매매현황 ════════
     let latestCrypto = null;
     let pnlGrain = localStorage.getItem("ct_pnl_grain") || "daily";
+    let stockPnlGrain = localStorage.getItem("sp_pnl_grain") || "daily";  // 💰 주식 PnL 일/주/월
     let pnlChart = null;
     let twrChart = null, rollChart = null, uwChart = null;
 
@@ -928,6 +957,13 @@
       if (latestCrypto) renderPnlChart(latestCrypto);
     }));
     (function initToggle(){ document.querySelectorAll("#ctPnlToggle button").forEach(x => x.classList.toggle("active", x.dataset.grain === pnlGrain)); })();
+    // 💰 주식 PnL 일/주/월 토글 (crypto와 동형·shadow_perf pnl_series 재집계)
+    document.querySelectorAll("#spPnlToggle button").forEach(b => b.addEventListener("click", () => {
+      stockPnlGrain = b.dataset.grain; localStorage.setItem("sp_pnl_grain", stockPnlGrain);
+      document.querySelectorAll("#spPnlToggle button").forEach(x => x.classList.toggle("active", x === b));
+      if (latestShadowPerf) renderStockPnl(latestShadowPerf.pnl_series || []);
+    }));
+    (function initStockToggle(){ document.querySelectorAll("#spPnlToggle button").forEach(x => x.classList.toggle("active", x.dataset.grain === stockPnlGrain)); })();
 
     // ─── 성장차트 (TWR / 롤링 net-R / 언더워터) — 절대 USDT 와 별개로 "발전 중인가" ───
     function growthLine($el, existing, labels, datasets, dec, unit) {
@@ -1360,6 +1396,7 @@
     // ════════ STOCK ════════
     // ── 주식봇/섀도우 차트 (Chart.js, 크립토와 동일 엔진) ──
     let tagChart = null, stPnlChart = null;
+    let spgCumRChart = null, spgRollRChart = null, spgUwRChart = null;  // 성장 추세(R)
     let latestScan = null, latestShadow = null, latestShadowPerf = null;  // 탭 전환 시 차트 재렌더용(보이는 캔버스 필요)
     const CH_GRID = "rgba(139,148,158,0.10)", CH_TICK = "#8b949e";
     const CH_GREEN = "rgba(63,185,80,0.85)", CH_RED = "rgba(248,81,73,0.85)";
@@ -1404,20 +1441,23 @@
     function renderStockPnl(curve) {
       const el = $("spPnlChart"); if (!el) return;
       if (!chartOk()) { $("spPnlEmpty").innerHTML = '<div class="offline-note">Chart.js 로드 실패 (오프라인/CDN 차단)</div>'; return; }
-      const rows = curve || [];
-      if (!rows.length) {
+      const raw = curve || [];
+      if (!raw.length) {
         if (stPnlChart) { stPnlChart.destroy(); stPnlChart = null; }
         $("spPnlEmpty").innerHTML = '<div class="empty">실현 손익 곡선 데이터 없음 — 섀도우(shadow) 가동 후 반사실 청산이 쌓이면 표시</div>';
         return;
       }
       $("spPnlEmpty").innerHTML = "";
-      const barColors = rows.map(r => Number(r.realized_gross_krw || 0) >= 0 ? CH_GREEN : CH_RED);
+      // 일/주/월 집계(crypto aggregatePnl 재사용 — gross 필드 정규화).
+      const norm = raw.map(r => ({ date: r.date, pnl: Number(r.realized_gross_krw || 0), cumulative: Number(r.cumulative_gross_krw || 0), count: 0 }));
+      const rows = aggregatePnl(norm, stockPnlGrain);
+      const barColors = rows.map(r => Number(r.pnl || 0) >= 0 ? CH_GREEN : CH_RED);
       stPnlChart = upsertChart(stPnlChart, el, {
         type: "bar",
-        data: { labels: rows.map(r => (r.date || "").slice(5)), datasets: [
-          { type: "bar", label: "기간 실현 gross(KRW)", data: rows.map(r => r.realized_gross_krw), backgroundColor: barColors,
+        data: { labels: rows.map(r => r.label), datasets: [
+          { type: "bar", label: "기간 실현 gross(KRW)", data: rows.map(r => r.pnl), backgroundColor: barColors,
             borderWidth: 0, borderRadius: 5, maxBarThickness: 18, yAxisID: "yBar", order: 2 },
-          { type: "line", label: "누적 실현 gross(KRW)", data: rows.map(r => r.cumulative_gross_krw), borderColor: "#f2cc60",
+          { type: "line", label: "누적 실현 gross(KRW)", data: rows.map(r => r.cumulative), borderColor: "#f2cc60",
             backgroundColor: "rgba(242,204,96,0.08)", borderWidth: 2.5, fill: false, tension: 0.3,
             pointRadius: 2, pointHoverRadius: 6, yAxisID: "yCum", order: 1 },
         ] },
@@ -1436,6 +1476,36 @@
           },
         },
       });
+    }
+
+    // S3: 성장 추세(R-multiple·시드 무관 gross) — 누적 R / 롤링20 R / 언더워터 R. crypto growthLine 차용.
+    function renderStockGrowth(g) {
+      g = g || {};
+      const trades = g.trades || [];
+      const fc = g.final_cum_r, dd = g.max_drawdown_r;
+      $("spgMeta").innerHTML = [
+        `누적 ${fc==null?'<span class="muted">—</span>':`<b class="${cls(fc)}">${num(fc,2)}R</b>`}`,
+        `최대낙폭 <b class="neg">${dd==null?"—":num(dd,2)+"R"}</b>`,
+        `청산표본 ${fmt(g.n||0)} · 롤링${g.window||20}`,
+      ].join(" · ");
+      if (typeof Chart === "undefined") { $("spgEmpty").innerHTML = '<div class="offline-note">Chart.js 로드 실패</div>'; return; }
+      if (!trades.length) {
+        $("spgEmpty").innerHTML = '<div class="empty">성장 시계열 데이터 없음 — 섀도우 반사실 청산이 쌓이면 표시(gross R·비용 net=D2)</div>';
+        [spgCumRChart, spgRollRChart, spgUwRChart].forEach(c => { if (c) c.destroy(); });
+        spgCumRChart = spgRollRChart = spgUwRChart = null;
+        return;
+      }
+      $("spgEmpty").innerHTML = "";
+      const xs = trades.map(t => t.i);  // 체결 순번(시드 무관 R-equity)
+      spgCumRChart = growthLine($("spgCumR"), spgCumRChart, xs, [
+        { label:"누적 gross R", data:trades.map(t=>t.cum_r), borderColor:"#f2cc60", backgroundColor:"rgba(242,204,96,0.08)", borderWidth:2, fill:false, tension:0.25, pointRadius:0 },
+      ], 2, "R");
+      spgRollRChart = growthLine($("spgRollR"), spgRollRChart, xs, [
+        { label:`롤링${g.window||20} gross-R`, data:trades.map(t=>t.rolling_r), borderColor:"#58a6ff", backgroundColor:"rgba(88,166,255,0.10)", borderWidth:2, fill:true, tension:0.25, pointRadius:0 },
+      ], 2, "R");
+      spgUwRChart = growthLine($("spgUwR"), spgUwRChart, xs, [
+        { label:"낙폭(R)", data:trades.map(t=>t.underwater_r), borderColor:"#f85149", backgroundColor:"rgba(248,81,73,0.16)", borderWidth:1.5, fill:true, tension:0.2, pointRadius:0 },
+      ], 2, "R");
     }
 
     // S1/S2: 💰 섀도우(반사실) 매매 손익 패널 — Gen2 /api/shadow_perf(counterfactual trade_events) 집계.
@@ -1462,7 +1532,8 @@
         kpi("SQN", k.sqn==null?"—":num(k.sqn,2)),
         kpi("평균 보유(분)", k.avg_holding_min==null?"—":num(k.avg_holding_min,1)),
       ].join("");
-      renderStockPnl(p.pnl_series || []);  // 일별 막대 + 누적 선 (gross)
+      renderStockPnl(p.pnl_series || []);  // 일/주/월 막대 + 누적 선 (gross)
+      renderStockGrowth(p.growth || {});   // 성장 추세 3그래프 (R-multiple)
     }
 
     // P1-4b: 봇 발전 — improvement_loop promotion 기록(측정 통과 = 가중 *후보 증거*, 자동 가중 아님).

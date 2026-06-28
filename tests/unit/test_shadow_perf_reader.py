@@ -56,6 +56,8 @@ def test_offline_when_no_trade_events(tmp_path):
     assert st["net_available"] is False
     assert st["kpis"]["n_closed"] == 0
     assert st["pnl_series"] == [] and st["open_positions"] == [] and st["closed_feed"] == []
+    g = st["growth"]
+    assert g["n"] == 0 and g["trades"] == [] and g["final_cum_r"] is None and g["max_drawdown_r"] is None
 
 
 # ----------------------------------------------------------------- 청산 trade 집계
@@ -130,6 +132,42 @@ def test_multi_archetype_aggregation(tmp_path):
     arch = {a["setup_archetype"]: a for a in st["by_archetype"]}
     assert set(arch) == {"INTRADAY_ORB", "SWING_BREAKOUT"}
     assert arch["INTRADAY_ORB"]["n"] == 1 and arch["SWING_BREAKOUT"]["n"] == 1
+
+
+# ----------------------------------------------------------------- S3 성장 시계열(R-multiple)
+def test_growth_single_loss_trade(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # gross R = -1.5
+    g = _reader(tmp_path).state()["growth"]
+    assert g["window"] == 20 and g["n"] == 1
+    tr = g["trades"][0]
+    assert tr["i"] == 1 and tr["date"] == "2026-06-27"
+    assert tr["gross_r"] == pytest.approx(-1.5)
+    assert tr["cum_r"] == pytest.approx(-1.5)
+    assert tr["rolling_r"] == pytest.approx(-1.5)
+    assert tr["underwater_r"] == pytest.approx(-1.5)  # 첫 trade부터 낙폭(peak=0)
+    assert g["final_cum_r"] == pytest.approx(-1.5)
+    assert g["max_drawdown_r"] == pytest.approx(-1.5)
+
+
+def test_growth_cumulative_and_underwater(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    # trade1: 승(005930) gross R = +0.5 → 진입 72000 stop 70000(1R=2000) → 73000 청산? 단순 손익으로
+    # 두 손실 trade로 누적 단조 하락 + underwater 심화 확인(결정론).
+    book.consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap("005930", price=69000.0), now=_NOW)  # -1.5R
+    book.consider_entry(_cand("000660", stop=50000.0), _snap("000660", price=52000.0),
+                        would_trigger=True, now=_NOW)
+    book.consider_manage("000660", _snap("000660", price=49000.0), now=_NOW)  # 1R=2000 → (49000-52000)/2000=-1.5R
+    g = _reader(tmp_path).state()["growth"]
+    assert g["n"] == 2
+    cums = [t["cum_r"] for t in g["trades"]]
+    uws = [t["underwater_r"] for t in g["trades"]]
+    assert cums[0] == pytest.approx(-1.5) and cums[1] == pytest.approx(-3.0)  # 누적 단조 하락
+    assert uws[0] == pytest.approx(-1.5) and uws[1] == pytest.approx(-3.0)    # underwater 심화
+    assert g["max_drawdown_r"] == pytest.approx(-3.0)
+    assert g["final_cum_r"] == pytest.approx(-3.0)
 
 
 def test_malformed_line_skipped(tmp_path):

@@ -93,6 +93,7 @@ class ShadowPerfReader:
             "net_available": False,  # 비용 D2 미배선 → net/R None (gross 만 집계·정직)
             "kpis": self._kpis(closed),
             "pnl_series": self._pnl_series(closed),
+            "growth": self._growth(closed),
             "open_positions": [self._open_row(t) for t in open_trades],
             "closed_feed": [self._closed_row(t) for t in closed[-_FEED_LIMIT:]],
             "by_archetype": self._by_archetype(closed),
@@ -162,6 +163,52 @@ class ShadowPerfReader:
             peak = max(peak, cum)
             max_dd = min(max_dd, cum - peak)  # 음수(가장 깊은 낙폭)
         return round(max_dd, 2)
+
+    def _growth(self, closed: list[ClosedTrade]) -> dict[str, Any]:
+        """R-multiple 성장 시계열(S3·시드 무관·반사실 gross).
+
+        섀도우는 계좌/시드가 없어 TWR(equity 대비)이 정직하게 산출 불가 → 대신 per-trade gross R을
+        체결 순서대로 누적한 **R-multiple equity curve**(Van Tharp)를 쓴다(seed-invariant·해석 명확):
+          - cum_r       = 누적 gross R(성장)
+          - rolling_r   = 직전 window(=20)건 평균 gross R(최근 엣지 추세)
+          - underwater_r= cum_r - running_peak(<=0·낙폭)
+        gross_r 산출 가능한 청산만 포함(None=비용 아닌 분모 0 등 → 제외·정직). 체결일(없으면 진입일
+        근사)·trade_id 로 결정론 정렬.
+        """
+        rows = sorted(
+            ((t, _gross_r(t)) for t in closed),
+            key=lambda pair: (_exit_date(pair[0]) or "", pair[0].entry.trade_id),
+        )
+        seq = [(t, r) for t, r in rows if r is not None]
+        window = 20
+        trades: list[dict[str, Any]] = []
+        cum_r = 0.0
+        peak_r = 0.0
+        recent: list[float] = []
+        for i, (t, r) in enumerate(seq, start=1):
+            cum_r += r
+            recent.append(r)
+            if len(recent) > window:
+                recent.pop(0)
+            rolling = sum(recent) / len(recent)
+            peak_r = max(peak_r, cum_r)
+            underwater = cum_r - peak_r  # ≤ 0
+            trades.append({
+                "i": i,
+                "date": _exit_date(t),
+                "gross_r": round(r, 4),
+                "cum_r": round(cum_r, 4),
+                "rolling_r": round(rolling, 4),
+                "underwater_r": round(underwater, 4),
+            })
+        max_dd_r = min((row["underwater_r"] for row in trades), default=None)
+        return {
+            "window": window,
+            "n": len(trades),
+            "final_cum_r": round(cum_r, 4) if trades else None,
+            "max_drawdown_r": max_dd_r,
+            "trades": trades,
+        }
 
     def _open_row(self, t: ClosedTrade) -> dict[str, Any]:
         e = t.entry
