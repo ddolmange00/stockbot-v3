@@ -1457,6 +1457,9 @@ def main(argv: list[str] | None = None) -> None:
         run_id=runtime.run_id,
         risk_budget_krw=settings.get_float("SHADOW_RISK_BUDGET_KRW", DEFAULT_SHADOW_RISK_BUDGET_KRW),
         manage_params=shadow_manage_params,
+        # D4 날짜파티션: counterfactual trade_events 를 trade_events-<date>.jsonl 로(닫힌 날짜 immutable).
+        # session_date = run 의 KR trading_date(_write_dashboard 의 market_trading_date("KR") 와 동일 소스).
+        session_date=market_trading_date("KR"),
     )
 
     run_observe_loop(

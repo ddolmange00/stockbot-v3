@@ -6,8 +6,9 @@
 가중 반영(weight-flip)은 봇-가동 게이트(원칙 G)라 리포트는 ``weights_applied=False`` 로만 측정값을 남긴다.
 
 READ-ONLY(봇-off): 로컬 jsonl 읽기 + 리포트 파일 쓰기만. 네트워크/KIS/계좌/주문 무접촉(env guard 불요).
-trade_events 부재(휴장/무체결) → no-op exit 0. trade_events 는 단일 누적 원장이라 리포트는 *전체 누적*을
-집계하고 ``--date`` 는 asof 스냅샷 스탬프(파일명/메타)일 뿐(D4 날짜파티션 전).
+trade_events 부재(휴장/무체결) → no-op exit 0. D4 날짜파티션 후: legacy 단일 + ``trade_events-<date>.jsonl``
+파티션 전체를 span-glob 해 *전체 누적*을 집계하고(swing CLOSE 가 다른 날 ENTRY 와 cross-file 페어링), ``--date``
+는 asof 스냅샷 스탬프(파일명/메타)일 뿐.
 
 수동 1회:
   .venv/bin/python scripts/run_eod_cohort.py
@@ -29,9 +30,9 @@ if str(_REPO) not in sys.path:
 
 from engine.exit_attribution.cohort_report import (  # noqa: E402
     build_cohort_report,
-    read_trade_events,
+    read_trade_events_span,
+    trade_event_partition_paths,
 )
-from engine.exit_attribution.journal_writer import TRADE_EVENTS_LOG  # noqa: E402
 from engine.orchestration.runtime.run_mode import (  # noqa: E402
     RunModeError,
     parse_mode,
@@ -70,13 +71,16 @@ def main(argv: list[str] | None = None) -> int:
 
     date_str = args.date or datetime.now(_KST).strftime("%Y-%m-%d")
     partition = resolve_partition(mode, state_root=args.state_root, log_root=args.log_root)
-    events_path = partition.log_dir / TRADE_EVENTS_LOG
+    # D4: legacy 단일 + 날짜파티션 span. 전체 누적 원장 집계(swing CLOSE 가 다른 날 ENTRY 와 cross-file 페어링).
+    paths = trade_event_partition_paths(partition.log_dir)
 
-    if not events_path.exists():
-        print(f"no trade_events for mode={mode.value} ({events_path}) — holiday/no-trades? skip")
+    if not paths:
+        print(
+            f"no trade_events for mode={mode.value} ({partition.log_dir}) — holiday/no-trades? skip"
+        )
         return 0
 
-    events, malformed = read_trade_events(events_path)
+    events, malformed = read_trade_events_span(partition.log_dir)
     report = build_cohort_report(
         events,
         mode=mode.value,

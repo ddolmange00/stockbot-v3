@@ -56,6 +56,7 @@ from engine.shared.contracts.trade_journal import (
 from engine.shared.quant.cost_model import DEFAULT_KR_COST, KrCostModel
 from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
+from engine.shared.utils.time_utils import market_trading_date
 
 log = logging.getLogger(__name__)
 
@@ -99,10 +100,16 @@ class ShadowBook:
         risk_budget_krw: float = DEFAULT_SHADOW_RISK_BUDGET_KRW,
         manage_params: ManageParams | None = None,
         cost_model: KrCostModel | None = None,
+        session_date: str | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
-        self._writer = TradeJournalWriter(log_dir)
+        # session_date(KST·D4 날짜파티션): None=legacy 단일 파일(byte-identical), YYYY-MM-DD=날짜파티션.
+        # observe main() 이 run 의 KR trading_date 를 주입(D4-S2). 초기값일 뿐 — consider_entry/manage 가 매 패스
+        # now(KST)로 회전(order_loop bind 와 동형·cross-midnight 정확). book(shadow_book.json)·페어링 로직 무변경.
+        self._log_dir = log_dir
+        self._session_date = session_date
+        self._writer = TradeJournalWriter(log_dir, session_date=session_date)
         self._run_id = run_id
         self._risk_budget_krw = float(risk_budget_krw)
         # D2 KR 비용모델: realized_net = gross - commission(양측) - 증권거래세(매도). slippage 미차감
@@ -133,6 +140,7 @@ class ShadowBook:
         진입 거부(False·honest): not would_trigger / 이미 반사실 보유(종목당 1) / 관측가 비유한 /
         scenario_stop 부재 또는 stop>=price(long per_share_risk<=0) / qty<1 / Position 계약 위반.
         """
+        self._rotate_partition(now)  # D4: trade_events 를 이 패스의 KST trading_date 파티션으로 회전
         sym = candidate.symbol
         if not would_trigger or sym in self.positions:
             return False
@@ -193,6 +201,16 @@ class ShadowBook:
         if per_share_risk <= 0:
             return 0
         return int(self._risk_budget_krw // per_share_risk)
+
+    def _rotate_partition(self, now: datetime) -> None:
+        """trade_events 파티션을 이 패스의 KST trading_date 로 회전(D4·order_loop bind 와 동형). 같은 날짜면
+        no-op(within-day _seen 보존), 자정 롤 시에만 새 writer(닫힌 날짜=immutable·retention 안전). market_trading_date
+        는 항상 YYYY-MM-DD → trade_events_filename fail-loud 미발화·I/O 0(순수 경로 스왑). 페어링은 reader span."""
+        date = market_trading_date("KR", now)
+        if date == self._session_date:
+            return
+        self._session_date = date
+        self._writer = TradeJournalWriter(self._log_dir, session_date=date)
 
     # ------------------------------------------------------------------ D7 durable book (영속·복원)
     @staticmethod
@@ -296,6 +314,7 @@ class ShadowBook:
         TRADE_CLOSED + ClosedOutcome(gross·net/cost=D2). 완전청산 = ``new_qty_open <= 0`` (FULL_EXIT 또는
         PARTIAL 이 잔량을 비운 경우 둘 다 포착).
         """
+        self._rotate_partition(now)  # D4: trade_events 를 이 패스의 KST trading_date 파티션으로 회전
         sp = self.positions.get(symbol)
         if sp is None:
             return

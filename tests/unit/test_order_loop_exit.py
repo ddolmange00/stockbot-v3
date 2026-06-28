@@ -25,6 +25,7 @@ import pytest
 from engine.entry.execution.order_reconciler import MismatchCause, ReconcileOutcome
 from engine.entry.execution.order_state_machine import OrderState
 from engine.entry.execution.paper_broker import OrderType, Side
+from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.order_loop import (
     _NAKED_REALERT_TICKS,
@@ -1467,10 +1468,14 @@ def test_journal_sink_does_not_change_order_path(tmp_path):
     assert managed_a[SYM].current_stop == managed_b[SYM].current_stop  # 미변형(deferred)
     assert rep_a.mtm_realized_krw == rep_b.mtm_realized_krw
 
-    # 부가 emit: EXIT_SIGNAL 한 건이 trade_events.jsonl 로 흘렀다(주문 경로 무관·관측 전용).
-    journal_path = tmp_path / "journal" / "trade_events.jsonl"
-    assert journal_path.exists()
-    kinds = [json.loads(line)["event_type"] for line in journal_path.read_text().splitlines() if line]
+    # 부가 emit: EXIT_SIGNAL 한 건이 trade_events 날짜파티션으로 흘렀다(주문 경로 무관·관측 전용·D4: order_tick
+    # 이 trading_date 로 bind → trade_events-<date>.jsonl). 파티션 span 으로 픽업.
+    paths = trade_event_partition_paths(tmp_path / "journal")
+    assert paths
+    kinds = [
+        json.loads(line)["event_type"]
+        for p in paths for line in p.read_text().splitlines() if line
+    ]
     assert "EXIT_SIGNAL" in kinds
 
 
@@ -1525,8 +1530,11 @@ def test_journal_trade_closed_through_order_tick(tmp_path):
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY, journal=sink)  # 틱2: fill 적용 → pop
 
     assert SYM not in managed
-    events = [json.loads(line) for line
-              in (tmp_path / "journal" / "trade_events.jsonl").read_text().splitlines() if line]
+    events = [
+        json.loads(line)
+        for p in trade_event_partition_paths(tmp_path / "journal")
+        for line in p.read_text().splitlines() if line
+    ]  # D4: order_tick 이 trading_date 날짜파티션으로 bind
     closed = [e for e in events if e["event_type"] == "TRADE_CLOSED"]
     assert len(closed) == 1
     out = closed[0]["payload"]

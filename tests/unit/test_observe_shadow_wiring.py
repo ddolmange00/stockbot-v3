@@ -13,8 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from engine.exit_attribution import build_closed_trades
-from engine.exit_attribution.journal_writer import TRADE_EVENTS_LOG
+from engine.exit_attribution import build_closed_trades, trade_event_partition_paths
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.observe_loop import (
     EntryEvalRow,
@@ -171,10 +170,11 @@ def _runtime(tmp_path, price_holder):
 
 
 def _events(log_dir: Path) -> list[dict]:
-    path = log_dir / TRADE_EVENTS_LOG
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    # D4: ShadowBook 가 now(KST)로 날짜파티션 회전 → span-glob 으로 전 파티션 읽기.
+    out: list[dict] = []
+    for path in trade_event_partition_paths(log_dir):
+        out += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return out
 
 
 def test_observe_once_boots_counterfactual_and_enters(tmp_path):
@@ -228,7 +228,7 @@ def test_observe_once_no_shadow_book_writes_nothing(tmp_path):
         obs = build_observe_runtime(rt)
         report = observe_once(rt, obs, candidates=[_cand()])  # shadow_book 미지정
     assert report.entry_evals["000660"].would_trigger is True  # would_trigger여도
-    assert not (rt.partition.log_dir / TRADE_EVENTS_LOG).exists()  # 반사실 0
+    assert trade_event_partition_paths(rt.partition.log_dir) == []  # 반사실 0(어떤 파티션도 미생성)
 
 
 def test_observe_once_shadow_failure_does_not_kill_pass(tmp_path):

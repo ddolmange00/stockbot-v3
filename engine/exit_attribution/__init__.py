@@ -17,17 +17,30 @@ from engine.exit_attribution.cohort_report import (
     COHORT_REPORT_VERSION,
     build_cohort_report,
     read_trade_events,
+    read_trade_events_span,
+    trade_event_partition_paths,
 )
 from engine.exit_attribution.exit_reason_map import ExitClassification, map_exit_reason
-from engine.exit_attribution.journal_writer import TRADE_EVENTS_LOG, TradeJournalWriter
+from engine.exit_attribution.journal_writer import (
+    TRADE_EVENTS_GLOB,
+    TRADE_EVENTS_LOG,
+    TRADE_EVENTS_STEM,
+    TradeJournalWriter,
+    trade_events_filename,
+)
 
 __all__ = [
     "COHORT_REPORT_VERSION",
+    "TRADE_EVENTS_GLOB",
     "TRADE_EVENTS_LOG",
+    "TRADE_EVENTS_STEM",
     "ExitClassification",
     "TradeJournalWriter",
     "build_closed_trades",
     "build_cohort_report",
     "map_exit_reason",
     "read_trade_events",
+    "read_trade_events_span",
+    "trade_event_partition_paths",
+    "trade_events_filename",
 ]

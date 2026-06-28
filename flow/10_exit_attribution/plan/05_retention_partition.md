@@ -40,12 +40,23 @@
 | thesis | 30d prune ✓ | — | 유지 |
 
 ## 구현 순서 (transition-safe·한 슬라이스/세션)
-1. **D4-S1 reader 관용화**(봇-off·쓰기경로 무접촉): `read_trade_events`/D7 복원이 legacy ∪ `*-<date>.jsonl`
-   span-glob. dangling 회피 위해 S2 와 **묶어 원자적**(reader 먼저 머지하되 같은 세션 S2 writer 전환).
-2. **D4-S2 trade_events writer 날짜파티션**(★date 주입·call-site 무변경·order_loop/shadow byte-동작 보존).
-   검수 최상(order-path 인접·shadow sink). round-trip(writer 날짜파티션→reader span→build_closed_trades).
-3. **D4-S3 retention 배치 + launchd**(압축/cutoff·멱등·trade_events 삭제금지·dry-run 기본).
-4. (후속) 나머지 로그 클래스 날짜파티션·reject parquet 롤업.
+1. **D4-S1 reader 관용화 ✅**(봇-off·쓰기경로 무접촉): `trade_event_partition_paths`(legacy 단일 + `*-<date>.jsonl`·
+   결정론 정렬) + `read_trade_events_span`(파일별 malformed 합산·손상 raise). 소비처 전환: run_eod_cohort(span),
+   dashboard ShadowPerfReader(span·라이브 UI 라 손상 honest-skip 유지·cohort 의 raise 와 대비). D7 ShadowBook 복원은
+   trade_events 가 아니라 `shadow_book.json`(단일 state)을 읽으므로 무관(plan §2 표현 정정).
+2. **D4-S2 trade_events writer 날짜파티션 ✅**: `trade_events_filename(session_date)`(파일명 1소스·date 검증 fail-loud)
+   + `TradeJournalWriter(session_date=None default=legacy byte-identical)`. **date 주입 = run context trading_date(KST)**:
+   - order_loop = 부팅 sink None 생성 + **order_tick 매 틱 `journal.bind_session_date(trading_date)`**(이미 산출한
+     trading_date 재사용·now_fn 추가 read 0=per-tick 1-read 불변식 보존·cross-midnight 자동 회전·순수 경로 스왑 I/O 0).
+   - ShadowBook = 부팅 초기값 + **consider_entry/manage 매 패스 `_rotate_partition(now)`**(observe 24/7 데몬이라
+     overnight swing 관리가 자정 횡단 → 회전 필수). order-path 가산성: `test_journal_sink_does_not_change_order_path`
+     (rep_a==rep_b 제출/포지션/realized). round-trip(writer 날짜파티션→span→build_closed_trades) + cross-day E2E.
+   **검수 = 자체 v3-safety-reviewer(order-path 렌즈·blind)**: 5 claim 전부 confirmed·CRITICAL/MAJOR 0·byte-additive.
+   `self-reviewed, no cross-model`(Codex 영구중단). pytest 4522→4549·ruff clean.
+3. **D4-S3 retention 배치 + launchd**(압축/cutoff·멱등·trade_events 삭제금지·dry-run 기본). ⚠️활성 파티션 판정 =
+   파일명 date 뿐 아니라 mtime/활성 writer 도 고려(장수명 데몬이 boot-date 외 파티션에 append 가능성 — S1/S2 회전으로
+   완화됨[order_loop·ShadowBook 둘 다 per-tick/pass 회전]이나 배치는 오늘 파티션 + mtime 가드로 이중 안전).
+4. (후속) 나머지 로그 클래스(alerts/risk_score/rvol_band/reconciliation) 날짜파티션·reject parquet 롤업.
 
 ## 검수 (자체 스택·Codex 영구중단)
 S2 = order-path 인접(shadow sink write) → `/deep-review` order-path 렌즈 + 자체 narrow + byte-동작 grep

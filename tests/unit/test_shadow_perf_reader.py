@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pytest
 
 from dashboard.shadow_perf_reader import ShadowPerfReader
+from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -217,8 +218,52 @@ def test_malformed_line_skipped(tmp_path):
     log_dir, book = _partition(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
-    # 손상 라인 추가 → honest-skip(전체 죽지 않음)
-    path = log_dir / "trade_events.jsonl"
+    # 손상 라인 추가 → honest-skip(전체 죽지 않음). D4: book 이 날짜파티션으로 회전했으므로 실제 파티션 파일에 추가.
+    path = trade_event_partition_paths(log_dir)[0]
     path.write_text(path.read_text() + "{not valid json\n", encoding="utf-8")
     st = _reader(tmp_path).state()
     assert st["kpis"]["n_closed"] == 1  # 정상 trade 그대로
+
+
+# ----------------------------------------------------------------- D4 날짜파티션 span-glob
+def test_reads_dated_partition(tmp_path):
+    """D4: shadow writer 가 날짜파티션(trade_events-<date>.jsonl)에 쓰면 대시보드 reader 가 span-glob 으로 픽업."""
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27")
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    assert (log_dir / "trade_events-2026-06-27.jsonl").exists()
+    assert not (log_dir / "trade_events.jsonl").exists()  # legacy 미생성
+    st = _reader(tmp_path).state()
+    assert st["available"] is True
+    assert st["kpis"]["n_closed"] == 1
+
+
+def test_spans_legacy_and_dated(tmp_path):
+    """legacy(전환 前 누적) + 날짜파티션(전환 後) 동시 존재 시 둘 다 집계(전환-안전)."""
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    # legacy: 한 trade
+    ShadowBook(log_dir, run_id=_RUN).consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
+    legacy_book = ShadowBook(log_dir, run_id=_RUN)
+    legacy_book.consider_manage("005930", _snap("005930", price=69000.0), now=_NOW)
+    # dated: 다른 종목 trade
+    dated = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27")
+    dated.consider_entry(_cand("000660"), _snap("000660", price=72000.0), would_trigger=True, now=_NOW)
+    dated.consider_manage("000660", _snap("000660", price=69000.0), now=_NOW)
+    st = _reader(tmp_path).state()
+    assert st["kpis"]["n_closed"] == 2  # 두 파티션 합산
+
+
+def test_corrupt_line_in_dated_partition_tolerated(tmp_path):
+    """대시보드는 라이브 UI — 날짜파티션의 손상 라인이 패널을 500 으로 죽이지 않고 honest-skip(cohort 의 raise 와 대비)."""
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27")
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    path = log_dir / "trade_events-2026-06-27.jsonl"
+    path.write_text(path.read_text() + "{not valid json\n", encoding="utf-8")
+    st = _reader(tmp_path).state()  # raise 하지 않음
+    assert st["kpis"]["n_closed"] == 1

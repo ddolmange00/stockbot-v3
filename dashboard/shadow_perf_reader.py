@@ -20,8 +20,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from engine.exit_attribution import build_closed_trades
-from engine.exit_attribution.journal_writer import TRADE_EVENTS_LOG
+from engine.exit_attribution import build_closed_trades, trade_event_partition_paths
 from engine.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
@@ -62,21 +61,26 @@ class ShadowPerfReader:
 
     def __init__(self, log_dir: str | Path, *, mode: str = "counterfactual") -> None:
         self._mode = mode
-        self._path = Path(log_dir) / mode / TRADE_EVENTS_LOG
+        # 파티션 디렉토리(<log_dir>/<mode>). D4: legacy 단일 + trade_events-<date>.jsonl span(reader 관용화).
+        self._dir = Path(log_dir) / mode
+
+    def _available(self) -> bool:
+        return bool(trade_event_partition_paths(self._dir))
 
     # ------------------------------------------------------------------ load
     def _load_trades(self) -> list[ClosedTrade]:
-        if not self._path.exists():
-            return []
+        # D4 span-glob: legacy + 날짜파티션 전부 읽되, 대시보드는 라이브 UI 라 손상 라인을 honest-skip
+        # (cohort 의 raise-on-corrupt 와 달리 한 줄이 패널 전체를 500 으로 죽이지 않게). build_closed_trades 멱등.
         events: list[TradeEvent] = []
-        for line in self._path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                events.append(TradeEvent.from_dict(json.loads(line)))
-            except (ValueError, json.JSONDecodeError):
-                continue  # malformed 라인 honest-skip
+        for path in trade_event_partition_paths(self._dir):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    events.append(TradeEvent.from_dict(json.loads(line)))
+                except (ValueError, json.JSONDecodeError):
+                    continue  # malformed 라인 honest-skip
         return build_closed_trades(events)
 
     # ------------------------------------------------------------------ public
@@ -89,7 +93,7 @@ class ShadowPerfReader:
         open_trades = [t for t in trades if t.status == TradeStatus.OPEN]
         return {
             "mode": self._mode,
-            "available": self._path.exists(),
+            "available": self._available(),
             "net_available": False,  # 비용 D2 미배선 → net/R None (gross 만 집계·정직)
             "kpis": self._kpis(closed),
             "pnl_series": self._pnl_series(closed),

@@ -74,8 +74,12 @@ _EXIT_SUBMIT_ACTIONS: frozenset[str] = frozenset(
 class TradeJournalSink:
     """order_loop fill/manage/exit 경로 → TradeEvent 원장. 페어링 상태 보유·전 emit fail-soft."""
 
-    def __init__(self, log_dir: str | Path) -> None:
-        self._writer = TradeJournalWriter(log_dir)
+    def __init__(self, log_dir: str | Path, *, session_date: str | None = None) -> None:
+        # session_date(KST·D4 날짜파티션): None=legacy 단일 파일(byte-identical), YYYY-MM-DD=날짜파티션.
+        # order_loop 는 부팅 시 None 으로 생성하고 매 틱 trading_date 로 bind(아래)·sink emit/페어링 로직 무변경.
+        self._log_dir = log_dir
+        self._session_date = session_date
+        self._writer = TradeJournalWriter(log_dir, session_date=session_date)
         # symbol → 진행 중 trade 의 trade_id(진입 BUY order_id). build 시 stamp·완전청산 시 clear.
         self.trade_id_by_symbol: dict[str, str] = {}
         # ENTRY_SNAPSHOT 을 이미 emit 한 진입 BUY order_id(terminal 1회 멱등).
@@ -84,6 +88,18 @@ class TradeJournalSink:
         self.exit_reason_by_order: dict[str, dict[str, object]] = {}
         # trade_id → 진입 동결 시점 컨텍스트(holding_seconds 등 ClosedOutcome 산출용).
         self.entry_ctx_by_trade: dict[str, dict[str, object]] = {}
+
+    # ------------------------------------------------------------------ D4 날짜파티션 회전
+    def bind_session_date(self, session_date: str) -> None:
+        """trade_events 파티션을 ``session_date``(KST trading_date) 로 회전(D4). order_tick 이 매 틱 이미
+        산출한 trading_date 로 호출(추가 clock read 0). 같은 날짜면 no-op(within-day event_id dedup `_seen`
+        보존). 날짜 롤(자정) 시에만 새 ``trade_events-<date>.jsonl`` writer 로 교체(닫힌 날짜=immutable·
+        retention 안전). ``trade_events_filename`` 이 date 포맷을 검증하므로 잘못된 값은 fail-loud. 순수 경로
+        스왑(I/O 0) — 페어링 상태(trade_id_by_symbol 등)는 그대로(read 시 cross-file 페어링은 builder 가 처리)."""
+        if session_date == self._session_date:
+            return
+        self._session_date = session_date
+        self._writer = TradeJournalWriter(self._log_dir, session_date=session_date)
 
     # ------------------------------------------------------------------ emit (fail-soft)
     def _emit(self, event: TradeEvent) -> None:

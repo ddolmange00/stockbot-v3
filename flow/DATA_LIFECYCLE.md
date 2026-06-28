@@ -172,6 +172,11 @@ ATTENDED_PROGRAM 연계). 반사실 fill 가격 = 트리거 시점 **실관측 �
 ### D4 retention/라이프사이클 — 데이터 클래스별 티어 (봇 가동 전 필수)
 단일 글로벌 TTL 금지 → 클래스별 티어. ⚠️**적대검수 MEDIUM**: 날짜파티션 파일명은 **trade 수명(cross-day span) 인지** 필요
 (swing ENTRY day-1·CLOSE day-3이 다른 파티션 → builder가 파티션 span read·event_id dedup 보존; D7과 결합).
+> **D4-S1+S2 ✅ (2026-06-29·`trade_events`만 1차)**: reader span-glob(`trade_event_partition_paths`+`read_trade_events_span`)
+> + writer 날짜파티션(`trade_events_filename`·None=legacy byte-identical). order_loop=order_tick 매 틱 trading_date bind
+> (now_fn 추가 read 0)·ShadowBook=consider_entry/manage 매 패스 회전(observe 24/7 데몬 overnight). 소비처 전환:
+> run_eod_cohort·dashboard ShadowPerfReader. 검수=v3-safety-reviewer(order-path·5 claim confirmed·byte-additive·
+> self-reviewed no cross-model). pytest 4549·plan=`flow/10/plan/05`. **남은 D4=S3 retention 배치+launchd·나머지 로그 클래스**.
 
 | 데이터 | 클래스 | raw 보존 | 집계후 raw 삭제 | 메커니즘 |
 |---|---|---|---|---|

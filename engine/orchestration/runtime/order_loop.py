@@ -3113,6 +3113,11 @@ def order_tick(
     )
     session_open = is_kr_continuous_session(effective_now)
     trading_date = market_trading_date("KR", effective_now)
+    # D4 날짜파티션: 학습루프 sink 를 이 틱의 trading_date(KST·이미 산출·추가 clock read 0)에 bind →
+    # trade_events-<date>.jsonl. cross-midnight 시 자동 회전(닫힌 날짜=immutable·retention 안전). 순수 경로
+    # 스왑(I/O 0·raise 0=trading_date 항상 YYYY-MM-DD) — 주문/체결/realized 경로 무변경(가산 관측).
+    if journal is not None:
+        journal.bind_session_date(trading_date)
 
     sync_phase = _tick_sync(
         runtime, rt,
@@ -3362,8 +3367,10 @@ def run_order_loop(
         open_buys=dict(boot.open_buys),  # Fix D: carry surviving in-flight intents across the restart
         peak_equity_krw=boot.peak_equity_krw,  # A3: restore durable cumulative-DD high-water mark
     )
-    # flow/10 학습루프 sink: TradeEvent 를 partition.log_dir/trade_events.jsonl 로 흘린다(alerts.jsonl·
+    # flow/10 학습루프 sink: TradeEvent 를 partition.log_dir/trade_events-<date>.jsonl 로 흘린다(alerts.jsonl·
     # risk_score.jsonl 형제 위치). 가산 관측 — 주문/체결/realized 경로 무변경(order_tick 이 fail-soft 호출).
+    # D4 날짜파티션: 파티션 date 는 setup 에서 now_fn 을 추가로 읽지 않고(per-tick 1-read 불변식 보존) order_tick
+    # 이 매 틱 이미 산출하는 trading_date(KST)로 bind(아래 order_tick:bind_session_date) — cross-midnight 정확.
     journal = TradeJournalSink(runtime.partition.log_dir)
     # Surface the boot reconcile outcome ONCE up front (Risk Reviewer MAJOR-1): the supervised
     # entry only logged the LiveRuntime summary, so clamp/surplus survivors — real bot inventory

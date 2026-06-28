@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from engine.exit_attribution.journal_writer import TRADE_EVENTS_LOG
+from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
@@ -57,10 +57,11 @@ def _book(tmp_path, *, risk_budget_krw: float = DEFAULT_SHADOW_RISK_BUDGET_KRW) 
 
 
 def _events(tmp_path) -> list[dict]:
-    path = tmp_path / TRADE_EVENTS_LOG
-    if not path.exists():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    # D4: ShadowBook 가 now(KST)로 날짜파티션 회전하므로 span-glob 으로 전 파티션 읽기.
+    out: list[dict] = []
+    for path in trade_event_partition_paths(tmp_path):
+        out += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return out
 
 
 # ----------------------------------------------------------------- 진입 양성
