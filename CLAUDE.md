@@ -654,6 +654,23 @@ DATA_LIFECYCLE §5 D6. **⇒ D4-S1+S2 + D6 (대표님 /goal) 완료.** **다음(
 cutoff·trade_events 삭제금지·활성 파티션 mtime 가드)·나머지 로그 클래스 파티션·reject parquet / 또는 봇 가동(shadow)→
 forward 데이터 축적 → 대시보드 실데이터 채우기.
 
+**[2026-06-29 D4-S3 retention 배치 완료 — trade_events 날짜파티션 gzip 압축 (`97e79fc`·대표님 /goal)]**: 순수 planner
+`engine/exit_attribution/retention.py`(`RetentionPolicy`·`plan_file`/`plan_partition_dir`·결정론·I/O 무접촉) + 래퍼
+`scripts/run_retention.py`(os.stat mtime + gzip/unlink·**dry-run 기본**·`--apply` 시만 변경·`--today` 주입 결정론·.done 멱등
+마커·전 RunMode 파티션 순회·READ 외 네트워크/주문 무접촉). **trade_events 삭제 금지 코드-집행**: `TRADE_EVENTS_POLICY.
+delete_after_days=None` → DELETE 액션 0(+`plan_partition_dir` assert 로 영구보존 불변식 재확인)·90d後 gzip 압축만(가역·
+gunzip 복구). **활성 가드 2중**: 파일명 date >= today **OR** mtime date >= today → SKIP_ACTIVE(장수명 데몬이 닫힌-date 파티션
+append 방어). **legacy 미접촉**(date 없는 `trade_events.jsonl`=닫힘 판정 불가·planner 미매칭). **.gz=아카이브**(raw-only reader
+미포함=90d+ 데이터 rolling cohort 밖·plan §39 결정). gitignore `shared/logs/**/*.gz`+`.retention/` 추가. 안전 self-review:
+유일 unlink 2경로=`_compress`(.gz 기록 後·데이터 보존)+DELETE 분기(trade_events 미진입). 신규 28테스트(policy 검증·planner
+전 분기·script dry-run/apply/active-guard[오늘 date+최근 mtime]/never-delete/멱등 .done/legacy/no-op/invalid)·**pytest
+4524→4552 회귀 0**·ruff clean·import smoke·실 shared/logs dry-run no-op(compress=0=90d+ 데이터 없음). 검수=`self-reviewed,
+no cross-model`(Codex 영구중단·order-path 무관 batch·never-delete 불변식 테스트+assert+dry-run 기본). 🚨**launchd plist=
+주인님 승인 대기**(스크래치패드 `com.stockbot.v3.trader.retention.plist`·평일 03:30 KST=cohort 03:00 後 순서보장·--apply·
+scripts/launchd 보호경로). **남은 D4=나머지 로그 클래스(alerts/risk_score/rvol_band/reconciliation) 날짜파티션 + reject
+parquet 롤업(후속 슬라이스)**. SSOT=flow/10/plan/05·DATA_LIFECYCLE §5 D4. **다음(대표님)**: 나머지 로그 클래스 retention /
+봇 가동(shadow)→forward 데이터 축적 / plist 승인.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
