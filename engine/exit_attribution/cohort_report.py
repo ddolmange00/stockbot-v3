@@ -20,10 +20,11 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from engine.exit_attribution.closed_trade_builder import build_closed_trades
-from engine.exit_attribution.journal_writer import TRADE_EVENTS_GLOB, TRADE_EVENTS_LOG
+from engine.exit_attribution.journal_writer import TRADE_EVENTS_STEM
 from engine.shared.contracts.trade_journal import TradeEvent, TradeStatus
 from engine.shared.quant.trade_journal_cohort import build_cohort_stats
 from engine.shared.utils.atomic_json import read_jsonl
+from engine.shared.utils.log_partition import dated_log_partition_paths
 
 logger = logging.getLogger(__name__)
 
@@ -37,16 +38,9 @@ def trade_event_partition_paths(log_dir: str | Path) -> list[Path]:
     (D4 신규). ``build_closed_trades`` 가 event_id 로 멱등 dedup 하므로 둘 다 읽어도 안전(전환 중 orphan 0).
     정렬 = legacy 먼저 → 날짜 오름차순(swing CLOSE day-3 가 ENTRY day-1 과 cross-file 페어링되도록 전부 포함).
     ⚠️ 압축(.gz·D4-S3)은 미포함(raw-only reader) — legacy + 활성/닫힌-미압축 날짜로 충분(압축은 reader 별도 후속).
+    공통 ``dated_log_partition_paths`` 위임(전 로그 클래스 1소스).
     """
-    d = Path(log_dir)
-    if not d.is_dir():
-        return []
-    paths: list[Path] = []
-    legacy = d / TRADE_EVENTS_LOG
-    if legacy.is_file():
-        paths.append(legacy)
-    paths.extend(sorted(p for p in d.glob(TRADE_EVENTS_GLOB) if p.is_file()))
-    return paths
+    return dated_log_partition_paths(log_dir, TRADE_EVENTS_STEM)
 
 
 def read_trade_events_span(log_dir: str | Path) -> tuple[list[TradeEvent], int]:

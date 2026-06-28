@@ -17,31 +17,23 @@ fail-soft 경계: 이 writer 는 I/O 오류를 **정직히 raise**(삼키지 않
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from engine.shared.contracts.trade_journal import TradeEvent
 from engine.shared.utils.atomic_json import append_jsonl
+from engine.shared.utils.log_partition import dated_log_filename, dated_log_glob
 
 # 날짜파티션(D4): 활성 jsonl 을 `<stem>-YYYY-MM-DD.jsonl` 로 써 닫힌 날짜=immutable → 안전 압축/cutoff.
-# 파일명 규약을 여기 1소스로 두어(원칙 A) writer 와 reader span-glob 이 어긋나지 않게 한다.
+# 파일명 규약 1소스 = engine.shared.utils.log_partition(전 로그 클래스 공용). 여기선 trade_events stem 만 고정.
 TRADE_EVENTS_STEM = "trade_events"
 TRADE_EVENTS_LOG = f"{TRADE_EVENTS_STEM}.jsonl"  # legacy 단일 누적 파일(session_date=None default)
-TRADE_EVENTS_GLOB = f"{TRADE_EVENTS_STEM}-*.jsonl"  # 날짜파티션 span-glob(legacy 미매칭=하이픈 리터럴)
-_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+TRADE_EVENTS_GLOB = dated_log_glob(TRADE_EVENTS_STEM)  # 날짜파티션 span-glob(legacy 미매칭=하이픈 리터럴)
 
 
 def trade_events_filename(session_date: str | None) -> str:
-    """trade_events 파일명을 해석. ``None`` → legacy 단일 파일(전환 前 byte-identical default);
-    ``YYYY-MM-DD`` → 날짜파티션 ``trade_events-<date>.jsonl``(D4·닫힌 날짜 immutable).
-
-    잘못된 date(경로 주입·오포맷)는 fail-loud(파일명 무결성·hidden-clock 금지)."""
-    if session_date is None:
-        return TRADE_EVENTS_LOG
-    d = session_date.strip()
-    if not _DATE_RE.fullmatch(d):
-        raise ValueError(f"session_date must be YYYY-MM-DD, got {session_date!r}")
-    return f"{TRADE_EVENTS_STEM}-{d}.jsonl"
+    """trade_events 파일명을 해석(공통 ``dated_log_filename`` 위임). ``None`` → legacy(byte-identical),
+    ``YYYY-MM-DD`` → ``trade_events-<date>.jsonl``(D4·닫힌 날짜 immutable·date 검증 fail-loud)."""
+    return dated_log_filename(TRADE_EVENTS_STEM, session_date)
 
 
 class TradeJournalWriter:

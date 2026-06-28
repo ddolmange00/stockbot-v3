@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.shared.utils.atomic_json import append_jsonl, read_jsonl
+from engine.shared.utils.log_partition import dated_log_filename, dated_log_partition_paths
 from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -52,7 +53,10 @@ class DynamicThresholdTracker:
         direction: ThresholdDirection = ThresholdDirection.ABOVE,
     ) -> None:
         self._metric = metric_name
-        self._path = log_path
+        # D4 날짜파티션: log_path(`<dir>/<stem>.jsonl`)에서 dir/stem 도출 → record 는 날짜파티션에 쓰고
+        # read(get_threshold/sample_count)는 legacy+날짜 전 파티션 span(rolling window 이력 보존). stem=확장자 제거.
+        self._dir = log_path.parent
+        self._stem = log_path.stem  # "risk_score_log.jsonl" → "risk_score_log"
         self._direction = direction
 
     @property
@@ -63,11 +67,13 @@ class DynamicThresholdTracker:
     def direction(self) -> ThresholdDirection:
         return self._direction
 
-    def record(self, value: float, **context: Any) -> None:
-        """Append one observed value to the log.
+    def record(self, value: float, *, partition_date: str | None = None, **context: Any) -> None:
+        """Append one observed value to the (날짜파티션) log.
 
         `context` is free-form provenance (symbol, trading_date, ...) carried for traceability;
-        it never affects the threshold computation.
+        it never affects the threshold computation. `partition_date` (KST trading_date·D4):
+        None=legacy 단일 파일(byte-identical), YYYY-MM-DD=``<stem>-<date>.jsonl`` 파티션(닫힌 날짜
+        immutable → retention 압축/cutoff). read 는 span 이라 파티션해도 threshold 값 불변.
         """
         record: dict[str, Any] = {
             "ts": datetime.now(UTC).isoformat(),
@@ -75,7 +81,15 @@ class DynamicThresholdTracker:
             "value": float(value),
         }
         record.update(context)
-        append_jsonl(self._path, record)
+        append_jsonl(self._dir / dated_log_filename(self._stem, partition_date), record)
+
+    def _read_span(self) -> list[dict[str, Any]]:
+        """legacy + 날짜파티션 전 파일을 chronological(legacy→날짜 오름차순) concat. read_jsonl 이 손상 시
+        raise(호출부가 catch→fallback). 파티션 순서 = append 순서와 동일 → ``[-window:]`` 선택 불변."""
+        records: list[dict[str, Any]] = []
+        for path in dated_log_partition_paths(self._dir, self._stem):
+            records.extend(read_jsonl(path))
+        return records
 
     def get_threshold(
         self,
@@ -109,9 +123,9 @@ class DynamicThresholdTracker:
         return value <= threshold
 
     def sample_count(self) -> int:
-        """Total number of records in the log (0 if missing or unreadable)."""
+        """Total number of records across all partitions (0 if missing or unreadable)."""
         try:
-            return len(read_jsonl(self._path))
+            return len(self._read_span())
         except (json.JSONDecodeError, OSError):
             return 0
 
@@ -128,13 +142,13 @@ class DynamicThresholdTracker:
         fallback: float,
     ) -> float:
         try:
-            records = read_jsonl(self._path)
+            records = self._read_span()
         except json.JSONDecodeError as exc:
             log.error(
                 "dynamic_threshold_read_error",
                 extra={
                     "metric": self._metric,
-                    "path": str(self._path),
+                    "path": str(self._dir / f"{self._stem}.jsonl"),
                     "error": str(exc),
                     "action": "returning_fallback",
                 },

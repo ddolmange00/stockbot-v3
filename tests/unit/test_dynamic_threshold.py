@@ -163,3 +163,47 @@ def test_non_numeric_values_skipped(tmp_path: Path):
     t = DynamicThresholdTracker("rvol", log_path)
     # 25 valid >= min_samples
     assert t.get_threshold(percentile=50.0, window=200, min_samples=20, fallback=999.0) != 999.0
+
+
+# --------------------------------------------------------------------------- #
+# D4 날짜파티션 + span read (threshold 불변)
+# --------------------------------------------------------------------------- #
+
+def test_record_partition_date_writes_dated_file(tmp_path: Path):
+    t = _tracker(tmp_path)
+    t.record(2.5, partition_date="2026-05-29", symbol="005930")
+    assert (tmp_path / "rvol_log-2026-05-29.jsonl").exists()
+    assert not (tmp_path / "rvol_log.jsonl").exists()  # legacy 미생성
+
+
+def test_sample_count_spans_partitions(tmp_path: Path):
+    t = _tracker(tmp_path)
+    t.record(1.0, partition_date="2026-05-29")
+    t.record(2.0, partition_date="2026-05-30")
+    t.record(3.0, partition_date="2026-05-30")
+    assert t.sample_count() == 3  # 두 파티션 합산
+
+
+def test_threshold_invariant_partitioned_vs_single(tmp_path: Path):
+    # 같은 값들을 (a)legacy 단일 파일 (b)여러 날짜파티션 으로 기록 → threshold 동일(span read 불변).
+    vals = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    single = _tracker(tmp_path / "a")
+    (tmp_path / "a").mkdir()
+    for v in vals:
+        single.record(v)  # partition_date=None → legacy 단일
+    part = _tracker(tmp_path / "b")
+    (tmp_path / "b").mkdir()
+    for i, v in enumerate(vals):
+        # chronological 순서를 날짜로 보존(앞 4개 day1·뒤 4개 day2)
+        part.record(v, partition_date="2026-05-29" if i < 4 else "2026-05-30")
+    kw = {"percentile": 50.0, "window": 100, "min_samples": 4, "fallback": 0.0}
+    assert single.get_threshold(**kw) == part.get_threshold(**kw)
+    assert single.sample_count() == part.sample_count() == 8
+
+
+def test_span_reads_legacy_plus_dated(tmp_path: Path):
+    # 전환: legacy 단일(옛 기록) + 신규 날짜파티션 둘 다 span 에 포함.
+    t = _tracker(tmp_path)
+    t.record(1.0)  # legacy
+    t.record(2.0, partition_date="2026-05-30")  # dated
+    assert t.sample_count() == 2

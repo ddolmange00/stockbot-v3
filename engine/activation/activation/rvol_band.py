@@ -113,6 +113,7 @@ class RvolBandClassifier:
         norm, _ = self._normalize(raw_rvol, candidate_type)
         self._tracker.record(
             norm,
+            partition_date=trading_date,  # D4 날짜파티션(닫힌 날짜 immutable·threshold span read 불변)
             symbol=symbol,
             trading_date=trading_date,
             candidate_type=candidate_type,

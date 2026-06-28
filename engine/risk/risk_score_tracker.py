@@ -39,7 +39,9 @@ class RiskScoreTracker:
 
     def record(self, symbol: str, risk_score: float, trading_date: str) -> None:
         """Append one risk_score to the log. Call only for allowed (not blocked) results."""
-        self._tracker.record(risk_score, symbol=symbol, trading_date=trading_date)
+        self._tracker.record(
+            risk_score, partition_date=trading_date, symbol=symbol, trading_date=trading_date
+        )
 
     def get_dynamic_threshold(
         self,
