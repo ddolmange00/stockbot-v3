@@ -536,6 +536,26 @@ style 부모 키(playbook→style 매핑=D1 taxonomy)가 선결 — setup_archet
 미구현. → D3 전에 D1(계층 키) 먼저 / 또는 D3-flat(기존 단일 shrinkage)부터. 그 후 D4 retention + D6 구조정리(Gen1 retire+
 dashboard Gen2 이주). 잔여: paper 경로 비용/durable=paper 가동 시·대시보드 net 노출=별도 슬라이스. SSOT=flow/DATA_LIFECYCLE.md.
 
+**[2026-06-29 학습루프 D3-flat cohort runner 완료 (대표님 "②D3-flat 먼저·실데이터 쌓이면 계층은 표본 늘어난 뒤")]**:
+owner 결정=계층 shrinkage 없이 **기존 flat 1단 shrinkage 먼저**(표본 적은 지금 계층화 무의미·"shrinkage 는 정보를
+만들지 못한다"·D1 taxonomy 선결 회피). 학습루프 마지막 고리의 **측정·리포트 절반** 물리 배선(trade_events→
+build_closed_trades→build_cohort_stats→리포트). **신규 `engine/exit_attribution/cohort_report.py`**: `read_trade_events`
+(jsonl→TradeEvent[]·read_jsonl 재사용 원칙D·**파일손상 raise**[무결성 표면화]·개별 record 구조위반 honest-skip+count)
++ `build_cohort_report`(**순수·결정론**·build_closed_trades+build_cohort_stats[flat shrinkage_k=10] 합성·D5 메타 각인
+[run_id·git_sha·asof_session·created_at·mode]·summary funnel[total/closed/open/eligible/cohort_count/malformed]=빈-cohort
+진단·**weights_applied=False**+note[원칙 G·measure-then-weight·가중 반영 봇-게이트]). **신규 launchd 래퍼 `scripts/
+run_eod_cohort.py`**(--mode 기본 counterfactual=섀도우 활성·resolve_partition→`<log_root>/<mode>/trade_events.jsonl`·
+**부재 no-op exit0**·출력=파티션 정합 `cohort_report_<date>.json`·봇-off read-only·네트워크/KIS/주문 무접촉·누적 원장
+전체 집계 date=asof 스탬프). launchd plist `com.stockbot.v3.trader.cohort.plist`(평일 03:00 KST·§D3 오프타임) =
+**🚨주인님 승인 대기**(scripts/launchd 보호경로·스크래치패드 보존·내용 완료보고). exit_attribution __init__ 가산 export.
+신규 테스트 15(round-trip writer→reader·malformed skip+count·corrupt raise·2-setup 집계·OPEN/realized_r결손/None-setup
+제외·결정론·shrinkage passthrough·script E2E 리포트쓰기/no-op/invalid-mode). **pytest 4507→4522 회귀 0**·ruff clean·
+import smoke OK·no-op 스모크 실증·trade-inert grep(ranker/family/order 무접촉). 검수=self-reviewed, no cross-model
+(Codex 영구중단·order_loop 무접촉 offline analyzer 잔여위험 낮음). SSOT=flow/10/plan/04_cohort_runner.md·DATA_LIFECYCLE
+§5 D3. **다음(DATA_LIFECYCLE §7)**: D4 retention(클래스별 티어·날짜파티션 cross-day span·launchd 멱등배치) + D6 구조정리
+(Gen1 retire+dashboard Gen2 이주). ⚠️**잔여**: 계층 shrinkage(D1 taxonomy 선결+표본 누적 후)·weight-flip(forward
+유의성 셋업당 n≥100·봇-게이트)·paper 경로 동형 cohort(paper 가동 시). 또는 대표님 봇 가동(shadow)→forward 데이터 축적.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로

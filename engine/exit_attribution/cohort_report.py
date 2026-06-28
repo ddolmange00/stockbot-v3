@@ -1,0 +1,108 @@
+"""Cohort 측정 리포트 — trade_events 원장 → setup_archetype별 net-R 코호트 스냅샷 (flow/10 D3·DATA_LIFECYCLE §5).
+
+학습루프 마지막 고리의 *측정·리포트* 절반: append-only ``trade_events.jsonl`` 을 읽어
+:func:`build_closed_trades` 로 페어링하고 :func:`build_cohort_stats`(flat shrinkage)로 setup별 기대
+net-R 을 집계한다.
+
+**measure-then-weight(원칙 G)**: 이 리포트는 *어느 setup 이 net R 로 돈 버는지 측정*만 한다 — family_scores
+가중 반영은 forward 유의성(셋업당 n≥100·practitioner 100-trade rule) 통과 후·봇-가동 게이트. 따라서 리포트는
+``weights_applied=False`` 를 명시(정직). **D3-flat**(owner 2026-06-29): 기존 ``build_cohort_stats`` 의 flat 1단
+shrinkage 를 그대로 — 계층 shrinkage(global→style→playbook)는 표본 누적 + D1 taxonomy 선결 후 분리(§5 D1/D3).
+
+순수 절반(:func:`build_cohort_report`)은 I/O 무접촉(TradeEvent[] → dict)·결정론·단위테스트 가능. I/O 절반
+(:func:`read_trade_events`)은 ``read_jsonl`` 재사용(원칙 D·신규 I/O 미발명). order_loop 무접촉(offline/batch).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable
+from pathlib import Path
+
+from engine.exit_attribution.closed_trade_builder import build_closed_trades
+from engine.shared.contracts.trade_journal import TradeEvent, TradeStatus
+from engine.shared.quant.trade_journal_cohort import build_cohort_stats
+from engine.shared.utils.atomic_json import read_jsonl
+
+logger = logging.getLogger(__name__)
+
+COHORT_REPORT_VERSION = 1
+
+
+def read_trade_events(path: str | Path) -> tuple[list[TradeEvent], int]:
+    """``trade_events.jsonl`` → (TradeEvent[], malformed_skipped).
+
+    파일 부재 → ``([], 0)``. JSON 라인 자체 손상은 ``read_jsonl`` 이 raise(파일 무결성 표면화·silent 금지).
+    개별 record 의 구조 위반(필수 필드 결손·잘못된 event_type)은 honest-skip + 경고 + count — 한 줄이 배치를
+    죽이지 않게(builder per-trade 격리 철학과 정합). 반환 count 는 리포트 funnel 투명성에 노출(날조 금지).
+    """
+    rows = read_jsonl(path)  # corrupt JSON line → json.JSONDecodeError (data integrity surfaced)
+    events: list[TradeEvent] = []
+    malformed = 0
+    for i, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            malformed += 1
+            logger.warning("read_trade_events: %s line %d not a JSON object — skip", path, i)
+            continue
+        try:
+            events.append(TradeEvent.from_dict(row))
+        except (ValueError, TypeError) as exc:
+            malformed += 1
+            logger.warning(
+                "read_trade_events: %s line %d malformed event — skip: %s", path, i, exc
+            )
+    return events, malformed
+
+
+def build_cohort_report(
+    events: Iterable[TradeEvent],
+    *,
+    mode: str,
+    asof_session: str,
+    created_at: str,
+    run_id: str | None = None,
+    git_sha: str | None = None,
+    shrinkage_k: float = 10.0,
+    malformed_events: int = 0,
+) -> dict:
+    """TradeEvent[] → cohort 측정 리포트 dict (순수·결정론).
+
+    같은 (events, 메타 인자) → 같은 dict. ``weights_applied`` 항상 False(봇-게이트·원칙 G — 측정만,
+    가중 반영 금지). summary funnel(total/closed/open/eligible)은 "왜 cohort 가 빈손인지"(전부 OPEN·setup
+    None·realized_r 결손) 진단을 노출한다. cohorts 는 ``expectancy_r_shrunk`` 내림차순(build_cohort_stats).
+    """
+    trades = build_closed_trades(events)
+    cohorts = build_cohort_stats(trades, shrinkage_k=shrinkage_k)
+
+    closed = sum(1 for t in trades if t.status is TradeStatus.CLOSED)
+    open_count = sum(1 for t in trades if t.status is TradeStatus.OPEN)
+    # eligible = cohort 입력 자격 통과 trade 수 = Σ cohort.n (setup ∧ realized_r ∧ alpha_eligible).
+    eligible = sum(c.n for c in cohorts)
+
+    return {
+        "generator": "cohort_report",
+        "version": COHORT_REPORT_VERSION,
+        "mode": mode,
+        "asof_session": asof_session,
+        "created_at": created_at,
+        "run_id": run_id,
+        "git_sha": git_sha,
+        "shrinkage_k": shrinkage_k,
+        "weights_applied": False,
+        "note": (
+            "measurement only — family weights NOT applied (forward significance gate, 원칙 G; "
+            "weight-flip = 셋업당 n>=100 누적 후 봇-가동 게이트)"
+        ),
+        "summary": {
+            "total_trades": len(trades),
+            "closed_trades": closed,
+            "open_trades": open_count,
+            "eligible_trades": eligible,
+            "cohort_count": len(cohorts),
+            "malformed_events_skipped": malformed_events,
+        },
+        "cohorts": [c.to_dict() for c in cohorts],
+    }
+
+
+__all__ = ["COHORT_REPORT_VERSION", "build_cohort_report", "read_trade_events"]
