@@ -44,6 +44,7 @@ shared/dashboard_cache/
 # match the partition subdirs + their mode sentinel so live state is never committed.
 shared/state/**/*.json
 shared/logs/**/*.jsonl
+shared/logs/**/*.json
 shared/state/**/.run_mode
 shared/logs/**/.run_mode
 

@@ -355,3 +355,87 @@ def test_manage_emit_fail_soft(tmp_path):
     # 청산 처리 중 emit 예외 → 관찰 보호(crash 없음·포지션은 book 에서 제거됨)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     assert "005930" not in book.positions
+
+
+# ============================ D7 durable 페어링 (재시작/overnight·swing cohort 선결) ============================
+_BOOK_FILE = "shadow_book.json"
+_RUN_ID_2 = "counterfactual-20260628010000-cd34"  # 재시작 = 새 run_id namespace
+
+
+def test_d7_persist_after_entry(tmp_path):
+    book = _entered(tmp_path)
+    path = tmp_path / _BOOK_FILE
+    assert path.exists()
+    data = json.loads(path.read_text())
+    rec = data["positions"]["005930"]
+    assert rec["trade_id"] == book.positions["005930"].trade_id
+    assert rec["position"]["entry_price"] == 72000.0
+    assert rec["position"]["qty_open"] == 50
+
+
+def test_d7_restore_open_position_across_restart(tmp_path):
+    book1 = _entered(tmp_path)
+    tid = book1.positions["005930"].trade_id
+    # 새 프로세스 시뮬: 다른 run_id 로 같은 파티션에서 부팅 → 복원
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert "005930" in book2.positions
+    sp = book2.positions["005930"]
+    assert sp.trade_id == tid  # 이전 run 의 trade_id 보존(새 run_id 아님)
+    assert sp.position.entry_price == 72000.0 and sp.position.qty_open == 50
+
+
+def test_d7_restored_position_closes_with_original_trade_id(tmp_path):
+    """핵심 swing cross-restart 증명: run A 진입 → run B 재시작 복원 → run B 청산 → CLOSED 페어링(orphan 차단)."""
+    from engine.exit_attribution import build_closed_trades
+    from engine.shared.contracts.trade_journal import TradeEvent, TradeStatus
+
+    book1 = _entered(tmp_path)  # run A 진입(ENTRY_SNAPSHOT/FILL durable)
+    entry_tid = book1.positions["005930"].trade_id
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # run B 재시작 복원
+    book2.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # run B 청산(stop_hit)
+    raw = [TradeEvent.from_dict(e) for e in _events(tmp_path)]
+    trades = build_closed_trades(raw)
+    assert len(trades) == 1
+    ct = trades[0]
+    assert ct.status == TradeStatus.CLOSED            # orphan 아님 = 페어링 성공
+    assert ct.entry.trade_id == entry_tid             # ENTRY(run A) ↔ CLOSE(run B) 동일 trade_id
+    assert ct.outcome is not None and ct.outcome.closed_qty == 50
+    # 청산 후 book 비고, 영속 파일도 비어야(재시작 시 좀비 재생성 금지)
+    assert "005930" not in book2.positions
+    assert json.loads((tmp_path / _BOOK_FILE).read_text())["positions"] == {}
+
+
+def test_d7_restore_preserves_high_water(tmp_path):
+    """복원이 trade_id 뿐 아니라 full Position(high_water 등)을 보존 — trail/breakeven 충실도."""
+    book1 = _entered(tmp_path)
+    book1.consider_manage("005930", _snap(price=78000.0), now=_NOW)  # HOLD·high_water 상승
+    hw = book1.positions["005930"].position.high_water_price
+    assert hw > 72000.0  # 상승 확인
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert book2.positions["005930"].position.high_water_price == hw  # entry 로 리셋 아님
+
+
+def test_d7_no_reentry_for_restored_symbol(tmp_path):
+    _entered(tmp_path)  # run A 진입(영속)
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # 복원
+    # 같은 종목 would_trigger 후보 재등장 → 종목당 1 거울(복원된 포지션과 중복 진입 금지)
+    assert book2.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW) is False
+
+
+def test_d7_corrupt_book_is_fail_soft(tmp_path):
+    (tmp_path / _BOOK_FILE).write_text("{ not valid json", encoding="utf-8")
+    book = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # crash 금지
+    assert book.positions == {}  # 손상 → 빈 book(honest·fail-soft)
+
+
+def test_d7_persist_failure_does_not_kill_entry(tmp_path, monkeypatch):
+    book = _book(tmp_path)
+    import engine.orchestration.runtime.shadow_lifecycle as mod
+
+    def _boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mod, "write_json", _boom)
+    # 영속 실패해도 진입 자체는 성공(반사실 흐름 보호·fail-soft)
+    assert book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW) is True
+    assert "005930" in book.positions

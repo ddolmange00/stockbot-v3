@@ -178,7 +178,17 @@ feature_snapshot에 메타 추가는 look-ahead fail-loud 가드(`trade_journal.
 - **Gen1 retire + dashboard Gen2 이주 (잔여 D6 주작업·flow 깔끔히 잇기)**: ①옛 `TradingLoop`(orchestrator.py·라이브 死)+`EventLogWriter`+4 event_logs 상수+`test_trading_loop`를 dead-code로 제거(단 `LoopParams`는 같은 파일·라이브 사용→보존). ②dashboard `state_reader.py`/`shadow_reader.py`를 4 event_logs→**`trade_events.jsonl`+`build_closed_trades`**로 이주·log_dir축을 ROOT→**파티션**(`shared/logs/<mode>/`)으로. ③`dashboard.json` paper-모드 미생산 owner 결정(order_loop producer 배선 vs paper 대시보드 비활성). ⚠️ shadow 가동엔 비차단(위 §3-3). 검수=주문/대시보드 경로라 신중(자체+Codex 가용 시).
 - measurement reject 이중누적 dedup 강제(`scan_runner.py:388` scan_id 사후의존→사전 강제).
 
-### D7 cross-restart/swing durable 페어링 — **swing cohort 선결**(D3 앞으로 이동)
+### D7 cross-restart/swing durable 페어링 — **swing cohort 선결**(D3 앞으로 이동) ✅ 완료(2026-06-29)
+> ✅ **shadow 경로 구현 완료**: `ShadowBook`(observe/counterfactual·현 가동 경로)에 in-memory book 영속+boot 복원
+> 추가 — `_persist()`(진입·관리 후 atomic write `<log_dir>/shadow_book.json`·fail-soft)·`_restore()`(boot 복원·
+> 손상→빈 book fail-soft). 복원 포지션은 **이전 run 의 trade_id 보존** → 새 run 청산 시 TRADE_CLOSED 가 그 trade_id
+> 로 emit → `build_closed_trades` 가 ENTRY(run A)↔CLOSE(run B) 페어링 → **CLOSED·cohort 편입**(swing/재시작 orphan
+> 차단). full Position(high_water/stop/qty/state) 보존(trail/breakeven 충실). observe_loop **무변경**(ShadowBook 자체완결).
+> gitignore `shared/logs/**/*.json` 추가(런타임 book 미추적). 신규 테스트 7(cross-restart E2E·high_water 보존·corrupt
+> fail-soft·persist 실패 fail-soft·full-exit 제거·재진입 dedup)·pytest **4497→4504**·회귀 0·ruff clean. 자체검수
+> (self-reviewed, no cross-model·Codex 중단). ⚠️**잔여**: paper sink(`trade_journal_sink.py` order_loop)는 동형
+> 페어링 갭 존재하나 **paper 미가동 경로**(owner shadow 기본·가짜체결 거부)→deferred(가동 시 position_store rehydrate
+> 와 묶어 배선). state enum(TP1_LOCKED/RUNNER) 복원은 StrEnum round-trip(저위험·미전용테스트).
 ⚠️**적대검수 MAJOR 반영**: sink 페어링 in-memory(`trade_journal_sink.py:80`). 재시작/overnight 진입의 청산은 trade_id
 없어 orphan skip → TRADE_CLOSED 미생성 → status=OPEN → `alpha_eligible`은 CLOSED 요구(`trade_journal.py:341`) → **모든
 swing trade 영구 OPEN·cohort 제외**. multi-sleeve(day+swing) 측정 전제와 모순 → **D7은 마무리 청소가 아니라 swing 측정의
@@ -199,7 +209,7 @@ swing trade 영구 OPEN·cohort 제외**. multi-sleeve(day+swing) 측정 전제�
 
 ## 7. 구현 순서 (설계 확정·한 슬라이스/세션 — D0→D7→D1→D2→D3→D4/D6)
 1. **D0 faithful-shadow 청산 라이프사이클**(선결·별도 plan 세션 — observe_loop 반사실 관리·청산+sink). 이게 없으면 이하 전부 죽은 배선.
-2. **D7 durable 페어링**(swing cohort 구조적 선결 — sink 페어링 맵 영속+boot 복원).
+2. ~~**D7 durable 페어링**(swing cohort 구조적 선결 — sink 페어링 맵 영속+boot 복원)~~ ✅ 완료(shadow 경로·2026-06-29).
 3. **D1 setup_archetype 관통**(candidate→sidecar/observe native stamp·계층 키 저장).
 4. **D2 KR 비용모델 배선**(realized_net=commission+tax only·slippage 이중계상 차단·measure 경로 별도 주입).
 5. **D3 cohort runner**(계층 shrinkage 신규+launchd EOD·측정/리포트까지 봇-off·weight-flip은 봇-게이트).

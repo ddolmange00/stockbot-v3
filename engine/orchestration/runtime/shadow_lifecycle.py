@@ -54,8 +54,13 @@ from engine.shared.contracts.trade_journal import (
     make_event_id,
 )
 from engine.shared.quant.trade_attribution import compute_pnl_attribution
+from engine.shared.utils.atomic_json import read_json_or_none, write_json
 
 log = logging.getLogger(__name__)
+
+# D7 durable 페어링: 재시작/overnight 진입의 청산이 trade_id 를 잃어 orphan 되지 않도록, in-memory book 을
+# counterfactual 파티션에 영속(boot 복원). 파일명은 trade_events.jsonl 과 같은 파티션(gitignored logs/**).
+_BOOK_FILENAME = "shadow_book.json"
 
 # 반사실 사이징 기본 R 예산(원). nominal fixed-R = floor(budget / per_share_risk) — risk_sizer 핵심식
 # (risk_sizer.py:13)을 equity/tier/cap 없이 재현(shadow 는 실 계좌 자본 없음). cohort 지표는 R-multiple
@@ -105,6 +110,9 @@ class ShadowBook:
         # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산 시 제거.
         self.positions: dict[str, ShadowPosition] = {}
         self._entry_seq = 0  # 결정론 trade_id 카운터(wall-clock/random 금지)
+        # D7: 진행 중 book 영속 경로(counterfactual 파티션). boot 시 복원(swing/재시작 cross-run 페어링).
+        self._book_path = Path(log_dir) / _BOOK_FILENAME
+        self._restore()
 
     # ------------------------------------------------------------------ 진입
     def consider_entry(
@@ -172,6 +180,7 @@ class ShadowBook:
             )
         )
         self.positions[sym] = ShadowPosition(position=pos, trade_id=trade_id, entry_decision_ts=ts)
+        self._persist()  # D7: 진입 즉시 durable(재시작/overnight 페어링)
         return True
 
     def _size(self, per_share_risk: float) -> int:
@@ -179,6 +188,92 @@ class ShadowBook:
         if per_share_risk <= 0:
             return 0
         return int(self._risk_budget_krw // per_share_risk)
+
+    # ------------------------------------------------------------------ D7 durable book (영속·복원)
+    @staticmethod
+    def _serialize_position(pos: Position) -> dict[str, object]:
+        return {
+            "run_id": pos.run_id,
+            "symbol": pos.symbol,
+            "entry_price": pos.entry_price,
+            "initial_stop": pos.initial_stop,
+            "per_share_risk": pos.per_share_risk,
+            "qty_initial": pos.qty_initial,
+            "qty_open": pos.qty_open,
+            "current_stop": pos.current_stop,
+            "high_water_price": pos.high_water_price,
+            "state": pos.state.value,
+        }
+
+    @staticmethod
+    def _deserialize_position(d: dict[str, object]) -> Position:
+        """저장된 dict → Position. Position.__post_init__ 이 계약 재검(파손값이면 raise → 호출부가 skip)."""
+        return Position(
+            run_id=str(d["run_id"]),
+            symbol=str(d["symbol"]),
+            entry_price=float(d["entry_price"]),  # type: ignore[arg-type]
+            initial_stop=float(d["initial_stop"]),  # type: ignore[arg-type]
+            per_share_risk=float(d["per_share_risk"]),  # type: ignore[arg-type]
+            qty_initial=int(d["qty_initial"]),  # type: ignore[arg-type]
+            qty_open=int(d["qty_open"]),  # type: ignore[arg-type]
+            current_stop=float(d["current_stop"]),  # type: ignore[arg-type]
+            high_water_price=float(d["high_water_price"]),  # type: ignore[arg-type]
+            state=PositionState(str(d["state"])),
+        )
+
+    def _persist(self) -> None:
+        """진행 중 book 을 counterfactual 파티션에 atomic 저장. fail-soft(저장 실패가 관찰/반사실을 죽이지 않음)."""
+        try:
+            payload = {
+                "version": 1,
+                "positions": {
+                    sym: {
+                        "position": self._serialize_position(sp.position),
+                        "trade_id": sp.trade_id,
+                        "entry_decision_ts": sp.entry_decision_ts,
+                        "closed_qty_sum": sp.closed_qty_sum,
+                        "exit_notional_sum": sp.exit_notional_sum,
+                    }
+                    for sym, sp in self.positions.items()
+                },
+            }
+            write_json(self._book_path, payload)
+        except Exception as exc:  # 영속 실패는 반사실 흐름으로 새지 않게(다음 변형에서 재시도)
+            log.warning("shadow_book_persist_failed", extra={"error": repr(exc)})
+
+    def _restore(self) -> None:
+        """boot 시 영속된 book 복원(swing/재시작 cross-run 페어링). 파일 부재/손상=빈 book(honest·fail-soft).
+
+        복원 포지션은 **저장된 trade_id(이전 run)** 를 유지 → 새 run 에서 청산하면 TRADE_CLOSED 가 그 trade_id
+        로 emit → ``build_closed_trades`` 가 ENTRY(이전 run)와 페어링 → CLOSED → cohort 편입(orphan 차단).
+        per-position try: 한 종목 파손이 나머지 복원을 막지 않음(원칙 A·honest skip + 경고).
+        """
+        try:
+            raw = read_json_or_none(self._book_path)  # 부재→None
+        except (ValueError, OSError) as exc:  # 손상 JSON(JSONDecodeError⊂ValueError)→빈 book(fail-soft·boot 보호)
+            log.warning("shadow_book_restore_corrupt", extra={"error": repr(exc)})
+            return
+        if not isinstance(raw, dict):
+            return
+        positions = raw.get("positions")
+        if not isinstance(positions, dict):
+            return
+        for sym, rec in positions.items():
+            try:
+                if not isinstance(rec, dict):
+                    continue
+                pos = self._deserialize_position(rec["position"])  # type: ignore[arg-type]
+                self.positions[str(sym)] = ShadowPosition(
+                    position=pos,
+                    trade_id=str(rec["trade_id"]),
+                    entry_decision_ts=str(rec["entry_decision_ts"]),
+                    closed_qty_sum=int(rec.get("closed_qty_sum", 0)),
+                    exit_notional_sum=float(rec.get("exit_notional_sum", 0.0)),
+                )
+            except (KeyError, ValueError, TypeError, PositionError) as exc:
+                log.warning(
+                    "shadow_book_restore_skip", extra={"symbol": sym, "error": repr(exc)}
+                )
 
     # ------------------------------------------------------------------ 관리·청산
     def consider_manage(
@@ -279,6 +374,7 @@ class ShadowBook:
                 high_water_price=result.new_high_water,
                 state=result.new_state,
             )
+        self._persist()  # D7: 관리 후 durable(stop/high_water/qty 갱신·완전청산 제거 반영)
 
     # ------------------------------------------------------------------ emit (fail-soft)
     def _emit(self, event: TradeEvent) -> None:
