@@ -32,8 +32,13 @@ OHLCV 소스 추가 필요. AI Reasoning=EntrySnapshot.feature_snapshot/decision
 - **S1 (토대·이 세션)**: ①Gen2 실매매 성과 reader 신설(`trade_events`→`build_closed_trades`→ClosedTrade[]→P&L
   시계열·KPI·오픈/청산·archetype 집계, counterfactual 파티션 log_dir) + 라우트 + 테스트. **백엔드 키스톤**(모든 패널
   소비처). index.html 프론트 수술은 S2.
-- **S2 (프론트 수술)**: index.html 주식 제거(채택후보 성과·게이트 막대·Gen1 행) + 시기상조 '측정' 탭 접기 + Gen1
-  죽은 라우트/reader 정리. 💰 손익 패널을 S1 reader에 연결.
+- **S2 (프론트 수술) ✅**: index.html 주식 수술 완료 — 제거(채택후보 성과 `spQualKpis`/`spTrendChart`+`paintScannerQuality`/
+  `renderPerfTrend`·게이트 막대 `shGateChart`+`renderGateChart`·Gen1 행 `stOrders`/`stEvents`) + "자세한 진단"→**"측정"
+  탭** 개명(시기상조 과필터·게이트표·forward lift·활성화·promotion 통합; 과필터는 핵심진단→측정으로 이동) + 💰 패널을
+  **Gen2 `/api/shadow_perf`(S1 reader)** 배선(신규 `paintShadowPerf`·gross KPI 8종·`renderStockPnl`을 gross
+  `realized_gross_krw`/`cumulative_gross_krw`로 적응·offline-honest). fetch 목록 `/api/shadow_perf` 추가·죽은
+  `/api/orders`·`/api/events` 소비 제거(라우트는 D6서 백엔드 retire·테스트 커플링 보존). 크립토 무접촉. **검증**: 전체
+  pytest 4486 회귀 0·ruff clean·`node --check` JS OK·제거 식별자 잔여 grep 0·대시보드 라우트 테스트 통과. (.py 무변경.)
 - **S3**: PnL 그래프 + 성장추세 3그래프(ct* 차용·S1 데이터). 운영 KPI 패널.
 - **S4**: 후보→매매 전환율 + 반사실 오픈 포지션 실시간 + 반사실 청산 피드.
 - **S5**: setup/playbook별 성과 + 일별 수익률 히트맵.

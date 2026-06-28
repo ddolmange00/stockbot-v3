@@ -144,7 +144,7 @@
   <nav id="tabnav">
     <button data-tab="stock" class="active">📈 스톡봇 매매현황</button>
     <button data-tab="stockCore">🩺 스톡봇 핵심 진단<span id="stockCoreTag" class="tag" style="display:none">0</span></button>
-    <button data-tab="stockDetail">🔬 스톡봇 자세한 진단</button>
+    <button data-tab="stockDetail">🔬 스톡봇 측정 <span class="hint muted" style="font-size:10px">시기상조</span></button>
     <button data-tab="cryptoTrade">₿ 크립토 매매현황</button>
     <button data-tab="cryptoCore">🩺 크립토 핵심 진단<span id="coreTag" class="tag" style="display:none">0</span></button>
     <button data-tab="cryptoDetail">🔬 크립토 자세한 진단</button>
@@ -152,24 +152,15 @@
   <main>
     <!-- ============== STOCK · 매매현황 (P&L 최상단·성과·후보·루프) ============== -->
     <div id="stock" class="tab active">
-      <!-- 페이퍼 매매 손익 (최상단 — 대표님 지시) -->
+      <!-- 섀도우(반사실) 매매 손익 (최상단 — 대표님 지시·Gen2 trade_events/counterfactual 파티션) -->
       <section>
-        <h2>💰 페이퍼 매매 손익 — net-of-cost <span class="hint muted">셰이크아웃(월) 점화 후 활성</span></h2>
-        <div class="body"><div id="shLedgerStatus" class="offline-note"></div><div id="shKpis" class="kpis"></div>
-          <!-- P1-4: 일별 실현(막대) + 누적 실현(선) 손익 곡선 — 점화 후 채워짐(crypto ctPnlChart 동형) -->
+        <h2>💰 섀도우(반사실) 매매 손익 — gross <span class="hint muted">실시세 반사실 체결(counterfactual)·주문 0 · 비용(net)은 D2 후</span></h2>
+        <div class="body">
+          <div id="spfStatus" class="offline-note"></div>
+          <div id="spfKpis" class="kpis"></div>
+          <!-- 일별 실현(막대) + 누적 실현(선) gross 손익 곡선 (S1 reader pnl_series) -->
           <div class="chart-wrap" style="height:260px;margin-top:14px"><canvas id="spPnlChart"></canvas></div>
           <div id="spPnlEmpty"></div>
-          <div id="shByAction" style="margin-top:12px"></div>
-          <div id="shClosed" style="margin-top:12px"></div>
-          <div id="shOpen" style="margin-top:12px"></div></div>
-      </section>
-      <!-- 성과 요약 + 추이 (pre-go-live 핵심 성과) -->
-      <section>
-        <h2>📈 스톡봇 성과 — 실측 <span class="hint muted" id="spQualMeta">채택 픽 적중률 vs 시장 기회율 (페이퍼 점화 전 핵심 지표)</span></h2>
-        <div class="body">
-          <div id="spQualKpis" class="kpis"></div>
-          <div class="chart-wrap" style="height:240px;margin-top:14px"><canvas id="spTrendChart"></canvas></div>
-          <div id="spTrendEmpty"></div>
         </div>
       </section>
       <!-- 오늘의 관찰 후보 -->
@@ -190,8 +181,6 @@
           <div id="stPositions" style="margin-top:10px"></div>
           <div id="stWatchNote"></div>
           <div id="stWatch" style="margin-top:10px"></div>
-          <div id="stOrders" style="margin-top:10px"></div>
-          <div id="stEvents" style="margin-top:10px"></div>
         </div>
       </section>
 
@@ -213,29 +202,29 @@
           <div id="spProvenance" class="metastrip" style="margin-top:12px"></div>
         </div>
       </section>
-      <div class="grid2">
-        <section>
-          <h2>⚙️ 과필터 건강 — 차단이 기회를 버리나 <span class="hint muted" id="shOfMeta"></span></h2>
-          <div class="body"><div id="shOverFilter"></div></div>
-        </section>
-        <section>
-          <h2>💵 비용모델 — net-of-cost 정직성</h2>
-          <div class="body"><div id="spCostModel"></div></div>
-        </section>
-      </div>
+      <section>
+        <h2>💵 비용모델 — net-of-cost 정직성</h2>
+        <div class="body"><div id="spCostModel"></div></div>
+      </section>
       <section>
         <h2>🧬 시그널 인벤토리 — 측정 후 가중 상태 <span class="hint muted">family score=0인 이유: 발화는 하되 forward 측정 전까지 미가중</span></h2>
         <div class="body"><div id="spSignalInv"></div></div>
       </section>
     </div>
 
-    <!-- ============== STOCK · 자세한 진단 (forward 측정 상세) ============== -->
+    <!-- ============== STOCK · 측정 (시기상조 forward 측정 — 데이터 수주 후 의미) ============== -->
     <div id="stockDetail" class="tab">
+      <section>
+        <h2>📐 측정 안내 <span class="hint muted">아래 패널은 forward 데이터가 누적된 뒤 의미가 생기는 시기상조 지표입니다(원칙 G). 봇-off / 표본 부족 시 비어 있는 게 정상.</span></h2>
+      </section>
+      <section>
+        <h2>⚙️ 과필터 건강 — 차단이 기회를 버리나 <span class="hint muted" id="shOfMeta"></span></h2>
+        <div class="body"><div id="shOverFilter"></div></div>
+      </section>
       <section>
         <h2>⚙️ 게이트별 기회비용 <span class="hint muted">차단 종목의 forward 판정 — 놓침(red)≈정당(green)이면 과필터</span></h2>
         <div class="body">
-          <div class="chart-wrap" style="height:240px"><canvas id="shGateChart"></canvas></div>
-          <div id="shGates" style="margin-top:10px"></div>
+          <div id="shGates"></div>
         </div>
       </section>
       <section>
@@ -738,15 +727,13 @@
         // 막대가 0높이로 남는다. render로 데이터를 채운 뒤, 캔버스가 실제 높이를 가질 때까지 resize()를
         // 재시도한다(헤드리스/지연 레이아웃에도 강건 — 타이밍 추정 대신 조건 충족까지 폴링). 실버그 수정.
         const t = btn.dataset.tab;
-        if (t === "stock" && latestShadow) {
-          renderPerfTrend(latestShadow.performance_series || []);
-          renderStockPnl((latestShadow.ledger || {}).pnl_curve || []);  // P1-4: 숨김 탭→가시 전환 시 재측정
+        if (t === "stock" && latestShadowPerf) {
+          renderStockPnl(latestShadowPerf.pnl_series || []);  // 숨김 탭→가시 전환 시 재측정(보이는 캔버스 필요)
         }
-        if (t === "stockDetail" && latestShadow) {
-          if (latestShadow.tag_verdict) renderTagLift(latestShadow.tag_verdict.per_tag);
-          if (latestShadow.over_filter) renderGateChart(latestShadow.over_filter.per_gate);
+        if (t === "stockDetail" && latestShadow && latestShadow.tag_verdict) {
+          renderTagLift(latestShadow.tag_verdict.per_tag);
         }
-        const stockIds = ({ stock: ["spTrendChart", "spPnlChart"], stockDetail: ["shGateChart", "shTagChart"] })[t];
+        const stockIds = ({ stock: ["spPnlChart"], stockDetail: ["shTagChart"] })[t];
         if (stockIds) fixChartSizes(stockIds);
       });
     });
@@ -1372,8 +1359,8 @@
 
     // ════════ STOCK ════════
     // ── 주식봇/섀도우 차트 (Chart.js, 크립토와 동일 엔진) ──
-    let perfChart = null, gateChart = null, tagChart = null, stPnlChart = null;
-    let latestScan = null, latestShadow = null;  // 탭 전환 시 차트 재렌더용(보이는 캔버스 필요)
+    let tagChart = null, stPnlChart = null;
+    let latestScan = null, latestShadow = null, latestShadowPerf = null;  // 탭 전환 시 차트 재렌더용(보이는 캔버스 필요)
     const CH_GRID = "rgba(139,148,158,0.10)", CH_TICK = "#8b949e";
     const CH_GREEN = "rgba(63,185,80,0.85)", CH_RED = "rgba(248,81,73,0.85)";
     const CH_BLUE = "rgba(88,166,255,0.85)", CH_AMBER = "rgba(242,204,96,0.85)";
@@ -1397,47 +1384,6 @@
     }
     const axTick = { color: CH_TICK, maxRotation: 0 };
 
-    // 성과 추이 = 채택 후보 적중률 vs universe 기회율(베이스라인). 페이퍼 P&L 곡선이 셰이크아웃
-    // 전 비어있는 동안 이게 스캐너의 실측 '성과 그래프'(채택 적중률이 베이스라인 위면 엣지 있음).
-    function renderPerfTrend(series) {
-      const el = $("spTrendChart"); if (!el || !chartOk()) return;
-      const rows = (series || []).filter(r => r.accepted_hit_rate != null || r.universe_opportunity_rate != null);
-      if (!rows.length) {
-        if (perfChart) { perfChart.destroy(); perfChart = null; }
-        $("spTrendEmpty").innerHTML = '<div class="empty">성과 데이터 누적 중 — verdict runner 일별 누적 후 표시(현재 측정값 부족)</div>';
-        return;
-      }
-      $("spTrendEmpty").innerHTML = "";
-      perfChart = upsertChart(perfChart, el, {
-        type: "line",
-        data: { labels: rows.map(r => (r.date || "").slice(5)), datasets: [
-          { label: "채택 후보 적중률", data: rows.map(r => r.accepted_hit_rate == null ? null : r.accepted_hit_rate * 100),
-            borderColor: "#3fb950", backgroundColor: "rgba(63,185,80,0.12)", fill: true, tension: 0.3, pointRadius: 4, pointHoverRadius: 6, spanGaps: true },
-          { label: "universe 기회율 (베이스라인)", data: rows.map(r => r.universe_opportunity_rate == null ? null : r.universe_opportunity_rate * 100),
-            borderColor: "#8b949e", borderDash: [5, 4], fill: false, tension: 0.3, pointRadius: 3, spanGaps: true },
-        ] },
-        options: { animation: false, responsive: true, maintainAspectRatio: false,
-          plugins: { legend: { labels: { color: CH_TICK, boxWidth: 12, padding: 12 } },
-            tooltip: { callbacks: { label: x => ` ${x.dataset.label}: ${x.parsed.y == null ? "—" : x.parsed.y.toFixed(1) + "%"}` } } },
-          scales: { x: { ticks: axTick, grid: { display: false } },
-            y: { beginAtZero: true, ticks: { color: CH_TICK, callback: v => v + "%" }, grid: { color: CH_GRID } } } },
-      });
-    }
-    function renderGateChart(gates) {
-      const el = $("shGateChart"); if (!el || !chartOk()) return;
-      const rows = gates || [];
-      if (!rows.length) { if (gateChart) { gateChart.destroy(); gateChart = null; } return; }
-      // 게이트가 차단한 종목의 forward 판정: 놓침(red) vs 정당(green). 놓침≈정당이면 과필터 신호.
-      gateChart = upsertChart(gateChart, el, {
-        type: "bar",
-        data: { labels: rows.map(r => r.gate), datasets: [
-          { label: "놓침(missed)", data: rows.map(r => r.missed_count), backgroundColor: CH_RED, borderRadius: 4 },
-          { label: "정당(good)", data: rows.map(r => r.good_count), backgroundColor: CH_GREEN, borderRadius: 4 },
-        ] },
-        options: { animation: false, responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { color: CH_TICK, boxWidth: 12, padding: 10 } } },
-          scales: { x: { ticks: axTick, grid: { display: false } }, y: { beginAtZero: true, ticks: { color: CH_TICK }, grid: { color: CH_GRID } } } },
-      });
-    }
     function renderTagLift(tags) {
       const el = $("shTagChart"); if (!el || !chartOk()) return;
       const rows = (tags || []).filter(t => t.lift != null).slice(0, 16);
@@ -1452,26 +1398,26 @@
             y: { ticks: { color: CH_TICK, font: { size: 10 } }, grid: { display: false } } } },
       });
     }
-    // P1-4: 페이퍼 실현 손익 곡선 — 일별 막대(기간 실현) + 선(누적 실현), net-of-cost(KRW). crypto
-    // ctPnlChart 동형(테스트넷→paper 경계 마커는 paper-only라 불필요). 점화 전엔 빈 곡선(정직 offline).
+    // S1/S2: 섀도우(반사실) 실현 gross 손익 곡선 — 일별 막대(기간 실현) + 선(누적 실현), KRW.
+    // 소스 = shadow_perf.pnl_series(counterfactual trade_events). 비용 D2 미배선 → gross(net 아님·정직).
+    // 봇-off / 청산 0이면 빈 곡선(정직 offline). crypto ctPnlChart 동형.
     function renderStockPnl(curve) {
       const el = $("spPnlChart"); if (!el) return;
       if (!chartOk()) { $("spPnlEmpty").innerHTML = '<div class="offline-note">Chart.js 로드 실패 (오프라인/CDN 차단)</div>'; return; }
       const rows = curve || [];
       if (!rows.length) {
         if (stPnlChart) { stPnlChart.destroy(); stPnlChart = null; }
-        $("spPnlEmpty").innerHTML = '<div class="empty">실현 손익 곡선 데이터 없음 — 페이퍼 점화(셰이크아웃) 후 청산이 쌓이면 표시</div>';
+        $("spPnlEmpty").innerHTML = '<div class="empty">실현 손익 곡선 데이터 없음 — 섀도우(shadow) 가동 후 반사실 청산이 쌓이면 표시</div>';
         return;
       }
       $("spPnlEmpty").innerHTML = "";
-      const counts = rows.map(r => Number(r.closed_count || 0));  // 일별 청산 건수 — 툴팁용
-      const barColors = rows.map(r => Number(r.realized_pnl_krw || 0) >= 0 ? CH_GREEN : CH_RED);
+      const barColors = rows.map(r => Number(r.realized_gross_krw || 0) >= 0 ? CH_GREEN : CH_RED);
       stPnlChart = upsertChart(stPnlChart, el, {
         type: "bar",
         data: { labels: rows.map(r => (r.date || "").slice(5)), datasets: [
-          { type: "bar", label: "기간 실현(KRW)", data: rows.map(r => r.realized_pnl_krw), backgroundColor: barColors,
+          { type: "bar", label: "기간 실현 gross(KRW)", data: rows.map(r => r.realized_gross_krw), backgroundColor: barColors,
             borderWidth: 0, borderRadius: 5, maxBarThickness: 18, yAxisID: "yBar", order: 2 },
-          { type: "line", label: "누적 실현(KRW)", data: rows.map(r => r.cumulative_pnl_krw), borderColor: "#f2cc60",
+          { type: "line", label: "누적 실현 gross(KRW)", data: rows.map(r => r.cumulative_gross_krw), borderColor: "#f2cc60",
             backgroundColor: "rgba(242,204,96,0.08)", borderWidth: 2.5, fill: false, tension: 0.3,
             pointRadius: 2, pointHoverRadius: 6, yAxisID: "yCum", order: 1 },
         ] },
@@ -1481,7 +1427,6 @@
           plugins: { legend: { labels: { color: CH_TICK, boxWidth: 12, padding: 12, usePointStyle: true } },
             tooltip: { callbacks: {
               label: x => ` ${x.dataset.label}: ${fmt(Number(x.parsed.y || 0))} KRW`,
-              footer: items => { if (!items || !items.length) return ""; const n = counts[items[0].dataIndex]; return (n == null) ? "" : `청산 ${n}건`; },
             } } },
           scales: {
             x: { ticks: axTick, grid: { display: false } },
@@ -1491,6 +1436,33 @@
           },
         },
       });
+    }
+
+    // S1/S2: 💰 섀도우(반사실) 매매 손익 패널 — Gen2 /api/shadow_perf(counterfactual trade_events) 집계.
+    // 상태 + gross KPI 스트립 + 일별/누적 PnL 곡선. 비용 D2 미배선 → gross만(net=None·정직).
+    // 봇-off(available=false) 또는 청산 0 → 빈 KPI("—") + 빈 곡선(가짜 0 아님).
+    function paintShadowPerf(p) {
+      p = p || {};
+      latestShadowPerf = p;
+      const k = p.kpis || {};
+      const n = k.n_closed || 0;
+      // 상태 노트 — 모드(파티션)·청산 건수·gross-only·offline 명시.
+      if (!p.available) {
+        $("spfStatus").innerHTML = '<div class="empty">섀도우 trade_events 없음 — 봇(shadow) 가동 후 반사실 청산이 쌓이면 채워집니다.</div>';
+      } else {
+        $("spfStatus").innerHTML = `<div class="muted">파티션 <b>${esc(p.mode||"counterfactual")}</b> · 청산 ${fmt(n)}건 · <b>gross</b>(비용/net은 D2 후) · 오픈 ${fmt((p.open_positions||[]).length)}</div>`;
+      }
+      $("spfKpis").innerHTML = [
+        kpi("청산 트레이드", fmt(n)),
+        kpi("승률", k.win_rate==null?"—":pct(k.win_rate*100,1), cls(k.win_rate!=null?k.win_rate-0.5:null)),
+        kpi("총 gross(KRW)", fmt(k.total_gross_krw), cls(k.total_gross_krw)),
+        kpi("기대값 R(gross)", k.expectancy_r==null?"—":num(k.expectancy_r,2)+"R", cls(k.expectancy_r), "평균 gross R/건"),
+        kpi("Profit Factor", k.profit_factor==null?"—":num(k.profit_factor,2)),
+        kpi("MaxDD(KRW)", k.max_drawdown_krw==null?"—":fmt(k.max_drawdown_krw), cls(k.max_drawdown_krw)),
+        kpi("SQN", k.sqn==null?"—":num(k.sqn,2)),
+        kpi("평균 보유(분)", k.avg_holding_min==null?"—":num(k.avg_holding_min,1)),
+      ].join("");
+      renderStockPnl(p.pnl_series || []);  // 일별 막대 + 누적 선 (gross)
     }
 
     // P1-4b: 봇 발전 — improvement_loop promotion 기록(측정 통과 = 가중 *후보 증거*, 자동 가중 아님).
@@ -1594,28 +1566,6 @@
       if (tag) { if (warnCount) { tag.style.display = "inline-block"; tag.textContent = warnCount; } else tag.style.display = "none"; }
     }
 
-    // ③ 스캐너 품질(pre-go-live 핵심 성과): 채택 적중률 vs universe 기회율 + 추이 차트.
-    function paintScannerQuality(scan, shadow) {
-      scan = scan || {}; shadow = shadow || {};
-      const of = shadow.over_filter || null;
-      renderPerfTrend(shadow.performance_series || []);
-      const acc = of ? of.accepted_hit_rate : null, univ = of ? of.universe_opportunity_rate : null;
-      const beat = (acc != null && univ != null) ? (acc - univ) * 100 : null;
-      const base = (of && of.baseline) || {};
-      const rm = of ? of.rejected_missed_rate : null;
-      $("spQualMeta").textContent = of ? `${of.label || ""}${of.report_date ? " · " + of.report_date : ""}` : "verdict 측정 대기";
-      $("spQualKpis").innerHTML = [
-        kpi("채택 픽 적중률", acc == null ? "—" : pct(acc * 100, 1),
-          beat != null ? (beat >= 0 ? "pos" : "neg") : "",
-          beat == null ? "스캐너 top-N 성공률" : `베이스라인 ${beat >= 0 ? "+" : ""}${num(beat, 1)}%p`),
-        kpi("universe 기회율", univ == null ? "—" : pct(univ * 100, 1), "muted", "전체 시장 기준선"),
-        kpi("거른-놓침율", rm == null ? "—" : pct(rm * 100, 1),
-          (rm != null && univ != null && rm >= univ) ? "neg" : "", "거른 종목이 기회였던 비율"),
-        kpi("채택 / universe", base.universe_size != null ? fmt(base.accepted_count) + " / " + fmt(base.universe_size) : "—",
-          "muted", base.accepted_hit_count != null ? `적중 ${base.accepted_hit_count}/${base.universe_hit_count}` : ""),
-      ].join("");
-    }
-
     // ⑤b 시그널 인벤토리 — engine_votes 3버킷. family score=0인 이유를 운영자에게 설명.
     function paintSignalInventory(scan) {
       const inv = (scan && scan.signal_inventory) || {};
@@ -1665,28 +1615,11 @@
     }
 
     // ── 주식봇 섀도우/성과 (페이퍼 원장 집계 + reject_tracker forward 측정) ──
+    // 주식봇 섀도우 측정(verdict·cost_model) — /api/shadow. 💰 손익 패널은 별도 paintShadowPerf(Gen2)가 담당.
     function paintShadow(s) {
       s = s || {};
       latestShadow = s;
-      const ds = s.data_status || {}, led = s.ledger || {}, sum = led.summary || {};
-      // 원장 상태/오프라인 노트
-      if (ds.ledger !== "live") {
-        $("shLedgerStatus").innerHTML = '<div class="empty">아직 기록된 섀도우 트레이드 없음 — 페이퍼 루프 점화(월요일 셰이크아웃) 후 채워집니다.</div>';
-      } else {
-        const an = led.anomalies || {};
-        const warn = (an.orphan_sells || an.bad_rows) ? ` · ⚠️ orphan_sell ${an.orphan_sells||0} / bad ${an.bad_rows||0}` : "";
-        $("shLedgerStatus").innerHTML = `<div class="muted">청산 ${sum.closed_count||0} · 미청산 ${sum.open_count||0}${esc(warn)}</div>`;
-      }
-      $("shKpis").innerHTML = [
-        kpi("청산 트레이드", fmt(sum.closed_count)),
-        kpi("승률", sum.win_rate==null?"—":pct(sum.win_rate*100,1), cls(sum.win_rate!=null?sum.win_rate-0.5:null)),
-        kpi("순손익(KRW)", fmt(sum.total_net_pnl_krw), cls(sum.total_net_pnl_krw)),
-        kpi("기대값/건", sum.expectancy_net_krw==null?"—":fmt(sum.expectancy_net_krw), cls(sum.expectancy_net_krw), "expectancy net"),
-        kpi("Profit Factor", sum.profit_factor==null?"—":num(sum.profit_factor,2)),
-        kpi("평균 보유(분)", sum.avg_holding_minutes==null?"—":num(sum.avg_holding_minutes,1)),
-      ].join("");
-      renderStockPnl(led.pnl_curve || []);  // P1-4: 일별 실현+누적 손익 곡선
-      // 비용모델(net-of-cost 적용 요율) — verdict·원장이 쓰는 단일 소스. gross 아님을 명시.
+      // 비용모델(net-of-cost 적용 요율) — verdict가 쓰는 단일 소스. gross 아님을 명시.
       const cm = s.cost_model || {};
       $("spCostModel").innerHTML =
         '<div class="subhead">비용모델 — forward verdict 적용 요율 <span class="muted">과필터·tag lift이 쓰는 비용(gross 아님). 페이퍼 P&amp;L의 net_cash도 PaperBroker가 이 요율을 단일 소스로 파생(드리프트 불가)</span></div>'
@@ -1698,34 +1631,12 @@
           `<div><div class="label">왕복(LIMIT)</div><div class="v">${cm.round_trip_limit_pct==null?"—":num(cm.round_trip_limit_pct,3)+"%"}</div></div>`,
         ].join("") + '</div>'
         + '<div class="rq-hint muted">증권거래세 0.18%는 placeholder — 발효세율로 갱신 필요. gross 수익률에서 왕복비용을 빼야 net.</div>';
-      $("shByAction").innerHTML = table(led.by_action, [
-        { key:"entry_action",label:"action" },{ key:"n",label:"n",num:true },
-        { key:"wins",label:"승",num:true },{ key:"losses",label:"패",num:true },
-        { key:"win_rate",label:"승률",num:true,render:v=>v==null?"—":pct(v*100,1) },
-        { key:"total_net_pnl_krw",label:"순손익(KRW)",num:true,render:v=>`<span class="${cls(v)}">${fmt(v)}</span>` },
-        { key:"avg_net_pnl_pct",label:"평균%",num:true,render:v=>v==null?"—":pct(v,2) },
-      ]);
-      $("shClosed").innerHTML = table(led.closed_trades, [
-        { key:"exit_at_utc",label:"청산",render:v=>fmtTs(v) },{ key:"symbol",label:"symbol" },
-        { key:"entry_action",label:"action" },{ key:"qty",label:"qty",num:true },
-        { key:"buy_fill_price",label:"매수",num:true },{ key:"sell_fill_price",label:"매도",num:true },
-        { key:"net_pnl_krw",label:"순손익",num:true,render:v=>`<span class="${cls(v)}">${fmt(v)}</span>` },
-        { key:"net_pnl_pct",label:"%",num:true,render:v=>v==null?"—":`<span class="${cls(v)}">${pct(v,2)}</span>` },
-        { key:"costs_krw",label:"비용",num:true },
-        { key:"holding_minutes",label:"보유(분)",num:true,render:v=>v==null?"—":num(v,1) },
-      ], true);
-      $("shOpen").innerHTML = table(led.open_legs, [
-        { key:"entry_at_utc",label:"진입",render:v=>fmtTs(v) },{ key:"symbol",label:"symbol" },
-        { key:"entry_action",label:"action" },{ key:"qty_open",label:"수량",num:true },
-        { key:"avg_buy_price",label:"평단",num:true },
-      ]);
       // 과필터 측정
       const of = s.over_filter;
       if (!of) {
         $("shOfMeta").textContent = "";
         $("shOverFilter").innerHTML = '<div class="empty">verdict 리포트 없음 — verdict runner 미실행</div>';
         $("shGates").innerHTML = "";
-        if (gateChart) { gateChart.destroy(); gateChart = null; }
       } else {
         $("shOfMeta").textContent = `${of.label||""}${of.report_date?" · "+of.report_date:""}`;
         const rm = of.rejected_missed_rate, uo = of.universe_opportunity_rate;
@@ -1745,7 +1656,6 @@
           { key:"good_count",label:"정당",num:true },
           { key:"recoverable_missed_per_100_admitted",label:"회복가능 놓침/100",num:true,render:v=>v==null?"—":num(v,1) },
         ]);
-        renderGateChart(of.per_gate);
       }
       // 태그 lift
       const tv = s.tag_verdict;
@@ -1769,11 +1679,11 @@
       }
     }
 
-    function paintStock(status, alerts, positions, watchlist, orders, events) {
-      // 셰이크아웃 전 트레이딩 루프는 미가동 → 빈 표 5개 대신 한 줄 정직 노트로 축약.
+    function paintStock(status, alerts, positions, watchlist) {
+      // 셰이크아웃 전 트레이딩 루프는 미가동 → 빈 표 대신 한 줄 정직 노트로 축약.
       if (!status || !status.loop_running) {
-        $("stStatus").innerHTML = '<span class="muted">트레이딩 루프 미가동 — observe(관찰) 또는 셰이크아웃 점화 시 후보·판단·이벤트가 여기 표시됩니다.</span>';
-        ["stAlerts","stPositions","stWatchNote","stWatch","stOrders","stEvents"].forEach(id => { $(id).innerHTML = ""; });
+        $("stStatus").innerHTML = '<span class="muted">트레이딩 루프 미가동 — observe(관찰) 또는 셰이크아웃 점화 시 후보·판단이 여기 표시됩니다.</span>';
+        ["stAlerts","stPositions","stWatchNote","stWatch"].forEach(id => { $(id).innerHTML = ""; });
         return;
       }
       $("stStatus").innerHTML = [
@@ -1818,14 +1728,6 @@
         { key:"missing_confirmations",label:"미충족",render:v=>(v&&v.length)?esc(v.join(",")):"—" },
         { key:"hard_blocks",label:"blocks",render:v=>(v&&v.length)?esc(v.join(",")):"—" },
       ]);
-      $("stOrders").innerHTML = table(orders, [
-        { key:"filled_at_utc",label:"time",render:v=>fmtTs(v) },{ key:"symbol",label:"symbol" },{ key:"side",label:"side" },
-        { key:"qty",label:"qty",num:true },{ key:"fill_price",label:"fill",num:true },{ key:"net_cash_krw",label:"net(KRW)",num:true },
-      ], true);
-      $("stEvents").innerHTML = table(events, [
-        { key:"ts",label:"time",render:v=>fmtTs(v) },{ key:"event_type",label:"event" },
-        { key:"record",label:"detail",render:v=>`<span class="muted mono">${esc(JSON.stringify(v)).slice(0,140)}</span>` },
-      ], true);
     }
 
     // 관찰 이력 — 후보별 일별 미진입 사유 누적 (DASH-4). observe 가동 시 매 패스 쌓임.
@@ -1871,18 +1773,20 @@
 
       // 주식봇: 안전보드 → 스캐너 품질 → 시그널 → 후보 → 페이퍼 P&L → 트레이딩 루프(휴면).
       // allSettled로 fetch — 한 엔드포인트만 실패해도 나머지 패널은 갱신(이전 2-블록 격리 복원, Codex MAJOR).
-      const stockPaths = ["/api/scan","/api/shadow","/api/status","/api/alerts","/api/positions","/api/watchlist","/api/orders","/api/events","/api/observation_history","/api/improvement"];
+      const stockPaths = ["/api/scan","/api/shadow","/api/shadow_perf","/api/status","/api/alerts","/api/positions","/api/watchlist","/api/observation_history","/api/improvement"];
       const settled = await Promise.allSettled(stockPaths.map(getJSON));
       const ok = settled.map(r => r.status === "fulfilled" ? r.value : null);
-      const [scan, shadow, status, alerts, positions, watchlist, orders, events, obsHistory, improvement] = ok;
+      const [scan, shadow, shadowPerf, status, alerts, positions, watchlist, obsHistory, improvement] = ok;
       const fails = settled.filter(r => r.status === "rejected").length;
       if (scan !== null) latestScan = scan;
       if (shadow !== null) latestShadow = shadow;
-      if (scan !== null || shadow !== null) { paintSafety(scan, shadow, status); paintScannerQuality(scan, shadow); }
-      if (shadow !== null) paintShadow(shadow);            // 게이트 기회비용 + 시그널 lift + 페이퍼 P&L + 비용모델
+      if (shadowPerf !== null) latestShadowPerf = shadowPerf;
+      if (scan !== null || shadow !== null) paintSafety(scan, shadow, status);
+      paintShadowPerf(shadowPerf);                         // 💰 섀도우(반사실) 손익 — Gen2(null=offline-honest)
+      if (shadow !== null) paintShadow(shadow);            // 과필터 + 시그널 lift + 비용모델(측정 탭)
       renderImprovement(improvement);                      // P1-4b: 봇 발전(promotion 기록) — null=offline 처리
       if (scan !== null) { paintSignalInventory(scan); paintCandidates(scan); }  // ⑤b 측정상태 + ④ 후보
-      if (status !== null) paintStock(status, alerts, positions, watchlist, orders, events);  // 트레이딩 루프(휴면)
+      if (status !== null) paintStock(status, alerts, positions, watchlist);  // 트레이딩 루프(휴면)
       paintObservationHistory(obsHistory);  // 관찰 이력 — 왜 그날 못 샀나 (DASH-4)
       const stt = (scan && scan.status) || {}, f = stt.freshness;
       if (scan === null) {
