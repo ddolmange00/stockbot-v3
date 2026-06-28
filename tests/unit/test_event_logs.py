@@ -1,30 +1,23 @@
-"""Tests for engine.measurement.event_logs — JSONL writers + MissedWinner contract.
+"""Tests for engine.measurement.event_logs — the MissedWinner contract.
 
-All writes go to tmp_path only; shared/ is never touched. Records are read back
-with read_jsonl to assert the persisted shape and run_id provenance.
+The Gen1 ``EventLogWriter`` JSONL writers were retired in D6 (live-dead — never instantiated in
+production; the learning loop records via Gen2 ``trade_events.jsonl``). MissedWinner survives as a
+contract type and is covered here.
 """
 from __future__ import annotations
 
 import pytest
 
-from engine.entry.execution.paper_broker import PaperBroker, PaperBrokerParams
 from engine.measurement.event_logs import (
-    ENTRY_DECISION_LOG,
-    MISSED_WINNER_LOG,
-    PAPER_ORDER_LOG,
-    POSITION_ACTION_LOG,
-    EventLogWriter,
     MissedWinner,
     MissedWinnerError,
     MissReason,
 )
-from engine.position.models import ManageResult, PositionAction, PositionState
 from engine.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
 )
-from engine.shared.utils.atomic_json import read_jsonl
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"
@@ -44,18 +37,6 @@ def _decision(**over) -> EntryDecision:
     return EntryDecision(**base)
 
 
-def _manage_result(**over) -> ManageResult:
-    base = {
-        "run_id": _RUN, "evaluated_at_utc": "2026-05-29T02:00:00+00:00",
-        "symbol": _SYM, "action": PositionAction.HOLD, "reason": "no_change",
-        "exit_qty": 0, "exit_price": None, "new_stop_loss": 69_400.0,
-        "new_qty_open": 100, "new_high_water": 70_500.0,
-        "new_state": PositionState.INITIAL_RISK,
-    }
-    base.update(over)
-    return ManageResult(**base)
-
-
 def _missed(**over) -> MissedWinner:
     base = {
         "schema_version": "missed_winner.v1", "run_id": _RUN,
@@ -66,77 +47,6 @@ def _missed(**over) -> MissedWinner:
     }
     base.update(over)
     return MissedWinner(**base)
-
-
-# --- writers persist each artifact's to_dict ----------------------------------
-
-class TestWriters:
-    def test_entry_decision_persists(self, tmp_path):
-        w = EventLogWriter(tmp_path)
-        w.entry_decision(_decision())
-        rows = read_jsonl(tmp_path / ENTRY_DECISION_LOG)
-        assert len(rows) == 1
-        assert rows[0]["run_id"] == _RUN
-        assert rows[0]["action"] == "ENTER_NOW"
-
-    def test_position_action_persists(self, tmp_path):
-        w = EventLogWriter(tmp_path)
-        w.position_action(_manage_result(action=PositionAction.TRAIL))
-        rows = read_jsonl(tmp_path / POSITION_ACTION_LOG)
-        assert rows[0]["action"] == "trail"
-        assert rows[0]["run_id"] == _RUN
-
-    def test_paper_order_persists(self, tmp_path):
-        fill = PaperBroker(PaperBrokerParams()).fill_entry(_decision())
-        w = EventLogWriter(tmp_path)
-        w.paper_order(fill)
-        rows = read_jsonl(tmp_path / PAPER_ORDER_LOG)
-        assert rows[0]["side"] == "buy"
-        assert rows[0]["run_id"] == _RUN
-
-    def test_missed_winner_persists(self, tmp_path):
-        w = EventLogWriter(tmp_path)
-        assert w.missed_winner(_missed()) is True
-        rows = read_jsonl(tmp_path / MISSED_WINNER_LOG)
-        assert rows[0]["candidate_type"] == "INTRADAY_MOMENTUM"
-        assert rows[0]["reason"] == "ENTRY_BLOCK"
-        assert rows[0]["detail"] == "spread_too_wide"
-
-    def test_streams_are_not_deduped(self, tmp_path):
-        w = EventLogWriter(tmp_path)
-        w.entry_decision(_decision())
-        w.entry_decision(_decision())  # identical event again -> still recorded
-        assert len(read_jsonl(tmp_path / ENTRY_DECISION_LOG)) == 2
-
-
-# --- missed_winner dedup (first-wins per symbol/date/reason) ------------------
-
-class TestMissedWinnerDedup:
-    def test_same_key_deduplicated(self, tmp_path):
-        w = EventLogWriter(tmp_path)
-        assert w.missed_winner(_missed(reference_price=70_000.0)) is True
-        assert w.missed_winner(_missed(reference_price=71_000.0)) is False
-        rows = read_jsonl(tmp_path / MISSED_WINNER_LOG)
-        assert len(rows) == 1
-        assert rows[0]["reference_price"] == 70_000.0  # first-wins baseline
-
-    def test_different_reason_not_deduped(self, tmp_path):
-        w = EventLogWriter(tmp_path)
-        w.missed_winner(_missed(reason=MissReason.ENTRY_BLOCK))
-        w.missed_winner(_missed(reason=MissReason.ENTRY_REJECT, detail="no_trigger"))
-        assert len(read_jsonl(tmp_path / MISSED_WINNER_LOG)) == 2
-
-    def test_different_symbol_not_deduped(self, tmp_path):
-        w = EventLogWriter(tmp_path)
-        w.missed_winner(_missed(symbol="005930"))
-        w.missed_winner(_missed(symbol="000660"))
-        assert len(read_jsonl(tmp_path / MISSED_WINNER_LOG)) == 2
-
-    def test_dedup_is_per_writer_instance(self, tmp_path):
-        EventLogWriter(tmp_path).missed_winner(_missed())
-        # a fresh writer (new session) does not remember -> appends again
-        assert EventLogWriter(tmp_path).missed_winner(_missed()) is True
-        assert len(read_jsonl(tmp_path / MISSED_WINNER_LOG)) == 2
 
 
 # --- MissedWinner contract ----------------------------------------------------

@@ -28,7 +28,7 @@ from dashboard.observation_reader import ObservationReader
 from dashboard.scan_reader import ScanReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
 from dashboard.shadow_reader import ShadowReader
-from dashboard.state_reader import DEFAULT_EVENT_LIMIT, DashboardReader
+from dashboard.state_reader import DashboardReader
 from dashboard.stock_chart_reader import StockChartReader
 from dashboard.ticker_names import TickerNameResolver
 
@@ -126,17 +126,9 @@ def create_app(
     def positions() -> JSONResponse:
         return JSONResponse([p.to_dict() for p in reader.state().positions])
 
-    @app.get("/api/orders")
-    def orders(limit: int = DEFAULT_EVENT_LIMIT) -> JSONResponse:
-        return JSONResponse(reader.orders(limit))
-
     @app.get("/api/alerts")
     def alerts() -> JSONResponse:
         return JSONResponse(derive_alerts(reader.state().system))
-
-    @app.get("/api/events")
-    def events(limit: int = DEFAULT_EVENT_LIMIT) -> JSONResponse:
-        return JSONResponse(reader.events(limit))
 
     @app.get("/api/scan")
     def scan_state() -> JSONResponse:

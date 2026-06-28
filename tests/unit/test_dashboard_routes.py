@@ -1,9 +1,9 @@
 """Tests for the Phase 4 read-only dashboard API.
 
-All state/log sources live under tmp_path -- shared/ is never touched. Coverage:
+All state sources live under tmp_path -- shared/ is never touched. Coverage:
 the offline fallback (no producer), a populated snapshot, a corrupt snapshot (must not
-crash), the merged event feed, alert derivation, and the read-only guarantee (no write
-routes -> POST yields 405).
+crash), alert derivation, and the read-only guarantee (no write routes -> POST yields 405).
+(The Gen1 orders / merged-events panels were retired in D6 — see test_event_logs / shadow_perf.)
 """
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 from dashboard.app import create_app
 from dashboard.state_reader import DASHBOARD_STATE_FILE
-from engine.measurement.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
@@ -20,7 +19,7 @@ from engine.shared.contracts.dashboard_state import (
     SystemStatus,
     WatchlistView,
 )
-from engine.shared.utils.atomic_json import append_jsonl, write_json
+from engine.shared.utils.atomic_json import write_json
 
 
 @pytest.fixture
@@ -124,30 +123,6 @@ class TestCorruptResilience:
         assert client.get("/api/status").json()["loop_running"] is False
 
 
-# --- orders + merged events --------------------------------------------------
-
-class TestLogs:
-    def test_orders_from_paper_log(self, client, dirs):
-        _, log_dir = dirs
-        append_jsonl(log_dir / PAPER_ORDER_LOG, {
-            "filled_at_utc": "2026-05-29T05:01:00+00:00", "symbol": "005930",
-            "side": "buy", "order_type": "market", "qty": 10, "fill_price": 70_050.0,
-            "net_cash_krw": -700_500.0,
-        })
-        orders = client.get("/api/orders").json()
-        assert len(orders) == 1 and orders[0]["side"] == "buy"
-
-    def test_events_merge_newest_first(self, client, dirs):
-        _, log_dir = dirs
-        append_jsonl(log_dir / ENTRY_DECISION_LOG, {"decided_at_utc": "2026-05-29T05:00:00+00:00", "symbol": "A"})
-        append_jsonl(log_dir / PAPER_ORDER_LOG, {"filled_at_utc": "2026-05-29T05:05:00+00:00", "symbol": "B"})
-        events = client.get("/api/events").json()
-        assert [e["event_type"] for e in events] == ["paper_order", "entry_decision"]  # newest first
-
-    def test_events_empty_when_no_logs(self, client):
-        assert client.get("/api/events").json() == []
-
-
 # --- alert derivation --------------------------------------------------------
 
 class TestAlerts:
@@ -175,7 +150,7 @@ class TestAlerts:
 # --- read-only guarantee -----------------------------------------------------
 
 class TestReadOnly:
-    @pytest.mark.parametrize("path", ["/api/status", "/api/positions", "/api/orders", "/"])
+    @pytest.mark.parametrize("path", ["/api/status", "/api/positions", "/"])
     def test_post_is_rejected(self, client, path):
         # no write routes exist -> POST must yield 405 Method Not Allowed
         assert client.post(path).status_code == 405

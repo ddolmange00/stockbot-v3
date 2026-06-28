@@ -57,9 +57,8 @@ class PortfolioState:
     # (제안 중인 이번 진입은 제외; RiskEngine이 proposed_notional을 더해 cap과 비교). risk_sizer의
     # 종목당 max_position_pct(20%)는 종목당 한도일 뿐 — 5*20% = 100% 노출을 막지 못한다. 이 집계 필드가
     # RiskEngine 레벨에서 합계 cap(max_gross_exposure_pct)을 집행한다. 라이브 order-path는
-    # order_loop._compute_gross_exposure로(holdings-external + working BUY), 섀도우 paper 경로는
-    # TradingLoop._gross_exposure_krw로 채운다(managed 포지션 + go-flat 실패 naked 재고; paper엔 working
-    # BUY가 없음 — 동일 cap을 섀도우에도 적용, naked 재고까지 세어 fail-open 차단). 0.0 = 미배선/레거시
+    # capital_accounting.compute_gross_exposure(order_loop)로 채운다(holdings-external + working BUY).
+    # (Gen1 paper TradingLoop._gross_exposure_krw 경로는 D6에서 retire — 학습루프는 Gen2 trade_events.) 0.0 = 미배선/레거시
     # 호출=비활성(default 100% cap + gross 0 → 절대 차단 안 함, 하위호환). account_equity <= 0이면 %를
     # 계산할 수 없어 체크 자체가 inert(A3 동형).
     gross_exposure_krw: float = 0.0

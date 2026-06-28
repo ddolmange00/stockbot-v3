@@ -1,9 +1,10 @@
-"""Audit log writers + the MissedWinner contract.
+"""The MissedWinner contract + Gen1 audit-log file-name constants.
 
-Each log is a type-segregated JSONL file under a single log directory. The
-writer appends one line per event via engine.shared.utils.atomic_json.append_jsonl.
-Records carry run_id provenance (memory feedback-traceability). No secrets ever
-reach these files — the source artifacts' to_dict() are already secret-free.
+The Gen1 ``EventLogWriter`` (paper-loop event sink for the retired ``TradingLoop``) was
+removed in D6 (live-dead — never instantiated in production; the live trader records via Gen2
+``trade_events.jsonl``). The log-name constants (``ENTRY_DECISION_LOG`` etc.) survive: the
+dashboard ``shadow_reader``/``state_reader`` still reference them as the canonical names when
+reading any legacy files left on disk.
 
 MissedWinner records a candidate that did NOT result in an entry (declined at
 the entry decision, or armed/queued but never triggered before session end).
@@ -18,13 +19,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
 
-from engine.entry.execution.paper_broker import PaperFill
-from engine.position.models import ManageResult
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
-from engine.shared.utils.atomic_json import append_jsonl
 from engine.shared.utils.time_utils import utc_now_iso
 
 ENTRY_DECISION_LOG = "entry_decision_log.jsonl"
@@ -142,39 +139,3 @@ class MissedWinner:
             rank=rank,
             context_score=context_score,
         )
-
-
-class EventLogWriter:
-    """Appends paper-loop events to type-segregated JSONL files in `log_dir`.
-
-    entry_decision / position_action / paper_order are genuine event streams:
-    every record is a distinct audit fact and is always written. missed_winner
-    is the exception — the same candidate can be re-declined every tick while
-    armed, which would flood the log, so it is deduplicated first-wins per
-    (symbol, trading_date, reason) within this writer's lifetime (Quant review
-    2026-05-29). append_jsonl is append-only and cannot upsert, so first-wins
-    (the price baseline when the opportunity first appeared) is the contract.
-    """
-
-    def __init__(self, log_dir: str | Path) -> None:
-        self._dir = Path(log_dir)
-        self._missed_seen: set[tuple[str, str, str]] = set()
-
-    def entry_decision(self, decision: EntryDecision) -> None:
-        append_jsonl(self._dir / ENTRY_DECISION_LOG, decision.to_dict())
-
-    def position_action(self, result: ManageResult) -> None:
-        append_jsonl(self._dir / POSITION_ACTION_LOG, result.to_dict())
-
-    def paper_order(self, fill: PaperFill) -> None:
-        append_jsonl(self._dir / PAPER_ORDER_LOG, fill.to_dict())
-
-    def missed_winner(self, record: MissedWinner) -> bool:
-        """Write a miss record unless an equivalent one was already logged this
-        session. Returns True if written, False if deduplicated."""
-        key = (record.symbol, record.trading_date, record.reason.value)
-        if key in self._missed_seen:
-            return False
-        self._missed_seen.add(key)
-        append_jsonl(self._dir / MISSED_WINNER_LOG, record.to_dict())
-        return True
