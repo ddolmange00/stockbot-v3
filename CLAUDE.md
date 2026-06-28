@@ -565,6 +565,24 @@ persist)·swing 청산일 정밀화(D7)·net 비용(D2). SSOT=docs/dashboard_red
 **다음(대표님 결정)**: 봇 가동(shadow)→대시보드에 실데이터 채우기 / DATA_LIFECYCLE D7→D2→D3(학습루프 완성) / D6
 dashboard Gen2 백엔드 retire(흐름 완전정합).
 
+**[2026-06-29 학습루프 D7+D2 완료 (대표님 "D7→D2→D3 / D6 진행하자")]**: DATA_LIFECYCLE §7 순서 구현(D0 완료 후).
+**D7 durable 페어링 ✅**(`fe727ad`·swing/재시작 cohort 선결): `ShadowBook`(observe/counterfactual·현 가동 경로)에
+in-memory book 영속+boot 복원 — `_persist()`(진입·관리 후 atomic write `<log_dir>/shadow_book.json`·fail-soft)·
+`_restore()`(boot 복원·손상→빈 book fail-soft). 복원 포지션은 **이전 run trade_id 보존** → 새 run 청산 시 TRADE_CLOSED
+가 그 trade_id 로 emit → build_closed_trades 가 ENTRY(run A)↔CLOSE(run B) 페어링 → CLOSED·cohort 편입(orphan 차단).
+full Position(high_water/stop/qty/state) 보존. observe_loop 무변경(자체완결)·gitignore `shared/logs/**/*.json` 추가.
+7테스트(cross-restart E2E·high_water·corrupt/persist fail-soft·full-exit 제거·재진입 dedup). **D2 KR 비용모델 ✅**
+(`434642c`·realized_net/R 배선): `_build_closed_outcome` 가 compute_pnl_attribution 에 비용 전달 → net/R 산출(이전
+None). commission=rate*(entry+exit notional 양측)·증권거래세=rate*exit notional(매도)·surtax=0(농특세 0.20% 번들·
+이중계상 금지). slippage 미차감(DD-3 관측가 체결·paper 이중계상 차단; size-aware=봇-가동 후·원칙 G). cost_model 주입가능
+(default DEFAULT_KR_COST). 3테스트+기존 stop_hit net=None→D2값 갱신. **pytest 4497→4507**(D7 +7·D2 +3)·회귀 0·ruff
+clean·import smoke OK. 검수=self-reviewed, no cross-model(Codex 영구중단 2026-06-28). **다음=D3 cohort runner**(⚠️
+최고위험·측정 크리티컬·세션분리): trade_events→build_closed_trades→build_cohort_stats + **계층 shrinkage 신규**
+(global→style(DAY/SWING/EVENT)→playbook) + launchd EOD ~03:00 KST. ⚠️**D1 의존성 owner 결정 필요**: 계층 shrinkage 는
+style 부모 키(playbook→style 매핑=D1 taxonomy)가 선결 — setup_archetype 자체는 이미 stamp(D0-S1)되나 *계층 키 파생*은
+미구현. → D3 전에 D1(계층 키) 먼저 / 또는 D3-flat(기존 단일 shrinkage)부터. 그 후 D4 retention + D6 구조정리(Gen1 retire+
+dashboard Gen2 이주). 잔여: paper 경로 비용/durable=paper 가동 시·대시보드 net 노출=별도 슬라이스. SSOT=flow/DATA_LIFECYCLE.md.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
