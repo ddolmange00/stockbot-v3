@@ -45,8 +45,11 @@ shared/dashboard_cache/
 shared/state/**/*.json
 shared/logs/**/*.jsonl
 shared/logs/**/*.json
+shared/logs/**/*.gz
 shared/state/**/.run_mode
 shared/logs/**/.run_mode
+# D4-S3 retention 멱등 마커 (<log_root>/.retention/<date>.done)
+shared/logs/.retention/
 
 # macOS
 .DS_Store

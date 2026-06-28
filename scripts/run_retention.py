@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""flow/10 D4-S3 — 날짜파티션 retention 배치 (launchd 래퍼·봇-off·dry-run 기본).
+
+닫힌 ``trade_events-<date>.jsonl`` 파티션을 90일 後 gzip 압축한다(가역·아카이브). **trade_events 삭제 금지**
+(정책 delete_after_days=None·감사필수). 활성 파티션(오늘 date / 최근 mtime)은 절대 미접촉. 순수 plan 은
+``engine.exit_attribution.retention``(결정론·단위테스트), 이 래퍼는 os.stat + gzip/unlink I/O + launchd.
+
+**안전**: ``--apply`` 없으면 dry-run(무엇을 할지 출력만·파일 무접촉). 압축은 멱등(.gz 존재 시 skip)·.done
+마커(``<log_root>/.retention/<date>.done``)로 같은 날 재실행 no-op(--force 우회). READ 외 네트워크/KIS/주문 무접촉.
+
+수동:
+  .venv/bin/python scripts/run_retention.py                    # dry-run 전 모드
+  .venv/bin/python scripts/run_retention.py --apply            # 실제 압축
+  .venv/bin/python scripts/run_retention.py --mode counterfactual --today 2026-09-30 --apply
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import shutil
+import sys
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+_REPO = Path(__file__).resolve().parent.parent
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
+
+from engine.exit_attribution.retention import (  # noqa: E402
+    DEFAULT_POLICIES,
+    RetentionOp,
+    parse_partition_file,
+    plan_partition_dir,
+)
+from engine.orchestration.runtime.run_mode import (  # noqa: E402
+    RunMode,
+    RunModeError,
+    parse_mode,
+    resolve_partition,
+)
+
+_KST = ZoneInfo("Asia/Seoul")
+
+
+def _mtime_date(path: Path) -> date:
+    return datetime.fromtimestamp(path.stat().st_mtime, tz=_KST).date()
+
+
+def _collect(partition_dir: Path, stem: str) -> list:
+    """파티션 디렉토리에서 ``<stem>-<date>.jsonl[.gz]`` 만 PartitionFile 로(legacy/무관 파일 미접촉)."""
+    out = []
+    if not partition_dir.is_dir():
+        return out
+    for p in sorted(partition_dir.iterdir()):
+        if not p.is_file():
+            continue
+        pf = parse_partition_file(p, stem, _mtime_date(p))
+        if pf is not None:
+            out.append(pf)
+    return out
+
+
+def _compress(path: Path) -> Path:
+    """gzip 압축(가역) — <name>.gz.tmp 로 쓰고 rename 後 원본 unlink(부분상태 회피). 반환=.gz 경로."""
+    gz = path.with_suffix(path.suffix + ".gz")
+    tmp = gz.with_name(gz.name + ".tmp")
+    with path.open("rb") as src, gzip.open(tmp, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+    tmp.replace(gz)
+    path.unlink()
+    return gz
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="flow/10 D4-S3 날짜파티션 retention 배치")
+    p.add_argument("--mode", default="all", help="RunMode 파티션 또는 'all'(전 모드). 기본 all")
+    p.add_argument("--today", default=None, help="기준일 YYYY-MM-DD(미지정=오늘 KST·결정론 테스트용)")
+    p.add_argument("--state-root", default=str(_REPO / "shared" / "state"))
+    p.add_argument("--log-root", default=str(_REPO / "shared" / "logs"))
+    p.add_argument("--apply", action="store_true", help="실제 압축/삭제 수행(미지정=dry-run)")
+    p.add_argument("--force", action="store_true", help=".done 마커 무시하고 재실행")
+    args = p.parse_args(argv)
+
+    try:
+        today = date.fromisoformat(args.today) if args.today else datetime.now(_KST).date()
+    except ValueError:
+        print(f"invalid --today {args.today!r} (expected YYYY-MM-DD)")
+        return 2
+
+    if args.mode == "all":
+        modes = list(RunMode)
+    else:
+        try:
+            modes = [parse_mode(args.mode)]
+        except RunModeError as exc:
+            print(f"invalid --mode {args.mode!r}: {exc}")
+            return 2
+
+    log_root = Path(args.log_root)
+    marker_dir = log_root / ".retention"
+    marker = marker_dir / f"{today.isoformat()}.done"
+    if marker.exists() and not args.force:
+        print(f"retention already done for {today.isoformat()} ({marker}) — skip (--force to rerun)")
+        return 0
+
+    mode_label = "DRY-RUN" if not args.apply else "APPLY"
+    compressed = deleted = kept = skipped = 0
+    for mode in modes:
+        partition = resolve_partition(mode, state_root=args.state_root, log_root=args.log_root)
+        for policy in DEFAULT_POLICIES:
+            files = _collect(partition.log_dir, policy.stem)
+            for action in plan_partition_dir(files, policy, today=today):
+                if action.op is RetentionOp.COMPRESS:
+                    compressed += 1
+                    print(f"[{mode_label}] COMPRESS {action.path}  ({action.reason})")
+                    if args.apply:
+                        _compress(action.path)
+                elif action.op is RetentionOp.DELETE:
+                    deleted += 1
+                    print(f"[{mode_label}] DELETE   {action.path}  ({action.reason})")
+                    if args.apply:
+                        action.path.unlink()
+                elif action.op is RetentionOp.KEEP:
+                    kept += 1
+                else:  # SKIP_ACTIVE / SKIP_COMPRESSED
+                    skipped += 1
+
+    print(
+        f"retention {mode_label} done (today={today.isoformat()} modes={[m.value for m in modes]}): "
+        f"compress={compressed} delete={deleted} keep={kept} skip={skipped}"
+    )
+    # .done 마커는 실제 적용(--apply) 성공 시에만 기록(dry-run 은 미기록 — 다음에 실제 실행 가능).
+    if args.apply:
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        marker.write_text(
+            f"compress={compressed} delete={deleted} keep={kept} skip={skipped}\n", encoding="utf-8"
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

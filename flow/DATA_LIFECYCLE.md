@@ -176,7 +176,13 @@ ATTENDED_PROGRAM 연계). 반사실 fill 가격 = 트리거 시점 **실관측 �
 > + writer 날짜파티션(`trade_events_filename`·None=legacy byte-identical). order_loop=order_tick 매 틱 trading_date bind
 > (now_fn 추가 read 0)·ShadowBook=consider_entry/manage 매 패스 회전(observe 24/7 데몬 overnight). 소비처 전환:
 > run_eod_cohort·dashboard ShadowPerfReader. 검수=v3-safety-reviewer(order-path·5 claim confirmed·byte-additive·
-> self-reviewed no cross-model). pytest 4549·plan=`flow/10/plan/05`. **남은 D4=S3 retention 배치+launchd·나머지 로그 클래스**.
+> self-reviewed no cross-model). pytest 4549·plan=`flow/10/plan/05`.
+> **D4-S3 retention 배치 ✅ (2026-06-29)**: 순수 planner `engine/exit_attribution/retention.py` + 래퍼 `scripts/run_retention.py`
+> (**dry-run 기본**·`--apply` 시만 변경). trade_events 90d後 gzip 압축만(가역)·**삭제 금지 코드-집행**(delete_after_days=None
+> →DELETE 0+assert)·**활성 가드 2중**(파일명 date 또는 mtime date >= today→SKIP)·legacy 미접촉·.done 멱등. .gz=아카이브
+> (raw-only reader 미포함). gitignore `*.gz`+`.retention/`. 28테스트·pytest 4552. launchd plist=**주인님 승인 대기**
+> (`com.stockbot.v3.trader.retention`·평일 03:30 KST=cohort 後). **남은 D4=나머지 로그 클래스(alerts/risk_score/rvol_band/
+> reconciliation) 날짜파티션 + reject parquet 롤업(후속 슬라이스)**.
 
 | 데이터 | 클래스 | raw 보존 | 집계후 raw 삭제 | 메커니즘 |
 |---|---|---|---|---|

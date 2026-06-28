@@ -53,9 +53,17 @@
      (rep_a==rep_b 제출/포지션/realized). round-trip(writer 날짜파티션→span→build_closed_trades) + cross-day E2E.
    **검수 = 자체 v3-safety-reviewer(order-path 렌즈·blind)**: 5 claim 전부 confirmed·CRITICAL/MAJOR 0·byte-additive.
    `self-reviewed, no cross-model`(Codex 영구중단). pytest 4522→4549·ruff clean.
-3. **D4-S3 retention 배치 + launchd**(압축/cutoff·멱등·trade_events 삭제금지·dry-run 기본). ⚠️활성 파티션 판정 =
-   파일명 date 뿐 아니라 mtime/활성 writer 도 고려(장수명 데몬이 boot-date 외 파티션에 append 가능성 — S1/S2 회전으로
-   완화됨[order_loop·ShadowBook 둘 다 per-tick/pass 회전]이나 배치는 오늘 파티션 + mtime 가드로 이중 안전).
+3. **D4-S3 retention 배치 + launchd ✅**(2026-06-29): 순수 planner `engine/exit_attribution/retention.py`
+   (`RetentionPolicy`·`plan_file`/`plan_partition_dir`·결정론·I/O 무접촉) + 래퍼 `scripts/run_retention.py`
+   (os.stat mtime + gzip/unlink·**dry-run 기본**·`--apply` 시에만 변경·`--today` 주입 결정론·.done 멱등 마커).
+   **trade_events 삭제 금지 코드-집행**: `TRADE_EVENTS_POLICY.delete_after_days=None` → DELETE 액션 0(+plan_partition_dir
+   assert 로 불변식 재확인)·90d後 gzip 압축만(가역). **활성 가드 2중**: 파일명 date >= today **OR** mtime date >= today
+   → SKIP_ACTIVE(장수명 데몬 방어). **legacy 미접촉**(date 없는 `trade_events.jsonl`=닫힘 판정 불가·planner 미매칭).
+   압축본 .gz 는 raw-only reader 미포함=아카이브(plan §39 결정·90d+ 데이터는 rolling cohort 밖·gunzip 복구). gitignore
+   `*.gz`+`.retention/` 추가. 신규 28테스트(policy 검증·planner 전 분기·script dry-run/apply/active/never-delete/멱등/
+   legacy/no-op)·pytest 4524→4552. **launchd plist=주인님 승인 대기**(`com.stockbot.v3.trader.retention`·평일 03:30 KST=
+   cohort 03:00 後 순서보장·--apply·scripts/launchd 보호경로·스크래치패드 보존). 검수=자체(dead-code/batch·order-path 무관·
+   never-delete 불변식 테스트+assert·dry-run 기본·self-reviewed no cross-model).
 4. (후속) 나머지 로그 클래스(alerts/risk_score/rvol_band/reconciliation) 날짜파티션·reject parquet 롤업.
 
 ## 검수 (자체 스택·Codex 영구중단)
