@@ -591,6 +591,22 @@ launchd(압축/cutoff·멱등·trade_events 삭제금지·dry-run·활성 파티
 **다음(대표님 /goal)=D6**(Gen1 retire[TradingLoop→EventLogWriter 4 event_logs·라이브 死] + dashboard Gen2 백엔드 이주[옛
 state_reader/shadow_reader paper_order_log → trade_events]·대시보드에 섀도우 데이터 표시). 또는 봇 가동(shadow).
 
+**[2026-06-29 D6 Gen1 retire 완료 — 죽은 TradingLoop/EventLogWriter + dashboard 라우트 제거 (`427c73b`·대표님 /goal "전체
+retire 이번 세션")]**: ⚠️**프레이밍 정정**: 대표님 D6 목표 "대시보드에 섀도우 데이터 표시"는 **이미 D4로 충족**(dashboard
+`/api/shadow_perf`→`ShadowPerfReader`가 Gen2 trade_events 읽고·D4 span-glob 으로 전 파티션 픽업). 남은 D6 = **검증된-죽은
+Gen1 hygiene**. **삭제 전 맹신금지 검증**(원칙 E·grep): `TradingLoop(`·`EventLogWriter(` production 인스턴스화 0(tests-only)·
+`/api/orders`·`/api/events` 프론트 소비 0(index.html grep 0). **제거**: ①orchestrator.py TradingLoop(520줄)+TickReport+
+frozensets+무거운 import 19개 → **`LoopParams`만**(라이브 order_loop import·stable path 보존·docstring 갱신) ②event_logs.py
+`EventLogWriter` 제거 → MissedWinner 계약+4 log-name 상수 보존(shadow_reader/state_reader 가 상수 참조) ③dashboard 죽은
+라우트 `/api/orders`·`/api/events`+`DashboardReader.orders()/events()`+`_EVENT_SOURCES`+`_tail`+`DEFAULT_EVENT_LIMIT` 제거
+(state()만 잔존) ④죽은 테스트: `test_trading_loop.py` 삭제·`test_event_logs.py`=MissedWinner 계약만·`test_dashboard_routes.py`
+=orders/events 제거. risk/models.py 스테일 주석(TradingLoop→capital_accounting) 정정. **검수=자체**(dead-code retire·order-path
+무관·full suite+import smoke+residual-ref grep 가 검증): **pytest 4549→4524**(−25=삭제된 dead-code 테스트·회귀 0)·ruff clean·
+import smoke OK·`self-reviewed, no cross-model`(Codex 영구중단). 잔여 ref grep 클린(OrderTickReport=별개 라이브 심볼). SSOT=
+DATA_LIFECYCLE §5 D6. **⇒ D4-S1+S2 + D6 (대표님 /goal) 완료.** **다음(대표님 결정)**: D4-S3 retention 배치+launchd(압축/
+cutoff·trade_events 삭제금지·활성 파티션 mtime 가드)·나머지 로그 클래스 파티션·reject parquet / 또는 봇 가동(shadow)→
+forward 데이터 축적 → 대시보드 실데이터 채우기.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
