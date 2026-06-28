@@ -59,8 +59,15 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 | **Quant Researcher** | scanner 알고리즘 설계 / family score 가중치 결정 / activation gate 조건 결정 시 | 코드 수정 금지, 분석만 |
 | **Code Mapper (Explore)** | V2/V2_1 참조 탐색 / 영향 범위 파악 / 메인 컨텍스트 오염 방지 | 코드 수정 금지 |
 
-### Codex/GPT 교차 호출 (메인 + 서브에이전트 공통, **의무**)
+### ~~Codex/GPT 교차 호출~~ — ⛔ 비활성 (대표님 2026-06-28 Codex 중단)
 
+> ⛔ **이 절 전체 비활성 (2026-06-28·비용·[[feedback-no-codex-20260628]])**: `mcp__codex__*`·`/codex-*`·`/gpt-structure`·
+> `/gemini-review`(유료 미보유) 호출 금지. "Codex 검수 없이 완료 금지"·"모델-독립 교차 의무" 폐기. **현행 검수
+> = 자체 스택 단독**(아래 "작업유형별 라우팅"의 Claude Explore/general-purpose/ollama 행 + `/deep-review` +
+> 자체 narrow-verifier + pytest/ruff/grep). 아래 원문은 **Codex 재도입 대비 보존**(주석 처리) — 복구 시 이 banner와
+> 아래 `<!-- -->` 마커 제거.
+
+<!-- ⛔ CODEX-DISABLED 2026-06-28 (보존·복구 시 이 마커 제거)
 이 레포엔 **Codex MCP**(내부 두뇌=GPT-5.x, ChatGPT **Pro 인증**)가 붙어 있다. 도구: `mcp__codex__codex`(세션 실행), `mcp__codex__codex-reply`(이어가기). 비용은 **Claude 토큰이 아니라 Pro 쿼터**(한도 넉넉)라, 적극 쓸수록 Claude 토큰을 아낀다. **대표님 상시 지침(2026-06-01): Codex와 GPT Pro를 최대한 활용하라.** 매 세션 명시 지시 없이 판단해서 동원한다.
 
 **🔒 의무화 (2026-06-02 대표님 지침) — 토큰 아끼지 마라(Pro 쿼터 널널).** 아래는 권장이 아니라 **완료 조건**이다:
@@ -104,6 +111,8 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 
 서브에이전트가 Codex/GPT Pro를 호출했으면, **sub-agent output 필수 항목에 "Codex/GPT 사용 여부 + 채택/기각 요약"을 포함**한다.
 
+<!-- /CODEX-DISABLED -->
+
 ### 단일 패스로 처리하는 것
 
 - engine/shared/ 스키마·유틸 수정
@@ -118,12 +127,18 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 3. Facts checked (직접 확인한 사실만)
 4. Files changed (없으면 `none`)
 5. Risks found
-6. 검증 backend + 채택/기각 (Codex / deep-review / narrow-verifier + 채택·기각 1줄씩, 맹신 금지)
+6. 검증 backend + 채택/기각 (deep-review / narrow-verifier + 채택·기각 1줄씩, 맹신 금지 · ⛔ Codex 중단 2026-06-28)
 7. Recommendation: apply now / defer / reject
 
 ### 작업유형별 라우팅 매트릭스 (2026-06-03 확정 — V3 모듈 기준)
 
-> **핵심 원리: Codex(gpt-5.5)의 가치 = "독립성"(내 맹점 잡기). Claude 서브에이전트의 가치 = "병렬성"(넓이·속도). 둘은 대체재 아님.**
+> ⛔ **Codex/GPT 행 비활성 (2026-06-28·[[feedback-no-codex-20260628]])**: 아래 표·트리의 🟪 Codex/GPT(`/codex-*`·
+> `mcp__codex__*`·`/gpt-structure`·`/gemini-review`) 항목은 **호출 금지**. 그 역할(안전검증·퀀트검증·구조감사·테스트
+> 빈틈·심층 리서치)은 **자체 스택**으로 대체: 검수=`/deep-review`+자체 narrow-verifier+pytest/ruff/grep(모델-독립
+> 부재 정직 표기), 리서치=`agent-reach`·ollama 웹검색·`/deep-research`. 표는 🟦 Claude(메인/Explore/general-purpose)·
+> ⬜ ollama 행만 유효. 표 본문은 Codex 재도입 대비 보존.
+
+> **핵심 원리: ~~Codex(gpt-5.5)의 가치 = "독립성"(내 맹점 잡기)~~[Codex 중단]. Claude 서브에이전트의 가치 = "병렬성"(넓이·속도).**
 > ⚠️ **Claude 서브에이전트(Explore/general-purpose)는 나(Claude)와 맹점을 공유** → "내 코드 검증해줘"는 **부적합**(같은 모델이라 같은 실수 놓침). 적대검증은 **반드시 Codex(독립 2차 모델)**.
 > ❌ **"모든 서브작업을 Codex로"는 금지** — Codex를 일꾼으로 오용(read-only·직렬) + Claude 병렬성 낭비 → 속도·완성도 다 손해.
 
@@ -154,7 +169,7 @@ Phase가 쌓일수록 매 세션 수백 토큰씩 낭비된다.
 - **불가침 floor 무시 금지**: 시크릿/KIS키/ENABLE_TRADING 방화벽·order-path 안전(합성스톱·kill·naked)·원칙 A(날조 금지)·원칙 G(미측정 팩터 라이브 가중 금지). 스킬이 이걸 건드리면 floor 우선.
 - **자율루프**: 스킬의 "유저 승인 전 코드 금지" HARD-GATE는 `/loop` 자율권한과 충돌 → autonomous 모드선 설계기록·자가검토만 하고 진행([[feedback-autonomous-loop-20260621]]).
 - **계획 SSOT**: spec/plan은 스킬 기본경로(`docs/superpowers/...`)가 아니라 **`flow/NN_*/plan`**. 별도 계획파일 금지.
-- **검수 SSOT**: requesting/receiving-code-review·verification은 보조. order-path 의무 교차는 여전히 `/codex-safety`+`/codex-redteam`+`deep-review`(internal_review.md 최상 강도).
+- **검수 SSOT**: requesting/receiving-code-review·verification은 보조. order-path 검수는 ⛔Codex 중단(2026-06-28) → `/deep-review` order-path 렌즈 다보트 + 자체 narrow-verifier + read-only 구조강제(internal_review.md 최상 강도·모델-독립 부재 정직 표기). (옛 `/codex-safety`+`/codex-redteam` 의무는 폐기·[[feedback-no-codex-20260628]].)
 - `using-superpowers`(세션 시작 탈취 메타스킬)는 ⛔세션 대기 프로토콜과 충돌 → **비활성**.
 
 ---

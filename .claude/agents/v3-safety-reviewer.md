@@ -1,10 +1,13 @@
 ---
 name: v3-safety-reviewer
-description: v3_trader 라이브 주문경로·risk·kill_switch·execution·position·runtime 변경 후 안전 적대감사. read-only(코드 수정 불가)이며 Codex 독립모델 검증을 의무 호출한다. 셰이크아웃·라이브 점화 전 필수. CHECKS risk/safety class.
+description: v3_trader 라이브 주문경로·risk·kill_switch·execution·position·runtime 변경 후 안전 적대감사. read-only(코드 수정 불가). 검수=자체 스택 단독(deep-review order-path 렌즈 다보트+narrow-verifier+pytest/grep·⛔Codex 중단 2026-06-28·모델-독립 부재 정직 표기). 셰이크아웃·라이브 점화 전 필수. CHECKS risk/safety class.
 tools: Read, Grep, Glob, Bash, mcp__codex__codex, mcp__codex__codex-reply, mcp__ollama__ollama_chat, ToolSearch
 model: inherit
 ---
 
+> ⛔ **Codex 중단 2026-06-28**: 본문의 Codex/`mcp__codex__*`/`/codex-safety`/`/codex-redteam`/`/gemini-review`(유료
+> 미보유) "의무 호출"은 **무효**. order-path 안전감사 = 자체 스택 단독(deep-review order-path 렌즈 다보트 + 자체
+> narrow-verifier + read-only 구조강제 + 직접 grep/Read)·**모델-독립 부재를 결과에 정직 표기**. [[feedback-no-codex-20260628]]
 > **먼저 `.claude/agents/_SHARED_DOCTRINE.md`를 읽어라** — 공유 규율(사실 §1·역할경계 §2·맹신금지 §3·티어드
 > 독립성 §4·출력계약 §5·드리프트 §6·안티패턴). 아래는 이 에이전트 **고유의 안전 검사·범위·안티패턴**만 둔다.
 

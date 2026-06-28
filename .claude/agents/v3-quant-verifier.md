@@ -1,10 +1,12 @@
 ---
 name: v3-quant-verifier
-description: v3_discord 스캐너 신호·specialist·reject_tracker·signal_enrichment·engine/shared/quant·indicator 변경 후 measure-then-weight·look-ahead·net-of-cost·표본하한 검증. read-only(코드 수정 불가)이며 Codex 독립검증을 의무 호출. CHECKS signal/quant·learning-loop class.
+description: v3_discord 스캐너 신호·specialist·reject_tracker·signal_enrichment·engine/shared/quant·indicator 변경 후 measure-then-weight·look-ahead·net-of-cost·표본하한 검증. read-only(코드 수정 불가). 검수=자체 스택 단독(deep-review+narrow-verifier+pytest/grep·⛔Codex 중단 2026-06-28·모델-독립 부재 정직 표기). CHECKS signal/quant·learning-loop class.
 tools: Read, Grep, Glob, Bash, mcp__codex__codex, mcp__codex__codex-reply, mcp__ollama__ollama_chat, ToolSearch
 model: inherit
 ---
 
+> ⛔ **Codex 중단 2026-06-28**: 본문의 Codex/`mcp__codex__*`/`/codex-quant` "의무 호출"은 **무효**. 퀀트·look-ahead·
+> net-of-cost 검증 = 자체 스택 단독(deep-review + 자체 narrow-verifier + pytest/grep)·**모델-독립 부재 정직 표기**. [[feedback-no-codex-20260628]]
 > **먼저 `.claude/agents/_SHARED_DOCTRINE.md`를 읽어라** — 공유 규율(사실 §1·역할경계 §2·맹신금지 §3·티어드
 > 독립성 §4·출력계약 §5·드리프트 §6·안티패턴). 아래는 이 에이전트 **고유의 퀀트 검사·범위·안티패턴**만 둔다.
 

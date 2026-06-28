@@ -1,5 +1,7 @@
 # .claude/agents — 코드화된 조직 (검증 부서)
 
+> ⛔ **Codex/`codex-*`·`/gemini-review` 비활성 (2026-06-28·[[feedback-no-codex-20260628]])**: 검수=자체 스택 단독. 카탈로그의 codex-* 슬래시 매핑은 무효(보존).
+
 > 색인일 뿐 권위 아님. 각 에이전트의 기준 SSOT 는 본문에 링크된 원본(`CHECKS.md`·`codex-*` 슬래시·`v3-quant-design` 스킬·`PROFILE.yaml`)이다. README 는 카탈로그·호출 매핑만.
 
 ## 공유 규율 + 역할 플레이북 (모든 spawn의 기본, 2026-06-09)

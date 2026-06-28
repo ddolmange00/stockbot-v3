@@ -1,5 +1,10 @@
 # 서브에이전트 공유 규율 (always-on SSOT)
 
+> ⛔ **Codex 비활성 (대표님 2026-06-28·비용·[[feedback-no-codex-20260628]])**: 본문/하위문서의 "Codex 호출·의무·
+> 교차검증" 지시는 **전부 무효**. `mcp__codex__*`·`/codex-*`·`/gemini-review`(유료 미보유) 호출 금지. 검수=자체
+> 스택 단독(`/deep-review`·자체 narrow-verifier·pytest/ruff/grep·직접 대조)·모델-독립 부재를 verdict에 정직 표기
+> (`self-reviewed, no cross-model`). 본문은 재도입 대비 보존(복구 시 banner 제거).
+
 > **이 파일 = 모든 V3 서브에이전트가 따르는 공유 규율의 단일 출처.** 코드화 에이전트(`v3-safety-reviewer`·
 > `v3-quant-verifier`)는 본문 첫 줄에서 이 파일을 가리키고, **임시 spawn(general-purpose/Explore/Plan/
 > deep-review)** 은 프롬프트에 한 줄로 임베드한다 — `이 작업은 .claude/agents/_SHARED_DOCTRINE.md 규율을
