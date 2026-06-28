@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  STOCKBOT_V3 flow/10 D4-S3 — 날짜파티션 retention 배치 launchd 스케줄.
+  목적: 닫힌 trade_events-<date>.jsonl 파티션을 90일 後 gzip 압축(가역·아카이브·trade_events 삭제 금지).
+  안전: 활성 파티션(오늘 date / 최근 mtime) 미접촉·압축 멱등(.gz skip)·.done 마커로 같은 날 재실행 no-op.
+        --apply = 실제 압축(이 배치의 목적). 수동 dry-run 은 플래그 없이 실행. READ 외 네트워크/주문 무접촉.
+  스케줄: 평일 03:30 KST — 03:00 cohort(run_eod_cohort) 後(코호트가 미압축 파티션을 먼저 읽도록 순서 보장).
+  ⚠️ 설치는 주인님 승인 後(scripts/launchd 보호 경로). 90일 미만 데이터뿐이면 압축 0(no-op·안전).
+  설치:
+    cp scripts/launchd/com.stockbot.v3.trader.retention.plist ~/Library/LaunchAgents/
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.stockbot.v3.trader.retention.plist
+  수동 1회: launchctl kickstart -k gui/$(id -u)/com.stockbot.v3.trader.retention
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.stockbot.v3.trader.retention</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
+    <string>/Users/ljm/STOCKBOT_V3/scripts/run_retention.py</string>
+    <string>--apply</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <array>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>2</integer><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>4</integer><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+    <dict><key>Weekday</key><integer>5</integer><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+  </array>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>WorkingDirectory</key>
+  <string>/Users/ljm/STOCKBOT_V3</string>
+  <key>StandardOutPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_retention.out</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/ljm/STOCKBOT_V3/logs/launchd_retention.err</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>/Users/ljm</string>
+  </dict>
+</dict>
+</plist>
