@@ -543,6 +543,28 @@ malformed skip. 신규 6테스트(E2E ShadowBook→trade_events→reader)·**pyt
 무관). **다음=S2**(index.html 주식 프론트 수술: 제거+시기상조 '측정'탭+💰 패널을 shadow_perf_reader에 연결·크립토 무접촉).
 그 후 S3(PnL/성장 3그래프)·S4(전환율+오픈/청산)·S5(playbook/히트맵)·S6(AI Reasoning/진입위치차트). SSOT=docs/dashboard_redesign.md.
 
+**[2026-06-28 주식 대시보드 재설계 S2~S6 전부 완료 (대표님 "순서대로 진행하자")]**: index.html 주식 부분만 수술(크립토
+무접촉·read-only 불변). **S2**(`8bb4995` 프론트 수술): 💰 패널→Gen2 `/api/shadow_perf`(신규 `paintShadowPerf`·gross
+KPI 8종·`renderStockPnl` gross 적응) · 제거(채택후보 성과 spQualKpis/spTrendChart+paintScannerQuality/renderPerfTrend·
+게이트 막대 shGateChart+renderGateChart·Gen1 stOrders/stEvents) · "자세한 진단"→"측정" 탭 개명(시기상조 과필터·게이트표·
+forward lift·promotion 통합·과필터는 핵심진단→측정 이동) · 죽은 /api/orders·/api/events 소비 제거(라우트는 D6 retire).
+**S3**(`8757208`): PnL 일/주/월 토글(crypto aggregatePnl 재사용) + 성장추세 3그래프(누적 gross R/롤링20 gross-R/언더워터
+R·crypto growthLine 차용·reader 신규 `_growth`=R-multiple equity curve 시드 무관 Van Tharp). 운영 KPI는 S2 spfKpis로
+충족(중복 미신설). **S4**(`ec9f218`): 후보→매매 전환 퍼널(reader 신규 `_entries`·오늘 후보 vs 반사실 진입 누적·정직노트
+동일기간 아님) + 반사실 오픈 포지션 표 + 반사실 청산 피드(reasonBadge에 Gen2 ExitReason 6종 추가). **S5**(`010de74`):
+셋업(playbook)별 성과 표(by_archetype) + 일별 수익률 히트맵(GitHub식 달력·pnl_series만·reader 무변경). **S6a**(`63626e6`):
+AI Reasoning 진입 근거 피드(reader 신규 `_reasoning_feed`=EntrySnapshot.feature_snapshot provenance·candidate_types/
+playbooks/scenario/결과·카드 R:R). **S6b**(`7d5b21e`): 진입 위치 차트 — 신규 `dashboard/stock_chart_reader.py`
+StockChartReader(pykrx 무인증 일봉·ticker_names 동형 백그라운드 캐시·fetch 주입가능·시크릿 0=no-secrets 불변 보존) +
+`/api/stock/chart` 라우트 + Lightweight Charts renderStockEntryChart(일봉 캔들 + 반사실 진입▲/청산▼/오픈 마커·
+closed_row에 entry_ts 추가). **검증**: 각 슬라이스 전체 pytest 회귀 0(4480→**4497**·reader/chart/route 테스트 11 추가)·
+ruff clean·`node --check` JS OK·import smoke OK·제거 식별자 grep 0. **봇-off 한계(정직)**: 모든 패널은 shadow 가동 후
+trade_events 누적돼야 데이터 표시(현재 빈 상태 honest)·net/비용=D2 후(현 gross R)·진입위치차트는 실 매매종목 있어야 차트.
+**잔여 후속(데이터/봇 게이트)**: 동일일 후보↔진입 전환율 일별링크·오픈포지션 현재가/MFE 라이브 join(섀도우 in-memory
+persist)·swing 청산일 정밀화(D7)·net 비용(D2). SSOT=docs/dashboard_redesign.md. **⇒ 대시보드 재설계 프로그램 완료.**
+**다음(대표님 결정)**: 봇 가동(shadow)→대시보드에 실데이터 채우기 / DATA_LIFECYCLE D7→D2→D3(학습루프 완성) / D6
+dashboard Gen2 백엔드 retire(흐름 완전정합).
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
