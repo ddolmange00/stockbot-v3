@@ -53,6 +53,7 @@ from engine.shared.contracts.trade_journal import (
     TradeSide,
     make_event_id,
 )
+from engine.shared.quant.cost_model import DEFAULT_KR_COST, KrCostModel
 from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
 
@@ -97,12 +98,16 @@ class ShadowBook:
         run_id: str,
         risk_budget_krw: float = DEFAULT_SHADOW_RISK_BUDGET_KRW,
         manage_params: ManageParams | None = None,
+        cost_model: KrCostModel | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
         self._writer = TradeJournalWriter(log_dir)
         self._run_id = run_id
         self._risk_budget_krw = float(risk_budget_krw)
+        # D2 KR 비용모델: realized_net = gross - commission(양측) - 증권거래세(매도). slippage 미차감
+        #   (paper 이중계상 차단·shadow size-aware는 봇-가동 후 원칙G). default = 검증된 2026 요율(DEFAULT_KR_COST).
+        self._cost_model = cost_model or DEFAULT_KR_COST
         # faithful mirror: order_loop 과 동일한 PositionManager(stop_hit/tp1/tp2/trail). ⚠️ manage_params
         # 미지정 = ManageParams() default(order_loop env 미설정 시와 동일) — observe 배선(S3)이 order_loop 과
         # 같은 env-tuned params 를 주입해 완전 일치시킨다(현 default = 충실한 baseline).
@@ -438,8 +443,8 @@ class ShadowBook:
         """완전청산 → ClosedOutcome(trade 전체 leg 합산·gross). 산출 불가 항목 None/UNKNOWN(honest·날조 금지).
 
         ``pos`` = 청산 트리거 직전 스냅샷(current/initial stop 으로 exit_reason 분류). closed_qty·exit VWAP =
-        모든 leg(TP1/TP2 + 최종) 누적(부분익절 trade 의 realized_gross 충실). 비용(D2)·excursions(경로 미보존)·
-        net/giveback = None.
+        모든 leg(TP1/TP2 + 최종) 누적(부분익절 trade 의 realized_gross 충실). **realized_net/R = D2 비용 차감 후
+        산출**(commission+증권거래세·slippage 제외). excursions(경로 미보존)·giveback = None(mfe_r 부재).
         """
         cls = map_exit_reason(result.reason, pos.current_stop, pos.initial_stop)
         exit_reason: ExitReason = ExitReason.UNKNOWN_RECONCILED_EXIT
@@ -453,12 +458,23 @@ class ShadowBook:
         pnl = None
         if exit_vwap is not None and exit_vwap > 0:
             try:
-                # 비용(commission/STT) loop 미보유 → realized_net/R None(추정 금지·D2). realized_gross 는 채움.
+                # D2: KR 비용 차감 → realized_net/R 산출. commission = 양측 notional * rate,
+                #   증권거래세(STT) = 매도 notional * rate(2026 0.20%·농특세 번들). surtax=0.0(번들·이중계상 금지·
+                #   compute_pnl_attribution 의 all-cost-non-None 게이트 충족). slippage 미차감(DD-3 관측가 체결·
+                #   paper 이중계상 차단; size-aware slippage 는 봇-가동 후 실체결 로그로·원칙 G).
+                cost = self._cost_model
+                entry_notional = pos.entry_price * total_qty  # 완전청산 시 total_qty == qty_initial
+                exit_notional = exit_vwap * total_qty          # = exit_notional_sum
+                commission_krw = (cost.commission_rate_pct / 100.0) * (entry_notional + exit_notional)
+                stt_krw = (cost.tax_rate_pct / 100.0) * exit_notional
                 pnl = compute_pnl_attribution(
                     target_qty=max(pos.qty_initial, total_qty),
                     closed_qty=total_qty,
                     entry_avg_fill_price=pos.entry_price,
                     exit_avg_fill_price=exit_vwap,
+                    commission_krw=commission_krw,
+                    securities_transaction_tax_krw=stt_krw,
+                    agriculture_surtax_krw=0.0,  # 농특세는 tax_rate_pct(0.20)에 번들 → 0(별도 가산 금지)
                     initial_risk_per_share_krw=pos.per_share_risk,
                 )
             except ValueError as exc:
@@ -475,7 +491,7 @@ class ShadowBook:
             holding_seconds=self._holding_seconds(sp.entry_decision_ts, now),
             max_data_age_seconds=None,
             excursions=None,  # 경로 미보존(틱당 1스냅샷) — honest None(봇 가동 후 path 추적 시 enrich)
-            giveback_r=None,  # mfe_r·realized_r(net) 둘 다 None(비용/경로 부재)
+            giveback_r=None,  # = mfe_r - realized_r 인데 mfe_r 부재(경로 미보존) → None(realized_r 은 D2 산출됨)
             pnl=pnl,
         )
 

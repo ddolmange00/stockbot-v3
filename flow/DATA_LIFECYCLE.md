@@ -124,7 +124,17 @@ ATTENDED_PROGRAM 연계). 반사실 fill 가격 = 트리거 시점 **실관측 �
   sink가 candidate.allowed_playbooks[0]을 native stamp. **trade-inert**(paper_broker는 decision.entry_price/limit만 읽음 →
   새 메타 무시·byte-identity 보존 검증).
 
-### D2 KR 비용모델 — 요율 확정·realized_net 배선 (slippage 이중계상 차단)
+### D2 KR 비용모델 — 요율 확정·realized_net 배선 (slippage 이중계상 차단) ✅ 완료(2026-06-29)
+> ✅ **shadow 경로 구현 완료**: `ShadowBook._build_closed_outcome` 가 `compute_pnl_attribution` 에 비용 전달 →
+> realized_net/realized_r 산출(이전 None). commission=`commission_rate_pct/100 * (entry_notional+exit_notional)`
+> (양측)·증권거래세=`tax_rate_pct/100 * exit_notional`(매도)·surtax=0.0(농특세는 0.20%에 번들·이중계상 금지·
+> all-cost-non-None 게이트 충족). **slippage 미차감**(DD-3 관측가 체결=slippage 가격 미반영·paper 이중계상 차단;
+> size-aware slippage 는 봇-가동 후 실체결 로그로·원칙 G = 정직 잔여). cost_model 주입가능(default DEFAULT_KR_COST=
+> 검증된 2026 요율)·observe 무변경(default). 신규 테스트 3(net/R 정확값·win net<gross·0요율 주입 net==gross) +
+> 기존 stop_hit 테스트 net=None→D2값 갱신·pytest **4504→4507**·회귀 0·ruff clean. 자체검수(self-reviewed, no
+> cross-model·Codex 중단). ⚠️**잔여**: ①paper 경로(order_loop sink)는 `PaperFill.commission_krw/tax_krw` 이미
+> 보유→ExitFillRow 운반+parity 배선 = paper 가동 시(deferred·미가동). ②대시보드 net 노출(reader net_available=
+> False·`_closed_row` net_pnl_krw=None 하드코딩)=별도 대시보드 슬라이스(데이터는 이제 trade_events 에 존재).
 - **수수료 `commission_rate_pct=0.015%`/side 유지**(KIS BanKIS 온라인 실측 0.0140527%/side와 정합·미세 보수적·유관기관
   floor 0.0036%/side는 KIS 수수료에 이미 번들 → 별도 가산 금지=이중계상).
 - **증권거래세 `tax_rate_pct=0.20%`(매도) 유지** — 2026-01-01 시행 정확(KOSPI 0.05%+농특세0.15%, KOSDAQ 0.20%; 양시장
@@ -211,7 +221,7 @@ swing trade 영구 OPEN·cohort 제외**. multi-sleeve(day+swing) 측정 전제�
 1. **D0 faithful-shadow 청산 라이프사이클**(선결·별도 plan 세션 — observe_loop 반사실 관리·청산+sink). 이게 없으면 이하 전부 죽은 배선.
 2. ~~**D7 durable 페어링**(swing cohort 구조적 선결 — sink 페어링 맵 영속+boot 복원)~~ ✅ 완료(shadow 경로·2026-06-29).
 3. **D1 setup_archetype 관통**(candidate→sidecar/observe native stamp·계층 키 저장).
-4. **D2 KR 비용모델 배선**(realized_net=commission+tax only·slippage 이중계상 차단·measure 경로 별도 주입).
+4. ~~**D2 KR 비용모델 배선**(realized_net=commission+tax only·slippage 이중계상 차단)~~ ✅ 완료(shadow 경로·2026-06-29).
 5. **D3 cohort runner**(계층 shrinkage 신규+launchd EOD·측정/리포트까지 봇-off·weight-flip은 봇-게이트).
 6. **D4 retention + D6 구조 정리**(운영 안전·날짜파티션 cross-day span 인지).
 7. (봇 가동 shadow → forward 데이터 → S4 forward IC → 차등 가중: 봇-가동 게이트·원칙 G).
