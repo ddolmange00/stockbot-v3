@@ -98,6 +98,7 @@ class ShadowPerfReader:
             "open_positions": [self._open_row(t) for t in open_trades],
             "closed_feed": [self._closed_row(t) for t in closed[-_FEED_LIMIT:]],
             "by_archetype": self._by_archetype(closed),
+            "reasoning_feed": self._reasoning_feed(open_trades, closed),
         }
 
     # ------------------------------------------------------------------ aggregations
@@ -248,6 +249,42 @@ class ShadowPerfReader:
             "holding_min": round(o.holding_seconds / 60.0, 1) if o.holding_seconds is not None else None,
             "net_pnl_krw": None,  # D2
         }
+
+    def _reasoning_row(self, t: ClosedTrade) -> dict[str, Any]:
+        """진입 근거(AI Reasoning·S6) — EntrySnapshot.feature_snapshot(scan-time 동결 provenance)에서
+        '왜 진입했나'를 그대로 surface(날조 0·look-ahead-safe). closed면 결과(gross R·사유)도 동봉."""
+        e = t.entry
+        feat = e.feature_snapshot or {}
+        def _f(key: str) -> Any:
+            v = feat.get(key)
+            return v if isinstance(v, (int, float, str, list)) else None
+        row: dict[str, Any] = {
+            "trade_id": e.trade_id,
+            "symbol": e.symbol,
+            "status": t.status.value,
+            "entry_ts": e.entry_decision_ts,
+            "setup_archetype": e.setup_archetype,
+            "entry_price_krw": e.entry_avg_fill_price_krw,
+            "candidate_types": _f("candidate_types") or [],
+            "allowed_playbooks": _f("allowed_playbooks") or [],
+            "scenario_entry": _f("scenario_entry"),
+            "scenario_stop": _f("scenario_stop"),
+            "scenario_target": _f("scenario_target"),
+            "market_cap_krw": _f("market_cap_krw"),
+            "gross_r": None,
+            "exit_reason": None,
+        }
+        if t.outcome is not None and _gross_pnl(t) is not None:
+            r = _gross_r(t)
+            row["gross_r"] = round(r, 3) if r is not None else None
+            row["exit_reason"] = t.outcome.exit_reason.value
+        return row
+
+    def _reasoning_feed(self, open_trades: list[ClosedTrade], closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+        """최근 N건 진입 근거(open + closed). 진입 ts 내림차순(최신 먼저)·날짜 없으면 후순위."""
+        rows = [self._reasoning_row(t) for t in (*open_trades, *closed)]
+        rows.sort(key=lambda r: r.get("entry_ts") or "", reverse=True)
+        return rows[:_FEED_LIMIT]
 
     def _by_archetype(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
         groups: dict[str, list[ClosedTrade]] = defaultdict(list)

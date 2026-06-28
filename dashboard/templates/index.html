@@ -215,6 +215,11 @@
         <h2>🗓️ 일별 수익률 히트맵 <span class="hint muted">청산일별 gross 손익 강도(🟩 양 / 🟥 음)</span></h2>
         <div class="body"><div id="spHeatmap"></div></div>
       </section>
+      <!-- AI Reasoning — 진입 근거 (S6) -->
+      <section>
+        <h2>🧠 AI Reasoning — 진입 근거 <span class="hint muted">왜 진입했나(scan-time 동결 provenance)·셋업·시나리오 계획·결과(최근 50)</span></h2>
+        <div class="body"><div id="spReasoning"></div></div>
+      </section>
       <!-- 오늘의 관찰 후보 -->
       <section>
         <h2>👁️ 오늘의 관찰 후보 <span class="hint muted" id="scCandMeta"></span></h2>
@@ -1537,6 +1542,41 @@
       ], 2, "R");
     }
 
+    // S6: AI Reasoning 진입 근거 피드 — reasoning_feed(feature_snapshot provenance) → 카드. 날조 0(reader 그대로).
+    function renderReasoningFeed(rows) {
+      const el = $("spReasoning"); if (!el) return;
+      rows = rows || [];
+      if (!rows.length) {
+        el.innerHTML = '<div class="empty">진입 근거 없음 — 섀도우 반사실 진입이 쌓이면 표시(scan-time provenance)</div>';
+        return;
+      }
+      const planRR = (en, st, tg) => {
+        if (en == null || st == null || tg == null) return null;
+        const risk = en - st, reward = tg - en;
+        if (!(risk > 0) || !Number.isFinite(reward)) return null;
+        return reward / risk;
+      };
+      el.innerHTML = rows.map(r => {
+        const types = (r.candidate_types || []).map(t => `<span class="badge up">${esc(t)}</span>`).join("") || '<span class="muted">—</span>';
+        const pbs = (r.allowed_playbooks || []).map(t => `<span class="badge">${esc(t)}</span>`).join("");
+        const rr = planRR(r.scenario_entry, r.scenario_stop, r.scenario_target);
+        const plan = (r.scenario_entry != null)
+          ? `진입 ${num(r.scenario_entry,0)} → 손절 <span class="neg">${r.scenario_stop==null?"—":num(r.scenario_stop,0)}</span> → 목표 <span class="pos">${r.scenario_target==null?"—":num(r.scenario_target,0)}</span>${rr!=null?` · R:R <b>${num(rr,2)}</b>`:""}`
+          : '<span class="muted">시나리오 미보유</span>';
+        const result = r.status === "CLOSED"
+          ? `${reasonBadge(r.exit_reason)} ${rBadge(r.gross_r)}`
+          : '<span class="badge">오픈</span>';
+        return `<div style="border:1px solid var(--border,#22272e);border-radius:7px;padding:8px 10px;margin-bottom:7px">
+          <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <div><b>${esc(r.symbol)}</b> ${r.setup_archetype?`<span class="badge">${esc(r.setup_archetype)}</span>`:""} <span class="muted" style="font-size:10px">${fmtTs(r.entry_ts)}</span></div>
+            <div>${result}</div>
+          </div>
+          <div style="margin-top:5px;font-size:11.5px">근거: ${types} ${pbs}</div>
+          <div style="margin-top:4px;font-size:11.5px;color:var(--muted)">계획: ${plan}</div>
+        </div>`;
+      }).join("");
+    }
+
     // S5: 일별 수익률 히트맵 — GitHub식 달력(주=열·요일=행), 셀 색=청산일 gross 강도. pnl_series 만으로 렌더.
     function renderHeatmap(series) {
       const el = $("spHeatmap"); if (!el) return;
@@ -1637,6 +1677,7 @@
         { key:"total_gross_krw",label:"총 gross(KRW)",num:true,render:v=>v==null?"—":`<span class="${cls(v)}">${fmt(v)}</span>` },
       ]);
       renderHeatmap(p.pnl_series || []);
+      renderReasoningFeed(p.reasoning_feed || []);  // S6: AI Reasoning 진입 근거
     }
 
     // P1-4b: 봇 발전 — improvement_loop promotion 기록(측정 통과 = 가중 *후보 증거*, 자동 가중 아님).

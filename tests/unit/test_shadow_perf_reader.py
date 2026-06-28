@@ -187,6 +187,32 @@ def test_entries_empty_offline(tmp_path):
     assert e == {"n_open": 0, "n_closed": 0, "n_total": 0, "n_symbols": 0}
 
 
+# ----------------------------------------------------------------- S6 AI Reasoning Feed
+def test_reasoning_feed_provenance(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # 청산(손실)
+    feed = _reader(tmp_path).state()["reasoning_feed"]
+    assert len(feed) == 1
+    r = feed[0]
+    assert r["symbol"] == "005930"
+    assert r["status"] == "CLOSED"
+    assert r["setup_archetype"] == "INTRADAY_ORB"
+    assert "INTRADAY_MOMENTUM" in r["candidate_types"]
+    assert "INTRADAY_ORB" in r["allowed_playbooks"]
+    assert r["scenario_stop"] == 70000.0  # _cand scenario_stop
+    assert r["gross_r"] == pytest.approx(-1.5)  # 결과 동봉
+    assert r["exit_reason"] == "PROTECTIVE_STOP_HIT"
+
+
+def test_reasoning_feed_open_trade(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)  # 미청산
+    feed = _reader(tmp_path).state()["reasoning_feed"]
+    assert len(feed) == 1 and feed[0]["status"] == "OPEN"
+    assert feed[0]["gross_r"] is None and feed[0]["exit_reason"] is None  # 오픈=결과 미정
+
+
 def test_malformed_line_skipped(tmp_path):
     log_dir, book = _partition(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
