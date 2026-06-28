@@ -555,6 +555,21 @@ import smoke OK·no-op 스모크 실증·trade-inert grep(ranker/family/order �
 §5 D3. **다음(DATA_LIFECYCLE §7)**: D4 retention(클래스별 티어·날짜파티션 cross-day span·launchd 멱등배치) + D6 구조정리
 (Gen1 retire+dashboard Gen2 이주). ⚠️**잔여**: 계층 shrinkage(D1 taxonomy 선결+표본 누적 후)·weight-flip(forward
 유의성 셋업당 n≥100·봇-게이트)·paper 경로 동형 cohort(paper 가동 시). 또는 대표님 봇 가동(shadow)→forward 데이터 축적.
+**+ launchd plist 설치 완료**(`com.stockbot.v3.trader.cohort` 평일 03:00 KST·주인님 승인·bootstrap+kickstart 검증 no-op exit0).
+
+**[2026-06-29 D4 retention 구현계획 작성 (대표님 "D4 날짜파티션 retention" 선택·코드0 plan만)]**: D3 다음 = §7 D4.
+자료조사(실코드): 트레이더 jsonl **전부 단일 누적 append 파일**(trade_events·alerts·risk_score_log·rvol_band_log·
+reconciliation_log) → 클래스별 age-retention **구조적 불가**(파일 일부삭제 불가·활성파일 압축=append race). 기존
+housekeeping.py=jsonl 미접촉·수동·미스케줄. **owner 결정=날짜파티션 방식**(`<name>-YYYY-MM-DD.jsonl`→닫힌 날짜
+immutable→안전 압축/cutoff). ⚠️**활성 섀도우 sink 쓰기경로+cohort reader(D3)+D7 ShadowBook 인접=신중·byte-동작
+보존·새 세션**. **plan SSOT=`flow/10/plan/05_retention_partition.md`**: ①writer 캡슐화(파티션을 writer 내부·call-site
+무변경→order_loop/observe/shadow emit byte-동작 보존)·★date 소스=session_date(KST) 주입(hidden-clock 금지·결정론)
+②reader span-glob(legacy 단일 ∪ 신규 `*-<date>.jsonl`·build_closed_trades 멱등 dedup·transition-safe 순서)
+③scope 1차=trade_events만(학습루프·D3/D7/대시보드 의존)·나머지 로그=2차 ④retention 배치 `run_retention.py`+launchd
+03:00(멱등 `.done`·압축은 닫힌 날짜만·trade_events 무한보존 삭제금지). 구현순서 D4-S1 reader 관용화+S2 writer 파티션
+(원자적·order-path 인접 검수 최상)→S3 배치+launchd→후속 나머지 클래스. gitignore `*.gz` 미커버=S3서 추가. **코드
+변경 0(plan 문서만)·pytest 4522 무영향**. **다음 세션=D4-S1+S2 구현**(reader span-glob+trade_events writer 날짜파티션·
+byte-동작 보존·round-trip·자체 deep-review order-path 렌즈). 또는 대표님 D6/봇 가동 선택.
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
