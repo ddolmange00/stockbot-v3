@@ -402,7 +402,7 @@ class ShadowBook:
         return True
 
     def consider_pending(
-        self, symbol: str, snapshot: PriceSnapshot | None, *, now: datetime
+        self, symbol: str, snapshot: PriceSnapshot | None, *, now: datetime, session_open: bool = True
     ) -> None:
         """무장된 resting limit 1건을 1틱 평가: stale reap → 체결(풀백) → 보류. order_loop resting limit 충실 미러.
 
@@ -443,7 +443,14 @@ class ShadowBook:
             return
         # 2) 체결: 관측가가 앵커로 풀백(price<=limit_price). 슬롯은 _open 이 position 으로 전환(committed 불변).
         #    gap-down(price<=stop<limit)도 여기서 체결 — 손실은 다음 틱 consider_manage 의 stop-out 으로 기록(삭제 X).
-        if snapshot is not None and snapshot.has_finite_price() and snapshot.price <= pl.limit_price:
+        #    2.6-①: 체결은 NEW market activity → session_open(연속세션∧비휴장) 일 때만. 닫혀 있으면 보류(reap 은 위에서
+        #    이미 평가됨) — order_loop resting limit 도 시장 열렸을 때만 체결(마감auction/휴장 체결 날조 차단).
+        if (
+            session_open
+            and snapshot is not None
+            and snapshot.has_finite_price()
+            and snapshot.price <= pl.limit_price
+        ):
             del self.pending_limits[symbol]
             # LIMIT 체결 = 앵커(slippage 0·내가 가격을 정함). MARKET 진입과 달리 불리 체결 없음.
             self._open(pl.provenance, entry_price=pl.limit_price, stop=pl.stop, qty=pl.qty, now=now)

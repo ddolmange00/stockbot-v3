@@ -33,8 +33,10 @@ from engine.shared.contracts.trade_journal import TradeEvent
 from engine.shared.utils.env_loader import Settings
 
 NOW = "2026-05-29T06:00:00+00:00"
-_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
-_TS = "2026-06-27T01:00:00+00:00"
+# 2.6-① shadow entry/fill 은 KR 연속세션(평일 09:00-15:20 KST)일 때만 — observe_once E2E 가 진입하려면 now 가
+# 세션시간이어야 한다. 2026-06-29 = 월요일 10:00 KST(=01:00 UTC). (직접 _run_shadow_step 호출은 session_open 기본 True.)
+_NOW = datetime(2026, 6, 29, 1, 0, 0, tzinfo=UTC)
+_TS = "2026-06-29T01:00:00+00:00"
 _FIX = Path(__file__).resolve().parents[1] / "fixtures" / "kis"
 
 
@@ -369,3 +371,59 @@ def test_shadow_enters_only_with_live_rvol(tmp_path):
         book2 = ShadowBook(rt2.partition.log_dir, run_id=rt2.run_id)
         observe_once(rt2, obs2, candidates=[cand], shadow_book=book2, now=_NOW)
     assert "000660" in book2.positions
+
+
+# ============================================================ 슬라이스 2.6-①: session/holiday gate
+# order_loop 은 entry 를 session_open(KR 연속세션 ∧ 비휴장)으로 hard-block. shadow 도 동일 — 마감auction/휴장에
+# order_loop 이 하지 않을 진입/체결을 cohort 에 날조하지 않는다. manage(보호)·stale-reap 은 세션 무관.
+
+def test_session_gate_blocks_entry_when_closed(tmp_path):
+    book = _book(tmp_path)
+    _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap()}, _NOW, session_open=False)
+    assert book.positions == {}                        # 세션 닫힘 → would_trigger 여도 진입 0
+
+
+def test_session_gate_allows_entry_when_open(tmp_path):
+    book = _book(tmp_path)
+    _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap()}, _NOW, session_open=True)
+    assert "000660" in book.positions
+
+
+def test_session_gate_blocks_pending_fill_but_allows_reap(tmp_path):
+    book = ShadowBook(tmp_path, run_id="counterfactual-x", limit_timeout_sec=60.0)
+    ev = _ev(trigger_intent="pullback_limit", limit_price=72000.0)
+    _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=73000.0)}, _NOW, session_open=True)
+    assert "000660" in book.pending_limits
+    # 세션 닫힘 + 풀백 가격이지만 체결 안 됨(보류) — order_loop resting limit 도 시장 열렸을 때만 체결.
+    _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=72000.0)}, _NOW, session_open=False)
+    assert "000660" in book.pending_limits and book.positions == {}
+    # 세션 다시 열림 → 체결.
+    _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=72000.0)}, _NOW, session_open=True)
+    assert "000660" in book.positions
+
+
+def test_shadow_session_open_helper(tmp_path):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from engine.orchestration.runtime.observe_loop import _shadow_session_open
+    no_cal = SimpleNamespace(trading_calendar=None)
+    assert _shadow_session_open(no_cal, _NOW) is True                       # 세션시간·캘린더 없음
+    sat = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)                        # 토요일
+    assert _shadow_session_open(no_cal, sat) is False                       # 주말 → 닫힘
+
+    class _Closed:
+        def is_open_day(self, d):
+            return False
+
+    class _Open:
+        def is_open_day(self, d):
+            return True
+
+    class _Unknown:
+        def is_open_day(self, d):
+            return None  # 조회불가 → fail-soft 열림(time gate 통과 시)
+
+    assert _shadow_session_open(SimpleNamespace(trading_calendar=_Closed()), _NOW) is False  # 휴장 확정
+    assert _shadow_session_open(SimpleNamespace(trading_calendar=_Open()), _NOW) is True
+    assert _shadow_session_open(SimpleNamespace(trading_calendar=_Unknown()), _NOW) is True  # None=fail-soft

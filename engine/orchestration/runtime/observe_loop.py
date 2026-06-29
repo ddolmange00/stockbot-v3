@@ -110,6 +110,7 @@ from engine.shared.contracts.feed_models import (
     PriceSnapshot,
 )
 from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.holiday_calendar import KrTradingCalendar
 from engine.shared.kis.rate_limiter import KisRateLimiter
 from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
@@ -210,6 +211,10 @@ class ObserveRuntime:
     # pre-S4 path stay byte-identical; observe main() opts into a live KisIndicatorFeed.
     indicators: IndicatorFeed = field(default_factory=NullIndicatorFeed)
     kospi_regime_feed: KospiRegimeFeed | None = None  # market-wide KOSPI regime (kospi_trend_ok dry-run)
+    # 2.6-① shadow session/holiday gate: order_loop 은 entry 를 session_open(KR 연속세션 ∧ 거래일 캘린더)으로
+    # hard-block(order_loop.py:835,2847-2854). shadow 도 동일하게 게이트해야 마감auction/공휴일에 order_loop 이
+    # 하지 않을 진입을 cohort 에 날조하지 않는다. None=time-only(휴장 캘린더 미적용·fail-soft); main() 이 주입.
+    trading_calendar: KrTradingCalendar | None = None
     # P2-6 quote-split: when a second quote-only credential is wired, the snapshot feed runs on
     # quote_client and quote_rate_limiter counts its calls (the main runtime.rate_limiter then
     # only sees account-path calls). None = single-key mode (feed shares the main client/limiter).
@@ -452,6 +457,7 @@ def build_observe_runtime(
     activation_params: ActivationParams | None = None,
     quote_stack: QuoteStack | None = None,
     indicators: IndicatorFeed | None = None,
+    enable_holiday_calendar: bool = False,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -514,12 +520,16 @@ def build_observe_runtime(
             indicators = KisIndicatorFeed(quote_client or client)
         else:
             indicators = NullIndicatorFeed()
+    # 2.6-① shadow session/holiday gate: 거래일 캘린더(KIS CTCA0903R·거래일당 1회 lazy fetch·day-cached) —
+    # order_loop 과 동일(order_loop.py:380). observe main() opt-in. None=time-only 게이트(휴장 캘린더 미적용).
+    trading_calendar = KrTradingCalendar(quote_client or client) if enable_holiday_calendar else None
     return ObserveRuntime(
         client=client, feed=feed, osm=osm, reconciler=reconciler,
         activation=activation, watcher=watcher, indicators=indicators,
         kospi_regime_feed=kospi_regime_feed,
         quote_client=quote_client,
         quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
+        trading_calendar=trading_calendar,
     )
 
 
@@ -665,10 +675,28 @@ def observe_once(
     # is the actual product of this loop). ZERO orders. Additive: report above is already final.
     if shadow_book is not None:
         try:
-            _run_shadow_step(shadow_book, candidates, entry_evals, snapshots, now or utc_now())
+            _run_shadow_step(
+                shadow_book, candidates, entry_evals, snapshots, now or utc_now(),
+                session_open=_shadow_session_open(obs, now or utc_now()),
+            )
         except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
             log.warning("shadow_step_failed", extra={"error": repr(exc)})
     return report
+
+
+def _shadow_session_open(obs: ObserveRuntime, now: datetime) -> bool:
+    """2.6-① shadow entry/fill 게이트 = order_loop 의 session_open 미러: KR 연속세션(09:00-15:20 KST·평일) ∧
+    거래일 캘린더 비휴장. 캘린더 미주입/조회불가(None)면 time-only(fail-soft·order_loop holiday_closed=False 동형).
+    캘린더 조회 예외도 fail-soft(휴장 미확정=열림으로 — 관찰을 죽이지 않음)."""
+    if not is_kr_continuous_session(now):
+        return False
+    if obs.trading_calendar is None:
+        return True
+    try:
+        return obs.trading_calendar.is_open_day(market_trading_date("KR", now).replace("-", "")) is not False
+    except Exception as exc:  # 캘린더 조회 실패 = 휴장 미확정 → 열림(fail-soft·time gate 는 이미 통과)
+        log.warning("shadow_calendar_check_failed", extra={"error": repr(exc)})
+        return True
 
 
 def _run_shadow_step(
@@ -677,6 +705,8 @@ def _run_shadow_step(
     entry_evals: dict[str, EntryEvalRow],
     snapshots: dict[str, PriceSnapshot | None],
     now: datetime,
+    *,
+    session_open: bool = True,
 ) -> None:
     """One counterfactual-shadow tick: manage held shadow positions, then open new would_trigger ones.
 
@@ -686,7 +716,13 @@ def _run_shadow_step(
     records would_trigger WITHOUT the invalidation veto, so a candidate can be would_trigger ∧ invalidated
     = the INVALIDATED label = order_loop would NOT enter). Only symbols with a finite price this pass are
     acted on (a poll gap holds — manage resumes next priced pass).
-    """
+
+    ``session_open`` (2.6-① faithful mirror of order_loop's entry gate ``allowed AND session_open``,
+    order_loop.py:835): NEW market activity (entries/arms + a resting-limit FILL) only happens during the
+    KR continuous session on a non-holiday — outside that, order_loop places/fills nothing, so neither
+    does the shadow (else it fabricates closing-auction/holiday trades the real account would never take).
+    Position MANAGE (protective) and stale-REAP still run regardless (an open commitment is tended even
+    when the market is closed — order_loop's protective path is not session-gated)."""
     # Per-symbol isolation (flow/10/plan/03 §5.4 contract): each symbol's lifecycle call is wrapped so a
     # single poisoned record (clock-skew submitted_at, malformed restore) can NEVER abort the whole shadow
     # step — without it one bad symbol silently disables ALL new shadow entries every pass (and survives
@@ -707,11 +743,16 @@ def _run_shadow_step(
     #    Always call (even on a None/gap snapshot): the stale-timeout reap is price-INDEPENDENT, so a
     #    perpetually-unpriceable pending (delisting mid-life) still gets reaped instead of leaking a slot.
     for sym in list(shadow_book.pending_limits):
-        _guard(sym, lambda sym=sym: shadow_book.consider_pending(sym, snapshots.get(sym), now=now))
-    # 3) entries/arms on would_trigger (and not invalidated — order_loop veto mirror). IMMEDIATE → enter at
-    #    the observed price; PULLBACK_LIMIT → arm a resting limit at the anchor (consider_entry routes on
-    #    intent). TriggerIntent(ev.trigger_intent) re-derives the enum from the recorded .value.
-    for candidate in candidates:
+        _guard(
+            sym,
+            lambda sym=sym: shadow_book.consider_pending(
+                sym, snapshots.get(sym), now=now, session_open=session_open,
+            ),
+        )
+    # 3) entries/arms on would_trigger (and not invalidated — order_loop veto mirror). Session-gated: no
+    #    new market activity outside the continuous session / on a holiday (order_loop entry gate mirror).
+    #    IMMEDIATE → enter at the observed price; PULLBACK_LIMIT → arm a resting limit at the anchor.
+    for candidate in candidates if session_open else ():
         ev = entry_evals.get(candidate.symbol)
         if ev is None or not ev.would_trigger or ev.invalidated:
             continue
@@ -1437,6 +1478,7 @@ def main(argv: list[str] | None = None) -> None:
         # honest no-entry (fail-closed, never a fabricated spread).
         activation_params=load_activation_params(settings),
         quote_stack=quote_stack,
+        enable_holiday_calendar=True,  # 2.6-① shadow entry/fill 을 거래일 캘린더로 게이트(휴장일 진입 날조 차단)
     )
 
     # AC-4 adaptive poll scheduler (held across passes). The budget is max CANDIDATE *snapshots* per
