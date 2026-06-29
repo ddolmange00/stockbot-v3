@@ -650,6 +650,28 @@ skip**=배치 생존·exit0·gzip 그대로). 누적+dedup 으로 **180d raw dro
 완전 완료**(S1 reader·S2 writer·S3 배치+launchd·후속 5 로그 클래스·reject parquet 롤업). SSOT=flow/10/plan/05·DATA_LIFECYCLE
 §5 D4. **남은**: 계층 shrinkage(D1 taxonomy·optional). **다음(대표님)**: 봇 가동(shadow)→forward 데이터 축적 / D6 잔여 / 새 트랙.
 
+**[2026-06-29 섀도우 봇 가동 점검 → 진입 제약 진단 → 슬라이스 1 완료 (대표님 "봇 가동시키면서 체크")]**: shadow
+모드 가동(`restart_bot.sh start`·MODE=shadow)으로 observe_loop 실시세 점검. **부팅 전 경로 정상**(discord_bot Gateway·
+trader_observe KIS 인증 auth_ok·counterfactual 파티션·주문 0·kospi_regime bull·자동스캔 catch-up→후보 37). 🚨**진입
+0 진단**: 모든 후보 would_trigger=False. 근본원인 2(코드+로그+데이터 추적): **①activation_required union(AND) 차단** —
+`activation_policy.baseline_conditions`가 후보의 여러 candidate_type 게이트를 union → 멀티-type 후보(INTRADAY_ORB+
+SWING_BREAKOUT+EVENT_DRIVEN…)가 orb_hold(orb_high 0/37 부재)·catalyst_confirm(catalyst_age_sec assemble_signals
+미배선)까지 required → 영구 NA(activation_engine: required 중 non-PASS면 PENDING) → would_trigger 영구 False. 후보는
+'ORB 또는 스윙'(OR)인데 게이트는 AND. **②spread_ok 호가 미배선** — observe `with_depth=False`(observe_loop:1381·
+rate-limit 절약) → snapshot.bid/ask None → spread_bps None → spread_ok 영구 NA(order_loop도 동일 게이트). 둘 다 NA라
+모든 후보 영구 차단 = "시스템 전체 진입 불가"(observe만 문제 아님). 대표님 결정: type별 차별화 + 호가 함께 배선, 슬라이스
+1→2→3(대시보드 시나리오 명시)→4(종목코드→한글명) 순서. **슬라이스 1 ✅ (`150d3f0`·order-path 진입로직 무변경=scanner-시점
+게이팅·최저위험)**: merge_activation_conditions/baseline_conditions에 `available_levels` 게이팅 — 신호-의존 트리거
+(orb_hold←orb_high·pre_range_hold←premarket_high·catalyst_confirm←catalyst_age_sec)는 그 정적 신호가 후보 key_levels에
+실제 있을 때만 required(없으면 영구 NA 차단 방지). **안전 게이트 spread_ok는 게이팅 대상 아님**(항상 유지·무력화 금지·
+호가는 슬라이스2). 라이브 트리거(rvol_confirm/vwap_control) 무관(진입 시점 평가). available_levels=None=기존 동작(하위호환).
+catalyst 인프라 생기면 자동 부활(AB-0004). candidate_ranker:381이 frozenset(key_levels) 전달. 신규 테스트 5·**pytest
+4582→4587 회귀 0**·ruff clean. 자체 narrow-verifier 4 불변식 TRUE(하위호환·spread_ok 항상유지·orb_high 유무별 orb_hold·
+existing 게이팅)·self-reviewed, no cross-model([[feedback-no-codex-20260628]]). **통합 검증(원칙 G·재스캔)**: orb_hold
+37→0·catalyst_confirm 12→0, spread_ok/rvol_confirm/level_respect 유지. **다음 세션=슬라이스 2 호가(bid/ask) 배선**(observe
+with_depth=True→spread_ok 실제 평가→진입 열림·poll budget 2배 rate-limit 관리·order-path 인접 deep-review 최상). 그 후
+슬라이스 3(대시보드 시나리오 유무 명시)·4(종목코드→한글명). 봇은 점검 후 정지(진입 0이라 데이터 무축적).
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
