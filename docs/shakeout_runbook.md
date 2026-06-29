@@ -90,7 +90,7 @@ ENABLE_TRADING=true 는 env 파일에서 설정(권장) — 아래는 그 상태
 
 | 프로세스 | 트리거 | 주기 | 비고 |
 |---|---|---|---|
-| trader.observe | launchd 평일 09:00 | base tick **2s**(`--interval 2`), 적응형 폴(ObserveScheduler, `OBSERVE_CALLS_PER_TICK=8`) | `--max-runtime-sec 23400`(~15:30 종료). 읽기전용·dashboard.json 생산 |
+| trader.observe | launchd 평일 09:00 | base tick **2s**(`--interval 2`), 적응형 폴(ObserveScheduler, `OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK=8`; 레거시 `OBSERVE_CALLS_PER_TICK` 폴백). with_depth=True(스냅샷당 2콜=price+호가)→spread_ok 평가 | `--max-runtime-sec 23400`(~15:30 종료). 읽기전용·dashboard.json 생산 |
 | trader.order | launchd 평일 09:00 | tick **5s**(`--interval 5`), candidate 폴 예산(P2-2, 12스냅샷/틱) | `--max-runtime-sec 23400`. ENABLE_TRADING+--enable-live-indicators 이중게이트 |
 | discord scan(장전) | launchd 평일 08:30 | 1회 | candidate 파일 생산 |
 | discord scan(intraday) | launchd 평일 10:00/11:30/13:30/14:45 | 4회 | INTRADAY_HOT 재스캔(CandidateReloader가 trader에 라이브 반영) |

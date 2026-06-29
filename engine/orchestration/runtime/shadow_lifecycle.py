@@ -39,6 +39,7 @@ from engine.position.models import (
     PositionState,
 )
 from engine.position.position_manager import PositionManager
+from engine.risk.risk_engine import RiskParams
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.contracts.trade_journal import (
@@ -101,9 +102,20 @@ class ShadowBook:
         manage_params: ManageParams | None = None,
         cost_model: KrCostModel | None = None,
         session_date: str | None = None,
+        max_positions: int | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
+        # order_loop MAX_POSITIONS parity (RiskEngine._chk_max_positions): a full book hard-blocks a
+        # NEW symbol's entry. None = RiskParams default (single source, no magic — risk_engine.py:44);
+        # observe main() injects env MAX_POSITIONS so the counterfactual book never holds more concurrent
+        # positions than the real account would. Without this the shadow over-enters in high-trigger
+        # regimes (cohort/measurement bias) and force-polls an unbounded set (HOT-cadence starvation).
+        self._max_positions = (
+            RiskParams().max_positions if max_positions is None else int(max_positions)
+        )
+        if not (math.isfinite(self._max_positions) and self._max_positions >= 1):
+            raise ValueError(f"max_positions must be finite >= 1, got {max_positions!r}")
         # session_date(KST·D4 날짜파티션): None=legacy 단일 파일(byte-identical), YYYY-MM-DD=날짜파티션.
         # observe main() 이 run 의 KR trading_date 를 주입(D4-S2). 초기값일 뿐 — consider_entry/manage 가 매 패스
         # now(KST)로 회전(order_loop bind 와 동형·cross-midnight 정확). book(shadow_book.json)·페어링 로직 무변경.
@@ -143,6 +155,12 @@ class ShadowBook:
         self._rotate_partition(now)  # D4: trade_events 를 이 패스의 KST trading_date 파티션으로 회전
         sym = candidate.symbol
         if not would_trigger or sym in self.positions:
+            return False
+        # order_loop MAX_POSITIONS parity: a full book hard-blocks a NEW symbol (sym is new past the
+        # check above). Faithful mirror of RiskEngine._chk_max_positions so the counterfactual book
+        # cannot exceed the real account's concurrent-position cap (measurement faithfulness + bounds
+        # the force-poll set so HOT candidates keep their cadence).
+        if len(self.positions) >= self._max_positions:
             return False
         entry_price = snapshot.price
         stop = candidate.scenario_stop

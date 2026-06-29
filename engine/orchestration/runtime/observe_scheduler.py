@@ -153,7 +153,8 @@ class SchedulerParams:
     def __post_init__(self) -> None:
         # Boot-time range check (was the ONE order-path param dataclass without one — Codex + deep-review
         # MAJOR). calls_per_tick flows straight from env (ORDER_CANDIDATE_SNAPSHOTS_PER_TICK /
-        # OBSERVE_CALLS_PER_TICK) via int(); a misconfigured 0 would silently freeze ALL entries forever
+        # OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK; legacy OBSERVE_CALLS_PER_TICK fallback) via int(); a
+        # misconfigured 0 would silently freeze ALL entries forever
         # (budget 0 → select_due returns []) and a NEGATIVE value would slice `held_list[:neg]` and drop
         # held — both must fail LOUD at boot, not degrade silently. Mirrors the order_loop dataclasses'
         # fail-closed __post_init__.

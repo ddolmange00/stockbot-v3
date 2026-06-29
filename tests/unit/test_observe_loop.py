@@ -273,6 +273,123 @@ def test_entry_dry_run_in_redacted_summary(tmp_path):
     assert "000660" in red["entry_evals"]
 
 
+# --------------------------- slice 2: 호가(spread_ok) 배선 ---------------------------
+# spread_ok is the UNIVERSAL baseline activation condition (always required on real candidates,
+# merged in by candidate_ranker via merge_activation_conditions). Before slice 2 the observe loop
+# polled with_depth=False → snapshot.bid/ask None → spread_bps omitted → spread_ok permanently NA →
+# would_trigger 영구 False → 섀도우 진입 0. These tests pin that with depth ON the live book drives the
+# gate (the order_loop already polls full depth — this is parity), and that depth OFF blocks (the
+# diagnosis), so the regression can never silently return.
+
+def _spread_gated_candidate(symbol: str = "000660", *, orb_high: float = 72000.0) -> CandidateItem:
+    """A candidate carrying spread_ok in activation_required, exactly as candidate_ranker merges it
+    (universal baseline). orb_high below the live price (72600) → watcher IMMEDIATE."""
+    return replace(
+        _candidate(symbol, orb_high=orb_high),
+        activation_required=("spread_ok", "rvol_confirm"),
+    )
+
+
+def test_spread_ok_evaluates_pass_from_live_book_with_depth(tmp_path):
+    # Default book (bid 72500 / ask 72600) → ~13.8 bps spread < every tier reject bar → PASS.
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)  # default with_depth=True (the production main() now matches)
+        report = observe_once(rt, obs, candidates=[_spread_gated_candidate()])
+    snap = report.snapshots["000660"]
+    assert snap is not None and snap.bid == 72500.0 and snap.ask == 72600.0  # depth was fetched
+    row = report.entry_evals["000660"]
+    assert "spread_ok" not in row.unmet  # the live book drove the gate to PASS (not a blank NA)
+
+
+def test_spread_ok_fails_on_wide_book_with_depth(tmp_path):
+    # Wide book (bid 72000 / ask 72600) → ~83 bps spread > the loosest tier reject (50) → FAIL.
+    # Asserts the SPREAD-specific outcome only: spread_ok joins unmet. (would_trigger is intentionally
+    # NOT asserted here — it is overdetermined by rvol_confirm NA in this fixture, so it would carry no
+    # spread signal; the spread_ok membership IS the precise signal.)
+    wide = {"rt_cd": "0", "output1": {"bidp1": "72000", "askp1": "72600"}}
+    rt, http = _runtime(tmp_path, _router(book=wide))
+    with http:
+        obs = build_observe_runtime(rt)
+        report = observe_once(rt, obs, candidates=[_spread_gated_candidate()])
+    row = report.entry_evals["000660"]
+    assert "spread_ok" in row.unmet           # toxic spread blocks (the gate is doing its job)
+
+
+def test_spread_ok_na_blocks_when_depth_off(tmp_path):
+    # Regression guard for the 진입 0 diagnosis: with_depth=False → no orderbook call → bid/ask None →
+    # spread_bps omitted → spread_ok NA → blocks. This is the state the production loop was stuck in.
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt, with_depth=False)
+        report = observe_once(rt, obs, candidates=[_spread_gated_candidate()])
+    snap = report.snapshots["000660"]
+    assert snap is not None and snap.bid is None and snap.ask is None  # no depth fetched
+    row = report.entry_evals["000660"]
+    assert "spread_ok" in row.unmet           # NA (honest blank) hard-blocks the universal gate
+
+
+# ----- slice 2: main() call-site wiring (the production daemon, not the build_* default) -----
+# All of slice 2's behavioral change lives in main(): the with_depth=True flip and the
+# OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK env chain. The build_observe_runtime DEFAULT is already True,
+# so the spread tests above would stay green even if someone reverted main()'s arg back to False
+# (the exact 진입 0 regression). These tests pin the ACTUAL call site by capturing what main() passes.
+
+def _write_observe_env(tmp_path, **extra) -> Path:
+    lines = [
+        "KIS_ENV=paper", f"KIS_BASE_URL={PAPER_URL}",
+        f"KIS_APP_KEY={'k' * 36}", f"KIS_APP_SECRET={'s' * 180}",
+        f"KIS_ACCOUNT_NO={ACCT}", "KIS_ACCOUNT_PD=01", "ENABLE_TRADING=false",
+        f"SHARED_STATE_DIR={tmp_path / 'state'}", f"SHARED_LOG_DIR={tmp_path / 'logs'}",
+    ]
+    lines += [f"{k}={v}" for k, v in extra.items()]
+    p = tmp_path / "trader.observe.env"
+    p.write_text("\n".join(lines) + "\n")
+    return p
+
+
+def _run_main_capturing(tmp_path, monkeypatch, **env_extra) -> dict:
+    """Invoke observe_loop.main() with build_observe_runtime + run_observe_loop stubbed so we capture
+    the production call-site args without any network or real loop. build_live_runtime runs for real
+    (network-free by contract) so the env→partition→ShadowBook wiring is genuinely exercised."""
+    import engine.orchestration.runtime.observe_loop as ol
+    captured: dict = {}
+
+    def _fake_build_observe_runtime(runtime, **kwargs):
+        captured["with_depth"] = kwargs.get("with_depth")
+        return object()  # run_observe_loop is stubbed → the obs is never used
+
+    def _fake_run_observe_loop(runtime, obs, **kwargs):
+        captured["calls_per_tick"] = kwargs["scheduler"]._p.calls_per_tick
+
+    monkeypatch.setattr(ol, "build_observe_runtime", _fake_build_observe_runtime)
+    monkeypatch.setattr(ol, "run_observe_loop", _fake_run_observe_loop)
+    env = _write_observe_env(tmp_path, **env_extra)
+    ol.main(["--env-file", str(env)])
+    return captured
+
+
+def test_main_passes_with_depth_true_and_default_budget(tmp_path, monkeypatch):
+    captured = _run_main_capturing(tmp_path, monkeypatch)
+    assert captured["with_depth"] is True      # 진입 0 회귀 차단: 프로덕션 데몬이 호가를 폴링한다
+    assert captured["calls_per_tick"] == 8     # default snapshot budget when no env override
+
+
+@pytest.mark.parametrize(
+    "env_extra, expected",
+    [
+        ({"OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK": "5"}, 5),          # honest name wins
+        ({"OBSERVE_CALLS_PER_TICK": "3"}, 3),                        # legacy fallback honored
+        ({"OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK": "6",
+          "OBSERVE_CALLS_PER_TICK": "9"}, 6),                        # new takes precedence over legacy
+    ],
+)
+def test_main_budget_env_fallback_chain(tmp_path, monkeypatch, env_extra, expected):
+    captured = _run_main_capturing(tmp_path, monkeypatch, **env_extra)
+    assert captured["with_depth"] is True
+    assert captured["calls_per_tick"] == expected
+
+
 # --------------------------- fail-fast / fail-loud ---------------------------
 
 

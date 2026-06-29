@@ -672,6 +672,29 @@ existing 게이팅)·self-reviewed, no cross-model([[feedback-no-codex-20260628]
 with_depth=True→spread_ok 실제 평가→진입 열림·poll budget 2배 rate-limit 관리·order-path 인접 deep-review 최상). 그 후
 슬라이스 3(대시보드 시나리오 유무 명시)·4(종목코드→한글명). 봇은 점검 후 정지(진입 0이라 데이터 무축적).
 
+**[2026-06-29 진입게이트 슬라이스 2 ✅ 호가 배선 + shadow MAX_POSITIONS 캡 (대표님 "deep-review 최상 강도 진행")]**:
+observe `with_depth=False→True`(observe_loop main()). snapshot.bid/ask 라이브 폴링 → assemble_signals spread_bps 도출
+→ **universal spread_ok 실제 평가**(이전 영구 NA → activation PENDING → would_trigger 영구 False). order_loop은 이미
+with_depth=True → **parity 맞추기**. **order_loop.py(실 주문경로) 무접촉 diff 0**(observe=read-only/counterfactual·주문/
+체결/사이징 코드 없음). 폴 예산 env `OBSERVE_CALLS_PER_TICK`→`OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK` 개명(레거시 폴백·
+기본 8·단위=스냅샷·depth면 콜 2배). **🔑 결정적 통찰(deep-review 적출)**: with_depth 플립이 그동안 휴면
+(would_trigger 영구 False → shadow_lifecycle 한 번도 실행 안 됨)이던 **shadow 반사실 거래 경로 전체를 처음 가동**.
+**deep-review 최상(자체 하니스 53 agent·order-path 렌즈·멀티보트 refute·loop-until-dry·self-reviewed no cross-model
+[Codex 영구중단]) → 11 confirmed(MAJOR 2·MINOR 4·NIT 5)**, 전부 맹신금지 실코드 대조. **대표님 결정=권장안(캡+테스트
+지금·나머지 전용 후속)**. ⟶ **지금 수정 4건**: ①ShadowBook **MAX_POSITIONS 캡**(shadow_lifecycle.py consider_entry·
+order_loop `RiskEngine._chk_max_positions` 정확한 미러[새 심볼∧open≥max 차단·consider_manage 무영향]·env MAX_POSITIONS/
+RiskParams 단일소스·**MAJOR-1 무한누적+force-poll HOT-cadence starve 근원 차단**·MINOR shadow parity 동시 해소)
+②main() 콜사이트 테스트(with_depth=True+env 체인 캡처·build_observe_runtime default True라 revert해도 green이던 갭 차단)
+③주석 정확성(rate-limiter=reactive backstop·proactive cap OFF·sequential latency가 실제 pacing) ④spread 테스트 과결정
+would_trigger assert 정리(rvol NA가 강제 → spread 신호 0). **pytest 4587→4597**(신규 10: spread 3·main 4·cap 3)·ruff
+clean·import smoke OK·order_loop.py diff 0 실증. **다음=슬라이스 2.5(라이브 shadow 가동 전 필수 게이트·전용 세션) =
+shadow 충실도 하드닝**: ⓐ**PULLBACK_LIMIT 시장가 진입**(MAJOR-2·`_TRIGGERING_INTENTS`에 PULLBACK_LIMIT → would_trigger →
+shadow가 snapshot.price[앵커 위] 즉시 진입; order_loop은 앵커 resting limit·풀백 시만 체결 → 팬텀 진입+per_share_risk
+오가격→풀백 cohort 양방향 왜곡) → resting-limit 반사실 모델링(stateful) ⓑ**emit-before-persist 재시작 청산 이중계상**
+(MINOR·D7·event_id가 관측 fill 가격 포함→replay dedup 실패) → deterministic event_id ⓒ**kill-switch 빈 워치리스트 거짓
+표시**(MINOR·pre-existing 대시보드·depth 무관). NIT 5(레거시 env 재해석·depth 실패 backoff 부재 등)=수용/주석. ⚠️봇 정지
+상태라 즉시 데이터 오염 없으나, 라이브 shadow 전 슬라이스 2.5 안 하면 cohort 오염(원칙 G). 그 후 3 대시보드 시나리오·4 한글명.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로

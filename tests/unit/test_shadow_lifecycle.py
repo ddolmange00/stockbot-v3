@@ -221,6 +221,30 @@ def test_invalid_risk_budget_rejected(tmp_path):
         ShadowBook(tmp_path, run_id=_RUN_ID, risk_budget_krw=float("nan"))
 
 
+# ----------------------------------------------------- MAX_POSITIONS parity (order_loop 미러)
+def test_max_positions_caps_new_symbol_entries(tmp_path):
+    # order_loop RiskEngine._chk_max_positions parity: a full book hard-blocks a NEW symbol so the
+    # counterfactual cohort never records more concurrent positions than the real account would
+    # (deep-review MAJOR: with would_trigger now live, an uncapped book over-enters in trending regimes).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, max_positions=2)
+    assert book.consider_entry(_cand("000001"), _snap("000001"), would_trigger=True, now=_NOW) is True
+    assert book.consider_entry(_cand("000002"), _snap("000002"), would_trigger=True, now=_NOW) is True
+    # third DISTINCT symbol → book full → blocked (not an order; honest no-entry)
+    assert book.consider_entry(_cand("000003"), _snap("000003"), would_trigger=True, now=_NOW) is False
+    assert set(book.positions) == {"000001", "000002"}
+
+
+def test_max_positions_default_mirrors_riskparams(tmp_path):
+    from engine.risk.risk_engine import RiskParams
+    book = ShadowBook(tmp_path, run_id=_RUN_ID)  # no override
+    assert book._max_positions == RiskParams().max_positions
+
+
+def test_invalid_max_positions_rejected(tmp_path):
+    with pytest.raises(ValueError):
+        ShadowBook(tmp_path, run_id=_RUN_ID, max_positions=0)
+
+
 # ================================================================= D0-S2 관리·청산
 # entry=72000 stop=70000 R=2000 qty=50 (budget 100k). tp1=74000 tp2=76000 breakeven=72000.
 def _entered(tmp_path) -> ShadowBook:

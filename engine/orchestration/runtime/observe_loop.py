@@ -94,6 +94,7 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     ShadowBook,
 )
 from engine.position.models import ManageParams
+from engine.risk.risk_engine import RiskParams
 from engine.risk.risk_sizer import classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import (
@@ -1378,18 +1379,39 @@ def main(argv: list[str] | None = None) -> None:
         enable_kospi_regime=True,  # surfaces the BULL/SIDEWAYS/BEAR cohort LABEL (measure-first, not a gate)
         enable_live_indicators=True,  # D0-S4: live rvol → would_trigger parity with the order loop
         # (so faithful-shadow actually fires entries). rvol on the quote client; 1 daily fetch/symbol/day.
-        with_depth=False,  # AC-4 FIX#1: 1 KIS call/snapshot so calls_per_tick == symbols/tick (depth
-        # would double the poll budget). Spread is then an honest blank, not fabricated.
+        with_depth=True,  # 슬라이스 2 호가 배선: FULL depth (price + orderbook = 2 KIS calls/snapshot) so
+        # snapshot.bid/ask are live → spread_bps is derived → the universal spread_ok gate ACTUALLY
+        # evaluates (was permanently NA → would_trigger 영구 False → 진입 0). This brings observe to
+        # order_loop parity (order_loop already polls with_depth=True). The doubled call volume is
+        # managed: (a) shadow mode runs observe ALONE (order_loop is OFF — restart_bot.sh MODE=shadow), so
+        # no cross-process rate-limit contention; (b) quote-split (KIS_QUOTE_* → quote_stack) moves the
+        # polling off the main key; (c) the scheduler budget is in SNAPSHOTS (each now = 2 calls), default
+        # 8 → ~16 candidate calls/tick < order_loop's ~24, and the force-poll set is bounded by the new
+        # MAX_POSITIONS parity cap on ShadowBook (a full book can't grow the poll set without limit). The
+        # SEQUENTIAL per-call network latency is the actual pacing — each get_snapshot blocks — so the
+        # only effect of doubling is a longer wall-clock cadence per tick (the inherent "2배" cost), not
+        # an API-error storm; the per-key rate limiter is a REACTIVE backstop (proactive cap OFF by
+        # default), not the primary throttle. An orderbook fetch gap leaves bid/ask None → spread_ok NA →
+        # honest no-entry (fail-closed, never a fabricated spread).
         activation_params=load_activation_params(settings),
         quote_stack=quote_stack,
     )
 
-    # AC-4 adaptive poll scheduler (held across passes). calls_per_tick = max CANDIDATE snapshots per
+    # AC-4 adaptive poll scheduler (held across passes). The budget is max CANDIDATE *snapshots* per
     # cycle (current holdings are ALWAYS polled on top, so total snapshots = budget + #holdings — in
-    # observe that is ~0-1); env-tunable; per-candidate cadence emerges from tier + KIS latency.
+    # observe that is ~0-1); per-candidate cadence emerges from tier + KIS latency. Env unit = SNAPSHOTS
+    # (each = 2 KIS calls now that with_depth=True), mirroring the order loop's
+    # ORDER_CANDIDATE_SNAPSHOTS_PER_TICK. OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK is the honest name;
+    # OBSERVE_CALLS_PER_TICK is read as a deprecated fallback (was accurate when depth was off and 1
+    # snapshot == 1 call).
+    snapshots_per_tick = (
+        settings.get("OBSERVE_CANDIDATE_SNAPSHOTS_PER_TICK")
+        or settings.get("OBSERVE_CALLS_PER_TICK")
+        or "8"
+    )
     scheduler = ObserveScheduler(
         SchedulerParams(
-            calls_per_tick=int(settings.get("OBSERVE_CALLS_PER_TICK", "8") or "8"),
+            calls_per_tick=int(snapshots_per_tick),
             base_tick_sec=args.interval,
         ),
         jitter=default_jitter,
@@ -1461,6 +1483,10 @@ def main(argv: list[str] | None = None) -> None:
         # D4 날짜파티션: counterfactual trade_events 를 trade_events-<date>.jsonl 로(닫힌 날짜 immutable).
         # session_date = run 의 KR trading_date(_write_dashboard 의 market_trading_date("KR") 와 동일 소스).
         session_date=market_trading_date("KR"),
+        # order_loop MAX_POSITIONS parity: SAME env + RiskParams default the order loop uses
+        # (order_loop.py:3909) so the counterfactual book cannot exceed the real account's
+        # concurrent-position cap — faithful-shadow measurement + bounds the force-poll set.
+        max_positions=settings.get_int("MAX_POSITIONS", RiskParams().max_positions),
     )
 
     run_observe_loop(
