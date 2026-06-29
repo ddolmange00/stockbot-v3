@@ -757,6 +757,21 @@ entry_arrival=slipped fill(slippage 귀속)·nominal_equity notional-cap 선택�
 production config 통합·blind-stale wiring). **다음=2.7 잔여 / 슬라이스 3(대시보드 시나리오 명시)·4(종목코드→한글명)**.
 봇 정지(데이터 무축적·라이브 shadow 전 충실도 sweep 완료=대표님 "결과 좋으면 소액 실계좌 전환" 게이트 충족 방향).
 
+**[2026-06-30 전략 결정 — 국장 알파 살 붙이기 트랙 진입 (크립토 비교 후 대표님 결정)]**: 크립토 자매봇 매매과정
+정밀 매핑(Explore+직접 정독)·비교. **결론**: 둘 다 7계층(observe→decide→risk→execute→manage→learn) 동일 골격이나
+크립토는 **딥리서치→설계→구현으로 알파 살을 다 붙이고 가동**(graded conviction 진입·Half-Kelly+shrinkage·18 관리모듈
+LIVE 배선·닫힌 학습루프). 주식봇은 **뼈대(engine/ 갈아엎기)+측정충실 shadow(슬라이스 2~2.6)까지·알파 살 미착수**.
+⚠️**프레이밍 정정**(대표님 지적): 크립토가 "build-fast"가 아니라 *조기 가동→오염 데이터→갈아엎기* 중 = 조기가동이
+실수(V2 사망·원칙 G와 동일). → 제 "봇 가동 먼저" 추천 **철회**. **옳은 방법=뼈대→딥리서치→설계→구현(살)→가동.**
+**대표님 결정**: ①국장 알파 살 완성 → ②shadow 가동 실제작동 확인 → ③미장(별도 설계·V2 참조·시간대/API 성격 달라
+국장에 끼워넣지 않음). 미장 지금 손대면 이도저도. **국장 살 프로그램**(foundational-first·한 세션 1컴포넌트·SSOT=
+memory project-kr-alpha-flesh-track-20260630): **A graded conviction 진입+사이징**(고정-R→연속등급×fractional-Kelly+
+소표본 shrinkage+scout tier=AB-0009/0008·크립토 grade/kelly ref·**시작 추천**)→B 능동관리 거버너(flow/09 배선+dynamic-TP
+재앵커/reverse/persona·크립토 18 manage)→C scale-in/pyramiding(tranche_plan)→D multi-sleeve→E 학습 폐회로(shadow 가동
+후 Stage-2). **2-Stage**(구조=문헌 prior 딥리서치→shadow 가동→실데이터 정합·크립토식)·살은 **shared decider 계층**에
+지어 shadow+order_loop 공용·검수=자체 deep-review(Codex 영구중단). 코드 변경 0(전략 결정·memory/STATUS만). **다음=
+A graded conviction 진입 딥리서치(대표님 시작점 확정 시).** 2.7 잔여(daily-loss/drawdown gate 등)는 살 프로그램 B/E에 흡수.
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
