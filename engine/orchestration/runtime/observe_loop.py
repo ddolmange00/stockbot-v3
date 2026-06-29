@@ -1525,6 +1525,9 @@ def main(argv: list[str] | None = None) -> None:
         limit_timeout_sec=settings.get_float(
             "SHADOW_LIMIT_TIMEOUT_SEC", DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC
         ),
+        # 실거래 충실 slippage(2.6-③): MARKET 체결(IMMEDIATE 진입·청산 SELL)을 관측가보다 불리하게 — net-R 이
+        # 실거래를 예측해야 소액 실계좌 전환 결정이 건전(원칙 G). 기본 ON(SHADOW_APPLY_SLIPPAGE=0 으로 OFF 가능).
+        apply_slippage=settings.get_bool("SHADOW_APPLY_SLIPPAGE", True),
     )
 
     run_observe_loop(

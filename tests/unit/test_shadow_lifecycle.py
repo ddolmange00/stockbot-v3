@@ -760,6 +760,64 @@ def test_pending_limit_survives_restart_then_fills(tmp_path):
     assert book2.positions["005930"].position.entry_price == 72000.0
 
 
+# ============================================================ 슬라이스 2.6-③: 실거래 충실 slippage
+# MARKET 체결(IMMEDIATE 진입·청산 SELL)은 관측가보다 불리하게(매수↑·매도↓). LIMIT 체결(PULLBACK 앵커)은 0.
+# net-R 이 실거래를 예측해야 소액 실계좌 전환이 건전(원칙 G). apply_slippage=False(기본)=관측가 그대로.
+
+def _snap_book(symbol="005930", *, price=72000.0, bid=None, ask=None):
+    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price, bid=bid, ask=ask)
+
+
+def test_immediate_entry_slipped_up_flat_fallback(tmp_path):
+    # 호가 결손 → flat fallback(cost_model.slippage_bps=5). entry = 72000*(1+0.0005)=72036. qty=arrival 기준 50.
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    pos = book.positions["005930"].position
+    assert pos.entry_price == pytest.approx(72036.0)            # 관측가↑(불리)
+    assert pos.per_share_risk == pytest.approx(2036.0)          # fill - stop(Position 계약·재계산)
+    assert pos.qty_initial == 50                                # arrival psr(2000) 기준 사이징
+
+
+def test_immediate_entry_no_slippage_when_disabled(tmp_path):
+    # apply_slippage=False(기본) → 관측가 그대로(byte-identical).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=False)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    assert book.positions["005930"].position.entry_price == 72000.0
+
+
+def test_immediate_entry_slipped_by_live_half_spread(tmp_path):
+    # 라이브 bid/ask 있으면 half-spread + taker(1bp). spread=200/72000*1e4=27.78bps → frac=(13.89+1)/1e4.
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
+    book.consider_entry(
+        _cand(scenario_stop=70000.0), _snap_book(price=72000.0, bid=71900.0, ask=72100.0),
+        would_trigger=True, now=_NOW,
+    )
+    expect = 72000.0 * (1.0 + (200.0 / 72000.0 * 10000.0 / 2.0 + 1.0) / 10000.0)
+    assert book.positions["005930"].position.entry_price == pytest.approx(expect)
+    assert book.positions["005930"].position.entry_price > 72000.0
+
+
+def test_exit_slipped_down(tmp_path):
+    # 청산 MARKET SELL: 관측가↓. stop_hit at 69000 → exit fill = 69000*(1-0.0005)=68965.5 (flat fallback).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop_hit 완전청산
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    exit_fill = next(e for e in fills if e["payload"]["price_krw"] < 70000.0)
+    assert exit_fill["payload"]["price_krw"] == pytest.approx(68965.5)  # 69000*(1-0.0005)
+
+
+def test_pullback_fill_no_slippage_even_when_enabled(tmp_path):
+    # LIMIT 체결은 slippage 0(내가 가격을 정함) — apply_slippage=True 여도 앵커 그대로.
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
+    book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap_book(price=73000.0, bid=72900.0, ask=73100.0),
+        would_trigger=True, now=_NOW, intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    book.consider_pending("005930", _snap_book(price=72000.0, bid=71900.0, ask=72100.0), now=_NOW)
+    assert book.positions["005930"].position.entry_price == 72000.0   # 앵커(slippage 0)
+
+
 def test_pullback_roundtrip_to_closed_trade_at_anchor(tmp_path):
     from engine.exit_attribution import build_closed_trades
     from engine.shared.contracts.trade_journal import TradeEvent

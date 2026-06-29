@@ -57,6 +57,7 @@ from engine.shared.contracts.trade_journal import (
     make_event_id,
 )
 from engine.shared.quant.cost_model import DEFAULT_KR_COST, KrCostModel
+from engine.shared.quant.slippage import DEFAULT_SIZE_AWARE_SLIPPAGE
 from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.kr_tick import round_to_kr_tick
@@ -154,6 +155,7 @@ class ShadowBook:
         session_date: str | None = None,
         max_positions: int | None = None,
         limit_timeout_sec: float = DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
+        apply_slippage: bool = False,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -185,6 +187,12 @@ class ShadowBook:
         # 같은 env-tuned params 를 주입해 완전 일치시킨다(현 default = 충실한 baseline).
         self._manager = PositionManager(manage_params)
         self._limit_timeout_sec = float(limit_timeout_sec)  # PULLBACK_LIMIT 만료 horizon(모델 파라미터)
+        # 실거래 충실 slippage(2.6-③·[[feedback-shadow-faithful-to-live-20260629]]): MARKET 체결(IMMEDIATE 진입·
+        # 모든 청산 SELL)은 관측가보다 불리하게 체결(매수↑·매도↓). LIMIT 체결(PULLBACK 앵커)은 slippage 0(내가
+        # 가격을 정함). False=관측가 그대로(byte-identical·테스트 격리)·observe main()=True(env). slippage 모델 =
+        # half-spread(라이브 bid/ask) + Almgren taker impact; spread 부재 시 cost_model flat fallback. Bouchaud
+        # size 항은 ADV 부재로 정직 보류(후보에 ADV stamp 시 활성·forward 캘리브레이션·원칙 G).
+        self._apply_slippage = bool(apply_slippage)
         # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산 시 제거.
         self.positions: dict[str, ShadowPosition] = {}
         # symbol → 무장된(미체결) 반사실 PULLBACK_LIMIT resting 주문(종목당 1). 체결/reap 시 제거.
@@ -244,24 +252,48 @@ class ShadowBook:
         # real account's concurrent-position cap (measurement faithfulness + bounds the force-poll set).
         if self._committed() >= self._max_positions:
             return False
-        entry_price = snapshot.price
+        arrival = snapshot.price
         stop = candidate.scenario_stop
-        # long 반사실: 관측가 진입 ∧ stop 이 진입가 아래(0<stop<price) 여야 per_share_risk>0.
+        # long 반사실: 관측가(arrival)가 stop 위(0<stop<arrival) 여야 per_share_risk>0.
         if (
             stop is None
-            or not math.isfinite(entry_price)
+            or not math.isfinite(arrival)
             or not math.isfinite(stop)
-            or not (entry_price > stop > 0.0)
+            or not (arrival > stop > 0.0)
         ):
             return False
-        per_share_risk = entry_price - stop
-        qty = self._size(per_share_risk)
+        # 사이징은 ARRIVAL(결정가) 기준(order_loop: 결정가에 사이징, 체결은 deferred). IMMEDIATE 는 MARKET 매수라
+        # 관측가보다 불리하게(↑) 체결 → Position 은 slipped fill 로 재빌드(per_share_risk=fill-stop·Position 계약·
+        # order_loop _build_position_on_fill 동형). qty=arrival 기준이라 slippage 가 realized R 을 잠식(충실).
+        qty = self._size(arrival - stop)
         if qty < 1:
             return False
+        entry_fill = arrival * (1.0 + self._market_slippage_frac(snapshot))  # MARKET BUY: 관측가↑
         return self._open(
-            self._provenance(candidate), entry_price=entry_price, stop=stop,
-            per_share_risk=per_share_risk, qty=qty, now=now,
+            self._provenance(candidate), entry_price=entry_fill, stop=stop, qty=qty, now=now,
         )
+
+    def _spread_bps(self, snapshot: PriceSnapshot | None) -> float | None:
+        """라이브 bid/ask → 스프레드(bps). 양측·비교차(ask>=bid)·양의 mid 일 때만(signals_assembler 동형). 없으면 None."""
+        if snapshot is None:
+            return None
+        bid, ask = snapshot.bid, snapshot.ask
+        if bid is None or ask is None or not math.isfinite(bid) or not math.isfinite(ask) or ask < bid:
+            return None
+        mid = (bid + ask) / 2.0
+        return (ask - bid) / mid * 10_000.0 if mid > 0 else None
+
+    def _market_slippage_frac(self, snapshot: PriceSnapshot | None) -> float:
+        """MARKET 체결 1-side slippage 분수(0..). apply_slippage=False → 0. 라이브 spread 있으면 half-spread +
+        Almgren taker impact(size-독립); 없으면 cost_model flat fallback. Bouchaud size 항은 ADV 부재로 제외(정직)."""
+        if not self._apply_slippage:
+            return 0.0
+        spread_bps = self._spread_bps(snapshot)
+        if spread_bps is not None:
+            bps = spread_bps / 2.0 + DEFAULT_SIZE_AWARE_SLIPPAGE.taker_impact_bps
+        else:
+            bps = self._cost_model.slippage_bps  # flat fallback(호가 결손 시)
+        return bps / 10_000.0
 
     def consider_arm_limit(
         self,
@@ -360,10 +392,8 @@ class ShadowBook:
         #    gap-down(price<=stop<limit)도 여기서 체결 — 손실은 다음 틱 consider_manage 의 stop-out 으로 기록(삭제 X).
         if snapshot is not None and snapshot.has_finite_price() and snapshot.price <= pl.limit_price:
             del self.pending_limits[symbol]
-            self._open(
-                pl.provenance, entry_price=pl.limit_price, stop=pl.stop,
-                per_share_risk=pl.per_share_risk, qty=pl.qty, now=now,
-            )
+            # LIMIT 체결 = 앵커(slippage 0·내가 가격을 정함). MARKET 진입과 달리 불리 체결 없음.
+            self._open(pl.provenance, entry_price=pl.limit_price, stop=pl.stop, qty=pl.qty, now=now)
             return
         # else: 보류(아직 풀백 안 옴 / 가격 결손) — 다음 priced 패스에서 재평가.
 
@@ -373,14 +403,15 @@ class ShadowBook:
         *,
         entry_price: float,
         stop: float,
-        per_share_risk: float,
         qty: int,
         now: datetime,
     ) -> bool:
         """검증된 진입 파라미터로 반사실 포지션 오픈(IMMEDIATE·PULLBACK_LIMIT 체결 공유): Position 빌드 →
-        FILL+ENTRY_SNAPSHOT emit → book 등록 → D7 persist. 호출부가 모든 가드(가격/stop/risk>0·qty>=1·cap·
-        dedup) 통과를 보장한다. ``entry_price`` = IMMEDIATE 면 관측가, PULLBACK_LIMIT 체결이면 limit_price(앵커)."""
+        FILL+ENTRY_SNAPSHOT emit → book 등록 → D7 persist. ``entry_price`` = 실 체결가(IMMEDIATE=slipped 관측가,
+        PULLBACK_LIMIT=앵커). per_share_risk 는 **체결가 기준 재계산**(entry_price - stop·Position 계약·order_loop
+        _build_position_on_fill 동형: slippage 가 R 분모에 반영). 호출부가 entry_price>stop>0·qty>=1·cap·dedup 보장."""
         sym = str(prov["symbol"])
+        per_share_risk = entry_price - stop  # Position 계약: == entry - stop(slipped fill 기준 재계산)
         try:
             pos = Position(
                 run_id=self._run_id,
@@ -606,7 +637,9 @@ class ShadowBook:
         # 2) 청산(PARTIAL/FULL): EXIT_SIGNAL + 관측가 exit FILL + leg 누적.
         is_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
         if is_exit and result.exit_qty >= 1:
-            fill_price = price  # 반사실 체결가 = 관측가(DD-3)
+            # 반사실 청산 체결가 = 관측가에 MARKET SELL slippage(불리·↓) 적용(실거래 충실·2.6-③). apply_slippage=
+            # False 면 관측가 그대로(byte-identical). manage 의 exit_price(tp/stop)는 트리거 레벨일 뿐 — 실 체결은 관측가.
+            fill_price = price * (1.0 - self._market_slippage_frac(snapshot))
             cls = map_exit_reason(result.reason, pos.current_stop, pos.initial_stop)
             if cls is not None:
                 self._emit(
@@ -738,8 +771,10 @@ class ShadowBook:
             try:
                 # D2: KR 비용 차감 → realized_net/R 산출. commission = 양측 notional * rate,
                 #   증권거래세(STT) = 매도 notional * rate(2026 0.20%·농특세 번들). surtax=0.0(번들·이중계상 금지·
-                #   compute_pnl_attribution 의 all-cost-non-None 게이트 충족). slippage 미차감(DD-3 관측가 체결·
-                #   paper 이중계상 차단; size-aware slippage 는 봇-가동 후 실체결 로그로·원칙 G).
+                #   compute_pnl_attribution 의 all-cost-non-None 게이트 충족). **slippage 는 별도 차감 안 함 — 이미
+                #   체결가(pos.entry_price·exit_vwap)에 내재**(2.6-③ apply_slippage: MARKET 진입↑·청산↓·LIMIT 0).
+                #   compute_pnl_attribution 에 slippage 파라미터 없음 → gross 가 slipped 가격에서 도출돼 net 자동 반영
+                #   (이중계상 0). apply_slippage=False 면 관측가 그대로(slippage 0).
                 cost = self._cost_model
                 entry_notional = pos.entry_price * total_qty  # 완전청산 시 total_qty == qty_initial
                 exit_notional = exit_vwap * total_qty          # = exit_notional_sum
