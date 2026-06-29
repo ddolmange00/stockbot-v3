@@ -75,16 +75,17 @@ IMPACT_ACCEPTABLE = {
 }
 # touched_paths/tags 패턴 → 파생 impact (자가태그 낮춤 우회 차단). 정밀(generic 경로 제외). V3 경로.
 PATH_IMPACT = [
-    # safety: 주문/리스크/합성스톱/거버넌스 강제기. common/kis=read+order 공유 코어(transport order-POST
-    # 안전계약)·v3_trader/position=합성 소프트웨어 스톱(PositionManager/RiskSizer)·강제기 자신(Codex).
+    # safety: 주문/리스크/합성스톱/거버넌스 강제기. engine/shared/kis=read+order 공유 코어(transport order-POST
+    # 안전계약)·engine/position=합성 소프트웨어 스톱(PositionManager/RiskSizer)·engine/orchestration/runtime=
+    # order_loop/observe/shadow/supervisor·강제기 자신(validate_state). 경로는 engine/ 12계층(2026-06 갈아엎기 후).
     (re.compile(
-        r"v3_trader/(risk|runtime|execution|position)|v3_trader/loop/position_factory|"
-        r"common/kis|kis_order_client|order_loop|order_state_machine|order_reconciler|"
-        r"protective_order|paper_broker|risk_engine|position_store|supervisor|kill_switch|"
+        r"engine/(risk|position|entry)|engine/orchestration/runtime|engine/shared/kis|"
+        r"v3_trader/(execution|feed)|kis_order_client|order_loop|order_state_machine|order_reconciler|"
+        r"protective_order|paper_broker|risk_engine|position_store|supervisor|kill_switch|shadow_lifecycle|"
         r"scripts/aibrain/(validate_state|manifest)|(^|[, ])shared/state/|shared/candidates"), "safety"),
     (re.compile(
-        r"reject_tracker|tag_verdict|verdict_runner|signal_enrichment|activation_policy|"
-        r"sector_rs|close_strength|scanner/specialists|common/quant"), "learning"),
+        r"reject_tracker|tag_verdict|verdict_runner|activation_policy|sector_rs|close_strength|"
+        r"engine/signals/(specialists|enrich|factors)|engine/shared/quant|engine/measurement"), "learning"),
     (re.compile(r"aibrain/engine"), "safety"),   # 엔진 거버넌스 변경 = 고위험
     (re.compile(r"(^|[, /])env/|env_loader|\.env"), "infra"),
 ]
