@@ -137,7 +137,7 @@ class ShadowPosition:
     exit_notional_sum: float = 0.0
     # 2.6-② stale-protection(order_loop _stale_protection 미러): 연속 blind(가격결손) 틱 수 + 마지막 관측가.
     # priced 틱마다 staleness=0·last_seen_price 갱신. 지속 blind ∧ last 가 stop 근처(danger zone)면 선제 flatten
-    # (가격결손 중 gap-down 으로 손실 trade 가 cohort 에서 누락되지 않게). far-from-stop blind 는 held(order_loop 동형).
+    # (영구 OPEN·슬롯 누수 해소·청산 trade 기록; 단 DATA_STALE 는 alpha-excluded=order_loop 동형). far-from-stop=held.
     staleness: int = 0
     last_seen_price: float | None = None
     # 2.6-⑤ 결정론 exit leg 시퀀스: exit event_id 를 (trade_id, leg) 로 keying(가격-독립) → ①동일 (qty,price) 두
@@ -789,9 +789,11 @@ class ShadowBook:
 
         포지션이 이번 패스에 가격을 못 받았다(blind). 연속 blind 카운트(staleness++). ``stale_ticks`` 이상 지속
         ∧ 마지막 관측가가 **danger zone**(stop < last <= stop + proximity_r * R)이면 선제 flatten(market SELL 거울·
-        마지막 관측가에 청산·DATA_STALE_FORCED_EXIT) — 가격결손 중 gap-down 으로 stop 근처 손실이 cohort 에서
-        **누락**되지 않게(order_loop 은 이때 보호 SELL 로 손실 기록). danger zone 밖(stop 에서 멀거나 last 부재)은
-        held(order_loop 도 alert-only·강제청산 안 함) — far-from-stop blind 의 영구 OPEN 은 order_loop 과 동일.
+        마지막 관측가에 slippage 차감 청산·DATA_STALE_FORCED_EXIT). 이로써 영구 OPEN(포지션이 닫힘) + MAX_POSITIONS
+        슬롯 누수가 해소되고, 청산 trade 가 trade_events 에 **기록**된다(build_closed_trades·대시보드 P&L 에 보임).
+        ⚠️ 단 DATA_STALE_FORCED_EXIT ∈ ALPHA_EXCLUDED_EXIT_REASONS → **alpha 엣지 cohort 에서는 제외**된다
+        (data-gap 강제청산은 strategy alpha 가 아님 — order_loop 동형·정직). danger zone 밖(stop 에서 멀거나 last
+        부재)은 held(order_loop 도 alert-only·강제청산 안 함) — far-from-stop blind 의 영구 OPEN 은 order_loop 과 동일.
 
         priced 틱이 오면 consider_manage 가 staleness=0·last_seen_price 갱신(여기 카운터는 리셋됨)."""
         sp = self.positions.get(symbol)
@@ -824,6 +826,10 @@ class ShadowBook:
         pos = sp.position
         qty = pos.qty_open
         ts = now.isoformat()
+        # 2.6-③ 일관성: 강제청산도 MARKET SELL(불리·↓) — order_loop 보호 SELL 도 시장가라 slippage 부담. blind 라
+        # 라이브 호가 없음 → _market_slippage_frac(None)=flat fallback(cost_model.slippage_bps). apply_slippage=
+        # False 면 0(byte-identical). manage 청산만 비용 차감하고 강제청산은 무비용이면 net-R 비일관(낙관).
+        fill_price = exit_price * (1.0 - self._market_slippage_frac(None))
         sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
         leg = sp.exit_leg_seq
         self._emit(
@@ -838,9 +844,9 @@ class ShadowBook:
                 },
             )
         )
-        self._emit_fill("shadow_exit_fill", sp.trade_id, qty, exit_price, ts, leg=leg)
+        self._emit_fill("shadow_exit_fill", sp.trade_id, qty, fill_price, ts, leg=leg)
         sp.closed_qty_sum += qty
-        sp.exit_notional_sum += exit_price * qty
+        sp.exit_notional_sum += fill_price * qty
         outcome = self._build_closed_outcome(
             pos, sp, now, exit_reason=reason, exit_tier=ExitTier.NONE,
         )

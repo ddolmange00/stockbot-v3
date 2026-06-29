@@ -1014,3 +1014,17 @@ def test_multileg_real_exit_fills_have_distinct_ids(tmp_path):
     fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
     assert len(fills) >= 3
     assert len({e["event_id"] for e in fills}) == len(fills)
+
+
+def test_stale_forced_exit_applies_slippage(tmp_path):
+    # 2.6-③ 일관성(deep-review): 강제청산도 MARKET SELL → slippage 차감(flat fallback·blind 라 호가 없음).
+    # manage 청산만 비용 차감하고 강제청산은 무비용이면 net-R 비일관(낙관).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # danger-zone last_seen
+    for _ in range(3):
+        book.consider_stale("005930", now=_NOW)
+    assert "005930" not in book.positions
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    exit_fill = next(e for e in fills if e["payload"]["price_krw"] < 71000.0)
+    assert exit_fill["payload"]["price_krw"] == pytest.approx(70500.0 * (1.0 - 0.0005))  # flat 5bp 차감

@@ -95,6 +95,7 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     ShadowBook,
 )
 from engine.position.models import ManageParams
+from engine.risk.kill_switch import read_active
 from engine.risk.risk_engine import RiskParams
 from engine.risk.risk_sizer import SizingParams, classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
@@ -1519,6 +1520,9 @@ def main(argv: list[str] | None = None) -> None:
     # the per-candidate judgment/state/blocks instead of leaving it blank (the data was log-only).
     state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
     dashboard_path = Path(state_root) / "dashboard.json"
+    # 2.6-⑥ kill-switch 파일(order_loop 과 동일 경로·구성). 매 패스 read_active(fail-safe) 로 재읽기 — 같은
+    # 파일을 order_loop/discord/operator 가 공유. observe(shadow)도 kill 을 관측해 대시보드 표시 + 진입 게이트 반영.
+    _kill_switch_path = (Path(state_root) / "kill_switch.json").resolve()
     # P1-2: per-pass liveness heartbeat at <SHARED_STATE_DIR>/heartbeat_observe.json (shared root).
     heartbeat = make_heartbeat_writer(state_root, "observe", env=runtime.config.env)
     # DASH-4: accumulate per-candidate '왜 진입 안 됐나' per trading day under
@@ -1614,6 +1618,10 @@ def main(argv: list[str] | None = None) -> None:
         alert=alert,                                          # P1-1/P1-5: → durable log + Telegram
         heartbeat=heartbeat,                                 # P1-2: per-pass liveness stamp
         shadow_book=shadow_book,                             # D0: counterfactual lifecycle (no orders)
+        # 2.6-⑥ kill-switch 소스 배선: order_loop(order_loop.py:3442)처럼 매 패스 kill_switch.json 을 fail-safe
+        # 재읽기 → 대시보드 kill 표시 + shadow 진입 게이트(would_trigger 의 gate_allowed)가 실제 kill 을 반영.
+        # 이전엔 main 이 콜러블을 안 넘겨 default lambda:False → kill 영구 무시(plumb 됐으나 inert·deep-review MAJOR).
+        kill_switch_active=lambda: read_active(_kill_switch_path),
     )
     # P1-1: flush the background Telegram queue before exit so a final enqueued alert is delivered
     # (10s budget > the 4s per-send timeout so an in-flight send completes before the process exits).

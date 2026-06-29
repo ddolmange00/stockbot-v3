@@ -212,6 +212,8 @@ def test_observe_gate_blocks_on_kill_switch(tmp_path):
     decision = report.gate_decisions["000660"]
     assert decision.allowed is False
     assert "kill_switch_active" in decision.reasons
+    # 2.6-⑥: report 가 권위 kill 값을 운반(대시보드가 직접 읽음·gate reasons 역산 폐기).
+    assert report.kill_switch_active is True
 
 
 def test_observe_gate_blocks_on_protective_blocked(tmp_path):
@@ -361,6 +363,7 @@ def _run_main_capturing(tmp_path, monkeypatch, **env_extra) -> dict:
 
     def _fake_run_observe_loop(runtime, obs, **kwargs):
         captured["calls_per_tick"] = kwargs["scheduler"]._p.calls_per_tick
+        captured["kill_switch_active"] = kwargs.get("kill_switch_active")
 
     monkeypatch.setattr(ol, "build_observe_runtime", _fake_build_observe_runtime)
     monkeypatch.setattr(ol, "run_observe_loop", _fake_run_observe_loop)
@@ -388,6 +391,20 @@ def test_main_budget_env_fallback_chain(tmp_path, monkeypatch, env_extra, expect
     captured = _run_main_capturing(tmp_path, monkeypatch, **env_extra)
     assert captured["with_depth"] is True
     assert captured["calls_per_tick"] == expected
+
+
+def test_main_wires_kill_switch_source(tmp_path, monkeypatch):
+    # 2.6-⑥ deep-review MAJOR: main 이 kill_switch_active 콜러블을 실제 kill_switch.json 리더로 주입해야 한다
+    # (이전엔 미주입 → default lambda:False → observe 가 kill 영구 무시·inert). 콜러블이 파일을 fail-safe 재읽기.
+    import json as _json
+    captured = _run_main_capturing(tmp_path, monkeypatch)
+    reader = captured["kill_switch_active"]
+    assert callable(reader)
+    assert reader() is False                              # kill 파일 없음 → 비활성
+    kill_path = tmp_path / "state" / "kill_switch.json"   # SHARED_STATE_DIR=<tmp>/state
+    kill_path.parent.mkdir(parents=True, exist_ok=True)
+    kill_path.write_text(_json.dumps({"active": True, "reason": "test"}))
+    assert reader() is True                               # kill ON → 콜러블이 즉시 재읽어 반영
 
 
 # --------------------------- fail-fast / fail-loud ---------------------------
