@@ -112,15 +112,26 @@ def _snap(symbol: str, *, price: float = 72600.0, bid: float | None = None,
 
 def _report(
     *, entry_evals, gate_decisions, snapshots, auth_ok: bool = True,
-    kis_calls_in_window: int = 0,
+    kis_calls_in_window: int = 0, kill_switch_active: bool = False,
 ) -> ObserveReport:
     return ObserveReport(
         run_id="paper-obs-1", auth_ok=auth_ok, holdings=(),
         ownership=classify_holdings((), ()), reconcile_findings=(),
         blocked_symbols=frozenset(), snapshots=snapshots,
         gate_decisions=gate_decisions, entry_evals=entry_evals,
-        kis_calls_in_window=kis_calls_in_window,
+        kis_calls_in_window=kis_calls_in_window, kill_switch_active=kill_switch_active,
     )
+
+
+def test_kill_switch_active_shown_even_with_empty_watchlist():
+    # 2.6-⑥ deep-review MINOR: 후보 0건이면 gate_decisions 빈 dict → 옛 any() 역산은 kill OFF 거짓표시.
+    # report 의 권위 kill_switch_active 를 직접 읽어 ON 을 정확히 표시(장전/마감후/전부만료 = kill 알아야 할 때).
+    report = _report(entry_evals={}, gate_decisions={}, snapshots={}, kill_switch_active=True)
+    state = build_observe_dashboard_state(report, (), generated_at=_TS)
+    assert state.system.kill_switch_active is True
+    # OFF 도 정확히
+    off = _report(entry_evals={}, gate_decisions={}, snapshots={}, kill_switch_active=False)
+    assert build_observe_dashboard_state(off, (), generated_at=_TS).system.kill_switch_active is False
 
 
 def test_loop_running_true_unblanks_panel():
@@ -269,11 +280,14 @@ def test_decision_blocked_carries_gate_reasons():
     assert row.hard_blocks == ("symbol_blocked",)
 
 
-def test_kill_switch_derived_from_gate_reasons():
+def test_kill_switch_from_report_authoritative_value():
+    # 2.6-⑥: kill state = report 의 권위값(observe_once 입력)을 직접 읽는다(gate reasons 역산 폐기). 후보가 있어도
+    # report.kill_switch_active 가 진실 소스 — 빈 워치리스트(위 test)에서도 정확.
     report = _report(
         entry_evals={"A": _eval("A", gate_allowed=False)},
         gate_decisions={"A": GateDecision(allowed=False, reasons=("kill_switch_active",))},
         snapshots={"A": _snap("A")},
+        kill_switch_active=True,
     )
     state = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS)
     assert state.system.kill_switch_active is True

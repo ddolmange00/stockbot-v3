@@ -303,6 +303,9 @@ class ObserveReport:
     # P5-1 (RG-M3): market-wide KOSPI 3-state regime label (bull/sideways/bear) this pass. None =
     # regime unavailable/unclassified. Observability only (measure-first) — NOT a gate.
     kospi_regime_state: str | None = None
+    # 2.6-⑥: kill switch 의 권위값(observe_once 입력). 대시보드가 gate_decisions reasons 를 스캔해 역산하던 것은
+    # 후보 0건이면 빈 dict → any()=False → kill ON 인데 OFF 로 거짓표시(deep-review MINOR). 직접 저장해 해소.
+    kill_switch_active: bool = False
 
     def redacted(self) -> dict[str, object]:
         """Secret-free summary safe to log (account is already hashed in provenance)."""
@@ -667,6 +670,7 @@ def observe_once(
         entry_evals=entry_evals,
         kis_calls_in_window=kis_calls,
         kospi_regime_state=kospi_state,
+        kill_switch_active=kill_switch_active,  # 2.6-⑥: 권위값 저장(대시보드 0-후보 거짓표시 차단)
     )
     log.info("observe_pass", extra={"observe": report.redacted()})
 
@@ -1007,14 +1011,12 @@ def build_observe_dashboard_state(
                 watch_lens=lens_labels(cand.engine_votes) if cand is not None else (),
             )
         )
-    # Kill state is not stored on the report; derive it from the gate reasons (when the kill switch
-    # is on, every entry gate carries 'kill_switch_active'), so the status bar reflects it honestly.
-    kill_active = any(
-        "kill_switch_active" in d.reasons for d in report.gate_decisions.values()
-    )
+    # 2.6-⑥: kill state 는 report 의 권위값(observe_once 입력)을 직접 읽는다. 이전엔 gate_decisions reasons 를
+    # 스캔(any())해 역산했는데 후보 0건이면 빈 dict → False → kill ON 인데 OFF 거짓표시(장전/마감후/전부만료/
+    # 전부미가격 = 정확히 운영자가 kill 상태를 알아야 할 때)였다(deep-review MINOR).
     system = SystemStatus(
         loop_running=True,  # an observe pass IS running — unblanks the panel (template gate)
-        kill_switch_active=kill_active,
+        kill_switch_active=report.kill_switch_active,
         kill_switch_reason=None,
         data_quality="ok" if report.auth_ok else "unknown",
         broker_connection="connected" if report.auth_ok else "disconnected",
