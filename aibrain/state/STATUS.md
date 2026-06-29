@@ -695,6 +695,34 @@ shadow가 snapshot.price[앵커 위] 즉시 진입; order_loop은 앵커 resting
 표시**(MINOR·pre-existing 대시보드·depth 무관). NIT 5(레거시 env 재해석·depth 실패 backoff 부재 등)=수용/주석. ⚠️봇 정지
 상태라 즉시 데이터 오염 없으나, 라이브 shadow 전 슬라이스 2.5 안 하면 cohort 오염(원칙 G). 그 후 3 대시보드 시나리오·4 한글명.
 
+**[2026-06-29 진입게이트 슬라이스 2.5 ✅ PULLBACK_LIMIT resting-limit 모델링 (대표님 "풀 resting 모델링 강행")]**:
+deep-review가 슬라이스 2(호가)를 검수하며 with_depth 플립이 휴면 shadow 거래경로를 처음 가동시킴을 적출 → 잔여
+MAJOR-2 = PULLBACK_LIMIT을 shadow가 snapshot.price(앵커 위)에 즉시 진입+오사이징(order_loop은 앵커 resting limit·
+limit으로 사이징·풀백 시 체결). **대표님이 ground-truth 2회 이의제기(order_loop도 paper에선 limit~즉시체결·진짜 resting
+L3는 probe-gated·원칙A) 후에도 "풀 resting 모델링 강행" 선택** → 원칙A 지키며(관측가 기반 체결·기존 limit_reaper 재사용·
+명시 env 파라미터) 충실 구현. **신규**: `consider_arm_limit`(would_trigger PULLBACK_LIMIT→앵커에 `PendingLimit` ARM·
+**round_to_kr_tick down 후 limit으로 사이징**=order_loop:2004 동형·즉시진입X·trade_events 0)·`consider_pending`(매 틱:
+stale reap→풀백[price≤anchor] 시 앵커 체결[`_open` 공유·canonical 체결가]→보류)·MAX_POSITIONS=positions+pending
+(committed·order_loop committed_open 미러)·D7 persist/restore pending+`PendingLimit.__post_init__` 검증·observe
+force-poll(positions+pending)·`_run_shadow_step` 라우팅(manage→pending→arm/immediate). **deep-review 2R(53→90 agent·
+order-path 렌즈·멀티보트·loop-until-dry) 27 confirmed(MAJOR 6) → 도입결함 5건 맹신금지 대조 후 수정**: ①**plan-invalidation
+reap 제거**(buy LIMIT은 stop까지 가려면 limit 먼저 통과=이미 체결 → price≤stop을 '취소'로 처리하면 gap-down 손실 trade를
+cohort서 삭제=상방편향[invariant④]·order_loop 2099-2111 확인 → 이제 price≤limit이면 체결, gap-down은 체결 후 manage가
+stop-out=손실 기록) ②**per-symbol isolation**(`_run_shadow_step` `_guard` 래퍼 — 한 종목 poisoned 레코드가 전체 shadow
+step을 매 패스 죽이지 않게·플랜 §5.4 계약) ③**clock-skew self-heal**(decide_stale_timeout이 미래 submitted_at에 raise→
+consider_pending이 corrupt로 reap·poison-pill 영구화 차단) ④**PendingLimit.__post_init__**(손상 복원 거부) ⑤**호가단위
+내림 적용**("exactly order_loop" 주석을 참으로). 신규 22테스트·**pytest 4597→4619 회귀 0**·ruff clean·import smoke·
+**order_loop.py 무접촉(diff 0)**·기존 38 shadow 테스트 통과(IMMEDIATE byte-동작 보존). 검수=self-reviewed, no cross-model
+(Codex 영구중단). SSOT=flow/10/plan/03·MULTI_SLEEVE_BOOK. **다음=슬라이스 2.6(라이브 shadow 가동 전 잔여 충실도 sweep·
+전부 pre-existing D0 갭·deep-review 적출·봇 정지라 즉시 위험 0)**: ⓐ**session/holiday gate 미적용**(MAJOR·observe가
+is_kr_continuous_session을 노트로만 쓰고 진입 게이트 미적용→마감auction/공휴일 진입·order_loop은 hard-block) ⓑ**frozen
+position on perpetual price gap**(MAJOR·영구 가격결손 포지션이 manage/청산 안 됨→영구 OPEN+MAX_POSITIONS 슬롯 누수·
+pending side는 2.5서 해소·position side 잔존) ⓒ**stop-source scenario vs ATR**(MINOR·shadow=scenario_stop, order_loop=
+ATR sizer stop+support_floor→per_share_risk/R 발산·cohort 핵심지표) ⓓ**emit-before-persist 재시작 이중계상**(MINOR·D7·
+deterministic event_id) ⓔ**zero slippage net-R 낙관**(MINOR·D2) ⓕ**exit-fill event_id collision**(MINOR·동일 qty·price
+leg dedup·aggregate 무영향·per-leg audit만) ⓖ**kill-switch 빈 워치리스트 거짓표시**(MINOR·대시보드 derivation). 그 후
+슬라이스 3(대시보드 시나리오 명시)·4(종목코드→한글명).
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로

@@ -6,10 +6,11 @@ counterfactual 파티션 trade_events.jsonl 로 흘리는지 검증. 관리·청
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from engine.entry.entry_decider import TriggerIntent
 from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
@@ -521,3 +522,257 @@ def test_d7_persist_failure_does_not_kill_entry(tmp_path, monkeypatch):
     # 영속 실패해도 진입 자체는 성공(반사실 흐름 보호·fail-soft)
     assert book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW) is True
     assert "005930" in book.positions
+
+
+# ============================================================ 슬라이스 2.5: PULLBACK_LIMIT resting limit
+# order_loop 충실 미러(order_loop.py:1899-1992): PULLBACK_LIMIT 은 관측가 즉시 진입이 아니라 앵커(limit_price)에
+# buy LIMIT 을 rest 하고 limit_price 로 사이징한다. 체결은 가격이 앵커로 풀백(price<=limit)할 때 앵커에서 일어난다.
+# 미체결은 stale/계획무효로 reap. deep-review MAJOR-2(shadow 가 앵커 위 관측가에 즉시 진입+오사이징) 해소.
+
+def _pullback_cand(symbol: str = "005930", *, scenario_stop: float = 70000.0):
+    # 풀백 플레이북(IMMEDIATE 없음). limit_price 는 호출부가 명시.
+    return _cand(symbol, allowed_playbooks=("SWING_PULLBACK_BUY",), scenario_stop=scenario_stop)
+
+
+def test_pullback_limit_arms_pending_not_immediate_position(tmp_path):
+    book = _book(tmp_path)
+    # 관측가(73000)는 앵커(72000) 위 = 풀백 대기. order_loop 은 resting limit 만 걸고 진입 0.
+    armed = book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    assert armed is True
+    assert "005930" in book.pending_limits     # 무장됨
+    assert book.positions == {}                # 즉시 포지션 0(팬텀 진입 차단)
+    assert _events(tmp_path) == []             # 체결 전 = trade_events 0
+
+
+def test_pullback_limit_sized_on_limit_not_observed_price(tmp_path):
+    # MAJOR-2 핵심: per_share_risk = limit_price - stop (관측가 아님). limit=72000 stop=70000 → R=2000.
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    pl = book.pending_limits["005930"]
+    assert pl.per_share_risk == 2000.0         # limit(72000) - stop(70000), NOT 73000 - 70000
+    assert pl.limit_price == 72000.0
+
+
+def test_pullback_fills_at_anchor_on_pullback(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    # 가격이 앵커로 풀백(정확히 72000) → 체결.
+    book.consider_pending("005930", _snap(price=72000.0), now=_NOW)
+    assert "005930" not in book.pending_limits
+    assert "005930" in book.positions
+    pos = book.positions["005930"].position
+    assert pos.entry_price == 72000.0          # 앵커 체결
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    assert len(fills) == 1 and fills[0]["payload"]["price_krw"] == 72000.0
+
+
+def test_pullback_fills_at_anchor_not_lower_observed_tick(tmp_path):
+    # look-back 낙관 회피: 관측가가 앵커보다 더 낮아도(71500) 체결가는 앵커(72000) — resting limit 의 canonical 체결.
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    book.consider_pending("005930", _snap(price=71500.0), now=_NOW)  # 앵커 아래·stop(70000) 위
+    pos = book.positions["005930"].position
+    assert pos.entry_price == 72000.0          # 71500 이 아니라 앵커 72000
+
+
+def test_pullback_holds_while_price_above_anchor(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    book.consider_pending("005930", _snap(price=72500.0), now=_NOW)  # 아직 앵커 위 = 풀백 안 옴
+    assert "005930" in book.pending_limits     # 보류
+    assert book.positions == {}
+
+
+def test_pullback_gap_down_fills_at_anchor_then_stops_out(tmp_path):
+    # deep-review MAJOR: gap-through to <= stop is NOT a cancel. A buy LIMIT must cross limit_price first →
+    # it FILLED@anchor; the loss is then recorded by manage's stop-out (dropping it = upward cohort bias).
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    # price gaps to 69000 (below stop 70000) → fills at anchor 72000 (not reaped, not at 69000).
+    book.consider_pending("005930", _snap(price=69000.0), now=_NOW)
+    assert "005930" not in book.pending_limits
+    assert "005930" in book.positions
+    assert book.positions["005930"].position.entry_price == 72000.0   # 앵커 체결(취소 X)
+    # next tick: manage stops it out at the observed price → the LOSS is recorded (not deleted).
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    assert "005930" not in book.positions                              # stopped out
+    closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
+    assert len(closed) == 1                                            # 손실 trade 가 cohort 에 기록됨
+
+
+def test_pullback_reaped_on_stale_timeout(tmp_path):
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, limit_timeout_sec=60.0)
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    later = _NOW + timedelta(seconds=120)       # > timeout 60s, 가격은 여전히 앵커 위(미체결)
+    book.consider_pending("005930", _snap(price=72500.0), now=later)
+    assert "005930" not in book.pending_limits  # stale reap
+    assert book.positions == {}
+
+
+def test_pending_stale_reaped_even_without_price(tmp_path):
+    # 영구 가격결손(상폐 등) pending: stale-reap 은 가격 무관 → 슬롯 누수 차단(snapshot=None 으로도 reap).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, limit_timeout_sec=60.0)
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    later = _NOW + timedelta(seconds=120)  # > timeout
+    book.consider_pending("005930", None, now=later)  # 가격 없음(poll gap)이지만 stale → reap
+    assert "005930" not in book.pending_limits
+
+
+def test_pending_no_price_holds_when_not_stale(tmp_path):
+    # 가격결손이지만 아직 stale 아님 → 보류(reap 도 fill 도 안 함·날조 0).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, limit_timeout_sec=600.0)
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    book.consider_pending("005930", None, now=_NOW + timedelta(seconds=30))  # < timeout
+    assert "005930" in book.pending_limits  # 보류
+
+
+def test_pullback_limit_tick_rounded_down_like_order_loop(tmp_path):
+    # order_loop.py:2004: 매수 LIMIT 을 KR 호가단위로 내림. shadow 도 동일(72050 → 72000·tick 100). 사이징도 정렬가.
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72050.0,
+    )
+    pl = book.pending_limits["005930"]
+    assert pl.limit_price == 72000.0           # 72050 내림 → 72000
+    assert pl.per_share_risk == 2000.0         # 72000 - 70000 (raw 72050 아님)
+
+
+def test_pending_corrupt_submitted_at_self_heals(tmp_path):
+    # deep-review MAJOR/⑫: future-dated submitted_at(clock-skew) → decide_stale_timeout raises. consider_pending
+    # 은 이를 corrupt 로 reap(self-heal) — raise 를 흘려 매 패스 shadow step 을 죽이지 않게.
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, limit_timeout_sec=60.0)
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    # poison: submitted_at 을 미래로(now 보다 +2h) — clock-skew 시뮬
+    book.pending_limits["005930"].submitted_at = (_NOW + timedelta(hours=2)).isoformat()
+    book.consider_pending("005930", _snap(price=73000.0), now=_NOW)  # raise 안 함
+    assert "005930" not in book.pending_limits   # corrupt reap(self-heal)
+
+
+def test_corrupt_pending_limit_skipped_on_restore(tmp_path):
+    # PendingLimit.__post_init__ 가 손상(limit<=stop) 복원을 거부 → _restore 가 그 항목만 skip(슬롯 점유 차단).
+    import json as _json
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand("000001"), _snap("000001", price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    raw = _json.loads((tmp_path / _BOOK_FILE).read_text())
+    raw["pending_limits"]["000001"]["limit_price"] = 65000.0  # < stop(70000) → 손상
+    (tmp_path / _BOOK_FILE).write_text(_json.dumps(raw))
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert book2.pending_limits == {}            # 손상 pending skip(honest·fail-soft)
+
+
+def test_invalid_limit_timeout_rejected(tmp_path):
+    with pytest.raises(ValueError):
+        ShadowBook(tmp_path, run_id=_RUN_ID, limit_timeout_sec=float("nan"))
+
+
+def test_pending_counts_toward_max_positions(tmp_path):
+    # committed = positions + pending. max=1 이면 무장 1건이 새 IMMEDIATE 진입(다른 종목)을 막는다.
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, max_positions=1)
+    assert book.consider_entry(
+        _pullback_cand("000001"), _snap("000001", price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    ) is True
+    # 슬롯 약정됨(pending 1) → 다른 종목 IMMEDIATE 진입 차단
+    assert book.consider_entry(
+        _cand("000002"), _snap("000002", price=72000.0), would_trigger=True, now=_NOW,
+    ) is False
+    assert book.positions == {} and set(book.pending_limits) == {"000001"}
+
+
+def test_pullback_no_arm_when_limit_at_or_below_stop(tmp_path):
+    book = _book(tmp_path)
+    # limit(70000) <= stop(70000) → per_share_risk<=0 → 무장 거부(honest)
+    armed = book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=70000.0,
+    )
+    assert armed is False and book.pending_limits == {}
+
+
+def test_pullback_no_double_arm_same_symbol(tmp_path):
+    book = _book(tmp_path)
+    a1 = book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    a2 = book.consider_entry(
+        _pullback_cand(), _snap(price=73500.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    assert a1 is True and a2 is False and len(book.pending_limits) == 1
+
+
+def test_immediate_intent_still_enters_at_observed_price(tmp_path):
+    # 하위호환 + 명시 IMMEDIATE: 관측가 즉시 진입(앵커 모델 우회).
+    book = _book(tmp_path)
+    opened = book.consider_entry(
+        _cand(), _snap(price=72000.0), would_trigger=True, now=_NOW, intent=TriggerIntent.IMMEDIATE,
+    )
+    assert opened is True
+    assert book.positions["005930"].position.entry_price == 72000.0
+
+
+def test_pending_limit_survives_restart_then_fills(tmp_path):
+    # D7: 무장된 resting limit 영속 → 재시작 복원 → 풀백 시 체결(cross-run resting).
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)          # 재시작 복원
+    assert "005930" in book2.pending_limits
+    book2.consider_pending("005930", _snap(price=72000.0), now=_NOW)  # 새 run 에서 풀백 체결
+    assert "005930" in book2.positions
+    assert book2.positions["005930"].position.entry_price == 72000.0
+
+
+def test_pullback_roundtrip_to_closed_trade_at_anchor(tmp_path):
+    from engine.exit_attribution import build_closed_trades
+    from engine.shared.contracts.trade_journal import TradeEvent
+    book = _book(tmp_path)
+    book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    book.consider_pending("005930", _snap(price=72000.0), now=_NOW)   # 앵커 체결
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)    # stop_hit 완전청산
+    events = [TradeEvent.from_dict(e) for e in _events(tmp_path)]
+    closed = build_closed_trades(events)
+    assert len(closed) == 1
+    assert closed[0].status.value == "CLOSED"
+    assert closed[0].entry.entry_avg_fill_price_krw == 72000.0       # 앵커 진입 보존
+    assert closed[0].entry.setup_archetype == "SWING_PULLBACK_BUY"   # D1 archetype: pullback 체결 경로 보존

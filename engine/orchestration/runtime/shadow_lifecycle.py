@@ -28,6 +28,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+from engine.entry.entry_decider import TriggerIntent
+from engine.entry.limit_reaper import ReapTrigger, decide_stale_timeout
 from engine.exit_attribution import TradeJournalWriter, map_exit_reason
 from engine.position.models import (
     ManageContext,
@@ -57,6 +59,7 @@ from engine.shared.contracts.trade_journal import (
 from engine.shared.quant.cost_model import DEFAULT_KR_COST, KrCostModel
 from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
+from engine.shared.utils.kr_tick import round_to_kr_tick
 from engine.shared.utils.time_utils import market_trading_date
 
 log = logging.getLogger(__name__)
@@ -69,6 +72,53 @@ _BOOK_FILENAME = "shadow_book.json"
 # (risk_sizer.py:13)을 equity/tier/cap 없이 재현(shadow 는 실 계좌 자본 없음). cohort 지표는 R-multiple
 # 기반(qty-독립·scale-invariant·trade_journal_cohort.py:72)이라 nominal 값은 측정 노브일 뿐 edge 에 무영향.
 DEFAULT_SHADOW_RISK_BUDGET_KRW: float = 100_000.0
+
+# Resting-limit (PULLBACK_LIMIT) stale horizon. A pullback LIMIT that never fills must be reaped so it
+# (a) does not occupy a MAX_POSITIONS commitment slot forever and (b) — since the book persists (D7) —
+# does not survive into the NEXT trading day and fill at a stale anchor (decide_stale_timeout reaps a
+# yesterday-armed limit on the first poll today). 23400s = the KR continuous session (09:00-15:20 ~ 6.5h)
+# → an intraday pullback gets the whole session, then is reaped by day end. ⚠️ MODEL PARAMETER, not a
+# verified KIS resting-limit lifetime (order_loop's true resting/expiry — L3 — is probe-gated/deferred;
+# this shadow models the INTENDED resting-limit strategy AHEAD of that wiring). env SHADOW_LIMIT_TIMEOUT_SEC
+# tunes it; forward measurement informs the value (원칙 G — measure before trusting).
+DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC: float = 23_400.0
+
+
+@dataclass
+class PendingLimit:
+    """An armed-but-unfilled counterfactual PULLBACK_LIMIT resting order (not yet a position).
+
+    Mirrors order_loop's resting LIMIT: a PULLBACK_LIMIT trigger does NOT enter at the live price —
+    it rests a buy limit at ``limit_price`` (the pullback anchor) and fills only when the observed price
+    pulls back to <= that anchor (filled AT the anchor, the canonical limit fill — DD: not the lower
+    observed tick, which would be look-back optimism). Sized on ``limit_price`` (per_share_risk =
+    limit_price - stop), exactly as order_loop sizes a resting limit (order_loop.py:1987-1992). All
+    fields are plain scalars / a flat provenance dict so the pending order persists (D7) and survives a
+    restart. No trade_id yet — the entry IS the fill, so the trade_id is assigned when it fills.
+    """
+
+    symbol: str
+    limit_price: float
+    stop: float
+    per_share_risk: float
+    qty: int
+    submitted_at: str            # ISO tz-aware — decide_stale_timeout input
+    provenance: dict[str, object]  # entry-snapshot provenance frozen at ARM time (look-ahead-safe)
+
+    def __post_init__(self) -> None:
+        # Contract re-validation (mirrors Position.__post_init__): a corrupt persisted pending (limit<=stop,
+        # qty<=0, non-finite) raises here so _restore's try/except drops it (a malformed limit must not
+        # occupy a committed slot until it silently fails at fill). Same invariant the arm guard enforces.
+        if not (math.isfinite(self.limit_price) and math.isfinite(self.stop)
+                and self.limit_price > self.stop > 0.0):
+            raise ValueError(
+                f"PendingLimit requires finite limit_price > stop > 0, "
+                f"got limit={self.limit_price!r} stop={self.stop!r}"
+            )
+        if not (math.isfinite(self.per_share_risk) and self.per_share_risk > 0.0):
+            raise ValueError(f"PendingLimit per_share_risk must be finite > 0, got {self.per_share_risk!r}")
+        if self.qty < 1:
+            raise ValueError(f"PendingLimit qty must be >= 1, got {self.qty!r}")
 
 
 @dataclass
@@ -103,9 +153,12 @@ class ShadowBook:
         cost_model: KrCostModel | None = None,
         session_date: str | None = None,
         max_positions: int | None = None,
+        limit_timeout_sec: float = DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
+        if not (math.isfinite(limit_timeout_sec) and limit_timeout_sec >= 0.0):
+            raise ValueError(f"limit_timeout_sec must be finite >= 0, got {limit_timeout_sec!r}")
         # order_loop MAX_POSITIONS parity (RiskEngine._chk_max_positions): a full book hard-blocks a
         # NEW symbol's entry. None = RiskParams default (single source, no magic — risk_engine.py:44);
         # observe main() injects env MAX_POSITIONS so the counterfactual book never holds more concurrent
@@ -131,14 +184,36 @@ class ShadowBook:
         # 미지정 = ManageParams() default(order_loop env 미설정 시와 동일) — observe 배선(S3)이 order_loop 과
         # 같은 env-tuned params 를 주입해 완전 일치시킨다(현 default = 충실한 baseline).
         self._manager = PositionManager(manage_params)
+        self._limit_timeout_sec = float(limit_timeout_sec)  # PULLBACK_LIMIT 만료 horizon(모델 파라미터)
         # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산 시 제거.
         self.positions: dict[str, ShadowPosition] = {}
+        # symbol → 무장된(미체결) 반사실 PULLBACK_LIMIT resting 주문(종목당 1). 체결/reap 시 제거.
+        self.pending_limits: dict[str, PendingLimit] = {}
         self._entry_seq = 0  # 결정론 trade_id 카운터(wall-clock/random 금지)
         # D7: 진행 중 book 영속 경로(counterfactual 파티션). boot 시 복원(swing/재시작 cross-run 페어링).
         self._book_path = Path(log_dir) / _BOOK_FILENAME
         self._restore()
 
     # ------------------------------------------------------------------ 진입
+    def _committed(self) -> int:
+        """현재 점유 슬롯 = 보유 포지션 + 무장된 resting limit(in-flight 약정). order_loop MAX_POSITIONS
+        committed_open(managed + in-flight open BUY, order_loop.py:2924) 미러 — resting limit 도 슬롯을 약정한다."""
+        return len(self.positions) + len(self.pending_limits)
+
+    @staticmethod
+    def _provenance(candidate: CandidateItem) -> dict[str, object]:
+        """ENTRY_SNAPSHOT cohort provenance(진입 시점 동결·look-ahead-safe). pending 도 ARM 시점에 동결해 D7
+        영속 → 체결 시(다음 run 가능) 재구성. CandidateItem 전체 보관/복원(취약·required 필드 다수)을 피한다."""
+        return {
+            "symbol": candidate.symbol,
+            "candidate_types": list(candidate.candidate_types),
+            "allowed_playbooks": list(candidate.allowed_playbooks),
+            "market_cap_krw": candidate.market_cap_krw,
+            "scenario_entry": candidate.scenario_entry,
+            "scenario_stop": candidate.scenario_stop,
+            "scenario_target": candidate.scenario_target,
+        }
+
     def consider_entry(
         self,
         candidate: CandidateItem,
@@ -146,21 +221,28 @@ class ShadowBook:
         *,
         would_trigger: bool,
         now: datetime,
+        intent: TriggerIntent | None = None,
+        limit_price: float | None = None,
     ) -> bool:
-        """would_trigger 한 후보를 반사실 진입(실관측가)·ENTRY_SNAPSHOT+FILL emit. 진입 시 True.
+        """would_trigger 한 후보를 반사실 진입. 진입(또는 resting-limit ARM) 성공 시 True.
 
-        진입 거부(False·honest): not would_trigger / 이미 반사실 보유(종목당 1) / 관측가 비유한 /
-        scenario_stop 부재 또는 stop>=price(long per_share_risk<=0) / qty<1 / Position 계약 위반.
+        ``intent``=PULLBACK_LIMIT → 즉시 진입이 아니라 앵커(``limit_price``)에 반사실 resting limit ARM
+        (``consider_arm_limit`` 위임·order_loop 미러: 풀백 체결은 ``consider_pending``). 그 외/None=IMMEDIATE
+        → 관측가 즉시 진입(기존 동작·하위호환 — ``intent`` 미지정 호출은 IMMEDIATE).
+
+        IMMEDIATE 진입 거부(False·honest): not would_trigger / 이미 보유·무장(종목당 1) / cap 만점(committed) /
+        관측가 비유한 / scenario_stop 부재·stop>=price(per_share_risk<=0) / qty<1 / Position 계약 위반.
         """
         self._rotate_partition(now)  # D4: trade_events 를 이 패스의 KST trading_date 파티션으로 회전
+        if would_trigger and intent is TriggerIntent.PULLBACK_LIMIT:
+            return self.consider_arm_limit(candidate, snapshot, limit_price=limit_price, now=now)
         sym = candidate.symbol
-        if not would_trigger or sym in self.positions:
+        if not would_trigger or sym in self.positions or sym in self.pending_limits:
             return False
-        # order_loop MAX_POSITIONS parity: a full book hard-blocks a NEW symbol (sym is new past the
-        # check above). Faithful mirror of RiskEngine._chk_max_positions so the counterfactual book
-        # cannot exceed the real account's concurrent-position cap (measurement faithfulness + bounds
-        # the force-poll set so HOT candidates keep their cadence).
-        if len(self.positions) >= self._max_positions:
+        # order_loop MAX_POSITIONS parity (RiskEngine._chk_max_positions): a full book (positions +
+        # in-flight resting limits) hard-blocks a NEW symbol — the counterfactual book cannot exceed the
+        # real account's concurrent-position cap (measurement faithfulness + bounds the force-poll set).
+        if self._committed() >= self._max_positions:
             return False
         entry_price = snapshot.price
         stop = candidate.scenario_stop
@@ -176,6 +258,129 @@ class ShadowBook:
         qty = self._size(per_share_risk)
         if qty < 1:
             return False
+        return self._open(
+            self._provenance(candidate), entry_price=entry_price, stop=stop,
+            per_share_risk=per_share_risk, qty=qty, now=now,
+        )
+
+    def consider_arm_limit(
+        self,
+        candidate: CandidateItem,
+        snapshot: PriceSnapshot,
+        *,
+        limit_price: float | None,
+        now: datetime,
+    ) -> bool:
+        """PULLBACK_LIMIT would_trigger → 앵커(``limit_price``)에 반사실 resting limit ARM(즉시 진입 아님). True=무장.
+
+        order_loop 충실 미러(order_loop.py:1899-2012): PULLBACK_LIMIT 은 관측가 진입이 아니라 앵커에 buy LIMIT 을
+        rest 하고, **KR 호가단위로 내림(round_to_kr_tick down)한 LIMIT 으로 사이징**(order_loop.py:2004 — 송신가=체결
+        상한=sizing 가가 모두 정렬가로 일치)한다. per_share_risk = anchor(정렬) - stop. 실제 체결은 가격이 앵커로
+        풀백(price<=anchor)할 때 ``consider_pending`` 에서 anchor 에 일어난다. 미체결 시 stale-timeout 으로 reap.
+
+        거부(False·honest): limit_price 부재·비유한·<=0 / 호가정렬 결과<=0(sub-tick) / 이미 보유·무장(종목당 1) /
+        cap 만점(committed) / scenario_stop 부재·정렬 anchor<=stop(per_share_risk<=0) / qty<1.
+        """
+        sym = candidate.symbol
+        if sym in self.positions or sym in self.pending_limits:
+            return False
+        if self._committed() >= self._max_positions:
+            return False
+        stop = candidate.scenario_stop
+        if (
+            limit_price is None
+            or stop is None
+            or not math.isfinite(limit_price)
+            or not math.isfinite(stop)
+            or limit_price <= 0.0
+        ):
+            return False
+        # KR 호가단위 내림(order_loop.py:2004 동형) — 송신가/체결상한/사이징가 단일 정렬가. raw limit 로 사이징하면
+        # order_loop 과 entry/per_share_risk 가 미세 발산(이 슬라이스가 없애려는 바로 그 divergence).
+        anchor = float(round_to_kr_tick(limit_price, "down"))
+        if not (anchor > stop > 0.0):  # 정렬 후 재검(내림이 anchor 를 stop 이하로 밀 수 있음)·sub-tick→0 방어
+            return False
+        per_share_risk = anchor - stop  # order_loop: 사이징 = 정렬된 LIMIT 기준(관측가 아님)
+        qty = self._size(per_share_risk)
+        if qty < 1:
+            return False
+        self.pending_limits[sym] = PendingLimit(
+            symbol=sym,
+            limit_price=anchor,
+            stop=float(stop),
+            per_share_risk=per_share_risk,
+            qty=qty,
+            submitted_at=now.isoformat(),
+            provenance=self._provenance(candidate),
+        )
+        self._persist()  # D7: ARM 즉시 durable(미체결 resting limit 도 재시작 생존·다음날 stale-reap)
+        return True
+
+    def consider_pending(
+        self, symbol: str, snapshot: PriceSnapshot | None, *, now: datetime
+    ) -> None:
+        """무장된 resting limit 1건을 1틱 평가: stale reap → 체결(풀백) → 보류. order_loop resting limit 충실 미러.
+
+        ⚠️ **fill-before-stop, NO plan-invalidation reap**(deep-review MAJOR): buy LIMIT 은 price 가 stop(<limit)
+        까지 가려면 **반드시 limit 을 먼저 통과**한다 — 즉 이미 limit 에서 체결됐다(order_loop.py:2099-2111: resting
+        LIMIT 은 market<=limit 에 reconcile 체결 + synthetic stop=stop_loss<limit 무장 → gap-down=체결@limit 후
+        stop-out 손실). 따라서 price<=stop 을 '취소'로 처리하면 fast-drop/gap-through **손실 trade 를 cohort 에서
+        삭제**해 expectancy 를 상방 편향(invariant ④ look-back 낙관). decide_plan_invalidation 은 멀티-tranche 사다리
+        전용(limit_reaper.py:11-23)이라 단일 resting limit 에 부적용 → 제거. 체결은 ``consider_manage`` 가 다음 틱에
+        stop-out 처리(order_loop reconcile→synthetic-stop deferral 과 동형).
+
+        reap = stale-timeout 만(rested past horizon·never filled·가격 무관). 체결: 관측가 ``price<=limit_price`` 면
+        **limit_price(앵커)에 체결**(canonical resting 체결가 — 더 낮은 관측 틱가로 체결하면 look-back 낙관). ``snapshot``
+        =None/비유한 price 면 체결은 보류(가격 필요)하되 **stale reap 은 가격 무관 평가**(영구 가격결손[상폐] pending 이
+        슬롯을 영원히 점유하지 않게). submitted_at 손상/미래(clock-skew)로 decide_stale_timeout 이 raise 하면 그 pending
+        은 corrupt 로 간주해 reap(self-heal·poison-pill 이 매 패스 shadow step 을 죽이지 않게)."""
+        self._rotate_partition(now)  # D4: 체결 emit 이 이 패스의 KST trading_date 파티션에 닿게
+        pl = self.pending_limits.get(symbol)
+        if pl is None:
+            return
+        # 1) stale reap (가격 무관). submitted_at 손상/미래(clock-skew)면 decide_stale_timeout 이 ValueError →
+        #    그 pending 을 corrupt 로 reap(self-heal: 재시작·매 패스마다 같은 raise 로 shadow step 전체를 막지 않게).
+        try:
+            stale = decide_stale_timeout(
+                submitted_at=datetime.fromisoformat(pl.submitted_at),
+                now=now,
+                timeout_sec=self._limit_timeout_sec,
+            )
+            stale_reap = stale.should_reap
+            trig: ReapTrigger | str = stale.trigger or ReapTrigger.STALE_TIMEOUT
+        except (ValueError, TypeError) as exc:  # 손상 submitted_at / clock-skew(미래 submitted_at)
+            stale_reap = True
+            trig = f"corrupt_submitted_at:{exc!r}"
+        if stale_reap:
+            del self.pending_limits[symbol]
+            log.info("shadow_limit_reaped", extra={"symbol": symbol, "trigger": str(trig)})
+            self._persist()
+            return
+        # 2) 체결: 관측가가 앵커로 풀백(price<=limit_price). 슬롯은 _open 이 position 으로 전환(committed 불변).
+        #    gap-down(price<=stop<limit)도 여기서 체결 — 손실은 다음 틱 consider_manage 의 stop-out 으로 기록(삭제 X).
+        if snapshot is not None and snapshot.has_finite_price() and snapshot.price <= pl.limit_price:
+            del self.pending_limits[symbol]
+            self._open(
+                pl.provenance, entry_price=pl.limit_price, stop=pl.stop,
+                per_share_risk=pl.per_share_risk, qty=pl.qty, now=now,
+            )
+            return
+        # else: 보류(아직 풀백 안 옴 / 가격 결손) — 다음 priced 패스에서 재평가.
+
+    def _open(
+        self,
+        prov: dict[str, object],
+        *,
+        entry_price: float,
+        stop: float,
+        per_share_risk: float,
+        qty: int,
+        now: datetime,
+    ) -> bool:
+        """검증된 진입 파라미터로 반사실 포지션 오픈(IMMEDIATE·PULLBACK_LIMIT 체결 공유): Position 빌드 →
+        FILL+ENTRY_SNAPSHOT emit → book 등록 → D7 persist. 호출부가 모든 가드(가격/stop/risk>0·qty>=1·cap·
+        dedup) 통과를 보장한다. ``entry_price`` = IMMEDIATE 면 관측가, PULLBACK_LIMIT 체결이면 limit_price(앵커)."""
+        sym = str(prov["symbol"])
         try:
             pos = Position(
                 run_id=self._run_id,
@@ -190,17 +395,14 @@ class ShadowBook:
                 state=PositionState.INITIAL_RISK,
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 배치 보호 skip + 경고
-            log.warning(
-                "shadow_entry_build_skip",
-                extra={"symbol": sym, "error": repr(exc)},
-            )
+            log.warning("shadow_entry_build_skip", extra={"symbol": sym, "error": repr(exc)})
             return False
         self._entry_seq += 1
         trade_id = f"{self._run_id}:{sym}:{self._entry_seq}"
         ts = now.isoformat()
-        # 진입 FILL + ENTRY_SNAPSHOT(함께 1회). 반사실 체결가 = 관측가(시뮬 broker 금지·DD-3).
+        # 진입 FILL + ENTRY_SNAPSHOT(함께 1회). 반사실 체결가 = entry_price(IMMEDIATE 관측가 / LIMIT 앵커).
         self._emit_fill("shadow_entry_fill", trade_id, qty, entry_price, ts)
-        snap_ev = self._build_entry_snapshot(candidate, pos, trade_id, ts)
+        snap_ev = self._build_entry_snapshot(prov, pos, trade_id, ts)
         self._emit(
             TradeEvent(
                 event_id=make_event_id("shadow_entry_snapshot", trade_id, None, qty, entry_price, ""),
@@ -277,6 +479,19 @@ class ShadowBook:
                     }
                     for sym, sp in self.positions.items()
                 },
+                # 무장된(미체결) resting limit 도 영속 → 재시작/overnight 생존(체결되거나 stale-reap 될 때까지).
+                "pending_limits": {
+                    sym: {
+                        "symbol": pl.symbol,
+                        "limit_price": pl.limit_price,
+                        "stop": pl.stop,
+                        "per_share_risk": pl.per_share_risk,
+                        "qty": pl.qty,
+                        "submitted_at": pl.submitted_at,
+                        "provenance": pl.provenance,
+                    }
+                    for sym, pl in self.pending_limits.items()
+                },
             }
             write_json(self._book_path, payload)
         except Exception as exc:  # 영속 실패는 반사실 흐름으로 새지 않게(다음 변형에서 재시도)
@@ -297,24 +512,48 @@ class ShadowBook:
         if not isinstance(raw, dict):
             return
         positions = raw.get("positions")
-        if not isinstance(positions, dict):
-            return
-        for sym, rec in positions.items():
-            try:
-                if not isinstance(rec, dict):
-                    continue
-                pos = self._deserialize_position(rec["position"])  # type: ignore[arg-type]
-                self.positions[str(sym)] = ShadowPosition(
-                    position=pos,
-                    trade_id=str(rec["trade_id"]),
-                    entry_decision_ts=str(rec["entry_decision_ts"]),
-                    closed_qty_sum=int(rec.get("closed_qty_sum", 0)),
-                    exit_notional_sum=float(rec.get("exit_notional_sum", 0.0)),
-                )
-            except (KeyError, ValueError, TypeError, PositionError) as exc:
-                log.warning(
-                    "shadow_book_restore_skip", extra={"symbol": sym, "error": repr(exc)}
-                )
+        if isinstance(positions, dict):
+            for sym, rec in positions.items():
+                try:
+                    if not isinstance(rec, dict):
+                        continue
+                    pos = self._deserialize_position(rec["position"])  # type: ignore[arg-type]
+                    self.positions[str(sym)] = ShadowPosition(
+                        position=pos,
+                        trade_id=str(rec["trade_id"]),
+                        entry_decision_ts=str(rec["entry_decision_ts"]),
+                        closed_qty_sum=int(rec.get("closed_qty_sum", 0)),
+                        exit_notional_sum=float(rec.get("exit_notional_sum", 0.0)),
+                    )
+                except (KeyError, ValueError, TypeError, PositionError) as exc:
+                    log.warning(
+                        "shadow_book_restore_skip", extra={"symbol": sym, "error": repr(exc)}
+                    )
+        # 무장된 resting limit 복원(재시작/overnight). 다음 priced 패스의 consider_pending 이 stale-reap(어제
+        # 무장분=elapsed 큼) 또는 풀백 체결로 처리. provenance 는 dict 그대로(직렬화 plain). per-symbol skip.
+        pending = raw.get("pending_limits")
+        if isinstance(pending, dict):
+            for sym, rec in pending.items():
+                try:
+                    if not isinstance(rec, dict):
+                        continue
+                    prov = rec["provenance"]
+                    if not isinstance(prov, dict):
+                        continue
+                    self.pending_limits[str(sym)] = PendingLimit(
+                        symbol=str(rec["symbol"]),
+                        limit_price=float(rec["limit_price"]),  # type: ignore[arg-type]
+                        stop=float(rec["stop"]),  # type: ignore[arg-type]
+                        per_share_risk=float(rec["per_share_risk"]),  # type: ignore[arg-type]
+                        qty=int(rec["qty"]),  # type: ignore[arg-type]
+                        submitted_at=str(rec["submitted_at"]),
+                        provenance=dict(prov),
+                    )
+                except (KeyError, ValueError, TypeError) as exc:
+                    log.warning(
+                        "shadow_book_restore_pending_skip",
+                        extra={"symbol": sym, "error": repr(exc)},
+                    )
 
     # ------------------------------------------------------------------ 관리·청산
     def consider_manage(
@@ -444,19 +683,21 @@ class ShadowBook:
 
     # ------------------------------------------------------------------ builder (pure)
     def _build_entry_snapshot(
-        self, candidate: CandidateItem, pos: Position, trade_id: str, ts: str
+        self, prov: dict[str, object], pos: Position, trade_id: str, ts: str
     ) -> EntrySnapshot:
-        """진입 동결 EntrySnapshot. setup_archetype = allowed_playbooks[0](D1 native)·look-ahead-safe."""
-        archetype = candidate.allowed_playbooks[0] if candidate.allowed_playbooks else None
+        """진입 동결 EntrySnapshot. ``prov`` = ``_provenance(candidate)``(IMMEDIATE 진입 시점 / PULLBACK_LIMIT
+        ARM 시점에 동결·look-ahead-safe). setup_archetype = allowed_playbooks[0](D1 native)."""
+        playbooks = prov.get("allowed_playbooks") or []
+        archetype = playbooks[0] if playbooks else None
         # scan-time provenance(cohort 축) — look-ahead prefix(exit_/realized_/mfe/... ) 미저촉.
         feature_snapshot: dict[str, object] = {
             "run_id": self._run_id,
-            "candidate_types": list(candidate.candidate_types),
-            "allowed_playbooks": list(candidate.allowed_playbooks),
-            "market_cap_krw": candidate.market_cap_krw,
-            "scenario_entry": candidate.scenario_entry,
-            "scenario_stop": candidate.scenario_stop,
-            "scenario_target": candidate.scenario_target,
+            "candidate_types": list(prov.get("candidate_types") or []),
+            "allowed_playbooks": list(playbooks),
+            "market_cap_krw": prov.get("market_cap_krw"),
+            "scenario_entry": prov.get("scenario_entry"),
+            "scenario_stop": prov.get("scenario_stop"),
+            "scenario_target": prov.get("scenario_target"),
         }
         return EntrySnapshot(
             trade_id=trade_id,

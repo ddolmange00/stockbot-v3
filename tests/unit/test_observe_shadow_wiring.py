@@ -68,10 +68,13 @@ def _cand(
     )
 
 
-def _ev(symbol="000660", *, would_trigger=True, invalidated=False) -> EntryEvalRow:
+def _ev(
+    symbol="000660", *, would_trigger=True, invalidated=False,
+    trigger_intent="immediate", limit_price=None,
+) -> EntryEvalRow:
     return EntryEvalRow(
         symbol=symbol, activation_state="activated", activated=True, unmet=(),
-        trigger_intent="immediate", limit_price=None, gate_allowed=True,
+        trigger_intent=trigger_intent, limit_price=limit_price, gate_allowed=True,
         would_trigger=would_trigger, invalidated=invalidated,
     )
 
@@ -107,6 +110,51 @@ def test_step_no_entry_on_price_gap(tmp_path):
     book = _book(tmp_path)
     _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": None}, _NOW)  # 미polled
     assert book.positions == {}
+
+
+def test_step_pullback_limit_arms_pending_not_position(tmp_path):
+    """슬라이스 2.5: PULLBACK_LIMIT intent → _run_shadow_step 가 resting limit ARM(즉시 포지션 X·MAJOR-2)."""
+    book = _book(tmp_path)
+    ev = _ev(trigger_intent="pullback_limit", limit_price=72000.0)
+    # 관측가(73000)는 앵커(72000) 위 = 풀백 대기.
+    _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=73000.0)}, _NOW)
+    assert "000660" in book.pending_limits
+    assert book.positions == {}
+
+
+def test_step_per_symbol_isolation_one_bad_symbol_does_not_block_others(tmp_path):
+    """deep-review MAJOR: 한 종목의 consider_manage 예외가 다른 종목의 진입을 막지 않아야(per-symbol isolation)."""
+    book = _book(tmp_path)
+    # A: 보유 포지션을 만들어 manage 단계에서 예외를 주입한다.
+    _run_shadow_step(book, [_cand("000001")], {"000001": _ev("000001")}, {"000001": _snap("000001")}, _NOW)
+    assert "000001" in book.positions
+    orig_manage = book.consider_manage
+
+    def _boom_for_a(symbol, snapshot, *, now):
+        if symbol == "000001":
+            raise RuntimeError("poisoned manage")
+        return orig_manage(symbol, snapshot, now=now)
+
+    book.consider_manage = _boom_for_a  # type: ignore[method-assign]
+    # B 후보는 would_trigger IMMEDIATE — A 의 manage 예외에도 불구하고 진입돼야 한다.
+    _run_shadow_step(
+        book, [_cand("000002")], {"000002": _ev("000002")},
+        {"000001": _snap("000001", price=72000.0), "000002": _snap("000002", price=72000.0)}, _NOW,
+    )
+    assert "000002" in book.positions   # 격리: A 결함이 B 진입을 막지 않음
+
+
+def test_step_pending_fills_on_pullback_next_pass(tmp_path):
+    """무장된 resting limit 이 다음 패스에서 앵커 풀백 시 체결(consider_pending 배선·force-poll)."""
+    book = _book(tmp_path)
+    ev = _ev(trigger_intent="pullback_limit", limit_price=72000.0)
+    _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=73000.0)}, _NOW)
+    assert "000660" in book.pending_limits
+    # 다음 패스: 가격이 앵커로 풀백 → pending loop(consider_pending)이 앵커에 체결.
+    _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=72000.0)}, _NOW)
+    assert "000660" in book.positions
+    assert book.positions["000660"].position.entry_price == 72000.0  # 앵커 체결
+    assert "000660" not in book.pending_limits
 
 
 def test_step_manages_then_can_reenter(tmp_path):

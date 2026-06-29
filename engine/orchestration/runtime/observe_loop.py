@@ -90,6 +90,7 @@ from engine.orchestration.runtime.observe_scheduler import (
 )
 from engine.orchestration.runtime.run_mode import RunMode
 from engine.orchestration.runtime.shadow_lifecycle import (
+    DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
 )
@@ -578,7 +579,14 @@ def observe_once(
     # keeps a fresh price for management even if its candidate drops from the scan/poll budget. Affects
     # ONLY the quote-poll list — ownership/reconcile/gate use holdings/candidates (untouched). None →
     # empty → byte-identical.
-    shadow_symbols = list(shadow_book.positions) if shadow_book is not None else []
+    # Open shadow positions AND armed-but-unfilled resting limits are force-polled (a pending
+    # PULLBACK_LIMIT needs a fresh price each tick to detect its pullback fill / stale-reap, like a
+    # held position needs one to manage). Bounded by MAX_POSITIONS (positions + pending = committed).
+    shadow_symbols = (
+        list(shadow_book.positions) + list(shadow_book.pending_limits)
+        if shadow_book is not None
+        else []
+    )
     if poll_set is None:
         watch = held_symbols + shadow_symbols + candidate_symbols
     else:
@@ -674,19 +682,43 @@ def _run_shadow_step(
     = the INVALIDATED label = order_loop would NOT enter). Only symbols with a finite price this pass are
     acted on (a poll gap holds — manage resumes next priced pass).
     """
+    # Per-symbol isolation (flow/10/plan/03 §5.4 contract): each symbol's lifecycle call is wrapped so a
+    # single poisoned record (clock-skew submitted_at, malformed restore) can NEVER abort the whole shadow
+    # step — without it one bad symbol silently disables ALL new shadow entries every pass (and survives
+    # restart). The outer observe_once try/except remains a second layer (deep-review MAJOR).
+    def _guard(symbol: str, fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception as exc:  # 한 종목 결함이 나머지 종목/단계를 막지 않게(관찰 보호·honest 로그)
+            log.warning("shadow_symbol_failed", extra={"symbol": symbol, "error": repr(exc)})
+
     # 1) manage/exit (protect first) — list() snapshot: consider_manage may del the symbol on full close.
     for sym in list(shadow_book.positions):
         snap = snapshots.get(sym)
         if snap is not None and snap.has_finite_price():
-            shadow_book.consider_manage(sym, snap, now=now)
-    # 2) entries on would_trigger (and not invalidated — order_loop veto mirror).
+            _guard(sym, lambda sym=sym, snap=snap: shadow_book.consider_manage(sym, snap, now=now))
+    # 2) pending resting-limit fills/reaps (order_loop resting-LIMIT mirror) — evaluate BEFORE new arms so
+    #    a pullback that fills this pass frees no slot for a new arm mid-pass (committed count is stable).
+    #    Always call (even on a None/gap snapshot): the stale-timeout reap is price-INDEPENDENT, so a
+    #    perpetually-unpriceable pending (delisting mid-life) still gets reaped instead of leaking a slot.
+    for sym in list(shadow_book.pending_limits):
+        _guard(sym, lambda sym=sym: shadow_book.consider_pending(sym, snapshots.get(sym), now=now))
+    # 3) entries/arms on would_trigger (and not invalidated — order_loop veto mirror). IMMEDIATE → enter at
+    #    the observed price; PULLBACK_LIMIT → arm a resting limit at the anchor (consider_entry routes on
+    #    intent). TriggerIntent(ev.trigger_intent) re-derives the enum from the recorded .value.
     for candidate in candidates:
         ev = entry_evals.get(candidate.symbol)
         if ev is None or not ev.would_trigger or ev.invalidated:
             continue
         snap = snapshots.get(candidate.symbol)
         if snap is not None and snap.has_finite_price():
-            shadow_book.consider_entry(candidate, snap, would_trigger=True, now=now)
+            _guard(
+                candidate.symbol,
+                lambda c=candidate, snap=snap, ev=ev: shadow_book.consider_entry(
+                    c, snap, would_trigger=True, now=now,
+                    intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
+                ),
+            )
 
 
 def _dry_run_entry(
@@ -1487,6 +1519,12 @@ def main(argv: list[str] | None = None) -> None:
         # (order_loop.py:3909) so the counterfactual book cannot exceed the real account's
         # concurrent-position cap — faithful-shadow measurement + bounds the force-poll set.
         max_positions=settings.get_int("MAX_POSITIONS", RiskParams().max_positions),
+        # PULLBACK_LIMIT resting-limit stale horizon (MODEL parameter — not a verified KIS lifetime;
+        # order_loop's true resting/expiry L3 is probe-gated). Reaps an unfilled limit by session end so
+        # it neither occupies a slot forever nor survives (D7) into the next day to fill at a stale anchor.
+        limit_timeout_sec=settings.get_float(
+            "SHADOW_LIMIT_TIMEOUT_SEC", DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC
+        ),
     )
 
     run_observe_loop(
