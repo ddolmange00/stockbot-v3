@@ -42,6 +42,7 @@ from engine.position.models import (
 )
 from engine.position.position_manager import PositionManager
 from engine.risk.risk_engine import RiskParams
+from engine.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.contracts.trade_journal import (
@@ -156,6 +157,7 @@ class ShadowBook:
         max_positions: int | None = None,
         limit_timeout_sec: float = DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
         apply_slippage: bool = False,
+        sizing_params: SizingParams | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -193,6 +195,16 @@ class ShadowBook:
         # half-spread(라이브 bid/ask) + Almgren taker impact; spread 부재 시 cost_model flat fallback. Bouchaud
         # size 항은 ADV 부재로 정직 보류(후보에 ADV stamp 시 활성·forward 캘리브레이션·원칙 G).
         self._apply_slippage = bool(apply_slippage)
+        # 실거래 충실 stop-source(2.6-④): sizing_params 주입 시 order_loop 과 동일한 ATR sizer stop(atr_mult x ATR·
+        # support_floor lowering·RiskSizer.size_long)을 쓴다 → cohort R 분모(per_share_risk)가 실거래와 일치
+        # (scenario_stop 발산 해소). None=기존 scenario_stop + nominal R 사이징(byte-identical·테스트 격리).
+        # cohort 는 R-multiple(qty-불변·scale-invariant)이라 nominal_equity 는 측정 노브일 뿐 — risk_amount =
+        # equity*rpt/100 == 현 nominal risk budget 이 되도록 환산(stop 은 equity-무관이라 어차피 충실).
+        self._sizer = RiskSizer(sizing_params) if sizing_params is not None else None
+        self._nominal_equity = (
+            self._risk_budget_krw * 100.0 / sizing_params.risk_per_trade_pct
+            if sizing_params is not None else None
+        )
         # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산 시 제거.
         self.positions: dict[str, ShadowPosition] = {}
         # symbol → 무장된(미체결) 반사실 PULLBACK_LIMIT resting 주문(종목당 1). 체결/reap 시 제거.
@@ -231,6 +243,8 @@ class ShadowBook:
         now: datetime,
         intent: TriggerIntent | None = None,
         limit_price: float | None = None,
+        atr: float | None = None,
+        support_floor: float | None = None,
     ) -> bool:
         """would_trigger 한 후보를 반사실 진입. 진입(또는 resting-limit ARM) 성공 시 True.
 
@@ -238,12 +252,17 @@ class ShadowBook:
         (``consider_arm_limit`` 위임·order_loop 미러: 풀백 체결은 ``consider_pending``). 그 외/None=IMMEDIATE
         → 관측가 즉시 진입(기존 동작·하위호환 — ``intent`` 미지정 호출은 IMMEDIATE).
 
+        ``atr``/``support_floor``(2.6-④): sizer 주입 시 order_loop 과 동일한 ATR sizer stop 도출에 사용(IMMEDIATE 는
+        support_floor=None=순수 ATR stop). sizer 미주입(기본)이면 무시 → scenario_stop(byte-identical).
+
         IMMEDIATE 진입 거부(False·honest): not would_trigger / 이미 보유·무장(종목당 1) / cap 만점(committed) /
-        관측가 비유한 / scenario_stop 부재·stop>=price(per_share_risk<=0) / qty<1 / Position 계약 위반.
+        관측가 비유한 / stop 산출 실패(sizer no_entry 또는 scenario_stop 부재·stop>=price) / qty<1 / Position 계약 위반.
         """
         self._rotate_partition(now)  # D4: trade_events 를 이 패스의 KST trading_date 파티션으로 회전
         if would_trigger and intent is TriggerIntent.PULLBACK_LIMIT:
-            return self.consider_arm_limit(candidate, snapshot, limit_price=limit_price, now=now)
+            return self.consider_arm_limit(
+                candidate, snapshot, limit_price=limit_price, now=now, atr=atr, support_floor=support_floor,
+            )
         sym = candidate.symbol
         if not would_trigger or sym in self.positions or sym in self.pending_limits:
             return False
@@ -253,25 +272,58 @@ class ShadowBook:
         if self._committed() >= self._max_positions:
             return False
         arrival = snapshot.price
-        stop = candidate.scenario_stop
-        # long 반사실: 관측가(arrival)가 stop 위(0<stop<arrival) 여야 per_share_risk>0.
-        if (
-            stop is None
-            or not math.isfinite(arrival)
-            or not math.isfinite(stop)
-            or not (arrival > stop > 0.0)
-        ):
+        if not math.isfinite(arrival) or arrival <= 0:
             return False
-        # 사이징은 ARRIVAL(결정가) 기준(order_loop: 결정가에 사이징, 체결은 deferred). IMMEDIATE 는 MARKET 매수라
-        # 관측가보다 불리하게(↑) 체결 → Position 은 slipped fill 로 재빌드(per_share_risk=fill-stop·Position 계약·
-        # order_loop _build_position_on_fill 동형). qty=arrival 기준이라 slippage 가 realized R 을 잠식(충실).
-        qty = self._size(arrival - stop)
-        if qty < 1:
+        # IMMEDIATE: support_floor=None(순수 ATR stop·order_loop.py:2024). 사이징/stop 은 ARRIVAL(결정가) 기준
+        # (order_loop: 결정가에 사이징, 체결은 deferred). MARKET 매수라 관측가↑ 체결 → Position 은 slipped fill 로
+        # 재빌드(per_share_risk=fill-stop·Position 계약·order_loop _build_position_on_fill 동형).
+        resolved = self._resolve_stop_qty(
+            decision_price=arrival, atr=atr, market_cap_krw=candidate.market_cap_krw,
+            support_floor=None, fallback_stop=candidate.scenario_stop,
+        )
+        if resolved is None:
             return False
+        stop, qty = resolved
         entry_fill = arrival * (1.0 + self._market_slippage_frac(snapshot))  # MARKET BUY: 관측가↑
         return self._open(
             self._provenance(candidate), entry_price=entry_fill, stop=stop, qty=qty, now=now,
         )
+
+    def _resolve_stop_qty(
+        self,
+        *,
+        decision_price: float,
+        atr: float | None,
+        market_cap_krw: float | None,
+        support_floor: float | None,
+        fallback_stop: float | None,
+    ) -> tuple[float, int] | None:
+        """진입 (stop, qty) 산출. sizer 주입 시 order_loop 과 동일 ATR sizer(``size_long``: atr_mult x ATR·
+        support_floor lowering·notional cap) → cohort R 분모(per_share_risk=decision-stop)가 실거래와 일치.
+        ATR 부재/비유한이면 0 → size_long invalid_inputs → None(no entry·order_loop 동형). sizer 미주입(기본):
+        scenario_stop(fallback) + nominal R 사이징(byte-identical 기존 경로). None=진입 불가."""
+        if self._sizer is not None:
+            atr_val = atr if (atr is not None and math.isfinite(atr)) else 0.0
+            sizing = self._sizer.size_long(
+                entry_price=decision_price, atr=atr_val, account_equity=self._nominal_equity,
+                tier=classify_market_cap_tier(market_cap_krw), support_floor=support_floor,
+            )
+            if not sizing.sizable:
+                return None
+            return sizing.stop_loss, sizing.qty
+        # legacy(sizer 미주입): scenario_stop + nominal R 사이징.
+        stop = fallback_stop
+        if (
+            stop is None
+            or not math.isfinite(decision_price)
+            or not math.isfinite(stop)
+            or not (decision_price > stop > 0.0)
+        ):
+            return None
+        qty = self._size(decision_price - stop)
+        if qty < 1:
+            return None
+        return stop, qty
 
     def _spread_bps(self, snapshot: PriceSnapshot | None) -> float | None:
         """라이브 bid/ask → 스프레드(bps). 양측·비교차(ask>=bid)·양의 mid 일 때만(signals_assembler 동형). 없으면 None."""
@@ -302,45 +354,46 @@ class ShadowBook:
         *,
         limit_price: float | None,
         now: datetime,
+        atr: float | None = None,
+        support_floor: float | None = None,
     ) -> bool:
         """PULLBACK_LIMIT would_trigger → 앵커(``limit_price``)에 반사실 resting limit ARM(즉시 진입 아님). True=무장.
 
-        order_loop 충실 미러(order_loop.py:1899-2012): PULLBACK_LIMIT 은 관측가 진입이 아니라 앵커에 buy LIMIT 을
+        order_loop 충실 미러(order_loop.py:1899-2024): PULLBACK_LIMIT 은 관측가 진입이 아니라 앵커에 buy LIMIT 을
         rest 하고, **KR 호가단위로 내림(round_to_kr_tick down)한 LIMIT 으로 사이징**(order_loop.py:2004 — 송신가=체결
-        상한=sizing 가가 모두 정렬가로 일치)한다. per_share_risk = anchor(정렬) - stop. 실제 체결은 가격이 앵커로
-        풀백(price<=anchor)할 때 ``consider_pending`` 에서 anchor 에 일어난다. 미체결 시 stale-timeout 으로 reap.
+        상한=sizing 가가 모두 정렬가로 일치)한다. stop 은 sizer 주입 시 order_loop 과 동일 ATR sizer stop(``atr``·
+        ``support_floor``[zone 하단 lowering·order_loop.py:2024 PULLBACK 만 운반]), 미주입이면 scenario_stop. 실제
+        체결은 가격이 앵커로 풀백(price<=anchor)할 때 ``consider_pending`` 에서 anchor 에 일어난다. 미체결 = stale reap.
 
         거부(False·honest): limit_price 부재·비유한·<=0 / 호가정렬 결과<=0(sub-tick) / 이미 보유·무장(종목당 1) /
-        cap 만점(committed) / scenario_stop 부재·정렬 anchor<=stop(per_share_risk<=0) / qty<1.
+        cap 만점(committed) / stop 산출 실패(sizer no_entry 또는 scenario_stop 부재·anchor<=stop) / qty<1.
         """
         sym = candidate.symbol
         if sym in self.positions or sym in self.pending_limits:
             return False
         if self._committed() >= self._max_positions:
             return False
-        stop = candidate.scenario_stop
-        if (
-            limit_price is None
-            or stop is None
-            or not math.isfinite(limit_price)
-            or not math.isfinite(stop)
-            or limit_price <= 0.0
-        ):
+        if limit_price is None or not math.isfinite(limit_price) or limit_price <= 0.0:
             return False
         # KR 호가단위 내림(order_loop.py:2004 동형) — 송신가/체결상한/사이징가 단일 정렬가. raw limit 로 사이징하면
         # order_loop 과 entry/per_share_risk 가 미세 발산(이 슬라이스가 없애려는 바로 그 divergence).
         anchor = float(round_to_kr_tick(limit_price, "down"))
-        if not (anchor > stop > 0.0):  # 정렬 후 재검(내림이 anchor 를 stop 이하로 밀 수 있음)·sub-tick→0 방어
+        if anchor <= 0.0:  # sub-tick 입력 방어
             return False
-        per_share_risk = anchor - stop  # order_loop: 사이징 = 정렬된 LIMIT 기준(관측가 아님)
-        qty = self._size(per_share_risk)
-        if qty < 1:
+        # stop/qty 산출(2.6-④): sizer 주입 시 ATR stop(support_floor lowering), 미주입이면 scenario_stop. decision
+        # =anchor(order_loop: 정렬 LIMIT 기준 사이징). anchor<=stop 또는 sizer no_entry 면 None → 무장 거부.
+        resolved = self._resolve_stop_qty(
+            decision_price=anchor, atr=atr, market_cap_krw=candidate.market_cap_krw,
+            support_floor=support_floor, fallback_stop=candidate.scenario_stop,
+        )
+        if resolved is None:
             return False
+        stop, qty = resolved
         self.pending_limits[sym] = PendingLimit(
             symbol=sym,
             limit_price=anchor,
             stop=float(stop),
-            per_share_risk=per_share_risk,
+            per_share_risk=anchor - stop,  # 앵커 체결 기준 R 분모(체결 시 _open 이 entry-stop 으로 재계산·일치)
             qty=qty,
             submitted_at=now.isoformat(),
             provenance=self._provenance(candidate),

@@ -770,6 +770,20 @@ deterministic event_id) ⓔ**zero slippage net-R 낙관**(MINOR·D2) ⓕ**exit-f
 leg dedup·aggregate 무영향·per-leg audit만) ⓖ**kill-switch 빈 워치리스트 거짓표시**(MINOR·대시보드 derivation). 그 후
 슬라이스 3(대시보드 시나리오 명시)·4(종목코드→한글명).
 
+**[2026-06-29 슬라이스 2.6 진행 중 — shadow 실거래-충실 sweep (대표님 /goal "이순서로 2.6 착수 진행 완벽하게")]**:
+north-star=[[feedback-shadow-faithful-to-live-20260629]] shadow 충실도 타깃=실거래(live)지 paper 아님(paper 가짜체결
+버림)·net-R 좋으면 소액 실계좌 전환. 확정 순서 ③ slippage → ④ stop-source → ①② gate/lifecycle → ⑤⑥.
+**③ slippage ✅ (`5417b2b`)**: MARKET 체결에 실거래 slippage(IMMEDIATE 진입↑·청산 SELL↓·LIMIT 0)·half-spread(라이브
+bid/ask)+Almgren taker·flat fallback·Bouchaud size항 ADV부재 보류·net-R 이중계상0(체결가 내재)·apply_slippage 기본
+False=byte-identical·main()=True. narrow-verifier 7/7 TRUE·신규5·pytest 4624. **④ stop-source ✅ (`5417b2b` 다음 미커밋→이 커밋)**: shadow가
+scenario_stop 대신 order_loop과 동일 ATR sizer stop(`size_long`·atr_mult x atr·support_floor lowering·notional cap)
+사용 → cohort R 분모(per_share_risk) 실거래 일치. ATR=obs.indicators.get_atr(D0-S4 가용)·support_floor=watch·
+EntryEvalRow plumb·RiskSizer+SizingParams(SIZING_* env order_loop 동일 빌드)·nominal_equity(risk_amount=nominal R 예산
+환산)·`_resolve_stop_qty`(sizer 주입=ATR / 미주입=scenario_stop byte-identical)·ATR 부재→no entry(order_loop 동형).
+cohort R-multiple이라 qty 불변. ③④ 조합(프로덕션=slippage+sizer) 테스트 포함·신규8·pytest 4629·order_loop 무접촉.
+**잔여 ①session/holiday gate ②frozen position ⑤emit-persist/eventid ⑥kill-switch 대시보드** + 전체 2.6 deep-review
+통합 검수. 봇 정지(데이터 무축적).
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로

@@ -96,7 +96,7 @@ from engine.orchestration.runtime.shadow_lifecycle import (
 )
 from engine.position.models import ManageParams
 from engine.risk.risk_engine import RiskParams
-from engine.risk.risk_sizer import classify_market_cap_tier
+from engine.risk.risk_sizer import SizingParams, classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
@@ -255,6 +255,11 @@ class EntryEvalRow:
     invalidated: bool = False
     invalidation_fired: tuple[str, ...] = ()
     invalidation_skipped: tuple[str, ...] = ()
+    # 슬라이스 2.6-④ shadow stop-source: 진입 시점 ATR + 지지 zone 하단(support_floor). ShadowBook 이 이걸로
+    # order_loop 과 동일한 ATR sizer stop(scenario_stop 아님)을 도출 → cohort R 분모 일치. Optional(default None)
+    # = 하위호환(직접 생성 caller/test 무변경; sizer 미주입 ShadowBook 은 무시). OBSERVE_ONLY 텔레메트리.
+    atr: float | None = None
+    support_floor: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -717,6 +722,7 @@ def _run_shadow_step(
                 lambda c=candidate, snap=snap, ev=ev: shadow_book.consider_entry(
                     c, snap, would_trigger=True, now=now,
                     intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
+                    atr=ev.atr, support_floor=ev.support_floor,  # 2.6-④ ATR sizer stop
                 ),
             )
 
@@ -794,6 +800,10 @@ def _dry_run_entry(
         invalidated=inval.invalidated,
         invalidation_fired=inval.fired,
         invalidation_skipped=inval.skipped,
+        # 2.6-④: ATR(order_loop sizer 와 동일 producer obs.indicators) + 지지 zone 하단(watcher). ShadowBook
+        # (sizer 주입 시)이 scenario_stop 대신 order_loop 과 동일한 ATR sizer stop 도출 → cohort R 분모 일치.
+        atr=obs.indicators.get_atr(candidate.symbol),
+        support_floor=watch.support_floor,
     )
 
 
@@ -1507,6 +1517,17 @@ def main(argv: list[str] | None = None) -> None:
         tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
         trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
     )
+    # 2.6-④ stop-source parity: order_loop 과 동일한 SizingParams(SIZING_* env) 로 ATR sizer stop 도출(order_loop.py:
+    # 3941-3949 동일 빌드) → shadow 의 per_share_risk(cohort R 분모)가 실거래와 일치(scenario_stop 발산 해소).
+    _sz_def = SizingParams()
+    shadow_sizing_params = SizingParams(
+        risk_per_trade_pct=settings.get_float("SIZING_RISK_PER_TRADE_PCT", _sz_def.risk_per_trade_pct),
+        max_position_pct=settings.get_float("SIZING_MAX_POSITION_PCT", _sz_def.max_position_pct),
+        atr_mult_fallback=settings.get_float("SIZING_ATR_MULT_FALLBACK", _sz_def.atr_mult_fallback),
+        zone_stop_buffer_atr=settings.get_float(
+            "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
+        ),
+    )
     shadow_book = ShadowBook(
         runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)
         run_id=runtime.run_id,
@@ -1528,6 +1549,8 @@ def main(argv: list[str] | None = None) -> None:
         # 실거래 충실 slippage(2.6-③): MARKET 체결(IMMEDIATE 진입·청산 SELL)을 관측가보다 불리하게 — net-R 이
         # 실거래를 예측해야 소액 실계좌 전환 결정이 건전(원칙 G). 기본 ON(SHADOW_APPLY_SLIPPAGE=0 으로 OFF 가능).
         apply_slippage=settings.get_bool("SHADOW_APPLY_SLIPPAGE", True),
+        # 2.6-④ stop-source: order_loop 과 동일 ATR sizer stop(scenario_stop 아님) → cohort R 분모 일치.
+        sizing_params=shadow_sizing_params,
     )
 
     run_observe_loop(

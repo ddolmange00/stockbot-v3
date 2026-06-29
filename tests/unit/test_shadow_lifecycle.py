@@ -834,3 +834,83 @@ def test_pullback_roundtrip_to_closed_trade_at_anchor(tmp_path):
     assert closed[0].status.value == "CLOSED"
     assert closed[0].entry.entry_avg_fill_price_krw == 72000.0       # 앵커 진입 보존
     assert closed[0].entry.setup_archetype == "SWING_PULLBACK_BUY"   # D1 archetype: pullback 체결 경로 보존
+
+
+# ============================================================ 슬라이스 2.6-④: 실거래 충실 stop-source(ATR sizer)
+# sizer 주입 시 shadow 는 scenario_stop 이 아니라 order_loop 과 동일한 ATR sizer stop(atr_mult x ATR·support_floor
+# lowering·RiskSizer.size_long)을 쓴다 → cohort R 분모(per_share_risk)가 실거래와 일치. 미주입(기본)=scenario_stop.
+
+def test_immediate_entry_uses_atr_sizer_stop_not_scenario(tmp_path):
+    from engine.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    sp = SizingParams()
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
+    book.consider_entry(
+        _cand(scenario_stop=70000.0, market_cap_krw=5.0e11), _snap(price=72000.0),
+        would_trigger=True, now=_NOW, atr=500.0,
+    )
+    pos = book.positions["005930"].position
+    expect = RiskSizer(sp).size_long(
+        entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
+        tier=classify_market_cap_tier(5.0e11),
+    )
+    assert pos.initial_stop == expect.stop_loss        # order_loop 과 동일 ATR sizer stop
+    assert pos.initial_stop != 70000.0                 # scenario_stop 아님
+    assert pos.qty_initial == expect.qty               # sizer qty(notional cap 포함)
+    assert pos.per_share_risk == pytest.approx(72000.0 - expect.stop_loss)
+
+
+def test_no_entry_without_atr_when_sizer_injected(tmp_path):
+    from engine.risk.risk_sizer import SizingParams
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams())
+    # ATR 부재 → size_long invalid_inputs → no entry(order_loop 동형: get_atr None → _finite_or_zero 0 → 무진입).
+    opened = book.consider_entry(
+        _cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW, atr=None,
+    )
+    assert opened is False and book.positions == {}
+
+
+def test_sizer_not_injected_uses_scenario_stop(tmp_path):
+    # 기본(sizing_params=None) → scenario_stop(byte-identical 기존 경로·atr 무시).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID)
+    book.consider_entry(
+        _cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW, atr=500.0,
+    )
+    assert book.positions["005930"].position.initial_stop == 70000.0   # scenario_stop
+
+
+def test_pullback_arm_uses_atr_sizer_stop(tmp_path):
+    from engine.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    sp = SizingParams()
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
+    book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=500.0, support_floor=71000.0,
+    )
+    pl = book.pending_limits["005930"]
+    expect = RiskSizer(sp).size_long(
+        entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
+        tier=classify_market_cap_tier(5.0e11), support_floor=71000.0,
+    )
+    assert pl.stop == expect.stop_loss                 # ATR sizer stop(support_floor lowering)
+    assert pl.qty == expect.qty
+
+
+def test_immediate_entry_sizer_and_slippage_combined(tmp_path):
+    # 프로덕션 구성(observe main): apply_slippage=True AND sizer 주입. entry=arrival*(1+slip), stop=ATR sizer,
+    # per_share_risk = slipped_fill - sizer_stop(Position 계약). 둘 다 동시 동작 검증.
+    from engine.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    sp = SizingParams()
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp, apply_slippage=True)
+    book.consider_entry(
+        _cand(scenario_stop=70000.0, market_cap_krw=5.0e11), _snap(price=72000.0),
+        would_trigger=True, now=_NOW, atr=500.0,  # 호가 결손 → flat 5bp slippage
+    )
+    pos = book.positions["005930"].position
+    expect = RiskSizer(sp).size_long(
+        entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
+        tier=classify_market_cap_tier(5.0e11),
+    )
+    assert pos.initial_stop == expect.stop_loss            # ATR sizer stop(arrival 기준)
+    assert pos.entry_price == pytest.approx(72036.0)       # 72000*(1+0.0005) slipped fill
+    assert pos.per_share_risk == pytest.approx(72036.0 - expect.stop_loss)  # fill - stop
+    assert pos.qty_initial == expect.qty                   # sizer qty(arrival 기준)
