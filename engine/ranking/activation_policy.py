@@ -70,22 +70,53 @@ class ActivationPolicy:
 DEFAULT_ACTIVATION_POLICY = ActivationPolicy()
 
 
+# 신호-의존 조건 → 평가에 필요한 **정적**(후보 생성 시점 확정) 신호 키. 이 신호가 후보에 없으면
+# activation_engine 은 그 조건을 영구 NA 로 보고(평가 불가), required 가 하나라도 non-PASS 면
+# 후보는 영구 PENDING → would_trigger 영구 False (observe·order 공통). 진단(2026-06-29): 모든
+# premarket 후보가 orb_hold(orb_high 부재)·catalyst_confirm(catalyst 신호 인프라 부재)에 막혀
+# 섀도우 진입 0 이었다. → 평가할 신호가 실제 있는 후보에만 그 트리거를 required 로 단다(아래
+# baseline/merge 의 available_levels 게이팅). 안전 게이트 spread_ok 는 여기 없다(슬라이스 2 의
+# 호가 배선으로 실제 평가 — 무력화 금지). rvol_confirm/vwap_control 도 없다(진입 시점 라이브
+# 신호라 후보 정적 가용성으로 단정 불가 — 진입 시점에 들어오면 정상 평가).
+# catalyst_age_sec 는 진입 신호 인프라(뉴스 velocity 시각)가 아직 없어 key_levels 에 절대
+# 없으므로 현재 항상 제외된다(dead gate). 인프라가 생기면 그 신호 키를 후보에 stamp + 아래
+# available_levels 소스에 포함하면 자동 부활한다(정책 매핑은 그대로 보존 — backlog AB-0004).
+_SIGNAL_DEPENDENT_CONDITIONS: dict[str, str] = {
+    "orb_hold": "orb_high",
+    "pre_range_hold": "premarket_high",
+    "catalyst_confirm": "catalyst_age_sec",
+}
+
+
+def _signal_available(condition: str, available_levels: frozenset[str] | None) -> bool:
+    """condition 을 required 로 달아도 평가 가능한가. available_levels=None 이면 게이팅 비활성
+    (기존 동작·하위호환). 신호-비의존 조건은 항상 True. 의존 조건은 그 신호가 가용할 때만 True."""
+    if available_levels is None:
+        return True
+    dep = _SIGNAL_DEPENDENT_CONDITIONS.get(condition)
+    return dep is None or dep in available_levels
+
+
 def baseline_conditions(
     candidate_types: Sequence[str],
     allowed_playbooks: Iterable[str],
     *,
+    available_levels: frozenset[str] | None = None,
     policy: ActivationPolicy = DEFAULT_ACTIVATION_POLICY,
 ) -> tuple[str, ...]:
     """candidate의 type/playbook archetype에 대한 baseline activation 조건(순서보존·dedup).
 
     universal + 각 candidate_type 매핑 + 각 playbook 매핑을 합친다. 정책에 없는 type/playbook은
     추가 조건 없음(KeyError 아님 — 미등록 archetype은 universal만). 반환 조건은 전부 화이트리스트.
+
+    available_levels: 후보가 제공하는 정적 신호 키 집합(예: key_levels 의 키). 주어지면 신호-의존
+    조건(orb_hold 등)은 그 신호가 가용할 때만 포함한다(영구 NA hard-block 차단). None=게이팅 비활성.
     """
     out: list[str] = []
 
     def _add(conds: Iterable[str]) -> None:
         for c in conds:
-            if c not in out:
+            if c not in out and _signal_available(c, available_levels):
                 out.append(c)
 
     _add(policy.universal)
@@ -101,18 +132,23 @@ def merge_activation_conditions(
     candidate_types: Sequence[str],
     allowed_playbooks: Iterable[str],
     *,
+    available_levels: frozenset[str] | None = None,
     policy: ActivationPolicy = DEFAULT_ACTIVATION_POLICY,
 ) -> list[str]:
     """vote 합집합(existing)에 baseline 조건을 순서보존 병합(dedup). 랭커가 호출.
 
     existing(디텍터가 emit한 조건, producer-specific 포함)을 앞에 두고 baseline을 뒤에 붙여
-    중복 제거 — 디텍터의 archetype-특정 조건과 정책 baseline이 모두 보장된다.
+    중복 제거 — 디텍터의 archetype-특정 조건과 정책 baseline이 모두 보장된다. available_levels 가
+    주어지면 existing 의 신호-의존 조건도 동일 게이팅한다(디텍터가 orb_hold 를 emit해도 그 후보에
+    orb_high 가 없으면 영구 NA 차단을 만들지 않게 — 일관 적용).
     """
     out: list[str] = []
     for c in existing:
-        if c not in out:
+        if c not in out and _signal_available(c, available_levels):
             out.append(c)
-    for c in baseline_conditions(candidate_types, allowed_playbooks, policy=policy):
+    for c in baseline_conditions(
+        candidate_types, allowed_playbooks, available_levels=available_levels, policy=policy
+    ):
         if c not in out:
             out.append(c)
     return out

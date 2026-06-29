@@ -382,6 +382,11 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
         activation_conditions,
         candidate.classified.candidate_types,
         allowed_playbooks,
+        # 신호가용성 게이팅(2026-06-29): orb_hold(orb_high)·pre_range_hold(premarket_high)·
+        # catalyst_confirm(catalyst_age_sec) 같은 신호-의존 트리거는 그 정적 신호가 이 후보의
+        # key_levels에 실제 있을 때만 required로 단다. 없으면 진입 시점 영구 NA hard-block →
+        # would_trigger 영구 False(섀도우/실거래 진입 0)를 만들기 때문(원칙 D — dead gate 금지).
+        available_levels=frozenset(key_levels),
     )
 
     return RankedCandidate(

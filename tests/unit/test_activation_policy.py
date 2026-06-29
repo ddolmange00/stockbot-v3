@@ -78,6 +78,54 @@ def test_merge_preserves_existing_order_and_dedups():
     assert "kospi_trend_ok" not in merged   # 레짐은 게이트 아님(전역 차단 제거)
 
 
+def test_signal_gating_disabled_by_default_backcompat():
+    # available_levels=None(기본) → 게이팅 비활성 = 기존 동작. orb_hold/catalyst_confirm 포함.
+    orb = baseline_conditions(["INTRADAY_ORB"], ["INTRADAY_ORB"])
+    assert "orb_hold" in orb
+    ev = baseline_conditions(["EVENT_DRIVEN"], [])
+    assert "catalyst_confirm" in ev
+
+
+def test_orb_hold_dropped_when_orb_high_absent():
+    # 진단(2026-06-29): premarket 후보는 orb_high 부재 → orb_hold 영구 NA hard-block.
+    # 신호가용성 게이팅: orb_high 없으면 orb_hold를 required에서 제외(영구 차단 방지).
+    conds = baseline_conditions(
+        ["INTRADAY_ORB"], ["INTRADAY_ORB"], available_levels=frozenset({"support", "resistance"})
+    )
+    assert "orb_hold" not in conds
+    assert "rvol_confirm" in conds   # 라이브 신호 트리거는 유지(진입 시점 평가)
+    assert "spread_ok" in conds      # 안전 게이트는 무관·항상 유지
+
+
+def test_orb_hold_kept_when_orb_high_present():
+    # 장중 ORB 형성 후보(orb_high 있음) → orb_hold 정상 required(게이트 작동).
+    conds = baseline_conditions(
+        ["INTRADAY_ORB"], ["INTRADAY_ORB"], available_levels=frozenset({"orb_high", "resistance"})
+    )
+    assert "orb_hold" in conds
+
+
+def test_catalyst_confirm_dropped_when_signal_absent():
+    # catalyst_age_sec 인프라 부재(dead gate) → 게이팅 시 제외. EVENT 후보가 영구 차단되지 않음.
+    conds = baseline_conditions(
+        ["EVENT_DRIVEN"], ["EVENT_CONTINUATION"], available_levels=frozenset({"support", "resistance"})
+    )
+    assert "catalyst_confirm" not in conds
+    assert "rvol_confirm" in conds   # EVENT_CONTINUATION 의 다른 트리거는 유지
+
+
+def test_merge_gates_existing_signal_dependent_conditions():
+    # existing(디텍터 emit)에 orb_hold 가 있어도 orb_high 없으면 제외(일관 게이팅).
+    merged = merge_activation_conditions(
+        ["orb_hold", "level_respect"],
+        ["SWING_BREAKOUT"],
+        ["SWING_BREAKOUT"],
+        available_levels=frozenset({"support", "resistance"}),
+    )
+    assert "orb_hold" not in merged
+    assert "level_respect" in merged   # 신호-비의존 조건은 유지
+
+
 def test_producer_specific_rvol_confirm_preserved():
     # SWING_TREND_FOLLOW baseline엔 rvol_confirm 없음(일반 추세추종 보존). volume_money_surge 같은
     # producer가 직접 emit한 rvol_confirm은 merge의 existing으로 들어와 보존됨(pocket_pivot은
