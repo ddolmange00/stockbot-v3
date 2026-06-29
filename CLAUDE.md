@@ -819,6 +819,26 @@ memory project-kr-alpha-flesh-track-20260630): **A graded conviction 진입+사�
 지어 shadow+order_loop 공용·검수=자체 deep-review(Codex 영구중단). 코드 변경 0(전략 결정·memory/STATUS만). **다음=
 A graded conviction 진입 딥리서치(대표님 시작점 확정 시).** 2.7 잔여(daily-loss/drawdown gate 등)는 살 프로그램 B/E에 흡수.
 
+**[2026-06-30 뼈대 1:1 심층감사 + cosmetic 정리 (대표님 /goal "계층별 1:1 심층감사 4에이전트 + 빈디렉토리/validate_state regex
+정리·완벽하게 문제없도록")]**: 크립토 동형 4-에이전트 병렬 계층별 design↔code 1:1 감사(①discovery/signals/market_context
+②ranking/boundary/activation ③risk/entry/position/exit ④orchestration/measurement/shared/output). **총평=뼈대 구조 견고**:
+HIGH 0·기능드리프트/placeholder/naked/fail-open/TODO 0·order-path 안전불변식 전수확인·출력채널(out_discord/out_telegram PyPI
+shadow 회피·alert 비차단)·공유계약(candidate 금지필드 방화벽·trade_journal emit↔builder)·라이프사이클(retention/cohort/D2비용/
+D7페어링) 정합. **적출=MED 1·LOW ~10**(거의 doc/comment drift). **맹신금지로 agent over-flag 2건 기각**(rvol_band docstring/
+property=corroboration 메커니즘 activation_engine:114-147 실배선·tested accessor). **보완 완료(`95d65db`)**: conditions
+죽은 _DEFAULT_TIER 제거·classify "overrides"→additive 주석·kospi_regime_feed+kis_index_records docstring(kospi_trend_ok
+게이트 영구제거 반영·sibling 정합)·factor_snapshot 계약 정직화. ruff clean·테스트 무회귀. **🚨owner 액션 2건**: ①**MED
+factor_snapshot producer 미배선**=run_scan_once가 factor_snapshot_sink 미주입→봇 가동해도 디스크 누적 0→S4 forward-IC 영구
+빈손(현재 docstring 정직화로 표기·실배선=S4 착수 시 owner 결정·원칙 D dangling 회피와 정합). ②**validate_state.py PATH_IMPACT
+regex 수정 완료(stale v3_trader/common→engine/ 경로·risk_sizer/position_manager/shadow_lifecycle under-tag 해소)이나
+manifest 해시-추적 파일이라 `manifest.py --generate` re-bless 필요=owner-T1 승인경계(hook 차단)** → 현재 working-tree 보류·
+test_aibrain_state 2건 red(bless 전까지)·owner가 `.venv/bin/python scripts/aibrain/manifest.py --generate` 실행(또는 revert
+지시) 시 해소. **🔭알파-살 트랙 최우선 기능항목 플래그**: level_respect가 resistance/support 둘 다 부재 시 NA 반환(conditions.py:252)
+→ SWING_BREAKOUT/PULLBACK 후보가 레벨 없이 오면 영구차단 가능=slice-1 orb_hold 동형 over-block(대표님 "과한 차단게이트" 우려
+직결·단 multi-key 의존이라 order-path-인접 기능변경=전체검수 단계 처리). 빈 디렉토리 정리(v3_trader/{runtime,loop,adaptive,
+audit,risk,interface}=__pycache__ cruft 제거·git 무영향). 검수=self-reviewed, no cross-model. **다음=A graded conviction
+진입 딥리서치(알파-살 트랙·대표님 시작 확정 시) / 또는 owner manifest bless.**
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
