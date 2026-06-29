@@ -745,9 +745,17 @@ kill_switch_active 권위값 직접(gate reasons 역산 폐기·0후보 거짓�
 ✅ (`14f17c8`)**: ShadowPosition.exit_leg_seq·청산 event_id (trade_id,leg) keying·price=None(가격독립)→replay dedup+
 collision 해소·_emit_fill leg 파라미터·신규3·pytest 4642. **⇒⇒ 슬라이스 2.6 6항목 전부 완료**(③④①②⑥⑤·전부
 order_loop.py 무접촉·apply_slippage/sizing_params 기본값 byte-identical=기존 테스트 보존·D7 persist 확장[staleness/
-last_seen_price/exit_leg_seq]·검수=self-reviewed[③ narrow-verifier 7/7]·**전체 2.6 통합 deep-review 진행 중**). 다음=
-deep-review findings 대조 → 슬라이스 3(대시보드 시나리오 명시)·4(종목코드→한글명). 봇 정지(데이터 무축적·라이브 shadow
-가동 전 충실도 sweep 완료=대표님 "결과 좋으면 소액 실계좌 전환" 게이트 충족 방향).
+last_seen_price/exit_leg_seq]·검수=self-reviewed[③ narrow-verifier 7/7]). **⇒ 전체 2.6 통합 deep-review 완료
+(`425f033`·94 agent·order-path·28 confirmed) → 도입/직결 결함 수정**: ①**MAJOR kill-switch 소스 미배선**(⑥는
+report 권위값화만 했고 observe main 이 run_observe_loop 에 실 콜러블 미주입→default lambda:False→kill 영구 무시·
+대시보드 OFF·shadow 가 kill 중 진입; order_loop처럼 매 패스 read_active(kill_switch.json) 콜러블 주입으로 해소)
+②**MINOR stale 강제청산 slippage**(②_force_full_exit 무비용→③와 비일관·flat fallback 적용) ③**정직**(consider_stale
+주석 "cohort 누락 차단" 과claim→DATA_STALE∈ALPHA_EXCLUDED 라 trade 기록되나 alpha 엣지 제외=order_loop 동형 정정).
+신규2·pytest 4644. **2.7 잔여(전부 MINOR/pre-existing·봇 정지라 즉시 위험 0)**: daily-loss/cumulative-drawdown/gross
+진입게이트(nominal-equity P&L 모델)·entry crash-before-persist orphan+divergent-replay double-leg(dual-write 하드닝)·
+entry_arrival=slipped fill(slippage 귀속)·nominal_equity notional-cap 선택편향·테스트 커버리지(D7 partial-exit restart·
+production config 통합·blind-stale wiring). **다음=2.7 잔여 / 슬라이스 3(대시보드 시나리오 명시)·4(종목코드→한글명)**.
+봇 정지(데이터 무축적·라이브 shadow 전 충실도 sweep 완료=대표님 "결과 좋으면 소액 실계좌 전환" 게이트 충족 방향).
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
