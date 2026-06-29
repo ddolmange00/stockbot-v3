@@ -830,10 +830,11 @@ property=corroboration 메커니즘 activation_engine:114-147 실배선·tested 
 게이트 영구제거 반영·sibling 정합)·factor_snapshot 계약 정직화. ruff clean·테스트 무회귀. **🚨owner 액션 2건**: ①**MED
 factor_snapshot producer 미배선**=run_scan_once가 factor_snapshot_sink 미주입→봇 가동해도 디스크 누적 0→S4 forward-IC 영구
 빈손(현재 docstring 정직화로 표기·실배선=S4 착수 시 owner 결정·원칙 D dangling 회피와 정합). ②**validate_state.py PATH_IMPACT
-regex 수정 완료(stale v3_trader/common→engine/ 경로·risk_sizer/position_manager/shadow_lifecycle under-tag 해소)이나
-manifest 해시-추적 파일이라 `manifest.py --generate` re-bless 필요=owner-T1 승인경계(hook 차단)** → 현재 working-tree 보류·
-test_aibrain_state 2건 red(bless 전까지)·owner가 `.venv/bin/python scripts/aibrain/manifest.py --generate` 실행(또는 revert
-지시) 시 해소. **🔭알파-살 트랙 최우선 기능항목 플래그**: level_respect가 resistance/support 둘 다 부재 시 NA 반환(conditions.py:252)
+regex 수정 = owner-T1 게이트로 보류**(stale v3_trader/common→engine/ 경로·risk_sizer/position_manager/shadow_lifecycle
+under-tag 해소하는 수정이나 validate_state.py가 manifest 해시-추적 파일→`manifest.py --generate` re-bless 필요=owner-T1
+승인경계 hook 차단·제가 못 넘음). **green 유지 위해 revert**(test_aibrain_state 7 passed 복구)·**수정은 패치로 보존**
+(`scratchpad/validate_state_regex_fix.patch`). owner가 `git apply <patch>` + `.venv/bin/python scripts/aibrain/manifest.py
+--generate` (또는 직접 적용+bless) 시 활성화. 원래도 owner-T1 deferred 항목(MIGRATION §5). **🔭알파-살 트랙 최우선 기능항목 플래그**: level_respect가 resistance/support 둘 다 부재 시 NA 반환(conditions.py:252)
 → SWING_BREAKOUT/PULLBACK 후보가 레벨 없이 오면 영구차단 가능=slice-1 orb_hold 동형 over-block(대표님 "과한 차단게이트" 우려
 직결·단 multi-key 의존이라 order-path-인접 기능변경=전체검수 단계 처리). 빈 디렉토리 정리(v3_trader/{runtime,loop,adaptive,
 audit,risk,interface}=__pycache__ cruft 제거·git 무영향). 검수=self-reviewed, no cross-model. **다음=A graded conviction
