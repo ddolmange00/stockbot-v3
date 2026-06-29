@@ -770,7 +770,7 @@ deterministic event_id) ⓔ**zero slippage net-R 낙관**(MINOR·D2) ⓕ**exit-f
 leg dedup·aggregate 무영향·per-leg audit만) ⓖ**kill-switch 빈 워치리스트 거짓표시**(MINOR·대시보드 derivation). 그 후
 슬라이스 3(대시보드 시나리오 명시)·4(종목코드→한글명).
 
-**[2026-06-29 슬라이스 2.6 진행 중 — shadow 실거래-충실 sweep (대표님 /goal "이순서로 2.6 착수 진행 완벽하게")]**:
+**[2026-06-29 슬라이스 2.6 6항목 완료 — shadow 실거래-충실 sweep (대표님 /goal "이순서로 2.6 착수 진행 완벽하게")]**:
 north-star=[[feedback-shadow-faithful-to-live-20260629]] shadow 충실도 타깃=실거래(live)지 paper 아님(paper 가짜체결
 버림)·net-R 좋으면 소액 실계좌 전환. 확정 순서 ③ slippage → ④ stop-source → ①② gate/lifecycle → ⑤⑥.
 **③ slippage ✅ (`5417b2b`)**: MARKET 체결에 실거래 slippage(IMMEDIATE 진입↑·청산 SELL↓·LIMIT 0)·half-spread(라이브
@@ -783,10 +783,18 @@ EntryEvalRow plumb·RiskSizer+SizingParams(SIZING_* env order_loop 동일 빌드
 cohort R-multiple이라 qty 불변. ③④ 조합(프로덕션=slippage+sizer) 테스트 포함·신규8·pytest 4629·order_loop 무접촉.
 **① session/holiday gate ✅ (`3af4572`)**: shadow entry/fill 을 _shadow_session_open(is_kr_continuous_session ∧
 거래일캘린더 비휴장·fail-soft)으로 게이트(order_loop session_open 미러)·manage/reap 은 세션무관·ObserveRuntime.
-trading_calendar(KrTradingCalendar opt-in·main True)·consider_pending session_open·신규4·pytest 4633. **잔여
-② frozen position(stale-protection danger-zone flatten·order_loop _stale_protection ticks3·proximity_r0.5 미러)
-⑤ emit-persist/exit-fill eventid collision ⑥ kill-switch 빈워치리스트 대시보드** + 전체 2.6 deep-review 통합 검수.
-봇 정지(데이터 무축적).
+trading_calendar(KrTradingCalendar opt-in·main True)·consider_pending session_open·신규4·pytest 4633.
+**② stale-protection ✅ (`cf3d471`)**: ShadowPosition staleness+last_seen_price·consider_stale(blind 틱++·stale_ticks
+이상 ∧ last danger zone[stop<last<=stop+proximity_r*R]면 _force_full_exit[DATA_STALE_FORCED_EXIT·마지막 관측가]·
+아니면 held=order_loop _stale_protection ticks3·proximity_r0.5 미러)·_run_shadow_step blind→consider_stale·
+_build_closed_outcome(exit_reason/tier 인자화 리팩터)·신규5·pytest 4638. **⑥ kill-switch ✅ (`b0a2510`)**: ObserveReport.
+kill_switch_active 권위값 직접(gate reasons 역산 폐기·0후보 거짓표시 해소)·신규2·pytest 4639. **⑤ exit event_id 결정성
+✅ (`14f17c8`)**: ShadowPosition.exit_leg_seq·청산 event_id (trade_id,leg) keying·price=None(가격독립)→replay dedup+
+collision 해소·_emit_fill leg 파라미터·신규3·pytest 4642. **⇒⇒ 슬라이스 2.6 6항목 전부 완료**(③④①②⑥⑤·전부
+order_loop.py 무접촉·apply_slippage/sizing_params 기본값 byte-identical=기존 테스트 보존·D7 persist 확장[staleness/
+last_seen_price/exit_leg_seq]·검수=self-reviewed[③ narrow-verifier 7/7]·**전체 2.6 통합 deep-review 진행 중**). 다음=
+deep-review findings 대조 → 슬라이스 3(대시보드 시나리오 명시)·4(종목코드→한글명). 봇 정지(데이터 무축적·라이브 shadow
+가동 전 충실도 sweep 완료=대표님 "결과 좋으면 소액 실계좌 전환" 게이트 충족 방향).
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
