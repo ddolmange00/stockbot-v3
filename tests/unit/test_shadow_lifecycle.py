@@ -978,3 +978,39 @@ def test_stale_staleness_persists_across_restart(tmp_path):
     assert sp.staleness == 2 and sp.last_seen_price == 70500.0
     book2.consider_stale("005930", now=_NOW)     # 3 → danger → flatten(복원된 카운터 이어서)
     assert "005930" not in book2.positions
+
+
+# ============================================================ 슬라이스 2.6-⑤: exit event_id 결정성(가격-독립 leg)
+# exit event_id 가 관측가를 키에 포함하면 ①동일 (qty,price) 두 leg 충돌(둘째 dedup 손실) ②emit-before-persist
+# 크래시 후 replay 가 다른 관측가→다른 id→dedup 실패→이중계상. (trade_id, leg)로 keying(가격-독립)해 둘 다 해소.
+
+def test_exit_fill_event_id_price_independent_same_leg(tmp_path):
+    book = _book(tmp_path)
+    # 같은 leg(1)·다른 관측가 → 같은 event_id(replay 결정성). writer 세션 dedup 으로 둘째는 no-op.
+    book._emit_fill("shadow_exit_fill", "T:005930:1", 40, 74000.0, "t1", leg=1)
+    book._emit_fill("shadow_exit_fill", "T:005930:1", 40, 73000.0, "t2", leg=1)  # diff price, same leg
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    assert len(fills) == 1                              # 같은 id → dedup(가격 무관)
+    assert fills[0]["payload"]["price_krw"] == 74000.0  # payload 는 실 체결가 보존(첫 emit)
+
+
+def test_exit_fill_distinct_legs_distinct_ids(tmp_path):
+    book = _book(tmp_path)
+    # 동일 (qty, price) 라도 leg 가 다르면 다른 event_id(충돌 해소·둘 다 기록).
+    book._emit_fill("shadow_exit_fill", "T:005930:1", 40, 74000.0, "t1", leg=1)
+    book._emit_fill("shadow_exit_fill", "T:005930:1", 40, 74000.0, "t2", leg=2)
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    ids = {e["event_id"] for e in fills}
+    assert len(fills) == 2 and len(ids) == 2           # 같은 qty·price 인데도 둘 다 살아남음
+
+
+def test_multileg_real_exit_fills_have_distinct_ids(tmp_path):
+    # 실 multi-leg 청산(TP1 partial → 최종)에서 exit FILL event_id 가 leg 별로 distinct(충돌 0).
+    book = _book(tmp_path)  # entry 72000 stop 70000 R=2000, tp1=74000(40%) tp2=76000
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=74000.0), now=_NOW)  # TP1 partial
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop_hit 잔량 청산
+    # 진입 FILL 1 + 청산 FILL 2(leg1·leg2) — event_id 전부 distinct(충돌 0·둘째 leg 안 사라짐)
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    assert len(fills) >= 3
+    assert len({e["event_id"] for e in fills}) == len(fills)

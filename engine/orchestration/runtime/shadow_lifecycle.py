@@ -140,6 +140,10 @@ class ShadowPosition:
     # (가격결손 중 gap-down 으로 손실 trade 가 cohort 에서 누락되지 않게). far-from-stop blind 는 held(order_loop 동형).
     staleness: int = 0
     last_seen_price: float | None = None
+    # 2.6-⑤ 결정론 exit leg 시퀀스: exit event_id 를 (trade_id, leg) 로 keying(가격-독립) → ①동일 (qty,price) 두
+    # leg 충돌 방지 ②emit-before-persist 크래시 후 재시작 replay 가 같은 leg→같은 id→build_closed_trades dedup
+    # (관측가 변동에도 이중계상 0). persist 실패 시 in-memory 증분 유실→재시작 후 replay 가 같은 seq 재생산(결정론).
+    exit_leg_seq: int = 0
 
 
 class ShadowBook:
@@ -584,6 +588,7 @@ class ShadowBook:
                         "exit_notional_sum": sp.exit_notional_sum,
                         "staleness": sp.staleness,  # 2.6-② blind 카운터(재시작 생존)
                         "last_seen_price": sp.last_seen_price,
+                        "exit_leg_seq": sp.exit_leg_seq,  # 2.6-⑤ 결정론 leg id 시퀀스
                     }
                     for sym, sp in self.positions.items()
                 },
@@ -635,6 +640,7 @@ class ShadowBook:
                         exit_notional_sum=float(rec.get("exit_notional_sum", 0.0)),
                         staleness=int(rec.get("staleness", 0)),
                         last_seen_price=float(_lsp) if _lsp is not None else None,
+                        exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
                     )
                 except (KeyError, ValueError, TypeError, PositionError) as exc:
                     log.warning(
@@ -723,13 +729,14 @@ class ShadowBook:
             # 반사실 청산 체결가 = 관측가에 MARKET SELL slippage(불리·↓) 적용(실거래 충실·2.6-③). apply_slippage=
             # False 면 관측가 그대로(byte-identical). manage 의 exit_price(tp/stop)는 트리거 레벨일 뿐 — 실 체결은 관측가.
             fill_price = price * (1.0 - self._market_slippage_frac(snapshot))
+            sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
+            leg = sp.exit_leg_seq
             cls = map_exit_reason(result.reason, pos.current_stop, pos.initial_stop)
             if cls is not None:
                 self._emit(
                     TradeEvent(
                         event_id=make_event_id(
-                            "shadow_exit_signal", sp.trade_id, None, result.exit_qty,
-                            result.new_stop_loss, result.reason,
+                            "shadow_exit_signal", sp.trade_id, f"exit:{leg}", result.exit_qty, None, "",
                         ),
                         event_type=TradeEventType.EXIT_SIGNAL,
                         trade_id=sp.trade_id,
@@ -743,7 +750,7 @@ class ShadowBook:
                         },
                     )
                 )
-            self._emit_fill("shadow_exit_fill", sp.trade_id, result.exit_qty, fill_price, ts)
+            self._emit_fill("shadow_exit_fill", sp.trade_id, result.exit_qty, fill_price, ts, leg=leg)
             sp.closed_qty_sum += result.exit_qty
             sp.exit_notional_sum += fill_price * result.exit_qty
 
@@ -758,9 +765,8 @@ class ShadowBook:
             self._emit(
                 TradeEvent(
                     event_id=make_event_id(
-                        "shadow_trade_closed", sp.trade_id, None, sp.closed_qty_sum,
-                        outcome.exit_avg_fill_price_krw, "",
-                    ),
+                        "shadow_trade_closed", sp.trade_id, "close", sp.closed_qty_sum, None, "",
+                    ),  # 2.6-⑤ 가격-독립(trade 당 1 close·replay 시 같은 id→dedup)
                     event_type=TradeEventType.TRADE_CLOSED,
                     trade_id=sp.trade_id,
                     ts=ts,
@@ -818,9 +824,11 @@ class ShadowBook:
         pos = sp.position
         qty = pos.qty_open
         ts = now.isoformat()
+        sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
+        leg = sp.exit_leg_seq
         self._emit(
             TradeEvent(
-                event_id=make_event_id("shadow_exit_signal", sp.trade_id, None, qty, exit_price, reason.value),
+                event_id=make_event_id("shadow_exit_signal", sp.trade_id, f"exit:{leg}", qty, None, ""),
                 event_type=TradeEventType.EXIT_SIGNAL,
                 trade_id=sp.trade_id,
                 ts=ts,
@@ -830,7 +838,7 @@ class ShadowBook:
                 },
             )
         )
-        self._emit_fill("shadow_exit_fill", sp.trade_id, qty, exit_price, ts)
+        self._emit_fill("shadow_exit_fill", sp.trade_id, qty, exit_price, ts, leg=leg)
         sp.closed_qty_sum += qty
         sp.exit_notional_sum += exit_price * qty
         outcome = self._build_closed_outcome(
@@ -839,9 +847,8 @@ class ShadowBook:
         self._emit(
             TradeEvent(
                 event_id=make_event_id(
-                    "shadow_trade_closed", sp.trade_id, None, sp.closed_qty_sum,
-                    outcome.exit_avg_fill_price_krw, "",
-                ),
+                    "shadow_trade_closed", sp.trade_id, "close", sp.closed_qty_sum, None, "",
+                ),  # 2.6-⑤ 가격-독립
                 event_type=TradeEventType.TRADE_CLOSED,
                 trade_id=sp.trade_id,
                 ts=ts,
@@ -862,12 +869,22 @@ class ShadowBook:
                 extra={"event_type": getattr(event, "event_type", None), "error": repr(exc)},
             )
 
-    def _emit_fill(self, source: str, trade_id: str, qty: int, price: float, ts: str) -> None:
-        """반사실 FILL 1회. event_id = (source, trade_id, qty, price) stable dedup(ts 제외·멱등)."""
+    def _emit_fill(
+        self, source: str, trade_id: str, qty: int, price: float, ts: str, *, leg: int | None = None,
+    ) -> None:
+        """반사실 FILL 1회. ``leg`` None(진입)=event_id 가 (source, trade_id, qty, price)(진입가 고정·멱등).
+        ``leg`` 지정(청산·2.6-⑤)=event_id 가 (source, trade_id, fill_id="exit:{leg}", qty)로 **가격-독립** —
+        같은 leg 재emit(재시작 replay)은 같은 id→dedup(관측가 변동 무관·이중계상 0), 구별 leg 는 다른 id(충돌 X).
+        payload(price_krw)는 둘 다 실 체결가 보존(dedup 키만 가격 제외)."""
         fill = TradeFill(side=TradeSide.LONG, qty=qty, price_krw=price, ts=ts, fill_id=trade_id)
+        event_id = (
+            make_event_id(source, trade_id, None, qty, price, "")
+            if leg is None
+            else make_event_id(source, trade_id, f"exit:{leg}", qty, None, "")
+        )
         self._emit(
             TradeEvent(
-                event_id=make_event_id(source, trade_id, None, qty, price, ""),
+                event_id=event_id,
                 event_type=TradeEventType.FILL,
                 trade_id=trade_id,
                 ts=ts,
