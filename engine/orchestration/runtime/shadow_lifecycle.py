@@ -34,7 +34,6 @@ from engine.exit_attribution import TradeJournalWriter, map_exit_reason
 from engine.position.models import (
     ManageContext,
     ManageParams,
-    ManageResult,
     Position,
     PositionAction,
     PositionError,
@@ -136,6 +135,11 @@ class ShadowPosition:
     entry_decision_ts: str  # 진입 패스의 관측 ts(iso, tz-aware) — holding_seconds 산출용
     closed_qty_sum: int = 0
     exit_notional_sum: float = 0.0
+    # 2.6-② stale-protection(order_loop _stale_protection 미러): 연속 blind(가격결손) 틱 수 + 마지막 관측가.
+    # priced 틱마다 staleness=0·last_seen_price 갱신. 지속 blind ∧ last 가 stop 근처(danger zone)면 선제 flatten
+    # (가격결손 중 gap-down 으로 손실 trade 가 cohort 에서 누락되지 않게). far-from-stop blind 는 held(order_loop 동형).
+    staleness: int = 0
+    last_seen_price: float | None = None
 
 
 class ShadowBook:
@@ -158,6 +162,8 @@ class ShadowBook:
         limit_timeout_sec: float = DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
         apply_slippage: bool = False,
         sizing_params: SizingParams | None = None,
+        stale_ticks: int = 3,
+        stale_proximity_r: float = 0.5,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -205,6 +211,15 @@ class ShadowBook:
             self._risk_budget_krw * 100.0 / sizing_params.risk_per_trade_pct
             if sizing_params is not None else None
         )
+        # 2.6-② stale-protection(order_loop StaleProtectionParams 기본 ticks3·proximity_r0.5 미러): 연속 blind
+        # 가격결손이 stale_ticks 이상 ∧ 마지막 관측가가 stop 근처(danger zone: stop<last<=stop+proximity_r*R)면
+        # 선제 flatten(DATA_STALE_FORCED_EXIT)·아니면 held(order_loop 동형). stale_ticks<1 또는 proximity_r<=0 fail-loud.
+        if stale_ticks < 1:
+            raise ValueError(f"stale_ticks must be >= 1, got {stale_ticks!r}")
+        if not (math.isfinite(stale_proximity_r) and stale_proximity_r > 0.0):
+            raise ValueError(f"stale_proximity_r must be finite > 0, got {stale_proximity_r!r}")
+        self._stale_ticks = int(stale_ticks)
+        self._stale_proximity_r = float(stale_proximity_r)
         # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산 시 제거.
         self.positions: dict[str, ShadowPosition] = {}
         # symbol → 무장된(미체결) 반사실 PULLBACK_LIMIT resting 주문(종목당 1). 체결/reap 시 제거.
@@ -567,6 +582,8 @@ class ShadowBook:
                         "entry_decision_ts": sp.entry_decision_ts,
                         "closed_qty_sum": sp.closed_qty_sum,
                         "exit_notional_sum": sp.exit_notional_sum,
+                        "staleness": sp.staleness,  # 2.6-② blind 카운터(재시작 생존)
+                        "last_seen_price": sp.last_seen_price,
                     }
                     for sym, sp in self.positions.items()
                 },
@@ -609,12 +626,15 @@ class ShadowBook:
                     if not isinstance(rec, dict):
                         continue
                     pos = self._deserialize_position(rec["position"])  # type: ignore[arg-type]
+                    _lsp = rec.get("last_seen_price")
                     self.positions[str(sym)] = ShadowPosition(
                         position=pos,
                         trade_id=str(rec["trade_id"]),
                         entry_decision_ts=str(rec["entry_decision_ts"]),
                         closed_qty_sum=int(rec.get("closed_qty_sum", 0)),
                         exit_notional_sum=float(rec.get("exit_notional_sum", 0.0)),
+                        staleness=int(rec.get("staleness", 0)),
+                        last_seen_price=float(_lsp) if _lsp is not None else None,
                     )
                 except (KeyError, ValueError, TypeError, PositionError) as exc:
                     log.warning(
@@ -668,6 +688,9 @@ class ShadowBook:
             return
         pos = sp.position  # 적용 前 스냅샷(map_exit_reason 은 이 current/initial stop 으로 사유 분류)
         price = snapshot.price
+        # 2.6-② stale-protection: priced 틱 = blind 카운터 리셋 + 마지막 관측가 갱신(danger-zone 판정·flatten 가격).
+        sp.staleness = 0
+        sp.last_seen_price = price
         result = self._manager.manage(
             pos, ManageContext(last_price=price, data_ok=snapshot.has_finite_price())
         )
@@ -726,7 +749,12 @@ class ShadowBook:
 
         # 3) 포지션 적용. 완전청산이면 TRADE_CLOSED + book 제거, 아니면 new_* 로 재구성(계속 관리).
         if result.new_qty_open <= 0:
-            outcome = self._build_closed_outcome(pos, result, sp, now)
+            cls = map_exit_reason(result.reason, pos.current_stop, pos.initial_stop)
+            outcome = self._build_closed_outcome(
+                pos, sp, now,
+                exit_reason=cls.exit_reason if cls is not None else ExitReason.UNKNOWN_RECONCILED_EXIT,
+                exit_tier=cls.exit_tier if cls is not None else ExitTier.NONE,
+            )
             self._emit(
                 TradeEvent(
                     event_id=make_event_id(
@@ -749,6 +777,79 @@ class ShadowBook:
                 state=result.new_state,
             )
         self._persist()  # D7: 관리 후 durable(stop/high_water/qty 갱신·완전청산 제거 반영)
+
+    def consider_stale(self, symbol: str, *, now: datetime) -> None:
+        """가격결손(blind) 포지션 1틱 처리 — order_loop ``_stale_protection`` 충실 미러(order_loop.py:1185).
+
+        포지션이 이번 패스에 가격을 못 받았다(blind). 연속 blind 카운트(staleness++). ``stale_ticks`` 이상 지속
+        ∧ 마지막 관측가가 **danger zone**(stop < last <= stop + proximity_r * R)이면 선제 flatten(market SELL 거울·
+        마지막 관측가에 청산·DATA_STALE_FORCED_EXIT) — 가격결손 중 gap-down 으로 stop 근처 손실이 cohort 에서
+        **누락**되지 않게(order_loop 은 이때 보호 SELL 로 손실 기록). danger zone 밖(stop 에서 멀거나 last 부재)은
+        held(order_loop 도 alert-only·강제청산 안 함) — far-from-stop blind 의 영구 OPEN 은 order_loop 과 동일.
+
+        priced 틱이 오면 consider_manage 가 staleness=0·last_seen_price 갱신(여기 카운터는 리셋됨)."""
+        sp = self.positions.get(symbol)
+        if sp is None:
+            return
+        sp.staleness += 1
+        last = sp.last_seen_price
+        in_danger = (
+            sp.staleness >= self._stale_ticks
+            and last is not None
+            and math.isfinite(last)
+            and sp.position.current_stop
+            < last
+            <= sp.position.current_stop + self._stale_proximity_r * sp.position.per_share_risk
+        )
+        if not in_danger:
+            self._persist()  # held(또는 아직 미달) — staleness 카운터 영속(재시작 생존)
+            return
+        # 선제 flatten: 잔량 전부 마지막 관측가에 청산(DATA_STALE_FORCED_EXIT). order_loop 보호 SELL 거울.
+        self._rotate_partition(now)
+        self._force_full_exit(
+            symbol, sp, exit_price=last, reason=ExitReason.DATA_STALE_FORCED_EXIT, now=now,
+        )
+
+    def _force_full_exit(
+        self, symbol: str, sp: ShadowPosition, *, exit_price: float, reason: ExitReason, now: datetime,
+    ) -> None:
+        """잔량 전부를 ``exit_price`` 에 강제 완전청산: EXIT_SIGNAL + exit FILL + TRADE_CLOSED + book 제거(D7).
+        stale-protection(가격결손 flatten) 전용 — PositionManager 결정 없이 합성하는 청산이라 leg 누적 직접 처리."""
+        pos = sp.position
+        qty = pos.qty_open
+        ts = now.isoformat()
+        self._emit(
+            TradeEvent(
+                event_id=make_event_id("shadow_exit_signal", sp.trade_id, None, qty, exit_price, reason.value),
+                event_type=TradeEventType.EXIT_SIGNAL,
+                trade_id=sp.trade_id,
+                ts=ts,
+                payload={
+                    "symbol": symbol, "exit_reason": reason.value, "exit_tier": ExitTier.NONE.value,
+                    "exit_qty": qty, "reason": reason.value,
+                },
+            )
+        )
+        self._emit_fill("shadow_exit_fill", sp.trade_id, qty, exit_price, ts)
+        sp.closed_qty_sum += qty
+        sp.exit_notional_sum += exit_price * qty
+        outcome = self._build_closed_outcome(
+            pos, sp, now, exit_reason=reason, exit_tier=ExitTier.NONE,
+        )
+        self._emit(
+            TradeEvent(
+                event_id=make_event_id(
+                    "shadow_trade_closed", sp.trade_id, None, sp.closed_qty_sum,
+                    outcome.exit_avg_fill_price_krw, "",
+                ),
+                event_type=TradeEventType.TRADE_CLOSED,
+                trade_id=sp.trade_id,
+                ts=ts,
+                payload=outcome.to_dict(),
+            )
+        )
+        del self.positions[symbol]
+        self._persist()
 
     # ------------------------------------------------------------------ emit (fail-soft)
     def _emit(self, event: TradeEvent) -> None:
@@ -809,20 +910,16 @@ class ShadowBook:
         )
 
     def _build_closed_outcome(
-        self, pos: Position, result: ManageResult, sp: ShadowPosition, now: datetime
+        self, pos: Position, sp: ShadowPosition, now: datetime,
+        *, exit_reason: ExitReason, exit_tier: ExitTier,
     ) -> ClosedOutcome:
         """완전청산 → ClosedOutcome(trade 전체 leg 합산·gross). 산출 불가 항목 None/UNKNOWN(honest·날조 금지).
 
-        ``pos`` = 청산 트리거 직전 스냅샷(current/initial stop 으로 exit_reason 분류). closed_qty·exit VWAP =
-        모든 leg(TP1/TP2 + 최종) 누적(부분익절 trade 의 realized_gross 충실). **realized_net/R = D2 비용 차감 후
-        산출**(commission+증권거래세·slippage 제외). excursions(경로 미보존)·giveback = None(mfe_r 부재).
+        ``exit_reason``/``exit_tier`` = 호출부가 분류(consider_manage 는 map_exit_reason, stale-protection 은
+        DATA_STALE_FORCED_EXIT). closed_qty·exit VWAP = 모든 leg(TP1/TP2 + 최종) 누적(부분익절 trade 의
+        realized_gross 충실). **realized_net/R = D2 비용 차감 후 산출**(slippage 는 체결가 내재). excursions·
+        giveback = None(경로 미보존).
         """
-        cls = map_exit_reason(result.reason, pos.current_stop, pos.initial_stop)
-        exit_reason: ExitReason = ExitReason.UNKNOWN_RECONCILED_EXIT
-        exit_tier: ExitTier = ExitTier.NONE
-        if cls is not None:
-            exit_reason, exit_tier = cls.exit_reason, cls.exit_tier
-
         total_qty = sp.closed_qty_sum
         exit_vwap = sp.exit_notional_sum / total_qty if total_qty > 0 else None
 

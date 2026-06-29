@@ -734,10 +734,14 @@ def _run_shadow_step(
             log.warning("shadow_symbol_failed", extra={"symbol": symbol, "error": repr(exc)})
 
     # 1) manage/exit (protect first) — list() snapshot: consider_manage may del the symbol on full close.
+    #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection: 연속 blind 카운트,
+    #    danger-zone 지속 시 선제 flatten — order_loop _stale_protection 미러). 둘 다 session 무관(보호 경로).
     for sym in list(shadow_book.positions):
         snap = snapshots.get(sym)
         if snap is not None and snap.has_finite_price():
             _guard(sym, lambda sym=sym, snap=snap: shadow_book.consider_manage(sym, snap, now=now))
+        else:
+            _guard(sym, lambda sym=sym: shadow_book.consider_stale(sym, now=now))
     # 2) pending resting-limit fills/reaps (order_loop resting-LIMIT mirror) — evaluate BEFORE new arms so
     #    a pullback that fills this pass frees no slot for a new arm mid-pass (committed count is stable).
     #    Always call (even on a None/gap snapshot): the stale-timeout reap is price-INDEPENDENT, so a

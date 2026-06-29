@@ -914,3 +914,67 @@ def test_immediate_entry_sizer_and_slippage_combined(tmp_path):
     assert pos.entry_price == pytest.approx(72036.0)       # 72000*(1+0.0005) slipped fill
     assert pos.per_share_risk == pytest.approx(72036.0 - expect.stop_loss)  # fill - stop
     assert pos.qty_initial == expect.qty                   # sizer qty(arrival 기준)
+
+
+# ============================================================ 슬라이스 2.6-②: stale-protection(가격결손 포지션)
+# order_loop _stale_protection 미러: 연속 blind ∧ 마지막 관측가가 danger zone(stop<last<=stop+proximity_r*R)면
+# 선제 flatten(DATA_STALE_FORCED_EXIT) — 가격결손 중 stop 근처 손실이 cohort 에서 누락되지 않게. 멀면 held.
+
+def test_stale_protection_flattens_near_stop_after_blind(tmp_path):
+    book = _book(tmp_path)  # stale_ticks=3, proximity_r=0.5; entry 72000 stop 70000 R=2000 → danger (70000,71000]
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # danger-zone last_seen, HOLD(>stop)
+    assert "005930" in book.positions
+    book.consider_stale("005930", now=_NOW)  # staleness 1
+    book.consider_stale("005930", now=_NOW)  # 2
+    assert "005930" in book.positions          # 아직 ticks 미달
+    book.consider_stale("005930", now=_NOW)  # 3 → danger → flatten
+    assert "005930" not in book.positions
+    sigs = [e for e in _events(tmp_path) if e["event_type"] == "EXIT_SIGNAL"]
+    assert sigs[-1]["payload"]["exit_reason"] == "DATA_STALE_FORCED_EXIT"
+    closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
+    assert len(closed) == 1                     # 손실 trade 가 cohort 에 기록됨(누락 X)
+    fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
+    assert any(f["payload"]["price_krw"] == 70500.0 for f in fills)  # 마지막 관측가에 청산
+
+
+def test_stale_protection_holds_far_from_stop(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=72000.0), now=_NOW)  # far above stop (>71000) = not danger
+    for _ in range(6):
+        book.consider_stale("005930", now=_NOW)
+    assert "005930" in book.positions          # held(order_loop alert-only 동형·강제청산 X)
+
+
+def test_stale_holds_when_never_priced(tmp_path):
+    # last_seen_price 부재(진입 후 한 번도 managed 안 됨) → danger 평가 불가 → held(order_loop "no last price").
+    book = _book(tmp_path)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    for _ in range(6):
+        book.consider_stale("005930", now=_NOW)
+    assert "005930" in book.positions
+
+
+def test_stale_counter_resets_on_priced_tick(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=70500.0), now=_NOW)
+    book.consider_stale("005930", now=_NOW)
+    book.consider_stale("005930", now=_NOW)     # staleness 2
+    book.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # priced → reset
+    book.consider_stale("005930", now=_NOW)     # staleness 1 again
+    assert "005930" in book.positions           # 카운터 리셋 → flatten 안 됨
+
+
+def test_stale_staleness_persists_across_restart(tmp_path):
+    book = _book(tmp_path)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=70500.0), now=_NOW)
+    book.consider_stale("005930", now=_NOW)
+    book.consider_stale("005930", now=_NOW)     # staleness 2 (영속)
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # 복원
+    sp = book2.positions["005930"]
+    assert sp.staleness == 2 and sp.last_seen_price == 70500.0
+    book2.consider_stale("005930", now=_NOW)     # 3 → danger → flatten(복원된 카운터 이어서)
+    assert "005930" not in book2.positions
