@@ -2,7 +2,9 @@
 
 Fetches the KOSPI index daily chart (inquire-daily-indexchartprice / FHKUP03500100) once per
 KR trading date, drops today's partial bar, and computes the KospiRegime (price / ma20 /
-20-day return) that the kospi_trend_ok activation condition consumes.
+20-day return). The kospi_trend_ok activation GATE was permanently removed 2026-06-15 (regime is
+measure-first, not a gate — see kospi_regime.py); this feed survives to derive the regime numbers
+and the KospiRegimeState cohort LABEL only. Nothing here blocks an entry.
 
 Mirrors KisIndicatorFeed's discipline:
   * once-per-trading-date cache (one index fetch per day, not per tick / per candidate),
@@ -172,10 +174,10 @@ class KospiRegimeFeed:
         if regime is None:
             return None
         # P5-1 (RG-M3): attach the 3-state hysteresis LABEL from the SAME close window (measure-first
-        # — observability/cohort axis, NOT a gate; kospi_trend_ok behaviour unchanged). state None
-        # (short warmup) is fine — the regime NUMBERS still feed the gate. Defensive try (deep-review):
-        # the label is a non-essential overlay — a classify exception must NEVER drop the whole regime
-        # (and with it the live gate), so degrade to state=None, never propagate.
+        # — observability/cohort axis, NOT a gate). state None (short warmup) is fine — the regime
+        # NUMBERS still feed the cohort label. Defensive try (deep-review): the label is a
+        # non-essential overlay — a classify exception must NEVER drop the whole regime report,
+        # so degrade to state=None, never propagate.
         try:
             state = classify_kospi_state(closes, self._state_params)
         except Exception:  # label is best-effort; must never crash the regime/gate path

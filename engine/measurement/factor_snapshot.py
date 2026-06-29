@@ -56,5 +56,9 @@ class FactorSnapshot:
         return d
 
 
-# reject_sink(RejectSink) 동형 — 호출자(scan_runner)가 영속 sink를 주입한다. 미주입 시 orchestrator no-op.
+# reject_sink(RejectSink) 동형 — orchestrator(scan_orchestrator)는 sink가 주입되면 full-ranked
+# 스냅샷을 흘려보내도록 배선돼 있다. ⚠️ 단 production 호출자(v3_discord/scan_runner.run_scan_once)는
+# 아직 이 sink를 주입하지 않는다 → 현재 영구 no-op(디스크 누적 0). 이는 의도적 defer: forward-IC
+# 측정(S4)이 봇 가동·forward 데이터에 게이트돼 있어, 소비자 없는 dangling write를 피한다(원칙 D).
+# S4 착수 시 run_scan_once에서 factor_snapshot_sink=build_*_sink(...)를 주입해 누적을 켠다.
 FactorSnapshotSink = Callable[[FactorSnapshot], None]

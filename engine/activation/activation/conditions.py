@@ -33,8 +33,6 @@ from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 
-_DEFAULT_TIER = "large"
-
 
 def _signal(ctx: ActivationContext, key: str) -> float | None:
     """Read a finite numeric signal; missing or non-finite -> None (caller maps to NA)."""

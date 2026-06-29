@@ -67,7 +67,8 @@ def classify(scout: ScoutResult, params: ClassifierParams | None = None) -> Clas
     gap_pct = _estimate_gap_pct(bar)
     is_near_level = scout.level_proximity_score >= p.level_proximity_min
 
-    # EVENT_DRIVEN first — very high RVOL overrides other classifications
+    # EVENT_DRIVEN on very high RVOL. Classification is additive: a bar can also pick up
+    # momentum/orb/etc. labels below (no override / early-return) — a candidate is multi-type.
     if bar.rvol >= p.rvol_event_min:
         types.append("EVENT_DRIVEN")
 
