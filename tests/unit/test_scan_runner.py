@@ -175,6 +175,42 @@ def test_run_scan_once_reject_jsonl_preserves_gate_chain(tmp_path: Path):
     assert gate_results["liquidity_filter"] == "not_evaluated"
 
 
+def test_run_scan_once_factor_snapshot_dir_writes_jsonl(tmp_path: Path):
+    """factor_snapshot_dir 주입 → full-ranked per-factor 측정 스냅샷 jsonl 영속(flow/04 S4 forward-IC
+    substrate). now_iso 게이트 통과(asof=now_iso) + fail-soft 안에서 orchestrator가 흘려보낸다."""
+    out = tmp_path / "c"
+    rej = tmp_path / "r"
+    fac = tmp_path / "factors"
+    provider = _FakeProvider({"BIG": _bar("BIG")})
+    rep = run_scan_once(
+        provider, market="KR", scan_mode="PREMARKET", trading_date=TDATE,
+        now_iso=NOW_ISO, output_dir=out, reject_dir=rej,
+        factor_snapshot_dir=fac, top_n=10,
+    )
+    assert rep.candidate_count == 1  # 후보 생산은 그대로(가산·trade-inert)
+    snap_file = fac / f"KR_{TDATE}.jsonl"
+    assert snap_file.exists()
+    snaps = read_jsonl(snap_file)
+    assert any(s["symbol"] == "BIG" for s in snaps)
+    rec = next(s for s in snaps if s["symbol"] == "BIG")
+    assert rec["asof"] == NOW_ISO  # hidden-clock 금지: now_iso 스탬프
+    assert "rank" in rec
+
+
+def test_run_scan_once_no_factor_snapshot_dir_is_noop(tmp_path: Path):
+    """factor_snapshot_dir 미주입 → sink None=orchestrator no-op=배선 전 byte-identical(디스크 0)."""
+    out = tmp_path / "c"
+    rej = tmp_path / "r"
+    fac = tmp_path / "factors"
+    provider = _FakeProvider({"BIG": _bar("BIG")})
+    rep = run_scan_once(
+        provider, market="KR", scan_mode="PREMARKET", trading_date=TDATE,
+        now_iso=NOW_ISO, output_dir=out, reject_dir=rej, top_n=10,
+    )
+    assert rep.candidate_count == 1   # 정상 생산(배선 전과 동일)
+    assert not fac.exists()           # 스냅샷 dir 미생성 = no-op
+
+
 class _FakeSupplyProvider:
     def get_investor_flows(self, symbol: str, trading_date: str):
         return [

@@ -57,6 +57,7 @@ from engine.discovery.providers.krx_universe import (
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     UniverseParams,
 )
+from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
 from engine.measurement.reject_tracker.models import RejectRecord
 from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.orchestration.scan_profile import (
@@ -145,6 +146,19 @@ def build_jsonl_reject_sink(path: str | Path) -> RejectSink:
     return sink
 
 
+def build_jsonl_factor_snapshot_sink(path: str | Path) -> FactorSnapshotSink:
+    """FactorSnapshot → jsonl append(영속·full-ranked per-factor 측정·forward-IC substrate·S4 consumer).
+
+    reject_sink 동형. orchestrator가 now_iso 게이트 + fail-soft 격리(측정 sink 실패가 candidate
+    production을 막지 않음) 안에서만 호출한다. 코호트 분리: 거래 scan 과 측정(M-INTAKE) scan 은
+    호출자가 서로 다른 dir 을 줘 forward-IC 코호트가 universe basis 별로 분리된다(reject 와 동일 규율)."""
+
+    def sink(snap: FactorSnapshot) -> None:
+        append_jsonl(path, snap.to_dict())
+
+    return sink
+
+
 
 
 
@@ -184,6 +198,7 @@ def run_scan_once(
     now_iso: str,
     output_dir: str | Path,
     reject_dir: str | Path,
+    factor_snapshot_dir: str | Path | None = None,
     top_n: int = 10,
     run_id: str | None = None,
     expires_hours_from_open: float = 7.0,
@@ -230,6 +245,16 @@ def run_scan_once(
     reject_dir.mkdir(parents=True, exist_ok=True)
     reject_path = reject_dir / f"{market}_{trading_date}.jsonl"
 
+    # flow/04 S0/S4: factor snapshot 영속(forward-IC substrate). 주입 시에만 sink 생성(미주입=None=
+    # orchestrator no-op=배선 전 byte-identical). 코호트 분리 = 호출자가 거래/측정 dir 을 따로 준다.
+    factor_snapshot_sink: FactorSnapshotSink | None = None
+    if factor_snapshot_dir is not None:
+        factor_snapshot_dir = Path(factor_snapshot_dir)
+        factor_snapshot_dir.mkdir(parents=True, exist_ok=True)
+        factor_snapshot_sink = build_jsonl_factor_snapshot_sink(
+            factor_snapshot_dir / f"{market}_{trading_date}.jsonl"
+        )
+
     report = run_scan(
         provider,
         market,
@@ -242,6 +267,7 @@ def run_scan_once(
         scan_profile=scan_profile,
         now_iso=now_iso,
         reject_sink=build_jsonl_reject_sink(reject_path),
+        factor_snapshot_sink=factor_snapshot_sink,
         supply_provider=supply_provider,
         short_provider=short_provider,
         daily_history_provider=daily_history_provider,
@@ -308,6 +334,7 @@ def run_measurement_scan_once(
     now_iso: str,
     output_dir: str | Path,
     reject_dir: str | Path,
+    factor_snapshot_dir: str | Path | None = None,
     top_n: int = 30,
     run_id: str | None = None,
     scan_profile: str | None = None,
@@ -344,6 +371,7 @@ def run_measurement_scan_once(
         now_iso=now_iso,
         output_dir=out,
         reject_dir=reject_dir,
+        factor_snapshot_dir=factor_snapshot_dir,
         top_n=top_n,
         run_id=run_id,
         scan_profile=scan_profile,
@@ -401,6 +429,9 @@ def execute_measurement_scan(
     reject_dir = settings.get(
         "SHARED_MEASUREMENT_REJECT_DIR", "shared/measurement_reject_records"
     )
+    factor_snapshot_dir = settings.get(
+        "SHARED_MEASUREMENT_FACTOR_SNAPSHOT_DIR", "shared/measurement_factor_snapshots"
+    )
     thesis_store = WatchlistStore(
         settings.get("SHARED_MEASUREMENT_THESIS_DIR", "shared/measurement_watchlist_thesis")
     )
@@ -426,6 +457,7 @@ def execute_measurement_scan(
         now_iso=now_iso,
         output_dir=output_dir,
         reject_dir=reject_dir,
+        factor_snapshot_dir=factor_snapshot_dir,
         top_n=top_n,
         run_id=run_id,
         scan_profile="measurement_close",
@@ -779,6 +811,11 @@ def execute_live_scan(
 
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
+        # flow/04 S4: trading-cohort factor snapshots (forward-IC substrate). Parallel to reject_dir,
+        # separate cohort dir from the measurement (M-INTAKE) scan so forward-IC is not contaminated
+        # across universe bases. Durable/production path only (capture_rejects); on-demand /scan stays
+        # snapshot-inert (factor_snapshot_dir defaults None below = orchestrator no-op).
+        factor_snapshot_dir = settings.get("SHARED_FACTOR_SNAPSHOT_DIR", "shared/factor_snapshots")
         # W3: durable watchlist thesis layer. Scanner-private (the trader never reads it; not under
         # shared/candidates) — its own state dir, parallel to shared/reject_records. Only on the
         # durable/production path (capture_rejects); on-demand /scan stays thesis-inert.
@@ -793,6 +830,7 @@ def execute_live_scan(
             now_iso=now_iso,
             output_dir=output_dir,
             reject_dir=reject_dir,
+            factor_snapshot_dir=factor_snapshot_dir,
             top_n=top_n,
             run_id=run_id,
             expires_hours_from_open=expires,

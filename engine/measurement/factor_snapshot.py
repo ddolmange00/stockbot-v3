@@ -56,9 +56,10 @@ class FactorSnapshot:
         return d
 
 
-# reject_sink(RejectSink) 동형 — orchestrator(scan_orchestrator)는 sink가 주입되면 full-ranked
-# 스냅샷을 흘려보내도록 배선돼 있다. ⚠️ 단 production 호출자(v3_discord/scan_runner.run_scan_once)는
-# 아직 이 sink를 주입하지 않는다 → 현재 영구 no-op(디스크 누적 0). 이는 의도적 defer: forward-IC
-# 측정(S4)이 봇 가동·forward 데이터에 게이트돼 있어, 소비자 없는 dangling write를 피한다(원칙 D).
-# S4 착수 시 run_scan_once에서 factor_snapshot_sink=build_*_sink(...)를 주입해 누적을 켠다.
+# reject_sink(RejectSink) 동형 — orchestrator(scan_orchestrator)가 sink 주입 시 full-ranked
+# 스냅샷을 now_iso 게이트 + fail-soft 안에서 흘려보낸다. production 배선: durable 스캔 경로의
+# run_scan_once 가 factor_snapshot_dir 를 받으면 build_jsonl_factor_snapshot_sink 로 sink 를
+# 만들어 주입한다(거래 코호트=shared/factor_snapshots, 측정 M-INTAKE=shared/measurement_factor_snapshots
+# 로 universe basis 별 분리). on-demand /scan 은 dir 미주입=no-op. 누적된 snapshot 의 forward-IC
+# 소비자(S4)는 봇 가동·forward 데이터 후 착수(measure-first·원칙 G).
 FactorSnapshotSink = Callable[[FactorSnapshot], None]

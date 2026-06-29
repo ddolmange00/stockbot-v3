@@ -33,11 +33,17 @@ shared/state/*.json
 shared/logs/*.jsonl
 shared/reject_records/*.jsonl
 shared/reject_records/*.gz
+shared/factor_snapshots/*.jsonl
+shared/factor_snapshots/*.gz
+shared/factor_snapshots/*.parquet
 shared/watchlist_thesis/*.json
 shared/measurement_candidates/*.json
 shared/measurement_reject_records/*.jsonl
 shared/measurement_reject_records/*.gz
 shared/measurement_reject_records/*.parquet
+shared/measurement_factor_snapshots/*.jsonl
+shared/measurement_factor_snapshots/*.gz
+shared/measurement_factor_snapshots/*.parquet
 shared/measurement_watchlist_thesis/*.json
 shared/verdict_reports/*.json
 shared/improvement/*.json
