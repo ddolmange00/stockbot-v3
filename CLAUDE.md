@@ -781,8 +781,12 @@ scenario_stop 대신 order_loop과 동일 ATR sizer stop(`size_long`·atr_mult x
 EntryEvalRow plumb·RiskSizer+SizingParams(SIZING_* env order_loop 동일 빌드)·nominal_equity(risk_amount=nominal R 예산
 환산)·`_resolve_stop_qty`(sizer 주입=ATR / 미주입=scenario_stop byte-identical)·ATR 부재→no entry(order_loop 동형).
 cohort R-multiple이라 qty 불변. ③④ 조합(프로덕션=slippage+sizer) 테스트 포함·신규8·pytest 4629·order_loop 무접촉.
-**잔여 ①session/holiday gate ②frozen position ⑤emit-persist/eventid ⑥kill-switch 대시보드** + 전체 2.6 deep-review
-통합 검수. 봇 정지(데이터 무축적).
+**① session/holiday gate ✅ (`3af4572`)**: shadow entry/fill 을 _shadow_session_open(is_kr_continuous_session ∧
+거래일캘린더 비휴장·fail-soft)으로 게이트(order_loop session_open 미러)·manage/reap 은 세션무관·ObserveRuntime.
+trading_calendar(KrTradingCalendar opt-in·main True)·consider_pending session_open·신규4·pytest 4633. **잔여
+② frozen position(stale-protection danger-zone flatten·order_loop _stale_protection ticks3·proximity_r0.5 미러)
+⑤ emit-persist/exit-fill eventid collision ⑥ kill-switch 빈워치리스트 대시보드** + 전체 2.6 deep-review 통합 검수.
+봇 정지(데이터 무축적).
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
