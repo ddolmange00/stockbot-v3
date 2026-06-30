@@ -842,6 +842,14 @@ audit,risk,interface}=__pycache__ cruft 제거·git 무영향). 검수=self-revi
 (factor_snapshot 배선·validate_state regex+bless) 전부 해소·흠 0.** **다음=A graded conviction 진입 딥리서치(알파-살 트랙·
 대표님 시작 확정 시).**
 
+**[2026-06-30 대시보드 오픈 포지션 현재가+미실현손익 (대표님 요청·`2e35e38`)]**: shadow 진입 확인 후 대표님이 오픈
+포지션에 현재가·수익/손실 표시 요청. ShadowPerfReader 가 shadow_book.json(ShadowBook D7 영속)의 last_seen_price
+(observe 루프 관측 실시간 KIS가)를 trade_id 로 join → 현재가/미실현손익(gross)/미실현R/수익률% 산출. **별도 시세 피드 0**
+(no-secrets 불변 보존). 현재가/entry 둘 다 유한값일 때만 산출·아니면 None(봇off·진입직후 미관측=정직). gross 전용
+(net=D2 후) 정합·파일 부재/손상 fail-soft. index.html spOpenPos 컬럼 추가(cls/rBadge). 신규 테스트 2(round-trip·honest-None)·
+ruff clean·node --check JS OK·import smoke. dashboard-redesign 잔여 "오픈포지션 현재가 라이브 join" 해소. 검수=self-reviewed,
+no cross-model. **다음=A graded conviction 진입 딥리서치(알파-살 트랙).**
+
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
 대표님 /goal: 봇 데이터수집 중단(결함 많은 상태선 무의미), **이론-완벽 뼈대 먼저**. 흩어진 거 다이어그램대로
