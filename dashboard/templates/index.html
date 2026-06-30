@@ -199,7 +199,7 @@
         </div>
       </section>
       <section>
-        <h2>📂 반사실 오픈 포지션 <span class="hint muted">진입 동결값(현재가·MFE는 섀도우 in-memory → 라이브 join 후속)</span></h2>
+        <h2>📂 반사실 오픈 포지션 <span class="hint muted">현재가·미실현손익 = 섀도우 관측 실시간가(shadow_book) · gross(비용 D2 후 net)</span></h2>
         <div class="body"><div id="spOpenPos"></div></div>
       </section>
       <section>
@@ -1736,9 +1736,12 @@
         { key:"symbol",label:"종목" },
         { key:"setup_archetype",label:"셋업",render:v=>v?esc(v):'<span class="muted">—</span>' },
         { key:"entry_price_krw",label:"진입가",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"current_price_krw",label:"현재가",num:true,render:v=>v!=null?num(v,0):'<span class="muted">—</span>' },
+        { key:"unrealized_pnl_krw",label:"미실현손익",num:true,render:v=>v==null?'<span class="muted">—</span>':`<span class="${cls(v)}">${fmt(v)}</span>` },
+        { key:"unrealized_r",label:"미실현R",num:true,render:v=>rBadge(v) },
+        { key:"unrealized_pct",label:"수익률%",num:true,render:v=>v==null?'<span class="muted">—</span>':`<span class="${cls(v)}">${(v>=0?"+":"")+num(v,1)}%</span>` },
         { key:"initial_stop_krw",label:"손절",num:true,render:v=>v!=null?`<span class="neg">${num(v,0)}</span>`:"—" },
-        { key:"initial_risk_per_share_krw",label:"1R/주",num:true,render:v=>v!=null?num(v,0):"—" },
-        { key:"target_qty",label:"수량",num:true },
+        { key:"qty_open",label:"수량",num:true },
         { key:"entry_ts",label:"진입시각",render:v=>fmtTs(v) },
       ], true);
       $("spClosedFeed").innerHTML = table((p.closed_feed||[]).slice().reverse(), [

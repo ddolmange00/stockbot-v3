@@ -119,6 +119,35 @@ def test_open_position_listed(tmp_path):
     assert op[0]["target_qty"] == 50
 
 
+def test_open_position_unrealized_pnl(tmp_path):
+    """오픈 포지션 현재가·미실현 손익 = shadow_book.json last_seen_price 결합(대표님 요청·gross)."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    # 관측 1틱(71000: 진입 72000 아래·스톱 70000 위 → HOLD): last_seen_price 갱신 + 영속
+    book.consider_manage("005930", _snap(price=71000.0), now=_NOW)
+    op = _reader(tmp_path).state()["open_positions"]
+    assert len(op) == 1
+    r = op[0]
+    assert r["current_price_krw"] == 71000.0
+    assert r["entry_price_krw"] == 72000.0
+    assert r["qty_open"] == 50
+    # per_share_risk = 72000-70000 = 2000 → gross pnl=(71000-72000)*50, R=-0.5
+    assert r["unrealized_pnl_krw"] == (71000.0 - 72000.0) * 50
+    assert r["unrealized_r"] == (71000.0 - 72000.0) / 2000.0
+    assert round(r["unrealized_pct"], 4) == round((71000.0 - 72000.0) / 72000.0 * 100, 4)
+
+
+def test_open_position_unpriced_is_honest_none(tmp_path):
+    """진입만·관측 틱 0 → last_seen_price None → 현재가/미실현 None(날조 0 금지·정직)."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    r = _reader(tmp_path).state()["open_positions"][0]
+    assert r["current_price_krw"] is None
+    assert r["unrealized_pnl_krw"] is None
+    assert r["unrealized_r"] is None
+    assert r["unrealized_pct"] is None
+
+
 # ----------------------------------------------------------------- 다종목·archetype 분리
 def test_multi_archetype_aggregation(tmp_path):
     _log_dir, book = _partition(tmp_path)

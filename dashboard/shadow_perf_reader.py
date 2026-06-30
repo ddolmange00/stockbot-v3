@@ -24,6 +24,10 @@ from engine.exit_attribution import build_closed_trades, trade_event_partition_p
 from engine.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
+# ShadowBook D7 영속 파일(= engine.orchestration.runtime.shadow_lifecycle._BOOK_FILENAME 의 파일 계약).
+# 이 reader 가 last_seen_price(shadow observe 루프가 관측한 실시간 가격)를 읽어 오픈 포지션 미실현 손익을
+# 산출한다 → 별도 시세 피드 불요(no-secrets 대시보드 불변 보존). round-trip 테스트가 파일명 drift 를 잡는다.
+_SHADOW_BOOK_FILENAME = "shadow_book.json"
 
 
 def _gross_pnl(t: ClosedTrade) -> float | None:
@@ -67,6 +71,35 @@ class ShadowPerfReader:
     def _available(self) -> bool:
         return bool(trade_event_partition_paths(self._dir))
 
+    def _live_positions(self) -> dict[str, dict[str, Any]]:
+        """shadow_book.json(ShadowBook D7 영속) → trade_id별 라이브 오픈 상태(현재가/잔량/스톱/고점).
+
+        ``last_seen_price`` = shadow observe 루프가 마지막으로 관측한 실시간 가격(reader 자체 시세 fetch 0).
+        부재(봇 미가동)/손상 → {} (fail-soft·라이브 UI 가 절대 500 안 나게·trade_events honest-skip 동형)."""
+        path = self._dir / _SHADOW_BOOK_FILENAME
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        positions = raw.get("positions") if isinstance(raw, dict) else None
+        if not isinstance(positions, dict):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for entry in positions.values():
+            if not isinstance(entry, dict):
+                continue
+            pos = entry.get("position")
+            tid = entry.get("trade_id")
+            if not isinstance(pos, dict) or not isinstance(tid, str):
+                continue
+            out[tid] = {
+                "last_seen_price": entry.get("last_seen_price"),
+                "qty_open": pos.get("qty_open"),
+                "current_stop": pos.get("current_stop"),
+                "high_water_price": pos.get("high_water_price"),
+            }
+        return out
+
     # ------------------------------------------------------------------ load
     def _load_trades(self) -> list[ClosedTrade]:
         # D4 span-glob: legacy + 날짜파티션 전부 읽되, 대시보드는 라이브 UI 라 손상 라인을 honest-skip
@@ -86,6 +119,7 @@ class ShadowPerfReader:
     # ------------------------------------------------------------------ public
     def state(self) -> dict[str, Any]:
         trades = self._load_trades()
+        live = self._live_positions()
         closed = [
             t for t in trades
             if t.status == TradeStatus.CLOSED and t.outcome is not None and _gross_pnl(t) is not None
@@ -99,7 +133,7 @@ class ShadowPerfReader:
             "pnl_series": self._pnl_series(closed),
             "growth": self._growth(closed),
             "entries": self._entries(open_trades, closed),
-            "open_positions": [self._open_row(t) for t in open_trades],
+            "open_positions": [self._open_row(t, live) for t in open_trades],
             "closed_feed": [self._closed_row(t) for t in closed[-_FEED_LIMIT:]],
             "by_archetype": self._by_archetype(closed),
             "reasoning_feed": self._reasoning_feed(open_trades, closed),
@@ -226,17 +260,41 @@ class ShadowPerfReader:
             "n_symbols": len(symbols),
         }
 
-    def _open_row(self, t: ClosedTrade) -> dict[str, Any]:
+    def _open_row(self, t: ClosedTrade, live: dict[str, dict[str, Any]]) -> dict[str, Any]:
         e = t.entry
+        lv = live.get(e.trade_id, {})
+        current = lv.get("last_seen_price")
+        qty_open = lv.get("qty_open")
+        entry_px = e.entry_avg_fill_price_krw
+        risk = e.initial_risk_per_share_krw
+        # 미실현 손익(gross — net_available=False 와 정합·비용 D2 미차감). 현재가(last_seen_price)·entry 둘 다
+        # 유한값일 때만 산출, 아니면 None(봇 미가동·진입 직후 미관측 시 날조 0 금지·정직).
+        priced = isinstance(current, (int, float)) and math.isfinite(float(current))
+        upnl = ur = upct = None
+        if priced and isinstance(entry_px, (int, float)) and math.isfinite(entry_px):
+            delta = float(current) - entry_px
+            if isinstance(qty_open, int) and qty_open > 0:
+                upnl = delta * qty_open
+            if isinstance(risk, (int, float)) and risk > 0:
+                ur = delta / risk
+            if entry_px > 0:
+                upct = delta / entry_px * 100.0
         return {
             "trade_id": e.trade_id, "symbol": e.symbol,
-            "entry_price_krw": e.entry_avg_fill_price_krw,
+            "entry_price_krw": entry_px,
+            "current_price_krw": float(current) if priced else None,
+            "unrealized_pnl_krw": upnl,   # gross (cost D2 후 net)
+            "unrealized_r": ur,
+            "unrealized_pct": upct,
             "initial_stop_krw": e.initial_stop_price_krw,
-            "initial_risk_per_share_krw": e.initial_risk_per_share_krw,
+            "current_stop_krw": lv.get("current_stop"),
+            "high_water_krw": lv.get("high_water_price"),
+            "initial_risk_per_share_krw": risk,
             "target_qty": e.target_qty,
+            "qty_open": qty_open if isinstance(qty_open, int) else e.target_qty,
             "setup_archetype": e.setup_archetype,
             "entry_ts": e.entry_decision_ts,
-        }  # 현재가·MFE_R·current stop = 라이브 observe state 결합(S4) — reader 는 진입 동결만(정직)
+        }  # 현재가·미실현손익 = shadow_book.json last_seen_price 결합(observe 실시간 관측가). 진입 직후/봇off=None(정직)
 
     def _closed_row(self, t: ClosedTrade) -> dict[str, Any]:
         e, o = t.entry, t.outcome
