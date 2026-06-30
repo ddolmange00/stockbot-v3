@@ -801,7 +801,14 @@ audit,risk,interface}=__pycache__ cruft 제거·git 무영향). 검수=self-revi
 (no-secrets 불변 보존). 현재가/entry 둘 다 유한값일 때만 산출·아니면 None(봇off·진입직후 미관측=정직). gross 전용
 (net=D2 후) 정합·파일 부재/손상 fail-soft. index.html spOpenPos 컬럼 추가(cls/rBadge). 신규 테스트 2(round-trip·honest-None)·
 ruff clean·node --check JS OK·import smoke. dashboard-redesign 잔여 "오픈포지션 현재가 라이브 join" 해소. 검수=self-reviewed,
-no cross-model. **다음=A graded conviction 진입 딥리서치(알파-살 트랙).**
+no cross-model.
+**[2026-06-30 대시보드 "—"/종목코드 후속 (대표님 버그 리포트)]**: ①**"—" 원인 = 대시보드 프로세스가 stale**(python -m
+dashboard.app PID 월요일 기동 = 커밋 前 옛 ShadowPerfReader → current_price_krw 키 부재 → 프론트 "—"). reader 는 실
+shadow_book.json 으로 정상 산출 검증(041830 인바디 +13731·111710 남화산업 +22534·trade_id 매칭 완벽) → **대시보드
+재시작이면 해소**(코드 변경 불요). ②**종목코드→한글명 (`a4eb291`)**: TickerNameResolver(pykrx 무인증·시크릿 0·ScanReader
+공유)를 ShadowPerfReader 주입 → 오픈/청산/근거 행 name 부착(미해결/무resolver=코드 fallback·백그라운드 채움)·index.html
+symLbl(한글명+작은 코드). pykrx 실해결 확인(인바디·파마리서치·남화산업). 신규 테스트 2·ruff·JS·dashboard green.
+**⚠️ 대시보드 재시작 필요**(두 수정 다 새 코드라 재시작 전엔 미반영). **다음=A graded conviction 진입 딥리서치(알파-살 트랙).**
 
 ─ 이하 직전 트랙(뼈대 통합·substrate) 산출 history ─
 [2026-06-20 뼈대 통합 트랙 — flow SSOT 정착 + 지침 절차주의 폐기 (대표님 /goal)]
