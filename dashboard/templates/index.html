@@ -757,6 +757,9 @@
       if (!Number.isFinite(n)) return '<span class="neu">—</span>';
       return `<span class="${cls(n)}" style="font-weight:600">${(n >= 0 ? "+" : "") + n.toFixed(2)}R</span>`;
     };
+    // 종목 셀: 한글명(있으면) + 작은 코드. name 미해결(=코드)이면 코드만(서버 fallback). r.name=백그라운드 채움.
+    const symLbl = (v, r) => (r && r.name && r.name !== v)
+      ? `${esc(r.name)} <span class="muted" style="font-size:10px">${esc(v)}</span>` : esc(v);
     const holdBadge = (m) => {
       if (m === null || m === undefined) return '<span class="neu">—</span>';
       const n = Number(m);
@@ -1652,7 +1655,7 @@
           : '<span class="badge">오픈</span>';
         return `<div style="border:1px solid var(--border,#22272e);border-radius:7px;padding:8px 10px;margin-bottom:7px">
           <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <div><b>${esc(r.symbol)}</b> ${r.setup_archetype?`<span class="badge">${esc(r.setup_archetype)}</span>`:""} <span class="muted" style="font-size:10px">${fmtTs(r.entry_ts)}</span></div>
+            <div><b>${symLbl(r.symbol, r)}</b> ${r.setup_archetype?`<span class="badge">${esc(r.setup_archetype)}</span>`:""} <span class="muted" style="font-size:10px">${fmtTs(r.entry_ts)}</span></div>
             <div>${result}</div>
           </div>
           <div style="margin-top:5px;font-size:11.5px">근거: ${types} ${pbs}</div>
@@ -1733,7 +1736,7 @@
       // S4: 전환 퍼널 + 반사실 오픈/청산 피드
       paintConversion(p);
       $("spOpenPos").innerHTML = table(p.open_positions, [
-        { key:"symbol",label:"종목" },
+        { key:"symbol",label:"종목",render:symLbl },
         { key:"setup_archetype",label:"셋업",render:v=>v?esc(v):'<span class="muted">—</span>' },
         { key:"entry_price_krw",label:"진입가",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"current_price_krw",label:"현재가",num:true,render:v=>v!=null?num(v,0):'<span class="muted">—</span>' },
@@ -1745,7 +1748,7 @@
         { key:"entry_ts",label:"진입시각",render:v=>fmtTs(v) },
       ], true);
       $("spClosedFeed").innerHTML = table((p.closed_feed||[]).slice().reverse(), [
-        { key:"symbol",label:"종목" },
+        { key:"symbol",label:"종목",render:symLbl },
         { key:"setup_archetype",label:"셋업",render:v=>v?esc(v):'<span class="muted">—</span>' },
         { key:"entry_price_krw",label:"진입가",num:true,render:v=>v!=null?num(v,0):"—" },
         { key:"exit_price_krw",label:"청산가",num:true,render:v=>v!=null?num(v,0):"—" },

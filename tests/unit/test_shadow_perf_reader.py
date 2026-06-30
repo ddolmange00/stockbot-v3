@@ -148,6 +148,26 @@ def test_open_position_unpriced_is_honest_none(tmp_path):
     assert r["unrealized_pct"] is None
 
 
+class _FakeNames:
+    def name_map(self, syms):
+        return {s: f"종목_{s}" for s in syms}
+
+
+def test_korean_name_attached_with_resolver(tmp_path):
+    """name_resolver 주입 → 오픈/청산/근거 행에 한글명(name) 부착(ScanReader 동형·코드 대신 표시)."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    st = ShadowPerfReader(tmp_path, mode="counterfactual", name_resolver=_FakeNames()).state()
+    assert st["open_positions"][0]["name"] == "종목_005930"
+
+
+def test_name_falls_back_to_code_without_resolver(tmp_path):
+    """resolver 미주입 → name=코드(fail-soft·테스트 네트워크 회피)."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    assert _reader(tmp_path).state()["open_positions"][0]["name"] == "005930"
+
+
 # ----------------------------------------------------------------- 다종목·archetype 분리
 def test_multi_archetype_aggregation(tmp_path):
     _log_dir, book = _partition(tmp_path)

@@ -63,10 +63,14 @@ def _exit_date(t: ClosedTrade) -> str | None:
 class ShadowPerfReader:
     """Gen2 trade_events → 실매매(반사실) 성과 집계. mode 파티션 인지(기본 counterfactual=shadow)."""
 
-    def __init__(self, log_dir: str | Path, *, mode: str = "counterfactual") -> None:
+    def __init__(
+        self, log_dir: str | Path, *, mode: str = "counterfactual", name_resolver: Any = None
+    ) -> None:
         self._mode = mode
         # 파티션 디렉토리(<log_dir>/<mode>). D4: legacy 단일 + trade_events-<date>.jsonl span(reader 관용화).
         self._dir = Path(log_dir) / mode
+        # 코드→한글명(TickerNameResolver·ScanReader 동형). None이면 name=코드(테스트=네트워크 회피).
+        self._names = name_resolver
 
     def _available(self) -> bool:
         return bool(trade_event_partition_paths(self._dir))
@@ -125,6 +129,10 @@ class ShadowPerfReader:
             if t.status == TradeStatus.CLOSED and t.outcome is not None and _gross_pnl(t) is not None
         ]
         open_trades = [t for t in trades if t.status == TradeStatus.OPEN]
+        open_rows = [self._open_row(t, live) for t in open_trades]
+        closed_rows = [self._closed_row(t) for t in closed[-_FEED_LIMIT:]]
+        reasoning_rows = self._reasoning_feed(open_trades, closed)
+        self._attach_names(open_rows, closed_rows, reasoning_rows)
         return {
             "mode": self._mode,
             "available": self._available(),
@@ -133,11 +141,21 @@ class ShadowPerfReader:
             "pnl_series": self._pnl_series(closed),
             "growth": self._growth(closed),
             "entries": self._entries(open_trades, closed),
-            "open_positions": [self._open_row(t, live) for t in open_trades],
-            "closed_feed": [self._closed_row(t) for t in closed[-_FEED_LIMIT:]],
+            "open_positions": open_rows,
+            "closed_feed": closed_rows,
             "by_archetype": self._by_archetype(closed),
-            "reasoning_feed": self._reasoning_feed(open_trades, closed),
+            "reasoning_feed": reasoning_rows,
         }
+
+    def _attach_names(self, *rowsets: list[dict[str, Any]]) -> None:
+        """각 행에 한글 종목명(name) 부착 — ScanReader 동형. resolver 없으면/미해결이면 name=코드(fail-soft).
+        name_map 은 한 번만 호출(전 행의 symbol 합집합)·미해결은 백그라운드 조회 트리거 후 다음 호출에 채워진다."""
+        syms = sorted({r["symbol"] for rs in rowsets for r in rs if r.get("symbol")})
+        nm = self._names.name_map(syms) if (self._names is not None and syms) else {}
+        for rs in rowsets:
+            for r in rs:
+                if r.get("symbol"):
+                    r["name"] = nm.get(r["symbol"], r["symbol"])
 
     # ------------------------------------------------------------------ aggregations
     def _kpis(self, closed: list[ClosedTrade]) -> dict[str, Any]:

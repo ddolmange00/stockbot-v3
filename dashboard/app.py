@@ -80,17 +80,19 @@ def create_app(
     # Shadow reader shares the SAME log_dir as DashboardReader (one source of truth for paper
     # fills) and reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
+    # 코드→한글명 resolver(pykrx 무인증·백그라운드 캐시·시크릿 0). scan/shadow_perf 가 공유(단일 캐시·
+    # 단일 백그라운드 fetcher) — 오픈 포지션·청산 피드·진입근거가 6자리 코드 대신 한글명으로 표시된다.
+    name_cache = Path(candidates_dir).parent / "dashboard_cache" / "ticker_names.json"
+    name_resolver = TickerNameResolver(name_cache)
     # S1 (dashboard_redesign): Gen2 실매매(반사실) 성과 — shadow가 counterfactual 파티션에 쓴 trade_events
     # → ClosedTrade 집계(P&L 시계열·KPI·오픈/청산·archetype). 옛 Gen1 paper_order_log(死) 대체. gross 전용(net=D2).
-    shadow_perf = ShadowPerfReader(log_dir, mode="counterfactual")
+    shadow_perf = ShadowPerfReader(log_dir, mode="counterfactual", name_resolver=name_resolver)
     # S6b (dashboard_redesign): 진입 위치 차트용 일봉 OHLCV — pykrx(무인증 공개 소스·시크릿 0·ticker_names 동형).
     # 대시보드는 비밀값을 읽지 않으므로 KIS 앱키 대신 pykrx 일봉을 캔들 소스로 쓴다. 백그라운드 캐시·offline-honest.
     stock_chart = StockChartReader()
     # Scan reader surfaces the LIVE scanner output (candidate files) — the actual "주식봇" state,
-    # distinct from the (dormant) Phase-5 trading loop that DashboardReader reads. The name resolver
-    # turns 6-digit codes into Korean names (pykrx, background-cached) for display.
-    name_cache = Path(candidates_dir).parent / "dashboard_cache" / "ticker_names.json"
-    scan = ScanReader(candidates_dir, name_resolver=TickerNameResolver(name_cache))
+    # distinct from the (dormant) Phase-5 trading loop that DashboardReader reads.
+    scan = ScanReader(candidates_dir, name_resolver=name_resolver)
     # DASH-4b: the accumulated daily observation history (왜 그날 못 샀나) under the same state_dir.
     observation = ObservationReader(state_dir)
     # P1-4: improvement_loop promotion records (measure-then-weight evidence — what cleared DSR/PBO
