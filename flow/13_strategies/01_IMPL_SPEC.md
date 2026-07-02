@@ -286,12 +286,25 @@ L3(cancel probe) 후속 — v1 shadow 전용(주문 0·reap 즉시 가능).
 | 재시작 | plan/leg 상태 D7 왕복 |
 | 총손실 | 어떤 경로든 ≤ 1R(property: 모든 체결 조합에서 Σqty×(entry−plan_stop) ≤ 계획 리스크) |
 
-### 구현 전 확인 포인트
-- `build_tranche_plan` 실제 시그니처·반환(연구 file:line 은 2026-07-03 기준)과 legs 입력 형식.
-- closed_trade_builder 의 다중 entry FILL 처리(VWAP 재도출 여부) — 미지원 시 설계 보정안 중 택1
-  (builder 확장이 우선·SNAPSHOT 은 immutable 유지).
-- ShadowBook gross/MAX_POSITIONS 게이트와 plan 커밋 회계(leg2 pending 도 committed 로 셀지 —
-  **결정: 센다**(P0-1 gross 가 pending 을 세는 규약과 정합·과노출 차단)).
+### 구현 전 확인 포인트 (2026-07-03 Opus 세션 검증 완료)
+- ✅ **substrate 준비 완료** = `engine/entry/tranche_plan.py`. `build_tranche_plan(*, plan_id, symbol,
+  ladder_prices[강한 내림차순], plan_stop[<최저가], total_risk_budget_krw[1R], account_equity,
+  created_at_utc, max_position_pct=20, weights[비증가·기본equal], first_is_immediate=True) →
+  TranchePlan | None`. **불변식 전부 기계 강제**(내림차순·비증가 anti-martingale·plan_stop<모든 leg·
+  1R budget·notional cap·trailing leg <1주 DROP). TrancheLeg{tranche_id,trigger_price,qty,trigger,
+  status(PENDING/FILLED/CANCELLED)}·weighted_entry()·total_risk_krw()·pending_legs()·with_status()·
+  to_dict/from_dict. 소비자 0 확인(limit_reaper 만 참조). **→ D3 legs 입력 = ladder_prices=[zone_hi,
+  zone_lo], weights=TRANCHE_SPLIT(60,40), plan_stop=zone_lo-buffer*ATR, budget=1R.**
+- ⚠️ **closed_trade_builder(closed_trade_builder.py:81) = 첫 ENTRY_SNAPSHOT 채택·fills 에서 VWAP
+  재도출 안 함**. → **설계 결정**: leg2 rebuild 시 Position.entry_price 는 weighted 로 갱신되고
+  TRADE_CLOSED(ClosedOutcome)의 realized R 은 Position 실 entry 기준(정확). 단 ENTRY_SNAPSHOT 의
+  entry_avg_fill_price 는 leg1 가로 동결(provenance 표시용·R 산출 미사용). **택: SNAPSHOT 은 계획
+  총량(target_qty)·leg1 가로 1회 emit(immutable 유지), 실 평단·R 은 Position/ClosedOutcome 이 담당**
+  (measurement 정직: SNAPSHOT=계획, CLOSED=실현). 불일치는 leg 메타로 표기.
+- ✅ **gross/committed 회계**: `_committed()=len(positions)+len(pending_limits)`(:288)·gross 는
+  pending_limits 합산(:320). **plan 은 별도 dict 이므로 _committed/gross 에 plan 의 미체결 leg 도
+  더해야 함**(안 그러면 과노출 cap bypass = 과거 MAJOR). → **결정: `_committed`·`_compute_gross`
+  에 plan pending leg(qty×trigger_price) 가산**(pending_limits 규약과 정합·센다).
 
 ---
 
