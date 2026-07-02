@@ -13,6 +13,12 @@
 > 여긴 **규율(어떻게 행동하나)** 만 둔다. 도메인 기준(무엇이 위반인가)은 각 에이전트 본문 + 그 본문이
 > 가리키는 SSOT(`.claude/rules/*`·`.claude/commands/codex-*.md`·`aibrain/CHECKS.md`·`v3-quant-design` 스킬).
 > 새 기준을 여기서 만들지 않는다.
+>
+> **🔗 aibrain 통일 표준 상속(2026-07-02):** 이 규율은 `~/aibrain/main/agents/` 통일 표준을 상속한다 —
+> `DOCTRINE.md`(규율)·`ROLES.md`(원형×방법)·`DISPATCH.md`(소환)·`REVIEW.md`+`deep-review.js`(검수)·
+> `~/aibrain/main/instructions/PIPELINE.md`(5단계 작업 흐름). **§1·§2·§5·§6 = aibrain generic 규율과 동일(최신 SSOT=aibrain),
+> §3·§4·§7 = V3 고유·강조**(보존). 전역 에이전트 `~/.claude/agents/`(researcher·code-reviewer·test-auditor)도 범용 소환 가능
+> — V3 고유 `v3-safety-reviewer`·`v3-quant-verifier`(도메인)와 병용. **아래 V3 규율은 무엇도 삭제되지 않음**(현행 유지).
 
 ## 1. 사실 규율 (원칙 A/E — 최우선)
 - 식별자·값·필드명·경로·임계값을 **기억/관행으로 채우지 않는다.** 쓰기/주장 직전 `grep`/`Read`로 1차 출처를

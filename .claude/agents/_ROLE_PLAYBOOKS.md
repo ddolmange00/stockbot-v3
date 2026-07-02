@@ -3,6 +3,8 @@
 > ✅ **현행 표준 (2026-06-28)**: Codex 영구 중단([[feedback-no-codex-20260628]])으로 이 "Codex-free 자체 스택"
 > 방법론이 **유일 표준**. 본문의 "Codex 가용 시 가산" 류 단서는 무시(가산 없음)·나머지 자체 spawn 방법론은 그대로 유효.
 
+> **🔗 aibrain 상속(2026-07-02):** 역할 원형·방법론의 통일 표준 = `~/aibrain/main/agents/ROLES.md`(analyst·verifier·maker·writer·publisher × explore·test-gap·parallel-impl·adversarial-review)·`DISPATCH.md`(소환 매핑). 아래 V3 역할 방법론은 그와 정합하는 V3 고유·강조분(보존). 전역 에이전트(researcher·code-reviewer·test-auditor) 범용 소환 가능.
+>
 > **목적: Codex 없이도 자체(Claude) spawn이 정밀하게 일하도록 — 역할별 방법론.** `_SHARED_DOCTRINE.md`가
 > *어떻게 행동하나(규율)*면, 여긴 *그 역할을 어떻게 잘 하나(방법론)*다. V3는 Codex 구독과 무관하게 견고해야
 > 하므로(대표님 지침 2026-06-09), 자체 spawn 품질을 여기서 끌어올린다.
