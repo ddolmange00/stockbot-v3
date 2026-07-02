@@ -43,7 +43,7 @@
   분봉 6개 시점 — provider max_pages 여유 확인됨(research ②).
 - 검증: 스케줄러 유닛(있으면)+스크립트 문법·dry-run.
 
-## Q2 — S01/단타 전략 값 + EOD 하드컷 (order-adjacent · 검수 필수)
+## Q2 — S01/단타 전략 값 + EOD 하드컷 ✅ 완료(2026-07-03·`0a435f1`+`96acdd9`)
 
 - [ ] StrategySpec 필드 추가: `eod_flatten: bool = False`·`stop_atr_mult: float | None = None`
   (None=글로벌 tier 배수). S03 → S03d/S03s 분리(레지스트리·firewall 핀 갱신 동커밋).
