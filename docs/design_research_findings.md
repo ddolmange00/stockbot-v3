@@ -2,7 +2,7 @@
 
 > 작성: 2026-06-17
 > 방법: 6-에이전트 병렬 웹리서치(WebSearch/WebFetch 1차출처 + GPT Pro xhigh 종합) + 메인 종합. 출처 URL 인용·원칙 A(날조 금지).
-> 목적: 척추(`trading_system_spine_design.md`)·통합(`algorithm_system_unification_design.md`) 설계를 외부 전문지식으로 검증·보강.
+> 목적: 척추·통합 설계(2026-06-16 초안, 현재 `trading_system_skeleton.md`로 흡수)를 외부 전문지식으로 검증·보강.
 > ⚠️ 모든 수치는 **prior(참조)**이지 처방 아님 — 봇 가중·임계는 forward 측정 후(원칙 G).
 
 ---

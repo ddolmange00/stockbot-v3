@@ -4,7 +4,7 @@
 > 목적: "누가 누구를 import/호출하고, 데이터가 어디로 흐르고, 어디가 엉켜 있나"를 **실제 코드 기준**으로 그린다.
 > 위치: `docs/module_map.md`는 **파일별 역할 카탈로그**, 이 문서는 **참조·결합 관계 + 엉킴 핫스팟**(리팩토링 대상 식별).
 > 근거: 4-에이전트 read-only 매핑 + 메인 교차검증(원칙 A, file:line). 동작 변경 0(읽기 매핑).
-> 설계 SSOT: `docs/trading_system_spine_design.md`(척추)·`docs/algorithm_system_unification_design.md`(통합). 이 지도는 그 설계의 grounding.
+> 설계 SSOT: `docs/trading_system_skeleton.md`(척추·통합 설계를 흡수한 통합 뼈대). 이 지도는 그 설계의 grounding.
 
 ---
 

@@ -4,7 +4,7 @@
 > 등급 **B**, `ready_for_implementation=true`(trade-inert 슬라이스 한정). confirmed 9/47 raw(find→refute).
 > 검증 티어: deep-review(Claude 계열=상관 맹점) + 메인 Claude 실코드 ground-truth. **모델-독립 frontier 교차 없음**
 > (order-path 슬라이스 L0~L3은 attended + Codex/자체스택 별도 게이트). 작성 2026-06-11.
-> 흡수: `value_pullback_design.md`(하락 regime 칸 1개로 재배치) + 워치리스트 W1-W3 + M-INTAKE.
+> 흡수: value_pullback 설계(하락 regime 칸 1개로 재배치·원문 2026-07-02 정리 삭제·git 이력 보존) + 워치리스트 W1-W3 + M-INTAKE.
 
 ---
 
