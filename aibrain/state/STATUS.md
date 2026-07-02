@@ -4,7 +4,7 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-03 S0D-D0·S01-Q2 구현+검수 완료 (Opus 구현 세션) — 다음 D1 선제 손절]**
+현재: **[2026-07-03 D0·Q2·D1 구현+검수 완료 (Opus 구현 세션) — 다음 D3 사다리+앞당김]**
 대표님 지시: 설계(Fable)→구현(Opus) 분리. 구현 스펙 = `flow/13_strategies/01_IMPL_SPEC.md`(D0/Q2/D1/D3/Q3).
 **D0 구조 스톱 훅 ✅**(`8f030e1`+`641e39e`): 손절=orb_low(레인지 하단)-버퍼 → 하드코딩 ATR 단독 탈피
 (대표님 [[feedback-dynamic-entry-exit-20260703]]). StrategySpec.stop_source·size_long(structure_stop)·
@@ -15,8 +15,17 @@ order/observe/shadow parity·stop_basis 측정축. 검수 v3-safety PROVISIONAL-
 order_tick PROTECT EOD 블록·기존 SESSION_FORCED_FLAT 재사용. 검수 v3-safety **PASS(S0/S1/S2 없음·8계약)**
 →S3 2건 수정(per-symbol 격리·spread-aware slippage)·2건 점화게이트 defer. **S01-Q0/Q1 ✅**(`798839f`
 ORB 트리거 dead 결함 수정·`05ec409` 09:06 슬롯). pytest 4653→4716(+63)·전 커밋 green·lint clean.
-**다음 = D1(선제 손절 3중게이트: "손절선 도달 前 하락 시그널이면 미리 손절"·신규 청산경로→deep-review)
-→ D3(1차/2차 사다리+앞당김) → Q3(측정·persist).** 검수=self-reviewed, no cross-model.
+**다음 = D3(1차/2차 지지 사다리 shadow 배선 + 2차 앞당김: "1차/2차 진입 가능성 열고... 2차 지지선
+닿기 前 충분하면 앞당김" — 신규 진입경로·1R/내림차순/비증가 불변식 property 테스트→deep-review) →
+Q3(측정·persist).** 검수=self-reviewed, no cross-model. pytest 4740·전 커밋 green.
+**D1 선제 손절 ✅**(`63c0825`shadow+순수·`76eba98`live·`c4fdd37`검수S1반영): 구조(지지=orb_low
+진입동결)를 확정 이탈(연속3폴+거래량rvol≥1.5)하면 실제 스톱(구조-버퍼) 前 선제청산 — 대표님 "무조건
+닿을 하락이면 미리 손절". 순수 anticipatory_exit.py(2 core gate·Fable 3게이트→2게이트 축약: 깨끗한
+일방붕괴 blind spot 제거). ExitReason.ANTICIPATORY_STOP(alpha_eligible·cohort net-R vs stop_hit 비교로
+EV 판정). Position.structure_lo 진입경로 관통·shadow ShadowPosition state D7영속·live ledger transient.
+검수 v3-safety **PROVISIONAL(주문안전 clean·double-sell 없음 narrow TRUE)** → **S1 근본수정**: 라이브
+강제청산 reason 문자열이 sink governor 매핑 부재로 UNKNOWN(alpha-excluded) fallthrough → typed 매핑
+(_FORCED_EXIT_GOVERNOR){anticipatory_stop·session_forced_flat}. **Q2 EOD live 동일 잠복결함도 함께 수정.**
 **S01-Q0 ✅(`798839f`)**: ORB 이중 dead 결함 수정 — orb 레벨·INTRADAY_ORB playbook 생산자 0(구
 measure-first 연기) → intraday_vote 가 **5분 레인지**(트리거 SSOT)를 레벨+진입권한으로 emit·15분은
 측정 레벨 병행·**자격 게이트**(마지막가 ∈ [하단, 상단x1.035] — PLAYBOOK_ORDER 1순위 hijack 차단)·
