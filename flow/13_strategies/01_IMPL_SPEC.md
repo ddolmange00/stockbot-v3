@@ -105,8 +105,10 @@
    근거 상수는 market_session.KR_CONTINUOUS_CLOSE(15:20) 주석 참조(컷은 그 1분 전 prior).
 
 3. `engine/shared/contracts/trade_journal.py`
-   - `ExitReason` += `EOD_FLATTEN = "eod_flatten"`. **ALPHA_EXCLUDED_EXIT_REASONS 에 넣지 않는다**
-     (EOD 청산은 전략 정의의 일부[paper]·alpha_eligible 유지). ExitTier 는 FINAL 재사용.
+   - ~~`ExitReason` += `EOD_FLATTEN`~~ **→ 구현 세션 확정(2026-07-03·Opus): 신설 불필요.** 기존
+     `ExitReason.SESSION_FORCED_FLAT`("장 마감 강제청산(DAY 스타일)", trade_journal.py:69)이 정확히
+     이 의미이고 **ALPHA_EXCLUDED_EXIT_REASONS 에 이미 미포함**(:102-104 주석: DAY 표본 보존 위해
+     의도적 제외) → alpha_eligible 유지. **재사용**(원칙 3·코드 중복 금지). ExitTier.NONE(단일 청산).
 
 4. shadow 배선(`shadow_lifecycle.py` + `observe_loop.py`)
    - ShadowBook 신규 `consider_eod(symbol, snapshot, *, now) -> None`: 해당 심볼 spec =
@@ -137,10 +139,16 @@
 | 이미 EXITED / working SELL 존재(live) | no-op/skip |
 | cohort | EOD_FLATTEN trade 가 alpha_eligible=True 로 집계 |
 
-### 구현 전 확인 포인트
-- ShadowBook 의 기존 강제청산 내부 함수명(consider_stale 이 호출하는)·시그니처 실확인 후 재사용.
-- live `_submit_market_sell` 시그니처·working-SELL dedup 규약 실확인.
-- `EOD_FLATTEN_HHMM` 파싱 위치: 양 main(observe/order) — 기존 env 파싱 패턴(get 문자열→검증) 동형.
+### 구현 전 확인 포인트 (2026-07-03 Opus 세션 해소 완료)
+- ✅ shadow 재사용 헬퍼 = `ShadowBook._force_full_exit(symbol, sp, *, exit_price, reason, now)`
+  (shadow_lifecycle.py:994 — slippage 적용·EXIT_SIGNAL/FILL/TRADE_CLOSED emit·_accrue_realized·
+  book pop). consider_eod 가 이걸 `reason=SESSION_FORCED_FLAT` 로 호출. exit_price=관측가(snapshot.price).
+- ✅ live 재사용 = `_submit_market_sell(runtime, rt, position, qty_at_submit, *, sell_qty, reason,
+  action, alert)`(order_loop.py:1076). PROTECT 루프 `_tick_protect`(:2578) 의 manage 디스패치 루프
+  (:2616) 맨 앞에서 eod 판정 → 조건 충족 시 full SELL + `continue`(정상 manage 스킵). dedup =
+  `has_working_sell`(working_sell_symbols) 이미 루프에 있음. now 는 `_tick_protect(now=...)` 파라미터.
+- ✅ 마감 상수 = `KR_CONTINUOUS_CLOSE`(market_session.py:47 = 15:20). cutoff prior = **15:19**(1분 전).
+- `EOD_FLATTEN_HHMM` 파싱: 양 main(observe/order) — 기존 env 파싱 패턴 동형(HHMM 문자열→time 검증).
 
 ---
 
