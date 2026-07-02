@@ -7,8 +7,10 @@ points to a renamed/moved file silently misdirects every spawn that reads it. Th
 guard: every CONCRETE repo path referenced in the governance prompt files must exist.
 
 Scope: .claude/agents/*.md, .claude/commands/*.md, .claude/rules/*.md, .claude/skills/*/SKILL.md.
-Checks CONCRETE paths only — brace-expansions (``a/{x,y}``), globs (``a/*.py``), and bare top-level
-dir refs are skipped (they are patterns, not literal files), keeping false positives near zero.
+Checks CONCRETE, REPO-RELATIVE paths only — brace-expansions (``a/{x,y}``), globs (``a/*.py``), and
+bare top-level dir refs are skipped (they are patterns, not literal files), keeping false positives
+near zero. ABSOLUTE / home-anchored refs (``/abs/...``, ``~/aibrain/main/...``) are also skipped: they
+point OUTSIDE this repo (e.g. the shared ~/aibrain kit) and cannot be validated here.
 Run before committing prompt changes; ``test_prompt_drift_audit`` enforces it in the suite.
 """
 from __future__ import annotations
@@ -60,8 +62,13 @@ def referenced_paths(repo_root: Path) -> list[tuple[str, str]]:
     for pat in _SCAN_GLOBS:
         for f in sorted(repo_root.glob(pat)):
             rel = str(f.relative_to(repo_root))
-            for m in _PATH_RE.findall(f.read_text(encoding="utf-8")):
-                path = _normalize(m)
+            text = f.read_text(encoding="utf-8")
+            for m in _PATH_RE.finditer(text):
+                # skip absolute/home-anchored refs (``/...``, ``~/...``): the char right before the
+                # top-dir match is a path separator → the token is external, not repo-relative.
+                if m.start() > 0 and text[m.start() - 1] in "/~":
+                    continue
+                path = _normalize(m.group())
                 if path is None:
                     continue
                 key = (rel, path)

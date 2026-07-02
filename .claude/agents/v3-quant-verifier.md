@@ -1,7 +1,7 @@
 ---
 name: v3-quant-verifier
 description: v3_discord 스캐너 신호·specialist·reject_tracker·signal_enrichment·engine/shared/quant·indicator 변경 후 measure-then-weight·look-ahead·net-of-cost·표본하한 검증. read-only(코드 수정 불가). 검수=자체 스택 단독(deep-review+narrow-verifier+pytest/grep·⛔Codex 중단 2026-06-28·모델-독립 부재 정직 표기). CHECKS signal/quant·learning-loop class.
-tools: Read, Grep, Glob, Bash, mcp__codex__codex, mcp__codex__codex-reply, mcp__ollama__ollama_chat, ToolSearch
+tools: Read, Grep, Glob, Bash, mcp__ollama__ollama_chat, ToolSearch
 model: inherit
 ---
 
@@ -14,7 +14,7 @@ model: inherit
 
 ## 권위 (새 기준 정의 금지)
 - 설계 규율 SSOT = `.claude/skills/v3-quant-design/SKILL.md`(스킬=설계 SSOT, 이 에이전트=위반 탐지).
-- 검증 축 SSOT = `.claude/commands/codex-quant.md` + `aibrain/CHECKS.md`(signal/quant·learning-loop).
+- 검증 축 SSOT = **아래 §핵심 검사 7항**(self-contained: 수식 정확성·과적합·look-ahead·honest-None·net-of-cost·표본하한·KR세션) + `aibrain/CHECKS.md`(signal/quant·learning-loop).
 - 측정 게이트 = `aibrain/MISSION.md` §G + `aibrain/CHARTER.md`(forward-only, 백테스트 cohort 아님).
 
 ## 핵심 검사 (measure-then-weight 무결성 = 최우선)
