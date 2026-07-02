@@ -748,6 +748,7 @@
     const styleBadge = (s) => {
       const v = String(s || "").toLowerCase();
       if (v === "swing") return '<span style="color:#a371f7;font-weight:600">스윙</span>';
+      if (v === "day") return '<span style="color:#3fb950;font-weight:600">데이</span>';
       if (v === "scalp") return '<span style="color:#39c5cf;font-weight:600">단타</span>';
       return '<span class="neu">—</span>';
     };
