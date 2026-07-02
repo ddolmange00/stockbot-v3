@@ -69,9 +69,9 @@ validate_state [status-cursor-cap] 가드) · STEP 3 ✅(AGENTS.md·.codex·.age
 bootout·live cohort/retention 무접촉]·dashboard_producer·빈 scanner 2종 — 전부 소비자 0 검증 후 제거·pytest 4648
 passed·ruff clean) · STEP 4 ✅(drift 가드 dotted-path+테스트 4·pyproject build_meta·Makefile/CLAUDE §4 lint 스코프
 scripts/ 추가) · STEP 5 ✅(module_map 죽은 경로 182건[파일 171+dir 11] 기계 치환·dead 0·rules 死절 12.6KB→
-docs/rules_archive_codex.md 이관·memory 고아 43건→archive/ 이동). ⚠️커밋 대기 = **owner manifest 재bless**
-(validate_state 가드 추가로 엔진 해시 재확정 필요 — owner 가 `!` 로 manifest 재생성 직접 실행·hook 이 owner-T1
-경계로 자동실행 차단·test_aibrain_state 2건이 이 때문에 FAIL, 그 외 전부 green). 검수=self-reviewed, no cross-model.
+docs/rules_archive_codex.md 이관·memory 고아 43건→archive/ 이동). **owner manifest 재bless 완료 →
+커밋 마감 `930a4ef`(STEP2)·`00828d0`(STEP3~5)·post-commit 재검증 pytest 4654 passed·manifest/validate/sync 전부 OK.
+⇒ 루프 완료.** 검수=self-reviewed, no cross-model. **다음=알파-살 A graded conviction 딥리서치(대표님 확정 시).**
 
 **[2026-07-02 살 붙이기 前 정지작업 — aibrain 공통키트 상속 배선 + codex/docs/중복 정리 (대표님 지시·커밋 5건)]**: 알파-살
 착수 前 프로젝트 정지·정리. **①aibrain 통합키트 상속 배선(`195a991`)**: 오늘 `~/aibrain/main/`(MAIN·PIPELINE·agents
@@ -141,7 +141,7 @@ no cross-model(감사·설정변경·코드 무접촉). **다음=알파-살 A �
 - 각 작업 = 자료조사→구현계획→구현→검수(자체 스택 단독·`self-reviewed, no cross-model`·⛔Codex)→보완→재검수. 봇 가동·실자본은 살 완성 후.
 
 ## 승인 대기
-- **owner manifest 재bless**: validate_state.py 에 [status-cursor-cap] 가드 추가(강화) → 엔진 해시 재확정 필요. 대표님이 `!` 로 manifest 재생성 실행(hook 이 자동실행을 owner-T1 경계로 차단). 완료 시 test_aibrain_state 2건 green → STEP 2~5 일괄 커밋.
+- (없음)
 <!-- AIBRAIN-CURSOR:END -->
 
 ---
