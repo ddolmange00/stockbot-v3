@@ -39,7 +39,7 @@
 
 ## Q1 — 09:06 스캔 슬롯 (스케줄러)
 
-- [ ] restart_bot.sh 스케줄 슬롯 `0906 INTRADAY_HOT` 추가(기존 dedup/윈도우 게이트 재사용).
+- [x] ✅(2026-07-03) restart_bot.sh `orb0906|intraday|0906|1000` 슬롯 추가(윈도우=10:00 슬롯 전까지·기존 dedup/catch-up 게이트 재사용). ⚠️ 실행 중 스케줄러는 재시작 시 반영.
   분봉 6개 시점 — provider max_pages 여유 확인됨(research ②).
 - 검증: 스케줄러 유닛(있으면)+스크립트 문법·dry-run.
 

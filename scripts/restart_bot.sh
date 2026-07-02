@@ -63,9 +63,12 @@ ALL_MODULES="v3_discord.main engine.orchestration.runtime.order_loop engine.orch
 # 윈도우 = [start, expiry]. 윈도우 안에서만 실행, 지나간 슬롯은 backlog 일괄실행 않고 skip-마킹.
 #   premarket = 그날 base 워치리스트 → 세션 내내 catch-up 유효(0830–1520).
 #   intraday  = 모멘텀 refresh → 짧은 윈도우(다음 슬롯/마감까지)라 늦으면 skip.
+#   orb0906   = S01(2026-07-03): 5분 오프닝 레인지 확정(09:05) 직후 ORB 후보 생성 —
+#               첫 장중 스캔이 10:00 이면 09:05~10:00 돌파(ORB 황금 구간)를 통째로 놓침.
 #   measurement = EOD 측정(매매 무관).
 SCAN_SLOTS=(
   "premarket|premarket|0830|1520"
+  "orb0906|intraday|0906|1000"
   "intraday1|intraday|1000|1130"
   "intraday2|intraday|1130|1520"
   "measurement|measurement|1610|2359"
