@@ -28,7 +28,9 @@ def _read(rel: str, limit: int) -> str:
 
 
 def _status_cursor() -> str:
-    txt = _read("aibrain/state/STATUS.md", 9000)
+    # 전문을 읽는다 — head 발췌([:9000])는 커서가 자라면 최신 블록을 잘라내고
+    # 개시문(stale)만 주입하는 목적-반전이 있었다(2026-07-02 AI-OS 감사 CRITICAL③).
+    txt = _read("aibrain/state/STATUS.md", 400_000)
     if not txt:
         return ""
     lines = txt.splitlines()
@@ -37,8 +39,14 @@ def _status_cursor() -> str:
         return ""
     body = "\n".join(lines[start:])
     body = re.sub(r"\n이미 완료\(이식\):.*?(?=\n## )", "", body, flags=re.S)
-    # backlog 표는 길어서 제목줄만; '다음 시드'/'승인 대기'까지.
-    return body.strip()[:1600]
+    body = body.strip()
+    # tail-anchor: STATUS 커서는 최신 블록이 아래에 append 되므로, 예산 초과 시
+    # 머리(현재: 헤더) + 꼬리(최신)를 남기고 가운데(오래된 완료 서술)를 생략한다.
+    budget = 1600
+    if len(body) <= budget:
+        return body
+    head, tail = body[:400], body[-(budget - 400):]
+    return head + "\n…(중략 — 원문 aibrain/state/STATUS.md)…\n" + tail
 
 
 def _pitfalls() -> str:

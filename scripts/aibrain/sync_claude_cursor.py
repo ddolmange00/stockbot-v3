@@ -31,6 +31,12 @@ _BEGIN = "<!-- AIBRAIN-CURSOR:BEGIN -->"
 _END = "<!-- AIBRAIN-CURSOR:END -->"
 _AUTONOTE = "<!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->"
 
+# 커서 상한(2026-07-02 AI-OS 감사 CRITICAL②: CLAUDE.md 미러가 STATUS 완료-history 누적으로
+# 140KB(94.8%)까지 무한증식 → 매 세션 컨텍스트 폭주). 미러는 매 세션 always-load 라 여기서
+# 기계 강제한다. 초과 시 silent truncation 금지(정보 유실 날조) — fail-loud 로 이관을 강제:
+# 완료 블록을 docs/phases_archive.md 로 verbatim 이관 후 재실행(GC 계약 재가동).
+_CURSOR_CAP_CHARS = 20_000
+
 
 def extract_cursor(status_text: str) -> str:
     """STATUS.md 에서 CLAUDE 미러에 실을 커서 블록을 추출한다.
@@ -50,7 +56,13 @@ def extract_cursor(status_text: str) -> str:
     body = "\n".join(lines[start:])
     # history 블록('이미 완료(이식):' ~ 다음 '## ' 헤더 직전)을 미러에서 제거.
     body = re.sub(r"\n이미 완료\(이식\):.*?(?=\n## )", "", body, flags=re.S)
-    return body.strip()
+    body = body.strip()
+    if len(body) > _CURSOR_CAP_CHARS:
+        raise SystemExit(
+            f"❌ [cursor-cap] STATUS.md '현재:' 커서 {len(body):,}자 > 상한 {_CURSOR_CAP_CHARS:,}자 — "
+            "완료 블록을 docs/phases_archive.md 로 verbatim 이관(커서는 지금/다음만) 후 재실행"
+        )
+    return body
 
 
 def render_block(cursor_text: str) -> str:

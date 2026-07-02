@@ -48,6 +48,11 @@ _TRIAL_ID_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")   # path-traversal 차단(Code
 # 행 편집(전체 hash 재계산) 탐지는 git diff 등 외부 신뢰기록 필요(§6.3 b·향후). 현 freeze=rolling rate
 # limit(threshold 넘으면 위반, 활동 노후화 시 자동 해제)이지 hard latch 아님.
 
+# STATUS '현재:' 커서 상한(2026-07-02 AI-OS 감사 CRITICAL②: 커서 무한증식 → CLAUDE.md 미러
+# 140KB 컨텍스트 폭주). sync_claude_cursor.py `_CURSOR_CAP_CHARS` 와 동일 값 — 완료 블록은
+# docs/phases_archive.md 로 verbatim 이관(커서는 지금/다음만). 초과 = 불변식 위반(강화·strengthen).
+_STATUS_CURSOR_CAP_CHARS = 20_000
+
 VALID_STATUS = {"backlog", "designing", "in-progress", "awaiting-approval", "done", "rejected", "deferred"}
 VALID_PRIORITY = {"P0", "P1", "P2", "P3"}
 VALID_IMPACT = {"revenue", "safety", "code-quality", "infra", "docs", "learning", "execution"}
@@ -403,8 +408,31 @@ def validate(items: dict) -> list[str]:
     # STATUS drift: 전체 (id,status,pri) 블록 비교
     if _rows_from_status() != _rows_from_items(items):
         errs.append("[status-drift] STATUS 표(id,status,pri)가 실제와 불일치 → --fix-status")
+    errs += _check_status_cursor_cap()
     errs += validate_meta()
     return errs
+
+
+def _check_status_cursor_cap() -> list[str]:
+    """STATUS '현재:' 커서(첫 '## ' 섹션 전까지) 길이 상한 — 완료-history 누적 재발 기계 차단."""
+    if not STATUS.exists():
+        return []
+    lines = STATUS.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("현재:")), None)
+    if start is None:
+        return []
+    body: list[str] = []
+    for ln in lines[start:]:
+        if ln.startswith("## "):
+            break
+        body.append(ln)
+    n = len("\n".join(body))
+    if n > _STATUS_CURSOR_CAP_CHARS:
+        return [
+            f"[status-cursor-cap] '현재:' 커서 {n:,}자 > 상한 {_STATUS_CURSOR_CAP_CHARS:,}자 "
+            "— 완료 블록을 docs/phases_archive.md 로 verbatim 이관(커서는 지금/다음만)"
+        ]
+    return []
 
 
 def main() -> int:
