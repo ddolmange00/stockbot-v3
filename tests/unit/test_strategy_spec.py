@@ -1,0 +1,142 @@
+"""flow/13 S00 P1 — StrategySpec 1급화: 레지스트리 계약·격리 스위치·전략 스탬프.
+
+가드: ①9개 playbook 전부가 정확히 한 전략에 속함(카탈로그=스키마 드리프트 차단) ②archetype 이
+watcher._PLAYBOOK_SPEC 과 일치(트리거 기하와 전략 선언의 발산 차단) ③STRATEGY_DISABLED 오타 =
+boot fail-loud ④진입 veto conjunct 가 양 루프 소스에 존재(parity 핀) ⑤shadow 진입이 strategy_id
+를 Position·D7·ENTRY_SNAPSHOT provenance 에 스탬프.
+"""
+from __future__ import annotations
+
+import inspect
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from engine.activation.watch.watcher import _PLAYBOOK_SPEC
+from engine.exit_attribution import trade_event_partition_paths
+from engine.orchestration.runtime import observe_loop as observe_mod
+from engine.orchestration.runtime import order_loop as order_mod
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+from engine.shared.contracts.candidate_schema import (
+    PLAYBOOKS,
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from engine.shared.contracts.feed_models import PriceSnapshot
+from engine.strategy.strategy_spec import (
+    STRATEGY_REGISTRY,
+    StrategySpec,
+    parse_disabled_strategies,
+    resolve_strategy,
+    strategy_disabled,
+)
+
+
+# ----------------------------------------------------------------- 레지스트리 계약
+def test_registry_covers_every_playbook_exactly_once():
+    seen: list[str] = []
+    for spec in STRATEGY_REGISTRY:
+        seen.extend(spec.playbooks)
+    assert sorted(seen) == sorted(PLAYBOOKS)  # 전부 + 중복 0
+
+
+def test_registry_archetype_matches_watcher_spec():
+    # 전략 선언의 archetype 은 watcher 트리거 기하(archetype)와 발산하면 안 된다(드리프트 가드).
+    for spec in STRATEGY_REGISTRY:
+        for pb in spec.playbooks:
+            watcher_archetype = _PLAYBOOK_SPEC[pb][0]
+            assert str(watcher_archetype.value).upper() == spec.archetype.lower().upper(), (
+                f"{spec.strategy_id}:{pb} archetype {spec.archetype} != watcher {watcher_archetype}"
+            )
+
+
+def test_all_strategies_enabled_by_default():
+    # 대표님 2026-07-02: enabled=true 기본(default-off 금지). false 는 격리·수리 중에만.
+    assert all(spec.enabled for spec in STRATEGY_REGISTRY)
+
+
+def test_spec_rejects_unknown_playbook_and_archetype():
+    with pytest.raises(ValueError):
+        StrategySpec("SX_bad", ("NOT_A_PLAYBOOK",), "BREAKOUT")
+    with pytest.raises(ValueError):
+        StrategySpec("SX_bad", ("INTRADAY_ORB",), "SIDEWAYS")
+
+
+def test_resolve_strategy():
+    assert resolve_strategy("INTRADAY_ORB").strategy_id == "S01_orb"
+    assert resolve_strategy("SWING_PULLBACK_BUY").strategy_id == "S03_pullback"
+    assert resolve_strategy("UNKNOWN_PB") is None
+
+
+# ----------------------------------------------------------------- 격리 스위치
+def test_parse_disabled_empty_and_valid():
+    assert parse_disabled_strategies(None) == frozenset()
+    assert parse_disabled_strategies("") == frozenset()
+    assert parse_disabled_strategies(" S05_momentum_chase , S07_gap_fill ") == frozenset(
+        {"S05_momentum_chase", "S07_gap_fill"}
+    )
+
+
+def test_parse_disabled_unknown_id_fails_loud():
+    with pytest.raises(ValueError, match="unknown strategy ids"):
+        parse_disabled_strategies("S99_typo")
+
+
+def test_strategy_disabled_primary_only():
+    disabled = frozenset({"S01_orb"})
+    assert strategy_disabled(("INTRADAY_ORB",), disabled) == "S01_orb"
+    # primary 가 아닌 뒤쪽 playbook 은 판정에 안 쓰임(watcher primary 규약과 동일)
+    assert strategy_disabled(("SWING_BREAKOUT", "INTRADAY_ORB"), disabled) is None
+    assert strategy_disabled(("INTRADAY_ORB",), frozenset()) is None
+    assert strategy_disabled((), disabled) is None
+
+
+# ----------------------------------------------------------------- 양 루프 veto 핀 (parity)
+def test_entry_veto_conjunct_pinned_in_both_loops():
+    order_src = inspect.getsource(order_mod._evaluate_and_submit_entry)
+    observe_src = inspect.getsource(observe_mod._dry_run_entry)
+    assert "strategy_disabled(candidate.allowed_playbooks" in order_src
+    assert "strategy_disabled(candidate.allowed_playbooks" in observe_src
+    assert "_disabled_id is None" in order_src
+    assert "disabled_id is None" in observe_src
+    # 관리/청산 경로는 격리 무게이트(진입만 veto — 강제 청산 아님)
+    for fn_name in ("_manage_position", "_apply_exit_fills"):
+        src = inspect.getsource(getattr(order_mod, fn_name))
+        assert "strategy_disabled" not in src, f"{fn_name} must not gate on strategy isolation"
+
+
+# ----------------------------------------------------------------- shadow 스탬프·영속
+_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260627010000-strat"
+
+
+def _cand(playbook: str = "INTRADAY_ORB") -> CandidateItem:
+    return CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=(playbook,),
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        market_cap_krw=5.0e11,
+        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
+    )
+
+
+def test_shadow_entry_stamps_strategy_id_and_persists(tmp_path):
+    book = ShadowBook(tmp_path, run_id=_RUN_ID)
+    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    assert book.consider_entry(_cand("INTRADAY_ORB"), snap, would_trigger=True, now=_NOW)
+    pos = book.positions["005930"].position
+    assert pos.strategy_id == "S01_orb"
+    # ENTRY_SNAPSHOT provenance 에도 스탬프
+    events = []
+    for path in trade_event_partition_paths(tmp_path):
+        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
+    assert snap_ev["payload"]["feature_snapshot"]["strategy_id"] == "S01_orb"
+    # D7 왕복: 새 book 복원 후에도 strategy_id 보존
+    restored = ShadowBook(tmp_path, run_id=_RUN_ID)
+    assert restored.positions["005930"].position.strategy_id == "S01_orb"

@@ -38,7 +38,7 @@
 테이블(watcher._PLAYBOOK_SPEC 등)은 **이번엔 건드리지 않는다**(회귀 차단·최소 변경). 통합 파생은
 Phase B(후속·S01~S08 진행하며 점진).
 
-- [ ] **P1-1 신규 `engine/strategy/strategy_spec.py`**:
+- [x] **P1-1 신규 `engine/strategy/strategy_spec.py` ✅(2026-07-02)**:
   ```python
   @dataclass(frozen=True)
   class StrategySpec:
@@ -52,10 +52,10 @@ Phase B(후속·S01~S08 진행하며 점진).
   `STRATEGY_REGISTRY: dict[str, StrategySpec]`(S01~S08·00_OVERVIEW 표와 동일 매핑) +
   `resolve_strategy(playbook) -> StrategySpec | None` + env `STRATEGY_DISABLED`(콤마 리스트 —
   SCAN_DISABLED_ENGINES와 동형·격리 스위치). playbook→strategy 유일성 드리프트 가드 테스트.
-- [ ] **P1-2 enabled 소비 배선**: order_loop `_evaluate_and_submit_entry`·observe `_dry_run_entry`에서
+- [x] **P1-2 enabled 소비 배선 ✅**: order_loop `_evaluate_and_submit_entry`·observe `_dry_run_entry`에서
   primary playbook의 strategy가 disabled면 **진입만 스킵**(reason="strategy_disabled" 기록 —
   reject_tracker 입력). 보유 포지션 관리/청산은 계속(격리=신규 진입 차단만).
-- [ ] **P1-3 Position에 strategy_id 운반**: `Position(strategy_id: str | None = None)` additive
+- [x] **P1-3 Position에 strategy_id 운반 ✅**(shadow 경로·EntrySnapshot 은 feature_snapshot provenance 로. **live fill 경로 스탬프는 P2-3 과 묶음** — EntryDecision 스키마 변경 1회로 grade+strategy_id 동시): `Position(strategy_id: str | None = None)` additive
   필드(default None=기존 생성자 전부 무변경)·D7 persist 왕복·trade_events ENTRY_SNAPSHOT 스탬프.
 - 검증: pytest + 신규 스펙/드리프트 테스트 + default 상태 byte-identical(전 전략 enabled·오버라이드 0).
 

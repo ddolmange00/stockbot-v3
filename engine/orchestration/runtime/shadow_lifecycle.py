@@ -62,6 +62,7 @@ from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.kr_tick import round_to_kr_tick
 from engine.shared.utils.time_utils import market_trading_date
+from engine.strategy.strategy_spec import resolve_strategy
 
 log = logging.getLogger(__name__)
 
@@ -597,6 +598,9 @@ class ShadowBook:
         _build_position_on_fill 동형: slippage 가 R 분모에 반영). 호출부가 entry_price>stop>0·qty>=1·cap·dedup 보장."""
         sym = str(prov["symbol"])
         per_share_risk = entry_price - stop  # Position 계약: == entry - stop(slipped fill 기준 재계산)
+        # P1(flow/13 S00): primary playbook → strategy_id 스탬프(P4 전략별 관리 조인 키). 미등록/부재=None.
+        _playbooks = prov.get("allowed_playbooks") or []
+        _strat = resolve_strategy(str(_playbooks[0])) if _playbooks else None
         try:
             pos = Position(
                 run_id=self._run_id,
@@ -609,6 +613,7 @@ class ShadowBook:
                 current_stop=stop,
                 high_water_price=entry_price,
                 state=PositionState.INITIAL_RISK,
+                strategy_id=_strat.strategy_id if _strat is not None else None,
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 배치 보호 skip + 경고
             log.warning("shadow_entry_build_skip", extra={"symbol": sym, "error": repr(exc)})
@@ -667,6 +672,7 @@ class ShadowBook:
             "current_stop": pos.current_stop,
             "high_water_price": pos.high_water_price,
             "state": pos.state.value,
+            "strategy_id": pos.strategy_id,  # P1: 전략별 관리 조인 키(D7 왕복 보존)
         }
 
     @staticmethod
@@ -683,6 +689,7 @@ class ShadowBook:
             current_stop=float(d["current_stop"]),  # type: ignore[arg-type]
             high_water_price=float(d["high_water_price"]),  # type: ignore[arg-type]
             state=PositionState(str(d["state"])),
+            strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
         )
 
     def _persist(self) -> None:
@@ -1044,6 +1051,8 @@ class ShadowBook:
             "run_id": self._run_id,
             "candidate_types": list(prov.get("candidate_types") or []),
             "allowed_playbooks": list(playbooks),
+            "strategy_id": pos.strategy_id,  # P1(flow/13 S00): 전략 provenance(레지스트리 조인)
+
             "market_cap_krw": prov.get("market_cap_krw"),
             "scenario_entry": prov.get("scenario_entry"),
             "scenario_stop": prov.get("scenario_stop"),

@@ -90,6 +90,9 @@ class Position:
     current_stop: float
     high_water_price: float
     state: PositionState
+    # P1(flow/13 S00): 이 포지션을 연 전략 id(STRATEGY_REGISTRY·예 "S01_orb"). None = 미상(구
+    # 포지션/미배선 경로) — P4 전략별 관리 오버라이드의 조인 키(None=글로벌 ManageParams).
+    strategy_id: str | None = None
 
     def __post_init__(self) -> None:
         for name, val in (

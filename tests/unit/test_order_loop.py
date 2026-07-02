@@ -253,8 +253,12 @@ def test_invalidation_vetoes_entry_only_not_exit():
     (3) inval(무효화 보고)은 청산/관리 함수(_manage_position·_submit_market_sell·_apply_exit_fills·
         _stale_protection)에 절대 등장하지 않는다 = EXIT 무조건허용 불변식 보존."""
     entry_src = inspect.getsource(order_loop_mod._evaluate_and_submit_entry)
-    # (1) would_trigger 순수 — 무효화 미참조(EntryEvalRow에 그대로 기록)
-    assert "would_trigger = activation.activated and triggering and gate_open" in entry_src
+    # (1) would_trigger 순수 — 무효화 미참조(EntryEvalRow에 그대로 기록). P1(flow/13 S00)이
+    # 전략 격리 conjunct(_disabled_id is None)를 추가했으나 무효화는 여전히 미참조.
+    assert (
+        "activation.activated and triggering and gate_open and _disabled_id is None"
+        in entry_src
+    )
     # (2) 무효화 veto = would_trigger/skip_submit 게이트와 분리된 진입-전용 게이트
     assert "if not would_trigger or skip_submit:" in entry_src
     assert "if inval.invalidated:" in entry_src

@@ -167,6 +167,7 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from engine.strategy.strategy_spec import parse_disabled_strategies, strategy_disabled
 from out_telegram.alerts import (
     BackgroundNotifier,
     TelegramNotifier,
@@ -345,6 +346,7 @@ def build_order_runtime(
     risk_params: RiskParams | None = None,
     alert: Callable[[str], None] | None = None,
     quote_stack: QuoteStack | None = None,
+    disabled_strategies: frozenset[str] = frozenset(),
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -370,6 +372,7 @@ def build_order_runtime(
         runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth,
         activation_params=activation_params,  # P3-1/P3-2: env-tuned activation gate thresholds
         quote_stack=quote_stack,  # P2-6: snapshot/regime polling on the second quote-only key
+        disabled_strategies=disabled_strategies,  # P1(flow/13 S00): 전략 격리 스위치(진입만 veto)
     )
     # P2-6: the live indicator feed (daily-bar baselines) is quote-type traffic too -> route it
     # through the SAME client the snapshot feed uses (quote client when split, main otherwise).
@@ -1944,7 +1947,11 @@ def _evaluate_and_submit_entry(
             proximity=proximity, now=now_mono, fetch_ok=True,
         )
     triggering = trigger in (TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT)
-    would_trigger = activation.activated and triggering and gate_open
+    # P1(flow/13 S00): 격리 중 전략은 진입만 veto(관리/청산 무게이트) — observe _dry_run_entry 와 동일 conjunct.
+    _disabled_id = strategy_disabled(candidate.allowed_playbooks, rt.observe.disabled_strategies)
+    would_trigger = (
+        activation.activated and triggering and gate_open and _disabled_id is None
+    )
     # 슬라이스 2-d 무효화 veto (섀도우 실작동): 후보 thesis가 깨졌는지 tri-state 평가한다. would_trigger는
     # 순수 진입조건 정렬로 유지(EntryEvalRow 기록·would_trigger ∧ invalidated = veto counterfactual 측정
     # 표본). 진입 veto는 아래 제출 게이트에서 집행. raw_rvol_opt(get_rvol RAW Optional, None=생산자 없음 —
@@ -3642,6 +3649,7 @@ def run_supervised_order_loop(
     notify_transition: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
     quote_stack: QuoteStack | None = None,
+    disabled_strategies: frozenset[str] = frozenset(),
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -3680,6 +3688,7 @@ def run_supervised_order_loop(
             activation_params=activation_params,
             alert=alert,
             quote_stack=quote_stack,  # P2-6: quote-split survives supervised restarts (rebuilt runtimes reuse it)
+            disabled_strategies=disabled_strategies,  # P1: 격리 전략(재기동에도 유지)
         )
 
     def _target() -> None:
@@ -4046,6 +4055,8 @@ def main(argv: list[str] | None = None) -> None:
         notify_transition=_notify_transition,
         scheduler=scheduler,
         quote_stack=quote_stack,
+        # P1(flow/13 S00): 격리 전략 집합 — 미등록 id 는 boot fail-loud.
+        disabled_strategies=parse_disabled_strategies(settings.get("STRATEGY_DISABLED")),
     )
     log.info(
         "order_loop_supervisor_exit",

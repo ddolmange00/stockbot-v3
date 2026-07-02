@@ -124,6 +124,7 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from engine.strategy.strategy_spec import parse_disabled_strategies, strategy_disabled
 from out_telegram.alerts import (
     BackgroundNotifier,
     TelegramNotifier,
@@ -223,6 +224,9 @@ class ObserveRuntime:
     # auth-fail-soft wrapped (AuthFailSoftQuoteClient) — duck-types KisReadOnlyClient's read seam.
     quote_client: AuthFailSoftQuoteClient | None = None
     quote_rate_limiter: KisRateLimiter | None = None
+    # P1(flow/13 S00): 격리 중 전략 id 집합(env STRATEGY_DISABLED·parse_disabled_strategies 가 boot
+    # 검증). 진입 would_trigger 만 veto — 보유 관리/청산은 무게이트. 기본 빈 집합 = 전 전략 enabled.
+    disabled_strategies: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -462,6 +466,7 @@ def build_observe_runtime(
     quote_stack: QuoteStack | None = None,
     indicators: IndicatorFeed | None = None,
     enable_holiday_calendar: bool = False,
+    disabled_strategies: frozenset[str] = frozenset(),
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -533,6 +538,7 @@ def build_observe_runtime(
         kospi_regime_feed=kospi_regime_feed,
         quote_client=quote_client,
         quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
+        disabled_strategies=disabled_strategies,
         trading_calendar=trading_calendar,
     )
 
@@ -826,6 +832,14 @@ def _dry_run_entry(
     inval = evaluate_candidate_invalidation(
         candidate, snapshot, raw_rvol=raw_rvol_opt, trigger_ref=watch.trigger_ref,
     )
+    # P1(flow/13 S00): 격리 중 전략의 후보는 진입만 veto(would_trigger=False) — 평가/기록은 그대로
+    # (측정 가시성 유지), 보유 관리/청산 무게이트. order_loop would_trigger 와 동일 conjunct(parity).
+    disabled_id = strategy_disabled(candidate.allowed_playbooks, obs.disabled_strategies)
+    if disabled_id is not None:
+        log.debug(
+            "entry_vetoed_strategy_disabled",
+            extra={"symbol": candidate.symbol, "strategy_id": disabled_id},
+        )
     # Adaptive cadence (observe-only): proximity to the entry zone + tier (hot/warm/cold) from the SAME
     # watcher verdict the activation used. Recorded (fetch_ok=True) so the scheduler re-prioritises.
     proximity = compute_proximity(watch, snapshot.price, _WATCHER_PARAMS)
@@ -843,7 +857,7 @@ def _dry_run_entry(
         trigger_intent=watch.intent.value,
         limit_price=watch.limit_price,
         gate_allowed=gate_allowed,
-        would_trigger=activation.activated and triggering and gate_allowed,
+        would_trigger=activation.activated and triggering and gate_allowed and disabled_id is None,
         proximity=proximity,
         tier=tier.value,
         soft_unmet=activation.soft_unmet,
@@ -1486,6 +1500,8 @@ def main(argv: list[str] | None = None) -> None:
         activation_params=load_activation_params(settings),
         quote_stack=quote_stack,
         enable_holiday_calendar=True,  # 2.6-① shadow entry/fill 을 거래일 캘린더로 게이트(휴장일 진입 날조 차단)
+        # P1(flow/13 S00): 격리 전략 집합 — 미등록 id 는 boot fail-loud(오타=조용한 no-op 차단).
+        disabled_strategies=parse_disabled_strategies(settings.get("STRATEGY_DISABLED")),
     )
 
     # AC-4 adaptive poll scheduler (held across passes). The budget is max CANDIDATE *snapshots* per
