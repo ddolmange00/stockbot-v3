@@ -93,6 +93,8 @@ class EntryDecision:
     # 여기 스탬프는 측정/저널용. strategy_id = 전략 1급 조인 키(P1·sidecar 경유 Position 스탬프).
     conviction_grade: str | None = None
     strategy_id: str | None = None
+    # S0D-D1: 선제 손절 기준 구조 레벨(진입 동결) — OpenBuyIntent→Position 으로 운반해 스톱 前 청산 판정.
+    structure_lo: float | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != SCHEMA_VERSION:

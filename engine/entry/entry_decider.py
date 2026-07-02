@@ -68,6 +68,7 @@ class EntryDecider:
         limit_price: float | None = None,
         conviction: ConvictionGrade | None = None,
         strategy_id: str | None = None,
+        structure_lo: float | None = None,
     ) -> EntryDecision:
         """Produce the EntryDecision. `limit_price` is required for PULLBACK_LIMIT/QUEUE."""
         decided_at = utc_now_iso()
@@ -158,7 +159,7 @@ class EntryDecider:
             limit_price=(limit_price if action == EntryAction.ENTER_LIMIT_PULLBACK else None),
             per_share_risk=sizing.per_share_risk, risk_amount_krw=realized_risk,
             risk=risk, soft_codes=soft_codes, activation=activation, hard_block=None,
-            conviction=conviction, strategy_id=strategy_id,
+            conviction=conviction, strategy_id=strategy_id, structure_lo=structure_lo,
         )
 
     def _build(
@@ -182,6 +183,7 @@ class EntryDecider:
         hard_block: str | None,
         conviction: ConvictionGrade | None = None,
         strategy_id: str | None = None,
+        structure_lo: float | None = None,
     ) -> EntryDecision:
         decision = EntryDecision(
             schema_version=SCHEMA_VERSION,
@@ -205,6 +207,7 @@ class EntryDecider:
             rvol_band=activation.rvol_band,
             conviction_grade=conviction.grade if conviction is not None else None,
             strategy_id=strategy_id,
+            structure_lo=structure_lo,
         )
         log.info("entry_decision", extra=decision.to_dict())
         return decision

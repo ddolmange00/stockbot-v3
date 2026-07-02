@@ -105,6 +105,7 @@ def build_position(fill: PaperFill, decision: EntryDecision) -> PositionBuildRes
             high_water_price=fill_price,
             state=PositionState.INITIAL_RISK,
             strategy_id=decision.strategy_id,  # P1/P2(flow/13 S00): 전략별 관리 조인 키
+            structure_lo=decision.structure_lo,  # S0D-D1: 선제 손절 기준 레벨(진입 동결)
         )
     except PositionError as exc:  # R-1: never let the construction guard crash the loop
         return _reject(PositionBuildReject.CONSTRUCTION_ERROR, str(exc))

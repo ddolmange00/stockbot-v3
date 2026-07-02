@@ -1580,3 +1580,63 @@ def test_eod_noop_before_cutoff_live(tmp_path):
     managed = {SYM: _pos_strat("S01_orb")}
     report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
     assert report.exits_submitted == 0
+
+
+# --------------------------- S0D-D1b: 선제 손절 (live PROTECT) ---------------------------
+
+class _StubRvolFeed:
+    """rvol 고정 반환 stub(선제 손절 거래량 게이트 테스트용). atr 는 None(manage 는 current_stop 사용)."""
+    def __init__(self, rvol: float | None):
+        self._rvol = rvol
+
+    def get_rvol(self, symbol, today_volume=None):
+        return self._rvol
+
+    def get_atr(self, symbol):
+        return None
+
+
+def _rt_rvol(tmp_path, *, rvol, price):
+    import dataclasses as _d
+    runtime, rt, _hb, pb = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=price)
+    return runtime, _d.replace(rt, indicators=_StubRvolFeed(rvol)), pb
+
+
+def _pos_band(strategy_id="S01_orb"):
+    # structure_lo=70000·current_stop=68000 → band (68000, 70000). entry 71000.
+    return _dc.replace(
+        _position(qty=10, entry=71000.0, stop=68000.0), strategy_id=strategy_id, structure_lo=70000.0,
+    )
+
+
+def test_anticipatory_fires_after_confirm_polls_live(tmp_path):
+    # 관측가 69500 ∈ band(구조 70000 아래·스톱 68000 위) 3연속 + rvol 2.0 → 선제청산.
+    runtime, rt, _ = _rt_rvol(tmp_path, rvol=2.0, price=69500.0)
+    managed = {SYM: _pos_band()}
+    ledger = LoopLedger()
+    r1 = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    r2 = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert r1.exits_submitted == 0 and r2.exits_submitted == 0  # streak 1,2 → HOLD
+    r3 = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert r3.exits_submitted == 1  # 3폴째 → 선제청산
+    assert r3.manage_evals[SYM].reason == "anticipatory_stop"
+
+
+def test_anticipatory_holds_without_volume_live(tmp_path):
+    # band 3연속이나 rvol 1.0 < 1.5 → HOLD.
+    runtime, rt, _ = _rt_rvol(tmp_path, rvol=1.0, price=69500.0)
+    managed = {SYM: _pos_band()}
+    ledger = LoopLedger()
+    for _ in range(3):
+        r = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert r.exits_submitted == 0
+
+
+def test_anticipatory_inert_without_structure_lo_live(tmp_path):
+    # structure_lo=None(비-S01) → 영구 미적용.
+    runtime, rt, _ = _rt_rvol(tmp_path, rvol=5.0, price=69500.0)
+    managed = {SYM: _dc.replace(_position(qty=10, entry=71000.0, stop=68000.0), strategy_id="S04_swing_breakout")}
+    ledger = LoopLedger()
+    for _ in range(4):
+        r = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert r.exits_submitted == 0

@@ -131,6 +131,11 @@ from engine.orchestration.runtime.observe_scheduler import (
 )
 from engine.orchestration.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
 from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
+from engine.position.anticipatory_exit import (
+    AnticipatoryParams,
+    AnticipatoryState,
+    evaluate_anticipatory_exit,
+)
 from engine.position.eod_flatten import (
     EodFlattenParams,
     eod_flatten_due,
@@ -484,6 +489,7 @@ def _recover_position_from_intent(
             high_water_price=fill_price,
             state=PositionState.INITIAL_RISK,
             strategy_id=intent.strategy_id,  # P4: 재입양 포지션도 전략별 manage 유지(S2-2)
+            structure_lo=intent.structure_lo,  # S0D-D1: 선제 손절 레벨 보존(crash-window rebuild)
         )
     except PositionError:
         return None
@@ -652,6 +658,9 @@ class LoopLedger:
     staleness: dict[str, int] = field(default_factory=dict)
     last_price: dict[str, float] = field(default_factory=dict)
     alerted_stale: set[str] = field(default_factory=set)  # dedup the DATA_STALE prolonged-blindness alert
+    # S0D-D1: 선제 손절 상태(per-symbol·per-tick 전이). ledger 전용(재시작 시 conservative 재축적 —
+    # shadow 는 D7 영속이나 live 는 ledger transient·양쪽 안전). 청산 시 정리(prune 경로).
+    anticipatory: dict[str, AnticipatoryState] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -2131,6 +2140,7 @@ def _evaluate_and_submit_entry(
         conviction=conviction,
         strategy_id=(_strat.strategy_id if (_strat := resolve_strategy(
             candidate.allowed_playbooks[0] if candidate.allowed_playbooks else "")) is not None else None),
+        structure_lo=_structure_stop,  # S0D-D1: 선제 손절 기준 레벨(진입 동결 — Position 으로 운반)
     )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
@@ -2225,6 +2235,7 @@ def _submit_entry_buy(
         run_id=runtime.run_id, created_at_utc=created, broker_order_no=None,
         commit_price=commit_price,
         strategy_id=decision.strategy_id,  # P4: crash-window rebuild 전략 라벨 보존(S2-2)
+        structure_lo=decision.structure_lo,  # S0D-D1: 선제 손절 레벨 운반(fill 시 Position 으로)
     )
 
     try:
@@ -2597,6 +2608,7 @@ def _tick_protect(
     journal: TradeJournalSink | None = None,
     now: datetime | None = None,
     eod_params: EodFlattenParams | None = None,
+    anticipatory_params: AnticipatoryParams | None = None,
 ) -> ProtectPhaseResult:
     """PROTECT phase (order_tick F manage+execute·deferred/unknown escalation·last_price/staleness
     prune) — verbatim 추출(flow/08 분해 step3·byte-identity). managed는 _manage_position이 in-place 변형
@@ -2659,6 +2671,30 @@ def _tick_protect(
                 sell_qty_at_submit=attributable, has_working_sell=has_ws,
                 has_working_buy=has_wb, alert=alert,
             )
+            # S0D-D1: 선제 손절 — manage 가 청산 안 함(exit_sub None=HOLD/TRAIL) ∧ working SELL/BUY 없음
+            # ∧ 구조 레벨 있음. band(stop < price < structure_lo)에서 구조 붕괴 확정 시 스톱 前 청산.
+            # stop 이미 hit 이면 위 manage 가 FULL_EXIT(exit_sub 있음)라 여기 안 옴(stop_hit 우선).
+            if (
+                exit_sub is None and not has_ws and not has_wb
+                and position.structure_lo is not None
+            ):
+                _ant_state = ledger.anticipatory.get(symbol, AnticipatoryState())
+                _raw_rvol = rt.indicators.get_rvol(symbol, today_volume=snap.volume)
+                _should_exit, _new_ant, _ = evaluate_anticipatory_exit(
+                    _ant_state, price=snap.price, structure_lo=position.structure_lo,
+                    raw_rvol=_raw_rvol, params=anticipatory_params or AnticipatoryParams(),
+                )
+                ledger.anticipatory[symbol] = _new_ant
+                if _should_exit:
+                    exit_sub = _submit_market_sell(
+                        runtime, rt, position, attributable, sell_qty=position.qty_open,
+                        reason="anticipatory_stop", action="full_exit", alert=alert,
+                    )
+                    eval_row = ManageEvalRow(
+                        symbol=symbol, action="full_exit", reason="anticipatory_stop",
+                        would_exit=True, exit_qty=position.qty_open,
+                        new_stop_loss=position.current_stop, priced=True,
+                    )
         else:
             ledger.staleness[symbol] = ledger.staleness.get(symbol, 0) + 1
             eval_row, exit_sub = _stale_protection(
@@ -2747,6 +2783,9 @@ def _tick_protect(
     for symbol in [s for s in ledger.staleness if s not in managed]:
         del ledger.staleness[symbol]
     ledger.alerted_stale &= set(managed)
+    # S0D-D1: 선제 손절 상태도 managed 아닌 심볼은 prune(청산/재진입 시 stale streak 상속 방지·staleness 동형).
+    for symbol in [s for s in ledger.anticipatory if s not in managed]:
+        del ledger.anticipatory[symbol]
 
     # flow/10 SINK (가산·fail-soft): manage 확정 후 STOP_MOVED/EXIT_SIGNAL emit + 청산 사유 스탬프.
     # 주문/체결 경로 무변경(manage_evals/exit_submissions/managed READ-only). 실패가 틱을 죽이지 않게 격리.
@@ -3149,6 +3188,7 @@ def order_tick(
     ledger: LoopLedger | None = None,
     stale_protection: StaleProtectionParams | None = None,
     eod_flatten_params: EodFlattenParams | None = None,
+    anticipatory_params: AnticipatoryParams | None = None,
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
     journal: TradeJournalSink | None = None,
@@ -3186,6 +3226,7 @@ def order_tick(
     ledger = ledger if ledger is not None else LoopLedger()
     stale_params = stale_protection if stale_protection is not None else StaleProtectionParams()
     eod_p = eod_flatten_params if eod_flatten_params is not None else EodFlattenParams()
+    ant_p = anticipatory_params if anticipatory_params is not None else AnticipatoryParams()
     effective_now = now if now is not None else utc_now()
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
     # C1 expiry, computed ONCE up front (was only inline in the entry loop): an expired scan cannot
@@ -3242,7 +3283,7 @@ def order_tick(
         managed=managed, external=external, held_qty=held_qty,
         working_sell_symbols=working_sell_symbols, working_buy_symbols=working_buy_symbols,
         snapshots=snapshots, ledger=ledger, stale_params=stale_params, alert=alert,
-        journal=journal, now=effective_now, eod_params=eod_p,
+        journal=journal, now=effective_now, eod_params=eod_p, anticipatory_params=ant_p,
     )
     manage_evals = protect_phase.manage_evals
     exit_submissions = protect_phase.exit_submissions
@@ -3418,6 +3459,7 @@ def run_order_loop(
     mono_fn: Callable[[], float] = time.monotonic,
     stale_protection: StaleProtectionParams | None = None,
     eod_flatten_params: EodFlattenParams | None = None,
+    anticipatory_params: AnticipatoryParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
@@ -3570,6 +3612,7 @@ def run_order_loop(
                 ledger=ledger,
                 stale_protection=stale_protection,
                 eod_flatten_params=eod_flatten_params,  # S01-Q2b: 단타 장마감 강제청산 컷오프
+                anticipatory_params=anticipatory_params,  # S0D-D1: 선제 손절 게이트
                 scheduler=scheduler,       # P2-2: None → uniform poll (back-compat); set → adaptive budget
                 now_mono=tick_mono,
                 journal=journal,           # flow/10: 가산 TradeEvent sink(주문 경로 무변경·fail-soft)
@@ -3735,6 +3778,7 @@ def run_supervised_order_loop(
     activation_params: ActivationParams | None = None,
     stale_protection: StaleProtectionParams | None = None,
     eod_flatten_params: EodFlattenParams | None = None,
+    anticipatory_params: AnticipatoryParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
@@ -3809,6 +3853,7 @@ def run_supervised_order_loop(
                 now_fn=now_fn,
                 stale_protection=stale_protection,
                 eod_flatten_params=eod_flatten_params,  # S01-Q2b
+                anticipatory_params=anticipatory_params,  # S0D-D1
                 candidate_reloader=candidate_reloader,
                 heartbeat=heartbeat,
                 notify_transition=notify_transition,
@@ -4141,6 +4186,12 @@ def main(argv: list[str] | None = None) -> None:
         stale_protection=stale_protection,
         # S01-Q2b: 단타 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). observe 와 SAME env.
         eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
+        # S0D-D1: 선제 손절 게이트(구조 붕괴 확정 시 스톱 前 청산). observe 와 SAME env.
+        anticipatory_params=AnticipatoryParams(
+            enabled=settings.get_bool("ANTICIPATORY_EXIT_ENABLED", True),
+            confirm_polls=settings.get_int("ANTICIPATORY_CONFIRM_POLLS", AnticipatoryParams().confirm_polls),
+            rvol_min=settings.get_float("ANTICIPATORY_RVOL_MIN", AnticipatoryParams().rvol_min),
+        ),
         candidate_reloader=candidate_reloader.current,
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
