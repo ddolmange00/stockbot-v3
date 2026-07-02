@@ -176,6 +176,10 @@ class KeyLevels:
     vwap: float | None = None
     orb_high: float | None = None
     orb_low: float | None = None
+    # S01(flow/13, 2026-07-03): orb_high/low = **5분** 오프닝 레인지(트리거 SSOT — Zarattini+KAIS2022
+    # KR 1차 수렴 prior). 15분 레인지는 아래 *_15m 측정 레벨로 병행 스탬프(층화 비교·트리거 미사용).
+    orb_high_15m: float | None = None
+    orb_low_15m: float | None = None
     # S3 지지 confluence ZONE (지지선 '선'이 아니라 '구간'): [lo, hi] 범위 + 한 가격대에 겹친 독립
     # 지지 수(count). 단일 지지선 = lo==hi인 degenerate zone(level_confluence가 이미 lo==hi 허용)이라
     # zone은 '선'의 일반화다. additive-optional: 셋 다 None = zone 부재(구파일·비-confluence 후보
@@ -952,6 +956,8 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         vwap=_opt_price("vwap"),
         orb_high=_opt_price("orb_high"),
         orb_low=_opt_price("orb_low"),
+        orb_high_15m=_opt_price("orb_high_15m"),
+        orb_low_15m=_opt_price("orb_low_15m"),
         support_zone_lo=zone_lo,
         support_zone_hi=zone_hi,
         support_zone_count=zone_count,

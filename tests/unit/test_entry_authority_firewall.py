@@ -42,7 +42,8 @@ from engine.shared.contracts.candidate_schema import PLAYBOOKS
 
 # The entry-authority surface engines may grant today (a new entry behavior = a deliberate edit).
 _PINNED_ENGINE_PLAYBOOKS = frozenset(
-    {"SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL"}
+    # + INTRADAY_ORB: S01 Q0(2026-07-03) — 5분 오프닝 레인지 진입권한(intraday_signals) 등록.
+    {"SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL", "INTRADAY_ORB"}
 )
 
 # The EXACT set of engines that may stamp a playbook (grant entry authority). Pinned as a SET — not
@@ -54,6 +55,7 @@ _PINNED_AUTHORITY_ENGINES = frozenset({
     "oversold_reversal_engine", "pullback_52w_engine", "rectangle_breakout_engine",
     "rounding_bottom_engine", "symmetrical_triangle_engine", "triple_bottom_engine",
     "ttm_squeeze_engine", "vcp_engine", "volume_dryup_engine", "volume_money_surge_engine",
+    "intraday_signals",  # S01 Q0: ORB 5분 레인지 진입권한(ENRICH 경로·자격 게이트付)
 })
 
 

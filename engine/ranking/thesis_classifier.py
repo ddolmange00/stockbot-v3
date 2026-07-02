@@ -286,9 +286,13 @@ def derive_scenario(
     floor = support_floor if support_floor is not None else _first_finite(kl.support_zone_lo, kl.support)
     stop: float | None = None
     if floor is not None and daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0:
-        stop_candidate = float(round_to_kr_tick(floor - _K_STOP_ATR * daily_atr, "down"))
-        if 0.0 < stop_candidate < entry:
-            stop = stop_candidate
+        raw_stop = floor - _K_STOP_ATR * daily_atr
+        # 저가주+큰 ATR 이면 후보가 <=0 — round_to_kr_tick 는 양수만 받으므로 사전 가드(honest None,
+        # 한 후보의 degenerate 가 파일 전체 write 를 죽이지 않게 — S01 Q0 에서 노출된 잠재 결함).
+        if raw_stop > 0.0:
+            stop_candidate = float(round_to_kr_tick(raw_stop, "down"))
+            if 0.0 < stop_candidate < entry:
+                stop = stop_candidate
 
     target = _scenario_target(archetype, kl, entry)
 

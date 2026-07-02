@@ -4,8 +4,12 @@ signal_enrichment 패키지 분할(2026-06-14): god-file → 도메인 서브모
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
+from dataclasses import replace
+from datetime import time
 from typing import Protocol, runtime_checkable
+from zoneinfo import ZoneInfo
 
 from engine.shared.contracts.scanner_models import SpecialistVote
 from engine.signals.flow_signals.execution_strength import (
@@ -25,7 +29,19 @@ from engine.signals.specialists.intraday_signals import (
     compute_vwap,
 )
 
+_KST = ZoneInfo("Asia/Seoul")
+# S01(flow/13, 2026-07-03): 5분 오프닝 레인지 = 트리거 SSOT(Zarattini SSRN 4729284 + KAIS 2022
+# KR 첫 10분 변동성 최대 — 독립 2중 수렴 prior). 15분은 측정 레벨(orb_high_15m)로 병행 스탬프.
+_ORB_RANGE_END_5M = time(9, 5)
+# INTRADAY_ORB 진입권한 자격: 마지막 연속체결가가 [레인지 하단, 상단 x (1+3.5%)] 안 — 셋업이 아직
+# 유효한 감시 구간일 때만 playbook 을 emit(전 종목에 5m 레인지가 존재하므로, 무자격 emit 은
+# PLAYBOOK_ORDER 1순위인 INTRADAY_ORB 가 장중 스캔 후보 전원의 primary 를 탈취). 3.5% = watcher
+# chase band(3% x 1.005)와 정합 — 그 밖(과확장/하향이탈)은 watcher 도 진입 안 하는 죽은 셋업.
+_ORB_QUALIFY_ABOVE_PCT = 3.5
+
 TAG_INTRADAY_ORB_BREAKOUT = "INTRADAY_ORB_BREAKOUT"
+# S01: 5분 레인지가 형성·자격 충족(감시 가능) — 돌파 전 arming 상태 태그(BREAKOUT 과 구분).
+TAG_INTRADAY_ORB_RANGE = "INTRADAY_ORB_RANGE"
 
 
 TAG_INTRADAY_VWAP_RECLAIM = "INTRADAY_VWAP_RECLAIM"
@@ -62,39 +78,77 @@ class IntradayBarsProvider(Protocol):
         ...
 
 
+def _last_continuous_close(
+    bars: Sequence[MinuteBarLike], p: IntradayParams
+) -> float | None:
+    """연속체결 세션([open, continuous_close)) 마지막 봉 close — ORB 자격 판정 기준가.
+    범위 내 봉 부재/비유한 → None(honest)."""
+    last: float | None = None
+    for b in bars:
+        tod = b.timestamp.astimezone(_KST).time()
+        if p.session_open <= tod < p.continuous_close:
+            last = b.close
+    if last is None or not math.isfinite(last) or last <= 0:
+        return None
+    return last
+
+
 def intraday_vote(
     bars: Sequence[MinuteBarLike], *, params: IntradayParams | None = None
 ) -> SpecialistVote | None:
-    """당일 분봉 → intraday soft 태그(ORB breakout / VWAP reclaim / above-VWAP).
+    """당일 분봉 → intraday 태그 + **S01 ORB 진입권한/레벨**(2026-07-03·prior-first).
 
-    positive 신호 없으면 None(omit, data-honest). family_scores 비움 = 랭킹 무영향
-    (가중 배선은 prior-first로 예정) — supply/short/news enrichment와 동일 규율. candidate_type/playbook/
-    activation은 emit하지 않는다(랭킹·activation 영향 = calibration 단계로 연기).
+    S01(flow/13): **5분 오프닝 레인지 = 트리거 SSOT** — 유효 레인지(비-degenerate·compute_orb 가드)
+    이고 자격(마지막 연속체결가가 [하단, 상단x1.035] 내 = 아직 감시 가능한 셋업)이면
+    ``key_levels{orb_high, orb_low}`` + ``allowed_playbooks=["INTRADAY_ORB"]`` + RANGE 태그를 emit.
+    15분 레인지는 ``orb_high_15m/orb_low_15m`` **측정 레벨**(층화 비교 전용·트리거 미사용)로 병행.
+    (구) "playbook/activation emit 연기" 규율은 prior-first(2026-07-02)로 폐기 — 진입권한 emit 은
+    entry-authority firewall 핀(같은 커밋 갱신)으로 deliberate 하게 등록된다.
+    paper 의 도지 오프닝 스킵(방향 선택용·양방향 전략)은 롱 전용이라 v1 미적용 — 측정 후 재검(정직).
 
-    ORB/VWAP은 분봉만으로 self-contained. RVOL-pace 태그는 daily 베이스라인(avg_daily_volume)
-    조인이 필요 → 연기(compute_rvol_pace 순수 함수는 존재, 베이스라인 조인 관심사 분리, 원칙 D).
-    VWAP은 reclaim(약세→회복, 더 구체적)을 above-VWAP(상시 흔한 상태)보다 우선해 둘 중 하나만 태그.
+    VWAP 태그는 기존 그대로(reclaim 우선). RVOL-pace 는 daily 베이스라인 조인 필요 → 연기(원칙 D).
     """
+    base = params or IntradayParams()
     votes: list[str] = []
-    orb = compute_orb(bars, params)
-    if orb is not None and orb.is_orb:
-        votes.append(TAG_INTRADAY_ORB_BREAKOUT)
-    vwap = compute_vwap(bars, params)
+    key_levels: dict[str, float] = {}
+    playbooks: list[str] = []
+
+    orb5 = compute_orb(bars, replace(base, orb_range_end=_ORB_RANGE_END_5M))
+    if orb5 is not None:  # compute_orb 가 degenerate(high<=low)·비유한을 이미 None 처리
+        key_levels["orb_high"] = orb5.range_high
+        key_levels["orb_low"] = orb5.range_low
+        last_close = _last_continuous_close(bars, base)
+        qualified = (
+            last_close is not None
+            and orb5.range_low <= last_close <= orb5.range_high * (1.0 + _ORB_QUALIFY_ABOVE_PCT / 100.0)
+        )
+        if qualified:
+            playbooks.append("INTRADAY_ORB")  # firewall 핀 등록(schema PLAYBOOKS ⊆ 강제)
+            votes.append(TAG_INTRADAY_ORB_RANGE)
+            if orb5.is_orb:
+                votes.append(TAG_INTRADAY_ORB_BREAKOUT)
+
+    orb15 = compute_orb(bars, base)  # 측정 레벨(15m — 트리거 미사용·5m 층화 비교 축)
+    if orb15 is not None:
+        key_levels["orb_high_15m"] = orb15.range_high
+        key_levels["orb_low_15m"] = orb15.range_low
+
+    vwap = compute_vwap(bars, base)
     if vwap is not None:
         if vwap.reclaimed:
             votes.append(TAG_INTRADAY_VWAP_RECLAIM)
         elif vwap.above_vwap:
             votes.append(TAG_INTRADAY_ABOVE_VWAP)
-    if not votes:
+    if not votes and not key_levels:
         return None
     return SpecialistVote(
         engine_name="intraday_signals",
         family_scores={},
         votes=votes,
-        key_levels={},
+        key_levels=key_levels,
         activation_conditions=[],
         risk_flags=[],
-        allowed_playbooks=[],
+        allowed_playbooks=playbooks,
     )
 
 

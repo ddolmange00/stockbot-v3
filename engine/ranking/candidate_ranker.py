@@ -127,8 +127,8 @@ SWING_FAMILIES: dict[str, dict[str, Callable[[float | None], float | None]]] = {
 #   - buy-below 레벨(support/lows) -> 최저값 (더 깊은 눌림 = 체결 어려움 = 미체결은 안전 방향)
 #   - break-above 레벨(resistance/highs/vwap) -> 최고값 (더 높은 벽 = 트리거 어려움)
 # 미지의 키는 first-writer(엔진 순서 고정 = 결정론). thesis 짝 자체는 playbook_levels가 보존.
-_LEVEL_MIN_KEYS = frozenset({"support", "prior_low", "premarket_low", "orb_low"})
-_LEVEL_MAX_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_high", "vwap"})
+_LEVEL_MIN_KEYS = frozenset({"support", "prior_low", "premarket_low", "orb_low", "orb_low_15m"})
+_LEVEL_MAX_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_high", "orb_high_15m", "vwap"})
 # A-2-6 resistance confluence 소스 = break-ABOVE 정적 레벨만(돌파 기준). vwap은 동적 지지/저항이라
 # 한 가격대 "벽 두께" 측정에 부적합 → 제외(_LEVEL_MAX_KEYS - vwap).
 _RESISTANCE_CONFLUENCE_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_high"})

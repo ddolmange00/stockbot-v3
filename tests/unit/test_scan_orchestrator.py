@@ -540,9 +540,11 @@ def _orb_minute_bars():
         lo = low if low is not None else close
         return MinuteBar(timestamp=datetime(2026, 6, 4, hh, mm, tzinfo=kst),
                          open=close, high=hi, low=lo, close=close, volume=vol)
-    bars = [mb(9, i, 100.0, high=101.0, low=99.0) for i in range(15)]
-    bars += [mb(9, 15 + i, 100.5) for i in range(14)]
-    bars.append(mb(9, 30, 102.0, high=102.0, vol=6_000_000.0))
+    # S01 Q0: 일봉 픽스처(~10000)와 동일 스케일 — 분봉 레벨(orb)이 이제 key_levels 로 흘러
+    # confluence/시나리오에 합류하므로 스케일 혼합은 비현실 픽스처(음수 stop 후보 유발).
+    bars = [mb(9, i, 10_000.0, high=10_100.0, low=9_900.0) for i in range(15)]
+    bars += [mb(9, 15 + i, 10_050.0) for i in range(14)]
+    bars.append(mb(9, 30, 10_200.0, high=10_200.0, vol=6_000_000.0))
     return bars
 
 

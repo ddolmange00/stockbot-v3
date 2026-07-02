@@ -196,6 +196,8 @@ def _to_candidate_item(
         vwap=ranked.key_levels.get("vwap") or bar.vwap,
         orb_high=ranked.key_levels.get("orb_high"),
         orb_low=ranked.key_levels.get("orb_low"),
+        orb_high_15m=ranked.key_levels.get("orb_high_15m"),
+        orb_low_15m=ranked.key_levels.get("orb_low_15m"),
         # S3 지지 confluence zone(ranker stamp, bar 백필 없음 — 계산값이지 bar 필드 아님).
         support_zone_lo=ranked.key_levels.get("support_zone_lo"),
         support_zone_hi=ranked.key_levels.get("support_zone_hi"),
@@ -229,6 +231,8 @@ def _to_candidate_item(
             vwap=levels.get("vwap"),
             orb_high=levels.get("orb_high"),
             orb_low=levels.get("orb_low"),
+            orb_high_15m=levels.get("orb_high_15m"),
+            orb_low_15m=levels.get("orb_low_15m"),
         )
 
     # 슬라이스 1b: 매매 논리 메타를 결정론적으로 도출해 stamp(trade-inert 분류·랭킹 무영향, 원칙 G).

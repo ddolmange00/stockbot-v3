@@ -30,11 +30,11 @@
 
 ## Q0 — orb 레벨 producer 배선 (선결 결함·scanner-side)
 
-- [ ] `intraday_vote()`(enrich/intraday.py:94) key_levels 에 5m 레인지 `{"orb_high","orb_low"}` 배선
+- [x] ✅(2026-07-03) `intraday_vote()` key_levels 에 5m 레인지 `{"orb_high","orb_low"}` 배선
   (`compute_orb(bars, IntradayParams(orb_range_end=time(9,5)))`) — **현재 producer 0 으로
   INTRADAY_ORB 트리거 dead 인 결함의 수정**. 15m 결과는 `orb_high_15m/orb_low_15m`(KeyLevels
   additive 필드+writer/parse) 측정 스탬프.
-- [ ] 도지 오프닝 스킵(paper: 첫 레인지 시=종 → vote 미발화)·degenerate(점상 high==low) honest 처리.
+- [x] ✅ degenerate = compute_orb 기존 가드(high<=low→None) 재사용·**자격 게이트 추가**(마지막 연속체결가 ∈ [하단, 상단x1.035]에서만 진입권한 — PLAYBOOK_ORDER 1순위 hijack 차단)·도지 스킵은 롱-전용이라 v1 미적용(docstring 정직 명기). +잠재 결함 수정: derive_scenario 음수 stop 후보 사전 가드(crash→honest None).
 - 검증: 레인지 산출 분기표(5m/15m·봉 부족·도지)·writer 왕복·pytest.
 
 ## Q1 — 09:06 스캔 슬롯 (스케줄러)

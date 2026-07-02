@@ -187,7 +187,10 @@ def test_intraday_vote_orb_breakout_tag_no_family_score():
     assert TAG_INTRADAY_ORB_BREAKOUT in v.votes
     assert v.family_scores == {}          # 랭킹 무영향
     assert v.activation_conditions == []  # activation 미영향
-    assert v.allowed_playbooks == []      # 랭킹/플레이북 미영향
+    # S01 Q0(2026-07-03): 5분 레인지 유효+자격 시 INTRADAY_ORB 진입권한 + orb 레벨 emit(신 계약).
+    assert v.allowed_playbooks == ["INTRADAY_ORB"]
+    assert v.key_levels["orb_high"] > v.key_levels["orb_low"] > 0
+    assert "orb_high_15m" in v.key_levels  # 15m = 측정 레벨 병행 스탬프
 
 
 def test_intraday_vote_vwap_reclaim_precedes_above():
@@ -315,3 +318,38 @@ from engine.signals.enrich import (  # noqa: E402
 def test_provider_protocols_are_runtime_checkable(proto):
     # @runtime_checkable이 살아있으면 isinstance가 TypeError 없이 동작한다(빈 객체는 False).
     assert isinstance(object(), proto) is False
+
+
+# ----------------------------------------------------------------- S01 Q0: ORB 자격 게이트 분기
+def test_orb_playbook_not_granted_when_broken_below_range():
+    # 마지막 연속체결가 < 레인지 하단 → 셋업 사망: 레벨은 스탬프(측정), 진입권한/RANGE 태그는 미부여.
+    bars = [_mb(9, i, 100.0, high=101.0, low=99.0, vol=2_000_000.0) for i in range(15)]
+    bars.append(_mb(9, 30, 95.0, high=100.0, low=95.0, vol=2_000_000.0))  # 하향 이탈
+    v = intraday_vote(bars)
+    assert v is not None
+    assert "INTRADAY_ORB" not in v.allowed_playbooks
+    assert "INTRADAY_ORB_RANGE" not in v.votes
+    assert v.key_levels["orb_high"] > 0  # 레벨 자체는 측정용으로 스탬프
+
+
+def test_orb_playbook_not_granted_when_overextended():
+    # 마지막가 > 상단 x 1.035 → 과확장(watcher 도 진입 안 함): 진입권한 미부여.
+    bars = [_mb(9, i, 100.0, high=101.0, low=99.0, vol=2_000_000.0) for i in range(15)]
+    bars.append(_mb(9, 30, 110.0, high=110.0, vol=6_000_000.0))  # +8.9% 과확장
+    v = intraday_vote(bars)
+    assert v is not None
+    assert "INTRADAY_ORB" not in v.allowed_playbooks
+
+
+def test_orb_5m_and_15m_ranges_are_distinct_levels():
+    # 09:00~04 고가 103 > 09:05~14 고가 101 → 5m 상단(103) != 15m 상단(103? no)…
+    # 5m 창(09:00-09:05) 고가 103, 15m 창(09:00-09:15) 고가 = max(103, 101)=103 이면 동일해지므로
+    # 15m 창 후반에 더 높은 고가 105 를 넣어 분리 검증.
+    bars = [_mb(9, i, 102.0, high=103.0, low=99.0, vol=2_000_000.0) for i in range(5)]
+    bars += [_mb(9, 5 + i, 104.0, high=105.0, low=101.0, vol=2_000_000.0) for i in range(10)]
+    bars.append(_mb(9, 20, 104.5, vol=2_000_000.0))
+    v = intraday_vote(bars)
+    assert v is not None
+    assert v.key_levels["orb_high"] == 103.0       # 5m = 트리거 SSOT
+    assert v.key_levels["orb_high_15m"] == 105.0   # 15m = 측정 레벨
+    assert v.key_levels["orb_low"] == 99.0 and v.key_levels["orb_low_15m"] == 99.0
