@@ -55,7 +55,19 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-02 시스템 전면감사(5축 병렬) + measure-first 정책 전면 폐기 집행 (대표님 지시)]**
+현재: **[2026-07-02 알파-살 S00 자료조사 완료 — flow/13_strategies 전략 레이어 신설 (대표님 착수 확정·기록 계약)]**
+대표님 지시: 전략별 research→plan→result 3단이 flow 한 폴더 정독으로 보이게. **flow/13_strategies/ 신설**:
+00_OVERVIEW(전략 카탈로그 S00~S08·StrategySpec 계약·enabled=true 기본) + S00_common/research/ 4축 적재.
+**S00 자료조사 4축 ✅**(병렬 researcher·출처 인용·1차/2차 구분): ①크립토 자매봇(/Users/ljm/CRYPTO_PROJECT
+실코드 — 등급=사이즈 tier·scout floor 1/8-Kelly·net-R cell Kelly 위생·2-Stage 규율, 수치는 KR 재도출)
+②사이징 문헌(MTZ Kelly 원문·Qullamaggie 1차 — 이산 3등급+REJECT·A=1.5×/B=1.0×/C=0.5× base 0.5%·
+Kelly=¼ ceiling만·±30% 갭 명목 캡 ≤10%·VI 슬리피지) ③진입 기하(SSRN 4729284 원문 — 현 상수 3%/1.5%/1%
+유지 판정·**ORB 15분→5분 1차 반박=수정 검토 1순위**·갭=ATR 배수·KOSPI200 daytime reversal KR 1차)
+④레짐 컨텍스트(vol-targeting 학술 최강=1순위 배선·BEAR 돌파 ×0.5~0.7 소프트 감쇠·주도섹터 ×1.1~1.3·
+테마 클러스터 사이징 체감·수급=스윙만). plan 결정 대기: C급 scout-floor vs REJECT 상충·ORB 5분 병행
+방식·등급 입력 셋. **다음 = S00 구현계획(plan) 작성**. 검수=self-reviewed, no cross-model(조사·문서만).
+
+**[2026-07-02 시스템 전면감사(5축 병렬) + measure-first 정책 전면 폐기 집행 (대표님 지시·완료 `a17f9f8`)]**
 **①전면감사**: 5 병렬 감사(진입경로·전략구조·스캐너점수·하드코딩·측정폐회로) — 핵심 적출: 검증된 선별 알파=scout v0
 1개뿐(36 specialist 랭킹 기여 0)·라이브 진입 전부 rr_ratio=None→상시 ENTER_SMALL 반토막+MTF 패널티 하드코딩 상시
 발화(ENTER_NOW 도달 불가)·진입=REST 폴링+스캔 고정 레벨+±3.5% chase band "존 진입"·전략 차별화=진입 앞단만(스톱/TP/

@@ -1,0 +1,82 @@
+# flow/13 — 전략 레이어 (Strategy Layer) SSOT
+
+> **대표님 지시(2026-07-02)**: 전략A, 전략B… 매매 전략을 1급 단위로 수립 — 각 전략에 쓰이는 엔진·시장 상황
+> 데이터를 종합하고, 새 전략을 추가하면 매매에 자연스럽게 녹아들어가는 구조로. **전략별 enabled=true 기본**
+> (shadow=실자본 아님·매매를 돌려 데이터를 쌓는 게 목적). false는 성과 부진 전략을 일시 격리·수리할 때만.
+> **prior-first**([[feedback-kill-measure-first-20260702]]): 자료조사→이론값(prior)으로 채움→shadow 매매로 조정.
+>
+> **기록 계약(대표님 2026-07-02)**: 이 폴더 하나만 정독해도 매매 흐름이 보이게 — 전략별로
+> `research/`(자료조사·출처 인용) → `plan/`(구현계획) → `result.md`(완성 결과: 커밋·테스트·shadow 성과)
+> 3단을 반드시 채운다. 말로만 하고 파일 미기록 = 안 한 것.
+
+---
+
+## 1. 전략이란 — StrategySpec 계약 (1급화 목표)
+
+2026-07-02 전면감사 실측: 현재 "전략"은 클래스가 아니라 **8개 분산 문자열 매핑 테이블**이고,
+차별화는 진입 앞단(트리거 기하·activation·무효화)에만 존재 — 관리(스톱/TP/사이징)는 전 전략 단일 글로벌.
+(`watcher.py:37 _PLAYBOOK_SPEC` · `thesis_classifier.py:37` · `activation_policy.py:41` ·
+`models.py:62 ManageParams` 글로벌 1개 · `Position`에 playbook 필드 없음)
+
+**목표 계약 — 전략 1개 = 선언 단위 1개(StrategySpec)**:
+
+| 축 | 내용 | 현 위치(분산) |
+|---|---|---|
+| 선별 | 이 전략 후보를 만드는 엔진 셋(specialist/enrich) | engine_registry + adapters |
+| 트리거 기하 | archetype(BREAKOUT/RECLAIM/PULLBACK/…)·레벨 소스 체인·chase band | watcher._PLAYBOOK_SPEC |
+| 확인 조건 | activation_required 토큰(rvol_confirm·orb_hold…) | activation_policy |
+| 무효화 | thesis별 invalidation 토큰 | thesis_classifier |
+| **관리(신설)** | 전략별 ManageParams(tp1/tp2/trail)·time-stop·스톱 소스 | 現 글로벌 1개 → 차등 훅 신설 |
+| **사이징(신설)** | conviction grade(A/B/C)→리스크 배수 | 現 고정 1%R + 상시 ENTER_SMALL 버그 |
+| 컨텍스트 | 요구 시장상황 축(레짐·시간대·breadth) — 소프트 가중 | 現 배선 없음 |
+| enabled | **기본 true** · false=격리·수리 중 | 現 스캐너 토글만(SCAN_DISABLED_ENGINES) |
+| 측정 | setup_archetype cohort net-R (이미 관통) | trade_journal_cohort ✅ |
+
+## 2. 전략 카탈로그 · 진행 상태
+
+> 상태: ⬜ 미착수 · 🔍 자료조사 · 📐 구현계획 · 🔨 구현 · 🟢 shadow 가동(조정 중) · ✅ result 기록
+
+| ID | 전략 | 현 playbook 매핑 | 상태 | enabled |
+|---|---|---|---|---|
+| **S00** | **공통 기반**: graded conviction 사이징 + StrategySpec 1급화 + 관리 차등 훅 | (전략 전체 선결) | 🔍 자료조사 ✅(4축)→📐 plan | — |
+| S01 | ORB 돌파 (개장 레인지 돌파 단타) | INTRADAY_ORB | ⬜ | true |
+| S02 | VWAP 리클레임 (단타 회복 매수) | INTRADAY_VWAP_RECLAIM | ⬜ | true |
+| S03 | 눌림목 매수 (지지 되돌림, 단타/스윙) | INTRADAY_PULLBACK_RETEST / SWING_PULLBACK_BUY | ⬜ | true |
+| S04 | 스윙 돌파 (저항 돌파 보유) | SWING_BREAKOUT | ⬜ | true |
+| S05 | 모멘텀 추격 (강세 지속 단타) | INTRADAY_MOMENTUM_CHASE | ⬜ | true |
+| S06 | 추세추종 스윙 | SWING_TREND_FOLLOW | ⬜ | true |
+| S07 | 갭 되돌림 | EVENT_GAP_FILL | ⬜ | true |
+| S08 | 이벤트 연속 (뉴스/공시 모멘텀) | EVENT_CONTINUATION | ⬜ | true |
+
+- 신규 전략 추가 = 새 S## 폴더(research→plan→result) + StrategySpec 등록. 진입 권한 부여는
+  `tests/unit/test_entry_authority_firewall.py` 핀을 같은 커밋에서 갱신(차단 아님·diff 가시화).
+
+## 3. 작업 순서 (prior-first)
+
+1. **S00 공통 기반 먼저** (알파-살 A와 동일 트랙) — graded conviction 입력·등급→사이징 매핑·전략별
+   관리 차등 훅·S1 버그 수정(rr_ratio=None 상시 반토막·MTF 패널티 하드코딩·shadow 리스크게이트).
+   S00 없이는 전략별 차등이 실릴 곳이 없다(감사 결론).
+2. S01~S08 전략별: research(이론 prior+출처) → plan → 구현 → **shadow 가동(enabled=true)** →
+   cohort net-R로 prior 조정 → result.md 박제.
+3. 성과 부진 전략 = enabled=false 격리 → 수리(research/plan 갱신) → 재가동.
+
+## 3.5 S00 자료조사 완료 요지 (2026-07-02 · 상세 = S00_common/research/01~04)
+
+- **①크립토 자매봇**(내부 1차): 이식 패턴 4 — 등급=사이즈 tier(차단은 하드플로어만)·scout floor
+  (1/8 Kelly·死의 나선 차단)·net-R cell Kelly 위생·2-Stage prior 규율. 수치는 전원 KR 재도출.
+- **②사이징 문헌**: 등급=사이즈 이전에 자격 게이트(REJECT 먼저)·실무 envelope 0.25~1%/스프레드 2~4배
+  → prior A=1.5×/B=1.0×/C=0.5×(base 0.5%)·Kelly는 ¼ ceiling sanity-check만·이산 3등급(연속 점수 금지)·
+  KR 신규 반영=±30% 갭 명목 캡 ≤10%+VI 슬리피지.
+- **③진입 기하**: 현 상수 3%/1.5%/1% **전부 유지 판정**(반박 근거 없음)·**ORB 15분→5분이 유일한 1차
+  직접 반박**(Sharpe 2.81 vs 1.43·KR 개장 노이즈 미검증→shadow 병행 측정)·갭 분류=ATR 배수·
+  KOSPI200 daytime reversal(KR 1차) = 대형주 갭 fade 지지.
+- **④레짐 컨텍스트**: vol-targeting이 학술 최강(1순위 배선·Sharpe ~2배)·BEAR=돌파 ×0.5~0.7 감쇠
+  (0 금지·소프트만)·주도 섹터 ×1.1~1.3·테마 클러스터 2번째부터 사이징 체감·수급=스윙만(일간 ≈0).
+- **plan 결정 대기 항목**: C급 처리(scout floor vs REJECT — ②와 ① 상충)·ORB 5분 병행 방식·
+  conviction 등급 입력 셋(등급 판정 결정론 규칙).
+
+## 4. 근거 문서
+
+- 2026-07-02 전면감사 5보고서(진입경로·전략구조·스캐너점수·하드코딩·측정폐회로) — 세션 기록·STATUS 커서.
+- 상위 SSOT: `flow/00_OVERVIEW.md`(뼈대) · memory `project-kr-alpha-flesh-track-20260630`(A~E 살 프로그램).
+- 측정 백엔드: `flow/10_exit_attribution/`(trade_events→cohort net-R) — 전략별 성과 귀속 이미 배선.
