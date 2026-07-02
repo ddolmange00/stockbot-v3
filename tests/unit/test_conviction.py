@@ -334,3 +334,47 @@ def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
     fp, hp = full.positions["005930"].position, half.positions["005930"].position
     assert fp.initial_stop == hp.initial_stop  # stop 기하 불변
     assert 0 < hp.qty_initial < fp.qty_initial  # 예산만 축소
+
+
+# ----------------------------------------------------------------- S0D-D0: 구조 스톱 shadow 통합
+def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
+    # ORB 후보(orb_low=70000·진입 72000·ATR 300) → 구조 스톱: min(70000-0.4*300, 72000-0.3*300)
+    # = min(69880, 71910) = 69880. sizer-injected ShadowBook 이 structure_stop 을 실제로 씀.
+    import json
+    from datetime import UTC, datetime
+
+    from engine.exit_attribution import trade_event_partition_paths
+    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+    from engine.risk.risk_sizer import SizingParams
+    from engine.shared.contracts.feed_models import PriceSnapshot
+    from engine.shared.utils.time_utils import market_trading_date
+
+    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    cand = CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=72000.0, orb_low=70000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        market_cap_krw=5.0e11,
+        scenario_entry=72000.0, scenario_stop=68000.0, scenario_target=80000.0,
+    )
+    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    book = ShadowBook(
+        tmp_path, run_id="counterfactual-20260627010000-struct",
+        sizing_params=SizingParams(), session_date=market_trading_date("KR", now),
+    )
+    # observe 가 resolve_stop_source_level 로 계산해 넘기는 값 = orb_low = 70000.
+    assert book.consider_entry(
+        cand, snap, would_trigger=True, now=now, atr=300.0, structure_stop=70000.0,
+    )
+    pos = book.positions["005930"].position
+    # 진입은 slippage 없음(apply_slippage 기본 off) → 72000. stop = 69880(구조 기준·scenario_stop 아님).
+    assert pos.initial_stop == 69_880.0
+    # provenance 측정축
+    events = []
+    for path in trade_event_partition_paths(tmp_path):
+        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
+    assert snap_ev["payload"]["feature_snapshot"]["stop_basis"] == "structure"

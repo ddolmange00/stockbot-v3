@@ -118,6 +118,11 @@ class SizingParams:
     # 내릴 수 있다(진짜 zone 이탈 vs wick 구분). ConfluenceParams.tolerance_atr_mult(0.5)와 동일 스케일
     # 재사용(zone 폭<=0.5 ATR과 정합). lowering-only(stop을 절대 올리지 않음). >=0(0=zone 하단 정각).
     zone_stop_buffer_atr: float = 0.5
+    # S0D-D0(flow/13, 2026-07-03): 구조 스톱(structure_stop) 배치용. 구조 하단 아래 버퍼(stop-hunt·
+    # 위꼬리 흡수·research S0D-01 Bulkowski 0.3~0.5 중앙 0.4) + 최소 스톱 거리(구조가 진입가에 너무
+    # 가까울 때 과타이트 방지 — entry - floor_mult*ATR). 둘 중 넓은(낮은) 쪽 채택. env 노출.
+    structure_buffer_atr: float = 0.4
+    structure_floor_atr_mult: float = 0.3
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이므로 risk%/notional%는 boot에서 범위검증(<=0이면 무포지션/음수 사이징,
@@ -141,6 +146,18 @@ class SizingParams:
             raise ValueError(
                 f"zone_stop_buffer_atr must be a finite number >= 0, got {self.zone_stop_buffer_atr!r}"
             )
+        # S0D-D0: structure_buffer_atr >= 0(0=구조 하단 정각), structure_floor_atr_mult > 0(최소
+        # 스톱 거리는 양수여야 floor 로서 의미 — 0/음수면 floor 가 entry 이상이 되어 무효).
+        if not (isinstance(self.structure_buffer_atr, (int, float))
+                and math.isfinite(self.structure_buffer_atr) and self.structure_buffer_atr >= 0):
+            raise ValueError(
+                f"structure_buffer_atr must be a finite number >= 0, got {self.structure_buffer_atr!r}"
+            )
+        if not (isinstance(self.structure_floor_atr_mult, (int, float))
+                and math.isfinite(self.structure_floor_atr_mult) and self.structure_floor_atr_mult > 0):
+            raise ValueError(
+                f"structure_floor_atr_mult must be a finite number > 0, got {self.structure_floor_atr_mult!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -156,6 +173,11 @@ class SizingResult:
     notional_krw: float
     capped_by: str | None  # "max_position" when notional cap shrank qty, else None
     reason: str | None     # set when qty==0 (why no position), else None
+    # S0D-D0(flow/13, 2026-07-03): 실제로 어느 기준으로 stop이 배치됐나 — cohort 측정축.
+    # "atr_tier"(순수 tier ATR) / "atr_tier+floor"(support_floor lowering 발동) /
+    # "structure"(구조-버퍼 binding) / "structure_floor"(구조가 너무 타이트 → ATR floor cap binding).
+    # additive·default "atr_tier"(기존 생성자 무변경).
+    stop_basis: str = "atr_tier"
 
     @property
     def sizable(self) -> bool:
@@ -187,6 +209,7 @@ class RiskSizer:
         tier: str = _DEFAULT_TIER,
         support_floor: float | None = None,
         risk_multiplier: float = 1.0,
+        structure_stop: float | None = None,
     ) -> SizingResult:
         """Compute (stop_loss, qty) for a long entry under a fixed krw risk budget.
 
@@ -194,7 +217,16 @@ class RiskSizer:
         하단 - 버퍼까지 LOWERING-ONLY로 내릴 수 있다(진짜 zone 이탈에서만 손절). per_share_risk는
         실제 stop 거리로 재계산되어 qty가 줄어 예산을 지킨다. None(기본·IMMEDIATE·breakout)이면
         순수 ATR stop = 기존 동작 byte-동일.
-        """
+
+        ``structure_stop`` (S0D-D0, flow/13·2026-07-03): 전략별 구조 스톱 기준 레벨(예: ORB 레인지
+        하단 orb_low). 주어지면 stop = **넓은(낮은) 쪽**(구조-structure_buffer_atr*ATR, entry-
+        structure_floor_atr_mult*ATR) — 구조 기준이되 과타이트 방지 ATR floor. ``support_floor`` 와
+        **상호배타**(둘 다 non-None = ValueError·설계 충돌: 호출부가 전략 stop_source 유무로 택일)."""
+        if structure_stop is not None and support_floor is not None:
+            raise ValueError(
+                "size_long: structure_stop and support_floor are mutually exclusive "
+                "(caller picks one by strategy stop_source)"
+            )
         atr_mult = self._atr_mult(tier)
 
         # --- boundary cases (architecture rule H: enumerate before computing) ---
@@ -215,16 +247,31 @@ class RiskSizer:
 
         stop_distance = atr_mult * atr
         stop_loss = entry_price - stop_distance
+        stop_basis = "atr_tier"
+        # S0D-D0: 구조 스톱 경로(structure_stop 유효 시). 구조 하단-버퍼 vs 최소거리 floor 중 넓은 쪽
+        # (낮은 값). 구조가 진입가 위/비유한/<=0 이면 무시 → 순수 tier ATR 경로(honest fallback).
+        if (
+            structure_stop is not None
+            and math.isfinite(structure_stop)
+            and 0.0 < structure_stop < entry_price
+        ):
+            stop_structure = structure_stop - self._p.structure_buffer_atr * atr
+            stop_floor_cap = entry_price - self._p.structure_floor_atr_mult * atr
+            stop_loss = min(stop_structure, stop_floor_cap)  # 롱: 낮은 값 = 넓은 쪽(최소거리 보장)
+            stop_basis = "structure" if stop_structure <= stop_floor_cap else "structure_floor"
         # 지지 zone stop floor(L2): support_floor(zone_lo)이 유효하면 stop을 zone 하단 - 버퍼까지
         # 내릴 수 있다(LOWERING-ONLY: ATR stop보다 깊을 때만 채택, 절대 위로 안 올림 = 진입 시점 초기
         # stop 선택일 뿐 "SL 올리기만" 위반 아님). support_floor가 비유한/<=0/>=entry면 무시 — zone이
         # 진입가 위면 지지가 아니다. 깊어진 stop은 아래 per_share_risk 재계산이 qty로 흡수.
-        if (
+        elif (
             support_floor is not None
             and math.isfinite(support_floor)
             and 0.0 < support_floor < entry_price
         ):
-            stop_loss = min(stop_loss, support_floor - self._p.zone_stop_buffer_atr * atr)
+            floored = support_floor - self._p.zone_stop_buffer_atr * atr
+            if floored < stop_loss:
+                stop_loss = floored
+                stop_basis = "atr_tier+floor"
         if stop_loss <= 0:
             # ATR(또는 zone floor)이 너무 깊어 stop이 0 이하 -- 유효한 long stop 불가.
             return self._no_entry(atr_mult, "stop_below_zero")
@@ -270,6 +317,7 @@ class RiskSizer:
                 "risk_amount_krw": risk_amount,
                 "notional_krw": notional,
                 "capped_by": capped_by,
+                "stop_basis": stop_basis,
             },
         )
         return SizingResult(
@@ -281,6 +329,7 @@ class RiskSizer:
             notional_krw=notional,
             capped_by=capped_by,
             reason=None,
+            stop_basis=stop_basis,
         )
 
     def _no_entry(

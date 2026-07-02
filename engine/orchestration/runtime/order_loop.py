@@ -177,6 +177,7 @@ from engine.shared.utils.time_utils import (
 )
 from engine.strategy.strategy_spec import (
     parse_disabled_strategies,
+    resolve_stop_source_level,
     resolve_strategy,
     strategy_disabled,
 )
@@ -2057,6 +2058,12 @@ def _evaluate_and_submit_entry(
         realized_vol_annual_pct=kospi_realized_vol_pct,
         params=rt.observe.context_mult_params,
     )
+    # S0D-D0(flow/13, 2026-07-03): 전략 stop_source(예: S01=orb_low)가 있으면 구조 스톱 배치.
+    # structure 와 support_floor 는 상호배타(사이저 계약) — 구조 경로면 support_floor 미전달.
+    _primary_pb = candidate.allowed_playbooks[0] if candidate.allowed_playbooks else None
+    _structure_stop = resolve_stop_source_level(
+        resolve_strategy(_primary_pb) if _primary_pb else None, candidate.key_levels
+    )
     sizing = rt.sizer.size_long(
         entry_price=entry_px,
         atr=_finite_or_zero(rt.indicators.get_atr(symbol)),
@@ -2065,7 +2072,8 @@ def _evaluate_and_submit_entry(
         risk_multiplier=ctx_mults.final_multiplier,
         # 지지 zone 진입(L1·L2): watcher가 zone으로 트리거했으면 zone 하단(zone_lo)을 stop floor로
         # 운반(없으면 None → 순수 ATR stop, byte-동일). PULLBACK_LIMIT만 zone을 운반·IMMEDIATE는 None.
-        support_floor=watch.support_floor,
+        support_floor=None if _structure_stop is not None else watch.support_floor,
+        structure_stop=_structure_stop,
     )
     if sizing.sizable:
         risk = rt.risk_engine.evaluate(
@@ -4003,6 +4011,11 @@ def main(argv: list[str] | None = None) -> None:
         atr_mult_fallback=settings.get_float("SIZING_ATR_MULT_FALLBACK", _sz_def.atr_mult_fallback),
         zone_stop_buffer_atr=settings.get_float(
             "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
+        ),
+        # S0D-D0: 구조 스톱 버퍼·ATR 최소거리 floor (observe 와 SAME env·단일소스).
+        structure_buffer_atr=settings.get_float("STRUCTURE_BUFFER_ATR", _sz_def.structure_buffer_atr),
+        structure_floor_atr_mult=settings.get_float(
+            "STRUCTURE_FLOOR_ATR_MULT", _sz_def.structure_floor_atr_mult
         ),
     )
     _stale_def = StaleProtectionParams()

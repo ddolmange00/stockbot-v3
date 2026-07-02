@@ -190,3 +190,33 @@ def test_live_store_roundtrips_strategy_id():
     d = _position_to_dict(pos)
     d.pop("strategy_id")
     assert _position_from_dict(d).strategy_id is None
+
+
+# ----------------------------------------------------------------- S0D-D0: 구조 스톱 훅
+def test_stop_source_validation_and_registry():
+    from engine.strategy.strategy_spec import resolve_strategy
+
+    # S01_orb 는 orb_low 구조 스톱 소스를 선언
+    assert resolve_strategy("INTRADAY_ORB").stop_source == "orb_low"
+    # 다른 전략은 v1 에서 None(기존 tier ATR)
+    assert resolve_strategy("SWING_BREAKOUT").stop_source is None
+    # 미등록 필드명 = boot fail-loud
+    with pytest.raises(ValueError, match="stop_source"):
+        StrategySpec("SX", ("INTRADAY_ORB",), "BREAKOUT", stop_source="not_a_field")
+
+
+def test_resolve_stop_source_level():
+    from engine.shared.contracts.candidate_schema import KeyLevels
+    from engine.strategy.strategy_spec import resolve_stop_source_level, resolve_strategy
+
+    spec = resolve_strategy("INTRADAY_ORB")  # stop_source=orb_low
+    kl = KeyLevels(orb_high=72000.0, orb_low=70000.0)
+    assert resolve_stop_source_level(spec, kl) == 70000.0
+    # 레벨 부재 → None
+    assert resolve_stop_source_level(spec, KeyLevels(orb_high=72000.0)) is None
+    # spec None / stop_source None → None
+    assert resolve_stop_source_level(None, kl) is None
+    assert resolve_stop_source_level(resolve_strategy("SWING_BREAKOUT"), kl) is None
+    # 비유한/<=0 레벨 → None
+    assert resolve_stop_source_level(spec, KeyLevels(orb_low=0.0)) is None
+    assert resolve_stop_source_level(spec, KeyLevels(orb_low=float("nan"))) is None

@@ -356,6 +356,7 @@ class ShadowBook:
         support_floor: float | None = None,
         risk_multiplier: float = 1.0,
         conviction: dict | None = None,
+        structure_stop: float | None = None,
     ) -> bool:
         """would_trigger 한 후보를 반사실 진입. 진입(또는 resting-limit ARM) 성공 시 True.
 
@@ -373,7 +374,7 @@ class ShadowBook:
         if would_trigger and intent is TriggerIntent.PULLBACK_LIMIT:
             return self.consider_arm_limit(
                 candidate, snapshot, limit_price=limit_price, now=now, atr=atr, support_floor=support_floor,
-                risk_multiplier=risk_multiplier, conviction=conviction,
+                risk_multiplier=risk_multiplier, conviction=conviction, structure_stop=structure_stop,
             )
         sym = candidate.symbol
         if not would_trigger or sym in self.positions or sym in self.pending_limits:
@@ -397,10 +398,11 @@ class ShadowBook:
             decision_price=arrival, atr=atr, market_cap_krw=candidate.market_cap_krw,
             support_floor=None, fallback_stop=candidate.scenario_stop,
             risk_multiplier=risk_multiplier,  # P2: graded conviction 배수(order_loop parity)
+            structure_stop=structure_stop,    # S0D-D0: 전략 구조 스톱(order_loop parity)
         )
         if resolved is None:
             return False
-        stop, qty = resolved
+        stop, qty, stop_basis = resolved
         # P0-1: order_loop RiskEngine 진입 게이트 미러(daily-loss/DD/gross). qty 확정 후(gross 는 notional 필요).
         blocked = self._entry_risk_gate_blocked(arrival * qty)
         if blocked is not None:
@@ -408,6 +410,7 @@ class ShadowBook:
             return False
         entry_fill = arrival * (1.0 + self._market_slippage_frac(snapshot))  # MARKET BUY: 관측가↑
         prov = self._provenance(candidate)
+        prov["stop_basis"] = stop_basis  # S0D-D0: cohort 측정축(구조 vs ATR)
         if conviction is not None:
             prov["conviction"] = dict(conviction)  # P2: 등급 provenance(ENTRY_SNAPSHOT feature 스탬프)
         return self._open(prov, entry_price=entry_fill, stop=stop, qty=qty, now=now)
@@ -421,21 +424,26 @@ class ShadowBook:
         support_floor: float | None,
         fallback_stop: float | None,
         risk_multiplier: float = 1.0,
-    ) -> tuple[float, int] | None:
-        """진입 (stop, qty) 산출. sizer 주입 시 order_loop 과 동일 ATR sizer(``size_long``: atr_mult x ATR·
-        support_floor lowering·notional cap) → cohort R 분모(per_share_risk=decision-stop)가 실거래와 일치.
-        ATR 부재/비유한이면 0 → size_long invalid_inputs → None(no entry·order_loop 동형). sizer 미주입(기본):
-        scenario_stop(fallback) + nominal R 사이징(byte-identical 기존 경로). None=진입 불가."""
+        structure_stop: float | None = None,
+    ) -> tuple[float, int, str] | None:
+        """진입 (stop, qty, stop_basis) 산출. sizer 주입 시 order_loop 과 동일 ATR sizer(``size_long``:
+        atr_mult x ATR·구조/support_floor·notional cap) → cohort R 분모(per_share_risk=decision-stop)가
+        실거래와 일치. ATR 부재/비유한이면 0 → size_long invalid_inputs → None(no entry·order_loop 동형).
+        ``structure_stop``(S0D-D0): 전략 stop_source 레벨 — sizer 에 넘겨 구조 스톱 도출(support_floor 와
+        상호배타이므로 structure 있으면 support_floor 미전달·order_loop 동형). sizer 미주입(기본):
+        scenario_stop(fallback) + nominal R 사이징(byte-identical·basis="scenario_stop"). None=진입 불가."""
         if self._sizer is not None:
             atr_val = atr if (atr is not None and math.isfinite(atr)) else 0.0
             sizing = self._sizer.size_long(
                 entry_price=decision_price, atr=atr_val, account_equity=self._nominal_equity,
-                tier=classify_market_cap_tier(market_cap_krw), support_floor=support_floor,
+                tier=classify_market_cap_tier(market_cap_krw),
+                support_floor=None if structure_stop is not None else support_floor,
                 risk_multiplier=risk_multiplier,
+                structure_stop=structure_stop,
             )
             if not sizing.sizable:
                 return None
-            return sizing.stop_loss, sizing.qty
+            return sizing.stop_loss, sizing.qty, sizing.stop_basis
         # legacy(sizer 미주입): scenario_stop + nominal R 사이징.
         stop = fallback_stop
         if (
@@ -448,7 +456,7 @@ class ShadowBook:
         qty = self._size(decision_price - stop, risk_multiplier=risk_multiplier)
         if qty < 1:
             return None
-        return stop, qty
+        return stop, qty, "scenario_stop"
 
     def _spread_bps(self, snapshot: PriceSnapshot | None) -> float | None:
         """라이브 bid/ask → 스프레드(bps). 양측·비교차(ask>=bid)·양의 mid 일 때만(signals_assembler 동형). 없으면 None."""
@@ -483,6 +491,7 @@ class ShadowBook:
         support_floor: float | None = None,
         risk_multiplier: float = 1.0,
         conviction: dict | None = None,
+        structure_stop: float | None = None,
     ) -> bool:
         """PULLBACK_LIMIT would_trigger → 앵커(``limit_price``)에 반사실 resting limit ARM(즉시 진입 아님). True=무장.
 
@@ -515,16 +524,20 @@ class ShadowBook:
             decision_price=anchor, atr=atr, market_cap_krw=candidate.market_cap_krw,
             support_floor=support_floor, fallback_stop=candidate.scenario_stop,
             risk_multiplier=risk_multiplier,  # P2: ARM 시점 등급 배수(체결 시 그대로 사용)
+            structure_stop=structure_stop,    # S0D-D0: 전략 구조 스톱(order_loop parity)
         )
         if resolved is None:
             return False
-        stop, qty = resolved
+        stop, qty, stop_basis = resolved
         # P0-1: 진입 게이트는 ARM(약정) 시점에도 적용 — order_loop 이 PULLBACK_LIMIT 제출 전 RiskEngine 을
         # 평가하는 것과 동형(체결(consider_pending)은 이미 낸 주문의 체결이라 재게이트하지 않음·live 동형).
         blocked = self._entry_risk_gate_blocked(anchor * qty)
         if blocked is not None:
             log.info("shadow_arm_risk_blocked", extra={"symbol": sym, "reason": blocked})
             return False
+        _prov = {**self._provenance(candidate), "stop_basis": stop_basis}  # S0D-D0 측정축
+        if conviction is not None:
+            _prov["conviction"] = dict(conviction)
         self.pending_limits[sym] = PendingLimit(
             symbol=sym,
             limit_price=anchor,
@@ -532,10 +545,7 @@ class ShadowBook:
             per_share_risk=anchor - stop,  # 앵커 체결 기준 R 분모(체결 시 _open 이 entry-stop 으로 재계산·일치)
             qty=qty,
             submitted_at=now.isoformat(),
-            provenance=(
-                {**self._provenance(candidate), "conviction": dict(conviction)}
-                if conviction is not None else self._provenance(candidate)
-            ),
+            provenance=_prov,
         )
         self._persist()  # D7: ARM 즉시 durable(미체결 resting limit 도 재시작 생존·다음날 stale-reap)
         return True
@@ -1077,7 +1087,7 @@ class ShadowBook:
             "allowed_playbooks": list(playbooks),
             "strategy_id": pos.strategy_id,  # P1(flow/13 S00): 전략 provenance(레지스트리 조인)
             "conviction": prov.get("conviction"),  # P2: 등급·점수·배수·축 분해(등급별 net-R cohort 입력)
-
+            "stop_basis": prov.get("stop_basis"),  # S0D-D0: 구조 vs ATR 스톱 측정축
             "market_cap_krw": prov.get("market_cap_krw"),
             "scenario_entry": prov.get("scenario_entry"),
             "scenario_stop": prov.get("scenario_stop"),

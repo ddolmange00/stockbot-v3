@@ -133,7 +133,12 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
-from engine.strategy.strategy_spec import parse_disabled_strategies, strategy_disabled
+from engine.strategy.strategy_spec import (
+    parse_disabled_strategies,
+    resolve_stop_source_level,
+    resolve_strategy,
+    strategy_disabled,
+)
 from out_telegram.alerts import (
     BackgroundNotifier,
     TelegramNotifier,
@@ -289,6 +294,10 @@ class EntryEvalRow:
     # = 하위호환(직접 생성 caller/test 무변경; sizer 미주입 ShadowBook 은 무시). OBSERVE_ONLY 텔레메트리.
     atr: float | None = None
     support_floor: float | None = None
+    # S0D-D0(flow/13, 2026-07-03): 전략 stop_source 로 해석한 구조 스톱 기준 레벨(예 orb_low). ShadowBook
+    # 이 이걸로 구조 스톱을 도출(order_loop 과 parity — 같은 순수 함수·같은 candidate). None=미적용
+    # (기존 tier ATR / support_floor 경로). Optional·하위호환.
+    structure_stop: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -806,6 +815,7 @@ def _run_shadow_step(
                     c, snap, would_trigger=True, now=now,
                     intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
                     atr=ev.atr, support_floor=ev.support_floor,  # 2.6-④ ATR sizer stop
+                    structure_stop=ev.structure_stop,  # S0D-D0: 전략 구조 스톱(order_loop parity)
                     # P2: graded conviction — 사이징 배수 + 측정 provenance(등급별 net-R cohort 입력)
                     risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
                     conviction={
@@ -881,10 +891,15 @@ def _dry_run_entry(
         rvol_band=activation.rvol_band,
         params=obs.conviction_params,
     )
+    # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
+    _primary_pb = candidate.allowed_playbooks[0] if candidate.allowed_playbooks else None
+    _structure_stop = resolve_stop_source_level(
+        resolve_strategy(_primary_pb) if _primary_pb else None, candidate.key_levels
+    )
     # P3: 컨텍스트 배수(order_loop parity — 같은 순수 함수·같은 입력 소스).
     ctx_mults = context_multipliers(
         conviction,
-        playbook=candidate.allowed_playbooks[0] if candidate.allowed_playbooks else None,
+        playbook=_primary_pb,
         kospi_regime_state=kospi_regime_state,
         realized_vol_annual_pct=kospi_realized_vol_pct,
         params=obs.context_mult_params,
@@ -930,6 +945,7 @@ def _dry_run_entry(
         # (sizer 주입 시)이 scenario_stop 대신 order_loop 과 동일한 ATR sizer stop 도출 → cohort R 분모 일치.
         atr=obs.indicators.get_atr(candidate.symbol),
         support_floor=watch.support_floor,
+        structure_stop=_structure_stop,  # S0D-D0: ShadowBook 이 구조 스톱 도출(order_loop parity)
     )
 
 
@@ -1660,6 +1676,11 @@ def main(argv: list[str] | None = None) -> None:
         atr_mult_fallback=settings.get_float("SIZING_ATR_MULT_FALLBACK", _sz_def.atr_mult_fallback),
         zone_stop_buffer_atr=settings.get_float(
             "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
+        ),
+        # S0D-D0: 구조 스톱 버퍼·ATR 최소거리 floor (order_loop 과 SAME env·단일소스).
+        structure_buffer_atr=settings.get_float("STRUCTURE_BUFFER_ATR", _sz_def.structure_buffer_atr),
+        structure_floor_atr_mult=settings.get_float(
+            "STRUCTURE_FLOOR_ATR_MULT", _sz_def.structure_floor_atr_mult
         ),
     )
     shadow_book = ShadowBook(

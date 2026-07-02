@@ -13,6 +13,7 @@ enabled 기본 = **true** (대표님 2026-07-02 — shadow 는 실자본이 아�
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -23,11 +24,16 @@ if TYPE_CHECKING:  # annotation 전용 — engine.position 패키지와의 순�
 
 _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 
+# S0D-D0(flow/13, 2026-07-03): 손절을 구조 레벨 기반으로 배치할 때 참조할 KeyLevels 필드 화이트리스트
+# (대표님 지시 [[feedback-dynamic-entry-exit-20260703]] — 하드코딩 ATR 단독 금지·구조가 1차 기준).
+# 어휘 강제로 오타/미배선 필드를 boot fail-loud 로 차단.
+_STOP_SOURCES = frozenset({"orb_low", "support_zone_lo", "support"})
+
 
 @dataclass(frozen=True)
 class StrategySpec:
-    """전략 1개의 선언. ``manage``/``grade_risk_mult`` = None 이면 글로벌 기본(오버라이드 0 =
-    기존 동작 byte-identical). 값 오버라이드는 각 전략 트랙(S01~)의 research/plan 을 거쳐 설정."""
+    """전략 1개의 선언. ``manage``/``grade_risk_mult``/``stop_source`` = None 이면 글로벌 기본
+    (오버라이드 0 = 기존 동작 byte-identical). 값 오버라이드는 각 전략 트랙(S01~)의 research/plan 을 거쳐 설정."""
 
     strategy_id: str                     # flow/13 카탈로그와 1:1 (예: "S01_orb")
     playbooks: tuple[str, ...]           # 이 전략이 소유한 playbook (PLAYBOOKS ⊆ 강제)
@@ -35,6 +41,10 @@ class StrategySpec:
     enabled: bool = True                 # 기본 true — false = 격리·수리 중
     manage: ManageParams | None = None   # 전략별 관리 오버라이드 (P4 훅·None=글로벌)
     grade_risk_mult: dict[str, float] | None = None  # 전략별 등급 배수 오버라이드 (P2·None=공통)
+    # S0D-D0: 이 전략의 손절 기준 구조 레벨(KeyLevels 필드명·∈ _STOP_SOURCES). None = 기존 tier
+    # ATR 배수 스톱(byte-identical). 예: S01_orb="orb_low"(레인지 하단). 사이저가 구조-버퍼와 ATR
+    # 최소거리 floor 중 넓은 쪽을 택함(risk_sizer.size_long).
+    stop_source: str | None = None
 
     def __post_init__(self) -> None:
         if not self.strategy_id.strip():
@@ -51,12 +61,17 @@ class StrategySpec:
                 f"StrategySpec {self.strategy_id}: archetype {self.archetype!r} "
                 f"not in {sorted(_ARCHETYPES)}"
             )
+        if self.stop_source is not None and self.stop_source not in _STOP_SOURCES:
+            raise ValueError(
+                f"StrategySpec {self.strategy_id}: stop_source {self.stop_source!r} "
+                f"not in {sorted(_STOP_SOURCES)}"
+            )
 
 
 # 카탈로그 SSOT = flow/13_strategies/00_OVERVIEW.md §2 (S01~S08). playbook→전략 매핑은 유일해야
 # 하며(아래 역인덱스가 중복 시 import 시점 fail-loud), 9개 playbook 전부가 정확히 한 전략에 속한다.
 STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
-    StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT"),
+    StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", stop_source="orb_low"),
     StrategySpec("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "RECLAIM"),
     StrategySpec("S03_pullback", ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY"), "PULLBACK"),
     StrategySpec("S04_swing_breakout", ("SWING_BREAKOUT",), "BREAKOUT"),
@@ -89,6 +104,23 @@ def resolve_strategy(playbook: str) -> StrategySpec | None:
     """primary playbook → StrategySpec. 미등록 playbook = None (전략 레이어 밖 — 게이트 없음:
     None 을 차단으로 해석하지 말 것 — 조용한 무거래 침묵 금지)."""
     return _BY_PLAYBOOK.get(playbook)
+
+
+def resolve_stop_source_level(spec: StrategySpec | None, key_levels: object) -> float | None:
+    """S0D-D0: ``spec.stop_source`` 필드명으로 후보 ``key_levels`` 의 구조 스톱 레벨 값을 뽑는다.
+
+    spec/stop_source 부재·레벨 부재·비유한·<=0 → **None**(honest — 호출부는 기존 tier ATR 경로로
+    fallback). 순수 함수 — order/observe/shadow 가 같은 candidate.key_levels 로 같은 값을 얻어 parity.
+    (key_levels 는 KeyLevels dataclass; getattr 로 duck-type 접근.)"""
+    if spec is None or spec.stop_source is None:
+        return None
+    level = getattr(key_levels, spec.stop_source, None)
+    if level is None or not isinstance(level, (int, float)):
+        return None
+    val = float(level)
+    if not math.isfinite(val) or val <= 0.0:
+        return None
+    return val
 
 
 def parse_disabled_strategies(raw: str | None) -> frozenset[str]:

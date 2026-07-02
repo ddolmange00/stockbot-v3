@@ -283,3 +283,89 @@ def test_risk_multiplier_invalid_is_no_entry():
         r = s.size_long(entry_price=70_000, atr=500, account_equity=10_000_000,
                         tier="large", risk_multiplier=bad)
         assert r.sizable is False and r.reason == "invalid_inputs"
+
+
+# --------------------------------------------------------------------------- #
+# S0D-D0: 전략별 구조 스톱 훅 (structure_stop)
+# --------------------------------------------------------------------------- #
+
+def test_structure_defaults():
+    p = SizingParams()
+    assert p.structure_buffer_atr == 0.4
+    assert p.structure_floor_atr_mult == 0.3
+
+
+def test_structure_stop_none_byte_identical():
+    # structure_stop=None → 기존 tier ATR 경로 완전 불변(핀).
+    kw = {"entry_price": 10_000, "atr": 300, "account_equity": 10_000_000, "tier": "mega"}
+    base = _sizer(max_position_pct=1000.0).size_long(**kw)
+    same = _sizer(max_position_pct=1000.0).size_long(**kw, structure_stop=None)
+    assert (base.stop_loss, base.per_share_risk, base.qty) == (same.stop_loss, same.per_share_risk, same.qty)
+    assert base.stop_basis == same.stop_basis == "atr_tier"
+
+
+def test_structure_stop_binding_widens_stop_below_tier():
+    # entry=10000·atr=300·mega(1.0) → atr_stop=9700. structure_stop=9500(orb_low)
+    # → structure=9500-0.4*300=9380 vs floor_cap=10000-0.3*300=9910. min=9380(structure binding).
+    s = _sizer(max_position_pct=1000.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", structure_stop=9_500)
+    assert s.stop_loss == 9_380.0
+    assert s.per_share_risk == 620.0
+    assert s.stop_basis == "structure"
+
+
+def test_structure_floor_cap_binds_when_structure_too_tight():
+    # structure_stop=9950(entry 바로 밑) → structure=9950-0.4*300=9830 vs floor_cap=9910.
+    # min=9830? 9830<9910 → structure binding. 더 타이트하려면 structure_stop을 entry에 더 붙임.
+    # structure_stop=9990 → structure=9990-120=9870 vs floor_cap=9910 → 9870 (still structure).
+    # floor cap이 binding하려면 structure-buffer > floor_cap: structure_stop=9995,buffer작게.
+    s = _sizer(max_position_pct=1000.0, structure_buffer_atr=0.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", structure_stop=9_990)
+    # structure=9990-0=9990 vs floor_cap=10000-0.3*300=9910 → min=9910 (floor cap binding, 과타이트 방지)
+    assert s.stop_loss == 9_910.0
+    assert s.stop_basis == "structure_floor"
+
+
+def test_structure_stop_above_entry_falls_back_to_tier():
+    # structure_stop >= entry → 무시, 순수 tier ATR 경로.
+    s = _sizer(max_position_pct=1000.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", structure_stop=10_500)
+    assert s.stop_loss == 9_700.0 and s.stop_basis == "atr_tier"
+
+
+def test_structure_stop_nonfinite_or_nonpositive_falls_back():
+    import math as _m
+    for bad in (_m.nan, _m.inf, 0.0, -100.0):
+        s = _sizer(max_position_pct=1000.0).size_long(
+            entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", structure_stop=bad)
+        assert s.stop_loss == 9_700.0 and s.stop_basis == "atr_tier"
+
+
+def test_structure_and_support_floor_mutually_exclusive():
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        _sizer().size_long(entry_price=10_000, atr=300, account_equity=10_000_000,
+                           tier="mega", structure_stop=9_500, support_floor=9_400)
+
+
+def test_support_floor_binding_basis_label():
+    # support_floor 경로가 실제로 stop을 내리면 basis="atr_tier+floor", 아니면 "atr_tier".
+    lowered = _sizer(max_position_pct=1000.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=9_000)
+    assert lowered.stop_basis == "atr_tier+floor"  # 9000-0.5*300=8850 < 9700
+    high = _sizer(max_position_pct=1000.0).size_long(
+        entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=9_900)
+    assert high.stop_basis == "atr_tier"  # 9900-150=9750 > 9700 → floor 미발동
+
+
+def test_structure_stop_too_deep_no_entry():
+    # structure_stop이 아주 깊어(큰 buffer) stop<=0 → no_entry.
+    s = _sizer(structure_buffer_atr=40.0).size_long(
+        entry_price=1_000, atr=300, account_equity=10_000_000, tier="mega", structure_stop=900)
+    assert s.sizable is False
+
+
+def test_structure_params_validation():
+    with pytest.raises(ValueError):
+        SizingParams(structure_buffer_atr=-0.1)
+    with pytest.raises(ValueError):
+        SizingParams(structure_floor_atr_mult=0.0)  # floor는 양수여야 의미

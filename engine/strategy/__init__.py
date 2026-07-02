@@ -4,7 +4,9 @@ from engine.strategy.strategy_spec import (
     STRATEGY_REGISTRY,
     StrategySpec,
     parse_disabled_strategies,
+    resolve_stop_source_level,
     resolve_strategy,
+    resolve_strategy_id,
     strategy_disabled,
 )
 
@@ -12,6 +14,8 @@ __all__ = [
     "STRATEGY_REGISTRY",
     "StrategySpec",
     "parse_disabled_strategies",
+    "resolve_stop_source_level",
     "resolve_strategy",
+    "resolve_strategy_id",
     "strategy_disabled",
 ]
