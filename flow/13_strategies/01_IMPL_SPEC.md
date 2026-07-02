@@ -12,7 +12,7 @@
 
 ---
 
-## 단계 0 — D0: 전략별 구조 스톱 훅 (order-adjacent·검수 필수)
+## 단계 0 — D0: 전략별 구조 스톱 훅 ✅ 완료(2026-07-03·검수 PROVISIONAL-PASS→FINDING 반영·ATR floor 잉여 제거)
 
 **목표**: 손절 = 구조 레벨(orb_low·지지 zone) 기반 + ATR 최소거리 가드. S01 이 첫 소비자.
 

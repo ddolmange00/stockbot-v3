@@ -27,7 +27,7 @@
    구조 스톱 훅 — S01 stop 이 첫 소비자) → S01-Q2(EOD+S03 분리) → **D1**(선제 손절) →
    **D3**(TranchePlan shadow 배선+앞당김) → D2(구조 tighten)·D4(저항 zone TP)는 후순위.
 
-## D0 — 전략별 구조 스톱 훅 (사이저)
+## D0 — 전략별 구조 스톱 훅 (사이저) ✅ 완료(2026-07-03·`8f030e1`+`641e39e`검수반영)
 
 - [ ] StrategySpec `stop_source: str | None`(None=현행 ATR×tier) + `stop_buffer_atr: float = 0.4`.
 - [ ] 사이저: `size_long(..., structure_stop: float | None)` — 호출부가 stop_source 레벨 해석
