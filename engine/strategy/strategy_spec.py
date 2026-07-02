@@ -42,9 +42,12 @@ class StrategySpec:
     manage: ManageParams | None = None   # 전략별 관리 오버라이드 (P4 훅·None=글로벌)
     grade_risk_mult: dict[str, float] | None = None  # 전략별 등급 배수 오버라이드 (P2·None=공통)
     # S0D-D0: 이 전략의 손절 기준 구조 레벨(KeyLevels 필드명·∈ _STOP_SOURCES). None = 기존 tier
-    # ATR 배수 스톱(byte-identical). 예: S01_orb="orb_low"(레인지 하단). 사이저가 구조-버퍼와 ATR
-    # 최소거리 floor 중 넓은 쪽을 택함(risk_sizer.size_long).
+    # ATR 배수 스톱(byte-identical). 예: S01_orb="orb_low"(레인지 하단). 사이저가 구조-버퍼로 배치
+    # (risk_sizer.size_long·버퍼가 곧 최소거리 보장자).
     stop_source: str | None = None
+    # S01-Q2(flow/13, 2026-07-03): 단타 전략은 장마감 연속체결 종료(15:20) 직전 강제청산
+    # (research S01-01 Q3: 15:19 하드컷·동시호가 반전 회피). 스윙/이벤트는 False(오버나이트 허용).
+    eod_flatten: bool = False
 
     def __post_init__(self) -> None:
         if not self.strategy_id.strip():
@@ -71,11 +74,14 @@ class StrategySpec:
 # 카탈로그 SSOT = flow/13_strategies/00_OVERVIEW.md §2 (S01~S08). playbook→전략 매핑은 유일해야
 # 하며(아래 역인덱스가 중복 시 import 시점 fail-loud), 9개 playbook 전부가 정확히 한 전략에 속한다.
 STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
-    StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", stop_source="orb_low"),
-    StrategySpec("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "RECLAIM"),
-    StrategySpec("S03_pullback", ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY"), "PULLBACK"),
+    # 단타(intraday) 전략 = eod_flatten=True(15:19 하드컷). S03 은 단타/스윙 눌림을 분리(S01-Q2 결정):
+    # 한 전략에 묶으면 단타 전용 규칙(EOD)을 못 실어서 → 의미상으로도 별개 전략.
+    StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", stop_source="orb_low", eod_flatten=True),
+    StrategySpec("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "RECLAIM", eod_flatten=True),
+    StrategySpec("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "PULLBACK", eod_flatten=True),
+    StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK"),
     StrategySpec("S04_swing_breakout", ("SWING_BREAKOUT",), "BREAKOUT"),
-    StrategySpec("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "BREAKOUT"),
+    StrategySpec("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "BREAKOUT", eod_flatten=True),
     StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK"),
     StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK"),
     StrategySpec("S08_event_continuation", ("EVENT_CONTINUATION",), "BREAKOUT"),

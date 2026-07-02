@@ -31,6 +31,7 @@ from pathlib import Path
 from engine.entry.entry_decider import TriggerIntent
 from engine.entry.limit_reaper import ReapTrigger, decide_stale_timeout
 from engine.exit_attribution import TradeJournalWriter, map_exit_reason
+from engine.position.eod_flatten import EodFlattenParams, eod_flatten_due
 from engine.position.models import (
     ManageContext,
     ManageParams,
@@ -62,7 +63,7 @@ from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.kr_tick import round_to_kr_tick
 from engine.shared.utils.time_utils import market_trading_date
-from engine.strategy.strategy_spec import resolve_strategy
+from engine.strategy.strategy_spec import resolve_strategy, resolve_strategy_id
 
 log = logging.getLogger(__name__)
 
@@ -172,6 +173,7 @@ class ShadowBook:
         daily_loss_limit_pct: float | None = None,
         cumulative_drawdown_limit_pct: float | None = None,
         max_gross_exposure_pct: float | None = None,
+        eod_flatten_params: EodFlattenParams | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -228,6 +230,8 @@ class ShadowBook:
             raise ValueError(f"stale_proximity_r must be finite > 0, got {stale_proximity_r!r}")
         self._stale_ticks = int(stale_ticks)
         self._stale_proximity_r = float(stale_proximity_r)
+        # S01-Q2: 단타 전략 장마감 강제청산 컷오프(15:19). None=기본. observe main 이 env EOD_FLATTEN_HHMM 주입.
+        self._eod_params = eod_flatten_params or EodFlattenParams()
         # P0-1(슬라이스 2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD /
         # gross-exposure. None = RiskParams default(단일 소스·max_positions 와 동형). observe main() 이
         # order_loop 과 같은 env(DAILY_LOSS_LIMIT_PCT 등)를 주입 → 게이트 없인 shadow net-R 이 실계좌 대비
@@ -990,6 +994,48 @@ class ShadowBook:
         self._force_full_exit(
             symbol, sp, exit_price=last, reason=ExitReason.DATA_STALE_FORCED_EXIT, now=now,
         )
+
+    # ------------------------------------------------------------------ S01-Q2: 장마감 강제청산(단타)
+    def consider_eod(self, now: datetime, snapshots: dict[str, PriceSnapshot | None]) -> None:
+        """단타(eod_flatten) 전략의 보유 포지션·미체결 사다리를 컷오프(15:19) 이후 정리(book-level 시각
+        sweep). 포지션 = priced 시 관측가로 강제 완전청산(SESSION_FORCED_FLAT·slippage·alpha_eligible
+        유지); unpriced 는 다음 priced 패스(stale-protection 백스톱). pending = 가격-독립 reap(15:19 후
+        신규 체결 없음). 스윙/이벤트(eod_flatten=False)·strategy_id 미상(구 포지션)은 무접촉.
+
+        stale-protection 선례 동형(루프 레벨·시각 판정). 컷오프 미도달이면 즉시 return(무비용 fast-path)."""
+        if not eod_flatten_due(now, self._eod_params):
+            return
+        # 포지션: eod 대상 + priced → 강제 완전청산. list()로 스냅(청산이 dict pop).
+        for symbol in list(self.positions):
+            sp = self.positions.get(symbol)
+            if sp is None:
+                continue
+            spec = (
+                resolve_strategy_id(sp.position.strategy_id)
+                if sp.position.strategy_id is not None else None
+            )
+            if spec is None or not spec.eod_flatten:
+                continue
+            snap = snapshots.get(symbol)
+            if snap is None or not snap.has_finite_price():
+                continue  # unpriced — 다음 priced 패스(stale-protection 백스톱)
+            self._rotate_partition(now)
+            self._force_full_exit(
+                symbol, sp, exit_price=snap.price, reason=ExitReason.SESSION_FORCED_FLAT, now=now,
+            )
+        # 미체결 resting limit: eod 대상 전략은 reap(15:19 후 신규 체결 없음·가격 독립).
+        reaped = False
+        for symbol in list(self.pending_limits):
+            pl = self.pending_limits.get(symbol)
+            if pl is None:
+                continue
+            pbs = pl.provenance.get("allowed_playbooks") or []
+            spec = resolve_strategy(str(pbs[0])) if pbs else None
+            if spec is not None and spec.eod_flatten:
+                del self.pending_limits[symbol]
+                reaped = True
+        if reaped:
+            self._persist()
 
     def _force_full_exit(
         self, symbol: str, sp: ShadowPosition, *, exit_price: float, reason: ExitReason, now: datetime,

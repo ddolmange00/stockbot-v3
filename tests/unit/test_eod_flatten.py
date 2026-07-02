@@ -1,0 +1,145 @@
+"""S01-Q2 (flow/13) — 단타 전략 장마감 강제청산 (EodFlattenParams·ShadowBook.consider_eod).
+
+순수 판정 + shadow book-level sweep: 컷오프(15:19) 이후 eod 전략 포지션 flatten(SESSION_FORCED_FLAT·
+alpha_eligible 유지)·pending reap. 스윙/이벤트·strategy_id 미상은 무접촉. unpriced는 다음 패스.
+"""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, time
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from engine.entry.entry_decider import TriggerIntent
+from engine.exit_attribution import trade_event_partition_paths
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+from engine.position.eod_flatten import (
+    EodFlattenParams,
+    eod_flatten_due,
+    parse_eod_flatten_params,
+)
+from engine.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from engine.shared.contracts.feed_models import PriceSnapshot
+from engine.shared.utils.time_utils import market_trading_date
+
+_KST = ZoneInfo("Asia/Seoul")
+
+
+# ----------------------------------------------------------------- 순수 판정
+def test_eod_flatten_due_boundary():
+    p = EodFlattenParams()
+    assert p.cutoff == time(15, 19)
+    assert eod_flatten_due(datetime(2026, 7, 6, 15, 18, 59, tzinfo=_KST), p) is False
+    assert eod_flatten_due(datetime(2026, 7, 6, 15, 19, 0, tzinfo=_KST), p) is True
+    # UTC 입력도 KST 변환(15:19 KST = 06:19 UTC)
+    assert eod_flatten_due(datetime(2026, 7, 6, 6, 19, tzinfo=UTC), p) is True
+    assert eod_flatten_due(datetime(2026, 7, 6, 6, 18, tzinfo=UTC), p) is False
+
+
+def test_parse_eod_flatten_params():
+    assert parse_eod_flatten_params(None).cutoff == time(15, 19)
+    assert parse_eod_flatten_params("1510").cutoff == time(15, 10)
+    with pytest.raises(ValueError):
+        parse_eod_flatten_params("1530")  # >= 15:20 종료
+    with pytest.raises(ValueError):
+        parse_eod_flatten_params("0800")  # < 09:00
+    with pytest.raises(ValueError):
+        parse_eod_flatten_params("bad")
+
+
+# ----------------------------------------------------------------- shadow sweep
+def _cand(symbol: str, playbook: str) -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=(playbook,),
+        key_levels=KeyLevels(orb_high=72000.0, orb_low=70000.0, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        market_cap_krw=5.0e11,
+        scenario_entry=72000.0, scenario_stop=68000.0, scenario_target=80000.0,
+    )
+
+
+def _snap(symbol: str, price: float = 72000.0) -> PriceSnapshot:
+    return PriceSnapshot(symbol=symbol, ts_iso="2026-07-06T05:00:00+00:00", price=price)
+
+
+def _book(tmp_path) -> ShadowBook:
+    return ShadowBook(
+        tmp_path, run_id="counterfactual-20260706-eod",
+        session_date=market_trading_date("KR", datetime(2026, 7, 6, 5, 0, tzinfo=UTC)),
+    )
+
+
+_ENTRY_NOW = datetime(2026, 7, 6, 5, 0, 0, tzinfo=UTC)   # 14:00 KST — 진입
+_CUT_NOW = datetime(2026, 7, 6, 6, 30, 0, tzinfo=UTC)    # 15:30 KST — 컷오프 지남
+_PRE_NOW = datetime(2026, 7, 6, 6, 10, 0, tzinfo=UTC)    # 15:10 KST — 컷오프 전
+
+
+def _enter(book, symbol, playbook, now=_ENTRY_NOW):
+    return book.consider_entry(
+        _cand(symbol, playbook), _snap(symbol), would_trigger=True, now=now,
+    )
+
+
+def test_eod_flattens_day_strategy_position(tmp_path):
+    book = _book(tmp_path)
+    assert _enter(book, "005930", "INTRADAY_ORB")  # S01_orb eod_flatten=True
+    book.consider_eod(_CUT_NOW, {"005930": _snap("005930", 71000.0)})
+    assert "005930" not in book.positions  # 강제청산됨
+    # SESSION_FORCED_FLAT·alpha_eligible 유지 확인
+    events = []
+    for path in trade_event_partition_paths(tmp_path):
+        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    closed = next(e for e in events if e["event_type"] == "TRADE_CLOSED")
+    assert closed["payload"]["exit_reason"] == "SESSION_FORCED_FLAT"
+
+
+def test_eod_untouches_swing_strategy(tmp_path):
+    book = _book(tmp_path)
+    assert _enter(book, "000660", "SWING_BREAKOUT")  # S04 eod_flatten=False
+    book.consider_eod(_CUT_NOW, {"000660": _snap("000660")})
+    assert "000660" in book.positions  # 스윙은 오버나이트 허용
+
+
+def test_eod_noop_before_cutoff(tmp_path):
+    book = _book(tmp_path)
+    assert _enter(book, "005930", "INTRADAY_ORB")
+    book.consider_eod(_PRE_NOW, {"005930": _snap("005930")})  # 15:10 — 아직
+    assert "005930" in book.positions
+
+
+def test_eod_unpriced_position_deferred(tmp_path):
+    book = _book(tmp_path)
+    assert _enter(book, "005930", "INTRADAY_ORB")
+    book.consider_eod(_CUT_NOW, {"005930": None})  # 가격 결손 → 다음 패스
+    assert "005930" in book.positions
+
+
+def test_eod_reaps_day_pending_limit(tmp_path):
+    book = _book(tmp_path)
+    # 단타 눌림(S03d) resting limit 무장
+    armed = book.consider_entry(
+        _cand("005930", "INTRADAY_PULLBACK_RETEST"), _snap("005930"), would_trigger=True,
+        now=_ENTRY_NOW, intent=TriggerIntent.PULLBACK_LIMIT, limit_price=71000.0,
+    )
+    assert armed and "005930" in book.pending_limits
+    book.consider_eod(_CUT_NOW, {"005930": _snap("005930")})
+    assert "005930" not in book.pending_limits  # reaped
+
+
+def test_eod_untouches_swing_pending(tmp_path):
+    book = _book(tmp_path)
+    armed = book.consider_entry(
+        _cand("000660", "SWING_PULLBACK_BUY"), _snap("000660"), would_trigger=True,
+        now=_ENTRY_NOW, intent=TriggerIntent.PULLBACK_LIMIT, limit_price=71000.0,
+    )
+    assert armed and "000660" in book.pending_limits
+    book.consider_eod(_CUT_NOW, {"000660": _snap("000660")})
+    assert "000660" in book.pending_limits  # 스윙 눌림은 유지

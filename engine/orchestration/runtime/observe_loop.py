@@ -102,6 +102,7 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
 )
+from engine.position.eod_flatten import parse_eod_flatten_params
 from engine.position.models import ManageParams
 from engine.risk.kill_switch import read_active
 from engine.risk.risk_engine import RiskParams
@@ -781,6 +782,9 @@ def _run_shadow_step(
         except Exception as exc:  # 한 종목 결함이 나머지 종목/단계를 막지 않게(관찰 보호·honest 로그)
             log.warning("shadow_symbol_failed", extra={"symbol": symbol, "error": repr(exc)})
 
+    # 0.5) S01-Q2 EOD 강제청산(단타): manage 前 — 컷오프(15:19) 이후 eod 전략 포지션 flatten + pending
+    #    reap. order_loop PROTECT 루프가 manage 디스패치 前 eod 판정하는 것과 동형. book-level 시각 sweep.
+    _guard("__eod__", lambda: shadow_book.consider_eod(now, snapshots))
     # 1) manage/exit (protect first) — list() snapshot: consider_manage may del the symbol on full close.
     #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection: 연속 blind 카운트,
     #    danger-zone 지속 시 선제 flatten — order_loop _stale_protection 미러). 둘 다 session 무관(보호 경로).
@@ -1715,6 +1719,8 @@ def main(argv: list[str] | None = None) -> None:
         max_gross_exposure_pct=settings.get_float(
             "MAX_GROSS_EXPOSURE_PCT", RiskParams().max_gross_exposure_pct
         ),
+        # S01-Q2: 단타 전략 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). order_loop 과 SAME env.
+        eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
     )
 
     run_observe_loop(

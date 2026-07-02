@@ -66,8 +66,22 @@ def test_spec_rejects_unknown_playbook_and_archetype():
 
 def test_resolve_strategy():
     assert resolve_strategy("INTRADAY_ORB").strategy_id == "S01_orb"
-    assert resolve_strategy("SWING_PULLBACK_BUY").strategy_id == "S03_pullback"
+    # S01-Q2: S03 분리 — 단타 눌림(S03d)·스윙 눌림(S03s)이 별개 전략(EOD 규칙 차등).
+    assert resolve_strategy("INTRADAY_PULLBACK_RETEST").strategy_id == "S03d_pullback_day"
+    assert resolve_strategy("SWING_PULLBACK_BUY").strategy_id == "S03s_pullback_swing"
     assert resolve_strategy("UNKNOWN_PB") is None
+
+
+def test_eod_flatten_flags():
+    # 단타 계열 = eod_flatten True, 스윙/이벤트 = False.
+    from engine.strategy.strategy_spec import resolve_strategy_id
+    day = {"S01_orb", "S02_vwap_reclaim", "S03d_pullback_day", "S05_momentum_chase"}
+    swing_event = {"S03s_pullback_swing", "S04_swing_breakout", "S06_trend_follow",
+                   "S07_gap_fill", "S08_event_continuation"}
+    for sid in day:
+        assert resolve_strategy_id(sid).eod_flatten is True, sid
+    for sid in swing_event:
+        assert resolve_strategy_id(sid).eod_flatten is False, sid
 
 
 # ----------------------------------------------------------------- 격리 스위치
