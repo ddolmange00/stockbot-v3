@@ -173,3 +173,20 @@ def test_manage_params_resolve_per_strategy(monkeypatch):
     # 미등록 id = 글로벌 기본(fail-open 아님·글로벌로 관리 지속)
     unknown = pm.manage(_pos("S00_unknown"), ctx)
     assert unknown.action.value == base.action.value
+
+
+def test_live_store_roundtrips_strategy_id():
+    # S2-1(안전검수): 라이브 재시작이 전략별 manage 라벨을 잃으면 무음으로 글로벌 전환 → 왕복 핀.
+    from engine.position.models import Position, PositionState
+    from engine.position.position_store import _position_from_dict, _position_to_dict
+
+    pos = Position(
+        run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
+        per_share_risk=1_000.0, qty_initial=10, qty_open=10, current_stop=9_000.0,
+        high_water_price=10_000.0, state=PositionState.INITIAL_RISK, strategy_id="S01_orb",
+    )
+    assert _position_from_dict(_position_to_dict(pos)).strategy_id == "S01_orb"
+    # 구파일(키 부재) 하위호환 = None
+    d = _position_to_dict(pos)
+    d.pop("strategy_id")
+    assert _position_from_dict(d).strategy_id is None

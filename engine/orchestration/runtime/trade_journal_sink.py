@@ -304,6 +304,14 @@ class TradeJournalSink:
                 "risk_score": getattr(dec, "risk_score", None),
                 "soft_penalty_codes": list(getattr(dec, "soft_penalty_codes", ()) or ()),
             }
+            # P2(flow/13 S00·S3-5): live 저널에도 등급 스탬프 — grade_cohorts by_grade 축이 shadow
+            # 표본만 보는 측정 비대칭 해소(라이브 전환 시 등급 캘리브레이션 연속성).
+            _grade = getattr(dec, "conviction_grade", None)
+            if _grade is not None:
+                feature_snapshot["conviction"] = {"grade": _grade}
+            _strat = getattr(dec, "strategy_id", None)
+            if _strat is not None:
+                feature_snapshot["strategy_id"] = _strat
             return EntrySnapshot(
                 trade_id=trade_id,
                 symbol=pos.symbol,

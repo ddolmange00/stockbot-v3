@@ -476,6 +476,7 @@ def _recover_position_from_intent(
             current_stop=stop,
             high_water_price=fill_price,
             state=PositionState.INITIAL_RISK,
+            strategy_id=intent.strategy_id,  # P4: 재입양 포지션도 전략별 manage 유지(S2-2)
         )
     except PositionError:
         return None
@@ -2098,7 +2099,7 @@ def _evaluate_and_submit_entry(
                 # EQUITY_SOURCE_STALE로 신규 진입 PAUSE(보유 관리 불변). caller가 equity_stale로 세움.
                 equity_source_stale=equity_source_stale,
             ),
-            rr_ratio=None,  # rr_checked=False -> decider downsizes, never blocks
+            rr_ratio=None,  # rr 산출 미배선 → rr_checked=False 기록만(P2: downsize 없음·차단 없음)
         )
     else:
         risk = RiskResult.passed((), rr_checked=False)
@@ -2209,6 +2210,7 @@ def _submit_entry_buy(
         order_id=order_id, symbol=symbol, qty=qty, stop_loss=decision.stop_loss,
         run_id=runtime.run_id, created_at_utc=created, broker_order_no=None,
         commit_price=commit_price,
+        strategy_id=decision.strategy_id,  # P4: crash-window rebuild 전략 라벨 보존(S2-2)
     )
 
     try:
