@@ -4,7 +4,19 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-03 S01 Q0·Q1 구현 완료 — 다음 S0D-D0(구조 스톱 훅)]**
+현재: **[2026-07-03 S0D-D0·S01-Q2 구현+검수 완료 (Opus 구현 세션) — 다음 D1 선제 손절]**
+대표님 지시: 설계(Fable)→구현(Opus) 분리. 구현 스펙 = `flow/13_strategies/01_IMPL_SPEC.md`(D0/Q2/D1/D3/Q3).
+**D0 구조 스톱 훅 ✅**(`8f030e1`+`641e39e`): 손절=orb_low(레인지 하단)-버퍼 → 하드코딩 ATR 단독 탈피
+(대표님 [[feedback-dynamic-entry-exit-20260703]]). StrategySpec.stop_source·size_long(structure_stop)·
+order/observe/shadow parity·stop_basis 측정축. 검수 v3-safety PROVISIONAL-PASS+narrow TRUE→FINDING-1
+(ATR floor가 buffer와 잉여)**근본 제거**(원칙D). **Q2 단타 EOD 15:19 청산+S03분리 ✅**(`0a435f1`shadow·
+`96acdd9`live·`5359e65`검수반영): 단타(S01/S02/S03d/S05)=장마감 연속체결 前 강제청산·스윙/이벤트=오버
+나이트. S03→S03d(단타)/S03s(스윙) 분리. engine/position/eod_flatten.py(순수)·ShadowBook.consider_eod·
+order_tick PROTECT EOD 블록·기존 SESSION_FORCED_FLAT 재사용. 검수 v3-safety **PASS(S0/S1/S2 없음·8계약)**
+→S3 2건 수정(per-symbol 격리·spread-aware slippage)·2건 점화게이트 defer. **S01-Q0/Q1 ✅**(`798839f`
+ORB 트리거 dead 결함 수정·`05ec409` 09:06 슬롯). pytest 4653→4716(+63)·전 커밋 green·lint clean.
+**다음 = D1(선제 손절 3중게이트: "손절선 도달 前 하락 시그널이면 미리 손절"·신규 청산경로→deep-review)
+→ D3(1차/2차 사다리+앞당김) → Q3(측정·persist).** 검수=self-reviewed, no cross-model.
 **S01-Q0 ✅(`798839f`)**: ORB 이중 dead 결함 수정 — orb 레벨·INTRADAY_ORB playbook 생산자 0(구
 measure-first 연기) → intraday_vote 가 **5분 레인지**(트리거 SSOT)를 레벨+진입권한으로 emit·15분은
 측정 레벨 병행·**자격 게이트**(마지막가 ∈ [하단, 상단x1.035] — PLAYBOOK_ORDER 1순위 hijack 차단)·
