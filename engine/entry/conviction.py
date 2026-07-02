@@ -87,15 +87,13 @@ def grade_entry(
     entry_price: float,
     trigger_level: float | None,
     rvol_band: str | None,
-    kospi_regime_state: str | None,
     params: ConvictionParams | None = None,
 ) -> ConvictionGrade:
-    """5축 결정론 점수 → 등급. 전 입력이 이미 계산되는 실존 신호(원칙 A — plan §P2-1 표):
+    """4축 결정론 점수 → 등급(**종목 셋업 질만** — 시장 레짐은 P3 컨텍스트 연속 배수가 전담,
+    grade 축과 이중계상 금지). 전 입력이 이미 계산되는 실존 신호(원칙 A — plan §P2-1 표):
 
     ①레벨 confluence(``key_levels.support_zone_count``) ②rvol 밴드(activation ``rvol_band``)
-    ③종목 추세(``engine_votes`` STOCK_TREND_*) ④확장도(진입가 vs 트리거 레벨 %) ⑤레짐 정합
-    (kospi 3-state x StrategySpec.archetype — research 04 F1: BEAR 에서 돌파 기대값 부호 반전).
-    RECLAIM x 레짐은 문헌 근거 부재 → 0(정직·shadow 측정 후 재설계). 부재 신호 = 0점.
+    ③종목 추세(``engine_votes`` STOCK_TREND_*) ④확장도(진입가 vs 트리거 레벨 %). 부재 신호 = 0점.
     """
     p = params or ConvictionParams()
     inputs: dict[str, int] = {}
@@ -127,18 +125,7 @@ def grade_entry(
             ext = -1
     inputs["extension"] = ext
 
-    regime = 0
     spec = resolve_strategy(candidate.allowed_playbooks[0]) if candidate.allowed_playbooks else None
-    if spec is not None and kospi_regime_state is not None:
-        if spec.archetype == "BREAKOUT":
-            if kospi_regime_state == "bull":
-                regime = 1
-            elif kospi_regime_state == "bear":
-                regime = -1
-        elif spec.archetype == "PULLBACK" and kospi_regime_state == "bear":
-            regime = 1
-    inputs["regime"] = regime
-
     score = sum(inputs.values())
     if score >= p.grade_a_min:
         grade = "A"
@@ -169,4 +156,103 @@ def load_conviction_params(settings) -> ConvictionParams:
         extension_penalty_min_pct=settings.get_float(
             "CONVICTION_EXT_PENALTY_MIN_PCT", d.extension_penalty_min_pct
         ),
+    )
+
+
+@dataclass(frozen=True)
+class ContextMultParams:
+    """P3 컨텍스트 소프트 배수 — 시장 환경 → 사이징 연속 스케일(하드 게이트 금지·research 04 §⑦).
+
+    vol-targeting(학술 최강·Barroso-Santa-Clara: 12% 상수 타깃): mult = target/realized,
+    clamp [vol_lo, vol_hi]. 레짐x전략: BEAR x BREAKOUT 0.6(0.5~0.7 중앙)·SIDEWAYS x BREAKOUT 0.8·
+    그 외 1.0 — 감쇠 하한 0.5(0 금지: 전 레짐 shadow 표본 생산 유지). 최종 체인
+    clamp [chain_lo, chain_hi] = [0.25, 2.0](크립토 executor 패턴·research 01). 전부 env prior."""
+
+    vol_target_annual_pct: float = 12.0
+    vol_mult_lo: float = 0.5
+    vol_mult_hi: float = 1.5
+    regime_mult_bear_breakout: float = 0.6
+    regime_mult_sideways_breakout: float = 0.8
+    chain_clamp_lo: float = 0.25
+    chain_clamp_hi: float = 2.0
+
+    def __post_init__(self) -> None:
+        for name, val in (
+            ("vol_target_annual_pct", self.vol_target_annual_pct),
+            ("vol_mult_lo", self.vol_mult_lo), ("vol_mult_hi", self.vol_mult_hi),
+            ("regime_mult_bear_breakout", self.regime_mult_bear_breakout),
+            ("regime_mult_sideways_breakout", self.regime_mult_sideways_breakout),
+            ("chain_clamp_lo", self.chain_clamp_lo), ("chain_clamp_hi", self.chain_clamp_hi),
+        ):
+            if not (math.isfinite(val) and val > 0):
+                raise ValueError(f"ContextMultParams.{name} must be finite > 0, got {val!r}")
+        if self.vol_mult_lo > self.vol_mult_hi or self.chain_clamp_lo > self.chain_clamp_hi:
+            raise ValueError("ContextMultParams clamp bounds inverted")
+        if self.regime_mult_bear_breakout < 0.5 - 1e-9:
+            # research 04 하한: 레짐 감쇠는 0.5 밑으로 못 내려간다(하드 게이트化 금지·표본 보존).
+            raise ValueError("regime_mult_bear_breakout must be >= 0.5 (soft-only floor)")
+
+
+@dataclass(frozen=True)
+class ContextMultipliers:
+    """컨텍스트 배수 분해(측정 스탬프) + 최종 체인 결과."""
+
+    vol_mult: float
+    regime_mult: float
+    final_multiplier: float  # clamp(grade x vol x regime)
+
+    def to_meta(self) -> dict[str, float]:
+        return {
+            "vol_mult": self.vol_mult,
+            "regime_mult": self.regime_mult,
+            "final_multiplier": self.final_multiplier,
+        }
+
+
+def context_multipliers(
+    grade: ConvictionGrade,
+    *,
+    playbook: str | None,
+    kospi_regime_state: str | None,
+    realized_vol_annual_pct: float | None,
+    params: ContextMultParams | None = None,
+) -> ContextMultipliers:
+    """grade 배수 x vol-targeting x 레짐x전략 → 최종 사이징 배수(클램프). 신호 부재 = 1.0(중립·honest).
+
+    레짐 축은 여기 **한 곳만**(grade 4축과 이중계상 금지). RECLAIM x 레짐 = 1.0(문헌 근거 부재·정직).
+    """
+    p = params or ContextMultParams()
+    vol_mult = 1.0
+    if (
+        realized_vol_annual_pct is not None
+        and math.isfinite(realized_vol_annual_pct)
+        and realized_vol_annual_pct > 0
+    ):
+        vol_mult = min(max(p.vol_target_annual_pct / realized_vol_annual_pct, p.vol_mult_lo), p.vol_mult_hi)
+    regime_mult = 1.0
+    spec = resolve_strategy(playbook) if playbook else None
+    if spec is not None and spec.archetype == "BREAKOUT":
+        if kospi_regime_state == "bear":
+            regime_mult = p.regime_mult_bear_breakout
+        elif kospi_regime_state == "sideways":
+            regime_mult = p.regime_mult_sideways_breakout
+    final = min(max(grade.risk_multiplier * vol_mult * regime_mult, p.chain_clamp_lo), p.chain_clamp_hi)
+    return ContextMultipliers(vol_mult=vol_mult, regime_mult=regime_mult, final_multiplier=final)
+
+
+def load_context_mult_params(settings) -> ContextMultParams:
+    """env → ContextMultParams(전부 prior·shadow 조정 대상). boot fail-loud."""
+    d = ContextMultParams()
+    return ContextMultParams(
+        vol_target_annual_pct=settings.get_float("VOL_TARGET_ANNUAL_PCT", d.vol_target_annual_pct),
+        vol_mult_lo=settings.get_float("VOL_MULT_LO", d.vol_mult_lo),
+        vol_mult_hi=settings.get_float("VOL_MULT_HI", d.vol_mult_hi),
+        regime_mult_bear_breakout=settings.get_float(
+            "REGIME_MULT_BEAR_BREAKOUT", d.regime_mult_bear_breakout
+        ),
+        regime_mult_sideways_breakout=settings.get_float(
+            "REGIME_MULT_SIDEWAYS_BREAKOUT", d.regime_mult_sideways_breakout
+        ),
+        chain_clamp_lo=settings.get_float("SIZING_MULT_CLAMP_LO", d.chain_clamp_lo),
+        chain_clamp_hi=settings.get_float("SIZING_MULT_CLAMP_HI", d.chain_clamp_hi),
     )

@@ -43,7 +43,6 @@ def _grade(cand=None, **kw):
         "entry_price": 72000.0,
         "trigger_level": None,
         "rvol_band": None,
-        "kospi_regime_state": None,
     }
     defaults.update(kw)
     return grade_entry(cand or _cand(), **defaults)
@@ -53,7 +52,7 @@ def _grade(cand=None, **kw):
 def test_all_signals_absent_scores_zero_grade_c():
     g = _grade()
     assert g.score == 0 and g.grade == "C" and g.risk_multiplier == 0.5
-    assert g.inputs == {"confluence": 0, "rvol": 0, "trend": 0, "extension": 0, "regime": 0}
+    assert g.inputs == {"confluence": 0, "rvol": 0, "trend": 0, "extension": 0}
 
 
 # ----------------------------------------------------------------- 축별 분기
@@ -85,35 +84,57 @@ def test_extension_axis():
     assert _grade(entry_price=72500.0, trigger_level=0.0).inputs["extension"] == 0
 
 
-def test_regime_axis_breakout_and_pullback():
-    # BREAKOUT(S01 ORB): bull +1 / bear -1 / sideways 0
-    assert _grade(kospi_regime_state="bull").inputs["regime"] == 1
-    assert _grade(kospi_regime_state="bear").inputs["regime"] == -1
-    assert _grade(kospi_regime_state="sideways").inputs["regime"] == 0
-    # PULLBACK(S03): bear +1 (research 04 — BEAR에서 평균회귀 상대 가산)
-    pull = _cand(playbook="SWING_PULLBACK_BUY")
-    assert _grade(pull, kospi_regime_state="bear").inputs["regime"] == 1
-    assert _grade(pull, kospi_regime_state="bull").inputs["regime"] == 0
-    # RECLAIM(S02): 문헌 근거 부재 → 항상 0 (정직)
-    rec = _cand(playbook="INTRADAY_VWAP_RECLAIM")
-    assert _grade(rec, kospi_regime_state="bull").inputs["regime"] == 0
-    assert _grade(rec, kospi_regime_state="bear").inputs["regime"] == 0
+def test_context_multipliers_regime_and_vol():
+    # P3: 레짐은 grade 축이 아니라 컨텍스트 연속 배수 한 곳(이중계상 금지). BREAKOUT: bear 0.6 /
+    # sideways 0.8 / bull 1.0. PULLBACK/RECLAIM = 1.0(레짐 배수 중립 — 감쇠 근거는 돌파/추세 계열만).
+    from engine.entry.conviction import ContextMultParams, context_multipliers
+
+    b = _grade(rvol_band="rvol_confirmed")  # B급(1.0x)
+    ctx = context_multipliers(
+        b, playbook="INTRADAY_ORB", kospi_regime_state="bear",
+        realized_vol_annual_pct=None,
+    )
+    assert ctx.regime_mult == 0.6 and ctx.vol_mult == 1.0
+    assert ctx.final_multiplier == 0.6
+    assert context_multipliers(
+        b, playbook="INTRADAY_ORB", kospi_regime_state="sideways", realized_vol_annual_pct=None,
+    ).regime_mult == 0.8
+    assert context_multipliers(
+        b, playbook="SWING_PULLBACK_BUY", kospi_regime_state="bear", realized_vol_annual_pct=None,
+    ).regime_mult == 1.0
+    # vol-targeting: target 12% / realized 24% = 0.5(하한 클램프) · 6% = 2.0→상한 1.5
+    assert context_multipliers(
+        b, playbook=None, kospi_regime_state=None, realized_vol_annual_pct=24.0,
+    ).vol_mult == 0.5
+    assert context_multipliers(
+        b, playbook=None, kospi_regime_state=None, realized_vol_annual_pct=6.0,
+    ).vol_mult == 1.5
+    # 체인 클램프: A급 1.5 x vol 1.5 x regime 1.0 = 2.25 → 2.0 캡
+    a = _grade(_cand(support_zone_count=2, engine_votes=("STOCK_TREND_UPTREND",)),
+               rvol_band="rvol_confirmed")
+    assert a.grade == "A"
+    capped = context_multipliers(
+        a, playbook="SWING_PULLBACK_BUY", kospi_regime_state=None, realized_vol_annual_pct=6.0,
+    )
+    assert capped.final_multiplier == 2.0
+    # params 검증: 레짐 감쇠 하한 0.5(소프트 전용 — 하드 게이트化 금지)
+    import pytest as _pt
+    with _pt.raises(ValueError):
+        ContextMultParams(regime_mult_bear_breakout=0.3)
 
 
 # ----------------------------------------------------------------- 등급 경계·배수
 def test_grade_boundaries_and_multipliers():
-    # 5축 만점 시나리오: confluence+rvol+trend+extension+regime(bull x BREAKOUT) = 5 → A
+    # 4축 만점: confluence+rvol+trend+extension = 4 → A
     full = grade_entry(
         _cand(support_zone_count=3, engine_votes=("STOCK_TREND_UPTREND",)),
-        entry_price=72100.0, trigger_level=72000.0,
-        rvol_band="rvol_confirmed", kospi_regime_state="bull",
+        entry_price=72100.0, trigger_level=72000.0, rvol_band="rvol_confirmed",
     )
-    assert full.score == 5 and full.grade == "A" and full.risk_multiplier == 1.5
+    assert full.score == 4 and full.grade == "A" and full.risk_multiplier == 1.5
     # 정확히 3점 = A 경계
     three = grade_entry(
         _cand(support_zone_count=2, engine_votes=("STOCK_TREND_UPTREND",)),
-        entry_price=72100.0, trigger_level=72000.0,
-        rvol_band=None, kospi_regime_state=None,
+        entry_price=72100.0, trigger_level=72000.0, rvol_band=None,
     )
     assert three.score == 3 and three.grade == "A"
     # 1점 = B 경계
@@ -122,10 +143,9 @@ def test_grade_boundaries_and_multipliers():
     # 음수 = C (downtrend + 추격)
     neg = grade_entry(
         _cand(engine_votes=("STOCK_TREND_DOWNTREND",)),
-        entry_price=74500.0, trigger_level=72000.0,
-        rvol_band=None, kospi_regime_state="bear",
+        entry_price=74500.0, trigger_level=72000.0, rvol_band=None,
     )
-    assert neg.score == -3 and neg.grade == "C" and neg.risk_multiplier == 0.5
+    assert neg.score == -2 and neg.grade == "C" and neg.risk_multiplier == 0.5
 
 
 def test_params_validation():
@@ -143,8 +163,7 @@ def test_env_tunable_thresholds():
     p = ConvictionParams(grade_a_min=2, grade_b_min=1, risk_mult_a=2.0)
     g = grade_entry(
         _cand(support_zone_count=2, engine_votes=("STOCK_TREND_UPTREND",)),
-        entry_price=72000.0, trigger_level=None,
-        rvol_band=None, kospi_regime_state=None, params=p,
+        entry_price=72000.0, trigger_level=None, rvol_band=None, params=p,
     )
     assert g.score == 2 and g.grade == "A" and g.risk_multiplier == 2.0
 

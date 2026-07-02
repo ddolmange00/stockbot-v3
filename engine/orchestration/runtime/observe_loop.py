@@ -53,8 +53,11 @@ from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.watcher import Watcher, WatcherParams
 from engine.entry.assembly.signals_assembler import assemble_signals
 from engine.entry.conviction import (
+    ContextMultParams,
     ConvictionParams,
+    context_multipliers,
     grade_entry,
+    load_context_mult_params,
     load_conviction_params,
 )
 from engine.entry.entry_decider import TriggerIntent
@@ -235,6 +238,8 @@ class ObserveRuntime:
     disabled_strategies: frozenset[str] = frozenset()
     # P2(flow/13 S00): graded conviction 등급 임계·배수(env·prior). order_loop 과 단일 소스.
     conviction_params: ConvictionParams = field(default_factory=ConvictionParams)
+    # P3: 컨텍스트 소프트 배수(vol-target x 레짐x전략·클램프) — order_loop 과 단일 소스.
+    context_mult_params: ContextMultParams = field(default_factory=ContextMultParams)
 
 
 @dataclass(frozen=True)
@@ -276,8 +281,9 @@ class EntryEvalRow:
     # P2(flow/13 S00): graded conviction 판정(측정 스탬프 + shadow 사이징 입력). None=미산출(구 row).
     conviction_grade: str | None = None
     conviction_score: int | None = None
-    conviction_mult: float | None = None
+    conviction_mult: float | None = None  # 최종 사이징 배수(grade x vol x regime 체인·클램프 후)
     conviction_inputs: dict[str, int] | None = None
+    context_mults: dict[str, float] | None = None  # P3 분해(vol/regime/final — 조정 근거)
     # 슬라이스 2.6-④ shadow stop-source: 진입 시점 ATR + 지지 zone 하단(support_floor). ShadowBook 이 이걸로
     # order_loop 과 동일한 ATR sizer stop(scenario_stop 아님)을 도출 → cohort R 분모 일치. Optional(default None)
     # = 하위호환(직접 생성 caller/test 무변경; sizer 미주입 ShadowBook 은 무시). OBSERVE_ONLY 텔레메트리.
@@ -481,6 +487,7 @@ def build_observe_runtime(
     enable_holiday_calendar: bool = False,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
+    context_mult_params: ContextMultParams | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -554,6 +561,7 @@ def build_observe_runtime(
         quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
         disabled_strategies=disabled_strategies,
         conviction_params=conviction_params or ConvictionParams(),
+        context_mult_params=context_mult_params or ContextMultParams(),
         trading_calendar=trading_calendar,
     )
 
@@ -670,7 +678,10 @@ def observe_once(
         entry_evals[sym] = _dry_run_entry(
             obs, candidate, snap, gate_decisions[sym].allowed,
             scheduler=scheduler, now_mono=now_mono,
-            kospi_regime_state=kospi_state,  # P2 conviction 레짐 축(pass-level 1회 산출)
+            kospi_regime_state=kospi_state,  # P3 레짐x전략 배수 입력(pass-level 1회 산출)
+            kospi_realized_vol_pct=(
+                _regime.realized_vol_annual_pct if _regime is not None else None
+            ),
         )
 
     # P2-7: THIS process's rolling KIS call count (last 60s) from the per-process limiter (null-safe:
@@ -800,6 +811,7 @@ def _run_shadow_step(
                     conviction={
                         "grade": ev.conviction_grade, "score": ev.conviction_score,
                         "risk_multiplier": ev.conviction_mult, "inputs": ev.conviction_inputs,
+                        **(ev.context_mults or {}),  # P3 분해(vol/regime/final)
                     } if ev.conviction_grade is not None else None,
                 ),
             )
@@ -814,6 +826,7 @@ def _dry_run_entry(
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
     kospi_regime_state: str | None = None,
+    kospi_realized_vol_pct: float | None = None,
 ) -> EntryEvalRow:
     """Evaluate the activation + watcher precursors for one candidate on a live snapshot.
 
@@ -866,8 +879,15 @@ def _dry_run_entry(
         entry_price=_grade_px,
         trigger_level=watch.trigger_ref,
         rvol_band=activation.rvol_band,
-        kospi_regime_state=kospi_regime_state,
         params=obs.conviction_params,
+    )
+    # P3: 컨텍스트 배수(order_loop parity — 같은 순수 함수·같은 입력 소스).
+    ctx_mults = context_multipliers(
+        conviction,
+        playbook=candidate.allowed_playbooks[0] if candidate.allowed_playbooks else None,
+        kospi_regime_state=kospi_regime_state,
+        realized_vol_annual_pct=kospi_realized_vol_pct,
+        params=obs.context_mult_params,
     )
     # P1(flow/13 S00): 격리 중 전략의 후보는 진입만 veto(would_trigger=False) — 평가/기록은 그대로
     # (측정 가시성 유지), 보유 관리/청산 무게이트. order_loop would_trigger 와 동일 conjunct(parity).
@@ -900,8 +920,9 @@ def _dry_run_entry(
         soft_unmet=activation.soft_unmet,
         conviction_grade=conviction.grade,
         conviction_score=conviction.score,
-        conviction_mult=conviction.risk_multiplier,
+        conviction_mult=ctx_mults.final_multiplier,  # 사이징이 실제 쓰는 최종 배수(체인 후)
         conviction_inputs=conviction.inputs,
+        context_mults=ctx_mults.to_meta(),
         invalidated=inval.invalidated,
         invalidation_fired=inval.fired,
         invalidation_skipped=inval.skipped,
@@ -1545,6 +1566,8 @@ def main(argv: list[str] | None = None) -> None:
         disabled_strategies=parse_disabled_strategies(settings.get("STRATEGY_DISABLED")),
         # P2: graded conviction env(등급 임계·배수) — order_loop 과 SAME env(단일 소스).
         conviction_params=load_conviction_params(settings),
+        # P3: 컨텍스트 소프트 배수 env.
+        context_mult_params=load_context_mult_params(settings),
     )
 
     # AC-4 adaptive poll scheduler (held across passes). The budget is max CANDIDATE *snapshots* per

@@ -99,12 +99,12 @@ Phase B(후속·S01~S08 진행하며 점진).
 **목표**: `combined_mult = grade × vol_target × regime_strategy` clamp **[0.25, 2.0]**(크립토
 executor 체인 패턴·research 01). 전부 소프트(하드 게이트 금지 — research 04 §⑦ 근거 5).
 
-- [ ] **P3-1 vol-targeting**(학술 최강·1순위): KOSPI 20d 실현변동성(KospiRegimeFeed 기존 close
+- [x] **P3-1 vol-targeting ✅(2026-07-02)**(학술 최강·1순위): KOSPI 20d 실현변동성(KospiRegimeFeed 기존 close
   윈도우 재사용·신규 fetch 0) → `vol_mult = clamp(target_vol/realized_vol, 0.5, 1.5)`
   (env `VOL_TARGET_ANNUAL_PCT` prior 12%·Barroso-Santa-Clara, research 04 F2-1).
-- [ ] **P3-2 레짐×전략**: StrategySpec.archetype × 3-state — BEAR×BREAKOUT계 **0.6**(0.5~0.7 중앙)·
+- [x] **P3-2 레짐×전략 ✅**(⚠️설계 정정: grade 5축→4축 — 레짐 축을 P3 연속 배수 한 곳으로 이관, 이중계상 제거·research 04 처방=연속 스케일링·감쇠 하한 0.5 boot 강제): StrategySpec.archetype × 3-state — BEAR×BREAKOUT계 **0.6**(0.5~0.7 중앙)·
   SIDEWAYS×BREAKOUT **0.8**·그 외 1.0(env 테이블). 감쇠 하한 0.5(0 금지 — 전 레짐 표본 생산 유지).
-- [ ] **P3-3 mult 분해 스탬프**: trade_events에 grade/vol/regime mult 각각 기록(조정 근거 데이터).
+- [x] **P3-3 mult 분해 스탬프 ✅**(EntryEvalRow.context_mults + shadow feature_snapshot conviction에 vol/regime/final): trade_events에 grade/vol/regime mult 각각 기록(조정 근거 데이터).
 - defer(정직): 주도 섹터 ×1.1~1.3·테마 클러스터 체감은 신호 배선 상태(sector RS 시계열·theme title
   피드 미배선) 확인 후 후속 — 소비자 없는 선제 계수 금지(원칙 D).
 - 검증: clamp 경계·조합 분기 테스트 + parity + pytest.

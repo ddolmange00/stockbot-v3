@@ -81,7 +81,14 @@ from engine.activation.activation.models import ActivationContext
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.entry.assembly.position_factory import build_position
 from engine.entry.assembly.signals_assembler import assemble_signals
-from engine.entry.conviction import ConvictionParams, grade_entry, load_conviction_params
+from engine.entry.conviction import (
+    ContextMultParams,
+    ConvictionParams,
+    context_multipliers,
+    grade_entry,
+    load_context_mult_params,
+    load_conviction_params,
+)
 from engine.entry.entry_decider import EntryDecider, TriggerIntent
 from engine.entry.execution.entry_gate import (
     GateAction,
@@ -352,6 +359,7 @@ def build_order_runtime(
     quote_stack: QuoteStack | None = None,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
+    context_mult_params: ContextMultParams | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -379,6 +387,7 @@ def build_order_runtime(
         quote_stack=quote_stack,  # P2-6: snapshot/regime polling on the second quote-only key
         disabled_strategies=disabled_strategies,  # P1(flow/13 S00): 전략 격리 스위치(진입만 veto)
         conviction_params=conviction_params,  # P2: graded conviction(등급→risk_multiplier) env
+        context_mult_params=context_mult_params,  # P3: 컨텍스트 소프트 배수 env
     )
     # P2-6: the live indicator feed (daily-bar baselines) is quote-type traffic too -> route it
     # through the SAME client the snapshot feed uses (quote client when split, main otherwise).
@@ -1890,6 +1899,7 @@ def _evaluate_and_submit_entry(
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
     kospi_regime_state: str | None = None,
+    kospi_realized_vol_pct: float | None = None,
 ) -> tuple[EntryEvalRow, EntrySubmissionRow | None]:
     """Evaluate one candidate's entry on live prices and, on an ENTER verdict, submit ONE BUY.
 
@@ -2036,15 +2046,22 @@ def _evaluate_and_submit_entry(
         entry_price=entry_px,
         trigger_level=watch.trigger_ref,
         rvol_band=activation.rvol_band,
-        kospi_regime_state=kospi_regime_state,
         params=rt.observe.conviction_params,
+    )
+    # P3: 컨텍스트 소프트 곱셈 체인 — grade x vol-targeting x 레짐x전략, clamp(레짐 축은 여기만).
+    ctx_mults = context_multipliers(
+        conviction,
+        playbook=candidate.allowed_playbooks[0] if candidate.allowed_playbooks else None,
+        kospi_regime_state=kospi_regime_state,
+        realized_vol_annual_pct=kospi_realized_vol_pct,
+        params=rt.observe.context_mult_params,
     )
     sizing = rt.sizer.size_long(
         entry_price=entry_px,
         atr=_finite_or_zero(rt.indicators.get_atr(symbol)),
         account_equity=account_equity,
         tier=tier,
-        risk_multiplier=conviction.risk_multiplier,
+        risk_multiplier=ctx_mults.final_multiplier,
         # 지지 zone 진입(L1·L2): watcher가 zone으로 트리거했으면 zone 하단(zone_lo)을 stop floor로
         # 운반(없으면 None → 순수 ATR stop, byte-동일). PULLBACK_LIMIT만 zone을 운반·IMMEDIATE는 None.
         support_floor=watch.support_floor,
@@ -2919,6 +2936,7 @@ def _tick_entry(
     equity_stale: bool,
     alert: Callable[[str], None] | None,
     kospi_regime_state: str | None = None,
+    kospi_realized_vol_pct: float | None = None,
 ) -> EntryPhaseResult:
     """ENTRY phase (order_tick G/H) — verbatim 추출(flow/08 분해 step1·byte-identity).
 
@@ -3025,7 +3043,8 @@ def _tick_entry(
             alert=alert,
             scheduler=scheduler,  # P2-2: record this polled candidate's tier (fetch_ok=True) for cadence
             now_mono=now_mono,
-            kospi_regime_state=kospi_regime_state,  # P2 conviction 레짐 축
+            kospi_regime_state=kospi_regime_state,  # P3 레짐x전략 배수 입력
+            kospi_realized_vol_pct=kospi_realized_vol_pct,  # P3 vol-targeting 입력
         )
         entry_evals[candidate.symbol] = eval_row
         if submission is not None:
@@ -3216,6 +3235,9 @@ def order_tick(
         data_quality_status=data_quality_status, trading_date=trading_date,
         cumulative_drawdown_pct=cumulative_drawdown_pct, equity_stale=equity_stale,
         alert=alert, kospi_regime_state=_tick_regime_state,
+        kospi_realized_vol_pct=(
+            _tick_regime.realized_vol_annual_pct if _tick_regime is not None else None
+        ),
     )
     gate_decisions = entry_phase.gate_decisions
     entry_evals = entry_phase.entry_evals
@@ -3673,6 +3695,7 @@ def run_supervised_order_loop(
     quote_stack: QuoteStack | None = None,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
+    context_mult_params: ContextMultParams | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -3712,6 +3735,7 @@ def run_supervised_order_loop(
             quote_stack=quote_stack,  # P2-6: quote-split survives supervised restarts (rebuilt runtimes reuse it)
             disabled_strategies=disabled_strategies,  # P1: 격리 전략(재기동에도 유지)
             conviction_params=conviction_params,  # P2: 등급 파라미터(재기동에도 유지)
+            context_mult_params=context_mult_params,  # P3(재기동에도 유지)
         )
 
     def _target() -> None:
@@ -4075,6 +4099,8 @@ def main(argv: list[str] | None = None) -> None:
         disabled_strategies=parse_disabled_strategies(settings.get("STRATEGY_DISABLED")),
         # P2: graded conviction env(observe 와 SAME env·단일 소스).
         conviction_params=load_conviction_params(settings),
+        # P3: 컨텍스트 소프트 배수 env(vol-target·레짐x전략·클램프).
+        context_mult_params=load_context_mult_params(settings),
     )
     log.info(
         "order_loop_supervisor_exit",

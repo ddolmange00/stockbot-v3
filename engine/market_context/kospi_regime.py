@@ -25,6 +25,7 @@ any KIS/index-bar import — the feed extracts ``[b.close for b in bars]`` befor
 """
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -102,6 +103,9 @@ class KospiRegime:
     ma20: float             # mean of the last `window` closes (includes latest)
     return_20d_pct: float   # (price / close_`window`_ago - 1) * 100
     state: KospiRegimeState | None = None  # P5-1 3-state label (dwell-hysteresis); None = unclassified
+    # P3(flow/13 S00): 같은 완료-종가 윈도우의 실현변동성(연율화 %·std(일수익률) x sqrt(252) x 100).
+    # vol-targeting 소프트 배수 입력(Barroso-Santa-Clara prior — research 04 F2-1). None = 미산출(back-compat).
+    realized_vol_annual_pct: float | None = None
 
     @property
     def above_ma20(self) -> bool:
@@ -138,7 +142,24 @@ def compute_kospi_regime(
     if not math.isfinite(ma) or not math.isfinite(return_pct):
         return None
 
-    return KospiRegime(price=price, ma20=ma, return_20d_pct=return_pct)
+    # P3: 실현변동성(같은 MA 윈도우의 일수익률 표본표준편차·연율화). window+1 종가 → window개 수익률.
+    # 산출 불가(수익률 0/1개·비유한)면 None(honest) — 소비자(vol-targeting)는 None 이면 배수 1.0.
+    realized_vol: float | None = None
+    rets = []
+    tail = closes[-(window + 1):]
+    for prev, cur in itertools.pairwise(tail):
+        if math.isfinite(prev) and prev > 0 and math.isfinite(cur) and cur > 0:
+            rets.append(cur / prev - 1.0)
+    if len(rets) >= 2:
+        mean_r = math.fsum(rets) / len(rets)
+        var = math.fsum((r - mean_r) ** 2 for r in rets) / (len(rets) - 1)
+        vol = math.sqrt(var) * math.sqrt(252.0) * 100.0
+        realized_vol = vol if math.isfinite(vol) else None
+
+    return KospiRegime(
+        price=price, ma20=ma, return_20d_pct=return_pct,
+        realized_vol_annual_pct=realized_vol,
+    )
 
 
 def _raw_state(
