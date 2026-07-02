@@ -815,12 +815,22 @@ class ShadowBook:
         equity = raw.get("equity")
         if isinstance(equity, dict):
             try:
-                self._realized_net_total_krw = float(equity.get("realized_net_total_krw", 0.0))
-                self._realized_net_today_krw = float(equity.get("realized_net_today_krw", 0.0))
+                _tot = float(equity.get("realized_net_total_krw", 0.0))
+                _tod = float(equity.get("realized_net_today_krw", 0.0))
+                _pk_raw = equity.get("peak_equity_krw")
+                _pk = float(_pk_raw) if _pk_raw is not None else None
+                # 비유한(NaN/inf) 복원값 = 게이트 무음 무력화(비교 항상 False) → 기본값 유지 + 경고
+                # (deep-review r1: shadow-equity-restore-nan 적출·fail-open 차단).
+                if not (math.isfinite(_tot) and math.isfinite(_tod)) or (
+                    _pk is not None and not math.isfinite(_pk)
+                ):
+                    raise ValueError(f"non-finite equity fields tot={_tot!r} today={_tod!r} peak={_pk!r}")
+                self._realized_net_total_krw = _tot
+                self._realized_net_today_krw = _tod
                 _td = equity.get("realized_today_date")
                 self._realized_today_date = str(_td) if _td is not None else None
-                _pk = equity.get("peak_equity_krw")
-                self._peak_equity_krw = float(_pk) if _pk is not None else self._peak_equity_krw
+                if _pk is not None:
+                    self._peak_equity_krw = _pk
             except (ValueError, TypeError) as exc:
                 log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
 

@@ -188,9 +188,14 @@ class ContextMultParams:
                 raise ValueError(f"ContextMultParams.{name} must be finite > 0, got {val!r}")
         if self.vol_mult_lo > self.vol_mult_hi or self.chain_clamp_lo > self.chain_clamp_hi:
             raise ValueError("ContextMultParams clamp bounds inverted")
-        if self.regime_mult_bear_breakout < 0.5 - 1e-9:
-            # research 04 하한: 레짐 감쇠는 0.5 밑으로 못 내려간다(하드 게이트化 금지·표본 보존).
-            raise ValueError("regime_mult_bear_breakout must be >= 0.5 (soft-only floor)")
+        # research 04 하한: 레짐 감쇠는 0.5 밑으로 못 내려간다(하드 게이트化 금지·표본 보존) —
+        # bear/sideways 양쪽 모두(deep-review r1: sideways floor 미검증 적출).
+        for name, val in (
+            ("regime_mult_bear_breakout", self.regime_mult_bear_breakout),
+            ("regime_mult_sideways_breakout", self.regime_mult_sideways_breakout),
+        ):
+            if val < 0.5 - 1e-9:
+                raise ValueError(f"{name} must be >= 0.5 (soft-only floor)")
 
 
 @dataclass(frozen=True)

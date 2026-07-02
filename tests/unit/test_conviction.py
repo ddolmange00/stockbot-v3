@@ -234,3 +234,103 @@ def test_grade_cohort_axis_composite_key():
     # 기본 축은 불변(등급 무관 4건 전부)
     base = {s.setup_archetype: s for s in build_cohort_stats(trades, shrinkage_k=0.0)}
     assert base["INTRADAY_ORB"].n == 4
+
+
+# ----------------------------------------------------------------- deep-review r1 보강 테스트
+def test_trend_tag_literals_match_producer():
+    # 드리프트 가드: conviction 소비 리터럴 == trend_state 생산 f-string(STOCK_TREND_{state.upper()}).
+    from engine.entry.conviction import _TAG_TREND_DOWN, _TAG_TREND_UP
+    from engine.signals.specialists.trend_state import TrendState
+
+    assert f"STOCK_TREND_{TrendState.UPTREND.value.upper()}" == _TAG_TREND_UP
+    assert f"STOCK_TREND_{TrendState.DOWNTREND.value.upper()}" == _TAG_TREND_DOWN
+
+
+def test_realized_vol_computation():
+    from engine.market_context.kospi_regime import compute_kospi_regime
+
+    # 상수 1% 일수익률 20개 → 표본표준편차 0 → 연율화 0%
+    closes = [100.0 * (1.01 ** i) for i in range(21)]
+    reg = compute_kospi_regime(closes, window=20)
+    assert reg is not None and reg.realized_vol_annual_pct == pytest.approx(0.0, abs=1e-9)
+    # 교대 +2%/-2% → 일변동 ~2% → 연율화 ~32% 근방(정확값 아님·양수·유한만 핀)
+    closes2 = [100.0]
+    for i in range(20):
+        closes2.append(closes2[-1] * (1.02 if i % 2 == 0 else 0.98))
+    reg2 = compute_kospi_regime(closes2, window=20)
+    assert reg2 is not None and reg2.realized_vol_annual_pct is not None
+    assert 20.0 < reg2.realized_vol_annual_pct < 45.0
+
+
+def test_chain_clamp_floor_branch():
+    from engine.entry.conviction import context_multipliers
+
+    c = _grade()  # C급 0.5x
+    # 0.5 x vol 0.5 x bear-breakout 0.6 = 0.15 → floor 0.25 클램프
+    floored = context_multipliers(
+        c, playbook="INTRADAY_ORB", kospi_regime_state="bear", realized_vol_annual_pct=24.0,
+    )
+    assert floored.final_multiplier == 0.25
+
+
+def test_sideways_regime_floor_enforced():
+    from engine.entry.conviction import ContextMultParams
+
+    with pytest.raises(ValueError):
+        ContextMultParams(regime_mult_sideways_breakout=0.3)
+
+
+def test_env_loader_key_names():
+    # env 키 오타 = 조용한 기본값 → 키 철자 자체를 핀(로더가 실제로 읽는 키).
+    from engine.entry.conviction import load_context_mult_params, load_conviction_params
+
+    class _S:
+        def __init__(self, d):
+            self._d = d
+        def get_int(self, k, default):
+            return int(self._d.get(k, default))
+        def get_float(self, k, default):
+            return float(self._d.get(k, default))
+
+    cp = load_conviction_params(_S({
+        "CONVICTION_GRADE_A_MIN": 2, "CONVICTION_GRADE_B_MIN": 1,
+        "GRADE_RISK_MULT_A": 1.2, "GRADE_RISK_MULT_B": 0.9, "GRADE_RISK_MULT_C": 0.6,
+        "CONVICTION_CONFLUENCE_MIN": 3,
+        "CONVICTION_EXT_BONUS_MAX_PCT": 0.8, "CONVICTION_EXT_PENALTY_MIN_PCT": 3.0,
+    }))
+    assert (cp.grade_a_min, cp.risk_mult_a, cp.confluence_min_count) == (2, 1.2, 3)
+    xp = load_context_mult_params(_S({
+        "VOL_TARGET_ANNUAL_PCT": 10.0, "VOL_MULT_LO": 0.6, "VOL_MULT_HI": 1.4,
+        "REGIME_MULT_BEAR_BREAKOUT": 0.7, "REGIME_MULT_SIDEWAYS_BREAKOUT": 0.9,
+        "SIZING_MULT_CLAMP_LO": 0.3, "SIZING_MULT_CLAMP_HI": 1.8,
+    }))
+    assert (xp.vol_target_annual_pct, xp.regime_mult_bear_breakout, xp.chain_clamp_hi) == (10.0, 0.7, 1.8)
+
+
+def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
+    # sizer 경로(2.6-④)에서도 배수가 qty에만: mult 0.5 → risk 100k→50k → qty 반감·stop 동일.
+    from datetime import UTC, datetime
+
+    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+    from engine.risk.risk_sizer import SizingParams
+    from engine.shared.contracts.feed_models import PriceSnapshot
+    from engine.shared.utils.time_utils import market_trading_date
+
+    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+
+    def _book(sub):
+        return ShadowBook(
+            tmp_path / sub, run_id="counterfactual-20260627010000-szr",
+            sizing_params=SizingParams(), session_date=market_trading_date("KR", now),
+        )
+
+    full = _book("full")
+    assert full.consider_entry(_cand(), snap, would_trigger=True, now=now, atr=1000.0)
+    half = _book("half")
+    assert half.consider_entry(
+        _cand(), snap, would_trigger=True, now=now, atr=1000.0, risk_multiplier=0.5,
+    )
+    fp, hp = full.positions["005930"].position, half.positions["005930"].position
+    assert fp.initial_stop == hp.initial_stop  # stop 기하 불변
+    assert 0 < hp.qty_initial < fp.qty_initial  # 예산만 축소

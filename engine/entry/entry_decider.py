@@ -15,19 +15,12 @@ Decision precedence (architecture rule H -- enumerate before computing):
   4. trigger == QUEUE                 -> QUEUE_PULLBACK  (live pullback queue; needs target)
   5. sizing not sizable (qty < 1)     -> REJECT  (sizer reason carried)
   6. trigger == PULLBACK_LIMIT        -> ENTER_LIMIT_PULLBACK (needs limit_price)
-  7. trigger == IMMEDIATE             -> ENTER_NOW | ENTER_SMALL
+  7. trigger == IMMEDIATE             -> ENTER_NOW
 
-The ENTER_NOW vs ENTER_SMALL split is the RiskScoreTracker dynamic threshold
-(memory feedback-adaptive-thresholds): risk_score at/below the rolling percentile
--> full size (ENTER_NOW); above it -> reduced size (ENTER_SMALL). The caller
-supplies the live threshold so the regime adaptation lives in one place
-(the tracker), not duplicated here. small_size_fraction is a reasoned convention
-(half size), NOT a market threshold -- expose via env and tune.
-
-We ALSO downsize when RiskResult.rr_checked is False: the RiskResult contract
-(risk/models.py) mandates that a skipped R:R check be treated as uncertain.  We
-honor that by entering reduced rather than full -- never blocking by rule
-(feedback-sl-philosophy), but never entering full size on an unverified R:R.
+P2(flow/13 S00, 2026-07-02): (구) ENTER_NOW/ENTER_SMALL 동적 임계·rr_checked=False 반감은 폐기 —
+사이즈 차등은 graded conviction 이 사이저 risk_multiplier(등급 x 컨텍스트 체인)로 담당하고,
+decider 는 이미 등급-사이징된 qty 를 그대로 낸다(등급=사이즈 tier·차단 아님). ENTER_SMALL 은
+스키마 하위호환으로만 잔존(생산 경로 없음). conviction/strategy_id 는 결정 스탬프(측정·저널용).
 """
 from __future__ import annotations
 

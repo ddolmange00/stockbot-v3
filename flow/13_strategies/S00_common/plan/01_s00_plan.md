@@ -122,12 +122,12 @@ executor 체인 패턴·research 01). 전부 소프트(하드 게이트 금지 �
 
 ## P5 — 검수·마감
 
-- [ ] deep-review(order-path 렌즈 다보트) + v3-safety-reviewer + narrow-verifier(불변식:
+- [x] ✅ deep-review(66 agent·6렌즈 r1 could-not-break·refute 단계는 세션한도 유실→메인 직접 대조 대체) + v3-safety-reviewer(PASS·6건 수정) + narrow-verifier x2 TRUE(불변식:
   "risk_multiplier는 risk_amount에만 곱해지고 stop 기하를 바꾸지 않는다" 등) — 전 finding 실코드
   대조 채택/기각.
-- [ ] `S00_common/result.md` 작성: 커밋 해시·테스트 수·env 노브 표·shadow 가동 스냅샷·조정
+- [x] `S00_common/result.md` ✅ 박제: 커밋 해시·테스트 수·env 노브 표·shadow 가동 스냅샷·조정
   체크포인트 등록(등급 단조성·mult 분해).
-- [ ] 00_OVERVIEW 상태표 S00 → 🟢, S01(ORB) 착수 준비(연구 03 §1이 이미 research 절반).
+- [x] 00_OVERVIEW 상태표 S00 → 🟢 ✅, S01(ORB) 착수 준비(연구 03 §1이 이미 research 절반).
 
 ## 신규 env 노브 (전부 prior — shadow 조정 대상)
 
