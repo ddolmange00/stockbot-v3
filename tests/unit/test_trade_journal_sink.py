@@ -395,3 +395,45 @@ def test_rehydrated_position_exit_not_journaled(tmp_path):
                       {SYM: _position()}, T_EXIT)
     # orphan(미페어링) TRADE_CLOSED/FILL 미생성.
     assert _read_events(tmp_path) == []
+
+
+def test_anticipatory_stop_maps_to_typed_reason(tmp_path):
+    """S0D-D1 FINDING-1 회귀핀: 라이브 선제 청산(reason='anticipatory_stop', action='full_exit')이
+    UNKNOWN_RECONCILED_EXIT 로 새지 않고 typed ANTICIPATORY_STOP(alpha_eligible)로 분류·shadow parity."""
+    sink = TradeJournalSink(tmp_path)
+    sink.trade_id_by_symbol[SYM] = ENTRY_OID
+    exit_sub = {SYM: ExitSubmissionRow(symbol=SYM, submitted=True, action="full_exit",
+                                       reason="anticipatory_stop", qty=10, osm_order_id=EXIT_OID)}
+    sink.observe_protect(_fake_rt([], {}), {SYM: _position()}, {}, exit_sub, {SYM: 69000.0}, T_RAISE)
+    assert sink.exit_reason_by_order[EXIT_OID]["governor"] is ExitReason.ANTICIPATORY_STOP
+    fin_rec = _order(EXIT_OID, Side.SELL, OrderState.FILLED, cum=10, avg=69500.0)
+    sink.observe_sync(_fake_rt([fin_rec], {}), {}, (),
+                      (ExitFillRow(symbol=SYM, osm_order_id=EXIT_OID, closed=True, filled_qty=10,
+                                   fill_price=69500.0, realized_krw=-5000.0, new_qty_open=0),),
+                      {SYM: _position()}, T_EXIT)
+    from engine.shared.contracts.trade_journal import ALPHA_EXCLUDED_EXIT_REASONS, ClosedOutcome
+    closed = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.TRADE_CLOSED]
+    out = ClosedOutcome.from_dict(closed[0].payload)
+    assert out.exit_reason is ExitReason.ANTICIPATORY_STOP
+    assert ExitReason.ANTICIPATORY_STOP not in ALPHA_EXCLUDED_EXIT_REASONS  # cohort 집계됨
+
+
+def test_session_forced_flat_maps_to_typed_reason(tmp_path):
+    """S01-Q2 회귀핀: 라이브 EOD 청산(reason='session_forced_flat', action='full_exit')도 UNKNOWN 아닌
+    typed SESSION_FORCED_FLAT(alpha_eligible)로 분류(anticipatory 와 동일 governor 매핑 결함이었음)."""
+    sink = TradeJournalSink(tmp_path)
+    sink.trade_id_by_symbol[SYM] = ENTRY_OID
+    exit_sub = {SYM: ExitSubmissionRow(symbol=SYM, submitted=True, action="full_exit",
+                                       reason="session_forced_flat", qty=10, osm_order_id=EXIT_OID)}
+    sink.observe_protect(_fake_rt([], {}), {SYM: _position()}, {}, exit_sub, {SYM: 69000.0}, T_RAISE)
+    assert sink.exit_reason_by_order[EXIT_OID]["governor"] is ExitReason.SESSION_FORCED_FLAT
+    fin_rec = _order(EXIT_OID, Side.SELL, OrderState.FILLED, cum=10, avg=69500.0)
+    sink.observe_sync(_fake_rt([fin_rec], {}), {}, (),
+                      (ExitFillRow(symbol=SYM, osm_order_id=EXIT_OID, closed=True, filled_qty=10,
+                                   fill_price=69500.0, realized_krw=-5000.0, new_qty_open=0),),
+                      {SYM: _position()}, T_EXIT)
+    from engine.shared.contracts.trade_journal import ALPHA_EXCLUDED_EXIT_REASONS, ClosedOutcome
+    closed = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.TRADE_CLOSED]
+    out = ClosedOutcome.from_dict(closed[0].payload)
+    assert out.exit_reason is ExitReason.SESSION_FORCED_FLAT
+    assert ExitReason.SESSION_FORCED_FLAT not in ALPHA_EXCLUDED_EXIT_REASONS
