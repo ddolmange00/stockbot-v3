@@ -55,7 +55,17 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-03 S01(ORB)+S0D(동적 진입·청산) research·plan 확정 — 구현 착수 단계]**
+현재: **[2026-07-03 S01 Q0·Q1 구현 완료 — 다음 S0D-D0(구조 스톱 훅)]**
+**S01-Q0 ✅(`798839f`)**: ORB 이중 dead 결함 수정 — orb 레벨·INTRADAY_ORB playbook 생산자 0(구
+measure-first 연기) → intraday_vote 가 **5분 레인지**(트리거 SSOT)를 레벨+진입권한으로 emit·15분은
+측정 레벨 병행·**자격 게이트**(마지막가 ∈ [하단, 상단x1.035] — PLAYBOOK_ORDER 1순위 hijack 차단)·
+registry ENTRY_SETUP+firewall 핀 동커밋·잠재 결함 가산 수정(derive_scenario 음수 stop crash→honest
+None). **S01-Q1 ✅(`05ec409`)**: 09:06 ORB 스캔 슬롯(orb0906|0906|1000 — 09:05 레인지 확정 직후 후보
+생성·기존 10:00 첫 스캔은 황금 구간 전체 누락 구조였음·스케줄러 재시작 시 반영). pytest 4690·lint
+clean. **다음 = S0D-D0(전략별 구조 스톱 훅: stop_source·버퍼 0.4ATR·ATR floor — S01 stop 이 첫 소비자)
+→ S01-Q2(EOD 15:19+S03 분리) → D1(선제 손절 3중게이트) → D3(TranchePlan shadow 사다리+앞당김).**
+
+**[2026-07-03 S01(ORB)+S0D(동적 진입·청산) research·plan 확정 — 구현 착수 단계]**
 **S01 plan ✅**(`flow/13/S01_orb/plan/` — 결정: 5m 레인지 primary[Zarattini+KAIS2022 KR 1차 수렴]·
 🚨orb_high producer 부재 결함 발견[ORB 트리거 dead — Q0 수정]·EOD 15:19 하드컷[KR 마감 실증]·
 09:06 스캔 슬롯 신설·S03 단타/스윙 분리). **S0D 신설+plan ✅**(대표님 지시 [[feedback-dynamic-entry-exit-
