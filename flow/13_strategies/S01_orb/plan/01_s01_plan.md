@@ -14,9 +14,13 @@
    (playbook↔전략 1:1 유지·의미상으로도 별개 전략).
 3. **EOD 하드컷 = 15:19**(research ① Q3): 연속체결 내 청산·동시호가 반전(−0.0267%) 회피.
    단타 전략(S01·S02·S03d·S05) `eod_flatten=True`, EVENT(S07·S08)·스윙은 False(측정 후 재검).
-4. **손절 = 전략별 타이트 오버라이드**: S01 `stop_atr_mult=0.10`(paper prior — 현행 tier 1.0~2.5
-   대비 의도적 타이트·notional cap 이 qty 상한). 전략 값은 StrategySpec 코드 상수(=전략 선언의 일부·
-   P4 manage 오버라이드와 동일 규약), 글로벌 노브만 env — 이 구분을 여기 명문화.
+4. **손절 = 구조 레벨 기반(대표님 2026-07-03 [[feedback-dynamic-entry-exit-20260703]] 반영·정정)**:
+   S01 의 1차 손절 기준 = **orb_low(레인지 하단 = 구조 지지)** − 소버퍼, ATR 은 폭 상한 sanity
+   (paper 0.10×ATR 는 대조 prior 로 강등). 구현 = 사이저 support_floor 에 orb_low 운반... ⚠️ 단
+   현 support_floor 는 lowering-only(더 깊게만)라 "타이트하게 올리는" 구조 스톱은 신규 훅 필요 —
+   전략별 stop 소스 오버라이드(`stop_source="orb_low"`)로 설계. 상세·일반화는 S0D 트랙(전 전략
+   공통 구조 스톱 레이어)과 정합 후 확정. 전략 값은 StrategySpec 코드 상수(선언의 일부), 글로벌
+   노브만 env.
 5. **09:06 스캔 슬롯 추가**: 현 첫 장중 스캔 10:00 은 09:05 레인지 확정 직후~10:00 돌파를 통째로
    놓침(ORB 황금 구간). restart_bot 스케줄러에 09:06 INTRADAY_HOT 슬롯 추가(분봉 6개로 5m 레인지
    산출 가능·research ②). 10:00/11:30 유지.
