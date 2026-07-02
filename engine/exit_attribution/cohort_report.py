@@ -4,9 +4,8 @@
 :func:`build_closed_trades` 로 페어링하고 :func:`build_cohort_stats`(flat shrinkage)로 setup별 기대
 net-R 을 집계한다.
 
-**measure-then-weight(원칙 G)**: 이 리포트는 *어느 setup 이 net R 로 돈 버는지 측정*만 한다 — family_scores
-가중 반영은 forward 유의성(셋업당 n≥100·practitioner 100-trade rule) 통과 후·봇-가동 게이트. 따라서 리포트는
-``weights_applied=False`` 를 명시(정직). **D3-flat**(owner 2026-06-29): 기존 ``build_cohort_stats`` 의 flat 1단
+**prior-first(대표님 2026-07-02)**: 이 리포트는 *어느 setup 이 net R 로 돈 버는지 측정*한다 — 이론 prior 로
+채운 전략/가중 수치를 shadow 성과로 조정(calibrate)하는 표준 입력. **D3-flat**(owner 2026-06-29): 기존 ``build_cohort_stats`` 의 flat 1단
 shrinkage 를 그대로 — 계층 shrinkage(global→style→playbook)는 표본 누적 + D1 taxonomy 선결 후 분리(§5 D1/D3).
 
 순수 절반(:func:`build_cohort_report`)은 I/O 무접촉(TradeEvent[] → dict)·결정론·단위테스트 가능. I/O 절반
@@ -96,8 +95,7 @@ def build_cohort_report(
 ) -> dict:
     """TradeEvent[] → cohort 측정 리포트 dict (순수·결정론).
 
-    같은 (events, 메타 인자) → 같은 dict. ``weights_applied`` 항상 False(봇-게이트·원칙 G — 측정만,
-    가중 반영 금지). summary funnel(total/closed/open/eligible)은 "왜 cohort 가 빈손인지"(전부 OPEN·setup
+    같은 (events, 메타 인자) → 같은 dict. summary funnel(total/closed/open/eligible)은 "왜 cohort 가 빈손인지"(전부 OPEN·setup
     None·realized_r 결손) 진단을 노출한다. cohorts 는 ``expectancy_r_shrunk`` 내림차순(build_cohort_stats).
     """
     trades = build_closed_trades(events)
@@ -117,11 +115,6 @@ def build_cohort_report(
         "run_id": run_id,
         "git_sha": git_sha,
         "shrinkage_k": shrinkage_k,
-        "weights_applied": False,
-        "note": (
-            "measurement only — family weights NOT applied (forward significance gate, 원칙 G; "
-            "weight-flip = 셋업당 n>=100 누적 후 봇-가동 게이트)"
-        ),
         "summary": {
             "total_trades": len(trades),
             "closed_trades": closed,

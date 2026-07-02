@@ -9,7 +9,7 @@ surprise라도 변동성 높은 종목(std大)은 SUE 작음(noise). std=0/부�
 
 등급(Bernard-Thomas, V2 1:1): SUE>2 strong_premium · >1.5 moderate · >1 weak · -1~1 noise ·
 >-1.5 weak_drift · >-2 moderate_drift · ≤-2 strong_drift. **V3 규율: V2 score_bonus(매직넘버) 드롭**
-— sue_value+grade만 노출, 소프트 가중은 어댑터 measure-then-weight. yoy_proxy=True 정직 표기.
+— sue_value+grade만 노출, 소프트 가중 배선은 prior-first(이론 prior→shadow 조정). yoy_proxy=True 정직 표기.
 
 데이터(DART 분기 EPS fetch)는 network-gated 후속. 순수·외부의존0(eps_series 주입, rs_rating 패턴).
 """

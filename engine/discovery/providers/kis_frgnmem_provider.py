@@ -18,7 +18,7 @@ probe-verified response (paper read-only, rt_cd=0, 장중 2026-06-08) — TR ``F
 Design (kis_broker_provider 동형):
   - market_div='J' (KRX), FID_INPUT_ISCD_2='99999' (외국계 전체, V2 parity). One ``query`` per symbol.
   - **fail-soft per symbol**: KisApiError / KisAuthError (first-token issuance) → None (logged).
-    foreign-member tags are SOFT enrichment (measure-then-weight, family_scores={}); one bad symbol
+    foreign-member tags are SOFT enrichment (family_scores={}); one bad symbol
     must not abort the scan. Non-KIS exceptions propagate (wiring bugs surface).
   - honest-None: empty/non-list output (애프터아워 or schema drift) → None.
   - intraday cadence (외국계 추세는 장중 갱신) → NOT cached across the scan; one fetch per

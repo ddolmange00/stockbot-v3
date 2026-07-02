@@ -39,7 +39,7 @@ DEFAULT_CRYPTO_STATE = "/Users/ljm/CRYPTO_PROJECT/data/crypto_dashboard.json"
 DEFAULT_VERDICT_DIR = "shared/verdict_reports"
 # v3_discord scanner writes candidate files here (the live "주식봇" output); env overrides.
 DEFAULT_CANDIDATES_DIR = "shared/candidates"
-# improvement_loop writes promotion records here (measure-then-weight evidence); env overrides.
+# improvement_loop writes promotion records here (calibration evidence); env overrides.
 DEFAULT_IMPROVEMENT_DIR = "shared/improvement"
 _TEMPLATE = Path(__file__).parent / "templates" / "index.html"
 
@@ -95,7 +95,7 @@ def create_app(
     scan = ScanReader(candidates_dir, name_resolver=name_resolver)
     # DASH-4b: the accumulated daily observation history (왜 그날 못 샀나) under the same state_dir.
     observation = ObservationReader(state_dir)
-    # P1-4: improvement_loop promotion records (measure-then-weight evidence — what cleared DSR/PBO
+    # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
     # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
     improvement = ImprovementReader(improvement_dir)
     app = FastAPI(title="STOCKBOT V3 Dashboard", docs_url=None, redoc_url=None)

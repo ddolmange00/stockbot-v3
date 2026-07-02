@@ -63,7 +63,7 @@ trade_events.jsonl ✅ → build_closed_trades ✅ → build_cohort_stats ❌(pr
 - **setup_archetype 항상 None** — `trade_journal_sink.py:301`(loop 레벨 미plumb).
 - **realized_net/R None** — `trade_journal_sink.py:347`(비용 미보유). `engine/shared/quant/cost_model.py`·`slippage.py` **존재하나 order-path/sink 미배선**.
 - **cohort runner 부재** — `build_cohort_stats` 호출처 전부 테스트(production 0).
-- ⇒ 세 단절 모두 봇-off·결정론(이론 비용)으로 해소 가능. (단 04 weight-flip 자체는 forward 유의성=봇-가동 게이트.)
+- ⇒ 세 단절 모두 봇-off·결정론(이론 비용)으로 해소 가능. (04 가중 반영은 prior-first: 이론 prior로 시작·shadow forward 데이터로 조정.)
 
 ### 3-2. retention 정책 사실상 0 (봇 장기가동 최대 위험)
 - 자동 prune = thesis 30일 **하나뿐**. 모든 JSONL(trade_events·reconciliation·alerts·risk_score·rvol_band·reject)=**무한 증식**.
@@ -84,7 +84,7 @@ trade_events.jsonl ✅ → build_closed_trades ✅ → build_cohort_stats ❌(pr
 |---|---|
 | setup_archetype 관통 | forward IC 측정(S4 runner) |
 | KR 결정론적 비용모델 배선 | family / day·swing **차등 가중** 활성 |
-| cohort 집계 runner | (측정 유의성 통과 후에만 weight-flip) |
+| cohort 집계 runner | (가중 조정 = prior-first: 이론 prior→shadow 보정) |
 | retention/라이프사이클 정책 | |
 | 구조 정리(고아·불일치) | |
 
@@ -155,19 +155,19 @@ ATTENDED_PROGRAM 연계). 반사실 fill 가격 = 트리거 시점 **실관측 �
 > ✅ **D3-flat 구현 완료**(owner 결정: 계층 shrinkage 없이 기존 flat 1단 shrinkage 먼저·실데이터 누적 후 계층화).
 > 신규 `engine/exit_attribution/cohort_report.py`: `read_trade_events`(jsonl→TradeEvent[]·read_jsonl 재사용·파일손상
 > raise·record 구조위반 honest-skip+count) + `build_cohort_report`(순수·결정론·build_closed_trades+build_cohort_stats
-> 합성·D5 메타 각인·summary funnel total/closed/open/eligible/malformed·`weights_applied=False`+note). 신규 launchd
+> 합성·D5 메타 각인·summary funnel total/closed/open/eligible/malformed). 신규 launchd
 > 래퍼 `scripts/run_eod_cohort.py`(--mode 기본 counterfactual=섀도우·trade_events 부재 no-op exit0·출력=파티션 정합
 > `<log_root>/<mode>/cohort_report_<date>.json`·봇-off read-only). launchd plist `com.stockbot.v3.trader.cohort.plist`
 > (평일 03:00 KST) = **주인님 승인 대기**(scripts/launchd 보호경로·스크래치패드 보존). 신규 테스트 15·pytest
 > **4507→4522**·회귀 0·ruff clean·import smoke·자체검수(self-reviewed, no cross-model·Codex 중단·order_loop 무접촉
 > trade-inert). SSOT=flow/10/plan/04_cohort_runner.md. ⚠️**잔여**: 계층 shrinkage(global→style→playbook)=D1 taxonomy
-> 선결+표본 누적 후 신규 구현·weight-flip=forward 유의성(셋업당 n≥100)·봇-게이트·paper 경로 동형=paper 가동 시.
+> 선결+표본 누적 후 신규 구현·가중 조정=prior-first(이론 prior→shadow 보정)·paper 경로 동형=paper 가동 시.
 - `trade_events.jsonl → build_closed_trades → build_cohort_stats(현 flat shrinkage) → 리포트`. (계층 shrinkage 신규는
   D1 선결·표본 후.)
 - 스케줄 = launchd `StartCalendarInterval` EOD ~03:00 KST(장마감 15:30 후·프리스캔 08:30 전 오프타임·D4 retention 배치와
   동일 슬롯). 출력 = RunMode 파티션 정합(`<root>/<mode>/`).
-- **weight-flip 자체는 봇-게이트**(원칙 G): forward 유의성(셋업당 n≥100·practitioner 100-trade rule) 전엔 가중 반영 금지.
-  runner는 **측정·리포트까지가 봇-off 범위**, 가중 활성은 데이터 누적 후.
+- **가중 반영은 prior-first**: 자료조사 기반 이론 prior로 시작하고 shadow 매매 forward 데이터로 조정한다.
+  runner는 측정·리포트를 생산하는 조정(calibration) 백엔드.
 
 ### D4 retention/라이프사이클 — 데이터 클래스별 티어 (봇 가동 전 필수)
 단일 글로벌 TTL 금지 → 클래스별 티어. ⚠️**적대검수 MEDIUM**: 날짜파티션 파일명은 **trade 수명(cross-day span) 인지** 필요
@@ -250,9 +250,9 @@ swing trade 영구 OPEN·cohort 제외**. multi-sleeve(day+swing) 측정 전제�
 2. ~~**D7 durable 페어링**(swing cohort 구조적 선결 — sink 페어링 맵 영속+boot 복원)~~ ✅ 완료(shadow 경로·2026-06-29).
 3. **D1 setup_archetype 관통**(candidate→sidecar/observe native stamp·계층 키 저장).
 4. ~~**D2 KR 비용모델 배선**(realized_net=commission+tax only·slippage 이중계상 차단)~~ ✅ 완료(shadow 경로·2026-06-29).
-5. ~~**D3 cohort runner**(계층 shrinkage 신규+launchd EOD·측정/리포트까지 봇-off·weight-flip은 봇-게이트)~~ ✅ **D3-flat 완료**(2026-06-29·flat shrinkage·계층은 표본 후). launchd plist=주인님 승인 대기.
+5. ~~**D3 cohort runner**(계층 shrinkage 신규+launchd EOD·측정/리포트까지 봇-off)~~ ✅ **D3-flat 완료**(2026-06-29·flat shrinkage·계층은 표본 후). launchd plist=주인님 승인 대기.
 6. **D4 retention + D6 구조 정리**(운영 안전·날짜파티션 cross-day span 인지).
-7. (봇 가동 shadow → forward 데이터 → S4 forward IC → 차등 가중: 봇-가동 게이트·원칙 G).
+7. (봇 가동 shadow → forward 데이터 → S4 forward IC → 차등 가중 조정: prior-first 보정).
 
 > ⚠️ 적대검수 미반영 잔여: **모델-독립 교차 0**(Codex 쿼터 소진). D0/D1 order-path 인접 슬라이스 구현 시 Codex/gemini 가용하면 적대검수 가산 필수(internal_review.md 최상 강도).
 

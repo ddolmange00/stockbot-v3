@@ -2,7 +2,7 @@
 
 Parses the ``output2`` index-OHLCV block into chronological ``IndexBar`` rows for the
 KOSPI market-regime feed (regime = index above MA20 + positive 20-day return, used as a
-measure-first cohort LABEL; the kospi_trend_ok activation gate was removed 2026-06-15).
+cohort LABEL; the kospi_trend_ok activation gate was removed 2026-06-15).
 Field names are LIVE-confirmed by a 2026-06-03 paper probe of the KOSPI index (0001):
 
   output2[].stck_bsop_date   -> date (YYYYMMDD, trading day)

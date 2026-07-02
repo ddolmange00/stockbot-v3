@@ -47,7 +47,7 @@ def test_strong_fundamentals_tags():
     assert v.engine_name == "fundamentals"
     assert TAG_FUND_QUALITY_STRONG in v.votes
     assert TAG_SUE_PREMIUM in v.votes
-    assert v.family_scores == {}        # measure-then-weight
+    assert v.family_scores == {}        # soft tag: 랭킹 무영향
     assert v.allowed_playbooks == []    # tag-only
 
 

@@ -1,11 +1,11 @@
-"""Thesis-cohort measurement substrate (M1, measure-first, trade-inert) — pure core.
+"""Thesis-cohort measurement substrate (M1, trade-inert) — pure core.
 
 Measures whether the multi-day watchlist thesis (W1/W2 thesis_store) PREDICTS forward edge — the
 central 원칙-G hypothesis (design §4): *does a maturing/rising-trajectory thesis (READY, climbing rank)
 beat a flat/deteriorating one?* This module is the PURE, testable core: it consumes ThesisRecords +
 INJECTED forward daily sessions and emits per-thesis forward outcomes + feature-bucket lift. It never
 touches ranking/emission/entry (family stays empty — design §4:108, §5 'M1 ✗ trade-inert'); a
-PromotionRecord is calibration evidence only, never a weight flip.
+PromotionRecord is calibration evidence only; it does not change any weight.
 
 REUSE (single-source, not reimplemented):
   - net-of-cost hit  = VerdictParams.round_trip_for(turnover) → is_missed(cost_pct=)  (reject_tracker.models)

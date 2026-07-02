@@ -3,7 +3,7 @@
 자료조사 SSOT = flow/07_risk_allocation/research/allocator_methodology.md. skeleton 결정 D/C0-6/CX-3:
 Allocator = `ranking → Allocator → Risk → Execution` 사이 **read-only cap-dict 생산자**(Risk는 차단/축소
 전담·배분 안 함). 이 모듈은 PURE 계산만 — 소비자(entry phase would_allocate 기록) 배선은 SHADOW/attended
-게이트(주문 qty 무변경). measure-first(원칙 G): 초기 임계(budget·throttle) 측정 후 튜닝.
+게이트(주문 qty 무변경). prior-first: 초기 임계(budget·throttle)는 이론 prior, shadow 성과로 조정.
 
 초기 로직 = 총 R 예산 + Bridgewater drawdown throttle + ranked-priority passthrough. sector/correlation/
 liquidity/regime/gross cap 은 후속(forward cohort 측정 후·입력 optional). primitive 입력(common 단방향 —
@@ -208,7 +208,7 @@ def compute_liquidity_cap(
 
     ``adv_krw`` = 평균 일거래대금(> 0 — 0/음수는 유동성 미정의·fail-loud, do not divide by zero).
     ``max_participation_pct`` = ADV 참여 상한(%). ``sigma_daily_bps`` 주어지면 capped notional 의 sqrt-law
-    impact(bps)를 추정해 진단축으로 보존(가중 아님·measure-first). 결손/non-finite 입력 fail-loud.
+    impact(bps)를 추정해 진단축으로 보존(가중 아님·진단 전용). 결손/non-finite 입력 fail-loud.
     """
     if not (_finite(base_notional_krw) and base_notional_krw >= 0):
         raise ValueError(f"base_notional_krw must be finite >= 0, got {base_notional_krw!r}")

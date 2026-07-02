@@ -13,7 +13,7 @@ resistance_zone(구조 레벨)·do_not_chase_above(전략 추격한도)와 별�
 재구현 금지). 규제 상수라 추정 아님(2015-06-15 ±30%). ⚠️ **예외**(ETF/ETN/레버리지·신규상장 초기·
 정리매매)는 ±30%가 아님 → 최근 봉 **close-to-close >±30.5%**(split은 수정주가로 smooth·intraday wick
 배제)·dist<0이면 `NON_STANDARD_PRICE_BAND`→None. 상품분류 source가 없어 ETF 확정 식별은 불가(정직 한계,
-Codex). 정리매매·거래정지는 stock_status upstream hard필터로 도달X. honest-None·look-ahead-safe·measure-first.
+Codex). 정리매매·거래정지는 stock_status upstream hard필터로 도달X. honest-None·look-ahead-safe.
 
 설계 출처: 4 박사 토론(`wf_3ef77445`) + Codex 검수(NON_STANDARD 명명·게이트 recent window·dist 범위·daily-close 명시).
 """
@@ -35,7 +35,7 @@ LIMIT_UP_TAGS: tuple[str, ...] = (LIMIT_UP_NEAR, LIMIT_UP_MID, LIMIT_UP_FAR)
 
 @dataclass(frozen=True)
 class LimitUpParams:
-    """상한가 거리 임계 — measure-first 보수 초기값(섀도우 forward 측정으로 튜닝·원칙 G)."""
+    """상한가 거리 임계 — 이론 prior 초기값(shadow 성과로 조정, prior-first)."""
 
     daily_limit_pct: float = 0.30        # KR 보통주 ±30%(2015-06-15·config로 규정변경 대비)
     near_dist_pct: float = 0.05          # 남은 상방(=(상한가-price)/price) ≤ 5% → NEAR

@@ -20,7 +20,7 @@ from engine.signals.specialists.weekly_bars import aggregate_weekly
 
 _NEAR_SUPPORT_PCT = 0.05  # 현재가가 지지 zone 위 이 비율 이내(또는 내부) = 진입 대기 근접
 
-# flow/03 1단계-3 배선: 지지 zone 상태(hold/broken/reclaim) cohort 태그. family={}·랭킹 inert·measure-first.
+# flow/03 1단계-3 배선: 지지 zone 상태(hold/broken/reclaim) cohort 태그. family={}·랭킹 inert.
 TAG_SUPPORT_ZONE_HOLD = "SUPPORT_ZONE_HOLD"        # zone 사수 (현 종가가 지지 위·상단 마감)
 TAG_SUPPORT_ZONE_BROKEN = "SUPPORT_ZONE_BROKEN"    # N봉 연속 지지 이탈 = 무효화(회피 cohort)
 TAG_SUPPORT_ZONE_RECLAIM = "SUPPORT_ZONE_RECLAIM"  # 이탈 후 거래량 동반 회복(반전 진입 트리거 cohort)
@@ -160,7 +160,7 @@ def compute_support_zone_state_tags(
     params: SupportZoneStateParams | None = None,
 ) -> list[str]:
     """Consumer that wires compute_support_zone_state into the scan (flow/03 1단계-3 배선): map the HTF
-    support-zone state to a measure-first cohort tag (family={}, ranking-inert). The zone STATE
+    support-zone state to a cohort tag (family={}, ranking-inert). The zone STATE
     stratifies the BEAR_ACCUMULATE cohort -- reclaim = bullish reversal off support (entry trigger),
     broken = invalidated support (avoid), hold = defended -- so forward edge can measure which state
     actually pays before any weighting (principle G). None state (no zone / insufficient bars) -> [].

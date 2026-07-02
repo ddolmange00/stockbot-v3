@@ -12,8 +12,8 @@ V3 규율(설계 §0):
 - **soft 신호만**(hard gate 금지). 채택 판단은 L5 family score + trader activation.
 - 임계값 calibration 대상 → config(`ForeignMemberTrendParams`). 매직넘버 코드에 박지 않음.
 - honest-None: 샘플 부족(< min_samples) → None(1-sample 스파이크를 추세로 날조 금지).
-- measure-then-weight: enrichment가 family_scores 비움 = 랭킹 무영향, forward 효용 측정 후
-  가중(V3 ⑤). V2 단순 sign(icdc_sum)에 **부호 우세(predominance)** honesty 가드를 더해
+- soft 태그: enrichment가 family_scores 비움 = 랭킹 무영향, 가중 배선은 prior-first로
+  진행. V2 단순 sign(icdc_sum)에 **부호 우세(predominance)** honesty 가드를 더해
   한 sample 큰 증감이 추세로 둔갑하는 것을 막는다(보완·업데이트).
 
 데이터소스 무관: ForeignMemberSample 시계열(newest→oldest)을 받는 순수 함수. 라이브 어댑터

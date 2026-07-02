@@ -9,7 +9,7 @@ Design:
     the session open ("090000"), returning chronological MinuteBars. The KIS time-chart
     serves the current trading day only (no date param), so there is no trading_date arg.
   - **fail-soft per symbol**: a single symbol's KIS error (KisApiError) is logged and
-    yields None — intraday tags are SOFT enrichment (measure-then-weight), so one bad
+    yields None — intraday tags are SOFT enrichment (family_scores={}), so one bad
     symbol must not abort the whole scan (news_velocity fail-soft 동형). A None just omits
     that symbol's intraday tag. Non-KIS exceptions propagate (wiring bugs surface).
   - `now_fn` injected for deterministic anchors under test (no hidden clock).

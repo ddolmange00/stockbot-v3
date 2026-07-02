@@ -134,7 +134,7 @@ get_rvol → classify_market_cap_tier → activation.evaluate(activation_engine)
 | `common/quant/cross_validation` | 0(test만) | backtest 내부 호출 여부 미확인 |
 | `improvement_loop`·`backtest_overfitting_runner`·`historical_replay` | CLI/동적 import만 | 자가발전 루프, attended/데이터-게이트 |
 
-> ★ **직전 세션이 이 dangling을 "쓰레기"로 오인해 삭제 → 복구함.** 설계가 §S8/§U7에서 이 substrate를 **승격 게이트로 요구**. 미배선은 의도(measure-first·데이터 누적 대기), 삭제 대상 아님. 리팩토링 시 **runner 배선이 향후 작업**(데이터 누적 후), 삭제 금지.
+> ★ **직전 세션이 이 dangling을 "쓰레기"로 오인해 삭제 → 복구함.** 이 substrate는 prior-first 루프의 조정(calibration) 백엔드(§S8/§U7). 미배선은 의도(데이터 누적 대기), 삭제 대상 아님. 리팩토링 시 **runner 배선이 향후 작업**(데이터 누적 후), 삭제 금지.
 
 ---
 

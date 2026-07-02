@@ -1,4 +1,4 @@
-"""Track2 per-TAG forward verdict — closes the measure-then-weight loop (SCAN-9 follow-up).
+"""Track2 per-TAG forward verdict — closes the tag-edge measurement loop (SCAN-9 follow-up).
 
 Every soft signal V3 emits (the daily-structure detectors, sector RS, supply/short/news/
 intraday/close-strength enrichment) rides on an accepted candidate as an ``engine_votes`` tag

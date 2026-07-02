@@ -22,7 +22,7 @@
 | `v3-safety-reviewer` | 🟦 자체 스택(⛔Codex 중단) | read-only(no Edit/Write) | risk/safety — v3_trader 주문경로·risk·kill_switch·execution·position·runtime | 본문 §2 안전 불변식·CHECKS·security.md |
 | `v3-quant-verifier` | 🟦 자체 스택(⛔Codex 중단) | read-only(no Edit/Write) | signal/quant·learning-loop — scanner 신호·reject_tracker·enrichment·engine/shared/quant·indicator | `v3-quant-design` 스킬·본문 §핵심검사·MISSION §G |
 
-> **build 팀 완전배선(2026-07-02)**: `coder`(maker)·`qa`(실행검증)·`v3-safety-reviewer`+`v3-quant-verifier`(적대검증)·전역 `code-reviewer`·`test-auditor`. **backtester 미배포** — V3는 backtest.py 없음(measure-first=pytest+shadow forward+verdict/cohort). "숫자 증거"는 `qa`+`v3-quant-verifier`+`/verdict` 커버(존재않는 harness 참조 회피·원칙 A).
+> **build 팀 완전배선(2026-07-02)**: `coder`(maker)·`qa`(실행검증)·`v3-safety-reviewer`+`v3-quant-verifier`(적대검증)·전역 `code-reviewer`·`test-auditor`. **backtester 미배포** — V3는 backtest.py 없음(prior-first 조정 루프=pytest+shadow forward+verdict/cohort). "숫자 증거"는 `qa`+`v3-quant-verifier`+`/verdict` 커버(존재않는 harness 참조 회피·원칙 A).
 
 ## aibrain LOOP ⑤ VERIFY 호출 매핑
 

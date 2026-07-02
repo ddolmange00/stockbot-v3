@@ -141,7 +141,7 @@ def test_params_validation():
         RsRatingParams(q1_weight=0.0)
 
 
-# ── enrichment vote (measure-then-weight soft tag) ───────────────────────────
+# ── enrichment vote (soft tag) ───────────────────────────
 
 
 def _sig(rating: int) -> RsRatingSignal:
@@ -159,7 +159,7 @@ def test_rs_rating_vote_leader():
     v = rs_rating_vote(_sig(95))
     assert v is not None
     assert v.votes == [TAG_RS_LEADER]
-    assert v.family_scores == {}            # measure-then-weight: 랭킹 무영향
+    assert v.family_scores == {}            # soft tag: 랭킹 무영향
     assert v.allowed_playbooks == []        # soft tag — no playbook/level/activation
     assert v.engine_name == "rs_rating"
 

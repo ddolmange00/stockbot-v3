@@ -24,7 +24,7 @@
 - **completed-bar-only**(look-ahead-safe — 미완료봉 미포함은 호출자 보장).
 - **honest None**(bars 부족·non-finite·degenerate range).
 - **raw metrics 전부 보존**(TrendMetrics — provenance 동결, state별 forward verdict 후 가중).
-- **family={} measure-first**: 랭킹 무영향·composite hard gate 금지. dwell(2일 연속)·composite는 ③ provider
+- **family={} 분리 생산**: 랭킹 무영향·composite hard gate 금지. dwell(2일 연속)·composite는 ③ provider
   책임(pure 함수는 단일 완료봉 raw state).
 
 ## 초기 임계 (research §1, 측정 후 튜닝)

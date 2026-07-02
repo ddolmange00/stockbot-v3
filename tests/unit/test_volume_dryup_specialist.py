@@ -147,7 +147,7 @@ def test_adapter_no_history_not_evaluated():
 def test_adapter_detected_emits_tag_and_support():
     v = volume_dryup_engine(_classified(tuple(_dryup_bars())))
     assert "VOLUME_DRYUP_PULLBACK_DETECTED" in v.votes
-    assert v.family_scores == {}                      # measure-then-weight
+    assert v.family_scores == {}                      # soft tag: 랭킹 무영향
     assert "support" in v.key_levels                  # MA20 support (실측)
     assert v.allowed_playbooks == ["SWING_PULLBACK_BUY"]
     assert v.activation_conditions == ["level_respect"]

@@ -1,6 +1,6 @@
 """수급/공매도 keyless 신호 → SpecialistVote 태그 (Phase 1-B 펀넬 통합).
 
-검증: 긍정 신호만 태그, family_scores 비움(랭킹 무영향=V3 ⑤ 측정 후 가중),
+검증: 긍정 신호만 태그, family_scores 비움(랭킹 무영향),
 provider 미주입 omit(data-honest).
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ def test_supply_vote_qualifies_tags_streak_no_family_score():
     assert v.engine_name == "supply_flow"
     assert TAG_SUPPLY_STREAK in v.votes
     assert TAG_SUPPLY_ACCEL not in v.votes
-    assert v.family_scores == {}  # 랭킹 무영향(측정 후 가중)
+    assert v.family_scores == {}  # 랭킹 무영향
 
 
 def test_supply_vote_accelerating_adds_tag():
@@ -185,7 +185,7 @@ def test_intraday_vote_orb_breakout_tag_no_family_score():
     assert v is not None
     assert v.engine_name == "intraday_signals"
     assert TAG_INTRADAY_ORB_BREAKOUT in v.votes
-    assert v.family_scores == {}          # 랭킹 무영향(측정 후 가중)
+    assert v.family_scores == {}          # 랭킹 무영향
     assert v.activation_conditions == []  # activation 미영향
     assert v.allowed_playbooks == []      # 랭킹/플레이북 미영향
 

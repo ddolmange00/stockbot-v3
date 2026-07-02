@@ -1,6 +1,6 @@
-"""Market-breadth BETWEEN-DAY edge measurement (measure-first, trade-inert) — pure core.
+"""Market-breadth BETWEEN-DAY edge measurement (trade-inert) — pure core.
 
-Priority ② of the owner's measure-first plan (IN-0005): *does the market-breadth regime predict forward
+Priority ② of the owner's measurement plan (IN-0005): *does the market-breadth regime predict forward
 edge — do our accepted picks do better on STRONG-breadth days than WEAK/DETERIORATING ones?* This is the
 RG-M1 consumer: it reads the per-day breadth label the scanner already stamped on each candidate file
 (``provenance.market_regime`` = ``market_breadth`` health, RG-M1 2026-06-11) and measures its association

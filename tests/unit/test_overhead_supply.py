@@ -1,7 +1,7 @@
 """매물대(overhead supply / daily-OHLCV imputed VAP) 디텍터 테스트.
 
 분기표: HEAVY(현재가 위 두꺼운 매물 가까움)·LIGHT(얇거나 멂)·CLEAR(머리 위 매물 없음) +
-honest-None(봉 부족·손상·비유한 price/atr·무범위) + measure-first 불변(순수·결정론).
+honest-None(봉 부족·손상·비유한 price/atr·무범위) + 순수·결정론 불변.
 """
 from __future__ import annotations
 

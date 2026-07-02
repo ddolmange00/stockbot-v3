@@ -5,8 +5,8 @@ labels every signal with ONE exit rule — the fixed triple-barrier (a static +%
 ``max_bars``). That is a single hypothesis about how to exit. V2's production exit was a *trailing*
 stop (``engine/chandelier_exit.py``): the stop RATCHETS UP as the trade makes new highs, so a
 runner is given room while a reversal is cut. Whether a trailing exit has more edge than a fixed
-barrier — net of cost, on the SAME forward paths — is a question the measure-then-weight loop (§G)
-must answer BEFORE anyone wires a trailing stop into the live order path (post-shakeout, AB-0003).
+barrier — net of cost, on the SAME forward paths — is a question the exit-measurement loop (§G)
+answers for wiring a trailing stop into the live order path (post-shakeout, AB-0003).
 This module is the pure exit-label so ``run_backtest`` can run both and report each one's Sharpe/DSR.
 
 The math (V2 ``engine/chandelier_exit.py``, formula confirmed):
@@ -202,7 +202,7 @@ def chandelier_exit_outcome(
         stop order cannot fill at the stop level — it fills at the (worse) open. The exit is then booked
         at the open instead of the stop (``min`` — conservative direction only). Without ``opens`` the
         exit is booked at the stop level (the daily-OHLC bar-granularity limitation). This keeps the
-        trailing-exit labeler SYMMETRIC with the fixed-barrier labeler so the measure-then-weight
+        trailing-exit labeler SYMMETRIC with the fixed-barrier labeler so the
         exit-rule COMPARISON (``backtest.run_backtest``) is not biased toward the trailing stop on
         gap-down days (the asymmetry a cross-validation audit caught — first_touch already priced
         gap-through, chandelier did not).

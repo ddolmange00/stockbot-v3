@@ -15,7 +15,7 @@
 
 **해소 = regime별 진입 전환.** 단 **정직 표기(MF-2 MAJOR)**: "상승장 얕은 눌림에 올라타기(TREND_PULLBACK)"는
 방향은 맞고 부품도 일부 있으나(POCKET_PIVOT/MOMENTUM_52W adapter 실재) **composite emit 함수는 미구현이고
-forward edge가 측정된 적 없는 가설**이다. measure-first(원칙 G): 측정이 "TREND_PULLBACK < 저점매수"를
+forward edge가 측정된 적 없는 가설**이다. 측정이 "TREND_PULLBACK < 저점매수"를
 부정하면 이 진단 자체가 무너질 수 있음 — 며칠 측정 후 ≥2 disjoint cohort 통과 전엔 family={} 태그-only.
 
 ---

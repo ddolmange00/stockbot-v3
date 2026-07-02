@@ -82,7 +82,7 @@ class ShortInterestProvider(Protocol):
 def supply_flow_vote(signal: SupplyFlowSignal) -> SpecialistVote | None:
     """수급 신호 → SpecialistVote 태그. 긍정 신호 없으면 None(omit).
 
-    family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤).
+    family_scores 비움 = 랭킹 무영향(가중 배선은 prior-first로 예정).
     """
     votes: list[str] = []
     if signal.qualifies:
@@ -171,7 +171,7 @@ def credit_balance_vote(signal: CreditBalanceSignal) -> SpecialistVote | None:
 
     급감 = forced-deleveraging 압력 해소(contrarian/clearing). soft 태그(hard gate 아님) —
     가격강세(양봉) 결합은 상위 scout 가 OHLCV 와 합성. family_scores 비움 = 랭킹 무영향
-    (측정 후 가중, V3 ⑤)."""
+    (가중 배선은 prior-first로 예정)."""
     if not signal.qualifies:
         return None
     return SpecialistVote(
@@ -226,7 +226,7 @@ def broker_flow_vote(signal: BrokerFlowSignal) -> SpecialistVote | None:
 
     외국계 매수 회원사 ≥ params 개 AND 외국계 순매수(net>0) = foreign accumulation
     (Choi-Lee-Lee 2008). soft 태그(hard gate 아님). family_scores 비움 = 랭킹 무영향
-    (측정 후 가중, V3 ⑤). 가격강세(양봉) 결합은 상위 scout 가 합성."""
+    (가중 배선은 prior-first로 예정). 가격강세(양봉) 결합은 상위 scout 가 합성."""
     if not signal.qualifies:
         return None
     return SpecialistVote(
@@ -279,7 +279,7 @@ def foreign_member_vote(signal: ForeignMemberTrendSignal | None) -> SpecialistVo
 
     accumulating(외국계 순매수 증감 추세 양수+부호 우세+당일 누적 방향 일치) → ACCUMULATION,
     distributing(반대) → DISTRIBUTION. soft 태그(hard gate 아님). family_scores 비움 = 랭킹 무영향
-    (측정 후 가중, V3 ⑤). 가격강세(양봉)·regime 결합은 상위 scout/별도 신호가 합성(V2 동형)."""
+    (가중 배선은 prior-first로 예정). 가격강세(양봉)·regime 결합은 상위 scout/별도 신호가 합성(V2 동형)."""
     if signal is None or not (signal.accumulating or signal.distributing):
         return None
     tag = TAG_FOREIGN_MEMBER_ACCUM if signal.accumulating else TAG_FOREIGN_MEMBER_DISTRIB

@@ -1,4 +1,4 @@
-"""Sector-strength edge measurement (sector_cohort) — measure-first, trade-inert 검증.
+"""Sector-strength edge measurement (sector_cohort) — trade-inert 검증.
 
 핵심: 같은 forward_date 종목은 시장 regime을 공유한다(독립 아님). day-stratified 2x2가 within-day
 treatment(SECTOR_LEADING) vs control(기타 accepted) 대비만 evidence로 쓰고, 동조 강세일(전부 hit)은

@@ -7,7 +7,7 @@ snapshot (the SAME TR as a quote) and yields a ``StockStatus`` so the funnel can
 
 이건 soft enrichment 가 아니라 HARD 필터(원칙 D '쓰레기 거르기', 측정불요): 거래정지·관리지정은
 매력도(soft)가 아니라 **객관적 거래불가 사실**이라 0/1 차단이 정당하다(설계서 §2 L1 / §6.5).
-laggard/약펀더 같은 soft 음성신호와 달리 measure-then-weight 대상이 아님(Codex 독립검증 일치).
+laggard/약펀더 같은 soft 음성신호와 달리 soft 가중 대상이 아님(Codex 독립검증 일치).
 
 probe-verified(2026-06-01 paper read-only) — TR ``FHKST01010100``,
 ``/uapi/domestic-stock/v1/quotations/inquire-price``: output(단일 dict)에 상태 필드 포함 —

@@ -11,12 +11,12 @@ entry playbooks it stamps, and a default on/off flag. engine_router derives the 
 here, filtered by a config-overridable toggle — so an operator can disable an engine by name
 without touching code and without any "함수 꼬임" (the registry loop just skips it).
 
-WHAT THE TOGGLE DOES (원칙 G — measure-then-weight preserved):
-The toggle controls ONLY whether an engine's vote/tag/level is PRODUCED. It does NOT change
-family_scores (still {} for every engine) and does NOT change ranking (still scout_score only).
-Turning an engine on adds its measurement tag and, for ENTRY_SETUP engines, the playbook/levels a
-watcher may later act on; it never injects an un-measured weight. Turning it off simply stops
-producing that engine's tag. This is a pure wiring layer over the existing engines.
+WHAT THE TOGGLE DOES:
+The toggle controls ONLY whether an engine's vote/tag/level is PRODUCED. Ranking/weight wiring is
+a separate layer (prior-first, 대표님 2026-07-02: 이론 prior 로 채우고 shadow 성과로 조정). Turning
+an engine on adds its tag and, for ENTRY_SETUP engines, the playbook/levels a watcher may act on.
+Turning it off stops producing that engine's tag — the isolation switch for an underperforming
+strategy while it is being fixed (default = enabled; shadow 는 실자본이 아니므로 기본 가동).
 
 DRIFT GUARD: the engine NAMES here MUST match specialist_runner._ENGINES exactly (a name with a
 spec but no function, or vice versa, is a bug). test_engine_registry enforces this — the registry
@@ -78,9 +78,7 @@ class EngineSpec:
     """Declarative metadata for one engine. ``name`` MUST equal the specialist_runner._ENGINES key.
 
     ``pattern`` = the chart/signal it detects (Korean). ``emits_playbooks`` = entry playbooks it
-    stamps when DETECTED (empty for CONTEXT/COHORT — they never claim an entry). ``measured`` =
-    whether a forward-verdict sample has justified weighting it (currently False for all — every
-    engine is family_scores={} / measure-first).
+    stamps when DETECTED (empty for CONTEXT/COHORT — they never claim an entry).
     """
 
     name: str
@@ -89,7 +87,6 @@ class EngineSpec:
     pattern: str
     emits_playbooks: tuple[str, ...] = ()
     default_enabled: bool = True
-    measured: bool = False
 
     def __post_init__(self) -> None:
         if not self.name.strip():

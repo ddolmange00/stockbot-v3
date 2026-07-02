@@ -6,7 +6,7 @@ trendline) — a bearish continuation/distribution shape. It surfaces the struct
 (optionally) flags a confirmed BREAKDOWN of the latest close below the flat floor; the trader
 activation layer owns the trade decision (책임경계 A). This is a RISK detector: the scanner
 surfaces the structure for measurement / long-avoidance — the detector itself only reports
-facts (measure-first, 원칙 G); no entry/avoid decision is taken here. Pure function, duck-typed
+facts; no entry/avoid decision is taken here. Pure function, duck-typed
 over a daily-bar sequence (``.date/.open/.high/.low/.close/.volume``), no I/O.
 
 STRUCTURE (classic descending triangle):

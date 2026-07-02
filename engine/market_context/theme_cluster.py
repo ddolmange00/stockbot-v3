@@ -1,11 +1,11 @@
-"""theme_cluster — cross-symbol theme/event clustering (P8-2, pure / measure-first).
+"""theme_cluster — cross-symbol theme/event clustering (P8-2, pure / ranking-inert).
 
 WHAT (대표님 "전쟁→석유/건설" 비전): a single event drives MANY stocks at once. Today V3 has only
 PER-SYMBOL news_velocity (news_velocity.py); there is no CROSS-symbol link. This module detects
 theme clusters — a keyword shared by >= min_symbols candidates in the same scan — from each
 candidate's news keywords.
 
-MEASURE-FIRST (원칙 G + Codex 경고): a theme tag is MORE dangerous than a per-stock tag because it
+CAUTION (Codex 경고): a theme tag is MORE dangerous than a per-stock tag because it
 is cross-symbol AND day-clustered (one event correlates many names on one day, so naive forward
 stats over-count). So this module ONLY detects clusters; it attaches NO family_scores and makes NO
 ranking/entry change. A theme is a FILE-LEVEL cohort axis (like market_breadth / market_regime —

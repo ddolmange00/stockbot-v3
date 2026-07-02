@@ -45,7 +45,7 @@ class RiskParams:
     # RG-M2: 포트폴리오 gross 노출 합계 상한(%). (이미 커밋된 gross + 이번 제안 notional) / equity 가
     # 이 값을 초과하면 GROSS_EXPOSURE_EXCEEDED. 기본 100% = 무레버리지 상한(현금 100%까지만 노출).
     # max_position_pct(종목당 20%)는 종목당 한도일 뿐 — 5*20%=100%를 못 막으므로 이 합계 cap이 필요.
-    # measure-first: regime별 multiplier 없이 regime 무관 고정 자본보존(대표님 승인 숫자로 env 조정).
+    # regime별 multiplier 없이 regime 무관 고정 자본보존(대표님 승인 숫자로 env 조정).
     max_gross_exposure_pct: float = 100.0
 
     def __post_init__(self) -> None:

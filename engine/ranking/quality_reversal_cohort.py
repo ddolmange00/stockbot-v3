@@ -1,4 +1,4 @@
-"""VALUE_PULLBACK 3층 측정 cohort — S7a (우량이 반전에 edge를 더하는가, measure-first).
+"""VALUE_PULLBACK 3층 측정 cohort — S7a (우량이 반전에 edge를 더하는가).
 
 대표님 "하락장 우량주 저점매수"의 forward edge를 측정하기 위한 cohort 분류축. 설계 §4.4의 3층:
   - VALUE_PULLBACK_COHORT : 우량 ∧ 반전확정 (primary — 우량주가 지지선에서 반등 확정)
@@ -10,7 +10,7 @@ cohort로 학습이 돈다(설계 §4.4 — AND-faithful 0이어도 substrate �
 
 우량 = FUND_QUALITY_STRONG(Piotroski 상위) ∧ **DART disclosure 평가됨** ∧ 차단공시 없음(설계 §4.1).
 ★deep-review 2026-06-11 MAJOR: 종전 'DISCLOSURE_BLOCK_RISK 부재'는 DART 미배선(DART_API_KEY 부재/
-실패) 시에도 항상 참이라, 실제 차단공시(상폐/횡령) 종목이 우량으로 오염됐다(measure-first 누수).
+실패) 시에도 항상 참이라, 실제 차단공시(상폐/횡령) 종목이 우량으로 오염됐다(cohort 측정 누수).
 → '평가됨'을 적극 요구(DISCLOSURE_CLEAR/WARN/BLOCK 중 하나가 있어야 disclosure가 돌았다는 증거).
 미평가(셋 다 없음=미배선)면 우량 판정 보류(cohort 분류 안 함). 마찬가지로 REVERSAL_ONLY(비우량)도
 FUND_QUALITY_WEAK(평가됨+하위)를 요구해 fundamentals 미평가가 control 그룹에 새는 것 차단.
@@ -51,7 +51,7 @@ def compute_quality_reversal_cohort(votes: Iterable[str]) -> list[str]:
     """engine_votes 문자열 집합 → VALUE_PULLBACK 3층 cohort 태그(최대 1개, 없으면 빈 리스트).
 
     우량/비우량 판정 모두 **평가됨을 적극 요구**(disclosure_evaluated / FUND_QUALITY_WEAK)해 미평가
-    종목이 어느 cohort에도 안 새게 한다(measure-first treatment/control 순수성). 반전 신호 부재
+    종목이 어느 cohort에도 안 새게 한다(treatment/control 순수성). 반전 신호 부재
     (S4 NOT_EVALUATED)나 미평가면 빈 리스트 — 분류 불가를 날조 안 함.
     """
     vs = frozenset(votes)
@@ -83,7 +83,7 @@ def compute_bear_accumulate(
 
     flow/03 하락장 playbook 1단계-2 (대표님 Q3: 하락장 = 긴 TF 지지구간 우량주 분할매수 기회).
     Mode A 항상-ON soft cohort — regime trigger 없음·family={}. 진입 토큰 아님(forward edge 측정용,
-    measure-first 원칙 G). MarketContext composite_regime 켜지면 Mode B(regime 가중)로 자동 격상.
+    prior-first 조정 대상). MarketContext composite_regime 켜지면 Mode B(regime 가중)로 자동 격상.
     ★ 근접/내부 판정은 compute_htf_support_zone 이 내장(zone 반환 자체가 "현재가 근접/내부 긴 TF
     지지 zone" — Codex MAJOR-2 반영) → 여기선 zone 존재만 확인.
     """

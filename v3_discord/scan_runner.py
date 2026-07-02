@@ -619,7 +619,7 @@ def execute_live_scan(
     trading_date = market_trading_date(market)
     # Engine on/off toggle (env SCAN_DISABLED_ENGINES) — lets an operator disable specialist engines
     # by name without code changes. None of this changes ranking/weighting (family_scores stay {});
-    # it only controls whether an engine's vote/tag/level is produced (원칙 G measure-first 보존).
+    # it only controls whether an engine's vote/tag/level is produced (soft-tag 규율 보존).
     engine_toggle = EngineToggleConfig.from_settings(settings)
     classifier_params = ClassifierParams.from_settings(settings)
     now_iso = now_iso or utc_now_iso()
@@ -710,7 +710,7 @@ def execute_live_scan(
 
     # IBD RS Rating(per-stock 1-99, T4/AB-0002): **PREMARKET_DAILY 전용**. top-N 유동 종목의 수정주가
     # 252+봉을 per-symbol fetch(by_date)하므로 비싸 — 08:30 premarket 배치만 적합(CLOSE_REVIEW/
-    # INTRADAY는 부적합·과도). 종목→자기 RS soft 태그(family 비움 = 측정 후 가중, V3 ⑤). legacy
+    # INTRADAY는 부적합·과도). 종목→자기 RS soft 태그(family 비움 = 가중 배선은 prior-first로 예정). legacy
     # profile=None은 보수적 omit(per-symbol fetch를 명시 daily 배치 밖에서 돌리지 않음).
     rs_rating_provider = (
         build_rs_rating_provider(
@@ -722,7 +722,7 @@ def execute_live_scan(
 
     # residual/dynamic 모멘텀(V2 factor port): RS rating과 동일하게 top-N 유동 종목 수정주가
     # per-symbol fetch(by_date) + KOSPI 지수 1회 fetch라 비싸 — **PREMARKET_DAILY 전용**(08:30 배치).
-    # 종목→자기 factor RS soft 태그(family 비움 = 측정 후 가중, V3 ⑤). legacy profile=None은 보수적 omit.
+    # 종목→자기 factor RS soft 태그(family 비움 = 가중 배선은 prior-first로 예정). legacy profile=None은 보수적 omit.
     factor_momentum_provider = (
         build_factor_momentum_provider(
             settings, latest_completed_date=latest_yyyymmdd, market=market

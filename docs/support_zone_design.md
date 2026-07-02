@@ -8,7 +8,7 @@
 
 **단일 지지선 = `lo==hi`인 degenerate zone.** zone 승격은 alpha가 아니라 **리스크 기하 형상화**
 (체결가 위치 + stop 깊이 + respect band). `level_confluence.py`가 이미 ATR-cluster zone(lo/hi/center/count)을
-만들지만 **trade-inert**(측정 cohort뿐)였다 → 이를 진입 기하 좌표로 승격한다. measure-first(원칙 G): 선=폭0 zone의
+만들지만 **trade-inert**(측정 cohort뿐)였다 → 이를 진입 기하 좌표로 승격한다. 선=폭0 zone의
 환원이므로 zone-vs-line은 깨끗한 cohort split. family_scores/랭킹 무접촉.
 
 ## 도메인 조사 요약 (Codex GPT Pro xhigh)

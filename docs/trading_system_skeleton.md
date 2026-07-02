@@ -17,7 +17,7 @@
 
 ### 0.2 V3 불변 원칙 (모든 섹션에 우선)
 
-- **원칙 G (measure-first):** 새 신호/축은 `family_scores={}`, forward edge(DSR/PBO/purged-CPCV/≥2 disjoint cohort/net-of-cost/day-cluster) 통과 후에만 가중. "측정 전 켜라" 처방 일절 금지. 이 문서는 임계값·계수·lookback 범위를 **prior(참조)**로만 인용하며 봇 가중으로 옮기지 않는다.
+- **원칙 G (prior-first, 2026-07-02 개정 — measure-first 폐기):** 새 신호/축의 가중은 자료조사 기반 **이론 prior**로 시작하고 shadow 매매 성과(forward: DSR/PBO/purged-CPCV/≥2 disjoint cohort/net-of-cost/day-cluster)로 **조정**한다. 손추측(무근거) 가중 금지는 유지. 이 문서의 임계값·계수·lookback 범위는 prior(출발점)다.
 - **프로세스 경계:** `v3_trader ↛ v3_discord` import = 0건(`test_process_boundary.py` AST+텍스트 2벡터 강제, coupling_map §0 검증). trader는 `shared/candidates`만 glob, thesis store 미접근. **절대 보존.**
 - **order-path 안전 무약화:** `env!='paper'` 방화벽 3중(OrderGateError/KisConfigError/CONFIRM)·합성스톱·kill·UNKNOWN을 flat/held 추정 금지·working BUY 중 보호 SELL defer·외부 보유 ↔ bot-owned 분리. 절대 약화 금지.
 - **동작불변 우선:** 리팩토링은 랭킹/측정/주문 동작 변경 없이 구조만. scanner-side(T1–T5)는 byte-동작불변 가능. order-path(T6–T9)는 골든 시퀀스 핀 + 모델-독립 교차 + attended.
@@ -143,7 +143,7 @@ NO_ORDER → INTENT → SUBMITTING → ACKED|UNKNOWN_BLOCKING
 **READY drift 해소(C0-4):** spine §2.1 원문은 READY를 "scanner label + trader 공동소유"로 명기 → 이걸 **derived-only로 바꾼다**. owner 분리(scanner 파일 label)는 drift를 옮길 뿐 제거 못 함(비평 2 B-1). **단일 reducer(observe_loop이 candidate file의 thesis 성숙 투영 + live eval 종합)가 WATCHING/READY/ARMED의 유일 SSOT.** 파일에 영속하지 않는다. derived라 틀려도 화면/측정만 틀리고 주문 무영향(spine §S1).
 > ⚠️ **네임스페이스 분리(CX-1):** 이 derived 상태의 구현 필드명 = **`runtime_candidate_state`**. 기존 파일 필드 `thesis_state`(`candidate_schema.py:275`, 값 WATCHING/READY/RETIRED)는 **W2 멀티데이 성숙도 = scanner-private provenance**이지 lifecycle 상태가 아니다(이름만 같음). trader는 `thesis_state`를 진입권한으로 **미사용**(현 grep 0건, 회귀 테스트로 고정). 둘을 같은 READY로 섞으면 이중 SSOT.
 
-**DAY/SWING(B, C0-7):** `expected_hold_horizon ∈ {DAY,SWING}`를 THESIS_TRACKED 시점 scanner가 stamp(cohort 분리 가능). **즉시 적용 = carry 정책(DAY=당일 만료, SWING=carry)·관리 정책(time-stop 적용 여부)뿐.** trigger freshness/chase cap 차등은 family={} measure-first(원칙 G). 같은 order-path, 다른 `activation_required`/`scenario_basis`/cadence(spine §4.3).
+**DAY/SWING(B, C0-7):** `expected_hold_horizon ∈ {DAY,SWING}`를 THESIS_TRACKED 시점 scanner가 stamp(cohort 분리 가능). **즉시 적용 = carry 정책(DAY=당일 만료, SWING=carry)·관리 정책(time-stop 적용 여부)뿐.** trigger freshness/chase cap 차등은 prior-first(이론 prior→shadow 조정). 같은 order-path, 다른 `activation_required`/`scenario_basis`/cadence(spine §4.3).
 
 ### 2.2 불변식
 
@@ -202,7 +202,7 @@ ScenarioObject {
 - **strength → feature 분해:** mass·recency·distance·untestedness·absorption·confluence·rejection_history(하드결합/임계 없이 별도 축).
 - **AVWAP × 매물대 confluence:** 고정 결정론 roster(최근 major swing/major gap/period-start만 — 자유앵커=line soup·누수).
 - zone 폭 = source-native(node=bin dispersion, swing=cluster spread), ATR=정규화축.
-- 전부 measure-first cohort, **하드필터 금지**(원칙 G).
+- 전부 soft cohort 축, **하드필터 금지**.
 
 **책임분리:** EOD가 scenario 전체 산출(carry), pre-open이 invalidation delta만(갭이 stop 관통/지지 붕괴/정지·관리지정).
 
@@ -318,7 +318,7 @@ PromotionGate (이미 구현·완비 = improvement_loop.adjudicate + ProbationTh
 **4단계 on(unification §1):** OBSERVE_ON → MEASURE_ON → REFERENCE_ON → TRADE_ELIGIBLE. 신규 기본 = OBSERVE_ON+MEASURE_ON. TRADE_ELIGIBLE 자동승격 절대 금지·신규 전략 attended(R6).
 
 **REFERENCE_ON = dashboard-only 못박기(R6-#3, E):** unification §U6 "activation context/risk soft penalty"는 측정 전 sizing leak(원칙 G 위반). REFERENCE_ON은 **화면 표시만, activation/risk/sizing 입력 금지**. soft penalty조차 promotion 후.
-> ⚠️ **방화벽이 family_scores={}만으론 불충분(CX-5, 중요):** vote의 `activation_required`(=`activation_engine.py:52,66` HARD block)·`risk_flags`(=`risk_engine.py:423` 소비)·`allowed_playbooks`·trader-소비 `key_levels`는 family_scores가 비어도 **order-path에 직접 영향**(랭킹이 아니라 진입 게이트로). 따라서 unmeasured 신호의 measure-first 방화벽은 이 **trader-authority 필드들까지 strip/forbid**해야 한다. 기존 production 엔진은 명시 **allowlist**로 분리(신규 미측정 엔진이 권한 필드를 못 채움). 테스트 강제(measured=false인데 activation_required/risk_flags/playbooks 산출 시 CI 실패 — unification §U7 line 548 확장).
+> ⚠️ **방화벽이 family_scores={}만으론 불충분(CX-5, 중요):** vote의 `activation_required`(=`activation_engine.py:52,66` HARD block)·`risk_flags`(=`risk_engine.py:423` 소비)·`allowed_playbooks`·trader-소비 `key_levels`는 family_scores가 비어도 **order-path에 직접 영향**(랭킹이 아니라 진입 게이트로). 따라서 진입권한 방화벽은 이 **trader-authority 필드들까지 strip/forbid**해야 한다. 기존 production 엔진은 명시 **allowlist**로 분리(신규 엔진이 권한 필드를 silent 하게 못 채움). 테스트 강제(measured=false인데 activation_required/risk_flags/playbooks 산출 시 CI 실패 — unification §U7 line 548 확장).
 
 **triple-barrier 라벨 계약(R6-#6, AFML):** `event_start/end · profit_barrier · stop_barrier · time_barrier · side · horizon`. stop_barrier = structural_stop(S-C). event_start = entry tag 동결 시점(S-B). 라벨 계약은 **runner 배선 시점에 표준화**(C0-9, 지금 dangling 소비자 0이라 과축조 회피).
 
@@ -348,8 +348,8 @@ PromotionGate (이미 구현·완비 = improvement_loop.adjudicate + ProbationTh
 ### 5.4 구현 순서 (S-E)
 
 1. [x] **S-E1 PromotionGate SSOT 잠금**(`test_promotion_gate`, 바 pin+floor) + 스켈레톤 S8 갭 주장 정정. 게이트는 이미 구현(improvement_loop)이라 신설 아님(코드-우선). triple-barrier/CPCV 보강은 데이터-게이트.
-2. **S-E2b REFERENCE_ON dashboard-only + measure-first 권한필드 방화벽**(CX-5, allowlist) 테스트 강제 — U4(AlgorithmRuntimeConfig) 선행 필요분은 그 후.
-3. [x] **S-E2a dangling 삭제금지 가드**(`test_measure_first_substrate_present`, 비평 2 E-3·recovery 사고).
+2. **S-E2b REFERENCE_ON dashboard-only + 진입권한 필드 방화벽**(CX-5, allowlist) 테스트 강제 — U4(AlgorithmRuntimeConfig) 선행 필요분은 그 후.
+3. [x] **S-E2a dangling 삭제금지 가드**(`test_measurement_substrate_present`, 비평 2 E-3·recovery 사고).
 4. (게이트, 봇 켜진 후) ledger→journal→runner→promotion 순 배선. triple-barrier 라벨은 runner 배선 시.
 
 ---
@@ -454,7 +454,7 @@ U0 → U1 → U2(byte-identity 핀) → U3 → U4(unknown-name 현동작 고정)
 U0   algorithm inventory guard (drift 고정·unknown-name 현동작 grep)
 S-B1 derived runtime_candidate_state reducer (observe_loop, 주문 무영향; thesis_state와 네임스페이스 분리 — CX-1)
 S-E1 PromotionGate 단일 함수 = S8 (본문에 CPCV/effective trials/triple-barrier 보강)
-S-E2 REFERENCE_ON dashboard-only + measure-first 방화벽(family_scores + activation_required/risk_flags/playbooks/key_levels strip, allowlist) 테스트 강제 + dangling 삭제금지 가드 — CX-5
+S-E2 REFERENCE_ON dashboard-only + 진입권한 방화벽(family_scores + activation_required/risk_flags/playbooks/key_levels strip, allowlist) 테스트 강제 + dangling 삭제금지 가드 — CX-5
 
 ── Phase 1: scanner-side 통합 (동작불변) ────────────────────
 U1   ProviderBundle (T1/T3)
@@ -487,5 +487,5 @@ ledger(S4)→trade_journal(S6)→forward runner→PromotionGate 실행 (봇 켜�
 attribution 분해 + counterfactual fill (trade_journal 누적 후)
 ```
 
-**핵심 정합:** measure-first(임계 처방 0·family={}) · 프로세스 경계 보존 · order-path 안전 무약화 · 추정 금지(C0 오류 4건 정정, 코드사실=grep). 모든 수치는 prior이지 봇 가중 아님 — forward 측정(DSR/PBO/≥2 cohort) 통과 후에만 연결.
+**핵심 정합:** prior-first(임계=이론 prior 출발점·손추측 가중 금지) · 프로세스 경계 보존 · order-path 안전 무약화 · 추정 금지(C0 오류 4건 정정, 코드사실=grep). 모든 수치는 prior(출발점)이며 shadow forward 측정(DSR/PBO/≥2 cohort)으로 조정.
 ```

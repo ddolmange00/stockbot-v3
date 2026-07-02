@@ -1,4 +1,4 @@
-"""Multi-tag, FDR-controlled, day-stratified edge report (measure-first, trade-inert) — pure core.
+"""Multi-tag, FDR-controlled, day-stratified edge report (trade-inert) — pure core.
 
 Realizes the owner's "edge table" (IN-0005): measure each REGISTERED per-stock signal tag's forward edge
 at once (the signal_unit_registry family — NOT every conceivable tag; the non-``_DETECTED`` specialist

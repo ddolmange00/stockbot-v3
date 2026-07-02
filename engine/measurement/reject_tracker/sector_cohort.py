@@ -1,6 +1,6 @@
-"""Sector-strength edge measurement (measure-first, trade-inert) — pure core.
+"""Sector-strength edge measurement (trade-inert) — pure core.
 
-Answers the owner's directed measure-first question (IN-0005): *does SECTOR_LEADING actually make
+Answers the owner's directed measurement question (IN-0005): *does SECTOR_LEADING actually make
 money, or is it just a plausible-looking score?* It does NOT build a "Sector Strength Score" — it
 MEASURES whether the existing SECTOR_LEADING tag (signal_enrichment.momentum.sector_rs_vote) carries
 forward edge, with the day-clustering statistical confound removed.

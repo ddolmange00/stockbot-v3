@@ -1,15 +1,15 @@
-"""Rank scored candidates by the measured scout signal (Stage-1 정직 측정 모드).
+"""Rank scored candidates by the scout signal (selection_policy=scout_score_v0).
 
 랭킹 근거 = `selection_policy=scout_score_v0` = scout_score(RVOL + 레벨 근접, **실측 입력**).
-**매직넘버 family weight 가중합(_CONTEXT_WEIGHTS curve-fit)은 폐기**(docs L5 명령 + §6.7):
-그 가중합은 (a)미구현 엔진이 날조한 family_scores + (b)검증 안 된 curve-fit 가중치 → 랭킹과
-reject_tracker rank_quota 측정을 동시 오염시켰다. Stage-1은 family_scores를 랭킹에서 완전 배제
-하고 측정된 scout_score로만 정렬한다. family_scores는 emit은 하되(미래 calibration 데이터·schema
-필드) 순서에 영향 없음. Stage-2(reject_tracker forward verdict → A-2-8)에서 측정된 edge로만
-가중치를 재도입한다.
+과거 _CONTEXT_WEIGHTS curve-fit 가중합은 폐기됐다(미구현 엔진의 임의 family_scores + 검증 안 된
+가중치가 랭킹과 reject_tracker rank_quota 측정을 동시 오염). 현재 family_scores는 emit되지만
+순서에 영향 없음.
 
-scout_score의 0.5/0.5·RVOL cap 10x·level 2ATR도 magic이지만 입력이 실측이라 "alpha score"가
-아닌 **selection_policy v0**로 기록한다(config화·calibration 대상, cheap_scout_runner).
+**prior-first(대표님 2026-07-02)**: 다음 단계 = 자료조사 기반 이론 prior 가중치로 family/전략
+점수를 채워 랭킹에 배선하고, shadow 매매 성과(cohort net-R)로 수치를 조정한다(알파-살 트랙).
+"측정 통과 전 가중 금지" 게이트는 폐기 — 이론 근거 있는 값은 즉시 태우고 shadow 로 보정한다.
+
+scout_score의 0.5/0.5·RVOL cap 10x·level 2ATR은 v0 상수(config화·shadow 조정 대상, cheap_scout_runner).
 """
 from __future__ import annotations
 
@@ -47,11 +47,11 @@ from engine.signals.specialists.trend_state import TrendState
 
 log = get_logger(__name__)
 
-# 랭킹 selection policy 식별자(측정 메타 — "검증된 alpha" 아님, 측정 후 교체 대상).
+# 랭킹 selection policy 식별자(provenance 메타 — prior-first 재설계 시 교체 대상).
 SELECTION_POLICY = "scout_score_v0"
 
-# day profile prior v2 (§4 equal-within-family·부호/카테고리). 크기 균등 = 측정 전 손추측 금지
-# (cardinal weight는 forward IC FDR-significant 후·§5 S4 승격). day는 횡단면 mid-rank(linear monotone)
+# day profile prior v2 (§4 equal-within-family·부호/카테고리). 크기 균등 = v2 시점의 보수 prior
+# (cardinal 가중은 prior-first: 이론 prior 로 채우고 shadow 성과로 조정). day는 횡단면 mid-rank(linear monotone)
 # → DAY_PROFILE weight dict + combine_profile. swing은 비단조라 아래 SWING_FAMILIES(family 2-level)로 분리.
 # 부호 전부 +(mid-rank 높을수록 유망); 음수 penalty는 §3 composite 후 별도.
 DAY_PROFILE: dict[str, float] = {
@@ -242,7 +242,7 @@ def _swing_family_scores(raw_by_sym: dict[str, dict[str, float]]) -> dict[str, f
 
 
 def _tag_value_cohorts(votes: list[str], candidate: ScoredCandidate, bar) -> None:
-    """value cohort 태그 in-place (measure-first·trade-inert·family 무접촉). flow/04 분해(핫스팟#2 책임7).
+    """value cohort 태그 in-place (cohort 측정축·trade-inert·family 무접촉). flow/04 분해(핫스팟#2 책임7).
 
     VALUE_PULLBACK 3층(quality_reversal) + 긴 TF 지지 BEAR_ACCUMULATE_NEAR(flow/03 1단계-2). 로직 변경 0.
     """
@@ -309,10 +309,10 @@ def _tag_confluence_cohorts(
 ) -> None:
     """support/resistance confluence cohort 태그 in-place (flow/04 분해 책임5·6, 로직 변경 0).
 
-    measure-first·trade-inert·family 무접촉. 현재가 이하 지지(LEVEL_CONFLUENCE_n)·현재가 위 저항
+    cohort 측정축·trade-inert·family 무접촉. 현재가 이하 지지(LEVEL_CONFLUENCE_n)·현재가 위 저항
     (RESISTANCE_CONFLUENCE_n) zone count 를 votes 태그 + flat key_levels(zone_lo/hi/count)로 표면화.
     """
-    # S3: support confluence cohort 태그(measure-first·trade-inert, family 무접촉). 여러 specialist가
+    # S3: support confluence cohort 태그(cohort 측정축·trade-inert, family 무접촉). 여러 specialist가
     # 병합 전 개별 emit한 buy-below 지지 좌표(_LEVEL_MIN_KEYS)를 ATR-비례로 클러스터링 → 몇 개의 독립
     # 지지가 한 가격대에 겹치는가(confluence_count)를 engine_votes 버킷 태그로 표면화. "단일 vs 범위"
     # 측정축(원칙 G — count↑→바운스 hit↑인지는 M1 forward로). 랭킹/진입 무영향(votes 태그만).
@@ -337,7 +337,7 @@ def _tag_confluence_cohorts(
         key_levels["support_zone_hi"] = zone.hi
         key_levels["support_zone_count"] = zone.count
 
-    # A-2-6: resistance(break-ABOVE) confluence cohort 태그(measure-first·trade-inert, family 무접촉).
+    # A-2-6: resistance(break-ABOVE) confluence cohort 태그(cohort 측정축·trade-inert, family 무접촉).
     # 16 차트패턴 adapter(_breakout_vote)는 패턴별 돌파 기준(box_top/pivot/neckline/52w high/flag_upper/
     # upper_line…)을 전부 "resistance" 키 하나로 정규화해 emit → 그 좌표들이 한 가격대에 몇 개나 겹치는가
     # = "돌파해야 할 벽의 두께". support confluence와 대칭(현재가 '위' nearest zone). vwap은 동적

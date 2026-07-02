@@ -14,7 +14,7 @@ canonical CRSI price period. The composite ARITHMETIC (mean of the 3 normalized 
 identical to canonical; only the price-RSI period default differs. ``rsi_period`` is configurable,
 so to numerically reproduce a canonical CRSI(3,2,100) golden reference (e.g. cinar/indicator's CSV
 vectors) pass ``ConnorsRsiParams(rsi_period=3)``. The default stays 2 for V2 parity — changing it is
-a measure-then-weight decision (§G), not a doc fix.
+a calibration decision (prior-first), not a doc fix.
 
   1. RSI(rsi_period)        — Wilder RSI of price (period=2 = very sensitive, mean-reversion core)
   2. Streak RSI            — Wilder RSI of the up/down STREAK-length series

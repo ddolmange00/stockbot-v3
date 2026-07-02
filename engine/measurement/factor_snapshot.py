@@ -61,5 +61,5 @@ class FactorSnapshot:
 # run_scan_once 가 factor_snapshot_dir 를 받으면 build_jsonl_factor_snapshot_sink 로 sink 를
 # 만들어 주입한다(거래 코호트=shared/factor_snapshots, 측정 M-INTAKE=shared/measurement_factor_snapshots
 # 로 universe basis 별 분리). on-demand /scan 은 dir 미주입=no-op. 누적된 snapshot 의 forward-IC
-# 소비자(S4)는 봇 가동·forward 데이터 후 착수(measure-first·원칙 G).
+# 소비자(S4)는 봇 가동·forward 데이터 후 착수 예정.
 FactorSnapshotSink = Callable[[FactorSnapshot], None]

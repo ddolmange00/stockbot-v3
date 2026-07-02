@@ -33,8 +33,8 @@ Mirrors ``KrxRsRatingProvider`` EXACTLY (same data-sourcing decisions):
 - **lazy build-once**: both cross-sections are computed on the FIRST lookup and cached for the
   provider's lifetime (one scan run). Self-sourcing like ``build_sector_rs_provider``.
 
-measure-then-weight (V3 ⑤): this module only produces the factor maps. The funnel votes set
-``family_scores={}`` so the factors have ZERO ranking / activation weight until Track2 measures edge.
+Role boundary: this module only produces the factor maps. The funnel votes set
+``family_scores={}`` so the factors have ZERO ranking / activation weight (wired prior-first later).
 
 Pure-ish: depends only on engine/shared/ + scanner siblings + injected fetch callables. No network at
 import; all fetches accept injected functions so unit tests run with no I/O. authed KRX session is a
@@ -210,7 +210,7 @@ class KrxFactorMomentumProvider:
         # Per-symbol date->close maps (oldest sessions keyed by YYYYMMDD), look-ahead-gated.
         # RS provider와 동일: per-symbol 수정주가 fetch(naver=스레드 안전)를 I/O 병렬로 + wall-clock 예산.
         # 예산 초과 시 두 맵을 빈 채로 두고 omit(honest) → candidate_writer가 안 막힌다(factor는
-        # measure-then-weight라 무영향). 개별 hang은 scan_runner requests timeout이 끊는다.
+        # family={} soft 태그라 무영향). 개별 hang은 scan_runner requests timeout이 끊는다.
         symbol_to_dated, budget_hit, fetched = fetch_symbols_concurrent(
             symbols, self._completed_closes_by_date,
             max_workers=self._max_workers, budget_s=self._build_budget_s,

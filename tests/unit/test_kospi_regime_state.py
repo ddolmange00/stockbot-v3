@@ -1,6 +1,6 @@
 """P5-1 (RG-M3) KOSPI 3-state regime LABEL + dwell hysteresis — pure classifier tests.
 
-measure-first: this is a cohort/observability LABEL, never a gate (kospi_trend_ok unchanged). The
+This is a cohort/observability LABEL, never a gate (kospi_trend_ok unchanged). The
 dwell hysteresis is tested DIRECTLY on raw-state sequences (_most_recent_dwell_run) for exhaustive
 coverage, and classify_kospi_state is tested end-to-end on engineered close series.
 

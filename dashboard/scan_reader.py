@@ -146,9 +146,9 @@ def _count_rows(counts: dict[str, int]) -> list[dict[str, Any]]:
 
 
 def signal_inventory(candidates: list[dict[str, Any]]) -> dict[str, Any]:
-    """raw engine_votes를 3버킷으로 집계 — measure-then-weight 투명화(family score가 전부 0인 이유 설명).
+    """raw engine_votes를 3버킷으로 집계 — soft-tag 규율 투명화(family score가 전부 0인 이유 설명).
 
-      · fired           = 실제 발화한 소프트 신호(빈도순). 측정 후 가중 대상이지만 아직 family 미반영.
+      · fired           = 실제 발화한 소프트 신호(빈도순). 가중 배선(prior-first) 대상이지만 아직 family 미반영.
       · evaluated_false = 디텍터가 돌았으나 미발화(``_EVALUATED_FALSE``) = 구현됨·오늘 발화 안 함.
       · not_implemented = 아직 미구현 엔진(``NOT_IMPLEMENTED:``).
     raw votes가 필요(shape_candidate의 signal_votes는 noise를 이미 stripping) → 여기서 원본 집계."""

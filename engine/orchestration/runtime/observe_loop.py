@@ -302,7 +302,7 @@ class ObserveReport:
     orders_submitted: int = 0  # structural: this module has no order client
     kis_calls_in_window: int = 0  # P2-7: THIS process's KIS calls in the last 60s (rate-limit obs.)
     # P5-1 (RG-M3): market-wide KOSPI 3-state regime label (bull/sideways/bear) this pass. None =
-    # regime unavailable/unclassified. Observability only (measure-first) — NOT a gate.
+    # regime unavailable/unclassified. Observability only — NOT a gate.
     kospi_regime_state: str | None = None
     # 2.6-⑥: kill switch 의 권위값(observe_once 입력). 대시보드가 gate_decisions reasons 를 스캔해 역산하던 것은
     # 후보 0건이면 빈 dict → any()=False → kill ON 인데 OFF 로 거짓표시(deep-review MINOR). 직접 저장해 해소.
@@ -506,7 +506,7 @@ def build_observe_runtime(
     )
     watcher = Watcher(_WATCHER_PARAMS)  # shared params: tier proximity can't diverge from the watcher
     # KOSPI regime is read-only (index daily fetch) and order-free. Opt-in: the loop's main() enables
-    # it to surface the BULL/SIDEWAYS/BEAR cohort LABEL (measure-first axis, NOT a gate); tests and
+    # it to surface the BULL/SIDEWAYS/BEAR cohort LABEL (observability axis, NOT a gate); tests and
     # the order-loop wire their own. KOSPI index daily fetch is a quote-type read -> quote client when
     # split (1콜/거래일, tiny but keeps the main key purely account-path).
     kospi_regime_feed = (
@@ -1466,7 +1466,7 @@ def main(argv: list[str] | None = None) -> None:
     obs = build_observe_runtime(
         runtime,
         finding_sink=lambda rec: append_dated_jsonl(reconcile_log, rec),  # D4 날짜파티션(at_utc 자기-라우팅)
-        enable_kospi_regime=True,  # surfaces the BULL/SIDEWAYS/BEAR cohort LABEL (measure-first, not a gate)
+        enable_kospi_regime=True,  # surfaces the BULL/SIDEWAYS/BEAR cohort LABEL (observability, not a gate)
         enable_live_indicators=True,  # D0-S4: live rvol → would_trigger parity with the order loop
         # (so faithful-shadow actually fires entries). rvol on the quote client; 1 daily fetch/symbol/day.
         with_depth=True,  # 슬라이스 2 호가 배선: FULL depth (price + orderbook = 2 KIS calls/snapshot) so

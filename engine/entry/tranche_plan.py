@@ -6,7 +6,7 @@ up front — so the position can never be grown by emotional 물타기 (averagin
 loser). This module is the pure model + planner + invalidation logic. It does NOT submit
 orders, does NOT touch order_loop, and carries NO family_scores (랭킹·진입 활성화 무영향,
 원칙 G). The order-path WIRING (actually submitting the tranche LIMITs, recording fills,
-cancelling on invalidation) is a separate measure-first + attended-gated slice; here we build
+cancelling on invalidation) is a separate attended-gated slice; here we build
 the substrate the dashboard can OBSERVE (예상 분할 라인) and that order-path will later consume.
 
 ANTI-MARTINGALE — the core structural guarantee (architecture.md 포지션 규칙 4 "손실 중

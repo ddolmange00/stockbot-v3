@@ -2,7 +2,7 @@
 
 Naver News Search API(공식 REST, 무료 25k/일) 기사 건수에서 시간당 velocity를 산출.
 soft 태그(NEWS_VELOCITY_SURGE)만 부착 — family_scores 비움 = 랭킹 무영향(§6.7).
-예측력은 reject_tracker forward verdict 측정 후 가중(V3 ⑤ 측정-후-가중).
+예측력 가중 배선은 prior-first(이론 prior→shadow 조정)로 진행.
 
 학술 근거(Ding-Simonoff 2012): 검색량↑ = 실적발표 반응 강화 + PEAD 약화(이벤트 주변).
 일반 방향성 알파 미확인 → soft 태그 한정 + forward verdict 필수.

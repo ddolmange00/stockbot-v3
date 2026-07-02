@@ -120,7 +120,7 @@ V3 전 아키텍처(무상태 후보 파일 + per-tick activation + Position-onl
 
 ### 2.1 ★ 지속 워치리스트 추적 — top 우선순위
 
-1. **WL-01** durable thesis store + watching→ready→retired 상태머신 — WL-02/10/14/16/18 전부의 토대(L). reject_tracker로 thesis-cohort forward 측정 후 가중.
+1. **WL-01** durable thesis store + watching→ready→retired 상태머신 — WL-02/10/14/16/18 전부의 토대(L). reject_tracker로 thesis-cohort forward 측정(prior-first 조정 입력).
 2. **WL-03/04/17** 계획 트랜치 추가진입 경로 — EntryAction enum 확장 + DUPLICATE_POSITION 화이트리스트 + 총리스크 cross-tranche 집계. '계획 분할 vs 물타기' 경계를 raise-only·thesis-active·수익구간 가드로 정직 분리.
 3. **WL-05/06/07** per-name 리스크 상한 + 단일 동적 풀 회계 + risk-of-ruin/CVaR 검증.
 

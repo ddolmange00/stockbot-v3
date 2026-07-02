@@ -1,4 +1,4 @@
-"""Generic per-stock-tag, day-stratified forward-edge measurement (measure-first, trade-inert) — core.
+"""Generic per-stock-tag, day-stratified forward-edge measurement (trade-inert) — core.
 
 The shared COMPUTATION behind sector_cohort / flow_cohort (and any future PER_STOCK tag cohort): given
 ``run_tag_verdicts`` (record, hit|None) pairs and ONE per-stock treatment tag, measure whether candidates

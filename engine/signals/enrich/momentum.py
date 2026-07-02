@@ -50,7 +50,7 @@ class SectorRsProvider(Protocol):
 
 def sector_rs_vote(signal: SectorRsSignal | None) -> SpecialistVote | None:
     """sector RS → SpecialistVote 태그. leading→SECTOR_LEADING, lagging→SECTOR_LAGGING,
-    중립/None → None(omit, data-honest). family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤).
+    중립/None → None(omit, data-honest). family_scores 비움 = 랭킹 무영향(가중 배선은 prior-first로 예정).
     leading·lagging은 상호배타(같은 신호가 둘 다일 수 없음, sector_rs 랭크 보장)."""
     if signal is None:
         return None

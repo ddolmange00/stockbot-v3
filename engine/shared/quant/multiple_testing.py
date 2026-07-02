@@ -4,7 +4,7 @@ Why V3 needs this: ``tag_verdict`` reports a per-tag hit-rate "lift" across ~15 
 (8 daily-structure detectors + sector RS + supply/short/news/intraday/close-strength). Testing
 15 tags against one baseline, several will show positive lift BY CHANCE. A raw lift ratio cannot
 tell a real edge from a lucky cohort — so a tag could earn ranking weight on noise, exactly the
-over-fit V3's measure-then-weight discipline exists to prevent (§G). This module supplies:
+over-fit V3's edge-measurement discipline exists to prevent (§G). This module supplies:
 
   - ``binomial_sf_ge(k, n, p)``  — exact P(X >= k) under Binomial(n, p): the one-sided p-value
     for "did this tag's candidates hit MORE than the baseline rate than chance allows".

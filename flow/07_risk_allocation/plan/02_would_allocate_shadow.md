@@ -27,7 +27,7 @@
 ## 불변식 (SHADOW·byte-identity)
 - **주문 qty·진입 결정 절대 무변경**(would_allocate = 기록·counterfactual). RiskEngine gross hard-block 무변경.
 - allocate_portfolio 는 pure(order_loop 무접촉 검증됨). 배선 = report 필드 추가 + 순회 전 1회 호출만.
-- 봇 가동 후 SHADOW 측정(would_allocate cap vs 실제 fill) 누적 → forward edge(measure-then-weight·원칙 G) →
+- 봇 가동 후 SHADOW 측정(would_allocate cap vs 실제 fill) 누적 → forward edge(prior-first 조정) →
   라이브 cap 승격은 별 슬라이스(attended·forward 통과 후).
 
 ## 통합 제약 (order_loop entry-path 실제 — Codex 감사 thread 019ee9c1·전건 실코드 검증)

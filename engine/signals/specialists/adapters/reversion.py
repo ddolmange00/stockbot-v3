@@ -21,7 +21,7 @@ def tail_reversion_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     Codex MAJOR: 발화봉은 아직 떨어지는 red 패닉일(바운스 미확정)이고, 52주低는 진입레벨이 아니라
     리스크 바닥이다. support=52주低 + SWING_PULLBACK_BUY로 매핑하면 watcher가 "52주低 재접근 매수"
     로 해석해 **thesis가 역전**(반전이 아니라 더 깊은 knife 매수)된다. 따라서 진입 주장(playbook)을
-    내지 않고 측정 태그만 emit — 실제 진입은 바운스 확정 기준을 정의한 뒤(measure-then-weight).
+    내지 않고 측정 태그만 emit — 실제 진입은 바운스 확정 기준을 정의한 뒤(별도 슬라이스).
     falling-knife 리스크는 vote 이름·tag-only 자체로 표면화(RISK_FLAGS 화이트리스트엔 해당 플래그 없음).
     """
     hist = classified.completed_daily_history
@@ -48,7 +48,7 @@ def connors_rsi_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     """Connors RSI(2) 합성 디텍터 → **vote-only soft 태그**(playbook/key_levels/activation 없음).
 
     Connors RSI는 단기 mean-reversion CONTEXT(과매도/과매수 정도)일 뿐 진입 thesis가 아니다 —
-    close_strength와 동형으로 측정 태그만 emit한다(measure-then-weight, V3 ⑤). STRONG_OVERSOLD/
+    close_strength와 동형으로 측정 태그만 emit한다(가중 배선은 prior-first로 예정). STRONG_OVERSOLD/
     OVERSOLD는 매수 setup 후보, STRONG_OVERBOUGHT/OVERBOUGHT는 과열(추격 회피) 신호.
     중립(neutral band)은 vote 없이 EVALUATED_FALSE(검사했으나 신호 없음).
     """
@@ -87,7 +87,7 @@ def anchored_vwap_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     near_high_anchor_support → 신고가 후 누적 VWAP이 동적 SUPPORT(가격이 근접/위) → support 레벨 제공.
     near_low_anchor_reversal → 단기 저점 후 누적 VWAP 근접(반등 후보) → support 레벨 제공.
     reclaim(약세→VWAP 회복)은 별도 태그로 표면화. 진입 playbook/activation은 emit하지 않는다 —
-    anchored VWAP은 동적 지지/저항 CONTEXT이지 그 자체로 진입 트리거가 아니다(measure-then-weight,
+    anchored VWAP은 동적 지지/저항 CONTEXT이지 그 자체로 진입 트리거가 아니다(tag-only,
     V3 ⑤; intraday_vote·tail_reversion과 동형으로 playbook 변질 회피). 레벨은 실측 VWAP(날조 아님).
     """
     hist = classified.completed_daily_history
@@ -134,7 +134,7 @@ def mtf_confluence_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     MTF_ALIGNED = 일봉 추세 ∧ 주봉 추세 동시 상승(higher-TF 합치 = 가짜 신호 감소, 승률 향상).
     합치하지 않으면(DAILY_ONLY/NONE) EVALUATED_FALSE — 추세 합치는 다른 setup을 강화하는 CONTEXT
     필터이지 그 자체로 진입 thesis가 아니므로 playbook/activation/key_levels 없이 측정 태그만 emit
-    (measure-then-weight, V3 ⑤; close_strength와 동형). 주봉 부족/이력 부족 → UNUSABLE(honest).
+    (가중 배선은 prior-first로 예정; close_strength와 동형). 주봉 부족/이력 부족 → UNUSABLE(honest).
     """
     hist = classified.completed_daily_history
     if hist is None:

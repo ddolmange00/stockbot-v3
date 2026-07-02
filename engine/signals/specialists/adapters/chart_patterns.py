@@ -233,7 +233,7 @@ def symmetrical_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVo
     """대칭삼각형(coil, neutral) → vote. 상방 돌파만 진입 setup(SWING_BREAKOUT), 하방/forming은 측정 태그.
 
     resistance=upper_line_now·support=lower_line_now. 방향 중립이라 breakout_direction이 'up'일 때만
-    playbook/activation을 단다(돌파 방향 예단 금지·measure-first). family_scores 비움(원칙 G)."""
+    playbook/activation을 단다(돌파 방향 예단 금지). family_scores 비움."""
     hist = classified.completed_daily_history
     if hist is None:
         return _not_evaluated("symmetrical_triangle_engine", "SYM_TRIANGLE", "NO_DAILY_HISTORY")

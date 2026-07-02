@@ -1,4 +1,4 @@
-"""DART 부정공시 soft-tag enrichment (T6d, measure-then-weight)."""
+"""DART 부정공시 soft-tag enrichment (T6d)."""
 from __future__ import annotations
 
 from engine.signals.enrich import (
@@ -19,7 +19,7 @@ def test_block_disclosure_emits_block_tag():
     v = disclosure_vote(_assess("주요사항보고서(횡령ㆍ배임혐의발생)"))
     assert v is not None
     assert v.votes == [TAG_DISCLOSURE_BLOCK_RISK]
-    assert v.family_scores == {}        # measure-then-weight: 랭킹 무영향
+    assert v.family_scores == {}        # soft tag: 랭킹 무영향
     assert v.risk_flags == []
     assert v.engine_name == "dart_disclosure"
 

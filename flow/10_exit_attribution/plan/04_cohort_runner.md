@@ -11,8 +11,8 @@
 trade_events.jsonl ──read──▶ TradeEvent[] ──build_closed_trades──▶ ClosedTrade[]
    ──build_cohort_stats(flat shrinkage)──▶ CohortStats[] ──▶ cohort_report_<date>.json
 ```
-**weight-flip 은 봇-게이트(원칙 G)** — runner 는 측정·리포트까지. family_scores 반영은 forward
-유의성(셋업당 n≥100) 통과 후. 리포트에 `weights_applied=False` 명시(정직).
+**가중 반영은 prior-first** — runner 는 측정·리포트까지(조정 백엔드). family_scores 는 이론
+prior로 시작하고 shadow forward 데이터로 조정한다.
 
 ## 구성 (신규 3 + launchd)
 1. `engine/exit_attribution/cohort_report.py` (신규)
@@ -22,7 +22,7 @@ trade_events.jsonl ──read──▶ TradeEvent[] ──build_closed_trades─
    - `build_cohort_report(events, *, mode, asof_session, created_at, run_id, git_sha, shrinkage_k, malformed_events) -> dict`
      — **순수·결정론**(같은 입력+메타 → 같은 dict). build_closed_trades + build_cohort_stats 합성.
      summary funnel(total/closed/open/eligible/cohort_count/malformed) 노출 = "왜 cohort 빈손인지" 진단.
-     D5 메타 각인(run_id·git_sha·asof_session·created_at·mode). `weights_applied=False`+note.
+     D5 메타 각인(run_id·git_sha·asof_session·created_at·mode).
 2. `scripts/run_eod_cohort.py` (신규·launchd 래퍼) — run_eod_verdict.py 패턴.
    - `--mode`(기본 counterfactual=shadow 활성 경로)·`--date`(asof 스탬프·미지정 오늘 KST)·`--shrinkage-k`·`--out`.
    - `resolve_partition(mode)` → `<log_root>/<mode>/trade_events.jsonl` 읽기. **부재 → no-op exit 0**(휴장/무체결).
@@ -43,8 +43,8 @@ trade_events.jsonl ──read──▶ TradeEvent[] ──build_closed_trades─
 deep-review(measurement-integrity 렌즈)+자체 narrow + pytest/ruff/grep. 모델-독립 부재 정직 표기
 (`self-reviewed, no cross-model`). order-path 무접촉이라 위험도 중(측정 무결성·결정론·look-ahead 비저촉).
 
-## 잔여(후속·봇-게이트)
+## 잔여(후속)
 - 계층 shrinkage(D1 taxonomy 선결·표본 누적 후).
-- weight-flip(forward 유의성·S4 IC runner).
+- 가중 조정 배선(prior-first·S4 IC runner).
 - paper 경로 동형 cohort(paper 가동 시).
 - D4 날짜파티션 cross-day span(swing).

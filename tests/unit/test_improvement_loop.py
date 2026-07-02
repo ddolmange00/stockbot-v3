@@ -1,4 +1,4 @@
-"""V3-native measure-then-weight closed loop — hypothesis proposal, multi-cohort probation, record.
+"""V3-native edge-calibration closed loop — hypothesis proposal, multi-cohort probation, record.
 
 All offline: the loop's only network is ``build_signal_paths``'s KRX fetch, injected as a stub. The
 existing runner is REUSED (assert ``run_overfitting_analysis`` is the one that runs), not reimplemented.

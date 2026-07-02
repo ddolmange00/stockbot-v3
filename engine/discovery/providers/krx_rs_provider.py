@@ -26,9 +26,9 @@ Data-sourcing decisions (deliberate, mirror ``build_sector_rs_provider``):
   provider's lifetime (one scan run). Self-sourcing like ``build_sector_rs_provider`` — the
   provider fetches its own data; it is NOT handed the scan's filtered set.
 
-measure-then-weight (V3 ⑤): this module only produces the rating map. The funnel vote
+Role boundary: this module only produces the rating map. The funnel vote
 (``signal_enrichment.rs_rating_vote``) sets ``family_scores={}`` so RS has ZERO ranking /
-activation weight until the Track2 forward verdict measures its edge.
+activation weight (weighting to be wired prior-first).
 
 Pure-ish: depends only on engine/shared/ + scanner siblings (krx_ohlcv/krx_universe/rs_rating) and the
 injected fetch callables. No network at import; all fetches accept injected functions so unit
@@ -170,7 +170,7 @@ class KrxRsRatingProvider:
             # 부분 cross-section(유동성 prefix만)은 의도한 top-N 벤치마크와 다른 편향된 RS를 만든다.
             # RS 태그는 Track2/tag_verdict의 forward 측정 신호이므로, "full top-N RS"와 "partial RS"가
             # 섞이면 측정이 오염된다(Codex 검수). budget hit = 이 스캔은 RS omit(빈 맵, honest) — 후보는
-            # 정상 생성(RS는 measure-then-weight라 랭킹 무영향)되고, 다음 정상 스캔에 다시 측정된다.
+            # 정상 생성(RS는 family={} soft 태그라 랭킹 무영향)되고, 다음 정상 스캔에 다시 측정된다.
             log.warning(
                 "rs_rating_build_budget_exceeded",
                 extra={

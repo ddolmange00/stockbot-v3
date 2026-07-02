@@ -61,7 +61,7 @@ def detect_gap_up_continuation(
     """Detect a gap-up-continuation setup over COMPLETED daily ``bars`` (oldest first).
 
     ``None`` for invalid/insufficient data; otherwise a result whose ``is_gap_up_continuation``
-    is the verdict and whose facts feed ranking/calibration (measure-then-weight).
+    is the verdict and whose facts feed ranking/calibration.
     """
     p = params or GapUpContinuationParams()
     if len(bars) < p.min_bars or not bars_finite_valid(bars):

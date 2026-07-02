@@ -24,10 +24,10 @@ Look-ahead discipline (원칙 A): every window is TRAILING. The caller supplies 
 only (≤ latest_completed_date); the skip-month and vol windows look only backward; the rolling
 β at time t uses bars strictly before t. No future bar enters any computation.
 
-measure-then-weight (V3 ⑤): this module only produces the per-symbol factor values + the
+Role boundary: this module only produces the per-symbol factor values + the
 cross-sectional leader/laggard flags. The funnel vote (``signal_enrichment``) sets
-``family_scores={}`` so these factors have ZERO ranking / activation weight until the Track2
-forward verdict measures their edge. No magic absolute thresholds: leadership is a relative
+``family_scores={}`` so these factors currently have ZERO ranking / activation weight
+(weighting is wired prior-first). No magic absolute thresholds: leadership is a relative
 percentile within the day's cross-section (self-normalizing), every cut in the params dataclass.
 """
 from __future__ import annotations

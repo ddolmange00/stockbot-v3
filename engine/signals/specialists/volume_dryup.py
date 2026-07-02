@@ -8,7 +8,7 @@ breakout-imminent re-entry.
 
 Ported 1:1 from V2's pure ``detect_volume_dryup`` conditions (the V2 fetch + the 0-10 "strength"
 composite are NOT ported — strength was an unmeasured magic-number score; V3 emits a vote-only
-soft tag and lets the Track2 forward verdict weight it, measure-then-weight V3 ⑤):
+soft tag; weighting is wired prior-first, theory prior → shadow-tuned):
 
   1. 5-day strength:   chg_5d > +10%             (a strong move is in progress)
   2. volume dry-up:    vrat = today_vol / 20d-avg-vol < 0.7   (selling exhausted)

@@ -321,7 +321,7 @@ def test_supply_tag_appears_in_engine_votes(tmp_path: Path):
 
 
 def test_supply_enrichment_does_not_change_rank_score(tmp_path: Path):
-    """family_scores 비움 → context_score는 provider 유무와 무관(V3 ⑤ 측정 후 가중)."""
+    """family_scores 비움 → context_score는 provider 유무와 무관."""
     bars = {"BIG": _bar("BIG")}
     rep0 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a")
     score0 = read_json(rep0.path)["candidates"][0]["context_score"]
@@ -395,7 +395,7 @@ def test_no_broker_provider_omits_broker_tag(tmp_path: Path):
 
 
 def test_credit_broker_enrichment_does_not_change_rank_score(tmp_path: Path):
-    """family_scores 비움 → context_score는 provider 유무와 무관(V3 ⑤ 측정 후 가중)."""
+    """family_scores 비움 → context_score는 provider 유무와 무관."""
     from engine.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
     from engine.signals.flow_signals.credit_balance import CreditBalanceDay
 
@@ -595,7 +595,7 @@ def test_no_order_book_provider_omits_obi_tags(tmp_path: Path):
 
 
 def test_order_book_enrichment_does_not_change_rank_score(tmp_path: Path):
-    """OBI 태그는 family_scores 비움 → context_score(랭킹) 불변(측정 후 가중, V3 ⑤)."""
+    """OBI 태그는 family_scores 비움 → context_score(랭킹) 불변."""
     bars = {"005930": _bar("005930")}
     rep0 = run_scan(FakeProvider(dict(bars)), "KR", "INTRADAY", TDATE, tmp_path / "a")
     ob = _FakeOrderBookProvider({"005930": _bid_heavy_snapshot()})

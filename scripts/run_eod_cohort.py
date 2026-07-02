@@ -2,8 +2,8 @@
 """flow/10 D3 — EOD cohort 측정 리포트 (launchd 래퍼·봇-off·측정 전용).
 
 장-오프타임에 RunMode 파티션의 ``trade_events.jsonl`` 을 읽어 setup_archetype별 net-R 코호트 스냅샷
-(``cohort_report_<date>.json``)을 같은 파티션에 생산한다. measure-then-weight 루프의 측정 절반 —
-가중 반영(weight-flip)은 봇-가동 게이트(원칙 G)라 리포트는 ``weights_applied=False`` 로만 측정값을 남긴다.
+(``cohort_report_<date>.json``)을 같은 파티션에 생산한다. prior-first 루프의 측정 절반 —
+이론 prior 로 채운 전략/가중 수치를 이 리포트의 shadow 성과로 조정한다(대표님 2026-07-02).
 
 READ-ONLY(봇-off): 로컬 jsonl 읽기 + 리포트 파일 쓰기만. 네트워크/KIS/계좌/주문 무접촉(env guard 불요).
 trade_events 부재(휴장/무체결) → no-op exit 0. D4 날짜파티션 후: legacy 단일 + ``trade_events-<date>.jsonl``

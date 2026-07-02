@@ -47,7 +47,7 @@ position_manager.py 실 reason → ExitReason:
 - `build_closed_trades(events: Iterable[TradeEvent]) -> list[ClosedTrade]`: event_id dedup → trade_id 그룹 →
   EntrySnapshot(진입) + fills + ClosedOutcome(완전청산 시) 조립. status=OPEN(미청산)은 cohort 제외(round-trip 오염).
 - 출력 ClosedTrade[] → `build_cohort_stats`(④·완비) → setup_archetype별 expectancy_R/SQN → 04 랭킹 환류
-  (measure-then-weight·forward 통과 후 family 가중). **빌더는 sink payload만 의존**(이 plan이 계약 고정 → dangling 해소).
+  (prior-first: 이론 prior→shadow 성과로 family 가중 조정). **빌더는 sink payload만 의존**(이 plan이 계약 고정 → dangling 해소).
 
 ## 6. 불변식
 - **look-ahead 구조분리**: EntrySnapshot=진입 시점 동결(feature_snapshot=scan-time provenance·청산 후 값 절대 금지)·

@@ -16,7 +16,7 @@ Design (kis_intraday_provider.py 동형):
     one ``query`` per symbol — cheaper than the minute-bar paginator.
   - **fail-soft per symbol**: a single symbol's KIS error (KisApiError / KisAuthError on the
     first token issuance) is logged and yields None — OBI tags are SOFT enrichment
-    (measure-then-weight), so one bad symbol must not abort the scan. A None just omits that
+    (family_scores={}), so one bad symbol must not abort the scan. A None just omits that
     symbol's OBI tag. Non-KIS exceptions propagate (wiring bugs surface).
   - honest-None on a malformed envelope: missing output1 / non-dict row / a level whose size
     is missing or non-numeric makes ``_parse_snapshot`` drop that level → fewer than K levels →

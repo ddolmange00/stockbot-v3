@@ -395,7 +395,7 @@ def build_order_runtime(
             from engine.signals.indicator_feed.kis_indicator_feed import KisIndicatorFeed
             indicators = KisIndicatorFeed(quote_or_main_client, alert=alert)
         live_feed_built = indicators is not None and not isinstance(indicators, NullIndicatorFeed)
-    # KospiRegimeState cohort LABEL (measure-first axis, NOT a gate after the kospi_trend_ok
+    # KospiRegimeState cohort LABEL (observability axis, NOT a gate after the kospi_trend_ok
     # removal): pair the regime feed with a freshly-built LIVE indicator feed so the
     # BULL/SIDEWAYS/BEAR label can be stamped on ticks/entries for regime-stratified forward-edge
     # measurement. Skipped when a test injected `indicators` directly (no live data to label).
@@ -871,7 +871,7 @@ class OrderTickReport:
     # 구분(운영자가 평일 장중인데 진입이 멈춘 이유를 재구성, Codex LOW 관측성 갭).
     holiday_closed: bool = False
     # P5-1 (RG-M3): market-wide KOSPI 3-state regime label (bull/sideways/bear) this tick. None =
-    # regime unavailable/unclassified. Observability only (measure-first) — does NOT gate.
+    # regime unavailable/unclassified. Observability only — does NOT gate.
     kospi_regime_state: str | None = None
 
     def redacted(self) -> dict[str, object]:

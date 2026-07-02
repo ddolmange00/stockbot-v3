@@ -3,7 +3,7 @@
 Fetches the KOSPI index daily chart (inquire-daily-indexchartprice / FHKUP03500100) once per
 KR trading date, drops today's partial bar, and computes the KospiRegime (price / ma20 /
 20-day return). The kospi_trend_ok activation GATE was permanently removed 2026-06-15 (regime is
-measure-first, not a gate — see kospi_regime.py); this feed survives to derive the regime numbers
+a cohort label, not a gate — see kospi_regime.py); this feed survives to derive the regime numbers
 and the KospiRegimeState cohort LABEL only. Nothing here blocks an entry.
 
 Mirrors KisIndicatorFeed's discipline:
@@ -173,8 +173,8 @@ class KospiRegimeFeed:
         regime = compute_kospi_regime(closes, window=self._window)
         if regime is None:
             return None
-        # P5-1 (RG-M3): attach the 3-state hysteresis LABEL from the SAME close window (measure-first
-        # — observability/cohort axis, NOT a gate). state None (short warmup) is fine — the regime
+        # P5-1 (RG-M3): attach the 3-state hysteresis LABEL from the SAME close window
+        # (observability/cohort axis, NOT a gate). state None (short warmup) is fine — the regime
         # NUMBERS still feed the cohort label. Defensive try (deep-review): the label is a
         # non-essential overlay — a classify exception must NEVER drop the whole regime report,
         # so degrade to state=None, never propagate.
@@ -206,7 +206,7 @@ class KospiRegimeFeed:
         # ⚠️ CALENDAR-DAY approximation fallback. The default (11) covers KR long-holiday
         # clusters (Chuseok/Seollal + adjacent weekend + temp holiday ran ~8-10 cal days in 2025)
         # so the first session back isn't falsely starved of a regime LABEL. Beyond the window we
-        # still fail to None (stale -> no regime label this pass; the label is measure-first, NOT a
+        # still fail to None (stale -> no regime label this pass; the label is a cohort axis, NOT a
         # gate, so a stale feed costs a cohort-stratification gap, never an entry block).
         try:
             last = datetime.strptime(last_completed_date, "%Y%m%d")

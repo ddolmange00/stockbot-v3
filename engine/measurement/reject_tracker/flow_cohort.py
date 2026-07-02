@@ -1,6 +1,6 @@
-"""Foreign/institutional supply-flow edge measurement (measure-first, trade-inert) — pure core.
+"""Foreign/institutional supply-flow edge measurement (trade-inert) — pure core.
 
-Priority ③ of the owner's measure-first plan (IN-0005): *does 외인·기관 수급 (foreign/institutional
+Priority ③ of the owner's measurement plan (IN-0005): *does 외인·기관 수급 (foreign/institutional
 accumulation) actually predict forward edge, or is it just a plausible-looking signal?* It does NOT build
 a "supply score" — it MEASURES whether each existing per-stock accumulation tag (signal_enrichment.flow)
 carries forward edge, with the day-clustering confound removed, using the SAME exact stratified 2x2 method

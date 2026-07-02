@@ -4,8 +4,8 @@ HIGH-RECALL setup detector for the scanner funnel: surfaces a stock that has car
 similar highs (H1, H2) separated by an intervening pullback to a low (L, the neckline). The pattern
 is CONFIRMED (a bearish breakdown) only once the latest completed close breaks DOWN below the
 neckline. It does NOT issue an entry/avoidance decision — that is the trader activation / measurement
-layer's job (책임경계 A, measure-first 원칙 G). A bearish/risk structure detector still only DETECTS
-the structure; whether it suppresses a long or feeds a short is decided downstream AFTER measurement.
+layer's job (책임경계 A). A bearish/risk structure detector still only DETECTS
+the structure; whether it suppresses a long or feeds a short is decided downstream.
 Pure function, duck-typed over a daily-bar sequence (``.date/.open/.high/.low/.close/.volume``),
 no I/O. The exact mirror of :mod:`.double_bottom` (W).
 
@@ -193,7 +193,7 @@ def detect_double_top(
         return None
     # descriptive window-range facts are ALSO strictly-past: the latest low is NOT a permitted "now"
     # input (only the latest close/high are), so a manipulated final low cannot leak into the
-    # reported base range (Codex 2026-06-14, measure-first contract).
+    # reported base range (Codex 2026-06-14, look-ahead-safe contract).
     base_low = min(b.low for b in structure_bars)
     base_high = max(b.high for b in structure_bars)
     swings = detect_swings(structure_bars, _swing_params(p))

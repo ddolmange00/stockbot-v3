@@ -658,7 +658,7 @@ def test_overhead_supply_engine_emits_zone_and_tag():
 
     vote = adapters.overhead_supply_engine(_classified(_overhead_supply_history()))
     assert len(vote.votes) == 1 and vote.votes[0] in OVERHEAD_SUPPLY_TAGS
-    assert vote.family_scores == {}  # measure-first 무가중
+    assert vote.family_scores == {}  # 무가중(family_scores 비움)
     if vote.votes[0] != "OVERHEAD_SUPPLY_CLEAR":  # 매물 존재면 key_levels 스탬프
         assert "supply_zone_lo" in vote.key_levels
         assert 0.0 < vote.key_levels["supply_zone_strength"] <= 1.0
@@ -687,7 +687,7 @@ def test_limit_up_engine_emits_tag_and_levels():
 
     vote = adapters.limit_up_engine(_classified(_limit_up_history()))
     assert len(vote.votes) == 1 and vote.votes[0] in LIMIT_UP_TAGS
-    assert vote.family_scores == {}  # measure-first 무가중
+    assert vote.family_scores == {}  # 무가중(family_scores 비움)
     # 거리는 KeyLevels에 안 둠(Codex MAJOR: 상한가 마감 dist==0 드롭), 단일 가격만(항상>0)
     assert "limit_up_price" in vote.key_levels and "limit_up_dist_pct" not in vote.key_levels
     assert vote.key_levels["limit_up_price"] > 0.0

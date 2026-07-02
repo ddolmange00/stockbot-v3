@@ -3,7 +3,7 @@
 대표님 질문2 직답: 단일 지지선(이평선 OR 피보나치 OR 전저점)보다, 여러 지지가 가까이 겹치는
 **confluence zone(범위)** 이 더 robust한가 — 이를 측정 가능하게 하는 분류축이다. 여러 specialist가
 emit한 support 후보(MA50/MA20/recent_low/52w·anchored_vwap 등)를 ATR-비례 톨러런스로 클러스터링해,
-"몇 개의 독립 지지가 한 가격대에 겹치는가(confluence_count)"를 측정한다. measure-first(원칙 G):
+"몇 개의 독립 지지가 한 가격대에 겹치는가(confluence_count)"를 측정한다. cohort 측정축:
 confluence_count↑ → forward 바운스 hit↑ 인지는 V3 forward 측정으로만 확정(검색 수치 70%/40%는
 블로그 출처라 가중 근거 금지·방향성만). 랭킹 가중 아님 — 측정 cohort 그룹핑용.
 

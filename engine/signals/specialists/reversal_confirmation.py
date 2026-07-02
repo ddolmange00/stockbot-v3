@@ -6,7 +6,7 @@
     (oversold.py:102 동형, 단 oversold 아키타입에만 묶이지 않게 독립 — rising-trend 얕은 풀백에도 적용).
   - capitulation_volume : 최근 윈도우 최대 거래량 / 직전 평균 ≥ 배수 — 항복 매도(패닉 바닥) 동반.
 
-measure-first(원칙 G): "반전 확정 후 진입이 미확정 진입보다 net-of-cost edge가 큰가"를 S1(추세)·
+cohort 측정축: "반전 확정 후 진입이 미확정 진입보다 net-of-cost edge가 큰가"를 S1(추세)·
 S3(confluence)와 교차한 cohort로 측정 — 즉 "DOWNTREND ∧ 지지 confluence ∧ reversal 확정 → 바운스
 hit?" vs "reversal 미확정 → 뚫림". 랭킹 가중 아님(family 무접촉). RSI divergence는 트리거로 쓰지
 않는다(필터/측정 보조로만 — 후속). in_uptrend(MA200)는 S1 trend_state가 이미 커버하므로 제외.

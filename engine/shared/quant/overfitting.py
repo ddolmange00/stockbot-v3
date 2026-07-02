@@ -1,6 +1,6 @@
 """Backtest overfitting-control statistics — Deflated Sharpe Ratio + PBO (López de Prado).
 
-Why V3 needs this (the "백테스트 DSR/PBO" V2-migration gate): V3's measure-then-weight
+Why V3 needs this (the "백테스트 DSR/PBO" V2-migration gate): V3's edge-measurement
 discipline (§G) compares many candidate-selection configs (each soft tag as a filter, a
 top-K config, a baseline) on the SAME forward data. When you try N configs and keep the best
 Sharpe, that maximum is inflated by multiple testing — a config can look profitable on noise

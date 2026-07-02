@@ -1,5 +1,5 @@
 """SSOT for the ANALYSIS UNIT of each engine_vote tag — which tags are PER_STOCK (within-day
-stratifiable) vs DAY_LEVEL / FILE_LEVEL (not). Measure-first infrastructure, trade-inert.
+stratifiable) vs DAY_LEVEL / FILE_LEVEL (not). Measurement infrastructure, trade-inert.
 
 WHY THIS EXISTS: the day-stratified edge test (``tag_day_stratified.compute_tag_stratified``) is valid
 ONLY for tags whose value varies BETWEEN stocks on the SAME day — it builds a within-day treatment-vs-
@@ -72,7 +72,7 @@ from engine.signals.specialists.limit_up import LIMIT_UP_TAGS
 from engine.signals.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
 
 # Family groupings (for the edge table). NOTE: this is the producing DOMAIN, NOT a bullish/bearish verdict
-# — direction is NOT pre-judged here (that is the very "plausible score" anti-pattern measure-first
+# — direction is NOT pre-judged here (that is the very "plausible score" anti-pattern the edge table
 # rejects). A tag's direction is READ from its measured treat-vs-control rate, never asserted.
 MOMENTUM_TAGS: tuple[str, ...] = (
     TAG_SECTOR_LEADING, TAG_SECTOR_LAGGING,
@@ -103,7 +103,7 @@ INTRADAY_MICRO_TAGS: tuple[str, ...] = (
 # Detector ``*_DETECTED`` signal-present tags — literals (no adapter constant exists), drift-guarded by
 # ``test_signal_unit_registry`` which re-parses the adapter source. Grouped by producing adapter file.
 # Direction is NOT pre-judged: DOUBLE_TOP / HS_TOP / DESC_TRIANGLE are topping patterns but carry no
-# bearish label here — their direction is read from the measured edge (measure-first).
+# bearish label here — their direction is read from the measured edge.
 CHART_PATTERN_TAGS: tuple[str, ...] = (   # specialists/adapters/chart_patterns.py — 16 geometric patterns
     "ASC_TRIANGLE_DETECTED", "BULL_FLAG_DETECTED", "BULL_PENNANT_DETECTED", "CUP_HANDLE_DETECTED",
     "DESC_TRIANGLE_DETECTED", "DOUBLE_BOTTOM_DETECTED", "DOUBLE_TOP_DETECTED", "FALLING_WEDGE_DETECTED",

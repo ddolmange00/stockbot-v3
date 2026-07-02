@@ -22,7 +22,7 @@ probe-verified response (paper read-only, rt_cd=0, FULL 68-key dump) — TR ``FH
 Design (kis_order_book_provider 동형 — single-snapshot, no pagination):
   - market_div='J' (KRX). One ``query`` per symbol.
   - **fail-soft per symbol**: KisApiError / KisAuthError (first-token issuance) → None (logged).
-    Broker-flow tags are SOFT enrichment (measure-then-weight, family_scores={}); one bad symbol
+    Broker-flow tags are SOFT enrichment (family_scores={}); one bad symbol
     must not abort the scan. Non-KIS exceptions propagate (wiring bugs surface).
   - honest-None: missing output / no parseable brokers AND no glob aggregate → None.
   - intraday cadence (회원사 누적은 장중 갱신) → NOT cached across the scan (unlike daily

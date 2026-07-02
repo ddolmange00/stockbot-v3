@@ -1,6 +1,6 @@
 # 구현계획 — ranking/quality_reversal_cohort (← scanner/quality_reversal_cohort)
 
-> Stage 04 **cohorts·마지막**. 품질 반전 + bear-accumulate cohort 태깅(measure-first·랭킹 inert) byte-identical 이동.
+> Stage 04 **cohorts·마지막**. 품질 반전 + bear-accumulate cohort 태깅(랭킹 inert) byte-identical 이동.
 > 완료 시 04 ranking_scenario stage 종료. 자료조사: 코드분석.
 
 ## 대상

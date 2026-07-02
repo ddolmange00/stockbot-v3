@@ -1,4 +1,4 @@
-"""V3-native measure-then-weight CLOSED LOOP — the self-improvement engine (AB-0001 capstone).
+"""V3-native measurement-calibration CLOSED LOOP — the self-improvement engine (AB-0001 capstone).
 
 V2 had a hypothesis→probation→auto-apply loop (``pipeline/hypothesis_engine.py`` +
 ``pipeline/paper_probation.py``, seeded by ``daily_retrospect._detect_defects``). The audit
@@ -47,7 +47,7 @@ The loop (over accumulated or replayed candidate cohorts):
 
   4. **Promotion record** — surviving configs/tags + their per-cohort DSR/PBO/lift evidence + cohort
      dates → a JSON record under ``shared/improvement/`` (gitignored, like ``verdict_reports``). This
-     is the measure-then-weight CALIBRATION INPUT: "these tags/configs have measured, out-of-sample,
+     is the CALIBRATION INPUT: "these tags/configs have measured, out-of-sample,
      non-overfit edge → candidates for family-weight." It does NOT auto-assign family weights (that
      stays a deferred human/calibration decision per V3 ⑤). The loop PRODUCES the evidence.
 
@@ -519,7 +519,7 @@ def adjudicate(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 4. Promotion record (the measure-then-weight calibration input + aibrain hint)
+# 4. Promotion record (the calibration input + aibrain hint)
 # ─────────────────────────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class PromotionRecord:
@@ -862,9 +862,9 @@ def _default_out_path() -> Path:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        description="V3-native measure-then-weight closed loop: propose candidate-selection "
+        description="V3-native prior-calibration loop: propose candidate-selection "
         "hypotheses from tag_verdict, measure them with the DSR/PBO overfitting runner over "
-        "independent cohorts, and emit a probation-gated promotion record (evidence, not weights)."
+        "independent cohorts, and emit a promotion record (calibration evidence for prior-first tuning)."
     )
     p.add_argument("--env-file", required=True, help="KRX 인증용 env(KRX_ID/KRX_PW), KIS-firewalled")
     p.add_argument("--market", default="KR")

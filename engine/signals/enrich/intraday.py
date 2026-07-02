@@ -68,8 +68,8 @@ def intraday_vote(
     """당일 분봉 → intraday soft 태그(ORB breakout / VWAP reclaim / above-VWAP).
 
     positive 신호 없으면 None(omit, data-honest). family_scores 비움 = 랭킹 무영향
-    (측정 후 가중, V3 ⑤) — supply/short/news enrichment와 동일 규율. candidate_type/playbook/
-    activation은 emit하지 않는다(랭킹·activation 영향 = 측정 후 calibration 단계로 연기).
+    (가중 배선은 prior-first로 예정) — supply/short/news enrichment와 동일 규율. candidate_type/playbook/
+    activation은 emit하지 않는다(랭킹·activation 영향 = calibration 단계로 연기).
 
     ORB/VWAP은 분봉만으로 self-contained. RVOL-pace 태그는 daily 베이스라인(avg_daily_volume)
     조인이 필요 → 연기(compute_rvol_pace 순수 함수는 존재, 베이스라인 조인 관심사 분리, 원칙 D).
@@ -104,7 +104,7 @@ def execution_strength_vote(
     """당일 분봉 → 체결강도 soft 태그(EXEC_STRONG_BUY / EXEC_STRONG_SELL).
 
     매수 우위(>=strong_buy_pct)·매도 우위(<=strong_sell_pct)만 태그, 중립/불충분 → None(omit).
-    family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤). intraday_vote와 같은 분봉을 소비
+    family_scores 비움 = 랭킹 무영향(가중 배선은 prior-first로 예정). intraday_vote와 같은 분봉을 소비
     (enrich_intraday에서 1회 fetch 재사용 = rate-limit 무관)."""
     sig = compute_execution_strength(bars, params)
     if sig is None:
@@ -214,7 +214,7 @@ class OrderBookProvider(Protocol):
 def obi_vote(signal: ObiSignal | None) -> SpecialistVote | None:
     """OBI 신호 → SpecialistVote 태그. bid-heavy→OBI_BID_HEAVY, ask-heavy→OBI_ASK_HEAVY,
     중립(|OBI|<threshold)/None → None(omit, data-honest). family_scores 비움 = 랭킹 무영향
-    (측정 후 가중, V3 ⑤). bid-heavy·ask-heavy는 상호배타(단일 OBI 부호라 동시 불가, compute_obi
+    (가중 배선은 prior-first로 예정). bid-heavy·ask-heavy는 상호배타(단일 OBI 부호라 동시 불가, compute_obi
     임계 보장)."""
     if signal is None:
         return None

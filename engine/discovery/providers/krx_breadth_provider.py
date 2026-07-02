@@ -20,7 +20,7 @@ Data-sourcing decisions:
 - **lazy build-once**: computed on the FIRST lookup and cached for the provider's lifetime (one
   scan run). Self-sourcing like ``build_sector_rs_provider``.
 
-measure-then-weight (V3 ⑤): this module only produces the snapshot. It has ZERO ranking weight and
+Role boundary: this module only produces the snapshot. It has ZERO ranking weight and
 is NOT a per-candidate tag — a market-wide regime would otherwise be auto-promoted by the per-tag
 verdict/improvement loop as a per-stock selection edge (it's market TIMING, day-clustered). So
 scan_orchestrator consumes it ONCE per scan and logs ``snapshot.health`` as scan-level CONTEXT only.

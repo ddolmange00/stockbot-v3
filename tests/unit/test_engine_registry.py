@@ -150,11 +150,6 @@ def test_entry_setup_engines_emit_playbooks() -> None:
             assert not spec.emits_playbooks, f"{spec.name} {spec.role} should not emit playbook"
 
 
-def test_all_engines_unmeasured() -> None:
-    # measure-first: no engine is weighted yet (원칙 G)
-    assert all(spec.measured is False for spec in ENGINE_REGISTRY)
-
-
 def test_spec_rejects_empty_name() -> None:
     with pytest.raises(ValueError):
         EngineSpec("", EngineCategory.ALWAYS, EngineRole.INFRA, "x")

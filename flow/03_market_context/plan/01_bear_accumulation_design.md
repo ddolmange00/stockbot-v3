@@ -6,8 +6,8 @@
 > composite_regime(하락장)은 차단이 아니라 **regime-conditioned 진입 전략 전환 트리거**".
 > 정합: 메모리 VALUE_PULLBACK 아키타입([[project-trader-audit-20260608]]·[[feedback-shadow-first-weighting-20260614]]).
 >
-> 규율: 원칙 A(식별자·임계값 전부 실코드 grep 확정 — 본 설계 식별자는 §7 매핑표가 출처)·원칙 G(family={} 분리생산·
-> forward 측정 후 가중)·architecture.md(물타기 금지·SL 확대 금지). **본 문서는 이론 설계서다. 코드는 한 줄도 안 쓴다.**
+> 규율: 원칙 A(식별자·임계값 전부 실코드 grep 확정 — 본 설계 식별자는 §7 매핑표가 출처)·prior-first(이론 prior→shadow 조정·
+> 손추측 가중 금지·family={} 분리생산)·architecture.md(물타기 금지·SL 확대 금지). **본 문서는 이론 설계서다. 코드는 한 줄도 안 쓴다.**
 
 ---
 
@@ -77,7 +77,7 @@ BEAR_ACCUMULATE는 **새 스키마 필드를 거의 안 만든다.** 기존 계�
 > ⚠️ **HTF zone producer는 trade-inert가 아니다 (Codex MAJOR / CX-5 firewall).** `support_zone_lo/hi`는 단순 태그가
 > 아니라 **진입 권한 표면**이다 — `watcher._support_zone_override`(`watcher.py:179`, 진입 zone geometry)와
 > `conditions.py:226` `level_respect`(activation gate)가 직접 소비한다. `family_scores={}`만으로는 trade-inert가 *아님*을
-> `test_measure_first_authority_firewall.py`(CX-5)가 못박는다. → **HTF zone을 support_zone_lo/hi에 stamp하면 그 즉시
+> `test_entry_authority_firewall.py`(CX-5)가 못박는다. → **HTF zone을 support_zone_lo/hi에 stamp하면 그 즉시
 > 실진입 geometry가 바뀐다.** 따라서 1차(측정) 단계에서는 HTF zone을 **별도 측정 전용 필드/cohort 태그로만** 산출하고
 > (예: engine_vote `HTF_SUPPORT_ZONE_NEAR`), **기존 support_zone_lo/hi 직결은 forward edge 통과 후 order-path 단계에서만**
 > 연결한다(§부록 1단계 vs 3단계 분리). 여기에 look-ahead가 섞이면 "측정 전 태그"가 아니라 "미검증 HTF zone 기반 실진입"으로
@@ -125,7 +125,7 @@ composite_regime이 아직 없으므로(§★핵심사실 1), BEAR_ACCUMULATE는
 - **Mode A (지금, MarketContext 전)**: regime trigger 없이 **항상-ON soft cohort**. 우량∧긴TF지지∧반전확정 후보를
   `VALUE_PULLBACK_COHORT` 등으로 태그만 하고 forward edge 측정(원칙 G). regime 가중·사이징 전환 없음. = 현 V3 상태의 확장.
 - **Mode B (MarketContext 켜진 후)**: composite_regime을 read → §2.1 trigger로 ranking soft delta + §5 regime 사이징 활성.
-  이때 measure-first 결과(Mode A에서 쌓인 cohort forward edge)로 weight 출발점을 잡는다.
+  이때 Mode A에서 쌓인 cohort forward edge로 weight prior를 보정한다(prior-first).
 
 > 이 dual-mode가 **의존성 순서를 정직하게** 만든다: BEAR_ACCUMULATE는 MarketContext를 *블록*하지 않고, MarketContext가
 > 켜지면 자동 격상된다. Mode A 데이터가 Mode B 가중의 prior가 된다([[feedback-shadow-first-weighting-20260614]] 섀도우-first).
@@ -199,8 +199,8 @@ coverage proxy 산출 가능. → **별 슬라이스**(우량 floor 강화). 1�
 
 ### 4.3 "우량주 시점성" 함정 (@KyleKim84: 1990 시총상위 소멸)
 
-`bear_quality_in_decline.md` risk: 과거우량 ≠ 현재우량. → **분기 재산출·family={} measure-first·영구가중 금지.** quality는
-대부분 soft ranked. peak-earnings 함정(반도체/화학 사이클 고점이 quality 위장)·accrual 함정도 측정 후 가중(원칙 G).
+`bear_quality_in_decline.md` risk: 과거우량 ≠ 현재우량. → **분기 재산출·family={} soft cohort·영구가중 금지.** quality는
+대부분 soft ranked. peak-earnings 함정(반도체/화학 사이클 고점이 quality 위장)·accrual 함정도 prior-first(이론 prior→shadow forward 보정).
 
 ---
 

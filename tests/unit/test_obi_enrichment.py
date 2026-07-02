@@ -1,4 +1,4 @@
-"""OBI 호가 임밸런스 soft-tag enrichment (T4/AB-0002, measure-then-weight)."""
+"""OBI 호가 임밸런스 soft-tag enrichment (T4/AB-0002)."""
 from __future__ import annotations
 
 from engine.signals.enrich import (
@@ -29,7 +29,7 @@ def test_bid_heavy_emits_bid_tag():
     v = obi_vote(_bid_heavy())
     assert v is not None
     assert v.votes == [TAG_OBI_BID_HEAVY]
-    assert v.family_scores == {}        # measure-then-weight: 랭킹 무영향
+    assert v.family_scores == {}        # soft tag: 랭킹 무영향
     assert v.risk_flags == []
     assert v.engine_name == "order_book_imbalance"
 

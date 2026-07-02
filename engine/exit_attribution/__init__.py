@@ -4,7 +4,7 @@
   - :func:`map_exit_reason` — position_manager 실 reason 문자열 → :class:`ExitReason`/tier (순수·테스트핀).
   - :func:`build_closed_trades` — TradeEvent 원장 → ClosedTrade[] (순수·멱등·OPEN 제외·페어링).
   - :func:`build_cohort_report` / :func:`read_trade_events` — trade_events → setup별 net-R 코호트
-    측정 리포트 (flow/10 D3·봇-off·weights_applied=False·measure-then-weight).
+    측정 리포트 (flow/10 D3·prior-first: 이론 prior 를 shadow 성과로 조정하는 입력).
 
 order-path 배선(order_loop 4-phase 가산 emit = sink)은 별도 attended slice. 이 패키지는 order_loop
 무접촉(byte-identity)·순수·단위테스트 가능. 스키마 컨테이너 = ``engine.shared.contracts.trade_journal``.

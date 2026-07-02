@@ -40,7 +40,7 @@
 - **scan_profile은 KRX 기준으로 정의해야 안전**(기준가=KRX 종가). 상한가/scenario 클램프도 KRX 기준.
 - **단일가 구간(08:30–09:00, 15:20–15:30, VI 2분, NXT 애프터 15:30–15:40)은 진입 부적합** — 스냅샷가가 "체결가능 진입가"가 아님 → "계획 진입가==노릴 진입가" 불변식과 직결. order-path가 구조적으로 구분.
 - NXT dual-venue 시세 사용 시 venue별 VI/세션 상태 구분 필수(NXT는 VI 중 호가 stale).
-- 공매도 재개·과열종목 = measure-first 코호트 축 후보(가중 금지).
+- 공매도 재개·과열종목 = 코호트 축 후보(가중은 prior-first 조정).
 - T+2 = 단일 유동자본풀에서 매도 현금 즉시 재매수 불가.
 
 ### 미확인
@@ -152,7 +152,7 @@ EOD 배치(마감 후) — heavy precompute: 완료봉 유니버스·팩터/시�
 - Candidate lifecycle(WATCHING→READY→ARMED→ENTRY_ELIGIBLE)이 문헌과 정합. 보강 = 성숙도 신호 + retire 트리거 enum(구조무효화/촉매stale/랭크쇠퇴/반복실패/섹터붕괴/측정edge부재).
 - scenario에 do-not-chase 상단(피벗거리)·주문유형 선택축 명시. entry는 stop이 진입 전 결정가능할 때만 valid.
 - tranche: pilot→confirmation→continuation 3단 + stop·잔여 1R 재계산 + 무효화시 자동취소(limit_reaper 연결).
-- **Fork**: 보유기간 체계(DAY/SWING/POSITION) · carry 정책 · scale-in(고정ladder vs 이벤트조건) · 진입유형 라우팅(임계 measure-first).
+- **Fork**: 보유기간 체계(DAY/SWING/POSITION) · carry 정책 · scale-in(고정ladder vs 이벤트조건) · 진입유형 라우팅(임계 prior-first).
 - **창의 아이디어(채택검토)**: no-entry "counterfactual fill" 측정 — 미체결 limit/미도달 트리거에 그날 봉이 시나리오대로 갔으면 MFE/MAE 사후계산 → 진입유형(stop/limit/reclaim)별 기회비용 edge를 forward 측정.
 
 ---
@@ -194,7 +194,7 @@ EOD 배치(마감 후) — heavy precompute: 완료봉 유니버스·팩터/시�
 2. **시나리오 레벨 = EOD carry + 장전 invalidation**(재계산 아님).
 3. **KRX 기준 세션 정의**, 단일가/VI 구간 = 진입 부적합(구조 분리).
 4. **장전=일봉/주봉 패턴·레벨, 장중=ORB/VWAP 트리거**(경계 코드 강제).
-5. **매물대 = look-ahead-safe daily VAP + retest 4상태 + AVWAP confluence + feature 분해**(전부 measure-first 코호트).
+5. **매물대 = look-ahead-safe daily VAP + retest 4상태 + AVWAP confluence + feature 분해**(전부 cohort 측정축).
 6. **시나리오 불변식**: entry valid ⟺ stop 진입전 결정가능("계획==노릴").
 7. **anti-martingale 분할 + pre-trade 15c3-5 게이트 + no-entry 기록**.
 8. **아키텍처 보강**: Allocator 층·promotion 통일(S8)·REFERENCE_ON dashboard-only·Candidate↛Trade 상태 분리·attribution 분해·triple-barrier 라벨 계약.

@@ -87,7 +87,7 @@ def gap_up_continuation_engine(classified: ClassifiedCandidate) -> SpecialistVot
     level_respect를 자동추가하고 watcher가 resistance/prior_high를 돌파기준으로, writer가 prior_high를
     fallback key level로 박아, 결국 "전고점 돌파 매수"로 해석된다. 그러나 V2 원본은 갭봉 **종가 진입**
     continuation(돌파 아님)이다. 따라서 진입 주장(playbook/activation) 없이 측정 태그만 emit — 실제 진입은
-    gap-up continuation 전용 activation/watch 계약을 정의한 뒤(measure-then-weight, tail_reversion과 동형).
+    gap-up continuation 전용 activation/watch 계약을 정의한 뒤(별도 슬라이스, tail_reversion과 동형).
     """
     hist = classified.completed_daily_history
     if hist is None:
@@ -142,7 +142,7 @@ def pocket_pivot_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     support 없이 이 playbook을 달면 트레이더에서 trigger=None → 영구 WATCH가 되는 dangling 진입
     계약이 된다(2026-06-11 라이브 음성경로 검증서 적발, Codex 교차확인). gap_up_continuation 선례와
     동형 — 진입 주장(playbook/activation) 없이 측정 태그만 emit하고, 실제 진입은 pocket pivot 전용
-    진입 계약(검증된 invalidation level + watcher/sizer 배선)을 measure-then-weight 통과 후 정의한다.
+    진입 계약(검증된 invalidation level + watcher/sizer 배선)을 별도 슬라이스에서 정의한다.
     """
     hist = classified.completed_daily_history
     if hist is None:
@@ -259,7 +259,7 @@ def volume_dryup_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     (Minervini/Weinstein). pullback hold 재진입(SWING_PULLBACK_BUY)이므로 activation=level_respect
     (MA20 지지 확인). 거래량 dry-up 자체가 이미 신호의 일부라 미래 rvol_confirm을 요구하지 않는다
     (oversold/pullback_52w 선례 — 거래량 thesis가 진입조건이 아닌 풀백류는 level_respect만).
-    레벨은 실측 MA20(날조 아님). family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤).
+    레벨은 실측 MA20(날조 아님). family_scores 비움 = 랭킹 무영향(가중 배선은 prior-first로 예정).
     """
     hist = classified.completed_daily_history
     if hist is None:

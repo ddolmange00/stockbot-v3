@@ -37,7 +37,7 @@ def _breakout_vote(
 ) -> SpecialistVote:
     """Shared mapping for breakout-class chart patterns: DETECTED (confirmed break) or NEAR (forming,
     watcher tracks the break) both surface the levels + SWING_BREAKOUT playbook (level_respect +
-    rvol_confirm); neither → EVALUATED_FALSE. family_scores empty (measure-first, 원칙 G)."""
+    rvol_confirm); neither → EVALUATED_FALSE. family_scores empty."""
     if detected:
         votes = [f"{tag}_DETECTED"]
     elif near:

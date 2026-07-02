@@ -1,7 +1,7 @@
 """flow/10 D3 — cohort 측정 리포트 (read_trade_events + build_cohort_report) + launchd 래퍼.
 
-봇-off·측정 전용·order_loop 무접촉. trade_events 원장 → setup별 net-R 코호트 스냅샷. weights_applied=False
-(measure-then-weight·원칙 G). 가중 반영 없음(봇-게이트).
+봇-off·측정 전용·order_loop 무접촉. trade_events 원장 → setup별 net-R 코호트 스냅샷
+(prior-first: 이론 prior 를 shadow 성과로 조정하는 입력).
 """
 
 from __future__ import annotations
@@ -135,7 +135,6 @@ def test_report_empty_events_has_meta_and_zero_summary():
     assert rep["version"] == COHORT_REPORT_VERSION
     assert rep["mode"] == "counterfactual"
     assert rep["asof_session"] == "2026-06-29"
-    assert rep["weights_applied"] is False
     assert rep["cohorts"] == []
     assert rep["summary"] == {
         "total_trades": 0,
@@ -255,7 +254,6 @@ def test_script_writes_report_for_counterfactual(tmp_path: Path):
     assert out.exists()
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["mode"] == "counterfactual"
-    assert report["weights_applied"] is False
     assert report["summary"]["eligible_trades"] == 1
     assert report["cohorts"][0]["setup_archetype"] == "INTRADAY_ORB"
 

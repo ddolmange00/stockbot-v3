@@ -178,13 +178,13 @@ class KeyLevels:
     # zone은 '선'의 일반화다. additive-optional: 셋 다 None = zone 부재(구파일·비-confluence 후보
     # byte-동일). scalar .support는 미변경(독립 계산 — zone은 더 넓은 좌표 집합 클러스터). count는
     # confluence 강도 측정축(LEVEL_CONFLUENCE_n과 동일). scanner-side·trade-inert(진입 소비는
-    # watcher/sizer 별도 슬라이스)·measure-first(원칙 G). 2026-06-13 대표님 지시.
+    # watcher/sizer 별도 슬라이스). 2026-06-13 대표님 지시.
     support_zone_lo: float | None = None
     support_zone_hi: float | None = None
     support_zone_count: int | None = None
     # A-2-6 resistance(break-above) confluence ZONE: 여러 specialist/차트패턴이 emit한 돌파 기준
     # (box_top·pivot·neckline·52w high·flag_upper…)이 한 가격대에 겹친 구간 [lo, hi] + 독립 count.
-    # support_zone 동형 additive-optional(셋 다 None = 부재, 구파일 byte-동일). measure-first(원칙 G):
+    # support_zone 동형 additive-optional(셋 다 None = 부재, 구파일 byte-동일).
     # confluence_count↑ → 돌파 후 follow-through↑ 인지는 forward verdict로만 확정. trade-inert.
     resistance_zone_lo: float | None = None
     resistance_zone_hi: float | None = None
@@ -193,8 +193,8 @@ class KeyLevels:
     # 천장 [lo, hi] + strength(zone 거래량 / 윈도우 총거래량 ∈ (0,1]). resistance_zone(구조적 레벨
     # confluence·volume 무관)과 **별개 측정축 = 거래량 질량**. additive-optional(셋 다 None = 부재,
     # 구파일 byte-동일). count(int)가 아닌 **strength(float)** — 매물대 본질은 '겹친 레벨 수'가 아니라
-    # '거래량 두께'(원칙 A: 의미 차이를 타입으로 표면화). scanner-side·trade-inert(진입 소비는 측정
-    # 통과 후 별 슬라이스)·measure-first(원칙 G·family={}). overhead_supply.py 디텍터 산출.
+    # '거래량 두께'(원칙 A: 의미 차이를 타입으로 표면화). scanner-side·trade-inert(진입 소비는
+    # 별 슬라이스)·family={}. overhead_supply.py 디텍터 산출.
     supply_zone_lo: float | None = None
     supply_zone_hi: float | None = None
     supply_zone_strength: float | None = None
@@ -203,7 +203,7 @@ class KeyLevels:
     # ⚠️ 거리(% 남은 상방)는 KeyLevels에 안 둔다 — 상한가 마감(price==limit_up)이면 dist==0인데 ranker
     # _merge_level이 value<=0 key를 드롭해 계약이 깨짐(Codex MAJOR). 거리는 버킷 태그(LIMIT_UP_NEAR/MID/FAR)
     # 가 측정 담당이고 단일 가격(항상>0)만 stamp. scanner-side·trade-inert(do_not_chase cap 소비는 별 슬라이스)·
-    # measure-first(원칙 G·family={}). limit_up.py 디텍터 산출.
+    # family={}. limit_up.py 디텍터 산출.
     limit_up_price: float | None = None
 
     def to_dict(self) -> dict[str, Any]:

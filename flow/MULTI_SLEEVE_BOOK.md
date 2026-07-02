@@ -191,7 +191,7 @@ LIMIT 대기. PLAN_INVALIDATED로 미체결 회수. order-path 배선만 남음(
 ## 9. measure-first 정정 노트 (옛 철학 폐기)
 
 옛 measure-first = "기능 만들되 결정엔 안 넣고(가중치 0/SHADOW) 관찰만 하다 입증 후 배선"(과적합 방지).
-**현 뼈대 통합 트랙은 이를 폐기** — 실제 매매 프로세스 자체를 업그레이드(theory-complete + 실경로 배선).
+**현 뼈대 통합 트랙은 이를 폐기(현행 = prior-first: 이론 prior→shadow 성과 조정)** — 실제 매매 프로세스 자체를 업그레이드(theory-complete + 실경로 배선).
 관찰-전용·off 묵힘 금지. 봇 가동 후 튜닝하는 건 **스치값(수치)뿐**이고, 그것도 0이 아니라 research prior로
 시작. 시스템은 켜는 순간 실제 결정을 내린다. (원칙 G의 살아있는 부분 = "검증 전 *손추측* 가중 금지" →
 research prior + 봇 가동 후 forward 보정으로 충족.)

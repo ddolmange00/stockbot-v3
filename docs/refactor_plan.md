@@ -60,7 +60,7 @@
 
 ## 다음 고가치 (비전 IN-0005, 대표님 지시 대기 — 원칙 G 큰 트랙=attended)
 - **Sector/Theme/수급 forward edge 측정** = 코인봇과 차별화 핵심. 토대 존재(sector_rs·breadth·수급·
-  theme_cluster·RG-M1). measure-first substrate(family={} cohort 축)로 시작 — 자율 시작 금지, 대표님 명시 지시 시.
+  theme_cluster·RG-M1). measurement substrate(family={} cohort 축)로 시작 — 자율 시작 금지, 대표님 명시 지시 시.
 6. ⬜ 트레이더 진입전/중/후 폴더 재배치: preentry/inentry/postentry (순수 이동+import).
 7. ⬜ 🔴 `order_loop.py` 분할(entry-submit/exit-manage/fills-reconcile/tick) — **attended + Codex /codex-safety**.
 

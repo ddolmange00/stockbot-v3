@@ -10,7 +10,7 @@ Market Map / Projection 레이어(2026-06-15). 후보의 "현재가 위 어디�
 윈도우 총거래량 대비 비율([0,1])로 정규화한다(종목간 절대 거래량 편향 완화 — free-float 회전율 아님).
 
 규율: 순수·stdlib·look-ahead-safe(완료봉만·bars_finite_valid degenerate 필터)·honest-None
-(불충분/손상 → None)·measure-first(adapter가 family={}로 vote만 emit, 가중은 forward 측정 후=원칙 G).
+(불충분/손상 → None)·adapter가 family={}로 vote만 emit(가중 배선은 prior-first로 예정).
 
 설계 출처: 5 박사 토론(경제/주식/퀀트/데이터/아키텍처) + Codex 검수(overhead prominence 강화·
 명칭 정직·degenerate 필터·CLEAR=upside-test 측정신호·OVERHEAD_SUPPLY_* 네임스페이스[SUPPLY_*는 수급]).
@@ -39,7 +39,7 @@ _MAX_BINS = 600  # 병리적 tiny bin 방지 상한(저ATR·고가주에서 bin 
 
 @dataclass(frozen=True)
 class OverheadSupplyParams:
-    """매물대 임계 — measure-first 보수 초기값(섀도우 forward 측정으로 튜닝, 원칙 G·0.49 함정 회피)."""
+    """매물대 임계 — 이론 prior 초기값(shadow 성과로 조정, prior-first·0.49 함정 회피)."""
 
     lookback_days: int = 120          # VAP 윈도우(최근 거래일) — 중기 매물 형성
     min_bars: int = 60                # 미만이면 None(히스토그램 표본 부족, honest)

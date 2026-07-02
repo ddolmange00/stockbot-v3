@@ -1,10 +1,10 @@
 """Per-stock trend state (uptrend / downtrend / sideways) over daily bars — S1 cohort 분류축.
 
-measure-first(원칙 G): 모든 daily-history 후보에 그 종목 *자체*의 추세 상태를 태깅해, "per-stock
+cohort 측정축: 모든 daily-history 후보에 그 종목 *자체*의 추세 상태를 태깅해, "per-stock
 추세 x archetype"의 forward edge를 측정하기 위한 분류축이다 — 상승추세 종목의 얕은 눌림 진입
 (TREND_PULLBACK)이 하락추세 종목의 저점매수보다 KR에서 net-of-cost edge가 큰가를 데이터로 판정
 (대표님 우려: "저점매수만 고집하면 추세 상승 우량주를 놓친다"를 측정으로 검증). 랭킹 가중 아님
-(family_scores 무접촉) — 측정 통과 후에만 가중/게이트(measure-then-weight).
+(family_scores 무접촉) — 가중/게이트 배선은 prior-first(이론 prior→shadow 조정)로 진행.
 
 판정(Minervini Stage-2 동형, pullback.py:80 ``in_stage2``를 3-state로 확장):
   - UPTREND   : close > MA_fast ∧ close > MA_slow ∧ MA_fast > MA_slow (정배열 = Stage-2)

@@ -1,22 +1,22 @@
-"""Guard: measure-first authority firewall (skeleton §5 / §9 S-E2b, Codex CX-5).
+"""Guard: entry-authority (playbook) surface pin (skeleton §5 / §9 S-E2b, Codex CX-5).
 
 CX-5 finding: `family_scores={}` alone does NOT make a signal trade-inert. A candidate's
 ENTRY AUTHORITY flows through OTHER fields the trader consumes — chiefly `allowed_playbooks`
 (a watcher acts on the playbook → an entry), and downstream `activation_required` / `risk_flags`.
-A new unmeasured engine that stamps a playbook would gain entry authority with NO forward-edge
-measurement (원칙 G leak).
+An engine that stamps a playbook thereby gains entry authority — that grant must never be silent.
 
 The firewall is THREE layers, two of which already exist:
   1. candidate_schema vocabulary whitelist (EXISTS): `PLAYBOOKS`/`ACTIVATION_CONDITIONS`/`RISK_FLAGS`
      frozensets reject any UNKNOWN authority token at parse time — a new signal can't invent one.
   2. engine emits_playbooks ⟺ ENTRY_SETUP (EXISTS: test_engine_registry) — only ENTRY_SETUP role
      stamps a playbook; CONTEXT/COHORT/INFRA cannot.
-  3. THIS FILE — pins the DECLARED authority surface so an unmeasured signal can't silently acquire
+  3. THIS FILE — pins the DECLARED authority surface so a new signal can't silently acquire
      entry authority by emitting an EXISTING playbook: the playbook vocabulary AND the exact SET of
      authority-emitting engines are pinned (a swap/add/remove fails here), and every emitted playbook
      must be executable by the trader (⊆ watcher spec) and schema-valid (⊆ schema PLAYBOOKS). Adding
-     an authority engine or a new entry behavior then fails here = a deliberate, reviewable change
-     (the promotion hook).
+     an authority engine or a new entry behavior then fails here = a deliberate change that must
+     edit this file in the same commit. The point is not to BLOCK new engines/strategies
+     (prior-first welcomes them) — it is to make every entry-authority grant visible in the diff.
 
 SCOPE / RESIDUAL (honest, Codex CX-5 review): this guard pins the engine *registry* authority
 surface (`EngineSpec.emits_playbooks`) — the DECLARED contract. Two deeper surfaces are NOT closed
@@ -71,15 +71,15 @@ def _authority_engines() -> frozenset[str]:
 def test_engine_playbook_vocabulary_pinned() -> None:
     """The set of playbooks engines can stamp is pinned. A NEW playbook = a new trader entry
     behavior (the watcher must learn to execute it) → must be a deliberate change here, not a
-    silent capability gained by an unmeasured engine.
+    silent capability gained by a new engine.
     """
     assert _engine_playbooks() == _PINNED_ENGINE_PLAYBOOKS
 
 
 def test_authority_engine_set_is_pinned() -> None:
     """Pin the exact SET of authority-emitting (ENTRY_SETUP) engines so ADDING/SWAPPING one — i.e.
-    granting a new signal entry authority — fails here and forces a deliberate review (the
-    measure-first hook: a new entry-setup signal should clear promotion before it can drive entries).
+    granting a new signal entry authority — fails here and forces a deliberate, same-commit edit
+    of this pin (the grant shows up in the diff instead of slipping in silently).
     A SET (not a count) so add+remove that keeps the size constant is still caught.
     """
     authority = _authority_engines()
@@ -109,7 +109,6 @@ def test_engine_playbooks_valid_in_schema() -> None:
     assert not invalid, f"engine playbooks not in candidate_schema PLAYBOOKS: {sorted(invalid)}"
 
 
-# NOTE: "all authority emitters are currently unmeasured" is already pinned by
-# test_engine_registry.test_all_engines_unmeasured (every engine measured=False). Not duplicated here
-# — when an engine is promoted (measured=True), the authority CONTROL is the pinned set above, not the
-# `measured` flag, so this file intentionally does not gate on `measured`.
+# NOTE: the authority CONTROL is the pinned set above — this file intentionally does not gate on
+# any per-engine status flag. Whatever calibration state an engine is in (prior-first: theory prior
+# → shadow-adjusted), granting it entry authority is always an explicit edit of this pin.

@@ -53,8 +53,8 @@ def fundamentals_vote(
     """KIS 재무 묶음 → 펀더멘털 soft 태그(Piotroski 품질 + SUE 어닝 서프라이즈).
 
     Piotroski F-Score는 **binary gate 아님**(V3 안티패턴) — coverage 충분(min_coverage)할 때만 강/약
-    decile 태그(measure-then-weight). SUE는 premium/drift grade만 태그. family_scores 비움 = 랭킹·
-    activation 무영향(forward edge 측정 후 가중, V3 ⑤). 데이터 부재/불충분 → None(omit, honest)."""
+    decile 태그. SUE는 premium/drift grade만 태그. family_scores 비움 = 랭킹·
+    activation 무영향(가중 배선은 prior-first로 예정). 데이터 부재/불충분 → None(omit, honest)."""
     if not by_label:
         return None
     votes: list[str] = []
@@ -115,12 +115,12 @@ class DisclosureProvider(Protocol):
 
 
 def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote | None:
-    """DART 최근공시 판정 → 부정공시 risk soft 태그(측정 후 가중, V3 ⑤).
+    """DART 최근공시 판정 → 부정공시 risk soft 태그(가중 배선은 prior-first로 예정).
 
     block 등급(상폐/횡령/감사거절/부도/거래정지) → DISCLOSURE_BLOCK_RISK, warn 등급(감자/유증) →
     DISCLOSURE_WARN_RISK. **현재는 soft 태그**(family_scores 비움 = 랭킹·activation 무영향): dart_disclosure가
-    설계상 hard-filter 후보(거래불가 객관사실)이나, V3 측정-후-가중 규율상 scanner 단계 하드게이트는 forward
-    edge 측정 후 결정한다(거래정지/관리종목 자체는 KIS status hard 필터[R1: kis_stock_status_provider→STOCK_STATUS 게이트]가 scout 통과분서 별도 제외 = 측정불요 거래불가).
+    설계상 hard-filter 후보(거래불가 객관사실)이나, scanner 단계 하드게이트 여부는 prior-first(이론
+    prior→shadow 조정)로 결정한다(거래정지/관리종목 자체는 KIS status hard 필터[R1: kis_stock_status_provider→STOCK_STATUS 게이트]가 scout 통과분서 별도 제외 = 측정불요 거래불가).
     부정공시 0(평가됨+깨끗) → DISCLOSURE_CLEAR(provenance). 미평가(assessment None) → None(omit).
     트레이더/진입층은 BLOCK 태그 존재만 소비(차단) — CLEAR는 측정 cohort용 신규 태그(BLOCK 로직 무영향)."""
     if assessment is None:
@@ -132,7 +132,7 @@ def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote |
     else:
         # 평가됨 + 부정공시 없음 = DISCLOSURE_CLEAR(provenance). 종전 omit은 미평가(provider 미배선/
         # DART 키 부재)와 구분 불가 → 우량 cohort가 'BLOCK 부재=깨끗'으로 오염(차단공시 종목 오분류).
-        # CLEAR로 '평가됨'을 명시해 S7a cohort가 미평가를 우량서 배제(measure-first 무결성).
+        # CLEAR로 '평가됨'을 명시해 S7a cohort가 미평가를 우량서 배제(cohort 측정 무결성).
         tag = TAG_DISCLOSURE_CLEAR
     return SpecialistVote(
         engine_name="dart_disclosure",

@@ -1,4 +1,4 @@
-"""Multi-horizon forward-edge measurement (V3-EXCELLENCE measure-then-weight enhancement).
+"""Multi-horizon forward-edge measurement (V3-EXCELLENCE enhancement).
 
 V3's measurement layer labels a signal's forward path at ONE fixed horizon (``forward_days``):
 ``triple_barrier.first_touch`` over the entry-date session plus ``forward_days - 1`` following
@@ -6,7 +6,7 @@ sessions. But a signal may carry edge at a 3-session hold and none at 1, or vice
 the SAME forward path at MULTIPLE horizons {1,3,5,10} lets the system find where each signal/config's
 edge actually LIVES — its optimal holding period — directly informing how long to hold (higher yield
 by matching hold time to the edge). This is MEASUREMENT (evidence), never an auto-applied weight
-(V3 ⑤ measure-then-weight): it produces per-horizon outcomes, it does not flip any bot parameter.
+— it produces per-horizon outcomes, it does not flip any bot parameter.
 
 LOOK-AHEAD SAFETY (the whole reason truncation is legal). The forward bars are fetched ONCE to the
 MAX horizon and are ALL strictly after entry (the same look-ahead gate ``build_signal_paths`` /

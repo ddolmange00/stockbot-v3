@@ -4,7 +4,23 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-02 AI-OS 정리 루프 STEP 2~5 — 컨텍스트 다이어트→삭제 배치→drift 가드→docs 정리 (대표님 /loop 5분·owner 승인)]**
+현재: **[2026-07-02 시스템 전면감사(5축 병렬) + measure-first 정책 전면 폐기 집행 (대표님 지시)]**
+**①전면감사**: 5 병렬 감사(진입경로·전략구조·스캐너점수·하드코딩·측정폐회로) — 핵심 적출: 검증된 선별 알파=scout v0
+1개뿐(36 specialist 랭킹 기여 0)·라이브 진입 전부 rr_ratio=None→상시 ENTER_SMALL 반토막+MTF 패널티 하드코딩 상시
+발화(ENTER_NOW 도달 불가)·진입=REST 폴링+스캔 고정 레벨+±3.5% chase band "존 진입"·전략 차별화=진입 앞단만(스톱/TP/
+사이징 단일 글로벌·Position에 playbook 필드 없음)·shadow 진입에 daily-loss/DD/gross 게이트 미배선·risk_flags 생산 0
+계약거짓·Ollama advisor=코드 부재(문서만)·tier dict 3종 env 미노출·cost model placeholder. 결론=갈아엎기 아님,
+"전략 1급화(StrategySpec)+정밀도 배선+알파-살" 3단 권고. **②measure-first 폐기 집행(대표님 "흔적도 남기지 말고"·
+[[feedback-kill-measure-first-20260702]])**: 새 SOP=**prior-first**(자료조사→이론값 prior 채움→shadow 매매로 조정)·
+전략 enabled=true 기본(false=부진 격리·수리용만)·실자본 게이트만 잔존. 집행: 원칙 G 재정의(principles.md)·
+weights_applied/note 필드 삭제(cohort_report+테스트)·EngineSpec.measured 필드+unmeasured 강제 테스트 삭제·
+정책 테스트 2파일 개명(test_entry_authority_firewall/test_measurement_substrate_present — 가드 로직 보존)·
+코드 주석/docstring 74+26파일 스윕(AST-modulo-docstrings 항등 기계증명)·flow 12+docs 10 문서 규범 재정의·
+phases_detail RG-G/P7 게이트 해금·PHASES/메모리 갱신. 잔여 measure-first=py 0건·md는 "옛 정책" meta-참조/완료
+로그 역사만. 검증: **pytest 4653 passed**(−1=정책 테스트 삭제 정합)·ruff clean. 검수=self-reviewed, no cross-model.
+**다음=알파-살 A graded conviction 딥리서치(prior-first 이론값 채우기와 통합) — 감사 5보고서가 사실 기반.**
+
+**[2026-07-02 AI-OS 정리 루프 STEP 2~5 — 컨텍스트 다이어트→삭제 배치→drift 가드→docs 정리 (대표님 /loop 5분·owner 승인·완료)]**
 대기 중 메인 트랙 = **알파-살 A graded conviction 진입 딥리서치**(대표님 시작 확정 시 착수·memory
 project-kr-alpha-flesh-track-20260630). 이 루프 = 2026-07-02 AI-OS 전면감사(아래 블록)의 owner 결정 항목 (a)~(i) 집행:
 **STEP 2** 컨텍스트 다이어트(STATUS 완료분 phases_archive verbatim 이관 + sync_claude_cursor 캡 + boot hook
@@ -86,8 +102,8 @@ no cross-model(감사·설정변경·코드 무접촉). **다음=알파-살 A �
 
 ## 다음 시드
 - 고정 우선순위(LOOP ④): owner-pinned > safety/실거래 > failing checks > blocker > impact backlog.
-- 현 우선순위: ①AI-OS 정리 루프 STEP 2~5(진행 중) → ②**알파-살 A graded conviction 딥리서치**(memory project-kr-alpha-flesh-track-20260630·대표님 확정 시).
-- 각 작업 = 자료조사→구현계획→구현→검수(자체 스택 단독·`self-reviewed, no cross-model`·⛔Codex)→보완→재검수. 봇 가동·실자본은 살 완성 후.
+- 현 우선순위: ①**알파-살 A graded conviction 딥리서치 + prior-first 이론값 채우기**(memory project-kr-alpha-flesh-track-20260630·2026-07-02 감사 5보고서=사실 기반) → ②감사 S1 즉시수정(rr_ratio 반토막·MTF 하드코딩·shadow 리스크게이트·risk_flags 계약).
+- 각 작업 = 자료조사→구현계획→구현→검수(자체 스택 단독·`self-reviewed, no cross-model`·⛔Codex)→보완→재검수. prior-first: 이론값으로 채워 shadow 가동·조정([[feedback-kill-measure-first-20260702]]). 실자본만 shadow 성과 후.
 
 ## 승인 대기
 - (없음)

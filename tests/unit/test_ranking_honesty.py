@@ -176,7 +176,7 @@ def test_key_levels_merge_is_conservative_and_order_independent():
 def test_pocket_pivot_vote_only_candidate_stays_context_only():
     """pocket-only(vote-only) 후보: ranker가 allowed_playbooks 비우고 playbook_levels 없음 →
     트레이더 watcher가 _WATCH_NONE(CONTEXT_ONLY, dangling 진입 계약 제거). 단 POCKET_PIVOT_DETECTED
-    vote는 engine_votes로 보존(measure-then-weight: 진입 미배선이어도 forward edge 측정 태그 유지).
+    vote는 engine_votes로 보존(진입 미배선이어도 forward edge 측정 태그 유지).
     2026-06-11 라이브 음성경로 검증서 적발한 SWING_TREND_FOLLOW↔watcher 불일치 수정의 회귀 가드."""
     pocket = SpecialistVote(
         engine_name="pocket_pivot_engine", family_scores={},
@@ -278,7 +278,7 @@ def test_allowed_playbooks_order_independent_and_watcher_identical():
 
 
 # --------------------------------------------------------------------------- #
-# S3 — support confluence cohort 태그 (measure-first, trade-inert)
+# S3 — support confluence cohort 태그 (trade-inert)
 # --------------------------------------------------------------------------- #
 
 def test_confluence_tag_emitted_when_supports_cluster():
@@ -323,7 +323,7 @@ def test_confluence_tag_excludes_above_price_clusters():
 
 
 # --------------------------------------------------------------------------- #
-# S7a — VALUE_PULLBACK 3층 측정 cohort(measure-first, trade-inert)
+# S7a — VALUE_PULLBACK 3층 측정 cohort(trade-inert)
 # --------------------------------------------------------------------------- #
 
 def _cohort_vote(names: list[str]) -> SpecialistVote:
@@ -387,7 +387,7 @@ def test_single_support_no_zone_stamp():
 
 # --------------------------------------------------------------------------- #
 # A-2-6 돌파 저항 confluence ZONE — ranker가 RESISTANCE_CONFLUENCE 태그 + key_levels stamp
-# (measure-first·trade-inert. 차트패턴 16종이 'resistance' 키로 정규화한 돌파 기준 밀집도.)
+# (trade-inert. 차트패턴 16종이 'resistance' 키로 정규화한 돌파 기준 밀집도.)
 # --------------------------------------------------------------------------- #
 
 def _resistance_vote(val: float) -> SpecialistVote:

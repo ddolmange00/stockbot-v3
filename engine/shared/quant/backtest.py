@@ -17,9 +17,9 @@ consumes. NONE outcomes (no evaluable bars) are excluded from rates — honest, 
 EXIT-RULE COMPARISON (additive, default unchanged): ``label_signal``/``run_backtest`` exit on the
 fixed triple-barrier by DEFAULT (existing behavior, byte-for-byte). An OPTIONAL ``exit_rule`` swaps
 the exit hypothesis for the SAME forward path — currently a Chandelier ATR trailing stop
-(``chandelier_exit_outcome``). This lets the measure-then-weight loop (§G) compare a trailing exit
+(``chandelier_exit_outcome``). This lets the measurement loop (§G) compare a trailing exit
 against the fixed barrier on identical signals and report each one's net-of-cost stats / Sharpe /
-CVaR — exit-rule edge measured BEFORE any trailing stop touches the live order path (post-shakeout).
+CVaR — exit-rule edge measured for the live order path trailing stop (post-shakeout).
 Both exit rules produce a ``BarrierOutcome``-shaped result (label + gross return_pct + touch_index),
 so the net-of-cost / win / MFE-MAE machinery downstream is identical regardless of exit rule.
 
@@ -223,7 +223,7 @@ def run_backtest(
 
     EXIT RULE: ``exit_rule=None`` (default) → fixed triple-barrier (unchanged). Pass an ``ExitRule``
     (e.g. ``ChandelierExit(params)``) to score the SAME signals under a trailing exit — the
-    measure-then-weight exit comparison. Both report the same summary shape; the caller compares
+    exit-rule comparison. Both report the same summary shape; the caller compares
     Sharpe/CVaR/maxDD across exit rules.
 
     Also reports the LEFT TAIL the central-tendency stats hide: ``cvar_5pct`` (Expected Shortfall of

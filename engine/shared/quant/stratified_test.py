@@ -1,6 +1,6 @@
-"""Exact stratified 2x2 test — day-clustering-correct edge measurement (measure-first 프리미티브).
+"""Exact stratified 2x2 test — day-clustering-correct edge measurement (측정 프리미티브).
 
-WHY V3 needs this (대표님 2026-06-14 measure-first 지시 + sector-edge-measurement-design 워크플로우 수렴):
+WHY V3 needs this (대표님 2026-06-14 지시 + sector-edge-measurement-design 워크플로우 수렴):
 ``tag_verdict`` already measures a tag's net-of-cost forward hit-rate vs a POOLED baseline with a
 binomial test. But for a market-structure signal (SECTOR_LEADING, breadth, 수급) the candidates that
 carry the tag on the SAME forward_date all share the same market/sector regime — so the per-candidate

@@ -3,7 +3,7 @@
 원래 단일 signal_enrichment.py(934줄·13도메인 혼재)를 2026-06-14 도메인 서브모듈 패키지로 분할.
 공개 API(Provider seam·*_vote·enrich_*·TAG_*)는 이 __init__이 재노출 — 소비처 import 경로 불변.
 각 서브모듈: flow(수급/외인/신용)·momentum(RS/팩터)·intraday(분봉/호가)·fundamentals(재무/공시)·
-news(뉴스속도)·breadth(시장폭 scan-level). 규율(soft 태그·family={}·measure-then-weight)은 불변.
+news(뉴스속도)·breadth(시장폭 scan-level). 규율(soft 태그·family={})은 불변.
 """
 from engine.market_context.breadth import (
     MarketBreadthProvider,

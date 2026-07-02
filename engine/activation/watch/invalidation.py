@@ -20,8 +20,8 @@ thesis는 무효인가"를 판정한다. **순수·결정론·stateless**(watche
 - **regime_flip_bearish** = 대표님 "어휘 제외"(소프트게이트 정책 보존, 2026-06-13 커밋
   b1bbb73 kospi_trend_ok 전역 hard 게이트 제거와 정합) → 항상 SKIPPED(excluded_policy).
 
-measure-first(원칙 G): 버퍼/threshold는 family를 비우듯 보수적 기본값만 두고 forward 측정
-후 가중한다(:class:`InvalidationParams`). 본 모듈은 **trade-inert**(랭킹/사이징/주문 무영향)
+prior-first: 버퍼/threshold는 이론 prior 보수 기본값으로 두고 shadow 성과로
+조정한다(:class:`InvalidationParams`). 본 모듈은 **trade-inert**(랭킹/사이징/주문 무영향)
 — S2-c가 OBSERVE_ONLY로 켜서 섀도우 측정하고 S2-d가 진입 veto로 배선한다.
 """
 from __future__ import annotations
@@ -80,7 +80,7 @@ _VWAP_LOSS = frozenset({"vwap_loss_intraday", "vwap_loss_close"})
 
 @dataclass(frozen=True)
 class InvalidationParams:
-    """무효화 임계값. measure-first: 보수적 기본값만, forward 측정 후 가중(원칙 G).
+    """무효화 임계값. 이론 prior 보수 기본값(shadow 성과로 조정, prior-first).
 
     퍼센트는 'level 아래 이 %를 벗어나야 발동'(whipsaw 가드). ratio는 rvol 배수.
     """
@@ -194,7 +194,7 @@ def evaluate_invalidation(
             '거래량 붕괴'로 오판하는 footgun(NullIndicatorFeed.get_rvol→None→0.0).
         trigger_ref: watcher가 해소한 돌파/트리거 레벨. trigger_level_break는 **이 값만** 쓴다
             (없으면 SKIPPED — flat key_levels 폴백은 playbook별 트리거 기준을 어겨 제거됨, Codex F3).
-        params: 임계값(measure-first 보수 기본).
+        params: 임계값(이론 prior 보수 기본).
 
     Returns:
         :class:`InvalidationReport` — 토큰별 verdict + OR 판정. trade-inert(소비는 배선 슬라이스).

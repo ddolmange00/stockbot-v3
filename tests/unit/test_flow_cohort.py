@@ -1,4 +1,4 @@
-"""Foreign/institutional supply-flow edge measurement (flow_cohort) — measure-first, trade-inert 검증.
+"""Foreign/institutional supply-flow edge measurement (flow_cohort) — trade-inert 검증.
 
 priority ③ 외인·기관 수급: 각 per-stock 수급 태그가 forward edge를 갖는지 day-stratified로 측정
 (점수 안 만듦). sector_cohort와 동일 코어(tag_day_stratified) 재사용, 태그별 독립 리포트.

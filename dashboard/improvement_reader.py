@@ -7,7 +7,7 @@
 read-only passthrough — 대시보드는 절대 재계산하지 않는다(improvement_loop이 이미 산출한 기록을 읽기만;
 look-ahead·중복측정 방지, shadow_reader의 verdict passthrough와 동형). 파일 부재/손상/구스키마 →
 정직 offline(절대 raise/날조 안 함). promotion = "가중됨"이 아니라 "측정 통과한 가중 *후보 증거*"임을
-패널이 명시한다(V3 ⑤ measure-then-weight: 가중은 여전히 사람/calibration 결정, 이 루프는 weight를 안 켠다).
+패널이 명시한다(가중은 여전히 사람/calibration 결정, 이 루프는 weight를 안 켠다).
 """
 from __future__ import annotations
 

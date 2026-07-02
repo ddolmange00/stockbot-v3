@@ -1,4 +1,4 @@
-"""Tests for the per-tag forward verdict (Track2 measure-then-weight loop closure).
+"""Tests for the per-tag forward verdict (Track2 edge-calibration loop closure).
 
 load_candidate_tags (premarket-only) + run_tag_verdicts (forward HIT via injected snapshots)
 + build_tag_report (per-tag lift). Network-free via fetch_fn injection.

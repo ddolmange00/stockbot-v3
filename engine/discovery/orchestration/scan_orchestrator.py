@@ -201,18 +201,18 @@ def run_scan(
     now_iso 미주입 시 캡처 생략 — 기존 호출부 호환 + hidden-clock 금지(시각은 호출자 주입).
 
     supply_provider/short_provider: 주입 시 scout 통과분에 수급/공매도 soft 신호를 engine_votes
-    태그로 부착(family_scores 비움 → 랭킹 무영향, V3 ⑤ 측정 후 가중). 미주입 시 omit(data-honest).
+    태그로 부착(family_scores 비움 → 랭킹 무영향, 가중 배선은 prior-first로 예정). 미주입 시 omit(data-honest).
 
     daily_history_provider: 주입 시 scout 통과분에 완료 일봉 history를 부착 → VCP/oversold/
     gapdown daily-structure 엔진 평가(engine_votes/key_levels/playbooks 태그, family_scores 비움
     = 랭킹 무영향). 미주입 시 daily-structure 엔진은 routed 안 됨(behavior 불변).
 
     intraday_provider(SCAN-6 슬라이스4): 주입 시 scout 통과분에 당일 분봉 ORB/VWAP soft 태그를
-    engine_votes로 부착(family_scores 비움 → 랭킹 무영향, 측정 후 가중). INTRADAY_HOT profile에서
+    engine_votes로 부착(family_scores 비움 → 랭킹 무영향). INTRADAY_HOT profile에서
     KIS 분봉 provider 주입(scan_runner). 미주입 시 omit(behavior 불변).
 
     order_book_provider("OFI" gate, T4/AB-0002): 주입 시 scout 통과분에 호가 큐 임밸런스(OBI) soft
-    태그를 engine_votes로 부착(family_scores 비움 → 랭킹 무영향, 측정 후 가중). INTRADAY_HOT
+    태그를 engine_votes로 부착(family_scores 비움 → 랭킹 무영향). INTRADAY_HOT
     profile에서 KIS 호가 provider 주입(scan_runner) — intraday 미시구조라 장전/장후엔 무의미.
     per-symbol 1콜(단일 스냅샷, 분봉 페이지네이션 없음) → intraday와 같은 top-N cap을 공유. 미주입
     시 omit(behavior 불변).

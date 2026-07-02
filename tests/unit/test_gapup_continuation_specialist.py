@@ -107,7 +107,7 @@ def test_adapter_detected_is_tag_only():
     assert v.activation_conditions == []
     assert v.allowed_playbooks == []
     assert v.key_levels == {}            # no fabricated level
-    assert v.family_scores == {}         # measure-then-weight
+    assert v.family_scores == {}         # soft tag: 랭킹 무영향
 
 
 def test_adapter_evaluated_false_when_no_pattern():

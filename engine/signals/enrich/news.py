@@ -30,7 +30,7 @@ class NewsVelocityProvider(Protocol):
 def news_velocity_vote(signal_result: object) -> SpecialistVote | None:
     """뉴스 velocity 신호 → SpecialistVote 태그. qualifies False → None(omit).
 
-    family_scores 비움 = 랭킹 무영향(측정 후 가중, V3 ⑤).
+    family_scores 비움 = 랭킹 무영향(가중 배선은 prior-first로 예정).
     """
     if not isinstance(signal_result, NewsVelocitySignal) or not signal_result.qualifies:
         return None

@@ -3,7 +3,7 @@ connors_rsi_engine / anchored_vwap_engine / mtf_confluence_engine.
 
 Verifies the detector -> adapter -> vote chain end-to-end (real detectors, no mock), the three
 honest states (DETECTED / EVALUATED_FALSE / NOT_EVALUATED), registration in the engine runner,
-and routing via ``run_all_specialists``. family_scores must stay empty (measure-then-weight),
+and routing via ``run_all_specialists``. family_scores must stay empty (soft tag, no ranking weight),
 and any emitted key_levels / playbooks must be candidate-schema whitelisted.
 """
 from __future__ import annotations

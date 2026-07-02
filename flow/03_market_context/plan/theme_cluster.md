@@ -1,8 +1,8 @@
 # 구현계획 — market_context/theme_cluster (← scanner/theme_cluster)
 
-> Stage 4. cross-symbol theme/event 클러스터링(P8-2·measure-first substrate) byte-identical 이동.
-> 자료조사: 코드분석(이동 mechanical). ⚠️ theme_cluster = **measure-first substrate**(dangling by design·미배선·
-> `test_measure_first_substrate_present.py`가 삭제 방지 보호 — 제거 금지, 경로만 갱신).
+> Stage 4. cross-symbol theme/event 클러스터링(P8-2·measurement substrate) byte-identical 이동.
+> 자료조사: 코드분석(이동 mechanical). ⚠️ theme_cluster = **measurement substrate**(dangling by design·미배선·
+> `test_measurement_substrate_present.py`가 삭제 방지 보호 — 제거 금지, 경로만 갱신).
 
 ## 대상
 `theme_cluster.py`(141줄·자기완결, 내부 import 0): _canon·ThemeClusterParams·ThemeCluster·tokenize_title·
@@ -11,7 +11,7 @@ detect_theme_clusters. 뉴스 타이틀 토큰화 → ≥2 심볼 공유 키워�
 ## 방식
 1. `git mv v3_discord/scanner/theme_cluster.py engine/market_context/theme_cluster.py`.
 2. import 재배선 `v3_discord.scanner.theme_cluster` → `engine.market_context.theme_cluster`(dot+슬래시).
-   소비처 2 test: test_theme_cluster(import) + **test_measure_first_substrate_present.py:50**(substrate inventory
+   소비처 2 test: test_theme_cluster(import) + **test_measurement_substrate_present.py:51**(substrate inventory
    modpath 문자열 — 경로 갱신, count 불변[size pin 유지]).
 3. 로직 변경 0. substrate 보호 불변식 유지(여전히 importable·count 동일).
 

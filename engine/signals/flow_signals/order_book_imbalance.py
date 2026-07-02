@@ -15,7 +15,7 @@ V3 규율 (이 파일, intraday_signals.py / rs_rating.py 동형):
   - 매직넘버 0 — K·threshold 전부 ``ObiParams`` (frozen dataclass, overridable).
   - honest-None — 총잔량 0 / 비유한 / K개 레벨 미충족 → None(날조 금지, 태그 omit).
   - 순수·외부의존 0 (stdlib만). family_scores 무관(펀넬 vote=signal_enrichment, V3 ⑤
-    측정 후 가중 — OBI는 forward edge 측정 전까지 랭킹·activation 0가중).
+    가중 배선은 prior-first — OBI는 현재 랭킹·activation 0가중).
   - 단일 스냅샷 신호(inter-tick 상태 0): 한 호가 응답만으로 self-contained. look-ahead
     개념 자체가 없다(미래봉 미참조 — 한 시점의 잔량 분포일 뿐).
 

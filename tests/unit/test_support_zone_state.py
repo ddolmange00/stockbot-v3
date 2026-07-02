@@ -61,7 +61,7 @@ def test_neutral_returns_none():
     assert compute_support_zone_state(low_close, _zone(80, 84)) is None
 
 
-# --- compute_support_zone_state_tags (1단계-3 배선: 상태 → cohort 태그, measure-first) -----------
+# --- compute_support_zone_state_tags (1단계-3 배선: 상태 → cohort 태그) -----------
 
 def test_tags_hold():
     bars = [_bar(85, lo=84, hi=86)] * 3

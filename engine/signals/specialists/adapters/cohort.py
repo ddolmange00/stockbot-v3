@@ -1,4 +1,4 @@
-"""코호트축 엔진 어댑터(trend_state 3-state·reversal_confirmation falling-knife). measure-first 분류축.
+"""코호트축 엔진 어댑터(trend_state 3-state·reversal_confirmation falling-knife). cohort 분류축.
 
 adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동작·API 불변.
 """
@@ -30,7 +30,7 @@ _TREND_ORDINAL: dict[TrendState, float] = {
 
 
 def trend_state_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    """종목 자체 추세 상태(3-state) 태그 — S1 cohort 분류축(measure-first, family 무접촉).
+    """종목 자체 추세 상태(3-state) 태그 — S1 cohort 분류축(family 무접촉).
 
     daily-structure 엔진처럼 history 있으면 항상 실행되되, 발화/미발화가 아니라 **항상 상태 태그**를
     emit한다(close_strength 동형 always-tag): STOCK_TREND_UPTREND/DOWNTREND/SIDEWAYS. 이 태그는
@@ -58,7 +58,7 @@ def trend_state_engine(classified: ClassifiedCandidate) -> SpecialistVote:
 
 
 def reversal_confirmation_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    """falling-knife / 반전 확정 신호 태그 — S4 cohort 분류축(measure-first, family 무접촉).
+    """falling-knife / 반전 확정 신호 태그 — S4 cohort 분류축(family 무접촉).
 
     trend_state와 동형 always-tag: history 있으면 REVERSAL_CANDLE_CONFIRMED(반등봉 확정) 또는
     NO_REVERSAL_CANDLE(아직 미확정=떨어지는 칼 가능)를 항상 emit + 항복거래량이면 CAPITULATION_VOLUME
@@ -86,7 +86,7 @@ def reversal_confirmation_engine(classified: ClassifiedCandidate) -> SpecialistV
 
 
 def overhead_supply_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    """매물대(현재가 위 거래량 천장) 태그 — Market Map/Projection 측정축(measure-first·CONTEXT role).
+    """매물대(현재가 위 거래량 천장) 태그 — Market Map/Projection 측정축(CONTEXT role).
 
     완료 일봉 VAP로 현재가(hist 마지막 완료봉 종가) 위 가까운 매물벽을 추정 → OVERHEAD_SUPPLY_
     HEAVY/LIGHT/CLEAR 태그 + key_levels(supply_zone_lo/hi/strength) emit. 랭킹/activation/진입 무영향
@@ -122,7 +122,7 @@ def overhead_supply_engine(classified: ClassifiedCandidate) -> SpecialistVote:
 
 
 def limit_up_engine(classified: ClassifiedCandidate) -> SpecialistVote:
-    """상한가 거리(KR ±30% 하드 천장) 태그 — Market Map/Projection 측정축(measure-first·CONTEXT role).
+    """상한가 거리(KR ±30% 하드 천장) 태그 — Market Map/Projection 측정축(CONTEXT role).
 
     완료 일봉에서 오늘 상한가(prior_close x1.30 호가내림)까지 남은 상방 거리 → LIMIT_UP_NEAR/MID/FAR
     태그 + key_levels(limit_up_price 단일 가격만; 거리는 상한가 마감 dist==0 드롭 문제로 stamp 안 함)

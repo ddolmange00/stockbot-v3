@@ -3,7 +3,7 @@
 원래 단일 adapters.py(936줄·37함수)를 2026-06-14 도메인 서브모듈 패키지로 분할(대표님 god-file 정리).
 공개 API(33개 *_engine 함수)는 이 __init__이 재노출 — specialist_runner 등 소비처 import 경로 불변.
 서브모듈: cohort·chart_patterns·breakout_volume·reversion + _helpers(package-private 공유). 동작 불변
-(NOT_EVALUATED/EVALUATED_FALSE 정직상태·family={}·measure-then-weight).
+(NOT_EVALUATED/EVALUATED_FALSE 정직상태·family={}).
 """
 from engine.signals.specialists.adapters.breakout_volume import (
     bb_squeeze_engine,

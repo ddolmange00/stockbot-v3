@@ -150,7 +150,7 @@ def test_vote_strong_buy_tag():
     v = execution_strength_vote(bars)
     assert v is not None
     assert v.votes == [TAG_EXEC_STRONG_BUY]
-    assert v.family_scores == {}  # measure-then-weight: no ranking weight
+    assert v.family_scores == {}  # soft tag: no ranking weight
 
 
 def test_vote_strong_sell_tag():

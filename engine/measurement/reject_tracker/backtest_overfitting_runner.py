@@ -839,7 +839,7 @@ def run_overfitting_analysis(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Multi-horizon edge measurement (additive/opt-in — V3-EXCELLENCE measure-then-weight)
+# Multi-horizon edge measurement (additive/opt-in — V3-EXCELLENCE)
 # ─────────────────────────────────────────────────────────────────────────────
 @dataclass(frozen=True)
 class HorizonConfigStat:

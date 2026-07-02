@@ -14,7 +14,7 @@ probe-gated 후속 슬라이스 — 이 모듈은 순수 계산만(rs_rating 패
 정확 F-Score엔 DART/현금흐름표 필요(snapshot에 cfo 채우면 proxy 미사용). proxy 사용 항목은 결과에 마킹.
 
 ⚠️ **V3 규율(catalog §6.7)**: F≥7 **binary gate 금지**(V2 안티패턴). f_score는 **값(0-9)으로 노출**,
-soft 태그(decile 가중)는 어댑터가 measure-then-weight로. 이 모듈은 임계 판정 안 함.
+soft 태그(decile 가중)는 어댑터가 prior-first로 배선. 이 모듈은 임계 판정 안 함.
 
 순수·외부의존0. 결측 필드 → 해당 criterion False(확인 불가) + components_available로 coverage 표면화.
 """

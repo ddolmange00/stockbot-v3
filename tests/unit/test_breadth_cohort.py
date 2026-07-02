@@ -1,4 +1,4 @@
-"""Market-breadth between-day edge measurement (breadth_cohort) — measure-first, trade-inert 검증.
+"""Market-breadth between-day edge measurement (breadth_cohort) — trade-inert 검증.
 
 priority ②: breadth는 DAY_LEVEL이라 within-day 2x2 불가→between-day. **관측단위=DAY**(같은날 후보 결과는
 correlated→유효 N=days). day-level permutation으로 day-clustering을 confound가 아닌 SIGNAL로 다룬다.

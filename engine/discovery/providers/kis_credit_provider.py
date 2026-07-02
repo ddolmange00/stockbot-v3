@@ -23,7 +23,7 @@ probe-verified response (paper read-only, rt_cd=0) — TR ``FHPST04760000``,
 Design (kis_fundamentals / kis_order_book_provider 동형):
   - market_div='J' (KRX). One ``query`` per symbol (single list response, no pagination).
   - **fail-soft per symbol**: KisApiError / KisAuthError (first-token issuance) → None (logged).
-    Credit-balance tags are SOFT enrichment (measure-then-weight, family_scores={}), so one
+    Credit-balance tags are SOFT enrichment (family_scores={}), so one
     bad symbol must not abort the scan. Non-KIS exceptions propagate (wiring bugs surface).
   - honest-None on a malformed envelope: missing/non-list output, or fewer than 2 parseable
     rows → None (compute_credit_balance_signal would None-gate anyway; no fabricated series).

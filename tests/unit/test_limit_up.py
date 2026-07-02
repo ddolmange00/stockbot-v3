@@ -1,7 +1,7 @@
 """상한가 거리(KR ±30% 하드 천장) 디텍터 테스트.
 
 분기표: NEAR(상한가 임박)/MID/FAR(여유) + honest-None(봉<2·손상·비유한·비표준 제한폭·dist<0) +
-measure-first 불변(순수·결정론). base=bars[-2].close·price=인자(=bars[-1].close)·완료봉만.
+순수·결정론 불변. base=bars[-2].close·price=인자(=bars[-1].close)·완료봉만.
 """
 from __future__ import annotations
 

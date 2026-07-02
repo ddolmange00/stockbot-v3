@@ -4,7 +4,7 @@
 2단계: board별 index OHLCV → trend_state/volatility_state/composite_regime, board별 투자자 순매수 →
 kr_flow_state, + raw metrics(provenance 동결). ★ scan_orchestrator 의 breadth_health 단일 문자열을
 대체·확장 — market_regime(str)은 병행 유지(RG-M1 breadth_cohort 보존), MarketContext 는 그 superset 으로
-provenance.market_context 에 stamp. board sub-state 는 measure-first(랭킹 무영향·hard gate 아님).
+provenance.market_context 에 stamp. board sub-state 는 soft cohort 축(랭킹 무영향·hard gate 아님).
 설계 = flow/03/plan/00_layer_design.md §1.3 + 02_substate_impl.md. sector/theme/microstructure 는 후속.
 """
 
@@ -54,7 +54,7 @@ def build_market_context(
 
     index_bars/flow_days 미제공 시 해당 sub-state 는 None — 1차 PR(breadth-only)과 byte-identical
     provenance(랭킹-inert). 제공 시 board별 trend/vol/composite·kr_flow + raw metrics(provenance 동결) 채움.
-    board sub-state 는 measure-first(랭킹 무영향·hard gate 아님). 완료봉/완결일만 넘길 것(look-ahead-safe).
+    board sub-state 는 soft cohort 축(랭킹 무영향·hard gate 아님). 완료봉/완결일만 넘길 것(look-ahead-safe).
     """
     kospi = _board_context(breadth, kospi_index_bars, kospi_flow_days, "KOSPI")
     kosdaq = _board_context(breadth, kosdaq_index_bars, kosdaq_flow_days, "KOSDAQ")

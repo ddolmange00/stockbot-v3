@@ -1,7 +1,7 @@
 """Market regime sub-state — index(KOSPI/KOSDAQ) OHLCV 기반 trend/volatility 분류 (flow/03 2단계, pure).
 
-자료조사 SSOT = flow/03/research/market_regime_substate.md. measure-then-weight(원칙 G): 이 모듈은 시장
-국면을 *분류*만 한다 — composite_regime 가중·hard gate는 forward 측정 후(family={} 정합). completed daily
+자료조사 SSOT = flow/03/research/market_regime_substate.md. 역할 경계: 이 모듈은 시장
+국면을 *분류*만 한다 — composite_regime 가중 배선은 prior-first로 진행(family={} 정합). completed daily
 bars only(look-ahead-safe — 미완료봉 미포함은 호출자 보장). 신규 pure 지표(SMA·Wilder ADX·Donchian) +
 trend 분류. dwell(2일 연속)·composite·board별 종합은 provider(slice ③); 이 함수는 단일 완료봉 raw state.
 
@@ -396,7 +396,7 @@ def compute_volatility_state(
 
 
 def compute_composite_regime(trend_state: str | None, volatility_state: str | None) -> str | None:
-    """trend x volatility -> composite regime LABEL (gate 아님·measure-first, research §4). 한쪽 None -> None.
+    """trend x volatility -> composite regime LABEL (gate 아님·cohort 축, research §4). 한쪽 None -> None.
 
     예: bear_calm(장기지지 분할매수 기회)·bear_panic(방어). 절대 hard gate 아님 — cohort/soft 실험축(원칙 G).
     """
@@ -463,7 +463,7 @@ def compute_kr_flow_state(
 
     state ∈ {foreign_accum, foreign_distrib, neutral} — 외인 순매수 z-score(현재값 포함 window일 inclusive)
     중심: z >= +z_threshold accum · z <= -z_threshold distrib · else neutral. inst z·5/20d 누적은 raw 보조.
-    measure-first(원칙 G): label·raw 보존, 가중은 forward 측정 후. primitive 입력(common 단방향 — 호출자가
+    label·raw 보존, 가중 배선은 prior-first로 진행. primitive 입력(common 단방향 — 호출자가
     InvestorFlowDay → foreign_nets/inst_nets 변환). window/z_threshold 는 caller param → house-style 검증.
     """
     if not (isinstance(window, int) and not isinstance(window, bool) and window >= 2):

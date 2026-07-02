@@ -1,4 +1,4 @@
-"""Multi-tag FDR-controlled day-stratified edge report (tag_edge_report) — measure-first 검증.
+"""Multi-tag FDR-controlled day-stratified edge report (tag_edge_report) — trade-inert 검증.
 
 대표님 "edge table": 모든 per-stock 태그를 day-clustering 보정+FDR로 동시 측정해 어느 신호가 실제
 forward edge를 갖는지 surface. tag_verdict binomial lift의 stratified 상위판.

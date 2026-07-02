@@ -1,7 +1,7 @@
 # 진입 정책 설계 노트 — 확신도×과열도 매트릭스 + 단타/스윙 차별화
 
 > **상태: 박제(설계 메모)·미배선.** order-path(watcher/entry_decider/order_loop) 수정 = attended + 봇 가동 게이트라
-> 아직 구현 전. 그때 작업할 때 참고. 임계값은 measure-first(SHADOW 측정 후 확정·손추측 금지·0.49 AUC 함정).
+> 아직 구현 전. 그때 작업할 때 참고. 임계값은 prior-first(이론 prior로 시작·SHADOW 측정으로 조정·손추측 금지·0.49 AUC 함정).
 > 검증일 2026-06-22(실코드 grep/Read). 06 activation/watch + 08 entry에 걸침.
 
 ---
@@ -32,7 +32,7 @@
 - ❌ extension 비례 사이즈 축소 = 부재(3% 넘으면 binary QUEUE, 점진 없음).
 
 ### ❌ 확신도 축 = 진입 게이트에 미배선
-- `thesis_type`(11종)·`expected_path` 계산됨(`thesis_classifier.py:283`)이나 **trade-inert**(진입/랭킹 미사용·measure-first family={}).
+- `thesis_type`(11종)·`expected_path` 계산됨(`thesis_classifier.py:283`)이나 **trade-inert**(진입/랭킹 미사용·family={}).
 - `context_score = intraday_potential_score = swing_context_score = 전부 같은 scout_score`(`candidate_ranker.py:229-231`) —
   분리된 필드지만 동일 값. "확신도" 정량화 아님(RVOL+레벨근접 scout_score일 뿐).
 - 진입 = binary activation(PASS/FAIL). 강한 thesis도 약한 것과 같은 속도로 진입.
@@ -48,7 +48,7 @@
 | 확신도高×과열도高→눌림 | thesis 강+많이오름→풀백 | watcher 트리거×1.03 초과면 QUEUE (**확신도 무관·고정%**) |
 | 확신도低→패스 | 약하면 관찰만 | binary activation. **thesis strength 게이트 없음** |
 
-근본: scanner는 thesis_type·scenario·do_not_chase_above까지 산출·기록(substrate+plumbing 완비). **빠진 건 trader-side가 그걸 읽어 분기에 넣는 배선뿐.** measure-first(thesis 의도적 inert) + order-path attended 후순위의 귀결.
+근본: scanner는 thesis_type·scenario·do_not_chase_above까지 산출·기록(substrate+plumbing 완비). **빠진 건 trader-side가 그걸 읽어 분기에 넣는 배선뿐.** thesis 의도적 inert + order-path attended 후순위의 귀결.
 
 ## D. 배선 위치 (구현 시)
 1. 확신도→watcher: thesis_type/strength를 `chase_cap_pct`에 연결(강한=넓은 추격 허용, 약한=좁게/눌림만). `watcher.py:192,222`.
@@ -57,7 +57,7 @@
 
 ## E. 게이트 (선결)
 - order-path → **봇 가동 결정 + attended 필수**(order_tick=attended 후순위). /codex-safety+/codex-redteam 의무.
-- 임계값(확신도 컷·gap 경계·chase 폭)=손추측 금지→**SHADOW forward 측정 후 확정**(measure-first·원칙 G).
+- 임계값(확신도 컷·gap 경계·chase 폭)=손추측 금지→**이론 prior로 시작·SHADOW forward 측정으로 조정**(prior-first).
 
 ---
 
@@ -80,7 +80,7 @@
   SWING=수일 보유)이 진입·관리에 차별 배선 안 됨. `trade_journal.py:69` SESSION_FORCED_FLAT(DAY 청산)은 taxonomy로만 존재.
 
 ### ❌ 점수 차별화 = 없음
-- intraday_potential_score·swing_context_score가 분리 필드지만 **둘 다 scout_score 동일값**(`candidate_ranker.py:229-231`). 단타용/스윙용 별도 스코어링 미구현(measure-first inert).
+- intraday_potential_score·swing_context_score가 분리 필드지만 **둘 다 scout_score 동일값**(`candidate_ranker.py:229-231`). 단타용/스윙용 별도 스코어링 미구현(inert).
 
 ### 종합
 - **전략 차별화(candidate_type 단위)는 실재** — ORB/VWAP/breakout/pullback이 각자 다른 활성화·진입 geometry.

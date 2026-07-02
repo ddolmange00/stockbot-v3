@@ -1,4 +1,4 @@
-"""신용잔고/거래원 외국계 soft-tag enrichment (V2 포팅, measure-then-weight)."""
+"""신용잔고/거래원 외국계 soft-tag enrichment (V2 포팅)."""
 from __future__ import annotations
 
 from engine.signals.enrich import (
@@ -32,7 +32,7 @@ def test_credit_drop_emits_tag():
     v = credit_balance_vote(_credit_drop())
     assert v is not None
     assert v.votes == [TAG_CREDIT_BALANCE_DROP]
-    assert v.family_scores == {}  # measure-then-weight: 랭킹 무영향
+    assert v.family_scores == {}  # soft tag: 랭킹 무영향
     assert v.engine_name == "credit_balance"
     assert v.risk_flags == []
 

@@ -18,7 +18,7 @@ def test_value_pullback_with_zone_tags():
 
 
 def test_no_value_pullback_cohort_no_tag():
-    # 우량∧반전 cohort 아니면 zone 있어도 태그 없음(measure-first 순수성)
+    # 우량∧반전 cohort 아니면 zone 있어도 태그 없음(cohort 순수성)
     assert compute_bear_accumulate([], _zone()) == []
     assert compute_bear_accumulate(["REVERSAL_ONLY"], _zone()) == []
 

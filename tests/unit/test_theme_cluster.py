@@ -1,4 +1,4 @@
-"""Tests for theme_cluster — cross-symbol theme detection (P8-2, measure-first)."""
+"""Tests for theme_cluster — cross-symbol theme detection (P8-2)."""
 from __future__ import annotations
 
 import pytest
