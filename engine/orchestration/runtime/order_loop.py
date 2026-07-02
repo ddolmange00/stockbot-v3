@@ -131,6 +131,11 @@ from engine.orchestration.runtime.observe_scheduler import (
 )
 from engine.orchestration.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
 from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
+from engine.position.eod_flatten import (
+    EodFlattenParams,
+    eod_flatten_due,
+    parse_eod_flatten_params,
+)
 from engine.position.models import (
     ManageContext,
     ManageParams,
@@ -179,6 +184,7 @@ from engine.strategy.strategy_spec import (
     parse_disabled_strategies,
     resolve_stop_source_level,
     resolve_strategy,
+    resolve_strategy_id,
     strategy_disabled,
 )
 from out_telegram.alerts import (
@@ -2590,6 +2596,7 @@ def _tick_protect(
     alert: Callable[[str], None] | None,
     journal: TradeJournalSink | None = None,
     now: datetime | None = None,
+    eod_params: EodFlattenParams | None = None,
 ) -> ProtectPhaseResult:
     """PROTECT phase (order_tick F manage+execute·deferred/unknown escalation·last_price/staleness
     prune) — verbatim 추출(flow/08 분해 step3·byte-identity). managed는 _manage_position이 in-place 변형
@@ -2613,12 +2620,37 @@ def _tick_protect(
     #    (held minus any external) so the exit-view reduction is measured against broker truth.
     manage_evals: dict[str, ManageEvalRow] = {}
     exit_submissions: dict[str, ExitSubmissionRow] = {}
+    # S01-Q2b(flow/13): 단타 전략 장마감 강제청산. now(세션 시각) 있고 컷오프(15:19) 이후면 대상 —
+    # manage 디스패치 前 판정(shadow consider_eod 와 동형·연속체결 내 청산). 시각만·1회 계산.
+    _eod_due = now is not None and eod_flatten_due(now, eod_params or EodFlattenParams())
     for symbol, position in list(managed.items()):
         attributable = 0 if symbol in external else held_qty.get(symbol, 0)
         has_ws = symbol in working_sell_symbols
         has_wb = symbol in working_buy_symbols
         snap = snapshots.get(symbol)
-        if snap is not None and snap.has_finite_price():
+        priced = snap is not None and snap.has_finite_price()
+        # S01-Q2b: EOD 강제청산 — priced ∧ eod 전략 ∧ working SELL/BUY 없음. stale-protection 과 동일
+        # dedup 규약(SELL 중복 금지·BUY 성장 중 SELL 금지). 조건 미달이면 정상 manage/stale 경로로.
+        if _eod_due and priced and not has_ws and not has_wb:
+            _spec = (
+                resolve_strategy_id(position.strategy_id)
+                if position.strategy_id is not None else None
+            )
+            if _spec is not None and _spec.eod_flatten:
+                ledger.last_price[symbol] = snap.price  # priced 이므로 갱신(stale 카운터 리셋 동형)
+                ledger.staleness[symbol] = 0
+                ledger.alerted_stale.discard(symbol)
+                manage_evals[symbol] = ManageEvalRow(
+                    symbol=symbol, action="full_exit", reason="session_forced_flat",
+                    would_exit=True, exit_qty=position.qty_open,
+                    new_stop_loss=position.current_stop, priced=True,
+                )
+                exit_submissions[symbol] = _submit_market_sell(
+                    runtime, rt, position, attributable, sell_qty=position.qty_open,
+                    reason="session_forced_flat", action="full_exit", alert=alert,
+                )
+                continue  # 정상 manage 스킵(이번 틱 청산 제출)
+        if priced:
             ledger.last_price[symbol] = snap.price
             ledger.staleness[symbol] = 0
             ledger.alerted_stale.discard(symbol)  # feed recovered -> re-arm the DATA_STALE alert
@@ -3116,6 +3148,7 @@ def order_tick(
     now: datetime | None = None,
     ledger: LoopLedger | None = None,
     stale_protection: StaleProtectionParams | None = None,
+    eod_flatten_params: EodFlattenParams | None = None,
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
     journal: TradeJournalSink | None = None,
@@ -3152,6 +3185,7 @@ def order_tick(
     """
     ledger = ledger if ledger is not None else LoopLedger()
     stale_params = stale_protection if stale_protection is not None else StaleProtectionParams()
+    eod_p = eod_flatten_params if eod_flatten_params is not None else EodFlattenParams()
     effective_now = now if now is not None else utc_now()
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
     # C1 expiry, computed ONCE up front (was only inline in the entry loop): an expired scan cannot
@@ -3208,7 +3242,7 @@ def order_tick(
         managed=managed, external=external, held_qty=held_qty,
         working_sell_symbols=working_sell_symbols, working_buy_symbols=working_buy_symbols,
         snapshots=snapshots, ledger=ledger, stale_params=stale_params, alert=alert,
-        journal=journal, now=effective_now,
+        journal=journal, now=effective_now, eod_params=eod_p,
     )
     manage_evals = protect_phase.manage_evals
     exit_submissions = protect_phase.exit_submissions
@@ -3383,6 +3417,7 @@ def run_order_loop(
     now_fn: Callable[[], datetime] = utc_now,
     mono_fn: Callable[[], float] = time.monotonic,
     stale_protection: StaleProtectionParams | None = None,
+    eod_flatten_params: EodFlattenParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
@@ -3534,6 +3569,7 @@ def run_order_loop(
                 now=tick_now,
                 ledger=ledger,
                 stale_protection=stale_protection,
+                eod_flatten_params=eod_flatten_params,  # S01-Q2b: 단타 장마감 강제청산 컷오프
                 scheduler=scheduler,       # P2-2: None → uniform poll (back-compat); set → adaptive budget
                 now_mono=tick_mono,
                 journal=journal,           # flow/10: 가산 TradeEvent sink(주문 경로 무변경·fail-soft)
@@ -3698,6 +3734,7 @@ def run_supervised_order_loop(
     sizing_params: SizingParams | None = None,
     activation_params: ActivationParams | None = None,
     stale_protection: StaleProtectionParams | None = None,
+    eod_flatten_params: EodFlattenParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
@@ -3771,6 +3808,7 @@ def run_supervised_order_loop(
                 sleep_fn=sleep_fn,
                 now_fn=now_fn,
                 stale_protection=stale_protection,
+                eod_flatten_params=eod_flatten_params,  # S01-Q2b
                 candidate_reloader=candidate_reloader,
                 heartbeat=heartbeat,
                 notify_transition=notify_transition,
@@ -4101,6 +4139,8 @@ def main(argv: list[str] | None = None) -> None:
         sizing_params=sizing_params,
         activation_params=activation_params,
         stale_protection=stale_protection,
+        # S01-Q2b: 단타 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). observe 와 SAME env.
+        eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
         candidate_reloader=candidate_reloader.current,
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,

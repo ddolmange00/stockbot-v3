@@ -16,6 +16,7 @@ positions / orders directly to exercise the paths live data never reaches.
 """
 from __future__ import annotations
 
+import dataclasses as _dc
 import json
 from datetime import UTC, datetime
 
@@ -1541,3 +1542,41 @@ def test_journal_trade_closed_through_order_tick(tmp_path):
     assert out["exit_reason"] == "PROTECTIVE_STOP_HIT"  # pre_exit pos: current==initial
     assert out["closed_qty"] == 10
     assert out["pnl"]["realized_gross_pnl_krw"] == pytest.approx((68000.0 - 70000.0) * 10)
+
+
+# --------------------------- S01-Q2b: 단타 EOD 강제청산 (live PROTECT) ---------------------------
+
+
+_FRI_EOD = datetime(2026, 5, 29, 6, 19, tzinfo=UTC)  # 15:19 KST 금요일(거래일·컷오프 도달)
+
+
+def _pos_strat(strategy_id, *, qty=10):
+    return _dc.replace(_position(qty=qty), strategy_id=strategy_id)
+
+
+def test_eod_flattens_day_strategy_live(tmp_path):
+    # 단타(S01_orb eod_flatten=True)·가격이 stop 위(정상이면 HOLD)·15:19 → 강제청산 SELL 제출.
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
+    managed = {SYM: _pos_strat("S01_orb")}
+    report = order_tick(runtime, rt, managed, now=_FRI_EOD)
+    assert report.exits_submitted == 1
+    sub = report.exit_submissions[SYM]
+    assert sub.submitted is True and sub.action == "full_exit"
+    assert report.manage_evals[SYM].reason == "session_forced_flat"
+
+
+def test_eod_untouches_swing_strategy_live(tmp_path):
+    # 스윙(S04 eod_flatten=False)·가격 stop 위 → 15:19 이어도 청산 없음(정상 manage HOLD).
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
+    managed = {SYM: _pos_strat("S04_swing_breakout")}
+    report = order_tick(runtime, rt, managed, now=_FRI_EOD)
+    assert report.exits_submitted == 0
+    assert SYM in managed  # 오버나이트 허용
+
+
+def test_eod_noop_before_cutoff_live(tmp_path):
+    # 단타라도 14:00(컷오프 전)엔 무접촉.
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
+    managed = {SYM: _pos_strat("S01_orb")}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+    assert report.exits_submitted == 0
