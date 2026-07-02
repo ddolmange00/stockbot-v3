@@ -37,7 +37,12 @@
 - [ ] shadow parity(consider_entry/arm 동일 전달)·측정 스탬프(stop_source·구조/ATR 어느 쪽 채택).
 - 검증: 분기표(구조 부재→ATR fallback·구조가 entry 위→무시·버퍼)·pytest·v3-safety-reviewer.
 
-## D1 — 선제 손절 (루프 레벨 pure decider)
+## D1 — 선제 손절 (루프 레벨 pure decider) ✅ 완료(2026-07-03·`63c0825`+`76eba98`)
+
+> **구현 세션 설계 수정(Fable 스펙 대비)**: 3번째 게이트(방어실패 oscillation ≥N회)는 깨끗한
+> 일방 붕괴(support 관통 후 지속 하락 = 가장 명백한 "무조건 닿을" 신호)를 oscillation 부재로
+> 놓치는 blind spot → **2 core gate**(지속 이탈 confirm_polls=3 + 거래량 rvol≥1.5)로 확정.
+> gate 1(지속)이 이미 "확정" 역할. oscillation(breach_count)은 gating 아닌 측정으로만 기록.
 
 - [ ] 진입 시점 stash: ~~Position 필드~~ 사이드테이블(store/D7)에 invalidation 토큰·key_levels·
   trigger_ref 동결(additive·구 포지션 None=미적용).
