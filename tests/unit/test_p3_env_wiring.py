@@ -20,7 +20,6 @@ from engine.discovery.providers.krx_universe import (
     KR_MIN_MARKET_CAP_KRW,
     UniverseParams,
 )
-from engine.entry.entry_decider import DeciderParams
 from engine.orchestration.runtime.observe_loop import load_activation_params
 from engine.orchestration.runtime.order_loop import LoopLedger, StaleProtectionParams, _compute_mtm
 from engine.position.models import ManageParams
@@ -36,7 +35,6 @@ from v3_discord.scan_runner import _load_universe_params
 def test_defaults_construct_unchanged():
     assert ManageParams().tp1_fraction == 0.4
     assert SizingParams().max_position_pct == 20.0
-    assert DeciderParams().small_size_fraction == 0.5
     assert StaleProtectionParams().ticks == 3
     rp = RiskParams()
     assert rp.daily_loss_limit_pct == 2.0
@@ -56,14 +54,6 @@ def test_defaults_construct_unchanged():
 def test_manage_params_rejects_invalid(kwargs):
     with pytest.raises(ValueError):
         ManageParams(**kwargs)
-
-
-@pytest.mark.parametrize("kwargs", [
-    {"small_size_fraction": 0.0}, {"small_size_fraction": 1.5}, {"small_size_fraction": math.nan},
-])
-def test_decider_params_rejects_invalid(kwargs):
-    with pytest.raises(ValueError):
-        DeciderParams(**kwargs)
 
 
 @pytest.mark.parametrize("kwargs", [

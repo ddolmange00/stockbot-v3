@@ -1,20 +1,9 @@
-"""RiskScoreTracker -- dynamic ENTER_NOW/ENTER_SMALL threshold over recent risk_scores.
+"""RiskScoreTracker -- rolling risk_score 기록(측정·대시보드 입력).
 
-Thin metric-specific wrapper over the generic DynamicThresholdTracker (direction=BELOW:
-a lower risk_score is better, so risk_score <= threshold => ENTER_NOW).
-
-Usage by EntryDecider:
-    tracker = RiskScoreTracker(Path("shared/logs/risk_score_log.jsonl"))
-    result = engine.evaluate(ctx, portfolio, rr_ratio)
-    if result.allowed:
-        tracker.record(ctx.symbol, result.risk_score, trading_date)
-        threshold = tracker.get_dynamic_threshold()
-        action = ENTER_NOW if result.risk_score <= threshold else ENTER_SMALL
-
-Why percentile instead of fixed threshold: when market volatility rises ALL risk_scores rise,
-so a fixed cutoff of 30 is too permissive in calm markets and too strict in choppy ones.  The
-p50 of the recent window moves with the regime, granting ENTER_NOW only to setups cleaner than
-the current norm.  See memory feedback-adaptive-thresholds.
+P2(flow/13 S00): (구) get_dynamic_threshold 기반 ENTER_NOW/ENTER_SMALL 이진 반감 소비는 폐기 —
+사이즈 차등은 graded conviction(engine/entry/conviction.py)이 담당. 이 tracker 는 risk_score
+로그 기록만 남긴다(soft-penalty 분포 관찰·retention 파티션·조정 근거 데이터). 동적 percentile
+임계가 다시 필요하면 generic DynamicThresholdTracker(direction=BELOW)를 그대로 재사용.
 """
 from __future__ import annotations
 
@@ -41,22 +30,6 @@ class RiskScoreTracker:
         """Append one risk_score to the log. Call only for allowed (not blocked) results."""
         self._tracker.record(
             risk_score, partition_date=trading_date, symbol=symbol, trading_date=trading_date
-        )
-
-    def get_dynamic_threshold(
-        self,
-        *,
-        percentile: float = _DEFAULT_PERCENTILE,
-        window: int = _DEFAULT_WINDOW,
-        min_samples: int = _DEFAULT_MIN_SAMPLES,
-        fallback: float = _DEFAULT_FALLBACK,
-    ) -> float:
-        """Return the percentile-th risk_score from the last `window` records (fallback on cold start)."""
-        return self._tracker.get_threshold(
-            percentile=percentile,
-            window=window,
-            min_samples=min_samples,
-            fallback=fallback,
         )
 
     def sample_count(self) -> int:

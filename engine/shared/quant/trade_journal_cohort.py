@@ -59,8 +59,23 @@ def _mean(xs: Sequence[float]) -> float:
     return sum(xs) / len(xs)
 
 
-def _eligible_pairs(trades: Sequence[ClosedTrade]) -> list[tuple[str, float]]:
-    """(setup_archetype, realized_r) — alpha 랭킹에 쓸 수 있는 trade만 (오염 trade 제외)."""
+def _conviction_grade(t: ClosedTrade) -> str | None:
+    """진입 동결 feature_snapshot 의 graded conviction 등급(P2 스탬프). 부재/비정형 = None(honest)."""
+    conv = t.entry.feature_snapshot.get("conviction")
+    if isinstance(conv, dict):
+        g = conv.get("grade")
+        if isinstance(g, str) and g:
+            return g
+    return None
+
+
+def _eligible_pairs(
+    trades: Sequence[ClosedTrade], *, by_grade: bool = False
+) -> list[tuple[str, float]]:
+    """(cohort key, realized_r) — alpha 랭킹에 쓸 수 있는 trade만 (오염 trade 제외).
+
+    ``by_grade``(P2-5): key = "<setup>|grade=<G>" 복합 축(등급별 net-R 단조성 A>B>C 조정 체크포인트
+    — flow/13 S00 research 02 §3). 등급 스탬프 없는 trade 는 grade 축에서 제외(부재 날조 금지)."""
     out: list[tuple[str, float]] = []
     for t in trades:
         if not t.alpha_eligible:  # CLOSED ∧ outcome ∧ 비제외 사유 (ClosedTrade.alpha_eligible)
@@ -68,6 +83,11 @@ def _eligible_pairs(trades: Sequence[ClosedTrade]) -> list[tuple[str, float]]:
         setup = t.entry.setup_archetype
         if not setup:  # None/빈 문자열 = 미상 setup → 랭킹 무의미
             continue
+        if by_grade:
+            grade = _conviction_grade(t)
+            if grade is None:
+                continue
+            setup = f"{setup}|grade={grade}"
         pnl = t.outcome.pnl if t.outcome is not None else None
         r = pnl.realized_r_multiple if pnl is not None else None
         # bool 제외(True가 1.0으로 오염), 비numeric 제외(str이 isfinite를 크래시), 비유한/결손 제외 —
@@ -82,6 +102,7 @@ def build_cohort_stats(
     trades: Sequence[ClosedTrade],
     *,
     shrinkage_k: float = 10.0,
+    by_grade: bool = False,
 ) -> list[CohortStats]:
     """ClosedTrade[] → setup_archetype별 CohortStats, ``expectancy_r_shrunk`` 내림차순 랭킹.
 
@@ -95,7 +116,7 @@ def build_cohort_stats(
         or not (math.isfinite(shrinkage_k) and shrinkage_k >= 0)
     ):
         raise ValueError(f"shrinkage_k must be a finite number >= 0, got {shrinkage_k!r}")
-    pairs = _eligible_pairs(trades)
+    pairs = _eligible_pairs(trades, by_grade=by_grade)
     if not pairs:
         return []
 

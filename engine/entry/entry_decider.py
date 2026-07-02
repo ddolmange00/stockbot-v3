@@ -31,11 +31,10 @@ honor that by entering reduced rather than full -- never blocking by rule
 """
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
 from enum import StrEnum
 
 from engine.activation.activation.models import ActivationResult
+from engine.entry.conviction import ConvictionGrade
 from engine.risk.models import RiskResult
 from engine.risk.risk_sizer import SizingResult
 from engine.shared.contracts.entry_decision_schema import (
@@ -58,22 +57,9 @@ class TriggerIntent(StrEnum):
     WATCH = "watch"                  # armed, no trigger yet; keep watching
 
 
-@dataclass(frozen=True)
-class DeciderParams:
-    small_size_fraction: float = 0.5  # ENTER_SMALL size vs full; reasoned default, NOT V2
-
-    def __post_init__(self) -> None:
-        # P3-1: env-tunable. 0이면 ENTER_SMALL이 math.floor(qty*0)=0주(silent REJECT), >1이면
-        # downsize가 아니라 확대(무의미). boot에서 fail-loud; 기본 0.5는 통과.
-        if not (math.isfinite(self.small_size_fraction) and 0.0 < self.small_size_fraction <= 1.0):
-            raise ValueError(
-                f"DeciderParams.small_size_fraction must be in (0, 1], got {self.small_size_fraction!r}"
-            )
-
-
 class EntryDecider:
-    def __init__(self, params: DeciderParams | None = None) -> None:
-        self._p = params or DeciderParams()
+    """P2(flow/13 S00): 이진 반감(DeciderParams.small_size_fraction·enter_small_threshold) 폐기 —
+    사이즈 차등은 graded conviction 이 사이저 risk_multiplier 로 담당(등급=사이즈 tier·차단 아님)."""
 
     def decide(
         self,
@@ -86,8 +72,9 @@ class EntryDecider:
         risk: RiskResult,
         sizing: SizingResult,
         entry_price: float,
-        enter_small_threshold: float,
         limit_price: float | None = None,
+        conviction: ConvictionGrade | None = None,
+        strategy_id: str | None = None,
     ) -> EntryDecision:
         """Produce the EntryDecision. `limit_price` is required for PULLBACK_LIMIT/QUEUE."""
         decided_at = utc_now_iso()
@@ -157,42 +144,19 @@ class EntryDecider:
                 activation=activation, hard_block=None,
             )
 
-        # 6/7. ENTER.  Reduce size when risk_score exceeds the dynamic threshold OR when the
-        # R:R check was skipped (RiskResult contract: rr_checked=False MUST be treated as
-        # uncertain -- we downsize rather than enter full, never block by rule per
-        # feedback-sl-philosophy).
-        high_risk = risk.risk_score > enter_small_threshold
-        rr_uncertain = not risk.rr_checked
-        reduced = high_risk or rr_uncertain
+        # 6/7. ENTER — 사이즈 차등은 graded conviction(P2)이 사이저 risk_multiplier 로 이미
+        # qty 에 반영됐다. (구) risk_score>동적p50 / rr_checked=False → 0.5x 이진 반감은 폐기:
+        # rr_ratio 미배선으로 모든 진입이 상시 반토막이던 구조 편향(2026-07-02 감사 S1)의 근원.
+        # 등급=사이즈 tier(차단 아님) — ENTER_SMALL 액션은 스키마에 잔존하나 생산 경로 없음.
         qty = sizing.qty
-        if reduced:
-            qty = math.floor(sizing.qty * self._p.small_size_fraction)
-            if qty < 1:
-                # half of a 1-share position rounds to 0 -> nothing to enter
-                return self._build(
-                    run_id, decided_at, trading_date, symbol, EntryAction.REJECT,
-                    reason="enter_small_below_one_share", qty=0, entry_price=entry_price,
-                    stop_loss=None, limit_price=None, per_share_risk=0.0,
-                    risk_amount_krw=0.0, risk=risk, soft_codes=soft_codes,
-                    activation=activation, hard_block=None,
-                )
-
         realized_risk = qty * sizing.per_share_risk
         if trigger == TriggerIntent.PULLBACK_LIMIT:
             if limit_price is None:
                 raise ValueError("PULLBACK_LIMIT trigger requires a limit_price")
             action = EntryAction.ENTER_LIMIT_PULLBACK
         else:  # IMMEDIATE
-            action = EntryAction.ENTER_SMALL if reduced else EntryAction.ENTER_NOW
-
-        if not reduced:
-            reason = "full_size"
-        elif high_risk and rr_uncertain:
-            reason = "reduced_size_high_risk_score_rr_unchecked"
-        elif rr_uncertain:
-            reason = "reduced_size_rr_unchecked"
-        else:
-            reason = "reduced_size_high_risk_score"
+            action = EntryAction.ENTER_NOW
+        reason = f"graded_size:{conviction.grade}" if conviction is not None else "full_size"
 
         return self._build(
             run_id, decided_at, trading_date, symbol, action,
@@ -201,6 +165,7 @@ class EntryDecider:
             limit_price=(limit_price if action == EntryAction.ENTER_LIMIT_PULLBACK else None),
             per_share_risk=sizing.per_share_risk, risk_amount_krw=realized_risk,
             risk=risk, soft_codes=soft_codes, activation=activation, hard_block=None,
+            conviction=conviction, strategy_id=strategy_id,
         )
 
     def _build(
@@ -222,6 +187,8 @@ class EntryDecider:
         soft_codes: tuple,
         activation: ActivationResult,
         hard_block: str | None,
+        conviction: ConvictionGrade | None = None,
+        strategy_id: str | None = None,
     ) -> EntryDecision:
         decision = EntryDecision(
             schema_version=SCHEMA_VERSION,
@@ -243,6 +210,8 @@ class EntryDecider:
             soft_penalty_codes=soft_codes,
             activation_state=activation.state.value,
             rvol_band=activation.rvol_band,
+            conviction_grade=conviction.grade if conviction is not None else None,
+            strategy_id=strategy_id,
         )
         log.info("entry_decision", extra=decision.to_dict())
         return decision

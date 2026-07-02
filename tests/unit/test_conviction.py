@@ -147,3 +147,71 @@ def test_env_tunable_thresholds():
         rvol_band=None, kospi_regime_state=None, params=p,
     )
     assert g.score == 2 and g.grade == "A" and g.risk_multiplier == 2.0
+
+
+# ----------------------------------------------------------------- shadow parity·측정 축
+def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
+    # legacy nominal 경로: budget 100k·psr 2000 → full 50주, mult 0.5 → 25주(예산에만 곱·stop 불변)
+    import json
+    from datetime import UTC, datetime
+
+    from engine.exit_attribution import trade_event_partition_paths
+    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+    from engine.shared.contracts.feed_models import PriceSnapshot
+
+    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    meta = {"grade": "C", "score": 0, "risk_multiplier": 0.5,
+            "inputs": {"confluence": 0, "rvol": 0, "trend": 0, "extension": 0, "regime": 0}}
+    book = ShadowBook(tmp_path, run_id="counterfactual-20260627010000-conv")
+    assert book.consider_entry(
+        _cand(), snap, would_trigger=True, now=now, risk_multiplier=0.5, conviction=meta,
+    )
+    pos = book.positions["005930"].position
+    assert pos.qty_initial == 25 and pos.initial_stop == 70000.0  # stop 기하 불변
+    events = []
+    for path in trade_event_partition_paths(tmp_path):
+        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
+    conv = snap_ev["payload"]["feature_snapshot"]["conviction"]
+    assert conv["grade"] == "C" and conv["risk_multiplier"] == 0.5
+
+
+def test_grade_cohort_axis_composite_key():
+    from engine.shared.contracts.trade_journal import (
+        ClosedOutcome,
+        ClosedTrade,
+        EntrySnapshot,
+        ExitReason,
+        ExitTier,
+        Market,
+        TradeSide,
+        TradeStatus,
+    )
+    from engine.shared.quant.trade_attribution import PnlAttribution
+    from engine.shared.quant.trade_journal_cohort import build_cohort_stats
+
+    def _trade(setup, grade, r, idx):
+        entry = EntrySnapshot(
+            trade_id=f"g-{setup}-{grade}-{idx}", symbol="000001", market=Market.KOSPI,
+            side=TradeSide.LONG, entry_decision_ts="2026-01-01T09:00:00+09:00",
+            target_qty=10, entry_avg_fill_price_krw=1000.0, initial_stop_price_krw=950.0,
+            initial_risk_per_share_krw=50.0, setup_archetype=setup,
+            feature_snapshot={"conviction": {"grade": grade}} if grade else {},
+        )
+        pnl = PnlAttribution(realized_r_multiple=r)
+        outcome = ClosedOutcome(exit_reason=ExitReason.TRAILING_STOP_HIT,
+                                exit_tier=ExitTier.FINAL, closed_qty=10, pnl=pnl)
+        return ClosedTrade(entry=entry, status=TradeStatus.CLOSED, outcome=outcome)
+
+    trades = [
+        _trade("INTRADAY_ORB", "A", 2.0, 0), _trade("INTRADAY_ORB", "A", 1.0, 1),
+        _trade("INTRADAY_ORB", "C", -0.5, 2), _trade("INTRADAY_ORB", None, 9.9, 3),
+    ]
+    by_grade = {s.setup_archetype: s for s in build_cohort_stats(trades, shrinkage_k=0.0, by_grade=True)}
+    assert by_grade["INTRADAY_ORB|grade=A"].n == 2
+    assert by_grade["INTRADAY_ORB|grade=C"].n == 1
+    assert "INTRADAY_ORB|grade=None" not in by_grade  # 등급 미스탬프 = grade 축 제외(부재 날조 금지)
+    # 기본 축은 불변(등급 무관 4건 전부)
+    base = {s.setup_archetype: s for s in build_cohort_stats(trades, shrinkage_k=0.0)}
+    assert base["INTRADAY_ORB"].n == 4

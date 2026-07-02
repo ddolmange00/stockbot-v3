@@ -64,7 +64,7 @@ Phase B(후속·S01~S08 진행하며 점진).
 **목표**: 진입 강도 = 이산 3등급(A/B/C) → 리스크 배수. ENTER_SMALL 이진 반감(rr_ratio=None 버그
 포함) 체계를 등급 사이징으로 **대체**.
 
-- [ ] **P2-1 신규 `engine/entry/conviction.py`** — 결정론 점수 규칙(전 입력 실존 확인 2026-07-02):
+- [x] **P2-1 신규 `engine/entry/conviction.py` ✅(2026-07-02)** — 결정론 점수 규칙(전 입력 실존 확인 2026-07-02):
 
   | 입력 | 소스(실존) | 점수 |
   |---|---|---|
@@ -77,18 +77,18 @@ Phase B(후속·S01~S08 진행하며 점진).
   합산 → **A ≥3 / B 1~2 / C ≤0**(임계 env `CONVICTION_GRADE_A_MIN/B_MIN`). 신호 부재=0점
   (honest-absent·부재로 벌점 금지). 순수 함수·frozen dataclass 반환(`ConvictionGrade`: grade·score·
   inputs 분해 — 측정 스탬프용).
-- [ ] **P2-2 등급→배수 배선**: `RiskSizer.size_long(..., risk_multiplier: float = 1.0)` 파라미터
+- [x] **P2-2 등급→배수 배선 ✅**: `RiskSizer.size_long(..., risk_multiplier: float = 1.0)` 파라미터
   additive(default 1.0=byte-identical) — risk_amount×mult. env `GRADE_RISK_MULT_A=1.5 / _B=1.0 /
   _C=0.5` + **base `SIZING_RISK_PER_TRADE_PCT` 기본 1.0→0.5 하향** ⇒ A=0.75%/B=0.5%/C=0.25%
   (Qullamaggie envelope 0.25~1%·research 02 — prior·env 조정 가능).
-- [ ] **P2-3 EntryDecider 대체**: `enter_small_threshold`(동적 p50)·`rr_checked=False→반감` 분기
+- [x] **P2-3 EntryDecider 대체 ✅**(EntryDecision에 grade+strategy_id 스탬프·position_factory→Position 라이브 스탬프·risk_tracker 임계 소비 제거): `enter_small_threshold`(동적 p50)·`rr_checked=False→반감` 분기
   제거 — qty는 이미 등급 반영이므로 decider는 ENTER_NOW 반환 + `EntryDecision`에 grade 스탬프
   (스키마 additive). **rr_ratio=None 상시 반토막 버그(감사 S1) 이 단계에서 구조적 해소.**
   ENTER_SMALL 액션은 스키마에 유지(하위호환)하되 생산 경로 제거·주석 명시.
-- [ ] **P2-4 shadow parity**: observe `_dry_run_entry`→`consider_entry`에 동일 grader 산출 전달
+- [x] **P2-4 shadow parity ✅**(EntryEvalRow conviction 필드·consider_entry/arm risk_multiplier+meta·legacy _size 배수): observe `_dry_run_entry`→`consider_entry`에 동일 grader 산출 전달
   (`ShadowBook` sizing에 risk_multiplier 적용). **order_loop과 shadow가 같은 conviction.py 순수
   함수 소비**(단일 소스·미러 금지).
-- [ ] **P2-5 측정 스탬프**: grade·score·inputs를 ENTRY_SNAPSHOT/trade_events에 기록 →
+- [x] **P2-5 측정 스탬프 ✅**(feature_snapshot conviction + cohort by_grade 복합 축 grade_cohorts): grade·score·inputs를 ENTRY_SNAPSHOT/trade_events에 기록 →
   `trade_journal_cohort`에 grade 축(setup_archetype×grade) — **조정 체크포인트: 등급별 net-R
   단조성(A>B>C)·등급 n≥30 후 배수 조정, 단조성 붕괴=입력 재설계 신호**(research 02 §3).
 - 검증: 분기표 테스트(원칙 H — 입력 5축 × 부재/발화 조합)·parity 테스트(동일 입력→order/shadow

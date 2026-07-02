@@ -4,7 +4,8 @@ from __future__ import annotations
 import pytest
 
 from engine.activation.activation.models import ActivationResult, ActivationState
-from engine.entry.entry_decider import DeciderParams, EntryDecider, TriggerIntent
+from engine.entry.conviction import ConvictionGrade
+from engine.entry.entry_decider import EntryDecider, TriggerIntent
 from engine.risk.models import HardBlockCode, RiskResult, SoftPenalty, SoftPenaltyCode
 from engine.risk.risk_sizer import SizingResult
 from engine.shared.contracts.entry_decision_schema import EntryAction
@@ -45,7 +46,6 @@ def _decide(decider: EntryDecider, **over):
         "run_id": _RUN, "trading_date": _DATE, "symbol": _SYM,
         "activation": _activated(), "trigger": TriggerIntent.IMMEDIATE,
         "risk": _risk_ok(), "sizing": _sizing(), "entry_price": _ENTRY,
-        "enter_small_threshold": 30.0,
     }
     base.update(over)
     return decider.decide(**base)
@@ -125,24 +125,21 @@ def test_immediate_low_risk_enters_now_full_size():
     assert d.risk_amount_krw == 166 * 600.0
 
 
-def test_immediate_high_risk_enters_small_half_size():
-    d = _decide(EntryDecider(), risk=_risk_ok(score=40.0))  # 40 > threshold 30
-    assert d.action == EntryAction.ENTER_SMALL
-    assert d.qty == 83  # floor(166 * 0.5)
+def test_high_risk_score_no_longer_halves_qty():
+    # P2(flow/13 S00): 이진 반감 폐기 — risk_score 는 hard/soft 체계로만 작동, 사이즈 차등은
+    # graded conviction 이 사이저 risk_multiplier 로 담당(qty 는 이미 등급 반영 상태로 도착).
+    d = _decide(EntryDecider(), risk=_risk_ok(score=99.0))
+    assert d.action == EntryAction.ENTER_NOW
+    assert d.qty == 166
 
 
-def test_enter_small_fraction_configurable():
-    decider = EntryDecider(DeciderParams(small_size_fraction=0.25))
-    d = _decide(decider, risk=_risk_ok(score=40.0))
-    assert d.qty == 41  # floor(166 * 0.25)
-
-
-def test_enter_small_rounding_to_zero_rejects():
-    decider = EntryDecider()
-    d = _decide(decider, risk=_risk_ok(score=40.0), sizing=_sizing(qty=1))
-    # floor(1 * 0.5) == 0 -> nothing to enter
-    assert d.action == EntryAction.REJECT
-    assert d.reason == "enter_small_below_one_share"
+def test_conviction_stamped_on_enter_decision():
+    grade = ConvictionGrade(grade="A", score=4, risk_multiplier=1.5,
+                            inputs={"confluence": 1, "rvol": 1, "trend": 1, "extension": 1, "regime": 0})
+    d = _decide(EntryDecider(), conviction=grade, strategy_id="S01_orb")
+    assert d.action == EntryAction.ENTER_NOW
+    assert d.conviction_grade == "A" and d.strategy_id == "S01_orb"
+    assert d.reason == "graded_size:A"
 
 
 def test_pullback_limit_enters_limit_pullback():
@@ -161,17 +158,11 @@ def test_pullback_limit_without_limit_raises():
 # rr_checked contract: skipped R:R must downsize, never enter full (RiskResult docstring)
 # --------------------------------------------------------------------------- #
 
-def test_rr_unchecked_forces_reduced_size_even_at_low_risk_score():
-    d = _decide(EntryDecider(), risk=_risk_ok(score=5.0, rr_checked=False))  # score below thr
-    assert d.action == EntryAction.ENTER_SMALL
-    assert d.qty == 83  # halved despite low risk_score
-    assert d.reason == "reduced_size_rr_unchecked"
-
-
-def test_rr_unchecked_and_high_risk_reason():
-    d = _decide(EntryDecider(), risk=_risk_ok(score=40.0, rr_checked=False))
-    assert d.action == EntryAction.ENTER_SMALL
-    assert d.reason == "reduced_size_high_risk_score_rr_unchecked"
+def test_rr_unchecked_no_longer_downsizes():
+    # P2: rr_checked=False → 0.5x 반감은 폐기(rr 미배선으로 전 진입 상시 반토막이던 편향의 근원).
+    d = _decide(EntryDecider(), risk=_risk_ok(score=5.0, rr_checked=False))
+    assert d.action == EntryAction.ENTER_NOW
+    assert d.qty == 166
 
 
 def test_rr_checked_low_risk_still_full_size():

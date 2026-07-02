@@ -151,3 +151,22 @@ def grade_entry(
     override = spec.grade_risk_mult if spec is not None and spec.grade_risk_mult else None
     mult = (override or common).get(grade, common[grade])
     return ConvictionGrade(grade=grade, score=score, risk_multiplier=mult, inputs=inputs)
+
+
+def load_conviction_params(settings) -> ConvictionParams:
+    """env → ConvictionParams (전 필드 노출·하드코딩 금지 flow/00 §5). boot fail-loud(__post_init__)."""
+    d = ConvictionParams()
+    return ConvictionParams(
+        grade_a_min=settings.get_int("CONVICTION_GRADE_A_MIN", d.grade_a_min),
+        grade_b_min=settings.get_int("CONVICTION_GRADE_B_MIN", d.grade_b_min),
+        risk_mult_a=settings.get_float("GRADE_RISK_MULT_A", d.risk_mult_a),
+        risk_mult_b=settings.get_float("GRADE_RISK_MULT_B", d.risk_mult_b),
+        risk_mult_c=settings.get_float("GRADE_RISK_MULT_C", d.risk_mult_c),
+        confluence_min_count=settings.get_int("CONVICTION_CONFLUENCE_MIN", d.confluence_min_count),
+        extension_bonus_max_pct=settings.get_float(
+            "CONVICTION_EXT_BONUS_MAX_PCT", d.extension_bonus_max_pct
+        ),
+        extension_penalty_min_pct=settings.get_float(
+            "CONVICTION_EXT_PENALTY_MIN_PCT", d.extension_penalty_min_pct
+        ),
+    )

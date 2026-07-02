@@ -89,6 +89,10 @@ class EntryDecision:
     # activation linkage (from ActivationResult)
     activation_state: str | None = None
     rvol_band: str | None = None
+    # P2(flow/13 S00): graded conviction — 등급이 사이징(risk_multiplier)에 이미 반영된 상태로
+    # 여기 스탬프는 측정/저널용. strategy_id = 전략 1급 조인 키(P1·sidecar 경유 Position 스탬프).
+    conviction_grade: str | None = None
+    strategy_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != SCHEMA_VERSION:
@@ -153,4 +157,6 @@ class EntryDecision:
             "soft_penalty_codes": list(self.soft_penalty_codes),
             "activation_state": self.activation_state,
             "rvol_band": self.rvol_band,
+            "conviction_grade": self.conviction_grade,
+            "strategy_id": self.strategy_id,
         }

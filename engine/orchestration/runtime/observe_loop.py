@@ -52,6 +52,11 @@ from engine.activation.watch.engine_lens import lens_labels
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.watcher import Watcher, WatcherParams
 from engine.entry.assembly.signals_assembler import assemble_signals
+from engine.entry.conviction import (
+    ConvictionParams,
+    grade_entry,
+    load_conviction_params,
+)
 from engine.entry.entry_decider import TriggerIntent
 from engine.entry.execution.entry_gate import (
     GateAction,
@@ -115,6 +120,7 @@ from engine.shared.kis.holiday_calendar import KrTradingCalendar
 from engine.shared.kis.rate_limiter import KisRateLimiter
 from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from engine.shared.utils.kr_tick import round_to_kr_tick
 from engine.shared.utils.log_partition import append_dated_jsonl
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.time_utils import (
@@ -227,6 +233,8 @@ class ObserveRuntime:
     # P1(flow/13 S00): 격리 중 전략 id 집합(env STRATEGY_DISABLED·parse_disabled_strategies 가 boot
     # 검증). 진입 would_trigger 만 veto — 보유 관리/청산은 무게이트. 기본 빈 집합 = 전 전략 enabled.
     disabled_strategies: frozenset[str] = frozenset()
+    # P2(flow/13 S00): graded conviction 등급 임계·배수(env·prior). order_loop 과 단일 소스.
+    conviction_params: ConvictionParams = field(default_factory=ConvictionParams)
 
 
 @dataclass(frozen=True)
@@ -265,6 +273,11 @@ class EntryEvalRow:
     invalidated: bool = False
     invalidation_fired: tuple[str, ...] = ()
     invalidation_skipped: tuple[str, ...] = ()
+    # P2(flow/13 S00): graded conviction 판정(측정 스탬프 + shadow 사이징 입력). None=미산출(구 row).
+    conviction_grade: str | None = None
+    conviction_score: int | None = None
+    conviction_mult: float | None = None
+    conviction_inputs: dict[str, int] | None = None
     # 슬라이스 2.6-④ shadow stop-source: 진입 시점 ATR + 지지 zone 하단(support_floor). ShadowBook 이 이걸로
     # order_loop 과 동일한 ATR sizer stop(scenario_stop 아님)을 도출 → cohort R 분모 일치. Optional(default None)
     # = 하위호환(직접 생성 caller/test 무변경; sizer 미주입 ShadowBook 은 무시). OBSERVE_ONLY 텔레메트리.
@@ -467,6 +480,7 @@ def build_observe_runtime(
     indicators: IndicatorFeed | None = None,
     enable_holiday_calendar: bool = False,
     disabled_strategies: frozenset[str] = frozenset(),
+    conviction_params: ConvictionParams | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -539,6 +553,7 @@ def build_observe_runtime(
         quote_client=quote_client,
         quote_rate_limiter=quote_stack.rate_limiter if quote_stack is not None else None,
         disabled_strategies=disabled_strategies,
+        conviction_params=conviction_params or ConvictionParams(),
         trading_calendar=trading_calendar,
     )
 
@@ -636,6 +651,10 @@ def observe_once(
     #    untouched. A polled candidate with no usable price (transient gap) cannot be evaluated, and is
     #    recorded as a fetch failure so the scheduler backs its cadence off instead of re-hammering it.
     entry_evals: dict[str, EntryEvalRow] = {}
+    # P5-1: market-wide KOSPI regime state for the pass (cache hit per trading date). ENTRY 평가 前
+    # 산출(P2 conviction 레짐 축 입력) — report 도 재사용. read-only label, no gate effect.
+    _regime = obs.kospi_regime_feed.get_regime() if obs.kospi_regime_feed is not None else None
+    kospi_state = _regime.state.value if (_regime is not None and _regime.state is not None) else None
     for candidate in candidates:
         sym = candidate.symbol
         if sym not in snapshots:
@@ -651,6 +670,7 @@ def observe_once(
         entry_evals[sym] = _dry_run_entry(
             obs, candidate, snap, gate_decisions[sym].allowed,
             scheduler=scheduler, now_mono=now_mono,
+            kospi_regime_state=kospi_state,  # P2 conviction 레짐 축(pass-level 1회 산출)
         )
 
     # P2-7: THIS process's rolling KIS call count (last 60s) from the per-process limiter (null-safe:
@@ -661,10 +681,6 @@ def observe_once(
     kis_calls = runtime.rate_limiter.calls_in_window() if runtime.rate_limiter is not None else 0
     if obs.quote_rate_limiter is not None:
         kis_calls += obs.quote_rate_limiter.calls_in_window()
-    # P5-1: market-wide KOSPI regime state for the pass (cached per trading date in the feed, so this
-    # is a cache hit). None when the feed is absent/unavailable. read-only label, no gate effect.
-    _regime = obs.kospi_regime_feed.get_regime() if obs.kospi_regime_feed is not None else None
-    kospi_state = _regime.state.value if (_regime is not None and _regime.state is not None) else None
     report = ObserveReport(
         run_id=runtime.run_id,
         auth_ok=True,
@@ -779,6 +795,12 @@ def _run_shadow_step(
                     c, snap, would_trigger=True, now=now,
                     intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
                     atr=ev.atr, support_floor=ev.support_floor,  # 2.6-④ ATR sizer stop
+                    # P2: graded conviction — 사이징 배수 + 측정 provenance(등급별 net-R cohort 입력)
+                    risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
+                    conviction={
+                        "grade": ev.conviction_grade, "score": ev.conviction_score,
+                        "risk_multiplier": ev.conviction_mult, "inputs": ev.conviction_inputs,
+                    } if ev.conviction_grade is not None else None,
                 ),
             )
 
@@ -791,6 +813,7 @@ def _dry_run_entry(
     *,
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
+    kospi_regime_state: str | None = None,
 ) -> EntryEvalRow:
     """Evaluate the activation + watcher precursors for one candidate on a live snapshot.
 
@@ -832,6 +855,20 @@ def _dry_run_entry(
     inval = evaluate_candidate_invalidation(
         candidate, snapshot, raw_rvol=raw_rvol_opt, trigger_ref=watch.trigger_ref,
     )
+    # P2(flow/13 S00): graded conviction — order_loop 과 같은 순수 함수·같은 입력(단일 소스 parity).
+    # 진입가 = order_loop entry_px 결정과 동형(PULLBACK_LIMIT=tick-내림 앵커·그 외=관측가).
+    if watch.intent is TriggerIntent.PULLBACK_LIMIT and watch.limit_price is not None and watch.limit_price > 0:
+        _grade_px = float(round_to_kr_tick(watch.limit_price, "down"))
+    else:
+        _grade_px = snapshot.price
+    conviction = grade_entry(
+        candidate,
+        entry_price=_grade_px,
+        trigger_level=watch.trigger_ref,
+        rvol_band=activation.rvol_band,
+        kospi_regime_state=kospi_regime_state,
+        params=obs.conviction_params,
+    )
     # P1(flow/13 S00): 격리 중 전략의 후보는 진입만 veto(would_trigger=False) — 평가/기록은 그대로
     # (측정 가시성 유지), 보유 관리/청산 무게이트. order_loop would_trigger 와 동일 conjunct(parity).
     disabled_id = strategy_disabled(candidate.allowed_playbooks, obs.disabled_strategies)
@@ -861,6 +898,10 @@ def _dry_run_entry(
         proximity=proximity,
         tier=tier.value,
         soft_unmet=activation.soft_unmet,
+        conviction_grade=conviction.grade,
+        conviction_score=conviction.score,
+        conviction_mult=conviction.risk_multiplier,
+        conviction_inputs=conviction.inputs,
         invalidated=inval.invalidated,
         invalidation_fired=inval.fired,
         invalidation_skipped=inval.skipped,
@@ -1502,6 +1543,8 @@ def main(argv: list[str] | None = None) -> None:
         enable_holiday_calendar=True,  # 2.6-① shadow entry/fill 을 거래일 캘린더로 게이트(휴장일 진입 날조 차단)
         # P1(flow/13 S00): 격리 전략 집합 — 미등록 id 는 boot fail-loud(오타=조용한 no-op 차단).
         disabled_strategies=parse_disabled_strategies(settings.get("STRATEGY_DISABLED")),
+        # P2: graded conviction env(등급 임계·배수) — order_loop 과 SAME env(단일 소스).
+        conviction_params=load_conviction_params(settings),
     )
 
     # AC-4 adaptive poll scheduler (held across passes). The budget is max CANDIDATE *snapshots* per
