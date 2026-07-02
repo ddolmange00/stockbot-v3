@@ -55,7 +55,18 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-03 S00 완료 🟢 — StrategySpec 1급화 + graded conviction 사이징 P0~P5 전 완결 (/loop 자율·cron)]**
+현재: **[2026-07-03 S01(ORB)+S0D(동적 진입·청산) research·plan 확정 — 구현 착수 단계]**
+**S01 plan ✅**(`flow/13/S01_orb/plan/` — 결정: 5m 레인지 primary[Zarattini+KAIS2022 KR 1차 수렴]·
+🚨orb_high producer 부재 결함 발견[ORB 트리거 dead — Q0 수정]·EOD 15:19 하드컷[KR 마감 실증]·
+09:06 스캔 슬롯 신설·S03 단타/스윙 분리). **S0D 신설+plan ✅**(대표님 지시 [[feedback-dynamic-entry-exit-
+20260703]]: 구조 기반 손절 계획·1차/2차 사다리·선제 손절·2차 앞당김 — research 2축: 하이브리드
+스톱[구조−0.4ATR 버퍼+ATR floor·Bulkowski +11%]·선제손절 3중게이트[종가확정·거래량·방어실패 —
+반대증거 실존→비교 counterfactual cohort 필수]·앞당김 불변식 충돌 해소안[1차가 미만∧계획가 초과·
+qty 재계산=1R 고정]·TranchePlan substrate 소비0 확인→shadow 우선 배선). **구현 순서 = S01-Q0/Q1 →
+S0D-D0(구조스톱 훅) → S01-Q2(EOD) → D1(선제손절) → D3(사다리)**. 모델 라우팅 정책 신설
+([[feedback-model-routing-20260703]]·aibrain DISPATCH SSOT — 크립토 공통). **다음 = S01-Q0 구현.**
+
+**[2026-07-03 S00 완료 🟢 — StrategySpec 1급화 + graded conviction 사이징 P0~P5 전 완결 (/loop 자율·cron)]**
 flow/13 S00 구현 완료(`result.md` 박제): **P0** 왜곡 제거(shadow 리스크게이트·MTF/sector 상수·disclosure 생산)
 → **P1** StrategySpec(S01~S08 레지스트리·enabled=true 기본·STRATEGY_DISABLED 격리=진입만·strategy_id 관통)
 → **P2** graded conviction(4축 결정론→A/B/C·base 0.5%x{1.5/1.0/0.5}·**rr_ratio 상시 반토막 버그 구조 해소**·
