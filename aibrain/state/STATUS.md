@@ -20,7 +20,12 @@ C급=scout floor 0.5×·ORB 5분=S01 이관·등급 입력 5축[confluence/rvol�
 P1 StrategySpec overlay[enabled=true 기본·Position strategy_id]→P2 등급 사이징[base 0.5%·A/B/C=1.5/1.0/
 0.5×·rr_ratio 반토막 버그 구조 해소·shadow parity 단일소스]→P3 vol-target 12%+레짐 소프트 곱셈 체인
 clamp[0.25,2.0]→P4 관리 차등 훅→P5 deep-review order-path 최상+result.md. env 노브 7종 전부 prior).
-**다음 = P0 구현 착수**. 검수=self-reviewed, no cross-model(조사·문서만).
+**P0 구현 ✅(2026-07-02)**: P0-1 shadow 진입 리스크게이트(ShadowBook에 daily-loss/DD/gross 미러·
+D2 net 실현손익 book 회계+일자 리셋+D7 영속·ARM에도 적용·legacy inert·신규 15테스트) · P0-2 상수 편향
+제거(RiskContext mtf/sector `None`=honest-absent·MTF +20 상시 발화 해소·_NEUTRAL_SECTOR_SCORE 삭제) ·
+P0-3 disclosure_block 생산 배선(DART block 등급→risk_flags·RiskEngine DISCLOSURE_RISK hard block·
+shadow 미러). pytest 4673 passed·ruff clean·에이전트 산출 실코드 대조 완료. **다음 = P1 StrategySpec**.
+검수=self-reviewed, no cross-model.
 
 **[2026-07-02 시스템 전면감사(5축 병렬) + measure-first 정책 전면 폐기 집행 (대표님 지시·완료 `a17f9f8`)]**
 **①전면감사**: 5 병렬 감사(진입경로·전략구조·스캐너점수·하드코딩·측정폐회로) — 핵심 적출: 검증된 선별 알파=scout v0

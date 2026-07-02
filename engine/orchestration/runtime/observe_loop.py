@@ -1603,6 +1603,17 @@ def main(argv: list[str] | None = None) -> None:
         apply_slippage=settings.get_bool("SHADOW_APPLY_SLIPPAGE", True),
         # 2.6-④ stop-source: order_loop 과 동일 ATR sizer stop(scenario_stop 아님) → cohort R 분모 일치.
         sizing_params=shadow_sizing_params,
+        # P0-1(2.7 잔여): order_loop 진입 게이트 미러 — SAME env + RiskParams default(order_loop.py:3901-3911)
+        # 로 daily-loss/cumulative-DD/gross 를 shadow 진입에도 적용(net-R 낙관 편향 제거·faithful-shadow).
+        daily_loss_limit_pct=settings.get_float(
+            "DAILY_LOSS_LIMIT_PCT", RiskParams().daily_loss_limit_pct
+        ),
+        cumulative_drawdown_limit_pct=settings.get_float(
+            "CUMULATIVE_DRAWDOWN_LIMIT_PCT", RiskParams().cumulative_drawdown_limit_pct
+        ),
+        max_gross_exposure_pct=settings.get_float(
+            "MAX_GROSS_EXPOSURE_PCT", RiskParams().max_gross_exposure_pct
+        ),
     )
 
     run_observe_loop(

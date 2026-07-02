@@ -26,6 +26,10 @@ class HardBlockCode(StrEnum):
     EQUITY_SOURCE_STALE = "EQUITY_SOURCE_STALE"
     SPREAD_TOO_WIDE = "SPREAD_TOO_WIDE"
     LIQUIDITY_TOO_LOW = "LIQUIDITY_TOO_LOW"
+    # DART block 등급 위험공시(상폐/횡령/감사거절/부도/거래정지) — candidate risk_flags의
+    # "disclosure_block" 소비. 전략 신호가 아닌 거래불가-급 객관 리스크 → hard block(소프트게이트
+    # 철학의 "안전+진짜 쓰레기" 범주).
+    DISCLOSURE_RISK = "DISCLOSURE_RISK"
     RR_BELOW_ABSOLUTE_MIN = "RR_BELOW_ABSOLUTE_MIN"
     LIQUIDATION_BUFFER_BAD = "LIQUIDATION_BUFFER_BAD"
 
@@ -81,8 +85,11 @@ class RiskContext:
     volume_ratio: float                 # current_volume / avg_volume; 1.0 = average
     candidate_risk_flags: tuple         # from CandidateItem.risk_flags
     rsi_14: float | None                # None = data unavailable (no penalty applied)
-    is_mtf_aligned: bool                # multi-timeframe alignment confirmed
-    sector_score: float                 # 0-100
+    # None = 신호 부재(producer 미배선) → 페널티 미발화(honest-absent: 부재를 벌점으로 날조 금지).
+    # False만 MTF_MISALIGNED 소프트 페널티를 발화한다(신호가 실측되어 misaligned일 때만).
+    is_mtf_aligned: bool | None         # multi-timeframe alignment confirmed / None = signal absent
+    # None = sector feed 부재 → SECTOR_WEAK 페널티 미발화(honest-absent, 동일 계약).
+    sector_score: float | None          # 0-100 / None = signal absent
 
 
 @dataclass(frozen=True)

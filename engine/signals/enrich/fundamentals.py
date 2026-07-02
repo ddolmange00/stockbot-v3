@@ -122,11 +122,16 @@ def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote |
     설계상 hard-filter 후보(거래불가 객관사실)이나, scanner 단계 하드게이트 여부는 prior-first(이론
     prior→shadow 조정)로 결정한다(거래정지/관리종목 자체는 KIS status hard 필터[R1: kis_stock_status_provider→STOCK_STATUS 게이트]가 scout 통과분서 별도 제외 = 측정불요 거래불가).
     부정공시 0(평가됨+깨끗) → DISCLOSURE_CLEAR(provenance). 미평가(assessment None) → None(omit).
-    트레이더/진입층은 BLOCK 태그 존재만 소비(차단) — CLEAR는 측정 cohort용 신규 태그(BLOCK 로직 무영향)."""
+    트레이더/진입층 소비 = block 등급이 risk_flags "disclosure_block"으로 운반(ranker 병합 →
+    RiskEngine DISCLOSURE_RISK hard block) — CLEAR는 측정 cohort용 태그(BLOCK 로직 무영향)."""
     if assessment is None:
         return None   # 미평가/데이터 부재 → omit(평가-깨끗과 구분, deep-review 2026-06-11 MAJOR)
+    risk_flags: list[str] = []
     if assessment.block_entry:
         tag = TAG_DISCLOSURE_BLOCK_RISK
+        # block 등급만 candidate.risk_flags로도 운반(ranker 병합 → RiskEngine DISCLOSURE_RISK
+        # hard block 소비). warn/clear는 tag-only(측정 cohort용) — risk_flags 미운반.
+        risk_flags = ["disclosure_block"]
     elif assessment.worst is not None and assessment.worst.warn:
         tag = TAG_DISCLOSURE_WARN_RISK
     else:
@@ -140,7 +145,7 @@ def disclosure_vote(assessment: DisclosureAssessment | None) -> SpecialistVote |
         votes=[tag],
         key_levels={},
         activation_conditions=[],
-        risk_flags=[],
+        risk_flags=risk_flags,
         allowed_playbooks=[],
     )
 

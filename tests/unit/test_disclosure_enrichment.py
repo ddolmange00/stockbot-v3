@@ -20,7 +20,8 @@ def test_block_disclosure_emits_block_tag():
     assert v is not None
     assert v.votes == [TAG_DISCLOSURE_BLOCK_RISK]
     assert v.family_scores == {}        # soft tag: 랭킹 무영향
-    assert v.risk_flags == []
+    # P0-3: block 등급만 risk_flags 운반(ranker 병합 → RiskEngine DISCLOSURE_RISK hard block)
+    assert v.risk_flags == ["disclosure_block"]
     assert v.engine_name == "dart_disclosure"
 
 
@@ -28,6 +29,13 @@ def test_warn_disclosure_emits_warn_tag():
     v = disclosure_vote(_assess("유상증자결정"))
     assert v is not None
     assert v.votes == [TAG_DISCLOSURE_WARN_RISK]
+    assert v.risk_flags == []   # warn 등급은 tag-only(무접촉) — risk_flags 미운반
+
+
+def test_clear_disclosure_carries_no_risk_flags():
+    v = disclosure_vote(_assess("단일판매ㆍ공급계약체결"))
+    assert v is not None
+    assert v.risk_flags == []
 
 
 def test_neutral_or_positive_disclosure_is_clear():
@@ -59,6 +67,7 @@ def test_enrich_with_provider_attaches_tag():
     votes = enrich_disclosure("005930", disclosure_provider=_FakeDisclosureProvider(a))
     assert len(votes) == 1
     assert votes[0].votes == [TAG_DISCLOSURE_BLOCK_RISK]
+    assert votes[0].risk_flags == ["disclosure_block"]
 
 
 def test_enrich_no_provider_is_empty():

@@ -38,7 +38,7 @@
 
 | ID | 전략 | 현 playbook 매핑 | 상태 | enabled |
 |---|---|---|---|---|
-| **S00** | **공통 기반**: graded conviction 사이징 + StrategySpec 1급화 + 관리 차등 훅 | (전략 전체 선결) | 📐 plan ✅(P0~P5·`S00_common/plan/01_s00_plan.md`)→🔨 구현 | — |
+| **S00** | **공통 기반**: graded conviction 사이징 + StrategySpec 1급화 + 관리 차등 훅 | (전략 전체 선결) | 🔨 구현 — **P0 ✅**(왜곡 제거 3건)·P1~P5 진행 중 | — |
 | S01 | ORB 돌파 (개장 레인지 돌파 단타) | INTRADAY_ORB | ⬜ | true |
 | S02 | VWAP 리클레임 (단타 회복 매수) | INTRADAY_VWAP_RECLAIM | ⬜ | true |
 | S03 | 눌림목 매수 (지지 되돌림, 단타/스윙) | INTRADAY_PULLBACK_RETEST / SWING_PULLBACK_BUY | ⬜ | true |

@@ -84,6 +84,9 @@ RISK_FLAGS = frozenset({
     "high_short_interest",
     "sector_weak",
     "market_regime_bearish",
+    # DART block 등급 공시(상폐/횡령/감사거절/부도/거래정지) — fundamentals.disclosure_vote 생산,
+    # RiskEngine DISCLOSURE_RISK hard block 소비.
+    "disclosure_block",
 })
 
 # ── 매매 논리 레이어 어휘 (2026-06-14 대표님 "후보 → Thesis/Action") ─────────────────────────

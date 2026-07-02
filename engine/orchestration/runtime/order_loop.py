@@ -180,14 +180,14 @@ from v3_trader.feed.replay_feed import NullIndicatorFeed
 
 log = get_logger(__name__)
 
-# Entry-decision neutral stand-ins — parity with the paper orchestrator's LoopParams. With no
-# live sector / MTF / RSI producer these can only ADD a soft penalty (a downsize) or BLOCK
-# conservatively (an absent book -> spread_too_wide); none can fabricate a PASS that
-# manufactures an entry. Tier is no longer a constant (audit 2026-06-10 M4: "large" 고정이
+# Entry-decision absent signals (P0-2): with no live sector / MTF / RSI producer the RiskContext
+# fields are None = "signal absent" — a soft penalty fires only on a REAL adverse reading, never
+# on absence (honest-absent; absence-as-penalty was the pre-P0 constant bias). The book stays
+# conservative where it must (absent/crossed book -> spread_too_wide hard block below).
+# Tier is no longer a constant (audit 2026-06-10 M4: "large" 고정이
 # 소형주 스톱 과소·수량 ~2배) — it is derived per candidate from the contract's market_cap_krw
 # via classify_market_cap_tier; missing cap -> "unknown" -> each consumer's conservative
 # fallback (sizer 2.0xATR, activation 30bps/25%).
-_NEUTRAL_SECTOR_SCORE = 50.0
 # absent/crossed book -> spread_too_wide hard block. 단일 출처 = LoopParams.missing_spread_pct
 # (orchestrator와 같은 sentinel — 이중정의 드리프트 차단, audit 2026-06-10 MINOR).
 _MISSING_SPREAD_PCT = LoopParams.missing_spread_pct
@@ -2034,8 +2034,8 @@ def _evaluate_and_submit_entry(
                 volume_ratio=raw_rvol,
                 candidate_risk_flags=candidate.risk_flags,
                 rsi_14=None,
-                is_mtf_aligned=False,
-                sector_score=_NEUTRAL_SECTOR_SCORE,
+                is_mtf_aligned=None,   # MTF 신호 미배선 — 부재는 페널티 아님(honest-absent)
+                sector_score=None,     # sector feed 미배선 — 동일 취지
             ),
             PortfolioState(
                 kill_switch_active=kill_switch_active,

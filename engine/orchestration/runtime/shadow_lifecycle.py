@@ -168,6 +168,9 @@ class ShadowBook:
         sizing_params: SizingParams | None = None,
         stale_ticks: int = 3,
         stale_proximity_r: float = 0.5,
+        daily_loss_limit_pct: float | None = None,
+        cumulative_drawdown_limit_pct: float | None = None,
+        max_gross_exposure_pct: float | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -224,6 +227,35 @@ class ShadowBook:
             raise ValueError(f"stale_proximity_r must be finite > 0, got {stale_proximity_r!r}")
         self._stale_ticks = int(stale_ticks)
         self._stale_proximity_r = float(stale_proximity_r)
+        # P0-1(슬라이스 2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD /
+        # gross-exposure. None = RiskParams default(단일 소스·max_positions 와 동형). observe main() 이
+        # order_loop 과 같은 env(DAILY_LOSS_LIMIT_PCT 등)를 주입 → 게이트 없인 shadow net-R 이 실계좌 대비
+        # 낙관 편향(연손실 날에도 무제한 진입). equity(nominal) 미주입(legacy sizer-less)이면 inert.
+        _rp = RiskParams()
+        self._daily_loss_limit_pct = (
+            _rp.daily_loss_limit_pct if daily_loss_limit_pct is None else float(daily_loss_limit_pct)
+        )
+        self._cumulative_drawdown_limit_pct = (
+            _rp.cumulative_drawdown_limit_pct
+            if cumulative_drawdown_limit_pct is None else float(cumulative_drawdown_limit_pct)
+        )
+        self._max_gross_exposure_pct = (
+            _rp.max_gross_exposure_pct
+            if max_gross_exposure_pct is None else float(max_gross_exposure_pct)
+        )
+        for _name, _val in (
+            ("daily_loss_limit_pct", self._daily_loss_limit_pct),
+            ("cumulative_drawdown_limit_pct", self._cumulative_drawdown_limit_pct),
+            ("max_gross_exposure_pct", self._max_gross_exposure_pct),
+        ):
+            if not (math.isfinite(_val) and _val > 0):
+                raise ValueError(f"{_name} must be finite > 0, got {_val!r}")
+        # book 자본 회계(게이트 분모): 닫힌 trade 의 D2 net 실현손익 누적. 관측 스냅샷 한계로 미실현
+        # 마크는 미포함(live daily_pnl 보다 느슨한 근사 — 정직 표기). D7 영속(재시작 생존).
+        self._realized_net_total_krw = 0.0
+        self._realized_net_today_krw = 0.0
+        self._realized_today_date: str | None = session_date
+        self._peak_equity_krw: float | None = self._nominal_equity
         # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산 시 제거.
         self.positions: dict[str, ShadowPosition] = {}
         # symbol → 무장된(미체결) 반사실 PULLBACK_LIMIT resting 주문(종목당 1). 체결/reap 시 제거.
@@ -238,6 +270,63 @@ class ShadowBook:
         """현재 점유 슬롯 = 보유 포지션 + 무장된 resting limit(in-flight 약정). order_loop MAX_POSITIONS
         committed_open(managed + in-flight open BUY, order_loop.py:2924) 미러 — resting limit 도 슬롯을 약정한다."""
         return len(self.positions) + len(self.pending_limits)
+
+    def _entry_risk_gate_blocked(self, entry_notional_krw: float) -> str | None:
+        """P0-1(2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD / gross.
+
+        반환 = 차단 사유(None=통과). 비교 방향은 risk_engine 과 동일(daily ``<= -limit``·DD ``>= limit``·
+        gross ``> limit``). equity 기반이 없으면(legacy sizer-less → ``_nominal_equity=None``) inert —
+        live 의 ``account_equity <= 0`` inert 와 동형(날조 금지). 회계 = 닫힌 trade D2 net 누적(미실현
+        마크 제외 → live 보다 느슨한 근사·의도된 한계). gross committed = 보유 notional(entry 기준) +
+        무장 resting limit notional(주문 약정) — order_loop 의 managed + open-BUY GROW 미러.
+        """
+        eq_base = self._nominal_equity
+        if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
+            return None
+        daily_pnl_pct = self._realized_net_today_krw / eq_base * 100.0
+        if daily_pnl_pct <= -self._daily_loss_limit_pct:
+            return (
+                f"daily P&L {daily_pnl_pct:.2f}% breached limit -{self._daily_loss_limit_pct:.2f}%"
+            )
+        eq_now = eq_base + self._realized_net_total_krw
+        peak = self._peak_equity_krw
+        if peak is not None and math.isfinite(peak) and peak > 0 and eq_now < peak:
+            dd_pct = (peak - eq_now) / peak * 100.0
+            if dd_pct >= self._cumulative_drawdown_limit_pct:
+                return (
+                    f"cumulative drawdown {dd_pct:.2f}% breached limit "
+                    f"{self._cumulative_drawdown_limit_pct:.2f}%"
+                )
+        if eq_now > 0 and math.isfinite(entry_notional_krw):
+            committed = sum(
+                sp.position.entry_price * sp.position.qty_open for sp in self.positions.values()
+            )
+            committed += sum(pl.limit_price * pl.qty for pl in self.pending_limits.values())
+            projected_pct = (committed + entry_notional_krw) / eq_now * 100.0
+            if projected_pct > self._max_gross_exposure_pct:
+                return (
+                    f"projected gross exposure {projected_pct:.1f}% > max "
+                    f"{self._max_gross_exposure_pct:.1f}%"
+                )
+        return None
+
+    def _accrue_realized(self, outcome: ClosedOutcome) -> None:
+        """닫힌 trade 의 D2 net 실현손익을 book 자본 회계에 누적(P0-1 게이트 분모). net 미산출(pnl=None·
+        exit VWAP 부재 등)이면 gross 폴백, 그것도 없으면 skip(honest — 날조 0 금지). peak 은 상승만."""
+        pnl = outcome.pnl
+        if pnl is None:
+            return
+        val = pnl.realized_net_pnl_krw
+        if val is None:
+            val = pnl.realized_gross_pnl_krw
+        if val is None or not math.isfinite(val):
+            return
+        self._realized_net_total_krw += val
+        self._realized_net_today_krw += val
+        if self._nominal_equity is not None and self._peak_equity_krw is not None:
+            eq_now = self._nominal_equity + self._realized_net_total_krw
+            if eq_now > self._peak_equity_krw:
+                self._peak_equity_krw = eq_now
 
     @staticmethod
     def _provenance(candidate: CandidateItem) -> dict[str, object]:
@@ -290,6 +379,10 @@ class ShadowBook:
         # real account's concurrent-position cap (measurement faithfulness + bounds the force-poll set).
         if self._committed() >= self._max_positions:
             return False
+        # P0-3 미러(RiskEngine disclosure hard block): 상폐/횡령급 공시 플래그 후보는 live 가 차단하므로
+        # shadow 도 진입하지 않는다(충실도 — live 가 안 사는 trade 를 cohort 에 넣지 않음).
+        if "disclosure_block" in candidate.risk_flags:
+            return False
         arrival = snapshot.price
         if not math.isfinite(arrival) or arrival <= 0:
             return False
@@ -303,6 +396,11 @@ class ShadowBook:
         if resolved is None:
             return False
         stop, qty = resolved
+        # P0-1: order_loop RiskEngine 진입 게이트 미러(daily-loss/DD/gross). qty 확정 후(gross 는 notional 필요).
+        blocked = self._entry_risk_gate_blocked(arrival * qty)
+        if blocked is not None:
+            log.info("shadow_entry_risk_blocked", extra={"symbol": sym, "reason": blocked})
+            return False
         entry_fill = arrival * (1.0 + self._market_slippage_frac(snapshot))  # MARKET BUY: 관측가↑
         return self._open(
             self._provenance(candidate), entry_price=entry_fill, stop=stop, qty=qty, now=now,
@@ -392,6 +490,8 @@ class ShadowBook:
             return False
         if self._committed() >= self._max_positions:
             return False
+        if "disclosure_block" in candidate.risk_flags:  # P0-3 미러(consider_entry 와 동일)
+            return False
         if limit_price is None or not math.isfinite(limit_price) or limit_price <= 0.0:
             return False
         # KR 호가단위 내림(order_loop.py:2004 동형) — 송신가/체결상한/사이징가 단일 정렬가. raw limit 로 사이징하면
@@ -408,6 +508,12 @@ class ShadowBook:
         if resolved is None:
             return False
         stop, qty = resolved
+        # P0-1: 진입 게이트는 ARM(약정) 시점에도 적용 — order_loop 이 PULLBACK_LIMIT 제출 전 RiskEngine 을
+        # 평가하는 것과 동형(체결(consider_pending)은 이미 낸 주문의 체결이라 재게이트하지 않음·live 동형).
+        blocked = self._entry_risk_gate_blocked(anchor * qty)
+        if blocked is not None:
+            log.info("shadow_arm_risk_blocked", extra={"symbol": sym, "reason": blocked})
+            return False
         self.pending_limits[sym] = PendingLimit(
             symbol=sym,
             limit_price=anchor,
@@ -537,6 +643,11 @@ class ShadowBook:
         no-op(within-day _seen 보존), 자정 롤 시에만 새 writer(닫힌 날짜=immutable·retention 안전). market_trading_date
         는 항상 YYYY-MM-DD → trade_events_filename fail-loud 미발화·I/O 0(순수 경로 스왑). 페어링은 reader span."""
         date = market_trading_date("KR", now)
+        # P0-1: 일손실 게이트의 '오늘' 리셋 — trading date 가 바뀌면 realized_net_today 를 0 으로(회계 자체는
+        # total/peak 에 보존). session_date 조건과 분리 비교(복원된 book 의 stale today-date 도 여기서 정정).
+        if date != self._realized_today_date:
+            self._realized_net_today_krw = 0.0
+            self._realized_today_date = date
         if date == self._session_date:
             return
         self._session_date = date
@@ -605,6 +716,13 @@ class ShadowBook:
                     }
                     for sym, pl in self.pending_limits.items()
                 },
+                # P0-1: 게이트 회계 영속(재시작 후에도 daily/DD 가 이어짐 — 없으면 재시작=한도 리셋 구멍).
+                "equity": {
+                    "realized_net_total_krw": self._realized_net_total_krw,
+                    "realized_net_today_krw": self._realized_net_today_krw,
+                    "realized_today_date": self._realized_today_date,
+                    "peak_equity_krw": self._peak_equity_krw,
+                },
             }
             write_json(self._book_path, payload)
         except Exception as exc:  # 영속 실패는 반사실 흐름으로 새지 않게(다음 변형에서 재시도)
@@ -671,6 +789,19 @@ class ShadowBook:
                         "shadow_book_restore_pending_skip",
                         extra={"symbol": sym, "error": repr(exc)},
                     )
+        # P0-1: 게이트 회계 복원(구 book 파일엔 섹션 부재 → __init__ 초기값 유지 = 하위호환). today 카운터의
+        # 날짜가 지났으면 다음 패스 _rotate_partition 이 리셋(여기서 선판정 안 함 — 시계는 now 만 신뢰).
+        equity = raw.get("equity")
+        if isinstance(equity, dict):
+            try:
+                self._realized_net_total_krw = float(equity.get("realized_net_total_krw", 0.0))
+                self._realized_net_today_krw = float(equity.get("realized_net_today_krw", 0.0))
+                _td = equity.get("realized_today_date")
+                self._realized_today_date = str(_td) if _td is not None else None
+                _pk = equity.get("peak_equity_krw")
+                self._peak_equity_krw = float(_pk) if _pk is not None else self._peak_equity_krw
+            except (ValueError, TypeError) as exc:
+                log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
 
     # ------------------------------------------------------------------ 관리·청산
     def consider_manage(
@@ -762,6 +893,7 @@ class ShadowBook:
                 exit_reason=cls.exit_reason if cls is not None else ExitReason.UNKNOWN_RECONCILED_EXIT,
                 exit_tier=cls.exit_tier if cls is not None else ExitTier.NONE,
             )
+            self._accrue_realized(outcome)  # P0-1: 게이트 회계(daily/DD)에 net 반영
             self._emit(
                 TradeEvent(
                     event_id=make_event_id(
@@ -850,6 +982,7 @@ class ShadowBook:
         outcome = self._build_closed_outcome(
             pos, sp, now, exit_reason=reason, exit_tier=ExitTier.NONE,
         )
+        self._accrue_realized(outcome)  # P0-1: 게이트 회계(daily/DD)에 net 반영
         self._emit(
             TradeEvent(
                 event_id=make_event_id(

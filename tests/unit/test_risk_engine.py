@@ -53,8 +53,8 @@ def _ctx(
     volume_ratio: float = 1.5,
     candidate_risk_flags: tuple = (),
     rsi_14: float | None = None,
-    is_mtf_aligned: bool = True,
-    sector_score: float = 70.0,
+    is_mtf_aligned: bool | None = True,
+    sector_score: float | None = 70.0,
 ) -> RiskContext:
     return RiskContext(
         symbol=symbol,
@@ -410,10 +410,18 @@ def test_soft_rsi_at_threshold_no_penalty():
 
 
 def test_soft_mtf_misaligned():
+    # False = 실측 misaligned → 페널티 발화(기존 동작 보존, P0-2)
     result = ENGINE.evaluate(_ctx(is_mtf_aligned=False), _portfolio())
     assert result.allowed is True
     codes = [p.code for p in result.soft_penalties]
     assert SoftPenaltyCode.MTF_MISALIGNED in codes
+
+
+def test_soft_mtf_none_no_penalty():
+    # None = MTF 신호 부재(producer 미배선) → honest-absent, 페널티 미발화(P0-2)
+    result = ENGINE.evaluate(_ctx(is_mtf_aligned=None), _portfolio())
+    codes = [p.code for p in result.soft_penalties]
+    assert SoftPenaltyCode.MTF_MISALIGNED not in codes
 
 
 def test_soft_volume_below_threshold():
@@ -432,6 +440,13 @@ def test_soft_sector_weak():
     result = ENGINE.evaluate(_ctx(sector_score=30.0), _portfolio())
     codes = [p.code for p in result.soft_penalties]
     assert SoftPenaltyCode.SECTOR_WEAK in codes
+
+
+def test_soft_sector_none_no_penalty():
+    # None = sector feed 부재 → honest-absent, SECTOR_WEAK 미발화(P0-2)
+    result = ENGINE.evaluate(_ctx(sector_score=None), _portfolio())
+    codes = [p.code for p in result.soft_penalties]
+    assert SoftPenaltyCode.SECTOR_WEAK not in codes
 
 
 def test_soft_regime_weak():
@@ -457,6 +472,16 @@ def test_soft_low_liquidity_not_in_soft_penalties():
     )
     assert result.hard_block == HardBlockCode.LIQUIDITY_TOO_LOW
     assert all(p.code != SoftPenaltyCode.CANDIDATE_RISK_FLAG for p in result.soft_penalties)
+
+
+def test_hard_disclosure_block():
+    # DART block 등급 공시(disclosure_block) = hard block — 소프트 이중계상 없음(P0-3)
+    result = ENGINE.evaluate(
+        _ctx(candidate_risk_flags=("disclosure_block",)), _portfolio()
+    )
+    assert result.allowed is False
+    assert result.hard_block == HardBlockCode.DISCLOSURE_RISK
+    assert result.soft_penalties == ()
 
 
 # ---------------------------------------------------------------------------

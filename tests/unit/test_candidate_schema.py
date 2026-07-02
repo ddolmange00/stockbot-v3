@@ -332,6 +332,14 @@ class TestHappyPath:
         cf = parse_candidate_file(_sample())
         assert cf.candidates[0].risk_flags == ()
 
+    def test_disclosure_block_risk_flag_accepted(self):
+        # P0-3: DART block 등급 공시 플래그는 화이트리스트 등재 — 생산(disclosure_vote) →
+        # 소비(RiskEngine DISCLOSURE_RISK hard block) 경로의 스키마 통과 계약
+        raw = _sample()
+        raw["candidates"][0]["risk_flags"] = ["disclosure_block"]
+        cf = parse_candidate_file(raw)
+        assert cf.candidates[0].risk_flags == ("disclosure_block",)
+
     def test_empty_allowed_playbooks_is_ok(self):
         raw = _sample()
         raw["candidates"][0]["allowed_playbooks"] = []

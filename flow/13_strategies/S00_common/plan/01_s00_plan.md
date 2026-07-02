@@ -20,14 +20,14 @@
 
 **목표**: 등급 사이징이 실리기 전에, 측정을 왜곡하는 상수 편향·충실도 갭 제거.
 
-- [ ] **P0-1 shadow 진입 리스크 게이트 배선**(슬라이스 2.7 잔여·감사 S1): `ShadowBook.consider_entry`에
+- [x] **P0-1 shadow 진입 리스크 게이트 배선 ✅(2026-07-02)**: `ShadowBook.consider_entry`에
   daily-loss/drawdown/gross 평가 추가 — order_loop `_chk_daily_loss_limit/_chk_cumulative_drawdown/
   _chk_gross_exposure`(risk_engine.py:301,314,272)와 동일 로직·nominal equity 기준. shadow net-R
   낙관 편향 제거(북극성=live 충실 [[feedback-shadow-faithful-to-live-20260629]]).
-- [ ] **P0-2 risk_score 상수 편향 정리**(order_loop.py:2036-2038): `is_mtf_aligned=False` 하드코딩
+- [x] **P0-2 risk_score 상수 편향 정리 ✅(2026-07-02)**(order_loop.py:2036-2038): `is_mtf_aligned=False` 하드코딩
   (MTF 페널티 +20 상시 발화) → 신호 부재 시 `None`=페널티 미발화(honest-absent). `sector_score=50.0`
   상수 → `None` 처리(위크 페널티 미발화). risk_engine 입력 계약에 None 허용 확인·테스트.
-- [ ] **P0-3 risk_flags 계약 해소**(감사: 생산 0·소비 잔존): DART `DISCLOSURE_BLOCK_RISK` 태그
+- [x] **P0-3 risk_flags 계약 해소 ✅(2026-07-02·생산 배선 채택)**: DART `DISCLOSURE_BLOCK_RISK` 태그
   (fundamentals enrich 실존) → `risk_flags=["disclosure_block"]` 생산 배선 + risk_engine 소비 키 정합.
   생산 불가 판정 시 소비 코드 제거(거짓 계약 금지) — 구현 시 producer 경로 실측 후 택1.
 - 검증: pytest 전체 + shadow 1패스 스모크(게이트 발화 로그). **P0-1은 order_loop 무접촉**(shadow만).

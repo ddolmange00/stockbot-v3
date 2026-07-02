@@ -178,6 +178,7 @@ class RiskEngine:
             self._chk_cumulative_drawdown,
             self._chk_spread,
             self._chk_liquidity,
+            self._chk_disclosure,
             self._chk_rr_ratio,
             self._chk_liquidation_buffer,
         )
@@ -344,6 +345,19 @@ class RiskEngine:
             return HardBlockCode.LIQUIDITY_TOO_LOW, "candidate flagged low_liquidity"
         return None
 
+    def _chk_disclosure(
+        self, c: RiskContext, _p: PortfolioState, _r: float | None
+    ) -> tuple | None:
+        # DART block 등급 위험공시(상폐/횡령/감사거절/부도/거래정지) — 전략 신호가 아닌 거래불가-급
+        # 객관 리스크라 소프트 가중 대상이 아님(hard block). 생산 = fundamentals.disclosure_vote →
+        # ranker risk_flags 병합 → candidate.risk_flags.
+        if "disclosure_block" in c.candidate_risk_flags:
+            return (
+                HardBlockCode.DISCLOSURE_RISK,
+                "candidate flagged disclosure_block (DART block-grade disclosure)",
+            )
+        return None
+
     def _chk_rr_ratio(
         self, _c: RiskContext, _p: PortfolioState, rr_ratio: float | None
     ) -> tuple | None:
@@ -399,7 +413,8 @@ class RiskEngine:
                 score_impact=self._p.penalty_rsi_overbought,
             ))
 
-        if not ctx.is_mtf_aligned:
+        # None = MTF 신호 부재(producer 미배선) → 스킵(honest-absent). False(실측 misaligned)만 발화.
+        if ctx.is_mtf_aligned is False:
             penalties.append(SoftPenalty(
                 code=SoftPenaltyCode.MTF_MISALIGNED,
                 description="multi-timeframe alignment missing",
@@ -413,7 +428,8 @@ class RiskEngine:
                 score_impact=self._p.penalty_volume_low,
             ))
 
-        if ctx.sector_score < self._p.sector_score_weak:
+        # None = sector feed 부재 → 스킵(honest-absent). 실측 점수가 약할 때만 발화.
+        if ctx.sector_score is not None and ctx.sector_score < self._p.sector_score_weak:
             penalties.append(SoftPenalty(
                 code=SoftPenaltyCode.SECTOR_WEAK,
                 description=f"sector score {ctx.sector_score:.0f} < {self._p.sector_score_weak:.0f}",
@@ -427,10 +443,10 @@ class RiskEngine:
                 score_impact=self._p.penalty_regime_weak,
             ))
 
-        # All other risk flags (excluding low_liquidity which is a hard block)
+        # All other risk flags (excluding low_liquidity / disclosure_block which are hard blocks)
         extra_flags = {
             f for f in ctx.candidate_risk_flags
-            if f not in ("low_liquidity", "market_regime_bearish")
+            if f not in ("low_liquidity", "market_regime_bearish", "disclosure_block")
         }
         for flag in sorted(extra_flags):
             penalties.append(SoftPenalty(
