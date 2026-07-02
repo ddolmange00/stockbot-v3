@@ -36,6 +36,7 @@ from engine.position.stop_manager import breakeven_stop, trail_stop
 from engine.position.take_profit_manager import scale_out_qty, tp_target
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
+from engine.strategy.strategy_spec import resolve_strategy_id
 
 log = get_logger(__name__)
 
@@ -44,7 +45,18 @@ class PositionManager:
     def __init__(self, params: ManageParams | None = None) -> None:
         self._p = params or ManageParams()
 
+    def _params_for(self, position: Position) -> ManageParams:
+        """P4(flow/13 S00): 전략별 관리 오버라이드 — ``position.strategy_id`` → StrategySpec.manage.
+        라벨 부재/미등록/오버라이드 미설정 = 글로벌 기본(오버라이드 0 이면 byte-identical).
+        order_loop 과 shadow 가 같은 PositionManager 를 재사용하므로 양 경로 자동 파급."""
+        if position.strategy_id is not None:
+            spec = resolve_strategy_id(position.strategy_id)
+            if spec is not None and spec.manage is not None:
+                return spec.manage
+        return self._p
+
     def manage(self, position: Position, ctx: ManageContext) -> ManageResult:
+        p = self._params_for(position)
         r = position.per_share_risk
         entry = position.entry_price
         price = ctx.last_price
@@ -82,35 +94,35 @@ class PositionManager:
 
         # 4. TP1: partial out + raise stop to breakeven
         if position.state == PositionState.INITIAL_RISK:
-            if price >= tp_target(entry, r, self._p.tp1_r):
-                q = scale_out_qty(position.qty_open, self._p.tp1_fraction)
+            if price >= tp_target(entry, r, p.tp1_r):
+                q = scale_out_qty(position.qty_open, p.tp1_fraction)
                 if q >= 1:
                     new_qty = position.qty_open - q
                     new_stop = breakeven_stop(position.current_stop, entry)
                     state = PositionState.EXITED if new_qty == 0 else PositionState.TP1_LOCKED
                     return self._result(
                         position, PositionAction.PARTIAL_EXIT, reason="tp1_partial_breakeven_stop",
-                        exit_qty=q, exit_price=tp_target(entry, r, self._p.tp1_r),
+                        exit_qty=q, exit_price=tp_target(entry, r, p.tp1_r),
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
                     )
 
         # 5. TP2: partial out + begin trailing -> RUNNER
         elif position.state == PositionState.TP1_LOCKED:
-            if price >= tp_target(entry, r, self._p.tp2_r):
-                q = scale_out_qty(position.qty_open, self._p.tp2_fraction)
+            if price >= tp_target(entry, r, p.tp2_r):
+                q = scale_out_qty(position.qty_open, p.tp2_fraction)
                 if q >= 1:
                     new_qty = position.qty_open - q
-                    new_stop = trail_stop(position.current_stop, new_high, r, self._p.trail_r)
+                    new_stop = trail_stop(position.current_stop, new_high, r, p.trail_r)
                     state = PositionState.EXITED if new_qty == 0 else PositionState.RUNNER
                     return self._result(
                         position, PositionAction.PARTIAL_EXIT, reason="tp2_partial_start_trail",
-                        exit_qty=q, exit_price=tp_target(entry, r, self._p.tp2_r),
+                        exit_qty=q, exit_price=tp_target(entry, r, p.tp2_r),
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
                     )
 
         # 6. RUNNER: trail the stop up
         elif position.state == PositionState.RUNNER:
-            candidate = trail_stop(position.current_stop, new_high, r, self._p.trail_r)
+            candidate = trail_stop(position.current_stop, new_high, r, p.trail_r)
             if candidate > position.current_stop:
                 return self._result(
                     position, PositionAction.TRAIL, reason="trail_raise",

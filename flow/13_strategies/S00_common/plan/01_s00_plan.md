@@ -113,10 +113,10 @@ executor 체인 패턴·research 01). 전부 소프트(하드 게이트 금지 �
 
 **목표**: 스톱/TP/트레일이 전략별로 다를 수 있는 배선(값은 각 전략 트랙 S01~에서).
 
-- [ ] **P4-1**: `PositionManager.manage` 진입에서 `position.strategy_id`(P1-3) →
+- [x] **P4-1 ✅(2026-07-02)**: `PositionManager.manage` 진입에서 `position.strategy_id`(P1-3) →
   `StrategySpec.manage` resolve(None=글로벌 기본 — **오버라이드 0이면 byte-identical**).
   order_loop·shadow 공용(consider_manage가 동일 PositionManager 재사용이라 자동 파급).
-- [ ] **P4-2**: swing 계열 prior 참고치(크립토 style_manager: SL×1.5·TP1 1.5R·TP2 3.5R — research
+- [x] **P4-2 ✅**(크립토 참고치는 research 01 §④에 이미 기록 — S04/S06 트랙에서 KR 재도출): swing 계열 prior 참고치(크립토 style_manager: SL×1.5·TP1 1.5R·TP2 3.5R — research
   01·KR 재도출 대상)를 S04/S06 트랙 research로 이관 기록. S00에서는 오버라이드 미설정.
 - 검증: resolve 우선순위 테스트·기본값 byte-identity·pytest.
 

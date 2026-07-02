@@ -140,3 +140,36 @@ def test_shadow_entry_stamps_strategy_id_and_persists(tmp_path):
     # D7 왕복: 새 book 복원 후에도 strategy_id 보존
     restored = ShadowBook(tmp_path, run_id=_RUN_ID)
     assert restored.positions["005930"].position.strategy_id == "S01_orb"
+
+
+# ----------------------------------------------------------------- P4 전략별 관리 차등 훅
+def test_manage_params_resolve_per_strategy(monkeypatch):
+    from engine.position.models import ManageContext, ManageParams, Position, PositionState
+    from engine.position.position_manager import PositionManager
+    from engine.strategy import strategy_spec as ss
+
+    swing = ManageParams(tp1_r=1.5, tp1_fraction=0.4, tp2_r=3.5, tp2_fraction=0.5, trail_r=1.0)
+    monkeypatch.setitem(
+        ss._BY_ID, "S99_test",
+        StrategySpec("S99_test", ("SWING_BREAKOUT",), "BREAKOUT", manage=swing),
+    )
+
+    def _pos(strategy_id):
+        return Position(
+            run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
+            per_share_risk=1_000.0, qty_initial=10, qty_open=10, current_stop=9_000.0,
+            high_water_price=10_000.0, state=PositionState.INITIAL_RISK,
+            strategy_id=strategy_id,
+        )
+
+    ctx = ManageContext(last_price=11_200.0, data_ok=True)  # +1.2R
+    pm = PositionManager()
+    # 글로벌 기본(tp1_r=1.0): +1.2R 이면 TP1 발화
+    base = pm.manage(_pos(None), ctx)
+    assert base.action.value != "hold"
+    # S99 오버라이드(tp1_r=1.5): +1.2R 은 미발화(HOLD) — 전략별 TP 사다리가 실제로 갈라짐
+    over = pm.manage(_pos("S99_test"), ctx)
+    assert over.action.value == "hold"
+    # 미등록 id = 글로벌 기본(fail-open 아님·글로벌로 관리 지속)
+    unknown = pm.manage(_pos("S00_unknown"), ctx)
+    assert unknown.action.value == base.action.value

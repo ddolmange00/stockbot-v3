@@ -14,9 +14,12 @@ enabled 기본 = **true** (대표님 2026-07-02 — shadow 는 실자본이 아�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from engine.position.models import ManageParams
 from engine.shared.contracts.candidate_schema import PLAYBOOKS
+
+if TYPE_CHECKING:  # annotation 전용 — engine.position 패키지와의 순환 import 절단(P4)
+    from engine.position.models import ManageParams
 
 _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 
@@ -72,6 +75,14 @@ for _spec in STRATEGY_REGISTRY:
                 f"({_BY_PLAYBOOK[_pb].strategy_id}, {_spec.strategy_id})"
             )
         _BY_PLAYBOOK[_pb] = _spec
+
+
+_BY_ID: dict[str, StrategySpec] = {s.strategy_id: s for s in STRATEGY_REGISTRY}
+
+
+def resolve_strategy_id(strategy_id: str) -> StrategySpec | None:
+    """strategy_id → StrategySpec (P4 관리 오버라이드 조인). 미등록 = None(글로벌 기본)."""
+    return _BY_ID.get(strategy_id)
 
 
 def resolve_strategy(playbook: str) -> StrategySpec | None:
