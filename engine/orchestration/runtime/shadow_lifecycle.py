@@ -1002,53 +1002,66 @@ class ShadowBook:
         유지); unpriced 는 다음 priced 패스(stale-protection 백스톱). pending = 가격-독립 reap(15:19 후
         신규 체결 없음). 스윙/이벤트(eod_flatten=False)·strategy_id 미상(구 포지션)은 무접촉.
 
-        stale-protection 선례 동형(루프 레벨·시각 판정). 컷오프 미도달이면 즉시 return(무비용 fast-path)."""
+        stale-protection 선례 동형(루프 레벨·시각 판정). 컷오프 미도달이면 즉시 return(무비용 fast-path).
+        **per-symbol 격리**(Q2 검수 S3): 한 종목의 청산/reap 예외가 나머지 sweep 을 막지 않게 개별 try
+        (flow/10/plan/03 §5.4 격리 계약 — manage/pending 루프와 동형)."""
         if not eod_flatten_due(now, self._eod_params):
             return
-        # 포지션: eod 대상 + priced → 강제 완전청산. list()로 스냅(청산이 dict pop).
+        # 포지션: eod 대상 + priced → 강제 완전청산. list()로 스냅(청산이 dict pop). per-symbol 격리.
         for symbol in list(self.positions):
-            sp = self.positions.get(symbol)
-            if sp is None:
-                continue
-            spec = (
-                resolve_strategy_id(sp.position.strategy_id)
-                if sp.position.strategy_id is not None else None
-            )
-            if spec is None or not spec.eod_flatten:
-                continue
-            snap = snapshots.get(symbol)
-            if snap is None or not snap.has_finite_price():
-                continue  # unpriced — 다음 priced 패스(stale-protection 백스톱)
-            self._rotate_partition(now)
-            self._force_full_exit(
-                symbol, sp, exit_price=snap.price, reason=ExitReason.SESSION_FORCED_FLAT, now=now,
-            )
-        # 미체결 resting limit: eod 대상 전략은 reap(15:19 후 신규 체결 없음·가격 독립).
+            try:
+                sp = self.positions.get(symbol)
+                if sp is None:
+                    continue
+                spec = (
+                    resolve_strategy_id(sp.position.strategy_id)
+                    if sp.position.strategy_id is not None else None
+                )
+                if spec is None or not spec.eod_flatten:
+                    continue
+                snap = snapshots.get(symbol)
+                if snap is None or not snap.has_finite_price():
+                    continue  # unpriced — 다음 priced 패스(stale-protection 백스톱)
+                self._rotate_partition(now)
+                # priced EOD → 관측 스냅샷 전달(spread-aware slippage·Q2 검수 S3 fidelity). stale 경로는
+                # blind 라 None(flat) 유지.
+                self._force_full_exit(
+                    symbol, sp, exit_price=snap.price, reason=ExitReason.SESSION_FORCED_FLAT,
+                    now=now, snapshot=snap,
+                )
+            except Exception as exc:  # 한 종목 결함이 나머지 eod sweep 을 막지 않게(honest 로그)
+                log.warning("shadow_eod_flatten_failed", extra={"symbol": symbol, "error": repr(exc)})
+        # 미체결 resting limit: eod 대상 전략은 reap(15:19 후 신규 체결 없음·가격 독립). per-symbol 격리.
         reaped = False
         for symbol in list(self.pending_limits):
-            pl = self.pending_limits.get(symbol)
-            if pl is None:
-                continue
-            pbs = pl.provenance.get("allowed_playbooks") or []
-            spec = resolve_strategy(str(pbs[0])) if pbs else None
-            if spec is not None and spec.eod_flatten:
-                del self.pending_limits[symbol]
-                reaped = True
+            try:
+                pl = self.pending_limits.get(symbol)
+                if pl is None:
+                    continue
+                pbs = pl.provenance.get("allowed_playbooks") or []
+                spec = resolve_strategy(str(pbs[0])) if pbs else None
+                if spec is not None and spec.eod_flatten:
+                    del self.pending_limits[symbol]
+                    reaped = True
+            except Exception as exc:  # 한 종목 결함이 나머지 reap 을 막지 않게
+                log.warning("shadow_eod_reap_failed", extra={"symbol": symbol, "error": repr(exc)})
         if reaped:
             self._persist()
 
     def _force_full_exit(
         self, symbol: str, sp: ShadowPosition, *, exit_price: float, reason: ExitReason, now: datetime,
+        snapshot: PriceSnapshot | None = None,
     ) -> None:
         """잔량 전부를 ``exit_price`` 에 강제 완전청산: EXIT_SIGNAL + exit FILL + TRADE_CLOSED + book 제거(D7).
-        stale-protection(가격결손 flatten) 전용 — PositionManager 결정 없이 합성하는 청산이라 leg 누적 직접 처리."""
+        강제청산(stale flatten·EOD) 공용 — PositionManager 결정 없이 합성하는 청산이라 leg 누적 직접 처리.
+        ``snapshot``(Q2 검수 S3): priced EOD 청산은 라이브 호가로 spread-aware slippage(stale 는 blind None→flat)."""
         pos = sp.position
         qty = pos.qty_open
         ts = now.isoformat()
-        # 2.6-③ 일관성: 강제청산도 MARKET SELL(불리·↓) — order_loop 보호 SELL 도 시장가라 slippage 부담. blind 라
-        # 라이브 호가 없음 → _market_slippage_frac(None)=flat fallback(cost_model.slippage_bps). apply_slippage=
-        # False 면 0(byte-identical). manage 청산만 비용 차감하고 강제청산은 무비용이면 net-R 비일관(낙관).
-        fill_price = exit_price * (1.0 - self._market_slippage_frac(None))
+        # 2.6-③ 일관성: 강제청산도 MARKET SELL(불리·↓) — order_loop 보호 SELL 도 시장가라 slippage 부담.
+        # priced(snapshot 주입)면 spread-aware(half-spread+taker), blind(None)면 flat fallback(cost_model).
+        # apply_slippage=False 면 0(byte-identical). manage 청산만 비용 차감하면 net-R 비일관(낙관).
+        fill_price = exit_price * (1.0 - self._market_slippage_frac(snapshot))
         sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
         leg = sp.exit_leg_seq
         self._emit(

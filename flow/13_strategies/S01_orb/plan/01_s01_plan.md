@@ -73,3 +73,15 @@
   간 신규 셋업은 여전히 놓침(근본 해소 = 웹소켓/장중 재계산 트랙).
 - KR ORB 직접 실증 공백 → 성과 주장 없음, shadow cohort(S01 setup×grade net-R)가 판정자.
 - 09:00 봉 auction probe 미확정(RVOL v2 전제) — 다음 장중 1회.
+
+
+## 라이브 점화 게이트 확인 항목 (Q2 검수 S3 defer·2026-07-03)
+
+> v3-safety-reviewer Q2 PASS(S0/S1/S2 없음). 아래 2건은 라이브 점화 前(소액+kill-switch+셰이크아웃
+> 입회) 재확인 — shadow-only 현 단계엔 잠복(무영향):
+> 1. **장후 시각 상한(S3)**: eod_flatten_due 는 상한 없음 — 15:20+ 틱에 잔존 단타 포지션(working
+>    order로 15:19 deferred분)이 있으면 마감 동시호가/장후로 MARKET SELL(체결 or reject→UNKNOWN
+>    escalation). order-loop 스케줄러 윈도우가 15:20+ 틱을 막는지 점화 前 확인(또는 EOD 상한 추가).
+> 2. **마이그레이션 경계(S3)**: 구 코드가 `S03_pullback` 으로 stamp 한 잔존 포지션은 재기동 시
+>    strategy_id→None → EOD 미적용(오버나이트). 점화 前 잔존 포지션 유무 확인(있으면 1회 restore-map).
+> 검수 반영 완료(S3 2건): consider_eod per-symbol 격리 + priced EOD spread-aware slippage.

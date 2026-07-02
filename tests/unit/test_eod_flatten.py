@@ -143,3 +143,27 @@ def test_eod_untouches_swing_pending(tmp_path):
     assert armed and "000660" in book.pending_limits
     book.consider_eod(_CUT_NOW, {"000660": _snap("000660")})
     assert "000660" in book.pending_limits  # 스윙 눌림은 유지
+
+
+def test_eod_flatten_spread_aware_slippage(tmp_path):
+    # Q2 검수 S3 fidelity: priced EOD 청산은 호가(bid/ask) 있으면 spread-aware slippage(flat 아님).
+    book = ShadowBook(
+        tmp_path, run_id="counterfactual-20260706-eodslip",
+        session_date=market_trading_date("KR", _ENTRY_NOW), apply_slippage=True,
+    )
+    assert _enter(book, "005930", "INTRADAY_ORB")
+    # 호가 있는 스냅샷(bid 70900/ask 71100 → half-spread 100/71000 ≈ 14bps + taker)
+    snap = PriceSnapshot(
+        symbol="005930", ts_iso="2026-07-06T06:30:00+00:00", price=71000.0, bid=70900.0, ask=71100.0,
+    )
+    book.consider_eod(_CUT_NOW, {"005930": snap})
+    assert "005930" not in book.positions
+    events = []
+    for path in trade_event_partition_paths(tmp_path):
+        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    # FILL 2개(진입 ~72000↑·청산 <71000). 청산 = 최저가 fill: 매도 체결가 < 관측가(71000)
+    # → spread-aware slippage(half-spread+taker) 적용 확인.
+    fill_prices = [e["payload"]["price_krw"] for e in events if e["event_type"] == "FILL"]
+    assert len(fill_prices) == 2
+    assert min(fill_prices) < 71000.0  # 청산(매도·관측가 아래)
+    assert max(fill_prices) >= 72000.0  # 진입(매수·관측가 위)
