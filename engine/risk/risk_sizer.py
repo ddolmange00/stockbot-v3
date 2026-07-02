@@ -118,11 +118,10 @@ class SizingParams:
     # 내릴 수 있다(진짜 zone 이탈 vs wick 구분). ConfluenceParams.tolerance_atr_mult(0.5)와 동일 스케일
     # 재사용(zone 폭<=0.5 ATR과 정합). lowering-only(stop을 절대 올리지 않음). >=0(0=zone 하단 정각).
     zone_stop_buffer_atr: float = 0.5
-    # S0D-D0(flow/13, 2026-07-03): 구조 스톱(structure_stop) 배치용. 구조 하단 아래 버퍼(stop-hunt·
-    # 위꼬리 흡수·research S0D-01 Bulkowski 0.3~0.5 중앙 0.4) + 최소 스톱 거리(구조가 진입가에 너무
-    # 가까울 때 과타이트 방지 — entry - floor_mult*ATR). 둘 중 넓은(낮은) 쪽 채택. env 노출.
+    # S0D-D0(flow/13, 2026-07-03): 구조 스톱(structure_stop) 배치 시 구조 하단 아래 버퍼(stop-hunt·
+    # 위꼬리 흡수·research S0D-01 Bulkowski 0.3~0.5 중앙 0.4). 이 버퍼가 곧 진입가 대비 최소거리
+    # 보장자(size_long 참조 — 별도 ATR floor 는 buffer 와 잉여라 미도입·FINDING-1). env 노출.
     structure_buffer_atr: float = 0.4
-    structure_floor_atr_mult: float = 0.3
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이므로 risk%/notional%는 boot에서 범위검증(<=0이면 무포지션/음수 사이징,
@@ -146,17 +145,12 @@ class SizingParams:
             raise ValueError(
                 f"zone_stop_buffer_atr must be a finite number >= 0, got {self.zone_stop_buffer_atr!r}"
             )
-        # S0D-D0: structure_buffer_atr >= 0(0=구조 하단 정각), structure_floor_atr_mult > 0(최소
-        # 스톱 거리는 양수여야 floor 로서 의미 — 0/음수면 floor 가 entry 이상이 되어 무효).
+        # S0D-D0: structure_buffer_atr >= 0(0=구조 하단 정각 stop). 음수/비유한이면 stop 을 구조 위로
+        # 올려 의도와 어긋남 → boot fail-loud.
         if not (isinstance(self.structure_buffer_atr, (int, float))
                 and math.isfinite(self.structure_buffer_atr) and self.structure_buffer_atr >= 0):
             raise ValueError(
                 f"structure_buffer_atr must be a finite number >= 0, got {self.structure_buffer_atr!r}"
-            )
-        if not (isinstance(self.structure_floor_atr_mult, (int, float))
-                and math.isfinite(self.structure_floor_atr_mult) and self.structure_floor_atr_mult > 0):
-            raise ValueError(
-                f"structure_floor_atr_mult must be a finite number > 0, got {self.structure_floor_atr_mult!r}"
             )
 
 
@@ -175,8 +169,8 @@ class SizingResult:
     reason: str | None     # set when qty==0 (why no position), else None
     # S0D-D0(flow/13, 2026-07-03): 실제로 어느 기준으로 stop이 배치됐나 — cohort 측정축.
     # "atr_tier"(순수 tier ATR) / "atr_tier+floor"(support_floor lowering 발동) /
-    # "structure"(구조-버퍼 binding) / "structure_floor"(구조가 너무 타이트 → ATR floor cap binding).
-    # additive·default "atr_tier"(기존 생성자 무변경).
+    # "structure"(구조 하단-버퍼 기반) / "scenario_stop"(shadow legacy 경로). additive·default
+    # "atr_tier"(기존 생성자 무변경).
     stop_basis: str = "atr_tier"
 
     @property
@@ -248,17 +242,19 @@ class RiskSizer:
         stop_distance = atr_mult * atr
         stop_loss = entry_price - stop_distance
         stop_basis = "atr_tier"
-        # S0D-D0: 구조 스톱 경로(structure_stop 유효 시). 구조 하단-버퍼 vs 최소거리 floor 중 넓은 쪽
-        # (낮은 값). 구조가 진입가 위/비유한/<=0 이면 무시 → 순수 tier ATR 경로(honest fallback).
+        # S0D-D0: 구조 스톱 경로(structure_stop 유효 시). stop = 구조 하단 - buffer*ATR.
+        # ⚠️ buffer 자체가 최소거리 보장자: entry-stop = (entry-structure) + buffer*ATR >= buffer*ATR
+        # (structure<entry 가드) → stop 은 항상 buffer*ATR 이상 진입가 아래(과타이트 방지). 별도 ATR
+        # floor 는 buffer 와 잉여(v3-safety-reviewer FINDING-1 대수증명: buffer>=floor_mult 면 사문) →
+        # 제거. 구조가 진입가에 근접하는 전략(D3 pullback)에서 별도 최소거리가 필요하면 그때 재도입
+        # (원칙 D — 소비자 없는 기제 선제 배선 금지). 구조가 진입가 위/비유한/<=0 이면 무시 → tier ATR.
         if (
             structure_stop is not None
             and math.isfinite(structure_stop)
             and 0.0 < structure_stop < entry_price
         ):
-            stop_structure = structure_stop - self._p.structure_buffer_atr * atr
-            stop_floor_cap = entry_price - self._p.structure_floor_atr_mult * atr
-            stop_loss = min(stop_structure, stop_floor_cap)  # 롱: 낮은 값 = 넓은 쪽(최소거리 보장)
-            stop_basis = "structure" if stop_structure <= stop_floor_cap else "structure_floor"
+            stop_loss = structure_stop - self._p.structure_buffer_atr * atr
+            stop_basis = "structure"
         # 지지 zone stop floor(L2): support_floor(zone_lo)이 유효하면 stop을 zone 하단 - 버퍼까지
         # 내릴 수 있다(LOWERING-ONLY: ATR stop보다 깊을 때만 채택, 절대 위로 안 올림 = 진입 시점 초기
         # stop 선택일 뿐 "SL 올리기만" 위반 아님). support_floor가 비유한/<=0/>=entry면 무시 — zone이

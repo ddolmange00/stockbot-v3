@@ -4012,11 +4012,8 @@ def main(argv: list[str] | None = None) -> None:
         zone_stop_buffer_atr=settings.get_float(
             "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
         ),
-        # S0D-D0: 구조 스톱 버퍼·ATR 최소거리 floor (observe 와 SAME env·단일소스).
+        # S0D-D0: 구조 스톱 버퍼 (order_loop/observe SAME env·단일소스).
         structure_buffer_atr=settings.get_float("STRUCTURE_BUFFER_ATR", _sz_def.structure_buffer_atr),
-        structure_floor_atr_mult=settings.get_float(
-            "STRUCTURE_FLOOR_ATR_MULT", _sz_def.structure_floor_atr_mult
-        ),
     )
     _stale_def = StaleProtectionParams()
     stale_protection = StaleProtectionParams(

@@ -315,6 +315,7 @@ class EntryEvalRow:
             "invalidated": self.invalidated,
             "invalidation_fired": list(self.invalidation_fired),
             "invalidation_skipped": list(self.invalidation_skipped),
+            "structure_stop": self.structure_stop,  # S0D-D0 telemetry(FINDING-2)
         }
 
 
@@ -1677,11 +1678,8 @@ def main(argv: list[str] | None = None) -> None:
         zone_stop_buffer_atr=settings.get_float(
             "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
         ),
-        # S0D-D0: 구조 스톱 버퍼·ATR 최소거리 floor (order_loop 과 SAME env·단일소스).
+        # S0D-D0: 구조 스톱 버퍼 (order_loop/observe SAME env·단일소스).
         structure_buffer_atr=settings.get_float("STRUCTURE_BUFFER_ATR", _sz_def.structure_buffer_atr),
-        structure_floor_atr_mult=settings.get_float(
-            "STRUCTURE_FLOOR_ATR_MULT", _sz_def.structure_floor_atr_mult
-        ),
     )
     shadow_book = ShadowBook(
         runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)

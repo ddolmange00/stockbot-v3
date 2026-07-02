@@ -292,7 +292,6 @@ def test_risk_multiplier_invalid_is_no_entry():
 def test_structure_defaults():
     p = SizingParams()
     assert p.structure_buffer_atr == 0.4
-    assert p.structure_floor_atr_mult == 0.3
 
 
 def test_structure_stop_none_byte_identical():
@@ -305,8 +304,8 @@ def test_structure_stop_none_byte_identical():
 
 
 def test_structure_stop_binding_widens_stop_below_tier():
-    # entry=10000·atr=300·mega(1.0) → atr_stop=9700. structure_stop=9500(orb_low)
-    # → structure=9500-0.4*300=9380 vs floor_cap=10000-0.3*300=9910. min=9380(structure binding).
+    # entry=10000·atr=300·mega(1.0). structure_stop=9500(orb_low) → stop=9500-0.4*300=9380.
+    # buffer 가 곧 최소거리 보장(entry-stop=620=0.5+0.4=... = (10000-9500)+120 >= buffer*ATR).
     s = _sizer(max_position_pct=1000.0).size_long(
         entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", structure_stop=9_500)
     assert s.stop_loss == 9_380.0
@@ -314,16 +313,13 @@ def test_structure_stop_binding_widens_stop_below_tier():
     assert s.stop_basis == "structure"
 
 
-def test_structure_floor_cap_binds_when_structure_too_tight():
-    # structure_stop=9950(entry 바로 밑) → structure=9950-0.4*300=9830 vs floor_cap=9910.
-    # min=9830? 9830<9910 → structure binding. 더 타이트하려면 structure_stop을 entry에 더 붙임.
-    # structure_stop=9990 → structure=9990-120=9870 vs floor_cap=9910 → 9870 (still structure).
-    # floor cap이 binding하려면 structure-buffer > floor_cap: structure_stop=9995,buffer작게.
-    s = _sizer(max_position_pct=1000.0, structure_buffer_atr=0.0).size_long(
+def test_structure_buffer_is_minimum_distance_guarantee():
+    # 구조가 진입가에 근접해도 buffer 가 최소거리 보장: entry-stop >= buffer*ATR (별도 floor 불요).
+    # entry=10000·atr=300·structure_stop=9990(거의 entry) → stop=9990-120=9870, dist=130 >= 0.4*300=120.
+    s = _sizer(max_position_pct=1000.0).size_long(
         entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", structure_stop=9_990)
-    # structure=9990-0=9990 vs floor_cap=10000-0.3*300=9910 → min=9910 (floor cap binding, 과타이트 방지)
-    assert s.stop_loss == 9_910.0
-    assert s.stop_basis == "structure_floor"
+    assert s.stop_loss == 9_870.0 and s.stop_basis == "structure"
+    assert (10_000 - s.stop_loss) >= 0.4 * 300  # buffer 최소거리
 
 
 def test_structure_stop_above_entry_falls_back_to_tier():
@@ -368,4 +364,4 @@ def test_structure_params_validation():
     with pytest.raises(ValueError):
         SizingParams(structure_buffer_atr=-0.1)
     with pytest.raises(ValueError):
-        SizingParams(structure_floor_atr_mult=0.0)  # floor는 양수여야 의미
+        SizingParams(structure_buffer_atr=float("nan"))
