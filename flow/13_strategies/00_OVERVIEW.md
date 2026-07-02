@@ -38,7 +38,7 @@
 
 | ID | 전략 | 현 playbook 매핑 | 상태 | enabled |
 |---|---|---|---|---|
-| **S00** | **공통 기반**: graded conviction 사이징 + StrategySpec 1급화 + 관리 차등 훅 | (전략 전체 선결) | 🔍 자료조사 ✅(4축)→📐 plan | — |
+| **S00** | **공통 기반**: graded conviction 사이징 + StrategySpec 1급화 + 관리 차등 훅 | (전략 전체 선결) | 📐 plan ✅(P0~P5·`S00_common/plan/01_s00_plan.md`)→🔨 구현 | — |
 | S01 | ORB 돌파 (개장 레인지 돌파 단타) | INTRADAY_ORB | ⬜ | true |
 | S02 | VWAP 리클레임 (단타 회복 매수) | INTRADAY_VWAP_RECLAIM | ⬜ | true |
 | S03 | 눌림목 매수 (지지 되돌림, 단타/스윙) | INTRADAY_PULLBACK_RETEST / SWING_PULLBACK_BUY | ⬜ | true |
@@ -72,8 +72,10 @@
   KOSPI200 daytime reversal(KR 1차) = 대형주 갭 fade 지지.
 - **④레짐 컨텍스트**: vol-targeting이 학술 최강(1순위 배선·Sharpe ~2배)·BEAR=돌파 ×0.5~0.7 감쇠
   (0 금지·소프트만)·주도 섹터 ×1.1~1.3·테마 클러스터 2번째부터 사이징 체감·수급=스윙만(일간 ≈0).
-- **plan 결정 대기 항목**: C급 처리(scout floor vs REJECT — ②와 ① 상충)·ORB 5분 병행 방식·
-  conviction 등급 입력 셋(등급 판정 결정론 규칙).
+- **plan 확정(2026-07-02·`S00_common/plan/01_s00_plan.md`)**: C급=scout floor 0.5×(REJECT 아님 —
+  死의 나선 차단·shadow 비용 가상)·ORB 5분=S01 이관·등급 입력 5축(confluence·rvol밴드·trend·확장도·
+  레짐 정합, 전부 실존 신호) 결정론 점수→A/B/C. 페이즈 P0(왜곡 제거)→P1(StrategySpec overlay)→
+  P2(등급 사이징=rr_ratio 버그 구조 해소)→P3(vol-target+레짐 소프트 곱셈 체인)→P4(관리 차등 훅)→P5(검수).
 
 ## 4. 근거 문서
 

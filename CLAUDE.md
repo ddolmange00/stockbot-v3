@@ -65,7 +65,13 @@ Kelly=¼ ceiling만·±30% 갭 명목 캡 ≤10%·VI 슬리피지) ③진입 기
 유지 판정·**ORB 15분→5분 1차 반박=수정 검토 1순위**·갭=ATR 배수·KOSPI200 daytime reversal KR 1차)
 ④레짐 컨텍스트(vol-targeting 학술 최강=1순위 배선·BEAR 돌파 ×0.5~0.7 소프트 감쇠·주도섹터 ×1.1~1.3·
 테마 클러스터 사이징 체감·수급=스윙만). plan 결정 대기: C급 scout-floor vs REJECT 상충·ORB 5분 병행
-방식·등급 입력 셋. **다음 = S00 구현계획(plan) 작성**. 검수=self-reviewed, no cross-model(조사·문서만).
+방식·등급 입력 셋. **S00 plan ✅**(`flow/13_strategies/S00_common/plan/01_s00_plan.md` — 결정 3건 확정:
+C급=scout floor 0.5×·ORB 5분=S01 이관·등급 입력 5축[confluence/rvol밴드/trend/확장도/레짐정합, 전부 실존
+신호 grep 확인] 결정론 점수→A/B/C. 페이즈: P0 왜곡제거[shadow 리스크게이트+MTF/sector 상수+risk_flags]→
+P1 StrategySpec overlay[enabled=true 기본·Position strategy_id]→P2 등급 사이징[base 0.5%·A/B/C=1.5/1.0/
+0.5×·rr_ratio 반토막 버그 구조 해소·shadow parity 단일소스]→P3 vol-target 12%+레짐 소프트 곱셈 체인
+clamp[0.25,2.0]→P4 관리 차등 훅→P5 deep-review order-path 최상+result.md. env 노브 7종 전부 prior).
+**다음 = P0 구현 착수**. 검수=self-reviewed, no cross-model(조사·문서만).
 
 **[2026-07-02 시스템 전면감사(5축 병렬) + measure-first 정책 전면 폐기 집행 (대표님 지시·완료 `a17f9f8`)]**
 **①전면감사**: 5 병렬 감사(진입경로·전략구조·스캐너점수·하드코딩·측정폐회로) — 핵심 적출: 검증된 선별 알파=scout v0
