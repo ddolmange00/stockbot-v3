@@ -4,7 +4,20 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-02 알파-살 S00 자료조사 완료 — flow/13_strategies 전략 레이어 신설 (대표님 착수 확정·기록 계약)]**
+현재: **[2026-07-03 S00 완료 🟢 — StrategySpec 1급화 + graded conviction 사이징 P0~P5 전 완결 (/loop 자율·cron)]**
+flow/13 S00 구현 완료(`result.md` 박제): **P0** 왜곡 제거(shadow 리스크게이트·MTF/sector 상수·disclosure 생산)
+→ **P1** StrategySpec(S01~S08 레지스트리·enabled=true 기본·STRATEGY_DISABLED 격리=진입만·strategy_id 관통)
+→ **P2** graded conviction(4축 결정론→A/B/C·base 0.5%x{1.5/1.0/0.5}·**rr_ratio 상시 반토막 버그 구조 해소**·
+order/shadow 단일 순수함수 parity·grade_cohorts 측정축) → **P3** 컨텍스트 체인(vol-targeting 12% x 레짐x전략
+0.6/0.8·clamp[0.25,2.0]=실효 리스크 [0.125,1.0]% 산술 검증) → **P4** 전략별 ManageParams resolve 훅 →
+**P5** 검수(v3-safety-reviewer PASS·6건 수정[strategy_id 라이브 영속 왕복 등]·deep-review 66agent 6렌즈
+r1 전부 could-not-break·refute 단계 세션한도 유실→메인 직접 대조 대체[정직 표기]·narrow x2 TRUE·r1 채택 4 수정).
+커밋 체인 dd563ee→f1f947e→5d1f673→5448a8d→2a4bb83→07f63a5→3900896→650b6a6. **pytest 4653→4687(+34)·lint clean·
+전 커밋 green.** env 노브 15종 전부 문헌 prior(출처)·shadow cohort 조정 체크포인트 등록(등급 net-R 단조성 A>B>C).
+검수=self-reviewed, no cross-model(잔여: deep-review refute 미실행 명기). **다음 = shadow 가동으로 S00 조정 데이터
+수집 + S01(ORB·research 절반 완료) 착수.**
+
+**[2026-07-02 알파-살 S00 자료조사 완료 — flow/13_strategies 전략 레이어 신설 (대표님 착수 확정·기록 계약)]**
 대표님 지시: 전략별 research→plan→result 3단이 flow 한 폴더 정독으로 보이게. **flow/13_strategies/ 신설**:
 00_OVERVIEW(전략 카탈로그 S00~S08·StrategySpec 계약·enabled=true 기본) + S00_common/research/ 4축 적재.
 **S00 자료조사 4축 ✅**(병렬 researcher·출처 인용·1차/2차 구분): ①크립토 자매봇(/Users/ljm/CRYPTO_PROJECT
