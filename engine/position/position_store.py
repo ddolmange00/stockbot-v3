@@ -85,6 +85,7 @@ def _position_to_dict(p: Position) -> dict[str, object]:
         "high_water_price": p.high_water_price,
         "state": p.state.value,
         "strategy_id": p.strategy_id,  # P4(flow/13 S00): 재시작 시 전략별 manage 라벨 보존(S2-1)
+        "structure_lo": p.structure_lo,  # S0D-D1: 선제 손절 기준 구조 레벨(진입 동결 보존)
     }
 
 
@@ -102,6 +103,7 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
             high_water_price=float(d["high_water_price"]),  # type: ignore[arg-type]
             state=PositionState(str(d["state"])),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
+            structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
         )
     except (KeyError, TypeError, ValueError, PositionError) as exc:
         # A persisted position that cannot be reconstructed into a VALID Position is
@@ -140,6 +142,8 @@ class OpenBuyIntent:
     # P4(flow/13 S00): crash-window rebuild 가 전략별 manage 라벨을 잃지 않게 intent 에 운반(S2-2).
     # Optional(None) = 구 intent 하위호환 — rebuild 시 글로벌 manage(안전 방향).
     strategy_id: str | None = None
+    # S0D-D1: 선제 손절 기준 구조 레벨 — crash-window rebuild 시 Position 으로 운반(진입 동결 보존).
+    structure_lo: float | None = None
 
     def __post_init__(self) -> None:
         if not self.order_id.strip():
@@ -170,6 +174,7 @@ class OpenBuyIntent:
             "broker_order_no": self.broker_order_no,
             "commit_price": self.commit_price,
             "strategy_id": self.strategy_id,
+            "structure_lo": self.structure_lo,
         }
 
 
@@ -187,6 +192,7 @@ def _open_buy_from_dict(d: Mapping[str, object]) -> OpenBuyIntent:
             broker_order_no=None if odno is None else str(odno),
             commit_price=None if commit is None else float(commit),  # type: ignore[arg-type]
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
+            structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise StateStoreError(f"corrupt persisted open-buy intent: {exc}") from exc

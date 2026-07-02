@@ -66,6 +66,7 @@ class ExitReason(StrEnum):
     TAKE_PROFIT = "TAKE_PROFIT"                        # 사전 target/R 도달(exit_tier로 leg 구분)
     TIME_STOP = "TIME_STOP"                            # max bars/days 초과(V3 미구현 — enum 예약)
     SIGNAL_INVALIDATION = "SIGNAL_INVALIDATION"        # thesis 무효화(flow/09 invalidation 연계)
+    ANTICIPATORY_STOP = "ANTICIPATORY_STOP"            # S0D-D1: 구조(지지) 확정 붕괴 → 스톱 前 선제청산
     SESSION_FORCED_FLAT = "SESSION_FORCED_FLAT"        # 장 마감 강제청산(DAY 스타일)
     RISK_GOVERNOR_FLATTEN = "RISK_GOVERNOR_FLATTEN"    # kill-switch/daily-loss/gross cap/DD breaker
     DATA_STALE_FORCED_EXIT = "DATA_STALE_FORCED_EXIT"  # quote/bar age > threshold

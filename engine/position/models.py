@@ -93,6 +93,10 @@ class Position:
     # P1(flow/13 S00): 이 포지션을 연 전략 id(STRATEGY_REGISTRY·예 "S01_orb"). None = 미상(구
     # 포지션/미배선 경로) — P4 전략별 관리 오버라이드의 조인 키(None=글로벌 ManageParams).
     strategy_id: str | None = None
+    # S0D-D1(flow/13, 2026-07-03): 선제 손절 기준 구조(지지) 레벨 — 진입 시점 동결(stop_source 레벨·
+    # 예 orb_low). 이 레벨을 확정 이탈하면 실제 스톱(레벨-버퍼) 前 선제 청산. None = 미적용(구조 스톱
+    # 아닌 전략·구 포지션). initial_stop 과 별개(stop 은 레벨-버퍼, structure_lo 는 레벨 자체).
+    structure_lo: float | None = None
 
     def __post_init__(self) -> None:
         for name, val in (

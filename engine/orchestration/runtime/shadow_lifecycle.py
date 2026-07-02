@@ -24,13 +24,18 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
 from engine.entry.entry_decider import TriggerIntent
 from engine.entry.limit_reaper import ReapTrigger, decide_stale_timeout
 from engine.exit_attribution import TradeJournalWriter, map_exit_reason
+from engine.position.anticipatory_exit import (
+    AnticipatoryParams,
+    AnticipatoryState,
+    evaluate_anticipatory_exit,
+)
 from engine.position.eod_flatten import EodFlattenParams, eod_flatten_due
 from engine.position.models import (
     ManageContext,
@@ -146,6 +151,9 @@ class ShadowPosition:
     # leg 충돌 방지 ②emit-before-persist 크래시 후 재시작 replay 가 같은 leg→같은 id→build_closed_trades dedup
     # (관측가 변동에도 이중계상 0). persist 실패 시 in-memory 증분 유실→재시작 후 replay 가 같은 seq 재생산(결정론).
     exit_leg_seq: int = 0
+    # S0D-D1: 선제 손절 상태(연속 이탈 streak·breach 수·직전 below). priced 틱마다 전이. D7 영속(재시작
+    # 시 conservative 재축적). structure_lo 는 position.structure_lo(진입 동결).
+    anticipatory: AnticipatoryState = field(default_factory=AnticipatoryState)
 
 
 class ShadowBook:
@@ -174,6 +182,7 @@ class ShadowBook:
         cumulative_drawdown_limit_pct: float | None = None,
         max_gross_exposure_pct: float | None = None,
         eod_flatten_params: EodFlattenParams | None = None,
+        anticipatory_params: AnticipatoryParams | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -232,6 +241,8 @@ class ShadowBook:
         self._stale_proximity_r = float(stale_proximity_r)
         # S01-Q2: 단타 전략 장마감 강제청산 컷오프(15:19). None=기본. observe main 이 env EOD_FLATTEN_HHMM 주입.
         self._eod_params = eod_flatten_params or EodFlattenParams()
+        # S0D-D1: 선제 손절 게이트 임계(confirm_polls/rvol_min/enabled). observe main 이 env 주입.
+        self._anticipatory_params = anticipatory_params or AnticipatoryParams()
         # P0-1(슬라이스 2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD /
         # gross-exposure. None = RiskParams default(단일 소스·max_positions 와 동형). observe main() 이
         # order_loop 과 같은 env(DAILY_LOSS_LIMIT_PCT 등)를 주입 → 게이트 없인 shadow net-R 이 실계좌 대비
@@ -415,6 +426,7 @@ class ShadowBook:
         entry_fill = arrival * (1.0 + self._market_slippage_frac(snapshot))  # MARKET BUY: 관측가↑
         prov = self._provenance(candidate)
         prov["stop_basis"] = stop_basis  # S0D-D0: cohort 측정축(구조 vs ATR)
+        prov["structure_lo"] = structure_stop  # S0D-D1: 선제 손절 기준 레벨(진입 동결)
         if conviction is not None:
             prov["conviction"] = dict(conviction)  # P2: 등급 provenance(ENTRY_SNAPSHOT feature 스탬프)
         return self._open(prov, entry_price=entry_fill, stop=stop, qty=qty, now=now)
@@ -539,7 +551,8 @@ class ShadowBook:
         if blocked is not None:
             log.info("shadow_arm_risk_blocked", extra={"symbol": sym, "reason": blocked})
             return False
-        _prov = {**self._provenance(candidate), "stop_basis": stop_basis}  # S0D-D0 측정축
+        _prov = {**self._provenance(candidate), "stop_basis": stop_basis,
+                 "structure_lo": structure_stop}  # S0D-D0 측정축 + D1 선제손절 레벨(진입 동결)
         if conviction is not None:
             _prov["conviction"] = dict(conviction)
         self.pending_limits[sym] = PendingLimit(
@@ -628,6 +641,7 @@ class ShadowBook:
         # P1(flow/13 S00): primary playbook → strategy_id 스탬프(P4 전략별 관리 조인 키). 미등록/부재=None.
         _playbooks = prov.get("allowed_playbooks") or []
         _strat = resolve_strategy(str(_playbooks[0])) if _playbooks else None
+        _struct_lo = prov.get("structure_lo")  # S0D-D1: 선제 손절 기준 레벨(진입 동결·None=미적용)
         try:
             pos = Position(
                 run_id=self._run_id,
@@ -641,6 +655,7 @@ class ShadowBook:
                 high_water_price=entry_price,
                 state=PositionState.INITIAL_RISK,
                 strategy_id=_strat.strategy_id if _strat is not None else None,
+                structure_lo=float(_struct_lo) if isinstance(_struct_lo, (int, float)) else None,
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 배치 보호 skip + 경고
             log.warning("shadow_entry_build_skip", extra={"symbol": sym, "error": repr(exc)})
@@ -701,6 +716,7 @@ class ShadowBook:
             "high_water_price": pos.high_water_price,
             "state": pos.state.value,
             "strategy_id": pos.strategy_id,  # P1: 전략별 관리 조인 키(D7 왕복 보존)
+            "structure_lo": pos.structure_lo,  # S0D-D1: 선제 손절 기준 레벨(진입 동결 보존)
         }
 
     @staticmethod
@@ -718,6 +734,7 @@ class ShadowBook:
             high_water_price=float(d["high_water_price"]),  # type: ignore[arg-type]
             state=PositionState(str(d["state"])),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
+            structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
         )
 
     def _persist(self) -> None:
@@ -735,6 +752,7 @@ class ShadowBook:
                         "staleness": sp.staleness,  # 2.6-② blind 카운터(재시작 생존)
                         "last_seen_price": sp.last_seen_price,
                         "exit_leg_seq": sp.exit_leg_seq,  # 2.6-⑤ 결정론 leg id 시퀀스
+                        "anticipatory": sp.anticipatory.to_dict(),  # S0D-D1 선제손절 상태
                     }
                     for sym, sp in self.positions.items()
                 },
@@ -794,6 +812,7 @@ class ShadowBook:
                         staleness=int(rec.get("staleness", 0)),
                         last_seen_price=float(_lsp) if _lsp is not None else None,
                         exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
+                        anticipatory=AnticipatoryState.from_dict(rec.get("anticipatory")),  # D1
                     )
                 except (KeyError, ValueError, TypeError, PositionError) as exc:
                     log.warning(
@@ -1047,6 +1066,39 @@ class ShadowBook:
                 log.warning("shadow_eod_reap_failed", extra={"symbol": symbol, "error": repr(exc)})
         if reaped:
             self._persist()
+
+    # ------------------------------------------------------------------ S0D-D1: 선제 손절
+    def consider_anticipatory(
+        self, symbol: str, snapshot: PriceSnapshot, raw_rvol: float | None, *, now: datetime
+    ) -> None:
+        """보유 포지션 1건에 선제 손절 판정(구조 붕괴 확정 시 실제 스톱 前 청산). manage(stop_hit) 이후
+        호출 — stop 이미 hit 이면 그 틱에 manage 가 청산해 여기 도달 안 함(band = stop < price < structure_lo).
+        structure_lo(진입 동결·position.structure_lo) 없으면 판정기가 HOLD(미적용). EXIT → SESSION 아닌
+        ANTICIPATORY_STOP 로 완전청산(alpha_eligible·spread-aware slippage). state 는 매 틱 영속.
+
+        **측정(counterfactual)**: 별도 스탬프 불요 — cohort 가 ANTICIPATORY_STOP net-R vs
+        PROTECTIVE_STOP_HIT net-R 를 exit 사유로 분리 집계, saved-R 은 (exit_price - initial_stop)/psr
+        로 기존 기록(ENTRY_SNAPSHOT stop + exit FILL)에서 재구성(중복 데이터 0·honest)."""
+        sp = self.positions.get(symbol)
+        if sp is None:
+            return
+        price = snapshot.price
+        should_exit, new_state, _reason = evaluate_anticipatory_exit(
+            sp.anticipatory,
+            price=price,
+            structure_lo=sp.position.structure_lo,
+            raw_rvol=raw_rvol,
+            params=self._anticipatory_params,
+        )
+        sp.anticipatory = new_state
+        if should_exit:
+            self._rotate_partition(now)
+            self._force_full_exit(
+                symbol, sp, exit_price=price, reason=ExitReason.ANTICIPATORY_STOP,
+                now=now, snapshot=snapshot,
+            )
+        else:
+            self._persist()  # streak/breach 카운터 영속(재시작 생존)
 
     def _force_full_exit(
         self, symbol: str, sp: ShadowPosition, *, exit_price: float, reason: ExitReason, now: datetime,

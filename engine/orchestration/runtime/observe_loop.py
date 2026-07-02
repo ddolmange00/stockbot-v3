@@ -102,6 +102,7 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
 )
+from engine.position.anticipatory_exit import AnticipatoryParams
 from engine.position.eod_flatten import parse_eod_flatten_params
 from engine.position.models import ManageParams
 from engine.risk.kill_switch import read_active
@@ -727,6 +728,7 @@ def observe_once(
             _run_shadow_step(
                 shadow_book, candidates, entry_evals, snapshots, now or utc_now(),
                 session_open=_shadow_session_open(obs, now or utc_now()),
+                indicators=obs.indicators,  # S0D-D1: 보유 심볼 rvol 산출(선제 손절 거래량 게이트)
             )
         except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
             log.warning("shadow_step_failed", extra={"error": repr(exc)})
@@ -756,6 +758,7 @@ def _run_shadow_step(
     now: datetime,
     *,
     session_open: bool = True,
+    indicators: IndicatorFeed | None = None,
 ) -> None:
     """One counterfactual-shadow tick: manage held shadow positions, then open new would_trigger ones.
 
@@ -788,10 +791,18 @@ def _run_shadow_step(
     # 1) manage/exit (protect first) — list() snapshot: consider_manage may del the symbol on full close.
     #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection: 연속 blind 카운트,
     #    danger-zone 지속 시 선제 flatten — order_loop _stale_protection 미러). 둘 다 session 무관(보호 경로).
+    def _manage_then_anticipatory(sym: str, snap: PriceSnapshot) -> None:
+        shadow_book.consider_manage(sym, snap, now=now)
+        # S0D-D1: manage(stop_hit) 후 여전히 보유 중이면 선제 손절 판정(band: stop < price < structure_lo).
+        # rvol = 라이브 producer(보유 심볼은 후보 아닐 수 있어 dry-run 산출 재사용 불가·직접 조회).
+        if sym in shadow_book.positions:
+            rvol = indicators.get_rvol(sym, today_volume=snap.volume) if indicators is not None else None
+            shadow_book.consider_anticipatory(sym, snap, rvol, now=now)
+
     for sym in list(shadow_book.positions):
         snap = snapshots.get(sym)
         if snap is not None and snap.has_finite_price():
-            _guard(sym, lambda sym=sym, snap=snap: shadow_book.consider_manage(sym, snap, now=now))
+            _guard(sym, lambda sym=sym, snap=snap: _manage_then_anticipatory(sym, snap))
         else:
             _guard(sym, lambda sym=sym: shadow_book.consider_stale(sym, now=now))
     # 2) pending resting-limit fills/reaps (order_loop resting-LIMIT mirror) — evaluate BEFORE new arms so
@@ -1721,6 +1732,12 @@ def main(argv: list[str] | None = None) -> None:
         ),
         # S01-Q2: 단타 전략 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). order_loop 과 SAME env.
         eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
+        # S0D-D1: 선제 손절 게이트(구조 붕괴 확정 시 스톱 前 청산). order_loop 과 SAME env.
+        anticipatory_params=AnticipatoryParams(
+            enabled=settings.get_bool("ANTICIPATORY_EXIT_ENABLED", True),
+            confirm_polls=settings.get_int("ANTICIPATORY_CONFIRM_POLLS", AnticipatoryParams().confirm_polls),
+            rvol_min=settings.get_float("ANTICIPATORY_RVOL_MIN", AnticipatoryParams().rvol_min),
+        ),
     )
 
     run_observe_loop(
