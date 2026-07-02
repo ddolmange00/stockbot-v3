@@ -2,7 +2,7 @@
 
 > ⛔ **Codex 비활성 (2026-06-28·[[feedback-no-codex-20260628]])**: 검수=자체 스택 단독. **`.claude/commands/codex-*.md`(5)·`gpt-structure.md` 삭제됨(2026-07-02)** — 체크리스트는 verifier 본문(§2·§핵심검사)으로 흡수. 검수 슬래시 잔존 = `deep-review`·`verdict`·`indie-review`(ollama 보조)·`gemini-review`(비-codex·유료 시 가산).
 
-> 색인일 뿐 권위 아님. 각 에이전트의 기준 SSOT 는 본문에 링크된 원본(`CHECKS.md`·`codex-*` 슬래시·`v3-quant-design` 스킬·`PROFILE.yaml`)이다. README 는 카탈로그·호출 매핑만.
+> 색인일 뿐 권위 아님. 각 에이전트의 기준 SSOT 는 본문에 링크된 원본(`CHECKS.md`·verifier 본문 인라인 체크리스트·`v3-quant-design` 스킬·`PROFILE.yaml`)이다. README 는 카탈로그·호출 매핑만.
 
 > **🔗 aibrain 통일 표준 상속(2026-07-02):** 규율·원형·소환·검수·파이프라인 = `~/aibrain/main/agents/`(DOCTRINE·ROLES·DISPATCH·REVIEW·deep-review.js) + `~/aibrain/main/instructions/PIPELINE.md`. **전역 에이전트**(모든 프로젝트 자동 소환) `~/.claude/agents/`: `researcher`(자료조사·리서치CLI wield)·`code-reviewer`(적대 정확성 리뷰)·`test-auditor`(테스트 빈틈) — 범용. **아래 V3 코드화 에이전트(`v3-safety-reviewer`·`v3-quant-verifier`)는 도메인 특화라 전역이 대체 못 함**(보존, 이름충돌 시 프로젝트 우선). 5단계 파이프라인 자료조사=researcher(전역), 검수=code-reviewer/test-auditor(전역)+v3-*(도메인).
 

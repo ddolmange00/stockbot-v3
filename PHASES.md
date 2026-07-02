@@ -2,7 +2,7 @@
 
 > 이 파일 = **뼈대 통합 트랙 진행도**(한눈에). 뼈대 SSOT = [`flow/00_OVERVIEW.md`](flow/00_OVERVIEW.md).
 > 진행 커서(이번 턴·baseline) = `aibrain/state/STATUS.md`. 완료 근거·과거 트랙 = [`docs/phases_archive.md`](docs/phases_archive.md).
-> 마지막 업데이트: 2026-06-26 (engine/ 재배치 트랙 진척 반영·STATUS 커서 동기화). 표 = STATUS.md가 명시 assert한 완료만 반영.
+> 마지막 업데이트: 2026-07-02 (AI-OS 전면감사 중 동기화 — 10·11·12 완료 반영·Codex 문구 제거). 표 = STATUS.md가 명시 assert한 완료만 반영.
 
 ## 🎯 목표 (단 하나)
 
@@ -20,7 +20,7 @@
 
 ## 🦴 뼈대 통합 진행도 (flow 12단계)
 
-> 각 stage 워크플로우 = 자료조사 → 구현계획 → 갈아엎기 → 검수(Codex+자체 둘 다) → 보완 → 재검수.
+> 각 stage 워크플로우 = 자료조사 → 구현계획 → 갈아엎기 → 검수(자체 스택 단독 — deep-review+narrow-verifier·⛔Codex 영구중단 2026-06-28) → 보완 → 재검수.
 > 상태: ⬜대기 · 🔄진행(봇-off ✅·attended 잔여) · ✅완료(봇-off 소진).
 > ⚠️ 진척은 **engine/ 12단계 재배치 트랙**(2026-06-21~)으로 진행됨 — 봇-off 재배치+pure substrate는 대거 완료, **live 배선은 전부 attended(봇 가동 게이트)**. 라이브 커서 = STATUS.md.
 
@@ -33,21 +33,20 @@
 | **05** boundary | boundary | ✅ candidate_writer(+§5b-C fix) | manifest/PIT 헤더 후속 | ✅ |
 | **06** activation | activation | ✅ candidate_loader·activation·watch | — | ✅ |
 | **07** risk_allocation | risk | ✅ 재배치(risk·sizing·capital)+Allocator pure | ⬜ would_allocate SHADOW 배선(AB-0008) | 🔄 |
-| **08** entry_execution | entry | ✅ 재배치+order_tick 4-phase 분해 | order_loop engine 이관·tranche·reaper | 🔄 |
-| **09** position_management | position | ✅ 재배치+time-stop·breakeven governor pure | post-entry 청산 배선·연속재평가 | 🔄 |
-| **10** exit_attribution | exit_attribution | ✅ 스키마 ①~④ pure substrate | ⬜ **⑤ sink+builder(order-path) = 다음** | ⬜ |
-| **11** measurement | measurement | ✅ 재배치(reject_tracker·cohort) | cohort production runner·forward IC | 🔄 |
-| **12** time_orchestration | orchestration | 🔄 registry+scan_profile·출력폴더 3종(dashboard·out_telegram·out_discord) | orchestrator·runtime(observe/order_loop)·boot·carry-seed | 🔄 |
+| **08** entry_execution | entry | ✅ 재배치+order_tick 4-phase 분해+order_loop engine 이관(12) | tranche 배선(multi-sleeve Phase 3)·KIS stack 승격(deferred) | ✅ |
+| **09** position_management | position | ✅ 재배치+time-stop·breakeven governor pure | live governor 배선(알파-살 B)·연속재평가 | 🔄 |
+| **10** exit_attribution | exit_attribution | ✅ 스키마①~④+sink/builder/emit 배선+D0 faithful-shadow(S1~S4)+D2 비용+D4 retention+D7 페어링 | D1 계층 taxonomy(optional)·weight-flip(봇게이트) | ✅ |
+| **11** measurement | measurement | ✅ 재배치(reject_tracker·cohort)+D3-flat cohort runner(launchd EOD)+factor_snapshot 배선 | S4 forward IC(봇게이트) | ✅ |
+| **12** time_orchestration | orchestration | ✅ registry+scan_profile·출력폴더 3종·runtime 12파일·orchestrator·boot(v3_trader/{runtime,loop} 소멸) | KIS read-only stack 승격(discord 라이브피드 묶음 deferred) | ✅ |
 
-**다음 순서**(대표님 2026-06-26 지시): `10 sink → 12 runtime/boot → orchestrator`. **봇 가동(shadow)이 attended 게이트** — 런처 `scripts/restart_bot.sh`·shadow 기본 준비됨.
-**첫 타깃 = `10 exit_attribution`** ⑤ sink+builder(학습루프 order-path emit·byte-identity·자체 적대검수).
+**현 트랙(대표님 2026-06-30 결정)**: **국장 알파-살 붙이기** — A graded conviction 진입+사이징 딥리서치부터(memory `project-kr-alpha-flesh-track-20260630`). 뼈대 12단계 봇-off 재배치는 소진(잔여=attended/봇게이트). shadow 가동 = 살 완성 후 확인 단계.
 
 ## 🧹 지침/문서 정리 (뼈대 트랙 부속)
 
 - ✅ 검수 규율 3 SSOT(`_SHARED_DOCTRINE`·`internal_review`·`workflow`) — 검수 강화 / 점화 게이트 제거.
 - ✅ `STATUS.md` + `CLAUDE §1` — 뼈대 통합 트랙으로.
 - ✅ `~/aibrain` 스킬 차용(2026-06-26) — thinking-models·brainstorming(V3-적응) 설치 + 원칙 B/D/I 흡수 업그레이드 + 에이전트 지침(`_SHARED_DOCTRINE §7`) 배선. 글로벌 스킬 25종.
-- 🔄 `CLAUDE §0/§2` 측정게이트 멘트 · `principles.md` 원칙 G(measure-first) 재해석 → 정리 후 Codex 일괄검수.
+- 🔄 `CLAUDE §0/§2` 측정게이트 멘트 · `principles.md` 원칙 G(measure-first) 재해석 → 정리 후 자체 deep-review 일괄검수.
 
 ## 🪜 뼈대 완성 후 = 살 붙이기 (defer)
 

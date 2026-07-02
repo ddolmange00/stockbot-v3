@@ -9,7 +9,7 @@ $ARGUMENTS (비어 있으면 오늘 KST 거래일)
 
 ## A. over-filter verdict (거른 종목의 사후 효용)
 ```
-.venv/bin/python -m v3_discord.scanner.reject_tracker.verdict_runner \
+.venv/bin/python -m engine.measurement.reject_tracker.verdict_runner \
     --reject-file shared/reject_records/KR_<date>.jsonl \
     --infer-git-sha --out shared/verdict_reports/KR_eod_<date>.json
 ```
@@ -18,7 +18,7 @@ $ARGUMENTS (비어 있으면 오늘 KST 거래일)
 
 ## B. per-tag forward lift (소프트 태그별 edge)
 ```
-.venv/bin/python -m v3_discord.scanner.reject_tracker.tag_verdict \
+.venv/bin/python -m engine.measurement.reject_tracker.tag_verdict \
     --candidates-file shared/candidates/KR_*_<date>.json \
     --env-file env/discord.env [--git-sha <sha>] --out shared/verdict_reports/KR_tag_<date>.json
 ```
