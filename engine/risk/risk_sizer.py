@@ -105,7 +105,10 @@ class SizingParams:
     """Sizing configuration.  risk_per_trade_pct and max_position_pct are reasoned defaults
     (NOT V2-validated) -- expose via env and tune; they bound risk, not alpha."""
 
-    risk_per_trade_pct: float = 1.0   # krw-at-risk per trade as % of account equity
+    # base krw-at-risk per trade as % of equity. 0.5 = 문헌 prior(Qullamaggie envelope 0.25~1%·
+    # flow/13 S00 research 02, 2026-07-02 P2) — grade multiplier(A1.5/B1.0/C0.5)와 곱해
+    # A=0.75%/B=0.5%/C=0.25%. env SIZING_RISK_PER_TRADE_PCT, shadow 조정 대상.
+    risk_per_trade_pct: float = 0.5
     max_position_pct: float = 20.0    # hard cap on single-position notional vs equity
     atr_mult_by_tier: dict[str, float] = field(
         default_factory=lambda: dict(_V2_ATR_SL_MULT_BY_TIER)
@@ -183,6 +186,7 @@ class RiskSizer:
         account_equity: float,
         tier: str = _DEFAULT_TIER,
         support_floor: float | None = None,
+        risk_multiplier: float = 1.0,
     ) -> SizingResult:
         """Compute (stop_loss, qty) for a long entry under a fixed krw risk budget.
 
@@ -201,9 +205,11 @@ class RiskSizer:
             not math.isfinite(entry_price)
             or not math.isfinite(atr)
             or not math.isfinite(account_equity)
+            or not math.isfinite(risk_multiplier)
             or entry_price <= 0
             or atr <= 0
             or account_equity <= 0
+            or risk_multiplier <= 0
         ):
             return self._no_entry(atr_mult, "invalid_inputs")
 
@@ -228,7 +234,9 @@ class RiskSizer:
         # floored 깊은 stop에서 qty 미축소 → 실위험 예산초과 = 적대검증·실측 확인 버그). support_floor
         # None이면 stop_loss = entry - stop_distance라 per_share_risk == stop_distance = 기존과 동일.
         per_share_risk = entry_price - stop_loss
-        risk_amount = account_equity * self._p.risk_per_trade_pct / 100.0
+        # P2(flow/13 S00): risk_multiplier = graded conviction 등급 배수(x context 체인, P3). 리스크
+        # **예산에만** 곱한다 — stop 기하(stop_loss/per_share_risk)는 절대 불변(불변식·narrow-verify 대상).
+        risk_amount = account_equity * self._p.risk_per_trade_pct / 100.0 * risk_multiplier
         raw_qty = math.floor(risk_amount / per_share_risk)
         if raw_qty < 1:
             return self._no_entry(

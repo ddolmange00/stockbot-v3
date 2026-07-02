@@ -20,10 +20,10 @@ def _sizer(**kw) -> RiskSizer:
 # --------------------------------------------------------------------------- #
 
 def test_basic_long_size(tmp_path=None):
-    # equity 10,000,000 KRW, risk 1% = 100,000 KRW budget ; cap disabled to isolate risk math
+    # equity 10,000,000 KRW, risk 1% 명시(수학 핀은 base prior 변경과 무관) = 100,000 KRW budget
     # tier large -> atr_mult 1.2 ; atr 500 -> stop_distance 600 ; per_share_risk 600
     # qty = floor(100000 / 600) = 166 ; stop_loss = 70000 - 600 = 69400
-    s = _sizer(max_position_pct=1000.0).size_long(
+    s = _sizer(max_position_pct=1000.0, risk_per_trade_pct=1.0).size_long(
         entry_price=70_000, atr=500, account_equity=10_000_000, tier="large"
     )
     assert s.atr_mult_used == 1.2
@@ -35,7 +35,7 @@ def test_basic_long_size(tmp_path=None):
 
 
 def test_risk_amount_held_constant_across_atr(tmp_path=None):
-    sizer = _sizer(max_position_pct=1000.0)  # isolate risk math from the notional cap
+    sizer = _sizer(max_position_pct=1000.0, risk_per_trade_pct=1.0)  # 수학 핀: rpt 명시(prior 무관)
     tight = sizer.size_long(entry_price=70_000, atr=200, account_equity=10_000_000, tier="large")
     wide = sizer.size_long(entry_price=70_000, atr=800, account_equity=10_000_000, tier="large")
     # wider ATR -> wider stop -> smaller qty, but krw-at-risk budget is identical
@@ -221,7 +221,7 @@ def test_support_floor_deepens_stop_and_recomputes_per_share_risk():
     # THE critical 핀: zone floor가 stop을 ATR 거리보다 깊게 내리면 per_share_risk=entry-stop로
     # 재계산되어 qty가 줄어야 예산을 지킨다(이전 버그: per_share_risk=stop_distance로 굳어 qty 미축소).
     # entry=10000·atr=300·mega(1.0)→atr_stop=9700. support_floor=8500→zone_stop=8500-0.5*300=8350.
-    s = _sizer(max_position_pct=1000.0).size_long(
+    s = _sizer(max_position_pct=1000.0, risk_per_trade_pct=1.0).size_long(
         entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=8_500)
     assert s.stop_loss == 8_350.0          # min(9700, 8350) = zone floor
     assert s.per_share_risk == 1_650.0     # entry - stop (NOT 300 = stop_distance)
@@ -229,9 +229,9 @@ def test_support_floor_deepens_stop_and_recomputes_per_share_risk():
 
 
 def test_support_floor_none_byte_identical_to_atr_only():
-    base = _sizer(max_position_pct=1000.0).size_long(
+    base = _sizer(max_position_pct=1000.0, risk_per_trade_pct=1.0).size_long(
         entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega")
-    same = _sizer(max_position_pct=1000.0).size_long(
+    same = _sizer(max_position_pct=1000.0, risk_per_trade_pct=1.0).size_long(
         entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=None)
     assert (base.stop_loss, base.per_share_risk, base.qty) == (9_700.0, 300.0, 333)
     assert (same.stop_loss, same.per_share_risk, same.qty) == (9_700.0, 300.0, 333)
@@ -258,3 +258,28 @@ def test_support_floor_driving_stop_below_zero_no_entry():
         entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", support_floor=100)
     assert not s.sizable
     assert s.reason == "stop_below_zero"
+
+
+def test_default_base_risk_prior_is_half_percent():
+    # P2 prior 핀(flow/13 S00 research 02): base 0.5% x grade mult(A1.5/B1.0/C0.5) = 0.75/0.5/0.25%.
+    assert SizingParams().risk_per_trade_pct == 0.5
+
+
+def test_risk_multiplier_scales_budget_not_stop():
+    # 불변식: risk_multiplier는 예산에만 곱하고 stop 기하는 불변(P2-2·narrow-verify 대상).
+    kw = {"entry_price": 70_000, "atr": 500, "account_equity": 10_000_000, "tier": "large"}
+    full = _sizer(max_position_pct=1000.0, risk_per_trade_pct=1.0).size_long(**kw)
+    half = _sizer(max_position_pct=1000.0, risk_per_trade_pct=1.0).size_long(
+        **kw, risk_multiplier=0.5)
+    assert half.stop_loss == full.stop_loss and half.per_share_risk == full.per_share_risk
+    assert half.risk_amount_krw == full.risk_amount_krw * 0.5
+    assert half.qty == 83 and full.qty == 166
+
+
+def test_risk_multiplier_invalid_is_no_entry():
+    import math as _m
+    s = _sizer(max_position_pct=1000.0)
+    for bad in (0.0, -1.0, _m.nan, _m.inf):
+        r = s.size_long(entry_price=70_000, atr=500, account_equity=10_000_000,
+                        tier="large", risk_multiplier=bad)
+        assert r.sizable is False and r.reason == "invalid_inputs"

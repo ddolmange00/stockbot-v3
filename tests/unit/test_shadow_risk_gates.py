@@ -22,11 +22,11 @@ from engine.shared.utils.time_utils import market_trading_date
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
 _RUN_ID = "counterfactual-20260627010000-gate"
-# sizing_params 주입 시 nominal_equity = budget(100_000) * 100 / rpt(1.0) = 10_000_000 KRW.
-_EQUITY = 10_000_000.0
-# micro tier(5e11) atr_mult 2.5 → stop 69500·psr 2500 → qty 는 notional cap 20%(2M)에 걸려 27
-# → 진입 notional = 27 * 72000 = 1,944,000 KRW = equity 의 19.44%.
-_ENTRY_NOTIONAL_PCT = 19.44
+# sizing_params 주입 시 nominal_equity = budget(100_000) * 100 / rpt(0.5·P2 prior) = 20_000_000 KRW.
+_EQUITY = 20_000_000.0
+# micro tier(5e11) atr_mult 2.5 → stop 69500·psr 2500·risk 100k → qty 40(cap 4M 미달)
+# → 진입 notional = 40 * 72000 = 2,880,000 KRW = equity 의 14.4%.
+_ENTRY_NOTIONAL_PCT = 14.4
 
 
 def _cand(
@@ -103,29 +103,29 @@ def test_cumulative_drawdown_under_limit_allows_entry(tmp_path):
 def test_peak_tracks_gains_before_drawdown(tmp_path):
     # 이익 후 하락: peak 이 상승분을 기억해야 DD 가 nominal 이 아니라 peak 기준으로 계산된다.
     book = _gated_book(tmp_path)
-    book._realized_net_total_krw = 2_000_000.0
-    book._peak_equity_krw = _EQUITY + 2_000_000.0  # 12M peak
-    book._realized_net_total_krw = 2_000_000.0 - 0.08 * 12_000_000.0  # peak 대비 정확히 -8%
+    book._peak_equity_krw = _EQUITY + 2_000_000.0  # 22M peak(이익 반영)
+    # eq_now = 20M + total = peak * 0.92 → peak 대비 정확히 -8% (nominal 기준이면 +1.2%라 미발화)
+    book._realized_net_total_krw = 2_000_000.0 - 0.08 * (_EQUITY + 2_000_000.0)
     assert _enter(book) is False
 
 
 # ----------------------------------------------------------------- gross exposure
 def test_gross_exposure_over_limit_blocks_entry(tmp_path):
-    # 진입 notional 19.44% > cap 15% → 차단 (projected = committed 0 + proposed)
-    book = _gated_book(tmp_path, max_gross_exposure_pct=15.0)
+    # 진입 notional 14.4% > cap 10% → 차단 (projected = committed 0 + proposed)
+    book = _gated_book(tmp_path, max_gross_exposure_pct=10.0)
     assert _enter(book) is False
 
 
 def test_gross_exposure_under_limit_allows_then_accumulates(tmp_path):
-    # cap 30%: 1번째(19.44%) 허용 → committed 1.944M → 2번째 projected 38.9% > 30% 차단
-    book = _gated_book(tmp_path, max_gross_exposure_pct=30.0)
+    # cap 20%: 1번째(14.4%) 허용 → committed 2.88M → 2번째 projected 28.8% > 20% 차단
+    book = _gated_book(tmp_path, max_gross_exposure_pct=20.0)
     assert _enter(book, symbol="005930") is True
     assert _enter(book, symbol="000660") is False
 
 
 def test_gross_counts_pending_limits_as_committed(tmp_path):
     # 무장 resting limit 도 gross 약정(order_loop open-BUY GROW 미러): ARM 후 신규 진입이 합산 차단
-    book = _gated_book(tmp_path, max_gross_exposure_pct=30.0)
+    book = _gated_book(tmp_path, max_gross_exposure_pct=20.0)
     armed = book.consider_entry(
         _cand("005930"), _snap("005930"), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=1000.0,
