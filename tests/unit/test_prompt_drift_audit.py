@@ -46,3 +46,44 @@ def test_audit_catches_a_broken_reference(tmp_path):
     (agents / "bogus.md").write_text("see `engine/shared/does_not_exist_xyz.py` for details", encoding="utf-8")
     misses = mod.audit(tmp_path)
     assert (".claude/agents/bogus.md", "engine/shared/does_not_exist_xyz.py") in misses
+
+
+def test_dotted_module_refs_resolve():
+    # 2026-07-02 AI-OS 감사: /verdict 가 소멸한 v3_trader.runtime.* dotted 모듈경로를 참조했던
+    # 드리프트 — 파일경로 검사만으론 못 잡음. 현재 prompt 파일들의 dotted 참조가 전부 해석돼야 함.
+    mod = _load()
+    dead = [(src, d) for src, d in mod.referenced_modules(_REPO_ROOT)
+            if not mod._module_resolves(_REPO_ROOT, d)]
+    assert not dead, "unresolvable dotted module refs in prompt files:\n" + "\n".join(
+        f"  {src} → {d}" for src, d in dead
+    )
+
+
+def test_dotted_module_check_is_not_vacuous():
+    # /verdict 의 실제 dotted 참조가 추출되는지 핀 — regex 가 깨져 0건이면 위 테스트가 공허 통과
+    mod = _load()
+    refs = {d for _, d in mod.referenced_modules(_REPO_ROOT)}
+    assert "engine.measurement.reject_tracker.verdict_runner" in refs
+
+
+def test_dotted_module_check_catches_dead_module(tmp_path):
+    # 소멸 모듈 dotted 참조(감사 사례와 동형: v3_trader.runtime.*) → audit 이 flag 해야 함
+    mod = _load()
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (tmp_path / "engine").mkdir()  # top-pkg 는 존재하되 하위 모듈은 없음
+    (agents / "bogus.md").write_text("run `engine.gone.dead_module` daily", encoding="utf-8")
+    misses = mod.audit(tmp_path)
+    assert (".claude/agents/bogus.md", "engine.gone.dead_module") in misses
+
+
+def test_dotted_module_attr_tail_tolerated(tmp_path):
+    # 모듈 + attr 꼬리(engine.risk.risk_sizer.size_long 류)는 prefix 가 해석되므로 통과해야 함
+    mod = _load()
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    pkg = tmp_path / "engine" / "risk"
+    pkg.mkdir(parents=True)
+    (pkg / "risk_sizer.py").write_text("def size_long(): ...", encoding="utf-8")
+    (agents / "ok.md").write_text("use `engine.risk.risk_sizer.size_long`", encoding="utf-8")
+    assert mod.audit(tmp_path) == []

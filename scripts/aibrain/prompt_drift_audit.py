@@ -52,6 +52,44 @@ def _normalize(token: str) -> str | None:
 _SCAN_GLOBS = (".claude/agents/*.md", ".claude/commands/*.md", ".claude/rules/*.md",
                ".claude/skills/*/SKILL.md")
 
+# dotted MODULE refs (2026-07-02 AI-OS 감사: /verdict 커맨드가 소멸한 ``v3_trader.runtime.*``
+# 모듈경로를 참조 — 파일경로 검사만으론 못 잡는 드리프트). top-level 패키지에 앵커된 2+ 세그먼트
+# dotted 토큰만 검사한다. 꼬리 세그먼트는 함수/클래스 attr 일 수 있으므로, **어느 prefix 든**
+# .py 파일 또는 디렉토리로 해석되면 통과(미해석 = 루트부터 죽은 모듈 = 드리프트).
+_TOP_PKGS = ("engine", "v3_discord", "v3_trader", "dashboard", "out_discord", "out_telegram")
+_MODULE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(p) for p in _TOP_PKGS) + r")(?:\.[A-Za-z_]\w*)+"
+)
+
+
+def _module_resolves(repo_root: Path, dotted: str) -> bool:
+    parts = dotted.split(".")
+    for i in range(len(parts), 1, -1):  # prefix 2+ 세그먼트만 (top-pkg 단독은 항상 존재 → 무의미)
+        base = repo_root.joinpath(*parts[:i])
+        if base.with_suffix(".py").exists() or base.is_dir():
+            return True
+    return False
+
+
+def referenced_modules(repo_root: Path) -> list[tuple[str, str]]:
+    """Every top-package-anchored dotted module reference ``(source_file, dotted)`` in the scanned
+    prompt files (deduped). Same non-vacuity contract as ``referenced_paths``."""
+    refs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for pat in _SCAN_GLOBS:
+        for f in sorted(repo_root.glob(pat)):
+            rel = str(f.relative_to(repo_root))
+            text = f.read_text(encoding="utf-8")
+            for m in _MODULE_RE.finditer(text):
+                # 앞 문자가 경로/모듈 구분자면 더 긴 토큰의 꼬리(외부/중첩 참조) → 스킵
+                if m.start() > 0 and text[m.start() - 1] in "/~.":
+                    continue
+                key = (rel, m.group())
+                if key not in seen:
+                    seen.add(key)
+                    refs.append(key)
+    return refs
+
 
 def referenced_paths(repo_root: Path) -> list[tuple[str, str]]:
     """Every concrete ``(source_file, file_path)`` reference found in the scanned prompt files (deduped,
@@ -79,8 +117,11 @@ def referenced_paths(repo_root: Path) -> list[tuple[str, str]]:
 
 
 def audit(repo_root: Path) -> list[tuple[str, str]]:
-    """Return ``(source_file, missing_path)`` for every concrete referenced path that does not exist."""
-    return [(src, p) for src, p in referenced_paths(repo_root) if not (repo_root / p).exists()]
+    """Return ``(source_file, missing_ref)`` — 실존하지 않는 파일경로 참조 + 해석 불가 dotted 모듈 참조."""
+    misses = [(src, p) for src, p in referenced_paths(repo_root) if not (repo_root / p).exists()]
+    misses += [(src, d) for src, d in referenced_modules(repo_root)
+               if not _module_resolves(repo_root, d)]
+    return misses
 
 
 def main() -> int:
