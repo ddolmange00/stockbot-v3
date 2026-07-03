@@ -6,6 +6,8 @@ thesis_classifier.derive_scenario(=기존 스캐너 경로)와 **모든** playbo
 """
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from engine.ranking.thesis_classifier import derive_scenario
@@ -118,3 +120,43 @@ def test_prefer_stop_source_falls_back_when_no_stop_source():
     scanner = build_trade_plan("SWING_BREAKOUT", kl, None, 2000.0, prefer_stop_source=False)
     trader = build_trade_plan("SWING_BREAKOUT", kl, None, 2000.0, spec=spec, prefer_stop_source=True)
     assert scanner.plan_stop == trader.plan_stop  # D0 레벨 부재 → 폴백 동일
+
+
+# ─────────────────────────────────────── R3-S2 D3: build_ladder_plan (사다리 조립·위임)
+def test_build_ladder_plan_two_leg_60_40() -> None:
+    from engine.strategy.trade_plan import build_ladder_plan
+    plan = build_ladder_plan(
+        plan_id="p1", symbol="005930", zone_hi=75000.0, zone_lo=72000.0, daily_atr=2000.0,
+        structure_buffer_atr=0.4, total_risk_budget_krw=100_000.0, account_equity=10_000_000.0,
+        created_at_utc="2026-07-03T01:00:00+00:00", weights=(60.0, 40.0),
+    )
+    assert plan is not None
+    prices = [leg.trigger_price for leg in plan.legs]
+    qtys = [leg.qty for leg in plan.legs]
+    assert prices == [75000.0, 72000.0]              # leg1=zone_hi·leg2=zone_lo(내림차순)
+    assert all(a >= b for a, b in itertools.pairwise(qtys))  # 비증가(60/40)
+    assert plan.plan_stop == 72000.0 - 0.4 * 2000.0  # zone_lo - buffer*ATR
+    assert plan.plan_stop < prices[-1]               # plan_stop < 모든 leg
+    assert plan.total_risk_krw() <= 100_000.0 + 1e-6  # 1R budget
+
+
+def test_build_ladder_plan_none_on_degenerate_zone() -> None:
+    from engine.strategy.trade_plan import build_ladder_plan
+    common = {
+        "plan_id": "p", "symbol": "s", "daily_atr": 2000.0, "structure_buffer_atr": 0.4,
+        "total_risk_budget_krw": 100_000.0, "account_equity": 1e7,
+        "created_at_utc": "t", "weights": (60.0, 40.0),
+    }
+    assert build_ladder_plan(zone_hi=72000.0, zone_lo=75000.0, **common) is None  # inverted
+    assert build_ladder_plan(zone_hi=73000.0, zone_lo=73000.0, **common) is None  # equal
+    assert build_ladder_plan(zone_hi=None, zone_lo=72000.0, **common) is None     # no hi
+    assert build_ladder_plan(zone_hi=75000.0, zone_lo=None, **common) is None     # no lo
+
+
+def test_build_ladder_plan_none_without_atr() -> None:
+    from engine.strategy.trade_plan import build_ladder_plan
+    assert build_ladder_plan(
+        plan_id="p", symbol="s", zone_hi=75000.0, zone_lo=72000.0, daily_atr=None,
+        structure_buffer_atr=0.4, total_risk_budget_krw=100_000.0, account_equity=1e7,
+        created_at_utc="t", weights=(60.0, 40.0),
+    ) is None

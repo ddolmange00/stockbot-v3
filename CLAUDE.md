@@ -55,7 +55,7 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 /loop 진행 중 — R0·R1·R2 ✅ · 다음 R3 TradePlan]**
+현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 /loop 진행 중 — R0·R1·R2·R3 ✅ · 다음 R4 실행 얇게]**
 대표님 지시: "전략이 애매하다(발주와 연관? 전략 내 발주? 전략 제거?) — 기존 설계 비판 수용, 뼈대+간단한
 살 설계로 phase.md 갱신". 3병렬 탐색(flow 전수·전략 코드 관통·기존 설계 인벤토리)+메인 직접 대조로 실측:
 StrategySpec=반쪽 선언(실소비 3필드·5/8 전략 기본값)·진짜 차별화는 playbook 분산테이블 3개(watcher
@@ -90,8 +90,16 @@ pytest 4759 passed·2 skipped·ruff clean. self-reviewed, no cross-model.
 thesis_classifier 기하 4함수·3상수 이동·thin adapter 축소(-111줄)·스캐너 scenario_* byte-identical
 36케이스 EQUAL+기존 하드핀 테스트 무수정 green 기계증명·D0 스톱 우선은 트레이더 경로 파라미터로 분리
 (prefer_stop_source·스캐너 값 무변경). pytest 4759→4800(+41)·ruff clean.
-**다음 = R3-S2(D3 사다리+2차 앞당김 — 01_IMPL_SPEC 단계3 SSOT·shadow 전용·property 3종) → R3-S3
-검수 최상(v3-safety+deep-review) → R4(실행 얇게 + R4-orphan evict 이벤트화[외부 세션 등재분]).**
+**R3-S2+S3 ✅**: D3 사다리+2차 앞당김 shadow 가동(눌림 2-leg 60/40·plan_stop=zone_lo−0.4ATR·
+build_ladder_plan→build_tranche_plan 위임·D7 왕복·분기표 8/8·property 3종[1R·내림차순·비증가]).
+검수 v3-safety(fable) **FAIL 적발**→수정 4건→**수정분 한정 재검 PASS**: ①만석 게이트 부재(S1·실행
+재현=캡1에 포지션2) ②PLAN_INVALIDATED가 체결 선점=gap-through 손실 trade 삭제 낙관편향(S2·스펙
+자체 결함 → fill-through 정정+IMPL_SPEC note) ③plan 심볼 force-poll 누락 ④docstring. **deep-review
+풀하니스는 ~140 에이전트 폭주로 대표님 지적→중단**([[feedback-deep-review-scale-20260703]] 신설:
+v3-safety 선행→수정분 좁은 재검이 기본). 잔여 R3-f1(plans↔manage 배선 순서·bounded leg2 과소)=R4로.
+pytest 4800→4864(+64)·ruff clean. self-reviewed, no cross-model.
+**다음 = R4(실행 얇게: order_loop 인라인 분기 L1 위임 + 충실도 비대칭 5건 + R4-orphan evict
+이벤트화 + R3-f1) → R5(flow 재편).**
 
 **[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
 대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·

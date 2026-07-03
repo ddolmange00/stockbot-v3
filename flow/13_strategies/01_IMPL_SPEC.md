@@ -259,6 +259,12 @@ L3(cancel probe) 후속 — v1 shadow 전용(주문 0·reap 즉시 가능).
    - **reap 규칙**: position 전량 청산 시 plan 잔여 leg 소멸 · state 가 INITIAL_RISK 이탈(TP1)
      시 leg2 소멸 · plan_reap_targets(PLAN_INVALIDATED: 관측가≤plan_stop) 시 미체결 전량 소멸 ·
      EOD(단계 1)·stale-reap horizon 준용.
+     > ⚠️ **2026-07-03 R3-S3 검수 정정**: PLAN_INVALIDATED 취소는 **체결 평가 후 잔여 미체결 leg 에만**
+     > 적용한다(fill-through 선행). leg 는 각 지정가 resting BUY LIMIT 이므로 관측가가 plan_stop 아래로
+     > 관통하려면 반드시 각 leg 지정가를 먼저 통과 = live 라면 이미 체결됐다. 취소를 체결보다 선행하면
+     > gap-through 손실 trade 를 cohort 에서 삭제해 expectancy 상방 편향. 근거=consider_pending 확립 규약
+     > (invalidation reap 이 체결을 선점하지 않음)·[[feedback-shadow-faithful-to-live-20260629]]. 모든 leg
+     > trigger>plan_stop 불변식(build_tranche_plan) 하에 이 취소 분기는 defense-in-depth(불변식 붕괴 시만 도달).
    - 측정: ENTRY_SNAPSHOT 은 plan 생성/leg1 체결 시 1회(target_qty=계획 총량), leg fill 은
      FILL 이벤트(builder 가 fills 에서 entry VWAP 재도출하는지 **구현 전 확인 포인트** —
      안 하면 closed_trade_builder 확장 또는 leg2 rebuild 시 SNAPSHOT 보정 이벤트 설계 재검토).
@@ -280,7 +286,7 @@ L3(cancel probe) 후속 — v1 shadow 전용(주문 0·reap 즉시 가능).
 | zone 유효 눌림 후보 | 2-leg plan 생성(단일 pending 경로 비활성) |
 | zone 부재/degenerate | 기존 단일 PULLBACK 경로 불변(핀) |
 | leg1 만 체결 후 반등 TP1 | leg2 소멸(INITIAL_RISK 이탈) |
-| leg1 후 gap-down ≤ plan_stop | leg2 는 PLAN_INVALIDATED 소멸·포지션은 stop_hit 청산(순서: 청산 먼저) |
+| gap-down ≤ plan_stop | leg2(및 미체결 leg1)는 지정가 체결(fill-through)·포지션은 다음 manage 패스가 stop_hit 청산(R3-S3 정정) |
 | 앞당김 조건 충족 | p 체결·qty 재계산·불변식 3종 유지 |
 | 앞당김 후 잔여리스크<1주 | skip·pending 유지 |
 | 재시작 | plan/leg 상태 D7 왕복 |

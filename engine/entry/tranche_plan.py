@@ -243,6 +243,21 @@ class TranchePlan:
     def pending_legs(self) -> tuple[TrancheLeg, ...]:
         return tuple(leg for leg in self.legs if leg.status is TrancheStatus.PENDING)
 
+    def with_status(self, tranche_id: int, status: TrancheStatus) -> TranchePlan:
+        """Return a new plan with the given tranche's status transitioned (immutable). A FILLED/CANCELLED
+        transition never violates a construction invariant (prices/qtys unchanged) so __post_init__ re-passes.
+        """
+        return TranchePlan(
+            plan_id=self.plan_id,
+            symbol=self.symbol,
+            legs=tuple(
+                leg.with_status(status) if leg.tranche_id == tranche_id else leg for leg in self.legs
+            ),
+            plan_stop=self.plan_stop,
+            account_equity_at_plan=self.account_equity_at_plan,
+            created_at_utc=self.created_at_utc,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "plan_id": self.plan_id,

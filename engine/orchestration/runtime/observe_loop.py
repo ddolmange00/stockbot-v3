@@ -100,7 +100,9 @@ from engine.orchestration.runtime.run_mode import RunMode
 from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
+    LadderParams,
     ShadowBook,
+    parse_tranche_split,
 )
 from engine.position.anticipatory_exit import AnticipatoryParams
 from engine.position.eod_flatten import parse_eod_flatten_params
@@ -639,11 +641,12 @@ def observe_once(
     # keeps a fresh price for management even if its candidate drops from the scan/poll budget. Affects
     # ONLY the quote-poll list — ownership/reconcile/gate use holdings/candidates (untouched). None →
     # empty → byte-identical.
-    # Open shadow positions AND armed-but-unfilled resting limits are force-polled (a pending
-    # PULLBACK_LIMIT needs a fresh price each tick to detect its pullback fill / stale-reap, like a
-    # held position needs one to manage). Bounded by MAX_POSITIONS (positions + pending = committed).
+    # Open shadow positions AND armed-but-unfilled resting limits AND in-flight ladders are force-polled
+    # (a pending PULLBACK_LIMIT / ladder leg needs a fresh price each tick to detect its pullback fill /
+    # stale-reap, like a held position needs one to manage). Bounded by MAX_POSITIONS (positions +
+    # pending + ladders = committed).
     shadow_symbols = (
-        list(shadow_book.positions) + list(shadow_book.pending_limits)
+        list(shadow_book.positions) + list(shadow_book.pending_limits) + list(shadow_book.plans)
         if shadow_book is not None
         else []
     )
@@ -816,9 +819,23 @@ def _run_shadow_step(
                 sym, snapshots.get(sym), now=now, session_open=session_open,
             ),
         )
+    # 2.5) D3 사다리(진행 중 plan)의 leg 체결·앞당김·reap. pending 과 동형(체결/앞당김이 이 패스 슬롯을
+    #    잡아도 committed 는 안정). plan 심볼은 후보 아닐 수 있어 위 shadow_symbols 에 plans 를 넣어
+    #    force-poll(fresh price 로 leg 체결/reap 판정) — pending_limits 와 동형. raw_rvol = 앞당김 게이트.
+    def _tick_plan(sym: str, snap: PriceSnapshot | None) -> None:
+        rvol = (
+            indicators.get_rvol(sym, today_volume=snap.volume)
+            if (indicators is not None and snap is not None and snap.has_finite_price())
+            else None
+        )
+        shadow_book.consider_plan(sym, snap, rvol, now=now, session_open=session_open)
+
+    for sym in list(shadow_book.plans):
+        _guard(sym, lambda sym=sym: _tick_plan(sym, snapshots.get(sym)))
     # 3) entries/arms on would_trigger (and not invalidated — order_loop veto mirror). Session-gated: no
     #    new market activity outside the continuous session / on a holiday (order_loop entry gate mirror).
-    #    IMMEDIATE → enter at the observed price; PULLBACK_LIMIT → arm a resting limit at the anchor.
+    #    D3: eligible 눌림(S03d/S03s zone 유효) 후보는 2-leg 사다리 우선(consider_plan_entry True → 단일
+    #    경로 skip). 그 외 IMMEDIATE → observed price; PULLBACK_LIMIT → resting limit at the anchor.
     for candidate in candidates if session_open else ():
         ev = entry_evals.get(candidate.symbol)
         if ev is None or not ev.would_trigger or ev.invalidated:
@@ -827,20 +844,47 @@ def _run_shadow_step(
         if snap is not None and snap.has_finite_price():
             _guard(
                 candidate.symbol,
-                lambda c=candidate, snap=snap, ev=ev: shadow_book.consider_entry(
-                    c, snap, would_trigger=True, now=now,
-                    intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
-                    atr=ev.atr, support_floor=ev.support_floor,  # 2.6-④ ATR sizer stop
-                    structure_stop=ev.structure_stop,  # S0D-D0: 전략 구조 스톱(order_loop parity)
-                    # P2: graded conviction — 사이징 배수 + 측정 provenance(등급별 net-R cohort 입력)
-                    risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
-                    conviction={
-                        "grade": ev.conviction_grade, "score": ev.conviction_score,
-                        "risk_multiplier": ev.conviction_mult, "inputs": ev.conviction_inputs,
-                        **(ev.context_mults or {}),  # P3 분해(vol/regime/final)
-                    } if ev.conviction_grade is not None else None,
+                lambda c=candidate, snap=snap, ev=ev: _shadow_enter_or_plan(
+                    shadow_book, c, snap, ev, now,
                 ),
             )
+
+
+_LADDER_PLAYBOOKS = ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY")
+
+
+def _shadow_enter_or_plan(
+    shadow_book: ShadowBook,
+    candidate: CandidateItem,
+    snap: PriceSnapshot,
+    ev: EntryEvalRow,
+    now: datetime,
+) -> None:
+    """D3: 눌림(zone 유효) 후보는 2-leg 사다리(consider_plan_entry) 우선 — 생성되면 단일 진입 경로 skip.
+    대상 아님/degenerate/자금부족(False)이면 기존 단일 consider_entry 로 폴백(불변). 이렇게 해서 IMPL_SPEC
+    분기표 'zone 유효 눌림 후보 → 사다리 · zone 부재/degenerate → 단일 경로 불변'을 콜사이트에서 강제한다."""
+    primary = candidate.allowed_playbooks[0] if candidate.allowed_playbooks else ""
+    conviction = (
+        {
+            "grade": ev.conviction_grade, "score": ev.conviction_score,
+            "risk_multiplier": ev.conviction_mult, "inputs": ev.conviction_inputs,
+            **(ev.context_mults or {}),  # P3 분해(vol/regime/final)
+        }
+        if ev.conviction_grade is not None else None
+    )
+    if str(primary) in _LADDER_PLAYBOOKS and shadow_book.consider_plan_entry(
+        candidate, snap, now=now, atr=ev.atr, conviction=conviction,
+    ):
+        return  # 사다리 생성 → 단일 경로 비활성(종목당 1 경로)
+    shadow_book.consider_entry(
+        candidate, snap, would_trigger=True, now=now,
+        intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
+        atr=ev.atr, support_floor=ev.support_floor,  # 2.6-④ ATR sizer stop
+        structure_stop=ev.structure_stop,  # S0D-D0: 전략 구조 스톱(order_loop parity)
+        # P2: graded conviction — 사이징 배수 + 측정 provenance(등급별 net-R cohort 입력)
+        risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
+        conviction=conviction,
+    )
 
 
 def _dry_run_entry(
@@ -1737,6 +1781,17 @@ def main(argv: list[str] | None = None) -> None:
             enabled=settings.get_bool("ANTICIPATORY_EXIT_ENABLED", True),
             confirm_polls=settings.get_int("ANTICIPATORY_CONFIRM_POLLS", AnticipatoryParams().confirm_polls),
             rvol_min=settings.get_float("ANTICIPATORY_RVOL_MIN", AnticipatoryParams().rvol_min),
+        ),
+        # S0D-D3: 사다리 배분(TRANCHE_SPLIT 60/40·비증가)·앞당김 rvol·구조 버퍼(STRUCTURE_BUFFER_ATR
+        # SAME env — sizing 과 단일소스). 사다리는 sizing_params 주입(=nominal equity) 시만 조립됨.
+        ladder_params=LadderParams(
+            weights=parse_tranche_split(settings.get("TRANCHE_SPLIT")),
+            structure_buffer_atr=settings.get_float(
+                "STRUCTURE_BUFFER_ATR", _sz_def.structure_buffer_atr
+            ),
+            early_rvol_min=settings.get_float(
+                "EARLY_TRANCHE_RVOL_MIN", LadderParams().early_rvol_min
+            ),
         ),
     )
 

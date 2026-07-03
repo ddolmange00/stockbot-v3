@@ -427,3 +427,96 @@ def test_shadow_session_open_helper(tmp_path):
     assert _shadow_session_open(SimpleNamespace(trading_calendar=_Closed()), _NOW) is False  # 휴장 확정
     assert _shadow_session_open(SimpleNamespace(trading_calendar=_Open()), _NOW) is True
     assert _shadow_session_open(SimpleNamespace(trading_calendar=_Unknown()), _NOW) is True  # None=fail-soft
+
+
+# ============================================================ (D) D3 사다리 배선(_run_shadow_step plan 경로)
+def _sizer_book(tmp_path) -> ShadowBook:
+    from engine.risk.risk_sizer import SizingParams
+    return ShadowBook(
+        tmp_path, run_id="counterfactual-x", sizing_params=SizingParams(), apply_slippage=False,
+    )
+
+
+def _pullback_cand(symbol="000660") -> CandidateItem:
+    """zone 유효 눌림 후보(S03d) — _run_shadow_step 가 사다리 경로로 라우팅."""
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        key_levels=KeyLevels(
+            support=72000.0, support_zone_lo=72000.0, support_zone_hi=75000.0, resistance=90000.0,
+        ),
+        activation_required=(), risk_flags=(), engine_votes=(), market_cap_krw=5.0e11,
+        scenario_entry=75000.0, scenario_stop=71000.0, scenario_target=90000.0,
+    )
+
+
+def _pullback_ev(symbol="000660") -> EntryEvalRow:
+    return EntryEvalRow(
+        symbol=symbol, activation_state="activated", activated=True, unmet=(),
+        trigger_intent="pullback_limit", limit_price=75000.0, gate_allowed=True,
+        would_trigger=True, invalidated=False, atr=2000.0,
+    )
+
+
+def test_step_pullback_zone_creates_ladder_plan(tmp_path):
+    """zone 유효 눌림 → _run_shadow_step 가 consider_plan_entry 로 2-leg plan(단일 pending 경로 skip)."""
+    book = _sizer_book(tmp_path)
+    _run_shadow_step(
+        book, [_pullback_cand()], {"000660": _pullback_ev()},
+        {"000660": _snap(price=76000.0)}, _NOW,
+    )
+    assert "000660" in book.plans
+    assert "000660" not in book.pending_limits  # 단일 경로 비활성
+    assert len(book.plans["000660"].plan.legs) == 2
+
+
+def test_step_pullback_plan_legs_fill_over_passes(tmp_path):
+    """다음 패스들에서 관측가가 leg1/leg2 로 풀백 → leg 체결·rebuild(plan 종료·positions 이관)."""
+    book = _sizer_book(tmp_path)
+    _run_shadow_step(book, [_pullback_cand()], {"000660": _pullback_ev()},
+                     {"000660": _snap(price=76000.0)}, _NOW)  # plan 생성
+    _run_shadow_step(book, [_pullback_cand()], {"000660": _pullback_ev()},
+                     {"000660": _snap(price=75000.0)}, _NOW)  # leg1 fill
+    assert "000660" in book.positions
+    _run_shadow_step(book, [_pullback_cand()], {"000660": _pullback_ev()},
+                     {"000660": _snap(price=72000.0)}, _NOW)  # leg2 fill → plan 종료
+    assert "000660" not in book.plans
+    assert "000660" in book.positions
+
+
+def test_step_non_pullback_still_uses_single_path(tmp_path):
+    """zone 없는 ORB 후보는 사다리 아님 → 기존 단일 경로(consider_entry) 불변(사다리 미배선)."""
+    book = _sizer_book(tmp_path)
+    ev = EntryEvalRow(
+        symbol="000660", activation_state="activated", activated=True, unmet=(),
+        trigger_intent="immediate", limit_price=None, gate_allowed=True,
+        would_trigger=True, invalidated=False, atr=2000.0,  # sizer 경로에 ATR 필요
+    )
+    _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap()}, _NOW)
+    assert "000660" not in book.plans          # 사다리 경로 아님
+    assert "000660" in book.positions          # 단일 IMMEDIATE 진입(기존 경로 불변)
+
+
+def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
+    """FIX-3(R3-S3): leg 미체결 plan 심볼은 후보 리스트에서 빠져도 force-poll 된다(pending_limits 와 동형).
+    fresh price 없이는 leg 체결/reap 판정을 못 하므로 shadow_symbols 에 plans 를 넣어 매 패스 폴링한다."""
+    from engine.risk.risk_sizer import SizingParams
+
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    with http:
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(
+            rt.partition.log_dir, run_id=rt.run_id, sizing_params=SizingParams(),
+            apply_slippage=False,
+        )
+        # 000660 에 leg 미체결 사다리 생성(관측가 76000 은 leg1[75000] 위 → 미체결).
+        assert book.consider_plan_entry(
+            _pullback_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0,
+        ) is True
+        assert "000660" in book.plans and "000660" not in book.positions
+        # 후보에서 000660 을 뺀 채(빈 후보) observe_once → plan 심볼이 여전히 폴링됨.
+        report = observe_once(rt, obs, candidates=[], shadow_book=book, now=_NOW)
+    assert "000660" in report.snapshots  # force-poll(후보 아님에도 fresh price 확보)

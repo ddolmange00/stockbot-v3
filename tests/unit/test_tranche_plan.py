@@ -331,3 +331,18 @@ def test_tranche_without_submitted_at_not_stale_reaped() -> None:
         stale_timeout_sec=60,
     )
     assert targets == ()
+
+
+def test_plan_with_status_transitions_one_leg() -> None:
+    """TranchePlan.with_status(tranche_id, FILLED): 지정 leg 만 상태 전이·나머지 불변(R3-S2 D3 사다리 leg
+    체결 마킹). 가격/qty 불변이라 __post_init__ 재검 통과."""
+    p = _plan([_leg(1, 1100, 2, TrancheTrigger.IMMEDIATE), _leg(2, 1000, 1)])
+    p2 = p.with_status(1, TrancheStatus.FILLED)
+    assert p2.legs[0].status is TrancheStatus.FILLED
+    assert p2.legs[1].status is TrancheStatus.PENDING  # 다른 leg 불변
+    assert len(p2.pending_legs()) == 1
+    # 원 plan 은 불변(immutable)
+    assert p.legs[0].status is TrancheStatus.PENDING
+    # 프라이스·qty 보존
+    assert [leg.trigger_price for leg in p2.legs] == [1100, 1000]
+    assert [leg.qty for leg in p2.legs] == [2, 1]

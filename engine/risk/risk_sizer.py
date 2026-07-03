@@ -182,6 +182,11 @@ class RiskSizer:
     def __init__(self, params: SizingParams | None = None) -> None:
         self._p = params or SizingParams()
 
+    @property
+    def params(self) -> SizingParams:
+        """Read-only access to the sizing config (e.g. shadow ladder notional-cap reuse)."""
+        return self._p
+
     def _atr_mult(self, tier: str) -> float:
         mult = self._p.atr_mult_by_tier.get(tier, self._p.atr_mult_fallback)
         # A non-positive or non-finite multiple would yield a zero/negative stop distance

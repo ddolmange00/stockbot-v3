@@ -14,6 +14,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from engine.entry.tranche_plan import TranchePlan, build_tranche_plan
 from engine.shared.contracts.candidate_schema import KeyLevels
 from engine.shared.utils.kr_tick import round_to_kr_tick
 from engine.strategy.strategy_spec import (
@@ -53,7 +54,7 @@ class TradePlan:
     target: float | None
     rr: float | None
     basis: str | None
-    legs: object | None = None  # TranchePlan | None — R3-S2 에서 타입 배선(현 v1 은 항상 None)
+    legs: TranchePlan | None = None  # 사다리(R3-S2) — v1 단일 진입은 None
 
 
 def _first_finite(*vals: float | None) -> float | None:
@@ -179,3 +180,55 @@ def build_trade_plan(
         rr = round((target - entry) / (entry - stop), 2)
 
     return TradePlan(entry, stop, target, rr, basis)
+
+
+def build_ladder_plan(
+    *,
+    plan_id: str,
+    symbol: str,
+    zone_hi: float | None,
+    zone_lo: float | None,
+    daily_atr: float | None,
+    structure_buffer_atr: float,
+    total_risk_budget_krw: float,
+    account_equity: float,
+    created_at_utc: str,
+    weights: tuple[float, ...] | None,
+    max_position_pct: float = 20.0,
+) -> TranchePlan | None:
+    """눌림 2-leg 사다리(D3·shadow)를 L1 에서 조립. legs = [1차 zone_hi(anchor·resting PULLBACK_LIMIT),
+    2차 zone_lo(PULLBACK_LIMIT)]·qty 배분 = ``weights``(TRANCHE_SPLIT 60/40·비증가)·plan_stop =
+    zone_lo - ``structure_buffer_atr`` x ATR(D0 와 동일 버퍼). TranchePlan 조립·불변식(내림차순·
+    비증가·plan_stop<모든 leg·1R budget·notional cap)은 기존 ``build_tranche_plan`` 에 위임(기계 강제
+    재사용). zone/ATR 부재·degenerate(zone_hi<=zone_lo·plan_stop<=0)·자금 부족 → None(honest·날조 0).
+
+    round_to_kr_tick(down): leg 가격을 KR 호가단위로 정렬(shadow 체결가/앵커 일치·watcher 앵커=zone_hi
+    와 동형). plan_stop 은 정렬 안 함(스톱은 R 분모·<leg 검증만 필요)."""
+    lo = _first_finite(zone_lo)
+    hi = _first_finite(zone_hi)
+    if lo is None or hi is None or hi <= lo:
+        return None
+    if daily_atr is None or not math.isfinite(daily_atr) or daily_atr <= 0:
+        return None
+    if not (math.isfinite(structure_buffer_atr) and structure_buffer_atr > 0):
+        return None
+    leg1 = float(round_to_kr_tick(hi, "down"))
+    leg2 = float(round_to_kr_tick(lo, "down"))
+    plan_stop = lo - structure_buffer_atr * daily_atr
+    # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
+    if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
+        return None
+    return build_tranche_plan(
+        plan_id=plan_id,
+        symbol=symbol,
+        ladder_prices=(leg1, leg2),
+        plan_stop=plan_stop,
+        total_risk_budget_krw=total_risk_budget_krw,
+        account_equity=account_equity,
+        created_at_utc=created_at_utc,
+        max_position_pct=max_position_pct,
+        weights=weights,
+        # 눌림 사다리: leg1(zone_hi)도 resting PULLBACK_LIMIT — 관측가가 zone_hi 로 풀백해야 체결
+        # (IMMEDIATE 아님). 단일 PULLBACK 경로가 anchor(=zone_hi)에 resting 하던 것을 그대로 대체.
+        first_is_immediate=False,
+    )
