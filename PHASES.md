@@ -2,7 +2,7 @@
 
 > 이 파일 = **뼈대 통합 트랙 진행도**(한눈에). 뼈대 SSOT = [`flow/00_OVERVIEW.md`](flow/00_OVERVIEW.md).
 > 진행 커서(이번 턴·baseline) = `aibrain/state/STATUS.md`. 완료 근거·과거 트랙 = [`docs/phases_archive.md`](docs/phases_archive.md).
-> 마지막 업데이트: 2026-07-02 (AI-OS 전면감사 중 동기화 — 10·11·12 완료 반영·Codex 문구 제거). 표 = STATUS.md가 명시 assert한 완료만 반영.
+> 마지막 업데이트: 2026-07-03 (전략 아키텍처 재정립 R-트랙 신설 — 구조설계 확정). 표 = STATUS.md가 명시 assert한 완료만 반영.
 
 ## 🎯 목표 (단 하나)
 
@@ -39,7 +39,22 @@
 | **11** measurement | measurement | ✅ 재배치(reject_tracker·cohort)+D3-flat cohort runner(launchd EOD)+factor_snapshot 배선 | prior 조정 루프 배선(prior-first) | ✅ |
 | **12** time_orchestration | orchestration | ✅ registry+scan_profile·출력폴더 3종·runtime 12파일·orchestrator·boot(v3_trader/{runtime,loop} 소멸) | KIS read-only stack 승격(discord 라이브피드 묶음 deferred) | ✅ |
 
-**현 트랙(대표님 2026-06-30 결정)**: **국장 알파-살 붙이기** — A graded conviction 진입+사이징 딥리서치부터(memory `project-kr-alpha-flesh-track-20260630`). 뼈대 12단계 봇-off 재배치는 소진(잔여=attended/봇게이트). shadow 가동 = 살 완성 후 확인 단계.
+**현 트랙(대표님 2026-07-03 확정)**: **전략 아키텍처 재정립 R0~R5**(아래 절) — 알파-살(S01~S08 전략 채우기)은 이 구조 위에서 재개. 뼈대 12단계 봇-off 재배치는 소진(잔여=attended/봇게이트).
+
+## 🧭 전략 아키텍처 재정립 (R-트랙, 2026-07-03 구조설계 확정)
+
+> **문제**: "전략"이 반쪽 선언(StrategySpec overlay)인 채 트리거 기하·확인·무효화는 playbook 분산 테이블 3개에, 측정 축(setup_archetype)과 정책 축(strategy_id)은 서로 다른 키에 — 발주와의 소유관계 미정의.
+> **결정**: 전략을 없애지도, 발주를 전략에 넣지도 않는다. **L1 전략(선언+순수 결정함수 — 무엇을·언제·얼마나) / L2 포트폴리오(전략-불문 하드블록 — 해도 되나) / L3 실행(단일 발주 경로 — 어떻게)** 3계층. 전략은 주문을 모르고, 실행은 전략을 모르고, 리스크 한도는 전략 위에 있고, 정체성 키는 strategy_id 하나, 같은 기하 계산은 한 곳.
+> **상세 작업계약 = `docs/phases_detail.md` §R** (진단 7건 file:line·기각 사유·페이즈별 게이트/검증).
+
+| 페이즈 | 내용 | 진행 |
+|---|---|---|
+| R0 | 문서 정지작업 — flow/13 계약 갱신·S00/S0D capability 재분류·stale supersede·빈 폴더(05b/11/12) 처리 | ⬜ |
+| R1 | 정체성 통일 — strategy_id 저널 1급화·cohort 축·live도 None 진입 거부(shadow 미러) | ⬜ |
+| R2 | 선언 완결 — playbook 분산 테이블 3개(_PLAYBOOK_SPEC·by_playbook·_SCENARIO_GEOMETRY)를 StrategySpec 파생 단일 소스로 흡수(byte-identical 이식) | ⬜ |
+| R3 | TradePlan 단일화 — build_trade_plan 순수함수(사다리·구조스톱·목표·동적수정), 스캐너 scenario_* 이중 계산 해소, D3 사다리 이 계약 위에서 | ⬜ |
+| R4 | 실행 얇게 — order_loop 인라인 전략 분기 제거→L1 위임 + shadow 충실도 비대칭 5건 정합 | ⬜ |
+| R5 | flow 폴더 재편 마감 — 01~12 stage 계약 / 13 전략 계층 / 크로스컷 지위 명시 | ⬜ |
 
 ## 🧹 지침/문서 정리 (뼈대 트랙 부속)
 

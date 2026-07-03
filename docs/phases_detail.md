@@ -9,14 +9,58 @@
 
 ---
 
-## ⚙️ 모든 작업 공통 의무 — Codex 교차검수 (2026-06-02 대표님 지침)
+## ⚙️ 모든 작업 공통 의무 — 검수·원칙 (2026-07-03 정정: 구 Codex 의무 절 무효)
 
-**아래 모든 작업 단위는 Codex 검수를 거치지 않으면 "완료"가 아니다.** 상세 → `.claude/rules/workflow.md` "Codex/GPT 교차 호출".
-- 메인: 코드/슬라이스 작성 → `mcp__codex__codex`(gpt-5.5, read-only, `xhigh`) 적대 검수 → 채택/기각 1줄 → pytest/ruff.
-- 서브에이전트 spawn 시 Codex 호출 권한 임베드 + output에 사용/채택·기각 보고 강제.
-- **맹신 금지**(원칙 A/E): Codex 지적도 실코드 1차대조 후 진짜만 채택.
-- **Codex-optional 티어드**: scanner-side = `deep-review`+narrow-verifier 자급 / **order-path·라이브 점화 = 가용한 가장 센 독립검증**(Codex 가산). 상세 → `.claude/rules/internal_review.md`.
-- **원칙 G 불변(전 페이즈)**: "구현"과 "활성화(가중·진입)"를 분리한다. 하락장 매수·테마·인버스 등 신규 전략도 **코드는 먼저, 켜는 것은 측정(DSR/PBO/≥2 disjoint cohort) 통과 후**.
+> 구 "Codex 교차검수 의무"(2026-06-02)는 **폐기·무효**([[feedback-no-codex-20260628]]) — ⛔ `mcp__codex__*` 호출 금지.
+- **검수 표준 = 자체 스택 단독**: `/deep-review`(다관점 find→refute) + 자체 narrow-verifier + pytest/ruff/import-smoke + 직접 grep/Read 대조. order-path·risk·kill_switch = 강도 최상. verdict에 `self-reviewed, no cross-model` 정직 표기. 상세 → `.claude/rules/internal_review.md`.
+- **원칙 G = prior-first**(2026-07-02 재정의, [[feedback-kill-measure-first-20260702]]): 자료조사→이론값(출처 있는 prior)으로 즉시 채움→shadow 매매로 조정. 측정 선결 게이트 폐기. 실자본 게이트만 잔존.
+
+---
+
+## 🧭 R — 전략 아키텍처 재정립 (2026-07-03 구조설계 확정 — 현 메인 트랙)
+
+> **문제(대표님 2026-07-03)**: "전략이 애매하게 정의되어 있다 — 발주와 연관지어야 하나, 전략 안에서 발주해야 하나, 전략을 없애야 하나." 기존 설계들(flow/13 S00/S0D/S01)은 비판적 참고만.
+> **한 줄 답**: 전략을 없애지도, 발주를 전략에 넣지도 않는다. **전략 = 결정 정책(선언 + 순수함수), 발주 = 전략-불문 단일 실행 경로** — 지금 반쪽인 전략 선언을 완결시켜 모든 '결정 축'의 유일한 소유자로 만들고, 발주 엔진은 얇은 실행자로 정리한다.
+
+### R-0. 진단 — 왜 지금 애매한가 (2026-07-03 실측, 전부 file:line 대조)
+
+1. **StrategySpec은 반쪽 선언**: frozen dataclass 순수 파라미터(`engine/strategy/strategy_spec.py:33-71`), 실소비 필드는 manage/grade_risk_mult/stop_source 3개뿐이고 8전략 중 5개(S03s/S04/S06/S07/S08)는 신설 필드 전부 기본값 = 글로벌과 byte-identical. 진입/청산 로직은 전혀 소유하지 않음.
+2. **진짜 전략 차별화는 playbook 키 분산 테이블 3개**: `engine/activation/watch/watcher.py:37 _PLAYBOOK_SPEC`(트리거 기하) · `engine/ranking/activation_policy.py:41 by_playbook`(확인 조건) · `engine/ranking/thesis_classifier.py:37 _SCENARIO_GEOMETRY`(스캐너 미러+드리프트가드). 미러 사유 주석("프로세스 경계로 watcher 스펙 직접 못 씀")은 **engine/ 통합 이관 이전의 유물** — 지금은 양쪽 다 engine/ 안이라 단일 소스가 합법(candidate_schema PLAYBOOK_ORDER가 이미 양쪽 import되는 동일 선례).
+3. **정체성 키 이중화**: 측정(cohort) 축 = setup_archetype(=playbook; `engine/shared/contracts/trade_journal.py` EntrySnapshot에 strategy_id 필드 부재, live sink는 `trade_journal_sink.py:323-325` feature_snapshot dict에만 기입) vs 관리 정책 축 = strategy_id(`engine/position/position_manager.py:48-56`). **성과를 귀속하는 키와 정책을 조회하는 키가 다르다.**
+4. **시나리오 이중 계산**: scenario_entry/stop/target은 스캐너가 산출하나 트레이더 진입 경로 소비 0(표시용; shadow legacy fallback 1곳뿐) — 트레이더는 `Watcher.evaluate`+`RiskSizer.size_long`으로 같은 기하를 독립 재계산.
+5. **live-shadow 비대칭(좀비 사고의 잔존 패턴)**: shadow는 strategy_id=None 진입 거부(`shadow_lifecycle.py:641-653`, `f6d94cc`), live order_loop은 허용 + `_params_for` 조용한 글로벌 폴백 — 7/03 0순위 사고(만석 좀비)의 근본 원인 구조가 live에 남아 있음.
+6. **범주 오류**: S00(사이징 기반)·S0D(동적 진입·청산 계획)는 전략이 아니라 **공통 능력(capability)**인데 전략 카탈로그 S## 슬롯을 점유 — "전략"이라는 말의 외연을 흐리는 주범.
+7. **flow 문서 부패**: 13_strategies가 08(entry_matrix_policy)·09(wiring)·MULTI_SLEEVE(§7 순서표)의 "attended 뒤" 항목을 추월했는데 원문서 미갱신(stale) · 05_boundary_manifest/11/12 = 빈 폴더 · 구조 스톱이 6/19 skeleton(ScenarioObject)과 7/03 S0D에 이중 정의(ATR 역할이 주기준↔보조 floor로 상충).
+
+### R-1. 핵심 결정 (3택 판정 + 기각 사유)
+
+**채택 — 분리 유지 + 선언 완결**: 전략은 주문을 모르고(pure), 발주는 전략을 모른다(typed decision만 소비).
+- **기각① 전략 내 발주**(backtrader류 Strategy→buy()): 발주·reconcile·부분체결 로직이 전략 수만큼 복제, kill_switch/세션게이트/15 하드블록의 단일 초크포인트 분산, shadow 미러 표면 N배. 현 shadow가 성립하는 원리 자체(결정=순수함수 공유, 체결만 시뮬)를 파괴.
+- **기각② 전략 개념 제거**(발주 엔진=전략): 전략별 정책 차등이 발주 엔진 내 분기 스파게티화 — 이미 `order_loop.py:2646-2664`(eod 인라인 분기)로 새는 중. cohort 귀속·enabled 격리·전략 추가의 단위가 사라짐.
+
+### R-2. 목표 아키텍처 — 3계층 계약 + 불변식 5
+
+```
+L1 전략 계층 (WHAT/WHEN/HOW-MUCH) — 선언(StrategySpec 완결) + 순수 결정함수
+   선별 엔진셋·트리거 기하·확인·무효화·TradePlan(사다리/구조스톱/목표/동적수정)·관리·사이징·컨텍스트·enabled·측정키
+L2 포트폴리오 계층 (WHETHER) — 전략-불문 전역 불변식
+   RiskEngine 15 하드블록·Allocator·daily-loss/DD/gross — 어떤 전략도 override 불가
+L3 실행 계층 (HOW) — 단일 발주 경로(impure)
+   order_loop 4-phase(제출·reconcile·부분체결) / ShadowBook(반사실 체결) — typed decision만 소비
+```
+
+불변식(신설 확정): **①전략은 주문을 모른다**(L1 전부 pure·I/O 없음) **②실행은 전략을 모른다**(strategy_id는 opaque 라벨 운반, 정책은 L1 함수 호출로만) **③리스크 한도는 전략 위**(L2 strategy-blind 유지·명문화) **④정체성 키는 strategy_id 하나**(진입→관리→청산→저널→cohort 전 구간; playbook은 스펙 내부 필드로 강등) **⑤같은 기하 계산은 한 곳**(engine/strategy 단일 소스에서 스캐너·워처 양쪽 파생 — 미러+드리프트가드 은퇴).
+
+### R-3. 페이즈 (각 페이즈 = 한 세션 단위·기존 코드 수정 우선·전 커밋 pytest green)
+
+- [ ] **R0 — 문서 정지작업** (코드 0): flow/13 00_OVERVIEW를 이 계약으로 갱신(S00/S0D→capability 재분류·전략 정의=L1 완결 선언), stale supersede 마킹(08 entry_matrix_policy·09 wiring 추월분·MULTI_SLEEVE §7·6/19 skeleton 구조스톱 절), 빈 폴더 처리(05_boundary_manifest 삭제→05_boundary_write_manifest 단일화·11/12=실SSOT 포인터 1장 or 삭제). 검증: 잔여참조 grep 0.
+- [ ] **R1 — 정체성 통일** (저널·측정 — R2보다 선행: 축을 먼저 바로잡아야 shadow 수집 데이터가 재설계 후에도 유효): EntrySnapshot에 strategy_id 1급 필드+live sink 채움(additive·구 레코드 honest-skip 하위호환), cohort 그룹핑에 strategy_id 축 추가(setup_archetype 병행 유지), **live order_loop에 strategy_id=None 진입 거부 미러**(shadow `f6d94cc` 게이트와 동형 — 알려진 S3 divergence 해소). 게이트: order-path 접촉 → v3-safety-reviewer+deep-review 최상. 검증: pytest+jsonl 하위호환 테스트.
+- [ ] **R2 — 선언 완결·분산 테이블 흡수**: StrategySpec에 트리거 기하·확인 토큰·무효화 토큰 필드 신설 → `_PLAYBOOK_SPEC`·`by_playbook`·`_SCENARIO_GEOMETRY` 3테이블을 스펙 파생 단일 소스로 교체(값은 기존 그대로 이식=행동 byte-identical, 드리프트가드 테스트→파생 일치 증명으로 전환). 신규 전략 추가 = 레지스트리 1곳+firewall pin 동커밋으로 수렴. 게이트: 파생 테이블==기존 테이블 EQUAL 테스트 선행 후 치환.
+- [ ] **R3 — TradePlan 단일화**: 순수함수 `build_trade_plan(spec, candidate, snapshot)` → 진입 사다리(TranchePlan)·구조 스톱·목표·동적 수정(선제손절·2차 앞당김=amendment 규칙, S0D 귀속) 한 곳 산출. 트레이더 arm 시 실소비, 스캐너 scenario_*는 같은 함수로 스탬프(이중 계산 해소). D3 사다리 구현은 이 계약 위에서 진행. 게이트: shadow 선행(live는 후속). 검증: parity 테스트(스캐너 스탬프==트레이더 계산).
+- [ ] **R4 — 실행 얇게**: order_loop 인라인 전략 분기(eod 등)를 L1 함수 위임으로 치환 + shadow 충실도 비대칭 5건(daily-loss realized-only·nominal equity·gross cost-basis·anticipatory streak·low_liquidity)과 정합. 게이트: order-path 최상 검수·기본값 byte-identical.
+- [ ] **R5 — flow 폴더 재편(마감)**: 01~12=파이프라인 stage 계약(살아있는 것만), 13=전략 계층(전략별 research/plan/result 3단), 크로스컷 문서(MIGRATION·DATA_LIFECYCLE·MULTI_SLEEVE·ATTENDED) 지위 명시. 검증: flow/00_OVERVIEW 지도와 폴더 실체 일치.
+
+**경계(전 페이즈 공통)**: kill_switch·RiskEngine 하드블록 의미 변경 금지(불변식③) · KIS/ENABLE_TRADING 방화벽 무접촉 · shared/candidates 계약 변경은 additive만 · 기존 S00/S0D/S01 구현물은 보존·재정렬 대상(재작성 아님). 각 페이즈 구현 스펙은 착수 시 `flow/13_strategies/plan/`에 작성(이 절 = 작업 계약 SSOT).
 
 ---
 
