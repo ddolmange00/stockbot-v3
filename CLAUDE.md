@@ -4,9 +4,9 @@
 > 마지막 업데이트: 2026-06-04
 
 > **🔗 지침 2층 구조 (공통 상속 + V3 전용, 2026-07-02):**
-> - **공통 메인지침**(전 프로젝트 공용·상속 SSOT) = `~/aibrain/main/` — [`instructions/MAIN.md`](../aibrain/main/instructions/MAIN.md)(핵심5+15원칙)·[`instructions/PIPELINE.md`](../aibrain/main/instructions/PIPELINE.md)(5단계: 자료조사→설계→구현→검수→보완, 단계별 도구·flow)·`agents/`(DOCTRINE·ROLES·DISPATCH·REVIEW·deep-review.js)·`installed.yaml`(도구↔단계 stage_map). V3의 `.claude/rules/principles.md`(A~I)가 이 공통층으로 harvest된 원본이며, **공통층이 최신 SSOT**.
+> - **공통 메인지침**(전 프로젝트 공용·상속 SSOT) = `~/aibrain/main/` — [`instructions/PRINCIPLES.md`](../aibrain/main/instructions/PRINCIPLES.md)(핵심5+15원칙+엔지니어링 A~I+목표계약+품질 하네스)·[`instructions/PIPELINE.md`](../aibrain/main/instructions/PIPELINE.md)(5단계: 자료조사→설계→구현→검수→보완, 단계별 도구·flow)·`agents/AGENTS.md`(규율·원형·소환·검수 통합·deep-review.js)·`installed.yaml`(도구↔단계 stage_map). V3의 `.claude/rules/principles.md`(A~I)가 이 공통층으로 harvest된 원본이며, **공통층이 최신 SSOT**.
 > - **V3 전용지침**(이 파일 이하 + `.claude/rules/*`) = 역할·현단계·**보안 방화벽(KIS/ENABLE_TRADING)·order-path 안전·shadow·검수 자체스택(⛔Codex)** 등 도메인 red line. 공통과 충돌 시 **V3 red line 우선**.
-> - **에이전트 2층**: 전역 `~/.claude/agents/`(researcher·code-reviewer·test-auditor=범용, 모든 프로젝트 소환) + V3 `.claude/agents/`(coder·qa·v3-safety-reviewer·v3-quant-verifier=도메인). 소환 매핑 = aibrain `agents/DISPATCH.md`. ⚠️ 이 `~/aibrain/`(공유뇌 키트)는 in-project `aibrain/`(OODA 거버넌스 control-plane)과 **별개**.
+> - **에이전트 2층**: 전역 `~/.claude/agents/`(researcher·code-reviewer·test-auditor=범용, 모든 프로젝트 소환) + V3 `.claude/agents/`(coder·qa·v3-safety-reviewer·v3-quant-verifier=도메인). 소환 매핑 = aibrain `agents/AGENTS.md`. ⚠️ 이 `~/aibrain/`(공유뇌 키트)는 in-project `aibrain/`(OODA 거버넌스 control-plane)과 **별개**.
 
 ---
 
@@ -55,7 +55,24 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-03 D0·Q2·D1 구현+검수 완료 (Opus 구현 세션) — 다음 D3 사다리+앞당김]**
+현재: **[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
+대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·
+19 findings S2:9 S3:10·order-path S0/S1 **0**) + 런타임 실측으로 **최우선 결함=운영 정체** 적발: shadow book
+이 6/30 진입 strategy_id=None 포지션 5개로 MAX_POSITIONS(5) 만석 → would_trigger 93회/일 전부 hard-block →
+나흘째 trade_events 0(prior-first 데이터 수집 정지). 근본원인=strategy_id=None 은 eod_flatten·anticipatory·
+전략 manage 어느 청산정책도 못받아 좀비화(스톱 미도달 시 무한보유)+`_restore` 가 재시작마다 무조건 복원.
+**수정(`f6d94cc`·shadow 전용·order_loop/risk/kill 무접촉)**: `_open` resolve_strategy None→진입거부(부작용
+이전=오염0)·`_restore` strategy_id=None→evict. 불변식=shadow book은 관리가능(strategy_id 있는) 포지션만
+보유(진입·복원 양쪽 강제). 검수 v3-safety **PROVISIONAL-PASS(S0/S1/S2 0·불변식1-6 TRUE·self-narrow 교차
+일치)**·S3 2건(①shadow-live divergence=live order_loop 은 strategy-less 진입 허용·실전도달불가[writer/schema/
+registry 게이팅]·**라이브 점화 前 order_loop 미러 검토 항목** ②evict 주석 정확화 반영). 신규 4테스트·pytest
+4740→4744·lint clean. **재시작 실증**: 5좀비 evict 로그·신규 007610 진입·`trade_events-2026-07-03.jsonl` 생성
+(수집 재개). self-reviewed, no cross-model. **다음 우선순위(브리핑 §6)**: ①shadow-live 충실도 비대칭 5건
+(daily-loss realized-only·nominal equity·gross cost-basis·anticipatory streak 비영속·low_liquidity 미러 안함)
+②counterfactual EV 판정기 구현(D1 ANTICIPATORY vs STOP_HIT net-R 비교=설계의 유일판정자인데 코드 부재)
+③order-path 잠복(eod_flatten_due 상한 부재·structure_lo≥entry 시 anticipatory unguarded) ④D3 사다리.
+
+**[2026-07-03 D0·Q2·D1 구현+검수 완료 (Opus 구현 세션) — 다음 D3 사다리+앞당김]**
 대표님 지시: 설계(Fable)→구현(Opus) 분리. 구현 스펙 = `flow/13_strategies/01_IMPL_SPEC.md`(D0/Q2/D1/D3/Q3).
 **D0 구조 스톱 훅 ✅**(`8f030e1`+`641e39e`): 손절=orb_low(레인지 하단)-버퍼 → 하드코딩 ATR 단독 탈피
 (대표님 [[feedback-dynamic-entry-exit-20260703]]). StrategySpec.stop_source·size_long(structure_stop)·

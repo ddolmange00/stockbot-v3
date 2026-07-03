@@ -4,7 +4,24 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-03 D0·Q2·D1 구현+검수 완료 (Opus 구현 세션) — 다음 D3 사다리+앞당김]**
+현재: **[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
+대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·
+19 findings S2:9 S3:10·order-path S0/S1 **0**) + 런타임 실측으로 **최우선 결함=운영 정체** 적발: shadow book
+이 6/30 진입 strategy_id=None 포지션 5개로 MAX_POSITIONS(5) 만석 → would_trigger 93회/일 전부 hard-block →
+나흘째 trade_events 0(prior-first 데이터 수집 정지). 근본원인=strategy_id=None 은 eod_flatten·anticipatory·
+전략 manage 어느 청산정책도 못받아 좀비화(스톱 미도달 시 무한보유)+`_restore` 가 재시작마다 무조건 복원.
+**수정(`f6d94cc`·shadow 전용·order_loop/risk/kill 무접촉)**: `_open` resolve_strategy None→진입거부(부작용
+이전=오염0)·`_restore` strategy_id=None→evict. 불변식=shadow book은 관리가능(strategy_id 있는) 포지션만
+보유(진입·복원 양쪽 강제). 검수 v3-safety **PROVISIONAL-PASS(S0/S1/S2 0·불변식1-6 TRUE·self-narrow 교차
+일치)**·S3 2건(①shadow-live divergence=live order_loop 은 strategy-less 진입 허용·실전도달불가[writer/schema/
+registry 게이팅]·**라이브 점화 前 order_loop 미러 검토 항목** ②evict 주석 정확화 반영). 신규 4테스트·pytest
+4740→4744·lint clean. **재시작 실증**: 5좀비 evict 로그·신규 007610 진입·`trade_events-2026-07-03.jsonl` 생성
+(수집 재개). self-reviewed, no cross-model. **다음 우선순위(브리핑 §6)**: ①shadow-live 충실도 비대칭 5건
+(daily-loss realized-only·nominal equity·gross cost-basis·anticipatory streak 비영속·low_liquidity 미러 안함)
+②counterfactual EV 판정기 구현(D1 ANTICIPATORY vs STOP_HIT net-R 비교=설계의 유일판정자인데 코드 부재)
+③order-path 잠복(eod_flatten_due 상한 부재·structure_lo≥entry 시 anticipatory unguarded) ④D3 사다리.
+
+**[2026-07-03 D0·Q2·D1 구현+검수 완료 (Opus 구현 세션) — 다음 D3 사다리+앞당김]**
 대표님 지시: 설계(Fable)→구현(Opus) 분리. 구현 스펙 = `flow/13_strategies/01_IMPL_SPEC.md`(D0/Q2/D1/D3/Q3).
 **D0 구조 스톱 훅 ✅**(`8f030e1`+`641e39e`): 손절=orb_low(레인지 하단)-버퍼 → 하드코딩 ATR 단독 탈피
 (대표님 [[feedback-dynamic-entry-exit-20260703]]). StrategySpec.stop_source·size_long(structure_stop)·
