@@ -48,6 +48,14 @@ class StrategySpec:
     # S01-Q2(flow/13, 2026-07-03): 단타 전략은 장마감 연속체결 종료(15:20) 직전 강제청산
     # (research S01-01 Q3: 15:19 하드컷·동시호가 반전 회피). 스윙/이벤트는 False(오버나이트 허용).
     eod_flatten: bool = False
+    # R2(flow/13, 2026-07-03): 분산 테이블 흡수 — 이 전략(primary playbook)이 트리거·activation 되는 축을
+    # 여기 단일 선언한다. 파생 함수(derive_watcher_spec/derive_scenario_geometry/derive_activation_by_playbook)가
+    # watcher._PLAYBOOK_SPEC·thesis_classifier._SCENARIO_GEOMETRY·activation_policy.by_playbook 를 구축한다.
+    # trigger_chain = watcher 가 트리거 레벨을 찾는 우선순위 소스 체인(첫 유한 양수 레벨 win). scanner scenario
+    # geometry 는 라이브 ``snapshot.*`` 를 제거한 파생(스캐너에 시세 부재). archetype 이 이미 있으므로 여기엔
+    # 소스 체인·activation 조건만 싣는다(값은 R2 이전 3테이블에서 verbatim 이식 — 행동 byte-identical).
+    trigger_chain: tuple[str, ...] = ()
+    activation_required: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.strategy_id.strip():
@@ -76,15 +84,24 @@ class StrategySpec:
 STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 단타(intraday) 전략 = eod_flatten=True(15:19 하드컷). S03 은 단타/스윙 눌림을 분리(S01-Q2 결정):
     # 한 전략에 묶으면 단타 전용 규칙(EOD)을 못 실어서 → 의미상으로도 별개 전략.
-    StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", stop_source="orb_low", eod_flatten=True),
-    StrategySpec("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "RECLAIM", eod_flatten=True),
-    StrategySpec("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "PULLBACK", eod_flatten=True),
-    StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK"),
-    StrategySpec("S04_swing_breakout", ("SWING_BREAKOUT",), "BREAKOUT"),
-    StrategySpec("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "BREAKOUT", eod_flatten=True),
-    StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK"),
-    StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK"),
-    StrategySpec("S08_event_continuation", ("EVENT_CONTINUATION",), "BREAKOUT"),
+    StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", stop_source="orb_low", eod_flatten=True,
+                 trigger_chain=("orb_high",), activation_required=("orb_hold", "rvol_confirm")),
+    StrategySpec("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "RECLAIM", eod_flatten=True,
+                 trigger_chain=("snapshot.vwap", "key_levels.vwap"), activation_required=("vwap_control",)),
+    StrategySpec("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "PULLBACK", eod_flatten=True,
+                 trigger_chain=("support",), activation_required=("level_respect",)),
+    StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK",
+                 trigger_chain=("support",), activation_required=("level_respect",)),
+    StrategySpec("S04_swing_breakout", ("SWING_BREAKOUT",), "BREAKOUT",
+                 trigger_chain=("resistance", "prior_high"), activation_required=("level_respect", "rvol_confirm")),
+    StrategySpec("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "BREAKOUT", eod_flatten=True,
+                 trigger_chain=("prior_high",), activation_required=("vwap_control", "rvol_confirm")),
+    StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK",
+                 trigger_chain=("support",), activation_required=()),
+    StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK",
+                 trigger_chain=("premarket_low", "support"), activation_required=("vwap_control",)),
+    StrategySpec("S08_event_continuation", ("EVENT_CONTINUATION",), "BREAKOUT",
+                 trigger_chain=("resistance", "prior_high"), activation_required=("catalyst_confirm", "rvol_confirm")),
 )
 
 _BY_PLAYBOOK: dict[str, StrategySpec] = {}
@@ -96,6 +113,14 @@ for _spec in STRATEGY_REGISTRY:
                 f"({_BY_PLAYBOOK[_pb].strategy_id}, {_spec.strategy_id})"
             )
         _BY_PLAYBOOK[_pb] = _spec
+
+# R2 검수 S3-2: 전량 커버 강제 — 레지스트리에서 전략이 삭제되면 해당 playbook은 watcher .get→None
+# 침묵 무트리거(진입 기회 상실)가 되므로 import 시점 fail-loud(⊆는 __post_init__, ⊇는 여기).
+if set(_BY_PLAYBOOK) != PLAYBOOKS:
+    raise ValueError(
+        f"strategy registry does not cover all playbooks: "
+        f"missing={sorted(PLAYBOOKS - set(_BY_PLAYBOOK))}"
+    )
 
 
 _BY_ID: dict[str, StrategySpec] = {s.strategy_id: s for s in STRATEGY_REGISTRY}
@@ -110,6 +135,42 @@ def resolve_strategy(playbook: str) -> StrategySpec | None:
     """primary playbook → StrategySpec. 미등록 playbook = None (전략 레이어 밖 — 게이트 없음:
     None 을 차단으로 해석하지 말 것 — 조용한 무거래 침묵 금지)."""
     return _BY_PLAYBOOK.get(playbook)
+
+
+def derive_watcher_spec() -> dict[str, tuple[str, tuple[str, ...]]]:
+    """R2: playbook → (archetype str, trigger_chain). watcher._PLAYBOOK_SPEC 의 파생 소스.
+
+    archetype 은 str(BREAKOUT/RECLAIM/PULLBACK) — enum 변환은 소비자(watcher)가 순환 import 를
+    피하려 자기 쪽에서 수행(Archetype[archetype]). trigger_chain 은 verbatim(값 이동만)."""
+    return {
+        pb: (spec.archetype, spec.trigger_chain)
+        for spec in STRATEGY_REGISTRY
+        for pb in spec.playbooks
+    }
+
+
+def derive_scenario_geometry() -> dict[str, tuple[str, tuple[str, ...]]]:
+    """R2: playbook → (archetype 소문자 라벨, 진입 소스 체인). thesis_classifier._SCENARIO_GEOMETRY 파생.
+
+    투영 규칙: watcher trigger_chain 에서 라이브 ``snapshot.*`` 소스 제거(스캐너에 시세 부재) + archetype
+    소문자화(Archetype.value 규약과 정합)."""
+    return {
+        pb: (
+            spec.archetype.lower(),
+            tuple(s for s in spec.trigger_chain if not s.startswith("snapshot.")),
+        )
+        for spec in STRATEGY_REGISTRY
+        for pb in spec.playbooks
+    }
+
+
+def derive_activation_by_playbook() -> dict[str, tuple[str, ...]]:
+    """R2: playbook → baseline activation 조건. activation_policy.by_playbook 파생(verbatim)."""
+    return {
+        pb: spec.activation_required
+        for spec in STRATEGY_REGISTRY
+        for pb in spec.playbooks
+    }
 
 
 def resolve_stop_source_level(spec: StrategySpec | None, key_levels: object) -> float | None:

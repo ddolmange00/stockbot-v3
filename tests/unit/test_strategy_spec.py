@@ -234,3 +234,68 @@ def test_resolve_stop_source_level():
     # 비유한/<=0 레벨 → None
     assert resolve_stop_source_level(spec, KeyLevels(orb_low=0.0)) is None
     assert resolve_stop_source_level(spec, KeyLevels(orb_low=float("nan"))) is None
+
+
+# ------------------------------------------------------------- R2: 분산 테이블 흡수 — 동결 리터럴 pin
+# R2 검수 S3-1: 치환 후 소비 모듈의 테이블은 파생 호출이라 "파생==모듈" 비교는 자기비교(tautology).
+# 진짜 회귀 가드 = 치환 이전 HEAD 리터럴을 여기 **동결 복사**해 파생 결과를 pin(값이 바뀌면 여기서 실패).
+_FROZEN_WATCHER_SPEC = {
+    "INTRADAY_ORB": ("BREAKOUT", ("orb_high",)),
+    "SWING_BREAKOUT": ("BREAKOUT", ("resistance", "prior_high")),
+    "EVENT_CONTINUATION": ("BREAKOUT", ("resistance", "prior_high")),
+    "INTRADAY_MOMENTUM_CHASE": ("BREAKOUT", ("prior_high",)),
+    "INTRADAY_VWAP_RECLAIM": ("RECLAIM", ("snapshot.vwap", "key_levels.vwap")),
+    "INTRADAY_PULLBACK_RETEST": ("PULLBACK", ("support",)),
+    "SWING_PULLBACK_BUY": ("PULLBACK", ("support",)),
+    "SWING_TREND_FOLLOW": ("PULLBACK", ("support",)),
+    "EVENT_GAP_FILL": ("PULLBACK", ("premarket_low", "support")),
+}
+_FROZEN_SCENARIO_GEOMETRY = {
+    "INTRADAY_ORB": ("breakout", ("orb_high",)),
+    "SWING_BREAKOUT": ("breakout", ("resistance", "prior_high")),
+    "EVENT_CONTINUATION": ("breakout", ("resistance", "prior_high")),
+    "INTRADAY_MOMENTUM_CHASE": ("breakout", ("prior_high",)),
+    "INTRADAY_VWAP_RECLAIM": ("reclaim", ("key_levels.vwap",)),
+    "INTRADAY_PULLBACK_RETEST": ("pullback", ("support",)),
+    "SWING_PULLBACK_BUY": ("pullback", ("support",)),
+    "SWING_TREND_FOLLOW": ("pullback", ("support",)),
+    "EVENT_GAP_FILL": ("pullback", ("premarket_low", "support")),
+}
+_FROZEN_ACTIVATION_BY_PLAYBOOK = {
+    "INTRADAY_ORB": ("orb_hold", "rvol_confirm"),
+    "INTRADAY_VWAP_RECLAIM": ("vwap_control",),
+    "INTRADAY_PULLBACK_RETEST": ("level_respect",),
+    "INTRADAY_MOMENTUM_CHASE": ("vwap_control", "rvol_confirm"),
+    "SWING_BREAKOUT": ("level_respect", "rvol_confirm"),
+    "SWING_PULLBACK_BUY": ("level_respect",),
+    "SWING_TREND_FOLLOW": (),
+    "EVENT_GAP_FILL": ("vwap_control",),
+    "EVENT_CONTINUATION": ("catalyst_confirm", "rvol_confirm"),
+}
+
+
+def test_derive_watcher_spec_equals_frozen_literal():
+    from engine.activation.watch.watcher import _PLAYBOOK_SPEC
+    from engine.strategy.strategy_spec import derive_watcher_spec
+
+    assert derive_watcher_spec() == _FROZEN_WATCHER_SPEC
+    # 소비 모듈(enum 변환 후)도 동결 리터럴과 정합 — 파생→소비 왕복 anchor
+    assert {
+        pb: (arch.name, chain) for pb, (arch, chain) in _PLAYBOOK_SPEC.items()
+    } == _FROZEN_WATCHER_SPEC
+
+
+def test_derive_scenario_geometry_equals_frozen_literal():
+    from engine.ranking.thesis_classifier import _SCENARIO_GEOMETRY
+    from engine.strategy.strategy_spec import derive_scenario_geometry
+
+    assert derive_scenario_geometry() == _FROZEN_SCENARIO_GEOMETRY
+    assert _SCENARIO_GEOMETRY == _FROZEN_SCENARIO_GEOMETRY
+
+
+def test_derive_activation_by_playbook_equals_frozen_literal():
+    from engine.ranking.activation_policy import DEFAULT_ACTIVATION_POLICY
+    from engine.strategy.strategy_spec import derive_activation_by_playbook
+
+    assert derive_activation_by_playbook() == _FROZEN_ACTIVATION_BY_PLAYBOOK
+    assert DEFAULT_ACTIVATION_POLICY.by_playbook == _FROZEN_ACTIVATION_BY_PLAYBOOK

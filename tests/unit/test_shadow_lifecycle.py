@@ -549,6 +549,20 @@ def test_entry_rejected_when_playbooks_empty(tmp_path):
     assert book.positions == {}
 
 
+def test_arm_rejected_when_strategy_unresolvable(tmp_path):
+    """R2 이월(R1 S3-1): PULLBACK_LIMIT ARM 도 strategy None 후보를 *약정 시점*에 거부한다(live parity).
+    이전엔 pending ARM 으로 committed 슬롯을 점유한 뒤 체결(_open)에서야 거부돼 거부 시점이 비대칭이었다."""
+    book = _book(tmp_path)
+    armed = book.consider_entry(
+        _cand(allowed_playbooks=("UNKNOWN_PB",), scenario_stop=70000.0),
+        _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    assert armed is False
+    assert book.pending_limits == {}   # 슬롯 헛점유 없음(committed cap 보존)
+    assert book.positions == {}
+
+
 def test_restore_evicts_legacy_position_without_strategy_id(tmp_path):
     """0순위: 진입 불변식 이전 stamp 된 strategy_id=None 레거시 포지션은 복원 시 evict(좀비 슬롯 점유 차단).
     strategy_id 있는 포지션은 정상 복원(회귀 방지)."""

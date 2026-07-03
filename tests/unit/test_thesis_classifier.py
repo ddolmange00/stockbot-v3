@@ -217,8 +217,9 @@ def test_scenario_stop_none_when_above_entry():
 
 
 def test_scenario_geometry_matches_watcher_playbook_spec():
-    """드리프트 가드(Codex MAJOR-1/MED-1): 스캐너 진입 geometry가 트레이더 watcher와 어긋나면 RED.
-    프로세스 경계라 production 코드는 import 안 하지만, test는 둘을 대조해 일관성을 강제한다."""
+    """파생 일관성 앵커(R2 2026-07-03 전환): scenario geometry·watcher 스펙은 이제 둘 다 StrategySpec
+    레지스트리 파생이라 항등이 구조적으로 보장된다. 이 대조는 파생 로직(snapshot.* 제거 투영·archetype
+    소문자화) 회귀 감지용 앵커로 유지한다(구 드리프트 가드 Codex MAJOR-1/MED-1의 후신)."""
     from engine.activation.watch.watcher import _PLAYBOOK_SPEC
     assert set(_SCENARIO_GEOMETRY) == set(_PLAYBOOK_SPEC)  # 커버리지 동일
     for pb, (arch, sources) in _PLAYBOOK_SPEC.items():

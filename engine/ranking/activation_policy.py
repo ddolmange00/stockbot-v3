@@ -24,13 +24,17 @@ BULL/SIDEWAYS/BEAR 코호트 측정축으로 분리한다 — 하락장이라고
 archetype별 setup-trigger(level_respect/rvol_confirm 등)는 "좋은 가격에 산다"의 진입 트리거라
 유지(보수적 차단 아님). deprecated market_regime_ok·producer 없는 sector_alignment는 baseline 금지.
 
-이 모듈은 순수(외부의존 0). 매핑은 config-overridable(ActivationPolicy)이고 모든 조건은
-candidate_schema의 ACTIVATION_CONDITIONS 화이트리스트에 속한다(테스트가 강제).
+이 모듈은 순수(부작용 0). by_playbook 은 R2(2026-07-03)부터 StrategySpec 레지스트리 파생(전략 축
+단일 소스); universal/by_candidate_type 은 전략-불문 스캐너 정책이라 여기 잔류. 매핑은
+config-overridable(ActivationPolicy)이고 모든 조건은 candidate_schema의 ACTIVATION_CONDITIONS
+화이트리스트에 속한다(테스트가 강제).
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+
+from engine.strategy.strategy_spec import derive_activation_by_playbook
 
 
 @dataclass(frozen=True)
@@ -54,17 +58,11 @@ class ActivationPolicy:
         "EVENT_DRIVEN": ("catalyst_confirm",),
         "GAP_FOLLOW": (),                # fill(reversal) vs continuation 모호 → playbook이 결정
     })
-    by_playbook: dict[str, tuple[str, ...]] = field(default_factory=lambda: {
-        "INTRADAY_ORB": ("orb_hold", "rvol_confirm"),
-        "INTRADAY_VWAP_RECLAIM": ("vwap_control",),
-        "INTRADAY_PULLBACK_RETEST": ("level_respect",),
-        "INTRADAY_MOMENTUM_CHASE": ("vwap_control", "rvol_confirm"),
-        "SWING_BREAKOUT": ("level_respect", "rvol_confirm"),
-        "SWING_PULLBACK_BUY": ("level_respect",),       # oversold reversal: rvol_confirm 금지
-        "SWING_TREND_FOLLOW": (),                        # volume_money_surge가 rvol_confirm 직접 emit(pocket_pivot은 vote-only)
-        "EVENT_GAP_FILL": ("vwap_control",),             # gapdown reclaim: rvol_confirm 금지(continuation 아님)
-        "EVENT_CONTINUATION": ("catalyst_confirm", "rvol_confirm"),
-    })
+    # R2(2026-07-03): by_playbook 는 StrategySpec 레지스트리(activation_required) 파생 — 전략 축 단일 소스.
+    # universal/by_candidate_type 는 전략-불문 스캐너 정책이라 잔류. 값은 이전 리터럴 verbatim(byte-identical).
+    by_playbook: dict[str, tuple[str, ...]] = field(
+        default_factory=derive_activation_by_playbook
+    )
 
 
 DEFAULT_ACTIVATION_POLICY = ActivationPolicy()

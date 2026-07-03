@@ -55,7 +55,7 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 /loop 진행 중 — R0·R1 ✅ · 다음 R2 분산테이블 흡수]**
+현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 /loop 진행 중 — R0·R1·R2 ✅ · 다음 R3 TradePlan]**
 대표님 지시: "전략이 애매하다(발주와 연관? 전략 내 발주? 전략 제거?) — 기존 설계 비판 수용, 뼈대+간단한
 살 설계로 phase.md 갱신". 3병렬 탐색(flow 전수·전략 코드 관통·기존 설계 인벤토리)+메인 직접 대조로 실측:
 StrategySpec=반쪽 선언(실소비 3필드·5/8 전략 기본값)·진짜 차별화는 playbook 분산테이블 3개(watcher
@@ -78,8 +78,16 @@ f6d94cc 동형 미러 — 7/03 좀비 사고 패턴의 live 잔존 해소·유�
 (S0~S2 0·불변식 7/7 TRUE)·S3 4건 중 2건 즉시 반영(PULLBACK+None 테스트·key_fn×by_grade ValueError),
 S3-1(shadow arm-시점 게이트)=R2 스펙 이월·S3-4(구버전 in-flight LIMIT)=**라이브 점화 체크리스트 등재**
 (01_r1_identity.md §검수 결과). pytest 4744→4755(+11)·ruff clean. self-reviewed, no cross-model.
-**R2 스펙 선작성 완료**(`flow/13/plan/02_r2_absorption.md` — 투영 규칙 9/9 실측·EQUAL 선행 3슬라이스).
-**다음 = R2 구현(opus 분배).**
+**R2 ✅(opus 구현 → fable v3-safety 검수)**: 분산 테이블 3개(watcher `_PLAYBOOK_SPEC`·thesis
+`_SCENARIO_GEOMETRY`·activation `by_playbook`)를 StrategySpec 레지스트리 파생(derive_*) 단일 소스로
+흡수 — 신규 전략 추가=레지스트리 1곳. StrategySpec.trigger_chain/activation_required 신설·미러+
+드리프트가드 은퇴·shadow ARM-시점 None거부 게이트(R1 S3-1 이월분). 검수 PROVISIONAL-PASS: **값 동등
+기계증명**(HEAD 리터럴 AST 추출 vs 파생 — 3테이블 value-equal TRUE·삽입순서 상이하나 순회 소비자 0
+실증)·boot fail-loud·사이클 부재·order_loop diff 0. S3 2건 즉시 반영(①EQUAL 테스트 tautology화 →
+동결 리터럴 pin으로 정직화 ②레지스트리 전량 커버 import-assert=전략 삭제 침묵 무트리거 차단).
+pytest 4759 passed·2 skipped·ruff clean. self-reviewed, no cross-model.
+**다음 = R3(TradePlan 단일화·스펙 `flow/13/plan/03_r3_tradeplan.md` 선작성 완료 — S1 기하 이동은
+opus, S2 D3 사다리는 01_IMPL_SPEC 단계3 SSOT·검수 최상).**
 
 **[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
 대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·

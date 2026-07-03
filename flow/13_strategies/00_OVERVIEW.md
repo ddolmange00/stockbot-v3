@@ -17,8 +17,9 @@
 > **L1 전략**(선언 StrategySpec + 순수 결정함수: 무엇을·언제·얼마나) / **L2 포트폴리오**(전략-불문
 > 하드블록: 해도 되나) / **L3 실행**(단일 발주 경로 order_loop/shadow: 어떻게). 불변식 5 — 전략은 주문을
 > 모른다 · 실행은 전략을 모른다 · 리스크 한도는 전략 위 · 정체성 키=strategy_id 단일 · 같은 기하 계산은
-> 한 곳. 아래 목표 계약 표의 분산 축(트리거 기하·확인·무효화)은 **R2**에서 StrategySpec 파생 단일 소스로
-> 흡수, 진입 사다리/구조 스톱/동적 수정은 **R3**(TradePlan)으로 귀속.
+> 한 곳. 목표 계약 표의 분산 축(트리거 기하·확인)은 **R2(2026-07-03 완료)**에서 StrategySpec 레지스트리
+> 파생 단일 소스로 흡수됨(watcher._PLAYBOOK_SPEC·thesis_classifier._SCENARIO_GEOMETRY·activation_policy.
+> by_playbook 3 테이블 → `strategy_spec.derive_*` 파생). 진입 사다리/구조 스톱/동적 수정은 **R3**(TradePlan)으로 귀속.
 
 2026-07-02 전면감사 실측: 현재 "전략"은 클래스가 아니라 **8개 분산 문자열 매핑 테이블**이고,
 차별화는 진입 앞단(트리거 기하·activation·무효화)에만 존재 — 관리(스톱/TP/사이징)는 전 전략 단일 글로벌.
@@ -30,8 +31,8 @@
 | 축 | 내용 | 현 위치(분산) |
 |---|---|---|
 | 선별 | 이 전략 후보를 만드는 엔진 셋(specialist/enrich) | engine_registry + adapters |
-| 트리거 기하 | archetype(BREAKOUT/RECLAIM/PULLBACK/…)·레벨 소스 체인·chase band | watcher._PLAYBOOK_SPEC |
-| 확인 조건 | activation_required 토큰(rvol_confirm·orb_hold…) | activation_policy |
+| 트리거 기하 | archetype(BREAKOUT/RECLAIM/PULLBACK/…)·레벨 소스 체인·chase band | ✅ R2 흡수 = StrategySpec.trigger_chain (파생 → watcher._PLAYBOOK_SPEC) |
+| 확인 조건 | activation_required 토큰(rvol_confirm·orb_hold…) | ✅ R2 흡수 = StrategySpec.activation_required (파생 → activation_policy.by_playbook) |
 | 무효화 | thesis별 invalidation 토큰 | thesis_classifier |
 | **관리(신설)** | 전략별 ManageParams(tp1/tp2/trail)·time-stop·스톱 소스 | 現 글로벌 1개 → 차등 훅 신설 |
 | **사이징(신설)** | conviction grade(A/B/C)→리스크 배수 | 現 고정 1%R + 상시 ENTER_SMALL 버그 |
@@ -64,8 +65,11 @@
 | S07 | 갭 되돌림 | EVENT_GAP_FILL | ⬜ | true |
 | S08 | 이벤트 연속 (뉴스/공시 모멘텀) | EVENT_CONTINUATION | ⬜ | true |
 
-- 신규 전략 추가 = 새 S## 폴더(research→plan→result) + StrategySpec 등록. 진입 권한 부여는
-  `tests/unit/test_entry_authority_firewall.py` 핀을 같은 커밋에서 갱신(차단 아님·diff 가시화).
+- 신규 전략 추가 = **strategy_spec 레지스트리 1곳**(StrategySpec 등록: playbook·archetype·trigger_chain·
+  activation_required + 관리/사이징 오버라이드) + `tests/unit/test_entry_authority_firewall.py` firewall 핀을
+  같은 커밋에서 갱신(진입 권한 부여·차단 아님·diff 가시화). R2 이후 트리거 기하·확인 조건은 레지스트리
+  파생이라 watcher/thesis_classifier/activation_policy 를 손댈 필요 없다(단일 소스). 새 S## 폴더
+  (research→plan→result)는 근거 이력용.
 
 ## 3. 작업 순서 (prior-first)
 

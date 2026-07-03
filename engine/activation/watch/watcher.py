@@ -27,23 +27,17 @@ from engine.activation.watch.models import Archetype, WatchResult
 from engine.entry.entry_decider import TriggerIntent
 from engine.shared.contracts.candidate_schema import CandidateItem, KeyLevels
 from engine.shared.contracts.feed_models import PriceSnapshot
+from engine.strategy.strategy_spec import derive_watcher_spec
 
-_BREAKOUT = Archetype.BREAKOUT
 _RECLAIM = Archetype.RECLAIM
 _PULLBACK = Archetype.PULLBACK
 
 # primary playbook -> (archetype, ordered source chain). First source that
 # resolves to a finite positive level wins. No fabricated fallbacks.
+# R2(2026-07-03): StrategySpec 레지스트리 파생(단일 소스) — 값은 이전 리터럴 verbatim(byte-identical).
+# archetype str→enum 변환은 여기서(strategy_spec 이 watcher 를 import 하면 순환이라 소비자 쪽에서 변환).
 _PLAYBOOK_SPEC: dict[str, tuple[Archetype, tuple[str, ...]]] = {
-    "INTRADAY_ORB": (_BREAKOUT, ("orb_high",)),
-    "SWING_BREAKOUT": (_BREAKOUT, ("resistance", "prior_high")),
-    "EVENT_CONTINUATION": (_BREAKOUT, ("resistance", "prior_high")),
-    "INTRADAY_MOMENTUM_CHASE": (_BREAKOUT, ("prior_high",)),
-    "INTRADAY_VWAP_RECLAIM": (_RECLAIM, ("snapshot.vwap", "key_levels.vwap")),
-    "INTRADAY_PULLBACK_RETEST": (_PULLBACK, ("support",)),
-    "SWING_PULLBACK_BUY": (_PULLBACK, ("support",)),
-    "SWING_TREND_FOLLOW": (_PULLBACK, ("support",)),
-    "EVENT_GAP_FILL": (_PULLBACK, ("premarket_low", "support")),
+    pb: (Archetype[arch], chain) for pb, (arch, chain) in derive_watcher_spec().items()
 }
 
 _WATCH_NONE = WatchResult(

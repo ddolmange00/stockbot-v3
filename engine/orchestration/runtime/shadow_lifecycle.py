@@ -527,6 +527,16 @@ class ShadowBook:
             return False
         if "disclosure_block" in candidate.risk_flags:  # P0-3 미러(consider_entry 와 동일)
             return False
+        # R2 이월(R1 검수 S3-1): strategy 게이트를 ARM(약정) 시점에 미러 — _open 과 동일한 None 거부.
+        # 등록 playbook 없는 후보가 pending ARM 으로 committed 슬롯을 점유한 뒤 체결(_open)에서야 거부되면
+        # 거부 *시점*이 live(제출 시점 거부, R1)와 비대칭이라 committed cap 을 헛점유한다. 여기서 선차단.
+        _pbs = candidate.allowed_playbooks
+        if (resolve_strategy(str(_pbs[0])) if _pbs else None) is None:
+            log.info(
+                "shadow_arm_reject_no_strategy",
+                extra={"symbol": sym, "playbooks": [str(p) for p in _pbs]},
+            )
+            return False
         if limit_price is None or not math.isfinite(limit_price) or limit_price <= 0.0:
             return False
         # KR 호가단위 내림(order_loop.py:2004 동형) — 송신가/체결상한/사이징가 단일 정렬가. raw limit 로 사이징하면

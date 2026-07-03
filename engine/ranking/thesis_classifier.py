@@ -26,25 +26,15 @@ from engine.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from engine.shared.utils.kr_tick import round_to_kr_tick
+from engine.strategy.strategy_spec import derive_scenario_geometry
 
-# ── 매매 시나리오 진입 geometry (Action 슬라이스, 2026-06-15) ──────────────────────────────────
+# ── 매매 시나리오 진입 geometry (Action 슬라이스, 2026-06-15 · R2 흡수 2026-07-03) ──────────────
 # 대표님 "대시보드는 실제 매매 과정을 보여줘야". 진입 geometry는 트레이더 watcher(_PLAYBOOK_SPEC)가
 # 실제 트리거하는 그 축과 **동일**해야 "계획 진입가 == 트레이더가 노릴 진입가"가 성립한다(Codex MAJOR-1).
-# 프로세스 경계(스캐너↛트레이더 import 금지)라 watcher 스펙을 직접 못 쓴다 → 동일 매핑을 미러하고
-# 드리프트 가드 테스트(test가 watcher._PLAYBOOK_SPEC와 EQUAL 강제)로 일관성을 보장한다. snapshot.*
-# (라이브 VWAP)는 스캐너에 시세가 없어 제외 → RECLAIM은 정적 key_levels.vwap만(honest 근사).
-# 값 = (archetype 라벨[watcher Archetype.value와 동일], 진입 소스 체인[첫 유한 레벨이 진입가]).
-_SCENARIO_GEOMETRY: dict[str, tuple[str, tuple[str, ...]]] = {
-    "INTRADAY_ORB": ("breakout", ("orb_high",)),
-    "SWING_BREAKOUT": ("breakout", ("resistance", "prior_high")),
-    "EVENT_CONTINUATION": ("breakout", ("resistance", "prior_high")),
-    "INTRADAY_MOMENTUM_CHASE": ("breakout", ("prior_high",)),
-    "INTRADAY_VWAP_RECLAIM": ("reclaim", ("key_levels.vwap",)),
-    "INTRADAY_PULLBACK_RETEST": ("pullback", ("support",)),
-    "SWING_PULLBACK_BUY": ("pullback", ("support",)),
-    "SWING_TREND_FOLLOW": ("pullback", ("support",)),
-    "EVENT_GAP_FILL": ("pullback", ("premarket_low", "support")),
-}
+# R2(2026-07-03): watcher·이 테이블 모두 StrategySpec 레지스트리 파생(단일 소스). watcher trigger_chain
+# 에서 라이브 snapshot.*(스캐너에 시세 부재)를 제거한 투영 = scenario geometry(RECLAIM은 정적
+# key_levels.vwap만). 값 = (archetype 소문자 라벨[Archetype.value 정합], 진입 소스 체인[첫 유한 레벨이 진입가]).
+_SCENARIO_GEOMETRY: dict[str, tuple[str, tuple[str, ...]]] = derive_scenario_geometry()
 # archetype → scenario_basis(계약 화이트리스트 SCENARIO_BASES). 진입가 산출 성공 시에만 stamp.
 _ARCHETYPE_BASIS: dict[str, str] = {
     "breakout": "breakout_level",
