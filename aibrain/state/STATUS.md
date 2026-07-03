@@ -4,7 +4,7 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 구조설계 확정 ✅ — 다음 R0 (Fable 설계 세션)]**
+현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 /loop 진행 중 — R0 ✅ · 다음 R1 정체성 통일]**
 대표님 지시: "전략이 애매하다(발주와 연관? 전략 내 발주? 전략 제거?) — 기존 설계 비판 수용, 뼈대+간단한
 살 설계로 phase.md 갱신". 3병렬 탐색(flow 전수·전략 코드 관통·기존 설계 인벤토리)+메인 직접 대조로 실측:
 StrategySpec=반쪽 선언(실소비 3필드·5/8 전략 기본값)·진짜 차별화는 playbook 분산테이블 3개(watcher
@@ -16,7 +16,12 @@ S00/S0D=capability인데 전략 슬롯 점유·미러 사유 주석은 engine/ �
 전략 위·키=strategy_id 단일·기하 계산 한 곳). **R0(문서 정지)→R1(정체성 통일=저널 1급화+live None거부
 미러)→R2(분산테이블 흡수)→R3(TradePlan 단일화=D3 사다리 이 계약 위)→R4(실행 얇게)→R5(flow 재편)**.
 산출: `PHASES.md` R-트랙 절 + `docs/phases_detail.md` §R 상세계약(진단 7건 file:line·기각사유·게이트) +
-구 Codex 의무 절 무효 정정. 코드 무접촉·설계만. self-reviewed, no cross-model. **다음 = R0 착수.**
+구 Codex 의무 절 무효 정정. 코드 무접촉·설계만. self-reviewed, no cross-model.
+**R0 ✅(5분 /loop 1회차)**: 13 OVERVIEW에 L1 계약 배너+S00/S0D capability 재분류(§2/2b 분리)·stale 배너
+4곳(08 entry_matrix·09 wiring·MULTI_SLEEVE §7·skeleton 구조스톱 절 — 추월 사실+R-트랙 pointer)·
+05_boundary_manifest 빈폴더 삭제(참조 0 확인)·11/12 실SSOT 포인터 README. 전부 문서. **다음 = R1(정체성
+통일: EntrySnapshot strategy_id 1급화+cohort 축+live None거부 미러 — order-path 접촉·spec은 Fable·구현
+opus 분배·v3-safety 검수).**
 
 **[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
 대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·

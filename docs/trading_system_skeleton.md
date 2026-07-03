@@ -186,6 +186,12 @@ ScenarioObject {
 
 **핵심 불변식: entry valid ⟺ structural_stop이 진입 전 결정가능.** stop≥entry면 invalid(naked 차단, spine §4.2 상위 불변식). 현 `derive_scenario`(memory `project-trade-scenario-layer`)는 완료봉 기반 = EOD carry 자연 정합 + watcher `_PLAYBOOK_SPEC`와 동일축 도출(드리프트 가드 유지, 프로세스 경계라 watcher 미러).
 
+> ⚠️ **부분 supersede(2026-07-03 R0 정정)**: ①구조 스톱 최신 구현 = `StrategySpec.stop_source`(전략 선언)
+> 기반 구조 레벨 − `structure_buffer_atr`×ATR 버퍼(D0 `8f030e1`+`641e39e` — ATR-floor 하이브리드는 검수에서
+> 잉여로 제거). 이 절의 "지지하단 − k×ATR"와 형태는 동일하나 소유가 전략 선언으로 이동. ②"프로세스 경계라
+> watcher 미러" 사유는 engine/ 통합 이관으로 유물 — R-트랙 R2(단일 소스 흡수)·R3(TradePlan, ScenarioObject의
+> 후계 계약)이 이중 계산을 해소한다. SSOT = `docs/phases_detail.md` §R.
+
 **차트패턴 TF/lookback 메타(R3):** 패턴별 `(timeframe, lookback_min, lookback_max, hold_horizon)`을 EngineSpec/registry에 선언. 플래그≤15봉 vs H&S 40~160봉 미스매치 점검 = **현 16 detector가 단일 lookback 가정인지 코드 점검**(coupling_map 미측정). 패턴=tag/feature, hard truth 아님(KR ±30%·VI 분포왜곡, Bulkowski priors는 미국·완벽거래·저자특이 → KR forward 측정이 유일 정답).
 
 | 패턴군 | TF | lookback(prior) | horizon |

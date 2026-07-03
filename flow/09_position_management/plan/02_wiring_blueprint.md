@@ -4,6 +4,12 @@
 > chandelier/trail 존재). 이 청사진 = attended 배선 세션의 blueprint(메타 단일확장·우선순위·상호작용·parity·게이트).
 > ⚠️ 전부 order-path(order_loop manage-tick·ManageContext 계약·position_manager 체인) → attended + 봇 가동
 > SHADOW 측정 단계. 봇 off선 이 설계만.
+>
+> ⚠️ **부분 추월(2026-07-03 R0 정정)**: 이 청사진 작성 후 `flow/13_strategies`가 관리 차등을 일부 실배선 —
+> 전략별 ManageParams 훅(S00 P4, `position_manager._params_for`)·EOD 강제청산(Q2, `eod_flatten`)·선제 손절
+> (D1, `anticipatory_exit`)·구조 스톱(D0, `stop_source`)이 shadow+live 진행됨. 잔여 governor(chandelier·
+> time-stop·giveback-arm) 배선은 R-트랙(`docs/phases_detail.md` §R) L1 계약의 전략별 manage 훅 경유로 —
+> 인벤토리 표의 "미배선" 표기는 2026-06 기준이므로 착수 시 재실측.
 
 ## 1. governor 인벤토리 (실측 file:line)
 | governor | 위치 | 상태 | phase |

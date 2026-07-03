@@ -164,6 +164,11 @@ LIMIT 대기. PLAN_INVALIDATED로 미체결 회수. order-path 배선만 남음(
 
 ## 7. 구현 순서 (전부 봇-off 이론-완벽 + 실경로 배선)
 
+> ⚠️ **순서표 stale 주의(2026-07-03 R0 정정)**: 이 표는 2026-06-23 기준. 이후 `flow/13_strategies`가 표
+> 밖에서 진행됨 — shadow 실매매 가동(D0 faithful-shadow), tranche 배선(단계 3 일부)은 R-트랙 R3(TradePlan
+> 단일화, `docs/phases_detail.md` §R) 계약 위에서 진행. 단계 6의 `/codex-safety`는 폐기(⛔Codex 2026-06-28)
+> → 자체 스택 최상 검수로 대체. 이 표와 R-트랙이 교차하면 **R-트랙 우선**.
+
 | 단계 | 내용 | 게이트 |
 |---|---|---|
 | **0 ✅** | order_loop 4-phase 분해 (`3f618b6`, manage tick 분리 = sleeve 끼우기 선결) | 봇-off 완료 |

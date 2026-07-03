@@ -11,7 +11,14 @@
 
 ---
 
-## 1. 전략이란 — StrategySpec 계약 (1급화 목표)
+## 1. 전략이란 — L1 완결 선언 (2026-07-03 R-트랙 확정)
+
+> **아키텍처 확정(대표님 2026-07-03 — SSOT = `docs/phases_detail.md` §R)**: 전략과 발주는 분리 유지.
+> **L1 전략**(선언 StrategySpec + 순수 결정함수: 무엇을·언제·얼마나) / **L2 포트폴리오**(전략-불문
+> 하드블록: 해도 되나) / **L3 실행**(단일 발주 경로 order_loop/shadow: 어떻게). 불변식 5 — 전략은 주문을
+> 모른다 · 실행은 전략을 모른다 · 리스크 한도는 전략 위 · 정체성 키=strategy_id 단일 · 같은 기하 계산은
+> 한 곳. 아래 목표 계약 표의 분산 축(트리거 기하·확인·무효화)은 **R2**에서 StrategySpec 파생 단일 소스로
+> 흡수, 진입 사다리/구조 스톱/동적 수정은 **R3**(TradePlan)으로 귀속.
 
 2026-07-02 전면감사 실측: 현재 "전략"은 클래스가 아니라 **8개 분산 문자열 매핑 테이블**이고,
 차별화는 진입 앞단(트리거 기하·activation·무효화)에만 존재 — 관리(스톱/TP/사이징)는 전 전략 단일 글로벌.
@@ -32,15 +39,23 @@
 | enabled | **기본 true** · false=격리·수리 중 | 現 스캐너 토글만(SCAN_DISABLED_ENGINES) |
 | 측정 | setup_archetype cohort net-R (이미 관통) | trade_journal_cohort ✅ |
 
-## 2. 전략 카탈로그 · 진행 상태
+## 2. 공통 능력(capability) — 전략 아님 (2026-07-03 R0 재분류)
+
+> S00/S0D는 개별 매매 전략이 아니라 **전 전략이 공유하는 L1 기반 능력**이다. 전략 카탈로그(S##)와
+> 분리해 여기 둔다 — "전략"의 외연을 흐리지 않기 위함(R-트랙 진단 6). 폴더는 이력 보존을 위해 유지.
+
+| ID | 능력 | 상태 |
+|---|---|---|
+| **S00** | graded conviction 사이징 + StrategySpec 레지스트리 + 관리 차등 훅 | 🟢 완료 — shadow 조정 단계(P0~P5 ✅·`S00_common/result.md`) |
+| **S0D** | 동적 진입·청산 계획(구조 스톱·1차/2차 사다리·선제 손절·2차 앞당김) — **R3에서 TradePlan으로 귀속** | D0·D1 ✅ / D3(사다리)=R3 계약 위에서 |
+
+## 2b. 전략 카탈로그 · 진행 상태
 
 > 상태: ⬜ 미착수 · 🔍 자료조사 · 📐 구현계획 · 🔨 구현 · 🟢 shadow 가동(조정 중) · ✅ result 기록
 
 | ID | 전략 | 현 playbook 매핑 | 상태 | enabled |
 |---|---|---|---|---|
-| **S00** | **공통 기반**: graded conviction 사이징 + StrategySpec 1급화 + 관리 차등 훅 | (전략 전체 선결) | 🟢 **완료 — shadow 가동으로 조정 단계**(P0~P5 전부 ✅·`S00_common/result.md`) | — |
-| **S0D** | **공통 기반 2: 동적 진입·청산 계획 레이어**(대표님 2026-07-03) — 구조(zone) 기반 손절 계획·1차/2차 사다리(TranchePlan 배선)·보유 중 동적 수정(선제 손절·2차 앞당김) | (전 전략 공통) | 📐 plan ✅(`S0D_dynamic_plan/plan/01_s0d_plan.md` — D0 구조스톱→D1 선제손절→D3 사다리+앞당김·비교 counterfactual 측정 계약)→🔨 | — |
-| S01 | ORB 돌파 (개장 레인지 돌파 단타) | INTRADAY_ORB | 📐 plan ✅(`S01_orb/plan/01_s01_plan.md` — 5m primary·EOD 15:19·09:06 슬롯·S03 분리)→🔨 | true |
+| S01 | ORB 돌파 (개장 레인지 돌파 단타) | INTRADAY_ORB | 📐 plan ✅(`S01_orb/plan/01_s01_plan.md` — 5m primary·EOD 15:19·09:06 슬롯·S03 분리)→🔨 Q0/Q1/Q2 ✅ | true |
 | S02 | VWAP 리클레임 (단타 회복 매수) | INTRADAY_VWAP_RECLAIM | ⬜ | true |
 | S03 | 눌림목 매수 (지지 되돌림, 단타/스윙) | INTRADAY_PULLBACK_RETEST / SWING_PULLBACK_BUY | ⬜ | true |
 | S04 | 스윙 돌파 (저항 돌파 보유) | SWING_BREAKOUT | ⬜ | true |

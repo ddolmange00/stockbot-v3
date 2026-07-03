@@ -3,6 +3,11 @@
 > **상태: 박제(설계 메모)·미배선.** order-path(watcher/entry_decider/order_loop) 수정 = attended + 봇 가동 게이트라
 > 아직 구현 전. 그때 작업할 때 참고. 임계값은 prior-first(이론 prior로 시작·SHADOW 측정으로 조정·손추측 금지·0.49 AUC 함정).
 > 검증일 2026-06-22(실코드 grep/Read). 06 activation/watch + 08 entry에 걸침.
+>
+> ⚠️ **부분 추월(2026-07-03 R0 정정)**: 이 메모의 일부 실측(스톱 소스 부재·chase 고정)은 이후
+> `flow/13_strategies` 구현이 해소 — 구조 스톱 훅(D0 `8f030e1`, `StrategySpec.stop_source`)·graded
+> conviction 사이징(S00 P2, "확신도" 축의 첫 실구현). **잔여 골자(확신도×과열도 매트릭스 배선, AB-0009)는
+> 유효**하되, 착수 시 R-트랙 L1 계약(`docs/phases_detail.md` §R) 위에서 — 2026-06-22 실측 수치는 재검증 후 사용.
 
 ---
 

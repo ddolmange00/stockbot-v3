@@ -53,7 +53,7 @@ L3 실행 계층 (HOW) — 단일 발주 경로(impure)
 
 ### R-3. 페이즈 (각 페이즈 = 한 세션 단위·기존 코드 수정 우선·전 커밋 pytest green)
 
-- [ ] **R0 — 문서 정지작업** (코드 0): flow/13 00_OVERVIEW를 이 계약으로 갱신(S00/S0D→capability 재분류·전략 정의=L1 완결 선언), stale supersede 마킹(08 entry_matrix_policy·09 wiring 추월분·MULTI_SLEEVE §7·6/19 skeleton 구조스톱 절), 빈 폴더 처리(05_boundary_manifest 삭제→05_boundary_write_manifest 단일화·11/12=실SSOT 포인터 1장 or 삭제). 검증: 잔여참조 grep 0.
+- [x] **R0 — 문서 정지작업 ✅ 2026-07-03** (코드 0): flow/13 00_OVERVIEW를 이 계약으로 갱신(S00/S0D→capability 재분류·전략 정의=L1 완결 선언), stale supersede 마킹(08 entry_matrix_policy·09 wiring 추월분·MULTI_SLEEVE §7·6/19 skeleton 구조스톱 절), 빈 폴더 처리(05_boundary_manifest 삭제→05_boundary_write_manifest 단일화·11/12=실SSOT 포인터 1장 or 삭제). 검증: 잔여참조 grep 0.
 - [ ] **R1 — 정체성 통일** (저널·측정 — R2보다 선행: 축을 먼저 바로잡아야 shadow 수집 데이터가 재설계 후에도 유효): EntrySnapshot에 strategy_id 1급 필드+live sink 채움(additive·구 레코드 honest-skip 하위호환), cohort 그룹핑에 strategy_id 축 추가(setup_archetype 병행 유지), **live order_loop에 strategy_id=None 진입 거부 미러**(shadow `f6d94cc` 게이트와 동형 — 알려진 S3 divergence 해소). 게이트: order-path 접촉 → v3-safety-reviewer+deep-review 최상. 검증: pytest+jsonl 하위호환 테스트.
 - [ ] **R2 — 선언 완결·분산 테이블 흡수**: StrategySpec에 트리거 기하·확인 토큰·무효화 토큰 필드 신설 → `_PLAYBOOK_SPEC`·`by_playbook`·`_SCENARIO_GEOMETRY` 3테이블을 스펙 파생 단일 소스로 교체(값은 기존 그대로 이식=행동 byte-identical, 드리프트가드 테스트→파생 일치 증명으로 전환). 신규 전략 추가 = 레지스트리 1곳+firewall pin 동커밋으로 수렴. 게이트: 파생 테이블==기존 테이블 EQUAL 테스트 선행 후 치환.
 - [ ] **R3 — TradePlan 단일화**: 순수함수 `build_trade_plan(spec, candidate, snapshot)` → 진입 사다리(TranchePlan)·구조 스톱·목표·동적 수정(선제손절·2차 앞당김=amendment 규칙, S0D 귀속) 한 곳 산출. 트레이더 arm 시 실소비, 스캐너 scenario_*는 같은 함수로 스탬프(이중 계산 해소). D3 사다리 구현은 이 계약 위에서 진행. 게이트: shadow 선행(live는 후속). 검증: parity 테스트(스캐너 스탬프==트레이더 계산).

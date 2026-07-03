@@ -49,7 +49,7 @@
 
 | 페이즈 | 내용 | 진행 |
 |---|---|---|
-| R0 | 문서 정지작업 — flow/13 계약 갱신·S00/S0D capability 재분류·stale supersede·빈 폴더(05b/11/12) 처리 | ⬜ |
+| R0 | 문서 정지작업 — flow/13 계약 갱신·S00/S0D capability 재분류·stale supersede·빈 폴더(05b/11/12) 처리 | ✅ 2026-07-03 |
 | R1 | 정체성 통일 — strategy_id 저널 1급화·cohort 축·live도 None 진입 거부(shadow 미러) | ⬜ |
 | R2 | 선언 완결 — playbook 분산 테이블 3개(_PLAYBOOK_SPEC·by_playbook·_SCENARIO_GEOMETRY)를 StrategySpec 파생 단일 소스로 흡수(byte-identical 이식) | ⬜ |
 | R3 | TradePlan 단일화 — build_trade_plan 순수함수(사다리·구조스톱·목표·동적수정), 스캐너 scenario_* 이중 계산 해소, D3 사다리 이 계약 위에서 | ⬜ |
