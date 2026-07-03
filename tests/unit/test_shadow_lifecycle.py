@@ -602,6 +602,95 @@ def test_restore_evict_frees_slot_for_new_entry(tmp_path):
     assert "000660" in book2.positions
 
 
+# ─────────────── R4-a-2 (R4-orphan): evict = 강제 청산 이벤트화(orphan 차단·alpha-excluded) ───────────────
+# 과거 evict 는 book 에서만 빼(TRADE_CLOSED 미emit) 이전 run ENTRY 만 남은 orphan(build_closed_trades
+# 영구 OPEN·대시보드 빈칸)이 됐다. 이제 evict 도 강제 청산 한 종류(EXIT_SIGNAL+exit FILL+TRADE_CLOSED,
+# EVICTED_NO_STRATEGY·alpha-excluded)로 emit → orphan 이 CLOSED 로 페어링(오픈 목록 제외).
+
+
+def test_restore_evict_emits_trade_closed_no_orphan(tmp_path):
+    """evict n건 → TRADE_CLOSED n건(1:1)·build_closed_trades 에서 OPEN 아님·alpha_eligible=False."""
+    from engine.exit_attribution import build_closed_trades
+    from engine.shared.contracts.trade_journal import TradeEvent, TradeStatus
+
+    # run A: 정상 진입(strategy_id 스탬프) → 영속(ENTRY_SNAPSHOT/FILL durable)
+    book1 = _book(tmp_path)
+    assert book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
+                                would_trigger=True, now=_NOW) is True
+    entry_tid = book1.positions["005930"].trade_id
+    # 레거시 시뮬: strategy_id 를 None 으로(P1 스탬프 이전 좀비 재현) + last_seen_price 주입
+    path = tmp_path / _BOOK_FILE
+    data = json.loads(path.read_text())
+    data["positions"]["005930"]["position"]["strategy_id"] = None
+    data["positions"]["005930"]["last_seen_price"] = 71000.0  # evict 체결가 소스(관측가)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    # run B 재시작: 좀비 evict → 강제 청산 emit
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert "005930" not in book2.positions            # book 잔존 0(좀비 슬롯 해방)
+    evs = _events(tmp_path)
+    types = [e["event_type"] for e in evs]
+    assert types.count("TRADE_CLOSED") == 1           # evict 1건 → TRADE_CLOSED 1건(1:1)
+    assert "EXIT_SIGNAL" in types
+    closed_ev = next(e for e in evs if e["event_type"] == "TRADE_CLOSED")
+    assert closed_ev["payload"]["exit_reason"] == "EVICTED_NO_STRATEGY"
+    assert closed_ev["trade_id"] == entry_tid         # 이전 run ENTRY 와 동일 trade_id(페어링)
+    # build_closed_trades: orphan(OPEN) 아님 = CLOSED 로 페어링
+    trades = build_closed_trades([TradeEvent.from_dict(e) for e in evs])
+    assert len(trades) == 1
+    ct = trades[0]
+    assert ct.status is TradeStatus.CLOSED            # 영구 OPEN 아님(orphan 해소)
+    assert ct.alpha_eligible is False                 # EVICTED_NO_STRATEGY ∈ ALPHA_EXCLUDED
+
+
+def test_restore_evict_accrues_after_equity_restore_and_persists_full_book(tmp_path):
+    """R4-a 검수 S2 회귀 핀: evict 는 전체 복원 완료 후 일괄 실행.
+
+    구 결함: positions 루프 도중 _force_full_exit → ①accrue 가 이후 equity 복원의 무조건 대입에
+    덮여 게이트 회계 = 복원 base 그대로(evict 손실 소실) ②내부 _persist 가 아직 복원 안 된 뒤쪽
+    섹션(잔여 포지션·equity)이 빠진 부분 book 을 디스크에 씀. 신 코드: base + evict net(손실이면
+    base 미만) + 완전-복원 book persist.
+    """
+    # run A: 좀비가 될 포지션을 먼저 진입(positions dict 순서 = 삽입 순서 → evict 가 뒤 심볼보다
+    # 먼저 처리되는 구-결함 최악 순서를 고정), 정상 포지션을 나중에.
+    book1 = _book(tmp_path)
+    assert book1.consider_entry(_cand("000660"), _snap("000660", price=72000.0),
+                                would_trigger=True, now=_NOW) is True
+    assert book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
+                                would_trigger=True, now=_NOW) is True
+    path = tmp_path / _BOOK_FILE
+    data = json.loads(path.read_text())
+    data["positions"]["000660"]["position"]["strategy_id"] = None   # 좀비화
+    data["positions"]["000660"]["last_seen_price"] = 71000.0        # 손실 evict(체결가 관측가)
+    data["equity"]["realized_net_total_krw"] = 5000.0               # 복원될 게이트 회계 base
+    path.write_text(json.dumps(data), encoding="utf-8")
+    # run B 재시작
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    # ① accrue 가 복원 base 위에 가산(손실 evict → base 미만). 구 결함이면 정확히 base(5000.0).
+    assert book2._realized_net_total_krw < 5000.0
+    # ② evict 가 유발한 persist 가 완전-복원 book 을 씀: 정상 포지션·최종 equity 포함.
+    data2 = json.loads(path.read_text())
+    assert "005930" in data2["positions"]             # 구 결함이면 mid-loop persist 로 누락
+    assert "000660" not in data2["positions"]         # evict 잔존 0
+    assert abs(data2["equity"]["realized_net_total_krw"] - book2._realized_net_total_krw) < 1e-6
+
+
+def test_restore_evict_uses_entry_price_when_no_last_seen(tmp_path):
+    """체결가 소스: last_seen_price 부재 시 entry 가로 청산(날조 금지). exit FILL 가격 = entry_price."""
+    book1 = _book(tmp_path)
+    book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
+    path = tmp_path / _BOOK_FILE
+    data = json.loads(path.read_text())
+    data["positions"]["005930"]["position"]["strategy_id"] = None
+    data["positions"]["005930"]["last_seen_price"] = None  # 관측가 부재
+    path.write_text(json.dumps(data), encoding="utf-8")
+    ShadowBook(tmp_path, run_id=_RUN_ID_2)  # 복원 → evict → entry 가 청산
+    fills = [e for e in _events(tmp_path)
+             if e["event_type"] == "FILL" and e["payload"].get("side") == "LONG"]
+    # 진입 FILL(72000) + 청산 FILL(entry 가 72000·slippage flat) — 둘 다 72000
+    exit_fill = fills[-1]
+    assert exit_fill["payload"]["price_krw"] == 72000.0  # entry_price fallback(날조 아님)
+
+
 def test_d7_persist_failure_does_not_kill_entry(tmp_path, monkeypatch):
     book = _book(tmp_path)
     import engine.orchestration.runtime.shadow_lifecycle as mod

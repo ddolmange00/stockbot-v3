@@ -72,6 +72,7 @@ class ExitReason(StrEnum):
     DATA_STALE_FORCED_EXIT = "DATA_STALE_FORCED_EXIT"  # quote/bar age > threshold
     MANUAL_OVERRIDE = "MANUAL_OVERRIDE"                # 사람 명령 — 모델 성과 오염
     UNKNOWN_RECONCILED_EXIT = "UNKNOWN_RECONCILED_EXIT"  # broker 잔고 변동 + 신뢰가능 intent 없음
+    EVICTED_NO_STRATEGY = "EVICTED_NO_STRATEGY"        # R4-orphan: 관리 정책 부재(strategy_id=None) leg 강제 evict
 
 
 class ExitTier(StrEnum):
@@ -109,6 +110,9 @@ ALPHA_EXCLUDED_EXIT_REASONS: frozenset[ExitReason] = frozenset(
         ExitReason.DATA_STALE_FORCED_EXIT,
         ExitReason.MANUAL_OVERRIDE,
         ExitReason.UNKNOWN_RECONCILED_EXIT,
+        # R4-orphan: 전략 부재(strategy_id=None) leg 의 evict 청산 — setup 신호가 아닌 관리불가 leg 의
+        # 정리이므로 setup edge cohort net-R 을 오염시키지 않게 제외(R1 sink governor 매핑과 정합).
+        ExitReason.EVICTED_NO_STRATEGY,
     }
 )
 

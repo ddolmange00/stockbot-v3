@@ -131,6 +131,19 @@ def resolve_strategy_id(strategy_id: str) -> StrategySpec | None:
     return _BY_ID.get(strategy_id)
 
 
+def eod_flatten_enabled(strategy_id: str | None) -> bool:
+    """R4-a-1(불변식 ②): 이 전략이 장마감 강제청산(단타 EOD) 대상인가 = L1 결정 정책.
+
+    실행 계층(order_loop·shadow)이 StrategySpec.eod_flatten 필드를 직접 해석하던 것을 이 함수 호출로
+    치환한다 — 전략 정책을 아는 곳은 L1 단 하나(전략은 주문을 모르고 실행은 전략을 모른다). semantics 는
+    기존과 완전 동일: strategy_id None(구 포지션·비전략 leg) 또는 미등록 = False(글로벌 오버나이트 기본).
+    """
+    if strategy_id is None:
+        return False
+    spec = _BY_ID.get(strategy_id)
+    return spec is not None and spec.eod_flatten
+
+
 def resolve_strategy(playbook: str) -> StrategySpec | None:
     """primary playbook → StrategySpec. 미등록 playbook = None (전략 레이어 밖 — 게이트 없음:
     None 을 차단으로 해석하지 말 것 — 조용한 무거래 침묵 금지)."""

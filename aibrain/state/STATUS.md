@@ -47,8 +47,15 @@ build_ladder_plan→build_tranche_plan 위임·D7 왕복·분기표 8/8·propert
 풀하니스는 ~140 에이전트 폭주로 대표님 지적→중단**([[feedback-deep-review-scale-20260703]] 신설:
 v3-safety 선행→수정분 좁은 재검이 기본). 잔여 R3-f1(plans↔manage 배선 순서·bounded leg2 과소)=R4로.
 pytest 4800→4864(+64)·ruff clean. self-reviewed, no cross-model.
-**다음 = R4(실행 얇게: order_loop 인라인 분기 L1 위임 + 충실도 비대칭 5건 + R4-orphan evict
-이벤트화 + R3-f1) → R5(flow 재편).**
+**R4-a ✅(opus 구현+메인 S2 수정 → 원 검수자 diff 한정 3라운드)**: ①eod_flatten_enabled L1 위임
+(order_loop 접촉 2점·byte-identical=EOD 26테스트 무수정) ②R4-orphan evict 이벤트화(EVICTED_NO_
+STRATEGY·alpha-excluded·이전 run trade_id 페어링 — 검수 S2 적발[복원 도중 _force_full_exit → accrue
+가 equity 복원 대입에 덮임·부분 book persist crash 창] → 수집-후처리 이연 수정·재현 실증 gate
+-18,269=5000+(-23,269) ✓) ③R3-f1 plans-before-manage 재배선(gap-through leg2 저널 배선 테스트).
+R4-b 스펙 확정(researcher 실측 5건: live MTM vs shadow realized-only·시가평가 vs cost-basis·실계좌
+vs 고정명목·anticipatory transient/durable·low_liquidity shadow 부재 → b-1 mark-to-market 회계 정합
++b-2 low_liquidity 미러+b-3 문서화·점화 체크리스트). pytest 4870·ruff clean. self-reviewed, no
+cross-model. **다음 = R4-b 구현 → R5(flow 재편).**
 
 **[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
 대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·

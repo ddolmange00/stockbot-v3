@@ -186,10 +186,10 @@ from engine.shared.utils.time_utils import (
     utc_now_iso,
 )
 from engine.strategy.strategy_spec import (
+    eod_flatten_enabled,
     parse_disabled_strategies,
     resolve_stop_source_level,
     resolve_strategy,
-    resolve_strategy_id,
     strategy_disabled,
 )
 from out_telegram.alerts import (
@@ -2661,25 +2661,23 @@ def _tick_protect(
         priced = snap is not None and snap.has_finite_price()
         # S01-Q2b: EOD 강제청산 — priced ∧ eod 전략 ∧ working SELL/BUY 없음. stale-protection 과 동일
         # dedup 규약(SELL 중복 금지·BUY 성장 중 SELL 금지). 조건 미달이면 정상 manage/stale 경로로.
-        if _eod_due and priced and not has_ws and not has_wb:
-            _spec = (
-                resolve_strategy_id(position.strategy_id)
-                if position.strategy_id is not None else None
+        # R4-a-1: eod_flatten 판정은 L1 함수 위임(불변식 ②·byte-identical — spec 필드 직접 접근 제거).
+        if _eod_due and priced and not has_ws and not has_wb and eod_flatten_enabled(
+            position.strategy_id
+        ):
+            ledger.last_price[symbol] = snap.price  # priced 이므로 갱신(stale 카운터 리셋 동형)
+            ledger.staleness[symbol] = 0
+            ledger.alerted_stale.discard(symbol)
+            manage_evals[symbol] = ManageEvalRow(
+                symbol=symbol, action="full_exit", reason="session_forced_flat",
+                would_exit=True, exit_qty=position.qty_open,
+                new_stop_loss=position.current_stop, priced=True,
             )
-            if _spec is not None and _spec.eod_flatten:
-                ledger.last_price[symbol] = snap.price  # priced 이므로 갱신(stale 카운터 리셋 동형)
-                ledger.staleness[symbol] = 0
-                ledger.alerted_stale.discard(symbol)
-                manage_evals[symbol] = ManageEvalRow(
-                    symbol=symbol, action="full_exit", reason="session_forced_flat",
-                    would_exit=True, exit_qty=position.qty_open,
-                    new_stop_loss=position.current_stop, priced=True,
-                )
-                exit_submissions[symbol] = _submit_market_sell(
-                    runtime, rt, position, attributable, sell_qty=position.qty_open,
-                    reason="session_forced_flat", action="full_exit", alert=alert,
-                )
-                continue  # 정상 manage 스킵(이번 틱 청산 제출)
+            exit_submissions[symbol] = _submit_market_sell(
+                runtime, rt, position, attributable, sell_qty=position.qty_open,
+                reason="session_forced_flat", action="full_exit", alert=alert,
+            )
+            continue  # 정상 manage 스킵(이번 틱 청산 제출)
         if priced:
             ledger.last_price[symbol] = snap.price
             ledger.staleness[symbol] = 0

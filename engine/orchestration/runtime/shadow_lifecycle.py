@@ -68,8 +68,8 @@ from engine.shared.quant.slippage import DEFAULT_SIZE_AWARE_SLIPPAGE
 from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.kr_tick import round_to_kr_tick
-from engine.shared.utils.time_utils import market_trading_date
-from engine.strategy.strategy_spec import resolve_strategy, resolve_strategy_id
+from engine.shared.utils.time_utils import market_trading_date, utc_now
+from engine.strategy.strategy_spec import eod_flatten_enabled, resolve_strategy
 from engine.strategy.trade_plan import build_ladder_plan
 
 log = logging.getLogger(__name__)
@@ -1241,6 +1241,8 @@ class ShadowBook:
             return
         if not isinstance(raw, dict):
             return
+        # R4-a 검수 S2: evict 는 복원 도중 실행하지 않고 수집만 — 전체 복원 완료 후 일괄(하단 참조).
+        _evict_queue: list[tuple[str, ShadowPosition, float]] = []
         positions = raw.get("positions")
         if isinstance(positions, dict):
             for sym, rec in positions.items():
@@ -1248,23 +1250,48 @@ class ShadowBook:
                     if not isinstance(rec, dict):
                         continue
                     pos = self._deserialize_position(rec["position"])  # type: ignore[arg-type]
+                    _lsp = rec.get("last_seen_price")
                     if pos.strategy_id is None:
-                        # 0순위(2026-07-03): 진입 불변식 이전에 stamp 된 레거시/관리불가 포지션(strategy_id
+                        # R4-orphan(2026-07-03): 진입 불변식 이전에 stamp 된 레거시/관리불가 포지션(strategy_id
                         # 부재) evict — 복원하면 관리 정책 부재로 좀비화하며 MAX_POSITIONS 슬롯만 점유해
-                        # 신규 반사실 진입을 hard-block 한다. 복원하지 않는다(감사 추적 로깅·evict 된 leg 의
-                        # 이전 run ENTRY 는 build_closed_trades 가 OPEN ClosedTrade 로 만들지만
-                        # build_cohort_stats 의 alpha_eligible(CLOSED∧outcome 요구)이 제외 → cohort 무영향).
+                        # 신규 반사실 진입을 hard-block 한다. 과거엔 book 에서만 빼(TRADE_CLOSED 미emit) 이전 run
+                        # 의 ENTRY 만 남은 orphan(build_closed_trades 영구 OPEN·대시보드 빈칸)이 됐다 → 이제
+                        # 강제 청산 한 종류로 보고 EXIT_SIGNAL+exit FILL+TRADE_CLOSED(EVICTED_NO_STRATEGY)를
+                        # emit(orphan 이 오픈 목록에서 빠지고 감사 추적도 이벤트로 남는다). 사유는 alpha-excluded
+                        # (ALPHA_EXCLUDED_EXIT_REASONS)라 전략 부재 leg 의 손익이 cohort net-R 을 오염 안 함.
+                        _evict_lsp = float(_lsp) if _lsp is not None else None
+                        # 체결가 = 복원 시점 가용 최선 관측가(last_seen_price)·부재 시 진입가(날조 금지·source 명기).
+                        _evict_price = _evict_lsp if _evict_lsp is not None else pos.entry_price
+                        _evict_source = "last_seen_price" if _evict_lsp is not None else "entry_price"
+                        _evict_sp = ShadowPosition(
+                            position=pos,
+                            trade_id=str(rec["trade_id"]),
+                            entry_decision_ts=str(rec["entry_decision_ts"]),
+                            closed_qty_sum=int(rec.get("closed_qty_sum", 0)),
+                            exit_notional_sum=float(rec.get("exit_notional_sum", 0.0)),
+                            staleness=int(rec.get("staleness", 0)),
+                            last_seen_price=_evict_lsp,
+                            exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
+                            anticipatory=AnticipatoryState.from_dict(rec.get("anticipatory")),
+                        )
                         log.warning(
                             "shadow_book_restore_evict_no_strategy",
                             extra={
                                 "symbol": str(sym),
-                                "trade_id": str(rec.get("trade_id")),
+                                "trade_id": _evict_sp.trade_id,
                                 "entry_price": pos.entry_price,
                                 "qty_open": pos.qty_open,
+                                "exit_price": _evict_price,
+                                "exit_price_source": _evict_source,  # last_seen_price | entry_price
                             },
                         )
+                        # R4-a 검수 S2 정정: 여기(복원 도중)서 _force_full_exit 을 실행하면
+                        # ①_accrue_realized 가 아래 equity 복원의 무조건 대입에 덮여 게이트 회계가
+                        # 소실되고(재현: 저널 net -23,269 vs 게이트 0.0) ②그 내부 _persist 가
+                        # pending/plans/equity 미복원 상태의 부분 book 을 디스크에 써 crash 창을
+                        # 만든다 → 수집만 하고 _restore 말미에 일괄 실행.
+                        _evict_queue.append((str(sym), _evict_sp, _evict_price))
                         continue
-                    _lsp = rec.get("last_seen_price")
                     self.positions[str(sym)] = ShadowPosition(
                         position=pos,
                         trade_id=str(rec["trade_id"]),
@@ -1359,6 +1386,21 @@ class ShadowBook:
                     self._peak_equity_krw = _pk
             except (ValueError, TypeError) as exc:
                 log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
+        # R4-a 검수 S2: evict 일괄 실행 — 전체 복원(positions·pending·plans·equity) 완료 후라
+        # ①accrue 가 복원된 게이트 회계 위에 가산되고 ②_force_full_exit 내부 _persist 가 완전-복원
+        # book 을 쓴다. _force_full_exit 은 self.positions[symbol] 을 요구·청산 후 pop(book 잔존 0
+        # 불변식). now = boot 시각(관측 tick 부재·trade_events writer 는 boot 날짜 파티션 바인딩).
+        # snapshot 부재 → slippage flat(blind·강제 evict 는 라이브 호가 없음). finally 로 좀비 잔존
+        # 차단(emit 도중 예외가 나도 book 에 evict 대상이 남지 않게 = 만석 좀비 재발 방지).
+        for _ev_sym, _ev_sp, _ev_price in _evict_queue:
+            self.positions[_ev_sym] = _ev_sp
+            try:
+                self._force_full_exit(
+                    _ev_sym, _ev_sp, exit_price=_ev_price,
+                    reason=ExitReason.EVICTED_NO_STRATEGY, now=utc_now(),
+                )
+            finally:
+                self.positions.pop(_ev_sym, None)
 
     # ------------------------------------------------------------------ 관리·청산
     def consider_manage(
@@ -1525,11 +1567,7 @@ class ShadowBook:
                 sp = self.positions.get(symbol)
                 if sp is None:
                     continue
-                spec = (
-                    resolve_strategy_id(sp.position.strategy_id)
-                    if sp.position.strategy_id is not None else None
-                )
-                if spec is None or not spec.eod_flatten:
+                if not eod_flatten_enabled(sp.position.strategy_id):  # R4-a-1: L1 위임(byte-identical)
                     continue
                 snap = snapshots.get(symbol)
                 if snap is None or not snap.has_finite_price():

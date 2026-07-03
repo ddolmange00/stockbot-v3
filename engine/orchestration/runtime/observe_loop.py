@@ -791,6 +791,23 @@ def _run_shadow_step(
     # 0.5) S01-Q2 EOD 강제청산(단타): manage 前 — 컷오프(15:19) 이후 eod 전략 포지션 flatten + pending
     #    reap. order_loop PROTECT 루프가 manage 디스패치 前 eod 판정하는 것과 동형. book-level 시각 sweep.
     _guard("__eod__", lambda: shadow_book.consider_eod(now, snapshots))
+    # 0.7) D3 사다리(진행 중 plan)의 leg 체결·앞당김·reap — R4-a-3(R3-f1): manage **前**에 처리한다.
+    #    live 순서 충실: resting BUY LIMIT 은 하락 경로에서 스톱보다 먼저 체결된다(모든 leg trigger>plan_stop
+    #    불변식). 한 틱 full gap-through(leg1 체결 후 leg2·plan_stop 밴드 관통) 시 이 순서가 leg2 를 먼저
+    #    체결(FILL 저널)시키고 gap-through 로 진입한 포지션의 stop-out 은 아래 manage 가 **같은 패스**에서
+    #    기록(q1+q2 총손실 ≤1R). 역순(manage 먼저)이면 leg2 fill 前 stop-out·plan reap → leg2 몫 손실
+    #    과소([[feedback-shadow-faithful-to-live-20260629]]). consider_plan 내부 fill→reap 순서(R3)는 불변.
+    #    plan 심볼은 후보 아닐 수 있어 force-poll(fresh price) — pending 과 동형. raw_rvol = 앞당김 게이트.
+    def _tick_plan(sym: str, snap: PriceSnapshot | None) -> None:
+        rvol = (
+            indicators.get_rvol(sym, today_volume=snap.volume)
+            if (indicators is not None and snap is not None and snap.has_finite_price())
+            else None
+        )
+        shadow_book.consider_plan(sym, snap, rvol, now=now, session_open=session_open)
+
+    for sym in list(shadow_book.plans):
+        _guard(sym, lambda sym=sym: _tick_plan(sym, snapshots.get(sym)))
     # 1) manage/exit (protect first) — list() snapshot: consider_manage may del the symbol on full close.
     #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection: 연속 blind 카운트,
     #    danger-zone 지속 시 선제 flatten — order_loop _stale_protection 미러). 둘 다 session 무관(보호 경로).
@@ -819,19 +836,6 @@ def _run_shadow_step(
                 sym, snapshots.get(sym), now=now, session_open=session_open,
             ),
         )
-    # 2.5) D3 사다리(진행 중 plan)의 leg 체결·앞당김·reap. pending 과 동형(체결/앞당김이 이 패스 슬롯을
-    #    잡아도 committed 는 안정). plan 심볼은 후보 아닐 수 있어 위 shadow_symbols 에 plans 를 넣어
-    #    force-poll(fresh price 로 leg 체결/reap 판정) — pending_limits 와 동형. raw_rvol = 앞당김 게이트.
-    def _tick_plan(sym: str, snap: PriceSnapshot | None) -> None:
-        rvol = (
-            indicators.get_rvol(sym, today_volume=snap.volume)
-            if (indicators is not None and snap is not None and snap.has_finite_price())
-            else None
-        )
-        shadow_book.consider_plan(sym, snap, rvol, now=now, session_open=session_open)
-
-    for sym in list(shadow_book.plans):
-        _guard(sym, lambda sym=sym: _tick_plan(sym, snapshots.get(sym)))
     # 3) entries/arms on would_trigger (and not invalidated — order_loop veto mirror). Session-gated: no
     #    new market activity outside the continuous session / on a holiday (order_loop entry gate mirror).
     #    D3: eligible 눌림(S03d/S03s zone 유효) 후보는 2-leg 사다리 우선(consider_plan_entry True → 단일
