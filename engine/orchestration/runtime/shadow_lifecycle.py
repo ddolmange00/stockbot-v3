@@ -641,6 +641,16 @@ class ShadowBook:
         # P1(flow/13 S00): primary playbook → strategy_id 스탬프(P4 전략별 관리 조인 키). 미등록/부재=None.
         _playbooks = prov.get("allowed_playbooks") or []
         _strat = resolve_strategy(str(_playbooks[0])) if _playbooks else None
+        if _strat is None:
+            # shadow book 불변식(0순위·2026-07-03): strategy_id 부재 포지션은 eod_flatten·anticipatory·
+            # 전략별 manage 어느 관리 정책도 받지 못해 좀비화한다(스톱 미도달 시 무한 보유·MAX_POSITIONS
+            # 슬롯 영구 점유로 신규 반사실 진입 hard-block·setup_archetype 귀속 불가로 cohort 측정 배제).
+            # → 등록 playbook 없는 후보는 반사실 진입하지 않는다(would_trigger 였어도 거부).
+            log.info(
+                "shadow_entry_reject_no_strategy",
+                extra={"symbol": sym, "playbooks": [str(p) for p in _playbooks]},
+            )
+            return False
         _struct_lo = prov.get("structure_lo")  # S0D-D1: 선제 손절 기준 레벨(진입 동결·None=미적용)
         try:
             pos = Position(
@@ -654,7 +664,7 @@ class ShadowBook:
                 current_stop=stop,
                 high_water_price=entry_price,
                 state=PositionState.INITIAL_RISK,
-                strategy_id=_strat.strategy_id if _strat is not None else None,
+                strategy_id=_strat.strategy_id,  # 불변식: _strat is not None(위 게이트가 None 진입 거부)
                 structure_lo=float(_struct_lo) if isinstance(_struct_lo, (int, float)) else None,
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 배치 보호 skip + 경고
@@ -802,6 +812,22 @@ class ShadowBook:
                     if not isinstance(rec, dict):
                         continue
                     pos = self._deserialize_position(rec["position"])  # type: ignore[arg-type]
+                    if pos.strategy_id is None:
+                        # 0순위(2026-07-03): 진입 불변식 이전에 stamp 된 레거시/관리불가 포지션(strategy_id
+                        # 부재) evict — 복원하면 관리 정책 부재로 좀비화하며 MAX_POSITIONS 슬롯만 점유해
+                        # 신규 반사실 진입을 hard-block 한다. 복원하지 않는다(감사 추적 로깅·evict 된 leg 의
+                        # 이전 run ENTRY 는 build_closed_trades 가 OPEN ClosedTrade 로 만들지만
+                        # build_cohort_stats 의 alpha_eligible(CLOSED∧outcome 요구)이 제외 → cohort 무영향).
+                        log.warning(
+                            "shadow_book_restore_evict_no_strategy",
+                            extra={
+                                "symbol": str(sym),
+                                "trade_id": str(rec.get("trade_id")),
+                                "entry_price": pos.entry_price,
+                                "qty_open": pos.qty_open,
+                            },
+                        )
+                        continue
                     _lsp = rec.get("last_seen_price")
                     self.positions[str(sym)] = ShadowPosition(
                         position=pos,

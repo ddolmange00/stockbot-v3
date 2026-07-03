@@ -511,6 +511,72 @@ def test_d7_corrupt_book_is_fail_soft(tmp_path):
     assert book.positions == {}  # 손상 → 빈 book(honest·fail-soft)
 
 
+# ==================== 0순위(2026-07-03): strategy_id=None 좀비 차단 (진입 불변식 + 복원 evict) ====================
+# shadow book 불변식 = "관리 가능한(strategy_id 있는) 포지션만 보유". strategy_id 부재 포지션은
+# eod_flatten·anticipatory·전략별 manage 어느 관리 정책도 못 받아 좀비화(스톱 미도달 시 무한 보유·
+# MAX_POSITIONS 슬롯 영구 점유)한다 → 진입 시 거부·복원 시 evict.
+
+
+def test_entry_rejected_when_strategy_unresolvable(tmp_path):
+    """등록 playbook 없어 strategy_id 도출 불가한 후보는 반사실 진입 거부(관리불가 좀비 생성 차단)."""
+    book = _book(tmp_path)
+    # 미등록 playbook → resolve_strategy None → strategy_id None
+    rejected = book.consider_entry(
+        _cand(allowed_playbooks=("UNKNOWN_PB",)), _snap(price=72000.0), would_trigger=True, now=_NOW
+    )
+    assert rejected is False
+    assert book.positions == {}
+
+
+def test_entry_rejected_when_playbooks_empty(tmp_path):
+    """allowed_playbooks 비어 있는 후보도 진입 거부(strategy_id None 경로)."""
+    book = _book(tmp_path)
+    rejected = book.consider_entry(
+        _cand(allowed_playbooks=()), _snap(price=72000.0), would_trigger=True, now=_NOW
+    )
+    assert rejected is False
+    assert book.positions == {}
+
+
+def test_restore_evicts_legacy_position_without_strategy_id(tmp_path):
+    """0순위: 진입 불변식 이전 stamp 된 strategy_id=None 레거시 포지션은 복원 시 evict(좀비 슬롯 점유 차단).
+    strategy_id 있는 포지션은 정상 복원(회귀 방지)."""
+    # run A: 정상 진입 2건(strategy_id 스탬프됨) → 영속
+    book1 = _book(tmp_path)
+    assert book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
+                                would_trigger=True, now=_NOW) is True
+    assert book1.consider_entry(_cand("000660"), _snap("000660", price=72000.0),
+                                would_trigger=True, now=_NOW) is True
+    path = tmp_path / _BOOK_FILE
+    data = json.loads(path.read_text())
+    # 레거시 시뮬: 000660 의 strategy_id 를 None 으로(P1 스탬프 이전 상태 재현)
+    assert data["positions"]["000660"]["position"]["strategy_id"] is not None  # 스탬프 확인
+    data["positions"]["000660"]["position"]["strategy_id"] = None
+    path.write_text(json.dumps(data), encoding="utf-8")
+    # run B 재시작 복원
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert "005930" in book2.positions      # strategy_id 있음 → 복원(회귀 방지)
+    assert "000660" not in book2.positions   # strategy_id None → evict(좀비 차단)
+
+
+def test_restore_evict_frees_slot_for_new_entry(tmp_path):
+    """만석(MAX_POSITIONS) 중 strategy_id=None 좀비가 evict 되면 그 슬롯으로 신규 진입 가능."""
+    book1 = ShadowBook(tmp_path, run_id=_RUN_ID, max_positions=1)  # 슬롯 1개
+    assert book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
+                                would_trigger=True, now=_NOW) is True  # 만석
+    path = tmp_path / _BOOK_FILE
+    data = json.loads(path.read_text())
+    data["positions"]["005930"]["position"]["strategy_id"] = None  # 좀비화
+    path.write_text(json.dumps(data), encoding="utf-8")
+    # 재시작: 좀비 evict → 슬롯 해방
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2, max_positions=1)
+    assert book2.positions == {}
+    # 해방된 슬롯으로 신규 진입 성공
+    assert book2.consider_entry(_cand("000660"), _snap("000660", price=72000.0),
+                                would_trigger=True, now=_NOW) is True
+    assert "000660" in book2.positions
+
+
 def test_d7_persist_failure_does_not_kill_entry(tmp_path, monkeypatch):
     book = _book(tmp_path)
     import engine.orchestration.runtime.shadow_lifecycle as mod
