@@ -54,7 +54,7 @@
 | R2 | 선언 완결 — playbook 분산 테이블 3개(_PLAYBOOK_SPEC·by_playbook·_SCENARIO_GEOMETRY)를 StrategySpec 파생 단일 소스로 흡수(byte-identical 이식) | ✅ 2026-07-03 |
 | R3 | TradePlan 단일화 — build_trade_plan 순수함수(사다리·구조스톱·목표·동적수정), 스캐너 scenario_* 이중 계산 해소, D3 사다리 이 계약 위에서 | ✅ 2026-07-03 (잔여 R3-f1→R4) |
 | R4 | 실행 얇게 — order_loop 인라인 전략 분기 제거→L1 위임 + shadow 충실도 비대칭 5건 정합 | ✅ 2026-07-03 |
-| R5 | flow 폴더 재편 마감 — 01~12 stage 계약 / 13 전략 계층 / 크로스컷 지위 명시 | ⬜ |
+| R5 | flow 폴더 재편 마감 — 01~12 stage 계약 / 13 전략 계층 / 크로스컷 지위 명시 | ✅ 2026-07-03 |
 
 ## 🧹 지침/문서 정리 (뼈대 트랙 부속)
 

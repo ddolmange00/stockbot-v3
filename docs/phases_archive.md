@@ -1916,3 +1916,157 @@ taxonomy POSITION_OPENED/PATH_SNAPSHOT=불일치) → builder는 sink와 event-t
 **builder=attended**(봇-off 아님). **진짜 봇-off CODE 잔여=flow/08 order_tick 분해**(byte-identity·capital_accounting
 `cc3e64c` 선례=Codex 직접실행 대조로 봇 미가동 검증 가능·동작불변). 그 외 고가치=attended 배선+봇 가동 SHADOW→
 **대표님 봇 가동 결정**. 봇-off 신규기능=한계(중복/marginal). flow/00 §3. 봇 off.
+
+## aibrain STATUS 커서 아카이브 — 2026-07-03 R-트랙 마감 이관 (verbatim)
+
+**[2026-07-03 D0·Q2·D1 구현+검수 완료 (Opus 구현 세션) — 다음 D3 사다리+앞당김]**
+대표님 지시: 설계(Fable)→구현(Opus) 분리. 구현 스펙 = `flow/13_strategies/01_IMPL_SPEC.md`(D0/Q2/D1/D3/Q3).
+**D0 구조 스톱 훅 ✅**(`8f030e1`+`641e39e`): 손절=orb_low(레인지 하단)-버퍼 → 하드코딩 ATR 단독 탈피
+(대표님 [[feedback-dynamic-entry-exit-20260703]]). StrategySpec.stop_source·size_long(structure_stop)·
+order/observe/shadow parity·stop_basis 측정축. 검수 v3-safety PROVISIONAL-PASS+narrow TRUE→FINDING-1
+(ATR floor가 buffer와 잉여)**근본 제거**(원칙D). **Q2 단타 EOD 15:19 청산+S03분리 ✅**(`0a435f1`shadow·
+`96acdd9`live·`5359e65`검수반영): 단타(S01/S02/S03d/S05)=장마감 연속체결 前 강제청산·스윙/이벤트=오버
+나이트. S03→S03d(단타)/S03s(스윙) 분리. engine/position/eod_flatten.py(순수)·ShadowBook.consider_eod·
+order_tick PROTECT EOD 블록·기존 SESSION_FORCED_FLAT 재사용. 검수 v3-safety **PASS(S0/S1/S2 없음·8계약)**
+→S3 2건 수정(per-symbol 격리·spread-aware slippage)·2건 점화게이트 defer. **S01-Q0/Q1 ✅**(`798839f`
+ORB 트리거 dead 결함 수정·`05ec409` 09:06 슬롯). pytest 4653→4716(+63)·전 커밋 green·lint clean.
+**다음 = D3(1차/2차 지지 사다리 shadow 배선 + 2차 앞당김: "1차/2차 진입 가능성 열고... 2차 지지선
+닿기 前 충분하면 앞당김" — 신규 진입경로·1R/내림차순/비증가 불변식 property 테스트→deep-review) →
+Q3(측정·persist).** 검수=self-reviewed, no cross-model. pytest 4740·전 커밋 green.
+**D1 선제 손절 ✅**(`63c0825`shadow+순수·`76eba98`live·`c4fdd37`검수S1반영): 구조(지지=orb_low
+진입동결)를 확정 이탈(연속3폴+거래량rvol≥1.5)하면 실제 스톱(구조-버퍼) 前 선제청산 — 대표님 "무조건
+닿을 하락이면 미리 손절". 순수 anticipatory_exit.py(2 core gate·Fable 3게이트→2게이트 축약: 깨끗한
+일방붕괴 blind spot 제거). ExitReason.ANTICIPATORY_STOP(alpha_eligible·cohort net-R vs stop_hit 비교로
+EV 판정). Position.structure_lo 진입경로 관통·shadow ShadowPosition state D7영속·live ledger transient.
+검수 v3-safety **PROVISIONAL(주문안전 clean·double-sell 없음 narrow TRUE)** → **S1 근본수정**: 라이브
+강제청산 reason 문자열이 sink governor 매핑 부재로 UNKNOWN(alpha-excluded) fallthrough → typed 매핑
+(_FORCED_EXIT_GOVERNOR){anticipatory_stop·session_forced_flat}. **Q2 EOD live 동일 잠복결함도 함께 수정.**
+**S01-Q0 ✅(`798839f`)**: ORB 이중 dead 결함 수정 — orb 레벨·INTRADAY_ORB playbook 생산자 0(구
+measure-first 연기) → intraday_vote 가 **5분 레인지**(트리거 SSOT)를 레벨+진입권한으로 emit·15분은
+측정 레벨 병행·**자격 게이트**(마지막가 ∈ [하단, 상단x1.035] — PLAYBOOK_ORDER 1순위 hijack 차단)·
+registry ENTRY_SETUP+firewall 핀 동커밋·잠재 결함 가산 수정(derive_scenario 음수 stop crash→honest
+None). **S01-Q1 ✅(`05ec409`)**: 09:06 ORB 스캔 슬롯(orb0906|0906|1000 — 09:05 레인지 확정 직후 후보
+생성·기존 10:00 첫 스캔은 황금 구간 전체 누락 구조였음·스케줄러 재시작 시 반영). pytest 4690·lint
+clean. **다음 = S0D-D0(전략별 구조 스톱 훅: stop_source·버퍼 0.4ATR·ATR floor — S01 stop 이 첫 소비자)
+→ S01-Q2(EOD 15:19+S03 분리) → D1(선제 손절 3중게이트) → D3(TranchePlan shadow 사다리+앞당김).**
+
+**[2026-07-03 S01(ORB)+S0D(동적 진입·청산) research·plan 확정 — 구현 착수 단계]**
+**S01 plan ✅**(`flow/13/S01_orb/plan/` — 결정: 5m 레인지 primary[Zarattini+KAIS2022 KR 1차 수렴]·
+🚨orb_high producer 부재 결함 발견[ORB 트리거 dead — Q0 수정]·EOD 15:19 하드컷[KR 마감 실증]·
+09:06 스캔 슬롯 신설·S03 단타/스윙 분리). **S0D 신설+plan ✅**(대표님 지시 [[feedback-dynamic-entry-exit-
+20260703]]: 구조 기반 손절 계획·1차/2차 사다리·선제 손절·2차 앞당김 — research 2축: 하이브리드
+스톱[구조−0.4ATR 버퍼+ATR floor·Bulkowski +11%]·선제손절 3중게이트[종가확정·거래량·방어실패 —
+반대증거 실존→비교 counterfactual cohort 필수]·앞당김 불변식 충돌 해소안[1차가 미만∧계획가 초과·
+qty 재계산=1R 고정]·TranchePlan substrate 소비0 확인→shadow 우선 배선). **구현 순서 = S01-Q0/Q1 →
+S0D-D0(구조스톱 훅) → S01-Q2(EOD) → D1(선제손절) → D3(사다리)**. 모델 라우팅 정책 신설
+([[feedback-model-routing-20260703]]·aibrain DISPATCH SSOT — 크립토 공통). **다음 = S01-Q0 구현.**
+
+**[2026-07-03 S00 완료 🟢 — StrategySpec 1급화 + graded conviction 사이징 P0~P5 전 완결 (/loop 자율·cron)]**
+flow/13 S00 구현 완료(`result.md` 박제): **P0** 왜곡 제거(shadow 리스크게이트·MTF/sector 상수·disclosure 생산)
+→ **P1** StrategySpec(S01~S08 레지스트리·enabled=true 기본·STRATEGY_DISABLED 격리=진입만·strategy_id 관통)
+→ **P2** graded conviction(4축 결정론→A/B/C·base 0.5%x{1.5/1.0/0.5}·**rr_ratio 상시 반토막 버그 구조 해소**·
+order/shadow 단일 순수함수 parity·grade_cohorts 측정축) → **P3** 컨텍스트 체인(vol-targeting 12% x 레짐x전략
+0.6/0.8·clamp[0.25,2.0]=실효 리스크 [0.125,1.0]% 산술 검증) → **P4** 전략별 ManageParams resolve 훅 →
+**P5** 검수(v3-safety-reviewer PASS·6건 수정[strategy_id 라이브 영속 왕복 등]·deep-review 66agent 6렌즈
+r1 전부 could-not-break·refute 단계 세션한도 유실→메인 직접 대조 대체[정직 표기]·narrow x2 TRUE·r1 채택 4 수정).
+커밋 체인 dd563ee→f1f947e→5d1f673→5448a8d→2a4bb83→07f63a5→3900896→650b6a6. **pytest 4653→4687(+34)·lint clean·
+전 커밋 green.** env 노브 15종 전부 문헌 prior(출처)·shadow cohort 조정 체크포인트 등록(등급 net-R 단조성 A>B>C).
+검수=self-reviewed, no cross-model(잔여: deep-review refute 미실행 명기). **다음 = shadow 가동으로 S00 조정 데이터
+수집 + S01(ORB·research 절반 완료) 착수.**
+
+**[2026-07-02 알파-살 S00 자료조사 완료 — flow/13_strategies 전략 레이어 신설 (대표님 착수 확정·기록 계약)]**
+대표님 지시: 전략별 research→plan→result 3단이 flow 한 폴더 정독으로 보이게. **flow/13_strategies/ 신설**:
+00_OVERVIEW(전략 카탈로그 S00~S08·StrategySpec 계약·enabled=true 기본) + S00_common/research/ 4축 적재.
+**S00 자료조사 4축 ✅**(병렬 researcher·출처 인용·1차/2차 구분): ①크립토 자매봇(/Users/ljm/CRYPTO_PROJECT
+실코드 — 등급=사이즈 tier·scout floor 1/8-Kelly·net-R cell Kelly 위생·2-Stage 규율, 수치는 KR 재도출)
+②사이징 문헌(MTZ Kelly 원문·Qullamaggie 1차 — 이산 3등급+REJECT·A=1.5×/B=1.0×/C=0.5× base 0.5%·
+Kelly=¼ ceiling만·±30% 갭 명목 캡 ≤10%·VI 슬리피지) ③진입 기하(SSRN 4729284 원문 — 현 상수 3%/1.5%/1%
+유지 판정·**ORB 15분→5분 1차 반박=수정 검토 1순위**·갭=ATR 배수·KOSPI200 daytime reversal KR 1차)
+④레짐 컨텍스트(vol-targeting 학술 최강=1순위 배선·BEAR 돌파 ×0.5~0.7 소프트 감쇠·주도섹터 ×1.1~1.3·
+테마 클러스터 사이징 체감·수급=스윙만). plan 결정 대기: C급 scout-floor vs REJECT 상충·ORB 5분 병행
+방식·등급 입력 셋. **S00 plan ✅**(`flow/13_strategies/S00_common/plan/01_s00_plan.md` — 결정 3건 확정:
+C급=scout floor 0.5×·ORB 5분=S01 이관·등급 입력 5축[confluence/rvol밴드/trend/확장도/레짐정합, 전부 실존
+신호 grep 확인] 결정론 점수→A/B/C. 페이즈: P0 왜곡제거[shadow 리스크게이트+MTF/sector 상수+risk_flags]→
+P1 StrategySpec overlay[enabled=true 기본·Position strategy_id]→P2 등급 사이징[base 0.5%·A/B/C=1.5/1.0/
+0.5×·rr_ratio 반토막 버그 구조 해소·shadow parity 단일소스]→P3 vol-target 12%+레짐 소프트 곱셈 체인
+clamp[0.25,2.0]→P4 관리 차등 훅→P5 deep-review order-path 최상+result.md. env 노브 7종 전부 prior).
+**P0 구현 ✅(2026-07-02)**: P0-1 shadow 진입 리스크게이트(ShadowBook에 daily-loss/DD/gross 미러·
+D2 net 실현손익 book 회계+일자 리셋+D7 영속·ARM에도 적용·legacy inert·신규 15테스트) · P0-2 상수 편향
+제거(RiskContext mtf/sector `None`=honest-absent·MTF +20 상시 발화 해소·_NEUTRAL_SECTOR_SCORE 삭제) ·
+P0-3 disclosure_block 생산 배선(DART block 등급→risk_flags·RiskEngine DISCLOSURE_RISK hard block·
+shadow 미러). pytest 4673 passed·ruff clean·에이전트 산출 실코드 대조 완료. **다음 = P1 StrategySpec**.
+검수=self-reviewed, no cross-model.
+
+**[2026-07-02 시스템 전면감사(5축 병렬) + measure-first 정책 전면 폐기 집행 (대표님 지시·완료 `a17f9f8`)]**
+**①전면감사**: 5 병렬 감사(진입경로·전략구조·스캐너점수·하드코딩·측정폐회로) — 핵심 적출: 검증된 선별 알파=scout v0
+1개뿐(36 specialist 랭킹 기여 0)·라이브 진입 전부 rr_ratio=None→상시 ENTER_SMALL 반토막+MTF 패널티 하드코딩 상시
+발화(ENTER_NOW 도달 불가)·진입=REST 폴링+스캔 고정 레벨+±3.5% chase band "존 진입"·전략 차별화=진입 앞단만(스톱/TP/
+사이징 단일 글로벌·Position에 playbook 필드 없음)·shadow 진입에 daily-loss/DD/gross 게이트 미배선·risk_flags 생산 0
+계약거짓·Ollama advisor=코드 부재(문서만)·tier dict 3종 env 미노출·cost model placeholder. 결론=갈아엎기 아님,
+"전략 1급화(StrategySpec)+정밀도 배선+알파-살" 3단 권고. **②measure-first 폐기 집행(대표님 "흔적도 남기지 말고"·
+[[feedback-kill-measure-first-20260702]])**: 새 SOP=**prior-first**(자료조사→이론값 prior 채움→shadow 매매로 조정)·
+전략 enabled=true 기본(false=부진 격리·수리용만)·실자본 게이트만 잔존. 집행: 원칙 G 재정의(principles.md)·
+weights_applied/note 필드 삭제(cohort_report+테스트)·EngineSpec.measured 필드+unmeasured 강제 테스트 삭제·
+정책 테스트 2파일 개명(test_entry_authority_firewall/test_measurement_substrate_present — 가드 로직 보존)·
+코드 주석/docstring 74+26파일 스윕(AST-modulo-docstrings 항등 기계증명)·flow 12+docs 10 문서 규범 재정의·
+phases_detail RG-G/P7 게이트 해금·PHASES/메모리 갱신. 잔여 measure-first=py 0건·md는 "옛 정책" meta-참조/완료
+로그 역사만. 검증: **pytest 4653 passed**(−1=정책 테스트 삭제 정합)·ruff clean. 검수=self-reviewed, no cross-model.
+**다음=알파-살 A graded conviction 딥리서치(prior-first 이론값 채우기와 통합) — 감사 5보고서가 사실 기반.**
+
+**[2026-07-02 AI-OS 정리 루프 STEP 2~5 — 컨텍스트 다이어트→삭제 배치→drift 가드→docs 정리 (대표님 /loop 5분·owner 승인·완료)]**
+대기 중 메인 트랙 = **알파-살 A graded conviction 진입 딥리서치**(대표님 시작 확정 시 착수·memory
+project-kr-alpha-flesh-track-20260630). 이 루프 = 2026-07-02 AI-OS 전면감사(아래 블록)의 owner 결정 항목 (a)~(i) 집행:
+**STEP 2** 컨텍스트 다이어트(STATUS 완료분 phases_archive verbatim 이관 + sync_claude_cursor 캡 + boot hook
+tail-anchor + validate_state 상한 가드) → **STEP 3** 삭제 배치(AGENTS.md·.codex/·.agents/·gemini-review.md·logs/
+plist 3종+설치본 bootout·dashboard_producer.py·빈 scanner 패키지) → **STEP 4** drift 가드 강화(dotted-path) +
+pyproject backend 수정 + Makefile 스코프 → **STEP 5** module_map 일괄 갱신 + rules 死절 아카이브 병합 + memory
+고아 정리. 진행 근거 = 아래 2026-07-02 블록 2건 + `docs/phases_archive.md` "aibrain STATUS 커서 아카이브(2026-07-02)".
+
+**진행(2026-07-02 루프)**: STEP 2 ✅(STATUS 142→8KB·CLAUDE 150→16KB·sync 캡 20k fail-loud·hook tail-anchor·
+validate_state [status-cursor-cap] 가드) · STEP 3 ✅(AGENTS.md·.codex·.agents·gemini-review·plist 3종[tracked+설치본
+bootout·live cohort/retention 무접촉]·dashboard_producer·빈 scanner 2종 — 전부 소비자 0 검증 후 제거·pytest 4648
+passed·ruff clean) · STEP 4 ✅(drift 가드 dotted-path+테스트 4·pyproject build_meta·Makefile/CLAUDE §4 lint 스코프
+scripts/ 추가) · STEP 5 ✅(module_map 죽은 경로 182건[파일 171+dir 11] 기계 치환·dead 0·rules 死절 12.6KB→
+docs/rules_archive_codex.md 이관·memory 고아 43건→archive/ 이동). **owner manifest 재bless 완료 →
+커밋 마감 `930a4ef`(STEP2)·`00828d0`(STEP3~5)·post-commit 재검증 pytest 4654 passed·manifest/validate/sync 전부 OK.
+⇒ 루프 완료.** 검수=self-reviewed, no cross-model. **다음=알파-살 A graded conviction 딥리서치(대표님 확정 시).**
+
+**[2026-07-02 살 붙이기 前 정지작업 — aibrain 공통키트 상속 배선 + codex/docs/중복 정리 (대표님 지시·커밋 5건)]**: 알파-살
+착수 前 프로젝트 정지·정리. **①aibrain 통합키트 상속 배선(`195a991`)**: 오늘 `~/aibrain/main/`(MAIN·PIPELINE·agents
+DOCTRINE/ROLES/DISPATCH·deep-review.js·installed.yaml stage_map)로 통합한 공통 메인지침을 V3가 상속하도록 배선 —
+CLAUDE.md "지침 2층 구조" 배너(공통 상속 + V3 전용 red line: 보안 방화벽·order-path·shadow), `_SHARED_DOCTRINE`/
+`_ROLE_PLAYBOOKS`/README 상속 배너(무손실). **build 팀 완전배선**: `coder`(maker)·`qa`(verifier) V3 배포(DISPATCH/
+PIPELINE 로스터가 전엔 크립토만 소환 가능하던 것 해소)·backtester 미배포(V3 backtest.py 없음·원칙 A). 전역 배포
+`~/.claude/agents/`(researcher·code-reviewer·test-auditor)·`~/.claude/skills/`(investigate·root-cause-trace·safe-probe
+심링크→aibrain SSOT). **②codex 검수 제거(`054d690`)**: `.claude/commands/codex-*`(5)+gpt-structure.md 삭제([[feedback-no-codex-20260628]])·
+6안전불변식/5퀀트축은 verifier 본문 인라인이라 유실 0·verifier tools에서 mcp__codex 제거·CHECKS 자체스택 전환. **🔧
+prompt_drift_audit.py 근본수정**: `~/aibrain/main/...` 홈/외부 참조를 repo-상대로 오인 MISSING 오탐(오늘 재배선 잠복버그)
+→ finditer로 절대/홈경로 skip. **③docs·중복 정리(`143e3d7`)**: 죽은/흡수 설계문서 8삭제(DEAD 6 inbound 0/superseded
++ 선행초안 2 skeleton 흡수·git 이력 보존)·dangling 참조 4건 후속 SSOT 재지정(24개 live SSOT 보존·"싹 삭제" 아님).
+워크트리 2개(p2-6·festive) remove --force=**20M 회수**·잔재파일(log.prev·token.lock ×2) 삭제. **④사전존재 변경 커밋**:
+intake 백로그 갱신(`c1fd5f5`·engine/ 경로 정정+신규 5건)·dashboard day 배지(`1c3572b`). **scripts vs engine 근거 규명**:
+정상 분리(engine=라이브러리 단방향↔scripts=엔트리포인트/배치/probe)·probe 7종=점화前 재검증용 의도보존. **도구 점검**:
+CLI(agent-reach·mcporter·yt-dlp·gemini·ollama·codex) 호출 확인·exa/insane-search 미설치=키 필요/Jina 커버→투기적 설치
+안 함. 검증: pytest 4522 전체 통과·drift audit ✅·ruff clean·`git status` clean. 검수=self-reviewed, no cross-model
+(정지작업·order-path 무접촉). **다음=알파-살 A graded conviction 진입 딥리서치(대표님 시작 확정 시).**
+
+**[2026-07-02 AI-OS 전면감사 (대표님 /goal — Agentic System Architect 감사·Phase1~7 보고) + 안전수정 5건]**:
+4 병렬 감사(코드구조·.claude/지침·aibrain·docs/dead-asset)+메인 직접 재검증(맹신금지). **핵심 적출**: ①CRITICAL
+codex MCP 여전히 등록·활성(.mcp.json+settings.local)=금지가 prose-only→**등록 해제 완료(기계 집행)** ②CRITICAL
+컨텍스트 주입 unbounded — CLAUDE.md 94.8%(140KB)=STATUS `현재:` 전문 미러(sync_claude_cursor 캡 없음·일 ~11KB
+증가)+rules 52KB+MEMORY.md 26KB≈226KB/세션·workflow.md "200줄 상한" 5.4배 위반 ③CRITICAL session_boot_context
+hook이 head-anchored 발췌([:9000][:1600])로 **11일 stale 커서**(6/21 개시문) 주입=목적 반전(이 세션서 실증)
+④CRITICAL logs/ tracked plist 3종+~/Library/LaunchAgents 설치본이 소멸 모듈(v3_trader.runtime.*) 참조=재기동 시
+crash landmine(현재 bootstrap은 cohort·retention만=안전) ⑤MAJOR: AGENTS.md 124KB dead(Codex 의무 강제 서술·
+`.Codex/rules/` 부재 참조·소비자 0)·dashboard_producer.py 참조 0 dead·docs/module_map.md 죽은 경로 99건·
+phases_archive/detail 6-14 이후 방치(STATUS 비대의 근본원인=완료 이관 계약 파기)·pyproject build-backend 실존
+안 함(`setuptools.backends.legacy:build`)·aibrain 배출계층 미가동(JOURNAL 1파일 사멸·record_cycle/housekeeping
+고아)·memory/ 고아 43파일(47%). **안전수정 실행 5건(order-path 무접촉·가역)**: codex MCP 등록해제(.mcp.json
+비움+settings.local enabledMcpjsonServers 정리)·/verdict 커맨드 죽은 모듈경로→engine.measurement.* 정정·
+CLAUDE §4 죽은 완료게이트(`ruff check common/`)→make lint 스코프 정정·agents/README dangling codex-* 정정·
+PHASES.md 6일 stale 동기화(10·11·12 ✅·Codex 문구 제거·현 트랙=알파-살). 검증: drift audit ✅·관련 pytest 21
+passed·validate_state/manifest ✅. **owner 결정 대기(보고서 Phase 6)**: (a)sync_claude_cursor 캡+커서/저널 분리
+(STATUS→archive GC 재가동=컨텍스트 -100KB+/세션) (b)boot hook tail-anchor 수정 (c)AGENTS.md·.codex/·.agents/
+삭제 (d)logs/ plist 3종+설치본 정리 (e)gemini-review.md 폐기 (f)module_map 일괄 갱신 (g)dashboard_producer.py
++빈 scanner 패키지 제거 (h)pyproject backend 수정 (i)rules 死 Codex 절 아카이브 이관(~20KB). 검수=self-reviewed,
+no cross-model(감사·설정변경·코드 무접촉). **다음=알파-살 A 딥리서치 or 감사 owner 결정 항목 집행.**

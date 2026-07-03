@@ -42,7 +42,13 @@
 [환류 E] 11 measurement_promotion ──(forward edge)──┘  (10의 trade_journal을 먹고 04 랭킹으로 환류)
 
 [시간축] 12 time_orchestration : 4-job + manifest carry/delta
+[전략축] 13 strategies (L1) : StrategySpec 단일 선언(트리거·확인·관리·사이징·TradePlan)이 02·06~10에 축을 얹음
 ```
+
+> **3계층 아키텍처(2026-07-03 R-트랙 확정 — 상세 = `docs/phases_detail.md` §R)**: **L1 전략**(13 —
+> 선언+순수 결정함수: 무엇을·언제·얼마나) / **L2 포트폴리오**(07 risk 하드블록 — 전략-불문·override
+> 불가) / **L3 실행**(08·12 order_loop/shadow 단일 발주 경로 — 전략을 모름). 불변식 5: 전략은 주문을
+> 모른다·실행은 전략을 모른다·리스크 한도는 전략 위·정체성 키=strategy_id 단일·같은 기하 계산은 한 곳.
 
 | stage | 포함 단계(19) | 입력 → 출력 계약 | 현 상태 | 통합 타깃 |
 |---|---|---|---|---|
@@ -58,6 +64,7 @@
 | **10 exit_attribution** | 19 exit·trade_journal·attribution | → `TradeJournal` | EXIT PARTIAL / **ATTR MISSING** | **종단 고리 연결 (수익 학습)** |
 | **11 measurement_promotion** | verdict·cohort·edge·승격 | → `PromotionRecord` | verdict 배선 / cohort·improvement runner 미배선 | cohort production runner 배선 |
 | **12 time_orchestration** | 4-job·manifest·carry/delta·flock | → job 산출물 | 현재 4-job 가동 / carry-seed·delta MISSING | carry-seed·PRE_OPEN delta·멱등 |
+| **13 strategies (L1)** | StrategySpec 레지스트리·파생 테이블·TradePlan·전략별 관리/사이징 | → 결정 정책(순수) | R0~R4 ✅(2026-07-03) | 전략 카탈로그 S01~S08 채우기(prior-first) |
 
 > **4-job 명칭(현재 vs 목표)**: 현재 운영 = 08:30 PREMARKET full scan · 장중 INTRADAY scan · 09:00 order loop ·
 > 16:00 verdict + 16:10 measurement. 목표(감사문서 spine) = `EOD_PRECOMPUTE → PRE_OPEN_DELTA → INTRADAY → CLOSE_REVIEW`
@@ -144,20 +151,18 @@
   탐색 `yt-dlp "ytsearchN:<query>" --skip-download --print "%(title)s | %(id)s"` → 자막 추출(`--write-auto-subs --sub-lang ko,en`)해 내용 분석.
 - **웹검색**: `mcp__ollama__ollama_web_search`(무료·무제한) + `WebSearch`(내장), 본문은 `ollama_web_fetch`/`WebFetch`.
 - **`deep-research` 스킬** — fan-out 다중소스 + 적대 검증 + 인용 리포트.
-- **GPT Pro** (`mcp__codex__codex`, model 생략=gpt-5.5, `model_reasoning_effort=xhigh`) — 도메인/API/시장구조 심층 정리.
+- ~~GPT Pro(`mcp__codex__codex`)~~ — ⛔ 폐기([[feedback-no-codex-20260628]]). 심층 정리는 deep-research·agent-reach로.
 - **`mcp__Massive_Market_Data`** — 시세·지표·시장 데이터 실측.
 - 학술/논문은 web_search→fetch로 1차출처 확보. 모든 산출물에 **출처 URL/핸들 인용**(원칙 A).
 
-### 4.2 검수단 (각 구현 후 꼼꼼하게 — Codex **및** 자체 에이전트, 하나로 끝내지 말 것)
+### 4.2 검수단 (각 구현 후 꼼꼼하게 — 자체 스택 단독, 2026-07-03 현행화)
 
-대표님 지시: Codex **및 자체 에이전트로도 제대로 꼼꼼하게**. 의미 있는 코드 작업은 검수단 통과 전 "완료" 선언 금지.
+> ⛔ 구 Codex/gemini/gpt-structure 검수는 폐기([[feedback-no-codex-20260628]]). 현행 = 자체 스택 단독,
+> 모든 verdict에 `self-reviewed, no cross-model` 정직 표기. 의미 있는 코드 작업은 검수 통과 전 "완료" 선언 금지.
 
-- **Codex 적대검수** (모델-독립 gpt-5.5): `/codex-review`(일반)·`/codex-safety`(order-path)·`/codex-quant`(수식·look-ahead)·`/codex-test`(엣지)·`/codex-redteam`(실패 시나리오).
-- **`/gemini-review`** — Claude·Codex와 비상관 모델 계열(가용 시 가산).
-- **`/gpt-structure`** — 아키텍처·경계 오염 구조 감사.
-- **`deep-review` 스킬** — 자체 다관점 적대 self-review(다양한 실패 페르소나 → find→refute → completeness critic).
-- **자체 narrow-verifier** — `Agent(general-purpose)` blind·좁은 TRUE/FALSE 불변식 교차.
-- **`v3-safety-reviewer`·`v3-quant-verifier`** 서브에이전트.
+- **기본 순서([[feedback-deep-review-scale-20260703]])**: `v3-safety-reviewer`(order-path)·`v3-quant-verifier`(신호·측정) 1기 선행(세션 모델 하한) → 수정 → **수정분 diff 한정 좁은 재검**(같은 검수자 이어쓰기).
+- **`deep-review` 하니스**(find→refute→completeness) = 풀규모 수십~백여 에이전트라 **기본값 아님** — 라이브 점화 직전·대형 신규 서브시스템만, files/focus 좁혀 호출 + 예상 규모 사전 고지.
+- **자체 narrow-verifier** — blind·좁은 TRUE/FALSE 불변식 교차(보조).
 - 규율: 모든 finding은 실코드 grep/Read로 직접 대조 후 채택/기각(맹신 금지·원칙 A/E), 각 1줄 근거. 검수에서 나온 **보완 아이디어**도 같은 기준으로 채택.
 
 ---
@@ -172,10 +177,19 @@
 
 ---
 
-## 6. flow 디렉토리 규약
+## 6. flow 디렉토리 규약 (2026-07-03 R5 현행화)
 
 - `flow/00_OVERVIEW.md` = **SSOT**(이 문서). 뼈대 지도·진단·순서·워크플로우.
 - `flow/NN_stage/research/` = 자료조사 산출물. `flow/NN_stage/plan/` = 구현계획.
+- **13_strategies = 전략 계층(L1)**: 전략별 `S##_*/research→plan→result.md` 3단 + R-트랙 페이즈 스펙은
+  `13_strategies/plan/0N_r*.md`. 신규 전략 추가 = strategy_spec 레지스트리 1곳 + firewall pin 동커밋.
+- **폴더 실체(2026-07-03 R0 정리)**: 05 = `05_boundary_write_manifest` 단일(구 `05_boundary_manifest`
+  빈 폴더 삭제) · `11_measurement_promotion`/`12_time_orchestration` = 실SSOT 포인터 README만(설계는
+  DATA_LIFECYCLE·10/plan·skeleton §1·코드가 보유).
+- **크로스컷 문서 지위**: `MIGRATION.md`(코드 이관 SSOT·12/12 종료) · `DATA_LIFECYCLE.md`(D0~D7 환류
+  SSOT — 11의 실질 대체) · `MULTI_SLEEVE_BOOK.md`(sleeve 설계 — §7 순서표는 R-트랙 우선) ·
+  `ATTENDED_PROGRAM.md`(라이브 배선 capstone). 교차 충돌 시 우선순위 = 최신 R-트랙(`docs/phases_detail.md`
+  §R) > 크로스컷 > stage plan(작성일 오래된 것).
 - 기존 `docs/*`(skeleton·flow_audit·coupling)는 **사실 근거(file:line)로만 참조**, 절차주의 서술은 폐기 대상.
 
 ---
