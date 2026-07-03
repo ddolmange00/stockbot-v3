@@ -345,8 +345,9 @@ class ShadowBook:
         ):
             if not (math.isfinite(_val) and _val > 0):
                 raise ValueError(f"{_name} must be finite > 0, got {_val!r}")
-        # book 자본 회계(게이트 분모): 닫힌 trade 의 D2 net 실현손익 누적. 관측 스냅샷 한계로 미실현
-        # 마크는 미포함(live daily_pnl 보다 느슨한 근사 — 정직 표기). D7 영속(재시작 생존).
+        # book 자본 회계(게이트 분모): 닫힌 trade 의 D2 net 실현손익 누적. R4-b-1: 진입 게이트는 여기에
+        # 보유분 미실현 mark(``_unrealized_mark_krw``·PRICED 포지션만)를 더해 판정(live ``_compute_mtm`` 미러) —
+        # 이 누적기 자체는 realized-only(realized book), 미실현은 게이트 평가 시점 시가평가. D7 영속(재시작 생존).
         self._realized_net_total_krw = 0.0
         self._realized_net_today_krw = 0.0
         self._realized_today_date: str | None = session_date
@@ -373,24 +374,47 @@ class ShadowBook:
         plan_only = sum(1 for sym in self.plans if sym not in self.positions)
         return len(self.positions) + len(self.pending_limits) + plan_only
 
+    def _unrealized_mark_krw(self) -> float:
+        """R4-b-1: 보유 포지션 미실현 mark-to-market(KRW). sum (last_seen_price - entry_price)*qty_open
+        over PRICED 포지션(``last_seen_price`` 부재 = 그 포지션 skip·미관측=0 honest — 날조 마크 금지).
+        live ``order_loop._compute_mtm``(:1878-1883) 미러: 관측가 없는 포지션은 이 틱에 mark 불가(과도기 gap)."""
+        unrealized = 0.0
+        for sp in self.positions.values():
+            last = sp.last_seen_price
+            if last is None or not math.isfinite(last):
+                continue  # 미관측 → 이 포지션은 mark 불가(과도기·날조 0)
+            unrealized += (last - sp.position.entry_price) * sp.position.qty_open
+        return unrealized
+
     def _entry_risk_gate_blocked(self, entry_notional_krw: float) -> str | None:
         """P0-1(2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD / gross.
 
         반환 = 차단 사유(None=통과). 비교 방향은 risk_engine 과 동일(daily ``<= -limit``·DD ``>= limit``·
         gross ``> limit``). equity 기반이 없으면(legacy sizer-less → ``_nominal_equity=None``) inert —
-        live 의 ``account_equity <= 0`` inert 와 동형(날조 금지). 회계 = 닫힌 trade D2 net 누적(미실현
-        마크 제외 → live 보다 느슨한 근사·의도된 한계). gross committed = 보유 notional(entry 기준) +
-        무장 resting limit notional(주문 약정) — order_loop 의 managed + open-BUY GROW 미러.
+        live 의 ``account_equity <= 0`` inert 와 동형(날조 금지). R4-b-1 정정: 회계 = 닫힌 trade D2 net
+        누적 **+ 보유분 미실현 mark**(``_unrealized_mark_krw`` — live ``_compute_mtm`` 미러). 이전엔 realized-only
+        라 open drawdown 을 놓쳐 live 보다 느슨했으나(비대칭), 이제 daily-loss·DD·gross 모두 시가평가 입력.
+        gross committed = 보유 notional(last_seen_price 우선 시가평가·부재 시 entry 폴백 — live
+        ``compute_gross_exposure`` snap→last→avg 폴백 사다리의 **근사 미러** — shadow 는 broker prpr 부재라
+        last_seen→entry 2단) + 무장 resting limit notional(주문 약정).
         """
         eq_base = self._nominal_equity
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None
-        daily_pnl_pct = self._realized_net_today_krw / eq_base * 100.0
+        unrealized = self._unrealized_mark_krw()
+        daily_pnl_pct = (self._realized_net_today_krw + unrealized) / eq_base * 100.0
         if daily_pnl_pct <= -self._daily_loss_limit_pct:
             return (
                 f"daily P&L {daily_pnl_pct:.2f}% breached limit -{self._daily_loss_limit_pct:.2f}%"
             )
-        eq_now = eq_base + self._realized_net_total_krw
+        eq_now = eq_base + self._realized_net_total_krw + unrealized
+        # R4-b 검수 ④(peak-lag 비대칭 해소): live durable peak 은 MTM equity HWM(order_loop.py:895) —
+        # peak 이 realized-only 로 lag 하면 미실현 고점 후 give-back 경로에서 DD 과소(live 보다 느슨).
+        # → 게이트 평가 시 peak 도 MTM HWM 으로 상승(HWM=단조 상승만·D7 영속은 다음 mutation persist).
+        if eq_now > 0 and math.isfinite(eq_now) and (
+            self._peak_equity_krw is None or eq_now > self._peak_equity_krw
+        ):
+            self._peak_equity_krw = eq_now
         peak = self._peak_equity_krw
         if peak is not None and math.isfinite(peak) and peak > 0 and eq_now < peak:
             dd_pct = (peak - eq_now) / peak * 100.0
@@ -401,7 +425,10 @@ class ShadowBook:
                 )
         if eq_now > 0 and math.isfinite(entry_notional_krw):
             committed = sum(
-                sp.position.entry_price * sp.position.qty_open for sp in self.positions.values()
+                (sp.last_seen_price
+                 if sp.last_seen_price is not None and math.isfinite(sp.last_seen_price)
+                 else sp.position.entry_price) * sp.position.qty_open
+                for sp in self.positions.values()
             )
             committed += sum(pl.limit_price * pl.qty for pl in self.pending_limits.values())
             # 사다리 미체결 leg 도 gross 약정(과노출 cap bypass 차단 — 과거 MAJOR). positions 에 이미
@@ -501,6 +528,11 @@ class ShadowBook:
         # P0-3 미러(RiskEngine disclosure hard block): 상폐/횡령급 공시 플래그 후보는 live 가 차단하므로
         # shadow 도 진입하지 않는다(충실도 — live 가 안 사는 trade 를 cohort 에 넣지 않음).
         if "disclosure_block" in candidate.risk_flags:
+            return False
+        # R4-b-2 미러(RiskEngine._chk_liquidity, risk_engine.py:341-346): 저유동 플래그 후보는 live 가
+        # LIQUIDITY_TOO_LOW hard-block → shadow 도 진입 거부(live 가 안 사는 trade 의 cohort 오염 차단).
+        if "low_liquidity" in candidate.risk_flags:
+            log.info("shadow_entry_reject_low_liquidity", extra={"symbol": sym})
             return False
         arrival = snapshot.price
         if not math.isfinite(arrival) or arrival <= 0:
@@ -625,6 +657,11 @@ class ShadowBook:
         if self._committed() >= self._max_positions:
             return False
         if "disclosure_block" in candidate.risk_flags:  # P0-3 미러(consider_entry 와 동일)
+            return False
+        # R4-b-2 미러(RiskEngine._chk_liquidity): 저유동 플래그 후보는 ARM(약정) 시점에도 거부 — live 가
+        # PULLBACK_LIMIT 제출 前 LIQUIDITY_TOO_LOW hard-block 하는 것과 동형(consider_entry 와 동일).
+        if "low_liquidity" in candidate.risk_flags:
+            log.info("shadow_arm_reject_low_liquidity", extra={"symbol": sym})
             return False
         # R2 이월(R1 검수 S3-1): strategy 게이트를 ARM(약정) 시점에 미러 — _open 과 동일한 None 거부.
         # 등록 playbook 없는 후보가 pending ARM 으로 committed 슬롯을 점유한 뒤 체결(_open)에서야 거부되면
@@ -763,6 +800,11 @@ class ShadowBook:
         if primary not in ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY"):
             return False
         if "disclosure_block" in candidate.risk_flags:  # P0-3 미러(진입 게이트)
+            return False
+        # R4-b-2 미러(RiskEngine._chk_liquidity): 저유동 플래그 후보는 사다리 계획 생성 前 거부 — live 가
+        # 어떤 leg 도 제출하지 않는 것과 동형(consider_entry/consider_arm_limit 와 동일).
+        if "low_liquidity" in candidate.risk_flags:
+            log.info("shadow_plan_reject_low_liquidity", extra={"symbol": sym})
             return False
         # 등록 playbook 없는 후보는 거부(R1·strategy_id 부재 좀비 차단 — _open 게이트와 동형).
         if resolve_strategy(primary) is None:

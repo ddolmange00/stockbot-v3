@@ -165,6 +165,84 @@ def test_disclosure_block_flag_rejects_entry_and_arm(tmp_path):
     assert armed is False and not book.pending_limits and not book.positions
 
 
+# ----------------------------------------------------------------- low_liquidity 미러 (R4-b-2)
+def test_low_liquidity_flag_rejects_immediate_entry(tmp_path):
+    book = _gated_book(tmp_path)
+    cand = _cand(risk_flags=("low_liquidity",))
+    assert book.consider_entry(cand, _snap(), would_trigger=True, now=_NOW, atr=1000.0) is False
+    assert not book.positions
+
+
+def test_low_liquidity_flag_rejects_arm_limit(tmp_path):
+    book = _gated_book(tmp_path)
+    cand = _cand(risk_flags=("low_liquidity",))
+    armed = book.consider_entry(
+        cand, _snap(), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=1000.0,
+    )
+    assert armed is False and not book.pending_limits and not book.positions
+
+
+def test_low_liquidity_flag_rejects_plan_entry(tmp_path):
+    # 사다리(consider_plan_entry) 경로도 거부. 대상 playbook + support_zone 유효 후보에 low_liquidity 부착.
+    book = _gated_book(tmp_path)
+    cand = CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_PULLBACK_RETEST",),
+        key_levels=KeyLevels(
+            orb_high=72000.0, support=70000.0, resistance=80000.0,
+            support_zone_lo=70000.0, support_zone_hi=71000.0,
+        ),
+        activation_required=("rvol_confirm",), risk_flags=("low_liquidity",), engine_votes=(),
+        market_cap_krw=5.0e11,
+        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
+    )
+    created = book.consider_plan_entry(cand, _snap(), now=_NOW, atr=1000.0)
+    assert created is False and not book.plans and not book.positions
+
+
+# ----------------------------------------------------------------- unrealized MTM (R4-b-1)
+def test_unrealized_drawdown_trips_daily_loss_when_realized_only_would_pass(tmp_path):
+    # 보유 포지션이 미실현 -2.1% 로 마킹되면 realized=0 이어도 daily-loss 게이트 발화(realized-only 였으면 통과).
+    book = _gated_book(tmp_path)
+    assert _enter(book, symbol="005930") is True
+    sp = book.positions["005930"]
+    # 미실현 = -2.1% * equity(=-420,000) 가 되도록 last_seen_price 하향(stop-out 없이 순수 mark 상태 설정).
+    target_unreal = -0.021 * _EQUITY
+    sp.last_seen_price = sp.position.entry_price + target_unreal / sp.position.qty_open
+    assert book._realized_net_today_krw == 0.0  # realized-only 였다면 통과했을 상태
+    # 두 번째 심볼 진입 시도 → 미실현 가산으로 daily-loss 차단
+    assert _enter(book, symbol="000660") is False
+
+
+def test_unmarked_position_yields_zero_unrealized_byte_compatible(tmp_path):
+    # last_seen_price 부재(진입만·미관측) 포지션은 mark 0 → 게이트 입력이 이전(realized-only)과 동일.
+    book = _gated_book(tmp_path)
+    assert _enter(book, symbol="005930") is True
+    assert book.positions["005930"].last_seen_price is None
+    assert book._unrealized_mark_krw() == 0.0
+    # realized 0 · 미실현 0 → 두 번째 진입은 gross 만으로 판정(default cap 100% → 허용)
+    assert _enter(book, symbol="000660") is True
+
+
+def test_unrealized_appreciation_trips_gross_cap_early(tmp_path):
+    # 보유분이 상승 마킹되면 gross committed 가 시가평가(last_seen_price)로 커져 cap 조기 발화 —
+    # entry_price 고정(이전 회계) 이었다면 통과했을 케이스. cap 30% 로 대비를 명확히.
+    book = _gated_book(tmp_path, max_gross_exposure_pct=30.0)
+    assert _enter(book, symbol="005930") is True
+    sp = book.positions["005930"]
+    entry_notional = sp.position.entry_price * sp.position.qty_open  # ~14.4%
+    # 보유분을 +50% 마킹 → 시가평가 committed ~21.6% → 2번째 진입(~14.4%) projected ~36% > 30% 차단.
+    sp.last_seen_price = sp.position.entry_price * 1.5
+    blocked = book._entry_risk_gate_blocked(entry_notional)
+    assert blocked is not None and "gross" in blocked
+    # 대조: entry-price 회계(마크 제거)면 committed 14.4% + 14.4% = 28.8% < 30% → 통과했음을 직접 확인.
+    sp.last_seen_price = None
+    assert book._entry_risk_gate_blocked(entry_notional) is None
+
+
 # ----------------------------------------------------------------- 회계 통합·영속
 def test_losing_close_accrues_realized_into_gate_accounting(tmp_path):
     # 진입 → stop 관통 관측가로 완전청산 → D2 net(음수)이 today/total 에 누적

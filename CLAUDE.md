@@ -55,7 +55,7 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 /loop 진행 중 — R0·R1·R2·R3 ✅ · 다음 R4 실행 얇게]**
+현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 /loop — R0~R4 ✅ · R5 마감 중]**
 대표님 지시: "전략이 애매하다(발주와 연관? 전략 내 발주? 전략 제거?) — 기존 설계 비판 수용, 뼈대+간단한
 살 설계로 phase.md 갱신". 3병렬 탐색(flow 전수·전략 코드 관통·기존 설계 인벤토리)+메인 직접 대조로 실측:
 StrategySpec=반쪽 선언(실소비 3필드·5/8 전략 기본값)·진짜 차별화는 playbook 분산테이블 3개(watcher
@@ -105,8 +105,11 @@ STRATEGY·alpha-excluded·이전 run trade_id 페어링 — 검수 S2 적발[복
 -18,269=5000+(-23,269) ✓) ③R3-f1 plans-before-manage 재배선(gap-through leg2 저널 배선 테스트).
 R4-b 스펙 확정(researcher 실측 5건: live MTM vs shadow realized-only·시가평가 vs cost-basis·실계좌
 vs 고정명목·anticipatory transient/durable·low_liquidity shadow 부재 → b-1 mark-to-market 회계 정합
-+b-2 low_liquidity 미러+b-3 문서화·점화 체크리스트). pytest 4870·ruff clean. self-reviewed, no
-cross-model. **다음 = R4-b 구현 → R5(flow 재편).**
++b-2 low_liquidity 미러+b-3 문서화·점화 체크리스트). **R4-b ✅(opus+메인 보완 → 검수 PASS)**:
+`_unrealized_mark_krw`(PRICED만) → daily-loss/DD/gross/eq_now 시가평가(live `_compute_mtm`·
+`compute_gross_exposure` 미러·수치 검산 -20,000 ✓) + 검수 ④ peak-lag 해소(peak도 MTM HWM=live
+durable peak 미러) + low_liquidity 진입 3경로 거부. pytest 4876·ruff clean. self-reviewed, no
+cross-model. **다음 = R5 마감 커밋(00_OVERVIEW 3계층 지도·검수단 현행화·규약 — 편집 완료).**
 
 **[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
 대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·
