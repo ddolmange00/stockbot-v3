@@ -13,7 +13,6 @@ do_not_chase_above(추격 상한가)를 **결정론적으로** 채운다.
 """
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -25,23 +24,10 @@ from engine.shared.contracts.candidate_schema import (
     THESIS_TYPES,
     KeyLevels,
 )
-from engine.shared.utils.kr_tick import round_to_kr_tick
-from engine.strategy.strategy_spec import derive_scenario_geometry
-
-# ── 매매 시나리오 진입 geometry (Action 슬라이스, 2026-06-15 · R2 흡수 2026-07-03) ──────────────
-# 대표님 "대시보드는 실제 매매 과정을 보여줘야". 진입 geometry는 트레이더 watcher(_PLAYBOOK_SPEC)가
-# 실제 트리거하는 그 축과 **동일**해야 "계획 진입가 == 트레이더가 노릴 진입가"가 성립한다(Codex MAJOR-1).
-# R2(2026-07-03): watcher·이 테이블 모두 StrategySpec 레지스트리 파생(단일 소스). watcher trigger_chain
-# 에서 라이브 snapshot.*(스캐너에 시세 부재)를 제거한 투영 = scenario geometry(RECLAIM은 정적
-# key_levels.vwap만). 값 = (archetype 소문자 라벨[Archetype.value 정합], 진입 소스 체인[첫 유한 레벨이 진입가]).
-_SCENARIO_GEOMETRY: dict[str, tuple[str, tuple[str, ...]]] = derive_scenario_geometry()
-# archetype → scenario_basis(계약 화이트리스트 SCENARIO_BASES). 진입가 산출 성공 시에만 stamp.
-_ARCHETYPE_BASIS: dict[str, str] = {
-    "breakout": "breakout_level",
-    "reclaim": "vwap_reclaim",
-    "pullback": "pullback_zone",
-}
-_K_STOP_ATR = 0.5   # 예상 손절 = 지지 하단 - 0.5 x ATR(섀도우 측정 후 forward 튜닝, 원칙 G·env 토글 금지)
+from engine.strategy.trade_plan import (
+    _SCENARIO_GEOMETRY,  # noqa: F401 — 드리프트 가드 테스트가 이 모듈 경로로 import(re-export)
+    build_trade_plan,
+)
 
 # primary playbook → thesis_type (1:1 결정론 매핑). primary = allowed_playbooks[0](PLAYBOOK_ORDER 정렬).
 _PLAYBOOK_THESIS: dict[str, str] = {
@@ -190,70 +176,6 @@ def _derive_do_not_chase(thesis_type: str | None, kl: KeyLevels) -> float | None
     return None
 
 
-def _read_kl_source(source: str, kl: KeyLevels) -> float | None:
-    """진입 소스명(watcher 어휘)을 KeyLevels 속성으로 읽는다. 'key_levels.vwap'→kl.vwap, 그 외는
-    동명 속성(orb_high/resistance/prior_high/support/premarket_low). snapshot.* 소스는 호출 전 제외됨."""
-    name = source.removeprefix("key_levels.")
-    return _first_finite(getattr(kl, name, None))
-
-
-def resolve_scenario_trigger(
-    primary_playbook: str | None, flat_kl: KeyLevels, paired_kl: KeyLevels | None
-) -> tuple[float | None, str | None, float | None]:
-    """진입 앵커를 트레이더 watcher(_resolve_trigger + _support_zone_override)와 **동일하게** 도출
-    (Codex MAJOR-1). 반환=(entry, archetype, support_floor). 프로세스 경계라 watcher를 import 못 해
-    로직을 미러하고 드리프트 가드 테스트로 일관성을 강제한다.
-
-    ① 소스 체인 per-source로 paired(playbook_levels[primary]) > flat 우선(watcher.py:172, M1 audit).
-    ② PULLBACK이고 FLAT support 앵커가 지지 zone 안이면(zone_lo<=trigger<=zone_hi) 앵커를 zone_hi로,
-       stop floor를 zone_lo로 전환(watcher._pullback zone override). 그 외엔 단일선 verbatim.
-    snapshot.* 라이브 소스는 _SCENARIO_GEOMETRY에서 이미 제외(스캐너는 시세 없음)."""
-    geo = _SCENARIO_GEOMETRY.get(primary_playbook or "")
-    if geo is None:
-        return None, None, None
-    archetype, sources = geo
-    trigger: float | None = None
-    ref_source = "none"
-    for src in sources:
-        if paired_kl is not None:
-            lvl = _read_kl_source(src, paired_kl)
-            if lvl is not None:
-                trigger, ref_source = lvl, f"paired.{src}"
-                break
-        lvl = _read_kl_source(src, flat_kl)
-        if lvl is not None:
-            trigger, ref_source = lvl, src
-            break
-    if trigger is None:
-        return None, archetype, None
-    # PULLBACK zone override (watcher 미러): FLAT support 앵커가 지지 zone 안일 때만.
-    if archetype == "pullback" and ref_source == "support":
-        lo = _first_finite(flat_kl.support_zone_lo)
-        hi = _first_finite(flat_kl.support_zone_hi)
-        if lo is not None and hi is not None and lo <= trigger <= hi:
-            return hi, archetype, lo  # 앵커=zone_hi, stop floor=zone_lo
-    return trigger, archetype, None
-
-
-def _scenario_target(archetype: str, kl: KeyLevels, entry: float) -> float | None:
-    """1차 목표가 = entry 위 **가장 가까운**(min) 구조 저항(돌파형=저항밴드 상단/매물대 하단/전고, 눌림·
-    리클레임형=직전 저항). 상한가(limit_up_price) 위는 도달 불가 → 클램프. 호가 정렬(보수적 down).
-    entry 이하면 None(상방 부재). Codex MAJOR-2: 순서가 아니라 entry 초과 최솟값(R:R 과대표시 차단)."""
-    if archetype == "breakout":
-        cands = (kl.resistance_zone_hi, kl.supply_zone_lo, kl.prior_high)
-    else:  # pullback / reclaim — 진입 위 저항이 목표
-        cands = (kl.resistance, kl.resistance_zone_lo)
-    above = [t for t in (_first_finite(c) for c in cands) if t is not None and t > entry]
-    if not above:
-        return None
-    target = min(above)  # entry 위 가장 가까운 저항(과대 R:R 차단)
-    cap = _first_finite(kl.limit_up_price)  # 상한가 위 목표는 날조(KR ±30% 하드 천장)
-    if cap is not None and target > cap:
-        target = cap
-    target = float(round_to_kr_tick(target, "down"))  # 호가 정렬(보수적 — 도달 가능 목표)
-    return target if target > entry else None
-
-
 def derive_scenario(
     primary_playbook: str | None,
     kl: KeyLevels,
@@ -262,35 +184,12 @@ def derive_scenario(
 ) -> tuple[float | None, float | None, float | None, float | None, str | None]:
     """진입 전 매매 시나리오(계획 진입/손절/목표/R:R/근거)를 후보 레벨 + daily ATR로 결정론 도출.
 
-    진입 geometry는 watcher와 동일 resolver(resolve_scenario_trigger: paired 우선·zone override)라
-    '계획 진입가 == 트레이더가 노릴 진입가'. trade-inert·look-ahead-safe(레벨=ranker 산출·ATR=완료봉)·
-    honest-None(레벨/ATR 부재·degenerate는 날조 대신 None). 반환=(entry, stop, target, rr, basis)."""
-    entry_raw, archetype, support_floor = resolve_scenario_trigger(primary_playbook, kl, paired_kl)
-    if entry_raw is None or archetype is None:
-        return None, None, None, None, None  # 진입 앵커 부재 → 전 시나리오 None(연쇄)
-    entry = float(round_to_kr_tick(entry_raw, "nearest"))
-    basis = _ARCHETYPE_BASIS[archetype]
-
-    # 손절 = 지지 하단 - K x ATR(매수 손절은 보수적으로 내림). watcher zone override의 support_floor
-    # (=zone_lo)를 우선, 없으면 nearest 구조 지지. 레벨/ATR 부재·entry 이상이면 None.
-    floor = support_floor if support_floor is not None else _first_finite(kl.support_zone_lo, kl.support)
-    stop: float | None = None
-    if floor is not None and daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0:
-        raw_stop = floor - _K_STOP_ATR * daily_atr
-        # 저가주+큰 ATR 이면 후보가 <=0 — round_to_kr_tick 는 양수만 받으므로 사전 가드(honest None,
-        # 한 후보의 degenerate 가 파일 전체 write 를 죽이지 않게 — S01 Q0 에서 노출된 잠재 결함).
-        if raw_stop > 0.0:
-            stop_candidate = float(round_to_kr_tick(raw_stop, "down"))
-            if 0.0 < stop_candidate < entry:
-                stop = stop_candidate
-
-    target = _scenario_target(archetype, kl, entry)
-
-    rr: float | None = None
-    if stop is not None and target is not None and entry > stop and target > entry:
-        rr = round((target - entry) / (entry - stop), 2)
-
-    return entry, stop, target, rr, basis
+    R3-S1(2026-07-03): 진입 기하 계산은 L1 ``engine.strategy.trade_plan.build_trade_plan`` 단일 소스로
+    이동했다(불변식 ⑤). 이 함수는 그 TradePlan 을 기존 tuple 반환형으로 투영하는 **thin adapter** —
+    스캐너 경로라 ``prefer_stop_source=False``(D0 구조 스톱 미적용) → scenario_* 값 byte-identical.
+    반환=(entry, stop, target, rr, basis)."""
+    plan = build_trade_plan(primary_playbook, kl, paired_kl, daily_atr)
+    return plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis
 
 
 def classify_thesis(

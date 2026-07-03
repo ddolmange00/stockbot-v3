@@ -1,0 +1,120 @@
+"""TradePlan (engine.strategy.trade_plan) — L1 진입 기하 단일 소스 검증 (flow/13 R3-S1).
+
+핵심 게이트 = 스캐너 산출 scenario_* byte-identical. build_trade_plan(prefer_stop_source=False)이
+thesis_classifier.derive_scenario(=기존 스캐너 경로)와 **모든** playbook x 레벨 유/무에서 동일해야 한다
+(계산 위치만 이동·값 불변). 트레이더 경로(prefer_stop_source=True)의 D0 구조 스톱 우선도 별도 핀.
+"""
+from __future__ import annotations
+
+import pytest
+
+from engine.ranking.thesis_classifier import derive_scenario
+from engine.shared.contracts.candidate_schema import KeyLevels
+from engine.strategy.strategy_spec import resolve_strategy
+from engine.strategy.trade_plan import TradePlan, build_trade_plan
+
+# 9 playbook (StrategySpec 레지스트리 전량 · _SCENARIO_GEOMETRY 키와 동일).
+_PLAYBOOKS = (
+    "INTRADAY_ORB",
+    "INTRADAY_VWAP_RECLAIM",
+    "INTRADAY_PULLBACK_RETEST",
+    "SWING_PULLBACK_BUY",
+    "SWING_BREAKOUT",
+    "INTRADAY_MOMENTUM_CHASE",
+    "SWING_TREND_FOLLOW",
+    "EVENT_GAP_FILL",
+    "EVENT_CONTINUATION",
+)
+
+# 각 archetype 이 소비하는 진입/스톱/목표 레벨을 모두 채운 "레벨 있음" 후보. 값은 임의 양수(정렬만 의미).
+_KL_PRESENT = KeyLevels(
+    orb_high=81000.0,
+    orb_low=79000.0,
+    resistance=80000.0,
+    resistance_zone_lo=82000.0,
+    resistance_zone_hi=85000.0,
+    prior_high=88000.0,
+    supply_zone_lo=86000.0,
+    support=74000.0,
+    support_zone_lo=72000.0,
+    support_zone_hi=75000.0,
+    premarket_low=73000.0,
+    vwap=78000.0,
+    limit_up_price=95000.0,
+)
+_KL_ABSENT = KeyLevels()  # 레벨 전무 → 진입 앵커 부재 → 전 시나리오 None
+
+
+@pytest.mark.parametrize("playbook", _PLAYBOOKS)
+@pytest.mark.parametrize("kl", [_KL_PRESENT, _KL_ABSENT], ids=["levels_present", "levels_absent"])
+@pytest.mark.parametrize("atr", [2000.0, None], ids=["atr", "no_atr"])
+def test_build_trade_plan_scanner_path_equals_derive_scenario(playbook, kl, atr):
+    """스캐너 경로(prefer_stop_source=False)가 기존 derive_scenario 와 byte-identical(값·None 전부)."""
+    plan = build_trade_plan(playbook, kl, None, atr)
+    entry, stop, target, rr, basis = derive_scenario(playbook, kl, None, atr)
+    assert isinstance(plan, TradePlan)
+    assert plan.entry_anchor == entry
+    assert plan.plan_stop == stop
+    assert plan.target == target
+    assert plan.rr == rr
+    assert plan.basis == basis
+    assert plan.legs is None  # v1 = 단일 진입(사다리는 R3-S2)
+
+
+def test_build_trade_plan_with_paired_levels_equals_derive_scenario():
+    """paired(playbook_levels) 우선 경로도 동등 — flat 보다 paired 레벨이 진입가를 이긴다."""
+    flat = KeyLevels(resistance=80000.0, prior_high=90000.0)
+    paired = KeyLevels(resistance=81000.0, prior_high=90000.0)
+    plan = build_trade_plan("SWING_BREAKOUT", flat, paired, 2000.0)
+    entry, stop, target, rr, basis = derive_scenario("SWING_BREAKOUT", flat, paired, 2000.0)
+    assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis) == (
+        entry, stop, target, rr, basis,
+    )
+    assert plan.entry_anchor == 81000.0  # paired 우선
+
+
+def test_build_trade_plan_pullback_zone_override_equals_derive_scenario():
+    """PULLBACK zone override 경로(앵커=zone_hi·stop floor=zone_lo)도 동등."""
+    kl = KeyLevels(support=30500.0, support_zone_lo=30000.0, support_zone_hi=31000.0,
+                   resistance=34000.0)
+    plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 400.0)
+    entry, stop, target, rr, basis = derive_scenario("SWING_PULLBACK_BUY", kl, None, 400.0)
+    assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis) == (
+        entry, stop, target, rr, basis,
+    )
+
+
+def test_unmapped_playbook_returns_all_none_plan():
+    plan = build_trade_plan("NOT_A_PLAYBOOK", _KL_PRESENT, None, 2000.0)
+    assert plan == TradePlan(None, None, None, None, None, None)
+
+
+# ── 트레이더 경로: D0 구조 스톱 우선(prefer_stop_source=True) — 스캐너 값은 불변 ──────────────
+def test_prefer_stop_source_uses_d0_structure_stop_for_s01():
+    """S01_orb(stop_source=orb_low): 트레이더 경로면 스톱 floor = orb_low(구조), 스캐너 경로면 support."""
+    spec = resolve_strategy("INTRADAY_ORB")
+    assert spec is not None and spec.stop_source == "orb_low"
+    # orb_low(79000) 를 support(74000)보다 높게 둬 두 경로 stop 이 달라지게 구성.
+    kl = KeyLevels(orb_high=81000.0, orb_low=79000.0, support=74000.0, prior_high=90000.0)
+    atr = 2000.0
+
+    scanner = build_trade_plan("INTRADAY_ORB", kl, None, atr, prefer_stop_source=False)
+    trader = build_trade_plan("INTRADAY_ORB", kl, None, atr, spec=spec, prefer_stop_source=True)
+
+    # 진입 앵커·목표·basis 는 두 경로 동일(진입 기하는 stop 과 무관).
+    assert trader.entry_anchor == scanner.entry_anchor
+    assert trader.target == scanner.target
+    assert trader.basis == scanner.basis
+    # 스톱만 다르다: 스캐너 = support(74000)-0.5*2000, 트레이더 = orb_low(79000)-0.5*2000.
+    assert scanner.plan_stop == 73000.0   # 74000 - 1000
+    assert trader.plan_stop == 78000.0    # 79000 - 1000
+
+
+def test_prefer_stop_source_falls_back_when_no_stop_source():
+    """stop_source 없는 전략(S04_swing_breakout)은 prefer_stop_source=True 여도 스캐너와 동일(폴백)."""
+    spec = resolve_strategy("SWING_BREAKOUT")
+    assert spec is not None and spec.stop_source is None
+    kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
+    scanner = build_trade_plan("SWING_BREAKOUT", kl, None, 2000.0, prefer_stop_source=False)
+    trader = build_trade_plan("SWING_BREAKOUT", kl, None, 2000.0, spec=spec, prefer_stop_source=True)
+    assert scanner.plan_stop == trader.plan_stop  # D0 레벨 부재 → 폴백 동일

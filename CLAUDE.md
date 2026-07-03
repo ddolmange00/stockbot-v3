@@ -86,8 +86,12 @@ S3-1(shadow arm-시점 게이트)=R2 스펙 이월·S3-4(구버전 in-flight LIM
 실증)·boot fail-loud·사이클 부재·order_loop diff 0. S3 2건 즉시 반영(①EQUAL 테스트 tautology화 →
 동결 리터럴 pin으로 정직화 ②레지스트리 전량 커버 import-assert=전략 삭제 침묵 무트리거 차단).
 pytest 4759 passed·2 skipped·ruff clean. self-reviewed, no cross-model.
-**다음 = R3(TradePlan 단일화·스펙 `flow/13/plan/03_r3_tradeplan.md` 선작성 완료 — S1 기하 이동은
-opus, S2 D3 사다리는 01_IMPL_SPEC 단계3 SSOT·검수 최상).**
+**R3-S1 ✅(opus)**: `engine/strategy/trade_plan.py` 신설(TradePlan+build_trade_plan 순수함수) —
+thesis_classifier 기하 4함수·3상수 이동·thin adapter 축소(-111줄)·스캐너 scenario_* byte-identical
+36케이스 EQUAL+기존 하드핀 테스트 무수정 green 기계증명·D0 스톱 우선은 트레이더 경로 파라미터로 분리
+(prefer_stop_source·스캐너 값 무변경). pytest 4759→4800(+41)·ruff clean.
+**다음 = R3-S2(D3 사다리+2차 앞당김 — 01_IMPL_SPEC 단계3 SSOT·shadow 전용·property 3종) → R3-S3
+검수 최상(v3-safety+deep-review) → R4(실행 얇게 + R4-orphan evict 이벤트화[외부 세션 등재분]).**
 
 **[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
 대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·
