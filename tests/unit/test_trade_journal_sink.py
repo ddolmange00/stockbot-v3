@@ -43,7 +43,10 @@ T_RAISE = datetime(2026, 5, 29, 5, 30, tzinfo=UTC)
 T_EXIT = datetime(2026, 5, 29, 6, 0, tzinfo=UTC)  # 1h after entry → holding_seconds 3600
 
 
-def _decision(*, qty: int = 10, entry: float = 70000.0, stop: float = 69000.0) -> EntryDecision:
+def _decision(
+    *, qty: int = 10, entry: float = 70000.0, stop: float = 69000.0,
+    strategy_id: str | None = None,
+) -> EntryDecision:
     return EntryDecision(
         schema_version=SCHEMA_VERSION, run_id="run1",
         decided_at_utc=T_ENTRY.isoformat(), trading_date="2026-05-29",
@@ -51,6 +54,7 @@ def _decision(*, qty: int = 10, entry: float = 70000.0, stop: float = 69000.0) -
         qty=qty, entry_price=entry, stop_loss=stop, limit_price=None,
         per_share_risk=entry - stop, risk_amount_krw=(entry - stop) * qty,
         risk_score=12.0, rr_checked=False, hard_block=None, rvol_band="HIGH",
+        strategy_id=strategy_id,
     )
 
 
@@ -437,3 +441,35 @@ def test_session_forced_flat_maps_to_typed_reason(tmp_path):
     out = ClosedOutcome.from_dict(closed[0].payload)
     assert out.exit_reason is ExitReason.SESSION_FORCED_FLAT
     assert ExitReason.SESSION_FORCED_FLAT not in ALPHA_EXCLUDED_EXIT_REASONS
+
+
+def test_entry_snapshot_stamps_strategy_id_first_class_and_feature_snapshot(tmp_path):
+    """R1: live sink ENTRY_SNAPSHOT 에 strategy_id 가 1급 필드로 스탬프되고, 기존
+    feature_snapshot["strategy_id"] 기입도 병존한다(무파괴 하위호환)."""
+    sink = TradeJournalSink(tmp_path)
+    dec = _decision(strategy_id="S01_orb")
+    entry_rec = _order(ENTRY_OID, Side.BUY, OrderState.FILLED, cum=10, avg=70000.0)
+    rt = _fake_rt([entry_rec], {ENTRY_OID: SimpleNamespace(decision=dec)})
+    fill_rows = (FillBuildRow(symbol=SYM, osm_order_id=ENTRY_OID, built=True, qty=10, fill_price=70000.0),)
+    sink.observe_sync(rt, {SYM: _position()}, fill_rows, (), {}, T_ENTRY)
+
+    snaps = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.ENTRY_SNAPSHOT]
+    assert len(snaps) == 1
+    payload = snaps[0].payload
+    assert payload["strategy_id"] == "S01_orb"  # 1급 필드
+    assert payload["feature_snapshot"]["strategy_id"] == "S01_orb"  # 기존 병존
+
+
+def test_entry_snapshot_strategy_id_none_when_decision_lacks_it(tmp_path):
+    """R1 하위호환: decision.strategy_id 부재 → 1급 필드 None, feature_snapshot 키도 미기입(기존 동작)."""
+    sink = TradeJournalSink(tmp_path)
+    dec = _decision()  # strategy_id=None
+    entry_rec = _order(ENTRY_OID, Side.BUY, OrderState.FILLED, cum=10, avg=70000.0)
+    rt = _fake_rt([entry_rec], {ENTRY_OID: SimpleNamespace(decision=dec)})
+    fill_rows = (FillBuildRow(symbol=SYM, osm_order_id=ENTRY_OID, built=True, qty=10, fill_price=70000.0),)
+    sink.observe_sync(rt, {SYM: _position()}, fill_rows, (), {}, T_ENTRY)
+
+    snaps = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.ENTRY_SNAPSHOT]
+    payload = snaps[0].payload
+    assert payload["strategy_id"] is None
+    assert "strategy_id" not in payload["feature_snapshot"]  # 기존: None 이면 미기입

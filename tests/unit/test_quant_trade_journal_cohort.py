@@ -159,3 +159,64 @@ def test_malformed_realized_r_does_not_pollute_or_crash():
 def test_bool_shrinkage_k_raises():
     with pytest.raises(ValueError):
         build_cohort_stats([_trade("A", 1.0)], shrinkage_k=True)  # type: ignore[arg-type]
+
+
+def _trade_with_strategy(
+    setup: str | None, strategy: str | None, r: float, *, idx: int = 0
+) -> ClosedTrade:
+    entry = EntrySnapshot(
+        trade_id=f"t-{setup}-{strategy}-{idx}",
+        symbol="000001",
+        market=Market.KOSPI,
+        side=TradeSide.LONG,
+        entry_decision_ts="2026-01-01T09:00:00+09:00",
+        target_qty=100,
+        entry_avg_fill_price_krw=1000.0,
+        initial_stop_price_krw=950.0,
+        initial_risk_per_share_krw=50.0,
+        setup_archetype=setup,
+        strategy_id=strategy,
+    )
+    pnl = PnlAttribution(realized_r_multiple=r)
+    outcome = ClosedOutcome(
+        exit_reason=ExitReason.TRAILING_STOP_HIT, exit_tier=ExitTier.FINAL, closed_qty=100, pnl=pnl
+    )
+    return ClosedTrade(entry=entry, status=TradeStatus.CLOSED, outcome=outcome)
+
+
+def test_key_fn_default_matches_setup_archetype():
+    # R1: key_fn None(기본) = 현행 setup_archetype 축과 byte-identical
+    trades = [
+        _trade_with_strategy("A", "S01", 2.0, idx=0),
+        _trade_with_strategy("A", "S02", -1.0, idx=1),
+        _trade_with_strategy("B", "S01", 1.0, idx=2),
+    ]
+    baseline = build_cohort_stats(trades, shrinkage_k=0.0)
+    explicit = build_cohort_stats(
+        trades, shrinkage_k=0.0, key_fn=lambda t: t.entry.setup_archetype
+    )
+    assert [c.to_dict() for c in baseline] == [c.to_dict() for c in explicit]
+
+
+def test_key_fn_strategy_id_groups_and_skips_none():
+    # R1: strategy_id 축 그룹핑 + strategy_id=None(구 레코드) 는 honest-skip
+    trades = [
+        _trade_with_strategy("A", "S01", 2.0, idx=0),
+        _trade_with_strategy("B", "S01", -1.0, idx=1),  # 다른 setup, 같은 strategy → 같은 cohort
+        _trade_with_strategy("A", "S02", 1.0, idx=2),
+        _trade_with_strategy("A", None, 5.0, idx=3),  # strategy_id 부재 → skip
+    ]
+    stats = build_cohort_stats(trades, shrinkage_k=0.0, key_fn=lambda t: t.entry.strategy_id)
+    by = {s.setup_archetype: s for s in stats}  # setup_archetype 필드 = generic key
+    assert set(by) == {"S01", "S02"}  # None 은 축에서 제외
+    assert by["S01"].n == 2  # 두 trade 합류
+    assert by["S02"].n == 1
+
+
+def test_key_fn_and_by_grade_mutually_exclusive():
+    # R1 검수 S3-3: 축 모순 동시 지정 = fail-loud (silent-drop 차단)
+    import pytest
+
+    trades = [_trade_with_strategy("A", "S01", 2.0, idx=0)]
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        build_cohort_stats(trades, shrinkage_k=0.0, by_grade=True, key_fn=lambda t: t.entry.strategy_id)

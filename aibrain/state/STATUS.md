@@ -4,7 +4,7 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 /loop 진행 중 — R0 ✅ · 다음 R1 정체성 통일]**
+현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 /loop 진행 중 — R0·R1 ✅ · 다음 R2 분산테이블 흡수]**
 대표님 지시: "전략이 애매하다(발주와 연관? 전략 내 발주? 전략 제거?) — 기존 설계 비판 수용, 뼈대+간단한
 살 설계로 phase.md 갱신". 3병렬 탐색(flow 전수·전략 코드 관통·기존 설계 인벤토리)+메인 직접 대조로 실측:
 StrategySpec=반쪽 선언(실소비 3필드·5/8 전략 기본값)·진짜 차별화는 playbook 분산테이블 3개(watcher
@@ -19,9 +19,16 @@ S00/S0D=capability인데 전략 슬롯 점유·미러 사유 주석은 engine/ �
 구 Codex 의무 절 무효 정정. 코드 무접촉·설계만. self-reviewed, no cross-model.
 **R0 ✅(5분 /loop 1회차)**: 13 OVERVIEW에 L1 계약 배너+S00/S0D capability 재분류(§2/2b 분리)·stale 배너
 4곳(08 entry_matrix·09 wiring·MULTI_SLEEVE §7·skeleton 구조스톱 절 — 추월 사실+R-트랙 pointer)·
-05_boundary_manifest 빈폴더 삭제(참조 0 확인)·11/12 실SSOT 포인터 README. 전부 문서. **다음 = R1(정체성
-통일: EntrySnapshot strategy_id 1급화+cohort 축+live None거부 미러 — order-path 접촉·spec은 Fable·구현
-opus 분배·v3-safety 검수).**
+05_boundary_manifest 빈폴더 삭제(참조 0 확인)·11/12 실SSOT 포인터 README. 전부 문서.
+**R1 ✅(Fable 스펙 `flow/13/plan/01_r1_identity.md` → opus 구현 → fable v3-safety 검수)**: EntrySnapshot.
+strategy_id 1급 필드(from_dict 구레코드→None 하위호환)·live+shadow sink 양쪽 스탬프·cohort key_fn
+파라미터화+strategy_cohorts 섹션·**live order_loop 제출 직전 strategy_id=None 거부 게이트 1블록**(shadow
+f6d94cc 동형 미러 — 7/03 좀비 사고 패턴의 live 잔존 해소·유일한 행동 변경). 검수 PROVISIONAL-PASS
+(S0~S2 0·불변식 7/7 TRUE)·S3 4건 중 2건 즉시 반영(PULLBACK+None 테스트·key_fn×by_grade ValueError),
+S3-1(shadow arm-시점 게이트)=R2 스펙 이월·S3-4(구버전 in-flight LIMIT)=**라이브 점화 체크리스트 등재**
+(01_r1_identity.md §검수 결과). pytest 4744→4755(+11)·ruff clean. self-reviewed, no cross-model.
+**R2 스펙 선작성 완료**(`flow/13/plan/02_r2_absorption.md` — 투영 규칙 9/9 실측·EQUAL 선행 3슬라이스).
+**다음 = R2 구현(opus 분배).**
 
 **[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
 대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·

@@ -102,6 +102,11 @@ def build_cohort_report(
     cohorts = build_cohort_stats(trades, shrinkage_k=shrinkage_k)
     # P2-5(flow/13 S00): setup x conviction 등급 복합 축 — 등급별 net-R 단조성(A>B>C) 조정 체크포인트.
     grade_cohorts = build_cohort_stats(trades, shrinkage_k=shrinkage_k, by_grade=True)
+    # R1(flow/13 §R): strategy_id 축 — 전략별 net-R 판정(정책 조회 키 = 성과 귀속 키 통일).
+    #   구 레코드는 strategy_id=None → _eligible_pairs 가 자동 skip(빈 리스트 허용).
+    strategy_cohorts = build_cohort_stats(
+        trades, shrinkage_k=shrinkage_k, key_fn=lambda t: t.entry.strategy_id
+    )
 
     closed = sum(1 for t in trades if t.status is TradeStatus.CLOSED)
     open_count = sum(1 for t in trades if t.status is TradeStatus.OPEN)
@@ -127,6 +132,7 @@ def build_cohort_report(
         },
         "cohorts": [c.to_dict() for c in cohorts],
         "grade_cohorts": [c.to_dict() for c in grade_cohorts],
+        "strategy_cohorts": [c.to_dict() for c in strategy_cohorts],
     }
 
 

@@ -334,6 +334,7 @@ class TradeJournalSink:
                 initial_stop_price_krw=pos.initial_stop,
                 initial_risk_per_share_krw=pos.per_share_risk,  # = entry - initial_stop(1R)
                 setup_archetype=None,  # loop 레벨 provenance 부재 — honest
+                strategy_id=_strat,  # R1: 정책 조회 키 1급 스탬프(feature_snapshot 병존은 유지)
                 entry_arrival_price_krw=getattr(dec, "entry_price", None),  # 결정 의도가 = arrival proxy(a_e)
                 feature_snapshot=feature_snapshot,
                 policy_version=None,  # git_sha 미배선 — honest(run_id 는 feature_snapshot 에)

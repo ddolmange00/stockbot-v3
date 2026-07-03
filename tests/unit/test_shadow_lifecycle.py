@@ -103,6 +103,17 @@ def test_entry_emits_entry_snapshot_and_fill(tmp_path):
     assert snap_ev["trade_id"] == fill_ev["trade_id"] == "counterfactual-20260627010000-ab12:005930:1"
 
 
+def test_entry_snapshot_stamps_strategy_id_first_class(tmp_path):
+    """R1: shadow ENTRY_SNAPSHOT 에 strategy_id 1급 필드 존재(INTRADAY_ORB → S01_orb).
+    _open 에서 None 진입은 이미 거부되므로 항상 non-None(날조 없이 있는 값 그대로 전달)."""
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    snap_ev = next(e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT")
+    p = snap_ev["payload"]
+    assert p["strategy_id"] == "S01_orb"  # 1급 필드
+    assert p["feature_snapshot"]["strategy_id"] == "S01_orb"  # 기존 병존
+
+
 # ----------------------------------------------------------------- 진입 음성
 def test_no_entry_when_not_would_trigger(tmp_path):
     book = _book(tmp_path)

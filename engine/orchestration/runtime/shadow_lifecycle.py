@@ -1241,6 +1241,7 @@ class ShadowBook:
             initial_stop_price_krw=pos.initial_stop,
             initial_risk_per_share_krw=pos.per_share_risk,  # = entry - stop (1R)
             setup_archetype=archetype,  # D1 native stamp(shadow 는 candidate 보유)
+            strategy_id=pos.strategy_id,  # R1: 정책 조회 키 1급 스탬프(_open 에서 None 진입 이미 거부 — non-None)
             entry_arrival_price_krw=pos.entry_price,  # market-style 관측가 = arrival proxy
             feature_snapshot=feature_snapshot,
             policy_version=None,  # git_sha 미배선 — D5(run_id 는 feature_snapshot 에)

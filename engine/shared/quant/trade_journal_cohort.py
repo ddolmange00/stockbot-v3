@@ -13,7 +13,7 @@ unknown 청산·R 결손·미상 setup은 alpha 랭킹을 오염하므로 제외
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from engine.shared.contracts.trade_journal import ClosedTrade
@@ -29,6 +29,10 @@ class CohortStats:
     N>30에서 해석하므로 소표본 SQN은 참고용(신뢰구간/유의성은 ⑥ forward 검정 책임). None = 산출 불가
     (정직): ``sqn`` n<2 또는 std=0; ``profit_factor`` 손실 표본 0(무한대 — 소표본); ``payoff_ratio``
     승/패 한쪽 표본 0. win_rate의 분모 = 전체 n(breakeven R==0은 분자 제외).
+
+    ``setup_archetype`` = generic cohort key (직렬화 호환 위해 필드명 유지). 기본 그룹핑은
+    ``t.entry.setup_archetype`` 이나 ``build_cohort_stats(key_fn=...)`` 로 임의 축(R1: strategy_id)에
+    재사용된다 — 개명은 후속.
     """
 
     setup_archetype: str
@@ -70,24 +74,40 @@ def _conviction_grade(t: ClosedTrade) -> str | None:
 
 
 def _eligible_pairs(
-    trades: Sequence[ClosedTrade], *, by_grade: bool = False
+    trades: Sequence[ClosedTrade],
+    *,
+    by_grade: bool = False,
+    key_fn: Callable[[ClosedTrade], str | None] | None = None,
 ) -> list[tuple[str, float]]:
     """(cohort key, realized_r) — alpha 랭킹에 쓸 수 있는 trade만 (오염 trade 제외).
 
     ``by_grade``(P2-5): key = "<setup>|grade=<G>" 복합 축(등급별 net-R 단조성 A>B>C 조정 체크포인트
-    — flow/13 S00 research 02 §3). 등급 스탬프 없는 trade 는 grade 축에서 제외(부재 날조 금지)."""
+    — flow/13 S00 research 02 §3). 등급 스탬프 없는 trade 는 grade 축에서 제외(부재 날조 금지).
+
+    ``key_fn``(R1): 그룹 키 추출을 파라미터화. None(기본)=현행 ``setup_archetype``(+by_grade) 축이라
+    기존 콜사이트 byte-identical. key None(예: strategy_id 부재 구 레코드)인 trade 는 setup None 과 동일하게
+    honest-skip(부재 날조 금지). ``key_fn`` 과 ``by_grade`` 동시 지정 금지(축 모순)."""
+    if by_grade and key_fn is not None:
+        # R1 검수 S3-3: 문서 계약을 코드로 강제 — 동시 지정 시 key_fn이 by_grade를 조용히
+        # 무시하는 silent-drop 차단(fail-loud).
+        raise ValueError("by_grade and key_fn are mutually exclusive cohort axes")
     out: list[tuple[str, float]] = []
     for t in trades:
         if not t.alpha_eligible:  # CLOSED ∧ outcome ∧ 비제외 사유 (ClosedTrade.alpha_eligible)
             continue
-        setup = t.entry.setup_archetype
-        if not setup:  # None/빈 문자열 = 미상 setup → 랭킹 무의미
-            continue
-        if by_grade:
-            grade = _conviction_grade(t)
-            if grade is None:
+        if key_fn is not None:
+            setup = key_fn(t)
+            if not setup:  # None/빈 문자열 = 미상 축(예: 구 레코드 strategy_id=None) → skip
                 continue
-            setup = f"{setup}|grade={grade}"
+        else:
+            setup = t.entry.setup_archetype
+            if not setup:  # None/빈 문자열 = 미상 setup → 랭킹 무의미
+                continue
+            if by_grade:
+                grade = _conviction_grade(t)
+                if grade is None:
+                    continue
+                setup = f"{setup}|grade={grade}"
         pnl = t.outcome.pnl if t.outcome is not None else None
         r = pnl.realized_r_multiple if pnl is not None else None
         # bool 제외(True가 1.0으로 오염), 비numeric 제외(str이 isfinite를 크래시), 비유한/결손 제외 —
@@ -103,8 +123,12 @@ def build_cohort_stats(
     *,
     shrinkage_k: float = 10.0,
     by_grade: bool = False,
+    key_fn: Callable[[ClosedTrade], str | None] | None = None,
 ) -> list[CohortStats]:
-    """ClosedTrade[] → setup_archetype별 CohortStats, ``expectancy_r_shrunk`` 내림차순 랭킹.
+    """ClosedTrade[] → cohort key별 CohortStats, ``expectancy_r_shrunk`` 내림차순 랭킹.
+
+    그룹 키 = ``key_fn``(R1·기본 None → ``t.entry.setup_archetype``[+``by_grade``]). ``key_fn`` 지정 시
+    임의 축(strategy_id 등)으로 재사용 — 기본은 byte-identical.
 
     ``shrinkage_k`` = Stein/Bayesian 수축 강도(표본 n이 k일 때 cohort 평균과 global 평균을 50:50 혼합).
     소표본 cohort의 극단 expectancy를 global mean으로 끌어당겨 과적합을 막는다(원칙 G). k=0 → 수축 없음.
@@ -116,7 +140,7 @@ def build_cohort_stats(
         or not (math.isfinite(shrinkage_k) and shrinkage_k >= 0)
     ):
         raise ValueError(f"shrinkage_k must be a finite number >= 0, got {shrinkage_k!r}")
-    pairs = _eligible_pairs(trades, by_grade=by_grade)
+    pairs = _eligible_pairs(trades, by_grade=by_grade, key_fn=key_fn)
     if not pairs:
         return []
 

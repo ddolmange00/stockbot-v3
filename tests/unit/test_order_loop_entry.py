@@ -948,3 +948,93 @@ def test_kill_switch_alerts_on_resting_buy(tmp_path):
     order_tick(runtime, rt, {}, candidates=[], kill_switch_active=True,
                account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger, alert=alerts.append)
     assert len([a for a in alerts if "KILL SWITCH active but" in a]) == 1
+
+
+# ------------------------------ R1: strategy_id=None entry reject (shadow mirror) ------------------------------
+
+
+def test_registered_strategy_candidate_submits_and_carries_strategy_id(tmp_path):
+    """R1 positive control: INTRADAY_ORB → S01_orb (registered) → the gate does NOT fire; the
+    entry submits and the decision carried a non-None strategy_id (그 외 경로 diff 0)."""
+    runtime, rt, _ = _rt(tmp_path)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is True
+    assert sub.reason != "no_registered_strategy"
+    # the decision persisted in the sidecar carried the resolved strategy_id
+    rec = rt.observe.osm.all_orders()[0]
+    sidecar = rt.sidecar.get(rec.order_id)
+    assert sidecar.decision.strategy_id == "S01_orb"
+
+
+def test_entry_rejected_when_decision_has_no_strategy_id(tmp_path, monkeypatch):
+    """R1: is_entering ∧ strategy_id=None → submitted=False·reason=no_registered_strategy (shadow
+    `_open` 미러). RiskEngine/decider 무접촉 — 제출 직전 게이트 1블록. decider 를 strategy_id=None
+    엔터링 결정으로 몽키패치해(등록 playbook 이 전부 registry 에 있어 실 candidate 로는 재현 불가) 게이트만 격리."""
+    from engine.shared.contracts.entry_decision_schema import (
+        SCHEMA_VERSION,
+        EntryAction,
+        EntryDecision,
+    )
+
+    runtime, rt, _ = _rt(tmp_path)
+
+    def _decide_no_strategy(**kwargs):
+        return EntryDecision(
+            schema_version=SCHEMA_VERSION, run_id=runtime.run_id,
+            decided_at_utc="2026-05-29T05:00:00+00:00", trading_date="2026-05-29",
+            symbol=TARGET, action=EntryAction.ENTER_NOW, reason="full_size",
+            qty=5, entry_price=72600.0, stop_loss=71000.0, limit_price=None,
+            per_share_risk=1600.0, risk_amount_krw=8000.0,
+            risk_score=10.0, rr_checked=False, hard_block=None,
+            strategy_id=None,  # 정책 조회 키 부재
+        )
+
+    monkeypatch.setattr(rt.decider, "decide", _decide_no_strategy)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is False
+    assert sub.reason == "no_registered_strategy"
+    assert sub.action == "ENTER_NOW"
+    assert report.orders_submitted == 0
+    # gate fired BEFORE any broker submit — no OSM order registered
+    assert len(rt.observe.osm.all_orders()) == 0
+
+
+def test_pullback_limit_entry_rejected_when_no_strategy_id(tmp_path, monkeypatch):
+    """R1 검수 S3-2: 게이트는 action-불문 단일 제출 경로 앞 — ENTER_LIMIT_PULLBACK(+None)도
+    resting LIMIT 제출 자체가 일어나지 않는다(회귀 가드)."""
+    from engine.shared.contracts.entry_decision_schema import (
+        SCHEMA_VERSION,
+        EntryAction,
+        EntryDecision,
+    )
+
+    runtime, rt, _ = _rt(tmp_path)
+
+    def _decide_pullback_no_strategy(**kwargs):
+        return EntryDecision(
+            schema_version=SCHEMA_VERSION, run_id=runtime.run_id,
+            decided_at_utc="2026-05-29T05:00:00+00:00", trading_date="2026-05-29",
+            symbol=TARGET, action=EntryAction.ENTER_LIMIT_PULLBACK, reason="pullback_limit",
+            qty=5, entry_price=72600.0, stop_loss=71000.0, limit_price=71800.0,
+            per_share_risk=1600.0, risk_amount_krw=8000.0,
+            risk_score=10.0, rr_checked=False, hard_block=None,
+            strategy_id=None,
+        )
+
+    monkeypatch.setattr(rt.decider, "decide", _decide_pullback_no_strategy)
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is False
+    assert sub.reason == "no_registered_strategy"
+    assert sub.action == "ENTER_LIMIT_PULLBACK"
+    assert report.orders_submitted == 0
+    # no resting LIMIT registered anywhere — OSM empty, no open-buy intent recorded
+    assert len(rt.observe.osm.all_orders()) == 0

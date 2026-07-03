@@ -247,3 +247,22 @@ def test_pnl_from_dict_normalizes_bad_numeric():
     assert ClosedOutcome.from_dict(d).pnl.realized_r_multiple is None
     d["pnl"]["realized_r_multiple"] = 1.9  # 정상 float 보존
     assert ClosedOutcome.from_dict(d).pnl.realized_r_multiple == pytest.approx(1.9)
+
+
+def test_entry_snapshot_strategy_id_round_trip():
+    # R1: strategy_id 1급 필드 직렬화 왕복 (to_dict/from_dict)
+    es = EntrySnapshot(**_entry_kwargs(strategy_id="S01_orb"))
+    d = es.to_dict()
+    assert d["strategy_id"] == "S01_orb"
+    assert EntrySnapshot.from_dict(d).strategy_id == "S01_orb"
+
+
+def test_entry_snapshot_strategy_id_default_and_legacy_none():
+    # R1 하위호환: 필드 미지정 → None; 구 레코드(키 부재) → None; 비문자열 → None(honest)
+    assert EntrySnapshot(**_entry_kwargs()).strategy_id is None  # default
+    legacy = _entry().to_dict()
+    legacy.pop("strategy_id", None)  # 구 레코드에는 키 자체가 없음
+    assert EntrySnapshot.from_dict(legacy).strategy_id is None
+    bad = _entry().to_dict()
+    bad["strategy_id"] = 123  # 비문자열 → None
+    assert EntrySnapshot.from_dict(bad).strategy_id is None

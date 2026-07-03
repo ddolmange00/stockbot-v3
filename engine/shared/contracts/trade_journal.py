@@ -213,6 +213,7 @@ class EntrySnapshot:
     initial_stop_price_krw: float
     initial_risk_per_share_krw: float
     setup_archetype: str | None = None
+    strategy_id: str | None = None
     entry_arrival_price_krw: float | None = None
     feature_snapshot: Mapping[str, object] = field(default_factory=dict)
     policy_version: str | None = None
@@ -242,6 +243,7 @@ class EntrySnapshot:
             "initial_stop_price_krw": self.initial_stop_price_krw,
             "initial_risk_per_share_krw": self.initial_risk_per_share_krw,
             "setup_archetype": self.setup_archetype,
+            "strategy_id": self.strategy_id,
             "entry_arrival_price_krw": self.entry_arrival_price_krw,
             "feature_snapshot": dict(self.feature_snapshot),
             "policy_version": self.policy_version,
@@ -261,6 +263,7 @@ class EntrySnapshot:
             initial_stop_price_krw=_req_float(d, "initial_stop_price_krw"),
             initial_risk_per_share_krw=_req_float(d, "initial_risk_per_share_krw"),
             setup_archetype=d.get("setup_archetype") if isinstance(d.get("setup_archetype"), str) else None,
+            strategy_id=d.get("strategy_id") if isinstance(d.get("strategy_id"), str) else None,
             entry_arrival_price_krw=_opt_float(d.get("entry_arrival_price_krw")),
             feature_snapshot=dict(feat) if isinstance(feat, dict) else {},
             policy_version=d.get("policy_version") if isinstance(d.get("policy_version"), str) else None,

@@ -2151,6 +2151,24 @@ def _evaluate_and_submit_entry(
             action=decision.action.value, reason=decision.reason,
         )
 
+    # R1(flow/13 §R): strategy_id 없는 진입 거부 — shadow `_open`(shadow_lifecycle.py
+    # shadow_entry_reject_no_strategy)와 동형 미러. strategy_id 부재 포지션은 eod_flatten·anticipatory·
+    # 전략별 manage 어느 청산 정책도 받지 못해 좀비화(스톱 미도달 시 무한 보유·MAX_POSITIONS 슬롯 영구
+    # 점유). 현재 writer/schema/registry 게이팅으로 실전 도달 불가하나, 라이브 점화 전 defense-in-depth
+    # 집행(RiskEngine·kill_switch·decider 무접촉 — 제출 직전 게이트 1블록).
+    if decision.strategy_id is None:
+        log.warning(
+            "entry_reject_no_strategy",
+            extra={
+                "symbol": symbol,
+                "playbooks": list(candidate.allowed_playbooks or ()),
+            },
+        )
+        return eval_row, EntrySubmissionRow(
+            symbol=symbol, submitted=False,
+            action=decision.action.value, reason="no_registered_strategy",
+        )
+
     # ENTER_NOW / ENTER_SMALL -> ONE market BUY; ENTER_LIMIT_PULLBACK -> ONE resting LIMIT BUY.
     # _submit_entry_buy derives the order type from decision.action (single submit path).
     return eval_row, _submit_entry_buy(runtime, rt, decision, ledger, alert=alert)
