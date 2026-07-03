@@ -75,19 +75,21 @@ class ShadowPerfReader:
     def _available(self) -> bool:
         return bool(trade_event_partition_paths(self._dir))
 
-    def _live_positions(self) -> dict[str, dict[str, Any]]:
-        """shadow_book.json(ShadowBook D7 영속) → trade_id별 라이브 오픈 상태(현재가/잔량/스톱/고점).
+    def _live_positions(self) -> tuple[dict[str, dict[str, Any]], bool]:
+        """shadow_book.json(ShadowBook D7 영속) → (trade_id별 라이브 오픈 상태, book 로드 성공 여부).
 
         ``last_seen_price`` = shadow observe 루프가 마지막으로 관측한 실시간 가격(reader 자체 시세 fetch 0).
-        부재(봇 미가동)/손상 → {} (fail-soft·라이브 UI 가 절대 500 안 나게·trade_events honest-skip 동형)."""
+        부재(봇 미가동)/손상 → ({}, False) (fail-soft·라이브 UI 가 절대 500 안 나게·trade_events honest-skip 동형).
+        loaded=False 면 orphan 필터(state)를 적용하지 않는다(파일 부재/손상 시 실제 오픈 오숨김 방지).
+        한 번만 읽어 out·loaded 를 함께 판정(observe 가 2초마다 재기록 → 두 번 읽기의 TOCTOU 회피)."""
         path = self._dir / _SHADOW_BOOK_FILENAME
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {}
+            return {}, False
         positions = raw.get("positions") if isinstance(raw, dict) else None
         if not isinstance(positions, dict):
-            return {}
+            return {}, False
         out: dict[str, dict[str, Any]] = {}
         for entry in positions.values():
             if not isinstance(entry, dict):
@@ -102,7 +104,7 @@ class ShadowPerfReader:
                 "current_stop": pos.get("current_stop"),
                 "high_water_price": pos.get("high_water_price"),
             }
-        return out
+        return out, True
 
     # ------------------------------------------------------------------ load
     def _load_trades(self) -> list[ClosedTrade]:
@@ -123,12 +125,19 @@ class ShadowPerfReader:
     # ------------------------------------------------------------------ public
     def state(self) -> dict[str, Any]:
         trades = self._load_trades()
-        live = self._live_positions()
+        live, book_loaded = self._live_positions()
         closed = [
             t for t in trades
             if t.status == TradeStatus.CLOSED and t.outcome is not None and _gross_pnl(t) is not None
         ]
+        # R4-orphan(표시측 방어): trade_events 엔 ENTRY 만 남고 shadow_book(live)에서 사라진 orphan
+        # (구 코드 evict·crash-before-persist)은 봇이 더는 관리하지 않는 유령이므로 '오픈'에서 제외한다.
+        # book 이 실제로 로드됐을 때만 필터(파일 부재/손상=loaded False 면 미적용 → 실제 오픈 오숨김 방지).
+        # evict 이벤트 backfill(trade_events 소급 청산)과 독립인 defense-in-depth: 저널이 불완전해도
+        # 오픈 목록은 live book 기준으로 정직. open_rows·entries·reasoning 전부 이 필터된 집합을 쓴다.
         open_trades = [t for t in trades if t.status == TradeStatus.OPEN]
+        if book_loaded:
+            open_trades = [t for t in open_trades if t.entry.trade_id in live]
         open_rows = [self._open_row(t, live) for t in open_trades]
         closed_rows = [self._closed_row(t) for t in closed[-_FEED_LIMIT:]]
         reasoning_rows = self._reasoning_feed(open_trades, closed)

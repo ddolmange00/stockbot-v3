@@ -5,11 +5,12 @@ build_closed_trades로 집계(KPI·P&L 시계열·오픈/청산·archetype). 봇
 """
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 
 import pytest
 
-from dashboard.shadow_perf_reader import ShadowPerfReader
+from dashboard.shadow_perf_reader import _SHADOW_BOOK_FILENAME, ShadowPerfReader
 from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 from engine.shared.contracts.candidate_schema import (
@@ -146,6 +147,32 @@ def test_open_position_unpriced_is_honest_none(tmp_path):
     assert r["unrealized_pnl_krw"] is None
     assert r["unrealized_r"] is None
     assert r["unrealized_pct"] is None
+
+
+# ----------------------------------------------------------------- R4-orphan(표시측 방어)
+def test_orphan_absent_from_book_excluded(tmp_path):
+    """trade_events 엔 ENTRY 남고 shadow_book 에서 사라진 orphan(구 evict·crash-before-persist)은
+    '오픈'에서 제외 — book 로드됨 ∧ trade_id 부재 = 봇이 더는 관리 안 하는 유령. (2026-07-03 좀비 evict 잔재)."""
+    log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    # book 에서 그 leg 를 제거(evict 사후 상태 재현) — trade_events 의 ENTRY/FILL 은 그대로 남는다.
+    (log_dir / _SHADOW_BOOK_FILENAME).write_text(json.dumps({"positions": {}}), encoding="utf-8")
+    st = _reader(tmp_path).state()
+    assert st["available"] is True         # trade_events 는 존재
+    assert st["open_positions"] == []      # 그러나 오픈 목록엔 유령 미표시
+    assert st["entries"]["n_open"] == 0    # 집계도 정합(open_trades 필터가 entries 에도 반영)
+
+
+def test_orphan_filter_not_applied_when_book_missing(tmp_path):
+    """shadow_book.json 부재/손상(book_loaded False) → orphan 필터 미적용(실제 오픈 오숨김 방지·fail-soft).
+    봇 미가동 등으로 book 파일이 없을 때 trade_events 오픈을 통째로 숨기면 안 된다."""
+    log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    (log_dir / _SHADOW_BOOK_FILENAME).unlink()  # book 파일 제거 → loaded False
+    op = _reader(tmp_path).state()["open_positions"]
+    assert len(op) == 1                    # 필터 미적용 → 오픈 그대로 표시
+    assert op[0]["symbol"] == "005930"
+    assert op[0]["current_price_krw"] is None  # book 부재 → 현재가 honest-None
 
 
 class _FakeNames:
