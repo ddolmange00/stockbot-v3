@@ -26,11 +26,15 @@ activation 은 손댈 필요 없다(단일 소스).
 2. `tests/unit/test_entry_authority_firewall.py` firewall pin 을 **같은 커밋**에서 갱신(진입권한 부여·
    diff 가시화 — 누락 시 진입권한 미개방으로 votes-only 에 머묾. S02 사고 = b0977a8).
    근거 이력용 `S##_*/` 3단 폴더는 선택(대표님 기록 계약).
+3. ⚠️ **부분 grade_risk_mult override 첫 사용 시 숙제**(검수 latent 2026-07-05): override 내부 단조는
+   `__post_init__`이 강제하나 **override+env 공통값 교차-소스 단조는 미검증**(`conviction.py:140-141` —
+   예: override A=2.0 + env GRADE_RISK_MULT_B=3.0 → 유효 B>A 침묵 통과). 부분 dict를 처음 쓰는 전략
+   슬라이스가 유효 배수(merge 후) 단조 검증을 conviction 조립 지점에 추가할 것.
 
 ## 2. 전략 카탈로그 · 진행 상태 (2026-07-05 현행화)
 
 > 상태: ⬜ 선언만(레지스트리 등록·3단 미착수) · 🔍 자료조사 · 📐 plan · 🔨 구현중 · 🟢 shadow 가동 · ✅ result 박제
-> **"선언"은 9/9 전량**(레지스트리) · **"3단 기록·차등 실값"은 S01 만 진행** — 나머지는 글로벌 기본으로 작동.
+> **"선언"은 9/9 전량**(레지스트리) · **"3단 기록·차등 실값"은 S01(구조스톱)·S04(manage) 진행** — 나머지는 글로벌 기본으로 작동.
 
 | ID | 전략 | playbook | 선언 | stop_source | eod_flatten | 3단·차등 |
 |---|---|---|---|---|---|---|
@@ -38,7 +42,7 @@ activation 은 손댈 필요 없다(단일 소스).
 | S02 | VWAP 리클레임(단타 회복) | INTRADAY_VWAP_RECLAIM | ✅ | ◻(None) | true | 🔶 진입권한 개방 ✅(b0977a8)·3단◻ |
 | S03d | 눌림 단타 | INTRADAY_PULLBACK_RETEST | ✅ | ◻ | true | ⬜ (S03 day/swing 분리=Q2) |
 | S03s | 눌림 스윙 | SWING_PULLBACK_BUY | ✅ | ◻ | false | ⬜ |
-| S04 | 스윙 돌파 | SWING_BREAKOUT | ✅ | ◻ | false | ⬜ (실후보 편향 원천 §5) |
+| S04 | 스윙 돌파 | SWING_BREAKOUT | ✅ | ◻ | false | 🟢 **manage 실값 ✅**(2026-07-05·tp1 1R/25%·tp2 3R/33%·trail 2R — `S04_swing_breakout/` 3단·shadow 조정 중) |
 | S05 | 모멘텀 추격(단타) | INTRADAY_MOMENTUM_CHASE | ✅ | ◻ | true | ⬜ |
 | S06 | 추세추종 스윙 | SWING_TREND_FOLLOW | ✅ | ◻ | false | ⬜ |
 | S07 | 갭 되돌림 | EVENT_GAP_FILL | ✅ | ◻ | false | ⬜ |

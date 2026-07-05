@@ -391,3 +391,76 @@ def test_derive_activation_by_playbook_equals_frozen_literal():
 
     assert derive_activation_by_playbook() == _FROZEN_ACTIVATION_BY_PLAYBOOK
     assert DEFAULT_ACTIVATION_POLICY.by_playbook == _FROZEN_ACTIVATION_BY_PLAYBOOK
+
+
+# ----------------------------------------------------------------- S04 manage prior (R1-② 첫 실값, 2026-07-05)
+def test_s04_manage_override_registered():
+    # 근거 = flow/13_strategies/S04_swing_breakout/research/01_manage_priors.md (값은 미검증 prior —
+    # shadow cohort 조정 대상·원칙 G). 이 핀 = "레지스트리 선언이 곧 전략 SSOT" 동결.
+    from engine.position.models import ManageParams
+
+    spec = resolve_strategy("SWING_BREAKOUT")
+    assert spec.strategy_id == "S04_swing_breakout"
+    assert spec.manage == ManageParams(
+        tp1_r=1.0, tp1_fraction=0.25, tp2_r=3.0, tp2_fraction=0.33, trail_r=2.0
+    )
+    # 등급 배수는 글로벌 유지(연구: 등급차 확대 실증 없음·레짐 감쇠는 ContextMult 별도 체인)
+    assert spec.grade_risk_mult is None
+    # byte-identical 핀: S04 외 8개 전략은 여전히 글로벌 관리(None)
+    others = [s for s in STRATEGY_REGISTRY if s.strategy_id != "S04_swing_breakout"]
+    assert len(others) == 8
+    assert all(s.manage is None for s in others)
+
+
+def test_s04_manage_drives_ladder_split():
+    from engine.position.models import ManageContext, Position, PositionState
+    from engine.position.position_manager import PositionManager
+
+    def _pos(strategy_id, *, state=PositionState.INITIAL_RISK, qty_open=100, stop=9_000.0):
+        return Position(
+            run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
+            per_share_risk=1_000.0, qty_initial=100, qty_open=qty_open, current_stop=stop,
+            high_water_price=10_000.0, state=state, strategy_id=strategy_id,
+        )
+
+    pm = PositionManager()
+    tp1_ctx = ManageContext(last_price=11_200.0, data_ok=True)  # +1.2R
+    # TP1 발화는 양쪽 동일(tp1_r=1.0)이나 분량이 갈라짐: 글로벌 40주 vs S04 25주(runner 보존)
+    assert pm.manage(_pos(None), tp1_ctx).exit_qty == 40
+    assert pm.manage(_pos("S04_swing_breakout"), tp1_ctx).exit_qty == 25
+    # TP2: +2.5R 에서 글로벌(tp2_r=2.0)은 발화·S04(3.0)는 HOLD — 스윙 우측꼬리 보존
+    tp2_ctx = ManageContext(last_price=12_500.0, data_ok=True)
+    g = pm.manage(_pos(None, state=PositionState.TP1_LOCKED, qty_open=60, stop=10_000.0), tp2_ctx)
+    s = pm.manage(
+        _pos("S04_swing_breakout", state=PositionState.TP1_LOCKED, qty_open=75, stop=10_000.0),
+        tp2_ctx,
+    )
+    assert g.exit_qty > 0
+    assert s.action.value == "hold"
+
+
+def test_spec_grade_risk_mult_validation_fail_loud():
+    # 잠재 결함 폐쇄(2026-07-05 내부조사): override 는 ConvictionParams 의 A>=B>=C 단조 검증 밖이었음.
+    import pytest
+
+    with pytest.raises(ValueError, match="monotonic"):
+        StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", grade_risk_mult={"A": 0.5, "B": 1.0})
+    with pytest.raises(ValueError, match="keys"):
+        StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", grade_risk_mult={"D": 1.0})
+    with pytest.raises(ValueError, match="finite"):
+        StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", grade_risk_mult={"A": 0.0})
+    # 부분 dict(명시 키끼리 단조 충족)는 합법 — 나머지 등급은 공통 폴백(conviction 계약)
+    ok = StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", grade_risk_mult={"A": 2.0, "C": 0.4})
+    assert ok.grade_risk_mult == {"A": 2.0, "C": 0.4}
+
+
+def test_spec_manage_tp_ladder_cross_validation():
+    import pytest
+
+    from engine.position.models import ManageParams
+
+    with pytest.raises(ValueError, match="tp2_r"):
+        StrategySpec(
+            "S98_t", ("SWING_BREAKOUT",), "BREAKOUT",
+            manage=ManageParams(tp1_r=2.0, tp1_fraction=0.4, tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
+        )

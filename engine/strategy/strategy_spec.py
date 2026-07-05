@@ -16,12 +16,13 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from itertools import pairwise
 
+# 런타임 import(S04 manage 오버라이드가 레지스트리에서 ManageParams 를 구성·2026-07-05).
+# 순환 절단은 position_manager 쪽이 모듈-객체 참조(from engine.strategy import strategy_spec)로 담당 —
+# engine.position.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
+from engine.position.models import ManageParams
 from engine.shared.contracts.candidate_schema import PLAYBOOKS
-
-if TYPE_CHECKING:  # annotation 전용 — engine.position 패키지와의 순환 import 절단(P4)
-    from engine.position.models import ManageParams
 
 _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 
@@ -78,6 +79,38 @@ class StrategySpec:
                 f"StrategySpec {self.strategy_id}: stop_source {self.stop_source!r} "
                 f"not in {sorted(_STOP_SOURCES)}"
             )
+        # S04 슬라이스(2026-07-05): 오버라이드 값도 boot fail-loud — conviction 의 공통 prior 는
+        # A>=B>=C 단조를 강제(ConvictionParams)하는데 spec override 는 검증이 없어 역전 dict 가
+        # 침묵 통과하던 잠재 결함 폐쇄. 부분 dict 허용(명시 키끼리만 단조 검사·나머지는 공통 폴백).
+        if self.grade_risk_mult is not None:
+            _grades = ("A", "B", "C")
+            bad_keys = set(self.grade_risk_mult) - set(_grades)
+            if bad_keys:
+                raise ValueError(
+                    f"StrategySpec {self.strategy_id}: grade_risk_mult keys {sorted(bad_keys)} "
+                    f"not in {list(_grades)}"
+                )
+            for g, v in self.grade_risk_mult.items():
+                if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
+                    raise ValueError(
+                        f"StrategySpec {self.strategy_id}: grade_risk_mult[{g!r}]={v!r} "
+                        "must be finite and > 0"
+                    )
+            _present = [g for g in _grades if g in self.grade_risk_mult]
+            for hi, lo in pairwise(_present):
+                if self.grade_risk_mult[hi] < self.grade_risk_mult[lo]:
+                    raise ValueError(
+                        f"StrategySpec {self.strategy_id}: grade_risk_mult must be "
+                        f"monotonic A>=B>=C (got {hi}={self.grade_risk_mult[hi]} "
+                        f"< {lo}={self.grade_risk_mult[lo]})"
+                    )
+        # manage 오버라이드는 ManageParams 가 필드별 검증하나 교차 제약(tp2>tp1)은 없음 — 여기서 강제
+        # (역전 사다리 = TP2 가 TP1 보다 먼저 발화 불가·상태머신 의미 붕괴).
+        if self.manage is not None and self.manage.tp2_r <= self.manage.tp1_r:
+            raise ValueError(
+                f"StrategySpec {self.strategy_id}: manage.tp2_r ({self.manage.tp2_r}) "
+                f"must be > manage.tp1_r ({self.manage.tp1_r})"
+            )
 
 
 # 카탈로그 SSOT = flow/13_strategies/plan.md (S01~S08). playbook→전략 매핑은 유일해야
@@ -93,7 +126,14 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  trigger_chain=("support",), activation_required=("level_respect",)),
     StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK",
                  trigger_chain=("support",), activation_required=("level_respect",)),
+    # S04 manage prior(2026-07-05·R1-② 첫 실값 — 근거 = S04_swing_breakout/research/01_manage_priors.md):
+    # 스윙 돌파 = 우측꼬리 보존이 수익원(I1 조기익절 EV함정) → TP 분량 축소(0.25/0.33·최종 runner 50%)·
+    # tp2 3R·trail 2R(mid-tier 진입SL 1.5xATR 기준 = chandelier(22, 3.0xATR) 정합). tp1 1R = Bulkowski
+    # throwback 존(55% 되돌림) 소량 de-risk. 값 자체는 미검증 prior — shadow cohort 로 조정(원칙 G).
+    # grade_risk_mult 는 None 유지(등급차 확대 실증 없음·레짐 감쇠는 ContextMult 별도 체인 — 중복 금지).
     StrategySpec("S04_swing_breakout", ("SWING_BREAKOUT",), "BREAKOUT",
+                 manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
+                                     tp2_r=3.0, tp2_fraction=0.33, trail_r=2.0),
                  trigger_chain=("resistance", "prior_high"), activation_required=("level_respect", "rvol_confirm")),
     StrategySpec("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "BREAKOUT", eod_flatten=True,
                  trigger_chain=("prior_high",), activation_required=("vwap_control", "rvol_confirm")),

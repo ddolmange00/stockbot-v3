@@ -36,7 +36,10 @@ from engine.position.stop_manager import breakeven_stop, trail_stop
 from engine.position.take_profit_manager import scale_out_qty, tp_target
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
-from engine.strategy.strategy_spec import resolve_strategy_id
+
+# 모듈-객체 참조(호출 시점 attribute 접근) — strategy_spec 레지스트리가 ManageParams(engine.position.models)를
+# 런타임 구성(S04 manage 오버라이드·2026-07-05)하므로 from-import 는 import 순서에 따라 순환 ImportError.
+from engine.strategy import strategy_spec as _strategy_spec
 
 log = get_logger(__name__)
 
@@ -50,7 +53,7 @@ class PositionManager:
         라벨 부재/미등록/오버라이드 미설정 = 글로벌 기본(오버라이드 0 이면 byte-identical).
         order_loop 과 shadow 가 같은 PositionManager 를 재사용하므로 양 경로 자동 파급."""
         if position.strategy_id is not None:
-            spec = resolve_strategy_id(position.strategy_id)
+            spec = _strategy_spec.resolve_strategy_id(position.strategy_id)
             if spec is not None and spec.manage is not None:
                 return spec.manage
         return self._p

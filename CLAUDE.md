@@ -77,8 +77,13 @@ ruff clean. 코드 접촉 = 삭제 문서 포인터 주석 6파일뿐(거동 무
 strategy_disabled style keyword 필수화로 즉시 폐쇄·self-reviewed no cross-model). pytest 4878→**4884**·ruff
 clean·order-path 무접촉(submit/kill/ENABLE_TRADING diff 0). 스펙·결과 = `flow/13_strategies/plan.md` §9.
 divergence 표본(primary≠[0])의 cohort net-R 로 스윙우선 prior 를 shadow 가 측정·반증 가능.
-**다음 우선순위**: ①R1-② F12 inert 훅 실값 채움(S01~S08 prior-first 3단) ②R1-③ F9 thesis 매핑 파생 흡수
-③S01 Q3 측정축+result 박제 ④RECLAIM/PULLBACK+divergence 표본 shadow 확인 ⑤R2 안전 거버너(F1).
+**R1-② 첫 실값 = S04 manage prior ✅(동세션)**: 2트랙 자료조사(내부 계약·Bulkowski/Odean/Kaminski-Lo·
+chandelier) → S04 manage=(tp1 1R/25%·tp2 3R/33%·trail 2R=chandelier 3xATR 정합·runner 50% 보존·I1 정합)·
+grade_risk_mult=None 유지(등급차 확대 근거 없음). 동반: grade 단조/tp2>tp1 검증 신설(잠재 결함 폐쇄)·순환
+import 해소(position_manager 모듈-객체 참조). 검수 v3-safety PASS(REFUTE 5/5 기각·8순서 import 실증·latent
+2건 계획 귀속 — 공지-only 금지 신규 지침 §B 준수). pytest 4884→4888·ruff clean. 3단 = `S04_swing_breakout/`.
+**다음 우선순위**: ①R1-② 계속 = S02 VWAP 리클레임 manage/stop_source prior(동일 패턴) → S05/S06 ②R1-③ F9
+thesis 매핑 파생 흡수 ③S01 Q3 측정축+result 박제 ④divergence·S04 cohort shadow 확인 ⑤R2 안전 거버너(F1).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀
