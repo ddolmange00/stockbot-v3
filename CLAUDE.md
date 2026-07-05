@@ -55,8 +55,23 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-03 전략 아키텍처 재정립 R-트랙 완주 ✅ R0~R5 전부 완료 (/loop 자율) — 다음 = S01~S08 전략 채우기(prior-first)]**
-대표님 지시: "전략이 애매하다(발주와 연관? 전략 내 발주? 전략 제거?) — 기존 설계 비판 수용, 뼈대+간단한
+현재: **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅ — S01~S08 전략 채우기 착수]**
+대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀
+타이밍축)·**2축 후보평면**(質×타이밍, A/B/C/D discrete 박스 대신 연속 스코어)·**조건부 플레이북**(발동조건=스캔
+/골격=시나리오/트리거=실행 3계층 관통)·스윙우선·sleeve 진입시확정 재분류금지·단타 RR=고정타겟 대신 구조손절
+내재화·2차진입=계획된 1R 사다리만(즉흥 물타기 금지)·롱온리 비대칭(숏자리=현금/청산). **배선 확인(b)**: allowed_
+playbooks 스캔→트레이더 전경로 실증(DONE·watcher/conviction 소비)이나 실제 후보 SWING_BREAKOUT 편향(4파일 4/4·
+RECLAIM 0·PULLBACK≈0·empty 10~16개 진입불가). **근본원인**: RECLAIM 신호는 intraday_vote가 votes로 감지하나
+allowed_playbooks 미승격 = entry-authority firewall 미등록(누락 아닌 의도적 게이트). **구현(b0977a8)**: 리클레임
+진입권한 3곳 정합 개방(intraday.py 승격+registry emits+firewall pin)+대칭 테스트2. 검수 v3-quant-verifier
+(self-reviewed,no cross-model): **dead-open REFUTED**(라이브 snapshot.vwap 실존→진입 실제 열림)·firewall 3계층
+정합·look-ahead 없음. **F2 CONFIRMED[S2] defer**: SWING_BREAKOUT×RECLAIM 동시 시 primary[0] 탈취로 스윙 후보에
+eod_flatten 강제청산(pre-existing·RECLAIM 자격게이트 부재)→근본해결=multi-sleeve sleeve-aware primary([[project-
+multi-sleeve-book-20260623]] F2 기록). pytest 4876→4878·ruff clean·order-path 무접촉. **다음 우선순위**: ①F2
+sleeve-aware primary 소비(allowed_playbooks[0]-only 해소) ②PULLBACK 조건 튜닝(prior-first) ③스캔 설계 문서화
+(주간/장전 항목 자료조사·기준·근거) ④RECLAIM/PULLBACK 실제 후보 등장 shadow 확인.
+─────────────────────────────────────────
+**[2026-07-03 R-트랙 완주 ✅ R0~R5 전부 완료]** 대표님 지시: "전략이 애매하다(발주와 연관? 전략 내 발주? 전략 제거?) — 기존 설계 비판 수용, 뼈대+간단한
 살 설계로 phase.md 갱신". 3병렬 탐색(flow 전수·전략 코드 관통·기존 설계 인벤토리)+메인 직접 대조로 실측:
 StrategySpec=반쪽 선언(실소비 3필드·5/8 전략 기본값)·진짜 차별화는 playbook 분산테이블 3개(watcher
 `_PLAYBOOK_SPEC`·activation_policy·thesis `_SCENARIO_GEOMETRY` 미러)·측정축(setup_archetype)≠정책축

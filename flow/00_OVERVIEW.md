@@ -180,7 +180,10 @@
 ## 6. flow 디렉토리 규약 (2026-07-03 R5 현행화)
 
 - `flow/00_OVERVIEW.md` = **SSOT**(이 문서). 뼈대 지도·진단·순서·워크플로우.
-- `flow/NN_stage/research/` = 자료조사 산출물. `flow/NN_stage/plan/` = 구현계획.
+- 각 stage **3파일 체계**(2026-07-04, 크립토 flow 차용): **`structure.md`**(최종형태 권위 — 역할·입출력
+  계약·결정기준·현구현 파일매핑·불변식·연결·latent coupling) + **`plan/`**(구현현황·Stage 누적·감사이력) +
+  **`research/`**(자료조사 근거·문헌·수치·prior 검증도). structure.md = 한번 정의된 권위, 변경 이력은 plan에만
+  누적(산재 방지). 관통 최종형태는 아래 §8(최상단 SSOT), 엔진 세부는 각 `NN_stage/structure.md`(중복 금지·포인터).
 - **13_strategies = 전략 계층(L1)**: 전략별 `S##_*/research→plan→result.md` 3단 + R-트랙 페이즈 스펙은
   `13_strategies/plan/0N_r*.md`. 신규 전략 추가 = strategy_spec 레지스트리 1곳 + firewall pin 동커밋.
 - **폴더 실체(2026-07-03 R0 정리)**: 05 = `05_boundary_write_manifest` 단일(구 `05_boundary_manifest`
@@ -203,3 +206,51 @@
 3. **exit은 kill/session 게이트에 막히지 않는다** — 보유 포지션 청산은 차단 무관(`order_loop.py:2328`). 이건 자본 보존=수익 직결.
 4. **market_context vote byte-identity** — 시장맥락 stage 이동 시 vote 바이트 동일(측정 누적 호환, overhead/limit_up writer 직결).
 5. **manifest/PIT 없이 time orchestration "닫힘" 선언 금지** — asof_session·cutoff_ts·code_sha 없으면 look-ahead 가드 불가(carry/delta 불변식).
+
+---
+
+## 8. 매매 로직 통합 최종형태 (진입→관리→청산 관통 — 2026-07-04 자료조사 6종 종합)
+
+> **전체 관통 그림 = 최상단 SSOT.** 각 엔진 세부는 해당 `structure.md`; 여기는 **흐름·계약·불변식·포인터만**(세부 중복 금지).
+> 근거 = `flow/{08,09,10,13}/research/` (크립토 `zone_scenario`·Kaminski-Lo 2014·López de Prado triple-barrier·
+> Turtle/Van Tharp anti-martingale·KR 비용구조). prior 검증도(채택/미검증)는 각 research에 표기 — 미검증은 shadow 보정.
+
+### 8.1 관통 흐름
+```
+지지/저항 zone 테제 (KeyLevels.support_zone — 기존 substrate)
+  → [진입·08] enter1(첫 접촉·단기) + enter2(깊은 지지·장기) 2-leg  (build_tranche_plan 재사용)
+             · anti-martingale: 2차 수량 ≤ 1차 · 총 1R 고정 (Turtle·Van Tharp)
+             · blended-RR 게이트: enter2 포함 평단 RR ≥ 1.5~2, enter2 없으면 setup 무효화
+             · KR 하드: 목표가/손절 tick 정렬 + 상한가(±30%) 클램프
+  → [목표·10] Triple-Barrier (López de Prado): TP + SL + Time-stop(vertical) 동시
+             · TP = 구조저항 바로 아래 / measured move 1.0× / R:R 배수
+             · SL = 구조하단 − 0.3~0.5×ATR (스윙 2.5~3×ATR)
+             · σ 배수 스케일(고정% 아님 — KR 변동성 편차 큼)
+  → [청산·10] setup_archetype별 분기 (조기익절 EV함정 회피의 핵심):
+             · 추세 셋업   → 트레일링(Chandelier ATR22×3) · runner 유지 (큰 승자 안 자름)
+             · 평균회귀 셋업 → 고정 TP + 조기익절 허용
+             · "못 갈 것 같다" 감지 = momentum fade(상승일 거래량↓·RSI 60→50·가격/RSI 다이버전스) + MFE giveback
+  → [관리·09] leg별 청산 차등: enter1(단기분) 빠른 목표/fade 익절 · enter2(장기분) 구조목표 보유·트레일링
+             · SL 올리기만(내리기 금지) · 2차 앞당김(D3) · 오버나이트 갭 이중로직(장중 스톱↔익일 시가 재평가)
+```
+
+### 8.2 이 흐름 전용 불변식 (§7 골든에 종속)
+- **I1 (조기익절 EV함정)**: 조기·부분 익절은 순수 EV를 낮춘다(Kaminski-Lo 2014 + 산술 `½·1R+½·2R=1.5R<2R`).
+  → 추세엔 runner 유지, 조기익절은 **평균회귀·late-reversal·fade 확인** 시에만. "언제 조기익절 *안* 하는가"가 핵심.
+- **I2 (계획된 사다리만)**: 2차 진입 = 진입 전 설계된 leg(2차≤1차·총1R). 손실 중 즉흥 물타기 = 금지(anti-martingale).
+- **I3 (재분류 금지)**: leg/style은 진입 시점 확정, 손실을 이유로 단타↔스윙 재분류 금지.
+- **I4 (KR 주문 정합)**: 목표가·손절 = tick 정렬 + 상한가 클램프(주문거부·체결불가·호가소멸 방지). 왕복 break-even ≈ 0.24%(매도세 0.20% 포함).
+- **I5 (prior 검증도)**: 미검증 prior(MFE percentile TP·giveback 배수·leg 비율·time-stop bars)는 shadow로 보정, **live load-bearing 금지**(원칙 G).
+
+### 8.3 엔진 포인터 (세부 SSOT)
+| 관심사 | 세부 문서 | 핵심 |
+|---|---|---|
+| 진입 | `08_entry_execution/structure.md` | zone 2-leg·blended-RR·anti-martingale·KR tick/클램프 |
+| 관리 | `09_position_management/structure.md` | 동적수정·트레일링·SL 상향·2차 앞당김·leg별 차등 |
+| 청산 | `10_exit_attribution/structure.md` | Triple-Barrier·setup별 분기·MFE giveback·momentum fade·KR 갭 |
+| 전략 | `13_strategies/structure.md` | setup_archetype·style·플레이북·leg 청산 정책 소유 |
+
+### 8.4 F2 연결 (현재 미해결 — 이 설계가 푸는 것)
+`style=SWING` 후보가 `allowed_playbooks[0]`(임의 정렬)로 단타 strategy_id를 받아 EOD 강제청산되는 결함(실측
+006040·241710). 이 통합형태에서 해소 = **청산정책을 playbook[0]가 아니라 setup_archetype/style/leg에서** 결정
+(§8.1 청산 분기). 구현 Stage = 각 엔진 `plan/`에 누적(Stage1 style 청산배선 → 2 zone좌표 → 3 blended-RR → 4 동적청산).
