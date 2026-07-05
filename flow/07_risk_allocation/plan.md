@@ -101,3 +101,35 @@
   not-reached)+default-0 하위호환·shadow 미러·arm 분기(0.9R 도달→스톱 breakeven·TP1 전·raise-only).
 - 검수 = v3-safety-reviewer(order-path 최상) → 수정 → diff 재검. `self-reviewed, no cross-model`.
 - 완료 시 system_flow_map §10 체크리스트 2항목(§4-A3·shadow kill 결정) + §11 F1 마킹 갱신.
+
+## §R3 — 결정핵 SSOT 슬라이스 1 구현 스펙 (2026-07-06 설계 확정·system_flow_map §4-A1)
+
+> 실측 = /loop 13회차(미러 8쌍 전수·발산 3건 실재·주석 line-drift 실증). **원칙: 판정식·계산식만
+> 공통화(byte-identical), 입력 조립·부수효과(HWM persist)는 측 어댑터 잔류.** 거처 = engine/risk
+> (capital_accounting 선례·새 파일 = `engine/risk/portfolio_gates.py` — risk_engine 비대 방지).
+
+### 범위 (슬라이스 1 — 난이도 낮음~중간 묶음)
+1. **공통 mark**(②): `unrealized_mark_krw(marks: Iterable[tuple[float|None, float, int]]) -> float`
+   — (price, entry, qty_open). live `_compute_mtm` 내부 합산·shadow `_unrealized_mark_krw`가 이걸 호출.
+2. **판정 4종 승격**(①): risk_engine `_chk_daily_loss/_chk_cumulative_drawdown/_chk_gross_exposure/
+   _chk_portfolio_heat`의 **판정식**을 portfolio_gates 모듈-레벨 순수함수로(입력 = 스칼라·PortfolioState
+   불요 — `daily_loss_breached(pnl_pct, limit)` 류). RiskEngine·shadow `_entry_risk_gate_blocked` 양쪽이
+   호출. shadow peak HWM 갱신(:462-465 부수효과)은 판정 밖으로 분리(호출 전 갱신).
+3. **술어 2종**(⑥⑦): `risk_flag_blocked(flags, flag)` 류 1함수(shadow 3×2 사이트 소거)·
+   `stale_danger_zone(last, current_stop, per_share_risk, proximity_r) -> bool`(양측 호출).
+4. ⑤ MAX_POSITIONS 비교는 판정 승격에 공짜 편승(비교 1줄)·③ gross **집계**는 범위 밖(판정만 공통 —
+   집계 통일은 A2 이후·cross-side property pin만).
+
+### 입력-레벨 발산 3건 — 명시 lock (이번 슬라이스 무변경·해소는 별도 판단)
+| # | 발산 | 상태 |
+|---|---|---|
+| L1 | daily 분모: live=account_equity(변동) vs shadow=nominal 고정 | 기존 정책(shadow 고정명목) — R4-b 문맥 확인 후 owner 판단 |
+| L2 | daily realized: live=gross vs shadow=net(D2) | live 비용 배선(paper 경로 D2 동형)이 근본 — 가동 시 |
+| L3 | heat committed: live=managed만 vs shadow=+resting+plan leg | shadow 보수 방향·R2 검수 F1 주석 명시 — open_buys 포함 후속 |
+
+### 검증 게이트
+- **동결 클로저 EQUAL**: 양측 구식을 테스트에 verbatim 동결 → seeded 그리드(경계 0/inf/nan 포함)에서
+  `old_shadow == old_live == new_common`(차단 판정+수치 한정 — 로그 문자열 차이는 기존 그대로 lock).
+- 미러 주석 소거 카운트: 이 슬라이스가 대체한 지점의 "order_loop.py:NNN 미러" 주석 제거(드리프트
+  주석 자체가 결함 — 완료 정의 "미러 주석 0건"으로의 진도 기록).
+- 검수 = v3-safety(diff 한정·order-path 인접) → 수정 → 재검. byte-identical = 거동 무변경 슬라이스.
