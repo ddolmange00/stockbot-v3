@@ -411,8 +411,9 @@ def test_s04_manage_override_registered():
     from engine.strategy.strategy_spec import resolve_strategy_id as _rid
     others = [s for s in STRATEGY_REGISTRY
               if s.strategy_id not in ("S04_swing_breakout", "S02_vwap_reclaim",
-                                       "S05_momentum_chase", "S03s_pullback_swing")]
-    assert len(others) == 5
+                                       "S05_momentum_chase", "S03s_pullback_swing",
+                                       "S06_trend_follow")]
+    assert len(others) == 4
     assert all(s.manage is None for s in others)
     assert _rid("S03d_pullback_day").manage is None  # 사문 방지 대칭 핀
 
@@ -581,3 +582,24 @@ def test_s03s_prior_mean_reversion_ladder():
     g = pm.manage(_pos(None, state=PositionState.TP1_LOCKED, qty_open=60, stop=10_000.0), ctx)
     assert s.exit_qty > 0
     assert g.action.value == "hold"
+
+
+# ----------------------------------------------------------------- S06 manage prior (R1-②, 2026-07-05)
+def test_s06_prior_runner_preserving_interpolated():
+    """폭증 지속형 = 러너 보존 보간값(Wilcox↔Llorente — S04보다 한 단계 완화). 근거 =
+    flow/13_strategies/S06_trend_follow/research/01_manage_priors.md (미검증 prior — shadow 조정)."""
+    from engine.position.models import ManageParams
+    from engine.shared.contracts.candidate_schema import KeyLevels
+    from engine.strategy.strategy_spec import resolve_stop_source_level
+
+    spec = resolve_strategy("SWING_TREND_FOLLOW")
+    assert spec.strategy_id == "S06_trend_follow"
+    assert spec.manage == ManageParams(
+        tp1_r=1.0, tp1_fraction=0.25, tp2_r=2.5, tp2_fraction=0.4, trail_r=1.5
+    )
+    # stop_source None 유지 핀(자가 반증 결정 — PULLBACK 앵커≈support 라 구조 스톱 ~0.4ATR 초근접
+    # = 오버나이트 갭 관통 형상·추세추종 느슨-스톱 실증 배치. S06_trend_follow/plan 참조)
+    assert spec.stop_source is None
+    assert resolve_stop_source_level(spec, KeyLevels(support=9_500.0)) is None
+    assert spec.grade_risk_mult is None
+    assert spec.eod_flatten is False  # 스윙(오버나이트) 불변

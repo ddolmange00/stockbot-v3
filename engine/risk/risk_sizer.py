@@ -218,8 +218,8 @@ class RiskSizer:
         순수 ATR stop = 기존 동작 byte-동일.
 
         ``structure_stop`` (S0D-D0, flow/13·2026-07-03): 전략별 구조 스톱 기준 레벨(예: ORB 레인지
-        하단 orb_low). 주어지면 stop = **넓은(낮은) 쪽**(구조-structure_buffer_atr*ATR, entry-
-        structure_floor_atr_mult*ATR) — 구조 기준이되 과타이트 방지 ATR floor. ``support_floor`` 와
+        하단 orb_low). 주어지면 stop = 구조 - structure_buffer_atr*ATR (버퍼 0.4가 최소거리 보장자 —
+        별도 ATR floor 는 FINDING-1 로 제거됨·2026-07-05 검수 docstring 정정). ``support_floor`` 와
         **상호배타**(둘 다 non-None = ValueError·설계 충돌: 호출부가 전략 stop_source 유무로 택일)."""
         if structure_stop is not None and support_floor is not None:
             raise ValueError(

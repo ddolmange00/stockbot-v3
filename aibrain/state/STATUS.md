@@ -50,8 +50,14 @@ eligible_sleeves 파생을 union 기반으로 전환**(위치 무관·emit 확�
 등재(+zone degenerate 품질·태그 등록 — §7 백로그 3건). D3 수확: 2-leg 사다리 실증 지지(QS PF 2.0→3.1)·
 60/40 미검증 → 50/50 A/B 환류 귀속. 검수 v3-quant PASS(사다리 rebuild 상호작용 기하 검증). pytest
 4897→4898·ruff clean. 3단=`S03_pullback/`.
-**다음 우선순위**: ①R1-② 계속 = S06 추세추종 스윙 → S07/S08 이벤트(마지막) ②R1-③ F9 thesis 매핑 파생
-흡수 ③S01 Q3 측정축+result 박제 ④divergence·S02~S05 cohort shadow 확인 ⑤R2 안전 거버너(F1).
+**R1-② S06 ✅(/loop 7회차)**: 폭증 지속형(Wilcox 18,000트레이드 — 승자 441d vs 175d·win/loss 2.56 =
+러너 보존 실증 최강) → manage 보간값(tp1 25%·tp2 2.5R·trail 1.5R — Wilcox↔Llorente 1~5일 지평 보간 명시).
+**자가 반증 수확**: stop_source="support" 채택 직후 커밋 전 철회 — PULLBACK 앵커≈support라 구조 스톱
+~0.4ATR(tier 대비 3.75x 타이트) = 오버나이트 갭 관통 형상·느슨-스톱 실증 배치(S05 단타와 갈리는 이유 =
+보유 지평·검수 수치 재현 성립 확정). 검수 v3-quant PASS(S04↔S06 차등 실효 시뮬 실증)+risk_sizer stale
+docstring 정정. pytest 4898→4899. 3단=`S06_trend_follow/`. **실값 6/9**(S01·S02·S03s·S04·S05·S06).
+**다음 우선순위**: ①R1-② 마지막 = S07 갭 되돌림·S08 이벤트 연속(EVENT 쌍) ②R1-③ F9 thesis 매핑 파생
+흡수 ③S01 Q3 측정축+result 박제 ④divergence·S02~S06 cohort shadow 확인 ⑤R2 안전 거버너(F1).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀

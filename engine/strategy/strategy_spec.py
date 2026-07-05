@@ -161,7 +161,17 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="prior_high",
                  trigger_chain=("prior_high",), activation_required=("vwap_control", "rvol_confirm")),
+    # S06 prior(2026-07-05·근거 = S06_trend_follow/research/01_manage_priors.md): 폭증 지속형(thesis=
+    # trend_follow·기대경로=breakout_extension — S03s 평균회귀와 전 축 상이) → 러너 보존(Wilcox: 승자
+    # 보유 441d vs 175d·win/loss 2.56·꼬리 17%). 값은 Wilcox(수개월)↔Llorente(1~5일 지속) 지평 보간 =
+    # S04(3R/2R)보다 한 단계 완화. stop_source="support"=surge_low(폭증봉 저가 = 연속성 바닥·paired
+    # 100%). stop_source 는 **None 유지(자가 반증 후 철회)**: PULLBACK 진입 앵커≈support 라 구조
+    # 스톱 거리가 ~0.4xATR 초근접(tier 1.5xATR 대비 ~4배 타이트) — 오버나이트 스윙에서 갭 관통 형상
+    # 이고 추세추종 느슨-스톱 실증(Wilcox 8~12ATR 무차별)과 배치. "바닥 사수"는 invalidation 영역.
+    # 전부 미검증 prior — shadow 조정(원칙 G).
     StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK",
+                 manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
+                                     tp2_r=2.5, tp2_fraction=0.4, trail_r=1.5),
                  trigger_chain=("support",), activation_required=()),
     StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK",
                  trigger_chain=("premarket_low", "support"), activation_required=("vwap_control",)),
