@@ -62,3 +62,42 @@
 5. gross SSOT 단일 계산기 — Risk·Allocator·report가 `compute_gross_exposure` 하나 공유(드리프트 차단·per-symbol MAX·fallback 우선순위 불변).
 6. pure·primitive 입력 — allocate_portfolio는 order_loop 무접촉·결손/non-finite fail-loud(날조 금지).
 7. env 방화벽·kill fail-safe — KIS_ENV fail-closed·거래가능 키 2개 동시 주입 금지·kill read는 missing≠unreadable.
+
+## §R2 — 안전 거버너 구현 스펙 (2026-07-05 설계 확정·Fable — system_flow_map §4-A3/F1 폐쇄)
+
+> 실측 = /loop 11회차 조사(배선점·패턴 전수 file:line). 3부품 1슬라이스·order-path 검수 최상.
+> arm_breakeven 세부 = `flow/09_position_management/plan.md` §R2-c(동커밋).
+
+### R2-a. auto kill (F1 — 실자본 게이트 1순위)
+- **집행 위치 = 루프층**(order_loop.py:3604 부근·AssessPhaseResult 소비): `daily_loss_breached ∨
+  (dd breach)` 시 `KillSwitch.activate(reason)` 직접 호출(인스턴스 신설 — read_active와 같은 path).
+  activate = 멱등·atomic write → 다음 틱 read_active True 자연 왕복. `_tick_assess` 시그니처 무변경.
+- DD breach를 루프층에 전달: AssessPhaseResult에 `dd_breached: bool` 필드 추가(현재 pct만 있음 —
+  판정은 assess 내부 기존재 :2945 재사용).
+- env `AUTO_KILL_ON_BREACH`(기본 **true** — prior-first·shadow는 무관·paper부터 유효). reason 문자열 =
+  `"auto:daily_loss_breach(-X.X%)"` / `"auto:drawdown_breach(X.X%)"`.
+- **서술 일괄 갱신(반쪽 금지)**: order_loop.py :233·:2848·:2864-2865·:2961 + risk_engine.py:318-320 +
+  test_order_loop_exit.py:892-915(계약 서술+assert) — "operator decision" → "auto-trip(env)·해제는 수동".
+- 불변식 보존: exit 무차단(`test_full_exit_is_not_gated_by_kill_or_session` = 회귀 센티널)·해제 manual-only·
+  kill 중 resting BUY G-0 알림(auto-cancel L3 이연 불변).
+- **shadow = by-design lock(결정)**: shadow `_entry_risk_gate_blocked`가 breach 시 진입 차단 동형 기존재
+  = auto-kill 효과 이미 보유. kill 파일 추종은 측정 수집까지 정지 → 미참조 유지가 데이터 관점 정합
+  (1줄 가역). system_flow_map §10 해당 항목 이 결정으로 닫음(문서 갱신 동커밋).
+
+### R2-b. 포트폴리오 heat cap (16번째 하드블록 — gross cap 5점 패턴 동형)
+- ①`PortfolioState.open_risk_krw: float = 0.0`(gross_exposure_krw 동형·default 0=비활성 하위호환)
+  ②`RiskParams.portfolio_heat_limit_pct: float = 6.0`(allocator budget 6% 상수 정합·_validate 등재·
+  env `RISK_PORTFOLIO_HEAT_LIMIT_PCT`) ③`HardBlockCode.PORTFOLIO_HEAT` ④`_chk_portfolio_heat`
+  (open_risk_krw + 신규 포지션 리스크 ≥ equity×limit% → 차단) ⑤live 조립 order_loop.py:2110
+  (Σ managed qty_open×per_share_risk) + shadow 미러 `_entry_risk_gate_blocked` 분기 1(gross 미러 :464-478
+  순회 재사용 — pending_limits·plan legs 포함 여부는 gross와 동일 규약).
+- allocate_portfolio 풀소비(cap-dict·throttle·would_allocate 기록)는 **별도 슬라이스**(AB-0008 잔여 —
+  이번은 진입 게이트 캡만).
+
+### R2-c 포인터 — arm_breakeven은 09 plan §R2-c(ManageParams arm_r=0.75/lock_r=0.0 미검증 prior).
+
+### 검증 게이트
+- 신규 테스트: breach→activate 파일 왕복(다음 틱 read True)·멱등·env off·DD 경로·heat 3종(exact/exceeded/
+  not-reached)+default-0 하위호환·shadow 미러·arm 분기(0.9R 도달→스톱 breakeven·TP1 전·raise-only).
+- 검수 = v3-safety-reviewer(order-path 최상) → 수정 → diff 재검. `self-reviewed, no cross-model`.
+- 완료 시 system_flow_map §10 체크리스트 2항목(§4-A3·shadow kill 결정) + §11 F1 마킹 갱신.

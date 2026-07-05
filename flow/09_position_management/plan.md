@@ -70,3 +70,14 @@ governor는 순수 함수, 발주는 order_loop manage-tick(PROTECT phase) 소�
 - governor는 순수 함수 — position_manager/order_loop 미접촉(byte-identity). 배선은 attended·SHADOW 후.
 - **measure-then-act(원칙 G)**: breakeven/time/chandelier stop 모두 보편적 선 아님(Kaminski-Lo·whipsaw) →
   forward cohort net expectancy 개선 입증 후에만 live(만들고 default off로 묵히기 금지·SHADOW는 켜되 live는 측정 후).
+
+## §R2-c — arm_breakeven 배선 스펙 (2026-07-05·07 plan §R2와 동커밋)
+
+- `ManageParams` += `arm_r: float = 0.75`·`lock_r: float = 0.0` — **미검증 prior**(+0.9R→-1R 무방비 갭
+  차단 사고 서술의 중간값·0≤lock_r≤arm_r<tp1_r `__post_init__` fail-loud — S04 tp1 1.0과 정합 확인).
+  env `ARM_R`/`LOCK_R`(TP1_R 패턴 — order/observe 양 main)·전략 오버라이드 자동 파급(_params_for 경유).
+- 배선 = `position_manager.manage` 분기 3(protective)과 4(TP1) **사이**·`INITIAL_RISK` 한정:
+  `mfe_r=(new_high−entry)/r` 즉석 계산(기존 값만) → `arm_breakeven_stop(...)` → 스톱 상향 시
+  `PositionAction.TRAIL`/reason="breakeven_armed"(매도 없음·raise-only clamp 기존).
+- arm_r ≥ tp1_r인 오버라이드 조합은 StrategySpec 교차검증에 등재(tp2>tp1 검증과 동형).
+- live·shadow 동일 PositionManager 재사용 = 자동 파급(추가 배선 불요·기존 실증).
