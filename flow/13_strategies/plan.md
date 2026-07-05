@@ -171,11 +171,23 @@ fallback · **PLAYBOOK_ORDER·정렬 불변** · 주문 제출/리스크게이�
   `eligible_sleeves`는 raw [0] union 유지(선택 primary로 좁히면 DAY sleeve 소실 lossy — §3-J).
 - **검수 v3-safety PASS**(self-reviewed, no cross-model): 정체성 분열·D7·byte-identity·order-path 무접촉·
   생산측 한정성 6렌즈 REFUTE 가설 5건 전부 기각. S3 3건 — ①`strategy_disabled` style 기본값 latent →
-  **즉시 폐쇄**(keyword 필수화) ②setup_archetype cohort 2026-07-05 전후 축 단절(구 라벨이 버그 — 해석 시
-  인지·차단 아님) ③style=SWING∧SWING_* 부재 → [0] fallback = honest 잔여 형상(§9.3 명시).
+  **즉시 폐쇄**(keyword 필수화) ②setup_archetype cohort 2026-07-05 전후 축 단절 ③style=SWING∧SWING_* 부재
+  → [0] fallback(§9.3 명시).
+- **잔여 위험 해소 귀속(공지-only 금지 규칙·principles §B)**: ①no cross-model 검수 한계 → 흡수 게이트 =
+  **라이브 점화 체크리스트**(system_flow_map §10 — attended 입회+소액+kill-switch 대기·order-path 재검) ·
+  ②cohort 축 단절 → **flow/11 plan §④ 재라벨 항목 등록됨**(캘리브레이션 첫 실행 시 provenance 소급 재계산·
+  닫기 전 혼합 cohort로 prior 조정 금지) · ③SWING∧SWING_* 부재 fallback → **아래 §9.7 측정 항목**(발생
+  카운트 → 발생 시 스캐너 emit 정합 슬라이스·근본 = multi-sleeve 공존 §7 = 로드맵 내 존재).
 - **스윙우선 근거 정직화(대표님 문답 2026-07-05)**: "스윙>단타" 명제 아님 — style 분류와 전략 정체성의
   **정합 규칙** + 실패 모드 비대칭(스윙→단타 오배정 = 테제 강제청산 파괴 / 역방향 = 기회비용). 상황 의존의
   완전한 답 = multi-sleeve 공존(§system_flow_map §7)·레짐 조건부 라우팅(생애주기 v2). provenance에
   `primary_playbook`+`allowed_playbooks` 동결 = 선택이 [0]과 갈린 표본의 cohort net-R 비교로 **shadow 가
   이 prior 를 측정·반증 가능**. 현행 유지 = owner 확정.
 - 검증: pytest **4884 passed, 2 skipped**(baseline 4878+6)·ruff clean·소스 핀 2건 잔존 확인.
+
+### 9.7 F2 사후 측정 (shadow — 이 두 항목이 닫혀야 F2 트랙 완결)
+- [ ] **divergence 표본 cohort**: `primary_playbook ≠ allowed_playbooks[0]`인 trade의 net-R vs 동기간
+  [0]-동일 trade — 스윙우선 prior 실측 판정(표본하한 n≥30·부족 시 판정 보류만, 롤백 아님).
+- [ ] **fallback 형상 카운트**: style=SWING ∧ SWING_* playbook 부재 후보의 발생 빈도(shadow 로그 grep
+  기준) — 0이면 항목 닫음, 발생 시 스캐너 emit 정합 슬라이스 기안(SWING type→playbook 미승격 지점 추적).
+  근본 해소 = multi-sleeve 공존(system_flow_map §7·로드맵 내).

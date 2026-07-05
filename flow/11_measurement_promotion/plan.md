@@ -36,6 +36,12 @@
   자동 승격은 표본하한(n≥30/100)·BHY q·DSR/PBO·≥2 disjoint cohort 게이트 후.
 - **factor_snapshot 처분 판정**: reader 전무·write-only 3주째(65줄) → S4 forward-IC runner 1개 신설 **또는 수집 중단**(via-negativa 후보·owner 판정).
 - **improvement_loop(1,001줄)·backtest_overfitting_runner 처분**: production 소비자 0 → 배선하거나 §11 등록부에 "유지 사유" 명시 or 은퇴.
+- **[F2 파생·2026-07-05] setup_archetype cohort 축 단절 처리**: 2026-07-05 이전 shadow trade 중 SWING
+  복수-playbook 표본은 INTRADAY_*로 오스탬프(+EOD 강제청산 net-R 포함) → 구 INTRADAY cohort에 음의 편향.
+  **해소 = cohort 캘리브레이션 소비 시점(위 환류 절차 첫 실행)에 결정론 재라벨**: provenance의
+  `candidate_types`(SWING_* prefix)+`allowed_playbooks`로 sleeve-aware primary를 소급 재계산 가능
+  (`select_primary_playbook` 재사용) — 재라벨 불가 레코드는 필터(asof < 2026-07-05 ∧ 복수-playbook).
+  이 항목을 닫기 전 구간 혼합 cohort로 prior 조정 금지.
 
 ## ⑤ 감사 findings 귀속 (2026-07-05)
 
