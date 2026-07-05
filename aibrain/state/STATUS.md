@@ -84,8 +84,15 @@ risk_engine 5곳·shadow 게이트·order_loop 3곳 치환 + 검수 MINOR(루프
 3자 동등 그리드 1,071케이스**(구 shadow == 구 live == 신 공통·경계 inf/nan 포함) = byte-identical 기계증명.
 미러 주석 9건 소거. 입력-레벨 발산 3건(L1 daily 분모·L2 realized net/gross·L3 heat 집계)은 명시 lock(07
 plan §R3 표 — 해소는 owner/후속). 검수 v3-safety PASS. pytest 4936→**6007**·ruff clean.
-**다음 우선순위**: ①R3 잔여(③gross 집계 cross-side pin·L1~L3 owner 판단 — 소형) ②월요일 장: divergence·
-S02~S07 cohort + auction probe ③백로그(S03d 디텍터·dead row·open_buys heat 포함) ④R4 학습 폐회로.
+**R4 도구 ✅(/loop 15~16회차)**: 주간 캘리브레이션 리포트 생성기(`engine/measurement/calibration_report.py`
+순수 + `scripts/run_calibration_report.py` 래퍼·--days 7) — 전략별 net-R+현 prior 표+**판정 라벨만**(n<30
+HOLD/n≥30 REVIEW·자동 조정 값 0 = evidence-only 원칙 G) + §9.7 진단 2종(divergence·fallback) + 재라벨
+버킷 분리(혼합 집계 금지). 검수 v3-quant **FAIL 적발→수정→재검 PASS**: MAJOR = fallback style 재구성이
+SSOT(_derive_style union) 불일치 → 표적 모집단(확장 스윙) 무음 탈락 → SSOT 재사용+회귀 테스트. MINOR 4
+반영(window_end 상한 집행+스탬프+테스트·unknown_strategies_n). 폐회로 절차 = 리포트→owner 검토→레지스트리
+갱신(11 plan §④ 현행화). pytest 6007→6021. **F5 의 도구 절반 완료** — 잔여 = 월요일 데이터 후 첫 실행.
+**다음 우선순위**: ①월요일 장(09:00~): divergence·S02~S07 cohort·auction probe·첫 캘리브레이션 리포트 실행
+②R3 잔여(gross cross-side pin — 소형) ③백로그(S03d 디텍터·dead row·open_buys heat·_derive_style public 승격).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀

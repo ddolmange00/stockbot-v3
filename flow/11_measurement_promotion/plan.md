@@ -32,8 +32,12 @@
 
 ## ④ 잔여 작업 (이 stage 소유 — F5 학습 폐회로 미폐합)
 
-- **cohort→04 환류 절차 명시**(자동 아니어도 됨): 주간 캘리브레이션 리포트 → owner 승인 → StrategySpec grade_risk_mult/manage prior 갱신.
-  자동 승격은 표본하한(n≥30/100)·BHY q·DSR/PBO·≥2 disjoint cohort 게이트 후.
+- **cohort→04 환류 절차**(도구 완료·2026-07-06): 주간 캘리브레이션 리포트 생성기 = `engine/measurement/calibration_report.py`
+  (순수·evidence-only) + `scripts/run_calibration_report.py`(`--days 7` 래퍼·read-only·D3 파티션 규약 동형). 리포트는
+  전략(strategy_id 축)별 net-R 합/평균/승률 + 현 레지스트리 prior 값 표 + §9.7 divergence/fallback 진단을 산출하고
+  **판정 라벨만**(n<30 → HOLD(표본 부족)·n≥30 → REVIEW(owner 검토)) 낸다 — **자동 조정 제안 값은 생성하지 않는다**
+  (가중 자동 flip 금지·원칙 G). **절차 = 리포트 → owner 검토 → 레지스트리 값 갱신**(각 전략 3단 research 근거 갱신 동반).
+  자동 승격은 표본하한(n≥30/100)·BHY q·DSR/PBO·≥2 disjoint cohort 게이트 후(미도입).
 - **factor_snapshot 처분 판정**: reader 전무·write-only 3주째(65줄) → S4 forward-IC runner 1개 신설 **또는 수집 중단**(via-negativa 후보·owner 판정).
 - **improvement_loop(1,001줄)·backtest_overfitting_runner 처분**: production 소비자 0 → 배선하거나 §11 등록부에 "유지 사유" 명시 or 은퇴.
 - **[F2 파생·2026-07-05] setup_archetype cohort 축 단절 처리**: 2026-07-05 이전 shadow trade 중 SWING
@@ -42,6 +46,9 @@
   `candidate_types`(SWING_* prefix)+`allowed_playbooks`로 sleeve-aware primary를 소급 재계산 가능
   (`select_primary_playbook` 재사용) — 재라벨 불가 레코드는 필터(asof < 2026-07-05 ∧ 복수-playbook).
   이 항목을 닫기 전 구간 혼합 cohort로 prior 조정 금지.
+  **[도구 반영·2026-07-06]** `calibration_report.py`가 이 필터를 결정론 적용: asof < 2026-07-05 ∧ 복수-playbook
+  표본은 `relabel_pending` 버킷으로 **분리 표기**하고 전략 net-R 캘리브레이션(main 버킷)에서 제외한다(혼합 집계 금지).
+  소급 재라벨(select_primary_playbook 소환 후 main 재편입)은 owner 판단으로 별도 슬라이스에서 수행.
 
 ## ⑤ 감사 findings 귀속 (2026-07-05)
 
