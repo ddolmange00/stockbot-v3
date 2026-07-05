@@ -406,8 +406,9 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 | R4 | **학습 폐회로(§4-A4)** | cohort→prior 캘리브레이션 절차·factor_snapshot 판정 | 표본하한 | Opus |
 | R5 | **브로커 어댑터(§4-A2)** | submit Protocol·식별자 일반화·kis_order_client co-locate | order-path 최상 | 설계 Fable·구현 Opus |
 | R6 | **market 정화(§4-A5)** | 계약 통화중립·세션/틱 파라미터화 — KR byte-identical | 횡단 일괄(반쪽 금지) | 설계 Opus·기계작업 Sonnet |
-| R7 | **us_flow 구축(§9)** | probe 5건 → us_flow stage 설계 → 스캐너→shadow → 주문경로(postmortem 요건) | R5·R6 선결 + probe | 설계 Fable·조사 Opus·구현 Opus |
-| R8 | **토스 실거래 승격 검토** | 토스 어댑터(R5 Protocol 구현)·rate/약관 실측 | shadow 성과 + 실자본 게이트(§10) | Fable |
+| R7 | **운영 표면 정비(신설 2026-07-05)** | ①텔레그램 알림 재설계(현행 엉망 — owner 평가·다파일)·②대시보드 정비. 이번 감사 범위 밖(out_telegram/·dashboard/ 미감사) → **착수 시 상태 감사 선행** 후 재설계. AB-0005(Discord ops·예약 브리핑)와 합류 검토 | 없음(관측·통지 = trade-inert) | 감사 Opus·설계 Fable·구현 Opus·기계작업 Sonnet |
+| R8 | **us_flow 구축(§9)** | probe 5건 → us_flow stage 설계 → 스캐너→shadow → 주문경로(postmortem 요건) | R5·R6 선결 + probe | 설계 Fable·조사 Opus·구현 Opus |
+| R9 | **토스 실거래 승격 검토** | 토스 어댑터(R5 Protocol 구현)·rate/약관 실측 | shadow 성과 + 실자본 게이트(§10) | Fable |
 | 상시 | 잔재 결함 소진 | §11 등록부(G 우선·owner 항목 승인 대기) | 항목별 | Sonnet/Opus |
 
 **Sonnet 상시 위임**: 문서 동기화·stale file:line 갱신·구조 시각화·대량 rename/재배선·기계증명 스크립트.
