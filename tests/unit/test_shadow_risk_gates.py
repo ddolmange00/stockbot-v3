@@ -305,3 +305,53 @@ def test_restore_without_equity_section_defaults_to_zero(tmp_path):
     book = _gated_book(tmp_path)
     assert book._realized_net_total_krw == 0.0
     assert book._peak_equity_krw == _EQUITY
+
+
+# ----------------------------------------------------------------- R3 잔여: gross 집계 cross-side pin
+def test_gross_aggregation_cross_side_pin_live_equals_shadow(tmp_path):
+    """R3(system_flow_map §4-A1) 잔여 pin: gross **집계**는 입력 의미론이 측-고유라 통일하지 않는다
+    (판정만 portfolio_gates 공통 — R3-s1). 대신 **동일 경제 상태에서 양측 집계가 같은 KRW**를 내는지
+    센티널로 고정 — 한쪽 집계 규약만 바뀌면 여기서 깨진다(발산 감지).
+
+    상태: 보유 1(체결가 P·qty Q·현재가 P) + resting BUY 1(limit L·qty M).
+    live = compute_gross_exposure(Holding+OpenBuyIntent) / shadow = book 인라인 집계(게이트 브래킷 관측)."""
+    from engine.position.position_store import OpenBuyIntent
+    from engine.risk.capital_accounting import compute_gross_exposure
+    from engine.shared.contracts.feed_models import PriceSnapshot as _PS
+    from v3_trader.execution.kis_order_records import Holding
+
+    # --- shadow 측: 진입 1 + ARM(resting limit) 1
+    book = _gated_book(tmp_path, max_gross_exposure_pct=1000.0)  # 게이트 비간섭으로 상태 구성
+    assert _enter(book, symbol="005930") is True
+    armed = book.consider_entry(
+        _cand("000660"), _snap("000660", price=50000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=50000.0, atr=1000.0,
+    )
+    assert armed is True and "000660" in book.pending_limits
+    pos = book.positions["005930"].position
+    pl = book.pending_limits["000660"]
+    expected_committed = pos.entry_price * pos.qty_open + pl.limit_price * pl.qty
+
+    # --- live 측: 동일 경제 상태(보유 = 체결가를 현재가로·resting = 같은 limit/qty)
+    live = compute_gross_exposure(
+        holdings=(Holding(symbol="005930", qty=pos.qty_open,
+                          avg_price=pos.entry_price, current_price=pos.entry_price),),
+        external=frozenset(),
+        open_buys={"000660": OpenBuyIntent(
+            order_id="r:000660:1", symbol="000660", qty=pl.qty, stop_loss=45000.0,
+            run_id="r", created_at_utc=_TS, broker_order_no=None, commit_price=pl.limit_price,
+        )},
+        snapshots={"005930": _PS(symbol="005930", ts_iso=_TS, price=pos.entry_price)},
+        last_price={},
+    )
+    assert live.gross_krw == expected_committed  # live 집계 == shadow book-상태 파생값
+
+    # --- shadow 인라인 집계 브래킷: (committed+0)/eq 가 기대값과 정확히 일치할 때만 flip
+    eq = book._nominal_equity
+    pct = expected_committed / eq * 100.0
+    # 브래킷: 이미 구성된 book 의 캡만 조정해 인라인 집계를 관측(캡을 낮게 시작하면 ARM 구성 자체가 차단됨)
+    book._max_gross_exposure_pct = pct - 0.01
+    assert book._entry_risk_gate_blocked(0.0) is not None   # committed 가 한계 초과 → 차단
+    book._max_gross_exposure_pct = pct + 0.01
+    assert book._entry_risk_gate_blocked(0.0) is None       # 한계 미만 → 통과
+    # ⇒ shadow 인라인 committed == expected_committed == live gross_krw (3자 일치 pin)

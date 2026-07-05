@@ -118,7 +118,9 @@
 3. **술어 2종**(⑥⑦): `risk_flag_blocked(flags, flag)` 류 1함수(shadow 3×2 사이트 소거)·
    `stale_danger_zone(last, current_stop, per_share_risk, proximity_r) -> bool`(양측 호출).
 4. ⑤ MAX_POSITIONS 비교는 판정 승격에 공짜 편승(비교 1줄)·③ gross **집계**는 범위 밖(판정만 공통 —
-   집계 통일은 A2 이후·cross-side property pin만).
+   집계 통일은 A2 이후·cross-side property pin만). **[pin ✅ 2026-07-06]** `test_gross_aggregation_
+   cross_side_pin_live_equals_shadow` — 동일 경제 상태에서 live compute_gross_exposure == shadow 인라인
+   집계(브래킷 관측) 3자 일치 센티널 — 한쪽 집계 규약만 바뀌면 깨진다.
 
 ### 입력-레벨 발산 3건 — 명시 lock (이번 슬라이스 무변경·해소는 별도 판단)
 | # | 발산 | 상태 |

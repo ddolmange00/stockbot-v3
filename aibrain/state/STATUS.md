@@ -91,8 +91,14 @@ HOLD/n≥30 REVIEW·자동 조정 값 0 = evidence-only 원칙 G) + §9.7 진단
 SSOT(_derive_style union) 불일치 → 표적 모집단(확장 스윙) 무음 탈락 → SSOT 재사용+회귀 테스트. MINOR 4
 반영(window_end 상한 집행+스탬프+테스트·unknown_strategies_n). 폐회로 절차 = 리포트→owner 검토→레지스트리
 갱신(11 plan §④ 현행화). pytest 6007→6021. **F5 의 도구 절반 완료** — 잔여 = 월요일 데이터 후 첫 실행.
-**다음 우선순위**: ①월요일 장(09:00~): divergence·S02~S07 cohort·auction probe·첫 캘리브레이션 리포트 실행
-②R3 잔여(gross cross-side pin — 소형) ③백로그(S03d 디텍터·dead row·open_buys heat·_derive_style public 승격).
+**R3 잔여 pin ✅(/loop 17회차·야간 마감)**: gross 집계 cross-side 센티널 — 동일 경제 상태(보유 1+resting 1)
+에서 live compute_gross_exposure == shadow 인라인 집계(게이트 브래킷 관측) 3자 일치 pin. 집계 규약이 한쪽만
+바뀌면 깨진다(발산 감지). pytest 6021→6022. **⇒ 야간 /loop 총결(17사이클·커밋 18): R1 완주 → R2(실자본
+게이트 1순위 폐쇄) → R3-s1+pin(결정핵 판정식 SSOT) → R4 도구(캘리브레이션 evidence-only). 잔여는 전부 장
+데이터 게이트.**
+**다음 우선순위(월요일 장 09:00~)**: ①divergence·S02~S07 cohort 첫 표본 확인 ②auction probe(첫봉 동시호가)
+③첫 캘리브레이션 리포트 실행(run_calibration_report) ④백로그(S03d 디텍터·dead row·open_buys heat·
+_derive_style public 승격·L1~L3 owner 판단 항목).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀
