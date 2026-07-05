@@ -81,3 +81,14 @@ governor는 순수 함수, 발주는 order_loop manage-tick(PROTECT phase) 소�
   `PositionAction.TRAIL`/reason="breakeven_armed"(매도 없음·raise-only clamp 기존).
 - arm_r ≥ tp1_r인 오버라이드 조합은 StrategySpec 교차검증에 등재(tp2>tp1 검증과 동형).
 - live·shadow 동일 PositionManager 재사용 = 자동 파급(추가 배선 불요·기존 실증).
+
+
+### §R2-c 검수 결과·잔여 귀속 (2026-07-06 v3-safety PASS — S0/S1/MAJOR 0·MINOR 5)
+- 즉시 반영 3: open_risk 주석 정정(F1 — OpenBuyIntent로 계산 가능 사실 명시)·문서/docstring 정정(F2)·
+  Position high_water≥entry 검증(F3 — 손상 영속이 arm fail-loud 재시작 루프化하던 latent 폐쇄).
+- **귀속 2(공지-only 금지)**:
+  | 위험 | 해소 | 귀속 |
+  |---|---|---|
+  | env ARM_R/LOCK_R가 전략 manage 오버라이드 6종에 비전파(F4 — 하드코딩 default·TP1_R env 동형 관행) | shadow arm 조정 시 오버라이드 값 직접 갱신이 경로임을 인지 — 카탈로그 조정 슬라이스에서 처리 | 11 plan §④ 환류(조정 절차에 명기) |
+  | auto-kill 래치 공백(F5 — activate 쓰기 OSError 후 회복 틱에 breach 동결 퇴화·희귀) | 라이브 점화 attended 전제 + 재발 시 activate 재시도 루프는 이미 매 틱 — 점화 체크리스트 인지 항목 | system_flow_map §10 |
+- live heat 과소집계 창(in-flight BUY 제외 — 기본값 우회 불가 bound) = open_buys 포함 후속 슬라이스 후보(F1 주석 명시).

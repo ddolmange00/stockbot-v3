@@ -134,6 +134,38 @@ def test_gross_counts_pending_limits_as_committed(tmp_path):
     assert _enter(book, symbol="000660") is False
 
 
+# ----------------------------------------------------------------- portfolio heat (R2-b 미러)
+def test_portfolio_heat_over_limit_blocks_entry(tmp_path):
+    # 진입 리스크 = 1R = risk_budget 100k / 20M = 0.5% >= cap 0.4% → 차단(RiskEngine._chk_portfolio_heat 미러).
+    book = _gated_book(tmp_path, portfolio_heat_limit_pct=0.4)
+    assert _enter(book) is False
+    assert "005930" not in book.positions
+
+
+def test_portfolio_heat_under_limit_allows_entry(tmp_path):
+    # 0.5% < cap 0.6% → 통과.
+    book = _gated_book(tmp_path, portfolio_heat_limit_pct=0.6)
+    assert _enter(book) is True
+
+
+def test_portfolio_heat_accumulates_committed_open_risk(tmp_path):
+    # cap 0.9%: 1번째(0.5%) 허용 → committed open-risk 100k → 2번째 projected (100k+100k)/20M=1.0% >= 0.9% 차단.
+    book = _gated_book(tmp_path, portfolio_heat_limit_pct=0.9)
+    assert _enter(book, symbol="005930") is True
+    assert _enter(book, symbol="000660") is False
+
+
+def test_portfolio_heat_counts_pending_limit_risk(tmp_path):
+    # 무장 resting limit 의 리스크도 committed open-risk 로 집계(gross 와 동일 규약) → 신규 진입 합산 차단.
+    book = _gated_book(tmp_path, portfolio_heat_limit_pct=0.9)
+    armed = book.consider_entry(
+        _cand("005930"), _snap("005930"), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=1000.0,
+    )
+    assert armed is True and "005930" in book.pending_limits
+    assert _enter(book, symbol="000660") is False
+
+
 def test_arm_limit_also_gated(tmp_path):
     # ARM(약정) 시점에도 게이트 적용 — order_loop 이 제출 전 RiskEngine 평가하는 것과 동형
     book = _gated_book(tmp_path)

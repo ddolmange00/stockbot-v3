@@ -32,6 +32,11 @@ class HardBlockCode(StrEnum):
     DISCLOSURE_RISK = "DISCLOSURE_RISK"
     RR_BELOW_ABSOLUTE_MIN = "RR_BELOW_ABSOLUTE_MIN"
     LIQUIDATION_BUFFER_BAD = "LIQUIDATION_BUFFER_BAD"
+    # R2-b: 포트폴리오 총-R heat cap — 이미 커밋된 open-risk(managed Σ qty_open*per_share_risk) + 이번
+    # 제안의 리스크(proposed_price-proposed_stop)*qty 합계가 equity*portfolio_heat_limit_pct 를 넘으면
+    # 차단. max_gross_exposure(notional 합계 cap)·max_positions(개수 cap)와 보완: 손절폭이 넓은 다수
+    # 포지션이 개수·notional 한도 아래에서도 계좌 총-R 을 과다 소모하는 것을 L2 레벨에서 집행.
+    PORTFOLIO_HEAT = "PORTFOLIO_HEAT"
 
 
 class SoftPenaltyCode(StrEnum):
@@ -66,6 +71,13 @@ class PortfolioState:
     # 호출=비활성(default 100% cap + gross 0 → 절대 차단 안 함, 하위호환). account_equity <= 0이면 %를
     # 계산할 수 없어 체크 자체가 inert(A3 동형).
     gross_exposure_krw: float = 0.0
+    # R2-b: 이미 커밋된 포트폴리오 총 open-risk(KRW) — managed 포지션의 Σ qty_open*per_share_risk
+    # (=진입 시 각 포지션이 감수한 -1R 손실의 합). RiskEngine 이 이번 제안의 리스크를 더해
+    # portfolio_heat_limit_pct(equity 대비)와 비교(_chk_portfolio_heat). gross_exposure_krw 동형 —
+    # 라이브 order-path 는 order_loop 이 managed 순회로 채우고, shadow 는 _entry_risk_gate_blocked 미러.
+    # 0.0 = 미배선/레거시 호출=비활성(하위호환 축 — committed open-risk 0 이면 이번 제안 리스크만으로
+    # 판정하되 정상 1R 사이징은 heat 6% 아래라 무차단). account_equity <= 0 이면 % 계산 불가로 inert.
+    open_risk_krw: float = 0.0
     # C8 점화 preflight: 라이브 잔고 equity 소싱이 실패(live_equity=None)인데 양수 fallback을
     # account_equity로 쓰는 상태(stale 분모). True면 RiskEngine이 EQUITY_SOURCE_STALE로 신규 진입을
     # hard-block — 분모를 신뢰할 수 없는 채로 사이징/진입하지 않는다(보유 관리·청산은 불변). default

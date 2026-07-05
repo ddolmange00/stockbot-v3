@@ -47,6 +47,11 @@ class RiskParams:
     # max_position_pct(종목당 20%)는 종목당 한도일 뿐 — 5*20%=100%를 못 막으므로 이 합계 cap이 필요.
     # regime별 multiplier 없이 regime 무관 고정 자본보존(대표님 승인 숫자로 env 조정).
     max_gross_exposure_pct: float = 100.0
+    # R2-b: 포트폴리오 총-R heat cap(%). (이미 커밋된 open-risk + 이번 제안 리스크) / equity 가 이 값을
+    # 넘으면 PORTFOLIO_HEAT. 기본 6.0% = portfolio_allocator 의 총-R 예산 상수(6%)와 정합 — 계좌가 동시에
+    # 감수하는 최대 손실을 6R(=equity 6%)로 bound. max_gross_exposure(notional)·max_positions(개수)와 보완:
+    # 손절폭이 넓은 다수 포지션이 개수·notional 한도 아래에서도 총-R 을 과소모하는 것을 막는다(env 조정).
+    portfolio_heat_limit_pct: float = 6.0
 
     def __post_init__(self) -> None:
         # FAIL-CLOSED on a misconfigured gross cap. ``get_float`` accepts ``float('nan')`` /
@@ -59,6 +64,14 @@ class RiskParams:
             raise ValueError(
                 f"max_gross_exposure_pct must be a finite number > 0, "
                 f"got {self.max_gross_exposure_pct!r}"
+            )
+        # R2-b: heat cap 도 동일하게 fail-CLOSED — 비유한/<=0 은 침묵 무력화(fail-OPEN into a trade)라
+        # boot 에서 loud 하게 거부(gross cap 과 동형). >0 (0% cap = 모든 진입 차단 = kill 스위치이지 heat
+        # cap 이 아님 → 오타로 간주해 거부).
+        if not math.isfinite(self.portfolio_heat_limit_pct) or self.portfolio_heat_limit_pct <= 0:
+            raise ValueError(
+                f"portfolio_heat_limit_pct must be a finite number > 0, "
+                f"got {self.portfolio_heat_limit_pct!r}"
             )
         # P3-1: 잔여 임계/가중도 env-tunable이므로 boot에서 범위검증한다(기본값은 전부 통과). hard/soft
         # threshold는 >0(0이면 항상 트리거=무력), penalty 가중은 >=0(0=penalty off 유효), max_positions는
@@ -174,6 +187,7 @@ class RiskEngine:
             self._chk_duplicate,
             self._chk_max_positions,
             self._chk_gross_exposure,
+            self._chk_portfolio_heat,
             self._chk_daily_loss_limit,
             self._chk_cumulative_drawdown,
             self._chk_spread,
@@ -299,6 +313,35 @@ class RiskEngine:
             )
         return None
 
+    def _chk_portfolio_heat(
+        self, c: RiskContext, p: PortfolioState, _r: float | None
+    ) -> tuple | None:
+        # R2-b 포트폴리오 총-R heat cap. 이미 커밋된 open-risk(managed Σ qty_open*per_share_risk, caller
+        # 집계)에 이번 제안의 리스크((entry-stop)*qty)를 더한 합계가 equity*portfolio_heat_limit_pct 를
+        # 넘으면 차단 → 손절폭 넓은 다수 포지션의 총-R 과소모를 개수/notional cap 아래에서도 집행.
+        # account_equity 가 비유한/<=0 이면 %를 신뢰성 있게 계산할 수 없어 inert(gross·A3 동형·날조 금지).
+        # stop_loss 는 체인 상단 _chk_stop_loss 가 이미 None/>=entry 를 차단하므로 여기 도달 시 유효하나,
+        # 방어적으로 None 이면 이 제안의 리스크를 알 수 없어 skip(committed-only 판정은 하지 않음 —
+        # _chk_stop_loss 가 먼저 blocked). 기존 심볼 재진입은 _chk_duplicate 가 먼저 잡아 여기 도달분은
+        # NEW 심볼뿐 → open_risk_krw 에 미포함된 proposed 리스크를 더하는 게 정확(이중계상 없음).
+        if not math.isfinite(p.account_equity) or p.account_equity <= 0:
+            return None
+        if c.proposed_stop_loss is None:
+            return None
+        proposed_risk = (c.proposed_price - c.proposed_stop_loss) * c.proposed_qty
+        projected_heat = p.open_risk_krw + proposed_risk
+        projected_pct = projected_heat / p.account_equity * 100.0
+        if projected_pct >= self._p.portfolio_heat_limit_pct:
+            return (
+                HardBlockCode.PORTFOLIO_HEAT,
+                (
+                    f"projected portfolio heat {projected_pct:.2f}% "
+                    f"(committed {p.open_risk_krw:.0f} + proposed {proposed_risk:.0f} KRW risk) "
+                    f">= max {self._p.portfolio_heat_limit_pct:.2f}%"
+                ),
+            )
+        return None
+
     def _chk_daily_loss_limit(
         self, _c: RiskContext, p: PortfolioState, _r: float | None
     ) -> tuple | None:
@@ -316,8 +359,11 @@ class RiskEngine:
         self, _c: RiskContext, p: PortfolioState, _r: float | None
     ) -> tuple | None:
         # 누적 DD(durable peak equity 대비)가 한계 도달 → 신규 진입 차단(자본 보존). daily_loss와
-        # 동일 정책: 진입만 막고 청산/킬스위치는 강제하지 않는다(운영자 판단). cumulative_drawdown_pct는
-        # 음수 아님(0=peak에 있음). 미상(equity 미소싱)이면 호출부가 0.0을 넘겨 비활성(무날조).
+        # 동일 정책: RiskEngine 은 진입만 막고 청산은 강제하지 않는다(청산=자본보존, 차단 무관). 무인
+        # 킬스위치 auto-trip 은 이 RiskEngine 이 아니라 루프층(order_loop 메인 while — env AUTO_KILL_ON_
+        # BREACH 기본 true)이 breach 시 KillSwitch.activate 로 집행하며, 다음 틱부터 kill 이 진입을 차단한다
+        # (해제는 수동). cumulative_drawdown_pct는 음수 아님(0=peak에 있음). 미상(equity 미소싱)이면
+        # 호출부가 0.0을 넘겨 비활성(무날조).
         if p.cumulative_drawdown_pct >= self._p.cumulative_drawdown_limit_pct:
             return (
                 HardBlockCode.CUMULATIVE_DRAWDOWN_LIMIT_REACHED,

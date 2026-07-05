@@ -47,7 +47,7 @@ def arm_breakeven_stop(
     INITIAL_RISK leak where a position that ran to nearly +1R can give it all back to a -1R loss with
     the stop still at entry-R (position_manager raises the stop only AT TP1). Pure stop geometry; the
     caller wires it into the manage chain (BEFORE TP1, after the protective check) and emits
-    TIGHTEN_SL when it raises. See flow/09_position_management/plan/01_breakeven_arm.md.
+    TRAIL(reason=breakeven_armed) when it raises. See flow/09_position_management/plan.md §R2-c.
 
     Contract: ``arm_r``/``lock_r`` (config) AND ``entry_price``/``per_share_risk`` (geometry) are
     validated UNCONDITIONALLY -- a misconfiguration or corrupt R/entry fails loud on any call, not only

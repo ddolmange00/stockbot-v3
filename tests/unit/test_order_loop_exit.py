@@ -889,8 +889,10 @@ def test_mtm_unrealized_feeds_daily_pnl(tmp_path):
 
 
 def test_mtm_breach_alerts_and_flags(tmp_path):
-    """A marked loss past the daily limit flags breached + alerts (deduped); the kill switch is
-    NOT auto-tripped — the entry RiskEngine blocks and the operator decides."""
+    """A marked loss past the daily limit flags breached + alerts (deduped). This order_tick-level
+    computation does NOT touch the kill file itself; the breach flag it returns DRIVES the loop-layer
+    auto-trip (R2-a, env AUTO_KILL_ON_BREACH — release is manual). The entry RiskEngine blocks entries
+    on the breach regardless."""
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=50000.0)
     managed = {SYM: _position(entry=70000.0, stop=40000.0)}  # price 50000 > stop -> no exit
     alerts: list[str] = []

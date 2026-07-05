@@ -271,15 +271,19 @@ def test_manage_params_resolve_per_strategy(monkeypatch):
 
     ctx = ManageContext(last_price=11_200.0, data_ok=True)  # +1.2R
     pm = PositionManager()
-    # 글로벌 기본(tp1_r=1.0): +1.2R 이면 TP1 발화
+    # 글로벌 기본(tp1_r=1.0): +1.2R(>=1.0R) 이면 TP1 파셜 발화
     base = pm.manage(_pos(None), ctx)
-    assert base.action.value != "hold"
-    # S99 오버라이드(tp1_r=1.5): +1.2R 은 미발화(HOLD) — 전략별 TP 사다리가 실제로 갈라짐
+    assert base.action.value == "partial_exit"
+    assert base.exit_qty > 0
+    # S99 오버라이드(tp1_r=1.5): +1.2R 은 TP1 미발화(파셜 0) — 전략별 TP 사다리가 실제로 갈라짐.
+    # (arm breakeven 은 +1.2R>=arm_r 0.75 라 스톱만 breakeven 상향 → TRAIL·TP1 파셜은 여전히 미발화)
     over = pm.manage(_pos("S99_test"), ctx)
-    assert over.action.value == "hold"
-    # 미등록 id = 글로벌 기본(fail-open 아님·글로벌로 관리 지속)
+    assert over.exit_qty == 0
+    assert over.action.value != base.action.value
+    # 미등록 id = 글로벌 기본(fail-open 아님·글로벌로 관리 지속) → base 와 동일 TP1 파셜
     unknown = pm.manage(_pos("S00_unknown"), ctx)
     assert unknown.action.value == base.action.value
+    assert unknown.exit_qty == base.exit_qty
 
 
 def test_live_store_roundtrips_strategy_id():
@@ -566,12 +570,34 @@ def test_s05_prior_registered_and_ladder_split():
         )
 
     pm = PositionManager()
-    # tp1_r=1.5 차등 실증: +1.2R 은 미발화(HOLD·글로벌 tp1_r=1.0 이면 발화했을 지점)
+    # tp1_r=1.5 차등 실증: +1.2R 은 TP1 미발화(파셜 0·글로벌 tp1_r=1.0 이면 발화했을 지점). arm breakeven
+    # 은 +1.2R>=arm_r 0.75 라 스톱만 breakeven 상향(TRAIL) — TP1 파셜은 여전히 미발화.
     hold = pm.manage(_pos("S05_momentum_chase"), ManageContext(last_price=11_200.0, data_ok=True))
-    assert hold.action.value == "hold"
+    assert hold.exit_qty == 0
     # +1.7R(>=1.5R) 에서 TP1 발화·절반(50주) 익절
     fire = pm.manage(_pos("S05_momentum_chase"), ManageContext(last_price=11_700.0, data_ok=True))
     assert fire.exit_qty == 50
+
+
+def test_s04_override_arms_breakeven_with_default_arm_r():
+    # R2-c: S04 오버라이드(tp1_r=1.0·arm 필드 미지정 → default arm_r=0.75)도 arm 이 자동 파급.
+    # +0.9R(>=0.75R·<tp1 1.0R) 에서 스톱 breakeven 상향(전략별 관리에도 arm 이 걸린다).
+    from engine.position.models import ManageContext, Position, PositionState
+    from engine.position.position_manager import PositionManager
+
+    spec = resolve_strategy("SWING_BREAKOUT")
+    assert spec.strategy_id == "S04_swing_breakout"
+    assert spec.manage.arm_r == 0.75  # 오버라이드가 default arm 값을 물려받음
+    pos = Position(
+        run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
+        per_share_risk=1_000.0, qty_initial=100, qty_open=100, current_stop=9_000.0,
+        high_water_price=10_000.0, state=PositionState.INITIAL_RISK,
+        strategy_id="S04_swing_breakout",
+    )
+    r = PositionManager().manage(pos, ManageContext(last_price=10_900.0, data_ok=True))  # +0.9R
+    assert r.action.value == "trail"
+    assert r.reason == "breakeven_armed"
+    assert r.new_stop_loss == 10_000.0  # breakeven
 
 
 def test_s05_stop_source_resolves_from_kl_prior_high():

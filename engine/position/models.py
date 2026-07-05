@@ -64,6 +64,12 @@ class ManageParams:
     tp2_r: float = 2.0          # TP2 target distance in R
     tp2_fraction: float = 0.5   # take half of the remainder at TP2
     trail_r: float = 1.0        # runner trail distance: stop = high_water - trail_r*R
+    # R2-c pre-TP1 giveback protection (미검증 prior — flow/09 §R2-c). 최대유리이탈(MFE)이 arm_r R 에
+    # 도달하면 INITIAL_RISK 스톱을 entry+lock_r*R 로 상향(lock_r=0 → breakeven). +0.9R 까지 갔다 되돌려
+    # -1R 전손실 나던 pre-TP1 구멍(architecture "SL 올릴-수만"의 미방어)을 닫는다. lock_r=0.0 = 손실
+    # 고정 없이 breakeven 만. arm_r < tp1_r 이 불변식(armed 스톱이 TP1 아래·TP1 을 선점하지 않음).
+    arm_r: float = 0.75
+    lock_r: float = 0.0
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이라 잘못된 값을 boot에서 fail-loud로 거부한다(음수 R→음수 target,
@@ -74,6 +80,22 @@ class ManageParams:
         for _name, _val in (("tp1_fraction", self.tp1_fraction), ("tp2_fraction", self.tp2_fraction)):
             if not (math.isfinite(_val) and 0.0 < _val <= 1.0):
                 raise ValueError(f"ManageParams.{_name} must be in (0, 1], got {_val!r}")
+        # R2-c 상호작용 불변식 0 <= lock_r <= arm_r < tp1_r(armed 스톱 레벨이 TP1 아래). arm_r 는 finite
+        # > 0(도달 가능한 arming 임계), lock_r 는 [0, arm_r](음수=손실 고정·> arm_r=arming 이탈 위 스톱
+        # 금지), arm_r < tp1_r(arm 이 TP1 을 선점하면 상태머신 붕괴). 전략 오버라이드 ManageParams 도 이
+        # 생성자를 거치므로 arm 기본값(0.75)이 각 tp1_r 과 자동 정합 검증된다(StrategySpec 별도 교차검증 불요).
+        if not (math.isfinite(self.arm_r) and self.arm_r > 0):
+            raise ValueError(f"ManageParams.arm_r must be a finite number > 0, got {self.arm_r!r}")
+        if not (math.isfinite(self.lock_r) and 0.0 <= self.lock_r <= self.arm_r):
+            raise ValueError(
+                f"ManageParams.lock_r must be a finite number in [0, arm_r={self.arm_r}], "
+                f"got {self.lock_r!r}"
+            )
+        if not (self.arm_r < self.tp1_r):
+            raise ValueError(
+                f"ManageParams.arm_r ({self.arm_r}) must be < tp1_r ({self.tp1_r}) "
+                "-- the armed breakeven stop must sit below the TP1 target"
+            )
 
 
 @dataclass(frozen=True)
@@ -125,6 +147,14 @@ class Position:
             )
         if self.current_stop < self.initial_stop:
             raise PositionError("current_stop below initial_stop violates raise-only rule")
+        # R2-c 검수 F3(2026-07-06): arm_breakeven 의 mfe_r=(high_water-entry)/r 가 음수면 매 틱
+        # fail-loud(재시작 루프化) — 도달 가능한 전 구축 경로는 high_water>=entry(생성 시 fill 가·
+        # blend max)이므로 위반 = 손상/수기편집 영속 상태. boot 에서 즉시 잡는다(corrupt fail-loud 정합).
+        if self.high_water_price < self.entry_price:
+            raise PositionError(
+                f"high_water_price ({self.high_water_price}) below entry_price "
+                f"({self.entry_price}) — corrupt persisted state"
+            )
         if self.qty_open < 0 or self.qty_initial < 1 or self.qty_open > self.qty_initial:
             raise PositionError(
                 f"bad qty: open={self.qty_open} initial={self.qty_initial}"

@@ -71,8 +71,15 @@ findings 0). pytest 4900→4902. 스펙=13 plan §10·dead row(range_breakout_lo
 + 첫5분 vol persist(shared/first5m_volume/·retention c90·run_id 각인·auction_in_first_bar=None 정직 고정).
 검수 v3-quant PASS(look-ahead 무결 5렌즈). pytest 4902→4914. lock 2건 = 월요일 auction probe·v2 RVOL
 소비자 dedupe 명기(S01 plan). **S01 코드 잔여 0 — result 박제는 shadow 성과 후.**
-**다음 우선순위**: ①R2 안전 거버너(F1: auto kill·heat cap·arm_breakeven — order-path 최상·실자본 게이트)
-②divergence·S02~S07 cohort shadow 확인(월요일 장) ③월요일 probe(auction)·백로그(dead row·S03d 디텍터).
+**R2 안전 거버너 ✅(/loop 11~12회차·F1 폐쇄)**: 3부품 배선 — ①auto-kill(루프층·breach→KillSwitch.activate
+멱등 왕복·env 기본 true·해제 manual-only·"NOT auto-tripped" 서술 5곳 일괄 갱신) ②포트폴리오 heat cap
+(16번째 하드블록·6% 기본·gross 5점 패턴·shadow 미러 3 caller) ③arm_breakeven(0.75R/lock 0 미검증 prior·
+분기 3.5·전 전략 파급·+0.9R→-1R 반납 사고 시나리오 폐쇄 재현). shadow kill = by-design lock 결정(자체
+게이트 동형 기존재·수집 지속). 검수 v3-safety **order-path 최상 PASS**(S0/S1/MAJOR 0·MINOR 5 — F1~F3
+즉시 반영[주석 거짓 정정·Position high_water≥entry 검증 = tick-crash latent 폐쇄]·F4/F5 귀속). **실자본
+점화 체크리스트 1순위 항목 닫힘**(§10 [x] §4-A3·[x] shadow kill 결정). pytest 4914→4936·ruff clean.
+**다음 우선순위**: ①R3 결정핵 SSOT(live/shadow 미러 3종 공통 함수 — byte-identical 슬라이스) ②월요일 장:
+divergence·S02~S07 cohort + auction probe ③백로그(S03d 디텍터·dead row·open_buys heat 포함).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀

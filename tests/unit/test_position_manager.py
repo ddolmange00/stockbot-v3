@@ -178,10 +178,74 @@ def test_tp1_partial_exit_and_breakeven_stop():
 
 
 def test_tp1_below_target_holds():
+    # 70999 = +0.999R (< tp1 target 71000): TP1 파셜은 미발화. 단 MFE 0.999R >= arm_r(0.75) 라 R2-c
+    # arm breakeven 이 스톱을 entry(breakeven·lock_r=0)로 상향 → TRAIL/breakeven_armed(매도 없음).
+    # TP1 은 여전히 미발화(exit_qty 0·INITIAL_RISK 유지) — arm 은 TP1 을 선점하지 않는다.
     r = PositionManager().manage(_pos(), _tick(70_999.0))
-    assert r.action == PositionAction.HOLD
+    assert r.exit_qty == 0                      # TP1 파셜 미발화
+    assert r.action == PositionAction.TRAIL     # arm breakeven(스톱 상향)
+    assert r.reason == "breakeven_armed"
+    assert r.new_stop_loss == _ENTRY            # breakeven
     assert r.new_state == PositionState.INITIAL_RISK
     assert r.new_high_water == 70_999.0     # high-water still tracks
+
+
+def test_below_arm_threshold_holds():
+    # +0.5R (< arm_r 0.75, < tp1): arm 미발화 → 순수 HOLD(스톱 불변·high-water 만 추적).
+    r = PositionManager().manage(_pos(), _tick(70_500.0))
+    assert r.action == PositionAction.HOLD
+    assert r.new_stop_loss == _STOP0
+    assert r.new_state == PositionState.INITIAL_RISK
+    assert r.new_high_water == 70_500.0
+
+
+# --------------------------------------------------------------------------- #
+# R2-c arm breakeven wiring (branch 3.5, INITIAL_RISK, pre-TP1)
+# --------------------------------------------------------------------------- #
+
+def test_arm_breakeven_at_threshold_raises_stop_to_breakeven():
+    # +0.9R (>= arm_r 0.75, < tp1 target 71000): arm → 스톱 entry(breakeven·lock_r 0)·매도 없음.
+    r = PositionManager().manage(_pos(), _tick(70_900.0))
+    assert r.action == PositionAction.TRAIL
+    assert r.reason == "breakeven_armed"
+    assert r.exit_qty == 0
+    assert r.new_stop_loss == _ENTRY
+    assert r.new_qty_open == 100
+    assert r.new_state == PositionState.INITIAL_RISK
+
+
+def test_arm_does_not_preempt_tp1():
+    # price 71500 (>= tp1 target 71000): arm 게이트(price < tp1)가 닫혀 TP1 파셜이 우선 발화(선점 방지).
+    r = PositionManager().manage(_pos(), _tick(71_500.0))
+    assert r.action == PositionAction.PARTIAL_EXIT
+    assert r.reason == "tp1_partial_breakeven_stop"
+    assert r.exit_qty == 40  # tp1_fraction 0.4 * 100
+
+
+def test_arm_is_raise_only_when_stop_already_above_breakeven():
+    # current_stop 70500 이 이미 breakeven(entry 70000) 위 → arm 후보(entry)가 더 낮아 raise-only no-op
+    # → arm 미발화·HOLD(스톱 불변). +0.9R 이라 arming 임계는 넘지만 스톱을 내리지 않는다.
+    r = PositionManager().manage(
+        _pos(current_stop=70_500.0, high_water_price=70_000.0), _tick(70_900.0)
+    )
+    assert r.action == PositionAction.HOLD
+    assert r.new_stop_loss == 70_500.0
+
+
+def test_arm_lock_r_locks_partial_profit():
+    # lock_r 0.5, arm_r 0.75: +0.9R 에서 스톱을 entry+0.5R = 70500 으로 상향(부분 이익 고정).
+    pm = PositionManager(ManageParams(arm_r=0.75, lock_r=0.5))
+    r = pm.manage(_pos(), _tick(70_900.0))
+    assert r.action == PositionAction.TRAIL
+    assert r.reason == "breakeven_armed"
+    assert r.new_stop_loss == 70_500.0
+
+
+def test_arm_only_in_initial_risk_not_tp1_locked():
+    # TP1_LOCKED 포지션은 arm 분기 대상 아님(INITIAL_RISK 한정) — TP2 미도달이면 HOLD.
+    pos = _pos(current_stop=_ENTRY, high_water_price=70_900.0, state=PositionState.TP1_LOCKED)
+    r = PositionManager().manage(pos, _tick(70_900.0))
+    assert r.action == PositionAction.HOLD
 
 
 def test_tp1_fraction_rounding_to_zero_holds():

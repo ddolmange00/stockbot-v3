@@ -159,7 +159,7 @@ from engine.position.position_store import (
     build_rehydrate_plan,
 )
 from engine.risk.capital_accounting import GrossExposure, compute_gross_exposure
-from engine.risk.kill_switch import read_active
+from engine.risk.kill_switch import KillSwitch, read_active
 from engine.risk.models import PortfolioState, RiskContext, RiskResult
 from engine.risk.risk_engine import RiskEngine, RiskParams
 from engine.risk.risk_score_tracker import RiskScoreTracker
@@ -230,7 +230,11 @@ _KILL_SWITCH_FILE = "kill_switch.json"
 # the loop EMITS and the breach the entry RiskEngine HARD-BLOCKS on are ALWAYS the same value — even
 # when env overrides DAILY_LOSS_LIMIT_PCT / CUMULATIVE_DRAWDOWN_LIMIT_PCT. (Previously a module
 # constant froze the *default* at import time and silently desynced from an env-tuned RiskEngine.)
-# Kill switch is NOT auto-tripped (operator decision): compute + alert + RiskEngine-block only.
+# R2-a: on a daily-loss / cumulative-drawdown breach the loop layer AUTO-TRIPS the kill switch when
+# AUTO_KILL_ON_BREACH is on (default true) — activate is idempotent + atomic, so the NEXT tick's
+# read_active observes it and freezes new entries. Release is MANUAL only (KillSwitch.deactivate);
+# exits are never gated by the kill switch (the exit-not-gated invariant holds). The assess phase
+# only computes + alerts + feeds the RiskEngine block; the loop layer owns the kill-file write.
 
 # Naked-inventory re-alert cadence (S6, Fix C): a held bot position with no synthetic stop is a
 # standing safety hazard, so a SINGLE one-shot alert is too quiet — if it is missed (or its durable
@@ -889,6 +893,10 @@ class OrderTickReport:
     mtm_realized_krw: float = 0.0
     daily_pnl_pct: float = 0.0
     daily_loss_breached: bool = False
+    # R2-a: 누적 DD breach(cumulative_drawdown_pct >= limit). daily_loss_breached 와 함께 루프층
+    # auto-kill 의 트리거로 report 에 노출(대시보드/운영자가 auto-trip 근거를 재구성). default False =
+    # 미배선/레거시 report.
+    dd_breached: bool = False
     # C8 점화 preflight: 라이브 equity 소싱 실패(live_equity=None) + 양수 fallback → 신규 진입을
     # EQUITY_SOURCE_STALE로 PAUSE 중. 형제 차단기(daily_loss_breached·cumulative_drawdown_pct)와 동일하게
     # report에 노출해, 한 번만 발화하는 alert를 놓쳐도 대시보드/운영자가 지속 PAUSE 상태를 재구성할 수 있게 한다.
@@ -945,6 +953,7 @@ class OrderTickReport:
                 "realized_krw": self.mtm_realized_krw,
                 "daily_pnl_pct": self.daily_pnl_pct,
                 "daily_loss_breached": self.daily_loss_breached,
+                "dd_breached": self.dd_breached,
                 "equity_source_stale": self.equity_source_stale,
                 "cumulative_drawdown_pct": self.cumulative_drawdown_pct,
                 "peak_equity_krw": self.peak_equity_krw,
@@ -1912,6 +1921,7 @@ def _evaluate_and_submit_entry(
     trading_date: str,
     cumulative_drawdown_pct: float = 0.0,
     gross_exposure_krw: float = 0.0,
+    open_risk_krw: float = 0.0,  # R2-b: committed portfolio open-risk (Σ managed qty_open*per_share_risk)
     equity_source_stale: bool = False,
     alert: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
@@ -2121,6 +2131,9 @@ def _evaluate_and_submit_entry(
                 # RG-M2: 이미 커밋된 gross(managed + open BUYs, caller가 same-tick BUY마다 GROW). RiskEngine이
                 # 여기에 proposed notional을 더해 max_gross_exposure_pct와 비교 → 누적 과노출 hard-block.
                 gross_exposure_krw=gross_exposure_krw,
+                # R2-b: 이미 커밋된 포트폴리오 총 open-risk(Σ managed qty_open*per_share_risk, caller 집계).
+                # RiskEngine 이 이번 제안의 리스크((entry-stop)*qty)를 더해 portfolio_heat_limit_pct 와 비교.
+                open_risk_krw=open_risk_krw,
                 # C8 점화 preflight: 라이브 equity 소싱 실패 + 양수 fallback이면 분모 신뢰불가 →
                 # EQUITY_SOURCE_STALE로 신규 진입 PAUSE(보유 관리 불변). caller가 equity_stale로 세움.
                 equity_source_stale=equity_source_stale,
@@ -2317,6 +2330,9 @@ class AssessPhaseResult:
     mtm_unrealized: float
     mtm_daily_pnl_pct: float
     daily_loss_breached: bool
+    # R2-a: 누적 DD 가 한계 도달(cumulative_drawdown_pct >= limit). 판정은 assess 내부 기존재(2945)를
+    # 재사용 — 루프층 auto-kill 이 daily_loss_breached OR dd_breached 로 KillSwitch.activate 를 집행한다.
+    dd_breached: bool
     equity_stale: bool
     cumulative_drawdown_pct: float
     holiday_closed: bool
@@ -2845,7 +2861,9 @@ def _tick_assess(
     """
     # MTM — mark-to-market daily P&L (realized + unrealized) bridges to the entry RiskEngine and the
     #       daily-loss alert. Computed AFTER F (stops may have moved; exits are deferred so qty is
-    #       stable). The kill switch is NOT auto-tripped — compute + alert + RiskEngine-block only.
+    #       stable). Breach flags (daily_loss_breached / dd_breached) are returned to the loop layer,
+    #       which auto-trips the kill switch when AUTO_KILL_ON_BREACH is on (R2-a). This phase only
+    #       computes + alerts + feeds the entry RiskEngine block; it never touches the kill file.
     mtm_unrealized, mtm_daily_pnl_pct, daily_loss_breached = _compute_mtm(
         managed, snapshots, ledger, account_equity, daily_pnl_pct,
         daily_loss_limit_pct=rt.risk_engine.params.daily_loss_limit_pct,
@@ -2862,7 +2880,7 @@ def _tick_assess(
             alert(
                 f"daily loss limit breached: daily_pnl_pct={mtm_daily_pnl_pct:.2f}% <= "
                 f"-{rt.risk_engine.params.daily_loss_limit_pct:.2f}% — new entries BLOCKED by "
-                f"RiskEngine (kill switch NOT auto-tripped)"
+                f"RiskEngine; kill switch auto-tripped when AUTO_KILL_ON_BREACH is on (manual reset)"
             )
     elif not daily_loss_breached:
         ledger.daily_loss_alerted = False  # cleared -> a fresh re-breach re-alerts
@@ -2958,7 +2976,8 @@ def _tick_assess(
                 f"CUMULATIVE DRAWDOWN limit breached: drawdown {cumulative_drawdown_pct:.2f}% from "
                 f"peak {ledger.peak_equity_krw:.0f} KRW (equity {account_equity:.0f}) >= "
                 f"{rt.risk_engine.params.cumulative_drawdown_limit_pct:.2f}% — new entries BLOCKED "
-                f"by RiskEngine (kill switch NOT auto-tripped; existing positions managed normally)"
+                f"by RiskEngine; kill switch auto-tripped when AUTO_KILL_ON_BREACH is on (manual "
+                f"reset; existing positions managed normally)"
             )
     elif not dd_breached:
         ledger.cumulative_dd_alerted = False  # recovered below limit -> a fresh re-breach re-alerts
@@ -3006,6 +3025,7 @@ def _tick_assess(
         mtm_unrealized=mtm_unrealized,
         mtm_daily_pnl_pct=mtm_daily_pnl_pct,
         daily_loss_breached=daily_loss_breached,
+        dd_breached=dd_breached,  # R2-a: 루프층 auto-kill 입력(assess 내부 2945 판정 재사용)
         equity_stale=equity_stale,
         cumulative_drawdown_pct=cumulative_drawdown_pct,
         holiday_closed=holiday_closed,
@@ -3079,6 +3099,13 @@ def _tick_entry(
     committed_open: set[str] = (
         set(managed) | set(working_order_symbols) | set(ledger.open_buys)
     )
+    # R2-b: 이미 커밋된 포트폴리오 총 open-risk = Σ over managed of qty_open*per_share_risk (진입 시 각
+    # 포지션이 감수한 -1R 손실의 합). 틱-상수(managed 는 틱 내 성장 안 함 — 체결은 deferred). RiskEngine
+    # 이 이번 제안의 리스크를 더해 heat cap 을 집행(_chk_portfolio_heat). gross(open_buys 로 성장)와 달리
+    # managed 확정분만 집계(스펙 §R2-b 명시 선택). 참고(검수 2026-07-06): in-flight open BUY 도
+    # OpenBuyIntent 의 stop_loss+commit_price 로 리스크 계산 가능 — 포함은 후속 슬라이스 후보(현
+    # 제외의 과소집계 창은 기본값에서 캡 우회 불가 bound: 5 x 1.0% < 6% — env 축소 시만 유효).
+    open_risk_krw = sum(p.qty_open * p.per_share_risk for p in managed.values())
     expired_skipped: list[str] = []
     for candidate in candidates:
         if candidate.symbol in submitted_this_tick:
@@ -3141,6 +3168,7 @@ def _tick_entry(
             trading_date=trading_date,
             cumulative_drawdown_pct=cumulative_drawdown_pct,
             gross_exposure_krw=gross_krw,
+            open_risk_krw=open_risk_krw,  # R2-b: 틱-상수 committed open-risk(managed 순회)
             # C8: live equity 소싱 실패(live_equity=None) + 양수 fallback이면 신규 진입 PAUSE. 같은
             # equity_stale가 위 C8 CRITICAL alert도 발화 → alert(가시성) + block(리스크 제거) 단일 소스.
             equity_source_stale=equity_stale,
@@ -3321,6 +3349,7 @@ def order_tick(
     mtm_unrealized = assess_phase.mtm_unrealized
     mtm_daily_pnl_pct = assess_phase.mtm_daily_pnl_pct
     daily_loss_breached = assess_phase.daily_loss_breached
+    dd_breached = assess_phase.dd_breached  # R2-a: 루프층 auto-kill 트리거(report 로 전달)
     equity_stale = assess_phase.equity_stale
     cumulative_drawdown_pct = assess_phase.cumulative_drawdown_pct
     holiday_closed = assess_phase.holiday_closed
@@ -3392,6 +3421,7 @@ def order_tick(
         mtm_realized_krw=ledger.realized_pnl_krw,
         daily_pnl_pct=mtm_daily_pnl_pct,
         daily_loss_breached=daily_loss_breached,
+        dd_breached=dd_breached,  # R2-a: 루프층 auto-kill 근거(관측성)
         equity_source_stale=equity_stale,  # C8: 지속 PAUSE 관측(형제 차단기와 동일 표면)
         cumulative_drawdown_pct=cumulative_drawdown_pct,
         peak_equity_krw=ledger.peak_equity_krw,
@@ -3469,6 +3499,7 @@ def run_order_loop(
     kill_switch_path: Path | None = None,
     require_trading_arm: bool = False,  # B-1-4: opt-in expiring-arm gate (default off = unchanged)
     arm_path: Path | None = None,       # B-1-4: where the trading arm is read (shared state root)
+    auto_kill_on_breach: bool = False,  # R2-a: opt-in (main injects env AUTO_KILL_ON_BREACH, default true)
     protective_blocked: Callable[[], Iterable[str]] = tuple,
     account_equity: float = 0.0,
     daily_pnl_pct: float = 0.0,
@@ -3641,6 +3672,35 @@ def run_order_loop(
                 journal=journal,           # flow/10: 가산 TradeEvent sink(주문 경로 무변경·fail-soft)
             )
         )
+        # R2-a AUTO-KILL ON BREACH (F1 무인 방어 공백 폐쇄): a daily-loss OR cumulative-drawdown breach
+        # this tick trips the GLOBAL kill switch so NEW entries freeze from the NEXT tick (read_active at
+        # the top of the loop re-reads the file). KillSwitch.activate is idempotent (a fresh reader that
+        # loads ACTIVE returns early — no re-write) and writes atomically to the SAME path read_active
+        # reads, so this is the natural round-trip: breach → activate writes → next tick read_active True.
+        # Exits are NEVER gated by the kill switch (evaluate_gate EXIT is unconditional), so this only
+        # freezes entries — the protective/synthetic-stop SELL keeps running. Release is MANUAL only
+        # (KillSwitch.deactivate) — intentionally cumbersome. Opt-in: default off leaves behaviour
+        # unchanged; main injects env AUTO_KILL_ON_BREACH (default true, prior-first — paper onward).
+        # The write is fail-soft: a kill-file write error must never crash the trading loop (the
+        # RiskEngine already hard-blocks entries on the breach, and the alert already fired in assess).
+        if auto_kill_on_breach and kill_switch_path is not None:
+            _tick_report = reports[-1]
+            _kill_reason: str | None = None
+            if _tick_report.daily_loss_breached:
+                _kill_reason = f"auto:daily_loss_breach({_tick_report.daily_pnl_pct:.1f}%)"
+            elif _tick_report.dd_breached:
+                _kill_reason = f"auto:drawdown_breach({_tick_report.cumulative_drawdown_pct:.1f}%)"
+            if _kill_reason is not None:
+                try:
+                    KillSwitch(kill_switch_path).activate(_kill_reason)
+                except OSError as exc:
+                    log.critical("auto_kill_write_failed", extra={"error": repr(exc)})
+                    if alert is not None:
+                        alert(
+                            f"AUTO-KILL WRITE FAILED: {exc} — breach detected ({_kill_reason}) but the "
+                            f"kill file could not be written. New entries are STILL blocked by the "
+                            f"RiskEngine this run; operator: trip the kill switch manually (HTS/dashboard)."
+                        )
         # Persist the post-tick managed set so a restart re-derives the CURRENT positions (not the
         # boot snapshot). declared_external is preserved (re-saving bot positions must never drop
         # the operator's declaration). A persist failure is loud but non-fatal (see docstring).
@@ -3784,6 +3844,7 @@ def run_supervised_order_loop(
     kill_switch_path: Path | None = None,
     require_trading_arm: bool = False,  # B-1-4
     arm_path: Path | None = None,       # B-1-4
+    auto_kill_on_breach: bool = False,  # R2-a: main injects env AUTO_KILL_ON_BREACH (default true)
     account_equity: float = 0.0,
     alert: Callable[[str], None] | None = None,
     max_ticks: int | None = None,
@@ -3867,6 +3928,7 @@ def run_supervised_order_loop(
                 kill_switch_path=kill_switch_path,
                 require_trading_arm=require_trading_arm,
                 arm_path=arm_path,
+                auto_kill_on_breach=auto_kill_on_breach,  # R2-a
                 account_equity=account_equity,
                 alert=alert,
                 max_ticks=max_ticks,
@@ -4082,6 +4144,10 @@ def main(argv: list[str] | None = None) -> None:
         max_gross_exposure_pct=settings.get_float(
             "MAX_GROSS_EXPOSURE_PCT", _rp_def.max_gross_exposure_pct
         ),
+        # R2-b: 포트폴리오 총-R heat cap(%). observe/shadow 와 SAME env(RISK_PORTFOLIO_HEAT_LIMIT_PCT).
+        portfolio_heat_limit_pct=settings.get_float(
+            "RISK_PORTFOLIO_HEAT_LIMIT_PCT", _rp_def.portfolio_heat_limit_pct
+        ),
         rsi_overbought=settings.get_float("RSI_OVERBOUGHT", _rp_def.rsi_overbought),
         volume_ratio_min=settings.get_float("VOLUME_RATIO_MIN", _rp_def.volume_ratio_min),
         sector_score_weak=settings.get_float("SECTOR_SCORE_WEAK", _rp_def.sector_score_weak),
@@ -4109,6 +4175,9 @@ def main(argv: list[str] | None = None) -> None:
         tp2_r=settings.get_float("TP2_R", _mp_def.tp2_r),
         tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
         trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
+        # R2-c pre-TP1 giveback arm(observe/shadow 와 SAME env·단일소스). arm_r<tp1_r 은 __post_init__ 검증.
+        arm_r=settings.get_float("ARM_R", _mp_def.arm_r),
+        lock_r=settings.get_float("LOCK_R", _mp_def.lock_r),
     )
     _sz_def = SizingParams()
     sizing_params = SizingParams(
@@ -4197,6 +4266,10 @@ def main(argv: list[str] | None = None) -> None:
         kill_switch_path=_resolve_kill_switch_path(settings),
         require_trading_arm=require_trading_arm,
         arm_path=arm_path,
+        # R2-a: 무인 방어 — daily-loss/DD breach 시 킬스위치 자동 트립(다음 틱 진입 동결·해제는 수동).
+        # 기본 true(prior-first — shadow 무관·paper 부터 유효). false 로 끄면 breach 는 RiskEngine 진입
+        # 차단 + alert 만(구 동작).
+        auto_kill_on_breach=settings.get_bool("AUTO_KILL_ON_BREACH", True),
         account_equity=args.account_equity,
         alert=alert,
         max_ticks=args.max_ticks,

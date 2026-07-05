@@ -502,6 +502,104 @@ def test_run_order_loop_rereads_kill_switch_each_tick(tmp_path):
     assert "kill_switch_active" in reports[1].gate_decisions["000660"].reasons
 
 
+def test_run_order_loop_auto_kill_on_daily_loss_breach(tmp_path):
+    """R2-a: a daily-loss breach at tick 1 auto-trips the kill switch (env AUTO_KILL_ON_BREACH), so
+    tick 2's read_active observes the file and freezes entries — the breach→activate→read round-trip."""
+    import json
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    ks = tmp_path / "kill_switch.json"  # missing = inactive at boot
+    reports = run_order_loop(
+        runtime, rt, boot,
+        candidates=[_candidate()],
+        kill_switch_path=ks,
+        auto_kill_on_breach=True,
+        account_equity=0.0, daily_pnl_pct=-3.0,  # equity 0 fallback → injected -3% <= -2% limit = breach
+        max_ticks=2,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert reports[0].daily_loss_breached is True
+    assert reports[0].gate_decisions["000660"].allowed is True   # tick 1: kill not yet tripped
+    assert reports[1].gate_decisions["000660"].allowed is False  # tick 2: auto-tripped → entry frozen
+    assert "kill_switch_active" in reports[1].gate_decisions["000660"].reasons
+    data = json.loads(ks.read_text())
+    assert data["active"] is True
+    assert data["reason"].startswith("auto:daily_loss_breach")
+
+
+def test_run_order_loop_auto_kill_off_leaves_switch_untouched(tmp_path):
+    """R2-a opt-out: with auto_kill_on_breach False the breach only blocks entries via the RiskEngine
+    + alerts (prior behaviour) — the kill file is never written and entries are not frozen next tick."""
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    ks = tmp_path / "kill_switch.json"
+    reports = run_order_loop(
+        runtime, rt, boot,
+        candidates=[_candidate()],
+        kill_switch_path=ks,
+        auto_kill_on_breach=False,
+        account_equity=0.0, daily_pnl_pct=-3.0,
+        max_ticks=2,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert reports[0].daily_loss_breached is True
+    assert reports[1].gate_decisions["000660"].allowed is True  # NOT tripped
+    assert not ks.exists()  # kill file never written
+
+
+def test_run_order_loop_auto_kill_idempotent(tmp_path):
+    """R2-a: KillSwitch.activate is idempotent — a persisting breach across ticks does NOT re-write the
+    file (a fresh reader that loads ACTIVE returns early), so the activation timestamp is stable."""
+    import json
+    runtime, rt = _rt(tmp_path, price=72600.0)
+    ks = tmp_path / "kill_switch.json"
+    boot1 = boot_rehydrate_or_halt(rt, holdings=())
+    run_order_loop(
+        runtime, rt, boot1, kill_switch_path=ks, auto_kill_on_breach=True,
+        account_equity=0.0, daily_pnl_pct=-3.0, max_ticks=1,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    first = json.loads(ks.read_text())
+    assert first["active"] is True
+    # a second run re-breaches while the file is already ACTIVE → activate returns early, no re-write
+    runtime2, rt2 = _rt(tmp_path, price=72600.0)
+    boot2 = boot_rehydrate_or_halt(rt2, holdings=())
+    run_order_loop(
+        runtime2, rt2, boot2, kill_switch_path=ks, auto_kill_on_breach=True,
+        account_equity=0.0, daily_pnl_pct=-3.0, max_ticks=1,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    second = json.loads(ks.read_text())
+    assert second["activated_at"] == first["activated_at"]  # unchanged = not re-written
+
+
+def test_run_order_loop_auto_kill_on_drawdown_breach(tmp_path):
+    """R2-a DD path: a cumulative-drawdown breach (peak 100M vs live 91M = 9% >= 8%) with no daily-loss
+    also auto-trips the kill switch with a drawdown reason."""
+    import json
+    runtime, rt = _rt(tmp_path, price=72600.0, live_equity=91_000_000.0)
+    rt.position_store.save(
+        RuntimeState(positions={}, declared_external=frozenset(), peak_equity_krw=100_000_000.0)
+    )
+    boot = boot_rehydrate_or_halt(rt, holdings=())
+    ks = tmp_path / "kill_switch.json"
+    reports = run_order_loop(
+        runtime, rt, boot,
+        candidates=[_candidate()],
+        kill_switch_path=ks,
+        auto_kill_on_breach=True,
+        account_equity=91_000_000.0,
+        max_ticks=2,
+        sleep_fn=lambda _: None, now_fn=lambda: _FRI_MIDDAY,
+    )
+    assert reports[0].dd_breached is True
+    assert reports[0].daily_loss_breached is False
+    assert reports[1].gate_decisions["000660"].allowed is False  # auto-tripped next tick
+    data = json.loads(ks.read_text())
+    assert data["active"] is True
+    assert data["reason"].startswith("auto:drawdown_breach")
+
+
 def test_run_order_loop_reloads_candidates_live(tmp_path):
     """C1a: candidate_reloader sources the candidate set LIVE each tick (always returns the current
     list), so a newly-scanned symbol becomes entry-eligible without a restart — the boot snapshot is

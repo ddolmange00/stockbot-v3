@@ -294,6 +294,7 @@ class ShadowBook:
         daily_loss_limit_pct: float | None = None,
         cumulative_drawdown_limit_pct: float | None = None,
         max_gross_exposure_pct: float | None = None,
+        portfolio_heat_limit_pct: float | None = None,
         eod_flatten_params: EodFlattenParams | None = None,
         anticipatory_params: AnticipatoryParams | None = None,
         ladder_params: LadderParams | None = None,
@@ -376,10 +377,17 @@ class ShadowBook:
             _rp.max_gross_exposure_pct
             if max_gross_exposure_pct is None else float(max_gross_exposure_pct)
         )
+        # R2-b 미러(RiskEngine._chk_portfolio_heat): 포트폴리오 총-R heat cap. None=RiskParams default
+        # (단일 소스). observe main() 이 order_loop 과 SAME env(RISK_PORTFOLIO_HEAT_LIMIT_PCT) 주입.
+        self._portfolio_heat_limit_pct = (
+            _rp.portfolio_heat_limit_pct
+            if portfolio_heat_limit_pct is None else float(portfolio_heat_limit_pct)
+        )
         for _name, _val in (
             ("daily_loss_limit_pct", self._daily_loss_limit_pct),
             ("cumulative_drawdown_limit_pct", self._cumulative_drawdown_limit_pct),
             ("max_gross_exposure_pct", self._max_gross_exposure_pct),
+            ("portfolio_heat_limit_pct", self._portfolio_heat_limit_pct),
         ):
             if not (math.isfinite(_val) and _val > 0):
                 raise ValueError(f"{_name} must be finite > 0, got {_val!r}")
@@ -424,8 +432,10 @@ class ShadowBook:
             unrealized += (last - sp.position.entry_price) * sp.position.qty_open
         return unrealized
 
-    def _entry_risk_gate_blocked(self, entry_notional_krw: float) -> str | None:
-        """P0-1(2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD / gross.
+    def _entry_risk_gate_blocked(
+        self, entry_notional_krw: float, entry_risk_krw: float = 0.0
+    ) -> str | None:
+        """P0-1(2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD / gross / heat.
 
         반환 = 차단 사유(None=통과). 비교 방향은 risk_engine 과 동일(daily ``<= -limit``·DD ``>= limit``·
         gross ``> limit``). equity 기반이 없으면(legacy sizer-less → ``_nominal_equity=None``) inert —
@@ -481,6 +491,28 @@ class ShadowBook:
                 return (
                     f"projected gross exposure {projected_pct:.1f}% > max "
                     f"{self._max_gross_exposure_pct:.1f}%"
+                )
+        # R2-b 미러(RiskEngine._chk_portfolio_heat): 포트폴리오 총-R heat cap. committed open-risk(보유
+        # per_share_risk*qty_open + resting limit per_share_risk*qty + 미체결 leg risk) + 신규 entry risk
+        # 가 equity*portfolio_heat_limit_pct 를 넘으면 차단. gross 순회(:464-478)와 동형 규약(pending_limits·
+        # plan pending legs 포함) — notional 대신 R(=진입가-스톱)로 집계. eq_now(=nominal+realized+미실현)
+        # 를 분모로 gross 미러와 정합. entry_risk_krw>=0 이 있어야 활성(legacy caller=0=inert).
+        if eq_now > 0 and math.isfinite(entry_risk_krw) and entry_risk_krw > 0:
+            open_risk = sum(
+                sp.position.per_share_risk * sp.position.qty_open
+                for sp in self.positions.values()
+            )
+            open_risk += sum(pl.per_share_risk * pl.qty for pl in self.pending_limits.values())
+            open_risk += sum(
+                leg.risk_krw(sp_plan.plan.plan_stop)
+                for sp_plan in self.plans.values()
+                for leg in sp_plan.plan.pending_legs()
+            )
+            heat_pct = (open_risk + entry_risk_krw) / eq_now * 100.0
+            if heat_pct >= self._portfolio_heat_limit_pct:
+                return (
+                    f"projected portfolio heat {heat_pct:.2f}% >= max "
+                    f"{self._portfolio_heat_limit_pct:.2f}%"
                 )
         return None
 
@@ -595,8 +627,9 @@ class ShadowBook:
         if resolved is None:
             return False
         stop, qty, stop_basis = resolved
-        # P0-1: order_loop RiskEngine 진입 게이트 미러(daily-loss/DD/gross). qty 확정 후(gross 는 notional 필요).
-        blocked = self._entry_risk_gate_blocked(arrival * qty)
+        # P0-1: order_loop RiskEngine 진입 게이트 미러(daily-loss/DD/gross/heat). qty 확정 후(gross 는
+        # notional·heat 는 R 필요). R2-b: 이번 제안의 리스크 = (arrival-stop)*qty(결정가 기준·live 미러).
+        blocked = self._entry_risk_gate_blocked(arrival * qty, (arrival - stop) * qty)
         if blocked is not None:
             log.info("shadow_entry_risk_blocked", extra={"symbol": sym, "reason": blocked})
             return False
@@ -743,7 +776,7 @@ class ShadowBook:
         stop, qty, stop_basis = resolved
         # P0-1: 진입 게이트는 ARM(약정) 시점에도 적용 — order_loop 이 PULLBACK_LIMIT 제출 전 RiskEngine 을
         # 평가하는 것과 동형(체결(consider_pending)은 이미 낸 주문의 체결이라 재게이트하지 않음·live 동형).
-        blocked = self._entry_risk_gate_blocked(anchor * qty)
+        blocked = self._entry_risk_gate_blocked(anchor * qty, (anchor - stop) * qty)  # R2-b: heat risk
         if blocked is not None:
             log.info("shadow_arm_risk_blocked", extra={"symbol": sym, "reason": blocked})
             return False
@@ -877,8 +910,11 @@ class ShadowBook:
         )
         if tranche is None:  # degenerate zone / 자금 부족 → 단일 경로 폴백(호출부)
             return False
-        # 진입 게이트(P0-1): 계획 총 notional 로 daily/DD/gross 판정(약정 시점 — order_loop 사다리 제출 前 평가).
-        blocked = self._entry_risk_gate_blocked(tranche.total_notional_krw())
+        # 진입 게이트(P0-1): 계획 총 notional/총-R 로 daily/DD/gross/heat 판정(약정 시점 — order_loop 사다리
+        # 제출 前 평가). R2-b: 이번 제안의 리스크 = 계획 총-R(모든 leg 의 qty*(trigger-plan_stop) 합).
+        blocked = self._entry_risk_gate_blocked(
+            tranche.total_notional_krw(), tranche.total_risk_krw()
+        )
         if blocked is not None:
             log.info("shadow_plan_risk_blocked", extra={"symbol": sym, "reason": blocked})
             return False

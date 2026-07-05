@@ -29,6 +29,7 @@ def _portfolio(
     data_quality_status: str = "OK",
     cumulative_drawdown_pct: float = 0.0,
     gross_exposure_krw: float = 0.0,
+    open_risk_krw: float = 0.0,
     equity_source_stale: bool = False,
 ) -> PortfolioState:
     return PortfolioState(
@@ -39,6 +40,7 @@ def _portfolio(
         data_quality_status=data_quality_status,
         cumulative_drawdown_pct=cumulative_drawdown_pct,
         gross_exposure_krw=gross_exposure_krw,
+        open_risk_krw=open_risk_krw,
         equity_source_stale=equity_source_stale,
     )
 
@@ -371,6 +373,76 @@ def test_gross_exposure_wins_over_liquidation_when_both_violated():
         _portfolio(account_equity=1_000_000.0),
     )
     assert result.hard_block == HardBlockCode.GROSS_EXPOSURE_EXCEEDED
+
+
+# ---------------------------------------------------------------------------
+# R2-b portfolio heat cap (16th hard block)
+# ---------------------------------------------------------------------------
+
+def test_portfolio_heat_exact_limit_blocks():
+    # committed open-risk 55만 + 이번 제안 리스크 5만 = 60만 / 1000만 = 6.0% == 한계 → 차단(>=).
+    # 제안: entry 70000, stop 65000 (R 5000) * qty 10 = 50,000 리스크.
+    result = ENGINE.evaluate(
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),
+        _portfolio(account_equity=10_000_000.0, open_risk_krw=550_000.0),
+    )
+    assert result.hard_block == HardBlockCode.PORTFOLIO_HEAT
+
+
+def test_portfolio_heat_exceeded_blocks():
+    # committed 60만 + 제안 5만 = 65만 / 1000만 = 6.5% > 6% → 차단.
+    result = ENGINE.evaluate(
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),
+        _portfolio(account_equity=10_000_000.0, open_risk_krw=600_000.0),
+    )
+    assert result.hard_block == HardBlockCode.PORTFOLIO_HEAT
+
+
+def test_portfolio_heat_below_limit_allows():
+    # committed 50만 + 제안 5만 = 55만 / 1000만 = 5.5% < 6% → 통과.
+    result = ENGINE.evaluate(
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),
+        _portfolio(account_equity=10_000_000.0, open_risk_krw=500_000.0),
+    )
+    assert result.hard_block is None
+    assert result.allowed is True
+
+
+def test_portfolio_heat_backcompat_default_open_risk_zero():
+    # 하위호환 축: open_risk_krw default 0.0 이면 정상 1R 사이징(제안 리스크만)은 heat 6% 아래라 무차단.
+    # 제안 리스크 5만 / 1000만 = 0.5% << 6%.
+    result = ENGINE.evaluate(
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),
+        _portfolio(account_equity=10_000_000.0),  # open_risk_krw 미지정 → 0.0
+    )
+    assert result.hard_block is None
+
+
+def test_portfolio_heat_custom_env_cap_blocks_tighter():
+    # 더 좁은 env 캡(3%)은 default 6% 이면 통과할 4% heat 를 차단.
+    engine = RiskEngine(RiskParams(portfolio_heat_limit_pct=3.0))
+    result = engine.evaluate(
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),  # 5만 리스크
+        _portfolio(account_equity=10_000_000.0, open_risk_krw=350_000.0),  # 40만 총 = 4%
+    )
+    assert result.hard_block == HardBlockCode.PORTFOLIO_HEAT
+
+
+def test_portfolio_heat_cap_rejects_non_finite_or_non_positive():
+    # gross cap 과 동형 FAIL-CLOSED: 비유한/<=0 은 boot 에서 loud 하게 거부(침묵 무력화 금지).
+    for bad in (float("nan"), float("inf"), 0.0, -1.0):
+        with pytest.raises(ValueError):
+            RiskParams(portfolio_heat_limit_pct=bad)
+    assert RiskParams(portfolio_heat_limit_pct=3.0).portfolio_heat_limit_pct == 3.0
+
+
+def test_portfolio_heat_inert_when_equity_non_finite():
+    # 비유한 equity 는 % 신뢰불가 → heat inert(nan-compares-False fail-open 방지); liquidation 이 fail-closed.
+    for eq in (float("inf"), float("nan")):
+        result = ENGINE.evaluate(
+            _ctx(), _portfolio(account_equity=eq, open_risk_krw=999_000_000.0)
+        )
+        assert result.hard_block != HardBlockCode.PORTFOLIO_HEAT
 
 
 # ---------------------------------------------------------------------------

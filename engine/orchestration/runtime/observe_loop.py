@@ -1732,6 +1732,9 @@ def main(argv: list[str] | None = None) -> None:
         tp2_r=settings.get_float("TP2_R", _mp_def.tp2_r),
         tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
         trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
+        # R2-c pre-TP1 giveback arm(order_loop 과 SAME env·단일소스). arm_r<tp1_r 은 __post_init__ 검증.
+        arm_r=settings.get_float("ARM_R", _mp_def.arm_r),
+        lock_r=settings.get_float("LOCK_R", _mp_def.lock_r),
     )
     # 2.6-④ stop-source parity: order_loop 과 동일한 SizingParams(SIZING_* env) 로 ATR sizer stop 도출(order_loop.py:
     # 3941-3949 동일 빌드) → shadow 의 per_share_risk(cohort R 분모)가 실거래와 일치(scenario_stop 발산 해소).
@@ -1779,6 +1782,10 @@ def main(argv: list[str] | None = None) -> None:
         ),
         max_gross_exposure_pct=settings.get_float(
             "MAX_GROSS_EXPOSURE_PCT", RiskParams().max_gross_exposure_pct
+        ),
+        # R2-b: 포트폴리오 총-R heat cap 미러 — order_loop 과 SAME env(RISK_PORTFOLIO_HEAT_LIMIT_PCT).
+        portfolio_heat_limit_pct=settings.get_float(
+            "RISK_PORTFOLIO_HEAT_LIMIT_PCT", RiskParams().portfolio_heat_limit_pct
         ),
         # S01-Q2: 단타 전략 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). order_loop 과 SAME env.
         eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),

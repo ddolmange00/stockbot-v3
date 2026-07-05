@@ -9,6 +9,7 @@ Branch precedence (architecture rule H -- enumerate before computing). R = per_s
   1. state == EXITED                         -> HOLD (idempotent no-op)
   2. not data_ok OR non-finite price         -> HOLD, state unchanged (never act on a bad price)
   3. last_price <= current_stop              -> FULL_EXIT (protective; highest live priority)
+  3.5 INITIAL_RISK & price < tp1 & MFE>=arm_r-> TRAIL (arm breakeven, pre-TP1 giveback guard, R2-c)
   4. INITIAL_RISK & price >= entry+tp1_r*R   -> PARTIAL_EXIT tp1 + raise stop to breakeven
   5. TP1_LOCKED  & price >= entry+tp2_r*R    -> PARTIAL_EXIT tp2 + begin trailing -> RUNNER
   6. RUNNER & trail raises the stop          -> TRAIL
@@ -32,7 +33,7 @@ from engine.position.models import (
     PositionAction,
     PositionState,
 )
-from engine.position.stop_manager import breakeven_stop, trail_stop
+from engine.position.stop_manager import arm_breakeven_stop, breakeven_stop, trail_stop
 from engine.position.take_profit_manager import scale_out_qty, tp_target
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
@@ -94,6 +95,27 @@ class PositionManager:
                 new_stop=position.current_stop, new_qty=0, new_high=new_high,
                 new_state=PositionState.EXITED,
             )
+
+        # 3.5 R2-c arm breakeven (pre-TP1 giveback protection) — INITIAL_RISK only, BETWEEN the
+        # protective check and the TP1 ladder. Once the current-tick-inclusive MFE reaches arm_r R,
+        # raise the stop to entry+lock_r*R (raise-only clamped in arm_breakeven_stop). It does NOT
+        # preempt TP1: only arms while price < the TP1 target (giveback-before-TP1 non-preemption,
+        # flow/09 §3.5-5) so a tick that clears TP1 falls straight through to branch 4. No SELL (stop
+        # raise only) → PositionAction.TRAIL / reason="breakeven_armed". mfe_r uses only values already
+        # computed (new_high, entry, r) — no new feed/IO. r > 0 by Position 계약; new_high >= entry so
+        # mfe_r >= 0 (arm_breakeven_stop's contract).
+        if position.state == PositionState.INITIAL_RISK and price < tp_target(entry, r, p.tp1_r):
+            mfe_r = (new_high - entry) / r
+            armed = arm_breakeven_stop(
+                position.current_stop, entry, r, mfe_r, p.arm_r, p.lock_r,
+            )
+            if armed > position.current_stop:
+                return self._result(
+                    position, PositionAction.TRAIL, reason="breakeven_armed",
+                    exit_qty=0, exit_price=None, new_stop=armed,
+                    new_qty=position.qty_open, new_high=new_high,
+                    new_state=PositionState.INITIAL_RISK,
+                )
 
         # 4. TP1: partial out + raise stop to breakeven
         if position.state == PositionState.INITIAL_RISK:

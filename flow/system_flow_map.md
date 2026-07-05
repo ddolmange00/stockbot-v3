@@ -75,9 +75,9 @@
 | 04 ranking_scenario | → RankedCandidate[]+scenario | ✅ rank 가동 · 🔶 day/swing 분리 점수 산출됨(`candidate_ranker.py:220-221`)이나 정렬키는 scout_score(선별 미구동) |
 | 05 boundary | → candidates/*.json | ✅ atomic·provenance·quarantine·_FORBIDDEN_FIELDS(`candidate_schema.py:146`) · ◻ manifest/PIT 헤더 잔여(cutoff_ts) |
 | 06 activation_watch | → WatchResult | ✅ activation→watch→trigger 관통 |
-| 07 risk_allocation | → RiskResult+SizingResult | ✅ per-order 하드블록 15종(`risk_engine.py:162-391`)·고정-R 사이징 · ◻ **포트폴리오 총-R(heat) 캡 미집행**(§3 S2) · ◻ Allocator 소비자 0 |
+| 07 risk_allocation | → RiskResult+SizingResult | ✅ per-order 하드블록 16종(`risk_engine.py`·R2-b PORTFOLIO_HEAT 추가)·고정-R 사이징·✅ 포트폴리오 총-R(heat) 진입 게이트 캡(R2-b) · ◻ allocate_portfolio 풀소비(AB-0008) |
 | 08 entry_execution | → 주문 제출 | ✅ order_tick 4-phase(SYNC/PROTECT/ASSESS/ENTRY `order_loop.py:3188`) · 🔶 사다리(tranche)는 shadow만 |
-| 09 position_management | → ManageResult | ✅ stop→TP1→TP2→trail 순수 decider · ◻ time_stop 미배선(호출자 0) · ◻ arm_breakeven 미배선(§3 S2) |
+| 09 position_management | → ManageResult | ✅ stop→(arm_breakeven 0.75R·R2-c)→TP1→TP2→trail decider · ◻ time_stop 미배선(호출자 0) |
 | 10 exit_attribution | → TradeJournal | ✅ trade_events 저널·closed_trades·cohort_report 실가동(launchd 03:00) · 🔶 exit_reason 라벨 편향 1건(§11-F8) |
 | 11 measurement_promotion | → 환류 | ◻ **미폐합** — cohort→04 가중 환류 없음·factor_snapshot write-only·improvement_loop 소비자 0 (§3 S2) |
 | 12 time_orchestration | → job 산출물 | ✅ 스캔 4-job + observe(shadow)·order 루프 가동 · 단일 스레드 5s 폴링(§3 관찰) |
@@ -101,9 +101,9 @@ fail-closed) ② honest-None(미구현 신호 날조 0) ③ 테이블 주도 SSO
 ### 3.2 결함 등록부 (신규 감사 — file:line 실증)
 
 **S1 (실자본 전 필수 해결)**
-- **F1 무인 방어 공백**: daily-loss(2%)·DD(8%) 돌파 = 알림+신규진입 차단뿐. `KillSwitch.activate` 프로덕션
-  호출자 0 · 포트폴리오 강제청산 경로 없음(`order_loop.py:2858,2954` "NOT auto-tripped"). 무인 급락에서
-  개별 합성스톱이 유일 방어. → §4-A3.
+- **F1 무인 방어 공백 ✅ R2 해소**: daily-loss(2%)·DD(8%) 돌파 시 루프층 auto-kill 이 `KillSwitch.activate`
+  를 호출(env `AUTO_KILL_ON_BREACH` 기본 true·breach→activate→다음 틱 read_active True 왕복·해제 수동).
+  포트폴리오 강제청산은 여전히 미배선(청산=자본보존, 차단 무관)이나 신규진입 동결은 자동. → §4-A3 R2.
 
 **S2 (설계 결함·누락)**
 - **F2 primary=allowed_playbooks[0] 단일 소비**(6개 사이트: `watcher.py:160`·`conviction.py:128`·
@@ -121,8 +121,8 @@ fail-closed) ② honest-None(미구현 신호 날조 0) ③ 테이블 주도 SSO
 - **F6 단일시장 가정 + KRW baking**: route/registry/vote/측정에 market 차원 없음 · core contract에
   `market_cap_krw`/`turnover_krw` 각인(`scanner_models.py:23,34`·`candidate_schema.py:270`). us_flow 선결.
   → §4-A5.
-- 기타 S2: arm_breakeven 미배선(+1R→−1R 반납 구간 개방·`stop_manager.py:37` 호출자 0) · time_stop 미배선 ·
-  총-R heat 캡 미집행(`portfolio_allocator.py:76` 소비자 0·AB-0008) · KIS 주문 어댑터 위치 비정합
+- 기타 S2: ~~arm_breakeven 미배선~~(✅ R2-c 배선·position_manager 분기 3.5) · time_stop 미배선 ·
+  ~~총-R heat 캡 미집행~~(✅ R2-b 진입 게이트 캡·allocate_portfolio 풀소비만 AB-0008 잔여) · KIS 주문 어댑터 위치 비정합
   (`engine/entry/execution/kis_order_client.py` — shared/kis 밖) · thesis_classifier 매핑이 레지스트리 파생
   밖(신규 전략 시 무효화조건 0으로 진입하는 드리프트 비대칭) · ENRICH 드리프트 무가드 · 라이브 reject 판정
   EOD-only 오염 basis.
@@ -168,12 +168,16 @@ order_loop(실주문)와 ShadowBook(반사실 체결)은 **집행 어댑터**로
   감사 실증) + v3_trader shim 상향 import 4건 청산.
 - 완료 정의: 토스 어댑터(또는 KIS 해외 어댑터)를 **order_loop 무수정**으로 주입 가능.
 
-### A3. 안전 거버너 완성 (F1) ◻ — 실자본 게이트
-- daily-loss/DD 돌파 시 `KillSwitch.activate` 자동 발동(`_tick_assess` breach 지점 — 신규진입은 이미 차단되어
-  최소 회귀) + 강제 flatten 경로는 별도 승인 게이트(청산은 kill 무차단 불변식과 정합).
-- 포트폴리오 총-R(heat) 캡 배선(portfolio_allocator 소비 시작·AB-0008) — L2 소속.
-- arm_breakeven_stop 배선(기작성 함수·shadow 먼저 — +1R 반납 누수 폐쇄).
-- **이 축 전부 완료 전 실자본 점화 금지**(§10 체크리스트).
+### A3. 안전 거버너 완성 (F1) ✅ R2 — 실자본 게이트
+- ✅ daily-loss/DD 돌파 시 `KillSwitch.activate` 자동 발동 = **루프층**(order_loop 메인 while·env
+  AUTO_KILL_ON_BREACH 기본 true·breach→activate→다음 틱 read 왕복). 신규진입은 이미 RiskEngine 차단·kill 은
+  다음 틱부터 동결(해제 수동). 강제 flatten 경로는 여전히 별도 승인 게이트(청산은 kill 무차단 불변식과 정합).
+- ✅ 포트폴리오 총-R(heat) 캡 = RiskEngine 16번째 하드블록 `PORTFOLIO_HEAT`(진입 게이트·shadow 미러). 단
+  allocate_portfolio 풀-heat 소비(cap-dict·throttle·AB-0008)는 별도 슬라이스(L2·이번 = 진입 게이트 캡만).
+- ✅ arm_breakeven_stop 배선(position_manager 분기 3.5·INITIAL_RISK·pre-TP1·live+shadow 자동 파급 —
+  +1R 반납 누수 폐쇄). arm_r=0.75 는 미검증 prior(shadow 조정·원칙 G).
+- **이 축 전부 완료 전 실자본 점화 금지**(§10 체크리스트) — R2 로 auto-kill·heat·arm 3부품 배선 완료,
+  잔여 = arm_r shadow 조정·allocate_portfolio 풀소비·강제 flatten 승인.
 
 ### A4. 학습 폐회로 폐합 (F5) ◻ — prior-first의 후반부
 ```
@@ -217,7 +221,7 @@ trade_events(✅) → closed_trades(✅) → cohort_report(✅ 평일 03:00) →
   자본배분 = 리스크·엣지·레짐·드로다운(최근 P&L 추종 금지) · 승격 = 비대칭(승자만).
 
 **안전 (L2 — 전략-불문)**
-- 계좌단위 GLOBAL: kill·gross cap·daily-loss·naked guard·종목별 합산 노출 cap(+총-R heat cap ◻ §4-A3).
+- 계좌단위 GLOBAL: kill(+auto-kill R2-a)·gross cap·daily-loss·naked guard·종목별 합산 노출 cap·총-R heat cap(R2-b).
 - 하드블록은 안전+진짜 쓰레기만 — 전략 신호는 전부 소프트 가중(하드차단 금지).
 
 ---
@@ -346,14 +350,18 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 1bit 불변 기계증명.
 
 **실자본 점화 체크리스트(누적 SSOT — 여기가 유일 목록)**:
-- [ ] §4-A3 안전 거버너 완성(auto kill·heat cap·arm_breakeven)
+- [x] §4-A3 안전 거버너 완성(auto kill·heat cap·arm_breakeven) — R2 구현(order_loop 루프층 auto-kill·
+      RiskEngine 16번째 하드블록 PORTFOLIO_HEAT·position_manager arm_breakeven 배선·shadow 미러). arm_r=0.75
+      는 미검증 prior(shadow 조정)·allocate_portfolio 풀-heat 소비(AB-0008)는 별도 슬라이스.
 - [ ] 구버전 in-flight LIMIT strategy_id 전수(R1 검수 S3-4)
 - [ ] live order_loop strategy-less 진입 미러 검토(shadow f6d94cc 동형 — 7/03 검수 S3-①)
 - [ ] anticipatory state live 영속(durable)
 - [ ] KIS transport 명시 timeout 실증(감사 미확인 — 단일 스레드에서 hang=스톱 마비)
 - [ ] live fill 시 structure_lo 재가드(유리 슬리피지로 fill<structure_lo<결정가 극단 시 첫 폴 breach —
       S02 재검 이월 2026-07-05·`order_loop.py:2263` decision.structure_lo verbatim 운반)
-- [ ] shadow kill_switch 미참조의 명시 결정(참조 or by-design lock)
+- [x] shadow kill_switch 미참조의 명시 결정 = **by-design lock**(R2-a): shadow `_entry_risk_gate_blocked`
+      가 breach 시 진입을 이미 차단(auto-kill 효과 보유)하므로 kill 파일 추종은 측정 수집까지 정지 —
+      미참조 유지가 데이터 관점 정합(1줄 가역). live-only auto-kill.
 - [ ] paper 경로 D1/D2 동형 배선(가동 시)
 - [ ] 검수: order-path 렌즈 최상 + `self-reviewed, no cross-model` 잔여위험 명시
 
@@ -379,7 +387,7 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 ### 11.2 신규 감사 findings (2026-07-05 — §3.2 상세의 등록부 항목화)
 | # | 요지 | 심각도 | 귀속 |
 |---|---|---|---|
-| F1 | 무인 방어 공백(auto kill 부재) | S1 | §4-A3 |
+| ~~F1~~ | ~~무인 방어 공백(auto kill 부재)~~ **✅ R2 해소**(루프층 auto-kill·env AUTO_KILL_ON_BREACH 기본 true·breach→activate→next-tick read 왕복·해제 수동) | ~~S1~~ | §4-A3 R2 |
 | F2 | primary[0] 단일 소비·스윙 EOD 탈취 | S2 | §7 sleeve-aware primary |
 | F3 | live/shadow 이중 엔진 발산 | S2 | §4-A1 |
 | F4 | submit측 브로커 추상화 부재 | S2 | §4-A2 |
@@ -390,8 +398,8 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 | F9 | thesis_classifier 매핑 레지스트리 파생 밖 | S2 | 13 plan |
 | F10 | ENRICH 드리프트 무가드 | S3 | 02 plan |
 | F11 | 라이브 reject 판정 EOD-only 오염 basis | S2 | 11 plan |
-| F12 | inert 훅(manage/grade_risk_mult 값 0)·time_stop/arm_breakeven 미배선 | S2 | 13/09 plan |
-| F13 | shadow kill_switch 미참조·anticipatory manage-tick 스킵·candidate_types[0] 미정렬·shim 상향 import 4건·KIS timeout 미확인·공휴일 캘린더·premarket breadth·theme_cluster dormant·family_scores 죽은 계층·factor_snapshot write-only | S3 | 각 stage plan |
+| F12 | inert 훅(manage/grade_risk_mult 값 0)·time_stop 미배선(arm_breakeven ✅ R2-c 배선) | S2 | 13/09 plan |
+| F13 | shadow kill_switch 미참조(✅ R2-a by-design lock 결정)·anticipatory manage-tick 스킵·candidate_types[0] 미정렬·shim 상향 import 4건·KIS timeout 미확인·공휴일 캘린더·premarket breadth·theme_cluster dormant·family_scores 죽은 계층·factor_snapshot write-only | S3 | 각 stage plan |
 
 ---
 
