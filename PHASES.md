@@ -1,6 +1,6 @@
 # STOCKBOT V3 — Phase 진행도 (한눈에)
 
-> 이 파일 = **뼈대 통합 트랙 진행도**(한눈에). 뼈대 SSOT = [`flow/00_OVERVIEW.md`](flow/00_OVERVIEW.md).
+> 이 파일 = **뼈대 통합 트랙 진행도**(한눈에). 뼈대 SSOT = [`flow/system_flow_map.md`](flow/system_flow_map.md).
 > 진행 커서(이번 턴·baseline) = `aibrain/state/STATUS.md`. 완료 근거·과거 트랙 = [`docs/phases_archive.md`](docs/phases_archive.md).
 > 마지막 업데이트: 2026-07-03 (전략 아키텍처 재정립 R-트랙 신설 — 구조설계 확정). 표 = STATUS.md가 명시 assert한 완료만 반영.
 
@@ -8,11 +8,11 @@
 
 **이론적으로 최고 수익률을 내는 한국주식 자동매매 시스템.**
 방법 = 안전·관찰-선행 절차주의 폐기 → **뼈대를 이론-완벽하게 설계·통합 → 갈아엎기 → 봇 돌리며 세부 수치만 사후 튜닝**.
-(직전 measure-first 게이트·SHADOW 선행·order-path 후순위·attended 점화 절차주의 폐기. 상세 = `flow/00_OVERVIEW.md §0`.)
+(직전 measure-first 게이트·SHADOW 선행·order-path 후순위·attended 점화 절차주의 폐기. 상세 = `flow/system_flow_map.md §0`.)
 
 ## 📍 SSOT 인덱스 — 어디를 보나
 
-- **뼈대 마스터플랜(SSOT)** = `flow/00_OVERVIEW.md` (뼈대 지도·진단·통합 순서·워크플로우·골든 불변식)
+- **시스템 최종설계(SSOT)** = `flow/system_flow_map.md` (전체 지도·감사·불변식·로드맵 — 2026-07-05 재편, stage 세부 = `flow/NN_*/plan.md`)
 - **stage별 자료조사** = `flow/NN_stage/research/` · **구현계획** = `flow/NN_stage/plan/`
 - **진행 커서·baseline** = `aibrain/state/STATUS.md` (sync_claude_cursor.py가 CLAUDE §1 미러)
 - **완료 근거·과거 P1–P9 트랙** = `docs/phases_archive.md` (보존) · 상세 작업계약 = `docs/phases_detail.md`

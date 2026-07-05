@@ -1,4 +1,4 @@
-"""Cohort 측정 리포트 — trade_events 원장 → setup_archetype별 net-R 코호트 스냅샷 (flow/10 D3·DATA_LIFECYCLE §5).
+"""Cohort 측정 리포트 — trade_events 원장 → setup_archetype별 net-R 코호트 스냅샷 (flow/10_exit_attribution/plan.md D3).
 
 학습루프 마지막 고리의 *측정·리포트* 절반: append-only ``trade_events.jsonl`` 을 읽어
 :func:`build_closed_trades` 로 페어링하고 :func:`build_cohort_stats`(flat shrinkage)로 setup별 기대

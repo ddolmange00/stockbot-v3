@@ -94,7 +94,7 @@ RISK_FLAGS = frozenset({
 # ⚠️ 전부 LABEL/계약이지 SCORE 아님 — 랭킹·사이징에 영향 없음(원칙 G). 트레이더는 알려진 값만
 # 소비(드리프트·오타 방지). 초기 어휘이며 매매 철학에 따라 확장 가능(대표님 승인 2026-06-14).
 STYLES = frozenset({"DAY", "SWING"})
-# Multi-Sleeve Book (2026-06-23, flow/MULTI_SLEEVE_BOOK.md §4-A): the *sleeve* dimension.
+# Multi-Sleeve Book (2026-06-23, 현 flow/system_flow_map.md §7): the *sleeve* dimension.
 # ⚠️ NOT the same axis as STYLE. STYLE is the scanner's single primary setup classification
 # (DAY|SWING, _derive_style collapses candidate_types to one). SLEEVE is the trading-team
 # dimension — which independent sleeve(s) MAY act on this candidate. A candidate is routed to a

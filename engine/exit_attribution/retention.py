@@ -57,12 +57,12 @@ class RetentionPolicy:
                 )
 
 
-# trade_events: 무한 보존·90일 後 압축만(감사필수·삭제 금지). DATA_LIFECYCLE §5 D4 표.
+# trade_events: 무한 보존·90일 後 압축만(감사필수·삭제 금지). flow/10_exit_attribution/plan.md retention 표.
 TRADE_EVENTS_POLICY = RetentionPolicy(
     stem=TRADE_EVENTS_STEM, compress_after_days=90, delete_after_days=None
 )
 # risk_score·rvol_band: 동적 임계 텔레메트리(30-90일·raw drop 허용). DynamicThresholdTracker 는 rolling
-# window 라 최근 미압축 파티션만 읽음 → 30d後 압축·90d後 삭제가 임계 계산에 영향 없음(plan §4·DATA_LIFECYCLE §5).
+# window 라 최근 미압축 파티션만 읽음 → 30d後 압축·90d後 삭제가 임계 계산에 영향 없음(flow/10_exit_attribution/plan.md retention).
 RISK_SCORE_POLICY = RetentionPolicy(
     stem="risk_score_log", compress_after_days=30, delete_after_days=90
 )

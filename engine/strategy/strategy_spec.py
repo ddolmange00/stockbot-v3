@@ -79,7 +79,7 @@ class StrategySpec:
             )
 
 
-# 카탈로그 SSOT = flow/13_strategies/00_OVERVIEW.md §2 (S01~S08). playbook→전략 매핑은 유일해야
+# 카탈로그 SSOT = flow/13_strategies/plan.md (S01~S08). playbook→전략 매핑은 유일해야
 # 하며(아래 역인덱스가 중복 시 import 시점 fail-loud), 9개 playbook 전부가 정확히 한 전략에 속한다.
 STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 단타(intraday) 전략 = eod_flatten=True(15:19 하드컷). S03 은 단타/스윙 눌림을 분리(S01-Q2 결정):

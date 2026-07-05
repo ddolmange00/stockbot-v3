@@ -20,7 +20,7 @@
 > `AUTHORITY.md`→`state/STATUS.md`→최근 `state/JOURNAL/`, 그 다음 boot pre-flight
 > `.venv/bin/python scripts/aibrain/validate_state.py` + `manifest.py --verify`). **평소엔 위 ⛔ 대로 대기**(읽기만,
 > 추정 브리핑 금지와 정합). backlog SSOT=`aibrain/state/backlog/AB-*.md`(남은 마이그레이션 T3-T7 추적).
-> 현 트랙=**뼈대 통합**(`flow/00_OVERVIEW.md` SSOT — 이론-완벽 설계 먼저 → 갈아엎기 → 봇 가동 후 사후 튜닝, 목표=**수익 최대화**). 봇 가동·측정은 뼈대 완성 후. 엔진(`aibrain/engine/*`) 자율수정 금지.
+> 현 트랙=**뼈대 통합**(`flow/system_flow_map.md` SSOT — 이론-완벽 설계 먼저 → 갈아엎기 → 봇 가동 후 사후 튜닝, 목표=**수익 최대화**). 봇 가동·측정은 뼈대 완성 후. 엔진(`aibrain/engine/*`) 자율수정 금지.
 
 ---
 
@@ -55,7 +55,24 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅ — S01~S08 전략 채우기 착수]**
+현재: **[2026-07-05 시스템 최종 아키텍처 재설계·검증(/goal-lock attended) ✅ — flow 재편: system_flow_map 단일 SSOT + us_flow 신설]**
+6축 전면 감사(자체 정독 + 병렬 5: 스캔측·트레이더측·드리프트·V2 미장자산·미장 외부조사) → 판정: 골격(3계층·
+12 stage·PIT 규율)은 건강 — 갈아엎기 아닌 **교정 5축**(A1 결정핵 SSOT=live/shadow 이중엔진 해소 · A2 브로커
+submit Protocol=토스/미장 선결 · A3 안전 거버너=auto kill+heat cap+arm_breakeven · A4 학습 폐회로 폐합 ·
+A5 market 1급화). 결함 등록부 F1~F13(**S1 = 무인 방어 공백**: KillSwitch.activate 프로덕션 호출자 0·강제청산
+경로 부재) + 구 MIGRATION §5b 12건 승계(system_flow_map §11). 드리프트 정직화: §8 관통형태 대부분 ◻ 목표형
+(blended-RR 코드 0건·Triple-Barrier/setup별 청산 미배선·manage/grade_risk_mult 훅 값 0=inert) ↔ 역방향 stale
+(cohort/retention launchd 평일 03:00/03:30 가동 중·day/swing 점수 산출 중·S02 개방됨). **문서 재편**: 최상위
+설계 5종+stage plan/·research/ 102파일 → `flow/system_flow_map.md`(§0~§13 단일 최종설계) + stage별
+plan.md/research.md 26파일로 흡수 후 git rm(출처 URL 119/119 기계검증 승계·git 이력 보존·잔존참조 0).
+**us_flow/ 신설**(미장 독립 시스템 plan+research — KIS 해외 API 1순위·매수 지정가-only·롱온리 강제·PDT 폐지
+확인(FINRA 2026-06-04)·V2 postmortem(PENDING 오해석 DD-15.9% NO-GO) 요건 승계·probe 5건 선행). 검수: REFUTE
+1기 실질 0건(✅/◻ 마킹·file:line 전수 일치·"매일"→"평일" 정밀화 1건 반영)·pytest 4878 passed 2 skipped 무변·
+ruff clean. 코드 접촉 = 삭제 문서 포인터 주석 6파일뿐(거동 무변 기계증명). self-reviewed, no cross-model.
+**다음 우선순위(system_flow_map §12 로드맵)**: ①R1 = S01~S08 전략 채우기 + F2 sleeve-aware primary + inert
+훅 실값(현행 트랙 계속) ②R2 안전 거버너(F1·실자본 게이트) ③R3 결정핵 SSOT ④us_flow U0 probe 5건.
+─────────────────────────────────────────
+**[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀
 타이밍축)·**2축 후보평면**(質×타이밍, A/B/C/D discrete 박스 대신 연속 스코어)·**조건부 플레이북**(발동조건=스캔
 /골격=시나리오/트리거=실행 3계층 관통)·스윙우선·sleeve 진입시확정 재분류금지·단타 RR=고정타겟 대신 구조손절
@@ -131,25 +148,6 @@ pytest 4744→4876(+132)·전 커밋 green·검수 = v3-safety(fable) 라운드 
 **다음 = 이 구조 위에서 S01~S08 전략 카탈로그 채우기(prior-first·S01 Q3/Q4 잔여부터) + 라이브 점화
 체크리스트 2건(in-flight LIMIT strategy_id 전수·anticipatory live 영속) 유지.**
 
-**[2026-07-03 0순위 shadow 좀비 만석 해소 ✅ — 데이터 수집 재개 (브리핑+검수 세션)]**
-대표님 브리핑 지시(전략 적용 설계 기반 시스템 전면 브리핑+문제점 발굴) → 다관점 적대검수(31에이전트·
-19 findings S2:9 S3:10·order-path S0/S1 **0**) + 런타임 실측으로 **최우선 결함=운영 정체** 적발: shadow book
-이 6/30 진입 strategy_id=None 포지션 5개로 MAX_POSITIONS(5) 만석 → would_trigger 93회/일 전부 hard-block →
-나흘째 trade_events 0(prior-first 데이터 수집 정지). 근본원인=strategy_id=None 은 eod_flatten·anticipatory·
-전략 manage 어느 청산정책도 못받아 좀비화(스톱 미도달 시 무한보유)+`_restore` 가 재시작마다 무조건 복원.
-**수정(`f6d94cc`·shadow 전용·order_loop/risk/kill 무접촉)**: `_open` resolve_strategy None→진입거부(부작용
-이전=오염0)·`_restore` strategy_id=None→evict. 불변식=shadow book은 관리가능(strategy_id 있는) 포지션만
-보유(진입·복원 양쪽 강제). 검수 v3-safety **PROVISIONAL-PASS(S0/S1/S2 0·불변식1-6 TRUE·self-narrow 교차
-일치)**·S3 2건(①shadow-live divergence=live order_loop 은 strategy-less 진입 허용·실전도달불가[writer/schema/
-registry 게이팅]·**라이브 점화 前 order_loop 미러 검토 항목** ②evict 주석 정확화 반영). 신규 4테스트·pytest
-4740→4744·lint clean. **재시작 실증**: 5좀비 evict 로그·신규 007610 진입·`trade_events-2026-07-03.jsonl` 생성
-(수집 재개). self-reviewed, no cross-model. **다음 우선순위(브리핑 §6)**: ①shadow-live 충실도 비대칭 5건
-(daily-loss realized-only·nominal equity·gross cost-basis·anticipatory streak 비영속·low_liquidity 미러 안함)
-②counterfactual EV 판정기 구현(D1 ANTICIPATORY vs STOP_HIT net-R 비교=설계의 유일판정자인데 코드 부재)
-③order-path 잠복(eod_flatten_due 상한 부재·structure_lo≥entry 시 anticipatory unguarded) ④D3 사다리.
-
-
-─────────────────────────────────────────
 > **완료 트랙 history 는 커서에 남기지 않는다(2026-07-02 컨텍스트 다이어트).**
 > 2026-06-20~2026-06-30 완료 블록(engine/ 12단계 갈아엎기·multi-sleeve·DATA_LIFECYCLE D0~D7·대시보드 재설계·
 > 진입게이트 슬라이스 1~2.6·뼈대 substrate)= `docs/phases_archive.md` "## aibrain STATUS 커서 아카이브" 로 verbatim 이관.
@@ -173,7 +171,7 @@ registry 게이팅]·**라이브 점화 前 order_loop 미러 검토 항목** �
 
 ## 다음 시드
 - 고정 우선순위(LOOP ④): owner-pinned > safety/실거래 > failing checks > blocker > impact backlog.
-- 현 우선순위: ①**알파-살 A graded conviction 딥리서치 + prior-first 이론값 채우기**(memory project-kr-alpha-flesh-track-20260630·2026-07-02 감사 5보고서=사실 기반) → ②감사 S1 즉시수정(rr_ratio 반토막·MTF 하드코딩·shadow 리스크게이트·risk_flags 계약).
+- 현 우선순위: `flow/system_flow_map.md §12` 로드맵 — ①R1 전략 채우기(S01~S08·F2 sleeve-aware primary·inert 훅 실값) ②R2 안전 거버너(F1 auto kill·heat cap·arm_breakeven=실자본 게이트) ③R3 결정핵 SSOT(이중엔진 해소) ④us_flow U0 probe.
 - 각 작업 = 자료조사→구현계획→구현→검수(자체 스택 단독·`self-reviewed, no cross-model`·⛔Codex)→보완→재검수. prior-first: 이론값으로 채워 shadow 가동·조정([[feedback-kill-measure-first-20260702]]). 실자본만 shadow 성과 후.
 
 ## 승인 대기
@@ -184,7 +182,7 @@ registry 게이팅]·**라이브 점화 前 order_loop 미러 검토 항목** �
 
 ## 2. Phase 로드맵
 
-> **현 진행 = 뼈대 통합 12단계** → `PHASES.md` + [`flow/00_OVERVIEW.md`](flow/00_OVERVIEW.md)(SSOT). 봇 가동·실자본은 뼈대 완성 후.
+> **현 진행 = 뼈대 통합 12단계** → `PHASES.md` + [`flow/system_flow_map.md`](flow/system_flow_map.md)(SSOT). 봇 가동·실자본은 뼈대 완성 후.
 > 과거 아키텍처 빌드 Phase 0–6(common→discord→trader→paper→dashboard→OSM→prod)=완료/이관 → `docs/phases_archive.md`.
 
 ---

@@ -2,7 +2,7 @@
 
 The Gen1 ``TradingLoop`` orchestrator + its ``EventLogWriter`` event-log sink were live-dead
 (never instantiated in production — the live trader is ``engine.orchestration.runtime.order_loop``)
-and retired in D6 (DATA_LIFECYCLE §5 D6, 2026-06-29). The learning loop now records via Gen2
+and retired in D6 (2026-06-29 — now flow/10_exit_attribution/plan.md). The learning loop now records via Gen2
 ``trade_events.jsonl`` (TradeJournalSink / ShadowBook → build_closed_trades).
 
 ``LoopParams`` survives because the live ``order_loop`` still imports it for its neutral

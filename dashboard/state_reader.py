@@ -5,7 +5,7 @@
     same offline fallback (a stale half-written file must not take the dashboard down).
 
 The Gen1 event-log readers (orders / merged-events, from paper_order_log etc.) were retired
-in D6 (DATA_LIFECYCLE §5 D6, 2026-06-29): the Gen1 ``EventLogWriter`` was live-dead so those
+in D6 (2026-06-29 — now flow/10_exit_attribution/plan.md): the Gen1 ``EventLogWriter`` was live-dead so those
 panels were permanently empty, and the dashboard's real-trade (counterfactual) performance now
 comes from Gen2 ``trade_events`` via ``dashboard.shadow_perf_reader.ShadowPerfReader``. This is a
 one-way consumer dependency (dashboard -> engine), not the forbidden v3_discord <-> v3_trader coupling.
