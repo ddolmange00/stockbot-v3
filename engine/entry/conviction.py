@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from engine.activation.activation.rvol_band import RvolBand
 from engine.shared.contracts.candidate_schema import CandidateItem
-from engine.strategy.strategy_spec import resolve_strategy
+from engine.strategy.strategy_spec import resolve_strategy, select_primary_playbook
 
 # 종목 추세 태그(trend_state_engine·adapters/cohort.py votes 리터럴과 정합 — 드리프트 가드 테스트).
 _TAG_TREND_UP = "STOCK_TREND_UPTREND"
@@ -125,7 +125,8 @@ def grade_entry(
             ext = -1
     inputs["extension"] = ext
 
-    spec = resolve_strategy(candidate.allowed_playbooks[0]) if candidate.allowed_playbooks else None
+    _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+    spec = resolve_strategy(_primary_pb) if _primary_pb else None
     score = sum(inputs.values())
     if score >= p.grade_a_min:
         grade = "A"

@@ -27,7 +27,7 @@ from engine.activation.watch.models import Archetype, WatchResult
 from engine.entry.entry_decider import TriggerIntent
 from engine.shared.contracts.candidate_schema import CandidateItem, KeyLevels
 from engine.shared.contracts.feed_models import PriceSnapshot
-from engine.strategy.strategy_spec import derive_watcher_spec
+from engine.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 
 _RECLAIM = Archetype.RECLAIM
 _PULLBACK = Archetype.PULLBACK
@@ -157,8 +157,8 @@ class Watcher:
         if not candidate.allowed_playbooks:
             return _WATCH_NONE
 
-        primary = candidate.allowed_playbooks[0]
-        spec = _PLAYBOOK_SPEC.get(primary)
+        primary = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        spec = _PLAYBOOK_SPEC.get(primary) if primary is not None else None
         if spec is None:
             return _WATCH_NONE
 

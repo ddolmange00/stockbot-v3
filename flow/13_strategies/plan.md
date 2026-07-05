@@ -103,6 +103,79 @@ R0(문서 정지)·R5(system_flow_map 흡수)는 문서작업. 검수 = v3-safet
 
 ## 8. 다음 우선순위
 
-① F2 sleeve-aware primary 소비(allowed_playbooks[0]-only 해소) → ② F12 inert 훅 실값 채움(S01~S08
+~~① F2 sleeve-aware primary~~ ✅ 완료(2026-07-05·§9.6) → ② F12 inert 훅 실값 채움(S01~S08
 prior-first: research→plan→구현→shadow→cohort 조정→result 박제) → ③ F9 thesis 매핑 파생 흡수 →
-④ S01 Q3 측정 축 + result 박제 → ⑤ RECLAIM/PULLBACK 실후보 등장 shadow 확인.
+④ S01 Q3 측정 축 + result 박제 → ⑤ RECLAIM/PULLBACK + 스윙우선 divergence 표본 shadow 확인(§9.6 측정축).
+
+## 9. 구현 스펙 — F2 sleeve-aware primary (2026-07-05 설계 확정 · 실측 = 16사이트 전수)
+
+> **근본원인(실데이터 확정)**: `PLAYBOOK_ORDER`가 INTRADAY_*를 SWING_* 앞에 두는 결정론 enumeration이라
+> (`candidate_schema.py:43-53`·정렬 집행 `candidate_ranker.py:301-302`), 장중 스캔에서 INTRADAY 계열이
+> emit되면 `style="SWING"` 후보도 `[0]`에 탈취된다 — 006040·241710 실값: `allowed_playbooks=
+> ["INTRADAY_ORB","SWING_BREAKOUT"]`·`style="SWING"` → ORB(eod_flatten=True)로 스탬프 → 스윙 강제청산.
+> **해법 = 정렬 불변 + 소비측 선택 함수**: 스윙우선(대표님 7/4 확정)을 순수함수 1곳에 코드화.
+
+### 9.1 신규 순수함수 (engine/strategy/strategy_spec.py — L1 소속)
+```python
+def select_primary_playbook(allowed_playbooks: Sequence[str], *, style: str | None) -> str | None:
+    """sleeve-aware primary 선택. style=SWING이면 첫 SWING_* playbook(리스트 순서 유지),
+    그 외(None/DAY/SWING_* 부재)는 기존 [0] — 단일-playbook·비스윙 후보는 byte-identical."""
+    if not allowed_playbooks: return None
+    if style == "SWING":
+        for pb in allowed_playbooks:
+            if pb.startswith("SWING_"): return pb
+    return allowed_playbooks[0]
+```
+
+### 9.2 소비 수렴 (16사이트 실측 — 실행측 11 + 생산측 1 + provenance 4)
+- **candidate-보유 실행측 11**: `watcher.py:160` · `conviction.py:128` · `order_loop.py:2071,2078,2141`
+  (한 틱 내 3회 → 지역변수 1회 계산 재사용) · `strategy_disabled`(`strategy_spec.py:230` — 시그니처
+  `(candidate_playbooks, disabled, *, style=None)` 확장·내부 select 사용. 콜사이트 `order_loop:1986`·
+  `observe_loop:973`은 `strategy_disabled(candidate.allowed_playbooks, ..., style=candidate.style)` —
+  기존 소스 문자열 핀 `"strategy_disabled(candidate.allowed_playbooks"` 유지됨) · `observe_loop.py:870,959` ·
+  `shadow_lifecycle.py:669`(consider_arm_limit)·`:798`(consider_plan_entry).
+- **스캐너 생산측 1**: `thesis_classifier.py:204` — style 도출(`_derive_style`은 [0] 무관·실데이터 검증)을
+  primary 선택 **앞으로** 이동 → `primary = select_primary_playbook(allowed, style=style)`.
+  thesis_type·scenario_*·측정축이 원천에서 정합. ⚠️ SWING 복수-playbook 후보의 스캐너 JSON 산출이
+  변함 = **의도된 거동 변경**(F2 해소 그 자체) — 변경 전후 diff를 테스트로 가시화.
+- **shadow provenance 4**(`_open:1105`·EOD reap `:1633,1649`·entry_snapshot `:1781` — candidate 부재):
+  `_provenance()`(`:471-479`)에 `"primary_playbook"` 키 동결 추가. 소비 4곳은 `prov.get("primary_playbook")`
+  우선, **부재(구 레코드·D7 복원) 시 기존 `[0]` fallback**(하위호환 필수).
+
+### 9.3 분기표 (테스트 필수 — F2 실패 테스트부터)
+| 케이스 | 기대 |
+|---|---|
+| allowed=[] | None |
+| 단일 [X]·style 무관 | X — byte-identical 핀 |
+| style∈{None,"DAY"}·복수 | [0] — 현행 동일 핀 |
+| **style=SWING·[INTRADAY_ORB, SWING_BREAKOUT]** (006040 실형상) | **SWING_BREAKOUT** — eod_flatten 미발동·strategy_id=S04 |
+| style=SWING·SWING_* 부재([INTRADAY_ORB]만) | [0] fallback(honest) |
+| style=SWING·[INTRADAY_VWAP_RECLAIM, SWING_PULLBACK_BUY] | SWING_PULLBACK_BUY |
+| provenance 구 레코드(primary_playbook 키 부재) | [0] fallback — D7 재시작 왕복 |
+| order/observe/shadow parity | 동일 입력 → 동일 primary·strategy_id·stop_source |
+
+### 9.4 기존 테스트 영향 (실측 §5)
+- `test_ranking_honesty.py:240`(정렬 핀) = **무변**(정렬 불변·선택은 소비측). `test_entry_authority_firewall`
+  = 무변(어휘 표면). `test_strategy_spec.py:101`(primary-only) = style=None 경로 유지 + style=SWING 케이스
+  추가로 의미 정직화. `test_shadow_lifecycle` setup_archetype 픽스처 = 단일 playbook이라 무변 예상(다중+
+  SWING 픽스처만 갱신).
+
+### 9.5 불변식·경계
+선택 순수함수 1곳(이원화 금지) · 단일-playbook byte-identical · style≠SWING 현행 동일 · D7 구 레코드
+fallback · **PLAYBOOK_ORDER·정렬 불변** · 주문 제출/리스크게이트/kill/ENABLE_TRADING/KIS 방화벽 무접촉.
+검수 = v3-safety-reviewer 1기(order_loop 접촉) → 수정 → diff 한정 재검([[feedback-deep-review-scale-20260703]]).
+
+### 9.6 구현·검수 결과 ✅ (2026-07-05)
+- **구현 완료**: 16사이트 수렴(실행 11·생산 1·provenance 동결+소비 4 fallback)·신규 테스트 6(006040 실형상
+  F2 실패 테스트부터·분기표 전 케이스·DAY 대조 byte-identical·D7 fallback). 스펙 이탈 1건 채택 =
+  `eligible_sleeves`는 raw [0] union 유지(선택 primary로 좁히면 DAY sleeve 소실 lossy — §3-J).
+- **검수 v3-safety PASS**(self-reviewed, no cross-model): 정체성 분열·D7·byte-identity·order-path 무접촉·
+  생산측 한정성 6렌즈 REFUTE 가설 5건 전부 기각. S3 3건 — ①`strategy_disabled` style 기본값 latent →
+  **즉시 폐쇄**(keyword 필수화) ②setup_archetype cohort 2026-07-05 전후 축 단절(구 라벨이 버그 — 해석 시
+  인지·차단 아님) ③style=SWING∧SWING_* 부재 → [0] fallback = honest 잔여 형상(§9.3 명시).
+- **스윙우선 근거 정직화(대표님 문답 2026-07-05)**: "스윙>단타" 명제 아님 — style 분류와 전략 정체성의
+  **정합 규칙** + 실패 모드 비대칭(스윙→단타 오배정 = 테제 강제청산 파괴 / 역방향 = 기회비용). 상황 의존의
+  완전한 답 = multi-sleeve 공존(§system_flow_map §7)·레짐 조건부 라우팅(생애주기 v2). provenance에
+  `primary_playbook`+`allowed_playbooks` 동결 = 선택이 [0]과 갈린 표본의 cohort net-R 비교로 **shadow 가
+  이 prior 를 측정·반증 가능**. 현행 유지 = owner 확정.
+- 검증: pytest **4884 passed, 2 skipped**(baseline 4878+6)·ruff clean·소스 핀 2건 잔존 확인.

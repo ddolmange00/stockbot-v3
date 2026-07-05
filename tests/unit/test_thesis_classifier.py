@@ -145,6 +145,30 @@ def test_regime_excluded_and_intraday_vocab_stamped():
     assert {"support_break_intraday", "trigger_level_break_intraday", "vwap_loss_intraday"} <= seen_inv
 
 
+def test_f2_swing_multi_playbook_primary_is_swing_not_intraday():
+    """F2(§9.2·2026-07-05): 006040 실형상 — allowed=[INTRADAY_ORB, SWING_BREAKOUT]·candidate_types 가
+    SWING 성향이면 style=SWING → primary 가 SWING_BREAKOUT(첫 SWING_*)로 선택돼 thesis/scenario 가
+    스윙 기하로 정합. [0]=INTRADAY_ORB(돌파형이나 eod_flatten) 오분류가 해소되는 것이 의도된 거동 변경."""
+    kl = KeyLevels(orb_high=79000.0, resistance=80000.0, support=74000.0, prior_high=88000.0)
+    m = _classify(
+        types=("SWING_BREAKOUT", "INTRADAY_MOMENTUM"),
+        playbooks=("INTRADAY_ORB", "SWING_BREAKOUT"),
+        kl=kl,
+    )
+    assert m.style == "SWING"
+    # scenario 진입이 SWING_BREAKOUT 기하(저항 80000)로 나온다 — INTRADAY_ORB(orb_high 79000) 아님.
+    assert m.thesis_type == "breakout_momentum_long"
+    assert m.scenario_entry == 80000.0  # resistance (SWING_BREAKOUT geometry)
+    # eligible_sleeves 는 union 유지(day·swing 공존 — F2 는 primary 만 스윙우선, 라우팅 lossy 아님)
+    assert m.eligible_sleeves == ("DAY", "SWING")
+    # 대조: candidate_types 에 SWING 이 없으면 style=DAY → [0]=INTRADAY_ORB 로 현행 불변(byte-identical).
+    m_day = _classify(
+        types=("INTRADAY_MOMENTUM",), playbooks=("INTRADAY_ORB", "SWING_BREAKOUT"), kl=kl,
+    )
+    assert m_day.style == "DAY"
+    assert m_day.scenario_entry == 79000.0  # orb_high — [0] 유지
+
+
 def test_ranking_inert_pure_function():
     # 같은 입력 → 같은 출력(결정론), 입력 객체 무변경(순수).
     types, pbs, votes = ("SWING_PULLBACK",), ("SWING_PULLBACK_BUY",), ("SECTOR_LEADING",)

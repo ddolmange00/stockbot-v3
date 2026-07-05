@@ -30,6 +30,7 @@ from engine.strategy.strategy_spec import (
     StrategySpec,
     parse_disabled_strategies,
     resolve_strategy,
+    select_primary_playbook,
     strategy_disabled,
 )
 
@@ -100,11 +101,48 @@ def test_parse_disabled_unknown_id_fails_loud():
 
 def test_strategy_disabled_primary_only():
     disabled = frozenset({"S01_orb"})
-    assert strategy_disabled(("INTRADAY_ORB",), disabled) == "S01_orb"
+    assert strategy_disabled(("INTRADAY_ORB",), disabled, style=None) == "S01_orb"
     # primary 가 아닌 뒤쪽 playbook 은 판정에 안 쓰임(watcher primary 규약과 동일)
-    assert strategy_disabled(("SWING_BREAKOUT", "INTRADAY_ORB"), disabled) is None
-    assert strategy_disabled(("INTRADAY_ORB",), frozenset()) is None
-    assert strategy_disabled((), disabled) is None
+    assert strategy_disabled(("SWING_BREAKOUT", "INTRADAY_ORB"), disabled, style=None) is None
+    assert strategy_disabled(("INTRADAY_ORB",), frozenset(), style=None) is None
+    assert strategy_disabled((), disabled, style=None) is None
+
+
+def test_strategy_disabled_style_swing_selects_swing_primary():
+    # F2(§9.2): style=SWING 후보는 sleeve-aware primary(첫 SWING_*)로 격리 판정.
+    # 006040 실형상: [INTRADAY_ORB, SWING_BREAKOUT]·SWING → S04 로 판정(S01 아님).
+    order = ("INTRADAY_ORB", "SWING_BREAKOUT")
+    assert strategy_disabled(order, frozenset({"S04_swing_breakout"}), style="SWING") == "S04_swing_breakout"
+    # style=SWING 이면 [0]의 전략(S01)은 격리 대상이 아니다(primary 가 SWING_BREAKOUT 이므로)
+    assert strategy_disabled(order, frozenset({"S01_orb"}), style="SWING") is None
+    # style=None 이면 기존 [0] 규약(byte-identical)
+    assert strategy_disabled(order, frozenset({"S01_orb"}), style=None) == "S01_orb"
+
+
+# ----------------------------------------------------------------- F2 sleeve-aware primary (§9.1/9.3)
+def test_select_primary_playbook_branch_table():
+    # §9.3 분기표 전 케이스
+    assert select_primary_playbook([], style="SWING") is None
+    assert select_primary_playbook([], style=None) is None
+    # 단일 [X]·style 무관 → X (byte-identical 핀)
+    assert select_primary_playbook(["INTRADAY_ORB"], style="SWING") == "INTRADAY_ORB"
+    assert select_primary_playbook(["INTRADAY_ORB"], style=None) == "INTRADAY_ORB"
+    assert select_primary_playbook(["SWING_BREAKOUT"], style="DAY") == "SWING_BREAKOUT"
+    # style∈{None,DAY}·복수 → [0] (현행 동일 핀)
+    assert select_primary_playbook(["INTRADAY_ORB", "SWING_BREAKOUT"], style=None) == "INTRADAY_ORB"
+    assert select_primary_playbook(["INTRADAY_ORB", "SWING_BREAKOUT"], style="DAY") == "INTRADAY_ORB"
+    # style=SWING·[INTRADAY_ORB, SWING_BREAKOUT] (006040 실형상) → SWING_BREAKOUT
+    assert select_primary_playbook(["INTRADAY_ORB", "SWING_BREAKOUT"], style="SWING") == "SWING_BREAKOUT"
+    # SWING 선택 primary 의 전략 = S04(스윙·eod_flatten 미발동)
+    _sel = select_primary_playbook(["INTRADAY_ORB", "SWING_BREAKOUT"], style="SWING")
+    assert resolve_strategy(_sel).strategy_id == "S04_swing_breakout"
+    assert resolve_strategy(_sel).eod_flatten is False
+    # style=SWING·SWING_* 부재 → [0] fallback (honest)
+    assert select_primary_playbook(["INTRADAY_ORB"], style="SWING") == "INTRADAY_ORB"
+    # style=SWING·[INTRADAY_VWAP_RECLAIM, SWING_PULLBACK_BUY] → SWING_PULLBACK_BUY (리스트 순서 유지)
+    assert select_primary_playbook(
+        ["INTRADAY_VWAP_RECLAIM", "SWING_PULLBACK_BUY"], style="SWING"
+    ) == "SWING_PULLBACK_BUY"
 
 
 # ----------------------------------------------------------------- 양 루프 veto 핀 (parity)
@@ -154,6 +192,60 @@ def test_shadow_entry_stamps_strategy_id_and_persists(tmp_path):
     # D7 왕복: 새 book 복원 후에도 strategy_id 보존
     restored = ShadowBook(tmp_path, run_id=_RUN_ID)
     assert restored.positions["005930"].position.strategy_id == "S01_orb"
+
+
+def _cand_multi(style: str | None) -> CandidateItem:
+    # 006040 실형상: INTRADAY_ORB 가 [0]이나 SWING_BREAKOUT 를 함께 보유·style 로 sleeve 결정.
+    return CandidateItem(
+        symbol="006040", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB", "SWING_BREAKOUT"),
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0, prior_high=90000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        market_cap_krw=5.0e11, style=style,
+        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
+    )
+
+
+def test_shadow_entry_swing_multi_playbook_stamps_swing_strategy(tmp_path):
+    # F2(§9.2): style=SWING → 동결 primary=SWING_BREAKOUT → strategy_id=S04(스윙·eod_flatten 미발동).
+    # [0]=INTRADAY_ORB(S01·eod_flatten) 오스탬프 및 좀비 강제청산 해소.
+    book = ShadowBook(tmp_path, run_id=_RUN_ID)
+    snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    assert book.consider_entry(_cand_multi("SWING"), snap, would_trigger=True, now=_NOW)
+    pos = book.positions["006040"].position
+    assert pos.strategy_id == "S04_swing_breakout"
+    events = []
+    for path in trade_event_partition_paths(tmp_path):
+        events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
+    # setup_archetype·feature_snapshot.strategy_id 둘 다 동결 primary 기준
+    assert snap_ev["payload"]["setup_archetype"] == "SWING_BREAKOUT"
+    assert snap_ev["payload"]["feature_snapshot"]["strategy_id"] == "S04_swing_breakout"
+
+
+def test_shadow_entry_multi_playbook_day_keeps_zeroth(tmp_path):
+    # style=DAY(SWING_* 부재 취급) → 현행 [0]=INTRADAY_ORB(S01) 불변(byte-identical 대조).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID)
+    snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
+    assert book.consider_entry(_cand_multi("DAY"), snap, would_trigger=True, now=_NOW)
+    assert book.positions["006040"].position.strategy_id == "S01_orb"
+
+
+def test_entry_snapshot_provenance_falls_back_to_zeroth_when_primary_absent(tmp_path):
+    # D7 하위호환(§9.2): 구 레코드(primary_playbook 키 부재)는 allowed_playbooks[0]로 fallback.
+    from engine.position.models import Position, PositionState
+
+    book = ShadowBook(tmp_path, run_id=_RUN_ID)
+    pos = Position(
+        run_id=_RUN_ID, symbol="006040", entry_price=72000.0, initial_stop=70000.0,
+        per_share_risk=2000.0, qty_initial=10, qty_open=10, current_stop=70000.0,
+        high_water_price=72000.0, state=PositionState.INITIAL_RISK, strategy_id="S01_orb",
+    )
+    old_prov = {"symbol": "006040", "allowed_playbooks": ["INTRADAY_ORB", "SWING_BREAKOUT"]}
+    snap = book._build_entry_snapshot(old_prov, pos, trade_id="t1", ts="2026-06-27T01:00:00+00:00")
+    assert snap.setup_archetype == "INTRADAY_ORB"  # 키 부재 → [0] fallback
 
 
 # ----------------------------------------------------------------- P4 전략별 관리 차등 훅

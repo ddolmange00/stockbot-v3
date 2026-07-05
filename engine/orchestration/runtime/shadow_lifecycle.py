@@ -13,8 +13,8 @@ EXIT_SIGNAL/TRADE_CLOSED) = D0-S2, observe_loop 패스 배선 = D0-S3.
   - **fail-soft**: emit 실패가 관찰을 죽이지 않는다(per-event try → honest 로그 + skip). 호출부(observe
     패스, D0-S3)도 전체를 try/except 로 감싼다(이중·관찰 보호 우선).
   - **honest-None / 충실한 거울**: D0 는 진입 경로만(관리·청산=S2). ``setup_archetype`` 은 shadow 가 candidate
-    를 직접 보유하므로 ``allowed_playbooks[0]`` 을 **native stamp**(order_loop sink 는 candidate 부재로 None
-    이던 것 — faithful-shadow 의 이점). 비용/net = D2 · git_sha policy_version = D5(현 None·날조 금지).
+    를 직접 보유하므로 sleeve-aware primary(F2·구 레코드 [0] fallback)를 **native stamp**(order_loop sink 는
+    candidate 부재로 None 이던 것 — faithful-shadow 의 이점). 비용/net = D2 · git_sha policy_version = D5.
 
 trade_id = ``f"{run_id}:{symbol}:{seq}"`` (재진입 = 새 seq = 새 trade_id · in-session 페어링 · cross-restart/
 swing 페어링 = D7). 종목당 동시 1 반사실 포지션(order_loop already-managed 게이트 거울).
@@ -69,7 +69,11 @@ from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.kr_tick import round_to_kr_tick
 from engine.shared.utils.time_utils import market_trading_date, utc_now
-from engine.strategy.strategy_spec import eod_flatten_enabled, resolve_strategy
+from engine.strategy.strategy_spec import (
+    eod_flatten_enabled,
+    resolve_strategy,
+    select_primary_playbook,
+)
 from engine.strategy.trade_plan import build_ladder_plan
 
 log = logging.getLogger(__name__)
@@ -472,6 +476,9 @@ class ShadowBook:
             "symbol": candidate.symbol,
             "candidate_types": list(candidate.candidate_types),
             "allowed_playbooks": list(candidate.allowed_playbooks),
+            # F2 sleeve-aware primary(§9.2): 진입 시점 동결. 소비 4곳은 이 키 우선, 부재(구 레코드·
+            # D7 복원) 시 allowed_playbooks[0] fallback(하위호환). style=SWING 후보의 스윙우선 primary 보존.
+            "primary_playbook": select_primary_playbook(candidate.allowed_playbooks, style=candidate.style),
             "market_cap_krw": candidate.market_cap_krw,
             "scenario_entry": candidate.scenario_entry,
             "scenario_stop": candidate.scenario_stop,
@@ -667,7 +674,8 @@ class ShadowBook:
         # 등록 playbook 없는 후보가 pending ARM 으로 committed 슬롯을 점유한 뒤 체결(_open)에서야 거부되면
         # 거부 *시점*이 live(제출 시점 거부, R1)와 비대칭이라 committed cap 을 헛점유한다. 여기서 선차단.
         _pbs = candidate.allowed_playbooks
-        if (resolve_strategy(str(_pbs[0])) if _pbs else None) is None:
+        _arm_primary = select_primary_playbook(_pbs, style=candidate.style)
+        if (resolve_strategy(_arm_primary) if _arm_primary else None) is None:
             log.info(
                 "shadow_arm_reject_no_strategy",
                 extra={"symbol": sym, "playbooks": [str(p) for p in _pbs]},
@@ -796,7 +804,7 @@ class ShadowBook:
         if self._committed() >= self._max_positions:
             return False
         pbs = candidate.allowed_playbooks
-        primary = str(pbs[0]) if pbs else ""
+        primary = select_primary_playbook(pbs, style=candidate.style) or ""
         if primary not in ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY"):
             return False
         if "disclosure_block" in candidate.risk_flags:  # P0-3 미러(진입 게이트)
@@ -1103,7 +1111,9 @@ class ShadowBook:
         per_share_risk = entry_price - stop  # Position 계약: == entry - stop(slipped fill 기준 재계산)
         # P1(flow/13 S00): primary playbook → strategy_id 스탬프(P4 전략별 관리 조인 키). 미등록/부재=None.
         _playbooks = prov.get("allowed_playbooks") or []
-        _strat = resolve_strategy(str(_playbooks[0])) if _playbooks else None
+        # F2(§9.2): 동결된 sleeve-aware primary 우선 — 부재(구 레코드·D7 복원)면 [0] fallback(하위호환).
+        _primary = prov.get("primary_playbook") or (str(_playbooks[0]) if _playbooks else None)
+        _strat = resolve_strategy(str(_primary)) if _primary else None
         if _strat is None:
             # shadow book 불변식(0순위·2026-07-03): strategy_id 부재 포지션은 eod_flatten·anticipatory·
             # 전략별 manage 어느 관리 정책도 받지 못해 좀비화한다(스톱 미도달 시 무한 보유·MAX_POSITIONS
@@ -1631,7 +1641,8 @@ class ShadowBook:
                 if pl is None:
                     continue
                 pbs = pl.provenance.get("allowed_playbooks") or []
-                spec = resolve_strategy(str(pbs[0])) if pbs else None
+                _pp = pl.provenance.get("primary_playbook") or (str(pbs[0]) if pbs else None)
+                spec = resolve_strategy(str(_pp)) if _pp else None
                 if spec is not None and spec.eod_flatten:
                     del self.pending_limits[symbol]
                     reaped = True
@@ -1647,7 +1658,8 @@ class ShadowBook:
                 if sp_plan is None:
                     continue
                 pbs = sp_plan.provenance.get("allowed_playbooks") or []
-                spec = resolve_strategy(str(pbs[0])) if pbs else None
+                _pp = sp_plan.provenance.get("primary_playbook") or (str(pbs[0]) if pbs else None)
+                spec = resolve_strategy(str(_pp)) if _pp else None
                 if spec is not None and spec.eod_flatten:
                     del self.plans[symbol]
                     reaped = True
@@ -1777,9 +1789,9 @@ class ShadowBook:
         self, prov: dict[str, object], pos: Position, trade_id: str, ts: str
     ) -> EntrySnapshot:
         """진입 동결 EntrySnapshot. ``prov`` = ``_provenance(candidate)``(IMMEDIATE 진입 시점 / PULLBACK_LIMIT
-        ARM 시점에 동결·look-ahead-safe). setup_archetype = allowed_playbooks[0](D1 native)."""
+        ARM 시점에 동결·look-ahead-safe). setup_archetype = sleeve-aware primary(F2·구 레코드 [0] fallback)."""
         playbooks = prov.get("allowed_playbooks") or []
-        archetype = playbooks[0] if playbooks else None
+        archetype = prov.get("primary_playbook") or (playbooks[0] if playbooks else None)
         # D3: 사다리 진입이면 target_qty = 계획 총량(leg1 qty 아님·prov["plan_target_qty"]). 단일 진입은
         # pos.qty_initial(= 그 진입 qty). SNAPSHOT 은 계획, 실 평단/R 은 Position/ClosedOutcome(정직).
         _ptq = prov.get("plan_target_qty")

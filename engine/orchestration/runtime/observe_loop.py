@@ -141,6 +141,7 @@ from engine.strategy.strategy_spec import (
     parse_disabled_strategies,
     resolve_stop_source_level,
     resolve_strategy,
+    select_primary_playbook,
     strategy_disabled,
 )
 from out_telegram.alerts import (
@@ -867,7 +868,7 @@ def _shadow_enter_or_plan(
     """D3: 눌림(zone 유효) 후보는 2-leg 사다리(consider_plan_entry) 우선 — 생성되면 단일 진입 경로 skip.
     대상 아님/degenerate/자금부족(False)이면 기존 단일 consider_entry 로 폴백(불변). 이렇게 해서 IMPL_SPEC
     분기표 'zone 유효 눌림 후보 → 사다리 · zone 부재/degenerate → 단일 경로 불변'을 콜사이트에서 강제한다."""
-    primary = candidate.allowed_playbooks[0] if candidate.allowed_playbooks else ""
+    primary = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style) or ""
     conviction = (
         {
             "grade": ev.conviction_grade, "score": ev.conviction_score,
@@ -956,7 +957,7 @@ def _dry_run_entry(
         params=obs.conviction_params,
     )
     # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
-    _primary_pb = candidate.allowed_playbooks[0] if candidate.allowed_playbooks else None
+    _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
     _structure_stop = resolve_stop_source_level(
         resolve_strategy(_primary_pb) if _primary_pb else None, candidate.key_levels
     )
@@ -970,7 +971,8 @@ def _dry_run_entry(
     )
     # P1(flow/13 S00): 격리 중 전략의 후보는 진입만 veto(would_trigger=False) — 평가/기록은 그대로
     # (측정 가시성 유지), 보유 관리/청산 무게이트. order_loop would_trigger 와 동일 conjunct(parity).
-    disabled_id = strategy_disabled(candidate.allowed_playbooks, obs.disabled_strategies)
+    disabled_id = strategy_disabled(candidate.allowed_playbooks,  # pin: 소스 문자열 핀(§9.5)
+                                    obs.disabled_strategies, style=candidate.style)
     if disabled_id is not None:
         log.debug(
             "entry_vetoed_strategy_disabled",

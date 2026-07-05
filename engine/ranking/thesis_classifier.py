@@ -24,12 +24,13 @@ from engine.shared.contracts.candidate_schema import (
     THESIS_TYPES,
     KeyLevels,
 )
+from engine.strategy.strategy_spec import select_primary_playbook
 from engine.strategy.trade_plan import (
     _SCENARIO_GEOMETRY,  # noqa: F401 — 드리프트 가드 테스트가 이 모듈 경로로 import(re-export)
     build_trade_plan,
 )
 
-# primary playbook → thesis_type (1:1 결정론 매핑). primary = allowed_playbooks[0](PLAYBOOK_ORDER 정렬).
+# primary playbook → thesis_type (1:1 결정론 매핑). primary = sleeve-aware(select_primary_playbook·F2).
 _PLAYBOOK_THESIS: dict[str, str] = {
     "SWING_PULLBACK_BUY": "pullback_to_support_long",
     "INTRADAY_PULLBACK_RETEST": "pullback_to_support_long",
@@ -201,12 +202,18 @@ def classify_thesis(
     playbook_levels: dict[str, KeyLevels] | None = None,
 ) -> ThesisMeta:
     """후보 신호/레벨 → ThesisMeta(결정론·trade-inert·honest-None). 랭킹 무영향(원칙 G)."""
-    primary = allowed_playbooks[0] if allowed_playbooks else None
     votes = frozenset(engine_votes)
+    # F2(§9.2·2026-07-05): style 을 먼저 도출한 뒤 sleeve-aware primary 를 고른다. style=SWING 후보는
+    # 첫 SWING_* 가 primary → thesis_type·scenario_*·setup_archetype(측정축)이 원천에서 정합(스윙 후보가
+    # INTRADAY [0]로 오분류돼 eod_flatten 강제청산되던 F2 해소). style·eligible_sleeves 는 raw [0] 기준으로
+    # 유지 — style 은 _derive_style 이 원래 [0]을 받던 값(byte-identical), eligible_sleeves 는 day·swing
+    # 공존 union(§4-A)이라 단일 primary 로 좁히면 라우팅이 lossy 해지므로 현행 불변.
+    _raw_first = allowed_playbooks[0] if allowed_playbooks else None
+    style = _derive_style(candidate_types, _raw_first)
+    primary = select_primary_playbook(allowed_playbooks, style=style)
 
     thesis_type = _derive_thesis_type(primary, votes)
-    style = _derive_style(candidate_types, primary)
-    eligible_sleeves = _derive_eligible_sleeves(candidate_types, primary)
+    eligible_sleeves = _derive_eligible_sleeves(candidate_types, _raw_first)
     expected_path = _THESIS_PATH.get(thesis_type or "")
     invalidation = _THESIS_INVALIDATION.get(thesis_type or "", ())
     do_not_chase_above = _derive_do_not_chase(thesis_type, key_levels)

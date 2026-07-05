@@ -14,6 +14,7 @@ enabled 기본 = **true** (대표님 2026-07-02 — shadow 는 실자본이 아�
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -220,14 +221,31 @@ def parse_disabled_strategies(raw: str | None) -> frozenset[str]:
     return ids
 
 
-def strategy_disabled(
-    candidate_playbooks: tuple[str, ...], disabled: frozenset[str]
+def select_primary_playbook(
+    allowed_playbooks: Sequence[str], *, style: str | None
 ) -> str | None:
-    """primary playbook(=candidate_playbooks[0]·watcher 와 동일 규약)의 전략이 격리 중이면
-    strategy_id 반환(진입 veto 사유), 아니면 None. 진입 경로 전용 — 보유 관리/청산은 무게이트."""
+    """sleeve-aware primary 선택. style=SWING이면 첫 SWING_* playbook(리스트 순서 유지),
+    그 외(None/DAY/SWING_* 부재)는 기존 [0] — 단일-playbook·비스윙 후보는 byte-identical."""
+    if not allowed_playbooks:
+        return None
+    if style == "SWING":
+        for pb in allowed_playbooks:
+            if pb.startswith("SWING_"):
+                return pb
+    return allowed_playbooks[0]
+
+
+def strategy_disabled(
+    candidate_playbooks: tuple[str, ...], disabled: frozenset[str], *, style: str | None
+) -> str | None:
+    """primary playbook(sleeve-aware·select_primary_playbook)의 전략이 격리 중이면 strategy_id
+    반환(진입 veto 사유), 아니면 None. 진입 경로 전용 — 보유 관리/청산은 무게이트.
+    style 은 keyword 필수(기본값 없음) — 누락 시 veto 축이 entry primary 와 침묵 분열하는
+    latent coupling 차단(2026-07-05 v3-safety S3-1)."""
     if not disabled or not candidate_playbooks:
         return None
-    spec = _BY_PLAYBOOK.get(candidate_playbooks[0])
+    primary = select_primary_playbook(candidate_playbooks, style=style)
+    spec = _BY_PLAYBOOK.get(primary) if primary is not None else None
     if spec is not None and spec.strategy_id in disabled:
         return spec.strategy_id
     return None

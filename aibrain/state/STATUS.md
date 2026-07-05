@@ -18,8 +18,16 @@ plan.md/research.md 26파일로 흡수 후 git rm(출처 URL 119/119 기계검�
 확인(FINRA 2026-06-04)·V2 postmortem(PENDING 오해석 DD-15.9% NO-GO) 요건 승계·probe 5건 선행). 검수: REFUTE
 1기 실질 0건(✅/◻ 마킹·file:line 전수 일치·"매일"→"평일" 정밀화 1건 반영)·pytest 4878 passed 2 skipped 무변·
 ruff clean. 코드 접촉 = 삭제 문서 포인터 주석 6파일뿐(거동 무변 기계증명). self-reviewed, no cross-model.
-**다음 우선순위(system_flow_map §12 로드맵)**: ①R1 = S01~S08 전략 채우기 + F2 sleeve-aware primary + inert
-훅 실값(현행 트랙 계속) ②R2 안전 거버너(F1·실자본 게이트) ③R3 결정핵 SSOT ④us_flow U0 probe 5건.
+**R7 운영표면 신설(f1a990e·동세션)**: 텔레그램 알림 재설계+대시보드 정비를 R6~R8 사이 배선(owner 지시·착수 시
+상태 감사 선행). **R1-① F2 sleeve-aware primary ✅(동세션)**: PLAYBOOK_ORDER 정렬 불변 + 소비측 순수함수
+`select_primary_playbook(allowed, style)` 신설(스윙우선 = style 정합 규칙·실패모드 비대칭 — owner 문답 후
+현행 유지 확정). 16사이트 수렴(실행 11·생산 1·shadow provenance `primary_playbook` 동결+소비 4 fallback=D7
+하위호환)·006040 실형상 실패 테스트부터 TDD. 검수 v3-safety **PASS**(REFUTE 5가설 기각·S3-1 latent =
+strategy_disabled style keyword 필수화로 즉시 폐쇄·self-reviewed no cross-model). pytest 4878→**4884**·ruff
+clean·order-path 무접촉(submit/kill/ENABLE_TRADING diff 0). 스펙·결과 = `flow/13_strategies/plan.md` §9.
+divergence 표본(primary≠[0])의 cohort net-R 로 스윙우선 prior 를 shadow 가 측정·반증 가능.
+**다음 우선순위**: ①R1-② F12 inert 훅 실값 채움(S01~S08 prior-first 3단) ②R1-③ F9 thesis 매핑 파생 흡수
+③S01 Q3 측정축+result 박제 ④RECLAIM/PULLBACK+divergence 표본 shadow 확인 ⑤R2 안전 거버너(F1).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀

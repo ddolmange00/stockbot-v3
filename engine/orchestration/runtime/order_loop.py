@@ -190,6 +190,7 @@ from engine.strategy.strategy_spec import (
     parse_disabled_strategies,
     resolve_stop_source_level,
     resolve_strategy,
+    select_primary_playbook,
     strategy_disabled,
 )
 from out_telegram.alerts import (
@@ -1983,7 +1984,8 @@ def _evaluate_and_submit_entry(
         )
     triggering = trigger in (TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT)
     # P1(flow/13 S00): 격리 중 전략은 진입만 veto(관리/청산 무게이트) — observe _dry_run_entry 와 동일 conjunct.
-    _disabled_id = strategy_disabled(candidate.allowed_playbooks, rt.observe.disabled_strategies)
+    _disabled_id = strategy_disabled(candidate.allowed_playbooks,  # pin: 소스 문자열 핀(§9.5)
+                                     rt.observe.disabled_strategies, style=candidate.style)
     would_trigger = (
         activation.activated and triggering and gate_open and _disabled_id is None
     )
@@ -2065,17 +2067,18 @@ def _evaluate_and_submit_entry(
         rvol_band=activation.rvol_band,
         params=rt.observe.conviction_params,
     )
+    # F2 sleeve-aware primary(§9.2): 한 틱 내 3회 소비(ctx_mults·구조스톱·strategy_id 스탬프) → 1회 계산 재사용.
+    _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
     # P3: 컨텍스트 소프트 곱셈 체인 — grade x vol-targeting x 레짐x전략, clamp(레짐 축은 여기만).
     ctx_mults = context_multipliers(
         conviction,
-        playbook=candidate.allowed_playbooks[0] if candidate.allowed_playbooks else None,
+        playbook=_primary_pb,
         kospi_regime_state=kospi_regime_state,
         realized_vol_annual_pct=kospi_realized_vol_pct,
         params=rt.observe.context_mult_params,
     )
     # S0D-D0(flow/13, 2026-07-03): 전략 stop_source(예: S01=orb_low)가 있으면 구조 스톱 배치.
     # structure 와 support_floor 는 상호배타(사이저 계약) — 구조 경로면 support_floor 미전달.
-    _primary_pb = candidate.allowed_playbooks[0] if candidate.allowed_playbooks else None
     _structure_stop = resolve_stop_source_level(
         resolve_strategy(_primary_pb) if _primary_pb else None, candidate.key_levels
     )
@@ -2138,8 +2141,8 @@ def _evaluate_and_submit_entry(
         entry_price=entry_px,
         limit_price=submit_limit,
         conviction=conviction,
-        strategy_id=(_strat.strategy_id if (_strat := resolve_strategy(
-            candidate.allowed_playbooks[0] if candidate.allowed_playbooks else "")) is not None else None),
+        strategy_id=(_strat.strategy_id if _primary_pb is not None and (
+            _strat := resolve_strategy(_primary_pb)) is not None else None),
         structure_lo=_structure_stop,  # S0D-D1: 선제 손절 기준 레벨(진입 동결 — Position 으로 운반)
     )
     if risk.allowed:
