@@ -88,9 +88,9 @@ R0(문서 정지)·R5(system_flow_map 흡수)는 문서작업. 검수 = v3-safet
   `order_loop.py:2071,2078,2141`·`strategy_spec.py:225`): 복수 playbook 후보의 2번째 진입경로 구조적 부재
   + SWING×RECLAIM 동시 시 스윙 후보가 단타 EOD 강제청산(실측 006040·241710). → **sleeve-aware primary**
   ([[project-multi-sleeve-book-20260623]] F2). allowed_playbooks[0]-only 해소 = 다음 우선순위 ①.
-- **F9 (S2) — thesis_classifier 매핑이 레지스트리 파생 밖**: `_PLAYBOOK_THESIS`·`_THESIS_PATH`·
-  `_THESIS_INVALIDATION`(`thesis_classifier.py:33,57,74`)는 여전히 손편집 리터럴 → 신규 전략 추가 시
-  무효화조건 0으로 진입하는 **드리프트 비대칭**(R2 파생 흡수의 잔여분). → 파생 확장 필요(R2 패턴 재적용).
+- ~~**F9 (S2)**~~ ✅ **해소(2026-07-05·§10)**: `_PLAYBOOK_THESIS` → StrategySpec.thesis_type 레지스트리
+  파생(커버 가드 편승 — 신규 playbook 침묵 None 폴백 근본 차단) + thesis-키 3테이블 전량 커버
+  import-가드 신설. 값 EQUAL AST 기계증명·검수 PASS. 잔여 = range_breakout_long dead row(백로그).
 - **F12 (S2) — inert 훅**: `StrategySpec.manage`·`grade_risk_mult` 소비 훅 실존(`position_manager.py:52-55`·
   `conviction.py:138`)이나 **레지스트리 값 0건**(9 spec 전부 None) = 현재 전 전략 글로벌 기본으로 작동.
   ⚠️ "전략별 차등 관리·사이징 작동"으로 서술 금지 — **이 값들을 채우는 것이 S01~S08 3단의 실작업**.
@@ -201,3 +201,45 @@ fallback · **PLAYBOOK_ORDER·정렬 불변** · 주문 제출/리스크게이�
 - [ ] **fallback 형상 카운트**: style=SWING ∧ SWING_* playbook 부재 후보의 발생 빈도(shadow 로그 grep
   기준) — 0이면 항목 닫음, 발생 시 스캐너 emit 정합 슬라이스 기안(SWING type→playbook 미승격 지점 추적).
   근본 해소 = multi-sleeve 공존(system_flow_map §7·로드맵 내).
+
+## 10. 구현 스펙 — R1-③ F9: thesis 매핑 파생 흡수 (2026-07-05 설계 확정·실측 = 테이블 전문·소비처·핀 전수)
+
+> **근본원인(실증)**: 신규 playbook 추가 시 watcher/geometry/activation 축은 레지스트리 커버 가드가
+> fail-loud하나, `_PLAYBOOK_THESIS`(thesis_classifier.py:34-44)는 손편집 — 누락 시 `.get()→None` 침묵
+> 관통(thesis_type=None → invalidation=() → **무효화 조건 0으로 진입 감시**·candidate_writer까지 실증).
+> **해법 = 2단**(키 축이 다름 — votes-override thesis 3종·dead row 때문에 전부를 StrategySpec에 못 실음):
+
+### 10.1 ①단 — playbook→thesis_type을 레지스트리 파생으로 (R2 패턴 verbatim)
+- `StrategySpec.thesis_type: str` 필드 신설 — `__post_init__`에서 `THESIS_TYPES`(candidate_schema) ∈
+  fail-loud(archetype/stop_source 검증과 동형).
+- 레지스트리 9 spec에 현 `_PLAYBOOK_THESIS` 값 verbatim 이식(S01/S04/S05=breakout_momentum_long ·
+  S02=oversold_reversion_long · S03d/S03s=pullback_to_support_long · S06=trend_follow_long ·
+  S07=gap_continuation_long · S08=event_catalyst_long).
+- `derive_playbook_thesis() -> dict[str, str]` 신설(derive_watcher_spec 동형·인자 0 순수) →
+  `thesis_classifier._PLAYBOOK_THESIS = derive_playbook_thesis()`로 소비 치환(리터럴 삭제).
+  전량 커버는 기존 `_BY_PLAYBOOK == PLAYBOOKS` 가드에 자동 편승 = **F9 침묵 폴백 근본 해소**.
+
+### 10.2 ②단 — thesis_type-키 3테이블은 어휘 축 잔류 + 전량 커버 import-가드 신설
+- `_THESIS_PATH`·`_THESIS_INVALIDATION`·`_CHASE_TYPES`/`_PULLBACK_TYPES`는 thesis_classifier 잔류
+  (votes-override 3종[oversold/supply/sector]과 dead row가 playbook 축 밖 — 이동 금지 판정).
+- **신설 가드**(thesis_classifier import 시점 fail-loud): `set(_THESIS_PATH) == set(THESIS_TYPES)` ∧
+  `set(_THESIS_INVALIDATION) == set(THESIS_TYPES)` ∧ `(_CHASE_TYPES | _PULLBACK_TYPES) ==
+  set(THESIS_TYPES)` ∧ `_CHASE_TYPES & _PULLBACK_TYPES == ∅` — 신규 thesis_type 추가 시 3테이블
+  누락이 침묵 대신 boot fail-loud.
+- `range_breakout_long` = **producer 0 dead row(실증)**이나 THESIS_TYPES 어휘 정합상 유지(삭제는
+  어휘 개정 별도 슬라이스 — 여기 기록으로 lock).
+- votes-키 2테이블(_OVERSOLD/_SUPPLY_VOTES)은 흡수 범위 제외(playbook 축 아님 — 정합).
+
+### 10.3 검수 계약 (R2 동형)
+- **동결 리터럴 EQUAL 핀**: 치환 이전 HEAD `_PLAYBOOK_THESIS` 리터럴을 `_FROZEN_PLAYBOOK_THESIS`로
+  테스트에 동결 복사 → `derive_playbook_thesis() == FROZEN` ∧ 소비 모듈 dict == FROZEN 왕복 anchor
+  (test_strategy_spec.py:334-393 형식 그대로).
+- 신규 가드 fail-loud 테스트(THESIS_TYPES에 가짜 항목 추가 monkeypatch → ValueError).
+- byte-identical: 전 thesis 값 무변(기존 test_thesis_classifier 값 핀 전부가 그대로 green이 증명).
+- 거동보존 리팩터 — 스캐너 산출 JSON 무변.
+
+### 10.4 잔여 위험 → 귀속
+| 위험 | 해소 | 귀속 |
+|---|---|---|
+| range_breakout_long dead row | 어휘 개정 슬라이스(THESIS_TYPES에서 제거 or producer 신설 판단) | 13 plan 백로그 |
+| thesis_type 필드와 votes-override의 이중 진실(spec 선언 ≠ 최종 thesis 가능) | 설계 사실(override는 의도) — spec.thesis_type = "base" 의미를 필드 주석에 명시 | 이번 구현 주석 |

@@ -308,3 +308,15 @@ def test_scenario_target_picks_nearest_above_entry():
     kl = KeyLevels(vwap=50000.0, support=47000.0, resistance=55000.0, resistance_zone_lo=52000.0)
     _e, _s, t, _rr, _b = derive_scenario("INTRADAY_VWAP_RECLAIM", kl, None, daily_atr=1000.0)
     assert t == 52000.0   # 가까운 저항(55000 아님)
+
+
+def test_thesis_tables_cover_thesis_types_fail_loud():
+    """R1-③/F9 §10.2: thesis_type-키 3테이블 전량 커버 가드가 신규 thesis_type 누락을 import 시점
+    fail-loud 하는가 — 가짜 어휘를 THESIS_TYPES 에 얹으면 3테이블 미커버로 ValueError."""
+    from engine.ranking.thesis_classifier import _validate_thesis_tables
+
+    # 현행(실제 THESIS_TYPES)은 통과
+    _validate_thesis_tables(THESIS_TYPES)
+    # 가짜 thesis_type 추가 → 3테이블 어디에도 없어 fail-loud
+    with pytest.raises(ValueError, match="does not cover THESIS_TYPES"):
+        _validate_thesis_tables(THESIS_TYPES | {"fake_thesis_long"})

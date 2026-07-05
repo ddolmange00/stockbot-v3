@@ -22,7 +22,7 @@ from itertools import pairwise
 # 순환 절단은 position_manager 쪽이 모듈-객체 참조(from engine.strategy import strategy_spec)로 담당 —
 # engine.position.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
 from engine.position.models import ManageParams
-from engine.shared.contracts.candidate_schema import PLAYBOOKS
+from engine.shared.contracts.candidate_schema import PLAYBOOKS, THESIS_TYPES
 
 _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 
@@ -40,6 +40,11 @@ class StrategySpec:
     strategy_id: str                     # flow/13 카탈로그와 1:1 (예: "S01_orb")
     playbooks: tuple[str, ...]           # 이 전략이 소유한 playbook (PLAYBOOKS ⊆ 강제)
     archetype: str                       # BREAKOUT/RECLAIM/PULLBACK (watcher 와 드리프트 가드)
+    # R1-③/F9(flow/13 §10, 2026-07-05): playbook→thesis_type 을 레지스트리 파생으로 흡수
+    # (thesis_classifier._PLAYBOOK_THESIS 손편집 리터럴의 침묵 None 폴백 근본 해소). 이 값은
+    # **base 의미** — votes-override(thesis_classifier._derive_thesis_type)가 최종 thesis 를 바꿀
+    # 수 있음(의도된 설계 §10.4). archetype 검증과 동형(THESIS_TYPES ∈ 강제·default 없음).
+    thesis_type: str                     # THESIS_TYPES ∈ (base — votes override 가 최종을 바꿀 수 있음)
     enabled: bool = True                 # 기본 true — false = 격리·수리 중
     manage: ManageParams | None = None   # 전략별 관리 오버라이드 (P4 훅·None=글로벌)
     grade_risk_mult: dict[str, float] | None = None  # 전략별 등급 배수 오버라이드 (P2·None=공통)
@@ -73,6 +78,11 @@ class StrategySpec:
             raise ValueError(
                 f"StrategySpec {self.strategy_id}: archetype {self.archetype!r} "
                 f"not in {sorted(_ARCHETYPES)}"
+            )
+        if self.thesis_type not in THESIS_TYPES:
+            raise ValueError(
+                f"StrategySpec {self.strategy_id}: thesis_type {self.thesis_type!r} "
+                f"not in {sorted(THESIS_TYPES)}"
             )
         if self.stop_source is not None and self.stop_source not in _STOP_SOURCES:
             raise ValueError(
@@ -118,19 +128,22 @@ class StrategySpec:
 STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 단타(intraday) 전략 = eod_flatten=True(15:19 하드컷). S03 은 단타/스윙 눌림을 분리(S01-Q2 결정):
     # 한 전략에 묶으면 단타 전용 규칙(EOD)을 못 실어서 → 의미상으로도 별개 전략.
-    StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", stop_source="orb_low", eod_flatten=True,
+    StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", thesis_type="breakout_momentum_long",
+                 stop_source="orb_low", eod_flatten=True,
                  trigger_chain=("orb_high",), activation_required=("orb_hold", "rvol_confirm")),
     # S02 prior(2026-07-05·근거 = S02_vwap_reclaim/research/01_manage_priors.md): 관리 = 지속형
     # (Zarattini&Aziz — VWAP 위 보유 유지 우위)·유일 차등 = tp1_fraction 0.5("절반 익절·잔량 트레일"
     # 실무 수렴). stop_source="vwap" = 구조 스톱(vwap-0.4ATR buffer=최소거리 보장자) + structure_lo 동결로
     # anticipatory(3연속 이탈+rvol)가 "종가 재이탈 청산"(3출처 수렴)의 근사 구현으로 활성.
     # 값 자체는 미검증 prior — shadow cohort 조정(원칙 G). kl.vwap 생산자 = intraday_vote stamp(동커밋).
-    StrategySpec("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "RECLAIM", eod_flatten=True,
+    StrategySpec("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "RECLAIM",
+                 thesis_type="oversold_reversion_long", eod_flatten=True,
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="vwap",
                  trigger_chain=("snapshot.vwap", "key_levels.vwap"), activation_required=("vwap_control",)),
-    StrategySpec("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "PULLBACK", eod_flatten=True,
+    StrategySpec("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "PULLBACK",
+                 thesis_type="pullback_to_support_long", eod_flatten=True,
                  trigger_chain=("support",), activation_required=("level_respect",)),
     # S03s prior(2026-07-05·근거 = S03_pullback/research/01_manage_priors.md): 눌림 = 고승률·저RR
     # 평균회귀 프로파일(QS 82%/RR0.83·이익 첫 며칠 집중·6bar 후 손실 전환) → 빠른 다량 익절
@@ -139,6 +152,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 버퍼 실증 부재(0.3~0.5ATR 통설은 원문 대조 기각). 값 자체 미검증 prior — shadow 조정(원칙 G).
     # S03d 는 디텍터 부재(emit 0)라 무접촉 — 값 채우면 사문(디텍터 신설 슬라이스 선결·13 plan 백로그).
     StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK",
+                 thesis_type="pullback_to_support_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
                                      tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0),
                  trigger_chain=("support",), activation_required=("level_respect",)),
@@ -148,6 +162,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # throwback 존(55% 되돌림) 소량 de-risk. 값 자체는 미검증 prior — shadow cohort 로 조정(원칙 G).
     # grade_risk_mult 는 None 유지(등급차 확대 실증 없음·레짐 감쇠는 ContextMult 별도 체인 — 중복 금지).
     StrategySpec("S04_swing_breakout", ("SWING_BREAKOUT",), "BREAKOUT",
+                 thesis_type="breakout_momentum_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=3.0, tp2_fraction=0.33, trail_r=2.0),
                  trigger_chain=("resistance", "prior_high"), activation_required=("level_respect", "rvol_confirm")),
@@ -156,7 +171,8 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # stop_source="prior_high" = 돌파레벨 재이탈이 논지 사망(invalidation trigger_level_break_intraday 정합)
     # → 구조 스톱 = prior_high-0.4ATR buffer(사이저가 최소거리 보장)·S02 동결 가드(>=entry 미운반) 기커버.
     # 값 자체는 미검증 prior — shadow S05 cohort 조정(원칙 G). prior_high 채움율 100%(candidate_writer).
-    StrategySpec("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "BREAKOUT", eod_flatten=True,
+    StrategySpec("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "BREAKOUT",
+                 thesis_type="breakout_momentum_long", eod_flatten=True,
                  manage=ManageParams(tp1_r=1.5, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="prior_high",
@@ -170,6 +186,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 이고 추세추종 느슨-스톱 실증(Wilcox 8~12ATR 무차별)과 배치. "바닥 사수"는 invalidation 영역.
     # 전부 미검증 prior — shadow 조정(원칙 G).
     StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK",
+                 thesis_type="trend_follow_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=2.5, tp2_fraction=0.4, trail_r=1.5),
                  trigger_chain=("support",), activation_required=()),
@@ -179,6 +196,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 절반 익절+트레일" 실무 수렴). stop_source None(표본 0에서 stop 거동 변경 금지·premarket_low 는
     # 전 파이프라인 미생산 = trigger 폴백 support 가 실질 축 — 백로그). 미검증 prior — shadow 조정.
     StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK",
+                 thesis_type="gap_continuation_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  trigger_chain=("premarket_low", "support"), activation_required=("vwap_control",)),
@@ -186,6 +204,7 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # vote-only) + catalyst_confirm dead gate(catalyst_age_sec 생산자 부재). 생산자+catalyst 인프라
     # (AB-0004) 선결 — 유형 분기 prior(어닝 보유/수주 익일 익절/정치테마 배제)는 S07_gap_fill/research §1.
     StrategySpec("S08_event_continuation", ("EVENT_CONTINUATION",), "BREAKOUT",
+                 thesis_type="event_catalyst_long",
                  trigger_chain=("resistance", "prior_high"), activation_required=("catalyst_confirm", "rvol_confirm")),
 )
 
@@ -257,6 +276,19 @@ def derive_scenario_geometry() -> dict[str, tuple[str, tuple[str, ...]]]:
             spec.archetype.lower(),
             tuple(s for s in spec.trigger_chain if not s.startswith("snapshot.")),
         )
+        for spec in STRATEGY_REGISTRY
+        for pb in spec.playbooks
+    }
+
+
+def derive_playbook_thesis() -> dict[str, str]:
+    """R1-③/F9: playbook → thesis_type(base). thesis_classifier._PLAYBOOK_THESIS 파생 소스.
+
+    레지스트리가 전 playbook 을 커버(import 가드 ``_BY_PLAYBOOK == PLAYBOOKS``)하므로 신규 playbook
+    추가 시 손편집 리터럴 누락의 침묵 None 폴백이 근본 해소된다. 반환값은 **base** — 최종 thesis 는
+    thesis_classifier 의 votes-override 가 바꿀 수 있다(의도된 설계 §10.4)."""
+    return {
+        pb: spec.thesis_type
         for spec in STRATEGY_REGISTRY
         for pb in spec.playbooks
     }

@@ -60,9 +60,9 @@ def test_all_strategies_enabled_by_default():
 
 def test_spec_rejects_unknown_playbook_and_archetype():
     with pytest.raises(ValueError):
-        StrategySpec("SX_bad", ("NOT_A_PLAYBOOK",), "BREAKOUT")
+        StrategySpec("SX_bad", ("NOT_A_PLAYBOOK",), "BREAKOUT", "breakout_momentum_long")
     with pytest.raises(ValueError):
-        StrategySpec("SX_bad", ("INTRADAY_ORB",), "SIDEWAYS")
+        StrategySpec("SX_bad", ("INTRADAY_ORB",), "SIDEWAYS", "breakout_momentum_long")
 
 
 def test_resolve_strategy():
@@ -257,7 +257,8 @@ def test_manage_params_resolve_per_strategy(monkeypatch):
     swing = ManageParams(tp1_r=1.5, tp1_fraction=0.4, tp2_r=3.5, tp2_fraction=0.5, trail_r=1.0)
     monkeypatch.setitem(
         ss._BY_ID, "S99_test",
-        StrategySpec("S99_test", ("SWING_BREAKOUT",), "BREAKOUT", manage=swing),
+        StrategySpec("S99_test", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
+                     manage=swing),
     )
 
     def _pos(strategy_id):
@@ -308,7 +309,8 @@ def test_stop_source_validation_and_registry():
     assert resolve_strategy("SWING_BREAKOUT").stop_source is None
     # 미등록 필드명 = boot fail-loud
     with pytest.raises(ValueError, match="stop_source"):
-        StrategySpec("SX", ("INTRADAY_ORB",), "BREAKOUT", stop_source="not_a_field")
+        StrategySpec("SX", ("INTRADAY_ORB",), "BREAKOUT", "breakout_momentum_long",
+                     stop_source="not_a_field")
 
 
 def test_resolve_stop_source_level():
@@ -393,6 +395,31 @@ def test_derive_activation_by_playbook_equals_frozen_literal():
     assert DEFAULT_ACTIVATION_POLICY.by_playbook == _FROZEN_ACTIVATION_BY_PLAYBOOK
 
 
+# ------------------------------------------------------------- R1-③ F9: thesis 매핑 파생 흡수 (동결 pin)
+# 치환 이전 HEAD `_PLAYBOOK_THESIS`(thesis_classifier.py:34-44) 리터럴 동결 복사 — 파생 결과를 pin
+# (값이 바뀌면 여기서 실패). 소비 모듈 dict 는 치환 후 파생 호출이라 FROZEN 과 왕복 anchor 비교.
+_FROZEN_PLAYBOOK_THESIS = {
+    "SWING_PULLBACK_BUY": "pullback_to_support_long",
+    "INTRADAY_PULLBACK_RETEST": "pullback_to_support_long",
+    "SWING_BREAKOUT": "breakout_momentum_long",
+    "INTRADAY_ORB": "breakout_momentum_long",
+    "INTRADAY_MOMENTUM_CHASE": "breakout_momentum_long",
+    "INTRADAY_VWAP_RECLAIM": "oversold_reversion_long",
+    "SWING_TREND_FOLLOW": "trend_follow_long",
+    "EVENT_GAP_FILL": "gap_continuation_long",
+    "EVENT_CONTINUATION": "event_catalyst_long",
+}
+
+
+def test_derive_playbook_thesis_equals_frozen_literal():
+    from engine.ranking.thesis_classifier import _PLAYBOOK_THESIS
+    from engine.strategy.strategy_spec import derive_playbook_thesis
+
+    assert derive_playbook_thesis() == _FROZEN_PLAYBOOK_THESIS
+    # 소비 모듈(파생 치환 후) 왕복 anchor — 자기비교(tautology) 아닌 동결 리터럴 대조
+    assert _PLAYBOOK_THESIS == _FROZEN_PLAYBOOK_THESIS
+
+
 # ----------------------------------------------------------------- S04 manage prior (R1-② 첫 실값, 2026-07-05)
 def test_s04_manage_override_registered():
     # 근거 = flow/13_strategies/S04_swing_breakout/research/01_manage_priors.md (값은 미검증 prior —
@@ -453,13 +480,17 @@ def test_spec_grade_risk_mult_validation_fail_loud():
     import pytest
 
     with pytest.raises(ValueError, match="monotonic"):
-        StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", grade_risk_mult={"A": 0.5, "B": 1.0})
+        StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
+                     grade_risk_mult={"A": 0.5, "B": 1.0})
     with pytest.raises(ValueError, match="keys"):
-        StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", grade_risk_mult={"D": 1.0})
+        StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
+                     grade_risk_mult={"D": 1.0})
     with pytest.raises(ValueError, match="finite"):
-        StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", grade_risk_mult={"A": 0.0})
+        StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
+                     grade_risk_mult={"A": 0.0})
     # 부분 dict(명시 키끼리 단조 충족)는 합법 — 나머지 등급은 공통 폴백(conviction 계약)
-    ok = StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", grade_risk_mult={"A": 2.0, "C": 0.4})
+    ok = StrategySpec("S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
+                      grade_risk_mult={"A": 2.0, "C": 0.4})
     assert ok.grade_risk_mult == {"A": 2.0, "C": 0.4}
 
 
@@ -470,7 +501,7 @@ def test_spec_manage_tp_ladder_cross_validation():
 
     with pytest.raises(ValueError, match="tp2_r"):
         StrategySpec(
-            "S98_t", ("SWING_BREAKOUT",), "BREAKOUT",
+            "S98_t", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
             manage=ManageParams(tp1_r=2.0, tp1_fraction=0.4, tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
         )
 

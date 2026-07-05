@@ -24,24 +24,17 @@ from engine.shared.contracts.candidate_schema import (
     THESIS_TYPES,
     KeyLevels,
 )
-from engine.strategy.strategy_spec import select_primary_playbook
+from engine.strategy.strategy_spec import derive_playbook_thesis, select_primary_playbook
 from engine.strategy.trade_plan import (
     _SCENARIO_GEOMETRY,  # noqa: F401 — 드리프트 가드 테스트가 이 모듈 경로로 import(re-export)
     build_trade_plan,
 )
 
-# primary playbook → thesis_type (1:1 결정론 매핑). primary = sleeve-aware(select_primary_playbook·F2).
-_PLAYBOOK_THESIS: dict[str, str] = {
-    "SWING_PULLBACK_BUY": "pullback_to_support_long",
-    "INTRADAY_PULLBACK_RETEST": "pullback_to_support_long",
-    "SWING_BREAKOUT": "breakout_momentum_long",
-    "INTRADAY_ORB": "breakout_momentum_long",
-    "INTRADAY_MOMENTUM_CHASE": "breakout_momentum_long",
-    "INTRADAY_VWAP_RECLAIM": "oversold_reversion_long",
-    "SWING_TREND_FOLLOW": "trend_follow_long",
-    "EVENT_GAP_FILL": "gap_continuation_long",
-    "EVENT_CONTINUATION": "event_catalyst_long",
-}
+# primary playbook → thesis_type (1:1 결정론 매핑·base). primary = sleeve-aware(select_primary_playbook·F2).
+# R1-③/F9(flow/13 §10, 2026-07-05): 손편집 리터럴을 StrategySpec 레지스트리 파생으로 흡수 —
+# 전량 커버는 레지스트리 import 가드(_BY_PLAYBOOK == PLAYBOOKS)에 편승(신규 playbook 침묵 None 폴백
+# 근본 해소). votes-override(_derive_thesis_type)가 base 를 최종 thesis 로 바꿀 수 있다(의도 §10.4).
+_PLAYBOOK_THESIS: dict[str, str] = derive_playbook_thesis()
 
 # 더 구체적 신호가 있으면 primary playbook 도출을 override(우선순위 높은 것부터). votes는 실 태그
 # 문자열(signal_enrichment/specialists, verbatim 확인). 빈 dominant 판정은 안 한다(태그 존재로만).
@@ -93,6 +86,40 @@ _CHASE_TYPES = frozenset({
 _PULLBACK_TYPES = frozenset({"pullback_to_support_long", "oversold_reversion_long"})
 _CHASE_BUFFER_PCT = 3.0      # 돌파형: 돌파레벨 위 이 %까지만 추격 허용(그 위는 do_not_chase)
 _PULLBACK_BUFFER_PCT = 2.0   # 눌림형: 지지 위 이 %까지만(이미 많이 오르면 추격 금지)
+
+
+def _validate_thesis_tables(thesis_types: frozenset[str]) -> None:
+    """R1-③/F9 §10.2 전량 커버 가드(import 시점 fail-loud). thesis_type-키 3테이블
+    (_THESIS_PATH·_THESIS_INVALIDATION·_CHASE_TYPES|_PULLBACK_TYPES)이 THESIS_TYPES 어휘를 전량
+    커버하고 chase/pullback 이 서로소인지 강제 — 신규 thesis_type 추가 시 누락이 침묵 폴백
+    (path/invalidation .get→기본·chase 오분류) 대신 boot fail-loud. playbook 축(_PLAYBOOK_THESIS)은
+    레지스트리 파생이라 별도 커버(strategy_spec import 가드)."""
+    if set(_THESIS_PATH) != thesis_types:
+        raise ValueError(
+            f"_THESIS_PATH does not cover THESIS_TYPES: "
+            f"missing={sorted(thesis_types - set(_THESIS_PATH))} "
+            f"extra={sorted(set(_THESIS_PATH) - thesis_types)}"
+        )
+    if set(_THESIS_INVALIDATION) != thesis_types:
+        raise ValueError(
+            f"_THESIS_INVALIDATION does not cover THESIS_TYPES: "
+            f"missing={sorted(thesis_types - set(_THESIS_INVALIDATION))} "
+            f"extra={sorted(set(_THESIS_INVALIDATION) - thesis_types)}"
+        )
+    if thesis_types != (_CHASE_TYPES | _PULLBACK_TYPES):
+        raise ValueError(
+            f"_CHASE_TYPES|_PULLBACK_TYPES does not cover THESIS_TYPES: "
+            f"missing={sorted(thesis_types - (_CHASE_TYPES | _PULLBACK_TYPES))} "
+            f"extra={sorted((_CHASE_TYPES | _PULLBACK_TYPES) - thesis_types)}"
+        )
+    overlap = _CHASE_TYPES & _PULLBACK_TYPES
+    if overlap:
+        raise ValueError(
+            f"_CHASE_TYPES and _PULLBACK_TYPES must be disjoint: overlap={sorted(overlap)}"
+        )
+
+
+_validate_thesis_tables(THESIS_TYPES)
 
 
 @dataclass(frozen=True)

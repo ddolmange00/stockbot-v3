@@ -63,8 +63,12 @@ prior(어닝 PEAD 보유[KR 양(+) 편향]·수주공시 익일 반전 익절·�
 메움])는 research 박제. 검수 v3-quant PASS(S08 처분 실증 확정·S02 값 일치 = 우연 수렴 허용). pytest
 4899→4900. **⇒ R1-② 총결: 실값 7/9(S01 stop·S02·S03s·S04·S05·S06·S07 manage) + 정직 lock 2(S03d·S08 —
 디텍터/인프라 선결)·/loop 8사이클·커밋 6개·검수 PASS 6(FAIL 적발 2회 → 근본수정 포함)·pytest 4878→4900.**
-**다음 우선순위**: ①R1-③ F9 thesis 매핑 파생 흡수(신규 전략 드리프트 비대칭 해소) ②S01 Q3 측정축+result
-박제 ③divergence·S02~S07 cohort shadow 확인(월요일 장 데이터) ④R2 안전 거버너(F1·실자본 게이트).
+**R1-③ F9 ✅(/loop 9회차)**: `_PLAYBOOK_THESIS` 손편집 리터럴 → StrategySpec.thesis_type 레지스트리 파생
+(required 필드·THESIS_TYPES fail-loud·커버 가드 편승 = 신규 playbook 침묵 None→무효화조건 0 진입 근본 차단)
++ thesis-키 3테이블 전량 커버 import-가드 4조건 신설. 검수 v3-quant PASS(값 EQUAL AST 기계증명·순환 0·
+findings 0). pytest 4900→4902. 스펙=13 plan §10·dead row(range_breakout_long) 백로그.
+**다음 우선순위**: ①S01 Q3 측정축(orb_range_pct·vs_orb15·첫5분 vol persist — S01 result 박제 잔여 1건)
+②divergence·S02~S07 cohort shadow 확인(월요일 장) ③R2 안전 거버너(F1·실자본 게이트) ④R7 dead row 등 백로그.
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀
