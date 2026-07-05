@@ -118,8 +118,12 @@ prior(어닝 PEAD 보유[KR 양(+) 편향]·수주공시 익일 반전 익절·�
 (required 필드·THESIS_TYPES fail-loud·커버 가드 편승 = 신규 playbook 침묵 None→무효화조건 0 진입 근본 차단)
 + thesis-키 3테이블 전량 커버 import-가드 4조건 신설. 검수 v3-quant PASS(값 EQUAL AST 기계증명·순환 0·
 findings 0). pytest 4900→4902. 스펙=13 plan §10·dead row(range_breakout_long) 백로그.
-**다음 우선순위**: ①S01 Q3 측정축(orb_range_pct·vs_orb15·첫5분 vol persist — S01 result 박제 잔여 1건)
-②divergence·S02~S07 cohort shadow 확인(월요일 장) ③R2 안전 거버너(F1·실자본 게이트) ④R7 dead row 등 백로그.
+**S01 Q3 ✅(/loop 10회차)**: 측정축 스탬프 3종(orb_range_pct·vs_orb15[미완성 레인지 구조적 None]·gap 재사용)
++ 첫5분 vol persist(shared/first5m_volume/·retention c90·run_id 각인·auction_in_first_bar=None 정직 고정).
+검수 v3-quant PASS(look-ahead 무결 5렌즈). pytest 4902→4914. lock 2건 = 월요일 auction probe·v2 RVOL
+소비자 dedupe 명기(S01 plan). **S01 코드 잔여 0 — result 박제는 shadow 성과 후.**
+**다음 우선순위**: ①R2 안전 거버너(F1: auto kill·heat cap·arm_breakeven — order-path 최상·실자본 게이트)
+②divergence·S02~S07 cohort shadow 확인(월요일 장) ③월요일 probe(auction)·백로그(dead row·S03d 디텍터).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀

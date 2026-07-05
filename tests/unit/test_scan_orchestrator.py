@@ -1058,6 +1058,45 @@ def test_factor_snapshot_captures_full_ranked(tmp_path: Path):
         assert s.asof == NOW_ISO  # forward window 기준점 = now_iso(hidden-clock 금지)
 
 
+def test_first5m_volume_sink_captures_intraday_vol(tmp_path: Path):
+    """S01-Q3: first5m_volume_sink + intraday_provider 주입 → intraday-eligible 심볼당 첫5분 거래량 1줄.
+
+    _orb_minute_bars = 09:00~09:04 5봉 x 2e6 = 1e7. auction_in_first_bar=None 고정·run_id 각인."""
+    from engine.measurement.first5m_volume import First5mVolumeRow
+
+    provider = FakeProvider({"005930": _bar("005930")})
+    intraday = _FakeIntradayProvider({"005930": _orb_minute_bars()})
+    captured: list[First5mVolumeRow] = []
+    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
+                   intraday_provider=intraday, first5m_volume_sink=captured.append)
+    assert len(captured) == 1
+    row = captured[0]
+    assert row.symbol == "005930"
+    assert row.vol_5m == 5 * 2_000_000.0
+    assert row.auction_in_first_bar is None
+    assert row.run_id == rep.run_id
+    assert row.to_dict()["auction_in_first_bar"] is None  # None 이어도 필드 존재(측정 계약)
+
+
+def test_first5m_volume_row_to_dict_omits_none_run_id():
+    """S01-Q3: run_id None(미배선) → to_dict 에서 omit(날조 금지). vol_5m/auction 필드는 항상 존재."""
+    from engine.measurement.first5m_volume import First5mVolumeRow
+
+    d = First5mVolumeRow(symbol="005930", vol_5m=100.0).to_dict()
+    assert d == {"symbol": "005930", "vol_5m": 100.0, "auction_in_first_bar": None}
+    assert "run_id" not in d
+
+
+def test_first5m_volume_omitted_without_intraday_provider(tmp_path: Path):
+    """S01-Q3: intraday_provider 미주입 → vol_5m raw 부재 → first5m 원장 0줄(honest·날조 금지)."""
+    from engine.measurement.first5m_volume import First5mVolumeRow
+
+    captured: list[First5mVolumeRow] = []
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "INTRADAY", TDATE, tmp_path,
+             first5m_volume_sink=captured.append)
+    assert captured == []
+
+
 def test_factor_snapshot_omitted_without_sink(tmp_path: Path):
     """sink 미주입 → snapshot 생성 안 함(reject_sink 동형 게이트)·후보는 정상 생성."""
     bars = {f"S{i:02d}": _bar(f"S{i:02d}") for i in range(4)}

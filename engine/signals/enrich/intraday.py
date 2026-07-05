@@ -102,6 +102,25 @@ def _last_continuous_close(
     return last
 
 
+def _first5m_volume(
+    bars: Sequence[MinuteBarLike], params: IntradayParams
+) -> float | None:
+    """정규세션 첫 5분([session_open, 09:05)) 거래량 합 — future v2 RVOL(14d warm-up) 측정 원장 입력.
+
+    ``_regular_session_bars`` 로 NXT pre/after·타 세션일 봉을 제거한 뒤 09:05 이전 봉 거래량 합산
+    (5분 오프닝 레인지 = _ORB_RANGE_END_5M 와 동일 경계). 첫 5분 봉 부재(장전/데이터 갭) 또는 비유한/
+    음수 거래량 → None(honest·날조 금지). look-ahead 없음: 완료된 첫5분 봉만 소비."""
+    first5m: list[float] = []
+    for b in _regular_session_bars(bars, params):
+        if b.timestamp.astimezone(_KST).time() < _ORB_RANGE_END_5M:
+            if not math.isfinite(b.volume) or b.volume < 0:
+                return None
+            first5m.append(b.volume)
+    if not first5m:
+        return None
+    return float(sum(first5m))
+
+
 def intraday_vote(
     bars: Sequence[MinuteBarLike], *, params: IntradayParams | None = None
 ) -> SpecialistVote | None:
@@ -226,6 +245,11 @@ def intraday_measurement_vote(
     orb = compute_orb(bars, params)
     if orb is not None and orb.vol_ratio is not None:
         raw_factors["orb_vol_ratio"] = orb.vol_ratio
+    # S01-Q3: 첫5분 거래량 raw(future v2 RVOL warm-up). votes 무관하게 수집(measurement 채널) — 이 값을
+    # orchestrator 가 first5m_volume 원장으로도 persist(측정 전용·랭킹 무기여). None(첫5분 봉 부재)은 omit.
+    vol5 = _first5m_volume(bars, params or IntradayParams())
+    if vol5 is not None:
+        raw_factors["vol_5m"] = vol5
     vwap = compute_vwap(bars, params)
     if vwap is not None:
         raw_factors["vwap_dev_pct"] = vwap.vwap_dev_pct

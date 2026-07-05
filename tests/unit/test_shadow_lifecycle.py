@@ -103,6 +103,61 @@ def test_entry_emits_entry_snapshot_and_fill(tmp_path):
     assert snap_ev["trade_id"] == fill_ev["trade_id"] == "counterfactual-20260627010000-ab12:005930:1"
 
 
+def test_entry_snapshot_stamps_orb_geometry(tmp_path):
+    """S01-Q3: feature_snapshot 에 orb_range_pct/vs_orb15/gap 스탬프(측정 provenance·look-ahead-safe).
+
+    orb_range_pct = (orb_high-orb_low)/orb_low*100 (5분 레인지 하단 정규화).
+    vs_orb15 = (entry-orb_low_15m)/(orb_high_15m-orb_low_15m) (진입가 15m 레인지 위치)."""
+    from dataclasses import replace
+
+    cand = replace(
+        _cand(),
+        key_levels=KeyLevels(
+            orb_high=72000.0, orb_low=70000.0, orb_high_15m=73000.0, orb_low_15m=69000.0,
+            support=70000.0, resistance=80000.0,
+        ),
+    )
+    book = _book(tmp_path)
+    book.consider_entry(cand, _snap(price=72000.0), would_trigger=True, now=_NOW)
+    fs = next(
+        e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )["payload"]["feature_snapshot"]
+    assert fs["orb_range_pct"] == pytest.approx((72000.0 - 70000.0) / 70000.0 * 100.0)
+    assert fs["vs_orb15"] == pytest.approx((72000.0 - 69000.0) / (73000.0 - 69000.0))
+    assert fs["gap"] is False  # candidate_types = ("INTRADAY_MOMENTUM",) — GAP_FOLLOW 부재
+
+
+def test_entry_snapshot_orb_geometry_degenerate_none(tmp_path):
+    """S01-Q3: 레벨 부재/degenerate 시 orb_range_pct·vs_orb15 = None(honest·날조 금지)."""
+    from dataclasses import replace
+
+    # orb_low 부재 → orb_range_pct None. 15m high==low(degenerate·0분모) → vs_orb15 None.
+    cand = replace(
+        _cand(),
+        key_levels=KeyLevels(orb_high=72000.0, orb_high_15m=71000.0, orb_low_15m=71000.0),
+    )
+    book = _book(tmp_path)
+    book.consider_entry(cand, _snap(price=72000.0), would_trigger=True, now=_NOW)
+    fs = next(
+        e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )["payload"]["feature_snapshot"]
+    assert fs["orb_range_pct"] is None
+    assert fs["vs_orb15"] is None
+
+
+def test_entry_snapshot_gap_tag_reuse(tmp_path):
+    """S01-Q3: gap = 기존 candidate_type 'GAP_FOLLOW' 재사용(신규 태그 발명 금지)."""
+    from dataclasses import replace
+
+    cand = replace(_cand(), candidate_types=("INTRADAY_MOMENTUM", "GAP_FOLLOW"))
+    book = _book(tmp_path)
+    book.consider_entry(cand, _snap(price=72000.0), would_trigger=True, now=_NOW)
+    fs = next(
+        e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"
+    )["payload"]["feature_snapshot"]
+    assert fs["gap"] is True
+
+
 def test_entry_snapshot_stamps_strategy_id_first_class(tmp_path):
     """R1: shadow ENTRY_SNAPSHOT 에 strategy_id 1급 필드 존재(INTRADAY_ORB → S01_orb).
     _open 에서 None 진입은 이미 거부되므로 항상 non-None(날조 없이 있는 값 그대로 전달)."""

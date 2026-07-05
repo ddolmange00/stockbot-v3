@@ -87,6 +87,12 @@ DEFAULT_POLICIES: tuple[RetentionPolicy, ...] = (
 REJECT_POLICY = RetentionPolicy(
     stem="KR", compress_after_days=90, delete_after_days=180, separator="_"
 )
+# first5m_volume(S01-Q3): future v2 RVOL(첫5분 거래량 14d warm-up) 측정 원장. 무한 보존·90d 後 gzip 압축만
+# (rolling 14d warm-up 이 최근 미압축 파티션만 읽음 → 압축이 계산에 무영향·trade_events 동형 삭제 금지).
+# 별도 dir(shared/first5m_volume·모드 무관·factor_snapshots/reject 선례) — DEFAULT_POLICIES(모드 log_dir) 밖.
+FIRST5M_VOLUME_POLICY = RetentionPolicy(
+    stem="first5m_volume", compress_after_days=90, delete_after_days=None
+)
 
 
 @dataclass(frozen=True)
@@ -163,6 +169,7 @@ def plan_partition_dir(
 __all__ = [
     "ALERTS_POLICY",
     "DEFAULT_POLICIES",
+    "FIRST5M_VOLUME_POLICY",
     "RECONCILIATION_POLICY",
     "REJECT_POLICY",
     "RISK_SCORE_POLICY",

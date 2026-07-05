@@ -106,6 +106,40 @@ DEFAULT_STRUCTURE_BUFFER_ATR: float = 0.4
 # 2차 앞당김 지지 확인: leg1 체결 후 최저 관측가가 zone 폭의 이 비율 이상 침투했어야(단발 꼬리 앞당김 차단).
 _EARLY_PENETRATION_FRAC: float = 0.5
 
+# S01-Q3(flow/13): 진입 provenance 에 gap 여부를 스탬프할 때 재사용하는 기존 candidate_type 토큰
+# (candidate_schema.CANDIDATE_TYPES ⊇ "GAP_FOLLOW"). 신규 gap 신호 발명 금지 — 스캐너가 이미 emit 한 태그 재사용.
+_GAP_CANDIDATE_TYPE = "GAP_FOLLOW"
+
+
+def _orb_range_pct(prov: dict[str, object]) -> float | None:
+    """5분 오프닝 레인지 폭을 레인지 하단 대비 %로 정규화(S01-Q3·측정 전용·진입 시점 동결·look-ahead-safe).
+
+    스펙 'orb_range_pct = 5분 ORB 폭/시가'. 진입 provenance 엔 당일 시가 필드가 없어(key_levels 는
+    orb_high/orb_low/*_15m 만) 5분 레인지 하단(``orb_low`` = 오프닝 레인지 base)을 분모로 쓴다 —
+    scan-time key_levels 만 소비하는 순수 기하(진입가 비의존). 레벨 부재/비유한/orb_low<=0/degenerate
+    (high<=low) → None(honest·날조 금지·기존 None 규약 동형)."""
+    hi = prov.get("orb_high")
+    lo = prov.get("orb_low")
+    if not (isinstance(hi, (int, float)) and isinstance(lo, (int, float))):
+        return None
+    if not (math.isfinite(hi) and math.isfinite(lo)) or lo <= 0 or hi <= lo:
+        return None
+    return (hi - lo) / lo * 100.0
+
+
+def _vs_orb15(prov: dict[str, object], entry_price: float) -> float | None:
+    """진입가의 15분 레인지 대비 위치 (entry-orb_low_15m)/(orb_high_15m-orb_low_15m) (S01-Q3·측정 전용).
+
+    <0 = 레인지 하단 이탈, 0~1 = 레인지 안, >1 = 레인지 상단 돌파. 15m 레벨 부재/비유한/degenerate
+    (high<=low, 0분모) → None(honest). 진입가 비유한 → None. clamp 안 함(돌파/이탈 정도가 측정 축)."""
+    hi = prov.get("orb_high_15m")
+    lo = prov.get("orb_low_15m")
+    if not (isinstance(hi, (int, float)) and isinstance(lo, (int, float))):
+        return None
+    if not (math.isfinite(hi) and math.isfinite(lo) and math.isfinite(entry_price)) or hi <= lo:
+        return None
+    return (entry_price - lo) / (hi - lo)
+
 
 @dataclass(frozen=True)
 class LadderParams:
@@ -483,6 +517,11 @@ class ShadowBook:
             "scenario_entry": candidate.scenario_entry,
             "scenario_stop": candidate.scenario_stop,
             "scenario_target": candidate.scenario_target,
+            # S01-Q3: ORB 기하 원천(진입 시점 동결·look-ahead-safe). orb_range_pct/vs_orb15 파생 입력.
+            "orb_high": candidate.key_levels.orb_high,
+            "orb_low": candidate.key_levels.orb_low,
+            "orb_high_15m": candidate.key_levels.orb_high_15m,
+            "orb_low_15m": candidate.key_levels.orb_low_15m,
         }
 
     def consider_entry(
@@ -1811,6 +1850,11 @@ class ShadowBook:
             "scenario_entry": prov.get("scenario_entry"),
             "scenario_stop": prov.get("scenario_stop"),
             "scenario_target": prov.get("scenario_target"),
+            # S01-Q3(flow/13): ORB 기하 + gap provenance(측정 전용·future v2 RVOL/층화 축·look-ahead-safe).
+            # 값 원천 = 진입 시점 동결 key_levels(_provenance) + 반사실 진입가. degenerate/부재 → None(honest).
+            "orb_range_pct": _orb_range_pct(prov),
+            "vs_orb15": _vs_orb15(prov, pos.entry_price),
+            "gap": _GAP_CANDIDATE_TYPE in (prov.get("candidate_types") or []),
         }
         return EntrySnapshot(
             trade_id=trade_id,

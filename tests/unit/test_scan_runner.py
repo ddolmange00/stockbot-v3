@@ -211,6 +211,59 @@ def test_run_scan_once_no_factor_snapshot_dir_is_noop(tmp_path: Path):
     assert not fac.exists()           # 스냅샷 dir 미생성 = no-op
 
 
+class _FakeIntradayBarsProvider:
+    """intraday seam(테스트용) — 모든 심볼에 첫5분 5봉 x 2e6 = 1e7 형상 반환."""
+
+    name = "fake_intraday"
+    capabilities = frozenset({"minute_bars"})
+
+    def get_intraday_bars(self, symbol: str):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from engine.shared.market_data.kis_minute_records import MinuteBar
+        kst = ZoneInfo("Asia/Seoul")
+        return [
+            MinuteBar(timestamp=datetime(2026, 6, 4, 9, i, tzinfo=kst),
+                      open=10_000.0, high=10_000.0, low=10_000.0, close=10_000.0, volume=2_000_000.0)
+            for i in range(15)
+        ]
+
+
+def test_run_scan_once_first5m_volume_dir_writes_dated_jsonl(tmp_path: Path):
+    """S01-Q3: first5m_volume_dir 주입 → first5m_volume-<date>.jsonl 에 심볼당 첫5분 거래량 1줄."""
+    out = tmp_path / "c"
+    rej = tmp_path / "r"
+    f5 = tmp_path / "first5m"
+    provider = _FakeProvider({"BIG": _bar("BIG")})
+    run_scan_once(
+        provider, market="KR", scan_mode="INTRADAY", trading_date=TDATE,
+        now_iso=NOW_ISO, output_dir=out, reject_dir=rej,
+        first5m_volume_dir=f5, top_n=10,
+        intraday_provider=_FakeIntradayBarsProvider(),
+    )
+    log_file = f5 / f"first5m_volume-{TDATE}.jsonl"
+    assert log_file.exists()
+    rows = read_jsonl(log_file)
+    rec = next(r for r in rows if r["symbol"] == "BIG")
+    assert rec["vol_5m"] == 5 * 2_000_000.0
+    assert rec["auction_in_first_bar"] is None  # 장중 probe 미실측·honest None
+    assert "run_id" in rec                       # traceability 각인
+
+
+def test_run_scan_once_no_first5m_volume_dir_is_noop(tmp_path: Path):
+    """S01-Q3: first5m_volume_dir 미주입 → sink None=orchestrator no-op(디스크 0·배선 전 byte-identical)."""
+    out = tmp_path / "c"
+    rej = tmp_path / "r"
+    f5 = tmp_path / "first5m"
+    run_scan_once(
+        _FakeProvider({"BIG": _bar("BIG")}), market="KR", scan_mode="INTRADAY",
+        trading_date=TDATE, now_iso=NOW_ISO, output_dir=out, reject_dir=rej, top_n=10,
+        intraday_provider=_FakeIntradayBarsProvider(),
+    )
+    assert not f5.exists()
+
+
 class _FakeSupplyProvider:
     def get_investor_flows(self, symbol: str, trading_date: str):
         return [

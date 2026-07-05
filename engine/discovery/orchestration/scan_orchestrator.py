@@ -36,6 +36,7 @@ from engine.discovery.gates.universe_filter import filter_universe
 from engine.discovery.providers.krx_universe import UniverseParams
 from engine.market_context.market_context_builder import build_market_context
 from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
+from engine.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
 from engine.measurement.reject_tracker.models import (
     Gate,
     RejectRecord,
@@ -164,6 +165,7 @@ def run_scan(
     now_iso: str | None = None,
     reject_sink: RejectSink | None = None,
     factor_snapshot_sink: FactorSnapshotSink | None = None,
+    first5m_volume_sink: First5mVolumeSink | None = None,
     supply_provider: SupplyFlowProvider | None = None,
     short_provider: ShortInterestProvider | None = None,
     daily_history_provider: DailyHistoryProvider | None = None,
@@ -444,6 +446,32 @@ def run_scan(
         except Exception as exc:  # 측정 sink 실패가 candidate production을 막지 않게(trade-inert·breadth 선례)
             log.warning(
                 "factor_snapshot_failed",
+                extra={"run_id": run_id, "error_type": type(exc).__name__, "error": str(exc)},
+            )
+
+    # S01-Q3: 첫5분 거래량 원장(future v2 RVOL 14d warm-up·writer-only). intraday enricher 가 vol_5m 을
+    # raw_factors 로 실어오므로 vol_5m 이 있는 후보(=intraday-eligible·첫5분 봉 존재)만 심볼당 1줄 persist.
+    # auction_in_first_bar = None 고정(장중 probe 미실측·honest). factor_snapshot 과 동형 fail-soft 격리
+    # (측정 sink 실패가 candidate production 을 막지 않게)·trade-inert(랭킹/write/reject 무영향).
+    if first5m_volume_sink is not None:
+        try:
+            for rc in ranked:
+                merged_raw: dict[str, float] = {}
+                for vote in rc.scored.specialist_votes:
+                    merged_raw.update(vote.raw_factors)
+                vol_5m = merged_raw.get("vol_5m")
+                if vol_5m is None:
+                    continue  # intraday 봉 없음/스카웃 하위 — 원장에 날조 0줄(honest omit)
+                first5m_volume_sink(
+                    First5mVolumeRow(
+                        symbol=rc.scored.classified.scout.symbol,
+                        vol_5m=vol_5m,
+                        run_id=run_id,
+                    )
+                )
+        except Exception as exc:  # 측정 sink 실패가 candidate production 을 막지 않게(factor_snapshot 동형)
+            log.warning(
+                "first5m_volume_failed",
                 extra={"run_id": run_id, "error_type": type(exc).__name__, "error": str(exc)},
             )
 

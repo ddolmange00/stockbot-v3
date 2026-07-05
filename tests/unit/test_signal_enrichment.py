@@ -238,6 +238,30 @@ def test_intraday_vote_no_raw_factors_after_split():
     assert TAG_INTRADAY_ORB_BREAKOUT in v.votes  # votes 동작 불변
 
 
+def test_first5m_volume_sums_opening_five_minutes():
+    """S01-Q3: 첫5분([09:00,09:05)) 거래량 합. _orb_breakout_bars = 09:00~09:04 5봉 x 2e6 = 1e7."""
+    from engine.signals.enrich.intraday import _first5m_volume
+    from engine.signals.specialists.intraday_signals import IntradayParams
+
+    assert _first5m_volume(_orb_breakout_bars(), IntradayParams()) == 5 * 2_000_000.0
+
+
+def test_first5m_volume_none_when_no_opening_bars():
+    """S01-Q3: 첫5분 봉 부재(09:05 이후만) → None(honest·날조 금지)."""
+    from engine.signals.enrich.intraday import _first5m_volume
+    from engine.signals.specialists.intraday_signals import IntradayParams
+
+    late = [_mb(10, i, 100.0, vol=1000.0) for i in range(5)]  # 10:00~ = 첫5분 밖
+    assert _first5m_volume(late, IntradayParams()) is None
+
+
+def test_measurement_vote_carries_vol_5m():
+    """S01-Q3: measurement vote raw_factors 에 vol_5m 수집(orchestrator first5m 원장 입력)."""
+    mv = intraday_measurement_vote(_orb_breakout_bars())
+    assert mv is not None
+    assert mv.raw_factors["vol_5m"] == 5 * 2_000_000.0
+
+
 def test_intraday_measurement_vote_collects_raw():
     """S1: measurement vote가 vwap_dev_pct·orb_vol_ratio·buy_strength_pct raw를 votes=[]로 수집."""
     mv = intraday_measurement_vote(_orb_breakout_bars())

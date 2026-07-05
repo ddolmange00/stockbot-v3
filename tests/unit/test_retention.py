@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from engine.exit_attribution.retention import (
+    FIRST5M_VOLUME_POLICY,
     TRADE_EVENTS_POLICY,
     PartitionFile,
     RetentionOp,
@@ -47,6 +48,23 @@ def test_policy_rejects_delete_before_compress():
 def test_trade_events_policy_never_deletes():
     assert TRADE_EVENTS_POLICY.delete_after_days is None
     assert TRADE_EVENTS_POLICY.compress_after_days == 90
+
+
+def test_first5m_volume_policy_c90_never_deletes():
+    """S01-Q3: 첫5분 거래량 원장 = 90d 압축·삭제 없음(future v2 RVOL warm-up·감사 보존)."""
+    assert FIRST5M_VOLUME_POLICY.stem == "first5m_volume"
+    assert FIRST5M_VOLUME_POLICY.compress_after_days == 90
+    assert FIRST5M_VOLUME_POLICY.delete_after_days is None
+    # 파일명 규약 first5m_volume-<date>.jsonl 이 정책 stem 과 매칭(retention planner 접촉 보증).
+    pf = parse_partition_file(
+        Path("first5m_volume-2026-06-01.jsonl"), FIRST5M_VOLUME_POLICY.stem, _TODAY
+    )
+    assert pf is not None and pf.file_date == date(2026, 6, 1)
+    # 영구 보존 정책은 DELETE 액션이 0 이어야(불변식·plan_partition_dir assert 동형).
+    old = date(2026, 1, 1)
+    actions = plan_partition_dir([_pf("first5m_volume-2026-01-01.jsonl", old, old)],
+                                 FIRST5M_VOLUME_POLICY, today=_TODAY)
+    assert all(a.op is not RetentionOp.DELETE for a in actions)
 
 
 # ----------------------------------------------------------------------------- parse_partition_file

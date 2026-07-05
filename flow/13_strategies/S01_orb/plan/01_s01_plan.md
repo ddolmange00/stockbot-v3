@@ -85,3 +85,16 @@
 > 2. **마이그레이션 경계(S3)**: 구 코드가 `S03_pullback` 으로 stamp 한 잔존 포지션은 재기동 시
 >    strategy_id→None → EOD 미적용(오버나이트). 점화 前 잔존 포지션 유무 확인(있으면 1회 restore-map).
 > 검수 반영 완료(S3 2건): consider_eod per-symbol 격리 + priced EOD spread-aware slippage.
+
+
+## Q3 완료 (2026-07-05·/loop 10회차) — S01 result 박제의 마지막 코드 잔여 해소
+- 측정축 스탬프 3종(orb_range_pct[분모 orb_low 정규화 — 시가 부재 대안·docstring 정직 기록]·
+  vs_orb15[15분 레인지 미완성 시 구조적 None = look-ahead 무결 검증]·gap[기존 GAP_FOLLOW 재사용]) +
+  첫5분 vol persist(`shared/first5m_volume/`·dated jsonl·retention c90·run_id 각인).
+- 검수 v3-quant PASS(look-ahead/측정오염/persist 방화벽/honest-None/byte-identity 5렌즈 무결).
+  self-reviewed, no cross-model. pytest 4902→4914.
+- **잔여 lock 2(공지-only 금지 귀속)**:
+  - [ ] **월요일 probe**: 09:00 첫봉 동시호가 물량 포함 여부 → `auction_in_first_bar` 실값화(현 None 정직 고정).
+  - [ ] **v2 RVOL 소비자 스펙에 (date,symbol) dedupe 명기**(검수 S3-1 — intraday 스캔 3슬롯이 값-멱등
+    중복 행 생성·행-멱등 아님. 소비자 구현 슬라이스에서 dedupe 1줄 필수).
+- result.md 박제 = shadow 성과 후(이제 코드 잔여 0).

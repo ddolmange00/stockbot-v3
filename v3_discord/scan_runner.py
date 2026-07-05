@@ -58,6 +58,7 @@ from engine.discovery.providers.krx_universe import (
     UniverseParams,
 )
 from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
+from engine.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
 from engine.measurement.reject_tracker.models import RejectRecord
 from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.orchestration.scan_profile import (
@@ -70,6 +71,7 @@ from engine.ranking.thesis_store import WatchlistStore
 from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from engine.shared.utils.atomic_json import append_jsonl
 from engine.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
+from engine.shared.utils.log_partition import dated_log_filename
 from engine.shared.utils.logging import configure_logging, get_logger
 from engine.shared.utils.provenance import new_run_id
 from engine.shared.utils.time_utils import (
@@ -159,6 +161,16 @@ def build_jsonl_factor_snapshot_sink(path: str | Path) -> FactorSnapshotSink:
     return sink
 
 
+def build_jsonl_first5m_volume_sink(path: str | Path) -> First5mVolumeSink:
+    """First5mVolumeRow → jsonl append(영속·첫5분 거래량 원장·future v2 RVOL 14d warm-up substrate).
+
+    factor_snapshot_sink 동형. orchestrator 가 fail-soft 격리 안에서만 호출한다(측정 sink 실패가 candidate
+    production 을 막지 않음). 파일명 = ``first5m_volume-<date>.jsonl``(dated_log_filename·retention 파티션)."""
+
+    def sink(row: First5mVolumeRow) -> None:
+        append_jsonl(path, row.to_dict())
+
+    return sink
 
 
 
@@ -199,6 +211,7 @@ def run_scan_once(
     output_dir: str | Path,
     reject_dir: str | Path,
     factor_snapshot_dir: str | Path | None = None,
+    first5m_volume_dir: str | Path | None = None,
     top_n: int = 10,
     run_id: str | None = None,
     expires_hours_from_open: float = 7.0,
@@ -255,6 +268,16 @@ def run_scan_once(
             factor_snapshot_dir / f"{market}_{trading_date}.jsonl"
         )
 
+    # S01-Q3: 첫5분 거래량 원장(future v2 RVOL warm-up). 주입 시에만 sink 생성(미주입=None=orchestrator
+    # no-op=배선 前 byte-identical). 파일명 = first5m_volume-<date>.jsonl(dated_log_filename·retention 파티션).
+    first5m_volume_sink: First5mVolumeSink | None = None
+    if first5m_volume_dir is not None:
+        first5m_volume_dir = Path(first5m_volume_dir)
+        first5m_volume_dir.mkdir(parents=True, exist_ok=True)
+        first5m_volume_sink = build_jsonl_first5m_volume_sink(
+            first5m_volume_dir / dated_log_filename("first5m_volume", trading_date)
+        )
+
     report = run_scan(
         provider,
         market,
@@ -268,6 +291,7 @@ def run_scan_once(
         now_iso=now_iso,
         reject_sink=build_jsonl_reject_sink(reject_path),
         factor_snapshot_sink=factor_snapshot_sink,
+        first5m_volume_sink=first5m_volume_sink,
         supply_provider=supply_provider,
         short_provider=short_provider,
         daily_history_provider=daily_history_provider,
@@ -816,6 +840,10 @@ def execute_live_scan(
         # across universe bases. Durable/production path only (capture_rejects); on-demand /scan stays
         # snapshot-inert (factor_snapshot_dir defaults None below = orchestrator no-op).
         factor_snapshot_dir = settings.get("SHARED_FACTOR_SNAPSHOT_DIR", "shared/factor_snapshots")
+        # S01-Q3: 첫5분 거래량 원장(future v2 RVOL 14d warm-up). factor_snapshot 동형 — durable/production
+        # 경로에서만(capture_rejects) 배선. INTRADAY_HOT 스캔만 vol_5m 을 실으므로 premarket/close 는
+        # dir 만 생성되고 무기록(orchestrator 가 vol_5m 있는 후보만 append). on-demand /scan 은 미주입=no-op.
+        first5m_volume_dir = settings.get("SHARED_FIRST5M_VOLUME_DIR", "shared/first5m_volume")
         # W3: durable watchlist thesis layer. Scanner-private (the trader never reads it; not under
         # shared/candidates) — its own state dir, parallel to shared/reject_records. Only on the
         # durable/production path (capture_rejects); on-demand /scan stays thesis-inert.
@@ -831,6 +859,7 @@ def execute_live_scan(
             output_dir=output_dir,
             reject_dir=reject_dir,
             factor_snapshot_dir=factor_snapshot_dir,
+            first5m_volume_dir=first5m_volume_dir,
             top_n=top_n,
             run_id=run_id,
             expires_hours_from_open=expires,

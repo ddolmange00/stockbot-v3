@@ -29,6 +29,7 @@ if str(_REPO) not in sys.path:
 
 from engine.exit_attribution.retention import (  # noqa: E402
     DEFAULT_POLICIES,
+    FIRST5M_VOLUME_POLICY,
     REJECT_POLICY,
     RetentionOp,
     RetentionPolicy,
@@ -92,6 +93,10 @@ def main(argv: list[str] | None = None) -> int:
         help="reject_records 디렉토리(KR_<date>.jsonl·측정·모드 무관). 압축 90d/삭제 180d",
     )
     p.add_argument(
+        "--first5m-dir", default=str(_REPO / "shared" / "first5m_volume"),
+        help="first5m_volume 원장 디렉토리(first5m_volume-<date>.jsonl·측정·모드 무관). 압축 90d/삭제 없음",
+    )
+    p.add_argument(
         "--parquet-rollup", action="store_true",
         help="reject jsonl→parquet 누적 롤업(pyarrow 필요·미설치 시 graceful skip). 압축/삭제 前 실행",
     )
@@ -120,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     reject_dir = Path(args.reject_dir)
+    first5m_dir = Path(args.first5m_dir)
 
     # reject parquet 롤업(옵트인·pyarrow 선택 의존·압축/삭제 前 = raw 보존 後 cutoff). graceful skip.
     if args.parquet_rollup:
@@ -141,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         partition = resolve_partition(mode, state_root=args.state_root, log_root=args.log_root)
         targets.extend((partition.log_dir, policy) for policy in DEFAULT_POLICIES)
     targets.append((reject_dir, REJECT_POLICY))
+    targets.append((first5m_dir, FIRST5M_VOLUME_POLICY))
 
     mode_label = "DRY-RUN" if not args.apply else "APPLY"
     compressed = deleted = kept = skipped = 0
