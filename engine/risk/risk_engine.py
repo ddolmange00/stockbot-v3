@@ -22,6 +22,13 @@ from engine.risk.models import (
     SoftPenalty,
     SoftPenaltyCode,
 )
+from engine.risk.portfolio_gates import (
+    cumulative_drawdown_breached,
+    daily_loss_breached,
+    gross_exposure_breached,
+    max_positions_reached,
+    portfolio_heat_breached,
+)
 from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -277,7 +284,9 @@ class RiskEngine:
         # 동시 보유 포지션 수 상한(env MAX_POSITIONS). 기존 심볼 재진입은 _chk_duplicate가 먼저
         # 잡으므로 여기선 NEW 심볼만 본다: 이미 max개 보유 + 새 심볼 → 차단(포트폴리오 집중도/
         # worst-case 노출 한계). 같은 tick 다수 후보가 한도를 넘어 진입하던 갭(Codex HIGH-2) 차단.
-        if c.symbol not in p.open_symbols and len(p.open_symbols) >= self._p.max_positions:
+        if c.symbol not in p.open_symbols and max_positions_reached(
+            len(p.open_symbols), self._p.max_positions
+        ):
             return (
                 HardBlockCode.MAX_POSITIONS_REACHED,
                 f"open positions {len(p.open_symbols)} >= max {self._p.max_positions}",
@@ -302,7 +311,7 @@ class RiskEngine:
         proposed_notional = c.proposed_price * c.proposed_qty
         projected_gross = p.gross_exposure_krw + proposed_notional
         projected_pct = projected_gross / p.account_equity * 100.0
-        if projected_pct > self._p.max_gross_exposure_pct:
+        if gross_exposure_breached(projected_pct, self._p.max_gross_exposure_pct):
             return (
                 HardBlockCode.GROSS_EXPOSURE_EXCEEDED,
                 (
@@ -331,7 +340,7 @@ class RiskEngine:
         proposed_risk = (c.proposed_price - c.proposed_stop_loss) * c.proposed_qty
         projected_heat = p.open_risk_krw + proposed_risk
         projected_pct = projected_heat / p.account_equity * 100.0
-        if projected_pct >= self._p.portfolio_heat_limit_pct:
+        if portfolio_heat_breached(projected_pct, self._p.portfolio_heat_limit_pct):
             return (
                 HardBlockCode.PORTFOLIO_HEAT,
                 (
@@ -345,7 +354,7 @@ class RiskEngine:
     def _chk_daily_loss_limit(
         self, _c: RiskContext, p: PortfolioState, _r: float | None
     ) -> tuple | None:
-        if p.daily_pnl_pct <= -self._p.daily_loss_limit_pct:
+        if daily_loss_breached(p.daily_pnl_pct, self._p.daily_loss_limit_pct):
             return (
                 HardBlockCode.DAILY_LOSS_LIMIT_REACHED,
                 (
@@ -364,7 +373,9 @@ class RiskEngine:
         # BREACH 기본 true)이 breach 시 KillSwitch.activate 로 집행하며, 다음 틱부터 kill 이 진입을 차단한다
         # (해제는 수동). cumulative_drawdown_pct는 음수 아님(0=peak에 있음). 미상(equity 미소싱)이면
         # 호출부가 0.0을 넘겨 비활성(무날조).
-        if p.cumulative_drawdown_pct >= self._p.cumulative_drawdown_limit_pct:
+        if cumulative_drawdown_breached(
+            p.cumulative_drawdown_pct, self._p.cumulative_drawdown_limit_pct
+        ):
             return (
                 HardBlockCode.CUMULATIVE_DRAWDOWN_LIMIT_REACHED,
                 (

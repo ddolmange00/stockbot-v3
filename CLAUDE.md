@@ -129,8 +129,14 @@ findings 0). pytest 4900→4902. 스펙=13 plan §10·dead row(range_breakout_lo
 게이트 동형 기존재·수집 지속). 검수 v3-safety **order-path 최상 PASS**(S0/S1/MAJOR 0·MINOR 5 — F1~F3
 즉시 반영[주석 거짓 정정·Position high_water≥entry 검증 = tick-crash latent 폐쇄]·F4/F5 귀속). **실자본
 점화 체크리스트 1순위 항목 닫힘**(§10 [x] §4-A3·[x] shadow kill 결정). pytest 4914→4936·ruff clean.
-**다음 우선순위**: ①R3 결정핵 SSOT(live/shadow 미러 3종 공통 함수 — byte-identical 슬라이스) ②월요일 장:
-divergence·S02~S07 cohort + auction probe ③백로그(S03d 디텍터·dead row·open_buys heat 포함).
+**R3 슬라이스1 ✅(/loop 13~14회차)**: 미러 8쌍 전수 실측(발산 3건 실재·주석 line-drift 실증 = 미러-by-
+comment 실패) → `engine/risk/portfolio_gates.py` 신설(순수 8함수: mark·판정4·MAX_POS·flag·stale danger) —
+risk_engine 5곳·shadow 게이트·order_loop 3곳 치환 + 검수 MINOR(루프층 dd 제3 사본)도 소거. **동결 클로저
+3자 동등 그리드 1,071케이스**(구 shadow == 구 live == 신 공통·경계 inf/nan 포함) = byte-identical 기계증명.
+미러 주석 9건 소거. 입력-레벨 발산 3건(L1 daily 분모·L2 realized net/gross·L3 heat 집계)은 명시 lock(07
+plan §R3 표 — 해소는 owner/후속). 검수 v3-safety PASS. pytest 4936→**6007**·ruff clean.
+**다음 우선순위**: ①R3 잔여(③gross 집계 cross-side pin·L1~L3 owner 판단 — 소형) ②월요일 장: divergence·
+S02~S07 cohort + auction probe ③백로그(S03d 디텍터·dead row·open_buys heat 포함) ④R4 학습 폐회로.
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀

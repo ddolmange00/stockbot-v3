@@ -161,6 +161,12 @@ from engine.position.position_store import (
 from engine.risk.capital_accounting import GrossExposure, compute_gross_exposure
 from engine.risk.kill_switch import KillSwitch, read_active
 from engine.risk.models import PortfolioState, RiskContext, RiskResult
+from engine.risk.portfolio_gates import (
+    cumulative_drawdown_breached,
+    daily_loss_breached,
+    stale_danger_zone,
+    unrealized_mark_krw,
+)
 from engine.risk.risk_engine import RiskEngine, RiskParams
 from engine.risk.risk_score_tracker import RiskScoreTracker
 from engine.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
@@ -1272,13 +1278,11 @@ def _stale_protection(
     symbol = position.symbol
     stale = ledger.staleness.get(symbol, 0)
     last = ledger.last_price.get(symbol)
-    # Danger zone: stop < last <= stop + proximity_r*R. If last <= stop the synthetic stop already
-    # fired on that priced tick; if last is far above, a gap is not (yet) threatening the stop.
-    danger = (
-        last is not None
-        and position.current_stop
-        < last
-        <= position.current_stop + params.proximity_r * position.per_share_risk
+    # Danger zone: stop < last <= stop + proximity_r*R (engine.risk.portfolio_gates.stale_danger_zone).
+    # If last <= stop the synthetic stop already fired on that priced tick; if last is far above, a
+    # gap is not (yet) threatening the stop.
+    danger = stale_danger_zone(
+        last, position.current_stop, position.per_share_risk, params.proximity_r
     )
     gap_row = ManageEvalRow(
         symbol=symbol, action=PositionAction.HOLD.value,
@@ -1885,18 +1889,23 @@ def _compute_mtm(
     (0 live -> MTM is structurally inert without equity, an extra safety). ``breached`` is the
     daily-loss-limit comparison the caller ALERTS on; the kill switch is NOT auto-tripped here.
     """
-    unrealized = 0.0
-    for symbol, position in managed.items():
-        snap = snapshots.get(symbol)
-        if snap is None or not snap.has_finite_price():
-            continue  # unpriced -> cannot mark this position this tick (transient)
-        unrealized += (snap.price - position.entry_price) * position.qty_open
+    # Unpriced (snap None or not finite/>0) -> None mark -> skipped by unrealized_mark_krw (the
+    # price>0 filter, has_finite_price, is the live-side adapter; the summation is the shared gate).
+    unrealized = unrealized_mark_krw(
+        (
+            snap.price if snap is not None and snap.has_finite_price() else None,
+            position.entry_price,
+            position.qty_open,
+        )
+        for symbol, position in managed.items()
+        for snap in (snapshots.get(symbol),)
+    )
     mtm_total = ledger.realized_pnl_krw + unrealized
     if account_equity > 0:
         daily_pnl_pct = mtm_total / account_equity * 100.0
     else:
         daily_pnl_pct = fallback_pnl_pct
-    breached = daily_pnl_pct <= -daily_loss_limit_pct
+    breached = daily_loss_breached(daily_pnl_pct, daily_loss_limit_pct)
     return unrealized, daily_pnl_pct, breached
 
 
@@ -2330,7 +2339,7 @@ class AssessPhaseResult:
     mtm_unrealized: float
     mtm_daily_pnl_pct: float
     daily_loss_breached: bool
-    # R2-a: 누적 DD 가 한계 도달(cumulative_drawdown_pct >= limit). 판정은 assess 내부 기존재(2945)를
+    # R2-a: 누적 DD 가 한계 도달(cumulative_drawdown_pct >= limit). 판정은 assess 내부 기존 지점을
     # 재사용 — 루프층 auto-kill 이 daily_loss_breached OR dd_breached 로 KillSwitch.activate 를 집행한다.
     dd_breached: bool
     equity_stale: bool
@@ -2960,7 +2969,9 @@ def _tick_assess(
         if ledger.peak_equity_krw > 0 and equity_trusted
         else 0.0
     )
-    dd_breached = cumulative_drawdown_pct >= rt.risk_engine.params.cumulative_drawdown_limit_pct
+    dd_breached = cumulative_drawdown_breached(
+        cumulative_drawdown_pct, rt.risk_engine.params.cumulative_drawdown_limit_pct
+    )  # R3-s1 검수 MINOR: 제3 인라인 사본 소거 — 판정은 portfolio_gates 단일
     if dd_breached and not ledger.cumulative_dd_alerted:
         ledger.cumulative_dd_alerted = True
         log.critical(

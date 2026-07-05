@@ -1,0 +1,81 @@
+"""portfolio_gates — 결정핵 SSOT 슬라이스 1 (flow/07 §R3, capital_accounting 선례).
+
+live(order_loop/shadow observe)와 RiskEngine 이 각자 손으로 들고 있던 **판정식·계산식**을 한 곳으로
+모은 순수함수 모음(byte-identical 이동·로직 0 변경). 이 모듈은 **판정·계산만** 담고, 입력 조립(committed
+집계·equity 조립)·부수효과(HWM persist)는 호출측 어댑터에 잔류한다(§R3 원칙). 의존 = stdlib/math 뿐 —
+PortfolioState·PriceSnapshot 등 상위 타입을 import 하지 않는다(스칼라 in / bool·float out).
+
+비교 방향은 기존 양측과 동일(daily ``<= -limit`` · DD/heat ``>= limit`` · gross ``>``). 로그 문자열은
+호출측에 잔류(이 슬라이스는 판정·수치만 공통화 — 메시지 통일은 범위 밖).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable
+
+
+def unrealized_mark_krw(marks: Iterable[tuple[float | None, float, int]]) -> float:
+    """보유 포지션 미실현 mark-to-market(KRW). ``Σ (price - entry) * qty_open`` over PRICED 포지션.
+
+    각 mark = ``(price, entry, qty_open)``. ``price`` 가 None 이거나 비유한(inf/nan)이면 그 포지션은
+    이 틱에 mark 불가(과도기 gap) → skip(날조 마크 금지). live ``_compute_mtm`` 내부 합산·shadow
+    ``_unrealized_mark_krw`` 가 동일 로직을 각자 들고 있던 것을 이 함수로 단일화. price>0 필터(live
+    ``has_finite_price``)는 호출측 어댑터에 잔류 — 여기 도달하는 price 는 이미 어댑터가 걸렀거나
+    (live) 관측가 그대로(shadow)다.
+    """
+    unrealized = 0.0
+    for price, entry, qty_open in marks:
+        if price is None or not math.isfinite(price):
+            continue
+        unrealized += (price - entry) * qty_open
+    return unrealized
+
+
+def daily_loss_breached(pnl_pct: float, limit_pct: float) -> bool:
+    """일일 손실 한도 위반 판정. ``pnl_pct <= -limit_pct`` (RiskEngine·shadow·_compute_mtm 공통식)."""
+    return pnl_pct <= -limit_pct
+
+
+def cumulative_drawdown_breached(dd_pct: float, limit_pct: float) -> bool:
+    """누적 드로다운 한도 위반 판정. ``dd_pct >= limit_pct`` (durable peak 대비·양측 공통식)."""
+    return dd_pct >= limit_pct
+
+
+def gross_exposure_breached(projected_pct: float, max_pct: float) -> bool:
+    """포트폴리오 gross 노출 cap 위반 판정. ``projected_pct > max_pct`` (양측 공통식)."""
+    return projected_pct > max_pct
+
+
+def portfolio_heat_breached(projected_pct: float, limit_pct: float) -> bool:
+    """포트폴리오 총-R heat cap 위반 판정. ``projected_pct >= limit_pct`` (양측 공통식)."""
+    return projected_pct >= limit_pct
+
+
+def max_positions_reached(open_count: int, limit: int) -> bool:
+    """동시 보유 포지션 수 상한 도달 판정. ``open_count >= limit`` (RiskEngine·shadow 공통식).
+
+    NEW 심볼(재진입은 duplicate 게이트가 선행)에 대해서만 호출측이 평가한다(집계·중복 판정은 어댑터)."""
+    return open_count >= limit
+
+
+def risk_flag_blocked(flags: Iterable[str], flag: str) -> bool:
+    """candidate risk_flag hard-block 술어. ``flag in flags`` (disclosure_block·low_liquidity 등)."""
+    return flag in flags
+
+
+def stale_danger_zone(
+    last: float | None,
+    current_stop: float,
+    per_share_risk: float,
+    proximity_r: float,
+) -> bool:
+    """stale-protection danger zone 술어: ``stop < last <= stop + proximity_r * R``.
+
+    마지막 관측가가 stop 바로 위(gap-down 이면 stop 을 못 보고 뚫을 구간)이면 True. last 부재·비유한은
+    danger 판정 불가 → False(날조 금지). ``last <= stop`` 은 이미 (관측된) 합성스톱이 발화했을 값이고,
+    stop 에서 멀리 위면 아직 위협 아님. staleness 카운트(연속 blind ≥ ticks)는 호출측 어댑터에 잔류.
+    """
+    if last is None or not math.isfinite(last):
+        return False
+    return current_stop < last <= current_stop + proximity_r * per_share_risk

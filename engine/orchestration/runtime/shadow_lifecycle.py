@@ -47,6 +47,16 @@ from engine.position.models import (
     PositionState,
 )
 from engine.position.position_manager import PositionManager
+from engine.risk.portfolio_gates import (
+    cumulative_drawdown_breached,
+    daily_loss_breached,
+    gross_exposure_breached,
+    max_positions_reached,
+    portfolio_heat_breached,
+    risk_flag_blocked,
+    stale_danger_zone,
+    unrealized_mark_krw,
+)
 from engine.risk.risk_engine import RiskParams
 from engine.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
 from engine.shared.contracts.candidate_schema import CandidateItem
@@ -423,25 +433,23 @@ class ShadowBook:
     def _unrealized_mark_krw(self) -> float:
         """R4-b-1: 보유 포지션 미실현 mark-to-market(KRW). sum (last_seen_price - entry_price)*qty_open
         over PRICED 포지션(``last_seen_price`` 부재 = 그 포지션 skip·미관측=0 honest — 날조 마크 금지).
-        live ``order_loop._compute_mtm``(:1878-1883) 미러: 관측가 없는 포지션은 이 틱에 mark 불가(과도기 gap)."""
-        unrealized = 0.0
-        for sp in self.positions.values():
-            last = sp.last_seen_price
-            if last is None or not math.isfinite(last):
-                continue  # 미관측 → 이 포지션은 mark 불가(과도기·날조 0)
-            unrealized += (last - sp.position.entry_price) * sp.position.qty_open
-        return unrealized
+        합산 = ``engine.risk.portfolio_gates.unrealized_mark_krw``(live ``_compute_mtm`` 와 공통 게이트)."""
+        return unrealized_mark_krw(
+            (sp.last_seen_price, sp.position.entry_price, sp.position.qty_open)
+            for sp in self.positions.values()
+        )
 
     def _entry_risk_gate_blocked(
         self, entry_notional_krw: float, entry_risk_krw: float = 0.0
     ) -> str | None:
-        """P0-1(2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD / gross / heat.
+        """P0-1(2.7 잔여): RiskEngine 진입 게이트와 동일 판정 — daily-loss / cumulative-DD / gross / heat.
 
-        반환 = 차단 사유(None=통과). 비교 방향은 risk_engine 과 동일(daily ``<= -limit``·DD ``>= limit``·
-        gross ``> limit``). equity 기반이 없으면(legacy sizer-less → ``_nominal_equity=None``) inert —
+        판정식은 RiskEngine 과 공통(``engine.risk.portfolio_gates`` — daily ``<= -limit``·DD/heat
+        ``>= limit``·gross ``>``). equity 기반이 없으면(legacy sizer-less → ``_nominal_equity=None``) inert —
         live 의 ``account_equity <= 0`` inert 와 동형(날조 금지). R4-b-1 정정: 회계 = 닫힌 trade D2 net
-        누적 **+ 보유분 미실현 mark**(``_unrealized_mark_krw`` — live ``_compute_mtm`` 미러). 이전엔 realized-only
-        라 open drawdown 을 놓쳐 live 보다 느슨했으나(비대칭), 이제 daily-loss·DD·gross 모두 시가평가 입력.
+        누적 **+ 보유분 미실현 mark**(``_unrealized_mark_krw`` → ``portfolio_gates.unrealized_mark_krw``,
+        live ``_compute_mtm`` 과 공통). 이전엔 realized-only 라 open drawdown 을 놓쳐 live 보다 느슨했으나
+        (비대칭), 이제 daily-loss·DD·gross 모두 시가평가 입력.
         gross committed = 보유 notional(last_seen_price 우선 시가평가·부재 시 entry 폴백 — live
         ``compute_gross_exposure`` snap→last→avg 폴백 사다리의 **근사 미러** — shadow 는 broker prpr 부재라
         last_seen→entry 2단) + 무장 resting limit notional(주문 약정).
@@ -451,7 +459,7 @@ class ShadowBook:
             return None
         unrealized = self._unrealized_mark_krw()
         daily_pnl_pct = (self._realized_net_today_krw + unrealized) / eq_base * 100.0
-        if daily_pnl_pct <= -self._daily_loss_limit_pct:
+        if daily_loss_breached(daily_pnl_pct, self._daily_loss_limit_pct):
             return (
                 f"daily P&L {daily_pnl_pct:.2f}% breached limit -{self._daily_loss_limit_pct:.2f}%"
             )
@@ -466,7 +474,7 @@ class ShadowBook:
         peak = self._peak_equity_krw
         if peak is not None and math.isfinite(peak) and peak > 0 and eq_now < peak:
             dd_pct = (peak - eq_now) / peak * 100.0
-            if dd_pct >= self._cumulative_drawdown_limit_pct:
+            if cumulative_drawdown_breached(dd_pct, self._cumulative_drawdown_limit_pct):
                 return (
                     f"cumulative drawdown {dd_pct:.2f}% breached limit "
                     f"{self._cumulative_drawdown_limit_pct:.2f}%"
@@ -487,7 +495,7 @@ class ShadowBook:
                 for leg in sp_plan.plan.pending_legs()
             )
             projected_pct = (committed + entry_notional_krw) / eq_now * 100.0
-            if projected_pct > self._max_gross_exposure_pct:
+            if gross_exposure_breached(projected_pct, self._max_gross_exposure_pct):
                 return (
                     f"projected gross exposure {projected_pct:.1f}% > max "
                     f"{self._max_gross_exposure_pct:.1f}%"
@@ -509,7 +517,7 @@ class ShadowBook:
                 for leg in sp_plan.plan.pending_legs()
             )
             heat_pct = (open_risk + entry_risk_krw) / eq_now * 100.0
-            if heat_pct >= self._portfolio_heat_limit_pct:
+            if portfolio_heat_breached(heat_pct, self._portfolio_heat_limit_pct):
                 return (
                     f"projected portfolio heat {heat_pct:.2f}% >= max "
                     f"{self._portfolio_heat_limit_pct:.2f}%"
@@ -598,18 +606,19 @@ class ShadowBook:
             or sym in self.plans
         ):
             return False
-        # order_loop MAX_POSITIONS parity (RiskEngine._chk_max_positions): a full book (positions +
-        # in-flight resting limits) hard-blocks a NEW symbol — the counterfactual book cannot exceed the
-        # real account's concurrent-position cap (measurement faithfulness + bounds the force-poll set).
-        if self._committed() >= self._max_positions:
+        # MAX_POSITIONS parity (RiskEngine._chk_max_positions·portfolio_gates.max_positions_reached):
+        # a full book (positions + in-flight resting limits) hard-blocks a NEW symbol — the
+        # counterfactual book cannot exceed the real account's concurrent-position cap (measurement
+        # faithfulness + bounds the force-poll set).
+        if max_positions_reached(self._committed(), self._max_positions):
             return False
-        # P0-3 미러(RiskEngine disclosure hard block): 상폐/횡령급 공시 플래그 후보는 live 가 차단하므로
+        # RiskEngine disclosure hard block: 상폐/횡령급 공시 플래그 후보는 live 가 차단하므로
         # shadow 도 진입하지 않는다(충실도 — live 가 안 사는 trade 를 cohort 에 넣지 않음).
-        if "disclosure_block" in candidate.risk_flags:
+        if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):
             return False
-        # R4-b-2 미러(RiskEngine._chk_liquidity, risk_engine.py:341-346): 저유동 플래그 후보는 live 가
-        # LIQUIDITY_TOO_LOW hard-block → shadow 도 진입 거부(live 가 안 사는 trade 의 cohort 오염 차단).
-        if "low_liquidity" in candidate.risk_flags:
+        # RiskEngine._chk_liquidity: 저유동 플래그 후보는 live 가 LIQUIDITY_TOO_LOW hard-block →
+        # shadow 도 진입 거부(live 가 안 사는 trade 의 cohort 오염 차단).
+        if risk_flag_blocked(candidate.risk_flags, "low_liquidity"):
             log.info("shadow_entry_reject_low_liquidity", extra={"symbol": sym})
             return False
         arrival = snapshot.price
@@ -736,13 +745,13 @@ class ShadowBook:
         sym = candidate.symbol
         if sym in self.positions or sym in self.pending_limits or sym in self.plans:
             return False
-        if self._committed() >= self._max_positions:
+        if max_positions_reached(self._committed(), self._max_positions):
             return False
-        if "disclosure_block" in candidate.risk_flags:  # P0-3 미러(consider_entry 와 동일)
+        if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):  # consider_entry 와 동일
             return False
-        # R4-b-2 미러(RiskEngine._chk_liquidity): 저유동 플래그 후보는 ARM(약정) 시점에도 거부 — live 가
+        # RiskEngine._chk_liquidity: 저유동 플래그 후보는 ARM(약정) 시점에도 거부 — live 가
         # PULLBACK_LIMIT 제출 前 LIQUIDITY_TOO_LOW hard-block 하는 것과 동형(consider_entry 와 동일).
-        if "low_liquidity" in candidate.risk_flags:
+        if risk_flag_blocked(candidate.risk_flags, "low_liquidity"):
             log.info("shadow_arm_reject_low_liquidity", extra={"symbol": sym})
             return False
         # R2 이월(R1 검수 S3-1): strategy 게이트를 ARM(약정) 시점에 미러 — _open 과 동일한 None 거부.
@@ -873,20 +882,21 @@ class ShadowBook:
         sym = candidate.symbol
         if sym in self.positions or sym in self.pending_limits or sym in self.plans:
             return False
-        # order_loop MAX_POSITIONS parity (RiskEngine._chk_max_positions·consider_entry/consider_arm_limit
-        # 동형): a full book (positions + in-flight resting limits + in-flight ladders) hard-blocks a NEW
-        # ladder — the counterfactual book cannot exceed the real account's concurrent-position cap.
-        if self._committed() >= self._max_positions:
+        # MAX_POSITIONS parity (RiskEngine._chk_max_positions·portfolio_gates.max_positions_reached·
+        # consider_entry/consider_arm_limit 동형): a full book (positions + in-flight resting limits +
+        # in-flight ladders) hard-blocks a NEW ladder — the counterfactual book cannot exceed the real
+        # account's concurrent-position cap.
+        if max_positions_reached(self._committed(), self._max_positions):
             return False
         pbs = candidate.allowed_playbooks
         primary = select_primary_playbook(pbs, style=candidate.style) or ""
         if primary not in ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY"):
             return False
-        if "disclosure_block" in candidate.risk_flags:  # P0-3 미러(진입 게이트)
+        if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):  # 진입 게이트와 동일
             return False
-        # R4-b-2 미러(RiskEngine._chk_liquidity): 저유동 플래그 후보는 사다리 계획 생성 前 거부 — live 가
+        # RiskEngine._chk_liquidity: 저유동 플래그 후보는 사다리 계획 생성 前 거부 — live 가
         # 어떤 leg 도 제출하지 않는 것과 동형(consider_entry/consider_arm_limit 와 동일).
-        if "low_liquidity" in candidate.risk_flags:
+        if risk_flag_blocked(candidate.risk_flags, "low_liquidity"):
             log.info("shadow_plan_reject_low_liquidity", extra={"symbol": sym})
             return False
         # 등록 playbook 없는 후보는 거부(R1·strategy_id 부재 좀비 차단 — _open 게이트와 동형).
@@ -1662,13 +1672,13 @@ class ShadowBook:
             return
         sp.staleness += 1
         last = sp.last_seen_price
-        in_danger = (
-            sp.staleness >= self._stale_ticks
-            and last is not None
-            and math.isfinite(last)
-            and sp.position.current_stop
-            < last
-            <= sp.position.current_stop + self._stale_proximity_r * sp.position.per_share_risk
+        # danger zone 판정(stop < last <= stop + proximity_r*R) = order_loop 과 공통
+        # (engine.risk.portfolio_gates.stale_danger_zone). staleness>=ticks 래퍼만 측 어댑터 잔류.
+        in_danger = sp.staleness >= self._stale_ticks and stale_danger_zone(
+            last,
+            sp.position.current_stop,
+            sp.position.per_share_risk,
+            self._stale_proximity_r,
         )
         if not in_danger:
             self._persist()  # held(또는 아직 미달) — staleness 카운터 영속(재시작 생존)
