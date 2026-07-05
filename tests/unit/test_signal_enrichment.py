@@ -202,6 +202,9 @@ def test_intraday_vote_vwap_reclaim_precedes_above():
     assert v is not None
     assert TAG_INTRADAY_VWAP_RECLAIM in v.votes
     assert TAG_INTRADAY_ABOVE_VWAP not in v.votes
+    # S02: 리클레임 셋업 → INTRADAY_VWAP_RECLAIM 진입권한 승격(votes만이 아니라 allowed_playbooks까지).
+    # 승격 누락 시 watcher가 primary로 못 봐 리클레임 진입경로가 통째로 사멸(2026-07-04 개방).
+    assert "INTRADAY_VWAP_RECLAIM" in v.allowed_playbooks
 
 
 def test_intraday_vote_above_vwap_only():
@@ -211,6 +214,8 @@ def test_intraday_vote_above_vwap_only():
     assert v is not None
     assert TAG_INTRADAY_ABOVE_VWAP in v.votes
     assert TAG_INTRADAY_VWAP_RECLAIM not in v.votes
+    # above-only(리클레임 아님)는 셋업이 아니므로 진입권한 미승격(대칭 가드).
+    assert "INTRADAY_VWAP_RECLAIM" not in v.allowed_playbooks
 
 
 def test_intraday_vote_below_vwap_no_orb_returns_none():

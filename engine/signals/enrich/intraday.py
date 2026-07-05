@@ -137,6 +137,7 @@ def intraday_vote(
     if vwap is not None:
         if vwap.reclaimed:
             votes.append(TAG_INTRADAY_VWAP_RECLAIM)
+            playbooks.append("INTRADAY_VWAP_RECLAIM")  # 진입권한 개방(ORB와 대칭·firewall 핀 동반)
         elif vwap.above_vwap:
             votes.append(TAG_INTRADAY_ABOVE_VWAP)
     if not votes and not key_levels:
