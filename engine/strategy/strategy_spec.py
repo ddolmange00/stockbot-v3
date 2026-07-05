@@ -173,8 +173,18 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=2.5, tp2_fraction=0.4, trail_r=1.5),
                  trigger_chain=("support",), activation_required=()),
+    # S07 prior(2026-07-05·근거 = S07_gap_fill/research/01_manage_priors.md): 코드 현행 = 지속형
+    # (gap_continuation_long·chase 분류·vwap_loss invalidation — 이름과 달리 평균회귀 아님). 표본
+    # 사실상 0(최근 후보 0·primary 탈취) → 과설계 금지: 차등 = tp1_fraction 0.5 뿐("갭 상단 도달 시
+    # 절반 익절+트레일" 실무 수렴). stop_source None(표본 0에서 stop 거동 변경 금지·premarket_low 는
+    # 전 파이프라인 미생산 = trigger 폴백 support 가 실질 축 — 백로그). 미검증 prior — shadow 조정.
     StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK",
+                 manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
+                                     tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  trigger_chain=("premarket_low", "support"), activation_required=("vwap_control",)),
+    # S08 은 값 무주입(2026-07-05 결정 — S03d 동형 사문 방지): 생산자 0(gap_up_continuation 은 의도적
+    # vote-only) + catalyst_confirm dead gate(catalyst_age_sec 생산자 부재). 생산자+catalyst 인프라
+    # (AB-0004) 선결 — 유형 분기 prior(어닝 보유/수주 익일 익절/정치테마 배제)는 S07_gap_fill/research §1.
     StrategySpec("S08_event_continuation", ("EVENT_CONTINUATION",), "BREAKOUT",
                  trigger_chain=("resistance", "prior_high"), activation_required=("catalyst_confirm", "rvol_confirm")),
 )

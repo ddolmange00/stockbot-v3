@@ -406,15 +406,18 @@ def test_s04_manage_override_registered():
     )
     # 등급 배수는 글로벌 유지(연구: 등급차 확대 실증 없음·레짐 감쇠는 ContextMult 별도 체인)
     assert spec.grade_risk_mult is None
-    # byte-identical 핀: manage 실값 = S02·S03s·S04·S05 — 나머지 5개 전략은 글로벌 관리(None).
-    # S03d 는 디텍터 부재(emit 0)라 의도적으로 None 유지(사문 방지 — S03_pullback/plan 참조).
+    # byte-identical 핀: manage 실값 = S02·S03s·S04·S05·S06·S07(6개) — others 3(S01·S03d·S08)은
+    # 글로벌 관리(None). S03d/S08 = 디텍터·인프라 부재라 의도적 None(사문 방지·각 plan 참조),
+    # S01 은 manage 만 글로벌(stop_source="orb_low" 실값은 별축).
     from engine.strategy.strategy_spec import resolve_strategy_id as _rid
     others = [s for s in STRATEGY_REGISTRY
               if s.strategy_id not in ("S04_swing_breakout", "S02_vwap_reclaim",
                                        "S05_momentum_chase", "S03s_pullback_swing",
-                                       "S06_trend_follow")]
-    assert len(others) == 4
+                                       "S06_trend_follow", "S07_gap_fill")]
+    assert len(others) == 3
     assert all(s.manage is None for s in others)
+    # 사문 방지 핀: S08 = 생산자 0 + catalyst dead gate(S03d 동형 — 디텍터/인프라 선결까지 무주입)
+    assert _rid("S08_event_continuation").manage is None
     assert _rid("S03d_pullback_day").manage is None  # 사문 방지 대칭 핀
 
 
@@ -603,3 +606,19 @@ def test_s06_prior_runner_preserving_interpolated():
     assert resolve_stop_source_level(spec, KeyLevels(support=9_500.0)) is None
     assert spec.grade_risk_mult is None
     assert spec.eod_flatten is False  # 스윙(오버나이트) 불변
+
+
+# ----------------------------------------------------------------- S07 manage prior (R1-②, 2026-07-05)
+def test_s07_prior_thin_half_scale():
+    """지속형 갭 회복(gap_continuation) — 표본 0이라 얇은 차등만(tp1 절반 익절). 근거 =
+    flow/13_strategies/S07_gap_fill/research/01_manage_priors.md (미검증 prior — shadow 조정)."""
+    from engine.position.models import ManageParams
+
+    spec = resolve_strategy("EVENT_GAP_FILL")
+    assert spec.strategy_id == "S07_gap_fill"
+    assert spec.manage == ManageParams(
+        tp1_r=1.0, tp1_fraction=0.5, tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0
+    )
+    assert spec.stop_source is None  # 표본 0에서 stop 거동 변경 금지(premarket_low 미생산 — 백로그)
+    assert spec.grade_risk_mult is None
+    assert spec.eod_flatten is False  # 이벤트 = 오버나이트 허용(명시 설계) 불변

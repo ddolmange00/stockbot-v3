@@ -107,8 +107,15 @@ eligible_sleeves 파생을 union 기반으로 전환**(위치 무관·emit 확�
 ~0.4ATR(tier 대비 3.75x 타이트) = 오버나이트 갭 관통 형상·느슨-스톱 실증 배치(S05 단타와 갈리는 이유 =
 보유 지평·검수 수치 재현 성립 확정). 검수 v3-quant PASS(S04↔S06 차등 실효 시뮬 실증)+risk_sizer stale
 docstring 정정. pytest 4898→4899. 3단=`S06_trend_follow/`. **실값 6/9**(S01·S02·S03s·S04·S05·S06).
-**다음 우선순위**: ①R1-② 마지막 = S07 갭 되돌림·S08 이벤트 연속(EVENT 쌍) ②R1-③ F9 thesis 매핑 파생
-흡수 ③S01 Q3 측정축+result 박제 ④divergence·S02~S06 cohort shadow 확인 ⑤R2 안전 거버너(F1).
+**R1-② 카탈로그 완주 ✅(/loop 8회차·S07/S08 마감)**: S07 = 얇은 실값(tp1 50%만 — 표본 0 과설계 금지·
+지속형 thesis 정합·stop 거동 변경 금지). **S08 = 이중 반죽음 적발**(생산자 0 + catalyst_confirm dead gate
+[catalyst_age_sec 생산자 부재·NA never passes]) → S03d 동형 무주입·백로그 lock(신설+AB-0004). 유형 분기
+prior(어닝 PEAD 보유[KR 양(+) 편향]·수주공시 익일 반전 익절·정치테마 배제·갭 유형 게이트[breakaway 1%만
+메움])는 research 박제. 검수 v3-quant PASS(S08 처분 실증 확정·S02 값 일치 = 우연 수렴 허용). pytest
+4899→4900. **⇒ R1-② 총결: 실값 7/9(S01 stop·S02·S03s·S04·S05·S06·S07 manage) + 정직 lock 2(S03d·S08 —
+디텍터/인프라 선결)·/loop 8사이클·커밋 6개·검수 PASS 6(FAIL 적발 2회 → 근본수정 포함)·pytest 4878→4900.**
+**다음 우선순위**: ①R1-③ F9 thesis 매핑 파생 흡수(신규 전략 드리프트 비대칭 해소) ②S01 Q3 측정축+result
+박제 ③divergence·S02~S07 cohort shadow 확인(월요일 장 데이터) ④R2 안전 거버너(F1·실자본 게이트).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀
