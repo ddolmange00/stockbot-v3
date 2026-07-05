@@ -95,8 +95,14 @@ MAJOR = F2 style-flip 채널(확장 스윙 돌파주가 CHASE [0] 선점으로 s
 eligible_sleeves 파생을 union 기반으로 전환**(위치 무관·emit 확장에 구조 불변)+플립 회귀 테스트. 구 F2
 테스트의 DAY 대조 픽스처가 플립을 박제하고 있었음(정직화). informational = 혼합 후보(NEAR 패턴+인트라
 셋업) 스윙우선 확장 — 방침 정합·shadow 재분류 비율 관찰 귀속. pytest 4892→4897·ruff clean.
-**다음 우선순위**: ①R1-② 계속 = S03d/S03s 눌림(단타/스윙) → S06 추세추종 → S07/S08 이벤트 ②R1-③ F9
-thesis 매핑 파생 흡수 ③S01 Q3 측정축+result 박제 ④divergence·S04/S02/S05 cohort shadow 확인 ⑤R2 안전 거버너.
+**R1-② S03 ✅(/loop 6회차)**: S03s = 평균회귀 프로파일 실값(tp1 60%·tp2 1.5R — QS 82%/RR0.83·Alvarez
+6bar 손실전환 근거·S04 러너 보존과 정반대)·stop_source None 유지 결정(사다리 자체 plan_stop·버퍼 통설은
+원문 대조 기각). **S03d = 디텍터 부재 적발(emit 0)** → 값 채우면 사문이라 정직 제외·디텍터 신설 백로그
+등재(+zone degenerate 품질·태그 등록 — §7 백로그 3건). D3 수확: 2-leg 사다리 실증 지지(QS PF 2.0→3.1)·
+60/40 미검증 → 50/50 A/B 환류 귀속. 검수 v3-quant PASS(사다리 rebuild 상호작용 기하 검증). pytest
+4897→4898·ruff clean. 3단=`S03_pullback/`.
+**다음 우선순위**: ①R1-② 계속 = S06 추세추종 스윙 → S07/S08 이벤트(마지막) ②R1-③ F9 thesis 매핑 파생
+흡수 ③S01 Q3 측정축+result 박제 ④divergence·S02~S05 cohort shadow 확인 ⑤R2 안전 거버너(F1).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀

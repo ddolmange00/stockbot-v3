@@ -406,11 +406,15 @@ def test_s04_manage_override_registered():
     )
     # 등급 배수는 글로벌 유지(연구: 등급차 확대 실증 없음·레짐 감쇠는 ContextMult 별도 체인)
     assert spec.grade_risk_mult is None
-    # byte-identical 핀: manage 실값 = S04·S02·S05 뿐 — 나머지 6개 전략은 여전히 글로벌 관리(None)
+    # byte-identical 핀: manage 실값 = S02·S03s·S04·S05 — 나머지 5개 전략은 글로벌 관리(None).
+    # S03d 는 디텍터 부재(emit 0)라 의도적으로 None 유지(사문 방지 — S03_pullback/plan 참조).
+    from engine.strategy.strategy_spec import resolve_strategy_id as _rid
     others = [s for s in STRATEGY_REGISTRY
-              if s.strategy_id not in ("S04_swing_breakout", "S02_vwap_reclaim", "S05_momentum_chase")]
-    assert len(others) == 6
+              if s.strategy_id not in ("S04_swing_breakout", "S02_vwap_reclaim",
+                                       "S05_momentum_chase", "S03s_pullback_swing")]
+    assert len(others) == 5
     assert all(s.manage is None for s in others)
+    assert _rid("S03d_pullback_day").manage is None  # 사문 방지 대칭 핀
 
 
 def test_s04_manage_drives_ladder_split():
@@ -544,3 +548,36 @@ def test_s05_stop_source_resolves_from_kl_prior_high():
     assert resolve_stop_source_level(spec, KeyLevels(prior_high=9_500.0)) == 9_500.0
     # 부재/비유한 → None = tier-ATR 폴백(honest)
     assert resolve_stop_source_level(spec, KeyLevels()) is None
+
+
+# ----------------------------------------------------------------- S03s manage prior (R1-②, 2026-07-05)
+def test_s03s_prior_mean_reversion_ladder():
+    """눌림 = 고승률·저RR 평균회귀 — 빠른 다량 익절(tp1 60%·tp2 1.5R). 근거 =
+    flow/13_strategies/S03_pullback/research/01_manage_priors.md (미검증 prior — shadow 조정)."""
+    from engine.position.models import ManageContext, ManageParams, Position, PositionState
+    from engine.position.position_manager import PositionManager
+
+    spec = resolve_strategy("SWING_PULLBACK_BUY")
+    assert spec.strategy_id == "S03s_pullback_swing"
+    assert spec.manage == ManageParams(
+        tp1_r=1.0, tp1_fraction=0.6, tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0
+    )
+    assert spec.stop_source is None  # 결정: 사다리 plan_stop·watcher zone-floor 유지(거동 무변경)
+    assert spec.grade_risk_mult is None
+
+    def _pos(strategy_id, *, state=PositionState.INITIAL_RISK, qty_open=100, stop=9_000.0):
+        return Position(
+            run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
+            per_share_risk=1_000.0, qty_initial=100, qty_open=qty_open, current_stop=stop,
+            high_water_price=10_000.0, state=state, strategy_id=strategy_id,
+        )
+
+    pm = PositionManager()
+    # +1.2R: S03s 60주(글로벌 40주와 갈라짐 — 평균회귀 빠른 다량 익절)
+    assert pm.manage(_pos("S03s_pullback_swing"), ManageContext(last_price=11_200.0, data_ok=True)).exit_qty == 60
+    # +1.7R(TP1_LOCKED): S03s tp2 1.5R 발화(글로벌 2.0R은 HOLD) — 앞당긴 2차 익절
+    ctx = ManageContext(last_price=11_700.0, data_ok=True)
+    s = pm.manage(_pos("S03s_pullback_swing", state=PositionState.TP1_LOCKED, qty_open=40, stop=10_000.0), ctx)
+    g = pm.manage(_pos(None, state=PositionState.TP1_LOCKED, qty_open=60, stop=10_000.0), ctx)
+    assert s.exit_qty > 0
+    assert g.action.value == "hold"

@@ -132,7 +132,15 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  trigger_chain=("snapshot.vwap", "key_levels.vwap"), activation_required=("vwap_control",)),
     StrategySpec("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "PULLBACK", eod_flatten=True,
                  trigger_chain=("support",), activation_required=("level_respect",)),
+    # S03s prior(2026-07-05·근거 = S03_pullback/research/01_manage_priors.md): 눌림 = 고승률·저RR
+    # 평균회귀 프로파일(QS 82%/RR0.83·이익 첫 며칠 집중·6bar 후 손실 전환) → 빠른 다량 익절
+    # (tp1 60%·tp2 1.5R — S04 러너 보존과 정반대·잔량 trail = "지지 위 유지" 조건부 러너 근사).
+    # stop_source=None 유지(결정): 사다리=자체 plan_stop·단일 경로=watcher zone-floor 기작동·
+    # 버퍼 실증 부재(0.3~0.5ATR 통설은 원문 대조 기각). 값 자체 미검증 prior — shadow 조정(원칙 G).
+    # S03d 는 디텍터 부재(emit 0)라 무접촉 — 값 채우면 사문(디텍터 신설 슬라이스 선결·13 plan 백로그).
     StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK",
+                 manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
+                                     tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0),
                  trigger_chain=("support",), activation_required=("level_respect",)),
     # S04 manage prior(2026-07-05·R1-② 첫 실값 — 근거 = S04_swing_breakout/research/01_manage_priors.md):
     # 스윙 돌파 = 우측꼬리 보존이 수익원(I1 조기익절 EV함정) → TP 분량 축소(0.25/0.33·최종 runner 50%)·
