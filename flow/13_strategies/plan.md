@@ -34,12 +34,12 @@ activation 은 손댈 필요 없다(단일 소스).
 ## 2. 전략 카탈로그 · 진행 상태 (2026-07-05 현행화)
 
 > 상태: ⬜ 선언만(레지스트리 등록·3단 미착수) · 🔍 자료조사 · 📐 plan · 🔨 구현중 · 🟢 shadow 가동 · ✅ result 박제
-> **"선언"은 9/9 전량**(레지스트리) · **"3단 기록·차등 실값"은 S01(구조스톱)·S04(manage) 진행** — 나머지는 글로벌 기본으로 작동.
+> **"선언"은 9/9 전량**(레지스트리) · **"3단 기록·차등 실값" = S01(구조스톱)·S04(manage)·S02(manage+stop)** — 나머지는 글로벌 기본으로 작동.
 
 | ID | 전략 | playbook | 선언 | stop_source | eod_flatten | 3단·차등 |
 |---|---|---|---|---|---|---|
 | S01 | ORB 돌파(개장 레인지 단타) | INTRADAY_ORB | ✅ | `orb_low` ✅유일실값 | true | 🔨 plan✅·Q0/Q1/Q2✅·result◻·Q3◻ |
-| S02 | VWAP 리클레임(단타 회복) | INTRADAY_VWAP_RECLAIM | ✅ | ◻(None) | true | 🔶 진입권한 개방 ✅(b0977a8)·3단◻ |
+| S02 | VWAP 리클레임(단타 회복) | INTRADAY_VWAP_RECLAIM | ✅ | **`vwap` ✅**(kl stamp 동커밋) | true | 🟢 **manage+stop 실값 ✅**(2026-07-05·tp1 50% 절반익절·vwap 구조스톱+anticipatory 재이탈 근사 — `S02_vwap_reclaim/` 3단) |
 | S03d | 눌림 단타 | INTRADAY_PULLBACK_RETEST | ✅ | ◻ | true | ⬜ (S03 day/swing 분리=Q2) |
 | S03s | 눌림 스윙 | SWING_PULLBACK_BUY | ✅ | ◻ | false | ⬜ |
 | S04 | 스윙 돌파 | SWING_BREAKOUT | ✅ | ◻ | false | 🟢 **manage 실값 ✅**(2026-07-05·tp1 1R/25%·tp2 3R/33%·trail 2R — `S04_swing_breakout/` 3단·shadow 조정 중) |

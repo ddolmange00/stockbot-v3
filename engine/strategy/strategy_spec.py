@@ -29,7 +29,7 @@ _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 # S0D-D0(flow/13, 2026-07-03): 손절을 구조 레벨 기반으로 배치할 때 참조할 KeyLevels 필드 화이트리스트
 # (대표님 지시 [[feedback-dynamic-entry-exit-20260703]] — 하드코딩 ATR 단독 금지·구조가 1차 기준).
 # 어휘 강제로 오타/미배선 필드를 boot fail-loud 로 차단.
-_STOP_SOURCES = frozenset({"orb_low", "support_zone_lo", "support"})
+_STOP_SOURCES = frozenset({"orb_low", "support_zone_lo", "support", "vwap"})
 
 
 @dataclass(frozen=True)
@@ -120,7 +120,15 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 한 전략에 묶으면 단타 전용 규칙(EOD)을 못 실어서 → 의미상으로도 별개 전략.
     StrategySpec("S01_orb", ("INTRADAY_ORB",), "BREAKOUT", stop_source="orb_low", eod_flatten=True,
                  trigger_chain=("orb_high",), activation_required=("orb_hold", "rvol_confirm")),
+    # S02 prior(2026-07-05·근거 = S02_vwap_reclaim/research/01_manage_priors.md): 관리 = 지속형
+    # (Zarattini&Aziz — VWAP 위 보유 유지 우위)·유일 차등 = tp1_fraction 0.5("절반 익절·잔량 트레일"
+    # 실무 수렴). stop_source="vwap" = 구조 스톱(vwap-0.4ATR buffer=최소거리 보장자) + structure_lo 동결로
+    # anticipatory(3연속 이탈+rvol)가 "종가 재이탈 청산"(3출처 수렴)의 근사 구현으로 활성.
+    # 값 자체는 미검증 prior — shadow cohort 조정(원칙 G). kl.vwap 생산자 = intraday_vote stamp(동커밋).
     StrategySpec("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "RECLAIM", eod_flatten=True,
+                 manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
+                                     tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
+                 stop_source="vwap",
                  trigger_chain=("snapshot.vwap", "key_levels.vwap"), activation_required=("vwap_control",)),
     StrategySpec("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "PULLBACK", eod_flatten=True,
                  trigger_chain=("support",), activation_required=("level_respect",)),

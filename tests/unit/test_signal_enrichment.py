@@ -358,3 +358,22 @@ def test_orb_5m_and_15m_ranges_are_distinct_levels():
     assert v.key_levels["orb_high"] == 103.0       # 5m = 트리거 SSOT
     assert v.key_levels["orb_high_15m"] == 105.0   # 15m = 측정 레벨
     assert v.key_levels["orb_low"] == 99.0 and v.key_levels["orb_low_15m"] == 99.0
+
+
+def test_intraday_vote_reclaim_stamps_kl_vwap():
+    """S02(2026-07-05): 리클레임 승격 시 key_levels["vwap"] stamp — stop_source="vwap" 생산자.
+    비승격(above-only)은 무접촉(byte-additive 대칭)."""
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(5)]
+    bars.append(_mb(9, 10, 95.0, high=100.0, low=90.0))
+    bars.append(_mb(9, 30, 108.0, high=108.0, low=100.0))
+    v = intraday_vote(bars)
+    assert v is not None and "INTRADAY_VWAP_RECLAIM" in v.allowed_playbooks
+    assert "vwap" in v.key_levels
+    from engine.signals.specialists.intraday_signals import compute_vwap
+    expected = compute_vwap(bars)
+    assert expected is not None and v.key_levels["vwap"] == expected.vwap_price  # 값 동등 핀(검수 MINOR-2)
+
+    above_only = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    above_only.append(_mb(9, 30, 105.0, high=105.0, low=100.0))
+    v2 = intraday_vote(above_only)
+    assert v2 is not None and "vwap" not in v2.key_levels

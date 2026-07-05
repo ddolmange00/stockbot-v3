@@ -31,8 +31,14 @@ chandelier) → S04 manage=(tp1 1R/25%·tp2 3R/33%·trail 2R=chandelier 3xATR �
 grade_risk_mult=None 유지(등급차 확대 근거 없음). 동반: grade 단조/tp2>tp1 검증 신설(잠재 결함 폐쇄)·순환
 import 해소(position_manager 모듈-객체 참조). 검수 v3-safety PASS(REFUTE 5/5 기각·8순서 import 실증·latent
 2건 계획 귀속 — 공지-only 금지 신규 지침 §B 준수). pytest 4884→4888·ruff clean. 3단 = `S04_swing_breakout/`.
-**다음 우선순위**: ①R1-② 계속 = S02 VWAP 리클레임 manage/stop_source prior(동일 패턴) → S05/S06 ②R1-③ F9
-thesis 매핑 파생 흡수 ③S01 Q3 측정축+result 박제 ④divergence·S04 cohort shadow 확인 ⑤R2 안전 거버너(F1).
+**R1-② S02 ✅(/loop 1~2회차)**: 2트랙 조사(내부: kl.vwap 생산자 0=stop_source 사문 적발 / 외부: 관리=지속형
+[Zarattini&Aziz B급]·절반익절 실무 수렴·재이탈 종가 청산 3출처) → 3점 동커밋(kl.vwap stamp+화이트리스트+
+S02 manage tp1_fraction 0.5·stop_source="vwap") = anticipatory 재이탈 청산 근사 활성화. 검수 v3-quant
+PASS with fix: **MAJOR-1 즉시 폐쇄**(동결 structure_lo≥entry 무가드 — 기지 잠복의 첫 실도달 경로를 이
+diff가 개방 → 양 루프 동결 가드+회귀 테스트)·수정분 재검 PASS·이월 1건(live fill 재가드) 점화 체크리스트
+등재. pytest 4888→4892·ruff clean. 3단=`S02_vwap_reclaim/`.
+**다음 우선순위**: ①R1-② 계속 = S05 모멘텀 추격 → S03d/S03s → S06 → S07/S08(동일 패턴) ②R1-③ F9
+thesis 매핑 파생 흡수 ③S01 Q3 측정축+result 박제 ④divergence·S04/S02 cohort shadow 확인 ⑤R2 안전 거버너(F1).
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀

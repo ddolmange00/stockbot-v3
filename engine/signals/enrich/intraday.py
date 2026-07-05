@@ -138,6 +138,10 @@ def intraday_vote(
         if vwap.reclaimed:
             votes.append(TAG_INTRADAY_VWAP_RECLAIM)
             playbooks.append("INTRADAY_VWAP_RECLAIM")  # 진입권한 개방(ORB와 대칭·firewall 핀 동반)
+            # S02(2026-07-05): 승격 시에만 kl.vwap stamp — stop_source="vwap" 구조 스톱 +
+            # structure_lo 동결(anticipatory 재이탈 청산 활성)의 생산자. KeyLevels.vwap 필드는
+            # 기실존(candidate_schema)·생산자만 부재였음(사문 방지 = 선언과 동커밋).
+            key_levels["vwap"] = vwap.vwap_price
         elif vwap.above_vwap:
             votes.append(TAG_INTRADAY_ABOVE_VWAP)
     if not votes and not key_levels:

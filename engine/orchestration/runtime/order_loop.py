@@ -2143,7 +2143,11 @@ def _evaluate_and_submit_entry(
         conviction=conviction,
         strategy_id=(_strat.strategy_id if _primary_pb is not None and (
             _strat := resolve_strategy(_primary_pb)) is not None else None),
-        structure_lo=_structure_stop,  # S0D-D1: 선제 손절 기준 레벨(진입 동결 — Position 으로 운반)
+        # S0D-D1: 선제 손절 기준 레벨(진입 동결). 가드(2026-07-05 S02 검수 MAJOR-1): 레벨 >= entry 면
+        # 미운반(None) — 사이저 폴백 게이트(risk_sizer structure>=entry -> tier ATR) 미러. 무가드면
+        # stale 동결 레벨(예: 스캔시점 vwap > 진입가)이 anticipatory 3폴 즉발 오청산을 만든다.
+        structure_lo=(_structure_stop if _structure_stop is not None
+                      and _structure_stop < entry_px else None),
     )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)

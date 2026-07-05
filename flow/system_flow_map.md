@@ -351,6 +351,8 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 - [ ] live order_loop strategy-less 진입 미러 검토(shadow f6d94cc 동형 — 7/03 검수 S3-①)
 - [ ] anticipatory state live 영속(durable)
 - [ ] KIS transport 명시 timeout 실증(감사 미확인 — 단일 스레드에서 hang=스톱 마비)
+- [ ] live fill 시 structure_lo 재가드(유리 슬리피지로 fill<structure_lo<결정가 극단 시 첫 폴 breach —
+      S02 재검 이월 2026-07-05·`order_loop.py:2263` decision.structure_lo verbatim 운반)
 - [ ] shadow kill_switch 미참조의 명시 결정(참조 or by-design lock)
 - [ ] paper 경로 D1/D2 동형 배선(가동 시)
 - [ ] 검수: order-path 렌즈 최상 + `self-reviewed, no cross-model` 잔여위험 명시

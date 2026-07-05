@@ -237,3 +237,19 @@ def test_shadow_anticipatory_state_persists_across_restart(tmp_path):
     # 3폴째 → 발화
     book2.consider_anticipatory("005930", _snap("005930", 69900.0), 2.0, now=_NOW)
     assert "005930" not in book2.positions
+
+
+def test_shadow_structure_lo_guard_drops_level_at_or_above_entry(tmp_path):
+    """S02 검수 MAJOR-1 가드(2026-07-05): 동결 레벨 >= entry(예: stale 스캔시점 vwap 위에서
+    라이브 진입)면 structure_lo 미운반 — 진입 첫 폴부터 breach 축적되는 즉발 오청산 차단."""
+    book = _shadow_book(tmp_path)
+    ok = book.consider_entry(
+        _orb_cand("005930", 73000.0), _snap("005930", 72000.0), would_trigger=True, now=_NOW,
+        atr=300.0, structure_stop=73000.0,  # 레벨(73000) > 진입가(72000) — stale 동결 병리 형상
+    )
+    assert ok
+    assert book.positions["005930"].position.structure_lo is None  # 가드가 미운반
+    # anticipatory 는 structure 부재로 영구 HOLD(오청산 없음)
+    for _ in range(5):
+        book.consider_anticipatory("005930", _snap("005930", 71000.0), 2.0, now=_NOW)
+    assert "005930" in book.positions

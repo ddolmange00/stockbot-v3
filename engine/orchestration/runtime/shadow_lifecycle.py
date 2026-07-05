@@ -564,7 +564,10 @@ class ShadowBook:
         entry_fill = arrival * (1.0 + self._market_slippage_frac(snapshot))  # MARKET BUY: 관측가↑
         prov = self._provenance(candidate)
         prov["stop_basis"] = stop_basis  # S0D-D0: cohort 측정축(구조 vs ATR)
-        prov["structure_lo"] = structure_stop  # S0D-D1: 선제 손절 기준 레벨(진입 동결)
+        # S0D-D1 동결 + 가드(2026-07-05 S02 검수 MAJOR-1·order_loop 미러): 레벨 >= entry 면 미운반 —
+        # stale 동결 vwap 가 진입 첫 폴부터 anticipatory breach 를 만드는 즉발 오청산 차단.
+        prov["structure_lo"] = (structure_stop if structure_stop is not None
+                                and structure_stop < entry_fill else None)
         if conviction is not None:
             prov["conviction"] = dict(conviction)  # P2: 등급 provenance(ENTRY_SNAPSHOT feature 스탬프)
         return self._open(prov, entry_price=entry_fill, stop=stop, qty=qty, now=now)
