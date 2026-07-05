@@ -161,12 +161,29 @@ def test_f2_swing_multi_playbook_primary_is_swing_not_intraday():
     assert m.scenario_entry == 80000.0  # resistance (SWING_BREAKOUT geometry)
     # eligible_sleeves 는 union 유지(day·swing 공존 — F2 는 primary 만 스윙우선, 라우팅 lossy 아님)
     assert m.eligible_sleeves == ("DAY", "SWING")
-    # 대조: candidate_types 에 SWING 이 없으면 style=DAY → [0]=INTRADAY_ORB 로 현행 불변(byte-identical).
+    # 대조(순수 DAY): SWING 성향이 types·playbooks 어디에도 없으면 DAY → [0] 유지(byte-identical).
     m_day = _classify(
-        types=("INTRADAY_MOMENTUM",), playbooks=("INTRADAY_ORB", "SWING_BREAKOUT"), kl=kl,
+        types=("INTRADAY_MOMENTUM",), playbooks=("INTRADAY_ORB",), kl=kl,
     )
     assert m_day.style == "DAY"
     assert m_day.scenario_entry == 79000.0  # orb_high — [0] 유지
+
+
+def test_style_union_immune_to_forward_playbook_insertion():
+    """S05 검수 MAJOR 회귀(2026-07-05·실행 재현 형상): 확장 스윙 돌파주는 candidate_types 에서
+    SWING 탈락(|close-prior_high|>0.5ATR)하는데, SWING 보다 앞 순번(PLAYBOOK_ORDER) playbook
+    (CHASE idx3 < SWING_BREAKOUT idx4)이 emit 되면 구 raw-[0] style 파생은 DAY 로 플립 → F2 가드
+    무력·eod_flatten 탈취 재생산. union 파생은 emit 집합 확장에 불변이어야 한다."""
+    kl = KeyLevels(orb_high=79000.0, resistance=80000.0, support=74000.0, prior_high=88000.0)
+    m = _classify(
+        types=("INTRADAY_MOMENTUM", "INTRADAY_ORB"),  # SWING 타입 부재(확장 돌파주 형상)
+        playbooks=("INTRADAY_MOMENTUM_CHASE", "SWING_BREAKOUT"),  # CHASE 가 [0] 선점
+        kl=kl,
+    )
+    assert m.style == "SWING"  # union: playbooks 의 SWING_BREAKOUT 이 성향 결정(위치 무관)
+    assert m.scenario_entry == 80000.0  # primary=SWING_BREAKOUT 기하(CHASE 아님)
+    assert "SWING" in m.eligible_sleeves  # sleeve 적격도 union — SWING 소실 없음
+    assert m.eligible_sleeves == ("DAY", "SWING")
 
 
 def test_ranking_inert_pure_function():

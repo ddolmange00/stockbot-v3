@@ -45,8 +45,10 @@ _PINNED_ENGINE_PLAYBOOKS = frozenset(
     # + INTRADAY_ORB: S01 Q0(2026-07-03) — 5분 오프닝 레인지 진입권한(intraday_signals) 등록.
     # + INTRADAY_VWAP_RECLAIM: S02 — VWAP 리클레임 진입권한(intraday_signals) 등록. 신호는 감지되나
     #   playbook 미승격으로 사멸해 있던 리클레임 진입경로 개방(매수선 미스·되돌림 진입 활성).
+    # + INTRADAY_MOMENTUM_CHASE: S05 — 모멘텀 추격 진입권한(intraday_signals) 등록. emit 생산자 0(실후보
+    #   0/405)이던 CHASE 를 above_vwap ∧ 세션 신고가 근접 자격으로 개방(진입권한 부여 diff 가시화).
     {"SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL", "INTRADAY_ORB",
-     "INTRADAY_VWAP_RECLAIM"}
+     "INTRADAY_VWAP_RECLAIM", "INTRADAY_MOMENTUM_CHASE"}
 )
 
 # The EXACT set of engines that may stamp a playbook (grant entry authority). Pinned as a SET — not

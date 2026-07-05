@@ -159,6 +159,9 @@ from engine.signals.enrich import (  # noqa: E402
     intraday_measurement_vote,
     intraday_vote,
 )
+from engine.signals.enrich.intraday import (  # noqa: E402
+    TAG_INTRADAY_MOMENTUM_CHASE,
+)
 
 _KST = _ZI("Asia/Seoul")
 
@@ -188,7 +191,9 @@ def test_intraday_vote_orb_breakout_tag_no_family_score():
     assert v.family_scores == {}          # 랭킹 무영향
     assert v.activation_conditions == []  # activation 미영향
     # S01 Q0(2026-07-03): 5분 레인지 유효+자격 시 INTRADAY_ORB 진입권한 + orb 레벨 emit(신 계약).
-    assert v.allowed_playbooks == ["INTRADAY_ORB"]
+    # S05(2026-07-05): 이 형상은 above_vwap ∧ 세션 신고가 근접이라 INTRADAY_MOMENTUM_CHASE 도 co-emit
+    # (배타 아님·append 순서 = ORB 먼저). primary 는 PLAYBOOK_ORDER canonical(ORB 1순위) 이 결정.
+    assert v.allowed_playbooks == ["INTRADAY_ORB", "INTRADAY_MOMENTUM_CHASE"]
     assert v.key_levels["orb_high"] > v.key_levels["orb_low"] > 0
     assert "orb_high_15m" in v.key_levels  # 15m = 측정 레벨 병행 스탬프
 
@@ -377,3 +382,25 @@ def test_intraday_vote_reclaim_stamps_kl_vwap():
     above_only.append(_mb(9, 30, 105.0, high=105.0, low=100.0))
     v2 = intraday_vote(above_only)
     assert v2 is not None and "vwap" not in v2.key_levels
+
+
+# ----------------------------------------------------------------- S05: 모멘텀 추격 진입권한 자격
+def test_intraday_vote_momentum_chase_qualifies_near_session_high():
+    # above_vwap ∧ 마지막 종가가 세션 신고가 근접(밴드 1% 이내) → INTRADAY_MOMENTUM_CHASE 진입권한 승격.
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    bars.append(_mb(9, 30, 110.0, high=110.0, low=100.0))  # 신고가·above vwap·종가=고가
+    v = intraday_vote(bars)
+    assert v is not None
+    assert "INTRADAY_MOMENTUM_CHASE" in v.allowed_playbooks
+    assert TAG_INTRADAY_MOMENTUM_CHASE in v.votes
+
+
+def test_intraday_vote_momentum_chase_not_granted_far_from_high():
+    # above_vwap 이나 마지막 종가가 세션 신고가에서 밴드 밖(>1% 아래) → 추격 셋업 아님·진입권한 미승격(대칭).
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    bars.append(_mb(9, 20, 105.0, high=112.0, low=104.0))  # 세션 고가 112, 종가 105 (>1% 아래)
+    v = intraday_vote(bars)
+    assert v is not None
+    assert TAG_INTRADAY_ABOVE_VWAP in v.votes  # above_vwap 은 성립(자격 게이트만 미충족)
+    assert "INTRADAY_MOMENTUM_CHASE" not in v.allowed_playbooks
+    assert TAG_INTRADAY_MOMENTUM_CHASE not in v.votes

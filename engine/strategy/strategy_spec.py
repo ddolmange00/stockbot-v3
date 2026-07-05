@@ -29,7 +29,7 @@ _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 # S0D-D0(flow/13, 2026-07-03): 손절을 구조 레벨 기반으로 배치할 때 참조할 KeyLevels 필드 화이트리스트
 # (대표님 지시 [[feedback-dynamic-entry-exit-20260703]] — 하드코딩 ATR 단독 금지·구조가 1차 기준).
 # 어휘 강제로 오타/미배선 필드를 boot fail-loud 로 차단.
-_STOP_SOURCES = frozenset({"orb_low", "support_zone_lo", "support", "vwap"})
+_STOP_SOURCES = frozenset({"orb_low", "support_zone_lo", "support", "vwap", "prior_high"})
 
 
 @dataclass(frozen=True)
@@ -143,7 +143,15 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=3.0, tp2_fraction=0.33, trail_r=2.0),
                  trigger_chain=("resistance", "prior_high"), activation_required=("level_respect", "rvol_confirm")),
+    # S05 prior(2026-07-05·근거 = S05_momentum_chase/research/01_manage_priors.md): 관리 = TP1 1.5R
+    # 절반 익절·잔량 트레일(실무 "1.5~2R 절반" 수렴 하단)·tp2 2.0R·trail 1.0R(차등 근거 없음 = 글로벌).
+    # stop_source="prior_high" = 돌파레벨 재이탈이 논지 사망(invalidation trigger_level_break_intraday 정합)
+    # → 구조 스톱 = prior_high-0.4ATR buffer(사이저가 최소거리 보장)·S02 동결 가드(>=entry 미운반) 기커버.
+    # 값 자체는 미검증 prior — shadow S05 cohort 조정(원칙 G). prior_high 채움율 100%(candidate_writer).
     StrategySpec("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "BREAKOUT", eod_flatten=True,
+                 manage=ManageParams(tp1_r=1.5, tp1_fraction=0.5,
+                                     tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
+                 stop_source="prior_high",
                  trigger_chain=("prior_high",), activation_required=("vwap_control", "rvol_confirm")),
     StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK",
                  trigger_chain=("support",), activation_required=()),

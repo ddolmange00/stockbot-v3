@@ -406,10 +406,10 @@ def test_s04_manage_override_registered():
     )
     # 등급 배수는 글로벌 유지(연구: 등급차 확대 실증 없음·레짐 감쇠는 ContextMult 별도 체인)
     assert spec.grade_risk_mult is None
-    # byte-identical 핀: manage 실값 = S04·S02 뿐 — 나머지 7개 전략은 여전히 글로벌 관리(None)
+    # byte-identical 핀: manage 실값 = S04·S02·S05 뿐 — 나머지 6개 전략은 여전히 글로벌 관리(None)
     others = [s for s in STRATEGY_REGISTRY
-              if s.strategy_id not in ("S04_swing_breakout", "S02_vwap_reclaim")]
-    assert len(others) == 7
+              if s.strategy_id not in ("S04_swing_breakout", "S02_vwap_reclaim", "S05_momentum_chase")]
+    assert len(others) == 6
     assert all(s.manage is None for s in others)
 
 
@@ -501,4 +501,46 @@ def test_s02_stop_source_resolves_from_kl_vwap():
     # kl.vwap 생산됨(신규 stamp) → 구조 스톱 레벨로 해석
     assert resolve_stop_source_level(spec, KeyLevels(vwap=9_800.0)) == 9_800.0
     # 구 후보(vwap 미생산) → None = tier-ATR 폴백(honest·byte-identical)
+    assert resolve_stop_source_level(spec, KeyLevels()) is None
+
+
+# ----------------------------------------------------------------- S05 manage/stop_source prior (2026-07-05)
+def test_s05_prior_registered_and_ladder_split():
+    # 근거 = flow/13_strategies/S05_momentum_chase/research/01_manage_priors.md (미검증 prior — shadow 조정).
+    from engine.position.models import ManageContext, ManageParams, Position, PositionState
+    from engine.position.position_manager import PositionManager
+
+    spec = resolve_strategy("INTRADAY_MOMENTUM_CHASE")
+    assert spec.strategy_id == "S05_momentum_chase"
+    assert spec.manage == ManageParams(
+        tp1_r=1.5, tp1_fraction=0.5, tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0
+    )
+    assert spec.stop_source == "prior_high"
+    assert spec.grade_risk_mult is None
+    assert spec.eod_flatten is True  # 단타 15:19 하드컷 불변
+
+    def _pos(strategy_id):
+        return Position(
+            run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
+            per_share_risk=1_000.0, qty_initial=100, qty_open=100, current_stop=9_000.0,
+            high_water_price=10_000.0, state=PositionState.INITIAL_RISK, strategy_id=strategy_id,
+        )
+
+    pm = PositionManager()
+    # tp1_r=1.5 차등 실증: +1.2R 은 미발화(HOLD·글로벌 tp1_r=1.0 이면 발화했을 지점)
+    hold = pm.manage(_pos("S05_momentum_chase"), ManageContext(last_price=11_200.0, data_ok=True))
+    assert hold.action.value == "hold"
+    # +1.7R(>=1.5R) 에서 TP1 발화·절반(50주) 익절
+    fire = pm.manage(_pos("S05_momentum_chase"), ManageContext(last_price=11_700.0, data_ok=True))
+    assert fire.exit_qty == 50
+
+
+def test_s05_stop_source_resolves_from_kl_prior_high():
+    from engine.shared.contracts.candidate_schema import KeyLevels
+    from engine.strategy.strategy_spec import resolve_stop_source_level
+
+    spec = resolve_strategy("INTRADAY_MOMENTUM_CHASE")
+    # prior_high 채움율 100%(candidate_writer daily 폴백) → 구조 스톱 레벨로 해석
+    assert resolve_stop_source_level(spec, KeyLevels(prior_high=9_500.0)) == 9_500.0
+    # 부재/비유한 → None = tier-ATR 폴백(honest)
     assert resolve_stop_source_level(spec, KeyLevels()) is None

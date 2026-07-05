@@ -25,6 +25,7 @@ from engine.signals.flow_signals.order_book_imbalance import (
 from engine.signals.specialists.intraday_signals import (
     IntradayParams,
     MinuteBarLike,
+    _regular_session_bars,
     compute_orb,
     compute_vwap,
 )
@@ -38,6 +39,11 @@ _ORB_RANGE_END_5M = time(9, 5)
 # PLAYBOOK_ORDER 1순위인 INTRADAY_ORB 가 장중 스캔 후보 전원의 primary 를 탈취). 3.5% = watcher
 # chase band(3% x 1.005)와 정합 — 그 밖(과확장/하향이탈)은 watcher 도 진입 안 하는 죽은 셋업.
 _ORB_QUALIFY_ABOVE_PCT = 3.5
+# S05(flow/13, 2026-07-05): INTRADAY_MOMENTUM_CHASE 진입권한 자격 — above_vwap 인 종목의 마지막
+# 연속 종가가 세션 신고가에서 이 밴드(%) 이내면 "추격 셋업이 아직 유효"로 보고 playbook 을 emit.
+# 1.0% = prior(문헌 아님·shadow S05 cohort 로 조정·research 01_manage_priors §3⑥). 기하·품질은 하위
+# 계층 담당(watcher prior_high 트리거+3% chase cap · activation rvol_confirm+vwap_control) — 중복 게이트 금지.
+_CHASE_NEAR_HIGH_PCT = 1.0
 
 TAG_INTRADAY_ORB_BREAKOUT = "INTRADAY_ORB_BREAKOUT"
 # S01: 5분 레인지가 형성·자격 충족(감시 가능) — 돌파 전 arming 상태 태그(BREAKOUT 과 구분).
@@ -48,6 +54,9 @@ TAG_INTRADAY_VWAP_RECLAIM = "INTRADAY_VWAP_RECLAIM"
 
 
 TAG_INTRADAY_ABOVE_VWAP = "INTRADAY_ABOVE_VWAP"
+
+
+TAG_INTRADAY_MOMENTUM_CHASE = "INTRADAY_MOMENTUM_CHASE"
 
 
 TAG_EXEC_STRONG_BUY = "EXEC_STRONG_BUY"
@@ -144,6 +153,20 @@ def intraday_vote(
             key_levels["vwap"] = vwap.vwap_price
         elif vwap.above_vwap:
             votes.append(TAG_INTRADAY_ABOVE_VWAP)
+        # S05(2026-07-05): 모멘텀 추격 진입권한 — above_vwap ∧ 세션 신고가 근접(마지막 종가 >=
+        # session_high * (1-밴드)). RECLAIM/ABOVE 와 배타 아님(둘 다 참이면 둘 다 emit — primary 는
+        # select_primary_playbook/PLAYBOOK_ORDER 이 결정). 세션 신고가 = 정규세션 봉 max(high)
+        # (기존 _regular_session_bars 재사용·look-ahead 없음: 완료 봉 포함 last 까지만).
+        if vwap.above_vwap:
+            session = _regular_session_bars(bars, base)
+            if session:
+                session_high = max(b.high for b in session)
+                last_close = session[-1].close
+                if session_high > 0 and last_close >= session_high * (
+                    1.0 - _CHASE_NEAR_HIGH_PCT / 100.0
+                ):
+                    votes.append(TAG_INTRADAY_MOMENTUM_CHASE)
+                    playbooks.append("INTRADAY_MOMENTUM_CHASE")  # 진입권한 개방(firewall 핀 동반)
     if not votes and not key_levels:
         return None
     return SpecialistVote(

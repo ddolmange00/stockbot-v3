@@ -128,20 +128,26 @@ def _derive_thesis_type(primary: str | None, votes: frozenset[str]) -> str | Non
     return base
 
 
-def _derive_style(candidate_types: Sequence[str], primary: str | None) -> str | None:
-    """SWING_* 패턴이 있으면 SWING, INTRADAY/EVENT/GAP 성향이면 DAY. 둘 다 없으면 None."""
-    if any(t.startswith("SWING_") for t in candidate_types) or (primary or "").startswith("SWING_"):
+def _derive_style(
+    candidate_types: Sequence[str], allowed_playbooks: Sequence[str]
+) -> str | None:
+    """SWING_* 성향이 types **또는 playbooks 어디에든** 있으면 SWING(위치 무관 union), INTRADAY/
+    EVENT/GAP 성향만 있으면 DAY. 둘 다 없으면 None.
+
+    S05 검수 MAJOR(2026-07-05·실행 재현): 구 시그니처는 raw ``allowed_playbooks[0]`` 만 봤다 —
+    SWING 보다 앞 순번(PLAYBOOK_ORDER) playbook 이 새로 emit 될 때마다 확장 스윙 후보(0.5ATR 초과라
+    candidate_types 에서 SWING 탈락)의 style 이 DAY 로 플립 → F2 sleeve-aware primary 가드가 style
+    채널로 우회되는 latent coupling(§3-J). union 은 emit 집합 확장에 불변."""
+    tokens = (*candidate_types, *allowed_playbooks)
+    if any(t.startswith("SWING_") for t in tokens):
         return "SWING"
-    if (
-        any(t.startswith(("INTRADAY_", "EVENT_", "GAP_")) for t in candidate_types)
-        or (primary or "").startswith(("INTRADAY_", "EVENT_"))
-    ):
+    if any(t.startswith(("INTRADAY_", "EVENT_", "GAP_")) for t in tokens):
         return "DAY"
     return None
 
 
 def _derive_eligible_sleeves(
-    candidate_types: Sequence[str], primary: str | None
+    candidate_types: Sequence[str], allowed_playbooks: Sequence[str]
 ) -> tuple[str, ...]:
     """후보가 적격인 sleeve 집합 (Multi-Sleeve Book §4-A). _derive_style의 union 버전 —
     style은 SWING 우선으로 *하나*만 고르지만, sleeve 라우팅은 candidate_types/primary에 나타난
@@ -149,7 +155,9 @@ def _derive_eligible_sleeves(
     모두 적격일 수 있게 한다(공존 §3-b). 결정론·정렬된 tuple(("DAY",)·("SWING",)·("DAY","SWING")).
     둘 다 없으면 빈 tuple(honest — 미분류 후보는 어느 sleeve도 라우팅 안 함)."""
     sleeves: set[str] = set()
-    for token in (*candidate_types, *( (primary,) if primary else () )):
+    # S05 검수 MAJOR 동반 정직화(2026-07-05): primary 1개가 아니라 allowed_playbooks **전체** union —
+    # raw [0] 기준은 CHASE 삽입 시 확장 스윙 후보의 SWING sleeve 적격을 소실시켰다(위치 의존 제거).
+    for token in (*candidate_types, *allowed_playbooks):
         if token.startswith("SWING_"):
             sleeves.add("SWING")
         elif token.startswith(("INTRADAY_", "EVENT_", "GAP_")):
@@ -203,17 +211,14 @@ def classify_thesis(
 ) -> ThesisMeta:
     """후보 신호/레벨 → ThesisMeta(결정론·trade-inert·honest-None). 랭킹 무영향(원칙 G)."""
     votes = frozenset(engine_votes)
-    # F2(§9.2·2026-07-05): style 을 먼저 도출한 뒤 sleeve-aware primary 를 고른다. style=SWING 후보는
-    # 첫 SWING_* 가 primary → thesis_type·scenario_*·setup_archetype(측정축)이 원천에서 정합(스윙 후보가
-    # INTRADAY [0]로 오분류돼 eod_flatten 강제청산되던 F2 해소). style·eligible_sleeves 는 raw [0] 기준으로
-    # 유지 — style 은 _derive_style 이 원래 [0]을 받던 값(byte-identical), eligible_sleeves 는 day·swing
-    # 공존 union(§4-A)이라 단일 primary 로 좁히면 라우팅이 lossy 해지므로 현행 불변.
-    _raw_first = allowed_playbooks[0] if allowed_playbooks else None
-    style = _derive_style(candidate_types, _raw_first)
+    # F2(§9.2) + S05 검수 MAJOR(2026-07-05): style·sleeves 는 **union 파생**(types+playbooks 전체·
+    # 위치 무관 — emit 집합이 확장돼도 스윙 성향이 플립되지 않음) → 그 style 로 sleeve-aware primary 선택.
+    # style=SWING 후보는 첫 SWING_* 가 primary → thesis_type·scenario_*·setup_archetype 원천 정합.
+    style = _derive_style(candidate_types, allowed_playbooks)
     primary = select_primary_playbook(allowed_playbooks, style=style)
 
     thesis_type = _derive_thesis_type(primary, votes)
-    eligible_sleeves = _derive_eligible_sleeves(candidate_types, _raw_first)
+    eligible_sleeves = _derive_eligible_sleeves(candidate_types, allowed_playbooks)
     expected_path = _THESIS_PATH.get(thesis_type or "")
     invalidation = _THESIS_INVALIDATION.get(thesis_type or "", ())
     do_not_chase_above = _derive_do_not_chase(thesis_type, key_levels)

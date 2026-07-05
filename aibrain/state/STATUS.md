@@ -37,8 +37,15 @@ S02 manage tp1_fraction 0.5·stop_source="vwap") = anticipatory 재이탈 청산
 PASS with fix: **MAJOR-1 즉시 폐쇄**(동결 structure_lo≥entry 무가드 — 기지 잠복의 첫 실도달 경로를 이
 diff가 개방 → 양 루프 동결 가드+회귀 테스트)·수정분 재검 PASS·이월 1건(live fill 재가드) 점화 체크리스트
 등재. pytest 4888→4892·ruff clean. 3단=`S02_vwap_reclaim/`.
-**다음 우선순위**: ①R1-② 계속 = S05 모멘텀 추격 → S03d/S03s → S06 → S07/S08(동일 패턴) ②R1-③ F9
-thesis 매핑 파생 흡수 ③S01 Q3 측정축+result 박제 ④divergence·S04/S02 cohort shadow 확인 ⑤R2 안전 거버너(F1).
+**R1-② S05 ✅(/loop 3~5회차)**: emit 생산자 0 적발(실후보 0/405·개방 전 S02 동형) → 자격 게이트 신설
+(above_vwap∧세션 신고가 1%·분봉 자기완결·firewall 핀 동커밋) + stop_source="prior_high"(화이트리스트 확장·
+100% 가용) + manage(tp1 1.5R/50% — 문헌 TP1 1.5~2R 하단). 검수 v3-quant **FAIL 적발→근본 수정→재검 PASS**:
+MAJOR = F2 style-flip 채널(확장 스윙 돌파주가 CHASE [0] 선점으로 style DAY 플립·실행 재현) → **style/
+eligible_sleeves 파생을 union 기반으로 전환**(위치 무관·emit 확장에 구조 불변)+플립 회귀 테스트. 구 F2
+테스트의 DAY 대조 픽스처가 플립을 박제하고 있었음(정직화). informational = 혼합 후보(NEAR 패턴+인트라
+셋업) 스윙우선 확장 — 방침 정합·shadow 재분류 비율 관찰 귀속. pytest 4892→4897·ruff clean.
+**다음 우선순위**: ①R1-② 계속 = S03d/S03s 눌림(단타/스윙) → S06 추세추종 → S07/S08 이벤트 ②R1-③ F9
+thesis 매핑 파생 흡수 ③S01 Q3 측정축+result 박제 ④divergence·S04/S02/S05 cohort shadow 확인 ⑤R2 안전 거버너.
 ─────────────────────────────────────────
 **[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
 대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀

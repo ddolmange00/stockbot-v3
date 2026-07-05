@@ -34,7 +34,7 @@ activation 은 손댈 필요 없다(단일 소스).
 ## 2. 전략 카탈로그 · 진행 상태 (2026-07-05 현행화)
 
 > 상태: ⬜ 선언만(레지스트리 등록·3단 미착수) · 🔍 자료조사 · 📐 plan · 🔨 구현중 · 🟢 shadow 가동 · ✅ result 박제
-> **"선언"은 9/9 전량**(레지스트리) · **"3단 기록·차등 실값" = S01(구조스톱)·S04(manage)·S02(manage+stop)** — 나머지는 글로벌 기본으로 작동.
+> **"선언"은 9/9 전량**(레지스트리) · **"3단 기록·차등 실값" = S01·S02·S04·S05** — 나머지(S03d/S03s·S06~S08)는 글로벌 기본으로 작동.
 
 | ID | 전략 | playbook | 선언 | stop_source | eod_flatten | 3단·차등 |
 |---|---|---|---|---|---|---|
@@ -43,7 +43,7 @@ activation 은 손댈 필요 없다(단일 소스).
 | S03d | 눌림 단타 | INTRADAY_PULLBACK_RETEST | ✅ | ◻ | true | ⬜ (S03 day/swing 분리=Q2) |
 | S03s | 눌림 스윙 | SWING_PULLBACK_BUY | ✅ | ◻ | false | ⬜ |
 | S04 | 스윙 돌파 | SWING_BREAKOUT | ✅ | ◻ | false | 🟢 **manage 실값 ✅**(2026-07-05·tp1 1R/25%·tp2 3R/33%·trail 2R — `S04_swing_breakout/` 3단·shadow 조정 중) |
-| S05 | 모멘텀 추격(단타) | INTRADAY_MOMENTUM_CHASE | ✅ | ◻ | true | ⬜ |
+| S05 | 모멘텀 추격(단타) | INTRADAY_MOMENTUM_CHASE | ✅ | **`prior_high` ✅** | true | 🟢 **emit 개방+실값 ✅**(2026-07-05·자격=above_vwap∧신고가1%·tp1 1.5R/50% — `S05_momentum_chase/` 3단·style union 근본수정 동반) |
 | S06 | 추세추종 스윙 | SWING_TREND_FOLLOW | ✅ | ◻ | false | ⬜ |
 | S07 | 갭 되돌림 | EVENT_GAP_FILL | ✅ | ◻ | false | ⬜ |
 | S08 | 이벤트 연속 | EVENT_CONTINUATION | ✅ | ◻ | false | ⬜ |
