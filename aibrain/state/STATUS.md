@@ -32,8 +32,14 @@ provider = owner 설계)·F11(분봉 데이터 게이트)·F12 잔여(S08 값 �
 검증: pytest 6022→**6152**(+130·전 병합 게이트 재실행)·ruff clean·워크트리 4기 직렬 병합(충돌 1건 해소)·
 검수 4기(v3-safety×2 PASS·v3-quant×2 PASS·FAIL 0)·봇 신코드 재기동(전 기능 라이브). self-reviewed, no
 cross-model(상시 — 흡수 게이트 = 실자본 점화 체크리스트·`--account-equity=0` 항목 신설).
-**다음**: ①오늘 오후 S03d/S08 첫 후보·shadow 전이 푸시 실관측 ②내일 cohort 첫 전략별 표본 ③owner 결정
-2건(F13-i·F7 지수 provider) ④time_stop 배선(AB-0003) ⑤미장 개장 probe ①②(해외 모의계좌 선결).
+**owner 결정 2건 처리(동세션 오후)**: F13-i=**B 활용**(質×타이밍 2축 후보평면 그릇·착수=cohort 표본
+2~3주·04 plan 등재) · F7=**A 배선 완료(e887e10+22f142b)** — KrxBoardContextProvider(pykrx 지수
+1001/2001+시장 flow·KIS 는 264봉 요건 미충족이라 mechanism 교체 승인)로 dormant builder 가동·
+confidence 1/7 해소. 검수 v3-quant PASS with fix(MAJOR-1 pin tautology 즉시 수정·MINOR 2건 03 plan
+귀속). pytest 6152→**6169**. **§11 잔여 = E(enrich 배선)·F11/F13-j(데이터 게이트)·F12 잔여(표본 게이트·
+time_stop AB-0003)뿐 — owner 갈림길 0.**
+**다음**: ①오후 S03d/S08 첫 후보·shadow 전이 푸시 실관측·16:20 digest 첫 실행 ②내일 cohort 첫 전략별
+표본 ③time_stop 배선(AB-0003) ④미장 개장 probe ①②(해외 모의계좌 리그 선택 = owner 계좌 액션 선결).
 ─────────────────────────────────────────
 **[2026-07-06 월요일 장 게이트 4건 완료 + S03d 디텍터 개방 ✅ (첫 장중 세션·attended)]**
 **재기동**: Mac 07:08 재부팅으로 봇 전체 다운(크래시 아님·boottime 실측) → restart_bot.sh shadow 재기동·
