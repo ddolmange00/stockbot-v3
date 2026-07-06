@@ -82,8 +82,10 @@
 전부 돌파 계열) vs 눌림/추세/갭 = 5개 — 후보 25/28 SWING_BREAKOUT 편중의 직접 원인(§2 "SWING_BREAKOUT
 편향의 구조 원천" = type-routed 스텁 6종 미구현과 동전의 양면). 진입권한 개방(R1 C축)만으로는 후보 풀이
 얇아 진입 다양화 체감 불가.
-- [ ] 눌림(SWING_PULLBACK_BUY)·리클레임·이벤트 계열 데일리 specialist 신설/보강 — 자료조사(문헌 셋업
-      기준·V2 카탈로그 재평가) → prior-first 자격 게이트(S03d/S05 선례) → firewall 핀 동커밋.
+- [~] 눌림/반전 공급 확충 1차 ✅(2026-07-06 2d859aa — Connors 반전 경로·QS 눌림 경로·52주고
+      근접존 확장, 전부 문헌 verbatim·additive). 잔여 = ①emit-band 일반화(near 기하 출처 있는 곳만)
+      ②SWING_BASE 신설 = defer(전 파라미터 C급 — research 박제) ③OVERSOLD_CONNORS/QS_PULLBACK 태그의
+      _DETECTED 승격 여부 = owner 판단(registry 자동측정 대상화) ④KOSPI200 중형 유니버스 soft 축.
 - [ ] zone 생산 품질(13 plan §7 기등재)과 합류 — 눌림 후보의 지지 zone 유효율(현 1/5)이 함께 올라야
       D3 사다리 실효.
 - 선행 완화 = 04 ranking archetype quota(선별 B축 — 동일 문답에서 착수)·측정 = shadow 후보 구성/진입
