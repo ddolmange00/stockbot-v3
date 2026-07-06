@@ -142,6 +142,14 @@ class KrxBoardContextProvider:
                 board, self._latest,
             )
             return None
+        # 검수 MINOR-1(2026-07-06): 마지막 봉이 anchor 미도달(KRX 당일분 미게시 등)이면 시리즈는
+        # 사실상 전일 기준 — soft cohort 축이라 계속 쓰되 stale 을 침묵하지 않는다(가시화).
+        # 봉 날짜의 provenance 동봉(구조 해소)은 flow/03 plan 귀속.
+        if completed[-1].date != self._latest:
+            log.warning(
+                "board_context: %s index series is STALE (last bar %s < anchor %s) — "
+                "trend/vol reflect the prior session", board, completed[-1].date, self._latest,
+            )
         return completed
 
     def get_investor_flow(self, board: str) -> Sequence[InvestorFlowDay] | None:

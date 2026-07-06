@@ -97,3 +97,12 @@ board 활성화 시 정합 필요.
    (`00_layer §0.2` — anti-single-gate 철학·`activation_policy.py:18` regime gate 금지 CI 가드와 정합). 하락장=차단 아닌 축소.
 6. **HTF zone authority surface(CX-5)**: `support_zone_lo/hi`는 `watcher._support_zone_override`·`level_respect`
    activation이 직접 소비 = 진입 권한 표면. `family_scores={}`만으로 trade-inert 아님 → 측정 단계는 별도 태그(`HTF_SUPPORT_ZONE_NEAR`)로만.
+
+
+## F7-A 후속 (2026-07-06 검수 귀속 — v3-quant PASS with fix)
+- [ ] **MINOR-1 구조 해소**: board 지수 시리즈의 마지막 봉 날짜를 metrics/provenance 에 동봉(stale 여부를
+      cohort 층화에서 구분 가능하게 — 현재는 경고 로그만·시리즈는 계속 사용).
+- [ ] **MINOR-2**: board 4콜 fetch 가 breadth 성공 블록 내부에 중첩(scan_orchestrator) — breadth 단독
+      장애 시 board 축 유실. builder 는 breadth=None 허용이라 구조 필연 아님 → fetch 를 블록 밖으로
+      분리(측정 커버리지 보존). 현재 무해(§3-J 침묵 금지 기록).
+- INFO: 당일 투자자 수급 = KRX 잠정치 성격(PIT 적법·확정치와 미세차 가능) — cohort 라벨 드리프트 기록만.

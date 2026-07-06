@@ -918,12 +918,15 @@ def test_board_context_fills_market_context_substates(tmp_path: Path):
     assert mc["data_sources"].get("index_regime") == "krx_index_ohlcv"
     assert mc["data_sources"].get("investor_flow") == "krx_investor_flow"
 
-    # candidate body 는 board_context 유무와 무관하게 byte-identical (market_context = provenance-only)
+    # candidate body 는 board_context 유무와 무관하게 byte-identical (market_context = provenance-only).
+    # ⚠️ 검수 MAJOR-1(2026-07-06): 파일명이 결정적이라 두 번째 run 이 rep.path 를 덮어쓴다 —
+    # 반드시 덮어쓰기 **전에** board-포함 body 를 캡처해야 비교가 실질이다(tautology 방지).
+    body_with_board = read_json(rep.path)["candidates"]
     rep_no = run_scan(
         provider, "KR", "PREMARKET", TDATE, tmp_path,
         market_breadth_provider=_Breadth(_strong_snap()),
     )
-    assert read_json(rep.path)["candidates"] == read_json(rep_no.path)["candidates"]
+    assert body_with_board == read_json(rep_no.path)["candidates"]
 
 
 def test_board_context_none_market_context_byte_identical(tmp_path: Path):
