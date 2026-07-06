@@ -354,6 +354,8 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
       RiskEngine 16번째 하드블록 PORTFOLIO_HEAT·position_manager arm_breakeven 배선·shadow 미러). arm_r=0.75
       는 미검증 prior(shadow 조정)·allocate_portfolio 풀-heat 소비(AB-0008)는 별도 슬라이스.
 - [ ] 구버전 in-flight LIMIT strategy_id 전수(R1 검수 S3-4)
+- [ ] `--account-equity` 미사용(=0) 확인 — R3-s2 L1 분모 앵커가 주입값에 동결되는 경로 차단(v3-safety
+      F1 2026-07-06: 1회 치유 재동결 구현됐어도 점화 정본 = live 소싱 단독)
 - [ ] live order_loop strategy-less 진입 미러 검토(shadow f6d94cc 동형 — 7/03 검수 S3-①)
 - [ ] anticipatory state live 영속(durable)
 - [ ] KIS transport 명시 timeout 실증(감사 미확인 — 단일 스레드에서 hang=스톱 마비)
