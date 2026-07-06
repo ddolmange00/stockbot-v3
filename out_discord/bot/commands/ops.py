@@ -1,21 +1,25 @@
 """Discord read-only ops commands (P8-4): /watchlist /journal /health /pnl /brief.
 
-ALL read-only and display-only — they read shared/ files (thesis, dashboard.json, paper log,
-candidate files) and render embeds. NONE of them places, controls, or implies an order: trade
-control is excluded by the process boundary (v3_discord has no account/order capability — the
-boot guard proves it). This Cog imports NOTHING from v3_trader (or dashboard); it reads the
-shared file contracts directly, keeping the one-way boundary intact.
+ALL read-only and display-only — they read shared/ files (thesis, dashboard.json, Gen2 shadow
+counterfactual trade_events, candidate files) and render embeds. NONE of them places, controls, or
+implies an order: trade control is excluded by the process boundary (v3_discord has no account/order
+capability — the boot guard proves it). This Cog imports NOTHING from v3_trader (or dashboard); the
+shadow P&L parser lives in engine.measurement (shared base layer, consumed by both dashboard and
+discord), keeping the one-way process boundary intact.
 """
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from engine.measurement.shadow_trade_summary import (
+    load_shadow_closed_trades,
+    summarize_shadow_trades,
+)
 from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.ranking.thesis_store import ThesisStoreError, WatchlistStore
 from engine.shared.contracts.candidate_schema import parse_candidate_file
@@ -38,7 +42,7 @@ from out_discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 
 log = get_logger(__name__)
 
-_PAPER_LOG_FILENAME = "paper_order_log.jsonl"
+_COUNTERFACTUAL_PARTITION = "counterfactual"  # R7-D2: Gen2 shadow trade_events 파티션(=ShadowPerfReader mode)
 _DASHBOARD_FILENAME = "dashboard.json"
 _MODE_FALLBACK_ORDER = ["CLOSE", "INTRADAY", "PREMARKET"]
 
@@ -134,7 +138,7 @@ class OpsCommands(commands.Cog):
         return format_health_embed(state.system)
 
     # ----------------------------------------------------------------------- /pnl
-    @app_commands.command(name="pnl", description="페이퍼 체결 요약 (관찰 단계는 0건)")
+    @app_commands.command(name="pnl", description="반사실(shadow) 매매 요약 — gross 손익·전략별")
     async def pnl(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(thinking=True)
         try:
@@ -145,31 +149,12 @@ class OpsCommands(commands.Cog):
             await interaction.followup.send(f"❌ 실패: {exc}", ephemeral=True)
 
     def _load_pnl(self) -> dict:
-        fills = self._read_fills_tolerant(self._log_dir / _PAPER_LOG_FILENAME)
-        return format_pnl_embed(fills)
-
-    @staticmethod
-    def _read_fills_tolerant(path: Path) -> list[dict]:
-        """Read paper fills, SKIPPING corrupt lines. The paper log is an append-only
-        observability log — a single malformed line (e.g. a partial write) must not blank the
-        whole /pnl summary. (engine.shared.read_jsonl raises on a bad line, which is right for the
-        trader's own parsing but too strict for a read-only display command.)"""
-        if not path.exists():
-            return []
-        out: list[dict] = []
-        with path.open(encoding="utf-8") as fh:
-            for lineno, line in enumerate(fh, 1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    log.warning("pnl_skip_corrupt_line", extra={"line": lineno})
-                    continue
-                if isinstance(row, dict):
-                    out.append(row)
-        return out
+        # R7-D2: Gen2 counterfactual trade_events(shadow) 를 SSOT 로더/요약으로 집계한다. 옛 Gen1
+        # paper_order_log.jsonl(부재 파일 → 영구 빈값)을 대체. dashboard→discord import 경계를 넘지 않도록
+        # 파서는 engine.measurement 공유 위치(dashboard·discord 양쪽 소비)이며, 파티션은 log_dir 하위의
+        # counterfactual(=ShadowPerfReader mode="counterfactual" 와 동일 경로). 손상 라인 honest-skip.
+        trades = load_shadow_closed_trades(self._log_dir / _COUNTERFACTUAL_PARTITION)
+        return format_pnl_embed(summarize_shadow_trades(trades))
 
     # ------------------------------------------------------------------- /engines
     @app_commands.command(

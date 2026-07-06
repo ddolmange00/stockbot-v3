@@ -104,6 +104,7 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     ShadowBook,
     parse_tranche_split,
 )
+from engine.orchestration.runtime.transitions import detect_transitions, state_label
 from engine.position.anticipatory_exit import AnticipatoryParams
 from engine.position.eod_flatten import parse_eod_flatten_params
 from engine.position.models import ManageParams
@@ -594,6 +595,7 @@ def observe_once(
     now_mono: float | None = None,
     shadow_book: ShadowBook | None = None,
     now: datetime | None = None,
+    notify_transition: Callable[[str], None] | None = None,
 ) -> ObserveReport:
     """Run ONE read-only observe pass. Submits no orders.
 
@@ -728,6 +730,17 @@ def observe_once(
     # observed prices). Fail-soft — a shadow error must never degrade the read-only observation (which
     # is the actual product of this loop). ZERO orders. Additive: report above is already final.
     if shadow_book is not None:
+        # R7-D1: snapshot the shadow position set BEFORE the step (the step evolves it in place) so the
+        # post-step diff can surface discrete transitions (진입/청산/부분청산/상태변화) to Telegram, the
+        # SAME faithful mirror the order loop does around order_tick. (qty_open, state) only — the diff is
+        # OBSERVATIONAL (never mutates the book). ShadowPosition wraps a Position (``.position``), so this
+        # reuses the shared ``detect_transitions``/``state_label`` — no duplicate logic, no [SHADOW] policy
+        # divergence. None when no notifier is wired (tests / one-shot) → zero added work.
+        prev_shadow = (
+            {sym: (sp.position.qty_open, state_label(sp.position.state))
+             for sym, sp in shadow_book.positions.items()}
+            if notify_transition is not None else None
+        )
         try:
             _run_shadow_step(
                 shadow_book, candidates, entry_evals, snapshots, now or utc_now(),
@@ -736,6 +749,17 @@ def observe_once(
             )
         except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
             log.warning("shadow_step_failed", extra={"error": repr(exc)})
+        # R7-D1 calm transition push (after the step, observational): a shadow FILL/exit/scale-out/state
+        # change is surfaced to the operator with a [SHADOW] prefix (added by the notify closure). A calm
+        # pass (no change) is silent. safe_fire: a notify exception can NEVER reach the observe pass
+        # (defense-in-depth; the notify closure is already fail-soft) — the counterfactual step already ran.
+        if notify_transition is not None and prev_shadow is not None:
+            _lines = detect_transitions(
+                prev_shadow,
+                {sym: sp.position for sym, sp in shadow_book.positions.items()},
+            )
+            if _lines:
+                safe_fire(notify_transition, "\n".join(_lines), logger=log)
     return report
 
 
@@ -1143,6 +1167,13 @@ def build_observe_dashboard_state(
         # 목표진입가 = 스캐너 계획 진입가(scenario_entry, watcher와 동일 geometry); 부재 시 watcher 라이브
         # 풀백 목표(ev.limit_price)로 폴백. 돌파/리클레임/풀백 모든 후보에서 채워짐(빈칸 해소 핵심).
         planned_entry = cand.scenario_entry if cand is not None else None
+        # D4: 정책축 스탬프 — primary playbook + strategy_id(미등록 playbook=None honest). 진입 게이트가
+        # 쓰는 것과 동일 순수 함수(select_primary_playbook·resolve_strategy)로 표시 라벨을 유도(trade-inert).
+        _pb = (
+            select_primary_playbook(cand.allowed_playbooks, style=cand.style)
+            if cand is not None else None
+        )
+        _spec = resolve_strategy(_pb) if _pb else None
         watchlist.append(
             WatchlistView(
                 symbol=symbol,
@@ -1168,6 +1199,8 @@ def build_observe_dashboard_state(
                 # only — never gates entry). Empty () when the candidate is absent or carries no
                 # actionable vote (all diagnostics) — an honest blank, never fabricated.
                 watch_lens=lens_labels(cand.engine_votes) if cand is not None else (),
+                strategy_id=(_spec.strategy_id if _spec is not None else None),  # D4: 정책축
+                playbook=_pb,
             )
         )
     # 2.6-⑥: kill state 는 report 의 권위값(observe_once 입력)을 직접 읽는다. 이전엔 gate_decisions reasons 를
@@ -1233,6 +1266,7 @@ def run_observe_loop(
     reloader_failed: Callable[[], bool] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     shadow_book: ShadowBook | None = None,
+    notify_transition: Callable[[str], None] | None = None,
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -1341,6 +1375,7 @@ def run_observe_loop(
                 now_mono=now_mono,
                 shadow_book=shadow_book,
                 now=wall_now,
+                notify_transition=notify_transition,  # R7-D1: shadow FILL/exit/전이 → [SHADOW] Telegram push
             )
         except (KisApiError, KisAuthError, BalanceParseError) as exc:
             consecutive_pass_failures += 1
@@ -1808,12 +1843,25 @@ def main(argv: list[str] | None = None) -> None:
         ),
     )
 
+    # R7-D1: calm shadow-transition pushes (진입/청산/부분청산/상태변화) → non-blocking Telegram with a
+    # [SHADOW] prefix so the operator can tell a counterfactual event from a live-account one. Distinct
+    # from the CRITICAL alert channel (never touches alerts.jsonl); disabled-gracefully with the notifier
+    # (send() no-op when token/chat_id absent). Fail-soft — a notify outage can never crash the observe
+    # pass (safe_fire at the call site + this try/except; the durable trade_events already persisted).
+    def _notify_shadow_transition(message: str) -> None:
+        log.info("shadow_transition", extra={"transition": message})
+        try:
+            notifier.send(f"[SHADOW]\n{message}")
+        except Exception as exc:  # a calm notification must never propagate into the observe loop
+            log.error("shadow_transition_notify_failed", extra={"error": type(exc).__name__})
+
     run_observe_loop(
         runtime,
         obs,
         max_passes=args.max_passes,
         interval_sec=args.interval,
         dashboard_sink=_write_dashboard,
+        notify_transition=_notify_shadow_transition,  # R7-D1: shadow 전이 → [SHADOW] Telegram push
         scheduler=scheduler,
         max_runtime_sec=args.max_runtime_sec,
         candidate_reloader=candidate_reloader.current,

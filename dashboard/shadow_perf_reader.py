@@ -17,11 +17,16 @@ from __future__ import annotations
 import json
 import math
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from engine.exit_attribution import build_closed_trades, trade_event_partition_paths
-from engine.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
+from engine.exit_attribution import trade_event_partition_paths
+from engine.measurement.shadow_trade_summary import entry_date as _entry_date
+from engine.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
+from engine.measurement.shadow_trade_summary import gross_r as _gross_r
+from engine.measurement.shadow_trade_summary import load_shadow_closed_trades
+from engine.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
 # ShadowBook D7 영속 파일(= engine.orchestration.runtime.shadow_lifecycle._BOOK_FILENAME 의 파일 계약).
@@ -30,34 +35,11 @@ _FEED_LIMIT = 50  # 청산 피드 최근 N건
 _SHADOW_BOOK_FILENAME = "shadow_book.json"
 
 
-def _gross_pnl(t: ClosedTrade) -> float | None:
-    pnl = t.outcome.pnl if t.outcome is not None else None
-    return pnl.realized_gross_pnl_krw if pnl is not None else None
-
-
-def _gross_r(t: ClosedTrade) -> float | None:
-    """gross R = gross_pnl / (1R * closed_qty). 1R = initial_risk_per_share. 산출 불가 시 None(정직)."""
-    gross = _gross_pnl(t)
-    if gross is None or t.outcome is None:
-        return None
-    per_share_risk = t.entry.initial_risk_per_share_krw
-    qty = t.outcome.closed_qty
-    denom = per_share_risk * qty
-    if denom <= 0 or not math.isfinite(denom):
-        return None
-    r = gross / denom
-    return r if math.isfinite(r) else None
-
-
 def _exit_date(t: ClosedTrade) -> str | None:
-    """청산 귀속일(YYYY-MM-DD) — TRADE_CLOSED 가 없으면 None. entry_decision_ts 의 date 가 아니라 청산일."""
-    ts = t.outcome.exit_decision_ts if t.outcome is not None else None
-    # exit_decision_ts 는 현재 None(D0)·holding_seconds 로만 보유시간 — 청산일은 entry date + holding 근사 대신
-    # entry_decision_ts 의 날짜를 귀속(intraday day-sleeve 는 진입=청산 같은 날이라 정확; swing 은 D7 후 정밀화).
-    ts = t.entry.entry_decision_ts
-    if not isinstance(ts, str) or len(ts) < 10:
-        return None
-    return ts[:10]
+    """청산 귀속일(YYYY-MM-DD). exit_decision_ts 는 현재 None(D0)이라 entry_decision_ts 의 날짜를 귀속한다
+    (intraday day-sleeve 는 진입=청산 같은 날이라 정확; swing 은 D7 후 정밀화). 로직 SSOT =
+    :func:`engine.measurement.shadow_trade_summary.entry_date`(digest/pnl 와 동일 규약)."""
+    return _entry_date(t)
 
 
 class ShadowPerfReader:
@@ -108,19 +90,9 @@ class ShadowPerfReader:
 
     # ------------------------------------------------------------------ load
     def _load_trades(self) -> list[ClosedTrade]:
-        # D4 span-glob: legacy + 날짜파티션 전부 읽되, 대시보드는 라이브 UI 라 손상 라인을 honest-skip
-        # (cohort 의 raise-on-corrupt 와 달리 한 줄이 패널 전체를 500 으로 죽이지 않게). build_closed_trades 멱등.
-        events: list[TradeEvent] = []
-        for path in trade_event_partition_paths(self._dir):
-            for line in path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    events.append(TradeEvent.from_dict(json.loads(line)))
-                except (ValueError, json.JSONDecodeError):
-                    continue  # malformed 라인 honest-skip
-        return build_closed_trades(events)
+        # SSOT 로더(honest-skip span-glob) = engine.measurement.shadow_trade_summary — /pnl·digest 와 동일
+        # 파서(이원화 금지). 대시보드는 라이브 UI 라 손상 라인 skip(cohort 의 raise-on-corrupt 와 정책 구분).
+        return load_shadow_closed_trades(self._dir)
 
     # ------------------------------------------------------------------ public
     def state(self) -> dict[str, Any]:
@@ -153,6 +125,7 @@ class ShadowPerfReader:
             "open_positions": open_rows,
             "closed_feed": closed_rows,
             "by_archetype": self._by_archetype(closed),
+            "by_strategy": self._by_strategy(closed),  # D4: 정책축 병기(측정축 by_archetype 와 별개)
             "reasoning_feed": reasoning_rows,
         }
 
@@ -376,23 +349,40 @@ class ShadowPerfReader:
         rows.sort(key=lambda r: r.get("entry_ts") or "", reverse=True)
         return rows[:_FEED_LIMIT]
 
-    def _by_archetype(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+    def _grouped_gross(
+        self, closed: list[ClosedTrade], key_fn: Callable[[ClosedTrade], str], key_name: str
+    ) -> list[dict[str, Any]]:
+        """gross 성과를 임의 축(key_fn)으로 그룹핑 — by_archetype·by_strategy 공통 로직(SSOT·이원화 금지).
+
+        ``key_name`` = 결과 행의 축 필드명(setup_archetype / strategy_id). win_rate = wins / 집계가능 gross
+        건수(gross 부재는 분모 제외·정직)."""
         groups: dict[str, list[ClosedTrade]] = defaultdict(list)
         for t in closed:
-            groups[t.entry.setup_archetype or "UNKNOWN"].append(t)
+            groups[key_fn(t)].append(t)
         out: list[dict[str, Any]] = []
-        for archetype, ts in sorted(groups.items()):
+        for key, ts in sorted(groups.items()):
             gross = [g for g in (_gross_pnl(t) for t in ts) if g is not None]
             rs = [r for r in (_gross_r(t) for t in ts) if r is not None]
             wins = sum(1 for g in gross if g > 0)
             out.append({
-                "setup_archetype": archetype,
+                key_name: key,
                 "n": len(ts),
                 "win_rate": round(wins / len(gross), 4) if gross else None,
                 "avg_gross_r": round(sum(rs) / len(rs), 4) if rs else None,
                 "total_gross_krw": round(sum(gross), 2) if gross else 0.0,
             })
         return out
+
+    def _by_archetype(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+        return self._grouped_gross(
+            closed, lambda t: t.entry.setup_archetype or "UNKNOWN", "setup_archetype"
+        )
+
+    def _by_strategy(self, closed: list[ClosedTrade]) -> list[dict[str, Any]]:
+        # D4: 정책축(strategy_id) 병기 — 측정축(setup_archetype)과 별개(둘은 의도적으로 다른 축, R-트랙).
+        return self._grouped_gross(
+            closed, lambda t: t.entry.strategy_id or "UNKNOWN", "strategy_id"
+        )
 
 
 __all__ = ["ShadowPerfReader"]

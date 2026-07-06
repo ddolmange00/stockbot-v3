@@ -23,6 +23,7 @@ from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
     SystemStatus,
+    WatchlistView,
 )
 from engine.shared.contracts.feed_models import PriceSnapshot
 
@@ -140,6 +141,60 @@ def test_loop_running_true_unblanks_panel():
     state = build_observe_dashboard_state(report, (), generated_at=_TS)
     assert state.system.loop_running is True
     assert state.system.broker_connection == "connected"
+
+
+def test_watchlist_stamps_strategy_and_playbook():
+    # D4: 정책축(strategy_id·playbook) 이 후보의 primary playbook 에서 스탬프된다(INTRADAY_ORB → S01_orb).
+    report = _report(
+        entry_evals={"A": _eval("A", would_trigger=True)},
+        gate_decisions={"A": GateDecision(allowed=True, reasons=())},
+        snapshots={"A": _snap("A")},
+    )
+    row = build_observe_dashboard_state(report, (_cand("A"),), generated_at=_TS).watchlist[0]
+    assert row.playbook == "INTRADAY_ORB"
+    assert row.strategy_id == "S01_orb"
+    assert WatchlistView.from_dict(row.to_dict()).strategy_id == "S01_orb"  # 왕복 보존
+
+
+def test_governor_fields_default_none_and_roundtrip():
+    # R7-D3: observe 는 포지션-레벨 거버너 값을 이 층에서 산출하지 않아 None honest(날조 0). additive
+    # 필드가 to_dict/from_dict dashboard-JSON 왕복을 살아남고 None 을 보존한다.
+    report = _report(entry_evals={}, gate_decisions={}, snapshots={})
+    state = build_observe_dashboard_state(report, (), generated_at=_TS)
+    sys = state.system
+    assert sys.gross_exposure_pct is None
+    assert sys.portfolio_heat_pct is None
+    assert sys.cumulative_drawdown_pct is None
+    assert sys.auto_kill_armed is None
+    rt = SystemStatus.from_dict(sys.to_dict())
+    assert (rt.gross_exposure_pct, rt.portfolio_heat_pct, rt.cumulative_drawdown_pct, rt.auto_kill_armed) == (
+        None, None, None, None
+    )
+
+
+def test_governor_fields_backward_compat_absent_keys():
+    # R7-D3: 구 dashboard.json(필드 부재) 파싱 → None(하위호환·KeyError 없음).
+    old = {
+        "loop_running": True, "kill_switch_active": False, "kill_switch_reason": None,
+        "data_quality": "ok", "broker_connection": "connected", "daily_pnl_krw": 0.0,
+        "updated_at_utc": "2026-06-15T00:00:00+00:00",
+    }
+    sys = SystemStatus.from_dict(old)
+    assert sys.gross_exposure_pct is None and sys.auto_kill_armed is None
+
+
+def test_governor_fields_present_roundtrip():
+    # R7-D3: 거버너-aware 생산자가 값을 실으면 왕복 보존(float·bool).
+    sys = SystemStatus(
+        loop_running=True, kill_switch_active=False, kill_switch_reason=None,
+        data_quality="ok", broker_connection="connected", daily_pnl_krw=0.0,
+        updated_at_utc="2026-06-15T00:00:00+00:00",
+        gross_exposure_pct=4.2, portfolio_heat_pct=3.1,
+        cumulative_drawdown_pct=-1.5, auto_kill_armed=True,
+    )
+    rt = SystemStatus.from_dict(sys.to_dict())
+    assert rt.gross_exposure_pct == 4.2 and rt.portfolio_heat_pct == 3.1
+    assert rt.cumulative_drawdown_pct == -1.5 and rt.auto_kill_armed is True
 
 
 def test_dashboard_surfaces_kis_call_count():

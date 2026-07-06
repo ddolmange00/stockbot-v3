@@ -85,6 +85,12 @@ def test_closed_loss_trade_aggregated(tmp_path):
     # archetype 집계
     arch = {a["setup_archetype"]: a for a in st["by_archetype"]}
     assert arch["INTRADAY_ORB"]["n"] == 1 and arch["INTRADAY_ORB"]["win_rate"] == 0.0
+    # D4: 정책축(strategy_id) 병기 — by_archetype 와 동일 gross 스탯, 축만 strategy_id
+    by_strat = st["by_strategy"]
+    assert isinstance(by_strat, list) and len(by_strat) == 1
+    assert "strategy_id" in by_strat[0]
+    assert by_strat[0]["n"] == 1 and by_strat[0]["win_rate"] == 0.0
+    assert by_strat[0]["avg_gross_r"] == pytest.approx(-1.5)
 
 
 def test_win_trade_and_pnl_series(tmp_path):
