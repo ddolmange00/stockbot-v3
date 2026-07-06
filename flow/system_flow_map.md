@@ -395,7 +395,7 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 | F4 | submit측 브로커 추상화 — 🔶 R5 슬라이스 1 ✅(3150a7c): BrokerOrderClient Protocol(안전 계약 docstring — 예외 2형·reconcile 의무·OrderGateError 불변식)+order_loop 타입 주석 교체(런타임 0). 잔여 = OrderAck/org_no 중립화·US 구상 어댑터·kis_feed 등 3모듈 실승격(us_flow U5 귀속) | S2→S3 | §4-A2 |
 | F5 | 학습 폐회로 미폐합 — 🔶 도구 완비(R4 캘리브레이션 리포트 생성기)+첫 실행 ✅(2026-07-06·전 전략 HOLD n<30)·실폐합 = 표본 후 첫 레지스트리 갱신 사이클(11 plan §④) | S2 | §4-A4 |
 | ~~F6~~ | ~~단일시장 가정·KRW baking~~ **✅ 해소(재정의 스코프·R6 298825e)**: 세션/tz SSOT 우회 소거·Market enum US·캘린더 옵션 표면·live_boot market env. 비-목표 = KR-내부 `*_krw` rename(근거 §12 R6 행 — US 는 U2 독립 계약) | ~~S2~~ | §4-A5 |
-| F7 | regime 이원화 잠복(kospi_regime vs dormant builder) + board MarketContext 입력 미전달 | S3 | 03 plan |
+| ~~F7~~ | ~~regime 이원화·board 입력 미전달~~ **✅ 해소(e887e10·owner 결정 A)**: KrxBoardContextProvider(pykrx 지수 1001/2001+시장 flow — KIS 는 264봉 요건 미충족이라 mechanism 교체) 배선으로 dormant builder 가동·confidence 1/7 고정 해소. 역할 분리 확정 = kospi_regime(실효 SSOT·conviction 소비) / board context(soft cohort 층화축·provenance) — 소비 승격은 표본 후 | ~~S3~~ | 03 plan |
 | ~~F8~~ | ~~exit_reason breakeven/trail 미구분~~ **✅ 해소(3150a7c)**: BREAKEVEN_STOP_HIT additive(INITIAL_RISK∧stop>initial 만 — 구 라벨 무재해석·alpha-excluded 아님) | ~~S3~~ | 10 plan |
 | ~~F9~~ | ~~thesis_classifier 매핑 레지스트리 파생 밖~~ **✅ R1-③ 해소**(StrategySpec.thesis_type 파생·값 EQUAL AST 기계증명·커버 가드 4조건·2026-07-05) — 잔여 dead row 어휘 개정은 13 plan 백로그 | ~~S2~~ | 13 plan |
 | ~~F10~~ | ~~ENRICH 드리프트 무가드~~ **✅ 해소(e0ddae1)**: registry ENRICH ↔ ENRICH_RUNNERS 1:1 커버 가드 | ~~S3~~ | 02 plan |
