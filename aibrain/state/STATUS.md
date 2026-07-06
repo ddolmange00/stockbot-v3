@@ -4,7 +4,38 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-06 월요일 장 게이트 4건 완료 + S03d 디텍터 개방 ✅ (첫 장중 세션·attended)]**
+현재: **[2026-07-06 /loop 총력 캠페인 ✅ — R3~R7 완주·R8 이론골격·F-등록부 대소진 (Fable 지휘·Opus 구현 3티어)]**
+owner 지시("남는거 없이 전부·이론 정교 조사로 수치·R8/전 F 목표") → 조사 6기+구현 6기+검수 4기 오케스트레이션.
+**R3 완주(e49d205+75938af)**: 입력 발산 3건 이론 판정·폐합 — L1 분모="당일 첫 관측 평가자본 앵커"(prop-firm
+표준 의미론·양측 동결·durable)·L2 live realized=D2-net 공유함수(KR 비용 결정론 — cost_model SSOT 추출·이원화
+0)·L3 committed heat 에 open_buys 편입. v3-safety PASS(MINOR 5 — F1 치유 재동결+F2 isfinite 즉시 반영·F3/F5
+는 07 plan 귀속). **F3(이중엔진 발산) 완전 폐쇄**.
+**R5 슬라이스1(3150a7c)**: BrokerOrderClient Protocol(예외 2형·reconcile 의무·OrderGateError 불변식 계약
+docstring)+타입 주석 교체 = 런타임 0. 잔여(OrderAck 중립화·US 어댑터·3모듈 실승격)=us_flow U5.
+**R6 완료(298825e·스코프 Fable 판정)**: `*_krw` 565건 rename 기각(커널-공유 표면만 정화 — 근거 §12 R6) —
+세션/tz SSOT 우회 14곳 소거·Market enum US·캘린더 옵션 표면·live_boot env. KR byte-identical(stash 교차 증명).
+**R7 완료(da05553+digest launchd)**: shadow 전이 텔레그램 푸시(observe 배선 — D1 최대 공백 폐쇄)·/pnl Gen2
+통일(죽은 패널 해소)·거버너 노출 계약(생산자 실값은 후속)·strategy_id 축 병기·일일 digest(평일 16:20
+launchd com.stockbot.v3.digest — owner 승인 범위). AB-0005 현행화(6 커맨드 기실재 적발).
+**R8 이론 골격**: TR 전량 공식 확정(open-trading-api 원문 — 매도 모의 VTTT1006U 정답·V2 코드 오류 판정·시세
+HHDFS00000300·rate 실전20/모의2건/초·daytime 모의 미지원)+도달성 probe 3/3 실측(현 키로 해외 시세 정상).
+probe ③ 해소·①②⑤=미장 개장+해외 모의계좌(owner 계좌 리그 선택)+④ Alpaca(owner 수동) 게이트 — us_flow
+research §1/§4 박제. U1+ 코드 골격은 probe ①② 후(소비자 없는 스캐폴딩 금지).
+**S08 개방(e0ddae1·AB-0004 해소)**: catalyst_age_sec 생산(Naver pub_date 초 단위 = 유일 원천·DART 일단위
+불가 판정)→dead gate 부활 + EVENT_CONTINUATION 랭커-합류점 복합 자격(형상∧surge∧신선∧레벨∧비공시차단 —
+_RANKER_GRANTED_PLAYBOOKS 핀+집행화 4bc7de3)+catalyst 유형 측정 스탬프(theme_cluster 소비자 부여). manage
+값 무주입(어닝 보유↔수주 익절 반대방향 — 중도보간 기각·유형 cohort 후). 검수 v3-quant PASS(MINOR 7 반영).
+**F-등록부 대소진(c88d323+3150a7c)**: §11.1 = 1·C2·D·F·G·H/J·K·L·M·N ✅(11행 중 10 — E 만 enrich 배선 잔여)
+·§11.2 = F3·F6·F8·F10 ✅ + F13 8/10 ✅(b=inert 증명·h=소비자 생김 포함). **전체 잔여 = E·F7 배선(신규 지수
+provider = owner 설계)·F11(분봉 데이터 게이트)·F12 잔여(S08 값 표본 게이트·time_stop AB-0003)·F13-i(owner
+갈림길: family_scores 제거 vs 활용)·F13-j(A4 데이터 게이트) — 전부 귀속 명시(§11 현행화 커밋).**
+검증: pytest 6022→**6152**(+130·전 병합 게이트 재실행)·ruff clean·워크트리 4기 직렬 병합(충돌 1건 해소)·
+검수 4기(v3-safety×2 PASS·v3-quant×2 PASS·FAIL 0)·봇 신코드 재기동(전 기능 라이브). self-reviewed, no
+cross-model(상시 — 흡수 게이트 = 실자본 점화 체크리스트·`--account-equity=0` 항목 신설).
+**다음**: ①오늘 오후 S03d/S08 첫 후보·shadow 전이 푸시 실관측 ②내일 cohort 첫 전략별 표본 ③owner 결정
+2건(F13-i·F7 지수 provider) ④time_stop 배선(AB-0003) ⑤미장 개장 probe ①②(해외 모의계좌 선결).
+─────────────────────────────────────────
+**[2026-07-06 월요일 장 게이트 4건 완료 + S03d 디텍터 개방 ✅ (첫 장중 세션·attended)]**
 **재기동**: Mac 07:08 재부팅으로 봇 전체 다운(크래시 아님·boottime 실측) → restart_bot.sh shadow 재기동·
 premarket/orb0906 catch-up 스캔 정상(후보 56 로드·observe 평가 가동). 봇 데몬 = launchd 미관리라 재부팅
 자동복구 없음(수동 재기동 필요 — 재발 시 동일 절차).
