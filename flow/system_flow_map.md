@@ -405,6 +405,50 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 
 ---
 
+### 11.3 결함 ↔ 로드맵 매핑 (한눈 인덱스 — owner 요청 2026-07-06)
+
+> 위 11.1/11.2 상세 행의 시각 인덱스. 상태 = ✅ 해소(커밋) / 🔶 부분(잔여+게이트) / ⏳ 게이트 대기.
+> 이 표가 전부 ✅ 가 되면 등록부 소진 = 잔여 위험 0 수렴(원칙 §B).
+
+| 결함 | 요지 | 해소 트랙 | 상태·증거 |
+|---|---|---|---|
+| F1 | 무인 방어 공백(auto-kill) | **R2** 안전 거버너 | ✅ R2 커밋 |
+| F2 | primary[0] 스윙 EOD 탈취 | **R1-①** sleeve-aware primary | ✅ 07-05 |
+| F3 | live/shadow 이중엔진 발산 | **R3** 결정핵(s1 판정식+s2 입력 3건) | ✅ e49d205+75938af |
+| F4 | submit 브로커 추상화 부재 | **R5** Protocol(s1)→us_flow U5(어댑터) | 🔶 s1 ✅ 3150a7c·잔여=U5 |
+| F5 | 학습 폐회로 미폐합 | **R4** 캘리브레이션 | 🔶 도구+첫실행 ✅·실폐합=표본 n≥30 |
+| F6 | 단일시장·KRW baking | **R6** market 정화(재정의 스코프) | ✅ 298825e |
+| F7 | regime 이원화·board dormant | owner 결정 **A**(배선) | ✅ e887e10+22f142b |
+| F8 | exit_reason be/trail 미구분 | 트레이더측 F-wave(Wave-2b) | ✅ 3150a7c |
+| F9 | thesis 매핑 레지스트리 밖 | **R1-③** | ✅ 07-05 |
+| F10 | ENRICH 드리프트 무가드 | S08 슬라이스 동승 | ✅ e0ddae1 |
+| F11 | 라이브 reject EOD-only basis | 분봉 forward provider(데이터 계층) | ⏳ 데이터 게이트 |
+| F12 | inert 훅(manage/stop/time_stop) | **R1-②**(7/9)+S03d+S08 개방 | 🔶 잔여=S08 값(표본)·time_stop(AB-0003) |
+| F13-a | shadow kill 미참조 | R2-a by-design lock | ✅ 결정 |
+| F13-b | anticipatory 비대칭 | Wave-2b 분석(inert 증명) | ✅ 분석 해소 |
+| F13-c | candidate_types[0] 미정렬 | 스캔측 F-wave | ✅ c88d323 |
+| F13-d | shim 상향 import | Wave-2b repoint(실승격 3모듈=R5/U5) | ✅ 3150a7c(잔여 U5) |
+| F13-e | KIS timeout | Wave-2b(프로덕션 15s 기실존 확인) | ✅ 주석 정직화 |
+| F13-f | 공휴일 스캔 blind | 스캔측 F-wave(캘린더 배선) | ✅ c88d323 |
+| F13-g | premarket breadth 오탐 | 스캔측 F-wave | ✅ c88d323 |
+| F13-h | theme_cluster dormant | S08 유형 분류가 소비자화 | ✅ e0ddae1 |
+| F13-i | family_scores 죽은 계층 | owner 결정 **B**(질축 활용·04 plan) | ⏳ cohort 표본 2~3주 게이트 |
+| F13-j | factor_snapshot write-only | **A4** 학습 폐회로(reader) | ⏳ 데이터 게이트 |
+| §11.1-1 | KOSDAQ outage 둔갑 | 스캔측 F-wave(per-submarket floor) | ✅ c88d323 |
+| §11.1-C2 | reject baseline pre-write | 스캔측 F-wave | ✅ c88d323 |
+| §11.1-D | credit lookahead | 스캔측 F-wave(date-cap) | ✅ c88d323 |
+| §11.1-E | fundamentals stale EPS | 다음 스캔측 슬라이스(enrich 배선 필요) | ⏳ 배선 잔여 |
+| §11.1-F | DART risk fail-open | 스캔측 F-wave(scan-time 앵커) | ✅ c88d323 |
+| §11.1-G | specialist 예외=스캔 사망 | 스캔측 F-wave(fail-soft) | ✅ c88d323 |
+| §11.1-H/J | family_score crash/clamp | 스캔측 F-wave | ✅ c88d323 |
+| §11.1-K | thesis_store 예외 누출 | 스캔측 F-wave | ✅ c88d323 |
+| §11.1-L | entry fail-OPEN | Wave-2b(fail-CLOSED) | ✅ 3150a7c |
+| §11.1-M | paper_broker 검증 | Wave-2b | ✅ 3150a7c |
+| §11.1-N | POM 계약 모호 | Wave-2b(스냅샷 계약+evict) | ✅ 3150a7c(실배선=POM 착수 시) |
+
+**집계(2026-07-06 마감)**: 33건 중 ✅ 27 · 🔶 3(F4·F5·F12 — 전부 게이트 명시) · ⏳ 3(F11·F13-i/j·E —
+데이터/표본/배선 게이트). owner 미결정 항목 = 0.
+
 ## §12. 로드맵 + 모델 티어 작업 분배
 
 > 원칙: 비용 우선 3-티어(대표님 2026-07-04) — 고난도 사고=Fable / 일반 구현·분석=Opus / 대량 기계작업=Sonnet.
