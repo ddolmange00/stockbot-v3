@@ -86,8 +86,10 @@ def gap_up_continuation_engine(classified: ClassifiedCandidate) -> SpecialistVot
     Codex MAJOR: SWING_BREAKOUT playbook은 다운스트림에서 trade thesis를 변질시킨다 — activation_policy가
     level_respect를 자동추가하고 watcher가 resistance/prior_high를 돌파기준으로, writer가 prior_high를
     fallback key level로 박아, 결국 "전고점 돌파 매수"로 해석된다. 그러나 V2 원본은 갭봉 **종가 진입**
-    continuation(돌파 아님)이다. 따라서 진입 주장(playbook/activation) 없이 측정 태그만 emit — 실제 진입은
-    gap-up continuation 전용 activation/watch 계약을 정의한 뒤(별도 슬라이스, tail_reversion과 동형).
+    continuation(돌파 아님)이다. 따라서 진입 주장(playbook/activation) 없이 측정 태그만 emit.
+    **S08 개방(2026-07-06)**: 그 "별도 슬라이스"가 도착 — EVENT_CONTINUATION 승격은 이 엔진이 아니라
+    랭커 합류점(candidate_ranker._tag_event_continuation)이 cross-vote 복합 자격(이 태그 ∧ 뉴스 surge ∧
+    catalyst 신선 ∧ 레벨 유효 ∧ 비공시차단)으로 부여한다. 이 어댑터는 여전히 vote-only(설계 유지).
     """
     hist = classified.completed_daily_history
     if hist is None:

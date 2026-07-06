@@ -33,6 +33,11 @@ DEFAULT_CORROBORATION_MAP: dict[str, str] = {
     "SWING_BREAKOUT": "level_respect",
     "SWING_PULLBACK": "level_respect",
     "SWING_TREND": "level_respect",  # 2026-06-13: regime은 게이트 아님(소프트 가중치) — setup 레벨로 corroborate
+    # ⚠️ 도달 불가(2026-07-06 검수 MINOR-5·F13-c 파생): rvol>=5.0(EVENT_DRIVEN) ⇒ rvol>=1.5
+    # (INTRADAY_ORB) 라 EVENT_DRIVEN 이 존재하면 항상 ORB 가 공존하고 CANDIDATE_TYPE_ORDER 상
+    # 앞서 primary([0])가 된다 → 이 행은 현 분류기 임계에선 발화하지 않는다(임계 변경 시 부활 —
+    # 삭제 아닌 주석 lock·§3-J 침묵 금지). 구 코드순 시절엔 역으로 이 행이 항상 이겨 catalyst_confirm
+    # 이 영구-NA dead corroborator 였다(S08 이전).
     "EVENT_DRIVEN": "catalyst_confirm",
     "GAP_FOLLOW": "pre_range_hold",
 }

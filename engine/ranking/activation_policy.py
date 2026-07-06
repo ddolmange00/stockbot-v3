@@ -76,9 +76,9 @@ DEFAULT_ACTIVATION_POLICY = ActivationPolicy()
 # baseline/merge 의 available_levels 게이팅). 안전 게이트 spread_ok 는 여기 없다(슬라이스 2 의
 # 호가 배선으로 실제 평가 — 무력화 금지). rvol_confirm/vwap_control 도 없다(진입 시점 라이브
 # 신호라 후보 정적 가용성으로 단정 불가 — 진입 시점에 들어오면 정상 평가).
-# catalyst_age_sec 는 진입 신호 인프라(뉴스 velocity 시각)가 아직 없어 key_levels 에 절대
-# 없으므로 현재 항상 제외된다(dead gate). 인프라가 생기면 그 신호 키를 후보에 stamp + 아래
-# available_levels 소스에 포함하면 자동 부활한다(정책 매핑은 그대로 보존 — backlog AB-0004).
+# catalyst_age_sec 는 S08 개방(2026-07-06·AB-0004)으로 생산자가 생겼다 — news_velocity enrich 가
+# fresh 기사 시 kl.catalyst_age_sec 를 stamp → 이 available_levels 게이팅이 (구 주석의 예언대로)
+# 자동 부활, catalyst_confirm 은 신선-catalyst 후보에만 부착된다(스탬프 없는 후보 = 종전 제외·honest).
 _SIGNAL_DEPENDENT_CONDITIONS: dict[str, str] = {
     "orb_hold": "orb_high",
     "pre_range_hold": "premarket_high",

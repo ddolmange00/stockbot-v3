@@ -84,7 +84,8 @@ research §1 prior 근거 KR 키워드 세트(earnings/order_win/political, 미�
 | 위험 | 해소 메커니즘 | 귀속 |
 |---|---|---|
 | catalyst 키워드 세트가 큐레이션 휴리스틱(원칙 A 근접) | trade-inert(측정 태그·family={}·진입/랭킹 무영향)라 오분류 무해 + shadow CATALYST_* cohort 로 calibration | 본 문서 §2-c·§4 마지막 |
-| _EVENT_CATALYST_MAX_AGE_SEC 23400s prior 미검증 | shadow S08 cohort net-R + 캘리브레이션 리포트 | 11 plan §④ 폐회로 |
+| _EVENT_CATALYST_MAX_AGE_SEC 23400s prior 미검증 — **실바인딩 = NewsVelocityParams.window_hours 3h**(stamp 가 윈도우 내 기사에만 발생 → age ≤ 10800s 항상 성립·23400s 는 이중 상한. 캘리브레이션 시 두 값 종속 인지 — 검수 MINOR-3) | shadow S08 cohort net-R + 캘리브레이션 리포트 | 11 plan §④ 폐회로 |
+| _RANKER_GRANTED_PLAYBOOKS 핀 = 선언-only(append 가 상수 미참조 — 검수 MINOR-2) | grant 지점에 멤버십 강제(집행화) 후속 커밋 | 본 문서(Wave-2b 후 정리 커밋) |
 | catalyst_age_sec = scan-time static(트레이더 평가 시점 실나이 아님) | activation_policy 정적 신호 계약과 정합(설계상 lower bound) — 유형/신선 세밀화는 라이브 분봉 피드 슬라이스 | 데이터 계층 백로그(웹소켓/분봉) |
 | Naver 키 부재 시 무발동 | provider None → get_articles 없음 → stamp 없음 → 자격 미충족(honest 무발동). boot/스캔 로그 = 기존 news provider 미주입 경로 | 운영(env 배선) |
 | manage/stop 값 None(글로벌 기본) | 유형별 cohort 표본 후 값 채움 슬라이스 | 본 문서 §4 마지막 항목 |
