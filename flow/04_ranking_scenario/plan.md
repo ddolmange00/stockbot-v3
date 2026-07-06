@@ -46,6 +46,12 @@
 - ◻ **accumulation family(flow·owner #5 defer)**·**SUE monotone rank**(raw sue_value 미노출·coarse binary가 LIVE)·
   **KR D2 2-prior**(global_momentum vs kr_reversion·forward A/B·KR reversal low-confidence).
 
+### family_scores 활용 슬라이스 (owner 결정 B · 2026-07-06 — 착수 게이트: cohort 표본 2~3주)
+F13-i 결정: 죽은 계층 제거 아닌 **활용**. 목표 = 質축(8-family 대표점수·prior-first 가중)×타이밍축
+(scout_score) 2축 후보평면(2026-07-04 스캔 이원화 구상의 그릇). 설계 입력 = 전략별 cohort net-R·태그
+lift 표본(가중을 표본으로 설계 — "대충 수치" 금지). 범위 = specialist vote family 채움·aggregate 소비
+승격·랭킹 결합식. 착수 시 별도 research→plan 3단.
+
 ## 감사 findings (2026-07-05 — §11.2 F7·F9·F10 + 구 MIGRATION §5b 승계)
 - **H (latent·family_score_aggregator)**: None vote 입력 시 AttributeError crash. family={} 동결로 production
   inert(candidate 항상 생성)이나 하드닝 패스서 가드(owner).

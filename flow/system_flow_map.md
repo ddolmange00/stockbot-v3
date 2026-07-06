@@ -401,7 +401,7 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 | ~~F10~~ | ~~ENRICH 드리프트 무가드~~ **✅ 해소(e0ddae1)**: registry ENRICH ↔ ENRICH_RUNNERS 1:1 커버 가드 | ~~S3~~ | 02 plan |
 | F11 | 라이브 reject 판정 EOD-only 오염 basis | S2 | 11 plan |
 | F12 | inert 훅 — 🔶 manage 실값 7/9 + S03d 개방 + **S08 개방 ✅(e0ddae1 — catalyst 인프라·AB-0004 해소)**. 잔여 = S08 manage 값(유형별 shadow 표본 후 — 반대방향 유형이라 중도보간 기각)·**time_stop 미배선**(09 plan·AB-0003) | S2→S3 | 13/09 plan |
-| F13 | 잔여 2/10 — a kill ✅lock·b anticipatory **✅inert 증명**(Wave-2b)·c 정렬 ✅(c88d323)·d shim repoint ✅(3150a7c·실승격 3모듈 R5 잔여)·e timeout ✅(주석 정직화 — 프로덕션 15s 기실존)·f 공휴일 스캔 ✅(c88d323)·g breadth ✅(c88d323)·h theme_cluster **✅소비자 생김**(S08 classify_catalyst_type 재사용)·**i family_scores 죽은 계층 = ⏳ owner 갈림길**(제거 vs prior 채움 — 스코어링 설계 슬라이스)·**j factor_snapshot reader = ⏳ 데이터 게이트**(A4 폐회로) | S3 | 각 stage plan |
+| F13 | 잔여 2/10 — a kill ✅lock·b anticipatory **✅inert 증명**(Wave-2b)·c 정렬 ✅(c88d323)·d shim repoint ✅(3150a7c·실승격 3모듈 R5 잔여)·e timeout ✅(주석 정직화 — 프로덕션 15s 기실존)·f 공휴일 스캔 ✅(c88d323)·g breadth ✅(c88d323)·h theme_cluster **✅소비자 생김**(S08 classify_catalyst_type 재사용)·**i family_scores = ✅ owner 결정 B(2026-07-06): 활용 채택** — 質축(family 대표점수)×타이밍축(scout_score) 2축 후보평면(7/4 구상)의 그릇으로 승격. **착수 게이트 = cohort 표본 2~3주**(가중 설계를 표본으로 — 04 plan 백로그 등재)·**j factor_snapshot reader = ⏳ 데이터 게이트**(A4 폐회로) | S3 | 각 stage plan |
 
 ---
 
