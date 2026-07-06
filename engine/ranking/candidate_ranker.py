@@ -196,7 +196,22 @@ def _tag_event_continuation(
         return
     if _FLAG_DISCLOSURE_BLOCK in risk_flags:
         return
-    allowed_playbooks.append("EVENT_CONTINUATION")
+    _grant_ranker_playbook(allowed_playbooks, "EVENT_CONTINUATION")
+
+
+def _grant_ranker_playbook(allowed_playbooks: list[str], playbook: str) -> None:
+    """랭커-부여 진입권한의 유일한 합법 출구 — `_RANKER_GRANTED_PLAYBOOKS` 멤버십을 **집행**한다.
+
+    검수 MINOR-2(2026-07-06): 핀 상수를 참조하지 않는 직접 append 는 firewall 핀을 침묵 우회할 수
+    있었다(선언-only). 모든 랭커-부여는 이 함수를 거쳐야 하며, 미등록 playbook 은 fail-loud —
+    핀 편집 없이 부여 표면을 넓힐 수 없다(same-commit diff 가시화 강제).
+    """
+    if playbook not in _RANKER_GRANTED_PLAYBOOKS:
+        raise ValueError(
+            f"ranker-granted playbook {playbook!r} not in _RANKER_GRANTED_PLAYBOOKS "
+            f"{sorted(_RANKER_GRANTED_PLAYBOOKS)} — edit the pin in the same commit"
+        )
+    allowed_playbooks.append(playbook)
     _sort_allowed_playbooks(allowed_playbooks)
 
 

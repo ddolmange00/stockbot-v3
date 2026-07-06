@@ -154,3 +154,17 @@ def test_ranker_granted_playbooks_valid_in_schema() -> None:
     """Every ranker-granted playbook is a schema-valid token (⊆ candidate_schema PLAYBOOKS)."""
     invalid = _RANKER_GRANTED_PLAYBOOKS - frozenset(PLAYBOOKS)
     assert not invalid, f"ranker playbooks not in candidate_schema PLAYBOOKS: {sorted(invalid)}"
+
+
+def test_ranker_grant_helper_enforces_pin_membership() -> None:
+    """검수 MINOR-2(2026-07-06): 랭커-부여의 유일 출구 `_grant_ranker_playbook` 이 핀 멤버십을
+    집행한다 — 미등록 playbook 부여 시도 = fail-loud(핀 편집 없는 부여 표면 확장 차단)."""
+    import pytest as _pytest
+
+    from engine.ranking.candidate_ranker import _grant_ranker_playbook
+
+    granted: list[str] = []
+    _grant_ranker_playbook(granted, "EVENT_CONTINUATION")
+    assert granted == ["EVENT_CONTINUATION"]
+    with _pytest.raises(ValueError, match="not in _RANKER_GRANTED_PLAYBOOKS"):
+        _grant_ranker_playbook([], "SWING_BREAKOUT")
