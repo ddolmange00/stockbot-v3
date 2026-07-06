@@ -375,3 +375,17 @@ class TestWriteResultCount:
         data = json.loads(result.path.read_text())
         assert len(data["candidates"]) == result.written_count  # 계약: count==파일 후보 수
         assert {c["symbol"] for c in data["candidates"]} == {"R1"}
+
+    def test_written_symbols_matches_file_and_backfill(self, tmp_path):
+        # §5b-C2 (F 등록부 항목 '5'): written_symbols = 파일 기록 심볼(기록 순서). quarantine drop 후
+        # backfill 된 심볼도 실제 written set에 정확히 반영(위치 top_n:와 어긋날 수 있음).
+        r1 = _make_ranked("R1", 1)
+        r2 = _make_ranked("R2", 2)
+        r3 = _make_ranked("R3", 3)
+        r2.activation_conditions = ["bogus_condition"]  # 위치 2 quarantine → R3가 backfill
+        result = write_candidate_file(
+            [r1, r2, r3], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
+        )
+        assert result.written_symbols == ("R1", "R3")   # 위치 [:2]=(R1,R2) 아님
+        data = json.loads(result.path.read_text())
+        assert tuple(c["symbol"] for c in data["candidates"]) == result.written_symbols

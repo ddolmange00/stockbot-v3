@@ -43,10 +43,16 @@ class CandidateWriteResult:
     §5b-C: per-candidate whitelist-quarantine가 후보를 drop하고 ranked가 thin하면(backfill 부족)
     실제 기록 수가 ``min(len(ranked), top_n)`` 보다 적어질 수 있다(희귀). 호출자(orchestrator)가
     ScanReport.candidate_count='파일에 기록' 주장을 진실되게 채우려면 이 실제 count가 필요하다.
+
+    §5b-C2 (F 등록부 항목 '5'): ``written_symbols`` = 파일에 실제 기록된 후보 심볼 tuple(기록 순서).
+    orchestrator가 reject_tracker의 accepted_count/RANK_QUOTA를 **위치(ranked[top_n:])가 아니라 실제
+    written set** 기준으로 계산해 quarantine∧backfill 로 인한 accepted_hit_rate 분모/quota 분류 왜곡을
+    없앤다(measure-integrity).
     """
 
     path: Path
     written_count: int
+    written_symbols: tuple[str, ...]
 
 
 def write_candidate_file(
@@ -161,7 +167,11 @@ def write_candidate_file(
             "git_sha": provenance.git_sha,
         },
     )
-    return CandidateWriteResult(path=dest, written_count=len(items))
+    return CandidateWriteResult(
+        path=dest,
+        written_count=len(items),
+        written_symbols=tuple(item.symbol for item in items),
+    )
 
 
 def _to_candidate_item(

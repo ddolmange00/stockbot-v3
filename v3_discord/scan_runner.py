@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import socket
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -68,6 +69,7 @@ from engine.orchestration.scan_profile import (
     policy_for,
 )
 from engine.ranking.thesis_store import WatchlistStore
+from engine.shared.kis.holiday_calendar import KrTradingCalendar
 from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from engine.shared.utils.atomic_json import append_jsonl
 from engine.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
@@ -469,7 +471,11 @@ def execute_measurement_scan(
     status_provider = build_status_provider(settings, client=shared_quote)
     fundamentals_provider = build_fundamentals_provider(settings, client=shared_quote)
     disclosure_provider = (
-        build_disclosure_provider(settings, as_of_yyyymmdd=latest_yyyymmdd)
+        build_disclosure_provider(
+            settings,
+            as_of_yyyymmdd=latest_yyyymmdd,
+            scan_yyyymmdd=trading_date.replace("-", ""),  # F 등록부 'F': 부정공시 필터는 scan-time 앵커
+        )
         if latest_yyyymmdd is not None
         else None
     )
@@ -548,6 +554,24 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--log-json", action="store_true")
     return parser.parse_args(argv)
+
+
+def _holiday_downgraded_profile(
+    profile: ScanProfile,
+    trading_date: str,
+    is_open_day: Callable[[str], bool | None] | None,
+) -> ScanProfile:
+    """F 등록부 항목 'F13-f': INTRADAY_HOT을 **확정 휴장일**(is_open_day==False)에는 CLOSE_REVIEW로 강등.
+
+    is_open_day is None(캘린더 미가용 — paper 키 EGW02006/API 장애) 또는 True/None 반환(개장/모름)이면
+    요청 profile을 그대로 유지(honest fallback, 날조 없음). INTRADAY_HOT 외 profile은 강등하지 않는다
+    (일봉 profile은 이미 최신 완료세션에 앵커).
+    """
+    if profile is not ScanProfile.INTRADAY_HOT or is_open_day is None:
+        return profile
+    if is_open_day(trading_date.replace("-", "")) is False:
+        return ScanProfile.CLOSE_REVIEW
+    return profile
 
 
 def current_scan_mode(now: datetime | None = None) -> str:
@@ -648,6 +672,27 @@ def execute_live_scan(
     classifier_params = ClassifierParams.from_settings(settings)
     now_iso = now_iso or utc_now_iso()
     run_id = new_run_id()
+
+    # F 등록부 항목 'F13-f' (공휴일 스캔 라우팅): an on-demand /scan refresh resolves INTRADAY_HOT purely
+    # from the wall clock (is_kr_continuous_session is holiday-blind), so a market holiday during
+    # 09:00-15:20 KST would produce a bogus intraday scan file. Consult the KR trading calendar (KIS
+    # CTCA0903R) and, if today is DEFINITIVELY closed, downgrade to CLOSE_REVIEW (daily bars from the
+    # last completed session — no minute provider). Calendar unknown (None: paper key EGW02006 / API
+    # down / malformed) → keep the requested profile (honest fallback, no fabrication). Only INTRADAY_HOT
+    # is at risk — daily profiles already anchor to the last completed session.
+    if profile == ScanProfile.INTRADAY_HOT:
+        _cal_client = _shared_quote_client_or_none(settings)
+        _is_open = (
+            KrTradingCalendar(_cal_client).is_open_day if _cal_client is not None else None
+        )
+        downgraded = _holiday_downgraded_profile(profile, trading_date, _is_open)
+        if downgraded is not profile:
+            log.warning(
+                "holiday_intraday_downgrade",
+                extra={"trading_date": trading_date,
+                       "from": str(profile), "to": str(downgraded)},
+            )
+            profile = downgraded
 
     # runnable=False(NXT signal funnel 미배선·OFF)는 **어떤 부작용(dir 생성·라이브 provider
     # 조립[KRX 인증·KIS quote])보다도 먼저** fail-fast한다 — NXT가 이제 minute_bars를 요구하므로
@@ -786,7 +831,11 @@ def execute_live_scan(
     # DART 부정공시(T6): 공시는 daily-cadence라 펀더와 동일하게 **daily profile 명시 시만** 주입
     # (INTRADAY 매회 재조회 무의미). per-symbol 1콜(scout 통과분). 키/완료세션 부재→None→omit.
     disclosure_provider = (
-        build_disclosure_provider(settings, as_of_yyyymmdd=latest_yyyymmdd)
+        build_disclosure_provider(
+            settings,
+            as_of_yyyymmdd=latest_yyyymmdd,
+            scan_yyyymmdd=trading_date.replace("-", ""),  # F 등록부 'F': 부정공시 필터는 scan-time 앵커
+        )
         if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
         and latest_yyyymmdd is not None
         else None

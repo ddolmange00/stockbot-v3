@@ -11,8 +11,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from engine.shared.contracts.candidate_schema import CANDIDATE_TYPE_ORDER
 from engine.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
 from engine.shared.utils.env_loader import Settings
+
+_TYPE_RANK = {t: i for i, t in enumerate(CANDIDATE_TYPE_ORDER)}
 
 
 @dataclass(frozen=True)
@@ -94,7 +97,13 @@ def classify(scout: ScoutResult, params: ClassifierParams | None = None) -> Clas
     if not types:
         types.append("INTRADAY_MOMENTUM")
 
-    return ClassifiedCandidate(scout=scout, candidate_types=list(dict.fromkeys(types)))
+    # Dedup, then order by the DECLARED priority (candidate_types[0] = primary type for downstream
+    # activation/scheduling/label). Was incidental CODE order; CANDIDATE_TYPE_ORDER makes [0] a
+    # declared, vote-order-independent choice (F 등록부 항목 'F13-c'). Unknown types (shouldn't occur —
+    # all appended labels are CANDIDATE_TYPES) sort to the end deterministically.
+    deduped = list(dict.fromkeys(types))
+    deduped.sort(key=lambda t: (_TYPE_RANK.get(t, len(_TYPE_RANK)), t))
+    return ClassifiedCandidate(scout=scout, candidate_types=deduped)
 
 
 def _estimate_gap_pct(bar: BarData) -> float:

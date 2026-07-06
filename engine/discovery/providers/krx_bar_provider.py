@@ -215,23 +215,37 @@ class KrxBarProvider:
 
         # 거래일별 전종목 스냅샷(서브마켓 병합). 0봉 함정 방지 위해 거래일에만 호출. 재시도 래핑.
         per_date: dict[str, dict[str, OhlcvSnapshotRow]] = {}
+        latest_valid_per_sub: dict[str, int] = {}
         for date in sessions:
             merged: dict[str, OhlcvSnapshotRow] = {}
             for sub in self._submarkets:
-                rows = self._with_retry(f"by_ticker:{sub}:{date}", lambda d=date, s=sub: self._by_ticker(d, s))
-                merged.update(rows)
+                sub_rows: dict[str, OhlcvSnapshotRow] = self._with_retry(
+                    f"by_ticker:{sub}:{date}", lambda d=date, s=sub: self._by_ticker(d, s)
+                )
+                if date == latest_session:
+                    latest_valid_per_sub[sub] = sum(
+                        1 for r in sub_rows.values() if _finite_positive_ohlc(r)
+                    )
+                merged.update(sub_rows)
                 self._sleep(self._throttle)
             per_date[date] = merged
 
-        # floor 가드(MAJOR-2): 최신 세션의 유효 종목이 비정상적으로 적으면 = 잘못된 거래일/대량
-        # fetch 실패 → degenerate universe를 조용히 내보내지 않고 fail-loud.
+        # floor 가드(MAJOR-2 + F 등록부 항목 '1'): 최신 세션의 유효 종목이 비정상적으로 적으면 =
+        # 잘못된 거래일/대량 fetch 실패 → degenerate universe를 조용히 내보내지 않고 fail-loud. 병합-후
+        # 총합만 검사하면 한 서브마켓(예: KOSDAQ) 전면 outage 시 다른 서브마켓(KOSPI) 단독으로 총합
+        # floor를 넘겨 KR-wide universe로 둔갑할 수 있다 → **서브마켓별로** floor를 검사한다. per-submarket
+        # floor = 총 floor를 서브마켓 수로 균등 분배(_MIN_LATEST_SESSION_TICKERS // n): 정상 세션(KOSPI/
+        # KOSDAQ 각각 수백~수천)은 통과하고 한 서브마켓 결손(≈0)은 트립. 균등분배는 서브마켓별 상장수를
+        # 날조하지 않는 보수적 하한(원칙 A — per-market listing count를 추정하지 않는다).
+        per_sub_floor = self._min_latest_tickers // len(self._submarkets)
+        for sub in self._submarkets:
+            valid_sub = latest_valid_per_sub.get(sub, 0)
+            if valid_sub < per_sub_floor:
+                raise KrxProviderError(
+                    f"최신 완료세션 {latest_session} 서브마켓 {sub} 유효종목 {valid_sub} < {per_sub_floor} "
+                    f"— 잘못된 거래일 또는 서브마켓 fetch 실패(부분시장 결손 degenerate universe 방지)"
+                )
         latest_rows = per_date[latest_session]
-        valid_latest = sum(1 for r in latest_rows.values() if _finite_positive_ohlc(r))
-        if valid_latest < self._min_latest_tickers:
-            raise KrxProviderError(
-                f"최신 완료세션 {latest_session} 유효종목 {valid_latest} < {self._min_latest_tickers} "
-                f"— 잘못된 거래일 또는 대량 fetch 실패(degenerate universe 방지)"
-            )
 
         # 최신 세션에 '유효한' row가 있는 종목만 후보(MAJOR-1: 최신 결손 종목을 옛 봉으로 위장 금지).
         bars: dict[str, BarData] = {}

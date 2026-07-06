@@ -34,6 +34,32 @@ CANDIDATE_TYPES = frozenset({
     "GAP_FOLLOW",
 })
 
+# Canonical candidate-type ORDER (F 등록부 항목 'F13-c'): the classifier assigns MULTIPLE types to one
+# bar (multi-type), and 3 consumers read candidate_types[0] as the "primary" type (observe activation
+# candidate_type · observe scheduler family · order_loop label). Historically [0] followed the
+# classifier's incidental CODE order; this tuple makes the primary a DECLARED priority — homolog of
+# PLAYBOOK_ORDER (intraday-first → swing → event/gap last). Every CANDIDATE_TYPES member MUST appear
+# here (import-guard below) so the primary-type sort is TOTAL (a new type silently missing would sort
+# unpredictably). ⚠️ This is a deterministic enumeration order, NOT a measured priority (원칙 G) —
+# the forward edge of the ordering itself is a separate measurement.
+CANDIDATE_TYPE_ORDER: tuple[str, ...] = (
+    "INTRADAY_ORB",
+    "INTRADAY_VWAP",
+    "INTRADAY_MOMENTUM",
+    "SWING_BREAKOUT",
+    "SWING_PULLBACK",
+    "SWING_TREND",
+    "GAP_FOLLOW",
+    "EVENT_DRIVEN",
+)
+if frozenset(CANDIDATE_TYPE_ORDER) != CANDIDATE_TYPES:
+    raise RuntimeError(
+        "CANDIDATE_TYPE_ORDER must cover every CANDIDATE_TYPES member "
+        "(primary-type sort must be total): "
+        f"missing={sorted(CANDIDATE_TYPES - frozenset(CANDIDATE_TYPE_ORDER))} "
+        f"extra={sorted(frozenset(CANDIDATE_TYPE_ORDER) - CANDIDATE_TYPES)}"
+    )
+
 # Canonical playbook ORDER (deep-review 2026-06-10 MAJOR: allowed_playbooks가 vote 순서로
 # 쌓여 watcher의 primary(=[0])가 엔진 등록 순서에 의존 — 같은 두 vote를 뒤집으면
 # PULLBACK_LIMIT@support vs WATCH로 라이브 진입 여부가 갈렸다). 이 tuple이 결정론 계약의

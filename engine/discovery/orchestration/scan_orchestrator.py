@@ -376,43 +376,11 @@ def run_scan(
         scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
     ranked = rank(scored)  # 전체 랭킹; writer가 top_n으로 절단
-    # PRE-WRITE 추정: universe→ranked에서 top_n로 절단된 수. ⚠️writer의 실제 기록 수(write_result.
-    # written_count)와 다를 수 있다(write-time whitelist-quarantine drop∧thin-ranked·§5b-C) —
-    # ScanReport.candidate_count='파일 기록 수' 주장은 write 후 write_result.written_count로 채운다(아래·해소).
-    # ⚠️§5b-C2(deferred): reject UniverseBaseline.accepted_count(="후보로 채택된 수", reject_tracker/models.py)
-    # 와 RANK_QUOTA(ranked[top_n:] 위치 기준)는 여전히 이 추정을 쓴다 → quarantine∧backfill 시 실제 written
-    # set과 어긋나 accepted_hit_rate 분모/RANK_QUOTA 분류가 왜곡될 수 있다(verdict_runner:364). 근본 해결은
-    # writer가 accepted_symbols를 노출하고 reject를 실제 written set 기준으로 계산(+reject 블록을 write 후로
-    # 재배치) — measure-integrity 재설계라 focused 슬라이스로 분리(owner). 이 추정은 그때까지 유지.
-    accepted_count = min(len(ranked), top_n)
-
-    # reject_tracker: 거른 종목 캡처(now_iso 주입 시에만 — 결정론 시각).
+    # §5b-C2 (F 등록부 항목 '5'): reject_tracker의 accepted 집합·RANK_QUOTA 분류는 이제 위치(ranked[top_n:])가
+    # 아니라 **writer가 실제 파일에 기록한 written set**(write 후 확정) 기준으로 계산한다 —
+    # whitelist-quarantine drop∧backfill이 있어도 accepted_hit_rate 분모/quota 분류가 왜곡되지 않게
+    # (measure-integrity). 따라서 reject 캡처는 write_candidate_file 이후로 이동(아래).
     reject_records: list[RejectRecord] = []
-    if now_iso is not None:
-        baseline = UniverseBaseline(
-            universe_size=len(raw),
-            accepted_count=accepted_count,
-            rejected_count=len(raw) - accepted_count,
-        )
-        reject_records = _collect_reject_records(
-            raw=raw,
-            universe=universe,
-            quality=quality,
-            clean=clean,
-            scout_symbols=scout_symbols,
-            status_blocked=status_blocked,
-            ranked=ranked,
-            top_n=top_n,
-            market=market,
-            scan_mode=scan_mode,
-            scan_profile=scan_profile,
-            scan_id=run_id,
-            now_iso=now_iso,
-            baseline=baseline,
-        )
-        if reject_sink is not None:
-            for rec in reject_records:
-                reject_sink(rec)
 
     # flow/04 S0: factor snapshot — full ranked(top_n 절단 전)의 per-factor 측정값을 scanner-private
     # 채널로 캡처(forward-IC substrate 토대). candidate.v1 JSON·랭킹·reject 무영향(가산·측정 전용·trade-inert).
@@ -535,6 +503,37 @@ def run_scan(
     )
     path = write_result.path  # §5b-C: written_count는 ScanReport.candidate_count(파일 기록 수)에 사용
 
+    # §5b-C2 (F 등록부 항목 '5'): reject_tracker 캡처 — write 후 실제 written set 기준(now_iso 주입 시에만,
+    # 결정론 시각). accepted_count = 파일에 실제 기록된 수(quarantine∧backfill 반영), RANK_QUOTA reject =
+    # 모든 gate 통과했으나 written set에 없는 ranked 후보(위치 무관). write는 ranked를 변형하지 않으므로
+    # 이 이동은 reject 산출을 실제 결과와 정합화할 뿐 다른 부작용이 없다.
+    if now_iso is not None:
+        written_symbols = frozenset(write_result.written_symbols)
+        baseline = UniverseBaseline(
+            universe_size=len(raw),
+            accepted_count=len(written_symbols),
+            rejected_count=len(raw) - len(written_symbols),
+        )
+        reject_records = _collect_reject_records(
+            raw=raw,
+            universe=universe,
+            quality=quality,
+            clean=clean,
+            scout_symbols=scout_symbols,
+            status_blocked=status_blocked,
+            ranked=ranked,
+            written_symbols=written_symbols,
+            market=market,
+            scan_mode=scan_mode,
+            scan_profile=scan_profile,
+            scan_id=run_id,
+            now_iso=now_iso,
+            baseline=baseline,
+        )
+        if reject_sink is not None:
+            for rec in reject_records:
+                reject_sink(rec)
+
     # W3: update the durable watchlist thesis layer FROM the just-written candidate file (the SSOT),
     # strictly AFTER emission. Opt-in (thesis_store=None → skip). Fail-soft + trade-inert (원칙 G):
     # never touches ranking/emission and never aborts candidate production.
@@ -617,7 +616,7 @@ def _collect_reject_records(
     scout_symbols: set[str],
     status_blocked: dict[str, list[str]],
     ranked: list[RankedCandidate],
-    top_n: int,
+    written_symbols: frozenset[str],
     market: str,
     scan_mode: str,
     scan_profile: str | None,
@@ -715,10 +714,14 @@ def _collect_reject_records(
                 .blocked(Gate.STOCK_STATUS, _reason),
             )
 
-    # 4) RANK_QUOTA: scored 통과했으나 top_n 절단(현 구조=scout_score 정렬 단순 top_n;
-    #    archetype quota는 측정 후 Stage-2서 집행 — 미확정 quota로 accept/reject를 바꾸면
-    #    forward verdict가 "scout 성능"이 아닌 "임의 quota 정책 성능"을 재게 됨, Codex).
-    for rc in ranked[top_n:]:
+    # 4) RANK_QUOTA: 모든 gate 통과(CLASSIFIER·SPECIALIST)했으나 **파일에 기록되지 않은** ranked 후보
+    #    (§5b-C2·F 등록부 항목 '5'): 위치(ranked[top_n:])가 아니라 실제 written set 기준 — writer가
+    #    top_n valid만 기록하고 quarantine drop은 뒤 후보로 backfill하므로, written set에 없는 후보 =
+    #    quota-cut(또는 희귀 quarantine). accept/reject를 written 결과와 정합화(accepted_hit_rate 분모
+    #    무결). archetype quota는 측정 후 Stage-2서 집행(미확정 quota로 accept/reject를 바꾸지 않음).
+    for rc in ranked:
+        if rc.scored.classified.scout.symbol in written_symbols:
+            continue  # 파일에 기록됨 = accepted(reject 아님)
         scout = rc.scored.classified.scout
         snapshot = {
             "scout_score": scout.scout_score,

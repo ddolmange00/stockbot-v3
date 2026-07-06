@@ -7,6 +7,8 @@ All 8 family scores are directionally consistent: higher = better.
 """
 from __future__ import annotations
 
+import math
+
 from engine.shared.contracts.candidate_schema import EngineFamilyScores
 from engine.shared.contracts.scanner_models import ScoredCandidate
 
@@ -26,13 +28,22 @@ def aggregate(candidate: ScoredCandidate) -> EngineFamilyScores:
 
     for vote in candidate.specialist_votes:
         for family, score in vote.family_scores.items():
-            if family in _FAMILIES:
-                scores[family] = max(scores[family], float(score))
-                if family == "risk":
-                    risk_measured = True
+            # None/비유한 점수는 skip(float(None)=TypeError crash 차단·측정 없음=0 유지, 원칙 D).
+            if family not in _FAMILIES or score is None:
+                continue
+            value = float(score)
+            if not math.isfinite(value):
+                continue
+            scores[family] = max(scores[family], value)
+            if family == "risk":
+                risk_measured = True
 
     if risk_measured:
         scores["risk"] = 100.0 - scores["risk"]
+
+    # 방어적 clamp: 엔진이 [0,100] 밖 raw 점수를 내도 family 축을 벗어나지 않게(risk invert 후 포함).
+    for family in _FAMILIES:
+        scores[family] = min(100.0, max(0.0, scores[family]))
 
     return EngineFamilyScores(
         liquidity=round(scores["liquidity"], 2),

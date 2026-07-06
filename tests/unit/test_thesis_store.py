@@ -105,6 +105,22 @@ def test_wrong_version_fails_loud(tmp_path):
         store.load()
 
 
+def test_bad_encoding_fails_loud(tmp_path):
+    # F 등록부 항목 '3': UnicodeDecodeError도 ThesisStoreError로 정규화(fail-loud 계약 타입 보존).
+    store = WatchlistStore(tmp_path)
+    store.path.write_bytes(b"\xff\xfe\x00not-utf8")
+    with pytest.raises(ThesisStoreError):
+        store.load()
+
+
+def test_io_error_fails_loud(tmp_path):
+    # F 등록부 항목 '3': 파일이 아닌 디렉터리(IsADirectoryError=OSError)면 조용히 cold-boot 하지 않고 fail-loud.
+    store = WatchlistStore(tmp_path)
+    store.path.mkdir()  # 경로가 디렉터리 → read 시 OSError
+    with pytest.raises(ThesisStoreError):
+        store.load()
+
+
 def test_thesis_not_object_fails_loud(tmp_path):
     store = WatchlistStore(tmp_path)
     store.path.write_text(json.dumps({"version": 1, "thesis": []}), encoding="utf-8")

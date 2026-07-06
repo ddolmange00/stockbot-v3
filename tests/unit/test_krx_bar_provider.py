@@ -206,6 +206,33 @@ def test_floor_guard_fails_loud_on_degenerate_universe():
         prov.get_universe_bars("KR", "2026-02-02")
 
 
+def test_per_submarket_floor_catches_submarket_outage():
+    """F 등록부 항목 '4': 한 서브마켓(KOSDAQ) 전면 outage → 다른 서브마켓(KOSPI) 단독으로 총합
+    floor를 넘겨도 fail-loud(KOSPI-only universe가 KR-wide로 둔갑 방지). 구 병합-후 총합 floor 누락 보완."""
+    import pytest
+
+    from engine.discovery.providers.krx_bar_provider import KrxProviderError
+    all_dates = _sessions(24)
+    completed = all_dates[:-1]
+
+    def by_ticker_fn(date, market):
+        if market != "KOSPI":
+            return {}  # KOSDAQ 전면 outage
+        # KOSPI: 5종목 전 완료세션+today (총합 5 >= 총 floor 4 — 구 병합 floor는 통과했을 상황)
+        if date in completed or date == TODAY:
+            return {f"K{i:02d}": _row(f"K{i:02d}", 100.0 + i, 1000.0) for i in range(5)}
+        return {}
+
+    prov = KrxBarProvider(
+        "KR", today_yyyymmdd=TODAY, universe_window=25, min_history_bars=3,
+        min_latest_session_tickers=4,  # per-submarket floor = 4 // 2 = 2
+        sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn, history_fn=lambda s, e, t: (),
+        calendar_fn=lambda s, e: list(all_dates), now_fn=_now_intraday,
+    )
+    with pytest.raises(KrxProviderError, match="서브마켓 KOSDAQ"):
+        prov.get_universe_bars("KR", "2026-02-02")
+
+
 def test_latest_session_missing_row_excludes_not_misstamps():
     """최신 세션에 결손/0가인 종목은 옛 봉을 최신일로 위장하지 않고 제외(MAJOR-1)."""
     all_dates = _sessions(24)
