@@ -374,34 +374,34 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 ### 11.1 MIGRATION §5b 승계 (2026-06-22 Codex 적출·검증됨 — 원문 삭제로 여기가 유일 기록)
 | # | 위치 | 요지 | 상태 |
 |---|---|---|---|
-| 1 | `krx_bar_provider.get_universe_bars` | KOSDAQ outage 시 KOSPI-only universe 둔갑(floor가 merged TOTAL만 검사) — universe 실패정책 owner 택1(fail-loud 권고) | ⏳ owner |
-| C2 | `scan_orchestrator.py` reject baseline | accepted_count가 pre-write 추정 — quarantine∧backfill 시 hit_rate/RANK_QUOTA 왜곡. 근본=writer accepted_symbols 노출 | ⏳ deferred |
-| D | `kis_credit_provider.py` | 과거 replay 시 미래 신용잔고 부착(lookahead) — 파서 date-cap 권고 | ⏳ deferred |
-| E | `kis_fundamentals.py` | 최신 annual EPS 결측 시 prior year 승격 → SUE-PEAD stale | ⏳ deferred |
-| F | DART as_of=완료봉 앵커 | 주말/장전 hard-risk 공시(상폐·횡령) fail-open — risk 필터는 scan-time as-of 권고·owner 택1 | ⏳ owner |
-| G | `specialist_runner.py` | 한 specialist 예외가 전체 스캔 사망(enricher만 fail-soft) — per-engine try 정렬 권고 | ⏳ 우선 |
-| H/J | family_score_aggregator | None vote crash(latent)·0-100 계약 미자기보장 | ⏳ latent |
-| K | `thesis_store.load()` | 예외 정규화 누락(fail-loud 계약 타입 깨짐) | ⏳ deferred |
-| L | `entry_decider.py` | trigger 계약 위반 시 fail-OPEN(IMMEDIATE) — 현 unreachable·방어심층 권고 | ⏳ deferred |
-| M | paper_broker 입력검증 3종 | 음수 limit/float qty/과대 slippage | ⏳ deferred |
-| N | protective_order_manager.check_all | incremental vs snapshot 계약 모호(미배선) | ⏳ POM 배선 시 |
+| ~~1~~ | `krx_bar_provider.get_universe_bars` | ~~KOSDAQ outage 둔갑~~ **✅ 해소(2026-07-06 c88d323)**: per-submarket floor fail-loud(owner 위임 판정 = fail-loud 권고안 채택) | ✅ |
+| ~~C2~~ | `scan_orchestrator.py` reject baseline | **✅ 해소(c88d323)**: writer written_symbols 노출 + reject 캡처를 write 후 실기록 기준으로 재배치 | ✅ |
+| ~~D~~ | `kis_credit_provider.py` | **✅ 해소(c88d323)**: 파서 date-cap(>trading_date 행 drop·라이브 무영향) | ✅ |
+| E | `kis_fundamentals.py` | 최신 annual EPS 결측 시 prior year 승격 → SUE-PEAD stale — 🔶 provider 단독 구현은 dangling 판정(2026-07-06·소비=enrich/fundamentals 배선 필요) | ⏳ 다음 스캔측 슬라이스 |
+| ~~F~~ | DART as_of | **✅ 해소(c88d323·owner 위임 판정)**: 부정공시 risk 필터만 scan-time 앵커 분리(공개 정보 = look-ahead 아님)·가격/측정은 완료봉 유지 | ✅ |
+| ~~G~~ | `specialist_runner.py` | **✅ 해소(c88d323)**: per-engine fail-soft(ENGINE_ERROR vote·family={} 위장 없음 검수 확인) | ✅ |
+| ~~H/J~~ | family_score_aggregator | **✅ 해소(c88d323)**: None-skip + 0-100 clamp(risk invert 포함) | ✅ |
+| ~~K~~ | `thesis_store.load()` | **✅ 해소(c88d323)**: OSError/UnicodeDecodeError → ThesisStoreError wrap | ✅ |
+| ~~L~~ | `entry_decider.py` | **✅ 해소(3150a7c)**: 미인식 trigger fail-CLOSED(raise) | ✅ |
+| ~~M~~ | paper_broker 입력검증 | **✅ 해소(3150a7c)**: qty int≥1·LIMIT price finite>0·slippage 500bps sanity 상한 | ✅ |
+| ~~N~~ | protective_order_manager.check_all | **✅ 계약 확정(3150a7c)**: 스냅샷 의미 명시 + 부재 심볼 evict(실배선은 여전히 POM 착수 시) | ✅(계약) |
 
 ### 11.2 신규 감사 findings (2026-07-05 — §3.2 상세의 등록부 항목화)
 | # | 요지 | 심각도 | 귀속 |
 |---|---|---|---|
 | ~~F1~~ | ~~무인 방어 공백(auto kill 부재)~~ **✅ R2 해소**(루프층 auto-kill·env AUTO_KILL_ON_BREACH 기본 true·breach→activate→next-tick read 왕복·해제 수동) | ~~S1~~ | §4-A3 R2 |
 | ~~F2~~ | ~~primary[0] 단일 소비·스윙 EOD 탈취~~ **✅ R1-① 해소**(select_primary_playbook 16사이트·2026-07-05) + 확장 스윙 style-flip 도 union 파생으로 폐쇄(S05 검수) | ~~S2~~ | §7 |
-| F3 | live/shadow 이중 엔진 발산 — 🔶 판정식 8쌍 공통화 ✅(R3-s1 portfolio_gates·1,071케이스 byte-identical·2026-07-05)·잔여 = 입력 발산 3건(L1 daily 분모·L2 net/gross·L3 heat 집계 — 07 plan §R3 lock) | S2 | §4-A1 |
-| F4 | submit측 브로커 추상화 부재 | S2 | §4-A2 |
+| ~~F3~~ | ~~live/shadow 이중 엔진 발산~~ **✅ 해소**: 판정식 8쌍 공통화(R3-s1·1,071케이스 기계증명) + 입력 발산 3건 폐합(R3-s2 e49d205 — L1 세션앵커 분모·L2 D2-net 공유함수·L3 open_buys heat·v3-safety PASS+F1/F2 반영 75938af) + anticipatory 비대칭 = inert 증명(Wave-2b 분석 — 부분청산 틱 price≥entry+1R>structure_lo→HOLD) | ~~S2~~ | §4-A1 |
+| F4 | submit측 브로커 추상화 — 🔶 R5 슬라이스 1 ✅(3150a7c): BrokerOrderClient Protocol(안전 계약 docstring — 예외 2형·reconcile 의무·OrderGateError 불변식)+order_loop 타입 주석 교체(런타임 0). 잔여 = OrderAck/org_no 중립화·US 구상 어댑터·kis_feed 등 3모듈 실승격(us_flow U5 귀속) | S2→S3 | §4-A2 |
 | F5 | 학습 폐회로 미폐합 — 🔶 도구 완비(R4 캘리브레이션 리포트 생성기)+첫 실행 ✅(2026-07-06·전 전략 HOLD n<30)·실폐합 = 표본 후 첫 레지스트리 갱신 사이클(11 plan §④) | S2 | §4-A4 |
-| F6 | 단일시장 가정·KRW baking — 스코프 재정의(§12 R6 행·2026-07-06): 커널-공유 표면(세션/캘린더/enum/market 파라미터)만 정화, KR-내부 `*_krw` 필드는 유지(US 는 독립 계약 — us_flow U2). risk_sizer `_V2_KR_TIER_FLOORS_KRW`(FX 1,400 각인)는 KR-내부라 무해·US 는 자체 테이블 | S2 | §4-A5 |
+| ~~F6~~ | ~~단일시장 가정·KRW baking~~ **✅ 해소(재정의 스코프·R6 298825e)**: 세션/tz SSOT 우회 소거·Market enum US·캘린더 옵션 표면·live_boot market env. 비-목표 = KR-내부 `*_krw` rename(근거 §12 R6 행 — US 는 U2 독립 계약) | ~~S2~~ | §4-A5 |
 | F7 | regime 이원화 잠복(kospi_regime vs dormant builder) + board MarketContext 입력 미전달 | S3 | 03 plan |
-| F8 | exit_reason breakeven/trail 미구분(cohort 편향) | S3 | 10 plan |
+| ~~F8~~ | ~~exit_reason breakeven/trail 미구분~~ **✅ 해소(3150a7c)**: BREAKEVEN_STOP_HIT additive(INITIAL_RISK∧stop>initial 만 — 구 라벨 무재해석·alpha-excluded 아님) | ~~S3~~ | 10 plan |
 | ~~F9~~ | ~~thesis_classifier 매핑 레지스트리 파생 밖~~ **✅ R1-③ 해소**(StrategySpec.thesis_type 파생·값 EQUAL AST 기계증명·커버 가드 4조건·2026-07-05) — 잔여 dead row 어휘 개정은 13 plan 백로그 | ~~S2~~ | 13 plan |
-| F10 | ENRICH 드리프트 무가드 | S3 | 02 plan |
+| ~~F10~~ | ~~ENRICH 드리프트 무가드~~ **✅ 해소(e0ddae1)**: registry ENRICH ↔ ENRICH_RUNNERS 1:1 커버 가드 | ~~S3~~ | 02 plan |
 | F11 | 라이브 reject 판정 EOD-only 오염 basis | S2 | 11 plan |
-| F12 | inert 훅 — 🔶 manage 실값 7/9 ✅(R1-② 카탈로그·2026-07-05) + S03d 디텍터 개방 ✅(2026-07-06)·잔여 = S08(인프라 AB-0004 선결)·time_stop 미배선(arm_breakeven ✅ R2-c) | S2 | 13/09 plan |
-| F13 | shadow kill_switch 미참조(✅ R2-a by-design lock 결정)·anticipatory manage-tick 스킵·candidate_types[0] 미정렬·shim 상향 import 4건·KIS timeout 미확인·공휴일 캘린더·premarket breadth·theme_cluster dormant·family_scores 죽은 계층·factor_snapshot write-only | S3 | 각 stage plan |
+| F12 | inert 훅 — 🔶 manage 실값 7/9 + S03d 개방 + **S08 개방 ✅(e0ddae1 — catalyst 인프라·AB-0004 해소)**. 잔여 = S08 manage 값(유형별 shadow 표본 후 — 반대방향 유형이라 중도보간 기각)·**time_stop 미배선**(09 plan·AB-0003) | S2→S3 | 13/09 plan |
+| F13 | 잔여 2/10 — a kill ✅lock·b anticipatory **✅inert 증명**(Wave-2b)·c 정렬 ✅(c88d323)·d shim repoint ✅(3150a7c·실승격 3모듈 R5 잔여)·e timeout ✅(주석 정직화 — 프로덕션 15s 기실존)·f 공휴일 스캔 ✅(c88d323)·g breadth ✅(c88d323)·h theme_cluster **✅소비자 생김**(S08 classify_catalyst_type 재사용)·**i family_scores 죽은 계층 = ⏳ owner 갈림길**(제거 vs prior 채움 — 스코어링 설계 슬라이스)·**j factor_snapshot reader = ⏳ 데이터 게이트**(A4 폐회로) | S3 | 각 stage plan |
 
 ---
 
