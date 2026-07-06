@@ -56,8 +56,16 @@ raw_stop 가드와 동일 계급)+정확 재현 회귀 테스트(TDD red→green
 SWING_PULLBACK_BUY 0 — bear 레짐 1표본이라 사문 단정 불가(내일 장전 전체 유니버스가 실측정).
 연속 0이면 scout 계층 편향(눌림=저RVOL이 scout 에서 탈락?) 을 reject_tracker 로 조사. 16:20 digest
 첫 실행 ✅(정각·정상 출력)·전이 푸시 = 오후 무진입이라 검증 이월(모니터 상시).
-**다음**: ①내일 장전~장중 스캔에서 A-1/S03d/S08 후보 발화 관측(연속 0 = scout 편향 조사) ②내일 cohort
-첫 전략별 표본 ③time_stop 배선(AB-0003) ④미장 probe ①②(owner 계좌 액션 선결).
+**저녁: US 착수 관문 통과(owner 재정의+최종 통합검수)**: ①owner 결정 = **모의투자 전면 배제·US 도
+shadow-first**(R8 최대 게이트 해소·probe ①② 실거래 전환 시점 이월) + TOSS_API_KEY 주입 보고.
+②API 매트릭스 조사 = **US 분봉 이력 TR 실존**(HHDFS76950200·120봉/콜·다일 소급 — US shadow 봉 축
+단독 충족)·US 시세원 = KIS 해외 단독 판정·**토스 스코프 결함 S2**(시세-only 없음 — discord 주입 절대
+금지·보조만). ③KR 최종 통합검수 2기(35커밋 상호작용/측정계보 fresh-context) = **양축 PASS·US 차단 0**
+— 반영 3건(82625af): heat 틱내 grow(S2·비-tautology 실증)·entry post-round 가드·catalyst 유형 저널
+동결(MAJOR — 4단 계보 단절 폐쇄). pytest **6188**·재기동 완료.
+**다음**: ①US 자동매매 설계(us_flow — shadow-first 재정의판) 착수 ②내일 장전 A-1/S03d/S08 후보 발화
+관측(연속 0 = scout 편향 조사)·cohort 첫 전략별 표본 ③time_stop 배선(AB-0003) ④KIS 해외 시세 지연
+등급·토스 rate probe(미장 개장 시).
 ─────────────────────────────────────────
 **[2026-07-06 월요일 장 게이트 4건 완료 + S03d 디텍터 개방 ✅ (첫 장중 세션·attended)]**
 **재기동**: Mac 07:08 재부팅으로 봇 전체 다운(크래시 아님·boottime 실측) → restart_bot.sh shadow 재기동·
