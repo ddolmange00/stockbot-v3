@@ -323,13 +323,24 @@ class _WindowedDisclosure:
 
 
 def build_disclosure_provider(
-    settings: Settings, *, as_of_yyyymmdd: str, lookback_days: int = 90
+    settings: Settings,
+    *,
+    as_of_yyyymmdd: str,
+    scan_yyyymmdd: str | None = None,
+    lookback_days: int = 90,
 ) -> DisclosureProvider | None:
     """라이브 DART 부정공시 provider(T6, **daily profile 전용** — 공시는 daily-cadence).
 
     discord.env DART_API_KEY(분석키, KIS-scope 아님)로 corpCode 매핑 + list.json 공시검색을 바인딩.
-    키 부재 → None(omit, 부정공시는 보조 신호라 스캔 중단 금지). 공시검색 윈도우=[as_of-lookback, as_of]
-    (DartSeverityParams.max_age_days=90과 정렬). probe(scripts/probe_dart.py)로 응답 구조 라이브 검증 완료."""
+    키 부재 → None(omit, 부정공시는 보조 신호라 스캔 중단 금지). probe(scripts/probe_dart.py)로
+    응답 구조 라이브 검증 완료.
+
+    F 등록부 항목 'F' (DART risk as-of scan-time 분리, owner 위임 판정 2026-07-06): 가격/측정 앵커는
+    완료봉(``as_of_yyyymmdd``)이지만 부정공시 필터의 검색 윈도우 end는 **scan-time(오늘,
+    ``scan_yyyymmdd``)** 로 분리한다 — 주말/장전 스캔에서 완료봉(예: 금요일) 이후 접수된 상폐·횡령
+    공시를 놓치던 fail-open을 폐쇄한다. 공시는 접수 시점에 공개되는 정보라 미래봉 look-ahead가 아니다.
+    ``scan_yyyymmdd`` 미주입(레거시 호출) → end = ``as_of_yyyymmdd``(기존 동작). 윈도우 =
+    [end-lookback, end](DartSeverityParams.max_age_days=90과 정렬)."""
     key = settings.get("DART_API_KEY", "") or ""
     if not key:
         log.warning("disclosure: DART_API_KEY 부재 — 부정공시 태그 omit")
@@ -342,7 +353,7 @@ def build_disclosure_provider(
         return httpx.get(url, params=params, timeout=30.0).json()
 
     inner = DartDisclosureProvider(key, get_bytes=_get_bytes, get_json=_get_json)
-    end_de = as_of_yyyymmdd
+    end_de = scan_yyyymmdd if scan_yyyymmdd is not None else as_of_yyyymmdd
     bgn_de = (
         datetime.strptime(end_de, "%Y%m%d").date() - timedelta(days=lookback_days)
     ).strftime("%Y%m%d")

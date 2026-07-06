@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
+from engine.shared.utils.logging import get_logger
 from engine.signals.flow_signals.close_strength import compute_close_strength
 from engine.signals.specialists.adapters import (
     anchored_vwap_engine,
@@ -54,6 +55,8 @@ from engine.signals.specialists.adapters import (
     volume_money_surge_engine,
 )
 
+log = get_logger(__name__)
+
 EngineFunc = Callable[[ClassifiedCandidate], SpecialistVote]
 
 
@@ -70,7 +73,30 @@ def run_specialist(engine_name: str, classified: ClassifiedCandidate) -> Special
 
 
 def run_all_specialists(engines: list[str], classified: ClassifiedCandidate) -> list[SpecialistVote]:
-    return [run_specialist(e, classified) for e in engines]
+    """Run every routed specialist, isolating each engine's failure (F 등록부 G).
+
+    A single specialist raising (a pattern-detector bug on one bar shape, a bad-data crash)
+    must NOT abort the whole scan and drop ALL candidate output. On an unexpected exception we
+    log a WARNING and substitute an honest error vote (empty family_scores = ranking/measurement
+    무영향, same 정직성 규율 as the NOT_IMPLEMENTED path) so the remaining engines' verdicts are
+    preserved. A persistent bug surfaces as a repeated per-engine warning, not a silent scan kill.
+    """
+    votes: list[SpecialistVote] = []
+    for e in engines:
+        try:
+            votes.append(run_specialist(e, classified))
+        except Exception as exc:
+            log.warning(
+                "specialist_engine_failed",
+                extra={
+                    "engine": e,
+                    "symbol": classified.scout.symbol,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
+            votes.append(_engine_error_vote(e))
+    return votes
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +109,19 @@ def _not_implemented_engine(engine_name: str) -> SpecialistVote:
         engine_name=engine_name,
         family_scores={},
         votes=[f"NOT_IMPLEMENTED:{engine_name}"],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def _engine_error_vote(engine_name: str) -> SpecialistVote:
+    """엔진이 예외로 죽었을 때 대체하는 정직 vote(family_scores 비움 = 랭킹·측정 무영향)."""
+    return SpecialistVote(
+        engine_name=engine_name,
+        family_scores={},
+        votes=[f"ENGINE_ERROR:{engine_name}"],
         key_levels={},
         activation_conditions=[],
         risk_flags=[],

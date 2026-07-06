@@ -146,6 +146,15 @@ def compute_market_breadth(
     if usable < p.min_members:
         return None
 
+    # F 등록부 항목 'F13-g' (premarket breadth 세션 가드): every usable member unchanged (adv==0 AND
+    # dec==0) means the input carries NO session movement (a flat / pre-session-open snapshot). The A/D
+    # ratio would be 0.0 → a fabricated WEAK regime (spurious "장전 WEAK"). None is honest — unmeasurable,
+    # no advances/declines to read breadth from — mirroring the concentration None-guard below. A whole
+    # COMPLETED session having zero advances AND zero declines is not physically reachable, so a normal
+    # completed-session snapshot always passes; only degenerate/pre-open flat data trips this.
+    if adv == 0 and dec == 0:
+        return None
+
     ad_ratio = (adv / dec) if dec > 0 else (float(adv) if adv > 0 else 0.0)
 
     caps = sorted(

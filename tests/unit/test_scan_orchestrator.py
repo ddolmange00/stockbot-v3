@@ -278,6 +278,22 @@ def test_rank_quota_reject_chain_full_pass(tmp_path: Path):
     assert snap["close_range_position"] == round((10000.0 - 9800.0) / 300.0, 4)
 
 
+def test_accepted_count_uses_written_file_set(tmp_path: Path):
+    # F 등록부 항목 '5' (§5b-C2): reject baseline accepted_count = 파일에 실제 기록된 후보 수(위치
+    # ranked[top_n:] 추정 아님), RANK_QUOTA reject = written set 밖 후보. 정상(quarantine 없음)
+    # 경로에선 accepted == candidate_count == top_n, quota == scouted - written.
+    captured, sink = _collect_sink()
+    bars = {f"S{i:02d}": _bar(f"S{i:02d}", rvol=8.0 + i * 0.1) for i in range(5)}
+    rep = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path, top_n=2,
+                   now_iso=NOW_ISO, reject_sink=sink)
+    assert rep.candidate_count == 2
+    quota = [r for r in captured if r.blocked_gate is Gate.RANK_QUOTA]
+    assert len(quota) == 5 - rep.candidate_count          # written set 밖 = quota reject
+    for rec in captured:
+        assert rec.universe_baseline is not None
+        assert rec.universe_baseline.accepted_count == rep.candidate_count  # = 실제 written 수
+
+
 def test_baseline_attached_to_rejects(tmp_path: Path):
     """RejectRecord에 universe_baseline 부착(forward hit은 스캔 시점 None)."""
     captured, sink = _collect_sink()

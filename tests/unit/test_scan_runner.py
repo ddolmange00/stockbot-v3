@@ -591,6 +591,60 @@ def test_build_disclosure_provider_none_without_key():
     assert build_disclosure_provider(Settings({}, "test"), as_of_yyyymmdd="20260605") is None
 
 
+def test_build_disclosure_provider_scan_time_anchor(monkeypatch):
+    # F 등록부 항목 'F' (DART risk as-of scan-time): scan_yyyymmdd가 주입되면 검색 윈도우 end가 완료봉이
+    # 아니라 scan-time으로 앵커링(주말/장전 접수 공시 fail-open 폐쇄). 미주입 시 as_of로 폴백(레거시).
+    p = build_disclosure_provider(
+        Settings({"DART_API_KEY": "k"}, "test"),
+        as_of_yyyymmdd="20260605",       # 금요일 완료봉
+        scan_yyyymmdd="20260608",        # 월요일 스캔 시각
+        lookback_days=90,
+    )
+    assert p is not None
+    assert p.end_de == "20260608"        # scan-time 앵커(완료봉 20260605 아님)
+    assert p.bgn_de == "20260310"        # 20260608 - 90d
+
+    legacy = build_disclosure_provider(
+        Settings({"DART_API_KEY": "k"}, "test"), as_of_yyyymmdd="20260605", lookback_days=90,
+    )
+    assert legacy is not None and legacy.end_de == "20260605"  # 폴백=기존 동작
+
+
+# --- F 등록부 항목 'F13-f' 공휴일 스캔 라우팅 (holiday downgrade) --------------------
+from engine.shared.market_data.market_session import ScanProfile  # noqa: E402
+from v3_discord.scan_runner import _holiday_downgraded_profile  # noqa: E402
+
+
+def test_holiday_downgrades_intraday_to_close():
+    # 확정 휴장일(is_open_day→False) → INTRADAY_HOT은 CLOSE_REVIEW로 강등
+    got = _holiday_downgraded_profile(ScanProfile.INTRADAY_HOT, "2026-06-06", lambda d: False)
+    assert got is ScanProfile.CLOSE_REVIEW
+
+
+def test_holiday_unknown_keeps_intraday():
+    # 캘린더 모름(None, e.g. paper 키) → 요청 profile 유지(honest fallback)
+    assert _holiday_downgraded_profile(
+        ScanProfile.INTRADAY_HOT, "2026-06-06", lambda d: None
+    ) is ScanProfile.INTRADAY_HOT
+    # 캘린더 미가용(is_open_day 자체가 None) → 유지
+    assert _holiday_downgraded_profile(
+        ScanProfile.INTRADAY_HOT, "2026-06-06", None
+    ) is ScanProfile.INTRADAY_HOT
+
+
+def test_open_day_keeps_intraday():
+    assert _holiday_downgraded_profile(
+        ScanProfile.INTRADAY_HOT, "2026-06-08", lambda d: True
+    ) is ScanProfile.INTRADAY_HOT
+
+
+def test_daily_profile_never_downgraded_even_on_holiday():
+    # 일봉 profile은 이미 최신 완료세션 앵커라 휴장일에도 강등 안 함
+    assert _holiday_downgraded_profile(
+        ScanProfile.PREMARKET_DAILY, "2026-06-06", lambda d: False
+    ) is ScanProfile.PREMARKET_DAILY
+
+
 def test_build_disclosure_provider_window_and_delegation(monkeypatch):
     # 90일 윈도우 baked-in + get_disclosure_risk → get_assessment 위임 검증(무네트워크)
     p = build_disclosure_provider(
@@ -788,7 +842,7 @@ def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path
     monkeypatch.setattr(
         sr,
         "build_disclosure_provider",
-        lambda s, *, as_of_yyyymmdd: built.setdefault("disc", True) and None,
+        lambda s, *, as_of_yyyymmdd, scan_yyyymmdd=None: built.setdefault("disc", True) and None,
     )
 
     settings = Settings(

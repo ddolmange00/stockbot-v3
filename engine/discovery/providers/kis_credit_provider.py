@@ -51,24 +51,34 @@ _SCR_DIV = "20476"
 _TR_CREDIT = "FHPST04760000"
 
 
-def _parse_days(payload: dict) -> list[CreditBalanceDay] | None:
+def _parse_days(payload: dict, trading_date: str) -> list[CreditBalanceDay] | None:
     """KIS daily-credit-balance envelope → ascending CreditBalanceDay list, or None.
 
     output is most-recent-first; we parse whol_loan_gvrt (잔고율, string) per row, drop rows
     whose ratio is missing/non-numeric, then REVERSE to ascending (oldest→newest) to match the
     pure function's contract. Fewer than 2 usable rows → None (drop% needs a prior day).
+
+    F 등록부 항목 'D' (date-cap): rows dated AFTER ``trading_date`` are dropped so a dormant / replay
+    run (trading_date in the past) cannot attach future-dated credit rows (look-ahead). A LIVE scan
+    (trading_date == today) is unaffected — today's row passes (``==``) and all past rows are kept.
+    An empty/malformed deal_date is not future-comparable → kept (existing behavior preserved).
     """
     rows = payload.get("output")
     if not isinstance(rows, list) or not rows:
         return None
+    cap = trading_date.replace("-", "")
+    apply_cap = len(cap) == 8 and cap.isdigit()
     parsed: list[CreditBalanceDay] = []
     for row in rows:
         if not isinstance(row, dict):
             continue
+        date = str(row.get("deal_date") or "")
+        if apply_cap and len(date) == 8 and date.isdigit() and date > cap:
+            continue  # future-dated vs scan trading_date → look-ahead, drop
         bal = _to_float(row.get("whol_loan_gvrt"))
         if bal is None:
             continue
-        parsed.append(CreditBalanceDay(date=str(row.get("deal_date") or ""), balance=bal))
+        parsed.append(CreditBalanceDay(date=date, balance=bal))
     if len(parsed) < 2:
         return None
     parsed.reverse()  # most-recent-first → ascending (oldest→newest)
@@ -151,7 +161,7 @@ class KisCreditBalanceProvider:
             log.warning("credit-balance fetch failed for %s: %s", symbol, exc)
             self._cache[symbol] = None
             return None
-        days = _parse_days(payload)
+        days = _parse_days(payload, trading_date)
         if days is None:
             # rt_cd=0 but unusable envelope: count it so all-unparseable (schema drift) trips the
             # systemic-failure honesty back-stop (distinct from a genuine empty/short series). Note

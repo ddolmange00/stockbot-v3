@@ -253,8 +253,14 @@ class WatchlistStore:
         """
         try:
             data = read_json_or_none(self._path)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise ThesisStoreError(f"thesis file is not valid JSON ({self._path}): {exc}") from exc
+        except OSError as exc:
+            # Non-missing IO faults (permission-denied / is-a-directory / read error). Missing files
+            # are already absorbed by read_json_or_none → None; any other OSError is a real fault that
+            # must fail loud (fail-loud 계약 타입 보존), not be misread as 'no theses' (would erase the
+            # durable multi-day history).
+            raise ThesisStoreError(f"thesis file could not be read ({self._path}): {exc}") from exc
         if data is None:
             return {}
         if not isinstance(data, dict):
