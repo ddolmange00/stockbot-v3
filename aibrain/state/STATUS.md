@@ -14,7 +14,8 @@ premarket/orb0906 catch-up 스캔 정상(후보 56 로드·observe 평가 가동
 J 개장-이하 페이지네이션 전일봉 당일 오스탬프·미래 anchor placeholder). probe 스크립트 =
 scripts/probe_kis_auction_firstbar.py. .gitignore first5m_volume 누락 보수.
 **②첫 캘리브레이션 리포트 ✅**: run_calibration_report --days 7 첫 실행 — 창 내 12 trade(본 9·재라벨 3)·
-전 전략 HOLD(insufficient_sample) = evidence-only 설계대로. **F5 완전 폐쇄**(도구+첫 실행).
+전 전략 HOLD(insufficient_sample) = evidence-only 설계대로. F5 = 도구+첫 실행 완료(🔶) — **실폐합은
+표본(n≥30) 후 첫 레지스트리 갱신 사이클**("완전 폐쇄" 표기는 과장이라 정정·owner 문답 2026-07-06).
 **③divergence·cohort 표본 ✅관찰**: R1 카탈로그 첫 가동 실증 — 오늘 스캔 RECLAIM 5·CHASE 4·ORB 7 emit
 (7/4 감사 'RECLAIM 0' 해소)·shadow 진입 2건 strategy_id 1급 각인 정상. divergence 0·전략 cohort 빈값 =
 세션 초반/데이터 시차(자동 축적·내일 03:00 cohort부터 유의).

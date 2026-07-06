@@ -388,17 +388,17 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 | # | 요지 | 심각도 | 귀속 |
 |---|---|---|---|
 | ~~F1~~ | ~~무인 방어 공백(auto kill 부재)~~ **✅ R2 해소**(루프층 auto-kill·env AUTO_KILL_ON_BREACH 기본 true·breach→activate→next-tick read 왕복·해제 수동) | ~~S1~~ | §4-A3 R2 |
-| F2 | primary[0] 단일 소비·스윙 EOD 탈취 | S2 | §7 sleeve-aware primary |
-| F3 | live/shadow 이중 엔진 발산 | S2 | §4-A1 |
+| ~~F2~~ | ~~primary[0] 단일 소비·스윙 EOD 탈취~~ **✅ R1-① 해소**(select_primary_playbook 16사이트·2026-07-05) + 확장 스윙 style-flip 도 union 파생으로 폐쇄(S05 검수) | ~~S2~~ | §7 |
+| F3 | live/shadow 이중 엔진 발산 — 🔶 판정식 8쌍 공통화 ✅(R3-s1 portfolio_gates·1,071케이스 byte-identical·2026-07-05)·잔여 = 입력 발산 3건(L1 daily 분모·L2 net/gross·L3 heat 집계 — 07 plan §R3 lock) | S2 | §4-A1 |
 | F4 | submit측 브로커 추상화 부재 | S2 | §4-A2 |
-| F5 | 학습 폐회로 미폐합 | S2 | §4-A4 |
+| F5 | 학습 폐회로 미폐합 — 🔶 도구 완비(R4 캘리브레이션 리포트 생성기)+첫 실행 ✅(2026-07-06·전 전략 HOLD n<30)·실폐합 = 표본 후 첫 레지스트리 갱신 사이클(11 plan §④) | S2 | §4-A4 |
 | F6 | 단일시장 가정·KRW baking | S2 | §4-A5 |
 | F7 | regime 이원화 잠복(kospi_regime vs dormant builder) + board MarketContext 입력 미전달 | S3 | 03 plan |
 | F8 | exit_reason breakeven/trail 미구분(cohort 편향) | S3 | 10 plan |
-| F9 | thesis_classifier 매핑 레지스트리 파생 밖 | S2 | 13 plan |
+| ~~F9~~ | ~~thesis_classifier 매핑 레지스트리 파생 밖~~ **✅ R1-③ 해소**(StrategySpec.thesis_type 파생·값 EQUAL AST 기계증명·커버 가드 4조건·2026-07-05) — 잔여 dead row 어휘 개정은 13 plan 백로그 | ~~S2~~ | 13 plan |
 | F10 | ENRICH 드리프트 무가드 | S3 | 02 plan |
 | F11 | 라이브 reject 판정 EOD-only 오염 basis | S2 | 11 plan |
-| F12 | inert 훅(manage/grade_risk_mult 값 0)·time_stop 미배선(arm_breakeven ✅ R2-c 배선) | S2 | 13/09 plan |
+| F12 | inert 훅 — 🔶 manage 실값 7/9 ✅(R1-② 카탈로그·2026-07-05) + S03d 디텍터 개방 ✅(2026-07-06)·잔여 = S08(인프라 AB-0004 선결)·time_stop 미배선(arm_breakeven ✅ R2-c) | S2 | 13/09 plan |
 | F13 | shadow kill_switch 미참조(✅ R2-a by-design lock 결정)·anticipatory manage-tick 스킵·candidate_types[0] 미정렬·shim 상향 import 4건·KIS timeout 미확인·공휴일 캘린더·premarket breadth·theme_cluster dormant·family_scores 죽은 계층·factor_snapshot write-only | S3 | 각 stage plan |
 
 ---
