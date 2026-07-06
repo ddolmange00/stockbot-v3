@@ -642,6 +642,12 @@ class LoopLedger:
     # (RuntimeState 로 persist/restore) → 같은 날 재시작이 분모를 리셋하지 않는다. 0.0/"" = 미동결.
     session_anchor_equity_krw: float = 0.0
     session_anchor_date: str = ""
+    # v3-safety F1(2026-07-06): 앵커 provenance — False = 이 프로세스 런이 injected fallback 으로
+    # 동결함(첫 틱 live 소싱 실패). 당일 첫 성공 live 소싱이 1회 재동결해 치유. **기본값 True(확정)**:
+    # 플래그를 심지 않은 모든 경로(재시작 복원·수동 시딩)가 "재동결 금지"로 수렴 — "그 날 고정"
+    # 불변식이 기본이고, 치유 재동결은 fallback 동결 그 시점에 명시적으로 False 를 심은 런에서만
+    # 발동한다(잊힌 플래그 = 안전 방향·latent coupling 원천 제거).
+    session_anchor_live: bool = True
     naked_ticks: dict[str, int] = field(default_factory=dict)  # consecutive naked ticks per symbol
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
     gate_inert_alerted: bool = False  # dedup the daily-loss-gate-INERT alert (no live equity) (Fix I)
@@ -2459,9 +2465,18 @@ def _tick_sync(
     # re-sourced equity no longer moves the daily-loss %; a new trading day (date mismatch) re-freezes.
     # This unifies the divergence with the shadow book (which freezes eq_now at its first gate eval).
     # Durable via the per-tick save so a same-day restart keeps the same denominator.
-    if account_equity > 0 and ledger.session_anchor_date != trading_date:
-        ledger.session_anchor_equity_krw = account_equity
-        ledger.session_anchor_date = trading_date
+    # v3-safety F2(2026-07-06): isfinite 요구 — inf 주입 앵커가 durable persist→재시작 fail-loud brick
+    # 이 되는 운영 함정 차단(equity_trusted 미러). F1: 앵커 provenance 1비트 — injected fallback 으로
+    # 동결된 앵커(첫 틱 live 소싱 실패)는 당일 첫 성공 live 소싱에서 1회 재동결(무음 오염 치유·
+    # live 로 동결된 앵커는 장중 불변 = 스펙 의미론 유지).
+    if account_equity > 0 and math.isfinite(account_equity):
+        if ledger.session_anchor_date != trading_date:
+            ledger.session_anchor_equity_krw = account_equity
+            ledger.session_anchor_date = trading_date
+            ledger.session_anchor_live = live_equity is not None
+        elif not ledger.session_anchor_live and live_equity is not None:
+            ledger.session_anchor_equity_krw = live_equity
+            ledger.session_anchor_live = True
     held_qty = {h.symbol: h.qty for h in holdings}
 
     # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on OR boot froze as a
@@ -3555,6 +3570,7 @@ def run_order_loop(
         peak_equity_krw=boot.peak_equity_krw,  # A3: restore durable cumulative-DD high-water mark
         # R3-s2 L1: restore the durable daily-loss denominator anchor (same-day restart keeps it; a
         # new day re-freezes via the date mismatch in _tick_sync). 0.0/"" seed = not yet frozen.
+        # v3-safety F1: session_anchor_live 는 기본 True(확정) — 복원된 앵커는 재동결되지 않는다.
         session_anchor_equity_krw=boot.session_anchor_equity_krw,
         session_anchor_date=boot.session_anchor_date,
     )
@@ -4002,8 +4018,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help=(
             "Equity base for sizing + the MTM daily-loss/drawdown gates. 0 (default) = LIVE-sourced "
             "from output2.tot_evlu_amt each tick — the operational value for live ignition. A POSITIVE "
-            "value is a TEST inject: it is OVERWRITTEN by live equity when sourcing succeeds, and if "
-            "sourcing fails it becomes a STALE fallback that PAUSES new entries (EQUITY_SOURCE_STALE). "
+            "value is a TEST inject: sizing is OVERWRITTEN by live equity when sourcing succeeds; the "
+            "daily-loss DENOMINATOR is a per-day frozen anchor (R3-s2 L1) — an inject-frozen anchor is "
+            "re-frozen ONCE by the day's first successful live sourcing (v3-safety F1). If sourcing "
+            "fails the inject becomes a STALE fallback that PAUSES new entries (EQUITY_SOURCE_STALE). "
             "Use 0 for live."
         ),
     )

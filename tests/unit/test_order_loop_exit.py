@@ -897,6 +897,42 @@ def test_daily_loss_anchor_refreezes_on_new_trading_day(tmp_path):
     assert ledger.session_anchor_equity_krw == pytest.approx(20_000_000.0)  # re-frozen
 
 
+def test_daily_loss_anchor_refreezes_once_from_first_live_sourcing(tmp_path):
+    """v3-safety F1: 첫 틱 live 소싱 실패(output2 결손) + 양수 injected fallback 으로 동결된 앵커는
+    당일 첫 성공 live 소싱에서 1회 재동결(무음 오염 치유). 이후 live 변동은 앵커를 못 움직인다."""
+    eqbox = {"equity": None}  # tick1: output2 결손 → live_equity None
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0, equity_box=eqbox
+    )
+    ledger = LoopLedger()
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}
+    order_tick(runtime, rt, managed, ledger=ledger, account_equity=100_000_000.0, now=_FRI_MIDDAY)
+    assert ledger.session_anchor_equity_krw == pytest.approx(100_000_000.0)  # injected 동결
+    assert ledger.session_anchor_live is False
+
+    eqbox["equity"] = 5_000_000.0  # 소싱 회복 — 실계좌는 주입값의 1/20
+    order_tick(runtime, rt, managed, ledger=ledger, account_equity=100_000_000.0, now=_FRI_MIDDAY)
+    assert ledger.session_anchor_equity_krw == pytest.approx(5_000_000.0)  # 1회 재동결(치유)
+    assert ledger.session_anchor_live is True
+
+    eqbox["equity"] = 9_000_000.0  # 이후 live 변동은 분모 불변(그 날 고정)
+    order_tick(runtime, rt, managed, ledger=ledger, account_equity=100_000_000.0, now=_FRI_MIDDAY)
+    assert ledger.session_anchor_equity_krw == pytest.approx(5_000_000.0)
+
+
+def test_daily_loss_anchor_rejects_nonfinite_equity(tmp_path):
+    """v3-safety F2: 비유한 equity(inf 주입)는 앵커로 동결되지 않는다 — durable persist 가
+    fail-loud 재시작 brick 을 만드는 운영 함정 차단. 앵커 미동결 = 기존 inert 의미."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0)
+    ledger = LoopLedger()
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}
+    order_tick(
+        runtime, rt, managed, ledger=ledger, account_equity=float("inf"), now=_FRI_MIDDAY
+    )
+    assert ledger.session_anchor_date == ""  # 동결 안 됨
+    assert ledger.session_anchor_equity_krw == 0.0
+
+
 def test_daily_loss_anchor_survives_restart_same_day(tmp_path):
     """L1 durable: a same-day restart restores the anchor from the durable store (a fresh ledger
     seeded from RuntimeState), so the denominator does not re-anchor to a mid-day equity."""
