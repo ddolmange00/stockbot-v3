@@ -30,6 +30,16 @@ SAFETY CONTRACT any conforming adapter MUST honor (do not weaken these in an imp
      broker-specific concern owned by the concrete implementation; it is deliberately NOT lifted
      onto this Protocol (callers pass raw prices; the adapter aligns them to the valid grid).
 
+  5. NO INTERNAL SUBMIT AUTO-RETRY (v3-safety 2026-07-06).  An adapter MUST NOT retry a submit
+     internally on transport error/timeout -- a retry after an ambiguous failure can DOUBLE-ORDER.
+     Ambiguity resolution belongs to the caller's OSM+reconcile path (item 2); the KIS adapter
+     complies via ``retry_on_transport_error=False``.  A future adapter (LS/Toss/KIS-overseas)
+     that quietly retries would satisfy this Protocol structurally while violating safety.
+
+  6. ORDER IDS ARE BROKER-DURABLE, FAIL-CLOSED.  ``OrderAck`` fields must come verbatim from the
+     broker response; if the durable order id is absent/malformed the adapter MUST raise (never
+     fabricate/placeholder an id -- reconcile keys on it).  KIS adapter complies in ``_parse_ack``.
+
 The method signatures below are verbatim copies of ``KisOrderClient``'s (keyword-only args, return
 ``OrderAck``); keeping them identical is what makes the annotation swap byte-identical.
 """
