@@ -131,6 +131,8 @@ from engine.orchestration.runtime.observe_scheduler import (
 )
 from engine.orchestration.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
 from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
+from engine.orchestration.runtime.transitions import detect_transitions as _detect_transitions
+from engine.orchestration.runtime.transitions import state_label as _state_label
 from engine.position.anticipatory_exit import (
     AnticipatoryParams,
     AnticipatoryState,
@@ -3443,62 +3445,6 @@ def order_tick(
     )
     log.info("order_tick", extra={"tick": report.redacted()})
     return report
-
-
-def _state_label(state: object) -> str:
-    """Best-effort string for a PositionState (StrEnum ``.value`` or its ``str``). Pure, never raises."""
-    return getattr(state, "value", None) or str(state)
-
-
-def _detect_transitions(
-    prev: dict[str, tuple[int, str]], managed: dict[str, Position]
-) -> list[str]:
-    """PURE diff of the managed set (before vs after a tick) → calm transition lines (P1-3).
-
-    OBSERVATIONAL ONLY — never mutates managed / ledger / orders; reads the post-tick ``managed``
-    against a ``prev`` snapshot mapping ``symbol -> (qty_open, state_label)`` taken BEFORE the tick.
-    Emits, per symbol, only on a DISCRETE transition (a calm tick yields []):
-      - 진입(build):    appeared in managed (a fill built a new Position)
-      - 청산(full):     disappeared from managed (closed / popped)
-      - 부분청산:        qty_open decreased but is still > 0 (scale-out / TP)
-      - 추가매수(grow):  qty_open increased (불타기 — a same-symbol add filled)
-      - 상태 변화:       PositionState changed (BE move / TP1 lock / trail start)
-    A real TP1 fill (qty_open decreases AND state→TP1_LOCKED in one tick) emits BOTH a 부분청산 and a
-    상태 변화 line — intentional, the two facts are distinct.
-
-    Keyed on the discrete STATE, NOT the raw ``current_stop`` value: a trailing stop ratchets up
-    every tick price makes a new high, so a raw-stop diff would push a Telegram message each tick of
-    a rally (spam + a 4s-timeout block per push). The meaningful stop moves (breakeven / TP1 lock /
-    trail-arm) are state changes, so those are surfaced while the continuous ratchet stays silent —
-    matching the operator's "전이 즉시만 (calm=조용)" policy.
-    """
-    lines: list[str] = []
-    for sym, p in managed.items():
-        if sym not in prev:
-            lines.append(
-                f"🟢 진입 체결: {sym} {p.qty_open}주 @ {p.entry_price:.0f} (스톱 {p.current_stop:.0f})"
-            )
-            continue
-        old_qty, old_state = prev[sym]
-        if p.qty_open < old_qty:
-            lines.append(
-                f"📉 부분 청산: {sym} {old_qty}→{p.qty_open}주 잔여 (스톱 {p.current_stop:.0f})"
-            )
-        elif p.qty_open > old_qty:
-            # GROW / 불타기 (a same-symbol add filled, qty_open increased; profit-only per the
-            # position rules). A genuine position change the operator should see — surfaced too.
-            lines.append(
-                f"📈 추가 매수(불타기): {sym} {old_qty}→{p.qty_open}주 (스톱 {p.current_stop:.0f})"
-            )
-        new_state = _state_label(p.state)
-        if new_state != old_state:
-            lines.append(
-                f"🔁 상태 변화: {sym} {old_state}→{new_state} (스톱 {p.current_stop:.0f})"
-            )
-    for sym in prev:
-        if sym not in managed:
-            lines.append(f"🔴 청산 완료: {sym}")
-    return lines
 
 
 def run_order_loop(

@@ -270,6 +270,41 @@ def test_observe_once_e2e_entry_then_exit_round_trip(tmp_path):
     assert ct.outcome.closed_qty == ct.entry.target_qty  # 전량 청산
 
 
+def test_observe_once_notify_transition_emits_on_shadow_fill(tmp_path):
+    """R7-D1: 진입 패스에서 shadow FILL 발생 → notify_transition 이 '진입 체결' 라인으로 호출된다
+    (order_loop 전이 미러, [SHADOW] 프리픽스는 main() 클로저 소관이라 여기선 raw 라인만 확인)."""
+    price = [_PRICE_HI]
+    rt, http = _runtime(tmp_path, price)
+    seen: list[str] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+        observe_once(
+            rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW,
+            notify_transition=seen.append,
+        )
+    assert "000660" in book.positions
+    assert len(seen) == 1
+    assert "진입 체결" in seen[0]
+    assert "000660" in seen[0]
+
+
+def test_observe_once_notify_transition_silent_on_calm_pass(tmp_path):
+    """R7-D1: 포지션 변화 없는 calm 패스는 무발송(전이 즉시만 — order_loop calm=조용 정책 미러)."""
+    price = [_PRICE_LO]  # 69000 < orb_high 72000 → would_trigger False → 진입 없음
+    rt, http = _runtime(tmp_path, price)
+    seen: list[str] = []
+    with http:
+        obs = build_observe_runtime(rt)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+        observe_once(
+            rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW,
+            notify_transition=seen.append,
+        )
+    assert "000660" not in book.positions
+    assert seen == []
+
+
 def test_observe_once_no_shadow_book_writes_nothing(tmp_path):
     """(C) shadow_book=None → 반사실 부작용 0·trade_events 미생성(byte-identity)."""
     price = [_PRICE_HI]

@@ -1,0 +1,86 @@
+"""R7-D2/D5 — shadow_trade_summary SSOT (로더·요약).
+
+E2E(실 로직·mock 0): ShadowBook 이 counterfactual 파티션에 trade_events 기록 → load_shadow_closed_trades →
+summarize_shadow_trades. /pnl 커맨드·일일 digest 가 이 요약을 공유(이원화 금지).
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from engine.measurement.shadow_trade_summary import (
+    entry_date,
+    load_shadow_closed_trades,
+    summarize_shadow_trades,
+)
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+from engine.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from engine.shared.contracts.feed_models import PriceSnapshot
+
+_TS = "2026-06-27T01:00:00+00:00"
+_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_RUN = "counterfactual-20260627010000-ab12"
+
+
+def _cand(symbol="005930", *, stop=70000.0, playbook="INTRADAY_ORB") -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=(playbook,),
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=stop,
+    )
+
+
+def _snap(symbol="005930", *, price=72000.0) -> PriceSnapshot:
+    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price)
+
+
+def _partition(tmp_path):
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir()
+    return log_dir, ShadowBook(log_dir, run_id=_RUN)
+
+
+def test_offline_no_partition_is_empty(tmp_path):
+    """봇 미가동(파티션 부재) → 빈 리스트 → 요약 0(offline-honest·가짜 0 아님)."""
+    assert load_shadow_closed_trades(tmp_path / "counterfactual") == []
+    s = summarize_shadow_trades([])
+    assert s.n_closed == 0 and s.n_open == 0 and s.by_strategy == ()
+    assert s.net_available is False and s.total_gross_krw == 0.0
+    assert s.win_rate is None and s.avg_gross_r is None
+
+
+def test_closed_loss_trade_summarized(tmp_path):
+    """진입 후 stop-out 전량 청산 → 1 청산·1 loss·gross<0·전략 버킷 1개."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # 69000<stop 70000 → stop_hit
+    trades = load_shadow_closed_trades(_log_dir)
+    s = summarize_shadow_trades(trades)
+    assert s.n_closed == 1
+    assert s.losses == 1 and s.wins == 0
+    assert s.total_gross_krw < 0
+    assert len(s.by_strategy) == 1
+    assert s.by_strategy[0].n == 1
+
+
+def test_open_trade_counted_but_not_closed(tmp_path):
+    """미청산 포지션 → n_open 카운트·n_closed 미포함(round-trip 오염 차단)."""
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    trades = load_shadow_closed_trades(_log_dir)
+    s = summarize_shadow_trades(trades)
+    assert s.n_open == 1 and s.n_closed == 0
+
+
+def test_entry_date_attribution(tmp_path):
+    _log_dir, book = _partition(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    trades = load_shadow_closed_trades(_log_dir)
+    assert entry_date(trades[0]) == "2026-06-27"

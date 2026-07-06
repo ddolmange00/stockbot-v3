@@ -2001,6 +2001,10 @@
         // Labelled '(관찰)' so it is not misread as the appkey TOTAL — observe + order are separate
         // processes with separate limiters; the order process's calls are not summed here (P2-6).
         `KIS콜/분(관찰) <b>${fmt(status.kis_calls_per_min||0)}</b>`,
+        // R7-D3: 안전 거버너 상태(총노출/포트폴리오 히트/누적DD/auto-kill). 생산자가 값을 안 실으면 '—'
+        // (honest blank — 날조 0). shadow observe 는 포지션-레벨 MTM 을 이 층에서 산출하지 않아 현재 대부분 —.
+        `거버너 노출·히트·DD <b>${status.gross_exposure_pct==null?'—':num(status.gross_exposure_pct,1)+'%'} · ${status.portfolio_heat_pct==null?'—':num(status.portfolio_heat_pct,1)+'%'} · ${status.cumulative_drawdown_pct==null?'—':num(status.cumulative_drawdown_pct,1)+'%'}</b>`,
+        `auto-kill <b class="${status.auto_kill_armed?'warn':'muted'}">${status.auto_kill_armed==null?'—':(status.auto_kill_armed?'무장':'off')}</b>`,
       ].map(s => `<span>${s}</span>`).join("");
       $("stAlerts").innerHTML = alertCards((alerts||[]).map(a => ({ ...a, message: a.detail })));
       $("stPositions").innerHTML = table(positions, [
@@ -2016,6 +2020,8 @@
         ? `<div class="muted" style="padding:6px 0">ℹ️ ${esc(wlNote)}</div>` : "";
       $("stWatch").innerHTML = table(watchlist, [
         { key:"symbol",label:"symbol" },{ key:"state",label:"state" },
+        // D4: 정책축(strategy_id·playbook) — 미등록/부재 '—'(honest blank).
+        { key:"strategy_id",label:"전략",render:v=>v?esc(v):"—" },
         { key:"tier",label:"관찰",render:v=>stockTierBadge(v) },
         { key:"score",label:"score",num:true,render:v=>num(v,1) },{ key:"decision",label:"판단" },
         { key:"watch_lens",label:"관점(엔진→주시)",render:v=>(v&&v.length)?v.map(s=>{

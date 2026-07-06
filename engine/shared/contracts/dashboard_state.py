@@ -70,6 +70,20 @@ class SystemStatus:
     # P2-7: rolling KIS call count (last 60s) of the process that WROTE this state — rate-limit
     # observability. Defaulted so existing writers (paper orchestrator) and offline() stay valid.
     kis_calls_per_min: int = 0
+    # R7-D3: safety-governor state — surfaced for the operator on the dashboard / /health. These are
+    # OPTIONAL and default None ("없는 값은 None honest"): a producer sets a field ONLY when the loop it
+    # runs already computes that value (no re-derivation here). The observe/shadow producer has no
+    # position-level MTM at the projection layer, so it leaves them None (honest blank, never a
+    # fabricated 0); a governor-aware writer supplies real values. Older dashboard.json without the keys
+    # parses to None (backward compatible).
+    #   - gross_exposure_pct     : 총 노출 / equity x100 (RiskEngine gross cap 대비)
+    #   - portfolio_heat_pct     : 미실현 open-risk 합 / equity x100 (R2-b heat cap 대비)
+    #   - cumulative_drawdown_pct: 누적 낙폭 % (peak equity 대비)
+    #   - auto_kill_armed        : breach 시 자동 킬스위치 트립 무장 여부(AUTO_KILL_ON_BREACH)
+    gross_exposure_pct: float | None = None
+    portfolio_heat_pct: float | None = None
+    cumulative_drawdown_pct: float | None = None
+    auto_kill_armed: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -81,10 +95,15 @@ class SystemStatus:
             "daily_pnl_krw": self.daily_pnl_krw,
             "updated_at_utc": self.updated_at_utc,
             "kis_calls_per_min": self.kis_calls_per_min,
+            "gross_exposure_pct": self.gross_exposure_pct,
+            "portfolio_heat_pct": self.portfolio_heat_pct,
+            "cumulative_drawdown_pct": self.cumulative_drawdown_pct,
+            "auto_kill_armed": self.auto_kill_armed,
         }
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> SystemStatus:
+        _ak = d.get("auto_kill_armed")
         return cls(
             loop_running=bool(d.get("loop_running", False)),
             kill_switch_active=bool(d.get("kill_switch_active", False)),
@@ -94,6 +113,10 @@ class SystemStatus:
             daily_pnl_krw=_finite_or_none(d.get("daily_pnl_krw", 0.0)) or 0.0,
             updated_at_utc=d.get("updated_at_utc"),
             kis_calls_per_min=int(d.get("kis_calls_per_min", 0) or 0),
+            gross_exposure_pct=_finite_or_none(d.get("gross_exposure_pct")),
+            portfolio_heat_pct=_finite_or_none(d.get("portfolio_heat_pct")),
+            cumulative_drawdown_pct=_finite_or_none(d.get("cumulative_drawdown_pct")),
+            auto_kill_armed=(bool(_ak) if _ak is not None else None),
         )
 
     @classmethod
@@ -121,6 +144,10 @@ class PositionView:
     tp1_done: bool
     position_state: str
     next_action: str
+    # D4: 전략 정체성(strategy_id·primary playbook) 노출 — 정책축(strategy_id)을 대시보드에서 보이게 한다.
+    # Optional(default None) so older state files / paper paths stay valid(부재=honest blank).
+    strategy_id: str | None = None
+    playbook: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -135,6 +162,8 @@ class PositionView:
             "tp1_done": self.tp1_done,
             "position_state": self.position_state,
             "next_action": self.next_action,
+            "strategy_id": self.strategy_id,
+            "playbook": self.playbook,
         }
 
     @classmethod
@@ -151,6 +180,8 @@ class PositionView:
             tp1_done=bool(d.get("tp1_done", False)),
             position_state=str(d.get("position_state", "")),
             next_action=str(d.get("next_action", "")),
+            strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
+            playbook=(str(d["playbook"]) if d.get("playbook") is not None else None),
         )
 
 
@@ -190,6 +221,10 @@ class WatchlistView:
     # setups first, ⚠️ risk cautions last). Trade-inert (display/measurement only, never gates entry).
     # Optional (default ()) so paper/uniform paths and older state files stay valid (honest blank).
     watch_lens: tuple[str, ...] = ()
+    # D4: 후보의 정체성(strategy_id·primary playbook) — 정책축 노출. select_primary_playbook +
+    # resolve_strategy 로 생산자가 스탬프(부재/미등록=None honest). Optional(default None)로 하위호환.
+    strategy_id: str | None = None
+    playbook: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -211,6 +246,8 @@ class WatchlistView:
             "capture_volume": self.capture_volume,
             "tier": self.tier,
             "watch_lens": list(self.watch_lens),
+            "strategy_id": self.strategy_id,
+            "playbook": self.playbook,
         }
 
     @classmethod
@@ -234,6 +271,8 @@ class WatchlistView:
             capture_volume=_int_or_none(d.get("capture_volume")),
             tier=(str(d.get("tier")) if d.get("tier") is not None else None),
             watch_lens=_str_tuple(d.get("watch_lens")),
+            strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
+            playbook=(str(d["playbook"]) if d.get("playbook") is not None else None),
         )
 
 

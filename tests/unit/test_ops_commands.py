@@ -1,21 +1,33 @@
 """Tests for P8-4 read-only ops: ops_formatter (pure) + OpsCommands._load_* (file IO)."""
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from engine.measurement.shadow_trade_summary import (
+    load_shadow_closed_trades,
+    summarize_shadow_trades,
+)
 from engine.orchestration.engine_registry import EngineToggleConfig
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 from engine.ranking.thesis_store import (
     ThesisRecord,
     ThesisState,
     WatchlistStore,
+)
+from engine.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
 )
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
     SystemStatus,
 )
+from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.utils.atomic_json import write_json
 from out_discord.bot.commands.ops import OpsCommands
 from out_discord.formatters.ops_formatter import (
@@ -26,6 +38,31 @@ from out_discord.formatters.ops_formatter import (
     format_pnl_embed,
     format_watchlist_embed,
 )
+
+
+def _shadow_closed_partition(tmp_path: Path) -> Path:
+    """R7-D2: tmp_path/counterfactual 에 실 청산 trade 1건(진입→stop-out)을 ShadowBook 로 기록(mock 0)."""
+    log_dir = tmp_path / "counterfactual"
+    log_dir.mkdir(exist_ok=True)
+    book = ShadowBook(log_dir, run_id="counterfactual-test")
+    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    cand = CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        activation_required=(), risk_flags=(), engine_votes=(), scenario_stop=70000.0,
+    )
+    book.consider_entry(
+        cand, PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0),
+        would_trigger=True, now=now,
+    )
+    book.consider_manage(
+        "005930", PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=69000.0),
+        now=now,
+    )
+    return log_dir
 
 
 def _record(symbol="005930", state=ThesisState.WATCHING, days=("2026-06-10", "2026-06-13")) -> ThesisRecord:
@@ -98,26 +135,21 @@ def test_health_offline() -> None:
 
 
 def test_pnl_empty() -> None:
-    emb = format_pnl_embed([])
+    # R7-D2: Gen2 요약 — 청산·오픈 0 → offline-honest 빈 embed
+    emb = format_pnl_embed(summarize_shadow_trades([]))
     assert "없음" in emb["description"]
     assert emb["fields"] == []
 
 
-def test_pnl_summary() -> None:
-    fills = [
-        {"side": "BUY", "net_cash_krw": -1_000_000, "commission_krw": 150, "tax_krw": 0, "slippage_krw": 50},
-        {"side": "SELL", "net_cash_krw": 1_050_000, "commission_krw": 157, "tax_krw": 2100, "slippage_krw": 50},
-    ]
-    emb = format_pnl_embed(fills)
+def test_pnl_summary(tmp_path: Path) -> None:
+    # 실 로직: ShadowBook 이 counterfactual 파티션에 청산 trade 기록 → 로더 → 요약 → embed
+    log_dir = _shadow_closed_partition(tmp_path)
+    trades = load_shadow_closed_trades(log_dir)
+    emb = format_pnl_embed(summarize_shadow_trades(trades))
     vals = {f["name"]: f["value"] for f in emb["fields"]}
-    assert "매수 1" in vals["체결 수"]
-    assert "매도 1" in vals["체결 수"]
-
-
-def test_pnl_ignores_bad_numbers() -> None:
-    fills = [{"side": "BUY", "net_cash_krw": "garbage", "commission_krw": None}]
-    emb = format_pnl_embed(fills)  # must not crash
-    assert emb["fields"]
+    assert "청산 trade" in vals
+    assert "1" in vals["청산 trade"]
+    assert "전략별 (gross R)" in vals
 
 
 # --------------------------------------------------------------------------- #
@@ -168,23 +200,28 @@ def test_load_health_reads_dashboard(tmp_path: Path) -> None:
 
 
 def test_load_pnl_empty_when_no_log(tmp_path: Path) -> None:
+    # counterfactual 파티션 부재(봇 미가동) → offline-honest 빈 embed
     emb = _cog(tmp_path)._load_pnl()
     assert "없음" in emb["description"]
 
 
-def test_load_pnl_skips_corrupt_line(tmp_path: Path) -> None:
-    # a single malformed JSONL line must NOT blank the whole /pnl (tolerant read)
-    log_path = tmp_path / "paper_order_log.jsonl"
-    log_path.write_text(
-        '{"side": "BUY", "net_cash_krw": -1000, "commission_krw": 5, "tax_krw": 0, "slippage_krw": 1}\n'
-        "{ this is not valid json\n"
-        '{"side": "SELL", "net_cash_krw": 1100, "commission_krw": 5, "tax_krw": 2, "slippage_krw": 1}\n',
-        encoding="utf-8",
-    )
+def test_load_pnl_reads_counterfactual_partition(tmp_path: Path) -> None:
+    # R7-D2: _load_pnl 은 log_dir/counterfactual 의 Gen2 trade_events 를 집계한다
+    _shadow_closed_partition(tmp_path)
     emb = _cog(tmp_path)._load_pnl()
     vals = {f["name"]: f["value"] for f in emb["fields"]}
-    assert "매수 1" in vals["체결 수"]  # both valid lines counted, corrupt one skipped
-    assert "매도 1" in vals["체결 수"]
+    assert "청산 trade" in vals
+
+
+def test_load_pnl_skips_corrupt_line(tmp_path: Path) -> None:
+    # a single malformed JSONL line must NOT blank the whole /pnl (tolerant honest-skip read)
+    log_dir = _shadow_closed_partition(tmp_path)
+    part = next(p for p in log_dir.iterdir() if p.name.startswith("trade_events"))
+    with part.open("a", encoding="utf-8") as fh:
+        fh.write("{ this is not valid json\n")
+    emb = _cog(tmp_path)._load_pnl()
+    vals = {f["name"]: f["value"] for f in emb["fields"]}
+    assert "청산 trade" in vals  # valid trade still counted, corrupt line skipped
 
 
 def test_load_health_corrupt_raises(tmp_path: Path) -> None:

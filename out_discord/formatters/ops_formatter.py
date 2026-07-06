@@ -7,9 +7,10 @@ directly (no v3_trader / dashboard import) so the process boundary stays one-way
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any
 
+from engine.measurement.shadow_trade_summary import ShadowTradeSummary
 from engine.orchestration.engine_registry import (
     ENGINE_REGISTRY,
     EngineRole,
@@ -45,6 +46,18 @@ _STATE_ORDER = {ThesisState.READY: 0, ThesisState.WATCHING: 1, ThesisState.RETIR
 
 def _won(x: float) -> str:
     return f"{x:,.0f}"
+
+
+def _pct(x: float | None) -> str:
+    """R7-D3: percent display, honest '—' when the producer left it None (never a fabricated 0)."""
+    return f"{x:.1f}%" if x is not None else "—"
+
+
+def _armed(x: bool | None) -> str:
+    """R7-D3: tri-state arm display — armed / off / unknown('—', producer didn't set it)."""
+    if x is None:
+        return "—"
+    return "🔴 무장" if x else "⚪ off"
 
 
 def format_watchlist_embed(records: Mapping[str, ThesisRecord], *, top: int = 15) -> dict:
@@ -107,6 +120,12 @@ def format_health_embed(status: SystemStatus) -> dict:
         {"name": "브로커", "value": status.broker_connection},
         {"name": "당일 P&L", "value": f"{_won(status.daily_pnl_krw)} 원"},
         {"name": "KIS콜/분", "value": str(status.kis_calls_per_min)},
+        # R7-D3: 거버너 상태. 생산자가 값을 안 실으면 '—'(honest blank, 날조 0).
+        {"name": "총노출·히트·DD", "value": (
+            f"{_pct(status.gross_exposure_pct)} · {_pct(status.portfolio_heat_pct)} · "
+            f"{_pct(status.cumulative_drawdown_pct)}"
+        )},
+        {"name": "auto-kill", "value": _armed(status.auto_kill_armed)},
     ]
     return {
         "title": "🩺 시스템 헬스",
@@ -162,44 +181,43 @@ def format_engines_embed(toggle: EngineToggleConfig) -> dict:
     }
 
 
-def _num(d: Mapping[str, Any], key: str) -> float:
-    v = d.get(key)
-    try:
-        f = float(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return 0.0
-    return f if f == f and f not in (float("inf"), float("-inf")) else 0.0
+def format_pnl_embed(summary: ShadowTradeSummary) -> dict:
+    """Summarize Gen2 shadow(counterfactual) 매매 성과 — 청산 건수·gross P&L·gross-R·전략별.
 
-
-def format_pnl_embed(fills: Sequence[Mapping[str, Any]]) -> dict:
-    """Summarize paper fills (paper_order_log.jsonl). Counts + cumulative cash/cost facts.
-
-    No FIFO trade pairing here (that is the dashboard's job) — this is an honest fill SUMMARY.
-    Sign of net_cash_krw follows the producer (PaperFill); we sum it verbatim and label it as a
-    cumulative cash-flow fact, not a computed realized P&L (which needs pairing).
+    소스 = ``shared/logs/counterfactual/trade_events*.jsonl``(D0 shadow) → ``build_closed_trades``
+    멱등 페어링(FIFO 는 이미 수행) → :func:`summarize_shadow_trades`. 옛 Gen1 페이퍼 로그(死·부재
+    파일 → 영구 빈값)를 대체(R7-D2). **gross 전용**: 비용(commission/STT)은 미배선이라 net/R = None
+    (``net_available=False`` — 정직). 정밀 시계열/KPI 는 대시보드(ShadowPerfReader)가 제공한다.
     """
-    n = len(fills)
-    buys = sum(1 for f in fills if str(f.get("side", "")).upper() == "BUY")
-    sells = n - buys
-    net_cash = sum(_num(f, "net_cash_krw") for f in fills)
-    costs = sum(
-        _num(f, "commission_krw") + _num(f, "tax_krw") + _num(f, "slippage_krw")
-        for f in fills
-    )
-    if n == 0:
+    if summary.n_closed == 0 and summary.n_open == 0:
         return {
-            "title": "💰 페이퍼 체결 요약",
-            "description": "체결 기록 없음 (관찰 단계 — 주문 0).",
+            "title": "💰 반사실(shadow) 매매 요약",
+            "description": "체결 기록 없음 (봇 미가동 또는 진입 0).",
             "color": 0x9E9E9E,
             "fields": [],
         }
+    win_rate = f"{summary.win_rate * 100:.0f}%" if summary.win_rate is not None else "—"
+    avg_r = f"{summary.avg_gross_r:+.2f}R" if summary.avg_gross_r is not None else "—"
+    fields: list[dict[str, Any]] = [
+        {
+            "name": "청산 trade",
+            "value": f"{summary.n_closed} (승 {summary.wins} · 패 {summary.losses}) · 오픈 {summary.n_open}",
+        },
+        {"name": "승률 · 평균 gross R", "value": f"{win_rate} · {avg_r}"},
+        {"name": "누적 gross P&L", "value": f"{_won(summary.total_gross_krw)} 원 (gross 전용·비용 미배선)"},
+    ]
+    if summary.by_strategy:
+        lines = []
+        for b in summary.by_strategy[: _MAX_FIELDS]:
+            r = f"{b.avg_gross_r:+.2f}R" if b.avg_gross_r is not None else "—"
+            wr = f"{b.win_rate * 100:.0f}%" if b.win_rate is not None else "—"
+            lines.append(f"`{b.strategy_id}` n={b.n} · {wr} · {r} · {_won(b.total_gross_krw)}원")
+        fields.append(
+            {"name": "전략별 (gross R)", "value": "\n".join(lines)[:_FIELD_VALUE_MAX]}
+        )
     return {
-        "title": "💰 페이퍼 체결 요약",
-        "description": "FIFO 손익 매칭 아님 — 체결 사실 집계(대시보드가 정밀 손익 제공).",
+        "title": "💰 반사실(shadow) 매매 요약",
+        "description": "Gen2 counterfactual trade_events 집계 — gross 손익(비용 미배선·net=None 정직).",
         "color": 0xFF9800,
-        "fields": [
-            {"name": "체결 수", "value": f"{n} (매수 {buys} · 매도 {sells})"},
-            {"name": "누적 net cash", "value": f"{_won(net_cash)} 원"},
-            {"name": "누적 비용(수수료+세금+슬리피지)", "value": f"{_won(costs)} 원"},
-        ],
+        "fields": fields,
     }
