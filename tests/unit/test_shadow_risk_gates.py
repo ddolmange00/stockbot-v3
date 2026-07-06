@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from engine.entry.entry_decider import TriggerIntent
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 from engine.risk.risk_sizer import SizingParams
@@ -305,6 +307,63 @@ def test_restore_without_equity_section_defaults_to_zero(tmp_path):
     book = _gated_book(tmp_path)
     assert book._realized_net_total_krw == 0.0
     assert book._peak_equity_krw == _EQUITY
+
+
+# ----------------------------------------------------------------- R3-s2 L1: daily-loss anchor
+def test_daily_anchor_captures_eq_now_including_realized(tmp_path):
+    # 앵커 = 첫 게이트 평가 시점 eq_now(= nominal + realized_total + unrealized) — live tot_evlu_amt 대칭.
+    book = _gated_book(tmp_path)
+    book._realized_net_total_krw = 10_000_000.0  # 캠페인 이익 → eq_now = 20M + 10M
+    assert book._session_anchor_equity_krw is None  # 아직 미동결
+    assert _enter(book) is True                     # 첫 게이트 평가 → 앵커 동결
+    assert book._session_anchor_equity_krw == pytest.approx(30_000_000.0)  # nominal 아님
+
+
+def test_daily_anchor_stays_frozen_across_gate_evals(tmp_path):
+    # 첫 평가(빈 book) 앵커 = nominal(20M). 이후 eq_now 가 변해도 일손실 분모는 앵커로 고정.
+    book = _gated_book(tmp_path)
+    assert _enter(book, symbol="005930") is True
+    assert book._session_anchor_equity_krw == pytest.approx(_EQUITY)
+    book._realized_net_total_krw = 5_000_000.0  # eq_now 는 25M 로 변하지만
+    _enter(book, symbol="000660")               # 두 번째 게이트 평가
+    assert book._session_anchor_equity_krw == pytest.approx(_EQUITY)  # 앵커 불변
+
+
+def test_daily_anchor_resets_on_new_trading_day(tmp_path):
+    # 새 trading day → _rotate_partition 이 앵커 리셋 → 그 날 첫 평가 eq_now 로 재동결(realized_today 리셋과 동형).
+    book = _gated_book(tmp_path)
+    assert _enter(book) is True
+    assert book._session_anchor_equity_krw == pytest.approx(_EQUITY)
+    book._realized_net_total_krw = 3_000_000.0
+    now2 = _NOW + timedelta(days=5)
+    assert market_trading_date("KR", now2) != market_trading_date("KR", _NOW)
+    _enter(book, symbol="000660", now=now2)  # 새 날 첫 평가 → 앵커 = 20M + 3M
+    assert book._session_anchor_equity_krw == pytest.approx(23_000_000.0)
+
+
+def test_daily_anchor_persists_and_restores_same_day(tmp_path):
+    # 같은 날 재시작이 일손실 분모를 리셋하지 않게 앵커 D7 영속·복원.
+    book = _gated_book(tmp_path)
+    assert _enter(book) is True                   # 앵커 동결(빈 book → 20M)
+    book._realized_net_total_krw = 4_000_000.0
+    book._persist()
+    assert book._session_anchor_equity_krw == pytest.approx(_EQUITY)
+    restored = _gated_book(tmp_path)              # 같은 log_dir → _restore
+    assert restored._session_anchor_equity_krw == pytest.approx(_EQUITY)
+
+
+def test_daily_anchor_absent_in_old_book_defaults_none(tmp_path):
+    # 구 book(anchor 키 부재) → None(다음 게이트 평가에서 재동결·하위호환).
+    import json
+
+    book0 = _gated_book(tmp_path)
+    assert _enter(book0) is True  # persist 트리거(anchor 키 포함 저장)
+    path = book0._book_path
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["equity"].pop("session_anchor_equity_krw", None)  # 구 파일 모사
+    path.write_text(json.dumps(data), encoding="utf-8")
+    restored = _gated_book(tmp_path)
+    assert restored._session_anchor_equity_krw is None
 
 
 # ----------------------------------------------------------------- R3 잔여: gross 집계 cross-side pin

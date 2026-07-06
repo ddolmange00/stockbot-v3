@@ -114,6 +114,46 @@ def test_peak_equity_negative_fails_loud(tmp_path):
         store.load()
 
 
+# --------------------------- R3-s2 L1: daily-loss denominator anchor (durable) ---------------------------
+
+
+def test_session_anchor_round_trip(tmp_path):
+    # L1: the day-start daily-loss denominator anchor + its date survive save/load (same-day restart
+    # keeps the same denominator instead of re-anchoring to a mid-day equity).
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        session_anchor_equity_krw=98_765_432.0, session_anchor_date="2026-07-06",
+    ))
+    loaded = store.load()
+    assert loaded.session_anchor_equity_krw == pytest.approx(98_765_432.0)
+    assert loaded.session_anchor_date == "2026-07-06"
+
+
+def test_session_anchor_absent_in_old_file_defaults(tmp_path):
+    # 구 파일(anchor 키 부재)은 0.0/"" 로 graceful 로드(다음 소싱에서 재동결·하위호환).
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(positions={}, declared_external=frozenset()))
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    data.pop("session_anchor_equity_krw", None)
+    data.pop("session_anchor_date", None)
+    store.path.write_text(json.dumps(data), encoding="utf-8")
+    loaded = store.load()
+    assert loaded.session_anchor_equity_krw == 0.0
+    assert loaded.session_anchor_date == ""
+
+
+def test_session_anchor_negative_fails_loud(tmp_path):
+    # equity 앵커이므로 >= 0. 손상된 음수는 조용히 게이트 분모를 오염시키지 않고 fail-loud.
+    store = RuntimeStateStore(tmp_path)
+    store.save(RuntimeState(positions={}, declared_external=frozenset()))
+    data = json.loads(store.path.read_text(encoding="utf-8"))
+    data["session_anchor_equity_krw"] = -1.0
+    store.path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(StateStoreError):
+        store.load()
+
+
 def test_cold_boot_absent_file_is_empty(tmp_path):
     # absent state file is a legitimate cold boot, not an error
     store = RuntimeStateStore(tmp_path)

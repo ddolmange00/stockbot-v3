@@ -85,3 +85,37 @@ class KrCostModel:
 # Module-level default so callers (verdict runners) get the same number without re-deriving it.
 DEFAULT_KR_COST = KrCostModel()
 DEFAULT_ROUND_TRIP_PCT = DEFAULT_KR_COST.round_trip_pct()
+
+
+def realized_costs_krw(
+    entry_price: float, exit_price: float, qty: int, model: KrCostModel
+) -> tuple[float, float]:
+    """(commission both-sides, 증권거래세 sell-side) in KRW for one long round-trip leg.
+
+    commission = rate% * (entry_notional + exit_notional); 증권거래세 = rate% * exit_notional (SELL
+    only). Single source for BOTH the shadow book's realized-net accounting (fed to
+    ``compute_pnl_attribution``) and the live order loop's realized-net accrual, so the two paths
+    can never drift on the cost formula (R3-s2 L2 이원화 금지). Slippage is NOT charged here — it is
+    already internalized in the fill prices (entry_price / exit_price), so subtracting it again would
+    double-count (shadow ``apply_slippage`` mirror).
+    """
+    entry_notional = entry_price * qty
+    exit_notional = exit_price * qty
+    commission = (model.commission_rate_pct / 100.0) * (entry_notional + exit_notional)
+    stt = (model.tax_rate_pct / 100.0) * exit_notional
+    return commission, stt
+
+
+def realized_net_krw(
+    entry_price: float, exit_price: float, qty: int, model: KrCostModel
+) -> float:
+    """Net realized P&L (KRW, long) = gross - commission(both sides) - 증권거래세(sell).
+
+    ``gross = qty * (exit_price - entry_price)``; costs from :func:`realized_costs_krw`. Partial
+    closes are qty-proportional (the caller passes that leg's ``qty``) and their sum equals a single
+    call on the total qty at the VWAP exit (linear in notional). Slippage is internalized in the
+    fills (not subtracted — see :func:`realized_costs_krw`).
+    """
+    gross = qty * (exit_price - entry_price)
+    commission, stt = realized_costs_krw(entry_price, exit_price, qty, model)
+    return gross - commission - stt

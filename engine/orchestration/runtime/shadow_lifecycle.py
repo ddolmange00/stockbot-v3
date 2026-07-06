@@ -73,7 +73,11 @@ from engine.shared.contracts.trade_journal import (
     TradeSide,
     make_event_id,
 )
-from engine.shared.quant.cost_model import DEFAULT_KR_COST, KrCostModel
+from engine.shared.quant.cost_model import (
+    DEFAULT_KR_COST,
+    KrCostModel,
+    realized_costs_krw,
+)
 from engine.shared.quant.slippage import DEFAULT_SIZE_AWARE_SLIPPAGE
 from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
@@ -408,6 +412,10 @@ class ShadowBook:
         self._realized_net_today_krw = 0.0
         self._realized_today_date: str | None = session_date
         self._peak_equity_krw: float | None = self._nominal_equity
+        # R3-s2 L1: 일손실 게이트 분모 = "그 날 첫 게이트 평가 시점 eq_now" 앵커(live 의 첫 소싱 tot_evlu_amt
+        # 동결과 대칭). None=미확정(다음 게이트 평가 시 동결). 날 롤오버(_rotate_partition)에 None 리셋.
+        # D7 영속(같은 날 재시작 시 분모 유지). realized_today_date 에 종속(별도 date 필드 불요).
+        self._session_anchor_equity_krw: float | None = None
         # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산 시 제거.
         self.positions: dict[str, ShadowPosition] = {}
         # symbol → 무장된(미체결) 반사실 PULLBACK_LIMIT resting 주문(종목당 1). 체결/reap 시 제거.
@@ -458,12 +466,20 @@ class ShadowBook:
         if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
             return None
         unrealized = self._unrealized_mark_krw()
-        daily_pnl_pct = (self._realized_net_today_krw + unrealized) / eq_base * 100.0
-        if daily_loss_breached(daily_pnl_pct, self._daily_loss_limit_pct):
-            return (
-                f"daily P&L {daily_pnl_pct:.2f}% breached limit -{self._daily_loss_limit_pct:.2f}%"
-            )
         eq_now = eq_base + self._realized_net_total_krw + unrealized
+        # R3-s2 L1: 일손실 분모를 "그 날 첫 게이트 평가 시점 eq_now" 로 동결(live tot_evlu_amt 앵커 대칭).
+        # 첫 평가 때 캡처 → 장중 realized/unrealized 변동이 분모를 흔들지 않음. eq_now<=0/비유한이면
+        # 미확정 유지(live 앵커<=0 inert 동형) → daily 판정 스킵(DD/gross/heat 는 아래 계속).
+        if self._session_anchor_equity_krw is None and math.isfinite(eq_now) and eq_now > 0:
+            self._session_anchor_equity_krw = eq_now
+        anchor = self._session_anchor_equity_krw
+        if anchor is not None and math.isfinite(anchor) and anchor > 0:
+            daily_pnl_pct = (self._realized_net_today_krw + unrealized) / anchor * 100.0
+            if daily_loss_breached(daily_pnl_pct, self._daily_loss_limit_pct):
+                return (
+                    f"daily P&L {daily_pnl_pct:.2f}% breached limit "
+                    f"-{self._daily_loss_limit_pct:.2f}%"
+                )
         # R4-b 검수 ④(peak-lag 비대칭 해소): live durable peak 은 MTM equity HWM(order_loop.py:895) —
         # peak 이 realized-only 로 lag 하면 미실현 고점 후 give-back 경로에서 DD 과소(live 보다 느슨).
         # → 게이트 평가 시 peak 도 MTM HWM 으로 상승(HWM=단조 상승만·D7 영속은 다음 mutation persist).
@@ -1267,6 +1283,7 @@ class ShadowBook:
         if date != self._realized_today_date:
             self._realized_net_today_krw = 0.0
             self._realized_today_date = date
+            self._session_anchor_equity_krw = None  # R3-s2 L1: 새 날 → 앵커 재동결(다음 게이트 평가 시)
         if date == self._session_date:
             return
         self._session_date = date
@@ -1361,6 +1378,8 @@ class ShadowBook:
                     "realized_net_today_krw": self._realized_net_today_krw,
                     "realized_today_date": self._realized_today_date,
                     "peak_equity_krw": self._peak_equity_krw,
+                    # R3-s2 L1: 같은 날 재시작 시 일손실 분모 유지(다음날은 _rotate_partition 이 None 리셋).
+                    "session_anchor_equity_krw": self._session_anchor_equity_krw,
                 },
             }
             write_json(self._book_path, payload)
@@ -1512,18 +1531,24 @@ class ShadowBook:
                 _tod = float(equity.get("realized_net_today_krw", 0.0))
                 _pk_raw = equity.get("peak_equity_krw")
                 _pk = float(_pk_raw) if _pk_raw is not None else None
+                _anchor_raw = equity.get("session_anchor_equity_krw")  # R3-s2 L1(구 book 부재=None)
+                _anchor = float(_anchor_raw) if _anchor_raw is not None else None
                 # 비유한(NaN/inf) 복원값 = 게이트 무음 무력화(비교 항상 False) → 기본값 유지 + 경고
                 # (deep-review r1: shadow-equity-restore-nan 적출·fail-open 차단).
                 if not (math.isfinite(_tot) and math.isfinite(_tod)) or (
                     _pk is not None and not math.isfinite(_pk)
-                ):
-                    raise ValueError(f"non-finite equity fields tot={_tot!r} today={_tod!r} peak={_pk!r}")
+                ) or (_anchor is not None and not math.isfinite(_anchor)):
+                    raise ValueError(
+                        f"non-finite equity fields tot={_tot!r} today={_tod!r} "
+                        f"peak={_pk!r} anchor={_anchor!r}"
+                    )
                 self._realized_net_total_krw = _tot
                 self._realized_net_today_krw = _tod
                 _td = equity.get("realized_today_date")
                 self._realized_today_date = str(_td) if _td is not None else None
                 if _pk is not None:
                     self._peak_equity_krw = _pk
+                self._session_anchor_equity_krw = _anchor
             except (ValueError, TypeError) as exc:
                 log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
         # R4-a 검수 S2: evict 일괄 실행 — 전체 복원(positions·pending·plans·equity) 완료 후라
@@ -1942,11 +1967,11 @@ class ShadowBook:
                 #   체결가(pos.entry_price·exit_vwap)에 내재**(2.6-③ apply_slippage: MARKET 진입↑·청산↓·LIMIT 0).
                 #   compute_pnl_attribution 에 slippage 파라미터 없음 → gross 가 slipped 가격에서 도출돼 net 자동 반영
                 #   (이중계상 0). apply_slippage=False 면 관측가 그대로(slippage 0).
-                cost = self._cost_model
-                entry_notional = pos.entry_price * total_qty  # 완전청산 시 total_qty == qty_initial
-                exit_notional = exit_vwap * total_qty          # = exit_notional_sum
-                commission_krw = (cost.commission_rate_pct / 100.0) * (entry_notional + exit_notional)
-                stt_krw = (cost.tax_rate_pct / 100.0) * exit_notional
+                # R3-s2 L2: commission/STT 산식을 cost_model SSOT(realized_costs_krw)로 위임 —
+                # live realized-net 적립과 동일 함수(이원화 금지). byte-identical(같은 산식·같은 입력).
+                commission_krw, stt_krw = realized_costs_krw(
+                    pos.entry_price, exit_vwap, total_qty, self._cost_model
+                )
                 pnl = compute_pnl_attribution(
                     target_qty=max(pos.qty_initial, total_qty),
                     closed_qty=total_qty,

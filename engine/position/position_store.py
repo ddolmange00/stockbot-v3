@@ -219,6 +219,11 @@ class RuntimeState:
     # 안전구멍을 막는다(daily-loss MAJOR-2와 동형). 0.0 = 아직 peak 미기록(cold/pre-A3 파일 → 첫 틱에
     # 라이브 equity로 재구축). 입출금 보정 없음(paper=무입출금; 실계좌는 flow-adjusted 필요).
     peak_equity_krw: float = 0.0
+    # R3-s2 L1: 일손실 게이트 분모 = "그 날 첫 관측 평가자본"(tot_evlu_amt) 앵커. 장중 재소싱으로 변동하는
+    # 실 equity 대신 이 앵커를 분모로 고정(prop-firm start-of-day drawdown 규약). 날짜와 함께 durable —
+    # 같은 날 재시작은 앵커 유지, 새 날은 loop 이 첫 소싱으로 재동결. 0.0/"" = 아직 미동결(구 파일 하위호환).
+    session_anchor_equity_krw: float = 0.0
+    session_anchor_date: str = ""
 
     @staticmethod
     def empty() -> RuntimeState:
@@ -251,6 +256,8 @@ class RuntimeStateStore:
                     sym: intent.to_dict() for sym, intent in state.open_buys.items()
                 },
                 "peak_equity_krw": state.peak_equity_krw,
+                "session_anchor_equity_krw": state.session_anchor_equity_krw,
+                "session_anchor_date": state.session_anchor_date,
             },
         )
 
@@ -316,6 +323,21 @@ class RuntimeStateStore:
             raise StateStoreError(
                 f"state 'peak_equity_krw' must be finite >= 0 ({peak_equity!r}): {self._path}"
             )
+        # R3-s2 L1: 일손실 분모 앵커 + 날짜. 부재(구 파일) → 0.0/""(첫 소싱에서 재동결·하위호환). 음수/
+        # 비유한 = 손상 → fail-loud(조용히 게이트 분모를 오염시키지 않는다; equity 앵커이므로 >= 0).
+        raw_anchor = data.get("session_anchor_equity_krw", 0.0)
+        try:
+            session_anchor = float(raw_anchor)
+        except (TypeError, ValueError) as exc:
+            raise StateStoreError(
+                f"state 'session_anchor_equity_krw' is not a number ({raw_anchor!r}): {self._path}"
+            ) from exc
+        if not math.isfinite(session_anchor) or session_anchor < 0:
+            raise StateStoreError(
+                f"state 'session_anchor_equity_krw' must be finite >= 0 "
+                f"({session_anchor!r}): {self._path}"
+            )
+        session_anchor_date = str(data.get("session_anchor_date", ""))
         raw_open_buys = data.get("open_buys", {})
         if not isinstance(raw_open_buys, dict):
             raise StateStoreError(f"state 'open_buys' is not an object: {self._path}")
@@ -333,6 +355,7 @@ class RuntimeStateStore:
             positions=positions, declared_external=declared,
             daily_realized_pnl_krw=daily_pnl, realized_pnl_date=pnl_date,
             open_buys=open_buys, peak_equity_krw=peak_equity,
+            session_anchor_equity_krw=session_anchor, session_anchor_date=session_anchor_date,
         )
 
 

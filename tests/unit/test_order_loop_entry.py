@@ -799,6 +799,100 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     assert "gross exposure" in (blocked.reason or "").lower()
 
 
+# --------------------------- R3-s2 L3: resting open-buy intent risk in the heat cap ---------------------------
+
+
+def _resting_intent(symbol="005930", *, qty=30, commit=72600.0, stop=52600.0, priced=True):
+    """A submitted-but-not-yet-built (resting/in-flight) BUY intent with a deterministic planned
+    risk (commit_price - stop_loss) * qty. ``priced=False`` = a legacy pre-RG-M2 intent with NO
+    commit_price (planned risk uncomputable → 0 heat contribution)."""
+    from engine.position.position_store import OpenBuyIntent
+
+    return OpenBuyIntent(
+        order_id=f"paper-20260530060000-ab12:{symbol}:entry:resting",
+        symbol=symbol, qty=qty, stop_loss=stop,
+        run_id="paper-20260530T0600Z-ab12", created_at_utc="2026-05-29T05:00:00+00:00",
+        commit_price=(commit if priced else None),
+    )
+
+
+def _heat_rt(tmp_path, *, heat_pct=5.0):
+    from engine.risk.risk_engine import RiskParams
+
+    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
+    # MAX_POSITIONS / gross high so only the heat cap can bind on the resting-intent risk.
+    rt = build_order_runtime(
+        runtime, indicators=_StubIndicators(),
+        risk_params=RiskParams(
+            max_positions=5, max_gross_exposure_pct=100.0, portfolio_heat_limit_pct=heat_pct
+        ),
+    )
+    return runtime, rt
+
+
+def test_resting_open_buy_risk_counts_toward_heat_cap(tmp_path):
+    """R3-s2 L3: an in-flight/resting BUY intent's PLANNED risk is committed at SUBMIT (not fill) and
+    is now included in the portfolio heat aggregate. Intent 005930 risk = (72600-52600)*30 = 600k =
+    6% of 10M equity, already over the 5% cap → a NEW entry (000660) is heat-blocked before the
+    broker (parity with the shadow book, which counts resting-limit risk in its heat gate)."""
+    runtime, rt = _heat_rt(tmp_path, heat_pct=5.0)
+    ledger = LoopLedger()
+    ledger.open_buys["005930"] = _resting_intent("005930")
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate("000660")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
+    )
+    assert report.orders_submitted == 0
+    blocked = report.submissions["000660"]
+    assert blocked.submitted is False
+    assert "heat" in (blocked.reason or "").lower()
+
+
+def test_entry_not_heat_blocked_without_resting_intent(tmp_path):
+    """Control: same 5% cap, no resting intent → only the entry's own small risk counts → it submits.
+    Isolates that the block above comes from the resting-intent contribution, not the entry itself."""
+    runtime, rt = _heat_rt(tmp_path, heat_pct=5.0)
+    ledger = LoopLedger()  # empty open_buys
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate("000660")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
+    )
+    assert report.orders_submitted == 1
+
+
+def test_legacy_intent_without_commit_price_contributes_zero_heat(tmp_path):
+    """R3-s2 L3 하위호환: a legacy intent with NO commit_price cannot price its planned risk → 0
+    contribution (날조 금지) → the entry is NOT heat-blocked despite the huge stop distance."""
+    runtime, rt = _heat_rt(tmp_path, heat_pct=5.0)
+    ledger = LoopLedger()
+    ledger.open_buys["005930"] = _resting_intent("005930", priced=False)  # commit_price=None
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate("000660")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
+    )
+    assert report.orders_submitted == 1  # legacy intent added 0 heat → entry proceeds
+
+
+def test_heat_contribution_cleared_when_intent_leaves_open_buys(tmp_path):
+    """R3-s2 L3: the aggregate reads ledger.open_buys LIVE each tick, so once the intent fills/cancels
+    (leaves open_buys) its risk is gone — the same entry that was blocked now submits."""
+    runtime, rt = _heat_rt(tmp_path, heat_pct=5.0)
+    ledger = LoopLedger()
+    ledger.open_buys["005930"] = _resting_intent("005930")
+    r1 = order_tick(
+        runtime, rt, {}, candidates=[_candidate("000660")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
+    )
+    assert r1.orders_submitted == 0  # blocked while the resting intent is committed
+    ledger.open_buys.pop("005930")   # intent filled/cancelled → pruned from the ledger
+    r2 = order_tick(
+        runtime, rt, {}, candidates=[_candidate("000660")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
+    )
+    assert r2.orders_submitted == 1  # risk gone → entry proceeds
+
+
 def test_account_equity_stale_alerts_when_live_unavailable(tmp_path):
     # C8 (Codex /codex-safety REAL): live equity 소싱 실패(router에 output2.tot_evlu_amt 없음 →
     # get_balance_and_equity live_equity=None) + 양수 fallback(account_equity>0)을 조용히 사용 →

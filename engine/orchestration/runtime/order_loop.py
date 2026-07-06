@@ -180,6 +180,7 @@ from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
 from engine.shared.contracts.feed_models import IndicatorFeed, PriceSnapshot
 from engine.shared.kis.holiday_calendar import KrTradingCalendar
+from engine.shared.quant.cost_model import DEFAULT_KR_COST, realized_net_krw
 from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from engine.shared.utils.kr_tick import round_to_kr_tick
 from engine.shared.utils.log_partition import append_dated_jsonl
@@ -348,6 +349,8 @@ class BootResult:
     daily_realized_pnl_krw: float = 0.0  # restored durable daily P&L (the loop resets it on a new day)
     realized_pnl_date: str = ""
     peak_equity_krw: float = 0.0  # restored durable cumulative-DD high-water mark (A3)
+    session_anchor_equity_krw: float = 0.0  # R3-s2 L1: restored durable daily-loss denominator anchor
+    session_anchor_date: str = ""            # the trading date the anchor belongs to (new day re-freezes)
 
     def redacted(self) -> dict[str, object]:
         return {
@@ -361,6 +364,8 @@ class BootResult:
             "daily_realized_pnl_krw": self.daily_realized_pnl_krw,
             "realized_pnl_date": self.realized_pnl_date,
             "peak_equity_krw": self.peak_equity_krw,
+            "session_anchor_equity_krw": self.session_anchor_equity_krw,
+            "session_anchor_date": self.session_anchor_date,
             "plan": self.plan.to_dict(),
         }
 
@@ -598,6 +603,8 @@ def boot_rehydrate_or_halt(
         daily_realized_pnl_krw=state.daily_realized_pnl_krw,
         realized_pnl_date=state.realized_pnl_date,
         peak_equity_krw=state.peak_equity_krw,
+        session_anchor_equity_krw=state.session_anchor_equity_krw,
+        session_anchor_date=state.session_anchor_date,
     )
 
 
@@ -628,6 +635,11 @@ class LoopLedger:
     exited_order_ids: set[str] = field(default_factory=set)
     realized_pnl_krw: float = 0.0
     realized_pnl_date: str = ""  # the trading date realized_pnl_krw belongs to (durable daily reset)
+    # R3-s2 L1: 일손실 게이트 분모 = "그 날 첫 관측 평가자본" 앵커(장중 재소싱 변동분을 분모로 쓰지 않음).
+    # 당일 첫 성공 equity 소싱 시 동결(_tick_sync), 새 날엔 session_anchor_date 불일치로 재동결. durable
+    # (RuntimeState 로 persist/restore) → 같은 날 재시작이 분모를 리셋하지 않는다. 0.0/"" = 미동결.
+    session_anchor_equity_krw: float = 0.0
+    session_anchor_date: str = ""
     naked_ticks: dict[str, int] = field(default_factory=dict)  # consecutive naked ticks per symbol
     daily_loss_alerted: bool = False  # dedup the daily-loss breach alert (alert on transition only)
     gate_inert_alerted: bool = False  # dedup the daily-loss-gate-INERT alert (no live equity) (Fix I)
@@ -1693,7 +1705,11 @@ def _apply_exit_fills(
         new_position_qty = baseline - cum
         if record.state is OrderState.FILLED:  # the SELL order itself fully executed
             if price is not None and math.isfinite(price) and price > 0:
-                realized = (price - position.entry_price) * cum
+                # R3-s2 L2: book realized NET of KR costs (commission both sides + 증권거래세 sell) via
+                # the cost_model SSOT — the SAME formula the shadow book uses (이원화 금지). Partial
+                # legs are qty-proportional (``cum``); slippage is internalized in the fill price.
+                # Closes the documented "realized ignores fees (small optimism)" gap in the daily gate.
+                realized = realized_net_krw(position.entry_price, price, cum, DEFAULT_KR_COST)
             else:
                 realized = 0.0
                 log.critical(
@@ -1871,7 +1887,7 @@ def _compute_mtm(
     managed: dict[str, Position],
     snapshots: dict[str, PriceSnapshot | None],
     ledger: LoopLedger,
-    account_equity: float,
+    anchor_equity_krw: float,
     fallback_pnl_pct: float,
     *,
     daily_loss_limit_pct: float,
@@ -1884,10 +1900,13 @@ def _compute_mtm(
     ``(price - entry) * qty_open`` over PRICED managed positions (an unpriced position is skipped
     — a transient gap, never a fabricated mark).
 
-    ``daily_pnl_pct`` needs an equity base: with ``account_equity <= 0`` (the live default until
-    output2 equity sourcing) it cannot be computed, so the injected ``fallback_pnl_pct`` is used
-    (0 live -> MTM is structurally inert without equity, an extra safety). ``breached`` is the
-    daily-loss-limit comparison the caller ALERTS on; the kill switch is NOT auto-tripped here.
+    ``daily_pnl_pct`` needs an equity base: R3-s2 L1 makes this the DAY-START ANCHOR
+    (``ledger.session_anchor_equity_krw`` — the day's first sourced tot_evlu_amt, frozen) rather
+    than the intraday-varying live equity, so the % denominator is a stable start-of-day base
+    (shadow-book parity). With ``anchor_equity_krw <= 0`` (not yet frozen / no equity) it cannot be
+    computed, so the injected ``fallback_pnl_pct`` is used (structurally inert without an anchor, an
+    extra safety). ``breached`` is the daily-loss-limit comparison the caller ALERTS on; the kill
+    switch is NOT auto-tripped here.
     """
     # Unpriced (snap None or not finite/>0) -> None mark -> skipped by unrealized_mark_krw (the
     # price>0 filter, has_finite_price, is the live-side adapter; the summation is the shared gate).
@@ -1901,8 +1920,8 @@ def _compute_mtm(
         for snap in (snapshots.get(symbol),)
     )
     mtm_total = ledger.realized_pnl_krw + unrealized
-    if account_equity > 0:
-        daily_pnl_pct = mtm_total / account_equity * 100.0
+    if anchor_equity_krw > 0:
+        daily_pnl_pct = mtm_total / anchor_equity_krw * 100.0
     else:
         daily_pnl_pct = fallback_pnl_pct
     breached = daily_loss_breached(daily_pnl_pct, daily_loss_limit_pct)
@@ -2433,6 +2452,14 @@ def _tick_sync(
     holdings = tuple(holdings_list)
     if live_equity is not None:
         account_equity = live_equity
+    # R3-s2 L1: freeze the day's daily-loss DENOMINATOR anchor at the FIRST positive equity this
+    # trading day (tot_evlu_amt when sourced, else the injected fallback). Once frozen the intraday
+    # re-sourced equity no longer moves the daily-loss %; a new trading day (date mismatch) re-freezes.
+    # This unifies the divergence with the shadow book (which freezes eq_now at its first gate eval).
+    # Durable via the per-tick save so a same-day restart keeps the same denominator.
+    if account_equity > 0 and ledger.session_anchor_date != trading_date:
+        ledger.session_anchor_equity_krw = account_equity
+        ledger.session_anchor_date = trading_date
     held_qty = {h.symbol: h.qty for h in holdings}
 
     # C. OWNERSHIP — bot-owned = the symbols we manage OR have an order on OR boot froze as a
@@ -2873,8 +2900,10 @@ def _tick_assess(
     #       stable). Breach flags (daily_loss_breached / dd_breached) are returned to the loop layer,
     #       which auto-trips the kill switch when AUTO_KILL_ON_BREACH is on (R2-a). This phase only
     #       computes + alerts + feeds the entry RiskEngine block; it never touches the kill file.
+    # R3-s2 L1: the daily-loss % denominator is the frozen day-start anchor, NOT the intraday live
+    # equity (account_equity), so it does not drift as the account is re-sourced each tick.
     mtm_unrealized, mtm_daily_pnl_pct, daily_loss_breached = _compute_mtm(
-        managed, snapshots, ledger, account_equity, daily_pnl_pct,
+        managed, snapshots, ledger, ledger.session_anchor_equity_krw, daily_pnl_pct,
         daily_loss_limit_pct=rt.risk_engine.params.daily_loss_limit_pct,
     )
     # Risk Reviewer MAJOR-2 is now CLOSED: the equity denominator is sourced LIVE from the balance
@@ -2899,7 +2928,11 @@ def _tick_assess(
     #    is silently OFF. That is only dangerous when there IS a loss it would otherwise catch, so
     #    surface it explicitly when equity is unavailable AND the MTM P&L is negative (alert on
     #    transition; cleared when equity returns or P&L is non-negative).
-    gate_inert = account_equity <= 0 and (ledger.realized_pnl_krw + mtm_unrealized) < 0
+    # R3-s2 L1: the gate is inert when the daily-loss DENOMINATOR (the frozen anchor) is unavailable,
+    # not when the intraday live equity is 0 — the anchor is what _compute_mtm divides by.
+    gate_inert = ledger.session_anchor_equity_krw <= 0 and (
+        ledger.realized_pnl_krw + mtm_unrealized
+    ) < 0
     if gate_inert and not ledger.gate_inert_alerted:
         ledger.gate_inert_alerted = True
         log.critical(
@@ -3112,11 +3145,15 @@ def _tick_entry(
     )
     # R2-b: 이미 커밋된 포트폴리오 총 open-risk = Σ over managed of qty_open*per_share_risk (진입 시 각
     # 포지션이 감수한 -1R 손실의 합). 틱-상수(managed 는 틱 내 성장 안 함 — 체결은 deferred). RiskEngine
-    # 이 이번 제안의 리스크를 더해 heat cap 을 집행(_chk_portfolio_heat). gross(open_buys 로 성장)와 달리
-    # managed 확정분만 집계(스펙 §R2-b 명시 선택). 참고(검수 2026-07-06): in-flight open BUY 도
-    # OpenBuyIntent 의 stop_loss+commit_price 로 리스크 계산 가능 — 포함은 후속 슬라이스 후보(현
-    # 제외의 과소집계 창은 기본값에서 캡 우회 불가 bound: 5 x 1.0% < 6% — env 축소 시만 유효).
-    open_risk_krw = sum(p.qty_open * p.per_share_risk for p in managed.values())
+    # 이 이번 제안의 리스크를 더해 heat cap 을 집행(_chk_portfolio_heat). R3-s2 L3: in-flight/resting
+    # open BUY 도 committed 리스크로 편입 — 리스크 커밋 시점은 체결이 아니라 제출 시점(resting LIMIT 은
+    # 언제든 체결 가능). 계획 리스크 = (commit_price - stop_loss) * qty. commit_price 부재(구 레거시
+    # intent) = 0 기여(날조 금지·하위호환). shadow 의 committed heat(보유 + resting + plan leg)와 대칭.
+    open_risk_krw = sum(p.qty_open * p.per_share_risk for p in managed.values()) + sum(
+        max(0.0, intent.commit_price - intent.stop_loss) * intent.qty
+        for intent in ledger.open_buys.values()
+        if intent.commit_price is not None and math.isfinite(intent.commit_price)
+    )
     expired_skipped: list[str] = []
     for candidate in candidates:
         if candidate.symbol in submitted_this_tick:
@@ -3570,6 +3607,10 @@ def run_order_loop(
         realized_pnl_date=boot.realized_pnl_date,
         open_buys=dict(boot.open_buys),  # Fix D: carry surviving in-flight intents across the restart
         peak_equity_krw=boot.peak_equity_krw,  # A3: restore durable cumulative-DD high-water mark
+        # R3-s2 L1: restore the durable daily-loss denominator anchor (same-day restart keeps it; a
+        # new day re-freezes via the date mismatch in _tick_sync). 0.0/"" seed = not yet frozen.
+        session_anchor_equity_krw=boot.session_anchor_equity_krw,
+        session_anchor_date=boot.session_anchor_date,
     )
     # flow/10 학습루프 sink: TradeEvent 를 partition.log_dir/trade_events-<date>.jsonl 로 흘린다(alerts.jsonl·
     # risk_score.jsonl 형제 위치). 가산 관측 — 주문/체결/realized 경로 무변경(order_tick 이 fail-soft 호출).
@@ -3724,6 +3765,9 @@ def run_order_loop(
                     realized_pnl_date=ledger.realized_pnl_date,
                     open_buys=dict(ledger.open_buys),
                     peak_equity_krw=ledger.peak_equity_krw,  # A3: persist HWM each tick (restart preserves DD)
+                    # R3-s2 L1: persist the daily-loss denominator anchor + its date each tick.
+                    session_anchor_equity_krw=ledger.session_anchor_equity_krw,
+                    session_anchor_date=ledger.session_anchor_date,
                 )
             )
         except OSError as exc:

@@ -108,13 +108,19 @@ def _ack_with_odno(seq: int) -> dict:
     }
 
 
-def _router(*, holdings_box, price_box, order_response=None, equity=None) -> httpx.MockTransport:
+def _router(
+    *, holdings_box, price_box, order_response=None, equity=None, equity_box=None
+) -> httpx.MockTransport:
     """holdings_box / price_box are mutable {"rows": [...]} / {"price": float|None} so a tick can
     change the balance (simulate a fill) or the price between calls. order_response overrides the
     order-cash body (default: a clean ack with a unique ODNO per order). equity (if set) populates
-    output2.tot_evlu_amt (the live account equity)."""
+    output2.tot_evlu_amt (the live account equity); equity_box (mutable {"equity": float|None})
+    overrides it per-call so the sourced equity can VARY between ticks (R3-s2 L1 anchor test)."""
     order_seq = [0]
-    output2 = [{"tot_evlu_amt": str(int(equity)), "dnca_tot_amt": str(int(equity))}] if equity else []
+
+    def _output2() -> list[dict[str, str]]:
+        eq = equity_box["equity"] if equity_box is not None else equity
+        return [{"tot_evlu_amt": str(int(eq)), "dnca_tot_amt": str(int(eq))}] if eq else []
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -124,7 +130,7 @@ def _router(*, holdings_box, price_box, order_response=None, equity=None) -> htt
         if "inquire-balance" in path:
             return httpx.Response(
                 200,
-                json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": output2},
+                json={"rt_cd": "0", "output1": list(holdings_box["rows"]), "output2": _output2()},
             )
         if "inquire-price" in path:
             if price is None:
@@ -149,13 +155,13 @@ def _router(*, holdings_box, price_box, order_response=None, equity=None) -> htt
     return httpx.MockTransport(handler)
 
 
-def _rt(tmp_path, *, rows=(), price=None, order_response=None, equity=None):
+def _rt(tmp_path, *, rows=(), price=None, order_response=None, equity=None, equity_box=None):
     holdings_box = {"rows": list(rows)}
     price_box = {"price": price}
     http = httpx.Client(
         transport=_router(
             holdings_box=holdings_box, price_box=price_box,
-            order_response=order_response, equity=equity,
+            order_response=order_response, equity=equity, equity_box=equity_box,
         )
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -344,8 +350,10 @@ def test_deferred_sell_fill_closes_and_realizes(tmp_path):
     assert len(report.exit_fills) == 1
     fr = report.exit_fills[0]
     assert fr.closed is True and fr.filled_qty == 10 and fr.fill_price == 68000.0
-    assert fr.realized_krw == pytest.approx(-20000.0)
-    assert report.mtm_realized_krw == pytest.approx(-20000.0)
+    # R3-s2 L2: realized is now booked NET of KR costs (commission both sides + 증권거래세) via the
+    # cost_model SSOT. gross (68000-70000)*10 = -20000; net = -20000 - 207(comm) - 1360(STT) = -21567.
+    assert fr.realized_krw == pytest.approx(-21567.0)
+    assert report.mtm_realized_krw == pytest.approx(-21567.0)
 
 
 def test_partial_sell_fill_reduces_and_keeps_managing(tmp_path):
@@ -845,6 +853,77 @@ def test_daily_loss_gate_not_inert_with_live_equity(tmp_path):
     assert not any("DAILY-LOSS GATE INERT" in a for a in alerts)
 
 
+# --------------------------- R3-s2 L1: day-start daily-loss denominator anchor ---------------------------
+
+# 2026-06-01 is a Monday; 14:00 KST = 05:00 UTC -> a NEW trading day vs _FRI_MIDDAY (2026-05-29).
+_MON_MIDDAY = datetime(2026, 6, 1, 5, 0, tzinfo=UTC)
+
+
+def test_daily_loss_anchor_frozen_at_day_start(tmp_path):
+    """L1: the daily-loss % denominator is the day's FIRST sourced equity, frozen — a later tick whose
+    SOURCED equity varies does NOT move the denominator (unifies with the shadow book's fixed base)."""
+    eqbox = {"equity": 10_000_000.0}
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0, equity_box=eqbox
+    )
+    ledger = LoopLedger()
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}  # wide stop -> HOLD, marks unrealized
+    r1 = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert ledger.session_anchor_equity_krw == pytest.approx(10_000_000.0)
+    assert ledger.session_anchor_date == "2026-05-29"
+    assert r1.daily_pnl_pct == pytest.approx(0.15)  # (71500-70000)*10 / 10M
+
+    eqbox["equity"] = 5_000_000.0  # the SOURCED equity halves intraday
+    r2 = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert ledger.session_anchor_equity_krw == pytest.approx(10_000_000.0)  # anchor unchanged
+    assert r2.daily_pnl_pct == pytest.approx(0.15)  # STILL /10M, not /5M (which would read 0.30%)
+
+
+def test_daily_loss_anchor_refreezes_on_new_trading_day(tmp_path):
+    """L1: a new trading day re-freezes the anchor from that day's first sourced equity."""
+    eqbox = {"equity": 10_000_000.0}
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0, equity_box=eqbox
+    )
+    ledger = LoopLedger()
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}
+    order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    assert ledger.session_anchor_date == "2026-05-29"
+    assert ledger.session_anchor_equity_krw == pytest.approx(10_000_000.0)
+
+    eqbox["equity"] = 20_000_000.0
+    order_tick(runtime, rt, managed, ledger=ledger, now=_MON_MIDDAY)  # new day
+    assert ledger.session_anchor_date == "2026-06-01"
+    assert ledger.session_anchor_equity_krw == pytest.approx(20_000_000.0)  # re-frozen
+
+
+def test_daily_loss_anchor_survives_restart_same_day(tmp_path):
+    """L1 durable: a same-day restart restores the anchor from the durable store (a fresh ledger
+    seeded from RuntimeState), so the denominator does not re-anchor to a mid-day equity."""
+    from engine.position.position_store import RuntimeState, RuntimeStateStore
+
+    store = RuntimeStateStore(tmp_path / "state")
+    store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        session_anchor_equity_krw=10_000_000.0, session_anchor_date="2026-05-29",
+    ))
+    loaded = store.load()
+    # The loop seeds the ledger from the durable store at boot (order_loop.py boot ledger seed).
+    ledger = LoopLedger(
+        session_anchor_equity_krw=loaded.session_anchor_equity_krw,
+        session_anchor_date=loaded.session_anchor_date,
+    )
+    eqbox = {"equity": 5_000_000.0}  # a DIFFERENT mid-day equity on the restart tick
+    runtime, rt, _, _ = _rt(
+        tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0, equity_box=eqbox
+    )
+    managed = {SYM: _position(entry=70000.0, stop=40000.0)}
+    report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
+    # same day -> the restored anchor is kept, NOT overwritten by the 5M mid-day equity.
+    assert ledger.session_anchor_equity_krw == pytest.approx(10_000_000.0)
+    assert report.daily_pnl_pct == pytest.approx(0.15)  # (71500-70000)*10 / 10M (restored anchor)
+
+
 # --------------------------- in-place synthetic-stop moves ---------------------------
 
 
@@ -1252,7 +1331,8 @@ def test_partial_then_full_sell_realizes_once(tmp_path):
     hbox["rows"] = []  # remaining 6 sold (full)
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
     assert SYM not in managed  # closed
-    assert ledger.realized_pnl_krw == pytest.approx(-20000.0)  # (68000-70000)*10, booked once
+    # R3-s2 L2: NET of KR costs — gross (68000-70000)*10 = -20000, net -21567 (comm 207 + STT 1360).
+    assert ledger.realized_pnl_krw == pytest.approx(-21567.0)  # booked once at completion
 
 
 # --------------------------- redaction ---------------------------
@@ -1283,9 +1363,10 @@ def test_partial_exit_fill_reduces_position_and_realizes(tmp_path):
     assert SYM in managed                       # still managed (partial, not closed)
     assert managed[SYM].qty_open == 6           # reduced by the partial exit_qty
     assert managed[SYM].state == PositionState.TP1_LOCKED
-    assert ledger.realized_pnl_krw == pytest.approx(4000.0)  # (71000-70000)*4, booked once
+    # R3-s2 L2: NET of KR costs — gross (71000-70000)*4 = 4000, net 3347.4 (comm 84.6 + STT 568).
+    assert ledger.realized_pnl_krw == pytest.approx(3347.4)  # booked once for the partial qty
     fr = report.exit_fills[0]
-    assert fr.closed is False and fr.realized_krw == pytest.approx(4000.0)
+    assert fr.closed is False and fr.realized_krw == pytest.approx(3347.4)
 
 
 def test_tp1_tp2_stop_ladder_end_to_end(tmp_path):
@@ -1378,7 +1459,8 @@ def test_deficit_capped_full_exit_fill_pops_no_phantom(tmp_path):
     assert SYM not in managed                 # POPPED — no phantom 4-share remainder
     fr = r2.exit_fills[0]
     assert fr.closed is True and fr.filled_qty == 6 and fr.new_qty_open == 0
-    assert fr.realized_krw == pytest.approx((68000.0 - 70000.0) * 6)
+    # R3-s2 L2: NET of KR costs — gross (68000-70000)*6 = -12000, net -12940.2 (comm 124.2 + STT 816).
+    assert fr.realized_krw == pytest.approx(-12940.2)
     # tick 3: nothing managed -> no phantom MTM contribution
     r3 = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
     assert r3.manage_evals == {}
