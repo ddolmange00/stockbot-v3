@@ -55,7 +55,31 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-05 시스템 최종 아키텍처 재설계·검증(/goal-lock attended) ✅ — flow 재편: system_flow_map 단일 SSOT + us_flow 신설]**
+현재: **[2026-07-06 월요일 장 게이트 4건 완료 + S03d 디텍터 개방 ✅ (첫 장중 세션·attended)]**
+**재기동**: Mac 07:08 재부팅으로 봇 전체 다운(크래시 아님·boottime 실측) → restart_bot.sh shadow 재기동·
+premarket/orb0906 catch-up 스캔 정상(후보 56 로드·observe 평가 가동). 봇 데몬 = launchd 미관리라 재부팅
+자동복구 없음(수동 재기동 필요 — 재발 시 동일 절차).
+**①auction probe ✅(268a1f5)**: 장중 실측 확정 — 동시호가 물량 = 09:00 첫봉 포함(J 계열 Σ분봉≈acml_vol
+결손 0.25~-2.9%·첫봉 4~8x 스파이크 3종목) + `stck_cntg_hour`=봉 시작 라벨(같은 분 2회 조회 vol 증가 실증)
+→ `KR_AUCTION_IN_FIRST_BAR=True` 실값화·S01 plan lock [x]. hazard 3건 research 박제(UN=NXT 프리마켓 혼입·
+J 개장-이하 페이지네이션 전일봉 당일 오스탬프·미래 anchor placeholder). probe 스크립트 =
+scripts/probe_kis_auction_firstbar.py. .gitignore first5m_volume 누락 보수.
+**②첫 캘리브레이션 리포트 ✅**: run_calibration_report --days 7 첫 실행 — 창 내 12 trade(본 9·재라벨 3)·
+전 전략 HOLD(insufficient_sample) = evidence-only 설계대로. **F5 완전 폐쇄**(도구+첫 실행).
+**③divergence·cohort 표본 ✅관찰**: R1 카탈로그 첫 가동 실증 — 오늘 스캔 RECLAIM 5·CHASE 4·ORB 7 emit
+(7/4 감사 'RECLAIM 0' 해소)·shadow 진입 2건 strategy_id 1급 각인 정상. divergence 0·전략 cohort 빈값 =
+세션 초반/데이터 시차(자동 축적·내일 03:00 cohort부터 유의).
+**④S03d 디텍터 신설 ✅(0372fa2·백로그 해소)**: 사문 전략(emit 생산자 0) 개방 — intraday_vote 자격 게이트
+(above_vwap∧비리클레임[S02 귀속 보호]∧고가밴드밖[CHASE 정확 보수=새 매직넘버 0]∧VWAP 근접 dev≤2%[V2
+anchored_vwap 승계 prior]) + registry emits + firewall 핀 3점 동커밋. 검수 v3-quant PASS(REFUTE 5축
+[look-ahead·dead-open·CHASE byte-동등·배타 반례·style-flip 반례] 전부 기각·MINOR 2 즉시 반영 — 문서
+드리프트 4곳 + support-None dead-arm 관찰 귀속). plan = S03_pullback/plan/02_s03d_detector.md. **정직
+lock 잔여 = S08 1건**. pytest 6022→6026·ruff clean·order-path 무접촉. self-reviewed, no cross-model.
+**다음 우선순위**: ①10:00+ 스캔에서 S03d 첫 RETEST 후보/진입 확인(+support-None 카운트) ②내일 03:00
+cohort 첫 전략별 표본 → 주간 캘리브레이션 폐회로 ③백로그(dead row 어휘 개정·intraday 태그 등록 검토·
+zone 품질·S08 인프라 AB-0004·open_buys heat·L1~L3 owner 판단).
+─────────────────────────────────────────
+**[2026-07-05 시스템 최종 아키텍처 재설계·검증(/goal-lock attended) ✅ — flow 재편: system_flow_map 단일 SSOT + us_flow 신설]**
 6축 전면 감사(자체 정독 + 병렬 5: 스캔측·트레이더측·드리프트·V2 미장자산·미장 외부조사) → 판정: 골격(3계층·
 12 stage·PIT 규율)은 건강 — 갈아엎기 아닌 **교정 5축**(A1 결정핵 SSOT=live/shadow 이중엔진 해소 · A2 브로커
 submit Protocol=토스/미장 선결 · A3 안전 거버너=auto kill+heat cap+arm_breakeven · A4 학습 폐회로 폐합 ·
