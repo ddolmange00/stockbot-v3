@@ -178,6 +178,11 @@ def build_trade_plan(
     rr: float | None = None
     if stop is not None and target is not None and entry > stop and target > entry:
         rr = round((target - entry) / (entry - stop), 2)
+        # 실전 사고(2026-07-06 16:10 measurement 스캔 사망): 미세 RR(<0.005)이 round 로 0.0 이 되면
+        # candidate_schema _opt_pos_number(positive finite)가 파일 전체 write 를 죽인다. degenerate
+        # 기하 = honest None — 위 raw_stop<=0 가드와 동일 계급(한 후보가 파일 전체를 못 죽인다).
+        if rr <= 0.0:
+            rr = None
 
     return TradePlan(entry, stop, target, rr, basis)
 

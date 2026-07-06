@@ -160,3 +160,18 @@ def test_build_ladder_plan_none_without_atr() -> None:
         structure_buffer_atr=0.4, total_risk_budget_krw=100_000.0, account_equity=1e7,
         created_at_utc="t", weights=(60.0, 40.0),
     ) is None
+
+
+def test_build_trade_plan_micro_rr_rounds_to_none_not_zero():
+    """실전 사고 회귀(2026-07-06 16:10 measurement 스캔 사망 — 정확 재현): 타깃이 entry 바로
+    위(+10원)이고 스톱이 멀면 rr=(10/4010)≈0.002 가 round(·,2)로 **0.0** — schema _opt_pos_number
+    (positive finite)가 후보 파일 전체 write 를 죽였다. degenerate 기하 = honest None
+    (같은 함수의 raw_stop<=0 가드와 동일 계급: 한 후보가 파일 전체를 못 죽인다)."""
+    from engine.shared.contracts.candidate_schema import KeyLevels
+    from engine.strategy.trade_plan import build_trade_plan
+
+    kl = KeyLevels(support=9995.0, support_zone_lo=9990.0, support_zone_hi=10000.0,
+                   resistance=10010.0)  # zone override: entry=zone_hi 10000·target 10010
+    plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 8000.0)
+    assert plan.entry_anchor == 10000.0 and plan.target == 10010.0  # 병리 기하 실재 확인
+    assert plan.rr is None  # round-to-0.0 은 honest None — 0.0 절대 불가(계약 위반)
