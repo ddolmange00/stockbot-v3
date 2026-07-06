@@ -15,12 +15,12 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from engine.shared.market_data.market_session import KST
 from engine.shared.utils.atomic_json import append_jsonl, utc_now_iso
 
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_KST = ZoneInfo("Asia/Seoul")
+_KST = KST  # canonical tz SSOT(market_session.py) — 리터럴 재선언 금지
 
 
 def dated_log_filename(stem: str, session_date: str | None) -> str:

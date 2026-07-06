@@ -23,19 +23,19 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from engine.discovery.providers.kis_quote_feed import fetch_intraday_minute_bars
 from engine.orchestration.scan_profile import CAP_MINUTE_BARS
 from engine.shared.kis.auth import KisAuthError
 from engine.shared.kis.client import KisApiError, KisReadOnlyClient
 from engine.shared.market_data.kis_minute_records import MinuteBar
+from engine.shared.market_data.market_session import KST
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now
 
 log = get_logger(__name__)
 
-_KST = ZoneInfo("Asia/Seoul")
+_KST = KST  # canonical tz SSOT(market_session.py) — 리터럴 재선언 금지
 _SESSION_OPEN_HHMMSS = "090000"  # page back to the regular-session open
 
 

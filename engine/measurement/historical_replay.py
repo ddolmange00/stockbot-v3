@@ -43,7 +43,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from engine.discovery.orchestration.scan_orchestrator import ScanReport, run_scan
 from engine.discovery.providers.krx_bar_provider import (
@@ -59,6 +58,7 @@ from engine.discovery.providers.krx_ohlcv import (
 from engine.shared.contracts.candidate_schema import parse_candidate_file
 from engine.shared.contracts.scanner_models import BarData
 from engine.shared.market_data.daily_bar import DailyBar
+from engine.shared.market_data.market_session import KST
 from engine.shared.utils.atomic_json import read_json, write_json
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 from engine.shared.utils.logging import configure_logging, get_logger
@@ -66,7 +66,7 @@ from engine.shared.utils.provenance import new_run_id
 
 log = get_logger(__name__)
 
-_KST = ZoneInfo("Asia/Seoul")
+_KST = KST  # canonical tz SSOT(market_session.py) — 리터럴 재선언 금지
 
 
 class NotATradingDayError(ValueError):

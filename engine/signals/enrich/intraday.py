@@ -9,9 +9,9 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import time
 from typing import Protocol, runtime_checkable
-from zoneinfo import ZoneInfo
 
 from engine.shared.contracts.scanner_models import SpecialistVote
+from engine.shared.market_data.market_session import KST
 from engine.signals.flow_signals.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,
@@ -30,7 +30,7 @@ from engine.signals.specialists.intraday_signals import (
     compute_vwap,
 )
 
-_KST = ZoneInfo("Asia/Seoul")
+_KST = KST  # canonical tz SSOT(market_session.py) — 리터럴 재선언 금지
 # S01(flow/13, 2026-07-03): 5분 오프닝 레인지 = 트리거 SSOT(Zarattini SSRN 4729284 + KAIS 2022
 # KR 첫 10분 변동성 최대 — 독립 2중 수렴 prior). 15분은 측정 레벨(orb_high_15m)로 병행 스탬프.
 _ORB_RANGE_END_5M = time(9, 5)

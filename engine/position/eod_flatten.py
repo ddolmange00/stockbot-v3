@@ -13,15 +13,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, time
-from zoneinfo import ZoneInfo
 
-_KST = ZoneInfo("Asia/Seoul")
+from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, KST
 
-# 연속체결 종료 = 15:20(market_session.KR_CONTINUOUS_CLOSE). 컷은 그 1분 전 — 15:19 까지는 연속
-# 유동성이 있어 시장가 청산 슬리피지 통제 가능(15:20~ 동시호가는 단일가·체결 우선순위 통제 불가).
+_KST = KST  # canonical tz SSOT(market_session.py) — 리터럴 재선언 금지
+
+# 연속체결 종료 = 15:20(market_session.KR_CONTINUOUS_CLOSE). 컷은 그 1분 전(= CONTINUOUS_CLOSE-1분)
+# — 15:19 까지는 연속 유동성이 있어 시장가 청산 슬리피지 통제 가능(15:20~ 동시호가는 단일가·체결
+# 우선순위 통제 불가). 15:19 는 정책값(SSOT 세션시각과 1분 차이라 리터럴 유지, 관계만 명시).
 _DEFAULT_CUTOFF = time(15, 19)
-# 파싱 범위 하한(개장) — cutoff 가 개장 전이면 종일 청산이라 오설정.
-_KR_OPEN = time(9, 0)
+# 파싱 범위 하한(개장 09:00 = KR_CONTINUOUS_OPEN) — cutoff 가 개장 전이면 종일 청산이라 오설정.
+_KR_OPEN = KR_CONTINUOUS_OPEN
 
 
 @dataclass(frozen=True)

@@ -97,6 +97,21 @@ def test_boot_provenance_account_hashed(tmp_path):
         assert ACCT not in prov["account_hash"]
 
 
+def test_boot_market_defaults_kr_when_env_unset(tmp_path):
+    # R6-D: TRADER_MARKET unset -> "KR" (byte-identical to the pre-env literal).
+    rt, http = _build(tmp_path)
+    with http:
+        assert rt.run_context.to_dict()["market"] == "KR"
+
+
+def test_boot_market_from_trader_market_env(tmp_path):
+    # R6-D: env-driven home market (run_context market system = KR|US) so us_flow can boot
+    # the same runtime.
+    rt, http = _build(tmp_path, TRADER_MARKET="US")
+    with http:
+        assert rt.run_context.to_dict()["market"] == "US"
+
+
 def test_redacted_summary_has_no_secret(tmp_path):
     rt, http = _build(tmp_path)
     with http:

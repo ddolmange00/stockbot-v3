@@ -356,3 +356,33 @@ def test_elapsed_frac_uses_session_open_param():
     frac = session_elapsed_frac(now, p)
     assert frac is not None
     assert abs(frac - 60.0 / 390.0) < 1e-9
+
+
+# --- R6-C: optional holiday-calendar injection (default None = byte-identical) ---
+
+
+class _StubCalendar:
+    def __init__(self, verdict):  # bool | None
+        self._verdict = verdict
+        self.seen: list[str] = []
+
+    def is_open_day(self, yyyymmdd: str):
+        self.seen.append(yyyymmdd)
+        return self._verdict
+
+
+def test_elapsed_frac_calendar_none_byte_identical():
+    now = datetime(2026, 6, 4, 12, 15, tzinfo=_KST)
+    assert session_elapsed_frac(now, calendar=None) == session_elapsed_frac(now)
+
+
+def test_elapsed_frac_confirmed_holiday_none():
+    now = datetime(2026, 6, 4, 12, 15, tzinfo=_KST)  # Thu in-window
+    cal = _StubCalendar(False)
+    assert session_elapsed_frac(now, calendar=cal) is None
+    assert cal.seen == ["20260604"]
+
+
+def test_elapsed_frac_unknown_calendar_falls_back():
+    now = datetime(2026, 6, 4, 12, 15, tzinfo=_KST)
+    assert session_elapsed_frac(now, calendar=_StubCalendar(None)) == session_elapsed_frac(now)

@@ -112,6 +112,54 @@ def test_default_now_returns_bool():
     assert isinstance(is_kr_continuous_session(), bool)
 
 
+# --- R6-C: optional holiday-calendar injection (default None = weekday-only byte-identical) ---
+
+
+class _StubCalendar:
+    """Minimal TradingDayCalendar duck-type: fixed is_open_day verdict."""
+
+    def __init__(self, verdict):  # bool | None
+        self._verdict = verdict
+        self.seen: list[str] = []
+
+    def is_open_day(self, yyyymmdd: str):
+        self.seen.append(yyyymmdd)
+        return self._verdict
+
+
+def test_calendar_none_is_byte_identical_default():
+    # A trading weekday in-window: with no calendar and with calendar=None, verdict is True.
+    assert is_kr_continuous_session(_kst(2026, 5, 27, 12, 0)) is True
+    assert is_kr_continuous_session(_kst(2026, 5, 27, 12, 0), calendar=None) is True
+
+
+def test_calendar_confirmed_holiday_blocks_entry():
+    # Weekday, in-window, but the injected calendar says NOT an open day -> False.
+    cal = _StubCalendar(False)
+    assert is_kr_continuous_session(_kst(2026, 5, 27, 12, 0), calendar=cal) is False
+    assert cal.seen == ["20260527"]  # queried with YYYYMMDD (holiday_calendar format)
+
+
+def test_calendar_open_day_still_time_gated():
+    # is_open_day True does not bypass the time window: pre-open is still False.
+    cal_true = _StubCalendar(True)
+    assert is_kr_continuous_session(_kst(2026, 5, 27, 8, 59), calendar=cal_true) is False
+    assert is_kr_continuous_session(_kst(2026, 5, 27, 12, 0), calendar=cal_true) is True
+
+
+def test_calendar_unknown_falls_back_to_weekday_only():
+    # is_open_day None (API unavailable) must not fabricate a holiday -> weekday-only verdict.
+    cal_unknown = _StubCalendar(None)
+    assert is_kr_continuous_session(_kst(2026, 5, 27, 12, 0), calendar=cal_unknown) is True
+
+
+def test_calendar_not_queried_on_weekend():
+    # Weekend short-circuits before the calendar; no query wasted (parity with legacy).
+    cal = _StubCalendar(True)
+    assert is_kr_continuous_session(_kst(2026, 5, 30, 12, 0), calendar=cal) is False
+    assert cal.seen == []
+
+
 # --- is_expired: fail-safe in every input mode (Codex safety audit CRITICAL) ---
 # is_expired gates ENTRY only; it is called per-tick inside order_tick AFTER the protective-SELL
 # pass, so any raise here would crash the loop and freeze trailing stops. It must therefore NEVER

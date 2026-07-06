@@ -43,6 +43,11 @@ class TradeSide(StrEnum):
 class Market(StrEnum):
     KOSPI = "KOSPI"
     KOSDAQ = "KOSDAQ"
+    # US markets (us_flow 미장 독립 시스템). additive — 기존 KR 직렬화/파싱 무영향(미지 값은 여전히
+    # _parse_enum → UNKNOWN 폴백). 값 문자열 = 거래소 코드 대문자 동형.
+    NASDAQ = "NASDAQ"
+    NYSE = "NYSE"
+    AMEX = "AMEX"
     UNKNOWN = "UNKNOWN"  # 미매핑 — 날조 금지(원칙 A)
 
 

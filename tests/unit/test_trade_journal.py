@@ -109,6 +109,28 @@ def test_corrupt_nested_dicts_tolerant():
     assert oc.pnl is None
 
 
+# --- R6-B: Market enum US extension (additive; KR serialization unaffected) ---
+
+
+@pytest.mark.parametrize("name", ["NASDAQ", "NYSE", "AMEX"])
+def test_us_market_members_value_uppercase(name):
+    assert Market(name).value == name  # value string = uppercase exchange code
+
+
+@pytest.mark.parametrize("market", [Market.NASDAQ, Market.NYSE, Market.AMEX, Market.KOSPI])
+def test_us_market_round_trips_through_entry_snapshot(market):
+    entry = dataclasses.replace(_entry(), market=market)
+    back = EntrySnapshot.from_dict(entry.to_dict())
+    assert back.market is market
+
+
+def test_unknown_market_string_still_falls_back_to_unknown():
+    # A value outside every member still parses to UNKNOWN (fabrication guard preserved).
+    d = _entry().to_dict()
+    d["market"] = "SEHK_NOT_A_MEMBER"
+    assert EntrySnapshot.from_dict(d).market is Market.UNKNOWN
+
+
 def test_alpha_eligible_closed_clean():
     ct = ClosedTrade(entry=_entry(), status=TradeStatus.CLOSED, outcome=_outcome())
     assert ct.alpha_eligible is True

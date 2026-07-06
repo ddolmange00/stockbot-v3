@@ -27,9 +27,21 @@ from collections.abc import Iterable
 from datetime import date, datetime
 from datetime import time as dtime
 from enum import StrEnum
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 _KST = ZoneInfo("Asia/Seoul")
+
+
+class TradingDayCalendar(Protocol):
+    """개장일 판정 seam — ``engine.shared.kis.holiday_calendar.KrTradingCalendar`` 가 만족한다.
+
+    시각-기반 세션 판정(요일·시각만 보는 함수들)에 휴장일 인식을 옵션으로 주입하기 위한 구조적
+    타입. ``is_open_day`` 반환: True=개장 · False=휴장(확정) · None=모름(API 미지원/장애) →
+    소비자는 None 을 기존 요일-only 동작으로 fallback 한다(날조 금지, 원칙 A).
+    """
+
+    def is_open_day(self, yyyymmdd: str) -> bool | None: ...
 
 # Session boundaries (KST). NXT official + KRX continuous/auction.
 _NXT_PRE_OPEN = dtime(8, 0)          # NXT pre-market opens
@@ -46,6 +58,11 @@ _NXT_AFTER_CLOSE = dtime(20, 0)      # NXT after-market closes
 KR_CONTINUOUS_OPEN = _CONTINUOUS_OPEN        # 09:00 접속매매 시작(정규장 진입 윈도우 시작)
 KR_CONTINUOUS_CLOSE = _CONTINUOUS_CLOSE      # 15:20 접속매매 종료
 KR_SESSION_COMPLETE = _KRX_SESSION_COMPLETE  # 15:30 마감 동시호가 완료 = 당일 일봉 확정
+
+# KR 거래소 타임존 SSOT — 소비처가 ``ZoneInfo("Asia/Seoul")`` 을 리터럴로 재선언하지 않도록 공개
+# (리터럴 재선언 = 표기 드리프트 경로, 위 세션시각 SSOT와 동형). ``MARKET_TIMEZONES["KR"]`` 와
+# 동일 값(둘 다 "Asia/Seoul").
+KST = _KST
 
 
 class SessionPhase(StrEnum):
