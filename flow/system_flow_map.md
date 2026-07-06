@@ -392,7 +392,7 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 | F3 | live/shadow 이중 엔진 발산 — 🔶 판정식 8쌍 공통화 ✅(R3-s1 portfolio_gates·1,071케이스 byte-identical·2026-07-05)·잔여 = 입력 발산 3건(L1 daily 분모·L2 net/gross·L3 heat 집계 — 07 plan §R3 lock) | S2 | §4-A1 |
 | F4 | submit측 브로커 추상화 부재 | S2 | §4-A2 |
 | F5 | 학습 폐회로 미폐합 — 🔶 도구 완비(R4 캘리브레이션 리포트 생성기)+첫 실행 ✅(2026-07-06·전 전략 HOLD n<30)·실폐합 = 표본 후 첫 레지스트리 갱신 사이클(11 plan §④) | S2 | §4-A4 |
-| F6 | 단일시장 가정·KRW baking | S2 | §4-A5 |
+| F6 | 단일시장 가정·KRW baking — 스코프 재정의(§12 R6 행·2026-07-06): 커널-공유 표면(세션/캘린더/enum/market 파라미터)만 정화, KR-내부 `*_krw` 필드는 유지(US 는 독립 계약 — us_flow U2). risk_sizer `_V2_KR_TIER_FLOORS_KRW`(FX 1,400 각인)는 KR-내부라 무해·US 는 자체 테이블 | S2 | §4-A5 |
 | F7 | regime 이원화 잠복(kospi_regime vs dormant builder) + board MarketContext 입력 미전달 | S3 | 03 plan |
 | F8 | exit_reason breakeven/trail 미구분(cohort 편향) | S3 | 10 plan |
 | ~~F9~~ | ~~thesis_classifier 매핑 레지스트리 파생 밖~~ **✅ R1-③ 해소**(StrategySpec.thesis_type 파생·값 EQUAL AST 기계증명·커버 가드 4조건·2026-07-05) — 잔여 dead row 어휘 개정은 13 plan 백로그 | ~~S2~~ | 13 plan |
@@ -415,7 +415,7 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 | R3 | **결정핵 SSOT(§4-A1)** | shadow/live 미러 3종 공통 함수 추출(byte-identical 슬라이스) | 거동보존 기계증명 | 설계 Fable·구현 Opus·기계증명 Sonnet |
 | R4 | **학습 폐회로(§4-A4)** | cohort→prior 캘리브레이션 절차·factor_snapshot 판정 | 표본하한 | Opus |
 | R5 | **브로커 어댑터(§4-A2)** | submit Protocol·식별자 일반화·kis_order_client co-locate | order-path 최상 | 설계 Fable·구현 Opus |
-| R6 | **market 정화(§4-A5)** | 계약 통화중립·세션/틱 파라미터화 — KR byte-identical | 횡단 일괄(반쪽 금지) | 설계 Opus·기계작업 Sonnet |
+| R6 | **market 정화(§4-A5)** | **스코프 확정(2026-07-06 Fable 판정)**: ①세션/tz SSOT 우회 리터럴 소거 ②Market enum US additive ③weekday-only 3곳 캘린더 옵션 주입 ④live_boot market env 승격. **비-목표 = `*_krw` 565건 rename 기각**(두 시스템 데이터/계약 분리·공유 커널은 이미 스칼라-중립·rename 은 D7/저널 하위호환만 파괴 — US 계약은 U2 에서 신설). KR byte-identical | 횡단 일괄(반쪽 금지) | 설계 Fable·구현 Opus |
 | R7 | **운영 표면 정비(신설 2026-07-05)** | ①텔레그램 알림 재설계(현행 엉망 — owner 평가·다파일)·②대시보드 정비. 이번 감사 범위 밖(out_telegram/·dashboard/ 미감사) → **착수 시 상태 감사 선행** 후 재설계. AB-0005(Discord ops·예약 브리핑)와 합류 검토 | 없음(관측·통지 = trade-inert) | 감사 Opus·설계 Fable·구현 Opus·기계작업 Sonnet |
 | R8 | **us_flow 구축(§9)** | probe 5건 → us_flow stage 설계 → 스캐너→shadow → 주문경로(postmortem 요건) | R5·R6 선결 + probe | 설계 Fable·조사 Opus·구현 Opus |
 | R9 | **토스 실거래 승격 검토** | 토스 어댑터(R5 Protocol 구현)·rate/약관 실측 | shadow 성과 + 실자본 게이트(§10) | Fable |

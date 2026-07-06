@@ -122,12 +122,16 @@
    cross_side_pin_live_equals_shadow` — 동일 경제 상태에서 live compute_gross_exposure == shadow 인라인
    집계(브래킷 관측) 3자 일치 센티널 — 한쪽 집계 규약만 바뀌면 깨진다.
 
-### 입력-레벨 발산 3건 — 명시 lock (이번 슬라이스 무변경·해소는 별도 판단)
-| # | 발산 | 상태 |
+### 입력-레벨 발산 3건 — R3-s2 해소 스펙 (2026-07-06 owner 위임 "전부 진행" → 이론 판정 확정)
+| # | 발산 | 판정(이론 근거) |
 |---|---|---|
-| L1 | daily 분모: live=account_equity(변동) vs shadow=nominal 고정 | 기존 정책(shadow 고정명목) — R4-b 문맥 확인 후 owner 판단 |
-| L2 | daily realized: live=gross vs shadow=net(D2) | live 비용 배선(paper 경로 D2 동형)이 근본 — 가동 시 |
-| L3 | heat committed: live=managed만 vs shadow=+resting+plan leg | shadow 보수 방향·R2 검수 F1 주석 명시 — open_buys 포함 후속 |
+| L1 | daily 분모: live=account_equity(변동) vs shadow=nominal 고정 | **양측 = "그 날 첫 관측 평가자본 앵커"로 통일**. 일일 한도 표준 의미론 = start-of-day equity 대비 %(prop-firm/기관 daily drawdown 규약 — 장중 변동 분모는 자기참조적, 영구 고정 nominal 은 자기 장부와 날마다 괴리). live = 당일 첫 성공 소싱된 tot_evlu_amt 동결 · shadow = 당일 첫 게이트 평가 시점 eq_now 동결(tot_evlu_amt 가 미실현 포함 평가액이므로 eq_now 가 대칭 형상). 앵커·날짜는 durable(재시작 생존). 앵커 부재 시 기존 inert 의미 유지 |
+| L2 | daily realized: live=gross vs shadow=net(D2) | **live 도 D2 비용모델로 net 적립 — 근본 해소(데이터 게이트 아님)**: KR 비용 = 결정론(commission 양측 0.015%·매도 거래세 0.20% = KrCostModel SSOT). exit-fill 실현 시점에 shadow 와 **동일 순수함수**로 net 계산(이원화 금지 — shadow 의 realized_net 식을 cost_model 로 추출해 양측 공유). slippage_bps 미차감(shadow D2 동일 — live fill 가격에 실 슬리피지 내재) |
+| L3 | heat committed: live=managed만 vs shadow=+resting+plan leg | **live committed 에 open_buys(in-flight/resting BUY intent) 계획 리스크 편입**. 리스크 커밋 시점 = 제출 시점(체결 아님 — resting LIMIT 은 언제든 체결 가능). committed = Σ managed(qty_open×per_share_risk) + Σ open_buys((entry−stop)×qty). intent 가 stop/리스크를 미보유 시 제출 시점 값 각인(durable 직렬화+복원 포함). STATUS 백로그 "open_buys heat" 합류 |
+
+공유 규약(발산 아님·현행 유지 — 정직 기록): 분자의 unrealized 는 양측 모두 **entry 기준**(day-open
+기준 아님) → 오버나이트 스윙 보유분의 전일 손익이 당일 pnl% 에 섞인다. 양측 동형이라 미러 무결이며,
+"당일 순변동 기준 일일한도" 로의 의미 변경은 별도 owner 결정 항목(§관찰).
 
 ### 검증 게이트
 - **동결 클로저 EQUAL**: 양측 구식을 테스트에 verbatim 동결 → seeded 그리드(경계 0/inf/nan 포함)에서
