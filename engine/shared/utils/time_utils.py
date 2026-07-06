@@ -10,6 +10,7 @@ from engine.shared.market_data.market_session import (
 from engine.shared.market_data.market_session import (
     KR_CONTINUOUS_OPEN as _KR_CONTINUOUS_OPEN,
 )
+from engine.shared.market_data.market_session import TradingDayCalendar
 
 # A market's "trading date" is its CALENDAR date in the exchange's local timezone, not UTC.
 # KR opens 09:00 KST (00:00 UTC) and the scanner writes premarket candidates in the KST early
@@ -51,7 +52,9 @@ def market_trading_date(market: str, dt: datetime | None = None) -> str:
     return base.astimezone(tz).strftime("%Y-%m-%d")
 
 
-def is_kr_continuous_session(dt: datetime | None = None) -> bool:
+def is_kr_continuous_session(
+    dt: datetime | None = None, *, calendar: TradingDayCalendar | None = None
+) -> bool:
     """True if `dt` is within KRX continuous trading (Mon-Fri, 09:00-15:20 KST).
 
     ENTRY GATE ONLY. New entries are placed only during continuous competitive matching;
@@ -64,15 +67,20 @@ def is_kr_continuous_session(dt: datetime | None = None) -> bool:
     converted to KST first). A naive datetime raises rather than guessing a zone — an
     order gate must not run on an ambiguous wall clock.
 
-    PUBLIC HOLIDAYS are NOT handled here (no exchange calendar): on a KRX holiday the
-    broker rejects the order and the data-staleness gate halts entries. This predicate
-    only excludes weekends and out-of-window times.
+    PUBLIC HOLIDAYS: by default (``calendar=None``) NOT handled here (no exchange calendar) —
+    on a KRX holiday the broker rejects the order and the data-staleness gate halts entries;
+    this predicate then only excludes weekends and out-of-window times (byte-identical legacy).
+    When a ``calendar`` is injected, a confirmed non-open day (is_open_day False) returns False;
+    is_open_day None (unknown / API unavailable) falls back to the weekday-only verdict (원칙 A —
+    모름을 휴장으로 날조하지 않는다).
     """
     if dt is not None and dt.tzinfo is None:
         raise ValueError("is_kr_continuous_session requires a timezone-aware datetime")
     base = dt if dt is not None else utc_now()
     local = base.astimezone(ZoneInfo(MARKET_TIMEZONES["KR"]))
     if local.weekday() >= 5:  # Saturday (5) / Sunday (6): no session
+        return False
+    if calendar is not None and calendar.is_open_day(local.strftime("%Y%m%d")) is False:
         return False
     return _KR_CONTINUOUS_OPEN <= local.time() < _KR_CONTINUOUS_CLOSE
 

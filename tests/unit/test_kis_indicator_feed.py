@@ -239,6 +239,52 @@ def test_session_normalize_after_close_is_raw():
         http.close()
 
 
+# -- R6-C: optional holiday-calendar injection into _session_elapsed_frac (default None) --
+
+
+class _StubCalendar:
+    def __init__(self, verdict):  # bool | None
+        self._verdict = verdict
+        self.seen: list[str] = []
+
+    def is_open_day(self, yyyymmdd: str):
+        self.seen.append(yyyymmdd)
+        return self._verdict
+
+
+def test_session_elapsed_frac_calendar_none_byte_identical():
+    now = datetime(2026, 5, 29, 3, 15, tzinfo=UTC)  # mid-session
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now)
+    try:
+        assert feed._session_elapsed_frac(calendar=None) == feed._session_elapsed_frac()
+        assert feed._session_elapsed_frac() == 0.5  # 195 min / 390 (byte-identical compute)
+    finally:
+        http.close()
+
+
+def test_session_elapsed_frac_confirmed_holiday_none():
+    now = datetime(2026, 5, 29, 3, 15, tzinfo=UTC)  # Fri in-window (KST 12:15)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now)
+    try:
+        cal = _StubCalendar(False)
+        assert feed._session_elapsed_frac(calendar=cal) is None
+        assert cal.seen == ["20260529"]
+    finally:
+        http.close()
+
+
+def test_session_elapsed_frac_unknown_calendar_falls_back():
+    now = datetime(2026, 5, 29, 3, 15, tzinfo=UTC)
+    transport, _ = _router(daily=_daily_payload(_COMPLETED))
+    feed, http = _feed(transport, now=now)
+    try:
+        assert feed._session_elapsed_frac(calendar=_StubCalendar(None)) == 0.5
+    finally:
+        http.close()
+
+
 def test_session_normalize_weekend_is_raw():
     # Saturday 12:00 KST -> no normalization -> raw 1.0
     now = datetime(2026, 5, 30, 3, 0, tzinfo=UTC)

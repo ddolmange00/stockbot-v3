@@ -29,7 +29,12 @@ from datetime import datetime, time
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, KR_SESSION_COMPLETE
+from engine.shared.market_data.market_session import (
+    KR_CONTINUOUS_CLOSE,
+    KR_CONTINUOUS_OPEN,
+    KR_SESSION_COMPLETE,
+    TradingDayCalendar,
+)
 from engine.shared.utils.time_utils import MARKET_TIMEZONES
 
 _KST = ZoneInfo(MARKET_TIMEZONES["KR"])
@@ -57,7 +62,7 @@ class IntradayParams:
     # --- regular session window (KST) — UN after/pre bars are excluded by these bounds ---
     session_open: time = KR_CONTINUOUS_OPEN      # canonical SSOT(market_session.py)
     session_close: time = KR_SESSION_COMPLETE    # full-day cutoff for turnover/VWAP (closing auction included)
-    continuous_close: time = time(15, 20)  # continuous auction ends 15:20 (time_utils.is_kr_continuous_session)
+    continuous_close: time = KR_CONTINUOUS_CLOSE  # 15:20 접속매매 종료 SSOT(market_session.py)
     orb_range_end: time = time(9, 15)    # V2 _RANGE_END_HHMM="09:15": first 15 min = opening range
 
     # --- ORB (V2 orb_breakout.py) ---
@@ -296,17 +301,27 @@ def compute_vwap(
 # 3. RVOL intraday pace (kis_indicator_feed.session_normalize parity)
 # --------------------------------------------------------------------------- #
 
-def session_elapsed_frac(now: datetime, params: IntradayParams | None = None) -> float | None:
+def session_elapsed_frac(
+    now: datetime,
+    params: IntradayParams | None = None,
+    *,
+    calendar: TradingDayCalendar | None = None,
+) -> float | None:
     """Fraction of the KR regular session elapsed at ``now``, or None outside it.
 
     None on weekends and before the open / at-or-after the close = "do not normalize"
     (kis_indicator_feed parity). ⚠️ Outside the regular session — including NXT pre/after
     on a UN feed — this returns None, so ``compute_rvol_pace`` leaves RVOL un-normalized
     rather than dividing by a regular-session fraction that does not apply (design §3 caveat).
+
+    ``calendar`` (default None = 요일-only, byte-identical): 제공 시 확정 휴장일(is_open_day
+    False)이면 None. is_open_day None(모름)은 기존 요일-only 동작으로 fallback(날조 금지).
     """
     p = params or IntradayParams()
     now_kst = now.astimezone(_KST)
     if now_kst.weekday() >= 5:
+        return None
+    if calendar is not None and calendar.is_open_day(now_kst.strftime("%Y%m%d")) is False:
         return None
     if not (p.session_open <= now_kst.time() < p.session_close):
         return None

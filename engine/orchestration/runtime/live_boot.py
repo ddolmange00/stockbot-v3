@@ -46,8 +46,11 @@ from v3_trader.execution.kis_config import KisConfig, from_settings
 
 __all__ = ["LiveRuntime", "QuoteStack", "build_live_runtime", "build_quote_stack"]
 
-# 5D market is KR-cash, long-only. US is a future market on the same seam.
-_MARKET = "KR"
+# 5D market is KR-cash, long-only. US is a future market on the same seam — the run's home
+# market system is env-driven (``TRADER_MARKET``, domain = run_context.KNOWN_MARKETS {"KR","US"})
+# so us_flow can boot the same runtime. Default "KR" keeps current behavior byte-identical when
+# the env is unset; an out-of-domain value fails closed in build_run_context (RunContextError).
+_DEFAULT_MARKET = "KR"
 _BROKER = "kis_paper"
 
 
@@ -193,7 +196,7 @@ def build_live_runtime(
         run_id=run_id,
         broker=_BROKER,
         account_no=config.account_no,
-        market=_MARKET,
+        market=settings.get("TRADER_MARKET", _DEFAULT_MARKET) or _DEFAULT_MARKET,
         source=RunSource.ORCHESTRATOR,
     )
 

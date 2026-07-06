@@ -45,7 +45,11 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from engine.shared.indicators import avg_volume, wilder_atr
-from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, KR_SESSION_COMPLETE
+from engine.shared.market_data.market_session import (
+    KR_CONTINUOUS_OPEN,
+    KR_SESSION_COMPLETE,
+    TradingDayCalendar,
+)
 from engine.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now
 from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 from v3_trader.execution.kis_daily_records import DailyBar, parse_daily_bars
@@ -159,7 +163,7 @@ class KisIndicatorFeed:
                 rvol = rvol / max(_ELAPSED_FRAC_FLOOR, frac)
         return rvol if math.isfinite(rvol) else None
 
-    def _session_elapsed_frac(self) -> float | None:
+    def _session_elapsed_frac(self, *, calendar: TradingDayCalendar | None = None) -> float | None:
         """Fraction of the KR regular session elapsed now, or None outside it (raw RVOL).
 
         None on weekends and before the open / at-or-after the close means "do not normalize"
@@ -167,13 +171,22 @@ class KisIndicatorFeed:
         does not apply (and entries are session-gated anyway). Within the session the fraction is
         ``min(1.0, elapsed_minutes / 390)``; the divide-side floor (_ELAPSED_FRAC_FLOOR) caps the
         early-session amplification.
+
+        ``calendar`` (default None = 요일-only, byte-identical): 제공 시 확정 휴장일(is_open_day
+        False)이면 None. is_open_day None(모름)은 기존 요일-only 동작으로 fallback(날조 금지).
         """
         now_kst = self._now_fn().astimezone(_KST)
         if now_kst.weekday() >= 5:  # weekend
             return None
+        if calendar is not None and calendar.is_open_day(now_kst.strftime("%Y%m%d")) is False:
+            return None
         if not (_SESSION_OPEN <= now_kst.time() < _SESSION_CLOSE):
             return None
-        elapsed_min = max(1.0, (now_kst.hour - 9) * 60 + now_kst.minute)
+        # Minutes since the regular-session open (_SESSION_OPEN = KR_CONTINUOUS_OPEN SSOT, not a
+        # hard-coded 9 — self-consistency with the session bounds above; parity with intraday_signals).
+        open_min = _SESSION_OPEN.hour * 60 + _SESSION_OPEN.minute
+        now_min = now_kst.hour * 60 + now_kst.minute
+        elapsed_min = max(1.0, now_min - open_min)
         return min(1.0, elapsed_min / _SESSION_MINUTES)
 
     # -- baseline cache ------------------------------------------------------------

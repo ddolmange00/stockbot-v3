@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from engine.shared.market_data.market_session import (
+    KST,
     ScanProfile,
     SessionPhase,
     latest_completed_session,
     resolve_scan_profile,
     session_phase,
 )
+from engine.shared.utils.time_utils import MARKET_TIMEZONES
 
 UTC = timezone.utc  # noqa: UP017
 
@@ -120,3 +123,15 @@ def test_latest_empty_trading_days_none():
 def test_latest_naive_raises():
     with pytest.raises(ValueError, match="timezone-aware"):
         latest_completed_session(datetime(2026, 6, 4, 16, 0), _DAYS)
+
+
+# --- R6-A: public KST tz SSOT (consumers import instead of re-declaring ZoneInfo) ---
+
+
+def test_public_kst_equals_asia_seoul():
+    assert ZoneInfo("Asia/Seoul") == KST
+
+
+def test_public_kst_matches_market_timezones_kr():
+    # The value consumers were re-declaring as ZoneInfo(MARKET_TIMEZONES["KR"]).
+    assert ZoneInfo(MARKET_TIMEZONES["KR"]) == KST
