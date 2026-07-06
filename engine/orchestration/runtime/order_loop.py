@@ -3236,7 +3236,7 @@ def _tick_entry(
             trading_date=trading_date,
             cumulative_drawdown_pct=cumulative_drawdown_pct,
             gross_exposure_krw=gross_krw,
-            open_risk_krw=open_risk_krw,  # R2-b: 틱-상수 committed open-risk(managed 순회)
+            open_risk_krw=open_risk_krw,  # R2-b committed open-risk — F-1: 같은 틱 제출분으로 성장(루프 하단 grow)
             # C8: live equity 소싱 실패(live_equity=None) + 양수 fallback이면 신규 진입 PAUSE. 같은
             # equity_stale가 위 C8 CRITICAL alert도 발화 → alert(가시성) + block(리스크 제거) 단일 소스.
             equity_source_stale=equity_stale,
@@ -3256,6 +3256,15 @@ def _tick_entry(
         # NEXT candidate this tick is still bounded by MAX_POSITIONS (Codex must-fix). Monotonic within
         # the tick (fills are deferred to a later reconcile, so open_buys only grows here).
         committed_open |= set(ledger.open_buys)
+        # 통합검수 F-1(2026-07-06·S2): heat 분자도 같은 틱 제출분으로 성장시킨다 — MAX_POSITIONS
+        # (committed_open)·gross(매 이터레이션 재계산)와 동형 grow. 이게 없으면 같은 틱의 후보 N개가
+        # 전원 "기존 committed + 자기 리스크"만 보고 통과해 heat cap 을 합산 초과(R3-s2 L3 의
+        # "커밋 시점 = 제출 시점" 취지와 자기모순·다음 틱 자기치유였던 bounded 갭을 원천 폐쇄).
+        open_risk_krw = sum(p.qty_open * p.per_share_risk for p in managed.values()) + sum(
+            max(0.0, intent.commit_price - intent.stop_loss) * intent.qty
+            for intent in ledger.open_buys.values()
+            if intent.commit_price is not None and math.isfinite(intent.commit_price)
+        )
 
     # Surface stale-scan state: candidates are loaded once at boot and frozen, so they expire as the
     # day runs on. A per-symbol DEBUG line is invisible at INFO and repeats every tick for the same

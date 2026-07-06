@@ -151,6 +151,11 @@ def build_trade_plan(
     if entry_raw is None or archetype is None:
         return TradePlan(None, None, None, None, None)  # 진입 앵커 부재 → 전 시나리오 None(연쇄)
     entry = float(round_to_kr_tick(entry_raw, "nearest"))
+    # 통합검수 F-2(2026-07-06·latent): entry_raw<0.5 면 nearest 라운딩이 0.0 — stop/target 은
+    # post-round 양수 가드가 기존재하나 entry 는 무가드였다(scenario_entry positive-finite 스키마와
+    # 충돌 = 16:10 사고 동일 기전). 실가격 유래 레벨로는 도달 불가(KRX 최소 호가 1원)·방어심층.
+    if entry <= 0.0:
+        return TradePlan(None, None, None, None, None)
     basis = _ARCHETYPE_BASIS[archetype]
 
     # 손절 = 지지 하단 - K x ATR(매수 손절은 보수적으로 내림). watcher zone override의 support_floor

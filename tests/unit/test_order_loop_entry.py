@@ -1132,3 +1132,31 @@ def test_pullback_limit_entry_rejected_when_no_strategy_id(tmp_path, monkeypatch
     assert report.orders_submitted == 0
     # no resting LIMIT registered anywhere — OSM empty, no open-buy intent recorded
     assert len(rt.observe.osm.all_orders()) == 0
+
+
+def test_same_tick_multi_candidate_cannot_stack_past_heat_cap(tmp_path):
+    """통합검수 F-1(2026-07-06·S2): heat 분자가 틱-상수면 같은 틱의 후보 N개가 전원 "기존 committed
+    + 자기 리스크"만 보고 통과해 cap 을 합산 초과한다. 수정 = 제출마다 open_buys 기반 재계산
+    (MAX_POSITIONS committed_open·gross 재계산과 동형 grow). 캡은 첫 후보의 실계획 리스크에서
+    파생(x1.5 — 1개는 들어가고 2개는 초과)해 픽스처 기하에 비의존."""
+    # 1) 계측 런: 후보 1개를 느슨한 캡으로 통과시켜 실계획 리스크를 intent 에서 읽는다.
+    runtime, rt = _heat_rt(tmp_path, heat_pct=50.0)
+    probe_ledger = LoopLedger()
+    order_tick(runtime, rt, {}, candidates=[_candidate("005930")],
+               account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=probe_ledger)
+    intent = probe_ledger.open_buys["005930"]
+    per_risk = (intent.commit_price - intent.stop_loss) * intent.qty
+    assert per_risk > 0
+
+    # 2) 본 런: 캡 = 1.5x 단일 리스크 → 1번째 통과·2번째는 grow 된 분자에 막혀야 한다.
+    cap_pct = per_risk * 1.5 / _EQUITY * 100.0
+    runtime2, rt2 = _heat_rt(tmp_path, heat_pct=cap_pct)
+    ledger = LoopLedger()
+    report = order_tick(
+        runtime2, rt2, {}, candidates=[_candidate("005930"), _candidate("000660")],
+        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
+    )
+    assert report.orders_submitted == 1  # 틱-상수였다면 2가 나왔다(합산 초과 재현)
+    blocked = report.submissions["000660"]
+    assert blocked.submitted is False
+    assert "heat" in (blocked.reason or "").lower()

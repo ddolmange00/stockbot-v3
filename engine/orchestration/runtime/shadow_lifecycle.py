@@ -578,6 +578,13 @@ class ShadowBook:
             "orb_low": candidate.key_levels.orb_low,
             "orb_high_15m": candidate.key_levels.orb_high_15m,
             "orb_low_15m": candidate.key_levels.orb_low_15m,
+            # 통합검수 퀀트-F1(2026-07-06): S08 catalyst 유형/age 진입 시점 동결 — 없으면 S08 plan 이
+            # 선언한 소비자("CATALYST_* 유형별 net-R cohort")가 저널에서 유형을 못 본다(4단 계보 단절·
+            # F13-j 동형). 스캔 시점 확정값 = look-ahead-safe. 부재 = None(honest).
+            "catalyst_type": next(
+                (v for v in candidate.engine_votes if v.startswith("CATALYST_")), None
+            ),
+            "catalyst_age_sec": candidate.key_levels.catalyst_age_sec,
         }
 
     def consider_entry(
