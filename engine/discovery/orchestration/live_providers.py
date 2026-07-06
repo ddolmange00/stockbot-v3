@@ -23,6 +23,7 @@ from engine.discovery.providers.kis_order_book_provider import KisOrderBookProvi
 from engine.discovery.providers.kis_quote_feed import build_quote_client
 from engine.discovery.providers.kis_stock_status_provider import KisStockStatusProvider
 from engine.discovery.providers.krx_bar_provider import KrxBarProvider
+from engine.discovery.providers.krx_board_context import KrxBoardContextProvider
 from engine.discovery.providers.krx_breadth_provider import KrxMarketBreadthProvider
 from engine.discovery.providers.krx_factor_provider import KrxFactorMomentumProvider
 from engine.discovery.providers.krx_rs_provider import KrxRsRatingProvider
@@ -224,6 +225,19 @@ def build_market_breadth_provider(
     fetch 없음(전종목 스냅샷 1회/서브마켓 = sector RS와 동형, rate-limit 가벼움) → daily profile에서
     주입. 데이터 부재/소표본은 provider 내부서 None으로 흡수(orchestrator가 omit). authed KRX 선행."""
     return KrxMarketBreadthProvider(latest_completed_date, market=market)
+
+
+def build_board_context_provider(
+    *, latest_completed_date: str, market: str = "KR"
+) -> KrxBoardContextProvider:
+    """라이브 KRX board-context provider(flow/03 F7-A, daily profile) — build_market_context 입력.
+
+    KOSPI/KOSDAQ 지수 일봉(pykrx get_index_ohlcv_by_date, keyless) + 시장-level 투자자 순매수
+    (get_market_trading_value_by_date, keyless)를 최신 완료 세션 앵커로 조립 → board별 trend/
+    volatility/kr_flow **soft cohort** sub-state(랭킹·게이트 무영향·trade-inert). breadth 처럼 스캔당
+    1회 소비(orchestrator가 board별 index/flow 각 1콜, lazy). authed KRX 선행(build_live_provider).
+    fetch 실패/결손은 provider 내부서 None fail-soft(스캔 무중단 — breadth 동형). market="KR"만 지원."""
+    return KrxBoardContextProvider(latest_completed_date, market=market)
 
 
 def _shared_quote_client_or_none(settings: Settings) -> KisReadOnlyClient | None:

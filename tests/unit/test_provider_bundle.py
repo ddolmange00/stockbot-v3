@@ -15,6 +15,7 @@ def test_as_run_scan_kwargs_maps_each_field_to_its_provider_kwarg() -> None:
         intraday="IN", order_book="OB", sector_rs="SR", rs_rating="RR",
         fundamentals="FU", disclosure="DI", credit="CR", broker="BR",
         residual_momentum="RM", dynamic_momentum="DM", market_breadth="MB",
+        board_context="BC",
     )
     assert bundle.as_run_scan_kwargs() == {
         "supply_provider": "SUP",
@@ -33,6 +34,7 @@ def test_as_run_scan_kwargs_maps_each_field_to_its_provider_kwarg() -> None:
         "residual_momentum_provider": "RM",
         "dynamic_momentum_provider": "DM",
         "market_breadth_provider": "MB",
+        "board_context_provider": "BC",
     }
 
 
@@ -40,7 +42,7 @@ def test_unset_providers_resolve_to_none() -> None:
     """An empty bundle splats every provider as None — identical to today's defaulted kwargs (so a
     call site that didn't pass supply/short before still effectively passes None)."""
     kwargs = ScannerProviderBundle().as_run_scan_kwargs()
-    assert len(kwargs) == 16
+    assert len(kwargs) == 17
     assert all(v is None for v in kwargs.values())
 
 

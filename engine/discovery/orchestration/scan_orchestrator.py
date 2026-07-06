@@ -34,6 +34,7 @@ from engine.discovery.gates.data_quality_gate import check_quality
 from engine.discovery.gates.stock_status import StockStatus
 from engine.discovery.gates.universe_filter import filter_universe
 from engine.discovery.providers.krx_universe import UniverseParams
+from engine.market_context.board_context import BoardContextProvider
 from engine.market_context.market_context_builder import build_market_context
 from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
 from engine.measurement.first5m_volume import (
@@ -190,6 +191,7 @@ def run_scan(
     residual_momentum_provider: ResidualMomentumProvider | None = None,
     dynamic_momentum_provider: DynamicMomentumProvider | None = None,
     market_breadth_provider: MarketBreadthProvider | None = None,
+    board_context_provider: BoardContextProvider | None = None,
     thesis_store: WatchlistStore | None = None,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
@@ -465,8 +467,24 @@ def run_scan(
             snap = market_breadth_provider.get_market_breadth()
             if snap is not None:
                 breadth_health = snap.health
+                # flow/03 F7-A: drive the board sub-states live. The provider methods are fail-soft
+                # (return None, never raise), so a board fetch failure leaves that sub-state None and
+                # NEVER loses the breadth cohort. board_context_provider=None → all four inputs None
+                # → build_market_context output is byte-identical to the breadth-only stage.
+                kospi_bars = kosdaq_bars = kospi_flow = kosdaq_flow = None
+                if board_context_provider is not None:
+                    kospi_bars = board_context_provider.get_index_bars("KOSPI")
+                    kosdaq_bars = board_context_provider.get_index_bars("KOSDAQ")
+                    kospi_flow = board_context_provider.get_investor_flow("KOSPI")
+                    kosdaq_flow = board_context_provider.get_investor_flow("KOSDAQ")
                 market_context_dict = build_market_context(
-                    snap, asof_session=trading_date, computed_at_utc=now_iso or utc_now_iso()
+                    snap,
+                    asof_session=trading_date,
+                    computed_at_utc=now_iso or utc_now_iso(),
+                    kospi_index_bars=kospi_bars,
+                    kosdaq_index_bars=kosdaq_bars,
+                    kospi_flow_days=kospi_flow,
+                    kosdaq_flow_days=kosdaq_flow,
                 ).to_dict()
                 log.info(
                     "market_breadth_regime",

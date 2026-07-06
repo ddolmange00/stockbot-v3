@@ -849,6 +849,118 @@ def test_market_context_in_provenance_byte_identical_candidates(tmp_path: Path):
     assert data_yes["provenance"]["market_regime"] == "STRONG"
 
 
+def _rising_index_bars(n: int = 300) -> list[DailyBar]:
+    """꾸준한 상승추세 완료 지수봉 n개 → compute_trend_state bull(≥264봉)."""
+    import datetime as _dt
+    bars, p = [], 2000.0
+    for i in range(n):
+        o, c = p, p + 2.0
+        d = (_dt.date(2024, 1, 1) + _dt.timedelta(days=i)).strftime("%Y%m%d")
+        bars.append(DailyBar(date=d, open=o, high=max(o, c) * 1.008, low=min(o, c) * 0.992,
+                             close=c, volume=1_000_000.0))
+        p = c
+    return bars
+
+
+def _accum_flow_days(n: int = 20) -> list[InvestorFlowDay]:
+    """외인 최신일 스파이크 → compute_kr_flow_state foreign_accum(z20 > 1)."""
+    import datetime as _dt
+    out = []
+    for i in range(n):
+        f = 1000.0 if i == n - 1 else 0.0
+        d = (_dt.date(2024, 1, 1) + _dt.timedelta(days=i)).strftime("%Y%m%d")
+        out.append(InvestorFlowDay(date=d, foreign_net=f, inst_net=0.0))
+    return out
+
+
+def _strong_snap():
+    from engine.market_context.market_breadth import MarketBreadthSnapshot
+    return MarketBreadthSnapshot(
+        advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
+        top_n_concentration_pct=20.0, member_count=40, health="STRONG",
+        is_bullish=True, is_bearish=False,
+    )
+
+
+class _Breadth:
+    def __init__(self, snap):
+        self._snap = snap
+
+    def get_market_breadth(self):
+        return self._snap
+
+
+def test_board_context_fills_market_context_substates(tmp_path: Path):
+    """flow/03 F7-A: board_context_provider 주입 → provenance.market_context 의 board sub-state
+    (trend/volatility/kr_flow)가 실입력으로 채워지고 confidence 상승. candidate body 는 무접촉(trade-inert)."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    bars = _rising_index_bars()
+    flow = _accum_flow_days()
+
+    class _Board:
+        def get_index_bars(self, board):
+            return bars
+
+        def get_investor_flow(self, board):
+            return flow
+
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_Breadth(_strong_snap()),
+        board_context_provider=_Board(),
+    )
+    mc = read_json(rep.path)["provenance"]["market_context"]
+    assert mc["kospi"]["trend_state"] == "bull"
+    assert mc["kospi"]["volatility_state"] is not None
+    assert mc["kospi"]["composite_regime"].startswith("bull_")
+    assert mc["kospi"]["kr_flow_state"] == "foreign_accum"
+    assert mc["kospi"]["confidence"] > 1.0 / 7  # breadth 1 + trend + vol + flow
+    assert mc["data_sources"].get("index_regime") == "krx_index_ohlcv"
+    assert mc["data_sources"].get("investor_flow") == "krx_investor_flow"
+
+    # candidate body 는 board_context 유무와 무관하게 byte-identical (market_context = provenance-only)
+    rep_no = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_Breadth(_strong_snap()),
+    )
+    assert read_json(rep.path)["candidates"] == read_json(rep_no.path)["candidates"]
+
+
+def test_board_context_none_market_context_byte_identical(tmp_path: Path):
+    """board_context_provider 미주입 → market_context 는 breadth-only 단계와 byte-identical(랭킹-inert)."""
+    provider = FakeProvider({"005930": _bar("005930")})
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_Breadth(_strong_snap()),
+    )
+    mc = read_json(rep.path)["provenance"]["market_context"]
+    assert mc["kospi"]["trend_state"] is None
+    assert mc["kospi"]["kr_flow_state"] is None
+    assert "index_regime" not in mc["data_sources"]
+    assert "investor_flow" not in mc["data_sources"]
+
+
+def test_board_context_fetch_failure_keeps_breadth(tmp_path: Path):
+    """board provider 가 fail-soft(None) 이면 breadth cohort 는 그대로 살아있다(스캔 무중단)."""
+    provider = FakeProvider({"005930": _bar("005930")})
+
+    class _DeadBoard:
+        def get_index_bars(self, board):
+            return None
+
+        def get_investor_flow(self, board):
+            return None
+
+    rep = run_scan(
+        provider, "KR", "PREMARKET", TDATE, tmp_path,
+        market_breadth_provider=_Breadth(_strong_snap()),
+        board_context_provider=_DeadBoard(),
+    )
+    mc = read_json(rep.path)["provenance"]["market_context"]
+    assert mc["kospi"]["breadth_state"] == "broad_strength"  # breadth intact
+    assert mc["kospi"]["trend_state"] is None                 # board sub-states honest-None
+
+
 def test_no_breadth_provider_no_breadth_tag(tmp_path: Path):
     provider = FakeProvider({"005930": _bar("005930")})
     rep = run_scan(provider, "KR", "PREMARKET", TDATE, tmp_path)

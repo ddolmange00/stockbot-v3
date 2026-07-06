@@ -30,6 +30,7 @@ from engine.discovery.gates.cheap_scout_runner import (
 )
 from engine.discovery.orchestration.live_providers import (
     _shared_quote_client_or_none,
+    build_board_context_provider,
     build_broker_provider,
     build_credit_provider,
     build_disclosure_provider,
@@ -58,6 +59,7 @@ from engine.discovery.providers.krx_universe import (
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     UniverseParams,
 )
+from engine.market_context.board_context import BoardContextProvider
 from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
 from engine.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
 from engine.measurement.reject_tracker.models import RejectRecord
@@ -237,6 +239,7 @@ def run_scan_once(
     residual_momentum_provider: ResidualMomentumProvider | None = None,
     dynamic_momentum_provider: DynamicMomentumProvider | None = None,
     market_breadth_provider: MarketBreadthProvider | None = None,
+    board_context_provider: BoardContextProvider | None = None,
     thesis_store: WatchlistStore | None = None,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
@@ -313,6 +316,7 @@ def run_scan_once(
         residual_momentum_provider=residual_momentum_provider,
         dynamic_momentum_provider=dynamic_momentum_provider,
         market_breadth_provider=market_breadth_provider,
+        board_context_provider=board_context_provider,
         thesis_store=thesis_store,
         universe_params=universe_params,
         scout_rvol_min=scout_rvol_min,
@@ -811,6 +815,18 @@ def execute_live_scan(
         else None
     )
 
+    # flow/03 F7-A board sub-state inputs (KOSPI/KOSDAQ index bars + market investor flow): scan-level
+    # SOFT cohort context feeding build_market_context, same daily-profile gating as breadth (index/
+    # flow are daily-cadence; index/flow keyless pykrx, one call per board). Non-KR → None. Feeds the
+    # trend/volatility/kr_flow provenance axes ONLY (trade-inert — no gate, no ranking weight).
+    board_context_provider = (
+        build_board_context_provider(latest_completed_date=latest_yyyymmdd, market=market)
+        if profile in (ScanProfile.PREMARKET_DAILY, ScanProfile.CLOSE_REVIEW)
+        and latest_yyyymmdd is not None
+        and market == "KR"
+        else None
+    )
+
     # P2-5: soft-신호 provider(fundamentals/credit/status)가 공유할 단일 quote client.
     # INTRADAY_HOT이면 이미 auth-probed인 분봉 client를 재사용(OBI/거래원과 동일 패턴),
     # daily profile이면 1회 soft 조립 — 이전엔 빌더마다 별도 client(=별도 limiter)가 생겨
@@ -880,6 +896,7 @@ def execute_live_scan(
         residual_momentum=factor_momentum_provider,
         dynamic_momentum=factor_momentum_provider,
         market_breadth=market_breadth_provider,
+        board_context=board_context_provider,
     ).as_run_scan_kwargs()
 
     if capture_rejects:

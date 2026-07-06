@@ -11,7 +11,7 @@ BEHAVIOR-INVARIANT BY CONSTRUCTION: ``as_run_scan_kwargs()`` returns the SAME ``
 current defaulted kwargs resolve. ``run_scan`` / ``run_scan_once`` are NOT changed; only the call
 sites swap their repeated provider kwargs for ``**bundle.as_run_scan_kwargs()``.
 
-SCOPE: the 16 providers ``run_scan_once`` accepts (the set ``execute_live_scan`` threads). It
+SCOPE: the 17 providers ``run_scan_once`` accepts (the set ``execute_live_scan`` threads). It
 intentionally OMITS ``foreign_member_provider`` (run_scan_once has no such param; it is never wired
 in the live path) so the same bundle splats cleanly into BOTH the run_scan_once and the direct
 run_scan call. ``daily_history`` is included (the live path passes the BarProvider as the daily-
@@ -28,6 +28,7 @@ from engine.discovery.orchestration.scan_orchestrator import (
     DailyHistoryProvider,
     StockStatusProvider,
 )
+from engine.market_context.board_context import BoardContextProvider
 from engine.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
@@ -66,11 +67,12 @@ class ScannerProviderBundle:
     residual_momentum: ResidualMomentumProvider | None = None
     dynamic_momentum: DynamicMomentumProvider | None = None
     market_breadth: MarketBreadthProvider | None = None
+    board_context: BoardContextProvider | None = None
 
     def as_run_scan_kwargs(self) -> dict[str, Any]:
         """The exact ``*_provider`` keyword arguments ``run_scan`` / ``run_scan_once`` accept.
 
-        Field name → ``<name>_provider`` kwarg. Returns ALL 16 (None for unset) so the result is
+        Field name → ``<name>_provider`` kwarg. Returns ALL 17 (None for unset) so the result is
         identical to today's explicit per-provider passing (where an omitted kwarg defaults None).
         """
         return {
@@ -90,4 +92,5 @@ class ScannerProviderBundle:
             "residual_momentum_provider": self.residual_momentum,
             "dynamic_momentum_provider": self.dynamic_momentum,
             "market_breadth_provider": self.market_breadth,
+            "board_context_provider": self.board_context,
         }
