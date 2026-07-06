@@ -120,6 +120,9 @@ def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
     cid = settings.get("NAVER_CLIENT_ID", "")
     sec = settings.get("NAVER_CLIENT_SECRET", "")
     if not cid or not sec:
+        # honest 가시화(2026-07-06 S08): 키 부재 = 뉴스 velocity·catalyst_age_sec 무생산 →
+        # EVENT_CONTINUATION 자격/catalyst_confirm 게이트가 전 경로 무발동(정상·data-honest).
+        log.warning("news_velocity: NAVER 키 부재 — 뉴스 태그·catalyst 인프라 omit(S08 무발동)")
         return None
     return NaverNewsProvider(cid, sec)
 

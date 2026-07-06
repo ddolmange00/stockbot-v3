@@ -99,6 +99,28 @@ def test_window_hours_must_be_positive():
         compute_news_velocity([], NOW, NewsVelocityParams(window_hours=0.0))
 
 
+def test_latest_pub_date_and_title_from_newest_in_window():
+    # newest-first 아니어도 max(pub_date)로 최신 기사 확정.
+    older = NewsArticleRow(pub_date=NOW - timedelta(minutes=90), title="오래된 기사")
+    newest = NewsArticleRow(pub_date=NOW - timedelta(minutes=10), title="최신 기사")
+    sig = compute_news_velocity([older, newest], NOW, NewsVelocityParams(window_hours=3.0))
+    assert sig.latest_pub_date == newest.pub_date
+    assert sig.latest_title == "최신 기사"
+
+
+def test_latest_none_when_empty_window():
+    sig = compute_news_velocity([], NOW)
+    assert sig.latest_pub_date is None
+    assert sig.latest_title is None
+
+
+def test_latest_title_empty_becomes_none():
+    art = NewsArticleRow(pub_date=NOW - timedelta(minutes=10), title="")
+    sig = compute_news_velocity([art], NOW, NewsVelocityParams(window_hours=3.0))
+    assert sig.latest_pub_date is not None
+    assert sig.latest_title is None  # 빈 표제 → None(honest)
+
+
 # ---------------------------------------------------------------------------
 # parse_news_articles
 # ---------------------------------------------------------------------------
@@ -144,6 +166,18 @@ def test_parse_naive_result_skipped():
 
 def test_parse_empty_items():
     assert parse_news_articles([]) == []
+
+
+def test_parse_extracts_title():
+    items = [{"title": "삼성전자 실적 발표", "pubDate": "Tue, 02 Jun 2026 22:00:00 +0900"}]
+    result = parse_news_articles(items)
+    assert result[0].title == "삼성전자 실적 발표"
+
+
+def test_parse_missing_title_becomes_empty():
+    items = [{"pubDate": "Tue, 02 Jun 2026 22:00:00 +0900"}]  # no title key
+    result = parse_news_articles(items)
+    assert result[0].title == ""
 
 
 # ---------------------------------------------------------------------------
@@ -203,15 +237,49 @@ def test_fetch_empty_items():
 
 def test_vote_qualifies_returns_tag():
     sig = NewsVelocitySignal(velocity_per_hour=10.0, articles_in_window=30, qualifies=True)
-    vote = news_velocity_vote(sig)
+    vote = news_velocity_vote(sig, NOW)
     assert vote is not None
     assert TAG_NEWS_VELOCITY in vote.votes
     assert vote.family_scores == {}
 
 
-def test_vote_not_qualifies_returns_none():
+def test_vote_not_qualifies_no_catalyst_returns_none():
+    # surge 미달 + latest_pub_date 부재(스탬프할 촉매 없음) → None(omit).
     sig = NewsVelocitySignal(velocity_per_hour=1.0, articles_in_window=3, qualifies=False)
-    assert news_velocity_vote(sig) is None
+    assert news_velocity_vote(sig, NOW) is None
+
+
+def test_vote_stamps_catalyst_age_without_surge():
+    # surge 미달이라도 fresh 기사(latest_pub_date)가 있으면 catalyst_age_sec 스탬프(surge 와 분리).
+    from engine.signals.enrich.news import KEY_CATALYST_AGE_SEC
+
+    sig = NewsVelocitySignal(
+        velocity_per_hour=1.0, articles_in_window=1, qualifies=False,
+        latest_pub_date=NOW - timedelta(minutes=30), latest_title="무관 표제",
+    )
+    vote = news_velocity_vote(sig, NOW)
+    assert vote is not None
+    assert TAG_NEWS_VELOCITY not in vote.votes  # surge 아님
+    assert vote.key_levels[KEY_CATALYST_AGE_SEC] == pytest.approx(1800.0)  # 30분 = 1800s
+
+
+def test_vote_future_article_not_stamped():
+    # 미래 기사(age<0·시계 왜곡) → 스탬프 안 함(look-ahead 방지). surge 도 아니면 None.
+    sig = NewsVelocitySignal(
+        velocity_per_hour=1.0, articles_in_window=1, qualifies=False,
+        latest_pub_date=NOW + timedelta(minutes=5), latest_title="미래",
+    )
+    assert news_velocity_vote(sig, NOW) is None
+
+
+def test_vote_classifies_catalyst_type_tag():
+    sig = NewsVelocitySignal(
+        velocity_per_hour=10.0, articles_in_window=30, qualifies=True,
+        latest_pub_date=NOW - timedelta(minutes=10), latest_title="삼성전자 3분기 영업이익 서프라이즈",
+    )
+    vote = news_velocity_vote(sig, NOW)
+    assert TAG_NEWS_VELOCITY in vote.votes
+    assert "CATALYST_EARNINGS" in vote.votes
 
 
 # ---------------------------------------------------------------------------
@@ -240,11 +308,54 @@ def test_enrich_news_surge_attaches_tag():
     assert TAG_NEWS_VELOCITY in votes[0].votes
 
 
-def test_enrich_news_no_surge_returns_empty():
+def test_enrich_news_no_surge_still_stamps_catalyst_age():
+    # surge 미달이라도 fresh 기사가 있으면 catalyst_age_sec 스탬프 vote 를 낸다(dead gate 부활 인프라).
+    from engine.signals.enrich.news import KEY_CATALYST_AGE_SEC
+
     params = NewsVelocityParams(window_hours=3.0, surge_threshold=50.0)
     provider = _MockNewsProvider([_article(10)])
     votes = enrich_news("005930", NOW, news_provider=provider, news_params=params)
+    assert len(votes) == 1
+    assert TAG_NEWS_VELOCITY not in votes[0].votes
+    assert KEY_CATALYST_AGE_SEC in votes[0].key_levels
+
+
+def test_enrich_news_no_articles_returns_empty():
+    # 기사 0(provider 응답 빈) → 스탬프할 촉매 없음 → omit.
+    params = NewsVelocityParams(window_hours=3.0, surge_threshold=50.0)
+    provider = _MockNewsProvider([])
+    votes = enrich_news("005930", NOW, news_provider=provider, news_params=params)
     assert votes == []
+
+
+# ---------------------------------------------------------------------------
+# classify_catalyst_type (측정 전용 조분류)
+# ---------------------------------------------------------------------------
+
+def test_classify_catalyst_earnings():
+    from engine.signals.event.news_velocity import classify_catalyst_type
+    assert classify_catalyst_type("LG에너지솔루션 잠정실적 흑자전환") == "earnings"
+
+
+def test_classify_catalyst_order_win():
+    from engine.signals.event.news_velocity import classify_catalyst_type
+    assert classify_catalyst_type("현대로템 1조원 규모 수주 계약") == "order_win"
+
+
+def test_classify_catalyst_political():
+    from engine.signals.event.news_velocity import classify_catalyst_type
+    assert classify_catalyst_type("대선 관련 정치 테마주 급등") == "political"
+
+
+def test_classify_catalyst_other_when_unmatched():
+    from engine.signals.event.news_velocity import classify_catalyst_type
+    assert classify_catalyst_type("종목 신제품 출시 소식") == "other"
+
+
+def test_classify_catalyst_none_when_no_title():
+    from engine.signals.event.news_velocity import classify_catalyst_type
+    assert classify_catalyst_type("") is None
+    assert classify_catalyst_type(None) is None
 
 
 # ---------------------------------------------------------------------------

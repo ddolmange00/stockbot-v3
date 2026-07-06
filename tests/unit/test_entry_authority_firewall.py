@@ -38,6 +38,7 @@ from __future__ import annotations
 
 from engine.activation.watch.watcher import _PLAYBOOK_SPEC
 from engine.orchestration.engine_registry import ENGINE_REGISTRY, EngineRole
+from engine.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
 from engine.shared.contracts.candidate_schema import PLAYBOOKS
 
 # The entry-authority surface engines may grant today (a new entry behavior = a deliberate edit).
@@ -122,3 +123,34 @@ def test_engine_playbooks_valid_in_schema() -> None:
 # NOTE: the authority CONTROL is the pinned set above — this file intentionally does not gate on
 # any per-engine status flag. Whatever calibration state an engine is in (prior-first: theory prior
 # → shadow-adjusted), granting it entry authority is always an explicit edit of this pin.
+
+
+# --------------------------------------------------------------------------- #
+# RANKER-GRANTED authority (SCOPE (i) closure, S08 2026-07-06)
+# --------------------------------------------------------------------------- #
+# EVENT_CONTINUATION is granted NOT by any single engine's emits_playbooks but by the ranker's
+# cross-vote composite gate (candidate_ranker._tag_event_continuation) — the shape detector is a
+# per-candidate vote and cannot see the news-surge/catalyst votes, so only the post-merge ranker can
+# grant it. The per-engine firewall above therefore cannot cover it. This pins that SECOND authority
+# surface: a change to what the ranker may grant fails here = a deliberate same-commit edit (the
+# grant shows in the diff, exactly like the engine pin).
+_PINNED_RANKER_PLAYBOOKS = frozenset({"EVENT_CONTINUATION"})
+
+
+def test_ranker_granted_playbooks_pinned() -> None:
+    """Pin the SET of playbooks the ranker may grant via a cross-vote composite gate."""
+    assert _RANKER_GRANTED_PLAYBOOKS == _PINNED_RANKER_PLAYBOOKS
+
+
+def test_ranker_granted_playbooks_executable_by_trader() -> None:
+    """Every ranker-granted playbook MUST be executable by the trader (⊆ watcher _PLAYBOOK_SPEC) —
+    else the grant is dangling entry authority (candidate marked entry-eligible the trader can't act on).
+    """
+    leaked = _RANKER_GRANTED_PLAYBOOKS - frozenset(_PLAYBOOK_SPEC)
+    assert not leaked, f"ranker playbooks the watcher cannot execute: {sorted(leaked)}"
+
+
+def test_ranker_granted_playbooks_valid_in_schema() -> None:
+    """Every ranker-granted playbook is a schema-valid token (⊆ candidate_schema PLAYBOOKS)."""
+    invalid = _RANKER_GRANTED_PLAYBOOKS - frozenset(PLAYBOOKS)
+    assert not invalid, f"ranker playbooks not in candidate_schema PLAYBOOKS: {sorted(invalid)}"

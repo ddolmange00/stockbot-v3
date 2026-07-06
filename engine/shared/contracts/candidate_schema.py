@@ -212,6 +212,12 @@ class KeyLevels:
     # 가 측정 담당이고 단일 가격(항상>0)만 stamp. scanner-side·trade-inert(do_not_chase cap 소비는 별 슬라이스)·
     # family={}. limit_up.py 디텍터 산출.
     limit_up_price: float | None = None
+    # catalyst age(초, 2026-07-06 S08): 스캔 시점 확정 최신 뉴스 기사의 나이(now - latest_pub_date).
+    # news_velocity enrich 가 stamp → 트레이더 signals_assembler 가 소싱 → activation catalyst_confirm
+    # 게이트(age ≤ 세션 윈도우)가 평가. 가격 레벨이 아닌 **지속시간**(원칙 A: 의미 차이를 필드로) —
+    # non-negative(0=스캔순간 기사). additive-optional(None=부재, 구파일 byte-동일). scan-time static
+    # (트레이더 평가 시점의 라이브 나이 아님 — activation_policy 정적 신호 계약과 정합).
+    catalyst_age_sec: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -942,6 +948,23 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
             )
         return float(lp_raw)
 
+    def _opt_age(key: str) -> float | None:
+        """catalyst_age_sec — 가격이 아닌 지속시간(초): finite **>= 0**(0=스캔순간 기사) 허용, 음수·
+        inf·bool 거부(_opt_price 는 >0 이라 age 0 을 reject → 별도 파서, supply_zone 선례)."""
+        v = raw.get(key)
+        if v is None:
+            return None
+        if (
+            not isinstance(v, (int, float))
+            or isinstance(v, bool)
+            or not math.isfinite(v)
+            or v < 0
+        ):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.{key} must be a finite number >= 0"
+            )
+        return float(v)
+
     zone_lo, zone_hi, zone_count = _opt_zone("support_zone")
     rzone_lo, rzone_hi, rzone_count = _opt_zone("resistance_zone")
     szone_lo, szone_hi, szone_strength = _opt_supply_zone()
@@ -968,6 +991,7 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         supply_zone_hi=szone_hi,
         supply_zone_strength=szone_strength,
         limit_up_price=lu_price,
+        catalyst_age_sec=_opt_age("catalyst_age_sec"),
     )
 
 

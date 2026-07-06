@@ -1,8 +1,9 @@
 """Branch-table tests for the Phase 5A-1 loop helpers (PHASES.md hazards W1/W2/W3).
 
-signals_assembler (W3): only finite, genuinely-sourced keys appear; the 5 keys with no live
-producer (ma20/fear_index/catalyst_age_sec/sector_score/drift_pct) are never fabricated; vwap is
-live-only (no stale key_levels fallback); a crossed/one-sided book yields no spread_bps.
+signals_assembler (W3): only finite, genuinely-sourced keys appear; the 4 keys with no live
+producer (ma20/fear_index/sector_score/drift_pct) are never fabricated; catalyst_age_sec IS sourced
+now (2026-07-06 S08 — static scanner key); vwap is live-only (no stale key_levels fallback); a
+crossed/one-sided book yields no spread_bps.
 
 position_factory (W1/W2): R is recomputed from the ACTUAL fill price (not decision.per_share_risk);
 a fill at/above the stop is rejected; missing stop / non-finite / non-buy / construction errors all
@@ -98,8 +99,23 @@ class TestSignalsAssembler:
         cand = _cand(support=68_000.0, resistance=72_000.0)
         snap = _snap(70_100.0, bid=70_090.0, ask=70_110.0, vwap=69_900.0)
         sig = assemble_signals(cand, snap)
-        for absent in ("ma20", "fear_index", "catalyst_age_sec", "sector_score", "drift_pct"):
+        for absent in ("ma20", "fear_index", "sector_score", "drift_pct"):
             assert absent not in sig
+        # catalyst_age_sec NOT provided on this candidate -> still omitted (no fabrication).
+        assert "catalyst_age_sec" not in sig
+
+    def test_sources_catalyst_age_sec_when_present(self):
+        # 2026-07-06 S08: catalyst_age_sec is a static scanner key (news_velocity enrich) → sourced.
+        cand = _cand(support=68_000.0, catalyst_age_sec=3600.0)
+        snap = _snap(70_100.0, bid=70_090.0, ask=70_110.0)
+        sig = assemble_signals(cand, snap)
+        assert sig["catalyst_age_sec"] == 3600.0
+
+    def test_sources_catalyst_age_sec_zero(self):
+        # age 0(스캔 순간 기사)도 valid — finite >= 0 → 소싱(catalyst_confirm age 0 → PASS).
+        cand = _cand(catalyst_age_sec=0.0)
+        sig = assemble_signals(cand, _snap(70_100.0))
+        assert sig["catalyst_age_sec"] == 0.0
 
     def test_vwap_is_live_only_no_static_fallback(self):
         # candidate carries a reference vwap but the live snapshot has none -> vwap omitted (NA gate)

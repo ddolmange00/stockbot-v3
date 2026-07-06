@@ -59,6 +59,25 @@ def test_registry_names_match_engine_functions() -> None:
     )
 
 
+def test_enrich_registry_names_match_runner_toggles() -> None:
+    """F10 DRIFT GUARD (2026-07-06): ENRICH-category registry spec names MUST 1:1-cover the
+    enrich_runner.ENRICH_RUNNERS toggle names. The SPECIALIST guard above joins ALWAYS/DAILY names to
+    specialist_runner._ENGINES; ENRICH lives on the separate enrich_* path (toggled by name in
+    ENRICH_RUNNERS), so a registry spec with no matching runner row (or vice versa) — e.g. a rename
+    typo — would silently never toggle/run. This pins the join for that path too.
+    """
+    from engine.signals.enrich.enrich_runner import ENRICH_RUNNERS
+
+    registry_enrich = {
+        spec.name for spec in ENGINE_REGISTRY if spec.category is EngineCategory.ENRICH
+    }
+    runner_toggles = {name for name, _capped, _run in ENRICH_RUNNERS}
+    assert registry_enrich == runner_toggles, (
+        f"registry-only={registry_enrich - runner_toggles}, "
+        f"runner-only={runner_toggles - registry_enrich}"
+    )
+
+
 def test_registry_names_unique() -> None:
     names = list(all_engine_names())
     assert len(names) == len(set(names))

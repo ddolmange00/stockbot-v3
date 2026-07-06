@@ -33,6 +33,7 @@ from engine.signals.enrich.fundamentals import (
     TAG_SUE_DRIFT,
     TAG_SUE_PREMIUM,
 )
+from engine.signals.enrich.news import KEY_CATALYST_AGE_SEC, TAG_NEWS_VELOCITY
 from engine.signals.specialists.connors_rsi import ConnorsRsiParams
 from engine.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
@@ -132,6 +133,71 @@ _LEVEL_MAX_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_
 # A-2-6 resistance confluence 소스 = break-ABOVE 정적 레벨만(돌파 기준). vwap은 동적 지지/저항이라
 # 한 가격대 "벽 두께" 측정에 부적합 → 제외(_LEVEL_MAX_KEYS - vwap).
 _RESISTANCE_CONFLUENCE_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_high"})
+
+# ── S08 EVENT_CONTINUATION cross-vote 자격 게이트 (2026-07-06) ────────────────────────────────
+# 형상 디텍터(gap_up_continuation_engine)는 후보별 vote 라 news surge/catalyst 를 못 본다 → 진입권한
+# (allowed_playbooks)은 **vote 합류(_merge) 후 랭커만** cross-vote 복합 자격으로 부여할 수 있다. 이 grant
+# 는 engine emits_playbooks 표면이 아니므로 firewall 이 `_RANKER_GRANTED_PLAYBOOKS` 로 별도 핀한다
+# (test_entry_authority_firewall — 변경 시 same-commit 편집 강제 = diff 가시화).
+_RANKER_GRANTED_PLAYBOOKS: frozenset[str] = frozenset({"EVENT_CONTINUATION"})
+# 형상 태그(breakout_volume.gap_up_continuation_engine — 감지 시에만 emit) · 부정공시 hard-block 플래그
+# (candidate_schema.RISK_FLAGS · enrich/fundamentals). 문자열은 1차 출처에서 확정(원칙 A).
+_TAG_GAP_UP_CONTINUATION = "GAP_UP_CONTINUATION_DETECTED"
+_FLAG_DISCLOSURE_BLOCK = "disclosure_block"
+# catalyst 신선도 상한(초) — KR 정규장(~6.5h) 윈도우. 트레이더 catalyst_confirm 게이트
+# (ActivationParams.catalyst_max_age_sec 기본 23400s)와 같은 크기의 emit-시점 신선도 컷(오래된 촉매는
+# continuation thesis 아님). 미검증 prior·calibration 대상(cross-layer import 대신 로컬 상수·값 동기화).
+_EVENT_CATALYST_MAX_AGE_SEC = 23400.0
+
+
+def _sort_allowed_playbooks(allowed_playbooks: list[str]) -> None:
+    """allowed_playbooks 를 PLAYBOOK_ORDER canonical 순으로 정렬(in-place). 등재분 먼저(order 인덱스),
+    미등재는 뒤(이름순) — vote/부여 순서 무관 동일 출력(결정론 계약, deep-review 2026-06-10 MAJOR)."""
+    order = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
+    allowed_playbooks.sort(key=lambda pb: (order.get(pb, len(PLAYBOOK_ORDER)), pb))
+
+
+def _positive_level(*values: float | None) -> bool:
+    """인자 중 유한 양수가 하나라도 있으면 True (돌파 레벨 존재 여부 — bool 거부)."""
+    for v in values:
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0:
+            return True
+    return False
+
+
+def _tag_event_continuation(
+    votes: list[str],
+    key_levels: dict[str, float],
+    allowed_playbooks: list[str],
+    risk_flags: list[str],
+    bar,
+) -> None:
+    """S08 EVENT_CONTINUATION 복합 자격 게이트 (cross-vote·in-place·allowed_playbooks 부여).
+
+    자격(전부 충족): 형상(GAP_UP_CONTINUATION_DETECTED vote) ∧ 뉴스 급증(NEWS_VELOCITY_SURGE vote) ∧
+    catalyst 신선(0 < age ≤ 세션 윈도우) ∧ 돌파 레벨 유효(merged resistance|prior_high, 또는 writer
+    가 백필할 bar.prior_high) ∧ 부정공시 hard-block 아님(disclosure_block). 하나라도 미충족 → 무부여
+    (기존 vote-only 유지). 부여 시 canonical 재정렬. manage/stop 값은 무주입(strategy_spec S08=None —
+    유형 반대방향 실증이라 중도 보간 기각).
+    """
+    if "EVENT_CONTINUATION" in allowed_playbooks:
+        return  # 이미 부여(방어) — 중복 append 금지
+    if _TAG_GAP_UP_CONTINUATION not in votes:
+        return
+    if TAG_NEWS_VELOCITY not in votes:
+        return
+    age = key_levels.get(KEY_CATALYST_AGE_SEC)
+    if age is None or not (0.0 < age <= _EVENT_CATALYST_MAX_AGE_SEC):
+        return
+    if not _positive_level(
+        key_levels.get("resistance"), key_levels.get("prior_high"),
+        getattr(bar, "prior_high", None),
+    ):
+        return
+    if _FLAG_DISCLOSURE_BLOCK in risk_flags:
+        return
+    allowed_playbooks.append("EVENT_CONTINUATION")
+    _sort_allowed_playbooks(allowed_playbooks)
 
 
 def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
@@ -298,8 +364,7 @@ def _merge_specialist_votes(
     # (실행 실증). PLAYBOOK_ORDER(스키마 canonical) 순으로 정렬 — vote 순서 무관 동일 출력.
     # 미등재 playbook은 화이트리스트 검증(writer quarantine)이 어차피 거르지만, 정렬은 robust하게
     # 등재분 먼저 + 미등재는 뒤(이름순).
-    _order = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
-    allowed_playbooks.sort(key=lambda pb: (_order.get(pb, len(PLAYBOOK_ORDER)), pb))
+    _sort_allowed_playbooks(allowed_playbooks)
 
     return votes, key_levels, playbook_levels, activation_conditions, risk_flags, allowed_playbooks
 
@@ -370,6 +435,10 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     )
 
     bar = candidate.classified.scout.bar
+    # S08(2026-07-06): cross-vote 복합 자격 시 EVENT_CONTINUATION 진입권한 부여(랭커-부여 표면).
+    # merge 직후·activation 병합(아래) 전에 실행 → EVENT_CONTINUATION 의 activation_required
+    # (catalyst_confirm·rvol_confirm)가 by_playbook 로 정상 합류. confluence 태그와 독립(raw vote 기반).
+    _tag_event_continuation(votes, key_levels, allowed_playbooks, risk_flags, bar)
     _tag_confluence_cohorts(votes, key_levels, candidate, bar)  # 책임5·6 (support/resistance confluence)
 
     # value cohort(VALUE_PULLBACK 3층 + 긴 TF 지지 BEAR_ACCUMULATE) — 책임7.

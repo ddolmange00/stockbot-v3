@@ -62,7 +62,12 @@ def parse_news_articles(items: list[dict[str, Any]]) -> list[NewsArticleRow]:
                 "naver_news: pubDate %r at index %d has no timezone, skipping", raw_date, i
             )
             continue
-        result.append(NewsArticleRow(pub_date=dt))
+        # title 은 catalyst 유형 조분류(측정 채널)에 쓰인다 — 부재/비문자열이면 빈 문자열(honest,
+        # classify_catalyst_type → None). Naver 표제엔 <b></b> 하이라이트 태그가 섞이나 tokenize_title
+        # 이 영숫자/한글 런만 추출해 무해(별도 strip 불요).
+        raw_title = item.get("title", "")
+        title = raw_title if isinstance(raw_title, str) else ""
+        result.append(NewsArticleRow(pub_date=dt, title=title))
     return result
 
 

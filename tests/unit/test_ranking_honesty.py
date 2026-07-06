@@ -278,6 +278,108 @@ def test_allowed_playbooks_order_independent_and_watcher_identical():
 
 
 # --------------------------------------------------------------------------- #
+# S08 — EVENT_CONTINUATION cross-vote 복합 자격 게이트 (랭커-부여, 2026-07-06)
+# --------------------------------------------------------------------------- #
+
+def _gap_shape_vote() -> SpecialistVote:
+    # gap_up_continuation_engine 감지 시 emit(vote-only·playbook 없음).
+    return SpecialistVote(
+        engine_name="gap_up_continuation_engine", family_scores={},
+        votes=["GAP_UP_CONTINUATION_DETECTED"], key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+
+
+def _news_vote(*, age: float | None = 3600.0, surge: bool = True,
+               flags: list[str] | None = None) -> SpecialistVote:
+    votes = ["NEWS_VELOCITY_SURGE"] if surge else []
+    key_levels = {"catalyst_age_sec": age} if age is not None else {}
+    return SpecialistVote(
+        engine_name="news_velocity", family_scores={}, votes=votes, key_levels=key_levels,
+        activation_conditions=[], risk_flags=flags or [], allowed_playbooks=[],
+    )
+
+
+def _resistance_vote_bare(val: float = 105.0) -> SpecialistVote:
+    return SpecialistVote(
+        engine_name="rv", family_scores={}, votes=[], key_levels={"resistance": val},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+
+
+def _scored_bar_prior_high(symbol: str, prior_high: float, votes: list[SpecialistVote]):
+    bar = BarData(
+        symbol=symbol, trading_date="2026-06-01", open=100.0, high=101.0, low=99.0,
+        close=100.0, volume=1000, market_cap_krw=2e11, avg_volume_20=1000.0,
+        atr_14=2.0, rvol=8.0, prior_high=prior_high,
+    )
+    scout = ScoutResult(symbol=symbol, bar=bar, scout_score=70.0,
+                        rvol_score=70.0, level_proximity_score=70.0)
+    classified = ClassifiedCandidate(scout=scout, candidate_types=["EVENT_DRIVEN"])
+    return ScoredCandidate(classified=classified, specialist_votes=votes)
+
+
+def test_event_continuation_granted_when_all_conditions_met():
+    # 형상 + surge + 신선 catalyst + 돌파 레벨(resistance) + 부정공시 아님 → EVENT_CONTINUATION 부여.
+    [r] = rank([_scored("X", 70.0, [_gap_shape_vote(), _news_vote(), _resistance_vote_bare()])])
+    assert "EVENT_CONTINUATION" in r.allowed_playbooks
+    # activation by_playbook(S08)·available catalyst_age_sec → catalyst_confirm 부활 + rvol_confirm.
+    assert "catalyst_confirm" in r.activation_conditions
+    assert "rvol_confirm" in r.activation_conditions
+
+
+def test_event_continuation_level_from_bar_prior_high():
+    # resistance vote 없이도 writer 가 백필할 bar.prior_high 로 돌파 레벨 충족 → 부여.
+    [r] = rank([_scored_bar_prior_high("X", 106.0, [_gap_shape_vote(), _news_vote()])])
+    assert "EVENT_CONTINUATION" in r.allowed_playbooks
+
+
+def test_no_event_continuation_without_surge():
+    [r] = rank([_scored("X", 70.0,
+                        [_gap_shape_vote(), _news_vote(surge=False), _resistance_vote_bare()])])
+    assert "EVENT_CONTINUATION" not in r.allowed_playbooks
+
+
+def test_no_event_continuation_without_shape():
+    [r] = rank([_scored("X", 70.0, [_news_vote(), _resistance_vote_bare()])])
+    assert "EVENT_CONTINUATION" not in r.allowed_playbooks
+
+
+def test_no_event_continuation_when_catalyst_stale():
+    # age(30000s) > 세션 윈도우(23400s) → 미부여(오래된 촉매는 continuation 아님).
+    [r] = rank([_scored("X", 70.0,
+                        [_gap_shape_vote(), _news_vote(age=30000.0), _resistance_vote_bare()])])
+    assert "EVENT_CONTINUATION" not in r.allowed_playbooks
+
+
+def test_no_event_continuation_without_catalyst_age():
+    [r] = rank([_scored("X", 70.0,
+                        [_gap_shape_vote(), _news_vote(age=None), _resistance_vote_bare()])])
+    assert "EVENT_CONTINUATION" not in r.allowed_playbooks
+
+
+def test_no_event_continuation_without_breakout_level():
+    # 돌파 레벨 부재(resistance/prior_high 없음·bar.prior_high=None) → 미부여.
+    [r] = rank([_scored("X", 70.0, [_gap_shape_vote(), _news_vote()])])
+    assert "EVENT_CONTINUATION" not in r.allowed_playbooks
+
+
+def test_no_event_continuation_when_disclosure_block():
+    # 부정공시 hard-block → EVENT_CONTINUATION 미부여(shadow_lifecycle 진입 게이트와 정합).
+    [r] = rank([_scored("X", 70.0,
+                        [_gap_shape_vote(), _news_vote(flags=["disclosure_block"]),
+                         _resistance_vote_bare()])])
+    assert "EVENT_CONTINUATION" not in r.allowed_playbooks
+
+
+def test_gap_shape_alone_stays_vote_only():
+    # 형상만(뉴스/catalyst 없음) → 기존 vote-only 유지(진입권한 없음)·측정 태그 보존.
+    [r] = rank([_scored("X", 70.0, [_gap_shape_vote()])])
+    assert r.allowed_playbooks == []
+    assert "GAP_UP_CONTINUATION_DETECTED" in r.engine_votes
+
+
+# --------------------------------------------------------------------------- #
 # S3 — support confluence cohort 태그 (trade-inert)
 # --------------------------------------------------------------------------- #
 
