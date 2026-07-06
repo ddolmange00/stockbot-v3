@@ -15,6 +15,8 @@
 #  기본(대표님 요청): discord 봇 + 트레이더 매매 루프(order_loop).
 #  observe 루프는 KIS 폴 부담(quote-split 의존)으로 기본 제외 — INCLUDE_OBSERVE=1 로 추가.
 #  후보 생성 스캔(scan_runner)은 `scan` 서브커맨드로 별도 실행(장전/장중/EOD).
+#  재부팅(로그인) 자동 시동 = launchd com.stockbot.v3.boot(RunAtLoad 1회·KeepAlive 없음 —
+#  scripts/launchd/com.stockbot.v3.boot.plist·2026-07-06). 수동 start/stop/force 는 그대로 이 스크립트.
 #
 # 사용:
 #   bash scripts/restart_bot.sh [start]      # 데몬 시작(기본)
