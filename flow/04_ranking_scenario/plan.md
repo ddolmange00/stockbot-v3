@@ -46,6 +46,19 @@
 - ◻ **accumulation family(flow·owner #5 defer)**·**SUE monotone rank**(raw sue_value 미노출·coarse binary가 LIVE)·
   **KR D2 2-prior**(global_momentum vs kr_reversion·forward A/B·KR reversal low-confidence).
 
+### archetype min-guarantee floor (설계 확정 2026-07-06 — 착수 게이트: 후보 수가 top_n 도달)
+조사 완료(연구 요지): **admit-only floor** — 글로벌 scout_score top_n(현 60) 선별 후 각 present
+archetype(`candidate_types[0]` 축 — 전 후보 존재·결정론·activation/thesis 와 SSOT 공유)의 대표 상위
+k(기본 2·env SCAN_ARCHETYPE_FLOOR)를 rank 61+ 에서 **추가 admit**(displace 없음 = scan_orchestrator:739
+"미확정 quota 로 accept/reject 불변경" lock 을 admit-only 로 준수·hot 유형 무손실 = 고recall 정합).
+hard cap 안(B)은 기각 — good 돌파 후보를 죽이는 over-filter 방향.
+필수 동반: ①selection_policy 문자열 bump(`scout_score_v0`→floor 버전 — verdict_runner 가 코호트 매칭
+키로 소비·미bump 시 구/신 정책 표본 혼합 오염) ②rescued 후보 provenance 스탬프 = 별도 코호트 버킷
+(accepted_hit_rate baseline 불변 유지) ③설계문서 7-어휘(SMALLCAP_MOMENTUM 등 3개 코드 부재) 사용 금지.
+**착수 게이트(정직)**: 2026-07-06 실측 — 후보 28 < top_n 60 이라 현재 절단 자체가 없음 = floor 는 지금
+inert. 02 plan 엔진 로스터 재균형(생산 A축)으로 후보 수가 늘어 절단이 발생하기 시작하면 착수(스캔
+로그 written vs scouts 로 관측).
+
 ### family_scores 활용 슬라이스 (owner 결정 B · 2026-07-06 — 착수 게이트: cohort 표본 2~3주)
 F13-i 결정: 죽은 계층 제거 아닌 **활용**. 목표 = 質축(8-family 대표점수·prior-first 가중)×타이밍축
 (scout_score) 2축 후보평면(2026-07-04 스캔 이원화 구상의 그릇). 설계 입력 = 전략별 cohort net-R·태그
