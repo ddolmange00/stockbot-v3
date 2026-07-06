@@ -213,6 +213,9 @@ def _to_candidate_item(
         supply_zone_strength=ranked.key_levels.get("supply_zone_strength"),
         # 상한가(limit_up_engine stamp·±30% 하드 천장, bar 백필 없음). 전파 회귀 핀(supply_zone 동형).
         limit_up_price=ranked.key_levels.get("limit_up_price"),
+        # catalyst age(news_velocity enrich stamp, bar 백필 없음 — 뉴스 시각 파생). 전파 누락 시
+        # 트레이더 catalyst_confirm 이 영구 NA → EVENT_CONTINUATION 진입 불가(supply_zone 실버그 동형).
+        catalyst_age_sec=ranked.key_levels.get("catalyst_age_sec"),
     )
 
     # Playbook-짝 레벨(M1): 엔진 thesis 그대로 — bar 백필 없음(백필은 flat 합성 필드의 편의일 뿐,

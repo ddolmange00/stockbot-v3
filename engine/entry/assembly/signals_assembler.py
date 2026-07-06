@@ -7,19 +7,22 @@ that has no live producer yet. The conditions map an absent (or non-finite) key 
 check", never a silent pass, so omission is the honest, safe default; fabricating a value would
 manufacture a PASS.
 
-Key sourcing (7 of 12 sourced this slice):
-  price          <- snapshot.price                 (live)
-  vwap           <- snapshot.vwap                   (live ONLY; see note below)
-  spread_bps     <- derived from snapshot.bid/ask   (live; needs both sides + positive mid)
-  support        <- candidate.key_levels.support    (static, scanner)
-  resistance     <- candidate.key_levels.resistance (static, scanner)
-  orb_high       <- candidate.key_levels.orb_high   (static, scanner)
-  premarket_high <- candidate.key_levels.premarket_high (static, scanner)
+Key sourcing (8 of 12 sourced this slice):
+  price            <- snapshot.price                 (live)
+  vwap             <- snapshot.vwap                   (live ONLY; see note below)
+  spread_bps       <- derived from snapshot.bid/ask   (live; needs both sides + positive mid)
+  support          <- candidate.key_levels.support    (static, scanner)
+  resistance       <- candidate.key_levels.resistance (static, scanner)
+  orb_high         <- candidate.key_levels.orb_high   (static, scanner)
+  premarket_high   <- candidate.key_levels.premarket_high (static, scanner)
+  catalyst_age_sec <- candidate.key_levels.catalyst_age_sec (static, scanner; news_velocity enrich,
+                        2026-07-06 S08). scan-time age -- catalyst_confirm is a "catalyst existed
+                        recently" gate on a STATIC signal (activation_policy _SIGNAL_DEPENDENT), not a
+                        live freshness clock; the scanned age (a lower bound) is the honest contract.
 
 OMITTED -- no live producer until a later Phase 5 slice (-> condition returns NA):
   ma20             needs a moving-average computation over a price history feed
   fear_index       needs a market-regime feed (VKOSPI/VIX)
-  catalyst_age_sec needs a news/event timestamp feed
   sector_score     needs sector scoring (the sector-rotation filter is an idea-queue item, unbuilt)
   drift_pct        needs a reference price to measure intraday drift from (optional in pre_range_hold)
 
@@ -74,6 +77,8 @@ def assemble_signals(candidate: CandidateItem, snapshot: PriceSnapshot) -> dict[
         ("resistance", kl.resistance),
         ("orb_high", kl.orb_high),
         ("premarket_high", kl.premarket_high),
+        # catalyst_age_sec: scanner-static news age (>= 0 초) → activation catalyst_confirm 평가.
+        ("catalyst_age_sec", kl.catalyst_age_sec),
         # 지지 confluence zone(L3): level_respect가 '존중' 하한을 단일선이 아니라 지지 구간 하단
         # (zone_lo)으로 잡게 한다 — watcher 진입(zone_hi)·sizer stop(zone_lo)과 동일 영역=게이트/진입 정합.
         ("support_zone_lo", kl.support_zone_lo),

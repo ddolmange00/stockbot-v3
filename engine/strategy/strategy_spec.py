@@ -201,9 +201,12 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  trigger_chain=("premarket_low", "support"), activation_required=("vwap_control",)),
-    # S08 은 값 무주입(2026-07-05 결정 — S03d 동형 사문 방지): 생산자 0(gap_up_continuation 은 의도적
-    # vote-only) + catalyst_confirm dead gate(catalyst_age_sec 생산자 부재). 생산자+catalyst 인프라
-    # (AB-0004) 선결 — 유형 분기 prior(어닝 보유/수주 익일 익절/정치테마 배제)는 S07_gap_fill/research §1.
+    # S08 emit 개방 완료(2026-07-06 — catalyst 인프라 배선): catalyst_age_sec 생산자(news_velocity
+    # enrich) + EVENT_CONTINUATION cross-vote 복합 자격 게이트(candidate_ranker._tag_event_continuation:
+    # 형상 gap_up_continuation ∧ NEWS_VELOCITY_SURGE ∧ age≤세션 ∧ 돌파레벨 ∧ ¬disclosure_block) →
+    # catalyst_confirm dead gate 부활(신선 catalyst 스탬프 후보만). **manage/stop 값은 계속 무주입** —
+    # 유형 분기(어닝 보유/수주 익일 익절/정치테마 배제)가 정반대 방향이라 중도 보간 기각(S07 research §1);
+    # 유형별 shadow cohort(CATALYST_* 태그) 측정 후 확정. `S08_event_continuation/plan/01_s08_open.md`.
     StrategySpec("S08_event_continuation", ("EVENT_CONTINUATION",), "BREAKOUT",
                  thesis_type="event_catalyst_long",
                  trigger_chain=("resistance", "prior_high"), activation_required=("catalyst_confirm", "rvol_confirm")),
