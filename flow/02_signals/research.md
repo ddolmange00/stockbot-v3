@@ -79,3 +79,24 @@ z-score·percentile 파라미터는 **측정-게이트 동결**(원칙 G) — �
 | G | `specialist_runner.py:69,73` | `run_all_specialists` handler 예외 미감쌈·comprehension → 한 엔진 예외가 전체 스캔 사망. `scan_orchestrator:318` 호출 try 밖. enricher는 의도적 fail-soft(317-325)인데 specialist는 미하드닝=평행 리스크 | ⏳ 우선(권고: enricher 패턴 정렬·per-engine try→loud log+ranking-inert error vote) |
 | H | `family_score_aggregator:28`·`candidate_ranker:115` | `vote.family_scores`/votes 무조건 접근 → None vote crash. 현 38 엔진 None 미생산(latent). 04 ranking 영역 | ⏳ latent |
 | I | specialists 6 디텍터 | lookahead circular leak — **보완 완료**(§3). 잔여 = 4종 drift-guard 테스트 커버리지 | ⏳ follow-up |
+
+
+## 비-돌파 진입 자격 prior (2026-07-06 외부조사 — 로스터 재균형 A축 값 근거)
+> 조사 = 4트랙 병렬·전 수치 1차 출처 원문 대조(스니펫-only 기각). 진입-측 자격만(관리 prior 는 S03 research).
+
+**눌림(QS 규칙·B급)**: close>MA200 ∧ close<MA20 ∧ RSI(5)<45 (SPY 1993~2021 승률 82%·QS 백테스트
+verbatim) ∧ 되돌림≤67%(Bulkowski ⅔ 생존 분포 — **피보 레벨 판정 = 실증 기각** "no spikes at 38/50/62")
+∧ 눌림 거래량<0.6×50일 평균(C·단일출처·40~60% 범위 상단 = 덜 배제적). 지지 근접 단일 임계 = 실증
+부재(미확정 — 기존 confluence 계층 위임). KR 직접 실증 = 공백(정직).
+**과매도 반전(Connors 계열)**: RSI(2)<10 ∧ close>MA200 (C 규칙+B 백테스트·다출처 수렴·<5 = 강신호).
+개별주 최강 실증 = cumulative RSI(2) 2일합<10 (미 대형주 1998~2022 승률 65%·CAGR 26.6% — Quantitativo·
+후속 검토 대상). Alvarez 변형(-5% 지정가 대기) = D3 사다리와 방향 정합.
+**베이스/VCP**: 전 파라미터 등급 상한 C(학술 분리검증 부재) → **신설 defer 판정 정합**(내부 조사 3순위).
+**KR 이전성(A/B·핵심)**: KR 광역 유니버스 = 모멘텀 통계적 무의미·단기 반전 우세(arXiv 1208.2775·
+1211.6517·김영희-엄찬영) → **반전/눌림 확충은 KR 팩터 결에 정합**(돌파 16/21 편중이 역행이었음). 단
+CKS 1999 재해석: 지지선 저가매수 = 초과손실 리테일 흐름과 같은 편 — 진입만으론 부족·청산 엣지 필수
+(S03s 평균회귀 manage 실값이 그 역할·shadow 필수). 반전 엣지 최적 유니버스 = KOSPI200 중형(초대형
+회피) — soft 측정축으로만(over-filter 금지).
+**내부 실측(같은 날)**: 편중 직접 원인 = 엔진 수(16:5)가 아니라 **emit-band 비대칭**(돌파 = detected
+OR near 255건 vs 비돌파 = 완전확정만 6건/433). 베이스/바닥 6종 재분류 기각(돌파 진입 기하 —
+tail_reversion 오배선 선례). V2 카탈로그 미이식 비돌파 진입 엔진 = 없음(전량 기이식).
