@@ -36,6 +36,8 @@ shared/reject_records/*.gz
 shared/factor_snapshots/*.jsonl
 shared/factor_snapshots/*.gz
 shared/factor_snapshots/*.parquet
+shared/first5m_volume/*.jsonl
+shared/first5m_volume/*.gz
 shared/watchlist_thesis/*.json
 shared/measurement_candidates/*.json
 shared/measurement_reject_records/*.jsonl

@@ -247,7 +247,7 @@ def test_run_scan_once_first5m_volume_dir_writes_dated_jsonl(tmp_path: Path):
     rows = read_jsonl(log_file)
     rec = next(r for r in rows if r["symbol"] == "BIG")
     assert rec["vol_5m"] == 5 * 2_000_000.0
-    assert rec["auction_in_first_bar"] is None  # 장중 probe 미실측·honest None
+    assert rec["auction_in_first_bar"] is True  # 2026-07-06 장중 probe 실측(첫봉=동시호가 포함)
     assert "run_id" in rec                       # traceability 각인
 
 

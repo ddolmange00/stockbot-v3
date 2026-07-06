@@ -39,8 +39,19 @@
   **자체 persist 필수**(warm-up 14일). 09:00 첫 봉에 동시호가 30분 누적 체결량이 집중되는 구조.
 - prior: 분자·분모 동형 정의(auction 포함) + 14일 warm-up. **v1 은 기존 rvol_confirm(일봉 RVOL) 유지**,
   첫5분 RVOL 은 베이스라인 누적 시작 후 v2.
-- 🚨 **구현 전 probe 1건**: 09:00 봉에 auction 물량 할당 방식 + `stck_cntg_hour` 가 봉 시작/종료
-  시각인지 — 다음 장중 분봉 1회 조회로 확정.
+- ✅ **probe 실측 확정(2026-07-06 09:13~09:17 장중 · `scripts/probe_kis_auction_firstbar.py`)**:
+  - **동시호가 → 09:00 첫봉 포함**: J(KRX-only) 계열에서 Σ분봉 ≈ acml_vol(결손 0.25%/−1.84%/−2.86%,
+    3종목: 005380/000660/005930) + 첫봉 vol = 이후 중앙값의 4.3~8.4x 스파이크 → 시가 동시호가 체결량이
+    09:00 봉에 귀속. `KR_AUCTION_IN_FIRST_BAR=True` 로 실값화(engine/measurement/first5m_volume.py).
+  - **`stck_cntg_hour` = 봉 시작 시각**: 09:17:05→09:17:23 같은 분 2회 조회에서 `091700` 행 vol
+    2,130→13,695 증가(09:16 봉은 175,843 동결) = 현재 분 부분봉이 그 분 라벨로 index0 포함
+    (2026-06-01 partial-bar probe 와 정합·프로덕션 `MinuteBar.timestamp` 해석 그대로 유효).
+  - ⚠️ **부수 hazard 3건(같은 probe 에서 실측)**: ①기본 `market_div=UN` 계열엔 NXT 프리마켓(08:00~) 봉
+    혼입 — 세션 계산은 09:00 경계 절단 필수(`_first5m_volume` 은 time-of-day 필터라 이미 무결).
+    ②J 계열로 개장(09:00) 아래로 페이지네이션하면 **전 거래일 봉이 당일 `stck_bsop_date` 로 잘못
+    스탬프**되어 돌아옴(당일 날짜 필터로 못 거름 — stop_at 플로어는 time-of-day 라 전일 오후로 뚫림).
+    ③미래 anchor 로 조회하면 vol=0 placeholder 행 + anchor 분에 부분 누적이 실림 — anchor 는 현재
+    시각 이하로만.
 
 ## prior 요약표 (plan 입력)
 

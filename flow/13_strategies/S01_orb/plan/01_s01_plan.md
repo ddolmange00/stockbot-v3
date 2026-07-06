@@ -72,7 +72,8 @@
 - **커버리지**: 후보는 09:06/10:00/11:30 스캔에서 생성 — 09:05~09:06 사이 즉시 돌파 일부와 스캔
   간 신규 셋업은 여전히 놓침(근본 해소 = 웹소켓/장중 재계산 트랙).
 - KR ORB 직접 실증 공백 → 성과 주장 없음, shadow cohort(S01 setup×grade net-R)가 판정자.
-- 09:00 봉 auction probe 미확정(RVOL v2 전제) — 다음 장중 1회.
+- ~~09:00 봉 auction probe 미확정(RVOL v2 전제)~~ → ✅ 2026-07-06 장중 실측 확정(research
+  01_kr_specifics.md Q5: 동시호가=첫봉 포함·`stck_cntg_hour`=봉 시작·hazard 3건).
 
 
 ## 라이브 점화 게이트 확인 항목 (Q2 검수 S3 defer·2026-07-03)
@@ -94,7 +95,9 @@
 - 검수 v3-quant PASS(look-ahead/측정오염/persist 방화벽/honest-None/byte-identity 5렌즈 무결).
   self-reviewed, no cross-model. pytest 4902→4914.
 - **잔여 lock 2(공지-only 금지 귀속)**:
-  - [ ] **월요일 probe**: 09:00 첫봉 동시호가 물량 포함 여부 → `auction_in_first_bar` 실값화(현 None 정직 고정).
+  - [x] **월요일 probe ✅(2026-07-06)**: 09:00 첫봉 = 동시호가 포함 실측(Σ분봉≈acml_vol·첫봉 4~8x)
+    → `KR_AUCTION_IN_FIRST_BAR=True` 실값화(first5m_volume.py 상수·scan_orchestrator 주입·테스트 2건
+    갱신). 상세 = research 01_kr_specifics.md Q5.
   - [ ] **v2 RVOL 소비자 스펙에 (date,symbol) dedupe 명기**(검수 S3-1 — intraday 스캔 3슬롯이 값-멱등
     중복 행 생성·행-멱등 아님. 소비자 구현 슬라이스에서 dedupe 1줄 필수).
 - result.md 박제 = shadow 성과 후(이제 코드 잔여 0).

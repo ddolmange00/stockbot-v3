@@ -36,7 +36,11 @@ from engine.discovery.gates.universe_filter import filter_universe
 from engine.discovery.providers.krx_universe import UniverseParams
 from engine.market_context.market_context_builder import build_market_context
 from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
-from engine.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
+from engine.measurement.first5m_volume import (
+    KR_AUCTION_IN_FIRST_BAR,
+    First5mVolumeRow,
+    First5mVolumeSink,
+)
 from engine.measurement.reject_tracker.models import (
     Gate,
     RejectRecord,
@@ -451,8 +455,9 @@ def run_scan(
 
     # S01-Q3: 첫5분 거래량 원장(future v2 RVOL 14d warm-up·writer-only). intraday enricher 가 vol_5m 을
     # raw_factors 로 실어오므로 vol_5m 이 있는 후보(=intraday-eligible·첫5분 봉 존재)만 심볼당 1줄 persist.
-    # auction_in_first_bar = None 고정(장중 probe 미실측·honest). factor_snapshot 과 동형 fail-soft 격리
-    # (측정 sink 실패가 candidate production 을 막지 않게)·trade-inert(랭킹/write/reject 무영향).
+    # auction_in_first_bar = KR_AUCTION_IN_FIRST_BAR(2026-07-06 장중 probe 실측 True — 정의부 주석 참조).
+    # factor_snapshot 과 동형 fail-soft 격리(측정 sink 실패가 candidate production 을 막지 않게)·
+    # trade-inert(랭킹/write/reject 무영향).
     if first5m_volume_sink is not None:
         try:
             for rc in ranked:
@@ -467,6 +472,7 @@ def run_scan(
                         symbol=rc.scored.classified.scout.symbol,
                         vol_5m=vol_5m,
                         run_id=run_id,
+                        auction_in_first_bar=KR_AUCTION_IN_FIRST_BAR,
                     )
                 )
         except Exception as exc:  # 측정 sink 실패가 candidate production 을 막지 않게(factor_snapshot 동형)

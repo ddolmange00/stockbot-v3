@@ -13,6 +13,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+# KR 09:00 첫봉의 시가 동시호가 물량 포함 여부 — 2026-07-06 장중 probe 실측 확정
+# (scripts/probe_kis_auction_firstbar.py: J 계열 Σ분봉≈acml_vol[결손 0.25~-2.9%]·첫봉 vol 4~8x 중앙값
+# 스파이크 3종목 일치 → 동시호가 체결량이 09:00 봉에 귀속된다). stck_cntg_hour=봉 시작 라벨도 동시 확정.
+# 근거 박제 = flow/13_strategies/S01_orb/research/01_kr_specifics.md Q5.
+KR_AUCTION_IN_FIRST_BAR: bool = True
+
 
 @dataclass(frozen=True)
 class First5mVolumeRow:
@@ -21,9 +27,9 @@ class First5mVolumeRow:
     symbol: str
     vol_5m: float                       # 정규세션 [09:00, 09:05) 거래량 합(intraday._first5m_volume)
     run_id: str | None = None           # scan 식별자(traceability·V2 추적불가 사고 대응). None=미배선이면 omit.
-    # 09:00 첫봉이 시가 동시호가 물량을 포함하는지 여부 — 장중 probe 미실측이라 None 고정(현재 정직값).
-    # 월요일 KIS 분봉 probe 후 실값으로 대체한다(TODO 금지·None 이 honest). RVOL 소비자는 None 을 '미상'으로
-    # 보고 첫봉 보정을 보류한다.
+    # 09:00 첫봉이 시가 동시호가 물량을 포함하는지 여부. dataclass 기본값 = None(미상 — 미실측 시장/경로의
+    # honest 값). KR 생산 경로(scan_orchestrator)는 KR_AUCTION_IN_FIRST_BAR(probe 실측 True)를 명시 주입.
+    # RVOL 소비자는 None 을 '미상'으로 보고 첫봉 보정을 보류한다.
     auction_in_first_bar: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:

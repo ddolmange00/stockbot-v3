@@ -1061,8 +1061,8 @@ def test_factor_snapshot_captures_full_ranked(tmp_path: Path):
 def test_first5m_volume_sink_captures_intraday_vol(tmp_path: Path):
     """S01-Q3: first5m_volume_sink + intraday_provider 주입 → intraday-eligible 심볼당 첫5분 거래량 1줄.
 
-    _orb_minute_bars = 09:00~09:04 5봉 x 2e6 = 1e7. auction_in_first_bar=None 고정·run_id 각인."""
-    from engine.measurement.first5m_volume import First5mVolumeRow
+    _orb_minute_bars = 09:00~09:04 5봉 x 2e6 = 1e7. auction_in_first_bar=True(probe 실측)·run_id 각인."""
+    from engine.measurement.first5m_volume import KR_AUCTION_IN_FIRST_BAR, First5mVolumeRow
 
     provider = FakeProvider({"005930": _bar("005930")})
     intraday = _FakeIntradayProvider({"005930": _orb_minute_bars()})
@@ -1073,9 +1073,11 @@ def test_first5m_volume_sink_captures_intraday_vol(tmp_path: Path):
     row = captured[0]
     assert row.symbol == "005930"
     assert row.vol_5m == 5 * 2_000_000.0
-    assert row.auction_in_first_bar is None
+    # 2026-07-06 장중 probe 실측(J 계열 Σ분봉≈acml_vol·첫봉 4~8x 스파이크) → KR 생산 경로는 True 각인
+    assert row.auction_in_first_bar is True
+    assert KR_AUCTION_IN_FIRST_BAR is True
     assert row.run_id == rep.run_id
-    assert row.to_dict()["auction_in_first_bar"] is None  # None 이어도 필드 존재(측정 계약)
+    assert row.to_dict()["auction_in_first_bar"] is True  # 필드 존재 + 실값(측정 계약)
 
 
 def test_first5m_volume_row_to_dict_omits_none_run_id():
