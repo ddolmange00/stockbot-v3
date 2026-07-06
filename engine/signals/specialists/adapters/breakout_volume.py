@@ -21,7 +21,7 @@ from engine.signals.specialists.squeeze import (
     detect_bb_squeeze,
     detect_ttm_squeeze,
 )
-from engine.signals.specialists.volume_dryup import detect_volume_dryup
+from engine.signals.specialists.volume_dryup import detect_qs_pullback, detect_volume_dryup
 from engine.signals.specialists.volume_surge import detect_volume_money_surge
 
 
@@ -41,10 +41,15 @@ def oversold_reversal_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     key_levels: dict[str, float] = {}
     if result.recent_low > 0:
         key_levels["support"] = result.recent_low
+    # 기존 DETECTED 태그는 유지(playbook/thesis 불변). Connors 대안 경로로만 자격을 얻은 detection 은
+    # cohort 분리용 provenance 스탬프를 추가로 붙인다(비-_DETECTED = 측정 family 드리프트가드 밖·NEAR 선례).
+    votes = ["OVERSOLD_REVERSAL_DETECTED"]
+    if result.via_connors and not result.via_classic:
+        votes.append("OVERSOLD_CONNORS")
     return SpecialistVote(
         engine_name="oversold_reversal_engine",
         family_scores={},
-        votes=["OVERSOLD_REVERSAL_DETECTED"],
+        votes=votes,
         key_levels=key_levels,
         activation_conditions=["level_respect"],
         risk_flags=[],
@@ -266,19 +271,30 @@ def volume_dryup_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     hist = classified.completed_daily_history
     if hist is None:
         return _not_evaluated("volume_dryup_engine", "VOLUME_DRYUP", "NO_DAILY_HISTORY")
+    # 두 경로 OR: 얕은-풀백/above-MA20 dry-up(기존) 또는 QS 깊은-눌림(close<MA20·되돌림≤67%) 자격.
     result = detect_volume_dryup(hist)
-    if result is None:
+    qs = detect_qs_pullback(hist)
+    if result is None and qs is None:
         return _not_evaluated("volume_dryup_engine", "VOLUME_DRYUP", "UNUSABLE_DAILY_HISTORY")
-    if not result.is_dryup_pullback:
+    dryup_ok = result is not None and result.is_dryup_pullback
+    qs_ok = qs is not None and qs.is_qs_pullback
+    if not dryup_ok and not qs_ok:
         return _evaluated_false("volume_dryup_engine", "VOLUME_DRYUP")
 
+    # 기존 DETECTED 태그 유지(playbook/thesis 불변). support = dry-up 경로면 MA20(가격 위), QS 경로면
+    # 상승 leg 저점(가격이 MA20 아래라 MA20 은 지지가 아님). QS-only detection 만 cohort 스탬프 부착.
+    votes = ["VOLUME_DRYUP_PULLBACK_DETECTED"]
     key_levels: dict[str, float] = {}
-    if result.ma20 > 0:
+    if dryup_ok and result.ma20 > 0:
         key_levels["support"] = result.ma20
+    elif qs_ok and qs.upleg_low > 0:
+        key_levels["support"] = qs.upleg_low
+    if qs_ok and not dryup_ok:
+        votes.append("QS_PULLBACK")
     return SpecialistVote(
         engine_name="volume_dryup_engine",
         family_scores={},
-        votes=["VOLUME_DRYUP_PULLBACK_DETECTED"],
+        votes=votes,
         key_levels=key_levels,
         activation_conditions=["level_respect"],
         risk_flags=[],

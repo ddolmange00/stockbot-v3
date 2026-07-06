@@ -92,6 +92,17 @@ def test_52w_pullback_corrupt_bar_none():
     assert detect_52w_high_pullback(bars) is None
 
 
+def test_pullback_zone_widened_to_0_88_0_97():
+    # zone widened 0.90-0.95 -> 0.88-0.97 (supply more SWING_PULLBACK_BUY candidates). RSI band
+    # neutralized so ONLY the pullback zone gates. 0.96 and 0.886 were outside the old band, now in.
+    wide = PullbackParams(rsi_lo=0.0, rsi_hi=100.0)
+    assert detect_52w_high_pullback(_pullback_bars(today_close=197.0), wide).is_pullback_buy is True
+    assert detect_52w_high_pullback(_pullback_bars(today_close=182.0), wide).is_pullback_buy is True
+    # still outside the widened band (below 0.88)
+    r_out = detect_52w_high_pullback(_pullback_bars(today_close=175.0), wide)
+    assert "not_in_pullback_zone" in r_out.reasons
+
+
 def test_52w_pullback_rsi_band_override():
     # tightening the RSI band so the (real) ~54 RSI falls outside → rsi_out_of_band
     bars = _pullback_bars()

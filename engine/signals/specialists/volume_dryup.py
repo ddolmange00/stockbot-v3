@@ -42,7 +42,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from engine.shared.indicators.daily_indicators import wilder_atr, wilder_rsi
+from engine.shared.indicators.daily_indicators import avg_volume, wilder_atr, wilder_rsi
+from engine.signals.specialists._swings import SwingParams, detect_swings
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid, sma
 
 
@@ -175,4 +176,126 @@ def detect_volume_dryup(
     )
 
 
-__all__ = ["VolumeDryupParams", "VolumeDryupResult", "detect_volume_dryup"]
+@dataclass(frozen=True)
+class QSPullbackParams:
+    """QS(Quantified Strategies) 눌림 자격 경로 파라미터.
+
+    Defaults = research.md '비-돌파 진입 자격 prior 2026-07-06' verbatim: close>MA200 ∧ close<MA20
+    ∧ RSI(5)<45 (SPY 1993~2021 승률 82%·QS 백테스트) ∧ 직전 상승 leg 되돌림 ≤67%(Bulkowski ⅔ 생존
+    분포 상한 — 피보 레벨 판정은 실증 기각) ∧ 눌림 구간 거래량 < 0.6x50일 평균(C·단일출처 상단).
+    volume_dryup 의 얕은-풀백/above-MA20 경로와 달리 MA20 아래로 더 깊이 눌린 되돌림을 잡는 보완 경로.
+    미검증(KR 직접 실증 공백) — shadow cohort 조정 대상."""
+
+    min_bars: int = 210            # MA200 + room
+    ma_long: int = 200
+    ma_short: int = 20
+    rsi_period: int = 5
+    rsi_max: float = 45.0
+    retrace_max: float = 0.67      # 직전 상승 leg 되돌림 상한 (Bulkowski ⅔ 생존)
+    vol_window: int = 50           # 눌림 거래량 비교 baseline (50일 평균)
+    vol_dryup_ratio: float = 0.6   # 눌림 구간 평균 거래량 < ratio x 50일 평균 = dry-up
+
+    def __post_init__(self) -> None:
+        if not (0.0 < self.retrace_max <= 1.0):
+            raise ValueError("retrace_max must be in (0, 1]")
+        if not (self.vol_dryup_ratio > 0.0):
+            raise ValueError("vol_dryup_ratio must be > 0")
+        for w in (self.min_bars, self.ma_long, self.ma_short, self.rsi_period, self.vol_window):
+            if w < 1:
+                raise ValueError("all windows must be >= 1")
+
+
+@dataclass(frozen=True)
+class QSPullbackResult:
+    is_qs_pullback: bool
+    close: float
+    ma_long: float
+    ma_short: float
+    rsi: float
+    retrace: float                 # (upleg_high - close) / (upleg_high - upleg_low); pullback depth
+    upleg_low: float               # last confirmed swing low (up-leg start) — the natural support
+    upleg_high: float              # last confirmed swing high (up-leg end)
+    pullback_vol_ratio: float      # avg volume since the swing high / 50d avg volume (< ratio = dry)
+    reasons: tuple[str, ...]
+
+
+def detect_qs_pullback(
+    bars: Sequence[DailyBarLike], params: QSPullbackParams | None = None
+) -> QSPullbackResult | None:
+    """QS deeper-pullback qualifier over COMPLETED daily ``bars`` (chronological, oldest first).
+
+    A dip within a secular uptrend (close>MA200) that has pulled back BELOW the 20-day MA on a
+    controlled retracement (<=67% of the last confirmed up-leg) while volume dries up. The up-leg
+    (swing low -> swing high) is measured with the shared causal ``detect_swings`` (look-ahead safe:
+    the trailing active leg is never emitted). Returns ``None`` for invalid/insufficient data;
+    otherwise a result whose ``is_qs_pullback`` is the verdict and whose facts feed calibration.
+    """
+    p = params or QSPullbackParams()
+    if len(bars) < p.min_bars or not bars_finite_valid(bars):
+        return None
+
+    closes = [b.close for b in bars]
+    vols = [b.volume for b in bars]
+    close = closes[-1]
+
+    ma_long = sma(closes, p.ma_long)
+    ma_short = sma(closes, p.ma_short)
+    rsi = wilder_rsi(closes, p.rsi_period)
+    avg50 = avg_volume(bars, p.vol_window)
+    if ma_long is None or ma_short is None or rsi is None or avg50 is None or avg50 <= 0:
+        return None
+
+    # last confirmed up-leg = the most recent swing LOW immediately followed by a swing HIGH.
+    swings = detect_swings(bars, SwingParams())
+    upleg_low = upleg_high = 0.0
+    upleg_high_idx = -1
+    for j in range(len(swings) - 1, 0, -1):
+        if swings[j].kind == "H" and swings[j - 1].kind == "L":
+            upleg_high, upleg_low = swings[j].price, swings[j - 1].price
+            upleg_high_idx = swings[j].idx
+            break
+
+    leg = upleg_high - upleg_low
+    # retrace of the up-leg: 0 = at the high (no pullback), 1 = back to the up-leg low.
+    retrace = (upleg_high - close) / leg if leg > 0 else -1.0
+
+    # dry-up: average volume of the pullback window (bars AFTER the swing-high extreme) vs 50d avg.
+    pullback_vols = vols[upleg_high_idx + 1:] if upleg_high_idx >= 0 else []
+    pullback_vol_ratio = (sum(pullback_vols) / len(pullback_vols) / avg50) if pullback_vols else -1.0
+
+    reasons: list[str] = []
+    if not (close > ma_long):
+        reasons.append("not_uptrend")
+    if not (close < ma_short):
+        reasons.append("above_ma20")
+    if not (rsi < p.rsi_max):
+        reasons.append("rsi_too_high")
+    if upleg_high_idx < 0 or leg <= 0:
+        reasons.append("no_upleg")
+    elif not (0.0 < retrace <= p.retrace_max):
+        reasons.append("retrace_out_of_band")
+    if pullback_vol_ratio < 0.0 or not (pullback_vol_ratio < p.vol_dryup_ratio):
+        reasons.append("no_volume_dryup")
+
+    return QSPullbackResult(
+        is_qs_pullback=not reasons,
+        close=close,
+        ma_long=ma_long,
+        ma_short=ma_short,
+        rsi=rsi,
+        retrace=retrace,
+        upleg_low=upleg_low,
+        upleg_high=upleg_high,
+        pullback_vol_ratio=pullback_vol_ratio,
+        reasons=tuple(reasons),
+    )
+
+
+__all__ = [
+    "QSPullbackParams",
+    "QSPullbackResult",
+    "VolumeDryupParams",
+    "VolumeDryupResult",
+    "detect_qs_pullback",
+    "detect_volume_dryup",
+]

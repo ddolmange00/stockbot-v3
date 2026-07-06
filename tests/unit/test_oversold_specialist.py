@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signals.specialists.oversold import detect_oversold_reversal
+from engine.signals.specialists.oversold import OversoldParams, detect_oversold_reversal
 
 
 @dataclass
@@ -84,6 +84,62 @@ def test_not_oversold_when_rsi_high():
     assert r is not None
     assert "not_oversold" in r.reasons
     assert r.is_oversold_reversal is False
+
+
+# -- Connors alt qualifier (RSI(2)<10 ∧ close>MA200) -------------------------
+
+def _connors_still_falling():
+    """Uptrend (close ends well above MA200) → a sharp multi-day fall whose LAST bars are all
+    red (RSI(2) → ~0), but the dip is shallow enough that close stays above MA200. The classic
+    path fails (no reversal candle) yet the Connors alt path qualifies."""
+    bars = [_Bar("d0", 100, 101, 99, 100, 1000)]
+    _seg(bars, 100, 200, 205, 1000)        # secular uptrend
+    _seg(bars, 200, 185, 5, 1000)          # sharp fall, no capitulation volume, still red today
+    return bars
+
+
+def test_connors_alt_path_detects_without_reversal_candle():
+    r = detect_oversold_reversal(_connors_still_falling())
+    assert r is not None
+    assert r.rsi_fast < 10.0
+    assert r.in_uptrend is True
+    assert r.reversal_candle is False            # classic path could NOT confirm a reversal
+    assert r.via_classic is False
+    assert r.via_connors is True
+    assert r.is_oversold_reversal is True
+
+
+def test_connors_gate_is_load_bearing_boundary():
+    # with the Connors ceiling pushed to 0, RSI(2)=0 is NOT < 0 → alt path closed; classic also
+    # fails (no reversal candle) → no detection. Proves the < is strict and the gate real.
+    r = detect_oversold_reversal(
+        _connors_still_falling(), OversoldParams(connors_rsi_fast_max=0.0)
+    )
+    assert r is not None
+    assert r.via_connors is False
+    assert r.via_classic is False
+    assert r.is_oversold_reversal is False
+
+
+def test_connors_requires_uptrend_not_falling_knife():
+    # deep steady downtrend below MA200: RSI(2) is oversold but in_uptrend is False → the Connors
+    # alt path must NOT wave the falling knife through (close>MA200 is the load-bearing filter).
+    bars = [_Bar("d0", 200, 202, 198, 200, 1000)]
+    _seg(bars, 200, 110, 210, 1000)                      # steady downtrend, below MA200
+    _seg(bars, 110, 100, 4, 1000)                        # more falling → RSI(2) low
+    r = detect_oversold_reversal(bars)
+    assert r is not None
+    assert r.rsi_fast < 10.0
+    assert r.in_uptrend is False
+    assert r.via_connors is False
+    assert r.is_oversold_reversal is False
+
+
+def test_classic_path_still_sets_via_classic():
+    r = detect_oversold_reversal(_oversold_in_uptrend())
+    assert r is not None
+    assert r.via_classic is True
+    assert r.is_oversold_reversal is True
 
 
 # -- honest-None -------------------------------------------------------------

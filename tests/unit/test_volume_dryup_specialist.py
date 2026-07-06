@@ -10,7 +10,9 @@ from engine.shared.contracts.scanner_models import BarData, ClassifiedCandidate,
 from engine.shared.market_data.daily_bar import DailyBar
 from engine.signals.specialists.adapters import volume_dryup_engine
 from engine.signals.specialists.volume_dryup import (
+    QSPullbackParams,
     VolumeDryupParams,
+    detect_qs_pullback,
     detect_volume_dryup,
 )
 
@@ -120,6 +122,93 @@ def test_params_validation():
         VolumeDryupParams(vrat_max=0.0)
 
 
+# ─────────────────────────────────────────────── QS deeper-pullback qualifier (detect_qs_pullback)
+
+
+def _qs_bars(*, pull_to: float = 164.0, pull_vol: float = 100.0, pull_bars: int = 8,
+             rally_vol: float = 1500.0) -> list[DailyBar]:
+    """Secular uptrend (200 bars 100→150, close ends >MA200) → a clean up-leg rally 150→180 (12
+    bars) → a controlled pullback BELOW MA20 on dried-up volume. detect_swings confirms the
+    L(100)→H(180) up-leg; the current close retraces a fraction of it. Deterministic."""
+    bars: list[DailyBar] = []
+    prev = 100.0
+    for i in range(200):
+        c = round(100.0 + i * 50.0 / 199, 3)
+        bars.append(_bar(c, open_=prev, vol=1000.0))
+        prev = c
+    for i in range(12):
+        c = round(150.0 + (i + 1) * 30.0 / 12, 3)
+        bars.append(_bar(c, open_=prev, vol=rally_vol))
+        prev = c
+    for i in range(pull_bars):
+        c = round(180.0 - (i + 1) * (180.0 - pull_to) / pull_bars, 3)
+        bars.append(_bar(c, open_=prev, vol=pull_vol))
+        prev = c
+    return bars
+
+
+def test_qs_pullback_detected():
+    r = detect_qs_pullback(_qs_bars())
+    assert r is not None
+    assert r.is_qs_pullback is True, r.reasons
+    assert r.close > r.ma_long          # secular uptrend
+    assert r.close < r.ma_short          # pulled back below MA20 (deeper than dry-up path)
+    assert r.rsi < 45.0
+    assert 0.0 < r.retrace <= 0.67       # controlled retrace of the up-leg
+    assert r.upleg_low == 100.0 and r.upleg_high == 180.0
+    assert r.pullback_vol_ratio < 0.6    # dried-up volume
+
+
+def test_qs_retrace_boundary_is_inclusive():
+    # retrace == 0.2 for this tape: max=0.2 still qualifies (<=), max=0.19 rejects (retrace axis).
+    assert detect_qs_pullback(_qs_bars(), QSPullbackParams(retrace_max=0.2)).is_qs_pullback is True
+    r = detect_qs_pullback(_qs_bars(), QSPullbackParams(retrace_max=0.19))
+    assert r.is_qs_pullback is False
+    assert "retrace_out_of_band" in r.reasons
+
+
+def test_qs_high_pullback_volume_not_dryup():
+    r = detect_qs_pullback(_qs_bars(pull_vol=5000.0))
+    assert r.is_qs_pullback is False
+    assert "no_volume_dryup" in r.reasons
+
+
+def test_qs_rsi_gate():
+    r = detect_qs_pullback(_qs_bars(), QSPullbackParams(rsi_max=10.0))
+    assert r.is_qs_pullback is False
+    assert "rsi_too_high" in r.reasons
+
+
+def test_qs_not_uptrend_below_ma200():
+    dec = [_bar(round(200.0 - i * 90.0 / 219, 3), vol=1000.0) for i in range(220)]
+    r = detect_qs_pullback(dec)
+    assert r is not None
+    assert r.is_qs_pullback is False
+    assert "not_uptrend" in r.reasons
+
+
+def test_qs_monotonic_no_upleg_and_above_ma20():
+    mono = [_bar(round(100.0 + i * 80.0 / 219, 3), vol=1000.0) for i in range(220)]
+    r = detect_qs_pullback(mono)
+    assert r is not None
+    assert r.is_qs_pullback is False
+    assert "no_upleg" in r.reasons        # no confirmed L→H swing pair
+    assert "above_ma20" in r.reasons      # at the top, close is above MA20
+
+
+def test_qs_insufficient_bars_none():
+    assert detect_qs_pullback(_qs_bars()[:100]) is None   # < min_bars=210
+
+
+def test_qs_params_validation():
+    import pytest
+
+    with pytest.raises(ValueError):
+        QSPullbackParams(retrace_max=1.5)
+    with pytest.raises(ValueError):
+        QSPullbackParams(vol_dryup_ratio=0.0)
+
+
 # ─────────────────────────────────────────────── funnel threading (adapter → tag)
 
 
@@ -163,3 +252,21 @@ def test_adapter_unusable_history_not_evaluated():
     short = tuple(_bar(100.0) for _ in range(5))   # < min_bars → detector None
     v = volume_dryup_engine(_classified(short))
     assert v.votes == ["VOLUME_DRYUP_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY"]
+
+
+def test_adapter_dryup_path_has_no_qs_stamp():
+    # the shallow above-MA20 dry-up path keeps the bare DETECTED tag (no QS_PULLBACK cohort stamp).
+    v = volume_dryup_engine(_classified(tuple(_dryup_bars())))
+    assert "QS_PULLBACK" not in v.votes
+
+
+def test_adapter_qs_path_emits_detected_and_stamp():
+    # the QS deeper-pullback path (close<MA20) ORs into the same engine: keeps the DETECTED tag
+    # (playbook/thesis unchanged) + a QS_PULLBACK provenance stamp, support = the up-leg swing low.
+    v = volume_dryup_engine(_classified(tuple(_qs_bars())))
+    assert "VOLUME_DRYUP_PULLBACK_DETECTED" in v.votes
+    assert "QS_PULLBACK" in v.votes
+    assert v.allowed_playbooks == ["SWING_PULLBACK_BUY"]
+    assert v.activation_conditions == ["level_respect"]
+    assert v.family_scores == {}
+    assert v.key_levels["support"] == 100.0     # up-leg swing low (MA20 is above price here)

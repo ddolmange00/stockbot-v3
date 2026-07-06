@@ -235,6 +235,31 @@ def test_oversold_detected_mapping(monkeypatch):
     assert vote.family_scores == {}
 
 
+def test_oversold_connors_only_gets_cohort_stamp(monkeypatch):
+    # a detection that qualified ONLY via the Connors alt path keeps the DETECTED tag (playbook
+    # unchanged) and gains a QS-style provenance stamp for cohort separation.
+    monkeypatch.setattr(
+        _bv_engines, "detect_oversold_reversal",
+        lambda *a, **k: _oversold_result(
+            is_oversold_reversal=True, recent_low=190.0, via_classic=False, via_connors=True
+        ),
+    )
+    vote = adapters.oversold_reversal_engine(_classified(_short_history()))
+    assert vote.votes == ["OVERSOLD_REVERSAL_DETECTED", "OVERSOLD_CONNORS"]
+    assert vote.allowed_playbooks == ["SWING_PULLBACK_BUY"]
+
+
+def test_oversold_classic_detection_has_no_stamp(monkeypatch):
+    monkeypatch.setattr(
+        _bv_engines, "detect_oversold_reversal",
+        lambda *a, **k: _oversold_result(
+            is_oversold_reversal=True, via_classic=True, via_connors=False
+        ),
+    )
+    vote = adapters.oversold_reversal_engine(_classified(_short_history()))
+    assert vote.votes == ["OVERSOLD_REVERSAL_DETECTED"]
+
+
 def test_gapdown_detected_mapping(monkeypatch):
     monkeypatch.setattr(
         _bv_engines, "detect_gapdown_reclaim",

@@ -45,6 +45,10 @@ class OversoldParams:
     rsi_fast_period: int = 2
     rsi_max: float = 35.0            # RSI14 oversold ceiling
     rsi_fast_max: float = 15.0       # RSI2 deeply-oversold corroboration
+    # Connors 대안 자격: RSI(2)<10 ∧ close>MA200 (Connors 규칙 + B급 백테스트 다출처 수렴, <5=강신호).
+    # 이 경로는 reversal_candle / capitulation 을 요구하지 않는다 — Connors 단기 평균회귀는 아직
+    # 떨어지는 딥을 우상향(close>MA200) 안에서 매수한다(research.md 비-돌파 진입 자격 prior 2026-07-06).
+    connors_rsi_fast_max: float = 10.0
 
     support_lookback: int = 60       # recent support (swing low) window
     support_proximity_pct: float = 0.08  # close within this % above the recent low
@@ -71,6 +75,8 @@ class OversoldResult:
     ma_long: float
 
     reasons: list[str] = field(default_factory=list)
+    via_classic: bool = False        # qualified via the RSI14 reversal-candle capitulation path
+    via_connors: bool = False        # qualified via the Connors RSI(2)<10 ∧ close>MA200 alt path
 
 
 def detect_oversold_reversal(
@@ -126,7 +132,11 @@ def detect_oversold_reversal(
         reasons.append("falling_knife")
     if capitulation_vrat < p.capitulation_vrat_min:
         reasons.append("no_capitulation_volume")
-    is_setup = not reasons
+    via_classic = not reasons
+    # Connors 대안 경로(alternative qualifier): RSI(2) 극단 과매도 ∧ 우상향(close>MA200). reversal
+    # candle / capitulation 을 요구하지 않으므로 classic path 의 reasons 와 독립적으로 자격을 준다.
+    via_connors = rsi_fast < p.connors_rsi_fast_max and in_uptrend
+    is_setup = via_classic or via_connors
 
     return OversoldResult(
         is_oversold_reversal=is_setup,
@@ -140,4 +150,6 @@ def detect_oversold_reversal(
         capitulation_vrat=capitulation_vrat,
         ma_long=ma_long,
         reasons=reasons,
+        via_classic=via_classic,
+        via_connors=via_connors,
     )

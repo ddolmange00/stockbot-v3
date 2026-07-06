@@ -35,8 +35,11 @@ class PullbackParams:
     # 52w. Also comfortably covers MA200. (Re-calibrated downstream like every threshold.)
     min_bars: int = 253
     high_lookback: int = 252        # 52-week high window (bars, includes latest)
-    pullback_lo: float = 0.90       # close / 52w-high in [lo, hi] = a 5-10% pullback
-    pullback_hi: float = 0.95
+    # close / 52w-high in [lo, hi] = a pullback near the high. Widened 0.90-0.95 -> 0.88-0.97 to
+    # supply more SWING_PULLBACK_BUY candidates (emit-band was too narrow, 6/433). Prior is a
+    # George-Hwang 52주고 연속 팩터 파생 값이며 미검증 — shadow cohort 조정 대상.
+    pullback_lo: float = 0.88
+    pullback_hi: float = 0.97
     rsi_period: int = 14
     rsi_lo: float = 50.0
     rsi_hi: float = 60.0
