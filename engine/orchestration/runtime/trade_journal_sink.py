@@ -175,7 +175,9 @@ class TradeJournalSink:
             trade_id = self.trade_id_by_symbol.get(sym)
             if pos is None or trade_id is None:
                 continue
-            cls = map_exit_reason(ev.reason, pos.current_stop, pos.initial_stop)
+            cls = map_exit_reason(
+                ev.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+            )
             if cls is None:
                 continue
             eid = make_event_id("exit_signal", trade_id, None, ev.exit_qty, ev.new_stop_loss, ev.reason)
@@ -365,6 +367,7 @@ class TradeJournalSink:
                 pos.current_stop,
                 pos.initial_stop,
                 governor_exit_reason=reason_info.get("governor"),  # type: ignore[arg-type]
+                position_state=pos.state,
             )
             if cls is not None:
                 exit_reason, exit_tier = cls.exit_reason, cls.exit_tier

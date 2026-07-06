@@ -30,8 +30,8 @@ from engine.market_context.kospi_regime import (
     classify_kospi_state,
     compute_kospi_regime,
 )
+from engine.shared.kis.client import KisApiError, KisReadOnlyClient
 from engine.shared.utils.time_utils import market_trading_date, utc_now
-from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
 
 logger = logging.getLogger(__name__)
 

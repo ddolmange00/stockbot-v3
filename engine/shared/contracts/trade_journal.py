@@ -67,7 +67,8 @@ class ExitReason(StrEnum):
     """
 
     PROTECTIVE_STOP_HIT = "PROTECTIVE_STOP_HIT"        # 보호 stop(current==initial) 발화
-    TRAILING_STOP_HIT = "TRAILING_STOP_HIT"            # 트레일 stop(current>initial raise 이력) 발화
+    TRAILING_STOP_HIT = "TRAILING_STOP_HIT"            # 트레일 stop(RUNNER trail_stop raise) 발화
+    BREAKEVEN_STOP_HIT = "BREAKEVEN_STOP_HIT"          # 선제 breakeven arm(INITIAL_RISK, pre-TP1 giveback) stop 발화
     TAKE_PROFIT = "TAKE_PROFIT"                        # 사전 target/R 도달(exit_tier로 leg 구분)
     TIME_STOP = "TIME_STOP"                            # max bars/days 초과(V3 미구현 — enum 예약)
     SIGNAL_INVALIDATION = "SIGNAL_INVALIDATION"        # thesis 무효화(flow/09 invalidation 연계)

@@ -1626,7 +1626,9 @@ class ShadowBook:
             fill_price = price * (1.0 - self._market_slippage_frac(snapshot))
             sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
             leg = sp.exit_leg_seq
-            cls = map_exit_reason(result.reason, pos.current_stop, pos.initial_stop)
+            cls = map_exit_reason(
+                result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+            )
             if cls is not None:
                 self._emit(
                     TradeEvent(
@@ -1651,7 +1653,9 @@ class ShadowBook:
 
         # 3) 포지션 적용. 완전청산이면 TRADE_CLOSED + book 제거, 아니면 new_* 로 재구성(계속 관리).
         if result.new_qty_open <= 0:
-            cls = map_exit_reason(result.reason, pos.current_stop, pos.initial_stop)
+            cls = map_exit_reason(
+                result.reason, pos.current_stop, pos.initial_stop, position_state=pos.state
+            )
             outcome = self._build_closed_outcome(
                 pos, sp, now,
                 exit_reason=cls.exit_reason if cls is not None else ExitReason.UNKNOWN_RECONCILED_EXIT,

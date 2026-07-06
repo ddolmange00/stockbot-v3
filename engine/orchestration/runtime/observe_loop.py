@@ -124,7 +124,9 @@ from engine.shared.contracts.feed_models import (
     PriceSnapshot,
 )
 from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisApiError, KisReadOnlyClient
 from engine.shared.kis.holiday_calendar import KrTradingCalendar
+from engine.shared.kis.order_records import BalanceParseError, Holding
 from engine.shared.kis.rate_limiter import KisRateLimiter
 from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
@@ -150,9 +152,9 @@ from out_telegram.alerts import (
     TelegramNotifier,
     make_alert_sink,
 )
-from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
+
+# kis_feed / replay_feed are NOT yet promoted to engine.shared.kis (R5 후속) — keep the shim.
 from v3_trader.execution.kis_feed import KisDataFeed
-from v3_trader.execution.kis_order_records import BalanceParseError, Holding
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL

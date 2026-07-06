@@ -148,8 +148,13 @@ class EntryDecider:
             if limit_price is None:
                 raise ValueError("PULLBACK_LIMIT trigger requires a limit_price")
             action = EntryAction.ENTER_LIMIT_PULLBACK
-        else:  # IMMEDIATE
+        elif trigger == TriggerIntent.IMMEDIATE:
             action = EntryAction.ENTER_NOW
+        else:
+            # fail-CLOSED: WATCH/QUEUE are handled above and a new TriggerIntent must never
+            # fall through to a live market entry by default. Currently unreachable (defense in
+            # depth) — a mis-added trigger raises here instead of silently entering at market.
+            raise ValueError(f"unhandled trigger {trigger!r}")
         reason = f"graded_size:{conviction.grade}" if conviction is not None else "full_size"
 
         return self._build(

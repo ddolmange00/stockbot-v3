@@ -59,13 +59,14 @@ def _decision(
 
 
 def _position(*, entry: float = 70000.0, stop: float = 69000.0, current_stop: float | None = None,
-              qty: int = 10, high: float | None = None) -> Position:
+              qty: int = 10, high: float | None = None,
+              state: PositionState = PositionState.INITIAL_RISK) -> Position:
     return Position(
         run_id="run1", symbol=SYM, entry_price=entry, initial_stop=stop,
         per_share_risk=entry - stop, qty_initial=qty, qty_open=qty,
         current_stop=current_stop if current_stop is not None else stop,
         high_water_price=high if high is not None else entry,
-        state=PositionState.INITIAL_RISK,
+        state=state,
     )
 
 
@@ -107,8 +108,9 @@ def test_full_lifecycle_round_trip(tmp_path):
     fill_rows = (FillBuildRow(symbol=SYM, osm_order_id=ENTRY_OID, built=True, qty=10, fill_price=70000.0),)
     sink.observe_sync(rt, managed, fill_rows, (), {}, T_ENTRY)
 
-    # 틱2: trail stop raise 69000→69500 — sink.observe_protect.
-    managed = {SYM: _position(current_stop=69500.0, high=71000.0)}
+    # 틱2: trail stop raise 69000→69500 — sink.observe_protect. RUNNER 상태(trail_raise 는 RUNNER 에서만
+    # 발생) → stop provenance = 트레일(F8: state 로 breakeven-arm 과 구분).
+    managed = {SYM: _position(current_stop=69500.0, high=71000.0, state=PositionState.RUNNER)}
     raise_eval = {SYM: ManageEvalRow(symbol=SYM, action="trail", reason="trail_raise",
                                      would_exit=False, exit_qty=0, new_stop_loss=69500.0, priced=True)}
     sink.observe_protect(rt, managed, raise_eval, {}, {SYM: 69000.0}, T_RAISE)
@@ -121,8 +123,8 @@ def test_full_lifecycle_round_trip(tmp_path):
                                        broker_order_no="0000117057")}
     sink.observe_protect(rt, managed, exit_eval, exit_sub, {SYM: 69500.0}, T_EXIT)
 
-    # 틱4: SELL fill 완전청산 → pop. pre_exit 스냅샷에 청산 직전 포지션. TRADE_CLOSED.
-    pre_exit = {SYM: _position(current_stop=69500.0, high=71000.0)}
+    # 틱4: SELL fill 완전청산 → pop. pre_exit 스냅샷에 청산 직전 포지션(RUNNER·트레일 스톱). TRADE_CLOSED.
+    pre_exit = {SYM: _position(current_stop=69500.0, high=71000.0, state=PositionState.RUNNER)}
     exit_rec = _order(EXIT_OID, Side.SELL, OrderState.FILLED, cum=10, avg=68500.0)
     rt2 = _fake_rt([entry_rec, exit_rec], {ENTRY_OID: SimpleNamespace(decision=dec)})
     sink.observe_sync(rt2, {}, (), (ExitFillRow(symbol=SYM, osm_order_id=EXIT_OID, closed=True,

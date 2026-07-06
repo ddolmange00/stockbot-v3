@@ -280,6 +280,30 @@ def test_manager_check_all_batch() -> None:
     assert mgr.symbols_blocked() == frozenset({"BBB"})
 
 
+def test_check_all_snapshot_evicts_absent_blocked_symbol() -> None:
+    """SNAPSHOT CONTRACT: check_all is a full open-symbol snapshot. A symbol blocked on a prior
+    poll but ABSENT from the next snapshot has gone flat -> it must be evicted, not frozen forever."""
+    osm = _osm()
+    mgr = ProtectiveOrderManager(osm)
+    mgr.check_all([ProtectionIntent("BBB", 50, ())])          # BBB unprotected -> blocked
+    assert mgr.symbols_blocked() == frozenset({"BBB"})
+    # next poll: BBB is no longer open (closed/flattened) so it is absent from the snapshot.
+    mgr.check_all([ProtectionIntent("CCC", 0, ())])           # CCC flat, BBB absent
+    assert mgr.symbols_blocked() == frozenset()               # BBB reconciled out
+
+
+def test_check_symbol_does_not_evict_other_blocked_symbols() -> None:
+    """check_symbol is the per-symbol incremental path — it must NOT touch OTHER symbols' blocks
+    (only check_all is a snapshot that reconciles absences)."""
+    osm = _osm()
+    mgr = ProtectiveOrderManager(osm)
+    mgr.check_symbol(ProtectionIntent("AAA", 100, ()))        # AAA blocked
+    mgr.check_symbol(ProtectionIntent("BBB", 100, ()))        # BBB blocked
+    # a subsequent single-symbol check for AAA must not evict BBB
+    mgr.check_symbol(ProtectionIntent("AAA", 100, ()))
+    assert mgr.symbols_blocked() == frozenset({"AAA", "BBB"})
+
+
 def test_manager_sinks_audit_all_alert_critical_only() -> None:
     osm = _osm()
     _sell(osm, OrderState.PENDING_SUBMIT, order_id="P1", qty=100, symbol="PEND")

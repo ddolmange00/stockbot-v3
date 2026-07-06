@@ -103,6 +103,14 @@ def test_queue_without_limit_raises():
         _decide(EntryDecider(), trigger=TriggerIntent.QUEUE, limit_price=None)
 
 
+def test_unhandled_trigger_fails_closed():
+    """fail-CLOSED: an unrecognized trigger (a mis-added enum member reaching the live-entry
+    dispatch) must RAISE, never silently fall through to ENTER_NOW at market. StrEnum == str, so a
+    sentinel string that matches no member reaches the else. Currently unreachable (defense)."""
+    with pytest.raises(ValueError, match="unhandled trigger"):
+        _decide(EntryDecider(), trigger="bogus_trigger")
+
+
 # --------------------------------------------------------------------------- #
 # sizing gate
 # --------------------------------------------------------------------------- #

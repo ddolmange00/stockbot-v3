@@ -52,6 +52,36 @@ _FREE = PaperBrokerParams(slippage_bps=5.0, commission_rate_pct=0.0, tax_rate_pc
 # entry: market buy
 # --------------------------------------------------------------------------- #
 
+def test_params_reject_insane_slippage():
+    """slippage_bps above the sane upper bound (500 bps = 5%) is a config error -> fail loud."""
+    with pytest.raises(PaperBrokerError, match="exceeds sane upper bound"):
+        PaperBrokerParams(slippage_bps=600.0)
+    # the bound itself is accepted (boundary), and the default sits far below.
+    assert PaperBrokerParams(slippage_bps=500.0).slippage_bps == 500.0
+
+
+def test_entry_limit_rejects_non_finite_price():
+    """EntryDecision does not validate limit_price finiteness; the broker seam must, or a
+    non-finite/<=0 limit would flow straight into net_cash (the MARKET path is guarded by _slip)."""
+    for bad in (math.inf, math.nan, 0.0, -1.0):
+        dec = _decision(action=EntryAction.ENTER_LIMIT_PULLBACK, limit_price=bad)
+        with pytest.raises(PaperBrokerError, match="finite positive limit_price"):
+            PaperBroker(_FREE).fill_entry(dec)
+
+
+def test_entry_rejects_non_positive_qty():
+    """Defense-in-depth: a caller that built an entering 'decision' by another route (bypassing
+    EntryDecision's qty>=1 rule) must not produce a bogus fill."""
+    import types
+
+    stub = types.SimpleNamespace(
+        is_entering=True, action=EntryAction.ENTER_NOW, qty=0,
+        limit_price=None, entry_price=_ENTRY, run_id=_RUN, symbol=_SYM,
+    )
+    with pytest.raises(PaperBrokerError, match="qty >= 1"):
+        PaperBroker(_FREE).fill_entry(stub)  # type: ignore[arg-type]
+
+
 def test_entry_market_buy_slips_upward():
     fill = PaperBroker(_FREE).fill_entry(_decision())
     assert fill.side == Side.BUY

@@ -58,6 +58,11 @@ class PaperBrokerError(ValueError):
     """Raised when a fill is requested with inputs that violate the broker contract."""
 
 
+# Per-order slippage above this (bps of price) is a config error, not a market condition (see
+# PaperBrokerParams.__post_init__). 500 bps = 5% of price.
+_MAX_SANE_SLIPPAGE_BPS = 500.0
+
+
 @dataclass(frozen=True)
 class PaperBrokerParams:
     """KR cash-market fill cost rates for the paper broker.
@@ -82,6 +87,15 @@ class PaperBrokerParams:
             tax_rate_pct=self.tax_rate_pct,
             slippage_bps=self.slippage_bps,
         )
+        # Sanity upper bound on slippage: KrCostModel accepts any non-negative value, but per-order
+        # slippage above 500 bps (5% of price) on a KR cash equity is not a market condition — it is
+        # an env-tuning mistake (e.g. a percent typed as bps). Fail loud so a fat-fingered override
+        # cannot silently poison every simulated fill's net_cash. The default (5 bps) sits far below.
+        if self.slippage_bps > _MAX_SANE_SLIPPAGE_BPS:
+            raise PaperBrokerError(
+                f"slippage_bps {self.slippage_bps} exceeds sane upper bound "
+                f"{_MAX_SANE_SLIPPAGE_BPS} (5% of price) — likely a config error"
+            )
 
 
 @dataclass(frozen=True)
@@ -135,10 +149,22 @@ class PaperBroker:
             raise PaperBrokerError(
                 f"fill_entry requires an entering action, got {decision.action.value}"
             )
+        # Defense-in-depth: EntryDecision guarantees qty >= 1 for entering actions, but the fill
+        # path must not trust an upstream caller that built a decision by another route — a qty of
+        # 0/negative/non-int would produce a bogus fill. Guard at the broker seam.
+        if not isinstance(decision.qty, int) or decision.qty < 1:
+            raise PaperBrokerError(f"fill_entry requires qty >= 1 (int), got {decision.qty!r}")
 
         if decision.action == EntryAction.ENTER_LIMIT_PULLBACK:
             if decision.limit_price is None:  # contract guarantees this, guard anyway
                 raise PaperBrokerError("ENTER_LIMIT_PULLBACK fill requires a limit_price")
+            # EntryDecision does not validate limit_price finiteness, so a non-finite/<=0 limit would
+            # otherwise flow straight into net_cash (the MARKET path is already guarded by _slip).
+            if not math.isfinite(decision.limit_price) or decision.limit_price <= 0:
+                raise PaperBrokerError(
+                    f"ENTER_LIMIT_PULLBACK fill requires a finite positive limit_price, "
+                    f"got {decision.limit_price!r}"
+                )
             order_type = OrderType.LIMIT
             requested = decision.limit_price
             fill_price = decision.limit_price

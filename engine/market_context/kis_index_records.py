@@ -28,7 +28,7 @@ import logging
 import math
 from dataclasses import dataclass
 
-from v3_trader.execution.kis_order_records import _to_float
+from engine.shared.kis.order_records import _to_float
 
 logger = logging.getLogger(__name__)
 

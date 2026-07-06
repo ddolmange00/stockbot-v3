@@ -35,14 +35,17 @@ from engine.orchestration.runtime.run_mode import (
     make_run_id,
     resolve_partition,
 )
-from engine.shared.kis.auth import token_cache_path
-from engine.shared.kis.config import KisQuoteOnlyConfig, from_trader_quote_settings
+
+# engine.shared.kis.auth imported first so its logger muting is active before any KIS HTTP.
+from engine.shared.kis.auth import KisTokenManager, token_cache_path
+from engine.shared.kis.config import (
+    KisConfig,
+    KisQuoteOnlyConfig,
+    from_settings,
+    from_trader_quote_settings,
+)
 from engine.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
 from engine.shared.utils.env_loader import Settings
-
-# kis_auth imported first so its logger muting is active before any KIS HTTP.
-from v3_trader.execution.kis_auth import KisTokenManager
-from v3_trader.execution.kis_config import KisConfig, from_settings
 
 __all__ = ["LiveRuntime", "QuoteStack", "build_live_runtime", "build_quote_stack"]
 

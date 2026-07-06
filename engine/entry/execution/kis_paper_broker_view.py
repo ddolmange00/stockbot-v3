@@ -52,7 +52,7 @@ from engine.entry.execution.order_state_machine import (
     OrderState,
 )
 from engine.entry.execution.paper_broker import Side
-from v3_trader.execution.kis_order_records import Holding
+from engine.shared.kis.order_records import Holding
 
 
 class PaperBrokerViewError(Exception):

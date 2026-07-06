@@ -178,6 +178,11 @@ class KisTransport:
             if self._rate_limiter is not None:
                 self._rate_limiter.acquire()
             try:
+                # No per-request timeout override: the injected httpx.Client already carries the
+                # request timeout (live_boot builds it with timeout=15.0s; the quote feed with its
+                # own _HTTP_TIMEOUT_SEC), so every attempt here inherits a bounded connect/read/write
+                # deadline. A hang therefore raises httpx.TimeoutException -> KisApiError on the order
+                # path (retry_on_transport_error=False -> reconcile, never re-POST).
                 resp = self._http.request(
                     method, url, headers=headers,
                     params=params, json=json_body,

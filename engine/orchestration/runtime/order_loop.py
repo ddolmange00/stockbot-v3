@@ -90,6 +90,7 @@ from engine.entry.conviction import (
     load_conviction_params,
 )
 from engine.entry.entry_decider import EntryDecider, TriggerIntent
+from engine.entry.execution.broker_order_client import BrokerOrderClient
 from engine.entry.execution.entry_gate import (
     GateAction,
     GateDecision,
@@ -181,7 +182,11 @@ from engine.risk.trading_arm import (
 from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
 from engine.shared.contracts.feed_models import IndicatorFeed, PriceSnapshot
+from engine.shared.kis.auth import KisAuthError
+from engine.shared.kis.client import KisReadOnlyClient
 from engine.shared.kis.holiday_calendar import KrTradingCalendar
+from engine.shared.kis.order_records import AccountCash, Holding
+from engine.shared.kis.transport import KisApiError
 from engine.shared.quant.cost_model import DEFAULT_KR_COST, realized_net_krw
 from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from engine.shared.utils.kr_tick import round_to_kr_tick
@@ -207,10 +212,8 @@ from out_telegram.alerts import (
     TelegramNotifier,
     make_alert_sink,
 )
-from v3_trader.execution.kis_auth import KisAuthError
-from v3_trader.execution.kis_client import KisReadOnlyClient
-from v3_trader.execution.kis_order_records import AccountCash, Holding
-from v3_trader.execution.kis_transport import KisApiError
+
+# replay_feed is NOT yet promoted to engine.shared.kis (R5 후속) — keep the shim.
 from v3_trader.feed.replay_feed import NullIndicatorFeed
 
 log = get_logger(__name__)
@@ -312,7 +315,7 @@ class OrderRuntime:
     """
 
     observe: ObserveRuntime              # read path: client/feed/osm/reconciler/activation/watcher
-    order_client: KisOrderClient         # the ONLY state-changing KIS path (gated at construction)
+    order_client: BrokerOrderClient      # the ONLY state-changing broker path (gated at construction)
     sidecar: OrderSidecarRegistry        # per-order ODNO/org_no, qty_at_submit, decision
     position_store: RuntimeStateStore    # durable managed positions + declared_external
     position_manager: PositionManager    # synthetic-stop manage() decider

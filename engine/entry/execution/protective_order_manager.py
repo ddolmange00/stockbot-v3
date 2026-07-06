@@ -297,13 +297,26 @@ class ProtectiveOrderManager:
         return finding
 
     def check_all(self, intents: Iterable[ProtectionIntent]) -> tuple[ProtectionFinding, ...]:
-        """Classify a batch (one per open symbol). Findings are computed under a single lock so a
-        concurrent poll cannot see a half-updated blocked set; sinks fire afterward."""
+        """Classify a FULL SNAPSHOT of the currently-open symbols (one intent per open symbol).
+
+        SNAPSHOT CONTRACT: ``intents`` MUST be the COMPLETE set of open symbols for this poll — not
+        a partial batch. Symbols currently in the blocked set but ABSENT from this snapshot are
+        treated as no-longer-open (position closed / flattened) and EVICTED. Without that reconcile
+        a symbol that has gone flat keeps freezing new entries forever (a stale block the loop can
+        never clear, since only a fresh finding for that symbol pops it). ``check_symbol`` is the
+        per-symbol incremental path and does NOT evict — only this snapshot call reconciles absences.
+        Findings are computed and the blocked set is reconciled under a single lock so a concurrent
+        ``symbols_blocked()`` poll cannot see a half-updated set; sinks fire afterward.
+        """
         materialized = list(intents)
         findings = [self._classify(i) for i in materialized]
+        present = {f.symbol for f in findings}
         with self._lock:
             for f in findings:
                 self._update_blocked_locked(f)
+            # Reconcile the snapshot: a blocked symbol missing from this poll is now flat -> drop it.
+            for sym in [s for s in self._blocked if s not in present]:
+                del self._blocked[sym]
         for f in findings:
             self._emit(f)
         return tuple(findings)

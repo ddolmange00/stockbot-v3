@@ -11,11 +11,17 @@
   - ``trail_raise`` / ``hold`` / ``data_unreliable_hold`` / ``already_exited`` -> 청산 아님(None)
 
 stop 분기(추가 데이터 없이, Position 두 필드로): ``stop_hit`` 시 ``current_stop`` 이 ``initial_stop`` 과
-같으면(=한 번도 raise 안 됨) PROTECTIVE_STOP_HIT, 크면 TRAILING_STOP_HIT. Position invariant 상
-``current_stop >= initial_stop`` 보장(raise-only). ⚠️ TP1 후 breakeven 으로 올라간 stop 이 나중에 hit
-되면 ``current_stop > initial_stop`` 이라 TRAILING 으로 분류된다 — breakeven 과 trail 을 추가 데이터 없이
-구분 불가(flow/10 §3 수용된 설계). governor(flow/09 배선 시)는 typed ``ExitReason`` 을
-``governor_exit_reason`` 으로 직접 전달(string 미발명, 원칙 A).
+같으면(=한 번도 raise 안 됨) PROTECTIVE_STOP_HIT, 크면 TRAILING_STOP_HIT.  Position invariant 상
+``current_stop >= initial_stop`` 보장(raise-only).
+
+F8(2026-07-06) breakeven 축 분리: ``current_stop > initial_stop`` 인 stop_hit 은 stop 을 *올린 주체*가
+①INITIAL_RISK 의 pre-TP1 breakeven-arm(``arm_breakeven_stop``·reason "breakeven_armed") 인지 ②RUNNER 의
+trail(``trail_stop``) 인지로 갈린다. 이 provenance 는 청산 틱의 ``position.state`` 로 이미 구분 가능하다 —
+INITIAL_RISK 에서 stop 을 올리는 유일 경로가 arm_breakeven 이기 때문(branch 3.5; TP1 은 상태를 벗어남). 따라서
+``position_state == INITIAL_RISK`` 이면 BREAKEVEN_STOP_HIT, 그 외(TP1_LOCKED/RUNNER)는 종전대로
+TRAILING_STOP_HIT.  ``position_state`` 미전달(None)이면 종전 이분법(TRAILING) 유지 = 하위호환(신 라벨 additive·
+구 레코드 재해석 없음). governor(flow/09 배선 시)는 typed ``ExitReason`` 을 ``governor_exit_reason`` 으로 직접
+전달(string 미발명, 원칙 A).
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from engine.position.models import PositionState
 from engine.shared.contracts.trade_journal import ExitReason, ExitTier
 
 # position_manager 가 HOLD/TRAIL 로 내는 reason — 청산이 아니다(STOP_MOVED 또는 무이벤트). verbatim.
@@ -45,6 +52,7 @@ def map_exit_reason(
     initial_stop: float,
     *,
     governor_exit_reason: ExitReason | None = None,
+    position_state: PositionState | None = None,
 ) -> ExitClassification | None:
     """reason → ExitClassification. 청산 아니면 ``None`` (caller 는 EXIT_SIGNAL/TRADE_CLOSED emit 안 함).
 
@@ -62,7 +70,14 @@ def map_exit_reason(
     if position_manager_reason == "stop_hit":
         # raise-only invariant: current_stop >= initial_stop. 같으면 한 번도 안 올린 보호 stop.
         protective = math.isclose(current_stop, initial_stop, rel_tol=1e-9, abs_tol=1e-9)
-        reason = ExitReason.PROTECTIVE_STOP_HIT if protective else ExitReason.TRAILING_STOP_HIT
+        if protective:
+            reason = ExitReason.PROTECTIVE_STOP_HIT
+        elif position_state is PositionState.INITIAL_RISK:
+            # stop 을 올렸는데 아직 INITIAL_RISK = pre-TP1 breakeven-arm 이 유일 원인(F8).
+            reason = ExitReason.BREAKEVEN_STOP_HIT
+        else:
+            # TP1_LOCKED/RUNNER, 또는 state 미전달(하위호환) = 종전 TRAILING 분류.
+            reason = ExitReason.TRAILING_STOP_HIT
         return ExitClassification(reason, ExitTier.FINAL)
 
     if position_manager_reason == "tp1_partial_breakeven_stop":

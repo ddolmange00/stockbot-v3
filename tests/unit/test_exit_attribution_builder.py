@@ -34,6 +34,53 @@ def test_stop_hit_trailing_when_stop_raised():
     assert c.exit_tier is ExitTier.FINAL
 
 
+def test_stop_hit_breakeven_when_armed_in_initial_risk():
+    """F8: a raised stop hit while still INITIAL_RISK could only have been raised by the pre-TP1
+    breakeven-arm (arm_breakeven_stop is the sole stop-raiser in INITIAL_RISK) -> BREAKEVEN, additive."""
+    from engine.position.models import PositionState
+
+    c = map_exit_reason(
+        "stop_hit", current_stop=9500.0, initial_stop=9000.0,
+        position_state=PositionState.INITIAL_RISK,
+    )
+    assert c is not None
+    assert c.exit_reason is ExitReason.BREAKEVEN_STOP_HIT
+    assert c.exit_tier is ExitTier.FINAL
+
+
+def test_stop_hit_trailing_in_runner_state():
+    """RUNNER = trail_stop raised it -> TRAILING (unchanged), not breakeven."""
+    from engine.position.models import PositionState
+
+    c = map_exit_reason(
+        "stop_hit", current_stop=9500.0, initial_stop=9000.0,
+        position_state=PositionState.RUNNER,
+    )
+    assert c is not None and c.exit_reason is ExitReason.TRAILING_STOP_HIT
+
+
+def test_stop_hit_tp1_locked_stays_trailing_backward_compat():
+    """TP1_LOCKED keeps the legacy TRAILING label (only the INITIAL_RISK arm is reinterpreted)."""
+    from engine.position.models import PositionState
+
+    c = map_exit_reason(
+        "stop_hit", current_stop=9500.0, initial_stop=9000.0,
+        position_state=PositionState.TP1_LOCKED,
+    )
+    assert c is not None and c.exit_reason is ExitReason.TRAILING_STOP_HIT
+
+
+def test_stop_hit_protective_ignores_state():
+    """current==initial is PROTECTIVE regardless of state (never-raised stop)."""
+    from engine.position.models import PositionState
+
+    c = map_exit_reason(
+        "stop_hit", current_stop=9000.0, initial_stop=9000.0,
+        position_state=PositionState.INITIAL_RISK,
+    )
+    assert c is not None and c.exit_reason is ExitReason.PROTECTIVE_STOP_HIT
+
+
 def test_stop_hit_protective_within_isclose_tolerance():
     # raise-only invariant: 부동소수 미세차는 "안 올림"으로(보호) 분류.
     c = map_exit_reason("stop_hit", current_stop=9000.0 + 1e-12, initial_stop=9000.0)
