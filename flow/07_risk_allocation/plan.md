@@ -122,7 +122,14 @@
    cross_side_pin_live_equals_shadow` — 동일 경제 상태에서 live compute_gross_exposure == shadow 인라인
    집계(브래킷 관측) 3자 일치 센티널 — 한쪽 집계 규약만 바뀌면 깨진다.
 
-### 입력-레벨 발산 3건 — R3-s2 해소 스펙 (2026-07-06 owner 위임 "전부 진행" → 이론 판정 확정)
+### 입력-레벨 발산 3건 — R3-s2 ✅ 구현 완료 (e49d205 + v3-safety 반영 75938af + 통합검수 heat grow 82625af)
+> 아래 스펙 그대로 구현·검수 PASS. L3 는 통합검수 F-1(같은 틱 합산 초과 S2)까지 폐쇄(제출마다 재계산
+> — 비-tautology 실증). **검수 이월 잔여(귀속)**: ①부분체결 후 취소된 SELL 의 실현손익 미적립(pre-existing
+> latent — prod order-inquiry 트랙에서 FILLED-외 terminal 의 체결분 실현 적립) ②live cost_model =
+> DEFAULT_KR_COST 하드 vs shadow 주입 가능 비대칭(env 배선 시 이원화 재발 지점 — 비용 env 슬라이스에서
+> 양측 동일 주입으로). 둘 다 이 plan 이 소유.
+#### (구현 완료된 스펙 원문)
+
 | # | 발산 | 판정(이론 근거) |
 |---|---|---|
 | L1 | daily 분모: live=account_equity(변동) vs shadow=nominal 고정 | **양측 = "그 날 첫 관측 평가자본 앵커"로 통일**. 일일 한도 표준 의미론 = start-of-day equity 대비 %(prop-firm/기관 daily drawdown 규약 — 장중 변동 분모는 자기참조적, 영구 고정 nominal 은 자기 장부와 날마다 괴리). live = 당일 첫 성공 소싱된 tot_evlu_amt 동결 · shadow = 당일 첫 게이트 평가 시점 eq_now 동결(tot_evlu_amt 가 미실현 포함 평가액이므로 eq_now 가 대칭 형상). 앵커·날짜는 durable(재시작 생존). 앵커 부재 시 기존 inert 의미 유지 |

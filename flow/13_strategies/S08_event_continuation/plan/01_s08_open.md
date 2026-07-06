@@ -70,6 +70,8 @@ research §1 prior 근거 KR 키워드 세트(earnings/order_win/political, 미�
 - [x] TDD: 게이트 분기 9케이스(자격 충족·surge/shape/level/신선/catalyst 부재·stale·disclosure_block·
       형상만 vote-only) red→green. catalyst 인프라 관통(파서·stamp·소싱) 테스트.
 - [x] `pytest tests/ -q` = 6055 passed / 2 skipped(baseline 6026 → +29·신규 실패 0)·ruff clean·import smoke.
+- [x] catalyst 유형/age 저널 동결(2026-07-06 통합검수 퀀트-F1·82625af) — ENTRY_SNAPSHOT provenance 에
+      catalyst_type/catalyst_age_sec 각인 = 유형별 cohort 4단 계보 관통(첫 표본 전 폐쇄).
 - [ ] shadow: EVENT_CONTINUATION 첫 후보/진입 등장 확인(현재 실후보 희소) → CATALYST_* cohort 유형별
       net-R 측정 → manage 값 후속 슬라이스(유형 분기 프로파일 확정).
 
