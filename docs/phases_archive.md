@@ -2093,3 +2093,84 @@ registry 게이팅]·**라이브 점화 前 order_loop 미러 검토 항목** �
 
 
 ─────────────────────────────────────────
+
+
+## aibrain STATUS 커서 아카이브 — 2026-07-06 /loop 캠페인 마감 이관 (verbatim)
+
+─────────────────────────────────────────
+**[2026-07-04 전략 토론(attended)→S02 VWAP 리클레임 진입권한 개방 ✅]**
+대표님 크립토봇 전략노트를 스톡봇 성격에 맞춰 비판 토론(4턴): **스캔 이원화**(주간 우량주 質축 + 장전 모멘텀
+타이밍축)·**2축 후보평면**(質×타이밍, A/B/C/D discrete 박스 대신 연속 스코어)·**조건부 플레이북**(발동조건=스캔
+/골격=시나리오/트리거=실행 3계층 관통)·스윙우선·sleeve 진입시확정 재분류금지·단타 RR=고정타겟 대신 구조손절
+내재화·2차진입=계획된 1R 사다리만(즉흥 물타기 금지)·롱온리 비대칭(숏자리=현금/청산). **배선 확인(b)**: allowed_
+playbooks 스캔→트레이더 전경로 실증(DONE·watcher/conviction 소비)이나 실제 후보 SWING_BREAKOUT 편향(4파일 4/4·
+RECLAIM 0·PULLBACK≈0·empty 10~16개 진입불가). **근본원인**: RECLAIM 신호는 intraday_vote가 votes로 감지하나
+allowed_playbooks 미승격 = entry-authority firewall 미등록(누락 아닌 의도적 게이트). **구현(b0977a8)**: 리클레임
+진입권한 3곳 정합 개방(intraday.py 승격+registry emits+firewall pin)+대칭 테스트2. 검수 v3-quant-verifier
+(self-reviewed,no cross-model): **dead-open REFUTED**(라이브 snapshot.vwap 실존→진입 실제 열림)·firewall 3계층
+정합·look-ahead 없음. **F2 CONFIRMED[S2] defer**: SWING_BREAKOUT×RECLAIM 동시 시 primary[0] 탈취로 스윙 후보에
+eod_flatten 강제청산(pre-existing·RECLAIM 자격게이트 부재)→근본해결=multi-sleeve sleeve-aware primary([[project-
+multi-sleeve-book-20260623]] F2 기록). pytest 4876→4878·ruff clean·order-path 무접촉. **다음 우선순위**: ①F2
+sleeve-aware primary 소비(allowed_playbooks[0]-only 해소) ②PULLBACK 조건 튜닝(prior-first) ③스캔 설계 문서화
+(주간/장전 항목 자료조사·기준·근거) ④RECLAIM/PULLBACK 실제 후보 등장 shadow 확인.
+─────────────────────────────────────────
+**[2026-07-03 R-트랙 완주 ✅ R0~R5 전부 완료]** 대표님 지시: "전략이 애매하다(발주와 연관? 전략 내 발주? 전략 제거?) — 기존 설계 비판 수용, 뼈대+간단한
+살 설계로 phase.md 갱신". 3병렬 탐색(flow 전수·전략 코드 관통·기존 설계 인벤토리)+메인 직접 대조로 실측:
+StrategySpec=반쪽 선언(실소비 3필드·5/8 전략 기본값)·진짜 차별화는 playbook 분산테이블 3개(watcher
+`_PLAYBOOK_SPEC`·activation_policy·thesis `_SCENARIO_GEOMETRY` 미러)·측정축(setup_archetype)≠정책축
+(strategy_id)·scenario_* 트레이더 소비 0(이중계산)·live는 strategy_id=None 진입 허용(shadow와 비대칭)·
+S00/S0D=capability인데 전략 슬롯 점유·미러 사유 주석은 engine/ 통합 이전 유물(지금 단일소스 합법).
+**핵심 결정**: 전략 제거도, 전략 내 발주도 기각 — **L1 전략(선언+순수 결정함수)/L2 포트폴리오(전략-불문
+하드블록)/L3 실행(단일 발주 경로)** 3계층 + 불변식 5(전략은 주문 모름·실행은 전략 모름·리스크 한도는
+전략 위·키=strategy_id 단일·기하 계산 한 곳). **R0(문서 정지)→R1(정체성 통일=저널 1급화+live None거부
+미러)→R2(분산테이블 흡수)→R3(TradePlan 단일화=D3 사다리 이 계약 위)→R4(실행 얇게)→R5(flow 재편)**.
+산출: `PHASES.md` R-트랙 절 + `docs/phases_detail.md` §R 상세계약(진단 7건 file:line·기각사유·게이트) +
+구 Codex 의무 절 무효 정정. 코드 무접촉·설계만. self-reviewed, no cross-model.
+**R0 ✅(5분 /loop 1회차)**: 13 OVERVIEW에 L1 계약 배너+S00/S0D capability 재분류(§2/2b 분리)·stale 배너
+4곳(08 entry_matrix·09 wiring·MULTI_SLEEVE §7·skeleton 구조스톱 절 — 추월 사실+R-트랙 pointer)·
+05_boundary_manifest 빈폴더 삭제(참조 0 확인)·11/12 실SSOT 포인터 README. 전부 문서.
+**R1 ✅(Fable 스펙 `flow/13/plan/01_r1_identity.md` → opus 구현 → fable v3-safety 검수)**: EntrySnapshot.
+strategy_id 1급 필드(from_dict 구레코드→None 하위호환)·live+shadow sink 양쪽 스탬프·cohort key_fn
+파라미터화+strategy_cohorts 섹션·**live order_loop 제출 직전 strategy_id=None 거부 게이트 1블록**(shadow
+f6d94cc 동형 미러 — 7/03 좀비 사고 패턴의 live 잔존 해소·유일한 행동 변경). 검수 PROVISIONAL-PASS
+(S0~S2 0·불변식 7/7 TRUE)·S3 4건 중 2건 즉시 반영(PULLBACK+None 테스트·key_fn×by_grade ValueError),
+S3-1(shadow arm-시점 게이트)=R2 스펙 이월·S3-4(구버전 in-flight LIMIT)=**라이브 점화 체크리스트 등재**
+(01_r1_identity.md §검수 결과). pytest 4744→4755(+11)·ruff clean. self-reviewed, no cross-model.
+**R2 ✅(opus 구현 → fable v3-safety 검수)**: 분산 테이블 3개(watcher `_PLAYBOOK_SPEC`·thesis
+`_SCENARIO_GEOMETRY`·activation `by_playbook`)를 StrategySpec 레지스트리 파생(derive_*) 단일 소스로
+흡수 — 신규 전략 추가=레지스트리 1곳. StrategySpec.trigger_chain/activation_required 신설·미러+
+드리프트가드 은퇴·shadow ARM-시점 None거부 게이트(R1 S3-1 이월분). 검수 PROVISIONAL-PASS: **값 동등
+기계증명**(HEAD 리터럴 AST 추출 vs 파생 — 3테이블 value-equal TRUE·삽입순서 상이하나 순회 소비자 0
+실증)·boot fail-loud·사이클 부재·order_loop diff 0. S3 2건 즉시 반영(①EQUAL 테스트 tautology화 →
+동결 리터럴 pin으로 정직화 ②레지스트리 전량 커버 import-assert=전략 삭제 침묵 무트리거 차단).
+pytest 4759 passed·2 skipped·ruff clean. self-reviewed, no cross-model.
+**R3-S1 ✅(opus)**: `engine/strategy/trade_plan.py` 신설(TradePlan+build_trade_plan 순수함수) —
+thesis_classifier 기하 4함수·3상수 이동·thin adapter 축소(-111줄)·스캐너 scenario_* byte-identical
+36케이스 EQUAL+기존 하드핀 테스트 무수정 green 기계증명·D0 스톱 우선은 트레이더 경로 파라미터로 분리
+(prefer_stop_source·스캐너 값 무변경). pytest 4759→4800(+41)·ruff clean.
+**R3-S2+S3 ✅**: D3 사다리+2차 앞당김 shadow 가동(눌림 2-leg 60/40·plan_stop=zone_lo−0.4ATR·
+build_ladder_plan→build_tranche_plan 위임·D7 왕복·분기표 8/8·property 3종[1R·내림차순·비증가]).
+검수 v3-safety(fable) **FAIL 적발**→수정 4건→**수정분 한정 재검 PASS**: ①만석 게이트 부재(S1·실행
+재현=캡1에 포지션2) ②PLAN_INVALIDATED가 체결 선점=gap-through 손실 trade 삭제 낙관편향(S2·스펙
+자체 결함 → fill-through 정정+IMPL_SPEC note) ③plan 심볼 force-poll 누락 ④docstring. **deep-review
+풀하니스는 ~140 에이전트 폭주로 대표님 지적→중단**([[feedback-deep-review-scale-20260703]] 신설:
+v3-safety 선행→수정분 좁은 재검이 기본). 잔여 R3-f1(plans↔manage 배선 순서·bounded leg2 과소)=R4로.
+pytest 4800→4864(+64)·ruff clean. self-reviewed, no cross-model.
+**R4-a ✅(opus 구현+메인 S2 수정 → 원 검수자 diff 한정 3라운드)**: ①eod_flatten_enabled L1 위임
+(order_loop 접촉 2점·byte-identical=EOD 26테스트 무수정) ②R4-orphan evict 이벤트화(EVICTED_NO_
+STRATEGY·alpha-excluded·이전 run trade_id 페어링 — 검수 S2 적발[복원 도중 _force_full_exit → accrue
+가 equity 복원 대입에 덮임·부분 book persist crash 창] → 수집-후처리 이연 수정·재현 실증 gate
+-18,269=5000+(-23,269) ✓) ③R3-f1 plans-before-manage 재배선(gap-through leg2 저널 배선 테스트).
+R4-b 스펙 확정(researcher 실측 5건: live MTM vs shadow realized-only·시가평가 vs cost-basis·실계좌
+vs 고정명목·anticipatory transient/durable·low_liquidity shadow 부재 → b-1 mark-to-market 회계 정합
++b-2 low_liquidity 미러+b-3 문서화·점화 체크리스트). **R4-b ✅(opus+메인 보완 → 검수 PASS)**:
+`_unrealized_mark_krw`(PRICED만) → daily-loss/DD/gross/eq_now 시가평가(live `_compute_mtm`·
+`compute_gross_exposure` 미러·수치 검산 -20,000 ✓) + 검수 ④ peak-lag 해소(peak도 MTM HWM=live
+durable peak 미러) + low_liquidity 진입 3경로 거부. pytest 4876·ruff clean. self-reviewed, no
+cross-model. **R5 ✅**: 00_OVERVIEW 현행화(13 전략축+3계층 지도·검수단 자체스택 정정·§6 규약·크로스컷
+지위·폴더==지도 검증)+module_map 등재(strategy_spec·trade_plan). **⇒ R-트랙 R0~R5 완주** — 커밋 체인
+9a9e9f1(R0)→00f21b8(R1)→ffb2738(R2)→4868cdf(R3-S1)→e10a154(R3)→efc8bda(R4-a)→106f1eb(R4-b)→R5.
+pytest 4744→4876(+132)·전 커밋 green·검수 = v3-safety(fable) 라운드 6회(FAIL 2회 적발→수정→PASS).
+**다음 = 이 구조 위에서 S01~S08 전략 카탈로그 채우기(prior-first·S01 Q3/Q4 잔여부터) + 라이브 점화
+체크리스트 2건(in-flight LIMIT strategy_id 전수·anticipatory live 영속) 유지.**
+
