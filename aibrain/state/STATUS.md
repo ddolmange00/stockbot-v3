@@ -47,9 +47,17 @@ time_stop AB-0003)뿐 — owner 갈림길 0.**
 pytest 6169→**6186**. B축(archetype min-guarantee floor)은 설계 확정·착수 게이트 = 절단 발생 시
 (현재 28<60 = inert 정직 — 04 plan 박제). 잔여 = SWING_BASE 신설 defer(C급)·태그 _DETECTED 승격
 owner 판단·16:10 measurement 스캔이 신 경로 첫 실전.
-**다음**: ①오후 S03d/S08/신규 눌림 첫 후보·shadow 전이 푸시 실관측·16:20 digest 첫 실행 ②내일 cohort
-첫 전략별 표본 ③time_stop 배선(AB-0003) ④미장 개장 probe ①②(해외 모의계좌 리그 선택 = owner 계좌
-액션 선결).
+**EOD 실전 사고→근본수정(b9124c5·동세션 저녁)**: 16:10 measurement 스캔이 **미세 RR round-to-0.0**
+(신규 눌림 기하: 타깃 entry+10원·원거리 스톱 → rr 0.002→round→0.0→schema positive-finite 거부)로
+파일 전체 write 사망 — A-1 이 첫 실전에서 1달 잠복 결함을 노출. rr<=0→honest None 가드(동함수
+raw_stop 가드와 동일 계급)+정확 재현 회귀 테스트(TDD red→green)·derive_scenario=thin adapter 라 전
+경로 커버. 수동 재실행 성공(17:00 KR_CLOSE 파일·rr==0.0 0건 실증). pytest 6187.
+**신규 경로 첫 관측(정직)**: 오늘 EOD 30후보에서 A-1 태그(OVERSOLD_CONNORS/QS_PULLBACK) 발화 0·
+SWING_PULLBACK_BUY 0 — bear 레짐 1표본이라 사문 단정 불가(내일 장전 전체 유니버스가 실측정).
+연속 0이면 scout 계층 편향(눌림=저RVOL이 scout 에서 탈락?) 을 reject_tracker 로 조사. 16:20 digest
+첫 실행 ✅(정각·정상 출력)·전이 푸시 = 오후 무진입이라 검증 이월(모니터 상시).
+**다음**: ①내일 장전~장중 스캔에서 A-1/S03d/S08 후보 발화 관측(연속 0 = scout 편향 조사) ②내일 cohort
+첫 전략별 표본 ③time_stop 배선(AB-0003) ④미장 probe ①②(owner 계좌 액션 선결).
 ─────────────────────────────────────────
 **[2026-07-06 월요일 장 게이트 4건 완료 + S03d 디텍터 개방 ✅ (첫 장중 세션·attended)]**
 **재기동**: Mac 07:08 재부팅으로 봇 전체 다운(크래시 아님·boottime 실측) → restart_bot.sh shadow 재기동·
