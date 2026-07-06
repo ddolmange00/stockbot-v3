@@ -38,8 +38,18 @@ cross-model(상시 — 흡수 게이트 = 실자본 점화 체크리스트·`--a
 confidence 1/7 해소. 검수 v3-quant PASS with fix(MAJOR-1 pin tautology 즉시 수정·MINOR 2건 03 plan
 귀속). pytest 6152→**6169**. **§11 잔여 = E(enrich 배선)·F11/F13-j(데이터 게이트)·F12 잔여(표본 게이트·
 time_stop AB-0003)뿐 — owner 갈림길 0.**
-**다음**: ①오후 S03d/S08 첫 후보·shadow 전이 푸시 실관측·16:20 digest 첫 실행 ②내일 cohort 첫 전략별
-표본 ③time_stop 배선(AB-0003) ④미장 개장 probe ①②(해외 모의계좌 리그 선택 = owner 계좌 액션 선결).
+**A축 편중 해소 1차(동세션 오후·owner 문답 "왜 S04만 진입")**: 근본원인 실측 = 후보 생산 편중(돌파
+엔진 emit-band 비대칭: detected OR near 255건 vs 비돌파 완전확정만 6/433 — 엔진 수 16:5 는 표면).
+재분류 기각(베이스 6종 = 돌파 기하·tail_reversion 선례)·V2 재활용분 없음(전량 기이식) 확정. 2트랙
+조사(외부 문헌 4병렬 — QS 눌림 SPY 28y 승률 82% 규칙·Connors RSI2·KR 반전 우세 A/B 정합 / 내부
+실측) → **A-1 구현(2d859aa)**: Connors 반전 대안 경로+QS 눌림 경로(detect_swings 재사용·피보 기각)+
+52주고 근접존 0.88-0.97(G-H 파생 prior). 검수 v3-quant PASS(4축 기각·MINOR 3 — F1 박제 반영).
+pytest 6169→**6186**. B축(archetype min-guarantee floor)은 설계 확정·착수 게이트 = 절단 발생 시
+(현재 28<60 = inert 정직 — 04 plan 박제). 잔여 = SWING_BASE 신설 defer(C급)·태그 _DETECTED 승격
+owner 판단·16:10 measurement 스캔이 신 경로 첫 실전.
+**다음**: ①오후 S03d/S08/신규 눌림 첫 후보·shadow 전이 푸시 실관측·16:20 digest 첫 실행 ②내일 cohort
+첫 전략별 표본 ③time_stop 배선(AB-0003) ④미장 개장 probe ①②(해외 모의계좌 리그 선택 = owner 계좌
+액션 선결).
 ─────────────────────────────────────────
 **[2026-07-06 월요일 장 게이트 4건 완료 + S03d 디텍터 개방 ✅ (첫 장중 세션·attended)]**
 **재기동**: Mac 07:08 재부팅으로 봇 전체 다운(크래시 아님·boottime 실측) → restart_bot.sh shadow 재기동·
