@@ -75,9 +75,14 @@ anchored_vwap 승계 prior]) + registry emits + firewall 핀 3점 동커밋. 검
 [look-ahead·dead-open·CHASE byte-동등·배타 반례·style-flip 반례] 전부 기각·MINOR 2 즉시 반영 — 문서
 드리프트 4곳 + support-None dead-arm 관찰 귀속). plan = S03_pullback/plan/02_s03d_detector.md. **정직
 lock 잔여 = S08 1건**. pytest 6022→6026·ruff clean·order-path 무접촉. self-reviewed, no cross-model.
+**⑤재부팅 자동 시동 ✅(233d247·owner 승인 방식 B·동세션)**: launchd `com.stockbot.v3.boot` —
+RunAtLoad 1회→sleep 25→restart_bot.sh start. KeepAlive 없음(수동 --stop/--force 제어권 보존)·
+AbandonProcessGroup=true(nohup 데몬 SIGKILL 침묵 실패 차단). bootstrap 발화로 멱등 경로 실증(기존
+PID 무접촉·exit 0). 한계: 로그인 시 실행(미로그인 안 뜸)·크래시 복구 비범위(healthcheck 별도 트랙).
+실재부팅 검증 = 다음 재부팅 launchd_boot.out. 구세대 데몬 plist 8종은 override disabled 확인(충돌 0).
 **다음 우선순위**: ①10:00+ 스캔에서 S03d 첫 RETEST 후보/진입 확인(+support-None 카운트) ②내일 03:00
 cohort 첫 전략별 표본 → 주간 캘리브레이션 폐회로 ③백로그(dead row 어휘 개정·intraday 태그 등록 검토·
-zone 품질·S08 인프라 AB-0004·open_buys heat·L1~L3 owner 판단).
+zone 품질·S08 인프라 AB-0004·open_buys heat·L1~L3 owner 판단) ④다음 재부팅 시 launchd_boot.out 확인.
 ─────────────────────────────────────────
 **[2026-07-05 시스템 최종 아키텍처 재설계·검증(/goal-lock attended) ✅ — flow 재편: system_flow_map 단일 SSOT + us_flow 신설]**
 6축 전면 감사(자체 정독 + 병렬 5: 스캔측·트레이더측·드리프트·V2 미장자산·미장 외부조사) → 판정: 골격(3계층·
