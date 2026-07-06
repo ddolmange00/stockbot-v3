@@ -150,7 +150,8 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # (tp1 60%·tp2 1.5R — S04 러너 보존과 정반대·잔량 trail = "지지 위 유지" 조건부 러너 근사).
     # stop_source=None 유지(결정): 사다리=자체 plan_stop·단일 경로=watcher zone-floor 기작동·
     # 버퍼 실증 부재(0.3~0.5ATR 통설은 원문 대조 기각). 값 자체 미검증 prior — shadow 조정(원칙 G).
-    # S03d 는 디텍터 부재(emit 0)라 무접촉 — 값 채우면 사문(디텍터 신설 슬라이스 선결·13 plan 백로그).
+    # S03d 디텍터는 2026-07-06 신설(intraday_vote 자격 게이트 — S03_pullback/plan/02_s03d_detector.md).
+    # S03d manage/stop 값은 emit 가동 후 후속 슬라이스(표본 후 S03s 평균회귀 프로파일 미러 여부 판단).
     StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK",
                  thesis_type="pullback_to_support_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,

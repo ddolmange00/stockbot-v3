@@ -35,13 +35,13 @@ activation 은 손댈 필요 없다(단일 소스).
 
 > 상태: ⬜ 선언만(레지스트리 등록·3단 미착수) · 🔍 자료조사 · 📐 plan · 🔨 구현중 · 🟢 shadow 가동 · ✅ result 박제
 > **"선언"은 9/9 전량**(레지스트리) · **R1-② 카탈로그 완주(2026-07-05)**: 실값 7 = S01(stop)·S02·S03s·S04·S05·S06·S07(manage) ·
-> 정직 lock 2 = S03d(디텍터 부재)·S08(생산자 0+catalyst dead gate — 디텍터/인프라 슬라이스 선결).
+> 정직 lock 1 = S08(생산자 0+catalyst dead gate — 인프라 슬라이스 선결). S03d 는 2026-07-06 디텍터 신설로 개방(§7 [x]).
 
 | ID | 전략 | playbook | 선언 | stop_source | eod_flatten | 3단·차등 |
 |---|---|---|---|---|---|---|
 | S01 | ORB 돌파(개장 레인지 단타) | INTRADAY_ORB | ✅ | `orb_low` ✅유일실값 | true | 🔨 plan✅·Q0/Q1/Q2✅·result◻·Q3◻ |
 | S02 | VWAP 리클레임(단타 회복) | INTRADAY_VWAP_RECLAIM | ✅ | **`vwap` ✅**(kl stamp 동커밋) | true | 🟢 **manage+stop 실값 ✅**(2026-07-05·tp1 50% 절반익절·vwap 구조스톱+anticipatory 재이탈 근사 — `S02_vwap_reclaim/` 3단) |
-| S03d | 눌림 단타 | INTRADAY_PULLBACK_RETEST | ✅ | ◻ | true | ⚠️ **디텍터 부재**(emit 생산자 0 — 신설 슬라이스 선결·§7 백로그·값 채우면 사문) |
+| S03d | 눌림 단타 | INTRADAY_PULLBACK_RETEST | ✅ | ◻ | true | 🟢 **디텍터 신설 ✅**(2026-07-06·above_vwap∧비리클레임∧고가밴드밖∧VWAP근접 자격 게이트 — `S03_pullback/plan/02_s03d_detector.md`·manage 값=emit 가동 후 후속) |
 | S03s | 눌림 스윙 | SWING_PULLBACK_BUY | ✅ | ◻(None 유지 결정) | false | 🟢 **manage 실값 ✅**(2026-07-05·평균회귀 프로파일 tp1 60%·tp2 1.5R — `S03_pullback/` 3단) |
 | S04 | 스윙 돌파 | SWING_BREAKOUT | ✅ | ◻ | false | 🟢 **manage 실값 ✅**(2026-07-05·tp1 1R/25%·tp2 3R/33%·trail 2R — `S04_swing_breakout/` 3단·shadow 조정 중) |
 | S05 | 모멘텀 추격(단타) | INTRADAY_MOMENTUM_CHASE | ✅ | **`prior_high` ✅** | true | 🟢 **emit 개방+실값 ✅**(2026-07-05·자격=above_vwap∧신고가1%·tp1 1.5R/50% — `S05_momentum_chase/` 3단·style union 근본수정 동반) |
@@ -105,8 +105,8 @@ R0(문서 정지)·R5(system_flow_map 흡수)는 문서작업. 검수 = v3-safet
 - [ ] **전략 생애주기 v2**(S01~S08 baseline 측정 후) — 장중 재배정·secondary playbook 폴백(돌파실패→눌림
       재진입)·한 종목 복수 전략 동시 arm. 지금 넣으면 측정 귀속 오염 = 의도적 후순위.
 - [ ] **장중 시나리오/레벨 갱신** — 11:30 이후 고정 문제. 데이터 계층(웹소켓/분봉)과 묶어 설계.
-- [ ] **S03d intraday 눌림 디텍터 신설**(2026-07-05 조사): emit 생산자 0 = 후보 등장 불가. 설계 입력 =
-      arm 윈도우 prior(개장 30~60분·VWAP형 11~13시 — `S03_pullback/research` §1)·기존 3 스윙 디텍터 패턴.
+- [x] **S03d intraday 눌림 디텍터 신설 ✅(2026-07-06)**: intraday_vote 자격 게이트(3점 동커밋) —
+      `S03_pullback/plan/02_s03d_detector.md`. arm 윈도우 prior 는 게이트 아닌 shadow 시각 층화로 측정.
 - [ ] **zone 생산 품질**(2026-07-05 조사): support_zone degenerate 빈발(유효 1/5·채움 37%) + consider_plan_entry
       가 watcher 앵커∈zone 미검증(현재 degenerate라 미발화 — 잠복). confluence 조건·앵커 검증 묶어 설계.
 - [ ] **intraday 태그 signal_unit_registry 일괄 등록 검토**(S05 검수 MINOR): CHASE·ORB_RANGE 등 tag lift 미측정.

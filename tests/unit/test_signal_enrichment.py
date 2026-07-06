@@ -161,6 +161,7 @@ from engine.signals.enrich import (  # noqa: E402
 )
 from engine.signals.enrich.intraday import (  # noqa: E402
     TAG_INTRADAY_MOMENTUM_CHASE,
+    TAG_INTRADAY_PULLBACK_RETEST,
 )
 
 _KST = _ZI("Asia/Seoul")
@@ -428,3 +429,52 @@ def test_intraday_vote_momentum_chase_not_granted_far_from_high():
     assert TAG_INTRADAY_ABOVE_VWAP in v.votes  # above_vwap 은 성립(자격 게이트만 미충족)
     assert "INTRADAY_MOMENTUM_CHASE" not in v.allowed_playbooks
     assert TAG_INTRADAY_MOMENTUM_CHASE not in v.votes
+
+
+# --------------------------------------------------- S03d: 눌림 리테스트 진입권한 자격 (분기표 = plan §2)
+def test_intraday_vote_pullback_retest_qualifies_near_vwap_off_high():
+    """분기표 #2: above_vwap ∧ 비근접고가 ∧ 비리클레임 ∧ VWAP 근접(dev ≤ 2%) → RETEST 승격."""
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    bars.append(_mb(9, 20, 110.0, high=110.0, low=100.0))   # 오전 drive — 세션 고가 110
+    bars.append(_mb(9, 40, 101.5, high=102.0, low=100.5))   # VWAP 근접까지 되돌림·고가 밴드 밖
+    v = intraday_vote(bars)
+    assert v is not None
+    assert "INTRADAY_PULLBACK_RETEST" in v.allowed_playbooks
+    assert TAG_INTRADAY_PULLBACK_RETEST in v.votes
+    assert "INTRADAY_MOMENTUM_CHASE" not in v.allowed_playbooks  # 상호배타(구조적)
+
+
+def test_intraday_vote_pullback_retest_excluded_when_near_high():
+    """분기표 #1: 신고가 근접(chase 밴드 내)이면 VWAP 근접이어도 RETEST 아님 — CHASE 가 소유."""
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    bars.append(_mb(9, 20, 100.5, high=100.5, low=100.0))  # 신고가 100.5·종가=고가·dev ~0.5% ≤ 2%
+    v = intraday_vote(bars)
+    assert v is not None
+    assert "INTRADAY_MOMENTUM_CHASE" in v.allowed_playbooks
+    assert "INTRADAY_PULLBACK_RETEST" not in v.allowed_playbooks
+    assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes
+
+
+def test_intraday_vote_pullback_retest_excluded_when_reclaimed():
+    """분기표 #4: VWAP 붕괴 이력(reclaimed) 형상은 S02 소유 — VWAP 근접·비근접고가여도 RETEST 금지
+    (cohort 귀속 오염 방지)."""
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(5)]
+    bars.append(_mb(9, 10, 95.0, high=100.0, low=90.0))     # VWAP 아래 종가(붕괴)
+    bars.append(_mb(9, 20, 103.0, high=103.5, low=95.0))    # 회복(세션 고가 103.5)
+    bars.append(_mb(9, 40, 100.8, high=101.2, low=100.2))   # VWAP 근접·고가 밴드 밖
+    v = intraday_vote(bars)
+    assert v is not None
+    assert "INTRADAY_VWAP_RECLAIM" in v.allowed_playbooks
+    assert "INTRADAY_PULLBACK_RETEST" not in v.allowed_playbooks
+    assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes
+
+
+def test_intraday_vote_pullback_retest_excluded_mid_zone():
+    """분기표 #3: above_vwap·고가 밴드 밖이나 VWAP 근접 미달(dev > 2%) = 눌림 미완 — ABOVE 태그만."""
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    bars.append(_mb(9, 20, 105.0, high=112.0, low=104.0))  # dev ≈ +4.3% > 2%
+    v = intraday_vote(bars)
+    assert v is not None
+    assert TAG_INTRADAY_ABOVE_VWAP in v.votes
+    assert "INTRADAY_PULLBACK_RETEST" not in v.allowed_playbooks
+    assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes

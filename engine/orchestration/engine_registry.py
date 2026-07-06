@@ -225,8 +225,10 @@ ENGINE_REGISTRY: tuple[EngineSpec, ...] = (
                "뉴스 발행 속도 surge(이벤트 관심도)",
                emits_playbooks=()),
     EngineSpec("intraday_signals", EngineCategory.ENRICH, EngineRole.ENTRY_SETUP,
-               "분봉 ORB 5분 레인지 / VWAP 리클레임 / 모멘텀 추격(세션 신고가 근접) 진입권한 — S01·S02·S05 배선",
-               emits_playbooks=("INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM", "INTRADAY_MOMENTUM_CHASE")),
+               "분봉 ORB 5분 레인지 / VWAP 리클레임 / 모멘텀 추격(세션 신고가 근접) / 눌림 리테스트"
+               "(VWAP 지지 유지 되돌림) 진입권한 — S01·S02·S05·S03d 배선",
+               emits_playbooks=("INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM", "INTRADAY_MOMENTUM_CHASE",
+                                "INTRADAY_PULLBACK_RETEST")),
     EngineSpec("order_book_imbalance", EngineCategory.ENRICH, EngineRole.CONTEXT,
                "호가 임밸런스(OFI/OBI, Cont-Kukanov-Stoikov)",
                emits_playbooks=()),

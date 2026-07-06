@@ -44,6 +44,12 @@ _ORB_QUALIFY_ABOVE_PCT = 3.5
 # 1.0% = prior(문헌 아님·shadow S05 cohort 로 조정·research 01_manage_priors §3⑥). 기하·품질은 하위
 # 계층 담당(watcher prior_high 트리거+3% chase cap · activation rvol_confirm+vwap_control) — 중복 게이트 금지.
 _CHASE_NEAR_HIGH_PCT = 1.0
+# S03d(flow/13, 2026-07-06): INTRADAY_PULLBACK_RETEST 진입권한 자격 — VWAP 위를 지켜낸(비리클레임)
+# 종목이 세션 고가에서 물러나(추격 밴드의 정확 보수 = _CHASE_NEAR_HIGH_PCT 재사용) VWAP 근접까지
+# 되돌린(vwap_dev_pct ≤ 이 값) "지지 리테스트" 상태일 때만 emit. 2.0% = V2 anchored_vwap is_near
+# ±2% 승계(미검증 prior·shadow S03d cohort 조정). reclaimed(붕괴 이력) 형상은 S02 소유 — cohort
+# 귀속 오염 방지. 분기표 = S03_pullback/plan/02_s03d_detector.md §2.
+_PULLBACK_NEAR_VWAP_PCT = 2.0
 
 TAG_INTRADAY_ORB_BREAKOUT = "INTRADAY_ORB_BREAKOUT"
 # S01: 5분 레인지가 형성·자격 충족(감시 가능) — 돌파 전 arming 상태 태그(BREAKOUT 과 구분).
@@ -57,6 +63,9 @@ TAG_INTRADAY_ABOVE_VWAP = "INTRADAY_ABOVE_VWAP"
 
 
 TAG_INTRADAY_MOMENTUM_CHASE = "INTRADAY_MOMENTUM_CHASE"
+
+
+TAG_INTRADAY_PULLBACK_RETEST = "INTRADAY_PULLBACK_RETEST"
 
 
 TAG_EXEC_STRONG_BUY = "EXEC_STRONG_BUY"
@@ -181,11 +190,18 @@ def intraday_vote(
             if session:
                 session_high = max(b.high for b in session)
                 last_close = session[-1].close
-                if session_high > 0 and last_close >= session_high * (
+                near_high = session_high > 0 and last_close >= session_high * (
                     1.0 - _CHASE_NEAR_HIGH_PCT / 100.0
-                ):
+                )
+                if near_high:
                     votes.append(TAG_INTRADAY_MOMENTUM_CHASE)
                     playbooks.append("INTRADAY_MOMENTUM_CHASE")  # 진입권한 개방(firewall 핀 동반)
+                # S03d(2026-07-06): 눌림 리테스트 — 고가 밴드의 정확 보수(같은 상수 = 새 매직넘버 0·
+                # CHASE 와 상호배타) ∧ VWAP 붕괴 이력 없음(reclaimed 는 S02 소유 — cohort 귀속 오염
+                # 방지) ∧ VWAP 근접(dev ≤ 2% V2 승계 prior). 분기표 = S03d plan §2.
+                elif not vwap.reclaimed and vwap.vwap_dev_pct <= _PULLBACK_NEAR_VWAP_PCT:
+                    votes.append(TAG_INTRADAY_PULLBACK_RETEST)
+                    playbooks.append("INTRADAY_PULLBACK_RETEST")  # 진입권한 개방(firewall 핀 동반)
     if not votes and not key_levels:
         return None
     return SpecialistVote(
