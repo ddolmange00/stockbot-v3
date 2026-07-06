@@ -75,3 +75,16 @@
   clamp로 강/약 날조 금지(close_strength corrupt→None). 0-100 변환은 calibration 전 magic이라 금지(§6.7).
 - **soft-only**: 이 stage 산출은 전부 soft 가중(하드 차단 아님). dart_disclosure severity만 소비처(게이트)가 hard 판정.
 - **relocation 순수성**: 로직 변경 0(원칙 G 동결) — 룩백/임계/streak/z-score/percentile 파라미터 불변.
+
+
+## 엔진 로스터 재균형 슬라이스 (2026-07-06 owner 문답 등재 — "진입이 S04 뿐" 근본원인 A축)
+실측: 데일리 구조 authority 엔진 21개 중 **16개가 SWING_BREAKOUT emit**(삼각형·깃발·컵핸들 등 차트패턴
+전부 돌파 계열) vs 눌림/추세/갭 = 5개 — 후보 25/28 SWING_BREAKOUT 편중의 직접 원인(§2 "SWING_BREAKOUT
+편향의 구조 원천" = type-routed 스텁 6종 미구현과 동전의 양면). 진입권한 개방(R1 C축)만으로는 후보 풀이
+얇아 진입 다양화 체감 불가.
+- [ ] 눌림(SWING_PULLBACK_BUY)·리클레임·이벤트 계열 데일리 specialist 신설/보강 — 자료조사(문헌 셋업
+      기준·V2 카탈로그 재평가) → prior-first 자격 게이트(S03d/S05 선례) → firewall 핀 동커밋.
+- [ ] zone 생산 품질(13 plan §7 기등재)과 합류 — 눌림 후보의 지지 zone 유효율(현 1/5)이 함께 올라야
+      D3 사다리 실효.
+- 선행 완화 = 04 ranking archetype quota(선별 B축 — 동일 문답에서 착수)·측정 = shadow 후보 구성/진입
+  분포 주간 추이.
