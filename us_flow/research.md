@@ -37,6 +37,19 @@
 - 출처: apiportal.koreainvestment.com 카테고리 + github.com/koreainvestment/open-trading-api 샘플 원문
   (delayed_ccnl.py·asking_price.py·order.py·daytime_order.py) + truefriend.com 시장별 매매안내.
 
+### ✅ US shadow 데이터 축 확정 (2026-07-06 저녁 조사 — 정본 OpenAPI/저장소 대조)
+- **US 분봉 이력 TR 실존 = `HHDFS76950200`**(`/uapi/overseas-price/v1/quotations/inquire-time-itemchartprice`
+  — NMIN 1/2/5분·**120봉/콜**·KEYB 시각커서로 정규장 다일 소급·주간거래 BAY/BAQ 는 1일치만). 국내
+  분봉(당일-only·30봉)보다 이력 접근 우수 → **US shadow 봉 데이터 축 단독 충족**. 일봉 = HHDFS76240000
+  (~100건/콜·전 US 종목·지수용 FHKST03030100 은 Dow30/NDX100/SPX 구성종목 한정).
+- **US shadow 시세원 판정 = KIS 해외 단독 주력**(rate 20건/초·방화벽 정합·이력봉). 토스 = 보조만
+  (US warnings·달러금액 주문 — 실거래 전환 축).
+- **⚠️ 토스 스코프 결함(S2·다출처)**: 단일 OAuth 토큰이 시세·잔고·**주문 전부** 개방 — KIS 의
+  "계좌 미주입=구조적 주문불가" 분리가 불가능. → **TOSS_API_KEY discord 프로세스 주입 절대 금지**·
+  trader 에서도 거래가능 키로 취급(현재 소비 코드 0 = dangling 무해·소비 배선 시 OrderGate 동형
+  게이트 필수). rate = 그룹별 1~10회/초 추정(실측 8/10 거절 리포트·정확치 미확정).
+- probe 편입 2건: KIS 해외 현재가 REST 지연 등급 · 토스 그룹별 정확 rate — 미장 개장 시 실측.
+
 ### 토스증권 Open API (실거래 승격 후보 — 단타 시세원 부적합)
 - 미국주식 시세·주문 API 지원 확정(공식 llms.txt + 2026-05-21 보도 — "새벽 자동매매" 공식 사용례 홍보 =
   자동매매 허용 취지). 주문 생성/정정/취소 + 매수여력/수수료 조회.
