@@ -86,6 +86,14 @@ def _position_to_dict(p: Position) -> dict[str, object]:
         "state": p.state.value,
         "strategy_id": p.strategy_id,  # P4(flow/13 S00): 재시작 시 전략별 manage 라벨 보존(S2-1)
         "structure_lo": p.structure_lo,  # S0D-D1: 선제 손절 기준 구조 레벨(진입 동결 보존)
+        # M-4 피라미딩(live 배선 P6-4/5): add 로 성장한 포지션의 pyramid 상태를 영속한다. 이게 없으면
+        # 재시작 시 qty_added_total 이 0 으로 복원돼 불변식 ``qty_open <= qty_initial + qty_added_total``
+        # 이 깨져 load 가 StateStoreError(브릭)를 낸다. total_1r_frozen = 총-1R 캡 분모 동결(다음 add 스탑
+        # 재계산에 필수). 구 파일(필드 부재) = 0/None 폴백(비피라미딩 = byte-identical·하위호환).
+        "qty_added_total": p.qty_added_total,
+        "pyramid_count": p.pyramid_count,
+        "last_add_qty": p.last_add_qty,
+        "total_1r_frozen": p.total_1r_frozen,
     }
 
 
@@ -104,6 +112,14 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
             state=PositionState(str(d["state"])),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
             structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
+            # M-4 피라미딩: 구 파일 부재 → 0/None(비피라미딩 = byte-identical). 성장 포지션은 이 복원으로
+            # 불변식(qty_open <= qty_initial + qty_added_total) 유지 + 다음 add 총-1R 캡 분모 보존.
+            qty_added_total=int(d.get("qty_added_total") or 0),
+            pyramid_count=int(d.get("pyramid_count") or 0),
+            last_add_qty=int(d.get("last_add_qty") or 0),
+            total_1r_frozen=(
+                float(d["total_1r_frozen"]) if d.get("total_1r_frozen") is not None else None
+            ),
         )
     except (KeyError, TypeError, ValueError, PositionError) as exc:
         # A persisted position that cannot be reconstructed into a VALID Position is
