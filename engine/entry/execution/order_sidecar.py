@@ -83,6 +83,11 @@ class OrderSidecar:
     broker_order_no: str | None = None   # ODNO
     org_no: str | None = None            # KRX_FWDG_ORD_ORGNO
     broker_ord_time: str | None = None   # ORD_TMD
+    # 공존 live 슬라이스 B: 이 주문이 소유한 (symbol, strategy_id) 복합키. SELL exit 은 이 키로 정확히
+    # 어느 setup 의 managed 포지션을 줄이는지 귀속한다(``_apply_exit_fills`` 가 symbol→유일키 resolver 의
+    # 1:1 전제 대신 이 키 사용 — 같은 종목 2 setup 공존 시 정확 귀속). None = 미배선/레거시(하위호환) →
+    # 소비측이 symbol 유일키 resolver 폴백(오늘 1:1). BUY 진입에도 스탬프(관측/일관성; 소비는 SELL 만).
+    position_key: str | None = None
 
     def __post_init__(self) -> None:
         if not self.osm_order_id.strip():
@@ -136,6 +141,7 @@ class OrderSidecar:
             "broker_order_no": self.broker_order_no,
             "org_no": self.org_no,
             "broker_ord_time": self.broker_ord_time,
+            "position_key": self.position_key,
         }
 
 
@@ -161,12 +167,17 @@ class OrderSidecarRegistry:
         created_at_utc: str,
         decision: EntryDecision | None = None,
         position_qty_at_submit: int | None = None,
+        position_key: str | None = None,
     ) -> OrderSidecar:
         """Record a sidecar at order creation (before submit). ODNO/org_no attach later.
 
         ``position_qty_at_submit`` (SELL exits) is the managed Position's qty_open at submit —
         the fixed baseline ``_apply_exit_fills`` reduces against, distinct from the holding
         ``qty_at_submit`` the broker-view uses for fill detection (see :class:`OrderSidecar`).
+
+        ``position_key`` (공존 B) is the owning (symbol, strategy_id) composite key — a SELL exit
+        reduces the position at THIS key (exact setup attribution when two setups coexist on a
+        symbol), instead of the symbol→unique-key resolver's 1:1 assumption.
 
         Raises on a duplicate order_id (wiring bug — mirrors the OSM's duplicate guard).
         """
@@ -178,6 +189,7 @@ class OrderSidecarRegistry:
             decision=decision,
             created_at_utc=created_at_utc,
             position_qty_at_submit=position_qty_at_submit,
+            position_key=position_key,
         )
         with self._lock:
             if order_id in self._by_id:

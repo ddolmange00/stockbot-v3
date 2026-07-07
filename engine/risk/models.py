@@ -91,6 +91,12 @@ class PortfolioState:
     # hard-block — 분모를 신뢰할 수 없는 채로 사이징/진입하지 않는다(보유 관리·청산은 불변). default
     # False = 미배선/레거시 호출(하위호환). 라이브 정상 run은 live_equity가 실값이라 항상 False.
     equity_source_stale: bool = False
+    # 공존 live 슬라이스 B: 현재 보유·in-flight 인 (symbol, strategy_id) 복합키 집합(dedup·MAX_POSITIONS
+    # 복합 count 축). shadow ③-b 의 has_setup/_committed 미러 — dedup 을 (symbol, strategy) 단위로 완화해
+    # 같은 종목이 서로 다른 전략 setup 으로 공존하게 하되 같은 (symbol, strategy) 재진입만 차단한다.
+    # default 빈 집합 = 미배선/레거시 호출(하위호환) → dedup/MAX_POSITIONS 이 open_symbols(symbol 축)로
+    # 폴백(오늘 1 setup 1:1 = byte-identical). caller(order_loop·shadow)가 복합키로 채운다.
+    open_setup_keys: frozenset = frozenset()
 
 
 @dataclass(frozen=True)
@@ -119,6 +125,10 @@ class RiskContext:
     # 그대로 — 결정론·시점 혼입 차단). None = 트레일 모드(위에 저항 없음)면 R:R 게이트 면제(fail-open).
     # default None = 미배선/레거시 호출(하위호환) → 게이트 no-op.
     proposed_target: float | None = None
+    # 공존 live 슬라이스 B: 이 제안의 전략 strategy_id — dedup·MAX_POSITIONS 이 (symbol, strategy) 복합키를
+    # 짓는 축. None = 미배선/레거시 호출(하위호환) 또는 미등록 전략(entry_reject_no_strategy 선행) → dedup 이
+    # symbol 축(open_symbols) 폴백(byte-identical). 복합키 = f"{symbol}|{strategy_id}"(engine.position.keys).
+    strategy_id: str | None = None
 
 
 @dataclass(frozen=True)

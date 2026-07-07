@@ -133,7 +133,7 @@ from engine.position.news_invalidation import (
 from engine.risk.kill_switch import read_active
 from engine.risk.risk_engine import RiskParams
 from engine.risk.risk_sizer import SizingParams, classify_market_cap_tier
-from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER, CandidateItem
+from engine.shared.contracts.candidate_schema import CandidateItem
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
@@ -164,6 +164,7 @@ from engine.shared.utils.time_utils import (
 )
 from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from engine.strategy.strategy_spec import (
+    eligible_setup_playbooks,
     parse_disabled_strategies,
     resolve_stop_source_level,
     resolve_strategy,
@@ -938,28 +939,9 @@ def _symbol_of_key(key: str) -> str:
     return split_position_key(key)[0]
 
 
-_PLAYBOOK_ORDER_IDX = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
-
-
-def _eligible_setup_playbooks(candidate: CandidateItem) -> list[str]:
-    """③-b 복수 setup: 이 후보가 진입할 수 있는 setup(playbook) 목록을 **PLAYBOOK_ORDER canonical 순**으로
-    반환(결정론 계약 — vote/등록 순서 무관 동일 출력·불변식 ①).
-
-    각 setup = allowed_playbooks 중 **등록 전략으로 해석되는** playbook(미등록은 그 setup 만 제외 — 후보
-    전체 제외 아님). 같은 strategy_id 로 해석되는 playbook 은 한 번만(중복 setup 방지 = dedup 축과 정합).
-    미등록/미분류 후보는 빈 목록(honest)."""
-    seen_strats: set[str] = set()
-    setups: list[str] = []
-    for pb in sorted(
-        candidate.allowed_playbooks,
-        key=lambda p: (_PLAYBOOK_ORDER_IDX.get(p, len(PLAYBOOK_ORDER)), p),
-    ):
-        spec = resolve_strategy(pb)
-        if spec is None or spec.strategy_id in seen_strats:
-            continue
-        seen_strats.add(spec.strategy_id)
-        setups.append(pb)
-    return setups
+# ③-b 복수 setup 순회 = strategy_spec 승격 함수(observe/live 공통 SSOT). 기존 호출·테스트 경로 보존을
+# 위해 여기서 module-level alias 로 재노출(byte-identical·재구현 아님).
+_eligible_setup_playbooks = eligible_setup_playbooks
 
 
 def _run_shadow_step(
