@@ -86,6 +86,14 @@ def _position_to_dict(p: Position) -> dict[str, object]:
         "state": p.state.value,
         "strategy_id": p.strategy_id,  # P4(flow/13 S00): 재시작 시 전략별 manage 라벨 보존(S2-1)
         "structure_lo": p.structure_lo,  # S0D-D1: 선제 손절 기준 구조 레벨(진입 동결 보존)
+        # M-4 피라미딩(live 배선 P6-4/5): add 로 성장한 포지션의 pyramid 상태를 영속한다. 이게 없으면
+        # 재시작 시 qty_added_total 이 0 으로 복원돼 불변식 ``qty_open <= qty_initial + qty_added_total``
+        # 이 깨져 load 가 StateStoreError(브릭)를 낸다. total_1r_frozen = 총-1R 캡 분모 동결(다음 add 스탑
+        # 재계산에 필수). 구 파일(필드 부재) = 0/None 폴백(비피라미딩 = byte-identical·하위호환).
+        "qty_added_total": p.qty_added_total,
+        "pyramid_count": p.pyramid_count,
+        "last_add_qty": p.last_add_qty,
+        "total_1r_frozen": p.total_1r_frozen,
     }
 
 
@@ -104,6 +112,14 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
             state=PositionState(str(d["state"])),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
             structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
+            # M-4 피라미딩: 구 파일 부재 → 0/None(비피라미딩 = byte-identical). 성장 포지션은 이 복원으로
+            # 불변식(qty_open <= qty_initial + qty_added_total) 유지 + 다음 add 총-1R 캡 분모 보존.
+            qty_added_total=int(d.get("qty_added_total") or 0),
+            pyramid_count=int(d.get("pyramid_count") or 0),
+            last_add_qty=int(d.get("last_add_qty") or 0),
+            total_1r_frozen=(
+                float(d["total_1r_frozen"]) if d.get("total_1r_frozen") is not None else None
+            ),
         )
     except (KeyError, TypeError, ValueError, PositionError) as exc:
         # A persisted position that cannot be reconstructed into a VALID Position is
@@ -199,6 +215,81 @@ def _open_buy_from_dict(d: Mapping[str, object]) -> OpenBuyIntent:
 
 
 @dataclass(frozen=True)
+class PyramidAddMarker:
+    """M-4 피라미딩 add BUY 의 in-flight 멱등 마커(OpenBuyIntent 의 add-side 대칭 — 크래시-윈도우 방어).
+
+    ``_submit_pyramid_add`` 가 **broker 콜 前** 기록·durable persist 하고, in-memory grow 가 적용되면
+    해소된다(grow 와 같은 원자 save 로 durable). 진입 intent 와 달리 lost-marker 는 fail-OPEN(add 재발화 =
+    이중 매수)이라 기록 시점에 즉시 persist 가 강제된다(진입은 lost-intent → HALT fail-closed 라 end-of-tick
+    persist 로 충분한 것과의 비대칭). boot 소비: 마커 존재 시 잔고를 대조해 회복 grow(체결분 흡수) 또는
+    ADD 재발화 차단(미체결 fail-safe — KR 일반주문은 당일 유효라 **다음 거래일 boot 에서 자동 해소**).
+
+    ``expected_pyramid_count`` = grow 적용 후 pyramid_count(기록 시점 count+1) — "grow 이미 적용" 판정.
+    ``orig_qty_open`` = add 前 포지션 수량 — boot 잔고 대조 기준(orig=미체결·orig+add_qty=전량 체결).
+    ``price`` = 발화 틱 관측가 — 회복 grow 의 체결 모델가(정상 grow 와 동일 소스). ``trading_date`` =
+    기록 틱의 KR 거래일 — day-order 만료 판정(다음 거래일 boot + 잔고 미성장 = 주문 사망 확정 → 자동 해소).
+    """
+
+    symbol: str
+    add_qty: int
+    price: float
+    expected_pyramid_count: int
+    orig_qty_open: int
+    trading_date: str
+    run_id: str
+    created_at_utc: str
+
+    def __post_init__(self) -> None:
+        if not self.symbol.strip():
+            raise StateStoreError("PyramidAddMarker.symbol must be non-empty")
+        if self.add_qty <= 0:
+            raise StateStoreError(f"PyramidAddMarker.add_qty must be > 0, got {self.add_qty}")
+        if not math.isfinite(self.price) or self.price <= 0:
+            raise StateStoreError(
+                f"PyramidAddMarker.price must be finite > 0, got {self.price}"
+            )
+        if self.expected_pyramid_count <= 0:
+            raise StateStoreError(
+                f"PyramidAddMarker.expected_pyramid_count must be > 0, "
+                f"got {self.expected_pyramid_count}"
+            )
+        if self.orig_qty_open <= 0:
+            raise StateStoreError(
+                f"PyramidAddMarker.orig_qty_open must be > 0, got {self.orig_qty_open}"
+            )
+        if not self.trading_date.strip():
+            raise StateStoreError("PyramidAddMarker.trading_date must be non-empty")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "symbol": self.symbol,
+            "add_qty": self.add_qty,
+            "price": self.price,
+            "expected_pyramid_count": self.expected_pyramid_count,
+            "orig_qty_open": self.orig_qty_open,
+            "trading_date": self.trading_date,
+            "run_id": self.run_id,
+            "created_at_utc": self.created_at_utc,
+        }
+
+
+def _pyramid_marker_from_dict(d: Mapping[str, object]) -> PyramidAddMarker:
+    try:
+        return PyramidAddMarker(
+            symbol=str(d["symbol"]),
+            add_qty=int(d["add_qty"]),                              # type: ignore[arg-type]
+            price=float(d["price"]),                                # type: ignore[arg-type]
+            expected_pyramid_count=int(d["expected_pyramid_count"]),  # type: ignore[arg-type]
+            orig_qty_open=int(d["orig_qty_open"]),                  # type: ignore[arg-type]
+            trading_date=str(d["trading_date"]),
+            run_id=str(d["run_id"]),
+            created_at_utc=str(d["created_at_utc"]),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StateStoreError(f"corrupt persisted pyramid-add marker: {exc}") from exc
+
+
+@dataclass(frozen=True)
 class RuntimeState:
     """The durable facts the live loop must survive a restart with.
 
@@ -229,6 +320,9 @@ class RuntimeState:
     # 재시작이 세션 카운트를 리셋하지 않게 한다(어느 날 관측됐는지의 진실은 durable 기록뿐 = 캘린더 소급
     # 재구축은 look-ahead 위험). 부재(구 파일) → 빈 dict → 첫 priced 틱부터 재축적(하위호환·honest).
     seen_trading_dates: dict[str, set[str]] = field(default_factory=dict)
+    # M-4 피라미딩 live 배선(S2 폐쇄): in-flight add BUY 멱등 마커(symbol -> marker). broker 콜 前
+    # 즉시-persist·grow 적용 시 해소(같은 원자 save). 부재(구 파일) → 빈 dict(하위호환).
+    pyramid_add_markers: dict[str, PyramidAddMarker] = field(default_factory=dict)
 
     @staticmethod
     def empty() -> RuntimeState:
@@ -266,6 +360,10 @@ class RuntimeStateStore:
                 # M-7 time-stop: per-symbol seen-session set -> sorted list (deterministic·JSON-safe).
                 "seen_trading_dates": {
                     sym: sorted(dates) for sym, dates in state.seen_trading_dates.items()
+                },
+                # M-4 피라미딩: in-flight add 멱등 마커(S2 폐쇄 — broker 콜 前 즉시-persist 대상).
+                "pyramid_add_markers": {
+                    sym: m.to_dict() for sym, m in state.pyramid_add_markers.items()
                 },
             },
         )
@@ -372,12 +470,27 @@ class RuntimeStateStore:
                     f"seen_trading_dates for {sym!r} is not a list: {self._path}"
                 )
             seen_trading_dates[str(sym)] = {str(d) for d in dates}
+        # M-4 피라미딩: in-flight add 멱등 마커. 부재(구 파일) → 빈 dict(하위호환). 형상 위반 = fail-loud.
+        raw_markers = data.get("pyramid_add_markers", {})
+        if not isinstance(raw_markers, dict):
+            raise StateStoreError(f"state 'pyramid_add_markers' is not an object: {self._path}")
+        pyramid_add_markers: dict[str, PyramidAddMarker] = {}
+        for sym, row in raw_markers.items():
+            if not isinstance(row, dict):
+                raise StateStoreError(f"pyramid_add_marker row for {sym!r} is not an object")
+            marker = _pyramid_marker_from_dict(row)
+            if marker.symbol != sym:
+                raise StateStoreError(
+                    f"pyramid_add_marker key {sym!r} != row symbol {marker.symbol!r} (corrupt store)"
+                )
+            pyramid_add_markers[sym] = marker
         return RuntimeState(
             positions=positions, declared_external=declared,
             daily_realized_pnl_krw=daily_pnl, realized_pnl_date=pnl_date,
             open_buys=open_buys, peak_equity_krw=peak_equity,
             session_anchor_equity_krw=session_anchor, session_anchor_date=session_anchor_date,
             seen_trading_dates=seen_trading_dates,
+            pyramid_add_markers=pyramid_add_markers,
         )
 
 

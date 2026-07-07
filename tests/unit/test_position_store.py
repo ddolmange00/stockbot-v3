@@ -72,6 +72,62 @@ def test_save_load_round_trip(tmp_path):
     assert loaded.declared_external == frozenset({BINGGRAE})
 
 
+def test_pyramid_grown_position_round_trip(tmp_path):
+    """M-4 live 배선(P6-4/5): add 로 성장한 포지션의 pyramid 상태(qty_added_total·pyramid_count·
+    last_add_qty·total_1r_frozen)가 save/load 를 살아남는다. 이게 없으면 재시작 시 qty_added_total 이
+    0 으로 복원돼 불변식 qty_open<=qty_initial+qty_added_total 이 깨져 load 가 브릭(StateStoreError)."""
+    store = RuntimeStateStore(tmp_path)
+    grown = Position(
+        run_id="paper-20260529060000-ab12", symbol="000660", entry_price=70500.0,
+        initial_stop=69833.33, per_share_risk=666.67, qty_initial=100, qty_open=150,
+        current_stop=69833.33, high_water_price=71500.0, state=PositionState.TP1_LOCKED,
+        qty_added_total=50, pyramid_count=1, last_add_qty=50, total_1r_frozen=100000.0,
+    )
+    store.save(RuntimeState(positions={"000660": grown}, declared_external=frozenset()))
+    p = store.load().positions["000660"]
+    assert p.qty_open == 150 and p.qty_initial == 100
+    assert p.qty_added_total == 50 and p.pyramid_count == 1 and p.last_add_qty == 50
+    assert p.total_1r_frozen == pytest.approx(100000.0)
+
+
+def test_legacy_position_without_pyramid_fields_defaults(tmp_path):
+    """구 state 파일(pyramid 필드 부재) → 0/None 폴백(비피라미딩 = byte-identical·하위호환·load 성공)."""
+    store = RuntimeStateStore(tmp_path)
+    raw = {
+        "version": 3,
+        "positions": {"000660": {
+            "run_id": "r", "symbol": "000660", "entry_price": 72600.0, "initial_stop": 70000.0,
+            "per_share_risk": 2600.0, "qty_initial": 10, "qty_open": 10, "current_stop": 70000.0,
+            "high_water_price": 72600.0, "state": "initial_risk",
+        }},
+        "declared_external": [],
+    }
+    store.path.write_text(json.dumps(raw))
+    loaded = store.load()
+    p = loaded.positions["000660"]
+    assert p.qty_added_total == 0 and p.pyramid_count == 0 and p.last_add_qty == 0
+    assert p.total_1r_frozen is None and p.qty_open == 10
+    assert loaded.pyramid_add_markers == {}  # 마커 필드 부재(pre-S2 파일) → 빈 dict 하위호환
+
+
+def test_pyramid_add_marker_round_trip(tmp_path):
+    """M-4 S2: in-flight add 멱등 마커가 save/load 를 살아남는다(broker 콜 前 durable 화의 전제)."""
+    from engine.position.position_store import PyramidAddMarker
+
+    store = RuntimeStateStore(tmp_path)
+    marker = PyramidAddMarker(
+        symbol="000660", add_qty=50, price=71500.0, expected_pyramid_count=1,
+        orig_qty_open=100, trading_date="2026-05-29", run_id="r",
+        created_at_utc="2026-05-29T05:00:00+00:00",
+    )
+    store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        pyramid_add_markers={"000660": marker},
+    ))
+    m = store.load().pyramid_add_markers["000660"]
+    assert m == marker  # frozen dataclass 등가 = 전 필드 라운드트립
+
+
 def test_daily_pnl_round_trip(tmp_path):
     # durable date-keyed daily P&L (Risk Reviewer MAJOR-2) survives save/load, including a loss.
     store = RuntimeStateStore(tmp_path)

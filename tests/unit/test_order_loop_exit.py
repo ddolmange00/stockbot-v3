@@ -356,27 +356,28 @@ def test_deferred_sell_fill_closes_and_realizes(tmp_path):
     assert report.mtm_realized_krw == pytest.approx(-21567.0)
 
 
-def test_pyramid_add_is_live_noop(tmp_path):
-    """M-4: manage() proposes ADD on a live tick, but the LIVE order path is an explicit no-op —
-    no SELL/BUY submitted, the Position is left UNCHANGED (no stop-raise, no qty change). Pyramiding
-    execution (add BUY + total-1R stop rewire) is a separate slice (P6-4/5, shadow-perf gated); the
-    decider's new_stop assumes the add landed, so applying it without the add would misapply a
-    larger-position stop. Only the shadow lifecycle executes the add."""
-    # TP1_LOCKED, current_stop=breakeven 70000, high_water 70500, price 71500 = new high, MFE 1.5R
-    # (>= arm 1.0), below TP2 72000 -> manage() returns ADD.
-    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0)
+def test_pyramid_add_submits_buy_and_grows_position(tmp_path):
+    """M-4 live 배선(P6-4/5): manage() ADD -> 추가 BUY 제출 + 포지션 관측가 즉시 grow(shadow 동형·EXIT SELL
+    0). 상세 분기(게이트·크래시·1R 불변·raise-only)는 tests/unit/test_live_pyramid_add.py 참조."""
+    # TP1_LOCKED, current_stop 69000(미상향), high_water 70500, price 71500 = new high, MFE 2.5R
+    # (>= arm 1.0), below TP2 72000 -> manage() returns ADD. qty 100 -> add 50.
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 100)], price=71500.0)
     pos = _position(
-        qty=10, current_stop=70000.0, high=70500.0, state=PositionState.TP1_LOCKED,
+        qty=100, current_stop=69000.0, high=70500.0, state=PositionState.TP1_LOCKED,
     )
     managed = {SYM: pos}
-    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+    report = order_tick(runtime, rt, managed, account_equity=100_000_000.0, now=_FRI_MIDDAY)
 
     ev = report.manage_evals[SYM]
     assert ev.action == PositionAction.ADD.value and ev.would_exit is False
-    assert report.exits_submitted == 0                 # no SELL
-    assert managed[SYM] is pos                          # Position UNCHANGED (no in-place mutation)
-    assert managed[SYM].current_stop == 70000.0         # stop NOT raised
-    assert managed[SYM].qty_open == 10 and managed[SYM].pyramid_count == 0  # no add applied
+    assert report.exits_submitted == 0                  # no SELL
+    assert report.adds_submitted == 1                   # ONE add BUY submitted
+    assert report.pyramid_add_submissions[SYM].submitted is True
+    grown = managed[SYM]
+    assert grown.qty_open == 150 and grown.pyramid_count == 1  # grew in place this tick
+    assert grown.current_stop > 69000.0                  # total-1R stop RAISED
+    # the add BUY is NOT in the OSM (reconciler trap avoidance)
+    assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.BUY]
 
 
 def test_partial_sell_fill_reduces_and_keeps_managing(tmp_path):
