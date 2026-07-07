@@ -232,7 +232,8 @@ class Watcher:
             if rr_now < self._p.chase_min_rr:
                 return True
         limit_up = _finite_pos(candidate.key_levels.limit_up_price)
-        if limit_up is not None and limit_up > price:
+        if limit_up is not None and limit_up >= price:
+            # ``>=``: 상한가 정타(price==limit_up, 남은 상방 0)도 chase 강등 (검수 NIT-2).
             dist_pct = (limit_up - price) / price * 100.0
             if dist_pct <= self._p.limit_up_near_pct:
                 return True

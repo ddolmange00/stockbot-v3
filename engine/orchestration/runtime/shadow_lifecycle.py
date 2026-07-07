@@ -960,7 +960,7 @@ class ShadowBook:
         삭제 편향). SUPPORT_LOST 의 충실 판정 = 종가 확정판(M-8 귀속). decide_support_lost 순수 함수는 존재하나
         여기서는 호출하지 않는다(fill-before-stop 편향 회피).
 
-        reap = stale-timeout **및 VOLUME_GONE**(둘 다 가격 무관·미체결 취소·편향 없음). VOLUME_GONE = 셋업 rvol 이
+        reap = stale-timeout(가격 무관) **및 VOLUME_GONE**(rvol 은 priced 스냅샷에서만 산출 → blind 틱엔 미평가·fail-open·미체결 취소·편향 없음, 검수 NIT-1 정밀화). VOLUME_GONE = 셋업 rvol 이
         floor 미만으로 건조(돌파 동력 소실·research/03 E3 §5) → 미체결 취소. ``raw_rvol`` None(생산자 없음) = 미평가
         fail-open(volume_gone 이 '생산자 없음'을 '건조'로 오판하지 않게 — invalidation rvol_collapse footgun 동일).
         체결: 관측가 ``price<=limit_price`` 면 **limit_price(앵커)에 체결**(canonical resting 체결가 — 더 낮은 관측
@@ -984,7 +984,7 @@ class ShadowBook:
         except (ValueError, TypeError) as exc:  # 손상 submitted_at / clock-skew(미래 submitted_at)
             stale_reap = True
             trig = f"corrupt_submitted_at:{exc!r}"
-        # 1b) VOLUME_GONE reap (S0D X-4·가격 무관·미체결 취소·편향 없음). raw_rvol None → no-reap(fail-open).
+        # 1b) VOLUME_GONE reap (S0D X-4·rvol=priced 틱만 산출, blind 틱=None→no-reap fail-open·미체결 취소·편향 없음).
         if not stale_reap:
             vol = decide_volume_gone(rvol=raw_rvol, rvol_floor=self._reap_params.rvol_floor)
             if vol.should_reap:
@@ -1166,7 +1166,7 @@ class ShadowBook:
         if stale_reap:
             self._cancel_pending_legs(symbol)
             return
-        # 4b) VOLUME_GONE reap (S0D X-4·가격 무관·미체결 leg 취소·편향 없음). 셋업 rvol 이 floor 미만으로
+        # 4b) VOLUME_GONE reap (S0D X-4·rvol=priced 틱만 산출, blind 틱=None→no-reap fail-open·미체결 leg 취소·편향 없음). 셋업 rvol 이 floor 미만으로
         #    건조(돌파 동력 소실) → 미체결 leg 소멸(leg1 체결분 position 은 positions 에서 관리 지속).
         #    raw_rvol None(생산자 없음) → no-reap(fail-open). SUPPORT_LOST(가격 기반)는 fill-before-stop
         #    편향으로 여기 비적용(consider_pending 동일 규약·종가 확정판 M-8 귀속).

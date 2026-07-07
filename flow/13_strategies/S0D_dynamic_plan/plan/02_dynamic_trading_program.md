@@ -66,9 +66,9 @@
 ## 5. Phase 4 — 동적 진입 집행
 
 - [x] X-1 RVOL 확인 게이트 (`197d7b9`+`055bbae`): breakout-family 한정 절대 floor 2.0(rvol_confirm 트리밴드와 별개 축·이원화 회피) + 장중 turnover 하한(50억 재사용·price×acml_vol 보수 근사). 발화 틱 소프트 보류(WATCH·reject 아님). 패밀리 파티션 fail-loud 가드. **time-of-day 정밀 정규화 = 데이터-게이트 잔여**(first5m_volume 원장 14d 축적 후 v2 — 현행 session-elapsed 정규화로 게이트).
-- [ ] X-2 즉시 vs 리테스트 결정: chase-cap을 **R:R 정규화**로(현재가 진입 시 R:R<2.0 → 즉시진입 금지·리테스트 resting-limit 전환. % 아님 — 종목 규모 자동 적응). 상한가 NEAR(≤5%)·트리거+1ATR 초과도 chase 간주.
+- [x] X-2 chase-cap R:R 정규화 (`1ec3eda`+NIT 정정): `_chase_demoted` 3판정(rr_now<2.0 / 상한가 dist≤5%[정타 >= 포함] / vi_recent 재개창) → IMMEDIATE→QUEUE 강등(기존 % cap 병존·더 보수 우선). target/stop None=면제(fail-open)·T-3와 동일 persisted 소스(이원화 0). ✅ 검수 병합 가(CRITICAL/MAJOR/MINOR 0)·live 거동 변경은 strictly 보수(진입 억제만). 상방 VI chase 강등 = X-3 2부 완료.
 - [x] X-3 VI 게이트 1부 (`78fb8d8`+`197d7b9`): `PriceSnapshot.vi_active`(inquire-price 기존 payload의 vi_cls_code/ovtm — **추가 API 콜 0**·probe 정합·None fail-open) → VI 중 진입 PAUSE + 재개 후 60s 보류(ViResumeTracker·prune). shadow==live 같은 순수함수·env SSOT. ✅ 검수 MERGE OK(파서 시맨틱·entry-only·fail-open 실증)·병합. 잔여: 상방 VI→chase 강등(2부·X-2와 함께).
-- [ ] X-4 대기주문 reap 강화: STALE_TIMEOUT + 지지 **종가이탈** + RVOL 실종 → 미체결 취소(limit_reaper/invalidation 재사용·배선 보강).
+- [x] X-4 reap 강화 부분 (`672257e`): VOLUME_GONE(rvol<1.0 건조·fail-open) shadow pending/plan 양 사이트 배선. **SUPPORT_LOST = primitive만**(장중-터치 취소는 resting BUY 체결모델상 기대수익 상방편향 — fill-before-stop 논거 검수 CONFIRMED) → **종가 확정판 M-8 귀속**. live reap 사이트는 L3(probe-gated) 귀속.
 - [ ] X-5 시간대 컨텍스트: 점심(11:30-13:00) 모멘텀 신규진입 억제·EOD 규칙 — 소프트(hard 게이트 금지 원칙 유지).
 - [ ] X-6 probe 진입: breakout 계열 분할(정찰→확인 후 증량) — M-4 피라미딩 수학과 동일 SSOT.
 
