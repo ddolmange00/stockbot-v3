@@ -72,8 +72,10 @@ class ExitReason(StrEnum):
     TAKE_PROFIT = "TAKE_PROFIT"                        # 사전 target/R 도달(exit_tier로 leg 구분)
     TIME_STOP = "TIME_STOP"                            # max bars/days 초과·MFE 미달 dead money(M-7 time-stop)
     GIVEBACK_EXIT = "GIVEBACK_EXIT"                    # MFE 도달 후 고점 대비 반납률 초과 이익보호 청산(M-3)
+    PARTIAL_RISK_CUT = "PARTIAL_RISK_CUT"              # S0D M-9: 미실현 손실 중 스탑 침투 → 수량 축소(리스크 예산 고정·부분 청산)
     SIGNAL_INVALIDATION = "SIGNAL_INVALIDATION"        # thesis 무효화(flow/09 invalidation 연계)
     ANTICIPATORY_STOP = "ANTICIPATORY_STOP"            # S0D-D1: 구조(지지) 확정 붕괴 → 스톱 前 선제청산
+    CLOSE_CONFIRM_BREAK = "CLOSE_CONFIRM_BREAK"        # S0D M-8: 구조(지지) 세션 마감 확정가 이탈 → 전량 청산(override)
     NEWS_INVALIDATION = "NEWS_INVALIDATION"            # S0D M-6: 보유 중 DART 악재공시 → 즉시 전량 청산(override)
     SESSION_FORCED_FLAT = "SESSION_FORCED_FLAT"        # 장 마감 강제청산(DAY 스타일)
     RISK_GOVERNOR_FLATTEN = "RISK_GOVERNOR_FLATTEN"    # kill-switch/daily-loss/gross cap/DD breaker

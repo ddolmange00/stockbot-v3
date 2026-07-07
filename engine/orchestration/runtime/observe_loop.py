@@ -117,6 +117,10 @@ from engine.orchestration.runtime.shadow_lifecycle import (
 )
 from engine.orchestration.runtime.transitions import detect_transitions, state_label
 from engine.position.anticipatory_exit import AnticipatoryParams
+from engine.position.close_confirm_break import (
+    CloseConfirmParams,
+    parse_close_confirm_params,
+)
 from engine.position.eod_flatten import parse_eod_flatten_params
 from engine.position.models import ManageParams
 from engine.position.news_invalidation import (
@@ -916,6 +920,11 @@ def _run_shadow_step(
     # 0.5) S01-Q2 EOD 강제청산(단타): manage 前 — 컷오프(15:19) 이후 eod 전략 포지션 flatten + pending
     #    reap. order_loop PROTECT 루프가 manage 디스패치 前 eod 판정하는 것과 동형. book-level 시각 sweep.
     _guard("__eod__", lambda: shadow_book.consider_eod(now, snapshots))
+    # 0.6) S0D M-8 레벨 이탈 종가확정(스윙): 마감 윈도우(15:20+) 이후 스윙 보유의 구조(structure_lo) 이탈을
+    #    종가 근사(윈도우 관측가)로 최종 판정 → 전량 청산 + 스윙 대기주문 reap. eod(0.5) 直後(단타는 이미
+    #    정리됨) — anticipatory(장중 지속이탈)와 병행(먼저 잡으면 무대상). book-level 시각 sweep(consider_eod
+    #    동형·윈도우 미도래면 무비용 return).
+    _guard("__close_confirm__", lambda: shadow_book.consider_close_confirm_break(now, snapshots))
     # 0.7) D3 사다리(진행 중 plan)의 leg 체결·앞당김·reap — R4-a-3(R3-f1): manage **前**에 처리한다.
     #    live 순서 충실: resting BUY LIMIT 은 하락 경로에서 스톱보다 먼저 체결된다(모든 leg trigger>plan_stop
     #    불변식). 한 틱 full gap-through(leg1 체결 후 leg2·plan_stop 밴드 관통) 시 이 순서가 leg2 를 먼저
@@ -2006,6 +2015,13 @@ def main(argv: list[str] | None = None) -> None:
         pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds),
         pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio),
         pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r),
+        # M-9 부분 손절(리스크 축소) — 기본 OFF(RISK_CUT_ENABLED=False → 이 분기 무발화·byte-불변). E4 합의가
+        # 약해 prior-first 로 owner 가 shadow A/B 로 켜는 노브. fail-loud 는 ManageParams.__post_init__.
+        risk_cut_enabled=settings.get_bool("RISK_CUT_ENABLED", _mp_def.risk_cut_enabled),
+        risk_cut_trigger_frac=settings.get_float(
+            "RISK_CUT_TRIGGER_FRAC", _mp_def.risk_cut_trigger_frac
+        ),
+        risk_cut_frac=settings.get_float("RISK_CUT_FRAC", _mp_def.risk_cut_frac),
     )
     # 2.6-④ stop-source parity: order_loop 과 동일한 SizingParams(SIZING_* env) 로 ATR sizer stop 도출(order_loop.py:
     # 3941-3949 동일 빌드) → shadow 의 per_share_risk(cohort R 분모)가 실거래와 일치(scenario_stop 발산 해소).
@@ -2103,6 +2119,13 @@ def main(argv: list[str] | None = None) -> None:
         # S0D M-5: breakout chase-강등 QUEUE 후보의 2-leg 리테스트 사다리 스위치. 기본 True(prior-first·
         # owner 정책 "계획된 물타기 허용"). False = 격리(비 breakout 눌림 사다리는 무영향).
         breakout_ladder_enabled=settings.get_bool("BREAKOUT_LADDER_ENABLED", True),
+        # S0D M-8: 레벨 이탈 종가확정 게이트(윈도우 15:20·break 버퍼 0.5% prior). CLOSE_CONFIRM_WINDOW(HHMM)·
+        # CLOSE_BREAK_BUF_PCT env. parse 가 형식/범위 검증(boot fail-loud). 스윙 보유의 구조 이탈을 마감
+        # 확정가로 판정 → 전량 청산(anticipatory 병행). buffer=prior 유지(env 미설정 시 CloseConfirmParams 기본).
+        close_confirm_params=parse_close_confirm_params(
+            settings.get("CLOSE_CONFIRM_WINDOW"),
+            settings.get_float("CLOSE_BREAK_BUF_PCT", CloseConfirmParams().break_buffer_pct),
+        ),
     )
 
     # R7-D1: calm shadow-transition pushes (진입/청산/부분청산/상태변화) → non-blocking Telegram with a

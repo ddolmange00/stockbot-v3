@@ -8,8 +8,10 @@
   - ``stop_hit``                    -> FULL_EXIT  → PROTECTIVE/TRAILING (stop 위치로 분기)
   - ``tp1_partial_breakeven_stop``  -> PARTIAL_EXIT → TAKE_PROFIT(TP1)
   - ``tp2_partial_start_trail``     -> PARTIAL_EXIT → TAKE_PROFIT(TP2)
+  - ``partial_risk_cut``            -> PARTIAL_EXIT → PARTIAL_RISK_CUT(M-9·tier NONE)
   - ``giveback``                    -> FULL_EXIT  → GIVEBACK_EXIT(M-3·FINAL)
   - ``time_stop``                   -> FULL_EXIT  → TIME_STOP(M-7·FINAL)
+  - ``close_confirm_break``         -> FULL_EXIT  → CLOSE_CONFIRM_BREAK(M-8·FINAL)
   - ``trail_raise`` / ``hold`` / ``data_unreliable_hold`` / ``already_exited`` -> 청산 아님(None)
 
 stop 분기(추가 데이터 없이, Position 두 필드로): ``stop_hit`` 시 ``current_stop`` 이 ``initial_stop`` 과
@@ -88,6 +90,12 @@ def map_exit_reason(
     if position_manager_reason == "tp2_partial_start_trail":
         return ExitClassification(ExitReason.TAKE_PROFIT, ExitTier.TP2)
 
+    # M-9 부분 손절: 미실현 손실 중 스탑 침투 시 수량 축소(부분 청산·이익 아님). 잔량은 계속 관리되므로
+    # 최종 leg 아님 → tier=NONE(TP 사다리가 아닌 단일 리스크-축소 partial). TAKE_PROFIT 로 오분류하면
+    # cohort 익절 통계를 오염(손실 중 축소를 이익으로 계상) → 전용 ExitReason.
+    if position_manager_reason == "partial_risk_cut":
+        return ExitClassification(ExitReason.PARTIAL_RISK_CUT, ExitTier.NONE)
+
     # M-3 giveback: MFE 도달 후 고점 대비 반납률 초과 → 잔량 전량 청산(FINAL leg·이익보호 축).
     if position_manager_reason == "giveback":
         return ExitClassification(ExitReason.GIVEBACK_EXIT, ExitTier.FINAL)
@@ -102,6 +110,13 @@ def map_exit_reason(
     # (order_loop, S0D M-6 잔여) 이 reason 문자열 경로로 올 때 UNKNOWN 오분류를 막는 어휘 등록.
     if position_manager_reason == "news_invalidation":
         return ExitClassification(ExitReason.NEWS_INVALIDATION, ExitTier.FINAL)
+
+    # M-8 close-confirm break: 보유 중 구조(지지) 세션 마감 확정가 이탈 → 전량 청산(FINAL leg·override 축).
+    # ⚠️ shadow 경로(shadow_lifecycle.consider_close_confirm_break)는 news/anticipatory 동형으로 typed
+    # ExitReason 을 직접 _force_full_exit 라 이 매핑을 경유하지 않는다 — 이 행은 live 배선(order_loop, 잔여)
+    # 이 reason 문자열 경로로 올 때 UNKNOWN 오분류를 막는 어휘 등록.
+    if position_manager_reason == "close_confirm_break":
+        return ExitClassification(ExitReason.CLOSE_CONFIRM_BREAK, ExitTier.FINAL)
 
     # 모르는 reason — 발명하지 않고 honest UNKNOWN(research: setup edge 오염 방지 위해 cohort 제외 사유).
     return ExitClassification(ExitReason.UNKNOWN_RECONCILED_EXIT, ExitTier.NONE)

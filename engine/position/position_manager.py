@@ -10,6 +10,7 @@ Branch precedence (architecture rule H -- enumerate before computing). R = per_s
   2. not data_ok OR non-finite price         -> HOLD, state unchanged (never act on a bad price)
   3. last_price <= current_stop              -> FULL_EXIT (protective; highest live priority)
   3.4 MFE>=giveback_arm_r & 반납률>=giveback_frac -> FULL_EXIT giveback (M-3, 이익보호; 상태 무관)
+  3.45 risk_cut_enabled & INITIAL_RISK & !done & price<entry & 침투>=trigger_frac -> PARTIAL_EXIT risk-cut (M-9; 기본 off)
   3.5 INITIAL_RISK & price < tp1 & MFE>=arm_r-> TRAIL (arm breakeven, pre-TP1 giveback guard, R2-c)
   4. INITIAL_RISK & price >= entry+tp1_r*R   -> PARTIAL_EXIT tp1 + raise stop to breakeven
   5. TP1_LOCKED  & price >= entry+tp2_r*R    -> PARTIAL_EXIT tp2 + begin trailing -> RUNNER
@@ -137,6 +138,33 @@ class PositionManager:
                     exit_qty=position.qty_open, exit_price=price,
                     new_stop=position.current_stop, new_qty=0, new_high=new_high,
                     new_state=PositionState.EXITED, last_price=price,
+                )
+
+        # 3.45 M-9 부분 손절(리스크 축소) — giveback(3.4)와 arm(3.5) 사이. 미실현 손실 상태(price < entry)에서
+        # 가격이 entry→stop 거리(=R)의 risk_cut_trigger_frac 이상 침투했으면 잔량의 risk_cut_frac 을 1회 부분
+        # 청산(stop 불변·raise-only 무접촉). research/03 E4 §1 "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의
+        # 보유 중 버전(손절선 도달 前 선제 리스크 축소). **기본 OFF**(risk_cut_enabled=False → 이 분기 무발화·
+        # byte-불변). 1회 한정: position.risk_cut_done True 면 skip(집행층이 축소 leg 후 True 재구성). INITIAL_RISK
+        # 한정(TP1 이후는 이미 부분익절·BE 로 리스크 축소됨). 침투량은 R 단위: (entry - price) >= trigger_frac*R.
+        # branch 3(stop_hit)이 먼저라 price > current_stop 보장(INITIAL_RISK current_stop==initial_stop 이면
+        # entry-price < R 이라 trigger_frac<1 도달 가능). exit_price=관측가(price·트리거 레벨 아님).
+        if (
+            p.risk_cut_enabled
+            and position.state == PositionState.INITIAL_RISK
+            and not position.risk_cut_done
+            and price < entry
+            and (entry - price) >= p.risk_cut_trigger_frac * r
+        ):
+            q = scale_out_qty(position.qty_open, p.risk_cut_frac)
+            if q >= 1:
+                new_qty = position.qty_open - q
+                # risk_cut_frac ∈ (0,1) 이라 q < qty_open (전량 아님) → new_qty >= 1. 방어: 0 이면 EXITED.
+                state = PositionState.EXITED if new_qty == 0 else PositionState.INITIAL_RISK
+                return self._result(
+                    position, PositionAction.PARTIAL_EXIT, reason="partial_risk_cut",
+                    exit_qty=q, exit_price=price,
+                    new_stop=position.current_stop, new_qty=new_qty, new_high=new_high,
+                    new_state=state, last_price=price,
                 )
 
         # 3.5 R2-c arm breakeven (pre-TP1 giveback protection) — INITIAL_RISK only, BETWEEN the

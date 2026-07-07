@@ -107,6 +107,19 @@ class ManageParams:
     pyramid_max_adds: int = 3
     pyramid_size_ratio: float = 0.5
     pyramid_arm_r: float = 1.0
+    # M-9 부분 손절(리스크 축소) — flow/13 S0D §4 M-9 · research/03 E4 §1 표 "부분 손절 (리스크 축소)".
+    # 근거: "스탑폭 확대 시 수량 ↓ = 리스크 예산 고정"의 보유 중 버전 — 손절선 도달 前 선제 리스크 축소.
+    # 미실현 손실 상태(price < entry)에서 가격이 entry→stop 거리의 risk_cut_trigger_frac 이상 침투(진입가에서
+    # 손절선 방향으로 그 비율만큼 하락)하면 INITIAL_RISK 잔량의 risk_cut_frac 을 1회 부분 청산(stop 불변·
+    # raise-only 무접촉). **기본 OFF**(risk_cut_enabled=False): E4 합의가 약한 항목이라 prior-first 로 owner 가
+    # shadow A/B 로 켜는 노브 — off 면 이 분기 완전 무발화(기본 거동 byte-불변). variance-spike 프록시가
+    # 없어(관측 ATR 급증 축 부재) v1 = 스탑 거리 침투율로 근사(정직 표기·새 축 발명 금지).
+    # risk_cut_trigger_frac: entry→stop 거리의 이 비율 이상 침투 시 발동(prior 0.6 = 손절 도달 前 선제 축소).
+    #   (0, 1) 개구간(0=진입 즉시·1=손절선 도달=이미 stop_hit 이 선점 → 무의미). risk_cut_frac: 잔량의 축소
+    #   비율(prior 0.5 = 절반 축소). (0, 1) 개구간(0=0주·1=전량=사실상 조기 전손 = FULL_EXIT 아님).
+    risk_cut_enabled: bool = False
+    risk_cut_trigger_frac: float = 0.6
+    risk_cut_frac: float = 0.5
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이라 잘못된 값을 boot에서 fail-loud로 거부한다(음수 R→음수 target,
@@ -179,6 +192,20 @@ class ManageParams:
             raise ValueError(
                 f"ManageParams.pyramid_arm_r must be a finite number > 0, got {self.pyramid_arm_r!r}"
             )
+        # M-9 부분 손절: enabled 는 bool, trigger_frac·frac 은 (0, 1) 개구간(경계 무의미 — 위 주석 참조).
+        # fail-loud(P3-1 env fail-loud 동형). risk_cut_enabled=False(기본)여도 값은 검증(오설정 조기 표면화).
+        if type(self.risk_cut_enabled) is not bool:
+            raise ValueError(
+                f"ManageParams.risk_cut_enabled must be a bool, got {self.risk_cut_enabled!r}"
+            )
+        if not (math.isfinite(self.risk_cut_trigger_frac) and 0.0 < self.risk_cut_trigger_frac < 1.0):
+            raise ValueError(
+                f"ManageParams.risk_cut_trigger_frac must be in (0, 1), got {self.risk_cut_trigger_frac!r}"
+            )
+        if not (math.isfinite(self.risk_cut_frac) and 0.0 < self.risk_cut_frac < 1.0):
+            raise ValueError(
+                f"ManageParams.risk_cut_frac must be in (0, 1), got {self.risk_cut_frac!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -218,6 +245,10 @@ class Position:
     # 로 결합할 때만 소비. None = 미스탬프(구 포지션·live 미배선) → chandelier 항 미평가 → 기존 fixed-R
     # 트레일과 byte-identical. add(피라미딩) 후에도 재계산 금지(진입 시점 값 동결·결정론).
     atr_at_entry: float | None = None
+    # M-9 부분 손절(flow/13 S0D §4 M-9) — 1회 한정 플래그(risk-cut 이 이미 실행됐나). manage() 가 이 값이
+    # False 일 때만 PARTIAL_RISK_CUT 을 제안하고, 집행층이 축소 leg 체결 후 True 로 재구성한다(1회 한정).
+    # 기본 False = 미실행(구 포지션·비-risk-cut 전략과 byte-동일·라운드트립 graceful).
+    risk_cut_done: bool = False
 
     def __post_init__(self) -> None:
         for name, val in (
@@ -288,6 +319,9 @@ class Position:
             raise PositionError(
                 f"atr_at_entry must be a finite number > 0 or None, got {self.atr_at_entry!r}"
             )
+        # M-9 risk_cut_done: bool(1회 한정 플래그). int/기타 = fail-loud(bool footgun 배제).
+        if type(self.risk_cut_done) is not bool:
+            raise PositionError(f"risk_cut_done must be a bool, got {self.risk_cut_done!r}")
 
     @property
     def total_1r_krw(self) -> float:

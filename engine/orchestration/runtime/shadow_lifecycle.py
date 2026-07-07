@@ -34,6 +34,7 @@ from engine.entry.limit_reaper import (
     ReapParams,
     ReapTrigger,
     decide_stale_timeout,
+    decide_support_lost,
     decide_volume_gone,
 )
 from engine.entry.tranche_plan import TranchePlan, TranchePlanError, TrancheStatus
@@ -42,6 +43,10 @@ from engine.position.anticipatory_exit import (
     AnticipatoryParams,
     AnticipatoryState,
     evaluate_anticipatory_exit,
+)
+from engine.position.close_confirm_break import (
+    CloseConfirmParams,
+    close_confirm_window_due,
 )
 from engine.position.eod_flatten import EodFlattenParams, eod_flatten_due
 from engine.position.models import (
@@ -341,6 +346,7 @@ class ShadowBook:
         ladder_params: LadderParams | None = None,
         reap_params: ReapParams | None = None,
         breakout_ladder_enabled: bool = True,
+        close_confirm_params: CloseConfirmParams | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -414,6 +420,9 @@ class ShadowBook:
         # (buffer 0.5%·floor 1.0). observe main 이 env(REAP_*) 주입 — order_loop live reap 사이트와 동일
         # 판정(공유 순수 함수 decide_support_lost/decide_volume_gone). __post_init__ 이 finite 검증.
         self._reap_params = reap_params or ReapParams()
+        # S0D M-8: 레벨 이탈 종가확정 게이트(윈도우 시각·break 버퍼). None = prior 기본(15:20·0.5%).
+        # observe main 이 env(CLOSE_CONFIRM_WINDOW·CLOSE_BREAK_BUF_PCT) 주입. __post_init__ 이 범위 검증.
+        self._close_confirm_params = close_confirm_params or CloseConfirmParams()
         # P0-1(슬라이스 2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD /
         # gross-exposure. None = RiskParams default(단일 소스·max_positions 와 동형). observe main() 이
         # order_loop 과 같은 env(DAILY_LOSS_LIMIT_PCT 등)를 주입 → 게이트 없인 shadow net-R 이 실계좌 대비
@@ -1675,6 +1684,7 @@ class ShadowBook:
             "last_add_qty": pos.last_add_qty,
             "total_1r_frozen": pos.total_1r_frozen,
             "atr_at_entry": pos.atr_at_entry,  # M-2: 진입 시점 ATR 동결값(D7 왕복 보존·구 파일=None 폴백)
+            "risk_cut_done": pos.risk_cut_done,  # M-9: 부분 손절 1회 한정 플래그(D7 왕복 보존·구 파일=False 폴백)
         }
 
     @staticmethod
@@ -1704,6 +1714,8 @@ class ShadowBook:
             atr_at_entry=(
                 float(d["atr_at_entry"]) if d.get("atr_at_entry") is not None else None
             ),
+            # M-9 부분 손절 1회 한정 플래그(구 파일 = 키 부재 → False 폴백 = graceful·미실행).
+            risk_cut_done=bool(d.get("risk_cut_done", False)),
         )
 
     def _persist(self) -> None:
@@ -2091,12 +2103,15 @@ class ShadowBook:
             )
             del self.positions[symbol]
         else:
+            # M-9 부분 손절(partial_risk_cut) 1회 한정: 축소 leg 체결 후 risk_cut_done=True 로 재구성 →
+            # 다음 틱부터 이 포지션은 재발동 안 함(집행층 책임). 다른 reason 은 risk_cut_done 보존(불변).
             sp.position = replace(
                 pos,
                 current_stop=result.new_stop_loss,
                 qty_open=result.new_qty_open,
                 high_water_price=result.new_high_water,
                 state=result.new_state,
+                risk_cut_done=(pos.risk_cut_done or result.reason == "partial_risk_cut"),
             )
         self._persist()  # D7: 관리 후 durable(stop/high_water/qty 갱신·완전청산 제거 반영)
 
@@ -2200,6 +2215,136 @@ class ShadowBook:
                 log.warning("shadow_eod_plan_reap_failed", extra={"symbol": symbol, "error": repr(exc)})
         if reaped:
             self._persist()
+
+    # ------------------------------------------------------------------ S0D M-8: 레벨 이탈 종가확정
+    def consider_close_confirm_break(
+        self, now: datetime, snapshots: dict[str, PriceSnapshot | None]
+    ) -> None:
+        """S0D M-8: 스윙 보유(eod_flatten 없는 전략)의 구조(지지·``structure_lo``) 이탈을 **세션 마감
+        확정가**(윈도우 시점 관측가 = 종가 근사)로 최종 판정 → 이탈 시 전량 청산(CLOSE_CONFIRM_BREAK)
+        + 미체결 대기주문(pending/plans)도 같은 종가확정 이탈 시 reap. book-level 시각 sweep(``consider_eod``
+        선례 동형) — 윈도우 미도래면 즉시 return(무비용 fast-path).
+
+        **anticipatory(D1)와 병행·선점 관계**: 장중 지속이탈이 먼저 잡으면(anticipatory FULL_EXIT) 여기 도달
+        안 함(positions 에서 빠짐) = 자연 순서. 여기는 장중 지속이탈을 못 잡은 케이스의 **최종 구조 판정**
+        (research/03 E4 §3-④: 종가 확정 > 장중 터치). eod_flatten(단타)는 15:19 consider_eod 가 이미 정리 —
+        여기선 명시 게이트(``eod_flatten_enabled``)로도 제외(스윙만·이중처리 방지).
+
+        **종가 근사**: 판정가 = 이 윈도우 패스의 관측가(``snapshots[sym].price``·priced 시)로, 없으면
+        ``last_seen_price``(직전 priced 관측가) 폴백. 관측가 기반이라 완전 종가 확정은 아니나 마감 윈도우
+        (15:20+)가 장중 순간 이탈(VI·스탑헌팅)을 이미 배제한다(이탈 규율 핵심·``(intraday_approx)`` 라벨과
+        정직 정합). 판정가 None(관측 이력 無) = 미평가(fail-open). **structure_lo None(구 포지션·구조 스톱
+        아닌 전략) = 미평가(fail-open·honest)**. 판정식은 ``decide_support_lost`` 재사용(단일소스·이원화 0) —
+        종가확정이라 X-4 에서 defer 된 "장중-터치 편향(fill-before-stop)" 논거가 해소됨(pending/plan reap 도
+        여기서 정당). 대기주문 판정가는 fresh 관측가만(last_seen 부재) → priced 없으면 미평가.
+
+        **per-symbol 격리**(Q2/EOD 선례): 한 종목의 청산/reap 예외가 나머지 sweep 을 막지 않게 개별 try."""
+        if not close_confirm_window_due(now, self._close_confirm_params):
+            return
+        buf = self._close_confirm_params.break_buffer_pct
+
+        def _close_price(sym: str, sp_last: float | None) -> float | None:
+            """종가 근사 = 이 윈도우 패스의 관측가(priced) 우선, 없으면 직전 관측가(last_seen)."""
+            snap = snapshots.get(sym)
+            if snap is not None and snap.has_finite_price():
+                return snap.price
+            return sp_last
+
+        # 포지션: 스윙(비 eod_flatten) + structure_lo 有 + 종가확정 이탈 → 강제 완전청산.
+        # list()로 스냅(청산이 dict pop). per-symbol 격리.
+        for symbol in list(self.positions):
+            try:
+                sp = self.positions.get(symbol)
+                if sp is None:
+                    continue
+                # eod_flatten(단타)는 consider_eod 가 15:19 에 정리 — 여기선 명시 제외(스윙만·이중처리 방지).
+                if eod_flatten_enabled(sp.position.strategy_id):
+                    continue
+                close_px = _close_price(symbol, sp.last_seen_price)
+                decision = decide_support_lost(
+                    support_level=sp.position.structure_lo,
+                    reference_price=close_px,  # 종가 근사(fresh 관측가 우선·last_seen 폴백)
+                    buffer_pct=buf,
+                )
+                if not decision.should_reap:
+                    continue  # 종가확정 이탈 아님(fail-open: structure_lo/price None 도 여기)
+                self._rotate_partition(now)
+                snap = snapshots.get(symbol)
+                # 청산가 = 종가 근사(close_px). priced 면 spread-aware slippage(snap 전달)·아니면 flat.
+                # anticipatory 와 동일 강제청산 경로(FINAL leg·alpha_eligible).
+                self._force_full_exit(
+                    symbol, sp, exit_price=close_px,
+                    reason=ExitReason.CLOSE_CONFIRM_BREAK, now=now,
+                    snapshot=(snap if (snap is not None and snap.has_finite_price()) else None),
+                    extra_signal_payload={"close_confirm_detail": decision.detail},
+                )
+            except Exception as exc:  # 한 종목 결함이 나머지 sweep 을 막지 않게(honest 로그)
+                log.warning(
+                    "shadow_close_confirm_break_failed",
+                    extra={"symbol": symbol, "error": repr(exc)},
+                )
+
+        # 미체결 대기주문(pending): structure_lo(진입 동결·provenance) 종가확정 이탈 → reap(X-4 defer 소비처).
+        # 판정가 = fresh 관측가(pending 은 last_seen 이력 無 → priced 없으면 미평가·fail-open). eod_flatten
+        # 대기주문은 consider_eod 가 15:19 에 이미 reap → 여기선 스윙 대기만 남음(자연). per-symbol 격리.
+        reaped = False
+        for symbol in list(self.pending_limits):
+            try:
+                pl = self.pending_limits.get(symbol)
+                if pl is None:
+                    continue
+                if self._pending_close_confirm_lost(pl.provenance, symbol, snapshots, buf):
+                    del self.pending_limits[symbol]
+                    reaped = True
+                    log.info(
+                        "shadow_close_confirm_reap_pending",
+                        extra={"symbol": symbol, "trigger": ReapTrigger.SUPPORT_LOST.value},
+                    )
+            except Exception as exc:
+                log.warning(
+                    "shadow_close_confirm_pending_reap_failed",
+                    extra={"symbol": symbol, "error": repr(exc)},
+                )
+        # D3 사다리: 미체결 leg 를 plan_stop 근사인 provenance structure_lo 종가확정 이탈 시 통째 reap
+        # (미체결 leg 소멸·leg1 체결 포지션은 위 positions 루프가 담당). per-symbol 격리.
+        for symbol in list(self.plans):
+            try:
+                sp_plan = self.plans.get(symbol)
+                if sp_plan is None:
+                    continue
+                if self._pending_close_confirm_lost(sp_plan.provenance, symbol, snapshots, buf):
+                    self._cancel_pending_legs(symbol)  # del + persist
+                    reaped = True
+                    log.info(
+                        "shadow_close_confirm_reap_plan",
+                        extra={"symbol": symbol, "trigger": ReapTrigger.SUPPORT_LOST.value},
+                    )
+            except Exception as exc:
+                log.warning(
+                    "shadow_close_confirm_plan_reap_failed",
+                    extra={"symbol": symbol, "error": repr(exc)},
+                )
+        if reaped:
+            self._persist()
+
+    def _pending_close_confirm_lost(
+        self,
+        provenance: dict[str, object],
+        symbol: str,
+        snapshots: dict[str, PriceSnapshot | None],
+        buf: float,
+    ) -> bool:
+        """대기주문(pending/plan)의 진입 동결 구조(``provenance["structure_lo"]``)가 종가확정 이탈했나.
+        판정가 = fresh 관측가(pending 은 last_seen 이력 無 → priced 없으면 미평가·fail-open). structure_lo
+        None/비유한(구 마커) = 미평가(fail-open). decide_support_lost 재사용(포지션과 단일소스)."""
+        snap = snapshots.get(symbol)
+        if snap is None or not snap.has_finite_price():
+            return False  # 미평가(fail-open) — 종가 근사 소스 부재
+        raw_lo = provenance.get("structure_lo")
+        support_level = float(raw_lo) if isinstance(raw_lo, (int, float)) else None
+        return decide_support_lost(
+            support_level=support_level, reference_price=snap.price, buffer_pct=buf,
+        ).should_reap
 
     # ------------------------------------------------------------------ S0D-D1: 선제 손절
     def consider_anticipatory(
