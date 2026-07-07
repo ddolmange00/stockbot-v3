@@ -80,8 +80,13 @@ import httpx
 
 from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
-from engine.activation.watch.entry_confirm import EntryConfirmParams, evaluate_entry_confirm
+from engine.activation.watch.entry_confirm import (
+    EntryConfirmParams,
+    candidate_is_breakout,
+    evaluate_entry_confirm,
+)
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
+from engine.activation.watch.models import Archetype
 from engine.activation.watch.watcher import WatcherParams
 from engine.discovery.providers.dart_client import DartDisclosureProvider
 from engine.entry.assembly.position_factory import build_position
@@ -109,6 +114,11 @@ from engine.entry.execution.order_sidecar import OrderSidecarRegistry
 from engine.entry.execution.order_state_machine import OrderRecord, OrderState
 from engine.entry.execution.paper_broker import OrderType, PaperFill, Side
 from engine.entry.execution.position_ownership import OwnershipReport, classify_holdings
+from engine.entry.limit_reaper import (
+    ReapParams,
+    decide_volume_gone,
+)
+from engine.entry.tranche_plan import TranchePlan
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.orchestration.orchestrator import LoopParams
 from engine.orchestration.runtime.heartbeat import make_heartbeat_writer, safe_fire
@@ -135,6 +145,15 @@ from engine.orchestration.runtime.observe_scheduler import (
     classify_tier,
     compute_proximity,
     default_jitter,
+)
+
+# 사다리 config·앞당김 침투비율: shadow 와 단일 소스(이원화 0). 값·순수 함수만 재사용 — shadow 의 판정
+# 로직(consider_plan_entry/_fill_leg 등)은 import 하지 않는다(live 는 자체 tick 경로로 배선). 모듈 import
+# 시 순환 없음(shadow_lifecycle 는 order_loop 를 import 하지 않는다 — 실측 확인).
+from engine.orchestration.runtime.shadow_lifecycle import (
+    _EARLY_PENETRATION_FRAC,
+    LadderParams,
+    parse_tranche_split,
 )
 from engine.orchestration.runtime.supervisor import SupervisorParams, SupervisorReport, supervise
 from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
@@ -166,6 +185,7 @@ from engine.position.news_invalidation import (
 )
 from engine.position.position_manager import PositionManager
 from engine.position.position_store import (
+    LadderTrigger,
     OpenBuyIntent,
     PyramidAddMarker,
     RehydratePlan,
@@ -187,7 +207,12 @@ from engine.risk.portfolio_gates import (
 )
 from engine.risk.risk_engine import RiskEngine, RiskParams
 from engine.risk.risk_score_tracker import RiskScoreTracker
-from engine.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+from engine.risk.risk_sizer import (
+    RiskSizer,
+    SizingParams,
+    SizingResult,
+    classify_market_cap_tier,
+)
 from engine.risk.trading_arm import (
     MAX_ARM_MINUTES,
     TRADING_ARM_FILE,
@@ -195,6 +220,9 @@ from engine.risk.trading_arm import (
     read_trading_arm,
 )
 from engine.shared.contracts.candidate_schema import CandidateItem
+from engine.shared.contracts.entry_decision_schema import (
+    SCHEMA_VERSION as ENTRY_DECISION_SCHEMA_VERSION,
+)
 from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
 from engine.shared.contracts.feed_models import IndicatorFeed, PriceSnapshot
 from engine.shared.kis.auth import KisAuthError
@@ -214,6 +242,7 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from engine.strategy.level_map import build_structures_below
 from engine.strategy.strategy_spec import (
     eod_flatten_enabled,
     parse_disabled_strategies,
@@ -221,6 +250,11 @@ from engine.strategy.strategy_spec import (
     resolve_strategy,
     select_primary_playbook,
     strategy_disabled,
+)
+from engine.strategy.trade_plan import (
+    build_ladder_plan,
+    build_retest_ladder_plan,
+    place_dynamic_ladder,
 )
 from out_telegram.alerts import (
     BackgroundNotifier,
@@ -379,6 +413,13 @@ class BootResult:
     pyramid_add_markers: dict[str, PyramidAddMarker] = field(default_factory=dict)
     # M-4 피라미딩(S3): boot 이 마커+잔고 대조로 크래시-윈도우 add 체결분을 회복 grow 한 심볼(관측성).
     pyramid_recovered: frozenset[str] = frozenset()
+    # 사다리 live 배선: boot 이 유효성 대조 후 잔존한 armed leg2 트리거(leg1 position 재입양·INITIAL_RISK).
+    # leg1 청산/미보유면 disarm(여기 없음). ledger 로 seed.
+    ladder_triggers: dict[str, LadderTrigger] = field(default_factory=dict)
+    # 사다리 leg2 in-flight 마커(S2·미해소): boot 소비 후 잔존(미체결·same-day) — leg2 재발화 차단. ledger seed.
+    ladder_leg2_markers: dict[str, PyramidAddMarker] = field(default_factory=dict)
+    # 사다리 leg2(S3): boot 이 마커+잔고 대조로 크래시-윈도우 leg2 체결분을 회복 grow(rebuild 수학)한 심볼.
+    ladder_recovered: frozenset[str] = frozenset()
 
     def redacted(self) -> dict[str, object]:
         return {
@@ -390,6 +431,9 @@ class BootResult:
             "open_buys": sorted(self.open_buys),
             "pyramid_add_markers": sorted(self.pyramid_add_markers),
             "pyramid_recovered": sorted(self.pyramid_recovered),
+            "ladder_triggers": sorted(self.ladder_triggers),
+            "ladder_leg2_markers": sorted(self.ladder_leg2_markers),
+            "ladder_recovered": sorted(self.ladder_recovered),
             "declared_external": sorted(self.declared_external),
             "daily_realized_pnl_krw": self.daily_realized_pnl_krw,
             "realized_pnl_date": self.realized_pnl_date,
@@ -689,6 +733,59 @@ def boot_rehydrate_or_halt(
     surviving_open_buys = {
         sym: intent for sym, intent in state.open_buys.items() if sym not in managed
     }
+    # 사다리 leg2 in-flight 마커 소비(S2/S3 — pyramid marker 와 동형 로직·grow 만 rebuild 수학). 마커 =
+    # "leg2 BUY 가 제출됐고 grow 가 아직 durable 아님"의 유일 증거. 잔고 대조:
+    #   B2 잔고==orig+add(크래시-윈도우 leg2 전량 체결) → 회복 grow(rebuild 수학·재입양·차단 해제·마커 해소)
+    #   B3 잔고==orig(미체결) → same-day: 마커 유지(leg2 재발화 차단) / 지난 거래일: day-order 만료 자동해소
+    #   기타: 마커 유지(fail-safe 차단)
+    ladder_recovered: set[str] = set()
+    surviving_leg2_markers: dict[str, PyramidAddMarker] = {}
+    for sym, marker in state.ladder_leg2_markers.items():
+        bq = holding_by_symbol[sym].qty if sym in holding_by_symbol else 0
+        pos_durable = managed.get(sym) if sym in managed else state.positions.get(sym)
+        if pos_durable is None:
+            if bq > 0:
+                surviving_leg2_markers[sym] = marker  # 재고는 halt/naked 기계 소관 — 마커 유지만
+            continue
+        trig = state.ladder_triggers.get(sym)
+        if bq == marker.orig_qty_open + marker.add_qty and trig is not None:  # B2 — 회복 grow
+            grown = _grow_ladder_position(pos_durable, marker.add_qty, marker.price, trig.plan_stop)
+            if grown is not None:
+                managed[sym] = grown
+                blocked = blocked - {sym}
+                ladder_recovered.add(sym)
+                log.info(
+                    "ladder_leg2_marker_recovered_grow",
+                    extra={"symbol": sym, "qty": grown.qty_open, "stop": grown.current_stop},
+                )
+                continue
+            surviving_leg2_markers[sym] = marker  # grow 계약 위반(희귀) → 차단 유지
+            continue
+        if bq == marker.orig_qty_open:  # B3 — leg2 미체결
+            if marker.trading_date != _today:
+                log.info(
+                    "ladder_leg2_marker_expired_day_order",
+                    extra={"symbol": sym, "marker_date": marker.trading_date, "today": _today},
+                )
+                continue  # KR 일반주문 만료 → leg2 재발화 허용(마커 해소)
+            surviving_leg2_markers[sym] = marker  # same-day 유지(차단)
+            continue
+        surviving_leg2_markers[sym] = marker  # 부분체결/발산 → 유지(fail-safe)
+    # armed leg2 트리거 소비: leg1 position 이 재입양(managed·INITIAL_RISK)돼야 leg2 arm 이 유효. 청산/
+    # 미보유/상태 진행이면 disarm(drop). 회복 grow 로 leg2 가 이미 체결된 심볼은 트리거도 해소(2-leg 종료).
+    surviving_triggers: dict[str, LadderTrigger] = {}
+    for sym, trig in state.ladder_triggers.items():
+        if sym in ladder_recovered:
+            continue  # 회복 grow 로 leg2 체결 완료 → 트리거 해소(2-leg 사다리 종료)
+        pos = managed.get(sym)
+        # leg1 position 이 INITIAL_RISK 로 재입양됐거나(leg2 arm 유효) leg1 이 아직 미체결(open_buys, leg1
+        # 체결 후 arm 의미)이면 트리거 유지. 청산/상태진행/미보유면 disarm.
+        if pos is not None and pos.state is PositionState.INITIAL_RISK:
+            surviving_triggers[sym] = trig
+        elif sym in surviving_open_buys:
+            surviving_triggers[sym] = trig  # leg1 resting 회복 — leg2 arm 은 leg1 체결 후 의미
+        else:
+            log.info("ladder_trigger_disarmed_boot", extra={"symbol": sym})
     return BootResult(
         managed=managed,
         blocked_symbols=blocked,
@@ -706,6 +803,9 @@ def boot_rehydrate_or_halt(
         seen_trading_dates=state.seen_trading_dates,  # M-7: restore durable seen-session sets
         pyramid_add_markers=surviving_markers,  # M-4 S2: 잔존 마커 → ledger seed(ADD 재발화 차단)
         pyramid_recovered=frozenset(pyramid_recovered),  # M-4 S3: 회복 grow 관측성
+        ladder_triggers=surviving_triggers,  # 사다리: 유효 armed leg2 트리거 → ledger seed
+        ladder_leg2_markers=surviving_leg2_markers,  # 사다리 S2: 잔존 leg2 마커(재발화 차단)
+        ladder_recovered=frozenset(ladder_recovered),  # 사다리 S3: 회복 grow 관측성
     )
 
 
@@ -794,6 +894,19 @@ class LoopLedger:
     # 원자 save 로 durable). 마커 존재 = 그 심볼 ADD 재발화 차단(멱등 키). boot 이 잔고 대조로 소비
     # (회복 grow / 차단 / day-order 만료 자동해소) 후 잔존분을 여기로 seed.
     pyramid_add_markers: dict[str, PyramidAddMarker] = field(default_factory=dict)
+    # 사다리 live 배선: armed leg2 합성 트리거(symbol -> trigger). leg1 체결(=Position 생성) 후 arm,
+    # leg2 체결/무효화 시 해소. broker 에 미리 걸지 않고(동시 복수 지정가 금지 제약) 관측가 터치 시 그 틱
+    # MARKET BUY(피라미딩 마커 기계 재사용) + shadow `_rebuild_position_on_leg` 동형 grow. **durable 영속**
+    # (RuntimeState round-trip) — 2차 앞당김 추적 상태(min/prev)도 여기 담아 재시작이 침투/상승 카운트를
+    # 잃지 않게 한다(shadow ShadowPlan D7 영속과 동형). boot 이 잔고/포지션 대조로 소비(회복 arm / 해소).
+    ladder_triggers: dict[str, LadderTrigger] = field(default_factory=dict)
+    # 사다리 leg2 in-flight 멱등 마커(S2 폐쇄·PyramidAddMarker 기계 재사용·별도 dict). leg2 MARKET BUY 를
+    # broker 에 제출하기 前 즉시-persist(진입 open_buys 와 달리 lost-marker = fail-OPEN[leg2 재발화 = 이중
+    # 매수]라 즉시 쓰기 강제). grow 적용 시 해소. 피라미딩 마커와 **별도 dict** — 사다리 grow 는 rebuild 수학
+    # (pyramid stop-raise 아님)이라 boot 회복 경로가 다르다(같은 마커 dict 를 공유하면 회복 grow 가 잘못된
+    # 수학을 쓴다). 마커 존재 = 그 심볼 leg2 재발화 차단(멱등 키). boot 이 잔고 대조로 소비(회복 grow / 차단
+    # / day-order 만료 자동해소).
+    ladder_leg2_markers: dict[str, PyramidAddMarker] = field(default_factory=dict)
     # S0D-D1: 선제 손절 상태(per-symbol·per-tick 전이). ledger 전용(재시작 시 conservative 재축적 —
     # shadow 는 D7 영속이나 live 는 ledger transient·양쪽 안전). 청산 시 정리(prune 경로).
     anticipatory: dict[str, AnticipatoryState] = field(default_factory=dict)
@@ -989,6 +1102,34 @@ class PyramidAddSubmissionRow:
 
 
 @dataclass(frozen=True)
+class LadderLegSubmissionRow:
+    """사다리 leg2 페이즈가 한 심볼에 대해 한 일(관측성). leg2 = 루프-관리 합성 트리거(브로커 미리걸기
+    금지) → 관측가 터치 시 MARKET BUY 제출(피라미딩 마커 기계 재사용).
+
+    ``action`` = "leg2_fill"(터치·제출·grow) | "leg2_early"(2차 앞당김 제출·grow) | "no_submit"(게이트
+    차단 — reason 에 사유) | "submit_error"(submit_buy raise) | "reap"(무효화/거래량소실/plan_stop 관통 →
+    leg2 disarm) | "hold"(대기·터치 前). 게이트는 진입-리스크(kill/daily/DD/session/blocked·external/
+    working/marker_pending/gross)로 피라미딩 ADD 와 동형(신규 노출 = EXIT 와 달리 게이트 받음)."""
+
+    symbol: str
+    submitted: bool
+    action: str          # "leg2_fill" | "leg2_early" | "no_submit" | "submit_error" | "reap" | "hold"
+    reason: str
+    qty: int = 0
+    broker_order_no: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "symbol": self.symbol,
+            "submitted": self.submitted,
+            "action": self.action,
+            "reason": self.reason,
+            "qty": self.qty,
+            "broker_order_no": self.broker_order_no,
+        }
+
+
+@dataclass(frozen=True)
 class ExitFillRow:
     """One deferred SELL exit fill APPLIED to a managed position this tick (D'').
 
@@ -1076,6 +1217,9 @@ class OrderTickReport:
     # M-4 피라미딩: 이 틱 ADD 페이즈 산출(symbol -> submission). submitted True = 추가 BUY 도달·ack.
     pyramid_add_submissions: dict[str, PyramidAddSubmissionRow] = field(default_factory=dict)
     adds_submitted: int = 0  # 실제 제출된 추가 BUY 수(구조적 0 = manage() ADD 미발화 시)
+    # 사다리 leg2 페이즈 산출(symbol -> submission). submitted True = leg2 BUY 도달·grow.
+    ladder_submissions: dict[str, LadderLegSubmissionRow] = field(default_factory=dict)
+    ladder_legs_submitted: int = 0  # 실제 제출된 leg2 수(구조적 0 = 사다리 미arm/미터치 시)
     mtm_unrealized_krw: float = 0.0
     mtm_realized_krw: float = 0.0
     daily_pnl_pct: float = 0.0
@@ -1135,6 +1279,9 @@ class OrderTickReport:
             "exit_submissions": {s: r.to_dict() for s, r in self.exit_submissions.items()},
             "pyramid_add_submissions": {
                 s: r.to_dict() for s, r in self.pyramid_add_submissions.items()
+            },
+            "ladder_submissions": {
+                s: r.to_dict() for s, r in self.ladder_submissions.items()
             },
             "exit_fills": [r.to_dict() for r in self.exit_fills],
             "naked_findings": [r.to_dict() for r in self.naked_findings],
@@ -1723,6 +1870,53 @@ def _grow_pyramid_position(
         return None  # 계약 위반(이론상 위 가드 차단) — 무변경(honest)
 
 
+def _grow_ladder_position(
+    position: Position, leg_qty: int, leg_price: float, plan_stop: float
+) -> Position | None:
+    """사다리 leg2 체결분을 leg1 Position 에 흡수 — shadow ``_rebuild_position_on_leg`` 와 **수학 동형**.
+
+    ⚠️ **피라미딩 grow 와 다르다**: 피라미딩(``_grow_pyramid_position``)은 전체 스탑을 ``pyramid_new_stop``
+    으로 올려 총-1R 을 유지하지만, 사다리는 ``plan_stop`` 이 **계획 시점에 고정**된 공유 스톱이고(모든 leg
+    아래·build_tranche_plan 이 총-1R 을 leg 분할로 이미 보장) leg2 체결로 **수량만 성장·평단만 재계산**한다.
+    new_qty = qty_open + leg_qty · weighted_entry = (entry*qty + leg_price*leg_qty)/new_qty ·
+    per_share_risk = weighted_entry - plan_stop · initial_stop = plan_stop · current_stop =
+    max(current, plan_stop)(raise-only·INITIAL_RISK 라 == plan_stop) · qty_initial = qty_open = new_qty ·
+    high_water = max(hw, leg_price). shadow ``_rebuild_position_on_leg`` 와 필드별 1:1.
+
+    체결가 = 관측가 ``leg_price``(브로커 resting 아니라 터치-제출 = 편차 정직 표기 대상). 관측가는
+    ``leg2_price`` 이하일 때만 이 함수에 도달하므로 계획가보다 우호(또는 같음)이고 plan_stop 보다는 항상
+    높다(터치 판정이 plan_stop 도달 前). 방어(honest None → 포지션 무변경·원 스탑 유지): ``leg_price``/
+    ``plan_stop`` 비유한·<=0, ``leg_qty``<1, ``weighted_entry <= plan_stop``(psr<=0 = 계약 위반), Position
+    계약 위반. qty_added_total/total_1r_frozen 은 건드리지 않는다(피라미딩 축과 분리 — 사다리 성장은
+    qty_initial 재산이 SSOT·shadow 와 동형).
+    """
+    if not math.isfinite(leg_price) or leg_price <= 0 or leg_qty < 1:
+        return None
+    if not math.isfinite(plan_stop) or plan_stop <= 0:
+        return None
+    new_qty = position.qty_open + leg_qty
+    weighted_entry = (position.entry_price * position.qty_open + leg_price * leg_qty) / new_qty
+    per_share_risk = weighted_entry - plan_stop
+    if per_share_risk <= 0:  # 계약 위반(이론상 plan_stop<leg2<=weighted) — shadow 가드 동형·무변경
+        return None
+    try:
+        # shadow ``_rebuild_position_on_leg`` 와 동일 필드 집합만 replace(열거 안 한 필드 보존 — fresh
+        # Position 은 그것들을 default 로 리셋 = 미세 발산). initial_stop = plan_stop 재앵커(psr == entry -
+        # initial_stop 불변식 보존).
+        return replace(
+            position,
+            entry_price=weighted_entry,
+            initial_stop=plan_stop,
+            per_share_risk=per_share_risk,
+            qty_initial=new_qty,
+            qty_open=new_qty,
+            current_stop=max(position.current_stop, plan_stop),  # raise-only(INITIAL_RISK 라 == plan_stop)
+            high_water_price=max(position.high_water_price, leg_price),
+        )
+    except PositionError:
+        return None  # 계약 위반(이론상 위 가드 차단) — 무변경(honest)
+
+
 def _build_position_on_fill(
     rt: OrderRuntime,
     managed: dict[str, Position],
@@ -2187,6 +2381,321 @@ def _compute_mtm(
 
 
 
+# --------------------------- 사다리(2-leg) live 배선 ---------------------------
+
+# shadow 눌림 사다리 대상 playbook 집합(observe_loop._LADDER_PLAYBOOKS 와 동일 SSOT — 두 곳이
+# 어긋나면 라우팅 발산). shadow 는 observe_loop 상수를 쓰고 live 는 여기서 같은 값을 핀한다.
+_LADDER_PLAYBOOKS = ("INTRADAY_PULLBACK_RETEST", "SWING_PULLBACK_BUY")
+
+
+@dataclass(frozen=True)
+class LadderBuild:
+    """사다리 leg1 진입 사이징 + leg2 arm 스펙(순수 조립 결과). leg1 = 기존 resting LIMIT 경로로 제출
+    (호출부가 RiskEngine 게이트 + decider 로 EntryDecision 조립 = 단일 진입과 동일 게이트 공유·shadow
+    ``_finalize_ladder_plan`` 의 stop_width/min_rr/entry_risk 게이트 동형). ``leg1_sizing`` = leg1 계획
+    qty/plan_stop 을 담은 SizingResult(사이저 대체 — 사다리 qty 는 build_tranche_plan 분할). ``entry_price``
+    = leg1 계획가(정렬됨). ``strategy_id``·``structure_lo`` = leg1 EntryDecision 스탬프. ``trigger`` =
+    durable leg2 arm(leg1 체결 후 관측가 터치 시 제출)."""
+
+    leg1_sizing: SizingResult
+    entry_price: float
+    strategy_id: str
+    structure_lo: float | None
+    trigger: LadderTrigger
+
+
+def _build_ladder_for_candidate(
+    rt: OrderRuntime,
+    candidate: CandidateItem,
+    *,
+    primary_pb: str | None,
+    breakout_retest_queue: bool,
+    breakout_trigger: float | None,
+    atr: float | None,
+    account_equity: float,
+    trading_date: str,
+    run_id: str,
+    ladder_params: LadderParams,
+    dynamic_placement_enabled: bool,
+) -> LadderBuild | None:
+    """사다리 대상 후보의 2-leg 계획을 조립한다(shadow ``consider_plan_entry``/``consider_breakout_retest_plan``
+    의 **좌표·budget·불변식 동형** — 같은 순수 함수 ``build_ladder_plan``/``build_retest_ladder_plan``/
+    ``place_dynamic_ladder`` 재사용). 비대상/degenerate/자금부족 → None(호출부는 단일 진입으로 폴백).
+
+    분기(shadow ``_shadow_enter_or_plan`` 미러):
+      ① primary ∈ _LADDER_PLAYBOOKS → 눌림 사다리(anchor=zone_hi·legs=[zone_hi, zone_lo]).
+      ② breakout_retest_queue ∧ trigger → 리테스트 사다리(anchor=breakout_trigger·legs=[trigger, zone_hi]).
+    ①②는 상호배타(같은 후보가 눌림 primary 이면서 breakout_retest_queue 이면 ①이 선행 — shadow 동형).
+
+    budget/equity(shadow 대비 유일 다른 축, parity 정직): shadow 는 고정 nominal(_risk_budget_krw·
+    _nominal_equity)을, live 는 **라이브 account_equity + risk_per_trade_pct** 로 1R budget 을 도출한다
+    (single-entry 사이징과 동일 소스). risk_multiplier 는 미적용(shadow 사다리도 conviction 배수를 budget 에
+    안 넣음 — total_risk_budget_krw=_risk_budget_krw). max_position_pct = sizer 파라미터(shadow 와 동일 소스).
+
+    honest-None: strategy_id 없는 primary(좀비 차단)·zone 좌표 부재·account_equity 비유한/<=0 → None.
+    조립·불변식(가격 strict 내림차순·수량 non-increasing·plan_stop<모든 leg·총-1R·notional cap)은
+    ``build_tranche_plan`` 이 최종 재검증(placement 를 강제 통과시키지 않는다). leg1 == leg2 tick 붕괴/자금
+    부족(단일 leg only)이면 None(2-leg 성립 불가 = 사다리 아님·단일 경로 폴백).
+    """
+    if not (math.isfinite(account_equity) and account_equity > 0.0):
+        return None
+    kl = candidate.key_levels
+    zone_hi, zone_lo = kl.support_zone_hi, kl.support_zone_lo
+    # 1R budget = single-entry 사이징과 동일 소스(risk_per_trade_pct·multiplier 1). shadow _risk_budget_krw 대응.
+    risk_budget_krw = account_equity * rt.sizer.params.risk_per_trade_pct / 100.0
+    if not (math.isfinite(risk_budget_krw) and risk_budget_krw > 0.0):
+        return None
+    max_position_pct = rt.sizer.params.max_position_pct
+    plan_id = f"{run_id}:{candidate.symbol}:ladder"
+    created_at = utc_now_iso()
+
+    # ① 눌림 사다리(primary ∈ _LADDER_PLAYBOOKS·zone 유효). anchor = zone_hi(leg1 앵커).
+    if primary_pb is not None and primary_pb in _LADDER_PLAYBOOKS:
+        if zone_hi is None or zone_lo is None:
+            return None
+        spec = resolve_strategy(primary_pb)
+        if spec is None:  # 등록 playbook 없는 후보 거부(shadow _open 게이트 동형·좀비 차단)
+            return None
+        placement = (
+            place_dynamic_ladder(
+                anchor=float(zone_hi),
+                structures_below=build_structures_below(kl, anchor=float(zone_hi)),
+                atr=atr, impulse=None,
+            )
+            if dynamic_placement_enabled else None
+        )
+        tranche = build_ladder_plan(
+            plan_id=plan_id, symbol=candidate.symbol, zone_hi=zone_hi, zone_lo=zone_lo,
+            daily_atr=atr, structure_buffer_atr=ladder_params.structure_buffer_atr,
+            total_risk_budget_krw=risk_budget_krw, account_equity=account_equity,
+            created_at_utc=created_at, weights=ladder_params.weights,
+            max_position_pct=max_position_pct, placement=placement,
+        )
+        if tranche is None:
+            return None
+        # track_hi/lo·structure_lo = 실제 두 leg 좌표(shadow _finalize_ladder_plan 규약). placement None
+        # (구거동)이면 원 좌표(zone_hi/lo). placement 적용 시 실제 leg trigger 가.
+        if placement is not None:
+            track_hi = tranche.legs[0].trigger_price
+            track_lo = tranche.legs[-1].trigger_price
+            structure_lo = tranche.legs[-1].trigger_price
+        else:
+            track_hi, track_lo, structure_lo = float(zone_hi), float(zone_lo), float(zone_lo)
+        return _assemble_ladder_build(
+            candidate, tranche, spec.strategy_id, structure_lo=structure_lo,
+            zone_hi=track_hi, zone_lo=track_lo, placement=placement,
+            trading_date=trading_date, run_id=run_id, created_at=created_at,
+        )
+
+    # ② breakout chase-강등 리테스트 사다리. anchor = breakout_trigger(leg1 앵커).
+    if breakout_retest_queue and breakout_trigger is not None:
+        if zone_hi is None or zone_lo is None:
+            return None
+        spec = resolve_strategy(primary_pb) if primary_pb is not None else None
+        if spec is None:  # 등록 playbook 없는 후보 거부(shadow 동형)
+            return None
+        placement = (
+            place_dynamic_ladder(
+                anchor=float(breakout_trigger),
+                structures_below=build_structures_below(kl, anchor=float(breakout_trigger)),
+                atr=atr, impulse=None,
+            )
+            if dynamic_placement_enabled else None
+        )
+        tranche = build_retest_ladder_plan(
+            plan_id=plan_id, symbol=candidate.symbol, breakout_trigger=breakout_trigger,
+            support_zone_hi=zone_hi, support_zone_lo=zone_lo, daily_atr=atr,
+            structure_buffer_atr=ladder_params.structure_buffer_atr,
+            total_risk_budget_krw=risk_budget_krw, account_equity=account_equity,
+            created_at_utc=created_at, weights=ladder_params.weights,
+            max_position_pct=max_position_pct, placement=placement,
+        )
+        if tranche is None:
+            return None
+        if placement is not None:
+            track_hi = tranche.legs[0].trigger_price
+            track_lo = tranche.legs[-1].trigger_price
+            structure_lo = tranche.legs[-1].trigger_price
+        else:
+            track_hi, track_lo, structure_lo = (
+                float(breakout_trigger), float(zone_hi), float(zone_lo),
+            )
+        return _assemble_ladder_build(
+            candidate, tranche, spec.strategy_id, structure_lo=structure_lo,
+            zone_hi=track_hi, zone_lo=track_lo, placement=placement,
+            trading_date=trading_date, run_id=run_id, created_at=created_at,
+        )
+
+    return None
+
+
+def _assemble_ladder_build(
+    candidate: CandidateItem,
+    tranche: TranchePlan,
+    strategy_id: str,
+    *,
+    structure_lo: float,
+    zone_hi: float,
+    zone_lo: float,
+    placement: object | None,
+    trading_date: str,
+    run_id: str,
+    created_at: str,
+) -> LadderBuild | None:
+    """조립된 TranchePlan 을 leg1 SizingResult + leg2 LadderTrigger 로 변환. 2-leg 아니면(단일 leg 성립)
+    None — 사다리는 정의상 2-leg(shadow build_ladder_plan 이 <1주 tail 을 drop 하면 단일 leg 만 남을 수
+    있으나, 그건 사다리가 아니라 단일 진입이므로 단일 경로에 위임 = None). leg1 사이징 = 사다리 계획
+    qty/plan_stop 을 담은 SizingResult(사이저 대체 — 호출부 RiskEngine 게이트+decider 로 EntryDecision
+    조립·shadow _finalize 게이트 동형)."""
+    if len(tranche.legs) < 2:
+        return None
+    leg1, leg2 = tranche.legs[0], tranche.legs[-1]
+    # leg1 사이징 = 사다리 계획 qty/plan_stop(사이저 산출 대체). notional/risk 는 leg1 좌표 기준. stop_basis
+    # = "structure"(사다리 스톱 = 구조·shadow prov 동형). 호출부가 이 SizingResult 로 RiskEngine 게이트
+    # (stop_width/min_rr/gross/heat) + decider 로 EntryDecision(ENTER_LIMIT_PULLBACK)을 조립한다.
+    _struct_lo = structure_lo if structure_lo < leg1.trigger_price else None
+    leg1_sizing = SizingResult(
+        qty=leg1.qty,
+        stop_loss=tranche.plan_stop,
+        atr_mult_used=0.0,  # 구조 스톱(ATR 배수 미사용)
+        per_share_risk=leg1.trigger_price - tranche.plan_stop,
+        risk_amount_krw=leg1.qty * (leg1.trigger_price - tranche.plan_stop),
+        notional_krw=leg1.qty * leg1.trigger_price,
+        capped_by=None,
+        reason=None,
+        stop_basis="structure",
+    )
+    inval = (
+        placement.invalidation_price if placement is not None else None  # type: ignore[attr-defined]
+    )
+    try:
+        trigger = LadderTrigger(
+            symbol=candidate.symbol,
+            leg1_price=leg1.trigger_price,
+            leg2_price=leg2.trigger_price,
+            leg2_qty=leg2.qty,
+            plan_stop=tranche.plan_stop,
+            strategy_id=strategy_id,
+            support_level=structure_lo,  # X-4 SUPPORT_LOST reap 기준(shadow structure_lo = leg2 가)
+            zone_hi=zone_hi,
+            zone_lo=zone_lo,
+            trading_date=trading_date,
+            run_id=run_id,
+            created_at_utc=created_at,
+            invalidation_price=inval,
+        )
+    except StateStoreError:
+        return None  # 불변식 위반(이론상 build_tranche_plan 이 차단) — honest 폴백
+    return LadderBuild(
+        leg1_sizing=leg1_sizing, entry_price=leg1.trigger_price,
+        strategy_id=strategy_id, structure_lo=_struct_lo, trigger=trigger,
+    )
+
+
+def _submit_ladder_leg1(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    candidate: CandidateItem,
+    build: LadderBuild,
+    snapshot: PriceSnapshot,
+    *,
+    open_symbols: frozenset[str],
+    ledger: LoopLedger,
+    account_equity: float,
+    kill_switch_active: bool,
+    daily_pnl_pct: float,
+    data_quality_status: str,
+    trading_date: str,
+    cumulative_drawdown_pct: float,
+    gross_exposure_krw: float,
+    open_risk_krw: float,
+    equity_source_stale: bool,
+    raw_rvol: float,
+    alert: Callable[[str], None] | None = None,
+) -> EntrySubmissionRow:
+    """사다리 leg1 = 기존 resting LIMIT 진입 경로 재사용(단일 심볼 단일 working 주문). RiskEngine 게이트
+    (kill/daily/DD/gross/heat/stop_width/min_rr — shadow ``_finalize_ladder_plan`` 게이트 동형)를 leg1 제안
+    (entry=leg1 계획가·stop=plan_stop·qty=leg1_qty)에 적용해 통과 시에만 ENTER_LIMIT_PULLBACK 을 제출하고
+    leg2 를 durable arm 한다. 차단 시 no_submit(사다리 미생성·arm 안 함). leg1 제출 성공(open_buys 기록)
+    시에만 arm — 실패(submit_error)면 arm 안 함(leg1 없이 leg2 무의미).
+
+    ⚠️ decider 재사용 불가(retest leg1 의 watcher trigger 는 QUEUE 라 decider 가 ENTER_LIMIT_PULLBACK 을
+    내지 않음) → EntryDecision 을 직접 조립(action=ENTER_LIMIT_PULLBACK·limit=leg1 계획가·stop=plan_stop).
+    RiskEngine 게이트는 그대로 재사용(단일 진입과 동일 hard-block 집행). 동시 복수 브로커 지정가 금지 제약
+    준수(leg1 만 broker resting·leg2 는 루프-관리 합성 트리거)."""
+    symbol = candidate.symbol
+    sizing = build.leg1_sizing
+    risk = rt.risk_engine.evaluate(
+        RiskContext(
+            symbol=symbol,
+            proposed_price=build.entry_price,
+            proposed_stop_loss=sizing.stop_loss,
+            proposed_qty=sizing.qty,
+            current_spread_pct=_spread_pct(snapshot),
+            volume_ratio=raw_rvol,
+            candidate_risk_flags=candidate.risk_flags,
+            rsi_14=None,
+            is_mtf_aligned=None,
+            sector_score=None,
+            style=candidate.style,  # P0-4: 손절폭 상한(_chk_stop_width) — 사다리 leg1 기준(가장 넓은 stop)
+            proposed_target=candidate.scenario_target,  # T-3: _chk_min_rr(leg1 = 가장 보수 R:R)
+        ),
+        PortfolioState(
+            kill_switch_active=kill_switch_active,
+            daily_pnl_pct=daily_pnl_pct,
+            open_symbols=open_symbols,
+            account_equity=account_equity,
+            data_quality_status=data_quality_status,
+            cumulative_drawdown_pct=cumulative_drawdown_pct,
+            gross_exposure_krw=gross_exposure_krw,
+            open_risk_krw=open_risk_krw,
+            equity_source_stale=equity_source_stale,
+        ),
+        rr_ratio=None,
+    )
+    if not risk.allowed:
+        # RiskEngine hard-block(kill/daily/DD/gross/heat/stop_width/min_rr) → 사다리 미생성·arm 안 함.
+        return EntrySubmissionRow(
+            symbol=symbol, submitted=False, action="no_submit",
+            reason=f"ladder_risk_block:{risk.hard_block}" if risk.hard_block else "ladder_risk_block",
+        )
+    rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
+    # leg1 EntryDecision 직접 조립(decider 우회 — QUEUE trigger 라 decider 미적용). ENTER_LIMIT_PULLBACK ·
+    # limit=leg1 계획가 · stop=plan_stop · qty=leg1_qty. 나머지 필드는 decider._build 미러(SCHEMA/run_id/
+    # trading_date/risk 링키지).
+    leg1_decision = EntryDecision(
+        schema_version=ENTRY_DECISION_SCHEMA_VERSION,
+        run_id=runtime.run_id,
+        decided_at_utc=utc_now_iso(),
+        trading_date=trading_date,
+        symbol=symbol,
+        action=EntryAction.ENTER_LIMIT_PULLBACK,
+        reason="ladder_leg1",
+        qty=sizing.qty,
+        entry_price=build.entry_price,
+        stop_loss=sizing.stop_loss,
+        limit_price=build.entry_price,  # leg1 계획가 = resting LIMIT 가(entry_price == 송신가 == 체결상한)
+        per_share_risk=sizing.per_share_risk,
+        risk_amount_krw=sizing.risk_amount_krw,
+        risk_score=risk.risk_score,
+        rr_checked=risk.rr_checked,
+        hard_block=None,
+        strategy_id=build.strategy_id,
+        structure_lo=build.structure_lo,
+    )
+    sub = _submit_entry_buy(runtime, rt, leg1_decision, ledger, alert=alert)
+    if symbol in ledger.open_buys:
+        # leg1 제출 성공(intent durable) → leg2 arm(leg1 체결 후 관측가 터치 시 _tick_ladder 가 제출).
+        ledger.ladder_triggers[symbol] = build.trigger
+        log.info(
+            "ladder_leg1_submitted_leg2_armed",
+            extra={"symbol": symbol, "leg1": build.trigger.leg1_price,
+                   "leg2": build.trigger.leg2_price, "leg2_qty": build.trigger.leg2_qty,
+                   "plan_stop": build.trigger.plan_stop},
+        )
+    return sub
+
+
 # --------------------------- S5: entry submission ---------------------------
 
 
@@ -2214,6 +2723,8 @@ def _evaluate_and_submit_entry(
     now_mono: float | None = None,
     kospi_regime_state: str | None = None,
     kospi_realized_vol_pct: float | None = None,
+    ladder_params: LadderParams | None = None,
+    dynamic_placement_enabled: bool = True,
 ) -> tuple[EntryEvalRow, EntrySubmissionRow | None]:
     """Evaluate one candidate's entry on live prices and, on an ENTER verdict, submit ONE BUY.
 
@@ -2321,6 +2832,20 @@ def _evaluate_and_submit_entry(
     inval = evaluate_candidate_invalidation(
         candidate, snapshot, raw_rvol=raw_rvol_opt, trigger_ref=watch.trigger_ref,
     )
+    # 사다리 라우팅 신호(observe_loop._dry_run_entry 미러): breakout-family 후보가 X-2 chase-강등으로 QUEUE
+    # (리테스트 대기)에 들어간 틱인가. would_trigger=False 여도(QUEUE ∉ triggering) 리테스트 하방 사다리
+    # 경로로 라우팅한다. 조건 = precursors(활성·게이트·미격리·미보류) ∧ intent==QUEUE ∧ archetype==BREAKOUT
+    # ∧ breakout-family(X-A 파티션 SSOT) ∧ 유한 trigger_ref. shadow observe_loop:1352 와 동일 conjunct.
+    _bo_trigger = watch.trigger_ref if (
+        watch.trigger_ref is not None and math.isfinite(watch.trigger_ref) and watch.trigger_ref > 0
+    ) else None
+    breakout_retest_queue = (
+        activation.activated and gate_open and _disabled_id is None and not _confirm.held
+        and trigger is TriggerIntent.QUEUE
+        and watch.archetype is Archetype.BREAKOUT
+        and candidate_is_breakout(candidate)
+        and _bo_trigger is not None
+    )
     eval_row = EntryEvalRow(
         symbol=symbol,
         activation_state=activation.state.value,
@@ -2334,7 +2859,50 @@ def _evaluate_and_submit_entry(
         invalidated=inval.invalidated,
         invalidation_fired=inval.fired,
         invalidation_skipped=inval.skipped,
+        breakout_retest_queue=breakout_retest_queue,  # 사다리 라우팅(shadow parity)
+        breakout_trigger=_bo_trigger if breakout_retest_queue else None,
     )
+
+    # 사다리(2-leg) 우선 라우팅(shadow ``_shadow_enter_or_plan`` 미러): 눌림/리테스트 대상이면 단일 진입 대신
+    # leg1(resting LIMIT) 제출 + leg2 durable arm. skip_submit(이미 관리/working)·invalidated 는 사다리도
+    # 금지(단일 진입과 동일). breakout_retest_queue 는 would_trigger=False 여도 사다리 경로(QUEUE = 리테스트
+    # 대기). 눌림은 would_trigger ∧ primary ∈ _LADDER_PLAYBOOKS. 사다리 미생성(zone/자금 부족)이면 폴백:
+    # 눌림은 아래 단일 경로로, 리테스트는 **단일 진입 안 함**(chase-강등은 리테스트 대기가 유일 진입로 —
+    # shadow docstring ② 동형)이라 no_submit 로 조기 반환. sizing 도 사다리 leg1 qty 로(단일 사이징 대체).
+    if not skip_submit and not inval.invalidated:
+        _primary_route = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        _is_pullback_ladder = (
+            would_trigger and _primary_route is not None and _primary_route in _LADDER_PLAYBOOKS
+        )
+        if _is_pullback_ladder or breakout_retest_queue:
+            _atr = rt.indicators.get_atr(symbol)
+            build = _build_ladder_for_candidate(
+                rt, candidate,
+                primary_pb=_primary_route,
+                breakout_retest_queue=breakout_retest_queue,
+                breakout_trigger=_bo_trigger if breakout_retest_queue else None,
+                atr=_atr, account_equity=account_equity, trading_date=trading_date,
+                run_id=runtime.run_id, ladder_params=ladder_params or LadderParams(),
+                dynamic_placement_enabled=dynamic_placement_enabled,
+            )
+            if build is not None:
+                sub = _submit_ladder_leg1(
+                    runtime, rt, candidate, build, snapshot,
+                    open_symbols=open_symbols, ledger=ledger, account_equity=account_equity,
+                    kill_switch_active=kill_switch_active, daily_pnl_pct=daily_pnl_pct,
+                    data_quality_status=data_quality_status, trading_date=trading_date,
+                    cumulative_drawdown_pct=cumulative_drawdown_pct,
+                    gross_exposure_krw=gross_exposure_krw, open_risk_krw=open_risk_krw,
+                    equity_source_stale=equity_source_stale, raw_rvol=raw_rvol, alert=alert,
+                )
+                return eval_row, sub
+            if breakout_retest_queue:
+                # 리테스트 사다리 미생성 = 이번 틱 진입 없음(chase-강등을 관측가 즉시진입시키면 X-2 취지
+                # 위배 — 단일 진입 금지). 다음 틱 재평가(zone/자금 생기면 그때 생성). 눌림은 아래 단일 폴백.
+                return eval_row, EntrySubmissionRow(
+                    symbol=symbol, submitted=False, action="no_submit",
+                    reason="breakout_retest_no_ladder",
+                )
 
     # Observe-only (not armed/triggered/gated) or already committed (held OR a working order on
     # this symbol) -> evaluate, do not submit. No double-entry, no concurrent duplicate order.
@@ -3518,6 +4086,8 @@ def _tick_entry(
     alert: Callable[[str], None] | None,
     kospi_regime_state: str | None = None,
     kospi_realized_vol_pct: float | None = None,
+    ladder_params: LadderParams | None = None,
+    dynamic_placement_enabled: bool = True,
 ) -> EntryPhaseResult:
     """ENTRY phase (order_tick G/H) — verbatim 추출(flow/08 분해 step1·byte-identity).
 
@@ -3638,6 +4208,8 @@ def _tick_entry(
             now_mono=now_mono,
             kospi_regime_state=kospi_regime_state,  # P3 레짐x전략 배수 입력
             kospi_realized_vol_pct=kospi_realized_vol_pct,  # P3 vol-targeting 입력
+            ladder_params=ladder_params,  # 사다리 배분·버퍼(shadow 와 단일 소스)
+            dynamic_placement_enabled=dynamic_placement_enabled,  # 동적 배치 env 스위치
         )
         entry_evals[candidate.symbol] = eval_row
         if submission is not None:
@@ -3830,6 +4402,281 @@ def _tick_pyramid_add(
     return submissions
 
 
+def _tick_ladder(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    *,
+    managed: dict[str, Position],
+    holdings: tuple[Holding, ...],
+    external: frozenset[str],
+    blocked: frozenset[str],
+    snapshots: dict[str, PriceSnapshot | None],
+    ledger: LoopLedger,
+    kill_switch_active: bool,
+    session_open: bool,
+    daily_loss_breached_flag: bool,
+    dd_breached: bool,
+    account_equity: float,
+    working_order_symbols: frozenset[str],
+    ladder_params: LadderParams,
+    reap_params: ReapParams,
+    trading_date: str = "",
+    persist_state: Callable[[], None] | None = None,
+    alert: Callable[[str], None] | None = None,
+) -> dict[str, LadderLegSubmissionRow]:
+    """사다리 leg2 합성 트리거 페이즈 — armed leg2 를 관측가 대조로 체결/앞당김/reap 한다(shadow
+    ``consider_plan_key`` 의 leg1-filled 이후 부분과 **판정 동형**·같은 순수 primitive 재사용).
+
+    ASSESS(daily-loss/DD/session) **뒤**·ENTRY 페이즈 前에 실행 — leg2 = 신규 노출 증가라 진입-리스크
+    게이트를 받는다(EXIT-always-allowed 와 반대·피라미딩 ADD 동형). 각 armed 심볼(``ledger.ladder_triggers``)
+    처리 순서(shadow consider_plan_key 미러):
+      1) leg1 position 소멸(전량청산: stop/tp/eod/anticipatory) → leg2 disarm(reap ①).
+      2) position state ≠ INITIAL_RISK(TP1 등 stop 상향) → leg2 disarm(reap ②·미체결 leg 소멸).
+      3) blind(가격 결손) → 보류(no-op·다음 priced 틱).
+      4) VOLUME_GONE(rvol < floor) → disarm(shadow X-4·SUPPORT_LOST 는 fill-before-stop 편향으로 leg2
+         pending 에 **비적용** — shadow consider_plan_key 와 동일 규약).
+      5) leg2 체결(price <= leg2_price·터치): 게이트 통과 시 마커 durable → MARKET BUY → grow(rebuild
+         수학) → 트리거 disarm. gap-through(price<=plan_stop)도 leg2 를 먼저 체결(shadow fill-through 규약 —
+         invalidation reap 을 체결보다 선행하면 gap-through 손실 trade 를 cohort 에서 삭제해 상방 편향).
+      6) PLAN_INVALIDATED(price <= plan_stop): 체결 평가 후에도 남은 미체결 leg 에만(leg2>plan_stop 이므로
+         정상 도달 안 함 — 5)가 이미 체결·defense-in-depth) → disarm.
+      7) 2차 앞당김(전부 AND): p∈(leg2,leg1) ∧ 50% 침투 ∧ 2연속 상승 ∧ rvol>=early_rvol_min → 관측가 조기
+         체결(qty_early 재계산·<1주 skip). 추적 상태(min/prev)는 매 priced 틱 갱신(durable).
+
+    S2 크래시-윈도우 폐쇄(피라미딩 마커 기계 재사용·별도 dict ``ladder_leg2_markers``): 게이트 통과 후 broker
+    콜 前 마커 durable persist(실패 → 롤백+no_submit). grow 적용 → 마커+트리거 해소(end-of-tick 원자 save).
+    submit_error → 마커 유지(never assumed flat·재발화 차단). marker_pending 게이트 = 직전 leg2 운명 미확정 =
+    이중 매수 벡터 차단. heat 는 게이트 안 함(leg2 는 사전 계획된 1R 예산 内 — build_tranche_plan 이 총-1R 을
+    분할했으므로 leg2 notional 은 gross cap 으로만 판정, open-risk 증가 아님·피라미딩 동형).
+    """
+    submissions: dict[str, LadderLegSubmissionRow] = {}
+    if not ledger.ladder_triggers:
+        return submissions
+    base_gross = compute_gross_exposure(
+        holdings, external, ledger.open_buys, snapshots, ledger.last_price
+    ).gross_krw
+    for symbol in sorted(ledger.ladder_triggers):
+        trig = ledger.ladder_triggers[symbol]
+        position = managed.get(symbol)
+        # 1) leg1 position 소멸(전량청산) → leg2 disarm(reap ①). leg1 미체결(position 미존재 & open_buys 존재)
+        #    은 아래 leg1-still-resting 경로 — 여기선 position 없으면(청산됐거나 leg1 미체결) leg2 진입 근거
+        #    없음이므로 disarm. leg1 이 아직 open_buys(미체결 resting) 면 leg2 arm 은 leg1 체결 후 의미이므로
+        #    아직 체결 판정 없이 트리거만 유지(다음 틱 leg1 체결 시 position 생김). ⇒ open_buys 존재 시 hold.
+        if position is None:
+            if symbol in ledger.open_buys:
+                submissions[symbol] = LadderLegSubmissionRow(
+                    symbol=symbol, submitted=False, action="hold",
+                    reason="leg1_resting", qty=trig.leg2_qty,
+                )
+                continue
+            del ledger.ladder_triggers[symbol]
+            submissions[symbol] = LadderLegSubmissionRow(
+                symbol=symbol, submitted=False, action="reap",
+                reason="leg1_position_gone", qty=trig.leg2_qty,
+            )
+            continue
+        # 2) state ≠ INITIAL_RISK(TP1 등 stop 상향/부분익절) → leg2 disarm(reap ②).
+        if position.state is not PositionState.INITIAL_RISK:
+            del ledger.ladder_triggers[symbol]
+            submissions[symbol] = LadderLegSubmissionRow(
+                symbol=symbol, submitted=False, action="reap",
+                reason="state_advanced_tp", qty=trig.leg2_qty,
+            )
+            continue
+        snap = snapshots.get(symbol)
+        # 3) blind(가격 결손) → 보류(다음 priced 틱).
+        if snap is None or not snap.has_finite_price():
+            submissions[symbol] = LadderLegSubmissionRow(
+                symbol=symbol, submitted=False, action="hold", reason="blind", qty=trig.leg2_qty,
+            )
+            continue
+        price = snap.price
+        raw_rvol = rt.indicators.get_rvol(symbol, today_volume=snap.volume)
+        # 4) VOLUME_GONE reap(rvol < floor). SUPPORT_LOST 는 leg2 pending 에 비적용(fill-before-stop 편향·
+        #    shadow consider_plan_key 규약). raw_rvol None(생산자 없음) → no-reap(fail-open).
+        if decide_volume_gone(rvol=raw_rvol, rvol_floor=reap_params.rvol_floor).should_reap:
+            del ledger.ladder_triggers[symbol]
+            log.info("ladder_leg2_reaped", extra={"symbol": symbol, "trigger": "volume_gone"})
+            submissions[symbol] = LadderLegSubmissionRow(
+                symbol=symbol, submitted=False, action="reap",
+                reason="volume_gone", qty=trig.leg2_qty,
+            )
+            continue
+        # 5) leg2 체결(price <= leg2_price·터치·gap-through 포함). 게이트 → 마커 durable → MARKET BUY → grow.
+        if price <= trig.leg2_price:
+            row = _submit_ladder_leg2(
+                runtime, rt, symbol=symbol, trig=trig, price=price, add_qty=trig.leg2_qty,
+                action="leg2_fill", managed=managed, base_gross=base_gross, ledger=ledger,
+                kill_switch_active=kill_switch_active, session_open=session_open,
+                daily_loss_breached_flag=daily_loss_breached_flag, dd_breached=dd_breached,
+                account_equity=account_equity, blocked=blocked, external=external,
+                working_order_symbols=working_order_symbols, trading_date=trading_date,
+                persist_state=persist_state, alert=alert,
+            )
+            submissions[symbol] = row
+            continue
+        # 6) PLAN_INVALIDATED(price <= plan_stop): leg2>plan_stop 이라 5)가 이미 체결(정상 도달 안 함) —
+        #    defense-in-depth(불변식 붕괴 시에만 닿음). disarm.
+        if price <= trig.plan_stop:
+            del ledger.ladder_triggers[symbol]
+            log.info("ladder_leg2_reaped", extra={"symbol": symbol, "trigger": "plan_invalidated"})
+            submissions[symbol] = LadderLegSubmissionRow(
+                symbol=symbol, submitted=False, action="reap",
+                reason="plan_invalidated", qty=trig.leg2_qty,
+            )
+            continue
+        # 7) 2차 앞당김(전부 AND): p∈(leg2,leg1) ∧ 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=min. 추적 상태 갱신 후 판정.
+        up = trig.early_prev_price is not None and price > trig.early_prev_price
+        two_up = up and trig.early_prev_up
+        new_min = price if (trig.early_min_price is None or price < trig.early_min_price) else trig.early_min_price
+        penetration_ok = new_min <= trig.zone_hi - _EARLY_PENETRATION_FRAC * (trig.zone_hi - trig.zone_lo)
+        if (
+            trig.leg1_price > price > trig.leg2_price
+            and penetration_ok and two_up
+            and raw_rvol is not None and math.isfinite(raw_rvol)
+            and raw_rvol >= ladder_params.early_rvol_min
+        ):
+            # qty_early = min(leg2_qty, floor(remaining_risk/(price-plan_stop))). shadow _fill_leg_early 미러:
+            # remaining_risk = leg2 계획 risk(leg2_qty*(leg2_price-plan_stop)). 관측가는 leg2_price 보다
+            # 높으므로 psr_early > leg2 계획 psr → qty_early <= leg2_qty(예산 보존·<1주 skip).
+            psr_early = price - trig.plan_stop
+            remaining_risk = trig.leg2_qty * (trig.leg2_price - trig.plan_stop)
+            qty_early = min(trig.leg2_qty, int(remaining_risk // psr_early)) if psr_early > 0 else 0
+            if qty_early >= 1:
+                row = _submit_ladder_leg2(
+                    runtime, rt, symbol=symbol, trig=trig, price=price, add_qty=qty_early,
+                    action="leg2_early", managed=managed, base_gross=base_gross, ledger=ledger,
+                    kill_switch_active=kill_switch_active, session_open=session_open,
+                    daily_loss_breached_flag=daily_loss_breached_flag, dd_breached=dd_breached,
+                    account_equity=account_equity, blocked=blocked, external=external,
+                    working_order_symbols=working_order_symbols, trading_date=trading_date,
+                    persist_state=persist_state, alert=alert,
+                )
+                submissions[symbol] = row
+                continue
+        # 앞당김 미발화 — 추적 상태만 갱신(durable)하고 leg2 대기 유지.
+        ledger.ladder_triggers[symbol] = replace(
+            trig, early_min_price=new_min, early_prev_price=price, early_prev_up=up,
+        )
+        submissions[symbol] = LadderLegSubmissionRow(
+            symbol=symbol, submitted=False, action="hold", reason="awaiting_leg2", qty=trig.leg2_qty,
+        )
+    return submissions
+
+
+def _submit_ladder_leg2(
+    runtime: LiveRuntime,
+    rt: OrderRuntime,
+    *,
+    symbol: str,
+    trig: LadderTrigger,
+    price: float,
+    add_qty: int,
+    action: str,
+    managed: dict[str, Position],
+    base_gross: float,
+    ledger: LoopLedger,
+    kill_switch_active: bool,
+    session_open: bool,
+    daily_loss_breached_flag: bool,
+    dd_breached: bool,
+    account_equity: float,
+    blocked: frozenset[str],
+    external: frozenset[str],
+    working_order_symbols: frozenset[str],
+    trading_date: str,
+    persist_state: Callable[[], None] | None,
+    alert: Callable[[str], None] | None,
+) -> LadderLegSubmissionRow:
+    """leg2(또는 앞당김) 체결: 진입-리스크 게이트 → 마커 durable → MARKET BUY → grow(rebuild 수학) →
+    트리거 disarm. 피라미딩 ``_tick_pyramid_add`` 와 **동형 게이트·S2 크래시 방어**(marker 기계 재사용)."""
+    position = managed[symbol]
+    # 게이트(진입과 동급·EXIT 과 반대·피라미딩 ADD 동형). 순서: kill → 차단기 → session → blocked/external →
+    # working → marker_pending → gross.
+    reason: str | None = None
+    if kill_switch_active:
+        reason = "kill_switch_active"
+    elif daily_loss_breached_flag:
+        reason = "daily_loss_breached"
+    elif dd_breached:
+        reason = "cumulative_drawdown_breached"
+    elif not session_open:
+        reason = "session_closed"
+    elif symbol in blocked or symbol in external:
+        reason = "symbol_blocked"
+    elif symbol in working_order_symbols:
+        reason = "working_order_on_symbol"  # SELL(보호 in-flight) 또는 BUY — 공존 금지
+    elif symbol in ledger.ladder_leg2_markers:
+        reason = "leg2_marker_pending"  # S2 멱등: 직전 leg2 운명 미확정 = 이중 매수 벡터
+    else:
+        add_notional = price * add_qty
+        projected_pct = (
+            (base_gross + add_notional) / account_equity * 100.0
+            if account_equity > 0 and math.isfinite(account_equity)
+            and math.isfinite(add_notional)
+            else 0.0
+        )
+        if account_equity > 0 and gross_exposure_breached(
+            projected_pct, rt.risk_engine.params.max_gross_exposure_pct
+        ):
+            reason = f"gross_cap:{projected_pct:.1f}%>{rt.risk_engine.params.max_gross_exposure_pct:.1f}%"
+    if reason is not None:
+        log.info("ladder_leg2_gated", extra={"symbol": symbol, "reason": reason, "add_qty": add_qty})
+        return LadderLegSubmissionRow(
+            symbol=symbol, submitted=False, action="no_submit", reason=reason, qty=add_qty,
+        )
+    # S2 폐쇄: broker 콜 前 durable 멱등 마커(PyramidAddMarker 재사용·별도 dict). ①기록 ②즉시 persist(실패 →
+    # 롤백+no_submit) ③제출 ④grow 적용 시 마커+트리거 해소(end-of-tick 원자 save 가 grown+해소 동반).
+    ledger.ladder_leg2_markers[symbol] = PyramidAddMarker(
+        symbol=symbol, add_qty=add_qty, price=price,
+        expected_pyramid_count=position.pyramid_count + 1,
+        orig_qty_open=position.qty_open, trading_date=trading_date,
+        run_id=runtime.run_id, created_at_utc=utc_now_iso(),
+    )
+    if persist_state is not None:
+        try:
+            persist_state()
+        except OSError as exc:
+            del ledger.ladder_leg2_markers[symbol]  # durable 실패 → 마커 롤백(미제출이라 안전)
+            log.critical("ladder_leg2_marker_persist_failed", extra={"symbol": symbol, "error": repr(exc)})
+            if alert is not None:
+                alert(
+                    f"ladder leg2 {symbol}: marker persist failed ({exc}) — leg2 SKIPPED this tick "
+                    f"(no durable in-flight evidence, no broker order). Check the state disk."
+                )
+            return LadderLegSubmissionRow(
+                symbol=symbol, submitted=False, action="no_submit",
+                reason="marker_persist_failed", qty=add_qty,
+            )
+    # leg2 MARKET BUY 제출(피라미딩 ``_submit_pyramid_add`` 와 동일 계약 — OSM 미등록 직접 제출·reconciler
+    # trap 회피). intent 어댑터(PyramidAddIntent)로 재사용.
+    sub = _submit_pyramid_add(
+        runtime, rt, PyramidAddIntent(symbol=symbol, add_qty=add_qty, price=price), alert=alert,
+    )
+    if not sub.submitted:
+        # submit_error → 마커 유지(never assumed flat·재발화 차단). grow 안 함(계좌 무변 → 포지션 무변).
+        return LadderLegSubmissionRow(
+            symbol=symbol, submitted=False, action="submit_error", reason=sub.reason, qty=add_qty,
+        )
+    grown = _grow_ladder_position(managed[symbol], add_qty, price, trig.plan_stop)
+    if grown is not None:
+        managed[symbol] = grown
+        del ledger.ladder_leg2_markers[symbol]
+        del ledger.ladder_triggers[symbol]  # leg2 체결 완료 → 트리거 해소(2-leg 사다리 종료)
+        log.info(
+            "ladder_leg2_grew_position",
+            extra={"symbol": symbol, "action": action, "qty": grown.qty_open,
+                   "entry": grown.entry_price, "stop": grown.current_stop},
+        )
+    # grow 계약 위반(honest None) → 포지션 무변 + 마커 유지(차단·재발화 방지). 트리거는 유지(다음 틱 재평가는
+    # marker_pending 로 no_submit — day-order 만료/boot 회복이 해소). 브로커엔 leg2 BUY 가 실제 나갔으므로
+    # never assumed flat.
+    return LadderLegSubmissionRow(
+        symbol=symbol, submitted=True, action=action, reason="submitted", qty=add_qty,
+        broker_order_no=sub.broker_order_no,
+    )
+
+
 def order_tick(
     runtime: LiveRuntime,
     rt: OrderRuntime,
@@ -3859,6 +4706,12 @@ def order_tick(
     # 와 단일 소스 클로저). ADD 페이즈가 broker 콜 前 멱등 마커를 durable 화하는 데 사용. None(구 호출부/
     # 단일틱 테스트) = 마커 in-memory 만(멱등 게이트는 작동·크래시 방어는 run_order_loop 배선에서 완전).
     persist_state: Callable[[], None] | None = None,
+    # 사다리 live 배선: 배분·버퍼(shadow 와 단일 소스) + 동적 배치 env 스위치. None/구 호출부 = 기본값
+    # (LadderParams()·placement on) — 단, 사다리 라우팅은 leg1 = _LADDER_PLAYBOOKS/breakout QUEUE 후보에만
+    # 발화하므로 그 외 후보는 거동 byte-불변(단일 진입 경로 그대로).
+    ladder_params: LadderParams | None = None,
+    dynamic_placement_enabled: bool = True,
+    reap_params: ReapParams | None = None,  # 사다리 leg2 VOLUME_GONE reap 임계(shadow X-4 와 단일 소스)
 ) -> OrderTickReport:
     """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
@@ -3894,6 +4747,8 @@ def order_tick(
     stale_params = stale_protection if stale_protection is not None else StaleProtectionParams()
     eod_p = eod_flatten_params if eod_flatten_params is not None else EodFlattenParams()
     ant_p = anticipatory_params if anticipatory_params is not None else AnticipatoryParams()
+    ladder_p = ladder_params if ladder_params is not None else LadderParams()
+    reap_p = reap_params if reap_params is not None else ReapParams()
     effective_now = now if now is not None else utc_now()
     candidate_symbols = list(dict.fromkeys(c.symbol for c in candidates))
     # C1 expiry, computed ONCE up front (was only inline in the entry loop): an expired scan cannot
@@ -3985,6 +4840,19 @@ def order_tick(
         trading_date=trading_date, persist_state=persist_state, alert=alert,
     )
 
+    # 사다리 leg2 합성 트리거 페이즈 — armed leg2(leg1 체결 후 arm)를 관측가 대조로 체결/앞당김/reap 한다
+    # (ASSESS 뒤·ENTRY 前 = 피라미딩 ADD 와 동일 순서·leg2 는 신규 노출이라 진입-리스크 게이트). 체결된 leg2
+    # BUY 는 즉시 grow(shadow rebuild 수학) — 다음 틱 SYNC 잔고에 반영(피라미딩 add 와 동형·OSM 미등록).
+    ladder_submissions = _tick_ladder(
+        runtime, rt,
+        managed=managed, holdings=holdings, external=external, blocked=blocked,
+        snapshots=snapshots, ledger=ledger, kill_switch_active=kill_switch_active,
+        session_open=session_open, daily_loss_breached_flag=daily_loss_breached,
+        dd_breached=dd_breached, account_equity=account_equity,
+        working_order_symbols=working_order_symbols, ladder_params=ladder_p, reap_params=reap_p,
+        trading_date=trading_date, persist_state=persist_state, alert=alert,
+    )
+
     # P5-1 regime label을 ENTRY 前 산출(P2 conviction 등급 입력·day-cached read-only) — REPORT 도 재사용.
     _tick_regime = rt.kospi_regime_feed.get_regime() if rt.kospi_regime_feed is not None else None
     _tick_regime_state = (
@@ -4005,6 +4873,8 @@ def order_tick(
         kospi_realized_vol_pct=(
             _tick_regime.realized_vol_annual_pct if _tick_regime is not None else None
         ),
+        ladder_params=ladder_p,
+        dynamic_placement_enabled=dynamic_placement_enabled,
     )
     gate_decisions = entry_phase.gate_decisions
     entry_evals = entry_phase.entry_evals
@@ -4046,6 +4916,8 @@ def order_tick(
         exit_submissions=exit_submissions,
         pyramid_add_submissions=pyramid_add_submissions,
         adds_submitted=sum(1 for r in pyramid_add_submissions.values() if r.submitted),
+        ladder_submissions=ladder_submissions,
+        ladder_legs_submitted=sum(1 for r in ladder_submissions.values() if r.submitted),
         exit_fills=exit_fills,
         naked_findings=naked_findings,
         exits_submitted=sum(1 for r in exit_submissions.values() if r.submitted),
@@ -4092,6 +4964,9 @@ def run_order_loop(
     anticipatory_params: AnticipatoryParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     news_invalidation_params: NewsInvalidationParams | None = None,
+    ladder_params: LadderParams | None = None,
+    dynamic_placement_enabled: bool = True,
+    reap_params: ReapParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
@@ -4147,6 +5022,9 @@ def run_order_loop(
         seen_trading_dates={s: set(d) for s, d in boot.seen_trading_dates.items()},
         # M-4 S2: boot 이 소비하고 남긴 in-flight add 마커(미체결·same-day) — ADD 재발화 차단 유지.
         pyramid_add_markers=dict(boot.pyramid_add_markers),
+        # 사다리: boot 이 유효성 대조 후 남긴 armed leg2 트리거 + 잔존 leg2 in-flight 마커(재발화 차단).
+        ladder_triggers=dict(boot.ladder_triggers),
+        ladder_leg2_markers=dict(boot.ladder_leg2_markers),
     )
 
     def _persist_state() -> None:
@@ -4169,6 +5047,10 @@ def run_order_loop(
                 seen_trading_dates=ledger.seen_trading_dates,
                 # M-4 S2: in-flight add 멱등 마커(broker 콜 前 mid-tick persist + end-of-tick 동반).
                 pyramid_add_markers=dict(ledger.pyramid_add_markers),
+                # 사다리 live 배선: armed leg2 트리거 + leg2 in-flight 마커(broker 콜 前 mid-tick persist
+                # + end-of-tick 동반 — 재시작이 arm/앞당김 추적/in-flight 를 잃지 않게).
+                ladder_triggers=dict(ledger.ladder_triggers),
+                ladder_leg2_markers=dict(ledger.ladder_leg2_markers),
             )
         )
     # flow/10 학습루프 sink: TradeEvent 를 partition.log_dir/trade_events-<date>.jsonl 로 흘린다(alerts.jsonl·
@@ -4212,6 +5094,21 @@ def run_order_loop(
             f"re-fire BLOCKED on these symbols (the first add order may still be live at the "
             f"broker). Auto-resolves: fill → next-boot recovery grow; unfilled → next trading "
             f"day (KR day-order expiry). Operator: verify open orders (HTS)."
+        )
+    if boot.ladder_recovered and alert is not None:
+        # 사다리 S3: 크래시-윈도우 leg2 체결분을 durable 마커로부터 회복 grow(rebuild 수학·재입양).
+        alert(
+            f"BOOT: recovered crash-window ladder leg2 fill(s) {sorted(boot.ladder_recovered)} "
+            f"from the durable leg2 marker — position grown (weighted-avg entry, plan_stop fixed). "
+            f"Verify against the broker."
+        )
+    if boot.ladder_leg2_markers and alert is not None:
+        # 사다리 S2: 미해소 leg2 in-flight 마커 — 그 심볼 leg2 재발화 차단(첫 leg2 주문이 broker 에 살아있을
+        # 수 있음). 자동 해소 = 체결 시 다음 boot 회복 grow / 미체결 시 다음 거래일 day-order 만료.
+        alert(
+            f"BOOT: unresolved ladder leg2 marker(s) {sorted(boot.ladder_leg2_markers)} — leg2 "
+            f"re-fire BLOCKED on these symbols. Auto-resolves: fill → next-boot recovery grow; "
+            f"unfilled → next trading day (KR day-order expiry). Operator: verify open orders (HTS)."
         )
     # ⓑ 점화 preflight (P4): RG-M2 gross-exposure cap은 open-BUY 인텐트 notional을 commit_price(limit/
     # entry, 결정론)로 센다. 배포 이전(pre-RG-M2) durable state에서 살아남은 인텐트는 commit_price가 없어
@@ -4297,6 +5194,9 @@ def run_order_loop(
                 anticipatory_params=anticipatory_params,  # S0D-D1: 선제 손절 게이트
                 news_monitor=news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·None=비활성)
                 news_invalidation_params=news_invalidation_params,  # S0D M-6: 악재 즉시청산 판정 게이트
+                ladder_params=ladder_params,  # 사다리 배분·버퍼(shadow 와 단일 소스)
+                dynamic_placement_enabled=dynamic_placement_enabled,  # 동적 배치 env 스위치
+                reap_params=reap_params,  # 사다리 leg2 VOLUME_GONE reap 임계
                 scheduler=scheduler,       # P2-2: None → uniform poll (back-compat); set → adaptive budget
                 now_mono=tick_mono,
                 journal=journal,           # flow/10: 가산 TradeEvent sink(주문 경로 무변경·fail-soft)
@@ -4488,6 +5388,9 @@ def run_supervised_order_loop(
     anticipatory_params: AnticipatoryParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     news_invalidation_params: NewsInvalidationParams | None = None,
+    ladder_params: LadderParams | None = None,
+    dynamic_placement_enabled: bool = True,
+    reap_params: ReapParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
@@ -4570,6 +5473,9 @@ def run_supervised_order_loop(
                 anticipatory_params=anticipatory_params,  # S0D-D1
                 news_monitor=news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(재기동에도 유지)
                 news_invalidation_params=news_invalidation_params,  # S0D M-6: 악재 즉시청산 판정 게이트
+                ladder_params=ladder_params,  # 사다리 배분·버퍼(재기동에도 유지)
+                dynamic_placement_enabled=dynamic_placement_enabled,  # 동적 배치 env 스위치
+                reap_params=reap_params,  # 사다리 leg2 VOLUME_GONE reap 임계
                 candidate_reloader=candidate_reloader,
                 heartbeat=heartbeat,
                 notify_transition=notify_transition,
@@ -4854,6 +5760,23 @@ def main(argv: list[str] | None = None) -> None:
         # S0D Phase0 P0-3: 구조 스톱 최소거리 floor (order_loop/observe SAME env·env STOP_MIN_ATR).
         stop_min_atr=settings.get_float("STOP_MIN_ATR", _sz_def.stop_min_atr),
     )
+    # 사다리 배분·앞당김·버퍼(observe/shadow 와 SAME env·단일소스 — 이원화 0). structure_buffer_atr 는
+    # sizing_params 와 동일 env STOP_BUFFER_ATR(shadow LadderParams 와 동형). weights = TRANCHE_SPLIT.
+    ladder_params = LadderParams(
+        weights=parse_tranche_split(settings.get("TRANCHE_SPLIT")),
+        structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", _sz_def.structure_buffer_atr),
+        early_rvol_min=settings.get_float("EARLY_TRANCHE_RVOL_MIN", LadderParams().early_rvol_min),
+    )
+    # 사다리 leg2 reap 임계(observe/shadow 와 SAME env·단일소스). live leg2 는 VOLUME_GONE 만 사용
+    # (SUPPORT_LOST 는 fill-before-stop 편향으로 pending leg 비적용 — shadow consider_plan_key 규약).
+    reap_params = ReapParams(
+        support_lost_buffer_pct=settings.get_float(
+            "REAP_SUPPORT_LOST_BUFFER_PCT", ReapParams().support_lost_buffer_pct
+        ),
+        rvol_floor=settings.get_float("REAP_RVOL_FLOOR", ReapParams().rvol_floor),
+    )
+    # 사다리 동적 leg 배치 스위치(observe/shadow 와 SAME env·기본 True·prior-first). False = 전 종목 구좌표.
+    dynamic_placement_enabled = settings.get_bool("LADDER_DYNAMIC_PLACEMENT", True)
     _stale_def = StaleProtectionParams()
     stale_protection = StaleProtectionParams(
         enabled=settings.get_bool("STALE_PROTECTION_ENABLED", _stale_def.enabled),
@@ -4991,6 +5914,10 @@ def main(argv: list[str] | None = None) -> None:
             enabled=settings.get_bool("NEWS_INVALIDATION_ENABLED", True),
             require_block_grade=settings.get_bool("NEWS_INVALIDATION_BLOCK_GRADE_ONLY", False),
         ),
+        # 사다리 live 배선: 배분·버퍼(shadow 와 SAME env·단일소스) + 동적 배치 + leg2 reap 임계.
+        ladder_params=ladder_params,
+        dynamic_placement_enabled=dynamic_placement_enabled,
+        reap_params=reap_params,
         candidate_reloader=candidate_reloader.current,
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
