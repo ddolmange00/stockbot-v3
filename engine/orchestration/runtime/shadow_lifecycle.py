@@ -1601,6 +1601,16 @@ class ShadowBook:
             and math.isfinite(_atr_raw) and _atr_raw > 0
             else None
         )
+        # T-2: 진입 시점 candidate scenario_target(진입 위 최근접 저항) 동결 → target-앵커 TP1 소비. finite>0 만
+        # 스탬프(그 외 None=신고가 트레일 모드/부재 → r_multiple 폴백). prov 는 D7 왕복 dict 이라 방어적 isinstance
+        # (atr_at_entry 동형). 방향(> entry) 검증은 tp1_target_price 소비 시점 가드(체결가 degenerate 정상).
+        _tgt_raw = prov.get("scenario_target")
+        _target_at_entry = (
+            float(_tgt_raw)
+            if isinstance(_tgt_raw, (int, float)) and not isinstance(_tgt_raw, bool)
+            and math.isfinite(_tgt_raw) and _tgt_raw > 0
+            else None
+        )
         try:
             pos = Position(
                 run_id=self._run_id,
@@ -1616,6 +1626,7 @@ class ShadowBook:
                 strategy_id=_strat.strategy_id,  # 불변식: _strat is not None(위 게이트가 None 진입 거부)
                 structure_lo=float(_struct_lo) if isinstance(_struct_lo, (int, float)) else None,
                 atr_at_entry=_atr_at_entry,  # M-2: Chandelier 트레일 앵커(진입 동결·None=미평가)
+                target_at_entry=_target_at_entry,  # T-2: target-앵커 TP1 구조 목표가(진입 동결·None=r_multiple 폴백)
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 배치 보호 skip + 경고
             log.warning("shadow_entry_build_skip", extra={"symbol": sym, "error": repr(exc)})
@@ -1685,6 +1696,7 @@ class ShadowBook:
             "total_1r_frozen": pos.total_1r_frozen,
             "atr_at_entry": pos.atr_at_entry,  # M-2: 진입 시점 ATR 동결값(D7 왕복 보존·구 파일=None 폴백)
             "risk_cut_done": pos.risk_cut_done,  # M-9: 부분 손절 1회 한정 플래그(D7 왕복 보존·구 파일=False 폴백)
+            "target_at_entry": pos.target_at_entry,  # T-2: 진입 시점 구조 목표가(D7 왕복 보존·구 파일=None 폴백)
         }
 
     @staticmethod
@@ -1716,6 +1728,10 @@ class ShadowBook:
             ),
             # M-9 부분 손절 1회 한정 플래그(구 파일 = 키 부재 → False 폴백 = graceful·미실행).
             risk_cut_done=bool(d.get("risk_cut_done", False)),
+            # T-2 target-앵커 TP1 구조 목표가(구 파일 = 키 부재 → None 폴백 = graceful·r_multiple 폴백).
+            target_at_entry=(
+                float(d["target_at_entry"]) if d.get("target_at_entry") is not None else None
+            ),
         )
 
     def _persist(self) -> None:

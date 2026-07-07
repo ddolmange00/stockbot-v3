@@ -54,7 +54,7 @@ from engine.position.stop_manager import (
     pyramid_new_stop,
     trail_stop,
 )
-from engine.position.take_profit_manager import scale_out_qty, tp_target
+from engine.position.take_profit_manager import scale_out_qty, tp1_target_price, tp_target
 from engine.position.time_stop import (
     TimeStopAction,
     TimeStopContext,
@@ -90,6 +90,13 @@ class PositionManager:
         r = position.per_share_risk
         entry = position.entry_price
         price = ctx.last_price
+        # T-2 (flow/13 S0D §3 T-2): effective TP1 fire price. anchor="r_multiple"(기본) → entry+tp1_r*R
+        # (byte-불변). anchor="structure_target" → min(R 목표, target_at_entry) = 구조 목표가 더 가까우면
+        # 거기서 익절. 브랜치 3.5(arm 은 price<TP1 에서만)와 4(TP1 발동)가 SAME 값을 써야 상태머신 불변식
+        # (arm 이 TP1 을 선점 안 함·TP1 클리어 틱은 branch 4 로 통과)이 보존된다 — 한 번 계산해 공유.
+        tp1_price = tp1_target_price(
+            entry, r, p.tp1_r, anchor=p.tp1_anchor, target_at_entry=position.target_at_entry,
+        )
 
         # 1. already flat -> nothing to do
         if position.state == PositionState.EXITED:
@@ -175,7 +182,7 @@ class PositionManager:
         # raise only) → PositionAction.TRAIL / reason="breakeven_armed". mfe_r uses only values already
         # computed (new_high, entry, r) — no new feed/IO. r > 0 by Position 계약; new_high >= entry so
         # mfe_r >= 0 (arm_breakeven_stop's contract).
-        if position.state == PositionState.INITIAL_RISK and price < tp_target(entry, r, p.tp1_r):
+        if position.state == PositionState.INITIAL_RISK and price < tp1_price:
             mfe_r = (new_high - entry) / r
             armed = arm_breakeven_stop(
                 position.current_stop, entry, r, mfe_r, p.arm_r, p.lock_r,
@@ -188,9 +195,10 @@ class PositionManager:
                     new_state=PositionState.INITIAL_RISK, last_price=price,
                 )
 
-        # 4. TP1: partial out + raise stop to breakeven
+        # 4. TP1: partial out + raise stop to breakeven. exit_price = tp1_price (T-2: structure-anchor
+        # 시 구조 목표가·기본 시 R 목표가 — 발동 임계와 체결가가 SAME 값이어야 realized R 이 정합).
         if position.state == PositionState.INITIAL_RISK:
-            if price >= tp_target(entry, r, p.tp1_r):
+            if price >= tp1_price:
                 q = scale_out_qty(position.qty_open, p.tp1_fraction)
                 if q >= 1:
                     new_qty = position.qty_open - q
@@ -198,7 +206,7 @@ class PositionManager:
                     state = PositionState.EXITED if new_qty == 0 else PositionState.TP1_LOCKED
                     return self._result(
                         position, PositionAction.PARTIAL_EXIT, reason="tp1_partial_breakeven_stop",
-                        exit_qty=q, exit_price=tp_target(entry, r, p.tp1_r),
+                        exit_qty=q, exit_price=tp1_price,
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
                         last_price=price,
                     )
