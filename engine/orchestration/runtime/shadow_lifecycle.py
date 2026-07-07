@@ -260,6 +260,10 @@ class ShadowPosition:
     # S0D-D1: 선제 손절 상태(연속 이탈 streak·breach 수·직전 below). priced 틱마다 전이. D7 영속(재시작
     # 시 conservative 재축적). structure_lo 는 position.structure_lo(진입 동결).
     anticipatory: AnticipatoryState = field(default_factory=AnticipatoryState)
+    # M-7 time-stop: 이 포지션이 관측된 서로 다른 KR trading_date 집합(priced 틱마다 add). bars_held =
+    # len(seen)-1(진입일=bar 0). look-ahead-free(과거·현재 관측만)·캘린더 불요(주말/휴일=미관측이라 자연
+    # 제외). D7 영속(재시작 시 세션 카운트 보존). 구 book(필드 부재) 복원 = 빈 set → 첫 priced 틱부터 재축적.
+    seen_trading_dates: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -1401,6 +1405,8 @@ class ShadowBook:
                         "last_seen_price": sp.last_seen_price,
                         "exit_leg_seq": sp.exit_leg_seq,  # 2.6-⑤ 결정론 leg id 시퀀스
                         "anticipatory": sp.anticipatory.to_dict(),  # S0D-D1 선제손절 상태
+                        # M-7: 관측 세션 집합(정렬 list — JSON·결정론). 복원 시 set 재구성.
+                        "seen_trading_dates": sorted(sp.seen_trading_dates),
                     }
                     for sym, sp in self.positions.items()
                 },
@@ -1521,6 +1527,10 @@ class ShadowBook:
                         last_seen_price=float(_lsp) if _lsp is not None else None,
                         exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
                         anticipatory=AnticipatoryState.from_dict(rec.get("anticipatory")),  # D1
+                        # M-7: 관측 세션 집합 복원. 구 book(키 부재)=빈 set(재축적). list → set(str) 강제.
+                        seen_trading_dates={
+                            str(_d) for _d in rec.get("seen_trading_dates", [])  # type: ignore[union-attr]
+                        },
                     )
                 except (KeyError, ValueError, TypeError, PositionError) as exc:
                     log.warning(
@@ -1652,8 +1662,18 @@ class ShadowBook:
         # 2.6-② stale-protection: priced 틱 = blind 카운터 리셋 + 마지막 관측가 갱신(danger-zone 판정·flatten 가격).
         sp.staleness = 0
         sp.last_seen_price = price
+        # M-7 time-stop: 이 priced 관측의 KR trading_date 를 세션 집합에 add → bars_held = 완료 세션 수(진입일
+        # =bar 0). finite 관측(실제 세션)만 카운트 — non-finite 는 manage 가 어차피 HOLD 라 bars_held=None 전달
+        # (compute_time_stop 이 REASON_NO_HOLDING_DATA HOLD). look-ahead-free: 과거·현재 관측만.
+        bars_held: int | None = None
+        if snapshot.has_finite_price():
+            sp.seen_trading_dates.add(market_trading_date("KR", now))
+            bars_held = len(sp.seen_trading_dates) - 1
         result = self._manager.manage(
-            pos, ManageContext(last_price=price, data_ok=snapshot.has_finite_price())
+            pos,
+            ManageContext(
+                last_price=price, data_ok=snapshot.has_finite_price(), bars_held=bars_held
+            ),
         )
         ts = now.isoformat()
 

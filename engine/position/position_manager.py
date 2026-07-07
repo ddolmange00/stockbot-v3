@@ -9,17 +9,23 @@ Branch precedence (architecture rule H -- enumerate before computing). R = per_s
   1. state == EXITED                         -> HOLD (idempotent no-op)
   2. not data_ok OR non-finite price         -> HOLD, state unchanged (never act on a bad price)
   3. last_price <= current_stop              -> FULL_EXIT (protective; highest live priority)
+  3.4 MFE>=giveback_arm_r & 반납률>=giveback_frac -> FULL_EXIT giveback (M-3, 이익보호; 상태 무관)
   3.5 INITIAL_RISK & price < tp1 & MFE>=arm_r-> TRAIL (arm breakeven, pre-TP1 giveback guard, R2-c)
   4. INITIAL_RISK & price >= entry+tp1_r*R   -> PARTIAL_EXIT tp1 + raise stop to breakeven
   5. TP1_LOCKED  & price >= entry+tp2_r*R    -> PARTIAL_EXIT tp2 + begin trailing -> RUNNER
   6. RUNNER & trail raises the stop          -> TRAIL
-  7. otherwise                               -> HOLD
+  7. otherwise                               -> HOLD, or (bars_held wired & dead money) FULL_EXIT time_stop (M-7)
 
 One ladder step per tick: a gap that clears both TP1 and TP2 takes TP1 now and TP2 on the
 next tick. The stop check runs before the TP ladder so a tick that is both below the stop
 and above a target always protects first (a single tick cannot be both, but precedence is
-explicit). A scale-out fraction that floors to 0 shares degrades to HOLD -- never a sub-1
-order. Scaling IN (불타기) is advisor-gated and deliberately absent from this slice.
+explicit). Giveback (3.4) protects realized profit: once MFE reached giveback_arm_r R, a
+retracement past giveback_frac of the peak excursion FULL-EXITs -- it sits below the protective
+stop (a stop hit is still first) but above the TP ladder so a giving-back winner is not left to
+sag into the TP levels. Time-stop (7, the LOWEST precedence) only fires when nothing else did and
+the caller wired bars_held (dead money: lingered past the stall horizon with sub-threshold MFE).
+A scale-out fraction that floors to 0 shares degrades to HOLD -- never a sub-1 order. Scaling IN
+(불타기) is advisor-gated and deliberately absent from this slice.
 """
 from __future__ import annotations
 
@@ -35,6 +41,12 @@ from engine.position.models import (
 )
 from engine.position.stop_manager import arm_breakeven_stop, breakeven_stop, trail_stop
 from engine.position.take_profit_manager import scale_out_qty, tp_target
+from engine.position.time_stop import (
+    TimeStopAction,
+    TimeStopContext,
+    TimeStopParams,
+    compute_time_stop,
+)
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import utc_now_iso
 
@@ -71,7 +83,7 @@ class PositionManager:
                 position, PositionAction.HOLD, reason="already_exited",
                 exit_qty=0, exit_price=None, new_stop=position.current_stop,
                 new_qty=position.qty_open, new_high=position.high_water_price,
-                new_state=PositionState.EXITED,
+                new_state=PositionState.EXITED, last_price=price,
             )
 
         # 2. unreliable feed (flagged stale/corrupt OR a non-finite price) -> do NOT act on
@@ -82,7 +94,7 @@ class PositionManager:
                 position, PositionAction.HOLD, reason="data_unreliable_hold",
                 exit_qty=0, exit_price=None, new_stop=position.current_stop,
                 new_qty=position.qty_open, new_high=position.high_water_price,
-                new_state=position.state,
+                new_state=position.state, last_price=price,
             )
 
         new_high = max(position.high_water_price, price)
@@ -93,8 +105,26 @@ class PositionManager:
                 position, PositionAction.FULL_EXIT, reason="stop_hit",
                 exit_qty=position.qty_open, exit_price=position.current_stop,
                 new_stop=position.current_stop, new_qty=0, new_high=new_high,
-                new_state=PositionState.EXITED,
+                new_state=PositionState.EXITED, last_price=price,
             )
+
+        # 3.4 M-3 giveback (이익보호 청산) — BETWEEN the protective stop (3) and the arm/TP ladder.
+        # State-agnostic (INITIAL_RISK 포함): 최대유리이탈(MFE)이 giveback_arm_r R 이상 도달했고(=진짜로
+        # 움직인 winner·arm 이 노이즈 청산을 거름) 고점 대비 반납률이 giveback_frac 을 넘으면 잔량 전량
+        # FULL_EXIT. 분모(new_high - entry) > 0 가드: high_water ≤ entry(아직 진입가 위로 못 감)면 미평가.
+        # new_high/entry/r 는 이미 계산된 값만 사용(새 feed/IO 0). r > 0(Position 계약). "고점 +13%→-7%
+        # 반납" 재발 차단(research E4 §4). exit_price=관측가(price) — 트리거 레벨이 아니라 현재가에 청산.
+        gb_denom = new_high - entry
+        if gb_denom > 0:
+            gb_mfe_r = gb_denom / r
+            gb_frac = (new_high - price) / gb_denom
+            if gb_mfe_r >= p.giveback_arm_r and gb_frac >= p.giveback_frac:
+                return self._result(
+                    position, PositionAction.FULL_EXIT, reason="giveback",
+                    exit_qty=position.qty_open, exit_price=price,
+                    new_stop=position.current_stop, new_qty=0, new_high=new_high,
+                    new_state=PositionState.EXITED, last_price=price,
+                )
 
         # 3.5 R2-c arm breakeven (pre-TP1 giveback protection) — INITIAL_RISK only, BETWEEN the
         # protective check and the TP1 ladder. Once the current-tick-inclusive MFE reaches arm_r R,
@@ -114,7 +144,7 @@ class PositionManager:
                     position, PositionAction.TRAIL, reason="breakeven_armed",
                     exit_qty=0, exit_price=None, new_stop=armed,
                     new_qty=position.qty_open, new_high=new_high,
-                    new_state=PositionState.INITIAL_RISK,
+                    new_state=PositionState.INITIAL_RISK, last_price=price,
                 )
 
         # 4. TP1: partial out + raise stop to breakeven
@@ -129,6 +159,7 @@ class PositionManager:
                         position, PositionAction.PARTIAL_EXIT, reason="tp1_partial_breakeven_stop",
                         exit_qty=q, exit_price=tp_target(entry, r, p.tp1_r),
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
+                        last_price=price,
                     )
 
         # 5. TP2: partial out + begin trailing -> RUNNER
@@ -143,6 +174,7 @@ class PositionManager:
                         position, PositionAction.PARTIAL_EXIT, reason="tp2_partial_start_trail",
                         exit_qty=q, exit_price=tp_target(entry, r, p.tp2_r),
                         new_stop=new_stop, new_qty=new_qty, new_high=new_high, new_state=state,
+                        last_price=price,
                     )
 
         # 6. RUNNER: trail the stop up
@@ -153,13 +185,37 @@ class PositionManager:
                     position, PositionAction.TRAIL, reason="trail_raise",
                     exit_qty=0, exit_price=None, new_stop=candidate,
                     new_qty=position.qty_open, new_high=new_high, new_state=PositionState.RUNNER,
+                    last_price=price,
                 )
 
-        # 7. nothing fired -> hold (carry forward, high-water may have ticked up)
+        # 7. nothing fired. LOWEST precedence: M-7 time-stop (dead money). Evaluated only here so a
+        # stop/giveback/TP/trail always preempts it. compute_time_stop is the pure SSOT decider and
+        # applies its OWN gates (INITIAL_RISK only, MFE-gated, None-contract on unwired bars_held) so
+        # the shadow (bars_held wired) and live (bars_held=None → HOLD) paths share ONE judgment. mfe_r
+        # = current-tick-inclusive high-water excursion in R (matches time_stop.py:32 caller contract);
+        # gated on new_high > entry so a never-moved position feeds mfe_r=0 (dead money), never negative.
+        if ctx.bars_held is not None:
+            ts_mfe_r = (new_high - entry) / r if new_high > entry else 0.0
+            ts_decision = compute_time_stop(
+                TimeStopContext(state=position.state, bars_held=ctx.bars_held, mfe_r=ts_mfe_r),
+                TimeStopParams(
+                    stall_bars=p.time_stop_stall_bars, min_mfe_r=p.time_stop_min_mfe_r,
+                ),
+            )
+            if ts_decision.action is TimeStopAction.TIME_EXIT:
+                return self._result(
+                    position, PositionAction.FULL_EXIT, reason="time_stop",
+                    exit_qty=position.qty_open, exit_price=price,
+                    new_stop=position.current_stop, new_qty=0, new_high=new_high,
+                    new_state=PositionState.EXITED, last_price=price,
+                )
+
+        # nothing fired -> hold (carry forward, high-water may have ticked up)
         return self._result(
             position, PositionAction.HOLD, reason="hold",
             exit_qty=0, exit_price=None, new_stop=position.current_stop,
             new_qty=position.qty_open, new_high=new_high, new_state=position.state,
+            last_price=price,
         )
 
     def _result(
@@ -174,6 +230,7 @@ class PositionManager:
         new_qty: int,
         new_high: float,
         new_state: PositionState,
+        last_price: float | None = None,
     ) -> ManageResult:
         result = ManageResult(
             run_id=position.run_id,
@@ -188,5 +245,11 @@ class PositionManager:
             new_high_water=new_high,
             new_state=new_state,
         )
-        log.info("position_action", extra=result.to_dict())
+        # 관측성(감사 S3): position_action 로그에 이 틱의 관측가를 병기 → "미상승(high_water 정체) vs
+        # stale(피드 결손)" 사후 구분. ManageResult 스키마는 확장하지 않는다(순수 decider 계약 불변) —
+        # 로그 extra 에만 병기. last_price=None(직접 호출·테스트)이면 키 자체를 넣지 않는다(날조 금지).
+        extra = result.to_dict()
+        if last_price is not None:
+            extra["last_price"] = last_price
+        log.info("position_action", extra=extra)
         return result

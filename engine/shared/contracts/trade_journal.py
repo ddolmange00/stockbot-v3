@@ -70,7 +70,8 @@ class ExitReason(StrEnum):
     TRAILING_STOP_HIT = "TRAILING_STOP_HIT"            # 트레일 stop(RUNNER trail_stop raise) 발화
     BREAKEVEN_STOP_HIT = "BREAKEVEN_STOP_HIT"          # 선제 breakeven arm(INITIAL_RISK, pre-TP1 giveback) stop 발화
     TAKE_PROFIT = "TAKE_PROFIT"                        # 사전 target/R 도달(exit_tier로 leg 구분)
-    TIME_STOP = "TIME_STOP"                            # max bars/days 초과(V3 미구현 — enum 예약)
+    TIME_STOP = "TIME_STOP"                            # max bars/days 초과·MFE 미달 dead money(M-7 time-stop)
+    GIVEBACK_EXIT = "GIVEBACK_EXIT"                    # MFE 도달 후 고점 대비 반납률 초과 이익보호 청산(M-3)
     SIGNAL_INVALIDATION = "SIGNAL_INVALIDATION"        # thesis 무효화(flow/09 invalidation 연계)
     ANTICIPATORY_STOP = "ANTICIPATORY_STOP"            # S0D-D1: 구조(지지) 확정 붕괴 → 스톱 前 선제청산
     SESSION_FORCED_FLAT = "SESSION_FORCED_FLAT"        # 장 마감 강제청산(DAY 스타일)

@@ -8,6 +8,8 @@
   - ``stop_hit``                    -> FULL_EXIT  → PROTECTIVE/TRAILING (stop 위치로 분기)
   - ``tp1_partial_breakeven_stop``  -> PARTIAL_EXIT → TAKE_PROFIT(TP1)
   - ``tp2_partial_start_trail``     -> PARTIAL_EXIT → TAKE_PROFIT(TP2)
+  - ``giveback``                    -> FULL_EXIT  → GIVEBACK_EXIT(M-3·FINAL)
+  - ``time_stop``                   -> FULL_EXIT  → TIME_STOP(M-7·FINAL)
   - ``trail_raise`` / ``hold`` / ``data_unreliable_hold`` / ``already_exited`` -> 청산 아님(None)
 
 stop 분기(추가 데이터 없이, Position 두 필드로): ``stop_hit`` 시 ``current_stop`` 이 ``initial_stop`` 과
@@ -85,6 +87,14 @@ def map_exit_reason(
 
     if position_manager_reason == "tp2_partial_start_trail":
         return ExitClassification(ExitReason.TAKE_PROFIT, ExitTier.TP2)
+
+    # M-3 giveback: MFE 도달 후 고점 대비 반납률 초과 → 잔량 전량 청산(FINAL leg·이익보호 축).
+    if position_manager_reason == "giveback":
+        return ExitClassification(ExitReason.GIVEBACK_EXIT, ExitTier.FINAL)
+
+    # M-7 time-stop: dead money(진입 후 정체·MFE 미달) 청산 → 잔량 전량(FINAL leg).
+    if position_manager_reason == "time_stop":
+        return ExitClassification(ExitReason.TIME_STOP, ExitTier.FINAL)
 
     # 모르는 reason — 발명하지 않고 honest UNKNOWN(research: setup edge 오염 방지 위해 cohort 제외 사유).
     return ExitClassification(ExitReason.UNKNOWN_RECONCILED_EXIT, ExitTier.NONE)

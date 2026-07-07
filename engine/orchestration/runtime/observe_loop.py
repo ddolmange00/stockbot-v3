@@ -1772,6 +1772,12 @@ def main(argv: list[str] | None = None) -> None:
         # R2-c pre-TP1 giveback arm(order_loop 과 SAME env·단일소스). arm_r<tp1_r 은 __post_init__ 검증.
         arm_r=settings.get_float("ARM_R", _mp_def.arm_r),
         lock_r=settings.get_float("LOCK_R", _mp_def.lock_r),
+        # M-3 giveback / M-7 time-stop(order_loop 과 SAME env·단일소스). shadow 는 bars_held 배선(관측 세션
+        # 카운트)이라 time_stop 이 실제 발화한다. 파라미터 fail-loud 는 ManageParams.__post_init__.
+        giveback_arm_r=settings.get_float("GIVEBACK_ARM_R", _mp_def.giveback_arm_r),
+        giveback_frac=settings.get_float("GIVEBACK_FRAC", _mp_def.giveback_frac),
+        time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", _mp_def.time_stop_stall_bars),
+        time_stop_min_mfe_r=settings.get_float("TIME_STOP_MIN_MFE_R", _mp_def.time_stop_min_mfe_r),
     )
     # 2.6-④ stop-source parity: order_loop 과 동일한 SizingParams(SIZING_* env) 로 ATR sizer stop 도출(order_loop.py:
     # 3941-3949 동일 빌드) → shadow 의 per_share_risk(cohort R 분모)가 실거래와 일치(scenario_stop 발산 해소).

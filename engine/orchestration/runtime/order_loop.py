@@ -4213,6 +4213,12 @@ def main(argv: list[str] | None = None) -> None:
         # R2-c pre-TP1 giveback arm(observe/shadow 와 SAME env·단일소스). arm_r<tp1_r 은 __post_init__ 검증.
         arm_r=settings.get_float("ARM_R", _mp_def.arm_r),
         lock_r=settings.get_float("LOCK_R", _mp_def.lock_r),
+        # M-3 giveback / M-7 time-stop(observe/shadow 와 SAME env·단일소스). live 는 bars_held 미배선이라
+        # time_stop 은 관측 데이터 부재 → HOLD(구조적으로 발화 안 함); env 는 shadow 판정과 파라미터 공유.
+        giveback_arm_r=settings.get_float("GIVEBACK_ARM_R", _mp_def.giveback_arm_r),
+        giveback_frac=settings.get_float("GIVEBACK_FRAC", _mp_def.giveback_frac),
+        time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", _mp_def.time_stop_stall_bars),
+        time_stop_min_mfe_r=settings.get_float("TIME_STOP_MIN_MFE_R", _mp_def.time_stop_min_mfe_r),
     )
     _sz_def = SizingParams()
     sizing_params = SizingParams(
