@@ -88,9 +88,13 @@ def _snap(symbol: str = "005930", *, price: float = 79000.0) -> PriceSnapshot:
 
 def _book(tmp_path, **kw) -> ShadowBook:
     """사다리 조립엔 nominal equity(=sizing_params 주입) 필요. 손절폭 상한은 넓게 열어(0.49)
-    사다리 조립/라우팅 로직만 검증(P0-4 게이트 자체는 test_shadow_stop_width 계열이 커버)."""
+    사다리 조립/라우팅 로직만 검증(P0-4 게이트 자체는 test_shadow_stop_width 계열이 커버).
+
+    dynamic_placement_enabled=False: 이 파일은 고정 trigger/zone_hi 좌표 리테스트 사다리(placement=None·
+    byte-identical) 라우팅·체결을 핀한다 — 동적 배치는 test_shadow_ladder_placement.py 가 별도 커버."""
     kw.setdefault("max_stop_pct_day", 0.49)
     kw.setdefault("max_stop_pct_swing", 0.49)
+    kw.setdefault("dynamic_placement_enabled", False)
     return ShadowBook(
         tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), apply_slippage=False, **kw
     )

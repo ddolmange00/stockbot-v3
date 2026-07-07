@@ -77,7 +77,7 @@ from engine.risk.portfolio_gates import (
 )
 from engine.risk.risk_engine import RiskParams
 from engine.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
-from engine.shared.contracts.candidate_schema import CandidateItem
+from engine.shared.contracts.candidate_schema import CandidateItem, KeyLevels
 from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.contracts.trade_journal import (
     ClosedOutcome,
@@ -102,12 +102,18 @@ from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.kr_tick import round_to_kr_tick
 from engine.shared.utils.time_utils import market_trading_date, utc_now
 from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
+from engine.strategy.level_map import build_structures_below
 from engine.strategy.strategy_spec import (
     eod_flatten_enabled,
     resolve_strategy,
     select_primary_playbook,
 )
-from engine.strategy.trade_plan import build_ladder_plan, build_retest_ladder_plan
+from engine.strategy.trade_plan import (
+    LadderPlacement,
+    build_ladder_plan,
+    build_retest_ladder_plan,
+    place_dynamic_ladder,
+)
 
 log = logging.getLogger(__name__)
 
@@ -170,10 +176,12 @@ DEFAULT_SHADOW_RISK_BUDGET_KRW: float = 100_000.0
 # tunes it; forward measurement informs the value (원칙 G — measure before trusting).
 DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC: float = 23_400.0
 
-# D3(사다리) 기본 배분·앞당김 임계(prior — shadow cohort 조정 대상). qty 배분 = 60/40(1차 무거움·비증가
-# = anti-martingale·build_tranche_plan 이 기계 강제). structure_buffer_atr = D0 와 동일 버퍼(plan_stop =
+# D3(사다리) 기본 배분·앞당김 임계(prior — shadow cohort 조정 대상). qty 배분 = 50/50(비증가 = anti-
+# martingale·build_tranche_plan 이 기계 강제). structure_buffer_atr = D0 와 동일 버퍼(plan_stop =
 # zone_lo - bufferxATR). early_rvol_min = 2차 앞당김 거래량 게이트(무거래량 반등 앞당김 차단).
-DEFAULT_TRANCHE_SPLIT: tuple[float, float] = (60.0, 40.0)
+# 50/50 = 유일 직접 실증(QuantifiedStrategies averaging-down SPY 1993~: 승률 74→83%·PF 2.0→3.1·
+# MDD 23→17%); 60/40 은 실증 부재 → env TRANCHE_SPLIT="60,40" A/B 후보(오버라이드 가능·parse_tranche_split).
+DEFAULT_TRANCHE_SPLIT: tuple[float, float] = (50.0, 50.0)
 DEFAULT_EARLY_TRANCHE_RVOL_MIN: float = 1.5
 DEFAULT_STRUCTURE_BUFFER_ATR: float = 0.4
 # 2차 앞당김 지지 확인: leg1 체결 후 최저 관측가가 zone 폭의 이 비율 이상 침투했어야(단발 꼬리 앞당김 차단).
@@ -242,8 +250,9 @@ class LadderParams:
 
 
 def parse_tranche_split(raw: str | None) -> tuple[float, float]:
-    """env TRANCHE_SPLIT="60,40" → (60.0, 40.0). None/빈값 = 기본 60/40. 형식/개수/부호 위반은 fail-loud
-    (조용한 무효 배분 차단·boot 에서 잡힘). 비증가(anti-martingale)는 LadderParams.__post_init__ 이 강제."""
+    """env TRANCHE_SPLIT="60,40" → (60.0, 40.0). None/빈값 = 기본 50/50(DEFAULT_TRANCHE_SPLIT). 형식/개수/
+    부호 위반은 fail-loud(조용한 무효 배분 차단·boot 에서 잡힘). 비증가(anti-martingale)는
+    LadderParams.__post_init__ 이 강제."""
     if raw is None or not raw.strip():
         return DEFAULT_TRANCHE_SPLIT
     parts = [p.strip() for p in raw.split(",") if p.strip()]
@@ -387,6 +396,7 @@ class ShadowBook:
         reap_params: ReapParams | None = None,
         breakout_ladder_enabled: bool = True,
         close_confirm_params: CloseConfirmParams | None = None,
+        dynamic_placement_enabled: bool = True,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -450,12 +460,17 @@ class ShadowBook:
         # S0D M-6: 보유 중 DART 악재공시 즉시청산 게이트(enabled/malaise_categories/require_block_grade).
         # observe main 이 env 주입. provider 호출·폴 간격은 observe 배선측이 관리(book 은 판정·집행만).
         self._news_invalidation_params = news_invalidation_params or NewsInvalidationParams()
-        # S0D-D3: 사다리 배분(qty split 60/40·비증가)·앞당김 임계(rvol)·구조 버퍼. observe main 이 env 주입.
+        # S0D-D3: 사다리 배분(qty split 50/50·비증가)·앞당김 임계(rvol)·구조 버퍼. observe main 이 env 주입.
         # 사다리는 nominal equity 가 있어야(sizer 주입 경로) 조립된다 — 없으면 inert(legacy sizer-less book).
         self._ladder_params = ladder_params or LadderParams()
         # S0D M-5: breakout chase-강등 QUEUE 후보의 2-leg 리테스트 사다리 스위치(prior-first 기본 True —
         # owner 정책 "계획된 물타기 허용"). False = 격리(비 breakout 눌림 사다리는 무영향) — 부진 시 수리용.
         self._breakout_ladder_enabled = bool(breakout_ladder_enabled)
+        # S0D 사다리 동적 배치 스위치(prior-first 기본 True — owner 정책). True = 두 사다리 조립 시
+        # place_dynamic_ladder 로 종목별 구조·ATR 조건부 leg 좌표를 산출(placement None 이면 자동 구좌표
+        # 폴백 — 진입 기회 상실 0). False = 전 종목 placement=None(완전 구거동). observe main 이 env
+        # (LADDER_DYNAMIC_PLACEMENT) 주입. 실배선(거동 변경)은 shadow-only — order_loop 무접촉.
+        self._dynamic_placement_enabled = bool(dynamic_placement_enabled)
         # S0D X-4: 대기주문 reap 강화 임계(SUPPORT_LOST 버퍼·VOLUME_GONE rvol floor). None = prior 기본
         # (buffer 0.5%·floor 1.0). observe main 이 env(REAP_*) 주입 — order_loop live reap 사이트와 동일
         # 판정(공유 순수 함수 decide_support_lost/decide_volume_gone). __post_init__ 이 finite 검증.
@@ -1117,6 +1132,25 @@ class ShadowBook:
         # else: 보류(아직 풀백 안 옴 / 가격 결손) — 다음 priced 패스에서 재평가.
 
     # ------------------------------------------------------------------ D3: 사다리(TranchePlan)
+    def _dynamic_placement(
+        self, kl: KeyLevels, *, anchor: float, atr: float | None
+    ) -> LadderPlacement | None:
+        """S0D 동적 배치: anchor 아래 구조 레벨 + ATR 로 leg 좌표를 종목별 산출(두 사다리 공유 SSOT).
+
+        env off(``_dynamic_placement_enabled`` False) → None(전 종목 구좌표 폴백). on 이면
+        ``build_structures_below`` 로 anchor 아래 구조 레벨(멀티TF 전 네임스페이스)을 뽑아
+        ``place_dynamic_ladder`` 에 넘긴다. **impulse=None**: 스캔 시점 후보 파일(key_levels)엔 당일
+        임펄스 swing hi/lo 필드가 없고 분봉 OHLC 는 PIT 상 접근 불가(shadow book 은 스캔-시점 데이터만)
+        → 날조 금지·honest None(원칙 A). 임펄스 부재 시 place_dynamic_ladder 는 되돌림 밴드/invalidation
+        을 건너뛰고 구조+ATR 폴백만으로 배치한다(구조 0개면 근거 전무 → None → 구좌표 폴백). 반환 None 은
+        조립 함수가 자동 구좌표 폴백(진입 기회 상실 0)."""
+        if not self._dynamic_placement_enabled:
+            return None
+        structures_below = build_structures_below(kl, anchor=anchor)
+        return place_dynamic_ladder(
+            anchor=anchor, structures_below=structures_below, atr=atr, impulse=None
+        )
+
     def consider_plan_entry(
         self,
         candidate: CandidateItem,
@@ -1166,19 +1200,35 @@ class ShadowBook:
             return False
         self._plan_seq_next()
         plan_id = f"{self._run_id}:{sym}:plan{self._plan_seq}"
+        # S0D 동적 배치: anchor = zone_hi(눌림 사다리 leg1 앵커). placement None(env off·구조 부족·
+        # degenerate) 이면 build_ladder_plan 이 고정 zone_hi/zone_lo 좌표로 자동 폴백(구거동).
+        placement = self._dynamic_placement(kl, anchor=float(zone_hi), atr=atr)
         tranche = build_ladder_plan(
             plan_id=plan_id, symbol=sym, zone_hi=zone_hi, zone_lo=zone_lo, daily_atr=atr,
             structure_buffer_atr=self._ladder_params.structure_buffer_atr,
             total_risk_budget_krw=self._risk_budget_krw, account_equity=equity,
             created_at_utc=now.isoformat(), weights=self._ladder_params.weights,
             max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
+            placement=placement,
         )
         if tranche is None:  # degenerate zone / 자금 부족 → 단일 경로 폴백(호출부)
             return False
+        # 앞당김 50% 침투 판정 좌표(track_hi/lo)·선제손절 기준(structure_lo)은 실제 두 leg 에 정합해야 한다.
+        # placement 적용 시 leg = tranche.legs(=round(placement.leg{1,2}))·plan_stop = leg2 - bufferxATR 이므로:
+        #   ① track_hi/lo = 실제 leg trigger 가(구좌표 zone_hi/lo 로 침투를 재면 실제 사다리와 어긋남)
+        #   ② structure_lo = 실제 leg2 trigger 가(선제손절 band = stop < price < structure_lo 불변식 보존 —
+        #      plan_stop = leg2 - buffer 라 structure_lo=leg2 여야 stop<structure_lo. zone_lo 로 두면
+        #      plan_stop>structure_lo 로 band 붕괴). placement None(구거동)이면 zone_hi/lo(byte-identical).
+        if placement is not None:
+            track_hi = tranche.legs[0].trigger_price
+            track_lo = tranche.legs[-1].trigger_price
+            structure_lo = tranche.legs[-1].trigger_price
+        else:
+            track_hi, track_lo, structure_lo = float(zone_hi), float(zone_lo), float(zone_lo)
         return self._finalize_ladder_plan(
             candidate, snapshot, tranche, primary=primary, now=now, atr=atr,
-            structure_lo=float(zone_lo), track_hi=float(zone_hi), track_lo=float(zone_lo),
-            conviction=conviction,
+            structure_lo=structure_lo, track_hi=track_hi, track_lo=track_lo,
+            conviction=conviction, placement=placement,
         )
 
     def consider_breakout_retest_plan(
@@ -1226,6 +1276,9 @@ class ShadowBook:
             return False
         self._plan_seq_next()
         plan_id = f"{self._run_id}:{sym}:plan{self._plan_seq}"
+        # S0D 동적 배치: anchor = breakout_trigger(리테스트 사다리 leg1 앵커). placement None(env off·구조
+        # 부족·degenerate) 이면 build_retest_ladder_plan 이 고정 trigger/zone_hi 좌표로 자동 폴백(구거동).
+        placement = self._dynamic_placement(kl, anchor=float(breakout_trigger), atr=atr)
         tranche = build_retest_ladder_plan(
             plan_id=plan_id, symbol=sym, breakout_trigger=breakout_trigger,
             support_zone_hi=zone_hi, support_zone_lo=zone_lo, daily_atr=atr,
@@ -1233,14 +1286,25 @@ class ShadowBook:
             total_risk_budget_krw=self._risk_budget_krw, account_equity=equity,
             created_at_utc=now.isoformat(), weights=self._ladder_params.weights,
             max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
+            placement=placement,
         )
         if tranche is None:  # degenerate 좌표(trig<=zone_hi 등) / 자금 부족 → 단일 진입 안 함(호출부)
             return False
-        # track_hi/lo = 앞당김 침투 판정 좌표 = 두 leg 원가(pre-tick). 리테스트는 leg1=trig·leg2=zone_hi.
+        # track_hi/lo·structure_lo = 실제 두 leg 좌표(눌림 사다리와 동일 규약). placement None(구거동)이면
+        # 리테스트 원 좌표(track_hi=trig·track_lo=zone_hi·structure_lo=zone_lo). placement 적용 시 실제 leg
+        # trigger 가(=round(placement.leg{1,2}))·plan_stop = leg2 - buffer 라 structure_lo=leg2(band 불변식 보존).
+        if placement is not None:
+            track_hi = tranche.legs[0].trigger_price
+            track_lo = tranche.legs[-1].trigger_price
+            structure_lo = tranche.legs[-1].trigger_price
+        else:
+            track_hi, track_lo, structure_lo = (
+                float(breakout_trigger), float(zone_hi), float(zone_lo),
+            )
         return self._finalize_ladder_plan(
             candidate, snapshot, tranche, primary=primary, now=now, atr=atr,
-            structure_lo=float(zone_lo), track_hi=float(breakout_trigger), track_lo=float(zone_hi),
-            conviction=conviction,
+            structure_lo=structure_lo, track_hi=track_hi, track_lo=track_lo,
+            conviction=conviction, placement=placement,
         )
 
     def _finalize_ladder_plan(
@@ -1256,10 +1320,14 @@ class ShadowBook:
         track_hi: float,
         track_lo: float,
         conviction: dict | None,
+        placement: LadderPlacement | None = None,
     ) -> bool:
         """사다리 계획 공통 마감(눌림·리테스트 공유): stop-width·min-RR·entry-risk 게이트 → provenance →
         ShadowPlan 등록 → 즉시 1틱 평가. 두 사다리는 legs/plan_stop/추적좌표만 다르고 게이트·등록은 동일
-        (이원화 0). track_hi/track_lo = ShadowPlan.zone_hi/zone_lo(앞당김 50% 침투 판정 좌표 = 두 leg 원가)."""
+        (이원화 0). track_hi/track_lo = ShadowPlan.zone_hi/zone_lo(앞당김 50% 침투 판정 좌표 = 두 leg 원가).
+
+        ``placement`` (S0D 동적 배치, opt-in): None 이면 구좌표(byte-identical), 제공되면 아래 provenance
+        스탬프로 '동적 배치 vs 구거동' cohort 사후 분리 측정을 가능케 한다(측정축·판정 무기여·additive)."""
         sym = candidate.symbol
         # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러). 사다리는 leg1(최고가·가장 넓은 stop_pct) vs
         # plan_stop 으로 판정(가장 보수 = 첫 체결 가격 기준). 초과면 사다리 계획 자체 REJECT.
@@ -1292,6 +1360,15 @@ class ShadowBook:
         prov["daily_atr"] = atr  # M-2 트레일 Chandelier 앵커(leg1 _open 이 스탬프·plan prov D7 왕복 보존)
         if conviction is not None:
             prov["conviction"] = dict(conviction)
+        # S0D 동적 배치 provenance(measurement-only·판정 무기여): cohort 가 '동적 배치 vs 구거동' 을 사후
+        # 분리 측정. ladder_placement_applied = placement 실적용 여부(None=구좌표 폴백). leg{1,2}_source =
+        # 각 leg 가 구조/ATR 폴백/되돌림 밴드 중 무엇으로 확정됐나. ladder_invalidation_price = 대기 취소가
+        # (임펄스 有 시만·현 shadow 는 impulse None → 항상 None — 스코프상 reap/취소 집행 없음·스탬프만).
+        prov["ladder_placement_applied"] = placement is not None
+        if placement is not None:
+            prov["ladder_leg1_source"] = placement.leg1_source
+            prov["ladder_leg2_source"] = placement.leg2_source
+            prov["ladder_invalidation_price"] = placement.invalidation_price
         # F2: (symbol, strategy_id) 복합키. 두 caller 가 이미 resolve_strategy(primary) 비-None 을 검증
         # (좀비 차단) → 여기서 strategy_id 로 키잉. leg1 체결(_open)은 같은 prov(primary_playbook) 로
         # 동일 (sym, strategy) 복합키의 position 을 열어 _committed 이중계상 방지(plan_key ∈ positions).

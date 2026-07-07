@@ -2129,7 +2129,7 @@ def main(argv: list[str] | None = None) -> None:
             enabled=settings.get_bool("NEWS_INVALIDATION_ENABLED", True),
             require_block_grade=settings.get_bool("NEWS_INVALIDATION_BLOCK_GRADE_ONLY", False),
         ),
-        # S0D-D3/P0-2: 사다리 배분(TRANCHE_SPLIT 60/40·비증가)·앞당김 rvol·구조 버퍼(STOP_BUFFER_ATR
+        # S0D-D3/P0-2: 사다리 배분(TRANCHE_SPLIT 50/50·비증가)·앞당김 rvol·구조 버퍼(STOP_BUFFER_ATR
         # SAME env — sizing 과 단일소스). 사다리는 sizing_params 주입(=nominal equity) 시만 조립됨.
         ladder_params=LadderParams(
             weights=parse_tranche_split(settings.get("TRANCHE_SPLIT")),
@@ -2158,6 +2158,10 @@ def main(argv: list[str] | None = None) -> None:
             settings.get("CLOSE_CONFIRM_WINDOW"),
             settings.get_float("CLOSE_BREAK_BUF_PCT", CloseConfirmParams().break_buffer_pct),
         ),
+        # S0D 사다리 동적 leg 배치 스위치. 기본 True(prior-first·owner 정책 "계획된 물타기 허용" — 종목별
+        # 구조·ATR 조건부 leg 좌표). False = 전 종목 구좌표(완전 구거동). placement None 이면 자동 구좌표 폴백
+        # 이라 부진 시 격리(진입 기회 상실 0). shadow-only(order_loop 무접촉).
+        dynamic_placement_enabled=settings.get_bool("LADDER_DYNAMIC_PLACEMENT", True),
     )
 
     # R7-D1: calm shadow-transition pushes (진입/청산/부분청산/상태변화) → non-blocking Telegram with a
