@@ -2174,3 +2174,107 @@ pytest 4744→4876(+132)·전 커밋 green·검수 = v3-safety(fable) 라운드 
 **다음 = 이 구조 위에서 S01~S08 전략 카탈로그 채우기(prior-first·S01 Q3/Q4 잔여부터) + 라이브 점화
 체크리스트 2건(in-flight LIMIT strategy_id 전수·anticipatory live 영속) 유지.**
 
+
+
+<!-- aibrain STATUS 커서 이관 (2026-07-08 커서 상한) -->
+─────────────────────────────────────────
+**[2026-07-05 시스템 최종 아키텍처 재설계·검증(/goal-lock attended) ✅ — flow 재편: system_flow_map 단일 SSOT + us_flow 신설]**
+6축 전면 감사(자체 정독 + 병렬 5: 스캔측·트레이더측·드리프트·V2 미장자산·미장 외부조사) → 판정: 골격(3계층·
+12 stage·PIT 규율)은 건강 — 갈아엎기 아닌 **교정 5축**(A1 결정핵 SSOT=live/shadow 이중엔진 해소 · A2 브로커
+submit Protocol=토스/미장 선결 · A3 안전 거버너=auto kill+heat cap+arm_breakeven · A4 학습 폐회로 폐합 ·
+A5 market 1급화). 결함 등록부 F1~F13(**S1 = 무인 방어 공백**: KillSwitch.activate 프로덕션 호출자 0·강제청산
+경로 부재) + 구 MIGRATION §5b 12건 승계(system_flow_map §11). 드리프트 정직화: §8 관통형태 대부분 ◻ 목표형
+(blended-RR 코드 0건·Triple-Barrier/setup별 청산 미배선·manage/grade_risk_mult 훅 값 0=inert) ↔ 역방향 stale
+(cohort/retention launchd 평일 03:00/03:30 가동 중·day/swing 점수 산출 중·S02 개방됨). **문서 재편**: 최상위
+설계 5종+stage plan/·research/ 102파일 → `flow/system_flow_map.md`(§0~§13 단일 최종설계) + stage별
+plan.md/research.md 26파일로 흡수 후 git rm(출처 URL 119/119 기계검증 승계·git 이력 보존·잔존참조 0).
+**us_flow/ 신설**(미장 독립 시스템 plan+research — KIS 해외 API 1순위·매수 지정가-only·롱온리 강제·PDT 폐지
+확인(FINRA 2026-06-04)·V2 postmortem(PENDING 오해석 DD-15.9% NO-GO) 요건 승계·probe 5건 선행). 검수: REFUTE
+1기 실질 0건(✅/◻ 마킹·file:line 전수 일치·"매일"→"평일" 정밀화 1건 반영)·pytest 4878 passed 2 skipped 무변·
+ruff clean. 코드 접촉 = 삭제 문서 포인터 주석 6파일뿐(거동 무변 기계증명). self-reviewed, no cross-model.
+**R7 운영표면 신설(f1a990e·동세션)**: 텔레그램 알림 재설계+대시보드 정비를 R6~R8 사이 배선(owner 지시·착수 시
+상태 감사 선행). **R1-① F2 sleeve-aware primary ✅(동세션)**: PLAYBOOK_ORDER 정렬 불변 + 소비측 순수함수
+`select_primary_playbook(allowed, style)` 신설(스윙우선 = style 정합 규칙·실패모드 비대칭 — owner 문답 후
+현행 유지 확정). 16사이트 수렴(실행 11·생산 1·shadow provenance `primary_playbook` 동결+소비 4 fallback=D7
+하위호환)·006040 실형상 실패 테스트부터 TDD. 검수 v3-safety **PASS**(REFUTE 5가설 기각·S3-1 latent =
+strategy_disabled style keyword 필수화로 즉시 폐쇄·self-reviewed no cross-model). pytest 4878→**4884**·ruff
+clean·order-path 무접촉(submit/kill/ENABLE_TRADING diff 0). 스펙·결과 = `flow/13_strategies/plan.md` §9.
+divergence 표본(primary≠[0])의 cohort net-R 로 스윙우선 prior 를 shadow 가 측정·반증 가능.
+**R1-② 첫 실값 = S04 manage prior ✅(동세션)**: 2트랙 자료조사(내부 계약·Bulkowski/Odean/Kaminski-Lo·
+chandelier) → S04 manage=(tp1 1R/25%·tp2 3R/33%·trail 2R=chandelier 3xATR 정합·runner 50% 보존·I1 정합)·
+grade_risk_mult=None 유지(등급차 확대 근거 없음). 동반: grade 단조/tp2>tp1 검증 신설(잠재 결함 폐쇄)·순환
+import 해소(position_manager 모듈-객체 참조). 검수 v3-safety PASS(REFUTE 5/5 기각·8순서 import 실증·latent
+2건 계획 귀속 — 공지-only 금지 신규 지침 §B 준수). pytest 4884→4888·ruff clean. 3단 = `S04_swing_breakout/`.
+**R1-② S02 ✅(/loop 1~2회차)**: 2트랙 조사(내부: kl.vwap 생산자 0=stop_source 사문 적발 / 외부: 관리=지속형
+[Zarattini&Aziz B급]·절반익절 실무 수렴·재이탈 종가 청산 3출처) → 3점 동커밋(kl.vwap stamp+화이트리스트+
+S02 manage tp1_fraction 0.5·stop_source="vwap") = anticipatory 재이탈 청산 근사 활성화. 검수 v3-quant
+PASS with fix: **MAJOR-1 즉시 폐쇄**(동결 structure_lo≥entry 무가드 — 기지 잠복의 첫 실도달 경로를 이
+diff가 개방 → 양 루프 동결 가드+회귀 테스트)·수정분 재검 PASS·이월 1건(live fill 재가드) 점화 체크리스트
+등재. pytest 4888→4892·ruff clean. 3단=`S02_vwap_reclaim/`.
+**R1-② S05 ✅(/loop 3~5회차)**: emit 생산자 0 적발(실후보 0/405·개방 전 S02 동형) → 자격 게이트 신설
+(above_vwap∧세션 신고가 1%·분봉 자기완결·firewall 핀 동커밋) + stop_source="prior_high"(화이트리스트 확장·
+100% 가용) + manage(tp1 1.5R/50% — 문헌 TP1 1.5~2R 하단). 검수 v3-quant **FAIL 적발→근본 수정→재검 PASS**:
+MAJOR = F2 style-flip 채널(확장 스윙 돌파주가 CHASE [0] 선점으로 style DAY 플립·실행 재현) → **style/
+eligible_sleeves 파생을 union 기반으로 전환**(위치 무관·emit 확장에 구조 불변)+플립 회귀 테스트. 구 F2
+테스트의 DAY 대조 픽스처가 플립을 박제하고 있었음(정직화). informational = 혼합 후보(NEAR 패턴+인트라
+셋업) 스윙우선 확장 — 방침 정합·shadow 재분류 비율 관찰 귀속. pytest 4892→4897·ruff clean.
+**R1-② S03 ✅(/loop 6회차)**: S03s = 평균회귀 프로파일 실값(tp1 60%·tp2 1.5R — QS 82%/RR0.83·Alvarez
+6bar 손실전환 근거·S04 러너 보존과 정반대)·stop_source None 유지 결정(사다리 자체 plan_stop·버퍼 통설은
+원문 대조 기각). **S03d = 디텍터 부재 적발(emit 0)** → 값 채우면 사문이라 정직 제외·디텍터 신설 백로그
+등재(+zone degenerate 품질·태그 등록 — §7 백로그 3건). D3 수확: 2-leg 사다리 실증 지지(QS PF 2.0→3.1)·
+60/40 미검증 → 50/50 A/B 환류 귀속. 검수 v3-quant PASS(사다리 rebuild 상호작용 기하 검증). pytest
+4897→4898·ruff clean. 3단=`S03_pullback/`.
+**R1-② S06 ✅(/loop 7회차)**: 폭증 지속형(Wilcox 18,000트레이드 — 승자 441d vs 175d·win/loss 2.56 =
+러너 보존 실증 최강) → manage 보간값(tp1 25%·tp2 2.5R·trail 1.5R — Wilcox↔Llorente 1~5일 지평 보간 명시).
+**자가 반증 수확**: stop_source="support" 채택 직후 커밋 전 철회 — PULLBACK 앵커≈support라 구조 스톱
+~0.4ATR(tier 대비 3.75x 타이트) = 오버나이트 갭 관통 형상·느슨-스톱 실증 배치(S05 단타와 갈리는 이유 =
+보유 지평·검수 수치 재현 성립 확정). 검수 v3-quant PASS(S04↔S06 차등 실효 시뮬 실증)+risk_sizer stale
+docstring 정정. pytest 4898→4899. 3단=`S06_trend_follow/`. **실값 6/9**(S01·S02·S03s·S04·S05·S06).
+**R1-② 카탈로그 완주 ✅(/loop 8회차·S07/S08 마감)**: S07 = 얇은 실값(tp1 50%만 — 표본 0 과설계 금지·
+지속형 thesis 정합·stop 거동 변경 금지). **S08 = 이중 반죽음 적발**(생산자 0 + catalyst_confirm dead gate
+[catalyst_age_sec 생산자 부재·NA never passes]) → S03d 동형 무주입·백로그 lock(신설+AB-0004). 유형 분기
+prior(어닝 PEAD 보유[KR 양(+) 편향]·수주공시 익일 반전 익절·정치테마 배제·갭 유형 게이트[breakaway 1%만
+메움])는 research 박제. 검수 v3-quant PASS(S08 처분 실증 확정·S02 값 일치 = 우연 수렴 허용). pytest
+4899→4900. **⇒ R1-② 총결: 실값 7/9(S01 stop·S02·S03s·S04·S05·S06·S07 manage) + 정직 lock 2(S03d·S08 —
+디텍터/인프라 선결)·/loop 8사이클·커밋 6개·검수 PASS 6(FAIL 적발 2회 → 근본수정 포함)·pytest 4878→4900.**
+**R1-③ F9 ✅(/loop 9회차)**: `_PLAYBOOK_THESIS` 손편집 리터럴 → StrategySpec.thesis_type 레지스트리 파생
+(required 필드·THESIS_TYPES fail-loud·커버 가드 편승 = 신규 playbook 침묵 None→무효화조건 0 진입 근본 차단)
++ thesis-키 3테이블 전량 커버 import-가드 4조건 신설. 검수 v3-quant PASS(값 EQUAL AST 기계증명·순환 0·
+findings 0). pytest 4900→4902. 스펙=13 plan §10·dead row(range_breakout_long) 백로그.
+**S01 Q3 ✅(/loop 10회차)**: 측정축 스탬프 3종(orb_range_pct·vs_orb15[미완성 레인지 구조적 None]·gap 재사용)
++ 첫5분 vol persist(shared/first5m_volume/·retention c90·run_id 각인·auction_in_first_bar=None 정직 고정).
+검수 v3-quant PASS(look-ahead 무결 5렌즈). pytest 4902→4914. lock 2건 = 월요일 auction probe·v2 RVOL
+소비자 dedupe 명기(S01 plan). **S01 코드 잔여 0 — result 박제는 shadow 성과 후.**
+**R2 안전 거버너 ✅(/loop 11~12회차·F1 폐쇄)**: 3부품 배선 — ①auto-kill(루프층·breach→KillSwitch.activate
+멱등 왕복·env 기본 true·해제 manual-only·"NOT auto-tripped" 서술 5곳 일괄 갱신) ②포트폴리오 heat cap
+(16번째 하드블록·6% 기본·gross 5점 패턴·shadow 미러 3 caller) ③arm_breakeven(0.75R/lock 0 미검증 prior·
+분기 3.5·전 전략 파급·+0.9R→-1R 반납 사고 시나리오 폐쇄 재현). shadow kill = by-design lock 결정(자체
+게이트 동형 기존재·수집 지속). 검수 v3-safety **order-path 최상 PASS**(S0/S1/MAJOR 0·MINOR 5 — F1~F3
+즉시 반영[주석 거짓 정정·Position high_water≥entry 검증 = tick-crash latent 폐쇄]·F4/F5 귀속). **실자본
+점화 체크리스트 1순위 항목 닫힘**(§10 [x] §4-A3·[x] shadow kill 결정). pytest 4914→4936·ruff clean.
+**R3 슬라이스1 ✅(/loop 13~14회차)**: 미러 8쌍 전수 실측(발산 3건 실재·주석 line-drift 실증 = 미러-by-
+comment 실패) → `engine/risk/portfolio_gates.py` 신설(순수 8함수: mark·판정4·MAX_POS·flag·stale danger) —
+risk_engine 5곳·shadow 게이트·order_loop 3곳 치환 + 검수 MINOR(루프층 dd 제3 사본)도 소거. **동결 클로저
+3자 동등 그리드 1,071케이스**(구 shadow == 구 live == 신 공통·경계 inf/nan 포함) = byte-identical 기계증명.
+미러 주석 9건 소거. 입력-레벨 발산 3건(L1 daily 분모·L2 realized net/gross·L3 heat 집계)은 명시 lock(07
+plan §R3 표 — 해소는 owner/후속). 검수 v3-safety PASS. pytest 4936→**6007**·ruff clean.
+**R4 도구 ✅(/loop 15~16회차)**: 주간 캘리브레이션 리포트 생성기(`engine/measurement/calibration_report.py`
+순수 + `scripts/run_calibration_report.py` 래퍼·--days 7) — 전략별 net-R+현 prior 표+**판정 라벨만**(n<30
+HOLD/n≥30 REVIEW·자동 조정 값 0 = evidence-only 원칙 G) + §9.7 진단 2종(divergence·fallback) + 재라벨
+버킷 분리(혼합 집계 금지). 검수 v3-quant **FAIL 적발→수정→재검 PASS**: MAJOR = fallback style 재구성이
+SSOT(_derive_style union) 불일치 → 표적 모집단(확장 스윙) 무음 탈락 → SSOT 재사용+회귀 테스트. MINOR 4
+반영(window_end 상한 집행+스탬프+테스트·unknown_strategies_n). 폐회로 절차 = 리포트→owner 검토→레지스트리
+갱신(11 plan §④ 현행화). pytest 6007→6021. **F5 의 도구 절반 완료** — 잔여 = 월요일 데이터 후 첫 실행.
+**R3 잔여 pin ✅(/loop 17회차·야간 마감)**: gross 집계 cross-side 센티널 — 동일 경제 상태(보유 1+resting 1)
+에서 live compute_gross_exposure == shadow 인라인 집계(게이트 브래킷 관측) 3자 일치 pin. 집계 규약이 한쪽만
+바뀌면 깨진다(발산 감지). pytest 6021→6022. **⇒ 야간 /loop 총결(17사이클·커밋 18): R1 완주 → R2(실자본
+게이트 1순위 폐쇄) → R3-s1+pin(결정핵 판정식 SSOT) → R4 도구(캘리브레이션 evidence-only). 잔여는 전부 장
+데이터 게이트.**
+**다음 우선순위(월요일 장 09:00~)**: ①divergence·S02~S07 cohort 첫 표본 확인 ②auction probe(첫봉 동시호가)
+③첫 캘리브레이션 리포트 실행(run_calibration_report) ④백로그(S03d 디텍터·dead row·open_buys heat·
+_derive_style public 승격·L1~L3 owner 판단 항목).
+> **완료 트랙 history 는 커서에 남기지 않는다(2026-07-02 컨텍스트 다이어트).**
+> 2026-06-20~2026-06-30 완료 블록(engine/ 12단계 갈아엎기·multi-sleeve·DATA_LIFECYCLE D0~D7·대시보드 재설계·
+> 진입게이트 슬라이스 1~2.6·뼈대 substrate)= `docs/phases_archive.md` "## aibrain STATUS 커서 아카이브" 로 verbatim 이관.
+> 2026-06-19 이전(measure-first 철학 기록)= 기존 슬림화로 제거. 완료 근거·이력 = `memory/MEMORY.md`·`docs/phases_archive.md`·git log.
+> 커서 상한 = sync_claude_cursor.py 캡 + validate_state.py 가드가 기계 강제 — 초과 시 완료 블록을 archive 로 이관.
