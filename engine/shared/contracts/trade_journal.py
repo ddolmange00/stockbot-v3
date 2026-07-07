@@ -74,6 +74,7 @@ class ExitReason(StrEnum):
     GIVEBACK_EXIT = "GIVEBACK_EXIT"                    # MFE 도달 후 고점 대비 반납률 초과 이익보호 청산(M-3)
     SIGNAL_INVALIDATION = "SIGNAL_INVALIDATION"        # thesis 무효화(flow/09 invalidation 연계)
     ANTICIPATORY_STOP = "ANTICIPATORY_STOP"            # S0D-D1: 구조(지지) 확정 붕괴 → 스톱 前 선제청산
+    NEWS_INVALIDATION = "NEWS_INVALIDATION"            # S0D M-6: 보유 중 DART 악재공시 → 즉시 전량 청산(override)
     SESSION_FORCED_FLAT = "SESSION_FORCED_FLAT"        # 장 마감 강제청산(DAY 스타일)
     RISK_GOVERNOR_FLATTEN = "RISK_GOVERNOR_FLATTEN"    # kill-switch/daily-loss/gross cap/DD breaker
     DATA_STALE_FORCED_EXIT = "DATA_STALE_FORCED_EXIT"  # quote/bar age > threshold

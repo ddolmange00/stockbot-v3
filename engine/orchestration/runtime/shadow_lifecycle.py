@@ -46,6 +46,10 @@ from engine.position.models import (
     PositionError,
     PositionState,
 )
+from engine.position.news_invalidation import (
+    NewsInvalidationParams,
+    evaluate_news_invalidation,
+)
 from engine.position.position_manager import PositionManager
 from engine.position.stop_manager import pyramid_new_stop
 from engine.risk.portfolio_gates import (
@@ -86,6 +90,7 @@ from engine.shared.quant.trade_attribution import compute_pnl_attribution
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
 from engine.shared.utils.kr_tick import round_to_kr_tick
 from engine.shared.utils.time_utils import market_trading_date, utc_now
+from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from engine.strategy.strategy_spec import (
     eod_flatten_enabled,
     resolve_strategy,
@@ -266,6 +271,10 @@ class ShadowPosition:
     # len(seen)-1(진입일=bar 0). look-ahead-free(과거·현재 관측만)·캘린더 불요(주말/휴일=미관측이라 자연
     # 제외). D7 영속(재시작 시 세션 카운트 보존). 구 book(필드 부재) 복원 = 빈 set → 첫 priced 틱부터 재축적.
     seen_trading_dates: set[str] = field(default_factory=set)
+    # M-6 news-invalidation: 악재 공시 verdict 가 발동했으나 그 패스가 unpriced(가격 결손)라 청산을 집행
+    # 못 한 경우의 pending 마커(악재 categories). 다음 priced 패스가 flush(FULL_EXIT). D7 영속(재시작
+    # 생존 — 악재는 사라지지 않음). None = pending 없음. 구 book(필드 부재) 복원 = None.
+    news_exit_pending: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -322,6 +331,7 @@ class ShadowBook:
         min_rr_swing: float | None = None,
         eod_flatten_params: EodFlattenParams | None = None,
         anticipatory_params: AnticipatoryParams | None = None,
+        news_invalidation_params: NewsInvalidationParams | None = None,
         ladder_params: LadderParams | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
@@ -383,6 +393,9 @@ class ShadowBook:
         self._eod_params = eod_flatten_params or EodFlattenParams()
         # S0D-D1: 선제 손절 게이트 임계(confirm_polls/rvol_min/enabled). observe main 이 env 주입.
         self._anticipatory_params = anticipatory_params or AnticipatoryParams()
+        # S0D M-6: 보유 중 DART 악재공시 즉시청산 게이트(enabled/malaise_categories/require_block_grade).
+        # observe main 이 env 주입. provider 호출·폴 간격은 observe 배선측이 관리(book 은 판정·집행만).
+        self._news_invalidation_params = news_invalidation_params or NewsInvalidationParams()
         # S0D-D3: 사다리 배분(qty split 60/40·비증가)·앞당김 임계(rvol)·구조 버퍼. observe main 이 env 주입.
         # 사다리는 nominal equity 가 있어야(sizer 주입 경로) 조립된다 — 없으면 inert(legacy sizer-less book).
         self._ladder_params = ladder_params or LadderParams()
@@ -1572,6 +1585,10 @@ class ShadowBook:
                         "anticipatory": sp.anticipatory.to_dict(),  # S0D-D1 선제손절 상태
                         # M-7: 관측 세션 집합(정렬 list — JSON·결정론). 복원 시 set 재구성.
                         "seen_trading_dates": sorted(sp.seen_trading_dates),
+                        # M-6: 악재공시 pending 청산 마커(unpriced 발동분 — 재시작 생존, 다음 priced flush).
+                        "news_exit_pending": (
+                            list(sp.news_exit_pending) if sp.news_exit_pending is not None else None
+                        ),
                     }
                     for sym, sp in self.positions.items()
                 },
@@ -1696,6 +1713,12 @@ class ShadowBook:
                         seen_trading_dates={
                             str(_d) for _d in rec.get("seen_trading_dates", [])  # type: ignore[union-attr]
                         },
+                        # M-6: 악재공시 pending 청산 마커 복원(재시작 생존). 구 book(키 부재)=None.
+                        news_exit_pending=(
+                            tuple(str(_c) for _c in rec["news_exit_pending"])
+                            if isinstance(rec.get("news_exit_pending"), list)
+                            else None
+                        ),
                     )
                 except (KeyError, ValueError, TypeError, PositionError) as exc:
                     log.warning(
@@ -2072,13 +2095,56 @@ class ShadowBook:
         else:
             self._persist()  # streak/breach 카운터 영속(재시작 생존)
 
+    def consider_news_invalidation(
+        self,
+        symbol: str,
+        snapshot: PriceSnapshot | None,
+        assessment: DisclosureAssessment | None,
+        *,
+        now: datetime,
+    ) -> None:
+        """S0D M-6: 보유 1건에 악재 공시 즉시청산 판정(DART 신규 공시 결정론 트리거). manage/anticipatory
+        이후 호출 — 스톱/선제손절이 이미 청산했으면 여기 도달 안 함. ``assessment`` = observe 배선측이
+        폴 간격 게이팅(NewsDisclosureMonitor)으로 DART 를 호출해 얻은 결과(None=미폴/폴실패/미매핑 =
+        **절대 발동 안 함** — tri-state honest).
+
+        발동(invalidated) → **NEWS_INVALIDATION** 완전청산(관측가 체결·spread-aware slippage)·
+        EXIT_SIGNAL payload 에 악재 news_categories 기록(trade_events). **unpriced 발동**(공시 체크는
+        시세 무관이나 청산 집행은 priced 필요) → ``news_exit_pending`` durable 마커만 세우고 다음
+        priced 패스가 flush(재시작 생존 — 악재는 사라지지 않음). 미발동 = no-op."""
+        sp = self.positions.get(symbol)
+        if sp is None:
+            return
+        verdict = evaluate_news_invalidation(assessment, self._news_invalidation_params)
+        if verdict.invalidated and sp.news_exit_pending is None:
+            sp.news_exit_pending = verdict.categories
+            log.warning(
+                "shadow_news_invalidation",
+                extra={"symbol": symbol, "reason": verdict.reason_token,
+                       "categories": list(verdict.categories)},
+            )
+        if sp.news_exit_pending is None:
+            return  # 발동 없음(clean/no_data/no_malaise/disabled) — no-op
+        if snapshot is not None and snapshot.has_finite_price():
+            self._rotate_partition(now)
+            self._force_full_exit(
+                symbol, sp, exit_price=snapshot.price, reason=ExitReason.NEWS_INVALIDATION,
+                now=now, snapshot=snapshot,
+                extra_signal_payload={"news_categories": list(sp.news_exit_pending)},
+            )
+        else:
+            self._persist()  # pending 마커 영속(unpriced — 다음 priced 패스 flush·재시작 생존)
+
     def _force_full_exit(
         self, symbol: str, sp: ShadowPosition, *, exit_price: float, reason: ExitReason, now: datetime,
         snapshot: PriceSnapshot | None = None,
+        extra_signal_payload: dict[str, object] | None = None,
     ) -> None:
         """잔량 전부를 ``exit_price`` 에 강제 완전청산: EXIT_SIGNAL + exit FILL + TRADE_CLOSED + book 제거(D7).
         강제청산(stale flatten·EOD) 공용 — PositionManager 결정 없이 합성하는 청산이라 leg 누적 직접 처리.
-        ``snapshot``(Q2 검수 S3): priced EOD 청산은 라이브 호가로 spread-aware slippage(stale 는 blind None→flat)."""
+        ``snapshot``(Q2 검수 S3): priced EOD 청산은 라이브 호가로 spread-aware slippage(stale 는 blind None→flat).
+        ``extra_signal_payload``(M-6): EXIT_SIGNAL payload 에만 병합하는 사유별 관측 필드(예: news_categories)
+        — 예약 키(symbol/exit_reason/exit_tier/exit_qty/reason)는 덮지 않음(예약 우선)."""
         pos = sp.position
         qty = pos.qty_open
         ts = now.isoformat()
@@ -2095,6 +2161,7 @@ class ShadowBook:
                 trade_id=sp.trade_id,
                 ts=ts,
                 payload={
+                    **(extra_signal_payload or {}),  # M-6: 사유별 관측 필드(예약 키가 아래서 우선)
                     "symbol": symbol, "exit_reason": reason.value, "exit_tier": ExitTier.NONE.value,
                     "exit_qty": qty, "reason": reason.value,
                 },

@@ -15,12 +15,15 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
 
+from engine.shared.utils.logging import get_logger
 from engine.signals.fundamentals.dart_disclosure import (
     DartSeverityParams,
     DisclosureAssessment,
     DisclosureRecord,
     assess_recent_disclosures,
 )
+
+log = get_logger(__name__)
 
 _BASE_URL = "https://opendart.fss.or.kr/api"
 _CORPCODE_URL = f"{_BASE_URL}/corpCode.xml"
@@ -130,9 +133,14 @@ class DartDisclosureProvider:
 
     get_bytes/get_json 주입(httpx 바인딩=라이브, fixture=테스트). 매핑/조회 실패 → None(fail-soft).
 
-    **수명 계약(Codex)**: provider는 scan-run 단위로 생성·폐기(build_*_provider 패턴). bounded retry/cap도
-    그 한 run 내에서만 유효 — cap 소진 후 {} 고정은 '이번 run에서 DART 죽음'을 의미하고, 다음 run은 fresh
-    provider로 재시작. 장기 상주 재사용 금지(그러면 cap 소진이 영구화)."""
+    **수명 계약(M-6 갱신 2026-07-07)**: provider는 **시간-유한(bounded) run 단위**로 생성·폐기.
+    ①scan-run(build_*_provider 패턴) ②observe 세션(M-6 news-invalidation: NewsDisclosureMonitor 가
+    세션당 1회 생성 — corp_code 맵[수MB ZIP]은 세션 캐시가 목적에 부합, 폴마다 재생성=300s 마다
+    재다운로드 낭비라 세션 수명으로 완화). bounded retry/cap 은 그 한 run/세션 내에서만 유효 — cap
+    소진 후 {} 고정은 '이번 run 에서 DART 죽음'을 의미하고, 다음 run(scan)/재기동(observe 는
+    --max-runtime-sec·일일 재기동으로 시간-유한)은 fresh provider 로 재시작. **무기한 상주 재사용은
+    여전히 금지**(cap 소진이 영구화 — 계약의 원 우려). cap 소진 시 get_assessment→None(no_data) =
+    M-6 소비자 발화 0(오청산 방향 아님·단 그 세션 공시 감시 침묵 degrade — 로그로만 표면)."""
 
     # 빈/실패 corp_map은 영구 캐시 금지(Codex MAJOR): 일시 다운로드 실패 한 번이 provider 수명 내내
     # DART를 조용히 죽이는 것 방지. 유효 DART corp_map은 상장사 수천 개 → empty=실패로 취급, 재시도.
@@ -167,6 +175,12 @@ class DartDisclosureProvider:
                 self._corp_map = m
                 return m
         self._corp_map = {}           # 시도 소진 → {} 고정(더는 재다운로드 안 함)
+        # M-6: 침묵 degrade 표면화 — 이 run/세션의 DART 가 죽었음(전 심볼 get_assessment→None).
+        log.warning(
+            "dart_corp_map_unavailable",
+            extra={"attempts": self._map_attempts,
+                   "note": "corp_code map download failed — DART assessments omitted this run"},
+        )
         return self._corp_map
 
     def get_assessment(self, symbol: str, *, bgn_de: str, end_de: str) -> DisclosureAssessment | None:

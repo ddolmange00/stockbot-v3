@@ -43,6 +43,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+import httpx
+
 from engine.activation.activation.activation_engine import ActivationEngine
 from engine.activation.activation.conditions import ActivationParams, build_default_conditions
 from engine.activation.activation.defaults import DEFAULT_CORROBORATION_MAP
@@ -51,6 +53,7 @@ from engine.activation.activation.rvol_band import RvolBandClassifier
 from engine.activation.watch.engine_lens import lens_labels
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.watcher import Watcher, WatcherParams
+from engine.discovery.providers.dart_client import DartDisclosureProvider
 from engine.entry.assembly.signals_assembler import assemble_signals
 from engine.entry.conviction import (
     ContextMultParams,
@@ -108,6 +111,11 @@ from engine.orchestration.runtime.transitions import detect_transitions, state_l
 from engine.position.anticipatory_exit import AnticipatoryParams
 from engine.position.eod_flatten import parse_eod_flatten_params
 from engine.position.models import ManageParams
+from engine.position.news_invalidation import (
+    DEFAULT_NEWS_CHECK_INTERVAL_SEC,
+    NewsDisclosureMonitor,
+    NewsInvalidationParams,
+)
 from engine.risk.kill_switch import read_active
 from engine.risk.risk_engine import RiskParams
 from engine.risk.risk_sizer import SizingParams, classify_market_cap_tier
@@ -253,6 +261,9 @@ class ObserveRuntime:
     conviction_params: ConvictionParams = field(default_factory=ConvictionParams)
     # P3: 컨텍스트 소프트 배수(vol-target x 레짐x전략·클램프) — order_loop 과 단일 소스.
     context_mult_params: ContextMultParams = field(default_factory=ContextMultParams)
+    # M-6(flow/13 S0D): 보유(shadow) 심볼 악재 공시 폴 게이트(DART provider + 심볼당 간격). None =
+    # 비활성(DART_API_KEY 부재/NEWS_INVALIDATION_ENABLED=0) — 공시 체크 없이 관찰(발화 0·byte-identical).
+    news_monitor: NewsDisclosureMonitor | None = None
 
 
 @dataclass(frozen=True)
@@ -506,6 +517,7 @@ def build_observe_runtime(
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
     context_mult_params: ContextMultParams | None = None,
+    news_monitor: NewsDisclosureMonitor | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -581,6 +593,7 @@ def build_observe_runtime(
         conviction_params=conviction_params or ConvictionParams(),
         context_mult_params=context_mult_params or ContextMultParams(),
         trading_calendar=trading_calendar,
+        news_monitor=news_monitor,  # M-6: 보유 심볼 악재 공시 폴 게이트(None=비활성)
     )
 
 
@@ -748,6 +761,7 @@ def observe_once(
                 shadow_book, candidates, entry_evals, snapshots, now or utc_now(),
                 session_open=_shadow_session_open(obs, now or utc_now()),
                 indicators=obs.indicators,  # S0D-D1: 보유 심볼 rvol 산출(선제 손절 거래량 게이트)
+                news_monitor=obs.news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·fail-soft)
             )
         except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
             log.warning("shadow_step_failed", extra={"error": repr(exc)})
@@ -789,6 +803,7 @@ def _run_shadow_step(
     *,
     session_open: bool = True,
     indicators: IndicatorFeed | None = None,
+    news_monitor: NewsDisclosureMonitor | None = None,
 ) -> None:
     """One counterfactual-shadow tick: manage held shadow positions, then open new would_trigger ones.
 
@@ -845,6 +860,12 @@ def _run_shadow_step(
         if sym in shadow_book.positions:
             rvol = indicators.get_rvol(sym, today_volume=snap.volume) if indicators is not None else None
             shadow_book.consider_anticipatory(sym, snap, rvol, now=now)
+        # S0D M-6: 스톱/선제손절이 안 건드린 보유분에 악재 공시 즉시청산 판정. monitor 가 심볼당
+        # NEWS_CHECK_INTERVAL_SEC 간격으로만 DART 폴(미도래/실패 → None = no_data, 발화 없음·fail-soft).
+        if sym in shadow_book.positions and news_monitor is not None:
+            shadow_book.consider_news_invalidation(
+                sym, snap, news_monitor.check(sym, now), now=now
+            )
 
     for sym in list(shadow_book.positions):
         snap = snapshots.get(sym)
@@ -852,6 +873,19 @@ def _run_shadow_step(
             _guard(sym, lambda sym=sym, snap=snap: _manage_then_anticipatory(sym, snap))
         else:
             _guard(sym, lambda sym=sym: shadow_book.consider_stale(sym, now=now))
+            # M-6: 공시 체크는 시세와 무관(blind 틱에도 폴 가능). 발동해도 청산 집행은 priced 필요 —
+            # verdict 는 news_exit_pending(durable)으로 유지돼 다음 priced 패스가 flush. stale-flatten
+            # 이 이 패스에 청산했으면(positions 에서 빠짐) no-op.
+            if news_monitor is not None and sym in shadow_book.positions:
+                _guard(
+                    sym,
+                    lambda sym=sym: shadow_book.consider_news_invalidation(
+                        sym, None, news_monitor.check(sym, now), now=now
+                    ),
+                )
+    # M-6: 보유 이탈 심볼의 폴 앵커 정리(장기 세션 메모리 누수 방지).
+    if news_monitor is not None:
+        news_monitor.prune(set(shadow_book.positions))
     # 2) pending resting-limit fills/reaps (order_loop resting-LIMIT mirror) — evaluate BEFORE new arms so
     #    a pullback that fills this pass frees no slot for a new arm mid-pass (committed count is stable).
     #    Always call (even on a None/gap snapshot): the stale-timeout reap is price-INDEPENDENT, so a
@@ -1658,6 +1692,39 @@ def main(argv: list[str] | None = None) -> None:
         )
     if quote_stack is not None:
         log.info("quote_split_active", extra={"quote": quote_stack.redacted()})
+    # S0D M-6: 보유(shadow) 심볼 악재 공시 즉시청산 — DART provider 를 **observe 세션 수명 1회** 생성.
+    # dart_client 수명 계약(scan-run 단위) 완화 근거: ①corp_code 맵(수MB ZIP)은 세션 캐시가 목적에 부합
+    # (폴마다 재생성 = 300s 마다 재다운로드) ②계약의 우려(_MAX_MAP_ATTEMPTS cap 소진 영구화)는 observe
+    # 세션이 시간-유한(--max-runtime-sec/일일 재기동)이라 "한 세션 내 소진"으로 bounded — scan-run 과
+    # 같은 의미론(윈도우만 김) ③cap 소진 시 get_assessment→None→no_data(발화 0) = 오청산 방향 아님.
+    # DART_API_KEY 는 분석키(KIS-scope 아님 — security.md: discord/trader 어느 프로세스든 허용) —
+    # 부재 시 공시 체크 비활성(honest log·관찰은 계속).
+    news_monitor: NewsDisclosureMonitor | None = None
+    if settings.get_bool("NEWS_INVALIDATION_ENABLED", True):
+        _dart_key = settings.get("DART_API_KEY", "") or ""
+        if _dart_key:
+
+            def _dart_get_bytes(url: str, params: dict[str, str]) -> bytes:
+                return httpx.get(url, params=params, timeout=30.0).content
+
+            def _dart_get_json(url: str, params: dict[str, str]) -> dict:
+                return httpx.get(url, params=params, timeout=30.0).json()
+
+            news_monitor = NewsDisclosureMonitor(
+                provider=DartDisclosureProvider(
+                    _dart_key, get_bytes=_dart_get_bytes, get_json=_dart_get_json
+                ),
+                # 당일(KST) 윈도우 — 보유 중 "신규" 공시만(과거분은 스캔 disclosure_block 필터 소비).
+                kst_date_fn=lambda _now: market_trading_date("KR", _now).replace("-", ""),
+                interval_sec=settings.get_float(
+                    "NEWS_CHECK_INTERVAL_SEC", DEFAULT_NEWS_CHECK_INTERVAL_SEC
+                ),
+            )
+        else:
+            log.info(
+                "news_invalidation_disabled",
+                extra={"reason": "DART_API_KEY absent — 보유 공시 체크 비활성(관찰은 계속)"},
+            )
     obs = build_observe_runtime(
         runtime,
         finding_sink=lambda rec: append_dated_jsonl(reconcile_log, rec),  # D4 날짜파티션(at_utc 자기-라우팅)
@@ -1687,6 +1754,8 @@ def main(argv: list[str] | None = None) -> None:
         conviction_params=load_conviction_params(settings),
         # P3: 컨텍스트 소프트 배수 env.
         context_mult_params=load_context_mult_params(settings),
+        # S0D M-6: 보유 심볼 악재 공시 폴 게이트(위에서 구성 — None=비활성).
+        news_monitor=news_monitor,
     )
 
     # AC-4 adaptive poll scheduler (held across passes). The budget is max CANDIDATE *snapshots* per
@@ -1850,6 +1919,13 @@ def main(argv: list[str] | None = None) -> None:
             enabled=settings.get_bool("ANTICIPATORY_EXIT_ENABLED", True),
             confirm_polls=settings.get_int("ANTICIPATORY_CONFIRM_POLLS", AnticipatoryParams().confirm_polls),
             rvol_min=settings.get_float("ANTICIPATORY_RVOL_MIN", AnticipatoryParams().rvol_min),
+        ),
+        # S0D M-6: 보유 중 악재 공시 즉시청산 게이트(폴 자체는 news_monitor 가 간격 제어). 기본 =
+        # 화이트리스트 매칭 발화(warn 등급 유증/감자 포함 — [E4] 스펙); BLOCK_GRADE_ONLY=1 이면 block
+        # 등급(상폐/횡령/감사거절/부도/거래정지)만으로 보수 축소.
+        news_invalidation_params=NewsInvalidationParams(
+            enabled=settings.get_bool("NEWS_INVALIDATION_ENABLED", True),
+            require_block_grade=settings.get_bool("NEWS_INVALIDATION_BLOCK_GRADE_ONLY", False),
         ),
         # S0D-D3/P0-2: 사다리 배분(TRANCHE_SPLIT 60/40·비증가)·앞당김 rvol·구조 버퍼(STOP_BUFFER_ATR
         # SAME env — sizing 과 단일소스). 사다리는 sizing_params 주입(=nominal equity) 시만 조립됨.

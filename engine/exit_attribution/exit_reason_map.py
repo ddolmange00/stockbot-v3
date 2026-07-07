@@ -96,6 +96,13 @@ def map_exit_reason(
     if position_manager_reason == "time_stop":
         return ExitClassification(ExitReason.TIME_STOP, ExitTier.FINAL)
 
+    # M-6 news-invalidation: 보유 중 DART 악재공시 → 즉시 전량 청산(FINAL leg·override 축).
+    # ⚠️ shadow 경로(shadow_lifecycle.consider_news_invalidation)는 typed ExitReason 으로 직접
+    # _force_full_exit(ANTICIPATORY_STOP 동형)라 이 매핑을 경유하지 않는다 — 이 행은 live 배선
+    # (order_loop, S0D M-6 잔여) 이 reason 문자열 경로로 올 때 UNKNOWN 오분류를 막는 어휘 등록.
+    if position_manager_reason == "news_invalidation":
+        return ExitClassification(ExitReason.NEWS_INVALIDATION, ExitTier.FINAL)
+
     # 모르는 reason — 발명하지 않고 honest UNKNOWN(research: setup edge 오염 방지 위해 cohort 제외 사유).
     return ExitClassification(ExitReason.UNKNOWN_RECONCILED_EXIT, ExitTier.NONE)
 
