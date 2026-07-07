@@ -39,7 +39,7 @@
 - [x] L-5 Value Area (`9fecceb`+`ebe3d2d`): `compute_value_area`(POC 동률 중앙근접·70% 2-bin 확장) → `vp_poc/vah/val`(all-or-nothing). `_build_vap_histogram` SSOT 추출 = pre-refactor 교차 실행으로 byte-identity 실증 + 하드 스냅샷 가드.
   - ✅ 검수 1기: 공식 정합·VA 알고리즘·look-ahead·가드 3종 전부 SOUND, MINOR 2건 정합 수정 후 병합(pytest 6345·ruff clean). 소비자 = L-6/T-1(슬라이스 C 진행 중).
 - [x] L-6 멀티TF 병합기 (`6e86ca9`): `engine/strategy/level_map.py` `build_level_map` — **영속 KeyLevels 스칼라 24소스로부터의 순수 함수**(계약 list 필드 없음·결정론·TF가중 주3.0/일2.0/MA·패턴1.5/피보·intraday1.0·다양성 보너스·0.5ATR greedy 존 병합·limit_up=hard_ceiling 별도). `level_confluence` 재사용 불가 판정(메타 운반 불가) — 동형 규율 신규. **LEVELMAP_* env = 정직 미배선 확정**(`6cbeed0` — 프로덕션 소비자가 scanner 단독[Settings 부재]·검수 grep 재확인 → dead-config 회피, default SSOT+드리프트 가드. 트레이더 소비자 생기면[P6-4/5 live ladder] 그때 배선). 잔여: F5 셔플 테스트 강화(MINOR).
-- [ ] L-7 KR 하드 오버레이 **부분**: 상한가 hard_ceiling ✅(L-6 내). 정적 VI ±10% 레벨·라운드넘버 = 잔여(X-3 VI 게이트와 함께).
+- [x] L-7 KR 하드 오버레이 (`f7268fe`): 상한가 hard_ceiling(L-6) + **정적 VI 상방 트리거가**(`LevelMap.vi_static_up = prior_close×1.10`) — limit_up 역산은 probe 실측 오차(~4틱·49% mismatch)로 REJECT, `KeyLevels.prior_close` 원본 운반(limit_up producer가 기보유·additive-optional). 라운드넘버 = 합의 약함(관통 빈번) → 의도적 미구현(E1 근거 lock). 트레이더 소비(진입 시 VI 벽 인지)는 P6-4/5 귀속.
 - 재사용: `_swings.py`·`level_confluence.py`·`htf_support.py`(레퍼런스 패턴)·`overhead_supply.py`·`anchored_vwap`·`limit_up.py`. 분봉 멀티데이 저장층(4H/1H)은 데이터-게이트로 후순위 유지.
 
 ## 3. Phase 2 — 익절/목표 산출 고도화 + RR 게이트
@@ -70,7 +70,7 @@
 - [x] X-3 VI 게이트 1부 (`78fb8d8`+`197d7b9`): `PriceSnapshot.vi_active`(inquire-price 기존 payload의 vi_cls_code/ovtm — **추가 API 콜 0**·probe 정합·None fail-open) → VI 중 진입 PAUSE + 재개 후 60s 보류(ViResumeTracker·prune). shadow==live 같은 순수함수·env SSOT. ✅ 검수 MERGE OK(파서 시맨틱·entry-only·fail-open 실증)·병합. 잔여: 상방 VI→chase 강등(2부·X-2와 함께).
 - [x] X-4 reap 강화 부분 (`672257e`): VOLUME_GONE(rvol<1.0 건조·fail-open) shadow pending/plan 양 사이트 배선. **SUPPORT_LOST = primitive만**(장중-터치 취소는 resting BUY 체결모델상 기대수익 상방편향 — fill-before-stop 논거 검수 CONFIRMED) → **종가 확정판 M-8 귀속**. live reap 사이트는 L3(probe-gated) 귀속.
 - [x] X-5 점심 소프트 억제 (`6cbeed0`+docstring 정밀화): breakout-family IMMEDIATE→QUEUE 강등(11:30-13:00 KST 반개구간·`is_in_kr_window` SSOT·env LUNCH_SUPPRESS_* fail-loud·off/now-None=byte-불변). ✅ 검수 MERGE-OK(MINOR=docstring 과잉단정 정정 — 멀티타입 겸유 후보는 reclaim 라우팅이어도 억제, 의도). EOD 규칙은 기존 eod_flatten 기실재.
-- [ ] X-6 probe 진입: breakout 계열 분할(정찰→확인 후 증량) — M-4 피라미딩 수학과 동일 SSOT.
+- [x] X-6 probe 진입 — **M-4로 충족 판정**(`f7268fe` ⑤ 재평가): E3 §2-1의 base=100%/Add=halving 프로토콜이 M-4 트리거·크기·깊이·1R 불변과 정확 일치. "축소 첫 진입"(구 ENTER_SMALL)은 owner가 P2에서 의도 폐기 — 잔여 스코프 0.
 
 ## 6. 실행 규율
 
