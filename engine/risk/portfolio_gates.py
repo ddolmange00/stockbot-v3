@@ -143,3 +143,56 @@ def stale_danger_zone(
     if last is None or not math.isfinite(last):
         return False
     return current_stop < last <= current_stop + proximity_r * per_share_risk
+
+
+def symbol_committed_notional_krw(
+    position_marks: Iterable[tuple[float | None, float, int]],
+    resting_notionals: Iterable[tuple[float, int]],
+) -> float:
+    """③-b 종목 합산 노출: 한 심볼의 book 약정 notional 합(shadow·live 공통 계산식).
+
+    두 입력을 나눠 받는다 — 호출측 어댑터가 이 심볼로 필터링해 조립한다(portfolio_gates 규약: 집계 자체가
+    아닌 **합산식**만 공통화·상위 타입 import 0):
+
+    - ``position_marks`` = 보유 포지션 시가평가 = ``(last_seen, entry, qty_open)`` 리스트. 각 포지션은
+      ``last_seen`` 이 유한하면 그것으로 mark, 부재/비유한이면 ``entry`` 폴백(``_entry_risk_gate_blocked``
+      gross 규약·live compute_gross_exposure snap→last→avg 사다리의 shadow 2단 근사와 동형). ``notional
+      += px * qty``.
+    - ``resting_notionals`` = 확정가 약정 = ``(price, qty)`` 리스트 = 무장 resting limit(limit_price*qty)
+      + 사다리 미체결 leg(trigger_price*qty). 폴백 불요(가격이 곧 약정가).
+
+    positions 에 이미 잡힌 심볼의 plan 은 그 leg1 notional 을 position 이 담으므로 pending leg(미체결)만
+    가산(gross 이중계상 방지) — 이 dedup 은 호출측이 pending_legs() 만 넘겨 보장한다.
+    """
+    total = 0.0
+    for last_seen, entry, qty in position_marks:
+        px = last_seen if last_seen is not None and math.isfinite(last_seen) else entry
+        total += px * qty
+    for price, qty in resting_notionals:
+        total += price * qty
+    return total
+
+
+def symbol_notional_cap_breached(
+    committed_krw: float,
+    new_leg_notional_krw: float,
+    equity_krw: float,
+    cap_pct: float,
+) -> bool:
+    """③-b 종목 합산 노출 cap 위반 판정: ``committed + new_leg > equity * cap_pct/100`` 이면 True(진입 REJECT).
+
+    cap = 단일-포지션 notional cap(``max_position_pct``)을 **종목 합산**에 재적용 — 같은 종목 다수 setup
+    이 한 이름에 과집중하지 않게(신규 매직넘버 0·기존 상수 재사용). shadow·live 공통 판정식.
+
+    판정 불가(no-op·False): equity 비유한/<=0 (cap 소스 부재 → inert·honest·live account_equity<=0 동형) ·
+    new_leg_notional 비유한(fail-open·상위 sizer 소관). committed 은 위 ``symbol_committed_notional_krw`` 산출
+    (유한). 비교 방향은 gross_exposure_breached 와 동일(``>``). cap 결합은 ``equity * (cap_pct/100)`` — 원
+    shadow 인라인식(``eq * cap_frac``)과 부동소수점 결합 순서 동일(byte-identity·경계 판정 보존).
+    """
+    if not math.isfinite(equity_krw) or equity_krw <= 0.0:
+        return False
+    if not math.isfinite(new_leg_notional_krw):
+        return False
+    cap_krw = equity_krw * (cap_pct / 100.0)
+    projected = committed_krw + new_leg_notional_krw
+    return projected > cap_krw
