@@ -23,6 +23,7 @@ from itertools import pairwise
 # engine.position.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
 from engine.position.models import ManageParams
 from engine.shared.contracts.candidate_schema import PLAYBOOKS, THESIS_TYPES
+from engine.shared.contracts.strategy_catalog import STRATEGY_CATALOG
 
 _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 
@@ -254,6 +255,20 @@ if set(_BY_PLAYBOOK) != PLAYBOOKS:
     raise ValueError(
         f"strategy registry does not cover all playbooks: "
         f"missing={sorted(PLAYBOOKS - set(_BY_PLAYBOOK))}"
+    )
+
+# 배선 ①(2026-07-07): 전략 정체성(strategy_id ↔ playbooks)의 SSOT 는 strategy_catalog 다. 이 policy
+# 레지스트리는 카탈로그 행마다 정책 필드(manage/stop/eod/...)를 얹는 overlay 이며, 정체성은 카탈로그와
+# **정확히 일치**해야 한다(중복 0 의 집행). 한쪽만 편집하면 여기서 fail-loud → 전략 추가/변경은 카탈로그
+# 1행 + 이 레지스트리 정책 행이 same-commit 으로 동기화되도록 강제(정체성 어휘 파생·정책 값은 분리 유지).
+_CATALOG_IDENTITY: dict[str, tuple[str, ...]] = {r.strategy_id: r.playbooks for r in STRATEGY_CATALOG}
+_REGISTRY_IDENTITY: dict[str, tuple[str, ...]] = {s.strategy_id: s.playbooks for s in STRATEGY_REGISTRY}
+if _REGISTRY_IDENTITY != _CATALOG_IDENTITY:
+    raise ValueError(
+        "strategy_spec identity diverges from strategy_catalog (배선 ① SSOT): "
+        f"registry_only={sorted(set(_REGISTRY_IDENTITY) - set(_CATALOG_IDENTITY))} "
+        f"catalog_only={sorted(set(_CATALOG_IDENTITY) - set(_REGISTRY_IDENTITY))} "
+        f"playbook_mismatch={sorted(k for k in _REGISTRY_IDENTITY.keys() & _CATALOG_IDENTITY.keys() if _REGISTRY_IDENTITY[k] != _CATALOG_IDENTITY[k])}"
     )
 
 

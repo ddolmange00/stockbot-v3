@@ -26,6 +26,7 @@ from engine.ranking.quality_reversal_cohort import (
 from engine.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
 from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from engine.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
+from engine.shared.contracts.strategy_catalog import derive_ranker_granted_playbooks
 from engine.shared.utils.logging import get_logger
 from engine.signals.enrich.fundamentals import (
     TAG_FUND_QUALITY_STRONG,
@@ -150,7 +151,9 @@ _PATTERN_TARGET_MIN_KEYS = frozenset({"pattern_target"})
 # (allowed_playbooks)은 **vote 합류(_merge) 후 랭커만** cross-vote 복합 자격으로 부여할 수 있다. 이 grant
 # 는 engine emits_playbooks 표면이 아니므로 firewall 이 `_RANKER_GRANTED_PLAYBOOKS` 로 별도 핀한다
 # (test_entry_authority_firewall — 변경 시 same-commit 편집 강제 = diff 가시화).
-_RANKER_GRANTED_PLAYBOOKS: frozenset[str] = frozenset({"EVENT_CONTINUATION"})
+# 배선 ①(2026-07-07): 이 집합은 이제 strategy_catalog 의 producer=="ranker" 행에서 파생된다(전략 추가 =
+# 카탈로그 1행). 값은 파생 이전 리터럴 {"EVENT_CONTINUATION"} 과 byte-identical(test_strategy_catalog 박제).
+_RANKER_GRANTED_PLAYBOOKS: frozenset[str] = derive_ranker_granted_playbooks()
 # 형상 태그(breakout_volume.gap_up_continuation_engine — 감지 시에만 emit) · 부정공시 hard-block 플래그
 # (candidate_schema.RISK_FLAGS · enrich/fundamentals). 문자열은 1차 출처에서 확정(원칙 A).
 _TAG_GAP_UP_CONTINUATION = "GAP_UP_CONTINUATION_DETECTED"

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from engine.shared.contracts.strategy_catalog import derive_playbook_order
 from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -66,17 +67,9 @@ if frozenset(CANDIDATE_TYPE_ORDER) != CANDIDATE_TYPES:
 # 단일 출처: ranker가 allowed_playbooks를 이 순서로 정렬한다. ⚠️ 이 순서는 "측정된 우선순위
 # (알파)"가 아니라 스키마 enumeration 순서를 고정한 결정론 장치다(원칙 G — 측정 전 가중 금지;
 # 우선순위 자체의 forward edge는 별도 측정 대상).
-PLAYBOOK_ORDER: tuple[str, ...] = (
-    "INTRADAY_ORB",
-    "INTRADAY_VWAP_RECLAIM",
-    "INTRADAY_PULLBACK_RETEST",
-    "INTRADAY_MOMENTUM_CHASE",
-    "SWING_BREAKOUT",
-    "SWING_PULLBACK_BUY",
-    "SWING_TREND_FOLLOW",
-    "EVENT_GAP_FILL",
-    "EVENT_CONTINUATION",
-)
+# 배선 ①(2026-07-07): 이 tuple 은 이제 strategy_catalog 에서 파생된다(전략 1개 추가 = 카탈로그 1행 →
+# vocabulary 자동 재파생). 값·순서는 파생 이전 리터럴과 byte-identical(test_strategy_catalog 가 박제).
+PLAYBOOK_ORDER: tuple[str, ...] = derive_playbook_order()
 PLAYBOOKS = frozenset(PLAYBOOK_ORDER)
 
 ACTIVATION_CONDITIONS = frozenset({

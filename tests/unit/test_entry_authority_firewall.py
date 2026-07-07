@@ -40,6 +40,10 @@ from engine.activation.watch.watcher import _PLAYBOOK_SPEC
 from engine.orchestration.engine_registry import ENGINE_REGISTRY, EngineRole
 from engine.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
 from engine.shared.contracts.candidate_schema import PLAYBOOKS
+from engine.shared.contracts.strategy_catalog import (
+    derive_engine_producer_playbooks,
+    derive_ranker_granted_playbooks,
+)
 
 # The entry-authority surface engines may grant today (a new entry behavior = a deliberate edit).
 _PINNED_ENGINE_PLAYBOOKS = frozenset(
@@ -85,6 +89,17 @@ def test_engine_playbook_vocabulary_pinned() -> None:
     silent capability gained by a new engine.
     """
     assert _engine_playbooks() == _PINNED_ENGINE_PLAYBOOKS
+
+
+def test_engine_playbook_pin_agrees_with_catalog() -> None:
+    """배선 ①: the LITERAL engine-emit pin (safety brake — kept explicit, NOT derived) must AGREE
+    with the catalog's engine-producer partition. The engine-emitted vocabulary is declared
+    independently per detector in engine_registry, so this equality is a real cross-check (a strategy
+    added to the catalog as producer=="engine" without a matching engine emit, or vice versa, fails
+    here). Deriving the pin instead would make the brake a tautology — so it stays a literal that we
+    only ASSERT against the catalog."""
+    assert derive_engine_producer_playbooks() == _PINNED_ENGINE_PLAYBOOKS
+    assert _engine_playbooks() == derive_engine_producer_playbooks()
 
 
 def test_authority_engine_set_is_pinned() -> None:
@@ -140,6 +155,13 @@ _PINNED_RANKER_PLAYBOOKS = frozenset({"EVENT_CONTINUATION"})
 def test_ranker_granted_playbooks_pinned() -> None:
     """Pin the SET of playbooks the ranker may grant via a cross-vote composite gate."""
     assert _RANKER_GRANTED_PLAYBOOKS == _PINNED_RANKER_PLAYBOOKS
+
+
+def test_ranker_pin_agrees_with_catalog() -> None:
+    """배선 ①: the LITERAL ranker-grant pin (safety brake — kept explicit) must AGREE with the
+    catalog's ranker-producer partition. The pin stays a literal (deriving it would make the
+    same-commit-edit brake a tautology); we only assert it matches the catalog SSOT."""
+    assert derive_ranker_granted_playbooks() == _PINNED_RANKER_PLAYBOOKS
 
 
 def test_ranker_granted_playbooks_executable_by_trader() -> None:
