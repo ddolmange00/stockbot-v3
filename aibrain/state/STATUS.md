@@ -10,15 +10,16 @@ memory feedback-pro-trader-dynamic-20260707) → 리서치 6축(외부 4+내부 
 `flow/13_strategies/S0D_dynamic_plan/plan/02_dynamic_trading_program.md`→슬라이스마다 구현(opus·worktree)→
 검수 1기(v3-safety/code-reviewer)→적발 수정→ff/merge→박제 사이클. **완료·병합**: P0 손절구조화(stop_source
 9전략·buffer 0.4 SSOT·min-floor·MAX_STOP_PCT 게이트 — S1 결함[손절폭 22~44%→R 임계 도달불가] 제거)·
-P1 레벨맵(L1 주봉/L2 MA/L3 피보[네임스페이스 격리 — plain S/R 오염 검수적발·수정]·L4 measured-move 9패턴·
-L5 Value Area·L6 build_level_map 24소스 순수병합기)·P2(T-1 target 재설계=진입앵커 소스충돌 해소·T-3 MIN_RR
-게이트)·P3(M-3 giveback·M-4 피라미딩 shadow[1R 불변 수학·live no-op]·M-6 NEWS_INVALIDATION[DART 폴링→shadow
-청산]·M-7 time-stop 배선)·P4 1부(X-1 RVOL floor·X-3 VI 게이트[추가 API 콜 0]). **진행 중**: X-B(X-2 chase-cap
-R:R 정규화+X-4 reap 강화). **잔여**: M-1 BE 재교정·M-2 트레일 확장(데이터 배관)·M-5 물타기 확장·M-8 종가확정·
-M-9 부분손절·T-2 사다리·T-4 커버리지·X-5/X-6·LEVELMAP env 로더·L-7 VI 레벨·live 배선 3종(pyramid/news/
-time-stop bars_held — P6-4/5 order-path 검수 필수). 전체 pytest exit 0(6481+)·ruff clean 유지. 봇 재시작 시
-신 코드 적용(현재 stale 인메모리 counterfactual observe 지속 중). ⚠️별도: skeleton→main 승격은 ff 가능
-확정(owner 게이트 대기).
+P1 레벨맵(L1 주봉/L2 MA/L3 피보[네임스페이스 격리]·L4 measured-move 9패턴·L5 Value Area·L6 24소스 병합기)·
+P2(T-1 target 재설계·T-3 MIN_RR 게이트·T-2 부분[R-사다리 기실재·잔여=target-앵커 TP1 진행 중])·
+P3 **전항목 완료**(M-1 BE노브·M-2 Chandelier 트레일[20k fuzz]·M-3 giveback·M-4 피라미딩[1R 불변]·
+M-5 계획물타기 확장[breakout 리테스트 사다리]·M-6 NEWS_INVALIDATION·M-7 time-stop·M-8 종가확정 이탈·
+M-9 부분손절[기본 off 노브])·P4(X-1 RVOL·X-2 chase R:R 정규화·X-3 VI 게이트·X-4 reap 강화·X-5 점심 억제).
+슬라이스 11개 전부 검수 1기(F1 plain-S/R 오염 등 실결함 적발→수정 포함)·병합·pytest exit 0(6675+)·ruff clean.
+**잔여(소형)**: T-2 target-앵커 TP1(진행 중)·T-4 커버리지(owner)·X-6 probe 재평가·L-7 VI 레벨·
+live 배선 3종(pyramid/news/time-stop — P6-4/5 order-path 검수 필수)·trail_basis 스탬프(창의 후보).
+봇 재시작 시 신 코드 적용(현재 stale 인메모리 counterfactual observe 지속 중). ⚠️별도: skeleton→main 승격
+ff 가능 확정(owner 게이트 대기).
 ─────────────────────────────────────────
 **[직전: 2026-07-06 /loop 총력 캠페인 ✅ — R3~R7 완주·R8 이론골격·F-등록부 대소진 (Fable 지휘·Opus 구현 3티어)]**
 owner 지시("남는거 없이 전부·이론 정교 조사로 수치·R8/전 F 목표") → 조사 6기+구현 6기+검수 4기 오케스트레이션.
