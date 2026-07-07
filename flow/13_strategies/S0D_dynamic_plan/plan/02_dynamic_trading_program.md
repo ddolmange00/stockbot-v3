@@ -45,7 +45,7 @@
 ## 3. Phase 2 — 익절/목표 산출 고도화 + RR 게이트
 
 - [x] T-1 target 소스 재설계 (`0a60556`): `_scenario_target` → level_map 기반(entry+0.25ATR 위 최근접 존·24소스·자기참조 배제). 신고가=트레일 모드 None(honest·docstring 명시). limit_up 클램프·degenerate 가드 보존(검수 실행 확인). 구 후보 폴백 동등. 채움률 실측 +0~+3(구 후보는 신규 생산자 이전 산출물 — 다음 스캔부터 실효).
-- [~] T-2 익절 사다리 **부분 충족·스코프 재정의**(재평가 `6cbeed0` ④): R-사다리(TP1/TP2 env+전략별 7/9 실값)·R검증(T-3)·트레일 전환(T-1+M-2) = 기실재. **잔여 = target-앵커 TP1 모드**(scenario_target를 manage 경로가 소비 — Position target 동결 배관 + 모드 env, M-2 atr_at_entry 동형) — 좁은 후속 슬라이스.
+- [x] T-2 익절 사다리 완결 (`79f4b76`): R-사다리·R검증·트레일 전환 = 기실재(재평가 확정) + **target-앵커 TP1 모드 신설** — `tp1_price = min(entry+tp1_r×R, target_at_entry)`(env `TP1_ANCHOR`, 기본 r_multiple=byte-불변 그리드 증명·structure_target은 owner A/B 노브). Position.target_at_entry 동결 배관(M-2 동형·live 미스탬프=자동 폴백). ✅ 검수 MERGE-OK(경계 정합·폴백 단일지점·realized-R 왜곡 불가[shadow 체결가=관측가·live exit_price 미소비] 전부 CONFIRMED)·병합. 잔여: live target 스탬프 = P6-4/5.
 - [x] T-3 최소 R:R 게이트 (`abf29fc`): `portfolio_gates.rr_too_low` + RiskEngine `_chk_min_rr`(RR_TOO_LOW·stop_width 직후) + shadow 3사이트 미러(P0 동형 SSOT). target None=면제(트레일 허용). env MIN_RR_DAY 2.0/SWING 3.0 fail-loud. ✅ v3-safety MERGE 승인(entry-only·fail 방향 전분기 실행검증·기존 RR_BELOW_ABSOLUTE_MIN은 라이브 dormant 확인). 잔여: scan-time target vs live entry 미세편차=shadow 관측(fail-open 안전)·진입가 개선 대기 전환은 X-2 귀속.
 - [ ] T-4 시나리오 커버리지: top_n 제한(candidate_writer:112) 재검 — 전 스캔 종목 시나리오 필요성 owner 확인 후 확장.
 
