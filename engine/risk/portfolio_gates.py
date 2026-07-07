@@ -81,6 +81,41 @@ def stop_width_breached(
     return stop_pct > cap
 
 
+def rr_too_low(
+    entry_price: float,
+    stop_price: float | None,
+    target_price: float | None,
+    *,
+    style: str | None,
+    min_rr_day: float,
+    min_rr_swing: float,
+) -> bool:
+    """S0D Phase2 T-3 최소 R:R skip 게이트(order_loop RiskEngine·shadow 공통 판정식).
+
+    ``rr = (target - entry) / (entry - stop)`` 가 sleeve 최소 R:R 미만이면 True(진입 REJECT). sleeve 축 =
+    candidate ``style``(DAY/SWING·candidate_schema.STYLES). ``style`` 미상/기타 = DAY 최소(더 엄격 = unknown
+    이 느슨한 3.0 을 타면 안 됨·stop_width_breached 철학 동형).
+
+    면제(no-op·False): target None (**트레일 모드** — 위에 저항 없는 신고가는 R:R 정의 불가·let winners
+    run·fail-OPEN 의도) · entry <=0/비유한 (분모 불가·_chk_proposal_valid 소관) · stop None/비유한/>=entry
+    (무효 stop — _chk_stop_loss 선행 차단·여기선 음/0 분모) · target 비유한/<=entry (상방 부재·과대표시 소지).
+    이 게이트는 **R:R 과소만** 본다(날조 금지·다른 게이트 침범 금지). target 은 재계산 안 함(호출측이 candidate
+    persisted scenario_target 을 그대로 전달 — 결정론·시점 혼입 차단).
+    """
+    if target_price is None:
+        return False  # 트레일 모드 = 면제(fail-open·명시)
+    if not math.isfinite(entry_price) or entry_price <= 0.0:
+        return False
+    if stop_price is None or not math.isfinite(stop_price) or stop_price >= entry_price:
+        return False
+    if not math.isfinite(target_price) or target_price <= entry_price:
+        return False
+    denom = entry_price - stop_price  # stop < entry 는 위에서 보장 → denom > 0
+    cap = min_rr_swing if style == "SWING" else min_rr_day
+    rr = (target_price - entry_price) / denom
+    return rr < cap
+
+
 def max_positions_reached(open_count: int, limit: int) -> bool:
     """동시 보유 포지션 수 상한 도달 판정. ``open_count >= limit`` (RiskEngine·shadow 공통식).
 

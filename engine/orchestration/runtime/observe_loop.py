@@ -1835,6 +1835,9 @@ def main(argv: list[str] | None = None) -> None:
         # S0D Phase0 P0-4: 손절폭 상한 미러 — order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING).
         max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", RiskParams().max_stop_pct_day),
         max_stop_pct_swing=settings.get_float("MAX_STOP_PCT_SWING", RiskParams().max_stop_pct_swing),
+        # S0D Phase2 T-3: 최소 R:R 미러 — order_loop 과 SAME env(MIN_RR_DAY/MIN_RR_SWING).
+        min_rr_day=settings.get_float("MIN_RR_DAY", RiskParams().min_rr_day),
+        min_rr_swing=settings.get_float("MIN_RR_SWING", RiskParams().min_rr_swing),
         # S01-Q2: 단타 전략 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). order_loop 과 SAME env.
         eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
         # S0D-D1: 선제 손절 게이트(구조 붕괴 확정 시 스톱 前 청산). order_loop 과 SAME env.

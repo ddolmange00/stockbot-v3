@@ -54,6 +54,7 @@ from engine.risk.portfolio_gates import (
     max_positions_reached,
     portfolio_heat_breached,
     risk_flag_blocked,
+    rr_too_low,
     stale_danger_zone,
     stop_width_breached,
     unrealized_mark_krw,
@@ -316,6 +317,8 @@ class ShadowBook:
         portfolio_heat_limit_pct: float | None = None,
         max_stop_pct_day: float | None = None,
         max_stop_pct_swing: float | None = None,
+        min_rr_day: float | None = None,
+        min_rr_swing: float | None = None,
         eod_flatten_params: EodFlattenParams | None = None,
         anticipatory_params: AnticipatoryParams | None = None,
         ladder_params: LadderParams | None = None,
@@ -412,6 +415,10 @@ class ShadowBook:
         self._max_stop_pct_swing = (
             _rp.max_stop_pct_swing if max_stop_pct_swing is None else float(max_stop_pct_swing)
         )
+        # S0D Phase2 T-3 미러(RiskEngine._chk_min_rr): sleeve 최소 R:R. None=RiskParams default(단일
+        # 소스). observe main() 이 order_loop 과 SAME env(MIN_RR_DAY/MIN_RR_SWING) 주입.
+        self._min_rr_day = _rp.min_rr_day if min_rr_day is None else float(min_rr_day)
+        self._min_rr_swing = _rp.min_rr_swing if min_rr_swing is None else float(min_rr_swing)
         for _name, _val in (
             ("daily_loss_limit_pct", self._daily_loss_limit_pct),
             ("cumulative_drawdown_limit_pct", self._cumulative_drawdown_limit_pct),
@@ -427,6 +434,13 @@ class ShadowBook:
         ):
             if not (math.isfinite(_val) and 0.0 < _val < 0.5):
                 raise ValueError(f"{_name} must be finite in (0, 0.5), got {_val!r}")
+        # T-3 최소 R:R 은 (0, 20)(RiskParams.__post_init__ 와 동일 규약).
+        for _name, _val in (
+            ("min_rr_day", self._min_rr_day),
+            ("min_rr_swing", self._min_rr_swing),
+        ):
+            if not (math.isfinite(_val) and 0.0 < _val < 20.0):
+                raise ValueError(f"{_name} must be finite in (0, 20), got {_val!r}")
         # book 자본 회계(게이트 분모): 닫힌 trade 의 D2 net 실현손익 누적. R4-b-1: 진입 게이트는 여기에
         # 보유분 미실현 mark(``_unrealized_mark_krw``·PRICED 포지션만)를 더해 판정(live ``_compute_mtm`` 미러) —
         # 이 누적기 자체는 realized-only(realized book), 미실현은 게이트 평가 시점 시가평가. D7 영속(재시작 생존).
@@ -483,6 +497,24 @@ class ShadowBook:
             cap = self._max_stop_pct_swing if style == "SWING" else self._max_stop_pct_day
             stop_pct = (entry_price - stop_price) / entry_price
             return f"stop_too_wide {stop_pct * 100:.2f}% > {cap * 100:.2f}% (style={style or 'DAY-default'})"
+        return None
+
+    def _min_rr_blocked(
+        self, entry_price: float, stop_price: float | None,
+        target_price: float | None, style: str | None,
+    ) -> str | None:
+        """S0D Phase2 T-3 미러(RiskEngine._chk_min_rr): sleeve 최소 R:R 미달 시 진입 REJECT 사유.
+
+        판정식은 order_loop RiskEngine 과 공통(``portfolio_gates.rr_too_low``·단일 소스). target=None
+        (트레일 모드)·무효 stop/target 은 면제(fail-open). target 은 candidate persisted scenario_target
+        그대로(재계산 금지·결정론). 미달·판정불가면 None(진입 허용)."""
+        if rr_too_low(
+            entry_price, stop_price, target_price, style=style,
+            min_rr_day=self._min_rr_day, min_rr_swing=self._min_rr_swing,
+        ):
+            cap = self._min_rr_swing if style == "SWING" else self._min_rr_day
+            rr = (target_price - entry_price) / (entry_price - stop_price)
+            return f"rr_too_low {rr:.2f} < {cap:.2f} (style={style or 'DAY-default'})"
         return None
 
     def _entry_risk_gate_blocked(
@@ -703,6 +735,12 @@ class ShadowBook:
         if sw_blocked is not None:
             log.info("shadow_entry_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
             return False
+        # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러·체인 순서 = _chk_stop_width 직후). 결정가(arrival)
+        # 기준 R:R 이 sleeve 최소 미달이면 REJECT. target=None(트레일)면 면제.
+        rr_blocked = self._min_rr_blocked(arrival, stop, candidate.scenario_target, candidate.style)
+        if rr_blocked is not None:
+            log.info("shadow_entry_rr_too_low", extra={"symbol": sym, "reason": rr_blocked})
+            return False
         # P0-1: order_loop RiskEngine 진입 게이트 미러(daily-loss/DD/gross/heat). qty 확정 후(gross 는
         # notional·heat 는 R 필요). R2-b: 이번 제안의 리스크 = (arrival-stop)*qty(결정가 기준·live 미러).
         blocked = self._entry_risk_gate_blocked(arrival * qty, (arrival - stop) * qty)
@@ -855,6 +893,11 @@ class ShadowBook:
         if sw_blocked is not None:
             log.info("shadow_arm_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
             return False
+        # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러). 앵커(anchor·정렬 LIMIT = 사이징 기준) 기준 R:R.
+        rr_blocked = self._min_rr_blocked(anchor, stop, candidate.scenario_target, candidate.style)
+        if rr_blocked is not None:
+            log.info("shadow_arm_rr_too_low", extra={"symbol": sym, "reason": rr_blocked})
+            return False
         # P0-1: 진입 게이트는 ARM(약정) 시점에도 적용 — order_loop 이 PULLBACK_LIMIT 제출 전 RiskEngine 을
         # 평가하는 것과 동형(체결(consider_pending)은 이미 낸 주문의 체결이라 재게이트하지 않음·live 동형).
         blocked = self._entry_risk_gate_blocked(anchor * qty, (anchor - stop) * qty)  # R2-b: heat risk
@@ -999,6 +1042,15 @@ class ShadowBook:
         )
         if sw_blocked is not None:
             log.info("shadow_plan_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
+            return False
+        # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러). stop_width 와 동일 basis = leg1(zone_hi·가장 높은
+        # 진입 = 가장 보수 R:R) vs plan_stop. target=None(트레일)면 면제.
+        rr_blocked = self._min_rr_blocked(
+            tranche.legs[0].trigger_price, tranche.plan_stop,
+            candidate.scenario_target, candidate.style,
+        )
+        if rr_blocked is not None:
+            log.info("shadow_plan_rr_too_low", extra={"symbol": sym, "reason": rr_blocked})
             return False
         # 진입 게이트(P0-1): 계획 총 notional/총-R 로 daily/DD/gross/heat 판정(약정 시점 — order_loop 사다리
         # 제출 前 평가). R2-b: 이번 제안의 리스크 = 계획 총-R(모든 leg 의 qty*(trigger-plan_stop) 합).
