@@ -31,9 +31,10 @@
 
 > "종목 하나 → 멀티TF 레벨 존 맵(가격·소스·TF·강도)". research/03 E1 스펙.
 
-- [ ] L-1 주봉 레벨: `aggregate_weekly` 위에 swing high/low 추출 add-on(주봉 저항 신설 — 현재 htf_support가 지지 한 축만). 일봉 N=5·주봉 N=3(확정 스윙만, look-ahead 차단 기존 패턴).
-- [ ] L-2 MA-레벨 엔진: 5/20/60/120/224일 MA 현재값을 동적 S/R로 방출(한국 HTS 표준. breakout_volume 산발 ma20 → 전용 소스로 승격).
-- [ ] L-3 피보나치: 최근 확정 임펄스 스윙 기준 되돌림 38.2/50/61.8 + 확장 127.2/161.8. **confluence 가점 전용**(단독 트리거 금지 — 합의).
+- [x] L-1 주봉 레벨 (`cdd7667`+`2800219`): `weekly_levels.py` — 주봉 swing N=3 확정 스윙, 주봉 저항 신설. KeyLevels `weekly_support/weekly_resistance`.
+- [x] L-2 MA-레벨 엔진 (`cdd7667`+`2800219`): `ma_levels.py` — SMA 5/20/60/120/224·근접 게이트 2×ATR·strict 경계. `ma_support/ma_resistance`.
+- [x] L-3 피보나치 (`cdd7667`+`2800219`): `fibonacci_levels.py` — 임펄스 ≥3×ATR, 되돌림 38.2/50/61.8·확장 127.2/161.8. `fib_support/fib_resistance`.
+  - ✅ 검수 1기(code-reviewer): look-ahead/수학/honest-None SOUND, **F1(S2) 적발** — plain support/resistance 방출이 level_respect arming·support_break veto를 침묵 변경(min-merge가 veto 약화) → **네임스페이스 격리로 수정**(KeyLevels optional 6필드, supply_zone 선례 동형·전용 병합 집합·plain/confluence 비합류 핀 테스트·가드 3종). F2(경계 strict) 동반 수정. 병합 `0c30e41`, 병합 트리 pytest exit 0·ruff clean. **네임스페이스 레벨 소비자 = L-6 병합기(귀속)**.
 - [ ] L-4 패턴 measured-move: 16 detector에 목표 투영 추가(flag=pole·cup=depth·triangle/box=height·더블바텀/iH&S=패턴높이. 확정봉 기준).
 - [ ] L-5 Volume Profile 승격: overhead_supply imputed-VAP → 정식 Value Area 70% 알고리즘(POC/VAH/VAL/HVN. E1 §3 pseudo).
 - [ ] L-6 멀티TF confluence 병합기: 전 소스(주봉+일봉+당일 ORB/VWAP/AVWAP+피보+MA+VP)를 `level_confluence` 확장으로 존 병합(ATR 0.5) + 강도 스코어(터치·최근성 decay·거래량·TF가중{주3.0/일2.0/60m1.3}·소스다양성 — **가중치 전부 env prior, shadow 보정**).
@@ -53,11 +54,11 @@
 
 - [ ] M-1 BE 이동 재교정: **+1R 즉시 BE = premature trap(강한 경고 합의)** → `BE_AT_R`(env, prior **2.0**) 또는 **새 확정 higher-low 후**(구조 우선). 현 arm_breakeven 0.75R 재검(P0로 R이 정상화되면 0.75R 의미 복원 — shadow로 비교).
 - [ ] M-2 트레일 방식 확장: 구조 트레일(확정 스윙로우−버퍼)·Chandelier(22, 3×ATR·코스닥 소형주 5×)·이평(21EMA) — 전략별 선택(env). 전부 monotone-up 강제(기존 raise_only 재사용).
-- [ ] M-3 giveback 청산: MFE 대비 반납률 `GIVEBACK_PCT`(env, prior 30~50%·러너 20%) 도달 시 청산 — "고점 +13%→-7% 반납" 재발 차단의 직접 수리.
+- [x] M-3 giveback 청산 (`0aac925`): manage 분기 3.4 — arm=MFE≥`GIVEBACK_ARM_R`(1.0) ∧ 반납률≥`GIVEBACK_FRAC`(0.4) → FULL_EXIT. v3-safety GO(수학·precedence·live FULL_EXIT 보호 상속 CONFIRMED). ff 병합. 잔여 문서 lock: price<entry 시 gb_frac>1 = 보수 방향(무해).
 - [ ] M-4 피라미딩(불타기) 신설: 트리거=고유 시그널(스윙고 돌파/리테스트 확인, "추가=새 셋업") ∧ 첫 추가 전 BE 확보 가능. 크기=직전의 50%(1.0/0.5/0.25), 최대 3~4단. **총리스크 1R 불변 수학**: `new_stop = 신규평단 − 총1R/총주식수`(E3 §2-2 검증식). 스키마: `PositionAction.ADD` + ManageResult add_qty + Position 불변식(`qty_open<=qty_initial`·raise-only) 확장 — **중간비용, 설계 검수 필수**.
 - [ ] M-5 계획된 물타기(하방 트랜치) 확장: TranchePlan을 눌림 전용 → 조건 충족 시 breakout 계열도(사전 계획·단일 plan_stop·총합≤1R·지지 종가이탈 시 잔여 reap). **충동 추가는 구조 차단 유지**(계획 외 하방 추가 금지 — 정정된 정책의 경계).
 - [ ] M-6 NEWS_INVALIDATION: 관리 루프(consider_manage 전후 seam, AnticipatoryState 패턴 미러)에 보유종목 **DART 신규 공시 + Naver 뉴스 velocity** 폴링 배선. 악재 화이트리스트(유상증자/CB/BW/감자/관리종목/상폐/횡령배임/불성실공시) → 즉시 전량 청산 override. DART provider run-수명 계약 재검토 필요(research/04 §3).
-- [ ] M-7 time-stop 실배선(F12 해소): `compute_time_stop` 호출자 0 → consider_manage 배선(M일 내 +Y R 미달 청산, MFE-gated).
+- [x] M-7 time-stop 실배선 (`0aac925`, F12 부분 해소): manage 분기 7(최하위·선점 없음)·shadow `seen_trading_dates`→bars_held persist round-trip·env 4종. **잔여(귀속 AB-0003)**: live order_loop은 bars_held 미배선(None→구조적 미발동, 진입 세션 앵커 영속 필요한 별도 슬라이스 — restart 방향은 지연=안전 확인).
 - [ ] M-8 레벨 이탈 판정 규율: 종가 확정 > 장중 터치(VI·스탑헌팅 오판 차단), 장중은 `_intraday` 정직표기(기존 패턴 동형).
 - [ ] M-9 부분 손절: 변동성 급증/부분 무효화 시 수량 축소(리스크 예산 고정).
 
