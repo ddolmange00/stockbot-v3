@@ -38,15 +38,15 @@
 - [x] L-4 패턴 measured-move (`51ce6e4`+`ebe3d2d`): KeyLevels `pattern_target`(min 병합·전용 집합 격리). **9패턴 커버**(rect/asc_tri/sym_tri/cup/flag/pennant/double·triple_bottom/iH&S — 공식 검수로 전 패턴 등가 확정, cup 깊이 base 정합 수정), 모멘텀류(52w/squeeze/pocket/surge)=패턴폭 없음 → honest 무방출(트레일 대상). bearish CONTEXT 미방출(정확).
 - [x] L-5 Value Area (`9fecceb`+`ebe3d2d`): `compute_value_area`(POC 동률 중앙근접·70% 2-bin 확장) → `vp_poc/vah/val`(all-or-nothing). `_build_vap_histogram` SSOT 추출 = pre-refactor 교차 실행으로 byte-identity 실증 + 하드 스냅샷 가드.
   - ✅ 검수 1기: 공식 정합·VA 알고리즘·look-ahead·가드 3종 전부 SOUND, MINOR 2건 정합 수정 후 병합(pytest 6345·ruff clean). 소비자 = L-6/T-1(슬라이스 C 진행 중).
-- [ ] L-6 멀티TF confluence 병합기: 전 소스(주봉+일봉+당일 ORB/VWAP/AVWAP+피보+MA+VP)를 `level_confluence` 확장으로 존 병합(ATR 0.5) + 강도 스코어(터치·최근성 decay·거래량·TF가중{주3.0/일2.0/60m1.3}·소스다양성 — **가중치 전부 env prior, shadow 보정**).
-- [ ] L-7 KR 하드 오버레이: 상한가·정적 VI ±10% 지점을 레벨 맵에 명시(매매정지 벽), 전 레벨 `round_to_kr_tick` 스냅.
+- [x] L-6 멀티TF 병합기 (`6e86ca9`): `engine/strategy/level_map.py` `build_level_map` — **영속 KeyLevels 스칼라 24소스로부터의 순수 함수**(계약 list 필드 없음·결정론·TF가중 주3.0/일2.0/MA·패턴1.5/피보·intraday1.0·다양성 보너스·0.5ATR greedy 존 병합·limit_up=hard_ceiling 별도). `level_confluence` 재사용 불가 판정(메타 운반 불가) — 동형 규율 신규. 잔여: LEVELMAP_* env 로더 배선(현재 pure default)·F5 셔플 테스트 강화(MINOR).
+- [ ] L-7 KR 하드 오버레이 **부분**: 상한가 hard_ceiling ✅(L-6 내). 정적 VI ±10% 레벨·라운드넘버 = 잔여(X-3 VI 게이트와 함께).
 - 재사용: `_swings.py`·`level_confluence.py`·`htf_support.py`(레퍼런스 패턴)·`overhead_supply.py`·`anchored_vwap`·`limit_up.py`. 분봉 멀티데이 저장층(4H/1H)은 데이터-게이트로 후순위 유지.
 
 ## 3. Phase 2 — 익절/목표 산출 고도화 + RR 게이트
 
-- [ ] T-1 target 소스 분리 수리(감사 축3): breakout target을 "진입앵커(=저항) 위" **다음** 저항 존·measured-move·피보 확장에서 탐색(현재 소스 충돌로 절반이 None). 신고가(위에 저항 없음) → **트레일 모드 명시**(target=None이 결함 아닌 상태가 되도록 계약 필드화).
+- [x] T-1 target 소스 재설계 (`0a60556`): `_scenario_target` → level_map 기반(entry+0.25ATR 위 최근접 존·24소스·자기참조 배제). 신고가=트레일 모드 None(honest·docstring 명시). limit_up 클램프·degenerate 가드 보존(검수 실행 확인). 구 후보 폴백 동등. 채움률 실측 +0~+3(구 후보는 신규 생산자 이전 산출물 — 다음 스캔부터 실효).
 - [ ] T-2 익절 사다리: 구조 target을 R로 검증해 `50%@target1 + 50% trail` 또는 `33/33/34@1R/2R/3R`(env 선택) — 전략별 manage와 통합.
-- [ ] T-3 최소 R:R 게이트: `MIN_RR`(env, prior DAY 2.0/SWING 3.0) 미달 → skip 또는 **진입가 개선 대기**(resting-limit 전환 — 기존 PULLBACK_LIMIT 재사용). target=None(트레일 모드)은 게이트 면제(fail-open 명시).
+- [x] T-3 최소 R:R 게이트 (`abf29fc`): `portfolio_gates.rr_too_low` + RiskEngine `_chk_min_rr`(RR_TOO_LOW·stop_width 직후) + shadow 3사이트 미러(P0 동형 SSOT). target None=면제(트레일 허용). env MIN_RR_DAY 2.0/SWING 3.0 fail-loud. ✅ v3-safety MERGE 승인(entry-only·fail 방향 전분기 실행검증·기존 RR_BELOW_ABSOLUTE_MIN은 라이브 dormant 확인). 잔여: scan-time target vs live entry 미세편차=shadow 관측(fail-open 안전)·진입가 개선 대기 전환은 X-2 귀속.
 - [ ] T-4 시나리오 커버리지: top_n 제한(candidate_writer:112) 재검 — 전 스캔 종목 시나리오 필요성 owner 확인 후 확장.
 
 ## 4. Phase 3 — 동적 포지션 관리 (액션 풍부화)
