@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from engine.activation.watch.entry_confirm import candidate_is_breakout
 from engine.entry.entry_decider import TriggerIntent
 from engine.entry.limit_reaper import (
     ReapParams,
@@ -101,7 +102,7 @@ from engine.strategy.strategy_spec import (
     resolve_strategy,
     select_primary_playbook,
 )
-from engine.strategy.trade_plan import build_ladder_plan
+from engine.strategy.trade_plan import build_ladder_plan, build_retest_ladder_plan
 
 log = logging.getLogger(__name__)
 
@@ -339,6 +340,7 @@ class ShadowBook:
         news_invalidation_params: NewsInvalidationParams | None = None,
         ladder_params: LadderParams | None = None,
         reap_params: ReapParams | None = None,
+        breakout_ladder_enabled: bool = True,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -405,6 +407,9 @@ class ShadowBook:
         # S0D-D3: 사다리 배분(qty split 60/40·비증가)·앞당김 임계(rvol)·구조 버퍼. observe main 이 env 주입.
         # 사다리는 nominal equity 가 있어야(sizer 주입 경로) 조립된다 — 없으면 inert(legacy sizer-less book).
         self._ladder_params = ladder_params or LadderParams()
+        # S0D M-5: breakout chase-강등 QUEUE 후보의 2-leg 리테스트 사다리 스위치(prior-first 기본 True —
+        # owner 정책 "계획된 물타기 허용"). False = 격리(비 breakout 눌림 사다리는 무영향) — 부진 시 수리용.
+        self._breakout_ladder_enabled = bool(breakout_ladder_enabled)
         # S0D X-4: 대기주문 reap 강화 임계(SUPPORT_LOST 버퍼·VOLUME_GONE rvol floor). None = prior 기본
         # (buffer 0.5%·floor 1.0). observe main 이 env(REAP_*) 주입 — order_loop live reap 사이트와 동일
         # 판정(공유 순수 함수 decide_support_lost/decide_volume_gone). __post_init__ 이 finite 검증.
@@ -1073,16 +1078,102 @@ class ShadowBook:
         )
         if tranche is None:  # degenerate zone / 자금 부족 → 단일 경로 폴백(호출부)
             return False
-        # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러). 사다리는 leg1(zone_hi = 최고가·가장 넓은
-        # stop_pct) vs plan_stop 으로 판정(가장 보수 = 첫 체결 가격 기준). 초과면 사다리 계획 자체 REJECT.
+        return self._finalize_ladder_plan(
+            candidate, snapshot, tranche, primary=primary, now=now, atr=atr,
+            structure_lo=float(zone_lo), track_hi=float(zone_hi), track_lo=float(zone_lo),
+            conviction=conviction,
+        )
+
+    def consider_breakout_retest_plan(
+        self,
+        candidate: CandidateItem,
+        snapshot: PriceSnapshot,
+        *,
+        now: datetime,
+        breakout_trigger: float,
+        atr: float | None = None,
+        conviction: dict | None = None,
+    ) -> bool:
+        """M-5: breakout-family 후보가 X-2 chase-강등으로 QUEUE 됐을 때 2-leg 리테스트 하방 사다리 생성.
+        leg1=breakout_trigger(돌파선 리테스트가)·leg2=support_zone_hi(지지 존 상단)·plan_stop=support_zone_lo
+        - structure_buffer_atrxATR(P0 구조 스톱). True=생성. 대상 아님/degenerate/자금부족/스위치 OFF/게이트
+        차단 → False(호출부는 **단일 진입 안 함** — chase-강등은 리테스트 대기가 유일 진입로). 조립·불변식은
+        ``build_retest_ladder_plan``→``build_tranche_plan`` 위임(눌림 사다리와 동일 anti-martingale·1R 캡).
+
+        게이트는 consider_plan_entry 와 동형(book-full·disclosure·liquidity·strategy·equity·stop-width·min-RR·
+        entry-risk)로 _finalize_ladder_plan 이 공유한다(이원화 0). primary playbook 집합만 다르다(breakout)."""
+        if not self._breakout_ladder_enabled:
+            return False
+        # X-A 파티션 SSOT 재검(defense-in-depth — 라우팅 플래그는 호출부 산출이라 여기서도 검증).
+        if not candidate_is_breakout(candidate):
+            return False
+        sym = candidate.symbol
+        if sym in self.positions or sym in self.pending_limits or sym in self.plans:
+            return False
+        if max_positions_reached(self._committed(), self._max_positions):
+            return False
+        primary = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style) or ""
+        if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):
+            return False
+        if risk_flag_blocked(candidate.risk_flags, "low_liquidity"):
+            log.info("shadow_retest_plan_reject_low_liquidity", extra={"symbol": sym})
+            return False
+        if resolve_strategy(primary) is None:  # 등록 playbook 없는 후보 거부(_open 게이트 동형)
+            return False
+        equity = self._nominal_equity
+        if equity is None or not (math.isfinite(equity) and equity > 0):
+            return False
+        kl = candidate.key_levels
+        zone_hi, zone_lo = kl.support_zone_hi, kl.support_zone_lo
+        if zone_hi is None or zone_lo is None:  # leg2/stop 좌표 부재 → 사다리 불가(단일 QUEUE 유지)
+            return False
+        self._plan_seq_next()
+        plan_id = f"{self._run_id}:{sym}:plan{self._plan_seq}"
+        tranche = build_retest_ladder_plan(
+            plan_id=plan_id, symbol=sym, breakout_trigger=breakout_trigger,
+            support_zone_hi=zone_hi, support_zone_lo=zone_lo, daily_atr=atr,
+            structure_buffer_atr=self._ladder_params.structure_buffer_atr,
+            total_risk_budget_krw=self._risk_budget_krw, account_equity=equity,
+            created_at_utc=now.isoformat(), weights=self._ladder_params.weights,
+            max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
+        )
+        if tranche is None:  # degenerate 좌표(trig<=zone_hi 등) / 자금 부족 → 단일 진입 안 함(호출부)
+            return False
+        # track_hi/lo = 앞당김 침투 판정 좌표 = 두 leg 원가(pre-tick). 리테스트는 leg1=trig·leg2=zone_hi.
+        return self._finalize_ladder_plan(
+            candidate, snapshot, tranche, primary=primary, now=now, atr=atr,
+            structure_lo=float(zone_lo), track_hi=float(breakout_trigger), track_lo=float(zone_hi),
+            conviction=conviction,
+        )
+
+    def _finalize_ladder_plan(
+        self,
+        candidate: CandidateItem,
+        snapshot: PriceSnapshot,
+        tranche: TranchePlan,
+        *,
+        primary: str,
+        now: datetime,
+        atr: float | None,
+        structure_lo: float,
+        track_hi: float,
+        track_lo: float,
+        conviction: dict | None,
+    ) -> bool:
+        """사다리 계획 공통 마감(눌림·리테스트 공유): stop-width·min-RR·entry-risk 게이트 → provenance →
+        ShadowPlan 등록 → 즉시 1틱 평가. 두 사다리는 legs/plan_stop/추적좌표만 다르고 게이트·등록은 동일
+        (이원화 0). track_hi/track_lo = ShadowPlan.zone_hi/zone_lo(앞당김 50% 침투 판정 좌표 = 두 leg 원가)."""
+        sym = candidate.symbol
+        # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러). 사다리는 leg1(최고가·가장 넓은 stop_pct) vs
+        # plan_stop 으로 판정(가장 보수 = 첫 체결 가격 기준). 초과면 사다리 계획 자체 REJECT.
         sw_blocked = self._stop_width_blocked(
             tranche.legs[0].trigger_price, tranche.plan_stop, candidate.style
         )
         if sw_blocked is not None:
             log.info("shadow_plan_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
             return False
-        # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러). stop_width 와 동일 basis = leg1(zone_hi·가장 높은
-        # 진입 = 가장 보수 R:R) vs plan_stop. target=None(트레일)면 면제.
+        # T-3: 최소 R:R(RiskEngine._chk_min_rr 미러). stop_width 와 동일 basis = leg1(가장 높은 진입 =
+        # 가장 보수 R:R) vs plan_stop. target=None(트레일)면 면제.
         rr_blocked = self._min_rr_blocked(
             tranche.legs[0].trigger_price, tranche.plan_stop,
             candidate.scenario_target, candidate.style,
@@ -1099,14 +1190,14 @@ class ShadowBook:
             log.info("shadow_plan_risk_blocked", extra={"symbol": sym, "reason": blocked})
             return False
         prov = self._provenance(candidate)
-        prov["stop_basis"] = f"structure:{primary}"  # 사다리 스톱 = 구조(zone_lo-buffer)
-        prov["structure_lo"] = float(zone_lo)         # 선제손절 기준(진입 동결)
+        prov["stop_basis"] = f"structure:{primary}"  # 사다리 스톱 = 구조(support_zone_lo-buffer)
+        prov["structure_lo"] = structure_lo           # 선제손절 기준(진입 동결)
         prov["daily_atr"] = atr  # M-2 트레일 Chandelier 앵커(leg1 _open 이 스탬프·plan prov D7 왕복 보존)
         if conviction is not None:
             prov["conviction"] = dict(conviction)
         self.plans[sym] = ShadowPlan(
             plan=tranche, provenance=prov, submitted_at=now.isoformat(),
-            zone_hi=float(zone_hi), zone_lo=float(zone_lo),
+            zone_hi=track_hi, zone_lo=track_lo,
         )
         # leg1·leg2 모두 resting PULLBACK_LIMIT — 이 패스에서도 즉시 pullback 체결 여부를 평가(order_loop
         # 이 제출 즉시 reconcile 하는 것과 동형). 앞당김 추적은 leg1 체결 후부터 의미(아래 consider_plan).

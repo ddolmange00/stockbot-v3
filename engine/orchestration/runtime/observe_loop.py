@@ -54,9 +54,11 @@ from engine.activation.watch.engine_lens import lens_labels
 from engine.activation.watch.entry_confirm import (
     EntryConfirmParams,
     ViResumeTracker,
+    candidate_is_breakout,
     evaluate_entry_confirm,
 )
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
+from engine.activation.watch.models import Archetype
 from engine.activation.watch.watcher import Watcher, WatcherParams
 from engine.discovery.providers.dart_client import DartDisclosureProvider
 from engine.entry.assembly.signals_assembler import assemble_signals
@@ -196,6 +198,15 @@ def _finite_or_zero(value: float | None) -> float:
         return 0.0
     fv = float(value)
     return fv if math.isfinite(fv) else 0.0
+
+
+def _finite_pos_or_none(value: float | None) -> float | None:
+    """float value if finite > 0 else None (honest — never fabricate a level from NaN/inf/<=0)."""
+    if value is None:
+        return None
+    fv = float(value)
+    return fv if (math.isfinite(fv) and fv > 0.0) else None
+
 
 _RECONCILE_LOG_NAME = "reconciliation_log.jsonl"
 # P1-1/P1-5: observe's durable critical-alert sink (same basename as the order loop's; both append
@@ -338,6 +349,12 @@ class EntryEvalRow:
     # 값; PASS=None=발화 허용). would_trigger 가 True 여도 이 값이 non-None 이면 이번 틱 진입은 소프트
     # 보류됨(셋업은 WATCH 유지). None = 미평가/PASS. OBSERVE 텔레메트리 + shadow 진입 게이팅 근거.
     entry_confirm_hold: str | None = None
+    # S0D M-5(breakout retest ladder): breakout-family 후보가 X-2 chase-강등으로 QUEUE(리테스트 대기)에
+    # 들어간 틱인가. would_trigger=False 여도(QUEUE ∉ triggering) shadow 는 이 후보를 리테스트 하방
+    # 사다리 경로로 라우팅한다(_shadow_enter_or_plan). breakout_trigger = 돌파선(= leg1 리테스트가).
+    # False/None = 기존 거동(비 breakout·즉시진입·눌림)이라 무영향. OBSERVE 텔레메트리 + shadow 라우팅.
+    breakout_retest_queue: bool = False
+    breakout_trigger: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -357,6 +374,8 @@ class EntryEvalRow:
             "invalidation_skipped": list(self.invalidation_skipped),
             "structure_stop": self.structure_stop,  # S0D-D0 telemetry(FINDING-2)
             "entry_confirm_hold": self.entry_confirm_hold,  # S0D X-A: 발화 틱 보류 사유
+            "breakout_retest_queue": self.breakout_retest_queue,  # S0D M-5
+            "breakout_trigger": self.breakout_trigger,  # S0D M-5: 돌파선(leg1)
         }
 
 
@@ -972,7 +991,10 @@ def _run_shadow_step(
     #    경로 skip). 그 외 IMMEDIATE → observed price; PULLBACK_LIMIT → resting limit at the anchor.
     for candidate in candidates if session_open else ():
         ev = entry_evals.get(candidate.symbol)
-        if ev is None or not ev.would_trigger or ev.invalidated:
+        # M-5: breakout-family chase-강등 QUEUE 후보(would_trigger=False)도 리테스트 사다리 경로로 라우팅.
+        # would_trigger 후보(즉시진입/눌림)는 기존대로. 두 경로 다 invalidated veto 는 동일 적용(order_loop
+        # 미러 — 무효화된 후보는 진입/사다리 어느 쪽도 금지).
+        if ev is None or ev.invalidated or not (ev.would_trigger or ev.breakout_retest_queue):
             continue
         snap = snapshots.get(candidate.symbol)
         if snap is not None and snap.has_finite_price():
@@ -994,9 +1016,13 @@ def _shadow_enter_or_plan(
     ev: EntryEvalRow,
     now: datetime,
 ) -> None:
-    """D3: 눌림(zone 유효) 후보는 2-leg 사다리(consider_plan_entry) 우선 — 생성되면 단일 진입 경로 skip.
-    대상 아님/degenerate/자금부족(False)이면 기존 단일 consider_entry 로 폴백(불변). 이렇게 해서 IMPL_SPEC
-    분기표 'zone 유효 눌림 후보 → 사다리 · zone 부재/degenerate → 단일 경로 불변'을 콜사이트에서 강제한다."""
+    """D3/M-5: 사다리 우선 → 안 되면 단일 진입 폴백. 세 경로(콜사이트가 IMPL_SPEC 분기표를 강제):
+      ① 눌림(_LADDER_PLAYBOOKS·zone 유효) → 2-leg 눌림 사다리(consider_plan_entry). 생성되면 단일 skip.
+      ② M-5 breakout chase-강등 QUEUE(ev.breakout_retest_queue) → 2-leg 리테스트 사다리
+         (consider_breakout_retest_plan). 생성되면 단일 skip. **생성 실패해도 단일 진입은 안 함** —
+         chase-강등 후보를 관측가(=chase 가격)에 즉시진입시키는 것은 X-2 취지에 정면 위배(리테스트 대기가
+         유일 진입로). 사다리 미생성 = 이번 틱 진입 없음(다음 틱 재평가·zone/자금 생기면 그때 생성).
+      ③ 그 외(would_trigger IMMEDIATE/PULLBACK) → 기존 단일 consider_entry(불변)."""
     primary = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style) or ""
     conviction = (
         {
@@ -1010,6 +1036,13 @@ def _shadow_enter_or_plan(
         candidate, snap, now=now, atr=ev.atr, conviction=conviction,
     ):
         return  # 사다리 생성 → 단일 경로 비활성(종목당 1 경로)
+    if ev.breakout_retest_queue and ev.breakout_trigger is not None:
+        # M-5: chase-강등 breakout 은 리테스트 사다리로만(생성 성패 무관 단일 진입 금지 — 위 docstring ②).
+        shadow_book.consider_breakout_retest_plan(
+            candidate, snap, now=now, atr=ev.atr,
+            breakout_trigger=ev.breakout_trigger, conviction=conviction,
+        )
+        return
     shadow_book.consider_entry(
         candidate, snap, would_trigger=True, now=now,
         intent=TriggerIntent(ev.trigger_intent), limit_price=ev.limit_price,
@@ -1138,6 +1171,21 @@ def _dry_run_entry(
             candidate.symbol, tier=tier, family=candidate_family(candidate),
             proximity=proximity, now=now_mono, fetch_ok=True,
         )
+    # S0D M-5(breakout retest ladder): breakout-family 후보가 X-2 chase-강등으로 QUEUE 된 틱을 표면화.
+    # 조건 = would_trigger 의 precursors(활성·게이트·미격리·미보류) ∧ intent==QUEUE ∧ **archetype==BREAKOUT**
+    # ∧ breakout-family(X-A 파티션 SSOT) ∧ 유한 trigger_ref. would_trigger 자체는 False(QUEUE ∉ triggering)
+    # 이나, 이 후보는 "돌파했지만 chase 라 즉시진입 금지 → 리테스트 대기"이므로 shadow 는 하방 사다리 경로로
+    # 라우팅(E3 §2-3·§4-3). archetype 체크가 필수인 이유: PULLBACK 의 QUEUE(chase 존 대기)·RECLAIM 은 리테스트
+    # 사다리 대상이 아님 — candidate_types 만 보면 breakout 타입을 겸한 눌림 QUEUE 가 오라우팅된다(latent).
+    # 비 breakout·IMMEDIATE·PULLBACK 는 False → 기존 거동 무영향.
+    _bo_trigger = _finite_pos_or_none(watch.trigger_ref)
+    _breakout_retest_queue = (
+        activation.activated and gate_allowed and disabled_id is None and not _confirm.held
+        and watch.intent is TriggerIntent.QUEUE
+        and watch.archetype is Archetype.BREAKOUT
+        and candidate_is_breakout(candidate)
+        and _bo_trigger is not None
+    )
     return EntryEvalRow(
         symbol=candidate.symbol,
         activation_state=activation.state.value,
@@ -1150,6 +1198,8 @@ def _dry_run_entry(
             activation.activated and triggering and gate_allowed
             and disabled_id is None and not _confirm.held
         ),
+        breakout_retest_queue=_breakout_retest_queue,
+        breakout_trigger=_bo_trigger if _breakout_retest_queue else None,
         entry_confirm_hold=_confirm.outcome.value if _confirm.held else None,
         proximity=proximity,
         tier=tier.value,
@@ -2050,6 +2100,9 @@ def main(argv: list[str] | None = None) -> None:
             ),
             rvol_floor=settings.get_float("REAP_RVOL_FLOOR", ReapParams().rvol_floor),
         ),
+        # S0D M-5: breakout chase-강등 QUEUE 후보의 2-leg 리테스트 사다리 스위치. 기본 True(prior-first·
+        # owner 정책 "계획된 물타기 허용"). False = 격리(비 breakout 눌림 사다리는 무영향).
+        breakout_ladder_enabled=settings.get_bool("BREAKOUT_LADDER_ENABLED", True),
     )
 
     # R7-D1: calm shadow-transition pushes (진입/청산/부분청산/상태변화) → non-blocking Telegram with a

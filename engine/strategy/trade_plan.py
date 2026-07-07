@@ -275,3 +275,63 @@ def build_ladder_plan(
         # (IMMEDIATE 아님). 단일 PULLBACK 경로가 anchor(=zone_hi)에 resting 하던 것을 그대로 대체.
         first_is_immediate=False,
     )
+
+
+def build_retest_ladder_plan(
+    *,
+    plan_id: str,
+    symbol: str,
+    breakout_trigger: float | None,
+    support_zone_hi: float | None,
+    support_zone_lo: float | None,
+    daily_atr: float | None,
+    structure_buffer_atr: float,
+    total_risk_budget_krw: float,
+    account_equity: float,
+    created_at_utc: str,
+    weights: tuple[float, ...] | None,
+    max_position_pct: float = 20.0,
+) -> TranchePlan | None:
+    """M-5 돌파-리테스트 2-leg 하방 사다리(shadow). breakout-family 후보가 X-2 chase-강등으로 QUEUE(리테스트
+    대기)에 들어갔을 때, 단일 진입 대신 사전 확정 하방 사다리를 배치한다(E3 §2-3 계획된 눌림 사다리 프로토콜).
+
+    legs = [1차 breakout_trigger(돌파선 리테스트가), 2차 support_zone_hi(지지 존 상단)] — 둘 다 resting
+    PULLBACK_LIMIT(first_is_immediate=False). plan_stop = support_zone_lo - structure_buffer_atrxATR = P0
+    구조 스톱(지지 존 아래·눌림 사다리와 동일 버퍼). 세 좌표(trigger > zone_hi > zone_lo)가 strictly 내림차순
+    이어야 사다리가 성립한다 — 아니면(돌파선이 지지 아래·존 붕괴·자금 부족) None(honest·단일 QUEUE 유지).
+
+    조립·불변식(가격 strict 내림차순·수량 non-increasing·단일 plan_stop<모든 leg·총합≤1R·notional cap)은
+    ``build_tranche_plan`` 에 위임(눌림 사다리와 동일 기계 강제 재사용 — anti-martingale·1R 캡 SSOT).
+
+    round_to_kr_tick(down): leg 가격을 KR 호가단위로 정렬(shadow 체결가/앵커 일치·눌림 사다리와 동형).
+    plan_stop 은 정렬 안 함(R 분모·<leg 검증만)."""
+    trig = _first_finite(breakout_trigger)
+    hi = _first_finite(support_zone_hi)
+    lo = _first_finite(support_zone_lo)
+    if trig is None or hi is None or lo is None:
+        return None
+    # 세 좌표 pre-tick 순서: 돌파선 > 지지 상단 > 지지 하단(리테스트는 돌파선 아래로 눌려 지지에서 받힘).
+    if not (trig > hi > lo):
+        return None
+    if daily_atr is None or not math.isfinite(daily_atr) or daily_atr <= 0:
+        return None
+    if not (math.isfinite(structure_buffer_atr) and structure_buffer_atr > 0):
+        return None
+    leg1 = float(round_to_kr_tick(trig, "down"))
+    leg2 = float(round_to_kr_tick(hi, "down"))
+    plan_stop = lo - structure_buffer_atr * daily_atr
+    # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
+    if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
+        return None
+    return build_tranche_plan(
+        plan_id=plan_id,
+        symbol=symbol,
+        ladder_prices=(leg1, leg2),
+        plan_stop=plan_stop,
+        total_risk_budget_krw=total_risk_budget_krw,
+        account_equity=account_equity,
+        created_at_utc=created_at_utc,
+        max_position_pct=max_position_pct,
+        weights=weights,
+        first_is_immediate=False,  # 리테스트: leg1(돌파선)도 관측가 풀백 시 체결(즉시진입 아님).
+    )

@@ -135,7 +135,12 @@ class ViResumeTracker:
         return now - last <= timedelta(seconds=hold_sec)
 
 
-def _candidate_is_breakout(candidate: CandidateItem) -> bool:
+def candidate_is_breakout(candidate: CandidateItem) -> bool:
+    """True if this candidate's types intersect the breakout-family partition (X-A SSOT).
+
+    Public because M-5 (breakout retest ladder) reuses the SAME family partition —
+    'breakout family' must have ONE definition (BREAKOUT_FAMILY_TYPES), never a second.
+    """
     return bool(BREAKOUT_FAMILY_TYPES & set(candidate.candidate_types))
 
 
@@ -165,7 +170,7 @@ def evaluate_entry_confirm(
         return EntryConfirmResult(EntryConfirmOutcome.HOLD_VI_RESUME)
 
     # X-1 (breakout-family 한정): RVOL·거래대금 확인.
-    if _candidate_is_breakout(candidate):
+    if candidate_is_breakout(candidate):
         if rvol is not None and math.isfinite(rvol) and rvol < p.rvol_min:
             return EntryConfirmResult(EntryConfirmOutcome.HOLD_RVOL)
         turnover = _intraday_turnover(snapshot)
