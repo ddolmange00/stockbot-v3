@@ -137,6 +137,56 @@ def test_no_pattern_target_without_history():
     assert vote.key_levels == {}
 
 
+def _cup_history(*, last_high_mult: float = 1.0) -> tuple[DailyBar, ...]:
+    """test_cup_handle_specialist._build 동형(warmup→left rim→cup→handle→drift) DailyBar 판.
+
+    ``last_high_mult`` > 1 이면 마지막 봉 high 를 우측 rim 위로 올린다 — detector 의
+    right_search 가 마지막 봉을 제외(base[cup_low_idx+1 : n-1], cup_handle.py:151)하므로
+    pivot_price(= max(right_rim, handle highs)) > right_rim 케이스를 만든다."""
+    b: list[DailyBar] = []
+
+    def seg(c0: float, c1: float, n: int, rng: float = 0.004) -> None:
+        for i in range(1, n + 1):
+            c = c0 + (c1 - c0) * i / n
+            o = b[-1].close if b else c
+            hi = max(o, c) * (1 + rng)
+            lo = min(o, c) * (1 - rng)
+            b.append(DailyBar(f"d{len(b)}", o, hi, lo, c, 1000.0))
+
+    seg(50, 85, 60)        # MA warm-up (outside base_window)
+    seg(85, 100.0, 25)     # rise into the left rim
+    seg(100.0, 76.0, 45)   # cup down
+    seg(76.0, 100.0, 45)   # cup up (right rim)
+    seg(100.0, 95.0, 10)   # handle pullback
+    seg(95.0, 98.0, 5)     # drift toward pivot
+    if last_high_mult > 1.0:
+        last = b[-1]
+        b[-1] = DailyBar(last.date, last.open, last.high * last_high_mult,
+                         last.low, last.close, last.volume)
+    return tuple(b)
+
+
+def test_cup_handle_depth_uses_pivot_not_rim():
+    """검수 MINOR-1: pivot > right_rim(핸들 high 가 rim 위) 케이스에서 컵 깊이 base = pivot_price.
+
+    target = pivot + (pivot - cup_low) — right_rim 혼합참조였다면 pivot + (right_rim - cup_low)
+    로 더 작았을 것(두 base 가 실제로 갈리는 픽스처로 핀)."""
+    from engine.signals.specialists.cup_handle import detect_cup_handle
+
+    hist = _cup_history(last_high_mult=1.03)   # 마지막 봉 high ≈ rim 위 → pivot lifts
+    r = detect_cup_handle(hist)
+    assert r is not None and r.is_cup_handle, f"reasons={getattr(r, 'reasons', None)}"
+    assert r.pivot_price > r.right_rim         # 픽스처 전제: 두 base 가 실제로 갈린다
+
+    vote = run_specialist("cup_handle_engine", _classified(hist))
+    assert "CUP_HANDLE_DETECTED" in vote.votes
+    expected = r.pivot_price + (r.pivot_price - r.cup_low)
+    assert vote.key_levels[_PATTERN_TARGET] == pytest.approx(expected)
+    # 혼합참조(right_rim 깊이)와 다른 값임을 명시 핀
+    mixed = r.pivot_price + (r.right_rim - r.cup_low)
+    assert vote.key_levels[_PATTERN_TARGET] != pytest.approx(mixed)
+
+
 # --------------------------------------------------------------------------- #
 # ③ 검수 F1 재발 방지 가드 — trade-inert 격리
 # --------------------------------------------------------------------------- #

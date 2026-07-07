@@ -123,13 +123,23 @@ def test_value_area_fraction_param_validation():
 # ④ overhead_supply 와 공유 히스토그램이되 supply_zone 방출 불변(byte-identical 재확인)
 # --------------------------------------------------------------------------- #
 def test_overhead_supply_unchanged_alongside_value_area():
-    """같은 bars 로 compute_overhead_supply 는 종전과 동일한 zone/bucket 을 낸다(리팩터 무변경)."""
+    """_build_vap_histogram 추출 리팩터의 byte-identity 스냅샷 핀 (검수 MINOR-2 보강).
+
+    아래 구체 수치는 **pre-refactor 코드(커밋 51ce6e4 의 overhead_supply.py)를 같은 픽스처로
+    직접 실행해 얻은 값**(2026-07-07 교차 실증 — 라벨-only 단언은 공허했음). 히스토그램 binning·
+    분배·zone 병합 어느 하나라도 리팩터로 거동이 변하면 이 핀이 즉시 깨진다."""
     bars = _bars([(90, 92, 50), (99, 101, 500), (108, 110, 50)], 30)
-    oh = compute_overhead_supply(bars, price=100.0, atr=2.0)
-    va = compute_value_area(bars, price=100.0, atr=2.0)
-    assert oh is not None and va is not None
-    # 두 축은 독립: overhead 는 현재가 위 nearest 매물벽, VA 는 전체 분포 가치 영역
-    assert oh.bucket in ("OVERHEAD_SUPPLY_HEAVY", "OVERHEAD_SUPPLY_LIGHT", "OVERHEAD_SUPPLY_CLEAR")
+    oh = compute_overhead_supply(bars, price=95.0, atr=2.0)   # 95 아래서 99~101 매물벽 = 실 zone
+    assert oh is not None
+    assert oh.bucket == "OVERHEAD_SUPPLY_LIGHT"               # dist 2.0ATR > heavy_dist 1.0
+    assert oh.zone_lo == 99.0
+    assert oh.zone_hi == 101.0
+    assert oh.zone_strength == pytest.approx(0.8333333333333334)
+    assert oh.dist_atr == 2.0
+    # 같은 히스토그램의 VA 축(post-refactor 산출 스냅샷 — 동일 binning 임을 함께 고정)
+    va = compute_value_area(bars, price=95.0, atr=2.0)
+    assert va is not None
+    assert (va.poc, va.vah, va.val) == (100.5, 101.0, 98.0)
 
 
 # --------------------------------------------------------------------------- #

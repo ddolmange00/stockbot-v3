@@ -244,6 +244,9 @@ def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
     elif key in _LEVEL_MAX_KEYS or key in _MTF_LEVEL_MAX_KEYS:
         levels[key] = max(cur, value)
     # else: unknown key -> first-writer 유지(결정론; 새 레벨 키는 방향 분류에 등재할 것)
+    # ⚠️ vp_poc/vp_vah/vp_val 은 **all-or-nothing 계약** — 위 ingress 가드가 셋 중 하나만 drop 해
+    # partial 을 흘리면 writer self-validate(스키마 vp_* 트리플)가 파일 전체를 kill 한다. producer 는
+    # compute_value_area 단일(셋 다 finite>0 보장·None 이면 셋 다 미방출)이라 현재 partial 경로 없음(§3-J lock).
 
 
 def rank(candidates: list[ScoredCandidate], top_n: int | None = None) -> list[RankedCandidate]:

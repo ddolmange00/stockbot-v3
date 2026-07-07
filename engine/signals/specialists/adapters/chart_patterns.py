@@ -85,8 +85,9 @@ def cup_handle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels["resistance"] = result.pivot_price
     if result.handle_low > 0:
         key_levels["support"] = result.handle_low
-    # measured-move(E2 §3-2 "돌파가 + 컵 깊이(컵 바닥→돌파선)"): 컵 깊이 = right_rim(돌파선) - cup_low.
-    target = _measured_move_target(result.pivot_price, result.right_rim - result.cup_low)
+    # measured-move(E2 §3-2 "돌파가 + 컵 깊이(컵 바닥→돌파선)"): 돌파선 = pivot_price(= max(right_rim,
+    # handle highs), cup_handle.py:169) → 컵 깊이 = pivot_price - cup_low(base 혼합참조 금지·검수 MINOR-1).
+    target = _measured_move_target(result.pivot_price, result.pivot_price - result.cup_low)
     if target is not None:
         key_levels[PATTERN_TARGET_KEY] = target
     return SpecialistVote(
