@@ -269,8 +269,10 @@ class ObserveRuntime:
     # M-6(flow/13 S0D): 보유(shadow) 심볼 악재 공시 폴 게이트(DART provider + 심볼당 간격). None =
     # 비활성(DART_API_KEY 부재/NEWS_INVALIDATION_ENABLED=0) — 공시 체크 없이 관찰(발화 0·byte-identical).
     news_monitor: NewsDisclosureMonitor | None = None
-    # S0D X-A(flow/13 §5): 발화 틱 확인 게이트 파라미터 + VI 재개-hold 추적기. order_loop 이
-    # build_observe_runtime 을 재사용하므로 두 루프가 같은 params/tracker 를 공유(shadow==live P0 동형).
+    # S0D X-A(flow/13 §5): 발화 틱 확인 게이트 파라미터 + VI 재개-hold 추적기. shadow==live P0 동형의
+    # 근거 = **같은 순수 함수(evaluate_entry_confirm) + 같은 env(ENTRY_CONFIRM_*)**. tracker 인스턴스는
+    # 프로세스-로컬 — order_loop 프로세스는 build_observe_runtime 재사용으로 이 인스턴스를 그대로 쓰고,
+    # 별도 observe(shadow) 프로세스는 자기 인스턴스 소유(공유 자원 아님·판정 로직 동일).
     # 소프트 게이트 — held 면 이번 틱 진입 발화만 보류(WATCH 유지), reject/청산 무접촉.
     entry_confirm_params: EntryConfirmParams = field(default_factory=EntryConfirmParams)
     vi_tracker: ViResumeTracker = field(default_factory=ViResumeTracker)

@@ -214,6 +214,20 @@ def test_tracker_inactive_does_not_reset_last_active():
     assert t.cleared_recently("000660", _NOW + timedelta(seconds=30), 60.0) is True
 
 
+def test_tracker_prunes_stale_entries():
+    # hold 창을 한참(>10x hold_sec) 지난 엔트리는 조회 시점에 제거(무한 성장 차단) — 판정 무영향
+    t = ViResumeTracker()
+    t.observe("000660", True, _NOW)
+    t.observe("005930", True, _NOW)
+    # 601s 후(> 60x10=600s): 000660 조회 → 두 stale 엔트리 모두 prune
+    assert t.cleared_recently("000660", _NOW + timedelta(seconds=601), 60.0) is False
+    assert t._last_vi_active_at == {}
+    # 창 내(30s) 엔트리는 prune 대상 아님
+    t.observe("000660", True, _NOW)
+    assert t.cleared_recently("000660", _NOW + timedelta(seconds=30), 60.0) is True
+    assert "000660" in t._last_vi_active_at
+
+
 # --------------------------------------------------------------------------- #
 # Params 검증
 # --------------------------------------------------------------------------- #
@@ -233,6 +247,19 @@ def test_breakout_family_membership():
     assert "SWING_PULLBACK" not in BREAKOUT_FAMILY_TYPES
 
 
+def test_family_partition_covers_all_candidate_types():
+    """파티션 가드(permissive drift 차단): ①오타/스키마 밖 타입 없음(subset) ②breakout + non-breakout
+    == CANDIDATE_TYPES 완전 분할 — 스키마에 신규 타입이 추가되면 여기(및 모듈 import 가드)가 깨져
+    'X-1 적용/미적용' 명시 결정을 강제한다."""
+    from engine.activation.watch.entry_confirm import NON_BREAKOUT_FAMILY_TYPES
+    from engine.shared.contracts.candidate_schema import CANDIDATE_TYPES
+
+    assert BREAKOUT_FAMILY_TYPES <= CANDIDATE_TYPES          # 오타 차단
+    assert NON_BREAKOUT_FAMILY_TYPES <= CANDIDATE_TYPES
+    assert not (BREAKOUT_FAMILY_TYPES & NON_BREAKOUT_FAMILY_TYPES)  # 겹침 없음
+    assert (BREAKOUT_FAMILY_TYPES | NON_BREAKOUT_FAMILY_TYPES) == CANDIDATE_TYPES  # 완전 분할
+
+
 # --------------------------------------------------------------------------- #
 # Drift guard: shadow(observe)==live(order_loop) 는 같은 순수 함수를 호출해야 P0 동형
 # --------------------------------------------------------------------------- #
@@ -248,6 +275,6 @@ def test_both_loops_call_shared_evaluate_entry_confirm():
     ord_src = inspect.getsource(order_loop._evaluate_and_submit_entry)
     assert "evaluate_entry_confirm(" in obs_src
     assert "evaluate_entry_confirm(" in ord_src
-    # 둘 다 같은 params/tracker 소스(rt.observe/obs.entry_confirm_params + vi_tracker)를 쓴다
+    # 둘 다 ObserveRuntime 의 params(같은 env 로드)+프로세스-로컬 tracker 를 경유한다(인라인 상수 포크 차단)
     assert "entry_confirm_params" in obs_src and "vi_tracker" in obs_src
     assert "entry_confirm_params" in ord_src and "vi_tracker" in ord_src

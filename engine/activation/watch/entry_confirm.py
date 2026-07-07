@@ -22,7 +22,9 @@ would_trigger 산출 후, 실제 제출 前에 "이 틱에 진입을 발화해�
 
 stateful 부분은 :class:`ViResumeTracker` 한 곳으로 격리하고, 판정 함수 :func:`evaluate_entry_confirm`
 자체는 tracker 조회 결과(``vi_cleared_recently``)를 입력으로 받는 **순수 함수**다 —
-order_loop(라이브 진입)·observe(shadow dry-run)가 같은 함수를 호출해 P0 동형(shadow==live).
+order_loop(라이브 진입)·observe(shadow dry-run)가 **같은 순수 함수 + 같은 env(ENTRY_CONFIRM_*)** 로
+판정해 P0 동형(shadow==live). tracker 인스턴스는 프로세스-로컬(각 루프 프로세스가 자기 관측 이력
+소유 — 공유 자원 아님·판정 로직은 동일).
 """
 from __future__ import annotations
 
@@ -33,6 +35,8 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
+from engine.shared.contracts.candidate_schema import CANDIDATE_TYPES
+
 if TYPE_CHECKING:
     from engine.shared.contracts.candidate_schema import CandidateItem
     from engine.shared.contracts.feed_models import PriceSnapshot
@@ -42,7 +46,21 @@ _log = logging.getLogger(__name__)
 # breakout-family candidate_types: X-1(RVOL·거래대금)은 이들에게만 적용된다(눌림/평균회귀는 조용한
 # 흡수형이라 RVOL 확장을 요구하지 않음 — activation_policy 의 rvol_confirm 배제와 정합). candidate_types
 # 는 primary([0]) 뿐 아니라 union 을 본다(한 심볼이 breakout+다른 형상 복합일 때 breakout 확인 유지).
+# ⚠️ 파티션 선언 계약(candidate_schema CANDIDATE_TYPE_ORDER 가드 동형): 두 집합은 CANDIDATE_TYPES 의
+# 완전 분할이어야 한다 — 스키마에 신규 타입이 추가되면 import 시점 fail-loud 로 "X-1 적용/미적용"
+# 명시 결정을 강제한다(신규 타입이 게이트를 침묵 우회하는 permissive drift 차단).
 BREAKOUT_FAMILY_TYPES = frozenset({"SWING_BREAKOUT", "INTRADAY_ORB", "INTRADAY_MOMENTUM", "GAP_FOLLOW"})
+NON_BREAKOUT_FAMILY_TYPES = frozenset({"INTRADAY_VWAP", "SWING_PULLBACK", "SWING_TREND", "EVENT_DRIVEN"})
+if (BREAKOUT_FAMILY_TYPES | NON_BREAKOUT_FAMILY_TYPES) != CANDIDATE_TYPES or (
+    BREAKOUT_FAMILY_TYPES & NON_BREAKOUT_FAMILY_TYPES
+):
+    raise RuntimeError(
+        "BREAKOUT/NON_BREAKOUT family types must exactly partition CANDIDATE_TYPES "
+        "(a new candidate_type requires an explicit X-1 gate decision here): "
+        f"missing={sorted(CANDIDATE_TYPES - (BREAKOUT_FAMILY_TYPES | NON_BREAKOUT_FAMILY_TYPES))} "
+        f"extra={sorted((BREAKOUT_FAMILY_TYPES | NON_BREAKOUT_FAMILY_TYPES) - CANDIDATE_TYPES)} "
+        f"overlap={sorted(BREAKOUT_FAMILY_TYPES & NON_BREAKOUT_FAMILY_TYPES)}"
+    )
 
 
 class EntryConfirmOutcome(StrEnum):
@@ -104,7 +122,13 @@ class ViResumeTracker:
             self._last_vi_active_at[symbol] = now
 
     def cleared_recently(self, symbol: str, now: datetime, hold_sec: float) -> bool:
-        """지금 hold 창 안인가 = 마지막 VI 활성 관측이 now 로부터 hold_sec 이내인가."""
+        """지금 hold 창 안인가 = 마지막 VI 활성 관측이 now 로부터 hold_sec 이내인가.
+
+        opportunistic prune: hold 창을 한참(10x hold_sec) 지난 엔트리는 조회 시점에 제거해
+        장기 세션에서 dict 가 무한 성장하지 않게 한다(판정에 무영향 — 어차피 False 대상)."""
+        stale_cutoff = timedelta(seconds=hold_sec * 10.0)
+        for sym in [s for s, t in self._last_vi_active_at.items() if now - t > stale_cutoff]:
+            del self._last_vi_active_at[sym]
         last = self._last_vi_active_at.get(symbol)
         if last is None:
             return False
@@ -152,8 +176,10 @@ def evaluate_entry_confirm(
 
 
 def _intraday_turnover(snapshot: PriceSnapshot) -> float | None:
-    """장중 누적 거래대금 근사 = price x acml_vol. 둘 중 하나라도 부재/비유한이면 None(fail-open —
-    거래대금 미상이 진입 차단으로 새지 않게)."""
+    """장중 누적 거래대금 **근사** = 현재가 x acml_vol (PriceSnapshot 은 누적거래대금 필드를 나르지
+    않음 — 현재가 근사라 실제 누적대금 대비 장중 가격경로만큼 오차; 소형주 단일체결 튐을 거르는
+    보수 하한 용도로 충분). 둘 중 하나라도 부재/비유한이면 None(fail-open — 거래대금 미상이 진입
+    차단으로 새지 않게)."""
     price = snapshot.price
     vol = snapshot.volume
     if vol is None or not math.isfinite(vol) or vol < 0.0:

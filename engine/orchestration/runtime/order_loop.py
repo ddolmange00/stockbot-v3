@@ -2055,8 +2055,8 @@ def _evaluate_and_submit_entry(
     # P1(flow/13 S00): 격리 중 전략은 진입만 veto(관리/청산 무게이트) — observe _dry_run_entry 와 동일 conjunct.
     _disabled_id = strategy_disabled(candidate.allowed_playbooks,  # pin: 소스 문자열 핀(§9.5)
                                      rt.observe.disabled_strategies, style=candidate.style)
-    # S0D X-A(flow/13 §5 X-1/X-3): 발화 틱 확인 게이트(observe _dry_run_entry 와 동일 순수 함수·같은
-    # tracker/params = shadow==live P0 동형). VI 관측 기록 후 판정. held 면 이번 틱 발화 소프트 보류
+    # S0D X-A(flow/13 §5 X-1/X-3): 발화 틱 확인 게이트 — observe _dry_run_entry 와 **같은 순수 함수 +
+    # 같은 env**(shadow==live P0 동형; tracker 는 프로세스-로컬). VI 관측 기록 후 판정. held 면 이번 틱 소프트 보류
     # (would_trigger False → 아래 제출 게이트 미도달 = WATCH 유지). rvol = raw_rvol_opt(RAW Optional·None
     # 방어). raw_rvol 은 activation 이 이미 0.0→unmet 처리하므로 여기 도달=rvol 존재 함의(None 은 fail-open).
     _confirm_now = utc_now()
