@@ -22,7 +22,10 @@ from engine.signals.specialists.ma_levels import (
     MA_LEVEL_PRESENT,
     compute_ma_levels,
 )
-from engine.signals.specialists.overhead_supply import compute_overhead_supply
+from engine.signals.specialists.overhead_supply import (
+    compute_overhead_supply,
+    compute_value_area,
+)
 from engine.signals.specialists.reversal_confirmation import (
     TAG_CAPITULATION_VOLUME,
     TAG_NO_REVERSAL,
@@ -117,7 +120,8 @@ def overhead_supply_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     atr = wilder_atr(hist, 14)
     if atr is None:
         return _not_evaluated("overhead_supply_engine", "OVERHEAD_SUPPLY", "UNUSABLE_DAILY_HISTORY")
-    result = compute_overhead_supply(hist, price=hist[-1].close, atr=atr)
+    price = hist[-1].close
+    result = compute_overhead_supply(hist, price=price, atr=atr)
     if result is None:
         return _not_evaluated("overhead_supply_engine", "OVERHEAD_SUPPLY", "UNUSABLE_DAILY_HISTORY")
     key_levels: dict[str, float] = {}
@@ -127,6 +131,13 @@ def overhead_supply_engine(classified: ClassifiedCandidate) -> SpecialistVote:
             "supply_zone_hi": result.zone_hi,
             "supply_zone_strength": result.zone_strength,
         }
+    # L-5: 정식 Value Area(POC/VAH/VAL) — 같은 히스토그램(compute_value_area SSOT)의 별개 축(전체 분포
+    # 가치 S/R). all-or-nothing 스탬프(스키마 계약). None(불충분)이면 미스탬프(honest·supply_zone 독립).
+    va = compute_value_area(hist, price=price, atr=atr)
+    if va is not None:
+        key_levels["vp_poc"] = va.poc
+        key_levels["vp_vah"] = va.vah
+        key_levels["vp_val"] = va.val
     return SpecialistVote(
         engine_name="overhead_supply_engine",
         family_scores={},

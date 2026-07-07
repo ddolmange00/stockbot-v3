@@ -266,6 +266,15 @@ class KeyLevels:
     # geometry 만(look-ahead-safe·detector 규율 상속)·목표 > 돌파점이 아니면 무방출(None=부재, 구파일
     # byte-동일). finite>0. chart_patterns/breakout_volume 어댑터가 detector geometry 로 산출.
     pattern_target: float | None = None
+    # Volume Profile 정식 Value Area(L-5, 2026-07-07): 완료 일봉 imputed-VAP 분포의 시장 프로파일
+    # POC(최대 거래량 가격)·VAH/VAL(총거래량 70% 가치 영역 상/하단, research/03 E1 §3). 매물대
+    # supply_zone_*(현재가 위 nearest 거래량 천장)와 **별개 축** = 전체 분포의 정적 가치 S/R. 각 필드
+    # 단일 생산자(overhead_supply_engine)라 ranker first-wins 병합(방향 무등재)·plain S/R 무접촉
+    # (trade-inert). T-1 target 소스가 의도적으로 소비할 원료. additive-optional(셋 다 None=부재, 구파일
+    # byte-동일)·finite>0·look-ahead-safe(완료봉 히스토그램). 한쪽만 있을 순 없다(같은 계산 산출).
+    vp_poc: float | None = None
+    vp_vah: float | None = None
+    vp_val: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -1013,9 +1022,43 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
             )
         return float(v)
 
+    def _opt_value_area() -> tuple[float | None, float | None, float | None]:
+        """Volume Profile Value Area (poc, vah, val) — all-or-nothing 트리플(같은 계산 산출이라 한쪽만
+        present = 생산자 버그). 규칙: ①셋 다 present/absent ②셋 다 finite>0 ③val <= poc <= vah
+        (VA 하단 <= POC <= 상단 — 정의상 보장, 위반 시 producer 버그 fail-loud). L-5."""
+        poc_raw = raw.get("vp_poc")
+        vah_raw = raw.get("vp_vah")
+        val_raw = raw.get("vp_val")
+        present = [x is not None for x in (poc_raw, vah_raw, val_raw)]
+        if not any(present):
+            return None, None, None
+        if not all(present):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.vp_* must be all present or all absent "
+                f"(poc={poc_raw}, vah={vah_raw}, val={val_raw})"
+            )
+        for nm, v in (("vp_poc", poc_raw), ("vp_vah", vah_raw), ("vp_val", val_raw)):
+            if (
+                not isinstance(v, (int, float))
+                or isinstance(v, bool)
+                or not math.isfinite(v)
+                or v <= 0
+            ):
+                raise CandidateSchemaError(
+                    f"candidates[{idx}].key_levels.{nm} must be finite positive number"
+                )
+        poc, vah, val = float(poc_raw), float(vah_raw), float(val_raw)
+        if not (val <= poc <= vah):
+            raise CandidateSchemaError(
+                f"candidates[{idx}].key_levels.vp_* must satisfy val <= poc <= vah "
+                f"(val={val}, poc={poc}, vah={vah})"
+            )
+        return poc, vah, val
+
     zone_lo, zone_hi, zone_count = _opt_zone("support_zone")
     rzone_lo, rzone_hi, rzone_count = _opt_zone("resistance_zone")
     szone_lo, szone_hi, szone_strength = _opt_supply_zone()
+    vp_poc, vp_vah, vp_val = _opt_value_area()
     lu_price = _opt_limit_up()
     return KeyLevels(
         prior_high=_opt_price("prior_high"),
@@ -1049,6 +1092,10 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         fib_resistance=_opt_price("fib_resistance"),
         # 차트패턴 measured-move 목표가(L-4): _opt_price 재사용(finite>0). 네임스페이스 격리 필드.
         pattern_target=_opt_price("pattern_target"),
+        # Volume Profile Value Area(L-5): all-or-nothing 트리플(val<=poc<=vah). 단일 생산자.
+        vp_poc=vp_poc,
+        vp_vah=vp_vah,
+        vp_val=vp_val,
         catalyst_age_sec=_opt_age("catalyst_age_sec"),
     )
 
