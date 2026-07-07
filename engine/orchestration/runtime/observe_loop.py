@@ -770,8 +770,10 @@ def observe_once(
     # (a pending PULLBACK_LIMIT / ladder leg needs a fresh price each tick to detect its pullback fill /
     # stale-reap, like a held position needs one to manage). Bounded by MAX_POSITIONS (positions +
     # pending + ladders = committed).
+    # F2: ShadowBook 3딕셔너리가 (symbol, strategy_id) 복합키로 재키잉됐으므로 poll 축(feed 는 bare
+    # symbol 로 조회)은 symbol-iterator 로 추출(list(dict)=복합키가 아님).
     shadow_symbols = (
-        list(shadow_book.positions) + list(shadow_book.pending_limits) + list(shadow_book.plans)
+        shadow_book.open_symbols() + shadow_book.pending_symbols() + shadow_book.plan_symbols()
         if shadow_book is not None
         else []
     )
@@ -859,9 +861,11 @@ def observe_once(
         # OBSERVATIONAL (never mutates the book). ShadowPosition wraps a Position (``.position``), so this
         # reuses the shared ``detect_transitions``/``state_label`` — no duplicate logic, no [SHADOW] policy
         # divergence. None when no notifier is wired (tests / one-shot) → zero added work.
+        # F2: transition 스냅샷은 bare symbol 로 키잉(shared detect_transitions 는 order_loop 과 공유·
+        # 메시지 텍스트가 symbol → 복합키 노출 방지·거동 byte-identical). 종목당 1 포지션이라 충돌 없음.
         prev_shadow = (
-            {sym: (sp.position.qty_open, state_label(sp.position.state))
-             for sym, sp in shadow_book.positions.items()}
+            {sp.position.symbol: (sp.position.qty_open, state_label(sp.position.state))
+             for sp in shadow_book.positions.values()}
             if notify_transition is not None else None
         )
         try:
@@ -880,7 +884,7 @@ def observe_once(
         if notify_transition is not None and prev_shadow is not None:
             _lines = detect_transitions(
                 prev_shadow,
-                {sym: sp.position for sym, sp in shadow_book.positions.items()},
+                {sp.position.symbol: sp.position for sp in shadow_book.positions.values()},
             )
             if _lines:
                 safe_fire(notify_transition, "\n".join(_lines), logger=log)
@@ -961,7 +965,8 @@ def _run_shadow_step(
         )
         shadow_book.consider_plan(sym, snap, rvol, now=now, session_open=session_open)
 
-    for sym in list(shadow_book.plans):
+    # F2: consider_* 는 bare symbol 을 받아 내부에서 복합키로 해석 → plan/open/pending_symbols() 로 순회.
+    for sym in shadow_book.plan_symbols():
         _guard(sym, lambda sym=sym: _tick_plan(sym, snapshots.get(sym)))
     # 1) manage/exit (protect first) — list() snapshot: consider_manage may del the symbol on full close.
     #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection: 연속 blind 카운트,
@@ -970,17 +975,17 @@ def _run_shadow_step(
         shadow_book.consider_manage(sym, snap, now=now)
         # S0D-D1: manage(stop_hit) 후 여전히 보유 중이면 선제 손절 판정(band: stop < price < structure_lo).
         # rvol = 라이브 producer(보유 심볼은 후보 아닐 수 있어 dry-run 산출 재사용 불가·직접 조회).
-        if sym in shadow_book.positions:
+        if shadow_book.has_symbol(sym):
             rvol = indicators.get_rvol(sym, today_volume=snap.volume) if indicators is not None else None
             shadow_book.consider_anticipatory(sym, snap, rvol, now=now)
         # S0D M-6: 스톱/선제손절이 안 건드린 보유분에 악재 공시 즉시청산 판정. monitor 가 심볼당
         # NEWS_CHECK_INTERVAL_SEC 간격으로만 DART 폴(미도래/실패 → None = no_data, 발화 없음·fail-soft).
-        if sym in shadow_book.positions and news_monitor is not None:
+        if shadow_book.has_symbol(sym) and news_monitor is not None:
             shadow_book.consider_news_invalidation(
                 sym, snap, news_monitor.check(sym, now), now=now
             )
 
-    for sym in list(shadow_book.positions):
+    for sym in shadow_book.open_symbols():
         snap = snapshots.get(sym)
         if snap is not None and snap.has_finite_price():
             _guard(sym, lambda sym=sym, snap=snap: _manage_then_anticipatory(sym, snap))
@@ -989,7 +994,7 @@ def _run_shadow_step(
             # M-6: 공시 체크는 시세와 무관(blind 틱에도 폴 가능). 발동해도 청산 집행은 priced 필요 —
             # verdict 는 news_exit_pending(durable)으로 유지돼 다음 priced 패스가 flush. stale-flatten
             # 이 이 패스에 청산했으면(positions 에서 빠짐) no-op.
-            if news_monitor is not None and sym in shadow_book.positions:
+            if news_monitor is not None and shadow_book.has_symbol(sym):
                 _guard(
                     sym,
                     lambda sym=sym: shadow_book.consider_news_invalidation(
@@ -998,7 +1003,7 @@ def _run_shadow_step(
                 )
     # M-6: 보유 이탈 심볼의 폴 앵커 정리(장기 세션 메모리 누수 방지).
     if news_monitor is not None:
-        news_monitor.prune(set(shadow_book.positions))
+        news_monitor.prune(set(shadow_book.open_symbols()))
     # 2) pending resting-limit fills/reaps (order_loop resting-LIMIT mirror) — evaluate BEFORE new arms so
     #    a pullback that fills this pass frees no slot for a new arm mid-pass (committed count is stable).
     #    Always call (even on a None/gap snapshot): the stale-timeout reap is price-INDEPENDENT, so a
@@ -1013,7 +1018,7 @@ def _run_shadow_step(
         )
         shadow_book.consider_pending(sym, snap, rvol, now=now, session_open=session_open)
 
-    for sym in list(shadow_book.pending_limits):
+    for sym in shadow_book.pending_symbols():
         _guard(sym, lambda sym=sym: _tick_pending(sym, snapshots.get(sym)))
     # 3) entries/arms on would_trigger (and not invalidated — order_loop veto mirror). Session-gated: no
     #    new market activity outside the continuous session / on a holiday (order_loop entry gate mirror).

@@ -29,6 +29,8 @@ from engine.shared.contracts.candidate_schema import (
 from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.utils.time_utils import market_trading_date
 
+from ._shadow_keys import _has_pend, _has_pos, _pos
+
 _KST = ZoneInfo("Asia/Seoul")
 
 
@@ -114,10 +116,10 @@ def _closed_events(tmp_path):
 def test_close_confirm_breaks_swing_below_structure(tmp_path):
     book = _book(tmp_path)
     assert _enter(book, "000660", "SWING_BREAKOUT")  # S04 eod_flatten=False·structure_lo=68000
-    assert book.positions["000660"].position.structure_lo == 68000.0
+    assert _pos(book, "000660").position.structure_lo == 68000.0
     # 종가 근사(윈도우 관측가) 67000 < 68000*(1-0.005)=67660 → 이탈 확정
     book.consider_close_confirm_break(_WIN_NOW, {"000660": _snap("000660", 67000.0)})
-    assert "000660" not in book.positions  # 종가확정 청산됨
+    assert not _has_pos(book, "000660")  # 종가확정 청산됨
     closed = next(e for e in _closed_events(tmp_path) if e["event_type"] == "TRADE_CLOSED")
     assert closed["payload"]["exit_reason"] == "CLOSE_CONFIRM_BREAK"
 
@@ -127,7 +129,7 @@ def test_close_confirm_holds_above_structure(tmp_path):
     assert _enter(book, "000660", "SWING_BREAKOUT")
     # 68000 이상 마감 → 이탈 아님(hold)
     book.consider_close_confirm_break(_WIN_NOW, {"000660": _snap("000660", 68500.0)})
-    assert "000660" in book.positions
+    assert _has_pos(book, "000660")
 
 
 def test_close_confirm_buffer_boundary(tmp_path):
@@ -135,9 +137,9 @@ def test_close_confirm_buffer_boundary(tmp_path):
     book = _book(tmp_path)
     assert _enter(book, "000660", "SWING_BREAKOUT")
     book.consider_close_confirm_break(_WIN_NOW, {"000660": _snap("000660", 67660.0)})
-    assert "000660" in book.positions  # == threshold → 이탈 아님(strict)
+    assert _has_pos(book, "000660")  # == threshold → 이탈 아님(strict)
     book.consider_close_confirm_break(_WIN_NOW, {"000660": _snap("000660", 67659.0)})
-    assert "000660" not in book.positions  # < threshold → 이탈
+    assert not _has_pos(book, "000660")  # < threshold → 이탈
 
 
 def test_close_confirm_noop_before_window(tmp_path):
@@ -145,7 +147,7 @@ def test_close_confirm_noop_before_window(tmp_path):
     assert _enter(book, "000660", "SWING_BREAKOUT")
     # 15:10 — 윈도우 전이라 종가확정 미도래(가격이 이탈이어도 발화 안 함)
     book.consider_close_confirm_break(_PRE_NOW, {"000660": _snap("000660", 67000.0)})
-    assert "000660" in book.positions
+    assert _has_pos(book, "000660")
 
 
 def test_close_confirm_skips_day_strategy(tmp_path):
@@ -153,7 +155,7 @@ def test_close_confirm_skips_day_strategy(tmp_path):
     book = _book(tmp_path)
     assert _enter(book, "005930", "INTRADAY_ORB")  # S01_orb eod_flatten=True
     book.consider_close_confirm_break(_WIN_NOW, {"005930": _snap("005930", 67000.0)})
-    assert "005930" in book.positions  # 단타는 M-8 무접촉(eod 담당)
+    assert _has_pos(book, "005930")  # 단타는 M-8 무접촉(eod 담당)
 
 
 def test_close_confirm_fail_open_no_structure(tmp_path):
@@ -165,9 +167,9 @@ def test_close_confirm_fail_open_no_structure(tmp_path):
         _cand("000660", "SWING_BREAKOUT"), _snap("000660"), would_trigger=True,
         now=_ENTRY_NOW, structure_stop=80000.0,
     )
-    assert ok and book.positions["000660"].position.structure_lo is None
+    assert ok and _pos(book, "000660").position.structure_lo is None
     book.consider_close_confirm_break(_WIN_NOW, {"000660": _snap("000660", 60000.0)})
-    assert "000660" in book.positions  # None → fail-open(미평가·60000 이 stop 66000 아래여도 M-8 무관)
+    assert _has_pos(book, "000660")  # None → fail-open(미평가·60000 이 stop 66000 아래여도 M-8 무관)
 
 
 def test_close_confirm_fail_open_unpriced_position(tmp_path):
@@ -175,7 +177,7 @@ def test_close_confirm_fail_open_unpriced_position(tmp_path):
     book = _book(tmp_path)
     assert _enter(book, "000660", "SWING_BREAKOUT")
     book.consider_close_confirm_break(_WIN_NOW, {"000660": None})
-    assert "000660" in book.positions  # 종가 근사 없음 → hold
+    assert _has_pos(book, "000660")  # 종가 근사 없음 → hold
 
 
 def test_close_confirm_uses_last_seen_when_unpriced(tmp_path):
@@ -184,10 +186,10 @@ def test_close_confirm_uses_last_seen_when_unpriced(tmp_path):
     assert _enter(book, "000660", "SWING_BREAKOUT")
     # 직전 priced manage 로 last_seen_price 갱신(이탈가 67000 — stop 아님·structure_lo 밴드)
     book.consider_manage("000660", _snap("000660", 67000.0), now=_ENTRY_NOW)
-    assert "000660" in book.positions  # stop=structure_stop-buffer 아래라 manage 는 hold
-    assert book.positions["000660"].last_seen_price == 67000.0
+    assert _has_pos(book, "000660")  # stop=structure_stop-buffer 아래라 manage 는 hold
+    assert _pos(book, "000660").last_seen_price == 67000.0
     book.consider_close_confirm_break(_WIN_NOW, {"000660": None})  # unpriced → last_seen 폴백
-    assert "000660" not in book.positions  # 폴백 종가 근사로 이탈 확정
+    assert not _has_pos(book, "000660")  # 폴백 종가 근사로 이탈 확정
 
 
 def test_close_confirm_reaps_swing_pending(tmp_path):
@@ -198,9 +200,9 @@ def test_close_confirm_reaps_swing_pending(tmp_path):
         now=_ENTRY_NOW, intent=TriggerIntent.PULLBACK_LIMIT, limit_price=71000.0,
         structure_stop=68000.0,
     )
-    assert armed and "000660" in book.pending_limits
+    assert armed and _has_pend(book, "000660")
     book.consider_close_confirm_break(_WIN_NOW, {"000660": _snap("000660", 67000.0)})
-    assert "000660" not in book.pending_limits  # 종가확정 이탈 → reaped
+    assert not _has_pend(book, "000660")  # 종가확정 이탈 → reaped
 
 
 def test_close_confirm_pending_fail_open_unpriced(tmp_path):
@@ -211,9 +213,9 @@ def test_close_confirm_pending_fail_open_unpriced(tmp_path):
         now=_ENTRY_NOW, intent=TriggerIntent.PULLBACK_LIMIT, limit_price=71000.0,
         structure_stop=68000.0,
     )
-    assert armed and "000660" in book.pending_limits
+    assert armed and _has_pend(book, "000660")
     book.consider_close_confirm_break(_WIN_NOW, {"000660": None})
-    assert "000660" in book.pending_limits  # priced 없음 → 유지
+    assert _has_pend(book, "000660")  # priced 없음 → 유지
 
 
 def test_close_confirm_parallel_with_anticipatory(tmp_path):
@@ -224,9 +226,9 @@ def test_close_confirm_parallel_with_anticipatory(tmp_path):
     assert _enter(book, "000660", "SWING_BREAKOUT")
     # anticipatory 1틱(streak=1 < 3) → HOLD. 그 후 M-8 윈도우에서 종가확정 청산.
     book.consider_anticipatory("000660", _snap("000660", 67000.0), 2.0, now=_ENTRY_NOW)
-    assert "000660" in book.positions  # anticipatory streak 미달 → 유지
+    assert _has_pos(book, "000660")  # anticipatory streak 미달 → 유지
     book.consider_close_confirm_break(_WIN_NOW, {"000660": _snap("000660", 67000.0)})
-    assert "000660" not in book.positions  # M-8 종가확정 청산
+    assert not _has_pos(book, "000660")  # M-8 종가확정 청산
 
 
 def test_close_confirm_env_disabled_via_window(tmp_path):
@@ -234,4 +236,4 @@ def test_close_confirm_env_disabled_via_window(tmp_path):
     book = _book(tmp_path, close_confirm_params=CloseConfirmParams(window=time(15, 29)))
     assert _enter(book, "000660", "SWING_BREAKOUT")
     book.consider_close_confirm_break(_WIN_NOW, {"000660": _snap("000660", 67000.0)})
-    assert "000660" in book.positions  # 15:25 < 15:29 → 미도래
+    assert _has_pos(book, "000660")  # 15:25 < 15:29 → 미도래

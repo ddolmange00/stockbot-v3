@@ -34,6 +34,9 @@ from engine.strategy.strategy_spec import (
     strategy_disabled,
 )
 
+# 로컬 _pos(strategy_id) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
+from ._shadow_keys import _pos as _shadow_pos
+
 
 # ----------------------------------------------------------------- 레지스트리 계약
 def test_registry_covers_every_playbook_exactly_once():
@@ -181,7 +184,7 @@ def test_shadow_entry_stamps_strategy_id_and_persists(tmp_path):
     book = ShadowBook(tmp_path, run_id=_RUN_ID)
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
     assert book.consider_entry(_cand("INTRADAY_ORB"), snap, would_trigger=True, now=_NOW)
-    pos = book.positions["005930"].position
+    pos = _shadow_pos(book, "005930").position
     assert pos.strategy_id == "S01_orb"
     # ENTRY_SNAPSHOT provenance 에도 스탬프
     events = []
@@ -191,7 +194,7 @@ def test_shadow_entry_stamps_strategy_id_and_persists(tmp_path):
     assert snap_ev["payload"]["feature_snapshot"]["strategy_id"] == "S01_orb"
     # D7 왕복: 새 book 복원 후에도 strategy_id 보존
     restored = ShadowBook(tmp_path, run_id=_RUN_ID)
-    assert restored.positions["005930"].position.strategy_id == "S01_orb"
+    assert _shadow_pos(restored, "005930").position.strategy_id == "S01_orb"
 
 
 def _cand_multi(style: str | None) -> CandidateItem:
@@ -214,7 +217,7 @@ def test_shadow_entry_swing_multi_playbook_stamps_swing_strategy(tmp_path):
     book = ShadowBook(tmp_path, run_id=_RUN_ID)
     snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
     assert book.consider_entry(_cand_multi("SWING"), snap, would_trigger=True, now=_NOW)
-    pos = book.positions["006040"].position
+    pos = _shadow_pos(book, "006040").position
     assert pos.strategy_id == "S04_swing_breakout"
     events = []
     for path in trade_event_partition_paths(tmp_path):
@@ -230,7 +233,7 @@ def test_shadow_entry_multi_playbook_day_keeps_zeroth(tmp_path):
     book = ShadowBook(tmp_path, run_id=_RUN_ID)
     snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
     assert book.consider_entry(_cand_multi("DAY"), snap, would_trigger=True, now=_NOW)
-    assert book.positions["006040"].position.strategy_id == "S01_orb"
+    assert _shadow_pos(book, "006040").position.strategy_id == "S01_orb"
 
 
 def test_entry_snapshot_provenance_falls_back_to_zeroth_when_primary_absent(tmp_path):

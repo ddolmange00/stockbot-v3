@@ -14,6 +14,8 @@ from engine.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 
+from ._shadow_keys import _pos
+
 
 def _cand(
     *,
@@ -186,7 +188,7 @@ def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
     assert book.consider_entry(
         _cand(), snap, would_trigger=True, now=now, risk_multiplier=0.5, conviction=meta,
     )
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     assert pos.qty_initial == 25 and pos.initial_stop == 70000.0  # stop 기하 불변
     events = []
     for path in trade_event_partition_paths(tmp_path):
@@ -333,7 +335,7 @@ def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
     assert half.consider_entry(
         _cand(), snap, would_trigger=True, now=now, atr=800.0, risk_multiplier=0.5,
     )
-    fp, hp = full.positions["005930"].position, half.positions["005930"].position
+    fp, hp = _pos(full, "005930").position, _pos(half, "005930").position
     assert fp.initial_stop == hp.initial_stop  # stop 기하 불변
     assert 0 < hp.qty_initial < fp.qty_initial  # 예산만 축소
 
@@ -371,7 +373,7 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
     assert book.consider_entry(
         cand, snap, would_trigger=True, now=now, atr=300.0, structure_stop=70000.0,
     )
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     # 진입은 slippage 없음(apply_slippage 기본 off) → 72000. stop = 69880(구조 기준·scenario_stop 아님).
     assert pos.initial_stop == 69_880.0
     # provenance 측정축

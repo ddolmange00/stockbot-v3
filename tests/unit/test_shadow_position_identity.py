@@ -1,0 +1,215 @@
+"""F2 슬라이스 ③-a — shadow 포지션 정체성 재키잉 (symbol → symbol x strategy_id).
+
+내부 정체성만 복합키로 재키잉하되 **거동은 byte-identical**(같은 symbol 2번째 setup 여전히 차단·
+dedup 은 symbol 단위) 을 검증. 후속 watcher 복수 순회·공존 개방이 올라탈 배관의 회귀 가드.
+
+증명 4종(임무 의무):
+  ⓐ 구 포맷 book(symbol 키) 파일 로드 → 신 키잉 무손실 복원(포지션 유실 0).
+  ⓑ 같은 symbol 2번째 setup 여전히 차단(거동 보존·dedup 은 symbol 단위).
+  ⓒ 복합키 하 strategy_id 각인·좀비 차단 불변식 유지.
+  ⓓ 재키잉 후 기존 진입 → 청산 라이프사이클 시나리오 회귀(관측가 청산·book 제거).
+"""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+from engine.orchestration.runtime.shadow_lifecycle import (
+    ShadowBook,
+    make_position_key,
+    split_position_key,
+)
+from engine.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from engine.shared.contracts.feed_models import PriceSnapshot
+
+_TS = "2026-06-27T01:00:00+00:00"
+_NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+_RUN_ID = "counterfactual-20260627010000-ab12"
+_RUN_ID_2 = "counterfactual-20260627020000-cd34"
+_BOOK_FILE = "shadow_book.json"
+
+
+def _cand(
+    symbol: str = "005930",
+    *,
+    allowed_playbooks: tuple[str, ...] = ("INTRADAY_ORB",),
+    scenario_stop: float | None = 70000.0,
+    scenario_entry: float | None = 72000.0,
+    scenario_target: float | None = 80000.0,
+) -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=allowed_playbooks,
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        market_cap_krw=5.0e11,
+        scenario_entry=scenario_entry, scenario_stop=scenario_stop, scenario_target=scenario_target,
+    )
+
+
+def _snap(symbol: str = "005930", *, price: float = 72000.0) -> PriceSnapshot:
+    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price)
+
+
+def _book(tmp_path) -> ShadowBook:
+    return ShadowBook(tmp_path, run_id=_RUN_ID)
+
+
+def _entered(tmp_path) -> ShadowBook:
+    book = _book(tmp_path)
+    assert book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW) is True
+    return book
+
+
+# ------------------------------------------------------------------ key primitives
+def test_make_and_split_position_key_roundtrip():
+    key = make_position_key("005930", "S01_orb")
+    assert key == "005930|S01_orb"
+    assert split_position_key(key) == ("005930", "S01_orb")
+
+
+def test_split_key_recovers_symbol_from_underscore_strategy():
+    # strategy_id 는 밑줄 포함(S02_vwap_reclaim) — 구분자는 첫 '|' 이므로 symbol 은 정확 복원.
+    key = make_position_key("000660", "S02_vwap_reclaim")
+    assert split_position_key(key) == ("000660", "S02_vwap_reclaim")
+
+
+# ------------------------------------------------------------------ ⓒ 복합키 각인
+def test_entry_stores_under_composite_key(tmp_path):
+    """진입 포지션은 (symbol, strategy_id) 복합키로 저장(내부 정체성 = 복합)."""
+    book = _entered(tmp_path)
+    expected_key = make_position_key("005930", "S01_orb")
+    assert expected_key in book.positions
+    assert "005930" not in book.positions  # 구 symbol-단독 키는 더는 존재 안 함
+    assert book.positions[expected_key].position.strategy_id == "S01_orb"
+
+
+def test_has_symbol_reflects_symbol_level_dedup(tmp_path):
+    book = _entered(tmp_path)
+    assert book.has_symbol("005930") is True
+    assert book.has_symbol("000660") is False
+
+
+def test_open_symbols_yields_bare_symbols(tmp_path):
+    """observe_loop 라우팅용 symbol iterator — 복합키가 아니라 bare symbol 을 준다(폴/조회 축)."""
+    book = _entered(tmp_path)
+    assert set(book.open_symbols()) == {"005930"}
+
+
+# ------------------------------------------------------------------ ⓑ dedup 거동 보존
+def test_same_symbol_second_setup_still_blocked(tmp_path):
+    """거동 byte-identical: 같은 symbol 2번째 setup(다른 playbook)도 여전히 차단(공존 개방은 다음 슬라이스)."""
+    book = _entered(tmp_path)  # 005930 @ INTRADAY_ORB(S01_orb) 진입
+    # 같은 symbol, 다른 playbook(S04_swing_breakout) 후보 — dedup 은 symbol 단위라 차단돼야.
+    second = book.consider_entry(
+        _cand(allowed_playbooks=("SWING_BREAKOUT",)),
+        _snap(price=73000.0), would_trigger=True, now=_NOW,
+    )
+    assert second is False
+    assert len(book.positions) == 1  # 여전히 1건(공존 아님)
+
+
+def test_same_symbol_second_setup_blocked_for_arm(tmp_path):
+    from engine.entry.entry_decider import TriggerIntent
+    book = _entered(tmp_path)
+    armed = book.consider_entry(
+        _cand(allowed_playbooks=("SWING_BREAKOUT",)),
+        _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=71000.0,
+    )
+    assert armed is False
+    assert book.pending_limits == {}
+
+
+# ------------------------------------------------------------------ ⓒ 좀비 차단
+def test_entry_rejected_when_strategy_unresolvable(tmp_path):
+    book = _book(tmp_path)
+    assert book.consider_entry(
+        _cand(allowed_playbooks=("UNKNOWN_PB",)), _snap(price=72000.0),
+        would_trigger=True, now=_NOW,
+    ) is False
+    assert book.positions == {}
+
+
+# ------------------------------------------------------------------ ⓓ 라이프사이클 회귀
+def test_entry_then_stop_exit_lifecycle_under_composite_key(tmp_path):
+    """재키잉 후 진입 → 청산(stop_hit) 라이프사이클 회귀: 관측가 청산 후 book(복합키) 제거."""
+    book = _entered(tmp_path)
+    key = make_position_key("005930", "S01_orb")
+    assert key in book.positions
+    # stop(70000) 이하 관측 → full exit
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
+    assert key not in book.positions
+    assert book.positions == {}
+
+
+def test_manage_resolves_symbol_to_composite_key(tmp_path):
+    """consider_manage 는 symbol 만 받아 유일 복합키로 해석(1:1 오늘) — HOLD 시 high_water 갱신."""
+    book = _entered(tmp_path)
+    book.consider_manage("005930", _snap(price=78000.0), now=_NOW)  # HOLD·상승
+    key = make_position_key("005930", "S01_orb")
+    assert book.positions[key].position.high_water_price >= 78000.0
+
+
+# ------------------------------------------------------------------ ⓐ 구 포맷 하위호환 복원
+def test_restore_old_symbol_keyed_book_no_loss(tmp_path):
+    """구 포맷(symbol 키) shadow_book.json 로드 → 신 복합키잉으로 무손실 복원(포지션 유실 0).
+
+    구 파일은 positions 를 {"005930": {...}} 로 symbol-키했다. 재키잉 후에도 저장된 position.strategy_id
+    에서 복합키를 재구성해 무손실 복원해야 한다(재시작 내구성·D7)."""
+    book1 = _entered(tmp_path)  # 신 포맷 생성
+    path = tmp_path / _BOOK_FILE
+    data = json.loads(path.read_text())
+    # 저장은 신 포맷(복합키) — 저장된 키 확인.
+    assert make_position_key("005930", "S01_orb") in data["positions"]
+    rec = data["positions"][make_position_key("005930", "S01_orb")]
+    # 구 포맷 시뮬: positions 를 symbol-단독 키로 재작성(구 봇이 쓴 파일 재현).
+    data["positions"] = {"005930": rec}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    # run B 재시작 복원 — 구 symbol 키를 저장된 strategy_id 로 복합키 재구성.
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    key = make_position_key("005930", "S01_orb")
+    assert key in book2.positions  # 무손실 복원(복합키)
+    assert "005930" not in book2.positions
+    assert book2.positions[key].trade_id == book1.positions[key].trade_id
+    assert book2.positions[key].position.entry_price == 72000.0
+
+
+def test_restore_new_composite_keyed_book(tmp_path):
+    """신 포맷(복합키) 저장 → 복원 왕복(정상 경로)."""
+    book1 = _entered(tmp_path)
+    key = make_position_key("005930", "S01_orb")
+    tid = book1.positions[key].trade_id
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert key in book2.positions
+    assert book2.positions[key].trade_id == tid
+
+
+def test_restore_evicts_legacy_position_without_strategy_id(tmp_path):
+    """strategy_id=None 레거시 포지션은 복원 시 evict(좀비 차단) — 복합키 재키잉 후에도 불변식 유지.
+
+    strategy_id 가 None 이면 복합키를 구성할 수 없고(관리불가 좀비) evict 대상 — 복합키잉이 이 불변식을
+    깨지 않는지 검증."""
+    book1 = _book(tmp_path)
+    assert book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
+                                would_trigger=True, now=_NOW) is True
+    assert book1.consider_entry(_cand("000660"), _snap("000660", price=72000.0),
+                                would_trigger=True, now=_NOW) is True
+    path = tmp_path / _BOOK_FILE
+    data = json.loads(path.read_text())
+    # 레거시 시뮬: 000660 을 구 symbol-키 + strategy_id None 으로.
+    k660 = make_position_key("000660", "S01_orb")
+    rec = data["positions"][k660]
+    rec["position"]["strategy_id"] = None
+    del data["positions"][k660]
+    data["positions"]["000660"] = rec  # 구 symbol 키 + None strategy
+    path.write_text(json.dumps(data), encoding="utf-8")
+    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
+    assert make_position_key("005930", "S01_orb") in book2.positions  # 정상 복원
+    assert book2.has_symbol("000660") is False  # strategy None → evict(좀비 차단)

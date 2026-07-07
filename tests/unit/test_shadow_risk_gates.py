@@ -21,6 +21,8 @@ from engine.shared.contracts.candidate_schema import (
 from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.utils.time_utils import market_trading_date
 
+from ._shadow_keys import _has_pend, _has_pos, _pend, _pos
+
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
 _RUN_ID = "counterfactual-20260627010000-gate"
@@ -77,7 +79,7 @@ def test_daily_loss_at_limit_blocks_entry(tmp_path):
     book = _gated_book(tmp_path)
     book._realized_net_today_krw = -0.02 * _EQUITY  # 정확히 -2.00% (risk_engine <= 미러)
     assert _enter(book) is False
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
 
 
 def test_daily_loss_under_limit_allows_entry(tmp_path):
@@ -138,7 +140,7 @@ def test_gross_counts_pending_limits_as_committed(tmp_path):
         _cand("005930"), _snap("005930"), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=1000.0,
     )
-    assert armed is True and "005930" in book.pending_limits
+    assert armed is True and _has_pend(book, "005930")
     assert _enter(book, symbol="000660") is False
 
 
@@ -147,7 +149,7 @@ def test_portfolio_heat_over_limit_blocks_entry(tmp_path):
     # 진입 리스크 = 1R = risk_budget 100k / 20M = 0.5% >= cap 0.4% → 차단(RiskEngine._chk_portfolio_heat 미러).
     book = _gated_book(tmp_path, portfolio_heat_limit_pct=0.4)
     assert _enter(book) is False
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
 
 
 def test_portfolio_heat_under_limit_allows_entry(tmp_path):
@@ -170,7 +172,7 @@ def test_portfolio_heat_counts_pending_limit_risk(tmp_path):
         _cand("005930"), _snap("005930"), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=1000.0,
     )
-    assert armed is True and "005930" in book.pending_limits
+    assert armed is True and _has_pend(book, "005930")
     assert _enter(book, symbol="000660") is False
 
 
@@ -248,7 +250,7 @@ def test_unrealized_drawdown_trips_daily_loss_when_realized_only_would_pass(tmp_
     # 보유 포지션이 미실현 -2.1% 로 마킹되면 realized=0 이어도 daily-loss 게이트 발화(realized-only 였으면 통과).
     book = _gated_book(tmp_path)
     assert _enter(book, symbol="005930") is True
-    sp = book.positions["005930"]
+    sp = _pos(book, "005930")
     # 미실현 = -2.1% * equity(=-420,000) 가 되도록 last_seen_price 하향(stop-out 없이 순수 mark 상태 설정).
     target_unreal = -0.021 * _EQUITY
     sp.last_seen_price = sp.position.entry_price + target_unreal / sp.position.qty_open
@@ -261,7 +263,7 @@ def test_unmarked_position_yields_zero_unrealized_byte_compatible(tmp_path):
     # last_seen_price 부재(진입만·미관측) 포지션은 mark 0 → 게이트 입력이 이전(realized-only)과 동일.
     book = _gated_book(tmp_path)
     assert _enter(book, symbol="005930") is True
-    assert book.positions["005930"].last_seen_price is None
+    assert _pos(book, "005930").last_seen_price is None
     assert book._unrealized_mark_krw() == 0.0
     # realized 0 · 미실현 0 → 두 번째 진입은 gross 만으로 판정(default cap 100% → 허용)
     assert _enter(book, symbol="000660") is True
@@ -272,7 +274,7 @@ def test_unrealized_appreciation_trips_gross_cap_early(tmp_path):
     # entry_price 고정(이전 회계) 이었다면 통과했을 케이스. cap 30% 로 대비를 명확히.
     book = _gated_book(tmp_path, max_gross_exposure_pct=30.0)
     assert _enter(book, symbol="005930") is True
-    sp = book.positions["005930"]
+    sp = _pos(book, "005930")
     entry_notional = sp.position.entry_price * sp.position.qty_open  # ~14.4%
     # 보유분을 +50% 마킹 → 시가평가 committed ~21.6% → 2번째 진입(~14.4%) projected ~36% > 30% 차단.
     sp.last_seen_price = sp.position.entry_price * 1.5
@@ -289,7 +291,7 @@ def test_losing_close_accrues_realized_into_gate_accounting(tmp_path):
     book = _gated_book(tmp_path)
     assert _enter(book) is True
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop(70000) 하회 → FULL_EXIT
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
     assert book._realized_net_today_krw < 0.0
     assert book._realized_net_today_krw == book._realized_net_total_krw
 
@@ -392,9 +394,9 @@ def test_gross_aggregation_cross_side_pin_live_equals_shadow(tmp_path):
         _cand("000660"), _snap("000660", price=50000.0), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=50000.0, atr=1000.0,
     )
-    assert armed is True and "000660" in book.pending_limits
-    pos = book.positions["005930"].position
-    pl = book.pending_limits["000660"]
+    assert armed is True and _has_pend(book, "000660")
+    pos = _pos(book, "005930").position
+    pl = _pend(book, "000660")
     expected_committed = pos.entry_price * pos.qty_open + pl.limit_price * pl.qty
 
     # --- live 측: 동일 경제 상태(보유 = 체결가를 현재가로·resting = 같은 limit/qty)

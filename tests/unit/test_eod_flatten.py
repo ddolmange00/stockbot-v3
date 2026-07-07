@@ -27,6 +27,8 @@ from engine.shared.contracts.candidate_schema import (
 from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.utils.time_utils import market_trading_date
 
+from ._shadow_keys import _has_pend, _has_pos
+
 _KST = ZoneInfo("Asia/Seoul")
 
 
@@ -95,7 +97,7 @@ def test_eod_flattens_day_strategy_position(tmp_path):
     book = _book(tmp_path)
     assert _enter(book, "005930", "INTRADAY_ORB")  # S01_orb eod_flatten=True
     book.consider_eod(_CUT_NOW, {"005930": _snap("005930", 71000.0)})
-    assert "005930" not in book.positions  # 강제청산됨
+    assert not _has_pos(book, "005930")  # 강제청산됨
     # SESSION_FORCED_FLAT·alpha_eligible 유지 확인
     events = []
     for path in trade_event_partition_paths(tmp_path):
@@ -108,21 +110,21 @@ def test_eod_untouches_swing_strategy(tmp_path):
     book = _book(tmp_path)
     assert _enter(book, "000660", "SWING_BREAKOUT")  # S04 eod_flatten=False
     book.consider_eod(_CUT_NOW, {"000660": _snap("000660")})
-    assert "000660" in book.positions  # 스윙은 오버나이트 허용
+    assert _has_pos(book, "000660")  # 스윙은 오버나이트 허용
 
 
 def test_eod_noop_before_cutoff(tmp_path):
     book = _book(tmp_path)
     assert _enter(book, "005930", "INTRADAY_ORB")
     book.consider_eod(_PRE_NOW, {"005930": _snap("005930")})  # 15:10 — 아직
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")
 
 
 def test_eod_unpriced_position_deferred(tmp_path):
     book = _book(tmp_path)
     assert _enter(book, "005930", "INTRADAY_ORB")
     book.consider_eod(_CUT_NOW, {"005930": None})  # 가격 결손 → 다음 패스
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")
 
 
 def test_eod_reaps_day_pending_limit(tmp_path):
@@ -132,9 +134,9 @@ def test_eod_reaps_day_pending_limit(tmp_path):
         _cand("005930", "INTRADAY_PULLBACK_RETEST"), _snap("005930"), would_trigger=True,
         now=_ENTRY_NOW, intent=TriggerIntent.PULLBACK_LIMIT, limit_price=71000.0,
     )
-    assert armed and "005930" in book.pending_limits
+    assert armed and _has_pend(book, "005930")
     book.consider_eod(_CUT_NOW, {"005930": _snap("005930")})
-    assert "005930" not in book.pending_limits  # reaped
+    assert not _has_pend(book, "005930")  # reaped
 
 
 def test_eod_untouches_swing_pending(tmp_path):
@@ -143,9 +145,9 @@ def test_eod_untouches_swing_pending(tmp_path):
         _cand("000660", "SWING_PULLBACK_BUY"), _snap("000660"), would_trigger=True,
         now=_ENTRY_NOW, intent=TriggerIntent.PULLBACK_LIMIT, limit_price=71000.0,
     )
-    assert armed and "000660" in book.pending_limits
+    assert armed and _has_pend(book, "000660")
     book.consider_eod(_CUT_NOW, {"000660": _snap("000660")})
-    assert "000660" in book.pending_limits  # 스윙 눌림은 유지
+    assert _has_pend(book, "000660")  # 스윙 눌림은 유지
 
 
 def test_eod_flatten_spread_aware_slippage(tmp_path):
@@ -161,7 +163,7 @@ def test_eod_flatten_spread_aware_slippage(tmp_path):
         symbol="005930", ts_iso="2026-07-06T06:30:00+00:00", price=71000.0, bid=70900.0, ask=71100.0,
     )
     book.consider_eod(_CUT_NOW, {"005930": snap})
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
     events = []
     for path in trade_event_partition_paths(tmp_path):
         events += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]

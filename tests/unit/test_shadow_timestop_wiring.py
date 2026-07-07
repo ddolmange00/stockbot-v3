@@ -14,6 +14,8 @@ from engine.orchestration.runtime.shadow_lifecycle import DEFAULT_SHADOW_RISK_BU
 from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from engine.shared.contracts.feed_models import PriceSnapshot
 
+from ._shadow_keys import _has_pos, _pos
+
 _RUN_ID = "counterfactual-20260627010000-ts01"
 _TS = "2026-06-27T01:00:00+00:00"
 
@@ -57,11 +59,11 @@ def test_bars_held_counts_distinct_sessions_and_fires_time_stop(tmp_path):
     # 정체 72000 → MFE 0 < 0.5). 6/27,29,30,7/1,2 = 5 distinct(bars_held 4) → 여전히 held.
     for y, m, d in [(2026, 6, 27), (2026, 6, 29), (2026, 6, 30), (2026, 7, 1), (2026, 7, 2)]:
         book.consider_manage("005930", _snap(71000.0), now=_kst_10am(y, m, d))
-        assert "005930" in book.positions, f"still held at {y}-{m}-{d} (bars_held < stall)"
+        assert _has_pos(book, "005930"), f"still held at {y}-{m}-{d} (bars_held < stall)"
 
     # 6번째 distinct 세션(7/3) → bars_held 5 >= stall 5 → time_stop FULL_EXIT.
     book.consider_manage("005930", _snap(71000.0), now=_kst_10am(2026, 7, 3))
-    assert "005930" not in book.positions  # 청산됨
+    assert not _has_pos(book, "005930")  # 청산됨
 
     evs = _events(tmp_path)
     closed = [e for e in evs if e["event_type"] == "TRADE_CLOSED"]
@@ -78,8 +80,8 @@ def test_intraday_ticks_same_session_do_not_advance_bars(tmp_path):
     book.consider_entry(_cand(), _snap(72000.0), would_trigger=True, now=now)
     for _ in range(20):  # 같은 날 20 틱
         book.consider_manage("005930", _snap(71000.0), now=now)
-    assert "005930" in book.positions  # 여전히 held(하루=1 세션)
-    assert book.positions["005930"].seen_trading_dates == {"2026-06-27"}
+    assert _has_pos(book, "005930")  # 여전히 held(하루=1 세션)
+    assert _pos(book, "005930").seen_trading_dates == {"2026-06-27"}
 
 
 def test_seen_trading_dates_survives_persist_restore(tmp_path):
@@ -89,12 +91,12 @@ def test_seen_trading_dates_survives_persist_restore(tmp_path):
     book.consider_entry(_cand(), _snap(72000.0), would_trigger=True, now=_kst_10am(2026, 6, 27))
     for y, m, d in [(2026, 6, 27), (2026, 6, 29), (2026, 6, 30), (2026, 7, 1), (2026, 7, 2)]:
         book.consider_manage("005930", _snap(71000.0), now=_kst_10am(y, m, d))
-    assert book.positions["005930"].seen_trading_dates == _five
+    assert _pos(book, "005930").seen_trading_dates == _five
 
     # 새 book = 재시작(같은 dir → _restore). seen 복원 확인.
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID, risk_budget_krw=DEFAULT_SHADOW_RISK_BUDGET_KRW)
-    assert "005930" in book2.positions
-    assert book2.positions["005930"].seen_trading_dates == _five
+    assert _has_pos(book2, "005930")
+    assert _pos(book2, "005930").seen_trading_dates == _five
     # 6번째 세션 → bars_held 5 → time_stop.
     book2.consider_manage("005930", _snap(71000.0), now=_kst_10am(2026, 7, 3))
-    assert "005930" not in book2.positions
+    assert not _has_pos(book2, "005930")
