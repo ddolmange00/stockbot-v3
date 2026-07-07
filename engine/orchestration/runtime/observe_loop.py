@@ -115,6 +115,7 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     LadderParams,
     ShadowBook,
     parse_tranche_split,
+    split_position_key,
 )
 from engine.orchestration.runtime.transitions import detect_transitions, state_label
 from engine.position.anticipatory_exit import AnticipatoryParams
@@ -132,7 +133,7 @@ from engine.position.news_invalidation import (
 from engine.risk.kill_switch import read_active
 from engine.risk.risk_engine import RiskParams
 from engine.risk.risk_sizer import SizingParams, classify_market_cap_tier
-from engine.shared.contracts.candidate_schema import CandidateItem
+from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER, CandidateItem
 from engine.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
     DashboardState,
@@ -801,6 +802,10 @@ def observe_once(
     #    untouched. A polled candidate with no usable price (transient gap) cannot be evaluated, and is
     #    recorded as a fetch failure so the scheduler backs its cadence off instead of re-hammering it.
     entry_evals: dict[str, EntryEvalRow] = {}
+    # ③-b 복수 setup: 후보당 **2차 setup**(primary 외 eligible setup)의 (playbook, EntryEvalRow) 목록.
+    # report 축(entry_evals·측정 스키마)은 primary 만 담아 byte-identical — 공존 진입은 shadow-only 이 별
+    # 축을 소비(_run_shadow_step). 대부분 후보는 setup 1개 = 빈 목록(무비용).
+    setup_evals: dict[str, list[tuple[str, EntryEvalRow]]] = {}
     # P5-1: market-wide KOSPI regime state for the pass (cache hit per trading date). ENTRY 평가 前
     # 산출(P2 conviction 레짐 축 입력) — report 도 재사용. read-only label, no gate effect.
     _regime = obs.kospi_regime_feed.get_regime() if obs.kospi_regime_feed is not None else None
@@ -817,15 +822,34 @@ def observe_once(
                     proximity=None, now=now_mono, fetch_ok=False,
                 )
             continue
+        _kos_vol = _regime.realized_vol_annual_pct if _regime is not None else None
         entry_evals[sym] = _dry_run_entry(
             obs, candidate, snap, gate_decisions[sym].allowed,
             scheduler=scheduler, now_mono=now_mono,
             kospi_regime_state=kospi_state,  # P3 레짐x전략 배수 입력(pass-level 1회 산출)
-            kospi_realized_vol_pct=(
-                _regime.realized_vol_annual_pct if _regime is not None else None
-            ),
+            kospi_realized_vol_pct=_kos_vol,
             now=now or utc_now(),  # S0D X-A: VI 재개-hold 타이밍(wall-clock)
         )
+        # ③-b: 이 후보의 **2차 setup**(primary 외 eligible)들을 primary_override 로 재평가 → 공존 진입 축.
+        # side-effect(VI observe·scheduler.record) 재기록 안 함(record_side_effects=False·이중 기록 방지).
+        _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        _secondary = [
+            pb for pb in _eligible_setup_playbooks(candidate) if pb != _primary_pb
+        ]
+        if _secondary:
+            setup_evals[sym] = [
+                (
+                    pb,
+                    _dry_run_entry(
+                        obs, candidate, snap, gate_decisions[sym].allowed,
+                        scheduler=scheduler, now_mono=now_mono,
+                        kospi_regime_state=kospi_state, kospi_realized_vol_pct=_kos_vol,
+                        now=now or utc_now(),
+                        primary_override=pb, record_side_effects=False,
+                    ),
+                )
+                for pb in _secondary
+            ]
 
     # P2-7: THIS process's rolling KIS call count (last 60s) from the per-process limiter (null-safe:
     # 0 when no limiter — tests). Surfaced on the report + the dashboard SystemStatus for rate-limit
@@ -874,6 +898,7 @@ def observe_once(
                 session_open=_shadow_session_open(obs, now or utc_now()),
                 indicators=obs.indicators,  # S0D-D1: 보유 심볼 rvol 산출(선제 손절 거래량 게이트)
                 news_monitor=obs.news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·fail-soft)
+                setup_evals=setup_evals,  # ③-b: 후보당 2차 setup(공존 진입 축·shadow-only)
             )
         except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
             log.warning("shadow_step_failed", extra={"error": repr(exc)})
@@ -906,6 +931,36 @@ def _shadow_session_open(obs: ObserveRuntime, now: datetime) -> bool:
         return True
 
 
+def _symbol_of_key(key: str) -> str:
+    """③-b: book 복합키(symbol|strategy_id)에서 bare symbol 을 추출(snapshot/rvol/DART 조회 축·feed 는
+    종목 단위). split_position_key 재사용(단일 소스·이원화 0)."""
+    return split_position_key(key)[0]
+
+
+_PLAYBOOK_ORDER_IDX = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
+
+
+def _eligible_setup_playbooks(candidate: CandidateItem) -> list[str]:
+    """③-b 복수 setup: 이 후보가 진입할 수 있는 setup(playbook) 목록을 **PLAYBOOK_ORDER canonical 순**으로
+    반환(결정론 계약 — vote/등록 순서 무관 동일 출력·불변식 ①).
+
+    각 setup = allowed_playbooks 중 **등록 전략으로 해석되는** playbook(미등록은 그 setup 만 제외 — 후보
+    전체 제외 아님). 같은 strategy_id 로 해석되는 playbook 은 한 번만(중복 setup 방지 = dedup 축과 정합).
+    미등록/미분류 후보는 빈 목록(honest)."""
+    seen_strats: set[str] = set()
+    setups: list[str] = []
+    for pb in sorted(
+        candidate.allowed_playbooks,
+        key=lambda p: (_PLAYBOOK_ORDER_IDX.get(p, len(PLAYBOOK_ORDER)), p),
+    ):
+        spec = resolve_strategy(pb)
+        if spec is None or spec.strategy_id in seen_strats:
+            continue
+        seen_strats.add(spec.strategy_id)
+        setups.append(pb)
+    return setups
+
+
 def _run_shadow_step(
     shadow_book: ShadowBook,
     candidates: Sequence[CandidateItem],
@@ -916,6 +971,7 @@ def _run_shadow_step(
     session_open: bool = True,
     indicators: IndicatorFeed | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
+    setup_evals: dict[str, list[tuple[str, EntryEvalRow]]] | None = None,
 ) -> None:
     """One counterfactual-shadow tick: manage held shadow positions, then open new would_trigger ones.
 
@@ -957,86 +1013,107 @@ def _run_shadow_step(
     #    기록(q1+q2 총손실 ≤1R). 역순(manage 먼저)이면 leg2 fill 前 stop-out·plan reap → leg2 몫 손실
     #    과소([[feedback-shadow-faithful-to-live-20260629]]). consider_plan 내부 fill→reap 순서(R3)는 불변.
     #    plan 심볼은 후보 아닐 수 있어 force-poll(fresh price) — pending 과 동형. raw_rvol = 앞당김 게이트.
-    def _tick_plan(sym: str, snap: PriceSnapshot | None) -> None:
+    # ③-b resolver 다중화: 관리/청산/reap 루프는 bare symbol resolver(첫 매치)가 아니라 **복합키 전부**를
+    # 돈다(공존 setup 각각 독립 관리·V-3 숙제 해소 — 첫 매치만 잡으면 나머지 setup 관리 누락 = 스톱 불발).
+    # 스냅샷/rvol 은 bare symbol(_symbol_of)로 조회(feed 는 종목 단위·같은 종목 setup 은 같은 가격 공유).
+    def _tick_plan(key: str, snap: PriceSnapshot | None) -> None:
+        sym = _symbol_of_key(key)
         rvol = (
             indicators.get_rvol(sym, today_volume=snap.volume)
             if (indicators is not None and snap is not None and snap.has_finite_price())
             else None
         )
-        shadow_book.consider_plan(sym, snap, rvol, now=now, session_open=session_open)
+        shadow_book.consider_plan_key(key, snap, rvol, now=now, session_open=session_open)
 
-    # F2: consider_* 는 bare symbol 을 받아 내부에서 복합키로 해석 → plan/open/pending_symbols() 로 순회.
-    for sym in shadow_book.plan_symbols():
-        _guard(sym, lambda sym=sym: _tick_plan(sym, snapshots.get(sym)))
-    # 1) manage/exit (protect first) — list() snapshot: consider_manage may del the symbol on full close.
-    #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection: 연속 blind 카운트,
-    #    danger-zone 지속 시 선제 flatten — order_loop _stale_protection 미러). 둘 다 session 무관(보호 경로).
-    def _manage_then_anticipatory(sym: str, snap: PriceSnapshot) -> None:
-        shadow_book.consider_manage(sym, snap, now=now)
-        # S0D-D1: manage(stop_hit) 후 여전히 보유 중이면 선제 손절 판정(band: stop < price < structure_lo).
-        # rvol = 라이브 producer(보유 심볼은 후보 아닐 수 있어 dry-run 산출 재사용 불가·직접 조회).
-        if shadow_book.has_symbol(sym):
-            rvol = indicators.get_rvol(sym, today_volume=snap.volume) if indicators is not None else None
-            shadow_book.consider_anticipatory(sym, snap, rvol, now=now)
+    for key in shadow_book.plan_keys():
+        _guard(key, lambda key=key: _tick_plan(key, snapshots.get(_symbol_of_key(key))))
+    # 1) manage/exit (protect first) — plan_keys/position_keys 는 순회 시작 시 스냅한 list(dict) 라 이번 패스
+    #    중 청산 pop 이 순회를 깨지 않는다(consider_*_key 가 pop 후 재조회는 get→None no-op).
+    #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection). 둘 다 session
+    #    무관(보호 경로). news_monitor.check 는 symbol 단위 DART(같은 종목 공존 setup 은 동일 assessment 적용).
+    def _manage_then_anticipatory(key: str, snap: PriceSnapshot) -> None:
+        sym = _symbol_of_key(key)
+        shadow_book.consider_manage_key(key, snap, now=now)
+        # S0D-D1: manage(stop_hit) 후 이 포지션이 여전히 살아있으면 선제 손절 판정(band: stop<price<structure_lo).
+        # rvol = 라이브 producer(보유 심볼은 후보 아닐 수 있어 직접 조회). key not in positions 면 청산됨 → no-op.
+        rvol = indicators.get_rvol(sym, today_volume=snap.volume) if indicators is not None else None
+        shadow_book.consider_anticipatory_key(key, snap, rvol, now=now)
         # S0D M-6: 스톱/선제손절이 안 건드린 보유분에 악재 공시 즉시청산 판정. monitor 가 심볼당
         # NEWS_CHECK_INTERVAL_SEC 간격으로만 DART 폴(미도래/실패 → None = no_data, 발화 없음·fail-soft).
-        if shadow_book.has_symbol(sym) and news_monitor is not None:
-            shadow_book.consider_news_invalidation(
-                sym, snap, news_monitor.check(sym, now), now=now
+        # has_symbol 게이트: 이 포지션이 위 manage/anticipatory 로 청산됐고 같은 종목 잔여 setup 도 없으면
+        # DART 폴 자체를 skip(불필요 폴 방지·prior 거동 동형). 잔여 setup 이 있으면 check 는 symbol 단위라
+        # NEWS_CHECK_INTERVAL_SEC 게이트가 같은 tick 중복 폴을 자연 억제(assessment 는 종목당 동일).
+        if news_monitor is not None and shadow_book.has_symbol(sym):
+            shadow_book.consider_news_invalidation_key(
+                key, snap, news_monitor.check(sym, now), now=now
             )
 
-    for sym in shadow_book.open_symbols():
-        snap = snapshots.get(sym)
+    for key in shadow_book.position_keys():
+        snap = snapshots.get(_symbol_of_key(key))
         if snap is not None and snap.has_finite_price():
-            _guard(sym, lambda sym=sym, snap=snap: _manage_then_anticipatory(sym, snap))
+            _guard(key, lambda key=key, snap=snap: _manage_then_anticipatory(key, snap))
         else:
-            _guard(sym, lambda sym=sym: shadow_book.consider_stale(sym, now=now))
+            _guard(key, lambda key=key: shadow_book.consider_stale_key(key, now=now))
             # M-6: 공시 체크는 시세와 무관(blind 틱에도 폴 가능). 발동해도 청산 집행은 priced 필요 —
             # verdict 는 news_exit_pending(durable)으로 유지돼 다음 priced 패스가 flush. stale-flatten
-            # 이 이 패스에 청산했으면(positions 에서 빠짐) no-op.
-            if news_monitor is not None and shadow_book.has_symbol(sym):
+            # 이 이 패스에 청산했으면(positions 에서 빠짐) has_symbol 게이트로 폴 skip(prior 거동 동형).
+            if news_monitor is not None and shadow_book.has_symbol(_symbol_of_key(key)):
                 _guard(
-                    sym,
-                    lambda sym=sym: shadow_book.consider_news_invalidation(
-                        sym, None, news_monitor.check(sym, now), now=now
+                    key,
+                    lambda key=key: shadow_book.consider_news_invalidation_key(
+                        key, None, news_monitor.check(_symbol_of_key(key), now), now=now
                     ),
                 )
-    # M-6: 보유 이탈 심볼의 폴 앵커 정리(장기 세션 메모리 누수 방지).
+    # M-6: 보유 이탈 심볼의 폴 앵커 정리(장기 세션 메모리 누수 방지·bare symbol 집합).
     if news_monitor is not None:
         news_monitor.prune(set(shadow_book.open_symbols()))
     # 2) pending resting-limit fills/reaps (order_loop resting-LIMIT mirror) — evaluate BEFORE new arms so
     #    a pullback that fills this pass frees no slot for a new arm mid-pass (committed count is stable).
     #    Always call (even on a None/gap snapshot): the stale-timeout reap is price-INDEPENDENT, so a
     #    perpetually-unpriceable pending (delisting mid-life) still gets reaped instead of leaking a slot.
-    #    S0D X-4: raw_rvol(라이브 producer) 전달 — VOLUME_GONE reap 게이트(pending 심볼은 후보 아닐 수
-    #    있어 직접 조회·_tick_plan 동형·None=미평가 fail-open).
-    def _tick_pending(sym: str, snap: PriceSnapshot | None) -> None:
+    #    S0D X-4: raw_rvol(라이브 producer) 전달 — VOLUME_GONE reap 게이트. ③-b: pending_keys 복합키 순회.
+    def _tick_pending(key: str, snap: PriceSnapshot | None) -> None:
+        sym = _symbol_of_key(key)
         rvol = (
             indicators.get_rvol(sym, today_volume=snap.volume)
             if (indicators is not None and snap is not None and snap.has_finite_price())
             else None
         )
-        shadow_book.consider_pending(sym, snap, rvol, now=now, session_open=session_open)
+        shadow_book.consider_pending_key(key, snap, rvol, now=now, session_open=session_open)
 
-    for sym in shadow_book.pending_symbols():
-        _guard(sym, lambda sym=sym: _tick_pending(sym, snapshots.get(sym)))
+    for key in shadow_book.pending_keys():
+        _guard(key, lambda key=key: _tick_pending(key, snapshots.get(_symbol_of_key(key))))
     # 3) entries/arms on would_trigger (and not invalidated — order_loop veto mirror). Session-gated: no
     #    new market activity outside the continuous session / on a holiday (order_loop entry gate mirror).
     #    D3: eligible 눌림(S03d/S03s zone 유효) 후보는 2-leg 사다리 우선(consider_plan_entry True → 단일
     #    경로 skip). 그 외 IMMEDIATE → observed price; PULLBACK_LIMIT → resting limit at the anchor.
+    # ③-b 복수 setup 공존: 후보당 primary + 2차 setup(setup_evals)을 각각 독립 게이트/진입/각인한다. 순서는
+    #    setup_evals 가 PLAYBOOK_ORDER canonical(불변식 ① 결정론)로 빌드됨. 각 setup 은 자기 EntryEvalRow·
+    #    자기 setup_playbook 으로 라우팅(shadow book 이 (symbol, strategy) 복합키로 공존 등록·종목 cap 유계).
+    _setup_evals = setup_evals or {}
     for candidate in candidates if session_open else ():
-        ev = entry_evals.get(candidate.symbol)
-        # M-5: breakout-family chase-강등 QUEUE 후보(would_trigger=False)도 리테스트 사다리 경로로 라우팅.
-        # would_trigger 후보(즉시진입/눌림)는 기존대로. 두 경로 다 invalidated veto 는 동일 적용(order_loop
-        # 미러 — 무효화된 후보는 진입/사다리 어느 쪽도 금지).
-        if ev is None or ev.invalidated or not (ev.would_trigger or ev.breakout_retest_queue):
+        sym = candidate.symbol
+        snap = snapshots.get(sym)
+        if snap is None or not snap.has_finite_price():
             continue
-        snap = snapshots.get(candidate.symbol)
-        if snap is not None and snap.has_finite_price():
+        _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        # primary setup(entry_evals) + 2차 setup(setup_evals) — 각 (playbook, ev) 를 독립 라우팅.
+        _setups: list[tuple[str | None, EntryEvalRow]] = []
+        _pev = entry_evals.get(sym)
+        if _pev is not None:
+            _setups.append((_primary_pb, _pev))
+        _setups.extend((pb, sev) for pb, sev in _setup_evals.get(sym, ()))
+        for setup_pb, ev in _setups:
+            # M-5: breakout-family chase-강등 QUEUE 후보(would_trigger=False)도 리테스트 사다리 경로로 라우팅.
+            # would_trigger 후보(즉시진입/눌림)는 기존대로. 두 경로 다 invalidated veto 는 동일 적용(order_loop
+            # 미러 — 무효화된 후보는 진입/사다리 어느 쪽도 금지). 각 setup 독립 판정(2차 setup 만 거부돼도
+            # primary 는 무영향·역도 성립).
+            if ev.invalidated or not (ev.would_trigger or ev.breakout_retest_queue):
+                continue
             _guard(
-                candidate.symbol,
-                lambda c=candidate, snap=snap, ev=ev: _shadow_enter_or_plan(
-                    shadow_book, c, snap, ev, now,
+                sym,
+                lambda c=candidate, snap=snap, ev=ev, spb=setup_pb: _shadow_enter_or_plan(
+                    shadow_book, c, snap, ev, now, setup_playbook=spb,
                 ),
             )
 
@@ -1050,6 +1127,8 @@ def _shadow_enter_or_plan(
     snap: PriceSnapshot,
     ev: EntryEvalRow,
     now: datetime,
+    *,
+    setup_playbook: str | None = None,
 ) -> None:
     """D3/M-5: 사다리 우선 → 안 되면 단일 진입 폴백. 세 경로(콜사이트가 IMPL_SPEC 분기표를 강제):
       ① 눌림(_LADDER_PLAYBOOKS·zone 유효) → 2-leg 눌림 사다리(consider_plan_entry). 생성되면 단일 skip.
@@ -1057,8 +1136,15 @@ def _shadow_enter_or_plan(
          (consider_breakout_retest_plan). 생성되면 단일 skip. **생성 실패해도 단일 진입은 안 함** —
          chase-강등 후보를 관측가(=chase 가격)에 즉시진입시키는 것은 X-2 취지에 정면 위배(리테스트 대기가
          유일 진입로). 사다리 미생성 = 이번 틱 진입 없음(다음 틱 재평가·zone/자금 생기면 그때 생성).
-      ③ 그 외(would_trigger IMMEDIATE/PULLBACK) → 기존 단일 consider_entry(불변)."""
-    primary = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style) or ""
+      ③ 그 외(would_trigger IMMEDIATE/PULLBACK) → 기존 단일 consider_entry(불변).
+
+    ``setup_playbook`` (③-b): 이 진입이 어느 setup(playbook)인가 — shadow book 이 복합키 축(strategy_id)으로
+    쓴다. None(primary·구 caller)이면 shadow book 이 sleeve-aware primary 로 해석(byte-identical). 2차 setup
+    은 그 특정 playbook 을 전달(공존 등록)."""
+    _route_pb = (
+        setup_playbook if setup_playbook is not None
+        else (select_primary_playbook(candidate.allowed_playbooks, style=candidate.style) or "")
+    )
     conviction = (
         {
             "grade": ev.conviction_grade, "score": ev.conviction_score,
@@ -1067,15 +1153,16 @@ def _shadow_enter_or_plan(
         }
         if ev.conviction_grade is not None else None
     )
-    if str(primary) in _LADDER_PLAYBOOKS and shadow_book.consider_plan_entry(
-        candidate, snap, now=now, atr=ev.atr, conviction=conviction,
+    if str(_route_pb) in _LADDER_PLAYBOOKS and shadow_book.consider_plan_entry(
+        candidate, snap, now=now, atr=ev.atr, conviction=conviction, setup_playbook=setup_playbook,
     ):
-        return  # 사다리 생성 → 단일 경로 비활성(종목당 1 경로)
+        return  # 사다리 생성 → 이 setup 의 단일 경로 비활성
     if ev.breakout_retest_queue and ev.breakout_trigger is not None:
         # M-5: chase-강등 breakout 은 리테스트 사다리로만(생성 성패 무관 단일 진입 금지 — 위 docstring ②).
         shadow_book.consider_breakout_retest_plan(
             candidate, snap, now=now, atr=ev.atr,
             breakout_trigger=ev.breakout_trigger, conviction=conviction,
+            setup_playbook=setup_playbook,
         )
         return
     shadow_book.consider_entry(
@@ -1086,6 +1173,7 @@ def _shadow_enter_or_plan(
         # P2: graded conviction — 사이징 배수 + 측정 provenance(등급별 net-R cohort 입력)
         risk_multiplier=(ev.conviction_mult if ev.conviction_mult is not None else 1.0),
         conviction=conviction,
+        setup_playbook=setup_playbook,  # ③-b: 복합키 축(None=primary·byte-identical)
     )
 
 
@@ -1100,6 +1188,8 @@ def _dry_run_entry(
     kospi_regime_state: str | None = None,
     kospi_realized_vol_pct: float | None = None,
     now: datetime | None = None,
+    primary_override: str | None = None,
+    record_side_effects: bool = True,
 ) -> EntryEvalRow:
     """Evaluate the activation + watcher precursors for one candidate on a live snapshot.
 
@@ -1112,6 +1202,11 @@ def _dry_run_entry(
     AC-4: also derives the adaptive-poll proximity[0,1] + tier from the SAME watcher verdict, and (when
     a scheduler + now_mono are supplied) records them so the scheduler re-schedules this candidate's
     next poll. Pure/read-only — proximity/tier set HOW OFTEN we snapshot, never IF/WHAT to trade.
+
+    ``primary_override`` (F2 ③-b shadow 복수 setup): 지정 시 watcher/structure_stop/context/disabled 를 이
+    특정 setup(playbook)으로 평가한다(2차 setup의 별도 verdict). None(기본)=primary 경로(report 축·byte-identical).
+    ``record_side_effects`` (③-b): 2차 setup 평가는 VI tracker observe·scheduler.record 를 **재기록하지 않는다**
+    (primary 패스가 이미 tick 당 1회 기록 — 이중 기록 방지). primary 패스만 True(기본).
     """
     primary_type = candidate.candidate_types[0] if candidate.candidate_types else ""
     # rvol from the live feed (mirror order_loop): ONE get_rvol call, both values derived. The snapshot's
@@ -1139,14 +1234,20 @@ def _dry_run_entry(
     # 창 한정**(vi_active True 는 제외) — VI 발동 中엔 entry_confirm 이 이미 전 틱 보류하므로 watcher 강등이
     # 기록 intent 를 QUEUE 로 덮을 필요 없음(IMMEDIATE 기록 보존). 재개 후 창에서만 상방 chase 강등.
     _now = now or utc_now()
-    obs.vi_tracker.observe(candidate.symbol, snapshot.vi_active, _now)
+    # ③-b: VI 관측 기록은 tick 당 1회(primary 패스만) — 2차 setup 재평가가 같은 tick 을 이중 기록하면
+    # tracker 상태가 오염된다. 2차 패스(record_side_effects=False)는 이미 기록된 상태를 읽기만.
+    if record_side_effects:
+        obs.vi_tracker.observe(candidate.symbol, snapshot.vi_active, _now)
     _vi_cleared_recently = obs.vi_tracker.cleared_recently(
         candidate.symbol, _now, obs.entry_confirm_params.vi_resume_hold_sec
     )
     _vi_recent = _vi_cleared_recently and snapshot.vi_active is not True
     # S0D X-5: ``now`` = 위 VI tracker 와 같은 틱 시각(_now) — watcher 점심 소프트 억제
     # (breakout-family IMMEDIATE→QUEUE)가 order_loop 과 동일 시각 소스(parity).
-    watch = obs.watcher.evaluate(candidate, snapshot, vi_recent=_vi_recent, now=_now)
+    # ③-b: primary_override 지정 시 이 특정 setup 으로 archetype/trigger 해석(2차 setup verdict).
+    watch = obs.watcher.evaluate(
+        candidate, snapshot, vi_recent=_vi_recent, now=_now, primary_override=primary_override,
+    )
     triggering = watch.intent in _TRIGGERING_INTENTS
     # 슬라이스 2-d 무효화: order_loop과 동일 코드(evaluate_candidate_invalidation)로 후보 thesis 무효 여부를
     # tri-state 평가해 EntryEvalRow에 기록 + _observe_decision이 INVALIDATED 라벨로 표면화한다. raw_rvol_opt
@@ -1169,7 +1270,11 @@ def _dry_run_entry(
         params=obs.conviction_params,
     )
     # S0D-D0: 구조 스톱 기준 레벨(전략 stop_source·order_loop parity — 같은 순수 함수·candidate).
-    _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+    # ③-b: primary_override 지정 시 그 setup 의 전략으로 stop_source 해석(2차 setup 은 자기 전략 stop).
+    _primary_pb = (
+        primary_override if primary_override is not None
+        else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+    )
     _structure_stop = resolve_stop_source_level(
         resolve_strategy(_primary_pb) if _primary_pb else None, candidate.key_levels
     )
@@ -1183,8 +1288,17 @@ def _dry_run_entry(
     )
     # P1(flow/13 S00): 격리 중 전략의 후보는 진입만 veto(would_trigger=False) — 평가/기록은 그대로
     # (측정 가시성 유지), 보유 관리/청산 무게이트. order_loop would_trigger 와 동일 conjunct(parity).
-    disabled_id = strategy_disabled(candidate.allowed_playbooks,  # pin: 소스 문자열 핀(§9.5)
-                                    obs.disabled_strategies, style=candidate.style)
+    # ③-b: primary_override 지정 시 그 특정 setup 의 전략이 격리 중인지 확인(2차 setup 은 자기 전략 축).
+    if primary_override is not None:
+        _ov_spec = resolve_strategy(primary_override)
+        disabled_id = (
+            _ov_spec.strategy_id
+            if _ov_spec is not None and _ov_spec.strategy_id in obs.disabled_strategies
+            else None
+        )
+    else:
+        disabled_id = strategy_disabled(candidate.allowed_playbooks,  # pin: 소스 문자열 핀(§9.5)
+                                        obs.disabled_strategies, style=candidate.style)
     if disabled_id is not None:
         log.debug(
             "entry_vetoed_strategy_disabled",
@@ -1203,7 +1317,9 @@ def _dry_run_entry(
     # watcher verdict the activation used. Recorded (fetch_ok=True) so the scheduler re-prioritises.
     proximity = compute_proximity(watch, snapshot.price, obs.watcher_params)
     tier = classify_tier(proximity, watch.intent, activation.activated)
-    if scheduler is not None and now_mono is not None:
+    # ③-b: 스케줄러 record 는 tick 당 1회(primary 패스만) — 2차 setup 재평가가 같은 tick 을 이중 기록하면
+    # cadence 가 오염된다. primary 패스만 기록(record_side_effects True).
+    if scheduler is not None and now_mono is not None and record_side_effects:
         scheduler.record(
             candidate.symbol, tier=tier, family=candidate_family(candidate),
             proximity=proximity, now=now_mono, fetch_ok=True,

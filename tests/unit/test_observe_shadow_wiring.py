@@ -22,7 +22,7 @@ from engine.orchestration.runtime.observe_loop import (
     observe_once,
 )
 from engine.orchestration.runtime.run_mode import RunMode
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook, make_position_key
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -183,6 +183,43 @@ def test_step_held_position_managed_when_candidate_dropped(tmp_path):
     # candidates=[]·entry_evals={} 이지만 snapshot 제공 → 관리 계속(stop_hit 청산)
     _run_shadow_step(book, [], {}, {"000660": _snap(price=69000.0)}, _NOW)
     assert not _has_pos(book, "000660")
+
+
+# ============================================================ ③-b 복수 setup 공존 배선
+def test_step_coexists_two_setups_via_setup_evals(tmp_path):
+    """③-b: 후보 1개가 setup_evals(2차 setup)로 같은 종목 2 setup 동시 진입(공존)."""
+    book = _book(tmp_path)
+    cand = _cand(allowed=("INTRADAY_ORB", "SWING_BREAKOUT"))
+    # primary=INTRADAY_ORB(S01_orb) + 2차 setup=SWING_BREAKOUT(S04_swing_breakout).
+    _run_shadow_step(
+        book, [cand], {"000660": _ev()},
+        {"000660": _snap(price=72000.0)}, _NOW,
+        setup_evals={"000660": [("SWING_BREAKOUT", _ev())]},
+    )
+    assert make_position_key("000660", "S01_orb") in book.positions
+    assert make_position_key("000660", "S04_swing_breakout") in book.positions
+    assert len(book.positions) == 2
+
+
+def test_step_both_coexisting_managed_v3_homework(tmp_path):
+    """③-b V-3 숙제: 공존 2 포지션이 매 틱 **둘 다** 관리(첫 매치 누락 없음)."""
+    book = _book(tmp_path)
+    # 한 candidate 의 primary(S01_orb) + 2차 setup(S04_swing_breakout) 공존. 진입 price 72000.
+    cand = _cand(scenario_stop=68000.0, allowed=("INTRADAY_ORB", "SWING_BREAKOUT"))
+    _run_shadow_step(
+        book, [cand], {"000660": _ev()},
+        {"000660": _snap(price=72000.0)}, _NOW,
+        setup_evals={"000660": [("SWING_BREAKOUT", _ev())]},
+    )
+    # 두 setup 이 같은 candidate 를 공유하므로 stop 은 동일(scenario_stop 68000). 별개 스톱·독립 청산 검증은
+    # test_shadow_multi_setup 이 커버 — 여기선 **둘 다 관리 평가됨(첫 매치 누락 0)**을 검증.
+    day_key = make_position_key("000660", "S01_orb")
+    swing_key = make_position_key("000660", "S04_swing_breakout")
+    assert day_key in book.positions and swing_key in book.positions
+    # 다음 패스: price 78000 HOLD·상승 → 두 포지션 모두 high_water 갱신(둘 다 관리됨 = 첫 매치 누락 없음).
+    _run_shadow_step(book, [], {}, {"000660": _snap(price=78000.0)}, _NOW)
+    assert book.positions[day_key].position.high_water_price >= 78000.0
+    assert book.positions[swing_key].position.high_water_price >= 78000.0
 
 
 # ============================================================ (B) observe_once E2E

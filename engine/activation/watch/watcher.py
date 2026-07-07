@@ -197,6 +197,7 @@ class Watcher:
         *,
         vi_recent: bool = False,
         now: datetime | None = None,
+        primary_override: str | None = None,
     ) -> WatchResult:
         """Map (candidate, live snapshot) → WatchResult.
 
@@ -211,13 +212,20 @@ class Watcher:
         for the VI tracker. Used ONLY for the lunch-window soft suppression of breakout-family
         IMMEDIATE (→ QUEUE/retest). None = suppression SKIPPED (fail-open) — keeps every existing
         caller/test byte-identical. This pure mapper reads the clock as a value (shadow==live).
-        """
+
+        ``primary_override`` (F2 ③-b shadow 복수 setup): 지정 시 ``select_primary_playbook`` 대신 이
+        playbook 으로 archetype/trigger 를 해석한다 — 한 후보의 **특정 setup(day/swing)**을 평가하기 위한
+        additive 파라미터. None(기본)이면 sleeve-aware primary(order_loop 등 기존 소비자 byte-identical).
+        이 순수 mapper 는 값으로만 읽어 shadow==live 를 유지한다(order_loop 소비 경로는 override 를 안 넘김)."""
         if not snapshot.has_finite_price():
             return _WATCH_NONE
         if not candidate.allowed_playbooks:
             return _WATCH_NONE
 
-        primary = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        primary = (
+            primary_override if primary_override is not None
+            else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        )
         spec = _PLAYBOOK_SPEC.get(primary) if primary is not None else None
         if spec is None:
             return _WATCH_NONE
