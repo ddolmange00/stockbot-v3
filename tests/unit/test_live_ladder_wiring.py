@@ -20,6 +20,7 @@ shadow 는 2-leg 사다리(눌림·리테스트)+동적 배치+2차 앞당김+re
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
@@ -722,6 +723,110 @@ def test_zoneless_pullback_falls_back_to_single_entry(tmp_path):
     assert sub is not None and sub.submitted is True
     assert sub.action == "ENTER_LIMIT_PULLBACK"  # single resting LIMIT (not a ladder)
     assert SYM not in ledger.ladder_triggers
+
+
+# ============== v3-safety MAJOR fix: arm_breakeven x leg2 whipsaw (stop_ratchet disarm) ==============
+
+
+def test_stop_ratchet_disarms_leg2_no_unprotected_q2(tmp_path):
+    """v3-safety MAJOR 재현(검수 손추적 그대로): leg1 75000·plan_stop 71200·leg2 72000. BE 래칫
+    (current_stop=75000·state 는 INITIAL_RISK 유지) 후 하락 틱 72000 — 수정 前엔 protect 가 Q1 SELL 을
+    제출한 **같은 틱**에 ladder 페이즈가 leg2 체결·grow(Q1+Q2 = Q2 1틱 미보호; working gate 는 틱 시작
+    스냅샷이라 못 막음). 수정 후: current_stop >= leg2_price → leg2 **disarm**(stop_ratchet_above_leg2 —
+    래칫으로 사다리 전제 소멸)·Q1만 raised stop 청산·Q2 노출 0."""
+    runtime, rt, _box, _price_box = _rt(tmp_path, rows=[_balance_row(SYM, 21, 75000.0)], price=72000.0)
+    ledger = LoopLedger()
+    ledger.ladder_triggers[SYM] = _armed_trigger()
+    managed = {SYM: Position(
+        run_id="r", symbol=SYM, entry_price=75000.0, initial_stop=71200.0, per_share_risk=3800.0,
+        qty_initial=21, qty_open=21, current_stop=75000.0,  # arm_breakeven 래칫(state INITIAL_RISK 유지)
+        high_water_price=78000.0, state=PositionState.INITIAL_RISK,
+    )}
+    r = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger)
+    # Q1 보호청산은 정상 발화(래칫 스톱 75000 >= 관측 72000 → FULL_EXIT SELL)
+    assert r.exits_submitted == 1
+    # leg2 는 체결이 아니라 disarm — Q2 미보호 노출 0(수정 前 red: leg2 fill·qty 42)
+    row = r.ladder_submissions[SYM]
+    assert row.submitted is False and row.action == "reap"
+    assert row.reason == "stop_ratchet_above_leg2"
+    assert SYM not in ledger.ladder_triggers
+    assert managed[SYM].qty_open == 21  # never grew to 42
+    assert r.ladder_legs_submitted == 0
+    assert SYM not in ledger.ladder_leg2_markers  # leg2 BUY 흔적 0
+
+
+def test_stop_ratchet_boundary_equal_disarms(tmp_path):
+    """경계: current_stop == leg2_price 도 disarm(체결 즉시 스톱 터치 형상). price 는 leg2 위(터치 前)라
+    체결·청산 어느 쪽도 없는 순수 래칫-disarm 틱."""
+    runtime, rt, _box, _price_box = _rt(tmp_path, rows=[_balance_row(SYM, 21, 75000.0)], price=73000.0)
+    ledger = LoopLedger()
+    ledger.ladder_triggers[SYM] = _armed_trigger()
+    managed = {SYM: Position(
+        run_id="r", symbol=SYM, entry_price=75000.0, initial_stop=71200.0, per_share_risk=3800.0,
+        qty_initial=21, qty_open=21, current_stop=72000.0,  # == leg2_price(경계)
+        high_water_price=77000.0, state=PositionState.INITIAL_RISK,
+    )}
+    r = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger)
+    assert r.ladder_submissions[SYM].action == "reap"
+    assert r.ladder_submissions[SYM].reason == "stop_ratchet_above_leg2"
+    assert SYM not in ledger.ladder_triggers
+    assert managed[SYM].qty_open == 21
+
+
+def test_shadow_stop_ratchet_cancels_pending_leg(tmp_path):
+    """shadow 동일 게이트(공동 disarm = 발산 폐쇄): leg1 체결 후 BE 래칫 → 하락 틱에서 pending leg2
+    **취소**(무의미 fill 0). 수정 前 red: leg2 가 72000 에 체결돼 qty 42(즉시 스톱아웃 예정 매수)."""
+    book = _shadow_book(tmp_path, dynamic=False)
+    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    book.consider_plan_entry(
+        _ladder_candidate(), PriceSnapshot(symbol=SYM, ts_iso=NOW, price=76000.0), now=now, atr=2000.0,
+    )
+    book.consider_plan(SYM, PriceSnapshot(symbol=SYM, ts_iso=NOW, price=75000.0), None, now=now)  # leg1 fill
+    pkey = book._pos_key_for_symbol(SYM)
+    assert pkey is not None and book.positions[pkey].position.qty_open == 21
+    # BE 래칫 시드(arm_breakeven 동형 — state INITIAL_RISK 유지·stop 만 상향·shadow 자체 replace 패턴)
+    sp = book.positions[pkey]
+    sp.position = replace(sp.position, current_stop=75000.0, high_water_price=78000.0)
+    book.consider_plan(SYM, PriceSnapshot(symbol=SYM, ts_iso=NOW, price=72000.0), None, now=now)
+    assert book._plan_key_for_symbol(SYM) is None        # pending leg 취소(사다리 소멸)
+    assert book.positions[pkey].position.qty_open == 21  # 무의미 leg2 fill 0
+
+
+def test_parity_stop_ratchet_same_final_state(tmp_path):
+    """ⓒ parity: 같은 시퀀스(BE 래칫 → 하락 72000 → 청산 완결) 양측 최종 상태 일치 — 포지션 소멸(Q1
+    청산)·잔여 사다리 0·leg2 fill 0. live 는 deferred SELL(다음 틱 잔고 0 반영)·shadow 는 즉시 체결."""
+    # ── live ─────────────────────────────────────────────────────────────────
+    runtime, rt, box, _price_box = _rt(
+        tmp_path / "live", rows=[_balance_row(SYM, 21, 75000.0)], price=72000.0,
+    )
+    ledger = LoopLedger()
+    ledger.ladder_triggers[SYM] = _armed_trigger()
+    managed = {SYM: Position(
+        run_id="r", symbol=SYM, entry_price=75000.0, initial_stop=71200.0, per_share_risk=3800.0,
+        qty_initial=21, qty_open=21, current_stop=75000.0, high_water_price=78000.0,
+        state=PositionState.INITIAL_RISK,
+    )}
+    r1 = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger)  # SELL 제출 + disarm
+    assert r1.ladder_legs_submitted == 0  # leg2 fill 0(무의미 매수 없음 — 수정 前 red: 1)
+    box["rows"] = []  # SELL 체결 → 다음 폴 잔고 0
+    order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger)  # exit 적용
+    assert SYM not in managed                      # 포지션 소멸(Q1 전량 청산)
+    assert SYM not in ledger.ladder_triggers       # 잔여 사다리 0
+    assert SYM not in ledger.ladder_leg2_markers   # 잔여 leg2 주문 흔적 0
+    # ── shadow(같은 시퀀스) ───────────────────────────────────────────────────
+    book = _shadow_book(tmp_path / "shadow", dynamic=False)
+    now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
+    book.consider_plan_entry(
+        _ladder_candidate(), PriceSnapshot(symbol=SYM, ts_iso=NOW, price=76000.0), now=now, atr=2000.0,
+    )
+    book.consider_plan(SYM, PriceSnapshot(symbol=SYM, ts_iso=NOW, price=75000.0), None, now=now)
+    pkey = book._pos_key_for_symbol(SYM)
+    sp = book.positions[pkey]
+    sp.position = replace(sp.position, current_stop=75000.0, high_water_price=78000.0)
+    book.consider_plan(SYM, PriceSnapshot(symbol=SYM, ts_iso=NOW, price=72000.0), None, now=now)   # disarm
+    book.consider_manage(SYM, PriceSnapshot(symbol=SYM, ts_iso=NOW, price=72000.0), now=now)       # 청산
+    assert book._pos_key_for_symbol(SYM) is None   # 포지션 소멸
+    assert book._plan_key_for_symbol(SYM) is None  # 잔여 사다리 0
 
 
 # --------------------------- helpers ---------------------------

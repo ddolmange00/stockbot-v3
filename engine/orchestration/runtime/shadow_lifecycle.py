@@ -1614,6 +1614,23 @@ class ShadowBook:
         if pos_sp is not None and pos_sp.position.state is not PositionState.INITIAL_RISK:
             self._cancel_pending_legs(key)
             return
+        # 3b) arm_breakeven 래칫 disarm(v3-safety MAJOR): current_stop 이 다음 체결 후보 leg(최고가
+        #    pending) **이상**(경계 == 포함)으로 올라오면 그 leg 체결은 "즉시 스톱아웃 예정 매수" =
+        #    무의미 트레이드 → 미체결 leg 취소. 래칫은 state 를 INITIAL_RISK 로 유지한 채 stop 만
+        #    올리므로 3)이 못 잡는다. live `_tick_ladder` 2b(stop_ratchet_above_leg2)와 **공동 disarm
+        #    게이트** — 이게 없으면 하락 틱에서 shadow 는 grow→전량 즉시청산(무의미 왕복), live 는
+        #    Q1 SELL 후 같은 틱 leg2 체결(Q2 1틱 미보호)로 양쪽 경제 결과가 발산한다. pending 존재는
+        #    2)가 보장·prices 내림차순이라 최고가 pending 이상이면 하위 pending 전부 무의미.
+        if (
+            pos_sp is not None
+            and pos_sp.position.current_stop >= plan.pending_legs()[0].trigger_price
+        ):
+            log.info(
+                "shadow_plan_reaped",
+                extra={"symbol": symbol, "trigger": "stop_ratchet_above_leg2"},
+            )
+            self._cancel_pending_legs(key)
+            return
         # 4) stale horizon(미체결 leg timeout·가격 무관·submitted_at 기준). 손상/미래 submitted_at → reap.
         try:
             stale = decide_stale_timeout(

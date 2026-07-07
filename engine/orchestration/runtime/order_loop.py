@@ -4432,6 +4432,8 @@ def _tick_ladder(
     처리 순서(shadow consider_plan_key 미러):
       1) leg1 position 소멸(전량청산: stop/tp/eod/anticipatory) → leg2 disarm(reap ①).
       2) position state ≠ INITIAL_RISK(TP1 등 stop 상향) → leg2 disarm(reap ②·미체결 leg 소멸).
+      2b) arm_breakeven 래칫: current_stop >= leg2 계획가(경계 == 포함) → leg2 disarm
+         (stop_ratchet_above_leg2 — 사다리 전제 소멸·shadow consider_plan_key 3b 공동 게이트).
       3) blind(가격 결손) → 보류(no-op·다음 priced 틱).
       4) VOLUME_GONE(rvol < floor) → disarm(shadow X-4·SUPPORT_LOST 는 fill-before-stop 편향으로 leg2
          pending 에 **비적용** — shadow consider_plan_key 와 동일 규약).
@@ -4481,6 +4483,25 @@ def _tick_ladder(
             submissions[symbol] = LadderLegSubmissionRow(
                 symbol=symbol, submitted=False, action="reap",
                 reason="state_advanced_tp", qty=trig.leg2_qty,
+            )
+            continue
+        # 2b) arm_breakeven 래칫(v3-safety MAJOR): current_stop 이 leg2 계획가 **이상**(경계 == 포함 —
+        #    체결 즉시 스톱 터치 형상)으로 올라오면 leg2 체결은 "즉시 스톱아웃 예정 매수" = 무의미
+        #    트레이드 → disarm. 래칫은 state 를 INITIAL_RISK 로 유지한 채 stop 만 올리므로 2)가 못
+        #    잡는다. 이게 없으면 하락 틱에서 protect 가 Q1 SELL 을 제출한 **같은 틱**에 leg2 가 체결돼
+        #    Q2 가 1틱 미보호(working gate 는 틱 시작 스냅샷이라 못 막음) + shadow(grow→즉시청산)와
+        #    순서 역전 발산. shadow consider_plan_key 3b 와 **공동 disarm 게이트**(parity). 가격 무관
+        #    조건이라 blind 3) 앞에 배치. durable: ledger 변이는 end-of-tick save 로 영속.
+        if position.current_stop >= trig.leg2_price:
+            del ledger.ladder_triggers[symbol]
+            log.info(
+                "ladder_leg2_reaped",
+                extra={"symbol": symbol, "trigger": "stop_ratchet_above_leg2",
+                       "current_stop": position.current_stop, "leg2": trig.leg2_price},
+            )
+            submissions[symbol] = LadderLegSubmissionRow(
+                symbol=symbol, submitted=False, action="reap",
+                reason="stop_ratchet_above_leg2", qty=trig.leg2_qty,
             )
             continue
         snap = snapshots.get(symbol)
