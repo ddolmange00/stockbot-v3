@@ -19,11 +19,12 @@
 
 > 목표: "손절은 진입 근거 무효화 지점이 정하고, 폭이 과대하면 셋업을 버린다". shadow 전용 경로(실주문 없음)·order_loop 동일 primitive라 라이브 전파도 함께 수리됨.
 
-- [ ] **P0-1 stop_source 전 전략 배선**: `_STOP_SOURCES` 화이트리스트에 `resistance` 추가 → S04/S08(breakout)=`resistance`(돌파레벨 재이탈=무효화), S03d/S03s(pullback)=`support_zone_lo`→`support` 체인, S06=`support`, S07=`support`(premarket_low 미생산). 진입유형별 무효화 레벨 = research/03 E2 §1 표.
-- [ ] **P0-2 buffer 표준화**: structure stop = level − `STOP_BUFFER_ATR`(env, prior **0.4**×ATR14, 합의밴드 0.3~0.5). 시나리오 `_K_STOP_ATR=0.5` 하드코딩을 같은 env로 통일(**SSOT 단일화** — scenario stop == 실행 stop, prefer_stop_source 경로 포함 byte-identical).
-- [ ] **P0-3 min-floor**: (entry−stop) < `STOP_MIN_ATR`(env, prior **1.0**)×ATR14 이면 stop = entry − 1.0×ATR (과도 타이트 방지, E2 §1 이견 채택).
-- [ ] **P0-4 손절폭 상한 skip 게이트**: stop_pct > `MAX_STOP_PCT`(env, prior **DAY 0.03 / SWING 0.08**) → 진입 REJECT(`stop_too_wide`) + 후보엔 honest 사유 기록. tier-ATR은 구조 레벨 부재 시 fallback으로만 잔존(cap 동일 적용).
-- [ ] **P0-5 회귀 가드**: 신규 pytest — cap reject·floor·전 전략 stop_source 해소·breakout stop<entry·SSOT byte-identity. 기존 4878 무회귀.
+- [x] **P0-1 stop_source 전 전략 배선** (`46590a0`): `_STOP_SOURCES`에 `resistance` 추가, S04/S08=`resistance`·S03d/S03s=`support_zone_lo`·S06/S07=`support` — 전 9전략 non-None.
+- [x] **P0-2 buffer 표준화** (`16448c6`): `STOP_BUFFER_ATR` env 0.4 SSOT — sizer structure 경로 + trade_plan `_K_STOP_ATR` 통일(byte-identity 테스트·드리프트 가드).
+- [x] **P0-3 min-floor** (`16448c6`): `STOP_MIN_ATR` env 1.0, structure 경로만(`stop_basis="structure+floor"`), scenario 미러.
+- [x] **P0-4 손절폭 상한 skip 게이트** (`4714aca`): `MAX_STOP_PCT_DAY/SWING`(0.03/0.08, (0,0.5) fail-loud) — 공통 판정식 `portfolio_gates.stop_width_breached` → RiskEngine `_chk_stop_width` 하드블록(`STOP_TOO_WIDE`, entry-only) + shadow 3 진입 사이트 미러. reject 사유 로깅(silent-0 방지).
+- [x] **P0-5 회귀 가드** (`4714aca`): 신규 42 테스트(`test_s0d_phase0_structure_stop.py` 270줄 포함). **6232 passed 2 skipped·ruff clean**(committed-state).
+- ✅ **검수·병합**: v3-safety 1기(2026-07-07) — 방화벽/submit/kill/reconcile/EXIT 무접촉 diff 실증·stop<entry 보장·게이트 entry-only·fail-loud·판정식 SSOT 단일 CONFIRMED, S0/S1 실피해 0 → **MERGE OK**(`self-reviewed, no cross-model` — 진입 게이트 additive라 실피해 벡터가 안전 방향). skeleton-flow에 ff 병합(4714aca). 잔여: scanner 경로 scenario stop env 미전파(default 동일·드리프트 가드로 닫힘, 귀속 P2 T-4)·style None→DAY 보수(귀속 multi-sleeve).
 - 효과 정량(감사 실측): stop폭 7%였다면 007610 +13.3%=1.90R → TP1+BE 발동. 5포지션 중 3개가 익절 실행됐을 것.
 
 ## 2. Phase 1 — 멀티TF 레벨 맵 엔진 (foundation)
