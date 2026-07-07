@@ -47,6 +47,7 @@ from engine.position.models import (
     PositionState,
 )
 from engine.position.position_manager import PositionManager
+from engine.position.stop_manager import pyramid_new_stop
 from engine.risk.portfolio_gates import (
     cumulative_drawdown_breached,
     daily_loss_breached,
@@ -1262,6 +1263,106 @@ class ShadowBook:
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — leg rebuild 보류·경고
             log.warning("shadow_leg_rebuild_failed", extra={"symbol": symbol, "error": repr(exc)})
 
+    def _apply_pyramid_add(
+        self, symbol: str, add_qty: int, *, price: float, now: datetime,
+    ) -> None:
+        """M-4 피라미딩 추가 leg 을 관측가로 체결 모델링 + Position replace(총-1R 고정 수학·raise-only stop).
+
+        진입 리스크 게이트(gross/heat/DD)를 add notional 에도 적용 — 캡 초과면 no-ADD(로그·포지션 무변).
+        entry_risk_krw=0 을 전달: 피라미딩은 전체 스탑을 올려 총리스크 ≤ 최초 1R 을 유지하므로 add 가 포트
+        폴리오 open-risk 를 증가시키지 않는다(gross notional 만 증가 → notional 로 gross/DD 판정). add leg 은
+        FILL(같은 trade_id·pyramid 메타)로 emit(build_closed_trades 가 진입 fills 누적·tranche leg 동형) +
+        stop 상향은 STOP_MOVED. 수학은 PositionManager._maybe_pyramid 와 동일 SSOT(pyramid_new_stop) — 여기서
+        재구성(decider 는 순수·집행이 실 Position 을 replace)."""
+        sp = self.positions.get(symbol)
+        if sp is None:
+            return
+        pos = sp.position
+        add_notional = price * add_qty
+        gate = self._entry_risk_gate_blocked(add_notional, 0.0)
+        if gate is not None:
+            log.info(
+                "shadow_pyramid_add_reject",
+                extra={"symbol": symbol, "reason": gate, "add_qty": add_qty, "price": price},
+            )
+            return
+        old_qty = pos.qty_open
+        new_qty = old_qty + add_qty
+        new_avg = (pos.entry_price * old_qty + price * add_qty) / new_qty
+        # 총-1R 캡 분모: 첫 추가면 원 진입 파생값(pos.total_1r_krw = qty_initial x (entry - initial_stop)),
+        # 이후 추가면 동결값(pos.total_1r_krw = total_1r_frozen). initial_stop 재앵커 前에 캡처해야 정확.
+        total_1r = pos.total_1r_krw
+        new_stop = pyramid_new_stop(new_avg, total_1r, new_qty, pos.current_stop)
+        per_share_risk = new_avg - new_stop
+        if per_share_risk <= 0:  # 계약 위반(decider 가드가 이미 차단) — skip(honest)
+            log.warning("shadow_pyramid_add_skip", extra={"symbol": symbol, "reason": "psr<=0"})
+            return
+        ts = now.isoformat()
+        # add leg FILL(같은 trade_id·pyramid 메타). build_closed_trades 가 fills 누적(진입 VWAP 은
+        # Position.entry_price·closed_trade_builder 는 첫 SNAPSHOT). 결정론 leg id = pyramid_count(0-based).
+        self._emit(
+            TradeEvent(
+                event_id=make_event_id(
+                    "shadow_pyramid_add_fill", sp.trade_id, f"pyramid:{pos.pyramid_count}",
+                    add_qty, None, "",
+                ),
+                event_type=TradeEventType.FILL,
+                trade_id=sp.trade_id,
+                ts=ts,
+                payload={
+                    **TradeFill(
+                        side=TradeSide.LONG, qty=add_qty, price_krw=price, ts=ts,
+                        fill_id=sp.trade_id,
+                    ).to_dict(),
+                    "pyramid": True,
+                    "pyramid_count": pos.pyramid_count + 1,
+                    "new_stop": new_stop,
+                },
+            )
+        )
+        if new_stop > pos.current_stop:
+            self._emit(
+                TradeEvent(
+                    event_id=make_event_id(
+                        "shadow_pyramid_stop_moved", sp.trade_id, f"pyramid:{pos.pyramid_count}",
+                        None, new_stop, "",
+                    ),
+                    event_type=TradeEventType.STOP_MOVED,
+                    trade_id=sp.trade_id,
+                    ts=ts,
+                    payload={
+                        "symbol": symbol, "new_stop": new_stop, "prev_stop": pos.current_stop,
+                        "action": PositionAction.ADD.value, "reason": "pyramid_add",
+                    },
+                )
+            )
+        try:
+            sp.position = replace(
+                pos,
+                entry_price=new_avg,
+                # Position 계약(per_share_risk == entry_price - initial_stop): add 후 R 앵커는 신규 평단·
+                # 신규 스탑 기준으로 재산출(tranche _rebuild_position_on_leg 가 initial_stop=plan_stop 로
+                # 재앵커하는 것과 동형). TP target(entry+k*R)·trail 이 신규 geometry 를 쓴다. 총-1R 캡
+                # 분모는 별도 initial_entry_price/initial_qty(원 진입 동결)로 유지 — 두 R 개념 분리.
+                initial_stop=new_stop,
+                per_share_risk=per_share_risk,
+                # qty_initial 은 원 진입 수량으로 동결(add 는 qty_added_total 로 추적) → 불변식
+                # qty_open == qty_initial + qty_added_total. initial_qty(1R 분모)는 None 폴백=qty_initial.
+                qty_open=new_qty,
+                current_stop=new_stop,
+                high_water_price=max(pos.high_water_price, price),
+                qty_added_total=pos.qty_added_total + add_qty,
+                pyramid_count=pos.pyramid_count + 1,
+                last_add_qty=add_qty,
+                # 총-1R 분모 동결(스칼라): 첫 추가 시 위에서 캡처한 원 진입 파생 total_1r 를 박제(이후 add 는
+                # initial_stop 재앵커로 파생 불가하므로 이 동결값을 재사용). 이미 설정됐으면 보존.
+                total_1r_frozen=(
+                    pos.total_1r_frozen if pos.total_1r_frozen is not None else total_1r
+                ),
+            )
+        except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 보류·경고
+            log.warning("shadow_pyramid_add_failed", extra={"symbol": symbol, "error": repr(exc)})
+
     def _open(
         self,
         prov: dict[str, object],
@@ -1369,6 +1470,11 @@ class ShadowBook:
             "state": pos.state.value,
             "strategy_id": pos.strategy_id,  # P1: 전략별 관리 조인 키(D7 왕복 보존)
             "structure_lo": pos.structure_lo,  # S0D-D1: 선제 손절 기준 레벨(진입 동결 보존)
+            # M-4 피라미딩 상태(D7 왕복 보존·구 파일 = 키 부재 → deserialize 폴백 0/None).
+            "qty_added_total": pos.qty_added_total,
+            "pyramid_count": pos.pyramid_count,
+            "last_add_qty": pos.last_add_qty,
+            "total_1r_frozen": pos.total_1r_frozen,
         }
 
     @staticmethod
@@ -1387,6 +1493,13 @@ class ShadowBook:
             state=PositionState(str(d["state"])),
             strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
             structure_lo=(float(d["structure_lo"]) if d.get("structure_lo") is not None else None),
+            # M-4 피라미딩 상태(구 파일 = 키 부재 → 0/None 폴백 = graceful·비피라미딩 포지션과 동일).
+            qty_added_total=int(d.get("qty_added_total") or 0),
+            pyramid_count=int(d.get("pyramid_count") or 0),
+            last_add_qty=int(d.get("last_add_qty") or 0),
+            total_1r_frozen=(
+                float(d["total_1r_frozen"]) if d.get("total_1r_frozen") is not None else None
+            ),
         )
 
     def _persist(self) -> None:
@@ -1676,6 +1789,15 @@ class ShadowBook:
             ),
         )
         ts = now.isoformat()
+
+        # 0) M-4 피라미딩(add-to-winner). decider 가 ADD 를 제안하면 add leg 을 관측가로 체결 모델링 + Position
+        #    replace(총-1R 고정 수학) + PYRAMID_ADD 이벤트. 진입 리스크 게이트(gross/heat/DD)를 add notional 에도
+        #    적용(_entry_risk_gate_blocked·기존 진입 사이트와 동일 소스) — 캡 초과면 no-ADD(로그). ADD 는 EXIT/
+        #    청산 경로와 배타(decider 가 stop/giveback/TP/trail 미발화 시에만 제안) → 여기서 처리 후 return.
+        if result.action is PositionAction.ADD and result.add_qty >= 1:
+            self._apply_pyramid_add(symbol, result.add_qty, price=price, now=now)
+            self._persist()
+            return
 
         # 1) STOP_MOVED: stop 이 실제로 올라간 경우(raise-only·new>prev). TRAIL/TIGHTEN_SL 이산/연속 상향 +
         #    PARTIAL_EXIT(TP1) breakeven 상향 포착. HOLD(new==prev)·stop_hit(상향 아님)은 자연 제외(sink 동형).

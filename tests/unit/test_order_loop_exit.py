@@ -356,6 +356,29 @@ def test_deferred_sell_fill_closes_and_realizes(tmp_path):
     assert report.mtm_realized_krw == pytest.approx(-21567.0)
 
 
+def test_pyramid_add_is_live_noop(tmp_path):
+    """M-4: manage() proposes ADD on a live tick, but the LIVE order path is an explicit no-op —
+    no SELL/BUY submitted, the Position is left UNCHANGED (no stop-raise, no qty change). Pyramiding
+    execution (add BUY + total-1R stop rewire) is a separate slice (P6-4/5, shadow-perf gated); the
+    decider's new_stop assumes the add landed, so applying it without the add would misapply a
+    larger-position stop. Only the shadow lifecycle executes the add."""
+    # TP1_LOCKED, current_stop=breakeven 70000, high_water 70500, price 71500 = new high, MFE 1.5R
+    # (>= arm 1.0), below TP2 72000 -> manage() returns ADD.
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=71500.0)
+    pos = _position(
+        qty=10, current_stop=70000.0, high=70500.0, state=PositionState.TP1_LOCKED,
+    )
+    managed = {SYM: pos}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+
+    ev = report.manage_evals[SYM]
+    assert ev.action == PositionAction.ADD.value and ev.would_exit is False
+    assert report.exits_submitted == 0                 # no SELL
+    assert managed[SYM] is pos                          # Position UNCHANGED (no in-place mutation)
+    assert managed[SYM].current_stop == 70000.0         # stop NOT raised
+    assert managed[SYM].qty_open == 10 and managed[SYM].pyramid_count == 0  # no add applied
+
+
 def test_partial_sell_fill_reduces_and_keeps_managing(tmp_path):
     """A FULL_EXIT SELL that only PARTIALLY fills reduces qty_open and keeps the remainder managed
     (synthetic stop still active); realized is booked only on completion."""
