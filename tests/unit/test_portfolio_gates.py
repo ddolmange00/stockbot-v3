@@ -218,3 +218,90 @@ def test_risk_flag_blocked(flag: str) -> None:
     assert pg.risk_flag_blocked(["other"], flag) is False
     assert pg.risk_flag_blocked([], flag) is False
     assert pg.risk_flag_blocked({flag, "other"}, flag) is True
+
+
+# ── ③-b 종목 합산 노출 cap 추출: shadow 인라인 verbatim == new common ──────────
+# 이 슬라이스는 shadow-only 추출(live 배선은 다음). live 아직 인라인 cap 없음 → 2자 동등
+# (frozen shadow inline vs new common). live 배선 슬라이스에서 3자로 확장 예정.
+def _frozen_shadow_committed(position_marks, resting_notionals) -> float:
+    # shadow._symbol_committed_notional_krw 합산부 verbatim: last_seen 유한 우선·entry 폴백 후 px*qty,
+    # 이어서 확정가 notional(limit/plan) price*qty. 어댑터가 이미 iterable 로 조립(book→(마크·확정가)).
+    total = 0.0
+    for last_seen, entry, qty in position_marks:
+        px = last_seen if last_seen is not None and math.isfinite(last_seen) else entry
+        total += px * qty
+    for price, qty in resting_notionals:
+        total += price * qty
+    return total
+
+
+def _frozen_shadow_cap(committed, new_leg, eq, cap_pct) -> bool:
+    # shadow._symbol_notional_cap_blocked 판정식 verbatim: cap_frac=cap_pct/100, cap=eq*cap_frac, projected>cap.
+    # (sizer/equity None·<=0·new_leg non-finite 게이트는 어댑터 잔류 → 판정식만 동결.)
+    if not math.isfinite(eq) or eq <= 0.0:
+        return False
+    if not math.isfinite(new_leg):
+        return False
+    cap_frac = cap_pct / 100.0
+    cap_krw = eq * cap_frac
+    projected = committed + new_leg
+    return projected > cap_krw
+
+
+# committed: 마크(폴백 있는 튜플) 축과 확정가 축을 각각 seeded 그리드로 스윕
+@pytest.mark.parametrize("last_seen", _PRICES)
+@pytest.mark.parametrize("entry", _ENTRIES)
+@pytest.mark.parametrize("qty", _QTYS)
+def test_symbol_committed_position_mark_two_way_equal(last_seen, entry: float, qty: int) -> None:
+    pmarks = [(last_seen, entry, qty)]
+    old_s = _frozen_shadow_committed(pmarks, [])
+    new_c = pg.symbol_committed_notional_krw(pmarks, [])
+    assert _eq(old_s, new_c), f"committed mark mismatch @ {last_seen},{entry},{qty}"
+
+
+@pytest.mark.parametrize("price", [-50.0, 0.0, 0.001, 1.0, 72000.0, _INF, -_INF, _NAN])
+@pytest.mark.parametrize("qty", _QTYS)
+def test_symbol_committed_resting_two_way_equal(price: float, qty: int) -> None:
+    resting = [(price, qty)]
+    old_s = _frozen_shadow_committed([], resting)
+    new_c = pg.symbol_committed_notional_krw([], resting)
+    assert _eq(old_s, new_c), f"committed resting mismatch @ {price},{qty}"
+
+
+def test_symbol_committed_mixed_multi_source_sum() -> None:
+    # positions(폴백) + limits + plan(leg-합 (sum,1)) 혼합 — shadow 어댑터 조립 형상 재현
+    pmarks = [
+        (72000.0, 70000.0, 10),   # 720000 (last 유한)
+        (None, 71000.0, 5),       # 355000 (entry 폴백)
+        (_NAN, 71000.0, 5),       # 355000 (entry 폴백·nan skip)
+    ]
+    resting = [
+        (69500.0, 8),             # 556000 (limit)
+        (69500.0 * 8 + 69000.0 * 4, 1),  # (plan leg-합, 1)
+    ]
+    old_s = _frozen_shadow_committed(pmarks, resting)
+    new_c = pg.symbol_committed_notional_krw(pmarks, resting)
+    assert old_s == new_c
+    assert new_c == 720000.0 + 355000.0 + 355000.0 + 556000.0 + (69500.0 * 8 + 69000.0 * 4)
+
+
+def test_symbol_committed_empty_is_zero() -> None:
+    assert pg.symbol_committed_notional_krw([], []) == 0.0
+
+
+_COMMITTED = [0.0, 1.0, 556000.0, 5_760_000.0, 8_000_000.0, _INF, _NAN]
+_NEW_LEG = [-1.0, 0.0, 1.0, 5_760_000.0, 8_000_000.0, _INF, -_INF, _NAN]
+_EQ = [-1.0, 0.0, 0.001, 20_000_000.0, _INF, -_INF, _NAN]
+_CAP_PCT = [0.0, 20.0, 40.0, 80.0, 100.0]
+
+
+@pytest.mark.parametrize("committed", _COMMITTED)
+@pytest.mark.parametrize("new_leg", _NEW_LEG)
+@pytest.mark.parametrize("eq", _EQ)
+@pytest.mark.parametrize("cap_pct", _CAP_PCT)
+def test_symbol_cap_breached_two_way_equal(
+    committed: float, new_leg: float, eq: float, cap_pct: float
+) -> None:
+    old_s = _frozen_shadow_cap(committed, new_leg, eq, cap_pct)
+    new_c = pg.symbol_notional_cap_breached(committed, new_leg, eq, cap_pct)
+    assert old_s == new_c, f"cap mismatch @ committed={committed},new={new_leg},eq={eq},pct={cap_pct}"

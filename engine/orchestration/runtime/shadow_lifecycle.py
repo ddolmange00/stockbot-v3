@@ -73,6 +73,8 @@ from engine.risk.portfolio_gates import (
     rr_too_low,
     stale_danger_zone,
     stop_width_breached,
+    symbol_committed_notional_krw,
+    symbol_notional_cap_breached,
     unrealized_mark_krw,
 )
 from engine.risk.risk_engine import RiskParams
@@ -780,27 +782,33 @@ class ShadowBook:
         보유 포지션(시가평가 last_seen 우선·부재 시 entry 폴백 — ``_entry_risk_gate_blocked`` gross 규약
         동형) + 무장 resting limit(limit_price*qty) + 사다리 미체결 leg(trigger*qty). positions 에 이미
         잡힌 심볼의 plan 은 그 leg1 notional 을 position 이 담으므로 pending leg(미체결)만 가산(gross 이중
-        계상 방지·기존 규약과 정합). 순회 = 복합키에서 symbol 축 매칭(공존 setup 전부 합산)."""
-        total = 0.0
-        for key, sp in self.positions.items():
-            if _symbol_of(key) != symbol:
-                continue
-            px = (
-                sp.last_seen_price
-                if sp.last_seen_price is not None and math.isfinite(sp.last_seen_price)
-                else sp.position.entry_price
-            )
-            total += px * sp.position.qty_open
-        for key, pl in self.pending_limits.items():
-            if _symbol_of(key) == symbol:
-                total += pl.limit_price * pl.qty
+        계상 방지·기존 규약과 정합). 순회 = 복합키에서 symbol 축 매칭(공존 setup 전부 합산).
+
+        합산식은 ``portfolio_gates.symbol_committed_notional_krw`` 로 단일화(live 배선 시 같은 소스 호출 —
+        데이터 소스 분기 이원화 차단·§R3 pattern). 이 메서드는 shadow book 상태를 그 함수의 두 iterable 로
+        조립하는 어댑터: positions → ``(last_seen, entry, qty_open)`` (폴백 순수함수 내부) · limits/plans →
+        확정가 ``(price, qty)``. plan 은 leg-합을 하나의 ``(sum, 1)`` 로 넘겨 원 ``total += sum(...)`` 결합
+        순서를 그대로 보존한다(부동소수점 byte-identity)."""
+        position_marks = [
+            (sp.last_seen_price, sp.position.entry_price, sp.position.qty_open)
+            for key, sp in self.positions.items()
+            if _symbol_of(key) == symbol
+        ]
+        resting_notionals: list[tuple[float, int]] = [
+            (pl.limit_price, pl.qty)
+            for key, pl in self.pending_limits.items()
+            if _symbol_of(key) == symbol
+        ]
         for key, sp_plan in self.plans.items():
             if _symbol_of(key) != symbol:
                 continue
-            total += sum(
-                leg.trigger_price * leg.qty for leg in sp_plan.plan.pending_legs()
+            resting_notionals.append(
+                (
+                    sum(leg.trigger_price * leg.qty for leg in sp_plan.plan.pending_legs()),
+                    1,
+                )
             )
-        return total
+        return symbol_committed_notional_krw(position_marks, resting_notionals)
 
     def _symbol_notional_cap_blocked(
         self, symbol: str, new_leg_notional_krw: float
@@ -809,7 +817,10 @@ class ShadowBook:
         진입 REJECT 사유(§7 "글로벌 종목 합산 cap"). cap = 단일-포지션 notional cap(``max_position_pct``)을
         **종목 합산**에 재적용 — 같은 종목 다수 setup 이 한 이름에 과집중하지 않게(신규 매직넘버 0·기존
         상수 재사용). equity 미주입(legacy sizer-less → sizer=None)이면 inert(cap 판정 불가·honest — live
-        account_equity<=0 inert 동형). new_leg_notional 비유한이면 skip(fail-open)."""
+        account_equity<=0 inert 동형). new_leg_notional 비유한이면 skip(fail-open).
+
+        판정식은 ``portfolio_gates.symbol_notional_cap_breached`` 로 단일화(live 공통 소스). sizer/equity
+        미주입 게이트(cap 소스 부재)는 여기 잔류(book 상태 소관·어댑터 역할)·로그 메시지도 잔류(§R3 규약)."""
         if self._sizer is None:
             return None  # equity/cap 소스 부재 → inert(단일 진입 경로 byte-identical)
         eq = self._nominal_equity
@@ -817,13 +828,14 @@ class ShadowBook:
             return None
         if not math.isfinite(new_leg_notional_krw):
             return None
-        cap_frac = self._sizer.params.max_position_pct / 100.0
-        cap_krw = eq * cap_frac
-        projected = self._symbol_committed_notional_krw(symbol) + new_leg_notional_krw
-        if projected > cap_krw:
+        cap_pct = self._sizer.params.max_position_pct
+        committed = self._symbol_committed_notional_krw(symbol)
+        if symbol_notional_cap_breached(committed, new_leg_notional_krw, eq, cap_pct):
+            projected = committed + new_leg_notional_krw
+            cap_krw = eq * (cap_pct / 100.0)  # 원 인라인 결합 순서 보존(로그 표시 byte-identity)
             return (
                 f"symbol notional {projected:,.0f} > cap {cap_krw:,.0f} "
-                f"({self._sizer.params.max_position_pct:.1f}% of equity)"
+                f"({cap_pct:.1f}% of equity)"
             )
         return None
 
