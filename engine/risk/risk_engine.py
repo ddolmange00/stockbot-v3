@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from engine.position.keys import make_position_key
 from engine.risk.models import (
     HardBlockCode,
     PortfolioState,
@@ -360,25 +361,42 @@ class RiskEngine:
             )
         return None
 
+    @staticmethod
+    def _dedup_axis(c: RiskContext, p: PortfolioState) -> tuple[str, frozenset]:
+        """공존 live 슬라이스 B: dedup·MAX_POSITIONS 이 판정할 (현재 키, 점유 키 집합).
+
+        공존 배선(``open_setup_keys`` 비어있지 않음 ∧ ``strategy_id`` 있음) → **(symbol, strategy) 복합키
+        축**(같은 종목의 다른 전략 setup 공존 허용·같은 setup 재진입만 차단·shadow ``has_setup``/``_committed``
+        미러). 미배선/레거시/미등록전략 → **symbol 축**(open_symbols·byte-identical 폴백). 오늘 1 setup 1:1
+        이면 두 축의 판정이 동일(복합키 count == symbol count) — 신 거동은 복수 setup 공존에만."""
+        if p.open_setup_keys and c.strategy_id is not None:
+            return make_position_key(c.symbol, c.strategy_id), p.open_setup_keys
+        return c.symbol, p.open_symbols
+
     def _chk_duplicate(
         self, c: RiskContext, p: PortfolioState, _r: float | None
     ) -> tuple | None:
-        if c.symbol in p.open_symbols:
+        # 공존 B: dedup 은 (symbol, strategy) 복합키 단위(공존 배선 시) — 같은 종목의 다른 setup 은 통과,
+        # 같은 (symbol, strategy) 재진입만 차단. 미배선이면 symbol 축(byte-identical).
+        cur, occupied = self._dedup_axis(c, p)
+        if cur in occupied:
             return HardBlockCode.DUPLICATE_POSITION, f"{c.symbol} already has an open position"
         return None
 
     def _chk_max_positions(
         self, c: RiskContext, p: PortfolioState, _r: float | None
     ) -> tuple | None:
-        # 동시 보유 포지션 수 상한(env MAX_POSITIONS). 기존 심볼 재진입은 _chk_duplicate가 먼저
-        # 잡으므로 여기선 NEW 심볼만 본다: 이미 max개 보유 + 새 심볼 → 차단(포트폴리오 집중도/
+        # 동시 보유 포지션 수 상한(env MAX_POSITIONS). 기존 (symbol|strategy)setup 재진입은 _chk_duplicate가
+        # 먼저 잡으므로 여기선 NEW setup 만 본다: 이미 max개 점유 + 새 setup → 차단(포트폴리오 집중도/
         # worst-case 노출 한계). 같은 tick 다수 후보가 한도를 넘어 진입하던 갭(Codex HIGH-2) 차단.
-        if c.symbol not in p.open_symbols and max_positions_reached(
-            len(p.open_symbols), self._p.max_positions
+        # 공존 B: count 축 = 복합키(공존 배선 시·shadow _committed 미러) 또는 symbol(폴백·byte-identical).
+        cur, occupied = self._dedup_axis(c, p)
+        if cur not in occupied and max_positions_reached(
+            len(occupied), self._p.max_positions
         ):
             return (
                 HardBlockCode.MAX_POSITIONS_REACHED,
-                f"open positions {len(p.open_symbols)} >= max {self._p.max_positions}",
+                f"open positions {len(occupied)} >= max {self._p.max_positions}",
             )
         return None
 
@@ -390,9 +408,12 @@ class RiskEngine:
         # notional(proposed_price * qty, _chk_liquidation_buffer와 동일 basis)을 더한 합계가 equity 대비
         # cap을 넘으면 차단 → 5*20%=100% 같은 누적 과노출을 RiskEngine 레벨에서 집행. account_equity <= 0
         # (라이브 미소싱 default)이면 %를 계산할 수 없어 inert로 통과(날조 금지·A3 동형) — equity<=0 자체는
-        # 체인 후단 _chk_liquidation_buffer가 LIQUIDATION_BUFFER_BAD로 별도 차단. 기존 심볼 재진입은
-        # _chk_duplicate가 먼저 잡으므로 여기 도달하는 건 NEW 심볼뿐 → gross에 미포함된 proposed를 더하는 게
-        # 정확(중복 합산 없음). caller가 same-tick BUY마다 gross를 GROW시켜 다중 후보 진입도 합계로 bound.
+        # 체인 후단 _chk_liquidation_buffer가 LIQUIDATION_BUFFER_BAD로 별도 차단. 여기 도달하는 건 아직
+        # 보유/약정되지 않은 NEW (symbol,strategy) setup 뿐(같은 setup 재진입은 _chk_duplicate 선행 차단;
+        # 공존 B: 같은 종목의 2번째 setup 은 직렬화로 1번째 setup 이 이미 held/resting 인 뒤에만 도달하므로
+        # 그 setup 의 gross 는 committed 에 잡혀 있고 proposed 는 진짜 추가분 = 이중 합산 없음·shadow
+        # _entry_risk_gate_blocked 의 전-포지션 Σ 미러). caller가 same-tick BUY마다 gross를 GROW시켜 다중 후보
+        # 진입도 합계로 bound.
         # account_equity가 비유한(inf/nan)이거나 <=0이면 %를 신뢰성 있게 계산할 수 없어 inert(A3 동형) —
         # nan equity는 projected_pct=nan→비교 항상 False=fail-open이 되므로 명시 가드로 차단.
         if not math.isfinite(p.account_equity) or p.account_equity <= 0:
@@ -420,8 +441,10 @@ class RiskEngine:
         # account_equity 가 비유한/<=0 이면 %를 신뢰성 있게 계산할 수 없어 inert(gross·A3 동형·날조 금지).
         # stop_loss 는 체인 상단 _chk_stop_loss 가 이미 None/>=entry 를 차단하므로 여기 도달 시 유효하나,
         # 방어적으로 None 이면 이 제안의 리스크를 알 수 없어 skip(committed-only 판정은 하지 않음 —
-        # _chk_stop_loss 가 먼저 blocked). 기존 심볼 재진입은 _chk_duplicate 가 먼저 잡아 여기 도달분은
-        # NEW 심볼뿐 → open_risk_krw 에 미포함된 proposed 리스크를 더하는 게 정확(이중계상 없음).
+        # _chk_stop_loss 가 먼저 blocked). 여기 도달분은 NEW (symbol,strategy) setup 뿐(같은 setup 재진입은
+        # _chk_duplicate 선행 차단; 공존 B: 2번째 setup 은 직렬화로 1번째 setup 이 이미 heat 에 잡힌 뒤에만
+        # 도달 → proposed 리스크는 진짜 추가분·이중계상 없음·shadow 미러) → open_risk_krw 에 미포함된
+        # proposed 리스크를 더하는 게 정확.
         if not math.isfinite(p.account_equity) or p.account_equity <= 0:
             return None
         if c.proposed_stop_loss is None:

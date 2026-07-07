@@ -245,6 +245,7 @@ from engine.shared.utils.time_utils import (
 )
 from engine.strategy.level_map import build_structures_below
 from engine.strategy.strategy_spec import (
+    eligible_setup_playbooks,
     eod_flatten_enabled,
     parse_disabled_strategies,
     resolve_stop_source_level,
@@ -336,17 +337,6 @@ def _open_buy_key_for_symbol(open_buys: dict[str, OpenBuyIntent], symbol: str) -
     """이 symbol 의 유일 open_buy 복합키(없으면 None·1 setup 1:1). ledger.open_buys 는 복합키라
     symbol 만 아는 곳(사다리 leg1 resting 판정 등)에서 유일 키 해석."""
     for key in open_buys:
-        if symbol_of_key(key) == symbol:
-            return key
-    return None
-
-
-def _ladder_trigger_key_for_symbol(
-    triggers: dict[str, LadderTrigger], symbol: str
-) -> str | None:
-    """이 symbol 의 유일 ladder_trigger dict 키(없으면 None·1 setup 1:1). del/replace 가 실제 dict
-    키를 필요로 하는 곳(``_submit_ladder_leg2``)에서 symbol 로 해석."""
-    for key in triggers:
         if symbol_of_key(key) == symbol:
             return key
     return None
@@ -718,11 +708,27 @@ def boot_rehydrate_or_halt(
     #   B5 포지션 자체가 durable 에 없음 → 잔고 0 이면 orphan 해소·보유 중이면 유지(halt/naked 기계 불간섭)
     _boot_now = now if now is not None else utc_now()
     _today = market_trading_date("KR", _boot_now)
+
+    # 공존 B: 마커(pyramid/ladder)가 소유한 setup 의 durable 포지션을 복합키로 정확 해석. marker.strategy_id
+    # 있으면 (symbol, strategy) 복합키로(같은 종목 2 setup 공존 시 정확 setup), 부재(레거시)면 symbol 유일키
+    # 폴백. 재입양(managed·복합키)에 이미 있으면 그것, 없으면 state.positions(값 복합키·pos.symbol/strategy)
+    # 에서 찾는다.
+    _state_pos_by_key = {_position_key(p): p for p in state.positions.values()}
+
+    def _marker_pos_durable(sym: str, strat: str | None) -> Position | None:
+        if strat is not None:
+            _k = make_position_key(sym, strat)
+            if _k in managed:
+                return managed[_k]
+            if _k in _state_pos_by_key:
+                return _state_pos_by_key[_k]
+        return state_pos_by_symbol.get(sym)  # 레거시 폴백(1:1)
+
     pyramid_recovered: set[str] = set()
     surviving_markers: dict[str, PyramidAddMarker] = {}
     for sym, marker in state.pyramid_add_markers.items():
         bq = holding_by_symbol[sym].qty if sym in holding_by_symbol else 0
-        pos_durable = state_pos_by_symbol.get(sym)
+        pos_durable = _marker_pos_durable(sym, marker.strategy_id)
         if pos_durable is None:  # B5
             if bq > 0:
                 surviving_markers[sym] = marker  # 재고는 기존 halt/naked 기계 소관 — 마커는 유지만
@@ -792,17 +798,29 @@ def boot_rehydrate_or_halt(
     #   B2 잔고==orig+add(크래시-윈도우 leg2 전량 체결) → 회복 grow(rebuild 수학·재입양·차단 해제·마커 해소)
     #   B3 잔고==orig(미체결) → same-day: 마커 유지(leg2 재발화 차단) / 지난 거래일: day-order 만료 자동해소
     #   기타: 마커 유지(fail-safe 차단)
+    # 공존 B: 사다리 트리거를 복합키로 해석(leg2 마커의 setup 정확 매칭). LadderTrigger 는 값에 symbol·
+    # strategy_id 를 담으므로 make_position_key 로 키 재구성(slice A dict 키와 동일 스킴).
+    _state_trigger_by_key = {
+        make_position_key(t.symbol, t.strategy_id): t for t in state.ladder_triggers.values()
+    }
+
+    def _marker_trigger(sym: str, strat: str | None) -> LadderTrigger | None:
+        if strat is not None:
+            _t = _state_trigger_by_key.get(make_position_key(sym, strat))
+            if _t is not None:
+                return _t
+        return state_trigger_by_symbol.get(sym)  # 레거시 폴백(1:1)
+
     ladder_recovered: set[str] = set()
     surviving_leg2_markers: dict[str, PyramidAddMarker] = {}
     for sym, marker in state.ladder_leg2_markers.items():
         bq = holding_by_symbol[sym].qty if sym in holding_by_symbol else 0
-        _mkey = _managed_key_for_symbol(managed, sym)
-        pos_durable = managed[_mkey] if _mkey is not None else state_pos_by_symbol.get(sym)
+        pos_durable = _marker_pos_durable(sym, marker.strategy_id)
         if pos_durable is None:
             if bq > 0:
                 surviving_leg2_markers[sym] = marker  # 재고는 halt/naked 기계 소관 — 마커 유지만
             continue
-        trig = state_trigger_by_symbol.get(sym)
+        trig = _marker_trigger(sym, marker.strategy_id)
         if bq == marker.orig_qty_open + marker.add_qty and trig is not None:  # B2 — 회복 grow
             grown = _grow_ladder_position(pos_durable, marker.add_qty, marker.price, trig.plan_stop)
             if grown is not None:
@@ -1124,11 +1142,13 @@ class PyramidAddIntent:
     실제 BUY 를 제출한다. ``price`` = 발화 틱 관측가(gross 게이트 notional·제출 참조가). ``add_qty`` =
     decider 결정론 몫(new_stop 재계산은 실체결 잔고 기준 = ``_grow_pyramid_position``·이 값은 게이트/
     제출 수량용). manage() 는 틱당 액션 1개라 ADD 틱엔 경쟁 TRAIL/HOLD 변형이 없다(캡처 안전).
-    """
+    ``strategy_id`` = 공존 B: ADD 대상 포지션의 setup(복합키 축) — ADD 페이즈가 이 키로 정확한 setup 을
+    grow·마커 각인(같은 종목 2 setup 공존 시 어느 setup 에 add 하는지). None = 레거시(pre-invariant)."""
 
     symbol: str
     add_qty: int
     price: float
+    strategy_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1500,6 +1520,7 @@ def _manage_position(
         if pyramid_adds is not None and result.add_qty >= 1:
             pyramid_adds[position.symbol] = PyramidAddIntent(
                 symbol=position.symbol, add_qty=result.add_qty, price=snapshot.price,
+                strategy_id=position.strategy_id,  # 공존 B: ADD 대상 setup(복합키 축)
             )
         else:
             log.info(
@@ -1617,6 +1638,10 @@ def _submit_market_sell(
         # (attributable >= qty_open there), and under deficit it makes the fill reduce to the
         # bot-attributable truth: full exit -> pop to 0, partial -> remainder = attributable-filled.
         position_qty_at_submit=min(position.qty_open, qty_at_submit),
+        # 공존 B: 이 SELL 이 줄이는 정확한 setup 복합키 — ``_apply_exit_fills`` 가 symbol→유일키 resolver 의
+        # 1:1 전제 대신 이 키로 귀속(같은 종목 2 setup 공존 시 어느 setup 을 청산하는지 명확). _position_key
+        # SSOT(strategy_id 유무로 복합/bare 분기).
+        position_key=_position_key(position),
     )
 
     try:
@@ -2178,16 +2203,23 @@ def _apply_exit_fills(
             continue  # already fully applied (realize + final reduce/pop happened once)
         if record.state not in (OrderState.FILLED, OrderState.PARTIALLY_FILLED):
             continue  # no fill yet (working / rejected / cancelled handled by reconcile)
-        # SELL 은 broker 주문이라 symbol 축 — managed(복합키)에서 유일 키 해석(오늘 1:1·슬라이스 B 에서
-        # SELL sidecar 에 진입 복합키를 additive 운반해 setup 정밀 귀속).
-        _exit_key = _managed_key_for_symbol(managed, record.symbol)
-        position = managed[_exit_key] if _exit_key is not None else None
+        sidecar = rt.sidecar.get(record.order_id)
+        # 공존 B: SELL 이 줄이는 정확한 setup 복합키 = sidecar.position_key(제출 시 각인). 이 키로 managed 를
+        # 직접 조회해 같은 종목 2 setup 공존 시 어느 setup 을 청산하는지 명확히 귀속(symbol→유일키 resolver 의
+        # 1:1 전제 제거). sidecar.position_key 각인(신규 SELL)이면 **그 setup 만** 조작 — managed 에 없으면
+        # 그 setup 은 이미 청산됨(benign·다른 setup 을 잘못 줄이지 않음, resolver 폴백 금지·오귀속 차단).
+        # sidecar/position_key 부재(구 파일·미배선)만 symbol resolver 폴백(오늘 1:1·byte-identical).
+        _exit_key = (
+            sidecar.position_key
+            if sidecar is not None and sidecar.position_key is not None
+            else _managed_key_for_symbol(managed, record.symbol)
+        )
+        position = managed.get(_exit_key) if _exit_key is not None else None
         if position is None:
             # SELL filled but nothing managed — already applied on an earlier tick. Benign.
             if record.state is OrderState.FILLED:
                 ledger.exited_order_ids.add(record.order_id)
             continue
-        sidecar = rt.sidecar.get(record.order_id)
         if sidecar is None:
             # A SELL the loop submitted MUST have a sidecar (the qty_at_submit baseline). Its
             # absence is a wiring bug — surface, never guess the post-fill position size.
@@ -2689,6 +2721,7 @@ def _submit_ladder_leg1(
     equity_source_stale: bool,
     raw_rvol: float,
     alert: Callable[[str], None] | None = None,
+    open_setup_keys: frozenset[str] = frozenset(),
 ) -> EntrySubmissionRow:
     """사다리 leg1 = 기존 resting LIMIT 진입 경로 재사용(단일 심볼 단일 working 주문). RiskEngine 게이트
     (kill/daily/DD/gross/heat/stop_width/min_rr — shadow ``_finalize_ladder_plan`` 게이트 동형)를 leg1 제안
@@ -2716,6 +2749,7 @@ def _submit_ladder_leg1(
             sector_score=None,
             style=candidate.style,  # P0-4: 손절폭 상한(_chk_stop_width) — 사다리 leg1 기준(가장 넓은 stop)
             proposed_target=candidate.scenario_target,  # T-3: _chk_min_rr(leg1 = 가장 보수 R:R)
+            strategy_id=build.strategy_id,  # 공존 B: dedup·MAX_POSITIONS 복합키 축(leg1 = 이 setup 의 전략)
         ),
         PortfolioState(
             kill_switch_active=kill_switch_active,
@@ -2727,6 +2761,7 @@ def _submit_ladder_leg1(
             gross_exposure_krw=gross_exposure_krw,
             open_risk_krw=open_risk_krw,
             equity_source_stale=equity_source_stale,
+            open_setup_keys=open_setup_keys,  # 공존 B: (symbol, strategy) dedup·MAX_POSITIONS 축
         ),
         rr_ratio=None,
     )
@@ -2805,6 +2840,9 @@ def _evaluate_and_submit_entry(
     kospi_realized_vol_pct: float | None = None,
     ladder_params: LadderParams | None = None,
     dynamic_placement_enabled: bool = True,
+    primary_override: str | None = None,
+    record_side_effects: bool = True,
+    open_setup_keys: frozenset[str] = frozenset(),
 ) -> tuple[EntryEvalRow, EntrySubmissionRow | None]:
     """Evaluate one candidate's entry on live prices and, on an ENTER verdict, submit ONE BUY.
 
@@ -2827,6 +2865,14 @@ def _evaluate_and_submit_entry(
     NOT a PaperBroker — in paper a LIMIT surfaces as a balance holding on the next poll (no true
     resting/partial/below-limit/expiry simulation), so real resting/partial-fill behavior (L3) is
     probe-gated and NOT exercised here.
+
+    ``primary_override`` (공존 B 복수 setup): 지정 시 이 후보의 **특정 setup(playbook)**으로 평가·진입한다
+    (watcher archetype/trigger·structure_stop·context·disabled·strategy_id 를 이 setup 으로 해석) — observe
+    ``_dry_run_entry`` primary_override 미러. None(기본) = sleeve-aware primary(byte-identical).
+    ``record_side_effects`` (공존 B): 2차 setup 평가는 VI tracker observe·scheduler.record 를 **재기록하지 않는다**
+    (primary 패스가 tick 당 1회 기록 — 이중 기록 방지). primary 패스만 True(기본).
+    ``open_setup_keys`` (공존 B): 현재 보유·in-flight 인 (symbol, strategy_id) 복합키 집합 — dedup·MAX_POSITIONS
+    이 (symbol, strategy) 단위로 판정하는 축(RiskContext.strategy_id 와 함께). 빈 집합 = symbol 축 폴백.
     """
     symbol = candidate.symbol
     # Today's volume (RVOL numerator) is reused from the snapshot the loop already pulled, so a
@@ -2860,15 +2906,20 @@ def _evaluate_and_submit_entry(
     # ``vi_recent`` = **재개 창 한정**(vi_active True 제외 — VI 발동 中엔 entry_confirm 이 이미 보류하므로
     # 기록 intent 를 QUEUE 로 덮지 않음). observe _dry_run_entry 와 동일 계산(parity).
     _confirm_now = utc_now()
-    rt.observe.vi_tracker.observe(symbol, snapshot.vi_active, _confirm_now)
+    # 공존 B: VI 관측 기록은 tick 당 1회(primary 패스만·record_side_effects) — 2차 setup 재평가가 같은 tick 을
+    # 이중 기록하면 tracker 상태 오염(observe _dry_run_entry 미러). 2차 패스는 기록된 상태를 읽기만.
+    if record_side_effects:
+        rt.observe.vi_tracker.observe(symbol, snapshot.vi_active, _confirm_now)
     _vi_cleared_recently = rt.observe.vi_tracker.cleared_recently(
         symbol, _confirm_now, rt.observe.entry_confirm_params.vi_resume_hold_sec
     )
     _vi_recent = _vi_cleared_recently and snapshot.vi_active is not True
     # S0D X-5: ``now`` = 위 VI tracker 와 같은 틱 시각(_confirm_now) — watcher 점심 소프트 억제
     # (breakout-family IMMEDIATE→QUEUE)가 observe _dry_run_entry 와 동일 시각 소스(parity).
+    # 공존 B: primary_override 지정 시 그 setup 의 archetype/trigger 로 해석(2차 setup verdict).
     watch = rt.observe.watcher.evaluate(
-        candidate, snapshot, vi_recent=_vi_recent, now=_confirm_now
+        candidate, snapshot, vi_recent=_vi_recent, now=_confirm_now,
+        primary_override=primary_override,
     )
     trigger = watch.intent
     # P2-2 adaptive cadence: derive the poll proximity[0,1] + tier from the SAME watcher verdict the
@@ -2878,7 +2929,9 @@ def _evaluate_and_submit_entry(
     # trade (the order decision below is unchanged). ``rt.observe.watcher_params`` is the exact instance
     # the watcher was built with (build_observe_runtime), so proximity bands match the trigger bands. NOTE:
     # ``tier`` above is the MARKET-CAP tier (sizing); ``poll_tier`` here is the cadence tier — distinct.
-    if scheduler is not None and now_mono is not None:
+    # 공존 B: scheduler.record 도 tick 당 1회(primary 패스만·record_side_effects) — 2차 setup 이 같은 심볼의
+    # cadence 를 이중 기록하지 않게(observe _dry_run_entry 미러).
+    if scheduler is not None and now_mono is not None and record_side_effects:
         proximity = compute_proximity(watch, snapshot.price, rt.observe.watcher_params)
         poll_tier = classify_tier(proximity, watch.intent, activation.activated)
         scheduler.record(
@@ -2887,8 +2940,17 @@ def _evaluate_and_submit_entry(
         )
     triggering = trigger in (TriggerIntent.IMMEDIATE, TriggerIntent.PULLBACK_LIMIT)
     # P1(flow/13 S00): 격리 중 전략은 진입만 veto(관리/청산 무게이트) — observe _dry_run_entry 와 동일 conjunct.
-    _disabled_id = strategy_disabled(candidate.allowed_playbooks,  # pin: 소스 문자열 핀(§9.5)
-                                     rt.observe.disabled_strategies, style=candidate.style)
+    # 공존 B: primary_override 지정 시 그 특정 setup 의 전략이 격리 중인지 확인(2차 setup 은 자기 전략 축).
+    if primary_override is not None:
+        _ov_spec = resolve_strategy(primary_override)
+        _disabled_id = (
+            _ov_spec.strategy_id
+            if _ov_spec is not None and _ov_spec.strategy_id in rt.observe.disabled_strategies
+            else None
+        )
+    else:
+        _disabled_id = strategy_disabled(candidate.allowed_playbooks,  # pin: 소스 문자열 핀(§9.5)
+                                         rt.observe.disabled_strategies, style=candidate.style)
     # S0D X-A(flow/13 §5 X-1/X-3): 발화 틱 확인 게이트 — observe _dry_run_entry 와 **같은 순수 함수 +
     # 같은 env**(shadow==live P0 동형; tracker 는 프로세스-로컬). held 면 이번 틱 소프트 보류(would_trigger
     # False → 아래 제출 게이트 미도달 = WATCH 유지). rvol = raw_rvol_opt(RAW Optional·None 방어). raw_rvol 은
@@ -2950,7 +3012,12 @@ def _evaluate_and_submit_entry(
     # 눌림은 아래 단일 경로로, 리테스트는 **단일 진입 안 함**(chase-강등은 리테스트 대기가 유일 진입로 —
     # shadow docstring ② 동형)이라 no_submit 로 조기 반환. sizing 도 사다리 leg1 qty 로(단일 사이징 대체).
     if not skip_submit and not inval.invalidated:
-        _primary_route = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        # 공존 B: primary_override 지정 시 그 setup 의 playbook 으로 사다리 라우팅(2차 setup 이 눌림/리테스트면
+        # 자기 setup 사다리). None = sleeve-aware primary(byte-identical).
+        _primary_route = (
+            primary_override if primary_override is not None
+            else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        )
         _is_pullback_ladder = (
             would_trigger and _primary_route is not None and _primary_route in _LADDER_PLAYBOOKS
         )
@@ -2974,6 +3041,7 @@ def _evaluate_and_submit_entry(
                     cumulative_drawdown_pct=cumulative_drawdown_pct,
                     gross_exposure_krw=gross_exposure_krw, open_risk_krw=open_risk_krw,
                     equity_source_stale=equity_source_stale, raw_rvol=raw_rvol, alert=alert,
+                    open_setup_keys=open_setup_keys,  # 공존 B: (symbol, strategy) dedup 축
                 )
                 return eval_row, sub
             if breakout_retest_queue:
@@ -3041,7 +3109,15 @@ def _evaluate_and_submit_entry(
         params=rt.observe.conviction_params,
     )
     # F2 sleeve-aware primary(§9.2): 한 틱 내 3회 소비(ctx_mults·구조스톱·strategy_id 스탬프) → 1회 계산 재사용.
-    _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+    # 공존 B: primary_override 지정 시 그 setup 의 playbook 으로(전략/context/구조스톱을 이 setup 축으로 해석).
+    _primary_pb = (
+        primary_override if primary_override is not None
+        else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+    )
+    # 공존 B: 이 setup 의 strategy_id(dedup·MAX_POSITIONS 복합키 축). resolve 실패(미등록)면 None → dedup 이
+    # symbol 축 폴백(decision.strategy_id None 은 아래 entry_reject_no_strategy 가 별도 차단).
+    _entry_spec = resolve_strategy(_primary_pb) if _primary_pb else None
+    _entry_strategy_id = _entry_spec.strategy_id if _entry_spec is not None else None
     # P3: 컨텍스트 소프트 곱셈 체인 — grade x vol-targeting x 레짐x전략, clamp(레짐 축은 여기만).
     ctx_mults = context_multipliers(
         conviction,
@@ -3083,6 +3159,7 @@ def _evaluate_and_submit_entry(
                 # T-3: candidate persisted scenario_target(재계산 금지·결정론) → _chk_min_rr sleeve R:R.
                 # target 부재(트레일 모드)면 게이트 면제(rr_too_low fail-open).
                 proposed_target=candidate.scenario_target,
+                strategy_id=_entry_strategy_id,  # 공존 B: dedup·MAX_POSITIONS 복합키 축(이 setup 의 전략)
             ),
             PortfolioState(
                 kill_switch_active=kill_switch_active,
@@ -3092,6 +3169,8 @@ def _evaluate_and_submit_entry(
                 # MAX_POSITIONS hard block bounds same-tick multi-candidate entries, not just
                 # across ticks (Codex HIGH-2).
                 open_symbols=open_symbols,
+                # 공존 B: (symbol, strategy) dedup·MAX_POSITIONS 복합키 축(caller 가 same-tick 진입마다 GROW).
+                open_setup_keys=open_setup_keys,
                 account_equity=account_equity,
                 data_quality_status=data_quality_status,
                 cumulative_drawdown_pct=cumulative_drawdown_pct,  # A3 누적 DD circuit-breaker
@@ -3121,8 +3200,7 @@ def _evaluate_and_submit_entry(
         entry_price=entry_px,
         limit_price=submit_limit,
         conviction=conviction,
-        strategy_id=(_strat.strategy_id if _primary_pb is not None and (
-            _strat := resolve_strategy(_primary_pb)) is not None else None),
+        strategy_id=_entry_strategy_id,  # 공존 B: 위 _primary_pb(override-aware)에서 1회 파생 재사용
         # S0D-D1: 선제 손절 기준 레벨(진입 동결). 가드(2026-07-05 S02 검수 MAJOR-1): 레벨 >= entry 면
         # 미운반(None) — 사이저 폴백 게이트(risk_sizer structure>=entry -> tier ATR) 미러. 무가드면
         # stale 동결 레벨(예: 스캔시점 vwap > 진입가)이 anticipatory 3폴 즉발 오청산을 만든다.
@@ -3219,10 +3297,18 @@ def _submit_entry_buy(
     )
     rt.observe.osm.submit(order_id)
     created = utc_now_iso()
+    # 공존 B: open_buys·sidecar 소유 복합키 = (symbol, strategy_id). strategy_id 는 진입 게이트
+    # (entry_reject_no_strategy)가 non-None 보장이나 방어적 bare-symbol 폴백(``_identity_key`` 동형).
+    _ob_key = (
+        make_position_key(symbol, decision.strategy_id)
+        if decision.strategy_id is not None
+        else symbol
+    )
     rt.sidecar.register_intent(
         order_id=order_id, symbol=symbol, side=Side.BUY,
         qty_at_submit=0,  # fresh entry: no pre-existing bot qty (duplicate-guarded upstream)
         created_at_utc=created, decision=decision,
+        position_key=_ob_key,  # 공존 B: 소유 setup 복합키(SELL exit·재시작 귀속의 sidecar 축)
     )
     # Durable open-BUY intent (Fix D): recorded BEFORE the broker call so even a submit that RAISES
     # (UNKNOWN — KIS may still have filled it) leaves the intended stop on record. Persisted at this
@@ -3235,14 +3321,8 @@ def _submit_entry_buy(
     # stop FLOOR and UNDER-count gross). Both branches are finite > 0 (EntryDecision invariants:
     # stop < entry; LIMIT requires limit_price).
     commit_price = decision.limit_price if is_limit else decision.entry_price
-    # 공존 live 슬라이스 A: open_buys 키 = (symbol, strategy_id) 복합키(managed·position 정체성과 동일
-    # 스킴). strategy_id 는 진입 게이트(entry_reject_no_strategy)가 non-None 보장이나 방어적 bare-symbol
-    # 폴백(``_identity_key`` 동형). broker_no 갱신·prune 도 이 키로.
-    _ob_key = (
-        make_position_key(symbol, decision.strategy_id)
-        if decision.strategy_id is not None
-        else symbol
-    )
+    # open_buys 키 = 위에서 산출한 (symbol, strategy_id) 복합키(_ob_key·sidecar 와 동일 스킴). broker_no
+    # 갱신·prune 도 이 키로.
     ledger.open_buys[_ob_key] = OpenBuyIntent(
         order_id=order_id, symbol=symbol, qty=qty, stop_loss=decision.stop_loss,
         run_id=runtime.run_id, created_at_utc=created, broker_order_no=None,
@@ -3748,6 +3828,16 @@ def _tick_protect(
     # S01-Q2b(flow/13): 단타 전략 장마감 강제청산. now(세션 시각) 있고 컷오프(15:19) 이후면 대상 —
     # manage 디스패치 前 판정(shadow consider_eod 와 동형·연속체결 내 청산). 시각만·1회 계산.
     _eod_due = now is not None and eod_flatten_due(now, eod_params or EodFlattenParams())
+    # 공존 B F-1 방어: news_monitor 는 심볼당 stateful interval-gate라 같은 틱 같은 심볼 2번째 check 는
+    # None(no_data)을 준다. 공존 setup 순회가 심볼당 여러 번 check 하면 2번째 setup 은 악재 공시를 못 봐
+    # 청산 누락(shadow ③-b 검수 F-1 MAJOR 와 동일 기전). → 틱당 심볼당 1회만 폴하고 assessment 를 캐시해
+    # 그 심볼의 전 setup 이 **동일 판정**을 소비한다(observe_loop ``_check_news_once`` 미러·None 결과도 캐시).
+    _news_cache: dict[str, object] = {}
+
+    def _check_news_once(sym: str) -> object:
+        if sym not in _news_cache:
+            _news_cache[sym] = news_monitor.check(sym, now)  # type: ignore[union-attr]  # caller 가 non-None 게이트
+        return _news_cache[sym]
     # key = (symbol, strategy_id) 복합키(순회·per-position 관리상태 anticipatory/seen_trading_dates).
     # symbol = broker/피드 축(snapshots·held_qty·working·external·last_price·staleness·manage_evals 출력).
     for _iter_key, position in list(managed.items()):
@@ -3841,8 +3931,10 @@ def _tick_protect(
                 exit_sub is None and not has_ws and not has_wb
                 and news_monitor is not None and now is not None
             ):
+                # 공존 B F-1: 패스-레벨 캐시 경유 — 같은 종목 공존 setup 전부가 같은 틱에 동일 assessment 를
+                # 소비(key별 직접 check 는 interval-gate 가 2번째부터 None → 2번째 setup 청산 누락).
                 _verdict = evaluate_news_invalidation(
-                    news_monitor.check(symbol, now),
+                    _check_news_once(symbol),
                     news_invalidation_params or NewsInvalidationParams(),
                 )
                 if _verdict.invalidated:
@@ -4258,6 +4350,20 @@ def _tick_entry(
         | {intent.symbol for intent in ledger.open_buys.values()}
     )
     managed_symbols_entry = {p.symbol for p in managed.values()}
+    # 공존 B: dedup·MAX_POSITIONS 의 (symbol, strategy) 복합키 축 = 관리 setup + in-flight open-BUY setup 복합키.
+    # RiskEngine 이 이 집합으로 (symbol, strategy) dedup·복합 count 를 집행(같은 종목 다른 setup 공존 허용).
+    # committed_open(symbol 축) 과 병렬 grow — 같은 틱 제출분으로 성장(managed_key·open_buy_key 는 복합키).
+    committed_setup_keys: set[str] = (
+        {_position_key(p) for p in managed.values()}
+        | set(ledger.open_buys)
+    )
+    # 공존 B: 이 setup 이 이미 관리 중인가(setup 단위 managed 게이트 — symbol 아닌 복합키). 관리 setup 만
+    # 재진입 skip 하고 같은 종목의 다른 setup 은 통과(working_order_symbols 직렬화가 별도로 심볼당 1주문 보장).
+    managed_setup_keys_entry = {_position_key(p) for p in managed.values()}
+    # 공존 B 직렬화: 이번 틱에 이미 주문(BUY 진입/사다리 leg1)이 나간 심볼 — working_order_symbols(틱-시작
+    # 스냅샷)에 없는 방금 제출분을 심볼 단위로 차단(심볼당 in-flight 1주문 = 귀속 결정론). 첫 setup 체결 후
+    # 다음 틱에 두 번째 setup 자연 재평가.
+    symbols_ordered_this_tick: set[str] = set()
     # R2-b: 이미 커밋된 포트폴리오 총 open-risk = Σ over managed of qty_open*per_share_risk (진입 시 각
     # 포지션이 감수한 -1R 손실의 합). 틱-상수(managed 는 틱 내 성장 안 함 — 체결은 deferred). RiskEngine
     # 이 이번 제안의 리스크를 더해 heat cap 을 집행(_chk_portfolio_heat). R3-s2 L3: in-flight/resting
@@ -4298,67 +4404,114 @@ def _tick_entry(
                 )
             continue  # cannot evaluate an entry without a price
         gate_open = gate_decisions[candidate.symbol].allowed and session_open
-        # B-1-4 trading arm: when disarmed (REQUIRE_TRADING_ARM on + no fresh arm) every candidate is
-        # still EVALUATED (entry_evals populated for observability) but submits NOTHING — the same
-        # evaluate-don't-submit path the managed/working-order skip uses. Exits/management already ran
-        # in section F (never arm-gated). A normal restart re-reads the arm; an expired arm disarms on
-        # the next tick.
-        # skip_submit 의 managed 게이트는 **symbol 수준**(그 심볼에 어느 setup 이든 있으면 skip = 직렬화·
-        # 현 거동). managed_symbols_entry = 진입 페이즈 시작 시 관리 심볼(틱 내 체결은 deferred 라 불변).
-        skip_submit = (
-            trading_disarmed
-            or candidate.symbol in managed_symbols_entry
-            or candidate.symbol in working_order_symbols
-        )
-        # RG-M2: committed gross BEFORE this candidate (bot-owned held inventory + open BUYs so far).
-        # Recomputed each iteration from the authoritative ledger.open_buys, which GROWS as BUYs are
-        # submitted within the tick — so the (N+1)th candidate's gross cap accounts for the N already
-        # committed this tick (the MAX_POSITIONS committed_open GROW pattern, applied to notional).
-        # holdings is the tick-start balance (constant within the tick; deferred fills land next
-        # tick), so only the open-BUY leg grows here. The proposed candidate is NEW
-        # (duplicate/skip-guarded) so it is NOT yet held nor in open_buys; the RiskEngine adds its
-        # proposed notional.
-        # compute_gross_exposure 는 open_buys 키를 symbol 로 써 held vs open-BUY 를 심볼당 MAX 로 dedup
-        # 하므로(portfolio gross 규약·이원화 금지) symbol-keyed 뷰를 넘긴다(오늘 1:1·capital_accounting 무접촉).
-        gross_krw = compute_gross_exposure(
-            holdings, external,
-            {intent.symbol: intent for intent in ledger.open_buys.values()},
-            snapshots, ledger.last_price,
-        ).gross_krw
-        eval_row, submission = _evaluate_and_submit_entry(
-            runtime, rt, candidate, snap, gate_open,
-            open_symbols=frozenset(committed_open),
-            ledger=ledger,
-            skip_submit=skip_submit,
-            account_equity=account_equity,
-            kill_switch_active=kill_switch_active,
-            daily_pnl_pct=mtm_daily_pnl_pct,
-            data_quality_status=data_quality_status,
-            trading_date=trading_date,
-            cumulative_drawdown_pct=cumulative_drawdown_pct,
-            gross_exposure_krw=gross_krw,
-            open_risk_krw=open_risk_krw,  # R2-b committed open-risk — F-1: 같은 틱 제출분으로 성장(루프 하단 grow)
-            # C8: live equity 소싱 실패(live_equity=None) + 양수 fallback이면 신규 진입 PAUSE. 같은
-            # equity_stale가 위 C8 CRITICAL alert도 발화 → alert(가시성) + block(리스크 제거) 단일 소스.
-            equity_source_stale=equity_stale,
-            alert=alert,
-            scheduler=scheduler,  # P2-2: record this polled candidate's tier (fetch_ok=True) for cadence
-            now_mono=now_mono,
-            kospi_regime_state=kospi_regime_state,  # P3 레짐x전략 배수 입력
-            kospi_realized_vol_pct=kospi_realized_vol_pct,  # P3 vol-targeting 입력
-            ladder_params=ladder_params,  # 사다리 배분·버퍼(shadow 와 단일 소스)
-            dynamic_placement_enabled=dynamic_placement_enabled,  # 동적 배치 env 스위치
-        )
-        entry_evals[candidate.symbol] = eval_row
-        if submission is not None:
-            submissions[candidate.symbol] = submission
-        # Re-sync the open commitments from the authoritative durable intent ledger: _submit_entry_buy
-        # records an open-buy intent BEFORE the broker call, so an ACKed BUY *and* a submit-error /
-        # UNKNOWN one both land in ledger.open_buys. Counting from open_buys (not just submission.
-        # submitted) means an UNKNOWN BUY is treated as a commitment too — never assumed flat — so the
-        # NEXT candidate this tick is still bounded by MAX_POSITIONS (Codex must-fix). Monotonic within
-        # the tick (fills are deferred to a later reconcile, so open_buys only grows here).
-        committed_open |= {intent.symbol for intent in ledger.open_buys.values()}
+        # 공존 B: primary + 2차 setup 을 각각 독립 평가·진입한다(shadow observe/_run_shadow_step 미러·parity).
+        #  · primary = select_primary_playbook(sleeve-aware·override=None → 내부에서 동일 파생) — 단일-playbook
+        #    ·비스윙 후보는 byte-identical. VI observe·scheduler.record 는 primary 만(record_side_effects=True).
+        #  · 2차 = eligible_setup_playbooks(PLAYBOOK_ORDER canonical·결정론 SSOT) 중 primary 제외 — 각
+        #    primary_override 로 재평가(record_side_effects=False·이중 기록 방지). entry_evals 는 심볼 키(관측
+        #    축)라 primary eval_row 로 기록(대시보드 하위호환).
+        _primary_pb = select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
+        _secondary_pbs = [
+            pb for pb in eligible_setup_playbooks(candidate) if pb != _primary_pb
+        ]
+        # (setup_override, record_side_effects): primary(override=None → 내부 select_primary_playbook) 먼저.
+        _setups: list[tuple[str | None, bool]] = [(None, True)]
+        _setups.extend((pb, False) for pb in _secondary_pbs)
+        for setup_pb, _record_se in _setups:
+            # B-1-4 trading arm: when disarmed (REQUIRE_TRADING_ARM on + no fresh arm) every candidate is
+            # still EVALUATED (entry_evals populated for observability) but submits NOTHING — the same
+            # evaluate-don't-submit path the managed/working-order skip uses. Exits/management already ran
+            # in section F (never arm-gated). A normal restart re-reads the arm; an expired arm disarms on
+            # the next tick.
+            # 공존 B: managed 게이트 = **setup 단위**(이 (symbol, strategy) 가 이미 관리 중이면 skip — 같은
+            # 종목의 다른 setup 은 통과). working_order 게이트 = **symbol 단위**(직렬화 — 심볼당 in-flight
+            # 1주문). symbols_ordered_this_tick = 이번 틱 방금 제출분(working_order_symbols 스냅샷 미포함분).
+            # setup 축 playbook = 2차면 setup_pb·primary(override=None)면 _primary_pb(내부 파생과 동일).
+            # 그 전략이 미등록/미분류면 setup 복합키 미상 → symbol 단위 managed 폴백(byte-identical).
+            _gate_pb = setup_pb if setup_pb is not None else _primary_pb
+            _setup_spec = resolve_strategy(_gate_pb) if _gate_pb is not None else None
+            _setup_key = (
+                make_position_key(candidate.symbol, _setup_spec.strategy_id)
+                if _setup_spec is not None else None
+            )
+            _managed_gate = (
+                _setup_key in managed_setup_keys_entry if _setup_key is not None
+                else candidate.symbol in managed_symbols_entry
+            )
+            skip_submit = (
+                trading_disarmed
+                or _managed_gate
+                or candidate.symbol in working_order_symbols
+                or candidate.symbol in symbols_ordered_this_tick  # 직렬화: 방금 제출한 심볼
+            )
+            # RG-M2: committed gross BEFORE this setup (bot-owned held inventory + open BUYs so far).
+            # Recomputed each iteration from the authoritative ledger.open_buys, which GROWS as BUYs are
+            # submitted within the tick — so the (N+1)th setup's gross cap accounts for the N already
+            # committed this tick (the MAX_POSITIONS committed_open GROW pattern, applied to notional).
+            # holdings is the tick-start balance (constant within the tick; deferred fills land next
+            # tick), so only the open-BUY leg grows here. The proposed setup is NEW
+            # (duplicate/skip-guarded) so it is NOT yet held nor in open_buys; the RiskEngine adds its
+            # proposed notional.
+            # compute_gross_exposure 는 open_buys 키를 symbol 로 써 held vs open-BUY 를 심볼당 MAX 로 dedup
+            # 하므로(portfolio gross 규약·이원화 금지) symbol-keyed 뷰를 넘긴다(capital_accounting 무접촉).
+            gross_krw = compute_gross_exposure(
+                holdings, external,
+                {intent.symbol: intent for intent in ledger.open_buys.values()},
+                snapshots, ledger.last_price,
+            ).gross_krw
+            eval_row, submission = _evaluate_and_submit_entry(
+                runtime, rt, candidate, snap, gate_open,
+                open_symbols=frozenset(committed_open),
+                ledger=ledger,
+                skip_submit=skip_submit,
+                account_equity=account_equity,
+                kill_switch_active=kill_switch_active,
+                daily_pnl_pct=mtm_daily_pnl_pct,
+                data_quality_status=data_quality_status,
+                trading_date=trading_date,
+                cumulative_drawdown_pct=cumulative_drawdown_pct,
+                gross_exposure_krw=gross_krw,
+                open_risk_krw=open_risk_krw,  # R2-b committed open-risk — 같은 틱 제출분으로 성장(루프 하단 grow)
+                # C8: live equity 소싱 실패(live_equity=None) + 양수 fallback이면 신규 진입 PAUSE. 같은
+                # equity_stale가 위 C8 CRITICAL alert도 발화 → alert(가시성) + block(리스크 제거) 단일 소스.
+                equity_source_stale=equity_stale,
+                alert=alert,
+                scheduler=scheduler,  # P2-2: record this polled candidate's tier (fetch_ok=True) for cadence
+                now_mono=now_mono,
+                kospi_regime_state=kospi_regime_state,  # P3 레짐x전략 배수 입력
+                kospi_realized_vol_pct=kospi_realized_vol_pct,  # P3 vol-targeting 입력
+                ladder_params=ladder_params,  # 사다리 배분·버퍼(shadow 와 단일 소스)
+                dynamic_placement_enabled=dynamic_placement_enabled,  # 동적 배치 env 스위치
+                primary_override=setup_pb,  # 공존 B: 이 setup(playbook)으로 평가·진입(None=primary)
+                record_side_effects=_record_se,  # primary 패스만 VI/scheduler 기록
+                open_setup_keys=frozenset(committed_setup_keys),  # (symbol, strategy) dedup·MAX_POSITIONS 축
+            )
+            # entry_evals 는 심볼 키(관측 축 불변) — primary(첫 setup)의 eval_row 만 기록(대시보드 하위호환).
+            if _record_se:
+                entry_evals[candidate.symbol] = eval_row
+            # submissions 도 심볼 키 — 실제 주문이 나간 setup 의 submission 을 우선 기록(no_submit 이 실주문을
+            # 덮지 않게: 이미 submitted=True 가 있으면 유지). 공존은 직렬화라 틱당 최대 1 실주문/심볼.
+            if submission is not None and (
+                candidate.symbol not in submissions
+                or (submission.submitted and not submissions[candidate.symbol].submitted)
+            ):
+                submissions[candidate.symbol] = submission
+            # Re-sync the open commitments from the authoritative durable intent ledger: _submit_entry_buy
+            # records an open-buy intent BEFORE the broker call, so an ACKed BUY *and* a submit-error /
+            # UNKNOWN one both land in ledger.open_buys. Counting from open_buys (not just submission.
+            # submitted) means an UNKNOWN BUY is treated as a commitment too — never assumed flat — so the
+            # NEXT setup this tick is still bounded by MAX_POSITIONS (Codex must-fix). Monotonic within
+            # the tick (fills are deferred to a later reconcile, so open_buys only grows here).
+            committed_open |= {intent.symbol for intent in ledger.open_buys.values()}
+            # 공존 B: 복합키 축(dedup·MAX_POSITIONS)도 같은 틱 제출분으로 성장 — open_buys 키가 이미 복합키다.
+            committed_setup_keys |= set(ledger.open_buys)
+            # 공존 B 직렬화: 이 setup 이 실제 주문을 냈으면(submitted 또는 UNKNOWN submit_error) 심볼을 마킹 →
+            # 같은 틱 다음 setup 은 working 게이트로 skip(심볼당 in-flight 1주문·귀속 결정론). ledger.open_buys
+            # 에 이 심볼 intent 가 생겼는지로 판정(제출/에러 both durable) — no_submit(게이트 REJECT)은 미마킹.
+            if submission is not None and any(
+                intent.symbol == candidate.symbol for intent in ledger.open_buys.values()
+            ):
+                symbols_ordered_this_tick.add(candidate.symbol)
         # 통합검수 F-1(2026-07-06·S2): heat 분자도 같은 틱 제출분으로 성장시킨다 — MAX_POSITIONS
         # (committed_open)·gross(매 이터레이션 재계산)와 동형 grow. 이게 없으면 같은 틱의 후보 N개가
         # 전원 "기존 committed + 자기 리스크"만 보고 통과해 heat cap 을 합산 초과(R3-s2 L3 의
@@ -4501,8 +4654,14 @@ def _tick_pyramid_add(
             continue
         # S2 폐쇄: broker 콜 前 durable 멱등 마커. ①기록 ②즉시 persist(실패 → 롤백+no_submit — durable
         # 증거 없이 브로커 주문 금지) ③제출 ④grow 적용 시 해소(end-of-tick 원자 save 가 grown+해소 동반).
-        # managed 는 복합키라 symbol 로 유일 키 해석(pyramid_adds 는 관리 심볼만 담김·오늘 1:1).
-        _add_key = _managed_key_for_symbol(managed, symbol)
+        # 공존 B: ADD 대상 setup 복합키 = intent.strategy_id 로 정확 해석(같은 종목 2 setup 공존 시 어느
+        # setup 에 add 하는지). strategy_id 부재(레거시)면 symbol 유일키 resolver 폴백(오늘 1:1).
+        _add_key = (
+            make_position_key(symbol, intent.strategy_id)
+            if intent.strategy_id is not None
+            and make_position_key(symbol, intent.strategy_id) in managed
+            else _managed_key_for_symbol(managed, symbol)
+        )
         if _add_key is None:
             continue  # 방어: 이 심볼의 managed 포지션이 사라짐(pop) — add 불가
         position = managed[_add_key]
@@ -4511,6 +4670,7 @@ def _tick_pyramid_add(
             expected_pyramid_count=position.pyramid_count + 1,
             orig_qty_open=position.qty_open,
             trading_date=trading_date, run_id=runtime.run_id, created_at_utc=utc_now_iso(),
+            strategy_id=intent.strategy_id,  # 공존 B: boot 회복 grow 의 setup 복합키 축
         )
         if persist_state is not None:
             try:
@@ -4611,14 +4771,15 @@ def _tick_ladder(
         snapshots, ledger.last_price,
     ).gross_krw
     # trig_key = ladder_triggers 의 dict 키(복합키·del/replace 용). symbol = trig.symbol(broker/피드 축·
-    # snapshots·rvol·submissions·leg2 marker[symbol-keyed]). managed·open_buys 조회는 **symbol 로 유일 키
-    # 해석**(오늘 1 setup 1:1 — 복합키 dict 이나 그 심볼의 유일 엔트리). ladder_leg2_markers 는 in-flight
-    # 주문 마커라 symbol-keyed 유지.
+    # snapshots·rvol·submissions·leg2 marker[symbol-keyed]). 공존 B: trig_key 가 곧 이 사다리 setup 의
+    # (symbol, strategy) 복합키(slice A) → position 을 그 복합키로 조회(같은 종목 2 setup 공존 시 정확한
+    # leg1 position). 키 skew(레거시 strategy None position vs 복합키 트리거)면 symbol 유일키 resolver 폴백
+    # (manage 루프 self-heal 철학·byte-identical). ladder_leg2_markers 는 in-flight 주문 마커라 symbol-keyed.
     for trig_key in sorted(ledger.ladder_triggers):
         trig = ledger.ladder_triggers[trig_key]
         symbol = trig.symbol
-        _mkey = _managed_key_for_symbol(managed, symbol)
-        position = managed[_mkey] if _mkey is not None else None
+        _pmkey = trig_key if trig_key in managed else _managed_key_for_symbol(managed, symbol)
+        position = managed.get(_pmkey) if _pmkey is not None else None
         # 1) leg1 position 소멸(전량청산) → leg2 disarm(reap ①). leg1 미체결(position 미존재 & open_buys 존재)
         #    은 아래 leg1-still-resting 경로 — 여기선 position 없으면(청산됐거나 leg1 미체결) leg2 진입 근거
         #    없음이므로 disarm. leg1 이 아직 open_buys(미체결 resting) 면 leg2 arm 은 leg1 체결 후 의미이므로
@@ -4692,6 +4853,7 @@ def _tick_ladder(
                 account_equity=account_equity, blocked=blocked, external=external,
                 working_order_symbols=working_order_symbols, trading_date=trading_date,
                 persist_state=persist_state, alert=alert,
+                trig_key=trig_key, position_key=_pmkey,  # 공존 B: 이 setup 의 확정 복합키(caller 해석)
             )
             submissions[symbol] = row
             continue
@@ -4731,6 +4893,7 @@ def _tick_ladder(
                     account_equity=account_equity, blocked=blocked, external=external,
                     working_order_symbols=working_order_symbols, trading_date=trading_date,
                     persist_state=persist_state, alert=alert,
+                    trig_key=trig_key, position_key=_pmkey,  # 공존 B: 이 setup 의 확정 복합키(caller 해석)
                 )
                 submissions[symbol] = row
                 continue
@@ -4767,15 +4930,17 @@ def _submit_ladder_leg2(
     trading_date: str,
     persist_state: Callable[[], None] | None,
     alert: Callable[[str], None] | None,
+    trig_key: str,
+    position_key: str,
 ) -> LadderLegSubmissionRow:
     """leg2(또는 앞당김) 체결: 진입-리스크 게이트 → 마커 durable → MARKET BUY → grow(rebuild 수학) →
-    트리거 disarm. 피라미딩 ``_tick_pyramid_add`` 와 **동형 게이트·S2 크래시 방어**(marker 기계 재사용)."""
-    # symbol(param) = broker/피드 축(ladder_leg2_markers·blocked·external·working·submissions).
-    # managed·ladder_triggers 조회는 symbol 로 유일 키 해석(1 setup 1:1). trig_key = ladder_triggers 의
-    # 실제 dict 키(del 용). managed 는 leg1 position 의 복합키로 유일 조회.
-    trig_key = _ladder_trigger_key_for_symbol(ledger.ladder_triggers, symbol)
-    _mkey = _managed_key_for_symbol(managed, symbol)
-    position = managed[_mkey]
+    트리거 disarm. 피라미딩 ``_tick_pyramid_add`` 와 **동형 게이트·S2 크래시 방어**(marker 기계 재사용).
+
+    공존 B: ``trig_key``(ladder_triggers dict 키)·``position_key``(managed 복합키)는 caller(_tick_ladder)가
+    이 사다리 setup 으로 이미 해석한 확정 키 — 같은 종목 2 setup 공존 시 정확한 setup 을 조작."""
+    # symbol(param) = broker/피드 축(ladder_leg2_markers·blocked·external·working·submissions). trig_key·
+    # position_key 는 caller 가 이 setup 으로 확정한 복합키(공존 B — 같은 종목 2 setup 정확 조작).
+    position = managed[position_key]
     # 게이트(진입과 동급·EXIT 과 반대·피라미딩 ADD 동형). 순서: kill → 차단기 → session → blocked/external →
     # working → marker_pending → gross.
     reason: str | None = None
@@ -4817,6 +4982,7 @@ def _submit_ladder_leg2(
         expected_pyramid_count=position.pyramid_count + 1,
         orig_qty_open=position.qty_open, trading_date=trading_date,
         run_id=runtime.run_id, created_at_utc=utc_now_iso(),
+        strategy_id=trig.strategy_id,  # 공존 B: boot 회복 grow 의 setup 복합키 축(leg2 소유 setup)
     )
     if persist_state is not None:
         try:
@@ -4843,12 +5009,11 @@ def _submit_ladder_leg2(
         return LadderLegSubmissionRow(
             symbol=symbol, submitted=False, action="submit_error", reason=sub.reason, qty=add_qty,
         )
-    grown = _grow_ladder_position(managed[_mkey], add_qty, price, trig.plan_stop)
+    grown = _grow_ladder_position(managed[position_key], add_qty, price, trig.plan_stop)
     if grown is not None:
         managed[_position_key(grown)] = grown
         del ledger.ladder_leg2_markers[symbol]
-        if trig_key is not None:
-            del ledger.ladder_triggers[trig_key]  # leg2 체결 완료 → 트리거 해소(2-leg 사다리 종료)
+        del ledger.ladder_triggers[trig_key]  # leg2 체결 완료 → 트리거 해소(2-leg 사다리 종료)
         log.info(
             "ladder_leg2_grew_position",
             extra={"symbol": symbol, "action": action, "qty": grown.qty_open,

@@ -22,8 +22,17 @@ from itertools import pairwise
 # 순환 절단은 position_manager 쪽이 모듈-객체 참조(from engine.strategy import strategy_spec)로 담당 —
 # engine.position.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
 from engine.position.models import ManageParams
-from engine.shared.contracts.candidate_schema import PLAYBOOKS, THESIS_TYPES
+from engine.shared.contracts.candidate_schema import (
+    PLAYBOOK_ORDER,
+    PLAYBOOKS,
+    THESIS_TYPES,
+    CandidateItem,
+)
 from engine.shared.contracts.strategy_catalog import STRATEGY_CATALOG
+
+# ③-b 복수 setup 순회: PLAYBOOK_ORDER canonical 위치 인덱스(결정론 정렬 키). 미등록 playbook 은
+# len(PLAYBOOK_ORDER)(맨 뒤·2차 tiebreak=문자열)로 밀되 그 setup 만 아래에서 제외된다.
+_PLAYBOOK_ORDER_IDX = {pb: i for i, pb in enumerate(PLAYBOOK_ORDER)}
 
 _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 
@@ -394,6 +403,28 @@ def select_primary_playbook(
             if pb.startswith("SWING_"):
                 return pb
     return allowed_playbooks[0]
+
+
+def eligible_setup_playbooks(candidate: CandidateItem) -> list[str]:
+    """③-b 복수 setup: 이 후보가 진입할 수 있는 setup(playbook) 목록을 **PLAYBOOK_ORDER canonical 순**으로
+    반환(결정론 계약 — vote/등록 순서 무관 동일 출력·불변식 ①). observe(shadow)와 order_loop(live)이 같은
+    공존 setup 축을 소비하도록 이 중립 위치(strategy_spec)로 승격 — 재구현 금지·단일 SSOT.
+
+    각 setup = allowed_playbooks 중 **등록 전략으로 해석되는** playbook(미등록은 그 setup 만 제외 — 후보
+    전체 제외 아님). 같은 strategy_id 로 해석되는 playbook 은 한 번만(중복 setup 방지 = dedup 축과 정합).
+    미등록/미분류 후보는 빈 목록(honest)."""
+    seen_strats: set[str] = set()
+    setups: list[str] = []
+    for pb in sorted(
+        candidate.allowed_playbooks,
+        key=lambda p: (_PLAYBOOK_ORDER_IDX.get(p, len(PLAYBOOK_ORDER)), p),
+    ):
+        spec = resolve_strategy(pb)
+        if spec is None or spec.strategy_id in seen_strats:
+            continue
+        seen_strats.add(spec.strategy_id)
+        setups.append(pb)
+    return setups
 
 
 def strategy_disabled(

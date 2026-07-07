@@ -450,34 +450,36 @@ def test_submit_sell_auth_error_marks_unknown_no_escape(tmp_path, monkeypatch):
 
 
 def test_already_managed_symbol_is_not_re_entered(tmp_path):
-    """A would_trigger candidate already held is skipped — no double-entry (S5 single entry)."""
+    """공존 B: 같은 (symbol, strategy) setup 이 이미 관리 중이면 재진입 skip — no double-entry.
+    managed 는 **후보와 같은 setup(S01_orb)** 복합키로 시딩(managed 게이트가 setup 단위)."""
     runtime, rt, _ = _rt(tmp_path)
-    managed = {TARGET: _position()}
+    same = replace(_position(), strategy_id="S01_orb")  # 후보 primary(INTRADAY_ORB→S01_orb)와 동일 setup
+    managed = {make_position_key(TARGET, "S01_orb"): same}
     report = order_tick(
         runtime, rt, managed, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
     )
     assert report.entry_evals[TARGET].would_trigger is True  # armed + triggered + gated
-    assert TARGET not in report.submissions             # but skipped: already managed
+    assert TARGET not in report.submissions             # but skipped: same setup already managed
     assert report.orders_submitted == 0
 
 
-def test_same_symbol_second_entry_blocked_across_setups(tmp_path):
-    """공존 live 슬라이스 A: skip_submit 의 managed 게이트는 **symbol 수준**(직렬화 — 심볼당 in-flight
-    1). managed 가 다른 setup(복합키)로 그 심볼을 이미 관리하면, 후보(다른 setup)도 차단 = 오늘 종목당
-    1 setup(공존 개방은 슬라이스 B). managed 를 복합키로 시딩해 게이트가 복합키 dict 에서도 symbol 로
-    작동함을 증명."""
+def test_different_setup_same_symbol_coexists_after_first_fills(tmp_path):
+    """공존 B 개방: managed 가 **다른 setup**(S04)로 그 심볼을 관리 중이면, 후보(다른 setup=S01_orb)는
+    공존 진입(같은 종목 서로 다른 전략 setup 별개 포지션). dedup 은 (symbol, strategy) 단위 — 직렬화는
+    working_order 축이라 첫 setup 이 in-flight/보유(체결 완료)면 두 번째 setup 진입 가능(shadow ③-b 미러)."""
     runtime, rt, _ = _rt(tmp_path)
-    # 다른 setup(S04)로 그 심볼을 관리 중 — 복합키로 시딩(프로덕션 managed 형상).
+    # 다른 setup(S04)로 그 심볼을 관리 중 — 복합키로 시딩(프로덕션 managed 형상·체결 완료·working 없음).
     other = replace(_position(), strategy_id="S04_swing_breakout")
     managed = {make_position_key(TARGET, "S04_swing_breakout"): other}
     report = order_tick(
         runtime, rt, managed, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
     )
     assert report.entry_evals[TARGET].would_trigger is True   # armed + triggered
-    assert TARGET not in report.submissions                    # 그러나 symbol-level skip
-    assert report.orders_submitted == 0
-    # 관리 중이던 다른 setup 포지션은 무접촉(복합키 유지·byte-identical).
-    assert _lk.get(managed, TARGET).strategy_id == "S04_swing_breakout"
+    assert TARGET in report.submissions                        # 공존 진입(다른 setup)
+    assert report.submissions[TARGET].submitted is True
+    assert report.orders_submitted == 1
+    # 관리 중이던 다른 setup 포지션은 무접촉(복합키 유지).
+    assert managed[make_position_key(TARGET, "S04_swing_breakout")].strategy_id == "S04_swing_breakout"
 
 
 def test_zero_atr_is_not_sizable_no_submit(tmp_path):

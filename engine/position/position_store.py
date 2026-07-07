@@ -251,6 +251,10 @@ class PyramidAddMarker:
     trading_date: str
     run_id: str
     created_at_utc: str
+    # 공존 B: 이 add 가 소유한 setup 의 strategy_id — boot 이 (symbol, strategy) 복합키로 정확한 setup
+    # 포지션을 회복 grow·마커 매칭(같은 종목 2 setup 공존 시). None = 레거시 파일(하위호환) → symbol
+    # 유일키 폴백. ladder_leg2_markers 도 이 dataclass 를 재사용하므로 동일 필드가 leg2 setup 도 운반.
+    strategy_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.symbol.strip():
@@ -283,6 +287,7 @@ class PyramidAddMarker:
             "trading_date": self.trading_date,
             "run_id": self.run_id,
             "created_at_utc": self.created_at_utc,
+            "strategy_id": self.strategy_id,
         }
 
 
@@ -297,6 +302,7 @@ def _pyramid_marker_from_dict(d: Mapping[str, object]) -> PyramidAddMarker:
             trading_date=str(d["trading_date"]),
             run_id=str(d["run_id"]),
             created_at_utc=str(d["created_at_utc"]),
+            strategy_id=(str(d["strategy_id"]) if d.get("strategy_id") is not None else None),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise StateStoreError(f"corrupt persisted pyramid-add marker: {exc}") from exc
@@ -743,30 +749,43 @@ def build_rehydrate_plan(
       * held, not managed, NOT declared, NO intent -> halt_unattributable (an undeclared manual buy
                                                 or otherwise unexplained inventory; HALT)
 
-    공존 live 슬라이스 A: state.positions/open_buys 는 (symbol, strategy_id) 복합키이나 broker 잔고는
-    symbol-only 이므로 여기서는 **symbol 축으로 합산 대조**한다(pos.symbol·intent.symbol). 오늘은 종목당
-    1 setup 이라 합산 == 단일 = byte-identical(복수 setup 공존 개방은 다음 슬라이스에서 심볼당 잔고를
-    setup 들에 배분). 반환 버킷은 broker-view 라 symbol 리스트 유지(re_adopt 는 Position 값·복합 정체성 보유).
+    공존 live 슬라이스 B: state.positions 는 (symbol, strategy_id) 복합키이고 broker 잔고는 symbol-only 이므로
+    **symbol 축으로 그 심볼의 전 setup qty_open 합산**을 broker 잔고와 대조한다. 일치(bq==Σqty_open)면 그
+    심볼의 **전 setup re_adopt**(각 복합키 Position 값). 불일치(clamp/surplus)는 **심볼 단위 fail-safe**:
+    단일 setup 이면 기존 clamp/surplus(byte-identical) 그대로, **복수 setup**이면 잔고를 setup 들에 결정론적
+    으로 배분할 수 없으므로 그 심볼 전 setup 을 surplus_block(재입양 안 함·naked 표면화·operator triage)로
+    보수 차단한다(자동 관리 회피 — 발산한 공존 심볼을 잘못 관리하지 않는다). 반환 버킷은 broker-view 라
+    symbol 리스트 유지(re_adopt 는 Position 값·복합 정체성 보유).
     """
     holding_qty = {h.symbol: h.qty for h in holdings}
     managed_symbols = {p.symbol for p in state.positions.values()}
     open_buy_symbols = {intent.symbol for intent in state.open_buys.values()}
+
+    # 공존 B: 심볼 → 그 심볼의 전 setup Position(복합키 값). 삽입 순 보존(결정론).
+    positions_by_symbol: dict[str, list[Position]] = {}
+    for pos in state.positions.values():
+        positions_by_symbol.setdefault(pos.symbol, []).append(pos)
 
     re_adopt: list[Position] = []
     clamp_and_block: list[tuple[str, int]] = []
     surplus_block: list[tuple[str, int]] = []
     drop: list[str] = []
 
-    for pos in state.positions.values():
-        sym = pos.symbol
+    for sym, poss in positions_by_symbol.items():
         bq = holding_qty.get(sym, 0)
+        total = sum(p.qty_open for p in poss)
         if bq == 0:
-            drop.append(sym)
-        elif bq == pos.qty_open:
-            re_adopt.append(pos)
-        elif bq < pos.qty_open:
-            clamp_and_block.append((sym, bq))
-        else:  # bq > pos.qty_open
+            drop.append(sym)  # 심볼 전 setup 소멸(잔고 flat)
+        elif bq == total:
+            re_adopt.extend(poss)  # 심볼 전 setup 재입양(합산 == 잔고)
+        elif len(poss) == 1:
+            # 단일 setup: 기존 clamp/surplus(byte-identical) — clamp 는 잔고로 재입양·surplus 는 차단.
+            if bq < total:
+                clamp_and_block.append((sym, bq))
+            else:
+                surplus_block.append((sym, bq))
+        else:
+            # 복수 setup + 잔고 발산: setup 배분 불가 → 심볼 전 setup 보수 차단(재입양 안 함·naked 표면화).
             surplus_block.append((sym, bq))
 
     quarantine_external: list[str] = []
