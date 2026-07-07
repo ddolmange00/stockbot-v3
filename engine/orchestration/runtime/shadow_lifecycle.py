@@ -1218,7 +1218,8 @@ class ShadowBook:
         #   ① track_hi/lo = 실제 leg trigger 가(구좌표 zone_hi/lo 로 침투를 재면 실제 사다리와 어긋남)
         #   ② structure_lo = 실제 leg2 trigger 가(선제손절 band = stop < price < structure_lo 불변식 보존 —
         #      plan_stop = leg2 - buffer 라 structure_lo=leg2 여야 stop<structure_lo. zone_lo 로 두면
-        #      plan_stop>structure_lo 로 band 붕괴). placement None(구거동)이면 zone_hi/lo(byte-identical).
+        #      plan_stop>structure_lo 로 band 붕괴). placement None(구거동)이면 zone_hi/lo —
+        #      coordinate-identical(⚠️ qty 배분은 SPLIT 50/50 전역 적용이라 byte-identical 아님·검수 V-5).
         if placement is not None:
             track_hi = tranche.legs[0].trigger_price
             track_lo = tranche.legs[-1].trigger_price
@@ -1326,7 +1327,8 @@ class ShadowBook:
         ShadowPlan 등록 → 즉시 1틱 평가. 두 사다리는 legs/plan_stop/추적좌표만 다르고 게이트·등록은 동일
         (이원화 0). track_hi/track_lo = ShadowPlan.zone_hi/zone_lo(앞당김 50% 침투 판정 좌표 = 두 leg 원가).
 
-        ``placement`` (S0D 동적 배치, opt-in): None 이면 구좌표(byte-identical), 제공되면 아래 provenance
+        ``placement`` (S0D 동적 배치, opt-in): None 이면 구좌표(coordinate-identical — qty 배분은
+        SPLIT 50/50 전역 적용), 제공되면 아래 provenance
         스탬프로 '동적 배치 vs 구거동' cohort 사후 분리 측정을 가능케 한다(측정축·판정 무기여·additive)."""
         sym = candidate.symbol
         # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러). 사다리는 leg1(최고가·가장 넓은 stop_pct) vs
