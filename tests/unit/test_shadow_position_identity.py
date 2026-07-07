@@ -102,25 +102,29 @@ def test_open_symbols_yields_bare_symbols(tmp_path):
     assert set(book.open_symbols()) == {"005930"}
 
 
-# ------------------------------------------------------------------ ⓑ dedup 거동 보존
-def test_same_symbol_second_setup_still_blocked(tmp_path):
-    """거동 byte-identical: 같은 symbol 2번째 setup(다른 playbook)도 여전히 차단(공존 개방은 다음 슬라이스)."""
+# ------------------------------------------------------------------ ⓑ dedup(③-b 계승: setup 단위)
+# ③-a 는 dedup 을 symbol 단위로 잡아 "같은 종목 2번째 setup 차단"을 검증했다. ③-b 가 공존을 개방하면서
+# **차단 계약은 (symbol, strategy) 중복만**으로 좁혀졌다(§7 종목 충돌=공존). 여기서는 그 계승 불변식(같은
+# setup=strategy 재진입 차단)을 검증 — 공존/종목 cap 자체는 test_shadow_multi_setup 에 별도 커버.
+def test_same_symbol_same_setup_still_blocked(tmp_path):
+    """계승 불변식: 같은 (symbol, strategy) 재진입은 여전히 차단(중복 포지션 방지)."""
     book = _entered(tmp_path)  # 005930 @ INTRADAY_ORB(S01_orb) 진입
-    # 같은 symbol, 다른 playbook(S04_swing_breakout) 후보 — dedup 은 symbol 단위라 차단돼야.
+    # 같은 setup(S01_orb) 재진입 — (symbol, strategy) 중복이라 차단돼야.
     second = book.consider_entry(
-        _cand(allowed_playbooks=("SWING_BREAKOUT",)),
-        _snap(price=73000.0), would_trigger=True, now=_NOW,
+        _cand(allowed_playbooks=("INTRADAY_ORB",)),
+        _snap(price=72500.0), would_trigger=True, now=_NOW,
     )
     assert second is False
-    assert len(book.positions) == 1  # 여전히 1건(공존 아님)
+    assert len(book.positions) == 1  # 여전히 1건(중복 setup 아님)
 
 
-def test_same_symbol_second_setup_blocked_for_arm(tmp_path):
+def test_same_symbol_same_setup_blocked_for_arm(tmp_path):
+    """계승 불변식(ARM): 같은 (symbol, strategy) 2번째 무장도 차단."""
     from engine.entry.entry_decider import TriggerIntent
-    book = _entered(tmp_path)
+    book = _entered(tmp_path)  # 005930 @ S01_orb 진입
     armed = book.consider_entry(
-        _cand(allowed_playbooks=("SWING_BREAKOUT",)),
-        _snap(price=73000.0), would_trigger=True, now=_NOW,
+        _cand(allowed_playbooks=("INTRADAY_ORB",)),
+        _snap(price=71500.0), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=71000.0,
     )
     assert armed is False

@@ -22,7 +22,7 @@ from engine.orchestration.runtime.observe_loop import (
     observe_once,
 )
 from engine.orchestration.runtime.run_mode import RunMode
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook, make_position_key
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -183,6 +183,98 @@ def test_step_held_position_managed_when_candidate_dropped(tmp_path):
     # candidates=[]·entry_evals={} 이지만 snapshot 제공 → 관리 계속(stop_hit 청산)
     _run_shadow_step(book, [], {}, {"000660": _snap(price=69000.0)}, _NOW)
     assert not _has_pos(book, "000660")
+
+
+# ============================================================ ③-b 복수 setup 공존 배선
+def test_step_coexists_two_setups_via_setup_evals(tmp_path):
+    """③-b: 후보 1개가 setup_evals(2차 setup)로 같은 종목 2 setup 동시 진입(공존)."""
+    book = _book(tmp_path)
+    cand = _cand(allowed=("INTRADAY_ORB", "SWING_BREAKOUT"))
+    # primary=INTRADAY_ORB(S01_orb) + 2차 setup=SWING_BREAKOUT(S04_swing_breakout).
+    _run_shadow_step(
+        book, [cand], {"000660": _ev()},
+        {"000660": _snap(price=72000.0)}, _NOW,
+        setup_evals={"000660": [("SWING_BREAKOUT", _ev())]},
+    )
+    assert make_position_key("000660", "S01_orb") in book.positions
+    assert make_position_key("000660", "S04_swing_breakout") in book.positions
+    assert len(book.positions) == 2
+
+
+def test_step_both_coexisting_managed_v3_homework(tmp_path):
+    """③-b V-3 숙제: 공존 2 포지션이 매 틱 **둘 다** 관리(첫 매치 누락 없음)."""
+    book = _book(tmp_path)
+    # 한 candidate 의 primary(S01_orb) + 2차 setup(S04_swing_breakout) 공존. 진입 price 72000.
+    cand = _cand(scenario_stop=68000.0, allowed=("INTRADAY_ORB", "SWING_BREAKOUT"))
+    _run_shadow_step(
+        book, [cand], {"000660": _ev()},
+        {"000660": _snap(price=72000.0)}, _NOW,
+        setup_evals={"000660": [("SWING_BREAKOUT", _ev())]},
+    )
+    # 두 setup 이 같은 candidate 를 공유하므로 stop 은 동일(scenario_stop 68000). 별개 스톱·독립 청산 검증은
+    # test_shadow_multi_setup 이 커버 — 여기선 **둘 다 관리 평가됨(첫 매치 누락 0)**을 검증.
+    day_key = make_position_key("000660", "S01_orb")
+    swing_key = make_position_key("000660", "S04_swing_breakout")
+    assert day_key in book.positions and swing_key in book.positions
+    # 다음 패스: price 78000 HOLD·상승 → 두 포지션 모두 high_water 갱신(둘 다 관리됨 = 첫 매치 누락 없음).
+    _run_shadow_step(book, [], {}, {"000660": _snap(price=78000.0)}, _NOW)
+    assert book.positions[day_key].position.high_water_price >= 78000.0
+    assert book.positions[swing_key].position.high_water_price >= 78000.0
+
+
+class _NewsProvider:
+    """DART provider 스텁 — 실 분류기 산출 assessment 를 그대로 반환·호출 횟수 기록(폴 횟수 핀)."""
+
+    def __init__(self, result) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str, str]] = []
+
+    def get_assessment(self, symbol, *, bgn_de, end_de):
+        self.calls.append((symbol, bgn_de, end_de))
+        return self.result
+
+
+def test_step_news_invalidation_exits_all_coexisting_setups_one_pass(tmp_path):
+    """③-b F-1 회귀(v3-safety MAJOR): 공존 2 setup + block-grade 악재(상장폐지) → **한 패스에 둘 다 청산**.
+
+    결함 기전: news_monitor.check 는 심볼당 stateful interval-gate(_last_attempt) — key별 직접 호출은
+    첫 호출이 앵커를 갱신해 같은 틱 2번째 호출이 None(no_data) → 첫 순회 setup 만 청산·공존 setup 은
+    악재 종목을 다음 interval(기본 300s)까지 계속 보유. 수정 = 패스당 심볼당 1회 폴 + 캐시 공유
+    (_check_news_once). 검수관 재현 시나리오(000660 S01_orb+S04_swing_breakout + delisting) 그대로 박제."""
+    from engine.position.news_invalidation import NewsDisclosureMonitor
+    from engine.signals.fundamentals.dart_disclosure import (
+        DisclosureRecord,
+        assess_recent_disclosures,
+    )
+
+    book = _book(tmp_path)
+    # 공존 확립: 000660 에 S01_orb(primary) + S04_swing_breakout(2차 setup).
+    cand = _cand(allowed=("INTRADAY_ORB", "SWING_BREAKOUT"))
+    _run_shadow_step(
+        book, [cand], {"000660": _ev()},
+        {"000660": _snap(price=72000.0)}, _NOW,
+        setup_evals={"000660": [("SWING_BREAKOUT", _ev())]},
+    )
+    day_key = make_position_key("000660", "S01_orb")
+    swing_key = make_position_key("000660", "S04_swing_breakout")
+    assert day_key in book.positions and swing_key in book.positions
+    # block-grade 악재(상장폐지) — 실 분류기 통과 fixture(분류 계약 드리프트 0)·실 monitor(interval-gate 실물).
+    assessment = assess_recent_disclosures(
+        [DisclosureRecord(report_nm="상장폐지 결정", rcept_dt="20260629")], as_of="20260629"
+    )
+    provider = _NewsProvider(assessment)
+    monitor = NewsDisclosureMonitor(
+        provider=provider, kst_date_fn=lambda _n: "20260629", interval_sec=300.0
+    )
+    # 악재 패스 1회: price 72000(스톱 미달 HOLD) → news 판정이 유일 청산 경로. 두 setup 모두 이 패스에 청산돼야.
+    _run_shadow_step(
+        book, [], {}, {"000660": _snap(price=72000.0)}, _NOW, news_monitor=monitor,
+    )
+    assert day_key not in book.positions, "첫 순회 setup 청산(기존 거동)"
+    assert swing_key not in book.positions, "F-1: 공존 setup 도 같은 패스에 청산(interval-gate None 누락 회귀)"
+    assert book.positions == {}
+    # 폴 횟수 핀: 패스당 심볼당 정확 1회(추가 API 콜 0 — 캐시 공유가 재폴이 아님을 기계 증명).
+    assert len(provider.calls) == 1
 
 
 # ============================================================ (B) observe_once E2E
