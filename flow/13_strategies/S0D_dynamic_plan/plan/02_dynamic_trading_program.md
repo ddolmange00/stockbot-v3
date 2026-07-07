@@ -1,0 +1,79 @@
+# 동적 트레이딩 프로그램 — 시나리오·진입·관리 전면 재설계 (2026-07-07)
+
+> **발주**: 대표님 /loop 지시 2026-07-07. **정책 정정 포함** — ①불타기(수익 중 추가) 금지 아님·허용 ②물타기는 **충동적만 금지**, 계획된 물타기·관리 중 적절한 추가는 허용 ③ATR 고정 손절 폐기 → 차트 구조(멀티TF 지지저항·피보나치·패턴·이평) 기반 ④북극성 = "실제 전문 트레이더의 동적 방식"(상황 적응 진입·뉴스 체크 등 풍부한 관리). memory `feedback-pro-trader-dynamic-20260707`.
+> **근거**: research/03(외부 4축 다출처)·research/04(내부 실코드 인벤토리)·2026-07-07 5축 감사(S1 확정: tier-ATR 손절 22~44% → R 임계 도달 불가 → STOP_MOVED=0·익절 반납. shadow 5포지션 실증).
+> **원칙**: prior-first(문헌 prior→env 노출→shadow forward 보정), 파라미터 하드코딩 단정 금지, look-ahead-safe, SL 올리기만(monotone-up), 총리스크 1R 고정, 실자본 게이트 별도 유지.
+
+## 0. 진단 요약 (왜 갈아엎나)
+
+| 증상 | 근본원인 | 위치 |
+|---|---|---|
+| 스탑 못 올림·익절 반납 (5포지션 STOP_MOVED=0) | tier-ATR 손절 22~44% → R 단위 임계(arm 0.75R/TP1 1R) 구조적 미도달. **손절폭 상한·백스톱 전무** | `engine/risk/risk_sizer.py:247-262` (atr_mult×일봉ATR, micro=2.5) |
+| stop_source 미지정 6/9 전략 → 전부 ATR fallback·선제손절 비활성 | S03d/S03s/S04/S06/S07/S08 = None | `engine/strategy/strategy_spec.py:131-212` |
+| 시나리오 target/rr 채움률 ~55%·rr<1.0 만연 | breakout 진입앵커=저항인데 target도 "진입 위 저항"에서 찾음(소스 충돌) + stop폭 과대 | `engine/strategy/trade_plan.py:112-128` |
+| 계획 stop ≠ 실행 stop (이원화) | scenario `floor−0.5ATR` vs sizer `atr_mult×ATR` | trade_plan.py:41 vs risk_sizer |
+| 레벨이 사실상 일봉 단일 TF | 주봉 저항 부재·분봉 멀티데이 부재·피보/measured-move/MA엔진 부재 | research/04 §3-4 |
+| 관리 액션 1차원 (hold/TP/trail만) | 피라미딩 스키마 미지원·뉴스/공시 관리루프 미배선·time_stop 미배선(F12) | `engine/position/models.py:44-49` 등 |
+
+## 1. Phase 0 — 손절 구조화 즉효 수리 (S1 제거) ★최우선
+
+> 목표: "손절은 진입 근거 무효화 지점이 정하고, 폭이 과대하면 셋업을 버린다". shadow 전용 경로(실주문 없음)·order_loop 동일 primitive라 라이브 전파도 함께 수리됨.
+
+- [ ] **P0-1 stop_source 전 전략 배선**: `_STOP_SOURCES` 화이트리스트에 `resistance` 추가 → S04/S08(breakout)=`resistance`(돌파레벨 재이탈=무효화), S03d/S03s(pullback)=`support_zone_lo`→`support` 체인, S06=`support`, S07=`support`(premarket_low 미생산). 진입유형별 무효화 레벨 = research/03 E2 §1 표.
+- [ ] **P0-2 buffer 표준화**: structure stop = level − `STOP_BUFFER_ATR`(env, prior **0.4**×ATR14, 합의밴드 0.3~0.5). 시나리오 `_K_STOP_ATR=0.5` 하드코딩을 같은 env로 통일(**SSOT 단일화** — scenario stop == 실행 stop, prefer_stop_source 경로 포함 byte-identical).
+- [ ] **P0-3 min-floor**: (entry−stop) < `STOP_MIN_ATR`(env, prior **1.0**)×ATR14 이면 stop = entry − 1.0×ATR (과도 타이트 방지, E2 §1 이견 채택).
+- [ ] **P0-4 손절폭 상한 skip 게이트**: stop_pct > `MAX_STOP_PCT`(env, prior **DAY 0.03 / SWING 0.08**) → 진입 REJECT(`stop_too_wide`) + 후보엔 honest 사유 기록. tier-ATR은 구조 레벨 부재 시 fallback으로만 잔존(cap 동일 적용).
+- [ ] **P0-5 회귀 가드**: 신규 pytest — cap reject·floor·전 전략 stop_source 해소·breakout stop<entry·SSOT byte-identity. 기존 4878 무회귀.
+- 효과 정량(감사 실측): stop폭 7%였다면 007610 +13.3%=1.90R → TP1+BE 발동. 5포지션 중 3개가 익절 실행됐을 것.
+
+## 2. Phase 1 — 멀티TF 레벨 맵 엔진 (foundation)
+
+> "종목 하나 → 멀티TF 레벨 존 맵(가격·소스·TF·강도)". research/03 E1 스펙.
+
+- [ ] L-1 주봉 레벨: `aggregate_weekly` 위에 swing high/low 추출 add-on(주봉 저항 신설 — 현재 htf_support가 지지 한 축만). 일봉 N=5·주봉 N=3(확정 스윙만, look-ahead 차단 기존 패턴).
+- [ ] L-2 MA-레벨 엔진: 5/20/60/120/224일 MA 현재값을 동적 S/R로 방출(한국 HTS 표준. breakout_volume 산발 ma20 → 전용 소스로 승격).
+- [ ] L-3 피보나치: 최근 확정 임펄스 스윙 기준 되돌림 38.2/50/61.8 + 확장 127.2/161.8. **confluence 가점 전용**(단독 트리거 금지 — 합의).
+- [ ] L-4 패턴 measured-move: 16 detector에 목표 투영 추가(flag=pole·cup=depth·triangle/box=height·더블바텀/iH&S=패턴높이. 확정봉 기준).
+- [ ] L-5 Volume Profile 승격: overhead_supply imputed-VAP → 정식 Value Area 70% 알고리즘(POC/VAH/VAL/HVN. E1 §3 pseudo).
+- [ ] L-6 멀티TF confluence 병합기: 전 소스(주봉+일봉+당일 ORB/VWAP/AVWAP+피보+MA+VP)를 `level_confluence` 확장으로 존 병합(ATR 0.5) + 강도 스코어(터치·최근성 decay·거래량·TF가중{주3.0/일2.0/60m1.3}·소스다양성 — **가중치 전부 env prior, shadow 보정**).
+- [ ] L-7 KR 하드 오버레이: 상한가·정적 VI ±10% 지점을 레벨 맵에 명시(매매정지 벽), 전 레벨 `round_to_kr_tick` 스냅.
+- 재사용: `_swings.py`·`level_confluence.py`·`htf_support.py`(레퍼런스 패턴)·`overhead_supply.py`·`anchored_vwap`·`limit_up.py`. 분봉 멀티데이 저장층(4H/1H)은 데이터-게이트로 후순위 유지.
+
+## 3. Phase 2 — 익절/목표 산출 고도화 + RR 게이트
+
+- [ ] T-1 target 소스 분리 수리(감사 축3): breakout target을 "진입앵커(=저항) 위" **다음** 저항 존·measured-move·피보 확장에서 탐색(현재 소스 충돌로 절반이 None). 신고가(위에 저항 없음) → **트레일 모드 명시**(target=None이 결함 아닌 상태가 되도록 계약 필드화).
+- [ ] T-2 익절 사다리: 구조 target을 R로 검증해 `50%@target1 + 50% trail` 또는 `33/33/34@1R/2R/3R`(env 선택) — 전략별 manage와 통합.
+- [ ] T-3 최소 R:R 게이트: `MIN_RR`(env, prior DAY 2.0/SWING 3.0) 미달 → skip 또는 **진입가 개선 대기**(resting-limit 전환 — 기존 PULLBACK_LIMIT 재사용). target=None(트레일 모드)은 게이트 면제(fail-open 명시).
+- [ ] T-4 시나리오 커버리지: top_n 제한(candidate_writer:112) 재검 — 전 스캔 종목 시나리오 필요성 owner 확인 후 확장.
+
+## 4. Phase 3 — 동적 포지션 관리 (액션 풍부화)
+
+> 상태머신: `INITIAL → PARTIAL_1 → RUNNER` (+PYRAMIDING 플래그). research/03 E4 §6 매트릭스.
+
+- [ ] M-1 BE 이동 재교정: **+1R 즉시 BE = premature trap(강한 경고 합의)** → `BE_AT_R`(env, prior **2.0**) 또는 **새 확정 higher-low 후**(구조 우선). 현 arm_breakeven 0.75R 재검(P0로 R이 정상화되면 0.75R 의미 복원 — shadow로 비교).
+- [ ] M-2 트레일 방식 확장: 구조 트레일(확정 스윙로우−버퍼)·Chandelier(22, 3×ATR·코스닥 소형주 5×)·이평(21EMA) — 전략별 선택(env). 전부 monotone-up 강제(기존 raise_only 재사용).
+- [ ] M-3 giveback 청산: MFE 대비 반납률 `GIVEBACK_PCT`(env, prior 30~50%·러너 20%) 도달 시 청산 — "고점 +13%→-7% 반납" 재발 차단의 직접 수리.
+- [ ] M-4 피라미딩(불타기) 신설: 트리거=고유 시그널(스윙고 돌파/리테스트 확인, "추가=새 셋업") ∧ 첫 추가 전 BE 확보 가능. 크기=직전의 50%(1.0/0.5/0.25), 최대 3~4단. **총리스크 1R 불변 수학**: `new_stop = 신규평단 − 총1R/총주식수`(E3 §2-2 검증식). 스키마: `PositionAction.ADD` + ManageResult add_qty + Position 불변식(`qty_open<=qty_initial`·raise-only) 확장 — **중간비용, 설계 검수 필수**.
+- [ ] M-5 계획된 물타기(하방 트랜치) 확장: TranchePlan을 눌림 전용 → 조건 충족 시 breakout 계열도(사전 계획·단일 plan_stop·총합≤1R·지지 종가이탈 시 잔여 reap). **충동 추가는 구조 차단 유지**(계획 외 하방 추가 금지 — 정정된 정책의 경계).
+- [ ] M-6 NEWS_INVALIDATION: 관리 루프(consider_manage 전후 seam, AnticipatoryState 패턴 미러)에 보유종목 **DART 신규 공시 + Naver 뉴스 velocity** 폴링 배선. 악재 화이트리스트(유상증자/CB/BW/감자/관리종목/상폐/횡령배임/불성실공시) → 즉시 전량 청산 override. DART provider run-수명 계약 재검토 필요(research/04 §3).
+- [ ] M-7 time-stop 실배선(F12 해소): `compute_time_stop` 호출자 0 → consider_manage 배선(M일 내 +Y R 미달 청산, MFE-gated).
+- [ ] M-8 레벨 이탈 판정 규율: 종가 확정 > 장중 터치(VI·스탑헌팅 오판 차단), 장중은 `_intraday` 정직표기(기존 패턴 동형).
+- [ ] M-9 부분 손절: 변동성 급증/부분 무효화 시 수량 축소(리스크 예산 고정).
+
+## 5. Phase 4 — 동적 진입 집행
+
+- [ ] X-1 RVOL≥2.0 time-weighted 확인 게이트(09:05는 과거 09:05까지 평균과 비교 — 시간 정규화 필수) + 거래대금 병행(소형주 단일체결 튐 방지).
+- [ ] X-2 즉시 vs 리테스트 결정: chase-cap을 **R:R 정규화**로(현재가 진입 시 R:R<2.0 → 즉시진입 금지·리테스트 resting-limit 전환. % 아님 — 종목 규모 자동 적응). 상한가 NEAR(≤5%)·트리거+1ATR 초과도 chase 간주.
+- [ ] X-3 VI 게이트: `temp_stop_yn`/`vi_cls_code` 실시간 판독 → VI 중 진입 PAUSE·재개 후 1봉 보류·상방 VI 후 chase 금지. (2026 VI 사상최고 — 필수.)
+- [ ] X-4 대기주문 reap 강화: STALE_TIMEOUT + 지지 **종가이탈** + RVOL 실종 → 미체결 취소(limit_reaper/invalidation 재사용·배선 보강).
+- [ ] X-5 시간대 컨텍스트: 점심(11:30-13:00) 모멘텀 신규진입 억제·EOD 규칙 — 소프트(hard 게이트 금지 원칙 유지).
+- [ ] X-6 probe 진입: breakout 계열 분할(정찰→확인 후 증량) — M-4 피라미딩 수학과 동일 SSOT.
+
+## 6. 실행 규율
+
+- **순서**: P0(즉효 수리) → Phase 1(레벨 맵) → 2 → 3 → 4. P0는 독립·즉시. M-3(giveback)·M-7(time-stop)·M-8은 레벨 맵 불요 — P0 직후 조기 슬라이스 가능.
+- **모델 라우팅**: fable=설계·지휘, 구현=opus, 기계 편집=sonnet. 검수=v3-safety 1기 선행→수정→좁은 재검(deep-review 남발 금지).
+- **브랜치**: 구현은 `refactor/skeleton-flow` 기반 feature 브랜치(동시세션 write-race 회피, 명시 pathspec 커밋). skeleton→main 승격(ff 가능 확인됨)은 owner 게이트.
+- **파라미터**: 전부 env + 문헌 prior 명기 → shadow forward 보정(prior-first SOP). 유파 갈림(손절 상한·BE 시점·트레일 배수·giveback %)은 문서에 [이견] 보존.
+- **불변식(유지)**: SL 올리기만·총리스크 1R·충동적 물타기 구조 차단·look-ahead-safe·honest-None·실자본 게이트.
+- **감사 잔여 연계**: high_water 정체=정직한 미상승 확정(피드 정상)·관리 로그에 last_price 부재(관측성 S3)는 M 슬라이스에서 동반 수리.
