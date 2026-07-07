@@ -238,6 +238,19 @@ class KeyLevels:
     # 가 측정 담당이고 단일 가격(항상>0)만 stamp. scanner-side·trade-inert(do_not_chase cap 소비는 별 슬라이스)·
     # family={}. limit_up.py 디텍터 산출.
     limit_up_price: float | None = None
+    # 멀티TF 레벨(L-1~L-3, 2026-07-07 검수 F1): 주봉 스윙/MA/피보나치 지지·저항 — plain
+    # support/resistance 와 **격리된 네임스페이스**(supply_zone 선례 동형 additive-optional).
+    # plain 키로 내면 ranker min/max 병합이 kl.support/resistance 를 움직여 level_respect activation
+    # arming·support_break 무효화 veto 임계가 침묵 변경된다(F1 CONFIRMED — min-merge 라 주봉 원거리
+    # swing-low 가 intraday support 를 덮어 veto 약화) → 네임스페이스로 trade-inert 실화. 이 필드들은
+    # L-6 멀티TF 병합기가 의도적으로 소비할 원료이며 그 전까지 어떤 판정에도 안 들어간다. None=부재
+    # (구파일 byte-동일). 각 소스의 support/resistance 는 독립 optional(한쪽만 산출 = honest 부분 방출).
+    weekly_support: float | None = None
+    weekly_resistance: float | None = None
+    ma_support: float | None = None
+    ma_resistance: float | None = None
+    fib_support: float | None = None
+    fib_resistance: float | None = None
     # catalyst age(초, 2026-07-06 S08): 스캔 시점 확정 최신 뉴스 기사의 나이(now - latest_pub_date).
     # news_velocity enrich 가 stamp → 트레이더 signals_assembler 가 소싱 → activation catalyst_confirm
     # 게이트(age ≤ 세션 윈도우)가 평가. 가격 레벨이 아닌 **지속시간**(원칙 A: 의미 차이를 필드로) —
@@ -1017,6 +1030,14 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         supply_zone_hi=szone_hi,
         supply_zone_strength=szone_strength,
         limit_up_price=lu_price,
+        # 멀티TF 레벨(L-1~L-3): 단순 optional 가격 — _opt_price 재사용(finite>0). 각 키 독립
+        # (부분 방출 합법 — supply_zone 의 all-or-nothing 트리플과 달리 소스별 단일 스칼라).
+        weekly_support=_opt_price("weekly_support"),
+        weekly_resistance=_opt_price("weekly_resistance"),
+        ma_support=_opt_price("ma_support"),
+        ma_resistance=_opt_price("ma_resistance"),
+        fib_support=_opt_price("fib_support"),
+        fib_resistance=_opt_price("fib_resistance"),
         catalyst_age_sec=_opt_age("catalyst_age_sec"),
     )
 

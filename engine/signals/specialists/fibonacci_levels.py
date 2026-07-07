@@ -11,12 +11,14 @@ swing-low → 그 뒤 확정 swing-high)에서 되돌림 38.2/50/61.8%(현재가
 
 방출: 현재가 아래 최근접 되돌림 1개 = support, 위 최근접(되돌림 중 위가 없으면 확장) 1개 = resistance.
 [합의] research/03 E1 §5: **단독 사용 금지 — 반드시 다른 소스와 confluence 확인**. CONTEXT role
-(playbook 미방출) — 레벨만 confluence 에 합류(candidate_ranker), 진입 트리거 주장 안 함.
+(playbook 미방출) — 진입 트리거 주장 안 함.
 
 honest-None: 임펄스 부재·진폭 미달·현재가/atr 유효성 실패면 None(날조 금지).
 look-ahead-safe: detect_swings 확정 스윙만(trailing active leg 제외) + ATR/현재가 완료봉 파생.
 
-scanner-side·trade-inert·family={}. 레벨은 support/resistance 스칼라로 confluence 자동 합류(L-6 후속).
+scanner-side·trade-inert·family={}. 레벨은 어댑터가 **네임스페이스 키**(fib_support/fib_resistance)로
+방출 — L-6 멀티TF 병합기(후속 슬라이스)가 의도적으로 소비할 원료이며, plain S/R·activation·무효화
+veto 무접촉(검수 F1).
 """
 from __future__ import annotations
 

@@ -69,10 +69,17 @@ def test_none_when_no_near_ma():
 
 def test_short_period_ma_skipped_not_fabricated():
     # 30봉만 → ma5/ma20 가능하나 ma60/120/224 는 None → 스킵(날조 아님).
+    # price 는 MA(10000) 살짝 위 — 정확 일치는 strict 경계(F2)로 별도 테스트.
     closes = [10000.0] * 30
-    r = compute_ma_levels(_bars(closes), price=10000.0, atr=50.0)
+    r = compute_ma_levels(_bars(closes), price=10050.0, atr=50.0)
     assert r is not None
     assert all(p in (5, 20) for p in r.near_periods)
+
+
+def test_exact_equality_excluded_both_sides():
+    # 검수 F2: 평탄 시계열 price == 전 MA(정확 일치) → 지지도 저항도 아님(strict <,>) → None.
+    closes = [10000.0] * 200
+    assert compute_ma_levels(_bars(closes), price=10000.0, atr=50.0) is None
 
 
 def test_none_on_invalid_price_or_atr():

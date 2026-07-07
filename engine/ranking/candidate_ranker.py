@@ -133,6 +133,13 @@ _LEVEL_MAX_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_
 # A-2-6 resistance confluence 소스 = break-ABOVE 정적 레벨만(돌파 기준). vwap은 동적 지지/저항이라
 # 한 가격대 "벽 두께" 측정에 부적합 → 제외(_LEVEL_MAX_KEYS - vwap).
 _RESISTANCE_CONFLUENCE_KEYS = frozenset({"resistance", "prior_high", "premarket_high", "orb_high"})
+# 멀티TF 네임스페이스 레벨(L-1~L-3, 검수 F1 2026-07-07): 병합 방향만 등재 — support류=min·
+# resistance류=max(같은 결정론-보수 규칙). ⚠️ 위 plain 집합과 **절대 혼합 금지**: _LEVEL_MIN_KEYS 는
+# _merge_level 방향 겸 support confluence zone 입력(_tag_confluence_cohorts)이고, plain 키로 내면 병합
+# kl.support/resistance 가 움직여 level_respect activation arming·support_break 무효화 veto 임계가
+# 침묵 변경된다(F1). 이 키들은 L-6 멀티TF 병합기가 의도적으로 소비할 때까지 어떤 판정에도 안 들어간다.
+_MTF_LEVEL_MIN_KEYS = frozenset({"weekly_support", "ma_support", "fib_support"})
+_MTF_LEVEL_MAX_KEYS = frozenset({"weekly_resistance", "ma_resistance", "fib_resistance"})
 
 # ── S08 EVENT_CONTINUATION cross-vote 자격 게이트 (2026-07-06) ────────────────────────────────
 # 형상 디텍터(gap_up_continuation_engine)는 후보별 vote 라 news surge/catalyst 를 못 본다 → 진입권한
@@ -228,9 +235,9 @@ def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
     cur = levels.get(key)
     if cur is None:
         levels[key] = value
-    elif key in _LEVEL_MIN_KEYS:
+    elif key in _LEVEL_MIN_KEYS or key in _MTF_LEVEL_MIN_KEYS:
         levels[key] = min(cur, value)
-    elif key in _LEVEL_MAX_KEYS:
+    elif key in _LEVEL_MAX_KEYS or key in _MTF_LEVEL_MAX_KEYS:
         levels[key] = max(cur, value)
     # else: unknown key -> first-writer 유지(결정론; 새 레벨 키는 방향 분류에 등재할 것)
 

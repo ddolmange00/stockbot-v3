@@ -13,9 +13,10 @@ look-ahead-safe:
 honest-None: 주봉 부족(<min_weeks)·스윙 미확정·현재가 유효성 실패면 해당 방향 레벨 None(날조 금지).
 현재가 아래 주봉 swing-low 가 없으면 support=None, 위 swing-high 가 없으면 resistance=None(부분 방출 허용).
 
-scanner-side·trade-inert·family={}. 레벨은 기존 key_levels support/resistance 스칼라로 confluence
-(candidate_ranker _LEVEL_MIN_KEYS/_RESISTANCE_CONFLUENCE_KEYS)에 자동 합류 — 멀티TF 병합기·강도 스코어는
-후속 슬라이스(L-6) 소관.
+scanner-side·trade-inert·family={}. 레벨은 어댑터가 **네임스페이스 키**(weekly_support/
+weekly_resistance)로 방출 — L-6 멀티TF 병합기(후속 슬라이스)가 의도적으로 소비할 원료이며, plain
+S/R·activation·무효화 veto 무접촉(검수 F1: plain 키 방출은 병합 kl.support/resistance 를 움직여
+level_respect arming·support_break veto 임계를 바꿈 = trade-inert 위반).
 """
 from __future__ import annotations
 
