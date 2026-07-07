@@ -4,7 +4,23 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-06 /loop 총력 캠페인 ✅ — R3~R7 완주·R8 이론골격·F-등록부 대소진 (Fable 지휘·Opus 구현 3티어)]**
+현재: **[2026-07-07 /loop S0D 동적 트레이딩 재설계 — P0~P2 완료·P3 대부분·P4 진행 (Fable 지휘·Opus 구현/검수 위임)]**
+owner 정정(불타기 허용·계획 물타기 허용·ATR 고정 손절 폐기→차트 구조·북극성=전문 트레이더 동적 방식,
+memory feedback-pro-trader-dynamic-20260707) → 리서치 6축(외부 4+내부 2 박제)→설계 SSOT
+`flow/13_strategies/S0D_dynamic_plan/plan/02_dynamic_trading_program.md`→슬라이스마다 구현(opus·worktree)→
+검수 1기(v3-safety/code-reviewer)→적발 수정→ff/merge→박제 사이클. **완료·병합**: P0 손절구조화(stop_source
+9전략·buffer 0.4 SSOT·min-floor·MAX_STOP_PCT 게이트 — S1 결함[손절폭 22~44%→R 임계 도달불가] 제거)·
+P1 레벨맵(L1 주봉/L2 MA/L3 피보[네임스페이스 격리 — plain S/R 오염 검수적발·수정]·L4 measured-move 9패턴·
+L5 Value Area·L6 build_level_map 24소스 순수병합기)·P2(T-1 target 재설계=진입앵커 소스충돌 해소·T-3 MIN_RR
+게이트)·P3(M-3 giveback·M-4 피라미딩 shadow[1R 불변 수학·live no-op]·M-6 NEWS_INVALIDATION[DART 폴링→shadow
+청산]·M-7 time-stop 배선)·P4 1부(X-1 RVOL floor·X-3 VI 게이트[추가 API 콜 0]). **진행 중**: X-B(X-2 chase-cap
+R:R 정규화+X-4 reap 강화). **잔여**: M-1 BE 재교정·M-2 트레일 확장(데이터 배관)·M-5 물타기 확장·M-8 종가확정·
+M-9 부분손절·T-2 사다리·T-4 커버리지·X-5/X-6·LEVELMAP env 로더·L-7 VI 레벨·live 배선 3종(pyramid/news/
+time-stop bars_held — P6-4/5 order-path 검수 필수). 전체 pytest exit 0(6481+)·ruff clean 유지. 봇 재시작 시
+신 코드 적용(현재 stale 인메모리 counterfactual observe 지속 중). ⚠️별도: skeleton→main 승격은 ff 가능
+확정(owner 게이트 대기).
+─────────────────────────────────────────
+**[직전: 2026-07-06 /loop 총력 캠페인 ✅ — R3~R7 완주·R8 이론골격·F-등록부 대소진 (Fable 지휘·Opus 구현 3티어)]**
 owner 지시("남는거 없이 전부·이론 정교 조사로 수치·R8/전 F 목표") → 조사 6기+구현 6기+검수 4기 오케스트레이션.
 **R3 완주(e49d205+75938af)**: 입력 발산 3건 이론 판정·폐합 — L1 분모="당일 첫 관측 평가자본 앵커"(prop-firm
 표준 의미론·양측 동결·durable)·L2 live realized=D2-net 공유함수(KR 비용 결정론 — cost_model SSOT 추출·이원화
