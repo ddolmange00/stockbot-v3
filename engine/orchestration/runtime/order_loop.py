@@ -1492,6 +1492,7 @@ def _grow_position(
                 state=position.state,
                 strategy_id=position.strategy_id,  # P1: grow 는 전략 라벨 보존
                 atr_at_entry=position.atr_at_entry,  # M-2: 진입 시점 ATR 동결값 보존(grow 재계산 금지)
+                target_at_entry=position.target_at_entry,  # T-2: 구조 목표가 보존(live=None → byte-불변)
             )
             return grown, f"vwap_grow cum={cum} entry={avg}"
         except PositionError:
@@ -4294,6 +4295,10 @@ def main(argv: list[str] | None = None) -> None:
         pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds),
         pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio),
         pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r),
+        # T-2 target-앵커 TP1(observe/shadow 와 SAME env·단일소스). 기본 "r_multiple" = TP1 발동가 entry+tp1_r*R
+        # (byte-불변). live 는 target_at_entry 미스탬프(None)라 "structure_target" 여도 자동 r_multiple 폴백 =
+        # live 거동 byte-불변(M-2 atr_at_entry 동형). 허용값 fail-loud 는 ManageParams.__post_init__.
+        tp1_anchor=settings.get("TP1_ANCHOR", _mp_def.tp1_anchor),
     )
     _sz_def = SizingParams()
     sizing_params = SizingParams(

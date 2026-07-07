@@ -2045,6 +2045,10 @@ def main(argv: list[str] | None = None) -> None:
             "RISK_CUT_TRIGGER_FRAC", _mp_def.risk_cut_trigger_frac
         ),
         risk_cut_frac=settings.get_float("RISK_CUT_FRAC", _mp_def.risk_cut_frac),
+        # T-2 target-앵커 TP1(order_loop 과 SAME env·단일소스). 기본 "r_multiple" = byte-불변. shadow 는 진입
+        # 시점 scenario_target 을 target_at_entry 로 스탬프하므로 "structure_target" 모드에서 실평가된다
+        # (min(entry+tp1_r*R, target)·구조 목표 더 가까우면 조기 익절). fail-loud 는 ManageParams.__post_init__.
+        tp1_anchor=settings.get("TP1_ANCHOR", _mp_def.tp1_anchor),
     )
     # 2.6-④ stop-source parity: order_loop 과 동일한 SizingParams(SIZING_* env) 로 ATR sizer stop 도출(order_loop.py:
     # 3941-3949 동일 빌드) → shadow 의 per_share_risk(cohort R 분모)가 실거래와 일치(scenario_stop 발산 해소).

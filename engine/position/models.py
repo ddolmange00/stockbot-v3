@@ -57,6 +57,11 @@ class PositionError(ValueError):
     """Raised when a Position/ManageResult is constructed in an inconsistent state."""
 
 
+# T-2 TP1 앵커 모드(flow/13 S0D §3 T-2). "r_multiple"=순수 R 사다리(기존·byte-불변),
+# "structure_target"=진입 위 구조 목표가(scenario_target)와 min 결합. env TP1_ANCHOR 허용값 SSOT.
+_TP1_ANCHOR_MODES: frozenset[str] = frozenset({"r_multiple", "structure_target"})
+
+
 @dataclass(frozen=True)
 class ManageParams:
     """Reasoned defaults (NOT V2-validated) -- expose via env and tune. R = per_share_risk
@@ -120,6 +125,13 @@ class ManageParams:
     risk_cut_enabled: bool = False
     risk_cut_trigger_frac: float = 0.6
     risk_cut_frac: float = 0.5
+    # T-2 target-앵커 TP1 모드(flow/13 S0D §3 T-2 · research/03 E2 §3-1[structure target 1순위]/§3-4[혼합:
+    # 구조 target 을 R 로 검증]). "r_multiple"(기본) = 순수 R 사다리(entry + tp1_r*R) → 기존 거동 byte-불변.
+    # "structure_target" = TP1 발동가 min(entry + tp1_r*R, target_at_entry) — 진입 위 최근접 저항(구조 목표)이
+    # 더 가까우면 거기서 익절(E2 "구조 target 1순위"). target_at_entry None/≤entry(체결가 degenerate) 시
+    # r_multiple 폴백(fail-open). min-결합이라 항상 기존과 같거나 빠른 익절(보수 방향·EXIT 하향/스탑 완화 아님).
+    # TP2/trail 은 무변경(TP1 만 조정·최소 슬라이스). 허용값 밖 = __post_init__ fail-loud(P3-1 env fail-loud 동형).
+    tp1_anchor: str = "r_multiple"
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이라 잘못된 값을 boot에서 fail-loud로 거부한다(음수 R→음수 target,
@@ -206,6 +218,13 @@ class ManageParams:
             raise ValueError(
                 f"ManageParams.risk_cut_frac must be in (0, 1), got {self.risk_cut_frac!r}"
             )
+        # T-2 tp1_anchor: 허용값 {"r_multiple","structure_target"} 만(P3-1 env fail-loud 동형). 오타 env 를
+        # 조용히 기본으로 흡수하면 owner 의도(구조-앵커 켜기)가 무음 무효화되므로 fail-closed.
+        if self.tp1_anchor not in _TP1_ANCHOR_MODES:
+            raise ValueError(
+                f"ManageParams.tp1_anchor must be one of {sorted(_TP1_ANCHOR_MODES)}, "
+                f"got {self.tp1_anchor!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -249,6 +268,14 @@ class Position:
     # False 일 때만 PARTIAL_RISK_CUT 을 제안하고, 집행층이 축소 leg 체결 후 True 로 재구성한다(1회 한정).
     # 기본 False = 미실행(구 포지션·비-risk-cut 전략과 byte-동일·라운드트립 graceful).
     risk_cut_done: bool = False
+    # T-2 target-앵커 TP1(flow/13 S0D §3 T-2 · research/03 E2 §3-1[structure target 1순위]/§3-4[구조 target 을
+    # R 로 검증]) — 진입 시점 candidate scenario_target(진입 위 최근접 저항 존) 동결. tp1_anchor=="structure_target"
+    # 일 때만 소비: TP1 발동가 = min(entry + tp1_r*R, target_at_entry) → 구조 목표가 더 가까우면 거기서 익절.
+    # None = 미스탬프(구 포지션·live 미배선·신고가 트레일 모드 target 부재) → r_multiple 폴백(fail-open·byte-불변).
+    # 방향 검증(> entry)은 __post_init__ 이 아닌 소비 시점 가드에서 한다: 진입 체결가가 scan-time entry 와 달라
+    # target <= fill 인 degenerate 가 정상 발생(그 경우도 폴백)이라 여기선 finite>0 만 검증(과잉 fail-loud 회피).
+    # add(피라미딩)/leg rebuild 후에도 replace 로 자동 보존(진입 시점 값 동결·결정론·M-2 atr_at_entry 동형).
+    target_at_entry: float | None = None
 
     def __post_init__(self) -> None:
         for name, val in (
@@ -322,6 +349,14 @@ class Position:
         # M-9 risk_cut_done: bool(1회 한정 플래그). int/기타 = fail-loud(bool footgun 배제).
         if type(self.risk_cut_done) is not bool:
             raise PositionError(f"risk_cut_done must be a bool, got {self.risk_cut_done!r}")
+        # T-2 target_at_entry(target-앵커 TP1) — 설정 시 finite > 0(양수 가격). 미설정(None)=r_multiple 폴백.
+        # 방향(> entry) 검증은 소비 시점 가드가 담당(진입 체결가가 scan entry 와 달라 target<=fill degenerate 정상).
+        if self.target_at_entry is not None and not (
+            math.isfinite(self.target_at_entry) and self.target_at_entry > 0
+        ):
+            raise PositionError(
+                f"target_at_entry must be a finite number > 0 or None, got {self.target_at_entry!r}"
+            )
 
     @property
     def total_1r_krw(self) -> float:
