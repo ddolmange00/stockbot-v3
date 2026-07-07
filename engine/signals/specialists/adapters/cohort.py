@@ -4,12 +4,24 @@ adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동�
 """
 from __future__ import annotations
 
+import math
+
 from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
 from engine.shared.indicators.daily_indicators import wilder_atr
 from engine.signals.specialists.adapters._helpers import (
     _not_evaluated,
 )
+from engine.signals.specialists.fibonacci_levels import (
+    FIB_LEVEL_ABSENT,
+    FIB_LEVEL_PRESENT,
+    compute_fibonacci_levels,
+)
 from engine.signals.specialists.limit_up import compute_limit_up_distance
+from engine.signals.specialists.ma_levels import (
+    MA_LEVEL_ABSENT,
+    MA_LEVEL_PRESENT,
+    compute_ma_levels,
+)
 from engine.signals.specialists.overhead_supply import compute_overhead_supply
 from engine.signals.specialists.reversal_confirmation import (
     TAG_CAPITULATION_VOLUME,
@@ -18,6 +30,11 @@ from engine.signals.specialists.reversal_confirmation import (
     compute_reversal_signal,
 )
 from engine.signals.specialists.trend_state import TrendState, compute_trend_state
+from engine.signals.specialists.weekly_levels import (
+    WEEKLY_LEVEL_ABSENT,
+    WEEKLY_LEVEL_PRESENT,
+    compute_weekly_levels,
+)
 
 # trend quality 등간격 ordinal(박사토론 §169·flow/04 S3b-4·순서/부호만·fitted gap 없음). UPTREND>SIDEWAYS>
 # DOWNTREND. DOWNTREND **hard-exclude 금지**(trend_quality=0일 뿐·support-reclaim reversion 생존). index는
@@ -144,6 +161,115 @@ def limit_up_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         # 거리(dist_pct)는 stamp 안 함 — 상한가 마감 dist==0이 ranker value<=0 드롭에 걸림(Codex MAJOR).
         # 측정은 버킷 태그(result.bucket), KeyLevels엔 단일 가격(항상>0)만.
         key_levels={"limit_up_price": result.limit_up_price},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def _level_key_levels(
+    prefix: str, support: float | None, resistance: float | None
+) -> dict[str, float]:
+    """멀티TF 레벨을 **네임스페이스 키**(f"{prefix}_support"/f"{prefix}_resistance")로 방출.
+
+    ⚠️ plain "support"/"resistance" 방출 금지(검수 F1 CONFIRMED): plain 키는 ranker min/max 병합이
+    kl.support/resistance 를 움직여 level_respect activation arming·support_break 무효화 veto 임계를
+    침묵 변경한다(min-merge 라 주봉 원거리 swing-low 가 intraday support 를 덮어 veto 약화).
+    네임스페이스 키는 L-6 멀티TF 병합기가 의도적으로 소비할 원료 — 그 전까지 plain S/R·activation·
+    veto 무접촉(재발 방지 가드 = test_multitf_level_adapters). 양수 유한만(merge 가드와 정합).
+    """
+    kl: dict[str, float] = {}
+    if support is not None and math.isfinite(support) and support > 0:
+        kl[f"{prefix}_support"] = support
+    if resistance is not None and math.isfinite(resistance) and resistance > 0:
+        kl[f"{prefix}_resistance"] = resistance
+    return kl
+
+
+def weekly_levels_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """주봉 스윙 지지/저항 레벨 — 멀티TF 레벨 맵 L-1(CONTEXT role, playbook 없음).
+
+    완료 일봉→주봉 집계→현재가 근방 최근접 주봉 swing-low/swing-high 를 **네임스페이스 키**
+    weekly_support/weekly_resistance 로 방출 — L-6 멀티TF 병합기가 의도적으로 소비할 원료(plain
+    S/R·activation·veto 무접촉, 검수 F1). 랭킹/activation/진입 무영향(family={}·playbook 없음) —
+    주봉 저항선 첫 산출(research/04 I1 §3: 코드상 부재)이라 멀티TF 측정축.
+    price=hist[-1].close(완료봉)·look-ahead-safe. 부재/불충분 → NOT_EVALUATED.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("weekly_levels_engine", "WEEKLY_LEVEL", "NO_DAILY_HISTORY")
+    result = compute_weekly_levels(hist, price=hist[-1].close)
+    if result is None:
+        return _not_evaluated("weekly_levels_engine", "WEEKLY_LEVEL", "UNUSABLE_DAILY_HISTORY")
+    key_levels = _level_key_levels("weekly", result.support, result.resistance)
+    tag = WEEKLY_LEVEL_PRESENT if key_levels else WEEKLY_LEVEL_ABSENT
+    return SpecialistVote(
+        engine_name="weekly_levels_engine",
+        family_scores={},
+        votes=[tag],
+        key_levels=key_levels,
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def ma_levels_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """이동평균 동적 지지/저항 레벨 — 멀티TF 레벨 맵 L-2(CONTEXT role, playbook 없음).
+
+    한국 HTS 표준 MA {5,20,60,120,224} 중 현재가 근접(|price-MA|<=2ATR) MA 를 **네임스페이스 키**
+    ma_support/ma_resistance 로 방출(아래 최근접 strict <·위 최근접 strict >) — L-6 병합기 원료
+    (plain S/R·activation·veto 무접촉, 검수 F1). [상충] 이평선은 단독 트리거 금지·confluence 가점
+    소스(research/03 E1 §4)라 CONTEXT role. atr=wilder_atr(hist,14), price=hist[-1].close 둘 다
+    완료봉=look-ahead-safe. 부재/불충분/근접 MA 전무 → NOT_EVALUATED.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("ma_levels_engine", "MA_LEVEL", "NO_DAILY_HISTORY")
+    atr = wilder_atr(hist, 14)
+    if atr is None:
+        return _not_evaluated("ma_levels_engine", "MA_LEVEL", "UNUSABLE_DAILY_HISTORY")
+    result = compute_ma_levels(hist, price=hist[-1].close, atr=atr)
+    if result is None:
+        return _not_evaluated("ma_levels_engine", "MA_LEVEL", "UNUSABLE_DAILY_HISTORY")
+    key_levels = _level_key_levels("ma", result.support, result.resistance)
+    tag = MA_LEVEL_PRESENT if key_levels else MA_LEVEL_ABSENT
+    return SpecialistVote(
+        engine_name="ma_levels_engine",
+        family_scores={},
+        votes=[tag],
+        key_levels=key_levels,
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def fibonacci_levels_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """피보나치 되돌림/확장 지지·저항 레벨 — 멀티TF 레벨 맵 L-3(CONTEXT role, playbook 없음).
+
+    최근 확정 상승 임펄스(진폭>=3ATR)에서 되돌림 38.2/50/61.8%(현재가 아래)·확장 127.2/161.8%(위)를
+    현재가 근방 최근접 1개씩 **네임스페이스 키** fib_support/fib_resistance 로 방출 — L-6 병합기 원료
+    (plain S/R·activation·veto 무접촉, 검수 F1). [합의] 단독 사용 금지·confluence 확인 필수
+    (research/03 E1 §5)라 CONTEXT role. atr=wilder_atr(hist,14), price=hist[-1].close 완료봉=
+    look-ahead-safe. 부재/임펄스 미형성/진폭 미달 → NOT_EVALUATED.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("fibonacci_levels_engine", "FIB_LEVEL", "NO_DAILY_HISTORY")
+    atr = wilder_atr(hist, 14)
+    if atr is None:
+        return _not_evaluated("fibonacci_levels_engine", "FIB_LEVEL", "UNUSABLE_DAILY_HISTORY")
+    result = compute_fibonacci_levels(hist, price=hist[-1].close, atr=atr)
+    if result is None:
+        return _not_evaluated("fibonacci_levels_engine", "FIB_LEVEL", "UNUSABLE_DAILY_HISTORY")
+    key_levels = _level_key_levels("fib", result.support, result.resistance)
+    tag = FIB_LEVEL_PRESENT if key_levels else FIB_LEVEL_ABSENT
+    return SpecialistVote(
+        engine_name="fibonacci_levels_engine",
+        family_scores={},
+        votes=[tag],
+        key_levels=key_levels,
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],

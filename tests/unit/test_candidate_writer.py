@@ -1,5 +1,6 @@
 """Tests for v3_discord/scanner/candidate_writer.py."""
 import json
+import typing
 
 from engine.boundary.candidate_writer import write_candidate_file
 from engine.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
@@ -346,6 +347,41 @@ class TestConfluenceZonePropagation:
         assert "resistance_zone_lo" not in kl
         assert "supply_zone_lo" not in kl
         assert "limit_up_price" not in kl
+
+
+class TestMultiTfLevelPropagation:
+    """멀티TF 네임스페이스 레벨(L-1~L-3, 검수 F1) 전파 회귀 핀 — supply_zone 선례 동형.
+
+    weekly/ma/fibonacci_levels_engine 이 stamp 한 네임스페이스 키가 파일까지 살아남고(누락 시 L-6
+    병합기 원료가 파일에서 소실), 미방출 시 파일에 키가 아예 안 나타난다(구파일 byte-동일). plain
+    support/resistance 는 이 필드들에 의해 절대 변하지 않는다(trade-inert — 어댑터 계약은
+    test_multitf_level_adapters 가 핀).
+    """
+
+    _MTF: typing.ClassVar[dict[str, float]] = {
+        "weekly_support": 71000.0, "weekly_resistance": 79000.0,
+        "ma_support": 74800.0, "ma_resistance": 76100.0,
+        "fib_support": 74200.0, "fib_resistance": 77500.0,
+    }
+
+    def test_namespaced_levels_survive_to_file(self, tmp_path):
+        import dataclasses
+        base = _make_ranked("005930", 1)
+        ranked = dataclasses.replace(base, key_levels={"support": 74500.0, **self._MTF})
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        kl = parse_candidate_file(json.loads(path.read_text())).candidates[0].key_levels
+        assert (kl.weekly_support, kl.weekly_resistance) == (71000.0, 79000.0)
+        assert (kl.ma_support, kl.ma_resistance) == (74800.0, 76100.0)
+        assert (kl.fib_support, kl.fib_resistance) == (74200.0, 77500.0)
+        # plain support 는 네임스페이스 레벨과 무관하게 원값 그대로(trade-inert 핀)
+        assert kl.support == 74500.0
+
+    def test_no_namespaced_keys_when_absent(self, tmp_path):
+        ranked = _make_ranked("005930", 1)
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        kl = json.loads(path.read_text())["candidates"][0]["key_levels"]
+        for key in self._MTF:
+            assert key not in kl
 
 
 class TestWriteResultCount:

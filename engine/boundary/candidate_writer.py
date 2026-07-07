@@ -223,6 +223,14 @@ def _to_candidate_item(
         supply_zone_strength=ranked.key_levels.get("supply_zone_strength"),
         # 상한가(limit_up_engine stamp·±30% 하드 천장, bar 백필 없음). 전파 회귀 핀(supply_zone 동형).
         limit_up_price=ranked.key_levels.get("limit_up_price"),
+        # 멀티TF 레벨 L-1~L-3(weekly/ma/fibonacci_levels_engine stamp·네임스페이스 격리, bar 백필
+        # 없음). plain support/resistance 와 절대 혼합 금지(검수 F1) — L-6 병합기 원료. 전파 회귀 핀.
+        weekly_support=ranked.key_levels.get("weekly_support"),
+        weekly_resistance=ranked.key_levels.get("weekly_resistance"),
+        ma_support=ranked.key_levels.get("ma_support"),
+        ma_resistance=ranked.key_levels.get("ma_resistance"),
+        fib_support=ranked.key_levels.get("fib_support"),
+        fib_resistance=ranked.key_levels.get("fib_resistance"),
         # catalyst age(news_velocity enrich stamp, bar 백필 없음 — 뉴스 시각 파생). 전파 누락 시
         # 트레이더 catalyst_confirm 이 영구 NA → EVENT_CONTINUATION 진입 불가(supply_zone 실버그 동형).
         catalyst_age_sec=ranked.key_levels.get("catalyst_age_sec"),

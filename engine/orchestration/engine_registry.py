@@ -121,6 +121,16 @@ ENGINE_REGISTRY: tuple[EngineSpec, ...] = (
     EngineSpec("limit_up_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
                "상한가 거리(KR ±30% 하드 천장 prior_close x1.30까지 남은 상방) NEAR/MID/FAR 측정축",
                emits_playbooks=()),
+    # --- DAILY_STRUCTURE: 멀티TF 레벨 맵 L-1~L-3 (S/R 레벨 생산·confluence 합류, playbook 없음) ---
+    EngineSpec("weekly_levels_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
+               "주봉 스윙 지지/저항(현재가 아래 swing-low·위 swing-high) — 멀티TF 레벨 맵 L-1",
+               emits_playbooks=()),
+    EngineSpec("ma_levels_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
+               "MA {5,20,60,120,224} 동적 지지/저항(근접 게이트 |price-MA|<=2ATR) — 멀티TF 레벨 맵 L-2",
+               emits_playbooks=()),
+    EngineSpec("fibonacci_levels_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
+               "피보나치 되돌림 38.2/50/61.8·확장 127.2/161.8(최근 임펄스) — 멀티TF 레벨 맵 L-3",
+               emits_playbooks=()),
     # --- DAILY_STRUCTURE: entry setups (playbook + level emit) ---
     EngineSpec("vcp_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.ENTRY_SETUP,
                "VCP(변동성 수축 패턴) 베이스 → pivot 돌파. resistance=pivot·support=base low",

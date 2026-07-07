@@ -37,10 +37,13 @@ from engine.signals.specialists.adapters.chart_patterns import (
     vcp_engine,
 )
 from engine.signals.specialists.adapters.cohort import (
+    fibonacci_levels_engine,
     limit_up_engine,
+    ma_levels_engine,
     overhead_supply_engine,
     reversal_confirmation_engine,
     trend_state_engine,
+    weekly_levels_engine,
 )
 from engine.signals.specialists.adapters.reversion import (
     anchored_vwap_engine,
@@ -61,12 +64,14 @@ __all__ = [
     "double_bottom_engine",
     "double_top_engine",
     "falling_wedge_engine",
+    "fibonacci_levels_engine",
     "gap_up_continuation_engine",
     "gapdown_reclaim_engine",
     "head_shoulders_top_engine",
     "inverse_head_shoulders_engine",
     "island_bottom_engine",
     "limit_up_engine",
+    "ma_levels_engine",
     "momentum_breakout_engine",
     "mtf_confluence_engine",
     "overhead_supply_engine",
@@ -85,4 +90,5 @@ __all__ = [
     "vcp_engine",
     "volume_dryup_engine",
     "volume_money_surge_engine",
+    "weekly_levels_engine",
 ]
