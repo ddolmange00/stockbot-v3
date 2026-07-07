@@ -352,9 +352,10 @@ poller·ledger reconciliation을 V3 order-path 안전규율(OSM·reconciler·boo
 **실자본 점화 체크리스트(누적 SSOT — 여기가 유일 목록)**:
 - [ ] **shadow-live 거동 파리티 전수 확인 (owner 2026-07-08 — 거래 모드 = shadow|live 2개뿐·paper 폐기,
       memory feedback-two-trading-modes-20260708)**: shadow에만 배선된 매매 거동을 live에 배선 완료해야 점화.
-      2026-07-08 기준 파리티 완료 = 판정식 8쌍(R3)·time-stop·NEWS_INVALIDATION·(피라미딩 ADD 진행) /
-      **잔여 갭 = 2-leg 사다리+동적 배치 live 배선·복수 setup 공존(브로커 reconcile ★최난관)** + MODE=paper
-      명칭·의미 정리(restart_bot.sh — 소슬라이스).
+      2026-07-08 기준 파리티 완료 = 판정식 8쌍(R3)·time-stop·NEWS_INVALIDATION·**피라미딩 ADD ✅**(S2
+      이중매수 창 durable 마커 폐쇄·order-level 정밀 흡수는 §7 트랙) / **잔여 갭 = 2-leg 사다리+동적 배치
+      live 배선·복수 setup 공존(브로커 reconcile ★최난관)** + MODE=paper 명칭·의미 정리(restart_bot.sh —
+      소슬라이스).
 - [x] §4-A3 안전 거버너 완성(auto kill·heat cap·arm_breakeven) — R2 구현(order_loop 루프층 auto-kill·
       RiskEngine 16번째 하드블록 PORTFOLIO_HEAT·position_manager arm_breakeven 배선·shadow 미러). arm_r=0.75
       는 미검증 prior(shadow 조정)·allocate_portfolio 풀-heat 소비(AB-0008)는 별도 슬라이스.
