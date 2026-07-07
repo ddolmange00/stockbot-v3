@@ -247,8 +247,10 @@ class Watcher:
         Separate axis from the chase checks (time-of-day, not price geometry) but shares the
         QUEUE-demotion outcome. Applies ONLY to breakout-family candidates (X-A partition SSOT
         ``candidate_is_breakout`` — same set X-1/M-5 use, never a second definition): the E3 §4-2
-        finding is momentum fade over lunch, so a non-breakout candidate that routes through the
-        breakout/reclaim geometry (e.g. INTRADAY_VWAP reclaim) is NOT suppressed.
+        finding is momentum fade over lunch, so a candidate whose types are **purely non-breakout**
+        is NOT suppressed. NOTE(검수 MINOR 정밀화): family 게이트는 candidate_types 기반이라
+        breakout 타입을 겸유한 멀티타입 후보는 reclaim 으로 라우팅돼도 억제된다(의도 — 파티션
+        SSOT 유지, archetype 축 아님).
 
         now None / disabled → False (fail-open). Uses ``is_in_kr_window`` (market_session KST
         SSOT) so no tz code is duplicated here — the caller supplies a tz-aware instant.

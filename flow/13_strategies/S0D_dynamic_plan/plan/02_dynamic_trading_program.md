@@ -38,14 +38,14 @@
 - [x] L-4 패턴 measured-move (`51ce6e4`+`ebe3d2d`): KeyLevels `pattern_target`(min 병합·전용 집합 격리). **9패턴 커버**(rect/asc_tri/sym_tri/cup/flag/pennant/double·triple_bottom/iH&S — 공식 검수로 전 패턴 등가 확정, cup 깊이 base 정합 수정), 모멘텀류(52w/squeeze/pocket/surge)=패턴폭 없음 → honest 무방출(트레일 대상). bearish CONTEXT 미방출(정확).
 - [x] L-5 Value Area (`9fecceb`+`ebe3d2d`): `compute_value_area`(POC 동률 중앙근접·70% 2-bin 확장) → `vp_poc/vah/val`(all-or-nothing). `_build_vap_histogram` SSOT 추출 = pre-refactor 교차 실행으로 byte-identity 실증 + 하드 스냅샷 가드.
   - ✅ 검수 1기: 공식 정합·VA 알고리즘·look-ahead·가드 3종 전부 SOUND, MINOR 2건 정합 수정 후 병합(pytest 6345·ruff clean). 소비자 = L-6/T-1(슬라이스 C 진행 중).
-- [x] L-6 멀티TF 병합기 (`6e86ca9`): `engine/strategy/level_map.py` `build_level_map` — **영속 KeyLevels 스칼라 24소스로부터의 순수 함수**(계약 list 필드 없음·결정론·TF가중 주3.0/일2.0/MA·패턴1.5/피보·intraday1.0·다양성 보너스·0.5ATR greedy 존 병합·limit_up=hard_ceiling 별도). `level_confluence` 재사용 불가 판정(메타 운반 불가) — 동형 규율 신규. 잔여: LEVELMAP_* env 로더 배선(현재 pure default)·F5 셔플 테스트 강화(MINOR).
+- [x] L-6 멀티TF 병합기 (`6e86ca9`): `engine/strategy/level_map.py` `build_level_map` — **영속 KeyLevels 스칼라 24소스로부터의 순수 함수**(계약 list 필드 없음·결정론·TF가중 주3.0/일2.0/MA·패턴1.5/피보·intraday1.0·다양성 보너스·0.5ATR greedy 존 병합·limit_up=hard_ceiling 별도). `level_confluence` 재사용 불가 판정(메타 운반 불가) — 동형 규율 신규. **LEVELMAP_* env = 정직 미배선 확정**(`6cbeed0` — 프로덕션 소비자가 scanner 단독[Settings 부재]·검수 grep 재확인 → dead-config 회피, default SSOT+드리프트 가드. 트레이더 소비자 생기면[P6-4/5 live ladder] 그때 배선). 잔여: F5 셔플 테스트 강화(MINOR).
 - [ ] L-7 KR 하드 오버레이 **부분**: 상한가 hard_ceiling ✅(L-6 내). 정적 VI ±10% 레벨·라운드넘버 = 잔여(X-3 VI 게이트와 함께).
 - 재사용: `_swings.py`·`level_confluence.py`·`htf_support.py`(레퍼런스 패턴)·`overhead_supply.py`·`anchored_vwap`·`limit_up.py`. 분봉 멀티데이 저장층(4H/1H)은 데이터-게이트로 후순위 유지.
 
 ## 3. Phase 2 — 익절/목표 산출 고도화 + RR 게이트
 
 - [x] T-1 target 소스 재설계 (`0a60556`): `_scenario_target` → level_map 기반(entry+0.25ATR 위 최근접 존·24소스·자기참조 배제). 신고가=트레일 모드 None(honest·docstring 명시). limit_up 클램프·degenerate 가드 보존(검수 실행 확인). 구 후보 폴백 동등. 채움률 실측 +0~+3(구 후보는 신규 생산자 이전 산출물 — 다음 스캔부터 실효).
-- [ ] T-2 익절 사다리: 구조 target을 R로 검증해 `50%@target1 + 50% trail` 또는 `33/33/34@1R/2R/3R`(env 선택) — 전략별 manage와 통합.
+- [~] T-2 익절 사다리 **부분 충족·스코프 재정의**(재평가 `6cbeed0` ④): R-사다리(TP1/TP2 env+전략별 7/9 실값)·R검증(T-3)·트레일 전환(T-1+M-2) = 기실재. **잔여 = target-앵커 TP1 모드**(scenario_target를 manage 경로가 소비 — Position target 동결 배관 + 모드 env, M-2 atr_at_entry 동형) — 좁은 후속 슬라이스.
 - [x] T-3 최소 R:R 게이트 (`abf29fc`): `portfolio_gates.rr_too_low` + RiskEngine `_chk_min_rr`(RR_TOO_LOW·stop_width 직후) + shadow 3사이트 미러(P0 동형 SSOT). target None=면제(트레일 허용). env MIN_RR_DAY 2.0/SWING 3.0 fail-loud. ✅ v3-safety MERGE 승인(entry-only·fail 방향 전분기 실행검증·기존 RR_BELOW_ABSOLUTE_MIN은 라이브 dormant 확인). 잔여: scan-time target vs live entry 미세편차=shadow 관측(fail-open 안전)·진입가 개선 대기 전환은 X-2 귀속.
 - [ ] T-4 시나리오 커버리지: top_n 제한(candidate_writer:112) 재검 — 전 스캔 종목 시나리오 필요성 owner 확인 후 확장.
 
@@ -69,7 +69,7 @@
 - [x] X-2 chase-cap R:R 정규화 (`1ec3eda`+NIT 정정): `_chase_demoted` 3판정(rr_now<2.0 / 상한가 dist≤5%[정타 >= 포함] / vi_recent 재개창) → IMMEDIATE→QUEUE 강등(기존 % cap 병존·더 보수 우선). target/stop None=면제(fail-open)·T-3와 동일 persisted 소스(이원화 0). ✅ 검수 병합 가(CRITICAL/MAJOR/MINOR 0)·live 거동 변경은 strictly 보수(진입 억제만). 상방 VI chase 강등 = X-3 2부 완료.
 - [x] X-3 VI 게이트 1부 (`78fb8d8`+`197d7b9`): `PriceSnapshot.vi_active`(inquire-price 기존 payload의 vi_cls_code/ovtm — **추가 API 콜 0**·probe 정합·None fail-open) → VI 중 진입 PAUSE + 재개 후 60s 보류(ViResumeTracker·prune). shadow==live 같은 순수함수·env SSOT. ✅ 검수 MERGE OK(파서 시맨틱·entry-only·fail-open 실증)·병합. 잔여: 상방 VI→chase 강등(2부·X-2와 함께).
 - [x] X-4 reap 강화 부분 (`672257e`): VOLUME_GONE(rvol<1.0 건조·fail-open) shadow pending/plan 양 사이트 배선. **SUPPORT_LOST = primitive만**(장중-터치 취소는 resting BUY 체결모델상 기대수익 상방편향 — fill-before-stop 논거 검수 CONFIRMED) → **종가 확정판 M-8 귀속**. live reap 사이트는 L3(probe-gated) 귀속.
-- [ ] X-5 시간대 컨텍스트: 점심(11:30-13:00) 모멘텀 신규진입 억제·EOD 규칙 — 소프트(hard 게이트 금지 원칙 유지).
+- [x] X-5 점심 소프트 억제 (`6cbeed0`+docstring 정밀화): breakout-family IMMEDIATE→QUEUE 강등(11:30-13:00 KST 반개구간·`is_in_kr_window` SSOT·env LUNCH_SUPPRESS_* fail-loud·off/now-None=byte-불변). ✅ 검수 MERGE-OK(MINOR=docstring 과잉단정 정정 — 멀티타입 겸유 후보는 reclaim 라우팅이어도 억제, 의도). EOD 규칙은 기존 eod_flatten 기실재.
 - [ ] X-6 probe 진입: breakout 계열 분할(정찰→확인 후 증량) — M-4 피라미딩 수학과 동일 SSOT.
 
 ## 6. 실행 규율
