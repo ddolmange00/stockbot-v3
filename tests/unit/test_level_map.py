@@ -4,11 +4,16 @@
 """
 from __future__ import annotations
 
+import random
+
 from engine.shared.contracts.candidate_schema import KeyLevels
 from engine.strategy.level_map import (
     LevelMap,
     LevelMapParams,
     LevelZone,
+    RawLevel,
+    _collect,
+    _zones_from_raws,
     build_level_map,
 )
 
@@ -17,6 +22,42 @@ def test_empty_keylevels_yields_empty_map() -> None:
     m = build_level_map(KeyLevels(), price=10000.0, daily_atr=100.0)
     assert m.zones == ()
     assert m.hard_ceiling is None
+    assert m.vi_static_up is None
+
+
+def test_static_vi_up_from_prior_close() -> None:
+    # L-7: prior_close x1.10 = 정적 VI 상방 트리거가(zone 아님·hard_ceiling 동류 안내 레벨).
+    m = build_level_map(
+        KeyLevels(support=9000.0, prior_close=10000.0),
+        price=9500.0, daily_atr=100.0,
+    )
+    assert m.vi_static_up == 11000.0  # 10000 x 1.10
+    # prior_close 는 어떤 zone member 도 아님(안내 레벨·병합 무영향).
+    all_sources = tuple(s for z in m.zones for s in z.sources)
+    assert "prior_close" not in all_sources
+
+
+def test_static_vi_up_present_even_with_no_zones() -> None:
+    # 수집 레벨 0개여도 안내 레벨은 유효 시 유지(hard_ceiling 동형·early-return 경로).
+    m = build_level_map(KeyLevels(prior_close=20000.0), price=19000.0, daily_atr=100.0)
+    assert m.zones == ()
+    assert m.vi_static_up == 22000.0  # 20000 x 1.10
+
+
+def test_static_vi_up_honest_none_when_prior_close_absent() -> None:
+    # prior_close 부재 → honest None(limit_up_price/1.30 역산 금지 — tick-내림 손실로 부정확).
+    m = build_level_map(
+        KeyLevels(support=9000.0, limit_up_price=13000.0),
+        price=10000.0, daily_atr=100.0,
+    )
+    assert m.vi_static_up is None
+    assert m.hard_ceiling == 13000.0  # limit_up 은 정상 유지(독립)
+
+
+def test_static_vi_up_nonfinite_prior_close_dropped() -> None:
+    # 비유한/<=0 prior_close → None(honest·_finite_pos 가드). 0 은 drop.
+    m = build_level_map(KeyLevels(prior_close=0.0), price=10000.0, daily_atr=100.0)
+    assert m.vi_static_up is None
 
 
 def test_limit_up_is_hard_ceiling_not_zone() -> None:
@@ -96,9 +137,48 @@ def test_side_at_when_zone_straddles_price() -> None:
     assert m.zones[0].side == "at"
 
 
-def test_deterministic_regardless_of_field_order() -> None:
-    # KeyLevels 는 dataclass 라 필드 순서 고정이지만, build_level_map 내부 정렬이 price 기반임을
-    # 확인 — 같은 값 집합이면 결정론적으로 같은 zone 목록(정렬 후 셔플 무관 = 내부 sort 실증).
+def test_zones_invariant_under_raw_level_shuffle() -> None:
+    # F5 강화(검수 지적: 구 테스트는 동일 kl 2회 호출만 = 셔플 미실증). RawLevel 수집 결과를 직접
+    # 여러 순열로 셔플해 _zones_from_raws 출력이 **불변**임을 실증(내부 (price,source) 정렬이 입력
+    # 순서를 지운다는 계약). 밀집 confluence(9500/9520/9540) + 동가 tie(10500 vp_poc/ma_resistance)
+    # + 원거리(11000) 로 클러스터 경계·동가 tie-break·strength 정렬을 전부 순열에 노출.
+    kl = KeyLevels(
+        weekly_support=9500.0, support=9520.0, ma_support=9540.0,  # 밀집 confluence
+        vp_poc=10500.0, ma_resistance=10500.0,                     # 동가(tie-break 노출)
+        resistance=11000.0,                                        # 원거리 별 zone
+    )
+    raws = _collect(kl, LevelMapParams())
+    assert len(raws) >= 6  # 수집 자체가 비지 않음(테스트 유효성 가드)
+    baseline = _zones_from_raws(
+        raws, price=10000.0, daily_atr=100.0, params=LevelMapParams(),
+    )
+    rng = random.Random(20260707)
+    for _ in range(50):
+        shuffled = list(raws)
+        rng.shuffle(shuffled)
+        out = _zones_from_raws(
+            shuffled, price=10000.0, daily_atr=100.0, params=LevelMapParams(),
+        )
+        assert out == baseline  # 순서 무관·zone 목록(sources 순서 포함) 완전 동일
+    # 원본 raws 리스트가 변형되지 않았는지도 확인(_zones_from_raws 가 정렬 사본 사용).
+    assert [r.source for r in raws] == [r.source for r in _collect(kl, LevelMapParams())]
+
+
+def test_collect_yields_expected_raw_levels() -> None:
+    # _collect 계약 핀: KeyLevels 속성 → RawLevel(price/source/family/weight). finite>0 만 수집.
+    p = LevelMapParams()
+    raws = _collect(KeyLevels(weekly_support=9500.0, support=0.0, ma_support=9540.0), p)
+    by_source = {r.source: r for r in raws}
+    assert set(by_source) == {"weekly_support", "ma_support"}  # support=0 은 drop(finite>0)
+    assert by_source["weekly_support"] == RawLevel(
+        price=9500.0, source="weekly_support", family="weekly", weight=p.weight_weekly,
+    )
+    assert by_source["ma_support"].family == "ma"
+    assert by_source["ma_support"].weight == p.weight_ma
+
+
+def test_deterministic_same_inputs_same_map() -> None:
+    # 동일 입력 2회 호출 → 동일 LevelMap(순수 함수 계약). (셔플 불변식은 위 전용 테스트가 담당.)
     kl = KeyLevels(
         resistance=11000.0, weekly_support=9500.0, ma_support=9520.0,
         vp_poc=10500.0, fib_resistance=11050.0,
@@ -106,7 +186,6 @@ def test_deterministic_regardless_of_field_order() -> None:
     m1 = build_level_map(kl, price=10000.0, daily_atr=100.0)
     m2 = build_level_map(kl, price=10000.0, daily_atr=100.0)
     assert m1 == m2
-    # zone center 는 strictly increasing 이 아니라 strength 정렬이므로 zones 자체 동일성만 확인.
     assert isinstance(m1, LevelMap)
 
 

@@ -223,6 +223,9 @@ def _to_candidate_item(
         supply_zone_strength=ranked.key_levels.get("supply_zone_strength"),
         # 상한가(limit_up_engine stamp·±30% 하드 천장, bar 백필 없음). 전파 회귀 핀(supply_zone 동형).
         limit_up_price=ranked.key_levels.get("limit_up_price"),
+        # 직전 종가(limit_up_engine stamp·L-7 정적 VI base, bar 백필 없음). 전파 누락 시 L-6 병합기의
+        # vi_static_up 산출이 소실 → 회귀 핀(limit_up_price 동형).
+        prior_close=ranked.key_levels.get("prior_close"),
         # 멀티TF 레벨 L-1~L-3(weekly/ma/fibonacci_levels_engine stamp·네임스페이스 격리, bar 백필
         # 없음). plain support/resistance 와 절대 혼합 금지(검수 F1) — L-6 병합기 원료. 전파 회귀 핀.
         weekly_support=ranked.key_levels.get("weekly_support"),

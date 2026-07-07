@@ -71,6 +71,9 @@ class LimitUpResult:
     bucket: str             # LIMIT_UP_NEAR / MID / FAR
     limit_up_price: float   # round_to_kr_tick(prior_close * 1.30, 'down') — 오늘 상한가(원)
     dist_pct: float         # (limit_up - price)/price — 남은 상방 비율 ∈ (0, ~0.86]
+    prior_close: float      # bars[-2].close — 직전 완료세션 종가(원). 상한가(±30%)·정적 VI(±10%)
+    #                         공통 base. 상한가는 tick 내림 손실이 있어 역산 불가(L-7 판단), 그래서
+    #                         base 를 원본 그대로 운반 → 소비측이 정적 VI(x1.10) 등 파생 레벨 정확 산출.
 
 
 def compute_limit_up_distance(
@@ -117,4 +120,6 @@ def compute_limit_up_distance(
         bucket = LIMIT_UP_FAR
     else:
         bucket = LIMIT_UP_MID
-    return LimitUpResult(bucket=bucket, limit_up_price=limit_up, dist_pct=dist_pct)
+    return LimitUpResult(
+        bucket=bucket, limit_up_price=limit_up, dist_pct=dist_pct, prior_close=float(prior_close)
+    )

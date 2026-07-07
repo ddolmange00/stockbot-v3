@@ -238,6 +238,13 @@ class KeyLevels:
     # 가 측정 담당이고 단일 가격(항상>0)만 stamp. scanner-side·trade-inert(do_not_chase cap 소비는 별 슬라이스)·
     # family={}. limit_up.py 디텍터 산출.
     limit_up_price: float | None = None
+    # 직전 완료세션 종가(L-7 정적 VI, 2026-07-07): prior_close = 상한가(±30%)·정적 VI(±10%) 공통 base.
+    # 상한가는 tick-내림 손실이 있어 base 역산 불가(probe 실측: limit_up/1.30 역산 worst ~4틱·49%
+    # tick-mismatch → honest 미역산 판정) → base 원본을 별도 운반 → L-6 병합기가 정적 VI 상방 트리거가
+    # (prior_close x1.10)를 hard_ceiling 동류 별도 안내 레벨(vi_static_up)로 정확 산출. limit_up_engine
+    # 이 유일 producer(항상>0·ranker first-writer). additive-optional(None=부재, 구파일 byte-동일)·
+    # scanner-side·trade-inert(zone 아님·판정 무영향). L-7.
+    prior_close: float | None = None
     # 멀티TF 레벨(L-1~L-3, 2026-07-07 검수 F1): 주봉 스윙/MA/피보나치 지지·저항 — plain
     # support/resistance 와 **격리된 네임스페이스**(supply_zone 선례 동형 additive-optional).
     # plain 키로 내면 ranker min/max 병합이 kl.support/resistance 를 움직여 level_respect activation
@@ -1082,6 +1089,8 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         supply_zone_hi=szone_hi,
         supply_zone_strength=szone_strength,
         limit_up_price=lu_price,
+        # 직전 종가(L-7 정적 VI base): 단순 optional 가격 — _opt_price 재사용(finite>0·단일 producer).
+        prior_close=_opt_price("prior_close"),
         # 멀티TF 레벨(L-1~L-3): 단순 optional 가격 — _opt_price 재사용(finite>0). 각 키 독립
         # (부분 방출 합법 — supply_zone 의 all-or-nothing 트리플과 달리 소스별 단일 스칼라).
         weekly_support=_opt_price("weekly_support"),

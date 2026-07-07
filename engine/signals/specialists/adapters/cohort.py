@@ -170,8 +170,10 @@ def limit_up_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         family_scores={},
         votes=[result.bucket],
         # 거리(dist_pct)는 stamp 안 함 — 상한가 마감 dist==0이 ranker value<=0 드롭에 걸림(Codex MAJOR).
-        # 측정은 버킷 태그(result.bucket), KeyLevels엔 단일 가격(항상>0)만.
-        key_levels={"limit_up_price": result.limit_up_price},
+        # 측정은 버킷 태그(result.bucket), KeyLevels엔 가격만(항상>0). prior_close = 상한가·정적 VI
+        # 공통 base(직전 완료세션 종가) — L-7 정적 VI(±10%) 레벨 산출의 정확 소스(상한가 tick-내림은
+        # 역산 불가 판정: worst ~4틱·49% tick-mismatch). 항상>0(ranker 드롭 무관)·first-writer(단일 producer).
+        key_levels={"limit_up_price": result.limit_up_price, "prior_close": result.prior_close},
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],

@@ -11,7 +11,8 @@
 
 순수·결정론(입력 정렬 후 greedy 클러스터·dict 순서 무관)·look-ahead 무관(입력이 이미 확정 레벨)·
 honest(수집 레벨 0개 → 빈 zone 리스트). ``limit_up_price`` 는 zone 이 아니라 hard ceiling 별도 반환
-(KR ±30% 하드 천장 — 클램프 의미 보존, limit_up.py 정합).
+(KR ±30% 하드 천장 — 클램프 의미 보존, limit_up.py 정합). ``prior_close`` 는 정적 VI 상방 트리거가
+(prior_close x1.10 = 매매정지 유사벽 — L-7·research/03 E1 §8)를 ``vi_static_up`` 안내 레벨로 별도 반환.
 
 재사용 판단: ``engine.signals.specialists.level_confluence.compute_level_confluence`` 는 flat ``Sequence
 [float]`` 만 받아 source/weight 메타를 못 실어 나른다(strength = Σ source_weight x diversity 계산 불가).
@@ -42,6 +43,14 @@ _DEFAULT_WEIGHT_INTRADAY = 1.0     # LEVELMAP_W_INTRADAY — 전고저/ORB/VWAP(
 
 _DEFAULT_MERGE_ATR = 0.5           # LEVELMAP_MERGE_ATR — 존 병합 톨러런스(§7 Step2 "half an ATR" 합의)
 _DEFAULT_DIVERSITY_BONUS = 0.5      # LEVELMAP_DIVERSITY_BONUS — 소스계열 다양성 보너스 계수(§7 Step3 본질)
+
+# 정적 VI(변동성완화장치) 상방 트리거 배수(L-7·research/03 E1 §8·E3 §4-3). KR 정적 VI = 직전 단일가
+# (전일 종가 포함) 대비 ±10% 이탈 시 2분 단일가 → **±10% 지점 = 사실상 하드 S/R 유사 벽**(도달 시 매매
+# 정지). E1 = "레벨 맵에 VI 트리거 가격 표시 권장". 상방(+10%)만 산출 — 롱온리 상승 진입/청산 계획의
+# 실패 모드(관통 불가 벽) 사전 인지용. 규제 상수(±10%)라 추정 아님(KRX). zone 아닌 hard_ceiling 동류
+# 별도 안내 레벨(limit_up_price 선례) → 병합/판정 무영향(trade-inert). 라운드넘버는 [E1] 합의 약함
+# ("보조 가점만·관통 빈번") → 미구현(plan L-7 처분).
+_STATIC_VI_UP_MULT = 1.10          # prior_close x 1.10 = 정적 VI 상방 트리거가(±10% 상방)
 
 
 @dataclass(frozen=True)
@@ -94,10 +103,13 @@ class LevelZone:
 @dataclass(frozen=True)
 class LevelMap:
     """멀티TF 레벨 존 맵. zones = strength 내림차순(동률 center 오름차순·결정론). hard_ceiling =
-    limit_up_price(KR 하드 천장·zone 아님·클램프 소비). 수집 0개면 zones=()·hard_ceiling 은 유효 시 유지."""
+    limit_up_price(KR 하드 천장·zone 아님·클램프 소비). vi_static_up = 정적 VI 상방 트리거가
+    (prior_close x1.10·zone 아님·매매정지 유사벽 안내). 둘 다 hard_ceiling 동류 별도 안내 레벨 —
+    zone 병합/strength/판정에 무영향(trade-inert). 수집 0개면 zones=()·안내 레벨은 유효 시 유지."""
 
     zones: tuple[LevelZone, ...] = ()
     hard_ceiling: float | None = None
+    vi_static_up: float | None = None
 
 
 def _finite_pos(x: float | None) -> bool:
@@ -175,22 +187,44 @@ def build_level_map(
     (고유 소스계열 수 - 1). center = 가중평균(Σ pricexweight / Σ weight). side = 현재가 대비 존 위치.
 
     ``daily_atr`` 비유한/<=0 → tol 0(정확히 같은 값만 병합·과병합 회피·level_confluence 동형).
-    수집 0개 → zones=()(honest 빈 맵). ``limit_up_price`` 는 zone 아닌 hard_ceiling 으로 분리 반환.
+    수집 0개 → zones=()(honest 빈 맵). ``limit_up_price`` 는 zone 아닌 hard_ceiling 으로, ``prior_close``
+    는 정적 VI 상방 트리거가(x1.10)로 zone 아닌 ``vi_static_up`` 으로 분리 반환(둘 다 병합/판정 무영향).
     """
     p = params or LevelMapParams()
     raws = _collect(kl, p)
     hard_ceiling = float(kl.limit_up_price) if _finite_pos(kl.limit_up_price) else None
+    # 정적 VI 상방 트리거가(L-7): prior_close x1.10. prior_close 부재/비유한 → honest None(역산 금지 —
+    # limit_up_price/1.30 역산은 tick-내림 손실로 worst ~4틱 오차·49% tick-mismatch, probe 실측 판정).
+    vi_static_up = (
+        float(kl.prior_close) * _STATIC_VI_UP_MULT if _finite_pos(kl.prior_close) else None
+    )
     if not raws:
-        return LevelMap(zones=(), hard_ceiling=hard_ceiling)
+        return LevelMap(zones=(), hard_ceiling=hard_ceiling, vi_static_up=vi_static_up)
 
-    # 결정론: price 정렬(동가는 소스명으로 안정 tie-break — dict/입력 순서 무관).
-    raws.sort(key=lambda r: (r.price, r.source))
-    tol = daily_atr * p.merge_atr_mult if _finite_pos(daily_atr) else 0.0
+    zones = _zones_from_raws(raws, price=price, daily_atr=daily_atr, params=p)
+    return LevelMap(zones=zones, hard_ceiling=hard_ceiling, vi_static_up=vi_static_up)
+
+
+def _zones_from_raws(
+    raws: list[RawLevel],
+    *,
+    price: float,
+    daily_atr: float,
+    params: LevelMapParams,
+) -> tuple[LevelZone, ...]:
+    """수집된 RawLevel 리스트 → strength 내림차순 존 튜플(순수·입력 순서 무관·결정론).
+
+    입력 ``raws`` 순서에 **불변**: 내부에서 (price, source) 로 안정 정렬한 뒤 greedy 클러스터하므로
+    호출측이 어떤 순서로 넘겨도(수집 사상 dict 순서·셔플 무관) 동일 출력. build_level_map 병합 단계의
+    순수 추출(F5 셔플 테스트가 이 계약을 직접 실증 — 셔플된 raws → 동일 zones)."""
+    # 결정론: price 정렬(동가는 소스명으로 안정 tie-break — dict/입력 순서 무관). 원본 불변(정렬 사본).
+    ordered = sorted(raws, key=lambda r: (r.price, r.source))
+    tol = daily_atr * params.merge_atr_mult if _finite_pos(daily_atr) else 0.0
 
     # greedy 클러스터: 다음 레벨이 현 클러스터 첫값(최저) + tol 이내면 같은 zone(transitive-drift 차단·
     # level_confluence MINOR 선례 — 직전 최고 기준이면 chain 으로 zone 폭이 >2xtol 로 부풀어 count 오염).
-    clusters: list[list[RawLevel]] = [[raws[0]]]
-    for r in raws[1:]:
+    clusters: list[list[RawLevel]] = [[ordered[0]]]
+    for r in ordered[1:]:
         if r.price - clusters[-1][0].price <= tol:
             clusters[-1].append(r)
         else:
@@ -203,7 +237,7 @@ def build_level_map(
         wsum = math.fsum(m.weight for m in c)
         center = math.fsum(m.price * m.weight for m in c) / wsum if wsum > 0 else lo
         families = {m.family for m in c}
-        diversity = p.diversity_bonus * (len(families) - 1)
+        diversity = params.diversity_bonus * (len(families) - 1)
         strength = wsum + diversity
         sources = tuple(m.source for m in c)  # 정렬 순서(price·source) 유지 = 결정론
         zones.append(
@@ -215,4 +249,4 @@ def build_level_map(
 
     # strength 내림차순·동률은 center 오름차순(결정론·level_confluence 정렬 규약 동형).
     zones.sort(key=lambda z: (-z.strength, z.center))
-    return LevelMap(zones=tuple(zones), hard_ceiling=hard_ceiling)
+    return tuple(zones)
