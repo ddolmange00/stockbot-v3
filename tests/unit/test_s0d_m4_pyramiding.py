@@ -138,6 +138,55 @@ def test_params_max_adds_zero_is_valid_off():
 
 
 # --------------------------------------------------------------------------- #
+# env 배선 경계 (PYRAMID_* — live/shadow SAME env 단일소스)
+# --------------------------------------------------------------------------- #
+
+def test_pyramid_env_keys_wired_in_both_loops():
+    # 드리프트 가드: order_loop(live)·observe_loop(shadow) 의 ManageParams 구성이 SAME PYRAMID_* env 를
+    # 읽는다(단일소스). 한쪽에서 제거/발산하면 여기서 깨진다(gross 집계 cross-side pin 동형).
+    from pathlib import Path
+
+    import engine.orchestration.runtime.observe_loop as _ol
+    import engine.orchestration.runtime.order_loop as _rl
+    wirings = (
+        'settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds)',
+        'settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio)',
+        'settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r)',
+    )
+    for mod in (_rl, _ol):
+        src = Path(mod.__file__).read_text()
+        for w in wirings:
+            assert w in src, f"{mod.__name__} missing pyramid env wiring: {w}"
+
+
+def test_pyramid_env_roundtrip_and_fail_loud():
+    # Settings(get_int/get_float) → ManageParams 주입 라운드트립 + 잘못된 env 는 boot fail-loud.
+    from engine.shared.utils.env_loader import Settings
+
+    s = Settings(
+        {"PYRAMID_MAX_ADDS": "2", "PYRAMID_SIZE_RATIO": "0.4", "PYRAMID_ARM_R": "1.5"}, "test"
+    )
+    _d = ManageParams()
+    mp = ManageParams(
+        pyramid_max_adds=s.get_int("PYRAMID_MAX_ADDS", _d.pyramid_max_adds),
+        pyramid_size_ratio=s.get_float("PYRAMID_SIZE_RATIO", _d.pyramid_size_ratio),
+        pyramid_arm_r=s.get_float("PYRAMID_ARM_R", _d.pyramid_arm_r),
+    )
+    assert (mp.pyramid_max_adds, mp.pyramid_size_ratio, mp.pyramid_arm_r) == (2, 0.4, 1.5)
+    # 미설정 = prior 기본(3/0.5/1.0) 유지.
+    empty = Settings({}, "test")
+    assert empty.get_int("PYRAMID_MAX_ADDS", _d.pyramid_max_adds) == 3
+    assert empty.get_float("PYRAMID_SIZE_RATIO", _d.pyramid_size_ratio) == 0.5
+    assert empty.get_float("PYRAMID_ARM_R", _d.pyramid_arm_r) == 1.0
+    # 범위 밖 env(ratio>=1 = anti-martingale 위반) → ManageParams fail-loud(boot 거부).
+    bad = Settings({"PYRAMID_SIZE_RATIO": "1.5"}, "test")
+    with pytest.raises(ValueError, match="pyramid_size_ratio"):
+        ManageParams(
+            pyramid_size_ratio=bad.get_float("PYRAMID_SIZE_RATIO", _d.pyramid_size_ratio)
+        )
+
+
+# --------------------------------------------------------------------------- #
 # decider 트리거 4조건 각 경계
 # --------------------------------------------------------------------------- #
 

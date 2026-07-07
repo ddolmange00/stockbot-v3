@@ -1343,11 +1343,11 @@ class ShadowBook:
                 # Position 계약(per_share_risk == entry_price - initial_stop): add 후 R 앵커는 신규 평단·
                 # 신규 스탑 기준으로 재산출(tranche _rebuild_position_on_leg 가 initial_stop=plan_stop 로
                 # 재앵커하는 것과 동형). TP target(entry+k*R)·trail 이 신규 geometry 를 쓴다. 총-1R 캡
-                # 분모는 별도 initial_entry_price/initial_qty(원 진입 동결)로 유지 — 두 R 개념 분리.
+                # 분모는 별도 total_1r_frozen 스칼라(아래·원 진입 파생값 동결)로 유지 — 두 R 개념 분리.
                 initial_stop=new_stop,
                 per_share_risk=per_share_risk,
                 # qty_initial 은 원 진입 수량으로 동결(add 는 qty_added_total 로 추적) → 불변식
-                # qty_open == qty_initial + qty_added_total. initial_qty(1R 분모)는 None 폴백=qty_initial.
+                # qty_open == qty_initial + qty_added_total.
                 qty_open=new_qty,
                 current_stop=new_stop,
                 high_water_price=max(pos.high_water_price, price),
