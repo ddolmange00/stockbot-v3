@@ -26,6 +26,8 @@ from engine.shared.contracts.candidate_schema import (
 )
 from engine.shared.contracts.feed_models import PriceSnapshot
 
+from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
+
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
 _RUN_ID = "counterfactual-20260627010000-ab12"
@@ -91,8 +93,8 @@ def test_row1_zone_valid_pullback_creates_two_leg_plan(tmp_path):
     book = _book(tmp_path)
     created = book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     assert created is True
-    assert "005930" in book.plans and "005930" not in book.pending_limits
-    plan = book.plans["005930"].plan
+    assert _has_plan(book, "005930") and not _has_pend(book, "005930")
+    plan = _plan(book, "005930").plan
     assert len(plan.legs) == 2
     # leg1 = zone_hi(정렬), leg2 = zone_lo(정렬), plan_stop = zone_lo - 0.4*ATR
     assert plan.legs[0].trigger_price == 75000.0
@@ -125,7 +127,7 @@ def test_row2_zone_absent_or_degenerate_no_plan(tmp_path, zone_lo, zone_hi):
         _cand(zone_lo=zone_lo, zone_hi=zone_hi), _snap(price=76000.0), now=_NOW, atr=2000.0,
     )
     assert created is False
-    assert "005930" not in book.plans
+    assert not _has_plan(book, "005930")
 
 
 def test_row2_non_pullback_playbook_no_plan(tmp_path):
@@ -169,7 +171,7 @@ def test_row2_full_book_hard_blocks_new_ladder(tmp_path):
         _cand("000660"), _snap("000660", price=76000.0), now=_NOW, atr=2000.0,
     )
     assert created is False
-    assert "000660" not in book.plans
+    assert not _has_plan(book, "000660")
 
 
 # ─────────────────────────────────────── 행 3: leg1 만 체결 후 TP1 → leg2 소멸(INITIAL_RISK 이탈)
@@ -177,15 +179,15 @@ def test_row3_tp1_after_leg1_reaps_leg2(tmp_path):
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill @75000
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     # TP1 target = entry + tp1_r*R. 큰 상승 → manage 가 TP1(state != INITIAL_RISK)
     tp1_price = pos.entry_price + 5.0 * pos.per_share_risk
     book.consider_manage("005930", _snap(price=tp1_price), now=_NOW)
-    assert book.positions["005930"].position.state.value != "INITIAL_RISK"
+    assert _pos(book, "005930").position.state.value != "INITIAL_RISK"
     # plan tick: state 이탈 → 미체결 leg2 reap(plan dict 소멸)
     book.consider_plan("005930", _snap(price=tp1_price), None, now=_NOW)
-    assert "005930" not in book.plans
-    assert "005930" in book.positions  # 포지션(leg1)은 계속 관리
+    assert not _has_plan(book, "005930")
+    assert _has_pos(book, "005930")  # 포지션(leg1)은 계속 관리
 
 
 def test_volume_gone_after_leg1_reaps_leg2(tmp_path):
@@ -193,12 +195,12 @@ def test_volume_gone_after_leg1_reaps_leg2(tmp_path):
     book = _book(tmp_path, reap_params=ReapParams(rvol_floor=1.0))
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill @75000
-    assert book.positions["005930"].position.state.value == "initial_risk"
+    assert _pos(book, "005930").position.state.value == "initial_risk"
     # leg2(zone_lo) 위·plan_stop 위 가격(fill/invalidation 무관)이지만 rvol 0.5 < 1.0 → VOLUME_GONE reap.
-    mid_price = book.plans["005930"].plan.legs[-1].trigger_price + 500.0
+    mid_price = _plan(book, "005930").plan.legs[-1].trigger_price + 500.0
     book.consider_plan("005930", _snap(price=mid_price), 0.5, now=_NOW)
-    assert "005930" not in book.plans          # 미체결 leg2 취소
-    assert "005930" in book.positions          # leg1 포지션은 계속 관리
+    assert not _has_plan(book, "005930")          # 미체결 leg2 취소
+    assert _has_pos(book, "005930")          # leg1 포지션은 계속 관리
 
 
 def test_volume_present_after_leg1_no_reap(tmp_path):
@@ -206,9 +208,9 @@ def test_volume_present_after_leg1_no_reap(tmp_path):
     book = _book(tmp_path, reap_params=ReapParams(rvol_floor=1.0))
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill
-    mid_price = book.plans["005930"].plan.legs[-1].trigger_price + 500.0
+    mid_price = _plan(book, "005930").plan.legs[-1].trigger_price + 500.0
     book.consider_plan("005930", _snap(price=mid_price), 2.5, now=_NOW)  # rvol 정상
-    assert "005930" in book.plans              # 사다리 유지
+    assert _has_plan(book, "005930")              # 사다리 유지
 
 
 # ─────────────────────────────────── 행 4: gap-through ≤ plan_stop → resting leg 체결 후 stop-out(fill-through)
@@ -221,17 +223,17 @@ def test_row4_gapdown_after_leg1_fills_leg2_then_stops_position(tmp_path):
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill @75000
-    q1 = book.positions["005930"].position.qty_open
-    plan_stop = book.plans["005930"].plan.plan_stop
+    q1 = _pos(book, "005930").position.qty_open
+    plan_stop = _plan(book, "005930").plan.plan_stop
     gap = plan_stop - 100.0
     # gap-through: leg2(72000)를 관통 → leg2 지정가 체결(fill-through)·position rebuild·plan 종료.
     book.consider_plan("005930", _snap(price=gap), None, now=_NOW)
-    assert "005930" not in book.plans          # 두 leg 모두 체결 완료 → 사다리 종료
-    pos = book.positions["005930"].position
+    assert not _has_plan(book, "005930")          # 두 leg 모두 체결 완료 → 사다리 종료
+    pos = _pos(book, "005930").position
     assert pos.qty_open > q1                    # leg2 도 체결됨(reap 이 아니라 fill)
     # 다음 manage 패스가 stop-out → 손실이 cohort 에 기록(삭제 아님).
     book.consider_manage("005930", _snap(price=gap), now=_NOW)
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
     closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
     assert len(closed) == 1
     # 1R property: 총손실(양 leg 체결 → stop-out) ≤ 계획 리스크(1R budget).
@@ -244,19 +246,19 @@ def test_row4_gapdown_before_leg1_fills_both_legs_then_stops(tmp_path):
     존재 → 다음 manage 패스가 stop-out. reap 으로 손실 trade 를 삭제하지 않는다(fill-before-invalidation)."""
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
-    plan = book.plans["005930"].plan
+    plan = _plan(book, "005930").plan
     leg1_px, leg2_px = plan.legs[0].trigger_price, plan.legs[1].trigger_price
     plan_stop = plan.plan_stop
     # 갭다운 관통(price <= plan_stop < leg2 < leg1) → 한 패스에서 leg1·leg2 모두 지정가 체결.
     book.consider_plan("005930", _snap(price=plan_stop - 100.0), None, now=_NOW)
-    assert "005930" not in book.plans           # 두 leg 체결 완료 → 사다리 종료
-    assert "005930" in book.positions           # 포지션 존재(reap 아님)
-    pos = book.positions["005930"].position
+    assert not _has_plan(book, "005930")           # 두 leg 체결 완료 → 사다리 종료
+    assert _has_pos(book, "005930")           # 포지션 존재(reap 아님)
+    pos = _pos(book, "005930").position
     # 가중 진입가는 leg1·leg2 지정가 사이(둘 다 체결됐다는 증거).
     assert leg2_px <= pos.entry_price <= leg1_px
     # 다음 manage 패스가 stop-out → 손실 저널링.
     book.consider_manage("005930", _snap(price=plan_stop - 100.0), now=_NOW)
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
     closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
     assert len(closed) == 1
     # 1R property: 갭 관통 → 양 leg 체결 → stop-out 총손실 ≤ 계획 리스크.
@@ -269,14 +271,14 @@ def test_row5_early_pull_fills_leg2_at_observed_price(tmp_path):
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill
-    q1 = book.positions["005930"].position.qty_open
-    q2_planned = book.plans["005930"].plan.legs[-1].qty
+    q1 = _pos(book, "005930").position.qty_open
+    q2_planned = _plan(book, "005930").plan.legs[-1].qty
     # 50% 침투(mid=73500 이하) → 2연속 상승 → rvol>=1.5. p=73400 ∈ (72000,75000).
     book.consider_plan("005930", _snap(price=73000.0), 1.6, now=_NOW)  # penetrate mid
     book.consider_plan("005930", _snap(price=73200.0), 1.6, now=_NOW)  # up1
     book.consider_plan("005930", _snap(price=73400.0), 1.6, now=_NOW)  # up2 -> EARLY
-    assert "005930" not in book.plans  # leg2 조기 체결 완료 → plan 종료
-    pos = book.positions["005930"].position
+    assert not _has_plan(book, "005930")  # leg2 조기 체결 완료 → plan 종료
+    pos = _pos(book, "005930").position
     q_early = pos.qty_open - q1
     assert 1 <= q_early <= q2_planned  # 수량 비증가(앞당김 qty <= 계획 qty2)
     # LEG_EARLY 메타(early=True) FILL 이벤트 존재
@@ -294,8 +296,8 @@ def test_row5_early_pull_blocked_without_two_up(tmp_path):
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)
     book.consider_plan("005930", _snap(price=73400.0), 1.6, now=_NOW)  # 침투·단발
     book.consider_plan("005930", _snap(price=73300.0), 1.6, now=_NOW)  # 하락 → two_up False
-    assert "005930" in book.plans  # leg2 여전히 pending(앞당김 미발화)
-    assert book.plans["005930"].plan.legs[-1].status.value == "pending"
+    assert _has_plan(book, "005930")  # leg2 여전히 pending(앞당김 미발화)
+    assert _plan(book, "005930").plan.legs[-1].status.value == "pending"
 
 
 def test_row5_early_pull_blocked_low_rvol(tmp_path):
@@ -305,7 +307,7 @@ def test_row5_early_pull_blocked_low_rvol(tmp_path):
     book.consider_plan("005930", _snap(price=73000.0), 1.0, now=_NOW)  # rvol < 1.5
     book.consider_plan("005930", _snap(price=73200.0), 1.0, now=_NOW)
     book.consider_plan("005930", _snap(price=73400.0), 1.0, now=_NOW)
-    assert "005930" in book.plans  # rvol 게이트 미충족 → 앞당김 무산
+    assert _has_plan(book, "005930")  # rvol 게이트 미충족 → 앞당김 무산
 
 
 # ─────────────────────────────────────── 행 6: 앞당김 후 잔여리스크<1주 → skip·pending 유지
@@ -314,15 +316,15 @@ def test_row6_early_pull_below_one_share_skips(tmp_path):
     앞당김가(73400)에서 잔여리스크(800) / psr_early(2200) = 0주 → skip."""
     book = _book(tmp_path, risk_budget_krw=7000.0)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
-    assert "005930" in book.plans
-    assert len(book.plans["005930"].plan.legs) == 2  # leg2 가 drop 되지 않았음(2-leg)
+    assert _has_plan(book, "005930")
+    assert len(_plan(book, "005930").plan.legs) == 2  # leg2 가 drop 되지 않았음(2-leg)
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill (q1=1)
     book.consider_plan("005930", _snap(price=73000.0), 1.6, now=_NOW)
     book.consider_plan("005930", _snap(price=73200.0), 1.6, now=_NOW)
     book.consider_plan("005930", _snap(price=73400.0), 1.6, now=_NOW)  # 앞당김 시도 → qty_early<1 skip
     # leg2 는 여전히 pending(앞당김 무산·계획가 대기)
-    assert "005930" in book.plans
-    assert book.plans["005930"].plan.legs[-1].status.value == "pending"
+    assert _has_plan(book, "005930")
+    assert _plan(book, "005930").plan.legs[-1].status.value == "pending"
 
 
 # ─────────────────────────────────────── 행 7: 재시작 → plan/leg 상태 D7 왕복
@@ -330,12 +332,12 @@ def test_row7_plan_state_survives_restart(tmp_path):
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill
-    tid = book.plans["005930"].trade_id
-    plan_stop = book.plans["005930"].plan.plan_stop
+    tid = _plan(book, "005930").trade_id
+    plan_stop = _plan(book, "005930").plan.plan_stop
     # 새 book(같은 log_dir) = 재시작. plan·leg 상태·trade_id·zone 복원.
     book2 = _book(tmp_path)
-    assert "005930" in book2.plans
-    sp2 = book2.plans["005930"]
+    assert _has_plan(book2, "005930")
+    sp2 = _plan(book2, "005930")
     assert sp2.trade_id == tid
     assert sp2.plan.plan_stop == plan_stop
     assert sp2.plan.legs[0].status.value == "filled"   # leg1 filled 보존
@@ -343,7 +345,7 @@ def test_row7_plan_state_survives_restart(tmp_path):
     assert sp2.zone_hi == 75000.0 and sp2.zone_lo == 72000.0
     # 복원 후 leg2 풀백 체결 이어짐(왕복 무결)
     book2.consider_plan("005930", _snap(price=72000.0), None, now=_NOW)
-    assert "005930" not in book2.plans
+    assert not _has_plan(book2, "005930")
 
 
 def test_row7_stale_reap_after_horizon(tmp_path):
@@ -352,7 +354,7 @@ def test_row7_stale_reap_after_horizon(tmp_path):
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     later = _NOW + timedelta(seconds=120.0)  # timeout 초과
     book.consider_plan("005930", _snap(price=76000.0), None, now=later)  # 체결 안 되고 stale
-    assert "005930" not in book.plans
+    assert not _has_plan(book, "005930")
 
 
 # ─────────────────────────────────────── 행 8 + property: 총손실 ≤ 1R (모든 체결 조합)
@@ -370,9 +372,9 @@ def test_property_total_loss_at_stop_within_one_r(tmp_path, leg1_filled, leg2_mo
     book = _book(tmp_path, risk_budget_krw=budget)
     if not book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=atr):
         pytest.skip("budget/atr 조합으로 사다리 미조립(자금 부족·honest)")
-    plan_stop = book.plans["005930"].plan.plan_stop
+    plan_stop = _plan(book, "005930").plan.plan_stop
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill
-    if "005930" not in book.positions:
+    if not _has_pos(book, "005930"):
         pytest.skip("leg1 미체결(자금)")
     if leg2_mode == "planned":
         book.consider_plan("005930", _snap(price=72000.0), None, now=_NOW)
@@ -392,7 +394,7 @@ def test_property_prices_descending_and_qty_non_increasing(tmp_path):
     """property ②·③: leg 가격 내림차순(leg1 > leg2 > plan_stop)·수량 비증가(qty1 >= qty2 >= qty_early)."""
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
-    plan = book.plans["005930"].plan
+    plan = _plan(book, "005930").plan
     # ② 가격 내림차순 + plan_stop 이 모든 leg 아래(build_tranche_plan __post_init__ 이 이미 강제·재확인)
     prices = [leg.trigger_price for leg in plan.legs]
     assert prices == sorted(prices, reverse=True)
@@ -403,13 +405,13 @@ def test_property_prices_descending_and_qty_non_increasing(tmp_path):
     q1, q2_planned = qtys[0], qtys[1]
     # 앞당김 qty_early 도 비증가(<= q2_planned) — 행5 에서 확인했으나 여기서도 핀.
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)
-    q1_filled = book.positions["005930"].position.qty_open
+    q1_filled = _pos(book, "005930").position.qty_open
     assert q1_filled == q1
     book.consider_plan("005930", _snap(price=73000.0), 1.6, now=_NOW)
     book.consider_plan("005930", _snap(price=73200.0), 1.6, now=_NOW)
     book.consider_plan("005930", _snap(price=73400.0), 1.6, now=_NOW)
-    if "005930" in book.positions:
-        q_early = book.positions["005930"].position.qty_open - q1
+    if _has_pos(book, "005930"):
+        q_early = _pos(book, "005930").position.qty_open - q1
         assert q_early <= q2_planned
 
 
@@ -418,7 +420,7 @@ def test_entry_snapshot_target_qty_is_plan_total(tmp_path):
     """ENTRY_SNAPSHOT 은 leg1 체결 시 1회(target_qty = 계획 총량). strategy_id 1급 스탬프 유지."""
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
-    plan = book.plans["005930"].plan
+    plan = _plan(book, "005930").plan
     total_planned = plan.total_qty()
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill → SNAPSHOT
     snaps = [e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT"]
@@ -442,9 +444,9 @@ def test_leg2_rebuild_weighted_entry_and_raise_only_stop(tmp_path):
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)
-    q1 = book.positions["005930"].position.qty_open
+    q1 = _pos(book, "005930").position.qty_open
     book.consider_plan("005930", _snap(price=72000.0), None, now=_NOW)
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     plan_stop = 72000.0 - 0.4 * 2000.0
     q2 = pos.qty_open - q1
     expected_entry = (75000.0 * q1 + 72000.0 * q2) / (q1 + q2)
@@ -491,9 +493,9 @@ def test_r4a3_wiring_fills_leg2_then_stops_same_pass(tmp_path):
         _cand(), _snap(price=76000.0), now=_SESSION_NOW, atr=2000.0
     ) is True
     book.consider_plan("005930", _snap(price=75000.0), None, now=_SESSION_NOW)  # leg1 fill @75000
-    q1 = book.positions["005930"].position.qty_open
-    assert "005930" in book.plans  # leg2 아직 미체결(사다리 진행 중)
-    plan_stop = book.plans["005930"].plan.plan_stop
+    q1 = _pos(book, "005930").position.qty_open
+    assert _has_plan(book, "005930")  # leg2 아직 미체결(사다리 진행 중)
+    plan_stop = _plan(book, "005930").plan.plan_stop
     gap = plan_stop - 100.0  # leg2(72000)·plan_stop 동시 관통 = full gap-through
 
     # 단일 _run_shadow_step 패스: 후보 없음(진입 경로 무관·plans 루프가 book.plans 를 직접 순회).
@@ -502,8 +504,8 @@ def test_r4a3_wiring_fills_leg2_then_stops_same_pass(tmp_path):
     )
 
     # 배선 순서 증거: 한 패스에서 leg2 체결 + stop-out 모두 발생.
-    assert "005930" not in book.plans       # 두 leg 체결 → 사다리 종료(reap 아님)
-    assert "005930" not in book.positions   # 같은 패스 stop-out(manage 가 plans 뒤에 실행됨)
+    assert not _has_plan(book, "005930")       # 두 leg 체결 → 사다리 종료(reap 아님)
+    assert not _has_pos(book, "005930")   # 같은 패스 stop-out(manage 가 plans 뒤에 실행됨)
     evs = _events(tmp_path)
     # FILL(side=LONG) = leg1 진입 + leg2 진입 + 청산 = 3건. leg2 미저널(과소손실 결함)이면 2건(leg1+청산)
     #   → 실패. ENTRY_SNAPSHOT 은 leg1(신규 포지션)에서 1회.
@@ -538,14 +540,14 @@ def test_r4a3_manage_not_starved_by_plan_reorder(tmp_path):
         _cand(playbook="INTRADAY_ORB"), _snap(price=75000.0), would_trigger=True,
         now=_SESSION_NOW, intent=TriggerIntent.IMMEDIATE, atr=2000.0,
     ) is True
-    assert "005930" in book.positions and "005930" not in book.plans
-    stop = book.positions["005930"].position.current_stop
+    assert _has_pos(book, "005930") and not _has_plan(book, "005930")
+    stop = _pos(book, "005930").position.current_stop
 
     # stop 밑으로 한 틱: plans 루프는 no-op(plan 없음), manage 가 같은 패스에서 stop-out.
     _run_shadow_step(
         book, [], {}, {"005930": _snap(price=stop - 100.0)}, _SESSION_NOW,
     )
-    assert "005930" not in book.positions  # manage 가 굶지 않고 stop-out 수행
+    assert not _has_pos(book, "005930")  # manage 가 굶지 않고 stop-out 수행
     closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
     assert len(closed) == 1
 
@@ -557,9 +559,9 @@ def test_r4a3_tp1_and_leg2_cannot_both_fire(tmp_path):
 
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_SESSION_NOW, atr=2000.0)
-    leg2_trigger = book.plans["005930"].plan.legs[-1].trigger_price  # = 72000
+    leg2_trigger = _plan(book, "005930").plan.legs[-1].trigger_price  # = 72000
     book.consider_plan("005930", _snap(price=75000.0), None, now=_SESSION_NOW)  # leg1 fill @75000
-    assert "005930" in book.plans
+    assert _has_plan(book, "005930")
 
     # 가격이 위로(entry 초과·TP1 영역) → manage 가 TP1/HOLD·stop raise; plan tick 은 leg2(resting BUY
     # LIMIT@72000)를 체결하지 않는다(price>leg2). leg2 는 오직 price<=72000 일 때만 체결 = entry 아래.

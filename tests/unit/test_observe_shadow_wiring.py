@@ -32,6 +32,8 @@ from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.contracts.trade_journal import TradeEvent
 from engine.shared.utils.env_loader import Settings
 
+from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
+
 NOW = "2026-05-29T06:00:00+00:00"
 # 2.6-① shadow entry/fill 은 KR 연속세션(평일 09:00-15:20 KST)일 때만 — observe_once E2E 가 진입하려면 now 가
 # 세션시간이어야 한다. 2026-06-29 = 월요일 10:00 KST(=01:00 UTC). (직접 _run_shadow_step 호출은 session_open 기본 True.)
@@ -95,7 +97,7 @@ def _book(tmp_path) -> ShadowBook:
 def test_step_enters_on_would_trigger(tmp_path):
     book = _book(tmp_path)
     _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap()}, _NOW)
-    assert "000660" in book.positions
+    assert _has_pos(book, "000660")
 
 
 def test_step_invalidation_vetoes_entry(tmp_path):
@@ -123,7 +125,7 @@ def test_step_pullback_limit_arms_pending_not_position(tmp_path):
     ev = _ev(trigger_intent="pullback_limit", limit_price=72000.0)
     # 관측가(73000)는 앵커(72000) 위 = 풀백 대기.
     _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=73000.0)}, _NOW)
-    assert "000660" in book.pending_limits
+    assert _has_pend(book, "000660")
     assert book.positions == {}
 
 
@@ -132,7 +134,7 @@ def test_step_per_symbol_isolation_one_bad_symbol_does_not_block_others(tmp_path
     book = _book(tmp_path)
     # A: 보유 포지션을 만들어 manage 단계에서 예외를 주입한다.
     _run_shadow_step(book, [_cand("000001")], {"000001": _ev("000001")}, {"000001": _snap("000001")}, _NOW)
-    assert "000001" in book.positions
+    assert _has_pos(book, "000001")
     orig_manage = book.consider_manage
 
     def _boom_for_a(symbol, snapshot, *, now):
@@ -146,7 +148,7 @@ def test_step_per_symbol_isolation_one_bad_symbol_does_not_block_others(tmp_path
         book, [_cand("000002")], {"000002": _ev("000002")},
         {"000001": _snap("000001", price=72000.0), "000002": _snap("000002", price=72000.0)}, _NOW,
     )
-    assert "000002" in book.positions   # 격리: A 결함이 B 진입을 막지 않음
+    assert _has_pos(book, "000002")   # 격리: A 결함이 B 진입을 막지 않음
 
 
 def test_step_pending_fills_on_pullback_next_pass(tmp_path):
@@ -154,12 +156,12 @@ def test_step_pending_fills_on_pullback_next_pass(tmp_path):
     book = _book(tmp_path)
     ev = _ev(trigger_intent="pullback_limit", limit_price=72000.0)
     _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=73000.0)}, _NOW)
-    assert "000660" in book.pending_limits
+    assert _has_pend(book, "000660")
     # 다음 패스: 가격이 앵커로 풀백 → pending loop(consider_pending)이 앵커에 체결.
     _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=72000.0)}, _NOW)
-    assert "000660" in book.positions
-    assert book.positions["000660"].position.entry_price == 72000.0  # 앵커 체결
-    assert "000660" not in book.pending_limits
+    assert _has_pos(book, "000660")
+    assert _pos(book, "000660").position.entry_price == 72000.0  # 앵커 체결
+    assert not _has_pend(book, "000660")
 
 
 def test_step_manages_then_can_reenter(tmp_path):
@@ -167,11 +169,11 @@ def test_step_manages_then_can_reenter(tmp_path):
     book = _book(tmp_path)
     # 진입(price 72000)
     _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap(price=72000.0)}, _NOW)
-    assert "000660" in book.positions
+    assert _has_pos(book, "000660")
     # 다음 패스: price 69000 < stop 70000 → manage 청산. would_trigger=True라 같은 패스 재진입.
     _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap(price=69000.0)}, _NOW)
     # 청산 후 재진입(price 69000 > stop? no — stop 70000 > 69000 → per_share_risk<0 → 재진입 거부)
-    assert "000660" not in book.positions  # 청산됨·재진입은 stop>price라 거부(honest)
+    assert not _has_pos(book, "000660")  # 청산됨·재진입은 stop>price라 거부(honest)
 
 
 def test_step_held_position_managed_when_candidate_dropped(tmp_path):
@@ -180,7 +182,7 @@ def test_step_held_position_managed_when_candidate_dropped(tmp_path):
     _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap(price=72000.0)}, _NOW)
     # candidates=[]·entry_evals={} 이지만 snapshot 제공 → 관리 계속(stop_hit 청산)
     _run_shadow_step(book, [], {}, {"000660": _snap(price=69000.0)}, _NOW)
-    assert "000660" not in book.positions
+    assert not _has_pos(book, "000660")
 
 
 # ============================================================ (B) observe_once E2E
@@ -243,7 +245,7 @@ def test_observe_once_boots_counterfactual_and_enters(tmp_path):
     assert report.orders_submitted == 0
     assert report.entry_evals["000660"].would_trigger is True
     # 반사실 진입 발생 + counterfactual 파티션에 ENTRY_SNAPSHOT/FILL
-    assert "000660" in book.positions
+    assert _has_pos(book, "000660")
     evs = _events(rt.partition.log_dir)
     types = {e["event_type"] for e in evs}
     assert {"ENTRY_SNAPSHOT", "FILL"} <= types
@@ -259,10 +261,10 @@ def test_observe_once_e2e_entry_then_exit_round_trip(tmp_path):
         obs = build_observe_runtime(rt)
         book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
         observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)  # 진입(72600)
-        assert "000660" in book.positions
+        assert _has_pos(book, "000660")
         price[0] = _PRICE_LO  # 다음 패스 가격 69000 < stop 70000 → stop_hit 청산
         observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)
-    assert "000660" not in book.positions  # 청산됨
+    assert not _has_pos(book, "000660")  # 청산됨
     raw = [TradeEvent.from_dict(e) for e in _events(rt.partition.log_dir)]
     trades = build_closed_trades(raw)
     assert len(trades) == 1
@@ -286,7 +288,7 @@ def test_observe_once_notify_transition_emits_on_shadow_fill(tmp_path):
             rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW,
             notify_transition=seen.append,
         )
-    assert "000660" in book.positions
+    assert _has_pos(book, "000660")
     assert len(seen) == 1
     assert "진입 체결" in seen[0]
     assert "000660" in seen[0]
@@ -304,7 +306,7 @@ def test_observe_once_notify_transition_silent_on_calm_pass(tmp_path):
             rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW,
             notify_transition=seen.append,
         )
-    assert "000660" not in book.positions
+    assert not _has_pos(book, "000660")
     assert seen == []
 
 
@@ -408,7 +410,7 @@ def test_shadow_enters_only_with_live_rvol(tmp_path):
         obs2 = build_observe_runtime(rt2, indicators=_FakeIndicators(rvol=2.0))
         book2 = ShadowBook(rt2.partition.log_dir, run_id=rt2.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
         observe_once(rt2, obs2, candidates=[cand], shadow_book=book2, now=_NOW)
-    assert "000660" in book2.positions
+    assert _has_pos(book2, "000660")
 
 
 # ============================================================ 슬라이스 2.6-①: session/holiday gate
@@ -424,20 +426,20 @@ def test_session_gate_blocks_entry_when_closed(tmp_path):
 def test_session_gate_allows_entry_when_open(tmp_path):
     book = _book(tmp_path)
     _run_shadow_step(book, [_cand()], {"000660": _ev()}, {"000660": _snap()}, _NOW, session_open=True)
-    assert "000660" in book.positions
+    assert _has_pos(book, "000660")
 
 
 def test_session_gate_blocks_pending_fill_but_allows_reap(tmp_path):
     book = ShadowBook(tmp_path, run_id="counterfactual-x", limit_timeout_sec=60.0)
     ev = _ev(trigger_intent="pullback_limit", limit_price=72000.0)
     _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=73000.0)}, _NOW, session_open=True)
-    assert "000660" in book.pending_limits
+    assert _has_pend(book, "000660")
     # 세션 닫힘 + 풀백 가격이지만 체결 안 됨(보류) — order_loop resting limit 도 시장 열렸을 때만 체결.
     _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=72000.0)}, _NOW, session_open=False)
-    assert "000660" in book.pending_limits and book.positions == {}
+    assert _has_pend(book, "000660") and book.positions == {}
     # 세션 다시 열림 → 체결.
     _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap(price=72000.0)}, _NOW, session_open=True)
-    assert "000660" in book.positions
+    assert _has_pos(book, "000660")
 
 
 def test_shadow_session_open_helper(tmp_path):
@@ -507,9 +509,9 @@ def test_step_pullback_zone_creates_ladder_plan(tmp_path):
         book, [_pullback_cand()], {"000660": _pullback_ev()},
         {"000660": _snap(price=76000.0)}, _NOW,
     )
-    assert "000660" in book.plans
-    assert "000660" not in book.pending_limits  # 단일 경로 비활성
-    assert len(book.plans["000660"].plan.legs) == 2
+    assert _has_plan(book, "000660")
+    assert not _has_pend(book, "000660")  # 단일 경로 비활성
+    assert len(_plan(book, "000660").plan.legs) == 2
 
 
 def test_step_pullback_plan_legs_fill_over_passes(tmp_path):
@@ -519,11 +521,11 @@ def test_step_pullback_plan_legs_fill_over_passes(tmp_path):
                      {"000660": _snap(price=76000.0)}, _NOW)  # plan 생성
     _run_shadow_step(book, [_pullback_cand()], {"000660": _pullback_ev()},
                      {"000660": _snap(price=75000.0)}, _NOW)  # leg1 fill
-    assert "000660" in book.positions
+    assert _has_pos(book, "000660")
     _run_shadow_step(book, [_pullback_cand()], {"000660": _pullback_ev()},
                      {"000660": _snap(price=72000.0)}, _NOW)  # leg2 fill → plan 종료
-    assert "000660" not in book.plans
-    assert "000660" in book.positions
+    assert not _has_plan(book, "000660")
+    assert _has_pos(book, "000660")
 
 
 def test_step_non_pullback_still_uses_single_path(tmp_path):
@@ -535,8 +537,8 @@ def test_step_non_pullback_still_uses_single_path(tmp_path):
         would_trigger=True, invalidated=False, atr=2000.0,  # sizer 경로에 ATR 필요
     )
     _run_shadow_step(book, [_cand()], {"000660": ev}, {"000660": _snap()}, _NOW)
-    assert "000660" not in book.plans          # 사다리 경로 아님
-    assert "000660" in book.positions          # 단일 IMMEDIATE 진입(기존 경로 불변)
+    assert not _has_plan(book, "000660")          # 사다리 경로 아님
+    assert _has_pos(book, "000660")          # 단일 IMMEDIATE 진입(기존 경로 불변)
 
 
 def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
@@ -556,7 +558,7 @@ def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
         assert book.consider_plan_entry(
             _pullback_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0,
         ) is True
-        assert "000660" in book.plans and "000660" not in book.positions
+        assert _has_plan(book, "000660") and not _has_pos(book, "000660")
         # 후보에서 000660 을 뺀 채(빈 후보) observe_once → plan 심볼이 여전히 폴링됨.
         report = observe_once(rt, obs, candidates=[], shadow_book=book, now=_NOW)
     assert "000660" in report.snapshots  # force-poll(후보 아님에도 fresh price 확보)

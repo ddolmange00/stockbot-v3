@@ -139,6 +139,8 @@ from engine.shared.contracts.candidate_schema import (  # noqa: E402
 from engine.shared.contracts.feed_models import PriceSnapshot  # noqa: E402
 from engine.shared.utils.time_utils import market_trading_date  # noqa: E402
 
+from ._shadow_keys import _has_pos, _pos  # noqa: E402
+
 _NOW = datetime(2026, 7, 6, 5, 0, 0, tzinfo=UTC)
 
 
@@ -173,7 +175,7 @@ def _enter_orb(book, symbol="005930", orb_low=70000.0):
         atr=300.0, structure_stop=orb_low,
     )
     assert ok
-    assert book.positions[symbol].position.structure_lo == orb_low
+    assert _pos(book, symbol).position.structure_lo == orb_low
 
 
 def test_shadow_anticipatory_stashes_structure_lo(tmp_path):
@@ -187,15 +189,15 @@ def test_shadow_anticipatory_fires_on_confirmed_breakdown(tmp_path):
     # 관측가 69900 < structure_lo(70000)이나 > stop(69880) = band. 3연속 + rvol 2.0 → 선제청산.
     for _ in range(3):
         book.consider_anticipatory("005930", _snap("005930", 69900.0), 2.0, now=_NOW)
-    assert "005930" not in book.positions  # ANTICIPATORY_STOP 청산됨
+    assert not _has_pos(book, "005930")  # ANTICIPATORY_STOP 청산됨
 
 
 def test_shadow_anticipatory_holds_single_wick(tmp_path):
     book = _shadow_book(tmp_path)
     _enter_orb(book)
     book.consider_anticipatory("005930", _snap("005930", 69900.0), 2.0, now=_NOW)  # 1폴만
-    assert "005930" in book.positions
-    assert book.positions["005930"].anticipatory.below_streak == 1
+    assert _has_pos(book, "005930")
+    assert _pos(book, "005930").anticipatory.below_streak == 1
 
 
 def test_shadow_anticipatory_holds_without_volume(tmp_path):
@@ -203,7 +205,7 @@ def test_shadow_anticipatory_holds_without_volume(tmp_path):
     _enter_orb(book)
     for _ in range(3):
         book.consider_anticipatory("005930", _snap("005930", 69900.0), 1.0, now=_NOW)  # rvol<1.5
-    assert "005930" in book.positions  # 무거래량 → HOLD
+    assert _has_pos(book, "005930")  # 무거래량 → HOLD
 
 
 def test_shadow_anticipatory_inert_without_structure_lo(tmp_path):
@@ -219,10 +221,10 @@ def test_shadow_anticipatory_inert_without_structure_lo(tmp_path):
         market_cap_krw=5.0e11, scenario_entry=72000.0, scenario_stop=68000.0, scenario_target=80000.0,
     )
     assert book.consider_entry(cand, _snap("000660", 72000.0), would_trigger=True, now=_NOW, atr=300.0)
-    assert book.positions["000660"].position.structure_lo is None
+    assert _pos(book, "000660").position.structure_lo is None
     for _ in range(5):
         book.consider_anticipatory("000660", _snap("000660", 60000.0), 5.0, now=_NOW)
-    assert "000660" in book.positions  # 미적용
+    assert _has_pos(book, "000660")  # 미적용
 
 
 def test_shadow_anticipatory_state_persists_across_restart(tmp_path):
@@ -230,13 +232,13 @@ def test_shadow_anticipatory_state_persists_across_restart(tmp_path):
     _enter_orb(book)
     for _ in range(2):  # streak 2 축적(아직 미발화)
         book.consider_anticipatory("005930", _snap("005930", 69900.0), 2.0, now=_NOW)
-    assert book.positions["005930"].anticipatory.below_streak == 2
+    assert _pos(book, "005930").anticipatory.below_streak == 2
     # 재시작: 새 book 이 shadow_book.json 복원
     book2 = _shadow_book(tmp_path)
-    assert book2.positions["005930"].anticipatory.below_streak == 2  # 카운터 생존
+    assert _pos(book2, "005930").anticipatory.below_streak == 2  # 카운터 생존
     # 3폴째 → 발화
     book2.consider_anticipatory("005930", _snap("005930", 69900.0), 2.0, now=_NOW)
-    assert "005930" not in book2.positions
+    assert not _has_pos(book2, "005930")
 
 
 def test_shadow_structure_lo_guard_drops_level_at_or_above_entry(tmp_path):
@@ -248,8 +250,8 @@ def test_shadow_structure_lo_guard_drops_level_at_or_above_entry(tmp_path):
         atr=300.0, structure_stop=73000.0,  # 레벨(73000) > 진입가(72000) — stale 동결 병리 형상
     )
     assert ok
-    assert book.positions["005930"].position.structure_lo is None  # 가드가 미운반
+    assert _pos(book, "005930").position.structure_lo is None  # 가드가 미운반
     # anticipatory 는 structure 부재로 영구 HOLD(오청산 없음)
     for _ in range(5):
         book.consider_anticipatory("005930", _snap("005930", 71000.0), 2.0, now=_NOW)
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")

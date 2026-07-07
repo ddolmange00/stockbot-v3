@@ -115,6 +115,46 @@ log = logging.getLogger(__name__)
 # counterfactual 파티션에 영속(boot 복원). 파일명은 trade_events.jsonl 과 같은 파티션(gitignored logs/**).
 _BOOK_FILENAME = "shadow_book.json"
 
+# F2 슬라이스 ③-a: shadow 포지션 정체성 = (symbol, strategy_id) 복합키. book 3딕셔너리(positions/
+# pending_limits/plans)는 이 복합키 문자열로 재키잉된다 — 한 종목이 서로 다른 setup(전략)으로 별개
+# 트레이드를 갖는 후속 배관(watcher 복수 순회·공존 개방)의 substrate. **거동은 byte-identical**: dedup 은
+# 여전히 symbol 단위(``has_symbol``)라 같은 종목 2번째 setup 은 차단(공존 개방은 다음 슬라이스). 오늘은
+# symbol 당 최대 1 setup 이므로 (symbol, strategy_id) ↔ symbol 이 1:1(``_pos_key_for_symbol`` 이 유일 키 해석).
+# 구분자 '|' 는 KR 6자리 종목코드(숫자)·US 종목(영숫자)·strategy_id(``S\d+_\w+``) 어디에도 없어 무충돌.
+_POSITION_KEY_SEP = "|"
+
+
+def make_position_key(symbol: str, strategy_id: str) -> str:
+    """(symbol, strategy_id) → book 복합키 문자열. strategy_id 는 non-empty 보장(호출부 게이트 =
+    좀비 차단·strategy None 포지션은 진입 거부). JSON 키로 그대로 직렬화(tuple↔str 인코딩 불요)."""
+    return f"{symbol}{_POSITION_KEY_SEP}{strategy_id}"
+
+
+def split_position_key(key: str) -> tuple[str, str]:
+    """복합키 → (symbol, strategy_id). 첫 '|' 로 분할 — strategy_id 는 밑줄(``S02_vwap_reclaim``)을
+    포함할 수 있으나 '|' 는 없으므로 symbol(구분자 이전)은 정확 복원. 구분자 부재(구 symbol-단독 키
+    복원 경로가 아닌 오염값)면 strategy_id 빈 문자열(호출부가 판별)."""
+    sym, sep, strat = key.partition(_POSITION_KEY_SEP)
+    return (sym, strat) if sep else (key, "")
+
+
+def _symbol_of(key: str) -> str:
+    """복합키에서 symbol 축만 추출(dedup·라우팅용). 구분자 부재면 key 자체가 symbol(방어)."""
+    return key.partition(_POSITION_KEY_SEP)[0]
+
+
+def _restore_composite_key(symbol: str, provenance: dict[str, object]) -> str | None:
+    """복원된 pending/plan 의 provenance 에서 (symbol, strategy_id) 복합키를 재구성. strategy 해석은
+    ``_open`` 과 **동일 SSOT**(prov["primary_playbook"] 우선·부재 시 allowed_playbooks[0] fallback →
+    resolve_strategy)라 leg1 체결 position 의 복합키와 정확 일치. strategy None(구 오염·좀비) = None
+    (호출부가 honest skip). import 은 함수 상단이 아닌 모듈-레벨(``resolve_strategy``·이미 import됨)."""
+    _pbs = provenance.get("allowed_playbooks") or []
+    _primary = provenance.get("primary_playbook") or (str(_pbs[0]) if _pbs else None)  # type: ignore[index]
+    _spec = resolve_strategy(str(_primary)) if _primary else None
+    if _spec is None:
+        return None
+    return make_position_key(symbol, _spec.strategy_id)
+
 # 반사실 사이징 기본 R 예산(원). nominal fixed-R = floor(budget / per_share_risk) — risk_sizer 핵심식
 # (risk_sizer.py:13)을 equity/tier/cap 없이 재현(shadow 는 실 계좌 자본 없음). cohort 지표는 R-multiple
 # 기반(qty-독립·scale-invariant·trade_journal_cohort.py:72)이라 nominal 값은 측정 노브일 뿐 edge 에 무영향.
@@ -490,11 +530,12 @@ class ShadowBook:
         # 동결과 대칭). None=미확정(다음 게이트 평가 시 동결). 날 롤오버(_rotate_partition)에 None 리셋.
         # D7 영속(같은 날 재시작 시 분모 유지). realized_today_date 에 종속(별도 date 필드 불요).
         self._session_anchor_equity_krw: float | None = None
-        # symbol → 진행 중 반사실 포지션(종목당 1). 완전청산 시 제거.
+        # F2: (symbol, strategy_id) 복합키(``make_position_key``) → 진행 중 반사실 포지션. 완전청산 시 제거.
+        # dedup 은 여전히 symbol 단위(``has_symbol``·오늘 종목당 1) — 복합키는 후속 공존 개방의 substrate.
         self.positions: dict[str, ShadowPosition] = {}
-        # symbol → 무장된(미체결) 반사실 PULLBACK_LIMIT resting 주문(종목당 1). 체결/reap 시 제거.
+        # F2: 복합키 → 무장된(미체결) 반사실 PULLBACK_LIMIT resting 주문. 체결/reap 시 제거.
         self.pending_limits: dict[str, PendingLimit] = {}
-        # symbol → 진행 중 D3 사다리(종목당 1). plan 이 있으면 그 심볼의 단일 pending 경로 비활성.
+        # F2: 복합키 → 진행 중 D3 사다리. plan 이 있으면 그 심볼의 단일 pending 경로 비활성(has_symbol dedup).
         self.plans: dict[str, ShadowPlan] = {}
         self._entry_seq = 0  # 결정론 trade_id 카운터(wall-clock/random 금지)
         self._plan_seq = 0   # 결정론 plan_id 카운터
@@ -502,14 +543,60 @@ class ShadowBook:
         self._book_path = Path(log_dir) / _BOOK_FILENAME
         self._restore()
 
+    # ------------------------------------------------------------------ F2: symbol ↔ 복합키 해석
+    def has_symbol(self, symbol: str) -> bool:
+        """symbol-단위 dedup: 이 종목이 이미 book(포지션·무장 resting·진행 사다리 어느 하나)에 있나.
+        F2 재키잉 후에도 dedup 은 여전히 symbol 단위(같은 종목 2번째 setup 차단 = 거동 byte-identical·
+        공존 개방은 다음 슬라이스). 복합키에서 symbol 축을 추출해 판정."""
+        return (
+            self._pos_key_for_symbol(symbol) is not None
+            or self._pending_key_for_symbol(symbol) is not None
+            or self._plan_key_for_symbol(symbol) is not None
+        )
+
+    def _pos_key_for_symbol(self, symbol: str) -> str | None:
+        """이 symbol 의 진행 포지션 복합키(오늘 종목당 1이라 유일). 없으면 None. 공존 개방 이전엔
+        symbol↔key 1:1 이므로 첫 매치 반환이 정확(dedup 이 2번째를 차단)."""
+        for key in self.positions:
+            if _symbol_of(key) == symbol:
+                return key
+        return None
+
+    def _pending_key_for_symbol(self, symbol: str) -> str | None:
+        """이 symbol 의 무장 resting-limit 복합키(유일). 없으면 None."""
+        for key in self.pending_limits:
+            if _symbol_of(key) == symbol:
+                return key
+        return None
+
+    def _plan_key_for_symbol(self, symbol: str) -> str | None:
+        """이 symbol 의 진행 사다리 복합키(유일). 없으면 None."""
+        for key in self.plans:
+            if _symbol_of(key) == symbol:
+                return key
+        return None
+
+    def open_symbols(self) -> list[str]:
+        """진행 포지션의 bare symbol 목록(observe_loop 폴/라우팅용·복합키 아님·순서 보존)."""
+        return [_symbol_of(k) for k in self.positions]
+
+    def pending_symbols(self) -> list[str]:
+        """무장 resting-limit 의 bare symbol 목록(observe_loop 폴/라우팅용)."""
+        return [_symbol_of(k) for k in self.pending_limits]
+
+    def plan_symbols(self) -> list[str]:
+        """진행 사다리의 bare symbol 목록(observe_loop 폴/라우팅용)."""
+        return [_symbol_of(k) for k in self.plans]
+
     # ------------------------------------------------------------------ 진입
     def _committed(self) -> int:
         """현재 점유 슬롯 = 보유 포지션 + 무장된 resting limit + 진행 중 사다리(in-flight 약정). order_loop
         MAX_POSITIONS committed_open(managed + in-flight open BUY, order_loop.py:2924) 미러 — resting
         limit·사다리(미체결 leg 가 곧 in-flight open BUY)도 슬롯을 약정한다. plan 은 leg1 체결 후에도
-        positions 와 별 dict 이므로(사다리 진행 중 = plans[sym] 존재) 종목당 이중계상 방지: positions 에
-        있으면(=사다리가 이미 포지션화) plan 은 슬롯 재계상하지 않는다."""
-        plan_only = sum(1 for sym in self.plans if sym not in self.positions)
+        positions 와 별 dict 이므로(사다리 진행 중 = plans[key] 존재) 종목당 이중계상 방지: positions 에
+        같은 복합키가 있으면(=사다리가 이미 포지션화, leg1 체결 시 동일 (sym, strat) 키로 _open) plan 은
+        슬롯 재계상하지 않는다."""
+        plan_only = sum(1 for key in self.plans if key not in self.positions)
         return len(self.positions) + len(self.pending_limits) + plan_only
 
     def _unrealized_mark_krw(self) -> float:
@@ -729,13 +816,9 @@ class ShadowBook:
                 risk_multiplier=risk_multiplier, conviction=conviction, structure_stop=structure_stop,
             )
         sym = candidate.symbol
-        # plans[sym] 존재 = 이 심볼이 D3 사다리 경로 → 단일 진입/pending 경로 비활성(종목당 1 경로).
-        if (
-            not would_trigger
-            or sym in self.positions
-            or sym in self.pending_limits
-            or sym in self.plans
-        ):
+        # F2: dedup 은 symbol 단위(has_symbol) — 이 심볼이 이미 book(포지션·무장 resting·사다리)에 있으면
+        # 진입 거부(종목당 1 경로·거동 byte-identical·공존 개방은 다음 슬라이스).
+        if not would_trigger or self.has_symbol(sym):
             return False
         # MAX_POSITIONS parity (RiskEngine._chk_max_positions·portfolio_gates.max_positions_reached):
         # a full book (positions + in-flight resting limits) hard-blocks a NEW symbol — the
@@ -889,7 +972,7 @@ class ShadowBook:
         cap 만점(committed) / stop 산출 실패(sizer no_entry 또는 scenario_stop 부재·anchor<=stop) / qty<1.
         """
         sym = candidate.symbol
-        if sym in self.positions or sym in self.pending_limits or sym in self.plans:
+        if self.has_symbol(sym):  # F2: symbol-단위 dedup(consider_entry 동형)
             return False
         if max_positions_reached(self._committed(), self._max_positions):
             return False
@@ -905,7 +988,8 @@ class ShadowBook:
         # 거부 *시점*이 live(제출 시점 거부, R1)와 비대칭이라 committed cap 을 헛점유한다. 여기서 선차단.
         _pbs = candidate.allowed_playbooks
         _arm_primary = select_primary_playbook(_pbs, style=candidate.style)
-        if (resolve_strategy(_arm_primary) if _arm_primary else None) is None:
+        _arm_spec = resolve_strategy(_arm_primary) if _arm_primary else None
+        if _arm_spec is None:
             log.info(
                 "shadow_arm_reject_no_strategy",
                 extra={"symbol": sym, "playbooks": [str(p) for p in _pbs]},
@@ -950,7 +1034,9 @@ class ShadowBook:
                  "daily_atr": atr}  # M-2 트레일 Chandelier 앵커(진입 동결·pending D7 왕복 보존)
         if conviction is not None:
             _prov["conviction"] = dict(conviction)
-        self.pending_limits[sym] = PendingLimit(
+        # F2: (symbol, strategy_id) 복합키. 체결(consider_pending)·reap 은 pending_key_for_symbol 로 유일
+        # 해석(오늘 종목당 1). 체결 시 _open 이 같은 (sym, strategy) 로 position 을 열어 committed 불변.
+        self.pending_limits[make_position_key(sym, _arm_spec.strategy_id)] = PendingLimit(
             symbol=sym,
             limit_price=anchor,
             stop=float(stop),
@@ -986,9 +1072,11 @@ class ShadowBook:
         reap(stale·volume)은 평가**(영구 가격결손[상폐] pending 이 슬롯을 영원히 점유하지 않게). submitted_at 손상/미래
         (clock-skew)로 decide_stale_timeout 이 raise 하면 그 pending 은 corrupt 로 간주해 reap(self-heal)."""
         self._rotate_partition(now)  # D4: 체결 emit 이 이 패스의 KST trading_date 파티션에 닿게
-        pl = self.pending_limits.get(symbol)
-        if pl is None:
+        # F2: symbol → 유일 무장 resting-limit 복합키(오늘 종목당 1). 없으면 no-op.
+        key = self._pending_key_for_symbol(symbol)
+        if key is None:
             return
+        pl = self.pending_limits[key]
         # 1) stale reap (가격 무관). submitted_at 손상/미래(clock-skew)면 decide_stale_timeout 이 ValueError →
         #    그 pending 을 corrupt 로 reap(self-heal: 재시작·매 패스마다 같은 raise 로 shadow step 전체를 막지 않게).
         try:
@@ -1008,7 +1096,7 @@ class ShadowBook:
             if vol.should_reap:
                 stale_reap, trig = True, vol.trigger or ReapTrigger.VOLUME_GONE
         if stale_reap:
-            del self.pending_limits[symbol]
+            del self.pending_limits[key]
             log.info("shadow_limit_reaped", extra={"symbol": symbol, "trigger": str(trig)})
             self._persist()
             return
@@ -1022,7 +1110,7 @@ class ShadowBook:
             and snapshot.has_finite_price()
             and snapshot.price <= pl.limit_price
         ):
-            del self.pending_limits[symbol]
+            del self.pending_limits[key]
             # LIMIT 체결 = 앵커(slippage 0·내가 가격을 정함). MARKET 진입과 달리 불리 체결 없음.
             self._open(pl.provenance, entry_price=pl.limit_price, stop=pl.stop, qty=pl.qty, now=now)
             return
@@ -1047,7 +1135,7 @@ class ShadowBook:
         zone_hi>zone_lo. plan_stop = zone_lo - structure_buffer_atrxATR(D0 동일 버퍼). budget = 1R
         (nominal risk_budget_krw). equity = nominal(sizer 미주입이면 None → 사다리 inert·False)."""
         sym = candidate.symbol
-        if sym in self.positions or sym in self.pending_limits or sym in self.plans:
+        if self.has_symbol(sym):  # F2: symbol-단위 dedup(consider_entry 동형)
             return False
         # MAX_POSITIONS parity (RiskEngine._chk_max_positions·portfolio_gates.max_positions_reached·
         # consider_entry/consider_arm_limit 동형): a full book (positions + in-flight resting limits +
@@ -1117,7 +1205,7 @@ class ShadowBook:
         if not candidate_is_breakout(candidate):
             return False
         sym = candidate.symbol
-        if sym in self.positions or sym in self.pending_limits or sym in self.plans:
+        if self.has_symbol(sym):  # F2: symbol-단위 dedup(consider_entry 동형)
             return False
         if max_positions_reached(self._committed(), self._max_positions):
             return False
@@ -1204,7 +1292,14 @@ class ShadowBook:
         prov["daily_atr"] = atr  # M-2 트레일 Chandelier 앵커(leg1 _open 이 스탬프·plan prov D7 왕복 보존)
         if conviction is not None:
             prov["conviction"] = dict(conviction)
-        self.plans[sym] = ShadowPlan(
+        # F2: (symbol, strategy_id) 복합키. 두 caller 가 이미 resolve_strategy(primary) 비-None 을 검증
+        # (좀비 차단) → 여기서 strategy_id 로 키잉. leg1 체결(_open)은 같은 prov(primary_playbook) 로
+        # 동일 (sym, strategy) 복합키의 position 을 열어 _committed 이중계상 방지(plan_key ∈ positions).
+        _plan_spec = resolve_strategy(primary)
+        if _plan_spec is None:  # caller 게이트가 보장(방어적 honest 폴백 — 좀비 사다리 생성 차단)
+            log.warning("shadow_plan_no_strategy", extra={"symbol": sym, "primary": str(primary)})
+            return False
+        self.plans[make_position_key(sym, _plan_spec.strategy_id)] = ShadowPlan(
             plan=tranche, provenance=prov, submitted_at=now.isoformat(),
             zone_hi=track_hi, zone_lo=track_lo,
         )
@@ -1240,24 +1335,27 @@ class ShadowBook:
         앞당김(전부 AND): leg1 filled ∧ leg2 pending ∧ INITIAL_RISK ∧ p∈(leg2,leg1) ∧ zone 50% 침투
         후 ∧ 2연속 상승 ∧ rvol>=early_rvol_min → p 체결(qty 재계산·<1주 skip)."""
         self._rotate_partition(now)
-        sp_plan = self.plans.get(symbol)
-        if sp_plan is None:
+        # F2: 사다리 복합키(오늘 종목당 1). plan 과 그 leg1 체결 position 은 같은 (sym, strategy) 복합키를
+        # 공유(_open 이 plan prov 의 primary_playbook 로 동일 strategy 해석) → 이 key 로 양 dict 를 조회.
+        key = self._plan_key_for_symbol(symbol)
+        if key is None:
             return
+        sp_plan = self.plans[key]
         plan = sp_plan.plan
         # 1) leg1 체결 후 포지션이 사라졌으면(전량청산: stop/tp/eod/anticipatory) 사다리도 소멸(reap ①).
-        if sp_plan.trade_id is not None and symbol not in self.positions:
-            del self.plans[symbol]
+        if sp_plan.trade_id is not None and key not in self.positions:
+            del self.plans[key]
             self._persist()
             return
         # 2) pending leg 0(전부 체결 완료) — 사다리 종료(이후 관리는 positions).
         if not plan.pending_legs():
-            del self.plans[symbol]
+            del self.plans[key]
             self._persist()
             return
         # 3) state 가 INITIAL_RISK 이탈(TP1 등 stop 상향/부분익절) → 미체결 leg2 소멸(reap ②).
-        pos_sp = self.positions.get(symbol)
+        pos_sp = self.positions.get(key)
         if pos_sp is not None and pos_sp.position.state is not PositionState.INITIAL_RISK:
-            self._cancel_pending_legs(symbol)
+            self._cancel_pending_legs(key)
             return
         # 4) stale horizon(미체결 leg timeout·가격 무관·submitted_at 기준). 손상/미래 submitted_at → reap.
         try:
@@ -1269,7 +1367,7 @@ class ShadowBook:
         except (ValueError, TypeError):
             stale_reap = True
         if stale_reap:
-            self._cancel_pending_legs(symbol)
+            self._cancel_pending_legs(key)
             return
         # 4b) VOLUME_GONE reap (S0D X-4·rvol=priced 틱만 산출, blind 틱=None→no-reap fail-open·미체결 leg 취소·편향 없음). 셋업 rvol 이 floor 미만으로
         #    건조(돌파 동력 소실) → 미체결 leg 소멸(leg1 체결분 position 은 positions 에서 관리 지속).
@@ -1277,7 +1375,7 @@ class ShadowBook:
         #    편향으로 여기 비적용(consider_pending 동일 규약·종가 확정판 M-8 귀속).
         if decide_volume_gone(rvol=raw_rvol, rvol_floor=self._reap_params.rvol_floor).should_reap:
             log.info("shadow_plan_reaped", extra={"symbol": symbol, "trigger": str(ReapTrigger.VOLUME_GONE)})
-            self._cancel_pending_legs(symbol)
+            self._cancel_pending_legs(key)
             return
         # 5) blind(가격 결손) — 다음 priced 패스(보류).
         if snapshot is None or not snapshot.has_finite_price():
@@ -1291,16 +1389,16 @@ class ShadowBook:
         # leg1(zone_hi) resting 체결: 관측가가 leg1 로 풀백(price<=leg1) → leg1 가에 체결(_fill_leg → _open ·
         # position 생성). gap-through(price<=leg2<=leg1)면 이 패스에서 leg2 도 이어서 체결(fill-through 아래).
         if leg1.status is TrancheStatus.PENDING and price <= leg1.trigger_price:
-            self._fill_leg(symbol, leg1.tranche_id, snapshot=snapshot, now=now)
+            self._fill_leg(key, leg1.tranche_id, snapshot=snapshot, now=now)
             # leg1 체결 후 앞당김 추적 시작(이 관측가 = leg1 이후 최저·직전가 기준).
-            if symbol in self.plans:
-                self.plans[symbol].min_price_since_leg1 = price
-                self.plans[symbol].prev_price = price
-            self._maybe_close_plan(symbol)
+            if key in self.plans:
+                self.plans[key].min_price_since_leg1 = price
+                self.plans[key].prev_price = price
+            self._maybe_close_plan(key)
             self._persist()
         # leg1 미체결(price>leg1)이면 leg2/앞당김/invalidation 평가 없음(순서·정상 pullback 진행 보존).
         # _fill_leg 이 sp_plan.plan 을 with_status 로 교체하므로 fresh 상태로 재판정(stale plan 참조 금지).
-        sp_plan = self.plans.get(symbol)
+        sp_plan = self.plans.get(key)
         if sp_plan is None or sp_plan.plan.legs[0].status is TrancheStatus.PENDING:
             return
         # 여기부터 leg1 filled(이 패스 체결 포함)·leg2 여부는 아래에서 판정. 앞당김 추적(최저 관측가·
@@ -1315,8 +1413,8 @@ class ShadowBook:
         # → leg2 가에 체결(canonical resting·slippage 0). gap-through 로 진입한 포지션의 stop-out 은 다음
         # consider_manage 패스가 기록(손실 삭제 아님·아래 invalidation reap 은 체결 후 잔여에만).
         if leg2.status is TrancheStatus.PENDING and price <= leg2.trigger_price:
-            self._fill_leg(symbol, leg2.tranche_id, snapshot=snapshot, now=now)
-            self._maybe_close_plan(symbol)
+            self._fill_leg(key, leg2.tranche_id, snapshot=snapshot, now=now)
+            self._maybe_close_plan(key)
             sp_plan.prev_price, sp_plan.prev_up = price, up
             self._persist()
             return
@@ -1324,7 +1422,7 @@ class ShadowBook:
         #    (build_tranche_plan 불변식)이므로 price<=plan_stop 이면 위 fill-through 가 모든 pending leg 을
         #    이미 체결(→return)했다 = 이 가드는 불변식 붕괴 시에만 닿는 defense-in-depth(잔여 미체결 소멸).
         if price <= plan.plan_stop:
-            self._cancel_pending_legs(symbol)
+            self._cancel_pending_legs(key)
             return
         # 2차 앞당김(전부 AND): p∈(leg2,leg1) ∧ zone 50% 침투 후 ∧ 2연속 상승 ∧ rvol>=min. qty_early 재계산·
         # <1주면 skip(pending 유지). 불변식 3종(1R·내림차순·비증가)은 _fill_leg_early 가 강제.
@@ -1338,30 +1436,31 @@ class ShadowBook:
             and math.isfinite(raw_rvol)
             and raw_rvol >= self._ladder_params.early_rvol_min
         ):
-            self._fill_leg_early(symbol, leg2.tranche_id, price=price, snapshot=snapshot, now=now)
-            self._maybe_close_plan(symbol)
+            self._fill_leg_early(key, leg2.tranche_id, price=price, snapshot=snapshot, now=now)
+            self._maybe_close_plan(key)
         sp_plan.prev_price, sp_plan.prev_up = price, up
         self._persist()
 
-    def _cancel_pending_legs(self, symbol: str) -> None:
-        """사다리 미체결 leg 전부 취소(reap). leg1 이 이미 체결됐다면 그 포지션은 positions 에 남아 관리
-        지속(사다리 dict 만 제거 — 미체결 leg 소멸). leg1 미체결(계획만·이론상 없음)이면 통째 소멸."""
-        del self.plans[symbol]
+    def _cancel_pending_legs(self, key: str) -> None:
+        """사다리 미체결 leg 전부 취소(reap). ``key`` = plan 복합키(F2). leg1 이 이미 체결됐다면 그 포지션은
+        positions 에 남아 관리 지속(사다리 dict 만 제거 — 미체결 leg 소멸). leg1 미체결(계획만·이론상 없음)이면 통째 소멸."""
+        del self.plans[key]
         self._persist()
 
-    def _maybe_close_plan(self, symbol: str) -> None:
-        """모든 leg 체결 완료 시 사다리 dict 종료(이후 관리는 positions)."""
-        sp_plan = self.plans.get(symbol)
+    def _maybe_close_plan(self, key: str) -> None:
+        """모든 leg 체결 완료 시 사다리 dict 종료(이후 관리는 positions). ``key`` = plan 복합키(F2)."""
+        sp_plan = self.plans.get(key)
         if sp_plan is not None and not sp_plan.plan.pending_legs():
-            del self.plans[symbol]
+            del self.plans[key]
 
     def _fill_leg(
-        self, symbol: str, tranche_id: int, *, snapshot: PriceSnapshot, now: datetime,
+        self, key: str, tranche_id: int, *, snapshot: PriceSnapshot, now: datetime,
     ) -> None:
-        """계획가(leg trigger_price)에 leg 체결. leg1 = _open 으로 position 생성(trade_id 배정). leg2 =
-        기존 position rebuild(가중평균 entry·per_share_risk 재산·raise-only stop·같은 trade_id ENTRY FILL).
+        """계획가(leg trigger_price)에 leg 체결. ``key`` = plan 복합키(F2 — plan/position 공유 키). leg1 =
+        _open 으로 position 생성(trade_id 배정·같은 (sym, strategy) 복합키). leg2 = 기존 position rebuild
+        (가중평균 entry·per_share_risk 재산·raise-only stop·같은 trade_id ENTRY FILL).
         leg 가격 = trigger_price(canonical resting·slippage 0·내가 가격을 정함)."""
-        sp_plan = self.plans[symbol]
+        sp_plan = self.plans[key]
         plan = sp_plan.plan
         leg = next(x for x in plan.legs if x.tranche_id == tranche_id)
         # ENTRY_SNAPSHOT.target_qty = 계획 총량(leg1 qty 아님·IMPL_SPEC 확인포인트). SNAPSHOT 은 leg1
@@ -1369,27 +1468,28 @@ class ShadowBook:
         sp_plan.provenance["plan_target_qty"] = plan.total_qty()
         sp_plan.plan = plan.with_status(tranche_id, TrancheStatus.FILLED)
         if sp_plan.trade_id is None:
-            # leg1: 신규 포지션. _open 이 trade_id 배정·ENTRY_SNAPSHOT/FILL emit·book 등록.
+            # leg1: 신규 포지션. _open 이 trade_id 배정·ENTRY_SNAPSHOT/FILL emit·book 등록(plan prov 의
+            # primary_playbook 으로 동일 (sym, strategy) 복합키 = plan key). key 로 조회해 trade_id 페어링.
             opened = self._open(
                 sp_plan.provenance, entry_price=leg.trigger_price, stop=plan.plan_stop,
                 qty=leg.qty, now=now,
             )
-            if opened and symbol in self.positions:
-                sp_plan.trade_id = self.positions[symbol].trade_id
+            if opened and key in self.positions:
+                sp_plan.trade_id = self.positions[key].trade_id
             else:  # 진입 거부(계약 위반 등) → 사다리 무산(honest)
-                del self.plans[symbol]
+                del self.plans[key]
         else:
-            self._rebuild_position_on_leg(symbol, leg.trigger_price, leg.qty, now=now)
+            self._rebuild_position_on_leg(key, leg.trigger_price, leg.qty, now=now)
 
     def _fill_leg_early(
-        self, symbol: str, tranche_id: int, *, price: float, snapshot: PriceSnapshot, now: datetime,
+        self, key: str, tranche_id: int, *, price: float, snapshot: PriceSnapshot, now: datetime,
     ) -> None:
-        """2차 앞당김: leg2 를 계획가가 아닌 관측가 ``price`` 에 조기 체결. qty_early = min(qty2_planned,
-        floor(잔여리스크 / (p - plan_stop))). <1주면 skip(pending 유지). 불변식 보존: 잔여리스크 = 계획
-        총 리스크(1R) - leg1 리스크 → 총손실 ≤1R·qty_early≤qty2(잔여예산·higher price)·price<leg1(내림차순)."""
-        sp_plan = self.plans[symbol]
+        """2차 앞당김: leg2 를 계획가가 아닌 관측가 ``price`` 에 조기 체결. ``key`` = plan 복합키(F2).
+        qty_early = min(qty2_planned, floor(잔여리스크 / (p - plan_stop))). <1주면 skip(pending 유지). 불변식
+        보존: 잔여리스크 = 계획 총 리스크(1R) - leg1 리스크 → 총손실 ≤1R·qty_early≤qty2(잔여예산·higher price)·price<leg1(내림차순)."""
+        sp_plan = self.plans[key]
         plan = sp_plan.plan
-        pos_sp = self.positions.get(symbol)
+        pos_sp = self.positions.get(key)
         if pos_sp is None:  # leg1 미체결이면 앞당김 불가(이론상 도달 안 함)
             return
         leg2 = next(x for x in plan.legs if x.tranche_id == tranche_id)
@@ -1404,15 +1504,15 @@ class ShadowBook:
             return  # 잔여예산으로 1주도 못 삼 → 앞당김 무산(leg2 pending 유지)
         # leg2 를 조기 체결로 마킹(FILLED)·qty 는 축소분(계획 qty 이하). 관측가 체결(LIMIT 개선 = slippage 0).
         sp_plan.plan = plan.with_status(tranche_id, TrancheStatus.FILLED)
-        self._rebuild_position_on_leg(symbol, price, qty_early, now=now, early=True)
+        self._rebuild_position_on_leg(key, price, qty_early, now=now, early=True)
 
     def _rebuild_position_on_leg(
-        self, symbol: str, leg_price: float, leg_qty: int, *, now: datetime, early: bool = False,
+        self, key: str, leg_price: float, leg_qty: int, *, now: datetime, early: bool = False,
     ) -> None:
-        """leg2 체결 → position rebuild(가중평균 entry·per_share_risk 재산·raise-only stop). 같은 trade_id
-        로 ENTRY FILL emit(추가 leg). initial_stop = plan_stop 불변(R 분모는 신규 평단 기준)."""
-        sp = self.positions.get(symbol)
-        sp_plan = self.plans.get(symbol)
+        """leg2 체결 → position rebuild(가중평균 entry·per_share_risk 재산·raise-only stop). ``key`` = plan/
+        position 공유 복합키(F2). 같은 trade_id 로 ENTRY FILL emit(추가 leg). initial_stop = plan_stop 불변(R 분모는 신규 평단 기준)."""
+        sp = self.positions.get(key)
+        sp_plan = self.plans.get(key)
         if sp is None or sp_plan is None:
             return
         pos = sp.position
@@ -1422,7 +1522,7 @@ class ShadowBook:
         weighted_entry = (old_entry * old_qty + leg_price * leg_qty) / new_qty
         per_share_risk = weighted_entry - plan_stop
         if per_share_risk <= 0:  # 계약 위반(이론상 plan_stop<leg2<=weighted) — skip(honest)
-            log.warning("shadow_leg_rebuild_skip", extra={"symbol": symbol, "reason": "psr<=0"})
+            log.warning("shadow_leg_rebuild_skip", extra={"symbol": pos.symbol, "reason": "psr<=0"})
             return
         ts = now.isoformat()
         # 추가 leg ENTRY FILL(같은 trade_id·leg 메타) — build_closed_trades 가 fills 누적(진입 VWAP 은
@@ -1459,12 +1559,13 @@ class ShadowBook:
                 high_water_price=max(pos.high_water_price, leg_price),
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — leg rebuild 보류·경고
-            log.warning("shadow_leg_rebuild_failed", extra={"symbol": symbol, "error": repr(exc)})
+            log.warning("shadow_leg_rebuild_failed", extra={"symbol": pos.symbol, "error": repr(exc)})
 
     def _apply_pyramid_add(
-        self, symbol: str, add_qty: int, *, price: float, now: datetime,
+        self, key: str, add_qty: int, *, price: float, now: datetime,
     ) -> None:
         """M-4 피라미딩 추가 leg 을 관측가로 체결 모델링 + Position replace(총-1R 고정 수학·raise-only stop).
+        ``key`` = position 복합키(F2·consider_manage 가 해석해 전달).
 
         진입 리스크 게이트(gross/heat/DD)를 add notional 에도 적용 — 캡 초과면 no-ADD(로그·포지션 무변).
         entry_risk_krw=0 을 전달: 피라미딩은 전체 스탑을 올려 총리스크 ≤ 최초 1R 을 유지하므로 add 가 포트
@@ -1472,7 +1573,7 @@ class ShadowBook:
         FILL(같은 trade_id·pyramid 메타)로 emit(build_closed_trades 가 진입 fills 누적·tranche leg 동형) +
         stop 상향은 STOP_MOVED. 수학은 PositionManager._maybe_pyramid 와 동일 SSOT(pyramid_new_stop) — 여기서
         재구성(decider 는 순수·집행이 실 Position 을 replace)."""
-        sp = self.positions.get(symbol)
+        sp = self.positions.get(key)
         if sp is None:
             return
         pos = sp.position
@@ -1481,7 +1582,7 @@ class ShadowBook:
         if gate is not None:
             log.info(
                 "shadow_pyramid_add_reject",
-                extra={"symbol": symbol, "reason": gate, "add_qty": add_qty, "price": price},
+                extra={"symbol": pos.symbol, "reason": gate, "add_qty": add_qty, "price": price},
             )
             return
         old_qty = pos.qty_open
@@ -1493,7 +1594,7 @@ class ShadowBook:
         new_stop = pyramid_new_stop(new_avg, total_1r, new_qty, pos.current_stop)
         per_share_risk = new_avg - new_stop
         if per_share_risk <= 0:  # 계약 위반(decider 가드가 이미 차단) — skip(honest)
-            log.warning("shadow_pyramid_add_skip", extra={"symbol": symbol, "reason": "psr<=0"})
+            log.warning("shadow_pyramid_add_skip", extra={"symbol": pos.symbol, "reason": "psr<=0"})
             return
         ts = now.isoformat()
         # add leg FILL(같은 trade_id·pyramid 메타). build_closed_trades 가 fills 누적(진입 VWAP 은
@@ -1529,7 +1630,7 @@ class ShadowBook:
                     trade_id=sp.trade_id,
                     ts=ts,
                     payload={
-                        "symbol": symbol, "new_stop": new_stop, "prev_stop": pos.current_stop,
+                        "symbol": pos.symbol, "new_stop": new_stop, "prev_stop": pos.current_stop,
                         "action": PositionAction.ADD.value, "reason": "pyramid_add",
                     },
                 )
@@ -1559,7 +1660,7 @@ class ShadowBook:
                 ),
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 보류·경고
-            log.warning("shadow_pyramid_add_failed", extra={"symbol": symbol, "error": repr(exc)})
+            log.warning("shadow_pyramid_add_failed", extra={"symbol": pos.symbol, "error": repr(exc)})
 
     def _open(
         self,
@@ -1646,7 +1747,12 @@ class ShadowBook:
                 payload=snap_ev.to_dict(),
             )
         )
-        self.positions[sym] = ShadowPosition(position=pos, trade_id=trade_id, entry_decision_ts=ts)
+        # F2: (symbol, strategy_id) 복합키로 등록. _strat 은 위 게이트가 non-None 보장. plan/pending 체결
+        # 경로도 같은 prov(primary_playbook)로 이 _open 을 타므로 동일 복합키 → 사다리 plan_key ∈ positions
+        # 불변식(committed 이중계상 방지) 성립.
+        self.positions[make_position_key(sym, _strat.strategy_id)] = ShadowPosition(
+            position=pos, trade_id=trade_id, entry_decision_ts=ts
+        )
         self._persist()  # D7: 진입 즉시 durable(재시작/overnight 페어링)
         return True
 
@@ -1737,10 +1843,12 @@ class ShadowBook:
     def _persist(self) -> None:
         """진행 중 book 을 counterfactual 파티션에 atomic 저장. fail-soft(저장 실패가 관찰/반사실을 죽이지 않음)."""
         try:
+            # F2: JSON 키 = (symbol, strategy_id) 복합키(``make_position_key``·dict 키 그대로). version 2 =
+            # 복합키 포맷 마커(구 version 1 = symbol-단독 키 — _restore 가 구분자 유무로 하위호환 복원).
             payload = {
-                "version": 1,
+                "version": 2,
                 "positions": {
-                    sym: {
+                    key: {
                         "position": self._serialize_position(sp.position),
                         "trade_id": sp.trade_id,
                         "entry_decision_ts": sp.entry_decision_ts,
@@ -1757,11 +1865,11 @@ class ShadowBook:
                             list(sp.news_exit_pending) if sp.news_exit_pending is not None else None
                         ),
                     }
-                    for sym, sp in self.positions.items()
+                    for key, sp in self.positions.items()
                 },
                 # 무장된(미체결) resting limit 도 영속 → 재시작/overnight 생존(체결되거나 stale-reap 될 때까지).
                 "pending_limits": {
-                    sym: {
+                    key: {
                         "symbol": pl.symbol,
                         "limit_price": pl.limit_price,
                         "stop": pl.stop,
@@ -1770,11 +1878,11 @@ class ShadowBook:
                         "submitted_at": pl.submitted_at,
                         "provenance": pl.provenance,
                     }
-                    for sym, pl in self.pending_limits.items()
+                    for key, pl in self.pending_limits.items()
                 },
                 # D3: 진행 중 사다리도 영속 → 재시작/overnight 왕복(미체결 leg·앞당김 추적 보존).
                 "plans": {
-                    sym: {
+                    key: {
                         "plan": sp_plan.plan.to_dict(),
                         "provenance": sp_plan.provenance,
                         "submitted_at": sp_plan.submitted_at,
@@ -1785,7 +1893,7 @@ class ShadowBook:
                         "prev_price": sp_plan.prev_price,
                         "prev_up": sp_plan.prev_up,
                     }
-                    for sym, sp_plan in self.plans.items()
+                    for key, sp_plan in self.plans.items()
                 },
                 # P0-1: 게이트 회계 영속(재시작 후에도 daily/DD 가 이어짐 — 없으면 재시작=한도 리셋 구멍).
                 "equity": {
@@ -1866,7 +1974,11 @@ class ShadowBook:
                         # 만든다 → 수집만 하고 _restore 말미에 일괄 실행.
                         _evict_queue.append((str(sym), _evict_sp, _evict_price))
                         continue
-                    self.positions[str(sym)] = ShadowPosition(
+                    # F2 하위호환: 복합키를 **복원된 position(symbol, strategy_id)에서 재구성** — JSON 키가
+                    # 신 복합키(version 2)이든 구 symbol-단독 키(version 1)이든 무손실 복원(strategy_id 는
+                    # position 필드에 이미 각인, strategy None 은 위 evict). 이로써 구 book 이 신 키잉으로 무손실 승계.
+                    _pos_key = make_position_key(pos.symbol, pos.strategy_id)
+                    self.positions[_pos_key] = ShadowPosition(
                         position=pos,
                         trade_id=str(rec["trade_id"]),
                         entry_decision_ts=str(rec["entry_decision_ts"]),
@@ -1902,8 +2014,16 @@ class ShadowBook:
                     prov = rec["provenance"]
                     if not isinstance(prov, dict):
                         continue
-                    self.pending_limits[str(sym)] = PendingLimit(
-                        symbol=str(rec["symbol"]),
+                    _pl_sym = str(rec["symbol"])
+                    # F2 하위호환: pending 복합키는 provenance 의 동결 primary_playbook 에서 strategy_id
+                    # 재구성(ARM 경로가 이 값으로 키잉했던 것과 동형). strategy None(구 오염) = honest skip
+                    # (좀비 pending 이 복합키 없이 슬롯 점유하는 것 차단 — ARM 게이트 동형).
+                    _pl_key = _restore_composite_key(_pl_sym, prov)
+                    if _pl_key is None:
+                        log.warning("shadow_book_restore_pending_no_strategy", extra={"symbol": _pl_sym})
+                        continue
+                    self.pending_limits[_pl_key] = PendingLimit(
+                        symbol=_pl_sym,
                         limit_price=float(rec["limit_price"]),  # type: ignore[arg-type]
                         stop=float(rec["stop"]),  # type: ignore[arg-type]
                         per_share_risk=float(rec["per_share_risk"]),  # type: ignore[arg-type]
@@ -1931,8 +2051,16 @@ class ShadowBook:
                     _mp = rec.get("min_price_since_leg1")
                     _pp = rec.get("prev_price")
                     _tid = rec.get("trade_id")
-                    self.plans[str(sym)] = ShadowPlan(
-                        plan=TranchePlan.from_dict(rec["plan"]),  # type: ignore[arg-type]
+                    _plan = TranchePlan.from_dict(rec["plan"])  # type: ignore[arg-type]
+                    # F2 하위호환: plan 복합키는 plan.symbol + provenance primary_playbook strategy_id 에서
+                    # 재구성(_finalize_ladder_plan 이 키잉했던 것과 동형·leg1 체결 position 과 공유 키). strategy
+                    # None(구 오염) = honest skip(좀비 사다리 차단).
+                    _plan_key = _restore_composite_key(_plan.symbol, prov)
+                    if _plan_key is None:
+                        log.warning("shadow_book_restore_plan_no_strategy", extra={"symbol": _plan.symbol})
+                        continue
+                    self.plans[_plan_key] = ShadowPlan(
+                        plan=_plan,
                         provenance=dict(prov),
                         submitted_at=str(rec["submitted_at"]),
                         zone_hi=float(rec["zone_hi"]),  # type: ignore[arg-type]
@@ -1978,10 +2106,12 @@ class ShadowBook:
                 log.warning("shadow_book_restore_equity_skip", extra={"error": repr(exc)})
         # R4-a 검수 S2: evict 일괄 실행 — 전체 복원(positions·pending·plans·equity) 완료 후라
         # ①accrue 가 복원된 게이트 회계 위에 가산되고 ②_force_full_exit 내부 _persist 가 완전-복원
-        # book 을 쓴다. _force_full_exit 은 self.positions[symbol] 을 요구·청산 후 pop(book 잔존 0
-        # 불변식). now = boot 시각(관측 tick 부재·trade_events writer 는 boot 날짜 파티션 바인딩).
-        # snapshot 부재 → slippage flat(blind·강제 evict 는 라이브 호가 없음). finally 로 좀비 잔존
-        # 차단(emit 도중 예외가 나도 book 에 evict 대상이 남지 않게 = 만석 좀비 재발 방지).
+        # book 을 쓴다. F2: evict 대상은 strategy_id=None 이라 복합키 구성 불가 → **bare symbol 을 임시
+        # 키**로 삽입하고 같은 키로 _force_full_exit(key=_ev_sym)·pop(book 잔존 0 불변식). 정상 포지션
+        # 복합키와 네임스페이스 충돌 없음(evict 는 즉시 삽입·청산·pop 하는 자기완결 임시 키). now = boot
+        # 시각(관측 tick 부재·trade_events writer 는 boot 날짜 파티션 바인딩). snapshot 부재 → slippage
+        # flat(blind·강제 evict 는 라이브 호가 없음). finally 로 좀비 잔존 차단(emit 도중 예외가 나도
+        # book 에 evict 대상이 남지 않게 = 만석 좀비 재발 방지).
         for _ev_sym, _ev_sp, _ev_price in _evict_queue:
             self.positions[_ev_sym] = _ev_sp
             try:
@@ -2009,9 +2139,12 @@ class ShadowBook:
         PARTIAL 이 잔량을 비운 경우 둘 다 포착).
         """
         self._rotate_partition(now)  # D4: trade_events 를 이 패스의 KST trading_date 파티션으로 회전
-        sp = self.positions.get(symbol)
-        if sp is None:
+        # F2: symbol → 유일 position 복합키(오늘 종목당 1). 없으면 no-op. 이후 book 조회/삭제는 key,
+        # 측정 payload 의 "symbol"·로그는 bare symbol(측정 스키마 불변).
+        key = self._pos_key_for_symbol(symbol)
+        if key is None:
             return
+        sp = self.positions[key]
         pos = sp.position  # 적용 前 스냅샷(map_exit_reason 은 이 current/initial stop 으로 사유 분류)
         price = snapshot.price
         # 2.6-② stale-protection: priced 틱 = blind 카운터 리셋 + 마지막 관측가 갱신(danger-zone 판정·flatten 가격).
@@ -2037,7 +2170,7 @@ class ShadowBook:
         #    적용(_entry_risk_gate_blocked·기존 진입 사이트와 동일 소스) — 캡 초과면 no-ADD(로그). ADD 는 EXIT/
         #    청산 경로와 배타(decider 가 stop/giveback/TP/trail 미발화 시에만 제안) → 여기서 처리 후 return.
         if result.action is PositionAction.ADD and result.add_qty >= 1:
-            self._apply_pyramid_add(symbol, result.add_qty, price=price, now=now)
+            self._apply_pyramid_add(key, result.add_qty, price=price, now=now)
             self._persist()
             return
 
@@ -2117,7 +2250,7 @@ class ShadowBook:
                     payload=outcome.to_dict(),
                 )
             )
-            del self.positions[symbol]
+            del self.positions[key]
         else:
             # M-9 부분 손절(partial_risk_cut) 1회 한정: 축소 leg 체결 후 risk_cut_done=True 로 재구성 →
             # 다음 틱부터 이 포지션은 재발동 안 함(집행층 책임). 다른 reason 은 risk_cut_done 보존(불변).
@@ -2143,9 +2276,10 @@ class ShadowBook:
         부재)은 held(order_loop 도 alert-only·강제청산 안 함) — far-from-stop blind 의 영구 OPEN 은 order_loop 과 동일.
 
         priced 틱이 오면 consider_manage 가 staleness=0·last_seen_price 갱신(여기 카운터는 리셋됨)."""
-        sp = self.positions.get(symbol)
-        if sp is None:
+        key = self._pos_key_for_symbol(symbol)  # F2: symbol → 유일 position 복합키
+        if key is None:
             return
+        sp = self.positions[key]
         sp.staleness += 1
         last = sp.last_seen_price
         # danger zone 판정(stop < last <= stop + proximity_r*R) = order_loop 과 공통
@@ -2162,7 +2296,7 @@ class ShadowBook:
         # 선제 flatten: 잔량 전부 마지막 관측가에 청산(DATA_STALE_FORCED_EXIT). order_loop 보호 SELL 거울.
         self._rotate_partition(now)
         self._force_full_exit(
-            symbol, sp, exit_price=last, reason=ExitReason.DATA_STALE_FORCED_EXIT, now=now,
+            key, sp, exit_price=last, reason=ExitReason.DATA_STALE_FORCED_EXIT, now=now,
         )
 
     # ------------------------------------------------------------------ S01-Q2: 장마감 강제청산(단타)
@@ -2178,57 +2312,59 @@ class ShadowBook:
         if not eod_flatten_due(now, self._eod_params):
             return
         # 포지션: eod 대상 + priced → 강제 완전청산. list()로 스냅(청산이 dict pop). per-symbol 격리.
-        for symbol in list(self.positions):
+        # F2: 순회 변수 = 복합키. book 조회는 key, snapshots 조회는 bare symbol(_symbol_of).
+        for key in list(self.positions):
+            sym = _symbol_of(key)
             try:
-                sp = self.positions.get(symbol)
+                sp = self.positions.get(key)
                 if sp is None:
                     continue
                 if not eod_flatten_enabled(sp.position.strategy_id):  # R4-a-1: L1 위임(byte-identical)
                     continue
-                snap = snapshots.get(symbol)
+                snap = snapshots.get(sym)
                 if snap is None or not snap.has_finite_price():
                     continue  # unpriced — 다음 priced 패스(stale-protection 백스톱)
                 self._rotate_partition(now)
                 # priced EOD → 관측 스냅샷 전달(spread-aware slippage·Q2 검수 S3 fidelity). stale 경로는
                 # blind 라 None(flat) 유지.
                 self._force_full_exit(
-                    symbol, sp, exit_price=snap.price, reason=ExitReason.SESSION_FORCED_FLAT,
+                    key, sp, exit_price=snap.price, reason=ExitReason.SESSION_FORCED_FLAT,
                     now=now, snapshot=snap,
                 )
             except Exception as exc:  # 한 종목 결함이 나머지 eod sweep 을 막지 않게(honest 로그)
-                log.warning("shadow_eod_flatten_failed", extra={"symbol": symbol, "error": repr(exc)})
+                log.warning("shadow_eod_flatten_failed", extra={"symbol": sym, "error": repr(exc)})
         # 미체결 resting limit: eod 대상 전략은 reap(15:19 후 신규 체결 없음·가격 독립). per-symbol 격리.
         reaped = False
-        for symbol in list(self.pending_limits):
+        for key in list(self.pending_limits):
             try:
-                pl = self.pending_limits.get(symbol)
+                pl = self.pending_limits.get(key)
                 if pl is None:
                     continue
                 pbs = pl.provenance.get("allowed_playbooks") or []
                 _pp = pl.provenance.get("primary_playbook") or (str(pbs[0]) if pbs else None)
                 spec = resolve_strategy(str(_pp)) if _pp else None
                 if spec is not None and spec.eod_flatten:
-                    del self.pending_limits[symbol]
+                    del self.pending_limits[key]
                     reaped = True
             except Exception as exc:  # 한 종목 결함이 나머지 reap 을 막지 않게
-                log.warning("shadow_eod_reap_failed", extra={"symbol": symbol, "error": repr(exc)})
+                log.warning("shadow_eod_reap_failed", extra={"symbol": _symbol_of(key), "error": repr(exc)})
         # D3 사다리: eod 대상 전략의 미체결 leg 는 reap(15:19 후 신규 체결 없음·가격 독립). leg1 이 이미
         # 체결됐다면 그 포지션은 위 포지션 루프가 SESSION_FORCED_FLAT 청산 → reap ①(다음 consider_plan)이
         # plan dict 도 정리하지만, 여기서 미체결 leg 를 즉시 소멸시켜 다음 패스 체결 날조를 차단(pending 과
         # 동형). per-symbol 격리.
-        for symbol in list(self.plans):
+        for key in list(self.plans):
             try:
-                sp_plan = self.plans.get(symbol)
+                sp_plan = self.plans.get(key)
                 if sp_plan is None:
                     continue
                 pbs = sp_plan.provenance.get("allowed_playbooks") or []
                 _pp = sp_plan.provenance.get("primary_playbook") or (str(pbs[0]) if pbs else None)
                 spec = resolve_strategy(str(_pp)) if _pp else None
                 if spec is not None and spec.eod_flatten:
-                    del self.plans[symbol]
+                    del self.plans[key]
                     reaped = True
             except Exception as exc:  # 한 종목 결함이 나머지 reap 을 막지 않게
-                log.warning("shadow_eod_plan_reap_failed", extra={"symbol": symbol, "error": repr(exc)})
+                log.warning("shadow_eod_plan_reap_failed", extra={"symbol": _symbol_of(key), "error": repr(exc)})
         if reaped:
             self._persist()
 
@@ -2267,16 +2403,17 @@ class ShadowBook:
             return sp_last
 
         # 포지션: 스윙(비 eod_flatten) + structure_lo 有 + 종가확정 이탈 → 강제 완전청산.
-        # list()로 스냅(청산이 dict pop). per-symbol 격리.
-        for symbol in list(self.positions):
+        # list()로 스냅(청산이 dict pop). F2: 순회=복합키·book 은 key·snapshots 는 bare symbol. per-symbol 격리.
+        for key in list(self.positions):
+            sym = _symbol_of(key)
             try:
-                sp = self.positions.get(symbol)
+                sp = self.positions.get(key)
                 if sp is None:
                     continue
                 # eod_flatten(단타)는 consider_eod 가 15:19 에 정리 — 여기선 명시 제외(스윙만·이중처리 방지).
                 if eod_flatten_enabled(sp.position.strategy_id):
                     continue
-                close_px = _close_price(symbol, sp.last_seen_price)
+                close_px = _close_price(sym, sp.last_seen_price)
                 decision = decide_support_lost(
                     support_level=sp.position.structure_lo,
                     reference_price=close_px,  # 종가 근사(fresh 관측가 우선·last_seen 폴백)
@@ -2285,11 +2422,11 @@ class ShadowBook:
                 if not decision.should_reap:
                     continue  # 종가확정 이탈 아님(fail-open: structure_lo/price None 도 여기)
                 self._rotate_partition(now)
-                snap = snapshots.get(symbol)
+                snap = snapshots.get(sym)
                 # 청산가 = 종가 근사(close_px). priced 면 spread-aware slippage(snap 전달)·아니면 flat.
                 # anticipatory 와 동일 강제청산 경로(FINAL leg·alpha_eligible).
                 self._force_full_exit(
-                    symbol, sp, exit_price=close_px,
+                    key, sp, exit_price=close_px,
                     reason=ExitReason.CLOSE_CONFIRM_BREAK, now=now,
                     snapshot=(snap if (snap is not None and snap.has_finite_price()) else None),
                     extra_signal_payload={"close_confirm_detail": decision.detail},
@@ -2297,48 +2434,50 @@ class ShadowBook:
             except Exception as exc:  # 한 종목 결함이 나머지 sweep 을 막지 않게(honest 로그)
                 log.warning(
                     "shadow_close_confirm_break_failed",
-                    extra={"symbol": symbol, "error": repr(exc)},
+                    extra={"symbol": sym, "error": repr(exc)},
                 )
 
         # 미체결 대기주문(pending): structure_lo(진입 동결·provenance) 종가확정 이탈 → reap(X-4 defer 소비처).
         # 판정가 = fresh 관측가(pending 은 last_seen 이력 無 → priced 없으면 미평가·fail-open). eod_flatten
         # 대기주문은 consider_eod 가 15:19 에 이미 reap → 여기선 스윙 대기만 남음(자연). per-symbol 격리.
         reaped = False
-        for symbol in list(self.pending_limits):
+        for key in list(self.pending_limits):
+            sym = _symbol_of(key)
             try:
-                pl = self.pending_limits.get(symbol)
+                pl = self.pending_limits.get(key)
                 if pl is None:
                     continue
-                if self._pending_close_confirm_lost(pl.provenance, symbol, snapshots, buf):
-                    del self.pending_limits[symbol]
+                if self._pending_close_confirm_lost(pl.provenance, sym, snapshots, buf):
+                    del self.pending_limits[key]
                     reaped = True
                     log.info(
                         "shadow_close_confirm_reap_pending",
-                        extra={"symbol": symbol, "trigger": ReapTrigger.SUPPORT_LOST.value},
+                        extra={"symbol": sym, "trigger": ReapTrigger.SUPPORT_LOST.value},
                     )
             except Exception as exc:
                 log.warning(
                     "shadow_close_confirm_pending_reap_failed",
-                    extra={"symbol": symbol, "error": repr(exc)},
+                    extra={"symbol": sym, "error": repr(exc)},
                 )
         # D3 사다리: 미체결 leg 를 plan_stop 근사인 provenance structure_lo 종가확정 이탈 시 통째 reap
         # (미체결 leg 소멸·leg1 체결 포지션은 위 positions 루프가 담당). per-symbol 격리.
-        for symbol in list(self.plans):
+        for key in list(self.plans):
+            sym = _symbol_of(key)
             try:
-                sp_plan = self.plans.get(symbol)
+                sp_plan = self.plans.get(key)
                 if sp_plan is None:
                     continue
-                if self._pending_close_confirm_lost(sp_plan.provenance, symbol, snapshots, buf):
-                    self._cancel_pending_legs(symbol)  # del + persist
+                if self._pending_close_confirm_lost(sp_plan.provenance, sym, snapshots, buf):
+                    self._cancel_pending_legs(key)  # del + persist
                     reaped = True
                     log.info(
                         "shadow_close_confirm_reap_plan",
-                        extra={"symbol": symbol, "trigger": ReapTrigger.SUPPORT_LOST.value},
+                        extra={"symbol": sym, "trigger": ReapTrigger.SUPPORT_LOST.value},
                     )
             except Exception as exc:
                 log.warning(
                     "shadow_close_confirm_plan_reap_failed",
-                    extra={"symbol": symbol, "error": repr(exc)},
+                    extra={"symbol": sym, "error": repr(exc)},
                 )
         if reaped:
             self._persist()
@@ -2374,9 +2513,10 @@ class ShadowBook:
         **측정(counterfactual)**: 별도 스탬프 불요 — cohort 가 ANTICIPATORY_STOP net-R vs
         PROTECTIVE_STOP_HIT net-R 를 exit 사유로 분리 집계, saved-R 은 (exit_price - initial_stop)/psr
         로 기존 기록(ENTRY_SNAPSHOT stop + exit FILL)에서 재구성(중복 데이터 0·honest)."""
-        sp = self.positions.get(symbol)
-        if sp is None:
+        key = self._pos_key_for_symbol(symbol)  # F2: symbol → 유일 position 복합키
+        if key is None:
             return
+        sp = self.positions[key]
         price = snapshot.price
         should_exit, new_state, _reason = evaluate_anticipatory_exit(
             sp.anticipatory,
@@ -2389,7 +2529,7 @@ class ShadowBook:
         if should_exit:
             self._rotate_partition(now)
             self._force_full_exit(
-                symbol, sp, exit_price=price, reason=ExitReason.ANTICIPATORY_STOP,
+                key, sp, exit_price=price, reason=ExitReason.ANTICIPATORY_STOP,
                 now=now, snapshot=snapshot,
             )
         else:
@@ -2412,9 +2552,10 @@ class ShadowBook:
         EXIT_SIGNAL payload 에 악재 news_categories 기록(trade_events). **unpriced 발동**(공시 체크는
         시세 무관이나 청산 집행은 priced 필요) → ``news_exit_pending`` durable 마커만 세우고 다음
         priced 패스가 flush(재시작 생존 — 악재는 사라지지 않음). 미발동 = no-op."""
-        sp = self.positions.get(symbol)
-        if sp is None:
+        key = self._pos_key_for_symbol(symbol)  # F2: symbol → 유일 position 복합키
+        if key is None:
             return
+        sp = self.positions[key]
         verdict = evaluate_news_invalidation(assessment, self._news_invalidation_params)
         if verdict.invalidated and sp.news_exit_pending is None:
             sp.news_exit_pending = verdict.categories
@@ -2428,7 +2569,7 @@ class ShadowBook:
         if snapshot is not None and snapshot.has_finite_price():
             self._rotate_partition(now)
             self._force_full_exit(
-                symbol, sp, exit_price=snapshot.price, reason=ExitReason.NEWS_INVALIDATION,
+                key, sp, exit_price=snapshot.price, reason=ExitReason.NEWS_INVALIDATION,
                 now=now, snapshot=snapshot,
                 extra_signal_payload={"news_categories": list(sp.news_exit_pending)},
             )
@@ -2436,16 +2577,18 @@ class ShadowBook:
             self._persist()  # pending 마커 영속(unpriced — 다음 priced 패스 flush·재시작 생존)
 
     def _force_full_exit(
-        self, symbol: str, sp: ShadowPosition, *, exit_price: float, reason: ExitReason, now: datetime,
+        self, key: str, sp: ShadowPosition, *, exit_price: float, reason: ExitReason, now: datetime,
         snapshot: PriceSnapshot | None = None,
         extra_signal_payload: dict[str, object] | None = None,
     ) -> None:
         """잔량 전부를 ``exit_price`` 에 강제 완전청산: EXIT_SIGNAL + exit FILL + TRADE_CLOSED + book 제거(D7).
-        강제청산(stale flatten·EOD) 공용 — PositionManager 결정 없이 합성하는 청산이라 leg 누적 직접 처리.
+        ``key`` = position 복합키(F2·호출부가 해석해 전달·evict 경로는 임시 bare-symbol 키). 강제청산(stale
+        flatten·EOD) 공용 — PositionManager 결정 없이 합성하는 청산이라 leg 누적 직접 처리.
         ``snapshot``(Q2 검수 S3): priced EOD 청산은 라이브 호가로 spread-aware slippage(stale 는 blind None→flat).
         ``extra_signal_payload``(M-6): EXIT_SIGNAL payload 에만 병합하는 사유별 관측 필드(예: news_categories)
         — 예약 키(symbol/exit_reason/exit_tier/exit_qty/reason)는 덮지 않음(예약 우선)."""
         pos = sp.position
+        symbol = pos.symbol  # 측정 필드용 bare symbol(payload "symbol" = 측정 스키마·불변)
         qty = pos.qty_open
         ts = now.isoformat()
         # 2.6-③ 일관성: 강제청산도 MARKET SELL(불리·↓) — order_loop 보호 SELL 도 시장가라 slippage 부담.
@@ -2485,7 +2628,7 @@ class ShadowBook:
                 payload=outcome.to_dict(),
             )
         )
-        del self.positions[symbol]
+        del self.positions[key]
         self._persist()
 
     # ------------------------------------------------------------------ emit (fail-soft)

@@ -43,6 +43,8 @@ from engine.shared.contracts.trade_journal import (
 )
 from engine.shared.quant.trade_attribution import PnlAttribution
 
+from ._shadow_keys import _has_pos
+
 # ----------------------------------------------------------------------------- event fixtures
 
 
@@ -279,10 +281,10 @@ def test_shadowbook_cross_restart_cross_day_partition_pairs(tmp_path: Path):
 
     # day-2: 새 run 이 book 복원(이전 trade_id 보존) → 가격 급락(stop 이탈) → 완전청산 TRADE_CLOSED
     book2 = ShadowBook(tmp_path, run_id=_RUN2, session_date="2026-06-30")
-    assert "005930" in book2.positions  # D7 복원
+    assert _has_pos(book2, "005930")  # D7 복원
     now2 = datetime(2026, 6, 30, 5, 0, 0, tzinfo=UTC)
     book2.consider_manage("005930", PriceSnapshot(symbol="005930", ts_iso=now2.isoformat(), price=69000.0), now=now2)
-    assert "005930" not in book2.positions  # 완전청산
+    assert not _has_pos(book2, "005930")  # 완전청산
     assert (tmp_path / "trade_events-2026-06-30.jsonl").exists()
 
     # span reader: 두 날짜 파티션 합쳐 1 CLOSED trade.

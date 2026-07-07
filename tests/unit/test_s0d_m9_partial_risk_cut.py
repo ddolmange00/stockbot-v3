@@ -28,6 +28,9 @@ from engine.position.models import (
 from engine.position.position_manager import PositionManager
 from engine.shared.contracts.trade_journal import ExitReason, ExitTier
 
+# 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
+from ._shadow_keys import _pos as _shadow_pos
+
 _RUN = "run-s0d-m9"
 _SYM = "005930"
 _ENTRY = 100.0
@@ -229,16 +232,16 @@ def test_shadow_applies_risk_cut_once(tmp_path):
     now = datetime(2026, 7, 7, 5, 0, tzinfo=UTC)
     book = _shadow_book(tmp_path, enabled=True)
     assert book.consider_entry(_shadow_cand(), _shadow_snap(72000.0), would_trigger=True, now=now)
-    qty0 = book.positions["005930"].position.qty_open
+    qty0 = _shadow_pos(book, "005930").position.qty_open
     book.consider_manage("005930", _shadow_snap(69600.0), now=now)
-    sp = book.positions["005930"]
+    sp = _shadow_pos(book, "005930")
     assert sp.position.qty_open < qty0                 # 절반 축소
     assert sp.position.risk_cut_done is True           # 1회 실행 플래그
     assert sp.position.current_stop == 68000.0         # stop 불변
     # 다음 틱(같은 침투)엔 재발동 안 함 → qty 불변.
     qty_after = sp.position.qty_open
     book.consider_manage("005930", _shadow_snap(69600.0), now=now)
-    assert book.positions["005930"].position.qty_open == qty_after
+    assert _shadow_pos(book, "005930").position.qty_open == qty_after
 
 
 def test_shadow_off_no_risk_cut(tmp_path):
@@ -247,10 +250,10 @@ def test_shadow_off_no_risk_cut(tmp_path):
     now = datetime(2026, 7, 7, 5, 0, tzinfo=UTC)
     book = _shadow_book(tmp_path, enabled=False)
     assert book.consider_entry(_shadow_cand(), _shadow_snap(72000.0), would_trigger=True, now=now)
-    qty0 = book.positions["005930"].position.qty_open
+    qty0 = _shadow_pos(book, "005930").position.qty_open
     book.consider_manage("005930", _shadow_snap(69600.0), now=now)
-    assert book.positions["005930"].position.qty_open == qty0
-    assert book.positions["005930"].position.risk_cut_done is False
+    assert _shadow_pos(book, "005930").position.qty_open == qty0
+    assert _shadow_pos(book, "005930").position.risk_cut_done is False
 
 
 def test_shadow_risk_cut_persist_roundtrip(tmp_path):
@@ -263,7 +266,7 @@ def test_shadow_risk_cut_persist_roundtrip(tmp_path):
     book = _shadow_book(tmp_path, enabled=True)
     assert book.consider_entry(_shadow_cand(), _shadow_snap(72000.0), would_trigger=True, now=now)
     book.consider_manage("005930", _shadow_snap(69600.0), now=now)
-    assert book.positions["005930"].position.risk_cut_done is True
+    assert _shadow_pos(book, "005930").position.risk_cut_done is True
     # 재로드(새 인스턴스가 counterfactual book 복원).
     book2 = ShadowBook(
         tmp_path, run_id="counterfactual-20260707-m9",
@@ -271,4 +274,4 @@ def test_shadow_risk_cut_persist_roundtrip(tmp_path):
         max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
         manage_params=ManageParams(risk_cut_enabled=True),
     )
-    assert book2.positions["005930"].position.risk_cut_done is True  # 영속 보존
+    assert _shadow_pos(book2, "005930").position.risk_cut_done is True  # 영속 보존

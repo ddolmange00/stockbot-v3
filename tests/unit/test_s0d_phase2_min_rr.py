@@ -24,6 +24,8 @@ from engine.shared.contracts.candidate_schema import (
 from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.utils.time_utils import market_trading_date
 
+from ._shadow_keys import _has_pos
+
 
 # ═══════════════════════════════════════ 공유 판정식 rr_too_low (branch table)
 def test_rr_too_low_blocks_below_min_day():
@@ -181,7 +183,7 @@ def test_shadow_min_rr_blocks_low_rr(tmp_path):
     # target 75000 → rr (75000-72000)/2500 = 1.2 < DAY 2.0 → 진입 REJECT.
     book = _shadow_book(tmp_path)
     assert _shadow_enter(book, _shadow_cand(75_000.0)) is False
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
 
 
 def test_shadow_min_rr_allows_sufficient_rr(tmp_path):

@@ -26,6 +26,8 @@ from engine.strategy.strategy_spec import (
 )
 from engine.strategy.trade_plan import _K_STOP_ATR, _K_STOP_MIN_ATR, build_trade_plan
 
+from ._shadow_keys import _has_pos
+
 # ═══════════════════════════════════════════════════ P0-1 전 전략 stop_source 배선
 # 분기표: 각 전략 → 지정 무효화 레벨 필드(breakout=resistance·pullback=support_zone_lo/support).
 _EXPECTED_STOP_SOURCE = {
@@ -260,11 +262,11 @@ def test_p0_4_shadow_mirror_rejects_wide_stop(tmp_path):
     tight = ShadowBook(tmp_path / "tight", run_id="counterfactual-tight",
                        sizing_params=SizingParams(), session_date=market_trading_date("KR", now))
     assert tight.consider_entry(cand, snap, would_trigger=True, now=now, atr=1000.0) is False
-    assert "005930" not in tight.positions
+    assert not _has_pos(tight, "005930")
 
     # 상한을 넓히면(0.49) 같은 후보가 진입 → cap 이 유일한 차이(판정식 실작동 확증).
     wide = ShadowBook(tmp_path / "wide", run_id="counterfactual-wide",
                       sizing_params=SizingParams(), session_date=market_trading_date("KR", now),
                       max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
     assert wide.consider_entry(cand, snap, would_trigger=True, now=now, atr=1000.0) is True
-    assert "005930" in wide.positions
+    assert _has_pos(wide, "005930")

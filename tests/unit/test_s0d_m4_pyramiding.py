@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook, make_position_key
 from engine.position.models import (
     ManageContext,
     ManageParams,
@@ -39,6 +39,9 @@ from engine.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from engine.shared.contracts.feed_models import PriceSnapshot
+
+# 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
+from ._shadow_keys import _pos as _shadow_pos
 
 _RUN = "run-s0d-m4"
 _SYM = "005930"
@@ -376,13 +379,13 @@ def test_shadow_executes_pyramid_add(tmp_path):
     assert book.consider_entry(_cand(), _snap(72000.0), would_trigger=True, now=_NOW) is True
     # tick 1: 74000 = TP1 -> 부분익절 + breakeven 상향 -> TP1_LOCKED. high_water 74000.
     book.consider_manage(_SYM, _snap(74000.0), now=_NOW)
-    pos_tp1 = book.positions[_SYM].position
+    pos_tp1 = _shadow_pos(book, _SYM).position
     assert pos_tp1.state is PositionState.TP1_LOCKED
     q0 = pos_tp1.qty_open  # TP1 후 잔량
     pos0 = pos_tp1
     # tick 2: 75000 = 신고가(>74000)·MFE=(75000-72000)/2000=1.5R>=1.0·TP2(76000) 미도달 -> ADD.
     book.consider_manage(_SYM, _snap(75000.0), now=_NOW)
-    pos1 = book.positions[_SYM].position
+    pos1 = _shadow_pos(book, _SYM).position
     assert pos1.pyramid_count == 1
     assert pos1.qty_added_total == pos1.last_add_qty > 0
     assert pos1.qty_open == q0 + pos1.qty_added_total
@@ -414,9 +417,10 @@ def test_shadow_pyramid_gross_cap_blocks_add(tmp_path):
         per_share_risk=2000.0, qty_initial=30, qty_open=30, current_stop=72000.0,
         high_water_price=74000.0, state=PositionState.TP1_LOCKED, strategy_id="S01_orb",
     )
-    book.positions[_SYM] = ShadowPosition(position=pos, trade_id="t1", entry_decision_ts=_TS)
+    book.positions[make_position_key(_SYM, "S01_orb")] = ShadowPosition(
+        position=pos, trade_id="t1", entry_decision_ts=_TS)
     book.consider_manage(_SYM, _snap(75000.0), now=_NOW)  # ADD 후보이나 gross cap(0.0001%) 초과
-    pos1 = book.positions[_SYM].position
+    pos1 = _shadow_pos(book, _SYM).position
     assert pos1.pyramid_count == 0  # cap 초과로 add 안 됨
     assert pos1.qty_open == 30
 
@@ -426,11 +430,11 @@ def test_shadow_pyramid_persist_roundtrip(tmp_path):
     book.consider_entry(_cand(), _snap(72000.0), would_trigger=True, now=_NOW)
     book.consider_manage(_SYM, _snap(74000.0), now=_NOW)  # TP1 -> TP1_LOCKED
     book.consider_manage(_SYM, _snap(75000.0), now=_NOW)  # ADD
-    pos1 = book.positions[_SYM].position
+    pos1 = _shadow_pos(book, _SYM).position
     assert pos1.pyramid_count == 1
     # 재시작: 같은 log_dir 로 새 ShadowBook -> _restore 가 shadow_book.json 복원.
     book2 = _book(tmp_path)
-    restored = book2.positions[_SYM].position
+    restored = _shadow_pos(book2, _SYM).position
     assert restored.pyramid_count == pos1.pyramid_count
     assert restored.qty_added_total == pos1.qty_added_total
     assert restored.last_add_qty == pos1.last_add_qty

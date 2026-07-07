@@ -16,6 +16,7 @@ from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
+    make_position_key,
 )
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -23,6 +24,8 @@ from engine.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from engine.shared.contracts.feed_models import PriceSnapshot
+
+from ._shadow_keys import _has_pend, _has_pos, _jk, _pend, _pos
 
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
@@ -71,8 +74,8 @@ def test_would_trigger_opens_counterfactual_position(tmp_path):
     book = _book(tmp_path)
     opened = book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     assert opened is True
-    assert "005930" in book.positions
-    pos = book.positions["005930"].position
+    assert _has_pos(book, "005930")
+    pos = _pos(book, "005930").position
     # 진입가 = 관측가, stop = scenario_stop, per_share_risk = 2000, 1R = entry-stop
     assert pos.entry_price == 72000.0
     assert pos.initial_stop == 70000.0
@@ -89,14 +92,14 @@ def test_entry_stamps_atr_at_entry_when_provided(tmp_path):
         _cand(), _snap(price=72000.0), would_trigger=True, now=_NOW, atr=1500.0
     )
     assert opened is True
-    assert book.positions["005930"].position.atr_at_entry == 1500.0
+    assert _pos(book, "005930").position.atr_at_entry == 1500.0
 
 
 def test_entry_atr_absent_leaves_atr_at_entry_none(tmp_path):
     """M-2: atr 미주입(기본) → atr_at_entry None → chandelier 미평가(기본 거동 불변)."""
     book = _book(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
-    assert book.positions["005930"].position.atr_at_entry is None
+    assert _pos(book, "005930").position.atr_at_entry is None
 
 
 def test_entry_bad_atr_leaves_atr_at_entry_none(tmp_path):
@@ -106,7 +109,7 @@ def test_entry_bad_atr_leaves_atr_at_entry_none(tmp_path):
         _cand(), _snap(price=72000.0), would_trigger=True, now=_NOW, atr=float("nan")
     )
     assert opened is True
-    assert book.positions["005930"].position.atr_at_entry is None
+    assert _pos(book, "005930").position.atr_at_entry is None
 
 
 def test_entry_emits_entry_snapshot_and_fill(tmp_path):
@@ -267,7 +270,7 @@ def test_no_entry_when_price_non_finite(tmp_path):
 def test_sizing_floor_budget_over_risk(tmp_path, budget, stop, price, expected_qty):
     book = _book(tmp_path, risk_budget_krw=budget)
     book.consider_entry(_cand(scenario_stop=stop), _snap(price=price), would_trigger=True, now=_NOW)
-    assert book.positions["005930"].position.qty_initial == expected_qty
+    assert _pos(book, "005930").position.qty_initial == expected_qty
 
 
 def test_event_id_deterministic_and_idempotent(tmp_path):
@@ -305,7 +308,7 @@ def test_emit_failure_does_not_kill_entry(tmp_path):
     # 예외 전파 없이 진입 처리(포지션 등록은 emit 성공과 무관·관찰 보호 우선)
     opened = book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW)
     assert opened is True
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")
 
 
 # ----------------------------------------------------------------- 생성자 가드
@@ -326,7 +329,9 @@ def test_max_positions_caps_new_symbol_entries(tmp_path):
     assert book.consider_entry(_cand("000002"), _snap("000002"), would_trigger=True, now=_NOW) is True
     # third DISTINCT symbol → book full → blocked (not an order; honest no-entry)
     assert book.consider_entry(_cand("000003"), _snap("000003"), would_trigger=True, now=_NOW) is False
-    assert set(book.positions) == {"000001", "000002"}
+    assert set(book.positions) == {
+        make_position_key("000001", "S01_orb"), make_position_key("000002", "S01_orb"),
+    }
 
 
 def test_max_positions_default_mirrors_riskparams(tmp_path):
@@ -359,7 +364,7 @@ def test_hold_updates_high_water_no_emit(tmp_path):
     before = len(_events(tmp_path))
     book.consider_manage("005930", _snap(price=73000.0), now=_NOW)  # stop<price<tp1 → HOLD
     assert len(_events(tmp_path)) == before  # 신규 emit 0
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     assert pos.high_water_price == 73000.0  # high_water 만 상향
     assert pos.current_stop == 70000.0 and pos.qty_open == 50
 
@@ -367,7 +372,7 @@ def test_hold_updates_high_water_no_emit(tmp_path):
 def test_stop_hit_full_exit_closes_trade(tmp_path):
     book = _entered(tmp_path)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # price<=stop → FULL_EXIT
-    assert "005930" not in book.positions  # book 에서 제거
+    assert not _has_pos(book, "005930")  # book 에서 제거
     evs = _events(tmp_path)
     closed = next(e for e in evs if e["event_type"] == "TRADE_CLOSED")
     p = closed["payload"]
@@ -394,7 +399,7 @@ def test_exit_fill_price_is_observed_not_target(tmp_path):
 def test_tp1_partial_raises_stop_and_keeps_managing(tmp_path):
     book = _entered(tmp_path)
     book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1
-    sp = book.positions["005930"]  # 아직 보유(부분청산)
+    sp = _pos(book, "005930")  # 아직 보유(부분청산)
     pos = sp.position
     assert pos.qty_open == 30  # 50 - floor(50*0.4)=20
     assert pos.current_stop == 72000.0  # breakeven raise
@@ -411,12 +416,12 @@ def test_trail_raise_emits_stop_moved_only(tmp_path):
     book = _entered(tmp_path)
     book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1 → TP1_LOCKED
     book.consider_manage("005930", _snap(price=76500.0), now=_NOW)  # tp2 → RUNNER, stop trail
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")
     n_before = len(_events(tmp_path))
     book.consider_manage("005930", _snap(price=78000.0), now=_NOW)  # RUNNER trail raise
     new_evs = _events(tmp_path)[n_before:]
     assert [e["event_type"] for e in new_evs] == ["STOP_MOVED"]  # 청산 아님·stop 상향만
-    assert book.positions["005930"].position.state.value == "runner"
+    assert _pos(book, "005930").position.state.value == "runner"
 
 
 def test_multi_leg_full_close_accumulates_all_legs(tmp_path):
@@ -425,7 +430,7 @@ def test_multi_leg_full_close_accumulates_all_legs(tmp_path):
     book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1: 20 @ 74500
     book.consider_manage("005930", _snap(price=76500.0), now=_NOW)  # tp2: 15 @ 76500, RUNNER, stop→74500
     book.consider_manage("005930", _snap(price=74000.0), now=_NOW)  # 74000<74500 trailing stop → FULL_EXIT 15 @ 74000
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
     closed = next(e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED")
     p = closed["payload"]
     assert p["closed_qty"] == 50  # 20+15+15
@@ -443,7 +448,7 @@ def test_non_finite_price_holds_no_emit_no_change(tmp_path):
     nan_snap = PriceSnapshot(symbol="005930", ts_iso=_TS, price=float("nan"))
     book.consider_manage("005930", nan_snap, now=_NOW)  # data_ok False → HOLD
     assert len(_events(tmp_path)) == before
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     assert pos.qty_open == 50 and pos.current_stop == 70000.0  # 불변
 
 
@@ -474,7 +479,7 @@ def test_manage_emit_fail_soft(tmp_path):
     book._writer.emit = _boom  # type: ignore[method-assign]
     # 청산 처리 중 emit 예외 → 관찰 보호(crash 없음·포지션은 book 에서 제거됨)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
 
 
 # ============================ D2 KR 비용모델 — realized_net/R 배선 ============================
@@ -544,19 +549,19 @@ def test_d7_persist_after_entry(tmp_path):
     path = tmp_path / _BOOK_FILE
     assert path.exists()
     data = json.loads(path.read_text())
-    rec = data["positions"]["005930"]
-    assert rec["trade_id"] == book.positions["005930"].trade_id
+    rec = data["positions"][_jk("005930")]
+    assert rec["trade_id"] == _pos(book, "005930").trade_id
     assert rec["position"]["entry_price"] == 72000.0
     assert rec["position"]["qty_open"] == 50
 
 
 def test_d7_restore_open_position_across_restart(tmp_path):
     book1 = _entered(tmp_path)
-    tid = book1.positions["005930"].trade_id
+    tid = _pos(book1, "005930").trade_id
     # 새 프로세스 시뮬: 다른 run_id 로 같은 파티션에서 부팅 → 복원
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
-    assert "005930" in book2.positions
-    sp = book2.positions["005930"]
+    assert _has_pos(book2, "005930")
+    sp = _pos(book2, "005930")
     assert sp.trade_id == tid  # 이전 run 의 trade_id 보존(새 run_id 아님)
     assert sp.position.entry_price == 72000.0 and sp.position.qty_open == 50
 
@@ -567,7 +572,7 @@ def test_d7_restored_position_closes_with_original_trade_id(tmp_path):
     from engine.shared.contracts.trade_journal import TradeEvent, TradeStatus
 
     book1 = _entered(tmp_path)  # run A 진입(ENTRY_SNAPSHOT/FILL durable)
-    entry_tid = book1.positions["005930"].trade_id
+    entry_tid = _pos(book1, "005930").trade_id
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # run B 재시작 복원
     book2.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # run B 청산(stop_hit)
     raw = [TradeEvent.from_dict(e) for e in _events(tmp_path)]
@@ -578,7 +583,7 @@ def test_d7_restored_position_closes_with_original_trade_id(tmp_path):
     assert ct.entry.trade_id == entry_tid             # ENTRY(run A) ↔ CLOSE(run B) 동일 trade_id
     assert ct.outcome is not None and ct.outcome.closed_qty == 50
     # 청산 후 book 비고, 영속 파일도 비어야(재시작 시 좀비 재생성 금지)
-    assert "005930" not in book2.positions
+    assert not _has_pos(book2, "005930")
     assert json.loads((tmp_path / _BOOK_FILE).read_text())["positions"] == {}
 
 
@@ -586,10 +591,10 @@ def test_d7_restore_preserves_high_water(tmp_path):
     """복원이 trade_id 뿐 아니라 full Position(high_water 등)을 보존 — trail/breakeven 충실도."""
     book1 = _entered(tmp_path)
     book1.consider_manage("005930", _snap(price=78000.0), now=_NOW)  # HOLD·high_water 상승
-    hw = book1.positions["005930"].position.high_water_price
+    hw = _pos(book1, "005930").position.high_water_price
     assert hw > 72000.0  # 상승 확인
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
-    assert book2.positions["005930"].position.high_water_price == hw  # entry 로 리셋 아님
+    assert _pos(book2, "005930").position.high_water_price == hw  # entry 로 리셋 아님
 
 
 def test_d7_no_reentry_for_restored_symbol(tmp_path):
@@ -658,13 +663,13 @@ def test_restore_evicts_legacy_position_without_strategy_id(tmp_path):
     path = tmp_path / _BOOK_FILE
     data = json.loads(path.read_text())
     # 레거시 시뮬: 000660 의 strategy_id 를 None 으로(P1 스탬프 이전 상태 재현)
-    assert data["positions"]["000660"]["position"]["strategy_id"] is not None  # 스탬프 확인
-    data["positions"]["000660"]["position"]["strategy_id"] = None
+    assert data["positions"][_jk("000660")]["position"]["strategy_id"] is not None  # 스탬프 확인
+    data["positions"][_jk("000660")]["position"]["strategy_id"] = None
     path.write_text(json.dumps(data), encoding="utf-8")
     # run B 재시작 복원
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
-    assert "005930" in book2.positions      # strategy_id 있음 → 복원(회귀 방지)
-    assert "000660" not in book2.positions   # strategy_id None → evict(좀비 차단)
+    assert _has_pos(book2, "005930")      # strategy_id 있음 → 복원(회귀 방지)
+    assert not _has_pos(book2, "000660")   # strategy_id None → evict(좀비 차단)
 
 
 def test_restore_evict_frees_slot_for_new_entry(tmp_path):
@@ -674,7 +679,7 @@ def test_restore_evict_frees_slot_for_new_entry(tmp_path):
                                 would_trigger=True, now=_NOW) is True  # 만석
     path = tmp_path / _BOOK_FILE
     data = json.loads(path.read_text())
-    data["positions"]["005930"]["position"]["strategy_id"] = None  # 좀비화
+    data["positions"][_jk("005930")]["position"]["strategy_id"] = None  # 좀비화
     path.write_text(json.dumps(data), encoding="utf-8")
     # 재시작: 좀비 evict → 슬롯 해방
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2, max_positions=1)
@@ -682,7 +687,7 @@ def test_restore_evict_frees_slot_for_new_entry(tmp_path):
     # 해방된 슬롯으로 신규 진입 성공
     assert book2.consider_entry(_cand("000660"), _snap("000660", price=72000.0),
                                 would_trigger=True, now=_NOW) is True
-    assert "000660" in book2.positions
+    assert _has_pos(book2, "000660")
 
 
 # ─────────────── R4-a-2 (R4-orphan): evict = 강제 청산 이벤트화(orphan 차단·alpha-excluded) ───────────────
@@ -700,16 +705,16 @@ def test_restore_evict_emits_trade_closed_no_orphan(tmp_path):
     book1 = _book(tmp_path)
     assert book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
                                 would_trigger=True, now=_NOW) is True
-    entry_tid = book1.positions["005930"].trade_id
+    entry_tid = _pos(book1, "005930").trade_id
     # 레거시 시뮬: strategy_id 를 None 으로(P1 스탬프 이전 좀비 재현) + last_seen_price 주입
     path = tmp_path / _BOOK_FILE
     data = json.loads(path.read_text())
-    data["positions"]["005930"]["position"]["strategy_id"] = None
-    data["positions"]["005930"]["last_seen_price"] = 71000.0  # evict 체결가 소스(관측가)
+    data["positions"][_jk("005930")]["position"]["strategy_id"] = None
+    data["positions"][_jk("005930")]["last_seen_price"] = 71000.0  # evict 체결가 소스(관측가)
     path.write_text(json.dumps(data), encoding="utf-8")
     # run B 재시작: 좀비 evict → 강제 청산 emit
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
-    assert "005930" not in book2.positions            # book 잔존 0(좀비 슬롯 해방)
+    assert not _has_pos(book2, "005930")            # book 잔존 0(좀비 슬롯 해방)
     evs = _events(tmp_path)
     types = [e["event_type"] for e in evs]
     assert types.count("TRADE_CLOSED") == 1           # evict 1건 → TRADE_CLOSED 1건(1:1)
@@ -742,8 +747,8 @@ def test_restore_evict_accrues_after_equity_restore_and_persists_full_book(tmp_p
                                 would_trigger=True, now=_NOW) is True
     path = tmp_path / _BOOK_FILE
     data = json.loads(path.read_text())
-    data["positions"]["000660"]["position"]["strategy_id"] = None   # 좀비화
-    data["positions"]["000660"]["last_seen_price"] = 71000.0        # 손실 evict(체결가 관측가)
+    data["positions"][_jk("000660")]["position"]["strategy_id"] = None   # 좀비화
+    data["positions"][_jk("000660")]["last_seen_price"] = 71000.0        # 손실 evict(체결가 관측가)
     data["equity"]["realized_net_total_krw"] = 5000.0               # 복원될 게이트 회계 base
     path.write_text(json.dumps(data), encoding="utf-8")
     # run B 재시작
@@ -752,8 +757,9 @@ def test_restore_evict_accrues_after_equity_restore_and_persists_full_book(tmp_p
     assert book2._realized_net_total_krw < 5000.0
     # ② evict 가 유발한 persist 가 완전-복원 book 을 씀: 정상 포지션·최종 equity 포함.
     data2 = json.loads(path.read_text())
-    assert "005930" in data2["positions"]             # 구 결함이면 mid-loop persist 로 누락
-    assert "000660" not in data2["positions"]         # evict 잔존 0
+    assert _jk("005930") in data2["positions"]        # 구 결함이면 mid-loop persist 로 누락
+    assert _jk("000660") not in data2["positions"]    # evict 잔존 0(bare 000660 도 부재)
+    assert "000660" not in data2["positions"]         # evict 임시 bare 키도 persist 잔존 0
     assert abs(data2["equity"]["realized_net_total_krw"] - book2._realized_net_total_krw) < 1e-6
 
 
@@ -763,8 +769,8 @@ def test_restore_evict_uses_entry_price_when_no_last_seen(tmp_path):
     book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
     path = tmp_path / _BOOK_FILE
     data = json.loads(path.read_text())
-    data["positions"]["005930"]["position"]["strategy_id"] = None
-    data["positions"]["005930"]["last_seen_price"] = None  # 관측가 부재
+    data["positions"][_jk("005930")]["position"]["strategy_id"] = None
+    data["positions"][_jk("005930")]["last_seen_price"] = None  # 관측가 부재
     path.write_text(json.dumps(data), encoding="utf-8")
     ShadowBook(tmp_path, run_id=_RUN_ID_2)  # 복원 → evict → entry 가 청산
     fills = [e for e in _events(tmp_path)
@@ -784,7 +790,7 @@ def test_d7_persist_failure_does_not_kill_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "write_json", _boom)
     # 영속 실패해도 진입 자체는 성공(반사실 흐름 보호·fail-soft)
     assert book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW) is True
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")
 
 
 # ============================================================ 슬라이스 2.5: PULLBACK_LIMIT resting limit
@@ -805,7 +811,7 @@ def test_pullback_limit_arms_pending_not_immediate_position(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     assert armed is True
-    assert "005930" in book.pending_limits     # 무장됨
+    assert _has_pend(book, "005930")     # 무장됨
     assert book.positions == {}                # 즉시 포지션 0(팬텀 진입 차단)
     assert _events(tmp_path) == []             # 체결 전 = trade_events 0
 
@@ -817,7 +823,7 @@ def test_pullback_limit_sized_on_limit_not_observed_price(tmp_path):
         _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
-    pl = book.pending_limits["005930"]
+    pl = _pend(book, "005930")
     assert pl.per_share_risk == 2000.0         # limit(72000) - stop(70000), NOT 73000 - 70000
     assert pl.limit_price == 72000.0
 
@@ -830,9 +836,9 @@ def test_pullback_fills_at_anchor_on_pullback(tmp_path):
     )
     # 가격이 앵커로 풀백(정확히 72000) → 체결.
     book.consider_pending("005930", _snap(price=72000.0), now=_NOW)
-    assert "005930" not in book.pending_limits
-    assert "005930" in book.positions
-    pos = book.positions["005930"].position
+    assert not _has_pend(book, "005930")
+    assert _has_pos(book, "005930")
+    pos = _pos(book, "005930").position
     assert pos.entry_price == 72000.0          # 앵커 체결
     fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
     assert len(fills) == 1 and fills[0]["payload"]["price_krw"] == 72000.0
@@ -846,7 +852,7 @@ def test_pullback_fills_at_anchor_not_lower_observed_tick(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     book.consider_pending("005930", _snap(price=71500.0), now=_NOW)  # 앵커 아래·stop(70000) 위
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     assert pos.entry_price == 72000.0          # 71500 이 아니라 앵커 72000
 
 
@@ -857,7 +863,7 @@ def test_pullback_holds_while_price_above_anchor(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     book.consider_pending("005930", _snap(price=72500.0), now=_NOW)  # 아직 앵커 위 = 풀백 안 옴
-    assert "005930" in book.pending_limits     # 보류
+    assert _has_pend(book, "005930")     # 보류
     assert book.positions == {}
 
 
@@ -871,12 +877,12 @@ def test_pullback_gap_down_fills_at_anchor_then_stops_out(tmp_path):
     )
     # price gaps to 69000 (below stop 70000) → fills at anchor 72000 (not reaped, not at 69000).
     book.consider_pending("005930", _snap(price=69000.0), now=_NOW)
-    assert "005930" not in book.pending_limits
-    assert "005930" in book.positions
-    assert book.positions["005930"].position.entry_price == 72000.0   # 앵커 체결(취소 X)
+    assert not _has_pend(book, "005930")
+    assert _has_pos(book, "005930")
+    assert _pos(book, "005930").position.entry_price == 72000.0   # 앵커 체결(취소 X)
     # next tick: manage stops it out at the observed price → the LOSS is recorded (not deleted).
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
-    assert "005930" not in book.positions                              # stopped out
+    assert not _has_pos(book, "005930")                              # stopped out
     closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
     assert len(closed) == 1                                            # 손실 trade 가 cohort 에 기록됨
 
@@ -889,7 +895,7 @@ def test_pullback_reaped_on_stale_timeout(tmp_path):
     )
     later = _NOW + timedelta(seconds=120)       # > timeout 60s, 가격은 여전히 앵커 위(미체결)
     book.consider_pending("005930", _snap(price=72500.0), now=later)
-    assert "005930" not in book.pending_limits  # stale reap
+    assert not _has_pend(book, "005930")  # stale reap
     assert book.positions == {}
 
 
@@ -902,7 +908,7 @@ def test_pending_stale_reaped_even_without_price(tmp_path):
     )
     later = _NOW + timedelta(seconds=120)  # > timeout
     book.consider_pending("005930", None, now=later)  # 가격 없음(poll gap)이지만 stale → reap
-    assert "005930" not in book.pending_limits
+    assert not _has_pend(book, "005930")
 
 
 def test_pending_no_price_holds_when_not_stale(tmp_path):
@@ -913,7 +919,7 @@ def test_pending_no_price_holds_when_not_stale(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     book.consider_pending("005930", None, now=_NOW + timedelta(seconds=30))  # < timeout
-    assert "005930" in book.pending_limits  # 보류
+    assert _has_pend(book, "005930")  # 보류
 
 
 def test_pending_volume_gone_reaps_before_fill(tmp_path):
@@ -923,10 +929,10 @@ def test_pending_volume_gone_reaps_before_fill(tmp_path):
         _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
-    assert "005930" in book.pending_limits
+    assert _has_pend(book, "005930")
     # 관측가는 앵커(72000) 위 = 풀백 안 옴(fill 없음)이지만 rvol 0.5 < 1.0 → VOLUME_GONE reap.
     book.consider_pending("005930", _snap(price=72500.0), 0.5, now=_NOW)
-    assert "005930" not in book.pending_limits
+    assert not _has_pend(book, "005930")
     assert book.positions == {}  # 취소만·진입 0(fill-before-stop 편향 없음)
 
 
@@ -938,7 +944,7 @@ def test_pending_volume_present_no_reap(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     book.consider_pending("005930", _snap(price=72500.0), 2.5, now=_NOW)  # 앵커 위·rvol 정상
-    assert "005930" in book.pending_limits  # 보류
+    assert _has_pend(book, "005930")  # 보류
 
 
 def test_pending_volume_none_fail_open_no_reap(tmp_path):
@@ -949,7 +955,7 @@ def test_pending_volume_none_fail_open_no_reap(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     book.consider_pending("005930", _snap(price=72500.0), None, now=_NOW)
-    assert "005930" in book.pending_limits  # 보류(None ≠ 건조)
+    assert _has_pend(book, "005930")  # 보류(None ≠ 건조)
 
 
 def test_pullback_limit_tick_rounded_down_like_order_loop(tmp_path):
@@ -959,7 +965,7 @@ def test_pullback_limit_tick_rounded_down_like_order_loop(tmp_path):
         _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72050.0,
     )
-    pl = book.pending_limits["005930"]
+    pl = _pend(book, "005930")
     assert pl.limit_price == 72000.0           # 72050 내림 → 72000
     assert pl.per_share_risk == 2000.0         # 72000 - 70000 (raw 72050 아님)
 
@@ -973,9 +979,9 @@ def test_pending_corrupt_submitted_at_self_heals(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     # poison: submitted_at 을 미래로(now 보다 +2h) — clock-skew 시뮬
-    book.pending_limits["005930"].submitted_at = (_NOW + timedelta(hours=2)).isoformat()
+    _pend(book, "005930").submitted_at = (_NOW + timedelta(hours=2)).isoformat()
     book.consider_pending("005930", _snap(price=73000.0), now=_NOW)  # raise 안 함
-    assert "005930" not in book.pending_limits   # corrupt reap(self-heal)
+    assert not _has_pend(book, "005930")   # corrupt reap(self-heal)
 
 
 def test_corrupt_pending_limit_skipped_on_restore(tmp_path):
@@ -987,7 +993,8 @@ def test_corrupt_pending_limit_skipped_on_restore(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     raw = _json.loads((tmp_path / _BOOK_FILE).read_text())
-    raw["pending_limits"]["000001"]["limit_price"] = 65000.0  # < stop(70000) → 손상
+    # F2: pending 복합키 = SWING_PULLBACK_BUY → S03s_pullback_swing.
+    raw["pending_limits"][_jk("000001", "S03s_pullback_swing")]["limit_price"] = 65000.0  # < stop → 손상
     (tmp_path / _BOOK_FILE).write_text(_json.dumps(raw))
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
     assert book2.pending_limits == {}            # 손상 pending skip(honest·fail-soft)
@@ -1009,7 +1016,9 @@ def test_pending_counts_toward_max_positions(tmp_path):
     assert book.consider_entry(
         _cand("000002"), _snap("000002", price=72000.0), would_trigger=True, now=_NOW,
     ) is False
-    assert book.positions == {} and set(book.pending_limits) == {"000001"}
+    assert book.positions == {} and set(book.pending_limits) == {
+        make_position_key("000001", "S03s_pullback_swing"),
+    }
 
 
 def test_pullback_no_arm_when_limit_at_or_below_stop(tmp_path):
@@ -1042,7 +1051,7 @@ def test_immediate_intent_still_enters_at_observed_price(tmp_path):
         _cand(), _snap(price=72000.0), would_trigger=True, now=_NOW, intent=TriggerIntent.IMMEDIATE,
     )
     assert opened is True
-    assert book.positions["005930"].position.entry_price == 72000.0
+    assert _pos(book, "005930").position.entry_price == 72000.0
 
 
 def test_pending_limit_survives_restart_then_fills(tmp_path):
@@ -1053,10 +1062,10 @@ def test_pending_limit_survives_restart_then_fills(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)          # 재시작 복원
-    assert "005930" in book2.pending_limits
+    assert _has_pend(book2, "005930")
     book2.consider_pending("005930", _snap(price=72000.0), now=_NOW)  # 새 run 에서 풀백 체결
-    assert "005930" in book2.positions
-    assert book2.positions["005930"].position.entry_price == 72000.0
+    assert _has_pos(book2, "005930")
+    assert _pos(book2, "005930").position.entry_price == 72000.0
 
 
 # ============================================================ 슬라이스 2.6-③: 실거래 충실 slippage
@@ -1071,7 +1080,7 @@ def test_immediate_entry_slipped_up_flat_fallback(tmp_path):
     # 호가 결손 → flat fallback(cost_model.slippage_bps=5). entry = 72000*(1+0.0005)=72036. qty=arrival 기준 50.
     book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     assert pos.entry_price == pytest.approx(72036.0)            # 관측가↑(불리)
     assert pos.per_share_risk == pytest.approx(2036.0)          # fill - stop(Position 계약·재계산)
     assert pos.qty_initial == 50                                # arrival psr(2000) 기준 사이징
@@ -1081,7 +1090,7 @@ def test_immediate_entry_no_slippage_when_disabled(tmp_path):
     # apply_slippage=False(기본) → 관측가 그대로(byte-identical).
     book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=False)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
-    assert book.positions["005930"].position.entry_price == 72000.0
+    assert _pos(book, "005930").position.entry_price == 72000.0
 
 
 def test_immediate_entry_slipped_by_live_half_spread(tmp_path):
@@ -1092,8 +1101,8 @@ def test_immediate_entry_slipped_by_live_half_spread(tmp_path):
         would_trigger=True, now=_NOW,
     )
     expect = 72000.0 * (1.0 + (200.0 / 72000.0 * 10000.0 / 2.0 + 1.0) / 10000.0)
-    assert book.positions["005930"].position.entry_price == pytest.approx(expect)
-    assert book.positions["005930"].position.entry_price > 72000.0
+    assert _pos(book, "005930").position.entry_price == pytest.approx(expect)
+    assert _pos(book, "005930").position.entry_price > 72000.0
 
 
 def test_exit_slipped_down(tmp_path):
@@ -1114,7 +1123,7 @@ def test_pullback_fill_no_slippage_even_when_enabled(tmp_path):
         would_trigger=True, now=_NOW, intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     book.consider_pending("005930", _snap_book(price=72000.0, bid=71900.0, ask=72100.0), now=_NOW)
-    assert book.positions["005930"].position.entry_price == 72000.0   # 앵커(slippage 0)
+    assert _pos(book, "005930").position.entry_price == 72000.0   # 앵커(slippage 0)
 
 
 def test_pullback_roundtrip_to_closed_trade_at_anchor(tmp_path):
@@ -1147,7 +1156,7 @@ def test_immediate_entry_uses_atr_sizer_stop_not_scenario(tmp_path):
         _cand(scenario_stop=70000.0, market_cap_krw=5.0e11), _snap(price=72000.0),
         would_trigger=True, now=_NOW, atr=500.0,
     )
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     expect = RiskSizer(sp).size_long(
         entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
         tier=classify_market_cap_tier(5.0e11),
@@ -1174,7 +1183,7 @@ def test_sizer_not_injected_uses_scenario_stop(tmp_path):
     book.consider_entry(
         _cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW, atr=500.0,
     )
-    assert book.positions["005930"].position.initial_stop == 70000.0   # scenario_stop
+    assert _pos(book, "005930").position.initial_stop == 70000.0   # scenario_stop
 
 
 def test_pullback_arm_uses_atr_sizer_stop(tmp_path):
@@ -1185,7 +1194,7 @@ def test_pullback_arm_uses_atr_sizer_stop(tmp_path):
         _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=500.0, support_floor=71000.0,
     )
-    pl = book.pending_limits["005930"]
+    pl = _pend(book, "005930")
     expect = RiskSizer(sp).size_long(
         entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
         tier=classify_market_cap_tier(5.0e11), support_floor=71000.0,
@@ -1204,7 +1213,7 @@ def test_immediate_entry_sizer_and_slippage_combined(tmp_path):
         _cand(scenario_stop=70000.0, market_cap_krw=5.0e11), _snap(price=72000.0),
         would_trigger=True, now=_NOW, atr=500.0,  # 호가 결손 → flat 5bp slippage
     )
-    pos = book.positions["005930"].position
+    pos = _pos(book, "005930").position
     expect = RiskSizer(sp).size_long(
         entry_price=72000.0, atr=500.0, account_equity=book._nominal_equity,
         tier=classify_market_cap_tier(5.0e11),
@@ -1223,12 +1232,12 @@ def test_stale_protection_flattens_near_stop_after_blind(tmp_path):
     book = _book(tmp_path)  # stale_ticks=3, proximity_r=0.5; entry 72000 stop 70000 R=2000 → danger (70000,71000]
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # danger-zone last_seen, HOLD(>stop)
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")
     book.consider_stale("005930", now=_NOW)  # staleness 1
     book.consider_stale("005930", now=_NOW)  # 2
-    assert "005930" in book.positions          # 아직 ticks 미달
+    assert _has_pos(book, "005930")          # 아직 ticks 미달
     book.consider_stale("005930", now=_NOW)  # 3 → danger → flatten
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
     sigs = [e for e in _events(tmp_path) if e["event_type"] == "EXIT_SIGNAL"]
     assert sigs[-1]["payload"]["exit_reason"] == "DATA_STALE_FORCED_EXIT"
     closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
@@ -1243,7 +1252,7 @@ def test_stale_protection_holds_far_from_stop(tmp_path):
     book.consider_manage("005930", _snap(price=72000.0), now=_NOW)  # far above stop (>71000) = not danger
     for _ in range(6):
         book.consider_stale("005930", now=_NOW)
-    assert "005930" in book.positions          # held(order_loop alert-only 동형·강제청산 X)
+    assert _has_pos(book, "005930")          # held(order_loop alert-only 동형·강제청산 X)
 
 
 def test_stale_holds_when_never_priced(tmp_path):
@@ -1252,7 +1261,7 @@ def test_stale_holds_when_never_priced(tmp_path):
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     for _ in range(6):
         book.consider_stale("005930", now=_NOW)
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")
 
 
 def test_stale_counter_resets_on_priced_tick(tmp_path):
@@ -1263,7 +1272,7 @@ def test_stale_counter_resets_on_priced_tick(tmp_path):
     book.consider_stale("005930", now=_NOW)     # staleness 2
     book.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # priced → reset
     book.consider_stale("005930", now=_NOW)     # staleness 1 again
-    assert "005930" in book.positions           # 카운터 리셋 → flatten 안 됨
+    assert _has_pos(book, "005930")           # 카운터 리셋 → flatten 안 됨
 
 
 def test_stale_staleness_persists_across_restart(tmp_path):
@@ -1273,10 +1282,10 @@ def test_stale_staleness_persists_across_restart(tmp_path):
     book.consider_stale("005930", now=_NOW)
     book.consider_stale("005930", now=_NOW)     # staleness 2 (영속)
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # 복원
-    sp = book2.positions["005930"]
+    sp = _pos(book2, "005930")
     assert sp.staleness == 2 and sp.last_seen_price == 70500.0
     book2.consider_stale("005930", now=_NOW)     # 3 → danger → flatten(복원된 카운터 이어서)
-    assert "005930" not in book2.positions
+    assert not _has_pos(book2, "005930")
 
 
 # ============================================================ 슬라이스 2.6-⑤: exit event_id 결정성(가격-독립 leg)
@@ -1323,7 +1332,7 @@ def test_stale_forced_exit_applies_slippage(tmp_path):
     book.consider_manage("005930", _snap(price=70500.0), now=_NOW)  # danger-zone last_seen
     for _ in range(3):
         book.consider_stale("005930", now=_NOW)
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
     fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
     exit_fill = next(e for e in fills if e["payload"]["price_krw"] < 71000.0)
     assert exit_fill["payload"]["price_krw"] == pytest.approx(70500.0 * (1.0 - 0.0005))  # flat 5bp 차감

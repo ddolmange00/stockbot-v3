@@ -41,6 +41,8 @@ from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.shared.utils.env_loader import Settings
 from engine.strategy.trade_plan import build_retest_ladder_plan
 
+from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
+
 _TS = "2026-06-29T01:00:00+00:00"
 _NOW = datetime(2026, 6, 29, 1, 0, 0, tzinfo=UTC)  # 월요일 10:00 KST — KR 연속세션
 _RUN_ID = "counterfactual-20260629010000-ab12"
@@ -183,12 +185,12 @@ def test_retest_plan_created_for_breakout_queue(tmp_path):
         _cand(), _snap(), now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR,
     )
     assert created is True
-    plan = book.plans["005930"].plan
+    plan = _plan(book, "005930").plan
     assert [leg.trigger_price for leg in plan.legs] == [_TRIGGER, _ZONE_HI]
     assert plan.plan_stop == pytest.approx(_PLAN_STOP)
     assert plan.total_risk_krw() <= book._risk_budget_krw  # 1R 캡
     # 앞당김 침투 판정 좌표 = 두 leg 원가(리테스트: hi=돌파선·lo=지지 상단)
-    sp = book.plans["005930"]
+    sp = _plan(book, "005930")
     assert sp.zone_hi == _TRIGGER and sp.zone_lo == _ZONE_HI
     # 계획 stop_basis = 구조(P0) — provenance 각인
     assert sp.provenance["stop_basis"] == "structure:INTRADAY_ORB"
@@ -222,7 +224,7 @@ def test_retest_plan_zone_absent_fail_open(tmp_path, zone_lo, zone_hi):
         now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR,
     )
     assert created is False
-    assert "005930" not in book.plans
+    assert not _has_plan(book, "005930")
 
 
 def test_retest_plan_switch_off_inert(tmp_path):
@@ -272,16 +274,16 @@ def test_retest_plan_legs_fill_on_pullback(tmp_path):
     지지 존 풀백 → leg2 체결(75000·qty 성장). 관리/스톱은 기존 positions 경로."""
     book = _book(tmp_path)
     book.consider_breakout_retest_plan(_cand(), _snap(price=79000.0), now=_NOW, breakout_trigger=_TRIGGER, atr=_ATR)
-    assert "005930" not in book.positions  # 79000 > leg1 — 아직 resting
+    assert not _has_pos(book, "005930")  # 79000 > leg1 — 아직 resting
     book.consider_plan("005930", _snap(price=77900.0), None, now=_NOW)  # 돌파선 리테스트
-    assert "005930" in book.positions
-    pos1 = book.positions["005930"].position
+    assert _has_pos(book, "005930")
+    pos1 = _pos(book, "005930").position
     assert pos1.entry_price == pytest.approx(_TRIGGER)  # canonical resting 체결가 = leg1
     qty1 = pos1.qty_open
     book.consider_plan("005930", _snap(price=74900.0), None, now=_NOW)  # 지지 존 풀백
-    pos2 = book.positions["005930"].position
+    pos2 = _pos(book, "005930").position
     assert pos2.qty_open > qty1  # leg2 체결로 성장(계획 내 — 계획 외 추가는 구조 불가)
-    assert "005930" not in book.plans  # 전 leg 체결 → 사다리 종료(관리는 positions)
+    assert not _has_plan(book, "005930")  # 전 leg 체결 → 사다리 종료(관리는 positions)
 
 
 # ─────────────────────────────────────── C. observe 라우팅 (_run_shadow_step)
@@ -289,9 +291,9 @@ def test_step_breakout_retest_queue_creates_ladder_not_single(tmp_path):
     """chase-강등 QUEUE(would_trigger=False)가 사다리 경로로 라우팅 — 단일 진입/단일 resting 은 없다."""
     book = _book(tmp_path)
     _run_shadow_step(book, [_cand()], {"005930": _ev()}, {"005930": _snap()}, _NOW)
-    assert "005930" in book.plans
-    assert "005930" not in book.positions
-    assert "005930" not in book.pending_limits
+    assert _has_plan(book, "005930")
+    assert not _has_pos(book, "005930")
+    assert not _has_pend(book, "005930")
 
 
 def test_step_breakout_retest_invalidated_vetoed(tmp_path):
@@ -346,8 +348,8 @@ def test_step_pullback_ladder_unaffected_by_switch_off(tmp_path):
         would_trigger=True, atr=_ATR,
     )
     _run_shadow_step(book, [pull], {"000660": ev}, {"000660": _snap("000660", price=75500.0)}, _NOW)
-    assert "000660" in book.plans  # 눌림 사다리 생성(무회귀)
-    assert [leg.trigger_price for leg in book.plans["000660"].plan.legs] == [_ZONE_HI, _ZONE_LO]
+    assert _has_plan(book, "000660")  # 눌림 사다리 생성(무회귀)
+    assert [leg.trigger_price for leg in _plan(book, "000660").plan.legs] == [_ZONE_HI, _ZONE_LO]
 
 
 # ─────────────────────────────────────── D. _dry_run_entry 플래그 산출 (observe_once E2E)

@@ -32,6 +32,8 @@ from engine.signals.fundamentals.dart_disclosure import (
     assess_recent_disclosures,
 )
 
+from ._shadow_keys import _has_pos, _jk, _pos
+
 _TS = "2026-07-07T01:00:00+00:00"
 _NOW = datetime(2026, 7, 7, 1, 0, 0, tzinfo=UTC)
 _RUN_ID = "counterfactual-20260707010000-ab12"
@@ -245,7 +247,7 @@ def test_shadow_full_exit_on_malaise_disclosure(tmp_path):
     book.consider_news_invalidation(
         "005930", _snap(price=71500.0), _assessment("상장폐지 결정"), now=_NOW
     )
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
     events = _events(tmp_path)
     exit_signals = [e for e in events if e["event_type"] == "EXIT_SIGNAL"]
     closed = [e for e in events if e["event_type"] == "TRADE_CLOSED"]
@@ -263,7 +265,7 @@ def test_shadow_no_exit_on_clean_or_no_data(tmp_path):
     book.consider_news_invalidation("005930", _snap(), None, now=_NOW)
     book.consider_news_invalidation("005930", _snap(), _assessment(), now=_NOW)
     book.consider_news_invalidation("005930", _snap(), _assessment("자기주식취득결정"), now=_NOW)
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")
     assert [e for e in _events(tmp_path) if e["event_type"] == "EXIT_SIGNAL"] == []
 
 
@@ -276,18 +278,18 @@ def test_shadow_noop_when_symbol_not_held(tmp_path):
 def test_shadow_disabled_params_never_fire(tmp_path):
     book = _entered(tmp_path, news_invalidation_params=NewsInvalidationParams(enabled=False))
     book.consider_news_invalidation("005930", _snap(), _assessment("상장폐지 결정"), now=_NOW)
-    assert "005930" in book.positions
+    assert _has_pos(book, "005930")
 
 
 def test_shadow_unpriced_verdict_pends_then_flushes(tmp_path):
     """unpriced 틱 발동 → 청산 집행 불가 = pending 마커(durable), 다음 priced 패스가 flush."""
     book = _entered(tmp_path)
     book.consider_news_invalidation("005930", None, _assessment("횡령ㆍ배임 혐의발생"), now=_NOW)
-    assert "005930" in book.positions  # unpriced — 아직 집행 안 함
-    assert book.positions["005930"].news_exit_pending == ("embezzlement",)
+    assert _has_pos(book, "005930")  # unpriced — 아직 집행 안 함
+    assert _pos(book, "005930").news_exit_pending == ("embezzlement",)
     # 다음 priced 패스: 신규 assessment 없어도(간격 미도래 None) pending 이 flush
     book.consider_news_invalidation("005930", _snap(price=70500.0), None, now=_NOW)
-    assert "005930" not in book.positions
+    assert not _has_pos(book, "005930")
     closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
     assert len(closed) == 1
     assert closed[0]["payload"]["exit_reason"] == ExitReason.NEWS_INVALIDATION.value
@@ -297,11 +299,11 @@ def test_shadow_pending_survives_restart(tmp_path):
     """pending 마커 재시작 생존(악재는 사라지지 않음) — 복원 후 첫 priced 패스가 flush."""
     book1 = _entered(tmp_path)
     book1.consider_news_invalidation("005930", None, _assessment("감자결정"), now=_NOW)
-    assert book1.positions["005930"].news_exit_pending == ("capital_reduction",)
+    assert _pos(book1, "005930").news_exit_pending == ("capital_reduction",)
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # 재시작 복원
-    assert book2.positions["005930"].news_exit_pending == ("capital_reduction",)
+    assert _pos(book2, "005930").news_exit_pending == ("capital_reduction",)
     book2.consider_news_invalidation("005930", _snap(price=69000.0), None, now=_NOW)
-    assert "005930" not in book2.positions
+    assert not _has_pos(book2, "005930")
 
 
 def test_shadow_legacy_book_without_field_restores_none(tmp_path):
@@ -309,10 +311,10 @@ def test_shadow_legacy_book_without_field_restores_none(tmp_path):
     _entered(tmp_path)
     path = tmp_path / _BOOK_FILE
     data = json.loads(path.read_text())
-    del data["positions"]["005930"]["news_exit_pending"]
+    del data["positions"][_jk("005930")]["news_exit_pending"]
     path.write_text(json.dumps(data), encoding="utf-8")
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
-    assert book2.positions["005930"].news_exit_pending is None
+    assert _pos(book2, "005930").news_exit_pending is None
 
 
 # ==================== exit_reason 어휘 ====================
