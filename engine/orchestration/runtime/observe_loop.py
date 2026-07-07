@@ -162,6 +162,7 @@ from engine.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from engine.strategy.strategy_spec import (
     parse_disabled_strategies,
     resolve_stop_source_level,
@@ -1030,7 +1031,21 @@ def _run_shadow_step(
     # 1) manage/exit (protect first) — plan_keys/position_keys 는 순회 시작 시 스냅한 list(dict) 라 이번 패스
     #    중 청산 pop 이 순회를 깨지 않는다(consider_*_key 가 pop 후 재조회는 get→None no-op).
     #    Priced → manage(stop/exit). Blind(가격결손) → consider_stale(2.6-② stale-protection). 둘 다 session
-    #    무관(보호 경로). news_monitor.check 는 symbol 단위 DART(같은 종목 공존 setup 은 동일 assessment 적용).
+    #    무관(보호 경로).
+    # ③-b F-1(v3-safety MAJOR 수정): news_monitor.check 는 **심볼당 stateful interval-gate**(_last_attempt)
+    # 라 같은 틱에 setup(key)별로 재호출하면 첫 호출이 앵커를 갱신해 2번째 호출부터 elapsed=0 < interval →
+    # None(no_data) — 공존 setup 이 악재 종목을 계속 보유한다(첫 순회 setup 만 청산·최대 다음 interval 까지
+    # 생존). → **관측 패스당 심볼당 정확 1회** 폴하고 결과를 캐시해, 그 심볼의 모든 공존 key 가 같은 틱에
+    # 동일 assessment 를 소비한다. interval-gate 의미론(심볼 단위 폴 간격)은 monitor 가 그대로 보존 —
+    # 폴 횟수 = 심볼당 패스당 최대 1회(③-b 이전 종목당-1-포지션과 동일·추가 API 콜 0).
+    _news_cache: dict[str, DisclosureAssessment | None] = {}
+
+    def _check_news_once(sym: str) -> DisclosureAssessment | None:
+        """이 관측 패스에서 sym 의 DART assessment 를 1회만 폴(이후 캐시 반환 — None 결과도 캐시)."""
+        if sym not in _news_cache:
+            _news_cache[sym] = news_monitor.check(sym, now)  # type: ignore[union-attr]  # caller 가 non-None 게이트
+        return _news_cache[sym]
+
     def _manage_then_anticipatory(key: str, snap: PriceSnapshot) -> None:
         sym = _symbol_of_key(key)
         shadow_book.consider_manage_key(key, snap, now=now)
@@ -1041,11 +1056,12 @@ def _run_shadow_step(
         # S0D M-6: 스톱/선제손절이 안 건드린 보유분에 악재 공시 즉시청산 판정. monitor 가 심볼당
         # NEWS_CHECK_INTERVAL_SEC 간격으로만 DART 폴(미도래/실패 → None = no_data, 발화 없음·fail-soft).
         # has_symbol 게이트: 이 포지션이 위 manage/anticipatory 로 청산됐고 같은 종목 잔여 setup 도 없으면
-        # DART 폴 자체를 skip(불필요 폴 방지·prior 거동 동형). 잔여 setup 이 있으면 check 는 symbol 단위라
-        # NEWS_CHECK_INTERVAL_SEC 게이트가 같은 tick 중복 폴을 자연 억제(assessment 는 종목당 동일).
+        # DART 폴 자체를 skip(불필요 폴 방지·prior 거동 동형). assessment 는 패스-레벨 캐시(_check_news_once)
+        # 경유 — 같은 종목 공존 setup 전부가 같은 틱에 **동일 판정**을 소비(F-1: key별 직접 check 호출은
+        # interval-gate 가 2번째부터 None 을 줘 공존 setup 청산 누락).
         if news_monitor is not None and shadow_book.has_symbol(sym):
             shadow_book.consider_news_invalidation_key(
-                key, snap, news_monitor.check(sym, now), now=now
+                key, snap, _check_news_once(sym), now=now
             )
 
     for key in shadow_book.position_keys():
@@ -1057,11 +1073,12 @@ def _run_shadow_step(
             # M-6: 공시 체크는 시세와 무관(blind 틱에도 폴 가능). 발동해도 청산 집행은 priced 필요 —
             # verdict 는 news_exit_pending(durable)으로 유지돼 다음 priced 패스가 flush. stale-flatten
             # 이 이 패스에 청산했으면(positions 에서 빠짐) has_symbol 게이트로 폴 skip(prior 거동 동형).
+            # F-1: 여기도 패스-레벨 캐시 경유(공존 blind setup 전부 동일 assessment).
             if news_monitor is not None and shadow_book.has_symbol(_symbol_of_key(key)):
                 _guard(
                     key,
                     lambda key=key: shadow_book.consider_news_invalidation_key(
-                        key, None, news_monitor.check(_symbol_of_key(key), now), now=now
+                        key, None, _check_news_once(_symbol_of_key(key)), now=now
                     ),
                 )
     # M-6: 보유 이탈 심볼의 폴 앵커 정리(장기 세션 메모리 누수 방지·bare symbol 집합).

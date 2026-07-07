@@ -2829,7 +2829,9 @@ class ShadowBook:
     ) -> None:
         """③-b symbol 어댑터: 이 symbol 의 유일 position 에 악재공시 즉시청산 판정(단일 조회·테스트/단일
         setup). 공존 순회는 observe_loop 이 ``consider_news_invalidation_key`` 로 position_keys 를 돈다.
-        (assessment 는 symbol 단위 DART 결과 — 같은 종목 공존 setup 이면 각 포지션에 동일 assessment 적용.)"""
+        (⚠️ F-1: monitor.check 는 심볼당 interval-gate 라 같은 틱 재호출은 None — 공존 setup 에 동일
+        assessment 를 주려면 caller 가 **패스당 심볼당 1회 폴 후 캐시를 공유**해야 한다. observe_loop
+        _check_news_once 가 그 계약의 집행자·이 어댑터는 단일 setup 경로만 담당.)"""
         key = self._pos_key_for_symbol(symbol)
         if key is None:
             return

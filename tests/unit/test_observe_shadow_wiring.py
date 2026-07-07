@@ -222,6 +222,61 @@ def test_step_both_coexisting_managed_v3_homework(tmp_path):
     assert book.positions[swing_key].position.high_water_price >= 78000.0
 
 
+class _NewsProvider:
+    """DART provider 스텁 — 실 분류기 산출 assessment 를 그대로 반환·호출 횟수 기록(폴 횟수 핀)."""
+
+    def __init__(self, result) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str, str]] = []
+
+    def get_assessment(self, symbol, *, bgn_de, end_de):
+        self.calls.append((symbol, bgn_de, end_de))
+        return self.result
+
+
+def test_step_news_invalidation_exits_all_coexisting_setups_one_pass(tmp_path):
+    """③-b F-1 회귀(v3-safety MAJOR): 공존 2 setup + block-grade 악재(상장폐지) → **한 패스에 둘 다 청산**.
+
+    결함 기전: news_monitor.check 는 심볼당 stateful interval-gate(_last_attempt) — key별 직접 호출은
+    첫 호출이 앵커를 갱신해 같은 틱 2번째 호출이 None(no_data) → 첫 순회 setup 만 청산·공존 setup 은
+    악재 종목을 다음 interval(기본 300s)까지 계속 보유. 수정 = 패스당 심볼당 1회 폴 + 캐시 공유
+    (_check_news_once). 검수관 재현 시나리오(000660 S01_orb+S04_swing_breakout + delisting) 그대로 박제."""
+    from engine.position.news_invalidation import NewsDisclosureMonitor
+    from engine.signals.fundamentals.dart_disclosure import (
+        DisclosureRecord,
+        assess_recent_disclosures,
+    )
+
+    book = _book(tmp_path)
+    # 공존 확립: 000660 에 S01_orb(primary) + S04_swing_breakout(2차 setup).
+    cand = _cand(allowed=("INTRADAY_ORB", "SWING_BREAKOUT"))
+    _run_shadow_step(
+        book, [cand], {"000660": _ev()},
+        {"000660": _snap(price=72000.0)}, _NOW,
+        setup_evals={"000660": [("SWING_BREAKOUT", _ev())]},
+    )
+    day_key = make_position_key("000660", "S01_orb")
+    swing_key = make_position_key("000660", "S04_swing_breakout")
+    assert day_key in book.positions and swing_key in book.positions
+    # block-grade 악재(상장폐지) — 실 분류기 통과 fixture(분류 계약 드리프트 0)·실 monitor(interval-gate 실물).
+    assessment = assess_recent_disclosures(
+        [DisclosureRecord(report_nm="상장폐지 결정", rcept_dt="20260629")], as_of="20260629"
+    )
+    provider = _NewsProvider(assessment)
+    monitor = NewsDisclosureMonitor(
+        provider=provider, kst_date_fn=lambda _n: "20260629", interval_sec=300.0
+    )
+    # 악재 패스 1회: price 72000(스톱 미달 HOLD) → news 판정이 유일 청산 경로. 두 setup 모두 이 패스에 청산돼야.
+    _run_shadow_step(
+        book, [], {}, {"000660": _snap(price=72000.0)}, _NOW, news_monitor=monitor,
+    )
+    assert day_key not in book.positions, "첫 순회 setup 청산(기존 거동)"
+    assert swing_key not in book.positions, "F-1: 공존 setup 도 같은 패스에 청산(interval-gate None 누락 회귀)"
+    assert book.positions == {}
+    # 폴 횟수 핀: 패스당 심볼당 정확 1회(추가 API 콜 0 — 캐시 공유가 재폴이 아님을 기계 증명).
+    assert len(provider.calls) == 1
+
+
 # ============================================================ (B) observe_once E2E
 _PRICE_HI = {"rt_cd": "0", "output": {"stck_prpr": "72600", "wghn_avrg_stck_prc": "72500",
              "stck_hgpr": "73000", "stck_lwpr": "72000", "acml_vol": "1000000"}}
