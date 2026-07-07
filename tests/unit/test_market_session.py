@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from datetime import time as dtime
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from engine.shared.market_data.market_session import (
+    KR_LUNCH_SUPPRESS_END,
+    KR_LUNCH_SUPPRESS_START,
     KST,
     ScanProfile,
     SessionPhase,
+    is_in_kr_window,
     latest_completed_session,
     resolve_scan_profile,
     session_phase,
@@ -135,3 +139,48 @@ def test_public_kst_equals_asia_seoul():
 def test_public_kst_matches_market_timezones_kr():
     # The value consumers were re-declaring as ZoneInfo(MARKET_TIMEZONES["KR"]).
     assert ZoneInfo(MARKET_TIMEZONES["KR"]) == KST
+
+
+# --- S0D X-5: is_in_kr_window (점심 소프트 억제 시각 판정 SSOT) ---------------------
+
+
+def test_lunch_constants_are_prior_values():
+    # research/03 E3 §4-2 강 합의(점심 11:30-13:00 모멘텀 소진) — env 미설정 prior.
+    assert dtime(11, 30) == KR_LUNCH_SUPPRESS_START
+    assert dtime(13, 0) == KR_LUNCH_SUPPRESS_END
+
+
+@pytest.mark.parametrize(
+    "h,m,expected",
+    [
+        (11, 29, False),  # 직전 — 창 밖
+        (11, 30, True),   # start 정확히 — 포함(반개구간 하한)
+        (12, 0, True),    # 창 중앙
+        (12, 59, True),   # end 직전 — 포함
+        (13, 0, False),   # end 정확히 — 배제(반개구간 상한)
+        (13, 1, False),   # 직후 — 창 밖
+    ],
+)
+def test_lunch_window_half_open_boundaries(h, m, expected):
+    now = _at(h, m)  # KST instant
+    assert is_in_kr_window(now, KR_LUNCH_SUPPRESS_START, KR_LUNCH_SUPPRESS_END) is expected
+
+
+def test_window_converts_utc_instant_to_kst():
+    # 12:00 KST == 03:00 UTC 같은 순간 — tz 변환 후 판정(동일 순간 = 동일 판정).
+    kst_noon = _at(12, 0)
+    utc_same_instant = kst_noon.astimezone(UTC)
+    assert is_in_kr_window(utc_same_instant, KR_LUNCH_SUPPRESS_START, KR_LUNCH_SUPPRESS_END)
+
+
+def test_window_naive_datetime_raises():
+    with pytest.raises(ValueError, match="timezone-aware"):
+        is_in_kr_window(datetime(2026, 6, 4, 12, 0), KR_LUNCH_SUPPRESS_START, KR_LUNCH_SUPPRESS_END)
+
+
+def test_window_empty_or_inverted_is_false():
+    # start >= end = 빈 구간(항상 False) — 켜진 상태의 오설정은 WatcherParams __post_init__ 이
+    # fail-loud 로 잡고, 이 함수 자체는 순수하게 빈 구간을 정직 반환한다.
+    noon = _at(12, 0)
+    assert is_in_kr_window(noon, dtime(13, 0), dtime(11, 30)) is False
+    assert is_in_kr_window(noon, dtime(12, 0), dtime(12, 0)) is False

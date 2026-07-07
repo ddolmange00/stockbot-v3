@@ -22,11 +22,19 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import datetime
+from datetime import time as dtime
 
+from engine.activation.watch.entry_confirm import candidate_is_breakout
 from engine.activation.watch.models import Archetype, WatchResult
 from engine.entry.entry_decider import TriggerIntent
 from engine.shared.contracts.candidate_schema import CandidateItem, KeyLevels
 from engine.shared.contracts.feed_models import PriceSnapshot
+from engine.shared.market_data.market_session import (
+    KR_LUNCH_SUPPRESS_END,
+    KR_LUNCH_SUPPRESS_START,
+    is_in_kr_window,
+)
 from engine.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 
 _RECLAIM = Archetype.RECLAIM
@@ -70,6 +78,15 @@ class WatcherParams:
     # 상방이 없어 chase 위험 극대 → breakout IMMEDIATE 강등. prior 5% = limit_up.py NEAR 임계 정합
     # (project-marketmap-supply-zone). limit_up_price None = 판정 면제(fail-open).
     limit_up_near_pct: float = 5.0
+    # S0D X-5 (점심 시간대 소프트 억제, research/03 E3 §4-2 강 합의): 점심 구간(11:30-13:00 KST) 은
+    # 모멘텀 소진·저유동이라 **breakout-family**(X-A 파티션 candidate_is_breakout 재사용) IMMEDIATE
+    # 신규진입을 QUEUE(리테스트)로 강등한다(chase 축과 동일 강등 메커니즘·별개 사유). **하드 차단
+    # 아님** — 리테스트 resting 은 여전히 허용(소프트게이트 철학). 눌림(PULLBACK 경로 무접촉)·리클레임
+    # (비 breakout-family 후보 = family 게이트로 면제)은 무영향. now 미제공(None) = 판정 면제(fail-open·
+    # 기존 호출/테스트 byte-identical). env LUNCH_SUPPRESS_*·prior true·11:30/13:00 = market_session SSOT.
+    lunch_suppress_enabled: bool = True
+    lunch_start: dtime = KR_LUNCH_SUPPRESS_START
+    lunch_end: dtime = KR_LUNCH_SUPPRESS_END
 
     def __post_init__(self) -> None:
         # deep-review 2026-06-10 NIT(실행 실증): _pullback이 band를 chase보다 먼저 검사하므로
@@ -87,6 +104,14 @@ class WatcherParams:
                 f"WatcherParams.pullback_band_pct ({self.pullback_band_pct}) must not exceed "
                 f"chase_cap_pct ({self.chase_cap_pct}) — a wider band silently widens the "
                 "resting-limit zone past the chase cap"
+            )
+        # S0D X-5: 점심 창은 반개구간 [start, end) — start >= end 오설정이면 억제가 조용히
+        # 무력화된다(빈 구간 = 항상 False). 억제가 켜져 있는데 창이 비면 fail-loud(footgun 차단).
+        if self.lunch_suppress_enabled and self.lunch_start >= self.lunch_end:
+            raise ValueError(
+                f"WatcherParams.lunch_start ({self.lunch_start}) must be earlier than "
+                f"lunch_end ({self.lunch_end}) when lunch_suppress_enabled — an empty window "
+                "silently disables the suppression"
             )
 
 
@@ -171,6 +196,7 @@ class Watcher:
         snapshot: PriceSnapshot,
         *,
         vi_recent: bool = False,
+        now: datetime | None = None,
     ) -> WatchResult:
         """Map (candidate, live snapshot) → WatchResult.
 
@@ -180,6 +206,11 @@ class Watcher:
         and is demoted to QUEUE (retest only). The tracker is process-local state owned by the
         loop; this pure mapper only consumes the boolean so shadow==live share one function.
         Default False keeps every existing caller/test byte-identical.
+
+        ``now`` (S0D X-5): tz-aware wall clock the caller (order_loop / observe) already computed
+        for the VI tracker. Used ONLY for the lunch-window soft suppression of breakout-family
+        IMMEDIATE (→ QUEUE/retest). None = suppression SKIPPED (fail-open) — keeps every existing
+        caller/test byte-identical. This pure mapper reads the clock as a value (shadow==live).
         """
         if not snapshot.has_finite_price():
             return _WATCH_NONE
@@ -206,14 +237,35 @@ class Watcher:
             if archetype is _RECLAIM
             else self._p.chase_cap_pct
         )
-        return self._breakout(price, trigger, cap, archetype, ref_source, candidate, vi_recent)
+        return self._breakout(
+            price, trigger, cap, archetype, ref_source, candidate, vi_recent, now
+        )
+
+    def _lunch_suppressed(self, now: datetime | None, candidate: CandidateItem) -> bool:
+        """S0D X-5: lunch-window soft suppression — breakout-family momentum only.
+
+        Separate axis from the chase checks (time-of-day, not price geometry) but shares the
+        QUEUE-demotion outcome. Applies ONLY to breakout-family candidates (X-A partition SSOT
+        ``candidate_is_breakout`` — same set X-1/M-5 use, never a second definition): the E3 §4-2
+        finding is momentum fade over lunch, so a non-breakout candidate that routes through the
+        breakout/reclaim geometry (e.g. INTRADAY_VWAP reclaim) is NOT suppressed.
+
+        now None / disabled → False (fail-open). Uses ``is_in_kr_window`` (market_session KST
+        SSOT) so no tz code is duplicated here — the caller supplies a tz-aware instant.
+        """
+        if now is None or not self._p.lunch_suppress_enabled:
+            return False
+        if not candidate_is_breakout(candidate):
+            return False
+        return is_in_kr_window(now, self._p.lunch_start, self._p.lunch_end)
 
     def _chase_demoted(
         self, price: float, candidate: CandidateItem, vi_recent: bool,
+        now: datetime | None = None,
     ) -> bool:
-        """S0D X-2/X-3: would an IMMEDIATE breakout be a chase (→ demote to QUEUE/retest)?
+        """S0D X-2/X-3/X-5: would an IMMEDIATE breakout be demoted to QUEUE/retest?
 
-        Three independent, more-conservative-wins checks (any True → demote):
+        Independent, more-conservative-wins checks (any True → demote):
           1. R:R 정규화: entering at ``price`` gives rr = (target-price)/(price-stop); if that is
              below ``chase_min_rr`` the reward/risk is dead at the current extension. target/stop
              None or non-finite/degenerate → check SKIPPED (fail-open, trail-mode candidate).
@@ -221,9 +273,15 @@ class Watcher:
              room left. limit_up_price None → SKIPPED (fail-open).
           3. 상방 VI: ``vi_recent`` (tracker recorded a VI within the resume-hold window) → already
              ran up (E3 §4-3 rule 3).
+          4. 점심 시간대 (X-5): breakout-family candidate AND ``now`` inside the lunch window
+             (11:30-13:00 KST) → momentum-fade soft suppression. now None/disabled/non-breakout
+             family → SKIPPED (fail-open). Distinct REASON (time, not price) but the SAME
+             QUEUE(=retest) demotion outcome — retest resting stays allowed.
         The existing % chase cap in ``_breakout`` still applies independently (dual safety).
         """
         if vi_recent:
+            return True
+        if self._lunch_suppressed(now, candidate):
             return True
         target = _finite_pos(candidate.scenario_target)
         stop = _finite_pos(candidate.scenario_stop)
@@ -243,14 +301,15 @@ class Watcher:
         self, price: float, trigger: float, cap_pct: float,
         archetype: Archetype, ref_source: str,
         candidate: CandidateItem, vi_recent: bool,
+        now: datetime | None = None,
     ) -> WatchResult:
         entry_high = trigger * (1.0 + cap_pct / 100.0)
         wait_trip = entry_high * (1.0 + self._p.wait_buffer_pct / 100.0)
         if price < trigger:
             intent, limit = TriggerIntent.WATCH, None
-        elif price <= wait_trip and not self._chase_demoted(price, candidate, vi_recent):
-            # IMMEDIATE only if within the % chase band AND not a R:R / limit-up / VI chase
-            # (S0D X-2/X-3). Demotion reuses the SAME QUEUE(=retest) path the % cap uses below.
+        elif price <= wait_trip and not self._chase_demoted(price, candidate, vi_recent, now):
+            # IMMEDIATE only if within the % chase band AND not a R:R / limit-up / VI / lunch chase
+            # (S0D X-2/X-3/X-5). Demotion reuses the SAME QUEUE(=retest) path the % cap uses below.
             intent, limit = TriggerIntent.IMMEDIATE, None
         else:
             intent, limit = TriggerIntent.QUEUE, trigger

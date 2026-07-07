@@ -59,6 +59,26 @@ KR_CONTINUOUS_OPEN = _CONTINUOUS_OPEN        # 09:00 접속매매 시작(정규�
 KR_CONTINUOUS_CLOSE = _CONTINUOUS_CLOSE      # 15:20 접속매매 종료
 KR_SESSION_COMPLETE = _KRX_SESSION_COMPLETE  # 15:30 마감 동시호가 완료 = 당일 일봉 확정
 
+# S0D X-5 점심 모멘텀 소진 윈도우(research/03 E3 §4-2 강 합의: 11:30-13:00 모멘텀 페이드·저유동).
+# 신규 진입 소프트 억제의 시각 경계 SSOT — 소비처(watcher lunch 강등)가 이 상수를 import 한다
+# (tz 코드 재선언 금지·위 세션시각 SSOT 동형). prior 11:30/13:00, env 로 조정(LUNCH_SUPPRESS_*).
+KR_LUNCH_SUPPRESS_START = dtime(11, 30)
+KR_LUNCH_SUPPRESS_END = dtime(13, 0)
+
+
+def is_in_kr_window(now: datetime, start: dtime, end: dtime) -> bool:
+    """``now`` 의 KST 시각이 [start, end) 구간(당일 내 반개구간)에 드는가 — 순수·tz-aware 필수.
+
+    S0D X-5 점심 소프트 억제 등 '당일 시각 윈도우' 판정의 단일 SSOT(각 소비처가 KST 변환을
+    재구현하지 않게 공개). ``start <= t < end`` (start 포함·end 배제, 세션 경계 규약 동형).
+    ``now`` naive → ValueError(_to_kst 규약 상속·시각 날조 금지). start >= end → 빈 구간(False).
+    """
+    if start >= end:
+        return False
+    t = _to_kst(now).time()
+    return start <= t < end
+
+
 # KR 거래소 타임존 SSOT — 소비처가 ``ZoneInfo("Asia/Seoul")`` 을 리터럴로 재선언하지 않도록 공개
 # (리터럴 재선언 = 표기 드리프트 경로, 위 세션시각 SSOT와 동형). ``MARKET_TIMEZONES["KR"]`` 와
 # 동일 값(둘 다 "Asia/Seoul").

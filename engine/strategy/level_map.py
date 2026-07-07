@@ -46,7 +46,15 @@ _DEFAULT_DIVERSITY_BONUS = 0.5      # LEVELMAP_DIVERSITY_BONUS — 소스계열 
 
 @dataclass(frozen=True)
 class LevelMapParams:
-    """LevelMap 병합 파라미터(전부 prior·env LEVELMAP_* 노출·shadow forward 보정). 매직넘버 0."""
+    """LevelMap 병합 파라미터(전부 문헌 prior·shadow forward 보정). 매직넘버 0.
+
+    env 배선 판정(S0D 2026-07-07 소비 지점 전수조사): ``build_level_map`` 의 프로덕션 소비자는
+    스캐너 경로 단독(``trade_plan._scenario_target`` ← ``thesis_classifier.derive_scenario`` ←
+    ``candidate_writer``) — 그 프로세스(v3_discord 스캔)는 Settings 미전파(P0 scanner-경로 동일
+    결정). 트레이더 경로 소비자 0(ladder 2종은 tranche 위임·level_map 무접촉·prefer_stop_source
+    프로덕션 호출 0 = grep 전수) → **LEVELMAP_* env 로더는 dead config 라 미배선**(원칙 D). 이
+    default 들이 SSOT 이며 드리프트 가드 테스트가 핀(test_level_map). 트레이더 경로 소비자가
+    생기면(P6-4/5 live ladder·prefer_stop_source 채택) 그때 load_watcher_params 동형으로 배선."""
 
     weight_weekly: float = _DEFAULT_WEIGHT_WEEKLY
     weight_daily_struct: float = _DEFAULT_WEIGHT_DAILY_STRUCT

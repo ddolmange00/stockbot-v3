@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+from datetime import time as dtime
 
 import pytest
 
@@ -31,6 +32,10 @@ from engine.orchestration.runtime.order_loop import LoopLedger, StaleProtectionP
 from engine.position.models import ManageParams
 from engine.risk.risk_engine import RiskEngine, RiskParams
 from engine.risk.risk_sizer import SizingParams
+from engine.shared.market_data.market_session import (
+    KR_LUNCH_SUPPRESS_END,
+    KR_LUNCH_SUPPRESS_START,
+)
 from engine.shared.utils.env_loader import Settings
 from v3_discord.scan_runner import _load_universe_params
 
@@ -182,6 +187,43 @@ def test_load_watcher_params_roundtrip():
 def test_load_watcher_params_empty_is_defaults():
     # 미설정 = prior 기본값(chase_min_rr 2.0·limit_up_near 5.0).
     assert load_watcher_params(Settings({}, "test")) == WatcherParams()
+
+
+def test_load_watcher_params_lunch_roundtrip():
+    # S0D X-5: LUNCH_SUPPRESS_* env → WatcherParams 라운드트립(HH:MM ISO time 파싱).
+    s = Settings({
+        "LUNCH_SUPPRESS_ENABLED": "false",
+        "LUNCH_SUPPRESS_START": "11:00",
+        "LUNCH_SUPPRESS_END": "12:30",
+    }, "test")
+    p = load_watcher_params(s)
+    assert p.lunch_suppress_enabled is False
+    assert p.lunch_start == dtime(11, 0)
+    assert p.lunch_end == dtime(12, 30)
+
+
+def test_load_watcher_params_lunch_defaults_are_prior():
+    # env 미설정 = prior(enabled true·11:30/13:00 — market_session SSOT 상수와 동일).
+    p = load_watcher_params(Settings({}, "test"))
+    assert p.lunch_suppress_enabled is True
+    assert p.lunch_start == KR_LUNCH_SUPPRESS_START == dtime(11, 30)
+    assert p.lunch_end == KR_LUNCH_SUPPRESS_END == dtime(13, 0)
+
+
+def test_load_watcher_params_bad_lunch_time_fails_loud():
+    # 오타 시각이 조용히 default 로 무력화되지 않는다(boot fail-loud).
+    with pytest.raises(ValueError, match="LUNCH_SUPPRESS_START"):
+        load_watcher_params(Settings({"LUNCH_SUPPRESS_START": "25:99"}, "test"))
+
+
+def test_load_watcher_params_inverted_lunch_window_fails_loud():
+    # 켜진 상태에서 start >= end = 빈 창(억제 조용히 무력화) → __post_init__ fail-loud.
+    s = Settings({
+        "LUNCH_SUPPRESS_START": "13:00",
+        "LUNCH_SUPPRESS_END": "11:30",
+    }, "test")
+    with pytest.raises(ValueError, match="lunch_start"):
+        load_watcher_params(s)
 
 
 def test_load_universe_params_roundtrip():

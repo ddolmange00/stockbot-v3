@@ -41,6 +41,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from datetime import time as dtime
 from pathlib import Path
 
 import httpx
@@ -547,12 +548,27 @@ def load_activation_params(settings: Settings) -> ActivationParams:
     )
 
 
+def _get_env_time(settings: Settings, key: str, default: dtime) -> dtime:
+    """env 의 ``HH:MM``(ISO time) 문자열 → ``datetime.time``. 미설정 = default(prior). 파싱 실패는
+    boot fail-loud(ValueError — 오타 시각이 조용히 default 로 무력화되는 footgun 차단. env_loader
+    규약대로 값은 echo 하지 않는다)."""
+    raw = settings.get(key)
+    if raw is None:
+        return default
+    try:
+        return dtime.fromisoformat(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{key} must be an ISO time like '11:30'") from exc
+
+
 def load_watcher_params(settings: Settings) -> WatcherParams:
-    """env(``WATCHER_*``)에서 watcher 트리거-존 파라미터를 로드한다(S0D X-2, prior-first). 기존 4필드
-    (chase_cap/wait_buffer/reclaim/pullback_band)는 V2 prior 유지(env 미설정=verbatim 기본), 신규 2필드
-    (X-2)만 env 노출: ``WATCHER_CHASE_MIN_RR``(prior 2.0)·``WATCHER_LIMIT_UP_NEAR_PCT``(prior 5.0).
-    __post_init__ 가 finite>0 검증 → boot fail-loud. observe·order_loop 양쪽이 이 단일 인스턴스를
-    watcher build + proximity 에 공유(tier proximity 가 watcher 트리거 밴드와 발산 불가)."""
+    """env(``WATCHER_*``·``LUNCH_SUPPRESS_*``)에서 watcher 트리거-존 파라미터를 로드한다(S0D X-2/X-5,
+    prior-first). 기존 4필드(chase_cap/wait_buffer/reclaim/pullback_band)는 V2 prior 유지(env 미설정=
+    verbatim 기본), X-2 2필드: ``WATCHER_CHASE_MIN_RR``(prior 2.0)·``WATCHER_LIMIT_UP_NEAR_PCT``(prior
+    5.0), X-5 3필드: ``LUNCH_SUPPRESS_ENABLED``(prior true)·``LUNCH_SUPPRESS_START``/``END``(prior
+    11:30/13:00 KST — market_session SSOT). __post_init__ 가 finite>0·창 비어있음 검증 → boot
+    fail-loud. observe·order_loop 양쪽이 이 단일 인스턴스를 watcher build + proximity 에 공유
+    (tier proximity 가 watcher 트리거 밴드와 발산 불가)."""
     d = WatcherParams()
     return WatcherParams(
         chase_cap_pct=settings.get_float("WATCHER_CHASE_CAP_PCT", d.chase_cap_pct),
@@ -563,6 +579,11 @@ def load_watcher_params(settings: Settings) -> WatcherParams:
         pullback_band_pct=settings.get_float("WATCHER_PULLBACK_BAND_PCT", d.pullback_band_pct),
         chase_min_rr=settings.get_float("WATCHER_CHASE_MIN_RR", d.chase_min_rr),
         limit_up_near_pct=settings.get_float("WATCHER_LIMIT_UP_NEAR_PCT", d.limit_up_near_pct),
+        lunch_suppress_enabled=settings.get_bool(
+            "LUNCH_SUPPRESS_ENABLED", d.lunch_suppress_enabled
+        ),
+        lunch_start=_get_env_time(settings, "LUNCH_SUPPRESS_START", d.lunch_start),
+        lunch_end=_get_env_time(settings, "LUNCH_SUPPRESS_END", d.lunch_end),
     )
 
 
@@ -1118,7 +1139,9 @@ def _dry_run_entry(
         candidate.symbol, _now, obs.entry_confirm_params.vi_resume_hold_sec
     )
     _vi_recent = _vi_cleared_recently and snapshot.vi_active is not True
-    watch = obs.watcher.evaluate(candidate, snapshot, vi_recent=_vi_recent)
+    # S0D X-5: ``now`` = 위 VI tracker 와 같은 틱 시각(_now) — watcher 점심 소프트 억제
+    # (breakout-family IMMEDIATE→QUEUE)가 order_loop 과 동일 시각 소스(parity).
+    watch = obs.watcher.evaluate(candidate, snapshot, vi_recent=_vi_recent, now=_now)
     triggering = watch.intent in _TRIGGERING_INTENTS
     # 슬라이스 2-d 무효화: order_loop과 동일 코드(evaluate_candidate_invalidation)로 후보 thesis 무효 여부를
     # tri-state 평가해 EntryEvalRow에 기록 + _observe_decision이 INVALIDATED 라벨로 표면화한다. raw_rvol_opt

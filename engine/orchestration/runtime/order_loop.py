@@ -2051,7 +2051,11 @@ def _evaluate_and_submit_entry(
         symbol, _confirm_now, rt.observe.entry_confirm_params.vi_resume_hold_sec
     )
     _vi_recent = _vi_cleared_recently and snapshot.vi_active is not True
-    watch = rt.observe.watcher.evaluate(candidate, snapshot, vi_recent=_vi_recent)
+    # S0D X-5: ``now`` = 위 VI tracker 와 같은 틱 시각(_confirm_now) — watcher 점심 소프트 억제
+    # (breakout-family IMMEDIATE→QUEUE)가 observe _dry_run_entry 와 동일 시각 소스(parity).
+    watch = rt.observe.watcher.evaluate(
+        candidate, snapshot, vi_recent=_vi_recent, now=_confirm_now
+    )
     trigger = watch.intent
     # P2-2 adaptive cadence: derive the poll proximity[0,1] + tier from the SAME watcher verdict the
     # entry decision uses (so the recorded tier can never diverge from the levels the watcher fired on),

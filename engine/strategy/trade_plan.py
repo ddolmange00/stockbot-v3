@@ -49,7 +49,10 @@ _K_STOP_MIN_ATR = 1.0   # P0-3 min-floor = risk_sizer.DEFAULT_STOP_MIN_ATR(드�
 # S0D Phase2 T-1(2026-07-07): 1차 목표가는 entry x (1+eps) **위** 최근접 레벨 존에서 찾는다. eps =
 # _K_TARGET_MIN_DIST_ATR x ATR = 진입앵커 자기참조 배제(진입 저항 == 목표 저항 소스 충돌로 target 이
 # entry 바로 위에서 잡혀 rr<1 인 감사 축3 결함 차단). prior 0.25 x ATR — 문헌 확정값 없음(§7 근접도
-# 축)이라 최소 유의 거리 근사, shadow forward 로 보정(원칙 G·env TARGET_MIN_DIST_ATR 노출은 로더 슬라이스).
+# 축)이라 최소 유의 거리 근사, shadow forward 로 보정(원칙 G). env TARGET_MIN_DIST_ATR 배선 판정
+# (S0D 2026-07-07): 소비자 = _scenario_target 뿐 = 스캐너 경로 단독(Settings 미전파 프로세스) →
+# env 로더는 dead config 라 미배선(원칙 D·LevelMapParams 동일 판정). default = SSOT·드리프트 가드
+# 테스트 핀(test_level_map). 트레이더 경로 소비자 발생 시 load_watcher_params 동형으로 배선.
 _K_TARGET_MIN_DIST_ATR = 0.25
 
 

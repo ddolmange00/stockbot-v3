@@ -150,3 +150,24 @@ def test_frozen_dataclasses() -> None:
     import pytest
     with pytest.raises(dataclasses.FrozenInstanceError):
         z.strength = 99.0  # type: ignore[misc]
+
+
+def test_default_params_drift_guard() -> None:
+    """S0D 2026-07-07 env 배선 판정 핀 — build_level_map/_scenario_target 소비자는 스캐너 경로
+    단독(Settings 미전파)이라 LEVELMAP_*/TARGET_MIN_DIST_ATR env 로더는 dead config 로 미배선.
+    따라서 이 default 들이 값의 SSOT — 바꾸면 스캐너 산출(scenario_target·존 병합)이 조용히
+    변한다. 의식적 변경만 통과하도록 문헌 prior 값을 핀(P0 _K_STOP_ATR 가드 동형).
+    """
+    from engine.strategy.trade_plan import _K_TARGET_MIN_DIST_ATR
+
+    p = LevelMapParams()
+    assert p.weight_weekly == 3.0          # research/03 §7 W:3.0
+    assert p.weight_daily_struct == 2.0    # §7 D:2.0
+    assert p.weight_volume == 2.0
+    assert p.weight_ma == 1.5
+    assert p.weight_pattern == 1.5
+    assert p.weight_fib == 1.0
+    assert p.weight_intraday == 1.0
+    assert p.merge_atr_mult == 0.5         # §7 Step2 "half an ATR"
+    assert p.diversity_bonus == 0.5        # §7 Step3
+    assert _K_TARGET_MIN_DIST_ATR == 0.25  # T-1 진입앵커 자기참조 배제 eps

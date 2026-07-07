@@ -8,6 +8,8 @@ safe-failure (WATCH) paths for missing/non-finite references.
 from __future__ import annotations
 
 import math
+from datetime import UTC, datetime
+from datetime import time as dtime
 
 import pytest
 
@@ -20,6 +22,7 @@ from engine.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from engine.shared.contracts.feed_models import PriceSnapshot
+from engine.shared.market_data.market_session import KST
 
 _TS = "2026-05-29T01:00:00+00:00"
 
@@ -470,3 +473,92 @@ class TestChaseParamsValidation:
     def test_bad_limit_up_near_fails_loud(self):
         with pytest.raises(ValueError):
             WatcherParams(limit_up_near_pct=float("nan"))
+
+
+# --- S0D X-5: 점심(11:30-13:00 KST) breakout-family IMMEDIATE → QUEUE 소프트 강등 ----
+
+def _kst_at(h: int, m: int, s: int = 0) -> datetime:
+    """2026-06-04(목·평일) HH:MM:SS KST — X-5 점심 창 판정용 tz-aware 순간."""
+    return datetime(2026, 6, 4, h, m, s, tzinfo=KST)
+
+
+def _healthy_breakout() -> CandidateItem:
+    """R:R·상한가·VI 세 chase 축이 전부 면제/건강한 breakout-family 후보 — lunch 축만 분리 관측."""
+    return _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=90.0)
+
+
+class TestLunchSuppression:
+    def test_lunch_window_demotes_breakout_immediate_to_queue(self):
+        r = _w().evaluate(_healthy_breakout(), _snap(100.0), now=_kst_at(12, 0))
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0  # 기존 강등 메커니즘 재사용(트리거에 resting = 리테스트 허용)
+
+    def test_now_none_is_fail_open_immediate(self):
+        # now 미제공 = 판정 면제 — 기존 호출/테스트 byte-identical.
+        r = _w().evaluate(_healthy_breakout(), _snap(100.0), now=None)
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_boundaries_start_inclusive_end_exclusive(self):
+        w = _w()
+        c = _healthy_breakout()
+        assert w.evaluate(c, _snap(100.0), now=_kst_at(11, 29, 59)).intent is TriggerIntent.IMMEDIATE
+        assert w.evaluate(c, _snap(100.0), now=_kst_at(11, 30)).intent is TriggerIntent.QUEUE
+        assert w.evaluate(c, _snap(100.0), now=_kst_at(12, 59, 59)).intent is TriggerIntent.QUEUE
+        assert w.evaluate(c, _snap(100.0), now=_kst_at(13, 0)).intent is TriggerIntent.IMMEDIATE
+
+    def test_utc_instant_same_moment_demotes(self):
+        # 12:00 KST 를 UTC 로 표기한 같은 순간 — 호출자(order/observe)는 utc_now() 를 넘긴다.
+        utc_noon_kst = _kst_at(12, 0).astimezone(UTC)
+        r = _w().evaluate(_healthy_breakout(), _snap(100.0), now=utc_noon_kst)
+        assert r.intent is TriggerIntent.QUEUE
+
+    def test_disabled_stays_immediate_in_lunch(self):
+        w = Watcher(WatcherParams(lunch_suppress_enabled=False))
+        r = w.evaluate(_healthy_breakout(), _snap(100.0), now=_kst_at(12, 0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_outside_lunch_stays_immediate(self):
+        r = _w().evaluate(_healthy_breakout(), _snap(100.0), now=_kst_at(10, 0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_non_breakout_family_reclaim_unaffected(self):
+        # INTRADAY_VWAP(비 breakout-family) 리클레임 — 점심 창이어도 IMMEDIATE 유지(X-A 파티션 게이트).
+        c = CandidateItem(
+            symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+            swing_context_score=60.0, candidate_types=("INTRADAY_VWAP",),
+            engine_family_scores=EngineFamilyScores(liquidity=90.0),
+            allowed_playbooks=("INTRADAY_VWAP_RECLAIM",), key_levels=KeyLevels(),
+            activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        )
+        r = _w().evaluate(c, _snap(101.0, vwap=100.0), now=_kst_at(12, 0))
+        assert r.archetype is Archetype.RECLAIM
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_pullback_path_unaffected(self):
+        # 눌림(resting PULLBACK_LIMIT)은 점심 창에서도 무영향 — 신규 즉시진입만 억제.
+        r = _w().evaluate(
+            _cand("INTRADAY_PULLBACK_RETEST", support=100.0), _snap(100.5), now=_kst_at(12, 0)
+        )
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+
+    def test_below_trigger_stays_watch_in_lunch(self):
+        # 강등은 IMMEDIATE 만 대체 — WATCH 는 그대로.
+        r = _w().evaluate(_healthy_breakout(), _snap(99.0), now=_kst_at(12, 0))
+        assert r.intent is TriggerIntent.WATCH
+
+
+class TestLunchParamsValidation:
+    def test_empty_window_enabled_fails_loud(self):
+        with pytest.raises(ValueError, match="lunch_start"):
+            WatcherParams(lunch_start=dtime(13, 0), lunch_end=dtime(11, 30))
+
+    def test_equal_window_enabled_fails_loud(self):
+        with pytest.raises(ValueError, match="lunch_start"):
+            WatcherParams(lunch_start=dtime(12, 0), lunch_end=dtime(12, 0))
+
+    def test_empty_window_disabled_is_allowed(self):
+        # 억제 꺼짐이면 창 검증 불요(창이 소비되지 않음).
+        p = WatcherParams(
+            lunch_suppress_enabled=False, lunch_start=dtime(13, 0), lunch_end=dtime(11, 30)
+        )
+        assert p.lunch_suppress_enabled is False
