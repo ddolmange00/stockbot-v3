@@ -169,6 +169,7 @@ from engine.position.eod_flatten import (
     eod_flatten_due,
     parse_eod_flatten_params,
 )
+from engine.position.keys import make_position_key, symbol_of_key
 from engine.position.models import (
     ManageContext,
     ManageParams,
@@ -303,6 +304,52 @@ _KILL_SWITCH_FILE = "kill_switch.json"
 # every _NAKED_REALERT_TICKS consecutive naked ticks thereafter, until the gap is resolved. Not
 # per-tick (that would spam); the counter resets the moment the symbol is no longer naked.
 _NAKED_REALERT_TICKS = 10
+
+
+# 공존 live 슬라이스 A: managed 포지션 정체성 = (symbol, strategy_id) 복합키(shadow ③-a 의 live 미러).
+# 오늘은 종목당 1 setup 이므로 복합키 ↔ symbol 이 1:1(``_managed_key_for_symbol`` 이 유일 키 해석)이라
+# **거동 byte-identical** — dedup·naked·직렬화는 여전히 symbol 단위(공존 개방은 슬라이스 B). ledger 의
+# per-position 관리 상태(anticipatory·seen_trading_dates)도 같은 복합키를 쓴다. in-flight 주문 마커
+# (pyramid_add_markers·ladder_leg2_markers)·poll 상태(staleness·last_price)·broker-view(working order·
+# external)는 symbol 유지(주문은 심볼당 직렬화·피드는 심볼 단위).
+def _position_key(position: Position) -> str:
+    """이 Position 의 정체성 복합키. strategy_id 부재(레거시 pre-invariant — 진입 게이트
+    [entry_reject_no_strategy]가 신규 None 차단)면 bare symbol(evict 아님·관리 지속·position_store
+    ``_identity_key`` 와 동형). managed 삽입·ledger 관리상태 키의 단일 SSOT."""
+    return (
+        make_position_key(position.symbol, position.strategy_id)
+        if position.strategy_id is not None
+        else position.symbol
+    )
+
+
+def _managed_key_for_symbol(managed: dict[str, Position], symbol: str) -> str | None:
+    """이 symbol 의 유일 managed 복합키(없으면 None). 오늘 종목당 1 setup 이라 유일 — shadow
+    ``_pos_key_for_symbol`` 의 live 미러. 조회/삭제 사이트가 symbol 만 아는 곳에서 복합키를 해석."""
+    for key in managed:
+        if symbol_of_key(key) == symbol:
+            return key
+    return None
+
+
+def _open_buy_key_for_symbol(open_buys: dict[str, OpenBuyIntent], symbol: str) -> str | None:
+    """이 symbol 의 유일 open_buy 복합키(없으면 None·1 setup 1:1). ledger.open_buys 는 복합키라
+    symbol 만 아는 곳(사다리 leg1 resting 판정 등)에서 유일 키 해석."""
+    for key in open_buys:
+        if symbol_of_key(key) == symbol:
+            return key
+    return None
+
+
+def _ladder_trigger_key_for_symbol(
+    triggers: dict[str, LadderTrigger], symbol: str
+) -> str | None:
+    """이 symbol 의 유일 ladder_trigger dict 키(없으면 None·1 setup 1:1). del/replace 가 실제 dict
+    키를 필요로 하는 곳(``_submit_ladder_leg2``)에서 symbol 로 해석."""
+    for key in triggers:
+        if symbol_of_key(key) == symbol:
+            return key
+    return None
 
 
 @dataclass(frozen=True)
@@ -626,11 +673,18 @@ def boot_rehydrate_or_halt(
             f"— operator must triage before trading"
         )
 
-    managed = {p.symbol: p for p in plan.re_adopt}
+    # 공존 live 슬라이스 A: managed = (symbol, strategy_id) 복합키. broker 잔고·마커는 symbol 축이라
+    # state.positions/open_buys(복합키)를 symbol 로 조회할 인덱스를 구성(오늘 1:1). 재입양 position 은
+    # ``_position_key`` 로 복합키 삽입.
+    state_pos_by_symbol = {p.symbol: p for p in state.positions.values()}
+    state_open_buy_by_symbol = {intent.symbol: intent for intent in state.open_buys.values()}
+    state_trigger_by_symbol = {t.symbol: t for t in state.ladder_triggers.values()}
+    managed = {_position_key(p): p for p in plan.re_adopt}
     # Re-adopt CLAMP survivors clamped to the live balance (remaining bot shares -> protected). A
     # surplus survivor is NOT re-adopted (anomalous extra; surfaced as naked + blocked below).
     for sym, balance_qty in plan.clamp_and_block:
-        managed[sym] = replace(state.positions[sym], qty_open=balance_qty)
+        _clamped = replace(state_pos_by_symbol[sym], qty_open=balance_qty)
+        managed[_position_key(_clamped)] = _clamped
     # RECOVER crash-window BUY fills (D): a held symbol with a persisted open-BUY intent but no
     # persisted Position is rebuilt from the broker's fill price + the intended stop and re-adopted
     # — the synthetic stop re-arms instead of HALTing. A recovery that cannot form a VALID Position
@@ -641,9 +695,9 @@ def boot_rehydrate_or_halt(
     recovered: set[str] = set()
     recover_rejected: set[str] = set()
     for sym in plan.recover_buy_fill:
-        pos = _recover_position_from_intent(state.open_buys[sym], holding_by_symbol[sym])
+        pos = _recover_position_from_intent(state_open_buy_by_symbol[sym], holding_by_symbol[sym])
         if pos is not None:
-            managed[sym] = pos
+            managed[_position_key(pos)] = pos
             recovered.add(sym)
         else:
             recover_rejected.add(sym)
@@ -668,7 +722,7 @@ def boot_rehydrate_or_halt(
     surviving_markers: dict[str, PyramidAddMarker] = {}
     for sym, marker in state.pyramid_add_markers.items():
         bq = holding_by_symbol[sym].qty if sym in holding_by_symbol else 0
-        pos_durable = state.positions.get(sym)
+        pos_durable = state_pos_by_symbol.get(sym)
         if pos_durable is None:  # B5
             if bq > 0:
                 surviving_markers[sym] = marker  # 재고는 기존 halt/naked 기계 소관 — 마커는 유지만
@@ -679,7 +733,7 @@ def boot_rehydrate_or_halt(
         if bq == marker.orig_qty_open + marker.add_qty:  # B2 — 크래시-윈도우 add 전량 체결
             grown = _grow_pyramid_position(pos_durable, marker.add_qty, marker.price)
             if grown is not None:
-                managed[sym] = grown
+                managed[_position_key(grown)] = grown
                 blocked = blocked - {sym}  # plan 의 surplus_block 분류를 회복으로 대체
                 pyramid_recovered.add(sym)
                 log.info(
@@ -742,16 +796,17 @@ def boot_rehydrate_or_halt(
     surviving_leg2_markers: dict[str, PyramidAddMarker] = {}
     for sym, marker in state.ladder_leg2_markers.items():
         bq = holding_by_symbol[sym].qty if sym in holding_by_symbol else 0
-        pos_durable = managed.get(sym) if sym in managed else state.positions.get(sym)
+        _mkey = _managed_key_for_symbol(managed, sym)
+        pos_durable = managed[_mkey] if _mkey is not None else state_pos_by_symbol.get(sym)
         if pos_durable is None:
             if bq > 0:
                 surviving_leg2_markers[sym] = marker  # 재고는 halt/naked 기계 소관 — 마커 유지만
             continue
-        trig = state.ladder_triggers.get(sym)
+        trig = state_trigger_by_symbol.get(sym)
         if bq == marker.orig_qty_open + marker.add_qty and trig is not None:  # B2 — 회복 grow
             grown = _grow_ladder_position(pos_durable, marker.add_qty, marker.price, trig.plan_stop)
             if grown is not None:
-                managed[sym] = grown
+                managed[_position_key(grown)] = grown
                 blocked = blocked - {sym}
                 ladder_recovered.add(sym)
                 log.info(
@@ -773,19 +828,24 @@ def boot_rehydrate_or_halt(
         surviving_leg2_markers[sym] = marker  # 부분체결/발산 → 유지(fail-safe)
     # armed leg2 트리거 소비: leg1 position 이 재입양(managed·INITIAL_RISK)돼야 leg2 arm 이 유효. 청산/
     # 미보유/상태 진행이면 disarm(drop). 회복 grow 로 leg2 가 이미 체결된 심볼은 트리거도 해소(2-leg 종료).
+    # trig_key = 트리거 dict 키(state.ladder_triggers). leg1 position/open_buys 대조는 **symbol 로 유일
+    # 해석**(1 setup 1:1 — 복합키 dict 이나 그 심볼의 유일 엔트리). ladder_recovered 는 symbol 집합.
+    surviving_open_buy_syms = {intent.symbol for intent in surviving_open_buys.values()}
     surviving_triggers: dict[str, LadderTrigger] = {}
-    for sym, trig in state.ladder_triggers.items():
-        if sym in ladder_recovered:
+    for trig_key, trig in state.ladder_triggers.items():
+        _tsym = trig.symbol
+        if _tsym in ladder_recovered:
             continue  # 회복 grow 로 leg2 체결 완료 → 트리거 해소(2-leg 사다리 종료)
-        pos = managed.get(sym)
+        _tmkey = _managed_key_for_symbol(managed, _tsym)
+        pos = managed[_tmkey] if _tmkey is not None else None
         # leg1 position 이 INITIAL_RISK 로 재입양됐거나(leg2 arm 유효) leg1 이 아직 미체결(open_buys, leg1
         # 체결 후 arm 의미)이면 트리거 유지. 청산/상태진행/미보유면 disarm.
         if pos is not None and pos.state is PositionState.INITIAL_RISK:
-            surviving_triggers[sym] = trig
-        elif sym in surviving_open_buys:
-            surviving_triggers[sym] = trig  # leg1 resting 회복 — leg2 arm 은 leg1 체결 후 의미
+            surviving_triggers[trig_key] = trig
+        elif _tsym in surviving_open_buy_syms:
+            surviving_triggers[trig_key] = trig  # leg1 resting 회복 — leg2 arm 은 leg1 체결 후 의미
         else:
-            log.info("ladder_trigger_disarmed_boot", extra={"symbol": sym})
+            log.info("ladder_trigger_disarmed_boot", extra={"symbol": trig.symbol})
     return BootResult(
         managed=managed,
         blocked_symbols=blocked,
@@ -1416,14 +1476,14 @@ def _manage_position(
         # HOLD/TRAIL) so a later trail (TP2/RUNNER stop = high_water - k*R) is computed from the true
         # MFE, not a stale low (Codex MAJOR). qty reduction stays deferred to the fill (D'').
         if submission.submitted:
-            managed[position.symbol] = replace(
+            managed[_position_key(position)] = replace(
                 position,
                 current_stop=result.new_stop_loss,
                 high_water_price=result.new_high_water,
                 state=result.new_state,
             )
         else:
-            managed[position.symbol] = replace(
+            managed[_position_key(position)] = replace(
                 position, high_water_price=result.new_high_water,
             )
         return eval_row, submission
@@ -1453,7 +1513,7 @@ def _manage_position(
 
     # HOLD / TRAIL / TIGHTEN_SL — apply the synthetic-stop update in place (raise-only safe;
     # new_qty_open == qty_open for a non-exit so no inventory change). Construction re-validates.
-    managed[position.symbol] = replace(
+    managed[_position_key(position)] = replace(
         position,
         current_stop=result.new_stop_loss,
         qty_open=result.new_qty_open,
@@ -1960,7 +2020,10 @@ def _build_position_on_fill(
         owned_sym = ledger.entry_order_symbol.get(record.order_id)
         if owned_sym is not None:
             # This order already built a Position — GROW it (and finalize when terminal).
-            position = managed.get(owned_sym)
+            # entry_order_symbol 은 order_id→symbol(주문 소유권)이라 symbol 유지 — managed 는 복합키라
+            # symbol 로 유일 키 해석(오늘 1:1).
+            _owned_key = _managed_key_for_symbol(managed, owned_sym)
+            position = managed[_owned_key] if _owned_key is not None else None
             if position is None:
                 # Resurrection guard (defensive): the built Position is gone (popped). Never
                 # rebuild a closed position from a stale fill — consume the order and move on.
@@ -1976,7 +2039,7 @@ def _build_position_on_fill(
                 sidecar = rt.sidecar.get(record.order_id)
                 if sidecar is not None and sidecar.decision is not None:
                     grown, detail = _grow_position(position, record, sidecar.decision)
-                    managed[owned_sym] = grown
+                    managed[_position_key(grown)] = grown
                     ledger.entry_applied_cum[record.order_id] = record.cum_filled_qty
                     log.info(
                         "fill_grew_position",
@@ -1995,9 +2058,10 @@ def _build_position_on_fill(
                 ledger.entry_applied_cum.pop(record.order_id, None)
             continue
 
-        if record.symbol in managed:
+        if _managed_key_for_symbol(managed, record.symbol) is not None:
             # Managed by a DIFFERENT order (re-entry / manual mix) — never double-build that
-            # Position. Consume this order if terminal so it is not reconsidered forever.
+            # Position. Consume this order if terminal so it is not reconsidered forever. dedup 은
+            # symbol 단위(직렬화 — 심볼당 1 setup 오늘) 유지: 이미 그 심볼에 어떤 setup 이든 있으면 skip.
             if terminal:
                 ledger.built_order_ids.add(record.order_id)
             continue
@@ -2047,7 +2111,9 @@ def _build_position_on_fill(
             continue
         position = result.position
         assert position is not None
-        managed[record.symbol] = position
+        # 최종 저장 = (symbol, strategy_id) 복합키. order ownership(entry_order_symbol)은 order_id→symbol
+        # 이미 정밀하므로 symbol 유지(저장 키만 복합).
+        managed[_position_key(position)] = position
         ledger.entry_order_symbol[record.order_id] = record.symbol
         ledger.entry_applied_cum[record.order_id] = record.cum_filled_qty
         log.info(
@@ -2112,7 +2178,10 @@ def _apply_exit_fills(
             continue  # already fully applied (realize + final reduce/pop happened once)
         if record.state not in (OrderState.FILLED, OrderState.PARTIALLY_FILLED):
             continue  # no fill yet (working / rejected / cancelled handled by reconcile)
-        position = managed.get(record.symbol)
+        # SELL 은 broker 주문이라 symbol 축 — managed(복합키)에서 유일 키 해석(오늘 1:1·슬라이스 B 에서
+        # SELL sidecar 에 진입 복합키를 additive 운반해 setup 정밀 귀속).
+        _exit_key = _managed_key_for_symbol(managed, record.symbol)
+        position = managed[_exit_key] if _exit_key is not None else None
         if position is None:
             # SELL filled but nothing managed — already applied on an earlier tick. Benign.
             if record.state is OrderState.FILLED:
@@ -2176,7 +2245,7 @@ def _apply_exit_fills(
             ledger.realized_pnl_krw += realized
             ledger.exited_order_ids.add(record.order_id)
             if new_position_qty <= 0:  # FULL exit complete -> pop
-                managed.pop(record.symbol, None)
+                managed.pop(_exit_key, None)
                 # The synthetic stop's data-gap backstop counts (_stale_protection) belong to the
                 # position that just closed. Clear them on the pop so a same-symbol RE-ENTRY starts its
                 # blind-count from 0 and never inherits the closed position's count — a leaked count
@@ -2201,7 +2270,7 @@ def _apply_exit_fills(
                     realized_krw=realized, new_qty_open=0,
                 ))
             else:  # PARTIAL exit (TP1/TP2) complete -> reduce + keep (stop/state advanced at submit)
-                managed[record.symbol] = replace(position, qty_open=new_position_qty)
+                managed[_exit_key] = replace(position, qty_open=new_position_qty)
                 log.info(
                     "exit_fill_partial_done",
                     extra={"symbol": record.symbol, "qty": cum, "fill_price": price,
@@ -2213,7 +2282,7 @@ def _apply_exit_fills(
                     realized_krw=realized, new_qty_open=new_position_qty,
                 ))
         else:  # PARTIALLY_FILLED (SELL still working) -> reduce incrementally, realize on completion
-            managed[record.symbol] = replace(position, qty_open=new_position_qty)
+            managed[_exit_key] = replace(position, qty_open=new_position_qty)
             rows.append(ExitFillRow(
                 symbol=record.symbol, osm_order_id=record.order_id, closed=False,
                 filled_qty=cum, fill_price=price if price is not None else 0.0,
@@ -2261,6 +2330,12 @@ def _detect_naked(
     and then every ``_NAKED_REALERT_TICKS`` consecutive naked ticks, so a missed one-shot alert
     cannot leave it silently exposed. The per-symbol counter resets when the gap is resolved.
     """
+    # 공존 live 슬라이스 A: managed 는 복합키·holdings 는 symbol 이라 이 심볼에 걸린 모든 setup 의
+    # qty_open 을 **합산**해 broker 잔고와 대조(오늘 1 setup 이라 합산 == 단일 = byte-identical·슬라이스 B
+    # 복수 setup 에서도 정확). 합산 0 = 이 심볼에 managed setup 없음(= 구 ``h.symbol in managed`` False).
+    managed_qty_by_symbol: dict[str, int] = {}
+    for _pos in managed.values():
+        managed_qty_by_symbol[_pos.symbol] = managed_qty_by_symbol.get(_pos.symbol, 0) + _pos.qty_open
     rows: list[NakedFindingRow] = []
     naked_this_tick: set[str] = set()
     for h in holdings:
@@ -2268,7 +2343,8 @@ def _detect_naked(
             continue
         if h.symbol in external:
             continue  # external/quarantine — never the bot's to manage or flatten
-        if h.symbol in managed:
+        _managed_qty = managed_qty_by_symbol.get(h.symbol, 0)
+        if _managed_qty > 0:
             # The Position covers qty_open shares. If the HOLDING exceeds that with no working order
             # to explain it (C3 S6b: a partial remainder filled after a restart — no OSM order to
             # grow the re-adopted Position), the SURPLUS shares carry NO synthetic stop -> naked.
@@ -2276,13 +2352,13 @@ def _detect_naked(
             # transient divergence; a FATE-UNRESOLVED order (UNKNOWN/FAILED_SAFE) does NOT — it can
             # neither grow the Position nor record the fill, so its surplus must surface (Codex
             # safety). The managed qty_open part stays protected either way.
-            excess = h.qty - managed[h.symbol].qty_open
+            excess = h.qty - _managed_qty
             excused = h.symbol in working_order_symbols and h.symbol not in unresolved_symbols
             if excess <= 0 or excused:
                 continue
             naked_this_tick.add(h.symbol)
             detail = (
-                f"managed Position covers {managed[h.symbol].qty_open} but {h.qty} held with no "
+                f"managed Position covers {_managed_qty} but {h.qty} held with no "
                 "working order — the surplus shares have no synthetic stop (partial remainder?)"
             )
             rows.append(NakedFindingRow(symbol=h.symbol, qty=excess, detail=detail))
@@ -2362,14 +2438,15 @@ def _compute_mtm(
     """
     # Unpriced (snap None or not finite/>0) -> None mark -> skipped by unrealized_mark_krw (the
     # price>0 filter, has_finite_price, is the live-side adapter; the summation is the shared gate).
+    # managed 는 복합키·snapshots 는 bare symbol(피드 단위) → position.symbol 로 스냅 조회.
     unrealized = unrealized_mark_krw(
         (
             snap.price if snap is not None and snap.has_finite_price() else None,
             position.entry_price,
             position.qty_open,
         )
-        for symbol, position in managed.items()
-        for snap in (snapshots.get(symbol),)
+        for position in managed.values()
+        for snap in (snapshots.get(position.symbol),)
     )
     mtm_total = ledger.realized_pnl_krw + unrealized
     if anchor_equity_krw > 0:
@@ -2684,9 +2761,12 @@ def _submit_ladder_leg1(
         structure_lo=build.structure_lo,
     )
     sub = _submit_entry_buy(runtime, rt, leg1_decision, ledger, alert=alert)
-    if symbol in ledger.open_buys:
+    # open_buys·ladder_triggers 는 (symbol, strategy_id) 복합키. leg1 intent 는 leg1_decision.strategy_id
+    # (= build.trigger.strategy_id·non-empty)로 저장됐으므로 동일 복합키로 확인·arm.
+    _ladder_key = make_position_key(build.trigger.symbol, build.trigger.strategy_id)
+    if _ladder_key in ledger.open_buys:
         # leg1 제출 성공(intent durable) → leg2 arm(leg1 체결 후 관측가 터치 시 _tick_ladder 가 제출).
-        ledger.ladder_triggers[symbol] = build.trigger
+        ledger.ladder_triggers[_ladder_key] = build.trigger
         log.info(
             "ladder_leg1_submitted_leg2_armed",
             extra={"symbol": symbol, "leg1": build.trigger.leg1_price,
@@ -3155,7 +3235,15 @@ def _submit_entry_buy(
     # stop FLOOR and UNDER-count gross). Both branches are finite > 0 (EntryDecision invariants:
     # stop < entry; LIMIT requires limit_price).
     commit_price = decision.limit_price if is_limit else decision.entry_price
-    ledger.open_buys[symbol] = OpenBuyIntent(
+    # 공존 live 슬라이스 A: open_buys 키 = (symbol, strategy_id) 복합키(managed·position 정체성과 동일
+    # 스킴). strategy_id 는 진입 게이트(entry_reject_no_strategy)가 non-None 보장이나 방어적 bare-symbol
+    # 폴백(``_identity_key`` 동형). broker_no 갱신·prune 도 이 키로.
+    _ob_key = (
+        make_position_key(symbol, decision.strategy_id)
+        if decision.strategy_id is not None
+        else symbol
+    )
+    ledger.open_buys[_ob_key] = OpenBuyIntent(
         order_id=order_id, symbol=symbol, qty=qty, stop_loss=decision.stop_loss,
         run_id=runtime.run_id, created_at_utc=created, broker_order_no=None,
         commit_price=commit_price,
@@ -3185,7 +3273,7 @@ def _submit_entry_buy(
     rt.sidecar.attach_ack(
         order_id, broker_order_no=ack.order_id, org_no=ack.org_no, ord_time=ack.ord_time,
     )
-    ledger.open_buys[symbol] = replace(ledger.open_buys[symbol], broker_order_no=ack.order_id)
+    ledger.open_buys[_ob_key] = replace(ledger.open_buys[_ob_key], broker_order_no=ack.order_id)
     log.info(
         "entry_submitted",
         extra={"symbol": symbol, "qty": qty, "order_id": order_id, "odno": ack.order_id},
@@ -3403,9 +3491,12 @@ def _tick_sync(
     #    keeps it bot-owned so _detect_naked surfaces it LOUDLY instead of misclassifying EXTERNAL
     #    (which would silently abandon it with no synthetic stop across the crash window).
     orders = rt.observe.osm.all_orders()
-    open_buy_syms = frozenset(ledger.open_buys)  # ledger normalized non-None at tick start
+    # managed·ledger.open_buys 는 복합키이나 broker holdings/ownership 은 symbol 축이라 symbol 로 환원
+    # (오늘 1:1). open_buy_syms 는 mandatory_watch·gross 집계에서도 symbol 로 재사용.
+    managed_syms = frozenset(p.symbol for p in managed.values())
+    open_buy_syms = frozenset(intent.symbol for intent in ledger.open_buys.values())
     bot_owned = (
-        frozenset(managed)
+        managed_syms
         | frozenset(r.symbol for r in orders)
         | frozenset(s for s in boot_blocked if s and s.strip())
         | open_buy_syms
@@ -3434,7 +3525,9 @@ def _tick_sync(
     # skips it (it is re-polled on a later tick per its tier cadence); the gate is still evaluated for
     # ALL candidates below (cheap, no fetch) so blocks surface even for unpolled ones.
     mandatory_watch = list(
-        dict.fromkeys(list(managed) + [h.symbol for h in holdings] + list(ledger.open_buys))
+        dict.fromkeys(
+            list(managed_syms) + [h.symbol for h in holdings] + list(open_buy_syms)
+        )
     )
     if scheduler is not None and now_mono is not None:
         mandatory_set = set(mandatory_watch)
@@ -3482,7 +3575,11 @@ def _tick_sync(
     # flow/10: capture the pre-exit position snapshot (frozen dataclasses — cheap dict copy) BEFORE
     # D'' pops closed positions, so the TRADE_CLOSED ClosedOutcome can read the just-closed position's
     # entry_price / current_stop / high_water / per_share_risk. Keeps _apply_exit_fills byte-identical.
-    pre_exit_positions = dict(managed) if journal is not None else {}
+    # journal sink 은 symbol-keyed row(fill_rows/exit_fills)로 managed/pre_exit 를 조회하므로 복합키
+    # managed 를 symbol-keyed 뷰로 넘긴다(오늘 1:1·sink 무접촉·byte-identical).
+    pre_exit_positions = (
+        {p.symbol: p for p in managed.values()} if journal is not None else {}
+    )
 
     # D''. APPLY EXIT FILLS — a SELL the sweep just filled reduces/closes its managed Position
     #      (deferred-fill mirror): full fill realizes P&L + pops; a partial reduces qty_open.
@@ -3492,12 +3589,17 @@ def _tick_sync(
     # 무변경(이미 산출된 행 + 변형된 managed/osm/sidecar READ-only). emit 실패가 틱을 죽이지 않게 격리.
     if journal is not None and now is not None:
         try:
-            journal.observe_sync(rt, managed, fill_rows, exit_fills, pre_exit_positions, now)
+            journal.observe_sync(
+                rt, {p.symbol: p for p in managed.values()},
+                fill_rows, exit_fills, pre_exit_positions, now,
+            )
         except Exception as exc:  # sink 는 주문 경로를 보호한다(emit 실패 ≠ 틱 중단)
             log.warning("trade_journal_sync_failed", extra={"error": repr(exc)})
 
     # Working-order sets (re-read AFTER reconcile/D'/D''): a symbol mid-entry or mid-exit is owned
-    # and tracked — never naked, never double-ordered.
+    # and tracked — never naked, never double-ordered. managed 는 복합키라 symbol 집합으로 환원해
+    # ``r.symbol in managed`` 류 심볼 대조를 유지(D'/D'' 이후 최신 관리 심볼).
+    managed_symbols_now = frozenset(p.symbol for p in managed.values())
     post_orders = rt.observe.osm.all_orders()
     working_order_symbols = frozenset(r.symbol for r in post_orders if not r.is_terminal)
     working_sell_symbols = frozenset(
@@ -3530,7 +3632,7 @@ def _tick_sync(
     partial_entry_unbuilt = frozenset(
         r.symbol for r in post_orders
         if r.side is Side.BUY and not r.is_terminal and r.cum_filled_qty > 0
-        and r.symbol not in managed
+        and r.symbol not in managed_symbols_now
     )
     # A fate-unresolved entry BUY (UNKNOWN / FAILED_SAFE_MODE) that nonetheless HOLDS shares (the
     # broker may have filled it despite the submit error) but has NO managed Position (Codex safety
@@ -3540,7 +3642,7 @@ def _tick_sync(
         r.symbol for r in post_orders
         if r.side is Side.BUY
         and r.state in (OrderState.UNKNOWN, OrderState.FAILED_SAFE_MODE)
-        and r.symbol not in managed and held_qty.get(r.symbol, 0) > 0
+        and r.symbol not in managed_symbols_now and held_qty.get(r.symbol, 0) > 0
     )
 
     # NAKED — held bot shares with no managed Position and no working order (synthetic-stop gap).
@@ -3567,11 +3669,15 @@ def _tick_sync(
     # symbol's surviving intent (recover only fires for held-but-unbuilt), so keeping it in-run does
     # not leak across restart. Also KEEP a terminal-but-shares-held intent (a W2-rejected fill that
     # boot must still recover as naked, never silently abandon).
+    # ledger.open_buys 는 (symbol, strategy_id) 복합키. managed 존재는 symbol 집합으로, held_qty 는
+    # intent.symbol 로 대조(둘 다 symbol 축·오늘 1:1). 삭제는 복합키(순회 키)로.
     order_terminal = {r.order_id: r.is_terminal for r in post_orders}
-    for sym, intent in list(ledger.open_buys.items()):
+    for key, intent in list(ledger.open_buys.items()):
         order_done = order_terminal.get(intent.order_id, False)
-        if order_done and (sym in managed or held_qty.get(sym, 0) == 0):
-            del ledger.open_buys[sym]
+        if order_done and (
+            intent.symbol in managed_symbols_now or held_qty.get(intent.symbol, 0) == 0
+        ):
+            del ledger.open_buys[key]
 
     return SyncPhaseResult(
         holdings=holdings,
@@ -3623,8 +3729,10 @@ def _tick_protect(
     """
     # flow/10: snapshot current_stop per managed symbol BEFORE _manage_position raises it, so the
     # STOP_MOVED event can carry prev→new (raise-only). Keeps _manage_position byte-identical.
+    # journal sink 은 symbol-keyed 이므로 symbol 로(오늘 1:1). managed 는 복합키.
     pre_manage_stops = (
-        {sym: pos.current_stop for sym, pos in managed.items()} if journal is not None else {}
+        {pos.symbol: pos.current_stop for pos in managed.values()}
+        if journal is not None else {}
     )
     # F. MANAGE + EXECUTE — run the synthetic stop and ACT. A PRICED position goes through
     #    _manage_position (FULL_EXIT submits a deferred SELL, TRAIL/HOLD raise the stop in place,
@@ -3640,7 +3748,17 @@ def _tick_protect(
     # S01-Q2b(flow/13): 단타 전략 장마감 강제청산. now(세션 시각) 있고 컷오프(15:19) 이후면 대상 —
     # manage 디스패치 前 판정(shadow consider_eod 와 동형·연속체결 내 청산). 시각만·1회 계산.
     _eod_due = now is not None and eod_flatten_due(now, eod_params or EodFlattenParams())
-    for symbol, position in list(managed.items()):
+    # key = (symbol, strategy_id) 복합키(순회·per-position 관리상태 anticipatory/seen_trading_dates).
+    # symbol = broker/피드 축(snapshots·held_qty·working·external·last_price·staleness·manage_evals 출력).
+    for _iter_key, position in list(managed.items()):
+        symbol = position.symbol
+        # 정체성 키 = ``_position_key`` 단일 SSOT(managed 삽입·per-position 상태 키). 프로덕션에선 dict 키가
+        # 이미 canonical 이라 no-op; 비정합(구 파일 복원 skew·테스트 픽스처 symbol-키)은 여기서 canonical
+        # 로 재키잉해 자기치유(관리상태·삽입 키 드리프트 원천 차단). _manage_position 도 같은 SSOT 로 삽입.
+        key = _position_key(position)
+        if _iter_key != key:
+            managed.pop(_iter_key, None)
+            managed[key] = position
         attributable = 0 if symbol in external else held_qty.get(symbol, 0)
         has_ws = symbol in working_sell_symbols
         has_wb = symbol in working_buy_symbols
@@ -3676,7 +3794,8 @@ def _tick_protect(
             # 브랜치에 오므로(unpriced 는 _stale_protection) shadow 의 non-finite→None 분기는 여기 불필요.
             bars_held: int | None = None
             if now is not None:
-                seen = ledger.seen_trading_dates.setdefault(symbol, set())
+                # 복합키 = per-setup 세션 집합(공존 시 setup 별 독립 bars_held).
+                seen = ledger.seen_trading_dates.setdefault(key, set())
                 seen.add(market_trading_date("KR", now))
                 bars_held = len(seen) - 1
             eval_row, exit_sub = _manage_position(
@@ -3692,13 +3811,14 @@ def _tick_protect(
                 exit_sub is None and not has_ws and not has_wb
                 and position.structure_lo is not None
             ):
-                _ant_state = ledger.anticipatory.get(symbol, AnticipatoryState())
+                # 복합키 = per-setup 선제손절 상태(공존 시 setup 별 독립 streak). rvol 은 피드 축(symbol).
+                _ant_state = ledger.anticipatory.get(key, AnticipatoryState())
                 _raw_rvol = rt.indicators.get_rvol(symbol, today_volume=snap.volume)
                 _should_exit, _new_ant, _ = evaluate_anticipatory_exit(
                     _ant_state, price=snap.price, structure_lo=position.structure_lo,
                     raw_rvol=_raw_rvol, params=anticipatory_params or AnticipatoryParams(),
                 )
-                ledger.anticipatory[symbol] = _new_ant
+                ledger.anticipatory[key] = _new_ant
                 if _should_exit:
                     exit_sub = _submit_market_sell(
                         runtime, rt, position, attributable, sell_qty=position.qty_open,
@@ -3785,11 +3905,16 @@ def _tick_protect(
     #    position guarded only by a possibly-phantom exit must not be silently trusted — escalate on a
     #    cadence (first tick + every _NAKED_REALERT_TICKS) until the order resolves (reconcile) or the
     #    position is gone. The counter resets when the symbol is no longer UNKNOWN.
+    # F 이후 최신 관리 심볼 집합(D''pop·D'build 반영). symbol-keyed 상태(staleness·last_price·
+    # alerted_stale·protect_unknown_ticks·open_buys) prune 는 이 symbol 집합으로, 복합키 상태
+    # (anticipatory·seen_trading_dates) prune 는 managed(복합키) 직접 대조.
+    managed_symbols_post = frozenset(p.symbol for p in managed.values())
+    open_buy_syms_post = frozenset(intent.symbol for intent in ledger.open_buys.values())
     unknown_sell_symbols = frozenset(
         r.symbol for r in rt.observe.osm.all_orders()
         if r.side is Side.SELL and r.state is OrderState.UNKNOWN
     )
-    escalate_unknown = unknown_sell_symbols & frozenset(managed)
+    escalate_unknown = unknown_sell_symbols & managed_symbols_post
     for symbol in sorted(escalate_unknown):
         un = ledger.protect_unknown_ticks.get(symbol, 0) + 1
         ledger.protect_unknown_ticks[symbol] = un
@@ -3814,9 +3939,9 @@ def _tick_protect(
     # later same-symbol re-entry from inheriting a stale sighting; preserving it while exposure remains
     # keeps the gross cap from under-marking residual naked inventory off a stale/zero broker price.
     priced_relevant = (
-        set(managed)
+        set(managed_symbols_post)
         | {s for s, q in held_qty.items() if q > 0 and s not in external}
-        | set(ledger.open_buys)
+        | set(open_buy_syms_post)
     )
     for symbol in [s for s in ledger.last_price if s not in priced_relevant]:
         del ledger.last_price[symbol]
@@ -3827,27 +3952,29 @@ def _tick_protect(
     # rather than left to every future managed-removal path remembering to clear (deep-review residual
     # risk). Section F above (re)stamps a managed symbol's count, so pruning the non-managed remainder
     # is safe and idempotent — and structurally prevents the spurious-protective-SELL-on-re-entry leak.
-    for symbol in [s for s in ledger.staleness if s not in managed]:
+    for symbol in [s for s in ledger.staleness if s not in managed_symbols_post]:
         del ledger.staleness[symbol]
-    ledger.alerted_stale &= set(managed)
-    # S0D-D1: 선제 손절 상태도 managed 아닌 심볼은 prune(청산/재진입 시 stale streak 상속 방지·staleness 동형).
-    for symbol in [s for s in ledger.anticipatory if s not in managed]:
-        del ledger.anticipatory[symbol]
-    # M-7 time-stop: 관측 세션 집합도 managed 아닌 심볼은 prune(청산/재진입 시 stale 세션 카운트 상속 방지 —
-    # 재진입은 새 trade 라 bars_held 0 부터 재시작해야 한다; anticipatory·staleness 와 동형 backstop).
-    for symbol in [s for s in ledger.seen_trading_dates if s not in managed]:
-        del ledger.seen_trading_dates[symbol]
+    ledger.alerted_stale &= set(managed_symbols_post)
+    # S0D-D1: 선제 손절 상태(복합키)도 managed 아닌 키는 prune(청산/재진입 시 stale streak 상속 방지·
+    # staleness 동형). anticipatory 는 복합키라 managed(복합키) 직접 대조.
+    for pos_key in [k for k in ledger.anticipatory if k not in managed]:
+        del ledger.anticipatory[pos_key]
+    # M-7 time-stop: 관측 세션 집합(복합키)도 managed 아닌 키는 prune(청산/재진입 시 stale 세션 카운트
+    # 상속 방지 — 재진입은 새 trade 라 bars_held 0 부터 재시작). seen 은 복합키라 managed 직접 대조.
+    for pos_key in [k for k in ledger.seen_trading_dates if k not in managed]:
+        del ledger.seen_trading_dates[pos_key]
     # S0D M-6: 뉴스 공시 폴 앵커도 managed 아닌 심볼은 prune(장기 세션 메모리 누수 방지·재보유 시 즉시
     # 재폴 = 보수 방향). observe_loop 의 news_monitor.prune 배선과 동형(monitor 자체 _last_attempt 상태).
     if news_monitor is not None:
-        news_monitor.prune(set(managed))
+        news_monitor.prune(set(managed_symbols_post))
 
     # flow/10 SINK (가산·fail-soft): manage 확정 후 STOP_MOVED/EXIT_SIGNAL emit + 청산 사유 스탬프.
     # 주문/체결 경로 무변경(manage_evals/exit_submissions/managed READ-only). 실패가 틱을 죽이지 않게 격리.
     if journal is not None and now is not None:
         try:
             journal.observe_protect(
-                rt, managed, manage_evals, exit_submissions, pre_manage_stops, now
+                rt, {p.symbol: p for p in managed.values()},
+                manage_evals, exit_submissions, pre_manage_stops, now,
             )
         except Exception as exc:  # sink 는 주문 경로를 보호한다(emit 실패 ≠ 틱 중단)
             log.warning("trade_journal_protect_failed", extra={"error": repr(exc)})
@@ -4123,9 +4250,14 @@ def _tick_entry(
     # working orders + durable open-buy intents. GROWS as BUYs are submitted within THIS tick so
     # the (N+1)th new symbol is blocked once the cap is reached (Codex HIGH-2 — a static
     # frozenset(managed) let every candidate in a tick see the same sub-cap count and all submit).
+    # committed_open = RiskEngine open_symbols(MAX_POSITIONS·_chk_duplicate) — symbol 축(managed 는
+    # 복합키라 symbol 추출·ledger.open_buys 도 복합키라 intent.symbol). 의미 무변(원칙 A 계약 유지).
     committed_open: set[str] = (
-        set(managed) | set(working_order_symbols) | set(ledger.open_buys)
+        {p.symbol for p in managed.values()}
+        | set(working_order_symbols)
+        | {intent.symbol for intent in ledger.open_buys.values()}
     )
+    managed_symbols_entry = {p.symbol for p in managed.values()}
     # R2-b: 이미 커밋된 포트폴리오 총 open-risk = Σ over managed of qty_open*per_share_risk (진입 시 각
     # 포지션이 감수한 -1R 손실의 합). 틱-상수(managed 는 틱 내 성장 안 함 — 체결은 deferred). RiskEngine
     # 이 이번 제안의 리스크를 더해 heat cap 을 집행(_chk_portfolio_heat). R3-s2 L3: in-flight/resting
@@ -4171,9 +4303,11 @@ def _tick_entry(
         # evaluate-don't-submit path the managed/working-order skip uses. Exits/management already ran
         # in section F (never arm-gated). A normal restart re-reads the arm; an expired arm disarms on
         # the next tick.
+        # skip_submit 의 managed 게이트는 **symbol 수준**(그 심볼에 어느 setup 이든 있으면 skip = 직렬화·
+        # 현 거동). managed_symbols_entry = 진입 페이즈 시작 시 관리 심볼(틱 내 체결은 deferred 라 불변).
         skip_submit = (
             trading_disarmed
-            or candidate.symbol in managed
+            or candidate.symbol in managed_symbols_entry
             or candidate.symbol in working_order_symbols
         )
         # RG-M2: committed gross BEFORE this candidate (bot-owned held inventory + open BUYs so far).
@@ -4184,8 +4318,12 @@ def _tick_entry(
         # tick), so only the open-BUY leg grows here. The proposed candidate is NEW
         # (duplicate/skip-guarded) so it is NOT yet held nor in open_buys; the RiskEngine adds its
         # proposed notional.
+        # compute_gross_exposure 는 open_buys 키를 symbol 로 써 held vs open-BUY 를 심볼당 MAX 로 dedup
+        # 하므로(portfolio gross 규약·이원화 금지) symbol-keyed 뷰를 넘긴다(오늘 1:1·capital_accounting 무접촉).
         gross_krw = compute_gross_exposure(
-            holdings, external, ledger.open_buys, snapshots, ledger.last_price
+            holdings, external,
+            {intent.symbol: intent for intent in ledger.open_buys.values()},
+            snapshots, ledger.last_price,
         ).gross_krw
         eval_row, submission = _evaluate_and_submit_entry(
             runtime, rt, candidate, snap, gate_open,
@@ -4220,7 +4358,7 @@ def _tick_entry(
         # submitted) means an UNKNOWN BUY is treated as a commitment too — never assumed flat — so the
         # NEXT candidate this tick is still bounded by MAX_POSITIONS (Codex must-fix). Monotonic within
         # the tick (fills are deferred to a later reconcile, so open_buys only grows here).
-        committed_open |= set(ledger.open_buys)
+        committed_open |= {intent.symbol for intent in ledger.open_buys.values()}
         # 통합검수 F-1(2026-07-06·S2): heat 분자도 같은 틱 제출분으로 성장시킨다 — MAX_POSITIONS
         # (committed_open)·gross(매 이터레이션 재계산)와 동형 grow. 이게 없으면 같은 틱의 후보 N개가
         # 전원 "기존 committed + 자기 리스크"만 보고 통과해 heat cap 을 합산 초과(R3-s2 L3 의
@@ -4246,7 +4384,11 @@ def _tick_entry(
     # BUYs, after the entry submissions + the open-buy prune above). pct against the live equity
     # (0 when equity unsourced -> inert, no fabricated mark). This is the same computation the
     # entry-loop cap uses, evaluated once more post-submission for the report (Stage A; cap is B).
-    gross = compute_gross_exposure(holdings, external, ledger.open_buys, snapshots, ledger.last_price)
+    gross = compute_gross_exposure(
+        holdings, external,
+        {intent.symbol: intent for intent in ledger.open_buys.values()},
+        snapshots, ledger.last_price,
+    )
     gross_exposure_pct = (
         gross.gross_krw / account_equity * 100.0
         if account_equity > 0 and math.isfinite(account_equity)
@@ -4309,8 +4451,11 @@ def _tick_pyramid_add(
     if not pyramid_adds:
         return submissions
     # 현 committed gross(보유 + open BUY intent) — 진입 페이즈와 동일 소스. add notional 을 더해 cap 판정.
+    # open_buys 는 복합키라 symbol-keyed 뷰로(capital_accounting 심볼당 MAX dedup 규약).
     base_gross = compute_gross_exposure(
-        holdings, external, ledger.open_buys, snapshots, ledger.last_price
+        holdings, external,
+        {intent.symbol: intent for intent in ledger.open_buys.values()},
+        snapshots, ledger.last_price,
     ).gross_krw
     for symbol in sorted(pyramid_adds):
         intent = pyramid_adds[symbol]
@@ -4356,7 +4501,11 @@ def _tick_pyramid_add(
             continue
         # S2 폐쇄: broker 콜 前 durable 멱등 마커. ①기록 ②즉시 persist(실패 → 롤백+no_submit — durable
         # 증거 없이 브로커 주문 금지) ③제출 ④grow 적용 시 해소(end-of-tick 원자 save 가 grown+해소 동반).
-        position = managed[symbol]
+        # managed 는 복합키라 symbol 로 유일 키 해석(pyramid_adds 는 관리 심볼만 담김·오늘 1:1).
+        _add_key = _managed_key_for_symbol(managed, symbol)
+        if _add_key is None:
+            continue  # 방어: 이 심볼의 managed 포지션이 사라짐(pop) — add 불가
+        position = managed[_add_key]
         ledger.pyramid_add_markers[symbol] = PyramidAddMarker(
             symbol=symbol, add_qty=intent.add_qty, price=intent.price,
             expected_pyramid_count=position.pyramid_count + 1,
@@ -4390,9 +4539,9 @@ def _tick_pyramid_add(
         # 포지션 무변 + 마커 유지(차단). grow 성공 → 마커 해소: end-of-tick save 가 (grown, no-marker)를
         # 원자적으로 durable 화 — 그 save 前 크래시는 mid-tick save 의 (orig, marker)로 boot 이 회복/차단.
         if sub.submitted:
-            grown = _grow_pyramid_position(managed[symbol], intent.add_qty, intent.price)
+            grown = _grow_pyramid_position(managed[_add_key], intent.add_qty, intent.price)
             if grown is not None:
-                managed[symbol] = grown
+                managed[_position_key(grown)] = grown
                 del ledger.pyramid_add_markers[symbol]
                 log.info(
                     "pyramid_add_grew_position",
@@ -4457,21 +4606,27 @@ def _tick_ladder(
     base_gross = compute_gross_exposure(
         holdings, external, ledger.open_buys, snapshots, ledger.last_price
     ).gross_krw
-    for symbol in sorted(ledger.ladder_triggers):
-        trig = ledger.ladder_triggers[symbol]
-        position = managed.get(symbol)
+    # trig_key = ladder_triggers 의 dict 키(복합키·del/replace 용). symbol = trig.symbol(broker/피드 축·
+    # snapshots·rvol·submissions·leg2 marker[symbol-keyed]). managed·open_buys 조회는 **symbol 로 유일 키
+    # 해석**(오늘 1 setup 1:1 — 복합키 dict 이나 그 심볼의 유일 엔트리). ladder_leg2_markers 는 in-flight
+    # 주문 마커라 symbol-keyed 유지.
+    for trig_key in sorted(ledger.ladder_triggers):
+        trig = ledger.ladder_triggers[trig_key]
+        symbol = trig.symbol
+        _mkey = _managed_key_for_symbol(managed, symbol)
+        position = managed[_mkey] if _mkey is not None else None
         # 1) leg1 position 소멸(전량청산) → leg2 disarm(reap ①). leg1 미체결(position 미존재 & open_buys 존재)
         #    은 아래 leg1-still-resting 경로 — 여기선 position 없으면(청산됐거나 leg1 미체결) leg2 진입 근거
         #    없음이므로 disarm. leg1 이 아직 open_buys(미체결 resting) 면 leg2 arm 은 leg1 체결 후 의미이므로
         #    아직 체결 판정 없이 트리거만 유지(다음 틱 leg1 체결 시 position 생김). ⇒ open_buys 존재 시 hold.
         if position is None:
-            if symbol in ledger.open_buys:
+            if _open_buy_key_for_symbol(ledger.open_buys, symbol) is not None:
                 submissions[symbol] = LadderLegSubmissionRow(
                     symbol=symbol, submitted=False, action="hold",
                     reason="leg1_resting", qty=trig.leg2_qty,
                 )
                 continue
-            del ledger.ladder_triggers[symbol]
+            del ledger.ladder_triggers[trig_key]
             submissions[symbol] = LadderLegSubmissionRow(
                 symbol=symbol, submitted=False, action="reap",
                 reason="leg1_position_gone", qty=trig.leg2_qty,
@@ -4479,7 +4634,7 @@ def _tick_ladder(
             continue
         # 2) state ≠ INITIAL_RISK(TP1 등 stop 상향/부분익절) → leg2 disarm(reap ②).
         if position.state is not PositionState.INITIAL_RISK:
-            del ledger.ladder_triggers[symbol]
+            del ledger.ladder_triggers[trig_key]
             submissions[symbol] = LadderLegSubmissionRow(
                 symbol=symbol, submitted=False, action="reap",
                 reason="state_advanced_tp", qty=trig.leg2_qty,
@@ -4493,7 +4648,7 @@ def _tick_ladder(
         #    순서 역전 발산. shadow consider_plan_key 3b 와 **공동 disarm 게이트**(parity). 가격 무관
         #    조건이라 blind 3) 앞에 배치. durable: ledger 변이는 end-of-tick save 로 영속.
         if position.current_stop >= trig.leg2_price:
-            del ledger.ladder_triggers[symbol]
+            del ledger.ladder_triggers[trig_key]
             log.info(
                 "ladder_leg2_reaped",
                 extra={"symbol": symbol, "trigger": "stop_ratchet_above_leg2",
@@ -4516,7 +4671,7 @@ def _tick_ladder(
         # 4) VOLUME_GONE reap(rvol < floor). SUPPORT_LOST 는 leg2 pending 에 비적용(fill-before-stop 편향·
         #    shadow consider_plan_key 규약). raw_rvol None(생산자 없음) → no-reap(fail-open).
         if decide_volume_gone(rvol=raw_rvol, rvol_floor=reap_params.rvol_floor).should_reap:
-            del ledger.ladder_triggers[symbol]
+            del ledger.ladder_triggers[trig_key]
             log.info("ladder_leg2_reaped", extra={"symbol": symbol, "trigger": "volume_gone"})
             submissions[symbol] = LadderLegSubmissionRow(
                 symbol=symbol, submitted=False, action="reap",
@@ -4539,7 +4694,7 @@ def _tick_ladder(
         # 6) PLAN_INVALIDATED(price <= plan_stop): leg2>plan_stop 이라 5)가 이미 체결(정상 도달 안 함) —
         #    defense-in-depth(불변식 붕괴 시에만 닿음). disarm.
         if price <= trig.plan_stop:
-            del ledger.ladder_triggers[symbol]
+            del ledger.ladder_triggers[trig_key]
             log.info("ladder_leg2_reaped", extra={"symbol": symbol, "trigger": "plan_invalidated"})
             submissions[symbol] = LadderLegSubmissionRow(
                 symbol=symbol, submitted=False, action="reap",
@@ -4576,7 +4731,7 @@ def _tick_ladder(
                 submissions[symbol] = row
                 continue
         # 앞당김 미발화 — 추적 상태만 갱신(durable)하고 leg2 대기 유지.
-        ledger.ladder_triggers[symbol] = replace(
+        ledger.ladder_triggers[trig_key] = replace(
             trig, early_min_price=new_min, early_prev_price=price, early_prev_up=up,
         )
         submissions[symbol] = LadderLegSubmissionRow(
@@ -4611,7 +4766,12 @@ def _submit_ladder_leg2(
 ) -> LadderLegSubmissionRow:
     """leg2(또는 앞당김) 체결: 진입-리스크 게이트 → 마커 durable → MARKET BUY → grow(rebuild 수학) →
     트리거 disarm. 피라미딩 ``_tick_pyramid_add`` 와 **동형 게이트·S2 크래시 방어**(marker 기계 재사용)."""
-    position = managed[symbol]
+    # symbol(param) = broker/피드 축(ladder_leg2_markers·blocked·external·working·submissions).
+    # managed·ladder_triggers 조회는 symbol 로 유일 키 해석(1 setup 1:1). trig_key = ladder_triggers 의
+    # 실제 dict 키(del 용). managed 는 leg1 position 의 복합키로 유일 조회.
+    trig_key = _ladder_trigger_key_for_symbol(ledger.ladder_triggers, symbol)
+    _mkey = _managed_key_for_symbol(managed, symbol)
+    position = managed[_mkey]
     # 게이트(진입과 동급·EXIT 과 반대·피라미딩 ADD 동형). 순서: kill → 차단기 → session → blocked/external →
     # working → marker_pending → gross.
     reason: str | None = None
@@ -4679,11 +4839,12 @@ def _submit_ladder_leg2(
         return LadderLegSubmissionRow(
             symbol=symbol, submitted=False, action="submit_error", reason=sub.reason, qty=add_qty,
         )
-    grown = _grow_ladder_position(managed[symbol], add_qty, price, trig.plan_stop)
+    grown = _grow_ladder_position(managed[_mkey], add_qty, price, trig.plan_stop)
     if grown is not None:
-        managed[symbol] = grown
+        managed[_position_key(grown)] = grown
         del ledger.ladder_leg2_markers[symbol]
-        del ledger.ladder_triggers[symbol]  # leg2 체결 완료 → 트리거 해소(2-leg 사다리 종료)
+        if trig_key is not None:
+            del ledger.ladder_triggers[trig_key]  # leg2 체결 완료 → 트리거 해소(2-leg 사다리 종료)
         log.info(
             "ladder_leg2_grew_position",
             extra={"symbol": symbol, "action": action, "qty": grown.qty_open,
@@ -4927,7 +5088,7 @@ def order_tick(
         reconcile_findings=findings,
         blocked_symbols=blocked,
         snapshots=snapshots,
-        managed_symbols=frozenset(managed),
+        managed_symbols=frozenset(p.symbol for p in managed.values()),
         manage_evals=manage_evals,
         gate_decisions=gate_decisions,
         entry_evals=entry_evals,
@@ -5189,8 +5350,10 @@ def run_order_loop(
         )
         # P1-3: snapshot the managed set BEFORE the tick (order_tick evolves it in place) so the
         # post-tick diff can surface discrete state transitions. (qty_open, state) only — observational.
+        # managed 는 복합키이나 전이 메시지는 bare symbol(사용자 표시)이라 symbol-keyed 뷰로(오늘 1:1·
+        # transitions 모듈 무접촉·byte-identical).
         prev_managed = (
-            {sym: (p.qty_open, _state_label(p.state)) for sym, p in managed.items()}
+            {p.symbol: (p.qty_open, _state_label(p.state)) for p in managed.values()}
             if notify_transition is not None else None
         )
         reports.append(
@@ -5272,7 +5435,10 @@ def run_order_loop(
         # Sender is fail-soft (built fail-soft in main); placed after save so a notification can never
         # precede the durable record of the state it describes.
         if notify_transition is not None and prev_managed is not None:
-            _lines = _detect_transitions(prev_managed, managed)
+            # 전이 diff 는 bare symbol 키(prev_managed 동형·메시지 표시용) — symbol-keyed managed 뷰.
+            _lines = _detect_transitions(
+                prev_managed, {p.symbol: p for p in managed.values()}
+            )
             if _lines:
                 # Batch all of THIS tick's transitions into ONE push (one enqueue, not one per line).
                 # safe_fire: a transition-notify exception must never reach the loop (defense-in-depth).

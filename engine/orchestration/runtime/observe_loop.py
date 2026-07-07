@@ -115,7 +115,6 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     LadderParams,
     ShadowBook,
     parse_tranche_split,
-    split_position_key,
 )
 from engine.orchestration.runtime.transitions import detect_transitions, state_label
 from engine.position.anticipatory_exit import AnticipatoryParams
@@ -124,6 +123,7 @@ from engine.position.close_confirm_break import (
     parse_close_confirm_params,
 )
 from engine.position.eod_flatten import parse_eod_flatten_params
+from engine.position.keys import split_position_key
 from engine.position.models import ManageParams
 from engine.position.news_invalidation import (
     DEFAULT_NEWS_CHECK_INTERVAL_SEC,

@@ -17,8 +17,8 @@ from datetime import UTC, datetime
 from engine.orchestration.runtime.shadow_lifecycle import (
     ShadowBook,
     make_position_key,
-    split_position_key,
 )
+from engine.position.keys import split_position_key
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
