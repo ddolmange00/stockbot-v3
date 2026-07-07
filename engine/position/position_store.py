@@ -749,17 +749,33 @@ def build_rehydrate_plan(
       * held, not managed, NOT declared, NO intent -> halt_unattributable (an undeclared manual buy
                                                 or otherwise unexplained inventory; HALT)
 
-    공존 live 슬라이스 B: state.positions 는 (symbol, strategy_id) 복합키이고 broker 잔고는 symbol-only 이므로
-    **symbol 축으로 그 심볼의 전 setup qty_open 합산**을 broker 잔고와 대조한다. 일치(bq==Σqty_open)면 그
-    심볼의 **전 setup re_adopt**(각 복합키 Position 값). 불일치(clamp/surplus)는 **심볼 단위 fail-safe**:
-    단일 setup 이면 기존 clamp/surplus(byte-identical) 그대로, **복수 setup**이면 잔고를 setup 들에 결정론적
-    으로 배분할 수 없으므로 그 심볼 전 setup 을 surplus_block(재입양 안 함·naked 표면화·operator triage)로
-    보수 차단한다(자동 관리 회피 — 발산한 공존 심볼을 잘못 관리하지 않는다). 반환 버킷은 broker-view 라
-    symbol 리스트 유지(re_adopt 는 Position 값·복합 정체성 보유).
+    공존 B F-1(setup별 배분 — 직렬화[심볼당 in-flight 1주문] 덕에 귀속이 결정론): state.positions 는
+    (symbol, strategy_id) 복합키·broker 잔고는 symbol-only. **durable position 은 각자 qty 가 정확**하므로
+    스톱 보존(재무장)이 본질 — 잔여(bq - Σ durable qty)만 별도 귀속한다. 분기표(원칙 H):
+
+    | # | 조건 | 처분 |
+    |---|---|---|
+    | R0 | bq == 0 | drop(전 setup 소멸·byte-identical) |
+    | R1 | bq == Σ | re_adopt 전 setup(byte-identical) |
+    | R2 | bq > Σ ∧ unbuilt intent 존재 | re_adopt 전 durable + recover_buy_fill(잔여 = 그 intent 의
+    |    |          | 크래시-윈도우 체결분 — boot 이 min(잔여, intent.qty) cap·초과분은 in-run naked 표면) |
+    | R3 | bq > Σ ∧ intent 없음 | n==1: surplus_block(재입양 안 함·byte-identical) / n>=2: re_adopt 전
+    |    |          | durable(스톱 보존) + surplus_block(잔여 unexplained → 차단·naked 표면) |
+    | R4 | bq < Σ (deficit) | clamp_and_block — boot 이 저장 순서 클램프 배분으로 durable setup 스톱을
+    |    |          | 보존 재입양(n==1 = 기존 클램프 byte-identical)·부족분만 절삭·차단 |
+
+    unbuilt intent = 복합키가 positions 에 없는 open_buy(빌드 前 크래시) — 직렬화로 심볼당 최대 1개.
+    반환 버킷은 broker-view 라 symbol 리스트 유지(re_adopt 는 Position 값·복합 정체성 보유).
     """
     holding_qty = {h.symbol: h.qty for h in holdings}
     managed_symbols = {p.symbol for p in state.positions.values()}
     open_buy_symbols = {intent.symbol for intent in state.open_buys.values()}
+    # 공존 B F-1: unbuilt intent(포지션 미빌드 크래시-윈도우 BUY) 보유 심볼 — R2 잔여 귀속 소스.
+    unbuilt_intent_syms = {
+        intent.symbol
+        for key, intent in state.open_buys.items()
+        if key not in state.positions
+    }
 
     # 공존 B: 심볼 → 그 심볼의 전 setup Position(복합키 값). 삽입 순 보존(결정론).
     positions_by_symbol: dict[str, list[Position]] = {}
@@ -770,26 +786,30 @@ def build_rehydrate_plan(
     clamp_and_block: list[tuple[str, int]] = []
     surplus_block: list[tuple[str, int]] = []
     drop: list[str] = []
+    recover_buy_fill: list[str] = []
 
     for sym, poss in positions_by_symbol.items():
         bq = holding_qty.get(sym, 0)
         total = sum(p.qty_open for p in poss)
-        if bq == 0:
+        if bq == 0:  # R0
             drop.append(sym)  # 심볼 전 setup 소멸(잔고 flat)
-        elif bq == total:
+        elif bq == total:  # R1
             re_adopt.extend(poss)  # 심볼 전 setup 재입양(합산 == 잔고)
-        elif len(poss) == 1:
-            # 단일 setup: 기존 clamp/surplus(byte-identical) — clamp 는 잔고로 재입양·surplus 는 차단.
-            if bq < total:
-                clamp_and_block.append((sym, bq))
-            else:
-                surplus_block.append((sym, bq))
-        else:
-            # 복수 setup + 잔고 발산: setup 배분 불가 → 심볼 전 setup 보수 차단(재입양 안 함·naked 표면화).
-            surplus_block.append((sym, bq))
+        elif bq > total and sym in unbuilt_intent_syms:  # R2 — 크래시-윈도우 2번째 setup 체결
+            # durable 은 각자 qty 정확 → 전 setup 스톱 재무장(F-1: 정상 setup 이 스톱을 잃는 구버그 폐쇄).
+            # 잔여(bq-total)는 unbuilt intent 의 체결분 → recover(boot 이 잔여·유도 체결가로 회복).
+            re_adopt.extend(poss)
+            recover_buy_fill.append(sym)
+        elif bq > total:  # R3 — 잔여 unexplained(intent 없음)
+            if len(poss) > 1:
+                # n>=2: durable 스톱 보존 재입양 + 잔여만 차단(스톱 잃는 심볼-전체 차단 금지 — F-1).
+                re_adopt.extend(poss)
+            surplus_block.append((sym, bq))  # n==1 은 기존 surplus(재입양 안 함·byte-identical)
+        else:  # R4 — deficit(bq < total)
+            # boot 이 저장 순서 클램프 배분(setup 별 min(qty, 잔여)) — n==1 = 기존 클램프 byte-identical.
+            clamp_and_block.append((sym, bq))
 
     quarantine_external: list[str] = []
-    recover_buy_fill: list[str] = []
     halt_unattributable: list[str] = []
     for sym in holding_qty:
         if sym in managed_symbols:

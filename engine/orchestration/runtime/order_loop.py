@@ -667,25 +667,63 @@ def boot_rehydrate_or_halt(
     # state.positions/open_buys(복합키)를 symbol 로 조회할 인덱스를 구성(오늘 1:1). 재입양 position 은
     # ``_position_key`` 로 복합키 삽입.
     state_pos_by_symbol = {p.symbol: p for p in state.positions.values()}
-    state_open_buy_by_symbol = {intent.symbol: intent for intent in state.open_buys.values()}
     state_trigger_by_symbol = {t.symbol: t for t in state.ladder_triggers.values()}
     managed = {_position_key(p): p for p in plan.re_adopt}
     # Re-adopt CLAMP survivors clamped to the live balance (remaining bot shares -> protected). A
-    # surplus survivor is NOT re-adopted (anomalous extra; surfaced as naked + blocked below).
+    # (n==1) surplus survivor is NOT re-adopted (anomalous extra; surfaced as naked + blocked below).
+    # 공존 B F-1(R4): 클램프 배분 — 그 심볼의 durable setup 들을 **저장 순서대로** 잔고 한도 내 재입양
+    # (setup 별 min(qty_open, 잔여) — 보유 전량에 스톱 보존·부족분만 절삭). n==1 이면 alloc == balance_qty
+    # 로 기존 단일 클램프와 byte-identical. 배분 소진 후 alloc 0 인 setup 은 재입양 안 함(그 몫 소멸).
     for sym, balance_qty in plan.clamp_and_block:
-        _clamped = replace(state_pos_by_symbol[sym], qty_open=balance_qty)
-        managed[_position_key(_clamped)] = _clamped
+        _remaining = balance_qty
+        for _p in state.positions.values():
+            if _p.symbol != sym:
+                continue
+            _alloc = min(_p.qty_open, _remaining)
+            if _alloc <= 0:
+                continue
+            _clamped = replace(_p, qty_open=_alloc)
+            managed[_position_key(_clamped)] = _clamped
+            _remaining -= _alloc
     # RECOVER crash-window BUY fills (D): a held symbol with a persisted open-BUY intent but no
     # persisted Position is rebuilt from the broker's fill price + the intended stop and re-adopted
     # — the synthetic stop re-arms instead of HALTing. A recovery that cannot form a VALID Position
     # (stop at/above the fill, etc.) falls through to BLOCKED so the shares surface as naked (never
     # a fabricated/invalid Position). Idempotent: the recovered position is persisted next tick and
     # its open-buy intent pruned, so a subsequent boot re-adopts via `re_adopt`, not here again.
+    #
+    # 공존 B F-1(R2): 심볼에 durable setup 이 공존하면 이 intent 의 체결분 = **잔여**(잔고 - Σ 재입양 qty)
+    # 뿐이다 — holding.qty 그대로 쓰면 다른 setup 의 주식까지 이 intent 로 과관리(phantom). 회복 수량 =
+    # min(잔여, intent.qty)(_recover_position_from_intent cap), 회복 체결가 = 심볼 혼합 평단에서 재입양
+    # setup 들의 기여를 제거한 **유도 체결가**((bq·avg - Σ qty·entry)/잔여 — durable entry 는 OSM fill
+    # VWAP=broker 원장 정합). durable 0 이면 잔여==bq·유도가==avg 로 기존 경로와 byte-identical.
+    # 유도가 비유한/<=0 또는 잔여<=0 → 회복 거부(fail-safe blocked·날조 금지).
     holding_by_symbol = {h.symbol: h for h in live_holdings}
+    # unbuilt intent(포지션 미빌드) = 회복 소스 — built setup 의 미프룬 intent 를 잘못 집지 않게 복합키로
+    # 필터(직렬화로 심볼당 최대 1·레거시 오염 시 저장 순 첫 것 = 결정론).
+    _unbuilt_intent_by_symbol: dict[str, OpenBuyIntent] = {}
+    for _k, _ob in state.open_buys.items():
+        if _k not in state.positions and _ob.symbol not in _unbuilt_intent_by_symbol:
+            _unbuilt_intent_by_symbol[_ob.symbol] = _ob
     recovered: set[str] = set()
     recover_rejected: set[str] = set()
     for sym in plan.recover_buy_fill:
-        pos = _recover_position_from_intent(state_open_buy_by_symbol[sym], holding_by_symbol[sym])
+        _intent = _unbuilt_intent_by_symbol.get(sym)
+        _h = holding_by_symbol[sym]
+        _already_qty = sum(p.qty_open for p in managed.values() if p.symbol == sym)
+        _rem = _h.qty - _already_qty
+        if _intent is None or _rem <= 0:
+            recover_rejected.add(sym)  # 방어: intent 부재/잔여 없음 — 재고는 naked 기계 소관
+            continue
+        if _already_qty > 0:
+            _derived = (_h.qty * _h.avg_price - sum(
+                p.qty_open * p.entry_price for p in managed.values() if p.symbol == sym
+            )) / _rem
+            if not math.isfinite(_derived) or _derived <= 0:
+                recover_rejected.add(sym)  # 유도가 무효 → 날조 금지·fail-safe
+                continue
+            _h = replace(_h, qty=_rem, avg_price=_derived)
+        pos = _recover_position_from_intent(_intent, _h)
         if pos is not None:
             managed[_position_key(pos)] = pos
             recovered.add(sym)
@@ -3798,6 +3836,7 @@ def _tick_protect(
     anticipatory_params: AnticipatoryParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     news_invalidation_params: NewsInvalidationParams | None = None,
+    ordered_symbols: set[str] | None = None,
 ) -> ProtectPhaseResult:
     """PROTECT phase (order_tick F manage+execute·deferred/unknown escalation·last_price/staleness
     prune) — verbatim 추출(flow/08 분해 step3·byte-identity). managed는 _manage_position이 in-place 변형
@@ -3823,6 +3862,13 @@ def _tick_protect(
     #    (held minus any external) so the exit-view reduction is measured against broker truth.
     manage_evals: dict[str, ManageEvalRow] = {}
     exit_submissions: dict[str, ExitSubmissionRow] = {}
+    # F-2(공존 직렬화): 틱-공유 주문 심볼 집합 — 이 페이즈의 실제 SELL 제출을 기록해 이후 BUY 페이즈
+    # (pyramid/ladder/entry)가 같은 틱 같은 심볼 신규 매수를 보류. None(구 호출부/단독 테스트)=로컬(기록만).
+    if ordered_symbols is None:
+        ordered_symbols = set()
+    # F-3(공존): defer_working_buy 상태의 직접 수집 집합 — 심볼-키 exit_submissions last-writer 와 독립
+    # (공존 2 setup 행 상호 덮음으로 deferred CRITICAL escalation 이 유실되지 않게).
+    deferred_exit_syms: set[str] = set()
     # M-4 피라미딩: manage() 가 ADD 를 낸 심볼의 intent 캡처(제출은 ADD 페이즈·ASSESS 뒤 게이트 적용).
     pyramid_adds: dict[str, PyramidAddIntent] = {}
     # S01-Q2b(flow/13): 단타 전략 장마감 강제청산. now(세션 시각) 있고 컷오프(15:19) 이후면 대상 —
@@ -3863,17 +3909,18 @@ def _tick_protect(
             ledger.last_price[symbol] = snap.price  # priced 이므로 갱신(stale 카운터 리셋 동형)
             ledger.staleness[symbol] = 0
             ledger.alerted_stale.discard(symbol)
-            manage_evals[symbol] = ManageEvalRow(
+            eval_row = ManageEvalRow(
                 symbol=symbol, action="full_exit", reason="session_forced_flat",
                 would_exit=True, exit_qty=position.qty_open,
                 new_stop_loss=position.current_stop, priced=True,
             )
-            exit_submissions[symbol] = _submit_market_sell(
+            exit_sub = _submit_market_sell(
                 runtime, rt, position, attributable, sell_qty=position.qty_open,
                 reason="session_forced_flat", action="full_exit", alert=alert,
             )
-            continue  # 정상 manage 스킵(이번 틱 청산 제출)
-        if priced:
+            # 정상 manage 스킵 — 아래 공통 수집 지점으로 낙하(F-2 ordered_symbols 기록·F-3 직접 집합·
+            # 관측 preference 를 EOD 청산도 동일 적용; 기존 continue 는 수집 지점을 우회했었다).
+        elif priced:
             ledger.last_price[symbol] = snap.price
             ledger.staleness[symbol] = 0
             ledger.alerted_stale.discard(symbol)  # feed recovered -> re-arm the DATA_STALE alert
@@ -3963,7 +4010,23 @@ def _tick_protect(
             pyramid_adds.pop(symbol, None)
         manage_evals[symbol] = eval_row
         if exit_sub is not None:
-            exit_submissions[symbol] = exit_sub
+            # F-3(공존): deferred 상태는 심볼-키 exit_submissions 의 last-writer 에 얹지 않고 **직접 집합**
+            # 으로 수집 — 공존 2 setup 의 행이 서로 덮어도 escalation 이 유실되지 않는다(defer 행이 다른
+            # setup 의 실제출/skip 행에 덮이는 형상).
+            if exit_sub.action == "defer_working_buy":
+                deferred_exit_syms.add(symbol)
+            # F-2(직렬화): 실제 broker SELL 이 나갔거나(submitted) 운명 미상(submit_error=KIS 수리 가능성)
+            # 이면 심볼을 틱-공유 주문 집합에 기록 — 이후 BUY 페이즈(pyramid/ladder/entry)가 이 심볼 신규
+            # 매수를 보류(심볼당 in-flight 1주문·BUY·SELL 포함). 청산 자체는 이 집합으로 게이트하지 않는다
+            # (EXIT-always-allowed·공존 동일-틱 복수 setup 청산[F-1 뉴스]은 승인된 설계).
+            if exit_sub.submitted or exit_sub.action == "submit_error":
+                ordered_symbols.add(symbol)
+            # 심볼-키 관측 행은 실제출 행 우선(submitted 가 non-submitted 에 덮이지 않게 — 관측 정직성.
+            # escalation 은 위 직접 집합이 소유하므로 이 preference 는 순수 관측).
+            if symbol not in exit_submissions or (
+                exit_sub.submitted or not exit_submissions[symbol].submitted
+            ):
+                exit_submissions[symbol] = exit_sub
 
     # DEFERRED PROTECTIVE-EXIT ESCALATION (C3 S6b). A synthetic stop fired but its SELL was DEFERRED
     # because the entry BUY is still working (a SELL must not coexist with a growing BUY). The shares
@@ -3971,9 +4034,10 @@ def _tick_protect(
     # cadence (first tick + every _NAKED_REALERT_TICKS) until the BUY goes terminal and the SELL
     # fires. The per-symbol counter resets when the deferral clears. (A market BUY completes in
     # seconds, so this normally fires once; a stuck partial keeps it loud for operator triage.)
-    deferred_exit_symbols = frozenset(
-        sym for sym, row in exit_submissions.items() if row.action == "defer_working_buy"
-    )
+    # F-3(공존): 소스 = 루프 내 **직접 수집 집합**(deferred_exit_syms) — 심볼-키 exit_submissions 파생이
+    # 아니다(공존 2 setup 의 행이 서로 덮으면[예: A defer 행이 B skip/실제출 행에 덮임] 파생 집합에서
+    # deferred 가 사라져 CRITICAL escalation·exit_deferred_ticks 카운터가 유실되던 결함 폐쇄).
+    deferred_exit_symbols = frozenset(deferred_exit_syms)
     for symbol in sorted(deferred_exit_symbols):
         d = ledger.exit_deferred_ticks.get(symbol, 0) + 1
         ledger.exit_deferred_ticks[symbol] = d
@@ -4307,11 +4371,16 @@ def _tick_entry(
     kospi_realized_vol_pct: float | None = None,
     ladder_params: LadderParams | None = None,
     dynamic_placement_enabled: bool = True,
+    ordered_symbols: set[str] | None = None,
 ) -> EntryPhaseResult:
     """ENTRY phase (order_tick G/H) — verbatim 추출(flow/08 분해 step1·byte-identity).
 
     G 진입게이트 + H 진입제출(per candidate) + RG-M2 최종 gross 관측. order_tick에서
     동일 참조(managed·ledger) + 로컬을 받아 동작 1bit 불변. 출력은 REPORT가 읽는 5개.
+
+    ``ordered_symbols`` (F-2 공존 직렬화): **틱-공유** 주문 심볼 집합 — 앞 페이즈(protect SELL·pyramid
+    ADD·ladder leg2)의 same-tick 제출분을 포함하므로 entry 가 같은 심볼 신규 BUY 를 보류(심볼당
+    in-flight 1주문·크로스-페이즈 직렬화). entry 자신의 제출분도 여기 기록. None(구 호출부)=로컬.
     """
     # G. ENTRY GATE — kill / blocked-union (incl. naked) / external AND the continuous-session
     #    window. Entry only: exits above are never gated.
@@ -4360,10 +4429,13 @@ def _tick_entry(
     # 공존 B: 이 setup 이 이미 관리 중인가(setup 단위 managed 게이트 — symbol 아닌 복합키). 관리 setup 만
     # 재진입 skip 하고 같은 종목의 다른 setup 은 통과(working_order_symbols 직렬화가 별도로 심볼당 1주문 보장).
     managed_setup_keys_entry = {_position_key(p) for p in managed.values()}
-    # 공존 B 직렬화: 이번 틱에 이미 주문(BUY 진입/사다리 leg1)이 나간 심볼 — working_order_symbols(틱-시작
-    # 스냅샷)에 없는 방금 제출분을 심볼 단위로 차단(심볼당 in-flight 1주문 = 귀속 결정론). 첫 setup 체결 후
-    # 다음 틱에 두 번째 setup 자연 재평가.
-    symbols_ordered_this_tick: set[str] = set()
+    # 공존 B 직렬화(F-2 틱-공유): 이번 틱에 이미 주문이 나간 심볼 — working_order_symbols(틱-시작 스냅샷)에
+    # 없는 same-tick 제출분을 심볼 단위로 차단(심볼당 in-flight 1주문 = 귀속 결정론). caller(order_tick)가
+    # 넘기는 공유 집합은 앞 페이즈(protect SELL·pyramid ADD·ladder leg2) 제출분을 포함 — entry 로컬이었던
+    # 구판은 크로스-페이즈 제출을 못 봐 2번째 BUY 가 나갈 수 있었다(F-2). 첫 setup 체결 후 다음 틱 재평가.
+    symbols_ordered_this_tick: set[str] = (
+        ordered_symbols if ordered_symbols is not None else set()
+    )
     # R2-b: 이미 커밋된 포트폴리오 총 open-risk = Σ over managed of qty_open*per_share_risk (진입 시 각
     # 포지션이 감수한 -1R 손실의 합). 틱-상수(managed 는 틱 내 성장 안 함 — 체결은 deferred). RiskEngine
     # 이 이번 제안의 리스크를 더해 heat cap 을 집행(_chk_portfolio_heat). R3-s2 L3: in-flight/resting
@@ -4577,8 +4649,14 @@ def _tick_pyramid_add(
     trading_date: str = "",
     persist_state: Callable[[], None] | None = None,
     alert: Callable[[str], None] | None = None,
+    ordered_symbols: set[str] | None = None,
 ) -> dict[str, PyramidAddSubmissionRow]:
     """M-4 피라미딩 ADD 제출 페이즈 — PROTECT 가 캡처한 ADD intent 에 진입-리스크 게이트를 적용해 제출한다.
+
+    ``ordered_symbols`` (F-2 공존 직렬화): 틱-공유 주문 심볼 집합 — 이 틱에 이미 주문(protect SELL 등)이
+    나간 심볼의 ADD 를 보류(확인)하고, 이 페이즈의 실제 add BUY 를 기록해 이후 페이즈(ladder/entry)가
+    같은 심볼을 보류한다(심볼당 in-flight 1주문·working_order_symbols 는 틱-시작 스냅샷이라 못 보는
+    same-tick 제출분을 이 집합이 메움). None(구 호출부/단독 테스트)=로컬(byte-identical).
 
     ASSESS(daily-loss/DD/session) **뒤** 실행 — ADD 는 신규 노출 증가라 진입과 동급 게이트를 받는다
     (EXIT-always-allowed 와 반대). 게이트(shadow ``_apply_pyramid_add`` no-ADD 와 동형 + live 구조 게이트):
@@ -4601,6 +4679,8 @@ def _tick_pyramid_add(
     open-risk 를 증가시키지 않는다(shadow 가 entry_risk_krw=0 을 넘기는 것과 동형·notional 로만 gross 판정).
     """
     submissions: dict[str, PyramidAddSubmissionRow] = {}
+    if ordered_symbols is None:
+        ordered_symbols = set()  # F-2: 구 호출부/단독 테스트 — 로컬(byte-identical)
     if not pyramid_adds:
         return submissions
     # 현 committed gross(보유 + open BUY intent) — 진입 페이즈와 동일 소스. add notional 을 더해 cap 판정.
@@ -4624,7 +4704,8 @@ def _tick_pyramid_add(
             reason = "session_closed"
         elif symbol in blocked or symbol in external:
             reason = "symbol_blocked"
-        elif symbol in working_order_symbols:
+        elif symbol in working_order_symbols or symbol in ordered_symbols:
+            # F-2: ordered_symbols = same-tick 제출분(protect SELL 등 — 틱-시작 working 스냅샷 미포함).
             reason = "working_order_on_symbol"  # SELL(보호 in-flight) 또는 BUY(이중 add) — 공존 금지
         elif symbol in ledger.pyramid_add_markers:
             # S2 멱등 키: 직전 add 의 운명(체결/사망)이 아직 durable 하게 확정되지 않았다 — 재발화 =
@@ -4693,6 +4774,10 @@ def _tick_pyramid_add(
                 continue
         sub = _submit_pyramid_add(runtime, rt, intent, alert=alert)
         submissions[symbol] = sub
+        # F-2 직렬화: 실제 broker 콜이 나갔으면(체결 확정 submitted 또는 운명 미상 submit_error) 틱-공유
+        # 집합에 기록 — 이후 페이즈(ladder/entry)가 같은 틱 이 심볼 신규 매수를 보류(심볼당 in-flight 1).
+        if sub.submitted or sub.action == "submit_error":
+            ordered_symbols.add(symbol)
         # 제출 성공 시에만 포지션을 관측가로 즉시 grow(shadow ``_apply_pyramid_add`` 동형·총-1R 재계산·
         # raise-only). 실패(submit_error)면 grow 안 함(계좌 무변 → 포지션 무변 = phantom 스탑 0) + 마커
         # 유지(KIS 가 받았을 수 있음 — never assumed flat·재발화 차단). grow 계약 위반(honest None)이면
@@ -4732,9 +4817,13 @@ def _tick_ladder(
     trading_date: str = "",
     persist_state: Callable[[], None] | None = None,
     alert: Callable[[str], None] | None = None,
+    ordered_symbols: set[str] | None = None,
 ) -> dict[str, LadderLegSubmissionRow]:
     """사다리 leg2 합성 트리거 페이즈 — armed leg2 를 관측가 대조로 체결/앞당김/reap 한다(shadow
     ``consider_plan_key`` 의 leg1-filled 이후 부분과 **판정 동형**·같은 순수 primitive 재사용).
+
+    ``ordered_symbols`` (F-2 공존 직렬화): 틱-공유 주문 심볼 집합 — same-tick 제출분(protect SELL·pyramid
+    ADD)의 심볼 leg2 를 보류(확인)하고 이 페이즈의 leg2 BUY 를 기록(entry 페이즈가 보류). None=로컬.
 
     ASSESS(daily-loss/DD/session) **뒤**·ENTRY 페이즈 前에 실행 — leg2 = 신규 노출 증가라 진입-리스크
     게이트를 받는다(EXIT-always-allowed 와 반대·피라미딩 ADD 동형). 각 armed 심볼(``ledger.ladder_triggers``)
@@ -4761,6 +4850,8 @@ def _tick_ladder(
     분할했으므로 leg2 notional 은 gross cap 으로만 판정, open-risk 증가 아님·피라미딩 동형).
     """
     submissions: dict[str, LadderLegSubmissionRow] = {}
+    if ordered_symbols is None:
+        ordered_symbols = set()  # F-2: 구 호출부/단독 테스트 — 로컬(byte-identical)
     if not ledger.ladder_triggers:
         return submissions
     # open_buys 는 복합키라 symbol-keyed 뷰로(compute_gross_exposure 는 키를 symbol 버킷으로 써 held vs
@@ -4854,6 +4945,7 @@ def _tick_ladder(
                 working_order_symbols=working_order_symbols, trading_date=trading_date,
                 persist_state=persist_state, alert=alert,
                 trig_key=trig_key, position_key=_pmkey,  # 공존 B: 이 setup 의 확정 복합키(caller 해석)
+                ordered_symbols=ordered_symbols,  # F-2: 틱-공유 직렬화 집합(게이트+기록)
             )
             submissions[symbol] = row
             continue
@@ -4894,6 +4986,7 @@ def _tick_ladder(
                     working_order_symbols=working_order_symbols, trading_date=trading_date,
                     persist_state=persist_state, alert=alert,
                     trig_key=trig_key, position_key=_pmkey,  # 공존 B: 이 setup 의 확정 복합키(caller 해석)
+                    ordered_symbols=ordered_symbols,  # F-2: 틱-공유 직렬화 집합(게이트+기록)
                 )
                 submissions[symbol] = row
                 continue
@@ -4932,14 +5025,18 @@ def _submit_ladder_leg2(
     alert: Callable[[str], None] | None,
     trig_key: str,
     position_key: str,
+    ordered_symbols: set[str] | None = None,
 ) -> LadderLegSubmissionRow:
     """leg2(또는 앞당김) 체결: 진입-리스크 게이트 → 마커 durable → MARKET BUY → grow(rebuild 수학) →
     트리거 disarm. 피라미딩 ``_tick_pyramid_add`` 와 **동형 게이트·S2 크래시 방어**(marker 기계 재사용).
 
     공존 B: ``trig_key``(ladder_triggers dict 키)·``position_key``(managed 복합키)는 caller(_tick_ladder)가
-    이 사다리 setup 으로 이미 해석한 확정 키 — 같은 종목 2 setup 공존 시 정확한 setup 을 조작."""
+    이 사다리 setup 으로 이미 해석한 확정 키 — 같은 종목 2 setup 공존 시 정확한 setup 을 조작.
+    ``ordered_symbols`` (F-2) = 틱-공유 직렬화 집합(same-tick 제출분 게이트 + 이 leg2 BUY 기록)."""
     # symbol(param) = broker/피드 축(ladder_leg2_markers·blocked·external·working·submissions). trig_key·
     # position_key 는 caller 가 이 setup 으로 확정한 복합키(공존 B — 같은 종목 2 setup 정확 조작).
+    if ordered_symbols is None:
+        ordered_symbols = set()  # F-2: 구 호출부/단독 테스트 — 로컬(byte-identical)
     position = managed[position_key]
     # 게이트(진입과 동급·EXIT 과 반대·피라미딩 ADD 동형). 순서: kill → 차단기 → session → blocked/external →
     # working → marker_pending → gross.
@@ -4954,7 +5051,8 @@ def _submit_ladder_leg2(
         reason = "session_closed"
     elif symbol in blocked or symbol in external:
         reason = "symbol_blocked"
-    elif symbol in working_order_symbols:
+    elif symbol in working_order_symbols or symbol in ordered_symbols:
+        # F-2: ordered_symbols = same-tick 제출분(protect SELL·pyramid ADD — 틱-시작 working 스냅샷 미포함).
         reason = "working_order_on_symbol"  # SELL(보호 in-flight) 또는 BUY — 공존 금지
     elif symbol in ledger.ladder_leg2_markers:
         reason = "leg2_marker_pending"  # S2 멱등: 직전 leg2 운명 미확정 = 이중 매수 벡터
@@ -5004,6 +5102,10 @@ def _submit_ladder_leg2(
     sub = _submit_pyramid_add(
         runtime, rt, PyramidAddIntent(symbol=symbol, add_qty=add_qty, price=price), alert=alert,
     )
+    # F-2 직렬화: 실제 broker 콜이 나갔으면(체결 확정 또는 운명 미상 submit_error) 틱-공유 집합에 기록 —
+    # 이후 entry 페이즈가 같은 틱 이 심볼 신규 매수를 보류(심볼당 in-flight 1주문).
+    if sub.submitted or sub.action == "submit_error":
+        ordered_symbols.add(symbol)
     if not sub.submitted:
         # submit_error → 마커 유지(never assumed flat·재발화 차단). grow 안 함(계좌 무변 → 포지션 무변).
         return LadderLegSubmissionRow(
@@ -5151,6 +5253,13 @@ def order_tick(
     naked_findings = sync_phase.naked_findings
     blocked = sync_phase.blocked
 
+    # F-2(공존 크로스-페이즈 직렬화): 틱-공유 주문 심볼 집합 — 네 제출 페이즈(protect SELL·pyramid ADD·
+    # ladder leg2·entry BUY)가 전부 이 집합에 **기록**하고, BUY 3지점(pyramid/ladder/entry)이 **확인**한다.
+    # working_order_symbols(틱-시작 스냅샷)가 못 보는 same-tick 제출분을 메워 "심볼당 in-flight 1주문
+    # (BUY·SELL 포함)" 불변식을 틱 전체에 집행 — 페이즈-로컬 집합(구판 entry-only)은 protect SELL/pyramid
+    # ADD 직후 entry BUY 가 같은 심볼에 나가는 붕괴가 있었다. 청산 자체는 이 집합으로 게이트하지 않는다
+    # (EXIT-always-allowed·동일-틱 공존 복수 청산[F-1 뉴스]은 승인된 설계 — 기록만).
+    ordered_symbols: set[str] = set()
     protect_phase = _tick_protect(
         runtime, rt,
         managed=managed, external=external, held_qty=held_qty,
@@ -5158,6 +5267,7 @@ def order_tick(
         snapshots=snapshots, ledger=ledger, stale_params=stale_params, alert=alert,
         journal=journal, now=effective_now, eod_params=eod_p, anticipatory_params=ant_p,
         news_monitor=news_monitor, news_invalidation_params=news_invalidation_params,
+        ordered_symbols=ordered_symbols,  # F-2: SELL 제출 기록(게이트 아님)
     )
     manage_evals = protect_phase.manage_evals
     exit_submissions = protect_phase.exit_submissions
@@ -5189,6 +5299,7 @@ def order_tick(
         daily_loss_breached_flag=daily_loss_breached, dd_breached=dd_breached,
         account_equity=account_equity, working_order_symbols=working_order_symbols,
         trading_date=trading_date, persist_state=persist_state, alert=alert,
+        ordered_symbols=ordered_symbols,  # F-2: 크로스-페이즈 직렬화(게이트+기록)
     )
 
     # 사다리 leg2 합성 트리거 페이즈 — armed leg2(leg1 체결 후 arm)를 관측가 대조로 체결/앞당김/reap 한다
@@ -5202,6 +5313,7 @@ def order_tick(
         dd_breached=dd_breached, account_equity=account_equity,
         working_order_symbols=working_order_symbols, ladder_params=ladder_p, reap_params=reap_p,
         trading_date=trading_date, persist_state=persist_state, alert=alert,
+        ordered_symbols=ordered_symbols,  # F-2: 크로스-페이즈 직렬화(게이트+기록)
     )
 
     # P5-1 regime label을 ENTRY 前 산출(P2 conviction 등급 입력·day-cached read-only) — REPORT 도 재사용.
@@ -5226,6 +5338,7 @@ def order_tick(
         ),
         ladder_params=ladder_p,
         dynamic_placement_enabled=dynamic_placement_enabled,
+        ordered_symbols=ordered_symbols,  # F-2: 크로스-페이즈 직렬화(앞 페이즈 제출분 확인+자기 기록)
     )
     gate_decisions = entry_phase.gate_decisions
     entry_evals = entry_phase.entry_evals
