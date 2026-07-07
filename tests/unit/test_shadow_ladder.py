@@ -65,9 +65,14 @@ def _book(tmp_path, **kw) -> ShadowBook:
     """사다리 조립엔 nominal equity(=sizing_params 주입)가 필요하다. apply_slippage=False = 관측가 그대로.
 
     P0-4: 사다리 픽스처(zone 폭 큰 stop)는 손절폭 상한(DAY 3%)에 걸리므로 넓게 열어(0.49) 사다리
-    조립·체결 로직만 검증한다(손절폭 게이트는 test_shadow_stop_width.py 별도)."""
+    조립·체결 로직만 검증한다(손절폭 게이트는 test_shadow_stop_width.py 별도).
+
+    dynamic_placement_enabled=False: 이 파일은 고정 zone 좌표 사다리(placement=None·byte-identical) 조립·
+    체결·reap·앞당김 로직을 핀한다 — 동적 배치는 test_shadow_ladder_placement.py 가 별도 커버. 여기서
+    placement 를 켜면 leg 좌표가 종목별로 바뀌어 고정 좌표 어서션이 무의미해진다."""
     kw.setdefault("max_stop_pct_day", 0.49)
     kw.setdefault("max_stop_pct_swing", 0.49)
+    kw.setdefault("dynamic_placement_enabled", False)
     return ShadowBook(
         tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), apply_slippage=False, **kw
     )
@@ -458,9 +463,11 @@ def test_leg2_rebuild_weighted_entry_and_raise_only_stop(tmp_path):
 
 # ─────────────────────────────────────── env 파서
 def test_parse_tranche_split_default_and_valid():
-    assert parse_tranche_split(None) == (60.0, 40.0)
-    assert parse_tranche_split("") == (60.0, 40.0)
+    # 기본 = 50/50(유일 직접 실증 — QuantifiedStrategies averaging-down). 60/40 은 env A/B 후보.
+    assert parse_tranche_split(None) == (50.0, 50.0)
+    assert parse_tranche_split("") == (50.0, 50.0)
     assert parse_tranche_split("70,30") == (70.0, 30.0)
+    assert parse_tranche_split("60,40") == (60.0, 40.0)  # env 오버라이드로 60/40 복원 가능
 
 
 @pytest.mark.parametrize("bad", ["60", "60,40,20", "a,b"])

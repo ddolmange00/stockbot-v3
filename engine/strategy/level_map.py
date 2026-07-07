@@ -160,6 +160,28 @@ def _collect(kl: KeyLevels, p: LevelMapParams) -> list[RawLevel]:
     return out
 
 
+def build_structures_below(
+    kl: KeyLevels, *, anchor: float | None, params: LevelMapParams | None = None
+) -> list[float]:
+    """anchor 아래 확정 구조 레벨 가격 리스트(순수·honest·중복 제거·근접부터 정렬).
+
+    S0D 사다리 동적 배치(``trade_plan.place_dynamic_ladder``)의 ``structures_below`` 입력 SSOT. 레벨
+    수집을 ``_collect`` 로 **단일 소스** 위임한다(주봉/일봉 구조/거래량 프로파일/이평/패턴/피보/intraday
+    전 네임스페이스) — KeyLevels 필드를 두 번째 곳에서 다시 열거하지 않는다(이원화 방지). 저항
+    네임스페이스 레벨도 anchor 아래면 채택한다: 가격이 이미 그 위로 올라선 저항 = 되돌림 시 지지로
+    작동(place_dynamic_ladder 는 anchor 아래 근접순으로 leg 를 뽑을 뿐 지지/저항 라벨을 구분하지 않는다).
+
+    honest(원칙 A·날조 0): anchor 비유한/<=0 → []. anchor 이상/비유한 레벨은 배제(< anchor·_finite_pos).
+    같은 가격의 여러 소스 레벨은 1개로 dedup(같은 leg 후보를 중복 계상하지 않음). place_dynamic_ladder 가
+    자체적으로 < anchor 재필터·정렬하므로 여기 정렬은 결정론 편의일 뿐(계약 무관)."""
+    a = anchor if _finite_pos(anchor) else None
+    if a is None:
+        return []
+    p = params or LevelMapParams()
+    below = {r.price for r in _collect(kl, p) if r.price < a}
+    return sorted(below, reverse=True)  # 근접부터(내림차순) — place_dynamic_ladder 정렬과 정합
+
+
 def _side(lo: float, hi: float, price: float) -> str:
     """존 전체가 price 아래(below)·위(above)·걸침(at). 판정은 존 전체 기준(straddle = at·level_confluence
     동형). price 비유한/<=0 이면 판정 불가 → 'at'(중립·소비측이 side 로 필터하지 않게 보수)."""

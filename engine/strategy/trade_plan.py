@@ -369,7 +369,7 @@ def build_ladder_plan(
     placement: LadderPlacement | None = None,
 ) -> TranchePlan | None:
     """눌림 2-leg 사다리(D3·shadow)를 L1 에서 조립. legs = [1차 zone_hi(anchor·resting PULLBACK_LIMIT),
-    2차 zone_lo(PULLBACK_LIMIT)]·qty 배분 = ``weights``(TRANCHE_SPLIT 60/40·비증가)·plan_stop =
+    2차 zone_lo(PULLBACK_LIMIT)]·qty 배분 = ``weights``(TRANCHE_SPLIT 50/50·비증가)·plan_stop =
     zone_lo - ``structure_buffer_atr`` x ATR(D0 와 동일 버퍼). TranchePlan 조립·불변식(내림차순·
     비증가·plan_stop<모든 leg·1R budget·notional cap)은 기존 ``build_tranche_plan`` 에 위임(기계 강제
     재사용). zone/ATR 부재·degenerate(zone_hi<=zone_lo·plan_stop<=0)·자금 부족 → None(honest·날조 0).

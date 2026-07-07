@@ -473,9 +473,11 @@ def test_shadow_session_open_helper(tmp_path):
 def _sizer_book(tmp_path) -> ShadowBook:
     from engine.risk.risk_sizer import SizingParams
     # P0-4: 사다리 배선 검증 — 손절폭 상한 넓게(0.49)로 zone-폭 stop 이 게이트를 안 건드리게.
+    # dynamic_placement_enabled=False: 이 배선 테스트는 고정 zone 좌표(75000/72000) 체결을 핀한다 —
+    # 동적 배치 배선은 test_shadow_ladder_placement.py 가 별도 커버.
     return ShadowBook(
         tmp_path, run_id="counterfactual-x", sizing_params=SizingParams(), apply_slippage=False,
-        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
+        max_stop_pct_day=0.49, max_stop_pct_swing=0.49, dynamic_placement_enabled=False,
     )
 
 
