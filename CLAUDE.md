@@ -71,7 +71,7 @@ time-stop bars_held**(ba50531 — AB-0003 time-stop 축 해소[sector cap·쿨�
 clean 유지·병합 게이트가 교차 스큐 1건(③-a×time-stop 테스트) 적발·수정. 검수 잔여 전건 = plan §5.5 귀속
 (공지-only 0·AB-0003 과장 정정 포함). ⑦**live 피라미딩 ADD ✅**(85c2fe3+014fe7d — 편차 승인[paper view 구조 제약 실증→shadow 동형 관측가 grow]·검수 S2 이중매수 창 적발→durable 멱등 마커+boot 5분기 수정·live 배선 3종 완주 = pytest **6843**). **잔여**: 사다리/동적배치 live 배선·live 공존(reconcile ★최난관 — §10 파리티 게이트 신설·거래모드=shadow|live 2개 확정 memory 20260708)·②-s2·T-4(owner). 봇 재기동 완료
 = 신 코드 장전 반영. **다음**: ①오늘 장 shadow 첫 실측(동적 사다리 placement·공존·time-stop·뉴스청산 발화
-관측) ②live 피라미딩 ADD 슬라이스 ③②-s2 ④cohort 표본→R4 실폐합.
+관측) ②사다리/동적배치 live 배선(파리티 갭) ③②-s2 ④cohort 표본→R4 실폐합.
 ─────────────────────────────────────────
 **[직전: 2026-07-07 /loop S0D 동적 트레이딩 재설계 — P0~P2 완료·P3 대부분·P4 진행 (Fable 지휘·Opus 구현/검수 위임)]**
 owner 정정(불타기 허용·계획 물타기 허용·ATR 고정 손절 폐기→차트 구조·북극성=전문 트레이더 동적 방식,
