@@ -76,6 +76,9 @@ _EXIT_SUBMIT_ACTIONS: frozenset[str] = frozenset(
 _FORCED_EXIT_GOVERNOR: dict[str, ExitReason] = {
     "anticipatory_stop": ExitReason.ANTICIPATORY_STOP,
     "session_forced_flat": ExitReason.SESSION_FORCED_FLAT,
+    # S0D M-6(live 배선 s2): 보유 중 DART 악재공시 즉시청산. action="full_exit" 공용이라 reason 으로
+    # 구분(anticipatory 와 동형) — map_exit_reason 도 "news_invalidation"→NEWS_INVALIDATION FINAL 등록.
+    "news_invalidation": ExitReason.NEWS_INVALIDATION,
 }
 
 
