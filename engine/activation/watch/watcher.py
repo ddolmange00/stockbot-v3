@@ -59,12 +59,26 @@ class WatcherParams:
     wait_buffer_pct: float = 0.5     # V2 wait-zone trips above entry_high * 1.005
     reclaim_chase_cap_pct: float = 1.5  # tighter for vwap reclaim (defer-to-paper)
     pullback_band_pct: float = 1.0   # resting-limit band around target (defer-to-paper)
+    # S0D X-2 (chase-cap R:R 정규화, research/03 E3 §3): breakout-family IMMEDIATE 발화 틱에, 현재가로
+    # 진입한다면의 R:R = (scenario_target - price)/(price - scenario_stop) 이 이 값 미만이면 IMMEDIATE
+    # 금지 → 기존 QUEUE(리테스트) 강등. % chase cap 과 병존(둘 중 더 보수적인 쪽 우선). prior 2.0 =
+    # E3 최소 R:R 합의(DAY). ⚠️ T-3 MIN_RR_DAY 와 같은 prior 이나 별개 축: chase 는 발화-틱 즉시진입
+    # 판정(강등, 소프트), T-3 은 제출 게이트(hard block). target/stop None = R:R 판정 면제(% cap 만·
+    # 트레일 모드 후보 허용·fail-open). shadow forward 로 조정(prior-first).
+    chase_min_rr: float = 2.0
+    # S0D X-2 (KR 상한가 결합, E3 §3 KR): 현재가가 오늘 상한가(limit_up_price)에서 이 % 이내면 남은
+    # 상방이 없어 chase 위험 극대 → breakout IMMEDIATE 강등. prior 5% = limit_up.py NEAR 임계 정합
+    # (project-marketmap-supply-zone). limit_up_price None = 판정 면제(fail-open).
+    limit_up_near_pct: float = 5.0
 
     def __post_init__(self) -> None:
         # deep-review 2026-06-10 NIT(실행 실증): _pullback이 band를 chase보다 먼저 검사하므로
         # pullback_band_pct > chase_cap_pct 오설정이 resting-limit 존을 조용히 확장한다(체결
         # 거리가 멀어진 가격에 LIMIT 제출). 생성 시점 fail-loud — 주문경로 설정 footgun 차단.
-        for name in ("chase_cap_pct", "wait_buffer_pct", "reclaim_chase_cap_pct", "pullback_band_pct"):
+        for name in (
+            "chase_cap_pct", "wait_buffer_pct", "reclaim_chase_cap_pct", "pullback_band_pct",
+            "chase_min_rr", "limit_up_near_pct",
+        ):
             v = getattr(self, name)
             if not (isinstance(v, (int, float)) and math.isfinite(v) and v > 0):
                 raise ValueError(f"WatcherParams.{name} must be positive finite, got {v!r}")
@@ -151,7 +165,22 @@ class Watcher:
     def __init__(self, params: WatcherParams | None = None) -> None:
         self._p = params or WatcherParams()
 
-    def evaluate(self, candidate: CandidateItem, snapshot: PriceSnapshot) -> WatchResult:
+    def evaluate(
+        self,
+        candidate: CandidateItem,
+        snapshot: PriceSnapshot,
+        *,
+        vi_recent: bool = False,
+    ) -> WatchResult:
+        """Map (candidate, live snapshot) → WatchResult.
+
+        ``vi_recent`` (S0D X-3 2부): the caller (order_loop / observe) passes True when the
+        ViResumeTracker records a VI event within the resume-hold window for this symbol — an
+        upside VI already ran the price up (E3 §4-3 rule 3), so a breakout IMMEDIATE is a chase
+        and is demoted to QUEUE (retest only). The tracker is process-local state owned by the
+        loop; this pure mapper only consumes the boolean so shadow==live share one function.
+        Default False keeps every existing caller/test byte-identical.
+        """
         if not snapshot.has_finite_price():
             return _WATCH_NONE
         if not candidate.allowed_playbooks:
@@ -177,17 +206,50 @@ class Watcher:
             if archetype is _RECLAIM
             else self._p.chase_cap_pct
         )
-        return self._breakout(price, trigger, cap, archetype, ref_source)
+        return self._breakout(price, trigger, cap, archetype, ref_source, candidate, vi_recent)
+
+    def _chase_demoted(
+        self, price: float, candidate: CandidateItem, vi_recent: bool,
+    ) -> bool:
+        """S0D X-2/X-3: would an IMMEDIATE breakout be a chase (→ demote to QUEUE/retest)?
+
+        Three independent, more-conservative-wins checks (any True → demote):
+          1. R:R 정규화: entering at ``price`` gives rr = (target-price)/(price-stop); if that is
+             below ``chase_min_rr`` the reward/risk is dead at the current extension. target/stop
+             None or non-finite/degenerate → check SKIPPED (fail-open, trail-mode candidate).
+          2. 상한가 NEAR: price within ``limit_up_near_pct`` of today's limit_up_price → no upside
+             room left. limit_up_price None → SKIPPED (fail-open).
+          3. 상방 VI: ``vi_recent`` (tracker recorded a VI within the resume-hold window) → already
+             ran up (E3 §4-3 rule 3).
+        The existing % chase cap in ``_breakout`` still applies independently (dual safety).
+        """
+        if vi_recent:
+            return True
+        target = _finite_pos(candidate.scenario_target)
+        stop = _finite_pos(candidate.scenario_stop)
+        if target is not None and stop is not None and price > stop and target > price:
+            rr_now = (target - price) / (price - stop)
+            if rr_now < self._p.chase_min_rr:
+                return True
+        limit_up = _finite_pos(candidate.key_levels.limit_up_price)
+        if limit_up is not None and limit_up > price:
+            dist_pct = (limit_up - price) / price * 100.0
+            if dist_pct <= self._p.limit_up_near_pct:
+                return True
+        return False
 
     def _breakout(
         self, price: float, trigger: float, cap_pct: float,
         archetype: Archetype, ref_source: str,
+        candidate: CandidateItem, vi_recent: bool,
     ) -> WatchResult:
         entry_high = trigger * (1.0 + cap_pct / 100.0)
         wait_trip = entry_high * (1.0 + self._p.wait_buffer_pct / 100.0)
         if price < trigger:
             intent, limit = TriggerIntent.WATCH, None
-        elif price <= wait_trip:
+        elif price <= wait_trip and not self._chase_demoted(price, candidate, vi_recent):
+            # IMMEDIATE only if within the % chase band AND not a R:R / limit-up / VI chase
+            # (S0D X-2/X-3). Demotion reuses the SAME QUEUE(=retest) path the % cap uses below.
             intent, limit = TriggerIntent.IMMEDIATE, None
         else:
             intent, limit = TriggerIntent.QUEUE, trigger

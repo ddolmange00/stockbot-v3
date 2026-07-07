@@ -351,3 +351,122 @@ class TestPullbackSupportZone:
         assert r.ref_source == "paired.support"
         assert r.support_floor is None
         assert r.limit_price == 100.0
+
+
+# --- S0D X-2/X-3: chase-cap R:R 정규화 + 상한가 NEAR + 상방 VI chase 강등 -----------
+
+def _breakout_cand(
+    *,
+    orb_high: float,
+    scenario_target: float | None = None,
+    scenario_stop: float | None = None,
+    limit_up_price: float | None = None,
+) -> CandidateItem:
+    """A breakout (INTRADAY_ORB) candidate with X-2 chase inputs on the item + key_levels."""
+    return CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_ORB",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=orb_high, limit_up_price=limit_up_price),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        scenario_target=scenario_target, scenario_stop=scenario_stop,
+    )
+
+
+class TestChaseCapRR:
+    def test_healthy_rr_still_immediate(self):
+        # price 100 (=trigger), stop 98, target 110 -> rr = 10/2 = 5.0 >= 2.0 -> IMMEDIATE
+        c = _breakout_cand(orb_high=100.0, scenario_target=110.0, scenario_stop=98.0)
+        r = _w().evaluate(c, _snap(100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_low_rr_demotes_to_queue(self):
+        # price 103 (within % band), stop 98, target 105 -> rr = 2/5 = 0.4 < 2.0 -> demote to QUEUE
+        c = _breakout_cand(orb_high=100.0, scenario_target=105.0, scenario_stop=98.0)
+        r = _w().evaluate(c, _snap(103.0))
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0  # reuses the existing % cap demotion (rest at trigger)
+
+    def test_rr_exactly_at_min_is_immediate(self):
+        # rr = (104-100)/(100-98) = 4/2 = 2.0 == chase_min_rr (not below) -> IMMEDIATE
+        c = _breakout_cand(orb_high=100.0, scenario_target=104.0, scenario_stop=98.0)
+        r = _w().evaluate(c, _snap(100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_target_none_exempts_rr_check(self):
+        # trail-mode candidate (no target) -> R:R check skipped, only % cap applies -> IMMEDIATE
+        c = _breakout_cand(orb_high=100.0, scenario_target=None, scenario_stop=98.0)
+        r = _w().evaluate(c, _snap(100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_stop_none_exempts_rr_check(self):
+        c = _breakout_cand(orb_high=100.0, scenario_target=110.0, scenario_stop=None)
+        r = _w().evaluate(c, _snap(100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_pct_cap_still_applies_with_healthy_rr(self):
+        # healthy R:R but price above the % chase band -> still QUEUE (% cap independent, dual safety)
+        c = _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=98.0)
+        r = _w().evaluate(c, _snap(103.6))  # above wait_trip 103.515
+        assert r.intent is TriggerIntent.QUEUE
+
+    def test_below_trigger_still_watches_regardless_of_rr(self):
+        c = _breakout_cand(orb_high=100.0, scenario_target=105.0, scenario_stop=98.0)
+        r = _w().evaluate(c, _snap(99.0))
+        assert r.intent is TriggerIntent.WATCH
+
+
+class TestChaseLimitUpNear:
+    def test_near_limit_up_demotes(self):
+        # price 100, limit_up 103 -> dist 3% <= 5% NEAR -> demote (healthy rr present, isolates limit-up)
+        c = _breakout_cand(
+            orb_high=100.0, scenario_target=200.0, scenario_stop=90.0, limit_up_price=103.0
+        )
+        r = _w().evaluate(c, _snap(100.0))
+        assert r.intent is TriggerIntent.QUEUE
+
+    def test_far_from_limit_up_stays_immediate(self):
+        # price 100, limit_up 130 -> dist 30% > 5% -> not a chase -> IMMEDIATE
+        c = _breakout_cand(
+            orb_high=100.0, scenario_target=200.0, scenario_stop=90.0, limit_up_price=130.0
+        )
+        r = _w().evaluate(c, _snap(100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_limit_up_none_exempts(self):
+        c = _breakout_cand(
+            orb_high=100.0, scenario_target=200.0, scenario_stop=90.0, limit_up_price=None
+        )
+        r = _w().evaluate(c, _snap(100.0))
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+
+class TestUpsideViChaseDemotion:
+    def test_vi_recent_demotes_to_queue(self):
+        # healthy rr + far from limit-up, but vi_recent=True -> demote (already ran up post-VI)
+        c = _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=90.0)
+        r = _w().evaluate(c, _snap(100.0), vi_recent=True)
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0
+
+    def test_vi_not_recent_stays_immediate(self):
+        c = _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=90.0)
+        r = _w().evaluate(c, _snap(100.0), vi_recent=False)
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_vi_recent_does_not_affect_below_trigger(self):
+        # below trigger stays WATCH even with vi_recent (demotion only replaces IMMEDIATE)
+        c = _breakout_cand(orb_high=100.0, scenario_target=200.0, scenario_stop=90.0)
+        r = _w().evaluate(c, _snap(99.0), vi_recent=True)
+        assert r.intent is TriggerIntent.WATCH
+
+
+class TestChaseParamsValidation:
+    def test_bad_chase_min_rr_fails_loud(self):
+        with pytest.raises(ValueError):
+            WatcherParams(chase_min_rr=0.0)
+
+    def test_bad_limit_up_near_fails_loud(self):
+        with pytest.raises(ValueError):
+            WatcherParams(limit_up_near_pct=float("nan"))

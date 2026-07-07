@@ -15,6 +15,7 @@ import pytest
 
 from engine.activation.activation.conditions import ActivationParams
 from engine.activation.watch.entry_confirm import EntryConfirmParams
+from engine.activation.watch.watcher import WatcherParams
 from engine.discovery.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
@@ -24,6 +25,7 @@ from engine.discovery.providers.krx_universe import (
 from engine.orchestration.runtime.observe_loop import (
     load_activation_params,
     load_entry_confirm_params,
+    load_watcher_params,
 )
 from engine.orchestration.runtime.order_loop import LoopLedger, StaleProtectionParams, _compute_mtm
 from engine.position.models import ManageParams
@@ -162,6 +164,24 @@ def test_load_entry_confirm_params_roundtrip():
 def test_load_entry_confirm_params_empty_is_defaults():
     # 미설정 = 이론 prior 기본값(rvol 2.0·turnover 50억·vi_resume 60s).
     assert load_entry_confirm_params(Settings({}, "test")) == EntryConfirmParams()
+
+
+def test_load_watcher_params_roundtrip():
+    # S0D X-2: WATCHER_* env → WatcherParams 라운드트립(신규 chase R:R·상한가 NEAR 포함).
+    s = Settings({
+        "WATCHER_CHASE_MIN_RR": "2.5",
+        "WATCHER_LIMIT_UP_NEAR_PCT": "4.0",
+    }, "test")
+    p = load_watcher_params(s)
+    assert p.chase_min_rr == 2.5
+    assert p.limit_up_near_pct == 4.0
+    # 기존 4필드는 env 미설정 = V2 prior 기본값(verbatim).
+    assert p.chase_cap_pct == WatcherParams().chase_cap_pct
+
+
+def test_load_watcher_params_empty_is_defaults():
+    # 미설정 = prior 기본값(chase_min_rr 2.0·limit_up_near 5.0).
+    assert load_watcher_params(Settings({}, "test")) == WatcherParams()
 
 
 def test_load_universe_params_roundtrip():

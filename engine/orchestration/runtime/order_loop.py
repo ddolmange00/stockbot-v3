@@ -80,6 +80,7 @@ from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
 from engine.activation.watch.entry_confirm import EntryConfirmParams, evaluate_entry_confirm
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
+from engine.activation.watch.watcher import WatcherParams
 from engine.entry.assembly.position_factory import build_position
 from engine.entry.assembly.signals_assembler import assemble_signals
 from engine.entry.conviction import (
@@ -115,13 +116,13 @@ from engine.orchestration.runtime.live_boot import (
     build_quote_stack,
 )
 from engine.orchestration.runtime.observe_loop import (
-    _WATCHER_PARAMS,  # the EXACT WatcherParams the watcher was built with → proximity can't diverge
     CandidateReloader,
     EntryEvalRow,
     ObserveRuntime,
     build_observe_runtime,
     load_activation_params,
     load_entry_confirm_params,
+    load_watcher_params,
 )
 from engine.orchestration.runtime.observe_scheduler import (
     ObserveScheduler,
@@ -396,6 +397,7 @@ def build_order_runtime(
     conviction_params: ConvictionParams | None = None,
     context_mult_params: ContextMultParams | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
+    watcher_params: WatcherParams | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -425,6 +427,7 @@ def build_order_runtime(
         conviction_params=conviction_params,  # P2: graded conviction(등급→risk_multiplier) env
         context_mult_params=context_mult_params,  # P3: 컨텍스트 소프트 배수 env
         entry_confirm_params=entry_confirm_params,  # S0D X-A: 발화 틱 확인 게이트 env
+        watcher_params=watcher_params,  # S0D X-2: watcher chase R:R·상한가 NEAR env
     )
     # P2-6: the live indicator feed (daily-bar baselines) is quote-type traffic too -> route it
     # through the SAME client the snapshot feed uses (quote client when split, main otherwise).
@@ -2035,17 +2038,29 @@ def _evaluate_and_submit_entry(
             tier=tier,
         )
     )
-    watch = rt.observe.watcher.evaluate(candidate, snapshot)
+    # S0D X-3 2부(flow/13 §5): VI 관측을 tracker 에 기록한 뒤 재개-hold 여부를 산출 — watcher(상방 VI
+    # chase 강등)와 entry_confirm(VI-resume 보류)이 **같은 tracker/hold_sec 단일 소스**를 공유(shadow==
+    # live·이원화 0). watcher.evaluate 前에 계산해야 vi_recent 를 넘길 수 있어 여기로 끌어올린다.
+    # ``_vi_cleared_recently`` = tracker raw(entry_confirm 이 vi_active 를 먼저 보고 판정). watcher 의
+    # ``vi_recent`` = **재개 창 한정**(vi_active True 제외 — VI 발동 中엔 entry_confirm 이 이미 보류하므로
+    # 기록 intent 를 QUEUE 로 덮지 않음). observe _dry_run_entry 와 동일 계산(parity).
+    _confirm_now = utc_now()
+    rt.observe.vi_tracker.observe(symbol, snapshot.vi_active, _confirm_now)
+    _vi_cleared_recently = rt.observe.vi_tracker.cleared_recently(
+        symbol, _confirm_now, rt.observe.entry_confirm_params.vi_resume_hold_sec
+    )
+    _vi_recent = _vi_cleared_recently and snapshot.vi_active is not True
+    watch = rt.observe.watcher.evaluate(candidate, snapshot, vi_recent=_vi_recent)
     trigger = watch.intent
     # P2-2 adaptive cadence: derive the poll proximity[0,1] + tier from the SAME watcher verdict the
     # entry decision uses (so the recorded tier can never diverge from the levels the watcher fired on),
     # and record it (fetch_ok=True — this candidate WAS polled with a usable price) so the scheduler
     # re-prioritises its next poll. Pure/read-only — it sets HOW OFTEN we snapshot, never IF/WHAT to
-    # trade (the order decision below is unchanged). ``_WATCHER_PARAMS`` is the exact instance the
-    # watcher was built with (build_observe_runtime), so proximity bands match the trigger bands. NOTE:
+    # trade (the order decision below is unchanged). ``rt.observe.watcher_params`` is the exact instance
+    # the watcher was built with (build_observe_runtime), so proximity bands match the trigger bands. NOTE:
     # ``tier`` above is the MARKET-CAP tier (sizing); ``poll_tier`` here is the cadence tier — distinct.
     if scheduler is not None and now_mono is not None:
-        proximity = compute_proximity(watch, snapshot.price, _WATCHER_PARAMS)
+        proximity = compute_proximity(watch, snapshot.price, rt.observe.watcher_params)
         poll_tier = classify_tier(proximity, watch.intent, activation.activated)
         scheduler.record(
             symbol, tier=poll_tier, family=candidate_family(candidate),
@@ -2056,17 +2071,14 @@ def _evaluate_and_submit_entry(
     _disabled_id = strategy_disabled(candidate.allowed_playbooks,  # pin: 소스 문자열 핀(§9.5)
                                      rt.observe.disabled_strategies, style=candidate.style)
     # S0D X-A(flow/13 §5 X-1/X-3): 발화 틱 확인 게이트 — observe _dry_run_entry 와 **같은 순수 함수 +
-    # 같은 env**(shadow==live P0 동형; tracker 는 프로세스-로컬). VI 관측 기록 후 판정. held 면 이번 틱 소프트 보류
-    # (would_trigger False → 아래 제출 게이트 미도달 = WATCH 유지). rvol = raw_rvol_opt(RAW Optional·None
-    # 방어). raw_rvol 은 activation 이 이미 0.0→unmet 처리하므로 여기 도달=rvol 존재 함의(None 은 fail-open).
-    _confirm_now = utc_now()
-    rt.observe.vi_tracker.observe(symbol, snapshot.vi_active, _confirm_now)
+    # 같은 env**(shadow==live P0 동형; tracker 는 프로세스-로컬). held 면 이번 틱 소프트 보류(would_trigger
+    # False → 아래 제출 게이트 미도달 = WATCH 유지). rvol = raw_rvol_opt(RAW Optional·None 방어). raw_rvol 은
+    # activation 이 이미 0.0→unmet 처리하므로 여기 도달=rvol 존재 함의(None 은 fail-open). VI 관측/재개-hold 는
+    # 위 watcher 前에 이미 기록·산출(_vi_recent) — 같은 tracker 단일 소스(재-observe 금지·이중 기록 방지).
     _confirm = evaluate_entry_confirm(
         candidate, snapshot,
         rvol=raw_rvol_opt,
-        vi_cleared_recently=rt.observe.vi_tracker.cleared_recently(
-            symbol, _confirm_now, rt.observe.entry_confirm_params.vi_resume_hold_sec
-        ),
+        vi_cleared_recently=_vi_cleared_recently,
         params=rt.observe.entry_confirm_params,
     )
     would_trigger = (
@@ -3941,6 +3953,7 @@ def run_supervised_order_loop(
     conviction_params: ConvictionParams | None = None,
     context_mult_params: ContextMultParams | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
+    watcher_params: WatcherParams | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -3982,6 +3995,7 @@ def run_supervised_order_loop(
             conviction_params=conviction_params,  # P2: 등급 파라미터(재기동에도 유지)
             context_mult_params=context_mult_params,  # P3(재기동에도 유지)
             entry_confirm_params=entry_confirm_params,  # S0D X-A(재기동에도 유지)
+            watcher_params=watcher_params,  # S0D X-2(재기동에도 유지)
         )
 
     def _target() -> None:
@@ -4394,6 +4408,8 @@ def main(argv: list[str] | None = None) -> None:
         context_mult_params=load_context_mult_params(settings),
         # S0D X-A: 발화 틱 확인 게이트 env(observe 와 SAME env·단일 소스).
         entry_confirm_params=load_entry_confirm_params(settings),
+        # S0D X-2: watcher chase R:R·상한가 NEAR env(observe 와 SAME env·단일 소스).
+        watcher_params=load_watcher_params(settings),
     )
     log.info(
         "order_loop_supervisor_exit",

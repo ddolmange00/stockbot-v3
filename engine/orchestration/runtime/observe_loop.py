@@ -79,6 +79,7 @@ from engine.entry.execution.kis_paper_broker_view import build_paper_broker_view
 from engine.entry.execution.order_reconciler import ReconcileFinding, Reconciler
 from engine.entry.execution.order_state_machine import OrderStateMachine
 from engine.entry.execution.position_ownership import OwnershipReport, classify_holdings
+from engine.entry.limit_reaper import ReapParams
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.measurement.observation_history import (
     ObservationHistoryStore,
@@ -276,6 +277,10 @@ class ObserveRuntime:
     # 소프트 게이트 — held 면 이번 틱 진입 발화만 보류(WATCH 유지), reject/청산 무접촉.
     entry_confirm_params: EntryConfirmParams = field(default_factory=EntryConfirmParams)
     vi_tracker: ViResumeTracker = field(default_factory=ViResumeTracker)
+    # S0D X-2(flow/13 §5): watcher 트리거-존 파라미터(env WATCHER_*·prior). 이 인스턴스는 위 ``watcher``
+    # 를 build 한 것과 **동일**해야 한다(proximity tier 가 watcher 트리거 밴드와 발산 불가) → observe·
+    # order_loop 의 proximity 산출이 module 상수가 아닌 이 필드를 SSOT 로 읽는다. 기본 = module 기본 prior.
+    watcher_params: WatcherParams = field(default_factory=WatcherParams)
 
 
 @dataclass(frozen=True)
@@ -519,6 +524,25 @@ def load_activation_params(settings: Settings) -> ActivationParams:
     )
 
 
+def load_watcher_params(settings: Settings) -> WatcherParams:
+    """env(``WATCHER_*``)에서 watcher 트리거-존 파라미터를 로드한다(S0D X-2, prior-first). 기존 4필드
+    (chase_cap/wait_buffer/reclaim/pullback_band)는 V2 prior 유지(env 미설정=verbatim 기본), 신규 2필드
+    (X-2)만 env 노출: ``WATCHER_CHASE_MIN_RR``(prior 2.0)·``WATCHER_LIMIT_UP_NEAR_PCT``(prior 5.0).
+    __post_init__ 가 finite>0 검증 → boot fail-loud. observe·order_loop 양쪽이 이 단일 인스턴스를
+    watcher build + proximity 에 공유(tier proximity 가 watcher 트리거 밴드와 발산 불가)."""
+    d = WatcherParams()
+    return WatcherParams(
+        chase_cap_pct=settings.get_float("WATCHER_CHASE_CAP_PCT", d.chase_cap_pct),
+        wait_buffer_pct=settings.get_float("WATCHER_WAIT_BUFFER_PCT", d.wait_buffer_pct),
+        reclaim_chase_cap_pct=settings.get_float(
+            "WATCHER_RECLAIM_CHASE_CAP_PCT", d.reclaim_chase_cap_pct
+        ),
+        pullback_band_pct=settings.get_float("WATCHER_PULLBACK_BAND_PCT", d.pullback_band_pct),
+        chase_min_rr=settings.get_float("WATCHER_CHASE_MIN_RR", d.chase_min_rr),
+        limit_up_near_pct=settings.get_float("WATCHER_LIMIT_UP_NEAR_PCT", d.limit_up_near_pct),
+    )
+
+
 def load_entry_confirm_params(settings: Settings) -> EntryConfirmParams:
     """env(``ENTRY_CONFIRM_*``)에서 발화 틱 확인 게이트 임계를 로드한다(S0D X-A, prior-first). env
     미설정 = 이론 prior 기본값(rvol_min 2.0·turnover_min 50억·vi_resume_hold 60s). __post_init__ 가
@@ -551,6 +575,7 @@ def build_observe_runtime(
     context_mult_params: ContextMultParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
+    watcher_params: WatcherParams | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -593,7 +618,10 @@ def build_observe_runtime(
         build_default_conditions(activation_params),
         DEFAULT_CORROBORATION_MAP,
     )
-    watcher = Watcher(_WATCHER_PARAMS)  # shared params: tier proximity can't diverge from the watcher
+    # S0D X-2: env-loaded watcher params (or module default). The SAME instance builds the watcher
+    # AND is stored on the runtime for proximity → tier proximity can't diverge from the watcher.
+    watcher_params = watcher_params or _WATCHER_PARAMS
+    watcher = Watcher(watcher_params)
     # KOSPI regime is read-only (index daily fetch) and order-free. Opt-in: the loop's main() enables
     # it to surface the BULL/SIDEWAYS/BEAR cohort LABEL (observability axis, NOT a gate); tests and
     # the order-loop wire their own. KOSPI index daily fetch is a quote-type read -> quote client when
@@ -628,6 +656,7 @@ def build_observe_runtime(
         trading_calendar=trading_calendar,
         news_monitor=news_monitor,  # M-6: 보유 심볼 악재 공시 폴 게이트(None=비활성)
         entry_confirm_params=entry_confirm_params or EntryConfirmParams(),  # S0D X-A
+        watcher_params=watcher_params,  # S0D X-2: proximity SSOT(= watcher build 인스턴스)
     )
 
 
@@ -925,13 +954,18 @@ def _run_shadow_step(
     #    a pullback that fills this pass frees no slot for a new arm mid-pass (committed count is stable).
     #    Always call (even on a None/gap snapshot): the stale-timeout reap is price-INDEPENDENT, so a
     #    perpetually-unpriceable pending (delisting mid-life) still gets reaped instead of leaking a slot.
-    for sym in list(shadow_book.pending_limits):
-        _guard(
-            sym,
-            lambda sym=sym: shadow_book.consider_pending(
-                sym, snapshots.get(sym), now=now, session_open=session_open,
-            ),
+    #    S0D X-4: raw_rvol(라이브 producer) 전달 — VOLUME_GONE reap 게이트(pending 심볼은 후보 아닐 수
+    #    있어 직접 조회·_tick_plan 동형·None=미평가 fail-open).
+    def _tick_pending(sym: str, snap: PriceSnapshot | None) -> None:
+        rvol = (
+            indicators.get_rvol(sym, today_volume=snap.volume)
+            if (indicators is not None and snap is not None and snap.has_finite_price())
+            else None
         )
+        shadow_book.consider_pending(sym, snap, rvol, now=now, session_open=session_open)
+
+    for sym in list(shadow_book.pending_limits):
+        _guard(sym, lambda sym=sym: _tick_pending(sym, snapshots.get(sym)))
     # 3) entries/arms on would_trigger (and not invalidated — order_loop veto mirror). Session-gated: no
     #    new market activity outside the continuous session / on a holiday (order_loop entry gate mirror).
     #    D3: eligible 눌림(S03d/S03s zone 유효) 후보는 2-leg 사다리 우선(consider_plan_entry True → 단일
@@ -1030,7 +1064,19 @@ def _dry_run_entry(
             tier=classify_market_cap_tier(candidate.market_cap_krw),
         )
     )
-    watch = obs.watcher.evaluate(candidate, snapshot)
+    # S0D X-3 2부(flow/13 §5): VI 관측 기록 후 재개-hold 산출 — watcher(상방 VI chase 강등)와
+    # entry_confirm(VI-resume 보류)이 같은 tracker/hold_sec 단일 소스 공유(order_loop parity). watcher
+    # 前에 계산해 넘긴다(재-observe 금지·이중 기록 방지). ``_vi_cleared_recently`` = tracker raw(entry_confirm
+    # 은 vi_active 를 먼저 보고 그 다음 이 값으로 HOLD_VI_RESUME 판정). watcher 의 ``vi_recent`` 는 **재개
+    # 창 한정**(vi_active True 는 제외) — VI 발동 中엔 entry_confirm 이 이미 전 틱 보류하므로 watcher 강등이
+    # 기록 intent 를 QUEUE 로 덮을 필요 없음(IMMEDIATE 기록 보존). 재개 후 창에서만 상방 chase 강등.
+    _now = now or utc_now()
+    obs.vi_tracker.observe(candidate.symbol, snapshot.vi_active, _now)
+    _vi_cleared_recently = obs.vi_tracker.cleared_recently(
+        candidate.symbol, _now, obs.entry_confirm_params.vi_resume_hold_sec
+    )
+    _vi_recent = _vi_cleared_recently and snapshot.vi_active is not True
+    watch = obs.watcher.evaluate(candidate, snapshot, vi_recent=_vi_recent)
     triggering = watch.intent in _TRIGGERING_INTENTS
     # 슬라이스 2-d 무효화: order_loop과 동일 코드(evaluate_candidate_invalidation)로 후보 thesis 무효 여부를
     # tri-state 평가해 EntryEvalRow에 기록 + _observe_decision이 INVALIDATED 라벨로 표면화한다. raw_rvol_opt
@@ -1075,20 +1121,17 @@ def _dry_run_entry(
             extra={"symbol": candidate.symbol, "strategy_id": disabled_id},
         )
     # S0D X-A(flow/13 §5 X-1/X-3): 발화 틱 확인 게이트(order_loop parity — 같은 순수 함수·같은 tracker/params).
-    # VI 관측을 tracker 에 기록(재개-hold 계산용)한 뒤 판정. held 면 이번 틱 발화 보류(would_trigger False).
-    _now = now or utc_now()
-    obs.vi_tracker.observe(candidate.symbol, snapshot.vi_active, _now)
+    # VI 관측/재개-hold 는 위 watcher 前에 이미 기록·산출(_vi_cleared_recently=tracker raw) — 같은 tracker
+    # 단일 소스(재-observe 금지). held 면 이번 틱 발화 보류(would_trigger False).
     _confirm = evaluate_entry_confirm(
         candidate, snapshot,
         rvol=raw_rvol_opt,
-        vi_cleared_recently=obs.vi_tracker.cleared_recently(
-            candidate.symbol, _now, obs.entry_confirm_params.vi_resume_hold_sec
-        ),
+        vi_cleared_recently=_vi_cleared_recently,
         params=obs.entry_confirm_params,
     )
     # Adaptive cadence (observe-only): proximity to the entry zone + tier (hot/warm/cold) from the SAME
     # watcher verdict the activation used. Recorded (fetch_ok=True) so the scheduler re-prioritises.
-    proximity = compute_proximity(watch, snapshot.price, _WATCHER_PARAMS)
+    proximity = compute_proximity(watch, snapshot.price, obs.watcher_params)
     tier = classify_tier(proximity, watch.intent, activation.activated)
     if scheduler is not None and now_mono is not None:
         scheduler.record(
@@ -1810,6 +1853,8 @@ def main(argv: list[str] | None = None) -> None:
         news_monitor=news_monitor,
         # S0D X-A: 발화 틱 확인 게이트 env(order_loop 과 SAME env·단일 소스).
         entry_confirm_params=load_entry_confirm_params(settings),
+        # S0D X-2: watcher chase R:R·상한가 NEAR env(order_loop 과 SAME env·단일 소스).
+        watcher_params=load_watcher_params(settings),
     )
 
     # AC-4 adaptive poll scheduler (held across passes). The budget is max CANDIDATE *snapshots* per
@@ -1991,6 +2036,14 @@ def main(argv: list[str] | None = None) -> None:
             early_rvol_min=settings.get_float(
                 "EARLY_TRANCHE_RVOL_MIN", LadderParams().early_rvol_min
             ),
+        ),
+        # S0D X-4: 대기주문 reap 강화 임계(prior-first·env). VOLUME_GONE floor·SUPPORT_LOST 버퍼
+        # (primitive·M-8 종가판 귀속). __post_init__ finite 검증 → boot fail-loud.
+        reap_params=ReapParams(
+            support_lost_buffer_pct=settings.get_float(
+                "REAP_SUPPORT_LOST_BUFFER_PCT", ReapParams().support_lost_buffer_pct
+            ),
+            rvol_floor=settings.get_float("REAP_RVOL_FLOOR", ReapParams().rvol_floor),
         ),
     )
 

@@ -294,7 +294,7 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
             )
 
     class _StubWatcher:
-        def evaluate(self, candidate, snapshot):
+        def evaluate(self, candidate, snapshot, *, vi_recent=False):  # S0D X-3 2부 seam
             return WatchResult(
                 intent=TriggerIntent.IMMEDIATE, limit_price=None, archetype=None,
                 trigger_ref=100.0, ref_source="test",
