@@ -103,9 +103,29 @@ def test_legacy_position_without_pyramid_fields_defaults(tmp_path):
         "declared_external": [],
     }
     store.path.write_text(json.dumps(raw))
-    p = store.load().positions["000660"]
+    loaded = store.load()
+    p = loaded.positions["000660"]
     assert p.qty_added_total == 0 and p.pyramid_count == 0 and p.last_add_qty == 0
     assert p.total_1r_frozen is None and p.qty_open == 10
+    assert loaded.pyramid_add_markers == {}  # 마커 필드 부재(pre-S2 파일) → 빈 dict 하위호환
+
+
+def test_pyramid_add_marker_round_trip(tmp_path):
+    """M-4 S2: in-flight add 멱등 마커가 save/load 를 살아남는다(broker 콜 前 durable 화의 전제)."""
+    from engine.position.position_store import PyramidAddMarker
+
+    store = RuntimeStateStore(tmp_path)
+    marker = PyramidAddMarker(
+        symbol="000660", add_qty=50, price=71500.0, expected_pyramid_count=1,
+        orig_qty_open=100, trading_date="2026-05-29", run_id="r",
+        created_at_utc="2026-05-29T05:00:00+00:00",
+    )
+    store.save(RuntimeState(
+        positions={}, declared_external=frozenset(),
+        pyramid_add_markers={"000660": marker},
+    ))
+    m = store.load().pyramid_add_markers["000660"]
+    assert m == marker  # frozen dataclass 등가 = 전 필드 라운드트립
 
 
 def test_daily_pnl_round_trip(tmp_path):

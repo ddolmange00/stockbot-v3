@@ -381,6 +381,165 @@ def test_crash_window_add_persisted_but_unfilled_clamps_to_balance(tmp_path):
     assert SYM in boot.blocked_symbols  # blocked + surfaced (fail-safe, operator triage)
 
 
+# ============================ S2: pre-grow 크래시 double-buy 폐쇄 (멱등 마커) ============================
+# _submit_pyramid_add 는 broker 콜 前 PyramidAddMarker 를 기록하고 persist_state 로 즉시 durable 화한다.
+# grow 적용 시 해소(end-of-tick save 가 grown+해소 동반). boot 은 마커+잔고 대조로 회복/차단/만료 처분.
+
+
+def _persist_closure(rt, managed, ledger):
+    """run_order_loop 의 _persist_state 클로저 미러(테스트 하니스)."""
+    def _persist() -> None:
+        rt.position_store.save(RuntimeState(
+            positions=dict(managed), declared_external=frozenset(),
+            open_buys=dict(ledger.open_buys),
+            pyramid_add_markers=dict(ledger.pyramid_add_markers),
+        ))
+    return _persist
+
+
+def _fresh_rt(tmp_path, *, rows, price, nonce):
+    holdings_box = {"rows": list(rows)}
+    price_box = {"price": price}
+    http = httpx.Client(transport=_router(holdings_box=holdings_box, price_box=price_box, equity=_EQ))
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce=nonce, http=http)
+    return runtime, build_order_runtime(runtime)
+
+
+def test_pre_grow_crash_marker_blocks_second_add(tmp_path):
+    """S2 회귀(검수 CONFIRMED — TDD red 재현: 수정 前 tick2 가 add 를 1건 더 제출): tick1 이 add BUY 를
+    제출하면 broker 콜 前 마커가 durable(persist_state). in-memory grow 前 크래시(=end-of-tick save 미도달·
+    in-memory 폐기) → durable = (원 포지션 100, 마커) → boot: 마커 생존 → 신고가 틱에서 manage() 가 ADD 를
+    재제안해도 게이트 add_marker_pending 이 2번째 add 를 차단(첫 add 가 broker 에 살아있어도 이중 매수 0)."""
+    runtime, rt = _fresh_rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="ab12")
+    managed = {SYM: _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)}
+    ledger = LoopLedger()
+    r1 = order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger, now=_FRI_MIDDAY,
+                    persist_state=_persist_closure(rt, managed, ledger))
+    assert r1.adds_submitted == 1
+    # 크래시 시뮬: end-of-tick save 없음·in-memory 폐기. durable = mid-tick save(broker 콜 前) 스냅샷.
+    st = rt.position_store.load()
+    assert st.positions[SYM].qty_open == 100 and st.positions[SYM].pyramid_count == 0  # pre-grow
+    assert SYM in st.pyramid_add_markers  # 마커는 broker 콜 前 durable — S2 폐쇄의 핵심
+
+    # 재부팅(fresh runtime/OSM·잔고 100 = 첫 add 미체결·주문은 broker 에 살아있을 수 있음).
+    runtime2, rt2 = _fresh_rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="cd34")
+    boot = boot_rehydrate_or_halt(
+        rt2, holdings=(Holding(symbol=SYM, qty=100, avg_price=70000.0, current_price=71500.0),),
+        now=_FRI_MIDDAY,
+    )
+    assert SYM in boot.pyramid_add_markers  # same-day 미체결 → 마커 생존(차단 유지)
+    managed2 = dict(boot.managed)
+    ledger2 = LoopLedger(open_buys=dict(boot.open_buys),
+                         pyramid_add_markers=dict(boot.pyramid_add_markers))
+    r2 = order_tick(runtime2, rt2, managed2, account_equity=_EQ, ledger=ledger2, now=_FRI_MIDDAY)
+    assert r2.manage_evals[SYM].action == PositionAction.ADD.value  # decider 는 재제안하지만
+    assert r2.adds_submitted == 0                                    # 2번째 add 는 미제출(S2 폐쇄)
+    assert r2.pyramid_add_submissions[SYM].reason == "add_marker_pending"
+    assert managed2[SYM].qty_open == 100 and managed2[SYM].pyramid_count == 0  # 무변형
+
+
+def test_boot_recovers_crash_window_add_fill(tmp_path):
+    """S3 폐쇄(B2): 크래시-윈도우에 add 가 전량 체결(잔고 150 = orig+add). boot 이 마커의 add_qty·관측가로
+    회복 grow — 정상 경로와 동일 수학(qty 150·count 1·stop 69833.33)·차단 해제·마커 해소."""
+    runtime, rt = _fresh_rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="ab12")
+    managed = {SYM: _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)}
+    ledger = LoopLedger()
+    order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger, now=_FRI_MIDDAY,
+               persist_state=_persist_closure(rt, managed, ledger))
+    # 크래시 → durable = (orig, marker). 재부팅 시점엔 add 가 체결돼 잔고 150 @ blended 70500.
+    _runtime2, rt2 = _fresh_rt(tmp_path, rows=[_balance_row(SYM, 150, 70500.0)], price=71500.0, nonce="cd34")
+    boot = boot_rehydrate_or_halt(
+        rt2, holdings=(Holding(symbol=SYM, qty=150, avg_price=70500.0, current_price=71500.0),),
+        now=_FRI_MIDDAY,
+    )
+    p = boot.managed[SYM]
+    assert p.qty_open == 150 and p.pyramid_count == 1 and p.qty_added_total == 50
+    assert p.current_stop == pytest.approx(69833.333333, abs=1e-3)  # 총-1R 재계산(정상 grow 동일)
+    assert SYM not in boot.blocked_symbols       # surplus_block 아닌 회복(오인 0)
+    assert SYM not in boot.pyramid_add_markers   # 마커 해소
+    assert SYM in boot.pyramid_recovered         # 관측성
+
+
+def test_boot_marker_expires_next_trading_day(tmp_path):
+    """B3 만료: 지난 거래일 마커 + 잔고 미성장(orig) = KR 일반주문 당일유효 → 첫 add 사망 확정 → 마커
+    자동 해소(운영자 개입 0) → 신고가 틱에서 ADD 재발화 허용."""
+    runtime, rt = _fresh_rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="ab12")
+    managed = {SYM: _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)}
+    ledger = LoopLedger()
+    order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger, now=_FRI_MIDDAY,
+               persist_state=_persist_closure(rt, managed, ledger))  # 마커 durable(trading_date=금요일)
+    # 다음 거래일 boot(달력상 토요일이지만 마커 date != 오늘 date 면 만료 — market_trading_date 비교).
+    next_day = datetime(2026, 6, 1, 0, 30, tzinfo=UTC)  # 월요일 KST 09:30
+    runtime2, rt2 = _fresh_rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="cd34")
+    boot = boot_rehydrate_or_halt(
+        rt2, holdings=(Holding(symbol=SYM, qty=100, avg_price=70000.0, current_price=71500.0),),
+        now=next_day,
+    )
+    assert SYM not in boot.pyramid_add_markers  # day-order 만료 → 자동 해소
+    managed2 = dict(boot.managed)
+    ledger2 = LoopLedger(pyramid_add_markers=dict(boot.pyramid_add_markers))
+    r2 = order_tick(runtime2, rt2, managed2, account_equity=_EQ, ledger=ledger2, now=_FRI_MIDDAY)
+    assert r2.adds_submitted == 1  # 재발화 허용(신선한 add — 죽은 주문과 이중 아님)
+
+
+def test_marker_lifecycle_normal_path(tmp_path):
+    """정상 경로 마커 수명: mid-tick save = (orig, 마커) → grow 후 in-memory 해소 → end-of-tick save =
+    (grown, 마커 없음) 원자 스왑. 어느 시점에 크래시해도 durable 은 회복 가능한 두 상태 중 하나."""
+    runtime, rt = _fresh_rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0, nonce="ab12")
+    managed = {SYM: _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)}
+    ledger = LoopLedger()
+    persist = _persist_closure(rt, managed, ledger)
+    order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger, now=_FRI_MIDDAY,
+               persist_state=persist)
+    # 단계 1(mid-tick save 가 durable): 원 포지션 + 마커.
+    st_mid = rt.position_store.load()
+    assert st_mid.positions[SYM].qty_open == 100 and SYM in st_mid.pyramid_add_markers
+    m = st_mid.pyramid_add_markers[SYM]
+    assert m.add_qty == 50 and m.orig_qty_open == 100 and m.expected_pyramid_count == 1
+    assert m.price == pytest.approx(71500.0) and m.trading_date == "2026-05-29"
+    # in-memory: grow 적용 + 마커 해소.
+    assert managed[SYM].qty_open == 150 and SYM not in ledger.pyramid_add_markers
+    # 단계 2(end-of-tick save 시뮬): grown + 마커 없음(원자).
+    persist()
+    st_end = rt.position_store.load()
+    assert st_end.positions[SYM].qty_open == 150 and st_end.positions[SYM].pyramid_count == 1
+    assert SYM not in st_end.pyramid_add_markers
+
+
+def test_submit_error_keeps_marker_and_blocks_refire(tmp_path):
+    """submit_error: KIS 가 주문을 받았을 수 있다(never assumed flat) → 마커 유지 → 같은 런의 다음
+    신고가 틱에서도 ADD 재발화 차단(add_marker_pending). 해소 = 다음 거래일 boot 만료 or 체결 시 회복."""
+    reject = {"rt_cd": "1", "msg_cd": "40610000", "msg1": "주문이 거부되었습니다"}
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0,
+                            order_response=reject)
+    managed = {SYM: _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)}
+    ledger = LoopLedger()
+    r1 = order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger, now=_FRI_MIDDAY)
+    assert r1.pyramid_add_submissions[SYM].action == "submit_error"
+    assert SYM in ledger.pyramid_add_markers  # 유지(운명 미확정)
+    r2 = order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger, now=_FRI_MIDDAY)
+    assert r2.adds_submitted == 0
+    assert r2.pyramid_add_submissions[SYM].reason == "add_marker_pending"  # 재발화 차단
+
+
+def test_marker_persist_failure_aborts_submit(tmp_path):
+    """persist 실패 = durable 증거 없음 → 브로커 주문 금지(fail-safe). 마커 롤백·포지션 무변·미제출."""
+    runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0)
+    pos = _armed_position(qty=100, entry=70000.0, stop=69000.0, current_stop=69000.0)
+    managed = {SYM: pos}
+    ledger = LoopLedger()
+
+    def _bad_persist() -> None:
+        raise OSError("disk full")
+
+    report = order_tick(runtime, rt, managed, account_equity=_EQ, ledger=ledger, now=_FRI_MIDDAY,
+                        persist_state=_bad_persist)
+    assert report.adds_submitted == 0
+    assert report.pyramid_add_submissions[SYM].reason == "marker_persist_failed"
+    assert SYM not in ledger.pyramid_add_markers  # 롤백(미제출이라 안전)
+    assert managed[SYM] is pos  # 무변형
+
+
 # ============================ exit preempts add (defense-in-depth) ============================
 
 
