@@ -51,6 +51,11 @@ from engine.activation.activation.defaults import DEFAULT_CORROBORATION_MAP
 from engine.activation.activation.models import ActivationContext
 from engine.activation.activation.rvol_band import RvolBandClassifier
 from engine.activation.watch.engine_lens import lens_labels
+from engine.activation.watch.entry_confirm import (
+    EntryConfirmParams,
+    ViResumeTracker,
+    evaluate_entry_confirm,
+)
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.watcher import Watcher, WatcherParams
 from engine.discovery.providers.dart_client import DartDisclosureProvider
@@ -264,6 +269,11 @@ class ObserveRuntime:
     # M-6(flow/13 S0D): 보유(shadow) 심볼 악재 공시 폴 게이트(DART provider + 심볼당 간격). None =
     # 비활성(DART_API_KEY 부재/NEWS_INVALIDATION_ENABLED=0) — 공시 체크 없이 관찰(발화 0·byte-identical).
     news_monitor: NewsDisclosureMonitor | None = None
+    # S0D X-A(flow/13 §5): 발화 틱 확인 게이트 파라미터 + VI 재개-hold 추적기. order_loop 이
+    # build_observe_runtime 을 재사용하므로 두 루프가 같은 params/tracker 를 공유(shadow==live P0 동형).
+    # 소프트 게이트 — held 면 이번 틱 진입 발화만 보류(WATCH 유지), reject/청산 무접촉.
+    entry_confirm_params: EntryConfirmParams = field(default_factory=EntryConfirmParams)
+    vi_tracker: ViResumeTracker = field(default_factory=ViResumeTracker)
 
 
 @dataclass(frozen=True)
@@ -317,6 +327,10 @@ class EntryEvalRow:
     # 이 이걸로 구조 스톱을 도출(order_loop 과 parity — 같은 순수 함수·같은 candidate). None=미적용
     # (기존 tier ATR / support_floor 경로). Optional·하위호환.
     structure_stop: float | None = None
+    # S0D X-A(flow/13 §5 X-1/X-3): 발화 틱 확인 게이트가 이번 틱 발화를 보류한 사유(EntryConfirmOutcome
+    # 값; PASS=None=발화 허용). would_trigger 가 True 여도 이 값이 non-None 이면 이번 틱 진입은 소프트
+    # 보류됨(셋업은 WATCH 유지). None = 미평가/PASS. OBSERVE 텔레메트리 + shadow 진입 게이팅 근거.
+    entry_confirm_hold: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -335,6 +349,7 @@ class EntryEvalRow:
             "invalidation_fired": list(self.invalidation_fired),
             "invalidation_skipped": list(self.invalidation_skipped),
             "structure_stop": self.structure_stop,  # S0D-D0 telemetry(FINDING-2)
+            "entry_confirm_hold": self.entry_confirm_hold,  # S0D X-A: 발화 틱 보류 사유
         }
 
 
@@ -502,6 +517,21 @@ def load_activation_params(settings: Settings) -> ActivationParams:
     )
 
 
+def load_entry_confirm_params(settings: Settings) -> EntryConfirmParams:
+    """env(``ENTRY_CONFIRM_*``)에서 발화 틱 확인 게이트 임계를 로드한다(S0D X-A, prior-first). env
+    미설정 = 이론 prior 기본값(rvol_min 2.0·turnover_min 50억·vi_resume_hold 60s). __post_init__ 가
+    finite>0 검증 → boot fail-loud. observe(shadow dry-run)와 order_loop(라이브 진입) 양쪽이 호출해
+    같은 임계를 공유(P0 동형)."""
+    d = EntryConfirmParams()
+    return EntryConfirmParams(
+        rvol_min=settings.get_float("ENTRY_CONFIRM_RVOL_MIN", d.rvol_min),
+        turnover_min=settings.get_float("ENTRY_CONFIRM_TURNOVER_MIN", d.turnover_min),
+        vi_resume_hold_sec=settings.get_float(
+            "ENTRY_CONFIRM_VI_RESUME_HOLD_SEC", d.vi_resume_hold_sec
+        ),
+    )
+
+
 def build_observe_runtime(
     runtime: LiveRuntime,
     *,
@@ -518,6 +548,7 @@ def build_observe_runtime(
     conviction_params: ConvictionParams | None = None,
     context_mult_params: ContextMultParams | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
+    entry_confirm_params: EntryConfirmParams | None = None,
 ) -> ObserveRuntime:
     """Assemble the read-only collaborators from a booted :class:`LiveRuntime`.
 
@@ -594,6 +625,7 @@ def build_observe_runtime(
         context_mult_params=context_mult_params or ContextMultParams(),
         trading_calendar=trading_calendar,
         news_monitor=news_monitor,  # M-6: 보유 심볼 악재 공시 폴 게이트(None=비활성)
+        entry_confirm_params=entry_confirm_params or EntryConfirmParams(),  # S0D X-A
     )
 
 
@@ -715,6 +747,7 @@ def observe_once(
             kospi_realized_vol_pct=(
                 _regime.realized_vol_annual_pct if _regime is not None else None
             ),
+            now=now or utc_now(),  # S0D X-A: VI 재개-hold 타이밍(wall-clock)
         )
 
     # P2-7: THIS process's rolling KIS call count (last 60s) from the per-process limiter (null-safe:
@@ -962,6 +995,7 @@ def _dry_run_entry(
     now_mono: float | None = None,
     kospi_regime_state: str | None = None,
     kospi_realized_vol_pct: float | None = None,
+    now: datetime | None = None,
 ) -> EntryEvalRow:
     """Evaluate the activation + watcher precursors for one candidate on a live snapshot.
 
@@ -1038,6 +1072,18 @@ def _dry_run_entry(
             "entry_vetoed_strategy_disabled",
             extra={"symbol": candidate.symbol, "strategy_id": disabled_id},
         )
+    # S0D X-A(flow/13 §5 X-1/X-3): 발화 틱 확인 게이트(order_loop parity — 같은 순수 함수·같은 tracker/params).
+    # VI 관측을 tracker 에 기록(재개-hold 계산용)한 뒤 판정. held 면 이번 틱 발화 보류(would_trigger False).
+    _now = now or utc_now()
+    obs.vi_tracker.observe(candidate.symbol, snapshot.vi_active, _now)
+    _confirm = evaluate_entry_confirm(
+        candidate, snapshot,
+        rvol=raw_rvol_opt,
+        vi_cleared_recently=obs.vi_tracker.cleared_recently(
+            candidate.symbol, _now, obs.entry_confirm_params.vi_resume_hold_sec
+        ),
+        params=obs.entry_confirm_params,
+    )
     # Adaptive cadence (observe-only): proximity to the entry zone + tier (hot/warm/cold) from the SAME
     # watcher verdict the activation used. Recorded (fetch_ok=True) so the scheduler re-prioritises.
     proximity = compute_proximity(watch, snapshot.price, _WATCHER_PARAMS)
@@ -1055,7 +1101,11 @@ def _dry_run_entry(
         trigger_intent=watch.intent.value,
         limit_price=watch.limit_price,
         gate_allowed=gate_allowed,
-        would_trigger=activation.activated and triggering and gate_allowed and disabled_id is None,
+        would_trigger=(
+            activation.activated and triggering and gate_allowed
+            and disabled_id is None and not _confirm.held
+        ),
+        entry_confirm_hold=_confirm.outcome.value if _confirm.held else None,
         proximity=proximity,
         tier=tier.value,
         soft_unmet=activation.soft_unmet,
@@ -1756,6 +1806,8 @@ def main(argv: list[str] | None = None) -> None:
         context_mult_params=load_context_mult_params(settings),
         # S0D M-6: 보유 심볼 악재 공시 폴 게이트(위에서 구성 — None=비활성).
         news_monitor=news_monitor,
+        # S0D X-A: 발화 틱 확인 게이트 env(order_loop 과 SAME env·단일 소스).
+        entry_confirm_params=load_entry_confirm_params(settings),
     )
 
     # AC-4 adaptive poll scheduler (held across passes). The budget is max CANDIDATE *snapshots* per

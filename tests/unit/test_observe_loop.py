@@ -246,6 +246,50 @@ def test_entry_dry_run_evaluates_activation_and_watcher(tmp_path):
     assert row.would_trigger is False                   # precursors NOT all aligned (activation)
 
 
+class _StubIndicators:
+    """Live rvol/atr stub so observe's activation can PASS (default NullIndicatorFeed → rvol None →
+    never activated). rvol 3.0 ≥ tri-band cold-start CONFIRMED bar → rvol_confirm PASS."""
+
+    def __init__(self, rvol: float | None = 3.0, atr: float | None = 1000.0) -> None:
+        self._rvol, self._atr = rvol, atr
+
+    def get_rvol(self, symbol, today_volume=None):
+        return self._rvol
+
+    def get_atr(self, symbol):
+        return self._atr
+
+
+def test_entry_dry_run_vi_active_holds(tmp_path):
+    """S0D X-3 (shadow parity): with a live rvol producer (activation passes) and IMMEDIATE, a VI-
+    active snapshot holds the dry-run would_trigger (same evaluate_entry_confirm the order loop
+    uses). entry_confirm_hold surfaces the reason."""
+    price_vi = json.loads(json.dumps(_PRICE))
+    price_vi["output"]["vi_cls_code"] = "1"  # static VI active
+    price_vi["output"]["ovtm_vi_cls_code"] = "N"
+    rt, http = _runtime(tmp_path, _router(price=price_vi))
+    with http:
+        obs = build_observe_runtime(rt, indicators=_StubIndicators())
+        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)])
+    row = report.entry_evals["000660"]
+    assert row.activated is True                         # rvol producer → rvol_confirm PASS
+    assert row.trigger_intent == "immediate"
+    assert row.would_trigger is False                    # VI holds this tick (soft)
+    assert row.entry_confirm_hold == "hold_vi_active"
+
+
+def test_entry_dry_run_confirm_pass_when_all_met(tmp_path):
+    """S0D X-A: rvol ≥ 2.0 + turnover ok + no VI → would_trigger True (confirm PASS, no hold)."""
+    rt, http = _runtime(tmp_path, _router())  # _PRICE: vi absent (None→fail-open), acml_vol big
+    with http:
+        obs = build_observe_runtime(rt, indicators=_StubIndicators(rvol=3.0))
+        report = observe_once(rt, obs, candidates=[_candidate(orb_high=72000.0)])
+    row = report.entry_evals["000660"]
+    assert row.activated is True
+    assert row.would_trigger is True
+    assert row.entry_confirm_hold is None
+
+
 def test_entry_dry_run_watch_when_price_below_trigger(tmp_path):
     rt, http = _runtime(tmp_path, _router())
     with http:

@@ -14,13 +14,17 @@ import math
 import pytest
 
 from engine.activation.activation.conditions import ActivationParams
+from engine.activation.watch.entry_confirm import EntryConfirmParams
 from engine.discovery.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     KR_MIN_MARKET_CAP_KRW,
     UniverseParams,
 )
-from engine.orchestration.runtime.observe_loop import load_activation_params
+from engine.orchestration.runtime.observe_loop import (
+    load_activation_params,
+    load_entry_confirm_params,
+)
 from engine.orchestration.runtime.order_loop import LoopLedger, StaleProtectionParams, _compute_mtm
 from engine.position.models import ManageParams
 from engine.risk.risk_engine import RiskEngine, RiskParams
@@ -140,6 +144,24 @@ def test_load_activation_params_roundtrip():
 def test_load_activation_params_empty_is_defaults():
     p = load_activation_params(Settings({}, "test"))
     assert p == ActivationParams()
+
+
+def test_load_entry_confirm_params_roundtrip():
+    # S0D X-A: ENTRY_CONFIRM_* env → EntryConfirmParams 라운드트립.
+    s = Settings({
+        "ENTRY_CONFIRM_RVOL_MIN": "2.5",
+        "ENTRY_CONFIRM_TURNOVER_MIN": "10000000000",
+        "ENTRY_CONFIRM_VI_RESUME_HOLD_SEC": "120",
+    }, "test")
+    p = load_entry_confirm_params(s)
+    assert p.rvol_min == 2.5
+    assert p.turnover_min == 10_000_000_000.0
+    assert p.vi_resume_hold_sec == 120.0
+
+
+def test_load_entry_confirm_params_empty_is_defaults():
+    # 미설정 = 이론 prior 기본값(rvol 2.0·turnover 50억·vi_resume 60s).
+    assert load_entry_confirm_params(Settings({}, "test")) == EntryConfirmParams()
 
 
 def test_load_universe_params_roundtrip():

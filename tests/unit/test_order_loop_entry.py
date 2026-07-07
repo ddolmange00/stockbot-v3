@@ -71,7 +71,8 @@ class _StubIndicators:
         return self._atr
 
 
-def _price_body(price: float, vwap: float | None = None) -> dict:
+def _price_body(price: float, vwap: float | None = None, *, vi_code: str = "N",
+                acml_vol: str = "1000000") -> dict:
     return {
         "rt_cd": "0",
         "output": {
@@ -79,7 +80,9 @@ def _price_body(price: float, vwap: float | None = None) -> dict:
             "wghn_avrg_stck_prc": str(int(vwap if vwap is not None else price)),
             "stck_hgpr": str(int(price + 1000)),
             "stck_lwpr": str(int(price - 1000)),
-            "acml_vol": "1000000",
+            "acml_vol": acml_vol,
+            "vi_cls_code": vi_code,          # S0D X-3: 'N'=정상, 그 외=VI 발동
+            "ovtm_vi_cls_code": "N",
         },
     }
 
@@ -109,7 +112,8 @@ def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
 
 
 def _router(*, holdings_box, price=None, order_response=None, vwap=None,
-            live_equity: float | None = _EQUITY) -> httpx.MockTransport:
+            live_equity: float | None = _EQUITY, vi_code: str = "N",
+            acml_vol: str = "1000000") -> httpx.MockTransport:
     """holdings_box is a mutable {"rows": [...]} so a simulated fill can appear on the NEXT
     balance poll (deferred-fill). order_response overrides the order-cash body (default ack).
 
@@ -135,7 +139,9 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None,
         if "inquire-price" in path:
             if price is None:
                 return httpx.Response(200, json={"rt_cd": "0", "output": {}})
-            return httpx.Response(200, json=_price_body(price, vwap))
+            return httpx.Response(
+                200, json=_price_body(price, vwap, vi_code=vi_code, acml_vol=acml_vol)
+            )
         if "inquire-asking-price" in path:
             if price is None:
                 return httpx.Response(200, json={"rt_cd": "0", "output1": {}})
@@ -152,11 +158,12 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None,
 
 
 def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_response=None,
-        vwap=None, live_equity: float | None = _EQUITY, risk_params=None):
+        vwap=None, live_equity: float | None = _EQUITY, risk_params=None,
+        vi_code: str = "N", acml_vol: str = "1000000"):
     box = holdings_box if holdings_box is not None else {"rows": []}
     http = httpx.Client(
         transport=_router(holdings_box=box, price=price, order_response=order_response, vwap=vwap,
-                          live_equity=live_equity)
+                          live_equity=live_equity, vi_code=vi_code, acml_vol=acml_vol)
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators(),
@@ -299,6 +306,49 @@ def test_stub_indicator_submits_one_market_buy(tmp_path):
     assert sidecar is not None
     assert sidecar.broker_order_no == "0000117057"
     assert sidecar.decision is not None and sidecar.decision.is_entering
+
+
+def test_vi_active_holds_entry_submission(tmp_path):
+    """S0D X-3: the SAME would_trigger candidate (rvol 2.0 + IMMEDIATE) submits NOTHING while the
+    live inquire-price reports VI active (vi_cls_code != 'N') — soft hold, not a reject. The eval
+    row records would_trigger False + the hold reason (WATCH kept, setup preserved)."""
+    runtime, rt, _ = _rt(tmp_path, vi_code="1")  # static VI active
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert report.orders_submitted == 0
+    assert TARGET not in report.submissions
+    ev = report.entry_evals[TARGET]
+    assert ev.would_trigger is False
+    assert ev.entry_confirm_hold == "hold_vi_active"
+
+
+def test_low_turnover_holds_breakout_entry(tmp_path):
+    """S0D X-1: a breakout that fires but has intraday turnover (price x acml_vol) below the floor
+    (small-cap single-fill spike) is held this tick. Same would_trigger precursors, no submit."""
+    # price 72600 x acml_vol 1000 = ~7,260만 < 50억 floor
+    runtime, rt, _ = _rt(tmp_path, acml_vol="1000")
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert report.orders_submitted == 0
+    ev = report.entry_evals[TARGET]
+    assert ev.would_trigger is False
+    assert ev.entry_confirm_hold == "hold_turnover_below_min"
+
+
+def test_rvol_below_min_holds_breakout_entry(tmp_path):
+    """S0D X-1: a breakout firing with rvol below BREAKOUT_RVOL_MIN(2.0) is held this tick. rvol 1.6
+    is >= the tri-band cold-start CONFIRMED bar (1.5) so activation PASSES rvol_confirm and
+    would_trigger's precursors align — the NEW absolute E3 floor is what holds it (not a duplicate)."""
+    runtime, rt, _ = _rt(tmp_path, indicators=_StubIndicators(rvol=1.6, atr=1000.0))
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert report.orders_submitted == 0
+    ev = report.entry_evals[TARGET]
+    assert ev.would_trigger is False
+    assert ev.entry_confirm_hold == "hold_rvol_below_min"
 
 
 def test_trading_disarmed_pauses_entry_submission(tmp_path):

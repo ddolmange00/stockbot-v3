@@ -78,6 +78,7 @@ from pathlib import Path
 
 from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
+from engine.activation.watch.entry_confirm import EntryConfirmParams, evaluate_entry_confirm
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.entry.assembly.position_factory import build_position
 from engine.entry.assembly.signals_assembler import assemble_signals
@@ -120,6 +121,7 @@ from engine.orchestration.runtime.observe_loop import (
     ObserveRuntime,
     build_observe_runtime,
     load_activation_params,
+    load_entry_confirm_params,
 )
 from engine.orchestration.runtime.observe_scheduler import (
     ObserveScheduler,
@@ -393,6 +395,7 @@ def build_order_runtime(
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
     context_mult_params: ContextMultParams | None = None,
+    entry_confirm_params: EntryConfirmParams | None = None,
 ) -> OrderRuntime:
     """Assemble an order-capable runtime from a booted :class:`LiveRuntime`.
 
@@ -421,6 +424,7 @@ def build_order_runtime(
         disabled_strategies=disabled_strategies,  # P1(flow/13 S00): 전략 격리 스위치(진입만 veto)
         conviction_params=conviction_params,  # P2: graded conviction(등급→risk_multiplier) env
         context_mult_params=context_mult_params,  # P3: 컨텍스트 소프트 배수 env
+        entry_confirm_params=entry_confirm_params,  # S0D X-A: 발화 틱 확인 게이트 env
     )
     # P2-6: the live indicator feed (daily-bar baselines) is quote-type traffic too -> route it
     # through the SAME client the snapshot feed uses (quote client when split, main otherwise).
@@ -2051,8 +2055,23 @@ def _evaluate_and_submit_entry(
     # P1(flow/13 S00): 격리 중 전략은 진입만 veto(관리/청산 무게이트) — observe _dry_run_entry 와 동일 conjunct.
     _disabled_id = strategy_disabled(candidate.allowed_playbooks,  # pin: 소스 문자열 핀(§9.5)
                                      rt.observe.disabled_strategies, style=candidate.style)
+    # S0D X-A(flow/13 §5 X-1/X-3): 발화 틱 확인 게이트(observe _dry_run_entry 와 동일 순수 함수·같은
+    # tracker/params = shadow==live P0 동형). VI 관측 기록 후 판정. held 면 이번 틱 발화 소프트 보류
+    # (would_trigger False → 아래 제출 게이트 미도달 = WATCH 유지). rvol = raw_rvol_opt(RAW Optional·None
+    # 방어). raw_rvol 은 activation 이 이미 0.0→unmet 처리하므로 여기 도달=rvol 존재 함의(None 은 fail-open).
+    _confirm_now = utc_now()
+    rt.observe.vi_tracker.observe(symbol, snapshot.vi_active, _confirm_now)
+    _confirm = evaluate_entry_confirm(
+        candidate, snapshot,
+        rvol=raw_rvol_opt,
+        vi_cleared_recently=rt.observe.vi_tracker.cleared_recently(
+            symbol, _confirm_now, rt.observe.entry_confirm_params.vi_resume_hold_sec
+        ),
+        params=rt.observe.entry_confirm_params,
+    )
     would_trigger = (
         activation.activated and triggering and gate_open and _disabled_id is None
+        and not _confirm.held
     )
     # 슬라이스 2-d 무효화 veto (섀도우 실작동): 후보 thesis가 깨졌는지 tri-state 평가한다. would_trigger는
     # 순수 진입조건 정렬로 유지(EntryEvalRow 기록·would_trigger ∧ invalidated = veto counterfactual 측정
@@ -2071,6 +2090,7 @@ def _evaluate_and_submit_entry(
         limit_price=watch.limit_price,
         gate_allowed=gate_open,
         would_trigger=would_trigger,
+        entry_confirm_hold=_confirm.outcome.value if _confirm.held else None,  # S0D X-A
         invalidated=inval.invalidated,
         invalidation_fired=inval.fired,
         invalidation_skipped=inval.skipped,
@@ -3920,6 +3940,7 @@ def run_supervised_order_loop(
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
     context_mult_params: ContextMultParams | None = None,
+    entry_confirm_params: EntryConfirmParams | None = None,
 ) -> SupervisorReport:
     """Boot-reconcile + ``run_order_loop`` UNDER crash-restart supervision (S7).
 
@@ -3960,6 +3981,7 @@ def run_supervised_order_loop(
             disabled_strategies=disabled_strategies,  # P1: 격리 전략(재기동에도 유지)
             conviction_params=conviction_params,  # P2: 등급 파라미터(재기동에도 유지)
             context_mult_params=context_mult_params,  # P3(재기동에도 유지)
+            entry_confirm_params=entry_confirm_params,  # S0D X-A(재기동에도 유지)
         )
 
     def _target() -> None:
@@ -4370,6 +4392,8 @@ def main(argv: list[str] | None = None) -> None:
         conviction_params=load_conviction_params(settings),
         # P3: 컨텍스트 소프트 배수 env(vol-target·레짐x전략·클램프).
         context_mult_params=load_context_mult_params(settings),
+        # S0D X-A: 발화 틱 확인 게이트 env(observe 와 SAME env·단일 소스).
+        entry_confirm_params=load_entry_confirm_params(settings),
     )
     log.info(
         "order_loop_supervisor_exit",

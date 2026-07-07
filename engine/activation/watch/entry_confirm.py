@@ -1,0 +1,164 @@
+"""동적 진입 확인 게이트 — 발화 틱 소프트 보류 (S0D Phase 4 X-A: X-1 RVOL·거래대금 · X-3 VI).
+
+would_trigger 산출 후, 실제 제출 前에 "이 틱에 진입을 발화해도 되는가"를 판정한다.
+**하드 reject 아닌 소프트 보류**(원칙: soft-gate): 셋업 자체는 유지(무효화는 invalidation/reap
+소관)하고 이번 틱 발화만 억제한다 → 후보는 WATCH로 남아 다음 틱 재평가된다.
+
+두 축(research/03 §1-1·§4-3, prior-first 이론값 → shadow 조정):
+
+- **X-1 (돌파 확인, breakout-family 한정)**: breakout 계열 후보가 발화하려면 RVOL ≥
+  ``rvol_min``(prior 2.0 = E3 최다 합의) **그리고** 장중 거래대금(price x volume) ≥
+  ``turnover_min``(prior = 기존 KR universe 유동성 하한 재사용, 새 상수 발명 금지) 이어야 한다.
+  둘 중 하나라도 미달이면 이번 틱 보류. RVOL 자체의 활성화 판정(rvol_confirm 트리밴드)은
+  activation이 이미 수행하므로 **중복 게이트가 아니다**: 여기서는 발화 틱에 (a) RVOL 절대
+  E3 floor 와 (b) activation 에 없는 **거래대금 병행**(저유동 소형주 단일체결 튐 차단)을 본다.
+  ``rvol`` None(생산자 없음)은 fail-open(진입 차단으로 새지 않게 — activation이 이미 0.0을
+  unmet 으로 처리해 여기 도달 자체가 rvol 존재를 함의하나, None 방어).
+
+- **X-3 (VI/변동성완화장치, 전 후보)**: ``snapshot.vi_active`` True(단일가 정지 중)면 이번 틱
+  진입 발화 보류(신규 시장가 체결 불가). VI **재개 후**에는 ``vi_resume_hold_sec``(prior 60s ≈
+  1분봉 1개) 동안 추가 보류(급변 직후 재확인). ``vi_active`` None(필드 부재/비 KR)은 미평가 =
+  fail-open. 재개-hold 는 per-symbol 최근 VI 관측 시각을 :class:`ViResumeTracker`가 기록해 계산.
+
+stateful 부분은 :class:`ViResumeTracker` 한 곳으로 격리하고, 판정 함수 :func:`evaluate_entry_confirm`
+자체는 tracker 조회 결과(``vi_cleared_recently``)를 입력으로 받는 **순수 함수**다 —
+order_loop(라이브 진입)·observe(shadow dry-run)가 같은 함수를 호출해 P0 동형(shadow==live).
+"""
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from engine.shared.contracts.candidate_schema import CandidateItem
+    from engine.shared.contracts.feed_models import PriceSnapshot
+
+_log = logging.getLogger(__name__)
+
+# breakout-family candidate_types: X-1(RVOL·거래대금)은 이들에게만 적용된다(눌림/평균회귀는 조용한
+# 흡수형이라 RVOL 확장을 요구하지 않음 — activation_policy 의 rvol_confirm 배제와 정합). candidate_types
+# 는 primary([0]) 뿐 아니라 union 을 본다(한 심볼이 breakout+다른 형상 복합일 때 breakout 확인 유지).
+BREAKOUT_FAMILY_TYPES = frozenset({"SWING_BREAKOUT", "INTRADAY_ORB", "INTRADAY_MOMENTUM", "GAP_FOLLOW"})
+
+
+class EntryConfirmOutcome(StrEnum):
+    """발화 틱 확인 게이트 결과."""
+
+    PASS = "pass"                          # 이번 틱 발화 허용
+    HOLD_RVOL = "hold_rvol_below_min"      # X-1: breakout RVOL < min
+    HOLD_TURNOVER = "hold_turnover_below_min"  # X-1: breakout 장중 거래대금 < min
+    HOLD_VI_ACTIVE = "hold_vi_active"      # X-3: VI 발동 중(단일가 정지)
+    HOLD_VI_RESUME = "hold_vi_resume_hold"  # X-3: VI 재개 후 hold 창 내
+
+
+@dataclass(frozen=True)
+class EntryConfirmParams:
+    """발화 확인 게이트 파라미터(prior-first — env 노출, shadow 조정). 전부 finite>0 검증."""
+
+    # X-1: E3 최다 합의 = RVOL ≥ 2.0 유효 돌파 확인. shadow forward 로 조정.
+    rvol_min: float = 2.0
+    # X-1: 장중 거래대금 하한. prior = KR universe 일거래대금 유동성 하한(KR_MIN_TURNOVER_KRW=50억)
+    # 재사용(새 상수 발명 금지). ⚠️ 이것은 '일' 유동성 필터값을 '장중 누적' 거래대금에 보수적으로
+    # 적용한 것 — 장중 누적은 세션 진행에 따라 커지므로 이 하한은 저유동 소형주 단일체결 튐을 거르는
+    # 보수 하한(넉넉히 통과)이지 정밀 시간대 정규화가 아니다. 정밀화는 shadow 데이터-게이트 잔여.
+    turnover_min: float = 5_000_000_000.0
+    # X-3: VI 재개 후 진입 보류 창(초). prior 60s ≈ 1분봉 1개(재개 직후 급변 재확인).
+    vi_resume_hold_sec: float = 60.0
+
+    def __post_init__(self) -> None:
+        for name in ("rvol_min", "turnover_min", "vi_resume_hold_sec"):
+            v = getattr(self, name)
+            if not (math.isfinite(v) and v > 0.0):
+                raise ValueError(f"{name} must be finite > 0, got {v!r}")
+
+
+@dataclass(frozen=True)
+class EntryConfirmResult:
+    """판정 결과. ``held``면 이번 틱 진입 발화 보류(soft)."""
+
+    outcome: EntryConfirmOutcome
+
+    @property
+    def held(self) -> bool:
+        return self.outcome is not EntryConfirmOutcome.PASS
+
+
+class ViResumeTracker:
+    """per-symbol 최근 VI 발동 관측 시각 기록 → VI 재개 후 hold 창 판정 (X-3, stateful 격리).
+
+    ``observe(symbol, vi_active, now)``를 매 틱 호출하면 VI가 활성인 마지막 시각을 기록한다.
+    ``cleared_recently(symbol, now, hold_sec)``는 지금 VI 비활성이지만 마지막 활성 관측이
+    ``hold_sec`` 이내면 True(= 재개 직후 hold 창 안). 상태는 프로세스-로컬(order_loop / observe
+    각 프로세스가 자기 tracker 소유), 순수 판정 함수와 분리해 테스트 결정성 유지."""
+
+    def __init__(self) -> None:
+        self._last_vi_active_at: dict[str, datetime] = {}
+
+    def observe(self, symbol: str, vi_active: bool | None, now: datetime) -> None:
+        """VI 활성이면 이 시각을 기록. None/False 는 기록 갱신 안 함(마지막 활성 시각 보존)."""
+        if vi_active is True:
+            self._last_vi_active_at[symbol] = now
+
+    def cleared_recently(self, symbol: str, now: datetime, hold_sec: float) -> bool:
+        """지금 hold 창 안인가 = 마지막 VI 활성 관측이 now 로부터 hold_sec 이내인가."""
+        last = self._last_vi_active_at.get(symbol)
+        if last is None:
+            return False
+        return now - last <= timedelta(seconds=hold_sec)
+
+
+def _candidate_is_breakout(candidate: CandidateItem) -> bool:
+    return bool(BREAKOUT_FAMILY_TYPES & set(candidate.candidate_types))
+
+
+def evaluate_entry_confirm(
+    candidate: CandidateItem,
+    snapshot: PriceSnapshot,
+    *,
+    rvol: float | None,
+    vi_cleared_recently: bool,
+    params: EntryConfirmParams,
+) -> EntryConfirmResult:
+    """발화 틱 확인 게이트 판정(순수 — shadow==live). ``held``면 이번 틱 진입 발화 보류.
+
+    평가 순서(먼저 걸린 사유 반환): X-3 VI-active → X-3 VI-resume-hold → X-1 RVOL → X-1 거래대금.
+    VI 를 먼저 보는 이유 = 단일가 정지 중엔 어떤 확인도 무의미(체결 자체 불가). breakout-family가
+    아니면 X-1(RVOL·거래대금)은 건너뛴다(VI 만 전 후보 적용).
+
+    ``rvol`` None = 생산자 없음 → X-1 RVOL 은 fail-open(진입 차단으로 새지 않게). ``vi_active`` None
+    (필드 부재/비 KR) = X-3 미평가 fail-open. ``vi_cleared_recently``는 :class:`ViResumeTracker`가
+    산출한 재개-hold 여부(호출부가 tracker 를 매 틱 observe 한 뒤 조회해 넘긴다)."""
+    p = params
+
+    # X-3 (전 후보): VI 발동 중이면 이번 틱 보류. None(미상)은 fail-open.
+    if snapshot.vi_active is True:
+        return EntryConfirmResult(EntryConfirmOutcome.HOLD_VI_ACTIVE)
+    if vi_cleared_recently:  # VI 재개 후 hold 창 내(급변 재확인)
+        return EntryConfirmResult(EntryConfirmOutcome.HOLD_VI_RESUME)
+
+    # X-1 (breakout-family 한정): RVOL·거래대금 확인.
+    if _candidate_is_breakout(candidate):
+        if rvol is not None and math.isfinite(rvol) and rvol < p.rvol_min:
+            return EntryConfirmResult(EntryConfirmOutcome.HOLD_RVOL)
+        turnover = _intraday_turnover(snapshot)
+        if turnover is not None and turnover < p.turnover_min:
+            return EntryConfirmResult(EntryConfirmOutcome.HOLD_TURNOVER)
+
+    return EntryConfirmResult(EntryConfirmOutcome.PASS)
+
+
+def _intraday_turnover(snapshot: PriceSnapshot) -> float | None:
+    """장중 누적 거래대금 근사 = price x acml_vol. 둘 중 하나라도 부재/비유한이면 None(fail-open —
+    거래대금 미상이 진입 차단으로 새지 않게)."""
+    price = snapshot.price
+    vol = snapshot.volume
+    if vol is None or not math.isfinite(vol) or vol < 0.0:
+        return None
+    if not (math.isfinite(price) and price > 0.0):
+        return None
+    turnover = price * vol
+    return turnover if math.isfinite(turnover) else None
