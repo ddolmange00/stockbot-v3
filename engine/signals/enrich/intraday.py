@@ -130,6 +130,48 @@ def _first5m_volume(
     return float(sum(first5m))
 
 
+def _orb5_position_pct(
+    bars: Sequence[MinuteBarLike], base: IntradayParams
+) -> float | None:
+    """P1 ORB 자격 판정의 원시 관찰: 5분 오프닝 레인지 하단 대비 마지막 연속체결가 위치%.
+
+    측정 전용(votes=[] 채널) — INTRADAY_ORB 자격(range_low <= last_close <= range_high x (1+3.5%))이
+    내부에서 쓰는 원시 위치를 임계 재적용 없이 그대로 스탬프한다. 판정 게이트와 **정확히 같은 입력**
+    (compute_orb 5분 레인지 + _last_continuous_close)을 재사용 = 새 데이터 접근·매직넘버 0. 값 =
+    (last_close - range_low) / range_low x 100. 5분 레인지 미형성(None)·last_close 부재 → None
+    (honest·날조 금지). look-ahead 없음: 판정과 동일 완결봉만 소비."""
+    orb5 = compute_orb(bars, replace(base, orb_range_end=_ORB_RANGE_END_5M))
+    if orb5 is None:
+        return None
+    last_close = _last_continuous_close(bars, base)
+    if last_close is None:
+        return None
+    # compute_orb 가 range_low > 0 을 보장(degenerate/비유한 → None) → 0-division 불가.
+    return (last_close - orb5.range_low) / orb5.range_low * 100.0
+
+
+def _session_high_offset_pct(
+    bars: Sequence[MinuteBarLike], base: IntradayParams
+) -> float | None:
+    """P3 chase 자격 판정(near_high)의 원시 관찰: 세션 신고가 대비 마지막 종가 이격%.
+
+    측정 전용(votes=[] 채널) — INTRADAY_MOMENTUM_CHASE 자격(last_close >= session_high x (1-1%))이
+    내부에서 쓰는 원시 근접을 임계 재적용 없이 그대로 스탬프한다. 판정과 **정확히 같은 입력**
+    (_regular_session_bars · max(high) · session[-1].close)을 재사용 = 새 데이터 접근·매직넘버 0.
+    값 = (session_high - last_close) / session_high x 100 (0 = 신고가·>0 = 고가에서 이격). 정규세션
+    봉 부재·session_high ≤ 0 → None(honest). look-ahead 없음: 판정과 동일 완결봉만 소비."""
+    session = _regular_session_bars(bars, base)
+    if not session:
+        return None
+    session_high = max(b.high for b in session)
+    if not math.isfinite(session_high) or session_high <= 0:
+        return None
+    last_close = session[-1].close
+    if not math.isfinite(last_close):
+        return None
+    return (session_high - last_close) / session_high * 100.0
+
+
 def intraday_vote(
     bars: Sequence[MinuteBarLike], *, params: IntradayParams | None = None
 ) -> SpecialistVote | None:
@@ -250,22 +292,37 @@ def intraday_measurement_vote(
     params: IntradayParams | None = None,
     exec_params: ExecutionStrengthParams | None = None,
 ) -> SpecialistVote | None:
-    """측정 전용 vote — vwap_dev_pct·orb_vol_ratio·buy_strength_pct raw를 votes 생성과 **무관하게** 수집.
+    """측정 전용 vote — vwap_dev_pct·orb_vol_ratio·buy_strength_pct + 판정의 기저 관찰(orb5_pos_pct·
+    session_high_offset_pct) raw를 votes 생성과 **무관하게** 수집.
 
     intraday_vote/execution_strength_vote는 positive tag(reclaim·above·ORB·strong-buy)일 때만 vote를 만들어,
     그 raw가 selection-conditioned로 누락된다(below-vwap·neutral 후보 = snapshot 분포 위로 편향, Codex MAJOR).
     measurement vote는 signal 측정값이 있으면 votes 무관하게 raw를 항상 emit → S2 횡단면 정규화 표본 편향 차단.
     votes=[]·family={}·key_levels={}이라 _merge/aggregate/tag 무기여(byte-identity); snapshot 측정 채널만 소비.
+
+    배선②(2026-07-08): intraday_vote 의 ORB/chase 자격 판정이 내부에서만 쓰던 원시 관찰(5분 레인지 위치·
+    세션 고가 이격)을 측정축으로 승격 — 판정과 동일 입력·임계 재적용 없이 raw 만 스탬프(additive·거동 불변).
     """
     raw_factors: dict[str, float] = {}
+    base = params or IntradayParams()
     orb = compute_orb(bars, params)
     if orb is not None and orb.vol_ratio is not None:
         raw_factors["orb_vol_ratio"] = orb.vol_ratio
     # S01-Q3: 첫5분 거래량 raw(future v2 RVOL warm-up). votes 무관하게 수집(measurement 채널) — 이 값을
     # orchestrator 가 first5m_volume 원장으로도 persist(측정 전용·랭킹 무기여). None(첫5분 봉 부재)은 omit.
-    vol5 = _first5m_volume(bars, params or IntradayParams())
+    vol5 = _first5m_volume(bars, base)
     if vol5 is not None:
         raw_factors["vol_5m"] = vol5
+    # 배선② P1: INTRADAY_ORB 자격 판정의 원시 위치(5분 레인지 하단 대비 last_close %). 판정과 동일 입력
+    # (compute_orb 5분 + _last_continuous_close) 재사용·임계 무적용. None(레인지/체결가 부재)은 omit(honest).
+    orb5_pos = _orb5_position_pct(bars, base)
+    if orb5_pos is not None:
+        raw_factors["orb5_pos_pct"] = orb5_pos
+    # 배선② P3: INTRADAY_MOMENTUM_CHASE near_high 판정의 원시 근접(세션 고가 대비 last_close 이격 %).
+    # 판정과 동일 입력(_regular_session_bars max-high·session[-1].close) 재사용·임계 무적용. None 은 omit.
+    sh_offset = _session_high_offset_pct(bars, base)
+    if sh_offset is not None:
+        raw_factors["session_high_offset_pct"] = sh_offset
     vwap = compute_vwap(bars, params)
     if vwap is not None:
         raw_factors["vwap_dev_pct"] = vwap.vwap_dev_pct

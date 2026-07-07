@@ -161,6 +161,7 @@ from engine.signals.enrich import (  # noqa: E402
 )
 from engine.signals.enrich.intraday import (  # noqa: E402
     TAG_INTRADAY_MOMENTUM_CHASE,
+    TAG_INTRADAY_ORB_RANGE,
     TAG_INTRADAY_PULLBACK_RETEST,
 )
 
@@ -281,6 +282,67 @@ def test_intraday_measurement_vote_below_vwap_still_emits_raw():
     mv = intraday_measurement_vote(bars)
     assert mv is not None                                 # 그래도 raw 수집(selection-conditioned 편향 차단)
     assert mv.raw_factors["vwap_dev_pct"] < 0             # below = 음수 dev(snapshot서 누락 안 됨)
+
+
+# === 배선② 슬라이스1: 판정의 기저 관찰 승격 (additive·거동 불변) ===
+
+def test_measurement_vote_promotes_orb5_position_raw():
+    """P1: 5분 오프닝 레인지 하단 대비 last_close 위치%를 측정 raw로 승격(판정 임계 재적용 없이 순수 관찰).
+    _orb_breakout_bars: 5분 레인지 [09:00,09:05) high=101/low=99, last_close(09:30)=102 →
+    (102-99)/99*100 = 3.0303...%. 판정(range_low<=last_close<=range_high x 1.035)이 쓰던 원시 위치."""
+    mv = intraday_measurement_vote(_orb_breakout_bars())
+    assert mv is not None
+    assert mv.raw_factors["orb5_pos_pct"] == (102.0 - 99.0) / 99.0 * 100.0
+
+
+def test_measurement_vote_promotes_session_high_offset_raw():
+    """P3: 세션 고가로부터 last_close 이격%를 측정 raw로 승격(near_high 판정의 원시 근접 관찰).
+    _orb_breakout_bars: session_high=102(09:30 봉 high), last_close=102 → 이격 0.0%(신고가)."""
+    mv = intraday_measurement_vote(_orb_breakout_bars())
+    assert mv is not None
+    assert mv.raw_factors["session_high_offset_pct"] == 0.0
+
+
+def test_measurement_vote_session_high_offset_nonzero_when_pulled_back():
+    """P3: 고가에서 물러난 형상 → 이격% > 0(순수 관찰·자격 임계 무관). 09:20 high=110,
+    last_close(09:30)=100 → (110-100)/110*100 = 9.0909...%(near_high 밴드 1% 밖이어도 관찰은 수집)."""
+    bars = [_mb(9, i, 100.0, high=100.0, low=100.0) for i in range(10)]
+    bars.append(_mb(9, 20, 110.0, high=110.0, low=100.0))  # session high spike
+    bars.append(_mb(9, 30, 100.0, high=100.0, low=100.0))  # pulled back off high
+    mv = intraday_measurement_vote(bars)
+    assert mv is not None
+    assert mv.raw_factors["session_high_offset_pct"] == (110.0 - 100.0) / 110.0 * 100.0
+
+
+def test_measurement_vote_orb5_pos_honest_none_when_no_range():
+    """P1: 5분 레인지 미형성(09:05 이후 봉만) → orb5_pos_pct omit(honest·날조 금지)."""
+    late = [_mb(10, i, 100.0, high=101.0, low=99.0) for i in range(20)]
+    mv = intraday_measurement_vote(late)
+    if mv is not None:  # 다른 raw(vwap_dev_pct 등)로 vote 자체는 생성될 수 있음
+        assert "orb5_pos_pct" not in mv.raw_factors  # 5분 레인지 부재 → 스탬프 없음
+
+
+def test_measurement_vote_promotion_does_not_change_verdict_emit():
+    """거동 불변: 관찰 승격이 intraday_vote 판정(votes/allowed_playbooks/key_levels)에 무영향.
+    measurement raw 추가는 votes=[] 채널이라 판정 emit 과 구조적으로 분리 — 판정 결과가 스탬프
+    존재 여부와 독립임을 박제(additive-only 계약)."""
+    bars = _orb_breakout_bars()
+    verdict = intraday_vote(bars)
+    assert verdict is not None
+    # 판정 emit 은 배선① 병합 시점의 canonical 형상과 동일(스탬프 추가와 무관).
+    assert verdict.votes == [
+        TAG_INTRADAY_ORB_RANGE,
+        TAG_INTRADAY_ORB_BREAKOUT,
+        TAG_INTRADAY_ABOVE_VWAP,
+        TAG_INTRADAY_MOMENTUM_CHASE,
+    ]
+    assert verdict.allowed_playbooks == ["INTRADAY_ORB", "INTRADAY_MOMENTUM_CHASE"]
+    assert verdict.raw_factors == {}  # 판정 vote 는 여전히 raw 무수집(measurement 로 분리)
+    # 승격된 관찰은 별도 measurement vote 에만 존재.
+    mv = intraday_measurement_vote(bars)
+    assert mv is not None
+    assert "orb5_pos_pct" in mv.raw_factors
+    assert "session_high_offset_pct" in mv.raw_factors
 
 
 class _FakeIntradayProvider:
