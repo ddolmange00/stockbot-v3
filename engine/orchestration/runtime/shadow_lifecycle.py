@@ -778,6 +778,9 @@ class ShadowBook:
         # stale 동결 vwap 가 진입 첫 폴부터 anticipatory breach 를 만드는 즉발 오청산 차단.
         prov["structure_lo"] = (structure_stop if structure_stop is not None
                                 and structure_stop < entry_fill else None)
+        # M-2 트레일 Chandelier 앵커(flow/13 S0D §4 M-2): 진입 시점 일봉 ATR 동결(_open 이 Position.
+        # atr_at_entry 로 스탬프). None/비유한 = 미스탬프 → chandelier 미평가(순수 fixed-R 트레일).
+        prov["daily_atr"] = atr
         if conviction is not None:
             prov["conviction"] = dict(conviction)  # P2: 등급 provenance(ENTRY_SNAPSHOT feature 스탬프)
         return self._open(prov, entry_price=entry_fill, stop=stop, qty=qty, now=now)
@@ -929,7 +932,8 @@ class ShadowBook:
             log.info("shadow_arm_risk_blocked", extra={"symbol": sym, "reason": blocked})
             return False
         _prov = {**self._provenance(candidate), "stop_basis": stop_basis,
-                 "structure_lo": structure_stop}  # S0D-D0 측정축 + D1 선제손절 레벨(진입 동결)
+                 "structure_lo": structure_stop,  # S0D-D0 측정축 + D1 선제손절 레벨(진입 동결)
+                 "daily_atr": atr}  # M-2 트레일 Chandelier 앵커(진입 동결·pending D7 왕복 보존)
         if conviction is not None:
             _prov["conviction"] = dict(conviction)
         self.pending_limits[sym] = PendingLimit(
@@ -1097,6 +1101,7 @@ class ShadowBook:
         prov = self._provenance(candidate)
         prov["stop_basis"] = f"structure:{primary}"  # 사다리 스톱 = 구조(zone_lo-buffer)
         prov["structure_lo"] = float(zone_lo)         # 선제손절 기준(진입 동결)
+        prov["daily_atr"] = atr  # M-2 트레일 Chandelier 앵커(leg1 _open 이 스탬프·plan prov D7 왕복 보존)
         if conviction is not None:
             prov["conviction"] = dict(conviction)
         self.plans[sym] = ShadowPlan(
@@ -1487,6 +1492,15 @@ class ShadowBook:
             )
             return False
         _struct_lo = prov.get("structure_lo")  # S0D-D1: 선제 손절 기준 레벨(진입 동결·None=미적용)
+        # M-2: 진입 시점 일봉 ATR 동결(Chandelier 트레일 앵커). finite>0 만 스탬프·그 외(None/비유한/<=0)=
+        # None → chandelier 미평가(순수 fixed-R 트레일). Position.__post_init__ 이 재검(정직 no-op).
+        _atr_raw = prov.get("daily_atr")
+        _atr_at_entry = (
+            float(_atr_raw)
+            if isinstance(_atr_raw, (int, float)) and not isinstance(_atr_raw, bool)
+            and math.isfinite(_atr_raw) and _atr_raw > 0
+            else None
+        )
         try:
             pos = Position(
                 run_id=self._run_id,
@@ -1501,6 +1515,7 @@ class ShadowBook:
                 state=PositionState.INITIAL_RISK,
                 strategy_id=_strat.strategy_id,  # 불변식: _strat is not None(위 게이트가 None 진입 거부)
                 structure_lo=float(_struct_lo) if isinstance(_struct_lo, (int, float)) else None,
+                atr_at_entry=_atr_at_entry,  # M-2: Chandelier 트레일 앵커(진입 동결·None=미평가)
             )
         except PositionError as exc:  # 계약 위반(이론상 위 가드가 차단) — 배치 보호 skip + 경고
             log.warning("shadow_entry_build_skip", extra={"symbol": sym, "error": repr(exc)})
@@ -1568,6 +1583,7 @@ class ShadowBook:
             "pyramid_count": pos.pyramid_count,
             "last_add_qty": pos.last_add_qty,
             "total_1r_frozen": pos.total_1r_frozen,
+            "atr_at_entry": pos.atr_at_entry,  # M-2: 진입 시점 ATR 동결값(D7 왕복 보존·구 파일=None 폴백)
         }
 
     @staticmethod
@@ -1592,6 +1608,10 @@ class ShadowBook:
             last_add_qty=int(d.get("last_add_qty") or 0),
             total_1r_frozen=(
                 float(d["total_1r_frozen"]) if d.get("total_1r_frozen") is not None else None
+            ),
+            # M-2 Chandelier 앵커 ATR(구 파일 = 키 부재 → None 폴백 = graceful·chandelier 미평가).
+            atr_at_entry=(
+                float(d["atr_at_entry"]) if d.get("atr_at_entry") is not None else None
             ),
         )
 

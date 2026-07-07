@@ -28,9 +28,47 @@ def breakeven_stop(current_stop: float, entry_price: float) -> float:
     return raise_only(current_stop, entry_price)
 
 
-def trail_stop(current_stop: float, high_water: float, per_share_risk: float, trail_r: float) -> float:
-    """Runner trailing stop: trail_r R below the high-water mark, raise-only clamped."""
+def trail_stop(
+    current_stop: float,
+    high_water: float,
+    per_share_risk: float,
+    trail_r: float,
+    *,
+    atr_entry: float | None = None,
+    chandelier_mult: float | None = None,
+) -> float:
+    """Runner trailing stop: ``trail_r`` R below the high-water mark, raise-only clamped.
+
+    M-2 (flow/13 S0D §4 M-2 · research/03 E2 §5-2): an optional Chandelier-approx term is
+    max-combined with the fixed-R trail. Chandelier Exit (StockCharts 22/3x standard) trails the
+    stop ``chandelier_mult x ATR(entry)`` below the high-water mark. Because the returned stop is
+    ``max(fixed-R candidate, chandelier candidate)`` and then raise-only clamped, the chandelier
+    term can only ever move the stop the SAME or TIGHTER -- never looser than the fixed-R trail.
+    monotone-up is preserved automatically (the ``raise_only`` clamp; research E2 §5-2 flags that
+    Chandelier lacks an explicit raise-only rule, so V3 enforces it in code).
+
+    ``atr_entry`` = the entry-time daily ATR, frozen at entry (deterministic · look-ahead-safe).
+    When ``atr_entry`` is None (older positions, or a live build that does not stamp it) OR
+    ``chandelier_mult`` is None (env unset), the chandelier term is not evaluated and this is
+    byte-identical to the pure fixed-R trail. A non-finite/<=0 atr_entry is treated as absent
+    (no-op) rather than raising: the caller may pass a corrupt-feed value, and a runner trail must
+    never fail loud on a bad ATR — the fixed-R trail still protects.
+
+    [백테스트 이견 정직 표기 — research E2 §5-2]: 한 출처는 Chandelier/MA 트레일의 return-to-risk 가
+    낮다고, 다른 출처는 ATR 트레일이 고정 트레일 대비 profit factor 26-48% 우수라 보고 → 단일 트레일
+    맹신 금지·prior 값으로 두고 shadow 로 측정(prior-first).
+    """
     candidate = high_water - trail_r * per_share_risk
+    if (
+        chandelier_mult is not None
+        and atr_entry is not None
+        and math.isfinite(atr_entry)
+        and atr_entry > 0
+        and math.isfinite(chandelier_mult)
+        and chandelier_mult > 0
+    ):
+        chandelier = high_water - chandelier_mult * atr_entry
+        candidate = max(candidate, chandelier)
     return raise_only(current_stop, candidate)
 
 

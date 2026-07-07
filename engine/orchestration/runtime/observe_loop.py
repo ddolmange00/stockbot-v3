@@ -1937,7 +1937,12 @@ def main(argv: list[str] | None = None) -> None:
         tp2_r=settings.get_float("TP2_R", _mp_def.tp2_r),
         tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
         trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
+        # M-2 트레일 Chandelier 배수(order_loop 과 SAME env·단일소스·prior 3.0). shadow 는 진입 시점
+        # atr_at_entry 를 스탬프하므로 RUNNER 트레일이 max(fixed-R, high_water - multxatr) 로 실평가된다.
+        chandelier_mult=settings.get_float("TRAIL_CHANDELIER_MULT", _mp_def.chandelier_mult or 3.0),
         # R2-c pre-TP1 giveback arm(order_loop 과 SAME env·단일소스). arm_r<tp1_r 은 __post_init__ 검증.
+        # M-1: arm_r=0.75 = pre-TP1 giveback arm 임계(≠ E2 §5-1 "+1R 즉시 BE trap"의 TP1 breakeven 축).
+        # E2 권고 2.0 상향은 이 ARM_R env 로(prior-first·shadow A/B). 구조 higher-low BE = 데이터-게이트 잔여.
         arm_r=settings.get_float("ARM_R", _mp_def.arm_r),
         lock_r=settings.get_float("LOCK_R", _mp_def.lock_r),
         # M-3 giveback / M-7 time-stop(order_loop 과 SAME env·단일소스). shadow 는 bars_held 배선(관측 세션

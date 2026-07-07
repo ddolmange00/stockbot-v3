@@ -82,6 +82,33 @@ def test_would_trigger_opens_counterfactual_position(tmp_path):
     assert pos.current_stop == 70000.0 and pos.high_water_price == 72000.0
 
 
+def test_entry_stamps_atr_at_entry_when_provided(tmp_path):
+    """M-2: consider_entry(atr=...) 가 opened Position.atr_at_entry 로 진입 시점 ATR 동결(Chandelier 앵커)."""
+    book = _book(tmp_path)
+    opened = book.consider_entry(
+        _cand(), _snap(price=72000.0), would_trigger=True, now=_NOW, atr=1500.0
+    )
+    assert opened is True
+    assert book.positions["005930"].position.atr_at_entry == 1500.0
+
+
+def test_entry_atr_absent_leaves_atr_at_entry_none(tmp_path):
+    """M-2: atr 미주입(기본) → atr_at_entry None → chandelier 미평가(기본 거동 불변)."""
+    book = _book(tmp_path)
+    book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    assert book.positions["005930"].position.atr_at_entry is None
+
+
+def test_entry_bad_atr_leaves_atr_at_entry_none(tmp_path):
+    """M-2: 비유한/<=0 atr → atr_at_entry None(정직 no-op) — Position 계약 위반 없이 진입 성공."""
+    book = _book(tmp_path)
+    opened = book.consider_entry(
+        _cand(), _snap(price=72000.0), would_trigger=True, now=_NOW, atr=float("nan")
+    )
+    assert opened is True
+    assert book.positions["005930"].position.atr_at_entry is None
+
+
 def test_entry_emits_entry_snapshot_and_fill(tmp_path):
     book = _book(tmp_path)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)

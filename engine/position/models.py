@@ -68,6 +68,13 @@ class ManageParams:
     tp2_r: float = 2.0          # TP2 target distance in R
     tp2_fraction: float = 0.5   # take half of the remainder at TP2
     trail_r: float = 1.0        # runner trail distance: stop = high_water - trail_r*R
+    # M-2 트레일 Chandelier-근사 배수(flow/13 S0D §4 M-2 · research/03 E2 §5-2). RUNNER trail 을
+    # max(fixed-R, high_water - chandelier_mult x atr_at_entry) 로 확장 → max-결합이라 fixed-R 보다
+    # 항상 같거나 타이트(monotone-up 자동 보존·raise_only 재사용). prior 3.0 = StockCharts 22/3 표준
+    # (강추세·돌파 러너 "keep in trend"). 코스닥 소형주 상향(5x)은 Position 에 market_cap tier 축이
+    # 없어 일괄 3.0 으로 시작 — tier 분기는 shadow 데이터 후 조정(새 축 발명 금지·정직 표기). None =
+    # off → chandelier 항 미평가(순수 fixed-R 트레일 = 기존 byte-identical). > 0(off 는 None 으로).
+    chandelier_mult: float | None = 3.0
     # R2-c pre-TP1 giveback protection (미검증 prior — flow/09 §R2-c). 최대유리이탈(MFE)이 arm_r R 에
     # 도달하면 INITIAL_RISK 스톱을 entry+lock_r*R 로 상향(lock_r=0 → breakeven). +0.9R 까지 갔다 되돌려
     # -1R 전손실 나던 pre-TP1 구멍(architecture "SL 올릴-수만"의 미방어)을 닫는다. lock_r=0.0 = 손실
@@ -107,6 +114,14 @@ class ManageParams:
         for _name, _val in (("tp1_r", self.tp1_r), ("tp2_r", self.tp2_r), ("trail_r", self.trail_r)):
             if not (math.isfinite(_val) and _val > 0):
                 raise ValueError(f"ManageParams.{_name} must be a finite number > 0, got {_val!r}")
+        # M-2 트레일 Chandelier 배수: 설정 시 finite > 0(off 는 None). 음수/0/비유한은 fail-loud.
+        if self.chandelier_mult is not None and not (
+            math.isfinite(self.chandelier_mult) and self.chandelier_mult > 0
+        ):
+            raise ValueError(
+                f"ManageParams.chandelier_mult must be a finite number > 0 or None, "
+                f"got {self.chandelier_mult!r}"
+            )
         for _name, _val in (("tp1_fraction", self.tp1_fraction), ("tp2_fraction", self.tp2_fraction)):
             if not (math.isfinite(_val) and 0.0 < _val <= 1.0):
                 raise ValueError(f"ManageParams.{_name} must be in (0, 1], got {_val!r}")
@@ -198,6 +213,11 @@ class Position:
     # 파생할 수 없어 별도 스칼라로 동결해야 한다. None = 미설정 → qty_initial x (entry - initial_stop) 폴백
     # (비피라미딩·구 포지션 = 원 진입 그대로이므로 값 동일 = byte-identical).
     total_1r_frozen: float | None = None
+    # M-2 트레일 Chandelier-근사(flow/13 S0D §4 M-2 · research/03 E2 §5-2) — 진입 시점 일봉 ATR 동결값
+    # (결정론·look-ahead-safe). RUNNER trail_stop 이 max(fixed-R, high_water - chandelier_multxatr_at_entry)
+    # 로 결합할 때만 소비. None = 미스탬프(구 포지션·live 미배선) → chandelier 항 미평가 → 기존 fixed-R
+    # 트레일과 byte-identical. add(피라미딩) 후에도 재계산 금지(진입 시점 값 동결·결정론).
+    atr_at_entry: float | None = None
 
     def __post_init__(self) -> None:
         for name, val in (
@@ -260,6 +280,13 @@ class Position:
         ):
             raise PositionError(
                 f"total_1r_frozen must be a finite number > 0 or None, got {self.total_1r_frozen!r}"
+            )
+        # M-2 atr_at_entry(트레일 Chandelier 앵커) — 설정 시 finite > 0. 미설정(None)=chandelier 미평가.
+        if self.atr_at_entry is not None and not (
+            math.isfinite(self.atr_at_entry) and self.atr_at_entry > 0
+        ):
+            raise PositionError(
+                f"atr_at_entry must be a finite number > 0 or None, got {self.atr_at_entry!r}"
             )
 
     @property

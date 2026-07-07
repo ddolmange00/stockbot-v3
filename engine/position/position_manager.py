@@ -13,7 +13,7 @@ Branch precedence (architecture rule H -- enumerate before computing). R = per_s
   3.5 INITIAL_RISK & price < tp1 & MFE>=arm_r-> TRAIL (arm breakeven, pre-TP1 giveback guard, R2-c)
   4. INITIAL_RISK & price >= entry+tp1_r*R   -> PARTIAL_EXIT tp1 + raise stop to breakeven
   5. TP1_LOCKED  & price >= entry+tp2_r*R    -> PARTIAL_EXIT tp2 + begin trailing -> RUNNER
-  6. RUNNER & trail raises the stop          -> TRAIL
+  6. RUNNER & trail raises the stop          -> TRAIL (M-2: fixed-R trail max-결합 Chandelier-근사)
   6.5 new-high tick & MFE>=pyramid_arm_r & count<max -> ADD (M-4 pyramiding, total-1R fixed stop)
   7. otherwise                               -> HOLD, or (bars_held wired & dead money) FULL_EXIT time_stop (M-7)
 
@@ -181,7 +181,10 @@ class PositionManager:
                 q = scale_out_qty(position.qty_open, p.tp2_fraction)
                 if q >= 1:
                     new_qty = position.qty_open - q
-                    new_stop = trail_stop(position.current_stop, new_high, r, p.trail_r)
+                    new_stop = trail_stop(
+                        position.current_stop, new_high, r, p.trail_r,
+                        atr_entry=position.atr_at_entry, chandelier_mult=p.chandelier_mult,
+                    )
                     state = PositionState.EXITED if new_qty == 0 else PositionState.RUNNER
                     return self._result(
                         position, PositionAction.PARTIAL_EXIT, reason="tp2_partial_start_trail",
@@ -192,7 +195,10 @@ class PositionManager:
 
         # 6. RUNNER: trail the stop up
         elif position.state == PositionState.RUNNER:
-            candidate = trail_stop(position.current_stop, new_high, r, p.trail_r)
+            candidate = trail_stop(
+                position.current_stop, new_high, r, p.trail_r,
+                atr_entry=position.atr_at_entry, chandelier_mult=p.chandelier_mult,
+            )
             if candidate > position.current_stop:
                 return self._result(
                     position, PositionAction.TRAIL, reason="trail_raise",

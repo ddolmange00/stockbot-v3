@@ -1491,6 +1491,7 @@ def _grow_position(
                 high_water_price=max(position.high_water_price, avg),
                 state=position.state,
                 strategy_id=position.strategy_id,  # P1: grow 는 전략 라벨 보존
+                atr_at_entry=position.atr_at_entry,  # M-2: 진입 시점 ATR 동결값 보존(grow 재계산 금지)
             )
             return grown, f"vwap_grow cum={cum} entry={avg}"
         except PositionError:
@@ -4268,7 +4269,14 @@ def main(argv: list[str] | None = None) -> None:
         tp2_r=settings.get_float("TP2_R", _mp_def.tp2_r),
         tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
         trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
+        # M-2 트레일 Chandelier 배수(observe/shadow 와 SAME env·단일소스·prior 3.0 = StockCharts 22/3).
+        # atr_at_entry 미스탬프(live)면 chandelier 미평가 → live 거동 byte-불변(shadow 만 실평가).
+        chandelier_mult=settings.get_float("TRAIL_CHANDELIER_MULT", _mp_def.chandelier_mult or 3.0),
         # R2-c pre-TP1 giveback arm(observe/shadow 와 SAME env·단일소스). arm_r<tp1_r 은 __post_init__ 검증.
+        # M-1: arm_r=0.75 는 pre-TP1 giveback arm(=INITIAL_RISK 스톱을 entry+lock_r*R 로 상향하는 임계),
+        # research/03 E2 §5-1 이 경고하는 "+1R 즉시 BE trap" 의 BE 이동(TP1 breakeven)과는 별개 축이다.
+        # E2 권고 2.0 상향 실험은 이 ARM_R env 로(prior-first·shadow A/B). 구조 higher-low 기반 BE 는
+        # 스윙 추적 데이터 배관 필요 → 데이터-게이트 잔여(M-8/후속 귀속·이번 미구현).
         arm_r=settings.get_float("ARM_R", _mp_def.arm_r),
         lock_r=settings.get_float("LOCK_R", _mp_def.lock_r),
         # M-3 giveback / M-7 time-stop(observe/shadow 와 SAME env·단일소스). live 는 bars_held 미배선이라
