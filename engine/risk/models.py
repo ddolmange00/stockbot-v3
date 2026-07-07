@@ -40,6 +40,11 @@ class HardBlockCode(StrEnum):
     # S0D Phase0 P0-4: 최종 손절폭(entry 대비)이 sleeve 상한(DAY 3%/SWING 8%)을 초과 — 진입 REJECT.
     # 구조 레벨 부재 시 tier-ATR 폴백이 22~44% 과대 stop 을 내던 것을 차단(R 임계 미도달 셋업은 버림).
     STOP_TOO_WIDE = "STOP_TOO_WIDE"
+    # S0D Phase2 T-3: 시나리오 목표(scenario_target) 기반 R:R 이 sleeve 최소(DAY 2.0/SWING 3.0) 미달 —
+    # 진입 REJECT. RR_BELOW_ABSOLUTE_MIN(caller 공급 rr_ratio·절대 floor 1.5)과 별개 축 = candidate 의
+    # persisted scenario_target 으로 산출한 sleeve-aware 게이트(문헌 §4 데이 2:1·스윙 3:1). target 부재
+    # (트레일 모드) = 면제(fail-open — 위에 저항 없는 신고가는 R:R 정의 불가·let winners run).
+    RR_TOO_LOW = "RR_TOO_LOW"
 
 
 class SoftPenaltyCode(StrEnum):
@@ -109,6 +114,11 @@ class RiskContext:
     # (_chk_stop_width)이 DAY/SWING 별 cap 을 고른다. None/기타 = DAY 상한(더 타이트·보수). default None
     # = 미배선/레거시 호출(하위호환) → DAY 상한 적용.
     style: str | None = None
+    # S0D Phase2 T-3: candidate 의 persisted scenario_target(구조 저항·상한가 클램프). _chk_min_rr 이
+    # (target-price)/(price-stop) 를 sleeve 최소 R:R 과 비교한다. **재계산 금지**(스캐너가 확정한 값
+    # 그대로 — 결정론·시점 혼입 차단). None = 트레일 모드(위에 저항 없음)면 R:R 게이트 면제(fail-open).
+    # default None = 미배선/레거시 호출(하위호환) → 게이트 no-op.
+    proposed_target: float | None = None
 
 
 @dataclass(frozen=True)

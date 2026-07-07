@@ -2156,6 +2156,9 @@ def _evaluate_and_submit_entry(
                 is_mtf_aligned=None,   # MTF 신호 미배선 — 부재는 페널티 아님(honest-absent)
                 sector_score=None,     # sector feed 미배선 — 동일 취지
                 style=candidate.style,  # P0-4: sleeve 축(DAY/SWING) → 손절폭 상한(_chk_stop_width)
+                # T-3: candidate persisted scenario_target(재계산 금지·결정론) → _chk_min_rr sleeve R:R.
+                # target 부재(트레일 모드)면 게이트 면제(rr_too_low fail-open).
+                proposed_target=candidate.scenario_target,
             ),
             PortfolioState(
                 kill_switch_active=kill_switch_active,
@@ -4183,6 +4186,9 @@ def main(argv: list[str] | None = None) -> None:
         # S0D Phase0 P0-4: 손절폭 상한(sleeve 별 fraction). observe/shadow 와 SAME env.
         max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", _rp_def.max_stop_pct_day),
         max_stop_pct_swing=settings.get_float("MAX_STOP_PCT_SWING", _rp_def.max_stop_pct_swing),
+        # S0D Phase2 T-3: sleeve 최소 R:R(scenario_target 기반). observe/shadow 와 SAME env.
+        min_rr_day=settings.get_float("MIN_RR_DAY", _rp_def.min_rr_day),
+        min_rr_swing=settings.get_float("MIN_RR_SWING", _rp_def.min_rr_swing),
         rsi_overbought=settings.get_float("RSI_OVERBOUGHT", _rp_def.rsi_overbought),
         volume_ratio_min=settings.get_float("VOLUME_RATIO_MIN", _rp_def.volume_ratio_min),
         sector_score_weak=settings.get_float("SECTOR_SCORE_WEAK", _rp_def.sector_score_weak),

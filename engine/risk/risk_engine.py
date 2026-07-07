@@ -28,6 +28,7 @@ from engine.risk.portfolio_gates import (
     gross_exposure_breached,
     max_positions_reached,
     portfolio_heat_breached,
+    rr_too_low,
     stop_width_breached,
 )
 from engine.shared.utils.logging import get_logger
@@ -66,6 +67,13 @@ class RiskParams:
     # DAY 3%(단타 타이트)·SWING 8%(변동 여유). env MAX_STOP_PCT_DAY/MAX_STOP_PCT_SWING(fraction 0..0.5).
     max_stop_pct_day: float = 0.03
     max_stop_pct_swing: float = 0.08
+    # S0D Phase2 T-3(2026-07-07): sleeve 최소 R:R(scenario_target 기반). 최종 R:R 이 sleeve 최소보다
+    # 낮으면 RR_TOO_LOW 로 진입 REJECT. 문헌 prior(§4): 데이 2:1(표준)·스윙 3:1(최고 셋업 3~5:1). target
+    # 부재(트레일 모드)는 면제(rr_too_low fail-open). RR_BELOW_ABSOLUTE_MIN(min_rr_ratio·caller rr_ratio)
+    # 과 별개 축 = candidate persisted scenario_target 으로 산출한 sleeve-aware 게이트.
+    # env MIN_RR_DAY/MIN_RR_SWING(양수 (0, 20) — 0/음수=모든 진입 차단이거나 무력, >=20=사실상 무제한).
+    min_rr_day: float = 2.0
+    min_rr_swing: float = 3.0
 
     def __post_init__(self) -> None:
         # FAIL-CLOSED on a misconfigured gross cap. ``get_float`` accepts ``float('nan')`` /
@@ -128,6 +136,16 @@ class RiskParams:
             if not (math.isfinite(_val) and 0.0 < _val < 0.5):
                 raise ValueError(
                     f"RiskParams.{_name} must be a finite fraction in (0, 0.5), got {_val!r}"
+                )
+        # T-3: sleeve 최소 R:R 은 (0, 20) — 0/음수면 무력(모든 target 통과)이거나 kill, >=20 이면 사실상
+        # 무제한(달성 불가)이라 boot fail-loud(max_stop_pct 규약 동형).
+        for _name, _val in (
+            ("min_rr_day", self.min_rr_day),
+            ("min_rr_swing", self.min_rr_swing),
+        ):
+            if not (math.isfinite(_val) and 0.0 < _val < 20.0):
+                raise ValueError(
+                    f"RiskParams.{_name} must be a finite number in (0, 20), got {_val!r}"
                 )
 
     # Soft penalty thresholds
@@ -209,6 +227,7 @@ class RiskEngine:
             self._chk_proposal_valid,
             self._chk_stop_loss,
             self._chk_stop_width,
+            self._chk_min_rr,
             self._chk_duplicate,
             self._chk_max_positions,
             self._chk_gross_exposure,
@@ -309,6 +328,34 @@ class RiskEngine:
                 (
                     f"stop width {stop_pct * 100:.2f}% > max "
                     f"{cap * 100:.2f}% (style={c.style or 'DAY-default'})"
+                ),
+            )
+        return None
+
+    def _chk_min_rr(
+        self, c: RiskContext, _p: PortfolioState, _r: float | None
+    ) -> tuple | None:
+        # T-3: scenario_target 기반 sleeve 최소 R:R 미달 시 진입 REJECT. 판정식은 shadow 와 공통
+        # (portfolio_gates.rr_too_low). target=None(트레일 모드)·무효 stop/target 은 면제(fail-open).
+        # _chk_stop_loss·_chk_stop_width 가 이미 stop 유효성을 선행 검증. target 은 candidate 가 확정한
+        # proposed_target 그대로(재계산 금지·결정론).
+        if rr_too_low(
+            c.proposed_price,
+            c.proposed_stop_loss,
+            c.proposed_target,
+            style=c.style,
+            min_rr_day=self._p.min_rr_day,
+            min_rr_swing=self._p.min_rr_swing,
+        ):
+            cap = self._p.min_rr_swing if c.style == "SWING" else self._p.min_rr_day
+            rr = (c.proposed_target - c.proposed_price) / (
+                c.proposed_price - c.proposed_stop_loss
+            )
+            return (
+                HardBlockCode.RR_TOO_LOW,
+                (
+                    f"R:R {rr:.2f} < min {cap:.2f} "
+                    f"(style={c.style or 'DAY-default'}, target={c.proposed_target})"
                 ),
             )
         return None

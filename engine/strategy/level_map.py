@@ -1,0 +1,210 @@
+"""LevelMap — 멀티TF confluence 레벨 존 병합기 (S0D Phase1 L-6).
+
+종목 하나의 확정 레벨 스칼라들(주봉/일봉 구조/거래량 프로파일/이평/패턴/피보/intraday)을 하나의
+멀티TF 레벨 존 맵으로 병합한다. research/03 §7(confluence 스코어링) 스펙:
+
+  strength = Σ over member levels [ source_weight(=TF 가중) ]  +  diversity_bonus(고유 소스계열 수)
+
+각 소스의 TF 가중치·병합 톨러런스·다양성 보너스는 **문헌 prior**(§7 Step3 권장 초기값)이며 전부
+``LevelMapParams`` 로 노출 → 로더 경계(order_loop main)에서 env(LEVELMAP_*) 주입·shadow forward 보정
+(prior-first SOP·원칙 G). 하드코딩 단정 아님.
+
+순수·결정론(입력 정렬 후 greedy 클러스터·dict 순서 무관)·look-ahead 무관(입력이 이미 확정 레벨)·
+honest(수집 레벨 0개 → 빈 zone 리스트). ``limit_up_price`` 는 zone 이 아니라 hard ceiling 별도 반환
+(KR ±30% 하드 천장 — 클램프 의미 보존, limit_up.py 정합).
+
+재사용 판단: ``engine.signals.specialists.level_confluence.compute_level_confluence`` 는 flat ``Sequence
+[float]`` 만 받아 source/weight 메타를 못 실어 나른다(strength = Σ source_weight x diversity 계산 불가).
+시그니처가 맞지 않아 동형 클러스터 primitive(첫값+tol greedy·transitive-drift 차단)만 같은 규율로
+재현하고, 소스 태그·가중을 함께 운반하는 전용 병합기로 신설한다.
+
+의존 방향: engine/strategy → engine/shared 만(candidate_schema.KeyLevels). 상위 레이어 import 금지.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from engine.shared.contracts.candidate_schema import KeyLevels
+
+# ── 소스 → TF 가중 prior (research/03 §7 Step3 권장 초기값) ────────────────────────────────────
+# 문헌 tf_weight{W:3.0, D:2.0, 60m:1.3, 30m:1.0, 5m:0.7} + source_weight 를 V3 KeyLevels 필드로 사상.
+# 주봉 = W(3.0)·일봉 구조/거래량 프로파일 = D(2.0)·이평/패턴 = 동적/투영(1.5)·피보 = 보조(1.0)·
+# intraday(전고저/ORB/VWAP) = 당일(1.0). 각 값은 prior 이며 shadow forward 로 어느 소스가 실제
+# 반응 예측력이 있는지 측정·보정한다(§7 ④c·원칙 G). 하드코딩 단정 금지.
+_DEFAULT_WEIGHT_WEEKLY = 3.0        # LEVELMAP_W_WEEKLY   — 주봉 스윙 지지/저항(§7 W:3.0)
+_DEFAULT_WEIGHT_DAILY_STRUCT = 2.0  # LEVELMAP_W_DAILY    — 일봉 구조 지지/저항·confluence zone(§7 D:2.0)
+_DEFAULT_WEIGHT_VOLUME = 2.0        # LEVELMAP_W_VOLUME   — 거래량 프로파일(VP POC/VAH/VAL·매물대, 일봉 질량)
+_DEFAULT_WEIGHT_MA = 1.5           # LEVELMAP_W_MA       — 이평 지지/저항(동적 레벨·§7 [상충] 단독 아님·가점)
+_DEFAULT_WEIGHT_PATTERN = 1.5       # LEVELMAP_W_PATTERN  — 패턴 measured-move 목표(투영 레벨)
+_DEFAULT_WEIGHT_FIB = 1.0          # LEVELMAP_W_FIB      — 피보나치 되돌림/확장(§7 보조·단독 사용 약함)
+_DEFAULT_WEIGHT_INTRADAY = 1.0     # LEVELMAP_W_INTRADAY — 전고저/ORB/VWAP(당일 intraday 레벨)
+
+_DEFAULT_MERGE_ATR = 0.5           # LEVELMAP_MERGE_ATR — 존 병합 톨러런스(§7 Step2 "half an ATR" 합의)
+_DEFAULT_DIVERSITY_BONUS = 0.5      # LEVELMAP_DIVERSITY_BONUS — 소스계열 다양성 보너스 계수(§7 Step3 본질)
+
+
+@dataclass(frozen=True)
+class LevelMapParams:
+    """LevelMap 병합 파라미터(전부 prior·env LEVELMAP_* 노출·shadow forward 보정). 매직넘버 0."""
+
+    weight_weekly: float = _DEFAULT_WEIGHT_WEEKLY
+    weight_daily_struct: float = _DEFAULT_WEIGHT_DAILY_STRUCT
+    weight_volume: float = _DEFAULT_WEIGHT_VOLUME
+    weight_ma: float = _DEFAULT_WEIGHT_MA
+    weight_pattern: float = _DEFAULT_WEIGHT_PATTERN
+    weight_fib: float = _DEFAULT_WEIGHT_FIB
+    weight_intraday: float = _DEFAULT_WEIGHT_INTRADAY
+    merge_atr_mult: float = _DEFAULT_MERGE_ATR
+    # strength += diversity_bonus x (고유 소스계열 수 - 1). 계수 0.5·2계열이면 +0.5, 3계열 +1.0 …
+    # (§7 "3소스=strong, 5+=exceptional" 급증 방향. 선형 근사 — 정확한 비선형 곡선은 forward 보정).
+    diversity_bonus: float = _DEFAULT_DIVERSITY_BONUS
+
+
+@dataclass(frozen=True)
+class RawLevel:
+    """수집된 원시 레벨 하나 = (가격, 소스명, 소스계열, TF 가중). 소스계열 = 다양성 카운트 단위."""
+
+    price: float
+    source: str
+    family: str
+    weight: float
+
+
+@dataclass(frozen=True)
+class LevelZone:
+    """병합된 레벨 존. 구성 레벨의 lo/hi·가중평균 center·strength·소스 튜플·price 대비 side."""
+
+    lo: float
+    hi: float
+    center: float
+    strength: float
+    sources: tuple[str, ...]
+    side: str  # "above" | "below" | "at" (현재가 대비 존 위치)
+
+
+@dataclass(frozen=True)
+class LevelMap:
+    """멀티TF 레벨 존 맵. zones = strength 내림차순(동률 center 오름차순·결정론). hard_ceiling =
+    limit_up_price(KR 하드 천장·zone 아님·클램프 소비). 수집 0개면 zones=()·hard_ceiling 은 유효 시 유지."""
+
+    zones: tuple[LevelZone, ...] = ()
+    hard_ceiling: float | None = None
+
+
+def _finite_pos(x: float | None) -> bool:
+    return (
+        x is not None
+        and isinstance(x, (int, float))
+        and not isinstance(x, bool)
+        and math.isfinite(x)
+        and x > 0
+    )
+
+
+# 수집 사상: KeyLevels 속성명 → (소스계열, 가중 선택자). 소스계열이 diversity 카운트 단위(같은 계열의
+# 여러 레벨은 다양성 1로 침) — weekly/daily_struct/volume/ma/pattern/fib/intraday. 각 속성 optional·
+# _finite_pos 통과분만 수집(honest 부분 방출). L-6 은 읽기만 — plain support/resistance 를 변경·방출 안 함.
+def _collect(kl: KeyLevels, p: LevelMapParams) -> list[RawLevel]:
+    # (속성명, 소스계열, 가중) — 순서는 결정론에 무관(최종 정렬은 price 로 한다).
+    spec: tuple[tuple[str, str, float], ...] = (
+        ("weekly_support", "weekly", p.weight_weekly),
+        ("weekly_resistance", "weekly", p.weight_weekly),
+        ("support", "daily_struct", p.weight_daily_struct),
+        ("resistance", "daily_struct", p.weight_daily_struct),
+        ("support_zone_lo", "daily_struct", p.weight_daily_struct),
+        ("support_zone_hi", "daily_struct", p.weight_daily_struct),
+        ("resistance_zone_lo", "daily_struct", p.weight_daily_struct),
+        ("resistance_zone_hi", "daily_struct", p.weight_daily_struct),
+        ("vp_poc", "volume", p.weight_volume),
+        ("vp_vah", "volume", p.weight_volume),
+        ("vp_val", "volume", p.weight_volume),
+        ("supply_zone_lo", "volume", p.weight_volume),
+        ("supply_zone_hi", "volume", p.weight_volume),
+        ("ma_support", "ma", p.weight_ma),
+        ("ma_resistance", "ma", p.weight_ma),
+        ("pattern_target", "pattern", p.weight_pattern),
+        ("fib_support", "fib", p.weight_fib),
+        ("fib_resistance", "fib", p.weight_fib),
+        ("prior_high", "intraday", p.weight_intraday),
+        ("prior_low", "intraday", p.weight_intraday),
+        ("orb_high", "intraday", p.weight_intraday),
+        ("orb_low", "intraday", p.weight_intraday),
+        ("vwap", "intraday", p.weight_intraday),
+    )
+    out: list[RawLevel] = []
+    for name, family, weight in spec:
+        val = getattr(kl, name, None)
+        if _finite_pos(val):
+            out.append(RawLevel(price=float(val), source=name, family=family, weight=weight))
+    return out
+
+
+def _side(lo: float, hi: float, price: float) -> str:
+    """존 전체가 price 아래(below)·위(above)·걸침(at). 판정은 존 전체 기준(straddle = at·level_confluence
+    동형). price 비유한/<=0 이면 판정 불가 → 'at'(중립·소비측이 side 로 필터하지 않게 보수)."""
+    if not _finite_pos(price):
+        return "at"
+    if hi < price:
+        return "below"
+    if lo > price:
+        return "above"
+    return "at"
+
+
+def build_level_map(
+    kl: KeyLevels,
+    *,
+    price: float,
+    daily_atr: float,
+    params: LevelMapParams | None = None,
+) -> LevelMap:
+    """확정 레벨 스칼라들 → 멀티TF confluence 존 맵(순수·결정론·honest).
+
+    수집(``_collect``): 주봉/일봉 구조/거래량 프로파일/이평/패턴/피보/intraday 각 KeyLevels 속성을
+    소스계열·TF 가중과 함께 수집(finite>0 만). 병합: price 정렬 후 greedy 클러스터(간격 <= merge_atr_mult
+    x daily_atr·첫값 기준 transitive-drift 차단). 존 strength = Σ member weight + diversity_bonus x
+    (고유 소스계열 수 - 1). center = 가중평균(Σ pricexweight / Σ weight). side = 현재가 대비 존 위치.
+
+    ``daily_atr`` 비유한/<=0 → tol 0(정확히 같은 값만 병합·과병합 회피·level_confluence 동형).
+    수집 0개 → zones=()(honest 빈 맵). ``limit_up_price`` 는 zone 아닌 hard_ceiling 으로 분리 반환.
+    """
+    p = params or LevelMapParams()
+    raws = _collect(kl, p)
+    hard_ceiling = float(kl.limit_up_price) if _finite_pos(kl.limit_up_price) else None
+    if not raws:
+        return LevelMap(zones=(), hard_ceiling=hard_ceiling)
+
+    # 결정론: price 정렬(동가는 소스명으로 안정 tie-break — dict/입력 순서 무관).
+    raws.sort(key=lambda r: (r.price, r.source))
+    tol = daily_atr * p.merge_atr_mult if _finite_pos(daily_atr) else 0.0
+
+    # greedy 클러스터: 다음 레벨이 현 클러스터 첫값(최저) + tol 이내면 같은 zone(transitive-drift 차단·
+    # level_confluence MINOR 선례 — 직전 최고 기준이면 chain 으로 zone 폭이 >2xtol 로 부풀어 count 오염).
+    clusters: list[list[RawLevel]] = [[raws[0]]]
+    for r in raws[1:]:
+        if r.price - clusters[-1][0].price <= tol:
+            clusters[-1].append(r)
+        else:
+            clusters.append([r])
+
+    zones: list[LevelZone] = []
+    for c in clusters:
+        prices = [m.price for m in c]
+        lo, hi = prices[0], prices[-1]  # 정렬됨(첫=최저·끝=최고)
+        wsum = math.fsum(m.weight for m in c)
+        center = math.fsum(m.price * m.weight for m in c) / wsum if wsum > 0 else lo
+        families = {m.family for m in c}
+        diversity = p.diversity_bonus * (len(families) - 1)
+        strength = wsum + diversity
+        sources = tuple(m.source for m in c)  # 정렬 순서(price·source) 유지 = 결정론
+        zones.append(
+            LevelZone(
+                lo=lo, hi=hi, center=center, strength=strength,
+                sources=sources, side=_side(lo, hi, price),
+            )
+        )
+
+    # strength 내림차순·동률은 center 오름차순(결정론·level_confluence 정렬 규약 동형).
+    zones.sort(key=lambda z: (-z.strength, z.center))
+    return LevelMap(zones=tuple(zones), hard_ceiling=hard_ceiling)
