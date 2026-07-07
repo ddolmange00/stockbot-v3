@@ -263,7 +263,8 @@ class PositionManager:
         # 7. nothing fired. LOWEST precedence: M-7 time-stop (dead money). Evaluated only here so a
         # stop/giveback/TP/trail always preempts it. compute_time_stop is the pure SSOT decider and
         # applies its OWN gates (INITIAL_RISK only, MFE-gated, None-contract on unwired bars_held) so
-        # the shadow (bars_held wired) and live (bars_held=None → HOLD) paths share ONE judgment. mfe_r
+        # BOTH callers (shadow ShadowPosition + live LoopLedger.seen_trading_dates) share ONE judgment;
+        # a caller that passes bars_held=None (metadata unavailable this tick) legitimately HOLDs. mfe_r
         # = current-tick-inclusive high-water excursion in R (matches time_stop.py:32 caller contract);
         # gated on new_high > entry so a never-moved position feeds mfe_r=0 (dead money), never negative.
         if ctx.bars_held is not None:

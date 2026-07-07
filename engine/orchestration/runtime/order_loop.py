@@ -359,6 +359,9 @@ class BootResult:
     peak_equity_krw: float = 0.0  # restored durable cumulative-DD high-water mark (A3)
     session_anchor_equity_krw: float = 0.0  # R3-s2 L1: restored durable daily-loss denominator anchor
     session_anchor_date: str = ""            # the trading date the anchor belongs to (new day re-freezes)
+    # M-7 time-stop: restored per-symbol seen-session sets (bars_held survives a restart). Empty for a
+    # pre-slice store (backward-compat) -> the loop re-accumulates from the first priced tick.
+    seen_trading_dates: dict[str, set[str]] = field(default_factory=dict)
 
     def redacted(self) -> dict[str, object]:
         return {
@@ -374,6 +377,7 @@ class BootResult:
             "peak_equity_krw": self.peak_equity_krw,
             "session_anchor_equity_krw": self.session_anchor_equity_krw,
             "session_anchor_date": self.session_anchor_date,
+            "seen_trading_dates": {s: sorted(d) for s, d in self.seen_trading_dates.items()},
             "plan": self.plan.to_dict(),
         }
 
@@ -617,6 +621,7 @@ def boot_rehydrate_or_halt(
         peak_equity_krw=state.peak_equity_krw,
         session_anchor_equity_krw=state.session_anchor_equity_krw,
         session_anchor_date=state.session_anchor_date,
+        seen_trading_dates=state.seen_trading_dates,  # M-7: restore durable seen-session sets
     )
 
 
@@ -702,6 +707,13 @@ class LoopLedger:
     # S0D-D1: 선제 손절 상태(per-symbol·per-tick 전이). ledger 전용(재시작 시 conservative 재축적 —
     # shadow 는 D7 영속이나 live 는 ledger transient·양쪽 안전). 청산 시 정리(prune 경로).
     anticipatory: dict[str, AnticipatoryState] = field(default_factory=dict)
+    # M-7 time-stop(live 배선 s1): per-symbol 관측된 서로 다른 KR trading_date 집합. priced manage 틱마다
+    # 그 날의 date add → bars_held = len(seen)-1(진입일=bar 0) → ManageContext.bars_held 로 전달(shadow
+    # ShadowPosition.seen_trading_dates 와 판정 동형·같은 market_trading_date SSOT). anticipatory 와 달리
+    # **durable 영속**(RuntimeState round-trip): shadow D7 과 동형으로 재시작이 세션 카운트를 리셋하지
+    # 않는다 — 진입 후 어느 날 관측됐는지의 진실은 durable 기록뿐이라 캘린더 소급 재구축은 look-ahead 위험.
+    # 구 state(필드 부재) 복원 = 빈 dict → 첫 priced 틱부터 재축적(honest). 청산 시 정리(prune 경로).
+    seen_trading_dates: dict[str, set[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1012,6 +1024,7 @@ def _manage_position(
     sell_qty_at_submit: int,
     has_working_sell: bool,
     has_working_buy: bool = False,
+    bars_held: int | None = None,
     alert: Callable[[str], None] | None = None,
 ) -> tuple[ManageEvalRow, ExitSubmissionRow | None]:
     """Run the synthetic stop for ONE managed position on a PRICED tick and ACT on the verdict.
@@ -1042,8 +1055,11 @@ def _manage_position(
     PARTIAL_EXIT the stop-raise / state-advance are deferred too, so the position stays INITIAL_RISK
     and keeps growing. The caller re-fires a CRITICAL alert on a cadence while a stop is deferred.
     """
+    # M-7 time-stop(live 배선 s1): bars_held = 진입 후 관측된 완료 KR 세션 수(caller 가 seen_trading_dates
+    # 로 산출·shadow 와 동형). None = 미배선/구 호출부 → compute_time_stop 이 REASON_NO_HOLDING_DATA HOLD
+    # (유령 청산 없음). manage() 는 mfe_r 을 Position(high_water/entry/R)에서 자체 산출.
     result = rt.position_manager.manage(
-        position, ManageContext(last_price=snapshot.price, data_ok=True)
+        position, ManageContext(last_price=snapshot.price, data_ok=True, bars_held=bars_held)
     )
     would_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
     eval_row = ManageEvalRow(
@@ -2819,10 +2835,20 @@ def _tick_protect(
             ledger.last_price[symbol] = snap.price
             ledger.staleness[symbol] = 0
             ledger.alerted_stale.discard(symbol)  # feed recovered -> re-arm the DATA_STALE alert
+            # M-7 time-stop(live 배선 s1): 이 priced 관측의 KR trading_date 를 세션 집합에 add → bars_held
+            # = 완료 세션 수(진입일=bar 0). shadow_lifecycle 의 finite 브랜치와 동형(같은 market_trading_date
+            # SSOT·look-ahead-free: 과거·현재 관측만). now 미주입(구 호출부/단일틱 테스트)이면 bars_held=None
+            # → compute_time_stop 이 REASON_NO_HOLDING_DATA HOLD(구 거동 byte-불변). live 는 priced 만 이
+            # 브랜치에 오므로(unpriced 는 _stale_protection) shadow 의 non-finite→None 분기는 여기 불필요.
+            bars_held: int | None = None
+            if now is not None:
+                seen = ledger.seen_trading_dates.setdefault(symbol, set())
+                seen.add(market_trading_date("KR", now))
+                bars_held = len(seen) - 1
             eval_row, exit_sub = _manage_position(
                 runtime, rt, managed, position, snap,
                 sell_qty_at_submit=attributable, has_working_sell=has_ws,
-                has_working_buy=has_wb, alert=alert,
+                has_working_buy=has_wb, bars_held=bars_held, alert=alert,
             )
             # S0D-D1: 선제 손절 — manage 가 청산 안 함(exit_sub None=HOLD/TRAIL) ∧ working SELL/BUY 없음
             # ∧ 구조 레벨 있음. band(stop < price < structure_lo)에서 구조 붕괴 확정 시 스톱 前 청산.
@@ -2939,6 +2965,10 @@ def _tick_protect(
     # S0D-D1: 선제 손절 상태도 managed 아닌 심볼은 prune(청산/재진입 시 stale streak 상속 방지·staleness 동형).
     for symbol in [s for s in ledger.anticipatory if s not in managed]:
         del ledger.anticipatory[symbol]
+    # M-7 time-stop: 관측 세션 집합도 managed 아닌 심볼은 prune(청산/재진입 시 stale 세션 카운트 상속 방지 —
+    # 재진입은 새 trade 라 bars_held 0 부터 재시작해야 한다; anticipatory·staleness 와 동형 backstop).
+    for symbol in [s for s in ledger.seen_trading_dates if s not in managed]:
+        del ledger.seen_trading_dates[symbol]
 
     # flow/10 SINK (가산·fail-soft): manage 확정 후 STOP_MOVED/EXIT_SIGNAL emit + 청산 사유 스탬프.
     # 주문/체결 경로 무변경(manage_evals/exit_submissions/managed READ-only). 실패가 틱을 죽이지 않게 격리.
@@ -3643,6 +3673,9 @@ def run_order_loop(
         # v3-safety F1: session_anchor_live 는 기본 True(확정) — 복원된 앵커는 재동결되지 않는다.
         session_anchor_equity_krw=boot.session_anchor_equity_krw,
         session_anchor_date=boot.session_anchor_date,
+        # M-7 time-stop: restore per-symbol seen-session sets so bars_held survives a restart. Copy
+        # each set (the ledger mutates it per tick; never alias the frozen boot snapshot).
+        seen_trading_dates={s: set(d) for s, d in boot.seen_trading_dates.items()},
     )
     # flow/10 학습루프 sink: TradeEvent 를 partition.log_dir/trade_events-<date>.jsonl 로 흘린다(alerts.jsonl·
     # risk_score.jsonl 형제 위치). 가산 관측 — 주문/체결/realized 경로 무변경(order_tick 이 fail-soft 호출).
@@ -3800,6 +3833,9 @@ def run_order_loop(
                     # R3-s2 L1: persist the daily-loss denominator anchor + its date each tick.
                     session_anchor_equity_krw=ledger.session_anchor_equity_krw,
                     session_anchor_date=ledger.session_anchor_date,
+                    # M-7 time-stop: persist per-symbol seen-session sets each tick (restart preserves
+                    # bars_held — a same-day/overnight restart no longer resets the stall horizon).
+                    seen_trading_dates=ledger.seen_trading_dates,
                 )
             )
         except OSError as exc:
@@ -4284,8 +4320,9 @@ def main(argv: list[str] | None = None) -> None:
         # 스윙 추적 데이터 배관 필요 → 데이터-게이트 잔여(M-8/후속 귀속·이번 미구현).
         arm_r=settings.get_float("ARM_R", _mp_def.arm_r),
         lock_r=settings.get_float("LOCK_R", _mp_def.lock_r),
-        # M-3 giveback / M-7 time-stop(observe/shadow 와 SAME env·단일소스). live 는 bars_held 미배선이라
-        # time_stop 은 관측 데이터 부재 → HOLD(구조적으로 발화 안 함); env 는 shadow 판정과 파라미터 공유.
+        # M-3 giveback / M-7 time-stop(observe/shadow 와 SAME env·단일소스·shadow 판정과 파라미터 공유).
+        # live 배선 s1: bars_held 는 _tick_protect 이 priced 틱마다 LoopLedger.seen_trading_dates 로 산출해
+        # 배선(shadow 와 동형) → live 도 time_stop 발화 가능(구 "미배선→HOLD" 서술은 이 슬라이스로 해소).
         giveback_arm_r=settings.get_float("GIVEBACK_ARM_R", _mp_def.giveback_arm_r),
         giveback_frac=settings.get_float("GIVEBACK_FRAC", _mp_def.giveback_frac),
         time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", _mp_def.time_stop_stall_bars),
