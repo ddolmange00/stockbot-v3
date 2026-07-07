@@ -57,6 +57,7 @@ def _ctx(
     rsi_14: float | None = None,
     is_mtf_aligned: bool | None = True,
     sector_score: float | None = 70.0,
+    style: str | None = None,
 ) -> RiskContext:
     return RiskContext(
         symbol=symbol,
@@ -69,6 +70,7 @@ def _ctx(
         rsi_14=rsi_14,
         is_mtf_aligned=is_mtf_aligned,
         sector_score=sector_score,
+        style=style,
     )
 
 
@@ -335,7 +337,9 @@ def test_gross_exposure_custom_cap_blocks_below_100():
     # A tighter env cap (50%) blocks a 60% projected gross that the default 100% would allow.
     engine = RiskEngine(RiskParams(max_gross_exposure_pct=50.0))
     result = engine.evaluate(
-        _ctx(proposed_price=600_000.0, proposed_qty=10),  # proposed 6M / 10M = 60%
+        # P0-4: default stop(68000) 는 600000 대비 88% 폭 → STOP_TOO_WIDE 가 gross 前 발화하므로
+        # gross 검사를 실제로 도달시키려 realistic 폭(1.67% < DAY 3%) 스톱을 준다.
+        _ctx(proposed_price=600_000.0, proposed_stop_loss=590_000.0, proposed_qty=10),  # 6M / 10M = 60%
         _portfolio(account_equity=10_000_000.0),
     )
     assert result.hard_block == HardBlockCode.GROSS_EXPOSURE_EXCEEDED
@@ -383,7 +387,7 @@ def test_portfolio_heat_exact_limit_blocks():
     # committed open-risk 55만 + 이번 제안 리스크 5만 = 60만 / 1000만 = 6.0% == 한계 → 차단(>=).
     # 제안: entry 70000, stop 65000 (R 5000) * qty 10 = 50,000 리스크.
     result = ENGINE.evaluate(
-        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10, style="SWING"),  # 7.14% = SWING 폭(P0-4 DAY 상한 회피·heat 검사 도달)
         _portfolio(account_equity=10_000_000.0, open_risk_krw=550_000.0),
     )
     assert result.hard_block == HardBlockCode.PORTFOLIO_HEAT
@@ -392,7 +396,7 @@ def test_portfolio_heat_exact_limit_blocks():
 def test_portfolio_heat_exceeded_blocks():
     # committed 60만 + 제안 5만 = 65만 / 1000만 = 6.5% > 6% → 차단.
     result = ENGINE.evaluate(
-        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10, style="SWING"),  # 7.14% = SWING 폭(P0-4 DAY 상한 회피·heat 검사 도달)
         _portfolio(account_equity=10_000_000.0, open_risk_krw=600_000.0),
     )
     assert result.hard_block == HardBlockCode.PORTFOLIO_HEAT
@@ -401,7 +405,7 @@ def test_portfolio_heat_exceeded_blocks():
 def test_portfolio_heat_below_limit_allows():
     # committed 50만 + 제안 5만 = 55만 / 1000만 = 5.5% < 6% → 통과.
     result = ENGINE.evaluate(
-        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10, style="SWING"),  # 7.14% = SWING 폭(P0-4 DAY 상한 회피·heat 검사 도달)
         _portfolio(account_equity=10_000_000.0, open_risk_krw=500_000.0),
     )
     assert result.hard_block is None
@@ -412,7 +416,7 @@ def test_portfolio_heat_backcompat_default_open_risk_zero():
     # 하위호환 축: open_risk_krw default 0.0 이면 정상 1R 사이징(제안 리스크만)은 heat 6% 아래라 무차단.
     # 제안 리스크 5만 / 1000만 = 0.5% << 6%.
     result = ENGINE.evaluate(
-        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10, style="SWING"),  # 7.14% = SWING 폭(P0-4 DAY 상한 회피·heat 검사 도달)
         _portfolio(account_equity=10_000_000.0),  # open_risk_krw 미지정 → 0.0
     )
     assert result.hard_block is None
@@ -422,7 +426,7 @@ def test_portfolio_heat_custom_env_cap_blocks_tighter():
     # 더 좁은 env 캡(3%)은 default 6% 이면 통과할 4% heat 를 차단.
     engine = RiskEngine(RiskParams(portfolio_heat_limit_pct=3.0))
     result = engine.evaluate(
-        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10),  # 5만 리스크
+        _ctx(proposed_price=70_000.0, proposed_stop_loss=65_000.0, proposed_qty=10, style="SWING"),  # 7.14% = SWING 폭(P0-4 DAY 상한 회피·heat 검사 도달)  # 5만 리스크
         _portfolio(account_equity=10_000_000.0, open_risk_krw=350_000.0),  # 40만 총 = 4%
     )
     assert result.hard_block == HardBlockCode.PORTFOLIO_HEAT

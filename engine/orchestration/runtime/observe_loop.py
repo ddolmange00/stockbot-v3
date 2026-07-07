@@ -1783,8 +1783,10 @@ def main(argv: list[str] | None = None) -> None:
         zone_stop_buffer_atr=settings.get_float(
             "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
         ),
-        # S0D-D0: 구조 스톱 버퍼 (order_loop/observe SAME env·단일소스).
-        structure_buffer_atr=settings.get_float("STRUCTURE_BUFFER_ATR", _sz_def.structure_buffer_atr),
+        # S0D-D0/P0-2: 구조 스톱 버퍼 (order_loop/observe SAME env·단일소스·env STOP_BUFFER_ATR).
+        structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", _sz_def.structure_buffer_atr),
+        # S0D Phase0 P0-3: 구조 스톱 최소거리 floor (order_loop/observe SAME env·env STOP_MIN_ATR).
+        stop_min_atr=settings.get_float("STOP_MIN_ATR", _sz_def.stop_min_atr),
     )
     shadow_book = ShadowBook(
         runtime.partition.log_dir,  # <root>/counterfactual/ — disjoint from paper (firewall)
@@ -1824,6 +1826,9 @@ def main(argv: list[str] | None = None) -> None:
         portfolio_heat_limit_pct=settings.get_float(
             "RISK_PORTFOLIO_HEAT_LIMIT_PCT", RiskParams().portfolio_heat_limit_pct
         ),
+        # S0D Phase0 P0-4: 손절폭 상한 미러 — order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING).
+        max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", RiskParams().max_stop_pct_day),
+        max_stop_pct_swing=settings.get_float("MAX_STOP_PCT_SWING", RiskParams().max_stop_pct_swing),
         # S01-Q2: 단타 전략 장마감 강제청산 컷오프(EOD_FLATTEN_HHMM·기본 15:19). order_loop 과 SAME env.
         eod_flatten_params=parse_eod_flatten_params(settings.get("EOD_FLATTEN_HHMM")),
         # S0D-D1: 선제 손절 게이트(구조 붕괴 확정 시 스톱 前 청산). order_loop 과 SAME env.
@@ -1832,12 +1837,12 @@ def main(argv: list[str] | None = None) -> None:
             confirm_polls=settings.get_int("ANTICIPATORY_CONFIRM_POLLS", AnticipatoryParams().confirm_polls),
             rvol_min=settings.get_float("ANTICIPATORY_RVOL_MIN", AnticipatoryParams().rvol_min),
         ),
-        # S0D-D3: 사다리 배분(TRANCHE_SPLIT 60/40·비증가)·앞당김 rvol·구조 버퍼(STRUCTURE_BUFFER_ATR
+        # S0D-D3/P0-2: 사다리 배분(TRANCHE_SPLIT 60/40·비증가)·앞당김 rvol·구조 버퍼(STOP_BUFFER_ATR
         # SAME env — sizing 과 단일소스). 사다리는 sizing_params 주입(=nominal equity) 시만 조립됨.
         ladder_params=LadderParams(
             weights=parse_tranche_split(settings.get("TRANCHE_SPLIT")),
             structure_buffer_atr=settings.get_float(
-                "STRUCTURE_BUFFER_ATR", _sz_def.structure_buffer_atr
+                "STOP_BUFFER_ATR", _sz_def.structure_buffer_atr
             ),
             early_rvol_min=settings.get_float(
                 "EARLY_TRANCHE_RVOL_MIN", LadderParams().early_rvol_min

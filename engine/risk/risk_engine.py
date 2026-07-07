@@ -28,6 +28,7 @@ from engine.risk.portfolio_gates import (
     gross_exposure_breached,
     max_positions_reached,
     portfolio_heat_breached,
+    stop_width_breached,
 )
 from engine.shared.utils.logging import get_logger
 
@@ -59,6 +60,12 @@ class RiskParams:
     # 감수하는 최대 손실을 6R(=equity 6%)로 bound. max_gross_exposure(notional)·max_positions(개수)와 보완:
     # 손절폭이 넓은 다수 포지션이 개수·notional 한도 아래에서도 총-R 을 과소모하는 것을 막는다(env 조정).
     portfolio_heat_limit_pct: float = 6.0
+    # S0D Phase0 P0-4(2026-07-07): 손절폭 상한(진입가 대비 fraction). 최종 stop 이 이 비율보다 넓으면
+    # STOP_TOO_WIDE 로 진입 REJECT(구조 레벨 부재 시 tier-ATR 폴백이 22~44% 과대 stop 을 내던 것을 차단
+    # — 그런 셋업은 R 임계 도달 불가라 버린다). sleeve 축 = candidate.style(DAY/SWING). 문헌 prior:
+    # DAY 3%(단타 타이트)·SWING 8%(변동 여유). env MAX_STOP_PCT_DAY/MAX_STOP_PCT_SWING(fraction 0..0.5).
+    max_stop_pct_day: float = 0.03
+    max_stop_pct_swing: float = 0.08
 
     def __post_init__(self) -> None:
         # FAIL-CLOSED on a misconfigured gross cap. ``get_float`` accepts ``float('nan')`` /
@@ -112,6 +119,16 @@ class RiskParams:
             raise ValueError(
                 f"RiskParams.max_positions must be a finite number >= 1, got {self.max_positions!r}"
             )
+        # P0-4: 손절폭 상한은 (0, 0.5) fraction — 0/음수/비유한이면 모든 진입 차단(kill)이거나 침묵
+        # 무력(fail-open)이고, >=0.5 면 사실상 무제한(50% 손절폭 = 상한 의미 소실) → boot fail-loud.
+        for _name, _val in (
+            ("max_stop_pct_day", self.max_stop_pct_day),
+            ("max_stop_pct_swing", self.max_stop_pct_swing),
+        ):
+            if not (math.isfinite(_val) and 0.0 < _val < 0.5):
+                raise ValueError(
+                    f"RiskParams.{_name} must be a finite fraction in (0, 0.5), got {_val!r}"
+                )
 
     # Soft penalty thresholds
     rsi_overbought: float = 70.0
@@ -191,6 +208,7 @@ class RiskEngine:
             self._chk_equity_source_stale,
             self._chk_proposal_valid,
             self._chk_stop_loss,
+            self._chk_stop_width,
             self._chk_duplicate,
             self._chk_max_positions,
             self._chk_gross_exposure,
@@ -268,6 +286,30 @@ class RiskEngine:
             return (
                 HardBlockCode.MISSING_STOP_LOSS,
                 f"stop_loss {c.proposed_stop_loss} >= entry price {c.proposed_price}",
+            )
+        return None
+
+    def _chk_stop_width(
+        self, c: RiskContext, _p: PortfolioState, _r: float | None
+    ) -> tuple | None:
+        # P0-4: 최종 손절폭(entry 대비)이 sleeve 상한을 넘으면 진입 REJECT. 판정식은 shadow 와 공통
+        # (portfolio_gates.stop_width_breached). _chk_stop_loss 가 이미 None/>=entry 를 차단하므로 여기
+        # 도달 시 stop 은 유효(<entry). 상한은 candidate.style(DAY/SWING)이 고른다(None=DAY=보수).
+        if stop_width_breached(
+            c.proposed_price,
+            c.proposed_stop_loss,
+            style=c.style,
+            day_cap_frac=self._p.max_stop_pct_day,
+            swing_cap_frac=self._p.max_stop_pct_swing,
+        ):
+            cap = self._p.max_stop_pct_swing if c.style == "SWING" else self._p.max_stop_pct_day
+            stop_pct = (c.proposed_price - c.proposed_stop_loss) / c.proposed_price
+            return (
+                HardBlockCode.STOP_TOO_WIDE,
+                (
+                    f"stop width {stop_pct * 100:.2f}% > max "
+                    f"{cap * 100:.2f}% (style={c.style or 'DAY-default'})"
+                ),
             )
         return None
 

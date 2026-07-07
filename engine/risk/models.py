@@ -37,6 +37,9 @@ class HardBlockCode(StrEnum):
     # 차단. max_gross_exposure(notional 합계 cap)·max_positions(개수 cap)와 보완: 손절폭이 넓은 다수
     # 포지션이 개수·notional 한도 아래에서도 계좌 총-R 을 과다 소모하는 것을 L2 레벨에서 집행.
     PORTFOLIO_HEAT = "PORTFOLIO_HEAT"
+    # S0D Phase0 P0-4: 최종 손절폭(entry 대비)이 sleeve 상한(DAY 3%/SWING 8%)을 초과 — 진입 REJECT.
+    # 구조 레벨 부재 시 tier-ATR 폴백이 22~44% 과대 stop 을 내던 것을 차단(R 임계 미도달 셋업은 버림).
+    STOP_TOO_WIDE = "STOP_TOO_WIDE"
 
 
 class SoftPenaltyCode(StrEnum):
@@ -102,6 +105,10 @@ class RiskContext:
     is_mtf_aligned: bool | None         # multi-timeframe alignment confirmed / None = signal absent
     # None = sector feed 부재 → SECTOR_WEAK 페널티 미발화(honest-absent, 동일 계약).
     sector_score: float | None          # 0-100 / None = signal absent
+    # S0D Phase0 P0-4: sleeve 축(candidate.style·DAY/SWING·candidate_schema.STYLES) — 손절폭 상한
+    # (_chk_stop_width)이 DAY/SWING 별 cap 을 고른다. None/기타 = DAY 상한(더 타이트·보수). default None
+    # = 미배선/레거시 호출(하위호환) → DAY 상한 적용.
+    style: str | None = None
 
 
 @dataclass(frozen=True)

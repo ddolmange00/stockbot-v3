@@ -152,14 +152,15 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None,
 
 
 def _rt(tmp_path, *, holdings_box=None, price=72600.0, indicators=None, order_response=None,
-        vwap=None, live_equity: float | None = _EQUITY):
+        vwap=None, live_equity: float | None = _EQUITY, risk_params=None):
     box = holdings_box if holdings_box is not None else {"rows": []}
     http = httpx.Client(
         transport=_router(holdings_box=box, price=price, order_response=order_response, vwap=vwap,
                           live_equity=live_equity)
     )
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators())
+    rt = build_order_runtime(runtime, indicators=indicators or _StubIndicators(),
+                             risk_params=risk_params)
     return runtime, rt, box
 
 
@@ -972,8 +973,12 @@ def test_naive_expires_at_does_not_crash_order_tick(tmp_path):
 
 def test_tier_derived_from_market_cap_reaches_sizer(tmp_path):
     """audit 2026-06-10 M4: a 2000억(micro) candidate must be sized as micro (2.5xATR stop),
-    not the old hardcoded "large" (1.2xATR). atr=1000, price 72600 -> stop 72600-2500=70100."""
-    runtime, rt, _ = _rt(tmp_path)
+    not the old hardcoded "large" (1.2xATR). atr=1000, price 72600 -> stop 72600-2500=70100.
+
+    P0-4: micro 2.5xATR stop = 3.44% > DAY 3% 상한 → 이 tier-derivation 검증만 하려 손절폭 상한을
+    넓게(0.49) 연 runtime 사용(손절폭 게이트 자체는 test_order_loop_entry 별도 케이스에서 검증)."""
+    from engine.risk.risk_engine import RiskParams
+    runtime, rt, _ = _rt(tmp_path, risk_params=RiskParams(max_stop_pct_day=0.49))
     ledger = LoopLedger()
     cand = _candidate()
     cand = replace(cand, market_cap_krw=200_000_000_000.0)  # 2000억 -> micro

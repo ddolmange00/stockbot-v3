@@ -55,8 +55,14 @@ def _snap(symbol: str = "005930", *, price: float = 72000.0) -> PriceSnapshot:
 
 def _gated_book(tmp_path, **kw) -> ShadowBook:
     """sizer 주입 book — nominal equity 존재 → 게이트 활성. session_date 를 _NOW 의 trading date 로
-    고정(미지정 None 이면 첫 rotate 가 today 카운터를 스퓨리어스 리셋 — 프로덕션은 observe 가 항상 주입)."""
+    고정(미지정 None 이면 첫 rotate 가 today 카운터를 스퓨리어스 리셋 — 프로덕션은 observe 가 항상 주입).
+
+    P0-4: 이 suite 는 daily-loss/DD/gross/heat 게이트를 격리 검증한다. 픽스처(micro tier·atr=1000 →
+    stop 3.47%)는 손절폭 상한(DAY 3%)에 걸리므로, 그 게이트를 넓게(0.49) 열어 검사 대상 게이트만
+    발화하게 한다(손절폭 게이트 자체는 test_shadow_stop_width.py 가 별도 검증)."""
     kw.setdefault("session_date", market_trading_date("KR", _NOW))
+    kw.setdefault("max_stop_pct_day", 0.49)
+    kw.setdefault("max_stop_pct_swing", 0.49)
     return ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), **kw)
 
 

@@ -55,6 +55,7 @@ from engine.risk.portfolio_gates import (
     portfolio_heat_breached,
     risk_flag_blocked,
     stale_danger_zone,
+    stop_width_breached,
     unrealized_mark_krw,
 )
 from engine.risk.risk_engine import RiskParams
@@ -309,6 +310,8 @@ class ShadowBook:
         cumulative_drawdown_limit_pct: float | None = None,
         max_gross_exposure_pct: float | None = None,
         portfolio_heat_limit_pct: float | None = None,
+        max_stop_pct_day: float | None = None,
+        max_stop_pct_swing: float | None = None,
         eod_flatten_params: EodFlattenParams | None = None,
         anticipatory_params: AnticipatoryParams | None = None,
         ladder_params: LadderParams | None = None,
@@ -397,6 +400,14 @@ class ShadowBook:
             _rp.portfolio_heat_limit_pct
             if portfolio_heat_limit_pct is None else float(portfolio_heat_limit_pct)
         )
+        # S0D Phase0 P0-4 미러(RiskEngine._chk_stop_width): 손절폭 상한(sleeve 별 fraction). None=RiskParams
+        # default(단일 소스). observe main() 이 order_loop 과 SAME env(MAX_STOP_PCT_DAY/SWING) 주입.
+        self._max_stop_pct_day = (
+            _rp.max_stop_pct_day if max_stop_pct_day is None else float(max_stop_pct_day)
+        )
+        self._max_stop_pct_swing = (
+            _rp.max_stop_pct_swing if max_stop_pct_swing is None else float(max_stop_pct_swing)
+        )
         for _name, _val in (
             ("daily_loss_limit_pct", self._daily_loss_limit_pct),
             ("cumulative_drawdown_limit_pct", self._cumulative_drawdown_limit_pct),
@@ -405,6 +416,13 @@ class ShadowBook:
         ):
             if not (math.isfinite(_val) and _val > 0):
                 raise ValueError(f"{_name} must be finite > 0, got {_val!r}")
+        # 손절폭 상한은 (0, 0.5) fraction(RiskParams.__post_init__ 와 동일 규약).
+        for _name, _val in (
+            ("max_stop_pct_day", self._max_stop_pct_day),
+            ("max_stop_pct_swing", self._max_stop_pct_swing),
+        ):
+            if not (math.isfinite(_val) and 0.0 < _val < 0.5):
+                raise ValueError(f"{_name} must be finite in (0, 0.5), got {_val!r}")
         # book 자본 회계(게이트 분모): 닫힌 trade 의 D2 net 실현손익 누적. R4-b-1: 진입 게이트는 여기에
         # 보유분 미실현 mark(``_unrealized_mark_krw``·PRICED 포지션만)를 더해 판정(live ``_compute_mtm`` 미러) —
         # 이 누적기 자체는 realized-only(realized book), 미실현은 게이트 평가 시점 시가평가. D7 영속(재시작 생존).
@@ -446,6 +464,22 @@ class ShadowBook:
             (sp.last_seen_price, sp.position.entry_price, sp.position.qty_open)
             for sp in self.positions.values()
         )
+
+    def _stop_width_blocked(
+        self, entry_price: float, stop_price: float | None, style: str | None
+    ) -> str | None:
+        """S0D Phase0 P0-4 미러(RiskEngine._chk_stop_width): 손절폭 상한 초과 시 진입 REJECT 사유.
+
+        판정식은 order_loop RiskEngine 과 공통(``portfolio_gates.stop_width_breached``·단일 소스). sleeve
+        축 = candidate.style(DAY/SWING·None=DAY 보수). 미초과·판정불가면 None(진입 허용)."""
+        if stop_width_breached(
+            entry_price, stop_price, style=style,
+            day_cap_frac=self._max_stop_pct_day, swing_cap_frac=self._max_stop_pct_swing,
+        ):
+            cap = self._max_stop_pct_swing if style == "SWING" else self._max_stop_pct_day
+            stop_pct = (entry_price - stop_price) / entry_price
+            return f"stop_too_wide {stop_pct * 100:.2f}% > {cap * 100:.2f}% (style={style or 'DAY-default'})"
+        return None
 
     def _entry_risk_gate_blocked(
         self, entry_notional_krw: float, entry_risk_krw: float = 0.0
@@ -659,6 +693,12 @@ class ShadowBook:
         if resolved is None:
             return False
         stop, qty, stop_basis = resolved
+        # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러·_entry_risk_gate 前 순서 = RiskEngine 체인
+        # 순서). 결정가(arrival) 기준 stop_pct 가 sleeve 상한 초과면 진입 REJECT.
+        sw_blocked = self._stop_width_blocked(arrival, stop, candidate.style)
+        if sw_blocked is not None:
+            log.info("shadow_entry_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
+            return False
         # P0-1: order_loop RiskEngine 진입 게이트 미러(daily-loss/DD/gross/heat). qty 확정 후(gross 는
         # notional·heat 는 R 필요). R2-b: 이번 제안의 리스크 = (arrival-stop)*qty(결정가 기준·live 미러).
         blocked = self._entry_risk_gate_blocked(arrival * qty, (arrival - stop) * qty)
@@ -806,6 +846,11 @@ class ShadowBook:
         if resolved is None:
             return False
         stop, qty, stop_basis = resolved
+        # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러). 앵커(anchor·정렬 LIMIT = 사이징 기준) stop_pct.
+        sw_blocked = self._stop_width_blocked(anchor, stop, candidate.style)
+        if sw_blocked is not None:
+            log.info("shadow_arm_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
+            return False
         # P0-1: 진입 게이트는 ARM(약정) 시점에도 적용 — order_loop 이 PULLBACK_LIMIT 제출 전 RiskEngine 을
         # 평가하는 것과 동형(체결(consider_pending)은 이미 낸 주문의 체결이라 재게이트하지 않음·live 동형).
         blocked = self._entry_risk_gate_blocked(anchor * qty, (anchor - stop) * qty)  # R2-b: heat risk
@@ -942,6 +987,14 @@ class ShadowBook:
             max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
         )
         if tranche is None:  # degenerate zone / 자금 부족 → 단일 경로 폴백(호출부)
+            return False
+        # P0-4: 손절폭 상한(RiskEngine._chk_stop_width 미러). 사다리는 leg1(zone_hi = 최고가·가장 넓은
+        # stop_pct) vs plan_stop 으로 판정(가장 보수 = 첫 체결 가격 기준). 초과면 사다리 계획 자체 REJECT.
+        sw_blocked = self._stop_width_blocked(
+            tranche.legs[0].trigger_price, tranche.plan_stop, candidate.style
+        )
+        if sw_blocked is not None:
+            log.info("shadow_plan_stop_too_wide", extra={"symbol": sym, "reason": sw_blocked})
             return False
         # 진입 게이트(P0-1): 계획 총 notional/총-R 로 daily/DD/gross/heat 판정(약정 시점 — order_loop 사다리
         # 제출 前 평가). R2-b: 이번 제안의 리스크 = 계획 총-R(모든 leg 의 qty*(trigger-plan_stop) 합).

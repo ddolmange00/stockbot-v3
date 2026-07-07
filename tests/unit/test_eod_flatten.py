@@ -71,9 +71,12 @@ def _snap(symbol: str, price: float = 72000.0) -> PriceSnapshot:
 
 
 def _book(tmp_path) -> ShadowBook:
+    # P0-4: 픽스처 scenario_stop(68000 vs entry 72000 = 5.56%)이 DAY 상한(3%)에 걸리므로 넓게 열어
+    # (0.49) EOD 강제청산 로직만 검증한다(손절폭 게이트는 test_shadow_stop_width.py 별도).
     return ShadowBook(
         tmp_path, run_id="counterfactual-20260706-eod",
         session_date=market_trading_date("KR", datetime(2026, 7, 6, 5, 0, tzinfo=UTC)),
+        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
     )
 
 
@@ -150,6 +153,7 @@ def test_eod_flatten_spread_aware_slippage(tmp_path):
     book = ShadowBook(
         tmp_path, run_id="counterfactual-20260706-eodslip",
         session_date=market_trading_date("KR", _ENTRY_NOW), apply_slippage=True,
+        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,  # P0-4: 손절폭 게이트 격리(픽스처 5.56%)
     )
     assert _enter(book, "005930", "INTRADAY_ORB")
     # 호가 있는 스냅샷(bid 70900/ask 71100 → half-spread 100/71000 ≈ 14bps + taker)

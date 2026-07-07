@@ -44,7 +44,7 @@ def _partition(tmp_path):
     """counterfactual 파티션 log_dir 생성 + ShadowBook(거기 직접 write)."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    return log_dir, ShadowBook(log_dir, run_id=_RUN)
+    return log_dir, ShadowBook(log_dir, run_id=_RUN, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
 
 
 def _reader(tmp_path) -> ShadowPerfReader:
@@ -312,7 +312,7 @@ def test_reads_dated_partition(tmp_path):
     """D4: shadow writer 가 날짜파티션(trade_events-<date>.jsonl)에 쓰면 대시보드 reader 가 span-glob 으로 픽업."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27")
+    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     assert (log_dir / "trade_events-2026-06-27.jsonl").exists()
@@ -327,11 +327,11 @@ def test_spans_legacy_and_dated(tmp_path):
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
     # legacy: 한 trade
-    ShadowBook(log_dir, run_id=_RUN).consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
-    legacy_book = ShadowBook(log_dir, run_id=_RUN)
+    ShadowBook(log_dir, run_id=_RUN, max_stop_pct_day=0.49, max_stop_pct_swing=0.49).consider_entry(_cand("005930"), _snap("005930", price=72000.0), would_trigger=True, now=_NOW)
+    legacy_book = ShadowBook(log_dir, run_id=_RUN, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
     legacy_book.consider_manage("005930", _snap("005930", price=69000.0), now=_NOW)
     # dated: 다른 종목 trade
-    dated = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27")
+    dated = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
     dated.consider_entry(_cand("000660"), _snap("000660", price=72000.0), would_trigger=True, now=_NOW)
     dated.consider_manage("000660", _snap("000660", price=69000.0), now=_NOW)
     st = _reader(tmp_path).state()
@@ -342,7 +342,7 @@ def test_corrupt_line_in_dated_partition_tolerated(tmp_path):
     """대시보드는 라이브 UI — 날짜파티션의 손상 라인이 패널을 500 으로 죽이지 않고 honest-skip(cohort 의 raise 와 대비)."""
     log_dir = tmp_path / "counterfactual"
     log_dir.mkdir()
-    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27")
+    book = ShadowBook(log_dir, run_id=_RUN, session_date="2026-06-27", max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
     book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)
     path = log_dir / "trade_events-2026-06-27.jsonl"

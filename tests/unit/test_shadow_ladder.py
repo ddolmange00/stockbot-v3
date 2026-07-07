@@ -59,7 +59,12 @@ def _snap(symbol: str = "005930", *, price: float = 75000.0) -> PriceSnapshot:
 
 
 def _book(tmp_path, **kw) -> ShadowBook:
-    """사다리 조립엔 nominal equity(=sizing_params 주입)가 필요하다. apply_slippage=False = 관측가 그대로."""
+    """사다리 조립엔 nominal equity(=sizing_params 주입)가 필요하다. apply_slippage=False = 관측가 그대로.
+
+    P0-4: 사다리 픽스처(zone 폭 큰 stop)는 손절폭 상한(DAY 3%)에 걸리므로 넓게 열어(0.49) 사다리
+    조립·체결 로직만 검증한다(손절폭 게이트는 test_shadow_stop_width.py 별도)."""
+    kw.setdefault("max_stop_pct_day", 0.49)
+    kw.setdefault("max_stop_pct_swing", 0.49)
     return ShadowBook(
         tmp_path, run_id=_RUN_ID, sizing_params=SizingParams(), apply_slippage=False, **kw
     )

@@ -2155,6 +2155,7 @@ def _evaluate_and_submit_entry(
                 rsi_14=None,
                 is_mtf_aligned=None,   # MTF 신호 미배선 — 부재는 페널티 아님(honest-absent)
                 sector_score=None,     # sector feed 미배선 — 동일 취지
+                style=candidate.style,  # P0-4: sleeve 축(DAY/SWING) → 손절폭 상한(_chk_stop_width)
             ),
             PortfolioState(
                 kill_switch_active=kill_switch_active,
@@ -4179,6 +4180,9 @@ def main(argv: list[str] | None = None) -> None:
         portfolio_heat_limit_pct=settings.get_float(
             "RISK_PORTFOLIO_HEAT_LIMIT_PCT", _rp_def.portfolio_heat_limit_pct
         ),
+        # S0D Phase0 P0-4: 손절폭 상한(sleeve 별 fraction). observe/shadow 와 SAME env.
+        max_stop_pct_day=settings.get_float("MAX_STOP_PCT_DAY", _rp_def.max_stop_pct_day),
+        max_stop_pct_swing=settings.get_float("MAX_STOP_PCT_SWING", _rp_def.max_stop_pct_swing),
         rsi_overbought=settings.get_float("RSI_OVERBOUGHT", _rp_def.rsi_overbought),
         volume_ratio_min=settings.get_float("VOLUME_RATIO_MIN", _rp_def.volume_ratio_min),
         sector_score_weak=settings.get_float("SECTOR_SCORE_WEAK", _rp_def.sector_score_weak),
@@ -4218,8 +4222,10 @@ def main(argv: list[str] | None = None) -> None:
         zone_stop_buffer_atr=settings.get_float(
             "SIZING_ZONE_STOP_BUFFER_ATR", _sz_def.zone_stop_buffer_atr
         ),
-        # S0D-D0: 구조 스톱 버퍼 (order_loop/observe SAME env·단일소스).
-        structure_buffer_atr=settings.get_float("STRUCTURE_BUFFER_ATR", _sz_def.structure_buffer_atr),
+        # S0D-D0/P0-2: 구조 스톱 버퍼 (order_loop/observe SAME env·단일소스·env STOP_BUFFER_ATR).
+        structure_buffer_atr=settings.get_float("STOP_BUFFER_ATR", _sz_def.structure_buffer_atr),
+        # S0D Phase0 P0-3: 구조 스톱 최소거리 floor (order_loop/observe SAME env·env STOP_MIN_ATR).
+        stop_min_atr=settings.get_float("STOP_MIN_ATR", _sz_def.stop_min_atr),
     )
     _stale_def = StaleProtectionParams()
     stale_protection = StaleProtectionParams(

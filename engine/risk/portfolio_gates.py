@@ -52,6 +52,35 @@ def portfolio_heat_breached(projected_pct: float, limit_pct: float) -> bool:
     return projected_pct >= limit_pct
 
 
+def stop_width_breached(
+    entry_price: float,
+    stop_price: float | None,
+    *,
+    style: str | None,
+    day_cap_frac: float,
+    swing_cap_frac: float,
+) -> bool:
+    """S0D Phase0 P0-4 손절폭 상한 skip 게이트(order_loop RiskEngine·shadow 공통 판정식).
+
+    최종 stop 확정 후 ``stop_pct = (entry - stop) / entry`` 가 sleeve 상한을 초과하면 True(진입 REJECT).
+    sleeve 축 = candidate ``style`` (DAY/SWING·candidate_schema.STYLES). ``style`` 미상/기타는 DAY 상한
+    (더 타이트 = unknown 이 느슨한 상한을 타면 안 됨·classify_market_cap_tier unknown 폴백 철학과 동형).
+
+    판정 불가(no-op·False): entry <=0/비유한 (분모 불가·upstream _chk_proposal_valid 소관) · stop None
+    (upstream _chk_stop_loss 소관) · stop >= entry(무효 stop — _chk_stop_loss 가 먼저 차단·여기선 음수
+    stop_pct 로 상한 미달) · stop <=0. 이 게이트는 **손절폭 과대만** 본다(날조 금지·다른 게이트 침범 금지).
+    """
+    if not math.isfinite(entry_price) or entry_price <= 0.0:
+        return False
+    if stop_price is None or not math.isfinite(stop_price) or stop_price <= 0.0:
+        return False
+    if stop_price >= entry_price:
+        return False
+    cap = swing_cap_frac if style == "SWING" else day_cap_frac
+    stop_pct = (entry_price - stop_price) / entry_price
+    return stop_pct > cap
+
+
 def max_positions_reached(open_count: int, limit: int) -> bool:
     """동시 보유 포지션 수 상한 도달 판정. ``open_count >= limit`` (RiskEngine·shadow 공통식).
 

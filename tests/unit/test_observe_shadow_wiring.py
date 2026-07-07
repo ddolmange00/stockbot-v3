@@ -86,7 +86,10 @@ def _snap(symbol="000660", *, price=72000.0) -> PriceSnapshot:
 
 
 def _book(tmp_path) -> ShadowBook:
-    return ShadowBook(tmp_path, run_id="counterfactual-x")
+    # P0-4: 배선 로직 검증 — 손절폭 상한을 넓게(0.49) 열어 픽스처 wide-stop 이 게이트를 안 건드리게
+    # (손절폭 게이트는 test_shadow_stop_width.py 별도).
+    return ShadowBook(tmp_path, run_id="counterfactual-x",
+                      max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
 
 
 def test_step_enters_on_would_trigger(tmp_path):
@@ -234,7 +237,7 @@ def test_observe_once_boots_counterfactual_and_enters(tmp_path):
         assert rt.mode is RunMode.COUNTERFACTUAL
         assert rt.run_id.startswith("counterfactual-")
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
         report = observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)
     # read-only report 정상(주문 0)
     assert report.orders_submitted == 0
@@ -254,7 +257,7 @@ def test_observe_once_e2e_entry_then_exit_round_trip(tmp_path):
     rt, http = _runtime(tmp_path, price)
     with http:
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
         observe_once(rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW)  # 진입(72600)
         assert "000660" in book.positions
         price[0] = _PRICE_LO  # 다음 패스 가격 69000 < stop 70000 → stop_hit 청산
@@ -278,7 +281,7 @@ def test_observe_once_notify_transition_emits_on_shadow_fill(tmp_path):
     seen: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
         observe_once(
             rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW,
             notify_transition=seen.append,
@@ -296,7 +299,7 @@ def test_observe_once_notify_transition_silent_on_calm_pass(tmp_path):
     seen: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
         observe_once(
             rt, obs, candidates=[_cand()], shadow_book=book, now=_NOW,
             notify_transition=seen.append,
@@ -322,7 +325,7 @@ def test_observe_once_shadow_failure_does_not_kill_pass(tmp_path):
     rt, http = _runtime(tmp_path, price)
     with http:
         obs = build_observe_runtime(rt)
-        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id)
+        book = ShadowBook(rt.partition.log_dir, run_id=rt.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
 
         def _boom(*a, **k):
             raise RuntimeError("shadow blew up")
@@ -396,14 +399,14 @@ def test_shadow_enters_only_with_live_rvol(tmp_path):
     rt1, http1 = _runtime(tmp_path / "null", [_PRICE_HI])
     with http1:
         obs1 = build_observe_runtime(rt1)
-        book1 = ShadowBook(rt1.partition.log_dir, run_id=rt1.run_id)
+        book1 = ShadowBook(rt1.partition.log_dir, run_id=rt1.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
         observe_once(rt1, obs1, candidates=[cand], shadow_book=book1, now=_NOW)
     assert book1.positions == {}
     # ② 라이브 rvol → would_trigger True → 반사실 진입 발생
     rt2, http2 = _runtime(tmp_path / "live", [_PRICE_HI])
     with http2:
         obs2 = build_observe_runtime(rt2, indicators=_FakeIndicators(rvol=2.0))
-        book2 = ShadowBook(rt2.partition.log_dir, run_id=rt2.run_id)
+        book2 = ShadowBook(rt2.partition.log_dir, run_id=rt2.run_id, max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
         observe_once(rt2, obs2, candidates=[cand], shadow_book=book2, now=_NOW)
     assert "000660" in book2.positions
 
@@ -467,8 +470,10 @@ def test_shadow_session_open_helper(tmp_path):
 # ============================================================ (D) D3 사다리 배선(_run_shadow_step plan 경로)
 def _sizer_book(tmp_path) -> ShadowBook:
     from engine.risk.risk_sizer import SizingParams
+    # P0-4: 사다리 배선 검증 — 손절폭 상한 넓게(0.49)로 zone-폭 stop 이 게이트를 안 건드리게.
     return ShadowBook(
         tmp_path, run_id="counterfactual-x", sizing_params=SizingParams(), apply_slippage=False,
+        max_stop_pct_day=0.49, max_stop_pct_swing=0.49,
     )
 
 
@@ -545,7 +550,7 @@ def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
         obs = build_observe_runtime(rt)
         book = ShadowBook(
             rt.partition.log_dir, run_id=rt.run_id, sizing_params=SizingParams(),
-            apply_slippage=False,
+            apply_slippage=False, max_stop_pct_day=0.49, max_stop_pct_swing=0.49,  # P0-4 격리
         )
         # 000660 에 leg 미체결 사다리 생성(관측가 76000 은 leg1[75000] 위 → 미체결).
         assert book.consider_plan_entry(
