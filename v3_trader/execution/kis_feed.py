@@ -8,6 +8,8 @@ VWAP, day high/low and accumulated volume; the orderbook gives best bid/ask.
                  output.wghn_avrg_stck_prc   -> vwap
                  output.stck_hgpr / stck_lwpr-> day_high / day_low
                  output.acml_vol             -> volume
+                 output.vi_cls_code /        -> vi_active (S0D X-3; probe 2026-06-01:
+                   ovtm_vi_cls_code             정상 'N', VI 발동 시 'N' 아님)
   orderbook      output1.bidp1 / askp1       -> bid / ask
 
 Returning None (per the protocol) means "no usable snapshot this tick" — the
@@ -37,6 +39,20 @@ def _finite_or_none(value: float | None) -> float | None:
     if value is None or not math.isfinite(value):
         return None
     return value
+
+
+def _vi_active(out: dict) -> bool | None:
+    """VI 발동 여부 from inquire-price ``vi_cls_code``/``ovtm_vi_cls_code`` (S0D X-3).
+
+    KIS 규약(probe 2026-06-01, memory reference-kis-paper-probe): 정상 = 'N', VI 발동 시
+    'N' 아님(정적/동적 VI 구분 코드). 정규장 + 시간외 두 코드 중 하나라도 비-'N'이면 발동 중.
+    두 코드가 모두 부재(비 KR 어댑터·필드 미제공)면 None(미상) → 게이트 fail-open. 값은 있으나
+    빈 문자열/비문자열이면 정상(N)으로 간주하지 않고 부재 취급(날조 금지·원칙 A)."""
+    codes = [out.get("vi_cls_code"), out.get("ovtm_vi_cls_code")]
+    present = [c for c in codes if isinstance(c, str) and c.strip() != ""]
+    if not present:
+        return None  # 필드 부재/미상 — VI 미평가(fail-open)
+    return any(c.strip().upper() != "N" for c in present)
 
 
 class KisDataFeed:
@@ -80,6 +96,7 @@ class KisDataFeed:
             day_high=_finite_or_none(_to_float(out.get("stck_hgpr"))),
             day_low=_finite_or_none(_to_float(out.get("stck_lwpr"))),
             volume=_finite_or_none(_to_float(out.get("acml_vol"))),
+            vi_active=_vi_active(out),  # S0D X-3: VI 발동 중이면 진입 발화 이번 틱 보류
         )
 
     def _fetch_depth(self, symbol: str) -> tuple[float | None, float | None]:

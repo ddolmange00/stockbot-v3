@@ -25,6 +25,11 @@ class PriceSnapshot:
     day_high: float | None = None
     day_low: float | None = None
     volume: float | None = None
+    # S0D X-3 VI(변동성완화장치) 상태: True = 이 심볼이 지금 VI/정적·동적 발동으로 단일가 정지 중
+    # (KIS inquire-price ``vi_cls_code``/``ovtm_vi_cls_code``가 'N' 아님). None = 미상(필드 부재/비
+    # KR 어댑터) → VI 게이트는 fail-open(미탐지가 진입 차단으로 새지 않게). 단일가 구간엔 시장가 체결이
+    # 불가하므로 진입 발화를 이번 틱 보류한다(soft — 셋업은 유지). research/03 §4-3.
+    vi_active: bool | None = None
 
     def has_finite_price(self) -> bool:
         return math.isfinite(self.price) and self.price > 0.0
