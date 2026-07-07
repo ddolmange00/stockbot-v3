@@ -83,3 +83,20 @@ def arm_breakeven_stop(
         return current_stop  # excursion has not reached the arming threshold yet
     candidate = entry_price + lock_r * per_share_risk
     return raise_only(current_stop, candidate)
+
+
+def pyramid_new_stop(
+    new_avg: float, total_1r_krw: float, new_qty: int, current_stop: float
+) -> float:
+    """M-4 피라미딩 총-1R 고정 스탑(research/03 E3 §2-2 검증식). 추가 leg 체결 후 전체 포지션 스탑을
+    ``new_avg - total_1R/new_qty`` 로 올려 총 손실 ≤ 최초 1R 을 유지한다. raise_only 로 클램프하므로
+    스탑은 절대 내려가지 않는다(현 스탑이 이미 더 높으면 총리스크는 1R 보다 더 작아짐 = 여전히 안전).
+
+    검증식(호출부 테스트로 고정): new_qty x (new_avg - 반환값) <= total_1R (항상 성립).
+      - current_stop <= new_avg - total_1R/new_qty  → 반환 = new_avg - total_1R/new_qty → 총리스크 == 1R
+      - current_stop >  new_avg - total_1R/new_qty  → 반환 = current_stop → 총리스크 < 1R (더 타이트)
+
+    순수 스탑 기하(feed/IO 0). 호출부가 new_avg > current_stop(psr>0)·new_qty>=1·total_1r>0 을 보장.
+    """
+    candidate = new_avg - total_1r_krw / new_qty
+    return raise_only(current_stop, candidate)

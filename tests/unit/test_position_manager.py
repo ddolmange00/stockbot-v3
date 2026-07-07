@@ -249,8 +249,12 @@ def test_arm_only_in_initial_risk_not_tp1_locked():
 
 
 def test_tp1_fraction_rounding_to_zero_holds():
-    # 1 open share, fraction 0.4 -> 0 shares -> no partial, plain hold
-    r = PositionManager().manage(_pos(qty_initial=1, qty_open=1), _tick(71_000.0))
+    # 1 open share, fraction 0.4 -> 0 shares -> no partial, plain hold.
+    # pyramid off (max_adds=0) to isolate the TP1-rounding concern: this new-high +1R tick would
+    # otherwise propose an ADD (M-4). TP1-fraction-rounding is the unit under test here.
+    r = PositionManager(ManageParams(pyramid_max_adds=0)).manage(
+        _pos(qty_initial=1, qty_open=1), _tick(71_000.0)
+    )
     assert r.action == PositionAction.HOLD
     assert r.new_qty_open == 1
 
@@ -279,8 +283,10 @@ def test_tp2_partial_and_starts_trail():
 
 
 def test_tp1_locked_below_tp2_holds():
+    # pyramid off to isolate the "below TP2 -> hold" concern (71,500 is a new high at +1.5R which
+    # would otherwise propose an ADD, M-4). The unit under test is the TP2-gap hold.
     pos = _pos(qty_open=60, current_stop=_ENTRY, state=PositionState.TP1_LOCKED)
-    r = PositionManager().manage(pos, _tick(71_500.0))
+    r = PositionManager(ManageParams(pyramid_max_adds=0)).manage(pos, _tick(71_500.0))
     assert r.action == PositionAction.HOLD
     assert r.new_state == PositionState.TP1_LOCKED
 
