@@ -38,7 +38,13 @@ _ARCHETYPE_BASIS: dict[str, str] = {
     "reclaim": "vwap_reclaim",
     "pullback": "pullback_zone",
 }
-_K_STOP_ATR = 0.5   # 예상 손절 = 지지 하단 - 0.5 x ATR(섀도우 측정 후 forward 튜닝, 원칙 G·env 토글 금지)
+# S0D Phase0 P0-2(2026-07-07): 시나리오 손절 버퍼를 실행 structure stop 버퍼와 **단일화**한다
+# (이전 0.5 ≠ risk_sizer 0.4 이원화 = 감사 latent coupling). 값 = risk_sizer.DEFAULT_STOP_BUFFER_ATR
+# 와 동일(0.4). 프로세스/의존 경계로 리터럴을 복제하되 test_trade_plan 의 드리프트 가드가 두 곳 동일을
+# 기계 강제(engine.strategy → engine.risk import 회피). 시나리오 stop == 실행 structure stop(라운딩만
+# downstream 차이)이 성립하도록 P0-3 min-floor 도 여기 미러한다.
+_K_STOP_ATR = 0.4
+_K_STOP_MIN_ATR = 1.0   # P0-3 min-floor = risk_sizer.DEFAULT_STOP_MIN_ATR(드리프트 가드 강제)
 
 
 @dataclass(frozen=True)
@@ -171,6 +177,14 @@ def build_trade_plan(
     stop: float | None = None
     if floor is not None and daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0:
         raw_stop = floor - _K_STOP_ATR * daily_atr
+        # P0-3 min-floor(risk_sizer structure 경로 미러): 구조 하단이 **진입가 아래**(정상)일 때만
+        # 최소거리 = _K_STOP_MIN_ATR*ATR 보장(과타이트 whipsaw 방지). floor >= entry(degenerate 지지-
+        # 위)면 floor 미적용 — 아래 `0<stop<entry` 가드가 None 을 내 naked 방지(risk_sizer 는 이 경우
+        # structure 경로 자체를 안 타고 tier-ATR 폴백이라 동형). raw_stop 이 min_floor 위면 내림.
+        if floor < entry:
+            min_floor_stop = entry - _K_STOP_MIN_ATR * daily_atr
+            if raw_stop > min_floor_stop:
+                raw_stop = min_floor_stop
         # 저가주+큰 ATR 이면 후보가 <=0 — round_to_kr_tick 는 양수만 받으므로 사전 가드(honest None,
         # 한 후보의 degenerate 가 파일 전체 write 를 죽이지 않게 — S01 Q0 에서 노출된 잠재 결함).
         if raw_stop > 0.0:

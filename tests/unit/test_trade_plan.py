@@ -107,18 +107,22 @@ def test_prefer_stop_source_uses_d0_structure_stop_for_s01():
     assert trader.entry_anchor == scanner.entry_anchor
     assert trader.target == scanner.target
     assert trader.basis == scanner.basis
-    # 스톱만 다르다: 스캐너 = support(74000)-0.5*2000, 트레이더 = orb_low(79000)-0.5*2000.
-    assert scanner.plan_stop == 73000.0   # 74000 - 1000
-    assert trader.plan_stop == 78000.0    # 79000 - 1000
+    # 스톱만 다르다: 스캐너 = support(74000)-0.4*2000, 트레이더 = orb_low(79000)-0.4*2000
+    # (P0-2: 버퍼 0.5→0.4 SSOT 통일. min-floor(entry-1.0*ATR=79000) 는 둘 다 미발동 = 이미 더 깊음).
+    assert scanner.plan_stop == 73200.0   # 74000 - 800
+    assert trader.plan_stop == 78200.0    # 79000 - 800
 
 
-def test_prefer_stop_source_falls_back_when_no_stop_source():
-    """stop_source 없는 전략(S04_swing_breakout)은 prefer_stop_source=True 여도 스캐너와 동일(폴백)."""
-    spec = resolve_strategy("SWING_BREAKOUT")
-    assert spec is not None and spec.stop_source is None
-    kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
-    scanner = build_trade_plan("SWING_BREAKOUT", kl, None, 2000.0, prefer_stop_source=False)
-    trader = build_trade_plan("SWING_BREAKOUT", kl, None, 2000.0, spec=spec, prefer_stop_source=True)
+def test_prefer_stop_source_falls_back_when_stop_source_level_absent():
+    """S0D Phase0 P0-1 후 전 전략이 stop_source 를 가지므로, 폴백은 stop_source **레벨 부재** 시 발생.
+    S06_trend_follow(stop_source=support)에서 kl 에 support 가 없으면 resolve_stop_source_level→None →
+    prefer_stop_source=True 여도 스캐너와 동일 폴백(support_zone_lo/support nearest)."""
+    spec = resolve_strategy("SWING_TREND_FOLLOW")
+    assert spec is not None and spec.stop_source == "support"
+    # support(=stop_source 레벨) 부재 → 폴백. support_zone_lo 를 진입 앵커·폴백 floor 로 둔다.
+    kl = KeyLevels(support_zone_lo=74000.0, support_zone_hi=75000.0)
+    scanner = build_trade_plan("SWING_TREND_FOLLOW", kl, None, 2000.0, prefer_stop_source=False)
+    trader = build_trade_plan("SWING_TREND_FOLLOW", kl, None, 2000.0, spec=spec, prefer_stop_source=True)
     assert scanner.plan_stop == trader.plan_stop  # D0 레벨 부재 → 폴백 동일
 
 

@@ -313,13 +313,15 @@ def test_structure_stop_binding_widens_stop_below_tier():
     assert s.stop_basis == "structure"
 
 
-def test_structure_buffer_is_minimum_distance_guarantee():
-    # 구조가 진입가에 근접해도 buffer 가 최소거리 보장: entry-stop >= buffer*ATR (별도 floor 불요).
-    # entry=10000·atr=300·structure_stop=9990(거의 entry) → stop=9990-120=9870, dist=130 >= 0.4*300=120.
+def test_structure_min_floor_widens_too_tight_structure_stop():
+    # S0D Phase0 P0-3(2026-07-05 FINDING-1 결정 반전): 구조가 진입가에 초근접하면 buffer 만으로는
+    # 최소거리가 부족(whipsaw) → min-floor 가 stop 을 entry - stop_min_atr*ATR 로 내린다.
+    # entry=10000·atr=300·structure_stop=9990 → buffer stop 9870(dist 130 < 1.0*300=300) →
+    # floor 발동 → stop = 10000 - 1.0*300 = 9700, basis="structure+floor".
     s = _sizer(max_position_pct=1000.0).size_long(
         entry_price=10_000, atr=300, account_equity=10_000_000, tier="mega", structure_stop=9_990)
-    assert s.stop_loss == 9_870.0 and s.stop_basis == "structure"
-    assert (10_000 - s.stop_loss) >= 0.4 * 300  # buffer 최소거리
+    assert s.stop_loss == 9_700.0 and s.stop_basis == "structure+floor"
+    assert (10_000 - s.stop_loss) == 1.0 * 300  # min-floor 최소거리 = stop_min_atr*ATR
 
 
 def test_structure_stop_above_entry_falls_back_to_tier():

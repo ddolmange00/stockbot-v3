@@ -60,6 +60,15 @@ _V2_KR_TIER_FLOORS_KRW: tuple[tuple[str, float], ...] = (
     # micro: below small floor
 )
 
+# S0D Phase0 P0-2/P0-3 문헌 prior(2026-07-07). structure stop 버퍼·최소거리 floor 의 단일 default.
+# trade_plan._K_STOP_ATR 이 이 값을 참조(SSOT — 드리프트 가드 테스트가 두 곳 동일 강제). env
+# STOP_BUFFER_ATR / STOP_MIN_ATR 로 조정, shadow forward 로 튜닝(원칙 G).
+#   STOP_BUFFER_ATR 0.4  = 구조 하단 아래 버퍼(stop-hunt·위꼬리 흡수·Bulkowski 0.3~0.5 중앙·합의밴드).
+#   STOP_MIN_ATR    1.0  = 구조 스톱이 진입가에 초근접(예: 눌림 앵커≈support)할 때 (entry-stop) 최소
+#                          거리 = 1.0*ATR14 보장(과타이트 whipsaw 방지·research/03 E2 §1 이견 채택).
+DEFAULT_STOP_BUFFER_ATR = 0.4
+DEFAULT_STOP_MIN_ATR = 1.0
+
 
 @dataclass(frozen=True)
 class TierBoundaries:
@@ -118,10 +127,14 @@ class SizingParams:
     # 내릴 수 있다(진짜 zone 이탈 vs wick 구분). ConfluenceParams.tolerance_atr_mult(0.5)와 동일 스케일
     # 재사용(zone 폭<=0.5 ATR과 정합). lowering-only(stop을 절대 올리지 않음). >=0(0=zone 하단 정각).
     zone_stop_buffer_atr: float = 0.5
-    # S0D-D0(flow/13, 2026-07-03): 구조 스톱(structure_stop) 배치 시 구조 하단 아래 버퍼(stop-hunt·
-    # 위꼬리 흡수·research S0D-01 Bulkowski 0.3~0.5 중앙 0.4). 이 버퍼가 곧 진입가 대비 최소거리
-    # 보장자(size_long 참조 — 별도 ATR floor 는 buffer 와 잉여라 미도입·FINDING-1). env 노출.
-    structure_buffer_atr: float = 0.4
+    # S0D-D0(flow/13, 2026-07-03) + P0-2(2026-07-07): 구조 스톱(structure_stop) 배치 시 구조 하단 아래
+    # 버퍼(stop-hunt·위꼬리 흡수·Bulkowski 0.3~0.5 중앙 0.4). env STOP_BUFFER_ATR·기본=DEFAULT_STOP_BUFFER_ATR.
+    # trade_plan._K_STOP_ATR 이 같은 default 를 참조(SSOT — 시나리오 stop == 실행 structure stop).
+    structure_buffer_atr: float = DEFAULT_STOP_BUFFER_ATR
+    # S0D Phase0 P0-3(2026-07-07): 구조 스톱 최소거리 floor. (entry - structure_stop_after_buffer) 이
+    # 이 값*ATR14 보다 작으면 stop 을 entry - stop_min_atr*ATR 로 내린다(과타이트 whipsaw 방지). 구조
+    # 경로에만 적용(tier ATR 은 이미 배수 1.0~2.5 라 floor 불요). env STOP_MIN_ATR·기본=DEFAULT_STOP_MIN_ATR.
+    stop_min_atr: float = DEFAULT_STOP_MIN_ATR
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이므로 risk%/notional%는 boot에서 범위검증(<=0이면 무포지션/음수 사이징,
@@ -151,6 +164,12 @@ class SizingParams:
                 and math.isfinite(self.structure_buffer_atr) and self.structure_buffer_atr >= 0):
             raise ValueError(
                 f"structure_buffer_atr must be a finite number >= 0, got {self.structure_buffer_atr!r}"
+            )
+        # P0-3: stop_min_atr > 0 (0 이면 floor 무력·음수면 stop 을 위로 올림 = 의도 위반) → boot fail-loud.
+        if not (isinstance(self.stop_min_atr, (int, float))
+                and math.isfinite(self.stop_min_atr) and self.stop_min_atr > 0):
+            raise ValueError(
+                f"stop_min_atr must be a finite number > 0, got {self.stop_min_atr!r}"
             )
 
 
@@ -260,6 +279,12 @@ class RiskSizer:
         ):
             stop_loss = structure_stop - self._p.structure_buffer_atr * atr
             stop_basis = "structure"
+            # P0-3 min-floor: 구조 스톱이 진입가에 초근접(눌림 앵커≈support 등)하면 (entry-stop) 이
+            # 과도하게 타이트(whipsaw) → 최소거리 = stop_min_atr*ATR 보장(구조 경로에만·tier 는 불요).
+            min_floor_stop = entry_price - self._p.stop_min_atr * atr
+            if stop_loss > min_floor_stop:
+                stop_loss = min_floor_stop
+                stop_basis = "structure+floor"
         # 지지 zone stop floor(L2): support_floor(zone_lo)이 유효하면 stop을 zone 하단 - 버퍼까지
         # 내릴 수 있다(LOWERING-ONLY: ATR stop보다 깊을 때만 채택, 절대 위로 안 올림 = 진입 시점 초기
         # stop 선택일 뿐 "SL 올리기만" 위반 아님). support_floor가 비유한/<=0/>=entry면 무시 — zone이

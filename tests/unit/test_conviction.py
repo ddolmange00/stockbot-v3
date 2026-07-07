@@ -325,11 +325,13 @@ def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
             sizing_params=SizingParams(), session_date=market_trading_date("KR", now),
         )
 
+    # P0-4: micro tier(2.5xATR) 라 atr=1000 이면 stop 3.47% > DAY 3% 상한에 걸려 진입 REJECT.
+    # 이 테스트는 sizing 배수만 검증(손절폭 게이트와 무관) → atr=800(stop 2.78% < 3%)으로 상한 회피.
     full = _book("full")
-    assert full.consider_entry(_cand(), snap, would_trigger=True, now=now, atr=1000.0)
+    assert full.consider_entry(_cand(), snap, would_trigger=True, now=now, atr=800.0)
     half = _book("half")
     assert half.consider_entry(
-        _cand(), snap, would_trigger=True, now=now, atr=1000.0, risk_multiplier=0.5,
+        _cand(), snap, would_trigger=True, now=now, atr=800.0, risk_multiplier=0.5,
     )
     fp, hp = full.positions["005930"].position, half.positions["005930"].position
     assert fp.initial_stop == hp.initial_stop  # stop 기하 불변

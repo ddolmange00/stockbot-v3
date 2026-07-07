@@ -208,9 +208,9 @@ def test_scenario_breakout_entry_is_resistance():
     kl = KeyLevels(resistance=80000.0, support=74000.0, prior_high=88000.0)
     e, s, t, rr, b = derive_scenario("SWING_BREAKOUT", kl, daily_atr=2000.0)
     assert e == 80000.0           # 진입 = 저항(돌파 기준가)
-    assert s == 73000.0           # 손절 = support(74000) - 0.5*ATR(2000) = 73000
+    assert s == 73200.0           # 손절 = support(74000) - 0.4*ATR(2000) = 73200 (P0-2 버퍼 0.5→0.4)
     assert t == 88000.0           # 목표 = 전고
-    assert rr == round((88000 - 80000) / (80000 - 73000), 2)
+    assert rr == round((88000 - 80000) / (80000 - 73200), 2)
     assert b == "breakout_level"
 
 
@@ -227,7 +227,8 @@ def test_scenario_pullback_entry_is_support():
     kl = KeyLevels(support=30000.0, support_zone_lo=29000.0, resistance=34000.0)
     e, s, t, _rr, b = derive_scenario("SWING_PULLBACK_BUY", kl, daily_atr=800.0)
     assert e == 30000.0
-    assert s == 28600.0           # support_zone_lo(29000) - 0.5*800
+    # support_zone_lo(29000) - 0.4*800 = 28680 → KR 호가 내림(50틱) = 28650 (P0-2 버퍼 0.5→0.4)
+    assert s == 28650.0
     assert t == 34000.0
     assert b == "pullback_zone"
 
