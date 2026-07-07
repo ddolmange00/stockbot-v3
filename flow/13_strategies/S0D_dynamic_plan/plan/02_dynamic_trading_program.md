@@ -35,8 +35,9 @@
 - [x] L-2 MA-레벨 엔진 (`cdd7667`+`2800219`): `ma_levels.py` — SMA 5/20/60/120/224·근접 게이트 2×ATR·strict 경계. `ma_support/ma_resistance`.
 - [x] L-3 피보나치 (`cdd7667`+`2800219`): `fibonacci_levels.py` — 임펄스 ≥3×ATR, 되돌림 38.2/50/61.8·확장 127.2/161.8. `fib_support/fib_resistance`.
   - ✅ 검수 1기(code-reviewer): look-ahead/수학/honest-None SOUND, **F1(S2) 적발** — plain support/resistance 방출이 level_respect arming·support_break veto를 침묵 변경(min-merge가 veto 약화) → **네임스페이스 격리로 수정**(KeyLevels optional 6필드, supply_zone 선례 동형·전용 병합 집합·plain/confluence 비합류 핀 테스트·가드 3종). F2(경계 strict) 동반 수정. 병합 `0c30e41`, 병합 트리 pytest exit 0·ruff clean. **네임스페이스 레벨 소비자 = L-6 병합기(귀속)**.
-- [ ] L-4 패턴 measured-move: 16 detector에 목표 투영 추가(flag=pole·cup=depth·triangle/box=height·더블바텀/iH&S=패턴높이. 확정봉 기준).
-- [ ] L-5 Volume Profile 승격: overhead_supply imputed-VAP → 정식 Value Area 70% 알고리즘(POC/VAH/VAL/HVN. E1 §3 pseudo).
+- [x] L-4 패턴 measured-move (`51ce6e4`+`ebe3d2d`): KeyLevels `pattern_target`(min 병합·전용 집합 격리). **9패턴 커버**(rect/asc_tri/sym_tri/cup/flag/pennant/double·triple_bottom/iH&S — 공식 검수로 전 패턴 등가 확정, cup 깊이 base 정합 수정), 모멘텀류(52w/squeeze/pocket/surge)=패턴폭 없음 → honest 무방출(트레일 대상). bearish CONTEXT 미방출(정확).
+- [x] L-5 Value Area (`9fecceb`+`ebe3d2d`): `compute_value_area`(POC 동률 중앙근접·70% 2-bin 확장) → `vp_poc/vah/val`(all-or-nothing). `_build_vap_histogram` SSOT 추출 = pre-refactor 교차 실행으로 byte-identity 실증 + 하드 스냅샷 가드.
+  - ✅ 검수 1기: 공식 정합·VA 알고리즘·look-ahead·가드 3종 전부 SOUND, MINOR 2건 정합 수정 후 병합(pytest 6345·ruff clean). 소비자 = L-6/T-1(슬라이스 C 진행 중).
 - [ ] L-6 멀티TF confluence 병합기: 전 소스(주봉+일봉+당일 ORB/VWAP/AVWAP+피보+MA+VP)를 `level_confluence` 확장으로 존 병합(ATR 0.5) + 강도 스코어(터치·최근성 decay·거래량·TF가중{주3.0/일2.0/60m1.3}·소스다양성 — **가중치 전부 env prior, shadow 보정**).
 - [ ] L-7 KR 하드 오버레이: 상한가·정적 VI ±10% 지점을 레벨 맵에 명시(매매정지 벽), 전 레벨 `round_to_kr_tick` 스냅.
 - 재사용: `_swings.py`·`level_confluence.py`·`htf_support.py`(레퍼런스 패턴)·`overhead_supply.py`·`anchored_vwap`·`limit_up.py`. 분봉 멀티데이 저장층(4H/1H)은 데이터-게이트로 후순위 유지.
