@@ -29,7 +29,12 @@ from datetime import datetime
 from pathlib import Path
 
 from engine.entry.entry_decider import TriggerIntent
-from engine.entry.limit_reaper import ReapTrigger, decide_stale_timeout
+from engine.entry.limit_reaper import (
+    ReapParams,
+    ReapTrigger,
+    decide_stale_timeout,
+    decide_volume_gone,
+)
 from engine.entry.tranche_plan import TranchePlan, TranchePlanError, TrancheStatus
 from engine.exit_attribution import TradeJournalWriter, map_exit_reason
 from engine.position.anticipatory_exit import (
@@ -333,6 +338,7 @@ class ShadowBook:
         anticipatory_params: AnticipatoryParams | None = None,
         news_invalidation_params: NewsInvalidationParams | None = None,
         ladder_params: LadderParams | None = None,
+        reap_params: ReapParams | None = None,
     ) -> None:
         if not math.isfinite(risk_budget_krw) or risk_budget_krw <= 0:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
@@ -399,6 +405,10 @@ class ShadowBook:
         # S0D-D3: 사다리 배분(qty split 60/40·비증가)·앞당김 임계(rvol)·구조 버퍼. observe main 이 env 주입.
         # 사다리는 nominal equity 가 있어야(sizer 주입 경로) 조립된다 — 없으면 inert(legacy sizer-less book).
         self._ladder_params = ladder_params or LadderParams()
+        # S0D X-4: 대기주문 reap 강화 임계(SUPPORT_LOST 버퍼·VOLUME_GONE rvol floor). None = prior 기본
+        # (buffer 0.5%·floor 1.0). observe main 이 env(REAP_*) 주입 — order_loop live reap 사이트와 동일
+        # 판정(공유 순수 함수 decide_support_lost/decide_volume_gone). __post_init__ 이 finite 검증.
+        self._reap_params = reap_params or ReapParams()
         # P0-1(슬라이스 2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD /
         # gross-exposure. None = RiskParams default(단일 소스·max_positions 와 동형). observe main() 이
         # order_loop 과 같은 env(DAILY_LOSS_LIMIT_PCT 등)를 주입 → 게이트 없인 shadow net-R 이 실계좌 대비
@@ -935,23 +945,28 @@ class ShadowBook:
         return True
 
     def consider_pending(
-        self, symbol: str, snapshot: PriceSnapshot | None, *, now: datetime, session_open: bool = True
+        self, symbol: str, snapshot: PriceSnapshot | None, raw_rvol: float | None = None,
+        *, now: datetime, session_open: bool = True,
     ) -> None:
-        """무장된 resting limit 1건을 1틱 평가: stale reap → 체결(풀백) → 보류. order_loop resting limit 충실 미러.
+        """무장된 resting limit 1건을 1틱 평가: stale/volume reap → 체결(풀백) → 보류. order_loop resting limit 충실 미러.
 
-        ⚠️ **fill-before-stop, NO plan-invalidation reap**(deep-review MAJOR): buy LIMIT 은 price 가 stop(<limit)
+        ⚠️ **fill-before-stop, NO price-based support reap**(deep-review MAJOR): buy LIMIT 은 price 가 stop(<limit)
         까지 가려면 **반드시 limit 을 먼저 통과**한다 — 즉 이미 limit 에서 체결됐다(order_loop.py:2099-2111: resting
         LIMIT 은 market<=limit 에 reconcile 체결 + synthetic stop=stop_loss<limit 무장 → gap-down=체결@limit 후
         stop-out 손실). 따라서 price<=stop 을 '취소'로 처리하면 fast-drop/gap-through **손실 trade 를 cohort 에서
-        삭제**해 expectancy 를 상방 편향(invariant ④ look-back 낙관). decide_plan_invalidation 은 멀티-tranche 사다리
-        전용(limit_reaper.py:11-23)이라 단일 resting limit 에 부적용 → 제거. 체결은 ``consider_manage`` 가 다음 틱에
-        stop-out 처리(order_loop reconcile→synthetic-stop deferral 과 동형).
+        삭제**해 expectancy 를 상방 편향(invariant ④ look-back 낙관). 이 불변식은 **S0D X-4 SUPPORT_LOST(가격
+        기반 지지 이탈 취소)에도 동일 적용**된다 — resting BUY LIMIT 의 support 는 anchor 아래라, 그 support 를
+        가격이 이탈하면 이미 anchor 에서 체결됐다 → 가격 기반 SUPPORT_LOST 는 단일 resting limit 에 **비적용**(체결
+        삭제 편향). SUPPORT_LOST 의 충실 판정 = 종가 확정판(M-8 귀속). decide_support_lost 순수 함수는 존재하나
+        여기서는 호출하지 않는다(fill-before-stop 편향 회피).
 
-        reap = stale-timeout 만(rested past horizon·never filled·가격 무관). 체결: 관측가 ``price<=limit_price`` 면
-        **limit_price(앵커)에 체결**(canonical resting 체결가 — 더 낮은 관측 틱가로 체결하면 look-back 낙관). ``snapshot``
-        =None/비유한 price 면 체결은 보류(가격 필요)하되 **stale reap 은 가격 무관 평가**(영구 가격결손[상폐] pending 이
-        슬롯을 영원히 점유하지 않게). submitted_at 손상/미래(clock-skew)로 decide_stale_timeout 이 raise 하면 그 pending
-        은 corrupt 로 간주해 reap(self-heal·poison-pill 이 매 패스 shadow step 을 죽이지 않게)."""
+        reap = stale-timeout **및 VOLUME_GONE**(둘 다 가격 무관·미체결 취소·편향 없음). VOLUME_GONE = 셋업 rvol 이
+        floor 미만으로 건조(돌파 동력 소실·research/03 E3 §5) → 미체결 취소. ``raw_rvol`` None(생산자 없음) = 미평가
+        fail-open(volume_gone 이 '생산자 없음'을 '건조'로 오판하지 않게 — invalidation rvol_collapse footgun 동일).
+        체결: 관측가 ``price<=limit_price`` 면 **limit_price(앵커)에 체결**(canonical resting 체결가 — 더 낮은 관측
+        틱가로 체결하면 look-back 낙관). ``snapshot`` =None/비유한 price 면 체결은 보류(가격 필요)하되 **가격 무관
+        reap(stale·volume)은 평가**(영구 가격결손[상폐] pending 이 슬롯을 영원히 점유하지 않게). submitted_at 손상/미래
+        (clock-skew)로 decide_stale_timeout 이 raise 하면 그 pending 은 corrupt 로 간주해 reap(self-heal)."""
         self._rotate_partition(now)  # D4: 체결 emit 이 이 패스의 KST trading_date 파티션에 닿게
         pl = self.pending_limits.get(symbol)
         if pl is None:
@@ -969,6 +984,11 @@ class ShadowBook:
         except (ValueError, TypeError) as exc:  # 손상 submitted_at / clock-skew(미래 submitted_at)
             stale_reap = True
             trig = f"corrupt_submitted_at:{exc!r}"
+        # 1b) VOLUME_GONE reap (S0D X-4·가격 무관·미체결 취소·편향 없음). raw_rvol None → no-reap(fail-open).
+        if not stale_reap:
+            vol = decide_volume_gone(rvol=raw_rvol, rvol_floor=self._reap_params.rvol_floor)
+            if vol.should_reap:
+                stale_reap, trig = True, vol.trigger or ReapTrigger.VOLUME_GONE
         if stale_reap:
             del self.pending_limits[symbol]
             log.info("shadow_limit_reaped", extra={"symbol": symbol, "trigger": str(trig)})
@@ -1144,6 +1164,14 @@ class ShadowBook:
         except (ValueError, TypeError):
             stale_reap = True
         if stale_reap:
+            self._cancel_pending_legs(symbol)
+            return
+        # 4b) VOLUME_GONE reap (S0D X-4·가격 무관·미체결 leg 취소·편향 없음). 셋업 rvol 이 floor 미만으로
+        #    건조(돌파 동력 소실) → 미체결 leg 소멸(leg1 체결분 position 은 positions 에서 관리 지속).
+        #    raw_rvol None(생산자 없음) → no-reap(fail-open). SUPPORT_LOST(가격 기반)는 fill-before-stop
+        #    편향으로 여기 비적용(consider_pending 동일 규약·종가 확정판 M-8 귀속).
+        if decide_volume_gone(rvol=raw_rvol, rvol_floor=self._reap_params.rvol_floor).should_reap:
+            log.info("shadow_plan_reaped", extra={"symbol": symbol, "trigger": str(ReapTrigger.VOLUME_GONE)})
             self._cancel_pending_legs(symbol)
             return
         # 5) blind(가격 결손) — 다음 priced 패스(보류).

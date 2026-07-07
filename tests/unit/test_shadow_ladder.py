@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from engine.entry.limit_reaper import ReapParams
 from engine.orchestration.runtime.shadow_lifecycle import (
     LadderParams,
     ShadowBook,
@@ -185,6 +186,29 @@ def test_row3_tp1_after_leg1_reaps_leg2(tmp_path):
     book.consider_plan("005930", _snap(price=tp1_price), None, now=_NOW)
     assert "005930" not in book.plans
     assert "005930" in book.positions  # 포지션(leg1)은 계속 관리
+
+
+def test_volume_gone_after_leg1_reaps_leg2(tmp_path):
+    # S0D X-4: leg1 체결 후 셋업 rvol 건조(< floor) → 미체결 leg2 취소(가격 무관·position 관리 지속).
+    book = _book(tmp_path, reap_params=ReapParams(rvol_floor=1.0))
+    book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill @75000
+    assert book.positions["005930"].position.state.value == "initial_risk"
+    # leg2(zone_lo) 위·plan_stop 위 가격(fill/invalidation 무관)이지만 rvol 0.5 < 1.0 → VOLUME_GONE reap.
+    mid_price = book.plans["005930"].plan.legs[-1].trigger_price + 500.0
+    book.consider_plan("005930", _snap(price=mid_price), 0.5, now=_NOW)
+    assert "005930" not in book.plans          # 미체결 leg2 취소
+    assert "005930" in book.positions          # leg1 포지션은 계속 관리
+
+
+def test_volume_present_after_leg1_no_reap(tmp_path):
+    # rvol >= floor → reap 안 함(사다리 유지·leg2 대기).
+    book = _book(tmp_path, reap_params=ReapParams(rvol_floor=1.0))
+    book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
+    book.consider_plan("005930", _snap(price=75000.0), None, now=_NOW)  # leg1 fill
+    mid_price = book.plans["005930"].plan.legs[-1].trigger_price + 500.0
+    book.consider_plan("005930", _snap(price=mid_price), 2.5, now=_NOW)  # rvol 정상
+    assert "005930" in book.plans              # 사다리 유지
 
 
 # ─────────────────────────────────── 행 4: gap-through ≤ plan_stop → resting leg 체결 후 stop-out(fill-through)

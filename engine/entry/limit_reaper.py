@@ -34,9 +34,12 @@ from enum import StrEnum
 
 __all__ = [
     "ReapDecision",
+    "ReapParams",
     "ReapTrigger",
     "decide_plan_invalidation",
     "decide_stale_timeout",
+    "decide_support_lost",
+    "decide_volume_gone",
 ]
 
 
@@ -45,6 +48,9 @@ class ReapTrigger(StrEnum):
 
     STALE_TIMEOUT = "stale_timeout"        # rested past its useful life, never filled
     PLAN_INVALIDATED = "plan_invalidated"  # price fell through the plan-level stop
+    # S0D X-4 (research/03 E3 §5 표): 대기 주문이 상하는 두 트리거 추가.
+    SUPPORT_LOST = "support_lost"          # price broke below the setup support (intraday approx)
+    VOLUME_GONE = "volume_gone"            # setup rvol dried up (< floor) — breakout 동력 소실
 
 
 @dataclass(frozen=True)
@@ -67,6 +73,30 @@ class ReapDecision:
 
 
 _NO_REAP = ReapDecision(should_reap=False, trigger=None, detail="")
+
+
+@dataclass(frozen=True)
+class ReapParams:
+    """S0D X-4 reap thresholds (prior-first — env-exposed, shadow forward 조정).
+
+    ``support_lost_buffer_pct``: how far BELOW the setup support the intraday price must fall to
+    count as a support loss. prior 0.5% = invalidation.py's support_break_buffer_pct (whipsaw 가드
+    동일 축·이원화 회피). ``rvol_floor``: setup rvol at/below which volume is "gone". prior 1.0 =
+    research/03 E3 §5 표 (RVOL < 1.0 = 건조). Both validated finite (buffer [0,100), floor > 0) so a
+    bad threshold fails loud rather than silently disabling the reap.
+    """
+
+    support_lost_buffer_pct: float = 0.5
+    rvol_floor: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.support_lost_buffer_pct)
+                and 0.0 <= self.support_lost_buffer_pct < 100.0):
+            raise ValueError(
+                f"support_lost_buffer_pct must be in [0, 100), got {self.support_lost_buffer_pct!r}"
+            )
+        if not (math.isfinite(self.rvol_floor) and self.rvol_floor > 0.0):
+            raise ValueError(f"rvol_floor must be finite > 0, got {self.rvol_floor!r}")
 
 
 def _require_aware(name: str, dt: datetime) -> None:
@@ -155,5 +185,75 @@ def decide_plan_invalidation(*, plan_stop: float, reference_price: float) -> Rea
             should_reap=True,
             trigger=ReapTrigger.PLAN_INVALIDATED,
             detail=f"price {reference_price:.2f} <= plan_stop {plan_stop:.2f}",
+        )
+    return _NO_REAP
+
+
+def decide_support_lost(
+    *,
+    support_level: float | None,
+    reference_price: float | None,
+    buffer_pct: float,
+) -> ReapDecision:
+    """S0D X-4: decide whether the setup's support has been LOST (=> reap the resting order).
+
+    ``support_level`` is the level the setup's thesis rested on (support_zone_lo, or the
+    plan/limit stop-derived level — the CALLER picks which). When the observed intraday price
+    falls below ``support_level * (1 - buffer_pct/100)`` the entry thesis is broken and the
+    pending order should be cancelled. This is an INTRADAY approximation (the trader has no
+    confirmed close — same honest constraint as invalidation.py's ``*_intraday`` semantics); the
+    close-confirmed variant is deferred to M-8 (귀속). ``detail`` carries ``(intraday_approx)`` so
+    the reap log never claims a close-confirmed break.
+
+    Honest-None / fail-open: a missing or non-finite/non-positive support level or price yields NO
+    reap (a garbage feed must not fabricate a support-loss and cancel a live pullback order). The
+    caller already gates data-staleness separately. ``buffer_pct`` in [0, 100): outside that range
+    the threshold is meaningless (>=100 => threshold<=0 => never fires) so it fails loud, matching
+    InvalidationParams' buffer contract — a bad buffer must not silently disable the reap.
+    """
+    if not (math.isfinite(buffer_pct) and 0.0 <= buffer_pct < 100.0):
+        raise ValueError(f"buffer_pct must be in [0, 100), got {buffer_pct!r}")
+    if support_level is None or not (math.isfinite(support_level) and support_level > 0.0):
+        return _NO_REAP
+    if reference_price is None or not (math.isfinite(reference_price) and reference_price > 0.0):
+        return _NO_REAP
+    threshold = support_level * (1.0 - buffer_pct / 100.0)
+    if reference_price < threshold:
+        return ReapDecision(
+            should_reap=True,
+            trigger=ReapTrigger.SUPPORT_LOST,
+            detail=(
+                f"price {reference_price:.2f} < {threshold:.2f} "
+                f"(support {support_level:.2f}, buffer {buffer_pct}%) (intraday_approx)"
+            ),
+        )
+    return _NO_REAP
+
+
+def decide_volume_gone(
+    *,
+    rvol: float | None,
+    rvol_floor: float,
+) -> ReapDecision:
+    """S0D X-4: decide whether the setup's volume has DRIED UP (=> reap the resting order).
+
+    When the setup's live ``rvol`` falls below ``rvol_floor`` the breakout has lost its driving
+    volume (research/03 E3 §5), so a still-pending entry limit should be cancelled rather than
+    fill on a dead move. ``rvol_floor`` must be finite > 0 (a floor <= 0 could never fire — a
+    silent disable, rejected fail-loud; mirrors InvalidationParams.rvol_collapse_ratio).
+
+    Honest-None / fail-open: ``rvol`` None (no producer) or non-finite/negative => NO reap — a
+    missing producer must not be read as "volume gone" and cancel a live order (the exact footgun
+    invalidation.py's rvol_collapse guards against: None → SKIP, not INVALIDATED).
+    """
+    if not (math.isfinite(rvol_floor) and rvol_floor > 0.0):
+        raise ValueError(f"rvol_floor must be finite > 0, got {rvol_floor!r}")
+    if rvol is None or isinstance(rvol, bool) or not math.isfinite(rvol) or rvol < 0.0:
+        return _NO_REAP
+    if rvol < rvol_floor:
+        return ReapDecision(
+            should_reap=True,
+            trigger=ReapTrigger.VOLUME_GONE,
+            detail=f"rvol {rvol:.4g} < floor {rvol_floor:.4g}",
         )
     return _NO_REAP

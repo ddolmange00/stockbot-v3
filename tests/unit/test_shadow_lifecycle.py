@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from engine.entry.entry_decider import TriggerIntent
+from engine.entry.limit_reaper import ReapParams
 from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
@@ -886,6 +887,42 @@ def test_pending_no_price_holds_when_not_stale(tmp_path):
     )
     book.consider_pending("005930", None, now=_NOW + timedelta(seconds=30))  # < timeout
     assert "005930" in book.pending_limits  # 보류
+
+
+def test_pending_volume_gone_reaps_before_fill(tmp_path):
+    # S0D X-4: 셋업 rvol 이 floor(1.0) 미만으로 건조 → 미체결 pending 취소(가격 무관·앵커 위라 fill 없음).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, reap_params=ReapParams(rvol_floor=1.0))
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    assert "005930" in book.pending_limits
+    # 관측가는 앵커(72000) 위 = 풀백 안 옴(fill 없음)이지만 rvol 0.5 < 1.0 → VOLUME_GONE reap.
+    book.consider_pending("005930", _snap(price=72500.0), 0.5, now=_NOW)
+    assert "005930" not in book.pending_limits
+    assert book.positions == {}  # 취소만·진입 0(fill-before-stop 편향 없음)
+
+
+def test_pending_volume_present_no_reap(tmp_path):
+    # rvol >= floor → reap 안 함(보류·다음 풀백 대기).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, reap_params=ReapParams(rvol_floor=1.0))
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    book.consider_pending("005930", _snap(price=72500.0), 2.5, now=_NOW)  # 앵커 위·rvol 정상
+    assert "005930" in book.pending_limits  # 보류
+
+
+def test_pending_volume_none_fail_open_no_reap(tmp_path):
+    # rvol None(생산자 없음) → VOLUME_GONE 미평가(fail-open) → reap 안 함(보류).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, reap_params=ReapParams(rvol_floor=1.0))
+    book.consider_entry(
+        _pullback_cand(), _snap(price=73000.0), would_trigger=True, now=_NOW,
+        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    book.consider_pending("005930", _snap(price=72500.0), None, now=_NOW)
+    assert "005930" in book.pending_limits  # 보류(None ≠ 건조)
 
 
 def test_pullback_limit_tick_rounded_down_like_order_loop(tmp_path):
