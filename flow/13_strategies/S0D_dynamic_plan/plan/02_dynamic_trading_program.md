@@ -53,8 +53,8 @@
 
 > 상태머신: `INITIAL → PARTIAL_1 → RUNNER` (+PYRAMIDING 플래그). research/03 E4 §6 매트릭스.
 
-- [ ] M-1 BE 이동 재교정: **+1R 즉시 BE = premature trap(강한 경고 합의)** → `BE_AT_R`(env, prior **2.0**) 또는 **새 확정 higher-low 후**(구조 우선). 현 arm_breakeven 0.75R 재검(P0로 R이 정상화되면 0.75R 의미 복원 — shadow로 비교).
-- [ ] M-2 트레일 방식 확장: 구조 트레일(확정 스윙로우−버퍼)·Chandelier(22, 3×ATR·코스닥 소형주 5×)·이평(21EMA) — 전략별 선택(env). 전부 monotone-up 강제(기존 raise_only 재사용).
+- [x] M-1 BE 노브 (`5e3fc12`): arm_r/lock_r **이미 env 노출 확인**(ARM_R/LOCK_R — 조사로 중복 배선 회피). 현행 0.75R arm=giveback-arm 축(E2 "+1R BE trap"과 다른 축) docstring 정리. E2 권고 2.0은 ARM_R 상향으로 shadow A/B 대상. 구조 higher-low BE=데이터-게이트 잔여(M-8 귀속).
+- [x] M-2 Chandelier-근사 트레일 (`5e3fc12`): RUNNER/TP2-start trail = `max(fixed-R, high_water−TRAIL_CHANDELIER_MULT(3.0)×atr_at_entry)` — **20k fuzz로 완화 불가 기계 증명**·raise-only 재사용. atr_at_entry=진입 시 일봉 Wilder ATR 동결(3경로 동일 소스·plan은 build-시점 anchor·ADD 후 불변 — 검수 CONFIRMED)·None=미평가(live byte-불변). ✅ 검수 GO(결함 0)·병합. 잔여: 구조 트레일(스윙로우)=데이터-게이트·소형주 5× tier 분기=shadow 후·trail_basis cohort 스탬프(창의 제안, 후속 슬라이스 후보).
 - [x] M-3 giveback 청산 (`0aac925`): manage 분기 3.4 — arm=MFE≥`GIVEBACK_ARM_R`(1.0) ∧ 반납률≥`GIVEBACK_FRAC`(0.4) → FULL_EXIT. v3-safety GO(수학·precedence·live FULL_EXIT 보호 상속 CONFIRMED). ff 병합. 잔여 문서 lock: price<entry 시 gb_frac>1 = 보수 방향(무해).
 - [x] M-4 피라미딩(불타기) shadow-first (`82a6dc7`·`aef2121`·`45c934b`): manage 분기 6.5 ADD(신고가 ∧ MFE≥PYRAMID_ARM_R 1.0 ∧ count<PYRAMID_MAX_ADDS 3·크기=직전×0.5). `pyramid_new_stop` SSOT(1R 불변 검증식 수치 고정: 100주@100/stop90 +50주@110 → new_stop 96.67·총리스크 정확 1R). Position 불변식 `qty_open<=qty_initial+qty_added_total` 재정의(added=0 byte-identity 테스트). shadow 집행(gross/DD 캡)·live=명시 no-op(stop 미적용 실증 — raise-only 위반 경로 0). ✅ v3-safety MERGE-OK(6초점 SOUND·손실중추가 구조 불가 증명·병합 8b84485·pytest exit 0). 잔여 귀속: live ADD 실배선+high_water 갱신 = P6-4/5 별도 order-path 검수 필수.
 - [ ] M-5 계획된 물타기(하방 트랜치) 확장: TranchePlan을 눌림 전용 → 조건 충족 시 breakout 계열도(사전 계획·단일 plan_stop·총합≤1R·지지 종가이탈 시 잔여 reap). **충동 추가는 구조 차단 유지**(계획 외 하방 추가 금지 — 정정된 정책의 경계).
