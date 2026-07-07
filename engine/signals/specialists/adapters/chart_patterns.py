@@ -6,9 +6,11 @@ from __future__ import annotations
 
 from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
 from engine.signals.specialists.adapters._helpers import (
+    PATTERN_TARGET_KEY,
     _breakout_vote,
     _context_vote,
     _evaluated_false,
+    _measured_move_target,
     _not_evaluated,
 )
 from engine.signals.specialists.ascending_triangle import detect_ascending_triangle
@@ -83,6 +85,10 @@ def cup_handle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels["resistance"] = result.pivot_price
     if result.handle_low > 0:
         key_levels["support"] = result.handle_low
+    # measured-move(E2 §3-2 "돌파가 + 컵 깊이(컵 바닥→돌파선)"): 컵 깊이 = right_rim(돌파선) - cup_low.
+    target = _measured_move_target(result.pivot_price, result.right_rim - result.cup_low)
+    if target is not None:
+        key_levels[PATTERN_TARGET_KEY] = target
     return SpecialistVote(
         engine_name="cup_handle_engine",
         family_scores={},
@@ -102,10 +108,12 @@ def rectangle_breakout_engine(classified: ClassifiedCandidate) -> SpecialistVote
     result = detect_rectangle_breakout(hist)
     if result is None:
         return _not_evaluated("rectangle_breakout_engine", "RECTANGLE", "UNUSABLE_DAILY_HISTORY")
+    # measured-move(E2 §3-2): 목표 = 돌파(box_top) + 박스 높이(box_top - box_bottom).
+    target = _measured_move_target(result.box_top, result.box_top - result.box_bottom)
     return _breakout_vote(
         "rectangle_breakout_engine", "RECTANGLE",
         detected=result.is_rectangle_breakout, near=result.near_breakout,
-        resistance=result.box_top, support=result.box_bottom,
+        resistance=result.box_top, support=result.box_bottom, pattern_target=target,
     )
 
 
@@ -117,10 +125,13 @@ def ascending_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVote
     result = detect_ascending_triangle(hist)
     if result is None:
         return _not_evaluated("ascending_triangle_engine", "ASC_TRIANGLE", "UNUSABLE_DAILY_HISTORY")
+    # measured-move(E2 §3-2 "삼각형 최대 높이(base) 투영"): 목표 = 돌파(flat 상단) + 삼각형 최대(base)
+    # 높이. early_range_pct = (resistance - first_low)/resistance = base 폭 비율 → 높이 = 그 x resistance.
+    target = _measured_move_target(result.resistance, result.early_range_pct * result.resistance)
     return _breakout_vote(
         "ascending_triangle_engine", "ASC_TRIANGLE",
         detected=result.is_ascending_triangle, near=result.near_resistance,
-        resistance=result.resistance, support=result.support,
+        resistance=result.resistance, support=result.support, pattern_target=target,
     )
 
 
@@ -132,10 +143,12 @@ def bull_flag_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     result = detect_bull_flag(hist)
     if result is None:
         return _not_evaluated("bull_flag_engine", "BULL_FLAG", "UNUSABLE_DAILY_HISTORY")
+    # measured-move(E2 §3-2): 목표 = 돌파(flag_upper) + flagpole 수직 높이(pole_move=pole_high-pole_low).
+    target = _measured_move_target(result.flag_upper, result.pole_move)
     return _breakout_vote(
         "bull_flag_engine", "BULL_FLAG",
         detected=result.is_bull_flag, near=result.near_breakout,
-        resistance=result.flag_upper, support=result.flag_lower,
+        resistance=result.flag_upper, support=result.flag_lower, pattern_target=target,
     )
 
 
@@ -162,10 +175,14 @@ def double_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     result = detect_double_bottom(hist)
     if result is None:
         return _not_evaluated("double_bottom_engine", "DOUBLE_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    # measured-move(E2 §3-2 "넥라인 + 패턴 높이"): 목표 = 넥라인 + (넥라인 - min(L1,L2)).
+    target = _measured_move_target(
+        result.neckline_price, result.neckline_price - result.support_price
+    )
     return _breakout_vote(
         "double_bottom_engine", "DOUBLE_BOTTOM",
         detected=result.is_double_bottom, near=result.near_neckline,
-        resistance=result.neckline_price, support=result.support_price,
+        resistance=result.neckline_price, support=result.support_price, pattern_target=target,
     )
 
 
@@ -177,10 +194,12 @@ def bull_pennant_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     result = detect_bull_pennant(hist)
     if result is None:
         return _not_evaluated("bull_pennant_engine", "BULL_PENNANT", "UNUSABLE_DAILY_HISTORY")
+    # measured-move(E2 §3-2): 목표 = 돌파(pennant_upper) + flagpole 수직 높이(pole_move).
+    target = _measured_move_target(result.pennant_upper, result.pole_move)
     return _breakout_vote(
         "bull_pennant_engine", "BULL_PENNANT",
         detected=result.is_bull_pennant, near=result.near_breakout,
-        resistance=result.pennant_upper, support=result.pennant_lower,
+        resistance=result.pennant_upper, support=result.pennant_lower, pattern_target=target,
     )
 
 
@@ -192,10 +211,12 @@ def inverse_head_shoulders_engine(classified: ClassifiedCandidate) -> Specialist
     result = detect_inverse_head_shoulders(hist)
     if result is None:
         return _not_evaluated("inverse_head_shoulders_engine", "INVERSE_HS", "UNUSABLE_DAILY_HISTORY")
+    # measured-move(E2 §3-2 "넥라인 + 패턴 높이"): 목표 = 넥라인 + (넥라인 - HEAD 최저).
+    target = _measured_move_target(result.neckline_price, result.neckline_price - result.head)
     return _breakout_vote(
         "inverse_head_shoulders_engine", "INVERSE_HS",
         detected=result.is_inverse_hs, near=result.near_neckline,
-        resistance=result.neckline_price, support=result.support_price,
+        resistance=result.neckline_price, support=result.support_price, pattern_target=target,
     )
 
 
@@ -207,10 +228,14 @@ def triple_bottom_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     result = detect_triple_bottom(hist)
     if result is None:
         return _not_evaluated("triple_bottom_engine", "TRIPLE_BOTTOM", "UNUSABLE_DAILY_HISTORY")
+    # measured-move(E2 §3-2 "넥라인 + 패턴 높이"): 목표 = 넥라인 + (넥라인 - min(L1,L2,L3)).
+    target = _measured_move_target(
+        result.neckline_price, result.neckline_price - result.support_price
+    )
     return _breakout_vote(
         "triple_bottom_engine", "TRIPLE_BOTTOM",
         detected=result.is_triple_bottom, near=result.near_neckline,
-        resistance=result.neckline_price, support=result.support_price,
+        resistance=result.neckline_price, support=result.support_price, pattern_target=target,
     )
 
 
@@ -253,6 +278,13 @@ def symmetrical_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVo
         key_levels["resistance"] = result.upper_line_now
     if result.lower_line_now > 0:
         key_levels["support"] = result.lower_line_now
+    # measured-move(E2 §3-2 "돌파레벨 + 삼각형 최대 높이(base)"): 방향 중립 코일이라 **상방 돌파 확정
+    # (is_up)일 때만** 목표(돌파 방향 예단 금지·playbook/activation 조건과 정합). base 높이 = start_width
+    # (삼각형 시작=가장 넓은 지점 세로폭).
+    if is_up:
+        target = _measured_move_target(result.upper_line_now, result.start_width)
+        if target is not None:
+            key_levels[PATTERN_TARGET_KEY] = target
     return SpecialistVote(
         engine_name="symmetrical_triangle_engine",
         family_scores={},

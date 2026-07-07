@@ -231,6 +231,10 @@ def _to_candidate_item(
         ma_resistance=ranked.key_levels.get("ma_resistance"),
         fib_support=ranked.key_levels.get("fib_support"),
         fib_resistance=ranked.key_levels.get("fib_resistance"),
+        # 차트패턴 measured-move 목표가(L-4, chart_patterns/breakout_volume 어댑터 stamp·네임스페이스
+        # 격리, bar 백필 없음). plain support/resistance 와 절대 혼합 금지(검수 F1) — T-1/T-2 목표
+        # 산출기 원료. 전파 회귀 핀(supply_zone 실버그 동형).
+        pattern_target=ranked.key_levels.get("pattern_target"),
         # catalyst age(news_velocity enrich stamp, bar 백필 없음 — 뉴스 시각 파생). 전파 누락 시
         # 트레이더 catalyst_confirm 이 영구 NA → EVENT_CONTINUATION 진입 불가(supply_zone 실버그 동형).
         catalyst_age_sec=ranked.key_levels.get("catalyst_age_sec"),

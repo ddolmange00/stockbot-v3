@@ -257,6 +257,15 @@ class KeyLevels:
     # non-negative(0=스캔순간 기사). additive-optional(None=부재, 구파일 byte-동일). scan-time static
     # (트레이더 평가 시점의 라이브 나이 아님 — activation_policy 정적 신호 계약과 정합).
     catalyst_age_sec: float | None = None
+    # 차트패턴 measured-move 목표가(L-4, 2026-07-07): 돌파형 차트패턴(flag/pennant·cup&handle·triangle·
+    # box·double_bottom·inverse_h&s·triple_bottom)의 "패턴 형성 폭을 돌파점에서 투영"한 1차 목표가
+    # (research/03 E2 §3-2 공식). 여러 패턴 동시 발화 시 ranker 가 **min**(현재가 위 최근접 목표=보수)로
+    # 병합 — plain support/resistance 와 **격리된 네임스페이스**(멀티TF 레벨 L-1~L-3 선례 동형·검수 F1).
+    # plain 키가 아니므로 level_respect activation arming·support_break veto 무접촉(trade-inert). 이 필드는
+    # T-1/T-2 익절 목표 산출기가 의도적으로 소비할 원료이며 그 전까지 어떤 판정에도 안 들어간다. 확정봉
+    # geometry 만(look-ahead-safe·detector 규율 상속)·목표 > 돌파점이 아니면 무방출(None=부재, 구파일
+    # byte-동일). finite>0. chart_patterns/breakout_volume 어댑터가 detector geometry 로 산출.
+    pattern_target: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items() if v is not None}
@@ -1038,6 +1047,8 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         ma_resistance=_opt_price("ma_resistance"),
         fib_support=_opt_price("fib_support"),
         fib_resistance=_opt_price("fib_resistance"),
+        # 차트패턴 measured-move 목표가(L-4): _opt_price 재사용(finite>0). 네임스페이스 격리 필드.
+        pattern_target=_opt_price("pattern_target"),
         catalyst_age_sec=_opt_age("catalyst_age_sec"),
     )
 

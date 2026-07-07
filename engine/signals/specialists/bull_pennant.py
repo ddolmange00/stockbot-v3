@@ -130,6 +130,7 @@ class BullPennantResult:
     pole_gain_pct: float             # close return over the flagpole (pole_start -> pole_end)
     pole_atr_move: float             # pole price move in trailing ATRs
     pole_high: float                 # peak of the flagpole (retrace anchor)
+    pole_move: float                 # flagpole vertical height (pole_high - pole_low) — measured-move
     pennant_low: float               # lowest low inside the pennant
     pennant_retrace_pct: float       # (pole_high - pennant_low) / pole_move ; depth vs pole
 
@@ -314,6 +315,7 @@ def detect_bull_pennant(
         pole_gain_pct=pole_gain,
         pole_atr_move=pole_atr_move,
         pole_high=pole_high,
+        pole_move=pole_move,
         pennant_low=pennant_low,
         pennant_retrace_pct=pennant_retrace if math.isfinite(pennant_retrace) else -1.0,
         ma_trend=ma_trend,

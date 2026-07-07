@@ -140,6 +140,10 @@ _RESISTANCE_CONFLUENCE_KEYS = frozenset({"resistance", "prior_high", "premarket_
 # 침묵 변경된다(F1). 이 키들은 L-6 멀티TF 병합기가 의도적으로 소비할 때까지 어떤 판정에도 안 들어간다.
 _MTF_LEVEL_MIN_KEYS = frozenset({"weekly_support", "ma_support", "fib_support"})
 _MTF_LEVEL_MAX_KEYS = frozenset({"weekly_resistance", "ma_resistance", "fib_resistance"})
+# 차트패턴 measured-move 목표가(L-4, 검수 F1 격리 규율): 여러 돌파형 패턴이 동시 발화하면 각자
+# 목표가를 emit → **min** 병합(현재가 위 최근접 목표 = 보수적 1차 목표, 원거리 목표에 사이징 과대
+# 금지). 전용 집합 — plain 방향 집합·confluence 집합과 절대 혼합 금지(위 _MTF 와 동일 trade-inert 격리).
+_PATTERN_TARGET_MIN_KEYS = frozenset({"pattern_target"})
 
 # ── S08 EVENT_CONTINUATION cross-vote 자격 게이트 (2026-07-06) ────────────────────────────────
 # 형상 디텍터(gap_up_continuation_engine)는 후보별 vote 라 news surge/catalyst 를 못 본다 → 진입권한
@@ -235,7 +239,7 @@ def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
     cur = levels.get(key)
     if cur is None:
         levels[key] = value
-    elif key in _LEVEL_MIN_KEYS or key in _MTF_LEVEL_MIN_KEYS:
+    elif key in _LEVEL_MIN_KEYS or key in _MTF_LEVEL_MIN_KEYS or key in _PATTERN_TARGET_MIN_KEYS:
         levels[key] = min(cur, value)
     elif key in _LEVEL_MAX_KEYS or key in _MTF_LEVEL_MAX_KEYS:
         levels[key] = max(cur, value)
