@@ -166,16 +166,60 @@ def test_build_ladder_plan_none_without_atr() -> None:
     ) is None
 
 
-def test_build_trade_plan_micro_rr_rounds_to_none_not_zero():
-    """실전 사고 회귀(2026-07-06 16:10 measurement 스캔 사망 — 정확 재현): 타깃이 entry 바로
-    위(+10원)이고 스톱이 멀면 rr=(10/4010)≈0.002 가 round(·,2)로 **0.0** — schema _opt_pos_number
-    (positive finite)가 후보 파일 전체 write 를 죽였다. degenerate 기하 = honest None
-    (같은 함수의 raw_stop<=0 가드와 동일 계급: 한 후보가 파일 전체를 못 죽인다)."""
+def test_t1_entry_at_resistance_now_gets_target_audit_axis3_reversal():
+    """T-1 재설계(감사 축3 반례 역전): 이전엔 진입앵커==저항인 셋업의 target 을 같은 저항 소스에서
+    'entry 초과 최솟값'으로 찾아 entry 바로 위에서 잡히거나 None(19/24 rr<1). 이제 build_level_map(L-6)
+    으로 전 소스를 병합하고 진입앵커 자기참조(entry+eps 이하 존)를 배제 → **분리된 상위 저항**이 target 이
+    된다. entry=지지 zone_hi 10000·ATR 100(tol 50·eps 25)·상위 저항 존 10500(별 zone) → target 10500·rr>1."""
     from engine.shared.contracts.candidate_schema import KeyLevels
     from engine.strategy.trade_plan import build_trade_plan
 
-    kl = KeyLevels(support=9995.0, support_zone_lo=9990.0, support_zone_hi=10000.0,
-                   resistance=10010.0)  # zone override: entry=zone_hi 10000·target 10010
-    plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 8000.0)
-    assert plan.entry_anchor == 10000.0 and plan.target == 10010.0  # 병리 기하 실재 확인
-    assert plan.rr is None  # round-to-0.0 은 honest None — 0.0 절대 불가(계약 위반)
+    kl = KeyLevels(support=9800.0, support_zone_lo=9600.0, support_zone_hi=10000.0,
+                   resistance=10500.0)  # zone override: entry=zone_hi 10000·stop floor=zone_lo 9600
+    plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 100.0)
+    assert plan.entry_anchor == 10000.0
+    assert plan.target == 10500.0        # 분리 상위 저항이 target(자기참조 배제 후 생존)
+    assert plan.rr is not None and plan.rr > 1.0  # 이전 결함(target None/rr<1) 역전
+
+
+def test_t1_trail_mode_when_no_level_above_entry():
+    """T-1 트레일 모드(honest None): entry+eps 위에 아무 레벨 존도 없음(신고가·저항 부재) → target=None.
+    이제 결함이 아니라 '위에 저항 없음 = let winners run' 의 정직한 표현(§3-5 트레일 대체·docstring 명시)."""
+    from engine.shared.contracts.candidate_schema import KeyLevels
+    from engine.strategy.trade_plan import build_trade_plan
+
+    # 지지만 있고 진입 위 저항 소스 전무 → 레벨 맵에 entry 위 존 0 → target None(트레일).
+    kl = KeyLevels(support=9800.0, support_zone_lo=9600.0, support_zone_hi=10000.0)
+    plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 100.0)
+    assert plan.entry_anchor == 10000.0
+    assert plan.target is None           # 트레일 모드 = honest None(결함 아님)
+    assert plan.rr is None               # target 부재 → rr 산출 불가(honest)
+
+
+def test_t1_target_clamped_to_hard_ceiling():
+    """T-1 상한가 클램프: entry 위 존이 상한가(hard_ceiling) 위면 도달 불가 → 상한가로 클램프(down 정렬).
+    limit_up_price 는 zone 아닌 hard_ceiling 으로 소비(L-6 계약)."""
+    from engine.shared.contracts.candidate_schema import KeyLevels
+    from engine.strategy.trade_plan import build_trade_plan
+
+    # entry 10000·상위 저항 12000(상한가 11000 위) → target 11000 으로 클램프.
+    kl = KeyLevels(support=9800.0, support_zone_lo=9600.0, support_zone_hi=10000.0,
+                   resistance=12000.0, limit_up_price=11000.0)
+    plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 100.0)
+    assert plan.entry_anchor == 10000.0
+    assert plan.target == 11000.0        # 상한가 클램프(12000 → 11000)
+
+
+def test_t1_rr_never_exactly_zero_across_sweep():
+    """round-to-0.0 rr 가드 유지(2026-07-06 16:10 사고 방어심층): 다양한 기하에서 rr 이 정확히 0.0 인
+    경우는 없어야 한다(계약 위반 — schema positive-finite 가 파일-전체 write 를 죽였던 기전). rr<=0.0 은
+    honest None 으로 강등된다(같은 함수의 raw_stop<=0 가드와 동일 계급)."""
+    from engine.shared.contracts.candidate_schema import KeyLevels
+    from engine.strategy.trade_plan import build_trade_plan
+
+    for atr in (10.0, 100.0, 1000.0, 8000.0):
+        for res in (10010.0, 10500.0, 15000.0):
+            kl = KeyLevels(support=9800.0, support_zone_lo=9600.0, support_zone_hi=10000.0,
+                           resistance=res)
+            plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, atr)
+            assert plan.rr != 0.0  # 0.0 절대 불가(None 이거나 >0)

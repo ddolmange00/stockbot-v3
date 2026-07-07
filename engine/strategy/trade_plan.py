@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from engine.entry.tranche_plan import TranchePlan, build_tranche_plan
 from engine.shared.contracts.candidate_schema import KeyLevels
 from engine.shared.utils.kr_tick import round_to_kr_tick
+from engine.strategy.level_map import build_level_map
 from engine.strategy.strategy_spec import (
     derive_scenario_geometry,
     resolve_stop_source_level,
@@ -45,6 +46,11 @@ _ARCHETYPE_BASIS: dict[str, str] = {
 # downstream 차이)이 성립하도록 P0-3 min-floor 도 여기 미러한다.
 _K_STOP_ATR = 0.4
 _K_STOP_MIN_ATR = 1.0   # P0-3 min-floor = risk_sizer.DEFAULT_STOP_MIN_ATR(드리프트 가드 강제)
+# S0D Phase2 T-1(2026-07-07): 1차 목표가는 entry x (1+eps) **위** 최근접 레벨 존에서 찾는다. eps =
+# _K_TARGET_MIN_DIST_ATR x ATR = 진입앵커 자기참조 배제(진입 저항 == 목표 저항 소스 충돌로 target 이
+# entry 바로 위에서 잡혀 rr<1 인 감사 축3 결함 차단). prior 0.25 x ATR — 문헌 확정값 없음(§7 근접도
+# 축)이라 최소 유의 거리 근사, shadow forward 로 보정(원칙 G·env TARGET_MIN_DIST_ATR 노출은 로더 슬라이스).
+_K_TARGET_MIN_DIST_ATR = 0.25
 
 
 @dataclass(frozen=True)
@@ -115,19 +121,32 @@ def resolve_scenario_trigger(
     return trigger, archetype, None
 
 
-def _scenario_target(archetype: str, kl: KeyLevels, entry: float) -> float | None:
-    """1차 목표가 = entry 위 **가장 가까운**(min) 구조 저항(돌파형=저항밴드 상단/매물대 하단/전고, 눌림·
-    리클레임형=직전 저항). 상한가(limit_up_price) 위는 도달 불가 → 클램프. 호가 정렬(보수적 down).
-    entry 이하면 None(상방 부재). Codex MAJOR-2: 순서가 아니라 entry 초과 최솟값(R:R 과대표시 차단)."""
-    if archetype == "breakout":
-        cands = (kl.resistance_zone_hi, kl.supply_zone_lo, kl.prior_high)
-    else:  # pullback / reclaim — 진입 위 저항이 목표
-        cands = (kl.resistance, kl.resistance_zone_lo)
-    above = [t for t in (_first_finite(c) for c in cands) if t is not None and t > entry]
+def _scenario_target(kl: KeyLevels, entry: float, daily_atr: float | None) -> float | None:
+    """1차 목표가 = 멀티TF 레벨 맵(L-6)에서 entry x (1+eps) **위** 최근접 존의 하단(보수).
+
+    T-1 재설계(감사 축3): 이전엔 archetype 별 고정 저항 소스(돌파=resistance_zone_hi/supply/prior_high,
+    눌림=resistance/*_zone_lo)에서 "entry 초과 최솟값"을 골랐다 — 돌파 진입앵커 == 저항이라 target 이
+    entry 바로 위에서 잡혀 19/24 가 rr<1 또는 None 이었다(소스 충돌). 이제 전 소스(주봉 저항·VA·매물대·
+    measured-move·피보 확장·이평·전고 등)를 build_level_map 으로 confluence 병합한 뒤, **진입앵커 자기
+    참조를 배제**(zone.lo > entry + eps·eps = _K_TARGET_MIN_DIST_ATR x ATR)한 최근접 존의 lo 를 목표로.
+    archetype 분기 없음(단일 경로 — 진입앵커만 archetype 이 결정하고 목표는 맵이 결정).
+
+    위에 아무 존도 없음 = **트레일 모드**(신고가·저항 부재의 정직 표현) → None(결함 아님·docstring 명시).
+    hard_ceiling(limit_up_price·KR ±30%) 위 목표는 도달 불가 → 클램프. 호가 정렬(보수적 down).
+    ATR 부재/비유한 → eps 0(자기참조만 strict-above 로 배제)."""
+    lmap = build_level_map(kl, price=entry, daily_atr=daily_atr if daily_atr is not None else 0.0)
+    eps = (
+        _K_TARGET_MIN_DIST_ATR * daily_atr
+        if daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0
+        else 0.0
+    )
+    floor = entry + eps
+    # entry+eps 위 존들의 lo(보수 — 존 하단 도달로 목표 성립). zones 는 strength 정렬이라 lo 로 재선별.
+    above = [z.lo for z in lmap.zones if z.lo > floor]
     if not above:
-        return None
-    target = min(above)  # entry 위 가장 가까운 저항(과대 R:R 차단)
-    cap = _first_finite(kl.limit_up_price)  # 상한가 위 목표는 날조(KR ±30% 하드 천장)
+        return None  # 트레일 모드(위에 저항 없음 = 신고가 — honest None)
+    target = min(above)  # entry 위 가장 가까운 존 하단(과대 R:R 차단)
+    cap = lmap.hard_ceiling  # 상한가 위 목표는 날조(KR ±30% 하드 천장)
     if cap is not None and target > cap:
         target = cap
     target = float(round_to_kr_tick(target, "down"))  # 호가 정렬(보수적 — 도달 가능 목표)
@@ -192,7 +211,7 @@ def build_trade_plan(
             if 0.0 < stop_candidate < entry:
                 stop = stop_candidate
 
-    target = _scenario_target(archetype, kl, entry)
+    target = _scenario_target(kl, entry, daily_atr)
 
     rr: float | None = None
     if stop is not None and target is not None and entry > stop and target > entry:
