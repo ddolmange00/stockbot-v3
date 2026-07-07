@@ -309,8 +309,11 @@ def test_stop_source_validation_and_registry():
 
     # S01_orb 는 orb_low 구조 스톱 소스를 선언
     assert resolve_strategy("INTRADAY_ORB").stop_source == "orb_low"
-    # 다른 전략은 v1 에서 None(기존 tier ATR)
-    assert resolve_strategy("SWING_BREAKOUT").stop_source is None
+    # S0D Phase0 P0-1: 전 전략 stop_source 배선 — SWING_BREAKOUT 은 이제 resistance(돌파레벨 재이탈).
+    assert resolve_strategy("SWING_BREAKOUT").stop_source == "resistance"
+    # 전 9전략이 stop_source 를 선언(None 폴백 = tier-ATR 22~44% 과대 제거).
+    from engine.strategy.strategy_spec import STRATEGY_REGISTRY
+    assert all(s.stop_source is not None for s in STRATEGY_REGISTRY)
     # 미등록 필드명 = boot fail-loud
     with pytest.raises(ValueError, match="stop_source"):
         StrategySpec("SX", ("INTRADAY_ORB",), "BREAKOUT", "breakout_momentum_long",
@@ -623,7 +626,9 @@ def test_s03s_prior_mean_reversion_ladder():
     assert spec.manage == ManageParams(
         tp1_r=1.0, tp1_fraction=0.6, tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0
     )
-    assert spec.stop_source is None  # 결정: 사다리 plan_stop·watcher zone-floor 유지(거동 무변경)
+    # S0D Phase0 P0-1: stop_source="support_zone_lo"(지지존 하단 무효화 레벨). 이전 None(tier-ATR
+    # 폴백)을 Phase0 이 구조 스톱으로 배선(min-floor 가 과타이트 방지).
+    assert spec.stop_source == "support_zone_lo"
     assert spec.grade_risk_mult is None
 
     def _pos(strategy_id, *, state=PositionState.INITIAL_RISK, qty_open=100, stop=9_000.0):
@@ -657,10 +662,10 @@ def test_s06_prior_runner_preserving_interpolated():
     assert spec.manage == ManageParams(
         tp1_r=1.0, tp1_fraction=0.25, tp2_r=2.5, tp2_fraction=0.4, trail_r=1.5
     )
-    # stop_source None 유지 핀(자가 반증 결정 — PULLBACK 앵커≈support 라 구조 스톱 ~0.4ATR 초근접
-    # = 오버나이트 갭 관통 형상·추세추종 느슨-스톱 실증 배치. S06_trend_follow/plan 참조)
-    assert spec.stop_source is None
-    assert resolve_stop_source_level(spec, KeyLevels(support=9_500.0)) is None
+    # S0D Phase0 P0-1: stop_source="support"(surge_low). 2026-07-05 '~0.4ATR 초근접' 자가반증은
+    # Phase0 의 STOP_MIN_ATR floor(최소거리 1.0*ATR 보장)로 해소 → support 배선 채택.
+    assert spec.stop_source == "support"
+    assert resolve_stop_source_level(spec, KeyLevels(support=9_500.0)) == 9_500.0
     assert spec.grade_risk_mult is None
     assert spec.eod_flatten is False  # 스윙(오버나이트) 불변
 
@@ -676,6 +681,7 @@ def test_s07_prior_thin_half_scale():
     assert spec.manage == ManageParams(
         tp1_r=1.0, tp1_fraction=0.5, tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0
     )
-    assert spec.stop_source is None  # 표본 0에서 stop 거동 변경 금지(premarket_low 미생산 — 백로그)
+    # S0D Phase0 P0-1: stop_source="support"(premarket_low 미생산 → trigger 실질 폴백 support = stop).
+    assert spec.stop_source == "support"
     assert spec.grade_risk_mult is None
     assert spec.eod_flatten is False  # 이벤트 = 오버나이트 허용(명시 설계) 불변

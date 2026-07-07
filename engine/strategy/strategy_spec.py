@@ -29,7 +29,13 @@ _ARCHETYPES = frozenset({"BREAKOUT", "RECLAIM", "PULLBACK"})
 # S0D-D0(flow/13, 2026-07-03): 손절을 구조 레벨 기반으로 배치할 때 참조할 KeyLevels 필드 화이트리스트
 # (대표님 지시 [[feedback-dynamic-entry-exit-20260703]] — 하드코딩 ATR 단독 금지·구조가 1차 기준).
 # 어휘 강제로 오타/미배선 필드를 boot fail-loud 로 차단.
-_STOP_SOURCES = frozenset({"orb_low", "support_zone_lo", "support", "vwap", "prior_high"})
+# S0D Phase0 P0-1(2026-07-07): 전 전략에 무효화 레벨 stop_source 를 배선한다(감사 S1 — 6/9 전략이
+# stop_source=None → tier-ATR fallback → 손절폭 22~44% 과대). breakout 계열은 돌파레벨 재이탈(resistance)
+# 이 논지 무효화, pullback 계열은 지지 하단(support_zone_lo/support) 이탈이 무효화 → 화이트리스트에
+# ``resistance`` 추가(나머지는 기존재). 근거 = research/03 E2 §1 진입유형별 무효화 레벨 표.
+_STOP_SOURCES = frozenset(
+    {"orb_low", "support_zone_lo", "support", "vwap", "prior_high", "resistance"}
+)
 
 
 @dataclass(frozen=True)
@@ -142,8 +148,12 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="vwap",
                  trigger_chain=("snapshot.vwap", "key_levels.vwap"), activation_required=("vwap_control",)),
+    # S0D Phase0 P0-1: stop_source="support_zone_lo"(지지존 하단 = 눌림 무효화 레벨). None→tier-ATR
+    # fallback(22~44% 과대)이던 것을 구조 스톱으로 배선. 레벨 부재 시 resolve_stop_source_level→None→
+    # 기존 tier-ATR 폴백(byte-identical·stop_basis='atr_tier' 정직 각인 유지).
     StrategySpec("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "PULLBACK",
                  thesis_type="pullback_to_support_long", eod_flatten=True,
+                 stop_source="support_zone_lo",
                  trigger_chain=("support",), activation_required=("level_respect",)),
     # S03s prior(2026-07-05·근거 = S03_pullback/research/01_manage_priors.md): 눌림 = 고승률·저RR
     # 평균회귀 프로파일(QS 82%/RR0.83·이익 첫 며칠 집중·6bar 후 손실 전환) → 빠른 다량 익절
@@ -152,20 +162,25 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 버퍼 실증 부재(0.3~0.5ATR 통설은 원문 대조 기각). 값 자체 미검증 prior — shadow 조정(원칙 G).
     # S03d 디텍터는 2026-07-06 신설(intraday_vote 자격 게이트 — S03_pullback/plan/02_s03d_detector.md).
     # S03d manage/stop 값은 emit 가동 후 후속 슬라이스(표본 후 S03s 평균회귀 프로파일 미러 여부 판단).
+    # S0D Phase0 P0-1: stop_source="support_zone_lo"(지지존 하단·S03d 동형 눌림 무효화 레벨).
     StrategySpec("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "PULLBACK",
                  thesis_type="pullback_to_support_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
                                      tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0),
+                 stop_source="support_zone_lo",
                  trigger_chain=("support",), activation_required=("level_respect",)),
     # S04 manage prior(2026-07-05·R1-② 첫 실값 — 근거 = S04_swing_breakout/research/01_manage_priors.md):
     # 스윙 돌파 = 우측꼬리 보존이 수익원(I1 조기익절 EV함정) → TP 분량 축소(0.25/0.33·최종 runner 50%)·
     # tp2 3R·trail 2R(mid-tier 진입SL 1.5xATR 기준 = chandelier(22, 3.0xATR) 정합). tp1 1R = Bulkowski
     # throwback 존(55% 되돌림) 소량 de-risk. 값 자체는 미검증 prior — shadow cohort 로 조정(원칙 G).
     # grade_risk_mult 는 None 유지(등급차 확대 실증 없음·레짐 감쇠는 ContextMult 별도 체인 — 중복 금지).
+    # S0D Phase0 P0-1: stop_source="resistance"(돌파레벨 재이탈 = 돌파 논지 무효화). 진입 앵커(resistance/
+    # prior_high 돌파)가 곧 무효화 벽 — 그 아래 buffer 로 구조 스톱 배치(tier-ATR fallback 제거).
     StrategySpec("S04_swing_breakout", ("SWING_BREAKOUT",), "BREAKOUT",
                  thesis_type="breakout_momentum_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=3.0, tp2_fraction=0.33, trail_r=2.0),
+                 stop_source="resistance",
                  trigger_chain=("resistance", "prior_high"), activation_required=("level_respect", "rvol_confirm")),
     # S05 prior(2026-07-05·근거 = S05_momentum_chase/research/01_manage_priors.md): 관리 = TP1 1.5R
     # 절반 익절·잔량 트레일(실무 "1.5~2R 절반" 수렴 하단)·tp2 2.0R·trail 1.0R(차등 근거 없음 = 글로벌).
@@ -186,20 +201,29 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # 스톱 거리가 ~0.4xATR 초근접(tier 1.5xATR 대비 ~4배 타이트) — 오버나이트 스윙에서 갭 관통 형상
     # 이고 추세추종 느슨-스톱 실증(Wilcox 8~12ATR 무차별)과 배치. "바닥 사수"는 invalidation 영역.
     # 전부 미검증 prior — shadow 조정(원칙 G).
+    # S0D Phase0 P0-1: stop_source="support"(surge_low = 폭증봉 저가·추세추종 연속성 바닥). ⚠️2026-07-05
+    # 자가반증(위 주석)은 tier-ATR 를 기본으로 두고 support 를 미배선하는 판단이었으나, Phase0 은
+    # tier-ATR 22~44% 과대를 근본 폐기하고 **손절폭 min-floor(STOP_MIN_ATR·과타이트 방지) + 상한
+    # (MAX_STOP_PCT·과대 셋업 skip)** 를 새로 도입하므로, 구조 스톱이 과타이트여도 floor 가 최소거리를
+    # 보장한다(자가반증의 '~0.4ATR 초근접' 우려를 floor 가 해소) → support 배선 채택.
     StrategySpec("S06_trend_follow", ("SWING_TREND_FOLLOW",), "PULLBACK",
                  thesis_type="trend_follow_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.25,
                                      tp2_r=2.5, tp2_fraction=0.4, trail_r=1.5),
+                 stop_source="support",
                  trigger_chain=("support",), activation_required=()),
     # S07 prior(2026-07-05·근거 = S07_gap_fill/research/01_manage_priors.md): 코드 현행 = 지속형
     # (gap_continuation_long·chase 분류·vwap_loss invalidation — 이름과 달리 평균회귀 아님). 표본
     # 사실상 0(최근 후보 0·primary 탈취) → 과설계 금지: 차등 = tp1_fraction 0.5 뿐("갭 상단 도달 시
     # 절반 익절+트레일" 실무 수렴). stop_source None(표본 0에서 stop 거동 변경 금지·premarket_low 는
     # 전 파이프라인 미생산 = trigger 폴백 support 가 실질 축 — 백로그). 미검증 prior — shadow 조정.
+    # S0D Phase0 P0-1: stop_source="support"(premarket_low 는 전 파이프라인 미생산 → trigger 실질 폴백이
+    # support 이므로 stop 도 support = 갭 채움 무효화 하단). premarket_low 생산자 배선은 백로그.
     StrategySpec("S07_gap_fill", ("EVENT_GAP_FILL",), "PULLBACK",
                  thesis_type="gap_continuation_long",
                  manage=ManageParams(tp1_r=1.0, tp1_fraction=0.5,
                                      tp2_r=2.0, tp2_fraction=0.5, trail_r=1.0),
+                 stop_source="support",
                  trigger_chain=("premarket_low", "support"), activation_required=("vwap_control",)),
     # S08 emit 개방 완료(2026-07-06 — catalyst 인프라 배선): catalyst_age_sec 생산자(news_velocity
     # enrich) + EVENT_CONTINUATION cross-vote 복합 자격 게이트(candidate_ranker._tag_event_continuation:
@@ -207,8 +231,10 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
     # catalyst_confirm dead gate 부활(신선 catalyst 스탬프 후보만). **manage/stop 값은 계속 무주입** —
     # 유형 분기(어닝 보유/수주 익일 익절/정치테마 배제)가 정반대 방향이라 중도 보간 기각(S07 research §1);
     # 유형별 shadow cohort(CATALYST_* 태그) 측정 후 확정. `S08_event_continuation/plan/01_s08_open.md`.
+    # S0D Phase0 P0-1: stop_source="resistance"(돌파레벨 재이탈 = 이벤트 지속 논지 무효화·S04 동형).
     StrategySpec("S08_event_continuation", ("EVENT_CONTINUATION",), "BREAKOUT",
                  thesis_type="event_catalyst_long",
+                 stop_source="resistance",
                  trigger_chain=("resistance", "prior_high"), activation_required=("catalyst_confirm", "rvol_confirm")),
 )
 
