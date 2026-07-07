@@ -11,6 +11,7 @@ D3 사다리가 착수되면 세 번째 계산 지점이 생긴다 — 계산을
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -228,6 +229,130 @@ def build_trade_plan(
     return TradePlan(entry, stop, target, rr, basis)
 
 
+# ── S0D 동적 사다리 leg 배치 (구조-앵커 + ATR 폴백 + 되돌림 통계 캘리브레이션) ──────────────────────
+# owner: 사다리 leg 좌표를 픽스로 박지 말고 종목마다 구조·변동성 조건부로 동적 판단(feedback-pro-trader-
+# dynamic-20260707). 이 순수 배치 함수가 그 좌표를 산출하고, 조립 함수(build_ladder_plan/build_retest_
+# ladder_plan)가 placement 로 opt-in 소비한다. 불변식(가격 strict 내림차순·수량 비증가·plan_stop<모든
+# leg·1R 캡)은 여전히 build_tranche_plan 이 최종 재검증(placement 를 강제 통과시키지 않음).
+#
+# k1/k2 = anchor 아래 ATR 폴백 배수(구조 레벨 부재/과심 시 leg 좌표의 하한). k1<k2 로 leg1(얕은 되돌림)
+# 이 leg2 보다 위. 값은 이론 prior 이며 shadow forward 로 보정(원칙 G·하드코딩 단정 아님).
+_LADDER_K1_ATR = 0.5    # leg1 ATR 폴백 배수 【이론 prior — Alvarez B급·미재검. 얕은 되돌림 선호(Grimes 정성)】
+_LADDER_K2_ATR = 1.0    # leg2 ATR 폴백 배수 【미검증 prior】
+# 임펄스가 있으면 leg2 를 중앙 되돌림 대(median) 지향으로 더 깊게 당긴다(하향 클램프만).
+_LADDER_RETRACE_MID = 0.59  # 중앙 되돌림 비율 【실증 — Bulkowski n=1,956·중앙 되돌림 59%】
+# 대기 취소가(invalidation) = swing_hi - frac x (swing_hi - swing_lo). 임펄스 67% 초과 되돌림 = 셋업 무효.
+_LADDER_RETRACE_INVALID = 0.67  # 【실증 — Bulkowski 67% 스톱 = 2/3 생존·62% 피보를 이 용도로 명시 기각】
+
+
+@dataclass(frozen=True)
+class LadderPlacement:
+    """동적으로 배치된 2-leg 사다리 좌표(순수·trade-inert·honest). leg1 > leg2 > invalidation(있으면).
+
+    소스 라벨(provenance): leg{1,2}_source ∈ {"structure","atr","retrace_band"} = 각 leg 가 구조 레벨/
+    ATR 폴백/되돌림 밴드 중 무엇으로 확정됐는지(shadow 가 소스별 예측력 측정). ttl_hint_sec = 시간
+    만료 힌트(단타=세션 내·스윙=10~30일 【Bulkowski throwback 30일】) — **집행은 이 스코프 밖**, 소비자
+    (후속 배선)가 소비하는 힌트만 운반. invalidation_price = 대기 취소가(임펄스 있을 때만·없으면 None)."""
+
+    leg1: float
+    leg2: float
+    invalidation_price: float | None
+    ttl_hint_sec: int | None
+    leg1_source: str
+    leg2_source: str
+
+
+def place_dynamic_ladder(
+    *,
+    anchor: float | None,
+    structures_below: Sequence[float],
+    atr: float | None,
+    impulse: tuple[float, float] | None = None,
+    ttl_hint_sec: int | None = None,
+    k1: float = _LADDER_K1_ATR,
+    k2: float = _LADDER_K2_ATR,
+    retrace_mid: float = _LADDER_RETRACE_MID,
+    retrace_invalid_frac: float = _LADDER_RETRACE_INVALID,
+) -> LadderPlacement | None:
+    """anchor 아래 2-leg 사다리 좌표를 종목별 구조·변동성 조건부로 배치(순수·honest-None).
+
+    leg1 = max(anchor 아래 최근접 구조 레벨, anchor - k1 x ATR) — 구조 우선·얕은 되돌림 선호.
+    leg2 = max(anchor 아래 2번째 구조 레벨, anchor - k2 x ATR), 임펄스 있으면 중앙 되돌림가로 하향 클램프.
+    invalidation = swing_hi - retrace_invalid_frac x (swing_hi - swing_lo) (임펄스 있을 때만·없으면 None).
+
+    honest-None(날조 금지·원칙 A): anchor/ATR 비유한·<=0 → None. 구조 0개 **AND** 임펄스 None(배치 근거
+    전무) → None. 순서(leg1 > leg2 > invalidation) 불성립 → None(사다리 불성립·불변식은 build_tranche_plan
+    이 최종 게이트). tick 정렬은 하지 않는다 — 조립 함수(build_ladder_plan 계열)가 round_to_kr_tick(down)
+    으로 정렬하므로 여기서 이중 정렬 안 함(정렬 소유권 단일화).
+
+    rvol 은 시그니처에서 제외한다(2026-07-07 결정): 이번 순수 기하 슬라이스에서 rvol→leg 좌표 조정의
+    이론적 근거(어떤 rvol 이면 leg 를 얼마나)가 조사에서 확정되지 않았다 — dead 파라미터를 남기지 않는다
+    (원칙 D). rvol 조건부 배치는 이론 확정 후 후속 슬라이스에서 파라미터로 추가한다."""
+    a = _first_finite(anchor)
+    if a is None:
+        return None
+    if atr is None or not math.isfinite(atr) or atr <= 0.0:
+        return None
+
+    # anchor 아래 구조 레벨만 채택(finite>0·< anchor)·내림차순(최근접부터). anchor 이상/비유한 필터.
+    below = sorted(
+        (
+            float(s)
+            for s in structures_below
+            if _first_finite(s) is not None and float(s) < a
+        ),
+        reverse=True,
+    )
+    if not below and impulse is None:
+        return None  # 배치 근거 전무 — ATR 만으로 임의 leg 날조 금지
+
+    # ── leg1: 최근접 구조 vs ATR 폴백(max = 얕은 쪽 선호) ─────────────────────────────────────
+    atr_floor1 = a - k1 * atr
+    struct1 = below[0] if below else None
+    if struct1 is not None and struct1 >= atr_floor1:
+        leg1, leg1_source = struct1, "structure"
+    else:
+        leg1, leg1_source = atr_floor1, "atr"
+
+    # ── leg2: 2번째 구조 vs ATR 폴백(max), 임펄스 있으면 중앙 되돌림가로 하향 클램프 ──────────────
+    atr_floor2 = a - k2 * atr
+    struct2 = below[1] if len(below) >= 2 else None
+    if struct2 is not None and struct2 >= atr_floor2:
+        leg2, leg2_source = struct2, "structure"
+    else:
+        leg2, leg2_source = atr_floor2, "atr"
+
+    invalidation: float | None = None
+    if impulse is not None:
+        swing_hi, swing_lo = impulse
+        if (
+            _first_finite(swing_hi) is not None
+            and _first_finite(swing_lo) is not None
+            and swing_hi > swing_lo
+        ):
+            span = swing_hi - swing_lo
+            # 중앙 되돌림가(median) 지향 = leg2 를 더 깊게 하향(위로 끌어올리지 않음).
+            retrace_mid_px = swing_hi - retrace_mid * span
+            if retrace_mid_px < leg2:
+                leg2, leg2_source = retrace_mid_px, "retrace_band"
+            invalidation = swing_hi - retrace_invalid_frac * span
+
+    # ── 순서 기계 보장: leg1 > leg2 > invalidation > 0 아니면 None(사다리 불성립·honest) ─────────
+    if not (leg1 > leg2 > 0.0):
+        return None
+    if invalidation is not None and not (0.0 < invalidation < leg2):
+        return None  # 대기 취소가가 leg2 이상 = 즉시 무효 = 셋업 불성립
+
+    return LadderPlacement(
+        leg1=leg1,
+        leg2=leg2,
+        invalidation_price=invalidation,
+        ttl_hint_sec=ttl_hint_sec,
+        leg1_source=leg1_source,
+        leg2_source=leg2_source,
+    )
+
+
 def build_ladder_plan(
     *,
     plan_id: str,
@@ -241,12 +366,18 @@ def build_ladder_plan(
     created_at_utc: str,
     weights: tuple[float, ...] | None,
     max_position_pct: float = 20.0,
+    placement: LadderPlacement | None = None,
 ) -> TranchePlan | None:
     """눌림 2-leg 사다리(D3·shadow)를 L1 에서 조립. legs = [1차 zone_hi(anchor·resting PULLBACK_LIMIT),
     2차 zone_lo(PULLBACK_LIMIT)]·qty 배분 = ``weights``(TRANCHE_SPLIT 60/40·비증가)·plan_stop =
     zone_lo - ``structure_buffer_atr`` x ATR(D0 와 동일 버퍼). TranchePlan 조립·불변식(내림차순·
     비증가·plan_stop<모든 leg·1R budget·notional cap)은 기존 ``build_tranche_plan`` 에 위임(기계 강제
     재사용). zone/ATR 부재·degenerate(zone_hi<=zone_lo·plan_stop<=0)·자금 부족 → None(honest·날조 0).
+
+    ``placement`` (opt-in, S0D 동적 배치): 제공 시 leg 좌표를 ``placement.leg{1,2}`` 로 대체하고
+    plan_stop 을 그 leg2 아래(buffer x ATR)로 재도출한다(고정 zone_hi/zone_lo 좌표 대신 종목별 동적
+    배치). **None(기본)이면 현행 좌표 그대로**(byte-identical — 실배선 전 안전). 불변식은 어느 경로든
+    ``build_tranche_plan`` 이 최종 재검증(placement 를 강제 통과시키지 않는다).
 
     round_to_kr_tick(down): leg 가격을 KR 호가단위로 정렬(shadow 체결가/앵커 일치·watcher 앵커=zone_hi
     와 동형). plan_stop 은 정렬 안 함(스톱은 R 분모·<leg 검증만 필요)."""
@@ -258,9 +389,15 @@ def build_ladder_plan(
         return None
     if not (math.isfinite(structure_buffer_atr) and structure_buffer_atr > 0):
         return None
-    leg1 = float(round_to_kr_tick(hi, "down"))
-    leg2 = float(round_to_kr_tick(lo, "down"))
-    plan_stop = lo - structure_buffer_atr * daily_atr
+    if placement is None:
+        leg1 = float(round_to_kr_tick(hi, "down"))
+        leg2 = float(round_to_kr_tick(lo, "down"))
+        plan_stop = lo - structure_buffer_atr * daily_atr
+    else:
+        # 동적 배치: placement leg 좌표로 대체·plan_stop 은 실 leg2 아래로 재도출(buffer 의미 보존).
+        leg1 = float(round_to_kr_tick(placement.leg1, "down"))
+        leg2 = float(round_to_kr_tick(placement.leg2, "down"))
+        plan_stop = leg2 - structure_buffer_atr * daily_atr
     # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
         return None
@@ -294,6 +431,7 @@ def build_retest_ladder_plan(
     created_at_utc: str,
     weights: tuple[float, ...] | None,
     max_position_pct: float = 20.0,
+    placement: LadderPlacement | None = None,
 ) -> TranchePlan | None:
     """M-5 돌파-리테스트 2-leg 하방 사다리(shadow). breakout-family 후보가 X-2 chase-강등으로 QUEUE(리테스트
     대기)에 들어갔을 때, 단일 진입 대신 사전 확정 하방 사다리를 배치한다(E3 §2-3 계획된 눌림 사다리 프로토콜).
@@ -302,6 +440,12 @@ def build_retest_ladder_plan(
     PULLBACK_LIMIT(first_is_immediate=False). plan_stop = support_zone_lo - structure_buffer_atrxATR = P0
     구조 스톱(지지 존 아래·눌림 사다리와 동일 버퍼). 세 좌표(trigger > zone_hi > zone_lo)가 strictly 내림차순
     이어야 사다리가 성립한다 — 아니면(돌파선이 지지 아래·존 붕괴·자금 부족) None(honest·단일 QUEUE 유지).
+
+    ``placement`` (opt-in, S0D 동적 배치): 제공 시 leg 좌표를 ``placement.leg{1,2}`` 로 대체하고 plan_stop
+    을 그 leg2 아래(buffer x ATR)로 재도출한다. Mesfin 2026 반증 흡수 — 리테스트에서 trigger 바로 밑
+    얕은 leg 는 지수 실증 실패(19.3% 승률)이라 trigger-앵커 고정을 구조 레벨 기반 동적 배치로 대체할 수
+    있게 한다. **None(기본)이면 현행 좌표(trigger/support_zone_hi) 그대로**(byte-identical). 불변식은
+    어느 경로든 ``build_tranche_plan`` 이 최종 재검증.
 
     조립·불변식(가격 strict 내림차순·수량 non-increasing·단일 plan_stop<모든 leg·총합≤1R·notional cap)은
     ``build_tranche_plan`` 에 위임(눌림 사다리와 동일 기계 강제 재사용 — anti-martingale·1R 캡 SSOT).
@@ -320,9 +464,15 @@ def build_retest_ladder_plan(
         return None
     if not (math.isfinite(structure_buffer_atr) and structure_buffer_atr > 0):
         return None
-    leg1 = float(round_to_kr_tick(trig, "down"))
-    leg2 = float(round_to_kr_tick(hi, "down"))
-    plan_stop = lo - structure_buffer_atr * daily_atr
+    if placement is None:
+        leg1 = float(round_to_kr_tick(trig, "down"))
+        leg2 = float(round_to_kr_tick(hi, "down"))
+        plan_stop = lo - structure_buffer_atr * daily_atr
+    else:
+        # 동적 배치: placement leg 좌표로 대체·plan_stop 은 실 leg2 아래로 재도출(buffer 의미 보존).
+        leg1 = float(round_to_kr_tick(placement.leg1, "down"))
+        leg2 = float(round_to_kr_tick(placement.leg2, "down"))
+        plan_stop = leg2 - structure_buffer_atr * daily_atr
     # 정렬 후 두 leg 가 같은 tick 으로 붕괴하면 사다리 불성립(strictly-descending 위반) → None.
     if not (leg1 > leg2 > 0.0) or not (0.0 < plan_stop < leg2):
         return None
