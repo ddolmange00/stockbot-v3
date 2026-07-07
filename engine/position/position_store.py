@@ -224,6 +224,11 @@ class RuntimeState:
     # 같은 날 재시작은 앵커 유지, 새 날은 loop 이 첫 소싱으로 재동결. 0.0/"" = 아직 미동결(구 파일 하위호환).
     session_anchor_equity_krw: float = 0.0
     session_anchor_date: str = ""
+    # M-7 time-stop(live 배선 s1): per-symbol 관측된 서로 다른 KR trading_date 집합. bars_held = len-1
+    # (진입일=bar 0)의 durable 원천 — shadow ShadowPosition.seen_trading_dates 의 D7 영속과 동형으로
+    # 재시작이 세션 카운트를 리셋하지 않게 한다(어느 날 관측됐는지의 진실은 durable 기록뿐 = 캘린더 소급
+    # 재구축은 look-ahead 위험). 부재(구 파일) → 빈 dict → 첫 priced 틱부터 재축적(하위호환·honest).
+    seen_trading_dates: dict[str, set[str]] = field(default_factory=dict)
 
     @staticmethod
     def empty() -> RuntimeState:
@@ -258,6 +263,10 @@ class RuntimeStateStore:
                 "peak_equity_krw": state.peak_equity_krw,
                 "session_anchor_equity_krw": state.session_anchor_equity_krw,
                 "session_anchor_date": state.session_anchor_date,
+                # M-7 time-stop: per-symbol seen-session set -> sorted list (deterministic·JSON-safe).
+                "seen_trading_dates": {
+                    sym: sorted(dates) for sym, dates in state.seen_trading_dates.items()
+                },
             },
         )
 
@@ -351,11 +360,24 @@ class RuntimeStateStore:
                     f"open_buy key {sym!r} != row symbol {intent.symbol!r} (corrupt store)"
                 )
             open_buys[sym] = intent
+        # M-7 time-stop: per-symbol seen-session set. 부재(pre-slice 파일) → 빈 dict(하위호환·재축적). 형상
+        # 위반(dict/list 아님) = 손상 → fail-loud(조용히 세션 카운트를 오염시키지 않는다). set 으로 복원.
+        raw_seen = data.get("seen_trading_dates", {})
+        if not isinstance(raw_seen, dict):
+            raise StateStoreError(f"state 'seen_trading_dates' is not an object: {self._path}")
+        seen_trading_dates: dict[str, set[str]] = {}
+        for sym, dates in raw_seen.items():
+            if not isinstance(dates, list):
+                raise StateStoreError(
+                    f"seen_trading_dates for {sym!r} is not a list: {self._path}"
+                )
+            seen_trading_dates[str(sym)] = {str(d) for d in dates}
         return RuntimeState(
             positions=positions, declared_external=declared,
             daily_realized_pnl_krw=daily_pnl, realized_pnl_date=pnl_date,
             open_buys=open_buys, peak_equity_krw=peak_equity,
             session_anchor_equity_krw=session_anchor, session_anchor_date=session_anchor_date,
+            seen_trading_dates=seen_trading_dates,
         )
 
 
