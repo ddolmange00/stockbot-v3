@@ -37,9 +37,12 @@ __all__ = [
     "STRATEGY_CATALOG",
     "StrategyCatalogRow",
     "derive_engine_producer_playbooks",
+    "derive_grant_trigger_map",
     "derive_playbook_order",
     "derive_playbooks",
     "derive_ranker_granted_playbooks",
+    "derive_reconstructable_playbooks",
+    "derive_unreconstructable_playbooks",
 ]
 
 # Who grants a playbook's entry authority. "engine" = a chart-detector EngineSpec stamps it on
@@ -55,11 +58,26 @@ class StrategyCatalogRow:
     ``playbooks`` MUST be in canonical order (they flatten into PLAYBOOK_ORDER). Each playbook is
     owned by exactly one strategy (uniqueness enforced by the import guard below and mirrored by
     strategy_spec._BY_PLAYBOOK).
+
+    ``grant_trigger_tags`` (배선 ②-s2, 2026-07-08 — additive, default ``()``): the set of scanner
+    vote-tags whose presence in a candidate's ``engine_votes`` implies this strategy's playbook was
+    granted. This is the DECLARATIVE evidence a trader-side reconstruction consumes to re-derive the
+    grant WITHOUT re-running any bar-level gate: an ``engine`` producer encodes its full detection
+    gate INTO a single presence-tag (the scanner already applied every threshold), so tag-membership
+    is a faithful, deterministic proxy for the grant (no threshold re-application = no 이원화). The
+    strings are the carried contract (``engine_votes`` is a tuple of plain strings, schema-side) — a
+    cross-check test pins the named-constant subset (intraday tags) against the emit code so drift
+    fails loud. Each row's tags are sourced 1:1 from the emit site (see per-row cross-ref comment).
+    ``()`` (the default) marks a strategy whose grant does NOT reduce to a single carried tag —
+    ``ranker`` composite grants (EVENT_CONTINUATION) need a multi-tag + policy-threshold gate, so
+    reconstructing them would re-implement the ranker's cross-vote gate (이원화). Those are honestly
+    classified UNRECONSTRUCTABLE and excluded from the divergence measurement (원칙 A/E).
     """
 
     strategy_id: str
     playbooks: tuple[str, ...]
     producer: str  # ∈ _PRODUCERS
+    grant_trigger_tags: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.strategy_id.strip():
@@ -71,22 +89,87 @@ class StrategyCatalogRow:
                 f"StrategyCatalogRow {self.strategy_id}: producer {self.producer!r} "
                 f"not in {sorted(_PRODUCERS)}"
             )
+        # A single strategy owns exactly one playbook today (every row below), so a per-row trigger
+        # set maps to a single playbook. A multi-playbook row with a shared trigger set would be
+        # ambiguous — guard it now (미래 결합 방지, 원칙 J).
+        if self.grant_trigger_tags and len(self.playbooks) != 1:
+            raise ValueError(
+                f"StrategyCatalogRow {self.strategy_id}: grant_trigger_tags requires exactly one "
+                f"playbook (got {self.playbooks})"
+            )
 
 
 # Declared in canonical PLAYBOOK_ORDER order (intraday-first → swing → event/gap → continuation last)
 # so flattening ``playbooks`` reproduces the legacy PLAYBOOK_ORDER tuple byte-identically. Adding a
 # strategy = adding ONE row here (+ its policy row in strategy_spec + the firewall pin if it grants a
 # new entry authority) — the vocabulary whitelists then re-derive automatically.
+# ── grant_trigger_tags (배선 ②-s2) — 각 tag 는 emit 코드에서 1:1 확정(원칙 A) ────────────────────
+# S01 INTRADAY_ORB      = intraday.intraday_vote emit TAG_INTRADAY_ORB_RANGE with playbook (line
+#                         ~205: qualified → playbooks.append("INTRADAY_ORB") + votes.append(RANGE)).
+# S02 INTRADAY_VWAP_RECLAIM = intraday.intraday_vote emit TAG_INTRADAY_VWAP_RECLAIM with playbook
+#                         (vwap.reclaimed → append tag + playbook, line ~218).
+# S03d INTRADAY_PULLBACK_RETEST = intraday.intraday_vote emit TAG_INTRADAY_PULLBACK_RETEST with
+#                         playbook (near-vwap pullback branch, line ~245).
+# S05 INTRADAY_MOMENTUM_CHASE = intraday.intraday_vote emit TAG_INTRADAY_MOMENTUM_CHASE with playbook
+#                         (near_high branch, line ~239).
+# S04 SWING_BREAKOUT    = the union of every SWING_BREAKOUT-emitting engine's detection tag. Chart
+#                         patterns via _breakout_vote emit {tag}_DETECTED OR {tag}_NEAR_BREAKOUT
+#                         (both grant, _helpers.py:68-88). vcp/cup_handle emit *_DETECTED on any
+#                         detection (chart_patterns.py:46,80). sym_triangle grants ONLY on up-break —
+#                         its faithful trigger is SYM_TRIANGLE_BREAKOUT_UP, NOT SYM_TRIANGLE_DETECTED
+#                         (that tag also fires on down/neutral where NO playbook is granted,
+#                         chart_patterns.py:271-296). momentum/bb/ttm emit *_DETECTED
+#                         (breakout_volume.py:136,194,223).
+# S03s SWING_PULLBACK_BUY = oversold/volume_dryup/pullback_52w *_DETECTED (breakout_volume.py:46,286,327).
+# S06 SWING_TREND_FOLLOW  = volume_money_surge VOLUME_MONEY_SURGE_DETECTED (breakout_volume.py:254).
+# S07 EVENT_GAP_FILL      = gapdown_reclaim GAPDOWN_RECLAIM_DETECTED (breakout_volume.py:80).
+# S08 EVENT_CONTINUATION  = () = UNRECONSTRUCTABLE — ranker cross-vote composite (multi-tag ∧ policy
+#                         threshold), not a single carried tag (see docstring).
+_SWING_BREAKOUT_TAGS: tuple[str, ...] = (
+    # _breakout_vote chart patterns: DETECTED or NEAR_BREAKOUT (both grant the playbook)
+    "RECTANGLE_DETECTED", "RECTANGLE_NEAR_BREAKOUT",
+    "ASC_TRIANGLE_DETECTED", "ASC_TRIANGLE_NEAR_BREAKOUT",
+    "BULL_FLAG_DETECTED", "BULL_FLAG_NEAR_BREAKOUT",
+    "FALLING_WEDGE_DETECTED", "FALLING_WEDGE_NEAR_BREAKOUT",
+    "DOUBLE_BOTTOM_DETECTED", "DOUBLE_BOTTOM_NEAR_BREAKOUT",
+    "BULL_PENNANT_DETECTED", "BULL_PENNANT_NEAR_BREAKOUT",
+    "INVERSE_HS_DETECTED", "INVERSE_HS_NEAR_BREAKOUT",
+    "TRIPLE_BOTTOM_DETECTED", "TRIPLE_BOTTOM_NEAR_BREAKOUT",
+    "ROUNDING_BOTTOM_DETECTED", "ROUNDING_BOTTOM_NEAR_BREAKOUT",
+    "ISLAND_BOTTOM_DETECTED", "ISLAND_BOTTOM_NEAR_BREAKOUT",
+    # vcp/cup_handle grant on any detection (DETECTED); NEAR_PIVOT is additive, not the grant gate
+    "VCP_DETECTED",
+    "CUP_HANDLE_DETECTED",
+    # sym_triangle grants ONLY on up-break (SYM_TRIANGLE_DETECTED fires on all directions)
+    "SYM_TRIANGLE_BREAKOUT_UP",
+    # non-pattern breakout engines
+    "MOMENTUM_52W_BREAKOUT_DETECTED",
+    "BB_SQUEEZE_BREAKOUT_DETECTED",
+    "TTM_SQUEEZE_FIRE_DETECTED",
+)
 STRATEGY_CATALOG: tuple[StrategyCatalogRow, ...] = (
-    StrategyCatalogRow("S01_orb", ("INTRADAY_ORB",), "engine"),
-    StrategyCatalogRow("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "engine"),
-    StrategyCatalogRow("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "engine"),
-    StrategyCatalogRow("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "engine"),
-    StrategyCatalogRow("S04_swing_breakout", ("SWING_BREAKOUT",), "engine"),
-    StrategyCatalogRow("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "engine"),
-    StrategyCatalogRow("S06_trend_follow", ("SWING_TREND_FOLLOW",), "engine"),
-    StrategyCatalogRow("S07_gap_fill", ("EVENT_GAP_FILL",), "engine"),
+    StrategyCatalogRow("S01_orb", ("INTRADAY_ORB",), "engine",
+                       grant_trigger_tags=("INTRADAY_ORB_RANGE",)),
+    StrategyCatalogRow("S02_vwap_reclaim", ("INTRADAY_VWAP_RECLAIM",), "engine",
+                       grant_trigger_tags=("INTRADAY_VWAP_RECLAIM",)),
+    StrategyCatalogRow("S03d_pullback_day", ("INTRADAY_PULLBACK_RETEST",), "engine",
+                       grant_trigger_tags=("INTRADAY_PULLBACK_RETEST",)),
+    StrategyCatalogRow("S05_momentum_chase", ("INTRADAY_MOMENTUM_CHASE",), "engine",
+                       grant_trigger_tags=("INTRADAY_MOMENTUM_CHASE",)),
+    StrategyCatalogRow("S04_swing_breakout", ("SWING_BREAKOUT",), "engine",
+                       grant_trigger_tags=_SWING_BREAKOUT_TAGS),
+    StrategyCatalogRow("S03s_pullback_swing", ("SWING_PULLBACK_BUY",), "engine",
+                       grant_trigger_tags=(
+                           "OVERSOLD_REVERSAL_DETECTED",
+                           "VOLUME_DRYUP_PULLBACK_DETECTED",
+                           "PULLBACK_52W_DETECTED",
+                       )),
+    StrategyCatalogRow("S06_trend_follow", ("SWING_TREND_FOLLOW",), "engine",
+                       grant_trigger_tags=("VOLUME_MONEY_SURGE_DETECTED",)),
+    StrategyCatalogRow("S07_gap_fill", ("EVENT_GAP_FILL",), "engine",
+                       grant_trigger_tags=("GAPDOWN_RECLAIM_DETECTED",)),
     # EVENT_CONTINUATION is granted by the ranker cross-vote gate, not a single engine (S08).
+    # grant_trigger_tags=() → UNRECONSTRUCTABLE (composite gate, see docstring).
     StrategyCatalogRow("S08_event_continuation", ("EVENT_CONTINUATION",), "ranker"),
 )
 
@@ -101,6 +184,18 @@ for _row in STRATEGY_CATALOG:
                 f"({_seen_playbook[_pb]}, {_row.strategy_id})"
             )
         _seen_playbook[_pb] = _row.strategy_id
+
+# Import-time uniqueness guard (grant trigger tag → exactly one playbook). A tag mapping to two
+# playbooks would make the trader-side reconstruction ambiguous (which playbook does the tag grant?).
+_seen_trigger: dict[str, str] = {}
+for _row in STRATEGY_CATALOG:
+    for _tag in _row.grant_trigger_tags:
+        if _tag in _seen_trigger:
+            raise ValueError(
+                f"grant_trigger_tag {_tag!r} declared in two catalog rows "
+                f"({_seen_trigger[_tag]}, {_row.strategy_id})"
+            )
+        _seen_trigger[_tag] = _row.strategy_id
 
 
 def derive_playbook_order() -> tuple[str, ...]:
@@ -133,3 +228,35 @@ def derive_engine_producer_playbooks() -> frozenset[str]:
     return frozenset(
         pb for row in STRATEGY_CATALOG if row.producer == "engine" for pb in row.playbooks
     )
+
+
+def derive_grant_trigger_map() -> dict[str, tuple[str, ...]]:
+    """playbook → its grant-trigger tag tuple, for every RECONSTRUCTABLE strategy (배선 ②-s2).
+
+    Only rows with a non-empty ``grant_trigger_tags`` are included (the ranker-composite
+    EVENT_CONTINUATION has ``()`` and is excluded — see ``derive_unreconstructable_playbooks``). A
+    trader-side reconstruction grants the playbook iff ANY of its trigger tags is present in the
+    candidate's ``engine_votes``. Keys are in canonical PLAYBOOK_ORDER (declaration order).
+    """
+    return {
+        row.playbooks[0]: row.grant_trigger_tags
+        for row in STRATEGY_CATALOG
+        if row.grant_trigger_tags
+    }
+
+
+def derive_reconstructable_playbooks() -> frozenset[str]:
+    """Playbooks whose grant reduces to a single carried tag set (trader-side reconstructable)."""
+    return frozenset(
+        row.playbooks[0] for row in STRATEGY_CATALOG if row.grant_trigger_tags
+    )
+
+
+def derive_unreconstructable_playbooks() -> frozenset[str]:
+    """Playbooks whose grant does NOT reduce to a carried tag set (UNRECONSTRUCTABLE, 원칙 A/E).
+
+    These are the ranker-composite grants (EVENT_CONTINUATION): re-deriving them trader-side would
+    re-implement the ranker's cross-vote + policy-threshold gate (이원화). They are honestly excluded
+    from the divergence measurement rather than reconstructed with a fabricated approximation.
+    """
+    return derive_playbooks() - derive_reconstructable_playbooks()

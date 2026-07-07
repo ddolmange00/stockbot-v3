@@ -38,6 +38,7 @@ from engine.activation.candidate_loader.models import (
     SkipReason,
 )
 from engine.shared.contracts.candidate_schema import CandidateFile, parse_candidate_file
+from engine.shared.contracts.grant_reconstruction import compare_grants
 from engine.shared.utils.atomic_json import read_json
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.time_utils import is_expired, trading_date_str, utc_now_iso
@@ -103,7 +104,58 @@ def load_report(
             ],
         },
     )
+    # 배선 ②-s2 (measurement-only): trader-side re-derives each candidate's playbook grant from its
+    # carried evidence and compares to the FILE grant (dual-run). Pure observation — the file grant
+    # stays authoritative for consumption (this call reads the same accepted files, mutates nothing).
+    # The cutover is a separate slice, gated on shadow divergence == 0.
+    _measure_grant_divergence(accepted)
     return report
+
+
+def _measure_grant_divergence(accepted: tuple[CandidateFile, ...]) -> None:
+    """Dual-run measurement stamp: reconstruct vs file grant, aggregated over accepted candidates.
+
+    MEASUREMENT-ONLY — logs a structured stamp (homolog of ``candidate_load_report``), touches no
+    consumption path, mutates nothing. Aggregates three axes across all accepted candidates:
+      • agree                — reconstruction grant set == file grant set (excluding unreconstructable)
+      • divergence           — they differ (a candidate is counted once if either side has an extra)
+      • unreconstructable    — candidates whose file grant carries a ranker-composite playbook that
+                               the reconstruction structurally cannot judge (excluded from divergence)
+    A per-candidate divergence sample (symbol + the honest symmetric difference) is emitted so a
+    shadow run can see WHICH strategy diverged. Silent when nothing accepted (no candidates to judge).
+    """
+    total = 0
+    agree = 0
+    divergent = 0
+    unreconstructable = 0
+    samples: list[dict[str, object]] = []
+    for cf in accepted:
+        for item in cf.candidates:
+            total += 1
+            cmp = compare_grants(item)
+            if cmp.unreconstructable:
+                unreconstructable += 1
+            if cmp.agree:
+                agree += 1
+            else:
+                divergent += 1
+                samples.append({
+                    "symbol": item.symbol,
+                    "missing_in_reconstruction": list(cmp.missing_in_reconstruction),
+                    "extra_in_reconstruction": list(cmp.extra_in_reconstruction),
+                })
+    if total == 0:
+        return
+    log.info(
+        "grant_reconstruction_dual_run",
+        extra={
+            "candidates": total,
+            "agree": agree,
+            "divergence": divergent,
+            "unreconstructable": unreconstructable,
+            "divergence_samples": samples,
+        },
+    )
 
 
 def _classify(
