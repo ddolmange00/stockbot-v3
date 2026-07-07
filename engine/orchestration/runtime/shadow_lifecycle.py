@@ -49,6 +49,10 @@ from engine.position.close_confirm_break import (
     close_confirm_window_due,
 )
 from engine.position.eod_flatten import EodFlattenParams, eod_flatten_due
+from engine.position.keys import (
+    make_position_key,
+    symbol_of_key,
+)
 from engine.position.models import (
     ManageContext,
     ManageParams,
@@ -125,30 +129,12 @@ _BOOK_FILENAME = "shadow_book.json"
 
 # F2 슬라이스 ③-a: shadow 포지션 정체성 = (symbol, strategy_id) 복합키. book 3딕셔너리(positions/
 # pending_limits/plans)는 이 복합키 문자열로 재키잉된다 — 한 종목이 서로 다른 setup(전략)으로 별개
-# 트레이드를 갖는 후속 배관(watcher 복수 순회·공존 개방)의 substrate. **거동은 byte-identical**: dedup 은
-# 여전히 symbol 단위(``has_symbol``)라 같은 종목 2번째 setup 은 차단(공존 개방은 다음 슬라이스). 오늘은
-# symbol 당 최대 1 setup 이므로 (symbol, strategy_id) ↔ symbol 이 1:1(``_pos_key_for_symbol`` 이 유일 키 해석).
-# 구분자 '|' 는 KR 6자리 종목코드(숫자)·US 종목(영숫자)·strategy_id(``S\d+_\w+``) 어디에도 없어 무충돌.
-_POSITION_KEY_SEP = "|"
-
-
-def make_position_key(symbol: str, strategy_id: str) -> str:
-    """(symbol, strategy_id) → book 복합키 문자열. strategy_id 는 non-empty 보장(호출부 게이트 =
-    좀비 차단·strategy None 포지션은 진입 거부). JSON 키로 그대로 직렬화(tuple↔str 인코딩 불요)."""
-    return f"{symbol}{_POSITION_KEY_SEP}{strategy_id}"
-
-
-def split_position_key(key: str) -> tuple[str, str]:
-    """복합키 → (symbol, strategy_id). 첫 '|' 로 분할 — strategy_id 는 밑줄(``S02_vwap_reclaim``)을
-    포함할 수 있으나 '|' 는 없으므로 symbol(구분자 이전)은 정확 복원. 구분자 부재(구 symbol-단독 키
-    복원 경로가 아닌 오염값)면 strategy_id 빈 문자열(호출부가 판별)."""
-    sym, sep, strat = key.partition(_POSITION_KEY_SEP)
-    return (sym, strat) if sep else (key, "")
-
-
-def _symbol_of(key: str) -> str:
-    """복합키에서 symbol 축만 추출(dedup·라우팅용). 구분자 부재면 key 자체가 symbol(방어)."""
-    return key.partition(_POSITION_KEY_SEP)[0]
+# 트레이드를 갖는 배관(watcher 복수 순회·공존 개방)의 substrate. 키 primitive(make/split/symbol_of)는
+# live(order_loop·position_store)와 공유하는 중립 경량 모듈 ``engine.position.keys`` 로 승격(공존 live
+# 슬라이스 A) — live 가 shadow 를 import 하지 않게 한다(단방향 의존). ``_symbol_of`` 는 이 모듈의 기존
+# 호출부 호환용 로컬 alias(로직 무변). 구분자 '|' 는 KR 6자리 종목코드(숫자)·US 종목(영숫자)·strategy_id
+# (``S\d+_\w+``) 어디에도 없어 무충돌.
+_symbol_of = symbol_of_key
 
 
 def _restore_composite_key(symbol: str, provenance: dict[str, object]) -> str | None:

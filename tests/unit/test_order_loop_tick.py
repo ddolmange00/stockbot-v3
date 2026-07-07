@@ -35,6 +35,7 @@ from engine.orchestration.runtime.order_loop import (
     run_supervised_order_loop,
 )
 from engine.orchestration.runtime.supervisor import supervise
+from engine.position.keys import make_position_key
 from engine.position.models import Position, PositionAction, PositionState
 from engine.position.position_store import OpenBuyIntent, RuntimeState
 from engine.risk.trading_arm import arm_for_minutes
@@ -1325,6 +1326,28 @@ def test_surplus_survivor_not_managed_surfaced_naked(tmp_path):
         runtime, rt, dict(boot.managed), boot_blocked=boot.blocked_symbols, now=_FRI_MIDDAY
     )
     assert [r.symbol for r in report.naked_findings] == ["005930"]  # surfaced naked, not silent
+
+
+def test_naked_summation_resolves_symbol_from_composite_managed(tmp_path):
+    """공존 live 슬라이스 A: naked 검출은 managed(복합키)의 그 심볼 qty_open **합산** vs broker symbol
+    잔고. managed 를 복합키로 시딩해도 심볼 축 합산이 정확(오늘 1 setup 이라 합산=단일 = byte-identical).
+    합산 == 잔고 → naked 0(관리분 보호)."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 10)], price=70500.0)
+    pos = _dc_replace(_position("005930", 10), strategy_id="S04_swing_breakout")
+    managed = {make_position_key("005930", "S04_swing_breakout"): pos}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+    assert report.naked_findings == ()             # 합산 10 == 잔고 10 → 보호(naked 아님)
+    assert "005930" in report.managed_symbols       # 리포트는 bare symbol
+
+
+def test_naked_surplus_detected_with_composite_managed(tmp_path):
+    """복합키 managed(qty 10) vs 잔고 15 → 초과 5주는 합성스톱 없음 = naked surface(심볼 축 초과)."""
+    runtime, rt = _rt(tmp_path, balance_rows=[_balance_row("005930", 15)], price=70500.0)
+    pos = _dc_replace(_position("005930", 10), strategy_id="S04_swing_breakout")
+    managed = {make_position_key("005930", "S04_swing_breakout"): pos}
+    report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
+    assert [r.symbol for r in report.naked_findings] == ["005930"]
+    assert [r.qty for r in report.naked_findings] == [5]  # 초과 15-10
 
 
 def test_clamp_survivor_synthetic_stop_fires(tmp_path):

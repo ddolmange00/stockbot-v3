@@ -47,6 +47,7 @@ from engine.shared.contracts.entry_decision_schema import (
     EntryDecision,
 )
 from engine.shared.utils.env_loader import Settings
+from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -206,7 +207,7 @@ def test_full_exit_submits_deferred_sell(tmp_path):
     sub = report.exit_submissions[SYM]
     assert sub.submitted is True and sub.action == "full_exit" and sub.qty == 10
     assert sub.broker_order_no == "0000117057"
-    assert managed[SYM] is pos  # deferred: not mutated, still managed
+    assert _lk.get(managed, SYM) is pos  # deferred: not mutated, still managed
     sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
     assert len(sells) == 1 and sells[0].state is OrderState.ACKNOWLEDGED
 
@@ -264,7 +265,7 @@ def test_full_exit_submit_failure_marks_unknown(tmp_path):
     assert r1.exit_submissions[SYM].action == "submit_error"
     sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
     assert len(sells) == 1 and sells[0].state is OrderState.UNKNOWN
-    assert SYM in managed  # never assumed flat
+    assert _lk.has(managed, SYM)  # never assumed flat
     assert any("UNKNOWN" in a for a in alerts)
     # the UNKNOWN order blocks new entries from the NEXT tick (it is set during F, after the
     # blocked set is computed); the working-order guard also prevents a duplicate exit submit.
@@ -288,9 +289,9 @@ def test_partial_exit_submits_sell_and_advances_stop_state(tmp_path):
     assert report.exits_submitted == 1
     assert report.exit_submissions[SYM].action == "partial_exit"
     assert report.exit_submissions[SYM].qty == 4               # the partial exit_qty, not the full 10
-    assert managed[SYM].current_stop == 70000.0                # stop raised to breakeven IN PLACE
-    assert managed[SYM].state == PositionState.TP1_LOCKED      # state advanced IN PLACE
-    assert managed[SYM].qty_open == 10                         # qty reduction DEFERRED to the fill
+    assert _lk.get(managed, SYM).current_stop == 70000.0                # stop raised to breakeven IN PLACE
+    assert _lk.get(managed, SYM).state == PositionState.TP1_LOCKED      # state advanced IN PLACE
+    assert _lk.get(managed, SYM).qty_open == 10                         # qty reduction DEFERRED to the fill
 
 
 def test_partial_exit_submit_failure_does_not_consume_tp_rung(tmp_path):
@@ -321,12 +322,12 @@ def test_partial_exit_submit_failure_does_not_consume_tp_rung(tmp_path):
     # THE FIX: the RUNG is NOT consumed — state stays INITIAL_RISK and the stop stays at the original
     # (wider) level, so the next tick re-asks TP1 once the UNKNOWN clears instead of skipping to TP2
     # forever. (qty_open unchanged — the reduction is deferred to a fill that never comes.)
-    assert managed[SYM].state == PositionState.INITIAL_RISK
-    assert managed[SYM].current_stop == 69000.0                 # NOT raised to breakeven (no sale)
-    assert managed[SYM].qty_open == 10
+    assert _lk.get(managed, SYM).state == PositionState.INITIAL_RISK
+    assert _lk.get(managed, SYM).current_stop == 69000.0                 # NOT raised to breakeven (no sale)
+    assert _lk.get(managed, SYM).qty_open == 10
     # but high_water IS advanced (Codex MAJOR): a pure max-price observation independent of the
     # failed sale, so a later trail is computed from the true MFE (71000), not a stale low (70000).
-    assert managed[SYM].high_water_price == 71000.0
+    assert _lk.get(managed, SYM).high_water_price == 71000.0
     assert any("UNKNOWN" in a for a in alerts)
 
 
@@ -341,12 +342,12 @@ def test_deferred_sell_fill_closes_and_realizes(tmp_path):
     managed = {SYM: _position()}
 
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # tick 1: SELL submitted
-    assert SYM in managed
+    assert _lk.has(managed, SYM)
 
     hbox["rows"] = []  # the SELL filled -> balance flat on the next poll
     report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # tick 2: applied
 
-    assert SYM not in managed  # closed
+    assert not _lk.has(managed, SYM)  # closed
     assert len(report.exit_fills) == 1
     fr = report.exit_fills[0]
     assert fr.closed is True and fr.filled_qty == 10 and fr.fill_price == 68000.0
@@ -373,7 +374,7 @@ def test_pyramid_add_submits_buy_and_grows_position(tmp_path):
     assert report.exits_submitted == 0                  # no SELL
     assert report.adds_submitted == 1                   # ONE add BUY submitted
     assert report.pyramid_add_submissions[SYM].submitted is True
-    grown = managed[SYM]
+    grown = _lk.get(managed, SYM)
     assert grown.qty_open == 150 and grown.pyramid_count == 1  # grew in place this tick
     assert grown.current_stop > 69000.0                  # total-1R stop RAISED
     # the add BUY is NOT in the OSM (reconciler trap avoidance)
@@ -391,8 +392,8 @@ def test_partial_sell_fill_reduces_and_keeps_managing(tmp_path):
     hbox["rows"] = [_balance_row(SYM, 4)]  # only 6 of 10 sold so far
     report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
 
-    assert SYM in managed  # still managed
-    assert managed[SYM].qty_open == 4  # reduced to the unsold remainder
+    assert _lk.has(managed, SYM)  # still managed
+    assert _lk.get(managed, SYM).qty_open == 4  # reduced to the unsold remainder
     fr = report.exit_fills[0]
     assert fr.closed is False and fr.new_qty_open == 4 and fr.realized_krw == 0.0
 
@@ -430,7 +431,7 @@ def test_exit_unpriced_diverges_not_fabricated(tmp_path):
     finding = next(f for f in report.reconcile_findings if f.order_id == sell.order_id)
     assert finding.outcome is ReconcileOutcome.DIVERGED
     assert finding.cause is MismatchCause.PRICE_UNAVAILABLE
-    assert SYM in managed  # not closed on an unpriced fill
+    assert _lk.has(managed, SYM)  # not closed on an unpriced fill
     assert SYM in report.blocked_symbols
 
 
@@ -457,11 +458,11 @@ def test_built_position_not_resurrected_after_pop(tmp_path):
     managed: dict[str, Position] = {}
 
     _build_position_on_fill(rt, managed, ledger, alert=None)
-    assert SYM in managed  # built once
+    assert _lk.has(managed, SYM)  # built once
 
     managed.pop(SYM)  # an exit pops it
     _build_position_on_fill(rt, managed, ledger, alert=None)
-    assert SYM not in managed  # NOT resurrected from the stale FILLED BUY
+    assert not _lk.has(managed, SYM)  # NOT resurrected from the stale FILLED BUY
 
 
 # --------------------------- naked detection ---------------------------
@@ -488,7 +489,7 @@ def test_naked_inventory_from_build_reject_is_blocked(tmp_path):
     managed: dict[str, Position] = {}
     report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
 
-    assert SYM not in managed
+    assert not _lk.has(managed, SYM)
     assert [r.symbol for r in report.naked_findings] == [SYM]
     assert SYM in report.blocked_symbols
     assert any("NAKED" in a for a in alerts)
@@ -575,7 +576,7 @@ def test_full_exit_pops_even_when_holding_exceeds_position(tmp_path):
     hbox["rows"] = [_balance_row(SYM, 2)]  # the 10-share SELL filled -> 2 residual shares remain
     report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
 
-    assert SYM not in managed  # POPPED — not a phantom 2-share remainder
+    assert not _lk.has(managed, SYM)  # POPPED — not a phantom 2-share remainder
     fr = report.exit_fills[0]
     assert fr.closed is True and fr.filled_qty == 10
     naked = [r for r in report.naked_findings if r.symbol == SYM]
@@ -603,9 +604,9 @@ def test_partial_entry_fill_builds_protected_position(tmp_path):
     managed: dict[str, Position] = {}
     report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
 
-    assert SYM in managed  # BUILT on the partial fill
-    assert managed[SYM].qty_open == 4  # tracks the cumulative fill
-    assert managed[SYM].current_stop == 69000.0  # synthetic stop armed
+    assert _lk.has(managed, SYM)  # BUILT on the partial fill
+    assert _lk.get(managed, SYM).qty_open == 4  # tracks the cumulative fill
+    assert _lk.get(managed, SYM).current_stop == 69000.0  # synthetic stop armed
     fr = [r for r in report.fill_rows if r.symbol == SYM]
     assert fr and fr[0].built is True and fr[0].qty == 4 and fr[0].grown is False
     assert not [r for r in report.naked_findings if r.symbol == SYM]  # protected -> not naked
@@ -635,15 +636,15 @@ def test_grow_rebuilds_vwap_entry(tmp_path):
     ledger = LoopLedger()
 
     _build_position_on_fill(rt, managed, ledger)
-    assert managed[SYM].qty_open == 4 and managed[SYM].entry_price == 70000.0
+    assert _lk.get(managed, SYM).qty_open == 4 and _lk.get(managed, SYM).entry_price == 70000.0
 
     # remainder fills at a higher price -> cum 10 (FILLED), VWAP = (4*70000 + 6*71000)/10 = 70600
     rt.observe.osm.record_fill("buy-1", fill_qty=6, fill_price=71000.0)
     rows = _build_position_on_fill(rt, managed, ledger)
-    assert managed[SYM].qty_open == 10  # grown to the full cumulative fill
-    assert managed[SYM].entry_price == 70600.0  # VWAP re-derived (honest cost basis)
-    assert managed[SYM].per_share_risk == 70600.0 - 69000.0
-    assert managed[SYM].current_stop == 69000.0  # stop unchanged (raise-only)
+    assert _lk.get(managed, SYM).qty_open == 10  # grown to the full cumulative fill
+    assert _lk.get(managed, SYM).entry_price == 70600.0  # VWAP re-derived (honest cost basis)
+    assert _lk.get(managed, SYM).per_share_risk == 70600.0 - 69000.0
+    assert _lk.get(managed, SYM).current_stop == 69000.0  # stop unchanged (raise-only)
     assert any(r.grown and r.qty == 10 for r in rows)
     assert "buy-1" in ledger.built_order_ids  # FILLED -> finalized (no further grow / no resurrection)
 
@@ -662,9 +663,9 @@ def test_grow_freezes_entry_when_vwap_drops_to_stop(tmp_path):
     # remainder fills FAR below -> VWAP = (4*70000 + 6*60000)/10 = 64000 < stop 69000 -> freeze
     rt.observe.osm.record_fill("buy-1", fill_qty=6, fill_price=60000.0)
     rows = _build_position_on_fill(rt, managed, ledger)
-    assert managed[SYM].qty_open == 10  # qty grew
-    assert managed[SYM].entry_price == 70000.0  # entry FROZEN (no invalid VWAP rebuild)
-    assert managed[SYM].current_stop == 69000.0  # stop intact
+    assert _lk.get(managed, SYM).qty_open == 10  # qty grew
+    assert _lk.get(managed, SYM).entry_price == 70000.0  # entry FROZEN (no invalid VWAP rebuild)
+    assert _lk.get(managed, SYM).current_stop == 69000.0  # stop intact
     assert any(r.grown and "freeze" in r.detail for r in rows)
 
 
@@ -676,11 +677,11 @@ def test_no_resurrection_after_terminal_pop(tmp_path):
     managed: dict[str, Position] = {}
     ledger = LoopLedger()
     _build_position_on_fill(rt, managed, ledger)
-    assert SYM in managed and "buy-1" in ledger.built_order_ids
+    assert _lk.has(managed, SYM) and "buy-1" in ledger.built_order_ids
 
     managed.pop(SYM)  # simulate an exit popping the position
     rows = _build_position_on_fill(rt, managed, ledger)
-    assert SYM not in managed  # NOT resurrected from the stale FILLED BUY
+    assert not _lk.has(managed, SYM)  # NOT resurrected from the stale FILLED BUY
     assert not rows
 
 
@@ -697,7 +698,7 @@ def test_partial_entry_exit_deferred_then_fires_after_terminal(tmp_path):
 
     # tick 1: built on the partial, price below stop -> FULL_EXIT wanted but DEFERRED (BUY working)
     r1 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
-    assert SYM in managed
+    assert _lk.has(managed, SYM)
     assert r1.exits_submitted == 0
     assert r1.exit_submissions[SYM].action == "defer_working_buy"
     assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
@@ -751,7 +752,7 @@ def test_unknown_buy_held_shares_surface_naked(tmp_path):
     managed: dict[str, Position] = {}
     report = order_tick(runtime, rt, managed, alert=alerts.append, now=_FRI_MIDDAY)
 
-    assert SYM not in managed  # cum 0 -> nothing built
+    assert not _lk.has(managed, SYM)  # cum 0 -> nothing built
     assert [r for r in report.naked_findings if r.symbol == SYM]  # surfaced despite the working order
     assert SYM in report.blocked_symbols
 
@@ -861,7 +862,7 @@ def test_daily_loss_gate_inert_alerts_without_equity(tmp_path):
         runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY,
         account_equity=0.0,
     )
-    assert SYM in managed  # no exit (above stop)
+    assert _lk.has(managed, SYM)  # no exit (above stop)
     assert report.mtm_unrealized_krw < 0  # there is a loss the gate cannot see
     assert any("DAILY-LOSS GATE INERT" in a for a in alerts)
 
@@ -992,8 +993,8 @@ def test_hold_updates_high_water_in_place(tmp_path):
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 10)], price=70500.0)
     managed = {SYM: _position()}  # entry 70000, high 70000; price 70500 (above stop, below tp1)
     order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
-    assert managed[SYM].high_water_price == 70500.0
-    assert managed[SYM].current_stop == 69000.0  # unchanged
+    assert _lk.get(managed, SYM).high_water_price == 70500.0
+    assert _lk.get(managed, SYM).current_stop == 69000.0  # unchanged
 
 
 def test_runner_trail_raises_stop_in_place(tmp_path):
@@ -1006,7 +1007,7 @@ def test_runner_trail_raises_stop_in_place(tmp_path):
     managed = {SYM: pos}
     report = order_tick(runtime, rt, managed, now=_FRI_MIDDAY)
 
-    assert managed[SYM].current_stop == 72000.0  # raised in place
+    assert _lk.get(managed, SYM).current_stop == 72000.0  # raised in place
     assert report.exits_submitted == 0
     assert report.manage_evals[SYM].action == PositionAction.TRAIL.value
 
@@ -1103,7 +1104,7 @@ def test_stale_far_from_stop_no_exit(tmp_path):
     for _ in range(4):  # sustained blindness, but the last price was far from the stop
         r = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2, now=_FRI_MIDDAY)
     assert r.exits_submitted == 0
-    assert SYM in managed
+    assert _lk.has(managed, SYM)
 
 
 def test_stale_disabled_is_alert_only(tmp_path):
@@ -1224,7 +1225,7 @@ def test_full_exit_pop_clears_stale_ledger_state(tmp_path):
 
     rows = _apply_exit_fills(rt, managed, ledger, alert=None)
 
-    assert SYM not in managed  # full exit popped the position
+    assert not _lk.has(managed, SYM)  # full exit popped the position
     assert rows and rows[0].closed is True
     # the single-consumer stale-protection counts are GONE (no carry-over to a re-entry)
     assert SYM not in ledger.staleness
@@ -1261,7 +1262,7 @@ def test_reentry_after_stale_pop_fires_no_spurious_sell(tmp_path):
     hbox["rows"] = []
     order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
                alert=alerts.append, now=_FRI_MIDDAY)
-    assert SYM not in managed  # closed
+    assert not _lk.has(managed, SYM)  # closed
     assert SYM not in ledger.staleness and SYM not in ledger.last_price  # cleared on the pop
 
     # tick 5: the SAME symbol RE-ENTERS (a fresh BUY fills) and the tick is unpriced. The fresh
@@ -1284,8 +1285,8 @@ def test_reentry_after_stale_pop_fires_no_spurious_sell(tmp_path):
     r5 = order_tick(runtime, rt, managed, ledger=ledger, stale_protection=_TICKS2,
                     alert=alerts.append, now=_FRI_MIDDAY)
 
-    assert SYM in managed                      # the fresh position was built
-    assert managed[SYM].current_stop == 60000.0  # the NEW position's stop (not a leftover)
+    assert _lk.has(managed, SYM)                      # the fresh position was built
+    assert _lk.get(managed, SYM).current_stop == 60000.0  # the NEW position's stop (not a leftover)
     assert ledger.staleness[SYM] == 1          # fresh count starts from 0, not the leaked 2
     assert r5.exits_submitted == 0             # NO spurious protective SELL
     sells = [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
@@ -1319,7 +1320,7 @@ def test_full_exit_with_residual_holding_preserves_last_price_for_gross(tmp_path
     pbox["price"] = None  # unpriced -> gross falls back
     report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
 
-    assert SYM not in managed                                  # full exit popped the position
+    assert not _lk.has(managed, SYM)                                  # full exit popped the position
     assert ledger.last_price[SYM] == 63000.0                  # PRESERVED — residual bot exposure remains
     assert any(r.symbol == SYM and r.qty == 2 for r in report.naked_findings)  # residual surfaced (fail-loud)
     # the gross cap marks the 2 residual shares at the preserved market sighting (63000), NOT cost basis
@@ -1385,12 +1386,12 @@ def test_partial_then_full_sell_realizes_once(tmp_path):
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # submit SELL qty 10
     hbox["rows"] = [_balance_row(SYM, 6)]  # 4 of 10 sold (partial)
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
-    assert managed[SYM].qty_open == 6
+    assert _lk.get(managed, SYM).qty_open == 6
     assert ledger.realized_pnl_krw == 0.0  # not booked on the partial
 
     hbox["rows"] = []  # remaining 6 sold (full)
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
-    assert SYM not in managed  # closed
+    assert not _lk.has(managed, SYM)  # closed
     # R3-s2 L2: NET of KR costs — gross (68000-70000)*10 = -20000, net -21567 (comm 207 + STT 1360).
     assert ledger.realized_pnl_krw == pytest.approx(-21567.0)  # booked once at completion
 
@@ -1416,13 +1417,13 @@ def test_partial_exit_fill_reduces_position_and_realizes(tmp_path):
     managed = {SYM: _position()}  # entry 70000, tp1 71000 -> exit_qty 4
 
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)  # submit TP1 SELL(4)
-    assert managed[SYM].qty_open == 10  # deferred
+    assert _lk.get(managed, SYM).qty_open == 10  # deferred
     hbox["rows"] = [_balance_row(SYM, 6)]  # 4 sold (TP1 partial filled)
     report = order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)
 
-    assert SYM in managed                       # still managed (partial, not closed)
-    assert managed[SYM].qty_open == 6           # reduced by the partial exit_qty
-    assert managed[SYM].state == PositionState.TP1_LOCKED
+    assert _lk.has(managed, SYM)                       # still managed (partial, not closed)
+    assert _lk.get(managed, SYM).qty_open == 6           # reduced by the partial exit_qty
+    assert _lk.get(managed, SYM).state == PositionState.TP1_LOCKED
     # R3-s2 L2: NET of KR costs — gross (71000-70000)*4 = 4000, net 3347.4 (comm 84.6 + STT 568).
     assert ledger.realized_pnl_krw == pytest.approx(3347.4)  # booked once for the partial qty
     fr = report.exit_fills[0]
@@ -1444,23 +1445,23 @@ def test_tp1_tp2_stop_ladder_end_to_end(tmp_path):
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # submit TP1 SELL(4)
     hbox["rows"] = [_balance_row(SYM, 6)]                               # 4 sold
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # apply -> qty 6, TP1_LOCKED
-    assert managed[SYM].qty_open == 6 and managed[SYM].state == PositionState.TP1_LOCKED
+    assert _lk.get(managed, SYM).qty_open == 6 and _lk.get(managed, SYM).state == PositionState.TP1_LOCKED
 
     # TP2: price 72000 -> PARTIAL_EXIT(3) of the remaining 6
     pbox["price"] = 72000.0
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # submit TP2 SELL(3)
     hbox["rows"] = [_balance_row(SYM, 3)]                               # 3 more sold
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # apply -> qty 3, RUNNER
-    assert managed[SYM].qty_open == 3 and managed[SYM].state == PositionState.RUNNER
+    assert _lk.get(managed, SYM).qty_open == 3 and _lk.get(managed, SYM).state == PositionState.RUNNER
 
     # stop: price drops to the trailed stop -> FULL_EXIT(3)
-    stop_now = managed[SYM].current_stop
+    stop_now = _lk.get(managed, SYM).current_stop
     pbox["price"] = stop_now - 100.0
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)   # submit FULL_EXIT SELL(3)
     hbox["rows"] = []                                                   # all sold
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY)    # apply -> pop
 
-    assert SYM not in managed                  # fully closed after the ladder
+    assert not _lk.has(managed, SYM)                  # fully closed after the ladder
     assert ledger.realized_pnl_krw > 0         # net profit across the ladder
 
 
@@ -1496,7 +1497,7 @@ def test_full_exit_zero_attributable_blocks_sell_loud(tmp_path):
     sub = report.exit_submissions[SYM]
     assert sub.submitted is False and sub.action == "deficit_no_shares"
     assert any("MANAGED DEFICIT" in a for a in alerts)
-    assert SYM in managed                                  # never silently un-managed
+    assert _lk.has(managed, SYM)                                  # never silently un-managed
     assert not [o for o in rt.observe.osm.all_orders() if o.side is Side.SELL]
 
 
@@ -1516,7 +1517,7 @@ def test_deficit_capped_full_exit_fill_pops_no_phantom(tmp_path):
     hbox["rows"] = []  # the capped SELL filled -> balance flat
     r2 = order_tick(runtime, rt, managed, ledger=ledger, alert=alerts.append, now=_FRI_MIDDAY)
 
-    assert SYM not in managed                 # POPPED — no phantom 4-share remainder
+    assert not _lk.has(managed, SYM)                 # POPPED — no phantom 4-share remainder
     fr = r2.exit_fills[0]
     assert fr.closed is True and fr.filled_qty == 6 and fr.new_qty_open == 0
     # R3-s2 L2: NET of KR costs — gross (68000-70000)*6 = -12000, net -12940.2 (comm 124.2 + STT 816).
@@ -1537,8 +1538,8 @@ def test_partial_exit_deficit_no_shares_does_not_consume_tp_rung(tmp_path):
 
     sub = report.exit_submissions[SYM]
     assert sub.submitted is False and sub.action == "deficit_no_shares"
-    assert managed[SYM].state == PositionState.INITIAL_RISK   # rung NOT consumed
-    assert managed[SYM].current_stop == pos.current_stop       # stop untouched
+    assert _lk.get(managed, SYM).state == PositionState.INITIAL_RISK   # rung NOT consumed
+    assert _lk.get(managed, SYM).current_stop == pos.current_stop       # stop untouched
     assert any("MANAGED DEFICIT" in a for a in alerts)
 
 
@@ -1674,7 +1675,7 @@ def test_journal_trade_closed_through_order_tick(tmp_path):
     hbox["rows"] = []  # SELL 체결 → 잔고 flat
     order_tick(runtime, rt, managed, ledger=ledger, now=_FRI_MIDDAY, journal=sink)  # 틱2: fill 적용 → pop
 
-    assert SYM not in managed
+    assert not _lk.has(managed, SYM)
     events = [
         json.loads(line)
         for p in trade_event_partition_paths(tmp_path / "journal")
@@ -1715,7 +1716,7 @@ def test_eod_untouches_swing_strategy_live(tmp_path):
     managed = {SYM: _pos_strat("S04_swing_breakout")}
     report = order_tick(runtime, rt, managed, now=_FRI_EOD)
     assert report.exits_submitted == 0
-    assert SYM in managed  # 오버나이트 허용
+    assert _lk.has(managed, SYM)  # 오버나이트 허용
 
 
 def test_eod_noop_before_cutoff_live(tmp_path):

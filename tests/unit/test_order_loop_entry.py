@@ -28,6 +28,7 @@ from engine.orchestration.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
+from engine.position.keys import make_position_key
 from engine.position.models import Position, PositionState
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -35,6 +36,7 @@ from engine.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from engine.shared.utils.env_loader import Settings
+from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_transport import KisApiError
 from v3_trader.feed.replay_feed import NullIndicatorFeed
@@ -459,6 +461,25 @@ def test_already_managed_symbol_is_not_re_entered(tmp_path):
     assert report.orders_submitted == 0
 
 
+def test_same_symbol_second_entry_blocked_across_setups(tmp_path):
+    """공존 live 슬라이스 A: skip_submit 의 managed 게이트는 **symbol 수준**(직렬화 — 심볼당 in-flight
+    1). managed 가 다른 setup(복합키)로 그 심볼을 이미 관리하면, 후보(다른 setup)도 차단 = 오늘 종목당
+    1 setup(공존 개방은 슬라이스 B). managed 를 복합키로 시딩해 게이트가 복합키 dict 에서도 symbol 로
+    작동함을 증명."""
+    runtime, rt, _ = _rt(tmp_path)
+    # 다른 setup(S04)로 그 심볼을 관리 중 — 복합키로 시딩(프로덕션 managed 형상).
+    other = replace(_position(), strategy_id="S04_swing_breakout")
+    managed = {make_position_key(TARGET, "S04_swing_breakout"): other}
+    report = order_tick(
+        runtime, rt, managed, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert report.entry_evals[TARGET].would_trigger is True   # armed + triggered
+    assert TARGET not in report.submissions                    # 그러나 symbol-level skip
+    assert report.orders_submitted == 0
+    # 관리 중이던 다른 setup 포지션은 무접촉(복합키 유지·byte-identical).
+    assert _lk.get(managed, TARGET).strategy_id == "S04_swing_breakout"
+
+
 def test_zero_atr_is_not_sizable_no_submit(tmp_path):
     """No atr (NullIndicator parity) -> sizing not sizable -> decider REJECT -> no order, even
     though activation activates and the watcher fires."""
@@ -518,14 +539,14 @@ def test_fill_on_next_tick_builds_managed_position(tmp_path):
     r1 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
     qty = r1.submissions[TARGET].qty
     assert r1.submissions[TARGET].submitted is True
-    assert TARGET not in managed   # fill not yet visible in the balance
+    assert not _lk.has(managed, TARGET)   # fill not yet visible in the balance
 
     # The market BUY fills: the holding appears at the next balance poll (full fill = order qty).
     box["rows"] = [_balance_row(TARGET, qty, avg=72600.0)]
     r2 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
 
-    assert TARGET in managed
-    pos = managed[TARGET]
+    assert _lk.has(managed, TARGET)
+    pos = _lk.get(managed, TARGET)
     assert pos.qty_open == qty
     assert pos.entry_price == 72600.0           # W1: R recomputed from the actual fill
     assert pos.current_stop < pos.entry_price   # W2: stop below the fill
@@ -561,7 +582,7 @@ def test_pullback_limit_submits_resting_limit_buy(tmp_path):
     order = rt.observe.osm.get(sub.osm_order_id)
     assert order.order_type is OrderType.LIMIT
     assert order.limit_price == 72000.0              # resting at the pullback target (support)
-    assert ledger.open_buys[TARGET].stop_loss < 72000.0   # durable stop below the limit fill (no naked)
+    assert _lk.get(ledger.open_buys, TARGET).stop_loss < 72000.0   # durable stop below the limit fill (no naked)
 
 
 def test_pullback_limit_non_tick_aligned_rounds_consistently(tmp_path):
@@ -576,7 +597,7 @@ def test_pullback_limit_non_tick_aligned_rounds_consistently(tmp_path):
     assert sub is not None and sub.submitted is True
     order = rt.observe.osm.get(sub.osm_order_id)
     assert order.limit_price == 72_000.0                  # 내림 정렬(raw 72,055 아님) = OSM·wire 단일
-    assert ledger.open_buys[TARGET].stop_loss < 72_000.0  # stop이 정렬 진입가 아래 → 체결가 아래 → no naked
+    assert _lk.get(ledger.open_buys, TARGET).stop_loss < 72_000.0  # stop이 정렬 진입가 아래 → 체결가 아래 → no naked
 
 
 def test_pullback_limit_sizes_stop_on_limit_not_snapshot(tmp_path):
@@ -589,8 +610,8 @@ def test_pullback_limit_sizes_stop_on_limit_not_snapshot(tmp_path):
     ledger = LoopLedger()
     order_tick(runtime, rt, {}, candidates=[_pullback_candidate(support=72000.0)],
                account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger)
-    assert TARGET in ledger.open_buys
-    assert ledger.open_buys[TARGET].stop_loss < 72000.0   # below the limit fill -> no naked
+    assert _lk.has(ledger.open_buys, TARGET)
+    assert _lk.get(ledger.open_buys, TARGET).stop_loss < 72000.0   # below the limit fill -> no naked
 
 
 def test_pullback_limit_submit_failure_marks_unknown_and_keeps_intent(tmp_path):
@@ -609,7 +630,7 @@ def test_pullback_limit_submit_failure_marks_unknown_and_keeps_intent(tmp_path):
     assert rec.order_type is OrderType.LIMIT and rec.limit_price == 72000.0
     assert rec.state is OrderState.UNKNOWN
     assert TARGET in rt.observe.osm.symbols_blocking_new_orders()
-    assert ledger.open_buys[TARGET].stop_loss < 72000.0   # intent survived the raise (Fix-D)
+    assert _lk.get(ledger.open_buys, TARGET).stop_loss < 72000.0   # intent survived the raise (Fix-D)
     assert any("UNKNOWN" in a for a in alerts)
 
 
@@ -625,12 +646,12 @@ def test_pullback_limit_fill_builds_position_stop_below_fill(tmp_path):
     r1 = order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
     qty = r1.submissions[TARGET].qty
     assert r1.submissions[TARGET].action == "ENTER_LIMIT_PULLBACK"
-    assert TARGET not in managed                          # fill not yet visible
+    assert not _lk.has(managed, TARGET)                          # fill not yet visible
 
     box["rows"] = [_balance_row(TARGET, qty, avg=72000.0)]   # the LIMIT fills at the 72000 target
     order_tick(runtime, rt, managed, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY)
-    assert TARGET in managed
-    pos = managed[TARGET]
+    assert _lk.has(managed, TARGET)
+    pos = _lk.get(managed, TARGET)
     assert pos.qty_open == qty
     assert pos.current_stop < pos.entry_price             # stop below the real fill -> no naked
 
@@ -658,8 +679,8 @@ def test_partial_fill_builds_then_grows_position(tmp_path):
         runtime, rt, managed, candidates=[cand], account_equity=_EQUITY,
         now=_FRI_MIDDAY, ledger=ledger,
     )
-    assert TARGET in managed
-    assert managed[TARGET].qty_open == qty - 1  # tracks the partial cum
+    assert _lk.has(managed, TARGET)
+    assert _lk.get(managed, TARGET).qty_open == qty - 1  # tracks the partial cum
     assert rt.observe.osm.all_orders()[0].state is OrderState.PARTIALLY_FILLED
     assert any(fr.built and not fr.grown for fr in r2.fill_rows)
 
@@ -669,7 +690,7 @@ def test_partial_fill_builds_then_grows_position(tmp_path):
         runtime, rt, managed, candidates=[cand], account_equity=_EQUITY,
         now=_FRI_MIDDAY, ledger=ledger,
     )
-    assert managed[TARGET].qty_open == qty  # grown to full cumulative fill
+    assert _lk.get(managed, TARGET).qty_open == qty  # grown to full cumulative fill
     assert rt.observe.osm.all_orders()[0].state is OrderState.FILLED
     assert any(fr.grown and fr.qty == qty for fr in r3.fill_rows)
 
@@ -717,7 +738,7 @@ def test_fill_build_reject_surfaces_unmanaged(tmp_path):
     managed: dict[str, Position] = {}
     alerts: list[str] = []
     rows = _build_position_on_fill(rt, managed, LoopLedger(), alert=alerts.append)
-    assert TARGET not in managed
+    assert not _lk.has(managed, TARGET)
     assert len(rows) == 1 and rows[0].built is False
     assert rows[0].reject == "stop_at_or_above_fill"
     assert any("UNMANAGED" in a for a in alerts)
@@ -843,8 +864,8 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     )
     # 1st submits (proposed 19.6% < 25%); 2nd gross-blocked (9.4%+19.6% > 25%) before the broker.
     assert report.orders_submitted == 1
-    assert len(ledger.open_buys) == 1 and "000660" in ledger.open_buys
-    assert ledger.open_buys["000660"].commit_price == 72600.0  # MARKET commit = entry price
+    assert len(ledger.open_buys) == 1 and _lk.has(ledger.open_buys, "000660")
+    assert _lk.get(ledger.open_buys, "000660").commit_price == 72600.0  # MARKET commit = entry price
     blocked = report.submissions["005930"]
     assert blocked.submitted is False
     assert "gross exposure" in (blocked.reason or "").lower()
@@ -1037,7 +1058,7 @@ def test_tier_derived_from_market_cap_reaches_sizer(tmp_path):
         ledger=ledger,
     )
     assert report.submissions[TARGET].submitted is True
-    assert ledger.open_buys[TARGET].stop_loss == 72600.0 - 2.5 * 1000.0
+    assert _lk.get(ledger.open_buys, TARGET).stop_loss == 72600.0 - 2.5 * 1000.0
 
 
 def test_missing_market_cap_falls_back_to_unknown_tier(tmp_path):
@@ -1050,7 +1071,7 @@ def test_missing_market_cap_falls_back_to_unknown_tier(tmp_path):
         ledger=ledger,
     )
     assert report.submissions[TARGET].submitted is True
-    assert ledger.open_buys[TARGET].stop_loss == 72600.0 - 2.0 * 1000.0
+    assert _lk.get(ledger.open_buys, TARGET).stop_loss == 72600.0 - 2.0 * 1000.0
 
 
 def test_tier_drives_activation_gate_not_just_sizer(tmp_path):
@@ -1199,7 +1220,7 @@ def test_same_tick_multi_candidate_cannot_stack_past_heat_cap(tmp_path):
     probe_ledger = LoopLedger()
     order_tick(runtime, rt, {}, candidates=[_candidate("005930")],
                account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=probe_ledger)
-    intent = probe_ledger.open_buys["005930"]
+    intent = _lk.get(probe_ledger.open_buys, "005930")
     per_risk = (intent.commit_price - intent.stop_loss) * intent.qty
     assert per_risk > 0
 

@@ -37,9 +37,11 @@ from engine.orchestration.runtime.order_loop import (
     order_tick,
 )
 from engine.orchestration.runtime.shadow_lifecycle import LadderParams, ShadowBook
+from engine.position.keys import make_position_key
 from engine.position.models import Position, PositionState
 from engine.position.position_store import (
     LadderTrigger,
+    OpenBuyIntent,
     PyramidAddMarker,
     RuntimeState,
 )
@@ -50,6 +52,7 @@ from engine.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from engine.shared.contracts.feed_models import PriceSnapshot
+from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-06-27T01:00:00+00:00"
@@ -360,12 +363,12 @@ def test_e2e_leg1_limit_submit_then_fill_arms_leg2(tmp_path):
     assert order.order_type is OrderType.LIMIT
     assert order.limit_price == 75000.0  # leg1 = zone_hi(정렬·placement off)
     # leg2 armed durably
-    assert SYM in ledger.ladder_triggers
-    trig = ledger.ladder_triggers[SYM]
+    assert _lk.has(ledger.ladder_triggers, SYM)
+    trig = _lk.get(ledger.ladder_triggers, SYM)
     assert trig.leg1_price == 75000.0 and trig.leg2_price == 72000.0
     assert trig.leg2_qty == 21 and trig.plan_stop == pytest.approx(71200.0)
     # leg1 open_buy intent carries the plan_stop (no naked)
-    assert ledger.open_buys[SYM].stop_loss == pytest.approx(71200.0)
+    assert _lk.get(ledger.open_buys, SYM).stop_loss == pytest.approx(71200.0)
 
 
 def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
@@ -377,16 +380,16 @@ def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
     # tick1: leg1 LIMIT 제출 + leg2 arm (placement off = 고정 zone 좌표 = shadow 고정 시나리오 대조)
     order_tick(runtime, rt, managed, candidates=[_ladder_candidate()],
                account_equity=_EQ, now=_FRI, ledger=ledger, dynamic_placement_enabled=False)
-    leg1_qty = ledger.ladder_triggers[SYM].leg2_qty  # split 50/50 → leg1==leg2 qty
+    leg1_qty = _lk.get(ledger.ladder_triggers, SYM).leg2_qty  # split 50/50 → leg1==leg2 qty
     # tick2: leg1 체결(balance 21@75000) → position 생성(plan_stop)·leg2 arm 유지
     box["rows"] = [_balance_row(SYM, leg1_qty, avg=75000.0)]
     order_tick(runtime, rt, managed, candidates=[_ladder_candidate()],
                account_equity=_EQ, now=_FRI, ledger=ledger, dynamic_placement_enabled=False)
-    assert SYM in managed
-    p1 = managed[SYM]
+    assert _lk.has(managed, SYM)
+    p1 = _lk.get(managed, SYM)
     assert p1.qty_open == 21 and p1.state is PositionState.INITIAL_RISK
     assert p1.current_stop == pytest.approx(71200.0)  # plan_stop
-    assert SYM in ledger.ladder_triggers  # leg2 still armed
+    assert _lk.has(ledger.ladder_triggers, SYM)  # leg2 still armed
     # tick3: price drops to leg2 (72000) → leg2 MARKET BUY 제출 + grow
     price_box["price"] = 72000.0
     r3 = order_tick(runtime, rt, managed, candidates=[_ladder_candidate()],
@@ -394,7 +397,7 @@ def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
     row = r3.ladder_submissions[SYM]
     assert row.submitted is True and row.action == "leg2_fill" and row.qty == 21
     assert r3.ladder_legs_submitted == 1
-    grown = managed[SYM]
+    grown = _lk.get(managed, SYM)
     # leg2 fills at OBSERVED price (72000 == leg2 plan price here) → parity numbers exact.
     assert grown.qty_open == 42
     assert grown.entry_price == pytest.approx(73500.0)
@@ -402,7 +405,7 @@ def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
     assert grown.current_stop == pytest.approx(71200.0)
     assert grown.qty_open * grown.per_share_risk == pytest.approx(96600.0)  # 총-1R 계획 보존
     # leg2 arm 해소(2-leg 사다리 종료)
-    assert SYM not in ledger.ladder_triggers
+    assert not _lk.has(ledger.ladder_triggers, SYM)
     assert SYM not in ledger.ladder_leg2_markers
     # ── shadow 동일 시나리오 대조 ────────────────────────────────────────────────
     sbook = _shadow_book(tmp_path / "shadow", dynamic=False)
@@ -434,8 +437,8 @@ def test_e2e_leg2_holds_until_price_touches(tmp_path):
                     ledger=ledger, dynamic_placement_enabled=False)
     assert r3.ladder_submissions[SYM].submitted is False
     assert r3.ladder_submissions[SYM].action == "hold"
-    assert SYM in ledger.ladder_triggers  # still armed
-    assert managed[SYM].qty_open == 21    # not grown
+    assert _lk.has(ledger.ladder_triggers, SYM)  # still armed
+    assert _lk.get(managed, SYM).qty_open == 21    # not grown
 
 
 # ============================ reap (C4) ============================
@@ -453,7 +456,7 @@ def test_leg2_reaped_when_volume_gone(tmp_path):
     box["rows"] = [_balance_row(SYM, 21, avg=75000.0)]
     order_tick(runtime, rt, managed, candidates=[_ladder_candidate()], account_equity=_EQ, now=_FRI,
                ledger=ledger, dynamic_placement_enabled=False)
-    assert SYM in ledger.ladder_triggers
+    assert _lk.has(ledger.ladder_triggers, SYM)
     # rvol drops below floor (1.0) → volume_gone reap. price stays above leg2 (no fill).
     rt2 = build_order_runtime(runtime, indicators=_StubIndicators(rvol=0.3, atr=2000.0), risk_params=_wide_stop_rp())
     price_box["price"] = 74000.0
@@ -461,8 +464,47 @@ def test_leg2_reaped_when_volume_gone(tmp_path):
                     ledger=ledger, dynamic_placement_enabled=False)
     assert r3.ladder_submissions[SYM].action == "reap"
     assert r3.ladder_submissions[SYM].reason == "volume_gone"
-    assert SYM not in ledger.ladder_triggers  # disarmed
-    assert SYM in managed and managed[SYM].qty_open == 21  # leg1 position kept
+    assert not _lk.has(ledger.ladder_triggers, SYM)  # disarmed
+    assert _lk.has(managed, SYM) and _lk.get(managed, SYM).qty_open == 21  # leg1 position kept
+
+
+def test_leg2_gross_not_double_counted_with_partial_leg1_open_buy(tmp_path):
+    """v3-safety S2 회귀(slice A): _tick_ladder 의 base_gross 가 **복합키 open_buys 를 symbol-view 로
+    변환**해 compute_gross_exposure 에 넘겨야 한다(나머지 5개 호출부와 동일 SSOT). 복합키 그대로
+    넘기면 held bare("005930")와 open_buy 복합키("005930|...")가 별개 버킷 → 심볼당 MAX-dedup 실패
+    → gross 이중계상 → leg2 부당 차단(over-count 회귀).
+
+    재현 형상 = leg1 resting LIMIT 부분체결: held 135주(@72,000 시가 = 9.72M) + leg1 잔여 open_buy
+    130주(commit 75,000 = 9.75M) 복합키 잔존. 정상(MAX) = (9.75M + leg2 1.512M)/20M = 56.3% < 100%
+    → leg2 체결. 이중계상 = (9.72M + 9.75M + 1.512M)/20M = 104.9% > 100% → gross_cap 차단(red)."""
+    runtime, rt, _box, _price_box = _rt_wide(
+        tmp_path, price=72000.0, rows=[_balance_row(SYM, 135, avg=75000.0)],
+    )
+    ledger = LoopLedger()
+    strat = "s0d_swing_pullback"  # _armed_trigger 와 동일 전략 라벨
+    # leg1 부분체결분 = managed 포지션(보유 135주와 일치 — naked 아님). 복합키(프로덕션 형상).
+    # entry 72,600(관측가 72,000 근접): unrealized -81,000 = -0.4% → daily gate(-2%) 무접촉
+    # (gross 게이트만 격리 — held bucket 은 snap 가격 기준이라 entry 무관 135*72,000 = 9.72M).
+    pos = Position(
+        run_id="r", symbol=SYM, entry_price=72600.0, initial_stop=71200.0, per_share_risk=1400.0,
+        qty_initial=135, qty_open=135, current_stop=71200.0, high_water_price=72600.0,
+        state=PositionState.INITIAL_RISK, strategy_id=strat,
+    )
+    managed = {make_position_key(SYM, strat): pos}
+    # leg1 잔여분 = 아직 resting 인 open-BUY intent(복합키·commit 75,000 x 130주 = 9.75M).
+    ledger.open_buys[make_position_key(SYM, strat)] = OpenBuyIntent(
+        order_id="paper-x:005930:leg1", symbol=SYM, qty=130, stop_loss=71200.0,
+        run_id="r", created_at_utc=NOW, broker_order_no="0000117057",
+        commit_price=75000.0, strategy_id=strat,
+    )
+    ledger.ladder_triggers[make_position_key(SYM, strat)] = _armed_trigger()
+    r = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI,
+                   ledger=ledger, dynamic_placement_enabled=False)
+    sub = r.ladder_submissions[SYM]
+    # 이중계상이면 여기서 submitted=False·reason="gross_cap:104.9%>100.0%" (red).
+    assert sub.submitted is True, f"leg2 blocked: {sub.reason}"
+    assert sub.action == "leg2_fill"
+    assert _lk.get(managed, SYM).qty_open == 135 + 21  # grow 적용(부당 차단 없음)
 
 
 def test_leg2_reaped_when_position_exits(tmp_path):
@@ -475,7 +517,7 @@ def test_leg2_reaped_when_position_exits(tmp_path):
     r = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger)
     assert r.ladder_submissions[SYM].action == "reap"
     assert r.ladder_submissions[SYM].reason == "leg1_position_gone"
-    assert SYM not in ledger.ladder_triggers
+    assert not _lk.has(ledger.ladder_triggers, SYM)
 
 
 def test_leg2_reaped_when_state_advances(tmp_path):
@@ -490,7 +532,7 @@ def test_leg2_reaped_when_state_advances(tmp_path):
     )}
     r = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI, ledger=ledger)
     assert r.ladder_submissions[SYM].reason == "state_advanced_tp"
-    assert SYM not in ledger.ladder_triggers
+    assert not _lk.has(ledger.ladder_triggers, SYM)
 
 
 # ============================ gates (C7) ============================
@@ -521,8 +563,8 @@ def test_leg2_blocked_by_kill_switch(tmp_path):
     r = order_tick(runtime, rt, managed, account_equity=_EQ, kill_switch_active=True, now=_FRI, ledger=ledger)
     assert r.ladder_submissions[SYM].action == "no_submit"
     assert r.ladder_submissions[SYM].reason == "kill_switch_active"
-    assert managed[SYM].qty_open == 21  # not grown
-    assert SYM in ledger.ladder_triggers  # still armed (re-eval next tick)
+    assert _lk.get(managed, SYM).qty_open == 21  # not grown
+    assert _lk.has(ledger.ladder_triggers, SYM)  # still armed (re-eval next tick)
 
 
 def test_leg2_blocked_when_session_closed(tmp_path):
@@ -553,7 +595,7 @@ def test_leg2_blocked_by_working_order(tmp_path):
     r = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger)
     assert r.ladder_submissions[SYM].action == "no_submit"
     assert r.ladder_submissions[SYM].reason == "working_order_on_symbol"
-    assert managed[SYM].qty_open == 21
+    assert _lk.get(managed, SYM).qty_open == 21
 
 
 # ============================ crash window (C5) ============================
@@ -588,7 +630,7 @@ def test_pre_grow_crash_marker_blocks_second_leg2(tmp_path):
     # tick1: leg2 fills + grows normally (marker recorded pre-broker, resolved on grow)
     r1 = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger, persist_state=persist)
     assert r1.ladder_submissions[SYM].submitted is True
-    assert managed[SYM].qty_open == 42  # grown
+    assert _lk.get(managed, SYM).qty_open == 42  # grown
     assert SYM not in ledger.ladder_leg2_markers  # resolved on grow
 
 
@@ -606,7 +648,7 @@ def test_marker_pending_blocks_re_fire(tmp_path):
     r = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger)
     assert r.ladder_submissions[SYM].action == "no_submit"
     assert r.ladder_submissions[SYM].reason == "leg2_marker_pending"
-    assert managed[SYM].qty_open == 21  # not grown (idempotent block)
+    assert _lk.get(managed, SYM).qty_open == 21  # not grown (idempotent block)
 
 
 def test_boot_recovers_crash_window_leg2_fill(tmp_path):
@@ -624,11 +666,11 @@ def test_boot_recovers_crash_window_leg2_fill(tmp_path):
     ))
     boot = boot_rehydrate_or_halt(rt, holdings=(_holding(SYM, 42),), now=_FRI)
     assert SYM in boot.ladder_recovered
-    grown = boot.managed[SYM]
+    grown = _lk.get(boot.managed, SYM)
     assert grown.qty_open == 42
     assert grown.entry_price == pytest.approx(73500.0)  # weighted avg (75000*21+72000*21)/42
     assert grown.current_stop == pytest.approx(71200.0)  # plan_stop fixed
-    assert SYM not in boot.ladder_triggers  # trigger resolved (2-leg complete)
+    assert not _lk.has(boot.ladder_triggers, SYM)  # trigger resolved (2-leg complete)
     assert SYM not in boot.ladder_leg2_markers
 
 
@@ -647,7 +689,7 @@ def test_boot_keeps_same_day_unfilled_leg2_marker(tmp_path):
     ))
     boot = boot_rehydrate_or_halt(rt, holdings=(_holding(SYM, 21),), now=_FRI)
     assert SYM in boot.ladder_leg2_markers  # same-day marker kept (block)
-    assert SYM in boot.ladder_triggers      # leg2 still armed (leg1 re-adopted INITIAL_RISK)
+    assert _lk.has(boot.ladder_triggers, SYM)      # leg2 still armed (leg1 re-adopted INITIAL_RISK)
     assert SYM not in boot.ladder_recovered
 
 
@@ -676,7 +718,7 @@ def test_boot_disarms_trigger_when_leg1_gone(tmp_path):
         positions={}, declared_external=frozenset(), ladder_triggers={SYM: trig},
     ))
     boot = boot_rehydrate_or_halt(rt, holdings=(), now=_FRI)
-    assert SYM not in boot.ladder_triggers  # disarmed (no leg1 position)
+    assert not _lk.has(boot.ladder_triggers, SYM)  # disarmed (no leg1 position)
 
 
 # ============================ no-ladder candidate: behaviour unchanged (C6) ============================
@@ -700,7 +742,7 @@ def test_non_ladder_candidate_single_entry_unchanged(tmp_path):
     sub = r.submissions.get(SYM)
     assert sub is not None and sub.submitted is True
     assert sub.action == "ENTER_NOW"  # single market entry (not a ladder)
-    assert SYM not in ledger.ladder_triggers  # no ladder armed
+    assert not _lk.has(ledger.ladder_triggers, SYM)  # no ladder armed
     assert r.ladder_submissions == {}       # ladder phase inert
     assert r.ladder_legs_submitted == 0
 
@@ -722,7 +764,7 @@ def test_zoneless_pullback_falls_back_to_single_entry(tmp_path):
     sub = r.submissions.get(SYM)
     assert sub is not None and sub.submitted is True
     assert sub.action == "ENTER_LIMIT_PULLBACK"  # single resting LIMIT (not a ladder)
-    assert SYM not in ledger.ladder_triggers
+    assert not _lk.has(ledger.ladder_triggers, SYM)
 
 
 # ============== v3-safety MAJOR fix: arm_breakeven x leg2 whipsaw (stop_ratchet disarm) ==============
@@ -749,8 +791,8 @@ def test_stop_ratchet_disarms_leg2_no_unprotected_q2(tmp_path):
     row = r.ladder_submissions[SYM]
     assert row.submitted is False and row.action == "reap"
     assert row.reason == "stop_ratchet_above_leg2"
-    assert SYM not in ledger.ladder_triggers
-    assert managed[SYM].qty_open == 21  # never grew to 42
+    assert not _lk.has(ledger.ladder_triggers, SYM)
+    assert _lk.get(managed, SYM).qty_open == 21  # never grew to 42
     assert r.ladder_legs_submitted == 0
     assert SYM not in ledger.ladder_leg2_markers  # leg2 BUY 흔적 0
 
@@ -769,8 +811,8 @@ def test_stop_ratchet_boundary_equal_disarms(tmp_path):
     r = order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger)
     assert r.ladder_submissions[SYM].action == "reap"
     assert r.ladder_submissions[SYM].reason == "stop_ratchet_above_leg2"
-    assert SYM not in ledger.ladder_triggers
-    assert managed[SYM].qty_open == 21
+    assert not _lk.has(ledger.ladder_triggers, SYM)
+    assert _lk.get(managed, SYM).qty_open == 21
 
 
 def test_shadow_stop_ratchet_cancels_pending_leg(tmp_path):
@@ -810,8 +852,8 @@ def test_parity_stop_ratchet_same_final_state(tmp_path):
     assert r1.ladder_legs_submitted == 0  # leg2 fill 0(무의미 매수 없음 — 수정 前 red: 1)
     box["rows"] = []  # SELL 체결 → 다음 폴 잔고 0
     order_tick(runtime, rt, managed, account_equity=_EQ, now=_FRI, ledger=ledger)  # exit 적용
-    assert SYM not in managed                      # 포지션 소멸(Q1 전량 청산)
-    assert SYM not in ledger.ladder_triggers       # 잔여 사다리 0
+    assert not _lk.has(managed, SYM)                      # 포지션 소멸(Q1 전량 청산)
+    assert not _lk.has(ledger.ladder_triggers, SYM)       # 잔여 사다리 0
     assert SYM not in ledger.ladder_leg2_markers   # 잔여 leg2 주문 흔적 0
     # ── shadow(같은 시퀀스) ───────────────────────────────────────────────────
     book = _shadow_book(tmp_path / "shadow", dynamic=False)

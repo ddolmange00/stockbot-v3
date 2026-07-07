@@ -32,6 +32,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from engine.position.keys import make_position_key, symbol_of_key
 from engine.position.models import Position, PositionError, PositionState
 from engine.shared.kis.order_records import Holding
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
@@ -56,6 +57,16 @@ __all__ = [
 # halting. This is no longer dangling infra (principle D): the boot-recovery consumer now exists.
 _SCHEMA_VERSION = 3
 _STATE_FILENAME = "runtime_state.json"
+
+
+def _identity_key(symbol: str, strategy_id: str | None) -> str:
+    """공존 live 슬라이스 A: 포지션/인텐트 정체성 = (symbol, strategy_id) 복합키. strategy_id 부재
+    (레거시 pre-invariant durable 아티팩트 — 진입 게이트[entry_reject_no_strategy]가 신규 None 을
+    차단하므로 오직 구 파일) = **bare symbol 키**(evict 아님·live 는 실잔고라 관리 지속이 보수적).
+    shadow(strategy None = evict)와 갈림 = live 는 실 SELL 위험 때문에 bare-symbol 유지. persist 는
+    이 함수로 키를 산출하고 load 는 pos/intent 필드에서 동일 재구성(JSON 키 무시·구 symbol-키 파일
+    무손실 승계). 오늘은 symbol 당 1 setup 이므로 복합키 ↔ symbol 이 1:1(byte-identical)."""
+    return make_position_key(symbol, strategy_id) if strategy_id is not None else symbol
 
 
 class StateStoreError(Exception):
@@ -479,33 +490,44 @@ class RuntimeStateStore:
             self._path,
             {
                 "version": _SCHEMA_VERSION,
+                # 공존 live 슬라이스 A: JSON 키 = (symbol, strategy_id) 복합키(``_identity_key``·값에서
+                # 산출 — 호출부가 symbol/복합 어느 키로 넘겨도 정확). load 는 이 키를 무시하고 pos/intent
+                # 필드에서 동일 재구성(구 symbol-키 파일 무손실 승계·version bump 불요).
                 "positions": {
-                    sym: _position_to_dict(p) for sym, p in state.positions.items()
+                    _identity_key(p.symbol, p.strategy_id): _position_to_dict(p)
+                    for p in state.positions.values()
                 },
                 "declared_external": sorted(state.declared_external),
                 "daily_realized_pnl_krw": state.daily_realized_pnl_krw,
                 "realized_pnl_date": state.realized_pnl_date,
                 "open_buys": {
-                    sym: intent.to_dict() for sym, intent in state.open_buys.items()
+                    _identity_key(intent.symbol, intent.strategy_id): intent.to_dict()
+                    for intent in state.open_buys.values()
                 },
                 "peak_equity_krw": state.peak_equity_krw,
                 "session_anchor_equity_krw": state.session_anchor_equity_krw,
                 "session_anchor_date": state.session_anchor_date,
-                # M-7 time-stop: per-symbol seen-session set -> sorted list (deterministic·JSON-safe).
+                # M-7 time-stop: (symbol, strategy_id) 복합키 → seen-session set. 키가 이미 복합키
+                # (runtime ledger)이면 그대로, 구 파일(symbol 키)이면 load 가 무손실 흡수(dict 값 재키잉
+                # 불요 — 이 map 은 자체 struct 부재라 키 문자열이 유일 정체성). sorted list(결정론·JSON-safe).
                 "seen_trading_dates": {
-                    sym: sorted(dates) for sym, dates in state.seen_trading_dates.items()
+                    key: sorted(dates) for key, dates in state.seen_trading_dates.items()
                 },
-                # M-4 피라미딩: in-flight add 멱등 마커(S2 폐쇄 — broker 콜 前 즉시-persist 대상).
+                # M-4 피라미딩: in-flight add 멱등 마커(S2 폐쇄 — broker 콜 前 즉시-persist 대상). in-flight
+                # 주문 마커는 심볼당 직렬화(동시 복수 주문 금지)라 symbol 키 유지(PyramidAddMarker=strategy_id 부재).
                 "pyramid_add_markers": {
-                    sym: m.to_dict() for sym, m in state.pyramid_add_markers.items()
+                    m.symbol: m.to_dict() for m in state.pyramid_add_markers.values()
                 },
                 # 사다리 live 배선: armed leg2 합성 트리거(leg1 체결 후 arm·leg2 체결/무효화 시 해소).
+                # LadderTrigger 는 strategy_id 보유 → (symbol, strategy_id) 복합키.
                 "ladder_triggers": {
-                    sym: t.to_dict() for sym, t in state.ladder_triggers.items()
+                    _identity_key(t.symbol, t.strategy_id): t.to_dict()
+                    for t in state.ladder_triggers.values()
                 },
-                # 사다리 leg2 in-flight 멱등 마커(S2 폐쇄 — broker 콜 前 즉시-persist 대상).
+                # 사다리 leg2 in-flight 멱등 마커(S2 폐쇄 — broker 콜 前 즉시-persist 대상). in-flight 주문
+                # 마커라 symbol 키(pyramid_add_markers 동형·직렬화).
                 "ladder_leg2_markers": {
-                    sym: m.to_dict() for sym, m in state.ladder_leg2_markers.items()
+                    m.symbol: m.to_dict() for m in state.ladder_leg2_markers.values()
                 },
             },
         )
@@ -536,15 +558,15 @@ class RuntimeStateStore:
         if not isinstance(raw_positions, dict):
             raise StateStoreError(f"state 'positions' is not an object: {self._path}")
         positions: dict[str, Position] = {}
-        for sym, row in raw_positions.items():
+        for stored_key, row in raw_positions.items():
             if not isinstance(row, dict):
-                raise StateStoreError(f"position row for {sym!r} is not an object")
+                raise StateStoreError(f"position row for {stored_key!r} is not an object")
             pos = _position_from_dict(row)
-            if pos.symbol != sym:
-                raise StateStoreError(
-                    f"position key {sym!r} != row symbol {pos.symbol!r} (corrupt store)"
-                )
-            positions[sym] = pos
+            # 공존 live 슬라이스 A: 복합키를 **복원된 position(symbol, strategy_id)에서 재구성** — JSON 키가
+            # 신 복합키이든 구 symbol-단독 키이든 무손실 복원(strategy_id 는 position 필드에 이미 각인).
+            # strategy None(레거시 pre-invariant) = bare-symbol 키 유지(evict 아님·관리 지속). shadow 의
+            # pos.symbol!=키 무결성 검사는 이 재구성이 대체(구 검사는 symbol-키 전제라 복합키에서 항상 거짓).
+            positions[_identity_key(pos.symbol, pos.strategy_id)] = pos
         raw_external = data.get("declared_external", [])
         if not isinstance(raw_external, list):
             raise StateStoreError(f"state 'declared_external' is not a list: {self._path}")
@@ -591,28 +613,32 @@ class RuntimeStateStore:
         if not isinstance(raw_open_buys, dict):
             raise StateStoreError(f"state 'open_buys' is not an object: {self._path}")
         open_buys: dict[str, OpenBuyIntent] = {}
-        for sym, row in raw_open_buys.items():
+        for stored_key, row in raw_open_buys.items():
             if not isinstance(row, dict):
-                raise StateStoreError(f"open_buy row for {sym!r} is not an object")
+                raise StateStoreError(f"open_buy row for {stored_key!r} is not an object")
             intent = _open_buy_from_dict(row)
-            if intent.symbol != sym:
-                raise StateStoreError(
-                    f"open_buy key {sym!r} != row symbol {intent.symbol!r} (corrupt store)"
-                )
-            open_buys[sym] = intent
-        # M-7 time-stop: per-symbol seen-session set. 부재(pre-slice 파일) → 빈 dict(하위호환·재축적). 형상
-        # 위반(dict/list 아님) = 손상 → fail-loud(조용히 세션 카운트를 오염시키지 않는다). set 으로 복원.
+            # 공존 live 슬라이스 A: 복합키 재구성(JSON 키 무시·구 symbol-키 무손실). strategy None = bare symbol.
+            open_buys[_identity_key(intent.symbol, intent.strategy_id)] = intent
+        # M-7 time-stop: (symbol, strategy_id) 복합키 → seen-session set. 부재(pre-slice 파일) → 빈 dict
+        # (하위호환·재축적). 형상 위반(dict/list 아님) = 손상 → fail-loud. seen 은 자체 struct(strategy_id)
+        # 가 없으므로 **로드된 positions 로 키를 재구성**: JSON 키(복합키 or 구 symbol-키)의 symbol 축이
+        # 매칭되는 position 이 있으면 그 position 의 복합키로 재키잉(구 symbol-키 파일 무손실 — bars_held
+        # 유지). 매칭 없으면 stored 키 그대로(청산된 심볼 잔재 = 다음 틱 prune). 오늘 1:1 이라 정확.
         raw_seen = data.get("seen_trading_dates", {})
         if not isinstance(raw_seen, dict):
             raise StateStoreError(f"state 'seen_trading_dates' is not an object: {self._path}")
+        _sym_to_pos_key = {p.symbol: k for k, p in positions.items()}
         seen_trading_dates: dict[str, set[str]] = {}
-        for sym, dates in raw_seen.items():
+        for key, dates in raw_seen.items():
             if not isinstance(dates, list):
                 raise StateStoreError(
-                    f"seen_trading_dates for {sym!r} is not a list: {self._path}"
+                    f"seen_trading_dates for {key!r} is not a list: {self._path}"
                 )
-            seen_trading_dates[str(sym)] = {str(d) for d in dates}
-        # M-4 피라미딩: in-flight add 멱등 마커. 부재(구 파일) → 빈 dict(하위호환). 형상 위반 = fail-loud.
+            _stored_key = str(key)
+            _sym = symbol_of_key(_stored_key)
+            seen_trading_dates[_sym_to_pos_key.get(_sym, _stored_key)] = {str(d) for d in dates}
+        # M-4 피라미딩: in-flight add 멱등 마커. symbol 키 유지(in-flight 주문 = 심볼당 직렬화·
+        # PyramidAddMarker=strategy_id 부재). 부재(구 파일) → 빈 dict(하위호환). 형상 위반 = fail-loud.
         raw_markers = data.get("pyramid_add_markers", {})
         if not isinstance(raw_markers, dict):
             raise StateStoreError(f"state 'pyramid_add_markers' is not an object: {self._path}")
@@ -626,21 +652,19 @@ class RuntimeStateStore:
                     f"pyramid_add_marker key {sym!r} != row symbol {marker.symbol!r} (corrupt store)"
                 )
             pyramid_add_markers[sym] = marker
-        # 사다리 live 배선: armed leg2 합성 트리거. 부재(구 파일) → 빈 dict(하위호환). 형상 위반 = fail-loud.
+        # 사다리 live 배선: armed leg2 합성 트리거. (symbol, strategy_id) 복합키(LadderTrigger 는 strategy_id
+        # 보유·non-empty)를 trigger 필드에서 재구성(JSON 키 무시·구 symbol-키 무손실). 형상 위반 = fail-loud.
         raw_triggers = data.get("ladder_triggers", {})
         if not isinstance(raw_triggers, dict):
             raise StateStoreError(f"state 'ladder_triggers' is not an object: {self._path}")
         ladder_triggers: dict[str, LadderTrigger] = {}
-        for sym, row in raw_triggers.items():
+        for stored_key, row in raw_triggers.items():
             if not isinstance(row, dict):
-                raise StateStoreError(f"ladder_trigger row for {sym!r} is not an object")
+                raise StateStoreError(f"ladder_trigger row for {stored_key!r} is not an object")
             trigger = _ladder_trigger_from_dict(row)
-            if trigger.symbol != sym:
-                raise StateStoreError(
-                    f"ladder_trigger key {sym!r} != row symbol {trigger.symbol!r} (corrupt store)"
-                )
-            ladder_triggers[sym] = trigger
-        # 사다리 leg2 in-flight 멱등 마커(PyramidAddMarker 재사용). 부재(구 파일) → 빈 dict. 형상 위반 = fail-loud.
+            ladder_triggers[_identity_key(trigger.symbol, trigger.strategy_id)] = trigger
+        # 사다리 leg2 in-flight 멱등 마커(PyramidAddMarker 재사용). symbol 키 유지(in-flight 주문·직렬화·
+        # strategy_id 부재). 부재(구 파일) → 빈 dict. 형상 위반 = fail-loud.
         raw_leg2 = data.get("ladder_leg2_markers", {})
         if not isinstance(raw_leg2, dict):
             raise StateStoreError(f"state 'ladder_leg2_markers' is not an object: {self._path}")
@@ -718,15 +742,23 @@ def build_rehydrate_plan(
                                                 fill price + the persisted stop and re-adopts it)
       * held, not managed, NOT declared, NO intent -> halt_unattributable (an undeclared manual buy
                                                 or otherwise unexplained inventory; HALT)
+
+    공존 live 슬라이스 A: state.positions/open_buys 는 (symbol, strategy_id) 복합키이나 broker 잔고는
+    symbol-only 이므로 여기서는 **symbol 축으로 합산 대조**한다(pos.symbol·intent.symbol). 오늘은 종목당
+    1 setup 이라 합산 == 단일 = byte-identical(복수 setup 공존 개방은 다음 슬라이스에서 심볼당 잔고를
+    setup 들에 배분). 반환 버킷은 broker-view 라 symbol 리스트 유지(re_adopt 는 Position 값·복합 정체성 보유).
     """
     holding_qty = {h.symbol: h.qty for h in holdings}
+    managed_symbols = {p.symbol for p in state.positions.values()}
+    open_buy_symbols = {intent.symbol for intent in state.open_buys.values()}
 
     re_adopt: list[Position] = []
     clamp_and_block: list[tuple[str, int]] = []
     surplus_block: list[tuple[str, int]] = []
     drop: list[str] = []
 
-    for sym, pos in state.positions.items():
+    for pos in state.positions.values():
+        sym = pos.symbol
         bq = holding_qty.get(sym, 0)
         if bq == 0:
             drop.append(sym)
@@ -741,11 +773,11 @@ def build_rehydrate_plan(
     recover_buy_fill: list[str] = []
     halt_unattributable: list[str] = []
     for sym in holding_qty:
-        if sym in state.positions:
+        if sym in managed_symbols:
             continue  # already handled above
         if sym in state.declared_external:
             quarantine_external.append(sym)
-        elif sym in state.open_buys:
+        elif sym in open_buy_symbols:
             # A submitted BUY whose Position was not yet built+persisted when the process died: the
             # held shares ARE the bot's (it has the intent on record). Recover (rebuild + re-arm the
             # stop) rather than HALT — a deferred-fill that simply outran the crash, not an anomaly.

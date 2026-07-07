@@ -243,14 +243,21 @@ def test_corrupt_position_row_fails_loud(tmp_path):
         store.load()
 
 
-def test_key_symbol_mismatch_is_corruption(tmp_path):
+def test_position_identity_reconstructed_from_row_ignores_json_key(tmp_path):
+    """공존 live 슬라이스 A: 포지션 정체성 = 값(pos.symbol, strategy_id)이지 JSON 키가 아니다.
+    JSON 키가 row.symbol 과 어긋나도 **무해** — load 는 키를 무시하고 row 에서 정체성을 재구성한다
+    (shadow ③-a 미러). 구 검사(키!=symbol → corruption)는 이 재구성으로 대체(복합키에서 항상 거짓이었음).
+    Position 값 자체는 여전히 __post_init__ 로 재검증되므로 위험한 상태는 fail-loud(값 손상은 별도 테스트).
+    """
     store = RuntimeStateStore(tmp_path)
     store.save(RuntimeState(positions={"000660": _position()}, declared_external=frozenset()))
     raw = json.loads(store.path.read_text())
-    raw["positions"]["999999"] = raw["positions"].pop("000660")  # key no longer matches row symbol
+    raw["positions"]["999999"] = raw["positions"].pop("000660")  # tamper the JSON key only
     store.path.write_text(json.dumps(raw), encoding="utf-8")
-    with pytest.raises(StateStoreError):
-        store.load()
+    loaded = store.load()
+    # strategy None (legacy) -> bare-symbol identity key reconstructed from row (JSON key 999999 ignored).
+    assert set(loaded.positions) == {"000660"}
+    assert loaded.positions["000660"].symbol == "000660"
 
 
 # --------------------------- rehydrate plan ---------------------------
