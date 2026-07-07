@@ -4603,8 +4603,12 @@ def _tick_ladder(
     submissions: dict[str, LadderLegSubmissionRow] = {}
     if not ledger.ladder_triggers:
         return submissions
+    # open_buys 는 복합키라 symbol-keyed 뷰로(compute_gross_exposure 는 키를 symbol 버킷으로 써 held vs
+    # open-BUY 를 심볼당 MAX 로 dedup — 복합키 그대로 넘기면 held bare 와 별개 버킷 = 이중계상·v3-safety S2).
     base_gross = compute_gross_exposure(
-        holdings, external, ledger.open_buys, snapshots, ledger.last_price
+        holdings, external,
+        {intent.symbol: intent for intent in ledger.open_buys.values()},
+        snapshots, ledger.last_price,
     ).gross_krw
     # trig_key = ladder_triggers 의 dict 키(복합키·del/replace 용). symbol = trig.symbol(broker/피드 축·
     # snapshots·rvol·submissions·leg2 marker[symbol-keyed]). managed·open_buys 조회는 **symbol 로 유일 키

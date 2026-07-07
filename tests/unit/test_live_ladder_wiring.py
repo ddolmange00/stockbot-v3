@@ -37,9 +37,11 @@ from engine.orchestration.runtime.order_loop import (
     order_tick,
 )
 from engine.orchestration.runtime.shadow_lifecycle import LadderParams, ShadowBook
+from engine.position.keys import make_position_key
 from engine.position.models import Position, PositionState
 from engine.position.position_store import (
     LadderTrigger,
+    OpenBuyIntent,
     PyramidAddMarker,
     RuntimeState,
 )
@@ -464,6 +466,45 @@ def test_leg2_reaped_when_volume_gone(tmp_path):
     assert r3.ladder_submissions[SYM].reason == "volume_gone"
     assert not _lk.has(ledger.ladder_triggers, SYM)  # disarmed
     assert _lk.has(managed, SYM) and _lk.get(managed, SYM).qty_open == 21  # leg1 position kept
+
+
+def test_leg2_gross_not_double_counted_with_partial_leg1_open_buy(tmp_path):
+    """v3-safety S2 회귀(slice A): _tick_ladder 의 base_gross 가 **복합키 open_buys 를 symbol-view 로
+    변환**해 compute_gross_exposure 에 넘겨야 한다(나머지 5개 호출부와 동일 SSOT). 복합키 그대로
+    넘기면 held bare("005930")와 open_buy 복합키("005930|...")가 별개 버킷 → 심볼당 MAX-dedup 실패
+    → gross 이중계상 → leg2 부당 차단(over-count 회귀).
+
+    재현 형상 = leg1 resting LIMIT 부분체결: held 135주(@72,000 시가 = 9.72M) + leg1 잔여 open_buy
+    130주(commit 75,000 = 9.75M) 복합키 잔존. 정상(MAX) = (9.75M + leg2 1.512M)/20M = 56.3% < 100%
+    → leg2 체결. 이중계상 = (9.72M + 9.75M + 1.512M)/20M = 104.9% > 100% → gross_cap 차단(red)."""
+    runtime, rt, _box, _price_box = _rt_wide(
+        tmp_path, price=72000.0, rows=[_balance_row(SYM, 135, avg=75000.0)],
+    )
+    ledger = LoopLedger()
+    strat = "s0d_swing_pullback"  # _armed_trigger 와 동일 전략 라벨
+    # leg1 부분체결분 = managed 포지션(보유 135주와 일치 — naked 아님). 복합키(프로덕션 형상).
+    # entry 72,600(관측가 72,000 근접): unrealized -81,000 = -0.4% → daily gate(-2%) 무접촉
+    # (gross 게이트만 격리 — held bucket 은 snap 가격 기준이라 entry 무관 135*72,000 = 9.72M).
+    pos = Position(
+        run_id="r", symbol=SYM, entry_price=72600.0, initial_stop=71200.0, per_share_risk=1400.0,
+        qty_initial=135, qty_open=135, current_stop=71200.0, high_water_price=72600.0,
+        state=PositionState.INITIAL_RISK, strategy_id=strat,
+    )
+    managed = {make_position_key(SYM, strat): pos}
+    # leg1 잔여분 = 아직 resting 인 open-BUY intent(복합키·commit 75,000 x 130주 = 9.75M).
+    ledger.open_buys[make_position_key(SYM, strat)] = OpenBuyIntent(
+        order_id="paper-x:005930:leg1", symbol=SYM, qty=130, stop_loss=71200.0,
+        run_id="r", created_at_utc=NOW, broker_order_no="0000117057",
+        commit_price=75000.0, strategy_id=strat,
+    )
+    ledger.ladder_triggers[make_position_key(SYM, strat)] = _armed_trigger()
+    r = order_tick(runtime, rt, managed, candidates=[], account_equity=_EQ, now=_FRI,
+                   ledger=ledger, dynamic_placement_enabled=False)
+    sub = r.ladder_submissions[SYM]
+    # 이중계상이면 여기서 submitted=False·reason="gross_cap:104.9%>100.0%" (red).
+    assert sub.submitted is True, f"leg2 blocked: {sub.reason}"
+    assert sub.action == "leg2_fill"
+    assert _lk.get(managed, SYM).qty_open == 135 + 21  # grow 적용(부당 차단 없음)
 
 
 def test_leg2_reaped_when_position_exits(tmp_path):
