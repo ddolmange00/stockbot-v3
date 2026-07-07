@@ -45,6 +45,8 @@ from tests.unit.test_order_loop_exit import (
     _settings,
 )
 
+from ._shadow_keys import _pos
+
 SYM = "005930"
 _ENTRY = 72000.0
 _STOP = 70000.0
@@ -111,7 +113,8 @@ def test_live_seen_dates_match_shadow_over_identical_sequence(tmp_path):
         shadow.consider_manage(
             SYM, PriceSnapshot(symbol=SYM, ts_iso=NOW, price=_DEAD), now=_kst_10am(y, m, d)
         )
-    shadow_seen = shadow.positions[SYM].seen_trading_dates
+    # F2 재키잉(③-a) 이후 book 키 = symbol|strategy_id 복합키 — 공유 헬퍼로 유일 키 해석.
+    shadow_seen = _pos(shadow, SYM).seen_trading_dates
 
     # --- live loop over the SAME 5 sessions ---
     runtime, rt = _rt(tmp_path / "live", price=_DEAD)
