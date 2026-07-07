@@ -76,11 +76,14 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+import httpx
+
 from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
 from engine.activation.watch.entry_confirm import EntryConfirmParams, evaluate_entry_confirm
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.watcher import WatcherParams
+from engine.discovery.providers.dart_client import DartDisclosureProvider
 from engine.entry.assembly.position_factory import build_position
 from engine.entry.assembly.signals_assembler import assemble_signals
 from engine.entry.conviction import (
@@ -154,6 +157,12 @@ from engine.position.models import (
     PositionAction,
     PositionError,
     PositionState,
+)
+from engine.position.news_invalidation import (
+    DEFAULT_NEWS_CHECK_INTERVAL_SEC,
+    NewsDisclosureMonitor,
+    NewsInvalidationParams,
+    evaluate_news_invalidation,
 )
 from engine.position.position_manager import PositionManager
 from engine.position.position_store import (
@@ -2780,6 +2789,8 @@ def _tick_protect(
     now: datetime | None = None,
     eod_params: EodFlattenParams | None = None,
     anticipatory_params: AnticipatoryParams | None = None,
+    news_monitor: NewsDisclosureMonitor | None = None,
+    news_invalidation_params: NewsInvalidationParams | None = None,
 ) -> ProtectPhaseResult:
     """PROTECT phase (order_tick F manage+execute·deferred/unknown escalation·last_price/staleness
     prune) — verbatim 추출(flow/08 분해 step3·byte-identity). managed는 _manage_position이 in-place 변형
@@ -2871,6 +2882,32 @@ def _tick_protect(
                     )
                     eval_row = ManageEvalRow(
                         symbol=symbol, action="full_exit", reason="anticipatory_stop",
+                        would_exit=True, exit_qty=position.qty_open,
+                        new_stop_loss=position.current_stop, priced=True,
+                    )
+            # S0D M-6(live 배선 s2): 스톱/선제손절/EOD 가 안 건드린 보유분에 악재 공시 즉시청산 판정.
+            # shadow consider_news_invalidation 와 **판정 동형**(같은 순수함수 evaluate_news_invalidation·
+            # 같은 monitor.check 간격 게이트). monitor None(DART_API_KEY 부재/미배선) 또는 exit_sub 이미
+            # 있음(stop_hit/anticipatory 선점) 또는 working SELL/BUY(이중 SELL 금지·anticipatory 와 동형
+            # dedup) 이면 스킵. verdict.invalidated True → 기존 FULL_EXIT deferred SELL(신규 주문 코드 0)·
+            # reason="news_invalidation"(exit_reason_map 등록 어휘 → NEWS_INVALIDATION FINAL). unpriced 는
+            # priced 분기 밖이라 도달 안 함(집행은 priced 필요) — shadow 의 blind pending 마커는 live 불요
+            # (다음 priced 틱이 재폴·재발화). 발화 후 청산 SELL 이 working 이라 재발화는 has_working_sell 로 차단.
+            if (
+                exit_sub is None and not has_ws and not has_wb
+                and news_monitor is not None and now is not None
+            ):
+                _verdict = evaluate_news_invalidation(
+                    news_monitor.check(symbol, now),
+                    news_invalidation_params or NewsInvalidationParams(),
+                )
+                if _verdict.invalidated:
+                    exit_sub = _submit_market_sell(
+                        runtime, rt, position, attributable, sell_qty=position.qty_open,
+                        reason="news_invalidation", action="full_exit", alert=alert,
+                    )
+                    eval_row = ManageEvalRow(
+                        symbol=symbol, action="full_exit", reason="news_invalidation",
                         would_exit=True, exit_qty=position.qty_open,
                         new_stop_loss=position.current_stop, priced=True,
                     )
@@ -2969,6 +3006,10 @@ def _tick_protect(
     # 재진입은 새 trade 라 bars_held 0 부터 재시작해야 한다; anticipatory·staleness 와 동형 backstop).
     for symbol in [s for s in ledger.seen_trading_dates if s not in managed]:
         del ledger.seen_trading_dates[symbol]
+    # S0D M-6: 뉴스 공시 폴 앵커도 managed 아닌 심볼은 prune(장기 세션 메모리 누수 방지·재보유 시 즉시
+    # 재폴 = 보수 방향). observe_loop 의 news_monitor.prune 배선과 동형(monitor 자체 _last_attempt 상태).
+    if news_monitor is not None:
+        news_monitor.prune(set(managed))
 
     # flow/10 SINK (가산·fail-soft): manage 확정 후 STOP_MOVED/EXIT_SIGNAL emit + 청산 사유 스탬프.
     # 주문/체결 경로 무변경(manage_evals/exit_submissions/managed READ-only). 실패가 틱을 죽이지 않게 격리.
@@ -3405,6 +3446,8 @@ def order_tick(
     stale_protection: StaleProtectionParams | None = None,
     eod_flatten_params: EodFlattenParams | None = None,
     anticipatory_params: AnticipatoryParams | None = None,
+    news_monitor: NewsDisclosureMonitor | None = None,
+    news_invalidation_params: NewsInvalidationParams | None = None,
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
     journal: TradeJournalSink | None = None,
@@ -3500,6 +3543,7 @@ def order_tick(
         working_sell_symbols=working_sell_symbols, working_buy_symbols=working_buy_symbols,
         snapshots=snapshots, ledger=ledger, stale_params=stale_params, alert=alert,
         journal=journal, now=effective_now, eod_params=eod_p, anticipatory_params=ant_p,
+        news_monitor=news_monitor, news_invalidation_params=news_invalidation_params,
     )
     manage_evals = protect_phase.manage_evals
     exit_submissions = protect_phase.exit_submissions
@@ -3623,6 +3667,8 @@ def run_order_loop(
     stale_protection: StaleProtectionParams | None = None,
     eod_flatten_params: EodFlattenParams | None = None,
     anticipatory_params: AnticipatoryParams | None = None,
+    news_monitor: NewsDisclosureMonitor | None = None,
+    news_invalidation_params: NewsInvalidationParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
@@ -3784,6 +3830,8 @@ def run_order_loop(
                 stale_protection=stale_protection,
                 eod_flatten_params=eod_flatten_params,  # S01-Q2b: 단타 장마감 강제청산 컷오프
                 anticipatory_params=anticipatory_params,  # S0D-D1: 선제 손절 게이트
+                news_monitor=news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·None=비활성)
+                news_invalidation_params=news_invalidation_params,  # S0D M-6: 악재 즉시청산 판정 게이트
                 scheduler=scheduler,       # P2-2: None → uniform poll (back-compat); set → adaptive budget
                 now_mono=tick_mono,
                 journal=journal,           # flow/10: 가산 TradeEvent sink(주문 경로 무변경·fail-soft)
@@ -3986,6 +4034,8 @@ def run_supervised_order_loop(
     stale_protection: StaleProtectionParams | None = None,
     eod_flatten_params: EodFlattenParams | None = None,
     anticipatory_params: AnticipatoryParams | None = None,
+    news_monitor: NewsDisclosureMonitor | None = None,
+    news_invalidation_params: NewsInvalidationParams | None = None,
     candidate_reloader: Callable[[], Sequence[CandidateItem]] | None = None,
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
@@ -4066,6 +4116,8 @@ def run_supervised_order_loop(
                 stale_protection=stale_protection,
                 eod_flatten_params=eod_flatten_params,  # S01-Q2b
                 anticipatory_params=anticipatory_params,  # S0D-D1
+                news_monitor=news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(재기동에도 유지)
+                news_invalidation_params=news_invalidation_params,  # S0D M-6: 악재 즉시청산 판정 게이트
                 candidate_reloader=candidate_reloader,
                 heartbeat=heartbeat,
                 notify_transition=notify_transition,
@@ -4419,6 +4471,38 @@ def main(argv: list[str] | None = None) -> None:
     if quote_stack is not None:
         log.info("quote_split_active", extra={"quote": quote_stack.redacted()})
 
+    # S0D M-6(live 배선 s2): 보유 심볼 악재 공시 즉시청산 — DART provider 를 **order 세션 수명 1회** 생성
+    # (observe_loop main 과 동형·SAME env). paper(order_loop)와 shadow(observe_loop)는 restart_bot.sh
+    # 상호배타 데몬이라 동시 미가동 — 이 monitor 가 paper 세션의 유일 DART 폴러(중복 폴 0). 보유 심볼당
+    # NEWS_CHECK_INTERVAL_SEC(기본 300s) 간격 1콜(간격 게이트 monitor 내부·held-only). DART_API_KEY 는
+    # 분석키(KIS-scope 아님) — 부재 시 news_monitor=None → 공시 체크 비활성(발화 0·byte-identical).
+    news_monitor: NewsDisclosureMonitor | None = None
+    if settings.get_bool("NEWS_INVALIDATION_ENABLED", True):
+        _dart_key = settings.get("DART_API_KEY", "") or ""
+        if _dart_key:
+
+            def _dart_get_bytes(url: str, params: dict[str, str]) -> bytes:
+                return httpx.get(url, params=params, timeout=30.0).content
+
+            def _dart_get_json(url: str, params: dict[str, str]) -> dict:
+                return httpx.get(url, params=params, timeout=30.0).json()
+
+            news_monitor = NewsDisclosureMonitor(
+                provider=DartDisclosureProvider(
+                    _dart_key, get_bytes=_dart_get_bytes, get_json=_dart_get_json
+                ),
+                # 당일(KST) 윈도우 — 보유 중 "신규" 공시만(과거분은 스캔 disclosure_block 필터 소비).
+                kst_date_fn=lambda _now: market_trading_date("KR", _now).replace("-", ""),
+                interval_sec=settings.get_float(
+                    "NEWS_CHECK_INTERVAL_SEC", DEFAULT_NEWS_CHECK_INTERVAL_SEC
+                ),
+            )
+        else:
+            log.info(
+                "news_invalidation_disabled",
+                extra={"reason": "DART_API_KEY absent — 보유 공시 체크 비활성(관찰은 계속)"},
+            )
+
     report = run_supervised_order_loop(
         runtime,
         candidates=(),
@@ -4447,6 +4531,13 @@ def main(argv: list[str] | None = None) -> None:
             enabled=settings.get_bool("ANTICIPATORY_EXIT_ENABLED", True),
             confirm_polls=settings.get_int("ANTICIPATORY_CONFIRM_POLLS", AnticipatoryParams().confirm_polls),
             rvol_min=settings.get_float("ANTICIPATORY_RVOL_MIN", AnticipatoryParams().rvol_min),
+        ),
+        # S0D M-6: 보유 심볼 악재 공시 폴 게이트(위에서 구성 — None=비활성) + 판정 게이트(observe 와 SAME
+        # env·단일소스). 기본 = 화이트리스트 매칭 발화; BLOCK_GRADE_ONLY=1 이면 block 등급만으로 보수 축소.
+        news_monitor=news_monitor,
+        news_invalidation_params=NewsInvalidationParams(
+            enabled=settings.get_bool("NEWS_INVALIDATION_ENABLED", True),
+            require_block_grade=settings.get_bool("NEWS_INVALIDATION_BLOCK_GRADE_ONLY", False),
         ),
         candidate_reloader=candidate_reloader.current,
         max_runtime_sec=args.max_runtime_sec,
