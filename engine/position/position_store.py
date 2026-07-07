@@ -37,7 +37,9 @@ from engine.shared.kis.order_records import Holding
 from engine.shared.utils.atomic_json import read_json_or_none, write_json
 
 __all__ = [
+    "LadderTrigger",
     "OpenBuyIntent",
+    "PyramidAddMarker",
     "RehydratePlan",
     "RuntimeState",
     "RuntimeStateStore",
@@ -290,6 +292,131 @@ def _pyramid_marker_from_dict(d: Mapping[str, object]) -> PyramidAddMarker:
 
 
 @dataclass(frozen=True)
+class LadderTrigger:
+    """live 사다리 배선(2-leg): leg1 체결 후 leg2 를 브로커에 미리 걸지 않고 **루프-관리 합성 트리거**로
+    arm 하는 durable 상태. leg1 = 기존 resting LIMIT 진입 경로 재사용(단일 working 주문); leg2 = 관측가가
+    ``leg2_price`` 이하로 터치하면 그 틱 MARKET BUY 를 제출하고(피라미딩 마커 기계 재사용) shadow
+    ``_rebuild_position_on_leg`` 동형으로 포지션을 grow 한다(가중평균 entry·plan_stop 고정·raise-only).
+
+    **동시 복수 브로커 지정가 금지 제약의 귀결**: paper 브로커 뷰가 position-level 이라 같은 심볼 2개 open
+    order 의 order-level 체결 귀속이 구조적으로 모호 → leg2 를 브로커에 resting 하지 않고 터치-제출한다.
+    편차(정직): leg2 체결가 ≈ 관측가(계획가 아님·단 관측가<=leg2_price 라 계획가보다 우호). shadow 는 계획가
+    체결. §7 가상원장/prod order-inquiry 후속 트랙 귀속.
+
+    ``leg2_price`` = leg2 계획 지정가(shadow tranche.legs[-1].trigger_price, 호가정렬됨) — 관측가 터치 판정
+    임계·grow 체결가 소스. ``leg2_qty`` = leg2 계획 수량(build_tranche_plan 결정론 분할). ``plan_stop`` =
+    사다리 공유 스톱(고정·모든 leg 아래). ``leg1_price`` = leg1 계획 지정가(leg1 체결 대조·grow 가중평균 소스).
+    ``strategy_id`` = 전략 라벨(F2 복합키·leg1 position 스탬프와 동일). ``support_level`` = X-4 SUPPORT_LOST
+    reap 기준(shadow structure_lo = leg2 trigger 가·zone_lo). ``invalidation_price`` = 동적 배치 대기 취소가
+    (임펄스 有 시만·현재 shadow impulse None → 항상 None). ``early_min_price``·``early_prev_price``·
+    ``early_prev_up`` = 2차 앞당김 추적 상태(leg1 체결 후 관측 최저·직전가·직전상승 — shadow ShadowPlan
+    미러). ``zone_hi``·``zone_lo`` = 50% 침투 판정 좌표(shadow ShadowPlan.zone_hi/lo = 두 leg 원가).
+    ``trading_date``·``run_id``·``created_at_utc`` = 감사/EOD day-order 만료 판정.
+    """
+
+    symbol: str
+    leg1_price: float
+    leg2_price: float
+    leg2_qty: int
+    plan_stop: float
+    strategy_id: str
+    support_level: float
+    zone_hi: float
+    zone_lo: float
+    trading_date: str
+    run_id: str
+    created_at_utc: str
+    invalidation_price: float | None = None
+    # 2차 앞당김 추적(leg1 체결 후 갱신 — shadow ShadowPlan.min_price_since_leg1/prev_price/prev_up 미러).
+    early_min_price: float | None = None
+    early_prev_price: float | None = None
+    early_prev_up: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.symbol.strip():
+            raise StateStoreError("LadderTrigger.symbol must be non-empty")
+        if not self.strategy_id.strip():
+            raise StateStoreError("LadderTrigger.strategy_id must be non-empty")
+        if not self.trading_date.strip():
+            raise StateStoreError("LadderTrigger.trading_date must be non-empty")
+        if self.leg2_qty <= 0:
+            raise StateStoreError(f"LadderTrigger.leg2_qty must be > 0, got {self.leg2_qty}")
+        for name, val in (
+            ("leg1_price", self.leg1_price), ("leg2_price", self.leg2_price),
+            ("plan_stop", self.plan_stop), ("support_level", self.support_level),
+            ("zone_hi", self.zone_hi), ("zone_lo", self.zone_lo),
+        ):
+            if not (math.isfinite(val) and val > 0.0):
+                raise StateStoreError(f"LadderTrigger.{name} must be finite > 0, got {val}")
+        # anti-martingale/ladder 불변식(shadow build_tranche_plan 미러): leg1 > leg2 > plan_stop.
+        if not (self.leg1_price > self.leg2_price > self.plan_stop):
+            raise StateStoreError(
+                f"LadderTrigger requires leg1 {self.leg1_price} > leg2 {self.leg2_price} > "
+                f"plan_stop {self.plan_stop} (ladder-down / anti-martingale)"
+            )
+        if self.invalidation_price is not None and (
+            not math.isfinite(self.invalidation_price) or self.invalidation_price <= 0
+        ):
+            raise StateStoreError(
+                f"LadderTrigger.invalidation_price must be finite > 0 or None, "
+                f"got {self.invalidation_price}"
+            )
+        for name, val in (
+            ("early_min_price", self.early_min_price),
+            ("early_prev_price", self.early_prev_price),
+        ):
+            if val is not None and (not math.isfinite(val) or val <= 0):
+                raise StateStoreError(f"LadderTrigger.{name} must be finite > 0 or None, got {val}")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "symbol": self.symbol,
+            "leg1_price": self.leg1_price,
+            "leg2_price": self.leg2_price,
+            "leg2_qty": self.leg2_qty,
+            "plan_stop": self.plan_stop,
+            "strategy_id": self.strategy_id,
+            "support_level": self.support_level,
+            "zone_hi": self.zone_hi,
+            "zone_lo": self.zone_lo,
+            "trading_date": self.trading_date,
+            "run_id": self.run_id,
+            "created_at_utc": self.created_at_utc,
+            "invalidation_price": self.invalidation_price,
+            "early_min_price": self.early_min_price,
+            "early_prev_price": self.early_prev_price,
+            "early_prev_up": self.early_prev_up,
+        }
+
+
+def _ladder_trigger_from_dict(d: Mapping[str, object]) -> LadderTrigger:
+    try:
+        inval = d.get("invalidation_price")
+        emin = d.get("early_min_price")
+        eprev = d.get("early_prev_price")
+        return LadderTrigger(
+            symbol=str(d["symbol"]),
+            leg1_price=float(d["leg1_price"]),            # type: ignore[arg-type]
+            leg2_price=float(d["leg2_price"]),            # type: ignore[arg-type]
+            leg2_qty=int(d["leg2_qty"]),                  # type: ignore[arg-type]
+            plan_stop=float(d["plan_stop"]),              # type: ignore[arg-type]
+            strategy_id=str(d["strategy_id"]),
+            support_level=float(d["support_level"]),      # type: ignore[arg-type]
+            zone_hi=float(d["zone_hi"]),                  # type: ignore[arg-type]
+            zone_lo=float(d["zone_lo"]),                  # type: ignore[arg-type]
+            trading_date=str(d["trading_date"]),
+            run_id=str(d["run_id"]),
+            created_at_utc=str(d["created_at_utc"]),
+            invalidation_price=None if inval is None else float(inval),  # type: ignore[arg-type]
+            early_min_price=None if emin is None else float(emin),  # type: ignore[arg-type]
+            early_prev_price=None if eprev is None else float(eprev),  # type: ignore[arg-type]
+            early_prev_up=bool(d.get("early_prev_up", False)),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise StateStoreError(f"corrupt persisted ladder trigger: {exc}") from exc
+
+
+@dataclass(frozen=True)
 class RuntimeState:
     """The durable facts the live loop must survive a restart with.
 
@@ -323,6 +450,13 @@ class RuntimeState:
     # M-4 피라미딩 live 배선(S2 폐쇄): in-flight add BUY 멱등 마커(symbol -> marker). broker 콜 前
     # 즉시-persist·grow 적용 시 해소(같은 원자 save). 부재(구 파일) → 빈 dict(하위호환).
     pyramid_add_markers: dict[str, PyramidAddMarker] = field(default_factory=dict)
+    # 사다리 live 배선: armed leg2 합성 트리거(symbol -> trigger). leg1 체결(=포지션 생성) 시 arm,
+    # leg2 체결/무효화 시 해소(2차 앞당김 추적 상태도 여기 durable — 재시작이 침투/상승 카운트를 잃지
+    # 않게). 부재(구 파일) → 빈 dict(하위호환·재시작 후 재축적 = leg1 은 open_buys/positions 로 복원).
+    ladder_triggers: dict[str, LadderTrigger] = field(default_factory=dict)
+    # 사다리 leg2 in-flight 멱등 마커(S2 폐쇄·PyramidAddMarker 재사용·별도 dict). broker 콜 前 즉시-persist·
+    # grow 적용 시 해소. 부재(구 파일) → 빈 dict(하위호환).
+    ladder_leg2_markers: dict[str, PyramidAddMarker] = field(default_factory=dict)
 
     @staticmethod
     def empty() -> RuntimeState:
@@ -364,6 +498,14 @@ class RuntimeStateStore:
                 # M-4 피라미딩: in-flight add 멱등 마커(S2 폐쇄 — broker 콜 前 즉시-persist 대상).
                 "pyramid_add_markers": {
                     sym: m.to_dict() for sym, m in state.pyramid_add_markers.items()
+                },
+                # 사다리 live 배선: armed leg2 합성 트리거(leg1 체결 후 arm·leg2 체결/무효화 시 해소).
+                "ladder_triggers": {
+                    sym: t.to_dict() for sym, t in state.ladder_triggers.items()
+                },
+                # 사다리 leg2 in-flight 멱등 마커(S2 폐쇄 — broker 콜 前 즉시-persist 대상).
+                "ladder_leg2_markers": {
+                    sym: m.to_dict() for sym, m in state.ladder_leg2_markers.items()
                 },
             },
         )
@@ -484,6 +626,34 @@ class RuntimeStateStore:
                     f"pyramid_add_marker key {sym!r} != row symbol {marker.symbol!r} (corrupt store)"
                 )
             pyramid_add_markers[sym] = marker
+        # 사다리 live 배선: armed leg2 합성 트리거. 부재(구 파일) → 빈 dict(하위호환). 형상 위반 = fail-loud.
+        raw_triggers = data.get("ladder_triggers", {})
+        if not isinstance(raw_triggers, dict):
+            raise StateStoreError(f"state 'ladder_triggers' is not an object: {self._path}")
+        ladder_triggers: dict[str, LadderTrigger] = {}
+        for sym, row in raw_triggers.items():
+            if not isinstance(row, dict):
+                raise StateStoreError(f"ladder_trigger row for {sym!r} is not an object")
+            trigger = _ladder_trigger_from_dict(row)
+            if trigger.symbol != sym:
+                raise StateStoreError(
+                    f"ladder_trigger key {sym!r} != row symbol {trigger.symbol!r} (corrupt store)"
+                )
+            ladder_triggers[sym] = trigger
+        # 사다리 leg2 in-flight 멱등 마커(PyramidAddMarker 재사용). 부재(구 파일) → 빈 dict. 형상 위반 = fail-loud.
+        raw_leg2 = data.get("ladder_leg2_markers", {})
+        if not isinstance(raw_leg2, dict):
+            raise StateStoreError(f"state 'ladder_leg2_markers' is not an object: {self._path}")
+        ladder_leg2_markers: dict[str, PyramidAddMarker] = {}
+        for sym, row in raw_leg2.items():
+            if not isinstance(row, dict):
+                raise StateStoreError(f"ladder_leg2_marker row for {sym!r} is not an object")
+            marker = _pyramid_marker_from_dict(row)
+            if marker.symbol != sym:
+                raise StateStoreError(
+                    f"ladder_leg2_marker key {sym!r} != row symbol {marker.symbol!r} (corrupt store)"
+                )
+            ladder_leg2_markers[sym] = marker
         return RuntimeState(
             positions=positions, declared_external=declared,
             daily_realized_pnl_krw=daily_pnl, realized_pnl_date=pnl_date,
@@ -491,6 +661,8 @@ class RuntimeStateStore:
             session_anchor_equity_krw=session_anchor, session_anchor_date=session_anchor_date,
             seen_trading_dates=seen_trading_dates,
             pyramid_add_markers=pyramid_add_markers,
+            ladder_triggers=ladder_triggers,
+            ladder_leg2_markers=ladder_leg2_markers,
         )
 
 
