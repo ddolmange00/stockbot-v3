@@ -60,8 +60,8 @@
 - [x] M-5 계획된 물타기 확장 (`ae3a170`): breakout 계열이 X-2 chase-강등 QUEUE에 들어갈 때 **2-leg 리테스트 사다리**(leg1=돌파선 리테스트·leg2=support_zone_hi·stop=zone_lo−buf, trig>hi>lo 강제·1R 캡=TranchePlan 무변경 재사용). zone 부재=fail-open(단일 진입도 금지 — chase-강등의 유일 진입로=리테스트). `_finalize_ladder_plan` 공유 추출(눌림·리테스트 이원화 0 — 검수 line-by-line 거동보존 CONFIRMED). env BREAKOUT_LADDER_ENABLED(기본 true). ✅ 검수 APPROVE(결함 0)·병합. shadow 전용 — live 사다리 = P6-4/5+L3 귀속.
 - [x] M-6 NEWS_INVALIDATION shadow-first (`bc6f751`): 순수 평가기 `news_invalidation.py`(tri-state·anticipatory 미러) + observe 폴링(보유 심볼·300s·fail-soft 전건) + shadow FULL_EXIT(`news_invalidation`→FINAL·unpriced=pending flush·persist 라운드트립). 화이트리스트=기존 classify_disclosure 7종(상폐/횡령/감사거절/부도/거래정지/감자/유증). DART=observe 세션-수명 싱글턴(cap 소진 bounded·warning 표면화). ✅ 검수 GO(크래시/오청산/이중청산/rate폭주 REFUTED)·병합·pytest exit 0. **정책 결정: news 청산은 cohort net-R에 포함**(제외 시 공시위험 셋업 낙관 편향). 잔여 귀속: live 배선(별 슬라이스)·분류기 4유형 확장(CB/BW·불성실공시·5%매도·실적악화 — 어휘 부재, owner)·overnight 윈도우 2일 확장(1줄, owner)·trader env DART_API_KEY 주입(owner 운영).
 - [x] M-7 time-stop 실배선 (`0aac925`, F12 부분 해소): manage 분기 7(최하위·선점 없음)·shadow `seen_trading_dates`→bars_held persist round-trip·env 4종. **잔여(귀속 AB-0003)**: live order_loop은 bars_held 미배선(None→구조적 미발동, 진입 세션 앵커 영속 필요한 별도 슬라이스 — restart 방향은 지연=안전 확인).
-- [ ] M-8 레벨 이탈 판정 규율: 종가 확정 > 장중 터치(VI·스탑헌팅 오판 차단), 장중은 `_intraday` 정직표기(기존 패턴 동형).
-- [ ] M-9 부분 손절: 변동성 급증/부분 무효화 시 수량 축소(리스크 예산 고정).
+- [x] M-8 레벨 이탈 종가확정 (`14bebb5`): 마감 윈도우(15:20+ KST) 관측가=종가 근사로 structure_lo 이탈 판정 → shadow FULL_EXIT `close_confirm_break` + 대기주문 reap(`decide_support_lost` 소비처 — X-4 defer 논거 해소). anticipatory(장중 지속이탈)와 병행·DAY는 eod_flatten 선점(이중처리 REFUTED). ✅ 검수 MERGE-OK. 윈도우 상한 미강제=의도(15:30+ 관측가=확정 종가, 문서 lock).
+- [x] M-9 부분 손절 (`14bebb5`): manage 분기 3.45 — INITIAL_RISK ∧ 손실 ∧ stop 거리 60% 침투 시 잔량 50% 축소(1회 한정·stop 무접촉). **기본 off**(`RISK_CUT_ENABLED` — E4 합의 약함, owner shadow A/B 노브·off=byte-불변 핀). manage 오버라이드 전략은 spec-level opt-in 필요(owner 정책 귀속).
 
 ## 5. Phase 4 — 동적 진입 집행
 
