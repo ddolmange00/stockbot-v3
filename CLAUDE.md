@@ -67,10 +67,13 @@ P3 **전항목 완료**(M-1 BE노브·M-2 Chandelier 트레일[20k fuzz]·M-3 gi
 M-5 계획물타기 확장[breakout 리테스트 사다리]·M-6 NEWS_INVALIDATION·M-7 time-stop·M-8 종가확정 이탈·
 M-9 부분손절[기본 off 노브])·P4(X-1 RVOL·X-2 chase R:R 정규화·X-3 VI 게이트·X-4 reap 강화·X-5 점심 억제).
 슬라이스 11개 전부 검수 1기(F1 plain-S/R 오염 등 실결함 적발→수정 포함)·병합·pytest exit 0(6675+)·ruff clean.
-**잔여(소형)**: T-2 target-앵커 TP1(진행 중)·T-4 커버리지(owner)·X-6 probe 재평가·L-7 VI 레벨·
-live 배선 3종(pyramid/news/time-stop — P6-4/5 order-path 검수 필수)·trail_basis 스탬프(창의 후보).
-봇 재시작 시 신 코드 적용(현재 stale 인메모리 counterfactual observe 지속 중). ⚠️별도: skeleton→main 승격
-ff 가능 확정(owner 게이트 대기).
+**코드 슬라이스 전부 완주(13개)**: +T-2 target-앵커 TP1(min 결합·byte-불변 그리드 증명)·L-7 VI 레벨
+(prior_close 운반·역산 probe REJECT)·X-5 점심 억제·X-6=M-4 충족 판정·F5 셔플 가드. 세션 커밋 49·
+pytest 6717 passed exit 0·ruff clean. **잔여 = owner 게이트만**: ①T-4 커버리지(top_n 확장 비용)
+②live 배선 일괄(P6-4/5: pyramid ADD·news·time-stop bars_held·target 스탬프·VI 벽 소비 — order-path
+검수 필수) ③skeleton→main 승격(ff 가능 확정) ④shadow A/B 노브(RISK_CUT spec opt-in·TP1_ANCHOR
+structure_target·ARM_R 2.0) ⑤trail_basis cohort 스탬프(창의 후보). 봇 신코드 재기동 후 내일 장부터
+신 시나리오·관리 실측정.
 ─────────────────────────────────────────
 **[직전: 2026-07-06 /loop 총력 캠페인 ✅ — R3~R7 완주·R8 이론골격·F-등록부 대소진 (Fable 지휘·Opus 구현 3티어)]**
 owner 지시("남는거 없이 전부·이론 정교 조사로 수치·R8/전 F 목표") → 조사 6기+구현 6기+검수 4기 오케스트레이션.
