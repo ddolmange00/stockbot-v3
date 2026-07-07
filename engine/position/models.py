@@ -24,7 +24,10 @@ PositionState notes (deviations from the PHASES.md sketch, both justified):
 Architecture invariants this layer must never violate (architecture.md "포지션 관리 원칙"):
   - a long stop may only be RAISED, never lowered (loss-avoidance SL widening is banned);
   - losing positions are never averaged down here (no ADD on a red position);
-  - scaling IN (불타기) is advisor-gated and lives elsewhere -- not in this slice.
+  - scaling IN (불타기/pyramiding, M-4) is add-to-WINNER only: PositionAction.ADD is proposed only
+    on a new-high tick with MFE >= arm threshold (BE reachable) and the total-1R stop math keeps the
+    whole position's risk <= the ORIGINAL 1R (research/03 E3 §2-2, E4 §2 3대 철칙). The decider only
+    PROPOSES the add (add_qty); the shadow lifecycle executes it, live is an explicit no-op.
 """
 from __future__ import annotations
 
@@ -47,6 +50,7 @@ class PositionAction(StrEnum):
     FULL_EXIT = "full_exit"        # stop hit -> close remaining
     TIGHTEN_SL = "tighten_sl"      # discrete stop raise (breakeven at TP1)
     TRAIL = "trail"                # continuous stop raise while running
+    ADD = "add"                    # M-4 pyramiding: add to a winner (BUY add_qty), raise whole stop
 
 
 class PositionError(ValueError):
@@ -83,6 +87,19 @@ class ManageParams:
     # 산출·미제공(live)이면 time_stop 이 자체 None-계약으로 HOLD. 기본값 = TimeStopParams 기본(5봉/0.5R).
     time_stop_stall_bars: int = 5
     time_stop_min_mfe_r: float = 0.5
+    # M-4 피라미딩(불타기, add-to-winner) — flow/13 S0D §4 M-4 · research/03 E3 §2-1/2-2 · E4 §2.
+    # 3대 철칙(전 출처 consensus): ①확인된 강세에만 추가 ②추가는 이전보다 작게 ③매 추가 시 전체 스탑 상향.
+    # 핵심 안전규칙: 새 추가분 리스크는 기존 미실현 이익으로 커버(첫 추가 전 BE 확보 가능). manage() 는
+    # 신고가 갱신 틱(=확인된 강세 프록시·"추가=새 셋업" 결정론판) ∧ MFE >= pyramid_arm_r R(BE 확보 =
+    # 손실 중 추가 구조 차단) ∧ pyramid_count < pyramid_max_adds 일 때만 ADD 를 제안한다.
+    # pyramid_max_adds: 최대 추가 횟수(prior 3 = 실무 3~4단, 추세 3~4 leg 소진·E3 §2-4). int>=0
+    #   (0 = 추가 안 함·off). prior-first: 기본 켠다(shadow forward 로 보정·owner 정책).
+    # pyramid_size_ratio: 각 추가 = 직전 leg 수량 x ratio(prior 0.5 = consensus 1.0/0.5/0.25/0.125·
+    #   축소율 40~65% 범위). (0, 1) 개구간(>=1 = anti-martingale 위반[추가가 더 큼]·0 = 0주).
+    # pyramid_arm_r: MFE 가 이 R 이상일 때만 추가(prior 1.0 = 1R = BE 확보 가능·free-trade 규칙). >0.
+    pyramid_max_adds: int = 3
+    pyramid_size_ratio: float = 0.5
+    pyramid_arm_r: float = 1.0
 
     def __post_init__(self) -> None:
         # P3-1: env-tunable이라 잘못된 값을 boot에서 fail-loud로 거부한다(음수 R→음수 target,
@@ -132,6 +149,21 @@ class ManageParams:
                 f"ManageParams.time_stop_min_mfe_r must be a finite number > 0, "
                 f"got {self.time_stop_min_mfe_r!r}"
             )
+        # M-4 피라미딩: max_adds 는 int>=0(bool footgun 배제·0 = 기능 off), size_ratio 는 (0, 1) 개구간
+        # (>=1 = anti-martingale 위반·<=0 = 0주), arm_r 는 finite>0(도달 가능한 MFE 임계). fail-loud(P3-1 동형).
+        if type(self.pyramid_max_adds) is bool or not isinstance(self.pyramid_max_adds, int) \
+                or self.pyramid_max_adds < 0:
+            raise ValueError(
+                f"ManageParams.pyramid_max_adds must be an int >= 0, got {self.pyramid_max_adds!r}"
+            )
+        if not (math.isfinite(self.pyramid_size_ratio) and 0.0 < self.pyramid_size_ratio < 1.0):
+            raise ValueError(
+                f"ManageParams.pyramid_size_ratio must be in (0, 1), got {self.pyramid_size_ratio!r}"
+            )
+        if not (math.isfinite(self.pyramid_arm_r) and self.pyramid_arm_r > 0):
+            raise ValueError(
+                f"ManageParams.pyramid_arm_r must be a finite number > 0, got {self.pyramid_arm_r!r}"
+            )
 
 
 @dataclass(frozen=True)
@@ -155,6 +187,17 @@ class Position:
     # 예 orb_low). 이 레벨을 확정 이탈하면 실제 스톱(레벨-버퍼) 前 선제 청산. None = 미적용(구조 스톱
     # 아닌 전략·구 포지션). initial_stop 과 별개(stop 은 레벨-버퍼, structure_lo 는 레벨 자체).
     structure_lo: float | None = None
+    # M-4 피라미딩(불타기, flow/13 S0D §4 M-4) — add-to-winner 상태. add 마다 qty_added_total += add_qty·
+    # pyramid_count += 1·last_add_qty = add_qty. 기본 0 = 미피라미딩(구 포지션·비피라미딩 전략과 byte-동일).
+    qty_added_total: int = 0    # 전 추가 leg 누적 수량(qty_open <= qty_initial + qty_added_total 불변식)
+    pyramid_count: int = 0      # 지금까지 실행된 추가 횟수(pyramid_max_adds 소진 판정)
+    last_add_qty: int = 0       # 직전 추가 leg 수량(다음 add_qty = last_add_qty x ratio). 0 = 아직 추가 없음
+    # 총 1R 리스크(원화)의 고정 분모 — 첫 추가 시점에 원 진입 값(qty_initial x (entry - initial_stop))으로
+    # 동결한다. add 시 entry_price 는 cum-VWAP 로 상향되고 initial_stop 은 신규 스탑으로 재앵커(Position 계약
+    # per_share_risk == entry - initial_stop 유지·TP target R geometry 갱신)되므로, 총-1R 캡은 이 두 값에서
+    # 파생할 수 없어 별도 스칼라로 동결해야 한다. None = 미설정 → qty_initial x (entry - initial_stop) 폴백
+    # (비피라미딩·구 포지션 = 원 진입 그대로이므로 값 동일 = byte-identical).
+    total_1r_frozen: float | None = None
 
     def __post_init__(self) -> None:
         for name, val in (
@@ -191,10 +234,41 @@ class Position:
                 f"high_water_price ({self.high_water_price}) below entry_price "
                 f"({self.entry_price}) — corrupt persisted state"
             )
-        if self.qty_open < 0 or self.qty_initial < 1 or self.qty_open > self.qty_initial:
+        # M-4 피라미딩: qty_added_total/pyramid_count/last_add_qty 는 int>=0(bool footgun 배제). 불변식은
+        # qty_open <= qty_initial + qty_added_total (add 로 open 이 초기 초과 가능·구 포지션은 added=0 이라
+        # 기존 qty_open<=qty_initial 로 붕괴 = byte-identical). last_add_qty>0 이면 pyramid_count>=1(추가가
+        # 있어야 직전 add leg 이 있음)·역도 성립(count>=1 이면 마지막 add 가 존재).
+        for _qn, _qv in (
+            ("qty_added_total", self.qty_added_total), ("pyramid_count", self.pyramid_count),
+            ("last_add_qty", self.last_add_qty),
+        ):
+            if type(_qv) is bool or not isinstance(_qv, int) or _qv < 0:
+                raise PositionError(f"{_qn} must be an int >= 0, got {_qv!r}")
+        if self.qty_open < 0 or self.qty_initial < 1 or self.qty_open > self.qty_initial + self.qty_added_total:
             raise PositionError(
-                f"bad qty: open={self.qty_open} initial={self.qty_initial}"
+                f"bad qty: open={self.qty_open} initial={self.qty_initial} "
+                f"added_total={self.qty_added_total}"
             )
+        if (self.pyramid_count >= 1) != (self.last_add_qty >= 1):
+            raise PositionError(
+                f"pyramid_count ({self.pyramid_count}) and last_add_qty ({self.last_add_qty}) "
+                "must agree: a completed add implies a last add leg and vice versa"
+            )
+        # total_1r_frozen(총 1R 분모 동결) — 설정 시 finite > 0. 미설정(None)=원 진입 파생 폴백.
+        if self.total_1r_frozen is not None and not (
+            math.isfinite(self.total_1r_frozen) and self.total_1r_frozen > 0
+        ):
+            raise PositionError(
+                f"total_1r_frozen must be a finite number > 0 or None, got {self.total_1r_frozen!r}"
+            )
+
+    @property
+    def total_1r_krw(self) -> float:
+        """총 1R 리스크(원화·add 불변). 피라미딩 시작 시 원 진입값으로 동결(total_1r_frozen)·미설정이면
+        현 필드에서 파생(qty_initial x (entry - initial_stop)) = 비피라미딩·구 포지션의 원 1R 과 동일."""
+        if self.total_1r_frozen is not None:
+            return self.total_1r_frozen
+        return self.qty_initial * (self.entry_price - self.initial_stop)
 
 
 @dataclass(frozen=True)
@@ -225,6 +299,9 @@ class ManageResult:
     new_qty_open: int
     new_high_water: float
     new_state: PositionState
+    # M-4 피라미딩: ADD 액션일 때만 > 0 (추가 매수 수량). 다른 액션은 0 (add 없음). new_qty_open 은 ADD
+    # 여도 이 틱에 즉시 갱신하지 않는다(집행이 별도 leg 체결로 qty 를 늘림·PARTIAL_EXIT 의 deferred 와 대칭).
+    add_qty: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -239,4 +316,5 @@ class ManageResult:
             "new_qty_open": self.new_qty_open,
             "new_high_water": self.new_high_water,
             "new_state": self.new_state.value,
+            "add_qty": self.add_qty,
         }

@@ -1115,6 +1115,22 @@ def _manage_position(
             )
         return eval_row, submission
 
+    # M-4 피라미딩(add-to-winner) — LIVE 미배선. decider 가 ADD 를 제안해도 라이브 주문경로에서는 실행하지
+    # 않는다(명시 no-op): 추가 BUY 제출 + 총-1R 스탑 재계산 배선은 별도 슬라이스(귀속 P6-4/5·shadow 성과
+    # 게이트) 이고, decider 의 new_stop 은 add 체결을 전제한 값이라 add 없이 적용하면 더 큰 포지션용 스탑을
+    # 잘못 적용한다. HOLD 로 처리(포지션 무변경) + 로그로 표면화(shadow 는 이 ADD 를 집행한다). EXIT/submit
+    # 무접촉이므로 라이브 안전 벡터 없음. bars_held·high_water 등 다른 필드도 이 틱에 갱신하지 않는다
+    # (add 없는 진짜 HOLD 로 다음 틱에 자연 재평가).
+    if result.action is PositionAction.ADD:
+        log.info(
+            "pyramid_add_unsupported_live",
+            extra={
+                "symbol": position.symbol, "add_qty": result.add_qty,
+                "proposed_new_stop": result.new_stop_loss, "reason": result.reason,
+            },
+        )
+        return eval_row, None
+
     # HOLD / TRAIL / TIGHTEN_SL — apply the synthetic-stop update in place (raise-only safe;
     # new_qty_open == qty_open for a non-exit so no inventory change). Construction re-validates.
     managed[position.symbol] = replace(
@@ -4225,6 +4241,11 @@ def main(argv: list[str] | None = None) -> None:
         giveback_frac=settings.get_float("GIVEBACK_FRAC", _mp_def.giveback_frac),
         time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", _mp_def.time_stop_stall_bars),
         time_stop_min_mfe_r=settings.get_float("TIME_STOP_MIN_MFE_R", _mp_def.time_stop_min_mfe_r),
+        # M-4 피라미딩(observe/shadow 와 SAME env·단일소스). live 는 ADD 명시 no-op(집행은 shadow) —
+        # env 는 decider 판정 파라미터를 양 경로에서 공유. fail-loud 는 ManageParams.__post_init__.
+        pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds),
+        pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio),
+        pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r),
     )
     _sz_def = SizingParams()
     sizing_params = SizingParams(

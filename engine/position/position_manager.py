@@ -14,7 +14,14 @@ Branch precedence (architecture rule H -- enumerate before computing). R = per_s
   4. INITIAL_RISK & price >= entry+tp1_r*R   -> PARTIAL_EXIT tp1 + raise stop to breakeven
   5. TP1_LOCKED  & price >= entry+tp2_r*R    -> PARTIAL_EXIT tp2 + begin trailing -> RUNNER
   6. RUNNER & trail raises the stop          -> TRAIL
+  6.5 new-high tick & MFE>=pyramid_arm_r & count<max -> ADD (M-4 pyramiding, total-1R fixed stop)
   7. otherwise                               -> HOLD, or (bars_held wired & dead money) FULL_EXIT time_stop (M-7)
+
+Pyramiding (6.5, add-to-WINNER) sits AFTER the trail and BEFORE the lowest-precedence HOLD/time-stop:
+a stop/giveback/TP/trail always preempts it (never add while an exit is due). It PROPOSES a BUY add
+(add_qty>0) only on a new-high tick with MFE>=arm (BE reachable) and count<max, raising the whole
+position's stop so total risk stays <= the original 1R. The decider only proposes; the shadow
+lifecycle executes the add leg (live is an explicit no-op). pyramid_max_adds==0 disables it entirely.
 
 One ladder step per tick: a gap that clears both TP1 and TP2 takes TP1 now and TP2 on the
 next tick. The stop check runs before the TP ladder so a tick that is both below the stop
@@ -25,7 +32,8 @@ stop (a stop hit is still first) but above the TP ladder so a giving-back winner
 sag into the TP levels. Time-stop (7, the LOWEST precedence) only fires when nothing else did and
 the caller wired bars_held (dead money: lingered past the stall horizon with sub-threshold MFE).
 A scale-out fraction that floors to 0 shares degrades to HOLD -- never a sub-1 order. Scaling IN
-(불타기) is advisor-gated and deliberately absent from this slice.
+(불타기/pyramiding) is add-to-WINNER only (branch 6.5): proposed on a new-high tick with the total-1R
+fixed-stop math, executed by the shadow lifecycle (live is a no-op).
 """
 from __future__ import annotations
 
@@ -39,7 +47,12 @@ from engine.position.models import (
     PositionAction,
     PositionState,
 )
-from engine.position.stop_manager import arm_breakeven_stop, breakeven_stop, trail_stop
+from engine.position.stop_manager import (
+    arm_breakeven_stop,
+    breakeven_stop,
+    pyramid_new_stop,
+    trail_stop,
+)
 from engine.position.take_profit_manager import scale_out_qty, tp_target
 from engine.position.time_stop import (
     TimeStopAction,
@@ -188,6 +201,23 @@ class PositionManager:
                     last_price=price,
                 )
 
+        # 6.5 M-4 피라미딩(불타기, add-to-winner) — AFTER trail(6), 최하위 HOLD/time-stop 직전. 신규 매수
+        # 제안일 뿐(집행은 shadow lifecycle; live 는 no-op) — EXIT/submit 무접촉·순수 유지. 트리거 3조건
+        # (전부 충족 시에만 ADD·research/03 E4 §2 3대 철칙의 결정론판):
+        #   ① price > high_water(이번 틱이 신고가 갱신 = 확인된 강세·"추가=새 셋업" 프록시)
+        #   ② mfe_r >= pyramid_arm_r(BE 확보 가능 = 손실 중 추가 구조 차단·owner red line·free-trade 규칙)
+        #   ③ pyramid_count < pyramid_max_adds(깊이 상한·추세 3~4 leg 소진)
+        # add_qty = max(1, floor(직전 leg 수량 x ratio))(anti-martingale: 추가는 이전보다 작게). 직전 leg
+        # 수량 = pyramid_count==0 이면 qty_initial, 이후는 last_add_qty(결정론). 총-1R 고정 스탑(E3 §2-2):
+        # new_avg = (entryxqty_open + pricexadd_qty)/(qty_open+add_qty)·new_stop = new_avg - total_1R/new_qty
+        # (raise-only). new_stop >= new_avg(psr<=0)면 no-ADD(Position 계약 위반 = 추가 불가·honest).
+        # 상호작용(보수 방향·의도): high_water 는 max 유지(add 로 리셋 X) → giveback 분모(high-new_avg)가
+        # new_avg 상승으로 축소돼 giveback 이 더 민감해진다(이익보호 강화 = 보수). pyramid_max_adds==0 이면
+        # 이 블록은 조건 ③ 이 항상 거짓이라 완전 무발화(기능 off).
+        add_result = self._maybe_pyramid(position, price, new_high, r, p)
+        if add_result is not None:
+            return add_result
+
         # 7. nothing fired. LOWEST precedence: M-7 time-stop (dead money). Evaluated only here so a
         # stop/giveback/TP/trail always preempts it. compute_time_stop is the pure SSOT decider and
         # applies its OWN gates (INITIAL_RISK only, MFE-gated, None-contract on unwired bars_held) so
@@ -218,6 +248,50 @@ class PositionManager:
             last_price=price,
         )
 
+    def _maybe_pyramid(
+        self, position: Position, price: float, new_high: float, r: float, p: ManageParams,
+    ) -> ManageResult | None:
+        """M-4 피라미딩 제안(순수). 트리거 3조건 미충족 → None(다른 액션에 양보). 충족 시 ADD ManageResult
+        (add_qty>0·new_stop = 총-1R 고정 상향·new_high 갱신). 실 qty 증가는 집행층이 leg 체결로(deferred).
+
+        결정론: add_qty = max(1, floor(직전 leg 수량 x ratio)), 직전 leg = pyramid_count==0 ? qty_initial :
+        last_add_qty. 총-1R 분모 = position.total_1r_krw(첫 추가는 원 진입 파생·이후는 total_1r_frozen 동결).
+        new_stop >= new_avg(per_share_risk<=0)면 no-ADD(스탑이 이미 신규 평단 이상 = 추가 시 Position 계약
+        위반·현실적으로 트레일이 평단 위로 붙은 러너) — honest None.
+        """
+        # 조건 ③ 깊이 상한(max_adds==0 이면 항상 False = 기능 off). 먼저 평가(cheap·조기 탈출).
+        if position.pyramid_count >= p.pyramid_max_adds:
+            return None
+        # 조건 ① 신고가 갱신(이번 틱이 직전 고점 초과 = 확인된 강세). new_high = max(high_water, price)
+        # 이므로 price > high_water 와 동치(new_high > high_water). ==(동일 고점 재터치)는 강세 아님 → skip.
+        if not (price > position.high_water_price):
+            return None
+        # 조건 ② MFE >= arm_r(BE 확보 가능 = 손실 중 추가 구조 차단). new_high >= entry(Position 계약)이라
+        # mfe_r >= 0. r > 0(Position 계약).
+        mfe_r = (new_high - position.entry_price) / r
+        if mfe_r < p.pyramid_arm_r:
+            return None
+        # add_qty = max(1, floor(직전 leg x ratio)). 직전 leg = 초기 qty(첫 추가) 또는 last_add_qty(이후).
+        prev_leg_qty = position.qty_initial if position.pyramid_count == 0 else position.last_add_qty
+        add_qty = max(1, math.floor(prev_leg_qty * p.pyramid_size_ratio))
+        new_qty = position.qty_open + add_qty
+        new_avg = (position.entry_price * position.qty_open + price * add_qty) / new_qty
+        # 총-1R 고정 스탑(raise-only). new_avg <= current_stop 이면 psr<=0 → 추가 시 Position 계약 위반 →
+        # no-ADD(honest). 트레일 러너가 평단 위로 스탑을 올린 극단 케이스만 해당(대부분 미도달).
+        if new_avg <= position.current_stop:
+            return None
+        new_stop = pyramid_new_stop(new_avg, position.total_1r_krw, new_qty, position.current_stop)
+        # 방어: new_stop >= new_avg(psr<=0)면 no-ADD. pyramid_new_stop 은 raise_only 라 current_stop 이
+        # new_avg 이상이면 발생 가능(위 가드가 이미 차단하나 defense-in-depth).
+        if new_stop >= new_avg:
+            return None
+        return self._result(
+            position, PositionAction.ADD, reason="pyramid_add",
+            exit_qty=0, exit_price=None, new_stop=new_stop,
+            new_qty=position.qty_open, new_high=new_high, new_state=position.state,
+            add_qty=add_qty, last_price=price,
+        )
+
     def _result(
         self,
         position: Position,
@@ -230,6 +304,7 @@ class PositionManager:
         new_qty: int,
         new_high: float,
         new_state: PositionState,
+        add_qty: int = 0,
         last_price: float | None = None,
     ) -> ManageResult:
         result = ManageResult(
@@ -244,6 +319,7 @@ class PositionManager:
             new_qty_open=new_qty,
             new_high_water=new_high,
             new_state=new_state,
+            add_qty=add_qty,
         )
         # 관측성(감사 S3): position_action 로그에 이 틱의 관측가를 병기 → "미상승(high_water 정체) vs
         # stale(피드 결손)" 사후 구분. ManageResult 스키마는 확장하지 않는다(순수 decider 계약 불변) —

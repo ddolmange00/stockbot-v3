@@ -459,23 +459,30 @@ def test_s04_manage_drives_ladder_split():
     from engine.position.models import ManageContext, Position, PositionState
     from engine.position.position_manager import PositionManager
 
-    def _pos(strategy_id, *, state=PositionState.INITIAL_RISK, qty_open=100, stop=9_000.0):
+    # high_water = 현 tick 가격(=이번 틱이 신고가 아님·gb_frac=0)으로 둬 M-4 피라미딩(신고가 갱신 트리거)·
+    # M-3 giveback 을 배제하고 TP1 분량 / TP2 게이팅만 격리한다(피라미딩은 별도 test_s04_manage_pyramiding).
+    def _pos(strategy_id, *, state=PositionState.INITIAL_RISK, qty_open=100, stop=9_000.0,
+             high_water=10_000.0):
         return Position(
             run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
             per_share_risk=1_000.0, qty_initial=100, qty_open=qty_open, current_stop=stop,
-            high_water_price=10_000.0, state=state, strategy_id=strategy_id,
+            high_water_price=high_water, state=state, strategy_id=strategy_id,
         )
 
     pm = PositionManager()
     tp1_ctx = ManageContext(last_price=11_200.0, data_ok=True)  # +1.2R
     # TP1 발화는 양쪽 동일(tp1_r=1.0)이나 분량이 갈라짐: 글로벌 40주 vs S04 25주(runner 보존)
-    assert pm.manage(_pos(None), tp1_ctx).exit_qty == 40
-    assert pm.manage(_pos("S04_swing_breakout"), tp1_ctx).exit_qty == 25
+    assert pm.manage(_pos(None, high_water=11_200.0), tp1_ctx).exit_qty == 40
+    assert pm.manage(_pos("S04_swing_breakout", high_water=11_200.0), tp1_ctx).exit_qty == 25
     # TP2: +2.5R 에서 글로벌(tp2_r=2.0)은 발화·S04(3.0)는 HOLD — 스윙 우측꼬리 보존
     tp2_ctx = ManageContext(last_price=12_500.0, data_ok=True)
-    g = pm.manage(_pos(None, state=PositionState.TP1_LOCKED, qty_open=60, stop=10_000.0), tp2_ctx)
+    g = pm.manage(
+        _pos(None, state=PositionState.TP1_LOCKED, qty_open=60, stop=10_000.0, high_water=12_500.0),
+        tp2_ctx,
+    )
     s = pm.manage(
-        _pos("S04_swing_breakout", state=PositionState.TP1_LOCKED, qty_open=75, stop=10_000.0),
+        _pos("S04_swing_breakout", state=PositionState.TP1_LOCKED, qty_open=75, stop=10_000.0,
+             high_water=12_500.0),
         tp2_ctx,
     )
     assert g.exit_qty > 0
@@ -631,20 +638,32 @@ def test_s03s_prior_mean_reversion_ladder():
     assert spec.stop_source == "support_zone_lo"
     assert spec.grade_risk_mult is None
 
-    def _pos(strategy_id, *, state=PositionState.INITIAL_RISK, qty_open=100, stop=9_000.0):
+    # high_water = 현 tick(신고가 아님)으로 M-4 피라미딩(신고가 트리거)을 배제하고 TP 게이팅만 격리.
+    def _pos(strategy_id, *, state=PositionState.INITIAL_RISK, qty_open=100, stop=9_000.0,
+             high_water=10_000.0):
         return Position(
             run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
             per_share_risk=1_000.0, qty_initial=100, qty_open=qty_open, current_stop=stop,
-            high_water_price=10_000.0, state=state, strategy_id=strategy_id,
+            high_water_price=high_water, state=state, strategy_id=strategy_id,
         )
 
     pm = PositionManager()
     # +1.2R: S03s 60주(글로벌 40주와 갈라짐 — 평균회귀 빠른 다량 익절)
-    assert pm.manage(_pos("S03s_pullback_swing"), ManageContext(last_price=11_200.0, data_ok=True)).exit_qty == 60
+    assert pm.manage(
+        _pos("S03s_pullback_swing", high_water=11_200.0),
+        ManageContext(last_price=11_200.0, data_ok=True),
+    ).exit_qty == 60
     # +1.7R(TP1_LOCKED): S03s tp2 1.5R 발화(글로벌 2.0R은 HOLD) — 앞당긴 2차 익절
     ctx = ManageContext(last_price=11_700.0, data_ok=True)
-    s = pm.manage(_pos("S03s_pullback_swing", state=PositionState.TP1_LOCKED, qty_open=40, stop=10_000.0), ctx)
-    g = pm.manage(_pos(None, state=PositionState.TP1_LOCKED, qty_open=60, stop=10_000.0), ctx)
+    s = pm.manage(
+        _pos("S03s_pullback_swing", state=PositionState.TP1_LOCKED, qty_open=40, stop=10_000.0,
+             high_water=11_700.0),
+        ctx,
+    )
+    g = pm.manage(
+        _pos(None, state=PositionState.TP1_LOCKED, qty_open=60, stop=10_000.0, high_water=11_700.0),
+        ctx,
+    )
     assert s.exit_qty > 0
     assert g.action.value == "hold"
 

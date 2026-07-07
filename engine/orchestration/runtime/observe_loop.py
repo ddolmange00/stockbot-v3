@@ -1778,6 +1778,11 @@ def main(argv: list[str] | None = None) -> None:
         giveback_frac=settings.get_float("GIVEBACK_FRAC", _mp_def.giveback_frac),
         time_stop_stall_bars=settings.get_int("TIME_STOP_STALL_BARS", _mp_def.time_stop_stall_bars),
         time_stop_min_mfe_r=settings.get_float("TIME_STOP_MIN_MFE_R", _mp_def.time_stop_min_mfe_r),
+        # M-4 피라미딩(order_loop 과 SAME env·단일소스). shadow 는 ADD 를 실집행(_apply_pyramid_add) —
+        # live 는 명시 no-op 이라 이 env 가 실질 shadow 판정 노브. fail-loud 는 ManageParams.__post_init__.
+        pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds),
+        pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio),
+        pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r),
     )
     # 2.6-④ stop-source parity: order_loop 과 동일한 SizingParams(SIZING_* env) 로 ATR sizer stop 도출(order_loop.py:
     # 3941-3949 동일 빌드) → shadow 의 per_share_risk(cohort R 분모)가 실거래와 일치(scenario_stop 발산 해소).
