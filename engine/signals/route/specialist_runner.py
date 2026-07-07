@@ -29,12 +29,14 @@ from engine.signals.specialists.adapters import (
     double_bottom_engine,
     double_top_engine,
     falling_wedge_engine,
+    fibonacci_levels_engine,
     gap_up_continuation_engine,
     gapdown_reclaim_engine,
     head_shoulders_top_engine,
     inverse_head_shoulders_engine,
     island_bottom_engine,
     limit_up_engine,
+    ma_levels_engine,
     momentum_breakout_engine,
     mtf_confluence_engine,
     overhead_supply_engine,
@@ -53,6 +55,7 @@ from engine.signals.specialists.adapters import (
     vcp_engine,
     volume_dryup_engine,
     volume_money_surge_engine,
+    weekly_levels_engine,
 )
 
 log = get_logger(__name__)
@@ -215,6 +218,9 @@ _ENGINES: dict[str, EngineFunc] = {
     "reversal_confirmation_engine": reversal_confirmation_engine,  # S4: falling-knife cohort(always-tag)
     "overhead_supply_engine": overhead_supply_engine,  # 매물대(VAP 천장) CONTEXT 측정축(always-tag)
     "limit_up_engine": limit_up_engine,  # 상한가 거리(±30% 하드 천장) CONTEXT 측정축(always-tag)
+    "weekly_levels_engine": weekly_levels_engine,  # L-1 주봉 스윙 S/R 레벨(CONTEXT, confluence 합류)
+    "ma_levels_engine": ma_levels_engine,  # L-2 MA {5,20,60,120,224} 동적 S/R 레벨(CONTEXT, confluence)
+    "fibonacci_levels_engine": fibonacci_levels_engine,  # L-3 피보 되돌림/확장 S/R 레벨(CONTEXT, confluence)
     "vcp_engine": vcp_engine,
     "cup_handle_engine": cup_handle_engine,
     "rectangle_breakout_engine": rectangle_breakout_engine,
