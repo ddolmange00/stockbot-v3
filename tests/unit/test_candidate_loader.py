@@ -234,6 +234,84 @@ def test_report_serializes(tmp_path):
     assert "loaded_at_utc" in out
 
 
+# --------------------------------------------------------------------------- #
+# 배선 ②-s2: grant reconstruction dual-run (measurement-only, consumption unchanged)
+# --------------------------------------------------------------------------- #
+def _measured_item(
+    *, symbol: str, engine_votes: tuple[str, ...], allowed_playbooks: tuple[str, ...]
+) -> CandidateItem:
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
+        engine_family_scores=EngineFamilyScores(),
+        allowed_playbooks=allowed_playbooks, key_levels=KeyLevels(),
+        activation_required=(), risk_flags=(), engine_votes=engine_votes,
+    )
+
+
+def test_dual_run_records_divergence_and_leaves_report_unchanged(tmp_path, caplog):
+    """A candidate whose FILE grant disagrees with its carried tags is recorded on the dual-run
+    measurement stamp — but the LoadReport (consumption) is unaffected (file grant authoritative)."""
+    import logging
+
+    # file grants SWING_BREAKOUT but carries no trigger tag → reconstruction diverges (missing)
+    diverging = _measured_item(
+        symbol="000660", engine_votes=("SOME_MEASUREMENT_TAG",),
+        allowed_playbooks=("SWING_BREAKOUT",),
+    )
+    _write(tmp_path, _file(candidates=(diverging,)))
+    with caplog.at_level(logging.INFO):
+        report = load_report(tmp_path, today=_TODAY)
+    # consumption unchanged: the file is still accepted with its file grant intact
+    assert len(report.accepted) == 1
+    assert report.accepted[0].candidates[0].allowed_playbooks == ("SWING_BREAKOUT",)
+    stamp = [r for r in caplog.records if r.msg == "grant_reconstruction_dual_run"]
+    assert len(stamp) == 1
+    assert stamp[0].divergence == 1
+    assert stamp[0].agree == 0
+    assert stamp[0].divergence_samples[0]["symbol"] == "000660"
+    assert stamp[0].divergence_samples[0]["missing_in_reconstruction"] == ["SWING_BREAKOUT"]
+
+
+def test_dual_run_agreement_records_no_divergence_sample(tmp_path, caplog):
+    """A candidate whose file grant matches its carried tags records agree, zero divergence, and no
+    divergence sample (silent on agreement)."""
+    import logging
+
+    agreeing = _measured_item(
+        symbol="005930", engine_votes=("MOMENTUM_52W_BREAKOUT_DETECTED",),
+        allowed_playbooks=("SWING_BREAKOUT",),
+    )
+    _write(tmp_path, _file(candidates=(agreeing,)))
+    with caplog.at_level(logging.INFO):
+        load_report(tmp_path, today=_TODAY)
+    stamp = [r for r in caplog.records if r.msg == "grant_reconstruction_dual_run"]
+    assert len(stamp) == 1
+    assert stamp[0].agree == 1
+    assert stamp[0].divergence == 0
+    assert stamp[0].divergence_samples == []
+
+
+def test_dual_run_event_continuation_counted_unreconstructable_not_divergence(tmp_path, caplog):
+    """A file grant carrying EVENT_CONTINUATION is counted on the unreconstructable axis and does NOT
+    inflate the divergence count (the reconstruction structurally cannot judge the ranker composite)."""
+    import logging
+
+    comp = _measured_item(
+        symbol="035720",
+        engine_votes=("GAP_UP_CONTINUATION_DETECTED", "NEWS_VELOCITY_SURGE"),
+        allowed_playbooks=("EVENT_CONTINUATION",),
+    )
+    _write(tmp_path, _file(candidates=(comp,)))
+    with caplog.at_level(logging.INFO):
+        load_report(tmp_path, today=_TODAY)
+    stamp = [r for r in caplog.records if r.msg == "grant_reconstruction_dual_run"]
+    assert len(stamp) == 1
+    assert stamp[0].unreconstructable == 1
+    assert stamp[0].divergence == 0
+    assert stamp[0].agree == 1  # no reconstructable playbook diverged
+
+
 def test_candidate_reloader_detects_change(tmp_path):
     """C1a: CandidateReloader.current() loads once at boot, returns the CACHE while shared/candidates
     is unchanged (cheap — a few stat() calls, no re-load), and re-loads when a scan file is ADDED or

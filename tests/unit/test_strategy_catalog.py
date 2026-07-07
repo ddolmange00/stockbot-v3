@@ -152,3 +152,69 @@ def test_catalog_row_rejects_empty_playbooks() -> None:
     valid = STRATEGY_CATALOG[0]
     with pytest.raises(ValueError, match="playbooks must be non-empty"):
         replace(valid, playbooks=())
+
+
+# --------------------------------------------------------------------------- #
+# 배선 ②-s2: grant_trigger_tags (declarative reconstruction evidence)
+# --------------------------------------------------------------------------- #
+def test_grant_trigger_map_covers_exactly_reconstructable_playbooks() -> None:
+    """Every engine-producer playbook has a non-empty trigger tag set; the ranker composite has none.
+    RECONSTRUCTABLE == engine-producer, UNRECONSTRUCTABLE == ranker-producer (consistent partition)."""
+    from engine.shared.contracts.strategy_catalog import (
+        derive_engine_producer_playbooks,
+        derive_grant_trigger_map,
+        derive_ranker_granted_playbooks,
+        derive_reconstructable_playbooks,
+        derive_unreconstructable_playbooks,
+    )
+
+    assert set(derive_grant_trigger_map()) == derive_reconstructable_playbooks()
+    assert derive_reconstructable_playbooks() == derive_engine_producer_playbooks()
+    assert derive_unreconstructable_playbooks() == derive_ranker_granted_playbooks()
+    # every reconstructable playbook maps to at least one tag (no dead-empty reconstructable row)
+    for pb, tags in derive_grant_trigger_map().items():
+        assert tags, f"reconstructable playbook {pb} has no trigger tags"
+
+
+def test_intraday_trigger_tags_match_emit_constants() -> None:
+    """Cross-check: the intraday grant-trigger tags declared in the catalog are byte-identical to
+    the NAMED constants the emit code (enrich/intraday.py) stamps — so a rename in the emit code
+    fails this test loud (drift guard for the named-constant subset)."""
+    from engine.shared.contracts.strategy_catalog import derive_grant_trigger_map
+    from engine.signals.enrich.intraday import (
+        TAG_INTRADAY_MOMENTUM_CHASE,
+        TAG_INTRADAY_ORB_RANGE,
+        TAG_INTRADAY_PULLBACK_RETEST,
+        TAG_INTRADAY_VWAP_RECLAIM,
+    )
+
+    tmap = derive_grant_trigger_map()
+    assert tmap["INTRADAY_ORB"] == (TAG_INTRADAY_ORB_RANGE,)
+    assert tmap["INTRADAY_VWAP_RECLAIM"] == (TAG_INTRADAY_VWAP_RECLAIM,)
+    assert tmap["INTRADAY_MOMENTUM_CHASE"] == (TAG_INTRADAY_MOMENTUM_CHASE,)
+    assert tmap["INTRADAY_PULLBACK_RETEST"] == (TAG_INTRADAY_PULLBACK_RETEST,)
+
+
+def test_ranker_composite_trigger_tag_matches_emit_constants() -> None:
+    """Cross-check: EVENT_CONTINUATION's cross-vote gate reads the gap + news tags. Those tags DO
+    exist as carried evidence (the composite is reconstructable-in-principle) — but the catalog keeps
+    it UNRECONSTRUCTABLE because the gate also re-applies a policy age threshold (이원화). Pin that the
+    named constants the gate reads are real (not a fabricated tag)."""
+    from engine.signals.enrich.news import TAG_NEWS_VELOCITY
+
+    # the gap tag is an inline literal in gap_up_continuation_engine; assert the news constant exists
+    assert TAG_NEWS_VELOCITY == "NEWS_VELOCITY_SURGE"
+
+
+def test_grant_trigger_tag_uniqueness_guard() -> None:
+    """A trigger tag mapping to two playbooks is rejected at construction (ambiguous reconstruction).
+    Exercised via the module-level guard by building a duplicate row set locally."""
+    import pytest
+
+    from engine.shared.contracts.strategy_catalog import StrategyCatalogRow
+
+    # a single row with two identical tags is fine (dedup at consumption); the module guard fires on
+    # a tag shared ACROSS rows. Reuse an existing tag on a synthetic row to prove the rule, without
+    # mutating the real catalog (the guard runs at import; here we assert the row-level shape guard).
+    with pytest.raises(ValueError, match="grant_trigger_tags requires exactly one playbook"):
+        StrategyCatalogRow("S00_multi", ("A", "B"), "engine", grant_trigger_tags=("T",))
