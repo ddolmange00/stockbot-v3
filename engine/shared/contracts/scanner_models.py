@@ -32,6 +32,10 @@ class BarData:
     premarket_low: float | None = None
     # 공식 거래대금(KRX 거래대금 컬럼). None/NaN = 미제공 → universe_filter 가 closexvolume fallback.
     turnover_krw: float | None = None
+    # 소속 보드(KOSPI|KOSDAQ) — KR universe 페치가 보드별 분리라 페치 시점에 사실값으로 스탬프(krx_bar_
+    # provider). candidate_writer 가 CandidateItem.board 로 전파 → 트레이더가 board별 시장 레짐 라우팅(안 B).
+    # additive-optional(비-KR/테스트 bar → None = 하위호환). trade-inert(진입 게이트 아님·소프트 사이징 축).
+    board: str | None = None
 
 
 @dataclass

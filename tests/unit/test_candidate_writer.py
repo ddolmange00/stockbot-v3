@@ -306,6 +306,31 @@ class TestMarketCapStamping:
         assert item.capture_price == 75500.0
         assert item.capture_volume == 2_000_000
 
+    def test_bar_board_stamped_on_item(self, tmp_path):
+        # 안 B: bar.board(페치 서브마켓 사실값)가 CandidateItem.board 로 전파된다.
+        ranked = _make_ranked("035720", 1)
+        ranked.scored.classified.scout.bar.board = "KOSDAQ"
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        assert item.board == "KOSDAQ"
+
+    def test_board_absent_omitted_byte_identical(self, tmp_path):
+        # board 미상(테스트 bar 기본 = None)은 파일에서 omit(구파일 byte-동일).
+        ranked = _make_ranked("005930", 1)  # _make_bar default board=None
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        raw = json.loads(path.read_text())
+        assert "board" not in raw["candidates"][0]
+        assert parse_candidate_file(raw).candidates[0].board is None
+
+    def test_invalid_board_value_omitted_as_none(self, tmp_path):
+        # 화이트리스트 밖 board(비-KR/손상 bar)는 None 으로 정직 강등 — 후보 전체 quarantine 방지.
+        ranked = _make_ranked("005930", 1)
+        ranked.scored.classified.scout.bar.board = "NASDAQ"
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        raw = json.loads(path.read_text())
+        assert "board" not in raw["candidates"][0]
+        assert parse_candidate_file(raw).candidates[0].board is None
+
 
 # ---------------------------------------------------------------------------
 # S3 / A-2-6 confluence zone 전파 — ranker가 flat key_levels에 stamp한 zone이 파일까지 살아남는가.

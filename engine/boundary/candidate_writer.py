@@ -9,6 +9,7 @@ from engine.ranking.thesis_classifier import classify_thesis
 from engine.ranking.thesis_store import ThesisRecord, WatchlistStore
 from engine.shared.contracts.candidate_schema import (
     ACTIVATION_CONDITIONS,
+    BOARDS,
     PLAYBOOKS,
     RISK_FLAGS,
     SCHEMA_VERSION,
@@ -376,4 +377,8 @@ def _to_candidate_item(
         ladder_leg1=ladder_leg1,
         ladder_leg2=ladder_leg2,
         ladder_leg_source=ladder_leg_source,
+        # 소속 보드(KOSPI|KOSDAQ) 사실값 스탬프(안 B board별 레짐 라우팅 축). bar.board 는 페치 서브마켓
+        # origin(krx_bar_provider). 화이트리스트 밖(테스트/비-KR bar)은 None 으로 정직 강등(파서가 무효
+        # board 로 후보 전체를 quarantine 하지 않게 — market_cap_krw 무효값 강등과 동일 규율, 날조 금지).
+        board=(bar.board if bar.board in BOARDS else None),
     )

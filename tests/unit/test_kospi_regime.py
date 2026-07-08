@@ -130,3 +130,46 @@ def test_kospi_trend_ok_gate_removed():
     built = build_default_conditions()
     assert "kospi_trend_ok" not in built
     assert "market_regime_ok" not in built
+
+
+# ---------------------------------------------------------------------------
+# 안 B(board별 레짐 라우팅) — select_board_regime_state 순수 선택자 분기표
+# ---------------------------------------------------------------------------
+
+class TestSelectBoardRegimeState:
+    def test_kosdaq_board_uses_kosdaq_when_available(self):
+        from engine.market_context.kospi_regime import select_board_regime_state
+        assert select_board_regime_state(
+            "KOSDAQ", kospi_state="bull", kosdaq_state="bear",
+        ) == "bear"
+
+    def test_kospi_board_uses_kospi(self):
+        from engine.market_context.kospi_regime import select_board_regime_state
+        assert select_board_regime_state(
+            "KOSPI", kospi_state="bull", kosdaq_state="bear",
+        ) == "bull"
+
+    def test_none_board_falls_back_to_kospi(self):
+        from engine.market_context.kospi_regime import select_board_regime_state
+        assert select_board_regime_state(
+            None, kospi_state="sideways", kosdaq_state="bear",
+        ) == "sideways"
+
+    def test_kosdaq_board_but_kosdaq_missing_falls_back_to_kospi(self):
+        # KOSDAQ feed 미가용(None) → KOSPI 폴백 = 현 거동 byte-identical.
+        from engine.market_context.kospi_regime import select_board_regime_state
+        assert select_board_regime_state(
+            "KOSDAQ", kospi_state="bull", kosdaq_state=None,
+        ) == "bull"
+
+    def test_both_none_yields_none(self):
+        from engine.market_context.kospi_regime import select_board_regime_state
+        assert select_board_regime_state("KOSDAQ", kospi_state=None, kosdaq_state=None) is None
+        assert select_board_regime_state("KOSPI", kospi_state=None, kosdaq_state=None) is None
+
+    def test_unknown_board_falls_back_to_kospi(self):
+        # 미상 board(예: US 종목 라벨 오염) → KOSPI 폴백(byte-identical·KOSDAQ 아님).
+        from engine.market_context.kospi_regime import select_board_regime_state
+        assert select_board_regime_state(
+            "NASDAQ", kospi_state="bear", kosdaq_state="bull",
+        ) == "bear"

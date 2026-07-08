@@ -233,3 +233,24 @@ def _most_recent_dwell_run(
         if all(raw_seq[j] == first for j in range(i - dwell_days + 1, i + 1)):
             return first
     return None
+
+
+def select_board_regime_state(
+    board: str | None,
+    *,
+    kospi_state: str | None,
+    kosdaq_state: str | None,
+) -> str | None:
+    """후보의 소속 보드에 맞는 시장 레짐 상태 문자열을 고른다(안 B — board별 conviction 소프트 라우팅).
+
+    같은 알고리즘(ma20/dwell)을 KOSPI/KOSDAQ 두 지수로 각각 산출한 라벨 중 하나를 선택하는 **순수
+    선택자**(레짐 계산은 KospiRegimeFeed 두 인스턴스가 이미 수행). conviction 은 board 를 모르게 유지하고
+    (호출자 라우팅), 이 함수가 board→state 선택만 담당한다(이원화 0 — 같은 KospiRegimeFeed 메커니즘).
+
+    - board == "KOSDAQ" AND kosdaq_state 존재 → kosdaq_state(그 종목 자기 보드 레짐).
+    - 그 외(KOSPI · None · 미상 board · KOSDAQ 인데 kosdaq feed 미가용→None) → kospi_state 폴백
+      (현 거동 byte-identical — 변경은 KOSDAQ feed 가 실제로 값을 낼 때 KOSDAQ 종목에만).
+    """
+    if board == "KOSDAQ" and kosdaq_state is not None:
+        return kosdaq_state
+    return kospi_state

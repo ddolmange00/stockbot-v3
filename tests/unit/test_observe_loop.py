@@ -22,6 +22,7 @@ from engine.orchestration.runtime.observe_loop import (
     CandidateReloader,
     CandidateScanCorruptError,
     ObservePassView,
+    _dry_run_entry,
     _load_candidates,
     build_observe_runtime,
     observe_once,
@@ -136,6 +137,82 @@ def test_observe_enable_kospi_regime_creates_feed(tmp_path):
     with http:
         obs = build_observe_runtime(rt, enable_kospi_regime=True)
     assert obs.kospi_regime_feed is not None
+
+
+# --------------------------- 안 B board별 레짐 라우팅 ---------------------------
+
+
+def test_observe_kosdaq_feed_absent_without_iscd(tmp_path):
+    """KOSDAQ 지수코드 미주입 → KOSDAQ feed 미구성(None) → board 라우팅 KOSPI 폴백(byte-identical)."""
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt, enable_kospi_regime=True)
+    assert obs.kosdaq_regime_feed is None
+
+
+def test_observe_kosdaq_feed_built_when_iscd_given(tmp_path):
+    """KOSDAQ 지수코드 주입 + kospi regime 활성 → KOSDAQ feed 구성(kospi feed 옆 병렬)."""
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(
+            rt, enable_kospi_regime=True, kosdaq_index_iscd="1001",
+        )
+    assert obs.kosdaq_regime_feed is not None
+    assert obs.kospi_regime_feed is not None  # kospi 는 그대로 병존
+
+
+def test_observe_kosdaq_feed_not_built_without_kospi_regime(tmp_path):
+    """kospi regime 미활성이면 iscd 가 있어도 KOSDAQ feed 미구성(kospi 와 동형 게이트)."""
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt, kosdaq_index_iscd="1001")  # enable_kospi_regime 기본 False
+    assert obs.kosdaq_regime_feed is None
+
+
+def _dry_run_regime(tmp_path, *, board, kospi_state, kosdaq_state):
+    """한 KOSDAQ/KOSPI 후보를 _dry_run_entry 로 평가해 board-routed 레짐 결과를 반환."""
+    from engine.shared.contracts.feed_models import PriceSnapshot
+
+    rt, http = _runtime(tmp_path, _router())
+    with http:
+        obs = build_observe_runtime(rt)
+    # ORB(BREAKOUT) 후보·현재가 위 orb_high → watcher IMMEDIATE. board 만 바꿔 라우팅 검증.
+    cand = replace(_candidate(orb_high=72000.0), board=board)
+    snap = PriceSnapshot(symbol=cand.symbol, ts_iso=NOW, price=72600.0)
+    return _dry_run_entry(
+        obs, cand, snap, True,
+        kospi_regime_state=kospi_state, kosdaq_regime_state=kosdaq_state,
+        now=datetime(2026, 5, 29, 6, 0, tzinfo=UTC),
+    )
+
+
+def test_dry_run_kosdaq_bear_breakout_applies_kosdaq_regime(tmp_path):
+    # board=KOSDAQ + kosdaq bear + ORB(BREAKOUT) → regime_mult 0.6(그 종목 자기 보드 레짐 적용).
+    # kospi_state 는 None(폴백이었다면 1.0 이 되어야 함 = 라우팅이 실제로 kosdaq 를 골랐음을 증명).
+    row = _dry_run_regime(tmp_path, board="KOSDAQ", kospi_state=None, kosdaq_state="bear")
+    assert row.context_mults["regime_mult"] == 0.6
+    assert row.regime_state_used == "bear"  # 측정 스탬프 = kosdaq
+
+
+def test_dry_run_kospi_board_uses_kospi_regime_bytewise(tmp_path):
+    # board=KOSPI → kospi_state 사용(kosdaq bear 무시) — 현 거동 byte-identical.
+    row = _dry_run_regime(tmp_path, board="KOSPI", kospi_state=None, kosdaq_state="bear")
+    assert row.context_mults["regime_mult"] == 1.0  # kospi None → 중립(폴백 아님·자기 축)
+    assert row.regime_state_used is None
+
+
+def test_dry_run_none_board_falls_back_to_kospi_bytewise(tmp_path):
+    # board=None(구파일/미상) → kospi_state 폴백(byte-identical). kospi bear → 0.6, kosdaq 무시.
+    row = _dry_run_regime(tmp_path, board=None, kospi_state="bear", kosdaq_state="bull")
+    assert row.context_mults["regime_mult"] == 0.6
+    assert row.regime_state_used == "bear"
+
+
+def test_dry_run_kosdaq_board_missing_kosdaq_falls_back_to_kospi(tmp_path):
+    # board=KOSDAQ 이지만 kosdaq feed 값 부재(None) → KOSPI 폴백(byte-identical) — kospi bear → 0.6.
+    row = _dry_run_regime(tmp_path, board="KOSDAQ", kospi_state="bear", kosdaq_state=None)
+    assert row.context_mults["regime_mult"] == 0.6
+    assert row.regime_state_used == "bear"
 
 
 # --------------------------- observe_once ---------------------------

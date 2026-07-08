@@ -931,3 +931,43 @@ class TestScenarioContract:
     def test_scenario_nonpositive_or_nonnumber_fails(self, bad):
         with pytest.raises(CandidateSchemaError, match="scenario_entry"):
             parse_candidate_file(self._with_scenario(scenario_entry=bad))
+
+
+# ---------------------------------------------------------------------------
+# board 태그(안 B board별 레짐 라우팅 축) — additive-optional·roundtrip·검증
+# ---------------------------------------------------------------------------
+
+class TestBoardTag:
+    def _with_board(self, board) -> dict:
+        raw = _sample()
+        raw["candidates"][0]["board"] = board
+        return raw
+
+    def test_board_roundtrip(self):
+        cf = parse_candidate_file(self._with_board("KOSDAQ"))
+        assert cf.candidates[0].board == "KOSDAQ"
+        # to_dict 라운드트립 byte-동일(재파싱 후에도 유지)
+        out = cf.to_dict()["candidates"][0]
+        assert out["board"] == "KOSDAQ"
+        assert parse_candidate_file(cf.to_dict()).candidates[0].board == "KOSDAQ"
+
+    def test_board_kospi(self):
+        cf = parse_candidate_file(self._with_board("KOSPI"))
+        assert cf.candidates[0].board == "KOSPI"
+
+    def test_board_absent_omitted_byte_identical(self):
+        # 구파일(board 미지정) = 하위호환: field None + to_dict 키 부재(byte-동일)
+        cf = parse_candidate_file(_sample())
+        c = cf.candidates[0]
+        assert c.board is None
+        out = cf.to_dict()["candidates"][0]
+        assert "board" not in out
+
+    def test_board_unknown_value_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="board"):
+            parse_candidate_file(self._with_board("NASDAQ"))
+
+    def test_board_none_explicit_is_absent(self):
+        cf = parse_candidate_file(self._with_board(None))
+        assert cf.candidates[0].board is None
+        assert "board" not in cf.to_dict()["candidates"][0]
