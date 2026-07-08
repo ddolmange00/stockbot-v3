@@ -11,8 +11,43 @@ from engine.signals.specialists.adapters._helpers import (
 )
 from engine.signals.specialists.anchored_vwap import compute_anchored_vwap
 from engine.signals.specialists.connors_rsi import compute_connors_rsi
+from engine.signals.specialists.crr import TAG_CRR_RECLAIM_CONFIRMED, detect_crr
 from engine.signals.specialists.tail_reversion import detect_tail_risk_reversion
 from engine.signals.specialists.weekly_bars import compute_mtf_confluence
+
+
+def crr_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """CRR(Climax-Reversal-Reclaim) 하락추세 저점매수 디텍터 → **CONTEXT vote 태그 + support 레벨**.
+
+    하락추세 종목이 투매소진 + 볼륨확장 리클레임 종가(하드 ④)로 국소 반전을 확정하면 CRR_RECLAIM_
+    CONFIRMED 태그를 emit한다. ⚠️ tail_reversion_engine 과 동형으로 **playbook 은 emit하지 않는다**
+    (reversion.py:22 경고 — SWING_PULLBACK_BUY 재사용 시 watcher 가 "52주低 재접근 매수"로 오독해
+    thesis 역전). 진입권한(VALUE_PULLBACK_BUY)은 랭커 cross-vote 게이트(candidate_ranker.
+    _tag_value_pullback_buy)가 이 태그 ∧ 질 필터(하드 ⑤ — Piotroski/disclosure/상대강도, 후보별
+    엔진이 못 보는 cross-vote)로 부여한다(S08 EVENT_CONTINUATION 동형). support 레벨(reclaim_ref =
+    리클레임한 구조 저점)은 confluence 코호트가 support_zone_lo 로 클러스터링해 눌림 stop_source·
+    watcher PULLBACK 트리거 소스가 된다. is_crr=False 여도 태그는 안 붙인다(발화 0 — 하드 게이트 방어)."""
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("crr_engine", "CRR", "NO_DAILY_HISTORY")
+    result = detect_crr(hist)
+    if result is None:
+        return _not_evaluated("crr_engine", "CRR", "UNUSABLE_DAILY_HISTORY")
+    if not result.is_crr:
+        return _evaluated_false("crr_engine", "CRR")
+
+    key_levels: dict[str, float] = {}
+    if result.reclaim_ref > 0:
+        key_levels["support"] = result.reclaim_ref
+    return SpecialistVote(
+        engine_name="crr_engine",
+        family_scores={},
+        votes=[TAG_CRR_RECLAIM_CONFIRMED],
+        key_levels=key_levels,
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
 
 
 def tail_reversion_engine(classified: ClassifiedCandidate) -> SpecialistVote:

@@ -351,6 +351,7 @@ _FROZEN_WATCHER_SPEC = {
     "INTRADAY_VWAP_RECLAIM": ("RECLAIM", ("snapshot.vwap", "key_levels.vwap")),
     "INTRADAY_PULLBACK_RETEST": ("PULLBACK", ("support",)),
     "SWING_PULLBACK_BUY": ("PULLBACK", ("support",)),
+    "VALUE_PULLBACK_BUY": ("PULLBACK", ("support",)),  # S09 CRR 하락추세 저점매수
     "SWING_TREND_FOLLOW": ("PULLBACK", ("support",)),
     "EVENT_GAP_FILL": ("PULLBACK", ("premarket_low", "support")),
 }
@@ -362,6 +363,7 @@ _FROZEN_SCENARIO_GEOMETRY = {
     "INTRADAY_VWAP_RECLAIM": ("reclaim", ("key_levels.vwap",)),
     "INTRADAY_PULLBACK_RETEST": ("pullback", ("support",)),
     "SWING_PULLBACK_BUY": ("pullback", ("support",)),
+    "VALUE_PULLBACK_BUY": ("pullback", ("support",)),  # S09 CRR
     "SWING_TREND_FOLLOW": ("pullback", ("support",)),
     "EVENT_GAP_FILL": ("pullback", ("premarket_low", "support")),
 }
@@ -372,6 +374,7 @@ _FROZEN_ACTIVATION_BY_PLAYBOOK = {
     "INTRADAY_MOMENTUM_CHASE": ("vwap_control", "rvol_confirm"),
     "SWING_BREAKOUT": ("level_respect", "rvol_confirm"),
     "SWING_PULLBACK_BUY": ("level_respect",),
+    "VALUE_PULLBACK_BUY": ("level_respect",),  # S09 CRR
     "SWING_TREND_FOLLOW": (),
     "EVENT_GAP_FILL": ("vwap_control",),
     "EVENT_CONTINUATION": ("catalyst_confirm", "rvol_confirm"),
@@ -410,6 +413,7 @@ def test_derive_activation_by_playbook_equals_frozen_literal():
 # (값이 바뀌면 여기서 실패). 소비 모듈 dict 는 치환 후 파생 호출이라 FROZEN 과 왕복 anchor 비교.
 _FROZEN_PLAYBOOK_THESIS = {
     "SWING_PULLBACK_BUY": "pullback_to_support_long",
+    "VALUE_PULLBACK_BUY": "oversold_reversion_long",  # S09 CRR (반전 논지 — reversion.py:22 정합)
     "INTRADAY_PULLBACK_RETEST": "pullback_to_support_long",
     "SWING_BREAKOUT": "breakout_momentum_long",
     "INTRADAY_ORB": "breakout_momentum_long",
@@ -443,14 +447,15 @@ def test_s04_manage_override_registered():
     )
     # 등급 배수는 글로벌 유지(연구: 등급차 확대 실증 없음·레짐 감쇠는 ContextMult 별도 체인)
     assert spec.grade_risk_mult is None
-    # byte-identical 핀: manage 실값 = S02·S03s·S04·S05·S06·S07(6개) — others 3(S01·S03d·S08)은
+    # byte-identical 핀: manage 실값 = S02·S03s·S04·S05·S06·S07·S09(7개) — others 3(S01·S03d·S08)은
     # 글로벌 관리(None). S03d/S08 = 디텍터·인프라 부재라 의도적 None(사문 방지·각 plan 참조),
-    # S01 은 manage 만 글로벌(stop_source="orb_low" 실값은 별축).
+    # S01 은 manage 만 글로벌(stop_source="orb_low" 실값은 별축). S09(CRR) = bear relief rally 빠른
+    # 익절 prior(flow/13 S0D §5.6) — manage 오버라이드 있음(others 제외).
     from engine.strategy.strategy_spec import resolve_strategy_id as _rid
     others = [s for s in STRATEGY_REGISTRY
               if s.strategy_id not in ("S04_swing_breakout", "S02_vwap_reclaim",
                                        "S05_momentum_chase", "S03s_pullback_swing",
-                                       "S06_trend_follow", "S07_gap_fill")]
+                                       "S06_trend_follow", "S07_gap_fill", "S09_crr_dip_buy")]
     assert len(others) == 3
     assert all(s.manage is None for s in others)
     # 사문 방지 핀: S08 = 생산자 0 + catalyst dead gate(S03d 동형 — 디텍터/인프라 선결까지 무주입)

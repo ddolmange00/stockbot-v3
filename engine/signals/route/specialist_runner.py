@@ -24,6 +24,7 @@ from engine.signals.specialists.adapters import (
     bull_flag_engine,
     bull_pennant_engine,
     connors_rsi_engine,
+    crr_engine,
     cup_handle_engine,
     descending_triangle_engine,
     double_bottom_engine,
@@ -250,6 +251,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "pullback_52w_engine": pullback_52w_engine,
     "tail_reversion_engine": tail_reversion_engine,
     "connors_rsi_engine": connors_rsi_engine,
+    "crr_engine": crr_engine,  # CRR 하락추세 저점매수 CONTEXT 태그(랭커가 VALUE_PULLBACK_BUY 부여)
     "anchored_vwap_engine": anchored_vwap_engine,
     "mtf_confluence_engine": mtf_confluence_engine,
     # orb/vwap(분봉)=미등록 → _not_implemented_engine (Stage-2서 실구현).

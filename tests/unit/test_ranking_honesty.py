@@ -17,12 +17,16 @@ from engine.shared.contracts.scanner_models import (
     SpecialistVote,
 )
 from engine.signals.enrich.fundamentals import (
+    TAG_DISCLOSURE_BLOCK_RISK,
+    TAG_DISCLOSURE_CLEAR,
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
     TAG_SUE_DRIFT,
     TAG_SUE_PREMIUM,
 )
+from engine.signals.enrich.momentum import TAG_RS_LEADER
 from engine.signals.route.specialist_runner import run_specialist
+from engine.signals.specialists.crr import TAG_CRR_RECLAIM_CONFIRMED
 from engine.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
     TAG_SUPPORT_ZONE_HOLD,
@@ -377,6 +381,83 @@ def test_gap_shape_alone_stays_vote_only():
     [r] = rank([_scored("X", 70.0, [_gap_shape_vote()])])
     assert r.allowed_playbooks == []
     assert "GAP_UP_CONTINUATION_DETECTED" in r.engine_votes
+
+
+# --------------------------------------------------------------------------- #
+# S09 — CRR VALUE_PULLBACK_BUY cross-vote 자격 게이트 (하락추세 저점매수·falling-knife 방어)
+# --------------------------------------------------------------------------- #
+
+def _crr_vote(support: float = 95.0) -> SpecialistVote:
+    """crr_engine 이 발화 시 내는 vote(CONTEXT — CRR 형상 확정 + support 레벨, playbook 미부여)."""
+    return SpecialistVote(
+        engine_name="crr_engine", family_scores={}, votes=[TAG_CRR_RECLAIM_CONFIRMED],
+        key_levels={"support": support}, activation_conditions=[], risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def _quality_vote(*, strong: bool = True, disclosure: str | None = TAG_DISCLOSURE_CLEAR,
+                  rs_leader: bool = True) -> SpecialistVote:
+    """질 필터 enrich votes(cross-vote — crr_engine 이 못 보는 fundamentals/disclosure/상대강도)."""
+    votes: list[str] = []
+    if strong:
+        votes.append(TAG_FUND_QUALITY_STRONG)
+    else:
+        votes.append(TAG_FUND_QUALITY_WEAK)
+    if disclosure is not None:
+        votes.append(disclosure)
+    if rs_leader:
+        votes.append(TAG_RS_LEADER)
+    return SpecialistVote(
+        engine_name="q", family_scores={}, votes=votes, key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+
+
+def test_value_pullback_granted_when_crr_and_quality():
+    # CRR 형상(하드 ④) ∧ 질 필터(하드 ⑤: 우량∧disclosure평가∧¬block∧상대강도) → VALUE_PULLBACK_BUY 부여.
+    [r] = rank([_scored("X", 70.0, [_crr_vote(), _quality_vote()])])
+    assert "VALUE_PULLBACK_BUY" in r.allowed_playbooks
+    # activation by_playbook(S09)·level_respect 합류(신호-의존 아님이라 게이팅 무영향).
+    assert "level_respect" in r.activation_conditions
+
+
+def test_no_value_pullback_without_crr_shape():
+    # CRR 형상 미확정(하드 ④ 실패 = 단순 지지도달 knife) → 미부여.
+    [r] = rank([_scored("X", 70.0, [_quality_vote()])])
+    assert "VALUE_PULLBACK_BUY" not in r.allowed_playbooks
+
+
+def test_no_value_pullback_without_quality():
+    # 우량 아님(FUND_QUALITY_WEAK) → 질 필터 ⑤ 실패 → 미부여(falling-knife).
+    [r] = rank([_scored("X", 70.0, [_crr_vote(), _quality_vote(strong=False)])])
+    assert "VALUE_PULLBACK_BUY" not in r.allowed_playbooks
+
+
+def test_no_value_pullback_when_disclosure_unevaluated():
+    # disclosure 미평가(DART 미배선) → 우량 판정 보류(오염 차단) → 미부여.
+    [r] = rank([_scored("X", 70.0, [_crr_vote(), _quality_vote(disclosure=None)])])
+    assert "VALUE_PULLBACK_BUY" not in r.allowed_playbooks
+
+
+def test_no_value_pullback_when_disclosure_block():
+    # 차단공시(상폐/횡령/거래정지) → hard-block → 미부여.
+    [r] = rank([_scored("X", 70.0,
+                        [_crr_vote(), _quality_vote(disclosure=TAG_DISCLOSURE_BLOCK_RISK)])])
+    assert "VALUE_PULLBACK_BUY" not in r.allowed_playbooks
+
+
+def test_no_value_pullback_without_relative_strength():
+    # 상대강도 미달(약세 종목 저점매수 = knife) → 미부여.
+    [r] = rank([_scored("X", 70.0, [_crr_vote(), _quality_vote(rs_leader=False)])])
+    assert "VALUE_PULLBACK_BUY" not in r.allowed_playbooks
+
+
+def test_crr_alone_stays_vote_only():
+    # CRR 형상만(질 필터 votes 없음) → 기존 vote-only 유지(진입권한 없음)·측정 태그 보존.
+    [r] = rank([_scored("X", 70.0, [_crr_vote()])])
+    assert r.allowed_playbooks == []
+    assert TAG_CRR_RECLAIM_CONFIRMED in r.engine_votes
 
 
 # --------------------------------------------------------------------------- #
