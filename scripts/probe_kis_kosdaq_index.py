@@ -14,6 +14,10 @@ from datetime import datetime, timedelta
 
 from engine.discovery.providers.kis_quote_feed import build_quote_client
 from engine.market_context.kis_index_records import parse_index_daily_bars
+from engine.market_context.kospi_regime import (
+    KospiRegimeStateParams,
+    classify_kospi_state,
+)
 from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
 
 _INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
@@ -25,9 +29,9 @@ def main() -> int:
     client = build_quote_client(settings)
     tr = client.config.tr_ids.index_chart
     today = datetime.now().strftime("%Y%m%d")
-    start = (datetime.now() - timedelta(days=30)).strftime("%Y%m%d")
-    # 0001=KOSPI(참조·~2500). 후보: KOSDAQ는 KIS 관례상 1001로 추정되나 실측으로 확정.
-    for label, iscd in [("KOSPI-ref", "0001"), ("cand-1001", "1001"), ("cand-2001", "2001")]:
+    start = (datetime.now() - timedelta(days=60)).strftime("%Y%m%d")
+    # 0001=KOSPI(참조·확정). 1001=KOSDAQ(실측 확정·2026-07-08). 2001=KOSPI200.
+    for label, iscd in [("KOSPI-ref", "0001"), ("KOSDAQ", "1001"), ("KOSPI200", "2001")]:
         params = {
             "FID_COND_MRKT_DIV_CODE": "U",
             "FID_INPUT_ISCD": iscd,
@@ -39,9 +43,15 @@ def main() -> int:
             payload = client.query(tr_id=tr, path=_INDEX_PATH, params=params)
             rt = payload.get("rt_cd")
             msg = str(payload.get("msg1", "")).strip()
-            bars = parse_index_daily_bars(payload)
+            # 완료봉만(오늘 partial 제외) — feed 와 동일 규약.
+            bars = [b for b in parse_index_daily_bars(payload) if b.date < today]
             latest = bars[-1].close if bars else None
-            print(f"iscd={iscd} [{label}] rt_cd={rt} msg={msg!r} latest_close={latest} bars={len(bars)}")
+            # feed 와 동일 규약: bull/sideways/bear 라벨 = classify_kospi_state.
+            state = classify_kospi_state([b.close for b in bars], KospiRegimeStateParams())
+            print(
+                f"iscd={iscd} [{label}] rt_cd={rt} msg={msg!r} 완료봉={len(bars)} "
+                f"최근종가={latest} 레짐={state}"
+            )
         except Exception as exc:
             print(f"iscd={iscd} [{label}] ERROR {type(exc).__name__}: {exc}")
     return 0
