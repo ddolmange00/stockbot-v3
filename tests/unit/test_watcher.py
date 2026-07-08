@@ -212,6 +212,24 @@ class TestSafeFailure:
         r = _w().evaluate(cand, _snap(101.0))
         assert r.intent is TriggerIntent.WATCH
 
+    def test_structure_scenario_only_candidate_still_isolated(self):
+        """S0D S2/S3 격리 불변식: generic 구조 시나리오·사다리 좌표만 있고 playbook 없는 후보는 여전히
+        진입 불가(_WATCH_NONE = TriggerIntent.WATCH). ladder_*·structure_generic scenario 는 watcher 가
+        읽지 않는 참고 필드 — allowed_playbooks 비면 진입 판정 자체가 안 열린다(watcher.py:222 무접촉)."""
+        cand = CandidateItem(
+            symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+            swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+            engine_family_scores=EngineFamilyScores(),
+            allowed_playbooks=(), key_levels=KeyLevels(support_zone_lo=95.0, support_zone_hi=99.0),
+            activation_required=(), risk_flags=(), engine_votes=(),
+            scenario_entry=99.0, scenario_stop=94.0, scenario_target=110.0, scenario_rr=2.2,
+            scenario_basis="structure_generic",
+            ladder_leg1=99.0, ladder_leg2=97.0, ladder_leg_source="structure",
+        )
+        r = _w().evaluate(cand, _snap(99.0))
+        assert r.intent is TriggerIntent.WATCH   # 진입 불가 유지(격리)
+        assert r.limit_price is None
+
     def test_non_finite_vwap_source_falls_through(self):
         # snapshot vwap is NaN -> skip, use key_levels.vwap
         r = _w().evaluate(

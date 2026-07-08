@@ -172,7 +172,14 @@ SCENARIO_BASES = frozenset({
     "breakout_level",   # 돌파형 — 저항/ORB/전고 돌파 기준가
     "pullback_zone",    # 눌림형 — 지지(구간) 되돌림 매수가
     "vwap_reclaim",     # VWAP 리클레임 — VWAP 회복 기준가(스캐너는 정적 key_levels.vwap)
+    # S0D S3(2026-07-08): playbook(archetype) 없는 후보의 셋업-독립 generic 지지-눌림 시나리오.
+    # 진입 = 멀티TF 레벨 맵(build_level_map)의 현재가 아래 최근접 지지 존 상단. 봇 진입 신호 아님
+    # (allowed_playbooks 없으면 watcher _WATCH_NONE 격리 유지) — 참고/가시성 계획 산출.
+    "structure_generic",
 })
+# 사다리 leg 소스 라벨(S0D S2, 2026-07-08): place_dynamic_ladder.LadderPlacement.leg2_source 와 동일
+# 어휘(각 leg 가 구조 레벨/ATR 폴백/되돌림 밴드 중 무엇으로 확정됐는지). scanner-side·trade-inert.
+LADDER_LEG_SOURCES = frozenset({"structure", "atr", "retrace_band"})
 
 _FORBIDDEN_FIELDS = frozenset({
     "action", "buy", "sell", "order_side", "trade_eligible",
@@ -368,6 +375,15 @@ class CandidateItem:
     scenario_target: float | None = None     # 1차 목표가(구조 저항·상한가 클램프, '고정 TP 아님')
     scenario_rr: float | None = None         # 셋업 R:R = (target-entry)/(entry-stop)
     scenario_basis: str | None = None        # SCENARIO_BASES — 진입가 산식 근거
+    # 동적 2-leg 사다리 좌표(S0D S2, 2026-07-08): 후보 시점에 place_dynamic_ladder(트레이더/shadow 와
+    # **동일 순수함수**)로 산출한 1차/2차 계획 진입가 = "구조·변동성 조건부 계획된 물타기 좌표"의 가시성.
+    # scenario_entry(단일 앵커)와 별 축 — 사다리는 2점 배치. leg1 > leg2(strict 내림차순·place_dynamic_
+    # ladder 불변식). additive-optional(셋 다 None = 사다리 미산출·구파일 byte-동일)·trade-inert(진입은
+    # 여전히 트레이더가 candidate.key_levels 로 재산출 = 이 필드는 참고/대시보드 표시용). impulse=None
+    # 강제(스캔 시점 당일 임펄스 부재) → invalidation 은 항상 None 이라 필드로 안 실음(honest).
+    ladder_leg1: float | None = None         # 1차 계획 진입가(얕은 되돌림·구조/ATR)
+    ladder_leg2: float | None = None         # 2차 계획 진입가(깊은 되돌림)
+    ladder_leg_source: str | None = None     # LADDER_LEG_SOURCES — leg2 확정 소스(structure/atr/retrace_band)
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -424,6 +440,13 @@ class CandidateItem:
             out["scenario_rr"] = self.scenario_rr
         if self.scenario_basis is not None:
             out["scenario_basis"] = self.scenario_basis
+        # 사다리 좌표(S0D S2): 부재 시 키 생략(구파일 byte-동일).
+        if self.ladder_leg1 is not None:
+            out["ladder_leg1"] = self.ladder_leg1
+        if self.ladder_leg2 is not None:
+            out["ladder_leg2"] = self.ladder_leg2
+        if self.ladder_leg_source is not None:
+            out["ladder_leg_source"] = self.ladder_leg_source
         return out
 
 
@@ -805,6 +828,12 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     scenario_target = _opt_pos_number(raw.get("scenario_target"), "scenario_target", idx)
     scenario_rr = _opt_pos_number(raw.get("scenario_rr"), "scenario_rr", idx)
     scenario_basis = _opt_enum(raw.get("scenario_basis"), SCENARIO_BASES, "scenario_basis", idx)
+    # 사다리 좌표(S0D S2): 가격 2종 양수 유한 optional, source 는 화이트리스트.
+    ladder_leg1 = _opt_pos_number(raw.get("ladder_leg1"), "ladder_leg1", idx)
+    ladder_leg2 = _opt_pos_number(raw.get("ladder_leg2"), "ladder_leg2", idx)
+    ladder_leg_source = _opt_enum(
+        raw.get("ladder_leg_source"), LADDER_LEG_SOURCES, "ladder_leg_source", idx
+    )
 
     return CandidateItem(
         symbol=symbol,
@@ -837,6 +866,9 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         scenario_target=scenario_target,
         scenario_rr=scenario_rr,
         scenario_basis=scenario_basis,
+        ladder_leg1=ladder_leg1,
+        ladder_leg2=ladder_leg2,
+        ladder_leg_source=ladder_leg_source,
     )
 
 

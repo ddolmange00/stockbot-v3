@@ -26,6 +26,8 @@ from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.logging import get_logger
 from engine.shared.utils.provenance import current_git_sha, hostname, new_run_id
 from engine.shared.utils.time_utils import candidate_expires_at, utc_now_iso
+from engine.strategy.level_map import build_structures_below
+from engine.strategy.trade_plan import place_dynamic_ladder
 
 log = get_logger(__name__)
 
@@ -277,10 +279,36 @@ def _to_candidate_item(
         key_levels,
         daily_atr=bar.atr_14,  # 시나리오 손절 ATR 버퍼(완료봉·look-ahead-safe·이미 부착=fetch 0)
         playbook_levels=playbook_levels,  # 진입 앵커 paired 우선(watcher 정합, Codex MAJOR-1)
+        # S0D S3: playbook 없는 후보의 generic 지지-눌림 시나리오 산출용 현재가(bar.close = capture_price).
+        # playbook 있는 후보는 무시(scenario_* byte-identical). 완료봉 close = look-ahead-safe.
+        price=(
+            float(bar.close)
+            if math.isfinite(bar.close) and bar.close > 0 else None
+        ),
     )
     # 슬라이스 1b-2: prior thesis record(어제까지 누적)의 state/days/text 전달. 없으면 None(honest —
     # 오늘 처음 보는 종목은 아직 thesis 없음). state는 StrEnum.value(WATCHING/READY/RETIRED).
     trec = (prior_thesis or {}).get(bar.symbol)
+
+    # S0D S2(2026-07-08): 후보 시점 2-leg 사다리 좌표. anchor = 계획 진입가(scenario_entry — playbook
+    # archetype 또는 generic 지지-눌림). 트레이더 order_loop/shadow 와 **동일 순수함수**(build_structures_
+    # below → place_dynamic_ladder, impulse=None 강제)를 재사용(이원화 0). scenario_entry 부재/degenerate
+    # → placement None → 사다리 필드 None(honest·구파일 byte-동일). trade-inert(참고/가시성) — 진입은
+    # 트레이더가 candidate.key_levels 로 재산출.
+    ladder_leg1: float | None = None
+    ladder_leg2: float | None = None
+    ladder_leg_source: str | None = None
+    if thesis.scenario_entry is not None:
+        placement = place_dynamic_ladder(
+            anchor=thesis.scenario_entry,
+            structures_below=build_structures_below(key_levels, anchor=thesis.scenario_entry),
+            atr=bar.atr_14,
+            impulse=None,  # 스캔 시점 당일 임펄스 부재(분봉 OHLC PIT 접근 불가) → 되돌림 밴드/invalidation 생략
+        )
+        if placement is not None:
+            ladder_leg1 = placement.leg1
+            ladder_leg2 = placement.leg2
+            ladder_leg_source = placement.leg2_source
 
     efs = ranked.engine_family_scores
     engine_family_scores = EngineFamilyScores(
@@ -344,4 +372,8 @@ def _to_candidate_item(
         scenario_target=thesis.scenario_target,
         scenario_rr=thesis.scenario_rr,
         scenario_basis=thesis.scenario_basis,
+        # 동적 사다리 좌표(S0D S2, trade-inert 참고). place_dynamic_ladder(트레이더 동일 함수) 산출.
+        ladder_leg1=ladder_leg1,
+        ladder_leg2=ladder_leg2,
+        ladder_leg_source=ladder_leg_source,
     )

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from engine.entry.tranche_plan import TranchePlan, build_tranche_plan
 from engine.shared.contracts.candidate_schema import KeyLevels
 from engine.shared.utils.kr_tick import round_to_kr_tick
-from engine.strategy.level_map import build_level_map
+from engine.strategy.level_map import build_level_map, nearest_support_zone_below
 from engine.strategy.strategy_spec import (
     derive_scenario_geometry,
     resolve_stop_source_level,
@@ -61,8 +61,9 @@ _K_TARGET_MIN_DIST_ATR = 0.25
 class TradePlan:
     """동결된 진입 계획(진입 앵커·구조 스톱·목표·R:R·근거). 전부 trade-inert·honest-None.
 
-    v1 = 단일 진입(legs None). 사다리(TranchePlan)는 R3-S2 에서 채운다. 동적 수정(선제손절·앞당김)은
-    기존 순수 decider 가 담당하고 TradePlan 은 동결 계획만 운반(과추상화 금지).
+    단일 진입 앵커 계획만 운반한다. 사다리(TranchePlan)는 build_ladder_plan/build_retest_ladder_plan
+    이 별도로 조립하고(트레이더/shadow 소비), 후보 시점 사다리 좌표는 CandidateItem.ladder_leg{1,2}
+    (S0D S2)가 운반한다 — TradePlan 에 legs 를 얹지 않는다(소비자 0 = 과추상화 금지·원칙 D).
     """
 
     entry_anchor: float | None
@@ -70,7 +71,6 @@ class TradePlan:
     target: float | None
     rr: float | None
     basis: str | None
-    legs: TranchePlan | None = None  # 사다리(R3-S2) — v1 단일 진입은 None
 
 
 def _first_finite(*vals: float | None) -> float | None:
@@ -157,46 +157,15 @@ def _scenario_target(kl: KeyLevels, entry: float, daily_atr: float | None) -> fl
     return target if target > entry else None
 
 
-def build_trade_plan(
-    primary_playbook: str | None,
-    kl: KeyLevels,
-    paired_kl: KeyLevels | None = None,
-    daily_atr: float | None = None,
-    *,
-    spec: StrategySpec | None = None,
-    prefer_stop_source: bool = False,
+def _finish_plan(
+    kl: KeyLevels, entry: float, floor: float | None, daily_atr: float | None, basis: str
 ) -> TradePlan:
-    """진입 전 매매 계획(진입 앵커·구조 스톱·목표·R:R·근거)을 후보 레벨 + daily ATR로 결정론 도출.
+    """진입 앵커·스톱 floor 가 확정된 뒤 stop/target/rr 을 계산해 TradePlan 을 완성(순수·honest-None).
 
-    진입 geometry는 watcher와 동일 resolver(resolve_scenario_trigger: paired 우선·zone override)라
-    '계획 진입가 == 트레이더가 노릴 진입가'. trade-inert·look-ahead-safe(레벨=ranker 산출·ATR=완료봉)·
-    honest-None(레벨/ATR 부재·degenerate는 날조 대신 None).
-
-    스톱 = 지지 하단 - _K_STOP_ATR x ATR(스캐너 경로 verbatim). ``prefer_stop_source=True`` (트레이더
-    경로)면 D0 구조 스톱(spec.stop_source → key_levels 레벨)이 존재할 때 그 값을 floor 로 우선 사용하고,
-    없으면 스캐너와 동일 폴백. 스캐너 adapter 는 항상 ``prefer_stop_source=False`` → scenario_* byte-identical.
-    """
-    entry_raw, archetype, support_floor = resolve_scenario_trigger(primary_playbook, kl, paired_kl)
-    if entry_raw is None or archetype is None:
-        return TradePlan(None, None, None, None, None)  # 진입 앵커 부재 → 전 시나리오 None(연쇄)
-    entry = float(round_to_kr_tick(entry_raw, "nearest"))
-    # 통합검수 F-2(2026-07-06·latent): entry_raw<0.5 면 nearest 라운딩이 0.0 — stop/target 은
-    # post-round 양수 가드가 기존재하나 entry 는 무가드였다(scenario_entry positive-finite 스키마와
-    # 충돌 = 16:10 사고 동일 기전). 실가격 유래 레벨로는 도달 불가(KRX 최소 호가 1원)·방어심층.
-    if entry <= 0.0:
-        return TradePlan(None, None, None, None, None)
-    basis = _ARCHETYPE_BASIS[archetype]
-
-    # 손절 = 지지 하단 - K x ATR(매수 손절은 보수적으로 내림). watcher zone override의 support_floor
-    # (=zone_lo)를 우선, 없으면 nearest 구조 지지. 레벨/ATR 부재·entry 이상이면 None.
-    # 트레이더 경로(prefer_stop_source=True)면 D0 구조 스톱(spec.stop_source)을 floor 로 최우선.
-    floor: float | None = None
-    if prefer_stop_source:
-        floor = resolve_stop_source_level(spec, kl)
-    if floor is None:
-        floor = support_floor if support_floor is not None else _first_finite(
-            kl.support_zone_lo, kl.support
-        )
+    setup 경로(build_trade_plan)와 generic 경로(structure_generic)가 **동일** stop/target/rr 산식을
+    공유한다(이원화 방지·원칙 D). 스톱 = floor - _K_STOP_ATR x ATR(P0-3 min-floor·round-down·저가주
+    degenerate 가드). target = _scenario_target(멀티TF 레벨 맵). rr = (target-entry)/(entry-stop),
+    round-to-0.0 은 honest None."""
     stop: float | None = None
     if floor is not None and daily_atr is not None and math.isfinite(daily_atr) and daily_atr > 0:
         raw_stop = floor - _K_STOP_ATR * daily_atr
@@ -227,6 +196,88 @@ def build_trade_plan(
             rr = None
 
     return TradePlan(entry, stop, target, rr, basis)
+
+
+def build_trade_plan(
+    primary_playbook: str | None,
+    kl: KeyLevels,
+    paired_kl: KeyLevels | None = None,
+    daily_atr: float | None = None,
+    *,
+    price: float | None = None,
+    spec: StrategySpec | None = None,
+    prefer_stop_source: bool = False,
+) -> TradePlan:
+    """진입 전 매매 계획(진입 앵커·구조 스톱·목표·R:R·근거)을 후보 레벨 + daily ATR로 결정론 도출.
+
+    진입 geometry는 watcher와 동일 resolver(resolve_scenario_trigger: paired 우선·zone override)라
+    '계획 진입가 == 트레이더가 노릴 진입가'. trade-inert·look-ahead-safe(레벨=ranker 산출·ATR=완료봉)·
+    honest-None(레벨/ATR 부재·degenerate는 날조 대신 None).
+
+    스톱 = 지지 하단 - _K_STOP_ATR x ATR(스캐너 경로 verbatim). ``prefer_stop_source=True`` (트레이더
+    경로)면 D0 구조 스톱(spec.stop_source → key_levels 레벨)이 존재할 때 그 값을 floor 로 우선 사용하고,
+    없으면 스캐너와 동일 폴백. 스캐너 adapter 는 항상 ``prefer_stop_source=False`` → scenario_* byte-identical.
+
+    ``price`` (S0D S3, opt-in generic 탈종속): playbook(archetype)이 없는(또는 미등록) 후보에 대해서만,
+    ``price`` 가 주어지면 셋업-독립 generic 지지-눌림 시나리오를 산출한다 — 멀티TF 레벨 맵(build_level_
+    map)의 price 아래 최근접 지지 존 상단(hi)을 진입 앵커, 그 하단(lo)을 스톱 floor 로. basis =
+    ``structure_generic``. **price=None(기본)이면 archetype 없는 후보는 전과 동일하게 전 시나리오 None**
+    (기존 소비자 byte-identical — override 규칙 S2: archetype 있으면 절대 generic 안 탐). generic 경로도
+    stop/target/rr 은 setup 경로와 **동일 _finish_plan** 산식(이원화 0).
+    """
+    entry_raw, archetype, support_floor = resolve_scenario_trigger(primary_playbook, kl, paired_kl)
+    if archetype is None:
+        # playbook(archetype) 자체가 없음(playbook None·미등록). price 주어졌으면 generic 지지-눌림으로
+        # 탈종속(S3), 아니면 전 None. **archetype 있으면 이 경로에 절대 안 옴**(override 규칙 S2 — playbook
+        # 후보는 price 무관 byte-identical). archetype 있는데 entry_raw None(진입 레벨 부재)은 아래에서
+        # 전 None 반환(구거동 verbatim 유지 — generic 으로 대체하지 않는다).
+        return _build_generic_plan(kl, price, daily_atr)
+    if entry_raw is None:
+        return TradePlan(None, None, None, None, None)  # archetype 有·진입 레벨 부재 → 구거동 전 None
+    entry = float(round_to_kr_tick(entry_raw, "nearest"))
+    # 통합검수 F-2(2026-07-06·latent): entry_raw<0.5 면 nearest 라운딩이 0.0 — stop/target 은
+    # post-round 양수 가드가 기존재하나 entry 는 무가드였다(scenario_entry positive-finite 스키마와
+    # 충돌 = 16:10 사고 동일 기전). 실가격 유래 레벨로는 도달 불가(KRX 최소 호가 1원)·방어심층.
+    if entry <= 0.0:
+        return TradePlan(None, None, None, None, None)
+    basis = _ARCHETYPE_BASIS[archetype]
+
+    # 손절 = 지지 하단 - K x ATR(매수 손절은 보수적으로 내림). watcher zone override의 support_floor
+    # (=zone_lo)를 우선, 없으면 nearest 구조 지지. 레벨/ATR 부재·entry 이상이면 None.
+    # 트레이더 경로(prefer_stop_source=True)면 D0 구조 스톱(spec.stop_source)을 floor 로 최우선.
+    floor: float | None = None
+    if prefer_stop_source:
+        floor = resolve_stop_source_level(spec, kl)
+    if floor is None:
+        floor = support_floor if support_floor is not None else _first_finite(
+            kl.support_zone_lo, kl.support
+        )
+    return _finish_plan(kl, entry, floor, daily_atr, basis)
+
+
+def _build_generic_plan(
+    kl: KeyLevels, price: float | None, daily_atr: float | None
+) -> TradePlan:
+    """archetype(playbook) 없는 후보의 셋업-독립 generic 지지-눌림 시나리오(S0D S3·honest-None).
+
+    price=None(기본)이면 전 시나리오 None(기존 거동 byte-identical — override 규칙: archetype 있는
+    후보는 이 경로에 오지 않는다). price 유효 시 nearest_support_zone_below(멀티TF 레벨 맵) 로 price
+    아래 최근접 지지 존 (lo, hi) 을 뽑아 진입 앵커=hi(지지 상단 리테스트)·스톱 floor=lo 로 _finish_plan
+    산식(setup 경로와 동일)을 태운다. 지지 존 부재·degenerate → 전 None(honest). basis=structure_generic.
+
+    daily_atr None 은 nearest_support_zone_below/_scenario_target 에 0.0 으로 전달(build_level_map tol 0
+    = 정확 동가만 병합)."""
+    if price is None:
+        return TradePlan(None, None, None, None, None)
+    atr_for_map = daily_atr if daily_atr is not None else 0.0
+    zone = nearest_support_zone_below(kl, price=price, daily_atr=atr_for_map)
+    if zone is None:
+        return TradePlan(None, None, None, None, None)  # price 아래 지지 존 부재 → generic 미산출
+    lo, hi = zone
+    entry = float(round_to_kr_tick(hi, "nearest"))
+    if entry <= 0.0:
+        return TradePlan(None, None, None, None, None)
+    return _finish_plan(kl, entry, lo, daily_atr, "structure_generic")
 
 
 # ── S0D 동적 사다리 leg 배치 (구조-앵커 + ATR 폴백 + 되돌림 통계 캘리브레이션) ──────────────────────

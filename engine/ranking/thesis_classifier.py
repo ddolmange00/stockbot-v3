@@ -217,14 +217,18 @@ def derive_scenario(
     kl: KeyLevels,
     paired_kl: KeyLevels | None = None,
     daily_atr: float | None = None,
+    price: float | None = None,
 ) -> tuple[float | None, float | None, float | None, float | None, str | None]:
     """진입 전 매매 시나리오(계획 진입/손절/목표/R:R/근거)를 후보 레벨 + daily ATR로 결정론 도출.
 
     R3-S1(2026-07-03): 진입 기하 계산은 L1 ``engine.strategy.trade_plan.build_trade_plan`` 단일 소스로
     이동했다(불변식 ⑤). 이 함수는 그 TradePlan 을 기존 tuple 반환형으로 투영하는 **thin adapter** —
     스캐너 경로라 ``prefer_stop_source=False``(D0 구조 스톱 미적용) → scenario_* 값 byte-identical.
+
+    ``price`` (S0D S3): playbook(archetype) 없는 후보에 대해서만 generic 지지-눌림 시나리오를 산출하는
+    현재가. archetype 있는 후보는 이 값을 무시하므로 기존 값 byte-identical(override 규칙 S2).
     반환=(entry, stop, target, rr, basis)."""
-    plan = build_trade_plan(primary_playbook, kl, paired_kl, daily_atr)
+    plan = build_trade_plan(primary_playbook, kl, paired_kl, daily_atr, price=price)
     return plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis
 
 
@@ -235,8 +239,12 @@ def classify_thesis(
     key_levels: KeyLevels,
     daily_atr: float | None = None,
     playbook_levels: dict[str, KeyLevels] | None = None,
+    price: float | None = None,
 ) -> ThesisMeta:
-    """후보 신호/레벨 → ThesisMeta(결정론·trade-inert·honest-None). 랭킹 무영향(원칙 G)."""
+    """후보 신호/레벨 → ThesisMeta(결정론·trade-inert·honest-None). 랭킹 무영향(원칙 G).
+
+    ``price`` (S0D S3): playbook 없는(archetype None) 후보의 generic 지지-눌림 시나리오 산출용 현재가.
+    playbook 있는 후보는 무시(scenario_* byte-identical·override 규칙 S2)."""
     votes = frozenset(engine_votes)
     # F2(§9.2) + S05 검수 MAJOR(2026-07-05): style·sleeves 는 **union 파생**(types+playbooks 전체·
     # 위치 무관 — emit 집합이 확장돼도 스윙 성향이 플립되지 않음) → 그 style 로 sleeve-aware primary 선택.
@@ -253,7 +261,7 @@ def classify_thesis(
     # 아님 — Codex MAJOR-1: thesis 의미축 ≠ 진입 실행축). honest-None(레벨/ATR 부재).
     paired_kl = (playbook_levels or {}).get(primary or "")
     sc_entry, sc_stop, sc_target, sc_rr, sc_basis = derive_scenario(
-        primary, key_levels, paired_kl, daily_atr
+        primary, key_levels, paired_kl, daily_atr, price=price
     )
 
     # SSOT 정합 가드(원칙 A): 매핑 테이블이 계약 화이트리스트를 벗어나면 fail-loud(드리프트 차단).
