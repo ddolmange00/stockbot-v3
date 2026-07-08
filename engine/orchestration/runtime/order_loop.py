@@ -119,6 +119,7 @@ from engine.entry.limit_reaper import (
     decide_volume_gone,
 )
 from engine.entry.tranche_plan import TranchePlan
+from engine.market_context.kospi_regime import select_board_regime_state
 from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.orchestration.orchestrator import LoopParams
 from engine.orchestration.runtime.heartbeat import make_heartbeat_writer, safe_fire
@@ -411,6 +412,10 @@ class OrderRuntime:
     decider: EntryDecider                # (activation+trigger+risk+sizing) -> EntryDecision
     risk_tracker: RiskScoreTracker       # dynamic ENTER_NOW/ENTER_SMALL threshold
     kospi_regime_feed: KospiRegimeFeed | None = None  # KOSPI regime: cohort LABEL only (NOT a gate)
+    # 안 B(board별 레짐): KOSDAQ 지수 feed(같은 KospiRegimeFeed 메커니즘·index_iscd 만 다름). KOSDAQ 종목의
+    # conviction 소프트 배수를 자기 보드 레짐으로 라우팅. None = 미구성(env 미주입/미확정) → KOSPI 폴백
+    # (byte-identical). 추가 API 콜 = 지수 1개/거래일(종목별 아님·day-cached·kospi feed 와 동형).
+    kosdaq_regime_feed: KospiRegimeFeed | None = None
     # B-1-6①: KR 거래일 캘린더(KIS CTCA0903R, prod quote 키에서만 작동). 휴장일 session_open 차단
     # (진입만; 청산은 session 무게이트) + KospiRegimeFeed 거래일-인지 stale 판정. None/모름 = 기존 동작.
     trading_calendar: KrTradingCalendar | None = None
@@ -494,6 +499,7 @@ def build_order_runtime(
     indicators: IndicatorFeed | None = None,
     indicators_factory: Callable[[KisReadOnlyClient], IndicatorFeed] | None = None,
     kospi_regime_feed: KospiRegimeFeed | None = None,
+    kosdaq_index_iscd: str | None = None,
     risk_params: RiskParams | None = None,
     alert: Callable[[str], None] | None = None,
     quote_stack: QuoteStack | None = None,
@@ -568,6 +574,16 @@ def build_order_runtime(
         kospi_regime_feed = KospiRegimeFeed(
             quote_or_main_client, alert=alert, calendar=trading_calendar
         )
+    # 안 B(board별 레짐): KOSDAQ 지수 feed — kospi feed 와 동형 조건(live feed 존재)에서 index_iscd 가
+    # 확정 주입됐을 때만 구성. 미주입(env 미설정/미확정)이면 None → board 라우팅 KOSPI 폴백(byte-identical).
+    # 같은 quote_or_main_client·alert·calendar 공유(kospi feed 와 동일 메커니즘·이원화 0). 지수 1개/거래일.
+    kosdaq_regime_feed = (
+        KospiRegimeFeed(
+            quote_or_main_client, index_iscd=kosdaq_index_iscd,
+            alert=alert, calendar=trading_calendar,
+        )
+        if (live_feed_built and kosdaq_index_iscd) else None
+    )
     order_client = KisOrderClient(
         runtime.config, runtime.token_manager, runtime.http, sleep_fn=sleep_fn,
         rate_limiter=runtime.rate_limiter,  # P2-4: SAME limiter as the read client (one per-process throttle)
@@ -584,6 +600,7 @@ def build_order_runtime(
         decider=EntryDecider(),
         risk_tracker=RiskScoreTracker(runtime.partition.log_dir / _RISK_SCORE_LOG_NAME),
         kospi_regime_feed=kospi_regime_feed,
+        kosdaq_regime_feed=kosdaq_regime_feed,
         trading_calendar=trading_calendar,
     )
 
@@ -2875,6 +2892,7 @@ def _evaluate_and_submit_entry(
     scheduler: ObserveScheduler | None = None,
     now_mono: float | None = None,
     kospi_regime_state: str | None = None,
+    kosdaq_regime_state: str | None = None,
     kospi_realized_vol_pct: float | None = None,
     ladder_params: LadderParams | None = None,
     dynamic_placement_enabled: bool = True,
@@ -3026,6 +3044,11 @@ def _evaluate_and_submit_entry(
         and candidate_is_breakout(candidate)
         and _bo_trigger is not None
     )
+    # 안 B(board별 레짐): 후보 소속 보드로 kospi/kosdaq 레짐 선택(순수 선택자·아래 사이징 ctx_mults 와 동일
+    # 값 재사용·측정 스탬프). board=KOSDAQ AND kosdaq feed 값 존재 → kosdaq, 그 외 → kospi 폴백(byte-identical).
+    _regime_used = select_board_regime_state(
+        candidate.board, kospi_state=kospi_regime_state, kosdaq_state=kosdaq_regime_state,
+    )
     eval_row = EntryEvalRow(
         symbol=symbol,
         activation_state=activation.state.value,
@@ -3041,6 +3064,7 @@ def _evaluate_and_submit_entry(
         invalidation_skipped=inval.skipped,
         breakout_retest_queue=breakout_retest_queue,  # 사다리 라우팅(shadow parity)
         breakout_trigger=_bo_trigger if breakout_retest_queue else None,
+        regime_state_used=_regime_used,  # 안 B: board-routed 레짐 측정축(단일 kospi 와 병기)
     )
 
     # 사다리(2-leg) 우선 라우팅(shadow ``_shadow_enter_or_plan`` 미러): 눌림/리테스트 대상이면 단일 진입 대신
@@ -3157,10 +3181,12 @@ def _evaluate_and_submit_entry(
     _entry_spec = resolve_strategy(_primary_pb) if _primary_pb else None
     _entry_strategy_id = _entry_spec.strategy_id if _entry_spec is not None else None
     # P3: 컨텍스트 소프트 곱셈 체인 — grade x vol-targeting x 레짐x전략, clamp(레짐 축은 여기만).
+    # 안 B: 레짐은 위에서 산출한 board-routed 값(_regime_used) 주입(observe _dry_run_entry parity·conviction
+    # 은 board 무지 — context_multipliers 규약 무변경). eval_row 스탬프와 사이징이 같은 레짐 값 사용(발산 0).
     ctx_mults = context_multipliers(
         conviction,
         playbook=_primary_pb,
-        kospi_regime_state=kospi_regime_state,
+        kospi_regime_state=_regime_used,
         realized_vol_annual_pct=kospi_realized_vol_pct,
         params=rt.observe.context_mult_params,
     )
@@ -4368,6 +4394,7 @@ def _tick_entry(
     equity_stale: bool,
     alert: Callable[[str], None] | None,
     kospi_regime_state: str | None = None,
+    kosdaq_regime_state: str | None = None,
     kospi_realized_vol_pct: float | None = None,
     ladder_params: LadderParams | None = None,
     dynamic_placement_enabled: bool = True,
@@ -4551,6 +4578,7 @@ def _tick_entry(
                 scheduler=scheduler,  # P2-2: record this polled candidate's tier (fetch_ok=True) for cadence
                 now_mono=now_mono,
                 kospi_regime_state=kospi_regime_state,  # P3 레짐x전략 배수 입력
+                kosdaq_regime_state=kosdaq_regime_state,  # 안 B: board=KOSDAQ 후보 라우팅용
                 kospi_realized_vol_pct=kospi_realized_vol_pct,  # P3 vol-targeting 입력
                 ladder_params=ladder_params,  # 사다리 배분·버퍼(shadow 와 단일 소스)
                 dynamic_placement_enabled=dynamic_placement_enabled,  # 동적 배치 env 스위치
@@ -5322,6 +5350,15 @@ def order_tick(
         _tick_regime.state.value
         if (_tick_regime is not None and _tick_regime.state is not None) else None
     )
+    # 안 B(board별 레짐): KOSDAQ 지수 레짐도 틱-레벨 1회 산출(day-cached·추가 콜 지수 1개/거래일). 후보의
+    # board 로 kospi/kosdaq 중 선택(_evaluate_and_maybe_enter). feed=None 이면 None → KOSPI 폴백(byte-identical).
+    _tick_kosdaq_regime = (
+        rt.kosdaq_regime_feed.get_regime() if rt.kosdaq_regime_feed is not None else None
+    )
+    _tick_kosdaq_regime_state = (
+        _tick_kosdaq_regime.state.value
+        if (_tick_kosdaq_regime is not None and _tick_kosdaq_regime.state is not None) else None
+    )
     entry_phase = _tick_entry(
         runtime, rt,
         candidate_symbols=candidate_symbols, candidates=candidates,
@@ -5333,6 +5370,7 @@ def order_tick(
         data_quality_status=data_quality_status, trading_date=trading_date,
         cumulative_drawdown_pct=cumulative_drawdown_pct, equity_stale=equity_stale,
         alert=alert, kospi_regime_state=_tick_regime_state,
+        kosdaq_regime_state=_tick_kosdaq_regime_state,  # 안 B: board=KOSDAQ 후보 라우팅용(틱-레벨 1회)
         kospi_realized_vol_pct=(
             _tick_regime.realized_vol_annual_pct if _tick_regime is not None else None
         ),
@@ -5868,6 +5906,7 @@ def run_supervised_order_loop(
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
     context_mult_params: ContextMultParams | None = None,
+    kosdaq_index_iscd: str | None = None,
     entry_confirm_params: EntryConfirmParams | None = None,
     watcher_params: WatcherParams | None = None,
 ) -> SupervisorReport:
@@ -5910,6 +5949,7 @@ def run_supervised_order_loop(
             disabled_strategies=disabled_strategies,  # P1: 격리 전략(재기동에도 유지)
             conviction_params=conviction_params,  # P2: 등급 파라미터(재기동에도 유지)
             context_mult_params=context_mult_params,  # P3(재기동에도 유지)
+            kosdaq_index_iscd=kosdaq_index_iscd,  # 안 B: KOSDAQ 레짐 지수코드(재기동에도 유지)
             entry_confirm_params=entry_confirm_params,  # S0D X-A(재기동에도 유지)
             watcher_params=watcher_params,  # S0D X-2(재기동에도 유지)
         )
@@ -6399,6 +6439,10 @@ def main(argv: list[str] | None = None) -> None:
         conviction_params=load_conviction_params(settings),
         # P3: 컨텍스트 소프트 배수 env(vol-target·레짐x전략·클램프).
         context_mult_params=load_context_mult_params(settings),
+        # 안 B(board별 레짐): KOSDAQ 지수코드(env) — 미주입/공백이면 None → KOSDAQ feed 미구성 → board
+        # 라우팅 KOSPI 폴백(현 거동 byte-identical). ⚠️ KIS KOSDAQ index_iscd 는 probe 미확정(코드 주석
+        # _KOSDAQ_ISCD_PRIOR) — 확정 후 env KOSDAQ_INDEX_ISCD 주입 시에만 KOSDAQ 레짐이 실제 라우팅된다.
+        kosdaq_index_iscd=(settings.get("KOSDAQ_INDEX_ISCD") or None),
         # S0D X-A: 발화 틱 확인 게이트 env(observe 와 SAME env·단일 소스).
         entry_confirm_params=load_entry_confirm_params(settings),
         # S0D X-2: watcher chase R:R·상한가 NEAR env(observe 와 SAME env·단일 소스).

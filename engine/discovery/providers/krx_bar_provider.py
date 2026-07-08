@@ -216,6 +216,10 @@ class KrxBarProvider:
         # 거래일별 전종목 스냅샷(서브마켓 병합). 0봉 함정 방지 위해 거래일에만 호출. 재시도 래핑.
         per_date: dict[str, dict[str, OhlcvSnapshotRow]] = {}
         latest_valid_per_sub: dict[str, int] = {}
+        # 소속 보드(KOSPI|KOSDAQ) 사실값 — 페치 서브마켓이 곧 종목의 보드. 최신 세션의 페치에서만 채운다
+        # (universe = 최신 세션 상장 종목이 SSOT; 종목의 보드는 세션 간 불변). 상장이전 이력엔 없는 종목도
+        # 최신 세션에 있으면 보드가 스탬프된다. 보드 라우팅(안 B)의 사실값 원천 — 추정 아님.
+        ticker_board: dict[str, str] = {}
         for date in sessions:
             merged: dict[str, OhlcvSnapshotRow] = {}
             for sub in self._submarkets:
@@ -226,6 +230,8 @@ class KrxBarProvider:
                     latest_valid_per_sub[sub] = sum(
                         1 for r in sub_rows.values() if _finite_positive_ohlc(r)
                     )
+                    for t in sub_rows:
+                        ticker_board[t] = sub  # 페치 서브마켓 = 종목 보드(사실값)
                 merged.update(sub_rows)
                 self._sleep(self._throttle)
             per_date[date] = merged
@@ -255,7 +261,10 @@ class KrxBarProvider:
                 excluded += 1
                 continue
             series = self._aligned_series(ticker, sessions, per_date)
-            bar = self._build_bar(ticker, series, latest_session, latest_dash)
+            bar = self._build_bar(
+                ticker, series, latest_session, latest_dash,
+                board=ticker_board.get(ticker),
+            )
             if bar is None:
                 excluded += 1
                 continue
@@ -281,8 +290,12 @@ class KrxBarProvider:
     def _build_bar(
         self, ticker: str, dated_series: list[tuple[str, OhlcvSnapshotRow]],
         latest_session: str, latest_dash: str,
+        board: str | None = None,
     ) -> BarData | None:
-        """완료봉 시계열 → BarData. 부족/지표 불가/최신세션 결손 → None(universe서 제외, 정직)."""
+        """완료봉 시계열 → BarData. 부족/지표 불가/최신세션 결손 → None(universe서 제외, 정직).
+
+        ``board`` = 소속 보드(KOSPI|KOSDAQ) 사실값(페치 서브마켓 origin). 미상 → None(하위호환).
+        """
         if len(dated_series) < self._min_history_bars:
             return None
         # MAJOR-1: 시계열의 최신 봉이 실제 latest_session이어야 함(옛 봉을 최신일로 위장 금지).
@@ -314,6 +327,7 @@ class KrxBarProvider:
             premarket_high=None,
             premarket_low=None,
             turnover_krw=latest.turnover_krw,  # 공식 거래대금(R2: closexvolume 재계산 제거)
+            board=board,  # 소속 보드(KOSPI|KOSDAQ) 사실값 — 안 B board별 레짐 라우팅 축
         )
 
     # ---- daily history (A-0 specialist) ------------------------------------ #

@@ -21,6 +21,11 @@ log = get_logger(__name__)
 SCHEMA_VERSION = "candidate.v1"
 
 MARKETS = frozenset({"US", "KR", "CRYPTO"})
+# 후보의 소속 보드(거래소 세부시장) — KR universe 는 KOSPI/KOSDAQ 두 보드에서 페치되므로(krx_bar_
+# provider._MARKET_MAP), 각 종목이 어느 보드 소속인지를 사실값으로 스탬프한다. 트레이더가 board별
+# 시장 레짐(KOSPI vs KOSDAQ 지수)으로 conviction 소프트 배수를 라우팅하는 축(안 B). additive-optional
+# (구파일/US/CRYPTO → None) · trade-inert(진입 게이트 아님·소프트 사이징 입력) · 화이트리스트 검증.
+BOARDS = frozenset({"KOSPI", "KOSDAQ"})
 SCAN_MODES = frozenset({"PREMARKET", "INTRADAY", "CLOSE"})
 DATA_STATUSES = frozenset({"OK", "WARN", "STALE", "CORRUPT"})
 
@@ -384,6 +389,10 @@ class CandidateItem:
     ladder_leg1: float | None = None         # 1차 계획 진입가(얕은 되돌림·구조/ATR)
     ladder_leg2: float | None = None         # 2차 계획 진입가(깊은 되돌림)
     ladder_leg_source: str | None = None     # LADDER_LEG_SOURCES — leg2 확정 소스(structure/atr/retrace_band)
+    # 소속 보드(BOARDS: KOSPI|KOSDAQ) — 스캐너가 universe 페치 보드를 사실값으로 스탬프(board별 시장
+    # 레짐 라우팅 축·안 B). additive-optional(구파일/US/CRYPTO → None = 하위호환·byte-동일)·trade-inert
+    # (진입 게이트 아님 — 소프트 사이징 배수 라우팅 입력). None/미상 = 트레이더가 KOSPI 레짐 폴백(현 거동).
+    board: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -447,6 +456,9 @@ class CandidateItem:
             out["ladder_leg2"] = self.ladder_leg2
         if self.ladder_leg_source is not None:
             out["ladder_leg_source"] = self.ladder_leg_source
+        # 보드(board별 레짐 라우팅 축): 부재 시 키 생략(구파일 byte-동일).
+        if self.board is not None:
+            out["board"] = self.board
         return out
 
 
@@ -834,6 +846,8 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     ladder_leg_source = _opt_enum(
         raw.get("ladder_leg_source"), LADDER_LEG_SOURCES, "ladder_leg_source", idx
     )
+    # 보드(board별 레짐 라우팅 축): optional·화이트리스트(KOSPI|KOSDAQ)·fail-loud(원칙 A·드리프트 차단).
+    board = _opt_enum(raw.get("board"), BOARDS, "board", idx)
 
     return CandidateItem(
         symbol=symbol,
@@ -869,6 +883,7 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         ladder_leg1=ladder_leg1,
         ladder_leg2=ladder_leg2,
         ladder_leg_source=ladder_leg_source,
+        board=board,
     )
 
 

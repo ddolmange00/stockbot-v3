@@ -108,6 +108,32 @@ def test_universe_builds_bar_with_indicators_and_rvol():
     assert bar.prior_high > 0 and bar.prior_low > 0
 
 
+def test_universe_stamps_board_from_fetch_submarket():
+    """안 B: 페치 서브마켓(KOSPI/KOSDAQ)이 곧 종목 보드 → BarData.board 사실값 스탬프."""
+    all_dates = _sessions(24)
+    completed = all_dates[:-1]
+
+    def by_ticker_fn(date, market):
+        out: dict[str, OhlcvSnapshotRow] = {}
+        # KOS: KOSPI 소속 · KDQ: KOSDAQ 소속 — 둘 다 전 세션 정상.
+        ticker = "KOS" if market == "KOSPI" else "KDQ" if market == "KOSDAQ" else None
+        if ticker is None:
+            return out
+        if date in completed or date == TODAY:
+            out[ticker] = _row(ticker, 100.0, 1000.0)
+        return out
+
+    prov = KrxBarProvider(
+        "KR", today_yyyymmdd=TODAY, universe_window=25, min_history_bars=21,
+        min_latest_session_tickers=1, sleep_fn=lambda s: None, by_ticker_fn=by_ticker_fn,
+        history_fn=lambda s, e, t: tuple(DailyBar(d, 100, 101, 99, 100, 1000) for d in all_dates),
+        calendar_fn=lambda s, e: list(all_dates), now_fn=_now_intraday,
+    )
+    bars = prov.get_universe_bars("KR", "2026-02-02")
+    assert bars["KOS"].board == "KOSPI"
+    assert bars["KDQ"].board == "KOSDAQ"
+
+
 def test_insufficient_history_ticker_excluded():
     prov, _ = _make_provider()
     bars = prov.get_universe_bars("KR", "2026-02-02")
