@@ -91,6 +91,15 @@
 - [x] **공존 live B: 개방** (`ec1d70a`+MAJOR 3 수정 `55cd109` — **파리티 게이트 완주**): 진입 복수 setup 순회(열거 SSOT 승격)·dedup=(symbol,strategy)·종목합산 cap(추출 순수함수 소비)·SELL sidecar 귀속·마커 setup 귀속·rehydrate **setup별 배분**(R0~R4)·틱스코프 직렬화(4페이즈)·뉴스 F-1 캐시 미러. ✅ v3-safety FIX-THEN-MERGE: **MAJOR 3 적발·수정·재검 전건 CLOSED** — ①크래시윈도우에서 정상 setup 스톱 상실(→durable 무조건 re_adopt+잔여 귀속) ②크로스페이즈 직렬화 붕괴(→ordered_symbols 틱 승격) ③deferred escalation 유실(→직접 수집·구조 예방). **잔여 귀속**: ①실계좌 공존 크래시윈도우 재부팅 셰이크아웃 = 점화 attended 항목 ②R2 유도 체결가 근사 = shadow 공존 첫 실측 ③R3 n==1 비대칭(byte-identity 보수 유지) = 관찰 ④pyramid×ladder R 회계 owner 갈림(기등재).
 - [x] **사다리+동적배치 live 배선** (`65e0751`+MAJOR수정 `d7d058d` — 파리티 갭 폐쇄): live QUEUE 진입 개통(기존 = 사다리 후보 진입 0 실측) — leg1=**정식 RiskEngine 16 하드블록 경유** resting LIMIT(부분 재구현 0 검수 실증)·leg2=합성 트리거(동시 복수 브로커 주문 금지 — 피라미딩 마커 기계 재사용·이중매수 0)·grow=shadow `_rebuild_position_on_leg` 동형·placement/앞당김 parity 수치 대조. ✅ v3-safety FIX-THEN-MERGE → **MAJOR 수정**(arm_breakeven×leg2 whipsaw: 래칫 후 leg2 체결 = 즉시 스톱아웃 매수 + Q2 1틱 미보호) = **stop래칫 disarm 게이트 양측 공동 배치**(`current_stop≥leg2 → disarm`·red→green 4종) → 재검 PASS. **잔여 귀속**: ①leg2 체결가=관측가 편차(계획가 대비 우호 방향) + order-level 정밀 = §7 가상원장/prod order-inquiry ②**pyramid×ladder 공존 R 회계 = owner 갈림**(불타기+물타기 동일 포지션 공존 허용 vs 상호배타 — 검수 MINOR·현재 마커 분리로 이중매수는 차단·R 분모 회계만 이원) ③3-leg 확장 시 앞당김 수학 재검 lock(현 2-leg 수학 동일 증명) ④boot B1 등가 방어층(원자 save 전제 무해·corruption 시 재검).
 
+## 5.6 대시보드 정직화 + 구조 시나리오 + 하락장 저점매수 (2026-07-08 오후 — owner 대시보드 문답)
+
+> owner 지적: ①대시보드 빈칸 = 설계 부족(모든 후보에 계획 필요) ②하락장 저점매수 왜 하나도 안 됨.
+> 진단 감사(fabrication 0·빈칸=playbook 종속·저점매수 원천차단 아님/coverage공백) → 설계 확정 → 구현.
+
+- [x] **대시보드 fabrication 감사** — 대시보드 3계층(렌더·observe 투영·candidate_writer) **임의 생성 0건**(전부 시스템값 read-through·sanitize-only). 빈칸 = `build_trade_plan`이 playbook 없으면 scenario 전 None 연쇄(설계 종속·누락 아님). 스캔 출처(engine_votes)는 이미 "관점" 컬럼 표시 중.
+- [x] **②+③ 구조 시나리오 탈종속 + 사다리 후보적재** (`739d304`): `build_trade_plan`에 레벨맵 기반 generic 지지-눌림 시나리오(archetype None일 때만·playbook 있으면 setup 기하 byte-identical) + `nearest_support_zone_below`(셋업 독립 레벨맵 SSOT — vp/weekly/ma/supply 병합으로 degenerate 급감) + `ladder_leg1/2` 후보적재(트레이더 동일 순수함수·impulse=None). `scenario_basis=structure_generic` 라벨. TradePlan.legs dead 제거. ✅ v3-quant MERGE-OK: **override airtight**(registry SSOT 단일화 — primary 非None⟹archetype 非None⟹generic 진입 불가·243케이스)·**진입 격리 이중게이트**(watcher:222+shadow — allowed_playbooks 없으면 진입 0)·order-path diff 0. **모든 후보에 1/2차·손절·타깃 표시(참고)·봇은 그것만으론 진입 안 함.** **잔여 귀속(§3-J)**: generic 후보를 진입 대상으로 승격 시 role-reversal 지지 semantic 게이트 필요(현 격리라 무해·승격 시점 귀속).
+- [~] **CRR 하락장 저점매수 셋업** (구현 중·shadow-first): 진단 = 저점매수 **원천차단 아님·coverage 공백**(dip-buy 엔진 3종 전부 `close>MA200` 우상향 필수 → 하락장 SWING_PULLBACK_BUY 0). 조사(양트랙) = 순수 oversold net-negative(Choe-Kho-Stulz KR 반증 포함)·**투매소진+반전확인+질필터 결합만 조건부 net-positive**. 설계 = CRR(하드 ④volume reclaim 종가·⑤질필터 = falling-knife 방어선 / soft ①②③ env) → DOWNTREND에 MA200 대신 CRR → **VALUE_PULLBACK_BUY 신규 playbook**(SWING_PULLBACK 재사용 금지=thesis 역전). 이미 배선된 quality_reversal_cohort 진입 게이트 승격. **shadow 관측 = CRR이 순진한 저점매수와 실제 다른지(cohort net-R 비교로 반증)**.
+
 ## 6. 실행 규율
 
 - **순서**: P0(즉효 수리) → Phase 1(레벨 맵) → 2 → 3 → 4. P0는 독립·즉시. M-3(giveback)·M-7(time-stop)·M-8은 레벨 맵 불요 — P0 직후 조기 슬라이스 가능.
