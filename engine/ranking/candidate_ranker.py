@@ -29,13 +29,18 @@ from engine.shared.contracts.scanner_models import RankedCandidate, ScoredCandid
 from engine.shared.contracts.strategy_catalog import derive_ranker_granted_playbooks
 from engine.shared.utils.logging import get_logger
 from engine.signals.enrich.fundamentals import (
+    TAG_DISCLOSURE_BLOCK_RISK,
+    TAG_DISCLOSURE_CLEAR,
+    TAG_DISCLOSURE_WARN_RISK,
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
     TAG_SUE_DRIFT,
     TAG_SUE_PREMIUM,
 )
+from engine.signals.enrich.momentum import TAG_RS_LEADER
 from engine.signals.enrich.news import KEY_CATALYST_AGE_SEC, TAG_NEWS_VELOCITY
 from engine.signals.specialists.connors_rsi import ConnorsRsiParams
+from engine.signals.specialists.crr import TAG_CRR_RECLAIM_CONFIRMED
 from engine.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
     TAG_SUPPORT_ZONE_HOLD,
@@ -227,6 +232,49 @@ def _grant_ranker_playbook(allowed_playbooks: list[str], playbook: str) -> None:
         )
     allowed_playbooks.append(playbook)
     _sort_allowed_playbooks(allowed_playbooks)
+
+
+# ── S09 VALUE_PULLBACK_BUY (CRR) cross-vote 자격 게이트 (2026-07-08) ───────────────────────────────
+# CRR 형상 디텍터(crr_engine)는 후보별 vote 라 fundamentals/disclosure(질 필터 ⑤)를 못 본다 → 진입권한
+# (VALUE_PULLBACK_BUY)은 vote 합류 후 랭커만 cross-vote 복합 자격으로 부여한다(S08 EVENT_CONTINUATION 동형).
+# 이 grant 는 engine emits_playbooks 표면이 아니므로 firewall 이 `_RANKER_GRANTED_PLAYBOOKS` 로 별도 핀한다.
+# disclosure 가 '평가됐다'는 증거(셋 중 하나) — 미배선/미평가면 셋 다 없음 → 질 판정 보류(falling-knife
+# 방어: DART 미배선 시 우량 오염 차단, quality_reversal_cohort._DISCLOSURE_EVALUATED 동형 규율).
+_DISCLOSURE_EVALUATED_TAGS = frozenset(
+    {TAG_DISCLOSURE_CLEAR, TAG_DISCLOSURE_WARN_RISK, TAG_DISCLOSURE_BLOCK_RISK}
+)
+
+
+def _tag_value_pullback_buy(
+    votes: list[str],
+    allowed_playbooks: list[str],
+    risk_flags: list[str],
+) -> None:
+    """S09 VALUE_PULLBACK_BUY 복합 자격 게이트 (cross-vote·in-place·allowed_playbooks 부여).
+
+    자격(전부 충족 = 하드 게이트, 완화 금지):
+      ④ CRR 형상 확정(crr_engine 태그 CRR_RECLAIM_CONFIRMED) — 하락추세 종목의 투매소진+볼륨확장
+         리클레임 종가(디텍터가 이미 볼륨/reclaim 을 집행). 없으면 무부여(단순 지지도달 = knife).
+      ⑤ 질 필터(falling-knife 근본 차단): Piotroski 상위(FUND_QUALITY_STRONG) ∧ disclosure 평가됨
+         (셋 중 하나) ∧ 차단공시 없음(¬DISCLOSURE_BLOCK_RISK vote ∧ ¬disclosure_block risk_flag) ∧
+         상대강도(RS_LEADER). 하나라도 미충족 → 무부여(기존 CRR vote-only 유지·발화 0).
+    manage/stop 값은 strategy_spec S09 에 실려 있다(랭커는 진입권한 부여만·정책 무접촉). 부여 시 canonical
+    재정렬. is_crr=False 후보는 crr_engine 이 애초에 태그를 안 붙이므로 여기 도달 못 한다(이중 방어)."""
+    if "VALUE_PULLBACK_BUY" in allowed_playbooks:
+        return  # 이미 부여(방어) — 중복 append 금지
+    vs = frozenset(votes)
+    if TAG_CRR_RECLAIM_CONFIRMED not in vs:
+        return  # 하드 ④ — CRR 형상 미확정
+    # 하드 ⑤ 질 필터:
+    if TAG_FUND_QUALITY_STRONG not in vs:
+        return
+    if not (_DISCLOSURE_EVALUATED_TAGS & vs):
+        return  # disclosure 미평가(DART 미배선) = 우량 판정 보류(오염 차단)
+    if TAG_DISCLOSURE_BLOCK_RISK in vs or _FLAG_DISCLOSURE_BLOCK in risk_flags:
+        return  # 차단공시(상폐/횡령/거래정지) — hard-block
+    if TAG_RS_LEADER not in vs:
+        return  # 상대강도 미달(약세 종목 저점매수 = knife)
+    _grant_ranker_playbook(allowed_playbooks, "VALUE_PULLBACK_BUY")
 
 
 def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
@@ -475,6 +523,11 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
 
     # value cohort(VALUE_PULLBACK 3층 + 긴 TF 지지 BEAR_ACCUMULATE) — 책임7.
     _tag_value_cohorts(votes, candidate, bar)
+
+    # S09(2026-07-08): CRR 형상(crr_engine 태그) ∧ 질 필터(cross-vote — Piotroski/disclosure/상대강도) 시
+    # VALUE_PULLBACK_BUY 진입권한 부여(랭커-부여 표면·S08 동형). merge 직후·activation 병합(아래) 전 실행 →
+    # VALUE_PULLBACK_BUY 의 activation_required(level_respect)가 by_playbook 로 정상 합류.
+    _tag_value_pullback_buy(votes, allowed_playbooks, risk_flags)
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(책임8). 패턴 미검출 candidate도
     # candidate_type에 맞는 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장.

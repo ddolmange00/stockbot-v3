@@ -179,6 +179,21 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                                      tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0),
                  stop_source="support_zone_lo",
                  trigger_chain=("support",), activation_required=("level_respect",)),
+    # S09 CRR(Climax-Reversal-Reclaim) 하락추세 저점매수 prior(2026-07-08·shadow-first — flow/13 S0D
+    # §5.6 CRR 설계). thesis=oversold_reversion_long(반전 논지 — reversion.py:22 경고 정합, _PULLBACK_TYPES
+    # ∈, _OVERSOLD_VOTES override 가 CRR 태그 없어도 Connors/oversold votes 로 최종 thesis 를 이 값으로 유지).
+    # manage = 빠른 부분익절(bear relief rally 는 짧다 — 하락추세 반등은 우상향 눌림보다 빨리 되돌린다):
+    # S03s 평균회귀 프로파일 참고 tp1 1R/60% 조기 다량 익절·tp2 1.5R·trail 1.0R + time-stop 을 4봉으로
+    # 타이트하게(S03s/글로벌 5봉보다 짧음 — bear 반등 지평이 더 짧다는 prior). 값 자체 미검증 prior —
+    # shadow CRR cohort net-R 로 조정(원칙 G). stop_source="support_zone_lo"(리클레임한 구조 저점 하단 =
+    # 반전 무효화 레벨·S03s/S03d 동형 눌림 무효화). trigger_chain=("support",)(리클레임 support 재접근 진입).
+    StrategySpec("S09_crr_dip_buy", ("VALUE_PULLBACK_BUY",), "PULLBACK",
+                 thesis_type="oversold_reversion_long",
+                 manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
+                                     tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0,
+                                     time_stop_stall_bars=4),
+                 stop_source="support_zone_lo",
+                 trigger_chain=("support",), activation_required=("level_respect",)),
     # S04 manage prior(2026-07-05·R1-② 첫 실값 — 근거 = S04_swing_breakout/research/01_manage_priors.md):
     # 스윙 돌파 = 우측꼬리 보존이 수익원(I1 조기익절 EV함정) → TP 분량 축소(0.25/0.33·최종 runner 50%)·
     # tp2 3R·trail 2R(mid-tier 진입SL 1.5xATR 기준 = chandelier(22, 3.0xATR) 정합). tp1 1R = Bulkowski

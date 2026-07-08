@@ -155,10 +155,21 @@ def _derive_thesis_type(primary: str | None, votes: frozenset[str]) -> str | Non
     return base
 
 
+# S09 CRR(2026-07-08): SWING 성향이나 ``SWING_`` prefix 를 안 쓰는 playbook — 오버나이트 스윙 저점매수
+# 이지만 이름은 VALUE_PULLBACK_BUY(quality_reversal_cohort.py:20 예약·SWING_PULLBACK_BUY 재사용 금지 =
+# reversion.py:22 thesis 역전 회피). prefix 규칙만으로는 DAY 로 오분류되므로 명시 SWING 집합으로 편입.
+_SWING_STYLE_PLAYBOOKS = frozenset({"VALUE_PULLBACK_BUY"})
+
+
+def _is_swing_token(token: str) -> bool:
+    """token 이 SWING 성향인가 — ``SWING_`` prefix 또는 명시 SWING playbook 집합(prefix 미사용 스윙)."""
+    return token.startswith("SWING_") or token in _SWING_STYLE_PLAYBOOKS
+
+
 def _derive_style(
     candidate_types: Sequence[str], allowed_playbooks: Sequence[str]
 ) -> str | None:
-    """SWING_* 성향이 types **또는 playbooks 어디에든** 있으면 SWING(위치 무관 union), INTRADAY/
+    """SWING 성향이 types **또는 playbooks 어디에든** 있으면 SWING(위치 무관 union), INTRADAY/
     EVENT/GAP 성향만 있으면 DAY. 둘 다 없으면 None.
 
     S05 검수 MAJOR(2026-07-05·실행 재현): 구 시그니처는 raw ``allowed_playbooks[0]`` 만 봤다 —
@@ -166,7 +177,7 @@ def _derive_style(
     candidate_types 에서 SWING 탈락)의 style 이 DAY 로 플립 → F2 sleeve-aware primary 가드가 style
     채널로 우회되는 latent coupling(§3-J). union 은 emit 집합 확장에 불변."""
     tokens = (*candidate_types, *allowed_playbooks)
-    if any(t.startswith("SWING_") for t in tokens):
+    if any(_is_swing_token(t) for t in tokens):
         return "SWING"
     if any(t.startswith(("INTRADAY_", "EVENT_", "GAP_")) for t in tokens):
         return "DAY"
@@ -178,14 +189,14 @@ def _derive_eligible_sleeves(
 ) -> tuple[str, ...]:
     """후보가 적격인 sleeve 집합 (Multi-Sleeve Book §4-A). _derive_style의 union 버전 —
     style은 SWING 우선으로 *하나*만 고르지만, sleeve 라우팅은 candidate_types/primary에 나타난
-    성향을 **둘 다** 보존(SWING_*→SWING, INTRADAY_/EVENT_/GAP_*→DAY)해 같은 종목이 day·swing
+    성향을 **둘 다** 보존(SWING→SWING, INTRADAY_/EVENT_/GAP_*→DAY)해 같은 종목이 day·swing
     모두 적격일 수 있게 한다(공존 §3-b). 결정론·정렬된 tuple(("DAY",)·("SWING",)·("DAY","SWING")).
     둘 다 없으면 빈 tuple(honest — 미분류 후보는 어느 sleeve도 라우팅 안 함)."""
     sleeves: set[str] = set()
     # S05 검수 MAJOR 동반 정직화(2026-07-05): primary 1개가 아니라 allowed_playbooks **전체** union —
     # raw [0] 기준은 CHASE 삽입 시 확장 스윙 후보의 SWING sleeve 적격을 소실시켰다(위치 의존 제거).
     for token in (*candidate_types, *allowed_playbooks):
-        if token.startswith("SWING_"):
+        if _is_swing_token(token):
             sleeves.add("SWING")
         elif token.startswith(("INTRADAY_", "EVENT_", "GAP_")):
             sleeves.add("DAY")

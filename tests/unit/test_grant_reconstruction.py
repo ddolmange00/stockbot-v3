@@ -153,9 +153,11 @@ def test_divergence_reconstruction_grants_but_file_does_not() -> None:
 # UNRECONSTRUCTABLE honesty: EVENT_CONTINUATION never reconstructed, never a divergence
 # --------------------------------------------------------------------------- #
 def test_event_continuation_is_unreconstructable() -> None:
-    """EVENT_CONTINUATION (ranker composite) is the only unreconstructable playbook and is never
-    reconstructed from tags."""
-    assert derive_unreconstructable_playbooks() == frozenset({"EVENT_CONTINUATION"})
+    """The ranker-composite playbooks (EVENT_CONTINUATION S08 · VALUE_PULLBACK_BUY S09 CRR) are the
+    unreconstructable set and are never reconstructed from a single carried tag."""
+    assert derive_unreconstructable_playbooks() == frozenset(
+        {"EVENT_CONTINUATION", "VALUE_PULLBACK_BUY"}
+    )
     # even carrying the gap tag, it is NOT reconstructed (composite gate, not a single tag)
     recon = reconstruct_grants(_item(engine_votes=("GAP_UP_CONTINUATION_DETECTED",)))
     assert "EVENT_CONTINUATION" not in recon.grants

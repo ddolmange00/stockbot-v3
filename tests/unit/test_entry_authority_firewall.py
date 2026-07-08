@@ -149,7 +149,11 @@ def test_engine_playbooks_valid_in_schema() -> None:
 # grant it. The per-engine firewall above therefore cannot cover it. This pins that SECOND authority
 # surface: a change to what the ranker may grant fails here = a deliberate same-commit edit (the
 # grant shows in the diff, exactly like the engine pin).
-_PINNED_RANKER_PLAYBOOKS = frozenset({"EVENT_CONTINUATION"})
+# + VALUE_PULLBACK_BUY: S09 CRR(Climax-Reversal-Reclaim, 2026-07-08) — 하락추세 저점매수 진입권한.
+#   CRR 형상(crr_engine 태그)은 후보별 vote 라 fundamentals/disclosure(질 필터)를 못 봐 랭커 cross-vote
+#   게이트(candidate_ranker._tag_value_pullback_buy)가 부여(S08 동형). SWING_PULLBACK_BUY 재사용 금지
+#   (reversion.py:22 thesis 역전) → 신규 playbook.
+_PINNED_RANKER_PLAYBOOKS = frozenset({"EVENT_CONTINUATION", "VALUE_PULLBACK_BUY"})
 
 
 def test_ranker_granted_playbooks_pinned() -> None:

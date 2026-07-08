@@ -48,6 +48,7 @@ from engine.signals.specialists.adapters.cohort import (
 from engine.signals.specialists.adapters.reversion import (
     anchored_vwap_engine,
     connors_rsi_engine,
+    crr_engine,
     mtf_confluence_engine,
     tail_reversion_engine,
 )
@@ -59,6 +60,7 @@ __all__ = [
     "bull_flag_engine",
     "bull_pennant_engine",
     "connors_rsi_engine",
+    "crr_engine",
     "cup_handle_engine",
     "descending_triangle_engine",
     "double_bottom_engine",

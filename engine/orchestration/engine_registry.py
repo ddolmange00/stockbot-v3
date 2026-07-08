@@ -221,6 +221,10 @@ ENGINE_REGISTRY: tuple[EngineSpec, ...] = (
     EngineSpec("connors_rsi_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
                "Connors RSI(2) 단기 과매도/과매수 context",
                emits_playbooks=()),
+    EngineSpec("crr_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
+               "CRR(Climax-Reversal-Reclaim) 하락추세 저점매수 — 투매소진+볼륨확장 리클레임 종가. "
+               "vote-only(playbook 미부여, 랭커 cross-vote 게이트가 VALUE_PULLBACK_BUY 부여). support 레벨 제공",
+               emits_playbooks=()),
     EngineSpec("anchored_vwap_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
                "Event-anchored VWAP 동적 지지/저항 context. 근접 시 support 레벨 제공",
                emits_playbooks=()),

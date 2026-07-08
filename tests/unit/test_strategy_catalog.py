@@ -29,11 +29,12 @@ _HEAD_PLAYBOOK_ORDER: tuple[str, ...] = (
     "INTRADAY_MOMENTUM_CHASE",
     "SWING_BREAKOUT",
     "SWING_PULLBACK_BUY",
+    "VALUE_PULLBACK_BUY",  # S09 CRR 하락추세 저점매수 (ranker-granted, 2026-07-08)
     "SWING_TREND_FOLLOW",
     "EVENT_GAP_FILL",
     "EVENT_CONTINUATION",
 )
-_HEAD_RANKER_GRANTED: frozenset[str] = frozenset({"EVENT_CONTINUATION"})
+_HEAD_RANKER_GRANTED: frozenset[str] = frozenset({"EVENT_CONTINUATION", "VALUE_PULLBACK_BUY"})
 # HEAD engine-emitted playbook VOCABULARY (union of every EngineSpec.emits_playbooks).
 _HEAD_ENGINE_EMITTED: frozenset[str] = frozenset({
     "SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL",

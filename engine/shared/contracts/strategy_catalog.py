@@ -164,6 +164,12 @@ STRATEGY_CATALOG: tuple[StrategyCatalogRow, ...] = (
                            "VOLUME_DRYUP_PULLBACK_DETECTED",
                            "PULLBACK_52W_DETECTED",
                        )),
+    # S09 CRR(Climax-Reversal-Reclaim) 하락추세 저점매수 — VALUE_PULLBACK_BUY 는 랭커 cross-vote
+    # 복합 게이트(candidate_ranker._tag_value_pullback_buy)가 부여한다: CRR 형상(crr_engine 태그)은
+    # 후보별 vote 라 fundamentals/disclosure(질 필터 ⑤)를 못 본다 → S08 동형으로 producer="ranker".
+    # grant_trigger_tags=() → UNRECONSTRUCTABLE(복합 게이트·see docstring). SWING_PULLBACK_BUY 재사용
+    # 금지(reversion.py:22 — thesis 역전) → 신규 playbook.
+    StrategyCatalogRow("S09_crr_dip_buy", ("VALUE_PULLBACK_BUY",), "ranker"),
     StrategyCatalogRow("S06_trend_follow", ("SWING_TREND_FOLLOW",), "engine",
                        grant_trigger_tags=("VOLUME_MONEY_SURGE_DETECTED",)),
     StrategyCatalogRow("S07_gap_fill", ("EVENT_GAP_FILL",), "engine",
