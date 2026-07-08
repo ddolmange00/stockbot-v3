@@ -425,3 +425,87 @@ class TestWriteResultCount:
         assert result.written_symbols == ("R1", "R3")   # 위치 [:2]=(R1,R2) 아님
         data = json.loads(result.path.read_text())
         assert tuple(c["symbol"] for c in data["candidates"]) == result.written_symbols
+
+
+class TestStructuralScenarioAndLadder:
+    """S0D S1/S2/S3: generic 구조 시나리오 탈종속 + 후보 사다리 적재(scanner-side·trade-inert).
+
+    _make_ranked 기본 후보 = allowed_playbooks=[] (playbook 없음·archetype None) → generic 지지-눌림
+    시나리오와 사다리 좌표가 이 경로에서 산출된다. 진입은 여전히 트레이더 몫(격리 유지)."""
+
+    def _ranked_with_supports(self, symbol: str) -> RankedCandidate:
+        import dataclasses
+        # 기본 bar close 75500·atr 1000. 아래에 멀티TF 지지 다수(generic·사다리 원료), 위에 저항(target).
+        base = _make_ranked(symbol, 1)
+        return dataclasses.replace(base, key_levels={
+            "support": 74500.0,
+            "support_zone_lo": 74000.0, "support_zone_hi": 74600.0, "support_zone_count": 2,
+            "weekly_support": 72000.0, "ma_support": 73500.0,
+            "vp_poc": 73000.0, "vp_vah": 73800.0, "vp_val": 72500.0,  # vp_* all-or-nothing 계약
+            "resistance_zone_lo": 76200.0, "resistance_zone_hi": 76900.0, "resistance_zone_count": 3,
+            "prior_high": 77500.0, "limit_up_price": 98000.0,
+        })
+
+    def test_generic_scenario_filled_for_playbookless_candidate(self, tmp_path):
+        ranked = self._ranked_with_supports("005930")
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        assert item.allowed_playbooks == ()            # playbook 없음(진입 격리 대상)
+        assert item.scenario_basis == "structure_generic"
+        assert item.scenario_entry is not None and item.scenario_entry <= 75500.0
+        assert item.scenario_stop is not None and item.scenario_stop < item.scenario_entry
+
+    def test_ladder_legs_equal_trader_place_dynamic_ladder(self, tmp_path):
+        """후보 leg1/leg2 == 트레이더 place_dynamic_ladder(동일 입력·impulse=None) — 이원화 0 증명."""
+        from engine.strategy.level_map import build_structures_below
+        from engine.strategy.trade_plan import place_dynamic_ladder
+
+        ranked = self._ranked_with_supports("005930")
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        assert item.ladder_leg1 is not None and item.ladder_leg2 is not None
+        assert item.ladder_leg1 > item.ladder_leg2  # strict 내림차순(place_dynamic_ladder 불변식)
+        # 동일 입력으로 트레이더 순수함수 직접 호출 → 동일 좌표(anchor = scenario_entry).
+        anchor = item.scenario_entry
+        placement = place_dynamic_ladder(
+            anchor=anchor,
+            structures_below=build_structures_below(item.key_levels, anchor=anchor),
+            atr=1000.0, impulse=None,
+        )
+        assert placement is not None
+        assert item.ladder_leg1 == placement.leg1
+        assert item.ladder_leg2 == placement.leg2
+        assert item.ladder_leg_source == placement.leg2_source
+        # impulse=None → invalidation 없음(사다리 좌표만·honest).
+        assert placement.invalidation_price is None
+
+    def test_generic_scenario_uses_bar_backfilled_levels(self, tmp_path):
+        """기본 _make_ranked: key_levels={support:74500} + bar prior_high 76500 백필. price(close) 75500.
+        price 아래 지지(74500) → generic 진입 앵커 산출·prior_high 76500(백필) 저항 → target·rr 성립.
+        generic 경로가 백필된 레벨까지 정확히 소비함을 실증(멀티TF 병합 SSOT)."""
+        ranked = _make_ranked("005930", 1)  # key_levels={"support": 74500.0}
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        item = parse_candidate_file(json.loads(path.read_text())).candidates[0]
+        assert item.scenario_basis == "structure_generic"
+        assert item.scenario_entry is not None and item.scenario_entry <= 75500.0
+        assert item.scenario_target is not None and item.scenario_target > item.scenario_entry
+
+    def test_ladder_keys_omitted_when_no_structure_below_anchor(self, tmp_path):
+        """anchor(=generic 진입 앵커) 아래 구조 레벨 전무 + impulse None → place_dynamic_ladder None →
+        ladder_* 키 미출현(구파일 byte-동일·honest). vwap 백필/prior_low 를 제거해 anchor 아래 존이 0이
+        되도록 구성."""
+        import dataclasses
+        base = _make_ranked("005930", 1)
+        # 단일 지지(75000)만 price(75500) 아래에 두고, bar 백필 레벨(prior_low/vwap/prior_high)은 전부
+        # price 위로 밀어 below 존이 안 되게 한다 → anchor = 75000(유일 below 존) → structures_below(75000)
+        # = [] → place_dynamic_ladder(impulse None·below 0) None → ladder_* 키 미출현.
+        bar = dataclasses.replace(base.scored.classified.scout.bar,
+                                  prior_low=75600.0, vwap=75700.0, prior_high=76500.0)
+        scout = dataclasses.replace(base.scored.classified.scout, bar=bar)
+        classified = dataclasses.replace(base.scored.classified, scout=scout)
+        scored = dataclasses.replace(base.scored, classified=classified)
+        ranked = dataclasses.replace(base, scored=scored, key_levels={"support": 75000.0})
+        path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)
+        raw = json.loads(path.read_text())["candidates"][0]
+        assert "ladder_leg1" not in raw
+        assert "ladder_leg2" not in raw and "ladder_leg_source" not in raw

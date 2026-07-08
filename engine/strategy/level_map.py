@@ -182,6 +182,32 @@ def build_structures_below(
     return sorted(below, reverse=True)  # 근접부터(내림차순) — place_dynamic_ladder 정렬과 정합
 
 
+def nearest_support_zone_below(
+    kl: KeyLevels, *, price: float, daily_atr: float, params: LevelMapParams | None = None
+) -> tuple[float, float] | None:
+    """price 아래 **최근접** 레벨 존의 (lo, hi)(순수·honest·셋업 독립).
+
+    S0D 구조 시나리오 탈종속(S1)의 generic 지지 SSOT. plain support/resistance(셋업 종속·79% 채움)가
+    아니라 ``build_level_map`` 의 멀티TF confluence 병합(주봉/일봉 구조/거래량 프로파일 VP·매물대·이평/
+    패턴/피보/intraday·97%+ 채움)에서 price 아래 존들 중 상단(hi)이 price 에 가장 가까운 존을 고른다 —
+    되돌림 매수의 '눌림 받을 지지'. 반환 존의 hi = generic 진입 앵커(지지 상단 리테스트)·lo = 스톱 floor
+    (지지 하단·트레이더 pullback zone override 와 동형 의미).
+
+    honest(원칙 A·날조 0): price 비유한/<=0 → None. price 아래 존이 하나도 없음(전량 above/at) → None
+    (지지 부재의 정직 표현 = 호출부는 시나리오 미산출). daily_atr 비유한/<=0 은 build_level_map 이
+    tol 0 으로 흡수(정확 동가만 병합) — 여기선 별도 처리 안 함(단일 병합 SSOT 위임)."""
+    if not _finite_pos(price):
+        return None
+    lmap = build_level_map(kl, price=price, daily_atr=daily_atr, params=params)
+    below = [z for z in lmap.zones if z.side == "below"]
+    if not below:
+        return None
+    # price 에 가장 가까운(hi 최대) 지지 존 = 첫 눌림 지지(리테스트 대상). 동률 hi 는 lo 큰 쪽(더 얕은
+    # 존·보수적 스톱). zones 는 strength 정렬이라 재선별.
+    nearest = max(below, key=lambda z: (z.hi, z.lo))
+    return nearest.lo, nearest.hi
+
+
 def _side(lo: float, hi: float, price: float) -> str:
     """존 전체가 price 아래(below)·위(above)·걸침(at). 판정은 존 전체 기준(straddle = at·level_confluence
     동형). price 비유한/<=0 이면 판정 불가 → 'at'(중립·소비측이 side 로 필터하지 않게 보수)."""

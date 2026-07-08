@@ -60,7 +60,6 @@ def test_build_trade_plan_scanner_path_equals_derive_scenario(playbook, kl, atr)
     assert plan.target == target
     assert plan.rr == rr
     assert plan.basis == basis
-    assert plan.legs is None  # v1 = 단일 진입(사다리는 R3-S2)
 
 
 def test_build_trade_plan_with_paired_levels_equals_derive_scenario():
@@ -88,7 +87,7 @@ def test_build_trade_plan_pullback_zone_override_equals_derive_scenario():
 
 def test_unmapped_playbook_returns_all_none_plan():
     plan = build_trade_plan("NOT_A_PLAYBOOK", _KL_PRESENT, None, 2000.0)
-    assert plan == TradePlan(None, None, None, None, None, None)
+    assert plan == TradePlan(None, None, None, None, None)
 
 
 # ── 트레이더 경로: D0 구조 스톱 우선(prefer_stop_source=True) — 스캐너 값은 불변 ──────────────
@@ -223,3 +222,102 @@ def test_t1_rr_never_exactly_zero_across_sweep():
                            resistance=res)
             plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, atr)
             assert plan.rr != 0.0  # 0.0 절대 불가(None 이거나 >0)
+
+
+# ─────────────────────────── S0D S2/S3: generic 구조 시나리오 탈종속 + override 규칙 ──────────────
+# 레벨 풍부 후보(멀티TF 전 소스). price 는 지지 존들 위에 두어 generic 지지-눌림이 산출되게.
+_KL_RICH = KeyLevels(
+    weekly_support=9000.0, ma_support=9200.0, vp_poc=9100.0, vp_val=8900.0,
+    supply_zone_lo=9300.0, supply_zone_hi=9350.0,
+    support=9400.0, support_zone_lo=9250.0, support_zone_hi=9450.0,
+    resistance=10500.0, resistance_zone_lo=10400.0, resistance_zone_hi=10600.0,
+    prior_high=10800.0, limit_up_price=13000.0,
+)
+
+
+@pytest.mark.parametrize("playbook", _PLAYBOOKS)
+@pytest.mark.parametrize("kl", [_KL_PRESENT, _KL_RICH, _KL_ABSENT],
+                         ids=["present", "rich", "absent"])
+@pytest.mark.parametrize("atr", [2000.0, 100.0, None], ids=["atr2000", "atr100", "no_atr"])
+@pytest.mark.parametrize("price", [None, 10000.0, 0.3], ids=["no_price", "price", "tiny_price"])
+def test_s2_override_playbook_candidates_byte_identical_with_price(playbook, kl, atr, price):
+    """override 규칙 S2 기계증명: **archetype(playbook) 있는 후보**의 scenario_* 전 필드는 price 인자
+    유무·값과 **완전 무관**(byte-identical). price 경로는 archetype None 일 때만 generic 을 태우므로,
+    playbook 후보는 price 를 절대 읽지 않아야 한다 — 진입 R:R 게이트(watcher/shadow/risk)가 소비하는
+    기존 값이 이 변경으로 바뀌면 진입 거동이 바뀐다(불변식 1)."""
+    base = build_trade_plan(playbook, kl, None, atr)                 # price 미지정(구경로)
+    with_price = build_trade_plan(playbook, kl, None, atr, price=price)
+    assert (
+        with_price.entry_anchor,
+        with_price.plan_stop,
+        with_price.target,
+        with_price.rr,
+        with_price.basis,
+    ) == (base.entry_anchor, base.plan_stop, base.target, base.rr, base.basis)
+
+
+def test_s3_generic_fill_for_archetype_none_with_price():
+    """archetype 없는 후보(playbook None)에 price 주면 generic 지지-눌림 시나리오 실값(손계산 일치).
+    entry = price 아래 최근접 지지 존 상단(hi)·stop = 존 하단(lo)-0.4ATR·target = 상위 저항·basis=structure_generic."""
+    # price 10000 아래 지지 존: support_zone [9250, 9450](daily_struct 2.0x2) + support 9400.
+    # ATR 100·tol 50 → 9400/9450/9250 가 하나의 존으로 병합되진 않음(간격>50). 최근접(hi 최대) 존 = 9450.
+    plan = build_trade_plan(None, _KL_RICH, None, 100.0, price=10000.0)
+    assert plan.basis == "structure_generic"
+    assert plan.entry_anchor is not None and plan.entry_anchor <= 10000.0
+    # entry 위 저항(resistance 10500·zone 10400-10600·prior_high 10800)이 있어 target·rr 성립.
+    assert plan.target is not None and plan.target > plan.entry_anchor
+    assert plan.plan_stop is not None and plan.plan_stop < plan.entry_anchor
+    assert plan.rr is not None and plan.rr > 0.0
+
+
+def test_s3_generic_none_without_price():
+    """price 미지정(구 소비자 전부) → archetype 없는 후보는 전 시나리오 None(byte-identical 구거동)."""
+    assert build_trade_plan(None, _KL_RICH, None, 100.0) == TradePlan(None, None, None, None, None)
+    assert build_trade_plan("NOT_A_PLAYBOOK", _KL_RICH, None, 100.0) == TradePlan(
+        None, None, None, None, None
+    )
+
+
+def test_s3_generic_honest_none_when_no_support_below_price():
+    """degenerate: price 아래 지지 존 전무 → generic None + basis 미표기(honest·날조 0)."""
+    # 모든 레벨이 price 위(price 8000, 지지들 9000+) → price 아래 존 0.
+    plan = build_trade_plan(None, _KL_RICH, None, 100.0, price=8000.0)
+    assert plan == TradePlan(None, None, None, None, None)
+    assert plan.basis is None
+
+
+def test_s3_generic_none_when_no_levels_at_all():
+    """레벨 전무 후보 + price → 지지 존 0 → generic None(honest)."""
+    assert build_trade_plan(None, KeyLevels(), None, 100.0, price=10000.0) == TradePlan(
+        None, None, None, None, None
+    )
+
+
+def test_s3_generic_equals_nearest_support_zone_hi():
+    """generic 진입 앵커 == nearest_support_zone_below(SSOT) 의 hi(round nearest). 이원화 0 증명."""
+    from engine.shared.utils.kr_tick import round_to_kr_tick
+    from engine.strategy.level_map import nearest_support_zone_below
+
+    zone = nearest_support_zone_below(_KL_RICH, price=10000.0, daily_atr=100.0)
+    assert zone is not None
+    _lo, hi = zone
+    plan = build_trade_plan(None, _KL_RICH, None, 100.0, price=10000.0)
+    assert plan.entry_anchor == float(round_to_kr_tick(hi, "nearest"))
+
+
+def test_s3_generic_shares_finish_plan_stop_formula():
+    """generic 경로 stop = _finish_plan(setup 경로와 동일 산식): floor - 0.4ATR, round-down, min-floor.
+    nearest 지지 존(SSOT)을 직접 뽑아 손계산으로 대조(이원화 방지·동일 산식 실증)."""
+    from engine.strategy.level_map import nearest_support_zone_below
+
+    zone = nearest_support_zone_below(_KL_RICH, price=10000.0, daily_atr=100.0)
+    assert zone is not None   # nearest 지지 존 = (9400, 9450) — hi 최대 존
+    plan = build_trade_plan(None, _KL_RICH, None, 100.0, price=10000.0)
+    entry = plan.entry_anchor
+    assert entry is not None
+    # floor(=존 lo 9400) - 0.4*ATR = 9360. min-floor(entry 9450 - 1.0*100 = 9350) < 9360 이므로
+    # raw_stop 9360 > min_floor 9350 → min-floor 로 클램프 = 9350(더 깊은 쪽·과타이트 방지).
+    from engine.strategy.trade_plan import _K_STOP_MIN_ATR
+    assert plan.plan_stop is not None
+    assert plan.plan_stop == entry - _K_STOP_MIN_ATR * 100.0  # min-floor 발동 = entry - 1.0*ATR
+    assert plan.plan_stop < entry
