@@ -19,7 +19,11 @@ time-stop bars_held**(ba50531 — AB-0003 time-stop 축 해소[sector cap·쿨�
 ⑥**live NEWS_INVALIDATION**(48f003f — M-6 판정기 재사용 SSOT·중복 DART 폴 0). pytest 6717→**6820**(+103)·ruff
 clean 유지·병합 게이트가 교차 스큐 1건(③-a×time-stop 테스트) 적발·수정. 검수 잔여 전건 = plan §5.5 귀속
 (공지-only 0·AB-0003 과장 정정 포함). ⑦**live 피라미딩 ADD ✅**(85c2fe3+014fe7d — 편차 승인[paper view 구조 제약 실증→shadow 동형 관측가 grow]·검수 S2 이중매수 창 적발→durable 멱등 마커+boot 5분기 수정·live 배선 3종 완주 = pytest **6843**). ⑧**사다리+동적배치 live**(65e0751+d7d058d — QUEUE 진입 개통·arm×leg2 disarm 양측·MAJOR 1 수정) ⑨**②-s2 dual-run**(08416e9 — 재구성 divergence 측정·컷오버는 실측 게이트) ⑩**공존 live A+B = §10 파리티 게이트 완주**(재키잉 33d265f+개방 ec1d70a — MAJOR 4 적발·수정·재검 CLOSED[크래시윈도우 스톱상실·크로스페이즈 직렬화·escalation 유실·base_gross 이중계상]·직렬화=귀속 결정론). pytest **9074**·검수 11기(FIX 사이클 4). **잔여**: MODE=paper 명칭 소슬라이스·②-s2 컷오버(divergence 실측)·pyramid×ladder R회계(owner 갈림)·T-4(owner)·점화 attended=공존 크래시윈도우 셰이크아웃. 봇 재기동 완료
-= 신 코드 장전 반영. **다음**: ①오늘 장 shadow 첫 실측(동적 사다리 placement·공존·time-stop·뉴스청산 발화
+= 신 코드 장전 반영. ─────────────────────────────────────────
+**[2026-07-08 오후 대시보드 문답 → 구조 시나리오 + 하락장 저점매수 (attended)]**
+owner 대시보드 관찰 2지적: ①빈칸=설계부족(모든 후보 계획 필요) ②하락장 저점매수 왜 0. **진단**: 대시보드 fabrication 0(전부 read-through)·빈칸=`build_trade_plan` playbook 종속(누락 아님)·저점매수 **원천차단 아님·coverage 공백**(dip-buy 엔진 3종 전부 close>MA200 우상향 필수→하락장 SWING_PULLBACK_BUY 0). **②+③ 구조 시나리오**(739d304·검수 MERGE-OK): 레벨맵 generic 지지-눌림(archetype None만·playbook 있으면 byte-identical·243케이스 airtight)·nearest_support_zone_below(셋업독립 원료 vp/weekly/ma/supply 병합)·ladder_leg 후보적재(트레이더 동일 순수함수)·진입격리 이중게이트 → **모든 후보에 1/2차·손절·타깃 표시(참고)·봇은 그것만으론 진입 안함**. **CRR 저점매수 셋업**(13d6f50·검수 MERGE-OK): 조사 양트랙(순수 oversold net-negative·Choe-Kho-Stulz KR 반증 / 투매소진+반전확인+질필터 결합만 조건부 net-positive) → DOWNTREND에 MA200 대신 CRR (하드④volume reclaim 종가·⑤질필터 AND ranker cross-vote S08동형=falling-knife 방어선·soft①②③ env prior≥2) → VALUE_PULLBACK_BUY 신규 playbook. knife 우회 0 재현 확인·oversold.py 무접촉. pytest 9328→**9343**·ruff clean·봇 재기동(playbook 10개·에러 0). **shadow 관측 = CRR이 순진한 저점매수와 실제 다른지(cohort net-R 반증)**. owner 재지적: shadow-iteration 단계선 live-자본 게이트로 매 결정 hedge 금지(memory feedback-two-trading-modes 4항).
+─────────────────────────────────────────
+**다음**: ①오늘 장 shadow 첫 실측(동적 사다리 placement·공존·time-stop·뉴스청산 발화
 관측) ②사다리/동적배치 live 배선(파리티 갭) ③②-s2 ④cohort 표본→R4 실폐합.
 ─────────────────────────────────────────
 **[직전: 2026-07-07 /loop S0D 동적 트레이딩 재설계 — P0~P2 완료·P3 대부분·P4 진행 (Fable 지휘·Opus 구현/검수 위임)]**
