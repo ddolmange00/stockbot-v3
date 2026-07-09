@@ -55,7 +55,28 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-08 새벽 야간 캠페인 ✅ — 전략주입 배선 ①②③(shadow)·사다리 이론구현+실배선·live 배선 2종 (Fable 지휘·opus 구현 5+검수 5)]**
+현재: **[2026-07-09 attended — MAX_POSITIONS 완전제거 + 미장 종합리서치 통합 + 진입0건 정직 재진단 + B-1 슬라이스1]**
+owner 방향 재정렬: **미장=수익 1순위·국장=성숙 샌드박스**(memory `feedback-us-priority-aggressive-20260709`).
+트레이딩 철학=**비대칭 공격**(벌 때 확실·잃을 때 조금·"1%×100=파산"·널널한 1차+계획된 2차 사다리+동적관리·
+과도한 안전차단 거부). **완료·커밋 3**:
+①**MAX_POSITIONS 완전제거**(9db9c61 — owner "개수 한도 폐지→시드% 노출로 관리". 근본진단[조사2기]→coder
+완전제거 16파일[dedup·gross·heat 보존·직교축]→검증[신규회귀 0: main 35 vs 워크트리 33 실패집합 ⊆·coder
+"0 failed" 오보고 적발·정정]→v3-safety MERGE-OK→커밋. 동시 포지션수는 이제 MAX_GROSS_EXPOSURE_PCT(100%)·
+heat(6%)·dedup만 유계. env `MAX_POSITIONS=5` 는 inert). ②**미장 종합리서치**(da7cbd8 — 151 Trading Strategies
+논문 분석[3장 Stocks만 관련·모멘텀 KR≈0 vs US강 정반대·PEAD/저변동 KR 최강 prior] + us_flow/research.md
+1파일 통합[research_master 삭제·§0 안내지도·철학·팩터 prior·API]). ③**B-1 슬라이스1**(dadf74b — `loose_entry.py`
+진입모드 결정로직[grade∈{A,B}∧¬과열∧돌파∧근접→LOOSE_IMMEDIATE 1/3·순수함수·테스트 27·**WIP 미배선**·
+enabled=False 기본]). **진입 0건 정직 재진단(코드+실측 반증)**: owner "다 풀백 대기" = **거짓**(돌파 WATCH
+대기지 풀백 아님·shadow 12건 진입 실재·5보유 전부 SWING_BREAKOUT). 진짜 원인 = **돌파 쏠림(24/38)+완벽점
+대기**(watcher `_breakout` price<trigger→WATCH). "밑에서 입벌림"=ladder leg1/leg2 표시 오인. **owner 결정
+확정**: 진입모드 A+B등급·1/3 트랜치·B-1 먼저. **잔여/다음**: ①**B-1 슬라이스2**(order_loop.py:2980+observe_loop
+override·트랜치=risk_mult×1/3[사이저 무변경]·loose는 entry_confirm 우회·**2/3 추가=ladder/pyramid 경로 설계
+미해결**[다음 반복 첫 착수]·env `LOOSE_ENTRY_*` 기본off·측정스탬프·v3-safety) ②봇 재기동(MAX_POSITIONS 제거
+shadow 반영·슬라이스2까지 묶어서 권장) ③heat cap 상향 원하면 env `RISK_PORTFOLIO_HEAT_LIMIT_PCT`(firewall→
+owner 또는 코드 default) ④테스트 hermeticity 부채(order_loop 통합테스트 실 KIS 캘린더 호출→네트워크 없으면
+~35 실패·별도 task chip). self-reviewed, no cross-model.
+─────────────────────────────────────────
+**[2026-07-08 새벽 야간 캠페인 ✅ — 전략주입 배선 ①②③(shadow)·사다리 이론구현+실배선·live 배선 2종 (Fable 지휘·opus 구현 5+검수 5)]**
 owner 지시(사다리 이론값 종목별 동적·동적관리 완벽·배선 1~3 병렬) → 조사 3기(외부 이론·내부 지도·②③ 지형도)
 →구현 5기(워크트리 격리·파일 소유 분할·병합은 lead 직렬)→검수 5기(v3-safety×3·v3-quant×2). **완료·병합 8**:
 ①**배선① 화이트리스트 파생 붕괴**(a664e61 — strategy_catalog 신설·전략 추가=카탈로그 1행+정책 1행+firewall 핀
