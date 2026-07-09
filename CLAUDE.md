@@ -64,7 +64,9 @@ multiday 거동보존·AND 결합법칙 byte-equivalent). 둘 다 import 상수�
 trade-inert·사문아님[limit 버킷 상호배타라 실재 후보군 추가 포착]). 검증 9386 passed·ruff clean. self-reviewed, no cross-model.
 **③flow-upgrades 브랜치 최종 스캔**: 완성 검색식 3종(SWING_QUALITY·MEGA_MULTIDAY·SEPA/trend_template) **전부 main 이식 완료**.
 미완성 3종(LIMIT_UP_IMMINENT·DAY_SCALP·THEME_LEADER)=브랜치서도 under-constrained/intraday-gated/blocked → 별도 설계 트랙.
-브랜치 삭제 시 유실될 유일 살릴값=`screener_design.md`(미완성 3종 설계 명세). **처리 방식 owner 확인 대기**(비가역).
+**처리 완료**(owner 승인 "설계문서 이식 후 삭제"): `screener_design.md`→`flow/01_discovery/screener_design.md` verbatim 이식
+(아카이브 헤더+경로 stale 경고 — 브랜치 pipeline/screener_runner.py 서술은 main engine/ranking과 불일치 명시)·**feat/flow-upgrades
+브랜치 삭제**. 브랜치 72→4(preserve×2·wip-botched만 잔존·재구현 참조 종료).
 **잔여위험**: S3(세 cohort 포함관계 → 엄격 매칭 후보 3태그 동시부착 → forward edge 해석 시 완화 순효과는 disjoint 분해
 필요·family 승격 시 이중계상 위험. 현재 family={}라 무해 → shadow 관측/승격 트랙 귀속).
 **다음**: ①shadow 관측(SEPA_STAGE2·MEGA_MULTIDAY·변종 cohort forward edge·프리마켓-데일리 모집단·disjoint 분해)
