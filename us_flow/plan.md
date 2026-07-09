@@ -2,7 +2,7 @@
 
 > 상위 골격 = `flow/system_flow_map.md §9`(확정 사실·아키텍처 결정·postmortem 함정). 근거 =
 > `us_flow/research.md`. 이 문서 = stage 구성·계약·구현 순서의 SSOT. 상태: **설계 단계**(코드 0 —
-> 전 항목 ◻). 착수 게이트 = KR R5(브로커 어댑터)·R6(market 정화) + probe ①~⑤(research §4).
+> 전 항목 ◻). 착수 게이트 = KR R5(브로커 어댑터)·R6(market 정화) + probe ①~⑤(research §13).
 
 ---
 
@@ -55,7 +55,7 @@ pin 동커밋) — V2 코드 직이식 금지, 신호 정의만 승계해 resear
 
 | # | 슬라이스 | 내용 | 게이트 |
 |---|---|---|---|
-| U0 | probe 5건 | research §4 ①~⑤ 실측(모의계좌·transport 계측·Alpaca 가입) | 없음(read-only+모의) |
+| U0 | probe 5건 | research §13 ①~⑤ 실측(모의계좌·transport 계측·Alpaca 가입) | 없음(read-only+모의) |
 | U1 | 커널 수입 | KR R6(market 정화) 산출물 위에 us_engine 골격·us_shared 파티션·boot guard | R6 완료 |
 | U2 | 데이터/캘린더 | KIS 해외 read-only(V2_1 kis_readonly 참고)·NYSE 캘린더(V2 REUSE)·세션 phase | U0-③⑤ |
 | U3 | 스캐너 v1 | 유니버스(KIS 조건검색/순위 축)→gate→scout→후보 쓰기(us_shared/candidates) | U2 |
