@@ -55,7 +55,33 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-09 attended — MAX_POSITIONS 완전제거 + 미장 종합리서치 통합 + 진입0건 정직 재진단 + B-1 슬라이스1]**
+현재: **[2026-07-09 attended #2 — Grok 교차검수 채널 + 브랜치 대청소(72→5) + hermetic 부채 해소 + flow-upgrades 재구현 슬라이스1(SWING_QUALITY 검색식)]**
+①**Grok 모델-독립 교차검수 채널 편입**(3e7a235 — `invoke-grok` 스킬·`grok-4.5` 실측 가동[v0.2.93·auth·free
+liveness]. Codex 폐기 후 빈 모델-독립 교차를 메움·**고위험만 예약 소환**[order-path·risk·kill_switch·라이브
+점화]·일상은 자체 스택 단독[쿼터 절약]. Grok 실소환만 `+ cross-model (grok-4.5)` 표기. 지침=`internal_review.md`
+상단배너+§8·CLAUDE.md Codex블록. memory `reference-grok-cross-model-channel-20260709`. ⛔Codex 규율 불변).
+②**브랜치/워크트리 대청소**(72→5 브랜치·워크트리 35 제거[.claude/worktrees 32+bold-khorana+외부 2]. 병합
+완료 67개 `-d` 삭제[병합확인·유실 0]. 보존 4=preserve×2·wip-botched·flow-upgrades[재구현 참조]).
+③**hermetic 부채 해소**(2d76e69 — bold-khorana uncommitted conftest fixture 차용: order-loop 통합테스트 KIS
+캘린더 네트워크 chokepoint(_fetch_window) 차단·프로덕션 honest-None byte-identical·프로덕션 코드 무접촉. STATUS
+잔여 "hermeticity 부채" 종료. 네트워크 없으면 ~35 실패하던 것 해소).
+④**flow-upgrades 차용가치 조사**(researcher 2기): **통짜병합 불가**(main scanner→engine 이관 499커밋 전진). 살릴값=
+검색식레이어 ①MEGA_MULTIDAY·②SWING_QUALITY(MISSING·HIGH)·③Minervini SEPA(PARTIAL·MED). ⑤ScenarioObject
+(superseded)·⑥폴더재구성(obsolete)·⑦SSOT유틸(위치obsolete)=폐기/별도트랙. **owner 결정=재구현**(국장 수익=밤낮
+돈벌기·국장 완성이 미장 완성도로 이식).
+⑤**검색식 레이어 슬라이스1 = SWING_QUALITY**(2b2140a — `engine/ranking/screeners.py` 순수판정+`_SCREENERS`
+레지스트리[새 검색식=1행]·candidate_ranker `_build_ranked` 배선 1줄·signal_unit_registry PER_STOCK 등록. 6 이진태그
+AND[STOCK_TREND_UPTREND∧LEVEL_CONFLUENCE_*∧VOLUME_DRYUP∧FUND_QUALITY_STRONG∧REVERSAL_CONFIRMED∧RS_LEADER]→
+SCREENER_SWING_QUALITY cohort[family={}·측정축·랭킹/진입 무영향]. import 3·리터럴 3[drift-guard producer 소스 read].
+v3-quant 적대검수 계약5항 유지[measure-then-weight·look-ahead-safe·PER_STOCK무결성·배선위치·family disjoint]·
+S0~2 결함0·S3 1건[STOCK_TREND 가드 로컬약함] 즉시견고화. pytest 9339→9351·ruff clean. self-reviewed, no cross-model).
+**다음**: ①**슬라이스2=trend_template 풀 SEPA 7기준**(TREND_TEMPLATE_PASS 생산·데이터 요건 MA50/150/200·52주
+고저·main은 coarse 2-MA trend_state만 = engine/signals/specialists/trend_state.py·브랜치 trend_template.py 165줄 참조)
+②**슬라이스3=MEGA_MULTIDAY**(②의존·기존 태그 AND/OR 조합·상방여유 LIMIT_UP_FAR/MID·천장 OVERHEAD_CLEAR/LIGHT)
+③shadow 관측=SCREENER_SWING_QUALITY forward edge(cohort net-R·표본 후) ④flow-upgrades 브랜치=슬라이스 완주 후
+처리 ⑤(기존 잔여) B-1 슬라이스2[order_loop observe override·2/3 ladder 경로]·②-s2 컷오버·heat cap·테스트 hermeticity(✅③으로 해소).
+─────────────────────────────────────────
+**[2026-07-09 attended — MAX_POSITIONS 완전제거 + 미장 종합리서치 통합 + 진입0건 정직 재진단 + B-1 슬라이스1]**
 owner 방향 재정렬: **미장=수익 1순위·국장=성숙 샌드박스**(memory `feedback-us-priority-aggressive-20260709`).
 트레이딩 철학=**비대칭 공격**(벌 때 확실·잃을 때 조금·"1%×100=파산"·널널한 1차+계획된 2차 사다리+동적관리·
 과도한 안전차단 거부). **완료·커밋 3**:
