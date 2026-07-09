@@ -8,6 +8,19 @@
 > 서술은 **무효** — 단, Codex 재도입 가능성 대비 **본문은 보존**(복구 시 이 banner 제거 + 각 §의 Codex 문구 부활).
 > 핵심은 §0·§2·§4·§7(자체 스택)이며 그대로 유효.
 
+> ✅ **GROK = 유일한 실작동 모델-독립 교차 채널 (대표님 승인 2026-07-09 · 실측 가동)**: Codex 폐기 이후
+> 비어 있던 **모델-독립 교차**(비-Claude 계열 frontier)를 **Grok CLI(`grok-4.5`)가 메운다**. 실측:
+> `~/.grok/bin/grok` v0.2.93 · 래퍼 `~/.claude/skills/invoke-grok/scripts/run.sh` · `auth.json` 로그인 ·
+> `free` liveness end-to-end 통과(2026-07-09). 호출 = `invoke-grok` 스킬 = `run.sh review --cwd "$(pwd)" -- "…"`.
+> **운용 = 고위험 예약 (비용 우선 — Codex 폐기 이유가 비용이었던 것과 동일 논리·[[feedback-deep-review-scale-20260703]])**:
+> ①**order-path·risk·kill_switch·라이브 점화 직전**만 Grok 교차를 가산(강도 최상 검수에만). ②일상·scanner-side
+> 검수는 **자체 스택 단독** 유지(Grok 미소환). ③Grok 출력 = **candidate**(맹신 금지·원칙 A/E) — 인용 `file:line`을
+> 메인이 직접 재확인 후에만 채택, 라벨 아닌 근거를 읽는다. ④Grok은 자체 스택의 **대체가 아니라 가산**(자체 스택은
+> 항상 선행). **정직 표기 갱신(조건부)**: Grok을 실제 소환·교차한 검수만 verdict를 `self-reviewed **+ cross-model
+> (grok-4.5)**`로 표기, 소환 안 한 검수는 종전대로 `self-reviewed, no cross-model` 유지(소환 안 했는데 cross-model
+> 표기 = 거짓 통과·금지). ⚠️ ⛔Codex 규율(§ Codex 문구·`mcp__codex__*` 금지)은 그대로 — Grok은 Codex의 *부활*이
+> 아니라 별개 채널이다. 쿼터/비용은 Grok 계정 소관(Claude 토큰 무관). 상세 티어 배선 = 아래 §8.
+
 > 대표님 지시(2026-06-09): Codex/GPT Pro 쿼터에 막히지 않는 자체 감사 시스템 구축.
 > **정직성 선언(원칙 0/A)**: "Codex 이상 능력의 Claude 내부 에이전트"는 만들 수 없다 — 같은 모델계열은
 > 내 맹점을 공유하고(독립성 부재), 로컬 7B는 능력이 낮다. 이 문서는 *대체*가 아니라 **각 티어가 실제로
@@ -84,4 +97,32 @@ CLAIM: <검증할 구체 주장 1개>. True?
 
 ### GitHub 검색 후속 (2026-06-10) — 요지만 (원문= docs/rules_archive_codex.md)
 
-분야 수렴: 좋은 리뷰 하니스 = ①다른 모델 계열 다수 독립 리뷰 ②적대 교차검증 ③코드 대조 검증. deep-review 설계(find→refute+verify)가 검증됐고, 빠진 하나 = 다른 모델 계열(⛔Codex 중단으로 현재 부재 — 정직 표기 대상). **채택(적용됨)**: blind 렌즈(intent 노트 없이 raw 코드만 받는 리뷰어·anchoring 차단, deep-review.js). gemini 무료 티어 실측 = context-blind 오탐 노이즈·실가치 낮음(원문 참조).
+분야 수렴: 좋은 리뷰 하니스 = ①다른 모델 계열 다수 독립 리뷰 ②적대 교차검증 ③코드 대조 검증. deep-review 설계(find→refute+verify)가 검증됐고, 빠진 하나 = 다른 모델 계열(⛔Codex 중단으로 부재했으나 **2026-07-09 Grok(`grok-4.5`)로 해소 — §8**; 단 고위험 검수에만 예약 소환이라, 미소환 검수는 여전히 정직 표기 대상). **채택(적용됨)**: blind 렌즈(intent 노트 없이 raw 코드만 받는 리뷰어·anchoring 차단, deep-review.js). gemini 무료 티어 실측 = context-blind 오탐 노이즈·실가치 낮음(원문 참조).
+
+## 8. Grok 모델-독립 교차 채널 (대표님 승인 2026-07-09 · 상단 ✅ 배너의 상세 배선)
+
+> 배경: Codex 폐기([[feedback-no-codex-20260628]]) 이후 자체 스택(§4·§7)은 *맥락-독립*이되 *모델-독립 아님*(맹점 공유)이라
+> verdict마다 `no cross-model` 잔여위험을 달아왔다. **Grok CLI(비-Claude 계열 frontier)가 그 유일한 실작동 모델-독립
+> 교차를 제공**한다(실측 가동 = 상단 ✅ 배너).
+
+**채널 실측(2026-07-09):** 바이너리 `~/.grok/bin/grok` v0.2.93 stable · 래퍼 `~/.claude/skills/invoke-grok/scripts/run.sh`
+(모드 `review`/`research`/`github`/`free`) · 인증 `~/.grok/auth.json` 로그인 상태 · `free` liveness end-to-end 통과(model=`grok-4.5`).
+호출 = `invoke-grok` 스킬(SKILL.md) 또는 직접:
+```
+~/.claude/skills/invoke-grok/scripts/run.sh review --cwd "$(pwd)" -- \
+  "적대적 코드 리뷰. 범위: <file:line>. 수정 금지(read-only). Findings에 file:line + concrete repro."
+```
+
+**운용 규율 (비용 우선 예약 — [[feedback-deep-review-scale-20260703]]과 동일 논리):**
+1. **고위험만 예약 소환**: order-path(`v3_trader/{risk,runtime,execution,entry,position}`)·risk·kill_switch·**라이브 점화
+   직전**에만 Grok 교차를 가산. 일상·scanner-side 검수는 자체 스택 단독(Grok 미소환·쿼터 절약).
+2. **자체 스택 선행·가산 위치**: 순서 = 규율 + deep-review + narrow-verifier + pytest/ruff/grep **먼저** → confirmed
+   findings·핵심 불변식만 Grok에 교차(대체 아님). §3 order-path 행의 (구)`/codex-safety`+`/gemini-review` 자리를 Grok이 승계.
+3. **맹신 금지(원칙 A/E)**: Grok 출력 = candidate. 라벨 아닌 근거를 읽고, 인용 `file:line`을 메인이 직접 재확인 후에만 채택.
+   Grok은 `--yolo`로 자기 도구(shell/web/files)를 돌리므로 review 모드에서 파일 수정 흔적이 있으면 diff 재검(비정상).
+4. **정직 표기(조건부)**: Grok을 실제 소환·교차한 검수만 `self-reviewed + cross-model (grok-4.5)`. 미소환은 종전
+   `self-reviewed, no cross-model` 유지 — **소환 안 했는데 cross-model 표기 = 거짓 통과·금지.**
+5. **Codex 규율 불변**: ⛔`mcp__codex__*`·`/codex-*` 금지는 그대로. Grok은 Codex 부활이 아니라 별개 채널. 쿼터/비용은
+   Grok 계정 소관(Claude 토큰 무관) → 남발 금지·고위험 예약.
+
+**실측 근거 memory = `reference-grok-cross-model-channel-20260709`.**
