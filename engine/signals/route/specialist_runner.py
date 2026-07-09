@@ -51,6 +51,7 @@ from engine.signals.specialists.adapters import (
     symmetrical_triangle_engine,
     tail_reversion_engine,
     trend_state_engine,
+    trend_template_engine,
     triple_bottom_engine,
     ttm_squeeze_engine,
     vcp_engine,
@@ -216,6 +217,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "close_strength_engine": _close_strength_engine,
     # Daily-structure archetype detectors (A-0) — family_scores 비움, vote/level/playbook만.
     "trend_state_engine": trend_state_engine,  # S1: per-stock 추세 cohort 분류축(always-tag)
+    "trend_template_engine": trend_template_engine,  # S1+: SEPA 7기준 추세 성숙도 cohort(always-tag)
     "reversal_confirmation_engine": reversal_confirmation_engine,  # S4: falling-knife cohort(always-tag)
     "overhead_supply_engine": overhead_supply_engine,  # 매물대(VAP 천장) CONTEXT 측정축(always-tag)
     "limit_up_engine": limit_up_engine,  # 상한가 거리(±30% 하드 천장) CONTEXT 측정축(always-tag)

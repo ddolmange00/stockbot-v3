@@ -23,7 +23,7 @@ from engine.signals.route.specialist_runner import _ENGINES
 # The exact legacy lists route() used to return (behavior-invariance pins).
 _EXPECTED_ALWAYS = ["liquidity_engine", "regime_engine", "close_strength_engine"]
 _EXPECTED_DAILY = [
-    "trend_state_engine", "reversal_confirmation_engine", "overhead_supply_engine",
+    "trend_state_engine", "trend_template_engine", "reversal_confirmation_engine", "overhead_supply_engine",
     "limit_up_engine",
     "weekly_levels_engine", "ma_levels_engine", "fibonacci_levels_engine",
     "vcp_engine", "cup_handle_engine",

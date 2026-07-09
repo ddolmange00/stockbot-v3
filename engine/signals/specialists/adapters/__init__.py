@@ -43,6 +43,7 @@ from engine.signals.specialists.adapters.cohort import (
     overhead_supply_engine,
     reversal_confirmation_engine,
     trend_state_engine,
+    trend_template_engine,
     weekly_levels_engine,
 )
 from engine.signals.specialists.adapters.reversion import (
@@ -87,6 +88,7 @@ __all__ = [
     "symmetrical_triangle_engine",
     "tail_reversion_engine",
     "trend_state_engine",
+    "trend_template_engine",
     "triple_bottom_engine",
     "ttm_squeeze_engine",
     "vcp_engine",

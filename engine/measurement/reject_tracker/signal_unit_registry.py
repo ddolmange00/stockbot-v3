@@ -26,6 +26,11 @@ DEFERRED (still not registered): the NON-``_DETECTED`` specialist signals — An
 (``STOCK_TREND_*``), reversal-candle (``REVERSAL_CANDLE_CONFIRMED`` …) — heterogeneous semantics (level /
 state / confirmation, not a single "detected" rule), so each needs per-tag verbatim handling. They are
 measurable now by passing them to ``measure_tag_edges`` explicitly; registration is a follow-up.
+
+EXCEPTION (2026-07-09): a state/grade family that DOES expose an importable tag constant can register
+now via the import path — see ``trend_template`` (PASS/NEAR/FAIL, ``TREND_TEMPLATE_TAGS``), drift-guarded
+by the import itself (원칙 A), not a source re-parse. The DEFERRED note above still holds for the tags
+that have NO importable constant (``STOCK_TREND_*``, ``REVERSAL_CANDLE_CONFIRMED`` …).
 """
 from __future__ import annotations
 
@@ -71,6 +76,7 @@ from engine.signals.enrich.momentum import (
 from engine.signals.enrich.news import TAG_NEWS_VELOCITY
 from engine.signals.specialists.limit_up import LIMIT_UP_TAGS
 from engine.signals.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
+from engine.signals.specialists.trend_template import TREND_TEMPLATE_TAGS
 
 # Family groupings (for the edge table). NOTE: this is the producing DOMAIN, NOT a bullish/bearish verdict
 # — direction is NOT pre-judged here (that is the very "plausible score" anti-pattern the edge table
@@ -135,6 +141,9 @@ _FAMILY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("overhead_supply", OVERHEAD_SUPPLY_TAGS),
     # 상한가 거리(±30% 하드 천장 NEAR/MID/FAR): 동형 import 상수 PER_STOCK 측정 패밀리.
     ("limit_up", LIMIT_UP_TAGS),
+    # Minervini Trend Template(SEPA 7기준 PASS/NEAR/FAIL): trend_state 상위집합 daily-structure cohort 축.
+    # import 가능 상수(trend_template.TREND_TEMPLATE_TAGS)로 등록 → drift-guard를 import로 충족(원칙 A).
+    ("trend_template", TREND_TEMPLATE_TAGS),
     # A-발굴 명명 검색식 cohort(SCREENER_*): 기존 이진 태그 AND/OR 조합의 종목별 매칭 태그라 PER_STOCK.
     # import 가능 상수(screeners.SCREENER_TAGS)로 등록 → drift-guard를 가드 아닌 import로 충족(원칙 A).
     ("screener", SCREENER_TAGS),

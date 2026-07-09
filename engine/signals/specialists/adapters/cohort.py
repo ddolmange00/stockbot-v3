@@ -33,6 +33,7 @@ from engine.signals.specialists.reversal_confirmation import (
     compute_reversal_signal,
 )
 from engine.signals.specialists.trend_state import TrendState, compute_trend_state
+from engine.signals.specialists.trend_template import compute_trend_template
 from engine.signals.specialists.weekly_levels import (
     WEEKLY_LEVEL_ABSENT,
     WEEKLY_LEVEL_PRESENT,
@@ -74,6 +75,32 @@ def trend_state_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         risk_flags=[],
         allowed_playbooks=[],
         raw_factors={"trend_state_ord": _TREND_ORDINAL[result.state]},
+    )
+
+
+def trend_template_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """Minervini Trend Template(SEPA 7기준) 추세 성숙도 태그 — DAILY_STRUCTURE cohort 분류축.
+
+    trend_state_engine 동형 always-tag: history 있으면 TREND_TEMPLATE_PASS/NEAR/FAIL 중 하나를 항상
+    emit(가격/MA/52주 구조 7기준 등급 — RS #8은 별도 rs_rating 엔진 축, 여기서 중복 산출 안 함). 랭킹·
+    activation·진입 무영향(family={}·key_levels={}·playbook 없음) — trend_state(2-MA 3-state)의 상위집합
+    으로, "추세 성숙도 x archetype"의 forward edge를 측정하는 cohort 그룹핑용(measure-first, 원칙 G).
+    RS_LEADER 태그와 screener 레이어에서 AND 조합하면 완전 SEPA 8기준. 부재/불충분/손상 → NOT_EVALUATED.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("trend_template_engine", "TREND_TEMPLATE", "NO_DAILY_HISTORY")
+    result = compute_trend_template(hist)
+    if result is None:
+        return _not_evaluated("trend_template_engine", "TREND_TEMPLATE", "UNUSABLE_DAILY_HISTORY")
+    return SpecialistVote(
+        engine_name="trend_template_engine",
+        family_scores={},
+        votes=[result.tag],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
     )
 
 

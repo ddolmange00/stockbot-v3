@@ -603,6 +603,36 @@ def test_trend_state_always_emits_a_state_tag():
 
 
 # --------------------------------------------------------------------------- #
+# trend_template_engine (S1+) — SEPA 7기준 추세 성숙도 cohort 분류축(always-tag)
+# --------------------------------------------------------------------------- #
+
+def test_trend_template_no_history_not_evaluated():
+    vote = adapters.trend_template_engine(_classified(None))
+    assert vote.votes == ["TREND_TEMPLATE_NOT_EVALUATED:NO_DAILY_HISTORY"]
+    assert vote.family_scores == {}
+
+
+def test_trend_template_short_history_not_evaluated():
+    vote = adapters.trend_template_engine(_classified(_short_history()))
+    assert vote.votes == ["TREND_TEMPLATE_NOT_EVALUATED:UNUSABLE_DAILY_HISTORY"]
+
+
+def test_trend_template_pass_tag_clean_uptrend():
+    vote = adapters.trend_template_engine(_classified(_trend_history(100.0, 300.0)))
+    assert vote.votes == ["TREND_TEMPLATE_PASS"]
+    # cohort 분류축 뿐 — 랭킹/진입 무영향(family={}·key_levels={}·playbook 없음)
+    assert vote.family_scores == {} and vote.key_levels == {}
+    assert vote.allowed_playbooks == [] and vote.activation_conditions == []
+    # 소비자 없는 raw 미주입(trend_state_ord 같은 것 없음 — dangling scaffolding 회피)
+    assert vote.raw_factors == {}
+
+
+def test_trend_template_fail_tag_downtrend():
+    vote = adapters.trend_template_engine(_classified(_trend_history(300.0, 100.0)))
+    assert vote.votes == ["TREND_TEMPLATE_FAIL"]
+
+
+# --------------------------------------------------------------------------- #
 # reversal_confirmation_engine (S4) — always-tag falling-knife cohort 분류축
 # --------------------------------------------------------------------------- #
 
