@@ -29,6 +29,7 @@ measurable now by passing them to ``measure_tag_edges`` explicitly; registration
 """
 from __future__ import annotations
 
+from engine.ranking.screeners import SCREENER_TAGS
 from engine.signals.enrich.flow import (
     TAG_CREDIT_BALANCE_DROP,
     TAG_FOREIGN_BROKER_NET_BUY,
@@ -134,6 +135,9 @@ _FAMILY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("overhead_supply", OVERHEAD_SUPPLY_TAGS),
     # 상한가 거리(±30% 하드 천장 NEAR/MID/FAR): 동형 import 상수 PER_STOCK 측정 패밀리.
     ("limit_up", LIMIT_UP_TAGS),
+    # A-발굴 명명 검색식 cohort(SCREENER_*): 기존 이진 태그 AND/OR 조합의 종목별 매칭 태그라 PER_STOCK.
+    # import 가능 상수(screeners.SCREENER_TAGS)로 등록 → drift-guard를 가드 아닌 import로 충족(원칙 A).
+    ("screener", SCREENER_TAGS),
 )
 
 # tag -> producing family (deterministic; the first group that lists the tag wins — groups are disjoint).

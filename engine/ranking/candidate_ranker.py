@@ -23,6 +23,7 @@ from engine.ranking.quality_reversal_cohort import (
     compute_bear_accumulate,
     compute_quality_reversal_cohort,
 )
+from engine.ranking.screeners import compute_screener_cohorts
 from engine.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
 from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from engine.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
@@ -528,6 +529,11 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     # VALUE_PULLBACK_BUY 진입권한 부여(랭커-부여 표면·S08 동형). merge 직후·activation 병합(아래) 전 실행 →
     # VALUE_PULLBACK_BUY 의 activation_required(level_respect)가 by_playbook 로 정상 합류.
     _tag_value_pullback_buy(votes, allowed_playbooks, risk_flags)
+
+    # A-발굴 검색식 레이어(2026-07-09): 명명 검색식(기존 이진 태그 AND/OR 조합) 매칭 시 SCREENER_*
+    # cohort 태그 부착(family={}·측정축·랭킹/진입 무영향). 전 cohort-tagger 뒤에 실행 → 통합 votes
+    # 최종본을 읽는다. forward edge로 "어느 검색식이 강세주를 잘 잡나" 사후 검증(원칙 G).
+    votes.extend(compute_screener_cohorts(votes))
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(책임8). 패턴 미검출 candidate도
     # candidate_type에 맞는 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장.

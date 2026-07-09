@@ -17,6 +17,7 @@ def test_per_stock_tags_unique_nonempty_strings():
 _FAMILIES = {
     "momentum", "flow", "fundamental", "news", "intraday_micro",
     "chart_pattern", "breakout_volume", "reversion", "overhead_supply", "limit_up",
+    "screener",
 }
 
 
@@ -26,7 +27,7 @@ def test_family_groups_partition_per_stock_tags():
         reg.MOMENTUM_TAGS + reg.FLOW_TAGS + reg.FUNDAMENTAL_TAGS
         + reg.NEWS_TAGS + reg.INTRADAY_MICRO_TAGS
         + reg.CHART_PATTERN_TAGS + reg.BREAKOUT_VOLUME_TAGS + reg.REVERSION_TAGS
-        + reg.OVERHEAD_SUPPLY_TAGS + reg.LIMIT_UP_TAGS
+        + reg.OVERHEAD_SUPPLY_TAGS + reg.LIMIT_UP_TAGS + reg.SCREENER_TAGS
     )
     assert set(grouped) == set(reg.PER_STOCK_TAGS)
     assert len(grouped) == len(reg.PER_STOCK_TAGS)             # disjoint (no tag in two families)
@@ -73,7 +74,8 @@ def test_expected_family_counts():
     assert len(reg.REVERSION_TAGS) == 1
     assert len(reg.OVERHEAD_SUPPLY_TAGS) == 3   # 매물대 HEAVY/LIGHT/CLEAR
     assert len(reg.LIMIT_UP_TAGS) == 3          # 상한가 거리 NEAR/MID/FAR
-    assert len(reg.PER_STOCK_TAGS) == 64
+    assert len(reg.SCREENER_TAGS) == 1          # A-발굴 명명 검색식(SWING_QUALITY)
+    assert len(reg.PER_STOCK_TAGS) == 65
 
 
 # ── drift guard for the detector tags (no adapter constant → verified against parsed source) ──────────
