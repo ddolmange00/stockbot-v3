@@ -1111,7 +1111,7 @@ def test_reject_context_stamps_isolation_keys(tmp_path: Path):
              now_iso=NOW_ISO, reject_sink=sink)
     assert len(captured) == 1
     ctx = captured[0].reject_context
-    assert ctx["selection_policy"] == "scout_score_v0"
+    assert ctx["selection_policy"] == "quality_scout_v1"
     assert ctx["scan_mode"] == "PREMARKET"
     assert ctx["git_sha"]  # 비어있지 않음(코드버전 각인)
 
@@ -1184,7 +1184,7 @@ def test_factor_snapshot_captures_full_ranked(tmp_path: Path):
     assert sorted(s.rank for s in captured) == list(range(1, len(captured) + 1))  # 1..N 연속
     for s in captured:
         assert s.run_id == rep.run_id
-        assert s.selection_policy == "scout_score_v0"
+        assert s.selection_policy == "quality_scout_v1"
         assert 0.0 <= s.scout_score <= 100.0
         assert s.asof == NOW_ISO  # forward window 기준점 = now_iso(hidden-clock 금지)
 

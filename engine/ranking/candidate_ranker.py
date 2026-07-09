@@ -1,13 +1,15 @@
-"""Rank scored candidates by the scout signal (selection_policy=scout_score_v0).
+"""Rank scored candidates by 質(day/swing prior)·타이밍(scout) 결합 (selection_policy=quality_scout_v1).
 
-랭킹 근거 = `selection_policy=scout_score_v0` = scout_score(RVOL + 레벨 근접, **실측 입력**).
-과거 _CONTEXT_WEIGHTS curve-fit 가중합은 폐기됐다(미구현 엔진의 임의 family_scores + 검증 안 된
-가중치가 랭킹과 reject_tracker rank_quota 측정을 동시 오염). 현재 family_scores는 emit되지만
-순서에 영향 없음.
+랭킹 근거 = `selection_policy=quality_scout_v1` = day/swing 質 점수(research.md §3~4 이론 prior)를
+타이밍 scout_score(RVOL+레벨근접·실측)와 **equal-weight 결합**(각각 횡단면 rank pct → available-mean·§13).
+과거 _CONTEXT_WEIGHTS curve-fit 가중합은 폐기됐고(임의 family_scores + 검증 안 된 가중치가 랭킹·
+reject rank_quota 동시 오염), **aggregate family_scores(8-family)는 여전히 랭킹 무소비** — 質은 raw_factors
+채널의 day/swing profile로 반영한다(owner 결정 D1 = "family에 안 얹고 raw_factors"·research.md §5).
+family_scores emit은 measurement/calibration 전용(순서 무영향).
 
-**prior-first(대표님 2026-07-02)**: 다음 단계 = 자료조사 기반 이론 prior 가중치로 family/전략
-점수를 채워 랭킹에 배선하고, shadow 매매 성과(cohort net-R)로 수치를 조정한다(알파-살 트랙).
-"측정 통과 전 가중 금지" 게이트는 폐기 — 이론 근거 있는 값은 즉시 태우고 shadow 로 보정한다.
+**prior-first(대표님 2026-07-02) 배선 완료**: 이론 prior로 산출된 day/swing 質을 즉시 랭킹에 태우고
+shadow 매매 성과(cohort net-R)로 수치를 조정한다(알파-살 트랙). "측정 통과 전 가중 금지"·flow/04 plan의
+"cohort 표본 2~3주 착수 게이트"는 폐기 — 이론 근거 있는 값은 즉시 태우고 shadow 로 보정한다.
 
 scout_score의 0.5/0.5·RVOL cap 10x·level 2ATR은 v0 상수(config화·shadow 조정 대상, cheap_scout_runner).
 """
@@ -56,7 +58,7 @@ from engine.signals.specialists.trend_state import TrendState
 log = get_logger(__name__)
 
 # 랭킹 selection policy 식별자(provenance 메타 — prior-first 재설계 시 교체 대상).
-SELECTION_POLICY = "scout_score_v0"
+SELECTION_POLICY = "quality_scout_v1"
 
 # day profile prior v2 (§4 equal-within-family·부호/카테고리). 크기 균등 = v2 시점의 보수 prior
 # (cardinal 가중은 prior-first: 이론 prior 로 채우고 shadow 성과로 조정). day는 횡단면 mid-rank(linear monotone)
@@ -302,12 +304,12 @@ def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
 
 
 def rank(candidates: list[ScoredCandidate], top_n: int | None = None) -> list[RankedCandidate]:
-    """scout_score 내림차순 정렬, rank 1..N 부여(측정된 실신호 기반, 매직 가중합 폐기)."""
+    """質(day/swing prior)·타이밍(scout) 결합 정렬, rank 1..N 부여. fail-soft 시 scout 단독 강등."""
     ranked = [_build_ranked(c) for c in candidates]
-    # S3: day/swing score 분리 주입(횡단면 batch 정규화 + profile 결합). context_score(정렬 키)는
-    # scout_score 유지 → 정렬·top_n·reject 불변(drift-guard). intraday/swing score만 분리(229-231 해소).
-    # fail-soft(trade-inert·S0 선례): 측정성 score 분리 실패가 candidate production을 막지 않게 격리
-    # (예외 시 _build_ranked의 scout 초기값 유지 = 분리 포기·정렬 무영향).
+    # 質·타이밍 결합 정렬(prior-first 2026-07-02): _apply_profile_scores가 day/swing 質(이론 prior 산출)을
+    # scout(타이밍)와 equal-weight 결합해 context_score(정렬 키)를 산출 + intraday/swing score도 분리 주입.
+    # fail-soft(trade-inert·S0 선례): 결합 실패가 candidate production을 막지 않게 격리(예외 시 _build_ranked의
+    # scout 초기 context_score 유지 = 결합 포기·scout 단독 정렬로 안전 강등).
     try:
         _apply_profile_scores(ranked)
     except Exception as exc:
@@ -325,13 +327,14 @@ def rank(candidates: list[ScoredCandidate], top_n: int | None = None) -> list[Ra
 
 
 def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
-    """횡단면 batch 정규화 + day/swing profile 결합 → intraday/swing score 분리 주입(S3·flow/04).
+    """횡단면 batch 정규화 + day/swing profile 결합 → intraday/swing score 분리 주입 + 質·타이밍 결합으로
+    context_score(정렬 키) 산출(prior-first·flow/04).
 
-    context_score(정렬 키)는 scout_score 유지(drift-guard·정렬/top_n/reject 불변). profile coverage 부족
-    (raw 부재·N<30·zero-disp)이면 해당 score는 scout fallback(score float 계약·§3 None 금지). **day는 횡단면
-    mid-rank(linear monotone), swing은 per-candidate band/ordinal 스코어러**(비단조 reversion — 횡단면 rank가
-    부호를 잘못 인코딩, 박사토론 §10). raw는 측정 채널(measurement vote)에서만 수집 — 랭킹 정렬·선별 무영향
-    (drift-guard 회귀가 보증).
+    質 = day/swing profile(**day는 횡단면 mid-rank linear monotone·swing은 per-candidate band/ordinal 스코어러**
+    [비단조 reversion — 횡단면 rank가 부호를 잘못 인코딩, 박사토론 §10]). context_score = scout·quality 각각
+    횡단면 rank pct → available-mean(質 부재/N<30/zero-disp → scout rank 단독 또는 scout raw fallback·honest).
+    profile coverage 부족이면 intraday/swing score는 scout fallback(float 계약·§3 None 금지). aggregate
+    family_scores(8-family)는 랭킹 무소비 — 質은 raw_factors 채널로만 반영(owner D1). fail-soft는 호출부 rank().
     """
     if not ranked:
         return
@@ -358,7 +361,9 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
     day = combine_profile(day_normalized, DAY_PROFILE)
     # 4. swing: family 2-level 합성(family 내 available-mean → family 간 available-mean·§10/§156).
     swing = _swing_family_scores(raw_by_sym)
-    # 5. score 주입(None → scout fallback·float 계약; context_score는 안 건드림 = 정렬 불변)
+    # 5. score 주입(None → scout fallback·float 계약) + 質(day/swing available-mean·실 prior만) 수집
+    quality_by_sym: dict[str, float | None] = {}
+    scout_by_sym: dict[str, float | None] = {}
     for r in ranked:
         sym = r.scored.classified.scout.symbol
         scout = r.scored.classified.scout.scout_score
@@ -366,6 +371,23 @@ def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:
         s = swing.get(sym)
         r.intraday_potential_score = round(d if d is not None else scout, 2)
         r.swing_context_score = round(s if s is not None else scout, 2)
+        # 質 = day/swing available-mean(둘 중 실 prior만·None 제외·둘 다 None이면 None=질 부재).
+        quals = [x for x in (d, s) if x is not None]
+        quality_by_sym[sym] = sum(quals) / len(quals) if quals else None
+        scout_by_sym[sym] = scout
+    # 6. 質·타이밍 결합 → context_score(정렬 키). prior-first(대표님 2026-07-02): 이론 prior로 산출된
+    #    day/swing 質을 타이밍(scout)과 **equal-weight 결합**해 랭킹에 반영(research.md §4·§13 rank-then-mean·
+    #    sign-only·curve-fit 0). scout·quality 각각 횡단면 rank pct → available-mean(質 부재 후보는 scout rank
+    #    단독 = 결측이 순위를 끌어내리지 않음·available-weight 규율). N<min_obs/zero-disp → rank None →
+    #    scout raw fallback(honest·N≥30 규율). ⚠️ aggregate family_scores(8-family)는 여전히 랭킹 무소비
+    #    (owner D1 = raw_factors 채널로 質 반영·family에 미얹음 — family_scores drift-guard 불변).
+    scout_rank = normalize_batch(scout_by_sym)
+    quality_rank = normalize_batch(quality_by_sym)
+    for r in ranked:
+        sym = r.scored.classified.scout.symbol
+        scout = r.scored.classified.scout.scout_score
+        parts = [x for x in (scout_rank.get(sym), quality_rank.get(sym)) if x is not None]
+        r.context_score = round(sum(parts) / len(parts), 2) if parts else round(scout, 2)
 
 
 def _swing_family_scores(raw_by_sym: dict[str, dict[str, float]]) -> dict[str, float | None]:

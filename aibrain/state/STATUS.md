@@ -4,7 +4,27 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-10 attended — MEGA_MULTIDAY 완화 변종 2 (측정축) + flow-upgrades 브랜치 처리]**
+현재: **[2026-07-10 attended — 랭킹 코어 prior-first 배선: 質·타이밍 결합 (알파-살 R1·대표님 지적 근본해소)]**
+대표님 지적("family 또 빈칸·이론값 채워라") 근본조사 → **랭킹이 scout_score 단독이고 day/swing 質(이론 prior
+산출)이 정렬 미배선·inert**임을 확인(measure-first 잔재·flow/04 plan "표본 2~3주 게이트"가 원흉·내가 반복 미룸).
+자료조사 이중트랙(내부 배선지형·KR family 이론 prior 문헌) → 구현 → v3-quant 검수 → S2 수정.
+**완료·미커밋**:
+①**質·타이밍 결합 배선**(candidate_ranker._apply_profile_scores): context_score(정렬키)=質(day/swing
+available-mean·research.md §3~4 이론 prior)·타이밍(scout) equal-weight 결합(각 횡단면 rank pct). **이제 이론
+prior가 실제 랭킹 순위 변경**(종전 inert 해소). aggregate family_scores(8-family)는 owner D1대로 raw_factors
+채널 우회(억지 안 채움·통로 결함). selection_policy scout_score_v0→quality_scout_v1(reject cohort 분리). 표본게이트 폐기.
+②**S2 수정**(검수 발견·reversion_band 밴드밖 0→None absent): available-mean이 직교전략(reversion↔momentum)을
+평균해 **돌파 리더를 "reversion 셋업 아니라서" 34점 강등**하던 것(대표님 철학 위반) 근본해소 — 밴드밖=absent라
+momentum/trend family만으로 質. falling knife 위험은 REVERSAL_CONFIRMED·risk family가 별도 커버.
+③drift-guard 재작성(s3b4/b5/b7이 "質이 정렬 결정"[UPTREND>DOWNTREND] 실검증·tautological assert 제거).
+**검수 v3-quant PASS**(계약 6항: 결합식 curve-fit0·이중계상0·fail-soft·reject 재키잉·prior 근거·drift-guard 정직)·
+S2/S3-1 반영. 검증 9386 passed·ruff clean. self-reviewed, no cross-model(scanner-side·Grok 라이브 점화 시 예약).
+**잔여위험(flow/04 plan 등재)**: ①sleeve 완전 독립 랭킹(day/swing 안 섞음·검수 권고②·별도 트랙) ②rank-IC 정책-era
+해석(S3-4) ③shadow momentum vs reversion net-R 실측(S2 편향 정직화) ④orb_vol↔RVOL mild 이중가중(S3-3) ⑤봇 재기동.
+**다음**: ①봇 재기동+장전 관측(신 랭킹·質 반영 후보 순위) ②sleeve 독립 랭킹 검토(owner) ③검색식 cohort forward
+edge(SEPA/MEGA/변종·프리마켓-데일리) ④B-1 슬라이스2·②-s2 컷오버.
+─────────────────────────────────────────
+**[2026-07-10 attended — MEGA_MULTIDAY 완화 변종 2 (측정축) + flow-upgrades 브랜치 처리]**
 검색식 변종 2개 추가(브랜치 screener_design.md:52 명세·measure-first "엄격 vs 완화" forward edge 비교). MEGA_MULTIDAY 무변경.
 ①**SCREENER_MEGA_MULTIDAY_NEAR**(상방게이트 완화 — LIMIT_UP_NEAR 허용·near-limit 러너 포착) ②**SCREENER_MEGA_MULTIDAY_
 TEMPLATE_NEAR**(추세게이트 완화 — TREND_TEMPLATE_NEAR 허용). 공통 4게이트 `_mega_shared_gates` 헬퍼 추출(matches_mega_

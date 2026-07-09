@@ -3,7 +3,7 @@
 swing 신호는 비단조(reversion)·횡단면 percentile(momentum)·categorical(trend)이라 day의 linear
 mid-rank(`factor_normalize.normalize_batch`)를 그대로 못 쓴다. raw를 신호 성격별 per-candidate 스코어러로
 0-100화한 뒤 candidate_ranker가 family 2-level(family 내/간 available-mean·§156)로 합성한다:
-- **reversion**(connors·pullback): 비단조 hump → coarse band(`reversion_band`). 적정 구간=100·극단=0.
+- **reversion**(connors·pullback): 비단조 hump → coarse band(`reversion_band`). 적정 구간=100·밖=absent(None).
 - **trend/support**: categorical StrEnum → equal-step ordinal(`ordinal_score`). UPTREND>SIDEWAYS>DOWNTREND.
 - **momentum**(rs_rating): 이미 universe percentile → affine 매핑(`momentum_affine`·normalize BYPASS·재rank 금지).
 
@@ -20,20 +20,26 @@ from __future__ import annotations
 def reversion_band(
     value: float | None, *, good_lo: float, good_hi: float, hi_inclusive: bool = False
 ) -> float | None:
-    """비단조 reversion coarse band(박사토론 §10): 적정 구간=100·극단/밖=0.
+    """비단조 reversion coarse band(박사토론 §10): 적정 구간=100·밖=None(absent·"반전 셋업 아님").
 
     connors_rsi(good_lo=oversold_strong 5·good_hi=oversold 15 → moderate oversold=sweet 100·falling
-    knife<5=0·non-oversold>=15=0·**half-open** [lo,hi): OVERSOLD=`crsi<oversold` 계약 일치)·pullback
+    knife<5=None·non-oversold>=15=None·**half-open** [lo,hi): OVERSOLD=`crsi<oversold` 계약 일치)·pullback
     ratio(good_lo=0.90·good_hi=0.95·**closed** [lo,hi]: detect_52w_high_pullback `lo<=ratio<=hi` 계약
     일치 → hi_inclusive=True). 신호별 경계 정직성(`hi_inclusive`)으로 각 detector의 기존 band 의미를
     그대로 보존 — **frozen 경계만**(호출자가 ConnorsRsiParams/PullbackParams 주입·신규 상수 0·1 DoF).
     linear rank가 부호를 잘못 인코딩하는 비단조 신호용(Lehmann/JT1990 단기반전=loser sort 평균회귀·
-    극단↑ 아님). None→None.
+    극단↑ 아님).
+
+    **밴드 밖 = None(absent)이지 0(나쁨)이 아니다** (prior-first 랭킹 배선 이후·S2 수정 2026-07-10):
+    context_score가 質(day/swing available-mean)을 정렬키로 쓰므로, 밖=0이면 "reversion 셋업이 아니라는
+    이유로" 돌파·모멘텀 리더가 강등된다(직교 전략 anti-correlated). None(absent)이면 available-mean에서
+    제외되어 momentum/trend family만으로 質이 산출된다(available-weight 규율). falling knife 위험은
+    reversion_band의 역할이 아니라 별도 신호(REVERSAL_CANDLE_CONFIRMED 부재·risk family)가 커버. None→None.
     """
     if value is None:
         return None
     in_band = good_lo <= value <= good_hi if hi_inclusive else good_lo <= value < good_hi
-    return 100.0 if in_band else 0.0
+    return 100.0 if in_band else None
 
 
 def momentum_affine(rating: float | None) -> float | None:

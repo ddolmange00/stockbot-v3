@@ -137,8 +137,8 @@ def test_score_fields_all_equal_scout_score():
     assert r.swing_context_score == 55.0
 
 
-def test_selection_policy_identifier_is_scout_v0():
-    assert SELECTION_POLICY == "scout_score_v0"
+def test_selection_policy_identifier_is_quality_scout_v1():
+    assert SELECTION_POLICY == "quality_scout_v1"
 
 
 def test_route_does_not_emit_stub_type_engines():
@@ -629,13 +629,18 @@ def _measurement_vote(vwap_dev: float, orb_vol: float, buy_str: float) -> Specia
     )
 
 
-def test_s3_context_score_stays_scout():
-    """S3: context_score(정렬 키)는 scout_score 유지 — day/swing 분리가 정렬 안 건드림."""
+def test_s3_context_score_is_quality_scout_blend():
+    """S3(prior-first 배선): context_score = 質(day/swing)·타이밍(scout) equal-weight 결합(각 횡단면 rank
+    pct·available-mean). day raw·scout 둘 다 분산·N≥30 → 결합 발동 → context_score가 scout raw와 분리·
+    [0,100] rank 스케일·정렬 단조."""
     cands = [_scored(f"S{i:02d}", 40.0 + i, [_measurement_vote(float(i), float(i), float(i))])
              for i in range(35)]
     ranked = rank(cands)
-    for r in ranked:
-        assert r.context_score == round(r.scored.classified.scout.scout_score, 2)
+    # 결합 발동 → context_score가 scout raw와 분리(질 반영)·rank pct 스케일. (質이 정렬을 실제로 뒤집는
+    # 검증은 s3b4/b5/b7 = scout zero-disp·質 분리 → U>S>D 순서. 여기 sorted-assert는 rank()가 항상
+    # context 내림차순이라 tautological이므로 두지 않는다.)
+    assert any(r.context_score != round(r.scored.classified.scout.scout_score, 2) for r in ranked)
+    assert all(0.0 <= r.context_score <= 100.0 for r in ranked)
 
 
 def test_s3_day_score_separates_from_scout():
@@ -658,13 +663,15 @@ def test_s3_swing_score_scout_fallback_no_swing_raw():
         assert r.swing_context_score == round(r.scored.classified.scout.scout_score, 2)
 
 
-def test_s3_sort_order_by_scout_not_profile():
-    """S3: 정렬 = context_score(scout)·intraday/swing score 무관(drift-guard)."""
+def test_s3_sort_by_blended_context_reflects_quality():
+    """S3(prior-first): 정렬 = context_score(質·타이밍 결합). day 質(35-i↓)이 scout(40+i↑)와 역상관 →
+    결합 context가 scout raw와 달라 정렬이 scout 단독과 분리·context_score 단조."""
     cands = [_scored(f"S{i:02d}", 40.0 + i, [_measurement_vote(float(35 - i), 0.0, 0.0)])
              for i in range(35)]
     ranked = rank(cands)
-    scouts = [r.context_score for r in ranked]
-    assert scouts == sorted(scouts, reverse=True)      # scout 내림차순(day raw 역방향이어도 정렬 불변)
+    # 質(day)이 결합에 반영 → context_score가 scout raw와 다름(옛 scout-only 정렬 아님). rank()가 context
+    # 내림차순을 보장하므로 sorted-assert는 tautological이라 제외 — 質의 정렬 뒤집기 실증은 s3b4/b5/b7.
+    assert any(r.context_score != round(r.scored.classified.scout.scout_score, 2) for r in ranked)
 
 
 def test_s3_below_min_obs_day_score_fallback():
@@ -699,15 +706,16 @@ def test_s3b_swing_reversion_band_separates_moderate_oversold():
         assert r.intraday_potential_score == 50.0       # day = scout fallback(connors ∉ DAY_PROFILE)
 
 
-def test_s3b_swing_reversion_band_zero_at_extremes():
-    """S3b-2: falling knife(connors<5)·non-oversold(>=15) → swing_context_score=0(reversion 없음).
-    band 0.0은 None이 아니라 valid 측정값 → scout fallback이 아니라 0(저 swing 적합도)."""
+def test_s3b_swing_reversion_band_absent_at_extremes():
+    """S3b-2(S2 수정 2026-07-10): falling knife(connors<5)·non-oversold(>=15) → reversion band None
+    (absent·"반전 셋업 아님") → reversion family 부재 → 다른 swing family도 없으면 swing_context_score =
+    scout fallback. 돌파/모멘텀 리더가 "reversion 셋업 아니라서" 강등되지 않음(available-weight 규율)."""
     extreme = [_scored(f"E{i:02d}", 50.0, [_swing_meas_vote(3.0)]) for i in range(18)]
     high = [_scored(f"H{i:02d}", 50.0, [_swing_meas_vote(40.0)]) for i in range(17)]
     ranked = rank(extreme + high)
     for r in ranked:
-        assert r.swing_context_score == 0.0
-        assert r.context_score == 50.0                  # 정렬 불변
+        assert r.swing_context_score == 50.0            # reversion absent → swing family 전무 → scout fallback
+        assert r.context_score == 50.0                  # 質·scout 동일(zero-disp) → scout fallback
 
 
 def test_s3b_connors_does_not_pollute_day_score():
@@ -746,21 +754,23 @@ def test_s3b3_pullback_band_separates_in_zone():
         assert r.context_score == 50.0                  # 정렬 불변
 
 
-def test_s3b3_pullback_band_zero_out_of_zone():
-    """S3b-3: pullback_ratio < 0.90(깊은 낙폭) 또는 > 0.95(고점 근접) → reversion band 0."""
+def test_s3b3_pullback_band_absent_out_of_zone():
+    """S3b-3(S2 수정): pullback_ratio < 0.90(깊은 낙폭) 또는 > 0.95(고점 근접) → reversion band None
+    (absent) → swing family 부재 → scout fallback(0 강등 아님)."""
     deep = [_scored(f"D{i:02d}", 50.0, [_swing_raw_vote(pullback_ratio=0.80)]) for i in range(18)]
     near = [_scored(f"N{i:02d}", 50.0, [_swing_raw_vote(pullback_ratio=0.99)]) for i in range(17)]
     for r in rank(deep + near):
-        assert r.swing_context_score == 0.0
+        assert r.swing_context_score == 50.0            # reversion absent → scout fallback
 
 
 def test_s3b3_reversion_family_within_mean_combines_connors_and_pullback():
-    """S3b-3 핵심: connors와 pullback은 같은 reversion family → family 내 available-mean.
-    connors sweet(band 100) + pullback out(band 0) → reversion family = mean(100,0)=50."""
+    """S3b-3(S2 수정): connors와 pullback은 같은 reversion family → family 내 available-mean.
+    connors sweet(band 100) + pullback out(band None·absent) → available-mean(100)=100(absent 제외·
+    끌어내리지 않음)."""
     cands = [_scored(f"C{i:02d}", 50.0, [_swing_raw_vote(connors_rsi=10.0, pullback_ratio=0.80)])
              for i in range(35)]
     for r in rank(cands):
-        assert r.swing_context_score == 50.0            # within-family mean(100,0)
+        assert r.swing_context_score == 100.0           # within-family available-mean(100·pullback absent 제외)
         assert r.context_score == 50.0
 
 
@@ -781,7 +791,8 @@ def test_s3b3_single_factor_no_coverage_regression():
 
 def test_s3b4_trend_quality_ordinal_separates():
     """S3b-4: trend_state_ord 0/1/2 → trend_quality family 0/50/100(UPTREND>SIDEWAYS>DOWNTREND).
-    scout(50) 분리·정렬 불변. DOWNTREND=0이되 후보 제거 아님(여전히 ranked)."""
+    scout 동일(50)→zero-disp→scout rank None → context_score = 質(swing) rank 단독(prior-first 배선) →
+    質이 정렬 결정(UPTREND 상위·DOWNTREND 하위). DOWNTREND=0이되 후보 제거 아님(여전히 ranked)."""
     up = [_scored(f"U{i:02d}", 50.0, [_swing_raw_vote(trend_state_ord=2.0)]) for i in range(12)]
     side = [_scored(f"S{i:02d}", 50.0, [_swing_raw_vote(trend_state_ord=1.0)]) for i in range(12)]
     down = [_scored(f"D{i:02d}", 50.0, [_swing_raw_vote(trend_state_ord=0.0)]) for i in range(11)]
@@ -789,7 +800,8 @@ def test_s3b4_trend_quality_ordinal_separates():
     assert by["U00"].swing_context_score == 100.0       # UPTREND
     assert by["S00"].swing_context_score == 50.0        # SIDEWAYS
     assert by["D00"].swing_context_score == 0.0         # DOWNTREND (제거 아님·점수만 0)
-    assert all(r.context_score == 50.0 for r in by.values())  # 정렬 불변
+    # prior-first: 質(추세 성숙)이 정렬에 반영 — UPTREND cohort가 DOWNTREND보다 context_score 상위.
+    assert by["U00"].context_score > by["S00"].context_score > by["D00"].context_score
 
 
 def test_s3b4_reversion_and_trend_families_average():
@@ -827,7 +839,8 @@ def _support_tag_vote(tag: str) -> SpecialistVote:
 
 def test_s3b5_support_structure_ordinal_separates():
     """S3b-5: SUPPORT_ZONE_{BROKEN,HOLD,RECLAIM} → support_structure 0/50/100(equal-step·§169).
-    RECLAIM(반전 진입)>HOLD(사수)>BROKEN(무효화). BROKEN=0이되 후보 제거 아님(점수만 0)."""
+    RECLAIM(반전 진입)>HOLD(사수)>BROKEN(무효화). scout 동일→context_score=質 rank 단독(prior-first) →
+    質이 정렬 결정. BROKEN=0이되 후보 제거 아님(점수만 0)."""
     recl = [_scored(f"R{i:02d}", 50.0, [_support_tag_vote(TAG_SUPPORT_ZONE_RECLAIM)]) for i in range(12)]
     hold = [_scored(f"H{i:02d}", 50.0, [_support_tag_vote(TAG_SUPPORT_ZONE_HOLD)]) for i in range(12)]
     brok = [_scored(f"B{i:02d}", 50.0, [_support_tag_vote(TAG_SUPPORT_ZONE_BROKEN)]) for i in range(11)]
@@ -835,7 +848,8 @@ def test_s3b5_support_structure_ordinal_separates():
     assert by["R00"].swing_context_score == 100.0       # RECLAIM
     assert by["H00"].swing_context_score == 50.0        # HOLD
     assert by["B00"].swing_context_score == 0.0         # BROKEN (제거 아님·점수만 0)
-    assert all(r.context_score == 50.0 for r in by.values())  # 정렬 불변
+    # prior-first: 質(지지 구조)이 정렬 반영 — RECLAIM cohort가 BROKEN보다 context_score 상위.
+    assert by["R00"].context_score > by["H00"].context_score > by["B00"].context_score
 
 
 def test_s3b5_support_and_reversion_family_average():
@@ -897,7 +911,8 @@ def test_s3b6_no_fundamental_tag_value_quality_absent():
 
 
 def test_s3b7_momentum_affine_separates():
-    """S3b-7: rs_rating(1-99) → momentum family affine 0/50/100. scout(50) 분리·정렬 불변."""
+    """S3b-7: rs_rating(1-99) → momentum family affine 0/50/100. scout 동일→context_score=質 rank 단독
+    (prior-first) → 質이 정렬 결정(고 RS 상위)."""
     hi = [_scored(f"H{i:02d}", 50.0, [_swing_raw_vote(rs_rating=99.0)]) for i in range(12)]
     mid = [_scored(f"M{i:02d}", 50.0, [_swing_raw_vote(rs_rating=50.0)]) for i in range(12)]
     lo = [_scored(f"L{i:02d}", 50.0, [_swing_raw_vote(rs_rating=1.0)]) for i in range(11)]
@@ -905,7 +920,8 @@ def test_s3b7_momentum_affine_separates():
     assert by["H00"].swing_context_score == 100.0       # rating 99
     assert by["M00"].swing_context_score == 50.0        # rating 50 (mid-pack도 momentum 점수)
     assert by["L00"].swing_context_score == 0.0         # rating 1
-    assert all(r.context_score == 50.0 for r in by.values())
+    # prior-first: 質(상대강도)이 정렬 반영 — 고 RS cohort가 저 RS보다 context_score 상위.
+    assert by["H00"].context_score > by["M00"].context_score > by["L00"].context_score
 
 
 def test_s3b7_momentum_bypasses_normalize_with_small_n():

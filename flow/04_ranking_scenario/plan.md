@@ -59,11 +59,18 @@ hard cap 안(B)은 기각 — good 돌파 후보를 죽이는 over-filter 방향
 inert. 02 plan 엔진 로스터 재균형(생산 A축)으로 후보 수가 늘어 절단이 발생하기 시작하면 착수(스캔
 로그 written vs scouts 로 관측).
 
-### family_scores 활용 슬라이스 (owner 결정 B · 2026-07-06 — 착수 게이트: cohort 표본 2~3주)
-F13-i 결정: 죽은 계층 제거 아닌 **활용**. 목표 = 質축(8-family 대표점수·prior-first 가중)×타이밍축
-(scout_score) 2축 후보평면(2026-07-04 스캔 이원화 구상의 그릇). 설계 입력 = 전략별 cohort net-R·태그
-lift 표본(가중을 표본으로 설계 — "대충 수치" 금지). 범위 = specialist vote family 채움·aggregate 소비
-승격·랭킹 결합식. 착수 시 별도 research→plan 3단.
+### 質·타이밍 2축 랭킹 배선 ✅완료 (prior-first·2026-07-10 — 표본게이트 폐기)
+F13-i(활용) 실행 완료. ⚠️ owner 결정 B의 "8-family 대표점수" 축은 **채택 안 함** — 박사토론 CRITICAL
+(§5 aggregate family_scores 통로 결함: whitelist drop·max 뭉갬·음수 소멸)·owner D1("family에 안 얹고
+raw_factors")에 따라 質축 = **day/swing profile(raw_factors 채널)**로 배선. context_score = 質(day/swing
+available-mean)·타이밍(scout) equal-weight 결합(각 횡단면 rank pct·candidate_ranker._apply_profile_scores).
+**"cohort 표본 2~3주 착수 게이트"는 measure-first 잔재라 폐기**(prior-first: 이론 prior 즉시 배선·shadow 조정).
+aggregate family_scores(8-family)는 여전히 랭킹 무소비(measurement/calibration 전용). selection_policy
+"scout_score_v0"→"quality_scout_v1"(reject/verdict cohort 분리). v3-quant 검수 — **S2(reversion 0-drag가
+돌파 리더 강등) 수정**: reversion_band 밴드밖=absent(None·"반전 셋업 아님"). **잔여위험**: ①sleeve 완전 독립
+랭킹(day/swing 안 섞음·검수 권고②·별도 트랙) ②backtest_overfitting_runner rank-IC 정책-era별 해석(S3-4·문서 lock)
+③shadow momentum vs reversion cohort net-R 실측(S2 편향 정직화·표본 후) ④day 質 orb_vol↔scout RVOL 상관 mild
+이중가중(S3-3·문서 lock).
 
 ## 감사 findings (2026-07-05 — §11.2 F7·F9·F10 + 구 MIGRATION §5b 승계)
 - **H (latent·family_score_aggregator)**: None vote 입력 시 AttributeError crash. family={} 동결로 production
