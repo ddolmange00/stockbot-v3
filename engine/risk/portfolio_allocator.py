@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from engine.shared.quant.risk_metrics import drawdown_throttle
 from engine.shared.quant.slippage import square_root_impact_bps
 
-# 초기 총 포트폴리오 R 예산(% of equity). RiskEngine max_positions 5 * per-trade 1R = 5% 에 약간의 여유.
+# 초기 총 포트폴리오 R 예산(% of equity). RiskEngine portfolio_heat_limit_pct(총-R heat cap 기본 6%)와
+# 정합 — 동시 open-risk 를 6R 로 bound(개수 cap 폐지·노출은 heat/gross 로 관리).
 # 측정 후 튜닝(원칙 G·모듈 상수). hard-coded 아님 — caller param 으로 주입 가능.
 _DEFAULT_PORTFOLIO_RISK_BUDGET_PCT = 6.0
 # ADV(평균 거래대금) 참여율 cap — 소형주 주문이 일중 유동성을 과점하지 않게(research §4: liquidity cap > alpha).

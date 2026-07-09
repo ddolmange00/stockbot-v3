@@ -18,7 +18,6 @@ _INF = math.inf
 _NAN = math.nan
 _SCALARS = [-1000.0, -12.34, -1.0, -0.001, 0.0, 0.001, 1.0, 5.0, 12.34, 100.0, 1000.0, _INF, -_INF, _NAN]
 _LIMITS = [0.0, 0.5, 1.0, 2.5, 5.0, 12.34, 100.0]
-_COUNTS = [0, 1, 4, 5, 6, 100]
 _PRICES = [None, -50.0, -0.001, 0.0, 0.001, 1.0, 72000.0, _INF, -_INF, _NAN]
 _ENTRIES = [0.001, 1.0, 100.0, 72000.0]
 _QTYS = [0, 1, 10, 1000]
@@ -73,16 +72,6 @@ def _frozen_shadow_heat(projected_pct: float, limit: float) -> bool:
 def _frozen_live_heat(projected_pct: float, limit: float) -> bool:
     # risk_engine._chk_portfolio_heat: `projected_pct >= self._p.portfolio_heat_limit_pct`
     return projected_pct >= limit
-
-
-def _frozen_shadow_maxpos(count: int, limit: int) -> bool:
-    # shadow.consider_entry: `self._committed() >= self._max_positions`
-    return count >= limit
-
-
-def _frozen_live_maxpos(count: int, limit: int) -> bool:
-    # risk_engine._chk_max_positions: `len(p.open_symbols) >= self._p.max_positions`
-    return count >= limit
 
 
 def _frozen_shadow_mark(marks) -> float:
@@ -161,16 +150,6 @@ def test_portfolio_heat_three_way_equal(val: float, limit: float) -> None:
     old_l = _frozen_live_heat(val, limit)
     new_c = pg.portfolio_heat_breached(val, limit)
     assert old_s == old_l, f"old_shadow != old_live @ {val},{limit}"
-    assert old_s == new_c
-
-
-@pytest.mark.parametrize("count", _COUNTS)
-@pytest.mark.parametrize("limit", _COUNTS)
-def test_max_positions_three_way_equal(count: int, limit: int) -> None:
-    old_s = _frozen_shadow_maxpos(count, limit)
-    old_l = _frozen_live_maxpos(count, limit)
-    new_c = pg.max_positions_reached(count, limit)
-    assert old_s == old_l
     assert old_s == new_c
 
 

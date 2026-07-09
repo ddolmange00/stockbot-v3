@@ -16,7 +16,6 @@ from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
-    make_position_key,
 )
 from engine.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -319,32 +318,6 @@ def test_invalid_risk_budget_rejected(tmp_path):
         ShadowBook(tmp_path, run_id=_RUN_ID, risk_budget_krw=float("nan"))
 
 
-# ----------------------------------------------------- MAX_POSITIONS parity (order_loop 미러)
-def test_max_positions_caps_new_symbol_entries(tmp_path):
-    # order_loop RiskEngine._chk_max_positions parity: a full book hard-blocks a NEW symbol so the
-    # counterfactual cohort never records more concurrent positions than the real account would
-    # (deep-review MAJOR: with would_trigger now live, an uncapped book over-enters in trending regimes).
-    book = ShadowBook(tmp_path, run_id=_RUN_ID, max_positions=2)
-    assert book.consider_entry(_cand("000001"), _snap("000001"), would_trigger=True, now=_NOW) is True
-    assert book.consider_entry(_cand("000002"), _snap("000002"), would_trigger=True, now=_NOW) is True
-    # third DISTINCT symbol → book full → blocked (not an order; honest no-entry)
-    assert book.consider_entry(_cand("000003"), _snap("000003"), would_trigger=True, now=_NOW) is False
-    assert set(book.positions) == {
-        make_position_key("000001", "S01_orb"), make_position_key("000002", "S01_orb"),
-    }
-
-
-def test_max_positions_default_mirrors_riskparams(tmp_path):
-    from engine.risk.risk_engine import RiskParams
-    book = ShadowBook(tmp_path, run_id=_RUN_ID)  # no override
-    assert book._max_positions == RiskParams().max_positions
-
-
-def test_invalid_max_positions_rejected(tmp_path):
-    with pytest.raises(ValueError):
-        ShadowBook(tmp_path, run_id=_RUN_ID, max_positions=0)
-
-
 # ================================================================= D0-S2 관리·청산
 # entry=72000 stop=70000 R=2000 qty=50 (budget 100k). tp1=74000 tp2=76000 breakeven=72000.
 def _entered(tmp_path) -> ShadowBook:
@@ -613,7 +586,7 @@ def test_d7_corrupt_book_is_fail_soft(tmp_path):
 # ==================== 0순위(2026-07-03): strategy_id=None 좀비 차단 (진입 불변식 + 복원 evict) ====================
 # shadow book 불변식 = "관리 가능한(strategy_id 있는) 포지션만 보유". strategy_id 부재 포지션은
 # eod_flatten·anticipatory·전략별 manage 어느 관리 정책도 못 받아 좀비화(스톱 미도달 시 무한 보유·
-# MAX_POSITIONS 슬롯 영구 점유)한다 → 진입 시 거부·복원 시 evict.
+# gross/heat 노출 영구 점유)한다 → 진입 시 거부·복원 시 evict.
 
 
 def test_entry_rejected_when_strategy_unresolvable(tmp_path):
@@ -639,7 +612,7 @@ def test_entry_rejected_when_playbooks_empty(tmp_path):
 
 def test_arm_rejected_when_strategy_unresolvable(tmp_path):
     """R2 이월(R1 S3-1): PULLBACK_LIMIT ARM 도 strategy None 후보를 *약정 시점*에 거부한다(live parity).
-    이전엔 pending ARM 으로 committed 슬롯을 점유한 뒤 체결(_open)에서야 거부돼 거부 시점이 비대칭이었다."""
+    이전엔 pending ARM 으로 gross/dedup 커밋을 점유한 뒤 체결(_open)에서야 거부돼 거부 시점이 비대칭이었다."""
     book = _book(tmp_path)
     armed = book.consider_entry(
         _cand(allowed_playbooks=("UNKNOWN_PB",), scenario_stop=70000.0),
@@ -647,7 +620,7 @@ def test_arm_rejected_when_strategy_unresolvable(tmp_path):
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
     )
     assert armed is False
-    assert book.pending_limits == {}   # 슬롯 헛점유 없음(committed cap 보존)
+    assert book.pending_limits == {}   # 슬롯 헛점유 없음(gross/dedup 커밋 보존)
     assert book.positions == {}
 
 
@@ -670,24 +643,6 @@ def test_restore_evicts_legacy_position_without_strategy_id(tmp_path):
     book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
     assert _has_pos(book2, "005930")      # strategy_id 있음 → 복원(회귀 방지)
     assert not _has_pos(book2, "000660")   # strategy_id None → evict(좀비 차단)
-
-
-def test_restore_evict_frees_slot_for_new_entry(tmp_path):
-    """만석(MAX_POSITIONS) 중 strategy_id=None 좀비가 evict 되면 그 슬롯으로 신규 진입 가능."""
-    book1 = ShadowBook(tmp_path, run_id=_RUN_ID, max_positions=1)  # 슬롯 1개
-    assert book1.consider_entry(_cand("005930"), _snap("005930", price=72000.0),
-                                would_trigger=True, now=_NOW) is True  # 만석
-    path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text())
-    data["positions"][_jk("005930")]["position"]["strategy_id"] = None  # 좀비화
-    path.write_text(json.dumps(data), encoding="utf-8")
-    # 재시작: 좀비 evict → 슬롯 해방
-    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2, max_positions=1)
-    assert book2.positions == {}
-    # 해방된 슬롯으로 신규 진입 성공
-    assert book2.consider_entry(_cand("000660"), _snap("000660", price=72000.0),
-                                would_trigger=True, now=_NOW) is True
-    assert _has_pos(book2, "000660")
 
 
 # ─────────────── R4-a-2 (R4-orphan): evict = 강제 청산 이벤트화(orphan 차단·alpha-excluded) ───────────────
@@ -1003,22 +958,6 @@ def test_corrupt_pending_limit_skipped_on_restore(tmp_path):
 def test_invalid_limit_timeout_rejected(tmp_path):
     with pytest.raises(ValueError):
         ShadowBook(tmp_path, run_id=_RUN_ID, limit_timeout_sec=float("nan"))
-
-
-def test_pending_counts_toward_max_positions(tmp_path):
-    # committed = positions + pending. max=1 이면 무장 1건이 새 IMMEDIATE 진입(다른 종목)을 막는다.
-    book = ShadowBook(tmp_path, run_id=_RUN_ID, max_positions=1)
-    assert book.consider_entry(
-        _pullback_cand("000001"), _snap("000001", price=73000.0), would_trigger=True, now=_NOW,
-        intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
-    ) is True
-    # 슬롯 약정됨(pending 1) → 다른 종목 IMMEDIATE 진입 차단
-    assert book.consider_entry(
-        _cand("000002"), _snap("000002", price=72000.0), would_trigger=True, now=_NOW,
-    ) is False
-    assert book.positions == {} and set(book.pending_limits) == {
-        make_position_key("000001", "S03s_pullback_swing"),
-    }
 
 
 def test_pullback_no_arm_when_limit_at_or_below_stop(tmp_path):

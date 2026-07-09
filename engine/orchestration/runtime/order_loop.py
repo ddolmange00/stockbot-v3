@@ -596,7 +596,7 @@ def build_order_runtime(
         position_manager=PositionManager(manage_params),
         indicators=indicators or NullIndicatorFeed(),
         sizer=RiskSizer(sizing_params),
-        risk_engine=RiskEngine(risk_params),  # max_positions 등 env 주입(None=기본값)
+        risk_engine=RiskEngine(risk_params),  # RiskParams env 주입(None=기본값)
         decider=EntryDecider(),
         risk_tracker=RiskScoreTracker(runtime.partition.log_dir / _RISK_SCORE_LOG_NAME),
         kospi_regime_feed=kospi_regime_feed,
@@ -2804,7 +2804,7 @@ def _submit_ladder_leg1(
             sector_score=None,
             style=candidate.style,  # P0-4: 손절폭 상한(_chk_stop_width) — 사다리 leg1 기준(가장 넓은 stop)
             proposed_target=candidate.scenario_target,  # T-3: _chk_min_rr(leg1 = 가장 보수 R:R)
-            strategy_id=build.strategy_id,  # 공존 B: dedup·MAX_POSITIONS 복합키 축(leg1 = 이 setup 의 전략)
+            strategy_id=build.strategy_id,  # 공존 B: dedup 복합키 축(leg1 = 이 setup 의 전략)
         ),
         PortfolioState(
             kill_switch_active=kill_switch_active,
@@ -2816,7 +2816,7 @@ def _submit_ladder_leg1(
             gross_exposure_krw=gross_exposure_krw,
             open_risk_krw=open_risk_krw,
             equity_source_stale=equity_source_stale,
-            open_setup_keys=open_setup_keys,  # 공존 B: (symbol, strategy) dedup·MAX_POSITIONS 축
+            open_setup_keys=open_setup_keys,  # 공존 B: (symbol, strategy) dedup 축
         ),
         rr_ratio=None,
     )
@@ -2927,7 +2927,7 @@ def _evaluate_and_submit_entry(
     ``_dry_run_entry`` primary_override 미러. None(기본) = sleeve-aware primary(byte-identical).
     ``record_side_effects`` (공존 B): 2차 setup 평가는 VI tracker observe·scheduler.record 를 **재기록하지 않는다**
     (primary 패스가 tick 당 1회 기록 — 이중 기록 방지). primary 패스만 True(기본).
-    ``open_setup_keys`` (공존 B): 현재 보유·in-flight 인 (symbol, strategy_id) 복합키 집합 — dedup·MAX_POSITIONS
+    ``open_setup_keys`` (공존 B): 현재 보유·in-flight 인 (symbol, strategy_id) 복합키 집합 — dedup
     이 (symbol, strategy) 단위로 판정하는 축(RiskContext.strategy_id 와 함께). 빈 집합 = symbol 축 폴백.
     """
     symbol = candidate.symbol
@@ -3176,7 +3176,7 @@ def _evaluate_and_submit_entry(
         primary_override if primary_override is not None
         else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
     )
-    # 공존 B: 이 setup 의 strategy_id(dedup·MAX_POSITIONS 복합키 축). resolve 실패(미등록)면 None → dedup 이
+    # 공존 B: 이 setup 의 strategy_id(dedup 복합키 축). resolve 실패(미등록)면 None → dedup 이
     # symbol 축 폴백(decision.strategy_id None 은 아래 entry_reject_no_strategy 가 별도 차단).
     _entry_spec = resolve_strategy(_primary_pb) if _primary_pb else None
     _entry_strategy_id = _entry_spec.strategy_id if _entry_spec is not None else None
@@ -3223,17 +3223,17 @@ def _evaluate_and_submit_entry(
                 # T-3: candidate persisted scenario_target(재계산 금지·결정론) → _chk_min_rr sleeve R:R.
                 # target 부재(트레일 모드)면 게이트 면제(rr_too_low fail-open).
                 proposed_target=candidate.scenario_target,
-                strategy_id=_entry_strategy_id,  # 공존 B: dedup·MAX_POSITIONS 복합키 축(이 setup 의 전략)
+                strategy_id=_entry_strategy_id,  # 공존 B: dedup 복합키 축(이 setup 의 전략)
             ),
             PortfolioState(
                 kill_switch_active=kill_switch_active,
                 daily_pnl_pct=daily_pnl_pct,
                 # open positions + in-flight commitments (working orders + open-buy intents),
                 # GROWN within the tick by the caller as each BUY is submitted — so the
-                # MAX_POSITIONS hard block bounds same-tick multi-candidate entries, not just
-                # across ticks (Codex HIGH-2).
+                # dedup·gross hard blocks bound same-tick multi-candidate entries, not just
+                # across ticks.
                 open_symbols=open_symbols,
-                # 공존 B: (symbol, strategy) dedup·MAX_POSITIONS 복합키 축(caller 가 same-tick 진입마다 GROW).
+                # 공존 B: (symbol, strategy) dedup 복합키 축(caller 가 same-tick 진입마다 GROW).
                 open_setup_keys=open_setup_keys,
                 account_equity=account_equity,
                 data_quality_status=data_quality_status,
@@ -3282,7 +3282,7 @@ def _evaluate_and_submit_entry(
 
     # R1(flow/13 §R): strategy_id 없는 진입 거부 — shadow `_open`(shadow_lifecycle.py
     # shadow_entry_reject_no_strategy)와 동형 미러. strategy_id 부재 포지션은 eod_flatten·anticipatory·
-    # 전략별 manage 어느 청산 정책도 받지 못해 좀비화(스톱 미도달 시 무한 보유·MAX_POSITIONS 슬롯 영구
+    # 전략별 manage 어느 청산 정책도 받지 못해 좀비화(스톱 미도달 시 무한 보유·gross/heat 노출 영구
     # 점유). 현재 writer/schema/registry 게이팅으로 실전 도달 불가하나, 라이브 점화 전 defense-in-depth
     # 집행(RiskEngine·kill_switch·decider 무접촉 — 제출 직전 게이트 1블록).
     if decision.strategy_id is None:
@@ -4434,11 +4434,11 @@ def _tick_entry(
     entry_evals: dict[str, EntryEvalRow] = {}
     submissions: dict[str, EntrySubmissionRow] = {}
     submitted_this_tick: set[str] = set()
-    # Open-position commitments for the MAX_POSITIONS hard block: managed positions + in-flight
+    # Open-position commitments for the dedup·gross hard blocks: managed positions + in-flight
     # working orders + durable open-buy intents. GROWS as BUYs are submitted within THIS tick so
-    # the (N+1)th new symbol is blocked once the cap is reached (Codex HIGH-2 — a static
-    # frozenset(managed) let every candidate in a tick see the same sub-cap count and all submit).
-    # committed_open = RiskEngine open_symbols(MAX_POSITIONS·_chk_duplicate) — symbol 축(managed 는
+    # same-tick candidates see prior submissions (a static frozenset(managed) let every candidate
+    # in a tick see the same pre-submission state and all pass dedup·gross).
+    # committed_open = RiskEngine open_symbols(_chk_duplicate·gross) — symbol 축(managed 는
     # 복합키라 symbol 추출·ledger.open_buys 도 복합키라 intent.symbol). 의미 무변(원칙 A 계약 유지).
     committed_open: set[str] = (
         {p.symbol for p in managed.values()}
@@ -4446,8 +4446,8 @@ def _tick_entry(
         | {intent.symbol for intent in ledger.open_buys.values()}
     )
     managed_symbols_entry = {p.symbol for p in managed.values()}
-    # 공존 B: dedup·MAX_POSITIONS 의 (symbol, strategy) 복합키 축 = 관리 setup + in-flight open-BUY setup 복합키.
-    # RiskEngine 이 이 집합으로 (symbol, strategy) dedup·복합 count 를 집행(같은 종목 다른 setup 공존 허용).
+    # 공존 B: dedup 의 (symbol, strategy) 복합키 축 = 관리 setup + in-flight open-BUY setup 복합키.
+    # RiskEngine 이 이 집합으로 (symbol, strategy) dedup 을 집행(같은 종목 다른 setup 공존 허용).
     # committed_open(symbol 축) 과 병렬 grow — 같은 틱 제출분으로 성장(managed_key·open_buy_key 는 복합키).
     committed_setup_keys: set[str] = (
         {_position_key(p) for p in managed.values()}
@@ -4546,7 +4546,7 @@ def _tick_entry(
             # RG-M2: committed gross BEFORE this setup (bot-owned held inventory + open BUYs so far).
             # Recomputed each iteration from the authoritative ledger.open_buys, which GROWS as BUYs are
             # submitted within the tick — so the (N+1)th setup's gross cap accounts for the N already
-            # committed this tick (the MAX_POSITIONS committed_open GROW pattern, applied to notional).
+            # committed this tick (the committed_open same-tick GROW pattern, applied to notional).
             # holdings is the tick-start balance (constant within the tick; deferred fills land next
             # tick), so only the open-BUY leg grows here. The proposed setup is NEW
             # (duplicate/skip-guarded) so it is NOT yet held nor in open_buys; the RiskEngine adds its
@@ -4584,7 +4584,7 @@ def _tick_entry(
                 dynamic_placement_enabled=dynamic_placement_enabled,  # 동적 배치 env 스위치
                 primary_override=setup_pb,  # 공존 B: 이 setup(playbook)으로 평가·진입(None=primary)
                 record_side_effects=_record_se,  # primary 패스만 VI/scheduler 기록
-                open_setup_keys=frozenset(committed_setup_keys),  # (symbol, strategy) dedup·MAX_POSITIONS 축
+                open_setup_keys=frozenset(committed_setup_keys),  # (symbol, strategy) dedup 축
             )
             # entry_evals 는 심볼 키(관측 축 불변) — primary(첫 setup)의 eval_row 만 기록(대시보드 하위호환).
             if _record_se:
@@ -4600,10 +4600,10 @@ def _tick_entry(
             # records an open-buy intent BEFORE the broker call, so an ACKed BUY *and* a submit-error /
             # UNKNOWN one both land in ledger.open_buys. Counting from open_buys (not just submission.
             # submitted) means an UNKNOWN BUY is treated as a commitment too — never assumed flat — so the
-            # NEXT setup this tick is still bounded by MAX_POSITIONS (Codex must-fix). Monotonic within
+            # NEXT setup this tick is still bounded by dedup·gross. Monotonic within
             # the tick (fills are deferred to a later reconcile, so open_buys only grows here).
             committed_open |= {intent.symbol for intent in ledger.open_buys.values()}
-            # 공존 B: 복합키 축(dedup·MAX_POSITIONS)도 같은 틱 제출분으로 성장 — open_buys 키가 이미 복합키다.
+            # 공존 B: 복합키 축(dedup)도 같은 틱 제출분으로 성장 — open_buys 키가 이미 복합키다.
             committed_setup_keys |= set(ledger.open_buys)
             # 공존 B 직렬화: 이 setup 이 실제 주문을 냈으면(submitted 또는 UNKNOWN submit_error) 심볼을 마킹 →
             # 같은 틱 다음 setup 은 working 게이트로 skip(심볼당 in-flight 1주문·귀속 결정론). ledger.open_buys
@@ -4612,7 +4612,7 @@ def _tick_entry(
                 intent.symbol == candidate.symbol for intent in ledger.open_buys.values()
             ):
                 symbols_ordered_this_tick.add(candidate.symbol)
-        # 통합검수 F-1(2026-07-06·S2): heat 분자도 같은 틱 제출분으로 성장시킨다 — MAX_POSITIONS
+        # 통합검수 F-1(2026-07-06·S2): heat 분자도 같은 틱 제출분으로 성장시킨다 — dedup
         # (committed_open)·gross(매 이터레이션 재계산)와 동형 grow. 이게 없으면 같은 틱의 후보 N개가
         # 전원 "기존 committed + 자기 리스크"만 보고 통과해 heat cap 을 합산 초과(R3-s2 L3 의
         # "커밋 시점 = 제출 시점" 취지와 자기모순·다음 틱 자기치유였던 bounded 갭을 원천 폐쇄).
@@ -6172,8 +6172,8 @@ def main(argv: list[str] | None = None) -> None:
             extra={"note": "--no-live-indicators: rvol/atr forced to 0 — live entries are a structural 0"},
         )
 
-    # P3-1: RiskParams 전체를 env에서 로드(이전엔 max_positions/max_gross만=비대칭 갭). hard-block
-    # 임계(spread/daily-loss/drawdown/rr/buffer/positions/gross)·soft 임계·penalty 가중 전부 조정
+    # P3-1: RiskParams 전체를 env에서 로드(이전엔 일부만=비대칭 갭). hard-block
+    # 임계(spread/daily-loss/drawdown/rr/buffer/gross)·soft 임계·penalty 가중 전부 조정
     # 가능. env 미설정 시 _rp_def(=RiskParams 기본값)로 떨어져 동작 불변(원칙 G: 배선이지 값 변경 아님).
     # __post_init__가 모든 값을 범위검증 → 잘못된 env는 boot에서 fail-loud. daily_loss/drawdown 임계는
     # 루프 alert가 rt.risk_engine.params에서 LIVE로 읽으므로 alert↔block 단일소스(P3-1 desync 해소).
@@ -6188,7 +6188,6 @@ def main(argv: list[str] | None = None) -> None:
         liquidation_buffer_pct=settings.get_float(
             "LIQUIDATION_BUFFER_PCT", _rp_def.liquidation_buffer_pct
         ),
-        max_positions=settings.get_int("MAX_POSITIONS", _rp_def.max_positions),
         max_gross_exposure_pct=settings.get_float(
             "MAX_GROSS_EXPOSURE_PCT", _rp_def.max_gross_exposure_pct
         ),

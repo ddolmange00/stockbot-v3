@@ -792,8 +792,8 @@ def observe_once(
     # empty → byte-identical.
     # Open shadow positions AND armed-but-unfilled resting limits AND in-flight ladders are force-polled
     # (a pending PULLBACK_LIMIT / ladder leg needs a fresh price each tick to detect its pullback fill /
-    # stale-reap, like a held position needs one to manage). Bounded by MAX_POSITIONS (positions +
-    # pending + ladders = committed).
+    # stale-reap, like a held position needs one to manage). Bounded by gross/heat commitments
+    # (positions + pending + ladders).
     # F2: ShadowBook 3딕셔너리가 (symbol, strategy_id) 복합키로 재키잉됐으므로 poll 축(feed 는 bare
     # symbol 로 조회)은 symbol-iterator 로 추출(list(dict)=복합키가 아님).
     shadow_symbols = (
@@ -1877,7 +1877,7 @@ class CandidateReloader:
     (entries PAUSE — fail-SAFE, never a wrong entry — and self-heal on the next good poll). Replacing the set
     only affects NEW entries: managed positions are tracked independently of ``candidates`` and stay
     managed even if their symbol drops out of the latest scan; the entry gate (already-managed /
-    working-order skip, MAX_POSITIONS, expiry-block) still bounds entries against the fresh set.
+    working-order skip, dedup/gross, expiry-block) still bounds entries against the fresh set.
 
     ``current()`` always returns the latest loaded set (re-loading only on a change), and the loaded
     list is CACHED — so a supervised RESTART that re-enters ``run_order_loop`` recovers the latest
@@ -2080,8 +2080,9 @@ def main(argv: list[str] | None = None) -> None:
         # managed: (a) shadow mode runs observe ALONE (order_loop is OFF — restart_bot.sh MODE=shadow), so
         # no cross-process rate-limit contention; (b) quote-split (KIS_QUOTE_* → quote_stack) moves the
         # polling off the main key; (c) the scheduler budget is in SNAPSHOTS (each now = 2 calls), default
-        # 8 → ~16 candidate calls/tick < order_loop's ~24, and the force-poll set is bounded by the new
-        # MAX_POSITIONS parity cap on ShadowBook (a full book can't grow the poll set without limit). The
+        # 8 → ~16 candidate calls/tick < order_loop's ~24, and the force-poll set is bounded by the
+        # gross/heat commitment caps on ShadowBook (a fully-committed book can't grow the poll set without
+        # limit). The
         # SEQUENTIAL per-call network latency is the actual pacing — each get_snapshot blocks — so the
         # only effect of doubling is a longer wall-clock cadence per tick (the inherent "2배" cost), not
         # an API-error storm; the per-key rate limiter is a REACTIVE backstop (proactive cap OFF by
@@ -2238,13 +2239,10 @@ def main(argv: list[str] | None = None) -> None:
         # D4 날짜파티션: counterfactual trade_events 를 trade_events-<date>.jsonl 로(닫힌 날짜 immutable).
         # session_date = run 의 KR trading_date(_write_dashboard 의 market_trading_date("KR") 와 동일 소스).
         session_date=market_trading_date("KR"),
-        # order_loop MAX_POSITIONS parity: SAME env + RiskParams default the order loop uses
-        # (order_loop.py:3909) so the counterfactual book cannot exceed the real account's
-        # concurrent-position cap — faithful-shadow measurement + bounds the force-poll set.
-        max_positions=settings.get_int("MAX_POSITIONS", RiskParams().max_positions),
         # PULLBACK_LIMIT resting-limit stale horizon (MODEL parameter — not a verified KIS lifetime;
         # order_loop's true resting/expiry L3 is probe-gated). Reaps an unfilled limit by session end so
-        # it neither occupies a slot forever nor survives (D7) into the next day to fill at a stale anchor.
+        # it neither occupies a gross/dedup slot forever nor survives (D7) into the next day to fill at a
+        # stale anchor.
         limit_timeout_sec=settings.get_float(
             "SHADOW_LIMIT_TIMEOUT_SEC", DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC
         ),

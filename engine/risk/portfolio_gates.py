@@ -116,13 +116,6 @@ def rr_too_low(
     return rr < cap
 
 
-def max_positions_reached(open_count: int, limit: int) -> bool:
-    """동시 보유 포지션 수 상한 도달 판정. ``open_count >= limit`` (RiskEngine·shadow 공통식).
-
-    NEW 심볼(재진입은 duplicate 게이트가 선행)에 대해서만 호출측이 평가한다(집계·중복 판정은 어댑터)."""
-    return open_count >= limit
-
-
 def risk_flag_blocked(flags: Iterable[str], flag: str) -> bool:
     """candidate risk_flag hard-block 술어. ``flag in flags`` (disclosure_block·low_liquidity 등)."""
     return flag in flags

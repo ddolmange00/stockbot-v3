@@ -7,7 +7,7 @@
   ⓐ 진입 복수 setup 순회 = eligible_setup_playbooks(PLAYBOOK_ORDER canonical·shared SSOT).
   ⓑ 직렬화: setup A 주문이 in-flight(open_buy)면 같은 틱 setup B 진입 대기(symbol working 게이트).
   ⓒ 공존: setup A 보유 + setup B 진입(다른 전략)·독립 관리·한쪽 스톱이 다른 쪽 무접촉.
-  ⓓ dedup: 같은 (symbol, strategy) 재진입 거부·종목 cap·MAX_POSITIONS 복합 count.
+  ⓓ dedup: 같은 (symbol, strategy) 재진입 거부·종목 cap.
   ⓔ SELL sidecar 복합키 귀속: 각 setup 청산이 정확한 setup 포지션만 줄임.
   ⓕ 뉴스 F-1: 공존 + 악재 → 한 틱에 두 setup 모두 청산(패스당 심볼 1회 폴 캐시).
   ⓖ EOD: day+swing 공존 시 day(eod_flatten)만 15:19 청산·swing 무접촉.
@@ -243,23 +243,6 @@ def test_serialization_only_one_order_per_symbol_per_tick(tmp_path):
     # open_buys 에도 S01 복합키만(S04 는 심볼 in-flight 직렬화로 대기).
     assert make_position_key(SYM, _DAY_STRAT) in ledger.open_buys
     assert make_position_key(SYM, _SWING_STRAT) not in ledger.open_buys
-
-
-# ------------------------------------------------------------------ ⓓ MAX_POSITIONS 복합 count
-def test_max_positions_composite_count_blocks_second_setup(tmp_path):
-    """MAX_POSITIONS=1: 이미 한 setup 보유면 다른 setup 진입 차단(복합키 count·shadow _committed 동형)."""
-    from engine.risk.risk_engine import RiskParams
-    runtime, rt, _ = _rt(
-        tmp_path, holdings_box={"rows": [_balance_row(SYM, 10, 72600.0)]},
-        risk_params=RiskParams(max_positions=1),
-    )
-    managed = {make_position_key(SYM, _SWING_STRAT): _pos(strategy_id=_SWING_STRAT)}
-    report = order_tick(
-        runtime, rt, managed, candidates=[_coexist_candidate()],
-        account_equity=_EQUITY, now=_FRI_MIDDAY,
-    )
-    # 1개 슬롯 이미 점유(S04) + MAX=1 → 새 setup(S01) 차단.
-    assert report.orders_submitted == 0
 
 
 # ------------------------------------------------------------------ ⓖ EOD per-setup 격리

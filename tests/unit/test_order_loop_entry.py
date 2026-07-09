@@ -620,7 +620,7 @@ def test_pullback_limit_submit_failure_marks_unknown_and_keeps_intent(tmp_path):
     """LIMIT submit-failure (MAJOR-2 + Fix-D): a KIS rejection on the resting LIMIT raises KisApiError
     -> the OSM LIMIT order is UNKNOWN (BLOCKING), and the durable OpenBuyIntent (recorded BEFORE the
     broker call) survives with its stop below the limit, so a crash/raise never loses the stop or
-    under-counts MAX_POSITIONS. Single-source _submit_entry_buy, so this mirrors the MARKET path."""
+    under-counts dedup/gross commitments. Single-source _submit_entry_buy, so this mirrors the MARKET path."""
     runtime, rt, _ = _rt(tmp_path, price=72360.0, order_response=_REJECT)
     ledger = LoopLedger()
     alerts: list[str] = []
@@ -778,85 +778,22 @@ def _make_decision(run_id: str, *, entry: float = 72600.0, stop: float = 71000.0
     )
 
 
-def test_max_positions_bounds_same_tick_entries(tmp_path):
-    """Codex HIGH-2: max_positions=1 + two triggering candidates in ONE tick → exactly ONE BUY
-    submits; the second is hard-blocked (committed_open grows within the tick, not a static
-    frozenset(managed) that let every candidate see the same sub-cap count)."""
-    from engine.risk.risk_engine import RiskParams
-
-    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
-    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(
-        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1)
-    )
-    report = order_tick(
-        runtime, rt, {},
-        candidates=[_candidate("000660"), _candidate("005930")],
-        account_equity=_EQUITY, now=_FRI_MIDDAY,
-    )
-    assert report.orders_submitted == 1  # cap=1 → exactly one BUY this tick, second blocked
-
-
-def test_max_positions_blocks_all_when_already_full(tmp_path):
-    """max_positions=1 with one already-managed position → a new triggering candidate is blocked
-    (no BUY) even though it would otherwise ENTER."""
-    from engine.risk.risk_engine import RiskParams
-
-    http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
-    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(
-        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1)
-    )
-    managed = {"005930": _position(symbol="005930")}  # already at cap (1)
-    report = order_tick(
-        runtime, rt, managed,
-        candidates=[_candidate("000660")],
-        account_equity=_EQUITY, now=_FRI_MIDDAY,
-    )
-    assert report.orders_submitted == 0  # cap reached → new symbol blocked
-
-
-def test_max_positions_counts_unknown_buy_as_commitment(tmp_path):
-    """Codex must-fix: a submit-error/UNKNOWN BUY still leaves a durable open-buy intent, so it counts
-    as a commitment — the 2nd candidate this tick is still MAX_POSITIONS-blocked (UNKNOWN is never
-    assumed flat). Exactly ONE symbol ends up with an open-buy intent (the 2nd never reached submit)."""
-    from engine.orchestration.runtime.order_loop import LoopLedger
-    from engine.risk.risk_engine import RiskParams
-
-    err = {"rt_cd": "1", "msg_cd": "ERR", "msg1": "rejected", "output": {}}
-    http = httpx.Client(
-        transport=_router(holdings_box={"rows": []}, price=72600.0, order_response=err)
-    )
-    runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(
-        runtime, indicators=_StubIndicators(), risk_params=RiskParams(max_positions=1)
-    )
-    ledger = LoopLedger()
-    order_tick(
-        runtime, rt, {},
-        candidates=[_candidate("000660"), _candidate("005930")],
-        account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
-    )
-    # 1st BUY → UNKNOWN intent in open_buys; 2nd → MAX-blocked before submit (no 2nd intent).
-    assert len(ledger.open_buys) == 1
-
-
 def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     """RG-M2 (Codex /codex-safety + deep-review): the gross exposure cap GROWS within a tick. The
     risk check sizes each proposal at the FULL sizing.qty (27 sh * 72_600 = 19.6% of 10M equity); the
     1st passes a 25% cap and commits (ENTER_SMALL halves it to ~9.4%, recorded as a durable open-buy
     intent with its commit_price). The 2nd candidate's projected gross = committed 9.4% + proposed
     19.6% = ~29% > 25% → hard-blocked BEFORE submit (so it never reaches the broker). Same growth
-    mechanism as MAX_POSITIONS, applied to notional."""
+    mechanism as the committed_open commitments, applied to notional."""
     from engine.orchestration.runtime.order_loop import LoopLedger
     from engine.risk.risk_engine import RiskParams
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    # MAX_POSITIONS high (5) so the gross cap — not the count cap — is what binds.
+    # gross cap is what binds here (no count cap).
     rt = build_order_runtime(
         runtime, indicators=_StubIndicators(),
-        risk_params=RiskParams(max_positions=5, max_gross_exposure_pct=25.0),
+        risk_params=RiskParams(max_gross_exposure_pct=25.0),
     )
     ledger = LoopLedger()
     report = order_tick(
@@ -895,11 +832,11 @@ def _heat_rt(tmp_path, *, heat_pct=5.0):
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    # MAX_POSITIONS / gross high so only the heat cap can bind on the resting-intent risk.
+    # gross high so only the heat cap can bind on the resting-intent risk.
     rt = build_order_runtime(
         runtime, indicators=_StubIndicators(),
         risk_params=RiskParams(
-            max_positions=5, max_gross_exposure_pct=100.0, portfolio_heat_limit_pct=heat_pct
+            max_gross_exposure_pct=100.0, portfolio_heat_limit_pct=heat_pct
         ),
     )
     return runtime, rt
@@ -1215,7 +1152,7 @@ def test_pullback_limit_entry_rejected_when_no_strategy_id(tmp_path, monkeypatch
 def test_same_tick_multi_candidate_cannot_stack_past_heat_cap(tmp_path):
     """통합검수 F-1(2026-07-06·S2): heat 분자가 틱-상수면 같은 틱의 후보 N개가 전원 "기존 committed
     + 자기 리스크"만 보고 통과해 cap 을 합산 초과한다. 수정 = 제출마다 open_buys 기반 재계산
-    (MAX_POSITIONS committed_open·gross 재계산과 동형 grow). 캡은 첫 후보의 실계획 리스크에서
+    (committed_open·gross 재계산과 동형 grow). 캡은 첫 후보의 실계획 리스크에서
     파생(x1.5 — 1개는 들어가고 2개는 초과)해 픽스처 기하에 비의존."""
     # 1) 계측 런: 후보 1개를 느슨한 캡으로 통과시켜 실계획 리스크를 intent 에서 읽는다.
     runtime, rt = _heat_rt(tmp_path, heat_pct=50.0)

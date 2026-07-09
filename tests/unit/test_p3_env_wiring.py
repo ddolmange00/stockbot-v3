@@ -88,11 +88,9 @@ def test_stale_protection_rejects_invalid(kwargs):
 
 @pytest.mark.parametrize("kwargs", [
     {"spread_max_pct": 0.0}, {"daily_loss_limit_pct": -2.0}, {"min_rr_ratio": 0.0},
-    {"cumulative_drawdown_limit_pct": math.nan}, {"max_positions": 0},
+    {"cumulative_drawdown_limit_pct": math.nan},
     {"penalty_rsi_overbought": -1.0}, {"liquidation_buffer_pct": -0.1},
     {"rsi_overbought": math.inf},
-    # Codex MAJOR: max_positions(int)도 nan/inf를 거부해야 MAX_POSITIONS cap이 침묵 무력화되지 않는다.
-    {"max_positions": math.nan}, {"max_positions": math.inf},
 ])
 def test_risk_params_rejects_invalid(kwargs):
     with pytest.raises(ValueError):

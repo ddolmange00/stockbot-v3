@@ -71,7 +71,6 @@ from engine.risk.portfolio_gates import (
     cumulative_drawdown_breached,
     daily_loss_breached,
     gross_exposure_breached,
-    max_positions_reached,
     portfolio_heat_breached,
     risk_flag_blocked,
     rr_too_low,
@@ -155,7 +154,7 @@ def _restore_composite_key(symbol: str, provenance: dict[str, object]) -> str | 
 DEFAULT_SHADOW_RISK_BUDGET_KRW: float = 100_000.0
 
 # Resting-limit (PULLBACK_LIMIT) stale horizon. A pullback LIMIT that never fills must be reaped so it
-# (a) does not occupy a MAX_POSITIONS commitment slot forever and (b) — since the book persists (D7) —
+# (a) does not occupy a gross/dedup commitment slot forever and (b) — since the book persists (D7) —
 # does not survive into the NEXT trading day and fill at a stale anchor (decide_stale_timeout reaps a
 # yesterday-armed limit on the first poll today). 23400s = the KR continuous session (09:00-15:20 ~ 6.5h)
 # → an intraday pullback gets the whole session, then is reaped by day end. ⚠️ MODEL PARAMETER, not a
@@ -363,7 +362,6 @@ class ShadowBook:
         manage_params: ManageParams | None = None,
         cost_model: KrCostModel | None = None,
         session_date: str | None = None,
-        max_positions: int | None = None,
         limit_timeout_sec: float = DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
         apply_slippage: bool = False,
         sizing_params: SizingParams | None = None,
@@ -390,16 +388,6 @@ class ShadowBook:
             raise ValueError(f"risk_budget_krw must be finite > 0, got {risk_budget_krw!r}")
         if not (math.isfinite(limit_timeout_sec) and limit_timeout_sec >= 0.0):
             raise ValueError(f"limit_timeout_sec must be finite >= 0, got {limit_timeout_sec!r}")
-        # order_loop MAX_POSITIONS parity (RiskEngine._chk_max_positions): a full book hard-blocks a
-        # NEW symbol's entry. None = RiskParams default (single source, no magic — risk_engine.py:44);
-        # observe main() injects env MAX_POSITIONS so the counterfactual book never holds more concurrent
-        # positions than the real account would. Without this the shadow over-enters in high-trigger
-        # regimes (cohort/measurement bias) and force-polls an unbounded set (HOT-cadence starvation).
-        self._max_positions = (
-            RiskParams().max_positions if max_positions is None else int(max_positions)
-        )
-        if not (math.isfinite(self._max_positions) and self._max_positions >= 1):
-            raise ValueError(f"max_positions must be finite >= 1, got {max_positions!r}")
         # session_date(KST·D4 날짜파티션): None=legacy 단일 파일(byte-identical), YYYY-MM-DD=날짜파티션.
         # observe main() 이 run 의 KR trading_date 를 주입(D4-S2). 초기값일 뿐 — consider_entry/manage 가 매 패스
         # now(KST)로 회전(order_loop bind 와 동형·cross-midnight 정확). book(shadow_book.json)·페어링 로직 무변경.
@@ -467,7 +455,7 @@ class ShadowBook:
         # observe main 이 env(CLOSE_CONFIRM_WINDOW·CLOSE_BREAK_BUF_PCT) 주입. __post_init__ 이 범위 검증.
         self._close_confirm_params = close_confirm_params or CloseConfirmParams()
         # P0-1(슬라이스 2.7 잔여): order_loop RiskEngine 진입 게이트 미러 — daily-loss / cumulative-DD /
-        # gross-exposure. None = RiskParams default(단일 소스·max_positions 와 동형). observe main() 이
+        # gross-exposure. None = RiskParams default(단일 소스). observe main() 이
         # order_loop 과 같은 env(DAILY_LOSS_LIMIT_PCT 등)를 주입 → 게이트 없인 shadow net-R 이 실계좌 대비
         # 낙관 편향(연손실 날에도 무제한 진입). equity(nominal) 미주입(legacy sizer-less)이면 inert.
         _rp = RiskParams()
@@ -616,16 +604,6 @@ class ShadowBook:
         return list(dict.fromkeys(_symbol_of(k) for k in self.plans))
 
     # ------------------------------------------------------------------ 진입
-    def _committed(self) -> int:
-        """현재 점유 슬롯 = 보유 포지션 + 무장된 resting limit + 진행 중 사다리(in-flight 약정). order_loop
-        MAX_POSITIONS committed_open(managed + in-flight open BUY, order_loop.py:2924) 미러 — resting
-        limit·사다리(미체결 leg 가 곧 in-flight open BUY)도 슬롯을 약정한다. plan 은 leg1 체결 후에도
-        positions 와 별 dict 이므로(사다리 진행 중 = plans[key] 존재) 종목당 이중계상 방지: positions 에
-        같은 복합키가 있으면(=사다리가 이미 포지션화, leg1 체결 시 동일 (sym, strat) 키로 _open) plan 은
-        슬롯 재계상하지 않는다."""
-        plan_only = sum(1 for key in self.plans if key not in self.positions)
-        return len(self.positions) + len(self.pending_limits) + plan_only
-
     def _unrealized_mark_krw(self) -> float:
         """R4-b-1: 보유 포지션 미실현 mark-to-market(KRW). sum (last_seen_price - entry_price)*qty_open
         over PRICED 포지션(``last_seen_price`` 부재 = 그 포지션 skip·미관측=0 honest — 날조 마크 금지).
@@ -951,12 +929,6 @@ class ShadowBook:
         # ③-b dedup: 같은 (symbol, strategy) 중복만 차단(공존 개방 — 다른 setup 은 허용·종목 cap 이 유계).
         if self.has_setup(sym, strat_id):
             return False
-        # MAX_POSITIONS parity (RiskEngine._chk_max_positions·portfolio_gates.max_positions_reached):
-        # a full book (positions + in-flight resting limits) hard-blocks a NEW setup — the
-        # counterfactual book cannot exceed the real account's concurrent-position cap (measurement
-        # faithfulness + bounds the force-poll set).
-        if max_positions_reached(self._committed(), self._max_positions):
-            return False
         # RiskEngine disclosure hard block: 상폐/횡령급 공시 플래그 후보는 live 가 차단하므로
         # shadow 도 진입하지 않는다(충실도 — live 가 안 사는 trade 를 cohort 에 넣지 않음).
         if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):
@@ -1125,8 +1097,6 @@ class ShadowBook:
             )
             return False
         if self.has_setup(sym, strat_id):  # ③-b: (symbol, strategy) 중복만 차단(공존 개방)
-            return False
-        if max_positions_reached(self._committed(), self._max_positions):
             return False
         if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):  # consider_entry 와 동일
             return False
@@ -1327,12 +1297,6 @@ class ShadowBook:
         # ③-b dedup: 같은 (symbol, strategy) 사다리/포지션 중복만 차단(공존 개방·consider_entry 동형).
         if self.has_setup(sym, _spec.strategy_id):
             return False
-        # MAX_POSITIONS parity (RiskEngine._chk_max_positions·portfolio_gates.max_positions_reached·
-        # consider_entry/consider_arm_limit 동형): a full book (positions + in-flight resting limits +
-        # in-flight ladders) hard-blocks a NEW ladder — the counterfactual book cannot exceed the real
-        # account's concurrent-position cap.
-        if max_positions_reached(self._committed(), self._max_positions):
-            return False
         if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):  # 진입 게이트와 동일
             return False
         # RiskEngine._chk_liquidity: 저유동 플래그 후보는 사다리 계획 생성 前 거부 — live 가
@@ -1416,8 +1380,6 @@ class ShadowBook:
             return False
         # ③-b dedup: 같은 (symbol, strategy) 사다리/포지션 중복만 차단(공존 개방·consider_entry 동형).
         if self.has_setup(sym, _spec.strategy_id):
-            return False
-        if max_positions_reached(self._committed(), self._max_positions):
             return False
         if risk_flag_blocked(candidate.risk_flags, "disclosure_block"):
             return False
@@ -1537,7 +1499,7 @@ class ShadowBook:
             prov["ladder_invalidation_price"] = placement.invalidation_price
         # ③-b: (symbol, strategy_id) 복합키. 두 caller 가 이미 resolve_strategy(primary) 비-None 을 검증
         # (좀비 차단) → 여기서 strategy_id 로 키잉. leg1 체결(_open)은 같은 prov(primary_playbook) 로
-        # 동일 (sym, strategy) 복합키의 position 을 열어 _committed 이중계상 방지(plan_key ∈ positions).
+        # 동일 (sym, strategy) 복합키의 position 을 열어 dedup/gross 이중계상 방지(plan_key ∈ positions).
         _plan_spec = resolve_strategy(primary)
         if _plan_spec is None:  # caller 게이트가 보장(방어적 honest 폴백 — 좀비 사다리 생성 차단)
             log.warning("shadow_plan_no_strategy", extra={"symbol": sym, "primary": str(primary)})
@@ -1956,8 +1918,8 @@ class ShadowBook:
         _strat = resolve_strategy(str(_primary)) if _primary else None
         if _strat is None:
             # shadow book 불변식(0순위·2026-07-03): strategy_id 부재 포지션은 eod_flatten·anticipatory·
-            # 전략별 manage 어느 관리 정책도 받지 못해 좀비화한다(스톱 미도달 시 무한 보유·MAX_POSITIONS
-            # 슬롯 영구 점유로 신규 반사실 진입 hard-block·setup_archetype 귀속 불가로 cohort 측정 배제).
+            # 전략별 manage 어느 관리 정책도 받지 못해 좀비화한다(스톱 미도달 시 무한 보유·gross/heat
+            # 노출 영구 점유·setup_archetype 귀속 불가로 cohort 측정 배제).
             # → 등록 playbook 없는 후보는 반사실 진입하지 않는다(would_trigger 였어도 거부).
             log.info(
                 "shadow_entry_reject_no_strategy",
@@ -2207,8 +2169,8 @@ class ShadowBook:
                     _lsp = rec.get("last_seen_price")
                     if pos.strategy_id is None:
                         # R4-orphan(2026-07-03): 진입 불변식 이전에 stamp 된 레거시/관리불가 포지션(strategy_id
-                        # 부재) evict — 복원하면 관리 정책 부재로 좀비화하며 MAX_POSITIONS 슬롯만 점유해
-                        # 신규 반사실 진입을 hard-block 한다. 과거엔 book 에서만 빼(TRADE_CLOSED 미emit) 이전 run
+                        # 부재) evict — 복원하면 관리 정책 부재로 좀비화하며 gross/heat 노출만 점유한다.
+                        # 과거엔 book 에서만 빼(TRADE_CLOSED 미emit) 이전 run
                         # 의 ENTRY 만 남은 orphan(build_closed_trades 영구 OPEN·대시보드 빈칸)이 됐다 → 이제
                         # 강제 청산 한 종류로 보고 EXIT_SIGNAL+exit FILL+TRADE_CLOSED(EVICTED_NO_STRATEGY)를
                         # emit(orphan 이 오픈 목록에서 빠지고 감사 추적도 이벤트로 남는다). 사유는 alpha-excluded
@@ -2559,8 +2521,8 @@ class ShadowBook:
 
         포지션이 이번 패스에 가격을 못 받았다(blind). 연속 blind 카운트(staleness++). ``stale_ticks`` 이상 지속
         ∧ 마지막 관측가가 **danger zone**(stop < last <= stop + proximity_r * R)이면 선제 flatten(market SELL 거울·
-        마지막 관측가에 slippage 차감 청산·DATA_STALE_FORCED_EXIT). 이로써 영구 OPEN(포지션이 닫힘) + MAX_POSITIONS
-        슬롯 누수가 해소되고, 청산 trade 가 trade_events 에 **기록**된다(build_closed_trades·대시보드 P&L 에 보임).
+        마지막 관측가에 slippage 차감 청산·DATA_STALE_FORCED_EXIT). 이로써 영구 OPEN(포지션이 닫힘) + gross/heat
+        노출 누수가 해소되고, 청산 trade 가 trade_events 에 **기록**된다(build_closed_trades·대시보드 P&L 에 보임).
         ⚠️ 단 DATA_STALE_FORCED_EXIT ∈ ALPHA_EXCLUDED_EXIT_REASONS → **alpha 엣지 cohort 에서는 제외**된다
         (data-gap 강제청산은 strategy alpha 가 아님 — order_loop 동형·정직). danger zone 밖(stop 에서 멀거나 last
         부재)은 held(order_loop 도 alert-only·강제청산 안 함) — far-from-stop blind 의 영구 OPEN 은 order_loop 과 동일.

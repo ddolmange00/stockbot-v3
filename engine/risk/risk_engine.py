@@ -27,7 +27,6 @@ from engine.risk.portfolio_gates import (
     cumulative_drawdown_breached,
     daily_loss_breached,
     gross_exposure_breached,
-    max_positions_reached,
     portfolio_heat_breached,
     rr_too_low,
     stop_width_breached,
@@ -51,7 +50,6 @@ class RiskParams:
     cumulative_drawdown_limit_pct: float = 8.0
     min_rr_ratio: float = 1.5            # R:R < this -> RR_BELOW_ABSOLUTE_MIN
     liquidation_buffer_pct: float = 3.0  # position must leave >= this % equity free
-    max_positions: int = 5               # open positions >= this (new symbol) -> MAX_POSITIONS_REACHED
     # RG-M2: 포트폴리오 gross 노출 합계 상한(%). (이미 커밋된 gross + 이번 제안 notional) / equity 가
     # 이 값을 초과하면 GROSS_EXPOSURE_EXCEEDED. 기본 100% = 무레버리지 상한(현금 100%까지만 노출).
     # max_position_pct(종목당 20%)는 종목당 한도일 뿐 — 5*20%=100%를 못 막으므로 이 합계 cap이 필요.
@@ -59,8 +57,8 @@ class RiskParams:
     max_gross_exposure_pct: float = 100.0
     # R2-b: 포트폴리오 총-R heat cap(%). (이미 커밋된 open-risk + 이번 제안 리스크) / equity 가 이 값을
     # 넘으면 PORTFOLIO_HEAT. 기본 6.0% = portfolio_allocator 의 총-R 예산 상수(6%)와 정합 — 계좌가 동시에
-    # 감수하는 최대 손실을 6R(=equity 6%)로 bound. max_gross_exposure(notional)·max_positions(개수)와 보완:
-    # 손절폭이 넓은 다수 포지션이 개수·notional 한도 아래에서도 총-R 을 과소모하는 것을 막는다(env 조정).
+    # 감수하는 최대 손실을 6R(=equity 6%)로 bound. max_gross_exposure(notional)와 보완:
+    # 손절폭이 넓은 다수 포지션이 notional 한도 아래에서도 총-R 을 과소모하는 것을 막는다(env 조정).
     portfolio_heat_limit_pct: float = 6.0
     # S0D Phase0 P0-4(2026-07-07): 손절폭 상한(진입가 대비 fraction). 최종 stop 이 이 비율보다 넓으면
     # STOP_TOO_WIDE 로 진입 REJECT(구조 레벨 부재 시 tier-ATR 폴백이 22~44% 과대 stop 을 내던 것을 차단
@@ -97,8 +95,8 @@ class RiskParams:
                 f"got {self.portfolio_heat_limit_pct!r}"
             )
         # P3-1: 잔여 임계/가중도 env-tunable이므로 boot에서 범위검증한다(기본값은 전부 통과). hard/soft
-        # threshold는 >0(0이면 항상 트리거=무력), penalty 가중은 >=0(0=penalty off 유효), max_positions는
-        # 정수 >=1. 비유한은 전부 거부(NaN 비교가 gross cap을 침묵 무력화한 교훈을 다른 필드에도 적용).
+        # threshold는 >0(0이면 항상 트리거=무력), penalty 가중은 >=0(0=penalty off 유효).
+        # 비유한은 전부 거부(NaN 비교가 gross cap을 침묵 무력화한 교훈을 다른 필드에도 적용).
         for _name, _val in (
             ("spread_max_pct", self.spread_max_pct),
             ("daily_loss_limit_pct", self.daily_loss_limit_pct),
@@ -122,12 +120,6 @@ class RiskParams:
         ):
             if not (math.isfinite(_val) and _val >= 0):
                 raise ValueError(f"RiskParams.{_name} must be a finite number >= 0, got {_val!r}")
-        # isfinite 포함(Codex MAJOR): max_positions는 int이나 public seam에서 float('nan')/inf가 들어오면
-        # `nan < 1`이 False라 통과 → `len(open) >= nan`도 항상 False → MAX_POSITIONS cap이 침묵 무력화된다.
-        if not (math.isfinite(self.max_positions) and self.max_positions >= 1):
-            raise ValueError(
-                f"RiskParams.max_positions must be a finite number >= 1, got {self.max_positions!r}"
-            )
         # P0-4: 손절폭 상한은 (0, 0.5) fraction — 0/음수/비유한이면 모든 진입 차단(kill)이거나 침묵
         # 무력(fail-open)이고, >=0.5 면 사실상 무제한(50% 손절폭 = 상한 의미 소실) → boot fail-loud.
         for _name, _val in (
@@ -230,7 +222,6 @@ class RiskEngine:
             self._chk_stop_width,
             self._chk_min_rr,
             self._chk_duplicate,
-            self._chk_max_positions,
             self._chk_gross_exposure,
             self._chk_portfolio_heat,
             self._chk_daily_loss_limit,
@@ -363,12 +354,12 @@ class RiskEngine:
 
     @staticmethod
     def _dedup_axis(c: RiskContext, p: PortfolioState) -> tuple[str, frozenset]:
-        """공존 live 슬라이스 B: dedup·MAX_POSITIONS 이 판정할 (현재 키, 점유 키 집합).
+        """공존 live 슬라이스 B: dedup 이 판정할 (현재 키, 점유 키 집합).
 
         공존 배선(``open_setup_keys`` 비어있지 않음 ∧ ``strategy_id`` 있음) → **(symbol, strategy) 복합키
-        축**(같은 종목의 다른 전략 setup 공존 허용·같은 setup 재진입만 차단·shadow ``has_setup``/``_committed``
+        축**(같은 종목의 다른 전략 setup 공존 허용·같은 setup 재진입만 차단·shadow ``has_setup``
         미러). 미배선/레거시/미등록전략 → **symbol 축**(open_symbols·byte-identical 폴백). 오늘 1 setup 1:1
-        이면 두 축의 판정이 동일(복합키 count == symbol count) — 신 거동은 복수 setup 공존에만."""
+        이면 두 축의 membership 판정이 동일 — 신 거동은 복수 setup 공존에만."""
         if p.open_setup_keys and c.strategy_id is not None:
             return make_position_key(c.symbol, c.strategy_id), p.open_setup_keys
         return c.symbol, p.open_symbols
@@ -383,27 +374,10 @@ class RiskEngine:
             return HardBlockCode.DUPLICATE_POSITION, f"{c.symbol} already has an open position"
         return None
 
-    def _chk_max_positions(
-        self, c: RiskContext, p: PortfolioState, _r: float | None
-    ) -> tuple | None:
-        # 동시 보유 포지션 수 상한(env MAX_POSITIONS). 기존 (symbol|strategy)setup 재진입은 _chk_duplicate가
-        # 먼저 잡으므로 여기선 NEW setup 만 본다: 이미 max개 점유 + 새 setup → 차단(포트폴리오 집중도/
-        # worst-case 노출 한계). 같은 tick 다수 후보가 한도를 넘어 진입하던 갭(Codex HIGH-2) 차단.
-        # 공존 B: count 축 = 복합키(공존 배선 시·shadow _committed 미러) 또는 symbol(폴백·byte-identical).
-        cur, occupied = self._dedup_axis(c, p)
-        if cur not in occupied and max_positions_reached(
-            len(occupied), self._p.max_positions
-        ):
-            return (
-                HardBlockCode.MAX_POSITIONS_REACHED,
-                f"open positions {len(occupied)} >= max {self._p.max_positions}",
-            )
-        return None
-
     def _chk_gross_exposure(
         self, c: RiskContext, p: PortfolioState, _r: float | None
     ) -> tuple | None:
-        # RG-M2 포트폴리오 gross 노출 합계 cap. max_positions(개수 cap)·liquidation_buffer(종목당 cap)와
+        # RG-M2 포트폴리오 gross 노출 합계 cap. liquidation_buffer(종목당 cap)와
         # 보완: 이미 커밋된 gross(managed + working/open BUY notional, caller가 집계)에 이번 제안의
         # notional(proposed_price * qty, _chk_liquidation_buffer와 동일 basis)을 더한 합계가 equity 대비
         # cap을 넘으면 차단 → 5*20%=100% 같은 누적 과노출을 RiskEngine 레벨에서 집행. account_equity <= 0

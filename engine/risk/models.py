@@ -16,7 +16,6 @@ class HardBlockCode(StrEnum):
     INVALID_PROPOSAL = "INVALID_PROPOSAL"        # qty <= 0 or price <= 0
     MISSING_STOP_LOSS = "MISSING_STOP_LOSS"
     DUPLICATE_POSITION = "DUPLICATE_POSITION"
-    MAX_POSITIONS_REACHED = "MAX_POSITIONS_REACHED"  # 동시 보유 포지션 수 상한(env MAX_POSITIONS)
     GROSS_EXPOSURE_EXCEEDED = "GROSS_EXPOSURE_EXCEEDED"  # 포트폴리오 gross 노출 합계 상한(RG-M2)
     DAILY_LOSS_LIMIT_REACHED = "DAILY_LOSS_LIMIT_REACHED"
     CUMULATIVE_DRAWDOWN_LIMIT_REACHED = "CUMULATIVE_DRAWDOWN_LIMIT_REACHED"  # 누적 DD(peak 대비) 한계
@@ -34,8 +33,8 @@ class HardBlockCode(StrEnum):
     LIQUIDATION_BUFFER_BAD = "LIQUIDATION_BUFFER_BAD"
     # R2-b: 포트폴리오 총-R heat cap — 이미 커밋된 open-risk(managed Σ qty_open*per_share_risk) + 이번
     # 제안의 리스크(proposed_price-proposed_stop)*qty 합계가 equity*portfolio_heat_limit_pct 를 넘으면
-    # 차단. max_gross_exposure(notional 합계 cap)·max_positions(개수 cap)와 보완: 손절폭이 넓은 다수
-    # 포지션이 개수·notional 한도 아래에서도 계좌 총-R 을 과다 소모하는 것을 L2 레벨에서 집행.
+    # 차단. max_gross_exposure(notional 합계 cap)와 보완: 손절폭이 넓은 다수
+    # 포지션이 notional 한도 아래에서도 계좌 총-R 을 과다 소모하는 것을 L2 레벨에서 집행.
     PORTFOLIO_HEAT = "PORTFOLIO_HEAT"
     # S0D Phase0 P0-4: 최종 손절폭(entry 대비)이 sleeve 상한(DAY 3%/SWING 8%)을 초과 — 진입 REJECT.
     # 구조 레벨 부재 시 tier-ATR 폴백이 22~44% 과대 stop 을 내던 것을 차단(R 임계 미도달 셋업은 버림).
@@ -91,10 +90,10 @@ class PortfolioState:
     # hard-block — 분모를 신뢰할 수 없는 채로 사이징/진입하지 않는다(보유 관리·청산은 불변). default
     # False = 미배선/레거시 호출(하위호환). 라이브 정상 run은 live_equity가 실값이라 항상 False.
     equity_source_stale: bool = False
-    # 공존 live 슬라이스 B: 현재 보유·in-flight 인 (symbol, strategy_id) 복합키 집합(dedup·MAX_POSITIONS
-    # 복합 count 축). shadow ③-b 의 has_setup/_committed 미러 — dedup 을 (symbol, strategy) 단위로 완화해
+    # 공존 live 슬라이스 B: 현재 보유·in-flight 인 (symbol, strategy_id) 복합키 집합(dedup 축).
+    # shadow ③-b 의 has_setup 미러 — dedup 을 (symbol, strategy) 단위로 완화해
     # 같은 종목이 서로 다른 전략 setup 으로 공존하게 하되 같은 (symbol, strategy) 재진입만 차단한다.
-    # default 빈 집합 = 미배선/레거시 호출(하위호환) → dedup/MAX_POSITIONS 이 open_symbols(symbol 축)로
+    # default 빈 집합 = 미배선/레거시 호출(하위호환) → dedup 이 open_symbols(symbol 축)로
     # 폴백(오늘 1 setup 1:1 = byte-identical). caller(order_loop·shadow)가 복합키로 채운다.
     open_setup_keys: frozenset = frozenset()
 
@@ -125,7 +124,7 @@ class RiskContext:
     # 그대로 — 결정론·시점 혼입 차단). None = 트레일 모드(위에 저항 없음)면 R:R 게이트 면제(fail-open).
     # default None = 미배선/레거시 호출(하위호환) → 게이트 no-op.
     proposed_target: float | None = None
-    # 공존 live 슬라이스 B: 이 제안의 전략 strategy_id — dedup·MAX_POSITIONS 이 (symbol, strategy) 복합키를
+    # 공존 live 슬라이스 B: 이 제안의 전략 strategy_id — dedup 이 (symbol, strategy) 복합키를
     # 짓는 축. None = 미배선/레거시 호출(하위호환) 또는 미등록 전략(entry_reject_no_strategy 선행) → dedup 이
     # symbol 축(open_symbols) 폴백(byte-identical). 복합키 = f"{symbol}|{strategy_id}"(engine.position.keys).
     strategy_id: str | None = None

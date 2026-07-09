@@ -162,23 +162,6 @@ def test_row2_legacy_no_equity_no_plan(tmp_path):
     assert book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0) is False
 
 
-def test_row2_full_book_hard_blocks_new_ladder(tmp_path):
-    """FIX-1(R3-S3·커밋차단): 만석(committed>=MAX_POSITIONS) book 은 NEW 사다리를 hard-block
-    (consider_entry/consider_arm_limit 와 동형 MAX_POSITIONS parity·반사실 book 이 실계좌 동시보유
-    상한을 초과 못 함)."""
-    book = _book(tmp_path, max_positions=1)
-    # 슬롯 1 점유: 사다리 생성 + leg1 체결 → position(committed=1).
-    book.consider_plan_entry(_cand("005930"), _snap("005930", price=76000.0), now=_NOW, atr=2000.0)
-    book.consider_plan("005930", _snap("005930", price=75000.0), None, now=_NOW)  # leg1 fill
-    assert book._committed() == 1
-    # NEW 심볼 사다리 시도 → 만석 hard-block(False·plans 미생성).
-    created = book.consider_plan_entry(
-        _cand("000660"), _snap("000660", price=76000.0), now=_NOW, atr=2000.0,
-    )
-    assert created is False
-    assert not _has_plan(book, "000660")
-
-
 # ─────────────────────────────────────── 행 3: leg1 만 체결 후 TP1 → leg2 소멸(INITIAL_RISK 이탈)
 def test_row3_tp1_after_leg1_reaps_leg2(tmp_path):
     book = _book(tmp_path)
