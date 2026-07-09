@@ -6,6 +6,7 @@ dataclasses so the tests exercise the loader's business gates, not schema hand-c
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 from engine.activation.candidate_loader import (
@@ -25,6 +26,9 @@ from engine.shared.utils.atomic_json import write_json
 from engine.shared.utils.time_utils import candidate_expires_at
 
 _TODAY = "2026-05-29"
+# 결정론 clock — C6 expiry gate를 wall-clock 비의존으로(hermetic). _TODAY 장중 시각이라 fixture의
+# expires_at(candidate_expires_at(_TODAY, 999h) = 2026-07-09T15:00Z)이 미래로 유지 → EXPIRED 오탐 차단.
+_NOW = datetime(2026, 5, 29, 12, 0, 0, tzinfo=UTC)
 
 
 def _item(symbol: str = "005930") -> CandidateItem:
@@ -65,12 +69,12 @@ def _write(dir_: Path, cf: CandidateFile, name: str | None = None) -> Path:
 # --------------------------------------------------------------------------- #
 
 def test_missing_dir_is_empty_report_not_error(tmp_path):
-    r = load_report(tmp_path / "does_not_exist", today=_TODAY)
+    r = load_report(tmp_path / "does_not_exist", today=_TODAY, now=_NOW)
     assert r.accepted == () and r.rejected == () and r.skipped == ()
 
 
 def test_empty_dir_is_empty_report(tmp_path):
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert r.accepted == () and r.rejected == () and r.skipped == ()
 
 
@@ -80,7 +84,7 @@ def test_empty_dir_is_empty_report(tmp_path):
 
 def test_valid_file_accepted(tmp_path):
     _write(tmp_path, _file())
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert len(r.accepted) == 1
     assert r.accepted[0].market == "KR"
     assert r.rejected == () and r.skipped == ()
@@ -92,7 +96,7 @@ def test_valid_file_accepted(tmp_path):
 
 def test_sample_prefix_skipped(tmp_path):
     _write(tmp_path, _file(), name="sample_KR_INTRADAY_2026-05-29.json")
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert r.accepted == () and r.rejected == ()
     assert len(r.skipped) == 1
     assert r.skipped[0].reason == SkipReason.SAMPLE_FIXTURE
@@ -104,7 +108,7 @@ def test_sample_prefix_skipped(tmp_path):
 
 def test_unreadable_json_rejected(tmp_path):
     (tmp_path / "KR_INTRADAY_2026-05-29.json").write_text("{not json", encoding="utf-8")
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert len(r.rejected) == 1
     assert r.rejected[0].reason == RejectReason.UNREADABLE_JSON
 
@@ -115,7 +119,7 @@ def test_unreadable_json_rejected(tmp_path):
 
 def test_schema_invalid_rejected(tmp_path):
     write_json(tmp_path / "KR_INTRADAY_2026-05-29.json", {"schema_version": "wrong"})
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert len(r.rejected) == 1
     assert r.rejected[0].reason == RejectReason.SCHEMA_INVALID
 
@@ -124,7 +128,7 @@ def test_forbidden_field_rejected_as_schema_invalid(tmp_path):
     raw = _file().to_dict()
     raw["action"] = "buy"  # forbidden directional field
     write_json(tmp_path / "KR_INTRADAY_2026-05-29.json", raw)
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert len(r.rejected) == 1
     assert r.rejected[0].reason == RejectReason.SCHEMA_INVALID
 
@@ -135,7 +139,7 @@ def test_forbidden_field_rejected_as_schema_invalid(tmp_path):
 
 def test_other_market_skipped_when_filtered(tmp_path):
     _write(tmp_path, _file(market="US"))
-    r = load_report(tmp_path, today=_TODAY, markets=frozenset({"KR"}))
+    r = load_report(tmp_path, today=_TODAY, now=_NOW, markets=frozenset({"KR"}))
     assert r.accepted == () and r.rejected == ()
     assert len(r.skipped) == 1
     assert r.skipped[0].reason == SkipReason.OTHER_MARKET
@@ -143,13 +147,13 @@ def test_other_market_skipped_when_filtered(tmp_path):
 
 def test_no_market_filter_accepts_any_market(tmp_path):
     _write(tmp_path, _file(market="US"))
-    r = load_report(tmp_path, today=_TODAY, markets=None)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW, markets=None)
     assert len(r.accepted) == 1
 
 
 def test_matching_market_accepted(tmp_path):
     _write(tmp_path, _file(market="KR"))
-    r = load_report(tmp_path, today=_TODAY, markets=frozenset({"KR"}))
+    r = load_report(tmp_path, today=_TODAY, now=_NOW, markets=frozenset({"KR"}))
     assert len(r.accepted) == 1
 
 
@@ -159,7 +163,7 @@ def test_matching_market_accepted(tmp_path):
 
 def test_stale_trading_date_rejected(tmp_path):
     _write(tmp_path, _file(trading_date="2026-05-28"))
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert len(r.rejected) == 1
     assert r.rejected[0].reason == RejectReason.STALE_TRADING_DATE
     assert r.rejected[0].market == "KR"
@@ -171,7 +175,16 @@ def test_stale_trading_date_rejected(tmp_path):
 
 def test_expired_rejected(tmp_path):
     _write(tmp_path, _file(expires_at="2000-01-01T00:00:00+00:00"))
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
+    assert len(r.rejected) == 1
+    assert r.rejected[0].reason == RejectReason.EXPIRED
+
+
+def test_expiry_uses_wall_clock_when_now_omitted(tmp_path):
+    # 프로덕션 기본경로(now 미주입 → is_expired가 wall-clock utc_now) 커버. 2000-01-01은 어떤
+    # wall-clock에도 과거라 결정론적으로 EXPIRED → loader의 now=None pass-through 검증(time-bomb 아님).
+    _write(tmp_path, _file(expires_at="2000-01-01T00:00:00+00:00"))
+    r = load_report(tmp_path, today=_TODAY)  # now 미주입 = 프로덕션 기본경로
     assert len(r.rejected) == 1
     assert r.rejected[0].reason == RejectReason.EXPIRED
 
@@ -182,21 +195,21 @@ def test_expired_rejected(tmp_path):
 
 def test_corrupt_data_rejected(tmp_path):
     _write(tmp_path, _file(dq_status="CORRUPT"))
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert len(r.rejected) == 1
     assert r.rejected[0].reason == RejectReason.DATA_CORRUPT
 
 
 def test_stale_data_rejected(tmp_path):
     _write(tmp_path, _file(dq_status="STALE"))
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert len(r.rejected) == 1
     assert r.rejected[0].reason == RejectReason.DATA_STALE
 
 
 def test_warn_data_still_accepted(tmp_path):
     _write(tmp_path, _file(dq_status="WARN"))
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert len(r.accepted) == 1
 
 
@@ -206,7 +219,7 @@ def test_warn_data_still_accepted(tmp_path):
 
 def test_empty_candidates_rejected(tmp_path):
     _write(tmp_path, _file(candidates=()))
-    r = load_report(tmp_path, today=_TODAY)
+    r = load_report(tmp_path, today=_TODAY, now=_NOW)
     assert len(r.rejected) == 1
     assert r.rejected[0].reason == RejectReason.NO_CANDIDATES
 
@@ -221,7 +234,7 @@ def test_mixed_directory_partitions_correctly(tmp_path):
     _write(tmp_path, _file(trading_date="2026-05-28"),
            name="KR_INTRADAY_2026-05-28.json")                # reject stale date
     _write(tmp_path, _file(), name="sample_x.json")           # skip fixture
-    r = load_report(tmp_path, today=_TODAY, markets=frozenset({"KR"}))
+    r = load_report(tmp_path, today=_TODAY, now=_NOW, markets=frozenset({"KR"}))
     assert len(r.accepted) == 1
     assert len(r.rejected) == 1
     assert len(r.skipped) == 2
@@ -229,7 +242,7 @@ def test_mixed_directory_partitions_correctly(tmp_path):
 
 def test_report_serializes(tmp_path):
     _write(tmp_path, _file())
-    out = load_report(tmp_path, today=_TODAY).to_dict()
+    out = load_report(tmp_path, today=_TODAY, now=_NOW).to_dict()
     assert out["accepted"][0]["market"] == "KR"
     assert "loaded_at_utc" in out
 
@@ -261,7 +274,7 @@ def test_dual_run_records_divergence_and_leaves_report_unchanged(tmp_path, caplo
     )
     _write(tmp_path, _file(candidates=(diverging,)))
     with caplog.at_level(logging.INFO):
-        report = load_report(tmp_path, today=_TODAY)
+        report = load_report(tmp_path, today=_TODAY, now=_NOW)
     # consumption unchanged: the file is still accepted with its file grant intact
     assert len(report.accepted) == 1
     assert report.accepted[0].candidates[0].allowed_playbooks == ("SWING_BREAKOUT",)
@@ -284,7 +297,7 @@ def test_dual_run_agreement_records_no_divergence_sample(tmp_path, caplog):
     )
     _write(tmp_path, _file(candidates=(agreeing,)))
     with caplog.at_level(logging.INFO):
-        load_report(tmp_path, today=_TODAY)
+        load_report(tmp_path, today=_TODAY, now=_NOW)
     stamp = [r for r in caplog.records if r.msg == "grant_reconstruction_dual_run"]
     assert len(stamp) == 1
     assert stamp[0].agree == 1
@@ -304,7 +317,7 @@ def test_dual_run_event_continuation_counted_unreconstructable_not_divergence(tm
     )
     _write(tmp_path, _file(candidates=(comp,)))
     with caplog.at_level(logging.INFO):
-        load_report(tmp_path, today=_TODAY)
+        load_report(tmp_path, today=_TODAY, now=_NOW)
     stamp = [r for r in caplog.records if r.msg == "grant_reconstruction_dual_run"]
     assert len(stamp) == 1
     assert stamp[0].unreconstructable == 1

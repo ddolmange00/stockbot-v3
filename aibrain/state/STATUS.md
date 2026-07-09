@@ -4,7 +4,24 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-10 attended — 검색식 레이어 슬라이스3(MEGA_MULTIDAY) + 완전 SEPA-8 조합 완성]**
+현재: **[2026-07-10 attended — candidate_loader C6 expiry hermeticity 버그 근본수정 (슬라이스3 잔여① 해소)]**
+슬라이스3 세션서 발견한 date-bug(KST 자정 이후 candidate_loader 12 테스트 EXPIRED 실패) 근본조사·수정.
+**근본원인(원칙 I·backward trace)**: loader 만료검사 **hermeticity 비대칭** — `load_report`는 `today` 주입받아
+C5(trading_date)를 결정론화하나, C6 만료검사 `is_expired(cf.expires_at)`는 clock 미주입→wall-clock. `is_expired`는
+이미 now 주입 지원(order_loop:5249·observe_loop:1720이 loop clock 주입)인데 **loader만 누락**. fixture는
+`candidate_expires_at("2026-05-29", 999h)=07-09T15:00Z` 절대시각을 미래로 가정한 time-bomb(wall-clock이 그 시각 지나며 발화).
+**수정(옵션1 근본·거동보존)**: `load_report`/`_classify`에 `now` 파라미터 추가(default None=wall-clock)→is_expired 전달.
+프로덕션 호출부(main.py:105·observe_loop:1834) now 미전달→**byte-identical**. 테스트 21곳 결정론 `now=_NOW` 주입 +
+now=None wall-clock 경로 커버 1(2000-01-01 영원과거).
+**검수 v3-safety MERGE-OK**: 불변식 5/5(프로덕션 byte-identical·fail-safe 보존·order-path 완화0방향·근본원인 정확·
+테스트 정합)·**S0~S2 0**. S3(now=None 경로 loader테스트 공백)→커버 테스트 추가로 해소. Grok 미소환(거동보존 저위험
+권고). self-reviewed, no cross-model.
+검증: candidate_loader **12fail→25pass** · 전체 **9381 passed** · ruff clean.
+**다음**: ①shadow 관측=SEPA_STAGE2·MEGA_MULTIDAY cohort forward edge(프리마켓-데일리 eligible 모집단) ②검색식 변종
+(MEGA_MULTIDAY_NEAR·TEMPLATE_NEAR — 브랜치 미구현·owner 판단) ③flow-upgrades 브랜치 잔여 처리 ④(기존) B-1 슬라이스2·
+②-s2 컷오버·heat cap.
+─────────────────────────────────────────
+**[2026-07-10 attended — 검색식 레이어 슬라이스3(MEGA_MULTIDAY) + 완전 SEPA-8 조합 완성]**
 슬라이스2 producer(TREND_TEMPLATE_*) 위에 screener 조합 2개 추가(screeners.py 얇은 태그 조합·slice1 SWING_QUALITY 동형).
 자료조사(브랜치 MEGA 명세·태그 가용성) 1기 → 원칙A 태그 8종 producer 직접 대조 → 구현 → v3-quant 적대검수 MERGE-OK.
 **완료·미커밋(이 블록 직후 커밋 예정)**:
@@ -142,69 +159,6 @@ pytest 6717 passed exit 0·ruff clean. **잔여 = owner 게이트만**: ①T-4 �
 검수 필수) ③~~skeleton→main 승격~~ ✅완료(owner 승인 2026-07-07 밤 — main==skeleton 동일 커밋 96ca415·정본=main 복귀) ④shadow A/B 노브(RISK_CUT spec opt-in·TP1_ANCHOR
 structure_target·ARM_R 2.0) ⑤trail_basis cohort 스탬프(창의 후보). 봇 신코드 재기동 후 내일 장부터
 신 시나리오·관리 실측정.
-─────────────────────────────────────────
-**[직전: 2026-07-06 /loop 총력 캠페인 ✅ — R3~R7 완주·R8 이론골격·F-등록부 대소진 (Fable 지휘·Opus 구현 3티어)]**
-owner 지시("남는거 없이 전부·이론 정교 조사로 수치·R8/전 F 목표") → 조사 6기+구현 6기+검수 4기 오케스트레이션.
-**R3 완주(e49d205+75938af)**: 입력 발산 3건 이론 판정·폐합 — L1 분모="당일 첫 관측 평가자본 앵커"(prop-firm
-표준 의미론·양측 동결·durable)·L2 live realized=D2-net 공유함수(KR 비용 결정론 — cost_model SSOT 추출·이원화
-0)·L3 committed heat 에 open_buys 편입. v3-safety PASS(MINOR 5 — F1 치유 재동결+F2 isfinite 즉시 반영·F3/F5
-는 07 plan 귀속). **F3(이중엔진 발산) 완전 폐쇄**.
-**R5 슬라이스1(3150a7c)**: BrokerOrderClient Protocol(예외 2형·reconcile 의무·OrderGateError 불변식 계약
-docstring)+타입 주석 교체 = 런타임 0. 잔여(OrderAck 중립화·US 어댑터·3모듈 실승격)=us_flow U5.
-**R6 완료(298825e·스코프 Fable 판정)**: `*_krw` 565건 rename 기각(커널-공유 표면만 정화 — 근거 §12 R6) —
-세션/tz SSOT 우회 14곳 소거·Market enum US·캘린더 옵션 표면·live_boot env. KR byte-identical(stash 교차 증명).
-**R7 완료(da05553+digest launchd)**: shadow 전이 텔레그램 푸시(observe 배선 — D1 최대 공백 폐쇄)·/pnl Gen2
-통일(죽은 패널 해소)·거버너 노출 계약(생산자 실값은 후속)·strategy_id 축 병기·일일 digest(평일 16:20
-launchd com.stockbot.v3.digest — owner 승인 범위). AB-0005 현행화(6 커맨드 기실재 적발).
-**R8 이론 골격**: TR 전량 공식 확정(open-trading-api 원문 — 매도 모의 VTTT1006U 정답·V2 코드 오류 판정·시세
-HHDFS00000300·rate 실전20/모의2건/초·daytime 모의 미지원)+도달성 probe 3/3 실측(현 키로 해외 시세 정상).
-probe ③ 해소·①②⑤=미장 개장+해외 모의계좌(owner 계좌 리그 선택)+④ Alpaca(owner 수동) 게이트 — us_flow
-research §1/§4 박제. U1+ 코드 골격은 probe ①② 후(소비자 없는 스캐폴딩 금지).
-**S08 개방(e0ddae1·AB-0004 해소)**: catalyst_age_sec 생산(Naver pub_date 초 단위 = 유일 원천·DART 일단위
-불가 판정)→dead gate 부활 + EVENT_CONTINUATION 랭커-합류점 복합 자격(형상∧surge∧신선∧레벨∧비공시차단 —
-_RANKER_GRANTED_PLAYBOOKS 핀+집행화 4bc7de3)+catalyst 유형 측정 스탬프(theme_cluster 소비자 부여). manage
-값 무주입(어닝 보유↔수주 익절 반대방향 — 중도보간 기각·유형 cohort 후). 검수 v3-quant PASS(MINOR 7 반영).
-**F-등록부 대소진(c88d323+3150a7c)**: §11.1 = 1·C2·D·F·G·H/J·K·L·M·N ✅(11행 중 10 — E 만 enrich 배선 잔여)
-·§11.2 = F3·F6·F8·F10 ✅ + F13 8/10 ✅(b=inert 증명·h=소비자 생김 포함). **전체 잔여 = E·F7 배선(신규 지수
-provider = owner 설계)·F11(분봉 데이터 게이트)·F12 잔여(S08 값 표본 게이트·time_stop AB-0003)·F13-i(owner
-갈림길: family_scores 제거 vs 활용)·F13-j(A4 데이터 게이트) — 전부 귀속 명시(§11 현행화 커밋).**
-검증: pytest 6022→**6152**(+130·전 병합 게이트 재실행)·ruff clean·워크트리 4기 직렬 병합(충돌 1건 해소)·
-검수 4기(v3-safety×2 PASS·v3-quant×2 PASS·FAIL 0)·봇 신코드 재기동(전 기능 라이브). self-reviewed, no
-cross-model(상시 — 흡수 게이트 = 실자본 점화 체크리스트·`--account-equity=0` 항목 신설).
-**owner 결정 2건 처리(동세션 오후)**: F13-i=**B 활용**(質×타이밍 2축 후보평면 그릇·착수=cohort 표본
-2~3주·04 plan 등재) · F7=**A 배선 완료(e887e10+22f142b)** — KrxBoardContextProvider(pykrx 지수
-1001/2001+시장 flow·KIS 는 264봉 요건 미충족이라 mechanism 교체 승인)로 dormant builder 가동·
-confidence 1/7 해소. 검수 v3-quant PASS with fix(MAJOR-1 pin tautology 즉시 수정·MINOR 2건 03 plan
-귀속). pytest 6152→**6169**. **§11 잔여 = E(enrich 배선)·F11/F13-j(데이터 게이트)·F12 잔여(표본 게이트·
-time_stop AB-0003)뿐 — owner 갈림길 0.**
-**A축 편중 해소 1차(동세션 오후·owner 문답 "왜 S04만 진입")**: 근본원인 실측 = 후보 생산 편중(돌파
-엔진 emit-band 비대칭: detected OR near 255건 vs 비돌파 완전확정만 6/433 — 엔진 수 16:5 는 표면).
-재분류 기각(베이스 6종 = 돌파 기하·tail_reversion 선례)·V2 재활용분 없음(전량 기이식) 확정. 2트랙
-조사(외부 문헌 4병렬 — QS 눌림 SPY 28y 승률 82% 규칙·Connors RSI2·KR 반전 우세 A/B 정합 / 내부
-실측) → **A-1 구현(2d859aa)**: Connors 반전 대안 경로+QS 눌림 경로(detect_swings 재사용·피보 기각)+
-52주고 근접존 0.88-0.97(G-H 파생 prior). 검수 v3-quant PASS(4축 기각·MINOR 3 — F1 박제 반영).
-pytest 6169→**6186**. B축(archetype min-guarantee floor)은 설계 확정·착수 게이트 = 절단 발생 시
-(현재 28<60 = inert 정직 — 04 plan 박제). 잔여 = SWING_BASE 신설 defer(C급)·태그 _DETECTED 승격
-owner 판단·16:10 measurement 스캔이 신 경로 첫 실전.
-**EOD 실전 사고→근본수정(b9124c5·동세션 저녁)**: 16:10 measurement 스캔이 **미세 RR round-to-0.0**
-(신규 눌림 기하: 타깃 entry+10원·원거리 스톱 → rr 0.002→round→0.0→schema positive-finite 거부)로
-파일 전체 write 사망 — A-1 이 첫 실전에서 1달 잠복 결함을 노출. rr<=0→honest None 가드(동함수
-raw_stop 가드와 동일 계급)+정확 재현 회귀 테스트(TDD red→green)·derive_scenario=thin adapter 라 전
-경로 커버. 수동 재실행 성공(17:00 KR_CLOSE 파일·rr==0.0 0건 실증). pytest 6187.
-**신규 경로 첫 관측(정직)**: 오늘 EOD 30후보에서 A-1 태그(OVERSOLD_CONNORS/QS_PULLBACK) 발화 0·
-SWING_PULLBACK_BUY 0 — bear 레짐 1표본이라 사문 단정 불가(내일 장전 전체 유니버스가 실측정).
-연속 0이면 scout 계층 편향(눌림=저RVOL이 scout 에서 탈락?) 을 reject_tracker 로 조사. 16:20 digest
-첫 실행 ✅(정각·정상 출력)·전이 푸시 = 오후 무진입이라 검증 이월(모니터 상시).
-**저녁: US 착수 관문 통과(owner 재정의+최종 통합검수)**: ①owner 결정 = **모의투자 전면 배제·US 도
-shadow-first**(R8 최대 게이트 해소·probe ①② 실거래 전환 시점 이월) + TOSS_API_KEY 주입 보고.
-②API 매트릭스 조사 = **US 분봉 이력 TR 실존**(HHDFS76950200·120봉/콜·다일 소급 — US shadow 봉 축
-단독 충족)·US 시세원 = KIS 해외 단독 판정·**토스 스코프 결함 S2**(시세-only 없음 — discord 주입 절대
-금지·보조만). ③KR 최종 통합검수 2기(35커밋 상호작용/측정계보 fresh-context) = **양축 PASS·US 차단 0**
-— 반영 3건(82625af): heat 틱내 grow(S2·비-tautology 실증)·entry post-round 가드·catalyst 유형 저널
-동결(MAJOR — 4단 계보 단절 폐쇄). pytest **6188**·재기동 완료.
-**다음**: ①US 자동매매 설계(us_flow — shadow-first 재정의판) 착수 ②내일 장전 A-1/S03d/S08 후보 발화
-관측(연속 0 = scout 편향 조사)·cohort 첫 전략별 표본 ③time_stop 배선(AB-0003) ④KIS 해외 시세 지연
-등급·토스 rate probe(미장 개장 시).
 
 ## backlog 요약
 > generated by `aibrain_validate_state.py --fix-status`

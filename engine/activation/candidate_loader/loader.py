@@ -28,6 +28,7 @@ is quietly skipped rather than logged as a stale-date rejection.
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 from engine.activation.candidate_loader.models import (
@@ -53,12 +54,17 @@ def load_report(
     *,
     today: str | None = None,
     markets: frozenset[str] | None = None,
+    now: datetime | None = None,
 ) -> LoadReport:
     """Scan candidates_dir once and classify every *.json file.
 
     today: trading date to require (YYYY-MM-DD); defaults to the current UTC trading date.
     markets: if given, only files whose `market` is in this set are considered; others are
              SKIPPED. None means accept any market.
+    now: reference clock for the C6 expiry check; defaults to wall-clock utc_now (production
+         intake). Injectable so the expiry gate is deterministic in tests and clock-consistent
+         with callers (mirrors ``today`` for the C5 date gate; order_tick/observe_loop already
+         inject their loop clock into ``is_expired``, this closes the same seam at loader intake).
     """
     today = today or trading_date_str()
     candidates_dir = Path(candidates_dir)
@@ -74,7 +80,7 @@ def load_report(
         )
 
     for path in sorted(candidates_dir.glob("*.json")):
-        outcome = _classify(path, today=today, markets=markets)
+        outcome = _classify(path, today=today, markets=markets, now=now)
         if isinstance(outcome, CandidateFile):
             accepted.append(outcome)
         elif isinstance(outcome, RejectedFile):
@@ -159,7 +165,7 @@ def _measure_grant_divergence(accepted: tuple[CandidateFile, ...]) -> None:
 
 
 def _classify(
-    path: Path, *, today: str, markets: frozenset[str] | None
+    path: Path, *, today: str, markets: frozenset[str] | None, now: datetime | None = None
 ) -> CandidateFile | RejectedFile | SkippedFile:
     p = str(path)
 
@@ -191,7 +197,7 @@ def _classify(
         )
 
     # C6: must not be past its expiry
-    if is_expired(cf.expires_at):
+    if is_expired(cf.expires_at, now=now):
         return RejectedFile(
             p, RejectReason.EXPIRED, f"expired at {cf.expires_at}", market=cf.market
         )
