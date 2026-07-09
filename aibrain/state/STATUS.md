@@ -4,7 +4,23 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-10 attended — candidate_loader C6 expiry hermeticity 버그 근본수정 (슬라이스3 잔여① 해소)]**
+현재: **[2026-07-10 attended — MEGA_MULTIDAY 완화 변종 2 (측정축) + flow-upgrades 브랜치 처리]**
+검색식 변종 2개 추가(브랜치 screener_design.md:52 명세·measure-first "엄격 vs 완화" forward edge 비교). MEGA_MULTIDAY 무변경.
+①**SCREENER_MEGA_MULTIDAY_NEAR**(상방게이트 완화 — LIMIT_UP_NEAR 허용·near-limit 러너 포착) ②**SCREENER_MEGA_MULTIDAY_
+TEMPLATE_NEAR**(추세게이트 완화 — TREND_TEMPLATE_NEAR 허용). 공통 4게이트 `_mega_shared_gates` 헬퍼 추출(matches_mega_
+multiday 거동보존·AND 결합법칙 byte-equivalent). 둘 다 import 상수·MEGA ⊂ 각 변종(포함관계)·변종끼리 직교. SCREENER_TAGS
+3→5·PER_STOCK 70→72·테스트 변종 5. **v3-quant PASS S0~2 0**(계약 6항: 리팩터 거동보존·완화 직교·명세 일치·포함관계·
+trade-inert·사문아님[limit 버킷 상호배타라 실재 후보군 추가 포착]). 검증 9386 passed·ruff clean. self-reviewed, no cross-model.
+**③flow-upgrades 브랜치 최종 스캔**: 완성 검색식 3종(SWING_QUALITY·MEGA_MULTIDAY·SEPA/trend_template) **전부 main 이식 완료**.
+미완성 3종(LIMIT_UP_IMMINENT·DAY_SCALP·THEME_LEADER)=브랜치서도 under-constrained/intraday-gated/blocked → 별도 설계 트랙.
+브랜치 삭제 시 유실될 유일 살릴값=`screener_design.md`(미완성 3종 설계 명세). **처리 방식 owner 확인 대기**(비가역).
+**잔여위험**: S3(세 cohort 포함관계 → 엄격 매칭 후보 3태그 동시부착 → forward edge 해석 시 완화 순효과는 disjoint 분해
+필요·family 승격 시 이중계상 위험. 현재 family={}라 무해 → shadow 관측/승격 트랙 귀속).
+**다음**: ①shadow 관측(SEPA_STAGE2·MEGA_MULTIDAY·변종 cohort forward edge·프리마켓-데일리 모집단·disjoint 분해)
+②검색식 레이어 미완성 3종(LIMIT_UP_IMMINENT·DAY_SCALP=intraday gated·THEME_LEADER=theme_cluster 배선 선결) 별도 트랙
+③(기존) B-1 슬라이스2·②-s2 컷오버·heat cap.
+─────────────────────────────────────────
+**[2026-07-10 attended — candidate_loader C6 expiry hermeticity 버그 근본수정 (슬라이스3 잔여① 해소)]**
 슬라이스3 세션서 발견한 date-bug(KST 자정 이후 candidate_loader 12 테스트 EXPIRED 실패) 근본조사·수정.
 **근본원인(원칙 I·backward trace)**: loader 만료검사 **hermeticity 비대칭** — `load_report`는 `today` 주입받아
 C5(trading_date)를 결정론화하나, C6 만료검사 `is_expired(cf.expires_at)`는 clock 미주입→wall-clock. `is_expired`는

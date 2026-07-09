@@ -12,25 +12,29 @@ from engine.ranking import screeners
 from engine.ranking.candidate_ranker import rank
 from engine.ranking.screeners import (
     SCREENER_MEGA_MULTIDAY,
+    SCREENER_MEGA_MULTIDAY_NEAR,
+    SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR,
     SCREENER_SEPA_STAGE2,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
     compute_screener_cohorts,
     matches_mega_multiday,
+    matches_mega_multiday_near,
+    matches_mega_multiday_template_near,
     matches_sepa_stage2,
     matches_swing_quality,
 )
 from engine.shared.contracts.scanner_models import SpecialistVote
 from engine.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
 from engine.signals.enrich.momentum import TAG_RS_LEADER
-from engine.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID
+from engine.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR
 from engine.signals.specialists.overhead_supply import (
     OVERHEAD_SUPPLY_CLEAR,
     OVERHEAD_SUPPLY_LIGHT,
 )
 from engine.signals.specialists.reversal_confirmation import TAG_REVERSAL_CONFIRMED
 from engine.signals.specialists.trend_state import TrendState
-from engine.signals.specialists.trend_template import TREND_TEMPLATE_PASS
+from engine.signals.specialists.trend_template import TREND_TEMPLATE_NEAR, TREND_TEMPLATE_PASS
 from tests.unit.test_ranking_honesty import _scored
 
 # SWING_QUALITY 6 조건 태그(전부 present = 매칭).
@@ -257,3 +261,62 @@ def test_mega_tag_registered_per_stock():
     assert SCREENER_MEGA_MULTIDAY in SCREENER_TAGS
     assert SCREENER_MEGA_MULTIDAY in reg.PER_STOCK_TAGS
     assert reg.family_of(SCREENER_MEGA_MULTIDAY) == "screener"
+
+
+# --------------------------------------------------------------------------- #
+# MEGA_MULTIDAY 완화 변종 (측정축) — _NEAR(상방 완화)·_TEMPLATE_NEAR(추세 완화)
+# --------------------------------------------------------------------------- #
+_MEGA_NEAR_ONLY = [
+    TREND_TEMPLATE_PASS, "VCP_DETECTED", "VOLUME_DRYUP_PULLBACK_DETECTED",
+    TAG_RS_LEADER, LIMIT_UP_NEAR, OVERHEAD_SUPPLY_CLEAR,   # 상방=NEAR only(FAR/MID 없음)
+]
+_MEGA_TEMPLATE_NEAR_ONLY = [
+    TREND_TEMPLATE_NEAR, "VCP_DETECTED", "VOLUME_DRYUP_PULLBACK_DETECTED",
+    TAG_RS_LEADER, LIMIT_UP_FAR, OVERHEAD_SUPPLY_CLEAR,    # 추세=NEAR only(PASS 없음)
+]
+
+
+def test_mega_full_matches_all_variants():
+    # 엄격 MEGA 매칭 후보는 두 완화 변종의 부분집합 → 셋 다 동반 매칭(포함관계·측정 축 겹침 정상).
+    cohorts = compute_screener_cohorts(_MEGA_FULL)
+    assert SCREENER_MEGA_MULTIDAY in cohorts
+    assert SCREENER_MEGA_MULTIDAY_NEAR in cohorts
+    assert SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR in cohorts
+
+
+def test_mega_near_relaxes_upside_gate_only():
+    # LIMIT_UP_NEAR만 있고 FAR/MID 없는 후보: 엄격 MEGA 불매칭 · _NEAR 변종만 매칭(상방 게이트 완화 효과).
+    assert matches_mega_multiday(_MEGA_NEAR_ONLY) is False
+    assert matches_mega_multiday_near(_MEGA_NEAR_ONLY) is True
+    cohorts = compute_screener_cohorts(_MEGA_NEAR_ONLY)
+    assert SCREENER_MEGA_MULTIDAY not in cohorts
+    assert SCREENER_MEGA_MULTIDAY_NEAR in cohorts
+    # 추세 완화 변종은 상방 FAR/MID를 여전히 요구 → NEAR-only는 불매칭(변종 간 직교 완화).
+    assert SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR not in cohorts
+
+
+def test_mega_template_near_relaxes_trend_gate_only():
+    # TREND_TEMPLATE_NEAR만(PASS 없음): 엄격 MEGA 불매칭 · _TEMPLATE_NEAR 변종만 매칭(추세 게이트 완화 효과).
+    assert matches_mega_multiday(_MEGA_TEMPLATE_NEAR_ONLY) is False
+    assert matches_mega_multiday_template_near(_MEGA_TEMPLATE_NEAR_ONLY) is True
+    cohorts = compute_screener_cohorts(_MEGA_TEMPLATE_NEAR_ONLY)
+    assert SCREENER_MEGA_MULTIDAY not in cohorts
+    assert SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR in cohorts
+    # 상방 완화 변종은 추세 PASS를 여전히 요구 → TEMPLATE_NEAR-only는 불매칭.
+    assert SCREENER_MEGA_MULTIDAY_NEAR not in cohorts
+
+
+def test_mega_variants_still_require_shared_gates():
+    # 완화 변종도 공통 4게이트(베이스돌파·거래량·RS·천장)는 여전히 요구 — 하나 빠지면 불매칭.
+    for drop in ("VCP_DETECTED", TAG_RS_LEADER):
+        assert matches_mega_multiday_near([v for v in _MEGA_NEAR_ONLY if v != drop]) is False
+        assert matches_mega_multiday_template_near(
+            [v for v in _MEGA_TEMPLATE_NEAR_ONLY if v != drop]
+        ) is False
+
+
+def test_mega_variants_registered_per_stock():
+    for tag in (SCREENER_MEGA_MULTIDAY_NEAR, SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR):
+        assert tag in SCREENER_TAGS
+        assert tag in reg.PER_STOCK_TAGS
+        assert reg.family_of(tag) == "screener"

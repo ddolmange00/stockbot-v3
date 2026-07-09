@@ -18,18 +18,20 @@ from collections.abc import Callable, Iterable
 # 입력 vote 상수는 1차 출처 import(drift 방지·원칙 A) — import 가능한 3종.
 from engine.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
 from engine.signals.enrich.momentum import TAG_RS_LEADER
-from engine.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID
+from engine.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR
 from engine.signals.specialists.overhead_supply import (
     OVERHEAD_SUPPLY_CLEAR,
     OVERHEAD_SUPPLY_LIGHT,
 )
 from engine.signals.specialists.reversal_confirmation import TAG_REVERSAL_CONFIRMED
-from engine.signals.specialists.trend_template import TREND_TEMPLATE_PASS
+from engine.signals.specialists.trend_template import TREND_TEMPLATE_NEAR, TREND_TEMPLATE_PASS
 
 # ── 부착 cohort 태그(측정축·family={}·랭킹/진입 무영향) ──────────────────────────
 SCREENER_SWING_QUALITY = "SCREENER_SWING_QUALITY"  # 우량 스윙 풀백 후보
 SCREENER_SEPA_STAGE2 = "SCREENER_SEPA_STAGE2"      # 완전 SEPA-8(Trend Template 7기준 + RS 리더)
 SCREENER_MEGA_MULTIDAY = "SCREENER_MEGA_MULTIDAY"  # 며칠 크게 갈 강세(SEPA성숙+베이스돌파+거래량+RS+상방여유+천장비혼잡)
+SCREENER_MEGA_MULTIDAY_NEAR = "SCREENER_MEGA_MULTIDAY_NEAR"  # MEGA 상방게이트 완화(LIMIT_UP_NEAR 허용·측정 변종)
+SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR = "SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR"  # MEGA 추세게이트 완화(TEMPLATE NEAR 허용)
 
 # ── 조건 태그 ──────────────────────────────────────────────────────────────────
 # (1) import 가능 상수 없음 = producer가 f-string/리터럴로 emit → 리터럴이되 producer 소스를 핀하는
@@ -48,8 +50,10 @@ _FUND_STRONG = TAG_FUND_QUALITY_STRONG
 _REVERSAL_CONFIRMED = TAG_REVERSAL_CONFIRMED
 _RS_LEADER = TAG_RS_LEADER
 _TREND_TEMPLATE_PASS = TREND_TEMPLATE_PASS
+_TREND_TEMPLATE_NEAR = TREND_TEMPLATE_NEAR
 _LIMIT_UP_FAR = LIMIT_UP_FAR
 _LIMIT_UP_MID = LIMIT_UP_MID
+_LIMIT_UP_NEAR = LIMIT_UP_NEAR
 _OVERHEAD_CLEAR = OVERHEAD_SUPPLY_CLEAR
 _OVERHEAD_LIGHT = OVERHEAD_SUPPLY_LIGHT
 
@@ -90,24 +94,66 @@ def matches_sepa_stage2(engine_votes: Iterable[str]) -> bool:
     return _TREND_TEMPLATE_PASS in votes and _RS_LEADER in votes
 
 
+def _mega_shared_gates(votes: set[str]) -> bool:
+    """MEGA 계열 공통 4게이트(추세·상방 게이트 제외). 순수. MEGA_MULTIDAY와 두 완화 변종이 공유한다.
+
+    베이스 돌파(VCP 또는 52주 신고가) AND 거래량 뒷받침(dry-up 풀백 또는 대금 급증) AND 상대강도 리더
+    (RS_LEADER) AND 천장 비혼잡(매물벽 CLEAR/LIGHT = HEAVY 제외). 각 검색식은 여기에 추세/상방 게이트만 얹는다.
+    """
+    return (
+        (_VCP in votes or _MOMENTUM_52W in votes)
+        and (_VOLUME_DRYUP in votes or _VOLUME_MONEY_SURGE in votes)
+        and _RS_LEADER in votes
+        and (_OVERHEAD_CLEAR in votes or _OVERHEAD_LIGHT in votes)
+    )
+
+
 def matches_mega_multiday(engine_votes: Iterable[str]) -> bool:
     """통합 engine_votes가 MEGA_MULTIDAY 검색식을 만족하면 True. 순수·부수효과 없음.
 
-    "며칠에 걸쳐 크게 갈 강세" = SEPA Stage-2 성숙(TREND_TEMPLATE_PASS) AND 베이스 돌파(VCP 또는 52주 신고가
-    돌파) AND 거래량 뒷받침(dry-up 풀백 또는 대금 급증) AND 상대강도 리더(RS_LEADER) AND 상방 여유(상한가까지
-    FAR/MID = NEAR 제외) AND 천장 비혼잡(매물벽 CLEAR/LIGHT = HEAVY 제외). 내부 OR는 중복/등가 신호 완화
-    (단일 AND면 과소발화·recall 손실)·바깥 AND는 강세 성숙+상방 여력을 동시 요구. SWING_QUALITY보다 엄격
-    (추세 완성 TREND_TEMPLATE_PASS=7/7 요구). MEGA_MULTIDAY 매칭 후보는 SEPA_STAGE2도 동반 매칭(포함관계·측정
-    축 겹침 정상). measure-then-weight(원칙 G): 부착만·봇은 이것만으론 진입 안 함.
+    "며칠에 걸쳐 크게 갈 강세" = SEPA Stage-2 성숙(TREND_TEMPLATE_PASS) AND 공통 4게이트(_mega_shared_gates)
+    AND 상방 여유(상한가까지 FAR/MID = NEAR 제외). 내부 OR는 중복/등가 신호 완화(단일 AND면 과소발화·recall
+    손실)·바깥 AND는 강세 성숙+상방 여력을 동시 요구. SWING_QUALITY보다 엄격(추세 완성 TREND_TEMPLATE_PASS=7/7
+    요구). MEGA_MULTIDAY 매칭 후보는 SEPA_STAGE2도 동반 매칭(포함관계·측정 축 겹침 정상). 두 완화 변종
+    (_NEAR·_TEMPLATE_NEAR)의 부분집합. measure-then-weight(원칙 G): 부착만·봇은 이것만으론 진입 안 함.
     """
     votes = set(engine_votes)
     return (
         _TREND_TEMPLATE_PASS in votes
-        and (_VCP in votes or _MOMENTUM_52W in votes)
-        and (_VOLUME_DRYUP in votes or _VOLUME_MONEY_SURGE in votes)
-        and _RS_LEADER in votes
+        and _mega_shared_gates(votes)
         and (_LIMIT_UP_FAR in votes or _LIMIT_UP_MID in votes)
-        and (_OVERHEAD_CLEAR in votes or _OVERHEAD_LIGHT in votes)
+    )
+
+
+def matches_mega_multiday_near(engine_votes: Iterable[str]) -> bool:
+    """MEGA_MULTIDAY 상방 게이트 완화 변종 — LIMIT_UP_NEAR도 허용. 순수·부수효과 없음.
+
+    MEGA_MULTIDAY와 동일하되 상방 여유 게이트가 (FAR 또는 MID 또는 NEAR): 상한가 임박(NEAR)은 momentum/exhaustion
+    양면이라 대박형엔 near-limit 러너도 포함될 수 있다(limit_up producer 주석). MEGA_MULTIDAY ⊂ 이 변종(상방
+    게이트 상위집합). 별도 cohort로 등록해 "엄격(NEAR 제외) vs 완화(NEAR 포함)" 중 어느 쪽이 그날 강세주를 더
+    잘 잡나 forward edge로 측정(measure-first). 현 MEGA_MULTIDAY 판정은 무변경.
+    """
+    votes = set(engine_votes)
+    return (
+        _TREND_TEMPLATE_PASS in votes
+        and _mega_shared_gates(votes)
+        and (_LIMIT_UP_FAR in votes or _LIMIT_UP_MID in votes or _LIMIT_UP_NEAR in votes)
+    )
+
+
+def matches_mega_multiday_template_near(engine_votes: Iterable[str]) -> bool:
+    """MEGA_MULTIDAY 추세 게이트 완화 변종 — TREND_TEMPLATE_NEAR도 허용. 순수·부수효과 없음.
+
+    MEGA_MULTIDAY와 동일하되 추세 게이트가 (TREND_TEMPLATE_PASS 또는 NEAR): 7기준 근접(NEAR=near_min~6 충족)도
+    포함해 추세 완성 요구를 완화한다. MEGA_MULTIDAY ⊂ 이 변종(추세 게이트 상위집합). 별도 cohort로 등록해
+    "완성(PASS만) vs 근접 포함(PASS 또는 NEAR)" 중 어느 쪽이 recall↑하며 forward edge를 유지하나 측정(measure-first).
+    현 MEGA_MULTIDAY 판정은 무변경.
+    """
+    votes = set(engine_votes)
+    return (
+        (_TREND_TEMPLATE_PASS in votes or _TREND_TEMPLATE_NEAR in votes)
+        and _mega_shared_gates(votes)
+        and (_LIMIT_UP_FAR in votes or _LIMIT_UP_MID in votes)
     )
 
 
@@ -116,6 +162,8 @@ _SCREENERS: tuple[tuple[str, Callable[[Iterable[str]], bool]], ...] = (
     (SCREENER_SWING_QUALITY, matches_swing_quality),
     (SCREENER_SEPA_STAGE2, matches_sepa_stage2),
     (SCREENER_MEGA_MULTIDAY, matches_mega_multiday),
+    (SCREENER_MEGA_MULTIDAY_NEAR, matches_mega_multiday_near),
+    (SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR, matches_mega_multiday_template_near),
 )
 
 # 등록(signal_unit_registry)·drift-guard용 — 부착 가능한 모든 검색식 cohort 태그.

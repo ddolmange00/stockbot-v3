@@ -76,8 +76,8 @@ def test_expected_family_counts():
     assert len(reg.OVERHEAD_SUPPLY_TAGS) == 3   # 매물대 HEAVY/LIGHT/CLEAR
     assert len(reg.LIMIT_UP_TAGS) == 3          # 상한가 거리 NEAR/MID/FAR
     assert len(reg.TREND_TEMPLATE_TAGS) == 3    # Minervini Trend Template PASS/NEAR/FAIL
-    assert len(reg.SCREENER_TAGS) == 3          # A-발굴 명명 검색식(SWING_QUALITY·SEPA_STAGE2·MEGA_MULTIDAY)
-    assert len(reg.PER_STOCK_TAGS) == 70
+    assert len(reg.SCREENER_TAGS) == 5          # SWING_QUALITY·SEPA_STAGE2·MEGA_MULTIDAY(+NEAR·+TEMPLATE_NEAR)
+    assert len(reg.PER_STOCK_TAGS) == 72
 
 
 # ── drift guard for the detector tags (no adapter constant → verified against parsed source) ──────────
