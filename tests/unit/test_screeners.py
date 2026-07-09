@@ -11,16 +11,26 @@ import engine.measurement.reject_tracker.signal_unit_registry as reg
 from engine.ranking import screeners
 from engine.ranking.candidate_ranker import rank
 from engine.ranking.screeners import (
+    SCREENER_MEGA_MULTIDAY,
+    SCREENER_SEPA_STAGE2,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
     compute_screener_cohorts,
+    matches_mega_multiday,
+    matches_sepa_stage2,
     matches_swing_quality,
 )
 from engine.shared.contracts.scanner_models import SpecialistVote
 from engine.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
 from engine.signals.enrich.momentum import TAG_RS_LEADER
+from engine.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID
+from engine.signals.specialists.overhead_supply import (
+    OVERHEAD_SUPPLY_CLEAR,
+    OVERHEAD_SUPPLY_LIGHT,
+)
 from engine.signals.specialists.reversal_confirmation import TAG_REVERSAL_CONFIRMED
 from engine.signals.specialists.trend_state import TrendState
+from engine.signals.specialists.trend_template import TREND_TEMPLATE_PASS
 from tests.unit.test_ranking_honesty import _scored
 
 # SWING_QUALITY 6 조건 태그(전부 present = 매칭).
@@ -124,3 +134,126 @@ def test_screener_tag_registered_per_stock():
     assert SCREENER_SWING_QUALITY in SCREENER_TAGS
     assert SCREENER_SWING_QUALITY in reg.PER_STOCK_TAGS
     assert reg.family_of(SCREENER_SWING_QUALITY) == "screener"
+
+
+# --------------------------------------------------------------------------- #
+# SEPA_STAGE2 검색식 = 완전 SEPA-8(TREND_TEMPLATE_PASS ∧ RS_LEADER)
+# --------------------------------------------------------------------------- #
+_SEPA8 = [TREND_TEMPLATE_PASS, TAG_RS_LEADER]
+
+
+def test_sepa8_both_present_matches():
+    assert matches_sepa_stage2(_SEPA8) is True
+    assert compute_screener_cohorts(_SEPA8) == [SCREENER_SEPA_STAGE2]
+
+
+def test_sepa8_each_missing_fails_and():
+    assert matches_sepa_stage2([TREND_TEMPLATE_PASS]) is False    # RS 리더 없음
+    assert matches_sepa_stage2([TAG_RS_LEADER]) is False           # trend template pass 없음
+    assert matches_sepa_stage2([]) is False
+    assert compute_screener_cohorts([TREND_TEMPLATE_PASS]) == []
+
+
+def test_sepa8_near_or_fail_grade_does_not_match():
+    # TREND_TEMPLATE_NEAR/FAIL 은 PASS(7/7)가 아니므로 8기준 자격 불충족 → 불매칭.
+    assert matches_sepa_stage2(["TREND_TEMPLATE_NEAR", TAG_RS_LEADER]) is False
+    assert matches_sepa_stage2(["TREND_TEMPLATE_FAIL", TAG_RS_LEADER]) is False
+
+
+def test_sepa8_wiring_end_to_end():
+    vote = SpecialistVote(
+        engine_name="t", family_scores={}, votes=list(_SEPA8), key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+    [r] = rank([_scored("X", 70.0, [vote])])
+    assert SCREENER_SEPA_STAGE2 in r.engine_votes
+
+
+def test_sepa8_tag_registered_per_stock():
+    assert SCREENER_SEPA_STAGE2 in SCREENER_TAGS
+    assert SCREENER_SEPA_STAGE2 in reg.PER_STOCK_TAGS
+    assert reg.family_of(SCREENER_SEPA_STAGE2) == "screener"
+
+
+# --------------------------------------------------------------------------- #
+# MEGA_MULTIDAY 검색식 = 며칠 크게 갈 강세(6-게이트 AND, 내부 OR)
+# --------------------------------------------------------------------------- #
+_MEGA_FULL = [
+    TREND_TEMPLATE_PASS, "VCP_DETECTED", "VOLUME_DRYUP_PULLBACK_DETECTED",
+    TAG_RS_LEADER, LIMIT_UP_FAR, OVERHEAD_SUPPLY_CLEAR,
+]
+
+
+def test_mega_full_matches():
+    assert matches_mega_multiday(_MEGA_FULL) is True
+    cohorts = compute_screener_cohorts(_MEGA_FULL)
+    assert SCREENER_MEGA_MULTIDAY in cohorts
+    # MEGA ⊃ SEPA_STAGE2 (둘 다 TREND_TEMPLATE_PASS∧RS_LEADER 포함) → SEPA도 동반 매칭(측정 축 겹침 정상·
+    # 두 cohort는 독립 forward edge 측정축이라 겹침 무해). SWING_QUALITY는 6조건 미충족이라 미포함.
+    assert SCREENER_SEPA_STAGE2 in cohorts
+    assert SCREENER_SWING_QUALITY not in cohorts
+
+
+def test_mega_inner_or_alternatives_match():
+    # 각 OR 게이트의 대체 태그로도 매칭(VCP↔MOMENTUM_52W, DRYUP↔MONEY_SURGE, FAR↔MID, CLEAR↔LIGHT).
+    alt = [
+        TREND_TEMPLATE_PASS, "MOMENTUM_52W_BREAKOUT_DETECTED", "VOLUME_MONEY_SURGE_DETECTED",
+        TAG_RS_LEADER, LIMIT_UP_MID, OVERHEAD_SUPPLY_LIGHT,
+    ]
+    assert matches_mega_multiday(alt) is True
+
+
+def test_mega_each_gate_missing_fails():
+    # 6게이트 각각: 그 게이트를 채우는 태그(OR면 전부) 제거 시 불매칭.
+    gates = [
+        [TREND_TEMPLATE_PASS],
+        ["VCP_DETECTED", "MOMENTUM_52W_BREAKOUT_DETECTED"],
+        ["VOLUME_DRYUP_PULLBACK_DETECTED", "VOLUME_MONEY_SURGE_DETECTED"],
+        [TAG_RS_LEADER],
+        [LIMIT_UP_FAR, LIMIT_UP_MID],
+        [OVERHEAD_SUPPLY_CLEAR, OVERHEAD_SUPPLY_LIGHT],
+    ]
+    for gate_tags in gates:
+        subset = [v for v in _MEGA_FULL if v not in gate_tags]
+        assert matches_mega_multiday(subset) is False, f"{gate_tags} 게이트 없이 매칭되면 안 됨"
+
+
+def test_mega_limit_up_near_excluded():
+    # 상한가 임박(NEAR)은 상방 여유 게이트 불충족 → 불매칭(FAR/MID만 허용).
+    near = [v for v in _MEGA_FULL if v != LIMIT_UP_FAR] + ["LIMIT_UP_NEAR"]
+    assert matches_mega_multiday(near) is False
+
+
+def test_mega_overhead_heavy_excluded():
+    # 매물벽 HEAVY는 천장 비혼잡 게이트 불충족 → 불매칭(CLEAR/LIGHT만 허용).
+    heavy = [v for v in _MEGA_FULL if v != OVERHEAD_SUPPLY_CLEAR] + ["OVERHEAD_SUPPLY_HEAVY"]
+    assert matches_mega_multiday(heavy) is False
+
+
+def test_mega_template_near_not_pass_fails():
+    # TREND_TEMPLATE_NEAR(7/7 미달)는 PASS 아님 → 불매칭(추세 완성 요구).
+    near = [v for v in _MEGA_FULL if v != TREND_TEMPLATE_PASS] + ["TREND_TEMPLATE_NEAR"]
+    assert matches_mega_multiday(near) is False
+
+
+def test_mega_literal_tags_drift_guarded_via_registry():
+    # VCP/MOMENTUM_52W/VOLUME_MONEY_SURGE 리터럴 = registry 튜플 멤버십으로 transitive 핀
+    # (그 튜플은 test_signal_unit_registry가 adapter 소스 re-parse로 가드 → producer rename 시 먼저 깨짐).
+    assert screeners._VCP in reg.CHART_PATTERN_TAGS
+    assert screeners._MOMENTUM_52W in reg.BREAKOUT_VOLUME_TAGS
+    assert screeners._VOLUME_MONEY_SURGE in reg.BREAKOUT_VOLUME_TAGS
+
+
+def test_mega_wiring_end_to_end():
+    vote = SpecialistVote(
+        engine_name="t", family_scores={}, votes=list(_MEGA_FULL), key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+    [r] = rank([_scored("X", 70.0, [vote])])
+    assert SCREENER_MEGA_MULTIDAY in r.engine_votes
+
+
+def test_mega_tag_registered_per_stock():
+    assert SCREENER_MEGA_MULTIDAY in SCREENER_TAGS
+    assert SCREENER_MEGA_MULTIDAY in reg.PER_STOCK_TAGS
+    assert reg.family_of(SCREENER_MEGA_MULTIDAY) == "screener"

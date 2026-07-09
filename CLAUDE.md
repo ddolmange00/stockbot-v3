@@ -55,7 +55,33 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-09 attended #3 — flow-upgrades 재구현 슬라이스2: Minervini Trend Template(SEPA 7기준) producer 신설]**
+현재: **[2026-07-10 attended — 검색식 레이어 슬라이스3(MEGA_MULTIDAY) + 완전 SEPA-8 조합 완성]**
+슬라이스2 producer(TREND_TEMPLATE_*) 위에 screener 조합 2개 추가(screeners.py 얇은 태그 조합·slice1 SWING_QUALITY 동형).
+자료조사(브랜치 MEGA 명세·태그 가용성) 1기 → 원칙A 태그 8종 producer 직접 대조 → 구현 → v3-quant 적대검수 MERGE-OK.
+**완료·미커밋(이 블록 직후 커밋 예정)**:
+①**MEGA_MULTIDAY**(`SCREENER_MEGA_MULTIDAY` — 브랜치 `feat/flow-upgrades:mega_multiday.py` byte-identical 6게이트 AND·
+내부 OR): `TREND_TEMPLATE_PASS ∧ (VCP∨MOMENTUM_52W) ∧ (VOLUME_DRYUP∨VOLUME_MONEY_SURGE) ∧ RS_LEADER ∧
+(LIMIT_UP_FAR∨MID) ∧ (OVERHEAD_CLEAR∨LIGHT)` = "며칠 크게 갈 강세"(SEPA성숙+베이스돌파+거래량+RS+상방여유+천장비혼잡).
+②**완전 SEPA-8**(`SCREENER_SEPA_STAGE2` = `TREND_TEMPLATE_PASS ∧ RS_LEADER` — 슬라이스2 가격구조 7기준 + RS #8[RS≥80]).
+③배선: screeners.py `_SCREENERS` 2행 추가(SCREENER_TAGS 1→3 자동 파생)·candidate_ranker/signal_unit_registry 무접촉
+(자동 관통). 리터럴 3종(VCP·MOMENTUM_52W·VOLUME_MONEY_SURGE)=registry 튜플 멤버십 transitive drift-guard(import 상수 5종).
+④테스트: SEPA 5 + MEGA 9 = 14 신규(내부 OR 대체·NEAR/HEAVY 배제·포함관계·drift-guard). test_signal_unit_registry
+카운트 갱신(PER_STOCK 68→70). **screener 34 pass·ruff clean.**
+⑤v3-quant 적대검수 **MERGE-OK**: 계약 5항(조합로직·태그8/8정확·trade-inert 구조증명·포함관계 무해·커버리지 사문아님)
+전부 통과·**S0~S2 결함 0**. S3-a(주석경로 축약=cosmetic·slice1/2 일관)·S3-b(프리마켓-데일리 scoping 정직표기)=조치불필요/
+잔여위험. self-reviewed, no cross-model(scanner-side 저위험·Grok 고위험 예약 미소환).
+**⚠️ 발견(내 변경 무관·별도 트랙) = candidate_loader date-bug**: `tests/unit/test_candidate_loader.py` 12개가
+`RejectReason.EXPIRED`로 실패 — 근본원인=candidate 만료 판정이 **벽시계 now 의존**, UTC 15:00(=KST 07-10 자정) 경계 넘어
+fixture 만료시각이 과거화. **stash 격리로 내 ①② 변경과 무관 확인**(slice2 커밋 9366 pass였던 게 날짜만 롤오버돼 실패).
+프로덕션 expiry 로직인지 테스트 fixture 결함인지 별도 조사 필요.
+**다음**: ①**candidate_loader date-bug 근본조사·수정**(별도 세션·프로덕션 expiry vs fixture 판정·KST/UTF 자정 경계 hermeticity)
+②shadow 관측=SEPA_STAGE2·MEGA_MULTIDAY cohort forward edge(프리마켓-데일리 eligible 모집단 내 tagged vs untagged·
+SWING_QUALITY와 동일 측정 사이클) ③검색식 레이어 추가 변종(MEGA_MULTIDAY_NEAR·TEMPLATE_NEAR — 브랜치 미구현·owner 판단)
+④flow-upgrades 브랜치 잔여 처리(슬라이스 완주 후) ⑤(기존 잔여) B-1 슬라이스2·②-s2 컷오버·heat cap.
+**잔여위험(귀속)**: S3-b(cohort 프리마켓-데일리 scoping → forward edge 판독 시 모집단 명시·②shadow 트랙)·candidate_loader
+date-bug(①별도 조사 트랙).
+─────────────────────────────────────────
+**[2026-07-09 attended #3 — flow-upgrades 재구현 슬라이스2: Minervini Trend Template(SEPA 7기준) producer 신설]**
 검색식 레이어 슬라이스2 = **`TREND_TEMPLATE_*` producer 신호 신설**(슬라이스1 screeners 조합과 달리 producer 선행 필요 —
 조사 A 판정). 자료조사 이중트랙(내부 구조·데이터 가용성·SEPA 정본) 3기 → 브랜치 `feat/flow-upgrades:...trend_template.py`
 **byte-identical 이식**(import 경로만 `engine.signals.specialists._util`로 교체) → 배선 5곳 → v3-quant 적대검수 PASS.
@@ -230,36 +256,6 @@ shadow-first**(R8 최대 게이트 해소·probe ①② 실거래 전환 시점 
 **다음**: ①US 자동매매 설계(us_flow — shadow-first 재정의판) 착수 ②내일 장전 A-1/S03d/S08 후보 발화
 관측(연속 0 = scout 편향 조사)·cohort 첫 전략별 표본 ③time_stop 배선(AB-0003) ④KIS 해외 시세 지연
 등급·토스 rate probe(미장 개장 시).
-─────────────────────────────────────────
-**[2026-07-06 월요일 장 게이트 4건 완료 + S03d 디텍터 개방 ✅ (첫 장중 세션·attended)]**
-**재기동**: Mac 07:08 재부팅으로 봇 전체 다운(크래시 아님·boottime 실측) → restart_bot.sh shadow 재기동·
-premarket/orb0906 catch-up 스캔 정상(후보 56 로드·observe 평가 가동). 봇 데몬 = launchd 미관리라 재부팅
-자동복구 없음(수동 재기동 필요 — 재발 시 동일 절차).
-**①auction probe ✅(268a1f5)**: 장중 실측 확정 — 동시호가 물량 = 09:00 첫봉 포함(J 계열 Σ분봉≈acml_vol
-결손 0.25~-2.9%·첫봉 4~8x 스파이크 3종목) + `stck_cntg_hour`=봉 시작 라벨(같은 분 2회 조회 vol 증가 실증)
-→ `KR_AUCTION_IN_FIRST_BAR=True` 실값화·S01 plan lock [x]. hazard 3건 research 박제(UN=NXT 프리마켓 혼입·
-J 개장-이하 페이지네이션 전일봉 당일 오스탬프·미래 anchor placeholder). probe 스크립트 =
-scripts/probe_kis_auction_firstbar.py. .gitignore first5m_volume 누락 보수.
-**②첫 캘리브레이션 리포트 ✅**: run_calibration_report --days 7 첫 실행 — 창 내 12 trade(본 9·재라벨 3)·
-전 전략 HOLD(insufficient_sample) = evidence-only 설계대로. F5 = 도구+첫 실행 완료(🔶) — **실폐합은
-표본(n≥30) 후 첫 레지스트리 갱신 사이클**("완전 폐쇄" 표기는 과장이라 정정·owner 문답 2026-07-06).
-**③divergence·cohort 표본 ✅관찰**: R1 카탈로그 첫 가동 실증 — 오늘 스캔 RECLAIM 5·CHASE 4·ORB 7 emit
-(7/4 감사 'RECLAIM 0' 해소)·shadow 진입 2건 strategy_id 1급 각인 정상. divergence 0·전략 cohort 빈값 =
-세션 초반/데이터 시차(자동 축적·내일 03:00 cohort부터 유의).
-**④S03d 디텍터 신설 ✅(0372fa2·백로그 해소)**: 사문 전략(emit 생산자 0) 개방 — intraday_vote 자격 게이트
-(above_vwap∧비리클레임[S02 귀속 보호]∧고가밴드밖[CHASE 정확 보수=새 매직넘버 0]∧VWAP 근접 dev≤2%[V2
-anchored_vwap 승계 prior]) + registry emits + firewall 핀 3점 동커밋. 검수 v3-quant PASS(REFUTE 5축
-[look-ahead·dead-open·CHASE byte-동등·배타 반례·style-flip 반례] 전부 기각·MINOR 2 즉시 반영 — 문서
-드리프트 4곳 + support-None dead-arm 관찰 귀속). plan = S03_pullback/plan/02_s03d_detector.md. **정직
-lock 잔여 = S08 1건**. pytest 6022→6026·ruff clean·order-path 무접촉. self-reviewed, no cross-model.
-**⑤재부팅 자동 시동 ✅(233d247·owner 승인 방식 B·동세션)**: launchd `com.stockbot.v3.boot` —
-RunAtLoad 1회→sleep 25→restart_bot.sh start. KeepAlive 없음(수동 --stop/--force 제어권 보존)·
-AbandonProcessGroup=true(nohup 데몬 SIGKILL 침묵 실패 차단). bootstrap 발화로 멱등 경로 실증(기존
-PID 무접촉·exit 0). 한계: 로그인 시 실행(미로그인 안 뜸)·크래시 복구 비범위(healthcheck 별도 트랙).
-실재부팅 검증 = 다음 재부팅 launchd_boot.out. 구세대 데몬 plist 8종은 override disabled 확인(충돌 0).
-**다음 우선순위**: ①10:00+ 스캔에서 S03d 첫 RETEST 후보/진입 확인(+support-None 카운트) ②내일 03:00
-cohort 첫 전략별 표본 → 주간 캘리브레이션 폐회로 ③백로그(dead row 어휘 개정·intraday 태그 등록 검토·
-zone 품질·S08 인프라 AB-0004·open_buys heat·L1~L3 owner 판단) ④다음 재부팅 시 launchd_boot.out 확인.
 
 ## backlog 요약
 > generated by `aibrain_validate_state.py --fix-status`
