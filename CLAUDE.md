@@ -55,7 +55,23 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-10 attended — 랭킹 코어 prior-first 배선: 質·타이밍 결합 (알파-살 R1·대표님 지적 근본해소)]**
+현재: **[2026-07-11 attended — ★V3 재설계 캠페인 착수: flow_V2 마스터플랜 (trade/ 단일 파이프라인 + 운영표면 분리)]**
+owner 재설계 결정(워치리스트 미기록·감시 합류·등록/제거 기준 부재·전략 억지 배선·대시보드 빈칸 → "크립토처럼
+trade/ 내 스캔→트레이드 직결 + discord/telegram/dashboard 분리. 설계=Fable·구현=opus 서브"). 자료조사 3트랙
+병렬(opus researcher: ①V3 현행 구조 ②통점 근본원인 ③CRYPTO_PROJECT 참조) → Fable 설계 종합 → **flow_V2/
+신설(README.md 캠페인 규율 + 00_MASTER_PLAN.md 설계 SSOT)**. 코드 무접촉(문서만).
+**확정 사실(조사)**: ①이원화는 껍데기 3곳만 잔존(env guard·진입점·shared/candidates 파일경계 — v3_trader/main.py
+부재·로직은 engine/ 통합 완료) ②워치리스트는 341건 영속 실재하나 대시보드 미소싱·on-demand 미기록·universe
+seed 역배선 부재·수동 등록/제거 0건 ③빈칸 상류=playbook 엔진별 하드코딩 태그가 랭킹과 어긋남(vote-only 다수)
+④크립토=단일 프로세스+시나리오 큐 in-process+대시보드 JSON export 디커플(단 크립토 trade/ 트리는 골격만).
+**설계 핵심(D1~D5)**: D1 단일 프로세스+방화벽 재정의(주문능력=trade 1곳 4중 방어·운영표면 무키 — **★owner
+승인 게이트**) · D2 워치리스트 1급 큐레이션 SSOT(등록=질게이트+수동/제거=invalidation·stale·수동/universe
+seed/직독) · D3 전략 결정핵 통일(부착 테이블·상위 후보 시나리오 보장) · D4 표면 export 디커플 · D5 data/ 4계층
+crash-only. 로드맵 S0(뼈대·승인)~S7(청산·shadow 재가동), S2·S3(owner 통점)를 S4(order-path 수술) 앞 배치.
+**다음**: ①owner D1 방화벽 재정의 승인 → S0 착수(trade/ 트리·이주 지도 전수 매핑) ②S0 완료 후 S1 커널·관측
+이주 ③(병행 가능·기존) 봇 재기동+신 랭킹 장전 관측.
+─────────────────────────────────────────
+**[2026-07-10 attended — 랭킹 코어 prior-first 배선: 質·타이밍 결합 (알파-살 R1·대표님 지적 근본해소)]**
 대표님 지적("family 또 빈칸·이론값 채워라") 근본조사 → **랭킹이 scout_score 단독이고 day/swing 質(이론 prior
 산출)이 정렬 미배선·inert**임을 확인(measure-first 잔재·flow/04 plan "표본 2~3주 게이트"가 원흉·내가 반복 미룸).
 자료조사 이중트랙(내부 배선지형·KR family 이론 prior 문헌) → 구현 → v3-quant 검수 → S2 수정.

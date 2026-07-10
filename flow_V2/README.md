@@ -1,0 +1,32 @@
+# flow_V2 — V3 시스템 재설계 캠페인 (2026-07-11 착수)
+
+> **owner 지시(2026-07-11)**: "trade 폴더 내에서 바로 스캔→트레이드가 한 번에. discord/telegram/dashboard는
+> 별도 폴더로 분리 운영. 크립토 프로젝트처럼 재설계. 설계·지휘=Fable, 구현=opus 서브에이전트. 뼈대부터."
+>
+> **설계 SSOT = [`00_MASTER_PLAN.md`](00_MASTER_PLAN.md).** 기존 `flow/`는 구 설계 아카이브로 보존(수정 금지),
+> 각 스테이지 research.md가 필요한 문서를 흡수·승계한다.
+
+## 캠페인 규율 (CRYPTO_PROJECT flow_V2 규율 이식)
+
+1. **3파일 규율**: 각 스테이지 = `flow_V2/NN_<stage>/` 폴더에 `research.md`(조사 사실·file:line) →
+   `plan.md`(계약 8항목·슬라이스) → `result.md`(검증 출력 인용·잔여위험 귀속) 누적. 다음 세션이 그 지점에서 이어받는다.
+2. **전면 교체 도리** (전역 §9② = 크립토 도리 B): 구 시스템 살려두고 신 로직 병행 관측(shadow/record-only) 이행
+   금지. 검증(pytest·REFUTE·replay)은 **교체 전 오프라인** 완료 → 기존 파일 수정 또는 삭제-후-신규로 갈아엎기 →
+   교체 후 구 코드·플래그 잔존 0.
+3. **안전 불변식은 교체의 제약**(교체 대상 아님): MASTER §3 참조. 안전코어(risk·kill_switch)는 byte-identical 이주만.
+4. **작업 체제**: Fable(lead) = 설계·지휘·검수 ground-truth / opus coder ×N = 슬라이스 구현(워크트리 격리) /
+   opus researcher = 스테이지 research.md. 검수 = v3-safety·v3-quant 선행 + order-path는 Grok 교차(고위험 예약).
+5. **세션 단위 = 스테이지(또는 슬라이스) 1개** 완결(자료조사→계획→구현→검수→커밋). 한 세션 두 스테이지 금지.
+
+## 진행 현황
+
+| 스테이지 | 내용 | 상태 |
+|---|---|---|
+| S0 | 뼈대 확정: trade/ 트리·이주 지도·env/키 지도 (**owner 승인 게이트: 방화벽 재정의**) | ◻ (MASTER 작성됨 — owner 승인 대기) |
+| S1 | 커널·관측 이주 (shared·observe·levels) | ◻ |
+| S2 | 워치리스트 1급 SSOT (등록/제거 기준·universe seed·영속) | ◻ |
+| S3 | 전략 결정핵 통일 (후보→전략→시나리오 단일 SSOT·빈칸 상류 해소) | ◻ |
+| S4 | 진입·집행 직결 (파일경계 폐기·시나리오 큐·KIS 단일화·러너 단일화) | ◻ |
+| S5 | 관리·학습 이주 (manage·learn·shadow book) | ◻ |
+| S6 | 운영표면 분리 (dashboard export 디커플·discord 무키·telegram sink) | ◻ |
+| S7 | 구조 청산·재기준선·shadow 재가동 검증 | ◻ |
