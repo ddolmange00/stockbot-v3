@@ -38,6 +38,7 @@ from trade.entry.limit_reaper import (
 )
 from trade.entry.tranche_plan import TranchePlan, TranchePlanError, TrancheStatus
 from trade.entry.watch.entry_confirm import candidate_is_breakout
+from trade.execute.paper_broker import PaperBroker, PaperBrokerParams, Side
 from trade.learn.exit_attribution import TradeJournalWriter, map_exit_reason
 from trade.levels.level_map import build_structures_below
 from trade.manage.anticipatory_exit import (
@@ -102,7 +103,6 @@ from trade.shared.quant.cost_model import (
     KrCostModel,
     realized_costs_krw,
 )
-from trade.shared.quant.slippage import DEFAULT_SIZE_AWARE_SLIPPAGE, size_aware_slippage_bps
 from trade.shared.quant.trade_attribution import compute_pnl_attribution
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.kr_tick import round_to_kr_tick
@@ -415,6 +415,20 @@ class ShadowBook:
         # half-spread(라이브 bid/ask) + Almgren taker impact; spread 부재 시 cost_model flat fallback. Bouchaud
         # size 항은 ADV 부재로 정직 보류(후보에 ADV stamp 시 활성·forward 캘리브레이션·원칙 G).
         self._apply_slippage = bool(apply_slippage)
+        # 합성 체결 SSOT(fill 3원화 해소): 반사실 MARKET 체결가는 PaperBroker(execute 노드) 단일 엔진이 산출한다
+        # — shadow 는 자체 slippage/tick 로직을 두지 않고 여기로 위임한다. broker 의 flat slippage_bps 는 이 book 의
+        # cost_model 과 동일 rate(파라미터 파생)라 fallback 도 byte-identical. align_tick=apply_slippage: slippage 를
+        # 적용할 때만 KR 호가 격자 정렬(apply_slippage=False 면 관측가 그대로·테스트 격리). spread/size 컨텍스트는 매
+        # 체결 시 snapshot 에서 뽑아 스칼라로 주입 → broker 는 시장데이터를 직접 보지 않는 순수 매퍼로 유지.
+        self._broker = PaperBroker(
+            PaperBrokerParams(
+                slippage_bps=self._cost_model.slippage_bps,
+                commission_rate_pct=self._cost_model.commission_rate_pct,
+                tax_rate_pct=self._cost_model.tax_rate_pct,
+            ),
+            apply_slippage=self._apply_slippage,
+            align_tick=self._apply_slippage,
+        )
         # 실거래 충실 stop-source(2.6-④): sizing_params 주입 시 order_loop 과 동일한 ATR sizer stop(atr_mult x ATR·
         # support_floor lowering·RiskSizer.size_long)을 쓴다 → cohort R 분모(per_share_risk)가 실거래와 일치
         # (scenario_stop 발산 해소). None=기존 scenario_stop + nominal R 사이징(byte-identical·테스트 격리).
@@ -989,8 +1003,8 @@ class ShadowBook:
             if (atr is not None and math.isfinite(atr) and atr > 0.0)
             else None
         )
-        entry_fill = self._synth_market_fill(
-            arrival, "buy", snapshot,
+        entry_fill = self._broker.market_fill_price(
+            arrival, Side.BUY, spread_bps=self._spread_bps(snapshot),
             notional=arrival * qty, adv=None, sigma_daily_bps=_sigma_bps,
         )
         prov = self._provenance(candidate, setup_playbook=setup_playbook)
@@ -1059,72 +1073,6 @@ class ShadowBook:
             return None
         mid = (bid + ask) / 2.0
         return (ask - bid) / mid * 10_000.0 if mid > 0 else None
-
-    def _market_slippage_frac(
-        self,
-        snapshot: PriceSnapshot | None,
-        *,
-        notional: float | None = None,
-        adv: float | None = None,
-        sigma_daily_bps: float | None = None,
-    ) -> float:
-        """MARKET 체결 1-side slippage 분수(0..). apply_slippage=False → 0. 라이브 spread 있으면 half-spread +
-        Almgren taker impact; 없으면 cost_model flat fallback.
-
-        F2(사이징 cap 과 단일 계약): ``notional``·``adv``·``sigma_daily_bps`` 가 **모두 유효**하고 호가(spread)가
-        있으면 Bouchaud √(Q/ADV) size 항을 ``size_aware_slippage_bps`` 로 가산한다(allocator 사이징 cap 이 쓰는
-        ``square_root_impact_bps`` 와 동일 primitive → fill 과 cap 이 같은 임팩트 계약). ADV/sigma 결손(현재 shadow
-        entry 는 candidate 계약에 ADV 미보유) 또는 호가 결손이면 size 항 없이 폴백(CROSS_REVIEW F2 'ADV 부재로 0
-        처리' 를 debug 로 정직 표기·묵음 아님). size 항이 없어도 monotone(size↑ 이면 fill 비용 non-decreasing 유지)."""
-        if not self._apply_slippage:
-            return 0.0
-        spread_bps = self._spread_bps(snapshot)
-        if spread_bps is None:
-            if notional is not None:  # size 항 요청됐으나 호가 결손 → flat(size-독립) 폴백 사유 정직 표기
-                log.debug("shadow_size_slip_no_quote", extra={"notional": notional})
-            return self._cost_model.slippage_bps / 10_000.0  # flat fallback(호가 결손 시)
-        _size_ok = (
-            notional is not None and adv is not None and sigma_daily_bps is not None
-            and math.isfinite(notional) and notional >= 0.0
-            and math.isfinite(adv) and adv > 0.0
-            and math.isfinite(sigma_daily_bps) and sigma_daily_bps >= 0.0
-        )
-        if _size_ok:
-            bps = size_aware_slippage_bps(
-                notional=notional, adv=adv, sigma_daily_bps=sigma_daily_bps,
-                spread_bps=spread_bps, is_market_order=True,
-            )
-        else:
-            if notional is not None:  # size 항 요청됐으나 ADV/sigma 결손 → half-spread+taker(size-독립) 폴백 정직 표기
-                log.debug("shadow_size_slip_no_adv", extra={"notional": notional, "adv": adv})
-            bps = spread_bps / 2.0 + DEFAULT_SIZE_AWARE_SLIPPAGE.taker_impact_bps
-        return bps / 10_000.0
-
-    def _synth_market_fill(
-        self,
-        arrival: float,
-        side: str,
-        snapshot: PriceSnapshot | None,
-        *,
-        notional: float | None = None,
-        adv: float | None = None,
-        sigma_daily_bps: float | None = None,
-    ) -> float:
-        """MARKET 합성 체결가 = arrival 에 side 불리 slippage(_market_slippage_frac) + **KR 호가 격자 정렬**.
-
-        F1②: 합성 fill 을 유효 호가로 정렬(비정렬가=시장에 없는 가격 제거·CROSS_REVIEW non_integer_fill). 방향은
-        **보수(불리)** — ``side='buy'`` 는 올림(ceil·매수는 다음 ask 틱 이상에서만 체결), ``side='sell'`` 은 내림
-        (floor·매도는 다음 bid 틱 이하에서만 체결). ``apply_slippage=False`` 면 arrival 그대로 반환(frac=0·미세
-        시장구조 미모델·byte-identical baseline). raw 비유한/<=0(방어)이면 정렬 없이 그대로(round_to_kr_tick raise 회피)."""
-        frac = self._market_slippage_frac(
-            snapshot, notional=notional, adv=adv, sigma_daily_bps=sigma_daily_bps
-        )
-        raw = arrival * (1.0 + frac) if side == "buy" else arrival * (1.0 - frac)
-        if not self._apply_slippage:
-            return raw  # frac==0 → arrival(관측가 그대로·정렬 미적용으로 기존 baseline 보존)
-        if not (math.isfinite(raw) and raw > 0.0):
-            return raw  # 방어: 정렬 불가값(round_to_kr_tick 은 <=0/비유한에 raise)
-        return float(round_to_kr_tick(raw, "up" if side == "buy" else "down"))
 
     def consider_arm_limit(
         self,
@@ -2529,7 +2477,9 @@ class ShadowBook:
             # 반사실 청산 체결가 = 관측가(arrival)에 MARKET SELL slippage(불리·↓) + KR 호가 정렬(F1②·매도 내림).
             # apply_slippage=False 면 관측가 그대로(byte-identical). manage 의 exit_price(tp/stop)는 트리거 레벨일 뿐 —
             # 실 체결은 관측가. price(관측가) = exit arrival → 잔차(fill - arrival) 센서용 별도 누적.
-            fill_price = self._synth_market_fill(price, "sell", snapshot)
+            fill_price = self._broker.market_fill_price(
+                price, Side.SELL, spread_bps=self._spread_bps(snapshot)
+            )
             sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
             leg = sp.exit_leg_seq
             cls = map_exit_reason(
@@ -2961,7 +2911,9 @@ class ShadowBook:
         # priced(snapshot 주입)면 spread-aware(half-spread+taker), blind(None)면 flat fallback(cost_model).
         # apply_slippage=False 면 0(byte-identical). manage 청산만 비용 차감하면 net-R 비일관(낙관).
         # F1②: 강제청산 합성 fill 도 KR 호가 정렬(매도 내림). exit_price = 강제청산 관측/기준가 = exit arrival.
-        fill_price = self._synth_market_fill(exit_price, "sell", snapshot)
+        fill_price = self._broker.market_fill_price(
+            exit_price, Side.SELL, spread_bps=self._spread_bps(snapshot)
+        )
         sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
         leg = sp.exit_leg_seq
         self._emit(

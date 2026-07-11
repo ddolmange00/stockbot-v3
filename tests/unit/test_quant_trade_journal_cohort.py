@@ -14,7 +14,12 @@ from trade.shared.contracts.trade_journal import (
     TradeStatus,
 )
 from trade.shared.quant.trade_attribution import PnlAttribution
-from trade.shared.quant.trade_journal_cohort import CohortStats, build_cohort_stats
+from trade.shared.quant.trade_journal_cohort import (
+    CohortStats,
+    PriorWriteGateResult,
+    build_cohort_stats,
+    prior_write_gate,
+)
 
 
 def _trade(
@@ -129,7 +134,8 @@ def test_cohort_stats_to_dict_round_keys():
     d = stats[0].to_dict()
     assert set(d) == {
         "setup_archetype", "n", "win_rate", "expectancy_r", "expectancy_r_shrunk",
-        "sqn", "profit_factor", "payoff_ratio", "net_r_total",
+        "shrinkage_effective", "ranking_key_basis", "sqn", "profit_factor",
+        "payoff_ratio", "net_r_total",
     }
     assert isinstance(stats[0], CohortStats)
 
@@ -219,3 +225,129 @@ def test_key_fn_and_by_grade_mutually_exclusive():
     trades = [_trade_with_strategy("A", "S01", 2.0, idx=0)]
     with pytest.raises(ValueError, match="mutually exclusive"):
         build_cohort_stats(trades, shrinkage_k=0.0, by_grade=True, key_fn=lambda t: t.entry.strategy_id)
+
+
+# ---------------------------------------------------------------------------
+# CROSS_REVIEW F4: shrinkage_effective 정직 라벨 + prior_write_gate hard gate
+# ---------------------------------------------------------------------------
+
+
+def test_shrinkage_effective_false_when_k_zero():
+    # k=0 → shrunk==mean → shrinkage 는 identity → 라벨은 raw(보정무효)
+    stats = build_cohort_stats(
+        [_trade("A", 2.0, idx=0), _trade("A", -1.0, idx=1)], shrinkage_k=0.0
+    )
+    assert stats[0].shrinkage_effective is False
+    assert stats[0].to_dict()["ranking_key_basis"] == "raw(보정무효)"
+
+
+def test_shrinkage_effective_false_single_cohort_identity():
+    # F4 핵심: 단일 코호트 → global==mean → shrunk==mean 이라 k>0 이어도 identity.
+    # n≈2 실배포(사실상 코호트 1개)에서 shrinkage 가 무력화되는 정확한 기전.
+    stats = build_cohort_stats(
+        [_trade("A", 2.0, idx=0), _trade("A", 2.0, idx=1)], shrinkage_k=10.0
+    )
+    assert stats[0].n == 2
+    assert stats[0].expectancy_r_shrunk == pytest.approx(2.0)  # global==mean → 안 움직임
+    assert stats[0].shrinkage_effective is False
+    assert stats[0].to_dict()["ranking_key_basis"] == "raw(보정무효)"
+
+
+def test_shrinkage_effective_true_small_cohort_distinct_global():
+    # 소표본(n=2) + 구별되는 global(다른 코호트 존재) → shrinkage 가 실제로 움직임 → True
+    trades = [_trade("A", 2.0, idx=0), _trade("A", 2.0, idx=1)] + [
+        _trade("B", 0.0, idx=i) for i in range(10)
+    ]
+    stats = build_cohort_stats(trades, shrinkage_k=10.0)
+    by = {s.setup_archetype: s for s in stats}
+    assert by["A"].n == 2
+    assert by["A"].shrinkage_effective is True  # prior 가중 0.83, global≠mean
+    assert by["A"].expectancy_r_shrunk != pytest.approx(2.0)
+    assert by["A"].to_dict()["ranking_key_basis"] == "shrunk"
+
+
+def test_shrinkage_effective_boundary_n2_vs_n_much_greater_than_k():
+    # identity 판정 경계: n≈2 → 보정 active(True) vs n≫k → prior 가중 소멸(False).
+    # k=1 로 n>19 면 prior 가중 <0.05. 두 코호트로 global≠mean 유지(단일코호트 혼선 배제).
+    small = [_trade("S", 3.0, idx=0), _trade("S", 3.0, idx=1)]  # n=2
+    big = [_trade("B", 0.0, idx=i) for i in range(25)]  # n=25 ≫ k=1 → 가중 1/26≈0.038
+    stats = build_cohort_stats(small + big, shrinkage_k=1.0)
+    by = {s.setup_archetype: s for s in stats}
+    assert by["S"].n == 2 and by["S"].shrinkage_effective is True  # 소표본 → 보정 유효
+    assert by["B"].n == 25 and by["B"].shrinkage_effective is False  # n≫k → identity
+
+
+def test_prior_write_gate_all_pass():
+    # 3조건 충족: n>=50 ∧ 코호트>=2 ∧ top-trade 집중 <30%
+    trades = [_trade("A", 1.0, idx=i) for i in range(30)] + [
+        _trade("B", -1.0, idx=i) for i in range(30)
+    ]
+    res = prior_write_gate(trades)
+    assert isinstance(res, PriorWriteGateResult)
+    assert res.passed is True
+    assert set(res.to_dict()) == {
+        "passed", "n_closed", "n_closed_ok", "cohort_count", "disjoint_cohorts_ok",
+        "top_trade_share", "top_trade_share_ok", "reasons",
+    }
+    assert res.n_closed == 60 and res.n_closed_ok is True
+    assert res.cohort_count == 2 and res.disjoint_cohorts_ok is True
+    assert res.top_trade_share == pytest.approx(1.0 / 60)  # 균일 |R| → 1/60 <0.3
+    assert res.top_trade_share_ok is True
+    assert res.reasons == ()
+
+
+def test_prior_write_gate_fails_small_n():
+    trades = [_trade("A", 1.0, idx=i) for i in range(10)] + [
+        _trade("B", -1.0, idx=i) for i in range(10)
+    ]
+    res = prior_write_gate(trades)
+    assert res.passed is False
+    assert res.n_closed_ok is False
+    assert any("n_closed=20" in r for r in res.reasons)
+
+
+def test_prior_write_gate_fails_single_cohort():
+    # n 충분해도 단일 코호트면 실패(shrinkage 구조적 identity 방어)
+    trades = [_trade("A", 1.0, idx=i) for i in range(60)]
+    res = prior_write_gate(trades)
+    assert res.passed is False
+    assert res.n_closed_ok is True  # n 은 통과
+    assert res.disjoint_cohorts_ok is False
+    assert res.cohort_count == 1
+    assert any("disjoint_cohorts=1" in r for r in res.reasons)
+
+
+def test_prior_write_gate_fails_top_trade_concentration():
+    # 한 트레이드가 |R| 총량을 지배(>=30%) → 실패
+    trades = (
+        [_trade("A", 0.1, idx=i) for i in range(30)]
+        + [_trade("B", 0.1, idx=i) for i in range(29)]
+        + [_trade("B", 100.0, idx=99)]  # 지배 트레이드
+    )
+    res = prior_write_gate(trades)
+    assert res.n_closed_ok is True and res.disjoint_cohorts_ok is True
+    assert res.top_trade_share_ok is False
+    assert res.top_trade_share > 0.30
+    assert res.passed is False
+    assert any("top_trade_share=" in r for r in res.reasons)
+
+
+def test_prior_write_gate_empty_input():
+    res = prior_write_gate([])
+    assert res.passed is False
+    assert res.n_closed == 0
+    assert res.top_trade_share is None
+    assert any("undefined" in r for r in res.reasons)
+
+
+def test_prior_write_gate_key_fn_strategy_axis():
+    # 승격 축 파라미터화: strategy_id 축 (default setup 축과 별개)
+    trades = [_trade_with_strategy("A", "S01", 1.0, idx=i) for i in range(30)] + [
+        _trade_with_strategy("A", "S02", -1.0, idx=i) for i in range(30)
+    ]
+    # setup 축(default): 전부 "A" → 단일 코호트 → 실패
+    assert prior_write_gate(trades).disjoint_cohorts_ok is False
+    # strategy_id 축: S01/S02 2코호트 → 통과
+    res = prior_write_gate(trades, key_fn=lambda t: t.entry.strategy_id)
+    assert res.cohort_count == 2 and res.disjoint_cohorts_ok is True
+    assert res.passed is True

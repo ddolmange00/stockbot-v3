@@ -10,6 +10,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
 from trade.learn.exit_attribution.journal_writer import TradeJournalWriter
 from trade.learn.measurement.calibration_report import (
     CALIBRATION_REPORT_VERSION,
@@ -392,3 +393,22 @@ def test_window_end_excludes_entries_after_asof():
     assert rep["summary"]["in_window_trades"] == 1
     assert rep["summary"]["out_of_window_trades"] == 1
     assert rep["window_end"] == "2026-07-06"
+
+
+def test_calibration_net_r_is_raw_not_shrunk():
+    """CROSS_REVIEW F4 정직 표기: 캘리브레이션 net-R 은 raw 평균이지 shrunk 아님.
+
+    ``_strategy_rows`` 는 shrinkage_k=0 으로 집계하므로 ``net_r_avg`` = 원 산술평균이어야 한다
+    (소표본을 global 로 수축한 값이 아님) + 리포트에 shrunk 라벨/필드가 새지 않는지 lock.
+    """
+    events = (
+        _trade("t1", setup="SWING_BREAKOUT", strategy_id="S04_swing_breakout", r=3.0,
+               allowed_playbooks=["SWING_BREAKOUT"], candidate_types=["SWING_BREAKOUT"])
+        + _trade("t2", setup="SWING_BREAKOUT", strategy_id="S04_swing_breakout", r=-1.0,
+                 allowed_playbooks=["SWING_BREAKOUT"], candidate_types=["SWING_BREAKOUT"])
+    )
+    rep = build_calibration_report(events, **_META)
+    row = next(r for r in rep["strategies"] if r["strategy_id"] == "S04_swing_breakout")
+    assert row["closed_n"] == 2
+    assert row["net_r_avg"] == pytest.approx(1.0)  # (3 + -1)/2 = raw mean, shrink 아님
+    assert "shrunk" not in json.dumps(rep, ensure_ascii=False)  # shrunk 오라벨 누수 0

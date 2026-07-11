@@ -20,6 +20,18 @@ from trade.shared.contracts.trade_journal import ClosedTrade
 
 _EPS = 1e-12
 
+# shrinkage 가 "일한다"(identity 아님)고 볼 최소 prior 가중. prior 가중 = k/(n+k) 이므로
+# k=0(수축 없음) → 0, n≫k(대표본) → 0 에 수렴한다. 이 하한 미만이면 shrunk ≈ raw 평균이라
+# ``expectancy_r_shrunk`` 를 "shrunk(과적합 보정됨)"으로 부르는 것은 오도(CROSS_REVIEW F4 — 가짜
+# 안전장치). 5% = 통계적 "유의미한 기여" 관례. 리포트 산출값이 아니라 라벨 정직화 임계.
+_SHRINK_MIN_PRIOR_WEIGHT = 0.05
+
+# --- prior-write hard gate 상수 (CROSS_REVIEW F4 — 미래 prior→랭킹 승격의 유일 관문) ---
+# 소표본·단일 코호트·단일 트레이드 집중이 랭킹 prior 로 승격되어 오버피팅 오염되는 것을 차단한다.
+MIN_CLOSED_N = 50  # net-R prior 신뢰에 필요한 최소 청산 표본 (n≈2 shrinkage=identity 구간 배제)
+MIN_DISJOINT_COHORTS = 2  # 단일 코호트면 global==mean → shrinkage 가 구조적 identity (F4)
+MAX_TOP_TRADE_SHARE = 0.30  # 단일 트레이드가 |R| 총량의 30% 이상이면 edge 가 한 표본에 인질
+
 
 @dataclass(frozen=True)
 class CohortStats:
@@ -40,6 +52,7 @@ class CohortStats:
     win_rate: float
     expectancy_r: float
     expectancy_r_shrunk: float
+    shrinkage_effective: bool
     sqn: float | None
     profit_factor: float | None
     payoff_ratio: float | None
@@ -52,6 +65,11 @@ class CohortStats:
             "win_rate": self.win_rate,
             "expectancy_r": self.expectancy_r,
             "expectancy_r_shrunk": self.expectancy_r_shrunk,
+            "shrinkage_effective": self.shrinkage_effective,
+            # 정직 라벨(CROSS_REVIEW F4): shrinkage 가 identity 면 ``expectancy_r_shrunk`` 는 raw
+            # 평균과 같으므로 "shrunk" 로 부르지 않는다 → "raw(보정무효)". n 은 같은 dict 에 있어
+            # 소표본 여부는 소비자가 판별(모듈이 SAMPLE_MIN 을 소유하지 않음 — 오판 날조 금지).
+            "ranking_key_basis": "shrunk" if self.shrinkage_effective else "raw(보정무효)",
             "sqn": self.sqn,
             "profit_factor": self.profit_factor,
             "payoff_ratio": self.payoff_ratio,
@@ -168,8 +186,16 @@ def build_cohort_stats(
         profit_factor = sum(wins) / sum_loss if sum_loss > _EPS else None  # loss 0 → None(무한대 정직)
         payoff_ratio = (_mean(wins) / abs(_mean(losses))) if wins and losses else None
 
-        # shrinkage: n+k>0 always (n>=1, k>=0)
+        # shrinkage: n+k>0 always (n>=1, k>=0). shrunk 산출식은 원형 유지(랭킹 키 float 불변).
         shrunk = (n / (n + shrinkage_k)) * mean_r + (shrinkage_k / (n + shrinkage_k)) * global_mean
+
+        # shrinkage_effective(CROSS_REVIEW F4): shrinkage 가 실제로 raw 평균을 움직였는가.
+        # ①prior 가중이 하한 미만(k=0·대표본 n≫k)이거나 ②global==mean(단일 코호트 → shrunk==mean,
+        # n≈2 실배포 identity)이면 identity → False. 둘 다 통과해야만 "shrunk" 로 정직 표기 가능.
+        prior_weight = shrinkage_k / (n + shrinkage_k)  # k=0 → 0; n≫k → →0
+        shrinkage_effective = (
+            prior_weight >= _SHRINK_MIN_PRIOR_WEIGHT and abs(shrunk - mean_r) > _EPS
+        )
 
         stats.append(
             CohortStats(
@@ -178,6 +204,7 @@ def build_cohort_stats(
                 win_rate=win_rate,
                 expectancy_r=mean_r,
                 expectancy_r_shrunk=shrunk,
+                shrinkage_effective=shrinkage_effective,
                 sqn=sqn,
                 profit_factor=profit_factor,
                 payoff_ratio=payoff_ratio,
@@ -190,4 +217,108 @@ def build_cohort_stats(
     return stats
 
 
-__all__ = ["CohortStats", "build_cohort_stats"]
+@dataclass(frozen=True)
+class PriorWriteGateResult:
+    """prior→랭킹 승격 hard gate 결과. ``passed`` 만이 승격 허용 조건 (3조건 AND).
+
+    ``top_trade_share`` = max(|R|) / Σ|R| — 단일 트레이드의 |R| 총량 대비 집중도(절대 크기 기준·분모
+    항상 양수). None = eligible 표본 0(집중도 판정 불가 → 승격 불가). ``reasons`` = 실패 조건별 사유
+    (통과 시 빈 tuple). 각 ``*_ok`` 는 개별 조건 통과 여부(진단용·부분 통과 노출).
+    """
+
+    passed: bool
+    n_closed: int
+    n_closed_ok: bool
+    cohort_count: int
+    disjoint_cohorts_ok: bool
+    top_trade_share: float | None
+    top_trade_share_ok: bool
+    reasons: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return {
+            "passed": self.passed,
+            "n_closed": self.n_closed,
+            "n_closed_ok": self.n_closed_ok,
+            "cohort_count": self.cohort_count,
+            "disjoint_cohorts_ok": self.disjoint_cohorts_ok,
+            "top_trade_share": self.top_trade_share,
+            "top_trade_share_ok": self.top_trade_share_ok,
+            "reasons": list(self.reasons),
+        }
+
+
+def prior_write_gate(
+    trades: Sequence[ClosedTrade],
+    *,
+    key_fn: Callable[[ClosedTrade], str | None] | None = None,
+) -> PriorWriteGateResult:
+    """cohort net-R prior 를 랭킹에 승격해도 되는지 판정하는 hard gate — **미래 승격 경로의 유일 관문**.
+
+    3조건 AND 로만 PASS: ①``n_closed >= MIN_CLOSED_N``(소표본에서 shrinkage 가 identity 로 퇴화하는
+    구간 배제) ②``cohort_count >= MIN_DISJOINT_COHORTS``(단일 코호트면 global==mean → shrinkage 구조적
+    identity·수축할 대상 없음) ③``top_trade_share < MAX_TOP_TRADE_SHARE``(단일 트레이드가 edge 를
+    인질로 잡는 과적합 차단). 각 조건 실패 사유를 ``reasons`` 에 개별 기록한다.
+
+    eligible 표본은 :func:`_eligible_pairs`(랭킹과 동일 자격 규칙 — alpha_eligible ∧ realized_r ∧ cohort
+    key)로 확정해 **승격 대상과 동일 모집단**을 잰다. ``key_fn`` = 승격 코호트 축(기본 None →
+    ``setup_archetype``; strategy_id 축 승격 시 그 key_fn 주입).
+
+    ⚠️ **CROSS_REVIEW 순서 함정(F4)**: 이 게이트가 PASS 해도 그것만으로 prior→랭킹 자동 환류를 열지
+    않는다. **이 게이트 + live 잔차 캘리브레이션 파이프라인(owner 승인)이 함께 가동되기 전까지 학습
+    환류를 닫아 둔다** — 소표본 shrunk 값이 "보정됨"으로 오도되어 승격되는 것이 F4 의 정확한 위험이다.
+    현재 소비자 0(승격 경로 물리 단절)은 의도된 상태이며, 이 함수는 그 관문의 **계약 앵커**다.
+    """
+    pairs = _eligible_pairs(trades, key_fn=key_fn)
+    n_closed = len(pairs)
+    cohort_count = len({k for k, _ in pairs})
+
+    if not pairs:
+        top_trade_share: float | None = None
+    else:
+        abs_rs = [abs(r) for _, r in pairs]
+        total_abs = sum(abs_rs)
+        # 전 트레이드 R==0 → |R| 총량 0 → 집중 없음(0.0)·div-by-zero 회피(정직: 지배 트레이드 부재).
+        top_trade_share = max(abs_rs) / total_abs if total_abs > _EPS else 0.0
+
+    n_closed_ok = n_closed >= MIN_CLOSED_N
+    disjoint_cohorts_ok = cohort_count >= MIN_DISJOINT_COHORTS
+    # top_trade_share None(표본 0) = 판정 불가 → 자동 실패 (승격은 증거 있을 때만).
+    top_trade_share_ok = top_trade_share is not None and top_trade_share < MAX_TOP_TRADE_SHARE
+
+    reasons: list[str] = []
+    if not n_closed_ok:
+        reasons.append(f"n_closed={n_closed} < MIN_CLOSED_N={MIN_CLOSED_N}")
+    if not disjoint_cohorts_ok:
+        reasons.append(
+            f"disjoint_cohorts={cohort_count} < MIN_DISJOINT_COHORTS={MIN_DISJOINT_COHORTS}"
+        )
+    if not top_trade_share_ok:
+        if top_trade_share is None:
+            reasons.append("top_trade_share=undefined (no eligible trades)")
+        else:
+            reasons.append(
+                f"top_trade_share={top_trade_share:.4f} >= MAX_TOP_TRADE_SHARE={MAX_TOP_TRADE_SHARE}"
+            )
+
+    return PriorWriteGateResult(
+        passed=n_closed_ok and disjoint_cohorts_ok and top_trade_share_ok,
+        n_closed=n_closed,
+        n_closed_ok=n_closed_ok,
+        cohort_count=cohort_count,
+        disjoint_cohorts_ok=disjoint_cohorts_ok,
+        top_trade_share=top_trade_share,
+        top_trade_share_ok=top_trade_share_ok,
+        reasons=tuple(reasons),
+    )
+
+
+__all__ = [
+    "MAX_TOP_TRADE_SHARE",
+    "MIN_CLOSED_N",
+    "MIN_DISJOINT_COHORTS",
+    "CohortStats",
+    "PriorWriteGateResult",
+    "build_cohort_stats",
+    "prior_write_gate",
+]

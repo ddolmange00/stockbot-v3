@@ -218,3 +218,48 @@ def test_to_dict_roundtrips_and_carries_run_id():
         "requested_price", "fill_price", "slippage_krw", "commission_krw",
         "tax_krw", "gross_notional_krw", "net_cash_krw",
     }
+
+
+# --------------------------------------------------------------------------- #
+# market_fill_price: single-source synthetic MARKET fill geometry (shadow + paper)
+# --------------------------------------------------------------------------- #
+
+def test_market_fill_price_apply_slippage_off_returns_reference():
+    # apply_slippage=False -> fill at the reference price (byte-identical baseline / test isolation).
+    b = PaperBroker(_FREE, apply_slippage=False)
+    assert b.market_fill_price(70_000.0, Side.BUY) == 70_000.0
+    assert b.market_fill_price(70_000.0, Side.SELL) == 70_000.0
+
+
+def test_market_fill_price_align_tick_snaps_conservatively():
+    # align_tick on: buy rounds UP, sell rounds DOWN to the KR grid (tick=100 in 50k-200k band).
+    b = PaperBroker(_FREE, align_tick=True)  # 5 bps of 70,000 = 35
+    assert b.market_fill_price(70_000.0, Side.BUY) == 70_100.0   # 70,035 -> up
+    assert b.market_fill_price(70_000.0, Side.SELL) == 69_900.0  # 69,965 -> down
+
+
+def test_market_fill_price_no_align_leaves_raw_slip():
+    # align_tick off (default): raw slipped price, no grid snap -- preserves the flat _slip geometry.
+    b = PaperBroker(_FREE)
+    assert b.market_fill_price(70_000.0, Side.BUY) == pytest.approx(70_035.0)
+    assert b.market_fill_price(70_000.0, Side.SELL) == pytest.approx(69_965.0)
+
+
+def test_market_fill_price_size_aware_monotone_and_flat_fallback():
+    b = PaperBroker(_FREE)
+    spread = 200.0 / 72_000.0 * 10_000.0  # 27.78 bps
+    small = b.market_fill_price(72_000.0, Side.BUY, spread_bps=spread, notional=1.0e6, adv=1.0e9, sigma_daily_bps=200.0)
+    large = b.market_fill_price(72_000.0, Side.BUY, spread_bps=spread, notional=1.0e8, adv=1.0e9, sigma_daily_bps=200.0)
+    assert large > small > 72_000.0                       # size-dependent Bouchaud term grows adverse
+    # no quote -> flat slippage_bps fallback (5 bps of 72,000 = 36)
+    flat = b.market_fill_price(72_000.0, Side.BUY, notional=1.0e8)
+    assert flat == pytest.approx(72_000.0 * (1.0 + 5.0 / 10_000.0))
+
+
+def test_fill_entry_size_aware_slips_more_than_flat():
+    # fill_entry now supports the spread/size context (backward-compatible optional kwargs): a wide
+    # live spread makes the MARKET buy fill worse than the flat-rate default path.
+    b = PaperBroker(_FREE)
+    flat = b.fill_entry(_decision())
+    wide = b.fill_entry(_decision(), spread_bps=400.0, notional=1.0e8, adv=1.0e9, sigma_daily_bps=200.0)
+    assert wide.fill_price > flat.fill_price

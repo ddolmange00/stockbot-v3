@@ -1331,13 +1331,15 @@ def test_limit_fill_flag_and_favorable_arrival(tmp_path):
 
 def test_market_slippage_frac_size_term_present_and_absent(tmp_path):
     # F2: adv/sigma 유효 + 호가 → Bouchaud √(Q/ADV) 가산(size↑ → frac↑, allocator cap 과 동일 primitive).
-    # adv 결손 → size 항 미가산 폴백(half-spread+taker·size-독립).
+    # adv 결손 → size 항 미가산 폴백(half-spread+taker·size-독립). fill geometry 는 이제 PaperBroker(SSOT)가
+    # 산출 — book 은 snapshot 에서 spread 만 뽑아 broker 에 스칼라로 위임한다.
     book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
     snap = _snap_book(price=72000.0, bid=71900.0, ask=72100.0)  # spread 200 → half 13.889bps + taker 1bp
-    small = book._market_slippage_frac(snap, notional=1.0e6, adv=1.0e9, sigma_daily_bps=200.0)
-    large = book._market_slippage_frac(snap, notional=1.0e8, adv=1.0e9, sigma_daily_bps=200.0)
+    spread_bps = book._spread_bps(snap)
+    small = book._broker._slippage_frac(spread_bps, notional=1.0e6, adv=1.0e9, sigma_daily_bps=200.0)
+    large = book._broker._slippage_frac(spread_bps, notional=1.0e8, adv=1.0e9, sigma_daily_bps=200.0)
     assert large > small                                     # 참여율↑ → √ 임팩트↑(monotone)
-    no_adv = book._market_slippage_frac(snap, notional=1.0e8, adv=None, sigma_daily_bps=200.0)
+    no_adv = book._broker._slippage_frac(spread_bps, notional=1.0e8, adv=None, sigma_daily_bps=200.0)
     assert no_adv < large                                    # ADV 부재 → sqrt 항 미가산(정직 폴백)
     expect_fallback = (200.0 / 72000.0 * 10000.0 / 2.0 + 1.0) / 10000.0
     assert no_adv == pytest.approx(expect_fallback)          # 폴백 = half-spread+taker(size-독립)
