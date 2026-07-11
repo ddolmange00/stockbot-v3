@@ -2410,3 +2410,23 @@ owner 대시보드 관찰 2지적: ①빈칸=설계부족(모든 후보 계획 �
 **다음**: ①오늘 장 shadow 첫 실측(동적 사다리 placement·공존·time-stop·뉴스청산 발화
 관측) ②사다리/동적배치 live 배선(파리티 갭) ③②-s2 ④cohort 표본→R4 실폐합.
 
+
+---
+
+## [STATUS 커서 이관 2026-07-11 #3] 2026-07-08 새벽 야간 캠페인 — 전략주입 배선·사다리·live 배선 (verbatim)
+
+**[2026-07-08 새벽 야간 캠페인 ✅ — 전략주입 배선 ①②③(shadow)·사다리 이론구현+실배선·live 배선 2종 (Fable 지휘·opus 구현 5+검수 5)]**
+owner 지시(사다리 이론값 종목별 동적·동적관리 완벽·배선 1~3 병렬) → 조사 3기(외부 이론·내부 지도·②③ 지형도)
+→구현 5기(워크트리 격리·파일 소유 분할·병합은 lead 직렬)→검수 5기(v3-safety×3·v3-quant×2). **완료·병합 8**:
+①**배선① 화이트리스트 파생 붕괴**(a664e61 — strategy_catalog 신설·전략 추가=카탈로그 1행+정책 1행+firewall 핀
+[브레이크 보존]·PLAYBOOK_ORDER/_RANKER_GRANTED 파생 byte-identical 기계증명) ②**배선②-s1 관찰 승격**(orb5_pos_pct
+·session_high_offset_pct 측정축·additive) ③**배선③-a 재키잉**(shadow book `symbol|strategy_id` 복합키·v1 무손실
+복원·거동 불변)+**③-b 공존 개방 = F2 완전해소(shadow)**(dedup=(symbol,strategy)·종목합산 cap[max_position_pct
+재사용]·PLAYBOOK_ORDER 결정론 순회·EOD per-position 격리 확인 — **검수 F-1 MAJOR 적발·근본수정**[공존+악재공시
+시 interval-gate로 2번째 setup 청산 누락 → 패스당 심볼 1회 폴 캐시·red→green 기계증명]) ④**사다리 동적 배치**
+(기하 0d70652+실배선 c11dac5 — 구조앵커+ATR 폴백·Bulkowski n=1,956 되돌림 59%/무효화 67% 이론값·SPLIT 60/40→
+50/50[QS 유일 실증]·env 노브 기본 ON·임펄스=분봉 데이터 게이트 honest None·provenance cohort 축) ⑤**live
+time-stop bars_held**(ba50531 — AB-0003 time-stop 축 해소[sector cap·쿨다운 잔존]·shadow parity·재시작 내구)
+⑥**live NEWS_INVALIDATION**(48f003f — M-6 판정기 재사용 SSOT·중복 DART 폴 0). pytest 6717→**6820**(+103)·ruff
+clean 유지·병합 게이트가 교차 스큐 1건(③-a×time-stop 테스트) 적발·수정. 검수 잔여 전건 = plan §5.5 귀속
+(공지-only 0·AB-0003 과장 정정 포함). ⑦**live 피라미딩 ADD ✅**(85c2fe3+014fe7d — 편차 승인[paper view 구조 제약 실증→shadow 동형 관측가 grow]·검수 S2 이중매수 창 적발→durable 멱등 마커+boot 5분기 수정·live 배선 3종 완주 = pytest **6843**). ⑧**사다리+동적배치 live**(65e0751+d7d058d — QUEUE 진입 개통·arm×leg2 disarm 양측·MAJOR 1 수정) ⑨**②-s2 dual-run**(08416e9 — 재구성 divergence 측정·컷오버는 실측 게이트) ⑩**공존 live A+B = §10 파리티 게이트 완주**(재키잉 33d265f+개방 ec1d70a — MAJOR 4 적발·수정·재검 CLOSED[크래시윈도우 스톱상실·크로스페이즈 직렬화·escalation 유실·base_gross 이중계상]·직렬화=귀속 결정론). pytest **9074**·검수 11기(FIX 사이클 4). **잔여**: MODE=paper 명칭 소슬라이스·②-s2 컷오버(divergence 실측)·pyramid×ladder R회계(owner 갈림)·T-4(owner)·점화 attended=공존 크래시윈도우 셰이크아웃. 봇 재기동 완료
