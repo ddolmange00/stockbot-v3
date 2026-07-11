@@ -48,10 +48,10 @@ MODE="${MODE:-shadow}"
 DAEMONS=("discord_bot|v3_discord.main|$DISCORD_ENV|--log-json")
 case "$MODE" in
   shadow)
-    DAEMONS+=("trader_observe|engine.orchestration.runtime.observe_loop|$TRADER_ENV|--interval $OBSERVE_INTERVAL --log-json")
+    DAEMONS+=("trader_observe|trade.infra.runtime.observe_loop|$TRADER_ENV|--interval $OBSERVE_INTERVAL --log-json")
     ;;
   paper)
-    DAEMONS+=("trader_order|engine.orchestration.runtime.order_loop|$TRADER_ENV|--interval $ORDER_INTERVAL --log-json")
+    DAEMONS+=("trader_order|trade.infra.runtime.order_loop|$TRADER_ENV|--interval $ORDER_INTERVAL --log-json")
     ;;
   *)
     echo "❌ MODE=$MODE 알 수 없음 (shadow | paper)"; exit 2 ;;
@@ -59,7 +59,7 @@ esac
 
 # status / sweep 가 참조하는 고정 전체 집합(시작 시 옵션과 무관하게 정리·조회).
 ALL_NAMES="discord_bot trader_order trader_observe scheduler"
-ALL_MODULES="v3_discord.main engine.orchestration.runtime.order_loop engine.orchestration.runtime.observe_loop"
+ALL_MODULES="v3_discord.main trade.infra.runtime.order_loop trade.infra.runtime.observe_loop"
 
 # KST 자동 스캔 슬롯: "marker_key|scan_mode|start_HHMM|expiry_HHMM".
 # 윈도우 = [start, expiry]. 윈도우 안에서만 실행, 지나간 슬롯은 backlog 일괄실행 않고 skip-마킹.
@@ -83,8 +83,8 @@ pidfile() { echo "$RUN_DIR/$1.pid"; }
 _module_for_name() {  # daemon name → ps command 식별 토큰(미상이면 빈 문자열)
   case "$1" in
     discord_bot)    echo "v3_discord.main" ;;
-    trader_order)   echo "engine.orchestration.runtime.order_loop" ;;
-    trader_observe) echo "engine.orchestration.runtime.observe_loop" ;;
+    trader_order)   echo "trade.infra.runtime.order_loop" ;;
+    trader_observe) echo "trade.infra.runtime.observe_loop" ;;
     scheduler)      echo "__scheduler" ;;
     *)              echo "" ;;
   esac

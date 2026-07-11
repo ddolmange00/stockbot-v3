@@ -20,7 +20,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import ollama
-
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.logging import get_logger
 

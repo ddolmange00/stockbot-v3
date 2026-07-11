@@ -14,8 +14,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
-from engine.shared.contracts.candidate_brief import SCHEMA_VERSION, BriefFile, CandidateBrief
 from trade.shared.contracts.candidate_schema import CandidateItem, DataQuality, KeyLevels
+
+from engine.shared.contracts.candidate_brief import SCHEMA_VERSION, BriefFile, CandidateBrief
 
 __all__ = ["build_brief_file", "build_candidate_brief", "render_brief_facts"]
 

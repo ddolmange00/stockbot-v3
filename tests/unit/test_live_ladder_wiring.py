@@ -26,6 +26,16 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 from trade.execute.paper_broker import OrderType, Side
+from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.order_loop import (
+    LoopLedger,
+    _build_ladder_for_candidate,
+    _grow_ladder_position,
+    boot_rehydrate_or_halt,
+    build_order_runtime,
+    order_tick,
+)
+from trade.infra.runtime.shadow_lifecycle import LadderParams, ShadowBook
 from trade.manage.keys import make_position_key
 from trade.manage.models import Position, PositionState
 from trade.manage.position_store import (
@@ -42,16 +52,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 
-from engine.orchestration.runtime.live_boot import build_live_runtime
-from engine.orchestration.runtime.order_loop import (
-    LoopLedger,
-    _build_ladder_for_candidate,
-    _grow_ladder_position,
-    boot_rehydrate_or_halt,
-    build_order_runtime,
-    order_tick,
-)
-from engine.orchestration.runtime.shadow_lifecycle import LadderParams, ShadowBook
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -620,9 +620,8 @@ def test_pre_grow_crash_marker_blocks_second_leg2(tmp_path):
     ledger.ladder_triggers[SYM] = _armed_trigger()
     managed = {SYM: _armed_position()}
     # persist_state closure (marker durable before broker call)
+    from trade.infra.runtime.order_loop import BootResult
     from trade.manage.position_store import RehydratePlan
-
-    from engine.orchestration.runtime.order_loop import BootResult
     boot = BootResult(managed={}, blocked_symbols=frozenset(), quarantined=frozenset(),
                       dropped=frozenset(), plan=RehydratePlan(
                           re_adopt=(), clamp_and_block=(), surplus_block=(), drop=(),

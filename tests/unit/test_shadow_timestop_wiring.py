@@ -9,11 +9,10 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+from trade.infra.runtime.shadow_lifecycle import DEFAULT_SHADOW_RISK_BUDGET_KRW, ShadowBook
 from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.orchestration.runtime.shadow_lifecycle import DEFAULT_SHADOW_RISK_BUDGET_KRW, ShadowBook
 
 from ._shadow_keys import _has_pos, _pos
 

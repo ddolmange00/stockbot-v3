@@ -7,8 +7,7 @@ trips a circuit breaker instead of hammering the broker forever.
 from __future__ import annotations
 
 import pytest
-
-from engine.orchestration.runtime.supervisor import SupervisorParams, supervise
+from trade.infra.runtime.supervisor import SupervisorParams, supervise
 
 
 def _target(behaviors):

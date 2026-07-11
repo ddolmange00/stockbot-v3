@@ -17,6 +17,16 @@ import json
 from datetime import UTC, datetime
 
 import httpx
+from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.order_loop import (
+    LoopLedger,
+    build_order_runtime,
+    order_tick,
+)
+from trade.infra.runtime.shadow_lifecycle import (
+    DEFAULT_SHADOW_RISK_BUDGET_KRW,
+    ShadowBook,
+)
 from trade.manage.models import Position, PositionState
 from trade.manage.position_store import RuntimeState, RuntimeStateStore
 from trade.shared.contracts.candidate_schema import (
@@ -25,17 +35,6 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.orchestration.runtime.live_boot import build_live_runtime
-from engine.orchestration.runtime.order_loop import (
-    LoopLedger,
-    build_order_runtime,
-    order_tick,
-)
-from engine.orchestration.runtime.shadow_lifecycle import (
-    DEFAULT_SHADOW_RISK_BUDGET_KRW,
-    ShadowBook,
-)
 
 # reuse the exit-test HTTP router + settings so we exercise the REAL order_tick path.
 from tests.unit.test_order_loop_exit import (
@@ -208,10 +207,11 @@ def test_seen_dates_durable_round_trip(tmp_path):
 def test_run_order_loop_persists_and_reboots_seen_dates(tmp_path):
     """End-to-end restart: run_order_loop persists seen_trading_dates to the store each tick, and a
     second boot from that store restores it into the loop's ledger (the seed wiring at run_order_loop)."""
-    from engine.orchestration.runtime.order_loop import (
+    from trade.infra.runtime.order_loop import (
         boot_rehydrate_or_halt,
         run_order_loop,
     )
+
     from v3_trader.execution.kis_order_records import Holding
 
     runtime, rt = _rt(tmp_path, price=_DEAD)

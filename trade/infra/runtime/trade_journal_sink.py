@@ -54,15 +54,14 @@ from trade.shared.contracts.trade_journal import (
 from trade.shared.quant.trade_attribution import compute_pnl_attribution
 
 if TYPE_CHECKING:  # 런타임 import 0 (order_loop ↔ sink 순환 회피) — 타입 힌트 전용.
-    from trade.manage.models import Position
-
-    from engine.orchestration.runtime.order_loop import (
+    from trade.infra.runtime.order_loop import (
         ExitFillRow,
         ExitSubmissionRow,
         FillBuildRow,
         ManageEvalRow,
         OrderRuntime,
     )
+    from trade.manage.models import Position
 
 log = logging.getLogger(__name__)
 

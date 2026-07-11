@@ -25,17 +25,8 @@ import pytest
 from trade.execute.order_reconciler import MismatchCause, ReconcileOutcome
 from trade.execute.order_state_machine import OrderState
 from trade.execute.paper_broker import OrderType, Side
-from trade.learn.exit_attribution import trade_event_partition_paths
-from trade.manage.models import Position, PositionAction, PositionState
-from trade.shared.contracts.entry_decision_schema import (
-    SCHEMA_VERSION,
-    EntryAction,
-    EntryDecision,
-)
-from trade.shared.utils.env_loader import Settings
-
-from engine.orchestration.runtime.live_boot import build_live_runtime
-from engine.orchestration.runtime.order_loop import (
+from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.order_loop import (
     _NAKED_REALERT_TICKS,
     LoopLedger,
     StaleProtectionParams,
@@ -46,7 +37,16 @@ from engine.orchestration.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
-from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
+from trade.infra.runtime.trade_journal_sink import TradeJournalSink
+from trade.learn.exit_attribution import trade_event_partition_paths
+from trade.manage.models import Position, PositionAction, PositionState
+from trade.shared.contracts.entry_decision_schema import (
+    SCHEMA_VERSION,
+    EntryAction,
+    EntryDecision,
+)
+from trade.shared.utils.env_loader import Settings
+
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 from v3_trader.execution.kis_order_records import Holding
 

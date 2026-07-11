@@ -10,6 +10,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.learn.exit_attribution.exit_reason_map import map_exit_reason
 from trade.manage.news_invalidation import (
@@ -26,7 +27,6 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.contracts.trade_journal import ExitReason, ExitTier
 
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 from engine.signals.fundamentals.dart_disclosure import (
     DisclosureRecord,
     assess_recent_disclosures,

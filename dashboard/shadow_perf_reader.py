@@ -21,16 +21,16 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 
-from engine.exit_attribution import trade_event_partition_paths
 from engine.measurement.shadow_trade_summary import entry_date as _entry_date
 from engine.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
 from engine.measurement.shadow_trade_summary import gross_r as _gross_r
 from engine.measurement.shadow_trade_summary import load_shadow_closed_trades
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
-# ShadowBook D7 영속 파일(= engine.orchestration.runtime.shadow_lifecycle._BOOK_FILENAME 의 파일 계약).
+# ShadowBook D7 영속 파일(= trade.infra.runtime.shadow_lifecycle._BOOK_FILENAME 의 파일 계약).
 # 이 reader 가 last_seen_price(shadow observe 루프가 관측한 실시간 가격)를 읽어 오픈 포지션 미실현 손익을
 # 산출한다 → 별도 시세 피드 불요(no-secrets 대시보드 불변 보존). round-trip 테스트가 파일명 drift 를 잡는다.
 _SHADOW_BOOK_FILENAME = "shadow_book.json"

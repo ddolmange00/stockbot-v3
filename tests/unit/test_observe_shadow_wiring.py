@@ -12,6 +12,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.observe_loop import (
+    EntryEvalRow,
+    _run_shadow_step,
+    build_observe_runtime,
+    observe_once,
+)
+from trade.infra.runtime.run_mode import RunMode
+from trade.infra.runtime.shadow_lifecycle import ShadowBook, make_position_key
 from trade.learn.exit_attribution import build_closed_trades, trade_event_partition_paths
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -21,16 +30,6 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.contracts.trade_journal import TradeEvent
 from trade.shared.utils.env_loader import Settings
-
-from engine.orchestration.runtime.live_boot import build_live_runtime
-from engine.orchestration.runtime.observe_loop import (
-    EntryEvalRow,
-    _run_shadow_step,
-    build_observe_runtime,
-    observe_once,
-)
-from engine.orchestration.runtime.run_mode import RunMode
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook, make_position_key
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 
@@ -434,7 +433,7 @@ def test_observe_once_shadow_failure_does_not_kill_pass(tmp_path):
 
 # ============================================================ (D) D0-S4 live rvol → would_trigger parity
 def test_finite_or_zero():
-    from engine.orchestration.runtime.observe_loop import _finite_or_zero
+    from trade.infra.runtime.observe_loop import _finite_or_zero
     assert _finite_or_zero(None) == 0.0
     assert _finite_or_zero(float("nan")) == 0.0
     assert _finite_or_zero(float("inf")) == 0.0
@@ -539,7 +538,7 @@ def test_shadow_session_open_helper(tmp_path):
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
-    from engine.orchestration.runtime.observe_loop import _shadow_session_open
+    from trade.infra.runtime.observe_loop import _shadow_session_open
     no_cal = SimpleNamespace(trading_calendar=None)
     assert _shadow_session_open(no_cal, _NOW) is True                       # 세션시간·캘린더 없음
     sat = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)                        # 토요일

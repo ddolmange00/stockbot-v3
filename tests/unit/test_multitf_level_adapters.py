@@ -12,11 +12,11 @@ from datetime import date, timedelta
 
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-
-from engine.orchestration.engine_registry import (
+from trade.strategy.engine_registry import (
     EngineRole,
     get_engine_spec,
 )
+
 from engine.ranking.candidate_ranker import (
     _LEVEL_MAX_KEYS,
     _LEVEL_MIN_KEYS,

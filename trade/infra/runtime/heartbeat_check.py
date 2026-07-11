@@ -1,6 +1,6 @@
 """External liveness checker for the trader loops (P1-2).
 
-Reads the per-loop heartbeats written by :func:`engine.orchestration.runtime.heartbeat.make_heartbeat_writer`
+Reads the per-loop heartbeats written by :func:`trade.infra.runtime.heartbeat.make_heartbeat_writer`
 and alerts the operator via Telegram when a loop that is supposedly ``running`` has gone STALE (no
 tick within the staleness threshold) — i.e. it hung, or crashed without writing a clean ``stopped``.
 A loop that cleanly stopped (``status='stopped'``) or whose heartbeat is absent (never booted today)
@@ -23,19 +23,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from trade.shared.utils.atomic_json import AtomicWriteError, read_json_or_none, write_json
-from trade.shared.utils.env_loader import load_env
-from trade.shared.utils.logging import configure_logging, get_logger
-from trade.shared.utils.time_utils import utc_now
-
-from engine.orchestration.runtime.heartbeat import (
+from out_telegram.alerts import TelegramNotifier
+from trade.infra.runtime.heartbeat import (
     HEARTBEAT_LOOPS,
     RUNNING,
     STOPPED,
     heartbeat_age_seconds,
     read_heartbeat,
 )
-from out_telegram.alerts import TelegramNotifier
+from trade.shared.utils.atomic_json import AtomicWriteError, read_json_or_none, write_json
+from trade.shared.utils.env_loader import load_env
+from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.time_utils import utc_now
 
 log = get_logger(__name__)
 

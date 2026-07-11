@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from trade.entry.entry_decider import TriggerIntent
+from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -18,8 +19,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.time_utils import market_trading_date
-
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
 from ._shadow_keys import _has_pend, _has_pos, _pend, _pos
 

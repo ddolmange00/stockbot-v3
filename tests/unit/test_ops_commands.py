@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -17,13 +18,12 @@ from trade.shared.contracts.dashboard_state import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.atomic_json import write_json
+from trade.strategy.engine_registry import EngineToggleConfig
 
 from engine.measurement.shadow_trade_summary import (
     load_shadow_closed_trades,
     summarize_shadow_trades,
 )
-from engine.orchestration.engine_registry import EngineToggleConfig
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 from engine.ranking.thesis_store import (
     ThesisRecord,
     ThesisState,

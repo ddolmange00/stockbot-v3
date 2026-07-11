@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from trade.shared.contracts.scanner_models import SpecialistVote
+from trade.strategy.engine_registry import EngineToggleConfig
 
-from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,

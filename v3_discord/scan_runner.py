@@ -80,12 +80,12 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from trade.strategy.engine_registry import EngineToggleConfig
 from trade.strategy.watchlist import WatchlistCurationStore, WatchlistPolicy
 
 from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
 from engine.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
 from engine.measurement.reject_tracker.models import RejectRecord
-from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.ranking.thesis_store import WatchlistStore
 from engine.signals.enrich import (
     BrokerFlowProvider,

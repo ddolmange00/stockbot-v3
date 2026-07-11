@@ -333,9 +333,8 @@ def test_candidate_reloader_detects_change(tmp_path):
     boot snapshot."""
     import os
 
+    from trade.infra.runtime.observe_loop import CandidateReloader
     from trade.shared.utils.env_loader import Settings
-
-    from engine.orchestration.runtime.observe_loop import CandidateReloader
 
     cdir = tmp_path / "cands"
     cdir.mkdir()
@@ -366,9 +365,8 @@ def test_candidate_reloader_same_mtime_size_change_triggers_reload(tmp_path):
     when the byte size differs (mtime granularity edge on coarse filesystems)."""
     import os
 
+    from trade.infra.runtime.observe_loop import CandidateReloader
     from trade.shared.utils.env_loader import Settings
-
-    from engine.orchestration.runtime.observe_loop import CandidateReloader
 
     cdir = tmp_path / "cands"
     cdir.mkdir()
@@ -391,9 +389,8 @@ def test_candidate_reloader_raising_load_pauses_then_retries(tmp_path):
     """Codex shakeout #4 (defense-in-depth): a load_fn that RAISES inside the order tick must not
     crash the loop — current() yields [] for that tick (entries PAUSE, fail-safe) WITHOUT consuming
     the signature, so the next poll retries and self-heals."""
+    from trade.infra.runtime.observe_loop import CandidateReloader
     from trade.shared.utils.env_loader import Settings
-
-    from engine.orchestration.runtime.observe_loop import CandidateReloader
 
     cdir = tmp_path / "cands"
     cdir.mkdir()

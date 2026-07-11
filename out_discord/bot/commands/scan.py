@@ -7,12 +7,12 @@ from pathlib import Path
 import discord
 from discord import app_commands
 from discord.ext import commands
-
 from trade.shared.contracts.candidate_schema import parse_candidate_file
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date
+
 from out_discord.formatters.discord_scan_formatter import format_scan_embed
 
 log = get_logger(__name__)

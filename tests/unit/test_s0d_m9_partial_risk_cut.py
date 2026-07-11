@@ -187,9 +187,8 @@ def _shadow_book(tmp_path, *, enabled: bool):
     import json  # noqa: F401 (kept local — only shadow tests need it)
     from datetime import UTC, datetime
 
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
     from trade.shared.utils.time_utils import market_trading_date
-
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
     return ShadowBook(
         tmp_path, run_id="counterfactual-20260707-m9",
@@ -260,9 +259,8 @@ def test_shadow_risk_cut_persist_roundtrip(tmp_path):
     # risk_cut_done True 가 D7 영속·복원(라운드트립 graceful).
     from datetime import UTC, datetime
 
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
     from trade.shared.utils.time_utils import market_trading_date
-
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
     now = datetime(2026, 7, 7, 5, 0, tzinfo=UTC)
     book = _shadow_book(tmp_path, enabled=True)
     assert book.consider_entry(_shadow_cand(), _shadow_snap(72000.0), would_trigger=True, now=now)

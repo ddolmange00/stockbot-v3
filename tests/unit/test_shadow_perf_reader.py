@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
+from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -18,7 +19,6 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 
 from dashboard.shadow_perf_reader import _SHADOW_BOOK_FILENAME, ShadowPerfReader
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)

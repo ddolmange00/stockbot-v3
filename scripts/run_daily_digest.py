@@ -32,6 +32,11 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from trade.infra.runtime.run_mode import (  # noqa: E402
+    RunModeError,
+    parse_mode,
+    resolve_partition,
+)
 from trade.shared.contracts.dashboard_state import SystemStatus  # noqa: E402
 from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
 
@@ -40,11 +45,6 @@ from engine.measurement.shadow_trade_summary import (  # noqa: E402
     entry_date,
     load_shadow_closed_trades,
     summarize_shadow_trades,
-)
-from engine.orchestration.runtime.run_mode import (  # noqa: E402
-    RunModeError,
-    parse_mode,
-    resolve_partition,
 )
 
 _KST = ZoneInfo("Asia/Seoul")

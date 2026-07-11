@@ -204,7 +204,7 @@ def test_env_arm_r_upshift_still_below_tp1():
 
 def test_shadow_position_serialize_roundtrip_atr():
     """D7 왕복: atr_at_entry 가 serialize→deserialize 로 보존된다."""
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
 
     pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=2.5)
     d = ShadowBook._serialize_position(pos)
@@ -215,7 +215,7 @@ def test_shadow_position_serialize_roundtrip_atr():
 
 def test_shadow_position_deserialize_old_file_graceful_none():
     """구 파일(키 부재) → atr_at_entry None 폴백(graceful·chandelier 미평가)."""
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
 
     pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=2.5)
     d = ShadowBook._serialize_position(pos)
@@ -226,7 +226,7 @@ def test_shadow_position_deserialize_old_file_graceful_none():
 
 def test_shadow_position_deserialize_corrupt_atr_fails_loud():
     """손상값(음수/비유한)은 Position.__post_init__ 재검이 raise (D7 corrupt fail-loud 정합)."""
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
 
     pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=2.5)
     d = ShadowBook._serialize_position(pos)

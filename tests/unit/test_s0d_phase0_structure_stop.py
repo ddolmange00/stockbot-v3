@@ -236,14 +236,13 @@ def test_p0_4_shadow_mirror_rejects_wide_stop(tmp_path):
     (micro tier 2.5xATR·atr 1000·entry 72000 → stop 3.47% > DAY 3%). live/shadow 이원화 없음."""
     from datetime import UTC, datetime
 
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
     from trade.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
     )
     from trade.shared.contracts.feed_models import PriceSnapshot
     from trade.shared.utils.time_utils import market_trading_date
-
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
     now = datetime(2026, 6, 29, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(

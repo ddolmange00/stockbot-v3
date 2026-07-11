@@ -12,6 +12,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from trade.entry.limit_reaper import ReapParams
+from trade.infra.runtime.shadow_lifecycle import (
+    LadderParams,
+    ShadowBook,
+    parse_tranche_split,
+)
 from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -19,12 +24,6 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.orchestration.runtime.shadow_lifecycle import (
-    LadderParams,
-    ShadowBook,
-    parse_tranche_split,
-)
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 
@@ -475,7 +474,7 @@ def test_r4a3_wiring_fills_leg2_then_stops_same_pass(tmp_path):
     leg2 가 먼저 지정가 체결(FILL 저널)되고 gap-through 진입 포지션의 stop-out 이 **같은 패스**에서 기록된다
     — q1+q2 를 담은 단일 TRADE_CLOSED·총손실 ≤1R. 역순(manage 먼저)이면 leg2 fill 前 stop-out·plan reap →
     leg2 몫 손실 과소 → 이 테스트가 실패한다."""
-    from engine.orchestration.runtime.observe_loop import _run_shadow_step
+    from trade.infra.runtime.observe_loop import _run_shadow_step
 
     book = _book(tmp_path)
     # 사다리 생성 + leg1 체결(직전 패스). leg2 는 pending·plan 진행 중.
@@ -521,7 +520,7 @@ def test_r4a3_wiring_fills_leg2_then_stops_same_pass(tmp_path):
 def test_r4a3_manage_not_starved_by_plan_reorder(tmp_path):
     """안전 논거 ②(manage 기아 없음): plans 를 manage 前으로 옮겨도 plan 없는 일반 보유 포지션의 manage
     (stop-out)는 같은 패스에서 정상 실행된다 — 재배선이 protect 경로를 굶기지 않는다."""
-    from engine.orchestration.runtime.observe_loop import _run_shadow_step
+    from trade.infra.runtime.observe_loop import _run_shadow_step
 
     book = _book(tmp_path)
     # plan 이 아닌 단일 진입(consider_entry) 포지션 1건. atr 주입 = ATR sizer stop(sizing_params 경로).
@@ -545,7 +544,7 @@ def test_r4a3_manage_not_starved_by_plan_reorder(tmp_path):
 def test_r4a3_tp1_and_leg2_cannot_both_fire(tmp_path):
     """안전 논거 ①(TP1↔leg2 동시 발화 불가): 관측가는 entry 위(TP1)·아래(leg2) 동시 불가. leg1 체결 후
     가격이 위로(TP1 영역) 가면 plan 은 leg2 를 reap(체결 아님) — 재배선이 이 상호배타를 깨지 않는다."""
-    from engine.orchestration.runtime.observe_loop import _run_shadow_step
+    from trade.infra.runtime.observe_loop import _run_shadow_step
 
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_SESSION_NOW, atr=2000.0)

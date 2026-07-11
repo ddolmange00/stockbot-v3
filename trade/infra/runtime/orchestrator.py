@@ -1,13 +1,13 @@
 """LoopParams -- surviving config of the retired Phase-5A paper ``TradingLoop`` (Gen1).
 
 The Gen1 ``TradingLoop`` orchestrator + its ``EventLogWriter`` event-log sink were live-dead
-(never instantiated in production — the live trader is ``engine.orchestration.runtime.order_loop``)
+(never instantiated in production — the live trader is ``trade.infra.runtime.order_loop``)
 and retired in D6 (2026-06-29 — now flow/10_exit_attribution/plan.md). The learning loop now records via Gen2
 ``trade_events.jsonl`` (TradeJournalSink / ShadowBook → build_closed_trades).
 
 ``LoopParams`` survives because the live ``order_loop`` still imports it for its neutral
 risk-input stand-ins (no live producer this slice). Kept here (stable import path
-``engine.orchestration.orchestrator.LoopParams``) rather than moved, to avoid churning the
+``trade.infra.runtime.orchestrator.LoopParams``) rather than moved, to avoid churning the
 order-path import.
 """
 from __future__ import annotations

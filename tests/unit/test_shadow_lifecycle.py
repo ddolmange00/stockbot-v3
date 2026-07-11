@@ -11,6 +11,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.limit_reaper import ReapParams
+from trade.infra.runtime.shadow_lifecycle import (
+    DEFAULT_SHADOW_RISK_BUDGET_KRW,
+    ShadowBook,
+)
 from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -18,11 +22,6 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.orchestration.runtime.shadow_lifecycle import (
-    DEFAULT_SHADOW_RISK_BUDGET_KRW,
-    ShadowBook,
-)
 
 from ._shadow_keys import _has_pend, _has_pos, _jk, _pend, _pos
 
@@ -737,7 +736,7 @@ def test_restore_evict_uses_entry_price_when_no_last_seen(tmp_path):
 
 def test_d7_persist_failure_does_not_kill_entry(tmp_path, monkeypatch):
     book = _book(tmp_path)
-    import engine.orchestration.runtime.shadow_lifecycle as mod
+    import trade.infra.runtime.shadow_lifecycle as mod
 
     def _boom(*a, **k):
         raise OSError("disk full")

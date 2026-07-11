@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
+from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.limit_reaper import (
     ReapParams,
@@ -118,8 +119,6 @@ from trade.strategy.trade_plan import (
     build_retest_ladder_plan,
     place_dynamic_ladder,
 )
-
-from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 
 log = logging.getLogger(__name__)
 

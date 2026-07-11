@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.orchestration.runtime.run_context import (
+from trade.infra.runtime.run_context import (
     RunContextError,
     RunSource,
     account_fingerprint,
     build_run_context,
 )
-from engine.orchestration.runtime.run_mode import RunMode, RunModeError, make_run_id
+from trade.infra.runtime.run_mode import RunMode, RunModeError, make_run_id
 
 RID = make_run_id(RunMode.PAPER, "20260529T060000Z", "ab12")
 ACCT = "12345678"

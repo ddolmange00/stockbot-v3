@@ -17,20 +17,9 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 from trade.execute.kis_order_client import OrderGateError
-from trade.manage.keys import make_position_key
-from trade.manage.models import Position, PositionAction, PositionState
-from trade.manage.position_store import OpenBuyIntent, RuntimeState
-from trade.risk.trading_arm import arm_for_minutes
-from trade.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from trade.shared.utils.env_loader import Settings
-
-from engine.orchestration.runtime.live_boot import build_live_runtime
-from engine.orchestration.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
-from engine.orchestration.runtime.order_loop import (
+from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
+from trade.infra.runtime.order_loop import (
     LoopLedger,
     OrderLoopHalt,
     _detect_transitions,
@@ -44,7 +33,18 @@ from engine.orchestration.runtime.order_loop import (
     run_order_loop,
     run_supervised_order_loop,
 )
-from engine.orchestration.runtime.supervisor import supervise
+from trade.infra.runtime.supervisor import supervise
+from trade.manage.keys import make_position_key
+from trade.manage.models import Position, PositionAction, PositionState
+from trade.manage.position_store import OpenBuyIntent, RuntimeState
+from trade.risk.trading_arm import arm_for_minutes
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.utils.env_loader import Settings
+
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -631,9 +631,8 @@ def test_run_order_loop_restart_recovers_latest_candidates(tmp_path):
     runtime, rt = _rt(tmp_path, price=72600.0)
     boot = boot_rehydrate_or_halt(rt, holdings=())
 
+    from trade.infra.runtime.observe_loop import CandidateReloader
     from trade.shared.utils.env_loader import Settings
-
-    from engine.orchestration.runtime.observe_loop import CandidateReloader
 
     cdir = tmp_path / "cands"
     cdir.mkdir()

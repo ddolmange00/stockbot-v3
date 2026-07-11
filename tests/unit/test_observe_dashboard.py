@@ -8,6 +8,12 @@ from __future__ import annotations
 
 from trade.execute.entry_gate import GateDecision
 from trade.execute.position_ownership import classify_holdings
+from trade.infra.runtime.observe_loop import (
+    EntryEvalRow,
+    ObserveReport,
+    _ShowAllCache,
+    build_observe_dashboard_state,
+)
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -20,13 +26,6 @@ from trade.shared.contracts.dashboard_state import (
     WatchlistView,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.orchestration.runtime.observe_loop import (
-    EntryEvalRow,
-    ObserveReport,
-    _ShowAllCache,
-    build_observe_dashboard_state,
-)
 
 _TS = "2026-06-11T06:00:00+00:00"
 
@@ -86,7 +85,7 @@ def test_entry_eval_row_invalidation_fields_default_and_to_dict():
 
 def test_observe_decision_invalidated_label():
     """S2-d: would_trigger ∧ invalidated → INVALIDATED 라벨(vetoed를 watching/ready와 구분 표면화)."""
-    from engine.orchestration.runtime.observe_loop import _observe_decision
+    from trade.infra.runtime.observe_loop import _observe_decision
 
     # would_trigger=True, invalidated=False → READY_ENTER (기존 동작 무변경)
     ready = _eval("A", would_trigger=True)

@@ -175,10 +175,9 @@ def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
     import json
     from datetime import UTC, datetime
 
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
     from trade.learn.exit_attribution import trade_event_partition_paths
     from trade.shared.contracts.feed_models import PriceSnapshot
-
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
@@ -314,11 +313,10 @@ def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
     # sizer 경로(2.6-④)에서도 배수가 qty에만: mult 0.5 → risk 100k→50k → qty 반감·stop 동일.
     from datetime import UTC, datetime
 
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
     from trade.risk.risk_sizer import SizingParams
     from trade.shared.contracts.feed_models import PriceSnapshot
     from trade.shared.utils.time_utils import market_trading_date
-
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
@@ -349,12 +347,11 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
     import json
     from datetime import UTC, datetime
 
+    from trade.infra.runtime.shadow_lifecycle import ShadowBook
     from trade.learn.exit_attribution import trade_event_partition_paths
     from trade.risk.risk_sizer import SizingParams
     from trade.shared.contracts.feed_models import PriceSnapshot
     from trade.shared.utils.time_utils import market_trading_date
-
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(

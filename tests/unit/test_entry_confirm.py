@@ -268,7 +268,7 @@ def test_both_loops_call_shared_evaluate_entry_confirm():
     (예: 인라인 재구현) 이 가드가 CI 에서 잡는다."""
     import inspect
 
-    from engine.orchestration.runtime import observe_loop, order_loop
+    from trade.infra.runtime import observe_loop, order_loop
 
     obs_src = inspect.getsource(observe_loop._dry_run_entry)
     ord_src = inspect.getsource(order_loop._evaluate_and_submit_entry)

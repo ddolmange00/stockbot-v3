@@ -2,6 +2,7 @@
 import json
 import typing
 
+from trade.observe.orchestration.candidate_writer import write_candidate_file
 from trade.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
 from trade.shared.contracts.scanner_models import (
     BarData,
@@ -11,8 +12,6 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
-
-from engine.boundary.candidate_writer import write_candidate_file
 
 
 def _make_bar(symbol: str, market_cap: float = 500_000_000_000_000) -> BarData:

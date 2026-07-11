@@ -6,6 +6,12 @@ shared/ is never touched. The notifier is disabled (no credentials) so no networ
 from __future__ import annotations
 
 import pytest
+from trade.infra.runtime.main import (
+    _import_log_record,
+    expected_trading_date,
+    parse_markets,
+    run_once,
+)
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
@@ -18,12 +24,6 @@ from trade.shared.utils.atomic_json import read_jsonl, write_json
 from trade.shared.utils.env_loader import BootGuardError
 from trade.shared.utils.time_utils import market_trading_date
 
-from engine.orchestration.runtime.main import (
-    _import_log_record,
-    expected_trading_date,
-    parse_markets,
-    run_once,
-)
 from out_telegram.alerts import TelegramNotifier
 
 _TODAY = "2026-05-29"

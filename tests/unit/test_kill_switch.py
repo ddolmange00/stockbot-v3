@@ -187,9 +187,8 @@ def test_deactivate_tolerates_corrupt_non_utf8_state(tmp_path):
 
 def test_resolve_kill_switch_path_is_absolute(tmp_path, monkeypatch):
     # audit 2026-06-10: 상대 SHARED_STATE_DIR도 절대경로로 resolve(cwd마다 다른 파일 → fail-OPEN 차단).
+    from trade.infra.runtime.order_loop import _resolve_kill_switch_path
     from trade.shared.utils.env_loader import Settings
-
-    from engine.orchestration.runtime.order_loop import _resolve_kill_switch_path
 
     monkeypatch.chdir(tmp_path)
     s = Settings({"SHARED_STATE_DIR": "shared/state"}, "test")

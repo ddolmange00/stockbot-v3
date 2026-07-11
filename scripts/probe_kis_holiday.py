@@ -39,9 +39,8 @@ def _build_client(settings, *, quote_namespace: bool):
         DiscordEnvGuard.check(settings)
         return build_quote_client(settings), settings.get("KIS_ENV")
     import httpx
+    from trade.infra.runtime.live_boot import build_quote_stack
     from trade.shared.kis.client import KisReadOnlyClient
-
-    from engine.orchestration.runtime.live_boot import build_quote_stack
 
     stack = build_quote_stack(settings, http=httpx.Client())
     if stack is None:

@@ -13,6 +13,9 @@ from datetime import UTC, datetime
 
 import pytest
 from trade.entry.watch.watcher import _PLAYBOOK_SPEC
+from trade.infra.runtime import observe_loop as observe_mod
+from trade.infra.runtime import order_loop as order_mod
+from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.shared.contracts.candidate_schema import (
     PLAYBOOKS,
@@ -29,10 +32,6 @@ from trade.strategy.strategy_spec import (
     select_primary_playbook,
     strategy_disabled,
 )
-
-from engine.orchestration.runtime import observe_loop as observe_mod
-from engine.orchestration.runtime import order_loop as order_mod
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
 # 로컬 _pos(strategy_id) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
 from ._shadow_keys import _pos as _shadow_pos

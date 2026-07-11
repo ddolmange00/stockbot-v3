@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from trade.entry.entry_decider import TriggerIntent
+from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.manage.eod_flatten import (
     EodFlattenParams,
@@ -24,8 +25,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.time_utils import market_trading_date
-
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
 from ._shadow_keys import _has_pend, _has_pos
 

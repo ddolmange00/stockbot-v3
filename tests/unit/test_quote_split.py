@@ -18,11 +18,10 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from trade.infra.runtime.live_boot import build_live_runtime, build_quote_stack
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.config import KisConfigError, from_trader_quote_settings
 from trade.shared.utils.env_loader import Settings
-
-from engine.orchestration.runtime.live_boot import build_live_runtime, build_quote_stack
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -181,7 +180,7 @@ def _live_runtime(tmp_path, settings):
 
 
 def test_observe_runtime_without_stack_is_single_key(tmp_path):
-    from engine.orchestration.runtime.observe_loop import build_observe_runtime
+    from trade.infra.runtime.observe_loop import build_observe_runtime
 
     rt, http = _live_runtime(tmp_path, _settings(tmp_path))
     with http:
@@ -192,7 +191,7 @@ def test_observe_runtime_without_stack_is_single_key(tmp_path):
 
 
 def test_observe_runtime_routes_feed_through_quote_client(tmp_path):
-    from engine.orchestration.runtime.observe_loop import build_observe_runtime
+    from trade.infra.runtime.observe_loop import build_observe_runtime
 
     s = _settings(tmp_path, **QUOTE_KEYS)
     rt, http = _live_runtime(tmp_path, s)
@@ -213,7 +212,7 @@ def test_observe_runtime_routes_feed_through_quote_client(tmp_path):
 
 
 def test_order_runtime_indicators_factory_gets_quote_client(tmp_path):
-    from engine.orchestration.runtime.order_loop import build_order_runtime
+    from trade.infra.runtime.order_loop import build_order_runtime
 
     s = _settings(tmp_path, **QUOTE_KEYS, ENABLE_TRADING="true")
     rt, http = _live_runtime(tmp_path, s)
@@ -246,9 +245,8 @@ def test_quote_auth_death_degrades_to_none_snapshot_not_crash(tmp_path):
     KisApiError만 잡으므로, 래퍼가 KisAuthError를 KisApiError로 강등하지 않으면 비필수
     quote 키의 죽음이 order_tick까지 전파돼 합성스톱 보호 루프를 정지시킨다.)
     """
+    from trade.infra.runtime.observe_loop import AuthFailSoftQuoteClient
     from trade.observe.feed.kis_feed import KisDataFeed
-
-    from engine.orchestration.runtime.observe_loop import AuthFailSoftQuoteClient
 
     class _DeadAuthClient:
         class _Cfg:
@@ -269,7 +267,7 @@ def test_quote_auth_death_degrades_to_none_snapshot_not_crash(tmp_path):
 
 def test_order_client_always_uses_main_paper_config(tmp_path):
     """주문 클라이언트는 quote-split 여부와 무관하게 주(paper) 계좌 config로만 구성된다."""
-    from engine.orchestration.runtime.order_loop import build_order_runtime
+    from trade.infra.runtime.order_loop import build_order_runtime
 
     s = _settings(tmp_path, **QUOTE_KEYS, ENABLE_TRADING="true")
     rt, http = _live_runtime(tmp_path, s)
@@ -281,7 +279,7 @@ def test_order_client_always_uses_main_paper_config(tmp_path):
 
 
 def test_order_runtime_without_stack_factory_gets_main_client(tmp_path):
-    from engine.orchestration.runtime.order_loop import build_order_runtime
+    from trade.infra.runtime.order_loop import build_order_runtime
 
     s = _settings(tmp_path, ENABLE_TRADING="true")
     rt, http = _live_runtime(tmp_path, s)

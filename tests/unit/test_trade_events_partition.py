@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from trade.infra.runtime.shadow_lifecycle import ShadowBook
+from trade.infra.runtime.trade_journal_sink import TradeJournalSink
 from trade.learn.exit_attribution import (
     TRADE_EVENTS_GLOB,
     TRADE_EVENTS_LOG,
@@ -39,9 +41,6 @@ from trade.shared.contracts.trade_journal import (
     make_event_id,
 )
 from trade.shared.quant.trade_attribution import PnlAttribution
-
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
 
 from ._shadow_keys import _has_pos
 

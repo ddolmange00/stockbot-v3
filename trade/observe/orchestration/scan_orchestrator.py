@@ -28,7 +28,6 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from engine.boundary.candidate_writer import write_candidate_file
 from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
 from engine.measurement.first5m_volume import (
     KR_AUCTION_IN_FIRST_BAR,
@@ -42,7 +41,6 @@ from engine.measurement.reject_tracker.models import (
     resolve_turnover_krw,
 )
 from engine.measurement.reject_tracker.recorder import GateChainRecorder
-from engine.orchestration.engine_registry import EngineToggleConfig
 from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
 from engine.ranking.thesis_store import WatchlistStore
 from engine.ranking.thesis_tracker import update_thesis_tracking
@@ -76,6 +74,7 @@ from trade.observe.gates.universe_filter import filter_universe
 from trade.observe.market_context.board_context import BoardContextProvider
 from trade.observe.market_context.market_context_builder import build_market_context
 from trade.observe.market_data.daily_bar import DailyBar
+from trade.observe.orchestration.candidate_writer import write_candidate_file
 from trade.observe.providers.krx_universe import UniverseParams
 from trade.shared.contracts.candidate_schema import parse_candidate_file
 from trade.shared.contracts.scanner_models import (
@@ -89,6 +88,7 @@ from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import utc_now_iso
+from trade.strategy.engine_registry import EngineToggleConfig
 from trade.strategy.watchlist import (
     WATCHLIST_SEED_TAG,
     WatchlistCurationStore,

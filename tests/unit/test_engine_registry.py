@@ -5,8 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from trade.shared.utils.env_loader import Settings
-
-from engine.orchestration.engine_registry import (
+from trade.strategy.engine_registry import (
     ENGINE_REGISTRY,
     SPECIALIST_CATEGORIES,
     EngineCategory,
@@ -17,6 +16,7 @@ from engine.orchestration.engine_registry import (
     get_engine_spec,
     registry_engine_names,
 )
+
 from engine.signals.route.engine_router import route
 from engine.signals.route.specialist_runner import _ENGINES
 

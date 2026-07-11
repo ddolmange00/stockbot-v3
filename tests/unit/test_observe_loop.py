@@ -1,4 +1,4 @@
-"""Tests for the read-only live observe loop (engine/orchestration/runtime/observe_loop.py).
+"""Tests for the read-only live observe loop (trade/infra/runtime/observe_loop.py).
 
 Drives observe_once / run_observe_loop against a MockTransport that serves the real
 KIS paper endpoints (token / balance / price / orderbook). The balance fixture is the
@@ -16,15 +16,8 @@ from pathlib import Path
 import httpx
 import pytest
 from trade.execute.position_ownership import OwnershipStatus
-from trade.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from trade.shared.utils.env_loader import Settings
-
-from engine.orchestration.runtime.live_boot import build_live_runtime
-from engine.orchestration.runtime.observe_loop import (
+from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.observe_loop import (
     CandidateReloader,
     CandidateScanCorruptError,
     ObservePassView,
@@ -34,11 +27,18 @@ from engine.orchestration.runtime.observe_loop import (
     observe_once,
     run_observe_loop,
 )
-from engine.orchestration.runtime.observe_scheduler import (
+from trade.infra.runtime.observe_scheduler import (
     ObserveScheduler,
     SchedulerParams,
     Tier,
 )
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.utils.env_loader import Settings
+
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_client import KisApiError
 from v3_trader.execution.kis_order_records import BalanceParseError
@@ -475,7 +475,7 @@ def _run_main_capturing(tmp_path, monkeypatch, **env_extra) -> dict:
     """Invoke observe_loop.main() with build_observe_runtime + run_observe_loop stubbed so we capture
     the production call-site args without any network or real loop. build_live_runtime runs for real
     (network-free by contract) so the env→partition→ShadowBook wiring is genuinely exercised."""
-    import engine.orchestration.runtime.observe_loop as ol
+    import trade.infra.runtime.observe_loop as ol
     captured: dict = {}
 
     def _fake_build_observe_runtime(runtime, **kwargs):
@@ -667,7 +667,7 @@ def test_run_observe_loop_survives_transient_kis_read_failure(tmp_path, monkeypa
             raise KisApiError("transport error: ConnectError")
         return observe_once(*a, **kw)
 
-    monkeypatch.setattr("engine.orchestration.runtime.observe_loop.observe_once", _flaky)
+    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _flaky)
     alerts: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
@@ -687,7 +687,7 @@ def test_run_observe_loop_escalates_once_on_sustained_pass_failure(tmp_path, mon
     def _always_fail(*a, **kw):
         raise KisApiError("transport error: ConnectError")
 
-    monkeypatch.setattr("engine.orchestration.runtime.observe_loop.observe_once", _always_fail)
+    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _always_fail)
     alerts: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
@@ -710,7 +710,7 @@ def test_run_observe_loop_pass_failure_recovery_resets_counter(tmp_path, monkeyp
             raise KisApiError("transport error: ConnectError")
         return observe_once(*a, **kw)
 
-    monkeypatch.setattr("engine.orchestration.runtime.observe_loop.observe_once", _patterned)
+    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _patterned)
     alerts: list[str] = []
     with http:
         obs = build_observe_runtime(rt)
@@ -728,7 +728,7 @@ def test_run_observe_loop_propagates_non_kis_error_fail_loud(tmp_path, monkeypat
     def _bug(*a, **kw):
         raise ValueError("programming bug")
 
-    monkeypatch.setattr("engine.orchestration.runtime.observe_loop.observe_once", _bug)
+    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _bug)
     with http:
         obs = build_observe_runtime(rt)
         with pytest.raises(ValueError):
@@ -747,7 +747,7 @@ def test_run_observe_loop_stamps_entry_heartbeat_before_first_pass(tmp_path, mon
     def _bug(*a, **kw):
         raise ValueError("first-pass crash")
 
-    monkeypatch.setattr("engine.orchestration.runtime.observe_loop.observe_once", _bug)
+    monkeypatch.setattr("trade.infra.runtime.observe_loop.observe_once", _bug)
     with http:
         obs = build_observe_runtime(rt)
         with pytest.raises(ValueError):

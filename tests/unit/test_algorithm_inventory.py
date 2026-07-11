@@ -15,7 +15,7 @@ behaviorally in ``test_enrich_runner``.
 """
 from __future__ import annotations
 
-from engine.orchestration.engine_registry import (
+from trade.strategy.engine_registry import (
     ENGINE_REGISTRY,
     SPECIALIST_CATEGORIES,
     EngineCategory,
@@ -23,6 +23,7 @@ from engine.orchestration.engine_registry import (
     all_engine_names,
     registry_engine_names,
 )
+
 from engine.signals.enrich.enrich_runner import ENRICH_RUNNERS
 from engine.signals.route.specialist_runner import _ENGINES
 

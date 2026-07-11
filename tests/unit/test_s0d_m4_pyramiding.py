@@ -21,6 +21,7 @@ import math
 from datetime import UTC, datetime
 
 import pytest
+from trade.infra.runtime.shadow_lifecycle import ShadowBook, make_position_key
 from trade.manage.models import (
     ManageContext,
     ManageParams,
@@ -37,8 +38,6 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook, make_position_key
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
 from ._shadow_keys import _pos as _shadow_pos
@@ -149,8 +148,8 @@ def test_pyramid_env_keys_wired_in_both_loops():
     # 읽는다(단일소스). 한쪽에서 제거/발산하면 여기서 깨진다(gross 집계 cross-side pin 동형).
     from pathlib import Path
 
-    import engine.orchestration.runtime.observe_loop as _ol
-    import engine.orchestration.runtime.order_loop as _rl
+    import trade.infra.runtime.observe_loop as _ol
+    import trade.infra.runtime.order_loop as _rl
     wirings = (
         'settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds)',
         'settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio)',
@@ -406,9 +405,8 @@ def test_shadow_pyramid_gross_cap_blocks_add(tmp_path):
     # gross exposure cap 을 극단으로 낮춰 add notional 이 초과 -> no-ADD(포지션 무변경). equity 기반 게이트는
     # nominal equity 필요 -> sizing_params 주입으로 활성(_entry_risk_gate_blocked). ATR sizer 진입경로를
     # 우회하려 이미-보유 포지션을 직접 book 에 주입하고 add 만 gate 로 차단됨을 격리한다.
+    from trade.infra.runtime.shadow_lifecycle import ShadowPosition
     from trade.risk.risk_sizer import SizingParams
-
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowPosition
     book = ShadowBook(
         tmp_path, run_id=_RUN_ID, apply_slippage=False, manage_params=_params(),
         sizing_params=SizingParams(), max_gross_exposure_pct=0.0001,

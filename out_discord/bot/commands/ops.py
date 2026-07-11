@@ -15,19 +15,19 @@ from pathlib import Path
 import discord
 from discord import app_commands
 from discord.ext import commands
-
-from engine.measurement.shadow_trade_summary import (
-    load_shadow_closed_trades,
-    summarize_shadow_trades,
-)
-from engine.orchestration.engine_registry import EngineToggleConfig
-from engine.ranking.thesis_store import ThesisStoreError, WatchlistStore
 from trade.shared.contracts.candidate_schema import parse_candidate_file
 from trade.shared.contracts.dashboard_state import DashboardState, DashboardStateError
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.env_loader import Settings
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
+from trade.strategy.engine_registry import EngineToggleConfig
+
+from engine.measurement.shadow_trade_summary import (
+    load_shadow_closed_trades,
+    summarize_shadow_trades,
+)
+from engine.ranking.thesis_store import ThesisStoreError, WatchlistStore
 from out_discord.brief_writer import build_candidate_brief
 from out_discord.formatters.brief_formatter import format_brief_embed
 from out_discord.formatters.ops_formatter import (

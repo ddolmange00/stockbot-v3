@@ -45,6 +45,17 @@ from datetime import time as dtime
 from pathlib import Path
 
 import httpx
+
+from engine.measurement.observation_history import (
+    ObservationHistoryStore,
+    update_observation_day,
+)
+from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
+from out_telegram.alerts import (
+    BackgroundNotifier,
+    TelegramNotifier,
+    make_alert_sink,
+)
 from trade.entry.activation.activation_engine import ActivationEngine
 from trade.entry.activation.conditions import ActivationParams, build_default_conditions
 from trade.entry.activation.defaults import DEFAULT_CORROBORATION_MAP
@@ -81,6 +92,35 @@ from trade.execute.kis_paper_broker_view import build_paper_broker_views
 from trade.execute.order_reconciler import ReconcileFinding, Reconciler
 from trade.execute.order_state_machine import OrderStateMachine
 from trade.execute.position_ownership import OwnershipReport, classify_holdings
+from trade.infra.runtime.candidate_state import (
+    RuntimeCandidateState,
+    derive_runtime_candidate_state,
+)
+from trade.infra.runtime.heartbeat import make_heartbeat_writer, safe_fire
+from trade.infra.runtime.live_boot import (
+    LiveRuntime,
+    QuoteStack,
+    build_live_runtime,
+    build_quote_stack,
+)
+from trade.infra.runtime.observe_scheduler import (
+    ObserveScheduler,
+    SchedulerParams,
+    Tier,
+    candidate_family,
+    classify_tier,
+    compute_proximity,
+    default_jitter,
+)
+from trade.infra.runtime.run_mode import RunMode
+from trade.infra.runtime.shadow_lifecycle import (
+    DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
+    DEFAULT_SHADOW_RISK_BUDGET_KRW,
+    LadderParams,
+    ShadowBook,
+    parse_tranche_split,
+)
+from trade.infra.runtime.transitions import detect_transitions, state_label
 from trade.manage.anticipatory_exit import AnticipatoryParams
 from trade.manage.close_confirm_break import (
     CloseConfirmParams,
@@ -140,46 +180,6 @@ from trade.strategy.strategy_spec import (
     resolve_strategy,
     select_primary_playbook,
     strategy_disabled,
-)
-
-from engine.measurement.observation_history import (
-    ObservationHistoryStore,
-    update_observation_day,
-)
-from engine.orchestration.runtime.candidate_state import (
-    RuntimeCandidateState,
-    derive_runtime_candidate_state,
-)
-from engine.orchestration.runtime.heartbeat import make_heartbeat_writer, safe_fire
-from engine.orchestration.runtime.live_boot import (
-    LiveRuntime,
-    QuoteStack,
-    build_live_runtime,
-    build_quote_stack,
-)
-from engine.orchestration.runtime.observe_scheduler import (
-    ObserveScheduler,
-    SchedulerParams,
-    Tier,
-    candidate_family,
-    classify_tier,
-    compute_proximity,
-    default_jitter,
-)
-from engine.orchestration.runtime.run_mode import RunMode
-from engine.orchestration.runtime.shadow_lifecycle import (
-    DEFAULT_SHADOW_LIMIT_TIMEOUT_SEC,
-    DEFAULT_SHADOW_RISK_BUDGET_KRW,
-    LadderParams,
-    ShadowBook,
-    parse_tranche_split,
-)
-from engine.orchestration.runtime.transitions import detect_transitions, state_label
-from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
-from out_telegram.alerts import (
-    BackgroundNotifier,
-    TelegramNotifier,
-    make_alert_sink,
 )
 
 # Entry dry-run constants (mirror the loop's neutral stand-ins). There is NO live RVOL
@@ -1827,7 +1827,7 @@ def _load_candidates(settings: Settings) -> list[CandidateItem]:
     # imported lazily to avoid coupling module import to the intake entrypoint
     from engine.activation.candidate_loader import load_report
     from engine.activation.candidate_loader.models import RejectReason
-    from engine.orchestration.runtime.main import expected_trading_date, parse_markets
+    from trade.infra.runtime.main import expected_trading_date, parse_markets
 
     markets = parse_markets(settings.get("TRADER_MARKETS"))
     candidates_dir = Path(settings.get("CANDIDATE_INPUT_DIR", "shared/candidates"))

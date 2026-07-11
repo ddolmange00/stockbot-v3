@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -26,8 +27,6 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
 from ._shadow_keys import _has_plan, _plan
 
@@ -241,7 +240,7 @@ def test_default_split_is_5050_qty_non_increasing(tmp_path):
 
 def test_env_override_split_6040(tmp_path):
     """env TRANCHE_SPLIT 오버라이드로 60/40 복원 → leg1 qty > leg2 qty(1차 무거움)."""
-    from engine.orchestration.runtime.shadow_lifecycle import LadderParams, parse_tranche_split
+    from trade.infra.runtime.shadow_lifecycle import LadderParams, parse_tranche_split
     book = _book(
         tmp_path, ladder_params=LadderParams(weights=parse_tranche_split("60,40")),
     )

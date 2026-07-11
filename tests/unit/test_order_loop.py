@@ -12,19 +12,19 @@ import inspect
 import httpx
 import pytest
 from trade.execute.kis_order_client import OrderGateError
-from trade.manage.models import Position, PositionState
-from trade.manage.position_store import RuntimeState
-from trade.observe.feed.replay_feed import NullIndicatorFeed
-from trade.shared.utils.env_loader import Settings
-
-from engine.orchestration.runtime import order_loop as order_loop_mod
-from engine.orchestration.runtime.live_boot import build_live_runtime
-from engine.orchestration.runtime.order_loop import (
+from trade.infra.runtime import order_loop as order_loop_mod
+from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.order_loop import (
     OrderLoopHalt,
     OrderRuntime,
     boot_rehydrate_or_halt,
     build_order_runtime,
 )
+from trade.manage.models import Position, PositionState
+from trade.manage.position_store import RuntimeState
+from trade.observe.feed.replay_feed import NullIndicatorFeed
+from trade.shared.utils.env_loader import Settings
+
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -279,14 +279,13 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     from trade.entry.activation.models import ActivationResult, ActivationState
     from trade.entry.entry_decider import TriggerIntent
     from trade.entry.watch.models import WatchResult
+    from trade.infra.runtime.order_loop import LoopLedger
     from trade.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
     )
     from trade.shared.contracts.feed_models import PriceSnapshot
-
-    from engine.orchestration.runtime.order_loop import LoopLedger
 
     class _StubActivation:
         def evaluate(self, ctx):

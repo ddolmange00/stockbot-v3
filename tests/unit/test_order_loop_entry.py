@@ -18,6 +18,15 @@ from datetime import UTC, datetime
 import httpx
 from trade.execute.order_state_machine import OrderState
 from trade.execute.paper_broker import OrderType, Side
+from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.order_loop import (
+    LoopLedger,
+    _build_position_on_fill,
+    _submit_market_sell,
+    _synthesize_fill,
+    build_order_runtime,
+    order_tick,
+)
 from trade.manage.keys import make_position_key
 from trade.manage.models import Position, PositionState
 from trade.observe.feed.replay_feed import NullIndicatorFeed
@@ -28,15 +37,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.utils.env_loader import Settings
 
-from engine.orchestration.runtime.live_boot import build_live_runtime
-from engine.orchestration.runtime.order_loop import (
-    LoopLedger,
-    _build_position_on_fill,
-    _submit_market_sell,
-    _synthesize_fill,
-    build_order_runtime,
-    order_tick,
-)
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_transport import KisApiError
@@ -785,9 +785,8 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     intent with its commit_price). The 2nd candidate's projected gross = committed 9.4% + proposed
     19.6% = ~29% > 25% → hard-blocked BEFORE submit (so it never reaches the broker). Same growth
     mechanism as the committed_open commitments, applied to notional."""
+    from trade.infra.runtime.order_loop import LoopLedger
     from trade.risk.risk_engine import RiskParams
-
-    from engine.orchestration.runtime.order_loop import LoopLedger
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)

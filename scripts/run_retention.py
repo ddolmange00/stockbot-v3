@@ -27,7 +27,13 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from engine.exit_attribution.retention import (  # noqa: E402
+from trade.infra.runtime.run_mode import (  # noqa: E402
+    RunMode,
+    RunModeError,
+    parse_mode,
+    resolve_partition,
+)
+from trade.learn.exit_attribution.retention import (  # noqa: E402
     DEFAULT_POLICIES,
     FIRST5M_VOLUME_POLICY,
     REJECT_POLICY,
@@ -36,16 +42,11 @@ from engine.exit_attribution.retention import (  # noqa: E402
     parse_partition_file,
     plan_partition_dir,
 )
+
 from engine.measurement.reject_rollup import (  # noqa: E402
     REJECT_PARQUET_NAME,
     pyarrow_available,
     rollup_reject_to_parquet,
-)
-from engine.orchestration.runtime.run_mode import (  # noqa: E402
-    RunMode,
-    RunModeError,
-    parse_mode,
-    resolve_partition,
 )
 
 _KST = ZoneInfo("Asia/Seoul")

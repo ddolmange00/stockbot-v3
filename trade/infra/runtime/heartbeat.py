@@ -2,7 +2,7 @@
 
 Each long-running loop (order, observe) stamps ``<SHARED_STATE_DIR>/heartbeat_<loop>.json`` on
 every tick with ``status='running'``; on a CLEAN exit it stamps ``status='stopped'``. An external
-checker (:mod:`engine.orchestration.runtime.heartbeat_check`, launchd-scheduled) reads these and alerts the
+checker (:mod:`trade.infra.runtime.heartbeat_check`, launchd-scheduled) reads these and alerts the
 operator via Telegram when a loop that is supposedly 'running' has gone STALE (hung, or crashed
 without writing a clean 'stopped') — because a dead bot otherwise has no one to announce its death
 (a loop cannot alert about its own hang).
