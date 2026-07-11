@@ -579,3 +579,231 @@ class TestLunchParamsValidation:
             lunch_suppress_enabled=False, lunch_start=dtime(13, 0), lunch_end=dtime(11, 30)
         )
         assert p.lunch_suppress_enabled is False
+
+
+# --- C1a: 시나리오-우선 트리거 해석 (entry_strategy 2차 라벨 + scenario_entry 좌표 = 집행 SSOT) ---
+#
+# design_C1.md §C1a 분기표 전수 + 시나리오-less 파리티 + chase-demote/lunch 시나리오 경로 발동.
+
+
+def _scen_cand(
+    entry_strategy: str | None,
+    *,
+    scenario_entry: float | None = None,
+    scenario_target: float | None = None,
+    scenario_stop: float | None = None,
+    candidate_types: tuple[str, ...] = ("INTRADAY_ORB",),
+    allowed_playbooks: tuple[str, ...] = ("INTRADAY_ORB",),
+    limit_up_price: float | None = None,
+    **levels: float,
+) -> CandidateItem:
+    """A candidate carrying a 2차 라벨 + 시나리오 좌표 (drives the scenario-first path)."""
+    return CandidateItem(
+        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=candidate_types,
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=allowed_playbooks,
+        key_levels=KeyLevels(limit_up_price=limit_up_price, **levels),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        entry_strategy=entry_strategy, scenario_entry=scenario_entry,
+        scenario_target=scenario_target, scenario_stop=scenario_stop,
+    )
+
+
+class TestScenarioFirstBreakout:
+    """BREAKOUT_WAIT / IMMEDIATE — 좌표=피벗, 기존 _breakout 시맨틱 (RETEST_WAIT 은 pullback — S2 정정)."""
+
+    def test_below_trigger_watches(self):
+        r = _w().evaluate(_scen_cand("BREAKOUT_WAIT", scenario_entry=100.0), _snap(99.0))
+        assert r.intent is TriggerIntent.WATCH
+        assert r.archetype is Archetype.BREAKOUT
+        assert r.trigger_ref == 100.0
+        assert r.ref_source == "scenario_entry"
+
+    def test_at_trigger_is_immediate(self):
+        r = _w().evaluate(
+            _scen_cand("BREAKOUT_WAIT", scenario_entry=100.0,
+                       scenario_target=110.0, scenario_stop=98.0),
+            _snap(100.0),
+        )
+        assert r.intent is TriggerIntent.IMMEDIATE
+        assert r.trigger_ref == 100.0
+
+    def test_above_band_queues_at_scenario_entry(self):
+        r = _w().evaluate(_scen_cand("BREAKOUT_WAIT", scenario_entry=100.0), _snap(103.6))
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0  # QUEUE limit = scenario pivot (retest)
+
+    def test_retest_wait_uses_pullback_geometry(self):
+        # safety-audit S2 정정: 리테스트 = 돌파 레벨 복귀 대기 지정가(pullback-to-anchor) — breakout
+        # 분류는 INTRADAY_PULLBACK_RETEST 류의 지지 지정가 대기를 시장가 추격으로 뒤집는 오분류였다.
+        r = _w().evaluate(_scen_cand("RETEST_WAIT", scenario_entry=100.0,
+                       allowed_playbooks=("INTRADAY_PULLBACK_RETEST",)), _snap(100.5))
+        assert r.archetype is Archetype.PULLBACK
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+        assert r.limit_price == 100.0  # 돌파 레벨에 resting limit — 시장가 추격 없음
+
+    def test_immediate_label_reuses_breakout_geometry(self):
+        # IMMEDIATE 라벨(v0 미발급·inert) = breakout 기하 재사용(scenario_entry 피벗·chase 캡 적용).
+        r = _w().evaluate(
+            _scen_cand("IMMEDIATE", scenario_entry=100.0,
+                       scenario_target=200.0, scenario_stop=90.0),
+            _snap(100.0),
+        )
+        assert r.archetype is Archetype.BREAKOUT
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_immediate_label_below_pivot_watches(self):
+        r = _w().evaluate(_scen_cand("IMMEDIATE", scenario_entry=100.0), _snap(99.0))
+        assert r.intent is TriggerIntent.WATCH
+
+
+class TestScenarioFirstPullback:
+    """SUPPORT_WAIT / TRENDLINE_WAIT / REVERSAL_CONFIRM_WAIT — 좌표=target, 기존 _pullback 시맨틱."""
+
+    def test_below_anchor_watches(self):
+        r = _w().evaluate(_scen_cand("SUPPORT_WAIT", scenario_entry=100.0,
+                       allowed_playbooks=("SWING_PULLBACK_BUY",)), _snap(99.0))
+        assert r.intent is TriggerIntent.WATCH
+        assert r.archetype is Archetype.PULLBACK
+        assert r.ref_source == "scenario_entry"
+
+    def test_within_band_rests_limit_at_anchor(self):
+        r = _w().evaluate(_scen_cand("SUPPORT_WAIT", scenario_entry=100.0,
+                       allowed_playbooks=("SWING_PULLBACK_BUY",)), _snap(100.5))
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+        assert r.limit_price == 100.0
+        assert r.trigger_ref == 100.0
+
+    def test_above_band_within_chase_queues(self):
+        r = _w().evaluate(_scen_cand("SUPPORT_WAIT", scenario_entry=100.0,
+                       allowed_playbooks=("SWING_PULLBACK_BUY",)), _snap(102.0))
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0
+
+    def test_above_chase_cap_watches(self):
+        r = _w().evaluate(_scen_cand("SUPPORT_WAIT", scenario_entry=100.0,
+                       allowed_playbooks=("SWING_PULLBACK_BUY",)), _snap(104.0))
+        assert r.intent is TriggerIntent.WATCH
+
+    def test_trendline_wait_uses_pullback_geometry(self):
+        r = _w().evaluate(_scen_cand("TRENDLINE_WAIT", scenario_entry=100.0,
+                       allowed_playbooks=("SWING_PULLBACK_BUY",)), _snap(100.5))
+        assert r.archetype is Archetype.PULLBACK
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+        assert r.limit_price == 100.0
+
+    def test_reversal_confirm_wait_uses_pullback_geometry(self):
+        # 확인신호는 호출부 entry_confirm 소관 — watcher 는 pullback 좌표만 해석.
+        r = _w().evaluate(
+            _scen_cand("REVERSAL_CONFIRM_WAIT", scenario_entry=100.0,
+                       candidate_types=("SWING_PULLBACK",),
+                       allowed_playbooks=("SWING_PULLBACK_BUY",)),
+            _snap(100.5),
+        )
+        assert r.archetype is Archetype.PULLBACK
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+        assert r.limit_price == 100.0
+
+
+class TestScenarioFirstChaseDemote:
+    """불변식 1: chase-demote(R:R·상한가·VI·lunch)가 시나리오 breakout 경로에서도 발동."""
+
+    def test_low_rr_demotes_to_queue(self):
+        # price 103(band 내), stop 98, target 105 -> rr 0.4 < 2.0 -> QUEUE(리테스트 = scenario_entry).
+        r = _w().evaluate(
+            _scen_cand("BREAKOUT_WAIT", scenario_entry=100.0,
+                       scenario_target=105.0, scenario_stop=98.0),
+            _snap(103.0),
+        )
+        assert r.intent is TriggerIntent.QUEUE
+        assert r.limit_price == 100.0
+
+    def test_limit_up_near_demotes(self):
+        r = _w().evaluate(
+            _scen_cand("BREAKOUT_WAIT", scenario_entry=100.0,
+                       scenario_target=200.0, scenario_stop=90.0, limit_up_price=103.0),
+            _snap(100.0),
+        )
+        assert r.intent is TriggerIntent.QUEUE
+
+    def test_vi_recent_demotes(self):
+        r = _w().evaluate(
+            _scen_cand("BREAKOUT_WAIT", scenario_entry=100.0,
+                       scenario_target=200.0, scenario_stop=90.0),
+            _snap(100.0), vi_recent=True,
+        )
+        assert r.intent is TriggerIntent.QUEUE
+
+    def test_lunch_window_demotes(self):
+        # breakout-family candidate_types 필요(candidate_is_breakout 파티션 게이트).
+        r = _w().evaluate(
+            _scen_cand("BREAKOUT_WAIT", scenario_entry=100.0,
+                       scenario_target=200.0, scenario_stop=90.0),
+            _snap(100.0), now=_kst_at(12, 0),
+        )
+        assert r.intent is TriggerIntent.QUEUE
+
+    def test_label_playbook_mismatch_falls_back_to_playbook_spec(self):
+        # 정합 게이트(Grok 교차 MAJOR-1): 라벨=BREAKOUT_WAIT 인데 primary playbook 이 눌림(PULLBACK)이면
+        # 시나리오 좌표는 눌림 기하 — breakout 해석(시장가 격상) 금지, 현행 playbook 경로로 폴백한다.
+        r = _w().evaluate(
+            _scen_cand("BREAKOUT_WAIT", scenario_entry=100.0,
+                       scenario_target=200.0, scenario_stop=90.0,
+                       candidate_types=("SWING_PULLBACK",),
+                       allowed_playbooks=("SWING_PULLBACK_BUY",),
+                       support=100.0),
+            _snap(100.5), now=_kst_at(12, 0),
+        )
+        # 폴백 = playbook(pullback) 경로: 지지 100 에 resting limit — 시장가 IMMEDIATE 가 아님.
+        assert r.intent is TriggerIntent.PULLBACK_LIMIT
+        assert r.ref_source != "scenario_entry"
+
+
+class TestScenarioFirstParity:
+    """불변식 3: 시나리오-less(라벨 None / 좌표 무효 / 위임 라벨) → 현행 _PLAYBOOK_SPEC byte-보존."""
+
+    def test_no_label_falls_through_to_playbook_spec(self):
+        # 좌표만 있고 라벨 없음 → _PLAYBOOK_SPEC(orb_high) 경로 = 현행 거동.
+        r = _w().evaluate(
+            _scen_cand(None, scenario_entry=100.0, orb_high=150.0), _snap(150.0),
+        )
+        assert r.ref_source == "orb_high"
+        assert r.trigger_ref == 150.0
+        assert r.intent is TriggerIntent.IMMEDIATE
+
+    def test_label_without_scenario_entry_falls_through(self):
+        # 라벨만 있고 좌표 없음 → 시나리오 브랜치 skip → _PLAYBOOK_SPEC(orb_high).
+        r = _w().evaluate(
+            _scen_cand("BREAKOUT_WAIT", scenario_entry=None, orb_high=150.0), _snap(150.0),
+        )
+        assert r.ref_source == "orb_high"
+        assert r.trigger_ref == 150.0
+
+    def test_invalid_scenario_entry_falls_through(self):
+        r = _w().evaluate(
+            _scen_cand("BREAKOUT_WAIT", scenario_entry=0.0, orb_high=150.0), _snap(150.0),
+        )
+        assert r.ref_source == "orb_high"
+
+    def test_reclaim_wait_defers_to_existing_vwap_chain(self):
+        # VWAP_RECLAIM_WAIT ∈ _SCENARIO_DEFER — scenario_entry(50) 무시, 라이브 vwap(100) 소스 체인 사용.
+        c = _scen_cand(
+            "VWAP_RECLAIM_WAIT", scenario_entry=50.0,
+            candidate_types=("INTRADAY_VWAP",),
+            allowed_playbooks=("INTRADAY_VWAP_RECLAIM",),
+        )
+        r = _w().evaluate(c, _snap(101.0, vwap=100.0))
+        assert r.archetype is Archetype.RECLAIM
+        assert r.ref_source != "scenario_entry"
+        assert r.trigger_ref == 100.0  # vwap, not scenario_entry
+
+    def test_secondary_setup_override_bypasses_scenario_first(self):
+        # primary_override 지정(2차 setup) = 자기 playbook 축 → 라벨 무시, _PLAYBOOK_SPEC(override) 경로.
+        c = _scen_cand(
+            "SUPPORT_WAIT", scenario_entry=100.0, orb_high=150.0,
+            allowed_playbooks=("INTRADAY_ORB",),
+        )
+        r = _w().evaluate(c, _snap(150.0), primary_override="INTRADAY_ORB")
+        assert r.archetype is Archetype.BREAKOUT
+        assert r.ref_source == "orb_high"

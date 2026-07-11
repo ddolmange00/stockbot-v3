@@ -35,10 +35,42 @@ from trade.observe.market_data.market_session import (
 )
 from trade.shared.contracts.candidate_schema import CandidateItem, KeyLevels
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.strategy.labels import ENTRY_STRATEGY_LABELS, EntryStrategyLabel
 from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 
 _RECLAIM = Archetype.RECLAIM
 _PULLBACK = Archetype.PULLBACK
+
+# C1a(2026-07-12): 시나리오-우선 트리거 해석 (라벨+좌표 = 집행 SSOT · flow_V2/10_alpha_loop/design_C1.md).
+# 후보의 2차 라벨(entry_strategy)이 아래 매핑에 있고 시나리오 진입 좌표(scenario_entry)가 유효하면, playbook
+# 파생 _PLAYBOOK_SPEC 대신 **라벨이 지시하는 archetype + 시나리오 진입가**로 기존 _breakout/_pullback 핸들러를
+# 구동한다(신규 시맨틱 발명 0 — trigger_ref 소스만 좌표로 주입). VWAP_RECLAIM_WAIT 는 의도적으로 부재:
+# reclaim 은 라이브 vwap 소스 체인(snapshot.vwap)이 필요해 고정 좌표로 대체 불가 → 기존 경로 위임(_SCENARIO_
+# DEFER). IMMEDIATE 는 breakout 기하 재사용(scenario_entry 를 피벗으로 — chase 캡·lunch 게이트 그대로 적용) —
+# 생산 경로 = SCREENER_DAY_SCALP_VOLATILITY(matrix seed, A2)로 **도달 가능**(inert 아님 — safety-audit S3 정정).
+# RETEST_WAIT = pullback 매핑(v1): 리테스트 진입은 "돌파 레벨로 되돌아와 홀드"를 기다려 그 레벨에 지정가 —
+# 기하적으로 pullback-to-anchor 다(breakout 매핑은 INTRADAY_PULLBACK_RETEST 류의 지지 대기(지정가)를 시장가
+# 추격으로 뒤집는 오분류 — safety-audit S2 적발·정정). 돌파 관측→재무장 2-phase 는 C1c. 라벨 부재/미매핑/
+# 좌표 무효 → 시나리오 브랜치 skip = 현행 _PLAYBOOK_SPEC byte-보존(파리티 계약, 불변식 3).
+_SCENARIO_ARCHETYPE: dict[str, Archetype] = {
+    EntryStrategyLabel.SUPPORT_WAIT.value: _PULLBACK,
+    EntryStrategyLabel.TRENDLINE_WAIT.value: _PULLBACK,
+    EntryStrategyLabel.REVERSAL_CONFIRM_WAIT.value: _PULLBACK,
+    EntryStrategyLabel.RETEST_WAIT.value: _PULLBACK,
+    EntryStrategyLabel.BREAKOUT_WAIT.value: Archetype.BREAKOUT,
+    EntryStrategyLabel.IMMEDIATE.value: Archetype.BREAKOUT,
+}
+# 기존 intraday 소스 체인에 명시적으로 위임하는 라벨(시나리오 좌표로 대체 안 함).
+_SCENARIO_DEFER: frozenset[str] = frozenset({EntryStrategyLabel.VWAP_RECLAIM_WAIT.value})
+# 드리프트 가드(원칙 A·미래 결합 J): 모든 EntryStrategyLabel 은 archetype 매핑에 있거나 명시적 위임
+# (_SCENARIO_DEFER)돼야 한다 — 신규 라벨이 침묵 폴백하지 않도록 import-time fail-loud(entry_confirm 파티션
+# 가드·labels 드리프트 가드 동형).
+_uncovered_labels = set(ENTRY_STRATEGY_LABELS) - set(_SCENARIO_ARCHETYPE) - _SCENARIO_DEFER
+if _uncovered_labels:
+    raise RuntimeError(
+        "scenario-first watcher has no entry_strategy routing for "
+        f"{sorted(_uncovered_labels)} (map to an Archetype or add to _SCENARIO_DEFER)"
+    )
 
 # primary playbook -> (archetype, ordered source chain). First source that
 # resolves to a finite positive level wins. No fabricated fallbacks.
@@ -216,7 +248,13 @@ class Watcher:
         ``primary_override`` (F2 ③-b shadow 복수 setup): 지정 시 ``select_primary_playbook`` 대신 이
         playbook 으로 archetype/trigger 를 해석한다 — 한 후보의 **특정 setup(day/swing)**을 평가하기 위한
         additive 파라미터. None(기본)이면 sleeve-aware primary(order_loop 등 기존 소비자 byte-identical).
-        이 순수 mapper 는 값으로만 읽어 shadow==live 를 유지한다(order_loop 소비 경로는 override 를 안 넘김)."""
+        이 순수 mapper 는 값으로만 읽어 shadow==live 를 유지한다(order_loop 소비 경로는 override 를 안 넘김).
+
+        C1a(2026-07-12): ``primary_override`` 미지정(=primary 경로)일 때, 후보가 유효한 2차 라벨
+        (``entry_strategy`` ∈ _SCENARIO_ARCHETYPE)과 시나리오 진입 좌표(``scenario_entry``)를 가지면 라벨이
+        지시하는 archetype + 좌표로 트리거를 해석한다(라벨=집행 SSOT). 시나리오-less(라벨 None/미매핑/좌표 무효)는
+        아래 현행 _PLAYBOOK_SPEC 경로로 byte-보존(파리티). secondary setup(primary_override 지정)은 그 setup 의
+        playbook 축이라 primary 의 라벨을 쓰지 않고 기존 경로 유지."""
         if not snapshot.has_finite_price():
             return _WATCH_NONE
         if not candidate.allowed_playbooks:
@@ -227,6 +265,18 @@ class Watcher:
             else select_primary_playbook(candidate.allowed_playbooks, style=candidate.style)
         )
         spec = _PLAYBOOK_SPEC.get(primary) if primary is not None else None
+
+        # C1a 시나리오-우선 해석 — primary 경로에서만(secondary setup 은 자기 playbook 축). None 이면 현행 경로.
+        # 정합 게이트(Grok 교차 MAJOR-1): 시나리오 좌표는 primary playbook 기하로 산출되므로, 라벨 아키타입이
+        # playbook 아키타입과 다르면 좌표에 다른 기하를 씌우는 오해석(예: SCREENER 라벨 BREAKOUT_WAIT + 눌림
+        # playbook → 지지가 위 시장가 추격)이 된다 → 불일치 = 시나리오-우선 skip(현행 경로 폴백).
+        if primary_override is None and spec is not None:
+            scenario = self._scenario_evaluate(
+                candidate, snapshot, vi_recent, now, playbook_archetype=spec[0]
+            )
+            if scenario is not None:
+                return scenario
+
         if spec is None:
             return _WATCH_NONE
 
@@ -247,6 +297,45 @@ class Watcher:
         )
         return self._breakout(
             price, trigger, cap, archetype, ref_source, candidate, vi_recent, now
+        )
+
+    def _scenario_evaluate(
+        self, candidate: CandidateItem, snapshot: PriceSnapshot,
+        vi_recent: bool, now: datetime | None, *, playbook_archetype: Archetype,
+    ) -> WatchResult | None:
+        """C1a: entry_strategy(2차 라벨) + scenario_entry(좌표) 기반 트리거 해석. 라벨=집행 SSOT.
+
+        None 반환 = 시나리오-우선 미적용(현행 _PLAYBOOK_SPEC 경로로 폴백 = byte-보존):
+          · 라벨 부재 / _SCENARIO_ARCHETYPE 미매핑(_SCENARIO_DEFER 의 VWAP_RECLAIM_WAIT 포함) → None
+          · scenario_entry 무효(None/비유한/≤0) → None
+          · **라벨 아키타입 ≠ primary playbook 아키타입**(정합 게이트 — Grok 교차 MAJOR-1): 시나리오
+            좌표는 playbook 기하로 산출되므로 불일치 해석은 지정가 대기→시장가 격상 류 오기하 → None
+
+        해석(분기표 — design_C1 §C1a): PULLBACK 라벨(SUPPORT/TRENDLINE/REVERSAL_CONFIRM/**RETEST**_WAIT —
+        리테스트 = 레벨 복귀 대기 지정가, safety-audit S2 정정)은 좌표를 target 으로 기존 _pullback 시맨틱
+        (존 위=QUEUE/PULLBACK_LIMIT·이탈=WATCH), BREAKOUT 라벨(BREAKOUT_WAIT·IMMEDIATE)은 좌표를 피벗으로
+        기존 _breakout 시맨틱(≥trigger=IMMEDIATE·chase 캡·chase-demote[R:R·상한가·VI·lunch] 그대로).
+        확인신호(REVERSAL_CONFIRM_WAIT)·invalidation veto 는 호출부의 기존 entry_confirm/invalidation 게이트
+        소관(중복 게이트 신설 금지, 불변식 1)."""
+        label = candidate.entry_strategy
+        if label is None:
+            return None
+        archetype = _SCENARIO_ARCHETYPE.get(label)
+        if archetype is None:
+            return None  # 미매핑(VWAP_RECLAIM_WAIT 등) → 기존 intraday 소스 체인 위임
+        if archetype is not playbook_archetype:
+            return None  # 정합 게이트: 좌표 기하(playbook)와 라벨 해석이 다르면 오기하 — 현행 경로 폴백
+        trigger = _finite_pos(candidate.scenario_entry)
+        if trigger is None:
+            return None  # 시나리오 좌표 무효 → 현행 경로 폴백(파리티)
+        price = snapshot.price
+        if archetype is _PULLBACK:
+            # 시나리오 진입가를 단일선 target 으로(zone override 미적용 — 좌표가 이미 계획 진입가).
+            return self._pullback(price, trigger, "scenario_entry")
+        # BREAKOUT 계열(BREAKOUT_WAIT/IMMEDIATE): 좌표=피벗, 기존 _breakout(chase 캡·chase-demote).
+        return self._breakout(
+            price, trigger, self._p.chase_cap_pct, archetype,
+            "scenario_entry", candidate, vi_recent, now,
         )
 
     def _lunch_suppressed(self, now: datetime | None, candidate: CandidateItem) -> bool:

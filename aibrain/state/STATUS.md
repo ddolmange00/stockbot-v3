@@ -4,6 +4,21 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 /loop #14 — 알파 C1a: 시나리오-우선 트리거 (라벨+좌표=집행 SSOT · Grok 교차 실소환)]**
+/loop 자율 계속. **§3-J 최대 갭 해소**: entry_strategy(2차 라벨)가 표시 전용이던 것을 집행 구동축으로 승격
+— watcher.evaluate에 시나리오-우선 해석(라벨→아키타입 매핑으로 기존 _breakout/_pullback 핸들러를
+trigger_ref=scenario_entry로 구동·시나리오-less는 _PLAYBOOK_SPEC byte-보존 파리티). **검수 체인 완주**:
+①safety-auditor 최상(MERGE-OK·S2 적발: RETEST_WAIT→breakout 오분류가 눌림 지정가 대기를 시장가로 뒤집음
+→ **RETEST=pullback 정정**[리테스트=레벨 복귀 대기 지정가]) ②**Grok 교차 실소환**(MAJOR-1 적발: 라벨↔
+playbook 기하 불일치 시 지지가 위 시장가 격상 → **정합 게이트**[라벨 아키타입≡playbook 아키타입일 때만
+시나리오-우선] 근본수정·반증 과제 3건 전부 반증 실패=건전[stop≥entry 침묵진입 불가·사다리 불변식 fail-
+closed]) ③S3: IMMEDIATE inert 주석 정정(DAY_SCALP로 도달 가능). verdict = **`self-reviewed + cross-model
+(grok-4.5)`**. 검증: **9954 passed/2 skipped/0 failed·ruff clean**(+43 테스트·파리티 5종).
+**잔여 귀속(design_C1)**: C1b(grade×과열 intent 게이트 — 정책급·오프라인 검증+owner)·C1c(RETEST 2-phase)·
+3축(라벨/playbook/types) 상류 통일·intent 분포 shadow 관측(평일).
+**다음**: ①(평일) 봇 재가동+장중 실관측(S7 잔여)+intent 분포 diff+B2 probe ②B3 종가배팅(krx_session
+재확인) ③C1b 설계(owner 승인 게이트).
+─────────────────────────────────────────
 현재: **[2026-07-12 /loop #13 — 알파 B1: 빗각 추세선(TRENDLINE) producer + TRENDLINE_WAIT 발급 (2단 라벨 진입축 공백 해소)]**
 /loop 자율 계속. **산출**: ①trade/levels/trendline.py 신설 — detect_swings 재사용(피벗 SSOT)·동측 피벗쌍
 O(P²)·유효선 = ≥3터치 ∧ 무관통 ∧ 방향정합(지지<현재가)·score=touches/mean_dist×recency·**as-of 투영**
