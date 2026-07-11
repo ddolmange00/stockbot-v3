@@ -2485,3 +2485,57 @@ S0~2 결함0·S3 1건[STOCK_TREND 가드 로컬약함] 즉시견고화. pytest 9
 ③shadow 관측=SCREENER_SWING_QUALITY forward edge(cohort net-R·표본 후) ④flow-upgrades 브랜치=슬라이스 완주 후
 처리 ⑤(기존 잔여) B-1 슬라이스2[order_loop observe override·2/3 ladder 경로]·②-s2 컷오버·heat cap·테스트 hermeticity(✅③으로 해소).
 ~35 실패·별도 task chip). self-reviewed, no cross-model.
+
+---
+
+## [STATUS 커서 이관 2026-07-11 #6] 2026-07-10 검색식 슬라이스3 (verbatim)
+
+**[2026-07-10 attended — 검색식 레이어 슬라이스3(MEGA_MULTIDAY) + 완전 SEPA-8 조합 완성]**
+슬라이스2 producer(TREND_TEMPLATE_*) 위에 screener 조합 2개 추가(screeners.py 얇은 태그 조합·slice1 SWING_QUALITY 동형).
+자료조사(브랜치 MEGA 명세·태그 가용성) 1기 → 원칙A 태그 8종 producer 직접 대조 → 구현 → v3-quant 적대검수 MERGE-OK.
+**완료·미커밋(이 블록 직후 커밋 예정)**:
+①**MEGA_MULTIDAY**(`SCREENER_MEGA_MULTIDAY` — 브랜치 `feat/flow-upgrades:mega_multiday.py` byte-identical 6게이트 AND·
+내부 OR): `TREND_TEMPLATE_PASS ∧ (VCP∨MOMENTUM_52W) ∧ (VOLUME_DRYUP∨VOLUME_MONEY_SURGE) ∧ RS_LEADER ∧
+(LIMIT_UP_FAR∨MID) ∧ (OVERHEAD_CLEAR∨LIGHT)` = "며칠 크게 갈 강세"(SEPA성숙+베이스돌파+거래량+RS+상방여유+천장비혼잡).
+②**완전 SEPA-8**(`SCREENER_SEPA_STAGE2` = `TREND_TEMPLATE_PASS ∧ RS_LEADER` — 슬라이스2 가격구조 7기준 + RS #8[RS≥80]).
+③배선: screeners.py `_SCREENERS` 2행 추가(SCREENER_TAGS 1→3 자동 파생)·candidate_ranker/signal_unit_registry 무접촉
+(자동 관통). 리터럴 3종(VCP·MOMENTUM_52W·VOLUME_MONEY_SURGE)=registry 튜플 멤버십 transitive drift-guard(import 상수 5종).
+④테스트: SEPA 5 + MEGA 9 = 14 신규(내부 OR 대체·NEAR/HEAVY 배제·포함관계·drift-guard). test_signal_unit_registry
+카운트 갱신(PER_STOCK 68→70). **screener 34 pass·ruff clean.**
+⑤v3-quant 적대검수 **MERGE-OK**: 계약 5항(조합로직·태그8/8정확·trade-inert 구조증명·포함관계 무해·커버리지 사문아님)
+전부 통과·**S0~S2 결함 0**. S3-a(주석경로 축약=cosmetic·slice1/2 일관)·S3-b(프리마켓-데일리 scoping 정직표기)=조치불필요/
+잔여위험. self-reviewed, no cross-model(scanner-side 저위험·Grok 고위험 예약 미소환).
+**⚠️ 발견(내 변경 무관·별도 트랙) = candidate_loader date-bug**: `tests/unit/test_candidate_loader.py` 12개가
+`RejectReason.EXPIRED`로 실패 — 근본원인=candidate 만료 판정이 **벽시계 now 의존**, UTC 15:00(=KST 07-10 자정) 경계 넘어
+fixture 만료시각이 과거화. **stash 격리로 내 ①② 변경과 무관 확인**(slice2 커밋 9366 pass였던 게 날짜만 롤오버돼 실패).
+프로덕션 expiry 로직인지 테스트 fixture 결함인지 별도 조사 필요.
+**다음**: ①**candidate_loader date-bug 근본조사·수정**(별도 세션·프로덕션 expiry vs fixture 판정·KST/UTF 자정 경계 hermeticity)
+②shadow 관측=SEPA_STAGE2·MEGA_MULTIDAY cohort forward edge(프리마켓-데일리 eligible 모집단 내 tagged vs untagged·
+SWING_QUALITY와 동일 측정 사이클) ③검색식 레이어 추가 변종(MEGA_MULTIDAY_NEAR·TEMPLATE_NEAR — 브랜치 미구현·owner 판단)
+④flow-upgrades 브랜치 잔여 처리(슬라이스 완주 후) ⑤(기존 잔여) B-1 슬라이스2·②-s2 컷오버·heat cap.
+**잔여위험(귀속)**: S3-b(cohort 프리마켓-데일리 scoping → forward edge 판독 시 모집단 명시·②shadow 트랙)·candidate_loader
+date-bug(①별도 조사 트랙).
+─────────────────────────────────────────
+**[2026-07-09 attended #3 — flow-upgrades 재구현 슬라이스2: Minervini Trend Template(SEPA 7기준) producer 신설]**
+검색식 레이어 슬라이스2 = **`TREND_TEMPLATE_*` producer 신호 신설**(슬라이스1 screeners 조합과 달리 producer 선행 필요 —
+조사 A 판정). 자료조사 이중트랙(내부 구조·데이터 가용성·SEPA 정본) 3기 → 브랜치 `feat/flow-upgrades:...trend_template.py`
+**byte-identical 이식**(import 경로만 `engine.signals.specialists._util`로 교체) → 배선 5곳 → v3-quant 적대검수 PASS.
+**완료·미커밋(이 블록 직후 커밋 예정)**:
+①**신규 producer** `engine/signals/specialists/trend_template.py` — compute_trend_template(SEPA 7기준: MA150/200 정배열·
+MA200 상승≥22거래일·MA50 정배열·close>MA50·52주저점+30%·52주고점-25%이내)·TrendTemplateParams(__post_init__ 가드)·
+PASS/NEAR(≥5)/FAIL 3-grade·honest-None(불충분/손상/degenerate)·windowed validity(최근 252봉)·순수 stdlib+_util.
+RS(#8 정본)는 **의도적 제외**(별도 RS_LEADER 엔진 위임 — screener 레이어 AND 조합 시 완전 SEPA-8).
+②**배선 5곳**(trend_state_engine 동형): 어댑터 `trend_template_engine`(cohort.py·family={}·trade-inert)·__init__ export·
+specialist_runner `_ENGINES` 실행dict·engine_registry EngineSpec(DAILY_STRUCTURE/COHORT_AXIS)·signal_unit_registry
+`("trend_template", TREND_TEMPLATE_TAGS)` 측정등록(import 상수 drift-guard·PER_STOCK partition disjoint).
+③**테스트**: 순수판정 11(브랜치 이식·회귀가드 포함)+어댑터 emit 4(PASS/FAIL/NOT_EVALUATED)+registry/engine_registry 카운트
+갱신 4곳(PER_STOCK 65→68). pytest **9351→9366** passed·ruff clean.
+④**v3-quant 적대검수 PASS(apply now)**: 계약 6불변식 전부 실코드+수치 probe 통과(trade-inert·look-ahead-safe·SEPA
+정확·PER_STOCK 무결성·배선 5곳 정합·honest-None). **S0~S2 결함 0**. S3-2(doc-drift·§3-J latent — signal_unit_registry
+docstring이 state류 DEFERRED라 서술하나 trend_template 등록과 모순) **즉시 반영**(docstring EXCEPTION 1줄). self-reviewed,
+no cross-model(scanner-side 저위험·Grok 고위험 예약이라 미소환).
+**다음**: ①**슬라이스3 = MEGA_MULTIDAY**(기존 태그 AND/OR 조합·screeners.py 패턴에 적합·상방여유 LIMIT_UP_FAR/MID·천장
+OVERHEAD_CLEAR/LIGHT) ②**screener 레이어에서 완전 SEPA-8 조합**(screeners.py에 `TREND_TEMPLATE_PASS ∧ RS_LEADER` 검색식
+1행 추가 → S3-1 라벨 오도 자연 해소) ③shadow 관측=TREND_TEMPLATE_PASS cohort forward edge(trend_state 2-MA 대비 우위 여부).
+**잔여위험(귀속 명시)**: S3-1(라벨 "PASS"가 RS #8 제외 오도 여지 → **②screener RS AND 조합으로 해소**·측정 태그라 실피해 0)·
+측정 비대칭(subset trend_state는 미측정 vs superset trend_template 측정 — 역할 상이라 결함 아님·**owner 판단 별도 트랙**).

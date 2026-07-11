@@ -32,7 +32,7 @@
 | S1 | 커널·관측·좌표 재설계 (shared·observe·levels — W1 이주+W2 업그레이드) | ✅ ([03_S1_kernel_observe/result.md](03_S1_kernel_observe/result.md) · rate probe는 평일 장중 독립 태스크) |
 | S2 | 워치리스트 1급 SSOT (등록/제거 기준·universe seed·영속·러너 활성) | ✅ ([04_S2_watchlist/result.md](04_S2_watchlist/result.md)) |
 | S3 | 전략 결정핵 통일 (2단 라벨·매트릭스 SSOT·regime canonical·Signal 계약·시나리오 보장·눌림목 신설+진입권한) | ✅ ([05_S3_strategy_core/result.md](05_S3_strategy_core/result.md)) |
-| S4 | 진입·집행 직결 (파일경계 폐기·시나리오 큐·KIS 단일화·러너 단일화) | ◻ ← 다음 |
-| S5 | 관리·학습 이주 (manage·learn·shadow book) | ◻ |
+| S4 | 진입·집행 직결 (큐 경계 컷오버·E2 게이트·단일 러너·RunMode.LIVE — v3-safety+Grok 교차) | ✅ ([06_S4_execution/result.md](06_S4_execution/result.md)) |
+| S5 | 관리·학습 재설계 (shadow_lifecycle 수렴·체결 plant 센서 수리[CROSS_REVIEW]·record_fire 배선) | ◻ ← 다음 |
 | S6 | 운영표면 분리 (dashboard export 디커플·discord 무키·telegram sink) | ◻ |
 | S7 | 구조 청산·재기준선·shadow 재가동 검증 | ◻ |
