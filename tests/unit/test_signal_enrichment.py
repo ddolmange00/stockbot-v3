@@ -193,10 +193,12 @@ def test_intraday_vote_orb_breakout_tag_no_family_score():
     assert TAG_INTRADAY_ORB_BREAKOUT in v.votes
     assert v.family_scores == {}          # 랭킹 무영향
     assert v.activation_conditions == []  # activation 미영향
-    # S01 Q0(2026-07-03): 5분 레인지 유효+자격 시 INTRADAY_ORB 진입권한 + orb 레벨 emit(신 계약).
-    # S05(2026-07-05): 이 형상은 above_vwap ∧ 세션 신고가 근접이라 INTRADAY_MOMENTUM_CHASE 도 co-emit
-    # (배타 아님·append 순서 = ORB 먼저). primary 는 PLAYBOOK_ORDER canonical(ORB 1순위) 이 결정.
-    assert v.allowed_playbooks == ["INTRADAY_ORB", "INTRADAY_MOMENTUM_CHASE"]
+    # S01 Q0(2026-07-03): 5분 레인지 유효+자격 시 RANGE 태그(INTRADAY_ORB 부여 재구성 트리거) + orb 레벨 emit.
+    # S05(2026-07-05): 이 형상은 above_vwap ∧ 세션 신고가 근접이라 MOMENTUM_CHASE 태그도 co-emit(배타 아님).
+    # SL1b(2026-07-11): 어댑터 allowed_playbooks stamp 폐기 — 부여는 랭커가 이 태그들에서 매트릭스 재구성.
+    assert TAG_INTRADAY_ORB_RANGE in v.votes         # INTRADAY_ORB 부여 트리거
+    assert TAG_INTRADAY_MOMENTUM_CHASE in v.votes     # INTRADAY_MOMENTUM_CHASE 부여 트리거
+    assert v.allowed_playbooks == []                  # 어댑터 stamp 폐기(부여는 votes 태그로 랭커 재구성)
     assert v.key_levels["orb_high"] > v.key_levels["orb_low"] > 0
     assert "orb_high_15m" in v.key_levels  # 15m = 측정 레벨 병행 스탬프
 
@@ -208,11 +210,8 @@ def test_intraday_vote_vwap_reclaim_precedes_above():
     bars.append(_mb(9, 30, 108.0, high=108.0, low=100.0))  # recover above
     v = intraday_vote(bars)
     assert v is not None
-    assert TAG_INTRADAY_VWAP_RECLAIM in v.votes
+    assert TAG_INTRADAY_VWAP_RECLAIM in v.votes  # SL1b: 이 태그가 INTRADAY_VWAP_RECLAIM 부여를 재구성
     assert TAG_INTRADAY_ABOVE_VWAP not in v.votes
-    # S02: 리클레임 셋업 → INTRADAY_VWAP_RECLAIM 진입권한 승격(votes만이 아니라 allowed_playbooks까지).
-    # 승격 누락 시 watcher가 primary로 못 봐 리클레임 진입경로가 통째로 사멸(2026-07-04 개방).
-    assert "INTRADAY_VWAP_RECLAIM" in v.allowed_playbooks
 
 
 def test_intraday_vote_above_vwap_only():
@@ -221,9 +220,8 @@ def test_intraday_vote_above_vwap_only():
     v = intraday_vote(bars)
     assert v is not None
     assert TAG_INTRADAY_ABOVE_VWAP in v.votes
+    # above-only(리클레임 아님)는 셋업이 아니므로 부여 트리거 태그 미emit(대칭 가드·SL1b: allowed_playbooks stamp 폐기).
     assert TAG_INTRADAY_VWAP_RECLAIM not in v.votes
-    # above-only(리클레임 아님)는 셋업이 아니므로 진입권한 미승격(대칭 가드).
-    assert "INTRADAY_VWAP_RECLAIM" not in v.allowed_playbooks
 
 
 def test_intraday_vote_below_vwap_no_orb_returns_none():
@@ -337,7 +335,7 @@ def test_measurement_vote_promotion_does_not_change_verdict_emit():
         TAG_INTRADAY_ABOVE_VWAP,
         TAG_INTRADAY_MOMENTUM_CHASE,
     ]
-    assert verdict.allowed_playbooks == ["INTRADAY_ORB", "INTRADAY_MOMENTUM_CHASE"]
+    assert verdict.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기(부여는 votes 태그로 랭커 재구성)
     assert verdict.raw_factors == {}  # 판정 vote 는 여전히 raw 무수집(measurement 로 분리)
     # 승격된 관찰은 별도 measurement vote 에만 존재.
     mv = intraday_measurement_vote(bars)
@@ -425,8 +423,7 @@ def test_orb_playbook_not_granted_when_broken_below_range():
     bars.append(_mb(9, 30, 95.0, high=100.0, low=95.0, vol=2_000_000.0))  # 하향 이탈
     v = intraday_vote(bars)
     assert v is not None
-    assert "INTRADAY_ORB" not in v.allowed_playbooks
-    assert "INTRADAY_ORB_RANGE" not in v.votes
+    assert TAG_INTRADAY_ORB_RANGE not in v.votes  # SL1b: RANGE 태그 미emit → 랭커가 INTRADAY_ORB 미부여
     assert v.key_levels["orb_high"] > 0  # 레벨 자체는 측정용으로 스탬프
 
 
@@ -436,7 +433,7 @@ def test_orb_playbook_not_granted_when_overextended():
     bars.append(_mb(9, 30, 110.0, high=110.0, vol=6_000_000.0))  # +8.9% 과확장
     v = intraday_vote(bars)
     assert v is not None
-    assert "INTRADAY_ORB" not in v.allowed_playbooks
+    assert TAG_INTRADAY_ORB_RANGE not in v.votes  # SL1b: 과확장 → RANGE 태그 미emit → INTRADAY_ORB 미부여
 
 
 def test_orb_5m_and_15m_ranges_are_distinct_levels():
@@ -460,7 +457,7 @@ def test_intraday_vote_reclaim_stamps_kl_vwap():
     bars.append(_mb(9, 10, 95.0, high=100.0, low=90.0))
     bars.append(_mb(9, 30, 108.0, high=108.0, low=100.0))
     v = intraday_vote(bars)
-    assert v is not None and "INTRADAY_VWAP_RECLAIM" in v.allowed_playbooks
+    assert v is not None and TAG_INTRADAY_VWAP_RECLAIM in v.votes  # SL1b: 부여는 이 태그로 재구성
     assert "vwap" in v.key_levels
     from engine.signals.specialists.intraday_signals import compute_vwap
     expected = compute_vwap(bars)
@@ -479,8 +476,7 @@ def test_intraday_vote_momentum_chase_qualifies_near_session_high():
     bars.append(_mb(9, 30, 110.0, high=110.0, low=100.0))  # 신고가·above vwap·종가=고가
     v = intraday_vote(bars)
     assert v is not None
-    assert "INTRADAY_MOMENTUM_CHASE" in v.allowed_playbooks
-    assert TAG_INTRADAY_MOMENTUM_CHASE in v.votes
+    assert TAG_INTRADAY_MOMENTUM_CHASE in v.votes  # SL1b: 이 태그가 INTRADAY_MOMENTUM_CHASE 부여를 재구성
 
 
 def test_intraday_vote_momentum_chase_not_granted_far_from_high():
@@ -490,8 +486,7 @@ def test_intraday_vote_momentum_chase_not_granted_far_from_high():
     v = intraday_vote(bars)
     assert v is not None
     assert TAG_INTRADAY_ABOVE_VWAP in v.votes  # above_vwap 은 성립(자격 게이트만 미충족)
-    assert "INTRADAY_MOMENTUM_CHASE" not in v.allowed_playbooks
-    assert TAG_INTRADAY_MOMENTUM_CHASE not in v.votes
+    assert TAG_INTRADAY_MOMENTUM_CHASE not in v.votes  # SL1b: 태그 미emit → INTRADAY_MOMENTUM_CHASE 미부여
 
 
 # --------------------------------------------------- S03d: 눌림 리테스트 진입권한 자격 (분기표 = plan §2)
@@ -502,9 +497,8 @@ def test_intraday_vote_pullback_retest_qualifies_near_vwap_off_high():
     bars.append(_mb(9, 40, 101.5, high=102.0, low=100.5))   # VWAP 근접까지 되돌림·고가 밴드 밖
     v = intraday_vote(bars)
     assert v is not None
-    assert "INTRADAY_PULLBACK_RETEST" in v.allowed_playbooks
-    assert TAG_INTRADAY_PULLBACK_RETEST in v.votes
-    assert "INTRADAY_MOMENTUM_CHASE" not in v.allowed_playbooks  # 상호배타(구조적)
+    assert TAG_INTRADAY_PULLBACK_RETEST in v.votes  # SL1b: 이 태그가 INTRADAY_PULLBACK_RETEST 부여를 재구성
+    assert TAG_INTRADAY_MOMENTUM_CHASE not in v.votes  # 상호배타(구조적)
 
 
 def test_intraday_vote_pullback_retest_excluded_when_near_high():
@@ -513,8 +507,7 @@ def test_intraday_vote_pullback_retest_excluded_when_near_high():
     bars.append(_mb(9, 20, 100.5, high=100.5, low=100.0))  # 신고가 100.5·종가=고가·dev ~0.5% ≤ 2%
     v = intraday_vote(bars)
     assert v is not None
-    assert "INTRADAY_MOMENTUM_CHASE" in v.allowed_playbooks
-    assert "INTRADAY_PULLBACK_RETEST" not in v.allowed_playbooks
+    assert TAG_INTRADAY_MOMENTUM_CHASE in v.votes  # CHASE 가 소유(SL1b: 부여는 태그로 재구성)
     assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes
 
 
@@ -527,8 +520,7 @@ def test_intraday_vote_pullback_retest_excluded_when_reclaimed():
     bars.append(_mb(9, 40, 100.8, high=101.2, low=100.2))   # VWAP 근접·고가 밴드 밖
     v = intraday_vote(bars)
     assert v is not None
-    assert "INTRADAY_VWAP_RECLAIM" in v.allowed_playbooks
-    assert "INTRADAY_PULLBACK_RETEST" not in v.allowed_playbooks
+    assert TAG_INTRADAY_VWAP_RECLAIM in v.votes  # 리클레임 형상 = S02 소유(SL1b: 부여는 태그로 재구성)
     assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes
 
 
@@ -539,5 +531,4 @@ def test_intraday_vote_pullback_retest_excluded_mid_zone():
     v = intraday_vote(bars)
     assert v is not None
     assert TAG_INTRADAY_ABOVE_VWAP in v.votes
-    assert "INTRADAY_PULLBACK_RETEST" not in v.allowed_playbooks
-    assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes
+    assert TAG_INTRADAY_PULLBACK_RETEST not in v.votes  # 눌림 미완 → 부여 트리거 미emit

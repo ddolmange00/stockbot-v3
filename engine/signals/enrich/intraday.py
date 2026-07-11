@@ -180,10 +180,11 @@ def intraday_vote(
 
     S01(flow/13): **5분 오프닝 레인지 = 트리거 SSOT** — 유효 레인지(비-degenerate·compute_orb 가드)
     이고 자격(마지막 연속체결가가 [하단, 상단x1.035] 내 = 아직 감시 가능한 셋업)이면
-    ``key_levels{orb_high, orb_low}`` + ``allowed_playbooks=["INTRADAY_ORB"]`` + RANGE 태그를 emit.
+    ``key_levels{orb_high, orb_low}`` + RANGE 태그(``INTRADAY_ORB_RANGE``)를 emit.
     15분 레인지는 ``orb_high_15m/orb_low_15m`` **측정 레벨**(층화 비교 전용·트리거 미사용)로 병행.
-    (구) "playbook/activation emit 연기" 규율은 prior-first(2026-07-02)로 폐기 — 진입권한 emit 은
-    entry-authority firewall 핀(같은 커밋 갱신)으로 deliberate 하게 등록된다.
+    SL1b(2026-07-11): 어댑터는 **진입권한 stamp 를 안 한다**(``allowed_playbooks=[]``) — 부여는 랭커가
+    이 DETECTED 태그에서 스캔→진입 매트릭스로 재구성한다(grant SSOT 단일 지점·5중 편집 폐기). firewall
+    핀은 engine_registry.emits_playbooks 선언 표면이 계속 담당(deliberate 등록·test_entry_authority_firewall).
     paper 의 도지 오프닝 스킵(방향 선택용·양방향 전략)은 롱 전용이라 v1 미적용 — 측정 후 재검(정직).
 
     VWAP 태그는 기존 그대로(reclaim 우선). RVOL-pace 는 daily 베이스라인 조인 필요 → 연기(원칙 D).
@@ -191,7 +192,6 @@ def intraday_vote(
     base = params or IntradayParams()
     votes: list[str] = []
     key_levels: dict[str, float] = {}
-    playbooks: list[str] = []
 
     orb5 = compute_orb(bars, replace(base, orb_range_end=_ORB_RANGE_END_5M))
     if orb5 is not None:  # compute_orb 가 degenerate(high<=low)·비유한을 이미 None 처리
@@ -203,7 +203,9 @@ def intraday_vote(
             and orb5.range_low <= last_close <= orb5.range_high * (1.0 + _ORB_QUALIFY_ABOVE_PCT / 100.0)
         )
         if qualified:
-            playbooks.append("INTRADAY_ORB")  # firewall 핀 등록(schema PLAYBOOKS ⊆ 강제)
+            # SL1b(2026-07-11): 진입권한 부여는 랭커가 이 DETECTED 태그(RANGE)에서 매트릭스로 재구성한다
+            # (grant SSOT 단일 지점). 어댑터는 태그만 emit — allowed_playbooks stamp 폐기(firewall 핀은
+            # engine_registry.emits_playbooks 선언 표면이 계속 담당·test_entry_authority_firewall).
             votes.append(TAG_INTRADAY_ORB_RANGE)
             if orb5.is_orb:
                 votes.append(TAG_INTRADAY_ORB_BREAKOUT)
@@ -216,8 +218,7 @@ def intraday_vote(
     vwap = compute_vwap(bars, base)
     if vwap is not None:
         if vwap.reclaimed:
-            votes.append(TAG_INTRADAY_VWAP_RECLAIM)
-            playbooks.append("INTRADAY_VWAP_RECLAIM")  # 진입권한 개방(ORB와 대칭·firewall 핀 동반)
+            votes.append(TAG_INTRADAY_VWAP_RECLAIM)  # SL1b: 부여는 랭커가 이 태그로 재구성(stamp 폐기)
             # S02(2026-07-05): 승격 시에만 kl.vwap stamp — stop_source="vwap" 구조 스톱 +
             # structure_lo 동결(anticipatory 재이탈 청산 활성)의 생산자. KeyLevels.vwap 필드는
             # 기실존(candidate_schema)·생산자만 부재였음(사문 방지 = 선언과 동커밋).
@@ -237,14 +238,12 @@ def intraday_vote(
                     1.0 - _CHASE_NEAR_HIGH_PCT / 100.0
                 )
                 if near_high:
-                    votes.append(TAG_INTRADAY_MOMENTUM_CHASE)
-                    playbooks.append("INTRADAY_MOMENTUM_CHASE")  # 진입권한 개방(firewall 핀 동반)
+                    votes.append(TAG_INTRADAY_MOMENTUM_CHASE)  # SL1b: 부여는 랭커 매트릭스 재구성
                 # S03d(2026-07-06): 눌림 리테스트 — 고가 밴드의 정확 보수(같은 상수 = 새 매직넘버 0·
                 # CHASE 와 상호배타) ∧ VWAP 붕괴 이력 없음(reclaimed 는 S02 소유 — cohort 귀속 오염
                 # 방지) ∧ VWAP 근접(dev ≤ 2% V2 승계 prior). 분기표 = S03d plan §2.
                 elif not vwap.reclaimed and vwap.vwap_dev_pct <= _PULLBACK_NEAR_VWAP_PCT:
-                    votes.append(TAG_INTRADAY_PULLBACK_RETEST)
-                    playbooks.append("INTRADAY_PULLBACK_RETEST")  # 진입권한 개방(firewall 핀 동반)
+                    votes.append(TAG_INTRADAY_PULLBACK_RETEST)  # SL1b: 부여는 랭커 매트릭스 재구성
     if not votes and not key_levels:
         return None
     return SpecialistVote(
@@ -254,7 +253,7 @@ def intraday_vote(
         key_levels=key_levels,
         activation_conditions=[],
         risk_flags=[],
-        allowed_playbooks=playbooks,
+        allowed_playbooks=[],  # SL1b: 어댑터 stamp 폐기 — 부여는 랭커가 votes 태그로 매트릭스 재구성(grant SSOT)
     )
 
 

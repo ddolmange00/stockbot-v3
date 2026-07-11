@@ -53,13 +53,14 @@ _KL_ABSENT = KeyLevels()  # 레벨 전무 → 진입 앵커 부재 → 전 시�
 def test_build_trade_plan_scanner_path_equals_derive_scenario(playbook, kl, atr):
     """스캐너 경로(prefer_stop_source=False)가 기존 derive_scenario 와 byte-identical(값·None 전부)."""
     plan = build_trade_plan(playbook, kl, None, atr)
-    entry, stop, target, rr, basis = derive_scenario(playbook, kl, None, atr)
+    entry, stop, target, rr, basis, gap = derive_scenario(playbook, kl, None, atr)
     assert isinstance(plan, TradePlan)
     assert plan.entry_anchor == entry
     assert plan.plan_stop == stop
     assert plan.target == target
     assert plan.rr == rr
     assert plan.basis == basis
+    assert plan.gap_reason == gap
 
 
 def test_build_trade_plan_with_paired_levels_equals_derive_scenario():
@@ -67,9 +68,9 @@ def test_build_trade_plan_with_paired_levels_equals_derive_scenario():
     flat = KeyLevels(resistance=80000.0, prior_high=90000.0)
     paired = KeyLevels(resistance=81000.0, prior_high=90000.0)
     plan = build_trade_plan("SWING_BREAKOUT", flat, paired, 2000.0)
-    entry, stop, target, rr, basis = derive_scenario("SWING_BREAKOUT", flat, paired, 2000.0)
-    assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis) == (
-        entry, stop, target, rr, basis,
+    entry, stop, target, rr, basis, gap = derive_scenario("SWING_BREAKOUT", flat, paired, 2000.0)
+    assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis, plan.gap_reason) == (
+        entry, stop, target, rr, basis, gap,
     )
     assert plan.entry_anchor == 81000.0  # paired 우선
 
@@ -79,15 +80,16 @@ def test_build_trade_plan_pullback_zone_override_equals_derive_scenario():
     kl = KeyLevels(support=30500.0, support_zone_lo=30000.0, support_zone_hi=31000.0,
                    resistance=34000.0)
     plan = build_trade_plan("SWING_PULLBACK_BUY", kl, None, 400.0)
-    entry, stop, target, rr, basis = derive_scenario("SWING_PULLBACK_BUY", kl, None, 400.0)
-    assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis) == (
-        entry, stop, target, rr, basis,
+    entry, stop, target, rr, basis, gap = derive_scenario("SWING_PULLBACK_BUY", kl, None, 400.0)
+    assert (plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis, plan.gap_reason) == (
+        entry, stop, target, rr, basis, gap,
     )
 
 
 def test_unmapped_playbook_returns_all_none_plan():
     plan = build_trade_plan("NOT_A_PLAYBOOK", _KL_PRESENT, None, 2000.0)
-    assert plan == TradePlan(None, None, None, None, None)
+    # SL4: archetype 없음 ∧ price 미제공 → 값 전 None + gap_reason 정직 스탬프(honest-None).
+    assert plan == TradePlan(None, None, None, None, None, gap_reason="no_setup_no_price")
 
 
 # ── 트레이더 경로: D0 구조 스톱 우선(prefer_stop_source=True) — 스캐너 값은 불변 ──────────────
@@ -244,20 +246,23 @@ _KL_RICH = KeyLevels(
                          ids=["present", "rich", "absent"])
 @pytest.mark.parametrize("atr", [2000.0, 100.0, None], ids=["atr2000", "atr100", "no_atr"])
 @pytest.mark.parametrize("price", [None, 10000.0, 0.3], ids=["no_price", "price", "tiny_price"])
-def test_s2_override_playbook_candidates_byte_identical_with_price(playbook, kl, atr, price):
-    """override 규칙 S2 기계증명: **archetype(playbook) 있는 후보**의 scenario_* 전 필드는 price 인자
-    유무·값과 **완전 무관**(byte-identical). price 경로는 archetype None 일 때만 generic 을 태우므로,
-    playbook 후보는 price 를 절대 읽지 않아야 한다 — 진입 R:R 게이트(watcher/shadow/risk)가 소비하는
-    기존 값이 이 변경으로 바뀌면 진입 거동이 바뀐다(불변식 1)."""
+def test_s2_resolved_setup_ignores_price_case2_falls_to_shared_generic(playbook, kl, atr, price):
+    """override 규칙 S2 + SL4(D3-6) 기계증명. **셋업 진입 앵커가 resolve 된 playbook 후보**는 price 인자
+    유무·값과 완전 무관(byte-identical·불변식 1 — watcher/shadow/risk 소비값 불변). 진입 레벨 부재(case②)
+    후보는 SL4 로 generic 지지-눌림에 **강등 산출**되며, 이때 값은 archetype-None(playbook=None) 후보의
+    generic 과 **동일**해야 한다(공유 generic 경로 재사용·per-playbook 날조 0). ⚠️ case② 강등은 shadow-
+    소비 scenario_stop/target 을 바꾼다 → order-path 인접(lead 승인·deep-review 대상)."""
     base = build_trade_plan(playbook, kl, None, atr)                 # price 미지정(구경로)
     with_price = build_trade_plan(playbook, kl, None, atr, price=price)
-    assert (
-        with_price.entry_anchor,
-        with_price.plan_stop,
-        with_price.target,
-        with_price.rr,
-        with_price.basis,
-    ) == (base.entry_anchor, base.plan_stop, base.target, base.rr, base.basis)
+    got = (with_price.entry_anchor, with_price.plan_stop, with_price.target,
+           with_price.rr, with_price.basis)
+    if base.entry_anchor is not None:
+        # 셋업 진입 앵커 resolve → price 무관(불변식 1 보존·기존 shadow 소비값 불변).
+        assert got == (base.entry_anchor, base.plan_stop, base.target, base.rr, base.basis)
+    else:
+        # case②(진입 레벨 부재) → generic 강등. 공유 generic(archetype-None) 값과 동일(날조 0).
+        gen = build_trade_plan(None, kl, None, atr, price=price)
+        assert got == (gen.entry_anchor, gen.plan_stop, gen.target, gen.rr, gen.basis)
 
 
 def test_s3_generic_fill_for_archetype_none_with_price():
@@ -275,25 +280,29 @@ def test_s3_generic_fill_for_archetype_none_with_price():
 
 
 def test_s3_generic_none_without_price():
-    """price 미지정(구 소비자 전부) → archetype 없는 후보는 전 시나리오 None(byte-identical 구거동)."""
-    assert build_trade_plan(None, _KL_RICH, None, 100.0) == TradePlan(None, None, None, None, None)
+    """price 미지정(구 소비자 전부) → archetype 없는 후보는 값 전 None(byte-identical 구거동) +
+    gap_reason="no_setup_no_price"(SL4 additive·좌표 값 불변)."""
+    assert build_trade_plan(None, _KL_RICH, None, 100.0) == TradePlan(
+        None, None, None, None, None, gap_reason="no_setup_no_price"
+    )
     assert build_trade_plan("NOT_A_PLAYBOOK", _KL_RICH, None, 100.0) == TradePlan(
-        None, None, None, None, None
+        None, None, None, None, None, gap_reason="no_setup_no_price"
     )
 
 
 def test_s3_generic_honest_none_when_no_support_below_price():
-    """degenerate: price 아래 지지 존 전무 → generic None + basis 미표기(honest·날조 0)."""
+    """degenerate: price 아래 지지 존 전무 → generic None + basis 미표기(honest·날조 0) +
+    gap_reason="no_support_zone"(SL4)."""
     # 모든 레벨이 price 위(price 8000, 지지들 9000+) → price 아래 존 0.
     plan = build_trade_plan(None, _KL_RICH, None, 100.0, price=8000.0)
-    assert plan == TradePlan(None, None, None, None, None)
+    assert plan == TradePlan(None, None, None, None, None, gap_reason="no_support_zone")
     assert plan.basis is None
 
 
 def test_s3_generic_none_when_no_levels_at_all():
-    """레벨 전무 후보 + price → 지지 존 0 → generic None(honest)."""
+    """레벨 전무 후보 + price → 지지 존 0 → generic None(honest) + gap_reason="no_support_zone"."""
     assert build_trade_plan(None, KeyLevels(), None, 100.0, price=10000.0) == TradePlan(
-        None, None, None, None, None
+        None, None, None, None, None, gap_reason="no_support_zone"
     )
 
 
@@ -325,3 +334,58 @@ def test_s3_generic_shares_finish_plan_stop_formula():
     assert plan.plan_stop is not None
     assert plan.plan_stop == entry - _K_STOP_MIN_ATR * 100.0  # min-floor 발동 = entry - 1.0*ATR
     assert plan.plan_stop < entry
+
+
+# ── SL4 (D3-6): 상위 N 시나리오 보장 + gap_reason 6-케이스 분기표 ────────────────────────────────
+_GAP_ENTRY_ABSENT = frozenset(
+    {"no_setup_no_price", "no_support_zone", "no_entry_level", "degenerate_entry"}
+)
+
+
+def test_sl4_gap_reason_branch_table():
+    """SL4 D3-6 원칙 H 분기표 전수 — 각 all-None/부분-None 케이스가 정확한 gap_reason 을 스탬프한다.
+    좌표는 날조하지 않고 사유만 정직 표기(honest-None)."""
+    # 케이스① archetype None ∧ price None → no_setup_no_price
+    assert build_trade_plan(None, _KL_RICH, None, 100.0).gap_reason == "no_setup_no_price"
+    # 케이스② archetype None ∧ price 有 ∧ 지지존 부재(전 레벨 price 위) → no_support_zone
+    assert (
+        build_trade_plan(None, _KL_RICH, None, 100.0, price=8000.0).gap_reason == "no_support_zone"
+    )
+    # 케이스③ archetype None ∧ price 有 ∧ 지지존 有 → generic 산출(entry 有)
+    p3 = build_trade_plan(None, _KL_RICH, None, 100.0, price=10000.0)
+    assert p3.entry_anchor is not None and p3.basis == "structure_generic"
+    # 케이스④ archetype 有 ∧ 진입 레벨 부재 ∧ generic 지지존 부재 → no_entry_level
+    #   (INTRADAY_ORB: orb_high 없는 빈 kl · 지지존도 없음)
+    assert (
+        build_trade_plan("INTRADAY_ORB", KeyLevels(), None, 100.0, price=10000.0).gap_reason
+        == "no_entry_level"
+    )
+    # 케이스④' archetype 有 ∧ 진입 레벨 부재 ∧ generic 지지존 有 → generic 강등 산출(상위 N 보장)
+    p4b = build_trade_plan("INTRADAY_ORB", _KL_RICH, None, 100.0, price=10000.0)
+    assert p4b.entry_anchor is not None and p4b.basis == "structure_generic"
+    # 케이스⑤ archetype 有 ∧ entry≤0(entry_raw<0.5 → nearest round 0.0) → degenerate_entry
+    assert (
+        build_trade_plan("SWING_BREAKOUT", KeyLevels(resistance=0.3), None, 100.0).gap_reason
+        == "degenerate_entry"
+    )
+    # 케이스⑥ entry·stop 有 ∧ 위 저항 부재(신고가) → target None + trail_mode(honest 트레일 라벨)
+    p6 = build_trade_plan("SWING_BREAKOUT", KeyLevels(resistance=80000.0, support=74000.0), None, 2000.0)
+    assert p6.entry_anchor is not None and p6.plan_stop is not None
+    assert p6.target is None and p6.gap_reason == "trail_mode"
+
+
+@pytest.mark.parametrize("playbook", (*_PLAYBOOKS, None))
+@pytest.mark.parametrize("kl", [_KL_PRESENT, _KL_RICH, _KL_ABSENT],
+                         ids=["present", "rich", "absent"])
+@pytest.mark.parametrize("atr", [2000.0, 100.0, None], ids=["atr2000", "atr100", "no_atr"])
+@pytest.mark.parametrize("price", [None, 10000.0], ids=["no_price", "price"])
+def test_sl4_entry_none_implies_gap_reason_invariant(playbook, kl, atr, price):
+    """SL4 핵심 불변식(전수): scenario_entry None ⟺ gap_reason ∈ 진입 미산출 4종. entry 산출되면
+    gap_reason ∈ {None·no_stop_level·trail_mode}(부분-None 사유). "빈칸 무설명" 이 구조적으로 불가능."""
+    plan = build_trade_plan(playbook, kl, None, atr, price=price)
+    if plan.entry_anchor is None:
+        assert plan.gap_reason in _GAP_ENTRY_ABSENT, (playbook, kl, atr, price, plan.gap_reason)
+    else:
+        assert plan.gap_reason in (None, "no_stop_level", "trail_mode"), (
+            playbook, kl, atr, price, plan.gap_reason
+        )

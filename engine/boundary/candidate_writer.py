@@ -385,6 +385,7 @@ def _to_candidate_item(
         scenario_target=thesis.scenario_target,
         scenario_rr=thesis.scenario_rr,
         scenario_basis=thesis.scenario_basis,
+        scenario_gap_reason=thesis.scenario_gap_reason,
         # 동적 사다리 좌표(S0D S2, trade-inert 참고). place_dynamic_ladder(트레이더 동일 함수) 산출.
         ladder_leg1=ladder_leg1,
         ladder_leg2=ladder_leg2,

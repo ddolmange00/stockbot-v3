@@ -926,6 +926,22 @@ class TestScenarioContract:
         with pytest.raises(CandidateSchemaError, match="scenario_basis"):
             parse_candidate_file(self._with_scenario(scenario_basis="not_a_basis"))
 
+    def test_scenario_gap_reason_roundtrip(self):
+        """SL4 D3-6: scenario_gap_reason additive-optional·화이트리스트·라운드트립(honest-None 사유)."""
+        cf = parse_candidate_file(self._with_scenario(scenario_gap_reason="no_entry_level"))
+        c = cf.candidates[0]
+        assert c.scenario_gap_reason == "no_entry_level"
+        assert cf.to_dict()["candidates"][0]["scenario_gap_reason"] == "no_entry_level"
+        assert parse_candidate_file(cf.to_dict()).candidates[0].scenario_gap_reason == "no_entry_level"
+
+    def test_scenario_gap_reason_absent_omitted(self):
+        c = parse_candidate_file(_sample()).candidates[0]
+        assert c.scenario_gap_reason is None  # 구파일 → None(하위호환)
+
+    def test_scenario_gap_reason_invalid_fails_loud(self):
+        with pytest.raises(CandidateSchemaError, match="scenario_gap_reason"):
+            parse_candidate_file(self._with_scenario(scenario_gap_reason="not_a_reason"))
+
     @pytest.mark.parametrize("bad", [0.0, -1.0, "x", True])
     def test_scenario_nonpositive_or_nonnumber_fails(self, bad):
         with pytest.raises(CandidateSchemaError, match="scenario_entry"):

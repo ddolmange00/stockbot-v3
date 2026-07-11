@@ -72,6 +72,25 @@ class TradePlan:
     target: float | None
     rr: float | None
     basis: str | None
+    # S3 SL4·D3-6(2026-07-11): 좌표 미산출 사유(honest-None). entry/stop/target 중 None 이 있으면 왜
+    # None 인지 스탬프(∈ candidate_schema.SCENARIO_GAP_REASONS). 전부 산출되면 None. "빈칸 무설명" 제거
+    # 하되 좌표는 날조하지 않는다. default None = 기존 구성 지점 하위호환(6번째 필드 옵셔널).
+    gap_reason: str | None = None
+
+
+def _coord_gap_reason(
+    entry: float | None, stop: float | None, target: float | None
+) -> str | None:
+    """진입가가 산출된 뒤 stop/target 좌표 부재 사유(SCENARIO_GAP_REASONS). entry None 은 여기서
+    판정하지 않는다(entry 미산출 사유는 호출부가 분기별로 스탬프). 우선순위: 스톱 부재 > 신고가 트레일
+    (스톱이 R 분모라 더 치명적). 전부 산출 → None."""
+    if entry is None:
+        return None
+    if stop is None:
+        return "no_stop_level"
+    if target is None:
+        return "trail_mode"  # 진입·스톱 산출·위 저항 부재(신고가) = 목표 honest-None
+    return None
 
 
 def _first_finite(*vals: float | None) -> float | None:
@@ -196,7 +215,7 @@ def _finish_plan(
         if rr <= 0.0:
             rr = None
 
-    return TradePlan(entry, stop, target, rr, basis)
+    return TradePlan(entry, stop, target, rr, basis, gap_reason=_coord_gap_reason(entry, stop, target))
 
 
 def build_trade_plan(
@@ -219,28 +238,37 @@ def build_trade_plan(
     경로)면 D0 구조 스톱(spec.stop_source → key_levels 레벨)이 존재할 때 그 값을 floor 로 우선 사용하고,
     없으면 스캐너와 동일 폴백. 스캐너 adapter 는 항상 ``prefer_stop_source=False`` → scenario_* byte-identical.
 
-    ``price`` (S0D S3, opt-in generic 탈종속): playbook(archetype)이 없는(또는 미등록) 후보에 대해서만,
-    ``price`` 가 주어지면 셋업-독립 generic 지지-눌림 시나리오를 산출한다 — 멀티TF 레벨 맵(build_level_
-    map)의 price 아래 최근접 지지 존 상단(hi)을 진입 앵커, 그 하단(lo)을 스톱 floor 로. basis =
-    ``structure_generic``. **price=None(기본)이면 archetype 없는 후보는 전과 동일하게 전 시나리오 None**
-    (기존 소비자 byte-identical — override 규칙 S2: archetype 있으면 절대 generic 안 탐). generic 경로도
-    stop/target/rr 은 setup 경로와 **동일 _finish_plan** 산식(이원화 0).
+    ``price`` (S0D S3 + SL4 D3-6, generic 탈종속·상위 N 시나리오 보장): 셋업-독립 generic 지지-눌림
+    시나리오를 산출한다 — 멀티TF 레벨 맵(build_level_map)의 price 아래 최근접 지지 존 상단(hi)을 진입
+    앵커, 그 하단(lo)을 스톱 floor 로. basis=``structure_generic``. **두 경로가 generic 을 탄다**: ①archetype
+    없는 후보(playbook None·미등록) ②archetype 있으나 진입 레벨 부재 후보(SL4 — 종전 전 None 이었으나 상위
+    N 빈칸 해소를 위해 강등 산출). archetype+진입 레벨이 정상인 후보는 generic 을 타지 않는다(setup 경로
+    scenario_* byte-identical — override 규칙 S2 불변). **price=None(기본)이면 generic 산출 값은 전 None**
+    (기존 값 byte-identical — gap_reason 만 additive). generic 경로도 stop/target/rr 은 setup 경로와 **동일
+    _finish_plan** 산식(이원화 0). 좌표 미산출 시 gap_reason(SCENARIO_GAP_REASONS)을 정직 스탬프(honest-None).
     """
     entry_raw, archetype, support_floor = resolve_scenario_trigger(primary_playbook, kl, paired_kl)
     if archetype is None:
-        # playbook(archetype) 자체가 없음(playbook None·미등록). price 주어졌으면 generic 지지-눌림으로
-        # 탈종속(S3), 아니면 전 None. **archetype 있으면 이 경로에 절대 안 옴**(override 규칙 S2 — playbook
-        # 후보는 price 무관 byte-identical). archetype 있는데 entry_raw None(진입 레벨 부재)은 아래에서
-        # 전 None 반환(구거동 verbatim 유지 — generic 으로 대체하지 않는다).
+        # 케이스①: playbook(archetype) 자체가 없음(playbook None·미등록) → generic 지지-눌림(price 주어졌
+        # 으면 산출·아니면 honest-None + gap_reason). price 는 스캐너 경로에서 항상 bar.close(완료봉·look-
+        # ahead-safe) 이므로 상위 N 후보 대부분 generic 산출. 값은 기존과 byte-identical(gap_reason 만 추가).
         return _build_generic_plan(kl, price, daily_atr)
     if entry_raw is None:
-        return TradePlan(None, None, None, None, None)  # archetype 有·진입 레벨 부재 → 구거동 전 None
+        # 케이스②(SL4·D3-6): archetype 있으나 진입 레벨 부재. 종전엔 전 None 이었으나(상위 N 시나리오 빈칸),
+        # 이제 generic 지지-눌림으로 강등 산출한다(상위 N 보장 — 산출 가능하면 산출·불가하면 gap_reason).
+        # generic 도 지지 존 부재면 honest-None + "no_entry_level"(진입 레벨도 generic 지지도 없음이 루트).
+        # basis=structure_generic 이 강등을 정직 표기(breakout basis 로 위장 안 함). 스캐너 경로 유일 소비
+        # (트레이더 경로 prefer_stop_source 는 라이브 호출부 0) — price=None 이면 값 byte-identical(전 None).
+        return _build_generic_plan(
+            kl, price, daily_atr,
+            price_none_reason="no_entry_level", no_zone_reason="no_entry_level",
+        )
     entry = float(round_to_kr_tick(entry_raw, "nearest"))
     # 통합검수 F-2(2026-07-06·latent): entry_raw<0.5 면 nearest 라운딩이 0.0 — stop/target 은
     # post-round 양수 가드가 기존재하나 entry 는 무가드였다(scenario_entry positive-finite 스키마와
     # 충돌 = 16:10 사고 동일 기전). 실가격 유래 레벨로는 도달 불가(KRX 최소 호가 1원)·방어심층.
     if entry <= 0.0:
-        return TradePlan(None, None, None, None, None)
+        return TradePlan(None, None, None, None, None, gap_reason="degenerate_entry")
     basis = _ARCHETYPE_BASIS[archetype]
 
     # 손절 = 지지 하단 - K x ATR(매수 손절은 보수적으로 내림). watcher zone override의 support_floor
@@ -257,27 +285,38 @@ def build_trade_plan(
 
 
 def _build_generic_plan(
-    kl: KeyLevels, price: float | None, daily_atr: float | None
+    kl: KeyLevels,
+    price: float | None,
+    daily_atr: float | None,
+    *,
+    price_none_reason: str = "no_setup_no_price",
+    no_zone_reason: str = "no_support_zone",
 ) -> TradePlan:
-    """archetype(playbook) 없는 후보의 셋업-독립 generic 지지-눌림 시나리오(S0D S3·honest-None).
+    """셋업-독립 generic 지지-눌림 시나리오(S0D S3·SL4·honest-None). 두 진입점이 공유한다:
+    ① playbook(archetype) 없는 후보(기본 사유), ② archetype 있으나 진입 레벨 부재 후보(build_trade_plan 이
+    두 사유 모두 "no_entry_level" 로 라우팅·SL4 상위 N 보장 — 진입 레벨도 generic 지지도 없음이 루트 사유).
 
-    price=None(기본)이면 전 시나리오 None(기존 거동 byte-identical — override 규칙: archetype 있는
-    후보는 이 경로에 오지 않는다). price 유효 시 nearest_support_zone_below(멀티TF 레벨 맵) 로 price
-    아래 최근접 지지 존 (lo, hi) 을 뽑아 진입 앵커=hi(지지 상단 리테스트)·스톱 floor=lo 로 _finish_plan
-    산식(setup 경로와 동일)을 태운다. 지지 존 부재·degenerate → 전 None(honest). basis=structure_generic.
+    price 유효 시 nearest_support_zone_below(멀티TF 레벨 맵) 로 price 아래 최근접 지지 존 (lo, hi) 을 뽑아
+    진입 앵커=hi(지지 상단 리테스트)·스톱 floor=lo 로 _finish_plan 산식(setup 경로와 동일)을 태운다. 지지
+    존 부재·degenerate → 전 None(honest·좌표 날조 0) + gap_reason 스탬프. basis=structure_generic.
 
+    gap_reason(SL4·D3-6): entry 미산출 시 사유를 정직 스탬프 — price 미제공 → ``price_none_reason``, 지지
+    존 부재 → ``no_zone_reason``, degenerate → "degenerate_entry". entry 산출되면 _finish_plan 이
+    stop/target 좌표 사유(no_stop_level/trail_mode)를 스탬프.
+
+    price=None 이면 전 시나리오 None(기존 값 byte-identical — 값은 불변, gap_reason 만 additive).
     daily_atr None 은 nearest_support_zone_below/_scenario_target 에 0.0 으로 전달(build_level_map tol 0
     = 정확 동가만 병합)."""
     if price is None:
-        return TradePlan(None, None, None, None, None)
+        return TradePlan(None, None, None, None, None, gap_reason=price_none_reason)
     atr_for_map = daily_atr if daily_atr is not None else 0.0
     zone = nearest_support_zone_below(kl, price=price, daily_atr=atr_for_map)
-    if zone is None:
-        return TradePlan(None, None, None, None, None)  # price 아래 지지 존 부재 → generic 미산출
+    if zone is None:  # price 아래 지지 존 부재 → generic 미산출(honest)
+        return TradePlan(None, None, None, None, None, gap_reason=no_zone_reason)
     lo, hi = zone
     entry = float(round_to_kr_tick(hi, "nearest"))
     if entry <= 0.0:
-        return TradePlan(None, None, None, None, None)
+        return TradePlan(None, None, None, None, None, gap_reason="degenerate_entry")
     return _finish_plan(kl, entry, lo, daily_atr, "structure_generic")
 
 

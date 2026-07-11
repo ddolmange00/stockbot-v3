@@ -20,6 +20,7 @@ from trade.shared.contracts.candidate_schema import (
     EXPECTED_PATHS,
     INVALIDATION_CONDITIONS,
     SCENARIO_BASES,
+    SCENARIO_GAP_REASONS,
     SLEEVES,
     THESIS_TYPES,
     KeyLevels,
@@ -139,6 +140,7 @@ class ThesisMeta:
     scenario_target: float | None = None
     scenario_rr: float | None = None
     scenario_basis: str | None = None
+    scenario_gap_reason: str | None = None  # SL4·D3-6: 좌표 미산출 사유(SCENARIO_GAP_REASONS·honest-None)
 
 
 def _derive_thesis_type(primary: str | None, votes: frozenset[str]) -> str | None:
@@ -230,18 +232,23 @@ def derive_scenario(
     paired_kl: KeyLevels | None = None,
     daily_atr: float | None = None,
     price: float | None = None,
-) -> tuple[float | None, float | None, float | None, float | None, str | None]:
-    """진입 전 매매 시나리오(계획 진입/손절/목표/R:R/근거)를 후보 레벨 + daily ATR로 결정론 도출.
+) -> tuple[
+    float | None, float | None, float | None, float | None, str | None, str | None
+]:
+    """진입 전 매매 시나리오(계획 진입/손절/목표/R:R/근거/미산출 사유)를 후보 레벨 + daily ATR로 도출.
 
     R3-S1(2026-07-03): 진입 기하 계산은 L1 ``engine.strategy.trade_plan.build_trade_plan`` 단일 소스로
-    이동했다(불변식 ⑤). 이 함수는 그 TradePlan 을 기존 tuple 반환형으로 투영하는 **thin adapter** —
+    이동했다(불변식 ⑤). 이 함수는 그 TradePlan 을 tuple 반환형으로 **faithful 투영**하는 thin adapter —
     스캐너 경로라 ``prefer_stop_source=False``(D0 구조 스톱 미적용) → scenario_* 값 byte-identical.
 
-    ``price`` (S0D S3): playbook(archetype) 없는 후보에 대해서만 generic 지지-눌림 시나리오를 산출하는
-    현재가. archetype 있는 후보는 이 값을 무시하므로 기존 값 byte-identical(override 규칙 S2).
-    반환=(entry, stop, target, rr, basis)."""
+    ``price`` (S0D S3 + SL4): generic 지지-눌림 시나리오 산출용 현재가. SL4(D3-6): archetype 있으나 진입
+    레벨 부재 후보도 generic 으로 강등 산출(상위 N 시나리오 보장). setup 경로(archetype+진입 레벨 정상)는
+    값 byte-identical(override 규칙 S2 불변).
+
+    반환=(entry, stop, target, rr, basis, gap_reason). gap_reason(SL4·D3-6): 좌표 미산출 시 사유
+    (SCENARIO_GAP_REASONS·honest-None — 값은 불변, 6번째 필드만 additive)."""
     plan = build_trade_plan(primary_playbook, kl, paired_kl, daily_atr, price=price)
-    return plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis
+    return plan.entry_anchor, plan.plan_stop, plan.target, plan.rr, plan.basis, plan.gap_reason
 
 
 def classify_thesis(
@@ -272,7 +279,7 @@ def classify_thesis(
     # 시나리오는 진입 geometry(primary playbook → watcher archetype·paired 우선)에서 도출(thesis_type
     # 아님 — Codex MAJOR-1: thesis 의미축 ≠ 진입 실행축). honest-None(레벨/ATR 부재).
     paired_kl = (playbook_levels or {}).get(primary or "")
-    sc_entry, sc_stop, sc_target, sc_rr, sc_basis = derive_scenario(
+    sc_entry, sc_stop, sc_target, sc_rr, sc_basis, sc_gap = derive_scenario(
         primary, key_levels, paired_kl, daily_atr, price=price
     )
 
@@ -289,6 +296,8 @@ def classify_thesis(
             raise ValueError(f"invalidation {iv!r} not in candidate_schema.INVALIDATION_CONDITIONS")
     if sc_basis is not None and sc_basis not in SCENARIO_BASES:
         raise ValueError(f"scenario_basis {sc_basis!r} not in candidate_schema.SCENARIO_BASES")
+    if sc_gap is not None and sc_gap not in SCENARIO_GAP_REASONS:
+        raise ValueError(f"scenario_gap_reason {sc_gap!r} not in candidate_schema.SCENARIO_GAP_REASONS")
 
     return ThesisMeta(
         thesis_type=thesis_type,
@@ -302,4 +311,5 @@ def classify_thesis(
         scenario_target=sc_target,
         scenario_rr=sc_rr,
         scenario_basis=sc_basis,
+        scenario_gap_reason=sc_gap,
     )

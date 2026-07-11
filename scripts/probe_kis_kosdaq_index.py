@@ -13,10 +13,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from trade.observe.market_context.kis_index_records import parse_index_daily_bars
-from trade.observe.market_context.kospi_regime import (
-    KospiRegimeStateParams,
-    classify_kospi_state,
-)
+from trade.observe.market_context.kospi_regime import classify_kospi_state
 from trade.observe.providers.kis_quote_feed import build_quote_client
 from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
 
@@ -46,8 +43,9 @@ def main() -> int:
             # 완료봉만(오늘 partial 제외) — feed 와 동일 규약.
             bars = [b for b in parse_index_daily_bars(payload) if b.date < today]
             latest = bars[-1].close if bars else None
-            # feed 와 동일 규약: bull/sideways/bear 라벨 = classify_kospi_state.
-            state = classify_kospi_state([b.close for b in bars], KospiRegimeStateParams())
+            # feed 와 동일 규약: bull/sideways/bear 라벨 = classify_kospi_state(완료 OHLC 봉).
+            # 60일 창(~40봉)은 canonical 264봉 미만이라 대개 None(honest) — iscd/지수레벨 확인이 목적.
+            state = classify_kospi_state(bars)
             print(
                 f"iscd={iscd} [{label}] rt_cd={rt} msg={msg!r} 완료봉={len(bars)} "
                 f"최근종가={latest} 레짐={state}"

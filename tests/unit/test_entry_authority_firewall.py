@@ -43,6 +43,7 @@ from engine.orchestration.engine_registry import ENGINE_REGISTRY, EngineRole
 from engine.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
 from engine.shared.contracts.strategy_catalog import (
     derive_engine_producer_playbooks,
+    derive_grant_trigger_map,
     derive_ranker_granted_playbooks,
 )
 
@@ -101,6 +102,22 @@ def test_engine_playbook_pin_agrees_with_catalog() -> None:
     only ASSERT against the catalog."""
     assert derive_engine_producer_playbooks() == _PINNED_ENGINE_PLAYBOOKS
     assert _engine_playbooks() == derive_engine_producer_playbooks()
+
+
+def test_entry_setup_emits_reconstructable_from_grant_triggers() -> None:
+    """SL1b 어댑터 stamp 폐기 안전 브레이크 (직접 engine_registry↔trigger map 교차): 어댑터가 더는
+    ``allowed_playbooks`` 를 stamp 하지 않으므로(intraday_signals 등 — SL1b 2026-07-11) 진입권한 부여는
+    랭커가 carried DETECTED 태그에서 스캔→진입 매트릭스로 재구성한다. 따라서 ENTRY_SETUP 엔진이 emit 하는
+    **모든** playbook 은 catalog 에 non-empty ``grant_trigger_tags`` 가 있어야 한다 — 없으면 랭커 재구성이
+    그 부여를 침묵 소실시킨다(silent grant loss). 새 ENTRY_SETUP 엔진의 playbook 이 trigger 태그 없이
+    추가되면 여기서 fail. 기존 ``derive_reconstructable == derive_engine_producer`` 등식(test_grant_
+    reconstruction)의 transitive 커버를 engine_registry↔trigger map **직접** assert 로 승격한다."""
+    reconstructable = {pb for pb, tags in derive_grant_trigger_map().items() if tags}
+    missing = _engine_playbooks() - reconstructable
+    assert not missing, (
+        f"ENTRY_SETUP-emitted playbooks with no grant_trigger_tags "
+        f"(랭커 재구성이 침묵 소실시킴): {sorted(missing)}"
+    )
 
 
 def test_authority_engine_set_is_pinned() -> None:
