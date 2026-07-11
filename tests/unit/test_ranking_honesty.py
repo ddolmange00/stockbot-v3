@@ -17,6 +17,7 @@ from trade.shared.contracts.scanner_models import (
 )
 
 from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
+from engine.shared.contracts.strategy_catalog import derive_grant_trigger_map
 from engine.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
@@ -160,9 +161,17 @@ def test_route_does_not_emit_stub_type_engines():
 # key_levels 결정론·playbook 짝 (audit 2026-06-10 M1)
 # --------------------------------------------------------------------------- #
 
+# SL1b: 진입권한은 어댑터 stamp 가 아니라 vote 태그 재구성(랭커 매트릭스)으로 부여된다 → 합성 vote 는
+# 각 playbook 의 대표 grant-trigger 태그를 votes 에 실어야 그 playbook 이 부여된다(어댑터가 DETECTED 시
+# 태그+playbook 을 같은 브랜치에서 emit 했던 것과 동형·byte-faithful).
+_TAG_FOR_PB: dict[str, str] = {pb: tags[0] for pb, tags in derive_grant_trigger_map().items()}
+
+
 def _level_vote(name: str, levels: dict, playbooks: list[str]) -> SpecialistVote:
-    return SpecialistVote(engine_name=name, family_scores={}, votes=[], key_levels=levels,
-                          activation_conditions=[], risk_flags=[], allowed_playbooks=playbooks)
+    # 부여를 얻으려면 playbook 의 grant-trigger 태그를 votes 에 싣는다(allowed_playbooks 는 이제 무시됨).
+    votes = [_TAG_FOR_PB[pb] for pb in playbooks]
+    return SpecialistVote(engine_name=name, family_scores={}, votes=votes, key_levels=levels,
+                          activation_conditions=[], risk_flags=[], allowed_playbooks=[])
 
 
 def test_key_levels_merge_is_conservative_and_order_independent():

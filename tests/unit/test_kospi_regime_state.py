@@ -1,218 +1,172 @@
-"""P5-1 (RG-M3) KOSPI 3-state regime LABEL + dwell hysteresis — pure classifier tests.
+"""Canonical KOSPI 3-state regime LABEL (D3-4) — classify_kospi_state tests.
 
-This is a cohort/observability LABEL, never a gate (kospi_trend_ok unchanged). The
-dwell hysteresis is tested DIRECTLY on raw-state sequences (_most_recent_dwell_run) for exhaustive
-coverage, and classify_kospi_state is tested end-to-end on engineered close series.
+2026-07-11: the regime LABEL is now the frozen literature-standard classifier
+(trade.shared.quant.market_regime.compute_trend_state — 5-factor trend vote + Wilder ADX gate),
+REPLACING the legacy ma20/20d-return + dwell classifier (KospiRegimeStateParams / _raw_state /
+_most_recent_dwell_run — all removed, no parallel classifier). This is a cohort/observability LABEL
+and a conviction sizing-context input, never a gate.
 
-The confirmed state = the MOST RECENT run of dwell_days consecutive identical raw states (scanning
-backward). DETERMINISTIC by construction (no oldest-day seed dependence — Codex MAJOR): only the
-last `lookback_days` classifiable days matter, so any sufficient payload yields the same label.
+These tests cover: the enum map (compute_trend_state string == KospiRegimeState value), the three
+confirmed states over engineered OHLC series, the 264-bar warmup floor + corrupt-bar honest-None,
+and a SCENARIO DIFF TABLE that documents WHERE the new canonical verdict deliberately DIFFERS from
+the old ma20 verdict (동등성 주장 금지 — the divergence is the intended upgrade).
 """
 from __future__ import annotations
 
 import pytest
 from trade.observe.market_context.kospi_regime import (
     KospiRegimeState,
-    KospiRegimeStateParams,
-    _most_recent_dwell_run,
-    _raw_state,
     classify_kospi_state,
 )
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.quant.market_regime import _MIN_TREND_BARS, compute_trend_state
 
 BULL = KospiRegimeState.BULL
 BEAR = KospiRegimeState.BEAR
 SIDE = KospiRegimeState.SIDEWAYS
 
 
-# --------------------------------------------------------------------------- #
-# _most_recent_dwell_run — confirmed state = latest dwell_days-consecutive run (backward scan)
-# --------------------------------------------------------------------------- #
-
-def test_run_empty_is_none():
-    assert _most_recent_dwell_run([], 2) is None
-
-
-def test_run_shorter_than_dwell_is_none():
-    assert _most_recent_dwell_run([BULL], 2) is None  # 1 day < dwell 2 → no run
-
-
-def test_run_steady_state():
-    assert _most_recent_dwell_run([BULL, BULL, BULL, BULL], 2) is BULL
-
-
-def test_run_one_day_blip_at_end_uses_prior_run():
-    # ...BULL,BULL then a single BEAR today → most recent 2-run is the BULL pair → BULL (blip ignored).
-    assert _most_recent_dwell_run([BULL, BULL, BULL, BEAR], 2) is BULL
-
-
-def test_run_persistent_new_state_is_confirmed():
-    assert _most_recent_dwell_run([BULL, BULL, BEAR, BEAR], 2) is BEAR
-
-
-def test_run_dwell3():
-    assert _most_recent_dwell_run([BULL, BULL, BEAR, BEAR], 3) is None     # no 3-consecutive run
-    assert _most_recent_dwell_run([BULL, BULL, BULL, BEAR, BEAR], 3) is BULL  # BULL triple, BEAR only 2
-    assert _most_recent_dwell_run([BULL, BEAR, BEAR, BEAR], 3) is BEAR     # 3 consecutive BEAR
-
-
-def test_run_oscillation_no_run_is_none():
-    # no two consecutive identical states → no confirmed regime → None (the seed-pollution fix:
-    # this used to return the arbitrary oldest-day seed; now it's a deterministic None).
-    assert _most_recent_dwell_run([BULL, BEAR, SIDE, BEAR, SIDE, BEAR], 2) is None
-    assert _most_recent_dwell_run([BULL, BEAR, BULL, BEAR], 2) is None
-
-
-def test_run_dwell_one_is_todays_raw():
-    # dwell == 1: a 1-day "run" = today's raw (no hysteresis).
-    assert _most_recent_dwell_run([BULL, BEAR], 1) is BEAR
-    assert _most_recent_dwell_run([BEAR, SIDE, BULL], 1) is BULL
-
-
-def test_run_most_recent_wins_over_older_run():
-    # an older BULL run then a newer BEAR run → the NEWER (BEAR) is the confirmed state.
-    assert _most_recent_dwell_run([BULL, BULL, BEAR, BEAR], 2) is BEAR
-    # newer BULL run after a BEAR run → BULL
-    assert _most_recent_dwell_run([BEAR, BEAR, BULL, BULL], 2) is BULL
-
-
-def test_run_no_run_anywhere_is_none():
-    # a sequence with no two consecutive identical states anywhere → None (no confirmed regime).
-    assert _most_recent_dwell_run([BULL, SIDE, BEAR, SIDE, BULL], 2) is None
+def _bars(closes):
+    """OHLC bars from a close series (open=close, symmetric ±8 range) — coherent for _bar_ok."""
+    return [
+        DailyBar(date=f"d{i:04d}", open=c, high=c + 8.0, low=c - 8.0, close=c, volume=1000.0)
+        for i, c in enumerate(closes)
+    ]
 
 
 # --------------------------------------------------------------------------- #
-# _raw_state — per-day classification (band: BULL / BEAR dead-zone / SIDEWAYS)
+# enum map drift-guard: KospiRegimeState value == compute_trend_state output string
 # --------------------------------------------------------------------------- #
 
-_P = KospiRegimeStateParams(window=3, bull_return_pct=1.0, bear_return_pct=-1.0, dwell_days=2)
-
-
-def test_raw_bull_above_ma_and_strong_return():
-    # rising: anchor 100 -> last 110 (+10%), last > mean of last 3
-    assert _raw_state([100.0, 105.0, 108.0, 110.0], _P) is BULL
-
-
-def test_raw_bear_below_ma_and_strong_drop():
-    assert _raw_state([100.0, 95.0, 92.0, 90.0], _P) is BEAR
-
-
-def test_raw_sideways_flat():
-    # flat: price == ma, return 0 → neither BULL nor BEAR
-    assert _raw_state([100.0, 100.0, 100.0, 100.0], _P) is SIDE
-
-
-def test_raw_sideways_above_ma_weak_return():
-    # last > ma (mild up-tick) but 20d(=3d here) return small/negative → dead-zone SIDEWAYS.
-    # anchor 100, last 100.5 → +0.5% (< bull 1.0), and last slightly above the 3-bar mean.
-    r = _raw_state([100.0, 99.0, 100.0, 100.5], _P)
-    assert r is SIDE  # above_ma but return 0.5 ≤ 1.0 → not BULL; not below_ma → not BEAR
-
-
-def test_raw_price_equals_ma_is_sideways_not_bear():
-    # Symmetric dead-zone (Codex /codex-quant): price == ma with a sharp drop must be SIDEWAYS
-    # (price < ma is strict), never BEAR. window=3: ma3 = mean(last 3) = 100, price = 100 → equal;
-    # anchor = 110 → return -9% (< bear -1). price < ma is False → not BEAR → SIDEWAYS.
-    assert _raw_state([110.0, 100.0, 100.0, 100.0], _P) is SIDE
-
-
-def test_raw_none_insufficient_bars():
-    assert _raw_state([100.0, 101.0], _P) is None  # < window+1 = 4
+def test_enum_values_match_compute_trend_state_outputs():
+    # classify_kospi_state does KospiRegimeState(state_str); if compute_trend_state ever renamed a
+    # state string this map would raise ValueError. Pin the three canonical strings both directions.
+    assert {s.value for s in KospiRegimeState} == {"bull", "sideways", "bear"}
+    # every state compute_trend_state can emit must be a valid KospiRegimeState value
+    up = compute_trend_state(_bars([1000.0 + i for i in range(300)]))
+    down = compute_trend_state(_bars([2000.0 - i * 2 for i in range(300)]))
+    flat = compute_trend_state(_bars([1000.0] * 300))
+    for result in (up, down, flat):
+        assert result is not None
+        KospiRegimeState(result[0])  # exact map, no ValueError
 
 
 # --------------------------------------------------------------------------- #
-# classify_kospi_state — end-to-end on engineered close series
+# classify_kospi_state — three confirmed states over engineered OHLC series
 # --------------------------------------------------------------------------- #
 
-# window 20 + lookback 20 → series need >= window+lookback = 40 bars for a non-None state.
-_BULL_DWELL2 = KospiRegimeStateParams(window=20, dwell_days=2)  # lookback_days defaults 20
+def test_classify_bull_strong_uptrend():
+    assert classify_kospi_state(_bars([1000.0 + i for i in range(300)])) is BULL
 
 
-def test_classify_none_too_few_bars():
-    assert classify_kospi_state([100.0] * 20, _BULL_DWELL2) is None  # < window+lookback = 40
+def test_classify_bear_strong_downtrend():
+    assert classify_kospi_state(_bars([2000.0 - i * 2 for i in range(300)])) is BEAR
 
 
-def test_classify_lookback_floor_none_then_state():
-    # measurement-integrity (Codex/deep-review MAJOR): below the full lookback the label is honest-None
-    # so it can't be payload-length-dependent. window+lookback-1 = 39 bars → None; 40 → confirmed.
-    rising = [100.0 + i * 2 for i in range(60)]
-    assert classify_kospi_state(rising[:39], _BULL_DWELL2) is None
-    assert classify_kospi_state(rising[:40], _BULL_DWELL2) is BULL
-
-
-def test_classify_steady_bull():
-    assert classify_kospi_state([100.0 + i * 2 for i in range(45)], _BULL_DWELL2) is BULL
-
-
-def test_classify_steady_bear():
-    assert classify_kospi_state([300.0 - i * 2 for i in range(45)], _BULL_DWELL2) is BEAR
-
-
-def test_classify_flat_sideways():
-    assert classify_kospi_state([100.0] * 45, _BULL_DWELL2) is SIDE
-
-
-def test_classify_dwell_rejects_single_day_dip():
-    # rising bars (BULL) + a single sharp down bar today: the most-recent 2-run is still the prior
-    # BULL pair → BULL (one differing day forms no run).
-    closes = [100.0 + i * 2 for i in range(44)] + [100.0]  # last bar crashes back
-    assert classify_kospi_state(closes, _BULL_DWELL2) is BULL
-
-
-def test_classify_deterministic_under_sufficient_payload():
-    # Codex MAJOR fix: any payload with enough bars (>= window+lookback) gives the SAME label — only
-    # the last lookback_days classifiable days matter, no oldest-day seed dependence. 45 vs 60 bars.
-    rising = [100.0 + i * 2 for i in range(60)]
-    assert classify_kospi_state(rising[:45], _BULL_DWELL2) is BULL
-    assert classify_kospi_state(rising, _BULL_DWELL2) is BULL
-
-
-def test_classify_old_history_outside_lookback_does_not_change_label():
-    # The fixed lookback excludes older history: prepending a long BEAR (falling) prefix to a recent
-    # BULL (rising) tail does NOT change the BULL label — only the last lookback_days matter. This is
-    # the determinism guarantee that kills the payload-length / seed dependence (Codex MAJOR).
-    recent_bull = [100.0 + i * 2 for i in range(45)]          # rising → BULL
-    old_bear = [400.0 - i * 2 for i in range(30)]             # an older falling prefix
-    assert classify_kospi_state(recent_bull, _BULL_DWELL2) is BULL
-    assert classify_kospi_state([*old_bear, *recent_bull], _BULL_DWELL2) is BULL  # unchanged
-
-
-def test_classify_look_ahead_a_future_bar_cannot_alter_a_past_days_raw_state():
-    # look-ahead: the raw state AS OF day k uses only closes[:k]. A wildly different FUTURE bar
-    # appended after day k does not change day k's raw classification (the causal scan's building
-    # block). _raw_state(closes[:k]) is independent of closes[k:] by construction.
-    base = [100.0 + i for i in range(25)]
-    raw_at_25 = _raw_state(base, _BULL_DWELL2)
-    _ = _raw_state([*base, 1e9, 0.01], _BULL_DWELL2)  # different day; must not crash
-    assert _raw_state(base, _BULL_DWELL2) is raw_at_25  # same prefix → same raw, regardless of future
-
-
-def test_classify_non_finite_close_none():
-    closes = [100.0 + i for i in range(44)] + [float("nan")]
-    assert classify_kospi_state(closes, _BULL_DWELL2) is None
-
-
-def test_state_params_default_bull_threshold():
-    # BULL threshold default = 1.0% 20-day index return (the V2 "bull" basis). The regime gate was
-    # removed (2026-06-15); this label threshold is now self-contained in KospiRegimeStateParams.
-    assert KospiRegimeStateParams().bull_return_pct == 1.0
-
-
-def test_classify_invalid_window_raises():
-    with pytest.raises(ValueError):
-        classify_kospi_state([100.0] * 25, KospiRegimeStateParams(window=0))
+def test_classify_sideways_flat_low_adx():
+    # flat series → vote 0 ∧ ADX≈0 (<20) → SIDEWAYS (a rangebound market defaults to SIDEWAYS
+    # instead of whipsawing bull/bear — the ADX gate is the point of the canonical classifier).
+    assert classify_kospi_state(_bars([1000.0] * 300)) is SIDE
 
 
 # --------------------------------------------------------------------------- #
-# KospiRegimeStateParams validation (deep-review: no-validation → boot fail-loud)
+# honest-None: below the 264-bar canonical floor, or any corrupt OHLC bar
 # --------------------------------------------------------------------------- #
 
-@pytest.mark.parametrize("kw", [
-    {"window": 0}, {"dwell_days": 0},
-    {"lookback_days": 1, "dwell_days": 2},              # lookback < dwell → no run can fit
-    {"bull_return_pct": -1.0, "bear_return_pct": 1.0},  # inverted dead-zone
-    {"bull_return_pct": 1.0, "bear_return_pct": 1.0},   # empty dead-zone (bear == bull)
-    {"bull_return_pct": float("inf")}, {"bear_return_pct": float("nan")},  # non-finite thresholds
-])
-def test_state_params_invalid_raises_at_construction(kw):
-    with pytest.raises(ValueError):
-        KospiRegimeStateParams(**kw)
+def test_classify_none_below_canonical_floor():
+    # 263 bars (< _MIN_TREND_BARS 264) → honest-None; 264 → a real label (floor is exact).
+    rising = [1000.0 + i for i in range(_MIN_TREND_BARS + 5)]
+    assert classify_kospi_state(_bars(rising[: _MIN_TREND_BARS - 1])) is None
+    assert classify_kospi_state(_bars(rising[:_MIN_TREND_BARS])) is not None
+
+
+def test_classify_none_on_non_finite_bar():
+    bars = _bars([1000.0 + i for i in range(300)])
+    bars[150] = DailyBar(date="x", open=float("nan"), high=1.0, low=1.0, close=1.0, volume=1.0)
+    assert classify_kospi_state(bars) is None
+
+
+def test_classify_none_on_incoherent_high_low():
+    # high < low → corrupt OHLC → honest-None (never silently classified as sideways).
+    bars = _bars([1000.0 + i for i in range(300)])
+    bars[10] = DailyBar(date="y", open=100.0, high=50.0, low=200.0, close=100.0, volume=1.0)
+    assert classify_kospi_state(bars) is None
+
+
+def test_classify_none_empty():
+    assert classify_kospi_state([]) is None
+
+
+# --------------------------------------------------------------------------- #
+# look-ahead: the canonical classifier reads only trailing fixed windows from bars[-1]
+# --------------------------------------------------------------------------- #
+
+def test_classify_deterministic_extra_leading_history_does_not_change_label():
+    # compute_trend_state anchors every window at bars[-1] (SMA200 = closes[-200:], etc.), so
+    # prepending older bars cannot change the label — deterministic regardless of payload length.
+    recent = [1000.0 + i for i in range(300)]
+    older = [500.0 + i * 0.1 for i in range(120)]  # arbitrary older prefix
+    assert classify_kospi_state(_bars(recent)) is BULL
+    assert classify_kospi_state(_bars([*older, *recent])) is BULL
+
+
+# --------------------------------------------------------------------------- #
+# SCENARIO DIFF TABLE — new canonical vs old ma20 verdict (동등성 주장 금지)
+# --------------------------------------------------------------------------- #
+# The old label (removed) was: price>ma20 ∧ 20d_return>+1% → bull; price<ma20 ∧ 20d<-1% → bear;
+# else sideways. Replicated inline as a REFERENCE ORACLE (not imported — the code is gone) purely
+# to document where the canonical classifier deliberately differs. The divergence rows are the
+# intended upgrade: the old ma20 window whipsaws on a short recent move, while the canonical
+# classifier holds SIDEWAYS until the FULL 264-bar trend structure (SMA200/ADX/vote) confirms.
+
+def _old_ma20_verdict(closes, window=20, bull=1.0, bear=-1.0):
+    """The REMOVED ma20 classifier's raw single-pass verdict — reference oracle for the diff table."""
+    if len(closes) < window + 1:
+        return None
+    ma = sum(closes[-window:]) / window
+    price = closes[-1]
+    ret = round((price / closes[-(window + 1)] - 1.0) * 100.0, 2)
+    if price > ma and ret > bull:
+        return "bull"
+    if price < ma and ret < bear:
+        return "bear"
+    return "sideways"
+
+
+def _canonical_verdict(closes):
+    state = classify_kospi_state(_bars(closes))
+    return state.value if state is not None else None
+
+
+# Representative scenarios (each ≥ 264 bars). expected = (old ma20 verdict, canonical verdict).
+_DOWNTREND_THEN_POP = (
+    [2000.0 - i * 3 for i in range(270)]
+    + [(2000.0 - 270 * 3) + j * 6 for j in range(30)]  # sharp 30-bar rally off the lows
+)
+_UPTREND_THEN_DUMP = (
+    [1000.0 + i * 3 for i in range(270)]
+    + [(1000.0 + 270 * 3) - j * 6 for j in range(30)]  # sharp 30-bar dump off the highs
+)
+
+_SCENARIOS = [
+    # name,                closes,                             old,        canonical,  diverges
+    ("strong_uptrend",     [1000.0 + i for i in range(300)],   "bull",     "bull",     False),
+    ("strong_downtrend",   [2000.0 - i * 2 for i in range(300)], "bear",   "bear",     False),
+    ("flat_rangebound",    [1000.0] * 300,                     "sideways", "sideways", False),
+    ("downtrend_then_pop", _DOWNTREND_THEN_POP,                "bull",     "sideways", True),
+    ("uptrend_then_dump",  _UPTREND_THEN_DUMP,                 "bear",     "sideways", True),
+]
+
+
+@pytest.mark.parametrize("name,closes,old,canonical,diverges", _SCENARIOS)
+def test_scenario_diff_table(name, closes, old, canonical, diverges):
+    assert _old_ma20_verdict(closes) == old, f"{name}: old ma20 oracle changed"
+    assert _canonical_verdict(closes) == canonical, f"{name}: canonical verdict changed"
+    assert (old != canonical) is diverges, f"{name}: divergence flag mismatch"
+
+
+def test_scenario_table_has_documented_divergence():
+    # guard the DIFF is real: at least one representative scenario must diverge (else the "canonical
+    # ≠ ma20 by design" claim is untested). The divergence rows are the conviction-damping behavior
+    # change reported in result.md.
+    assert any(diverges for *_, diverges in _SCENARIOS)

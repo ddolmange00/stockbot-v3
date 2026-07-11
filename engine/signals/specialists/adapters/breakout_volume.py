@@ -54,7 +54,7 @@ def oversold_reversal_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels=key_levels,
         activation_conditions=["level_respect"],
         risk_flags=[],
-        allowed_playbooks=["SWING_PULLBACK_BUY"],
+        allowed_playbooks=[],  # SL1b: OVERSOLD_REVERSAL_DETECTED 태그가 랭커 매트릭스 재구성으로 부여
     )
 
 
@@ -82,7 +82,7 @@ def gapdown_reclaim_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels={},
         activation_conditions=["rvol_confirm"],
         risk_flags=[],
-        allowed_playbooks=["EVENT_GAP_FILL"],
+        allowed_playbooks=[],  # SL1b: GAPDOWN_RECLAIM_DETECTED 태그가 랭커 매트릭스 재구성으로 부여
     )
 
 
@@ -138,7 +138,7 @@ def momentum_breakout_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels=key_levels,
         activation_conditions=["level_respect", "rvol_confirm"],
         risk_flags=[],
-        allowed_playbooks=["SWING_BREAKOUT"],
+        allowed_playbooks=[],  # SL1b: MOMENTUM_52W_BREAKOUT_DETECTED 태그가 랭커 매트릭스 재구성으로 부여
     )
 
 
@@ -196,7 +196,7 @@ def bb_squeeze_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels=key_levels,
         activation_conditions=["level_respect", "rvol_confirm"],
         risk_flags=[],
-        allowed_playbooks=["SWING_BREAKOUT"],
+        allowed_playbooks=[],  # SL1b: BB_SQUEEZE_BREAKOUT_DETECTED 태그가 랭커 매트릭스 재구성으로 부여
     )
 
 
@@ -225,7 +225,7 @@ def ttm_squeeze_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels=key_levels,
         activation_conditions=["rvol_confirm"],
         risk_flags=[],
-        allowed_playbooks=["SWING_BREAKOUT"],
+        allowed_playbooks=[],  # SL1b: TTM_SQUEEZE_FIRE_DETECTED 태그가 랭커 매트릭스 재구성으로 부여
     )
 
 
@@ -256,7 +256,7 @@ def volume_money_surge_engine(classified: ClassifiedCandidate) -> SpecialistVote
         key_levels=key_levels,
         activation_conditions=["rvol_confirm"],
         risk_flags=[],
-        allowed_playbooks=["SWING_TREND_FOLLOW"],
+        allowed_playbooks=[],  # SL1b: VOLUME_MONEY_SURGE_DETECTED 태그가 랭커 매트릭스 재구성으로 부여
     )
 
 
@@ -299,7 +299,7 @@ def volume_dryup_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels=key_levels,
         activation_conditions=["level_respect"],
         risk_flags=[],
-        allowed_playbooks=["SWING_PULLBACK_BUY"],
+        allowed_playbooks=[],  # SL1b: VOLUME_DRYUP_PULLBACK_DETECTED 태그가 랭커 매트릭스 재구성으로 부여
     )
 
 
@@ -329,5 +329,5 @@ def pullback_52w_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels=key_levels,
         activation_conditions=["level_respect"],
         risk_flags=[],
-        allowed_playbooks=["SWING_PULLBACK_BUY"],
+        allowed_playbooks=[],  # SL1b: PULLBACK_52W_DETECTED 태그가 랭커 매트릭스 재구성으로 부여
     )

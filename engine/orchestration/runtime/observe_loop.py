@@ -689,7 +689,7 @@ def build_observe_runtime(
     kospi_regime_feed = (
         KospiRegimeFeed(quote_client or client) if enable_kospi_regime else None
     )
-    # 안 B(board별 레짐): KOSDAQ 지수 feed — 같은 KospiRegimeFeed 메커니즘(ma20/dwell)을 KOSDAQ index_iscd
+    # 안 B(board별 레짐): KOSDAQ 지수 feed — 같은 KospiRegimeFeed 메커니즘(canonical trend_state·S3-SL2)을 KOSDAQ index_iscd
     # 로 돌린 2번째 인스턴스. kospi regime 이 켜져 있고(enable_kospi_regime) KOSDAQ 지수코드가 확정 주입된
     # 경우에만 구성(미주입=None → board 라우팅 KOSPI 폴백·byte-identical). 추가 콜 = 지수 1개/거래일(day-cached).
     kosdaq_regime_feed = (

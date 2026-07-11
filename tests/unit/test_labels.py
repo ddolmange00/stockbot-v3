@@ -275,26 +275,33 @@ def _vote(votes: list[str], allowed_playbooks: list[str]) -> SpecialistVote:
 
 class TestRankerLabelWiring:
     def test_vote_only_candidate_fills_candidate_type_fallback(self):
-        # cohort/specialist 태그·playbook 없음 → scan_strategy=candidate_types[0]("INTRADAY_MOMENTUM"·
-        # _scored 고정), entry_strategy=None(playbook 없음).
+        # cohort/specialist grant 태그·playbook 없음 → scan_strategy=candidate_types[0]("INTRADAY_MOMENTUM"·
+        # _scored 고정). SL1b: 2차 라벨은 매트릭스가 candidate_type coarse 행으로도 resolve(종전 v0 는 None) —
+        # INTRADAY_MOMENTUM = 모멘텀 추격(BREAKOUT) → BREAKOUT_WAIT(scan-strategy 조건부·부여 0).
         [r] = rank([_scored("X", 70.0, [_vote(["STUB"], [])])])
         assert r.scan_strategy == "INTRADAY_MOMENTUM"
         assert r.scan_strategies == ("INTRADAY_MOMENTUM",)
-        assert r.entry_strategy is None
+        assert r.entry_strategy == EntryStrategyLabel.BREAKOUT_WAIT.value
+        assert r.allowed_playbooks == []  # candidate_type fallback 은 부여 0(reconstruction 전용)
 
     def test_cohort_candidate_primary_is_screener(self):
         [r] = rank([_scored("X", 70.0, [_vote(list(_SWING_QUALITY_6), [])])])
         assert r.scan_strategy == SCREENER_SWING_QUALITY
 
-    def test_allowed_playbook_fills_entry_strategy(self):
-        [r] = rank([_scored("X", 70.0, [_vote(["STUB"], ["SWING_BREAKOUT"])])])
+    def test_playbook_primary_fills_entry_strategy_from_tag(self):
+        # SL1b: 진입권한은 grant-trigger 태그 재구성(어댑터 stamp 폐기)으로 부여 → primary 스캔 전략이
+        # playbook(SWING_BREAKOUT)이면 매트릭스가 그 playbook 행의 2차 라벨(BREAKOUT_WAIT)을 resolve.
+        [r] = rank([_scored("X", 70.0, [_vote(["MOMENTUM_52W_BREAKOUT_DETECTED"], [])])])
+        assert r.allowed_playbooks == ["SWING_BREAKOUT"]  # 태그 재구성 부여(byte-identical)
+        assert r.scan_strategy == "SWING_BREAKOUT"
         assert r.entry_strategy == EntryStrategyLabel.BREAKOUT_WAIT.value
 
     def test_labels_are_trade_inert_separate_from_votes(self):
         # 라벨은 별도 필드(표시·매트릭스 키 전용) — 점수/votes 채널을 오염시키지 않는다.
         [r] = rank([_scored("X", 70.0, [_vote(list(_SWING_QUALITY_6), ["SWING_BREAKOUT"])])])
-        # 2차 라벨은 vote 태그가 아니므로 engine_votes 로 새지 않는다.
-        assert r.entry_strategy == EntryStrategyLabel.BREAKOUT_WAIT.value
+        # SL1b: primary 스캔 전략 = SCREENER_SWING_QUALITY(cohort 우선) → 매트릭스가 그 행의 2차 라벨
+        # SUPPORT_WAIT 을 resolve(scan-strategy 조건부·종전 v0 는 allowed_playbooks[0] 기반이라 BREAKOUT_WAIT).
+        assert r.entry_strategy == EntryStrategyLabel.SUPPORT_WAIT.value
         assert r.entry_strategy not in r.engine_votes
         # cohort 태그(=1차 라벨)는 측정축이라 votes 에도 독립적으로 존재(이중 목적: 측정 + provenance).
         assert r.scan_strategy == SCREENER_SWING_QUALITY

@@ -77,8 +77,11 @@ class EngineRole(StrEnum):
 class EngineSpec:
     """Declarative metadata for one engine. ``name`` MUST equal the specialist_runner._ENGINES key.
 
-    ``pattern`` = the chart/signal it detects (Korean). ``emits_playbooks`` = entry playbooks it
-    stamps when DETECTED (empty for CONTEXT/COHORT — they never claim an entry).
+    ``pattern`` = the chart/signal it detects (Korean). ``emits_playbooks`` = the DECLARED entry
+    playbooks this engine's DETECTED tag grants (empty for CONTEXT/COHORT — they never claim an entry).
+    SL1b(2026-07-11): the adapter NO LONGER stamps ``allowed_playbooks`` directly — the ranker
+    reconstructs the grant from the carried DETECTED tag via the scan→entry matrix (grant SSOT). This
+    field stays the declarative authority surface (firewall pin · ENTRY_SETUP⟺emits_playbooks guard).
     """
 
     name: str

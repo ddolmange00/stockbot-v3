@@ -59,8 +59,9 @@ def _breakout_vote(
     resistance: float, support: float, pattern_target: float | None = None,
 ) -> SpecialistVote:
     """Shared mapping for breakout-class chart patterns: DETECTED (confirmed break) or NEAR (forming,
-    watcher tracks the break) both surface the levels + SWING_BREAKOUT playbook (level_respect +
-    rvol_confirm); neither → EVALUATED_FALSE. family_scores empty.
+    watcher tracks the break) both surface the levels + the DETECTED/NEAR_BREAKOUT tag (which grants
+    SWING_BREAKOUT via the ranker's matrix reconstruction — SL1b, adapters no longer stamp playbooks)
+    + activation (level_respect + rvol_confirm); neither → EVALUATED_FALSE. family_scores empty.
 
     ``pattern_target`` (L-4, optional) = measured-move 1차 목표가(돌파점+패턴폭). finite>0 이면
     **네임스페이스 키** ``pattern_target`` 로 방출(plain S/R 무접촉·검수 F1) — DETECTED/NEAR 둘 다
@@ -85,7 +86,7 @@ def _breakout_vote(
         key_levels=key_levels,
         activation_conditions=["level_respect", "rvol_confirm"],
         risk_flags=[],
-        allowed_playbooks=["SWING_BREAKOUT"],
+        allowed_playbooks=[],  # SL1b: 진입권한은 랭커가 태그 재구성→매트릭스 grant 로 부여(어댑터 stamp 폐기)
     )
 
 

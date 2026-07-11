@@ -3,7 +3,7 @@
 자료조사 SSOT = flow/03/research/market_regime_substate.md. 역할 경계: 이 모듈은 시장
 국면을 *분류*만 한다 — composite_regime 가중 배선은 prior-first로 진행(family={} 정합). completed daily
 bars only(look-ahead-safe — 미완료봉 미포함은 호출자 보장). 신규 pure 지표(SMA·Wilder ADX·Donchian) +
-trend 분류. dwell(2일 연속)·composite·board별 종합은 provider(slice ③); 이 함수는 단일 완료봉 raw state.
+trend 분류. composite·board별 종합은 provider 소관; 이 함수는 단일 완료봉 raw state. (구 dwell 개념은 S3-SL2에서 소멸)
 
 순수: stdlib(math)만. 상위 레이어 비의존(engine/shared/ 단방향). DailyBar(공통 입력 모델) 재사용.
 """

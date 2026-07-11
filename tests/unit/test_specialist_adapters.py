@@ -198,7 +198,7 @@ def test_vcp_detected_mapping(monkeypatch):
     assert "VCP_STATE_NEAR_PIVOT" in vote.votes
     assert "VCP_NEAR_PIVOT" in vote.votes
     assert vote.key_levels == {"resistance": 205.0, "support": 185.0}
-    assert vote.allowed_playbooks == ["SWING_BREAKOUT"]
+    assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert set(vote.activation_conditions) == {"level_respect", "rvol_confirm"}
     assert vote.family_scores == {}  # zero ranking influence
 
@@ -230,7 +230,7 @@ def test_oversold_detected_mapping(monkeypatch):
     vote = adapters.oversold_reversal_engine(_classified(_short_history()))
     assert vote.votes == ["OVERSOLD_REVERSAL_DETECTED"]
     assert vote.key_levels == {"support": 190.0}
-    assert vote.allowed_playbooks == ["SWING_PULLBACK_BUY"]
+    assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert vote.activation_conditions == ["level_respect"]
     assert vote.family_scores == {}
 
@@ -246,7 +246,7 @@ def test_oversold_connors_only_gets_cohort_stamp(monkeypatch):
     )
     vote = adapters.oversold_reversal_engine(_classified(_short_history()))
     assert vote.votes == ["OVERSOLD_REVERSAL_DETECTED", "OVERSOLD_CONNORS"]
-    assert vote.allowed_playbooks == ["SWING_PULLBACK_BUY"]
+    assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
 
 
 def test_oversold_classic_detection_has_no_stamp(monkeypatch):
@@ -268,7 +268,7 @@ def test_gapdown_detected_mapping(monkeypatch):
     vote = adapters.gapdown_reclaim_engine(_classified(_short_history()))
     assert vote.votes == ["GAPDOWN_RECLAIM_DETECTED"]
     assert vote.key_levels == {}  # detector exposes no clean support/resistance — honest omit
-    assert vote.allowed_playbooks == ["EVENT_GAP_FILL"]
+    assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert vote.activation_conditions == ["rvol_confirm"]
     assert vote.family_scores == {}
 
@@ -297,7 +297,7 @@ def test_bb_squeeze_detected_mapping(monkeypatch):
     vote = adapters.bb_squeeze_engine(_classified(_short_history()))
     assert vote.votes == ["BB_SQUEEZE_BREAKOUT_DETECTED"]
     assert vote.key_levels == {"resistance": 205.0}  # yesterday's upper band = breakout ref
-    assert vote.allowed_playbooks == ["SWING_BREAKOUT"]
+    assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert vote.activation_conditions == ["level_respect", "rvol_confirm"]
     assert vote.family_scores == {}
 
@@ -323,7 +323,7 @@ def test_ttm_squeeze_detected_mapping(monkeypatch):
     vote = adapters.ttm_squeeze_engine(_classified(_short_history()))
     assert vote.votes == ["TTM_SQUEEZE_FIRE_DETECTED"]
     assert vote.key_levels == {"support": 198.0}  # BB midline price sits above
-    assert vote.allowed_playbooks == ["SWING_BREAKOUT"]
+    assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert vote.activation_conditions == ["rvol_confirm"]
     assert vote.family_scores == {}
 
@@ -383,7 +383,7 @@ def test_volume_surge_detected_mapping(monkeypatch):
     vote = adapters.volume_money_surge_engine(_classified(_short_history()))
     assert vote.votes == ["VOLUME_MONEY_SURGE_DETECTED"]
     assert vote.key_levels == {"support": 49_500.0}  # surge-bar low (watcher trigger ref)
-    assert vote.allowed_playbooks == ["SWING_TREND_FOLLOW"]
+    assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert vote.activation_conditions == ["rvol_confirm"]
     assert vote.family_scores == {}
 
@@ -410,7 +410,7 @@ def test_pullback_detected_mapping(monkeypatch):
     vote = adapters.pullback_52w_engine(_classified(_short_history()))
     assert vote.votes == ["PULLBACK_52W_DETECTED"]
     assert vote.key_levels == {"resistance": 205.0, "support": 178.0}
-    assert vote.allowed_playbooks == ["SWING_PULLBACK_BUY"]
+    assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert vote.activation_conditions == ["level_respect"]  # mean-reversion: no rvol_confirm
     assert vote.family_scores == {}
 
@@ -495,7 +495,7 @@ def _clean_vcp() -> tuple[DailyBar, ...]:
 def test_real_clean_vcp_detected_end_to_end():
     vote = adapters.vcp_engine(_classified(_clean_vcp()))
     assert "VCP_DETECTED" in vote.votes
-    assert vote.allowed_playbooks == ["SWING_BREAKOUT"]
+    assert vote.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert "resistance" in vote.key_levels and vote.key_levels["resistance"] > 0
     assert vote.family_scores == {}
 

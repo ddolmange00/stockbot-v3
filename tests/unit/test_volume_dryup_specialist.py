@@ -239,7 +239,7 @@ def test_adapter_detected_emits_tag_and_support():
     assert "VOLUME_DRYUP_PULLBACK_DETECTED" in v.votes
     assert v.family_scores == {}                      # soft tag: 랭킹 무영향
     assert "support" in v.key_levels                  # MA20 support (실측)
-    assert v.allowed_playbooks == ["SWING_PULLBACK_BUY"]
+    assert v.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert v.activation_conditions == ["level_respect"]
 
 
@@ -267,7 +267,7 @@ def test_adapter_qs_path_emits_detected_and_stamp():
     v = volume_dryup_engine(_classified(tuple(_qs_bars())))
     assert "VOLUME_DRYUP_PULLBACK_DETECTED" in v.votes
     assert "QS_PULLBACK" in v.votes
-    assert v.allowed_playbooks == ["SWING_PULLBACK_BUY"]
+    assert v.allowed_playbooks == []  # SL1b: 어댑터 stamp 폐기 — 부여는 DETECTED 태그→랭커 매트릭스
     assert v.activation_conditions == ["level_respect"]
     assert v.family_scores == {}
     assert v.key_levels["support"] == 100.0     # up-leg swing low (MA20 is above price here)

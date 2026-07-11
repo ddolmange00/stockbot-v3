@@ -22,7 +22,9 @@ from trade.levels.producers.level_confluence import compute_level_confluence
 from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from trade.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from trade.shared.utils.logging import get_logger
-from trade.strategy.labels import derive_entry_strategy_v0, derive_scan_strategy
+from trade.strategy.labels import derive_scan_strategy
+from trade.strategy.matrix import granted_playbooks as matrix_granted_playbooks
+from trade.strategy.matrix import resolve_entry_strategy
 
 from engine.ranking.activation_policy import merge_activation_conditions
 from engine.ranking.factor_normalize import combine_profile, normalize_batch
@@ -33,7 +35,10 @@ from engine.ranking.quality_reversal_cohort import (
 )
 from engine.ranking.screeners import compute_screener_cohorts
 from engine.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
-from engine.shared.contracts.strategy_catalog import derive_ranker_granted_playbooks
+from engine.shared.contracts.strategy_catalog import (
+    derive_grant_trigger_map,
+    derive_ranker_granted_playbooks,
+)
 from engine.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
@@ -164,6 +169,20 @@ _PATTERN_TARGET_MIN_KEYS = frozenset({"pattern_target"})
 # 배선 ①(2026-07-07): 이 집합은 이제 strategy_catalog 의 producer=="ranker" 행에서 파생된다(전략 추가 =
 # 카탈로그 1행). 값은 파생 이전 리터럴 {"EVENT_CONTINUATION"} 과 byte-identical(test_strategy_catalog 박제).
 _RANKER_GRANTED_PLAYBOOKS: frozenset[str] = derive_ranker_granted_playbooks()
+# ── SL1b(2026-07-11): 어댑터 하드코딩 stamp 폐기 → 진입권한 부여는 랭커 단일 지점(매트릭스 lookup) ──
+# engine-producer playbook 은 어댑터가 stamp 하던 것을 폐기하고, 후보가 실은 grant-trigger 태그(어댑터가
+# DETECTED 시 emit 하는 그 태그)에서 **재구성**해 부여한다. 어댑터는 태그와 playbook 을 같은 브랜치에서 동시
+# emit 했으므로 "태그 존재 ⟺ 부여"가 byte-faithful(trade.shared.contracts.grant_reconstruction 동형 규율·
+# per-tag test_grant_reconstruction 박제). tag→playbook SSOT = strategy_catalog(derive_grant_trigger_map).
+# 재구성한 playbook 과 cross-vote grant 는 전부 matrix_granted_playbooks 로 라우팅(부여 유일 출구·grant SSOT).
+_GRANT_TRIGGER_MAP: dict[str, tuple[str, ...]] = derive_grant_trigger_map()
+
+
+def _reconstruct_vote_grants(vote_tags: list[str]) -> list[str]:
+    """이 vote 가 emit 한 grant-trigger 태그가 부여하는 engine-producer playbook 목록(결정론·태그 순서 무관).
+    어댑터 stamp 폐기 승계 — vote.allowed_playbooks(리터럴) 대신 vote.votes 태그에서 부여를 재구성한다."""
+    tags = set(vote_tags)
+    return [pb for pb, tt in _GRANT_TRIGGER_MAP.items() if any(t in tags for t in tt)]
 # 형상 태그(breakout_volume.gap_up_continuation_engine — 감지 시에만 emit) · 부정공시 hard-block 플래그
 # (candidate_schema.RISK_FLAGS · enrich/fundamentals). 문자열은 1차 출처에서 확정(원칙 A).
 _TAG_GAP_UP_CONTINUATION = "GAP_UP_CONTINUATION_DETECTED"
@@ -235,7 +254,10 @@ def _grant_ranker_playbook(allowed_playbooks: list[str], playbook: str) -> None:
             f"ranker-granted playbook {playbook!r} not in _RANKER_GRANTED_PLAYBOOKS "
             f"{sorted(_RANKER_GRANTED_PLAYBOOKS)} — edit the pin in the same commit"
         )
-    allowed_playbooks.append(playbook)
+    # SL1b: 부여는 매트릭스 grant SSOT 로 라우팅(cross-vote 랭커 행 = identity). firewall 핀 통과 후에만.
+    for g in matrix_granted_playbooks(playbook):
+        if g not in allowed_playbooks:
+            allowed_playbooks.append(g)
     _sort_allowed_playbooks(allowed_playbooks)
 
 
@@ -432,9 +454,11 @@ def _merge_specialist_votes(
 ) -> tuple[list[str], dict[str, float], dict[str, dict[str, float]], list[str], list[str], list[str]]:
     """specialist vote 합집합 병합 + playbook 결정론 정렬 (flow/04 분해 책임3·4, 로직 변경 0).
 
-    각 specialist vote의 votes/key_levels(보수 병합)/playbook_levels(thesis 짝)/activation/risk/
-    allowed_playbooks 를 dedup-append 순서 보존으로 합친다. allowed_playbooks 는 PLAYBOOK_ORDER
-    canonical 순(vote 순서 무관 동일 출력).
+    각 specialist vote의 votes/key_levels(보수 병합)/playbook_levels(thesis 짝)/activation/risk 를
+    dedup-append 순서 보존으로 합친다. **진입권한(allowed_playbooks)은 어댑터 stamp(폐기)가 아니라 vote 태그
+    재구성 → 매트릭스 grant 로 부여**(SL1b·부여 유일 지점). engine-producer playbook 만 여기서 부여하고
+    cross-vote grant(EVENT_CONTINUATION·VALUE_PULLBACK_BUY)는 _build_ranked 의 _tag_* 게이트가 담당한다.
+    allowed_playbooks 는 PLAYBOOK_ORDER canonical 순(vote 순서 무관 동일 출력).
     """
     votes: list[str] = []
     key_levels: dict[str, float] = {}
@@ -447,10 +471,16 @@ def _merge_specialist_votes(
         votes.extend(vote.votes)
         for k, v in vote.key_levels.items():
             _merge_level(key_levels, k, v)
+        # SL1b: 이 vote 가 부여하는 engine-producer playbook = vote 태그 재구성 → 매트릭스 grant(identity).
+        # 어댑터가 태그와 playbook 을 같은 브랜치에서 emit 했으므로 vote.allowed_playbooks 와 byte-identical.
+        vote_grants = [
+            g for p in _reconstruct_vote_grants(vote.votes)
+            for g in matrix_granted_playbooks(p)
+        ]
         if vote.key_levels:
-            # thesis 짝 보존(M1): 이 playbook을 emit한 vote의 레벨이 그 playbook의 진입 레벨.
-            # 같은 playbook을 둘 이상이 emit하면 위와 동일한 보수 병합(결정론).
-            for p in vote.allowed_playbooks:
+            # thesis 짝 보존(M1): 이 vote 가 부여한 playbook 의 진입 레벨 = 이 vote 의 레벨.
+            # 같은 playbook을 둘 이상이 부여하면 위와 동일한 보수 병합(결정론).
+            for p in vote_grants:
                 paired = playbook_levels.setdefault(p, {})
                 for k, v in vote.key_levels.items():
                     _merge_level(paired, k, v)
@@ -460,7 +490,7 @@ def _merge_specialist_votes(
         for f in vote.risk_flags:
             if f not in risk_flags:
                 risk_flags.append(f)
-        for p in vote.allowed_playbooks:
+        for p in vote_grants:
             if p not in allowed_playbooks:
                 allowed_playbooks.append(p)
 
@@ -561,11 +591,12 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
 
     # S3 SL1a(2026-07-11): 2단 전략 라벨 도출(1차 스캔 전략 provenance + 2차 진입 대기 상태). 전
     # cohort-tagger·screener extend 뒤에 실행 → 통합 votes 최종본을 읽는다(SCREENER_* cohort 우선순위 정확).
-    # trade-inert(표시·매트릭스 키 전용·랭킹 점수/정렬 무영향, 원칙 G). entry 는 v0 근사(SL1b 매트릭스 교체).
+    # trade-inert(표시·매트릭스 키 전용·랭킹 점수/정렬 무영향, 원칙 G). SL1b: 2차 라벨은 primary 스캔
+    # 전략으로 스캔→진입 정합 매트릭스를 lookup(scan-strategy 조건부·D3-2 — 일률 적용 폐기).
     scan_strategy, scan_strategies = derive_scan_strategy(
         votes, candidate.classified.candidate_types
     )
-    entry_strategy = derive_entry_strategy_v0(allowed_playbooks)
+    entry_strategy = resolve_entry_strategy(scan_strategy)
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(책임8). 패턴 미검출 candidate도
     # candidate_type에 맞는 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장.

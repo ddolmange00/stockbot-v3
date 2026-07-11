@@ -1,10 +1,15 @@
 """KOSPI market-regime feed over KIS index daily bars (slice 2 — kospi_trend_ok data).
 
 Fetches the KOSPI index daily chart (inquire-daily-indexchartprice / FHKUP03500100) once per
-KR trading date, drops today's partial bar, and computes the KospiRegime (price / ma20 /
-20-day return). The kospi_trend_ok activation GATE was permanently removed 2026-06-15 (regime is
-a cohort label, not a gate — see kospi_regime.py); this feed survives to derive the regime numbers
-and the KospiRegimeState cohort LABEL only. Nothing here blocks an entry.
+KR trading date, drops today's partial bar, and computes the KospiRegime NUMBERS (price / ma20 /
+20-day return / realized vol) plus the canonical KospiRegimeState cohort LABEL. The
+kospi_trend_ok activation GATE was permanently removed 2026-06-15 (regime is a cohort label +
+conviction sizing-context input, not a gate — see kospi_regime.py). Nothing here blocks an entry.
+
+The LABEL is the canonical 5-factor+ADX trend classifier (classify_kospi_state → compute_trend_state,
+D3-4), which needs the FULL ~264-bar trend history — so this feed requests ~420 calendar days of
+index bars (vs the 21 the NUMBERS need). Below the 264-bar warmup floor the LABEL is honest-None
+while the NUMBERS still come through.
 
 Mirrors KisIndicatorFeed's discipline:
   * once-per-trading-date cache (one index fetch per day, not per tick / per candidate),
@@ -26,7 +31,6 @@ from datetime import datetime, timedelta
 from trade.observe.market_context.kis_index_records import parse_index_daily_bars
 from trade.observe.market_context.kospi_regime import (
     KospiRegime,
-    KospiRegimeStateParams,
     classify_kospi_state,
     compute_kospi_regime,
 )
@@ -44,7 +48,14 @@ _KOSPI_ISCD = "0001"          # KOSPI composite index (FID_INPUT_ISCD) — 2026-
 # 구성되며(observe/order main 이 env KOSDAQ_INDEX_ISCD 를 주입할 때만), 미주입/미확정이면 feed=None →
 # board 라우팅이 KOSPI 로 폴백 = 현 거동 byte-identical(추정 코드로 라이브 조회하지 않음, 원칙 A).
 _KOSDAQ_ISCD_PRIOR = "1001"   # 미확인 prior — env KOSDAQ_INDEX_ISCD 로 오버라이드/확정
-_FETCH_CALENDAR_DAYS = 80     # ~55 trading days >> the 21 needed; covers holidays/weekends
+# The canonical LABEL classifier needs >= 264 completed trading bars (SMA200 + 63-bar return +
+# 20-bar SMA200 slope anchor). 264 trading days ≈ 264 * 7/5 ≈ 370 cal days; +holiday clusters +
+# the dropped partial → 420 cal days (~290 trading bars) gives comfortable margin.
+# ⚠️ PROBE-GATED (no KIS creds in this worktree, 원칙 A): if the KIS index-chart endpoint caps rows
+# per call (some KIS daily endpoints return ~100), fewer than 264 bars arrive and the LABEL stays
+# honest-None (regime damping inert) while the NUMBERS still compute — a live probe of the returned
+# row count must confirm >= 264 before relying on the canonical LABEL in production.
+_FETCH_CALENDAR_DAYS = 420    # target >= 264 completed trading bars for the canonical trend LABEL
 _MA_WINDOW = 20
 _RETRY_COOLDOWN_S = 60.0      # failed-fetch retry cadence (bounded KIS load, not per-tick)
 _RETRY_COOLDOWN_MAX_S = 600.0  # exponential-backoff ceiling (deep-review MAJOR: a timeout-mode
@@ -78,7 +89,6 @@ class KospiRegimeFeed:
         alert: Callable[[str], None] | None = None,
         calendar: object | None = None,  # KrTradingCalendar duck-type (B-1-6①); None = 11일 근사만
         max_missed_open_days: int = 1,
-        state_params: KospiRegimeStateParams | None = None,  # P5-1 3-state 라벨 파라미터
     ) -> None:
         self._client = client
         self._iscd = index_iscd
@@ -86,13 +96,9 @@ class KospiRegimeFeed:
         self._max_staleness = max_bar_staleness_days
         self._calendar = calendar
         self._max_missed_open = max_missed_open_days
-        # P5-1: the LABEL must use the SAME MA window as the regime NUMBERS (else BULL/BEAR could
-        # disagree with the price>ma20 numbers it refines — deep-review window-divergence). Force
-        # window=ma_window onto whatever state_params the caller gave (bull/bear/dwell stay theirs).
-        base_state = state_params or KospiRegimeStateParams()
-        self._state_params = replace(base_state, window=ma_window)
         self._retry_cooldown_s = retry_cooldown_s
         self._fail_alert_threshold = fail_alert_threshold
+        self._warned_insufficient_bars = False
         self._now_fn = now_fn
         self._alert = alert
         self._tr = client.config.tr_ids.index_chart
@@ -180,16 +186,24 @@ class KospiRegimeFeed:
         regime = compute_kospi_regime(closes, window=self._window)
         if regime is None:
             return None
-        # P5-1 (RG-M3): attach the 3-state hysteresis LABEL from the SAME close window
-        # (observability/cohort axis, NOT a gate). state None (short warmup) is fine — the regime
-        # NUMBERS still feed the cohort label. Defensive try (deep-review): the label is a
-        # non-essential overlay — a classify exception must NEVER drop the whole regime report,
-        # so degrade to state=None, never propagate.
+        # P5-1 (RG-M3): attach the canonical 3-state LABEL from the completed OHLC bars
+        # (observability/cohort axis + conviction sizing-context, NOT a gate). state None (short
+        # warmup < 264 bars, or a capped payload) is fine — the regime NUMBERS still come through.
+        # Defensive try (deep-review): the label is a non-essential overlay — a classify exception
+        # must NEVER drop the whole regime report, so degrade to state=None, never propagate.
         try:
-            state = classify_kospi_state(closes, self._state_params)
+            state = classify_kospi_state(completed)
         except Exception:  # label is best-effort; must never crash the regime/gate path
             logger.warning("kospi regime state classify failed — label omitted this tick")
             state = None
+        if state is None and len(completed) < 264 and not self._warned_insufficient_bars:
+            # S3-SL2 검수 S2-1: row-cap/불충분 이력으로 canonical label 이 영구 None(감쇠 inert)이면
+            # 침묵하지 않는다 — 1회성 경보(재기동 probe 게이트와 짝).
+            logger.warning(
+                "kospi regime label inert: only %d completed bars (<264 needed) — check KIS row cap",
+                len(completed),
+            )
+            self._warned_insufficient_bars = True
         return replace(regime, state=state)
 
     def _is_stale(self, last_completed_date: str, trading_date_yyyymmdd: str) -> bool:

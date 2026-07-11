@@ -1,27 +1,30 @@
-"""KOSPI market-regime computation (pure) — derives the BULL/SIDEWAYS/BEAR cohort LABEL.
+"""KOSPI market context — regime NUMBERS (ma20) + canonical BULL/SIDEWAYS/BEAR cohort LABEL.
 
-2026-06-15 섀도우 기본거래 전환: market regime is NOT a gate. The kospi_trend_ok / market_regime_ok
-activation conditions were permanently removed; this module survives only to derive the
-KospiRegimeState cohort label (cohort axis, RG-M3) for regime-stratified forward-edge
-measurement. Nothing here blocks an entry.
+Two distinct outputs, on purpose (2026-07-11 D3-4 — regime canonical single-source):
 
-V2 parity (engine/market_regime.py:417,419,426,428, line-confirmed 2026-06-03):
+  * NUMBERS (``compute_kospi_regime``) — the simple V2-parity ma20 / 20-day-return / realized-vol
+    of the index. These feed the report (kospi_price / kospi_ma20 / kospi_return_20d_pct) and the
+    vol-targeting multiplier (realized_vol_annual_pct). UNCHANGED.
+  * LABEL (``classify_kospi_state``) — the 3-state {BULL,SIDEWAYS,BEAR} regime that drives the
+    conviction regime multiplier (conviction.py: BREAKOUT damped in BEAR/SIDEWAYS). The label is now
+    delegated to the frozen, literature-standard classifier
+    :func:`trade.shared.quant.market_regime.compute_trend_state` (5-factor trend vote + Wilder ADX
+    gate). The legacy ma20 / 20d-return label (KospiRegimeStateParams + dwell hysteresis) is REMOVED —
+    a single canonical regime engine, no parallel classifier (도리 B).
 
-    price_now  = close[-1]                       # latest completed index close
-    ma20       = mean(close[-20:])               # 20-bar MA, INCLUDES latest
-    p20        = close[-21]                       # close 20 trading days ago
-    index_20d  = (price_now / p20 - 1) * 100      # 20-day index return, %
-    above_ma20 = price_now > ma20
+NOTE — the LABEL and the NUMBERS now use DIFFERENT math BY DESIGN. The old label agreed with
+"price>ma20" by construction; the canonical label is a richer trend/strength classification, so a
+day can be "above ma20" (positive numbers) yet SIDEWAYS (ADX<20, no confirmed trend) or vice-versa.
+This is the intended upgrade — not a bug — and shifts how often the conviction regime damping fires.
 
-``classify_kospi_state`` maps these to BULL (above_ma20 AND index_20d > bull threshold) /
-BEAR (symmetric opposite) / SIDEWAYS (between). The thresholds live in KospiRegimeStateParams.
+Neither output is a gate. The kospi_trend_ok / market_regime_ok activation gates were permanently
+removed 2026-06-15; this module survives only to derive the regime numbers and the cohort LABEL for
+regime-stratified forward-edge measurement + prior-first conviction sizing. Nothing here blocks entry.
 
-Honest-None: too-few bars (< window+1), or a non-finite / non-positive close anywhere in
-the window, yields None — the regime is "couldn't compute", never a fabricated neutral. A None
-regime simply leaves the label unstamped this pass (a measurement gap, never an entry block).
-
-Inputs are plain closes (Sequence[float], chronological oldest-first) so this stays free of
-any KIS/index-bar import — the feed extracts ``[b.close for b in bars]`` before calling.
+Honest-None: too-few bars, or a non-finite / non-positive / incoherent bar, yields None — the regime
+is "couldn't compute", never a fabricated neutral. A None LABEL simply leaves the state unstamped this
+pass (a measurement/sizing-context gap, never an entry block); the NUMBERS survive independently
+(they need only window+1 bars, the LABEL needs the full 264-bar trend history).
 """
 from __future__ import annotations
 
@@ -31,19 +34,22 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.quant.market_regime import compute_trend_state
+
 # V2 market_regime.py requires len(close) >= 25 because it also derives p60/index_60d.
-# kospi_trend_ok needs only ma20 (20 bars) and p20 (the 21st-from-last bar), so the honest
-# minimum is window + 1. Keeping it tight avoids discarding a usable regime early in a feed.
+# The regime NUMBERS need only ma20 (20 bars) and p20 (the 21st-from-last bar), so the honest
+# minimum is window + 1. Keeping it tight avoids discarding usable NUMBERS early in a feed.
 _DEFAULT_WINDOW = 20
 
 
 class KospiRegimeState(StrEnum):
-    """3-state market regime LABEL (P5-1 / RG-M3): a cohort axis for
-    measuring forward edge by market state — NOT a gate (the regime activation gate was removed
-    2026-06-15). Any state-specific behaviour change (exposure/sizing) is RG-G, wired prior-first.
+    """3-state market regime LABEL (P5-1 / RG-M3): a cohort axis for measuring forward edge by
+    market state + a conviction sizing-context input — NOT a gate (the regime activation gate was
+    removed 2026-06-15).
 
-    BULL = price>ma20 ∧ 20d return > bull threshold; BEAR is the symmetric opposite; SIDEWAYS is the
-    dead-zone between (mixed: above MA but weak return, or below MA but mild drop).
+    Canonical values equal the ``compute_trend_state`` output strings ("bull"/"sideways"/"bear"),
+    so the map from the classifier to this enum is exact (drift-guarded by tests).
     """
 
     BULL = "bull"
@@ -52,57 +58,19 @@ class KospiRegimeState(StrEnum):
 
 
 @dataclass(frozen=True)
-class KospiRegimeStateParams:
-    """3-state classification + dwell-hysteresis params. Defaults: BULL threshold = the
-    ActivationParams kospi_trend_min default (1.0) so BULL aligns with kospi_trend_ok; BEAR
-    symmetric (-1.0); dwell 2 trading days (a 1-day boundary blip never flips the state)."""
-
-    window: int = _DEFAULT_WINDOW
-    bull_return_pct: float = 1.0    # BULL: price>ma20 ∧ 20d return > this
-    bear_return_pct: float = -1.0   # BEAR: price<ma20 ∧ 20d return < this (dead-zone = [bear, bull])
-    dwell_days: int = 2             # a state must hold this many CONSECUTIVE days to confirm
-    # FIXED lookback for the confirmed-state scan (≈ 1 MA window = 1 regime timescale). The label =
-    # the most recent dwell-run within EXACTLY these last N classifiable days, so the result is
-    # DETERMINISTIC regardless of how many bars KIS returns (no oldest-day seed dependence — Codex
-    # MAJOR). Must fit inside the feed's ~34 classifiable days (80 cal-day fetch); 20 is comfortable.
-    lookback_days: int = _DEFAULT_WINDOW
-
-    def __post_init__(self) -> None:
-        if self.window < 1:
-            raise ValueError(f"window must be >= 1, got {self.window}")
-        if self.dwell_days < 1:
-            raise ValueError(f"dwell_days must be >= 1, got {self.dwell_days}")
-        if self.lookback_days < self.dwell_days:
-            raise ValueError(
-                f"lookback_days ({self.lookback_days}) must be >= dwell_days ({self.dwell_days}) "
-                f"— else no dwell-run can ever fit in the lookback"
-            )
-        if not (math.isfinite(self.bull_return_pct) and math.isfinite(self.bear_return_pct)):
-            raise ValueError(
-                f"return thresholds must be finite, got bull={self.bull_return_pct} "
-                f"bear={self.bear_return_pct}"
-            )
-        if not (self.bear_return_pct < self.bull_return_pct):
-            raise ValueError(
-                f"bear_return_pct ({self.bear_return_pct}) must be < bull_return_pct "
-                f"({self.bull_return_pct}) — else the SIDEWAYS dead-zone is empty/inverted"
-            )
-
-
-@dataclass(frozen=True)
 class KospiRegime:
     """Derived KOSPI regime numbers. All finite; the condition does the thresholding.
 
-    ``state`` is the optional 3-state hysteresis label (P5-1). ``compute_kospi_regime`` leaves it
-    None (single-day numbers can't carry dwell history); :class:`KospiRegimeFeed` populates it from
-    ``classify_kospi_state`` over the close window. Optional → back-compat with callers/tests that
-    build a regime from numbers alone.
+    ``state`` is the optional canonical 3-state LABEL (P5-1). ``compute_kospi_regime`` leaves it
+    None (single-pass numbers can't carry the 264-bar trend classification); :class:`KospiRegimeFeed`
+    populates it from ``classify_kospi_state`` over the completed OHLC bars. Optional → back-compat
+    with callers/tests that build a regime from numbers alone.
     """
 
     price: float            # latest completed index close
     ma20: float             # mean of the last `window` closes (includes latest)
     return_20d_pct: float   # (price / close_`window`_ago - 1) * 100
-    state: KospiRegimeState | None = None  # P5-1 3-state label (dwell-hysteresis); None = unclassified
+    state: KospiRegimeState | None = None  # P5-1 3-state LABEL (canonical trend); None = unclassified
     # P3(flow/13 S00): 같은 완료-종가 윈도우의 실현변동성(연율화 %·std(일수익률) x sqrt(252) x 100).
     # vol-targeting 소프트 배수 입력(Barroso-Santa-Clara prior — research 04 F2-1). None = 미산출(back-compat).
     realized_vol_annual_pct: float | None = None
@@ -115,7 +83,7 @@ class KospiRegime:
 def compute_kospi_regime(
     closes: Sequence[float], *, window: int = _DEFAULT_WINDOW
 ) -> KospiRegime | None:
-    """Chronological (oldest-first) index closes -> KospiRegime, or None if uncomputable.
+    """Chronological (oldest-first) index closes -> KospiRegime NUMBERS, or None if uncomputable.
 
     Requires at least ``window + 1`` bars: ``window`` for the MA and one more for the
     return's lookback anchor (close ``window`` trading days ago). Any non-finite or
@@ -162,77 +130,35 @@ def compute_kospi_regime(
     )
 
 
-def _raw_state(
-    closes_upto: Sequence[float], params: KospiRegimeStateParams
-) -> KospiRegimeState | None:
-    """One day's RAW (pre-hysteresis) 3-state, from closes ending that day (look-ahead-safe:
-    uses only closes_upto). None if the regime is uncomputable for that day."""
-    reg = compute_kospi_regime(closes_upto, window=params.window)
-    if reg is None:
-        return None
-    # Symmetric strict comparisons (price > ma20 for BULL, price < ma20 for BEAR), so price == ma20
-    # is the dead-zone (SIDEWAYS) on BOTH sides — never asymmetrically BEAR-eligible (Codex quant).
-    if reg.price > reg.ma20 and reg.return_20d_pct > params.bull_return_pct:
-        return KospiRegimeState.BULL
-    if reg.price < reg.ma20 and reg.return_20d_pct < params.bear_return_pct:
-        return KospiRegimeState.BEAR
-    return KospiRegimeState.SIDEWAYS
+def classify_kospi_state(bars: Sequence[DailyBar]) -> KospiRegimeState | None:
+    """Canonical 3-state market-regime LABEL from completed index daily OHLC bars.
 
+    Delegates to the frozen, literature-standard classifier
+    :func:`trade.shared.quant.market_regime.compute_trend_state` (5-factor trend vote + Wilder ADX
+    gate) — the D3-4 canonical single-source that REPLACES the legacy ma20/20d-return + dwell label.
+    The vote factors are SMA200 distance, SMA50/200 spread, SMA200 20-bar slope, 63-bar return and
+    60-bar Donchian position; ``|vote| >= 3`` with ``ADX14 >= 20`` confirms bull/bear, otherwise
+    sideways (a weak/rangebound market defaults to SIDEWAYS instead of whipsawing bull/bear).
 
-def classify_kospi_state(
-    closes: Sequence[float], params: KospiRegimeStateParams | None = None
-) -> KospiRegimeState | None:
-    """Dwell-hysteresis 3-state regime from chronological (oldest-first) index closes.
+    Requires >= 264 completed OHLC bars (SMA200 + 63-bar return + 20-bar SMA200 slope anchor). Fewer
+    bars, or any corrupt OHLC (non-finite / non-positive / high<low / close outside [low,high]),
+    yields None — an honest no-label, never a fabricated neutral. The regime NUMBERS
+    (``compute_kospi_regime``) need only window+1 bars and are unaffected by a None label.
 
-    The confirmed state is the MOST RECENT state that held ``dwell_days`` CONSECUTIVE trading days
-    within a FIXED ``lookback_days`` window — i.e. the last regime that "confirmed". A 1-day blip
-    never forms a run, so it's ignored; a state that holds dwell_days persists until a different
-    state confirms (standard dwell hysteresis), but bounded to the lookback so memory is finite.
+    Look-ahead-safe: the classifier reads only trailing fixed windows anchored at ``bars[-1]``, so
+    it is deterministic (independent of how many extra bars the caller supplies) and the caller
+    passes completed bars only (today's partial excluded). The returned state string equals the
+    KospiRegimeState values, so the enum map is exact.
 
-    Look-ahead-safe: each day's raw state uses only its own trailing closes (closes[:end], causal),
-    and the backward scan is over past days — today's label depends only on past closes.
-
-    DETERMINISTIC by construction (deep-review/Codex MAJOR — the earlier forward-fold seeded from the
-    OLDEST classifiable day, so when the raw sequence OSCILLATES with no run the seed persisted and
-    the result depended on HOW MANY bars KIS returned). Here the scan looks at EXACTLY the last
-    ``lookback_days`` classifiable days, so any payload with enough bars yields the SAME label
-    (the seed is gone). Short payloads (< window + lookback_days usable bars) → honest-None, never a
-    payload-dependent label; the regime NUMBERS (need only window+1) are unaffected and still feed
-    kospi_trend_ok. ``dwell_days == 1`` ⇒ no hysteresis: the confirmed state is simply today's raw.
-
-    None when bars are insufficient for a full lookback, OR no state held dwell_days within it (a
-    genuinely choppy/indeterminate market — honest "no confirmed regime", excluded from cohorts).
+    ``bars`` is any chronological (oldest-first) OHLCV sequence structurally matching
+    :class:`~trade.observe.market_data.daily_bar.DailyBar` — the feed passes ``IndexBar`` (identical
+    fields; an index level, not a share price), which compute_trend_state reads structurally.
     """
-    p = params or KospiRegimeStateParams()
-    n = len(closes)
-    if n < p.window + p.lookback_days:
-        return None  # not enough usable bars for a full, deterministic lookback
-
-    raw_seq: list[KospiRegimeState] = []
-    for end in range(n - p.lookback_days + 1, n + 1):  # EXACTLY the last lookback_days classifiable days
-        raw = _raw_state(closes[:end], p)
-        if raw is None:
-            return None  # a corrupt bar inside a window we already passed the count guard for
-        raw_seq.append(raw)
-    return _most_recent_dwell_run(raw_seq, p.dwell_days)
-
-
-def _most_recent_dwell_run(
-    raw_seq: Sequence[KospiRegimeState], dwell_days: int
-) -> KospiRegimeState | None:
-    """The state of the MOST RECENT run of ``dwell_days`` CONSECUTIVE identical raw states (scanning
-    backward from today). That run is the last regime to "confirm"; it equals the standard
-    dwell-debounced confirmed state, but read off a finite window so it never carries a stale seed.
-    None if no such run exists in ``raw_seq`` (oscillating/indeterminate) — honest no-confirmed-state.
-    ``dwell_days == 1`` ⇒ a 1-day "run" = today's raw (no hysteresis)."""
-    n = len(raw_seq)
-    if n < dwell_days:
+    result = compute_trend_state(bars)
+    if result is None:
         return None
-    for i in range(n - 1, dwell_days - 2, -1):  # latest window [i-dwell+1 .. i] that is all-identical
-        first = raw_seq[i - dwell_days + 1]
-        if all(raw_seq[j] == first for j in range(i - dwell_days + 1, i + 1)):
-            return first
-    return None
+    state_str, _metrics = result
+    return KospiRegimeState(state_str)
 
 
 def select_board_regime_state(
@@ -243,9 +169,10 @@ def select_board_regime_state(
 ) -> str | None:
     """후보의 소속 보드에 맞는 시장 레짐 상태 문자열을 고른다(안 B — board별 conviction 소프트 라우팅).
 
-    같은 알고리즘(ma20/dwell)을 KOSPI/KOSDAQ 두 지수로 각각 산출한 라벨 중 하나를 선택하는 **순수
-    선택자**(레짐 계산은 KospiRegimeFeed 두 인스턴스가 이미 수행). conviction 은 board 를 모르게 유지하고
-    (호출자 라우팅), 이 함수가 board→state 선택만 담당한다(이원화 0 — 같은 KospiRegimeFeed 메커니즘).
+    같은 알고리즘(canonical trend classifier)을 KOSPI/KOSDAQ 두 지수로 각각 산출한 라벨 중 하나를
+    선택하는 **순수 선택자**(레짐 계산은 KospiRegimeFeed 두 인스턴스가 이미 수행). conviction 은 board
+    를 모르게 유지하고(호출자 라우팅), 이 함수가 board→state 선택만 담당한다(이원화 0 — 같은
+    KospiRegimeFeed 메커니즘).
 
     - board == "KOSDAQ" AND kosdaq_state 존재 → kosdaq_state(그 종목 자기 보드 레짐).
     - 그 외(KOSPI · None · 미상 board · KOSDAQ 인데 kosdaq feed 미가용→None) → kospi_state 폴백

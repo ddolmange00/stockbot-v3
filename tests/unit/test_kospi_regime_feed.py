@@ -243,43 +243,76 @@ def test_feed_calendar_unavailable_falls_back_to_11d():
 
 
 # --------------------------------------------------------------------------- #
-# P5-1 (RG-M3): get_regime() carries the 3-state label
+# P5-1 (RG-M3): get_regime() carries the CANONICAL 3-state label (D3-4 — compute_trend_state)
 # --------------------------------------------------------------------------- #
+# The canonical LABEL needs >= 264 completed OHLC bars (SMA200 + 63-bar return + slope anchor);
+# below that the label is honest-None while the NUMBERS (window+1 bars) still come through.
 
-def _ascending(n: int):
-    """n ascending completed bars (newest-first) ending 20260602 (< td 20260603 → fresh). n >= 40
-    (window 20 + lookback 20) yields a confirmed state."""
+_CANON_MIN = 264  # compute_trend_state _MIN_TREND_BARS
+
+
+def _trend_bars(n: int, *, rising: bool):
+    """n completed OHLC bars (newest-first) ending 20260602 (< td 20260603 → fresh), monotonic in
+    time. rising=True → steady uptrend (bull); rising=False → steady downtrend (bear). Closes stay
+    well above 0 so low=close-10 is coherent."""
     from datetime import date, timedelta
     end = date(2026, 6, 2)
-    # i=0 → latest date / highest close → newest-first, ascending in time.
-    return [((end - timedelta(days=i)).strftime("%Y%m%d"), 200.0 - i) for i in range(n)]
+    pairs = []
+    for i in range(n):              # i=0 → newest date
+        d = (end - timedelta(days=i)).strftime("%Y%m%d")
+        t = n - 1 - i               # time index (0=oldest, n-1=newest)
+        close = 1000.0 + (t if rising else (n - 1 - t))  # rising up, falling down, min 1000
+        pairs.append((d, close))
+    return pairs                    # newest-first (as KIS returns)
 
 
 def test_feed_attaches_bull_state():
-    # 45 ascending completed bars (>= window+lookback) → BULL every classifiable day → confirmed BULL.
+    # 300 steadily-rising completed bars (>= 264) → canonical vote>=3 ∧ ADX>=20 → BULL.
     from trade.observe.market_context.kospi_regime import KospiRegimeState
-    feed = KospiRegimeFeed(_FakeClient(_payload(_ascending(45))), now_fn=_now)
+    feed = KospiRegimeFeed(_FakeClient(_payload(_trend_bars(300, rising=True))), now_fn=_now)
     reg = feed.get_regime()
     assert reg is not None
     assert reg.state is KospiRegimeState.BULL
 
 
+def test_feed_attaches_bear_state():
+    # 300 steadily-falling completed bars → canonical vote<=-3 ∧ ADX>=20 → BEAR.
+    from trade.observe.market_context.kospi_regime import KospiRegimeState
+    feed = KospiRegimeFeed(_FakeClient(_payload(_trend_bars(300, rising=False))), now_fn=_now)
+    reg = feed.get_regime()
+    assert reg is not None
+    assert reg.state is KospiRegimeState.BEAR
+
+
 def test_feed_short_warmup_state_none_numbers_present():
-    # measurement-integrity (deep-review): a SHORT payload (25 bars < window+lookback 40)
-    # → honest-None state, but the regime NUMBERS (need only window+1) still come through.
-    # The label is absent, never seed-polluted.
+    # measurement-integrity (deep-review): a SHORT payload (25 bars << 264 canonical floor)
+    # → honest-None state, but the regime NUMBERS (need only window+1=21) still come through.
     feed = KospiRegimeFeed(_FakeClient(_payload(_completed_25())), now_fn=_now)
     reg = feed.get_regime()
     assert reg is not None       # numbers present
-    assert reg.state is None     # label honest-None below the warmup floor
+    assert reg.state is None     # label honest-None below the 264-bar warmup floor
     assert reg.price == 124.0    # numbers intact
 
 
+def test_feed_just_below_canonical_floor_state_none_numbers_present():
+    # exactly 263 completed bars (< 264) → canonical label honest-None; numbers still computed.
+    feed = KospiRegimeFeed(
+        _FakeClient(_payload(_trend_bars(_CANON_MIN - 1, rising=True))), now_fn=_now
+    )
+    reg = feed.get_regime()
+    assert reg is not None
+    assert reg.state is None      # one bar short of the trend-history floor → no label
+    # 264 bars → label present (floor is exact)
+    feed_ok = KospiRegimeFeed(
+        _FakeClient(_payload(_trend_bars(_CANON_MIN, rising=True))), now_fn=_now
+    )
+    assert feed_ok.get_regime().state is not None
+
+
 def test_feed_today_partial_does_not_change_state():
-    # look-ahead at the feed boundary (Codex /codex-quant LOW): today's PARTIAL bar (20260603) is
-    # excluded from the state path just like the regime numbers — a wild intraday value must not
-    # alter the 3-state label. Same completed bars → same state.
-    completed = _ascending(45)  # enough warmup → a real BULL state to compare (not trivially None)
+    # look-ahead at the feed boundary: today's PARTIAL bar (20260603) is excluded from the state
+    # path just like the regime numbers — a wild intraday value must not alter the label.
+    completed = _trend_bars(300, rising=True)  # real BULL state to compare (not trivially None)
     feed_clean = KospiRegimeFeed(_FakeClient(_payload(completed)), now_fn=_now)
     feed_partial = KospiRegimeFeed(
         _FakeClient(_payload([("20260603", 999999.0), *completed])), now_fn=_now
@@ -289,17 +322,3 @@ def test_feed_today_partial_does_not_change_state():
     assert a is not None and b is not None
     assert a.state is not None and a.state is b.state  # today's partial excluded from state too
     assert b.price == a.price  # (and from the numbers)
-
-
-def test_feed_forces_state_window_to_ma_window():
-    # deep-review window-divergence: the LABEL must use the same MA window as the regime NUMBERS.
-    # A caller passing a divergent state_params.window is overridden to ma_window (bull/bear/dwell
-    # are kept), so BULL/BEAR can't disagree with the price>ma20 numbers they refine.
-    from trade.observe.market_context.kospi_regime import KospiRegimeStateParams
-    feed = KospiRegimeFeed(
-        _FakeClient(_payload(_ascending(45))), now_fn=_now,
-        ma_window=20, state_params=KospiRegimeStateParams(window=5, dwell_days=3),
-    )
-    assert feed._state_params.window == 20      # forced to ma_window
-    assert feed._state_params.dwell_days == 3   # caller's other params preserved
-    assert feed.get_regime() is not None        # no crash

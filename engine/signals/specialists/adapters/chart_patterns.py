@@ -59,7 +59,7 @@ def vcp_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels=key_levels,
         activation_conditions=["level_respect", "rvol_confirm"],
         risk_flags=[],
-        allowed_playbooks=["SWING_BREAKOUT"],
+        allowed_playbooks=[],  # SL1b: VCP_DETECTED 태그가 랭커 매트릭스 재구성으로 SWING_BREAKOUT 부여
     )
 
 
@@ -98,7 +98,7 @@ def cup_handle_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         key_levels=key_levels,
         activation_conditions=["level_respect", "rvol_confirm"],
         risk_flags=[],
-        allowed_playbooks=["SWING_BREAKOUT"],
+        allowed_playbooks=[],  # SL1b: CUP_HANDLE_DETECTED 태그가 랭커 매트릭스 재구성으로 부여
     )
 
 
@@ -260,7 +260,8 @@ def symmetrical_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVo
     """대칭삼각형(coil, neutral) → vote. 상방 돌파만 진입 setup(SWING_BREAKOUT), 하방/forming은 측정 태그.
 
     resistance=upper_line_now·support=lower_line_now. 방향 중립이라 breakout_direction이 'up'일 때만
-    playbook/activation을 단다(돌파 방향 예단 금지). family_scores 비움."""
+    SYM_TRIANGLE_BREAKOUT_UP 태그(랭커 매트릭스 재구성이 SWING_BREAKOUT 부여) + activation 을 단다(돌파 방향
+    예단 금지·DETECTED 단독은 하방/중립 포함이라 미부여). SL1b: 어댑터 stamp 폐기. family_scores 비움."""
     hist = classified.completed_daily_history
     if hist is None:
         return _not_evaluated("symmetrical_triangle_engine", "SYM_TRIANGLE", "NO_DAILY_HISTORY")
@@ -294,7 +295,7 @@ def symmetrical_triangle_engine(classified: ClassifiedCandidate) -> SpecialistVo
         key_levels=key_levels,
         activation_conditions=["level_respect", "rvol_confirm"] if is_up else [],
         risk_flags=[],
-        allowed_playbooks=["SWING_BREAKOUT"] if is_up else [],
+        allowed_playbooks=[],  # SL1b: SYM_TRIANGLE_BREAKOUT_UP 태그(is_up)가 랭커 매트릭스 재구성으로 부여
     )
 
 
