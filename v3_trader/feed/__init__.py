@@ -6,6 +6,6 @@ Phase 5. Until then, PriceSnapshot is constructed directly in tests.
 """
 from __future__ import annotations
 
-from engine.shared.contracts.feed_models import DataFeedProtocol, PriceSnapshot
+from trade.shared.contracts.feed_models import DataFeedProtocol, PriceSnapshot
 
 __all__ = ["DataFeedProtocol", "PriceSnapshot"]

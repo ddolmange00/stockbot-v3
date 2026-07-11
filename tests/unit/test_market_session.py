@@ -6,8 +6,7 @@ from datetime import time as dtime
 from zoneinfo import ZoneInfo
 
 import pytest
-
-from engine.shared.market_data.market_session import (
+from trade.observe.market_data.market_session import (
     KR_LUNCH_SUPPRESS_END,
     KR_LUNCH_SUPPRESS_START,
     KST,
@@ -18,7 +17,7 @@ from engine.shared.market_data.market_session import (
     resolve_scan_profile,
     session_phase,
 )
-from engine.shared.utils.time_utils import MARKET_TIMEZONES
+from trade.shared.utils.time_utils import MARKET_TIMEZONES
 
 UTC = timezone.utc  # noqa: UP017
 

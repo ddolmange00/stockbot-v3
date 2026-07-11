@@ -14,8 +14,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
-from engine.shared.utils.logging import get_logger
+from trade.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
+from trade.shared.utils.logging import get_logger
+
 from engine.signals.flow_signals.close_strength import compute_close_strength
 from engine.signals.specialists.adapters import (
     anchored_vwap_engine,

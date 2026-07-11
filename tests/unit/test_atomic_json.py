@@ -3,8 +3,7 @@ import json
 import threading
 
 import pytest
-
-from engine.shared.utils.atomic_json import (
+from trade.shared.utils.atomic_json import (
     JsonStateRead,
     append_jsonl,
     read_json,

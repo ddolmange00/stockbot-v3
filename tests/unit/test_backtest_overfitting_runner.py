@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 
 import pytest
+from trade.shared.quant.backtest import SignalPath
+from trade.shared.utils.atomic_json import write_json
 
 from engine.measurement.reject_tracker.backtest_overfitting_runner import (
     CandidateEntry,
@@ -14,8 +16,6 @@ from engine.measurement.reject_tracker.backtest_overfitting_runner import (
     load_candidate_entries,
     run_overfitting_analysis,
 )
-from engine.shared.quant.backtest import SignalPath
-from engine.shared.utils.atomic_json import write_json
 
 # ── fake KRX history (no network) ──────────────────────────────────────────────────
 
@@ -61,7 +61,7 @@ def test_forward_window_default_entry_is_entry_session_open():
     """audit 2026-06-10 M6: default entry basis = the entry-date session's OPEN (the first FILLABLE
     price for a premarket decision) — the prior-close basis credited the overnight gap to the
     signal. Forward bars still start at the entry-date session (unseen at premarket)."""
-    from engine.shared.market_data.daily_bar import DailyBar
+    from trade.observe.market_data.daily_bar import DailyBar
 
     bars = [
         DailyBar("20260601", 100, 101, 99, 98.0, 1000),  # PRIOR session (turnover proxy source)
@@ -81,7 +81,7 @@ def test_forward_window_default_entry_is_entry_session_open():
 
 def test_forward_window_prior_close_basis_kept_for_diagnostics():
     """entry_basis='prior_close' preserves the scan-information basis (tag_verdict's convention)."""
-    from engine.shared.market_data.daily_bar import DailyBar
+    from trade.observe.market_data.daily_bar import DailyBar
 
     bars = [
         DailyBar("20260601", 100, 101, 99, 98.0, 1),
@@ -93,7 +93,7 @@ def test_forward_window_prior_close_basis_kept_for_diagnostics():
 
 
 def test_forward_window_none_without_prior_reference():
-    from engine.shared.market_data.daily_bar import DailyBar
+    from trade.observe.market_data.daily_bar import DailyBar
 
     bars = [  # no bar with date < entry_date → no reference
         DailyBar("20260602", 100, 106, 100, 105.0, 1),
@@ -103,14 +103,14 @@ def test_forward_window_none_without_prior_reference():
 
 
 def test_forward_window_none_without_forward_bars():
-    from engine.shared.market_data.daily_bar import DailyBar
+    from trade.observe.market_data.daily_bar import DailyBar
 
     bars = [DailyBar("20260601", 100, 102, 99, 100.0, 1)]  # prior only, no entry-onward forward
     assert _forward_window_after(bars, "20260602", forward_days=5) is None
 
 
 def test_forward_window_respects_forward_days_cap():
-    from engine.shared.market_data.daily_bar import DailyBar
+    from trade.observe.market_data.daily_bar import DailyBar
 
     bars = [DailyBar("20260601", 100, 101, 99, 100.0, 1)] + [
         DailyBar(f"2026060{2+i}", 100, 100 + i, 99, 100.0 + i, 1) for i in range(5)
@@ -628,10 +628,11 @@ def test_multi_horizon_global_benchmark_uses_n_times_h_trials_no_understatement(
     # FULL N·H grid (configs x horizons), not N — understating the trials would lower the benchmark
     # and manufacture false significance. We verify the reported global_expected_max_sharpe equals
     # expected_max_sharpe(global_n_trials, global_sharpe_variance) with global_n_trials == N·H.
+    from trade.shared.quant.overfitting import expected_max_sharpe
+
     from engine.measurement.reject_tracker.backtest_overfitting_runner import (
         run_multi_horizon_analysis,
     )
-    from engine.shared.quant.overfitting import expected_max_sharpe
 
     history, entries = _multibar_history(n_days=10, n_symbols=4, touch_bar=0, max_bar=9)
     paths = build_signal_paths(entries, forward_days=10, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
@@ -981,8 +982,9 @@ def test_single_horizon_dsr_n_trials_is_full_config_count():
     full-N 컨벤션이 어느 테스트에도 핀 안 됨 — :n_trials를 valued-only로 mutate해도 전 스위트
     green이었다. degenerate config(아무것도 선택 안 함=Sharpe None) 포함 시 expected_max_sharpe가
     full-N으로 계산됨을 identity로 고정(improvement_loop 승격 게이트가 소비하는 바로 그 경로)."""
+    from trade.shared.quant.overfitting import expected_max_sharpe
+
     from engine.measurement.reject_tracker.backtest_overfitting_runner import StrategyConfig
-    from engine.shared.quant.overfitting import expected_max_sharpe
 
     history, entries = _winner_history(n_days=8, n_symbols=3, leader_idx=0)
     paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
@@ -1005,8 +1007,9 @@ def test_single_horizon_dsr_n_trials_is_full_config_count():
 def test_dust_turnover_cost_clamped_at_minus_100():
     """deep-review MINOR: dust-turnover prior가 sqrt-impact 비용을 폭발시켜 불가능한 sub-(-100)%
     수익률을 만들면 Sharpe 분산 오염 — 롱 손실 하한 -100% 클램프(비용은 보수 방향이라 클램프만)."""
+    from trade.shared.quant.backtest import SignalPath
+
     from engine.measurement.reject_tracker.backtest_overfitting_runner import StrategyConfig
-    from engine.shared.quant.backtest import SignalPath
 
     paths = {
         ("X", "20260602"): SignalPath(
@@ -1026,8 +1029,9 @@ def test_none_forward_excluded_from_descriptive_stats():
     들어가면 flat 거래 날조 — 세션 컬럼 padding(M5)은 유지하되 descriptive는 평가가능만."""
     import math as _math
 
+    from trade.shared.quant.backtest import SignalPath
+
     from engine.measurement.reject_tracker.backtest_overfitting_runner import StrategyConfig
-    from engine.shared.quant.backtest import SignalPath
 
     nan = float("nan")
     paths = {

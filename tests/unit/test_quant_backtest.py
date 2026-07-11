@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.shared.quant.backtest import (
+from trade.shared.quant.backtest import (
     SignalPath,
     label_signal,
     run_backtest,
 )
-from engine.shared.quant.cost_model import KrCostModel
-from engine.shared.quant.triple_barrier import Barriers, TouchLabel
+from trade.shared.quant.cost_model import KrCostModel
+from trade.shared.quant.triple_barrier import Barriers, TouchLabel
 
 ZERO_COST = KrCostModel(commission_rate_pct=0.0, tax_rate_pct=0.0, slippage_bps=0.0)
 
@@ -147,8 +146,8 @@ def test_label_signal_empty_path_excursions_none():
 
 
 def test_size_aware_round_trip_uses_commission_tax_plus_size_slippage():
-    from engine.shared.quant.backtest import size_aware_round_trip_pct
-    from engine.shared.quant.slippage import size_aware_slippage_bps
+    from trade.shared.quant.backtest import size_aware_round_trip_pct
+    from trade.shared.quant.slippage import size_aware_slippage_bps
 
     cost = KrCostModel()  # commission 0.015% both sides, tax 0.18% sell
     rt = size_aware_round_trip_pct(
@@ -162,7 +161,7 @@ def test_size_aware_round_trip_uses_commission_tax_plus_size_slippage():
 
 
 def test_size_aware_round_trip_grows_with_order_size():
-    from engine.shared.quant.backtest import size_aware_round_trip_pct
+    from trade.shared.quant.backtest import size_aware_round_trip_pct
 
     cost = KrCostModel()
     small = size_aware_round_trip_pct(
@@ -175,7 +174,7 @@ def test_size_aware_round_trip_grows_with_order_size():
 
 
 def test_size_aware_round_trip_limit_legs_take_no_slippage():
-    from engine.shared.quant.backtest import size_aware_round_trip_pct
+    from trade.shared.quant.backtest import size_aware_round_trip_pct
 
     cost = KrCostModel()
     rt = size_aware_round_trip_pct(
@@ -187,7 +186,7 @@ def test_size_aware_round_trip_limit_legs_take_no_slippage():
 
 
 def test_size_aware_round_trip_does_not_mutate_cost_model():
-    from engine.shared.quant.backtest import size_aware_round_trip_pct
+    from trade.shared.quant.backtest import size_aware_round_trip_pct
 
     cost = KrCostModel()
     flat_before = cost.round_trip_pct()
@@ -202,7 +201,7 @@ def test_size_aware_round_trip_does_not_mutate_cost_model():
 
 def test_exit_rule_none_is_default_triple_barrier_unchanged():
     # Passing exit_rule=None (the default) must be byte-for-byte the old behavior.
-    from engine.shared.quant.backtest import TripleBarrierExit
+    from trade.shared.quant.backtest import TripleBarrierExit
 
     p = SignalPath(100.0, highs=[106], lows=[104], closes=[105])
     default = label_signal(p, _b(), cost=ZERO_COST)
@@ -212,8 +211,8 @@ def test_exit_rule_none_is_default_triple_barrier_unchanged():
 
 
 def test_chandelier_exit_rule_differs_from_triple_barrier():
-    from engine.shared.quant.backtest import ChandelierExit
-    from engine.shared.quant.chandelier import ChandelierParams
+    from trade.shared.quant.backtest import ChandelierExit
+    from trade.shared.quant.chandelier import ChandelierParams
 
     warm = [(10.0, 9.0, 10.0), (11.0, 10.0, 11.0), (12.0, 11.0, 12.0), (13.0, 12.0, 13.0)]
     params = ChandelierParams(period=3, atr_mult=2.0)
@@ -232,8 +231,8 @@ def test_chandelier_exit_rule_differs_from_triple_barrier():
 
 
 def test_run_backtest_chandelier_vs_barrier_both_summarize():
-    from engine.shared.quant.backtest import ChandelierExit
-    from engine.shared.quant.chandelier import ChandelierParams
+    from trade.shared.quant.backtest import ChandelierExit
+    from trade.shared.quant.chandelier import ChandelierParams
 
     warm = [(10.0, 9.0, 10.0), (11.0, 10.0, 11.0), (12.0, 11.0, 12.0), (13.0, 12.0, 13.0)]
     sig = SignalPath(

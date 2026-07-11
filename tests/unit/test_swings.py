@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signals.specialists._swings import (
+from trade.levels.producers._swings import (
     Swing,
     SwingParams,
     contraction_depths,

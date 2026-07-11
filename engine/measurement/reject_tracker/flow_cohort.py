@@ -22,10 +22,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from trade.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
+from trade.shared.utils.logging import get_logger
+
 from engine.measurement.reject_tracker.tag_day_stratified import compute_tag_stratified
 from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
-from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
-from engine.shared.utils.logging import get_logger
 from engine.signals.enrich.flow import (
     TAG_FOREIGN_BROKER_NET_BUY,
     TAG_FOREIGN_MEMBER_ACCUM,

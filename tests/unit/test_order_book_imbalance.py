@@ -8,13 +8,13 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-
-from engine.discovery.providers.kis_order_book_provider import (
+from trade.observe.providers.kis_order_book_provider import (
     KisOrderBookProvider,
     _parse_snapshot,
 )
-from engine.shared.kis.auth import KisAuthError
-from engine.shared.kis.client import KisApiError
+from trade.shared.kis.auth import KisAuthError
+from trade.shared.kis.client import KisApiError
+
 from engine.signals.flow_signals.order_book_imbalance import (
     ObiParams,
     OrderBookSnapshot,
@@ -202,7 +202,7 @@ def test_parse_non_dict_row_is_none():
 # --------------------------------------------------------------------------- #
 
 class _FakeClient:
-    """engine.shared.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
+    """trade.shared.kis KisReadOnlyClient 표면 중 provider가 쓰는 부분만(config.tr_ids + query)."""
 
     def __init__(self, payload=None, *, raise_exc=None):
         self.config = SimpleNamespace(tr_ids=SimpleNamespace(orderbook="FHKST01010200"))

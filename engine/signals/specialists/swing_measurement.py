@@ -12,7 +12,8 @@ S3b-1 = reversion `connors_rsi`·S3b-3 = `pullback_ratio`(둘 다 reversion fami
 """
 from __future__ import annotations
 
-from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
+from trade.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
+
 from engine.signals.specialists.connors_rsi import compute_connors_rsi
 from engine.signals.specialists.pullback import detect_52w_high_pullback
 

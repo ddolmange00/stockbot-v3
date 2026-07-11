@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from engine.market_context.sector_rs import SectorRsSignal
-from engine.shared.contracts.scanner_models import SpecialistVote
+from trade.observe.market_context.sector_rs import SectorRsSignal
+from trade.shared.contracts.scanner_models import SpecialistVote
+
 from engine.signals.factors.factor_momentum import (
     DynamicMomentumSignal,
     ResidualMomentumSignal,

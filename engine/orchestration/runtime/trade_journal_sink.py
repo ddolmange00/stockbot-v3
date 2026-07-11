@@ -37,9 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from engine.entry.execution.paper_broker import Side
-from engine.exit_attribution import TradeJournalWriter, map_exit_reason
-from engine.shared.contracts.trade_journal import (
+from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -51,7 +49,10 @@ from engine.shared.contracts.trade_journal import (
     TradeSide,
     make_event_id,
 )
-from engine.shared.quant.trade_attribution import compute_pnl_attribution
+from trade.shared.quant.trade_attribution import compute_pnl_attribution
+
+from engine.entry.execution.paper_broker import Side
+from engine.exit_attribution import TradeJournalWriter, map_exit_reason
 
 if TYPE_CHECKING:  # 런타임 import 0 (order_loop ↔ sink 순환 회피) — 타입 힌트 전용.
     from engine.orchestration.runtime.order_loop import (

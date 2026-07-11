@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.shared.quant.chandelier import (
+from trade.shared.quant.chandelier import (
     TIER_ATR_MULT,
     ChandelierOutcome,
     ChandelierParams,
@@ -11,7 +10,7 @@ from engine.shared.quant.chandelier import (
     chandelier_stop,
     tier_atr_mult,
 )
-from engine.shared.quant.triple_barrier import TouchLabel
+from trade.shared.quant.triple_barrier import TouchLabel
 
 # ── tier multipliers (V2 verbatim) ───────────────────────────────────────────────────
 

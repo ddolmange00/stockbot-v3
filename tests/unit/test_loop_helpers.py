@@ -13,6 +13,10 @@ from __future__ import annotations
 
 import math
 
+from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
+from trade.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
+from trade.shared.contracts.feed_models import PriceSnapshot
+
 from engine.entry.assembly.position_factory import (
     PositionBuildReject,
     build_position,
@@ -26,9 +30,6 @@ from engine.entry.execution.paper_broker import (
     Side,
 )
 from engine.position.models import PositionState
-from engine.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-from engine.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
-from engine.shared.contracts.feed_models import PriceSnapshot
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

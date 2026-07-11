@@ -4,8 +4,7 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from engine.market_context.market_breadth import (
+from trade.observe.market_context.market_breadth import (
     BreadthMember,
     MarketBreadthParams,
     compute_market_breadth,

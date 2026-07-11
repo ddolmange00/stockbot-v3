@@ -9,9 +9,9 @@ from __future__ import annotations
 import itertools
 
 import pytest
+from trade.shared.contracts.candidate_schema import KeyLevels
 
 from engine.ranking.thesis_classifier import derive_scenario
-from engine.shared.contracts.candidate_schema import KeyLevels
 from engine.strategy.strategy_spec import resolve_strategy
 from engine.strategy.trade_plan import TradePlan, build_trade_plan
 
@@ -170,7 +170,8 @@ def test_t1_entry_at_resistance_now_gets_target_audit_axis3_reversal():
     'entry 초과 최솟값'으로 찾아 entry 바로 위에서 잡히거나 None(19/24 rr<1). 이제 build_level_map(L-6)
     으로 전 소스를 병합하고 진입앵커 자기참조(entry+eps 이하 존)를 배제 → **분리된 상위 저항**이 target 이
     된다. entry=지지 zone_hi 10000·ATR 100(tol 50·eps 25)·상위 저항 존 10500(별 zone) → target 10500·rr>1."""
-    from engine.shared.contracts.candidate_schema import KeyLevels
+    from trade.shared.contracts.candidate_schema import KeyLevels
+
     from engine.strategy.trade_plan import build_trade_plan
 
     kl = KeyLevels(support=9800.0, support_zone_lo=9600.0, support_zone_hi=10000.0,
@@ -184,7 +185,8 @@ def test_t1_entry_at_resistance_now_gets_target_audit_axis3_reversal():
 def test_t1_trail_mode_when_no_level_above_entry():
     """T-1 트레일 모드(honest None): entry+eps 위에 아무 레벨 존도 없음(신고가·저항 부재) → target=None.
     이제 결함이 아니라 '위에 저항 없음 = let winners run' 의 정직한 표현(§3-5 트레일 대체·docstring 명시)."""
-    from engine.shared.contracts.candidate_schema import KeyLevels
+    from trade.shared.contracts.candidate_schema import KeyLevels
+
     from engine.strategy.trade_plan import build_trade_plan
 
     # 지지만 있고 진입 위 저항 소스 전무 → 레벨 맵에 entry 위 존 0 → target None(트레일).
@@ -198,7 +200,8 @@ def test_t1_trail_mode_when_no_level_above_entry():
 def test_t1_target_clamped_to_hard_ceiling():
     """T-1 상한가 클램프: entry 위 존이 상한가(hard_ceiling) 위면 도달 불가 → 상한가로 클램프(down 정렬).
     limit_up_price 는 zone 아닌 hard_ceiling 으로 소비(L-6 계약)."""
-    from engine.shared.contracts.candidate_schema import KeyLevels
+    from trade.shared.contracts.candidate_schema import KeyLevels
+
     from engine.strategy.trade_plan import build_trade_plan
 
     # entry 10000·상위 저항 12000(상한가 11000 위) → target 11000 으로 클램프.
@@ -213,7 +216,8 @@ def test_t1_rr_never_exactly_zero_across_sweep():
     """round-to-0.0 rr 가드 유지(2026-07-06 16:10 사고 방어심층): 다양한 기하에서 rr 이 정확히 0.0 인
     경우는 없어야 한다(계약 위반 — schema positive-finite 가 파일-전체 write 를 죽였던 기전). rr<=0.0 은
     honest None 으로 강등된다(같은 함수의 raw_stop<=0 가드와 동일 계급)."""
-    from engine.shared.contracts.candidate_schema import KeyLevels
+    from trade.shared.contracts.candidate_schema import KeyLevels
+
     from engine.strategy.trade_plan import build_trade_plan
 
     for atr in (10.0, 100.0, 1000.0, 8000.0):
@@ -295,8 +299,8 @@ def test_s3_generic_none_when_no_levels_at_all():
 
 def test_s3_generic_equals_nearest_support_zone_hi():
     """generic 진입 앵커 == nearest_support_zone_below(SSOT) 의 hi(round nearest). 이원화 0 증명."""
-    from engine.shared.utils.kr_tick import round_to_kr_tick
-    from engine.strategy.level_map import nearest_support_zone_below
+    from trade.levels.level_map import nearest_support_zone_below
+    from trade.shared.utils.kr_tick import round_to_kr_tick
 
     zone = nearest_support_zone_below(_KL_RICH, price=10000.0, daily_atr=100.0)
     assert zone is not None
@@ -308,7 +312,7 @@ def test_s3_generic_equals_nearest_support_zone_hi():
 def test_s3_generic_shares_finish_plan_stop_formula():
     """generic 경로 stop = _finish_plan(setup 경로와 동일 산식): floor - 0.4ATR, round-down, min-floor.
     nearest 지지 존(SSOT)을 직접 뽑아 손계산으로 대조(이원화 방지·동일 산식 실증)."""
-    from engine.strategy.level_map import nearest_support_zone_below
+    from trade.levels.level_map import nearest_support_zone_below
 
     zone = nearest_support_zone_below(_KL_RICH, price=10000.0, daily_atr=100.0)
     assert zone is not None   # nearest 지지 존 = (9400, 9450) — hi 최대 존

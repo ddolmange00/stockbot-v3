@@ -4,7 +4,8 @@ adapters 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동�
 """
 from __future__ import annotations
 
-from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
+from trade.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
+
 from engine.signals.specialists.adapters._helpers import (
     _evaluated_false,
     _not_evaluated,

@@ -27,7 +27,7 @@ a calibration decision (prior-first), not a doc fix.
 
 V3 discipline (mirrors ``rs_rating.py`` / ``specialists/oversold.py``):
   - pure, no I/O, duck-typed bars (``.close``); reuses the single-SSOT Wilder RSI from
-    ``engine.shared.indicators.daily_indicators.wilder_rsi`` (NOT a re-implemented pandas RSI — V2's
+    ``trade.shared.indicators.daily_indicators.wilder_rsi`` (NOT a re-implemented pandas RSI — V2's
     ``utils/wilder.wilder_rsi`` is the same SMA-seed-then-Wilder-RMA math, so the common
     function is the faithful port and avoids a second RSI implementation). Verified: on real
     (non-degenerate) series the last-bar RSI(2) is BIT-IDENTICAL to V2 (max |Δ| = 0.0 over
@@ -54,7 +54,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from engine.shared.indicators.daily_indicators import wilder_rsi
+from trade.shared.indicators.daily_indicators import wilder_rsi
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid
 
 ConnorsSignal = Literal[

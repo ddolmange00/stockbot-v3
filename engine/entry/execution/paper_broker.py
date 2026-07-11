@@ -17,7 +17,7 @@ PAPER_COMMISSION_USD per-share + DAILY_LOSS_LIMIT_USD -- corrected to percentage
               a resting limit fills at its price or better; in paper we fill at the limit.
 
 Rates live in PaperBrokerParams (injected, env-tunable) -- NOT magic numbers baked into
-logic. Its DEFAULTS now derive from the single source engine.shared.quant.cost_model.DEFAULT_KR_COST,
+logic. Its DEFAULTS now derive from the single source trade.shared.quant.cost_model.DEFAULT_KR_COST,
 so the paper fill path and the v3_discord forward-verdict net-of-cost path (reject_tracker /
 tag_verdict / multi_horizon) cannot silently drift onto different cost assumptions. They are
 still conservative placeholders to TUNE to your broker and to confirm against the current
@@ -36,10 +36,10 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
-from engine.shared.quant.cost_model import DEFAULT_KR_COST, KrCostModel
-from engine.shared.utils.logging import get_logger
-from engine.shared.utils.time_utils import utc_now_iso
+from trade.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
+from trade.shared.quant.cost_model import DEFAULT_KR_COST, KrCostModel
+from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import utc_now_iso
 
 log = get_logger(__name__)
 
@@ -68,7 +68,7 @@ class PaperBrokerParams:
     """KR cash-market fill cost rates for the paper broker.
 
     Defaults derive field-for-field from the single source ``DEFAULT_KR_COST``
-    (``engine.shared.quant.cost_model``) -- same names, same units (commission/tax in % of notional,
+    (``trade.shared.quant.cost_model``) -- same names, same units (commission/tax in % of notional,
     slippage in bps of price) -- so the simulated-fill cost and the forward-verdict net-of-cost
     can never drift apart on their default rates. Still injectable for env-tuning: pass an
     explicit ``PaperBrokerParams(...)`` to ``PaperBroker`` to override any leg.

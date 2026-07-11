@@ -32,7 +32,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from pathlib import Path
 
-from engine.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
 __all__ = [
     "MAX_SCORE_HISTORY",

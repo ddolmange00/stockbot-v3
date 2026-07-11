@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from trade.shared.kis.auth import KisAuthError
+from trade.shared.kis.config import KisConfigError, from_trader_quote_settings
+from trade.shared.utils.env_loader import Settings
 
 from engine.orchestration.runtime.live_boot import build_live_runtime, build_quote_stack
-from engine.shared.kis.auth import KisAuthError
-from engine.shared.kis.config import KisConfigError, from_trader_quote_settings
-from engine.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -246,8 +246,9 @@ def test_quote_auth_death_degrades_to_none_snapshot_not_crash(tmp_path):
     KisApiError만 잡으므로, 래퍼가 KisAuthError를 KisApiError로 강등하지 않으면 비필수
     quote 키의 죽음이 order_tick까지 전파돼 합성스톱 보호 루프를 정지시킨다.)
     """
+    from trade.observe.feed.kis_feed import KisDataFeed
+
     from engine.orchestration.runtime.observe_loop import AuthFailSoftQuoteClient
-    from v3_trader.execution.kis_feed import KisDataFeed
 
     class _DeadAuthClient:
         class _Cfg:

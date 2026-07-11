@@ -8,7 +8,7 @@ import json
 import logging
 import sys
 
-from engine.shared.utils.logging import JsonFormatter
+from trade.shared.utils.logging import JsonFormatter
 
 
 def _fmt(attrs: dict) -> dict:

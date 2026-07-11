@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.ranking.thesis_classifier import ThesisMeta, classify_thesis
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     EXPECTED_PATHS,
     INVALIDATION_CONDITIONS,
     THESIS_TYPES,
     KeyLevels,
 )
+
+from engine.ranking.thesis_classifier import ThesisMeta, classify_thesis
 
 
 def _classify(types=(), playbooks=(), votes=(), kl=None):

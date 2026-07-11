@@ -1,10 +1,9 @@
 """Tests for v3_discord/scanner/candidate_type_classifier.py."""
 
 import pytest
-
-from engine.discovery.classify.candidate_type_classifier import ClassifierParams, classify
-from engine.shared.contracts.scanner_models import BarData, ScoutResult
-from engine.shared.utils.env_loader import Settings
+from trade.observe.classify.candidate_type_classifier import ClassifierParams, classify
+from trade.shared.contracts.scanner_models import BarData, ScoutResult
+from trade.shared.utils.env_loader import Settings
 
 
 def test_classifier_params_defaults_preserve_behavior() -> None:

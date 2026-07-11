@@ -44,19 +44,18 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from engine.shared.indicators import avg_volume, wilder_atr
-from engine.shared.kis.client import KisApiError, KisReadOnlyClient
-from engine.shared.kis.order_records import _finite_or_none, _to_float
-from engine.shared.market_data.market_session import (
+# kis_daily_records / kis_feed are NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
+from trade.observe.feed.kis_daily_records import DailyBar, parse_daily_bars
+from trade.observe.feed.kis_feed import _PRICE_PATH
+from trade.observe.market_data.market_session import (
     KR_CONTINUOUS_OPEN,
     KR_SESSION_COMPLETE,
     TradingDayCalendar,
 )
-from engine.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now
-
-# kis_daily_records / kis_feed are NOT yet promoted to engine.shared.kis (R5 후속) — keep the shim.
-from v3_trader.execution.kis_daily_records import DailyBar, parse_daily_bars
-from v3_trader.execution.kis_feed import _PRICE_PATH
+from trade.shared.indicators import avg_volume, wilder_atr
+from trade.shared.kis.client import KisApiError, KisReadOnlyClient
+from trade.shared.kis.order_records import _finite_or_none, _to_float
+from trade.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now
 
 logger = logging.getLogger(__name__)
 

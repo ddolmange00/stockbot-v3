@@ -14,15 +14,16 @@ The catalog↔emit-code cross-check (named-constant tags) lives in test_strategy
 """
 from __future__ import annotations
 
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from engine.shared.contracts.grant_reconstruction import (
+from trade.shared.contracts.grant_reconstruction import (
     compare_grants,
     reconstruct_grants,
 )
+
 from engine.shared.contracts.strategy_catalog import (
     derive_grant_trigger_map,
     derive_reconstructable_playbooks,

@@ -8,10 +8,10 @@ injected — NO network.
 from __future__ import annotations
 
 import pytest
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.observe.providers.krx_rs_provider import KrxRsRatingProvider
+from trade.observe.providers.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
 
-from engine.discovery.providers.krx_rs_provider import KrxRsRatingProvider
-from engine.discovery.providers.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
-from engine.shared.market_data.daily_bar import DailyBar
 from engine.signals.factors.rs_rating import RsRatingParams
 
 LATEST = "20260605"  # most-recent COMPLETED session (look-ahead anchor)
@@ -116,7 +116,7 @@ def test_lookahead_today_bar_excluded():
         return (*base, future)
 
     captured: dict[str, list[float]] = {}
-    import engine.discovery.providers.krx_rs_provider as mod
+    import trade.observe.providers.krx_rs_provider as mod
     real = mod.compute_rs_ratings
 
     def compute_spy(symbol_to_closes, params=None):

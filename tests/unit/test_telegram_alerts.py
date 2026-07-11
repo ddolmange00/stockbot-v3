@@ -10,6 +10,14 @@ import threading
 
 import httpx
 import pytest
+from trade.shared.contracts.candidate_schema import (
+    SCHEMA_VERSION,
+    CandidateFile,
+    CandidateItem,
+    DataQuality,
+    EngineFamilyScores,
+    KeyLevels,
+)
 
 from engine.activation.candidate_loader.models import (
     LoadReport,
@@ -17,14 +25,6 @@ from engine.activation.candidate_loader.models import (
     RejectReason,
     SkippedFile,
     SkipReason,
-)
-from engine.shared.contracts.candidate_schema import (
-    SCHEMA_VERSION,
-    CandidateFile,
-    CandidateItem,
-    DataQuality,
-    EngineFamilyScores,
-    KeyLevels,
 )
 from out_telegram.alerts import (
     BackgroundNotifier,
@@ -75,7 +75,7 @@ def _ok_transport() -> httpx.MockTransport:
 # --------------------------------------------------------------------------- #
 def _durable_body(tmp_path, stem: str = "alerts") -> str:
     # D4: 알림은 날짜파티션(alerts-<date>.jsonl)에 자기-라우팅 → span 으로 전 파티션 읽기.
-    from engine.shared.utils.log_partition import dated_log_partition_paths
+    from trade.shared.utils.log_partition import dated_log_partition_paths
     return "".join(p.read_text(encoding="utf-8") for p in dated_log_partition_paths(tmp_path, stem))
 
 

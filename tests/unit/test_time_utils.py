@@ -1,4 +1,4 @@
-"""Tests for engine.shared.utils.time_utils -- focus on market-local trading dates.
+"""Tests for trade.shared.utils.time_utils -- focus on market-local trading dates.
 
 The KR premarket window (KST 00:00-09:00) is the prior UTC day; a UTC-based trading date would
 reject same-day candidate files. market_trading_date converts into the exchange timezone first.
@@ -9,8 +9,7 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-
-from engine.shared.utils.time_utils import (
+from trade.shared.utils.time_utils import (
     is_expired,
     is_kr_continuous_session,
     market_trading_date,

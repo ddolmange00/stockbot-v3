@@ -11,8 +11,7 @@ import sys
 import types
 
 import pytest
-
-from engine.discovery.providers.krx_session import KrxAuthError, authenticate_krx
+from trade.observe.providers.krx_session import KrxAuthError, authenticate_krx
 
 
 def test_missing_creds_raises_without_stdout(capsys):

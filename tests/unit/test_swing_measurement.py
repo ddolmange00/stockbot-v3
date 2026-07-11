@@ -1,7 +1,8 @@
 """swing_measurement_vote 단위테스트 — S3b-1 (swing 신호 raw measurement·flow/04)."""
 from __future__ import annotations
 
-from engine.shared.contracts.scanner_models import ClassifiedCandidate, ScoutResult
+from trade.shared.contracts.scanner_models import ClassifiedCandidate, ScoutResult
+
 from engine.signals.specialists.swing_measurement import swing_measurement_vote
 from tests.unit.test_connors_rsi import _series
 from tests.unit.test_ranking_honesty import _bar

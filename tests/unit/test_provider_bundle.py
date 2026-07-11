@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import inspect
 
-from engine.discovery.orchestration.provider_bundle import ScannerProviderBundle
-from engine.discovery.orchestration.scan_orchestrator import run_scan
+from trade.observe.orchestration.provider_bundle import ScannerProviderBundle
+from trade.observe.orchestration.scan_orchestrator import run_scan
+
 from v3_discord.scan_runner import run_scan_once
 
 

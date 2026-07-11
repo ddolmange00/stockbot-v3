@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 
-from engine.shared.contracts.scanner_models import SpecialistVote
+from trade.shared.contracts.scanner_models import SpecialistVote
 
 # L-4 차트패턴 measured-move 목표가 네임스페이스 키(2026-07-07). plain support/resistance 와 격리
 # (검수 F1) — ranker 가 min 병합·트레이더 판정 무접촉·T-1/T-2 목표 산출기 원료. 문자열 SSOT.

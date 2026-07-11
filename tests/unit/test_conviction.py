@@ -6,13 +6,13 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.entry.conviction import ConvictionParams, grade_entry
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
+
+from engine.entry.conviction import ConvictionParams, grade_entry
 
 from ._shadow_keys import _pos
 
@@ -176,9 +176,10 @@ def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
     import json
     from datetime import UTC, datetime
 
+    from trade.shared.contracts.feed_models import PriceSnapshot
+
     from engine.exit_attribution import trade_event_partition_paths
     from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-    from engine.shared.contracts.feed_models import PriceSnapshot
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
@@ -199,7 +200,7 @@ def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
 
 
 def test_grade_cohort_axis_composite_key():
-    from engine.shared.contracts.trade_journal import (
+    from trade.shared.contracts.trade_journal import (
         ClosedOutcome,
         ClosedTrade,
         EntrySnapshot,
@@ -209,8 +210,8 @@ def test_grade_cohort_axis_composite_key():
         TradeSide,
         TradeStatus,
     )
-    from engine.shared.quant.trade_attribution import PnlAttribution
-    from engine.shared.quant.trade_journal_cohort import build_cohort_stats
+    from trade.shared.quant.trade_attribution import PnlAttribution
+    from trade.shared.quant.trade_journal_cohort import build_cohort_stats
 
     def _trade(setup, grade, r, idx):
         entry = EntrySnapshot(
@@ -249,7 +250,7 @@ def test_trend_tag_literals_match_producer():
 
 
 def test_realized_vol_computation():
-    from engine.market_context.kospi_regime import compute_kospi_regime
+    from trade.observe.market_context.kospi_regime import compute_kospi_regime
 
     # 상수 1% 일수익률 20개 → 표본표준편차 0 → 연율화 0%
     closes = [100.0 * (1.01 ** i) for i in range(21)]
@@ -313,10 +314,11 @@ def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
     # sizer 경로(2.6-④)에서도 배수가 qty에만: mult 0.5 → risk 100k→50k → qty 반감·stop 동일.
     from datetime import UTC, datetime
 
+    from trade.shared.contracts.feed_models import PriceSnapshot
+    from trade.shared.utils.time_utils import market_trading_date
+
     from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
     from engine.risk.risk_sizer import SizingParams
-    from engine.shared.contracts.feed_models import PriceSnapshot
-    from engine.shared.utils.time_utils import market_trading_date
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
@@ -347,11 +349,12 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
     import json
     from datetime import UTC, datetime
 
+    from trade.shared.contracts.feed_models import PriceSnapshot
+    from trade.shared.utils.time_utils import market_trading_date
+
     from engine.exit_attribution import trade_event_partition_paths
     from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
     from engine.risk.risk_sizer import SizingParams
-    from engine.shared.contracts.feed_models import PriceSnapshot
-    from engine.shared.utils.time_utils import market_trading_date
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(

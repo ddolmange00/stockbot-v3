@@ -1,9 +1,9 @@
-"""Tests for pure ATR(14)/average-volume math (engine.shared.indicators.daily_indicators)."""
+"""Tests for pure ATR(14)/average-volume math (trade.shared.indicators.daily_indicators)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.shared.indicators import avg_volume, wilder_atr, wilder_rsi
+from trade.shared.indicators import avg_volume, wilder_atr, wilder_rsi
 
 
 @dataclass(frozen=True)

@@ -43,8 +43,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from engine.shared.indicators.daily_indicators import avg_volume
-from engine.signals.specialists._swings import detect_swings
+from trade.levels.producers._swings import detect_swings
+from trade.shared.indicators.daily_indicators import avg_volume
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid
 from engine.signals.specialists.connors_rsi import ConnorsRsiParams, compute_connors_rsi
 from engine.signals.specialists.reversal_confirmation import (

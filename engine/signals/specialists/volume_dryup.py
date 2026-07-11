@@ -42,8 +42,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from engine.shared.indicators.daily_indicators import avg_volume, wilder_atr, wilder_rsi
-from engine.signals.specialists._swings import SwingParams, detect_swings
+from trade.levels.producers._swings import SwingParams, detect_swings
+from trade.shared.indicators.daily_indicators import avg_volume, wilder_atr, wilder_rsi
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid, sma
 
 

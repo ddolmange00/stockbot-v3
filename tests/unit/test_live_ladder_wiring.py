@@ -25,6 +25,12 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
 
 from engine.entry.execution.paper_broker import OrderType, Side
 from engine.orchestration.runtime.live_boot import build_live_runtime
@@ -46,12 +52,6 @@ from engine.position.position_store import (
     RuntimeState,
 )
 from engine.risk.risk_sizer import SizingParams
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -86,7 +86,7 @@ class _StubIndicators:
 
 
 def _settings(tmp_path) -> object:
-    from engine.shared.utils.env_loader import Settings
+    from trade.shared.utils.env_loader import Settings
     return Settings(
         {
             "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
@@ -875,5 +875,5 @@ def test_parity_stop_ratchet_same_final_state(tmp_path):
 
 
 def _holding(symbol: str, qty: int):
-    from engine.shared.kis.order_records import Holding
+    from trade.shared.kis.order_records import Holding
     return Holding(symbol=symbol, qty=qty, avg_price=75000.0, current_price=75000.0)

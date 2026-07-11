@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER, PLAYBOOKS
+
 from engine.orchestration.engine_registry import ENGINE_REGISTRY
 from engine.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
-from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER, PLAYBOOKS
 from engine.shared.contracts.strategy_catalog import (
     STRATEGY_CATALOG,
     StrategyCatalogRow,

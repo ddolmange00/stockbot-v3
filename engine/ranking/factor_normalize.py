@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import isfinite
 
-from engine.shared.quant.market_regime import _percentile_rank
+from trade.shared.quant.market_regime import _percentile_rank
 
 DEFAULT_MIN_OBS = 30        # 횡단면 분포 최소 표본(미만 → 무랭크·honest-None, rs_rating min_symbols 동형)
 DEFAULT_MIN_COVERAGE = 0.60  # available weight / 총 weight 하한(미만 → None; N/A를 0으로 날조하지 않음)

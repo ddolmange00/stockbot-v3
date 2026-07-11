@@ -6,26 +6,32 @@ from __future__ import annotations
 
 import math
 
-from engine.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
-from engine.shared.indicators.daily_indicators import wilder_atr
-from engine.signals.specialists.adapters._helpers import (
-    _not_evaluated,
-)
-from engine.signals.specialists.fibonacci_levels import (
+from trade.levels.producers.fibonacci_levels import (
     FIB_LEVEL_ABSENT,
     FIB_LEVEL_PRESENT,
     compute_fibonacci_levels,
 )
-from engine.signals.specialists.limit_up import compute_limit_up_distance
-from engine.signals.specialists.ma_levels import (
+from trade.levels.producers.ma_levels import (
     MA_LEVEL_ABSENT,
     MA_LEVEL_PRESENT,
     compute_ma_levels,
 )
-from engine.signals.specialists.overhead_supply import (
+from trade.levels.producers.overhead_supply import (
     compute_overhead_supply,
     compute_value_area,
 )
+from trade.levels.producers.weekly_levels import (
+    WEEKLY_LEVEL_ABSENT,
+    WEEKLY_LEVEL_PRESENT,
+    compute_weekly_levels,
+)
+from trade.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
+from trade.shared.indicators.daily_indicators import wilder_atr
+
+from engine.signals.specialists.adapters._helpers import (
+    _not_evaluated,
+)
+from engine.signals.specialists.limit_up import compute_limit_up_distance
 from engine.signals.specialists.reversal_confirmation import (
     TAG_CAPITULATION_VOLUME,
     TAG_NO_REVERSAL,
@@ -34,11 +40,6 @@ from engine.signals.specialists.reversal_confirmation import (
 )
 from engine.signals.specialists.trend_state import TrendState, compute_trend_state
 from engine.signals.specialists.trend_template import compute_trend_template
-from engine.signals.specialists.weekly_levels import (
-    WEEKLY_LEVEL_ABSENT,
-    WEEKLY_LEVEL_PRESENT,
-    compute_weekly_levels,
-)
 
 # trend quality 등간격 ordinal(박사토론 §169·flow/04 S3b-4·순서/부호만·fitted gap 없음). UPTREND>SIDEWAYS>
 # DOWNTREND. DOWNTREND **hard-exclude 금지**(trend_quality=0일 뿐·support-reclaim reversion 생존). index는

@@ -32,6 +32,9 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from trade.shared.contracts.dashboard_state import SystemStatus  # noqa: E402
+from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
+
 from engine.measurement.shadow_trade_summary import (  # noqa: E402
     ShadowTradeSummary,
     entry_date,
@@ -43,8 +46,6 @@ from engine.orchestration.runtime.run_mode import (  # noqa: E402
     parse_mode,
     resolve_partition,
 )
-from engine.shared.contracts.dashboard_state import SystemStatus  # noqa: E402
-from engine.shared.utils.atomic_json import read_json_or_none  # noqa: E402
 
 _KST = ZoneInfo("Asia/Seoul")
 
@@ -131,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
     print(text)
     if args.env_file:
         # import 는 여기서(env 미지정 경로는 out_telegram 불요·stdout only path 를 가볍게 유지)
-        from engine.shared.utils.env_loader import load_env
+        from trade.shared.utils.env_loader import load_env
+
         from out_telegram.alerts import BackgroundNotifier, TelegramNotifier
 
         settings = load_env(args.env_file)

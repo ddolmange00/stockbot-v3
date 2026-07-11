@@ -18,8 +18,8 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from engine.shared.quant.risk_metrics import drawdown_throttle
-from engine.shared.quant.slippage import square_root_impact_bps
+from trade.shared.quant.risk_metrics import drawdown_throttle
+from trade.shared.quant.slippage import square_root_impact_bps
 
 # 초기 총 포트폴리오 R 예산(% of equity). RiskEngine portfolio_heat_limit_pct(총-R heat cap 기본 6%)와
 # 정합 — 동시 open-risk 를 6R 로 bound(개수 cap 폐지·노출은 heat/gross 로 관리).

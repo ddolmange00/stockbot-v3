@@ -9,7 +9,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from engine.market_context.kospi_regime_feed import KospiRegimeFeed
+from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
+
 from v3_trader.execution.kis_client import KisApiError
 
 UTC = timezone.utc  # noqa: UP017
@@ -256,7 +257,7 @@ def _ascending(n: int):
 
 def test_feed_attaches_bull_state():
     # 45 ascending completed bars (>= window+lookback) → BULL every classifiable day → confirmed BULL.
-    from engine.market_context.kospi_regime import KospiRegimeState
+    from trade.observe.market_context.kospi_regime import KospiRegimeState
     feed = KospiRegimeFeed(_FakeClient(_payload(_ascending(45))), now_fn=_now)
     reg = feed.get_regime()
     assert reg is not None
@@ -294,7 +295,7 @@ def test_feed_forces_state_window_to_ma_window():
     # deep-review window-divergence: the LABEL must use the same MA window as the regime NUMBERS.
     # A caller passing a divergent state_params.window is overridden to ma_window (bull/bear/dwell
     # are kept), so BULL/BEAR can't disagree with the price>ma20 numbers they refine.
-    from engine.market_context.kospi_regime import KospiRegimeStateParams
+    from trade.observe.market_context.kospi_regime import KospiRegimeStateParams
     feed = KospiRegimeFeed(
         _FakeClient(_payload(_ascending(45))), now_fn=_now,
         ma_window=20, state_params=KospiRegimeStateParams(window=5, dwell_days=3),

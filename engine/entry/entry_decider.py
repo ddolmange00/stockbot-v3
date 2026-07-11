@@ -26,17 +26,18 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from engine.activation.activation.models import ActivationResult
-from engine.entry.conviction import ConvictionGrade
-from engine.risk.models import RiskResult
-from engine.risk.risk_sizer import SizingResult
-from engine.shared.contracts.entry_decision_schema import (
+from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
 )
-from engine.shared.utils.logging import get_logger
-from engine.shared.utils.time_utils import utc_now_iso
+from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import utc_now_iso
+
+from engine.activation.activation.models import ActivationResult
+from engine.entry.conviction import ConvictionGrade
+from engine.risk.models import RiskResult
+from engine.risk.risk_sizer import SizingResult
 
 log = get_logger(__name__)
 

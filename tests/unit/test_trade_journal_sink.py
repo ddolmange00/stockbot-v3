@@ -11,6 +11,19 @@ import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+from trade.shared.contracts.entry_decision_schema import (
+    SCHEMA_VERSION,
+    EntryAction,
+    EntryDecision,
+)
+from trade.shared.contracts.trade_journal import (
+    ExitReason,
+    ExitTier,
+    TradeEvent,
+    TradeEventType,
+    TradeStatus,
+)
+
 from engine.entry.execution.order_state_machine import OrderRecord, OrderState
 from engine.entry.execution.paper_broker import OrderType, Side
 from engine.exit_attribution import build_closed_trades
@@ -22,18 +35,6 @@ from engine.orchestration.runtime.order_loop import (
 )
 from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
 from engine.position.models import Position, PositionState
-from engine.shared.contracts.entry_decision_schema import (
-    SCHEMA_VERSION,
-    EntryAction,
-    EntryDecision,
-)
-from engine.shared.contracts.trade_journal import (
-    ExitReason,
-    ExitTier,
-    TradeEvent,
-    TradeEventType,
-    TradeStatus,
-)
 
 SYM = "005930"
 ENTRY_OID = "run1:005930:2026-05-29T05:00:00+00:00:ab12"
@@ -330,7 +331,7 @@ def test_closed_outcome_honest_none_when_position_missing(tmp_path):
                       {}, T_EXIT)  # pre_exit 비어있음 → pos None
     closed = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.TRADE_CLOSED]
     assert len(closed) == 1
-    from engine.shared.contracts.trade_journal import ClosedOutcome
+    from trade.shared.contracts.trade_journal import ClosedOutcome
     out = ClosedOutcome.from_dict(closed[0].payload)
     assert out.exit_reason is ExitReason.UNKNOWN_RECONCILED_EXIT
     assert out.pnl is None
@@ -353,7 +354,7 @@ def test_stale_protective_exit_maps_to_data_stale(tmp_path):
                       (ExitFillRow(symbol=SYM, osm_order_id=EXIT_OID, closed=True, filled_qty=10,
                                    fill_price=68000.0, realized_krw=-20000.0, new_qty_open=0),),
                       {SYM: _position()}, T_EXIT)
-    from engine.shared.contracts.trade_journal import ClosedOutcome
+    from trade.shared.contracts.trade_journal import ClosedOutcome
     closed = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.TRADE_CLOSED]
     out = ClosedOutcome.from_dict(closed[0].payload)
     assert out.exit_reason is ExitReason.DATA_STALE_FORCED_EXIT
@@ -417,7 +418,7 @@ def test_anticipatory_stop_maps_to_typed_reason(tmp_path):
                       (ExitFillRow(symbol=SYM, osm_order_id=EXIT_OID, closed=True, filled_qty=10,
                                    fill_price=69500.0, realized_krw=-5000.0, new_qty_open=0),),
                       {SYM: _position()}, T_EXIT)
-    from engine.shared.contracts.trade_journal import ALPHA_EXCLUDED_EXIT_REASONS, ClosedOutcome
+    from trade.shared.contracts.trade_journal import ALPHA_EXCLUDED_EXIT_REASONS, ClosedOutcome
     closed = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.TRADE_CLOSED]
     out = ClosedOutcome.from_dict(closed[0].payload)
     assert out.exit_reason is ExitReason.ANTICIPATORY_STOP
@@ -438,7 +439,7 @@ def test_session_forced_flat_maps_to_typed_reason(tmp_path):
                       (ExitFillRow(symbol=SYM, osm_order_id=EXIT_OID, closed=True, filled_qty=10,
                                    fill_price=69500.0, realized_krw=-5000.0, new_qty_open=0),),
                       {SYM: _position()}, T_EXIT)
-    from engine.shared.contracts.trade_journal import ALPHA_EXCLUDED_EXIT_REASONS, ClosedOutcome
+    from trade.shared.contracts.trade_journal import ALPHA_EXCLUDED_EXIT_REASONS, ClosedOutcome
     closed = [e for e in _read_events(tmp_path) if e.event_type is TradeEventType.TRADE_CLOSED]
     out = ClosedOutcome.from_dict(closed[0].payload)
     assert out.exit_reason is ExitReason.SESSION_FORCED_FLAT

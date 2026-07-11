@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from trade.shared.utils.atomic_json import write_json
 
 from engine.orchestration.runtime.run_mode import (
     SENTINEL_NAME,
@@ -20,7 +21,6 @@ from engine.orchestration.runtime.run_mode import (
     parse_mode,
     resolve_partition,
 )
-from engine.shared.utils.atomic_json import write_json
 
 NOW = "2026-05-29T03:15:00+00:00"
 

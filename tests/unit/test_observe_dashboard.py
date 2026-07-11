@@ -6,6 +6,19 @@ DashboardState contract so the live panel shows decision/state/unmet/blocks per 
 """
 from __future__ import annotations
 
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.dashboard_state import (
+    DASHBOARD_STATE_SCHEMA,
+    DashboardState,
+    SystemStatus,
+    WatchlistView,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
+
 from engine.entry.execution.entry_gate import GateDecision
 from engine.entry.execution.position_ownership import classify_holdings
 from engine.orchestration.runtime.observe_loop import (
@@ -14,18 +27,6 @@ from engine.orchestration.runtime.observe_loop import (
     _ShowAllCache,
     build_observe_dashboard_state,
 )
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.dashboard_state import (
-    DASHBOARD_STATE_SCHEMA,
-    DashboardState,
-    SystemStatus,
-    WatchlistView,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
 
 _TS = "2026-06-11T06:00:00+00:00"
 
@@ -463,7 +464,7 @@ def test_ac5_age_none_when_not_provided():
 
 def test_watchlistview_tier_absent_from_dict_is_none():
     # An older state file / external JSON without the optional 'tier' key must not crash from_dict.
-    from engine.shared.contracts.dashboard_state import WatchlistView
+    from trade.shared.contracts.dashboard_state import WatchlistView
     row = WatchlistView.from_dict({"symbol": "A", "state": "x", "decision": "OBSERVING"})
     assert row.tier is None  # absent -> honest None, no KeyError
 

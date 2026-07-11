@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from engine.shared.utils.atomic_json import read_jsonl
+from trade.shared.utils.atomic_json import read_jsonl
 
 # reject 관측의 고유 키(같은 scan 의 같은 종목·같은 reject 시점 = 1 행).
 _DEDUP_KEYS = ("scan_id", "symbol", "reject_time")

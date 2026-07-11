@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     EXPECTED_PATHS,
     INVALIDATION_CONDITIONS,
     SCENARIO_BASES,
@@ -24,6 +24,7 @@ from engine.shared.contracts.candidate_schema import (
     THESIS_TYPES,
     KeyLevels,
 )
+
 from engine.strategy.strategy_spec import derive_playbook_thesis, select_primary_playbook
 from engine.strategy.trade_plan import (
     _SCENARIO_GEOMETRY,  # noqa: F401 — 드리프트 가드 테스트가 이 모듈 경로로 import(re-export)

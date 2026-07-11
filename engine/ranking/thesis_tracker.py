@@ -28,13 +28,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 
+from trade.shared.contracts.candidate_schema import CandidateItem
+
 from engine.ranking.thesis_store import (
     MAX_SCORE_HISTORY,
     ThesisRecord,
     ThesisScorePoint,
     ThesisState,
 )
-from engine.shared.contracts.candidate_schema import CandidateItem
 
 __all__ = [
     "DEFAULT_BLOCK_RISK_TAGS",

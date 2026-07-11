@@ -6,10 +6,10 @@
 
 ```bash
 # Step 1: 위치 확인 (토큰 0)
-grep -n "def parse_candidate\|class CandidateFile" engine/shared/contracts/candidate_schema.py
+grep -n "def parse_candidate\|class CandidateFile" trade/shared/contracts/candidate_schema.py
 
 # Step 2: 해당 줄만 Read
-Read("engine/shared/contracts/candidate_schema.py", offset=155, limit=40)
+Read("trade/shared/contracts/candidate_schema.py", offset=155, limit=40)
 ```
 
 전체 파일 Read는 최후 수단. 400줄 파일을 통째로 읽으면 ~300 토큰 즉시 소비.

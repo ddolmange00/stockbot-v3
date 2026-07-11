@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from engine.exit_attribution import build_closed_trades, map_exit_reason
-from engine.shared.contracts.trade_journal import (
+from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -16,6 +15,8 @@ from engine.shared.contracts.trade_journal import (
     TradeStatus,
     make_event_id,
 )
+
+from engine.exit_attribution import build_closed_trades, map_exit_reason
 
 # ----------------------------------------------------------------------------- map_exit_reason
 

@@ -78,6 +78,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
+from trade.shared.utils.atomic_json import write_json
+from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.time_utils import utc_now_iso
+
 from engine.measurement.reject_tracker.backtest_overfitting_runner import (
     _DEFAULT_FORWARD_DAYS as _RUNNER_DEFAULT_FORWARD_DAYS,
 )
@@ -97,11 +103,6 @@ from engine.measurement.reject_tracker.tag_verdict import (
     partition_by_forward_complete,
     run_tag_verdicts,
 )
-from engine.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
-from engine.shared.utils.atomic_json import write_json
-from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
-from engine.shared.utils.logging import configure_logging, get_logger
-from engine.shared.utils.time_utils import utc_now_iso
 
 log = get_logger(__name__)
 
@@ -891,7 +892,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
 
-    from engine.discovery.providers.krx_session import authenticate_krx
+    from trade.observe.providers.krx_session import authenticate_krx
+
     from engine.measurement.reject_tracker.verdict_runner import _preimport_pykrx_quietly
 
     _preimport_pykrx_quietly()

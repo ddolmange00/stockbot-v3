@@ -35,11 +35,11 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from engine.shared.contracts.candidate_schema import CANDIDATE_TYPES
+from trade.shared.contracts.candidate_schema import CANDIDATE_TYPES
 
 if TYPE_CHECKING:
-    from engine.shared.contracts.candidate_schema import CandidateItem
-    from engine.shared.contracts.feed_models import PriceSnapshot
+    from trade.shared.contracts.candidate_schema import CandidateItem
+    from trade.shared.contracts.feed_models import PriceSnapshot
 
 _log = logging.getLogger(__name__)
 

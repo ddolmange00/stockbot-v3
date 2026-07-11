@@ -17,6 +17,12 @@ import json
 from datetime import UTC, datetime
 
 import httpx
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
 
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.order_loop import (
@@ -30,12 +36,6 @@ from engine.orchestration.runtime.shadow_lifecycle import (
 )
 from engine.position.models import Position, PositionState
 from engine.position.position_store import RuntimeState, RuntimeStateStore
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
 
 # reuse the exit-test HTTP router + settings so we exercise the REAL order_tick path.
 from tests.unit.test_order_loop_exit import (

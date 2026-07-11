@@ -13,8 +13,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
+
 from engine.activation.activation.conditions import build_default_conditions
-from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
 
 _REPO = Path(__file__).resolve().parents[2]
 _DEPRECATED = ("kospi_trend_ok", "market_regime_ok")
@@ -103,5 +104,5 @@ def test_order_client_still_gates_non_paper():
 
 def test_config_still_rejects_prod_order_build():
     # config.from_settings는 prod 주문 config를 KisConfigError로 거부해야 한다(2차 방화벽).
-    src = (_REPO / "engine/shared/kis/config.py").read_text(encoding="utf-8")
+    src = (_REPO / "trade/shared/kis/config.py").read_text(encoding="utf-8")
     assert re.search(r"env\s*!=\s*[\"']paper[\"']", src), "config의 paper-only 방화벽이 사라짐"

@@ -47,7 +47,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from engine.shared.indicators.daily_indicators import wilder_atr
+from trade.shared.indicators.daily_indicators import wilder_atr
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid, sma
 
 BullPennantState = Literal["forming", "near_breakout", "broke_out"]

@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -16,6 +16,7 @@ from engine.shared.contracts.candidate_schema import (
     KeyLevels,
     Provenance,
 )
+
 from out_discord.formatters.discord_scan_formatter import format_scan_embed
 
 NOW = datetime(2026, 6, 1, 3, 30, tzinfo=UTC)

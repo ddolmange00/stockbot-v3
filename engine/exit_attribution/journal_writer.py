@@ -1,7 +1,7 @@
 """TradeEvent append-only 원장 writer (flow/10 sink 인프라·order_loop 무접촉).
 
 ``order_loop`` 의 fill/manage/exit 경로가 :class:`TradeEvent` 를 ``trade_events.jsonl`` 로 흘리는 sink.
-:class:`engine.measurement.event_logs.EventLogWriter` 패턴 + ``engine.shared.utils.atomic_json.append_jsonl``
+:class:`engine.measurement.event_logs.EventLogWriter` 패턴 + ``trade.shared.utils.atomic_json.append_jsonl``
 재사용(원칙 D·신규 I/O 미발명). 단일 writer = order_loop 프로세스(research §5).
 
 멱등(2층):
@@ -19,12 +19,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from engine.shared.contracts.trade_journal import TradeEvent
-from engine.shared.utils.atomic_json import append_jsonl
-from engine.shared.utils.log_partition import dated_log_filename, dated_log_glob
+from trade.shared.contracts.trade_journal import TradeEvent
+from trade.shared.utils.atomic_json import append_jsonl
+from trade.shared.utils.log_partition import dated_log_filename, dated_log_glob
 
 # 날짜파티션(D4): 활성 jsonl 을 `<stem>-YYYY-MM-DD.jsonl` 로 써 닫힌 날짜=immutable → 안전 압축/cutoff.
-# 파일명 규약 1소스 = engine.shared.utils.log_partition(전 로그 클래스 공용). 여기선 trade_events stem 만 고정.
+# 파일명 규약 1소스 = trade.shared.utils.log_partition(전 로그 클래스 공용). 여기선 trade_events stem 만 고정.
 TRADE_EVENTS_STEM = "trade_events"
 TRADE_EVENTS_LOG = f"{TRADE_EVENTS_STEM}.jsonl"  # legacy 단일 누적 파일(session_date=None default)
 TRADE_EVENTS_GLOB = dated_log_glob(TRADE_EVENTS_STEM)  # 날짜파티션 span-glob(legacy 미매칭=하이픈 리터럴)

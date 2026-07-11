@@ -24,17 +24,17 @@ import pytest
 # stay importable. Grouped: engine/shared/quant math · reject_tracker cohort/verdict · scanner measurement.
 _SUBSTRATE_MODULES: tuple[str, ...] = (
     # engine/shared/quant — overfitting defense + measurement math
-    "engine.shared.quant.backtest",
-    "engine.shared.quant.chandelier",
-    "engine.shared.quant.cross_validation",
-    "engine.shared.quant.information_coefficient",
-    "engine.shared.quant.multi_horizon",
-    "engine.shared.quant.multiple_testing",
-    "engine.shared.quant.overfitting",
-    "engine.shared.quant.risk_metrics",
-    "engine.shared.quant.stratified_test",
-    "engine.shared.quant.trade_attribution",
-    "engine.shared.quant.triple_barrier",
+    "trade.shared.quant.backtest",
+    "trade.shared.quant.chandelier",
+    "trade.shared.quant.cross_validation",
+    "trade.shared.quant.information_coefficient",
+    "trade.shared.quant.multi_horizon",
+    "trade.shared.quant.multiple_testing",
+    "trade.shared.quant.overfitting",
+    "trade.shared.quant.risk_metrics",
+    "trade.shared.quant.stratified_test",
+    "trade.shared.quant.trade_attribution",
+    "trade.shared.quant.triple_barrier",
     # reject_tracker — cohort / verdict / promotion measurement
     "engine.measurement.reject_tracker.verdict_runner",
     "engine.measurement.reject_tracker.tag_verdict",
@@ -48,19 +48,19 @@ _SUBSTRATE_MODULES: tuple[str, ...] = (
     "engine.measurement.reject_tracker.backtest_overfitting_runner",
     # scanner — multi-day / theme / replay measurement
     "engine.measurement.thesis_cohort",
-    "engine.market_context.theme_cluster",
+    "trade.observe.market_context.theme_cluster",
     "engine.measurement.historical_replay",
 )
 
 # Core overfitting-defense entry points (prior-first calibration primitives) — pinned so a module can't be gutted
 # to an empty-but-importable shell without this guard noticing. Names verified against source.
 _CORE_DEFENSE_SYMBOLS: tuple[tuple[str, str], ...] = (
-    ("engine.shared.quant.overfitting", "deflated_sharpe_ratio"),
-    ("engine.shared.quant.overfitting", "probability_backtest_overfitting"),
-    ("engine.shared.quant.stratified_test", "stratified_2x2_test"),
-    ("engine.shared.quant.multiple_testing", "bhy_qvalues"),
-    ("engine.shared.quant.information_coefficient", "spearman_ic"),
-    ("engine.shared.quant.triple_barrier", "first_touch"),
+    ("trade.shared.quant.overfitting", "deflated_sharpe_ratio"),
+    ("trade.shared.quant.overfitting", "probability_backtest_overfitting"),
+    ("trade.shared.quant.stratified_test", "stratified_2x2_test"),
+    ("trade.shared.quant.multiple_testing", "bhy_qvalues"),
+    ("trade.shared.quant.information_coefficient", "spearman_ic"),
+    ("trade.shared.quant.triple_barrier", "first_touch"),
     ("engine.measurement.reject_tracker.tag_edge_report", "measure_tag_edges"),
 )
 

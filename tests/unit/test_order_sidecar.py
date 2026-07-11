@@ -7,6 +7,11 @@ the fail-loud invariants.
 from __future__ import annotations
 
 import pytest
+from trade.shared.contracts.entry_decision_schema import (
+    SCHEMA_VERSION,
+    EntryAction,
+    EntryDecision,
+)
 
 from engine.entry.execution.kis_paper_broker_view import ExitContext
 from engine.entry.execution.order_sidecar import (
@@ -15,11 +20,6 @@ from engine.entry.execution.order_sidecar import (
     OrderSidecarRegistry,
 )
 from engine.entry.execution.paper_broker import Side
-from engine.shared.contracts.entry_decision_schema import (
-    SCHEMA_VERSION,
-    EntryAction,
-    EntryDecision,
-)
 
 RID = "paper-20260530T0600Z-ab12"
 

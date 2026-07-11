@@ -16,6 +16,13 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
+from trade.observe.feed.replay_feed import NullIndicatorFeed
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.utils.env_loader import Settings
 
 from engine.entry.execution.order_state_machine import OrderState
 from engine.entry.execution.paper_broker import OrderType, Side
@@ -30,16 +37,9 @@ from engine.orchestration.runtime.order_loop import (
 )
 from engine.position.keys import make_position_key
 from engine.position.models import Position, PositionState
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.utils.env_loader import Settings
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_transport import KisApiError
-from v3_trader.feed.replay_feed import NullIndicatorFeed
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -262,7 +262,7 @@ def test_entry_fires_in_bear_regime(tmp_path):
     """Regime is NOT a gate (2026-06-15 섀도우 기본거래 전환): a valid candidate activates AND
     would_trigger even in a BEAR market — the down-market regime is recorded as a cohort label,
     never blocks the entry. This is the behaviour the user demanded: 하락장이라고 안 막는다."""
-    from engine.market_context.kospi_regime import KospiRegime
+    from trade.observe.market_context.kospi_regime import KospiRegime
     bear = KospiRegime(price=7000.0, ma20=8000.0, return_20d_pct=-12.0)  # below MA, negative return
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -762,7 +762,7 @@ def test_duplicate_candidate_rows_submit_once(tmp_path):
 
 def _make_decision(run_id: str, *, entry: float = 72600.0, stop: float = 71000.0):
     """A minimal ENTER_NOW EntryDecision for the deferred-fill unit tests."""
-    from engine.shared.contracts.entry_decision_schema import (
+    from trade.shared.contracts.entry_decision_schema import (
         SCHEMA_VERSION,
         EntryAction,
         EntryDecision,
@@ -1082,7 +1082,7 @@ def test_entry_rejected_when_decision_has_no_strategy_id(tmp_path, monkeypatch):
     """R1: is_entering ∧ strategy_id=None → submitted=False·reason=no_registered_strategy (shadow
     `_open` 미러). RiskEngine/decider 무접촉 — 제출 직전 게이트 1블록. decider 를 strategy_id=None
     엔터링 결정으로 몽키패치해(등록 playbook 이 전부 registry 에 있어 실 candidate 로는 재현 불가) 게이트만 격리."""
-    from engine.shared.contracts.entry_decision_schema import (
+    from trade.shared.contracts.entry_decision_schema import (
         SCHEMA_VERSION,
         EntryAction,
         EntryDecision,
@@ -1117,7 +1117,7 @@ def test_entry_rejected_when_decision_has_no_strategy_id(tmp_path, monkeypatch):
 def test_pullback_limit_entry_rejected_when_no_strategy_id(tmp_path, monkeypatch):
     """R1 검수 S3-2: 게이트는 action-불문 단일 제출 경로 앞 — ENTER_LIMIT_PULLBACK(+None)도
     resting LIMIT 제출 자체가 일어나지 않는다(회귀 가드)."""
-    from engine.shared.contracts.entry_decision_schema import (
+    from trade.shared.contracts.entry_decision_schema import (
         SCHEMA_VERSION,
         EntryAction,
         EntryDecision,

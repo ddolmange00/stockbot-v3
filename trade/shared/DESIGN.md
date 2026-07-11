@@ -17,10 +17,9 @@
 - `engine/shared/quant/` (~16) — 순수 통계·수치
 - `engine/shared/indicators/` (~2) — 지표 계산
 - `engine/shared/utils/` (~8) — atomic_json·env_loader·로깅 등
-- `engine/shared/market_data/` (~4) — daily_bar·market_session·kis_minute_records
-- **kis 제외**: `engine/shared/kis/`(auth·transport·client·order_records 8파일)는 발주능력 인접 →
-  execute/로 귀속(§execute).
-- 대략 ~42파일.
+- `engine/shared/market_data/` (~4) — daily_bar·market_session·kis_minute_records (→ trade/observe/market_data, observe 귀속)
+- **kis read 스택 포함(U7·2026-07-11 S1 확정)**: `engine/shared/kis/`(auth·transport·client·config·holiday_calendar·order_records·rate_limiter 8파일)는 read-only 공유 1차요소 — observe·execute 양쪽 공용 의존(상호 의존 0)이라 **trade/shared/kis/로 귀속**(발주 코드 0, KisOrderClient는 engine/entry/execution에 별도). §2-b U7·MASTER §2-A.
+- 대략 ~42파일. **S1-W1 이주 완료(경로): quant·indicators·utils·contracts[strategy_catalog·candidate_brief 제외]·kis → trade/shared/*.**
 
 ## 불변식 / red line
 - **단방향 base**: 상위 레이어(observe~infra) import 0 — 의존 방향 규칙(architecture.md).

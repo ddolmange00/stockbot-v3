@@ -9,8 +9,7 @@ import math
 import types
 
 import pytest
-
-from engine.signals.specialists.ma_levels import (
+from trade.levels.producers.ma_levels import (
     MaLevelParams,
     compute_ma_levels,
 )

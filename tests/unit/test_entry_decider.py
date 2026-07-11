@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import pytest
+from trade.shared.contracts.entry_decision_schema import EntryAction
 
 from engine.activation.activation.models import ActivationResult, ActivationState
 from engine.entry.conviction import ConvictionGrade
 from engine.entry.entry_decider import EntryDecider, TriggerIntent
 from engine.risk.models import HardBlockCode, RiskResult, SoftPenalty, SoftPenaltyCode
 from engine.risk.risk_sizer import SizingResult
-from engine.shared.contracts.entry_decision_schema import EntryAction
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

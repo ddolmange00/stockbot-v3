@@ -27,7 +27,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from engine.shared.utils.logging import get_logger
+from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

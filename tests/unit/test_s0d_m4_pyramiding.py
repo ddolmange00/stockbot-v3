@@ -21,6 +21,12 @@ import math
 from datetime import UTC, datetime
 
 import pytest
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
 
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook, make_position_key
 from engine.position.models import (
@@ -33,12 +39,6 @@ from engine.position.models import (
 )
 from engine.position.position_manager import PositionManager
 from engine.position.stop_manager import pyramid_new_stop
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
 from ._shadow_keys import _pos as _shadow_pos
@@ -164,7 +164,7 @@ def test_pyramid_env_keys_wired_in_both_loops():
 
 def test_pyramid_env_roundtrip_and_fail_loud():
     # Settings(get_int/get_float) → ManageParams 주입 라운드트립 + 잘못된 env 는 boot fail-loud.
-    from engine.shared.utils.env_loader import Settings
+    from trade.shared.utils.env_loader import Settings
 
     s = Settings(
         {"PYRAMID_MAX_ADDS": "2", "PYRAMID_SIZE_RATIO": "0.4", "PYRAMID_ARM_R": "1.5"}, "test"

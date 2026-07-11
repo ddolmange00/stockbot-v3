@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.shared.quant.risk_metrics import (
+from trade.shared.quant.risk_metrics import (
     ThrottleState,
     conditional_value_at_risk,
     drawdown_throttle,

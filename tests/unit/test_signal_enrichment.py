@@ -150,7 +150,8 @@ def test_enrich_weak_signal_omits_vote():
 from datetime import datetime as _dt  # noqa: E402
 from zoneinfo import ZoneInfo as _ZI  # noqa: E402
 
-from engine.shared.market_data.kis_minute_records import MinuteBar  # noqa: E402
+from trade.observe.market_data.kis_minute_records import MinuteBar  # noqa: E402
+
 from engine.signals.enrich import (  # noqa: E402
     TAG_INTRADAY_ABOVE_VWAP,
     TAG_INTRADAY_ORB_BREAKOUT,

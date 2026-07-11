@@ -7,6 +7,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from trade.levels.producers.overhead_supply import (
+    OVERHEAD_SUPPLY_CLEAR,
+    OVERHEAD_SUPPLY_LIGHT,
+)
+from trade.shared.contracts.scanner_models import SpecialistVote
+
 import engine.measurement.reject_tracker.signal_unit_registry as reg
 from engine.ranking import screeners
 from engine.ranking.candidate_ranker import rank
@@ -24,14 +30,9 @@ from engine.ranking.screeners import (
     matches_sepa_stage2,
     matches_swing_quality,
 )
-from engine.shared.contracts.scanner_models import SpecialistVote
 from engine.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
 from engine.signals.enrich.momentum import TAG_RS_LEADER
 from engine.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR
-from engine.signals.specialists.overhead_supply import (
-    OVERHEAD_SUPPLY_CLEAR,
-    OVERHEAD_SUPPLY_LIGHT,
-)
 from engine.signals.specialists.reversal_confirmation import TAG_REVERSAL_CONFIRMED
 from engine.signals.specialists.trend_state import TrendState
 from engine.signals.specialists.trend_template import TREND_TEMPLATE_NEAR, TREND_TEMPLATE_PASS

@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 
-from engine.shared.contracts.trade_journal import (
+from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
     ClosedTrade,
     EntrySnapshot,

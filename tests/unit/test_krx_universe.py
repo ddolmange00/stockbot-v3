@@ -9,8 +9,7 @@ from __future__ import annotations
 
 import pandas as pd
 import pytest
-
-from engine.discovery.providers.krx_universe import (
+from trade.observe.providers.krx_universe import (
     KR_MIN_MARKET_CAP_KRW,
     KR_MIN_TURNOVER_KRW,
     KrxUniverseParseError,

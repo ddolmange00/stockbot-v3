@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.shared.contracts.entry_decision_schema import (
+from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,

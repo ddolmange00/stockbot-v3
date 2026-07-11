@@ -3,7 +3,8 @@
 import datetime
 import math
 
-from engine.shared.market_data.daily_bar import DailyBar
+from trade.observe.market_data.daily_bar import DailyBar
+
 from engine.signals.specialists.htf_support import compute_htf_support_zone
 
 

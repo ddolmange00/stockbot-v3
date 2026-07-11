@@ -7,7 +7,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
-from engine.shared.contracts.scanner_models import SpecialistVote
+from trade.shared.contracts.scanner_models import SpecialistVote
+
 from engine.signals.flow_signals.broker_flow import (
     BrokerFlowParams,
     BrokerFlowSignal,

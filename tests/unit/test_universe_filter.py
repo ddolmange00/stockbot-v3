@@ -5,9 +5,9 @@ turnover = close * volume(BarData 경로).
 """
 from __future__ import annotations
 
-from engine.discovery.gates.universe_filter import filter_universe
-from engine.discovery.providers.krx_universe import KR_MIN_MARKET_CAP_KRW
-from engine.shared.contracts.scanner_models import BarData
+from trade.observe.gates.universe_filter import filter_universe
+from trade.observe.providers.krx_universe import KR_MIN_MARKET_CAP_KRW
+from trade.shared.contracts.scanner_models import BarData
 
 _BIG_MCAP = KR_MIN_MARKET_CAP_KRW * 2
 

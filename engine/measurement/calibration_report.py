@@ -22,13 +22,14 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 
+from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
+from trade.shared.quant.trade_journal_cohort import build_cohort_stats
+
 from engine.exit_attribution.closed_trade_builder import build_closed_trades
 from engine.position.models import ManageParams
 from engine.ranking.thesis_classifier import (
     _derive_style,  # SSOT union 재사용 — 검수 MAJOR(2026-07-06)
 )
-from engine.shared.contracts.trade_journal import ClosedTrade, TradeStatus
-from engine.shared.quant.trade_journal_cohort import build_cohort_stats
 from engine.strategy.strategy_spec import STRATEGY_REGISTRY, StrategySpec
 
 CALIBRATION_REPORT_VERSION = 1

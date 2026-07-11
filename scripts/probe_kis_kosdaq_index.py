@@ -12,13 +12,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from engine.discovery.providers.kis_quote_feed import build_quote_client
-from engine.market_context.kis_index_records import parse_index_daily_bars
-from engine.market_context.kospi_regime import (
+from trade.observe.market_context.kis_index_records import parse_index_daily_bars
+from trade.observe.market_context.kospi_regime import (
     KospiRegimeStateParams,
     classify_kospi_state,
 )
-from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.observe.providers.kis_quote_feed import build_quote_client
+from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
 
 _INDEX_PATH = "/uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice"
 

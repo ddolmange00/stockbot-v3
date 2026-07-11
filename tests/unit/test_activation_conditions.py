@@ -289,7 +289,7 @@ class TestCatalystConfirm:
 # --------------------------------------------------------------------------- #
 
 def test_build_default_conditions_covers_non_rvol_conditions():
-    from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
+    from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
     built = build_default_conditions()
     assert set(built) == set(ACTIVATION_CONDITIONS) - {"rvol_confirm"}
     assert len(built) == 7  # spread/vwap/sector/level/orb/pre_range/catalyst (rvol_confirm in the engine)

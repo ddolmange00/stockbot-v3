@@ -11,8 +11,7 @@ last `lookback_days` classifiable days matter, so any sufficient payload yields 
 from __future__ import annotations
 
 import pytest
-
-from engine.market_context.kospi_regime import (
+from trade.observe.market_context.kospi_regime import (
     KospiRegimeState,
     KospiRegimeStateParams,
     _most_recent_dwell_run,

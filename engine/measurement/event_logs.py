@@ -21,8 +21,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
-from engine.shared.utils.time_utils import utc_now_iso
+from trade.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
+from trade.shared.utils.time_utils import utc_now_iso
 
 ENTRY_DECISION_LOG = "entry_decision_log.jsonl"
 POSITION_ACTION_LOG = "position_action_log.jsonl"

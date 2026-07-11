@@ -14,9 +14,12 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.observe.orchestration.scan_orchestrator import BarProvider, DailyHistoryProvider
+from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
+from trade.shared.contracts.scanner_models import BarData
+from trade.shared.utils.atomic_json import read_json
 
-from engine.discovery.orchestration.scan_orchestrator import BarProvider, DailyHistoryProvider
-from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow
 from engine.measurement.historical_replay import (
     HistoricalBarProvider,
     _premarket_instant,
@@ -31,9 +34,6 @@ from engine.measurement.reject_tracker.backtest_overfitting_runner import (
     load_candidate_entries,
     run_overfitting_analysis,
 )
-from engine.shared.contracts.scanner_models import BarData
-from engine.shared.market_data.daily_bar import DailyBar
-from engine.shared.utils.atomic_json import read_json
 
 # A run of consecutive (fictional) trading dates. Treated AS the trading-day calendar by the
 # injected calendar_fn — no weekday/holiday math, the calendar IS the source of truth.

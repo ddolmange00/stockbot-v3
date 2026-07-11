@@ -73,7 +73,7 @@
 | U5 | 잠정 **MOVE(S1, trade/shared/contracts)** + S4 REWRITE 재검 확정 | 파일경계 폐기 전까지 계약은 유효. S4에서 시나리오 큐 스키마로 승계 판정 |
 | U6 | **trade/observe/** — KIS 라이브 피드는 관측 데이터 소스 | 경계 기준 = "데이터 수집(observe) vs 신호 계산(strategy)". 폴더규칙(signals→strategy)보다 의미 우선 |
 | U7 | **trade/observe/feed/** — 시세 read 피드 4종(replay 포함) | execute/는 주문 측 어댑터 전용. 시세는 관측. ⚠️ 이에 따라 **KIS read 1차요소(config·auth·transport·read client·rate_limiter)는 trade/shared/kis/로 귀속**(observe·execute가 공용 의존, 상호 의존 0 — MASTER §2-A 동기 수정) |
-| U8 | orchestrator·scan_profile → **trade/observe/** · engine_registry → **trade/strategy/** (조건부 — S1/S3 착수 시 실파일 재확인) | 스캔 실행 구성=관측, EngineSpec 등록=신호 라우팅. 착수 슬라이스에서 파일 정독 후 최종 |
+| U8 | scan_profile → **trade/observe/**(S1 이주 완료) · engine_registry → **trade/strategy/**(S3 REWRITE) · **orchestrator.py = LoopParams(order-path config·order_loop 소비) → S4 order-path 귀속(트랙B 반증 2026-07-11)** — observe 아님 | 스캔 실행 구성=관측, EngineSpec 등록=신호 라우팅. orchestrator.py는 폐기된 Phase-5A 루프의 order-path risk config 잔재(소비자 order_loop.py 유일)로 재확인 → observe 취소 |
 | U9 | 승인 — S4/S7 확정(패턴 집합만 유지) | 재기준선 시 실패집합 ⊆ 비교(R2)와 함께 |
 | U10 | 승인 — S6 REWRITE. 분할 경계 원칙 확정: trade 내부=채널-중립 sink 인터페이스+BackgroundNotifier 비차단 계약만, Telegram HTTP·포맷=telegram/ | alerts.py:11-19 안전계약("trading에 절대 영향 없음") 승계 |
 
@@ -96,11 +96,11 @@
 | engine/shared/utils/ [7파일: __init__·atomic_json·kr_tick·log_partition·logging·provenance·time_utils] | trade/shared/utils/ | MOVE | S1 | |
 | engine/shared/utils/env_loader.py | trade/shared/utils/env_loader.py | REWRITE | S4 | Discord/Trader EnvGuard = 방화벽 재정의(§2-C D1) — 단일 프로세스 boot guard 재작성 |
 
-### 3-2. engine/shared/kis/ → trade/execute/ — S4
+### 3-2. engine/shared/kis/ → trade/shared/kis/ — S1 (U7·2026-07-11 S1 확정)
 
 | 현 경로 | 새 위치 | 처분 | S | 비고 |
 |---|---|---|---|---|
-| engine/shared/kis/ [8파일: __init__·auth·client·config·holiday_calendar·order_records·rate_limiter·transport] | trade/execute/kis/ | MOVE | S4 | read-only KIS 공유 스택. httpx 로거 음소거 순서 보존(feedback-http-client-secret-leak) |
+| engine/shared/kis/ [8파일: __init__·auth·client·config·holiday_calendar·order_records·rate_limiter·transport] | trade/shared/kis/ (U7·2026-07-11 S1 확정) | MOVE | S1 | read-only KIS 공유 스택 — observe·execute 양쪽 공용 의존(상호 의존 0)이라 shared 귀속(§2-b U7). httpx 로거 음소거 순서 보존(feedback-http-client-secret-leak). **S1-W1 이주 완료(경로)** |
 
 ### 3-3. engine/discovery/ + market_context/ + shared/market_data/ → trade/observe/ — S1
 

@@ -11,6 +11,25 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.contracts.trade_journal import (
+    ClosedOutcome,
+    EntrySnapshot,
+    ExitReason,
+    ExitTier,
+    Market,
+    TradeEvent,
+    TradeEventType,
+    TradeSide,
+    TradeStatus,
+    make_event_id,
+)
+from trade.shared.quant.trade_attribution import PnlAttribution
 
 from engine.exit_attribution import (
     TRADE_EVENTS_GLOB,
@@ -23,25 +42,6 @@ from engine.exit_attribution import (
 )
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
-from engine.shared.contracts.trade_journal import (
-    ClosedOutcome,
-    EntrySnapshot,
-    ExitReason,
-    ExitTier,
-    Market,
-    TradeEvent,
-    TradeEventType,
-    TradeSide,
-    TradeStatus,
-    make_event_id,
-)
-from engine.shared.quant.trade_attribution import PnlAttribution
 
 from ._shadow_keys import _has_pos
 

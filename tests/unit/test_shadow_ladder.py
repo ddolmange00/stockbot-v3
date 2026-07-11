@@ -11,6 +11,12 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
 
 from engine.entry.limit_reaper import ReapParams
 from engine.orchestration.runtime.shadow_lifecycle import (
@@ -19,12 +25,6 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     parse_tranche_split,
 )
 from engine.risk.risk_sizer import SizingParams
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 

@@ -1,7 +1,7 @@
 """HistoricalBarProvider — look-ahead-gated as-of replay feed (AB-0001, T3 backtest substrate).
 
 Runs the LIVE scanner funnel over PAST trading dates so the just-built measurement engine
-(``engine.shared.quant`` DSR/PBO/purged-CPCV/rank-IC, consumed by
+(``trade.shared.quant`` DSR/PBO/purged-CPCV/rank-IC, consumed by
 ``reject_tracker.backtest_overfitting_runner``) has enough observations (T) to be informative NOW,
 instead of waiting weeks for live accumulation. This is the V2_1 ``HistoricalMarketDataProvider``
 pattern (see ``engine/shared/quant/backtest.py`` docstring, which names this as the next AB-0001 slice).
@@ -44,25 +44,25 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
-from engine.discovery.orchestration.scan_orchestrator import ScanReport, run_scan
-from engine.discovery.providers.krx_bar_provider import (
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.observe.market_data.market_session import KST
+from trade.observe.orchestration.scan_orchestrator import ScanReport, run_scan
+from trade.observe.providers.krx_bar_provider import (
     KrxBarProvider,
     _dash,
     _default_calendar_fn,
 )
-from engine.discovery.providers.krx_ohlcv import (
+from trade.observe.providers.krx_ohlcv import (
     OhlcvSnapshotRow,
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,
 )
-from engine.shared.contracts.candidate_schema import parse_candidate_file
-from engine.shared.contracts.scanner_models import BarData
-from engine.shared.market_data.daily_bar import DailyBar
-from engine.shared.market_data.market_session import KST
-from engine.shared.utils.atomic_json import read_json, write_json
-from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
-from engine.shared.utils.logging import configure_logging, get_logger
-from engine.shared.utils.provenance import new_run_id
+from trade.shared.contracts.candidate_schema import parse_candidate_file
+from trade.shared.contracts.scanner_models import BarData
+from trade.shared.utils.atomic_json import read_json, write_json
+from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.provenance import new_run_id
 
 log = get_logger(__name__)
 
@@ -458,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
     # KIS-firewalled env load + KRX MDC login (same gate the verdict/backtest runners use).
     settings = load_env(args.env_file)
     DiscordEnvGuard.check(settings)
-    from engine.discovery.providers.krx_session import authenticate_krx
+    from trade.observe.providers.krx_session import authenticate_krx
 
     authenticate_krx(settings)
 

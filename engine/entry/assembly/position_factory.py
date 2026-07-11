@@ -32,9 +32,10 @@ import math
 from dataclasses import dataclass
 from enum import StrEnum
 
+from trade.shared.contracts.entry_decision_schema import EntryDecision
+
 from engine.entry.execution.paper_broker import PaperFill, Side
 from engine.position.models import Position, PositionError, PositionState
-from engine.shared.contracts.entry_decision_schema import EntryDecision
 
 
 class PositionBuildReject(StrEnum):

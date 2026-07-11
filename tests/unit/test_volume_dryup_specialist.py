@@ -6,8 +6,9 @@ bars_finite_valid 불변식(high>={open,close}>=low)을 빌더가 지킨다.
 """
 from __future__ import annotations
 
-from engine.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-from engine.shared.market_data.daily_bar import DailyBar
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
+
 from engine.signals.specialists.adapters import volume_dryup_engine
 from engine.signals.specialists.volume_dryup import (
     QSPullbackParams,

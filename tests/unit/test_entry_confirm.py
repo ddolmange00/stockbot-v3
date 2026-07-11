@@ -1,7 +1,7 @@
 """S0D Phase 4 X-A: 발화 틱 확인 게이트 (X-1 RVOL·거래대금 · X-3 VI) 단위 테스트.
 
 순수 판정 함수(:func:`evaluate_entry_confirm`) + VI 재개-hold 추적기(:class:`ViResumeTracker`) +
-KIS inquire-price VI 필드 파서(:func:`v3_trader.execution.kis_feed._vi_active`)의 분기 테이블을
+KIS inquire-price VI 필드 파서(:func:`trade.observe.feed.kis_feed._vi_active`)의 분기 테이블을
 전수 커버한다(원칙 H). 소프트 게이트 = ``held`` 면 이번 틱 발화만 보류(WATCH 유지), reject 아님.
 """
 from __future__ import annotations
@@ -9,6 +9,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from trade.observe.feed.kis_feed import _vi_active
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
 
 from engine.activation.watch.entry_confirm import (
     BREAKOUT_FAMILY_TYPES,
@@ -17,13 +24,6 @@ from engine.activation.watch.entry_confirm import (
     ViResumeTracker,
     evaluate_entry_confirm,
 )
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
-from v3_trader.execution.kis_feed import _vi_active
 
 _NOW = datetime(2026, 7, 7, 4, 0, 0, tzinfo=UTC)
 _P = EntryConfirmParams()  # prior: rvol_min 2.0, turnover_min 50억, vi_resume_hold 60s
@@ -251,8 +251,9 @@ def test_family_partition_covers_all_candidate_types():
     """파티션 가드(permissive drift 차단): ①오타/스키마 밖 타입 없음(subset) ②breakout + non-breakout
     == CANDIDATE_TYPES 완전 분할 — 스키마에 신규 타입이 추가되면 여기(및 모듈 import 가드)가 깨져
     'X-1 적용/미적용' 명시 결정을 강제한다."""
+    from trade.shared.contracts.candidate_schema import CANDIDATE_TYPES
+
     from engine.activation.watch.entry_confirm import NON_BREAKOUT_FAMILY_TYPES
-    from engine.shared.contracts.candidate_schema import CANDIDATE_TYPES
 
     assert BREAKOUT_FAMILY_TYPES <= CANDIDATE_TYPES          # 오타 차단
     assert NON_BREAKOUT_FAMILY_TYPES <= CANDIDATE_TYPES

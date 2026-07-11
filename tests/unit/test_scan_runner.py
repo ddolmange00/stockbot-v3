@@ -9,10 +9,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+from trade.shared.contracts.scanner_models import BarData
+from trade.shared.utils.atomic_json import read_json, read_jsonl
+from trade.shared.utils.env_loader import Settings
 
-from engine.shared.contracts.scanner_models import BarData
-from engine.shared.utils.atomic_json import read_json, read_jsonl
-from engine.shared.utils.env_loader import Settings
 from engine.signals.flow_signals.supply_flow import InvestorFlowDay
 from v3_discord.scan_runner import build_live_provider, run_scan_once
 
@@ -71,10 +71,11 @@ def test_measurement_scan_surfaces_small_cap_and_no_leak(tmp_path: Path):
 
 def test_watch_universe_below_trade_floor_but_positive():
     # 측정 하한 < 거래 하한(절대 안 낮춤) ∧ 양수(생존 상장 경계).
-    from engine.discovery.providers.krx_universe import (
+    from trade.observe.providers.krx_universe import (
         KR_MIN_MARKET_CAP_KRW,
         KR_MIN_TURNOVER_KRW,
     )
+
     from v3_discord.scan_runner import WATCH_UNIVERSE
 
     assert 0 < WATCH_UNIVERSE.min_market_cap < KR_MIN_MARKET_CAP_KRW
@@ -87,7 +88,7 @@ def test_build_live_provider_requires_krx_auth():
     A-1: build_live_provider가 NotImplementedError stub → KRX provider 배선으로 전환됨.
     빈 스캔 dangling 대신, 인증 실패를 명시적으로 표면화(자격증명 미누출).
     """
-    from engine.discovery.providers.krx_session import KrxAuthError
+    from trade.observe.providers.krx_session import KrxAuthError
 
     with pytest.raises(KrxAuthError):
         build_live_provider(Settings({}, "test"))
@@ -102,8 +103,9 @@ def test_execute_live_scan_nxt_fails_fast_before_provider_build(tmp_path: Path):
     오류가 정직한 'slice B 미배선' 사유를 가린다(Codex MAJOR-1). 따라서 여기선 KrxAuthError가
     아니라 ScanProfileUnavailable이 나야 한다.
     """
-    from engine.orchestration.scan_profile import ScanProfileUnavailable
-    from engine.shared.market_data.market_session import ScanProfile
+    from trade.observe.market_data.market_session import ScanProfile
+    from trade.observe.scan_profile import ScanProfileUnavailable
+
     from v3_discord.scan_runner import execute_live_scan
 
     settings = Settings({"SHARED_CANDIDATES_DIR": str(tmp_path / "c")}, "test")
@@ -221,7 +223,7 @@ class _FakeIntradayBarsProvider:
         from datetime import datetime
         from zoneinfo import ZoneInfo
 
-        from engine.shared.market_data.kis_minute_records import MinuteBar
+        from trade.observe.market_data.kis_minute_records import MinuteBar
         kst = ZoneInfo("Asia/Seoul")
         return [
             MinuteBar(timestamp=datetime(2026, 6, 4, 9, i, tzinfo=kst),
@@ -289,7 +291,7 @@ def test_run_scan_once_passes_supply_provider_through(tmp_path: Path):
 
 # -- A-1 커밋1: daily_history_provider + expected_bar_date passthrough --------
 
-from engine.shared.market_data.daily_bar import DailyBar  # noqa: E402
+from trade.observe.market_data.daily_bar import DailyBar  # noqa: E402
 
 
 class _FakeDailyHistoryProvider:
@@ -360,7 +362,7 @@ def test_build_news_provider_returns_none_without_keys():
 
 
 def test_build_news_provider_with_keys():
-    from engine.discovery.providers.naver_news import NaverNewsProvider
+    from trade.observe.providers.naver_news import NaverNewsProvider
 
     p = build_news_provider(
         Settings({"NAVER_CLIENT_ID": "x", "NAVER_CLIENT_SECRET": "y"}, "test")
@@ -437,7 +439,8 @@ def test_build_live_intraday_provider_total_auth_outage_fails_loud(tmp_path):
     오인 파일(scan_profile=intraday_hot) 대신 시끄러운 실패가 나야 한다. (빈 tmp 캐시로 격리해
     디스크 캐시 hit가 발급 실패를 가리지 않게 한다.)
     """
-    from engine.shared.kis.auth import KisAuthError
+    from trade.shared.kis.auth import KisAuthError
+
     from v3_discord.scan_runner import build_live_intraday_provider
 
     with pytest.raises(KisAuthError):
@@ -488,9 +491,10 @@ def test_execute_live_scan_intraday_total_auth_outage_writes_no_file(
 ):
     """최상위 회귀(Codex MINOR): INTRADAY_HOT에서 KIS 인증 전면 실패 시 candidate 파일이
     쓰이지 않는다 — '신호 없음' 오인 파일 대신 KisAuthError가 파일 쓰기 전에 전파된다."""
+    from trade.observe.market_data.market_session import ScanProfile
+    from trade.shared.kis.auth import KisAuthError
+
     import v3_discord.scan_runner as sr
-    from engine.shared.kis.auth import KisAuthError
-    from engine.shared.market_data.market_session import ScanProfile
 
     out = tmp_path / "c"
     settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
@@ -522,11 +526,12 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     import logging
     from types import SimpleNamespace
 
+    from trade.observe.market_data.market_session import ScanProfile
+    from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
+    from trade.observe.scan_profile import CAP_DAILY_BARS
+    from trade.shared.kis.client import KisApiError
+
     import v3_discord.scan_runner as sr
-    from engine.discovery.providers.kis_intraday_provider import KisIntradayBarsProvider
-    from engine.orchestration.scan_profile import CAP_DAILY_BARS
-    from engine.shared.kis.client import KisApiError
-    from engine.shared.market_data.market_session import ScanProfile
 
     out = tmp_path / "c"
     settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
@@ -554,7 +559,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
         def query(self, *, tr_id, path, params):
             return {"output1": []}  # empty book → None (success, not an error)
 
-    from engine.discovery.providers.kis_order_book_provider import KisOrderBookProvider
+    from trade.observe.providers.kis_order_book_provider import KisOrderBookProvider
 
     monkeypatch.setattr(sr, "build_live_provider", lambda s, m="KR": _FakeKrx())
     monkeypatch.setattr(
@@ -611,7 +616,8 @@ def test_build_disclosure_provider_scan_time_anchor(monkeypatch):
 
 
 # --- F 등록부 항목 'F13-f' 공휴일 스캔 라우팅 (holiday downgrade) --------------------
-from engine.shared.market_data.market_session import ScanProfile  # noqa: E402
+from trade.observe.market_data.market_session import ScanProfile  # noqa: E402
+
 from v3_discord.scan_runner import _holiday_downgraded_profile  # noqa: E402
 
 
@@ -720,9 +726,10 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 ):
     """완료 세션 0(latest_completed_date=None) → sector_rs/rs_rating/disclosure를 omit하고
     크래시하지 않는다(Codex MAJOR: 과거 무가드 .replace()가 AttributeError 유발). 근본수정 검증."""
+    from trade.observe.market_data.market_session import ScanProfile
+    from trade.observe.scan_profile import CAP_DAILY_BARS
+
     import v3_discord.scan_runner as sr
-    from engine.orchestration.scan_profile import CAP_DAILY_BARS
-    from engine.shared.market_data.market_session import ScanProfile
 
     out = tmp_path / "c"
     settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
@@ -767,9 +774,10 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 
 def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, monkeypatch):
     """PREMARKET_DAILY + 완료 세션 존재 → build_rs_rating_provider가 anchor와 함께 호출된다."""
+    from trade.observe.market_data.market_session import ScanProfile
+    from trade.observe.scan_profile import CAP_DAILY_BARS
+
     import v3_discord.scan_runner as sr
-    from engine.orchestration.scan_profile import CAP_DAILY_BARS
-    from engine.shared.market_data.market_session import ScanProfile
 
     out = tmp_path / "c"
     settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")

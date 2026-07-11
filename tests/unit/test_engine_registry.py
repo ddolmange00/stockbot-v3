@@ -4,6 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from trade.shared.utils.env_loader import Settings
 
 from engine.orchestration.engine_registry import (
     ENGINE_REGISTRY,
@@ -16,7 +17,6 @@ from engine.orchestration.engine_registry import (
     get_engine_spec,
     registry_engine_names,
 )
-from engine.shared.utils.env_loader import Settings
 from engine.signals.route.engine_router import route
 from engine.signals.route.specialist_runner import _ENGINES
 

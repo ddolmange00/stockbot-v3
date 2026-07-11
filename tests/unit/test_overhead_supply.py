@@ -9,8 +9,7 @@ import math
 import types
 
 import pytest
-
-from engine.signals.specialists.overhead_supply import (
+from trade.levels.producers.overhead_supply import (
     OVERHEAD_SUPPLY_CLEAR,
     OVERHEAD_SUPPLY_HEAVY,
     OVERHEAD_SUPPLY_LIGHT,

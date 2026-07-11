@@ -7,7 +7,7 @@ every existing ``v3_trader.execution.kis_order_records`` import working unchange
 """
 from __future__ import annotations
 
-from engine.shared.kis.order_records import (
+from trade.shared.kis.order_records import (
     AccountCash,
     BalanceParseError,
     CcldSummary,

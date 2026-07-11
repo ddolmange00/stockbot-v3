@@ -17,7 +17,10 @@
   현 docstring이 `trade_plan._scenario_target ← thesis_classifier.derive_scenario ← level_map` 소비 체인 명시).
 - 현재 `engine/strategy/` 안에 trade_plan·strategy_spec과 동거 → 재설계 시 좌표 생산만 levels/로 분리,
   시나리오·전략 부착은 strategy/로 귀속(역할 분리).
-- 대략 ~1파일 + 소비처 로컬 재계산 흡수.
+- + 좌표 생산자 6종: `engine/signals/specialists/{_swings,weekly_levels,ma_levels,fibonacci_levels,
+  overhead_supply,level_confluence}.py` → trade/levels/producers/ (트랙C).
+- 대략 ~1파일 + 소비처 로컬 재계산 흡수. **S1-W1 이주 완료(경로): level_map → trade/levels/level_map ·
+  생산자 6종 → trade/levels/producers/*.**
 
 ## 불변식 / red line
 - **좌표 SSOT**: 좌표는 levels/에서만 생산. 소비처(strategy·entry·manage)의 로컬 재계산 금지(이원화 방지).

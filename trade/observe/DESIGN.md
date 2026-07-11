@@ -17,7 +17,10 @@
   · `classify/candidate_type_classifier.py` · `orchestration/scan_orchestrator.py` · `providers/`(kis_*·krx_*·
   dart_client·naver_news 등 ~20 provider).
 - `engine/market_context/` (~10) — kospi_regime·market_breadth·sector_rs·theme_cluster·market_context_builder.
-- 대략 ~44파일.
+- + `engine/shared/market_data/`(~4 → observe/market_data) · 피드 4종(v3_trader/execution/{kis_daily_records,
+  kis_feed,kis_minute_feed}·feed/replay_feed → observe/feed, U7) · `engine/orchestration/scan_profile.py`(→ observe/scan_profile, U8).
+- 대략 ~44파일. **S1-W1 이주 완료(경로): discovery→observe/{providers,gates,classify,orchestration} ·
+  market_context·market_data·feed·scan_profile → trade/observe/*.**
 
 ## 불변식 / red line
 - **데이터 품질 게이트**: stale·corrupt·유동성 미달·spread 과대는 하류 진입 전 걸러진다(쓰레기 거르기 우선).

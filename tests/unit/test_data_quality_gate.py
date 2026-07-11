@@ -1,7 +1,7 @@
 """Tests for v3_discord/scanner/data_quality_gate.py."""
 
-from engine.discovery.gates.data_quality_gate import check_quality
-from engine.shared.contracts.scanner_models import BarData
+from trade.observe.gates.data_quality_gate import check_quality
+from trade.shared.contracts.scanner_models import BarData
 
 
 def _bar(symbol: str = "005930", trading_date: str = "2026-05-29", **overrides) -> BarData:

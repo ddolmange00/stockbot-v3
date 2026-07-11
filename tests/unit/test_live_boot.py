@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from trade.shared.utils.env_loader import Settings
 
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.run_mode import SENTINEL_NAME, RunMode
-from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_config import KisConfigError
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -160,7 +160,7 @@ def test_boot_asserts_run_id_mode_matches_partition(tmp_path, monkeypatch):
 def test_boot_attaches_rate_limiter_disabled_by_default(tmp_path):
     """P2-4: boot attaches a per-process limiter; the proactive cap is OFF unless
     KIS_CALLS_PER_SEC is set (guards against silent regression to legacy no-throttle)."""
-    from engine.shared.kis.rate_limiter import KisRateLimiter
+    from trade.shared.kis.rate_limiter import KisRateLimiter
 
     rt, http = _build(tmp_path)
     with http:

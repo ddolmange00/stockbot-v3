@@ -35,8 +35,8 @@ from __future__ import annotations
 
 import math
 
-from engine.shared.contracts.candidate_schema import CandidateItem
-from engine.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.contracts.candidate_schema import CandidateItem
+from trade.shared.contracts.feed_models import PriceSnapshot
 
 
 def _finite(value: float | None) -> float | None:

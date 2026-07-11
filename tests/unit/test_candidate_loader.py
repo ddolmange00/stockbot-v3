@@ -9,12 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
-from engine.activation.candidate_loader import (
-    RejectReason,
-    SkipReason,
-    load_report,
-)
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -22,8 +17,14 @@ from engine.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from engine.shared.utils.atomic_json import write_json
-from engine.shared.utils.time_utils import candidate_expires_at
+from trade.shared.utils.atomic_json import write_json
+from trade.shared.utils.time_utils import candidate_expires_at
+
+from engine.activation.candidate_loader import (
+    RejectReason,
+    SkipReason,
+    load_report,
+)
 
 _TODAY = "2026-05-29"
 # 결정론 clock — C6 expiry gate를 wall-clock 비의존으로(hermetic). _TODAY 장중 시각이라 fixture의
@@ -332,8 +333,9 @@ def test_candidate_reloader_detects_change(tmp_path):
     boot snapshot."""
     import os
 
+    from trade.shared.utils.env_loader import Settings
+
     from engine.orchestration.runtime.observe_loop import CandidateReloader
-    from engine.shared.utils.env_loader import Settings
 
     cdir = tmp_path / "cands"
     cdir.mkdir()
@@ -364,8 +366,9 @@ def test_candidate_reloader_same_mtime_size_change_triggers_reload(tmp_path):
     when the byte size differs (mtime granularity edge on coarse filesystems)."""
     import os
 
+    from trade.shared.utils.env_loader import Settings
+
     from engine.orchestration.runtime.observe_loop import CandidateReloader
-    from engine.shared.utils.env_loader import Settings
 
     cdir = tmp_path / "cands"
     cdir.mkdir()
@@ -388,8 +391,9 @@ def test_candidate_reloader_raising_load_pauses_then_retries(tmp_path):
     """Codex shakeout #4 (defense-in-depth): a load_fn that RAISES inside the order tick must not
     crash the loop — current() yields [] for that tick (entries PAUSE, fail-safe) WITHOUT consuming
     the signature, so the next poll retries and self-heals."""
+    from trade.shared.utils.env_loader import Settings
+
     from engine.orchestration.runtime.observe_loop import CandidateReloader
-    from engine.shared.utils.env_loader import Settings
 
     cdir = tmp_path / "cands"
     cdir.mkdir()

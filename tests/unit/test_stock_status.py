@@ -7,7 +7,7 @@ trht_yn 부재. 매핑 출처 V2 fetch_kr_stock_status.
 """
 from __future__ import annotations
 
-from engine.discovery.gates.stock_status import classify_status, parse_kis_status
+from trade.observe.gates.stock_status import classify_status, parse_kis_status
 
 
 def test_normal_tradeable():

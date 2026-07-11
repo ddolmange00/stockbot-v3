@@ -11,6 +11,8 @@ import inspect
 
 import httpx
 import pytest
+from trade.observe.feed.replay_feed import NullIndicatorFeed
+from trade.shared.utils.env_loader import Settings
 
 from engine.entry.execution.kis_order_client import OrderGateError
 from engine.orchestration.runtime import order_loop as order_loop_mod
@@ -23,9 +25,7 @@ from engine.orchestration.runtime.order_loop import (
 )
 from engine.position.models import Position, PositionState
 from engine.position.position_store import RuntimeState
-from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_order_records import Holding
-from v3_trader.feed.replay_feed import NullIndicatorFeed
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-30T06:00:00+00:00"
@@ -276,16 +276,17 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     실제로 막는다(sizer를 폭발 스텁으로 둬 '미호출'을 증명). would_trigger는 순수 유지(precursor 정렬)."""
     import dataclasses
 
-    from engine.activation.activation.models import ActivationResult, ActivationState
-    from engine.activation.watch.models import WatchResult
-    from engine.entry.entry_decider import TriggerIntent
-    from engine.orchestration.runtime.order_loop import LoopLedger
-    from engine.shared.contracts.candidate_schema import (
+    from trade.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
     )
-    from engine.shared.contracts.feed_models import PriceSnapshot
+    from trade.shared.contracts.feed_models import PriceSnapshot
+
+    from engine.activation.activation.models import ActivationResult, ActivationState
+    from engine.activation.watch.models import WatchResult
+    from engine.entry.entry_decider import TriggerIntent
+    from engine.orchestration.runtime.order_loop import LoopLedger
 
     class _StubActivation:
         def evaluate(self, ctx):

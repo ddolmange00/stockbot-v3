@@ -34,6 +34,8 @@ that have NO importable constant (``STOCK_TREND_*``, ``REVERSAL_CANDLE_CONFIRMED
 """
 from __future__ import annotations
 
+from trade.levels.producers.overhead_supply import OVERHEAD_SUPPLY_TAGS
+
 from engine.ranking.screeners import SCREENER_TAGS
 from engine.signals.enrich.flow import (
     TAG_CREDIT_BALANCE_DROP,
@@ -75,7 +77,6 @@ from engine.signals.enrich.momentum import (
 )
 from engine.signals.enrich.news import TAG_NEWS_VELOCITY
 from engine.signals.specialists.limit_up import LIMIT_UP_TAGS
-from engine.signals.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
 from engine.signals.specialists.trend_template import TREND_TEMPLATE_TAGS
 
 # Family groupings (for the edge table). NOTE: this is the producing DOMAIN, NOT a bullish/bearish verdict

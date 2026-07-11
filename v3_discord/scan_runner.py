@@ -23,12 +23,14 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from engine.discovery.classify.candidate_type_classifier import ClassifierParams
-from engine.discovery.gates.cheap_scout_runner import (
+from trade.observe.classify.candidate_type_classifier import ClassifierParams
+from trade.observe.gates.cheap_scout_runner import (
     DEFAULT_SCOUT_RVOL_MIN,
     DEFAULT_SCOUT_SCORE_MIN,
 )
-from engine.discovery.orchestration.live_providers import (
+from trade.observe.market_context.board_context import BoardContextProvider
+from trade.observe.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
+from trade.observe.orchestration.live_providers import (
     _shared_quote_client_or_none,
     build_board_context_provider,
     build_broker_provider,
@@ -45,8 +47,8 @@ from engine.discovery.orchestration.live_providers import (
     build_sector_rs_provider,
     build_status_provider,
 )
-from engine.discovery.orchestration.provider_bundle import ScannerProviderBundle
-from engine.discovery.orchestration.scan_orchestrator import (
+from trade.observe.orchestration.provider_bundle import ScannerProviderBundle
+from trade.observe.orchestration.scan_orchestrator import (
     BarProvider,
     DailyHistoryProvider,
     RejectSink,
@@ -54,36 +56,35 @@ from engine.discovery.orchestration.scan_orchestrator import (
     StockStatusProvider,
     run_scan,
 )
-from engine.discovery.providers.krx_universe import (
+from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     UniverseParams,
 )
-from engine.market_context.board_context import BoardContextProvider
-from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
-from engine.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
-from engine.measurement.reject_tracker.models import RejectRecord
-from engine.orchestration.engine_registry import EngineToggleConfig
-from engine.orchestration.scan_profile import (
+from trade.observe.scan_profile import (
     CAP_MINUTE_BARS,
     ScanProfilePolicy,
     ensure_runnable,
     policy_for,
 )
-from engine.ranking.thesis_store import WatchlistStore
-from engine.shared.kis.holiday_calendar import KrTradingCalendar
-from engine.shared.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
-from engine.shared.utils.atomic_json import append_jsonl
-from engine.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
-from engine.shared.utils.log_partition import dated_log_filename
-from engine.shared.utils.logging import configure_logging, get_logger
-from engine.shared.utils.provenance import new_run_id
-from engine.shared.utils.time_utils import (
+from trade.shared.kis.holiday_calendar import KrTradingCalendar
+from trade.shared.utils.atomic_json import append_jsonl
+from trade.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
+from trade.shared.utils.log_partition import dated_log_filename
+from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.provenance import new_run_id
+from trade.shared.utils.time_utils import (
     is_kr_continuous_session,
     market_trading_date,
     utc_now,
     utc_now_iso,
 )
+
+from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
+from engine.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
+from engine.measurement.reject_tracker.models import RejectRecord
+from engine.orchestration.engine_registry import EngineToggleConfig
+from engine.ranking.thesis_store import WatchlistStore
 from engine.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,

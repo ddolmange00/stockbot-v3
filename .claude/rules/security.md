@@ -67,4 +67,4 @@ v3_discord → v3_trader 전달 파일 = "오늘 감시할 후보 계약서" (�
 금지 필드: action / buy / sell / order_side / trade_eligible / entry_signal / buy_signal
 허용: symbol / rank / scores / key_levels / allowed_playbooks / activation_required / risk_flags
 
-파일 저장: 반드시 atomic write (write_json from engine/shared/utils/atomic_json.py)
+파일 저장: 반드시 atomic write (write_json from trade/shared/utils/atomic_json.py)

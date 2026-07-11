@@ -6,9 +6,8 @@ import datetime
 import math
 
 import pytest
-
-from engine.shared.market_data.daily_bar import DailyBar
-from engine.shared.quant.market_regime import (
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.quant.market_regime import (
     KrFlowMetrics,
     TrendMetrics,
     VolMetrics,

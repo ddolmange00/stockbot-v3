@@ -7,7 +7,7 @@
     측정 리포트 (flow/10 D3·prior-first: 이론 prior 를 shadow 성과로 조정하는 입력).
 
 order-path 배선(order_loop 4-phase 가산 emit = sink)은 별도 attended slice. 이 패키지는 order_loop
-무접촉(byte-identity)·순수·단위테스트 가능. 스키마 컨테이너 = ``engine.shared.contracts.trade_journal``.
+무접촉(byte-identity)·순수·단위테스트 가능. 스키마 컨테이너 = ``trade.shared.contracts.trade_journal``.
 """
 
 from __future__ import annotations

@@ -45,8 +45,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from trade.shared.contracts.trade_journal import ExitReason
+
 from engine.position.models import PositionState
-from engine.shared.contracts.trade_journal import ExitReason
 
 
 class TimeStopError(ValueError):

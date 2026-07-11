@@ -5,8 +5,7 @@ import math
 from itertools import pairwise
 
 import pytest
-
-from engine.shared.quant.slippage import (
+from trade.shared.quant.slippage import (
     DEFAULT_SIZE_AWARE_SLIPPAGE,
     SizeAwareSlippageModel,
     size_aware_slippage_bps,

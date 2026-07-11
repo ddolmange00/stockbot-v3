@@ -7,9 +7,8 @@ network.
 from __future__ import annotations
 
 import pytest
-
-from engine.discovery.providers.krx_breadth_provider import KrxMarketBreadthProvider
-from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow
+from trade.observe.providers.krx_breadth_provider import KrxMarketBreadthProvider
+from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
 
 LATEST = "20260605"
 

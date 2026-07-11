@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from trade.levels.producers.level_confluence import ConfluenceZone
+
 from engine.signals.enrich import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
@@ -30,7 +32,6 @@ from engine.signals.enrich import (
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
 )
-from engine.signals.specialists.level_confluence import ConfluenceZone
 from engine.signals.specialists.reversal_confirmation import (
     TAG_NO_REVERSAL,
     TAG_REVERSAL_CONFIRMED,

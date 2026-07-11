@@ -23,7 +23,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from engine.shared.utils.kr_tick import round_to_kr_tick
+from trade.shared.utils.kr_tick import round_to_kr_tick
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid
 
 # engine_votes 태그(import 가능 상수 — signal_unit_registry가 직접 import해 drift-guard, 원칙 A).

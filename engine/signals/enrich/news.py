@@ -9,7 +9,8 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from engine.shared.contracts.scanner_models import SpecialistVote
+from trade.shared.contracts.scanner_models import SpecialistVote
+
 from engine.signals.event.news_velocity import (
     NewsArticleRow,
     NewsVelocityParams,

@@ -8,9 +8,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from engine.discovery.providers.krx_bar_provider import KrxBarProvider
-from engine.discovery.providers.krx_ohlcv import OhlcvSnapshotRow
-from engine.shared.market_data.daily_bar import DailyBar
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.observe.providers.krx_bar_provider import KrxBarProvider
+from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
 
 TODAY = "20260202"
 _KST = ZoneInfo("Asia/Seoul")
@@ -216,8 +216,7 @@ def test_only_trading_dates_queried_not_calendar_days():
 def test_floor_guard_fails_loud_on_degenerate_universe():
     """최신 세션 유효종목이 floor 미만 → KrxProviderError(잘못된 거래일/대량실패 표면화)."""
     import pytest
-
-    from engine.discovery.providers.krx_bar_provider import KrxProviderError
+    from trade.observe.providers.krx_bar_provider import KrxProviderError
     all_dates = _sessions(24)
 
     def by_ticker_fn(date, market):  # 종목 2개뿐(< floor 500)
@@ -236,8 +235,7 @@ def test_per_submarket_floor_catches_submarket_outage():
     """F 등록부 항목 '4': 한 서브마켓(KOSDAQ) 전면 outage → 다른 서브마켓(KOSPI) 단독으로 총합
     floor를 넘겨도 fail-loud(KOSPI-only universe가 KR-wide로 둔갑 방지). 구 병합-후 총합 floor 누락 보완."""
     import pytest
-
-    from engine.discovery.providers.krx_bar_provider import KrxProviderError
+    from trade.observe.providers.krx_bar_provider import KrxProviderError
     all_dates = _sessions(24)
     completed = all_dates[:-1]
 

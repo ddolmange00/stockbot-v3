@@ -9,12 +9,11 @@ import types
 from datetime import date, timedelta
 
 import pytest
-
-from engine.shared.indicators.daily_indicators import wilder_atr
-from engine.signals.specialists.fibonacci_levels import (
+from trade.levels.producers.fibonacci_levels import (
     FibLevelParams,
     compute_fibonacci_levels,
 )
+from trade.shared.indicators.daily_indicators import wilder_atr
 
 
 def _bar(d: str, o: float, h: float, low: float, c: float):

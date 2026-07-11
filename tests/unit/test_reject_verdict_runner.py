@@ -14,6 +14,7 @@ import json
 
 import pandas as pd
 import pytest
+from trade.shared.utils.atomic_json import append_jsonl
 
 from engine.measurement.reject_tracker.loader import load_reject_records
 from engine.measurement.reject_tracker.models import (
@@ -37,7 +38,6 @@ from engine.measurement.reject_tracker.verdict_runner import (
     compute_universe_baseline,
     run_eod_verdicts,
 )
-from engine.shared.utils.atomic_json import append_jsonl
 
 GOOD_SHA = "7d21a53cab12"
 POLICY = "scout_score_v0"

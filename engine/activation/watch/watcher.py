@@ -25,16 +25,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from datetime import time as dtime
 
-from engine.activation.watch.entry_confirm import candidate_is_breakout
-from engine.activation.watch.models import Archetype, WatchResult
-from engine.entry.entry_decider import TriggerIntent
-from engine.shared.contracts.candidate_schema import CandidateItem, KeyLevels
-from engine.shared.contracts.feed_models import PriceSnapshot
-from engine.shared.market_data.market_session import (
+from trade.observe.market_data.market_session import (
     KR_LUNCH_SUPPRESS_END,
     KR_LUNCH_SUPPRESS_START,
     is_in_kr_window,
 )
+from trade.shared.contracts.candidate_schema import CandidateItem, KeyLevels
+from trade.shared.contracts.feed_models import PriceSnapshot
+
+from engine.activation.watch.entry_confirm import candidate_is_breakout
+from engine.activation.watch.models import Archetype, WatchResult
+from engine.entry.entry_decider import TriggerIntent
 from engine.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 
 _RECLAIM = Archetype.RECLAIM

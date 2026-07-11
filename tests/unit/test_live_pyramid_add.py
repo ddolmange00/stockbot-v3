@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from trade.shared.utils.env_loader import Settings
 
 from engine.entry.execution.paper_broker import OrderType, Side
 from engine.orchestration.runtime.live_boot import build_live_runtime
@@ -37,7 +38,6 @@ from engine.orchestration.runtime.order_loop import (
 from engine.position.models import Position, PositionAction, PositionState
 from engine.position.position_store import RuntimeState
 from engine.position.stop_manager import pyramid_new_stop
-from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -569,8 +569,9 @@ def test_news_invalidation_exit_preempts_add(tmp_path):
 def test_pyramid_adds_none_is_legacy_noop(tmp_path):
     """구 호출부/테스트(pyramid_adds 미주입)에서 _manage_position 은 구 no-op(ADD 제안 로그만·제출 없음).
     order_tick 은 항상 주입하므로 이 경로는 _manage_position 직접 호출 시에만."""
+    from trade.shared.contracts.feed_models import PriceSnapshot
+
     from engine.orchestration.runtime.order_loop import _manage_position
-    from engine.shared.contracts.feed_models import PriceSnapshot
 
     runtime, rt, _, _ = _rt(tmp_path, rows=[_balance_row(SYM, 100, 70000.0)], price=71500.0)
     pos = _armed_position()

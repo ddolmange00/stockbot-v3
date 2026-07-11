@@ -5,8 +5,7 @@ import math
 from itertools import combinations
 
 import pytest
-
-from engine.shared.quant.cross_validation import purged_cpcv_splits, walk_forward_splits
+from trade.shared.quant.cross_validation import purged_cpcv_splits, walk_forward_splits
 
 # ──────────────────────────────────────────────────────── walk_forward_splits
 

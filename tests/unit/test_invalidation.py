@@ -15,6 +15,7 @@ import math
 import types
 
 import pytest
+from trade.shared.contracts.candidate_schema import KeyLevels
 
 from engine.activation.watch.invalidation import (
     REASON_EXCLUDED_POLICY,
@@ -35,7 +36,6 @@ from engine.activation.watch.invalidation import (
     evaluate_candidate_invalidation,
     evaluate_invalidation,
 )
-from engine.shared.contracts.candidate_schema import KeyLevels
 
 
 def _verdict(report, condition):

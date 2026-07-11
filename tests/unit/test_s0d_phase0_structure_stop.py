@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import pytest
+from trade.shared.contracts.candidate_schema import KeyLevels
 
 from engine.risk.models import HardBlockCode, PortfolioState, RiskContext
 from engine.risk.portfolio_gates import stop_width_breached
@@ -18,7 +19,6 @@ from engine.risk.risk_sizer import (
     RiskSizer,
     SizingParams,
 )
-from engine.shared.contracts.candidate_schema import KeyLevels
 from engine.strategy.strategy_spec import (
     STRATEGY_REGISTRY,
     resolve_stop_source_level,
@@ -96,7 +96,7 @@ def test_p0_2_scenario_stop_equals_executed_structure_stop():
     S01_orb(stop_source=orb_low). 시나리오(trade_plan 트레이더 경로)와 실행(risk_sizer.size_long
     structure_stop)이 같은 buffer(STOP_BUFFER_ATR)로 같은 stop 을 낸다 — sizer 는 tick 라운딩 안 하고
     trade_plan 은 round_down 하므로 sizer stop 을 동일 라운딩하면 byte-identical."""
-    from engine.shared.utils.kr_tick import round_to_kr_tick
+    from trade.shared.utils.kr_tick import round_to_kr_tick
 
     spec = resolve_strategy("INTRADAY_ORB")
     orb_low, entry, atr = 79_000.0, 81_000.0, 2_000.0
@@ -237,13 +237,14 @@ def test_p0_4_shadow_mirror_rejects_wide_stop(tmp_path):
     (micro tier 2.5xATR·atr 1000·entry 72000 → stop 3.47% > DAY 3%). live/shadow 이원화 없음."""
     from datetime import UTC, datetime
 
-    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-    from engine.shared.contracts.candidate_schema import (
+    from trade.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
     )
-    from engine.shared.contracts.feed_models import PriceSnapshot
-    from engine.shared.utils.time_utils import market_trading_date
+    from trade.shared.contracts.feed_models import PriceSnapshot
+    from trade.shared.utils.time_utils import market_trading_date
+
+    from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
     now = datetime(2026, 6, 29, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(

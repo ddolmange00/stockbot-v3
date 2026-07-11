@@ -15,14 +15,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 
+from trade.levels.producers.overhead_supply import (
+    OVERHEAD_SUPPLY_CLEAR,
+    OVERHEAD_SUPPLY_LIGHT,
+)
+
 # 입력 vote 상수는 1차 출처 import(drift 방지·원칙 A) — import 가능한 3종.
 from engine.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
 from engine.signals.enrich.momentum import TAG_RS_LEADER
 from engine.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR
-from engine.signals.specialists.overhead_supply import (
-    OVERHEAD_SUPPLY_CLEAR,
-    OVERHEAD_SUPPLY_LIGHT,
-)
 from engine.signals.specialists.reversal_confirmation import TAG_REVERSAL_CONFIRMED
 from engine.signals.specialists.trend_template import TREND_TEMPLATE_NEAR, TREND_TEMPLATE_PASS
 

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from engine.exit_attribution import TRADE_EVENTS_LOG, TradeJournalWriter, build_closed_trades
-from engine.shared.contracts.trade_journal import (
+from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
     ExitReason,
@@ -15,7 +14,9 @@ from engine.shared.contracts.trade_journal import (
     TradeStatus,
     make_event_id,
 )
-from engine.shared.utils.atomic_json import read_jsonl
+from trade.shared.utils.atomic_json import read_jsonl
+
+from engine.exit_attribution import TRADE_EVENTS_LOG, TradeJournalWriter, build_closed_trades
 
 
 def _entry_ev(trade_id: str, ts: str = "2026-06-26T01:00:00Z") -> TradeEvent:

@@ -21,8 +21,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from trade.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
+
 from engine.exit_attribution import build_closed_trades, trade_event_partition_paths
-from engine.shared.contracts.trade_journal import ClosedTrade, TradeEvent, TradeStatus
 
 
 def load_shadow_closed_trades(partition_dir: str | Path) -> list[ClosedTrade]:

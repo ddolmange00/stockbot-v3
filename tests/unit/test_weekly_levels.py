@@ -11,8 +11,7 @@ import types
 from datetime import date, timedelta
 
 import pytest
-
-from engine.signals.specialists.weekly_levels import (
+from trade.levels.producers.weekly_levels import (
     WeeklyLevelParams,
     compute_weekly_levels,
 )

@@ -10,7 +10,7 @@ market regime, so they are NOT independent Bernoulli trials. ``tag_verdict.build
 this (tag_verdict.py:277-284) and explicitly DEFERS the fix to "a per-forward_date STRATIFIED test
 (CMH), meaningful once many trading days accumulate." This module is that deferred consumer: it builds a
 per-forward_date 2x2 (SECTOR_LEADING vs same-day other-accepted) x (hit vs miss) and delegates to
-``engine.shared.quant.stratified_test.stratified_2x2_test`` (exact conditional CMH). A strong correlated day
+``trade.shared.quant.stratified_test.stratified_2x2_test`` (exact conditional CMH). A strong correlated day
 (everyone rose) carries NO within-day treatment-vs-control contrast → it drops out instead of inflating
 significance. That is the whole point: it can no longer mistake "the market went up" for "sector edge."
 
@@ -18,7 +18,7 @@ REUSE (single-source, not reimplemented):
   - forward hit (net-of-cost) = ``reject_tracker.tag_verdict.run_tag_verdicts`` pairs ONLY. This module
     NEVER calls ``compute_eod`` / fetches snapshots itself — it consumes the (record, hit|None) pairs the
     verdict path already produced (same look-ahead gate, same cost model, single basis).
-  - exact stratified test = ``engine.shared.quant.stratified_test.stratified_2x2_test``.
+  - exact stratified test = ``trade.shared.quant.stratified_test.stratified_2x2_test``.
   - treatment tag = ``signal_enrichment.momentum.TAG_SECTOR_LEADING`` (SSOT — no literal; 원칙 A).
 
 TRADE-INERT (원칙 G): family stays empty. This is screening evidence only; promoting Sector strength to
@@ -30,10 +30,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from trade.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
+from trade.shared.utils.logging import get_logger
+
 from engine.measurement.reject_tracker.tag_day_stratified import compute_tag_stratified
 from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
-from engine.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
-from engine.shared.utils.logging import get_logger
 from engine.signals.enrich.momentum import TAG_SECTOR_LEADING
 
 log = get_logger(__name__)

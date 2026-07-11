@@ -15,6 +15,12 @@ from pathlib import Path
 
 import httpx
 import pytest
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.utils.env_loader import Settings
 
 from engine.entry.execution.position_ownership import OwnershipStatus
 from engine.orchestration.runtime.live_boot import build_live_runtime
@@ -33,12 +39,6 @@ from engine.orchestration.runtime.observe_scheduler import (
     SchedulerParams,
     Tier,
 )
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_client import KisApiError
 from v3_trader.execution.kis_order_records import BalanceParseError
@@ -171,7 +171,7 @@ def test_observe_kosdaq_feed_not_built_without_kospi_regime(tmp_path):
 
 def _dry_run_regime(tmp_path, *, board, kospi_state, kosdaq_state):
     """한 KOSDAQ/KOSPI 후보를 _dry_run_entry 로 평가해 board-routed 레짐 결과를 반환."""
-    from engine.shared.contracts.feed_models import PriceSnapshot
+    from trade.shared.contracts.feed_models import PriceSnapshot
 
     rt, http = _runtime(tmp_path, _router())
     with http:

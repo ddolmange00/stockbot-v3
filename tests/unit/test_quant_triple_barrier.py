@@ -4,8 +4,7 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from engine.shared.quant.triple_barrier import (
+from trade.shared.quant.triple_barrier import (
     BarrierOutcome,
     Barriers,
     TouchLabel,

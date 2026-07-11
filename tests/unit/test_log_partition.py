@@ -1,4 +1,4 @@
-"""flow D4 — 공통 날짜파티션 헬퍼 (engine.shared.utils.log_partition).
+"""flow D4 — 공통 날짜파티션 헬퍼 (trade.shared.utils.log_partition).
 
 파일명 규약·span-glob·record-ts 자기-라우팅(alerts/reconciliation cross-midnight). 결정론.
 """
@@ -8,8 +8,7 @@ import json
 from pathlib import Path
 
 import pytest
-
-from engine.shared.utils.log_partition import (
+from trade.shared.utils.log_partition import (
     append_dated_jsonl,
     dated_log_filename,
     dated_log_partition_paths,

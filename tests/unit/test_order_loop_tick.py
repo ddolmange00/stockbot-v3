@@ -16,6 +16,12 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.utils.env_loader import Settings
 
 from engine.entry.execution.kis_order_client import OrderGateError
 from engine.orchestration.runtime.live_boot import build_live_runtime
@@ -39,12 +45,6 @@ from engine.position.keys import make_position_key
 from engine.position.models import Position, PositionAction, PositionState
 from engine.position.position_store import OpenBuyIntent, RuntimeState
 from engine.risk.trading_arm import arm_for_minutes
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -631,8 +631,9 @@ def test_run_order_loop_restart_recovers_latest_candidates(tmp_path):
     runtime, rt = _rt(tmp_path, price=72600.0)
     boot = boot_rehydrate_or_halt(rt, holdings=())
 
+    from trade.shared.utils.env_loader import Settings
+
     from engine.orchestration.runtime.observe_loop import CandidateReloader
-    from engine.shared.utils.env_loader import Settings
 
     cdir = tmp_path / "cands"
     cdir.mkdir()
@@ -807,7 +808,7 @@ def test_resolve_kill_switch_path_default_and_override(tmp_path):
 def test_make_alert_writes_durable_log_and_degrades(tmp_path):
     """Alerts append to a durable jsonl AND log CRITICAL; a write failure (here: the path is a
     directory) degrades to a logged error, never crashing the loop."""
-    from engine.shared.utils.log_partition import dated_log_partition_paths
+    from trade.shared.utils.log_partition import dated_log_partition_paths
     log_path = tmp_path / "alerts.jsonl"
     alert = _make_alert(log_path)
     alert("naked inventory 005930")
@@ -823,7 +824,7 @@ def test_make_alert_writes_durable_log_and_degrades(tmp_path):
 
 def test_make_alert_fans_out_to_notify(tmp_path):
     """P1-1: _make_alert with a notify callback fans the message out (Telegram) after the durable write."""
-    from engine.shared.utils.log_partition import dated_log_partition_paths
+    from trade.shared.utils.log_partition import dated_log_partition_paths
     sent: list[str] = []
     alert = _make_alert(tmp_path / "alerts.jsonl", notify=lambda m: sent.append(m) or True)
     alert("daily loss limit breached")

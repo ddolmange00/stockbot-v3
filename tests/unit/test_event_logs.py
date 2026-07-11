@@ -7,16 +7,16 @@ contract type and is covered here.
 from __future__ import annotations
 
 import pytest
+from trade.shared.contracts.entry_decision_schema import (
+    SCHEMA_VERSION,
+    EntryAction,
+    EntryDecision,
+)
 
 from engine.measurement.event_logs import (
     MissedWinner,
     MissedWinnerError,
     MissReason,
-)
-from engine.shared.contracts.entry_decision_schema import (
-    SCHEMA_VERSION,
-    EntryAction,
-    EntryDecision,
 )
 
 _RUN = "run-2026-05-29-001"

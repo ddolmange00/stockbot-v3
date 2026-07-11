@@ -9,12 +9,12 @@ import math
 
 import pandas as pd
 import pytest
-
-from engine.discovery.providers.krx_short_interest import (
+from trade.observe.providers.krx_short_interest import (
     KrxShortParseError,
     fetch_short_balance,
     parse_short_balance_frame,
 )
+
 from engine.signals.flow_signals.short_interest import compute_short_signal
 
 

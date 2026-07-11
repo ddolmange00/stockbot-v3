@@ -21,8 +21,8 @@ from dataclasses import dataclass
 
 import ollama
 
-from engine.shared.utils.env_loader import Settings
-from engine.shared.utils.logging import get_logger
+from trade.shared.utils.env_loader import Settings
+from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

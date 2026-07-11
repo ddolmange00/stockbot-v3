@@ -77,6 +77,36 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from trade.levels.level_map import build_structures_below
+
+# replay_feed is NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
+from trade.observe.feed.replay_feed import NullIndicatorFeed
+from trade.observe.market_context.kospi_regime import select_board_regime_state
+from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
+from trade.observe.providers.dart_client import DartDisclosureProvider
+from trade.shared.contracts.candidate_schema import CandidateItem
+from trade.shared.contracts.entry_decision_schema import (
+    SCHEMA_VERSION as ENTRY_DECISION_SCHEMA_VERSION,
+)
+from trade.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
+from trade.shared.contracts.feed_models import IndicatorFeed, PriceSnapshot
+from trade.shared.kis.auth import KisAuthError
+from trade.shared.kis.client import KisReadOnlyClient
+from trade.shared.kis.holiday_calendar import KrTradingCalendar
+from trade.shared.kis.order_records import AccountCash, Holding
+from trade.shared.kis.transport import KisApiError
+from trade.shared.quant.cost_model import DEFAULT_KR_COST, realized_net_krw
+from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from trade.shared.utils.kr_tick import round_to_kr_tick
+from trade.shared.utils.log_partition import append_dated_jsonl
+from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.time_utils import (
+    is_expired,
+    is_kr_continuous_session,
+    market_trading_date,
+    utc_now,
+    utc_now_iso,
+)
 
 from engine.activation.activation.conditions import ActivationParams
 from engine.activation.activation.models import ActivationContext
@@ -88,7 +118,6 @@ from engine.activation.watch.entry_confirm import (
 from engine.activation.watch.invalidation import evaluate_candidate_invalidation
 from engine.activation.watch.models import Archetype
 from engine.activation.watch.watcher import WatcherParams
-from engine.discovery.providers.dart_client import DartDisclosureProvider
 from engine.entry.assembly.position_factory import build_position
 from engine.entry.assembly.signals_assembler import assemble_signals
 from engine.entry.conviction import (
@@ -119,8 +148,6 @@ from engine.entry.limit_reaper import (
     decide_volume_gone,
 )
 from engine.entry.tranche_plan import TranchePlan
-from engine.market_context.kospi_regime import select_board_regime_state
-from engine.market_context.kospi_regime_feed import KospiRegimeFeed
 from engine.orchestration.orchestrator import LoopParams
 from engine.orchestration.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from engine.orchestration.runtime.live_boot import (
@@ -221,30 +248,6 @@ from engine.risk.trading_arm import (
     arm_for_minutes,
     read_trading_arm,
 )
-from engine.shared.contracts.candidate_schema import CandidateItem
-from engine.shared.contracts.entry_decision_schema import (
-    SCHEMA_VERSION as ENTRY_DECISION_SCHEMA_VERSION,
-)
-from engine.shared.contracts.entry_decision_schema import EntryAction, EntryDecision
-from engine.shared.contracts.feed_models import IndicatorFeed, PriceSnapshot
-from engine.shared.kis.auth import KisAuthError
-from engine.shared.kis.client import KisReadOnlyClient
-from engine.shared.kis.holiday_calendar import KrTradingCalendar
-from engine.shared.kis.order_records import AccountCash, Holding
-from engine.shared.kis.transport import KisApiError
-from engine.shared.quant.cost_model import DEFAULT_KR_COST, realized_net_krw
-from engine.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
-from engine.shared.utils.kr_tick import round_to_kr_tick
-from engine.shared.utils.log_partition import append_dated_jsonl
-from engine.shared.utils.logging import configure_logging, get_logger
-from engine.shared.utils.time_utils import (
-    is_expired,
-    is_kr_continuous_session,
-    market_trading_date,
-    utc_now,
-    utc_now_iso,
-)
-from engine.strategy.level_map import build_structures_below
 from engine.strategy.strategy_spec import (
     eligible_setup_playbooks,
     eod_flatten_enabled,
@@ -264,9 +267,6 @@ from out_telegram.alerts import (
     TelegramNotifier,
     make_alert_sink,
 )
-
-# replay_feed is NOT yet promoted to engine.shared.kis (R5 후속) — keep the shim.
-from v3_trader.feed.replay_feed import NullIndicatorFeed
 
 log = get_logger(__name__)
 

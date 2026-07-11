@@ -24,7 +24,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from engine.shared.indicators.daily_indicators import wilder_rsi
+from trade.shared.indicators.daily_indicators import wilder_rsi
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid, sma
 
 

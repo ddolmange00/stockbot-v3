@@ -26,11 +26,11 @@ test-cov:
 	$(PYTEST) --cov --cov-report=term-missing
 
 lint:
-	$(RUFF) check engine/ v3_discord/ v3_trader/ dashboard/ tests/ scripts/
+	$(RUFF) check engine/ trade/ v3_discord/ v3_trader/ dashboard/ tests/ scripts/
 
 fmt:
-	$(RUFF) format engine/ v3_discord/ v3_trader/ dashboard/ tests/ scripts/
-	$(RUFF) check --fix engine/ v3_discord/ v3_trader/ dashboard/ tests/ scripts/
+	$(RUFF) format engine/ trade/ v3_discord/ v3_trader/ dashboard/ tests/ scripts/
+	$(RUFF) check --fix engine/ trade/ v3_discord/ v3_trader/ dashboard/ tests/ scripts/
 
 typecheck:
 	$(MYPY) engine/ v3_discord/ v3_trader/ dashboard/

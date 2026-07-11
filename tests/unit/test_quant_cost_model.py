@@ -4,8 +4,7 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from engine.shared.quant.cost_model import (
+from trade.shared.quant.cost_model import (
     DEFAULT_KR_COST,
     DEFAULT_ROUND_TRIP_PCT,
     KrCostModel,

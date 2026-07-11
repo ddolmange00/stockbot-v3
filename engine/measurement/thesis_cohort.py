@@ -10,7 +10,7 @@ PromotionRecord is calibration evidence only; it does not change any weight.
 REUSE (single-source, not reimplemented):
   - net-of-cost hit  = VerdictParams.round_trip_for(turnover) → is_missed(cost_pct=)  (reject_tracker.models)
   - per-session up/dd = compute_eod(reference, high, low)  (reject_tracker.forward)
-  - small-sample FDR  = binomial_sf_ge + bhy_qvalues  (engine.shared.quant.multiple_testing)
+  - small-sample FDR  = binomial_sf_ge + bhy_qvalues  (trade.shared.quant.multiple_testing)
 
 LOOK-AHEAD (MAJOR-6): the forward window is the trading sessions STRICTLY AFTER the decision anchor
 (``measure_from``) — enforced here at day granularity (mirrors forward.py:62 ``ts > ref_dt``). The
@@ -38,10 +38,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 
+from trade.shared.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_ge
+
 from engine.measurement.reject_tracker.forward import compute_eod
 from engine.measurement.reject_tracker.models import VerdictParams
 from engine.ranking.thesis_store import ThesisRecord, ThesisState
-from engine.shared.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_ge
 
 __all__ = [
     "ForwardSession",

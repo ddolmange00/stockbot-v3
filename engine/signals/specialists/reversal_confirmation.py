@@ -19,7 +19,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from engine.shared.indicators.daily_indicators import avg_volume
+from trade.shared.indicators.daily_indicators import avg_volume
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid
 
 # engine_vote 태그 문자열 단일 출처(adapters·cohort 컴포지트가 공유 — drift 방지, 원칙 A).

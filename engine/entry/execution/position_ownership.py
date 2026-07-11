@@ -18,7 +18,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
-from engine.shared.kis.order_records import Holding
+from trade.shared.kis.order_records import Holding
 
 
 class OwnershipStatus(StrEnum):

@@ -10,10 +10,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from trade.observe.feed.kis_minute_feed import fetch_live_minute_bars
 
 from v3_trader.execution.kis_client import KisApiError
 from v3_trader.execution.kis_config import PAPER_TR_IDS
-from v3_trader.execution.kis_minute_feed import fetch_live_minute_bars
 
 
 def _row(date: str, hhmmss: str):

@@ -1,7 +1,7 @@
 """Tests for parse_daily_bars (KIS inquire-daily-itemchartprice output2 parser)."""
 from __future__ import annotations
 
-from v3_trader.execution.kis_daily_records import parse_daily_bars
+from trade.observe.feed.kis_daily_records import parse_daily_bars
 
 
 def _row(date, o="100", h="110", low="90", c="105", vol="1000"):

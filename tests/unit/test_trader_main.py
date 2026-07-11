@@ -6,14 +6,7 @@ shared/ is never touched. The notifier is disabled (no credentials) so no networ
 from __future__ import annotations
 
 import pytest
-
-from engine.orchestration.runtime.main import (
-    _import_log_record,
-    expected_trading_date,
-    parse_markets,
-    run_once,
-)
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     CandidateItem,
@@ -21,9 +14,16 @@ from engine.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from engine.shared.utils.atomic_json import read_jsonl, write_json
-from engine.shared.utils.env_loader import BootGuardError
-from engine.shared.utils.time_utils import market_trading_date
+from trade.shared.utils.atomic_json import read_jsonl, write_json
+from trade.shared.utils.env_loader import BootGuardError
+from trade.shared.utils.time_utils import market_trading_date
+
+from engine.orchestration.runtime.main import (
+    _import_log_record,
+    expected_trading_date,
+    parse_markets,
+    run_once,
+)
 from out_telegram.alerts import TelegramNotifier
 
 _TODAY = "2026-05-29"
@@ -88,14 +88,14 @@ def test_expected_trading_date_single_market_uses_local_tz():
 
 
 def test_expected_trading_date_none_falls_back_to_utc(caplog):
-    from engine.shared.utils.time_utils import trading_date_str
+    from trade.shared.utils.time_utils import trading_date_str
     with caplog.at_level("WARNING"):
         assert expected_trading_date(None) == trading_date_str()
     assert "trading_date_utc_fallback" in caplog.text
 
 
 def test_expected_trading_date_multi_market_falls_back_to_utc():
-    from engine.shared.utils.time_utils import trading_date_str
+    from trade.shared.utils.time_utils import trading_date_str
     assert expected_trading_date(frozenset({"KR", "US"})) == trading_date_str()
 
 

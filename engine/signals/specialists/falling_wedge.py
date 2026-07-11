@@ -41,11 +41,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from engine.signals.specialists._swings import (
+from trade.levels.producers._swings import (
     Swing,
     SwingParams,
     detect_swings,
 )
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid
 
 WedgeState = Literal["forming", "near_breakout", "broken_out"]

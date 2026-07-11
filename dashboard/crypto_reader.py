@@ -18,7 +18,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
-from engine.shared.utils.atomic_json import read_json_or_none
+from trade.shared.utils.atomic_json import read_json_or_none
 
 CRYPTO_DASHBOARD_SCHEMA = "crypto_dashboard.v2"
 _VALID_INTERVALS = ("1m", "5m", "15m", "1h", "4h", "1d")

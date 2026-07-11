@@ -7,16 +7,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from engine.discovery.orchestration.scan_orchestrator import (
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.observe.orchestration.scan_orchestrator import (
     BarProvider,
     DailyHistoryProvider,
     run_scan,
 )
+from trade.shared.contracts.scanner_models import BarData
+from trade.shared.utils.atomic_json import read_json
+
 from engine.measurement.factor_snapshot import FactorSnapshot
 from engine.measurement.reject_tracker.models import Gate, GateResult
-from engine.shared.contracts.scanner_models import BarData
-from engine.shared.market_data.daily_bar import DailyBar
-from engine.shared.utils.atomic_json import read_json
 from engine.signals.flow_signals.supply_flow import InvestorFlowDay
 
 TDATE = "2026-06-01"
@@ -112,7 +113,7 @@ def test_universe_params_lowers_floor_for_measurement(tmp_path: Path):
     # M-INTAKE seam: 500억 소형주(거래대금 100억 ≥ 둘 다)는 생산 하한(시총 1000억)엔 탈락하나
     # 측정-전용 WATCH 하한(300억)을 universe_params로 주입하면 펀넬에 영입된다. universe_params=None
     # (기본)은 생산 동작 불변 — 거래 universe는 절대 안 낮춘다(설계 universe_reconciliation §3).
-    from engine.discovery.providers.krx_universe import UniverseParams
+    from trade.observe.providers.krx_universe import UniverseParams
 
     small = _bar("SMALL", market_cap_krw=50_000_000_000)   # 500억 (300억 < x < 1000억)
     prov = FakeProvider({"SMALL": small})
@@ -513,7 +514,7 @@ def test_daily_provider_returning_none_records_no_daily_history(tmp_path: Path):
 def test_daily_detection_flows_to_candidate_file_and_parses(tmp_path: Path):
     """실제 VCP 베이스 → 전 펀넬 → 파일에 VCP_DETECTED + SWING_BREAKOUT playbook,
     그리고 written 파일이 candidate 스키마로 round-trip parse(화이트리스트 conformance 잠금)."""
-    from engine.shared.contracts.candidate_schema import parse_candidate_file
+    from trade.shared.contracts.candidate_schema import parse_candidate_file
 
     provider = FakeProvider({"005930": _bar("005930")})
     hist_provider = FakeDailyHistoryProvider({"005930": _clean_vcp_daily()})
@@ -548,7 +549,7 @@ def _orb_minute_bars():
     from datetime import datetime
     from zoneinfo import ZoneInfo
 
-    from engine.shared.market_data.kis_minute_records import MinuteBar
+    from trade.observe.market_data.kis_minute_records import MinuteBar
     kst = ZoneInfo("Asia/Seoul")
 
     def mb(hh, mm, close, *, vol=2_000_000.0, high=None, low=None):
@@ -790,7 +791,7 @@ def test_market_breadth_is_scan_level_not_a_candidate_tag(tmp_path: Path):
     """breadth provider 주입 → scan-level context로만 소비(Codex MAJOR): 시장-전체 regime은 모든
     candidate에 동일하므로 per-candidate engine_vote로 찍지 않는다(tag_verdict per-tag promotion 회피).
     candidate engine_votes에는 BREADTH_* 가 절대 없어야 한다(provider를 줘도)."""
-    from engine.market_context.market_breadth import MarketBreadthSnapshot
+    from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
     provider = FakeProvider({"005930": _bar("005930")})
     snap = MarketBreadthSnapshot(
         advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
@@ -819,7 +820,7 @@ def test_market_context_in_provenance_byte_identical_candidates(tmp_path: Path):
     후보 body(순서·key_levels·engine_votes)는 breadth 유무와 무관하게 byte 동일 — market_context 는
     provenance 에만 추가되고, RG-M1 market_regime(str) 은 병행 유지(breadth_cohort 소비 보존).
     """
-    from engine.market_context.market_breadth import MarketBreadthSnapshot
+    from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
     provider = FakeProvider({"005930": _bar("005930")})
     snap = MarketBreadthSnapshot(
         advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
@@ -874,7 +875,7 @@ def _accum_flow_days(n: int = 20) -> list[InvestorFlowDay]:
 
 
 def _strong_snap():
-    from engine.market_context.market_breadth import MarketBreadthSnapshot
+    from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
     return MarketBreadthSnapshot(
         advance_count=30, decline_count=10, unchanged_count=0, advance_decline_ratio=3.0,
         top_n_concentration_pct=20.0, member_count=40, health="STRONG",
@@ -1119,7 +1120,7 @@ def test_reject_context_stamps_isolation_keys(tmp_path: Path):
 # === R1 stock_status HARD 필터 ===
 
 def _fake_status_provider(blocked: set[str]):
-    from engine.discovery.gates.stock_status import StockStatus
+    from trade.observe.gates.stock_status import StockStatus
 
     def _mk(tradeable: bool, reasons: list[str]) -> StockStatus:
         return StockStatus(

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import math
 
-from engine.shared.contracts.candidate_schema import EngineFamilyScores
-from engine.shared.contracts.scanner_models import ScoredCandidate
+from trade.shared.contracts.candidate_schema import EngineFamilyScores
+from trade.shared.contracts.scanner_models import ScoredCandidate
 
 _FAMILIES = frozenset({"liquidity", "volume", "trend", "level", "event", "regime", "risk", "playbook"})
 

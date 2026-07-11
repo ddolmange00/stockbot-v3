@@ -10,14 +10,13 @@ Proves the core claims of engine/shared/quant/multi_horizon:
 from __future__ import annotations
 
 import pytest
-
-from engine.shared.quant.backtest import SignalPath, label_signal
-from engine.shared.quant.cost_model import KrCostModel
-from engine.shared.quant.multi_horizon import (
+from trade.shared.quant.backtest import SignalPath, label_signal
+from trade.shared.quant.cost_model import KrCostModel
+from trade.shared.quant.multi_horizon import (
     label_signal_multi_horizon,
     net_by_horizon,
 )
-from engine.shared.quant.triple_barrier import Barriers, TouchLabel
+from trade.shared.quant.triple_barrier import Barriers, TouchLabel
 
 ZERO_COST = KrCostModel(commission_rate_pct=0.0, tax_rate_pct=0.0, slippage_bps=0.0)
 

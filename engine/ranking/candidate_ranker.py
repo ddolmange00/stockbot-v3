@@ -18,6 +18,11 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 
+from trade.levels.producers.level_confluence import compute_level_confluence
+from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER
+from trade.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
+from trade.shared.utils.logging import get_logger
+
 from engine.ranking.activation_policy import merge_activation_conditions
 from engine.ranking.factor_normalize import combine_profile, normalize_batch
 from engine.ranking.family_score_aggregator import aggregate
@@ -27,10 +32,7 @@ from engine.ranking.quality_reversal_cohort import (
 )
 from engine.ranking.screeners import compute_screener_cohorts
 from engine.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
-from engine.shared.contracts.candidate_schema import PLAYBOOK_ORDER
-from engine.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from engine.shared.contracts.strategy_catalog import derive_ranker_granted_playbooks
-from engine.shared.utils.logging import get_logger
 from engine.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
@@ -51,7 +53,6 @@ from engine.signals.specialists.htf_support import (
     compute_htf_support_zone,
     compute_support_zone_state_tags,
 )
-from engine.signals.specialists.level_confluence import compute_level_confluence
 from engine.signals.specialists.pullback import PullbackParams
 from engine.signals.specialists.trend_state import TrendState
 

@@ -13,9 +13,10 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from engine.signals.specialists._swings import detect_swings
+from trade.levels.producers._swings import detect_swings
+from trade.levels.producers.level_confluence import ConfluenceZone, compute_level_confluence
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid
-from engine.signals.specialists.level_confluence import ConfluenceZone, compute_level_confluence
 from engine.signals.specialists.weekly_bars import aggregate_weekly
 
 _NEAR_SUPPORT_PCT = 0.05  # 현재가가 지지 zone 위 이 비율 이내(또는 내부) = 진입 대기 근접

@@ -15,8 +15,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from engine.shared.contracts.dashboard_state import DashboardState, DashboardStateError
-from engine.shared.utils.atomic_json import read_json_or_none
+from trade.shared.contracts.dashboard_state import DashboardState, DashboardStateError
+from trade.shared.utils.atomic_json import read_json_or_none
 
 DASHBOARD_STATE_FILE = "dashboard.json"
 

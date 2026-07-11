@@ -19,8 +19,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from engine.shared.contracts.dashboard_state import WatchlistView
-from engine.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.contracts.dashboard_state import WatchlistView
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
 
 _SCHEMA_VERSION = 1
 _DIRNAME = "observation_history"

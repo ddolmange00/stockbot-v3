@@ -17,7 +17,7 @@ from engine.orchestration.engine_registry import (
     EngineToggleConfig,
 )
 from engine.ranking.thesis_store import ThesisRecord, ThesisState
-from engine.shared.contracts.dashboard_state import SystemStatus
+from trade.shared.contracts.dashboard_state import SystemStatus
 
 __all__ = [
     "format_engines_embed",

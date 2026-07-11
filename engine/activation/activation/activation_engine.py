@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from trade.shared.utils.logging import get_logger
+
 from engine.activation.activation.models import (
     ActivationCondition,
     ActivationContext,
@@ -29,7 +31,6 @@ from engine.activation.activation.models import (
     ConditionOutcome,
 )
 from engine.activation.activation.rvol_band import RvolBand, RvolBandClassifier
-from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import pytest
+from trade.shared.utils.env_loader import Settings
 
-from engine.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_config import (
     PAPER_TR_IDS,
     KisConfigError,
@@ -84,7 +84,7 @@ def test_repr_does_not_leak_secrets():
 
 # -- KisQuoteOnlyConfig (SCAN-4/6: account-less quote stack for v3_discord) --------
 
-from engine.shared.kis.config import KisQuoteOnlyConfig, from_quote_settings  # noqa: E402
+from trade.shared.kis.config import KisQuoteOnlyConfig, from_quote_settings  # noqa: E402
 
 
 def _quote_settings(**overrides):

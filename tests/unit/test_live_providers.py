@@ -7,8 +7,8 @@ LAGGING 태그·Track2 cohort를 오염시켰다. network 0(fetch_sector_classif
 """
 from __future__ import annotations
 
-import engine.discovery.orchestration.live_providers as lp
-from engine.discovery.providers.krx_sector import SectorClassRow
+import trade.observe.orchestration.live_providers as lp
+from trade.observe.providers.krx_sector import SectorClassRow
 
 
 def test_sector_rs_partial_submarket_empty_is_none(monkeypatch):

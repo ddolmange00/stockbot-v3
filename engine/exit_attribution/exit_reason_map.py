@@ -33,8 +33,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from trade.shared.contracts.trade_journal import ExitReason, ExitTier
+
 from engine.position.models import PositionState
-from engine.shared.contracts.trade_journal import ExitReason, ExitTier
 
 # position_manager 가 HOLD/TRAIL 로 내는 reason — 청산이 아니다(STOP_MOVED 또는 무이벤트). verbatim.
 _NON_EXIT_REASONS: frozenset[str] = frozenset(

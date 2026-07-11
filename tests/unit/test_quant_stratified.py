@@ -6,8 +6,7 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.shared.quant.stratified_test import (
+from trade.shared.quant.stratified_test import (
     StratifiedResult,
     stratified_2x2_test,
 )

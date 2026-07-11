@@ -21,12 +21,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
+
 from engine.exit_attribution import trade_event_partition_paths
 from engine.measurement.shadow_trade_summary import entry_date as _entry_date
 from engine.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
 from engine.measurement.shadow_trade_summary import gross_r as _gross_r
 from engine.measurement.shadow_trade_summary import load_shadow_closed_trades
-from engine.shared.contracts.trade_journal import ClosedTrade, TradeStatus
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
 # ShadowBook D7 영속 파일(= engine.orchestration.runtime.shadow_lifecycle._BOOK_FILENAME 의 파일 계약).

@@ -8,15 +8,15 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from scripts.run_daily_digest import build_digest, main
-
-from engine.measurement.shadow_trade_summary import summarize_shadow_trades
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from engine.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.contracts.feed_models import PriceSnapshot
+
+from engine.measurement.shadow_trade_summary import summarize_shadow_trades
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
 

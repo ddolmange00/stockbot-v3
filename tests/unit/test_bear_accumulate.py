@@ -1,11 +1,12 @@
 """compute_bear_accumulate (flow/03 1단계-2) — VALUE_PULLBACK ∧ HTF zone 존재(근접 판정은 producer)."""
 
+from trade.levels.producers.level_confluence import ConfluenceZone
+
 from engine.ranking.quality_reversal_cohort import (
     TAG_BEAR_ACCUMULATE_NEAR,
     TAG_VALUE_PULLBACK_COHORT,
     compute_bear_accumulate,
 )
-from engine.signals.specialists.level_confluence import ConfluenceZone
 
 
 def _zone() -> ConfluenceZone:

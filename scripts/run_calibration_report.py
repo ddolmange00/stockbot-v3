@@ -28,6 +28,9 @@ _REPO = Path(__file__).resolve().parent.parent
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
+from trade.shared.utils.atomic_json import utc_now_iso, write_json  # noqa: E402
+from trade.shared.utils.provenance import current_git_sha, new_run_id  # noqa: E402
+
 from engine.exit_attribution.cohort_report import (  # noqa: E402
     read_trade_events_span,
     trade_event_partition_paths,
@@ -38,8 +41,6 @@ from engine.orchestration.runtime.run_mode import (  # noqa: E402
     parse_mode,
     resolve_partition,
 )
-from engine.shared.utils.atomic_json import utc_now_iso, write_json  # noqa: E402
-from engine.shared.utils.provenance import current_git_sha, new_run_id  # noqa: E402
 
 _KST = ZoneInfo("Asia/Seoul")
 

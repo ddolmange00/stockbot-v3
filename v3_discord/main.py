@@ -18,9 +18,8 @@ from pathlib import Path
 
 import discord
 from discord.ext import commands
-
-from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
-from engine.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
 

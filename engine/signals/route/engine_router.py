@@ -14,12 +14,13 @@ is actually implemented, add an EngineSpec to the registry and a function to spe
 """
 from __future__ import annotations
 
+from trade.shared.contracts.scanner_models import ClassifiedCandidate
+
 from engine.orchestration.engine_registry import (
     EngineCategory,
     EngineToggleConfig,
     registry_engine_names,
 )
-from engine.shared.contracts.scanner_models import ClassifiedCandidate
 
 # Backward-compat aliases — the legacy static lists, now DERIVED from the registry (the SSOT).
 # Existing call sites/tests that reference these names still resolve; the registry is the source of

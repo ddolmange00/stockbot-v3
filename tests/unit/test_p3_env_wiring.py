@@ -13,16 +13,21 @@ import math
 from datetime import time as dtime
 
 import pytest
-
-from engine.activation.activation.conditions import ActivationParams
-from engine.activation.watch.entry_confirm import EntryConfirmParams
-from engine.activation.watch.watcher import WatcherParams
-from engine.discovery.providers.krx_universe import (
+from trade.observe.market_data.market_session import (
+    KR_LUNCH_SUPPRESS_END,
+    KR_LUNCH_SUPPRESS_START,
+)
+from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     KR_MIN_MARKET_CAP_KRW,
     UniverseParams,
 )
+from trade.shared.utils.env_loader import Settings
+
+from engine.activation.activation.conditions import ActivationParams
+from engine.activation.watch.entry_confirm import EntryConfirmParams
+from engine.activation.watch.watcher import WatcherParams
 from engine.orchestration.runtime.observe_loop import (
     load_activation_params,
     load_entry_confirm_params,
@@ -32,11 +37,6 @@ from engine.orchestration.runtime.order_loop import LoopLedger, StaleProtectionP
 from engine.position.models import ManageParams
 from engine.risk.risk_engine import RiskEngine, RiskParams
 from engine.risk.risk_sizer import SizingParams
-from engine.shared.market_data.market_session import (
-    KR_LUNCH_SUPPRESS_END,
-    KR_LUNCH_SUPPRESS_START,
-)
-from engine.shared.utils.env_loader import Settings
 from v3_discord.scan_runner import _load_universe_params
 
 

@@ -9,16 +9,16 @@ import json
 from datetime import UTC, datetime
 
 import pytest
-
-from dashboard.shadow_perf_reader import _SHADOW_BOOK_FILENAME, ShadowPerfReader
-from engine.exit_attribution import trade_event_partition_paths
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from engine.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.contracts.feed_models import PriceSnapshot
+
+from dashboard.shadow_perf_reader import _SHADOW_BOOK_FILENAME, ShadowPerfReader
+from engine.exit_attribution import trade_event_partition_paths
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)

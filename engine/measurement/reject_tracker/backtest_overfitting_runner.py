@@ -1,6 +1,6 @@
 """Strategy-comparison driver: DSR + PBO over accumulated candidate cohorts (V2-migration gate).
 
-This is the CONSUMER that makes ``engine.shared.quant.overfitting`` live (so DSR/PBO are not dangling —
+This is the CONSUMER that makes ``trade.shared.quant.overfitting`` live (so DSR/PBO are not dangling —
 원칙 D). It treats each candidate-SELECTION rule as a competing "strategy config" and measures,
 honestly, whether the best-looking config is real skill or backtest overfitting:
 
@@ -45,31 +45,32 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from engine.discovery.providers.krx_ohlcv import fetch_ohlcv_history
-from engine.discovery.providers.krx_session import authenticate_krx
-from engine.measurement.reject_tracker.models import VerdictParams, resolve_turnover_krw
-from engine.measurement.reject_tracker.tag_verdict import forward_session_complete
-from engine.measurement.reject_tracker.verdict_runner import (
-    _is_premarket_eod_eligible,
-    _preimport_pykrx_quietly,
-)
-from engine.shared.market_data.daily_bar import DailyBar
-from engine.shared.quant.backtest import SignalPath, run_backtest
-from engine.shared.quant.cost_model import DEFAULT_KR_COST
-from engine.shared.quant.information_coefficient import icir, spearman_ic
-from engine.shared.quant.multi_horizon import net_by_horizon, validate_horizons
-from engine.shared.quant.overfitting import (
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.observe.providers.krx_ohlcv import fetch_ohlcv_history
+from trade.observe.providers.krx_session import authenticate_krx
+from trade.shared.quant.backtest import SignalPath, run_backtest
+from trade.shared.quant.cost_model import DEFAULT_KR_COST
+from trade.shared.quant.information_coefficient import icir, spearman_ic
+from trade.shared.quant.multi_horizon import net_by_horizon, validate_horizons
+from trade.shared.quant.overfitting import (
     deflated_sharpe_ratio,
     expected_max_sharpe,
     probability_backtest_overfitting,
     sample_sharpe,
     sample_skew_kurt,
 )
-from engine.shared.quant.triple_barrier import Barriers
-from engine.shared.utils.atomic_json import read_json_or_none, write_json
-from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
-from engine.shared.utils.logging import configure_logging, get_logger
-from engine.shared.utils.time_utils import market_trading_date
+from trade.shared.quant.triple_barrier import Barriers
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.logging import configure_logging, get_logger
+from trade.shared.utils.time_utils import market_trading_date
+
+from engine.measurement.reject_tracker.models import VerdictParams, resolve_turnover_krw
+from engine.measurement.reject_tracker.tag_verdict import forward_session_complete
+from engine.measurement.reject_tracker.verdict_runner import (
+    _is_premarket_eod_eligible,
+    _preimport_pykrx_quietly,
+)
 
 log = get_logger(__name__)
 
@@ -556,7 +557,7 @@ def compute_purged_pbo(
 ) -> dict | None:
     """Leak-safe PBO over EXPLICIT purged/embargoed splits (consumes ``purged_pbo_splits``).
 
-    Same CSCV logit statistic as ``engine.shared.quant.overfitting.probability_backtest_overfitting``
+    Same CSCV logit statistic as ``trade.shared.quant.overfitting.probability_backtest_overfitting``
     (rank the IS-best config among the FULL N-config OS population, λ = logit of its OS
     rank-fraction, PBO = fraction with λ<=0), but over the SUPPLIED purged splits instead of plain
     contiguous blocks — so train labels overlapping the test window are already removed (no

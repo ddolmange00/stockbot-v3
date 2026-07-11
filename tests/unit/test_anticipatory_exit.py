@@ -129,15 +129,16 @@ def test_params_validation():
 # ================================================================= shadow 통합 (consider_anticipatory)
 from datetime import UTC, datetime  # noqa: E402
 
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook  # noqa: E402
-from engine.risk.risk_sizer import SizingParams  # noqa: E402
-from engine.shared.contracts.candidate_schema import (  # noqa: E402
+from trade.shared.contracts.candidate_schema import (  # noqa: E402
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from engine.shared.contracts.feed_models import PriceSnapshot  # noqa: E402
-from engine.shared.utils.time_utils import market_trading_date  # noqa: E402
+from trade.shared.contracts.feed_models import PriceSnapshot  # noqa: E402
+from trade.shared.utils.time_utils import market_trading_date  # noqa: E402
+
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook  # noqa: E402
+from engine.risk.risk_sizer import SizingParams  # noqa: E402
 
 from ._shadow_keys import _has_pos, _pos  # noqa: E402
 

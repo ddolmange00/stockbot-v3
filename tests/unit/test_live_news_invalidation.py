@@ -14,6 +14,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
 
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.order_loop import (
@@ -31,12 +37,6 @@ from engine.position.news_invalidation import (
     NewsInvalidationParams,
     evaluate_news_invalidation,
 )
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.signals.fundamentals.dart_disclosure import (
     DisclosureAssessment,
     DisclosureClassification,

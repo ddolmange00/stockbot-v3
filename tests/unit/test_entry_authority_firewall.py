@@ -36,10 +36,11 @@ code (test_process_boundary itself imports both).
 """
 from __future__ import annotations
 
+from trade.shared.contracts.candidate_schema import PLAYBOOKS
+
 from engine.activation.watch.watcher import _PLAYBOOK_SPEC
 from engine.orchestration.engine_registry import ENGINE_REGISTRY, EngineRole
 from engine.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
-from engine.shared.contracts.candidate_schema import PLAYBOOKS
 from engine.shared.contracts.strategy_catalog import (
     derive_engine_producer_playbooks,
     derive_ranker_granted_playbooks,

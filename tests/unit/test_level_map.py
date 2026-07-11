@@ -1,4 +1,4 @@
-"""LevelMap (engine.strategy.level_map) — 멀티TF confluence 병합기 검증 (S0D Phase1 L-6).
+"""LevelMap (trade.levels.level_map) — 멀티TF confluence 병합기 검증 (S0D Phase1 L-6).
 
 순수·결정론(입력 순서 무관)·honest(빈 입력)·클러스터/가중/다양성보너스·hard_ceiling 분리·side 판정.
 """
@@ -6,8 +6,7 @@ from __future__ import annotations
 
 import random
 
-from engine.shared.contracts.candidate_schema import KeyLevels
-from engine.strategy.level_map import (
+from trade.levels.level_map import (
     LevelMap,
     LevelMapParams,
     LevelZone,
@@ -16,6 +15,7 @@ from engine.strategy.level_map import (
     _zones_from_raws,
     build_level_map,
 )
+from trade.shared.contracts.candidate_schema import KeyLevels
 
 
 def test_empty_keylevels_yields_empty_map() -> None:

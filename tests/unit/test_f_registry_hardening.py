@@ -6,23 +6,23 @@ order-path 무접촉.
 from __future__ import annotations
 
 import pytest
-
-from engine.discovery.classify.candidate_type_classifier import classify
-from engine.discovery.providers.kis_credit_provider import _parse_days
-from engine.market_context.market_breadth import (
+from trade.observe.classify.candidate_type_classifier import classify
+from trade.observe.market_context.market_breadth import (
     BreadthMember,
     MarketBreadthParams,
     compute_market_breadth,
 )
-from engine.ranking.family_score_aggregator import aggregate
-from engine.shared.contracts.candidate_schema import CANDIDATE_TYPE_ORDER, CANDIDATE_TYPES
-from engine.shared.contracts.scanner_models import (
+from trade.observe.providers.kis_credit_provider import _parse_days
+from trade.shared.contracts.candidate_schema import CANDIDATE_TYPE_ORDER, CANDIDATE_TYPES
+from trade.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
     SpecialistVote,
 )
+
+from engine.ranking.family_score_aggregator import aggregate
 from engine.signals.route.specialist_runner import run_all_specialists
 
 

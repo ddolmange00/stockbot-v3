@@ -14,17 +14,18 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
+
 from engine.orchestration.runtime.shadow_lifecycle import (
     ShadowBook,
     make_position_key,
 )
 from engine.position.keys import split_position_key
-from engine.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
 
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)

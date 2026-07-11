@@ -5,8 +5,7 @@ import io
 import zipfile
 
 import pytest
-
-from engine.discovery.providers.dart_client import (
+from trade.observe.providers.dart_client import (
     DartApiError,
     DartDisclosureProvider,
     fetch_corp_code_map,

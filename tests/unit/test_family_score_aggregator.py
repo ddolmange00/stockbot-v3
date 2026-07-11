@@ -1,13 +1,14 @@
 """Tests for v3_discord/scanner/family_score_aggregator.py."""
 
-from engine.ranking.family_score_aggregator import aggregate
-from engine.shared.contracts.scanner_models import (
+from trade.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     ScoredCandidate,
     ScoutResult,
     SpecialistVote,
 )
+
+from engine.ranking.family_score_aggregator import aggregate
 
 
 def _make_candidate(votes: list[SpecialistVote]) -> ScoredCandidate:

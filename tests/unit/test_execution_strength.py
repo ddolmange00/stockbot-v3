@@ -5,8 +5,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
+from trade.observe.market_data.kis_minute_records import MinuteBar
 
-from engine.shared.market_data.kis_minute_records import MinuteBar
 from engine.signals.enrich import (
     TAG_EXEC_STRONG_BUY,
     TAG_EXEC_STRONG_SELL,

@@ -24,12 +24,13 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from trade.shared.utils.logging import get_logger
+
 from engine.activation.activation.models import (
     ActivationCondition,
     ActivationContext,
     ConditionOutcome,
 )
-from engine.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

@@ -6,10 +6,10 @@ bsop_hour)로 newest→oldest 파싱·fail-soft·honest-None·systemic-failure b
 from __future__ import annotations
 
 import pytest
+from trade.observe.providers.kis_frgnmem_provider import KisForeignMemberProvider
+from trade.shared.kis.auth import KisAuthError
+from trade.shared.kis.client import KisApiError
 
-from engine.discovery.providers.kis_frgnmem_provider import KisForeignMemberProvider
-from engine.shared.kis.auth import KisAuthError
-from engine.shared.kis.client import KisApiError
 from engine.signals.flow_signals.foreign_member_trend import compute_foreign_member_trend
 
 

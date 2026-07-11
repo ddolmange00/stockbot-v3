@@ -2,8 +2,7 @@
 from pathlib import Path
 
 import pytest
-
-from engine.shared.utils.env_loader import (
+from trade.shared.utils.env_loader import (
     BootGuardError,
     DiscordEnvGuard,
     EnvLoadError,

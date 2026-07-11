@@ -23,9 +23,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from engine.shared.utils.atomic_json import AtomicWriteError, read_json_or_none, write_json
-from engine.shared.utils.logging import get_logger
-from engine.shared.utils.time_utils import utc_now, utc_now_iso
+from trade.shared.utils.atomic_json import AtomicWriteError, read_json_or_none, write_json
+from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import utc_now, utc_now_iso
 
 log = get_logger(__name__)
 
@@ -118,7 +118,7 @@ def read_heartbeat(state_root: str | Path, loop: str) -> dict | None:
 def heartbeat_age_seconds(hb: dict, *, now: datetime | None = None) -> float | None:
     """Seconds elapsed since the heartbeat's ``at_utc``; ``None`` if the timestamp is unusable.
 
-    Naive timestamps are interpreted as UTC (mirrors :func:`engine.shared.utils.time_utils.is_expired`) so
+    Naive timestamps are interpreted as UTC (mirrors :func:`trade.shared.utils.time_utils.is_expired`) so
     an aware-vs-naive comparison never raises. A negative age (clock skew / future stamp) is returned
     as-is; the caller's threshold check (``age > threshold``) treats it as fresh, the safe direction.
     """

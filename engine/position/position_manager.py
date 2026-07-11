@@ -40,6 +40,9 @@ from __future__ import annotations
 
 import math
 
+from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import utc_now_iso
+
 from engine.position.models import (
     ManageContext,
     ManageParams,
@@ -61,8 +64,6 @@ from engine.position.time_stop import (
     TimeStopParams,
     compute_time_stop,
 )
-from engine.shared.utils.logging import get_logger
-from engine.shared.utils.time_utils import utc_now_iso
 
 # 모듈-객체 참조(호출 시점 attribute 접근) — strategy_spec 레지스트리가 ManageParams(engine.position.models)를
 # 런타임 구성(S04 manage 오버라이드·2026-07-05)하므로 from-import 는 import 순서에 따라 순환 ImportError.

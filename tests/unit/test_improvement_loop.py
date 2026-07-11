@@ -363,7 +363,7 @@ def test_strict_gated_files_drops_loose_gate_files(tmp_path):
     # The tag loader passes a premarket file even if scan_kst_date != trading_date; the backtest
     # loader (strict) rejects it. strict_gated_files must keep ONLY the strict-passing files, so the
     # edge signal and the measurement share one look-ahead-safe population (Codex MAJOR fix).
-    from engine.shared.utils.atomic_json import write_json
+    from trade.shared.utils.atomic_json import write_json
 
     def _w(name, created, trading_date):
         p = tmp_path / name
@@ -402,10 +402,11 @@ def test_adjudicate_requires_min_cohorts_even_if_one_cohort_clears():
 
 
 # ── F2 fix: held-out propose/measure split ──────────────────────────────────────────
+from trade.shared.utils.atomic_json import write_json  # noqa: E402
+
 from engine.measurement.reject_tracker.improvement_loop import (  # noqa: E402
     split_files_propose_measure,
 )
-from engine.shared.utils.atomic_json import write_json  # noqa: E402
 
 
 def _write_cand_file(tmp_path, trading_date: str, prev_day_utc: str, n: int):

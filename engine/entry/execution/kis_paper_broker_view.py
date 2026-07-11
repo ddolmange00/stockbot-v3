@@ -45,6 +45,8 @@ import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
+from trade.shared.kis.order_records import Holding
+
 from engine.entry.execution.broker_order_view import BrokerOrderStatus, BrokerOrderView
 from engine.entry.execution.order_state_machine import (
     TERMINAL_STATES,
@@ -52,7 +54,6 @@ from engine.entry.execution.order_state_machine import (
     OrderState,
 )
 from engine.entry.execution.paper_broker import Side
-from engine.shared.kis.order_records import Holding
 
 
 class PaperBrokerViewError(Exception):

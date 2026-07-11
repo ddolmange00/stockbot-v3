@@ -2,8 +2,7 @@
 import copy
 
 import pytest
-
-from engine.shared.contracts.candidate_schema import (
+from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateSchemaError,
     parse_candidate_file,

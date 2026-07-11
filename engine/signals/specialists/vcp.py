@@ -26,7 +26,7 @@ Honest-None vs analyzable-non-pattern:
     ``VcpResult(is_vcp=False, ...)`` with the measured facts, so the forward-verdict
     tracker can learn from rejects too.
 
-Reuses the True-Range Wilder ATR from :mod:`engine.shared.indicators.daily_indicators`
+Reuses the True-Range Wilder ATR from :mod:`trade.shared.indicators.daily_indicators`
 (TR-based ATR is required so KR gap / limit days are not under-counted).
 """
 from __future__ import annotations
@@ -37,12 +37,13 @@ from dataclasses import dataclass, field
 from statistics import median
 from typing import Literal
 
-from engine.signals.specialists._swings import (
+from trade.levels.producers._swings import (
     Swing,
     SwingParams,
     contraction_depths,
     detect_swings,
 )
+
 from engine.signals.specialists._util import DailyBarLike, bars_finite_valid, sma
 
 VcpState = Literal["forming", "near_pivot", "already_above_pivot"]

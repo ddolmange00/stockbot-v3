@@ -9,7 +9,8 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from engine.shared.market_data.kis_minute_records import MinuteBar
+from trade.observe.market_data.kis_minute_records import MinuteBar
+
 from engine.signals.specialists.intraday_signals import (
     IntradayParams,
     compute_orb,

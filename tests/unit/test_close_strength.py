@@ -5,7 +5,8 @@
 """
 from __future__ import annotations
 
-from engine.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
+from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
+
 from engine.signals.flow_signals.close_strength import (
     CloseStrengthParams,
     compute_close_strength,

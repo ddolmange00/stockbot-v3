@@ -71,7 +71,7 @@ def _hermetic_kr_trading_calendar(request, monkeypatch):
     """
     if request.module.__name__.rsplit(".", 1)[-1] in _CALENDAR_FETCH_TEST_MODULES:
         return
-    from engine.shared.kis import holiday_calendar as _holiday_calendar
+    from trade.shared.kis import holiday_calendar as _holiday_calendar
 
     monkeypatch.setattr(
         _holiday_calendar.KrTradingCalendar,

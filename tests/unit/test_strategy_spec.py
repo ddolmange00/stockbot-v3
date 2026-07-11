@@ -12,19 +12,19 @@ import json
 from datetime import UTC, datetime
 
 import pytest
+from trade.shared.contracts.candidate_schema import (
+    PLAYBOOKS,
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+from trade.shared.contracts.feed_models import PriceSnapshot
 
 from engine.activation.watch.watcher import _PLAYBOOK_SPEC
 from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime import observe_loop as observe_mod
 from engine.orchestration.runtime import order_loop as order_mod
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.shared.contracts.candidate_schema import (
-    PLAYBOOKS,
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from engine.shared.contracts.feed_models import PriceSnapshot
 from engine.strategy.strategy_spec import (
     STRATEGY_REGISTRY,
     StrategySpec,
@@ -324,7 +324,8 @@ def test_stop_source_validation_and_registry():
 
 
 def test_resolve_stop_source_level():
-    from engine.shared.contracts.candidate_schema import KeyLevels
+    from trade.shared.contracts.candidate_schema import KeyLevels
+
     from engine.strategy.strategy_spec import resolve_stop_source_level, resolve_strategy
 
     spec = resolve_strategy("INTRADAY_ORB")  # stop_source=orb_low
@@ -555,7 +556,8 @@ def test_s02_prior_registered_and_ladder_split():
 
 
 def test_s02_stop_source_resolves_from_kl_vwap():
-    from engine.shared.contracts.candidate_schema import KeyLevels
+    from trade.shared.contracts.candidate_schema import KeyLevels
+
     from engine.strategy.strategy_spec import resolve_stop_source_level
 
     spec = resolve_strategy("INTRADAY_VWAP_RECLAIM")
@@ -619,7 +621,8 @@ def test_s04_override_arms_breakeven_with_default_arm_r():
 
 
 def test_s05_stop_source_resolves_from_kl_prior_high():
-    from engine.shared.contracts.candidate_schema import KeyLevels
+    from trade.shared.contracts.candidate_schema import KeyLevels
+
     from engine.strategy.strategy_spec import resolve_stop_source_level
 
     spec = resolve_strategy("INTRADAY_MOMENTUM_CHASE")
@@ -680,8 +683,9 @@ def test_s03s_prior_mean_reversion_ladder():
 def test_s06_prior_runner_preserving_interpolated():
     """폭증 지속형 = 러너 보존 보간값(Wilcox↔Llorente — S04보다 한 단계 완화). 근거 =
     flow/13_strategies/S06_trend_follow/research/01_manage_priors.md (미검증 prior — shadow 조정)."""
+    from trade.shared.contracts.candidate_schema import KeyLevels
+
     from engine.position.models import ManageParams
-    from engine.shared.contracts.candidate_schema import KeyLevels
     from engine.strategy.strategy_spec import resolve_stop_source_level
 
     spec = resolve_strategy("SWING_TREND_FOLLOW")

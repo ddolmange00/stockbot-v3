@@ -10,19 +10,19 @@ import math
 
 import pandas as pd
 import pytest
-
-from engine.discovery.providers.krx_sector import (
-    KrxSectorParseError,
-    SectorClassRow,
-    build_sector_members,
-    parse_sector_classifications,
-)
-from engine.market_context.sector_rs import (
+from trade.observe.market_context.sector_rs import (
     SectorMemberReturn,
     SectorRsLookup,
     SectorRsParams,
     compute_sector_rs_map,
 )
+from trade.observe.providers.krx_sector import (
+    KrxSectorParseError,
+    SectorClassRow,
+    build_sector_members,
+    parse_sector_classifications,
+)
+
 from engine.signals.enrich import (
     TAG_SECTOR_LAGGING,
     TAG_SECTOR_LEADING,

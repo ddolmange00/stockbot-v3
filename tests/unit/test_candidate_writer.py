@@ -2,9 +2,8 @@
 import json
 import typing
 
-from engine.boundary.candidate_writer import write_candidate_file
-from engine.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
-from engine.shared.contracts.scanner_models import (
+from trade.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
+from trade.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
     RankedCandidate,
@@ -12,6 +11,8 @@ from engine.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
+
+from engine.boundary.candidate_writer import write_candidate_file
 
 
 def _make_bar(symbol: str, market_cap: float = 500_000_000_000_000) -> BarData:
@@ -482,7 +483,8 @@ class TestStructuralScenarioAndLadder:
 
     def test_ladder_legs_equal_trader_place_dynamic_ladder(self, tmp_path):
         """후보 leg1/leg2 == 트레이더 place_dynamic_ladder(동일 입력·impulse=None) — 이원화 0 증명."""
-        from engine.strategy.level_map import build_structures_below
+        from trade.levels.level_map import build_structures_below
+
         from engine.strategy.trade_plan import place_dynamic_ladder
 
         ranked = self._ranked_with_supports("005930")

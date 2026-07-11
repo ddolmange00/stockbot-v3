@@ -15,10 +15,10 @@ Invariants enforced here:
 from __future__ import annotations
 
 import pytest
+from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
+from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
 
-from engine.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
-from engine.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-from engine.shared.market_data.daily_bar import DailyBar
 from engine.signals.route import engine_router
 from engine.signals.route.specialist_runner import run_specialist
 from engine.signals.specialists import adapters
@@ -709,7 +709,7 @@ def test_overhead_supply_engine_short_history_not_evaluated():
 
 
 def test_overhead_supply_engine_emits_zone_and_tag():
-    from engine.signals.specialists.overhead_supply import OVERHEAD_SUPPLY_TAGS
+    from trade.levels.producers.overhead_supply import OVERHEAD_SUPPLY_TAGS
 
     vote = adapters.overhead_supply_engine(_classified(_overhead_supply_history()))
     assert len(vote.votes) == 1 and vote.votes[0] in OVERHEAD_SUPPLY_TAGS

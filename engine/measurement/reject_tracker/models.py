@@ -352,7 +352,7 @@ class VerdictParams:
     good_drawdown_pct: float = -3.0    # max_drawdown ≤ 이면 GOOD
     window_minutes: tuple[int, ...] = (5, 15, 30, 60)
     # 왕복 거래비용(% of notional). gross upside에서 차감해 net 기준으로 MISSED 판정 = 정직화.
-    # 기본 0.0 = 순수 로직(단위테스트 무변경); 생산 runner가 engine.shared.quant.cost_model에서 실비용 주입.
+    # 기본 0.0 = 순수 로직(단위테스트 무변경); 생산 runner가 trade.shared.quant.cost_model에서 실비용 주입.
     round_trip_cost_pct: float = 0.0   # FLAT fallback(종목 liquidity 미상 시 사용)
     # ── A2: size-aware(유동성 인지) 측정비용 — 얇은 소형주 slippage를 ~0으로 보던 낙관 제거 ──
     # 측정엔 실주문이 없으니 "대표 포지션 규모"를 가정한다. 종목별 turnover(거래대금=volume*price)가
@@ -419,9 +419,9 @@ class VerdictParams:
         return self.measurement_spread_bps
 
     def _size_aware_pct(self, turnover_krw: float, spread_bps: float) -> float:
-        # lazy import: models.py module-top을 stdlib-only로 유지(engine.shared.quant는 base 레이어, 순환 없음)
-        from engine.shared.quant.backtest import size_aware_round_trip_pct
-        from engine.shared.quant.cost_model import DEFAULT_KR_COST
+        # lazy import: models.py module-top을 stdlib-only로 유지(trade.shared.quant는 base 레이어, 순환 없음)
+        from trade.shared.quant.backtest import size_aware_round_trip_pct
+        from trade.shared.quant.cost_model import DEFAULT_KR_COST
         return size_aware_round_trip_pct(
             DEFAULT_KR_COST,
             notional=self.assumed_notional_krw,

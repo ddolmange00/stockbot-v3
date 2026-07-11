@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.market_context.theme_cluster import (
+from trade.observe.market_context.theme_cluster import (
     ThemeCluster,
     ThemeClusterParams,
     detect_theme_clusters,

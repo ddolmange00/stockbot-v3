@@ -18,8 +18,8 @@ import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from engine.discovery.providers.kis_quote_feed import build_quote_client, fetch_intraday_minute_bars
-from engine.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.observe.providers.kis_quote_feed import build_quote_client, fetch_intraday_minute_bars
+from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
 
 _PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
 _DEFAULT_SYMBOLS = ("005930", "000660", "035720")
