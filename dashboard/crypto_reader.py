@@ -3,8 +3,8 @@
 The crypto bot (separate repo, CRYPTO_PROJECT) is a separate process; it cannot share
 this loop's in-process state. Instead it *exports* a single self-describing JSON
 (``crypto_dashboard.v2``, produced by the crypto bot's ops exporter) which this
-dashboard merely reads. Decoupled by a versioned contract, mirroring how DashboardReader
-reads the stock loop's snapshot.
+dashboard merely reads. Decoupled by a versioned contract, mirroring how SurfaceReader
+reads the stock trade runner's surface snapshot.
 
 Absent / corrupt / wrong-schema -> an honest offline state (never raises, never fabricates).
 Path comes from the caller (env ``CRYPTO_DASHBOARD_STATE``); this file hardcodes nothing.

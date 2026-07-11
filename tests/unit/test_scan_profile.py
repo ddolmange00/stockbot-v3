@@ -153,7 +153,7 @@ def test_resolve_active_policy_non_trading_day_is_off():
 # --------------------------------------------------------------------------- #
 
 def test_resolve_runnable_scan_profile_maps_legacy_modes():
-    from v3_discord.scan_runner import resolve_runnable_scan_profile
+    from trade.infra.scan_runner import resolve_runnable_scan_profile
 
     assert resolve_runnable_scan_profile("PREMARKET") is ScanProfile.PREMARKET_DAILY
     assert resolve_runnable_scan_profile("CLOSE") is ScanProfile.CLOSE_REVIEW

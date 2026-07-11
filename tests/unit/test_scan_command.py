@@ -1,23 +1,23 @@
-"""ScanCommands /scan 로직 테스트 (mode fallback / not-found / refresh dispatch).
+"""ScanCommands /scan 로직 테스트 (mode fallback / not-found / keyless refresh marker).
 
-discord interaction 없이 순수 헬퍼(_load_scan_embed / _run_live_scan)만 검증. parse/format은
-monkeypatch로 대체해 파일 선택·dispatch 로직에 집중(스키마/embed 내용은 다른 테스트가 커버).
+discord interaction 없이 순수 헬퍼(_load_scan_embed / _request_live_scan)만 검증. parse/format은
+monkeypatch로 대체해 파일 선택·요청 마커 로직에 집중(스키마/embed 내용은 다른 테스트가 커버).
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
+import surface.discord.bot.commands.scan as scan_mod
+from surface.discord.bot.commands.scan import ScanCommands
+from trade.shared.utils.atomic_json import read_json_or_none
 
-import out_discord.bot.commands.scan as scan_mod
-from out_discord.bot.commands.scan import ScanCommands
 
-
-def _cog(tmp_path: Path, settings=None) -> ScanCommands:
+def _cog(tmp_path: Path, requests_dir: Path | None = None) -> ScanCommands:
     cog = ScanCommands.__new__(ScanCommands)
     cog._bot = None
     cog._candidates_dir = tmp_path
-    cog._settings = settings
+    cog._requests_dir = requests_dir if requests_dir is not None else tmp_path / "scan_requests"
     return cog
 
 
@@ -56,49 +56,20 @@ def test_load_scan_embed_not_found_raises(tmp_path, _stub_parse_format):
         cog._load_scan_embed("KR", None, 5)
 
 
-def test_run_live_scan_uses_current_profile_when_none(tmp_path, monkeypatch, _stub_parse_format):
-    """refresh with no mode -> execute_live_scan is called with the clock-resolved runnable profile."""
-    from trade.observe.market_data.market_session import ScanProfile
-
-    captured = {}
-
-    class _Report:
-        path = tmp_path / "KR_CLOSE_2026-06-04.json"
-
-    def fake_execute(settings, *, market, profile, top_n, capture_rejects):
-        captured.update(market=market, profile=profile, capture_rejects=capture_rejects)
-        _Report.path.write_text('{"x": 1}')
-        return _Report()
-
-    monkeypatch.setattr(scan_mod, "market_trading_date", lambda m: "2026-06-04")
-    import v3_discord.scan_runner as sr
-    monkeypatch.setattr(sr, "execute_live_scan", fake_execute)
-    monkeypatch.setattr(sr, "current_scan_mode", lambda now=None: "CLOSE")
-
-    cog = _cog(tmp_path, settings={"_": "present"})
-    embed = cog._run_live_scan("KR", None, 5)
-    assert embed == {"title": "embed"}
-    assert captured["profile"] is ScanProfile.CLOSE_REVIEW   # clock CLOSE -> CLOSE_REVIEW
-    assert captured["capture_rejects"] is False              # on-demand never persists rejects
+def test_request_live_scan_writes_marker(tmp_path):
+    """keyless refresh -> a scan-request marker with market/mode is dropped for the trade runner."""
+    req_dir = tmp_path / "scan_requests"
+    cog = _cog(tmp_path, requests_dir=req_dir)
+    path = cog._request_live_scan("KR", "INTRADAY")
+    assert path.exists()
+    assert path.parent == req_dir
+    payload = read_json_or_none(path)
+    assert payload == {"market": "KR", "mode": "INTRADAY"}
 
 
-def test_run_live_scan_intraday_routes_to_intraday_hot(tmp_path, monkeypatch, _stub_parse_format):
-    """explicit INTRADAY -> INTRADAY_HOT (SCAN-6 슬라이스4: KRX 일봉 + KIS UN 분봉, no degrade)."""
-    from trade.observe.market_data.market_session import ScanProfile
-
-    captured = {}
-
-    class _Report:
-        path = tmp_path / "KR_INTRADAY_2026-06-04.json"
-
-    def fake_execute(settings, *, market, profile, top_n, capture_rejects):
-        captured["profile"] = profile
-        _Report.path.write_text('{"x": 1}')
-        return _Report()
-
-    import v3_discord.scan_runner as sr
-    monkeypatch.setattr(sr, "execute_live_scan", fake_execute)
-
-    cog = _cog(tmp_path, settings={"_": "present"})
-    cog._run_live_scan("KR", "INTRADAY", 5)
-    assert captured["profile"] is ScanProfile.INTRADAY_HOT  # runnable hot scan, no CLOSE degrade
+def test_request_live_scan_marker_mode_none(tmp_path):
+    req_dir = tmp_path / "scan_requests"
+    cog = _cog(tmp_path, requests_dir=req_dir)
+    path = cog._request_live_scan("US", None)
+    payload = read_json_or_none(path)
+    assert payload == {"market": "US", "mode": None}

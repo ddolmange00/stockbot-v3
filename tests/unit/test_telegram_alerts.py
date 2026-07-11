@@ -1,4 +1,4 @@
-"""Tests for out_telegram.alerts -- the non-critical Telegram notifier.
+"""Tests for the telegram surface + channel-neutral alert sink (S6-B2).
 
 Network is never hit: httpx.MockTransport handlers simulate 200 / non-200 / connection error.
 The contract under test: disabled without real credentials, never raises on failure, and the
@@ -10,14 +10,13 @@ import threading
 
 import httpx
 import pytest
-from trade.infra.runtime.main import QueueIntakeSummary
-
-from out_telegram.alerts import (
+from surface.telegram.notifier import (
     BackgroundNotifier,
     TelegramNotifier,
     format_queue_intake,
-    make_alert_sink,
 )
+from trade.infra.notify import make_alert_sink
+from trade.infra.runtime.main import QueueIntakeSummary
 
 _TOKEN = "123456:REAL-SECRET-TOKEN"
 _CHAT = "999"

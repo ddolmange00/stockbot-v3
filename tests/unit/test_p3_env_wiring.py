@@ -22,6 +22,7 @@ from trade.infra.runtime.observe_loop import (
     load_watcher_params,
 )
 from trade.infra.runtime.order_loop import LoopLedger, StaleProtectionParams, _compute_mtm
+from trade.infra.scan_runner import _load_universe_params
 from trade.manage.models import ManageParams
 from trade.observe.market_data.market_session import (
     KR_LUNCH_SUPPRESS_END,
@@ -36,8 +37,6 @@ from trade.observe.providers.krx_universe import (
 from trade.risk.risk_engine import RiskEngine, RiskParams
 from trade.risk.risk_sizer import SizingParams
 from trade.shared.utils.env_loader import Settings
-
-from v3_discord.scan_runner import _load_universe_params
 
 
 # --------------------------------------------------------------------------- #
@@ -243,7 +242,7 @@ def test_load_universe_params_empty_is_defaults():
 
 def test_watch_universe_references_named_measurement_constants():
     # P3-4 단일소스: WATCH_UNIVERSE의 측정 하한은 인라인 매직이 아니라 명명 상수.
-    from v3_discord.scan_runner import WATCH_UNIVERSE
+    from trade.infra.scan_runner import WATCH_UNIVERSE
     assert WATCH_UNIVERSE.min_market_cap == KR_MEASUREMENT_MIN_MARKET_CAP_KRW
     assert WATCH_UNIVERSE.min_turnover == KR_MEASUREMENT_MIN_TURNOVER_KRW
 

@@ -1,9 +1,13 @@
-"""Telegram notifier for the v3_trader scenario-queue intake result.
+"""Telegram delivery surface for the v3_trader scenario-queue intake result (S6-B2).
 
 Consumes a queue-intake summary (S4-6c1 — replaces the LoadReport file boundary) and pushes a
 human summary to Telegram so the operator sees, per session: how many scenarios are actively
 being watched and for which symbols. The candidate file boundary (accept/reject/skip) is gone —
 the scenario queue is now the entry SSOT (scenario-less candidates are honest-skipped at intake).
+
+This module is the TELEGRAM-specific delivery channel; the channel-neutral CRITICAL-alert sink
+(``make_alert_sink``) lives in ``trade.infra.notify`` and takes any ``notify`` callable — this
+notifier's ``send`` is one such callable.
 
 Safety contract (this is a NON-critical side channel; it must never affect trading):
   - The bot token is a SECRET: it is never logged, never put in an exception message, and the
@@ -21,12 +25,9 @@ import logging
 import queue
 import threading
 import time
-from collections.abc import Callable
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import httpx
-from trade.shared.utils.log_partition import append_dated_jsonl
 from trade.shared.utils.logging import get_logger
 
 if TYPE_CHECKING:  # structural only — avoid a runtime import cycle (main imports this module)
@@ -47,47 +48,6 @@ _TIMEOUT_S = 10.0
 
 def _is_placeholder(value: str | None) -> bool:
     return not value or not value.strip() or value.strip().startswith(_PLACEHOLDER_PREFIX)
-
-
-def make_alert_sink(
-    *,
-    durable_log: Path | None = None,
-    notify: Callable[[str], bool] | None = None,
-    logger: logging.Logger | None = None,
-) -> Callable[[str], None]:
-    """Build a CRITICAL-alert sink: ``log.critical`` + optional durable JSONL + optional fan-out.
-
-    The single source for the trader loops' operator-attention alert channel (P1-1). Every call:
-      1. logs the message at CRITICAL (the floor — always present, even with no token/disk),
-      2. appends it to ``durable_log`` (JSONL) when given — a durable record survives a restart,
-      3. fans it out to ``notify`` (e.g. a Telegram ``send``) when given — the operator's phone.
-
-    NEVER raises: a durable-write OSError or a notify exception is logged and swallowed, because an
-    alert side-channel must never propagate into (and crash) the trading loop it serves. The durable
-    log is the floor, the Telegram fan-out the ceiling — order matters: durability before delivery so
-    a slow/failing notifier can never cost the durable record.
-
-    ``logger`` lets a caller preserve its own module logger (so the CRITICAL line is attributed to the
-    loop, not this module); defaults to this module's logger.
-    """
-    sink_log = logger if logger is not None else log
-
-    def _alert(message: str) -> None:
-        sink_log.critical("loop_alert", extra={"alert": message})
-        if durable_log is not None:
-            try:
-                # D4 날짜파티션: at_utc 의 KST 날짜로 자기-라우팅(<stem>-<date>.jsonl·per-tick bind 불요·
-                # cross-midnight 정확). 파싱 불가 시 legacy(fallback). 닫힌 날짜 immutable → retention.
-                append_dated_jsonl(durable_log, {"message": message})
-            except OSError as exc:
-                sink_log.error("alert_log_write_failed", extra={"error": repr(exc)})
-        if notify is not None:
-            try:
-                notify(message)
-            except Exception as exc:  # a side-channel must never crash the loop
-                sink_log.error("alert_notify_failed", extra={"error": type(exc).__name__})
-
-    return _alert
 
 
 def format_queue_intake(summary: QueueIntakeSummary) -> str:

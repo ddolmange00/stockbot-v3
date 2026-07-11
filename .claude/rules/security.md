@@ -17,21 +17,20 @@
 > 계좌 변수가 절반-설정되면 config 빌더가 fail-closed. 이 예외는 **시세 read 전용 분리**에만
 > 적용되며, 두 개의 "거래 가능" 키 동시 주입은 여전히 절대 금지.
 
-## v3_discord Boot Guard
+## Discord 표면 Boot Guard (S6-B 무키 강제 — 구 v3_discord Phase 1-B 완화 폐기)
 
-**Phase 1-B 완화(2026-05-31):** 스캐너가 라이브 KR 시세를 받으려면 **읽기 전용 KIS 앱키**가 필요하다. 따라서 `KIS_APP_KEY`/`KIS_APP_SECRET`은 **허용**으로 변경. 거래 능력을 여는 것만 hard-block 유지:
+**S6-B(2026-07-12): 표면 = 완전 무키.** 재설계 후 discord 봇은 trade 코어의 export 스냅샷·요청 마커만 소비한다 — 스캔·KIS 호출·주문 능력 전무. 라이브 스캔은 trade 러너 프로세스(env/trade.env)가 in-process로 수행하고, `/scan refresh`·`/watch_add`·`/watch_remove`는 요청 마커 파일만 남긴다.
 
-부팅 실패(hard-block):
-- **KIS_ACCOUNT_NO 존재** ← 구조적 방화벽. CANO는 inquire-balance·order-cash의 필수값이라, CANO 미주입 앱키는 주문·잔고 조회가 **구조적으로 불가**.
+부팅 실패(hard-block, `SurfaceEnvGuard`):
+- **`KIS_` prefix 전 네임스페이스** (KIS_APP_KEY/SECRET·KIS_ACCOUNT_NO·KIS_QUOTE_*·KIS_ENV·KIS_BASE_URL 전부)
 - ENABLE_TRADING=true
 
 허용:
-- KIS_APP_KEY / KIS_APP_SECRET (시세 전용)
-- DART / BOK / Naver 등 분석 키 (애초에 KIS-scope 아님)
+- DISCORD_*·OLLAMA_*·DART / BOK / Naver 등 비-KIS 분석 키
 
-근거: 스캐너 데이터 소스 = 남는 실계좌 앱키(0원·**계좌번호 미주입**). 주문은 계좌가 없어 불가, 0원은 2차 백스톱. ⚠️ **실(prod) 앱키가 약한 프로세스에 있으므로 discord env 0600 + 키 절대 로깅 금지 필수**(유출시 prod 시세조회 가능, 주문 불가).
+구 Phase 1-B "읽기전용 KIS 앱키 허용"(스캐너 in-process 시절)은 폐기 — 그 경로의 가드였던 `DiscordEnvGuard`는 수동 스캔 CLI(`trade/infra/scan_runner.py`, 계좌 없는 읽기전용 앱키 env 전용)에만 잔존한다.
 
-구현 위치: `v3_discord/main.py` 최상단, 다른 모듈 import 이전. 강제: `tests/unit/test_env_loader.py::TestDiscordEnvGuard`.
+구현 위치: `surface/discord/main.py` 부트 시퀀스. 강제: `tests/unit/test_env_loader.py::TestSurfaceEnvGuard`(+ 구 CLI 경로 `TestDiscordEnvGuard`).
 
 ## v3_trader Boot Guard
 

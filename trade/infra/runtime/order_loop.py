@@ -78,12 +78,8 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from surface.telegram.notifier import BackgroundNotifier, TelegramNotifier
 
-from out_telegram.alerts import (
-    BackgroundNotifier,
-    TelegramNotifier,
-    make_alert_sink,
-)
 from trade.entry.activation.conditions import ActivationParams
 from trade.entry.activation.models import ActivationContext
 from trade.entry.assembly.position_factory import build_position
@@ -125,6 +121,7 @@ from trade.execute.order_sidecar import OrderSidecarRegistry
 from trade.execute.order_state_machine import OrderRecord, OrderState
 from trade.execute.paper_broker import OrderType, PaperFill, Side
 from trade.execute.position_ownership import OwnershipReport, classify_holdings
+from trade.infra.notify import make_alert_sink
 from trade.infra.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from trade.infra.runtime.live_boot import (
     LiveRuntime,
@@ -5861,7 +5858,7 @@ def _make_alert(
     P1-1: ``notify`` (when given) fans the SAME message out to Telegram (the operator's phone) AFTER
     the durable write — the durable log is the floor, the fan-out the ceiling, so a slow/failing
     notifier can never cost the durable record or crash the loop. Delegates to the single shared
-    sink factory (:func:`out_telegram.alerts.make_alert_sink`) so the order loop and the
+    sink factory (:func:`trade.infra.notify.make_alert_sink`) so the order loop and the
     observe loop share ONE alert-channel implementation; ``logger=log`` keeps the CRITICAL line
     attributed to the order loop (unchanged behavior for callers that pass no notifier).
     """

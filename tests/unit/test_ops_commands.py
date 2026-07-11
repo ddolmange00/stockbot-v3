@@ -5,6 +5,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from surface.discord.bot.commands.ops import OpsCommands
+from surface.discord.formatters.ops_formatter import (
+    format_engines_embed,
+    format_health_embed,
+    format_health_offline,
+    format_journal_embed,
+    format_pnl_embed,
+    format_watchlist_embed,
+)
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
 from trade.learn.measurement.shadow_trade_summary import (
     load_shadow_closed_trades,
@@ -28,16 +37,6 @@ from trade.shared.contracts.dashboard_state import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.atomic_json import write_json
 from trade.strategy.engine_registry import EngineToggleConfig
-
-from out_discord.bot.commands.ops import OpsCommands
-from out_discord.formatters.ops_formatter import (
-    format_engines_embed,
-    format_health_embed,
-    format_health_offline,
-    format_journal_embed,
-    format_pnl_embed,
-    format_watchlist_embed,
-)
 
 
 def _shadow_closed_partition(tmp_path: Path) -> Path:
@@ -162,6 +161,7 @@ def _cog(tmp: Path) -> OpsCommands:
         state_dir=tmp,
         log_dir=tmp,
         thesis_dir=tmp,
+        watchlist_requests_dir=tmp / "watch_requests",
     )
 
 
@@ -271,12 +271,74 @@ def test_brief_advisor_off_by_default(tmp_path: Path) -> None:
 
 
 def test_brief_advisor_on_when_enabled(tmp_path: Path) -> None:
+    from surface.discord.llm.ollama_advisor import OllamaAdvisor
     from trade.shared.utils.env_loader import Settings
-
-    from out_discord.llm.ollama_advisor import OllamaAdvisor
     cog = OpsCommands(
         None,  # type: ignore[arg-type]
         candidates_dir=tmp_path, state_dir=tmp_path, log_dir=tmp_path, thesis_dir=tmp_path,
+        watchlist_requests_dir=tmp_path / "watch_requests",
         settings=Settings({"OLLAMA_ENABLED": "true", "OLLAMA_MODEL": "llama3.1:8b"}, "test"),
     )
     assert isinstance(cog._build_advisor(), OllamaAdvisor)
+
+
+# --------------------------------------------------------------------------- #
+# /watch_add /watch_remove (keyless surface → request marker → runner intake)
+# --------------------------------------------------------------------------- #
+def _watch_cog(state_root: Path) -> OpsCommands:
+    from trade.shared.paths import watchlist_requests_dir
+    return OpsCommands(
+        None,  # type: ignore[arg-type]
+        candidates_dir=state_root, state_dir=state_root, log_dir=state_root, thesis_dir=state_root,
+        watchlist_requests_dir=watchlist_requests_dir(state_root),
+    )
+
+
+def test_request_watch_writes_consume_contract_marker(tmp_path: Path) -> None:
+    import json
+
+    cog = _watch_cog(tmp_path / "state")
+    path = cog._request_watch("add", " 005930 ", " 지지선 풀백 ")
+    # exactly one marker written, content == the trade.infra.surface_intake._apply_one contract
+    # (symbol/reason stripped at the surface — double-strip is idempotent with the consumer).
+    assert path.exists()
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "action": "add", "symbol": "005930", "reason": "지지선 풀백",
+    }
+
+
+def test_watch_add_round_trip_registers_manual(tmp_path: Path) -> None:
+    from trade.infra.surface_intake import consume_watchlist_requests
+    from trade.shared.paths import watchlist_path
+    from trade.strategy.watchlist import WatchlistCurationStore
+
+    state = tmp_path / "state"
+    cog = _watch_cog(state)
+    cog._request_watch("add", "005930", "지지선 풀백")
+    applied = consume_watchlist_requests(state, on_date="2026-06-15")
+    assert applied == 1
+    records = WatchlistCurationStore(watchlist_path(state)).load()
+    assert "005930" in records
+    rec = records["005930"]
+    assert rec.active is True
+    assert rec.registration_source == "manual"
+    assert rec.registered_at == "2026-06-15"
+
+
+def test_watch_remove_round_trip_deactivates(tmp_path: Path) -> None:
+    from trade.infra.surface_intake import consume_watchlist_requests
+    from trade.shared.paths import watchlist_path
+    from trade.strategy.watchlist import WatchlistCurationStore
+
+    state = tmp_path / "state"
+    cog = _watch_cog(state)
+    cog._request_watch("add", "005930", "add")
+    consume_watchlist_requests(state, on_date="2026-06-15")
+    cog._request_watch("remove", "005930", "손절 이탈")
+    applied = consume_watchlist_requests(state, on_date="2026-06-16")
+    assert applied == 1
+    records = WatchlistCurationStore(watchlist_path(state)).load()
+    rec = records["005930"]
+    assert rec.active is False
+    assert rec.removed_at == "2026-06-16"
+    assert rec.removal_reason == "손절 이탈"

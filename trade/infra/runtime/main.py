@@ -25,7 +25,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from out_telegram.alerts import TelegramNotifier
+from surface.telegram.notifier import TelegramNotifier
+
 from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.shared.contracts.candidate_schema import MARKETS
 from trade.shared.paths import DATA_STATE_DIR, scenario_queue_path

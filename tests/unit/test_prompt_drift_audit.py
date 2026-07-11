@@ -67,23 +67,24 @@ def test_dotted_module_check_is_not_vacuous():
 
 
 def test_dotted_module_check_catches_dead_module(tmp_path):
-    # 소멸 모듈 dotted 참조(감사 사례와 동형: v3_trader.runtime.*) → audit 이 flag 해야 함
+    # 소멸 모듈 dotted 참조(감사 사례와 동형: v3_trader.runtime.*) → audit 이 flag 해야 함.
+    # 앵커는 _TOP_PKGS 에 실존하는 top-pkg 여야 매칭됨(engine 은 소멸 → trade 로 canary 갱신).
     mod = _load()
     agents = tmp_path / ".claude" / "agents"
     agents.mkdir(parents=True)
-    (tmp_path / "engine").mkdir()  # top-pkg 는 존재하되 하위 모듈은 없음
-    (agents / "bogus.md").write_text("run `engine.gone.dead_module` daily", encoding="utf-8")
+    (tmp_path / "trade").mkdir()  # top-pkg 는 존재하되 하위 모듈은 없음
+    (agents / "bogus.md").write_text("run `trade.gone.dead_module` daily", encoding="utf-8")
     misses = mod.audit(tmp_path)
-    assert (".claude/agents/bogus.md", "engine.gone.dead_module") in misses
+    assert (".claude/agents/bogus.md", "trade.gone.dead_module") in misses
 
 
 def test_dotted_module_attr_tail_tolerated(tmp_path):
-    # 모듈 + attr 꼬리(engine.risk.risk_sizer.size_long 류)는 prefix 가 해석되므로 통과해야 함
+    # 모듈 + attr 꼬리(trade.risk.risk_sizer.size_long 류)는 prefix 가 해석되므로 통과해야 함
     mod = _load()
     agents = tmp_path / ".claude" / "agents"
     agents.mkdir(parents=True)
-    pkg = tmp_path / "engine" / "risk"
+    pkg = tmp_path / "trade" / "risk"
     pkg.mkdir(parents=True)
     (pkg / "risk_sizer.py").write_text("def size_long(): ...", encoding="utf-8")
-    (agents / "ok.md").write_text("use `engine.risk.risk_sizer.size_long`", encoding="utf-8")
+    (agents / "ok.md").write_text("use `trade.risk.risk_sizer.size_long`", encoding="utf-8")
     assert mod.audit(tmp_path) == []

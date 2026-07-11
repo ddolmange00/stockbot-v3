@@ -1,7 +1,10 @@
-"""v3_discord 장전 스캔 진입점 (CLI·launchd가 호출).
+"""장전/장중 스캔 오케스트레이터 (트레이드 코어 in-process 스케줄러 + CLI·launchd가 호출).
+
+trade.infra.runner 의 in-process 스캔 스케줄러가 lazy import 로 구동하며, 수동 one-shot 실행은
+CLI 로도 가능하다. 성분은 100% trade/* — discord 라이브러리 의존 0(코어 귀속).
 
 Usage:
-    python -m v3_discord.scan_runner --env-file env/discord.env
+    python -m trade.infra.scan_runner --env-file env/discord.env
 
 Boot:
     1. load_env(--env-file)
@@ -545,7 +548,7 @@ def execute_measurement_scan(
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="v3_discord 장전 스캔 1회 실행")
+    parser = argparse.ArgumentParser(description="트레이드 코어 장전 스캔 1회 실행")
     parser.add_argument("--env-file", required=True, help="Path to discord.env")
     parser.add_argument("--market", default="KR")
     parser.add_argument("--scan-mode", default="PREMARKET", help="(legacy) candidate.v1 scan_mode")

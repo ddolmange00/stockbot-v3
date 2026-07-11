@@ -21,7 +21,7 @@ Pure: stdlib + atomic_json + (규칙 함수에서만) 태그 상수. 상위 레�
 """
 from __future__ import annotations
 
-import json
+import threading
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -35,6 +35,7 @@ from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 
 __all__ = [
+    "CURATION_WRITE_LOCK",
     "REGISTRATION_SOURCES",
     "WATCHLIST_SEED_TAG",
     "WatchlistCurationStore",
@@ -44,6 +45,12 @@ __all__ = [
     "evaluate_auto_registration",
     "evaluate_removal",
 ]
+
+# 큐레이션 read-modify-write 사이클 직렬화 락(프로세스 내). 러너는 스캔 스레드(스캔 후 자동 큐레이션)와
+# watchlist-intake 스레드(수동 /watch 마커 집행)가 같은 watchlist.json 을 load→변형→save 하므로, 락 없인
+# 한쪽 save 가 다른 쪽 갱신을 조용히 덮는다(lost update). 두 writer 는 반드시 이 락 안에서 전체 사이클을
+# 수행한다. 파일 원자성(write_json 의 os.replace)은 부분쓰기만 막지 사이클 직렬화가 아니다.
+CURATION_WRITE_LOCK = threading.Lock()
 
 _WATCHLIST_SCHEMA_VERSION = 1     # 독립 버전(candidate.v1·thesis v1 과 무관)
 REGISTRATION_SOURCES = ("auto", "manual")
@@ -285,7 +292,10 @@ class WatchlistCurationStore:
         """큐레이션 맵 로드. 부재 → {}(cold). 손상/버전불일치 → WatchlistStoreError(fail-loud)."""
         try:
             data = read_json_or_none(self._path)
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        # JSON_STATE_READ_ERRORS(atomic_json SSOT)와 동일 전군 — 좁은 catch 는 oversized-int
+        # (ValueError)·깊은 중첩(RecursionError)·비정상 타입(TypeError) 손상이 WatchlistStoreError 로
+        # 정규화되지 않고 소비 스레드(watchlist-intake 등)를 죽인다.
+        except (ValueError, TypeError, RecursionError) as exc:
             raise WatchlistStoreError(
                 f"watchlist file is not valid JSON ({self._path}): {exc}"
             ) from exc

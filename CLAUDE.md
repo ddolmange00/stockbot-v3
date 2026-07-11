@@ -55,6 +55,26 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-12 /loop #10 — ★S6 완료: 운영표면 분리 (디스크풀 중단 복구 → 완결·검수 6건 근본수정)]**
+/loop 자율 계속. 직전 세션이 S5 박제(2fad373)·S6-A(4d2698b) 커밋 후 S6-B 도중 디스크 풀로 사망 —
+미커밋 52건에서 재개해 완결. **산출**: ①surface/ 확정(out_*·v3_discord 소멸·봇 진입점 surface/discord/
+main.py·**scan_runner=코어 귀속 trade/infra/**[코어가 v3_discord import 하던 역전 해소]) ②표면→코어
+요청 마커 경계(surface_requests write/consume·surface_intake 수동 워치 집행·러너 drain — /watch_add·
+/watch_remove·/scan refresh = 마커만) ③**SurfaceEnvGuard 실배선**(KIS_* 전 네임스페이스 거부 — prior
+세션 가드 신설 후 미배선 dangling 해소·security.md §Boot Guard 재작성) ④알림 sink 분리(notify 코어+
+telegram 표면 — order/observe 루프 diff는 import 재배선+docstring뿐, lead AST probe 증명) ⑤dashboard
+재소싱(surface_reader·honest/broken-blank) ⑥경계 테스트 승격(코어↛surface.discord·surface↛order-path
+5 prefix). **검수**(code-reviewer 1기 → lead ground-truth 6/6 채택·근본수정): S2 워치리스트 lost-update
+레이스(스캔↔intake 스레드)→CURATION_WRITE_LOCK 직렬화 · S2 save실패 drain 유실+거짓 docstring→재큐잉+
+정직화 · S3 never-raise 미달(RecursionError poison-loop)→read_json_state SSOT 교체 · S3 DATA_STATE_DIR
+상대경로 footgun→boot log+env 안내 · S3 경계 prefix 확대 · NIT 사멸명 라벨. verdict = `self-reviewed,
+no cross-model`(표면·비 order-path — order-path 인접분은 AST 증명). 검증: **pytest 9872 수집/0 failed/
+2 skipped(선재 pyarrow)·ruff clean·구경로 실행 참조 0**.
+**잔여 귀속(result.md 5건)**: scan_runner CLI env 귀속·cross-process 레이스(→S7 CLI 거취)·실 discord.env
+KIS 키 정리(봇 재기동 시 fail-loud)·provenance 리터럴(→S7)·launchd plist dormant(기존 게이트).
+**다음**: ①**S7 청산·재기준선·shadow 재가동 검증**(구 구조 잔재 0·v3_trader 거취·전체 재기준선·장중
+실관측) ②캠페인 완주 후 스캔·진입 전략 알파 구체화 루프(owner 2026-07-11) ③(평일) rate+264봉+TR_ID probe.
+─────────────────────────────────────────
 현재: **[2026-07-11 /loop #9 — ★S4 완료: 진입·집행 직결 (커밋 8·v3-safety MERGE-OK + Grok 교차 실소환)]**
 /loop 자율 계속. S4 = 캠페인 최대 order-path 수술 완주: ①entry/risk/execute/manage/infra 전부 trade/ 이주
 (byte-identity AST 증명·발주 유일 지점 1곳 불변) ②**candidate 파일경계 → 시나리오 큐 경계 컷오버**(동등성
@@ -282,7 +302,7 @@ now=None wall-clock 경로 커버 1(2000-01-01 영원과거).
 
 ```bash
 .venv/bin/pytest tests/ -q          # 전체 PASS 필수
-.venv/bin/ruff check engine/ v3_discord/ v3_trader/ dashboard/ tests/ scripts/ # 오류 0 필수 (= make lint)
+.venv/bin/ruff check trade/ surface/ v3_trader/ dashboard/ tests/ scripts/ # 오류 0 필수 (= make lint)
 ```
 
 - shared/candidates/ 변경 없음 (테스트는 tmp_path)

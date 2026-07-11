@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import inspect
 
+from trade.infra.scan_runner import run_scan_once
 from trade.observe.orchestration.provider_bundle import ScannerProviderBundle
 from trade.observe.orchestration.scan_orchestrator import run_scan
-
-from v3_discord.scan_runner import run_scan_once
 
 
 def test_as_run_scan_kwargs_maps_each_field_to_its_provider_kwarg() -> None:

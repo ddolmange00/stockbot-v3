@@ -96,6 +96,7 @@ from trade.strategy.signals.route.engine_router import route
 from trade.strategy.signals.route.specialist_runner import run_all_specialists
 from trade.strategy.signals.specialists.swing_measurement import swing_measurement_vote
 from trade.strategy.watchlist import (
+    CURATION_WRITE_LOCK,
     WATCHLIST_SEED_TAG,
     WatchlistCurationStore,
     WatchlistPolicy,
@@ -820,40 +821,43 @@ def _update_watchlist_curation(
         pol = policy or WatchlistPolicy()
         trading_date = candidate_file.trading_date
         base_date = date.fromisoformat(trading_date)
-        records = store.load()
-        # 오늘 후보의 심볼→후보 뷰(block-risk 판정 + 자동 등록 자격 평가).
-        today = {c.symbol: c for c in candidate_file.candidates}
+        # 큐레이션 load→변형→save 전체 사이클을 락으로 직렬화 — watchlist-intake 스레드(수동 /watch
+        # 마커 집행)와의 lost-update 방지(trade/strategy/watchlist.py CURATION_WRITE_LOCK 참조).
+        with CURATION_WRITE_LOCK:
+            records = store.load()
+            # 오늘 후보의 심볼→후보 뷰(block-risk 판정 + 자동 등록 자격 평가).
+            today = {c.symbol: c for c in candidate_file.candidates}
 
-        # 1) 자동 등록: 자격 후보를 add(active면 last_seen 갱신 = 자격 재확인 touch).
-        for cand in candidate_file.candidates:
-            reason = evaluate_auto_registration(cand, pol)
-            if reason is not None:
-                records = add_registration(
-                    records, cand.symbol, "auto", reason, on_date=trading_date
+            # 1) 자동 등록: 자격 후보를 add(active면 last_seen 갱신 = 자격 재확인 touch).
+            for cand in candidate_file.candidates:
+                reason = evaluate_auto_registration(cand, pol)
+                if reason is not None:
+                    records = add_registration(
+                        records, cand.symbol, "auto", reason, on_date=trading_date
+                    )
+
+            # 2) 제거: block-risk(source 무관 즉시) / stale(자동만). stale_days = 오늘 - last_seen.
+            for sym, rec in list(records.items()):
+                if not rec.active:
+                    continue
+                cand = today.get(sym)
+                fired_tags = (
+                    sorted(frozenset(cand.engine_votes) & pol.block_risk_tags) if cand else []
                 )
+                stale_days = (base_date - date.fromisoformat(rec.last_seen)).days
+                reason = evaluate_removal(
+                    rec,
+                    block_risk_fired=bool(fired_tags),
+                    calendar_stale_days=stale_days,
+                    block_risk_reason=",".join(fired_tags),
+                    policy=pol,
+                )
+                if reason is not None:
+                    records = remove_registration(records, sym, reason, on_date=trading_date)
 
-        # 2) 제거: block-risk(source 무관 즉시) / stale(자동만). stale_days = 오늘 - last_seen.
-        for sym, rec in list(records.items()):
-            if not rec.active:
-                continue
-            cand = today.get(sym)
-            fired_tags = (
-                sorted(frozenset(cand.engine_votes) & pol.block_risk_tags) if cand else []
-            )
-            stale_days = (base_date - date.fromisoformat(rec.last_seen)).days
-            reason = evaluate_removal(
-                rec,
-                block_risk_fired=bool(fired_tags),
-                calendar_stale_days=stale_days,
-                block_risk_reason=",".join(fired_tags),
-                policy=pol,
-            )
-            if reason is not None:
-                records = remove_registration(records, sym, reason, on_date=trading_date)
-
-        # 3) retention 경과한 removed 레코드 prune.
-        records = prune(records, pol.retention_days, on_date=trading_date)
-        store.save(records)
+            # 3) retention 경과한 removed 레코드 prune.
+            records = prune(records, pol.retention_days, on_date=trading_date)
+            store.save(records)
     except Exception as exc:  # curation is a derived layer — never abort candidate production
         log.warning(
             "watchlist_curation_failed",

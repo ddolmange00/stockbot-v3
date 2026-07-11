@@ -30,9 +30,9 @@ here and remain follow-ups (own guards):
        contrast, only make a candidate MORE conservative — hard-block conditions — so they don't grant
        authority.)
 
-Cross-module by design: this test imports both v3_discord (registry) and v3_trader (watcher). That
-is fine in a TEST — the process boundary forbids v3_trader *source* importing v3_discord, not test
-code (test_process_boundary itself imports both).
+Single core by design (S6): the engine registry (trade.strategy) and the watcher (trade.entry) now
+live in the SAME trade core, so this test only reaches into trade.* — no cross-process import. The
+one-way boundary that remains (core ↛ discord surface) is pinned separately in test_process_boundary.
 """
 from __future__ import annotations
 

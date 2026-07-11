@@ -135,6 +135,9 @@ class Settings:
     def keys(self):
         return self._values.keys()
 
+    def __iter__(self):
+        return iter(self._values)
+
 
 def load_env(env_file: str | Path) -> Settings:
     """Parse an env file from the given explicit path.
@@ -184,6 +187,10 @@ _DISCORD_FORBIDDEN_KIS_KEYS = frozenset({
     "KIS_ACCOUNT_NO",
 })
 
+# The keyless operational-surface guard rejects the WHOLE KIS namespace by prefix (SurfaceEnvGuard):
+# a decoupled surface consumes only exported snapshots and needs no KIS env at all.
+_SURFACE_KIS_PREFIX = "KIS_"
+
 _KIS_PROD_URLS = frozenset({
     "https://openapi.koreainvestment.com:9443",
     "https://openapi.koreainvestment.com",
@@ -227,6 +234,35 @@ class DiscordEnvGuard:
         if settings.get_bool("ENABLE_TRADING"):
             raise BootGuardError(
                 "v3_discord: ENABLE_TRADING=true is not allowed in the discord process"
+            )
+
+
+class SurfaceEnvGuard:
+    """Verifies a keyless OPERATIONAL-SURFACE env holds NO KIS credentials at all (S4-이월 무키 가드).
+
+    The redesigned surfaces (discord bot / dashboard / telegram surface) are pure CONSUMERS of the
+    trade core's exported snapshots — they never call KIS, never scan, never order. So they must hold
+    ZERO KIS credentials of ANY kind: not the account number, not the app key/secret, and not the
+    KIS_QUOTE_* quote-only namespace. This is STRICTER than DiscordEnvGuard (which permitted a
+    read-only quote key for the old in-process scanner): here the surface has no scan capability, so
+    any KIS_* env is a misconfiguration and boot fail-closes on it (fail-loud, never silent).
+
+    Any settings key with the ``KIS_`` prefix trips the guard (covers KIS_APP_KEY / KIS_APP_SECRET /
+    KIS_ACCOUNT_NO / KIS_QUOTE_* / KIS_ENV / KIS_BASE_URL — the whole namespace). ENABLE_TRADING=true
+    is also rejected (belt-and-suspenders; a surface can never be order-capable).
+    """
+
+    @staticmethod
+    def check(settings: Settings) -> None:
+        found = sorted(k for k in settings if k.startswith(_SURFACE_KIS_PREFIX))
+        if found:
+            raise BootGuardError(
+                f"operational surface: KIS credential(s) detected — the surface is KEYLESS "
+                f"(export-snapshot consumer only) and must hold NO KIS_* env whatsoever: {found}"
+            )
+        if settings.get_bool("ENABLE_TRADING"):
+            raise BootGuardError(
+                "operational surface: ENABLE_TRADING=true is not allowed in a keyless surface process"
             )
 
 

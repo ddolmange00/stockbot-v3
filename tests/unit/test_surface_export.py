@@ -91,6 +91,7 @@ def _settings(tmp_path, *, mode: str = "shadow", **extra) -> Settings:
     values = {
         "TRADE_MODE": mode,
         "SHARED_STATE_DIR": str(tmp_path / "state"),
+        "SHARED_LOG_DIR": str(tmp_path / "logs"),  # shadow_book(counterfactual) 소스 격리
         "DATA_STATE_DIR": str(tmp_path / "data_state"),
         "SHARED_CANDIDATES_DIR": str(tmp_path / "candidates"),
         "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
@@ -109,6 +110,45 @@ def _partition_state_dir(tmp_path, mode: str = "shadow"):
     return resolve_partition(
         run_mode, state_root=str(tmp_path / "state"), log_root=str(tmp_path / "state")
     ).state_dir
+
+
+def _shadow_book_path(tmp_path):
+    """shadow(counterfactual) book 영속 파일 경로 — surface_export 가 읽는 곳과 동일(log_root 파티션)."""
+    return (
+        resolve_partition(
+            RunMode.COUNTERFACTUAL, state_root=str(tmp_path / "logs"), log_root=str(tmp_path / "logs")
+        ).log_dir
+        / surface_export.SHADOW_BOOK_FILENAME
+    )
+
+
+def _write_shadow_book(tmp_path, *, positions=None, equity=None):
+    """최소 shadow_book.json 페이로드 작성(shadow_lifecycle._persist 스키마의 읽기용 부분집합)."""
+    path = _shadow_book_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json(path, {"version": 2, "positions": positions or {}, "equity": equity or {}})
+    return path
+
+
+def _shadow_pos_record(symbol="005930", *, state="tp1_locked", last_seen=105.0):
+    return {
+        "position": {
+            "run_id": "counterfactual-20260615T0300Z-ab12",
+            "symbol": symbol,
+            "entry_price": 100.0,
+            "initial_stop": 90.0,
+            "per_share_risk": 10.0,
+            "qty_initial": 10,
+            "qty_open": 7,
+            "current_stop": 99.0,
+            "high_water_price": 115.0,
+            "state": state,
+            "strategy_id": "S01_orb",
+        },
+        "trade_id": "counterfactual-20260615T0300Z-ab12",
+        "entry_decision_ts": "2026-06-15T03:00:00+00:00",
+        "last_seen_price": last_seen,
+    }
 
 
 # ── 순수 섹션 빌더 ─────────────────────────────────────────────────────────────────
@@ -159,7 +199,7 @@ def test_build_candidates_section_projects_whitelist_only():
             {"rank": 1, "symbol": "005930", "context_score": 82.0, "opaque_extra": "DROP-ME"},
         ],
     }
-    sec = surface_export.build_candidates_section(doc, "KR_PREMARKET_20260615.json")
+    sec = surface_export.build_candidates_section(doc, "KR_PREMARKET_20260615.json", now=_NOW)
     assert sec["count"] == 1
     (row,) = sec["top"]
     assert row == {"rank": 1, "symbol": "005930", "context_score": 82.0}
@@ -175,12 +215,16 @@ def test_build_surface_snapshot_all_sources(tmp_path):
     wl.save(add_registration({}, "005930", "manual", "owner note", on_date="2026-06-15"))
     # scenario queue
     ScenarioQueueStore(scenario_queue_path(sdir)).enqueue(_scenario(), now=_NOW)
-    # positions (shadow → counterfactual partition)
-    pstate = RuntimeState(
-        positions={"005930": _position()}, declared_external=frozenset(),
-        daily_realized_pnl_krw=1234.0, realized_pnl_date="2026-06-15", peak_equity_krw=500000.0,
+    # positions/performance (shadow → ShadowBook counterfactual book, NOT runtime_state)
+    _write_shadow_book(
+        tmp_path,
+        positions={"005930|S01_orb": _shadow_pos_record("005930")},
+        equity={
+            "realized_net_today_krw": 1234.0,
+            "realized_today_date": "2026-06-15",
+            "peak_equity_krw": 500000.0,
+        },
     )
-    RuntimeStateStore(_partition_state_dir(tmp_path)).save(pstate)
     # candidate file
     cdir = tmp_path / "candidates"
     cdir.mkdir(parents=True, exist_ok=True)
@@ -197,7 +241,10 @@ def test_build_surface_snapshot_all_sources(tmp_path):
     assert snap["watchlist"]["rows"][0]["symbol"] == "005930"
     assert snap["scenarios"]["watching"][0]["symbol"] == "005930"
     assert snap["positions"]["rows"][0]["symbol"] == "005930"
+    assert snap["positions"]["book_source"] == "shadow_book"
+    assert snap["positions"]["rows"][0]["current_price"] == 105.0  # last_seen_price surfaced (honest)
     assert snap["performance"]["daily_realized_pnl_krw"] == 1234.0
+    assert snap["performance"]["pnl_basis"] == "net"          # shadow book realized is net-of-cost
     assert snap["candidates"]["count"] == 1
     assert snap["system"]["loops"]["observe"]["alive"] is True
     assert snap["system"]["kill_switch_active"] is False
@@ -265,13 +312,51 @@ def test_broken_scenario_queue_yields_error(tmp_path):
 
 
 def test_broken_runtime_state_yields_error(tmp_path):
-    st = _settings(tmp_path)
-    pdir = _partition_state_dir(tmp_path)
+    # live 모드 = runtime_state(order_loop book) 소스. 손상 → broken(error). KIS_ENV=prod → LIVE 파티션.
+    st = _settings(tmp_path, mode="live", KIS_ENV="prod")
+    pdir = _partition_state_dir(tmp_path, mode="live")
     pdir.mkdir(parents=True, exist_ok=True)
     (pdir / "runtime_state.json").write_text("<<corrupt>>", encoding="utf-8")
     snap = surface_export.build_surface_snapshot(st, now=_NOW)
     assert snap["positions"]["error"] is not None
+    assert snap["positions"]["book_source"] == "runtime_state"
     assert snap["performance"]["error"] is not None
+
+
+def test_shadow_book_positions_and_net_performance(tmp_path):
+    # shadow 모드 = ShadowBook 소스. 진행 중 반사실 포지션 + net realized 를 shadow_book.json 에서 읽는다.
+    st = _settings(tmp_path)  # 기본 shadow
+    _write_shadow_book(
+        tmp_path,
+        positions={"005930|S01_orb": _shadow_pos_record("005930", last_seen=104.0)},
+        equity={"realized_net_today_krw": -500.0, "realized_today_date": "2026-06-15"},
+    )
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    (row,) = snap["positions"]["rows"]
+    assert row["symbol"] == "005930" and row["current_price"] == 104.0
+    assert row["strategy_id"] == "S01_orb" and row["tp1_done"] is True
+    assert snap["positions"]["book_source"] == "shadow_book"
+    assert snap["performance"]["daily_realized_pnl_krw"] == -500.0
+    assert snap["performance"]["pnl_basis"] == "net"
+    assert snap["performance"]["open_position_count"] == 1
+
+
+def test_broken_shadow_book_yields_error(tmp_path):
+    st = _settings(tmp_path)  # shadow
+    bp = _shadow_book_path(tmp_path)
+    bp.parent.mkdir(parents=True, exist_ok=True)
+    bp.write_text("<<corrupt shadow book>>", encoding="utf-8")
+    snap = surface_export.build_surface_snapshot(st, now=_NOW)
+    assert snap["positions"]["error"] is not None
+    assert snap["positions"]["book_source"] == "shadow_book"
+    assert snap["performance"]["error"] is not None
+
+
+def test_shadow_book_filename_matches_producer(tmp_path):
+    # drift-guard(원칙 A): surface_export 의 로컬 상수 == shadow_lifecycle 의 SSOT 사설 상수.
+    from trade.infra.runtime.shadow_lifecycle import _BOOK_FILENAME
+
+    assert surface_export.SHADOW_BOOK_FILENAME == _BOOK_FILENAME
 
 
 def test_broken_candidate_file_yields_error(tmp_path):

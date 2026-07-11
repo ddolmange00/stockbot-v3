@@ -98,6 +98,32 @@ class _SurfaceExportScheduler:
             self._stop.wait(self._period)
 
 
+# S6-B2: 수동 워치리스트 요청 소비 주기 기본(초). env ``WATCHLIST_INTAKE_SEC`` 로 조정.
+_DEFAULT_WATCHLIST_INTAKE_SEC = 15.0
+
+
+class _WatchlistIntakeScheduler:
+    """keyless discord 표면이 남긴 수동 워치 등록/제거 요청 마커를 주기 소비하는 데몬(S6-B2).
+
+    Fail-soft by construction: :func:`consume_watchlist_requests` 는 절대 raise 하지 않으므로 여기서도
+    trade-tick 스레드로 예외가 전파될 수 없다(daemon + never-raise 소비자). 매매 로직 무접촉(큐레이션만).
+    """
+
+    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+        from trade.shared.paths import DATA_STATE_DIR
+
+        self._stop = stop
+        self._state_dir = Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+        self._period = max(1.0, settings.get_float("WATCHLIST_INTAKE_SEC", _DEFAULT_WATCHLIST_INTAKE_SEC))
+
+    def run(self) -> None:
+        from trade.infra.surface_intake import consume_watchlist_requests
+
+        while not self._stop.is_set():
+            consume_watchlist_requests(self._state_dir)  # never raises (best-effort side-channel)
+            self._stop.wait(self._period)
+
+
 class _ScanScheduler:
     """In-process port of the restart_bot.sh scan scheduler (1-min tick, done markers).
 
@@ -114,6 +140,11 @@ class _ScanScheduler:
         self._marker_dir = Path(state_root) / "scan_markers"
         self._marker_dir.mkdir(parents=True, exist_ok=True)
         self._tries: dict[str, int] = {}
+        # S6-B2: keyless discord 표면이 남긴 on-demand 스캔 요청 마커(러너=키 보유 프로세스가 집행).
+        from trade.shared.paths import DATA_STATE_DIR, scan_requests_dir
+
+        req_root = Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+        self._scan_request_dir = scan_requests_dir(req_root)
 
     # -- marker helpers ---------------------------------------------------------
     def _done_marker(self, key: str, today: str) -> Path:
@@ -160,7 +191,7 @@ class _ScanScheduler:
     def _run_scan(self, mode: str) -> None:
         # Lazy import: keep the heavy scanner graph out of the runner's default import path
         # (and out of the trade-tick thread). Same trade settings -> same DATA_STATE_DIR.
-        from v3_discord.scan_runner import (
+        from trade.infra.scan_runner import (
             execute_live_scan,
             execute_measurement_scan,
             resolve_runnable_scan_profile,
@@ -177,6 +208,30 @@ class _ScanScheduler:
             capture_rejects=True,  # durable reject jsonl (Track2 forward-verdict data)
         )
 
+    # -- on-demand scan requests (S6-B2 keyless-surface → runner) ----------------
+    def _drain_scan_requests(self) -> None:
+        """keyless 표면의 on-demand /scan 요청 마커를 fail-soft 로 소비해 라이브 스캔 집행."""
+        from trade.infra.surface_requests import consume_requests
+
+        consume_requests(self._scan_request_dir, self._handle_scan_request)
+
+    def _handle_scan_request(self, payload: dict) -> None:
+        from trade.infra.scan_runner import execute_live_scan, resolve_runnable_scan_profile
+
+        mode = (str(payload.get("mode") or "") or "PREMARKET").strip().upper()
+        market = (str(payload.get("market") or "") or "KR").strip().upper()
+        profile = resolve_runnable_scan_profile(mode)
+        log.info("scan_request_trigger", extra={"market": market, "mode": mode})
+        # capture_rejects=False: on-demand /scan 은 스케줄 스캔과 달리 Track2 reject cohort 를 오염시키지
+        # 않는다(discord in-process 라이브 스캔과 동일 규율 — scan.py:_run_live_scan 승계).
+        execute_live_scan(
+            self._settings,
+            market=market,
+            profile=profile,
+            top_n=self._settings.get_int("SCAN_TOP_N", 60),
+            capture_rejects=False,
+        )
+
     # -- daemon loop ------------------------------------------------------------
     def run(self) -> None:
         last_cleanup_day = ""
@@ -186,6 +241,7 @@ class _ScanScheduler:
             if today != last_cleanup_day:
                 self._cleanup_old_markers(today)  # keep today's markers (restart de-dup)
                 last_cleanup_day = today
+            self._drain_scan_requests()  # operator on-demand /scan (any day/time; fail-soft)
             if now.weekday() <= 4:  # Mon-Fri (KRX holidays handled by KIS calendar downstream)
                 for key, mode, start, expiry in _SCAN_SLOTS:
                     if self._stop.is_set():
@@ -258,6 +314,13 @@ def main(argv: list[str] | None = None) -> None:
         target=surface_exporter.run, name="surface-export", daemon=True
     )
     surface_thread.start()
+
+    # S6-B2: keyless 표면의 수동 워치리스트 등록/제거 요청 마커 소비 데몬(fail-soft·큐레이션만·매매 무접촉).
+    watch_intake = _WatchlistIntakeScheduler(settings, stop=stop)
+    watch_intake_thread = threading.Thread(
+        target=watch_intake.run, name="watchlist-intake", daemon=True
+    )
+    watch_intake_thread.start()
 
     if args.dry_dispatch:
         log.info("runner_dry_dispatch", extra={"mode": mode})

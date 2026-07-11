@@ -45,12 +45,8 @@ from datetime import time as dtime
 from pathlib import Path
 
 import httpx
+from surface.telegram.notifier import BackgroundNotifier, TelegramNotifier
 
-from out_telegram.alerts import (
-    BackgroundNotifier,
-    TelegramNotifier,
-    make_alert_sink,
-)
 from trade.entry.activation.activation_engine import ActivationEngine
 from trade.entry.activation.conditions import ActivationParams, build_default_conditions
 from trade.entry.activation.defaults import DEFAULT_CORROBORATION_MAP
@@ -94,6 +90,7 @@ from trade.execute.kis_paper_broker_view import build_paper_broker_views
 from trade.execute.order_reconciler import ReconcileFinding, Reconciler
 from trade.execute.order_state_machine import OrderStateMachine
 from trade.execute.position_ownership import OwnershipReport, classify_holdings
+from trade.infra.notify import make_alert_sink
 from trade.infra.runtime.candidate_state import (
     RuntimeCandidateState,
     derive_runtime_candidate_state,

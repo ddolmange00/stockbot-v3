@@ -1,25 +1,23 @@
-"""Tests for the Phase 4 read-only dashboard API.
+"""Tests for the read-only dashboard API after S6-B1 surface re-sourcing.
 
-All state sources live under tmp_path -- shared/ is never touched. Coverage:
-the offline fallback (no producer), a populated snapshot, a corrupt snapshot (must not
-crash), alert derivation, and the read-only guarantee (no write routes -> POST yields 405).
-(The Gen1 orders / merged-events panels were retired in D6 — see test_event_logs / shadow_perf.)
+The dashboard now reads ONE surface snapshot (``surface_snapshot.v1``, produced by
+``trade.infra.surface_export``) directly — no loop ``dashboard.json``, no candidate glob.
+All state sources live under tmp_path (shared/ is never touched). Coverage: the offline
+fallback (no producer), a populated snapshot rendered even when the bot is OFF (no heartbeat),
+honest-blank vs broken-blank distinction (통점 e), a corrupt snapshot (must not crash), alert
+derivation, and the read-only guarantee (no write routes -> POST yields 405).
 """
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from fastapi.testclient import TestClient
-from trade.shared.contracts.dashboard_state import (
-    DASHBOARD_STATE_SCHEMA,
-    DashboardState,
-    PositionView,
-    SystemStatus,
-    WatchlistView,
-)
 from trade.shared.utils.atomic_json import write_json
 
 from dashboard.app import create_app
-from dashboard.state_reader import DASHBOARD_STATE_FILE
+
+_SNAPSHOT_NAME = "surface_snapshot.json"
 
 
 @pytest.fixture
@@ -32,48 +30,93 @@ def dirs(tmp_path):
 
 
 @pytest.fixture
-def client(dirs):
+def snapshot_path(tmp_path):
+    return tmp_path / "observe" / _SNAPSHOT_NAME
+
+
+@pytest.fixture
+def client(dirs, snapshot_path):
     state_dir, log_dir = dirs
-    return TestClient(create_app(state_dir, log_dir))
+    return TestClient(create_app(state_dir, log_dir, surface_snapshot_path=snapshot_path))
 
 
-def _full_state() -> DashboardState:
-    return DashboardState(
-        schema_version=DASHBOARD_STATE_SCHEMA,
-        generated_at_utc="2026-05-29T05:00:00+00:00",
-        system=SystemStatus(
-            loop_running=True, kill_switch_active=False, kill_switch_reason=None,
-            data_quality="ok", broker_connection="connected", daily_pnl_krw=12_345.0,
-            updated_at_utc="2026-05-29T05:00:00+00:00",
-        ),
-        positions=(
-            PositionView(
-                trade_id="t1", symbol="005930", entry_price=70_000.0, current_price=71_000.0,
-                r_now=1.0, mfe_r=1.2, mae_r=-0.3, active_sl=70_000.0, tp1_done=True,
-                position_state="tp1_locked", next_action="trail",
-            ),
-        ),
-        watchlist=(
-            WatchlistView(
-                symbol="000660", state="armed", score=82.0, decision="watch_trigger",
-                missing_confirmations=("volume",), hard_blocks=(), sl=99_000.0, tp1=105_000.0,
-                rr=2.1, spread_pct=0.3, data_age_sec=4.0,
-            ),
-        ),
-    )
+def _surface_doc(**over: Any) -> dict[str, Any]:
+    """유효한 surface_snapshot.v1 문서(생산자 섹션 형상 미러). override 로 섹션 교체."""
+    doc: dict[str, Any] = {
+        "schema_version": "surface_snapshot.v1",
+        "generated_at_utc": "2026-06-15T05:00:00+00:00",
+        "system": {
+            "loop_running": False, "loops": {
+                "order": {"present": False, "alive": False},
+                "observe": {"present": False, "alive": False},
+            },
+            "kill_switch_active": False, "kill_switch_reason": None,
+            "mode": "shadow", "env": "", "error": None,
+        },
+        "performance": {
+            "daily_realized_pnl_krw": 1234.0, "realized_pnl_date": "2026-06-15",
+            "peak_equity_krw": 500000.0, "open_position_count": 1,
+            "book_source": "shadow_book", "pnl_basis": "net", "blank_reason": None, "error": None,
+        },
+        "positions": {
+            "rows": [{
+                "trade_id": "counterfactual-x", "symbol": "005930", "entry_price": 70000.0,
+                "current_price": 71000.0, "r_now": None, "mfe_r": None, "mae_r": None,
+                "active_sl": 69000.0, "tp1_done": True, "position_state": "tp1_locked",
+                "next_action": "", "strategy_id": "S01_orb", "playbook": None,
+            }],
+            "book_source": "shadow_book", "blank_reason": None, "error": None,
+        },
+        "scenarios": {
+            "watching": [{
+                "scenario_id": "sc1", "symbol": "000660", "playbook": "value_pullback_buy",
+                "archetype": "pullback", "state": "watch", "style": "DAY",
+                "scan_strategy": "SCREENER_SWING_QUALITY", "entry_strategy": "SUPPORT_WAIT",
+                "entry1": 100.0, "entry2": 95.0, "stop": 90.0, "target": 120.0,
+                "zone_lo": 99.0, "zone_hi": 105.0, "scenario_gap_reason": "no_pullback_geometry",
+                "expires_at": None,
+            }],
+            "entered": [], "blank_reason": None, "error": None,
+        },
+        "watchlist": {
+            "rows": [{
+                "symbol": "005930", "registered_at": "2026-06-15", "registration_source": "manual",
+                "registration_reason": "owner note", "last_seen": "2026-06-15", "active": True,
+                "scan_strategy": None, "removed_at": None, "removal_reason": None,
+            }],
+            "blank_reason": None, "error": None,
+        },
+        "candidates": {
+            "latest_file": "KR_PREMARKET_20260615.json",
+            "created_at_utc": "2026-06-15T00:00:00+00:00", "count": 1,
+            "top": [{"rank": 1, "symbol": "005930", "context_score": 82.0}],
+            "trading_date": "2026-06-15", "scan_mode": "PREMARKET", "expires_at": None,
+            "age_minutes": 30.0, "freshness": "fresh", "top_score": 82.0,
+            "data_quality": {"status": "ok", "provider": "kis", "stale_symbol_count": 0},
+            "provenance": {"git_sha": "abc123", "generator": "scanner", "run_id": "r1"},
+            "blank_reason": None, "error": None,
+        },
+    }
+    doc.update(over)
+    return doc
 
 
-# --- offline fallback: no producer has written state -------------------------
-
+# --- offline fallback: no producer has exported the snapshot ------------------
 class TestOffline:
-    def test_status_offline_when_no_state_file(self, client):
+    def test_status_offline_when_no_snapshot(self, client):
         body = client.get("/api/status").json()
         assert body["loop_running"] is False
-        assert body["data_quality"] == "unknown"
+        assert body["data_status"] == "offline"
 
-    def test_positions_and_watchlist_empty_when_offline(self, client):
-        assert client.get("/api/positions").json() == []
-        assert client.get("/api/watchlist").json() == []
+    def test_sections_honest_blank_when_offline(self, client):
+        pos = client.get("/api/positions").json()
+        assert pos["rows"] == [] and pos["error"] is None and pos["blank_reason"]
+        wl = client.get("/api/watchlist").json()
+        assert wl["rows"] == [] and wl["error"] is None and wl["blank_reason"]
+        scen = client.get("/api/scenarios").json()
+        assert scen["watching"] == [] and scen["error"] is None
+        cand = client.get("/api/scan").json()
+        assert cand["count"] == 0 and cand["error"] is None and cand["blank_reason"]
 
     def test_index_renders_offline(self, client):
         r = client.get("/")
@@ -81,78 +124,107 @@ class TestOffline:
         assert "STOCKBOT V3" in r.text
 
     def test_stock_chart_offline_non_code(self, client):
-        # 비-코드 심볼은 pykrx fetch 미트리거(네트워크 0) → pending 빈 candles(offline-honest).
         r = client.get("/api/stock/chart?symbol=ABC")
         assert r.status_code == 200
         d = r.json()
         assert d["symbol"] == "ABC" and d["available"] is False and d["candles"] == []
 
 
-# --- populated snapshot ------------------------------------------------------
-
+# --- populated snapshot: renders even when the bot is OFF (통점 e) ------------
 class TestPopulated:
-    def test_status_reflects_snapshot(self, client, dirs):
-        state_dir, _ = dirs
-        write_json(state_dir / DASHBOARD_STATE_FILE, _full_state().to_dict())
+    def test_status_reflects_snapshot(self, client, snapshot_path):
+        write_json(snapshot_path, _surface_doc())
         body = client.get("/api/status").json()
-        assert body["loop_running"] is True
-        assert body["broker_connection"] == "connected"
-        assert body["daily_pnl_krw"] == 12_345.0
+        assert body["data_status"] == "live"
+        assert body["mode"] == "shadow"
+        assert body["kill_switch_active"] is False
 
-    def test_positions_and_watchlist_rows(self, client, dirs):
-        state_dir, _ = dirs
-        write_json(state_dir / DASHBOARD_STATE_FILE, _full_state().to_dict())
+    def test_positions_render_bot_off(self, client, snapshot_path):
+        # loop_running=False (봇 off) 여도 마지막 스냅샷 포지션이 렌더된다.
+        write_json(snapshot_path, _surface_doc())
         pos = client.get("/api/positions").json()
-        assert len(pos) == 1 and pos[0]["symbol"] == "005930" and pos[0]["r_now"] == 1.0
+        assert pos["book_source"] == "shadow_book"
+        assert len(pos["rows"]) == 1 and pos["rows"][0]["symbol"] == "005930"
+        assert pos["rows"][0]["current_price"] == 71000.0  # shadow last_seen surfaced
+
+    def test_watchlist_and_scenarios_render(self, client, snapshot_path):
+        write_json(snapshot_path, _surface_doc())
         wl = client.get("/api/watchlist").json()
-        assert wl[0]["state"] == "armed" and wl[0]["missing_confirmations"] == ["volume"]
+        assert wl["rows"][0]["symbol"] == "005930"
+        assert wl["rows"][0]["registration_source"] == "manual"
+        scen = client.get("/api/scenarios").json()
+        w = scen["watching"][0]
+        assert w["scan_strategy"] == "SCREENER_SWING_QUALITY"   # 2단 라벨 1차
+        assert w["entry_strategy"] == "SUPPORT_WAIT"            # 2단 라벨 2차
+        assert w["entry1"] == 100.0 and w["stop"] == 90.0       # 시나리오 좌표
+        assert w["scenario_gap_reason"] == "no_pullback_geometry"
+
+    def test_candidates_carry_scanner_status(self, client, snapshot_path):
+        write_json(snapshot_path, _surface_doc())
+        cand = client.get("/api/scan").json()
+        assert cand["count"] == 1 and cand["top"][0]["symbol"] == "005930"
+        assert cand["freshness"] == "fresh"
+        assert cand["provenance"]["git_sha"] == "abc123"
+
+    def test_surface_single_fetch(self, client, snapshot_path):
+        write_json(snapshot_path, _surface_doc())
+        snap = client.get("/api/surface").json()
+        assert snap["data_status"] == "live"
+        for key in ("system", "performance", "positions", "scenarios", "watchlist", "candidates"):
+            assert key in snap
 
 
-# --- corrupt snapshot must not crash the dashboard ---------------------------
+# --- honest-blank vs broken-blank (통점 e) ------------------------------------
+class TestBlankDistinction:
+    def test_honest_blank_section_has_reason_not_error(self, client, snapshot_path):
+        doc = _surface_doc(watchlist={"rows": [], "blank_reason": "등록 0건(정상).", "error": None})
+        write_json(snapshot_path, doc)
+        wl = client.get("/api/watchlist").json()
+        assert wl["rows"] == [] and wl["error"] is None and wl["blank_reason"] == "등록 0건(정상)."
 
+    def test_broken_blank_section_has_error(self, client, snapshot_path):
+        doc = _surface_doc(positions={"rows": [], "book_source": "shadow_book",
+                                      "blank_reason": None, "error": "shadow_book 손상: boom"})
+        write_json(snapshot_path, doc)
+        pos = client.get("/api/positions").json()
+        assert pos["error"] == "shadow_book 손상: boom" and pos["blank_reason"] is None
+
+
+# --- corrupt / wrong-schema snapshot must not crash the dashboard ------------
 class TestCorruptResilience:
-    def test_corrupt_json_falls_back_offline(self, client, dirs):
-        state_dir, _ = dirs
-        (state_dir / DASHBOARD_STATE_FILE).write_text("{ not json", encoding="utf-8")
+    def test_corrupt_json_is_broken_not_500(self, client, snapshot_path):
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        snapshot_path.write_text("{ not json", encoding="utf-8")
         body = client.get("/api/status").json()
-        assert body["loop_running"] is False  # offline, not a 500
+        assert body["data_status"] == "broken"
+        assert body["error"] is not None  # broken -> error, not fabricated
 
-    def test_wrong_schema_falls_back_offline(self, client, dirs):
-        state_dir, _ = dirs
-        write_json(state_dir / DASHBOARD_STATE_FILE, {"schema_version": "dashboard_state.v9"})
-        assert client.get("/api/status").json()["loop_running"] is False
+    def test_wrong_schema_is_broken(self, client, snapshot_path):
+        write_json(snapshot_path, {"schema_version": "surface_snapshot.v9"})
+        body = client.get("/api/status").json()
+        assert body["data_status"] == "broken"
 
 
 # --- alert derivation --------------------------------------------------------
-
 class TestAlerts:
-    def test_no_alerts_when_clean(self, client, dirs):
-        state_dir, _ = dirs
-        write_json(state_dir / DASHBOARD_STATE_FILE, _full_state().to_dict())
+    def test_no_alerts_when_clean(self, client, snapshot_path):
+        write_json(snapshot_path, _surface_doc())
         assert client.get("/api/alerts").json() == []
 
-    def test_kill_switch_alert(self, client, dirs):
-        state_dir, _ = dirs
-        st = _full_state()
-        killed = DashboardState(
-            schema_version=st.schema_version, generated_at_utc=st.generated_at_utc,
-            system=SystemStatus(
-                loop_running=True, kill_switch_active=True, kill_switch_reason="daily_loss_limit",
-                data_quality="stale", broker_connection="disconnected", daily_pnl_krw=-5.0,
-                updated_at_utc=None,
-            ),
-        )
-        write_json(state_dir / DASHBOARD_STATE_FILE, killed.to_dict())
-        codes = {a["code"] for a in client.get("/api/alerts").json()}
-        assert codes == {"KILL_SWITCH_ON", "DATA_STALE", "BROKER_DISCONNECTED"}
+    def test_kill_switch_alert(self, client, snapshot_path):
+        doc = _surface_doc()
+        doc["system"]["kill_switch_active"] = True
+        doc["system"]["kill_switch_reason"] = "daily_loss_limit"
+        write_json(snapshot_path, doc)
+        alerts = client.get("/api/alerts").json()
+        assert [a["code"] for a in alerts] == ["KILL_SWITCH_ON"]
+        assert alerts[0]["detail"] == "daily_loss_limit"
 
 
 # --- read-only guarantee -----------------------------------------------------
-
 class TestReadOnly:
-    @pytest.mark.parametrize("path", ["/api/status", "/api/positions", "/"])
+    @pytest.mark.parametrize("path", ["/api/status", "/api/positions", "/api/surface", "/"])
     def test_post_is_rejected(self, client, path):
-        # no write routes exist -> POST must yield 405 Method Not Allowed
         assert client.post(path).status_code == 405
 
     def test_index_has_no_trade_controls(self, client):
@@ -164,22 +236,23 @@ class TestReadOnly:
 class TestImprovement:
     """P1-4b: /api/improvement — improvement_loop promotion 기록(offline 기본, live 시 latest+history)."""
 
-    def test_offline_when_no_records(self, tmp_path):
-        # 명시 improvement_dir(tmp) → shared/ 미접촉. 기록 없음 = offline.
+    def _client(self, tmp_path, improvement_dir):
         state_dir, log_dir = tmp_path / "s", tmp_path / "l"
         state_dir.mkdir()
         log_dir.mkdir()
+        return TestClient(create_app(
+            state_dir, log_dir, improvement_dir=improvement_dir,
+            surface_snapshot_path=tmp_path / "observe" / _SNAPSHOT_NAME,
+        ))
+
+    def test_offline_when_no_records(self, tmp_path):
         improvement_dir = tmp_path / "improvement"
         improvement_dir.mkdir()
-        client = TestClient(create_app(state_dir, log_dir, improvement_dir=improvement_dir))
-        body = client.get("/api/improvement").json()
+        body = self._client(tmp_path, improvement_dir).get("/api/improvement").json()
         assert body["data_status"] == "offline"
         assert body["latest"] is None
 
     def test_live_record_surfaced(self, tmp_path):
-        state_dir, log_dir = tmp_path / "s", tmp_path / "l"
-        state_dir.mkdir()
-        log_dir.mkdir()
         improvement_dir = tmp_path / "improvement"
         improvement_dir.mkdir()
         rec = {
@@ -194,11 +267,11 @@ class TestImprovement:
             "selection_mode": "held_out", "f2_caveat_applies": False, "note": "evidence",
         }
         write_json(improvement_dir / "promotion_record_20260612T000000Z.json", rec)
-        client = TestClient(create_app(state_dir, log_dir, improvement_dir=improvement_dir))
-        body = client.get("/api/improvement").json()
+        body = self._client(tmp_path, improvement_dir).get("/api/improvement").json()
         assert body["data_status"] == "live"
         assert body["latest"]["label"] == "improve-2026-06-12"
-        assert body["latest"]["promoted"][0]["config_name"] == "tag:VCP_DETECTED"
 
-    def test_post_rejected(self, client):
-        assert client.post("/api/improvement").status_code == 405
+    def test_post_rejected(self, tmp_path):
+        improvement_dir = tmp_path / "improvement"
+        improvement_dir.mkdir()
+        assert self._client(tmp_path, improvement_dir).post("/api/improvement").status_code == 405

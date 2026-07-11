@@ -34,5 +34,5 @@
 | S3 | 전략 결정핵 통일 (2단 라벨·매트릭스 SSOT·regime canonical·Signal 계약·시나리오 보장·눌림목 신설+진입권한) | ✅ ([05_S3_strategy_core/result.md](05_S3_strategy_core/result.md)) |
 | S4 | 진입·집행 직결 (큐 경계 컷오버·E2 게이트·단일 러너·RunMode.LIVE — v3-safety+Grok 교차) | ✅ ([06_S4_execution/result.md](06_S4_execution/result.md)) |
 | S5 | 관리·학습 재설계 (plant 센서·fill SSOT·큐 원장·hard gate·벌크 이주) | ✅ ([07_S5_manage_learn/result.md](07_S5_manage_learn/result.md)) |
-| S6 | 운영표면 분리 (dashboard export 디커플·discord 무키·telegram sink·수동 워치 명령) | ◻ ← 다음 |
-| S7 | 구조 청산·재기준선·shadow 재가동 검증 | ◻ |
+| S6 | 운영표면 분리 (dashboard export 디커플·discord 무키·telegram sink·수동 워치 명령) | ✅ ([08_S6_surfaces/result.md](08_S6_surfaces/result.md)) |
+| S7 | 구조 청산·재기준선·shadow 재가동 검증 | ◻ ← 다음 |

@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 # 런타임 import(S04 manage 오버라이드가 레지스트리에서 ManageParams 를 구성·2026-07-05).
-# 순환 절단은 position_manager 쪽이 모듈-객체 참조(from engine.strategy import strategy_spec)로 담당 —
-# engine.position.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
+# 순환 절단은 position_manager 쪽이 모듈-객체 참조(from trade.strategy import strategy_spec)로 담당 —
+# trade.manage.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
 from trade.manage.models import ManageParams
 from trade.shared.contracts.candidate_schema import (
     PLAYBOOK_ORDER,

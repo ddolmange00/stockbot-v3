@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 _REPO = Path(__file__).resolve().parent.parent
 # 스크립트 경로 실행(`python scripts/run_eod_verdict.py`)은 repo root가 sys.path에 없어
-# v3_discord import가 실패 → repo root를 선삽입(launchd가 -m 아닌 파일 경로로 호출).
+# trade 패키지 import가 실패 → repo root를 선삽입(launchd가 -m 아닌 파일 경로로 호출).
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 

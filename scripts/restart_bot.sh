@@ -40,13 +40,13 @@ LOG_DIR="$ROOT/logs"
 # 상주 데몬 정의: "name|module|env-file|extra args". 매매 모드는 이제 env TRADE_MODE 가 결정한다
 # (구 MODE=shadow|paper 프로세스 스위치 폐기 — shadow|live 한 러너 내부 게이트).
 DAEMONS=(
-  "discord_bot|v3_discord.main|$DISCORD_ENV|--log-json"
+  "discord_bot|surface.discord.main|$DISCORD_ENV|--log-json"
   "trade_runner|trade.infra.runner|$TRADE_ENV|"
 )
 
 # status / sweep 가 참조하는 고정 전체 집합.
 ALL_NAMES="discord_bot trade_runner"
-ALL_MODULES="v3_discord.main trade.infra.runner"
+ALL_MODULES="surface.discord.main trade.infra.runner"
 
 # ── 헬퍼 ─────────────────────────────────────────────────────────────────────
 _field()  { echo "$1" | cut -d'|' -f"$2"; }
@@ -54,7 +54,7 @@ pidfile() { echo "$RUN_DIR/$1.pid"; }
 
 _module_for_name() {  # daemon name → ps command 식별 토큰(미상이면 빈 문자열)
   case "$1" in
-    discord_bot)   echo "v3_discord.main" ;;
+    discord_bot)   echo "surface.discord.main" ;;
     trade_runner)  echo "trade.infra.runner" ;;
     *)             echo "" ;;
   esac
@@ -200,13 +200,13 @@ run_scan() {  # on-demand 수동 스캔 — one-shot(foreground). 스케줄 스�
   case "$mode" in
     premarket|PREMARKET)
       echo "🔍 장전 스캔 (PREMARKET) — 후보 생성…"
-      "$PY" -m v3_discord.scan_runner --env-file "$DISCORD_ENV" --scan-mode PREMARKET --log-json ;;
+      "$PY" -m trade.infra.scan_runner --env-file "$DISCORD_ENV" --scan-mode PREMARKET --log-json ;;
     intraday|intraday_hot)
       echo "🔍 장중 스캔 (intraday_hot)…"
-      "$PY" -m v3_discord.scan_runner --env-file "$DISCORD_ENV" --profile intraday_hot --log-json ;;
+      "$PY" -m trade.infra.scan_runner --env-file "$DISCORD_ENV" --profile intraday_hot --log-json ;;
     measurement|eod|EOD)
       echo "🔍 EOD 측정 스캔…"
-      "$PY" -m v3_discord.scan_runner --env-file "$DISCORD_ENV" --measurement ;;
+      "$PY" -m trade.infra.scan_runner --env-file "$DISCORD_ENV" --measurement ;;
     *)
       echo "❌ 알 수 없는 스캔 모드: $mode  (premarket | intraday | measurement)"
       exit 2 ;;

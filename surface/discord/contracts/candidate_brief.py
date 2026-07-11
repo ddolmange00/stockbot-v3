@@ -16,7 +16,7 @@ None whenever ollama is unavailable (fail-soft), so a brief is always complete w
 Each is a plain string, ALWAYS present (deterministic). Empty facts yield an honest "정보 없음"
 rather than a fabricated claim (원칙 A).
 
-SEAM: engine/shared/contracts/ (PHASES.md:207 권고). v3_discord (scanner) WRITES it, the Discord bot
+SEAM: surface/discord/contracts/ (S6-B2 이주). 스캐너가 candidate 를 WRITE 하고, Discord 표면
 and dashboard READ it — neither the trader's order path nor candidate.v1's trade boundary is
 touched. Persisted via atomic_json like candidate.v1; older files parse forward (optional fields).
 """

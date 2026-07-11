@@ -130,10 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     # 텔레그램 설정 시 발송(기존 BackgroundNotifier 경로 재사용), 미설정이면 stdout(항상 출력).
     print(text)
     if args.env_file:
-        # import 는 여기서(env 미지정 경로는 out_telegram 불요·stdout only path 를 가볍게 유지)
+        # import 는 여기서(env 미지정 경로는 telegram surface 불요·stdout only path 를 가볍게 유지)
+        from surface.telegram.notifier import BackgroundNotifier, TelegramNotifier
         from trade.shared.utils.env_loader import load_env
-
-        from out_telegram.alerts import BackgroundNotifier, TelegramNotifier
 
         settings = load_env(args.env_file)
         notifier = BackgroundNotifier(TelegramNotifier.from_settings(settings, timeout=4.0))

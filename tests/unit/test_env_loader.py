@@ -6,6 +6,7 @@ from trade.shared.utils.env_loader import (
     BootGuardError,
     DiscordEnvGuard,
     EnvLoadError,
+    SurfaceEnvGuard,
     TraderEnvGuard,
     load_env,
 )
@@ -287,6 +288,81 @@ class TestDiscordEnvGuard:
         ])
         s = load_env(p)
         DiscordEnvGuard.check(s)  # should not raise
+
+
+# ---------------------------------------------------------------------------
+# SurfaceEnvGuard (keyless operational surface — stricter than DiscordEnvGuard)
+# ---------------------------------------------------------------------------
+
+class TestSurfaceEnvGuard:
+    def test_clean_keyless_env_passes(self, tmp_path):
+        # The intended surface shape: a bot/telegram token + display config, NO KIS env at all.
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            "TELEGRAM_BOT_TOKEN=ttok",
+            "DATA_OBSERVE_DIR=data/observe",
+        ])
+        s = load_env(p)
+        SurfaceEnvGuard.check(s)  # should not raise
+
+    def test_analysis_keys_allowed(self, tmp_path):
+        # Non-KIS analysis keys are not the surface's concern; only KIS_* is forbidden.
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            "DART_API_KEY=dart",
+            "NAVER_CLIENT_ID=nid",
+        ])
+        s = load_env(p)
+        SurfaceEnvGuard.check(s)  # should not raise
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "KIS_APP_KEY",
+            "KIS_APP_SECRET",
+            "KIS_ACCOUNT_NO",
+            "KIS_QUOTE_APP_KEY",
+            "KIS_QUOTE_APP_SECRET",
+            "KIS_ENV",
+            "KIS_BASE_URL",
+        ],
+    )
+    def test_any_kis_key_rejected(self, tmp_path, key):
+        # Unlike DiscordEnvGuard (which permitted a read-only quote key), the keyless surface rejects
+        # the WHOLE KIS namespace — it has no scan/quote capability, so any KIS_* is a misconfig.
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            f"{key}=whatever",
+        ])
+        s = load_env(p)
+        with pytest.raises(BootGuardError, match="KEYLESS"):
+            SurfaceEnvGuard.check(s)
+
+    def test_reject_message_lists_offending_key(self, tmp_path):
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            "KIS_QUOTE_APP_KEY=q",
+        ])
+        s = load_env(p)
+        with pytest.raises(BootGuardError, match="KIS_QUOTE_APP_KEY"):
+            SurfaceEnvGuard.check(s)
+
+    def test_enable_trading_true_rejected(self, tmp_path):
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            "ENABLE_TRADING=true",
+        ])
+        s = load_env(p)
+        with pytest.raises(BootGuardError, match="ENABLE_TRADING"):
+            SurfaceEnvGuard.check(s)
+
+    def test_enable_trading_false_passes(self, tmp_path):
+        p = _write_env(tmp_path, [
+            "DISCORD_TOKEN=tok",
+            "ENABLE_TRADING=false",
+        ])
+        s = load_env(p)
+        SurfaceEnvGuard.check(s)  # should not raise
 
 
 # ---------------------------------------------------------------------------

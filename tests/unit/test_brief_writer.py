@@ -3,19 +3,18 @@ from __future__ import annotations
 
 import ollama
 import pytest
+from surface.discord.brief_writer import (
+    build_brief_file,
+    build_candidate_brief,
+    render_brief_facts,
+)
+from surface.discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     DataQuality,
     EngineFamilyScores,
     KeyLevels,
 )
-
-from out_discord.brief_writer import (
-    build_brief_file,
-    build_candidate_brief,
-    render_brief_facts,
-)
-from out_discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 
 _NOW = "2026-06-15T00:00:00+00:00"
 

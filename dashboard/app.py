@@ -4,9 +4,12 @@ There are NO mutating endpoints. Every route is GET; there is no buy/sell/cancel
 no form, no POST handler -- a POST to any path returns 405 by construction (read-only is
 enforced by the absence of write routes, verified in tests).
 
-Data flow: DashboardReader reads shared/state/dashboard.json (loop snapshot) + shared/logs/
-*.jsonl (event streams). When the loop is not running the snapshot is absent and the API
-serves an honest offline state rather than fabricated numbers.
+Data flow (S6-B1): SurfaceReader reads ONE surface snapshot (surface_snapshot.v1, produced by
+trade.infra.surface_export) directly — the loop dashboard.json dependency and the candidate glob
+were retired. When the bot is OFF the last exported snapshot still renders (통점 e); when nothing
+has been exported the API serves an honest offline state (blank_reason), and a corrupt/wrong-schema
+snapshot is surfaced as broken (error) rather than fabricated numbers. Measurement panels keep their
+own sources (ShadowReader / ShadowPerfReader / ImprovementReader / ObservationReader / CryptoReader).
 
 Design note (deviation from the PHASES.md sketch, justified): the sketch lists six route
 modules under dashboard/routes/. Because this is a pure consumer each handler is a single
@@ -25,11 +28,10 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from dashboard.crypto_reader import CryptoReader
 from dashboard.improvement_reader import ImprovementReader
 from dashboard.observation_reader import ObservationReader
-from dashboard.scan_reader import ScanReader
 from dashboard.shadow_perf_reader import ShadowPerfReader
 from dashboard.shadow_reader import ShadowReader
-from dashboard.state_reader import DashboardReader
 from dashboard.stock_chart_reader import StockChartReader
+from dashboard.surface_reader import SurfaceReader
 from dashboard.ticker_names import TickerNameResolver
 
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
@@ -37,33 +39,32 @@ DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that cl
 DEFAULT_CRYPTO_STATE = "/Users/ljm/CRYPTO_PROJECT/data/crypto_dashboard.json"
 # reject_tracker verdict runner writes forward-measurement reports here (gitignored); env overrides.
 DEFAULT_VERDICT_DIR = "shared/verdict_reports"
-# v3_discord scanner writes candidate files here (the live "주식봇" output); env overrides.
+# v3_discord scanner writes candidate files here — kept ONLY as the ticker-name cache anchor now (the
+# scan candidate glob was retired: candidates come from the surface snapshot's candidates section). env overrides.
 DEFAULT_CANDIDATES_DIR = "shared/candidates"
 # improvement_loop writes promotion records here (calibration evidence); env overrides.
 DEFAULT_IMPROVEMENT_DIR = "shared/improvement"
+# S6-B1: the trade runner's ONE surface export (surface_snapshot.v1). The dashboard reads THIS file
+# directly (no loop dashboard.json, no candidate glob) so panels render even when the bot is OFF.
+DEFAULT_SURFACE_SNAPSHOT = "data/observe/surface_snapshot.json"
 _TEMPLATE = Path(__file__).parent / "templates" / "index.html"
 
 
-def derive_alerts(system) -> list[dict[str, str]]:
-    """Risk alerts derivable from the current SystemStatus alone.
+def derive_alerts(system: dict) -> list[dict[str, str]]:
+    """Risk alerts derivable from the surface snapshot's ``system`` section alone.
 
-    KILL_SWITCH_ON / DATA_STALE / BROKER_DISCONNECTED come straight from system fields.
-    DAILY_LOSS_LIMIT_NEAR is intentionally NOT derived here: 'near' needs the risk budget
-    threshold, which lives in the loop's RiskParams, not in display state. The loop must
-    surface that as its own flag (Phase 5) -- inventing a threshold in the dashboard would
-    be a fabricated signal.
+    Only KILL_SWITCH_ON is derivable here — the surface snapshot carries kill-switch + heartbeat
+    liveness (not the loop's data_quality/broker fields), so we do NOT fabricate DATA_STALE /
+    BROKER_DISCONNECTED that the surface has no source for (원칙 A). A dead loop is surfaced by the
+    system panel's heartbeat, not as a fabricated alert.
     """
     alerts: list[dict[str, str]] = []
-    if system.kill_switch_active:
+    if isinstance(system, dict) and system.get("kill_switch_active"):
         alerts.append({
             "code": "KILL_SWITCH_ON",
             "severity": "critical",
-            "detail": system.kill_switch_reason or "",
+            "detail": str(system.get("kill_switch_reason") or ""),
         })
-    if system.data_quality in ("stale", "corrupt"):
-        alerts.append({"code": "DATA_STALE", "severity": "warning", "detail": system.data_quality})
-    if system.broker_connection == "disconnected":
-        alerts.append({"code": "BROKER_DISCONNECTED", "severity": "critical", "detail": ""})
     return alerts
 
 
@@ -74,14 +75,13 @@ def create_app(
     verdict_dir: str | Path = DEFAULT_VERDICT_DIR,
     candidates_dir: str | Path = DEFAULT_CANDIDATES_DIR,
     improvement_dir: str | Path = DEFAULT_IMPROVEMENT_DIR,
+    surface_snapshot_path: str | Path = DEFAULT_SURFACE_SNAPSHOT,
 ) -> FastAPI:
-    reader = DashboardReader(state_dir, log_dir)
     crypto = CryptoReader(crypto_state_path)
-    # Shadow reader shares the SAME log_dir as DashboardReader (one source of truth for paper
-    # fills) and reads verdict-runner reports for the over-filter / tag-lift measurement.
+    # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
     shadow = ShadowReader(log_dir, verdict_dir)
-    # 코드→한글명 resolver(pykrx 무인증·백그라운드 캐시·시크릿 0). scan/shadow_perf 가 공유(단일 캐시·
-    # 단일 백그라운드 fetcher) — 오픈 포지션·청산 피드·진입근거가 6자리 코드 대신 한글명으로 표시된다.
+    # 코드→한글명 resolver(pykrx 무인증·백그라운드 캐시·시크릿 0). surface/shadow_perf 가 공유(단일 캐시·
+    # 단일 백그라운드 fetcher) — 오픈 포지션·후보·시나리오·청산 피드가 6자리 코드 대신 한글명으로 표시된다.
     name_cache = Path(candidates_dir).parent / "dashboard_cache" / "ticker_names.json"
     name_resolver = TickerNameResolver(name_cache)
     # S1 (dashboard_redesign): Gen2 실매매(반사실) 성과 — shadow가 counterfactual 파티션에 쓴 trade_events
@@ -90,9 +90,9 @@ def create_app(
     # S6b (dashboard_redesign): 진입 위치 차트용 일봉 OHLCV — pykrx(무인증 공개 소스·시크릿 0·ticker_names 동형).
     # 대시보드는 비밀값을 읽지 않으므로 KIS 앱키 대신 pykrx 일봉을 캔들 소스로 쓴다. 백그라운드 캐시·offline-honest.
     stock_chart = StockChartReader()
-    # Scan reader surfaces the LIVE scanner output (candidate files) — the actual "주식봇" state,
-    # distinct from the (dormant) Phase-5 trading loop that DashboardReader reads.
-    scan = ScanReader(candidates_dir, name_resolver=name_resolver)
+    # S6-B1(통점 e): 운영표면 단일 스냅샷 직독 — 시스템/포지션/성과/워치리스트/시나리오/후보를 트레이드 러너의
+    # surface_snapshot.json 에서 읽는다(구 loop dashboard.json·candidate glob 대체). 봇 off 에도 마지막 스냅샷 렌더.
+    surface = SurfaceReader(surface_snapshot_path, name_resolver=name_resolver)
     # DASH-4b: the accumulated daily observation history (왜 그날 못 샀나) under the same state_dir.
     observation = ObservationReader(state_dir)
     # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
@@ -113,29 +113,42 @@ def create_app(
     def index() -> HTMLResponse:
         return HTMLResponse(_TEMPLATE.read_text(encoding="utf-8"))
 
+    @app.get("/api/surface")
+    def surface_state() -> JSONResponse:
+        """운영표면 단일 스냅샷 전체(시스템/성과/포지션/시나리오/워치리스트/후보). 봇 off=마지막 스냅샷."""
+        return JSONResponse(surface.state())
+
     @app.get("/api/status")
     def status() -> JSONResponse:
-        st = reader.state()
-        out = st.system.to_dict()
-        out["watchlist_note"] = st.watchlist_note  # 빈 watchlist 사유(장중 아님/장중 0건 등)
+        """시스템 패널 — surface 스냅샷 system 섹션(heartbeat·kill·mode). data_status 로 offline/broken 구분."""
+        snap = surface.state()
+        out = dict(snap.get("system", {}))
+        out["data_status"] = snap.get("data_status")
         return JSONResponse(out)
 
     @app.get("/api/watchlist")
     def watchlist() -> JSONResponse:
-        return JSONResponse([w.to_dict() for w in reader.state().watchlist])
+        """워치리스트 패널 — surface 스냅샷 watchlist 섹션(등록 큐레이션 SSOT)."""
+        return JSONResponse(surface.section("watchlist"))
 
     @app.get("/api/positions")
     def positions() -> JSONResponse:
-        return JSONResponse([p.to_dict() for p in reader.state().positions])
+        """관리 중 포지션 패널 — surface 스냅샷 positions 섹션(shadow=shadow_book·live=runtime_state)."""
+        return JSONResponse(surface.section("positions"))
+
+    @app.get("/api/scenarios")
+    def scenarios() -> JSONResponse:
+        """진입 前/後 시나리오 패널 — 2단 라벨(scan_strategy·entry_strategy)·좌표·gap_reason(owner 표시 계약)."""
+        return JSONResponse(surface.section("scenarios"))
 
     @app.get("/api/alerts")
     def alerts() -> JSONResponse:
-        return JSONResponse(derive_alerts(reader.state().system))
+        return JSONResponse(derive_alerts(surface.state().get("system", {})))
 
     @app.get("/api/scan")
     def scan_state() -> JSONResponse:
-        """주식봇(스캐너) 라이브 상태 + 오늘의 랭킹 후보(read-only candidate 파일 집계)."""
-        return JSONResponse(scan.state())
+        """후보 패널 — surface 스냅샷 candidates 섹션(스캐너 status/provenance + 상위 후보 요약)."""
+        return JSONResponse(surface.section("candidates"))
 
     @app.get("/api/shadow")
     def shadow_state() -> JSONResponse:
@@ -202,8 +215,13 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     verdict_dir = settings.get("DASHBOARD_VERDICT_DIR", DEFAULT_VERDICT_DIR) or DEFAULT_VERDICT_DIR
     candidates_dir = settings.get("DASHBOARD_CANDIDATES_DIR", DEFAULT_CANDIDATES_DIR) or DEFAULT_CANDIDATES_DIR
     improvement_dir = settings.get("DASHBOARD_IMPROVEMENT_DIR", DEFAULT_IMPROVEMENT_DIR) or DEFAULT_IMPROVEMENT_DIR
+    surface_snapshot = (
+        settings.get("DASHBOARD_SURFACE_SNAPSHOT", DEFAULT_SURFACE_SNAPSHOT) or DEFAULT_SURFACE_SNAPSHOT
+    )
     port = settings.get_int("DASHBOARD_PORT", DEFAULT_PORT)
-    app = create_app(state_dir, log_dir, crypto_state, verdict_dir, candidates_dir, improvement_dir)
+    app = create_app(
+        state_dir, log_dir, crypto_state, verdict_dir, candidates_dir, improvement_dir, surface_snapshot
+    )
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 

@@ -17,12 +17,16 @@ __all__ = [
     "DATA_OBSERVE_DIR",
     "DATA_ROOT",
     "DATA_STATE_DIR",
+    "SCAN_REQUESTS_DIRNAME",
     "SCENARIO_QUEUE_FILENAME",
     "SURFACE_SNAPSHOT_FILENAME",
+    "WATCHLIST_REQUESTS_DIRNAME",
     "WATCHLIST_STATE_FILENAME",
+    "scan_requests_dir",
     "scenario_queue_path",
     "surface_snapshot_path",
     "watchlist_path",
+    "watchlist_requests_dir",
 ]
 
 # data/ 4계층 crash-only 루트 (MASTER §4 D5). 상대경로 기본값 — 절대화는 호출자 cwd/설정 소관.
@@ -44,6 +48,12 @@ SCENARIO_QUEUE_FILENAME = "scenario_queue.json"
 # crypto_dashboard_state 패턴 = 코어가 주기 스냅샷 1개 export → 웹앱은 그 파일만 read).
 SURFACE_SNAPSHOT_FILENAME = "surface_snapshot.json"
 
+# S6-B2 표면→코어 요청 마커 디렉토리(파일 경계). keyless 운영표면(discord)은 KIS 키가 없어 스캔/워치
+# 큐레이션을 직접 실행할 수 없다 → 요청을 이 디렉토리에 JSON 마커로 write 하고, 트레이드 러너가
+# fail-soft 로 drain 해 집행한다("러너/스캔 실행은 trade 소관"). data/state/ 아래(러너 소유 내부 상태).
+WATCHLIST_REQUESTS_DIRNAME = "watchlist_requests"
+SCAN_REQUESTS_DIRNAME = "scan_requests"
+
 
 def scenario_queue_path(state_dir: str | Path | None = None) -> Path:
     """시나리오 큐 영속 파일 경로.
@@ -63,6 +73,18 @@ def watchlist_path(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / WATCHLIST_STATE_FILENAME
+
+
+def watchlist_requests_dir(state_dir: str | Path | None = None) -> Path:
+    """수동 워치리스트 등록/제거 요청 마커 디렉토리(표면 write → 러너 consume). state_dir 미지정 시 기본."""
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / WATCHLIST_REQUESTS_DIRNAME
+
+
+def scan_requests_dir(state_dir: str | Path | None = None) -> Path:
+    """on-demand 라이브 스캔 요청 마커 디렉토리(표면 write → 러너 consume). state_dir 미지정 시 기본."""
+    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    return root / SCAN_REQUESTS_DIRNAME
 
 
 def surface_snapshot_path(observe_dir: str | Path | None = None) -> Path:

@@ -6,7 +6,7 @@ dashboard / logs. Display-only — a brief carries no order intent, and these fo
 """
 from __future__ import annotations
 
-from engine.shared.contracts.candidate_brief import CandidateBrief
+from surface.discord.contracts.candidate_brief import CandidateBrief
 
 __all__ = ["format_brief_embed", "format_brief_text"]
 

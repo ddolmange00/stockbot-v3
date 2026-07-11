@@ -23,7 +23,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from out_telegram.alerts import TelegramNotifier
+from surface.telegram.notifier import TelegramNotifier
+
 from trade.infra.runtime.heartbeat import (
     HEARTBEAT_LOOPS,
     RUNNING,

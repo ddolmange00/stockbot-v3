@@ -32,7 +32,7 @@ read-only — 주문/리스크/정책 변경 0. export 전용.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -59,11 +59,20 @@ log = get_logger(__name__)
 
 SURFACE_SNAPSHOT_SCHEMA = "surface_snapshot.v1"
 
+# 반사실(shadow) book 영속 파일명. SSOT = trade.infra.runtime.shadow_lifecycle._BOOK_FILENAME
+# (사설 상수라 import 하지 않고 로컬 사본 유지 — drift 는 test_surface_export.py 의 가드가 강제).
+SHADOW_BOOK_FILENAME = "shadow_book.json"
+
 # heartbeat liveness 임계(초): 이보다 오래된 heartbeat = loop 사망 추정. 러너 export 주기(기본 10s)의
 # 몇 배 여유 — 잠깐의 tick 지연을 사망으로 오판하지 않게(관측 전용·trade-inert).
 _HEARTBEAT_ALIVE_MAX_AGE_SEC = 90.0
 # 후보 요약에 실을 상위 종목 수(표면 상단 미리보기 — 전체 랭킹은 candidate 파일 직독 소관).
 _CANDIDATE_TOP_N = 20
+
+# 스캐너 신선도 임계(분) — 스캐너(v3_discord)는 이 스냅샷에 heartbeat 를 싣지 않으므로 candidate 파일의
+# created_at age 로 "가동/정지"를 단언하지 않고 색 힌트만 낸다(관측 가능한 사실만). scan_reader 에서 승계.
+_SCAN_FRESH_MAX_MIN = 26 * 60   # fresh = 당일~익일 세션 범위
+_SCAN_RECENT_MAX_MIN = 90 * 60  # recent = 주말 갭(금→월 ~72h) 허용, 그 이상 = stale
 
 # TP1 이 이미 실행된 것으로 볼 수 있는 durable 포지션 상태(RUNNER 는 TP2 후). display-only 파생.
 _TP1_DONE_STATES = frozenset({PositionState.TP1_LOCKED, PositionState.RUNNER})
@@ -81,6 +90,49 @@ def _resolve_run_mode(settings: Any, trade_mode: str) -> RunMode:
         env = (settings.get("KIS_ENV", "") or "").strip().lower()
         return RunMode.LIVE if env == "prod" else RunMode.PAPER
     return RunMode.COUNTERFACTUAL
+
+
+# ── 공통 sanitizer / 스캐너 신선도 헬퍼(scan_reader 에서 승계 — candidate glob 리더 은퇴) ────────
+
+
+def _finite(v: Any) -> float | None:
+    """유한 float 이면 그 값, 아니면 None(NaN/inf/비수치 → 스냅샷에 새어 JSON 을 깨지 않게)."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
+
+
+def _parse_iso(ts: Any) -> datetime | None:
+    if not isinstance(ts, str) or not ts:
+        return None
+    raw = ts.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def _age_minutes(created_iso: Any, now: datetime) -> float | None:
+    dt = _parse_iso(created_iso)
+    if dt is None:
+        return None
+    return round((now - dt).total_seconds() / 60.0, 1)
+
+
+def scan_freshness(age_minutes: float | None) -> str:
+    """스캐너 age(분) → fresh/recent/stale/unknown 색 힌트(하드 '정지' 단언 회피)."""
+    if age_minutes is None:
+        return "unknown"
+    if age_minutes <= _SCAN_FRESH_MAX_MIN:
+        return "fresh"
+    if age_minutes <= _SCAN_RECENT_MAX_MIN:
+        return "recent"
+    return "stale"
 
 
 # ── 순수 섹션 빌더(로드된 데이터 → contract 조각·단위테스트 가능) ─────────────────────────
@@ -111,6 +163,7 @@ def build_positions_section(positions: list[Position]) -> dict[str, Any]:
     rows = [_position_view_dict(p) for p in positions]
     return {
         "rows": rows,
+        "book_source": "runtime_state",  # live(order_loop) durable book — shadow 는 shadow_book 소스
         "blank_reason": None if rows else "관리 중 포지션 0건(정상 — 진입 전/청산 완료).",
         "error": None,
     }
@@ -129,8 +182,97 @@ def build_performance_section(
         "realized_pnl_date": realized_pnl_date or None,
         "peak_equity_krw": peak_equity_krw if peak_equity_krw > 0.0 else None,
         "open_position_count": open_position_count,
+        # 소스·손익기준 명시(원칙 J — book_source 로 gross/net 을 구분해 라벨 오도 차단): live 경로의
+        # runtime_state 는 gross realized(비용 미차감). shadow 경로(build_shadow_performance_section)는 net.
+        "book_source": "runtime_state",
+        "pnl_basis": "gross",
         "blank_reason": (
             None if realized_pnl_date else "당일 realized P&L 미기록(cold — 첫 청산 전)."
+        ),
+        "error": None,
+    }
+
+
+# ── 반사실(shadow) book 소스 — observe loop 이 counterfactual 파티션에 쓴 shadow_book.json 직독 ─────
+# lead 판정: shadow 모드의 관리 중 포지션/성과는 RuntimeStateStore(runtime_state.json — order_loop 소유)가
+# 아니라 ShadowBook(shadow_book.json — observe loop 소유)에 산다. 여기서 그 영속 파일을 방어적으로 투영한다
+# (계약 = shadow_lifecycle._persist 의 payload). ShadowBook 클래스를 import 하지 않는다(무거운 관리 그래프를
+# 끌어오지 않고 화이트리스트 필드만 읽는다 — build_candidates_section 과 동형의 opaque-dict 투영).
+
+
+def _shadow_position_view(rec: Any) -> dict[str, Any] | None:
+    """shadow_book.json 의 한 position 레코드 → PositionView dict. 파손 레코드 = None(skip).
+
+    last_seen_price 는 ShadowBook 이 매 priced 틱 갱신하는 **실관측가** 이므로 current_price 로 노출한다
+    (runtime_state 경로와 달리 반사실 book 은 마크가 있어 honest — 날조 아님)."""
+    if not isinstance(rec, dict):
+        return None
+    pos = rec.get("position")
+    if not isinstance(pos, dict):
+        return None
+    symbol = str(pos.get("symbol") or "")
+    if not symbol:
+        return None
+    try:
+        state = PositionState(str(pos.get("state")))
+    except ValueError:
+        return None
+    entry = _finite(pos.get("entry_price"))
+    if entry is None:
+        return None
+    return PositionView(
+        trade_id=str(rec.get("trade_id") or pos.get("run_id") or ""),
+        symbol=symbol,
+        entry_price=entry,
+        current_price=_finite(rec.get("last_seen_price")),  # 반사실 book 의 마지막 관측가(honest)
+        r_now=None,
+        mfe_r=None,
+        mae_r=None,
+        active_sl=_finite(pos.get("current_stop")),
+        tp1_done=state in _TP1_DONE_STATES,
+        position_state=state.value,
+        next_action="",
+        strategy_id=(str(pos.get("strategy_id")) if pos.get("strategy_id") is not None else None),
+        playbook=None,
+    ).to_dict()
+
+
+def build_shadow_positions_section(book: dict[str, Any]) -> dict[str, Any]:
+    """반사실 book 의 진행 중 포지션 섹션(미체결 resting limit/사다리는 제외 — 아직 '보유' 아님)."""
+    raw = book.get("positions")
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw, dict):
+        for rec in raw.values():
+            view = _shadow_position_view(rec)
+            if view is not None:
+                rows.append(view)
+    return {
+        "rows": rows,
+        "book_source": "shadow_book",
+        "blank_reason": None if rows else "반사실(shadow) 보유 0건(정상 — 진입 전/청산 완료).",
+        "error": None,
+    }
+
+
+def build_shadow_performance_section(book: dict[str, Any], open_position_count: int) -> dict[str, Any]:
+    """반사실 book 의 equity 블록(net realized P&L·peak equity) 성과 섹션.
+
+    ShadowBook 은 KR 비용모델을 적용하므로 realized 는 **net**(runtime_state 의 gross 와 대비 — pnl_basis 로
+    구분). ``realized_today_date`` 부재 = cold(첫 청산 전)."""
+    eq = book.get("equity") if isinstance(book.get("equity"), dict) else {}
+    realized_today = _finite(eq.get("realized_net_today_krw"))
+    date_raw = eq.get("realized_today_date")
+    realized_date = date_raw if isinstance(date_raw, str) and date_raw else None
+    peak = _finite(eq.get("peak_equity_krw"))
+    return {
+        "daily_realized_pnl_krw": realized_today,
+        "realized_pnl_date": realized_date,
+        "peak_equity_krw": peak if (peak is not None and peak > 0.0) else None,
+        "open_position_count": open_position_count,
+        "book_source": "shadow_book",
+        "pnl_basis": "net",  # 비용 차감 후(gross 아님 — runtime_state 경로와 구분)
+        "blank_reason": (
+            None if realized_date else "당일 반사실 realized P&L 미기록(cold — 첫 청산 전)."
         ),
         "error": None,
     }
@@ -186,23 +328,59 @@ def build_watchlist_section(records: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_candidates_section(doc: dict[str, Any] | None, source_file: str | None) -> dict[str, Any]:
-    """최신 candidate export(candidate.v1) 요약 섹션. 화이트리스트 필드만 투영(비밀값 구조적 배제)."""
+def _broken_candidates_section(error: str, *, latest_file: str | None = None) -> dict[str, Any]:
+    """candidate 소스 손상 시의 candidates 섹션(status 필드는 None·error 로 사문 유실 방지)."""
+    return {
+        "latest_file": latest_file,
+        "created_at_utc": None,
+        "count": 0,
+        "top": [],
+        "trading_date": None,
+        "scan_mode": None,
+        "expires_at": None,
+        "age_minutes": None,
+        "freshness": "unknown",
+        "top_score": None,
+        "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
+        "provenance": {"git_sha": None, "generator": None, "run_id": None},
+        "blank_reason": None,
+        "error": error[:300],
+    }
+
+
+def build_candidates_section(
+    doc: dict[str, Any] | None, source_file: str | None, *, now: datetime
+) -> dict[str, Any]:
+    """최신 candidate export(candidate.v1) 요약 + 스캐너 status/provenance 섹션. 화이트리스트 필드만
+    투영(비밀값 구조적 배제). 스캐너(v3_discord)는 heartbeat 를 안 실으므로 created_at age 로 freshness 색
+    힌트만 낸다(가동/정지 단언 금지 — scan_reader 승계)."""
     if doc is None:
         return {
             "latest_file": None,
             "created_at_utc": None,
             "count": 0,
             "top": [],
+            "trading_date": None,
+            "scan_mode": None,
+            "expires_at": None,
+            "age_minutes": None,
+            "freshness": "unknown",
+            "top_score": None,
+            "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
+            "provenance": {"git_sha": None, "generator": None, "run_id": None},
             "blank_reason": "최신 스캔 후보 파일 없음(정상 — 스캔 전/장전).",
             "error": None,
         }
     raw = doc.get("candidates")
     cands = raw if isinstance(raw, list) else []
     top: list[dict[str, Any]] = []
+    scores: list[float] = []
     for c in cands[:_CANDIDATE_TOP_N]:
         if not isinstance(c, dict):
             continue
+        cs = _finite(c.get("context_score"))
+        if cs is not None:
+            scores.append(cs)
         top.append(
             {
                 "rank": c.get("rank"),
@@ -210,11 +388,31 @@ def build_candidates_section(doc: dict[str, Any] | None, source_file: str | None
                 "context_score": c.get("context_score"),
             }
         )
+    dq = doc.get("data_quality") if isinstance(doc.get("data_quality"), dict) else {}
+    prov = doc.get("provenance") if isinstance(doc.get("provenance"), dict) else {}
+    stale = dq.get("stale_symbols")
+    age = _age_minutes(doc.get("created_at_utc"), now)
     return {
         "latest_file": source_file,
         "created_at_utc": doc.get("created_at_utc"),
         "count": len(cands),
         "top": top,
+        "trading_date": doc.get("trading_date"),
+        "scan_mode": doc.get("scan_mode"),
+        "expires_at": doc.get("expires_at"),
+        "age_minutes": age,
+        "freshness": scan_freshness(age),
+        "top_score": round(max(scores), 2) if scores else None,
+        "data_quality": {
+            "status": dq.get("status"),
+            "provider": dq.get("provider"),
+            "stale_symbol_count": len(stale) if isinstance(stale, list) else 0,
+        },
+        "provenance": {
+            "git_sha": prov.get("git_sha"),
+            "generator": prov.get("generator"),
+            "run_id": prov.get("run_id"),
+        },
         "blank_reason": None if cands else "최신 스캔 결과 후보 0건.",
         "error": None,
     }
@@ -274,12 +472,19 @@ def _read_positions_and_performance(state_dir: Path) -> tuple[dict[str, Any], di
     try:
         state = RuntimeStateStore(state_dir).load()
     except StateStoreError as exc:
-        broken = {"rows": [], "blank_reason": None, "error": f"runtime_state 손상: {exc}"[:300]}
+        broken = {
+            "rows": [],
+            "book_source": "runtime_state",
+            "blank_reason": None,
+            "error": f"runtime_state 손상: {exc}"[:300],
+        }
         broken_perf = {
             "daily_realized_pnl_krw": None,
             "realized_pnl_date": None,
             "peak_equity_krw": None,
             "open_position_count": None,
+            "book_source": "runtime_state",
+            "pnl_basis": "gross",
             "blank_reason": None,
             "error": f"runtime_state 손상: {exc}"[:300],
         }
@@ -292,6 +497,31 @@ def _read_positions_and_performance(state_dir: Path) -> tuple[dict[str, Any], di
         open_position_count=len(positions),
     )
     return build_positions_section(positions), perf
+
+
+def _read_shadow_book(book_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """shadow 모드 positions/performance 를 counterfactual 파티션의 shadow_book.json 에서 읽는다.
+    부재 → honest-blank(반사실 진입 전) · 손상 → broken(error). never raise."""
+    try:
+        raw = read_json_or_none(book_path)
+    except (OSError, ValueError) as exc:
+        err = f"shadow_book 손상: {exc}"[:300]
+        broken_pos = {"rows": [], "book_source": "shadow_book", "blank_reason": None, "error": err}
+        broken_perf = {
+            "daily_realized_pnl_krw": None,
+            "realized_pnl_date": None,
+            "peak_equity_krw": None,
+            "open_position_count": None,
+            "book_source": "shadow_book",
+            "pnl_basis": "net",
+            "blank_reason": None,
+            "error": err,
+        }
+        return broken_pos, broken_perf
+    book = raw if isinstance(raw, dict) else {}
+    positions_section = build_shadow_positions_section(book)
+    perf = build_shadow_performance_section(book, open_position_count=len(positions_section["rows"]))
+    return positions_section, perf
 
 
 def _read_scenarios(state_dir: Path) -> dict[str, Any]:
@@ -317,46 +547,29 @@ def _read_watchlist(state_dir: Path) -> dict[str, Any]:
     return build_watchlist_section(records)
 
 
-def _read_latest_candidate(candidates_dir: Path, market: str) -> dict[str, Any]:
+def _read_latest_candidate(candidates_dir: Path, market: str, now: datetime) -> dict[str, Any]:
     try:
         files = sorted(
-            (p for p in candidates_dir.glob(f"{market}_*.json") if p.is_file()),
+            (
+                p
+                for p in candidates_dir.glob(f"{market}_*.json")
+                if p.is_file() and not p.name.startswith("sample_")
+            ),
             key=lambda p: p.name,
             reverse=True,
         )
     except OSError as exc:
-        return {
-            "latest_file": None,
-            "created_at_utc": None,
-            "count": 0,
-            "top": [],
-            "blank_reason": None,
-            "error": f"후보 디렉토리 접근 실패: {exc}"[:300],
-        }
+        return _broken_candidates_section(f"후보 디렉토리 접근 실패: {exc}")
     if not files:
-        return build_candidates_section(None, None)
+        return build_candidates_section(None, None, now=now)
     latest = files[0]
     try:
         doc = read_json_or_none(latest)
     except (OSError, ValueError) as exc:
-        return {
-            "latest_file": latest.name,
-            "created_at_utc": None,
-            "count": 0,
-            "top": [],
-            "blank_reason": None,
-            "error": f"후보 파일 손상: {exc}"[:300],
-        }
+        return _broken_candidates_section(f"후보 파일 손상: {exc}", latest_file=latest.name)
     if not isinstance(doc, dict):
-        return {
-            "latest_file": latest.name,
-            "created_at_utc": None,
-            "count": 0,
-            "top": [],
-            "blank_reason": None,
-            "error": "후보 파일이 JSON 객체가 아님.",
-        }
-    return build_candidates_section(doc, latest.name)
+        return _broken_candidates_section("후보 파일이 JSON 객체가 아님.", latest_file=latest.name)
+    return build_candidates_section(doc, latest.name, now=now)
 
 
 # ── 오케스트레이터(durable 소스 → 스냅샷 1개 atomic export) ──────────────────────────
@@ -371,14 +584,24 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     trade_mode = _resolve_trade_mode(settings)
     env = (settings.get("KIS_ENV", "") or "").strip().lower()
     state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    log_root = settings.get("SHARED_LOG_DIR", "shared/logs") or "shared/logs"
     state_dir = Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
     candidates_dir = Path(settings.get("SHARED_CANDIDATES_DIR", "shared/candidates"))
     market = settings.get("SCAN_MARKET", "KR") or "KR"
 
     run_mode = _resolve_run_mode(settings, trade_mode)
-    partition = resolve_partition(run_mode, state_root=state_root, log_root=state_root)
-
-    positions_section, performance_section = _read_positions_and_performance(partition.state_dir)
+    # 소스 분기(원칙 J): shadow 모드의 관리 중 포지션/성과는 observe loop 의 ShadowBook(counterfactual 파티션
+    # log_dir/shadow_book.json)에 산다 — runtime_state(order_loop 소유·live 경로)가 아니다. live 모드만
+    # RuntimeStateStore 를 읽는다. 두 소스 모두 섹션에 book_source 를 실어 소비자가 gross/net·출처를 구분한다.
+    if run_mode is RunMode.COUNTERFACTUAL:
+        book_path = (
+            resolve_partition(run_mode, state_root=log_root, log_root=log_root).log_dir
+            / SHADOW_BOOK_FILENAME
+        )
+        positions_section, performance_section = _read_shadow_book(book_path)
+    else:
+        partition = resolve_partition(run_mode, state_root=state_root, log_root=state_root)
+        positions_section, performance_section = _read_positions_and_performance(partition.state_dir)
     return {
         "schema_version": SURFACE_SNAPSHOT_SCHEMA,
         "generated_at_utc": utc_now_iso(),
@@ -387,7 +610,7 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "positions": positions_section,
         "scenarios": _read_scenarios(state_dir),
         "watchlist": _read_watchlist(state_dir),
-        "candidates": _read_latest_candidate(candidates_dir, market),
+        "candidates": _read_latest_candidate(candidates_dir, market, now),
     }
 
 
@@ -409,13 +632,17 @@ def export_surface_snapshot(
 
 
 __all__ = [
+    "SHADOW_BOOK_FILENAME",
     "SURFACE_SNAPSHOT_SCHEMA",
     "build_candidates_section",
     "build_performance_section",
     "build_positions_section",
     "build_scenarios_section",
+    "build_shadow_performance_section",
+    "build_shadow_positions_section",
     "build_surface_snapshot",
     "build_system_section",
     "build_watchlist_section",
     "export_surface_snapshot",
+    "scan_freshness",
 ]

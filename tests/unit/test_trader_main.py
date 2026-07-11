@@ -8,6 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from surface.telegram.notifier import TelegramNotifier
 from trade.entry.scenario_intake import candidate_to_scenario
 from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.infra.runtime.main import (
@@ -23,8 +24,6 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.utils.atomic_json import read_jsonl
 from trade.shared.utils.env_loader import BootGuardError
 from trade.shared.utils.time_utils import market_trading_date
-
-from out_telegram.alerts import TelegramNotifier
 
 _TODAY = "2026-05-29"
 _NOW = datetime(2026, 5, 29, 4, 0, 0, tzinfo=UTC)

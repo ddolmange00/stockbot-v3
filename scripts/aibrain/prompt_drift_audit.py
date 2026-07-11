@@ -22,7 +22,7 @@ from pathlib import Path
 # repo top-level dirs whose paths we treat as real file references
 _TOP_DIRS = (
     "engine", "common", "v3_discord", "v3_trader", "shared", "scripts", "docs", "tests", "web", "dashboard",
-    "aibrain", ".claude",
+    "aibrain", ".claude", "trade", "surface", "out_discord", "out_telegram",
 )
 # a path token = <top-dir>/<rest>. The regex always STARTS at a top-dir, so the leading char is part
 # of the path (e.g. the dot of ``.claude``) — only TRAILING markup is stripped, never leading.
@@ -56,7 +56,12 @@ _SCAN_GLOBS = (".claude/agents/*.md", ".claude/commands/*.md", ".claude/rules/*.
 # 모듈경로를 참조 — 파일경로 검사만으론 못 잡는 드리프트). top-level 패키지에 앵커된 2+ 세그먼트
 # dotted 토큰만 검사한다. 꼬리 세그먼트는 함수/클래스 attr 일 수 있으므로, **어느 prefix 든**
 # .py 파일 또는 디렉토리로 해석되면 통과(미해석 = 루트부터 죽은 모듈 = 드리프트).
-_TOP_PKGS = ("engine", "trade", "v3_discord", "v3_trader", "dashboard", "out_discord", "out_telegram")
+# 사멸 네임스페이스(engine/v3_discord/out_*)를 일부러 유지 — 프롬프트에 남은 죽은 dotted 참조는
+# _module_resolves 가 False 를 돌려 드리프트로 적발된다(빼면 영구 미탐지).
+_TOP_PKGS = (
+    "trade", "surface", "v3_trader", "dashboard",
+    "engine", "v3_discord", "out_discord", "out_telegram",
+)
 _MODULE_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(p) for p in _TOP_PKGS) + r")(?:\.[A-Za-z_]\w*)+"
 )

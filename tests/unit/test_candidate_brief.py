@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.shared.contracts.candidate_brief import (
+from surface.discord.contracts.candidate_brief import (
     SCHEMA_VERSION,
     BriefFile,
     CandidateBrief,
     CandidateBriefError,
 )
-from out_discord.formatters.brief_formatter import format_brief_embed, format_brief_text
+from surface.discord.formatters.brief_formatter import format_brief_embed, format_brief_text
 
 
 def _brief(**kw) -> CandidateBrief:

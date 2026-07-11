@@ -1,11 +1,14 @@
-"""Discord read-only ops commands (P8-4): /watchlist /journal /health /pnl /brief.
+"""Discord ops commands (P8-4): read-only /watchlist /journal /health /pnl /brief + /watch_add
+/watch_remove (curation-request markers).
 
-ALL read-only and display-only — they read shared/ files (thesis, dashboard.json, Gen2 shadow
-counterfactual trade_events, candidate files) and render embeds. NONE of them places, controls, or
-implies an order: trade control is excluded by the process boundary (v3_discord has no account/order
-capability — the boot guard proves it). This Cog imports NOTHING from v3_trader (or dashboard); the
-shadow P&L parser lives in trade.learn.measurement (shared base layer, consumed by both dashboard and
-discord), keeping the one-way process boundary intact.
+The read commands are display-only — they read shared/ files (thesis, dashboard.json, Gen2 shadow
+counterfactual trade_events, candidate files) and render embeds. /watch_add /watch_remove drop a
+JSON request marker (trade.infra.surface_requests) that the trade runner drains and applies to the
+WatchlistCurationStore — the keyless surface holds NO order capability and NO curation write path.
+NONE of these places, controls, or implies an order: this Cog imports NOTHING from the order path
+(trade.execute / trade.risk); the boot guard (SurfaceEnvGuard) proves the process holds no KIS key.
+The shadow P&L parser lives in trade.learn.measurement (shared base layer, consumed by both dashboard
+and discord), keeping the one-way boundary (core ↛ discord surface) intact.
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ from pathlib import Path
 import discord
 from discord import app_commands
 from discord.ext import commands
+from trade.infra.surface_requests import write_request
 from trade.learn.measurement.shadow_trade_summary import (
     load_shadow_closed_trades,
     summarize_shadow_trades,
@@ -28,9 +32,9 @@ from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 from trade.strategy.engine_registry import EngineToggleConfig
 
-from out_discord.brief_writer import build_candidate_brief
-from out_discord.formatters.brief_formatter import format_brief_embed
-from out_discord.formatters.ops_formatter import (
+from surface.discord.brief_writer import build_candidate_brief
+from surface.discord.formatters.brief_formatter import format_brief_embed
+from surface.discord.formatters.ops_formatter import (
     format_engines_embed,
     format_health_embed,
     format_health_offline,
@@ -38,7 +42,7 @@ from out_discord.formatters.ops_formatter import (
     format_pnl_embed,
     format_watchlist_embed,
 )
-from out_discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
+from surface.discord.llm.ollama_advisor import OllamaAdvisor, OllamaAdvisorParams
 
 log = get_logger(__name__)
 
@@ -58,6 +62,7 @@ class OpsCommands(commands.Cog):
         state_dir: Path,
         log_dir: Path,
         thesis_dir: Path,
+        watchlist_requests_dir: Path,
         settings: Settings | None = None,
     ) -> None:
         self._bot = bot
@@ -65,6 +70,9 @@ class OpsCommands(commands.Cog):
         self._state_dir = state_dir
         self._log_dir = log_dir
         self._thesis_dir = thesis_dir
+        # keyless surface: manual watch add/remove drop a marker here for the trade runner to apply
+        # to the WatchlistCurationStore (source="manual") — the surface holds no curation write path.
+        self._watchlist_requests_dir = watchlist_requests_dir
         self._settings = settings
 
     # ----------------------------------------------------------------- /watchlist
@@ -226,6 +234,55 @@ class OpsCommands(commands.Cog):
             return None
         return OllamaAdvisor(OllamaAdvisorParams.from_settings(self._settings))
 
+    # ------------------------------------------------------------------ /watch_add
+    @app_commands.command(
+        name="watch_add", description="워치리스트에 수동 등록 요청 (매수 신호 아님·큐레이션)"
+    )
+    @app_commands.describe(symbol="종목코드 (예: 005930)", reason="등록 사유 (선택)")
+    async def watch_add(
+        self, interaction: discord.Interaction, symbol: str, reason: str = ""
+    ) -> None:
+        await self._submit_watch(interaction, "add", symbol, reason)
+
+    # --------------------------------------------------------------- /watch_remove
+    @app_commands.command(
+        name="watch_remove", description="워치리스트에서 수동 제거 요청 (큐레이션)"
+    )
+    @app_commands.describe(symbol="종목코드 (예: 005930)", reason="제거 사유 (선택)")
+    async def watch_remove(
+        self, interaction: discord.Interaction, symbol: str, reason: str = ""
+    ) -> None:
+        await self._submit_watch(interaction, "remove", symbol, reason)
+
+    async def _submit_watch(
+        self, interaction: discord.Interaction, action: str, symbol: str, reason: str
+    ) -> None:
+        # Empty-symbol reject at the command (double-defense: the consumer also raises ValueError on
+        # a blank symbol) — never drop a marker the runner would just log-and-discard.
+        if not symbol.strip():
+            await interaction.response.send_message("❌ 종목코드가 비어 있습니다.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        try:
+            path = await asyncio.to_thread(self._request_watch, action, symbol, reason)
+            verb = "등록" if action == "add" else "제거"
+            await interaction.followup.send(
+                f"📝 {symbol} 워치리스트 {verb} 요청을 접수했습니다 — 러너가 주기적으로 반영합니다"
+                f"(매수 신호 아님·큐레이션 등록).\n`{path.name}`",
+                ephemeral=True,
+            )
+        except Exception as exc:
+            log.exception("watch_%s command failed: %s", action, exc)
+            await interaction.followup.send(f"❌ 실패: {exc}", ephemeral=True)
+
+    def _request_watch(self, action: str, symbol: str, reason: str) -> Path:
+        """Drop a manual watchlist add/remove marker for the trade runner to apply (keyless surface
+        holds no curation write path). Payload == trade.infra.surface_intake consume contract."""
+        return write_request(
+            self._watchlist_requests_dir,
+            {"action": action, "symbol": symbol.strip(), "reason": reason.strip()},
+        )
+
 
 async def setup(
     bot: commands.Bot,
@@ -234,6 +291,7 @@ async def setup(
     state_dir: Path,
     log_dir: Path,
     thesis_dir: Path,
+    watchlist_requests_dir: Path,
     settings: Settings | None = None,
 ) -> None:
     await bot.add_cog(
@@ -243,6 +301,7 @@ async def setup(
             state_dir=state_dir,
             log_dir=log_dir,
             thesis_dir=thesis_dir,
+            watchlist_requests_dir=watchlist_requests_dir,
             settings=settings,
         )
     )

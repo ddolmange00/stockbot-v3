@@ -30,7 +30,7 @@
   <array>
     <string>/Users/ljm/STOCKBOT_V3/.venv/bin/python</string>
     <string>-m</string>
-    <string>v3_discord.main</string>
+    <string>surface.discord.main</string>
     <string>--env-file</string>
     <string>/Users/ljm/STOCKBOT_V3/env/discord.env</string>
     <string>--log-json</string>

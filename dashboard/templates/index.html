@@ -235,8 +235,8 @@
         <h2>👁️ 오늘의 관찰 후보 <span class="hint muted" id="scCandMeta"></span></h2>
         <div class="body">
           <div id="scStatusLine" class="muted" style="margin-bottom:8px"></div>
-          <div id="scTypeDist" style="margin-bottom:10px"></div>
           <div id="scCandidates"></div>
+          <div id="scScenarios" style="margin-top:16px"></div>
         </div>
       </section>
       <!-- 트레이딩 루프 실시간 (observe 관찰 또는 점화 시 갱신) -->
@@ -1699,7 +1699,7 @@
     // S4: 후보→매매 전환 퍼널 — 오늘 후보(scan) vs 반사실 진입(누적·shadow_perf entries). 정직: 동일기간 아님.
     function paintConversion(p) {
       const e = (p && p.entries) || {};
-      const scanCount = (latestScan && latestScan.status && latestScan.status.candidate_count);
+      const scanCount = (latestScan && latestScan.candidates && latestScan.candidates.count);
       $("spConvMeta").textContent = "오늘 후보(스캔) vs 반사실 진입(누적)";
       $("spConv").innerHTML = [
         kpi("오늘 후보(스캔)", scanCount==null?"—":fmt(scanCount), "muted"),
@@ -1834,91 +1834,105 @@
     }
     // ① 상태·안전 보드(P0): 스캐너 라이브/신선도·데이터 품질·트레이딩 게이트·provenance.
     // 하트비트가 없으므로 "가동" 단언 대신 마지막 스캔 age+freshness라는 관측가능 사실만(liveness 날조 금지).
-    function paintSafety(scan, shadow, status) {
-      scan = scan || {}; shadow = shadow || {}; status = status || {};
-      const st = scan.status || {};
+    // 안전보드 — surface 스냅샷 candidates(스캐너 status/provenance) + system(heartbeat·kill) + shadow(verdict).
+    function paintSafety(surface, shadow) {
+      surface = surface || {}; shadow = shadow || {};
+      const cand = surface.candidates || {}, sys = surface.system || {};
+      const dqObj = cand.data_quality || {};
       const of = shadow.over_filter || null, tv = shadow.tag_verdict || null;
-      const loopLive = !!status.loop_running;
-      const dq = String(st.data_quality || "").toLowerCase();
+      const loops = sys.loops || {};
+      const anyLoop = !!sys.loop_running;
+      const dq = String(dqObj.status || "").toLowerCase();
       const dqClass = dq === "ok" ? "ok" : (dq ? "warn" : "muted");
-      const stale = st.stale_symbol_count || 0;
-      const killOn = loopLive && status.kill_switch_active;
+      const stale = dqObj.stale_symbol_count || 0;
+      const killOn = !!sys.kill_switch_active;
+      const scanBroken = !!cand.error;
       $("spSafety").innerHTML = [
-        kpi("스캐너", st.last_scan_utc ? relAge(st.age_minutes) + " 전" : "스캔 없음",
-          freshClass(st.freshness),
-          st.last_scan_mode ? esc(st.last_scan_mode) + " · " + esc(st.trading_date || "") : "하트비트 없음 · age 기반"),
-        kpi("데이터 품질", esc(st.data_quality || "—"), dqClass,
-          [st.data_provider ? esc(st.data_provider) : "", stale ? "stale " + stale : ""].filter(Boolean).join(" · ") || "—"),
-        kpi("관찰 후보", fmt(st.candidate_count), "blue", st.top_score != null ? "top " + num(st.top_score, 1) : ""),
-        kpi("트레이딩 루프", loopLive ? "가동" : "휴면", loopLive ? "ok" : "muted",
-          loopLive ? "주문경로 활성" : "loop_running=false (점화 전 예상)"),
-        kpi("kill switch", loopLive ? (killOn ? "ON" : "off") : "—", killOn ? "bad" : (loopLive ? "ok" : "muted"),
-          loopLive ? esc(status.kill_switch_reason || "") : "루프 점화 후 표시"),
+        kpi("스캐너", scanBroken ? "손상" : (cand.created_at_utc ? relAge(cand.age_minutes) + " 전" : "스캔 없음"),
+          scanBroken ? "bad" : freshClass(cand.freshness),
+          scanBroken ? esc(cand.error) : (cand.scan_mode ? esc(cand.scan_mode) + " · " + esc(cand.trading_date || "") : "하트비트 없음 · age 기반")),
+        kpi("데이터 품질", esc(dqObj.status || "—"), dqClass,
+          [dqObj.provider ? esc(dqObj.provider) : "", stale ? "stale " + stale : ""].filter(Boolean).join(" · ") || "—"),
+        kpi("관찰 후보", fmt(cand.count), "blue", cand.top_score != null ? "top " + num(cand.top_score, 1) : ""),
+        kpi("루프 heartbeat", anyLoop ? "가동" : "정지", anyLoop ? "ok" : "muted",
+          ["order", "observe"].map(k => `${k} ${(loops[k] && loops[k].alive) ? "●" : "○"}`).join(" · ")),
+        kpi("kill switch", killOn ? "ON" : "off", killOn ? "bad" : "ok", esc(sys.kill_switch_reason || "")),
         kpi("verdict 신선도", of && of.report_date ? esc(of.report_date) : "—", of ? "ok" : "muted",
           tv ? "tag " + esc(tv.label || "") : "forward 측정 대기"),
       ].join("");
       // provenance: 어느 코드·런이 이 후보를 만들었나(추적성).
+      const prov = cand.provenance || {};
       const parts = [];
-      if (st.git_sha) parts.push(`git <b class="mono">${esc(st.git_sha)}</b>`);
-      if (st.generator) parts.push(`gen ${esc(st.generator)}`);
-      if (st.run_id) parts.push(`run <span class="mono">${esc(st.run_id)}</span>`);
-      if (st.last_scan_utc) parts.push(`scan ${fmtTs(st.last_scan_utc)}`);
+      if (prov.git_sha) parts.push(`git <b class="mono">${esc(prov.git_sha)}</b>`);
+      if (prov.generator) parts.push(`gen ${esc(prov.generator)}`);
+      if (prov.run_id) parts.push(`run <span class="mono">${esc(prov.run_id)}</span>`);
+      if (cand.created_at_utc) parts.push(`scan ${fmtTs(cand.created_at_utc)}`);
       $("spProvenance").innerHTML = parts.length ? parts.map(p => `<span>${p}</span>`).join("") : '<span class="muted">provenance 없음</span>';
       // 핵심진단 탭 배지: 관측가능한 안전 경보 수(스캔 stale·데이터 비정상·kill ON·과필터). 날조 없이 관측만.
       const overFilterFlag = !!(of && of.rejected_missed_rate != null && of.universe_opportunity_rate != null
         && of.rejected_missed_rate >= of.universe_opportunity_rate);
-      const warnCount = (st.freshness === "stale" ? 1 : 0) + (dq && dq !== "ok" ? 1 : 0)
-        + (killOn ? 1 : 0) + (overFilterFlag ? 1 : 0);
+      const warnCount = (cand.freshness === "stale" ? 1 : 0) + (dq && dq !== "ok" ? 1 : 0)
+        + (killOn ? 1 : 0) + (overFilterFlag ? 1 : 0) + (scanBroken ? 1 : 0);
       const tag = $("stockCoreTag");
       if (tag) { if (warnCount) { tag.style.display = "inline-block"; tag.textContent = warnCount; } else tag.style.display = "none"; }
     }
 
     // ⑤b 시그널 인벤토리 — engine_votes 3버킷. family score=0인 이유를 운영자에게 설명.
-    function paintSignalInventory(scan) {
-      const inv = (scan && scan.signal_inventory) || {};
-      const fired = inv.fired || [], evalF = inv.evaluated_false || [], notImpl = inv.not_implemented || [];
-      const chips = (rows, klass) => rows.length
-        ? rows.map(r => `<span class="badge ${klass}">${esc(r.name)} <span class="muted">×${esc(fmt(r.count))}</span></span>`).join(" ")
-        : '<span class="muted">없음</span>';
+    // 시그널 인벤토리(engine_votes 3버킷)는 구 candidate-glob 리더에서 왔으나 운영표면 재소싱(S6-B1)으로
+    // 은퇴 — surface 스냅샷 candidates 섹션은 상위 후보 요약만 싣는다. 재배선 전까지 honest note.
+    function paintSignalInventory() {
       $("spSignalInv").innerHTML =
-        '<div class="rq-hint muted" style="margin-bottom:8px">측정 후 가중 원칙: 신호는 발화해도 forward edge가 측정되기 전까지 family score(랭킹)에 미반영(=0). 아래는 오늘 후보 기준 집계.</div>'
-        + `<div class="subhead">🟢 발화 — 측정 대상 · 미가중 <span class="muted">${inv.fired_distinct || 0}종</span></div><div style="margin-bottom:8px">${chips(fired, "up")}</div>`
-        + '<div class="subhead">⚪ 평가됨 · 미발화 — 구현됨</div><div style="margin-bottom:8px">' + chips(evalF, "") + '</div>'
-        + '<div class="subhead">🚧 미구현 엔진</div><div>' + chips(notImpl, "down") + '</div>';
+        '<div class="empty">시그널 인벤토리 재소싱 대기 — 운영표면 스냅샷 후보 섹션은 상위 요약만 노출(engine_votes 3버킷은 추후 생산자 측 재배선).</div>';
     }
 
-    // ④ 오늘의 관찰 후보 — 3종 점수·타입·발화신호·레벨·활성화 게이트·risk_flags(candidate ≠ 매수신호).
-    function paintCandidates(s) {
-      s = s || {};
-      const st = s.status || {};
-      $("scStatusLine").innerHTML = st.last_scan_utc
-        ? `마지막 스캔 <b class="${freshClass(st.freshness)}">${relAge(st.age_minutes)} 전</b> · ${esc(st.last_scan_mode || "")} · ${esc(st.trading_date || "")} · <b>${fmt(st.candidate_count)}</b>종목 · data ${esc(st.data_quality || "—")}`
-        : '<span class="muted">스캔 데이터 없음</span>';
-      $("scCandMeta").textContent = st.expires_at ? `만료 ${fmtTs(st.expires_at)}` : "";
-      const td = s.type_distribution || [];
-      $("scTypeDist").innerHTML = td.length
-        ? '<div class="subhead">후보 타입 분포</div>' + td.map(r => `<span class="badge">${esc(r.type)} <span class="muted">×${esc(fmt(r.count))}</span></span>`).join(" ")
-        : "";
-      // 3종 점수는 pre-go-live엔 대개 동일(=context) → context를 메인으로, 단타/스윙은 다를 때만 작게.
-      $("scCandidates").innerHTML = table(s.candidates, [
+    // 빈 섹션 사유 렌더 — honest-blank(정상 대기·사유 문구) vs broken-blank(소스 손상·error). 통점 e 구분.
+    function sectionBlank(sec) {
+      if (!sec) return '<div class="empty">데이터 없음</div>';
+      if (sec.error) return `<div class="offline-note">⚠️ 소스 손상 — ${esc(sec.error)}</div>`;
+      if (sec.blank_reason) return `<div class="empty">${esc(sec.blank_reason)}</div>`;
+      return "";
+    }
+
+    // ④ 오늘의 관찰 후보 — surface 스냅샷 candidates(상위 요약) + scenarios(2단 라벨·좌표·gap_reason·owner 계약).
+    function paintCandidates(surface) {
+      surface = surface || {};
+      const cand = surface.candidates || {}, scen = surface.scenarios || {};
+      $("scStatusLine").innerHTML = cand.error
+        ? `<span class="bad">스캔 후보 소스 손상 — ${esc(cand.error)}</span>`
+        : (cand.created_at_utc
+          ? `마지막 스캔 <b class="${freshClass(cand.freshness)}">${relAge(cand.age_minutes)} 전</b> · ${esc(cand.scan_mode || "")} · ${esc(cand.trading_date || "")} · <b>${fmt(cand.count)}</b>종목 · data ${esc((cand.data_quality||{}).status || "—")}`
+          : `<span class="muted">${esc(cand.blank_reason || "스캔 데이터 없음")}</span>`);
+      $("scCandMeta").textContent = cand.expires_at ? `만료 ${fmtTs(cand.expires_at)}` : "";
+      const top = cand.top || [];
+      $("scCandidates").innerHTML = top.length ? table(top, [
         { key:"rank",label:"#",num:true },
         { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
-        { key:"context_score",label:"점수",num:true,render:(v,row)=>{
-            if (v==null) return "—";
-            const ex=[];
-            if (row.intraday_potential_score!=null && row.intraday_potential_score!==v) ex.push("단타 "+num(row.intraday_potential_score,1));
-            if (row.swing_context_score!=null && row.swing_context_score!==v) ex.push("스윙 "+num(row.swing_context_score,1));
-            return `<b>${num(v,1)}</b>`+(ex.length?` <span class="muted" style="font-size:10px">(${ex.join(" / ")})</span>`:"");
-          } },
-        { key:"candidate_types",label:"타입",cls:"tdwrap",render:v=>(v&&v.length)?v.map(t=>`<span class="badge">${esc(t)}</span>`).join(""):"—" },
-        { key:"signal_votes",label:"발화 신호",cls:"tdwrap",render:v=>(v&&v.length)?v.map(x=>`<span class="badge up">${esc(x)}</span>`).join(""):"—" },
-        { key:"key_levels",label:"주요 레벨",cls:"tdwrap",render:v=>`<span class="muted">${levelStr(v)}</span>` },
-        { key:"risk_flags",label:"리스크",cls:"tdwrap",render:v=>(v&&v.length)?v.map(x=>`<span class="badge down">${esc(x)}</span>`).join(""):'<span class="muted">—</span>' },
-      ], true);
-      const act = s.activation_summary || [];
-      $("scActivation").innerHTML = act.length
-        ? act.map(r => `<span class="badge">${esc(r.gate)} <span class="muted">×${esc(fmt(r.count))}</span></span>`).join(" ")
-        : '<div class="empty">활성화 게이트 데이터 없음</div>';
+        { key:"context_score",label:"점수",num:true,render:v=>v==null?"—":`<b>${num(v,1)}</b>` },
+      ], true) : sectionBlank(cand);
+
+      // 진입 前/後 시나리오 — 2단 라벨(스캔 전략 → 진입 전략)·좌표(entry1/2·stop·target)·gap_reason.
+      const scenCols = [
+        { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
+        { key:"scan_strategy",label:"스캔 전략(1차)",cls:"tdwrap",render:(v,row)=>`${v?`<span class="badge">${esc(v)}</span>`:'<span class="muted">—</span>'} <span class="muted">→</span> ${row.entry_strategy?`<span class="badge up">${esc(row.entry_strategy)}</span>`:'<span class="muted">대기</span>'}` },
+        { key:"state",label:"상태",render:(v,row)=>`${esc(v||"")}<span class="muted" style="font-size:10px"> ${esc(row.style||"")}</span>` },
+        { key:"entry1",label:"진입1/2",num:true,render:(v,row)=>v==null?"—":`${num(v,0)}${row.entry2!=null?` / <span class="muted">${num(row.entry2,0)}</span>`:""}` },
+        { key:"stop",label:"손절",num:true,render:v=>v==null?"—":`<span class="down">${num(v,0)}</span>` },
+        { key:"target",label:"목표",num:true,render:v=>v==null?"—":`<span class="up">${num(v,0)}</span>` },
+        { key:"scenario_gap_reason",label:"gap 사유",cls:"tdwrap",render:v=>v?`<span class="muted">${esc(v)}</span>`:"—" },
+      ];
+      const watching = scen.watching || [], entered = scen.entered || [];
+      let html = '<div class="subhead">🎬 진입 시나리오 — 스캔→진입 2단 라벨·좌표·gap 사유</div>';
+      if (scen.error) {
+        html += sectionBlank(scen);
+      } else if (!watching.length && !entered.length) {
+        html += sectionBlank(scen);
+      } else {
+        if (watching.length) html += '<div class="muted" style="margin:6px 0 2px">감시 중(진입 前)</div>' + table(watching, scenCols, true);
+        if (entered.length) html += '<div class="muted" style="margin:10px 0 2px">진입 後(reconcile 대기)</div>' + table(entered, scenCols, true);
+      }
+      $("scScenarios").innerHTML = html;
+      // 활성화 게이트 빈도는 구 candidate-glob 집계였음 — 재소싱 후 은퇴(measurement 탭 컨테이너 honest note).
+      $("scActivation").innerHTML = '<div class="empty">활성화 게이트 빈도 재소싱 대기 — 운영표면 스냅샷은 상위 후보 요약만 노출.</div>';
     }
 
     // ── 주식봇 섀도우/성과 (페이퍼 원장 집계 + reject_tracker forward 측정) ──
@@ -1986,61 +2000,51 @@
       }
     }
 
-    function paintStock(status, alerts, positions, watchlist) {
-      // 셰이크아웃 전 트레이딩 루프는 미가동 → 빈 표 대신 한 줄 정직 노트로 축약.
-      if (!status || !status.loop_running) {
-        $("stStatus").innerHTML = '<span class="muted">트레이딩 루프 미가동 — observe(관찰) 또는 셰이크아웃 점화 시 후보·판단이 여기 표시됩니다.</span>';
-        ["stAlerts","stPositions","stWatchNote","stWatch"].forEach(id => { $(id).innerHTML = ""; });
-        return;
+    // 시스템·포지션·워치리스트 패널 — surface 스냅샷 직독(봇 off 여도 마지막 스냅샷 렌더 = 통점 e).
+    function paintStock(surface, alerts) {
+      surface = surface || {};
+      const sys = surface.system || {}, pos = surface.positions || {}, wl = surface.watchlist || {};
+      const perf = surface.performance || {};
+      const loops = sys.loops || {}, order = loops.order || {}, observe = loops.observe || {};
+      const dataStatus = surface.data_status || "offline";
+      // 시스템 행 — heartbeat liveness·kill·mode·env·net realized(shadow=net·live=gross, book_source 로 구분).
+      if (dataStatus === "broken") {
+        $("stStatus").innerHTML = `<span class="bad">⚠️ 표면 스냅샷 손상 — ${esc(sys.error || "")}</span>`;
+      } else if (dataStatus === "offline") {
+        $("stStatus").innerHTML = '<span class="muted">표면 스냅샷 없음 — 트레이드 러너 export 시 시스템·포지션·워치리스트가 여기 표시됩니다(봇 off).</span>';
+      } else {
+        const anyLoop = !!sys.loop_running;
+        $("stStatus").innerHTML = [
+          `모드 <b>${esc(sys.mode || "—")}</b>${sys.env?` <span class="muted">(${esc(sys.env)})</span>`:""}`,
+          `루프 <b class="${anyLoop?'ok':'muted'}">${anyLoop?'가동':'정지'}</b> <span class="muted">order ${order.alive?"●":"○"} · observe ${observe.alive?"●":"○"}</span>`,
+          `kill_switch <b class="${sys.kill_switch_active?'bad':'ok'}">${sys.kill_switch_active?'ON':'off'}</b>${sys.kill_switch_reason?` <span class="muted">${esc(sys.kill_switch_reason)}</span>`:""}`,
+          `당일 realized <b class="${cls(perf.daily_realized_pnl_krw)}">${perf.daily_realized_pnl_krw==null?'—':fmt(perf.daily_realized_pnl_krw)+' KRW'}</b> <span class="muted">${esc(perf.pnl_basis||"")}${perf.book_source?" · "+esc(perf.book_source):""}</span>`,
+          `보유 <b>${perf.open_position_count==null?'—':fmt(perf.open_position_count)}</b>`,
+        ].map(s => `<span>${s}</span>`).join("");
       }
-      $("stStatus").innerHTML = [
-        `kill_switch <b class="${status.kill_switch_active?'bad':'ok'}">${status.kill_switch_active?'ON':'off'}</b>`,
-        `data <b class="${status.data_quality==='ok'?'ok':'warn'}">${esc(status.data_quality)}</b>`,
-        `broker <b class="${status.broker_connection==='connected'?'ok':'warn'}">${esc(status.broker_connection)}</b>`,
-        `일손익 <b class="${cls(status.daily_pnl_krw)}">${fmt(status.daily_pnl_krw)} KRW</b>`,
-        // P2-7: KIS calls in the last 60s of the process that WROTE this dashboard state (observe).
-        // Labelled '(관찰)' so it is not misread as the appkey TOTAL — observe + order are separate
-        // processes with separate limiters; the order process's calls are not summed here (P2-6).
-        `KIS콜/분(관찰) <b>${fmt(status.kis_calls_per_min||0)}</b>`,
-        // R7-D3: 안전 거버너 상태(총노출/포트폴리오 히트/누적DD/auto-kill). 생산자가 값을 안 실으면 '—'
-        // (honest blank — 날조 0). shadow observe 는 포지션-레벨 MTM 을 이 층에서 산출하지 않아 현재 대부분 —.
-        `거버너 노출·히트·DD <b>${status.gross_exposure_pct==null?'—':num(status.gross_exposure_pct,1)+'%'} · ${status.portfolio_heat_pct==null?'—':num(status.portfolio_heat_pct,1)+'%'} · ${status.cumulative_drawdown_pct==null?'—':num(status.cumulative_drawdown_pct,1)+'%'}</b>`,
-        `auto-kill <b class="${status.auto_kill_armed?'warn':'muted'}">${status.auto_kill_armed==null?'—':(status.auto_kill_armed?'무장':'off')}</b>`,
-      ].map(s => `<span>${s}</span>`).join("");
       $("stAlerts").innerHTML = alertCards((alerts||[]).map(a => ({ ...a, message: a.detail })));
-      $("stPositions").innerHTML = table(positions, [
-        { key:"symbol",label:"symbol" },{ key:"position_state",label:"state" },
-        { key:"entry_price",label:"entry",num:true },{ key:"current_price",label:"current",num:true },
-        { key:"r_now",label:"R",num:true,render:v=>num(v,2) },{ key:"mfe_r",label:"MFE",num:true,render:v=>num(v,2) },
-        { key:"mae_r",label:"MAE",num:true,render:v=>num(v,2) },{ key:"active_sl",label:"SL",num:true },
-        { key:"tp1_done",label:"tp1",render:bool },{ key:"next_action",label:"next" },
-      ]);
-      // 빈 watchlist면 "왜 비었나"를 한 줄로 — "고장"이 아니라 "정상 대기"임을 구분(DASH 빈상태 노트).
-      const wlNote = (status && status.watchlist_note) || "";
-      $("stWatchNote").innerHTML = (!watchlist || !watchlist.length) && wlNote
-        ? `<div class="muted" style="padding:6px 0">ℹ️ ${esc(wlNote)}</div>` : "";
-      $("stWatch").innerHTML = table(watchlist, [
-        { key:"symbol",label:"symbol" },{ key:"state",label:"state" },
-        // D4: 정책축(strategy_id·playbook) — 미등록/부재 '—'(honest blank).
+
+      // 관리 중 포지션 — surface positions 섹션(shadow=shadow_book·live=runtime_state). honest/broken blank 구분.
+      const prows = pos.rows || [];
+      $("stPositions").innerHTML = prows.length ? table(prows, [
+        { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
+        { key:"position_state",label:"state" },
         { key:"strategy_id",label:"전략",render:v=>v?esc(v):"—" },
-        { key:"tier",label:"관찰",render:v=>stockTierBadge(v) },
-        { key:"score",label:"score",num:true,render:v=>num(v,1) },{ key:"decision",label:"판단" },
-        { key:"watch_lens",label:"관점(엔진→주시)",render:v=>(v&&v.length)?v.map(s=>{
-            const caut=String(s).startsWith("⚠️");
-            return `<div style="font-size:10.5px;${caut?'color:var(--amber)':''}">${esc(s)}</div>`;
-          }).join(""):"—" },
-        { key:"capture_price",label:"포착가",num:true,render:v=>v!=null?num(v,0):"—" },
-        { key:"current_price",label:"현재가",num:true,render:v=>v!=null?num(v,0):"—" },
-        { key:"support",label:"지지",num:true,render:v=>v!=null?num(v,0):"—" },
-        { key:"target_price",label:"목표진입",num:true,render:v=>v!=null?num(v,0):"—" },
-        { key:"sl",label:"예상손절",num:true,render:v=>v!=null?`<span class="neg">${num(v,0)}</span>`:"—" },
-        { key:"tp1",label:"예상익절",num:true,render:v=>v!=null?`<span class="pos">${num(v,0)}</span>`:"—" },
-        { key:"rr",label:"R:R",num:true,render:v=>v!=null?num(v,2):"—" },
-        { key:"capture_volume",label:"포착거래량",num:true,render:v=>v!=null?num(v,0):"—" },
-        { key:"data_age_sec",label:"갱신전",num:true,render:v=>ageLabel(v) },
-        { key:"missing_confirmations",label:"미충족",render:v=>(v&&v.length)?esc(v.join(",")):"—" },
-        { key:"hard_blocks",label:"blocks",render:v=>(v&&v.length)?esc(v.join(",")):"—" },
-      ]);
+        { key:"entry_price",label:"entry",num:true },{ key:"current_price",label:"current",num:true,render:v=>v!=null?num(v,0):"—" },
+        { key:"r_now",label:"R",num:true,render:v=>v!=null?num(v,2):"—" },
+        { key:"active_sl",label:"SL",num:true },{ key:"tp1_done",label:"tp1",render:bool },
+      ]) : sectionBlank(pos);
+
+      // 워치리스트 — surface watchlist 섹션(큐레이션 SSOT: 등록 소스·사유·스캔 전략). honest/broken blank 구분.
+      const wrows = wl.rows || [];
+      $("stWatchNote").innerHTML = "";
+      $("stWatch").innerHTML = wrows.length ? table(wrows, [
+        { key:"name",label:"종목",render:(v,row)=>{ const nm=v||row.symbol; return nm===row.symbol ? esc(row.symbol) : `<b>${esc(nm)}</b> <span class="muted" style="font-size:10px">${esc(row.symbol)}</span>`; } },
+        { key:"registration_source",label:"등록",render:v=>v?`<span class="badge">${esc(v)}</span>`:"—" },
+        { key:"scan_strategy",label:"스캔 전략",render:v=>v?esc(v):"—" },
+        { key:"registration_reason",label:"사유",cls:"tdwrap",render:v=>v?`<span class="muted">${esc(v)}</span>`:"—" },
+        { key:"registered_at",label:"등록일" },{ key:"last_seen",label:"최근확인" },
+      ]) : sectionBlank(wl);
     }
 
     // 관찰 이력 — 후보별 일별 미진입 사유 누적 (DASH-4). observe 가동 시 매 패스 쌓임.
@@ -2084,30 +2088,33 @@
       paintCryptoDetail(crypto.analysis || {});
       if ($("cryptoTrade").classList.contains("active")) renderEntryChart();
 
-      // 주식봇: 안전보드 → 스캐너 품질 → 시그널 → 후보 → 페이퍼 P&L → 트레이딩 루프(휴면).
-      // allSettled로 fetch — 한 엔드포인트만 실패해도 나머지 패널은 갱신(이전 2-블록 격리 복원, Codex MAJOR).
-      const stockPaths = ["/api/scan","/api/shadow","/api/shadow_perf","/api/status","/api/alerts","/api/positions","/api/watchlist","/api/observation_history","/api/improvement"];
+      // 주식봇: 단일 운영표면 스냅샷(/api/surface — 시스템·포지션·성과·워치리스트·시나리오·후보) 직독 +
+      // 측정/관찰/발전은 각자 소스. allSettled로 격리(한 엔드포인트 실패해도 나머지 패널 갱신).
+      const stockPaths = ["/api/surface","/api/shadow","/api/shadow_perf","/api/alerts","/api/observation_history","/api/improvement"];
       const settled = await Promise.allSettled(stockPaths.map(getJSON));
       const ok = settled.map(r => r.status === "fulfilled" ? r.value : null);
-      const [scan, shadow, shadowPerf, status, alerts, positions, watchlist, obsHistory, improvement] = ok;
+      const [surface, shadow, shadowPerf, alerts, obsHistory, improvement] = ok;
       const fails = settled.filter(r => r.status === "rejected").length;
-      if (scan !== null) latestScan = scan;
+      if (surface !== null) latestScan = surface;  // 진입 차트가 후보/포지션 참조(surface 로 승계)
       if (shadow !== null) latestShadow = shadow;
       if (shadowPerf !== null) latestShadowPerf = shadowPerf;
-      if (scan !== null || shadow !== null) paintSafety(scan, shadow, status);
+      if (surface !== null || shadow !== null) paintSafety(surface, shadow);
       paintShadowPerf(shadowPerf);                         // 💰 섀도우(반사실) 손익 — Gen2(null=offline-honest)
       if ($("stock").classList.contains("active")) renderStockEntryChart();  // S6b 진입 위치 차트(stock 탭 가시 시)
       if (shadow !== null) paintShadow(shadow);            // 과필터 + 시그널 lift + 비용모델(측정 탭)
       renderImprovement(improvement);                      // P1-4b: 봇 발전(promotion 기록) — null=offline 처리
-      if (scan !== null) { paintSignalInventory(scan); paintCandidates(scan); }  // ⑤b 측정상태 + ④ 후보
-      if (status !== null) paintStock(status, alerts, positions, watchlist);  // 트레이딩 루프(휴면)
+      paintSignalInventory();                              // ⑤b 재소싱 대기 note
+      if (surface !== null) { paintCandidates(surface); paintStock(surface, alerts); }  // ④ 후보+시나리오 · 시스템/포지션/워치
       paintObservationHistory(obsHistory);  // 관찰 이력 — 왜 그날 못 샀나 (DASH-4)
-      const stt = (scan && scan.status) || {}, f = stt.freshness;
-      if (scan === null) {
+      const cst = (surface && surface.candidates) || {}, f = cst.freshness;
+      const ds = surface && surface.data_status;
+      if (surface === null) {
         $("stockPill").className = "pill bad"; $("stockPill").textContent = "stock fetch err";
+      } else if (ds === "broken") {
+        $("stockPill").className = "pill bad"; $("stockPill").textContent = "stock 스냅샷 손상";
       } else {
         $("stockPill").className = "pill " + (f === "fresh" ? "ok" : (f === "recent" ? "warn" : "bad"));
-        $("stockPill").textContent = (stt.last_scan_utc ? `stock · 스캔 ${relAge(stt.age_minutes)} 전` : "stock · 스캔 없음") + (fails ? ` · ${fails} err` : "");
+        $("stockPill").textContent = (cst.created_at_utc ? `stock · 스캔 ${relAge(cst.age_minutes)} 전` : "stock · 스캔 없음") + (fails ? ` · ${fails} err` : "");
       }
       $("lastUpdate").textContent = new Date().toLocaleTimeString();
     }

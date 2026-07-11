@@ -9,12 +9,11 @@ from pathlib import Path
 
 import httpx
 import pytest
+from trade.infra.scan_runner import build_live_provider, run_scan_once
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.utils.atomic_json import read_json, read_jsonl
 from trade.shared.utils.env_loader import Settings
 from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
-
-from v3_discord.scan_runner import build_live_provider, run_scan_once
 
 TDATE = "2026-06-01"
 NOW_ISO = "2026-06-01T08:30:00+09:00"
@@ -44,7 +43,7 @@ class _FakeProvider:
 
 def test_measurement_scan_leak_guard_rejects_prod_candidates_dir(tmp_path: Path):
     # M-INTAKE 누수 방지(fail-closed): 측정 스캔이 트레이더-소비 candidates dir로 쓰는 것을 차단.
-    from v3_discord.scan_runner import run_measurement_scan_once
+    from trade.infra.scan_runner import run_measurement_scan_once
 
     prov = _FakeProvider({"SMALL": _bar("SMALL", market_cap_krw=50_000_000_000)})
     with pytest.raises(ValueError, match="leak guard"):
@@ -57,7 +56,7 @@ def test_measurement_scan_leak_guard_rejects_prod_candidates_dir(tmp_path: Path)
 def test_measurement_scan_surfaces_small_cap_and_no_leak(tmp_path: Path):
     # WATCH_UNIVERSE(300억)로 500억 소형주가 펀넬에 영입(거래 하한 1000억이면 탈락) + 트레이더
     # candidates dir엔 안 씀(구조적 누수 0).
-    from v3_discord.scan_runner import run_measurement_scan_once
+    from trade.infra.scan_runner import run_measurement_scan_once
 
     small = _bar("SMALL", market_cap_krw=50_000_000_000)   # 500억 (거래 하한엔 탈락할 시총)
     rep = run_measurement_scan_once(
@@ -71,12 +70,11 @@ def test_measurement_scan_surfaces_small_cap_and_no_leak(tmp_path: Path):
 
 def test_watch_universe_below_trade_floor_but_positive():
     # 측정 하한 < 거래 하한(절대 안 낮춤) ∧ 양수(생존 상장 경계).
+    from trade.infra.scan_runner import WATCH_UNIVERSE
     from trade.observe.providers.krx_universe import (
         KR_MIN_MARKET_CAP_KRW,
         KR_MIN_TURNOVER_KRW,
     )
-
-    from v3_discord.scan_runner import WATCH_UNIVERSE
 
     assert 0 < WATCH_UNIVERSE.min_market_cap < KR_MIN_MARKET_CAP_KRW
     assert 0 < WATCH_UNIVERSE.min_turnover < KR_MIN_TURNOVER_KRW
@@ -103,10 +101,9 @@ def test_execute_live_scan_nxt_fails_fast_before_provider_build(tmp_path: Path):
     오류가 정직한 'slice B 미배선' 사유를 가린다(Codex MAJOR-1). 따라서 여기선 KrxAuthError가
     아니라 ScanProfileUnavailable이 나야 한다.
     """
+    from trade.infra.scan_runner import execute_live_scan
     from trade.observe.market_data.market_session import ScanProfile
     from trade.observe.scan_profile import ScanProfileUnavailable
-
-    from v3_discord.scan_runner import execute_live_scan
 
     settings = Settings({"SHARED_CANDIDATES_DIR": str(tmp_path / "c")}, "test")
     with pytest.raises(ScanProfileUnavailable) as exc:
@@ -345,9 +342,8 @@ def test_run_scan_once_without_expected_bar_date_legacy_stale(tmp_path: Path):
 
 from datetime import datetime, timedelta  # noqa: E402
 
+from trade.infra.scan_runner import build_news_provider  # noqa: E402
 from trade.strategy.signals.event.news_velocity import NewsArticleRow  # noqa: E402
-
-from v3_discord.scan_runner import build_news_provider  # noqa: E402
 
 
 class _FakeNewsProvider:
@@ -440,9 +436,8 @@ def test_build_live_intraday_provider_total_auth_outage_fails_loud(tmp_path):
     오인 파일(scan_profile=intraday_hot) 대신 시끄러운 실패가 나야 한다. (빈 tmp 캐시로 격리해
     디스크 캐시 hit가 발급 실패를 가리지 않게 한다.)
     """
+    from trade.infra.scan_runner import build_live_intraday_provider
     from trade.shared.kis.auth import KisAuthError
-
-    from v3_discord.scan_runner import build_live_intraday_provider
 
     with pytest.raises(KisAuthError):
         build_live_intraday_provider(
@@ -457,7 +452,7 @@ def test_build_live_intraday_provider_probe_ok_then_per_symbol_transient_soft(tm
     KIS rt_cd!=0(비-rate-limit)로 실패해도 get_intraday_bars는 None을 반환(스캔 진행),
     예외를 전파하지 않는다 — 전면 실패만 시끄럽고 single-symbol transient는 조용하다.
     """
-    from v3_discord.scan_runner import build_live_intraday_provider
+    from trade.infra.scan_runner import build_live_intraday_provider
 
     prov = build_live_intraday_provider(
         _quote_settings(tmp_path), http=_intraday_http(token_status=200, minute_rt_cd="1")
@@ -471,7 +466,7 @@ def test_build_order_book_provider_reuses_intraday_client_no_second_probe(tmp_pa
     분봉 조립이 토큰을 1회 발급(probe) → 같은 client를 OBI에 넘기면 2차 토큰 발급/2차 auth
     probe가 없다(2차 실패점 제거). build_order_book_provider(client=...)가 그 client를 그대로
     들고 KisOrderBookProvider를 반환하는지 확인."""
-    from v3_discord.scan_runner import (
+    from trade.infra.scan_runner import (
         build_live_intraday_provider,
         build_order_book_provider,
     )
@@ -492,10 +487,9 @@ def test_execute_live_scan_intraday_total_auth_outage_writes_no_file(
 ):
     """최상위 회귀(Codex MINOR): INTRADAY_HOT에서 KIS 인증 전면 실패 시 candidate 파일이
     쓰이지 않는다 — '신호 없음' 오인 파일 대신 KisAuthError가 파일 쓰기 전에 전파된다."""
+    import trade.infra.scan_runner as sr
     from trade.observe.market_data.market_session import ScanProfile
     from trade.shared.kis.auth import KisAuthError
-
-    import v3_discord.scan_runner as sr
 
     out = tmp_path / "c"
     settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
@@ -527,12 +521,11 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     import logging
     from types import SimpleNamespace
 
+    import trade.infra.scan_runner as sr
     from trade.observe.market_data.market_session import ScanProfile
     from trade.observe.providers.kis_intraday_provider import KisIntradayBarsProvider
     from trade.observe.scan_profile import CAP_DAILY_BARS
     from trade.shared.kis.client import KisApiError
-
-    import v3_discord.scan_runner as sr
 
     out = tmp_path / "c"
     settings = Settings(
@@ -579,7 +572,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     monkeypatch.setattr(sr, "build_sector_rs_provider", lambda d, m="KR": None)
     monkeypatch.setattr(sr, "build_news_provider", lambda s: None)
 
-    caplog.set_level(logging.ERROR, logger="v3_discord.scan_runner")
+    caplog.set_level(logging.ERROR, logger="trade.infra.scan_runner")
     report = sr.execute_live_scan(
         settings, profile=ScanProfile.INTRADAY_HOT, capture_rejects=False
     )
@@ -588,12 +581,11 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
 
 
 # --- DART disclosure provider (T6d) ---------------------------------------
+from trade.infra.scan_runner import build_disclosure_provider  # noqa: E402
 from trade.strategy.signals.fundamentals.dart_disclosure import (  # noqa: E402
     DisclosureRecord,
     assess_recent_disclosures,
 )
-
-from v3_discord.scan_runner import build_disclosure_provider  # noqa: E402
 
 
 def test_build_disclosure_provider_none_without_key():
@@ -620,9 +612,8 @@ def test_build_disclosure_provider_scan_time_anchor(monkeypatch):
 
 
 # --- F 등록부 항목 'F13-f' 공휴일 스캔 라우팅 (holiday downgrade) --------------------
+from trade.infra.scan_runner import _holiday_downgraded_profile  # noqa: E402
 from trade.observe.market_data.market_session import ScanProfile  # noqa: E402
-
-from v3_discord.scan_runner import _holiday_downgraded_profile  # noqa: E402
 
 
 def test_holiday_downgrades_intraday_to_close():
@@ -680,7 +671,7 @@ def test_build_disclosure_provider_window_and_delegation(monkeypatch):
 
 
 # --- IBD RS Rating provider (T4/AB-0002) -----------------------------------
-from v3_discord.scan_runner import build_rs_rating_provider  # noqa: E402
+from trade.infra.scan_runner import build_rs_rating_provider  # noqa: E402
 
 
 def test_build_rs_rating_provider_default_top_n():
@@ -707,7 +698,7 @@ def test_build_rs_rating_provider_invalid_env_top_n_defaults():
 
 
 def test_build_factor_momentum_provider_shares_top_n_env():
-    from v3_discord.scan_runner import build_factor_momentum_provider
+    from trade.infra.scan_runner import build_factor_momentum_provider
     p = build_factor_momentum_provider(
         Settings({"RS_RATING_TOP_N": "200"}, "test"),
         latest_completed_date="20260605", market="KR",
@@ -720,7 +711,7 @@ def test_build_factor_momentum_provider_shares_top_n_env():
 
 
 def test_build_market_breadth_provider_anchor():
-    from v3_discord.scan_runner import build_market_breadth_provider
+    from trade.infra.scan_runner import build_market_breadth_provider
     p = build_market_breadth_provider(latest_completed_date="20260605", market="KR")
     assert p is not None and p._latest == "20260605"
 
@@ -730,10 +721,9 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 ):
     """완료 세션 0(latest_completed_date=None) → sector_rs/rs_rating/disclosure를 omit하고
     크래시하지 않는다(Codex MAJOR: 과거 무가드 .replace()가 AttributeError 유발). 근본수정 검증."""
+    import trade.infra.scan_runner as sr
     from trade.observe.market_data.market_session import ScanProfile
     from trade.observe.scan_profile import CAP_DAILY_BARS
-
-    import v3_discord.scan_runner as sr
 
     out = tmp_path / "c"
     settings = Settings(
@@ -780,10 +770,9 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 
 def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, monkeypatch):
     """PREMARKET_DAILY + 완료 세션 존재 → build_rs_rating_provider가 anchor와 함께 호출된다."""
+    import trade.infra.scan_runner as sr
     from trade.observe.market_data.market_session import ScanProfile
     from trade.observe.scan_profile import CAP_DAILY_BARS
-
-    import v3_discord.scan_runner as sr
 
     out = tmp_path / "c"
     settings = Settings(
@@ -835,7 +824,7 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
 def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path, monkeypatch):
     """라이브 --measurement glue: 측정 dir로만 출력(거래 candidates 미접촉), seam의 신호 provider
     4종(daily_history/status/fundamentals/disclosure) 조립, scan_profile=measurement_close 스탬프."""
-    import v3_discord.scan_runner as sr
+    import trade.infra.scan_runner as sr
 
     class _MeasKrx:
         name = "fake_krx"
@@ -884,7 +873,7 @@ def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path
 
 def test_cli_measurement_flag_routes(monkeypatch, tmp_path: Path):
     """--measurement는 execute_measurement_scan으로만 라우팅(거래 스캔 미호출), top_n 기본 30."""
-    import v3_discord.scan_runner as sr
+    import trade.infra.scan_runner as sr
 
     calls: dict[str, object] = {}
     monkeypatch.setattr(sr, "load_env", lambda p: Settings({}, "test"))
@@ -908,7 +897,7 @@ def test_soft_providers_share_injected_quote_client(tmp_path: Path):
     (이전엔 빌더마다 build_quote_client를 호출해 client별 KisRateLimiter가 생겨
     P2-4 '프로세스당 하나의 스로틀'이 스캐너 안에서 단편화됐다 — Codex 적발.)
     """
-    import v3_discord.scan_runner as sr
+    import trade.infra.scan_runner as sr
 
 
     class _StubClient:
@@ -964,5 +953,5 @@ def test_run_scan_once_threads_watchlist_store_seed_and_curation(tmp_path: Path)
     assert WATCHLIST_SEED_TAG in by_sym["SEED"]["engine_votes"]   # seed 배선 관통
     assert store.path.exists()                                    # 큐레이션 훅 실행
     # 구조 방어(Q6): 측정 스캔 진입점은 watchlist_store 파라미터 자체가 없어 seed/curate 불가.
-    from v3_discord.scan_runner import run_measurement_scan_once
+    from trade.infra.scan_runner import run_measurement_scan_once
     assert "watchlist_store" not in inspect.signature(run_measurement_scan_once).parameters

@@ -2,7 +2,7 @@
 
 Usage:
     from trade.shared.utils.logging import get_logger
-    log = get_logger("v3_discord.scanner")
+    log = get_logger("trade.observe.scanner")
     log.info("scan complete", extra={"candidates": 5})
 """
 from __future__ import annotations

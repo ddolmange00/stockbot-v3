@@ -107,6 +107,6 @@ def format_scan_embed(
         "description": f"{emoji} Data: {dq.status}{stale_note} | Top {shown}/{total} candidates",
         "color": color,
         "fields": fields,
-        "footer": {"text": f"v3_discord · {now.strftime('%H:%M UTC')}"},
+        "footer": {"text": f"STOCKBOT V3 · {now.strftime('%H:%M UTC')}"},
         "timestamp": now.isoformat(),
     }

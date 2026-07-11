@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+from surface.discord.formatters.discord_scan_formatter import format_scan_embed
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
@@ -16,8 +17,6 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
     Provenance,
 )
-
-from out_discord.formatters.discord_scan_formatter import format_scan_embed
 
 NOW = datetime(2026, 6, 1, 3, 30, tzinfo=UTC)
 
@@ -71,7 +70,7 @@ def test_happy_path_renders_fields():
 def test_now_injection_is_deterministic():
     e = format_scan_embed(_file([_item(1, "X")]), now=NOW)
     assert e["timestamp"] == NOW.isoformat()
-    assert e["footer"]["text"] == "v3_discord · 03:30 UTC"
+    assert e["footer"]["text"] == "STOCKBOT V3 · 03:30 UTC"
 
 
 def test_empty_candidates_honest_embed():

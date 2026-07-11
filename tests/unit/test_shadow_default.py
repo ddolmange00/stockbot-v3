@@ -69,7 +69,7 @@ def test_activation_policy_baseline_has_no_regime_gate():
 # --------------------------------------------------------------------------- #
 
 def _source_files():
-    for base in ("trade", "v3_trader", "v3_discord", "engine"):
+    for base in ("trade", "surface", "v3_trader"):
         yield from (_REPO / base).rglob("*.py")
 
 

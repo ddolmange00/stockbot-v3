@@ -513,7 +513,7 @@ def shape_tag_verdict(report: dict[str, Any], source_file: str | None) -> dict[s
 class ShadowReader:
     """페이퍼 원장 + reject_tracker forward 측정을 read-only로 집계.
 
-    log_dir = DashboardReader와 동일(단일 진실원 — 페이퍼 fill 출처를 둘이 공유).
+    log_dir = 다른 로그-소싱 리더(ShadowPerfReader 등)와 동일(단일 진실원 — fill 출처를 공유).
     verdict_dir = verdict runner의 리포트 디렉토리(gitignored).
     """
 

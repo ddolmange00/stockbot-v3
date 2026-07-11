@@ -1,16 +1,20 @@
-"""Architecture boundary guards: v3_trader must not couple to v3_discord — neither by IMPORT nor by a
-file-path READ of the scanner-private thesis store.
+"""Architecture boundary guards (S6): the trade CORE must stay decoupled from the discord SURFACE,
+and the keyless discord surface must hold NO order capability.
 
-architecture.md: "v3_trader는 v3_discord 모듈을 import하지 않는다" — the only cross-process channel is
-shared/candidates (a file). Two distinct leak vectors, two distinct guards:
-  - IMPORT vector → ``test_v3_trader_never_imports_v3_discord`` (AST scan). Since thesis_store.py /
-    thesis_tracker.py live under v3_discord/scanner, this also catches any trader `import` of thesis.
-  - PATH-READ vector → ``test_v3_trader_never_references_thesis_store`` (text scan). A trader could read
-    the thesis JSON by path with NO v3_discord import (it already reads shared/candidates by path), so
-    the import scan ALONE does NOT prove "never reads the store" — this string scan pins the W3
-    trader↛thesis READ invariant directly.
+Two one-way invariants, two static AST guards:
+  - CORE ↛ discord surface → ``test_trade_core_never_imports_discord_surface``. The discord bot runs
+    as a SEPARATE keyless process (``surface.discord.main``); the trade daemon must never import it so
+    it can run headless. (``surface.telegram`` is an in-process alert SINK the core DOES use — telegram
+    is not a separate process, so it is deliberately NOT part of this boundary.)
+  - discord surface ↛ order path → ``test_discord_surface_holds_no_order_capability``. The keyless
+    surface (no KIS key — SurfaceEnvGuard) must never import the execution/risk modules
+    (``trade.execute`` / ``trade.risk``, incl. ``trade.risk.kill_switch``): it reads shared
+    contracts/measurement and drops request markers, but it structurally cannot place, size, or gate
+    an order.
 
-Static scans — no import side effects.
+This replaces the pre-S6 v3_trader↛v3_discord + trader↛thesis-store guards: the scanner and trader
+are now ONE process (trade core), so those cross-process boundaries no longer exist — the meaningful
+boundary is now core ↛ (separate) discord surface. Static scans — no import side effects.
 """
 from __future__ import annotations
 
@@ -18,61 +22,63 @@ import ast
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_TRADER_ROOT = _REPO_ROOT / "v3_trader"
+_TRADE_CORE_ROOT = _REPO_ROOT / "trade"
+_DISCORD_SURFACE_ROOT = _REPO_ROOT / "surface" / "discord"
 
-# scanner-private thesis store identifiers (thesis_store._THESIS_FILENAME, scan_runner SHARED_THESIS_DIR
-# default + env key, the store class/modules) — a trader reference to ANY of these breaches invariant 4.
-_THESIS_STORE_TOKENS = (
-    "thesis_by_symbol",
-    "watchlist_thesis",
-    "SHARED_THESIS_DIR",
-    "WatchlistStore",
-    "thesis_store",
-    "thesis_tracker",
+# order-path package prefixes the keyless surface must never import (execution + risk, incl.
+# ``trade.risk.kill_switch``). A surface import of any of these would breach the no-order-capability floor.
+# The runtime loops / runner / scan CLI are included too: they transitively pull the whole order graph
+# (and the runner holds the KIS-keyed env), so a surface import of any of them would smuggle order
+# capability past the two direct prefixes (§3-J latent-coupling guard).
+_ORDER_PATH_PREFIXES = (
+    "trade.execute",
+    "trade.risk",
+    "trade.infra.runtime",
+    "trade.infra.runner",
+    "trade.infra.scan_runner",
 )
 
 
-def _v3_discord_imports(py: Path) -> list[str]:
+def _imported_modules(py: Path) -> list[str]:
+    """Fully-qualified absolute module names imported by ``py`` (``import x`` + ``from x import``)."""
     tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
-    hits: list[str] = []
+    mods: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            hits += [a.name for a in node.names
-                     if a.name == "v3_discord" or a.name.startswith("v3_discord.")]
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if mod == "v3_discord" or mod.startswith("v3_discord."):
-                hits.append(mod)
-    return hits
+            mods += [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            mods.append(node.module)
+    return mods
 
 
-def test_v3_trader_never_imports_v3_discord():
+def test_trade_core_never_imports_discord_surface():
     offenders = {}
-    for py in _TRADER_ROOT.rglob("*.py"):
-        hits = _v3_discord_imports(py)
+    for py in _TRADE_CORE_ROOT.rglob("*.py"):
+        hits = [m for m in _imported_modules(py)
+                if m == "surface.discord" or m.startswith("surface.discord.")]
         if hits:
             offenders[str(py.relative_to(_REPO_ROOT))] = hits
     assert not offenders, (
-        f"v3_trader must not import v3_discord (incl. thesis_store/thesis_tracker): {offenders}"
+        f"trade core must not import the separate keyless discord surface (headless boundary): {offenders}"
     )
 
 
-def test_v3_trader_never_references_thesis_store():
-    # PATH-READ vector: a trader reading shared/watchlist_thesis/thesis_by_symbol.json by path needs no
-    # v3_discord import, so the import scan would miss it. Pin that no trader source names the store.
+def test_discord_surface_holds_no_order_capability():
     offenders = {}
-    for py in _TRADER_ROOT.rglob("*.py"):
-        text = py.read_text(encoding="utf-8")
-        hits = [tok for tok in _THESIS_STORE_TOKENS if tok in text]
+    for py in _DISCORD_SURFACE_ROOT.rglob("*.py"):
+        hits = [m for m in _imported_modules(py)
+                if any(m == p or m.startswith(p + ".") for p in _ORDER_PATH_PREFIXES)]
         if hits:
             offenders[str(py.relative_to(_REPO_ROOT))] = hits
     assert not offenders, (
-        f"v3_trader must not read the scanner-private thesis store by path/name (invariant 4): {offenders}"
+        f"keyless discord surface must not import the order path (trade.execute / trade.risk): {offenders}"
     )
 
 
-def test_scan_covers_real_trader_sources():
-    # guard against a silent no-op: a wrong path would make rglob empty → the boundary tests would
-    # trivially pass. Pin that the scan actually inspected the trader package.
-    assert _TRADER_ROOT.is_dir()
-    assert any(_TRADER_ROOT.rglob("*.py")), "no v3_trader/*.py found — boundary scan would be vacuous"
+def test_boundary_scans_are_not_vacuous():
+    # guard against a silent no-op: a wrong root would make rglob empty → the boundary tests would
+    # trivially pass. Pin that both roots actually contain sources to inspect.
+    assert _TRADE_CORE_ROOT.is_dir() and any(_TRADE_CORE_ROOT.rglob("*.py")), "no trade/*.py found"
+    assert _DISCORD_SURFACE_ROOT.is_dir() and any(_DISCORD_SURFACE_ROOT.rglob("*.py")), (
+        "no surface/discord/*.py found"
+    )
