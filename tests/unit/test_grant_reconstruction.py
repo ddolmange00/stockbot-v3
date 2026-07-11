@@ -23,8 +23,7 @@ from trade.shared.contracts.grant_reconstruction import (
     compare_grants,
     reconstruct_grants,
 )
-
-from engine.shared.contracts.strategy_catalog import (
+from trade.strategy.strategy_catalog import (
     derive_grant_trigger_map,
     derive_reconstructable_playbooks,
     derive_unreconstructable_playbooks,
@@ -200,7 +199,7 @@ def test_reconstructable_partition_matches_engine_producer() -> None:
     """RECONSTRUCTABLE == engine-producer playbooks; UNRECONSTRUCTABLE == ranker-producer playbooks
     (single-tag encoding ↔ engine; composite ↔ ranker). Keeps the producer vocabulary consistent
     from the reconstruction perspective."""
-    from engine.shared.contracts.strategy_catalog import (
+    from trade.strategy.strategy_catalog import (
         derive_engine_producer_playbooks,
         derive_ranker_granted_playbooks,
     )

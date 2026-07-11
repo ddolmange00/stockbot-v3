@@ -1,9 +1,7 @@
 """v3_trader position sizing + management layer."""
 from __future__ import annotations
 
-from trade.risk.risk_sizer import RiskSizer, SizingParams, SizingResult
-
-from engine.position.models import (
+from trade.manage.models import (
     ManageContext,
     ManageParams,
     ManageResult,
@@ -12,7 +10,8 @@ from engine.position.models import (
     PositionError,
     PositionState,
 )
-from engine.position.position_manager import PositionManager
+from trade.manage.position_manager import PositionManager
+from trade.risk.risk_sizer import RiskSizer, SizingParams, SizingResult
 
 __all__ = [
     "ManageContext",

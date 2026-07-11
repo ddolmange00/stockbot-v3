@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+from trade.learn.exit_attribution import build_closed_trades, trade_event_partition_paths
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -21,7 +22,6 @@ from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.contracts.trade_journal import TradeEvent
 from trade.shared.utils.env_loader import Settings
 
-from engine.exit_attribution import build_closed_trades, trade_event_partition_paths
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.observe_loop import (
     EntryEvalRow,
@@ -241,7 +241,8 @@ def test_step_news_invalidation_exits_all_coexisting_setups_one_pass(tmp_path):
     첫 호출이 앵커를 갱신해 같은 틱 2번째 호출이 None(no_data) → 첫 순회 setup 만 청산·공존 setup 은
     악재 종목을 다음 interval(기본 300s)까지 계속 보유. 수정 = 패스당 심볼당 1회 폴 + 캐시 공유
     (_check_news_once). 검수관 재현 시나리오(000660 S01_orb+S04_swing_breakout + delisting) 그대로 박제."""
-    from engine.position.news_invalidation import NewsDisclosureMonitor
+    from trade.manage.news_invalidation import NewsDisclosureMonitor
+
     from engine.signals.fundamentals.dart_disclosure import (
         DisclosureRecord,
         assess_recent_disclosures,

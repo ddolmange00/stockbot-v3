@@ -40,10 +40,7 @@ from __future__ import annotations
 
 import math
 
-from trade.shared.utils.logging import get_logger
-from trade.shared.utils.time_utils import utc_now_iso
-
-from engine.position.models import (
+from trade.manage.models import (
     ManageContext,
     ManageParams,
     ManageResult,
@@ -51,23 +48,25 @@ from engine.position.models import (
     PositionAction,
     PositionState,
 )
-from engine.position.stop_manager import (
+from trade.manage.stop_manager import (
     arm_breakeven_stop,
     breakeven_stop,
     pyramid_new_stop,
     trail_stop,
 )
-from engine.position.take_profit_manager import scale_out_qty, tp1_target_price, tp_target
-from engine.position.time_stop import (
+from trade.manage.take_profit_manager import scale_out_qty, tp1_target_price, tp_target
+from trade.manage.time_stop import (
     TimeStopAction,
     TimeStopContext,
     TimeStopParams,
     compute_time_stop,
 )
+from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import utc_now_iso
 
 # 모듈-객체 참조(호출 시점 attribute 접근) — strategy_spec 레지스트리가 ManageParams(engine.position.models)를
 # 런타임 구성(S04 manage 오버라이드·2026-07-05)하므로 from-import 는 import 순서에 따라 순환 ImportError.
-from engine.strategy import strategy_spec as _strategy_spec
+from trade.strategy import strategy_spec as _strategy_spec
 
 log = get_logger(__name__)
 

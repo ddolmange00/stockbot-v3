@@ -11,6 +11,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from trade.learn.exit_attribution import (
+    TRADE_EVENTS_GLOB,
+    TRADE_EVENTS_LOG,
+    TradeJournalWriter,
+    build_closed_trades,
+    read_trade_events_span,
+    trade_event_partition_paths,
+    trade_events_filename,
+)
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -31,15 +40,6 @@ from trade.shared.contracts.trade_journal import (
 )
 from trade.shared.quant.trade_attribution import PnlAttribution
 
-from engine.exit_attribution import (
-    TRADE_EVENTS_GLOB,
-    TRADE_EVENTS_LOG,
-    TradeJournalWriter,
-    build_closed_trades,
-    read_trade_events_span,
-    trade_event_partition_paths,
-    trade_events_filename,
-)
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
 

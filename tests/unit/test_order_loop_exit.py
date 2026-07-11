@@ -25,6 +25,8 @@ import pytest
 from trade.execute.order_reconciler import MismatchCause, ReconcileOutcome
 from trade.execute.order_state_machine import OrderState
 from trade.execute.paper_broker import OrderType, Side
+from trade.learn.exit_attribution import trade_event_partition_paths
+from trade.manage.models import Position, PositionAction, PositionState
 from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
@@ -32,7 +34,6 @@ from trade.shared.contracts.entry_decision_schema import (
 )
 from trade.shared.utils.env_loader import Settings
 
-from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.order_loop import (
     _NAKED_REALERT_TICKS,
@@ -46,7 +47,6 @@ from engine.orchestration.runtime.order_loop import (
     order_tick,
 )
 from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
-from engine.position.models import Position, PositionAction, PositionState
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 from v3_trader.execution.kis_order_records import Holding
 
@@ -961,7 +961,7 @@ def test_daily_loss_anchor_rejects_nonfinite_equity(tmp_path):
 def test_daily_loss_anchor_survives_restart_same_day(tmp_path):
     """L1 durable: a same-day restart restores the anchor from the durable store (a fresh ledger
     seeded from RuntimeState), so the denominator does not re-anchor to a mid-day equity."""
-    from engine.position.position_store import RuntimeState, RuntimeStateStore
+    from trade.manage.position_store import RuntimeState, RuntimeStateStore
 
     store = RuntimeStateStore(tmp_path / "state")
     store.save(RuntimeState(

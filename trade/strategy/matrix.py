@@ -37,11 +37,6 @@ from engine.ranking.screeners import (
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
 )
-from engine.shared.contracts.strategy_catalog import (
-    derive_engine_producer_playbooks,
-    derive_ranker_granted_playbooks,
-)
-from engine.strategy.strategy_spec import _ARCHETYPES, _STOP_SOURCES, resolve_strategy
 from trade.shared.contracts.candidate_schema import (
     CANDIDATE_TYPES,
     PLAYBOOK_ORDER,
@@ -52,6 +47,11 @@ from trade.strategy.labels import (
     EntryStrategyLabel,
     derive_entry_strategy_v0,
 )
+from trade.strategy.strategy_catalog import (
+    derive_engine_producer_playbooks,
+    derive_ranker_granted_playbooks,
+)
+from trade.strategy.strategy_spec import _ARCHETYPES, _STOP_SOURCES, resolve_strategy
 
 __all__ = [
     "SCAN_ENTRY_MATRIX",

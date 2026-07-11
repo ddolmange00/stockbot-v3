@@ -7,11 +7,10 @@ intents, deduped per symbol at the MAX commitment. Feeds both the OrderTickRepor
 """
 from __future__ import annotations
 
+from trade.manage.position_store import OpenBuyIntent
 from trade.risk.capital_accounting import GrossExposure, compute_gross_exposure
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.kis.order_records import Holding
-
-from engine.position.position_store import OpenBuyIntent
 
 _RUN = "paper-20260611T0600Z-ab12"
 _TS = "2026-06-11T06:00:00+00:00"

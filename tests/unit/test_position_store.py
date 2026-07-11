@@ -10,15 +10,15 @@ from __future__ import annotations
 import json
 
 import pytest
-
-from engine.position.models import Position, PositionState
-from engine.position.position_store import (
+from trade.manage.models import Position, PositionState
+from trade.manage.position_store import (
     OpenBuyIntent,
     RuntimeState,
     RuntimeStateStore,
     StateStoreError,
     build_rehydrate_plan,
 )
+
 from v3_trader.execution.kis_order_records import Holding
 
 BINGGRAE = "005180"
@@ -112,7 +112,7 @@ def test_legacy_position_without_pyramid_fields_defaults(tmp_path):
 
 def test_pyramid_add_marker_round_trip(tmp_path):
     """M-4 S2: in-flight add 멱등 마커가 save/load 를 살아남는다(broker 콜 前 durable 화의 전제)."""
-    from engine.position.position_store import PyramidAddMarker
+    from trade.manage.position_store import PyramidAddMarker
 
     store = RuntimeStateStore(tmp_path)
     marker = PyramidAddMarker(

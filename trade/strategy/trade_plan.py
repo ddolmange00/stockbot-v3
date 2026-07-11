@@ -19,14 +19,13 @@ from trade.entry.tranche_plan import TranchePlan, build_tranche_plan
 from trade.levels.level_map import build_level_map, nearest_support_zone_below
 from trade.shared.contracts.candidate_schema import KeyLevels
 from trade.shared.utils.kr_tick import round_to_kr_tick
-
-from engine.strategy.strategy_spec import (
+from trade.strategy.strategy_spec import (
     derive_scenario_geometry,
     resolve_stop_source_level,
 )
 
 if TYPE_CHECKING:  # annotation 전용 — build_trade_plan 의 트레이더 경로 파라미터
-    from engine.strategy.strategy_spec import StrategySpec
+    from trade.strategy.strategy_spec import StrategySpec
 
 # ── 매매 시나리오 진입 geometry (Action 슬라이스, 2026-06-15 · R2 흡수 2026-07-03 · R3 이동) ─────
 # 대표님 "대시보드는 실제 매매 과정을 보여줘야". 진입 geometry는 트레이더 watcher(_PLAYBOOK_SPEC)가

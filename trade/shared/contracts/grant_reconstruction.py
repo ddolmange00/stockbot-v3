@@ -29,11 +29,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.shared.contracts.strategy_catalog import (
+from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER, CandidateItem
+from trade.strategy.strategy_catalog import (
     derive_grant_trigger_map,
     derive_unreconstructable_playbooks,
 )
-from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER, CandidateItem
 
 __all__ = [
     "GrantComparison",

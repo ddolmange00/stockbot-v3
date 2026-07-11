@@ -25,9 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from trade.shared.utils.logging import get_logger
-
 from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
+from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

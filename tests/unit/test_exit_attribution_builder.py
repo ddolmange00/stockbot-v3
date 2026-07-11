@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from trade.learn.exit_attribution import build_closed_trades, map_exit_reason
 from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
@@ -15,8 +16,6 @@ from trade.shared.contracts.trade_journal import (
     TradeStatus,
     make_event_id,
 )
-
-from engine.exit_attribution import build_closed_trades, map_exit_reason
 
 # ----------------------------------------------------------------------------- map_exit_reason
 
@@ -38,7 +37,7 @@ def test_stop_hit_trailing_when_stop_raised():
 def test_stop_hit_breakeven_when_armed_in_initial_risk():
     """F8: a raised stop hit while still INITIAL_RISK could only have been raised by the pre-TP1
     breakeven-arm (arm_breakeven_stop is the sole stop-raiser in INITIAL_RISK) -> BREAKEVEN, additive."""
-    from engine.position.models import PositionState
+    from trade.manage.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=9500.0, initial_stop=9000.0,
@@ -51,7 +50,7 @@ def test_stop_hit_breakeven_when_armed_in_initial_risk():
 
 def test_stop_hit_trailing_in_runner_state():
     """RUNNER = trail_stop raised it -> TRAILING (unchanged), not breakeven."""
-    from engine.position.models import PositionState
+    from trade.manage.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=9500.0, initial_stop=9000.0,
@@ -62,7 +61,7 @@ def test_stop_hit_trailing_in_runner_state():
 
 def test_stop_hit_tp1_locked_stays_trailing_backward_compat():
     """TP1_LOCKED keeps the legacy TRAILING label (only the INITIAL_RISK arm is reinterpreted)."""
-    from engine.position.models import PositionState
+    from trade.manage.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=9500.0, initial_stop=9000.0,
@@ -73,7 +72,7 @@ def test_stop_hit_tp1_locked_stays_trailing_backward_compat():
 
 def test_stop_hit_protective_ignores_state():
     """current==initial is PROTECTIVE regardless of state (never-raised stop)."""
-    from engine.position.models import PositionState
+    from trade.manage.models import PositionState
 
     c = map_exit_reason(
         "stop_hit", current_stop=9000.0, initial_stop=9000.0,

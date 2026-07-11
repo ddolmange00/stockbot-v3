@@ -14,6 +14,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
+from trade.manage.models import Position, PositionState
+from trade.manage.news_invalidation import (
+    NewsDisclosureMonitor,
+    NewsInvalidationParams,
+    evaluate_news_invalidation,
+)
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -30,12 +36,6 @@ from engine.orchestration.runtime.order_loop import (
 from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
-)
-from engine.position.models import Position, PositionState
-from engine.position.news_invalidation import (
-    NewsDisclosureMonitor,
-    NewsInvalidationParams,
-    evaluate_news_invalidation,
 )
 from engine.signals.fundamentals.dart_disclosure import (
     DisclosureAssessment,

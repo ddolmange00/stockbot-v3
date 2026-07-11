@@ -20,6 +20,15 @@ from datetime import UTC, datetime
 import httpx
 from trade.entry.limit_reaper import ReapParams
 from trade.execute.paper_broker import OrderType, Side
+from trade.manage.keys import make_position_key
+from trade.manage.models import Position, PositionState
+from trade.manage.news_invalidation import NewsInvalidationParams
+from trade.manage.position_store import (
+    LadderTrigger,
+    OpenBuyIntent,
+    RuntimeState,
+    build_rehydrate_plan,
+)
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -42,15 +51,6 @@ from engine.orchestration.runtime.order_loop import (
     order_tick,
 )
 from engine.orchestration.runtime.shadow_lifecycle import LadderParams
-from engine.position.keys import make_position_key
-from engine.position.models import Position, PositionState
-from engine.position.news_invalidation import NewsInvalidationParams
-from engine.position.position_store import (
-    LadderTrigger,
-    OpenBuyIntent,
-    RuntimeState,
-    build_rehydrate_plan,
-)
 from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from v3_trader.execution.kis_order_records import Holding
 
@@ -185,8 +185,9 @@ def _pos(symbol=SYM, *, strategy_id, qty_open=10, entry=72600.0, stop=71000.0) -
 # ------------------------------------------------------------------ ⓐ 진입 순회(shared SSOT)
 def test_eligible_setups_shared_enumeration_matches_observe():
     """공존 순회 축 = strategy_spec.eligible_setup_playbooks(shared SSOT). observe alias 와 동일 객체."""
+    from trade.strategy.strategy_spec import eligible_setup_playbooks
+
     from engine.orchestration.runtime.observe_loop import _eligible_setup_playbooks
-    from engine.strategy.strategy_spec import eligible_setup_playbooks
     assert _eligible_setup_playbooks is eligible_setup_playbooks
     out = eligible_setup_playbooks(_coexist_candidate())
     assert out == [_DAY_PB, _SWING_PB]  # PLAYBOOK_ORDER canonical(INTRADAY_ORB 앞)

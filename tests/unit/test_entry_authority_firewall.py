@@ -38,14 +38,14 @@ from __future__ import annotations
 
 from trade.entry.watch.watcher import _PLAYBOOK_SPEC
 from trade.shared.contracts.candidate_schema import PLAYBOOKS
-
-from engine.orchestration.engine_registry import ENGINE_REGISTRY, EngineRole
-from engine.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
-from engine.shared.contracts.strategy_catalog import (
+from trade.strategy.strategy_catalog import (
     derive_engine_producer_playbooks,
     derive_grant_trigger_map,
     derive_ranker_granted_playbooks,
 )
+
+from engine.orchestration.engine_registry import ENGINE_REGISTRY, EngineRole
+from engine.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
 
 # The entry-authority surface engines may grant today (a new entry behavior = a deliberate edit).
 _PINNED_ENGINE_PLAYBOOKS = frozenset(

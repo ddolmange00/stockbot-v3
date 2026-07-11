@@ -6,8 +6,7 @@ R = 1,000. TP1 (+1R) = 71,000, TP2 (+2R) = 72,000.
 from __future__ import annotations
 
 import pytest
-
-from engine.position.models import (
+from trade.manage.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -15,9 +14,9 @@ from engine.position.models import (
     PositionError,
     PositionState,
 )
-from engine.position.position_manager import PositionManager
-from engine.position.stop_manager import breakeven_stop, raise_only, trail_stop
-from engine.position.take_profit_manager import scale_out_qty, tp_target
+from trade.manage.position_manager import PositionManager
+from trade.manage.stop_manager import breakeven_stop, raise_only, trail_stop
+from trade.manage.take_profit_manager import scale_out_qty, tp_target
 
 _RUN = "run-2026-05-29-001"
 _SYM = "005930"

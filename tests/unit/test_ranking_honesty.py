@@ -15,9 +15,9 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
+from trade.strategy.strategy_catalog import derive_grant_trigger_map
 
 from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
-from engine.shared.contracts.strategy_catalog import derive_grant_trigger_map
 from engine.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,

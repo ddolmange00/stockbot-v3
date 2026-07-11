@@ -10,6 +10,14 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from trade.learn.exit_attribution import trade_event_partition_paths
+from trade.learn.exit_attribution.exit_reason_map import map_exit_reason
+from trade.manage.news_invalidation import (
+    DEFAULT_NEWS_CHECK_INTERVAL_SEC,
+    NewsDisclosureMonitor,
+    NewsInvalidationParams,
+    evaluate_news_invalidation,
+)
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -18,15 +26,7 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.contracts.trade_journal import ExitReason, ExitTier
 
-from engine.exit_attribution import trade_event_partition_paths
-from engine.exit_attribution.exit_reason_map import map_exit_reason
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.position.news_invalidation import (
-    DEFAULT_NEWS_CHECK_INTERVAL_SEC,
-    NewsDisclosureMonitor,
-    NewsInvalidationParams,
-    evaluate_news_invalidation,
-)
 from engine.signals.fundamentals.dart_disclosure import (
     DisclosureRecord,
     assess_recent_disclosures,

@@ -34,7 +34,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
-from engine.strategy.strategy_spec import derive_activation_by_playbook
+from trade.strategy.strategy_spec import derive_activation_by_playbook
 
 
 @dataclass(frozen=True)

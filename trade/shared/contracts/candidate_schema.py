@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from engine.shared.contracts.strategy_catalog import derive_playbook_order
 from trade.shared.utils.logging import get_logger
+from trade.strategy.strategy_catalog import derive_playbook_order
 
 log = get_logger(__name__)
 

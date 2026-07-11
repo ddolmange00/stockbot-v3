@@ -16,6 +16,7 @@ import pytest
 from trade.entry.activation.conditions import ActivationParams
 from trade.entry.watch.entry_confirm import EntryConfirmParams
 from trade.entry.watch.watcher import WatcherParams
+from trade.manage.models import ManageParams
 from trade.observe.market_data.market_session import (
     KR_LUNCH_SUPPRESS_END,
     KR_LUNCH_SUPPRESS_START,
@@ -36,7 +37,6 @@ from engine.orchestration.runtime.observe_loop import (
     load_watcher_params,
 )
 from engine.orchestration.runtime.order_loop import LoopLedger, StaleProtectionParams, _compute_mtm
-from engine.position.models import ManageParams
 from v3_discord.scan_runner import _load_universe_params
 
 

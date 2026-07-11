@@ -25,9 +25,8 @@ from trade.shared.contracts.candidate_schema import (
     THESIS_TYPES,
     KeyLevels,
 )
-
-from engine.strategy.strategy_spec import derive_playbook_thesis, select_primary_playbook
-from engine.strategy.trade_plan import (
+from trade.strategy.strategy_spec import derive_playbook_thesis, select_primary_playbook
+from trade.strategy.trade_plan import (
     _SCENARIO_GEOMETRY,  # noqa: F401 — 드리프트 가드 테스트가 이 모듈 경로로 import(re-export)
     build_trade_plan,
 )

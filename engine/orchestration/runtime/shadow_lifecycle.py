@@ -38,7 +38,36 @@ from trade.entry.limit_reaper import (
 )
 from trade.entry.tranche_plan import TranchePlan, TranchePlanError, TrancheStatus
 from trade.entry.watch.entry_confirm import candidate_is_breakout
+from trade.learn.exit_attribution import TradeJournalWriter, map_exit_reason
 from trade.levels.level_map import build_structures_below
+from trade.manage.anticipatory_exit import (
+    AnticipatoryParams,
+    AnticipatoryState,
+    evaluate_anticipatory_exit,
+)
+from trade.manage.close_confirm_break import (
+    CloseConfirmParams,
+    close_confirm_window_due,
+)
+from trade.manage.eod_flatten import EodFlattenParams, eod_flatten_due
+from trade.manage.keys import (
+    make_position_key,
+    symbol_of_key,
+)
+from trade.manage.models import (
+    ManageContext,
+    ManageParams,
+    Position,
+    PositionAction,
+    PositionError,
+    PositionState,
+)
+from trade.manage.news_invalidation import (
+    NewsInvalidationParams,
+    evaluate_news_invalidation,
+)
+from trade.manage.position_manager import PositionManager
+from trade.manage.stop_manager import pyramid_new_stop
 from trade.risk.portfolio_gates import (
     cumulative_drawdown_breached,
     daily_loss_breached,
@@ -78,48 +107,19 @@ from trade.shared.quant.trade_attribution import compute_pnl_attribution
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.time_utils import market_trading_date, utc_now
-
-from engine.exit_attribution import TradeJournalWriter, map_exit_reason
-from engine.position.anticipatory_exit import (
-    AnticipatoryParams,
-    AnticipatoryState,
-    evaluate_anticipatory_exit,
-)
-from engine.position.close_confirm_break import (
-    CloseConfirmParams,
-    close_confirm_window_due,
-)
-from engine.position.eod_flatten import EodFlattenParams, eod_flatten_due
-from engine.position.keys import (
-    make_position_key,
-    symbol_of_key,
-)
-from engine.position.models import (
-    ManageContext,
-    ManageParams,
-    Position,
-    PositionAction,
-    PositionError,
-    PositionState,
-)
-from engine.position.news_invalidation import (
-    NewsInvalidationParams,
-    evaluate_news_invalidation,
-)
-from engine.position.position_manager import PositionManager
-from engine.position.stop_manager import pyramid_new_stop
-from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
-from engine.strategy.strategy_spec import (
+from trade.strategy.strategy_spec import (
     eod_flatten_enabled,
     resolve_strategy,
     select_primary_playbook,
 )
-from engine.strategy.trade_plan import (
+from trade.strategy.trade_plan import (
     LadderPlacement,
     build_ladder_plan,
     build_retest_ladder_plan,
     place_dynamic_ladder,
 )
+
+from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 
 log = logging.getLogger(__name__)
 

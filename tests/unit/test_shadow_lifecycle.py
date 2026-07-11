@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.limit_reaper import ReapParams
+from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -18,7 +19,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 
-from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
@@ -427,9 +427,8 @@ def test_non_finite_price_holds_no_emit_no_change(tmp_path):
 
 def test_round_trip_events_to_closed_trade(tmp_path):
     """학습루프 물리 경로: shadow emit → trade_events.jsonl → build_closed_trades → ClosedTrade."""
+    from trade.learn.exit_attribution import build_closed_trades
     from trade.shared.contracts.trade_journal import TradeEvent
-
-    from engine.exit_attribution import build_closed_trades
 
     book = _entered(tmp_path)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop_hit full exit
@@ -459,9 +458,8 @@ def test_manage_emit_fail_soft(tmp_path):
 # ============================ D2 KR 비용모델 — realized_net/R 배선 ============================
 def test_d2_realized_net_and_r_on_full_exit(tmp_path):
     """KR 비용(commission 양측+증권거래세 매도) 차감 → realized_net/R 산출. slippage 미차감(관측가 체결)."""
+    from trade.learn.exit_attribution import build_closed_trades
     from trade.shared.contracts.trade_journal import TradeEvent
-
-    from engine.exit_attribution import build_closed_trades
 
     book = _entered(tmp_path)  # 진입 72000·stop 70000·qty=floor(100000/2000)=50
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop_hit full exit @69000(관측가)
@@ -485,9 +483,8 @@ def test_d2_realized_net_and_r_on_full_exit(tmp_path):
 
 def test_d2_costs_reduce_net_on_winning_trade(tmp_path):
     """승리 trade도 비용만큼 net < gross(비용 항상 차감·realized_r net 기반)."""
+    from trade.learn.exit_attribution import build_closed_trades
     from trade.shared.contracts.trade_journal import TradeEvent
-
-    from engine.exit_attribution import build_closed_trades
 
     book = _entered(tmp_path)
     book.consider_manage("005930", _snap(price=74500.0), now=_NOW)  # tp1 partial(stop→breakeven)
@@ -502,10 +499,9 @@ def test_d2_costs_reduce_net_on_winning_trade(tmp_path):
 
 def test_d2_custom_cost_model_injected(tmp_path):
     """cost_model 주입 가능(0 요율 → net == gross·비용 0)."""
+    from trade.learn.exit_attribution import build_closed_trades
     from trade.shared.contracts.trade_journal import TradeEvent
     from trade.shared.quant.cost_model import KrCostModel
-
-    from engine.exit_attribution import build_closed_trades
 
     book = ShadowBook(tmp_path, run_id=_RUN_ID,
                       cost_model=KrCostModel(commission_rate_pct=0.0, tax_rate_pct=0.0, slippage_bps=0.0))
@@ -545,9 +541,8 @@ def test_d7_restore_open_position_across_restart(tmp_path):
 
 def test_d7_restored_position_closes_with_original_trade_id(tmp_path):
     """핵심 swing cross-restart 증명: run A 진입 → run B 재시작 복원 → run B 청산 → CLOSED 페어링(orphan 차단)."""
+    from trade.learn.exit_attribution import build_closed_trades
     from trade.shared.contracts.trade_journal import TradeEvent, TradeStatus
-
-    from engine.exit_attribution import build_closed_trades
 
     book1 = _entered(tmp_path)  # run A 진입(ENTRY_SNAPSHOT/FILL durable)
     entry_tid = _pos(book1, "005930").trade_id
@@ -658,9 +653,8 @@ def test_restore_evicts_legacy_position_without_strategy_id(tmp_path):
 
 def test_restore_evict_emits_trade_closed_no_orphan(tmp_path):
     """evict n건 → TRADE_CLOSED n건(1:1)·build_closed_trades 에서 OPEN 아님·alpha_eligible=False."""
+    from trade.learn.exit_attribution import build_closed_trades
     from trade.shared.contracts.trade_journal import TradeEvent, TradeStatus
-
-    from engine.exit_attribution import build_closed_trades
 
     # run A: 정상 진입(strategy_id 스탬프) → 영속(ENTRY_SNAPSHOT/FILL durable)
     book1 = _book(tmp_path)
@@ -1072,9 +1066,8 @@ def test_pullback_fill_no_slippage_even_when_enabled(tmp_path):
 
 
 def test_pullback_roundtrip_to_closed_trade_at_anchor(tmp_path):
+    from trade.learn.exit_attribution import build_closed_trades
     from trade.shared.contracts.trade_journal import TradeEvent
-
-    from engine.exit_attribution import build_closed_trades
     book = _book(tmp_path)
     book.consider_entry(
         _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0), would_trigger=True, now=_NOW,

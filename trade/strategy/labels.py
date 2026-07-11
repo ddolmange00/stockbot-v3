@@ -18,9 +18,9 @@ from collections.abc import Iterable, Sequence
 from enum import StrEnum
 
 from engine.ranking.screeners import SCREENER_TAGS
-from engine.shared.contracts.strategy_catalog import derive_grant_trigger_map
-from engine.strategy.strategy_spec import derive_watcher_spec, resolve_strategy
 from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER, PLAYBOOKS
+from trade.strategy.strategy_catalog import derive_grant_trigger_map
+from trade.strategy.strategy_spec import derive_watcher_spec, resolve_strategy
 
 
 class EntryStrategyLabel(StrEnum):

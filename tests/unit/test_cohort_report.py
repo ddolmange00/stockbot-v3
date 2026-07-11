@@ -11,6 +11,12 @@ import json
 from pathlib import Path
 
 import pytest
+from trade.learn.exit_attribution.cohort_report import (
+    COHORT_REPORT_VERSION,
+    build_cohort_report,
+    read_trade_events,
+)
+from trade.learn.exit_attribution.journal_writer import TRADE_EVENTS_LOG, TradeJournalWriter
 from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
@@ -23,13 +29,6 @@ from trade.shared.contracts.trade_journal import (
     make_event_id,
 )
 from trade.shared.quant.trade_attribution import PnlAttribution
-
-from engine.exit_attribution.cohort_report import (
-    COHORT_REPORT_VERSION,
-    build_cohort_report,
-    read_trade_events,
-)
-from engine.exit_attribution.journal_writer import TRADE_EVENTS_LOG, TradeJournalWriter
 
 # ----------------------------------------------------------------------------- event fixtures
 

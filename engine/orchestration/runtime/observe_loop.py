@@ -81,6 +81,19 @@ from trade.execute.kis_paper_broker_view import build_paper_broker_views
 from trade.execute.order_reconciler import ReconcileFinding, Reconciler
 from trade.execute.order_state_machine import OrderStateMachine
 from trade.execute.position_ownership import OwnershipReport, classify_holdings
+from trade.manage.anticipatory_exit import AnticipatoryParams
+from trade.manage.close_confirm_break import (
+    CloseConfirmParams,
+    parse_close_confirm_params,
+)
+from trade.manage.eod_flatten import parse_eod_flatten_params
+from trade.manage.keys import split_position_key
+from trade.manage.models import ManageParams
+from trade.manage.news_invalidation import (
+    DEFAULT_NEWS_CHECK_INTERVAL_SEC,
+    NewsDisclosureMonitor,
+    NewsInvalidationParams,
+)
 
 # kis_feed / replay_feed are NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.kis_feed import KisDataFeed
@@ -120,6 +133,14 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from trade.strategy.strategy_spec import (
+    eligible_setup_playbooks,
+    parse_disabled_strategies,
+    resolve_stop_source_level,
+    resolve_strategy,
+    select_primary_playbook,
+    strategy_disabled,
+)
 
 from engine.measurement.observation_history import (
     ObservationHistoryStore,
@@ -154,28 +175,7 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     parse_tranche_split,
 )
 from engine.orchestration.runtime.transitions import detect_transitions, state_label
-from engine.position.anticipatory_exit import AnticipatoryParams
-from engine.position.close_confirm_break import (
-    CloseConfirmParams,
-    parse_close_confirm_params,
-)
-from engine.position.eod_flatten import parse_eod_flatten_params
-from engine.position.keys import split_position_key
-from engine.position.models import ManageParams
-from engine.position.news_invalidation import (
-    DEFAULT_NEWS_CHECK_INTERVAL_SEC,
-    NewsDisclosureMonitor,
-    NewsInvalidationParams,
-)
 from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
-from engine.strategy.strategy_spec import (
-    eligible_setup_playbooks,
-    parse_disabled_strategies,
-    resolve_stop_source_level,
-    resolve_strategy,
-    select_primary_playbook,
-    strategy_disabled,
-)
 from out_telegram.alerts import (
     BackgroundNotifier,
     TelegramNotifier,
@@ -704,7 +704,7 @@ def build_observe_runtime(
     if indicators is None:
         if enable_live_indicators and runtime.config.env == "paper":
             # Lazy import keeps the live feed out of the module's default import graph (order_loop seam).
-            from engine.signals.indicator_feed.kis_indicator_feed import KisIndicatorFeed
+            from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
             indicators = KisIndicatorFeed(quote_client or client)
         else:
             indicators = NullIndicatorFeed()

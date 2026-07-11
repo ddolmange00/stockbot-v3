@@ -12,6 +12,8 @@ import inspect
 import httpx
 import pytest
 from trade.execute.kis_order_client import OrderGateError
+from trade.manage.models import Position, PositionState
+from trade.manage.position_store import RuntimeState
 from trade.observe.feed.replay_feed import NullIndicatorFeed
 from trade.shared.utils.env_loader import Settings
 
@@ -23,8 +25,6 @@ from engine.orchestration.runtime.order_loop import (
     boot_rehydrate_or_halt,
     build_order_runtime,
 )
-from engine.position.models import Position, PositionState
-from engine.position.position_store import RuntimeState
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -115,7 +115,7 @@ def test_build_order_runtime_default_indicators_is_live_in_paper(tmp_path):
     # SHADOW DEFAULT (2026-06-15): a paper build with no indicators/factory auto-wires the LIVE
     # KisIndicatorFeed (paper trades by default — no flag). The structural-0 NullIndicatorFeed is
     # now the opt-out (--no-live-indicators), not the default.
-    from engine.signals.indicator_feed.kis_indicator_feed import KisIndicatorFeed
+    from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
     rt = _order_runtime(tmp_path)
     assert isinstance(rt.indicators, KisIndicatorFeed)
     assert rt.kospi_regime_feed is not None  # regime LABEL feed paired with the live indicators
@@ -225,7 +225,7 @@ def test_boot_blocks_surplus_position_not_managed(tmp_path):
 
 
 def test_boot_corrupt_store_propagates(tmp_path):
-    from engine.position.position_store import StateStoreError
+    from trade.manage.position_store import StateStoreError
 
     rt = _order_runtime(tmp_path)
     rt.position_store.path.parent.mkdir(parents=True, exist_ok=True)

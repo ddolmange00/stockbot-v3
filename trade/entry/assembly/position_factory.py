@@ -32,8 +32,8 @@ import math
 from dataclasses import dataclass
 from enum import StrEnum
 
-from engine.position.models import Position, PositionError, PositionState
 from trade.execute.paper_broker import PaperFill, Side
+from trade.manage.models import Position, PositionError, PositionState
 from trade.shared.contracts.entry_decision_schema import EntryDecision
 
 

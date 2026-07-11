@@ -18,6 +18,8 @@ from datetime import UTC, datetime
 import httpx
 from trade.execute.order_state_machine import OrderState
 from trade.execute.paper_broker import OrderType, Side
+from trade.manage.keys import make_position_key
+from trade.manage.models import Position, PositionState
 from trade.observe.feed.replay_feed import NullIndicatorFeed
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -35,8 +37,6 @@ from engine.orchestration.runtime.order_loop import (
     build_order_runtime,
     order_tick,
 )
-from engine.position.keys import make_position_key
-from engine.position.models import Position, PositionState
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_transport import KisApiError
@@ -226,7 +226,7 @@ def test_paper_default_builds_live_indicator_feed(tmp_path):
     KisIndicatorFeed (rvol/atr live -> activation can fire -> paper entries accrue data) AND the
     paired KOSPI regime LABEL feed. This is the single load-bearing reversal: paper trades by
     default, with no flag — the prior structural-0 NullIndicatorFeed default is gone for paper."""
-    from engine.signals.indicator_feed.kis_indicator_feed import KisIndicatorFeed
+    from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
     rt = build_order_runtime(runtime)  # no indicators, no factory -> paper default
@@ -818,7 +818,7 @@ def _resting_intent(symbol="005930", *, qty=30, commit=72600.0, stop=52600.0, pr
     """A submitted-but-not-yet-built (resting/in-flight) BUY intent with a deterministic planned
     risk (commit_price - stop_loss) * qty. ``priced=False`` = a legacy pre-RG-M2 intent with NO
     commit_price (planned risk uncomputable → 0 heat contribution)."""
-    from engine.position.position_store import OpenBuyIntent
+    from trade.manage.position_store import OpenBuyIntent
 
     return OpenBuyIntent(
         order_id=f"paper-20260530060000-ab12:{symbol}:entry:resting",

@@ -118,6 +118,43 @@ from trade.execute.order_state_machine import OrderRecord, OrderState
 from trade.execute.paper_broker import OrderType, PaperFill, Side
 from trade.execute.position_ownership import OwnershipReport, classify_holdings
 from trade.levels.level_map import build_structures_below
+from trade.manage.anticipatory_exit import (
+    AnticipatoryParams,
+    AnticipatoryState,
+    evaluate_anticipatory_exit,
+)
+from trade.manage.eod_flatten import (
+    EodFlattenParams,
+    eod_flatten_due,
+    parse_eod_flatten_params,
+)
+from trade.manage.keys import make_position_key, symbol_of_key
+from trade.manage.models import (
+    ManageContext,
+    ManageParams,
+    Position,
+    PositionAction,
+    PositionError,
+    PositionState,
+)
+from trade.manage.news_invalidation import (
+    DEFAULT_NEWS_CHECK_INTERVAL_SEC,
+    NewsDisclosureMonitor,
+    NewsInvalidationParams,
+    evaluate_news_invalidation,
+)
+from trade.manage.position_manager import PositionManager
+from trade.manage.position_store import (
+    LadderTrigger,
+    OpenBuyIntent,
+    PyramidAddMarker,
+    RehydratePlan,
+    RuntimeState,
+    RuntimeStateStore,
+    StateStoreError,
+    build_rehydrate_plan,
+)
+from trade.manage.stop_manager import pyramid_new_stop
 
 # replay_feed is NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.replay_feed import NullIndicatorFeed
@@ -171,6 +208,20 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from trade.strategy.strategy_spec import (
+    eligible_setup_playbooks,
+    eod_flatten_enabled,
+    parse_disabled_strategies,
+    resolve_stop_source_level,
+    resolve_strategy,
+    select_primary_playbook,
+    strategy_disabled,
+)
+from trade.strategy.trade_plan import (
+    build_ladder_plan,
+    build_retest_ladder_plan,
+    place_dynamic_ladder,
+)
 
 from engine.orchestration.orchestrator import LoopParams
 from engine.orchestration.runtime.heartbeat import make_heartbeat_writer, safe_fire
@@ -211,57 +262,6 @@ from engine.orchestration.runtime.supervisor import SupervisorParams, Supervisor
 from engine.orchestration.runtime.trade_journal_sink import TradeJournalSink
 from engine.orchestration.runtime.transitions import detect_transitions as _detect_transitions
 from engine.orchestration.runtime.transitions import state_label as _state_label
-from engine.position.anticipatory_exit import (
-    AnticipatoryParams,
-    AnticipatoryState,
-    evaluate_anticipatory_exit,
-)
-from engine.position.eod_flatten import (
-    EodFlattenParams,
-    eod_flatten_due,
-    parse_eod_flatten_params,
-)
-from engine.position.keys import make_position_key, symbol_of_key
-from engine.position.models import (
-    ManageContext,
-    ManageParams,
-    Position,
-    PositionAction,
-    PositionError,
-    PositionState,
-)
-from engine.position.news_invalidation import (
-    DEFAULT_NEWS_CHECK_INTERVAL_SEC,
-    NewsDisclosureMonitor,
-    NewsInvalidationParams,
-    evaluate_news_invalidation,
-)
-from engine.position.position_manager import PositionManager
-from engine.position.position_store import (
-    LadderTrigger,
-    OpenBuyIntent,
-    PyramidAddMarker,
-    RehydratePlan,
-    RuntimeState,
-    RuntimeStateStore,
-    StateStoreError,
-    build_rehydrate_plan,
-)
-from engine.position.stop_manager import pyramid_new_stop
-from engine.strategy.strategy_spec import (
-    eligible_setup_playbooks,
-    eod_flatten_enabled,
-    parse_disabled_strategies,
-    resolve_stop_source_level,
-    resolve_strategy,
-    select_primary_playbook,
-    strategy_disabled,
-)
-from engine.strategy.trade_plan import (
-    build_ladder_plan,
-    build_retest_ladder_plan,
-    place_dynamic_ladder,
-)
 from out_telegram.alerts import (
     BackgroundNotifier,
     TelegramNotifier,
@@ -560,7 +560,7 @@ def build_order_runtime(
             indicators = indicators_factory(quote_or_main_client)
         elif runtime.config.env == "paper":
             # Lazy import keeps the live feed out of the module's default import graph.
-            from engine.signals.indicator_feed.kis_indicator_feed import KisIndicatorFeed
+            from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
             indicators = KisIndicatorFeed(quote_or_main_client, alert=alert)
         live_feed_built = indicators is not None and not isinstance(indicators, NullIndicatorFeed)
     # KospiRegimeState cohort LABEL (observability axis, NOT a gate after the kospi_trend_ok

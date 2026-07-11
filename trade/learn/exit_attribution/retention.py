@@ -21,7 +21,7 @@ from datetime import date
 from enum import StrEnum
 from pathlib import Path
 
-from engine.exit_attribution.journal_writer import TRADE_EVENTS_STEM
+from trade.learn.exit_attribution.journal_writer import TRADE_EVENTS_STEM
 
 
 class RetentionOp(StrEnum):

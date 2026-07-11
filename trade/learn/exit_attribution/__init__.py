@@ -12,16 +12,16 @@ order-path 배선(order_loop 4-phase 가산 emit = sink)은 별도 attended slic
 
 from __future__ import annotations
 
-from engine.exit_attribution.closed_trade_builder import build_closed_trades
-from engine.exit_attribution.cohort_report import (
+from trade.learn.exit_attribution.closed_trade_builder import build_closed_trades
+from trade.learn.exit_attribution.cohort_report import (
     COHORT_REPORT_VERSION,
     build_cohort_report,
     read_trade_events,
     read_trade_events_span,
     trade_event_partition_paths,
 )
-from engine.exit_attribution.exit_reason_map import ExitClassification, map_exit_reason
-from engine.exit_attribution.journal_writer import (
+from trade.learn.exit_attribution.exit_reason_map import ExitClassification, map_exit_reason
+from trade.learn.exit_attribution.journal_writer import (
     TRADE_EVENTS_GLOB,
     TRADE_EVENTS_LOG,
     TRADE_EVENTS_STEM,

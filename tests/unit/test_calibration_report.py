@@ -10,6 +10,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+from trade.learn.exit_attribution.journal_writer import TradeJournalWriter
 from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
@@ -23,7 +24,6 @@ from trade.shared.contracts.trade_journal import (
 )
 from trade.shared.quant.trade_attribution import PnlAttribution
 
-from engine.exit_attribution.journal_writer import TradeJournalWriter
 from engine.measurement.calibration_report import (
     CALIBRATION_REPORT_VERSION,
     SAMPLE_MIN,

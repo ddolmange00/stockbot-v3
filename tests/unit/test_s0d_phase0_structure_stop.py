@@ -18,13 +18,12 @@ from trade.risk.risk_sizer import (
     SizingParams,
 )
 from trade.shared.contracts.candidate_schema import KeyLevels
-
-from engine.strategy.strategy_spec import (
+from trade.strategy.strategy_spec import (
     STRATEGY_REGISTRY,
     resolve_stop_source_level,
     resolve_strategy,
 )
-from engine.strategy.trade_plan import _K_STOP_ATR, _K_STOP_MIN_ATR, build_trade_plan
+from trade.strategy.trade_plan import _K_STOP_ATR, _K_STOP_MIN_ATR, build_trade_plan
 
 from ._shadow_keys import _has_pos
 

@@ -18,18 +18,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
+# 런타임 import(S04 manage 오버라이드가 레지스트리에서 ManageParams 를 구성·2026-07-05).
+# 순환 절단은 position_manager 쪽이 모듈-객체 참조(from engine.strategy import strategy_spec)로 담당 —
+# engine.position.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
+from trade.manage.models import ManageParams
 from trade.shared.contracts.candidate_schema import (
     PLAYBOOK_ORDER,
     PLAYBOOKS,
     THESIS_TYPES,
     CandidateItem,
 )
-
-# 런타임 import(S04 manage 오버라이드가 레지스트리에서 ManageParams 를 구성·2026-07-05).
-# 순환 절단은 position_manager 쪽이 모듈-객체 참조(from engine.strategy import strategy_spec)로 담당 —
-# engine.position.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
-from engine.position.models import ManageParams
-from engine.shared.contracts.strategy_catalog import STRATEGY_CATALOG
+from trade.strategy.strategy_catalog import STRATEGY_CATALOG
 
 # ③-b 복수 setup 순회: PLAYBOOK_ORDER canonical 위치 인덱스(결정론 정렬 키). 미등록 playbook 은
 # len(PLAYBOOK_ORDER)(맨 뒤·2차 tiebreak=문자열)로 밀되 그 setup 만 아래에서 제외된다.

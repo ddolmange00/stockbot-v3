@@ -8,8 +8,7 @@ test_trade_plan / test_shadow_breakout_retest_ladder 의 기존 테스트가 커
 from __future__ import annotations
 
 import pytest
-
-from engine.strategy.trade_plan import LadderPlacement, place_dynamic_ladder
+from trade.strategy.trade_plan import LadderPlacement, place_dynamic_ladder
 
 
 # ─────────────────────────────────────── 구조 우선 (structure preferred)
@@ -183,7 +182,7 @@ def test_ttl_hint_passthrough_when_provided() -> None:
 # ─────────────────────────────────────── 조립 함수 opt-in 통합 (placement 주입)
 def test_build_ladder_plan_placement_overrides_coords() -> None:
     """placement 제공 시 leg 좌표가 placement.leg1/leg2 로 대체되고 build_tranche_plan 이 불변식 재검증."""
-    from engine.strategy.trade_plan import build_ladder_plan
+    from trade.strategy.trade_plan import build_ladder_plan
 
     placement = place_dynamic_ladder(
         anchor=75000.0, structures_below=[74000.0, 72500.0], atr=2000.0
@@ -204,7 +203,7 @@ def test_build_ladder_plan_placement_overrides_coords() -> None:
 
 def test_build_ladder_plan_none_placement_is_byte_identical() -> None:
     """placement=None(기본) 경로는 명시 인자 미제공과 동일 산출(byte-identical) — 기본 좌표(zone_hi/lo)."""
-    from engine.strategy.trade_plan import build_ladder_plan
+    from trade.strategy.trade_plan import build_ladder_plan
 
     common = {
         "plan_id": "p1", "symbol": "005930", "zone_hi": 75000.0, "zone_lo": 72000.0,
@@ -221,7 +220,7 @@ def test_build_ladder_plan_none_placement_is_byte_identical() -> None:
 
 def test_build_retest_ladder_plan_placement_overrides_coords() -> None:
     """retest 경로도 placement 제공 시 좌표 대체(Mesfin 반증 흡수 — trigger-앵커 고정을 구조로 대체 가능)."""
-    from engine.strategy.trade_plan import build_retest_ladder_plan
+    from trade.strategy.trade_plan import build_retest_ladder_plan
 
     placement = place_dynamic_ladder(
         anchor=80000.0, structures_below=[78000.0, 76000.0], atr=2000.0
@@ -240,7 +239,7 @@ def test_build_retest_ladder_plan_placement_overrides_coords() -> None:
 
 
 def test_build_retest_ladder_plan_none_placement_byte_identical() -> None:
-    from engine.strategy.trade_plan import build_retest_ladder_plan
+    from trade.strategy.trade_plan import build_retest_ladder_plan
 
     common = {
         "plan_id": "p1", "symbol": "005930", "breakout_trigger": 80000.0,
@@ -259,7 +258,7 @@ def test_build_retest_ladder_plan_none_placement_byte_identical() -> None:
 def test_placement_budget_none_still_honest() -> None:
     """placement 주입 시에도 자금이 leg 1주도 못 살 만큼 작으면 None(불변식/budget 은 항상
     build_tranche_plan 이 최종 게이트 — placement 를 강제 통과시키지 않는다)."""
-    from engine.strategy.trade_plan import build_ladder_plan
+    from trade.strategy.trade_plan import build_ladder_plan
 
     placement = place_dynamic_ladder(
         anchor=75000.0, structures_below=[74000.0, 72500.0], atr=2000.0

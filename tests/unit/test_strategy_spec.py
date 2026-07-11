@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 import pytest
 from trade.entry.watch.watcher import _PLAYBOOK_SPEC
+from trade.learn.exit_attribution import trade_event_partition_paths
 from trade.shared.contracts.candidate_schema import (
     PLAYBOOKS,
     CandidateItem,
@@ -20,12 +21,7 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.exit_attribution import trade_event_partition_paths
-from engine.orchestration.runtime import observe_loop as observe_mod
-from engine.orchestration.runtime import order_loop as order_mod
-from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.strategy.strategy_spec import (
+from trade.strategy.strategy_spec import (
     STRATEGY_REGISTRY,
     StrategySpec,
     parse_disabled_strategies,
@@ -33,6 +29,10 @@ from engine.strategy.strategy_spec import (
     select_primary_playbook,
     strategy_disabled,
 )
+
+from engine.orchestration.runtime import observe_loop as observe_mod
+from engine.orchestration.runtime import order_loop as order_mod
+from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 
 # 로컬 _pos(strategy_id) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
 from ._shadow_keys import _pos as _shadow_pos
@@ -78,7 +78,7 @@ def test_resolve_strategy():
 
 def test_eod_flatten_flags():
     # 단타 계열 = eod_flatten True, 스윙/이벤트 = False.
-    from engine.strategy.strategy_spec import resolve_strategy_id
+    from trade.strategy.strategy_spec import resolve_strategy_id
     day = {"S01_orb", "S02_vwap_reclaim", "S03d_pullback_day", "S05_momentum_chase"}
     swing_event = {"S03s_pullback_swing", "S04_swing_breakout", "S06_trend_follow",
                    "S07_gap_fill", "S08_event_continuation"}
@@ -238,7 +238,7 @@ def test_shadow_entry_multi_playbook_day_keeps_zeroth(tmp_path):
 
 def test_entry_snapshot_provenance_falls_back_to_zeroth_when_primary_absent(tmp_path):
     # D7 하위호환(§9.2): 구 레코드(primary_playbook 키 부재)는 allowed_playbooks[0]로 fallback.
-    from engine.position.models import Position, PositionState
+    from trade.manage.models import Position, PositionState
 
     book = ShadowBook(tmp_path, run_id=_RUN_ID)
     pos = Position(
@@ -253,9 +253,9 @@ def test_entry_snapshot_provenance_falls_back_to_zeroth_when_primary_absent(tmp_
 
 # ----------------------------------------------------------------- P4 전략별 관리 차등 훅
 def test_manage_params_resolve_per_strategy(monkeypatch):
-    from engine.position.models import ManageContext, ManageParams, Position, PositionState
-    from engine.position.position_manager import PositionManager
-    from engine.strategy import strategy_spec as ss
+    from trade.manage.models import ManageContext, ManageParams, Position, PositionState
+    from trade.manage.position_manager import PositionManager
+    from trade.strategy import strategy_spec as ss
 
     swing = ManageParams(tp1_r=1.5, tp1_fraction=0.4, tp2_r=3.5, tp2_fraction=0.5, trail_r=1.0)
     monkeypatch.setitem(
@@ -291,8 +291,8 @@ def test_manage_params_resolve_per_strategy(monkeypatch):
 
 def test_live_store_roundtrips_strategy_id():
     # S2-1(안전검수): 라이브 재시작이 전략별 manage 라벨을 잃으면 무음으로 글로벌 전환 → 왕복 핀.
-    from engine.position.models import Position, PositionState
-    from engine.position.position_store import _position_from_dict, _position_to_dict
+    from trade.manage.models import Position, PositionState
+    from trade.manage.position_store import _position_from_dict, _position_to_dict
 
     pos = Position(
         run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
@@ -308,14 +308,14 @@ def test_live_store_roundtrips_strategy_id():
 
 # ----------------------------------------------------------------- S0D-D0: 구조 스톱 훅
 def test_stop_source_validation_and_registry():
-    from engine.strategy.strategy_spec import resolve_strategy
+    from trade.strategy.strategy_spec import resolve_strategy
 
     # S01_orb 는 orb_low 구조 스톱 소스를 선언
     assert resolve_strategy("INTRADAY_ORB").stop_source == "orb_low"
     # S0D Phase0 P0-1: 전 전략 stop_source 배선 — SWING_BREAKOUT 은 이제 resistance(돌파레벨 재이탈).
     assert resolve_strategy("SWING_BREAKOUT").stop_source == "resistance"
     # 전 9전략이 stop_source 를 선언(None 폴백 = tier-ATR 22~44% 과대 제거).
-    from engine.strategy.strategy_spec import STRATEGY_REGISTRY
+    from trade.strategy.strategy_spec import STRATEGY_REGISTRY
     assert all(s.stop_source is not None for s in STRATEGY_REGISTRY)
     # 미등록 필드명 = boot fail-loud
     with pytest.raises(ValueError, match="stop_source"):
@@ -325,8 +325,7 @@ def test_stop_source_validation_and_registry():
 
 def test_resolve_stop_source_level():
     from trade.shared.contracts.candidate_schema import KeyLevels
-
-    from engine.strategy.strategy_spec import resolve_stop_source_level, resolve_strategy
+    from trade.strategy.strategy_spec import resolve_stop_source_level, resolve_strategy
 
     spec = resolve_strategy("INTRADAY_ORB")  # stop_source=orb_low
     kl = KeyLevels(orb_high=72000.0, orb_low=70000.0)
@@ -384,8 +383,7 @@ _FROZEN_ACTIVATION_BY_PLAYBOOK = {
 
 def test_derive_watcher_spec_equals_frozen_literal():
     from trade.entry.watch.watcher import _PLAYBOOK_SPEC
-
-    from engine.strategy.strategy_spec import derive_watcher_spec
+    from trade.strategy.strategy_spec import derive_watcher_spec
 
     assert derive_watcher_spec() == _FROZEN_WATCHER_SPEC
     # 소비 모듈(enum 변환 후)도 동결 리터럴과 정합 — 파생→소비 왕복 anchor
@@ -395,16 +393,18 @@ def test_derive_watcher_spec_equals_frozen_literal():
 
 
 def test_derive_scenario_geometry_equals_frozen_literal():
+    from trade.strategy.strategy_spec import derive_scenario_geometry
+
     from engine.ranking.thesis_classifier import _SCENARIO_GEOMETRY
-    from engine.strategy.strategy_spec import derive_scenario_geometry
 
     assert derive_scenario_geometry() == _FROZEN_SCENARIO_GEOMETRY
     assert _SCENARIO_GEOMETRY == _FROZEN_SCENARIO_GEOMETRY
 
 
 def test_derive_activation_by_playbook_equals_frozen_literal():
+    from trade.strategy.strategy_spec import derive_activation_by_playbook
+
     from engine.ranking.activation_policy import DEFAULT_ACTIVATION_POLICY
-    from engine.strategy.strategy_spec import derive_activation_by_playbook
 
     assert derive_activation_by_playbook() == _FROZEN_ACTIVATION_BY_PLAYBOOK
     assert DEFAULT_ACTIVATION_POLICY.by_playbook == _FROZEN_ACTIVATION_BY_PLAYBOOK
@@ -428,8 +428,9 @@ _FROZEN_PLAYBOOK_THESIS = {
 
 
 def test_derive_playbook_thesis_equals_frozen_literal():
+    from trade.strategy.strategy_spec import derive_playbook_thesis
+
     from engine.ranking.thesis_classifier import _PLAYBOOK_THESIS
-    from engine.strategy.strategy_spec import derive_playbook_thesis
 
     assert derive_playbook_thesis() == _FROZEN_PLAYBOOK_THESIS
     # 소비 모듈(파생 치환 후) 왕복 anchor — 자기비교(tautology) 아닌 동결 리터럴 대조
@@ -440,7 +441,7 @@ def test_derive_playbook_thesis_equals_frozen_literal():
 def test_s04_manage_override_registered():
     # 근거 = flow/13_strategies/S04_swing_breakout/research/01_manage_priors.md (값은 미검증 prior —
     # shadow cohort 조정 대상·원칙 G). 이 핀 = "레지스트리 선언이 곧 전략 SSOT" 동결.
-    from engine.position.models import ManageParams
+    from trade.manage.models import ManageParams
 
     spec = resolve_strategy("SWING_BREAKOUT")
     assert spec.strategy_id == "S04_swing_breakout"
@@ -453,7 +454,7 @@ def test_s04_manage_override_registered():
     # 글로벌 관리(None). S03d/S08 = 디텍터·인프라 부재라 의도적 None(사문 방지·각 plan 참조),
     # S01 은 manage 만 글로벌(stop_source="orb_low" 실값은 별축). S09(CRR) = bear relief rally 빠른
     # 익절 prior(flow/13 S0D §5.6) — manage 오버라이드 있음(others 제외).
-    from engine.strategy.strategy_spec import resolve_strategy_id as _rid
+    from trade.strategy.strategy_spec import resolve_strategy_id as _rid
     others = [s for s in STRATEGY_REGISTRY
               if s.strategy_id not in ("S04_swing_breakout", "S02_vwap_reclaim",
                                        "S05_momentum_chase", "S03s_pullback_swing",
@@ -466,8 +467,8 @@ def test_s04_manage_override_registered():
 
 
 def test_s04_manage_drives_ladder_split():
-    from engine.position.models import ManageContext, Position, PositionState
-    from engine.position.position_manager import PositionManager
+    from trade.manage.models import ManageContext, Position, PositionState
+    from trade.manage.position_manager import PositionManager
 
     # high_water = 현 tick 가격(=이번 틱이 신고가 아님·gb_frac=0)으로 둬 M-4 피라미딩(신고가 갱신 트리거)·
     # M-3 giveback 을 배제하고 TP1 분량 / TP2 게이팅만 격리한다(피라미딩은 별도 test_s04_manage_pyramiding).
@@ -520,8 +521,7 @@ def test_spec_grade_risk_mult_validation_fail_loud():
 
 def test_spec_manage_tp_ladder_cross_validation():
     import pytest
-
-    from engine.position.models import ManageParams
+    from trade.manage.models import ManageParams
 
     with pytest.raises(ValueError, match="tp2_r"):
         StrategySpec(
@@ -533,8 +533,8 @@ def test_spec_manage_tp_ladder_cross_validation():
 # ----------------------------------------------------------------- S02 manage/stop_source prior (R1-②, 2026-07-05)
 def test_s02_prior_registered_and_ladder_split():
     # 근거 = flow/13_strategies/S02_vwap_reclaim/research/01_manage_priors.md (미검증 prior — shadow 조정).
-    from engine.position.models import ManageContext, ManageParams, Position, PositionState
-    from engine.position.position_manager import PositionManager
+    from trade.manage.models import ManageContext, ManageParams, Position, PositionState
+    from trade.manage.position_manager import PositionManager
 
     spec = resolve_strategy("INTRADAY_VWAP_RECLAIM")
     assert spec.strategy_id == "S02_vwap_reclaim"
@@ -558,8 +558,7 @@ def test_s02_prior_registered_and_ladder_split():
 
 def test_s02_stop_source_resolves_from_kl_vwap():
     from trade.shared.contracts.candidate_schema import KeyLevels
-
-    from engine.strategy.strategy_spec import resolve_stop_source_level
+    from trade.strategy.strategy_spec import resolve_stop_source_level
 
     spec = resolve_strategy("INTRADAY_VWAP_RECLAIM")
     # kl.vwap 생산됨(신규 stamp) → 구조 스톱 레벨로 해석
@@ -571,8 +570,8 @@ def test_s02_stop_source_resolves_from_kl_vwap():
 # ----------------------------------------------------------------- S05 manage/stop_source prior (2026-07-05)
 def test_s05_prior_registered_and_ladder_split():
     # 근거 = flow/13_strategies/S05_momentum_chase/research/01_manage_priors.md (미검증 prior — shadow 조정).
-    from engine.position.models import ManageContext, ManageParams, Position, PositionState
-    from engine.position.position_manager import PositionManager
+    from trade.manage.models import ManageContext, ManageParams, Position, PositionState
+    from trade.manage.position_manager import PositionManager
 
     spec = resolve_strategy("INTRADAY_MOMENTUM_CHASE")
     assert spec.strategy_id == "S05_momentum_chase"
@@ -603,8 +602,8 @@ def test_s05_prior_registered_and_ladder_split():
 def test_s04_override_arms_breakeven_with_default_arm_r():
     # R2-c: S04 오버라이드(tp1_r=1.0·arm 필드 미지정 → default arm_r=0.75)도 arm 이 자동 파급.
     # +0.9R(>=0.75R·<tp1 1.0R) 에서 스톱 breakeven 상향(전략별 관리에도 arm 이 걸린다).
-    from engine.position.models import ManageContext, Position, PositionState
-    from engine.position.position_manager import PositionManager
+    from trade.manage.models import ManageContext, Position, PositionState
+    from trade.manage.position_manager import PositionManager
 
     spec = resolve_strategy("SWING_BREAKOUT")
     assert spec.strategy_id == "S04_swing_breakout"
@@ -623,8 +622,7 @@ def test_s04_override_arms_breakeven_with_default_arm_r():
 
 def test_s05_stop_source_resolves_from_kl_prior_high():
     from trade.shared.contracts.candidate_schema import KeyLevels
-
-    from engine.strategy.strategy_spec import resolve_stop_source_level
+    from trade.strategy.strategy_spec import resolve_stop_source_level
 
     spec = resolve_strategy("INTRADAY_MOMENTUM_CHASE")
     # prior_high 채움율 100%(candidate_writer daily 폴백) → 구조 스톱 레벨로 해석
@@ -637,8 +635,8 @@ def test_s05_stop_source_resolves_from_kl_prior_high():
 def test_s03s_prior_mean_reversion_ladder():
     """눌림 = 고승률·저RR 평균회귀 — 빠른 다량 익절(tp1 60%·tp2 1.5R). 근거 =
     flow/13_strategies/S03_pullback/research/01_manage_priors.md (미검증 prior — shadow 조정)."""
-    from engine.position.models import ManageContext, ManageParams, Position, PositionState
-    from engine.position.position_manager import PositionManager
+    from trade.manage.models import ManageContext, ManageParams, Position, PositionState
+    from trade.manage.position_manager import PositionManager
 
     spec = resolve_strategy("SWING_PULLBACK_BUY")
     assert spec.strategy_id == "S03s_pullback_swing"
@@ -684,10 +682,9 @@ def test_s03s_prior_mean_reversion_ladder():
 def test_s06_prior_runner_preserving_interpolated():
     """폭증 지속형 = 러너 보존 보간값(Wilcox↔Llorente — S04보다 한 단계 완화). 근거 =
     flow/13_strategies/S06_trend_follow/research/01_manage_priors.md (미검증 prior — shadow 조정)."""
+    from trade.manage.models import ManageParams
     from trade.shared.contracts.candidate_schema import KeyLevels
-
-    from engine.position.models import ManageParams
-    from engine.strategy.strategy_spec import resolve_stop_source_level
+    from trade.strategy.strategy_spec import resolve_stop_source_level
 
     spec = resolve_strategy("SWING_TREND_FOLLOW")
     assert spec.strategy_id == "S06_trend_follow"
@@ -706,7 +703,7 @@ def test_s06_prior_runner_preserving_interpolated():
 def test_s07_prior_thin_half_scale():
     """지속형 갭 회복(gap_continuation) — 표본 0이라 얇은 차등만(tp1 절반 익절). 근거 =
     flow/13_strategies/S07_gap_fill/research/01_manage_priors.md (미검증 prior — shadow 조정)."""
-    from engine.position.models import ManageParams
+    from trade.manage.models import ManageParams
 
     spec = resolve_strategy("EVENT_GAP_FILL")
     assert spec.strategy_id == "S07_gap_fill"

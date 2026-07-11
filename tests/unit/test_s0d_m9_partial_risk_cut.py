@@ -15,10 +15,8 @@ trigger_frac 0.6 -> 침투 임계 = entry - 0.6*R = 94. frac 0.5 = 잔량 절반
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.trade_journal import ExitReason, ExitTier
-
-from engine.exit_attribution.exit_reason_map import map_exit_reason
-from engine.position.models import (
+from trade.learn.exit_attribution.exit_reason_map import map_exit_reason
+from trade.manage.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -26,7 +24,8 @@ from engine.position.models import (
     PositionError,
     PositionState,
 )
-from engine.position.position_manager import PositionManager
+from trade.manage.position_manager import PositionManager
+from trade.shared.contracts.trade_journal import ExitReason, ExitTier
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
 from ._shadow_keys import _pos as _shadow_pos

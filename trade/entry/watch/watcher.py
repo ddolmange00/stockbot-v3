@@ -25,7 +25,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from datetime import time as dtime
 
-from engine.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.watch.entry_confirm import candidate_is_breakout
 from trade.entry.watch.models import Archetype, WatchResult
@@ -36,6 +35,7 @@ from trade.observe.market_data.market_session import (
 )
 from trade.shared.contracts.candidate_schema import CandidateItem, KeyLevels
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.strategy.strategy_spec import derive_watcher_spec, select_primary_playbook
 
 _RECLAIM = Archetype.RECLAIM
 _PULLBACK = Archetype.PULLBACK

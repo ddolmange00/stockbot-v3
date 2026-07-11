@@ -13,6 +13,12 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from trade.entry.entry_decider import TriggerIntent
+from trade.learn.exit_attribution import trade_event_partition_paths
+from trade.manage.close_confirm_break import (
+    CloseConfirmParams,
+    close_confirm_window_due,
+    parse_close_confirm_params,
+)
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -21,13 +27,7 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.time_utils import market_trading_date
 
-from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.position.close_confirm_break import (
-    CloseConfirmParams,
-    close_confirm_window_due,
-    parse_close_confirm_params,
-)
 
 from ._shadow_keys import _has_pend, _has_pos, _pos
 
@@ -221,7 +221,7 @@ def test_close_confirm_pending_fail_open_unpriced(tmp_path):
 def test_close_confirm_parallel_with_anticipatory(tmp_path):
     # 병행 무간섭: anticipatory 가 먼저 청산했으면 M-8 은 무대상(positions 에서 빠짐 = no-op).
     # 여기선 anticipatory 미발화(1틱)라 M-8 이 종가확정 청산 — 둘이 같은 structure_lo 축·충돌 없음.
-    from engine.position.anticipatory_exit import AnticipatoryParams
+    from trade.manage.anticipatory_exit import AnticipatoryParams
     book = _book(tmp_path, anticipatory_params=AnticipatoryParams(confirm_polls=3, rvol_min=1.5))
     assert _enter(book, "000660", "SWING_BREAKOUT")
     # anticipatory 1틱(streak=1 < 3) → HOLD. 그 후 M-8 윈도우에서 종가확정 청산.

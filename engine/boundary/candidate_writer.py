@@ -26,11 +26,11 @@ from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, hostname, new_run_id
 from trade.shared.utils.time_utils import candidate_expires_at, utc_now_iso
+from trade.strategy.trade_plan import place_dynamic_ladder
 from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 
 from engine.ranking.thesis_classifier import classify_thesis
 from engine.ranking.thesis_store import ThesisRecord, WatchlistStore
-from engine.strategy.trade_plan import place_dynamic_ladder
 
 log = get_logger(__name__)
 

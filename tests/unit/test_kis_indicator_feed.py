@@ -8,8 +8,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import httpx
+from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
 
-from engine.signals.indicator_feed.kis_indicator_feed import KisIndicatorFeed
 from v3_trader.execution.kis_auth import KisTokenManager
 from v3_trader.execution.kis_client import KisReadOnlyClient
 from v3_trader.execution.kis_config import PAPER_TR_IDS, KisConfig

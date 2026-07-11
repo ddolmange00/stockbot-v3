@@ -382,10 +382,10 @@ def test_gross_aggregation_cross_side_pin_live_equals_shadow(tmp_path):
 
     상태: 보유 1(체결가 P·qty Q·현재가 P) + resting BUY 1(limit L·qty M).
     live = compute_gross_exposure(Holding+OpenBuyIntent) / shadow = book 인라인 집계(게이트 브래킷 관측)."""
+    from trade.manage.position_store import OpenBuyIntent
     from trade.risk.capital_accounting import compute_gross_exposure
     from trade.shared.contracts.feed_models import PriceSnapshot as _PS
 
-    from engine.position.position_store import OpenBuyIntent
     from v3_trader.execution.kis_order_records import Holding
 
     # --- shadow 측: 진입 1 + ARM(resting limit) 1

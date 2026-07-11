@@ -1,0 +1,764 @@
+"""Scenario queue — 진입 전 시나리오 상태의 crash-only 영속 프리미티브 (S4-4, order-path core).
+
+WHY THIS EXISTS
+===============
+strategy 층이 낸 진입 시나리오를 **즉시 발주하지 않고** 큐에 적재해 zone 도달을 기다린다. 이 모듈은
+사문(死文) WatchQueue + candidate_loader(shared/candidates/*.json 파일경계)를 대체하는 in-process
+큐의 백킹 스토어다. 프로세스 경계가 아니라 러너 재기동 복구용 **내부 crash-only 상태**
+(``data/state/scenario_queue.json``, atomic write + file lock). 크립토 ``scenario_queue`` 패턴을
+KR/KIS 롱-온리 시맨틱으로 재정의하며 그 안전 불변식을 승계한다.
+
+R4 — 매수 신호 아님 (MASTER §2-B·plan.md §3 red line)
+=====================================================
+**enqueue 는 주문을 0건 낸다.** 시나리오 적재 = "오늘 이 좌표에서 진입을 노린다"는 *계획*이지 매수
+결정이 아니다(구 candidate 계약의 "매수 신호 아님·계획서" 정신 승계). 실제 발주는:
+
+    zone 도달(state==TRIGGERED)  →  러너가 risk.evaluate() 통과 확인  →  record_fire(fire-after-save)  →  러너가 발주
+
+의 순서로만 일어난다. 이 모듈의 어떤 경로도 주문을 제출하지 않는다(발주 유일 지점 = execute 층).
+``record_fire`` 는 상태가 TRIGGERED(leg1) / ENTERED_LEG1(leg2) 일 때만 허용하고, 그 전(WATCH/APPROACH)
+에서의 fire 시도는 :class:`ScenarioStateError` 로 거부한다 = **zone 도달 전 발주 금지(R4)**.
+
+승계한 크립토 불변식
+====================
+- **진입 후(fired_legs 존재) abort-evict 금지** — leg 가 체결되면 라이브 포지션이 존재하므로 큐에서
+  무효화/TTL 로 제거하면 *무보호 고아*가 된다. abort/expire 는 fired_legs 가 빈(=포지션 없음) 상태에서만.
+- **fire-after-save 멱등** — fired_legs 마커를 발주 *전*에 디스크에 커밋한다. 크래시 시 재로드하면 이미
+  fired 로 표시된 leg 는 재발주하지 않는다(double-fire 차단; 안전방향 = 중복발주 없음, 누락은 관측).
+- **style-aware TTL (C6 승계)** — 진입 트리거를 기다리는 시간은 보유 horizon 에 비례(DAY 짧게 / SWING 길게).
+- **쿨다운 (churn 방지)** — ABORTED/EXPIRED 된 symbol x playbook 은 재적재 창 동안 차단(신규 종목 획득 우선).
+- **per-record 격리 (C2/C9 승계)** — 파일 전체 corrupt = fail-loud, 개별 레코드 deser 실패 = 그 레코드만
+  evict + 로그(나머지 보존).
+
+순수 모듈 — 소비자(러너)는 S4-6. 여기서는 큐 인프라 + 상태기계만 소유하고 오프라인으로 완결 테스트된다.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import threading
+import uuid
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from trade.entry.watch.models import Archetype
+from trade.shared.contracts.candidate_schema import DATA_STATUSES, STYLES
+from trade.shared.paths import scenario_queue_path
+from trade.shared.utils.atomic_json import read_json, write_json
+from trade.shared.utils.logging import get_logger
+from trade.shared.utils.time_utils import is_expired
+
+try:
+    import fcntl  # POSIX cross-process file lock (crypto scenario_queue / pullback_queue 패턴)
+
+    _HAS_FCNTL = True
+except ImportError:  # pragma: no cover - non-POSIX
+    _HAS_FCNTL = False
+
+log = get_logger(__name__)
+
+_SCHEMA_VERSION = 1
+
+# 유효한 leg 이름(2-leg 사다리). leg1 = 얕은/1차, leg2 = 깊은/2차(pullback).
+LEG1 = "leg1"
+LEG2 = "leg2"
+_VALID_LEGS = (LEG1, LEG2)
+
+# style-aware TTL(시간) — 진입 트리거 대기 시간. DAY 셋업 = 1 거래일(다음 세션 커버), SWING = ~5 거래일.
+# prior 값(env 튜너블·shadow 실측 조정 대상 — 하드코딩 아님, 원칙 G). 미상 style → DAY 기본.
+_TTL_HOURS_BY_STYLE: dict[str, float] = {"DAY": 24.0, "SWING": 120.0}
+_DEFAULT_TTL_HOURS = 24.0
+# 쿨다운 창(시간) = 재적재 차단. 기본 1 거래일. env 로 조정.
+_DEFAULT_COOLDOWN_HOURS = 24.0
+# APPROACH 대역 폴백(zone 좌표 부재 시 entry1 상대 대역). env 로 조정.
+_DEFAULT_APPROACH_PCT = 0.01
+
+
+class ScenarioState(StrEnum):
+    """시나리오 큐 상태기계. 진입 前(pre-position) = WATCH/APPROACH/TRIGGERED, 진입 後 = ENTERED_LEG*,
+    terminal(evict) = MANAGED/ABORTED/EXPIRED."""
+
+    WATCH = "WATCH"                # 감시 — zone 에서 멀다
+    APPROACH = "APPROACH"          # zone 대역 근접(진입 임박)
+    TRIGGERED = "TRIGGERED"        # zone 도달 — 발주 후보(러너 risk.evaluate 대기; 아직 주문 0)
+    ENTERED_LEG1 = "ENTERED_LEG1"  # 1차 leg 체결(포지션 有)
+    ENTERED_LEG2 = "ENTERED_LEG2"  # 2차 leg 체결(평단)
+    MANAGED = "MANAGED"            # 포지션 관리층 인계(terminal·성공)
+    ABORTED = "ABORTED"            # 무효화(SL 돌파 등, terminal·쿨다운)
+    EXPIRED = "EXPIRED"            # TTL 만료(terminal·쿨다운)
+
+
+_TERMINAL: frozenset[ScenarioState] = frozenset(
+    {ScenarioState.MANAGED, ScenarioState.ABORTED, ScenarioState.EXPIRED}
+)
+_PRE_POSITION: frozenset[ScenarioState] = frozenset(
+    {ScenarioState.WATCH, ScenarioState.APPROACH, ScenarioState.TRIGGERED}
+)
+_IN_POSITION: frozenset[ScenarioState] = frozenset(
+    {ScenarioState.ENTERED_LEG1, ScenarioState.ENTERED_LEG2}
+)
+
+# 합법 전이 표(원칙 H — 분기표 SSOT). key 상태에서 갈 수 있는 상태 집합. 미열거 = 불법(예외).
+# ⚠️ 안전 근거: abort/expire 는 pre-position(TRIGGERED 포함 — fired_legs 가 비어 포지션이 아직 없음)에서만.
+# 크립토 원문은 WATCH/APPROACH 만 명시했으나 V3 는 발주-후보 상태 TRIGGERED 를 추가했다. abort-evict 가
+# 금지되는 진짜 조건은 "leg 가 체결됐나(fired_legs 존재)"이지 상태 라벨이 아니다(무보호 고아 = 체결 후에만
+# 발생) → TRIGGERED(미체결)도 abortable 로 두어 immortal-TRIGGERED 를 원천 차단한다. 실제 abort/expire
+# 게이트는 ``not record.fired_legs`` 로 이중 가드(_advance 참조). [S4 Grok 교차검수 대상]
+_LEGAL_TRANSITIONS: dict[ScenarioState, frozenset[ScenarioState]] = {
+    ScenarioState.WATCH: frozenset(
+        {ScenarioState.APPROACH, ScenarioState.ABORTED, ScenarioState.EXPIRED}
+    ),
+    ScenarioState.APPROACH: frozenset(
+        {ScenarioState.TRIGGERED, ScenarioState.ABORTED, ScenarioState.EXPIRED}
+    ),
+    ScenarioState.TRIGGERED: frozenset(
+        {
+            ScenarioState.ENTERED_LEG1,
+            ScenarioState.APPROACH,  # zone 이탈 → 재무장(미체결 상태에서만)
+            ScenarioState.ABORTED,
+            ScenarioState.EXPIRED,
+        }
+    ),
+    ScenarioState.ENTERED_LEG1: frozenset(
+        {ScenarioState.ENTERED_LEG2, ScenarioState.MANAGED}
+    ),
+    ScenarioState.ENTERED_LEG2: frozenset({ScenarioState.MANAGED}),
+    ScenarioState.MANAGED: frozenset(),
+    ScenarioState.ABORTED: frozenset(),
+    ScenarioState.EXPIRED: frozenset(),
+}
+
+
+class ScenarioRecordError(ValueError):
+    """ScenarioRecord 생성 불변식 위반(fail-loud) — corrupt/손상 좌표 거부. C3 승계."""
+
+
+class ScenarioStateError(RuntimeError):
+    """불법 상태 전이 또는 R4 위반(zone 도달 전 발주 시도)."""
+
+
+class ScenarioStoreError(RuntimeError):
+    """스토어 파일 전체 corrupt/손상(fail-loud) — 개별 레코드 격리와 구분."""
+
+
+def is_legal_transition(old: ScenarioState, new: ScenarioState) -> bool:
+    """``old`` → ``new`` 가 상태기계 상 합법인가(원칙 H 분기표 참조)."""
+    return new in _LEGAL_TRANSITIONS.get(old, frozenset())
+
+
+def _require_transition(old: ScenarioState, new: ScenarioState) -> None:
+    if not is_legal_transition(old, new):
+        raise ScenarioStateError(f"illegal scenario transition {old} -> {new}")
+
+
+@dataclass(frozen=True)
+class ScenarioRecord:
+    """진입 前 시나리오 계획 1건. **매수 신호 아님(R4)** — 좌표는 진입을 *노릴* 지점이지 발주 지시가 아니다.
+
+    좌표는 롱-온리 KR 시맨틱: ``stop < (entry2) <= entry1 < target``. 사다리(pullback)면 ``entry2`` 가
+    더 깊은(낮은) 2차 진입가. 불변식은 생성 시점에 fail-loud 검증(C3 승계) — 손상 좌표는 큐에 못 들어간다.
+    """
+
+    # ── 식별·라벨 ──────────────────────────────────────────────────────────────
+    symbol: str
+    playbook: str                        # 대표 playbook(dedup·쿨다운 키의 일부)
+    archetype: Archetype                 # 진입 방향(pullback=아래로 터치 / breakout·reclaim=위로 돌파)
+    # ── 시나리오 좌표(S3 산출 승계) ────────────────────────────────────────────
+    entry1: float                        # 1차 계획 진입가(필수·>0)
+    stop: float                          # 계획 손절가(필수·>0·< entry1)
+    entry2: float | None = None          # 2차(깊은) 진입가(pullback 사다리; stop < entry2 < entry1)
+    target: float | None = None          # 1차 목표가(>0)
+    zone_lo: float | None = None         # APPROACH 감시 대역 하단(zone 좌표)
+    zone_hi: float | None = None         # APPROACH 감시 대역 상단
+    # ── 2단 라벨·provenance ────────────────────────────────────────────────────
+    scan_strategy: str | None = None     # 1차 라벨(어떤 검색식/엔진이 뽑았나)
+    entry_strategy: str | None = None    # 2차 라벨(진입 대기 상태)
+    style: str | None = None             # DAY | SWING (TTL 라우팅)
+    scenario_gap_reason: str | None = None
+    scan_profile: str | None = None      # provenance(스캔 프로파일)
+    trading_date: str | None = None      # provenance(거래일)
+    invalidation: tuple[str, ...] = ()   # 무효화 조건 라벨(러너가 시장맥락으로 평가)
+    # ── 수명 상태(enqueue/전이가 채움) ─────────────────────────────────────────
+    state: ScenarioState = ScenarioState.WATCH
+    scenario_id: str = ""                # 영속 키(enqueue 시 부여)
+    created_at: str = ""                 # ISO(enqueue 시 부여)
+    expires_at: str = ""                 # ISO TTL(enqueue 시 산정 — C6)
+    last_transition_at: str = ""
+    fired_legs: tuple[str, ...] = ()     # 체결 마커(fire-after-save) — 존재 = 포지션 有 = abort 금지
+    abort_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.symbol.strip():
+            raise ScenarioRecordError("symbol must be non-empty")
+        if not self.playbook.strip():
+            raise ScenarioRecordError("playbook must be non-empty")
+        if not isinstance(self.archetype, Archetype):
+            raise ScenarioRecordError(f"archetype must be an Archetype, got {self.archetype!r}")
+        if not isinstance(self.state, ScenarioState):
+            raise ScenarioRecordError(f"state must be a ScenarioState, got {self.state!r}")
+        if not _finite_pos(self.entry1):
+            raise ScenarioRecordError(f"entry1 must be finite > 0, got {self.entry1!r}")
+        if not (_finite_pos(self.stop) and self.stop < self.entry1):
+            raise ScenarioRecordError(
+                f"stop must be finite > 0 and below entry1 ({self.entry1}), got {self.stop!r}"
+            )
+        if self.entry2 is not None and not (
+            _finite_pos(self.entry2) and self.stop < self.entry2 < self.entry1
+        ):
+            raise ScenarioRecordError(
+                f"entry2 must satisfy stop < entry2 < entry1, got {self.entry2!r}"
+            )
+        if self.target is not None and not _finite_pos(self.target):
+            raise ScenarioRecordError(f"target must be finite > 0, got {self.target!r}")
+        if (self.zone_lo is None) != (self.zone_hi is None):
+            raise ScenarioRecordError("zone_lo and zone_hi must be set together or both None")
+        if self.zone_lo is not None and self.zone_hi is not None and not (
+            _finite_pos(self.zone_lo) and _finite_pos(self.zone_hi)
+            and self.zone_lo <= self.zone_hi
+        ):
+            raise ScenarioRecordError(
+                f"zone must satisfy 0 < zone_lo <= zone_hi, got [{self.zone_lo}, {self.zone_hi}]"
+            )
+        if self.style is not None and self.style not in STYLES:
+            raise ScenarioRecordError(f"style must be one of {sorted(STYLES)}, got {self.style!r}")
+        for leg in self.fired_legs:
+            if leg not in _VALID_LEGS:
+                raise ScenarioRecordError(f"fired_legs must be a subset of {_VALID_LEGS}, got {leg!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "playbook": self.playbook,
+            "archetype": self.archetype.value,
+            "entry1": self.entry1,
+            "stop": self.stop,
+            "entry2": self.entry2,
+            "target": self.target,
+            "zone_lo": self.zone_lo,
+            "zone_hi": self.zone_hi,
+            "scan_strategy": self.scan_strategy,
+            "entry_strategy": self.entry_strategy,
+            "style": self.style,
+            "scenario_gap_reason": self.scenario_gap_reason,
+            "scan_profile": self.scan_profile,
+            "trading_date": self.trading_date,
+            "invalidation": list(self.invalidation),
+            "state": self.state.value,
+            "scenario_id": self.scenario_id,
+            "created_at": self.created_at,
+            "expires_at": self.expires_at,
+            "last_transition_at": self.last_transition_at,
+            "fired_legs": list(self.fired_legs),
+            "abort_reason": self.abort_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> ScenarioRecord:
+        try:
+            return cls(
+                symbol=str(d["symbol"]),
+                playbook=str(d["playbook"]),
+                archetype=Archetype(str(d["archetype"])),
+                entry1=float(d["entry1"]),
+                stop=float(d["stop"]),
+                entry2=None if d.get("entry2") is None else float(d["entry2"]),
+                target=None if d.get("target") is None else float(d["target"]),
+                zone_lo=None if d.get("zone_lo") is None else float(d["zone_lo"]),
+                zone_hi=None if d.get("zone_hi") is None else float(d["zone_hi"]),
+                scan_strategy=_opt_str(d.get("scan_strategy")),
+                entry_strategy=_opt_str(d.get("entry_strategy")),
+                style=_opt_str(d.get("style")),
+                scenario_gap_reason=_opt_str(d.get("scenario_gap_reason")),
+                scan_profile=_opt_str(d.get("scan_profile")),
+                trading_date=_opt_str(d.get("trading_date")),
+                invalidation=tuple(str(x) for x in d.get("invalidation", ())),
+                state=ScenarioState(str(d.get("state", ScenarioState.WATCH.value))),
+                scenario_id=str(d.get("scenario_id", "")),
+                created_at=str(d.get("created_at", "")),
+                expires_at=str(d.get("expires_at", "")),
+                last_transition_at=str(d.get("last_transition_at", "")),
+                fired_legs=tuple(str(x) for x in d.get("fired_legs", ())),
+                abort_reason=_opt_str(d.get("abort_reason")),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            # ScenarioRecordError 는 ValueError 서브클래스 → 여기서 잡혀 corrupt 로 재라벨(격리는 상위에서).
+            raise ScenarioRecordError(f"corrupt ScenarioRecord: {exc}") from exc
+
+    def with_state(
+        self, new_state: ScenarioState, *, at: str, reason: str | None = None
+    ) -> ScenarioRecord:
+        """전이 검증 후 새 상태의 불변 레코드 반환(좌표/식별 불변 → __post_init__ 재통과)."""
+        _require_transition(self.state, new_state)
+        return replace(
+            self, state=new_state, last_transition_at=at,
+            abort_reason=reason if reason is not None else self.abort_reason,
+        )
+
+
+@dataclass(frozen=True)
+class ScenarioTransition:
+    """advance 1-pass 가 산출한 전이 1건(러너 저널용)."""
+
+    scenario_id: str
+    symbol: str
+    from_state: ScenarioState
+    to_state: ScenarioState
+    reason: str | None
+    at: str
+
+
+# ── 순수 헬퍼 ──────────────────────────────────────────────────────────────────
+def _finite_pos(v: Any) -> bool:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return False
+    return f == f and f not in (float("inf"), float("-inf")) and f > 0.0
+
+
+def _opt_str(v: Any) -> str | None:
+    return None if v is None else str(v)
+
+
+def _mark_ok(mark: float | None) -> bool:
+    return mark is not None and mark == mark and mark > 0.0  # not None, not NaN, > 0
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return v if (v == v and v > 0.0) else default
+
+
+def _reaches_entry(archetype: Archetype, mark: float, entry: float) -> bool:
+    """mark 가 entry 를 *진입 방향*으로 도달했나(롱-온리). pullback = 눌림(아래로 내려와 터치),
+    breakout/reclaim = 돌파/회복(위로 올라와 도달)."""
+    if archetype is Archetype.PULLBACK:
+        return mark <= entry
+    return mark >= entry  # BREAKOUT / RECLAIM
+
+
+def _in_approach_band(rec: ScenarioRecord, mark: float, approach_pct: float) -> bool:
+    """mark 가 APPROACH 감시 대역 안인가. zone 좌표가 있으면 [zone_lo, zone_hi], 없으면 entry1 상대 대역."""
+    if rec.zone_lo is not None and rec.zone_hi is not None:
+        return rec.zone_lo <= mark <= rec.zone_hi
+    return abs(mark - rec.entry1) <= rec.entry1 * approach_pct
+
+
+def _cooldown_key(symbol: str, playbook: str) -> str:
+    return f"{symbol.upper().strip()}|{playbook.strip()}"
+
+
+def _parse_iso(ts: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(ts)
+    except (TypeError, ValueError):
+        return None
+
+
+@dataclass(frozen=True)
+class _StoreData:
+    records: list[ScenarioRecord]
+    cooldowns: dict[str, str]
+
+
+class ScenarioQueueStore:
+    """``data/state/scenario_queue.json`` 을 백킹으로 하는 시나리오 큐(atomic + cross-process lock).
+
+    발주는 하지 않는다(R4). 러너가 ``advance_all`` 로 zone 도달을 감지(→TRIGGERED)하고, risk 통과 후
+    ``record_fire`` 로 체결 마커를 커밋(fire-after-save)한 뒤에만 발주한다. 파일 전체 corrupt = fail-loud
+    (:class:`ScenarioStoreError`), 개별 레코드 deser 실패 = 그 레코드만 evict(나머지 보존).
+    """
+
+    def __init__(
+        self,
+        path: str | Path | None = None,
+        *,
+        lock_path: str | Path | None = None,
+        ttl_hours_by_style: dict[str, float] | None = None,
+        default_ttl_hours: float | None = None,
+        cooldown_hours: float | None = None,
+        approach_pct: float | None = None,
+    ) -> None:
+        self.path = Path(path) if path is not None else scenario_queue_path()
+        self.lock_path = (
+            Path(lock_path) if lock_path is not None else self.path.with_suffix(".lock")
+        )
+        self._ttl_by_style = dict(ttl_hours_by_style) if ttl_hours_by_style else dict(_TTL_HOURS_BY_STYLE)
+        self._default_ttl_hours = (
+            default_ttl_hours if default_ttl_hours is not None
+            else _env_float("SCENARIO_TTL_HOURS", _DEFAULT_TTL_HOURS)
+        )
+        self._cooldown_hours = (
+            cooldown_hours if cooldown_hours is not None
+            else _env_float("SCENARIO_COOLDOWN_HOURS", _DEFAULT_COOLDOWN_HOURS)
+        )
+        self._approach_pct = (
+            approach_pct if approach_pct is not None
+            else _env_float("SCENARIO_APPROACH_PCT", _DEFAULT_APPROACH_PCT)
+        )
+        self._lock = threading.RLock()
+
+    # ── locking ────────────────────────────────────────────────────────────────
+    @contextmanager
+    def _guard(self):
+        """cross-process fcntl 락 — 러너(enqueue)·워처(advance) 동시 실행 lost-update 차단.
+
+        os.open fd 방식(trade/shared/kis/auth.py 동형) — 잠금 불가 경로면 uncoordinated 로 degrade
+        (전역 RLock 은 항상 프로세스-내 직렬화 보장)."""
+        with self._lock:
+            fd: int | None = None
+            if _HAS_FCNTL:
+                try:
+                    self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+                    fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                except OSError:
+                    if fd is not None:
+                        with contextlib.suppress(OSError):
+                            os.close(fd)
+                    fd = None  # degrade to in-process lock only
+            try:
+                yield
+            finally:
+                if fd is not None:
+                    with contextlib.suppress(OSError):
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+
+    # ── persistence (per-record isolation / whole-file fail-loud) ───────────────
+    def _read(self) -> _StoreData:
+        try:
+            raw = read_json(self.path)
+        except FileNotFoundError:
+            return _StoreData(records=[], cooldowns={})
+        except (json.JSONDecodeError, OSError) as exc:
+            # 파일 전체 corrupt/IO 실패 = fail-loud(전 시나리오 무성 유실 차단, C2/C9 승계).
+            raise ScenarioStoreError(f"scenario_queue file corrupt: {self.path}: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise ScenarioStoreError(f"scenario_queue root must be an object: {self.path}")
+        records: list[ScenarioRecord] = []
+        for rd in raw.get("records", []):
+            try:
+                records.append(ScenarioRecord.from_dict(rd))
+            except (ScenarioRecordError, TypeError, ValueError, KeyError) as exc:
+                # per-record 격리 — 손상 레코드만 evict(immortal 차단), 나머지 보존.
+                log.warning(
+                    "scenario_record_corrupt_evict",
+                    extra={"error": str(exc)[:200],
+                           "scenario_id": rd.get("scenario_id") if isinstance(rd, dict) else None},
+                )
+                continue
+        cd = raw.get("cooldowns", {})
+        cooldowns = {str(k): str(v) for k, v in cd.items()} if isinstance(cd, dict) else {}
+        return _StoreData(records=records, cooldowns=cooldowns)
+
+    def _write(self, records: list[ScenarioRecord], cooldowns: dict[str, str]) -> None:
+        payload = {
+            "version": _SCHEMA_VERSION,
+            "records": [r.to_dict() for r in records],
+            "cooldowns": dict(cooldowns),
+        }
+        write_json(self.path, payload, indent=None)  # atomic(tmp→os.replace)
+
+    def _prune_cooldowns(self, cooldowns: dict[str, str], now: datetime) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for k, v in cooldowns.items():
+            until = _parse_iso(v)
+            if until is not None and until > now:
+                out[k] = v
+        return out
+
+    def _compute_expires(self, created: datetime, style: str | None) -> str:
+        hours = self._ttl_by_style.get((style or "").upper(), self._default_ttl_hours)
+        return (created + timedelta(hours=hours)).isoformat()
+
+    # ── enqueue (C게이트 승계 — 주문 0) ─────────────────────────────────────────
+    def enqueue(
+        self,
+        record: ScenarioRecord,
+        *,
+        data_quality: Any = None,
+        now: datetime,
+    ) -> ScenarioRecord | None:
+        """시나리오를 큐에 적재(주문 0·R4). C7/C8(데이터 CORRUPT/STALE) 거부·쿨다운 차단·중복 idempotent.
+
+        C3(스키마)는 ``record`` 생성 시 이미 강제됨. 반환:
+          - 신규 적재 → 부여된 id/created/expires 를 담은 새 레코드
+          - 활성 중복(pre-position) → 좌표를 최신화한 idempotent 갱신 레코드(식별/상태/체결 보존)
+          - 활성 중복(포지션 有) → 기존 레코드 그대로(좌표 미변경 = 라이브 stop 보호)
+          - 데이터 게이트/쿨다운 거부 → None
+        """
+        status = _data_quality_status(data_quality)
+        if status in _DATA_REJECT_STATUSES:  # C7 CORRUPT / C8 STALE
+            log.info(
+                "scenario_enqueue_data_gate_reject",
+                extra={"symbol": record.symbol, "playbook": record.playbook, "status": status},
+            )
+            return None
+        key = _cooldown_key(record.symbol, record.playbook)
+        with self._guard():
+            data = self._read()
+            cooldowns = self._prune_cooldowns(data.cooldowns, now)
+            # 쿨다운 차단 — 최근 ABORTED/EXPIRED 한 symbol x playbook 은 재적재 거부(churn 방지).
+            if key in cooldowns:
+                log.info(
+                    "scenario_enqueue_cooldown_skip",
+                    extra={"symbol": record.symbol, "playbook": record.playbook,
+                           "cooldown_until": cooldowns[key]},
+                )
+                return None
+            records = data.records
+            for i, r in enumerate(records):
+                if (r.symbol == record.symbol and r.playbook == record.playbook
+                        and r.state not in _TERMINAL):
+                    if r.fired_legs:
+                        # 포지션 有 — 좌표 갱신 금지(라이브 stop 은 관리층 소유). 기존 보존.
+                        return r
+                    # pre-position 활성 중복 → 좌표 최신화(idempotent), 식별/상태/체결/수명 보존.
+                    updated = replace(
+                        record,
+                        scenario_id=r.scenario_id,
+                        created_at=r.created_at,
+                        expires_at=r.expires_at,
+                        state=r.state,
+                        last_transition_at=r.last_transition_at,
+                        fired_legs=r.fired_legs,
+                        abort_reason=r.abort_reason,
+                    )
+                    records[i] = updated
+                    self._write(records, cooldowns)
+                    return updated
+            # 신규 — 수명 필드 부여(C6 expires 산정).
+            created = record.created_at or now.isoformat()
+            created_dt = _parse_iso(created) or now
+            enq = replace(
+                record,
+                scenario_id=record.scenario_id or uuid.uuid4().hex[:12],
+                created_at=created,
+                expires_at=record.expires_at or self._compute_expires(created_dt, record.style),
+                state=ScenarioState.WATCH,
+                last_transition_at=created,
+                fired_legs=(),
+            )
+            records.append(enq)
+            self._write(records, cooldowns)
+            return enq
+
+    # ── advance (시장 관측 1-pass — zone 도달 감지·abort/expire) ─────────────────
+    def advance_all(
+        self,
+        mark_fn: Callable[[str], float | None],
+        *,
+        now: datetime,
+    ) -> list[ScenarioTransition]:
+        """큐의 각 레코드를 현재 mark 로 1-pass 전이. **주문 0** — TRIGGERED 까지만 전진하고 발주는 러너의
+        ``record_fire`` 소관(R4). ABORTED/EXPIRED = terminal evict + 쿨다운 기록. 전이 리스트 반환(저널용).
+        """
+        transitions: list[ScenarioTransition] = []
+        with self._guard():
+            data = self._read()
+            cooldowns = self._prune_cooldowns(data.cooldowns, now)
+            survivors: list[ScenarioRecord] = []
+            new_cooldowns: dict[str, str] = {}
+            for rec in data.records:
+                if rec.state in _TERMINAL:
+                    continue  # terminal 은 원래 evict — 방어적으로 저장 안 함
+                try:
+                    mark = mark_fn(rec.symbol)
+                except Exception:  # mark 조회 실패는 None(전진 없음)
+                    mark = None
+                new_state, reason = _advance(rec, mark, now, self._approach_pct)
+                if new_state == rec.state:
+                    survivors.append(rec)
+                    continue
+                rec2 = rec.with_state(new_state, at=now.isoformat(), reason=reason)
+                transitions.append(ScenarioTransition(
+                    scenario_id=rec.scenario_id, symbol=rec.symbol,
+                    from_state=rec.state, to_state=new_state, reason=reason, at=now.isoformat(),
+                ))
+                if new_state in _TERMINAL:
+                    # ABORTED/EXPIRED → 쿨다운 기록(MANAGED 는 성공이라 제외). advance 는 MANAGED 를 만들지
+                    # 않으나(관리층 인계는 handoff_to_manage) 방어적으로 조건 분기.
+                    if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED) and self._cooldown_hours > 0:
+                        new_cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = (
+                            now + timedelta(hours=self._cooldown_hours)
+                        ).isoformat()
+                    continue  # terminal evict
+                survivors.append(rec2)
+            merged = {**cooldowns, **new_cooldowns}
+            self._write(survivors, self._prune_cooldowns(merged, now))
+        return transitions
+
+    # ── record_fire (fire-after-save 멱등 — R4 게이트) ──────────────────────────
+    def record_fire(
+        self, scenario_id: str, leg: str, *, now: datetime
+    ) -> ScenarioRecord:
+        """leg 체결 마커를 발주 *전*에 커밋(fire-after-save). 커밋된 레코드를 반환하고, 러너는 이 반환 *후*
+        에만 실제 발주한다 → 크래시 시 재로드하면 이미 fired 로 표시돼 재발주 안 함(double-fire 차단).
+
+        멱등: 이미 fired 된 leg 는 no-op(상태/디스크 불변). R4: leg1 은 state==TRIGGERED, leg2 는
+        state==ENTERED_LEG1 에서만 허용 — 그 전(WATCH/APPROACH)의 fire 시도는 :class:`ScenarioStateError`
+        로 거부한다(zone 도달 전 발주 금지). 없는 scenario_id → :class:`KeyError`.
+        """
+        if leg not in _VALID_LEGS:
+            raise ValueError(f"leg must be one of {_VALID_LEGS}, got {leg!r}")
+        with self._guard():
+            data = self._read()
+            idx = _find_index(data.records, scenario_id)
+            if idx is None:
+                raise KeyError(f"scenario_id not found: {scenario_id}")
+            rec = data.records[idx]
+            if leg in rec.fired_legs:
+                return rec  # 멱등 no-op(재발주 금지) — 디스크 미변경
+            if leg == LEG1:
+                if rec.state is not ScenarioState.TRIGGERED:
+                    raise ScenarioStateError(
+                        f"R4: leg1 fire requires TRIGGERED (zone reached), got {rec.state}"
+                    )
+                new_state = ScenarioState.ENTERED_LEG1
+            else:  # LEG2
+                if rec.state is not ScenarioState.ENTERED_LEG1:
+                    raise ScenarioStateError(
+                        f"leg2 fire requires ENTERED_LEG1 (leg1 filled), got {rec.state}"
+                    )
+                new_state = ScenarioState.ENTERED_LEG2
+            _require_transition(rec.state, new_state)
+            rec2 = replace(
+                rec, state=new_state, fired_legs=(*rec.fired_legs, leg),
+                last_transition_at=now.isoformat(),
+            )
+            data.records[idx] = rec2
+            # fire-after-save: fired_legs+state 를 발주 전에 디스크에 커밋.
+            self._write(data.records, self._prune_cooldowns(data.cooldowns, now))
+            return rec2
+
+    def handoff_to_manage(self, scenario_id: str, *, now: datetime) -> ScenarioTransition:
+        """체결된 시나리오를 포지션 관리층에 인계(MANAGED terminal evict). ENTERED_LEG1/2 에서만 합법."""
+        with self._guard():
+            data = self._read()
+            idx = _find_index(data.records, scenario_id)
+            if idx is None:
+                raise KeyError(f"scenario_id not found: {scenario_id}")
+            rec = data.records[idx]
+            if rec.state not in _IN_POSITION:
+                raise ScenarioStateError(
+                    f"handoff_to_manage requires an ENTERED_* state, got {rec.state}"
+                )
+            _require_transition(rec.state, ScenarioState.MANAGED)
+            survivors = [r for j, r in enumerate(data.records) if j != idx]
+            self._write(survivors, self._prune_cooldowns(data.cooldowns, now))
+            return ScenarioTransition(
+                scenario_id=rec.scenario_id, symbol=rec.symbol,
+                from_state=rec.state, to_state=ScenarioState.MANAGED,
+                reason="handoff", at=now.isoformat(),
+            )
+
+    # ── crash 재로드 파티션 ─────────────────────────────────────────────────────
+    def active_records(self) -> list[ScenarioRecord]:
+        """비-terminal 레코드 전체(디스크에서 로드·per-record 격리)."""
+        return [r for r in self._read().records if r.state not in _TERMINAL]
+
+    def records_watching(self) -> list[ScenarioRecord]:
+        """crash 재로드: pre-position(WATCH/APPROACH/TRIGGERED) — 감시 재개 대상."""
+        return [r for r in self._read().records if r.state in _PRE_POSITION]
+
+    def records_pending_reconcile(self) -> list[ScenarioRecord]:
+        """crash 재로드: 진입 후(ENTERED_*) — 실포지션 대조 대기(무보호 고아 방지)."""
+        return [r for r in self._read().records if r.state in _IN_POSITION]
+
+    def cooldowns(self, *, now: datetime) -> dict[str, str]:
+        """활성 쿨다운(만료 prune 후) — 진단/테스트용."""
+        return self._prune_cooldowns(self._read().cooldowns, now)
+
+    def reset(self) -> None:
+        """테스트/모니터링용 — 큐 파일 제거."""
+        with self._lock:
+            for p in (self.path, self.lock_path):
+                with contextlib.suppress(OSError):
+                    if p.exists():
+                        p.unlink()
+
+
+_DATA_REJECT_STATUSES: frozenset[str] = frozenset({"CORRUPT", "STALE"})
+
+
+def _data_quality_status(dq: Any) -> str:
+    """data_quality 를 정규화된 상태 문자열로. str/DataQuality-유사 객체/None 수용. 미상 → OK(허용)."""
+    if dq is None:
+        return "OK"
+    status = dq if isinstance(dq, str) else getattr(dq, "status", None)
+    if status is None:
+        return "OK"
+    s = str(status).upper()
+    return s if s in DATA_STATUSES else "OK"
+
+
+def _find_index(records: list[ScenarioRecord], scenario_id: str) -> int | None:
+    for i, r in enumerate(records):
+        if r.scenario_id == scenario_id:
+            return i
+    return None
+
+
+def _advance(
+    rec: ScenarioRecord, mark: float | None, now: datetime, approach_pct: float
+) -> tuple[ScenarioState, str | None]:
+    """(new_state, reason) 계산. 우선순위: 진입前 abort/expire(fired_legs 빈 상태만) > 상태 전진.
+
+    진입 後(fired_legs 존재) = abort/expire 하지 않고 시장-전진도 하지 않는다(관리층 소유 — 무보호 고아
+    차단). mark 부재 시 TTL 만 검사(전진 없음).
+    """
+    pre_position = not rec.fired_legs  # 포지션 없음(체결 leg 0) → abort/expire 가능
+    if pre_position:
+        # 무효화(SL 돌파) — 롱-온리: mark 가 stop 이하로 내려오면 셋업 사망.
+        if _mark_ok(mark) and mark <= rec.stop:
+            return ScenarioState.ABORTED, "invalidated_stop"
+        # TTL 만료(C6) — 진입 못하고 시간 소진.
+        if is_expired(rec.expires_at, now=now):
+            return ScenarioState.EXPIRED, "ttl_expired"
+
+    if not _mark_ok(mark):
+        return rec.state, None  # mark 부재 → TTL 외 전진 없음
+    assert mark is not None  # _mark_ok 로 확정(타입 좁히기)
+
+    if rec.state is ScenarioState.WATCH:
+        if _in_approach_band(rec, mark, approach_pct):
+            return ScenarioState.APPROACH, None
+    elif rec.state is ScenarioState.APPROACH:
+        if _reaches_entry(rec.archetype, mark, rec.entry1):
+            return ScenarioState.TRIGGERED, None
+    elif rec.state is ScenarioState.TRIGGERED and not _reaches_entry(
+        rec.archetype, mark, rec.entry1
+    ):
+        # 발주 없이 zone 을 벗어남 → 재무장(APPROACH). 아직 미체결이라 안전(포지션 없음).
+        return ScenarioState.APPROACH, "rearm"
+    # ENTERED_* / 그 외 = 전진 없음(관리층 소관)
+    return rec.state, None
+
+
+__all__ = [
+    "LEG1",
+    "LEG2",
+    "Archetype",
+    "ScenarioQueueStore",
+    "ScenarioRecord",
+    "ScenarioRecordError",
+    "ScenarioState",
+    "ScenarioStateError",
+    "ScenarioStoreError",
+    "ScenarioTransition",
+    "is_legal_transition",
+]

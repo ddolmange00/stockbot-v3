@@ -535,8 +535,7 @@ class TestStructuralScenarioAndLadder:
     def test_ladder_legs_equal_trader_place_dynamic_ladder(self, tmp_path):
         """후보 leg1/leg2 == 트레이더 place_dynamic_ladder(동일 입력·impulse=None) — 이원화 0 증명."""
         from trade.levels.level_map import build_structures_below
-
-        from engine.strategy.trade_plan import place_dynamic_ladder
+        from trade.strategy.trade_plan import place_dynamic_ladder
 
         ranked = self._ranked_with_supports("005930")
         path = _write_path([ranked], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path)

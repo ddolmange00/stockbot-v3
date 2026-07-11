@@ -26,6 +26,10 @@ from trade.strategy.labels import derive_scan_strategy
 from trade.strategy.matrix import granted_playbooks as matrix_granted_playbooks
 from trade.strategy.matrix import resolve_entry_strategy
 from trade.strategy.signal_contract import Signal, project_signal
+from trade.strategy.strategy_catalog import (
+    derive_grant_trigger_map,
+    derive_ranker_granted_playbooks,
+)
 
 from engine.ranking.activation_policy import merge_activation_conditions
 from engine.ranking.factor_normalize import combine_profile, normalize_batch
@@ -36,10 +40,6 @@ from engine.ranking.quality_reversal_cohort import (
 )
 from engine.ranking.screeners import compute_screener_cohorts
 from engine.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
-from engine.shared.contracts.strategy_catalog import (
-    derive_grant_trigger_map,
-    derive_ranker_granted_playbooks,
-)
 from engine.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,

@@ -17,9 +17,7 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.shared.utils.env_loader import Settings
-
-from engine.position.models import (
+from trade.manage.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -27,8 +25,9 @@ from engine.position.models import (
     PositionError,
     PositionState,
 )
-from engine.position.position_manager import PositionManager
-from engine.position.take_profit_manager import tp1_target_price, tp_target
+from trade.manage.position_manager import PositionManager
+from trade.manage.take_profit_manager import tp1_target_price, tp_target
+from trade.shared.utils.env_loader import Settings
 
 _RUN = "run-t2"
 _SYM = "005930"

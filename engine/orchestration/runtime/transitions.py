@@ -12,7 +12,7 @@ post-tick ``managed`` mapping against a ``prev`` snapshot taken BEFORE the tick.
 """
 from __future__ import annotations
 
-from engine.position.models import Position
+from trade.manage.models import Position
 
 
 def state_label(state: object) -> str:

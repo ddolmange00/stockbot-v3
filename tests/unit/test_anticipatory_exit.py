@@ -8,8 +8,7 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from engine.position.anticipatory_exit import (
+from trade.manage.anticipatory_exit import (
     AnticipatoryParams,
     AnticipatoryState,
     evaluate_anticipatory_exit,

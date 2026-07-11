@@ -17,6 +17,8 @@ import json
 from datetime import UTC, datetime
 
 import httpx
+from trade.manage.models import Position, PositionState
+from trade.manage.position_store import RuntimeState, RuntimeStateStore
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -34,8 +36,6 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
 )
-from engine.position.models import Position, PositionState
-from engine.position.position_store import RuntimeState, RuntimeStateStore
 
 # reuse the exit-test HTTP router + settings so we exercise the REAL order_tick path.
 from tests.unit.test_order_loop_exit import (

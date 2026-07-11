@@ -14,9 +14,7 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.shared.utils.env_loader import Settings
-
-from engine.position.models import (
+from trade.manage.models import (
     ManageContext,
     ManageParams,
     Position,
@@ -24,8 +22,9 @@ from engine.position.models import (
     PositionError,
     PositionState,
 )
-from engine.position.position_manager import PositionManager
-from engine.position.stop_manager import trail_stop
+from trade.manage.position_manager import PositionManager
+from trade.manage.stop_manager import trail_stop
+from trade.shared.utils.env_loader import Settings
 
 _RUN = "run-m12"
 _SYM = "005930"

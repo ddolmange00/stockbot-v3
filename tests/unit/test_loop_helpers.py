@@ -25,11 +25,10 @@ from trade.execute.paper_broker import (
     PaperFill,
     Side,
 )
+from trade.manage.models import PositionState
 from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from trade.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.position.models import PositionState
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

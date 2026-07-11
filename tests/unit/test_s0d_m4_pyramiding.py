@@ -21,6 +21,16 @@ import math
 from datetime import UTC, datetime
 
 import pytest
+from trade.manage.models import (
+    ManageContext,
+    ManageParams,
+    Position,
+    PositionAction,
+    PositionError,
+    PositionState,
+)
+from trade.manage.position_manager import PositionManager
+from trade.manage.stop_manager import pyramid_new_stop
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -29,16 +39,6 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook, make_position_key
-from engine.position.models import (
-    ManageContext,
-    ManageParams,
-    Position,
-    PositionAction,
-    PositionError,
-    PositionState,
-)
-from engine.position.position_manager import PositionManager
-from engine.position.stop_manager import pyramid_new_stop
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
 from ._shadow_keys import _pos as _shadow_pos
@@ -366,7 +366,7 @@ def _book(tmp_path, **kw) -> ShadowBook:
 
 
 def _events(tmp_path) -> list[dict]:
-    from engine.exit_attribution import trade_event_partition_paths
+    from trade.learn.exit_attribution import trade_event_partition_paths
     out: list[dict] = []
     for path in trade_event_partition_paths(tmp_path):
         out += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]

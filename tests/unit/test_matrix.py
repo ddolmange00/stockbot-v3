@@ -35,6 +35,12 @@ from trade.strategy.matrix import (
     resolve_entry_strategy,
     resolve_row,
 )
+from trade.strategy.strategy_catalog import (
+    derive_engine_producer_playbooks,
+    derive_grant_trigger_map,
+    derive_ranker_granted_playbooks,
+)
+from trade.strategy.strategy_spec import _ARCHETYPES, _STOP_SOURCES
 
 from engine.ranking.candidate_ranker import rank
 from engine.ranking.screeners import (
@@ -42,12 +48,6 @@ from engine.ranking.screeners import (
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
 )
-from engine.shared.contracts.strategy_catalog import (
-    derive_engine_producer_playbooks,
-    derive_grant_trigger_map,
-    derive_ranker_granted_playbooks,
-)
-from engine.strategy.strategy_spec import _ARCHETYPES, _STOP_SOURCES
 
 _GRANT_TRIGGER_MAP = derive_grant_trigger_map()
 # 각 engine-producer playbook 의 대표 grant-trigger 태그(어댑터가 DETECTED 시 emit).
