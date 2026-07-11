@@ -393,4 +393,8 @@ def _to_candidate_item(
         # origin(krx_bar_provider). 화이트리스트 밖(테스트/비-KR bar)은 None 으로 정직 강등(파서가 무효
         # board 로 후보 전체를 quarantine 하지 않게 — market_cap_krw 무효값 강등과 동일 규율, 날조 금지).
         board=(bar.board if bar.board in BOARDS else None),
+        # 2단 전략 라벨(S3 SL1a): 랭커가 도출한 provenance/진입 라벨을 그대로 전파(trade-inert 표시 메타).
+        scan_strategy=ranked.scan_strategy,
+        scan_strategies=ranked.scan_strategies,
+        entry_strategy=ranked.entry_strategy,
     )

@@ -393,6 +393,16 @@ class CandidateItem:
     # 레짐 라우팅 축·안 B). additive-optional(구파일/US/CRYPTO → None = 하위호환·byte-동일)·trade-inert
     # (진입 게이트 아님 — 소프트 사이징 배수 라우팅 입력). None/미상 = 트레이더가 KOSPI 레짐 폴백(현 거동).
     board: str | None = None
+    # 2단 전략 라벨(S3 SL1a, 2026-07-11 owner 지시 — 후보 표시의 1차 계약). ① scan_strategy = 1차 스캔
+    # 전략(어떤 검색식/엔진 조합이 이 후보를 뽑았나 provenance) · scan_strategies = 전체(primary 는 [0]) ②
+    # entry_strategy = 2차 진입 대기 상태(EntryStrategyLabel). 도출 = trade.strategy.labels(순수·결정론).
+    # ⚠️ 전부 LABEL(표시·매트릭스 키 전용)이지 SCORE/지시 아님 — 랭킹·사이징·진입 게이트 무영향(원칙 G·
+    # trade-inert). additive-optional 하위호환(구파일 → None/() · to_dict 가 부재 시 키 생략 = byte-동일).
+    # 어휘는 provenance union(SCREENER_*/playbook/candidate_type · EntryStrategyLabel)이라 opaque string 으로
+    # 검증(scan_profile 선례 — 스캐너-측 enum 에 계약을 결합하지 않음). 트레이더는 이 값들로 분기하지 않는다.
+    scan_strategy: str | None = None         # 1차 primary 스캔 전략 라벨(provenance)
+    scan_strategies: tuple = ()              # 전체 스캔 전략(SCREENER_* + playbook 또는 coarse type)
+    entry_strategy: str | None = None        # 2차 진입 대기 상태(EntryStrategyLabel — v0 은 SL1b 매트릭스가 교체)
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -459,6 +469,13 @@ class CandidateItem:
         # 보드(board별 레짐 라우팅 축): 부재 시 키 생략(구파일 byte-동일).
         if self.board is not None:
             out["board"] = self.board
+        # 2단 전략 라벨(S3 SL1a): 부재 시 키 생략(구파일 byte-동일). scan_strategies 는 빈 tuple 도 생략.
+        if self.scan_strategy is not None:
+            out["scan_strategy"] = self.scan_strategy
+        if self.scan_strategies:
+            out["scan_strategies"] = list(self.scan_strategies)
+        if self.entry_strategy is not None:
+            out["entry_strategy"] = self.entry_strategy
         return out
 
 
@@ -849,6 +866,23 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
     # 보드(board별 레짐 라우팅 축): optional·화이트리스트(KOSPI|KOSDAQ)·fail-loud(원칙 A·드리프트 차단).
     board = _opt_enum(raw.get("board"), BOARDS, "board", idx)
 
+    # 2단 전략 라벨(S3 SL1a): opaque string 검증(scan_profile 선례 — 어휘가 provenance union 이라 enum-lock
+    # 하지 않음. 스캐너-측 SCREENER_*/playbook/EntryStrategyLabel 에 계약을 결합하지 않는다). 존재 시 문자열
+    # 타입만 강제(무효 타입 fail-loud·원칙 A). 부재 → None/()(구파일 하위호환). trade-inert 표시 메타.
+    scan_strategy = raw.get("scan_strategy")
+    if scan_strategy is not None and not isinstance(scan_strategy, str):
+        raise CandidateSchemaError(f"candidates[{idx}].scan_strategy must be a string when present")
+    ss_raw = raw.get("scan_strategies", [])
+    if not isinstance(ss_raw, list):
+        raise CandidateSchemaError(f"candidates[{idx}].scan_strategies must be list")
+    for s in ss_raw:
+        if not isinstance(s, str):
+            raise CandidateSchemaError(f"candidates[{idx}].scan_strategies must be strings, got {s!r}")
+    scan_strategies = tuple(ss_raw)
+    entry_strategy = raw.get("entry_strategy")
+    if entry_strategy is not None and not isinstance(entry_strategy, str):
+        raise CandidateSchemaError(f"candidates[{idx}].entry_strategy must be a string when present")
+
     return CandidateItem(
         symbol=symbol,
         rank=rank,
@@ -884,6 +918,9 @@ def _parse_candidate_item(raw: dict[str, Any], idx: int) -> CandidateItem:
         ladder_leg2=ladder_leg2,
         ladder_leg_source=ladder_leg_source,
         board=board,
+        scan_strategy=scan_strategy,
+        scan_strategies=scan_strategies,
+        entry_strategy=entry_strategy,
     )
 
 

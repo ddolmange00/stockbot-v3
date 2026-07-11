@@ -22,6 +22,7 @@ from trade.levels.producers.level_confluence import compute_level_confluence
 from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from trade.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from trade.shared.utils.logging import get_logger
+from trade.strategy.labels import derive_entry_strategy_v0, derive_scan_strategy
 
 from engine.ranking.activation_policy import merge_activation_conditions
 from engine.ranking.factor_normalize import combine_profile, normalize_batch
@@ -558,6 +559,14 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
     # 최종본을 읽는다. forward edge로 "어느 검색식이 강세주를 잘 잡나" 사후 검증(원칙 G).
     votes.extend(compute_screener_cohorts(votes))
 
+    # S3 SL1a(2026-07-11): 2단 전략 라벨 도출(1차 스캔 전략 provenance + 2차 진입 대기 상태). 전
+    # cohort-tagger·screener extend 뒤에 실행 → 통합 votes 최종본을 읽는다(SCREENER_* cohort 우선순위 정확).
+    # trade-inert(표시·매트릭스 키 전용·랭킹 점수/정렬 무영향, 원칙 G). entry 는 v0 근사(SL1b 매트릭스 교체).
+    scan_strategy, scan_strategies = derive_scan_strategy(
+        votes, candidate.classified.candidate_types
+    )
+    entry_strategy = derive_entry_strategy_v0(allowed_playbooks)
+
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(책임8). 패턴 미검출 candidate도
     # candidate_type에 맞는 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장.
     # mean-reversion은 rvol_confirm 미요구(activation_policy 참조). 책임경계 A: recall 무영향.
@@ -585,4 +594,7 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
         activation_conditions=activation_conditions,
         risk_flags=risk_flags,
         allowed_playbooks=allowed_playbooks,
+        scan_strategy=scan_strategy,
+        scan_strategies=scan_strategies,
+        entry_strategy=entry_strategy,
     )

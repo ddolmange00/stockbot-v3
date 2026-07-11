@@ -124,3 +124,8 @@ class RankedCandidate:
     allowed_playbooks: list[str]
     # playbook -> 그 playbook을 emit한 vote(들)의 레벨(thesis 짝, audit 2026-06-10 M1).
     playbook_levels: dict[str, dict[str, float]] = field(default_factory=dict)
+    # 2단 전략 라벨(S3 SL1a): 랭커가 derive_scan_strategy/derive_entry_strategy_v0 로 도출해 stamp →
+    # candidate_writer 가 CandidateItem 으로 전파. trade-inert 표시 메타(랭킹 무영향)·optional(default 부재).
+    scan_strategy: str | None = None
+    scan_strategies: tuple[str, ...] = ()
+    entry_strategy: str | None = None
