@@ -10,6 +10,7 @@ from trade.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_config import KisConfigError
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+PROD_URL = "https://openapi.koreainvestment.com:9443"
 NOW = "2026-05-29T06:00:00+00:00"
 ACCT = "12345678"
 
@@ -122,10 +123,37 @@ def test_redacted_summary_has_no_secret(tmp_path):
         assert "paper-20260529060000-ab12" in blob
 
 
-def test_boot_refuses_non_paper(tmp_path):
+def test_boot_prod_routes_to_live_partition(tmp_path):
+    """S4 F5 (honest rewrite — was ``test_boot_refuses_non_paper``, which only "passed" because the
+    prod env kept a paper URL): a prod env with a matching prod URL boots into the PHYSICALLY
+    disjoint LIVE partition — run_id ``live-*``, broker ``kis``, state/log under ``<root>/live/`` —
+    never the paper store (S2-1 firewall). The two live gates are a downstream KisOrderClient
+    concern, not build_live_runtime's."""
+    http = _http()
+    rt = build_live_runtime(
+        _settings(tmp_path, KIS_ENV="prod", KIS_BASE_URL=PROD_URL),
+        now_iso=NOW, nonce="ab12", http=http, mode=RunMode.LIVE,
+    )
+    with http:
+        assert rt.mode is RunMode.LIVE
+        assert rt.run_id == "live-20260529060000-ab12"
+        assert rt.partition.state_dir == tmp_path / "state" / "live"
+        assert rt.partition.log_dir == tmp_path / "logs" / "live"
+        assert rt.run_context.to_dict()["broker"] == "kis"
+        # paper partition is never even created — physically disjoint (no cross-mode bleed)
+        assert not (tmp_path / "state" / "paper").exists()
+        assert not (tmp_path / "logs" / "paper").exists()
+
+
+def test_boot_refuses_prod_url_mismatch(tmp_path):
+    """env↔URL consistency stays fail-closed BOTH ways: a prod env carrying a paper base URL is
+    refused (KisConfigError), so a misconfigured prod run cannot silently boot on the paper host."""
     http = _http()
     with http, pytest.raises(KisConfigError):
-        build_live_runtime(_settings(tmp_path, KIS_ENV="prod"), now_iso=NOW, nonce="x", http=http)
+        build_live_runtime(
+            _settings(tmp_path, KIS_ENV="prod"),  # base URL stays PAPER_URL → mismatch
+            now_iso=NOW, nonce="x", http=http, mode=RunMode.LIVE,
+        )
 
 
 def test_boot_idempotent_same_mode(tmp_path):

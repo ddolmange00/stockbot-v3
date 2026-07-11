@@ -5,8 +5,9 @@ module that can submit orders — so every safety property the design review dem
 structural here, not aspirational:
 
   * ENABLE_TRADING is enforced by CONSTRUCTION: :class:`OrderRuntime` holds a
-    :class:`KisOrderClient`, whose constructor refuses to exist unless env=="paper" AND
-    enable_trading (OrderGateError otherwise). An OrderRuntime therefore cannot be built
+    :class:`KisOrderClient`, whose constructor refuses to exist unless env=="prod" AND
+    enable_trading AND confirm_live (CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND) — three gates,
+    each raising its own OrderGateError otherwise. An OrderRuntime therefore cannot be built
     in a non-trading process — the gate is the type, not a runtime check.
   * BOOT is fail-CLOSED: ``boot_rehydrate_or_halt`` loads the durable state, reconciles it
     against the live balance via ``build_rehydrate_plan`` (S0), and HALTS the loop before it
@@ -149,6 +150,7 @@ from trade.infra.runtime.observe_scheduler import (
     default_jitter,
 )
 from trade.infra.runtime.orchestrator import LoopParams
+from trade.infra.runtime.run_mode import RunMode
 
 # 사다리 config·앞당김 침투비율: shadow 와 단일 소스(이원화 0). 값·순수 함수만 재사용 — shadow 의 판정
 # 로직(consider_plan_entry/_fill_leg 등)은 import 하지 않는다(live 는 자체 tick 경로로 배선). 모듈 import
@@ -5993,8 +5995,8 @@ def run_supervised_order_loop(
             log.critical("order_gate_closed", extra={"reason": str(exc)})
             if alert is not None:
                 alert(
-                    f"ORDER GATE CLOSED: {exc} — env is not a trading env (needs env==paper AND "
-                    f"ENABLE_TRADING); order loop NOT started. NOT auto-restarted."
+                    f"ORDER GATE CLOSED: {exc} — env is not a trading env (needs KIS_ENV==prod AND "
+                    f"ENABLE_TRADING AND CONFIRM_LIVE_TRADING); order loop NOT started. NOT auto-restarted."
                 )
             return  # clean return: deliberate config stop, never a restart-storm
         except OrderLoopHalt as exc:
@@ -6026,7 +6028,8 @@ def run_supervised_order_loop(
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="v3_trader order-capable live loop (S7, gated paper: env==paper AND ENABLE_TRADING)"
+        description="v3_trader order-capable live loop (S7, gated live: KIS_ENV==prod AND "
+        "ENABLE_TRADING AND CONFIRM_LIVE_TRADING)"
     )
     parser.add_argument("--env-file", required=True, help="Path to trader env file")
     parser.add_argument("--interval", type=float, default=5.0, help="Seconds between ticks")
@@ -6076,12 +6079,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Boot the gated paper runtime and run the ORDER-CAPABLE loop under crash-restart supervision.
+    """Boot the gated live runtime and run the ORDER-CAPABLE loop under crash-restart supervision.
 
     Boot guard runs FIRST (TraderEnvGuard); then build_live_runtime secures the mode partition
-    before anything writes. The order client's construction (inside build_order_runtime, per
-    restart) RE-ASSERTS the env==paper AND ENABLE_TRADING gate, so a non-trading env fails loudly
-    rather than running a loop that silently cannot trade.
+    before anything writes (a prod env routes to the LIVE partition, F5). The order client's
+    construction (inside build_order_runtime, per restart) RE-ASSERTS the env==prod AND
+    ENABLE_TRADING AND CONFIRM_LIVE_TRADING gate, so a non-trading env fails loudly rather than
+    running a loop that silently cannot trade.
     """
     args = _parse_args(argv)
     settings = load_env(args.env_file)
@@ -6095,7 +6099,14 @@ def main(argv: list[str] | None = None) -> None:
         json_output=args.log_json or settings.get_bool("LOG_JSON", True),
     )
 
-    runtime = build_live_runtime(settings, now_iso=utc_now_iso(), nonce=secrets.token_hex(2))
+    # F5 (S4 S2-1): a real-money prod run must write to a PHYSICALLY disjoint LIVE partition
+    # (shared/state/live/), never the paper store — otherwise a live tape could name the same file
+    # as a paper one (the V2 dual-ledger 死). Route KIS_ENV=prod → RunMode.LIVE; paper stays PAPER.
+    env = (settings.get("KIS_ENV", "") or "").strip().lower()
+    run_mode = RunMode.LIVE if env == "prod" else RunMode.PAPER
+    runtime = build_live_runtime(
+        settings, now_iso=utc_now_iso(), nonce=secrets.token_hex(2), mode=run_mode,
+    )
     log.info("order_boot", extra={"boot": runtime.redacted()})
 
     reconcile_log = runtime.partition.log_dir / _RECONCILE_LOG_NAME

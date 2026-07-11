@@ -22,9 +22,10 @@ SAFETY CONTRACT any conforming adapter MUST honor (do not weaken these in an imp
      unmanaged position).
 
   3. TRADING GATE IS UNCONDITIONAL.  A conforming client refuses to EXIST unless trading is
-     enabled AND env=="paper" (``OrderGateError`` at construction), and re-asserts that gate on
-     EVERY submit/cancel/replace call.  The gate is a construction-time AND per-call invariant, not
-     a one-shot check.
+     enabled AND env=="prod" AND confirm_live (CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND) — the three
+     live gates (``OrderGateError`` at construction), and re-asserts that gate on EVERY
+     submit/cancel/replace call.  The gate is a construction-time AND per-call invariant, not a
+     one-shot check.
 
   4. TICK ROUNDING STAYS INSIDE THE CONCRETE ADAPTER.  KR 호가단위 rounding of LIMIT prices is a
      broker-specific concern owned by the concrete implementation; it is deliberately NOT lifted

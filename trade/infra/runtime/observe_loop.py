@@ -1810,9 +1810,10 @@ class ScenarioQueueReloader:
 
     The trader/observe loop no longer reads candidate.v1 files. The scanner enqueues scenario
     records (each carrying an opaque ``candidate_view``) into ``data/state/scenario_queue.json``;
-    ``current()`` rehydrates that queue and returns ``[record.to_candidate_view()]`` for every active
-    (non-terminal) record — the SAME ``CandidateItem`` the tick used to receive from a file, so entry
-    evaluation is byte-faithful (게이트 약화 0). Only scenario-HOLDING candidates are in the queue
+    ``current()`` rehydrates that queue and returns ``[record.to_candidate_view()]`` for every
+    PRE-POSITION record (WATCH/APPROACH/TRIGGERED via ``records_watching`` — fired_legs empty) — the
+    SAME ``CandidateItem`` the tick used to receive from a file, so entry evaluation is byte-faithful
+    (게이트 약화 0). Only scenario-HOLDING candidates are in the queue
     (scenario-less candidates were honest-skipped at intake = 진입 대상 제외, MASTER §2-B), so the
     queue is the entry SSOT; the export file still lists all candidates for the dashboard/discord.
 
@@ -1820,8 +1821,9 @@ class ScenarioQueueReloader:
     scenarios resume across a supervised restart (the cache-recovery role the old reloader had). The
     per-tick expiry drop (loop filter on ``candidate_view.expires_at``) is preserved because intake
     stamps the file expiry onto each embedded view. In-position (ENTERED_*) reconcile is a S5 concern
-    (advance_all/record_fire are not yet wired, so the queue holds only pre-position records here);
-    the boot HALT/clamp of REAL positions is a separate, untouched path.
+    routed through ``records_pending_reconcile`` (NOT this reloader) — so even once record_fire is
+    wired, a crash-recovered ENTERED_* record is never re-fed here as a fresh entry candidate
+    (F1 double-fire guard); the boot HALT/clamp of REAL positions is a separate, untouched path.
 
     Change detection mirrors the old reloader's mtime/size signature, now over the single
     ``scenario_queue.json`` (the scanner writes it atomically with a fresh mtime per enqueue). A
@@ -1840,7 +1842,11 @@ class ScenarioQueueReloader:
         self._store = store or ScenarioQueueStore(
             scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
         )
-        self._records_fn = records_fn or self._store.active_records
+        # F1 (S4 Grok MAJOR-2): source ONLY pre-position records (records_watching =
+        # WATCH/APPROACH/TRIGGERED — fired_legs empty). A crash-recovered ENTERED_* record must
+        # never be re-fed as a fresh entry candidate (double-fire); in-position reconcile is a
+        # separate path (records_pending_reconcile), not the reloader's job.
+        self._records_fn = records_fn or self._store.records_watching
         self._path = self._store.path
         self._signature: tuple[int, int] | None = None
         self._cache: list[CandidateItem] = []
@@ -1849,6 +1855,9 @@ class ScenarioQueueReloader:
         # queue ("정상 0건") from a broken read ("[]" masking a failure). Escalate only on SUSTAINED
         # failure (one transient read self-heals).
         self._last_load_failed = False
+        # F6-3: per-record corrupt evictions in the most recent reload — a wholesale-eviction read
+        # returns [] (looks empty), so this count is surfaced separately as a health signal.
+        self._last_evicted = 0
 
     def _current_signature(self) -> tuple[int, int] | None:
         try:
@@ -1877,12 +1886,25 @@ class ScenarioQueueReloader:
             self._signature = sig
             self._loaded = True
             self._last_load_failed = False  # P1-5: a good load clears the failure flag (re-arms)
+            # F6-3: surface per-record corrupt evictions so an all-evicted (looks-empty) reload is
+            # visible as a health signal, not silent "정상 0건".
+            self._last_evicted = getattr(self._store, "last_read_evicted", lambda: 0)()
+            if self._last_evicted:
+                log.warning(
+                    "scenario_queue_records_evicted",
+                    extra={"evicted": self._last_evicted, "kept": len(self._cache)},
+                )
             log.info("scenario_queue_reloaded", extra={"count": len(self._cache)})
         return self._cache
 
     def last_load_failed(self) -> bool:
         """P1-5 (AC-7): True iff the most recent ``current()`` reload attempt raised (fail-soft [])."""
         return self._last_load_failed
+
+    def last_evicted(self) -> int:
+        """F6-3: per-record corrupt evictions in the most recent reload (0 = clean). A wholesale
+        eviction returns an empty candidate list, so this distinguishes it from an empty queue."""
+        return self._last_evicted
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:

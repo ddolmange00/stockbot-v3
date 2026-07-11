@@ -23,8 +23,10 @@ R4 — 매수 신호 아님 (MASTER §2-B·plan.md §3 red line)
 ====================
 - **진입 후(fired_legs 존재) abort-evict 금지** — leg 가 체결되면 라이브 포지션이 존재하므로 큐에서
   무효화/TTL 로 제거하면 *무보호 고아*가 된다. abort/expire 는 fired_legs 가 빈(=포지션 없음) 상태에서만.
-- **fire-after-save 멱등** — fired_legs 마커를 발주 *전*에 디스크에 커밋한다. 크래시 시 재로드하면 이미
-  fired 로 표시된 leg 는 재발주하지 않는다(double-fire 차단; 안전방향 = 중복발주 없음, 누락은 관측).
+- **fire-after-save 멱등** — fired_legs 마커를 발주 *전*에 디스크에 커밋한다. ``record_fire`` 는 마커를
+  커밋하고 ``newly_fired`` 신호(이미 fired 면 ``(rec, False)``)를 돌려줄 뿐이며, 실제 double-fire 차단은
+  소비자(러너)가 ``newly_fired is False`` 일 때 발주를 건너뛰는 것으로 완성된다(안전방향 = 중복발주 없음,
+  누락은 관측). 소비자 배선은 S4-6.
 - **style-aware TTL (C6 승계)** — 진입 트리거를 기다리는 시간은 보유 horizon 에 비례(DAY 짧게 / SWING 길게).
 - **쿨다운 (churn 방지)** — ABORTED/EXPIRED 된 symbol x playbook 은 재적재 창 동안 차단(신규 종목 획득 우선).
 - **per-record 격리 (C2/C9 승계)** — 파일 전체 corrupt = fail-loud, 개별 레코드 deser 실패 = 그 레코드만
@@ -245,6 +247,20 @@ class ScenarioRecord:
         for leg in self.fired_legs:
             if leg not in _VALID_LEGS:
                 raise ScenarioRecordError(f"fired_legs must be a subset of {_VALID_LEGS}, got {leg!r}")
+        # F6-1: state↔fired_legs coherence. The abort-evict guard keys on ``fired_legs`` (leg fired =
+        # live position = must NOT be evicted), so a record whose STATE and fired_legs disagree is a
+        # safety contradiction — a pre-position record carrying a fire marker (would be wrongly
+        # protected from abort), or an in-position record with NO fire marker (an orphan the guard
+        # would wrongly let abort). Reject either so a corrupt on-disk record is evicted at deser,
+        # never silently trusted. Terminal states are not checked (evicted on read regardless).
+        if self.state in _PRE_POSITION and self.fired_legs:
+            raise ScenarioRecordError(
+                f"pre-position state {self.state.value} must have no fired_legs, got {self.fired_legs}"
+            )
+        if self.state in _IN_POSITION and not self.fired_legs:
+            raise ScenarioRecordError(
+                f"in-position state {self.state.value} requires a fire marker, got empty fired_legs"
+            )
 
     def to_candidate_view(self) -> CandidateItem:
         """임베드된 후보 스냅샷 반환(재파생 0). reloader 가 이 뷰를 order/observe tick 의 진입 평가 입력
@@ -442,6 +458,12 @@ class ScenarioQueueStore:
             else _env_float("SCENARIO_APPROACH_PCT", _DEFAULT_APPROACH_PCT)
         )
         self._lock = threading.RLock()
+        # F6-2: warn ONCE when the cross-process flock cannot be acquired (silent degrade to the
+        # in-process RLock hides a real cross-process lost-update risk from the operator).
+        self._lock_degraded_warned = False
+        # F6-3: number of per-record corrupt evictions in the MOST RECENT ``_read`` — a health
+        # signal so an all-records-evicted read cannot masquerade as a genuinely-empty queue.
+        self._last_read_evicted = 0
 
     # ── locking ────────────────────────────────────────────────────────────────
     @contextmanager
@@ -457,11 +479,17 @@ class ScenarioQueueStore:
                     self.lock_path.parent.mkdir(parents=True, exist_ok=True)
                     fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
                     fcntl.flock(fd, fcntl.LOCK_EX)
-                except OSError:
+                except OSError as exc:
                     if fd is not None:
                         with contextlib.suppress(OSError):
                             os.close(fd)
                     fd = None  # degrade to in-process lock only
+                    if not self._lock_degraded_warned:
+                        log.warning(
+                            "scenario_queue_flock_degraded",
+                            extra={"lock_path": str(self.lock_path), "error": str(exc)[:200]},
+                        )
+                        self._lock_degraded_warned = True
             try:
                 yield
             finally:
@@ -483,17 +511,20 @@ class ScenarioQueueStore:
         if not isinstance(raw, dict):
             raise ScenarioStoreError(f"scenario_queue root must be an object: {self.path}")
         records: list[ScenarioRecord] = []
+        evicted = 0
         for rd in raw.get("records", []):
             try:
                 records.append(ScenarioRecord.from_dict(rd))
             except (ScenarioRecordError, TypeError, ValueError, KeyError) as exc:
                 # per-record 격리 — 손상 레코드만 evict(immortal 차단), 나머지 보존.
+                evicted += 1
                 log.warning(
                     "scenario_record_corrupt_evict",
                     extra={"error": str(exc)[:200],
                            "scenario_id": rd.get("scenario_id") if isinstance(rd, dict) else None},
                 )
                 continue
+        self._last_read_evicted = evicted  # F6-3: health signal (all-evicted ≠ empty queue)
         cd = raw.get("cooldowns", {})
         cooldowns = {str(k): str(v) for k, v in cd.items()} if isinstance(cd, dict) else {}
         return _StoreData(records=records, cooldowns=cooldowns)
@@ -638,13 +669,19 @@ class ScenarioQueueStore:
     # ── record_fire (fire-after-save 멱등 — R4 게이트) ──────────────────────────
     def record_fire(
         self, scenario_id: str, leg: str, *, now: datetime
-    ) -> ScenarioRecord:
-        """leg 체결 마커를 발주 *전*에 커밋(fire-after-save). 커밋된 레코드를 반환하고, 러너는 이 반환 *후*
-        에만 실제 발주한다 → 크래시 시 재로드하면 이미 fired 로 표시돼 재발주 안 함(double-fire 차단).
+    ) -> tuple[ScenarioRecord, bool]:
+        """leg 체결 마커를 발주 *전*에 커밋(fire-after-save). 커밋된 레코드와 ``newly_fired`` 플래그를
+        반환한다. 러너는 이 마커를 커밋한 *후*에만 실제 발주하되, **발주 스킵 여부는 ``newly_fired`` 로
+        구조적으로 판정한다** — 이 메서드는 마커 커밋 + "새로 fired 됐나" 신호를 제공할 뿐이고, 크래시-재로드
+        시의 실제 double-fire 차단은 소비자가 ``newly_fired is False`` 이면 발주를 건너뛰는 것으로 완성된다.
 
-        멱등: 이미 fired 된 leg 는 no-op(상태/디스크 불변). R4: leg1 은 state==TRIGGERED, leg2 는
-        state==ENTERED_LEG1 에서만 허용 — 그 전(WATCH/APPROACH)의 fire 시도는 :class:`ScenarioStateError`
-        로 거부한다(zone 도달 전 발주 금지). 없는 scenario_id → :class:`KeyError`.
+        반환 계약:
+          - 최초 fire (마커 신규 커밋) → ``(record, True)`` — 러너가 발주.
+          - 멱등 no-op (이미 fired 된 leg) → ``(record, False)`` — 상태/디스크 불변, 러너는 발주 스킵.
+
+        R4: leg1 은 state==TRIGGERED, leg2 는 state==ENTERED_LEG1 에서만 허용 — 그 전(WATCH/APPROACH)의
+        fire 시도는 :class:`ScenarioStateError` 로 거부한다(zone 도달 전 발주 금지). 없는 scenario_id →
+        :class:`KeyError`.
         """
         if leg not in _VALID_LEGS:
             raise ValueError(f"leg must be one of {_VALID_LEGS}, got {leg!r}")
@@ -655,7 +692,7 @@ class ScenarioQueueStore:
                 raise KeyError(f"scenario_id not found: {scenario_id}")
             rec = data.records[idx]
             if leg in rec.fired_legs:
-                return rec  # 멱등 no-op(재발주 금지) — 디스크 미변경
+                return rec, False  # 멱등 no-op(재발주 금지) — 디스크 미변경·소비자는 발주 스킵
             if leg == LEG1:
                 if rec.state is not ScenarioState.TRIGGERED:
                     raise ScenarioStateError(
@@ -676,7 +713,7 @@ class ScenarioQueueStore:
             data.records[idx] = rec2
             # fire-after-save: fired_legs+state 를 발주 전에 디스크에 커밋.
             self._write(data.records, self._prune_cooldowns(data.cooldowns, now))
-            return rec2
+            return rec2, True
 
     def handoff_to_manage(self, scenario_id: str, *, now: datetime) -> ScenarioTransition:
         """체결된 시나리오를 포지션 관리층에 인계(MANAGED terminal evict). ENTERED_LEG1/2 에서만 합법."""
@@ -711,6 +748,14 @@ class ScenarioQueueStore:
     def records_pending_reconcile(self) -> list[ScenarioRecord]:
         """crash 재로드: 진입 후(ENTERED_*) — 실포지션 대조 대기(무보호 고아 방지)."""
         return [r for r in self._read().records if r.state in _IN_POSITION]
+
+    def last_read_evicted(self) -> int:
+        """F6-3: per-record corrupt evictions during the MOST RECENT read (health signal).
+
+        A read that evicts every record returns ``[]`` — indistinguishable from a genuinely-empty
+        queue unless this count is consulted. Consumers surface it so wholesale corruption cannot
+        pass as "정상 0건"."""
+        return self._last_read_evicted
 
     def cooldowns(self, *, now: datetime) -> dict[str, str]:
         """활성 쿨다운(만료 prune 후) — 진단/테스트용."""

@@ -11,6 +11,7 @@ from v3_trader.execution.kis_config import (
 )
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+PROD_URL = "https://openapi.koreainvestment.com:9443"
 
 
 def _settings(**overrides):
@@ -39,9 +40,24 @@ def test_from_settings_paper_ok():
     assert cfg.enable_trading is False
 
 
-def test_from_settings_refuses_prod():
+def test_from_settings_prod_ok():
+    # S4 F4 (honest rewrite): prod IS allowed (two-mode model, S4 E2) — a prod env with a MATCHING
+    # prod URL resolves cleanly. The two live gates (enable_trading / confirm_live) default OFF
+    # here (ENABLE_TRADING=false in the base settings), and the ORDER gate that consumes them lives
+    # downstream at KisOrderClient construction (see test_kis_order_client.py's 8-combo gate tests).
+    cfg = from_settings(_settings(KIS_ENV="prod", KIS_BASE_URL=PROD_URL))
+    assert cfg.env == "prod"
+    assert cfg.base_url == PROD_URL
+    assert cfg.tr_ids.balance == "TTTC8434R"       # prod (T-prefix) trading TR ids
+    assert cfg.enable_trading is False             # gate input defaults OFF
+    assert cfg.confirm_live is False
+
+
+def test_from_settings_refuses_prod_url_mismatch():
+    # The env↔URL consistency guard cuts BOTH ways: a prod env with a paper URL is refused
+    # (the mirror of test_from_settings_refuses_nonpaper_url).
     with pytest.raises(KisConfigError):
-        from_settings(_settings(KIS_ENV="prod"))
+        from_settings(_settings(KIS_ENV="prod", KIS_BASE_URL=PAPER_URL))
 
 
 def test_from_settings_refuses_nonpaper_url():

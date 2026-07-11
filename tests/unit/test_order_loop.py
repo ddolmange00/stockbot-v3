@@ -336,3 +336,49 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     assert submission is not None and submission.submitted is False
     assert submission.action == "no_submit"
     assert submission.reason == "invalidated_veto:support_break_intraday"
+
+
+# -- F5 (S2-1): main routes KIS_ENV to the mode partition -----------------------
+
+def _write_env(tmp_path, *, kis_env, base_url):
+    env_file = tmp_path / "trader.env"
+    env_file.write_text(
+        f"KIS_ENV={kis_env}\nKIS_BASE_URL={base_url}\nENABLE_TRADING=false\n",
+        encoding="utf-8",
+    )
+    return env_file
+
+
+def _capture_mode(monkeypatch):
+    """Patch build_live_runtime to record the mode main() passes, then abort before the loop."""
+    captured = {}
+
+    def _stub(settings, *, now_iso, nonce, mode, **kw):
+        captured["mode"] = mode
+        raise RuntimeError("stop-after-capture")
+
+    monkeypatch.setattr(order_loop_mod, "build_live_runtime", _stub)
+    return captured
+
+
+def test_main_prod_env_routes_to_live_partition(tmp_path, monkeypatch):
+    """F5 (S2-1 firewall): a prod (real-money) env must boot RunMode.LIVE so orders write to the
+    disjoint live partition, never the paper store. Capture the mode + abort before the loop."""
+    from trade.infra.runtime.run_mode import RunMode
+
+    env_file = _write_env(tmp_path, kis_env="prod", base_url=PROD_URL)
+    captured = _capture_mode(monkeypatch)
+    with pytest.raises(RuntimeError, match="stop-after-capture"):
+        order_loop_mod.main(["--env-file", str(env_file)])
+    assert captured["mode"] is RunMode.LIVE
+
+
+def test_main_paper_env_routes_to_paper_partition(tmp_path, monkeypatch):
+    """A paper env keeps RunMode.PAPER (byte-identical to the pre-F5 default boot)."""
+    from trade.infra.runtime.run_mode import RunMode
+
+    env_file = _write_env(tmp_path, kis_env="paper", base_url=PAPER_URL)
+    captured = _capture_mode(monkeypatch)
+    with pytest.raises(RuntimeError, match="stop-after-capture"):
+        order_loop_mod.main(["--env-file", str(env_file)])
+    assert captured["mode"] is RunMode.PAPER

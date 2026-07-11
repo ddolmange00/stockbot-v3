@@ -784,7 +784,7 @@ def test_candidate_reloader_flags_corrupt_queue_end_to_end(tmp_path):
     # catches → [] AND last_load_failed() True (the health signal the AC-7 feature exists for).
     (tmp_path / "scenario_queue.json").write_text("{not valid json", encoding="utf-8")
     settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
-    r = ScenarioQueueReloader(settings)  # uses the real store.active_records
+    r = ScenarioQueueReloader(settings)  # uses the real store.records_watching (F1)
     assert r.current() == []
     assert r.last_load_failed() is True
 

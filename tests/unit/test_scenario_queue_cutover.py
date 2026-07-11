@@ -19,6 +19,7 @@ import httpx
 from trade.entry.scenario_intake import scenarios_from_candidates
 from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.observe_loop import ScenarioQueueReloader
 from trade.infra.runtime.order_loop import build_order_runtime, order_tick
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
@@ -193,3 +194,45 @@ def test_scenario_less_candidate_excluded_from_queue(tmp_path, caplog):
         store.enqueue(rec, now=_NOW)
     reloaded = ScenarioQueueStore(tmp_path / "scenario_queue.json")
     assert [r.symbol for r in reloaded.active_records()] == ["000660"]
+
+
+# ── 4. F1 (S4 Grok MAJOR-2): 리로더는 pre-position 만 재주입 (ENTERED 재발주 차단) ──
+def test_reloader_excludes_in_position_records(tmp_path):
+    """리로더의 기본 소스가 ``records_watching`` (WATCH/APPROACH/TRIGGERED — fired_legs 없음)여야,
+    크래시 재로드 시 이미 진입한(ENTERED_*) 레코드가 새 진입 후보로 다시 흘러들지 않는다(double-fire)."""
+    path = tmp_path / "scenario_queue.json"
+    store = ScenarioQueueStore(path)
+    store.enqueue(scenarios_from_candidates([_holding_candidate("000660")])[0], now=_NOW)
+    # enqueue assigns the scenario_id (the pre-enqueue record has none).
+    entered = store.enqueue(scenarios_from_candidates([_holding_candidate("005930")])[0], now=_NOW)
+    # 005930 → TRIGGERED → leg1 fire → ENTERED_LEG1(in-position). 000660 은 진입 대역 밖(WATCH 유지).
+    mark = lambda sym: 72000.0 if sym == "005930" else 71000.0  # noqa: E731
+    store.advance_all(mark, now=_NOW)
+    store.advance_all(mark, now=_NOW)
+    _, newly = store.record_fire(entered.scenario_id, "leg1", now=_NOW)
+    assert newly is True
+
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    reloader = ScenarioQueueReloader(settings)   # defaults to store.records_watching (F1)
+    views = reloader.current()
+    assert [v.symbol for v in views] == ["000660"]   # ENTERED_LEG1(005930) 미포함
+    assert reloader.last_evicted() == 0
+
+
+def test_reloader_surfaces_evicted_count(tmp_path):
+    """F6-3: 전건 corrupt evict 가 '정상 0건'으로 위장하지 못하게 — 리로더가 evict 카운트를 노출."""
+    import json
+
+    path = tmp_path / "scenario_queue.json"
+    store = ScenarioQueueStore(path)
+    good = store.enqueue(scenarios_from_candidates([_holding_candidate("000660")])[0], now=_NOW)
+    raw = json.loads(path.read_text())
+    raw["records"].append({"symbol": "BAD", "playbook": "p"})   # missing entry1/stop → deser evict
+    path.write_text(json.dumps(raw))
+
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    reloader = ScenarioQueueReloader(settings)
+    views = reloader.current()
+    assert [v.symbol for v in views] == ["000660"]
+    assert reloader.last_evicted() == 1
+    assert good.scenario_id

@@ -45,8 +45,9 @@ class RunSource(StrEnum):
 
 # KR-cash, long-only today. US is a future market on the same seam.
 KNOWN_MARKETS = frozenset({"KR", "US"})
-# Paper-only in 5D; Phase 6 adds "kis_prod" here behind its own boot guard.
-KNOWN_BROKERS = frozenset({"kis_paper"})
+# "kis_paper" = mock-account read-only credential (paper/counterfactual runs); "kis" = real-money
+# prod account (RunMode.LIVE, S4 F5). Each broker label is derived from the run mode in live_boot.
+KNOWN_BROKERS = frozenset({"kis_paper", "kis"})
 
 
 def account_fingerprint(account_no: str) -> str:

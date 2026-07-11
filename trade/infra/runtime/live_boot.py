@@ -9,9 +9,11 @@ token manager is constructed but not exercised; auth is probed by the loop, b3-�
 Order of operations is deliberate:
   1. import kis_auth at module load → its httpx/httpcore logger muting takes
      effect before any KIS HTTP call later in the process (Risk Reviewer MINOR-1).
-  2. KisConfig.from_settings → paper-only fail-closed (prod refused until Phase 6).
-  3. mode-stamped run_id (run_mode is single live mode = PAPER in 5D; counterfactual
-     is a separate offline entrypoint and never boots here).
+  2. KisConfig.from_settings → paper (shadow read-only) | prod (live-order-capable),
+     each fail-closed on an env/URL mismatch. The two live gates (ENABLE_TRADING +
+     CONFIRM_LIVE_TRADING) are enforced downstream at KisOrderClient construction.
+  3. mode-stamped run_id: order_loop routes KIS_ENV=prod → RunMode.LIVE (live partition,
+     F5) and paper → RunMode.PAPER; the launcher's shadow runner boots COUNTERFACTUAL.
   4. resolve + SECURE the mode partition (fail-closed if a foreign/unmarked
      partition is present) — no shared write may happen before this returns.
   5. RunContext provenance (account hashed, never stored raw).
@@ -54,7 +56,14 @@ __all__ = ["LiveRuntime", "QuoteStack", "build_live_runtime", "build_quote_stack
 # so us_flow can boot the same runtime. Default "KR" keeps current behavior byte-identical when
 # the env is unset; an out-of-domain value fails closed in build_run_context (RunContextError).
 _DEFAULT_MARKET = "KR"
-_BROKER = "kis_paper"
+# Broker label is derived from the run mode (S4 F5): a LIVE (prod) run tapes as the real-money
+# "kis" broker; paper/counterfactual runs use the mock-account read-only "kis_paper" credential.
+# Domain enforced by run_context.KNOWN_BROKERS; an unlisted mode fails closed there.
+_BROKER_BY_MODE: dict[RunMode, str] = {
+    RunMode.LIVE: "kis",
+    RunMode.PAPER: "kis_paper",
+    RunMode.COUNTERFACTUAL: "kis_paper",
+}
 
 
 def _compact_stamp(now_iso: str) -> str:
@@ -67,12 +76,12 @@ def _compact_stamp(now_iso: str) -> str:
 
 @dataclass(frozen=True)
 class LiveRuntime:
-    """The assembled, partition-secured facts for one live paper run. No orders here."""
+    """The assembled, partition-secured facts for one live run. No orders here."""
 
     config: KisConfig          # holds secrets; has a redacted __repr__
-    run_id: str                # mode-stamped (paper-...)
+    run_id: str                # mode-stamped (live-… / paper-… / counterfactual-…)
     mode: RunMode
-    partition: ModePartition   # secured: state_dir / log_dir under <root>/paper/
+    partition: ModePartition   # secured: state_dir / log_dir under <root>/<mode>/
     run_context: RunContext    # provenance stamped onto every persisted record
     http: httpx.Client
     token_manager: KisTokenManager
@@ -172,15 +181,16 @@ def build_live_runtime(
     (KisConfigError / RunModeError / RunContextError) fail-closed on any
     inconsistency so the process refuses to start rather than trade misconfigured.
 
-    ``mode`` (default PAPER = byte-identical to the order loop's boot): the order loop runs
-    PAPER (real KIS mock-account orders → paper partition). ``observe_loop`` (the launcher's
+    ``mode`` selects the write partition + run_id stamp + broker label (``_BROKER_BY_MODE``):
+    order_loop passes LIVE for a prod (real-money) run → ``<root>/live/`` partition + broker "kis"
+    (S4 F5), or PAPER for a mock-account run → ``<root>/paper/``. ``observe_loop`` (the launcher's
     no-order shadow runner) passes COUNTERFACTUAL so its faithful-shadow trade_events land in a
-    physically-disjoint ``<root>/counterfactual/`` partition — never the paper ledger (the V2
-    dual-mode-ledger 死 firewall, run_mode.py). The KIS ``config`` stays the SAME paper read-only
-    credential either way (mode only changes the run_id stamp + the write partition, not the data
-    source or order capability). flow/10/plan/03 D0-S1.
+    physically-disjoint ``<root>/counterfactual/`` partition — never a trading ledger (the V2
+    dual-mode-ledger 死 firewall, run_mode.py). The KIS ``config`` is whatever ``from_settings``
+    resolves from KIS_ENV (paper read-only | prod live); mode only changes the run_id stamp, the
+    write partition, and the broker label. flow/10/plan/03 D0-S1.
     """
-    config = from_settings(settings)                 # paper-only fail-closed (read-only quotes)
+    config = from_settings(settings)                 # paper (shadow) | prod (live), fail-closed on env/URL
 
     run_id = make_run_id(mode, _compact_stamp(now_iso), nonce)
 
@@ -197,7 +207,7 @@ def build_live_runtime(
 
     run_context = build_run_context(
         run_id=run_id,
-        broker=_BROKER,
+        broker=_BROKER_BY_MODE[mode],
         account_no=config.account_no,
         market=settings.get("TRADER_MARKET", _DEFAULT_MARKET) or _DEFAULT_MARKET,
         source=RunSource.ORCHESTRATOR,

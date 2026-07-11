@@ -64,16 +64,19 @@ class RunModeError(Exception):
 class RunMode(StrEnum):
     """Which writer owns the shared artifacts of a run.
 
-    PAPER         — the single LIVE mode: real KIS mock-account orders.
-    COUNTERFACTUAL — offline-only "what if we had done X" replay over recorded
-                     real results. Never runs concurrently with PAPER (V2 died
-                     from exactly that). Reads real history read-only and writes
-                     ONLY under its own partition.
-
-    (A live PROD mode is deferred to Phase 6 and intentionally not enumerated
-    here — adding it before the prod boot path exists would be dead code.)
+    LIVE          — real-money KIS prod orders (KIS_ENV=prod, order-capable). Writes to the
+                    disjoint ``<root>/live/`` partition so a live tape can never name the same
+                    file as a paper/counterfactual one (S4 S2-1 firewall).
+    PAPER         — KIS mock-account orders (legacy shadow-era boot path). Retained for the mode
+                    firewall's partition semantics; with the order gate now prod-only (S4 E2) a
+                    paper order run cannot build an order client, so this partition is inert for
+                    orders (the launcher's shadow runner is COUNTERFACTUAL, an observe path).
+    COUNTERFACTUAL — offline-only "what if we had done X" replay over recorded real results.
+                     Never runs concurrently with a trading mode (V2 died from exactly that).
+                     Reads real history read-only and writes ONLY under its own partition.
     """
 
+    LIVE = "live"
     PAPER = "paper"
     COUNTERFACTUAL = "counterfactual"
 

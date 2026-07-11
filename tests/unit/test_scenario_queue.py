@@ -343,7 +343,8 @@ def test_record_fire_leg1_commits_before_return(tmp_path):
     enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
     store.advance_all(_mark(195.0), now=_NOW + timedelta(minutes=1))
     store.advance_all(_mark(200.0), now=_NOW + timedelta(minutes=2))
-    fired = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
+    fired, newly = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
+    assert newly is True                                  # first fire → runner submits
     assert fired.state is ScenarioState.ENTERED_LEG1
     assert fired.fired_legs == (LEG1,)
     # persisted (a fresh store on same path sees it = committed before return)
@@ -356,8 +357,12 @@ def test_record_fire_idempotent_noop(tmp_path):
     enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
     store.advance_all(_mark(195.0), now=_NOW + timedelta(minutes=1))
     store.advance_all(_mark(200.0), now=_NOW + timedelta(minutes=2))
-    first = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
-    again = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=9))
+    first, first_newly = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
+    again, again_newly = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=9))
+    # F2: newly_fired distinguishes the first fire (runner submits) from an idempotent re-call
+    # (runner MUST skip the order) — the consumer keys the submit-skip on this flag structurally.
+    assert first_newly is True
+    assert again_newly is False
     assert again.state is ScenarioState.ENTERED_LEG1
     assert again.fired_legs == (LEG1,)
     assert again.last_transition_at == first.last_transition_at   # no re-write
@@ -385,7 +390,8 @@ def test_record_fire_leg2_requires_leg1(tmp_path):
     with pytest.raises(ScenarioStateError):
         store.record_fire(enq.scenario_id, LEG2, now=_NOW + timedelta(minutes=3))
     store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
-    leg2 = store.record_fire(enq.scenario_id, LEG2, now=_NOW + timedelta(minutes=4))
+    leg2, leg2_newly = store.record_fire(enq.scenario_id, LEG2, now=_NOW + timedelta(minutes=4))
+    assert leg2_newly is True
     assert leg2.state is ScenarioState.ENTERED_LEG2
     assert leg2.fired_legs == (LEG1, LEG2)
 
@@ -491,6 +497,49 @@ def test_whole_file_corrupt_fail_loud(tmp_path):
     path.write_text("{ this is not valid json ")
     with pytest.raises(ScenarioStoreError):
         ScenarioQueueStore(path).active_records()
+
+
+# ── F6-1: state↔fired_legs coherence (deser guard) ──────────────────────────────
+def test_pre_position_with_fired_legs_rejected():
+    # A pre-position record carrying a fire marker is a safety contradiction (the abort-evict guard
+    # keys on fired_legs) → refuse at construction.
+    with pytest.raises(ScenarioRecordError):
+        _breakout_record(state=ScenarioState.TRIGGERED, fired_legs=(LEG1,))
+
+
+def test_in_position_without_fired_legs_rejected():
+    # An ENTERED_* record with NO fire marker would be wrongly abortable (unprotected orphan) → refuse.
+    with pytest.raises(ScenarioRecordError):
+        _breakout_record(state=ScenarioState.ENTERED_LEG1, fired_legs=())
+
+
+def test_incoherent_record_evicted_on_read(tmp_path):
+    import json
+
+    path = tmp_path / "scenario_queue.json"
+    store = ScenarioQueueStore(path)
+    good = store.enqueue(_pullback_record(symbol="G00001"), data_quality="OK", now=_NOW)
+    # TRIGGERED (pre-position) with a fire marker = incoherent → per-record evict at deser.
+    raw = json.loads(path.read_text())
+    bad = good.to_dict()
+    bad["symbol"] = "BAD001"
+    bad["scenario_id"] = "bad-id"
+    bad["state"] = ScenarioState.TRIGGERED.value
+    bad["fired_legs"] = [LEG1]
+    raw["records"].append(bad)
+    path.write_text(json.dumps(raw))
+
+    reloaded = ScenarioQueueStore(path)
+    survivors = reloaded.active_records()
+    assert [r.symbol for r in survivors] == ["G00001"]           # incoherent record evicted
+    assert reloaded.last_read_evicted() == 1                     # F6-3 health signal
+
+
+def test_last_read_evicted_zero_on_clean_read(tmp_path):
+    store = _store(tmp_path)
+    store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
+    assert store.active_records()
+    assert store.last_read_evicted() == 0
 
 
 def test_missing_file_is_empty(tmp_path):
