@@ -2399,3 +2399,14 @@ pytest 6717 passed exit 0·ruff clean. **잔여 = owner 게이트만**: ①T-4 �
 검수 필수) ③~~skeleton→main 승격~~ ✅완료(owner 승인 2026-07-07 밤 — main==skeleton 동일 커밋 96ca415·정본=main 복귀) ④shadow A/B 노브(RISK_CUT spec opt-in·TP1_ANCHOR
 structure_target·ARM_R 2.0) ⑤trail_basis cohort 스탬프(창의 후보). 봇 신코드 재기동 후 내일 장부터
 신 시나리오·관리 실측정.
+
+---
+
+## [STATUS 커서 이관 2026-07-11 #2] 2026-07-08 오후 대시보드 문답 → 구조 시나리오 + 하락장 저점매수 (verbatim)
+
+**[2026-07-08 오후 대시보드 문답 → 구조 시나리오 + 하락장 저점매수 (attended)]**
+owner 대시보드 관찰 2지적: ①빈칸=설계부족(모든 후보 계획 필요) ②하락장 저점매수 왜 0. **진단**: 대시보드 fabrication 0(전부 read-through)·빈칸=`build_trade_plan` playbook 종속(누락 아님)·저점매수 **원천차단 아님·coverage 공백**(dip-buy 엔진 3종 전부 close>MA200 우상향 필수→하락장 SWING_PULLBACK_BUY 0). **②+③ 구조 시나리오**(739d304·검수 MERGE-OK): 레벨맵 generic 지지-눌림(archetype None만·playbook 있으면 byte-identical·243케이스 airtight)·nearest_support_zone_below(셋업독립 원료 vp/weekly/ma/supply 병합)·ladder_leg 후보적재(트레이더 동일 순수함수)·진입격리 이중게이트 → **모든 후보에 1/2차·손절·타깃 표시(참고)·봇은 그것만으론 진입 안함**. **CRR 저점매수 셋업**(13d6f50·검수 MERGE-OK): 조사 양트랙(순수 oversold net-negative·Choe-Kho-Stulz KR 반증 / 투매소진+반전확인+질필터 결합만 조건부 net-positive) → DOWNTREND에 MA200 대신 CRR (하드④volume reclaim 종가·⑤질필터 AND ranker cross-vote S08동형=falling-knife 방어선·soft①②③ env prior≥2) → VALUE_PULLBACK_BUY 신규 playbook. knife 우회 0 재현 확인·oversold.py 무접촉. pytest 9328→**9343**·ruff clean·봇 재기동(playbook 10개·에러 0). **shadow 관측 = CRR이 순진한 저점매수와 실제 다른지(cohort net-R 반증)**. owner 재지적: shadow-iteration 단계선 live-자본 게이트로 매 결정 hedge 금지(memory feedback-two-trading-modes 4항).
+─────────────────────────────────────────
+**다음**: ①오늘 장 shadow 첫 실측(동적 사다리 placement·공존·time-stop·뉴스청산 발화
+관측) ②사다리/동적배치 live 배선(파리티 갭) ③②-s2 ④cohort 표본→R4 실폐합.
+
