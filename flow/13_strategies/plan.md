@@ -173,7 +173,7 @@ def select_primary_playbook(allowed_playbooks: Sequence[str], *, style: str | No
 ### 9.5 불변식·경계
 선택 순수함수 1곳(이원화 금지) · 단일-playbook byte-identical · style≠SWING 현행 동일 · D7 구 레코드
 fallback · **PLAYBOOK_ORDER·정렬 불변** · 주문 제출/리스크게이트/kill/ENABLE_TRADING/KIS 방화벽 무접촉.
-검수 = v3-safety-reviewer 1기(order_loop 접촉) → 수정 → diff 한정 재검([[feedback-deep-review-scale-20260703]]).
+검수 = safety-auditor 1기(order_loop 접촉) → 수정 → diff 한정 재검([[feedback-deep-review-scale-20260703]]).
 
 ### 9.6 구현·검수 결과 ✅ (2026-07-05)
 - **구현 완료**: 16사이트 수렴(실행 11·생산 1·provenance 동결+소비 4 fallback)·신규 테스트 6(006040 실형상

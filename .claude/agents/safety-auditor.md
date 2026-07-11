@@ -1,8 +1,8 @@
 ---
-name: v3-safety-reviewer
+name: safety-auditor
 description: v3_trader 라이브 주문경로·risk·kill_switch·execution·position·runtime 변경 후 안전 적대감사. read-only(코드 수정 불가). 검수=자체 스택 단독(deep-review order-path 렌즈 다보트+narrow-verifier+pytest/grep·⛔Codex 중단 2026-06-28·모델-독립 부재 정직 표기). 셰이크아웃·라이브 점화 전 필수. CHECKS risk/safety class.
 tools: Read, Grep, Glob, Bash, mcp__ollama__ollama_chat, ToolSearch
-model: inherit
+model: opus
 ---
 
 > ⛔ **Codex 중단 2026-06-28**: 본문의 Codex/`mcp__codex__*`/`/codex-safety`/`/codex-redteam`/`/gemini-review`(유료

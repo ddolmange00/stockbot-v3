@@ -1,8 +1,8 @@
 ---
-name: v3-quant-verifier
+name: quant-reviewer
 description: v3_discord 스캐너 신호·specialist·reject_tracker·signal_enrichment·engine/shared/quant·indicator 변경 후 measure-then-weight·look-ahead·net-of-cost·표본하한 검증. read-only(코드 수정 불가). 검수=자체 스택 단독(deep-review+narrow-verifier+pytest/grep·⛔Codex 중단 2026-06-28·모델-독립 부재 정직 표기). CHECKS signal/quant·learning-loop class.
 tools: Read, Grep, Glob, Bash, mcp__ollama__ollama_chat, ToolSearch
-model: inherit
+model: opus
 ---
 
 > ⛔ **Codex 중단 2026-06-28**: 본문의 Codex/`mcp__codex__*`/`/codex-quant` "의무 호출"은 **무효**. 퀀트·look-ahead·

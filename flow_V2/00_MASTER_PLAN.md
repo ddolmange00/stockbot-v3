@@ -155,7 +155,7 @@ STOCKBOT_V3/
 | **S0 뼈대 확정** | trade/ 트리 신설(DESIGN.md 골격) + **이주 지도**(engine/ 309파일 → 새 위치 전수 매핑표) + env/키 지도 + 러너 설계 | 코드 이동 0, 설계만 | ★owner: D1 방화벽 재정의 승인 | — |
 | **S1 커널·관측 이주** | trade/shared + observe + levels (byte-identical 우선·import 재배선) | 스캔이 trade/ 경로로 실행 | pytest 순수 로직 ~206 보존 확인 | — |
 | **S2 워치리스트 SSOT** | D2 전체(등록/제거 기준·seed 역배선·영속·직독 소스) | watchlist.json + universe seed | 워치 종목이 스크리닝 탈락에도 후보군 합류 실증 | a·b·c |
-| **S3 전략 결정핵** | D3 전체(부착 테이블·시나리오 보장·이원화 해소) | strategy/ 결정핵 | 상위 N 후보 시나리오 non-None 실증 + v3-quant | d + e상류 |
+| **S3 전략 결정핵** | D3 전체(부착 테이블·시나리오 보장·이원화 해소) | strategy/ 결정핵 | 상위 N 후보 시나리오 non-None 실증 + quant-reviewer | d + e상류 |
 | **S4 진입·집행 직결** | candidate 파일경계 폐기 → 시나리오 큐 in-process·risk/execute 이주·KIS shim 청산·러너 단일화 | trade 단일 프로세스 가동 | **order-path 최상검수 + Grok 교차** + 경계 테스트 재작성 | — |
 | **S5 관리·학습 이주** | manage + learn + shadow book·측정 경로 재배선 | 환류 폐회로 보존 | shadow parity·측정 무결 | — |
 | **S6 운영표면 분리** | D4 전체(export 디커플·dashboard 재소싱·honest/broken-blank 구분·discord 무키화) | 3표면 무키·직독 | 봇 off 상태에서 대시보드 워치리스트 표시 실증 | e완결 |
@@ -174,7 +174,7 @@ test_env_loader·test_kis_* 등)은 S4·S7에서 신 구조 시맨틱으로 재�
 
 - **Fable(lead)**: 설계·스테이지 계약·검수 findings ground-truth·병합 직렬화. **opus coder ×N**: 슬라이스 구현
   (워크트리 격리·파일 소유 분할). **opus researcher**: 스테이지별 research.md.
-- **검수**: v3-safety(order-path)·v3-quant(scanner-side) 선행 → 수정분 한정 재검. 대형 신규(S3·S4)는 deep-review
+- **검수**: safety-auditor(order-path)·quant-reviewer(scanner-side) 선행 → 수정분 한정 재검. 대형 신규(S3·S4)는 deep-review
   하니스. **S4 order-path·라이브 재점화는 Grok(`grok-4.5`) 교차 의무**(internal_review.md §8). 그 외
   `self-reviewed, no cross-model` 정직 표기.
 - **완료 게이트**: 검증 명령 실행+출력 인용 없는 완료 선언 = 미완료. 보고 = `[원인][수정][영향][검증][잔여위험]`.

@@ -4,7 +4,7 @@
 
 > 색인일 뿐 권위 아님. 각 에이전트의 기준 SSOT 는 본문에 링크된 원본(`CHECKS.md`·verifier 본문 인라인 체크리스트·`v3-quant-design` 스킬·`PROFILE.yaml`)이다. README 는 카탈로그·호출 매핑만.
 
-> **🔗 aibrain 통일 표준 상속(2026-07-02):** 규율·원형·소환·검수·파이프라인 = `~/aibrain/main/agents/`(DOCTRINE·ROLES·DISPATCH·REVIEW·deep-review.js) + `~/aibrain/main/instructions/PIPELINE.md`. **전역 에이전트**(모든 프로젝트 자동 소환) `~/.claude/agents/`: `researcher`(자료조사·리서치CLI wield)·`code-reviewer`(적대 정확성 리뷰)·`test-auditor`(테스트 빈틈) — 범용. **아래 V3 코드화 에이전트(`v3-safety-reviewer`·`v3-quant-verifier`)는 도메인 특화라 전역이 대체 못 함**(보존, 이름충돌 시 프로젝트 우선). 5단계 파이프라인 자료조사=researcher(전역), 검수=code-reviewer/test-auditor(전역)+v3-*(도메인).
+> **🔗 aibrain 통일 표준 상속(2026-07-02):** 규율·원형·소환·검수·파이프라인 = `~/aibrain/main/agents/`(DOCTRINE·ROLES·DISPATCH·REVIEW·deep-review.js) + `~/aibrain/main/instructions/PIPELINE.md`. **전역 에이전트**(모든 프로젝트 자동 소환) `~/.claude/agents/`: `researcher`(자료조사·리서치CLI wield)·`code-reviewer`(적대 정확성 리뷰)·`test-auditor`(테스트 빈틈) — 범용. **아래 V3 코드화 에이전트(`safety-auditor`·`quant-reviewer`)는 도메인 특화라 전역이 대체 못 함**(보존, 이름충돌 시 프로젝트 우선). 5단계 파이프라인 자료조사=researcher(전역), 검수=code-reviewer/test-auditor(전역)+v3-*(도메인).
 
 ## 공유 규율 + 역할 플레이북 (모든 spawn의 기본, 2026-06-09)
 
@@ -19,16 +19,16 @@
 |---|---|---|---|---|
 | `coder` | 🟦 maker (V3 배포 2026-07-02) | Read·Edit·Write·Grep·Glob·Bash | 좁은범위 구현(lead 파일목록 기반) — order-path 인접은 byte-identity 증명·lead 승인 | `_SHARED_DOCTRINE`·aibrain `ROLES §maker`·principles A~I·security.md |
 | `qa` | 🟦 verifier (V3 배포 2026-07-02) | read-only(+Bash RO, no Edit/Write) | 구현 후 실행검증 — pytest·ruff·import smoke·boot guard·kill_switch state | `_SHARED_DOCTRINE`·aibrain `ROLES §test-gap`·workflow.md |
-| `v3-safety-reviewer` | 🟦 자체 스택(⛔Codex 중단) | read-only(no Edit/Write) | risk/safety — v3_trader 주문경로·risk·kill_switch·execution·position·runtime | 본문 §2 안전 불변식·CHECKS·security.md |
-| `v3-quant-verifier` | 🟦 자체 스택(⛔Codex 중단) | read-only(no Edit/Write) | signal/quant·learning-loop — scanner 신호·reject_tracker·enrichment·engine/shared/quant·indicator | `v3-quant-design` 스킬·본문 §핵심검사·MISSION §G |
+| `safety-auditor` | 🟦 자체 스택(⛔Codex 중단) | read-only(no Edit/Write) | risk/safety — v3_trader 주문경로·risk·kill_switch·execution·position·runtime | 본문 §2 안전 불변식·CHECKS·security.md |
+| `quant-reviewer` | 🟦 자체 스택(⛔Codex 중단) | read-only(no Edit/Write) | signal/quant·learning-loop — scanner 신호·reject_tracker·enrichment·engine/shared/quant·indicator | `v3-quant-design` 스킬·본문 §핵심검사·MISSION §G |
 
-> **build 팀 완전배선(2026-07-02)**: `coder`(maker)·`qa`(실행검증)·`v3-safety-reviewer`+`v3-quant-verifier`(적대검증)·전역 `code-reviewer`·`test-auditor`. **backtester 미배포** — V3는 backtest.py 없음(prior-first 조정 루프=pytest+shadow forward+verdict/cohort). "숫자 증거"는 `qa`+`v3-quant-verifier`+`/verdict` 커버(존재않는 harness 참조 회피·원칙 A).
+> **build 팀 완전배선(2026-07-02)**: `coder`(maker)·`qa`(실행검증)·`safety-auditor`+`quant-reviewer`(적대검증)·전역 `code-reviewer`·`test-auditor`. **backtester 미배포** — V3는 backtest.py 없음(prior-first 조정 루프=pytest+shadow forward+verdict/cohort). "숫자 증거"는 `qa`+`quant-reviewer`+`/verdict` 커버(존재않는 harness 참조 회피·원칙 A).
 
 ## aibrain LOOP ⑤ VERIFY 호출 매핑
 
 변경의 impact class(`CHECKS.md`)에 따라 메인 Claude/LOOP 가 spawn:
-- `risk/safety` 변경 → **v3-safety-reviewer** (라이브 점화·셰이크아웃 전 필수)
-- `signal/quant`·`learning-loop` 변경 → **v3-quant-verifier**
+- `risk/safety` 변경 → **safety-auditor** (라이브 점화·셰이크아웃 전 필수)
+- `signal/quant`·`learning-loop` 변경 → **quant-reviewer**
 - 두 에이전트 모두 내부에서 `mcp__codex__codex`(독립 2차 모델)를 의무 호출 — Claude 계열끼리는 맹점을 공유하므로 적대검증은 반드시 Codex.
 
 ## 설계 원칙 (왜 이 둘만 먼저인가)

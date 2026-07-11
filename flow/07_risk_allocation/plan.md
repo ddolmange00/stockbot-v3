@@ -99,7 +99,7 @@
 ### 검증 게이트
 - 신규 테스트: breach→activate 파일 왕복(다음 틱 read True)·멱등·env off·DD 경로·heat 3종(exact/exceeded/
   not-reached)+default-0 하위호환·shadow 미러·arm 분기(0.9R 도달→스톱 breakeven·TP1 전·raise-only).
-- 검수 = v3-safety-reviewer(order-path 최상) → 수정 → diff 재검. `self-reviewed, no cross-model`.
+- 검수 = safety-auditor(order-path 최상) → 수정 → diff 재검. `self-reviewed, no cross-model`.
 - 완료 시 system_flow_map §10 체크리스트 2항목(§4-A3·shadow kill 결정) + §11 F1 마킹 갱신.
 
 ## §R3 — 결정핵 SSOT 슬라이스 1 구현 스펙 (2026-07-06 설계 확정·system_flow_map §4-A1)

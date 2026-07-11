@@ -1,7 +1,7 @@
 # S01 구현계획 — ORB 돌파 전략 (2026-07-03)
 
 > 입력 = research ⓪(S00-03 §1 SSRN 원문)·①(KR 특화)·②(내부 경로). prior-first: 전 수치 즉시
-> shadow 배선·cohort 조정. Q2·Q3 는 order-adjacent → v3-safety-reviewer(+필요시 deep-review 렌즈).
+> shadow 배선·cohort 조정. Q2·Q3 는 order-adjacent → safety-auditor(+필요시 deep-review 렌즈).
 
 ## 0. 확정 결정 (research 종합 — 근거 각 1줄)
 
@@ -54,7 +54,7 @@
   전량 시장가 청산. live=order_tick PROTECT 루프·shadow=`_run_shadow_step` step-1 인근.
   ExitReason 신설 여부는 기존 enum 확인 후(재사용 우선). env `EOD_FLATTEN_HHMM=1519`(글로벌 노브).
 - 검증: 분기표(15:18/15:19/휴장/스윙 무접촉/복원 포지션)·order_loop 무접촉 항목 확인·
-  **v3-safety-reviewer**(신규 강제청산 경로 = order-path).
+  **safety-auditor**(신규 강제청산 경로 = order-path).
 
 ## Q3 — 측정 축 + 첫5분 vol persist
 
@@ -64,7 +64,7 @@
 
 ## Q4 — 검수·result
 
-- [ ] v3-safety-reviewer(Q2 diff)·narrow(“EOD flatten 은 eod_flatten=True 전략의 포지션만 건드린다”)
+- [ ] safety-auditor(Q2 diff)·narrow(“EOD flatten 은 eod_flatten=True 전략의 포지션만 건드린다”)
   → 반영 → `S01_orb/result.md` 박제 → OVERVIEW S01 🟢.
 
 ## 정직 한계 (v1)
@@ -78,7 +78,7 @@
 
 ## 라이브 점화 게이트 확인 항목 (Q2 검수 S3 defer·2026-07-03)
 
-> v3-safety-reviewer Q2 PASS(S0/S1/S2 없음). 아래 2건은 라이브 점화 前(소액+kill-switch+셰이크아웃
+> safety-auditor Q2 PASS(S0/S1/S2 없음). 아래 2건은 라이브 점화 前(소액+kill-switch+셰이크아웃
 > 입회) 재확인 — shadow-only 현 단계엔 잠복(무영향):
 > 1. **장후 시각 상한(S3)**: eod_flatten_due 는 상한 없음 — 15:20+ 틱에 잔존 단타 포지션(working
 >    order로 15:19 deferred분)이 있으면 마감 동시호가/장후로 MARKET SELL(체결 or reject→UNKNOWN

@@ -103,7 +103,7 @@
 ## 6. 실행 규율
 
 - **순서**: P0(즉효 수리) → Phase 1(레벨 맵) → 2 → 3 → 4. P0는 독립·즉시. M-3(giveback)·M-7(time-stop)·M-8은 레벨 맵 불요 — P0 직후 조기 슬라이스 가능.
-- **모델 라우팅**: fable=설계·지휘, 구현=opus, 기계 편집=sonnet. 검수=v3-safety 1기 선행→수정→좁은 재검(deep-review 남발 금지).
+- **모델 라우팅**: fable=설계·지휘, 구현=opus, 기계 편집=sonnet. 검수=safety-auditor 1기 선행→수정→좁은 재검(deep-review 남발 금지).
 - **브랜치**: 구현은 `refactor/skeleton-flow` 기반 feature 브랜치(동시세션 write-race 회피, 명시 pathspec 커밋). skeleton→main 승격(ff 가능 확인됨)은 owner 게이트.
 - **파라미터**: 전부 env + 문헌 prior 명기 → shadow forward 보정(prior-first SOP). 유파 갈림(손절 상한·BE 시점·트레일 배수·giveback %)은 문서에 [이견] 보존.
 - **불변식(유지)**: SL 올리기만·총리스크 1R·충동적 물타기 구조 차단·look-ahead-safe·honest-None·실자본 게이트.

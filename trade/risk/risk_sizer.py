@@ -269,7 +269,7 @@ class RiskSizer:
         # S0D-D0: 구조 스톱 경로(structure_stop 유효 시). stop = 구조 하단 - buffer*ATR.
         # ⚠️ buffer 자체가 최소거리 보장자: entry-stop = (entry-structure) + buffer*ATR >= buffer*ATR
         # (structure<entry 가드) → stop 은 항상 buffer*ATR 이상 진입가 아래(과타이트 방지). 별도 ATR
-        # floor 는 buffer 와 잉여(v3-safety-reviewer FINDING-1 대수증명: buffer>=floor_mult 면 사문) →
+        # floor 는 buffer 와 잉여(safety-auditor FINDING-1 대수증명: buffer>=floor_mult 면 사문) →
         # 제거. 구조가 진입가에 근접하는 전략(D3 pullback)에서 별도 최소거리가 필요하면 그때 재도입
         # (원칙 D — 소비자 없는 기제 선제 배선 금지). 구조가 진입가 위/비유한/<=0 이면 무시 → tier ATR.
         if (

@@ -76,7 +76,7 @@ CLAIM: <검증할 구체 주장 1개>. True?
 
 ## 6. 적용
 - **공유 규율 SSOT = `.claude/agents/_SHARED_DOCTRINE.md`**(모든 서브에이전트 임베드), **역할 방법론 = `.claude/agents/_ROLE_PLAYBOOKS.md`**(자체 spawn explore/test-gap/parallel-impl/adversarial-review). 메인 spawn 시 한 줄 임베드.
-- reviewer 서브에이전트(`v3-safety-reviewer`·`v3-quant-verifier`)가 doctrine §4 백엔드 라우팅 참조: deep-review + 자체 narrow-verifier + 규율 + read-only 구조강제 + Codex 적대검수 — **Codex와 자체 둘 다(가용 시 의무 가산)**. 모델-독립 잔여위험 명시.
+- reviewer 서브에이전트(`safety-auditor`·`quant-reviewer`)가 doctrine §4 백엔드 라우팅 참조: deep-review + 자체 narrow-verifier + 규율 + read-only 구조강제 + Codex 적대검수 — **Codex와 자체 둘 다(가용 시 의무 가산)**. 모델-독립 잔여위험 명시.
 - 실측 근거 memory = `reference-internal-review-tiers-20260609`.
 
 ## 7. deep-review 하니스 (Claude 서브 병렬 티어의 표준 프로토콜, 2026-06-09 대표님 지시로 강화)

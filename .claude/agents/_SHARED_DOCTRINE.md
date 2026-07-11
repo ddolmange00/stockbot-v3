@@ -5,8 +5,8 @@
 > 스택 단독(`/deep-review`·자체 narrow-verifier·pytest/ruff/grep·직접 대조)·모델-독립 부재를 verdict에 정직 표기
 > (`self-reviewed, no cross-model`). 본문은 재도입 대비 보존(복구 시 banner 제거).
 
-> **이 파일 = 모든 V3 서브에이전트가 따르는 공유 규율의 단일 출처.** 코드화 에이전트(`v3-safety-reviewer`·
-> `v3-quant-verifier`)는 본문 첫 줄에서 이 파일을 가리키고, **임시 spawn(general-purpose/Explore/Plan/
+> **이 파일 = 모든 V3 서브에이전트가 따르는 공유 규율의 단일 출처.** 코드화 에이전트(`safety-auditor`·
+> `quant-reviewer`)는 본문 첫 줄에서 이 파일을 가리키고, **임시 spawn(general-purpose/Explore/Plan/
 > deep-review)** 은 프롬프트에 한 줄로 임베드한다 — `이 작업은 .claude/agents/_SHARED_DOCTRINE.md 규율을
 > 따른다(먼저 읽어라).` 이렇게 해서 임시 spawn도 코드화 에이전트와 동일한 규율을 상속한다.
 >
@@ -15,10 +15,10 @@
 > 새 기준을 여기서 만들지 않는다.
 >
 > **🔗 aibrain 통일 표준 상속(2026-07-02):** 이 규율은 `~/aibrain/main/agents/` 통일 표준을 상속한다 —
-> `DOCTRINE.md`(규율)·`ROLES.md`(원형×방법)·`DISPATCH.md`(소환)·`REVIEW.md`+`deep-review.js`(검수)·
+> `AGENTS.md §1`(규율)·`§2`(원형×방법)·`§3`(소환)·`§4`+`deep-review.js`(검수)·
 > `~/aibrain/main/instructions/PIPELINE.md`(5단계 작업 흐름). **§1·§2·§5·§6 = aibrain generic 규율과 동일(최신 SSOT=aibrain),
 > §3·§4·§7 = V3 고유·강조**(보존). 전역 에이전트 `~/.claude/agents/`(researcher·code-reviewer·test-auditor)도 범용 소환 가능
-> — V3 고유 `v3-safety-reviewer`·`v3-quant-verifier`(도메인)와 병용. **아래 V3 규율은 무엇도 삭제되지 않음**(현행 유지).
+> — V3 고유 `safety-auditor`·`quant-reviewer`(도메인)와 병용. **아래 V3 규율은 무엇도 삭제되지 않음**(현행 유지).
 
 ## 1. 사실 규율 (원칙 A/E — 최우선)
 - 식별자·값·필드명·경로·임계값을 **기억/관행으로 채우지 않는다.** 쓰기/주장 직전 `grep`/`Read`로 1차 출처를

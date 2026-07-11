@@ -15,7 +15,7 @@
    교체 후 구 코드·플래그 잔존 0.
 3. **안전 불변식은 교체의 제약**(교체 대상 아님): MASTER §3 참조. 안전코어(risk·kill_switch)는 byte-identical 이주만.
 4. **작업 체제**: Fable(lead) = 설계·지휘·검수 ground-truth / opus coder ×N = 슬라이스 구현(워크트리 격리) /
-   opus researcher = 스테이지 research.md. 검수 = v3-safety·v3-quant 선행 + order-path는 Grok 교차(고위험 예약).
+   opus researcher = 스테이지 research.md. 검수 = safety-auditor·quant-reviewer 선행 + order-path는 Grok 교차(고위험 예약).
 5. **세션 단위 = 스테이지(또는 슬라이스) 1개** 완결(자료조사→계획→구현→검수→커밋). 한 세션 두 스테이지 금지.
 6. **이주 = 재설계·업그레이드, 재배치 아님(owner 2026-07-11 #2)**: 각 단계는 신 구조에 맞는 파일을 새로
    만들며 변형·보완·최적화한다. migration_map = 로직 유실 방지 인벤토리(커버리지 추적용). 예외 = 안전 불변식

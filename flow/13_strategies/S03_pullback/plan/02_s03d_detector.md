@@ -63,7 +63,7 @@ order-path·S03s 스윙 경로.
 - [x] TDD: 분기표 1~4 케이스 테스트 red→구현→green(pytest 6022→6026·ruff clean)
 - [x] style/eligible_sleeves union 파생 자동 포섭 — `_derive_style` prefix-union(S05 수정)이라
       INTRADAY_PULLBACK_RETEST 는 구조 불변으로 DAY 기여(코드 접촉 0·2026-07-06 확인)
-- [x] 검수 v3-quant-verifier **PASS**(2026-07-06·REFUTE 5축[look-ahead·dead-open·CHASE byte-동등·
+- [x] 검수 quant-reviewer **PASS**(2026-07-06·REFUTE 5축[look-ahead·dead-open·CHASE byte-동등·
       배타 반례·style-flip 반례] 전부 기각·MINOR 2 = 문서 드리프트 4곳 동커밋 정리 + 아래 관찰 항목
       귀속·self-reviewed, no cross-model)
 - [ ] shadow: S03d 첫 후보/진입 등장 확인 → **"RETEST emit ∧ kl.support None" 카운트 관찰**(검수

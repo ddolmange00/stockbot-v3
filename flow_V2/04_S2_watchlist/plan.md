@@ -14,7 +14,7 @@
 4. **경계**: 쓰기 = trade/strategy/watchlist.py(신설)·trade/shared/paths.py(신설)·trade/observe/orchestration/
    scan_orchestrator.py(훅+seed 최소 diff)·tests/. 금지 = thesis_store/tracker 수정(존치)·candidate_schema
    수정(2단 라벨은 S3)·dashboard/discord(S6)·engine/entry·risk·position·runtime.
-5. **반복 전략**: opus coder 1기(슬라이스 a코어→b규칙→c seed 순차·슬라이스별 테스트) → lead 검증 → v3-quant
+5. **반복 전략**: opus coder 1기(슬라이스 a코어→b규칙→c seed 순차·슬라이스별 테스트) → lead 검증 → quant-reviewer
    검수 → result.md.
 6. **완료 조건**: 1의 ①~⑤ + 2 검증 출력 인용 + 검수 verdict + 커밋.
 7. **일시정지**: seed union이 reject_tracker/측정 스탬프의 모집단 정의를 바꾸는 부작용 발견 시 STOP(측정

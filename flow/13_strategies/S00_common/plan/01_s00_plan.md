@@ -4,7 +4,7 @@
 > 신규 수치는 이론 prior(출처 명시)로 즉시 배선·shadow 가동, cohort net-R로 조정. 전부 env 노출
 > (하드코딩 금지·flow/00 §5). 실자본 게이트(ENABLE_TRADING/KIS 방화벽)는 무접촉.
 > 검수 계약: 사이징·decider = order-adjacent → **deep-review order-path 렌즈 최상 강도 +
-> v3-safety-reviewer**, 각 페이즈 pytest 전체 green + 커밋 단위 완결.
+> safety-auditor**, 각 페이즈 pytest 전체 green + 커밋 단위 완결.
 
 ## 0. 확정 결정 3건 (research 상충 해소)
 
@@ -92,7 +92,7 @@ Phase B(후속·S01~S08 진행하며 점진).
   `trade_journal_cohort`에 grade 축(setup_archetype×grade) — **조정 체크포인트: 등급별 net-R
   단조성(A>B>C)·등급 n≥30 후 배수 조정, 단조성 붕괴=입력 재설계 신호**(research 02 §3).
 - 검증: 분기표 테스트(원칙 H — 입력 5축 × 부재/발화 조합)·parity 테스트(동일 입력→order/shadow
-  동일 grade·qty)·pytest 전체. **deep-review order-path 렌즈 + v3-safety-reviewer 필수.**
+  동일 grade·qty)·pytest 전체. **deep-review order-path 렌즈 + safety-auditor 필수.**
 
 ## P3 — 컨텍스트 소프트 가중 (사이징 곱셈 체인)
 
@@ -122,7 +122,7 @@ executor 체인 패턴·research 01). 전부 소프트(하드 게이트 금지 �
 
 ## P5 — 검수·마감
 
-- [x] ✅ deep-review(66 agent·6렌즈 r1 could-not-break·refute 단계는 세션한도 유실→메인 직접 대조 대체) + v3-safety-reviewer(PASS·6건 수정) + narrow-verifier x2 TRUE(불변식:
+- [x] ✅ deep-review(66 agent·6렌즈 r1 could-not-break·refute 단계는 세션한도 유실→메인 직접 대조 대체) + safety-auditor(PASS·6건 수정) + narrow-verifier x2 TRUE(불변식:
   "risk_multiplier는 risk_amount에만 곱해지고 stop 기하를 바꾸지 않는다" 등) — 전 finding 실코드
   대조 채택/기각.
 - [x] `S00_common/result.md` ✅ 박제: 커밋 해시·테스트 수·env 노브 표·shadow 가동 스냅샷·조정

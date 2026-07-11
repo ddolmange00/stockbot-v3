@@ -1,7 +1,7 @@
 # S0D 구현계획 — 동적 진입·청산 계획 레이어 (2026-07-03)
 
 > 대표님 지시 [[feedback-dynamic-entry-exit-20260703]] 집행. 입력 = research ①(외부 실증)·②(내부
-> 자산 지도). 전 단계 order-adjacent → 페이즈별 v3-safety-reviewer, 신규 청산/진입 경로는
+> 자산 지도). 전 단계 order-adjacent → 페이즈별 safety-auditor, 신규 청산/진입 경로는
 > deep-review 렌즈. prior-first: 전 수치 env/스펙 prior·shadow cohort 조정.
 
 ## 0. 확정 결정 (research 종합)
@@ -35,7 +35,7 @@
   과타이트 방지**: `stop = min(구조−버퍼, entry − atr_floor_mult×ATR)`… 롱 스톱 방향 재확인 후
   구현(넓은 쪽 = 더 낮은 값). per_share_risk 재계산 → qty 축소(기존 support_floor 경로와 동일 수학).
 - [ ] shadow parity(consider_entry/arm 동일 전달)·측정 스탬프(stop_source·구조/ATR 어느 쪽 채택).
-- 검증: 분기표(구조 부재→ATR fallback·구조가 entry 위→무시·버퍼)·pytest·v3-safety-reviewer.
+- 검증: 분기표(구조 부재→ATR fallback·구조가 entry 위→무시·버퍼)·pytest·safety-auditor.
 
 ## D1 — 선제 손절 (루프 레벨 pure decider) ✅ 완료(2026-07-03·`63c0825`+`76eba98`)
 
@@ -52,7 +52,7 @@
   — 정직 한계 명기(웹소켓 후 정밀화).
 - [ ] 루프 배선: order PROTECT·shadow step-1 — stale-protection 선례 동형. **counterfactual 기록**:
   발화 시 원스톱 가격·이후 실제 경로 비교용 스탬프(비교 cohort 축).
-- 검증: 분기표(꼬리 관통만/무거래량/1회 이탈=HOLD)·v3-safety-reviewer + deep-review 렌즈(신규
+- 검증: 분기표(꼬리 관통만/무거래량/1회 이탈=HOLD)·safety-auditor + deep-review 렌즈(신규
   청산 경로 = order-path 최상).
 
 ## D3 — TranchePlan shadow 배선 (+앞당김)
@@ -64,7 +64,7 @@
 - [ ] 진입측 배선: 눌림 계열(S03d/S03s)이 첫 소비자 — watcher zone 사다리(zone 상/하단)로
   2-tranche plan 생성. live 배선은 P6-4/5(DUPLICATE plan 예외·책임 분리)+L3 cancel 확보 후.
 - 검증: 계약 불변식 재확인 테스트(1R·내림차순·비증가·앞당김 경계)·회계(per_share_risk rebuild)·
-  v3-safety-reviewer + deep-review.
+  safety-auditor + deep-review.
 
 ## D2/D4 — 후순위 (측정 후)
 

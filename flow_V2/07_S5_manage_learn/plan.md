@@ -10,9 +10,9 @@ native setup_archetype·feature_snapshot·counterfactual 저널·Gen2 회계.
 
 | 슬라이스 | 내용 | 게이트 |
 |---|---|---|
-| S5-1+2 | plant 센서: arrival 관통·kr_tick 반올림·LIMIT adverse 플래그·size_aware√항 fill 배선(사이징과 단일 계약) | 오프라인 replay에서 arrival≠fill 분포 실증·v3-quant |
+| S5-1+2 | plant 센서: arrival 관통·kr_tick 반올림·LIMIT adverse 플래그·size_aware√항 fill 배선(사이징과 단일 계약) | 오프라인 replay에서 arrival≠fill 분포 실증·quant-reviewer |
 | S5-5 | 벌크 이주(byte-identical): signals→trade/strategy/signals·ranking→trade/strategy/ranking·thesis 2→learn·measurement 29→learn/measurement·EOD scripts 재배선 | 전체 pytest·측정 무결 |
-| S5-3 | shadow_lifecycle↔order_tick 수렴(브로커 어댑터 단일 경로·fill 3원화 해소) | 별개 세션·v3-safety+Grok |
+| S5-3 | shadow_lifecycle↔order_tick 수렴(브로커 어댑터 단일 경로·fill 3원화 해소) | 별개 세션·safety-auditor+Grok |
 | S5-4 | 큐 소비자 배선(advance_all·record_fire·handoff·reconcile — 큐=진입상태 SSOT) | S5-3 직후 |
 | S5-6 | F4 prior-write hard gate(n≥50∧disjoint≥2∧top<30% 코드 강제)+소표본 언어 동결 | S5-5 후 |
 
