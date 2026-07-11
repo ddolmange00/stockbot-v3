@@ -37,7 +37,7 @@ def _cand(
         context_score=80.0,
         intraday_potential_score=70.0,
         swing_context_score=80.0,
-        candidate_types=("DAY_MOMENTUM",),
+        candidate_types=("INTRADAY_MOMENTUM",),
         engine_family_scores=EngineFamilyScores(),
         allowed_playbooks=tuple(playbooks),
         key_levels=KeyLevels(support=90.0),
@@ -187,6 +187,7 @@ def test_orchestrator_enqueue_helper_wires_queue(tmp_path):
         now_iso=_NOW.isoformat(),
         market="KR",
         scan_mode="CLOSE",
+        file_expires_at="2999-01-01T00:00:00+00:00",
     )
     assert sorted(r.symbol for r in store.records_watching()) == ["A", "B"]  # C skipped
 
@@ -206,6 +207,7 @@ def test_orchestrator_enqueue_data_gate_reject(tmp_path):
         now_iso=_NOW.isoformat(),
         market="KR",
         scan_mode="CLOSE",
+        file_expires_at="2999-01-01T00:00:00+00:00",
     )
     assert store.records_watching() == []
 
@@ -218,6 +220,6 @@ def test_orchestrator_enqueue_bad_now_iso_is_noop(tmp_path):
     _enqueue_written_scenarios(
         store, (_cand("A"),), DataQuality(status="OK", provider="fake"),
         scan_profile=None, trading_date=None, now_iso="not-a-timestamp",
-        market="KR", scan_mode="CLOSE",
+        market="KR", scan_mode="CLOSE", file_expires_at="2999-01-01T00:00:00+00:00",
     )
     assert store.records_watching() == []  # 파싱 실패 → 적재 생략(fail-soft)

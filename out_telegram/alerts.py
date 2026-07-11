@@ -1,9 +1,9 @@
-"""Telegram notifier for the v3_trader candidate-load result.
+"""Telegram notifier for the v3_trader scenario-queue intake result.
 
-Consumes a LoadReport (from candidate_loader) and pushes a human summary to Telegram so the
-operator sees, per session: how many candidate files were accepted, which were rejected and
-WHY (the RejectReason + detail), and how many were skipped. The loader deliberately surfaces
-rejections precisely so this message can explain "왜 제외됐는지".
+Consumes a queue-intake summary (S4-6c1 — replaces the LoadReport file boundary) and pushes a
+human summary to Telegram so the operator sees, per session: how many scenarios are actively
+being watched and for which symbols. The candidate file boundary (accept/reject/skip) is gone —
+the scenario queue is now the entry SSOT (scenario-less candidates are honest-skipped at intake).
 
 Safety contract (this is a NON-critical side channel; it must never affect trading):
   - The bot token is a SECRET: it is never logged, never put in an exception message, and the
@@ -23,12 +23,14 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import httpx
-
-from engine.activation.candidate_loader.models import LoadReport
 from trade.shared.utils.log_partition import append_dated_jsonl
 from trade.shared.utils.logging import get_logger
+
+if TYPE_CHECKING:  # structural only — avoid a runtime import cycle (main imports this module)
+    from trade.infra.runtime.main import QueueIntakeSummary
 
 log = get_logger(__name__)
 
@@ -88,21 +90,11 @@ def make_alert_sink(
     return _alert
 
 
-def format_load_report(report: LoadReport) -> str:
-    """Build a plain-text summary of a LoadReport (no secrets, Telegram-safe)."""
-    lines: list[str] = []
-    n_ok, n_rej, n_skip = len(report.accepted), len(report.rejected), len(report.skipped)
-    lines.append(f"[V3-trader] 후보 로드: 수용 {n_ok} / 제외 {n_rej} / 스킵 {n_skip}")
-
-    for cf in report.accepted:
-        syms = ", ".join(c.symbol for c in cf.candidates)
-        lines.append(f"  ✓ {cf.market}/{cf.scan_mode} {cf.trading_date}: {len(cf.candidates)}개 [{syms}]")
-
-    for r in report.rejected:
-        mkt = r.market or "?"
-        lines.append(f"  ✗ {mkt} 제외 ({r.reason.value}): {r.detail}")
-
-    return "\n".join(lines)
+def format_queue_intake(summary: QueueIntakeSummary) -> str:
+    """Build a plain-text summary of a scenario-queue intake pass (no secrets, Telegram-safe)."""
+    syms = ", ".join(summary.symbols)
+    body = f"[V3-trader] 시나리오 큐: 감시 {summary.scenarios}개"
+    return f"{body} [{syms}]" if syms else body
 
 
 class TelegramNotifier:
@@ -161,8 +153,8 @@ class TelegramNotifier:
         log.error("telegram_send_rejected", extra={"chat_id": self._chat_id, "status": resp.status_code})
         return False
 
-    def notify_load_report(self, report: LoadReport) -> bool:
-        return self.send(format_load_report(report))
+    def notify_queue_intake(self, summary: QueueIntakeSummary) -> bool:
+        return self.send(format_queue_intake(summary))
 
 
 class BackgroundNotifier:

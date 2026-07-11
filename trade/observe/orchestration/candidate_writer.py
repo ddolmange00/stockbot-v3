@@ -66,12 +66,17 @@ class CandidateWriteResult:
     S4-6b (④-1): ``items`` = 파일에 실제 기록된 :class:`CandidateItem` 튜플(``written_symbols`` 와
     동일 순서·동일 집합). orchestrator 가 파일을 재파싱하지 않고 이 튜플을 시나리오 큐 enqueue 입력으로
     재사용한다(candidate→scenario 변환의 단일 소스 = 파일에 실린 바로 그 후보, 이원화 0).
+
+    S4-6c1: ``expires_at`` = 파일 루트 만료 시각(ISO8601·``candidate_expires_at``). orchestrator 가
+    시나리오 큐 enqueue 시 candidate_view 에 per-item 으로 stamp 해 트레이더 루프의 per-tick 만료 드롭
+    (구 loader 의 C1 ``replace(c, expires_at=cf.expires_at)`` 승계)이 큐 경로에서도 충실히 작동한다.
     """
 
     path: Path
     written_count: int
     written_symbols: tuple[str, ...]
     items: tuple[CandidateItem, ...]
+    expires_at: str
 
 
 def write_candidate_file(
@@ -155,13 +160,14 @@ def write_candidate_file(
         market_context=market_context,
     )
 
+    file_expires_at = candidate_expires_at(trading_date, expires_hours_from_open)
     candidate_file = CandidateFile(
         schema_version=SCHEMA_VERSION,
         trading_date=trading_date,
         market=market,
         scan_mode=scan_mode,
         created_at_utc=utc_now_iso(),
-        expires_at=candidate_expires_at(trading_date, expires_hours_from_open),
+        expires_at=file_expires_at,
         data_quality=data_quality,
         candidates=tuple(items),
         provenance=provenance,
@@ -201,6 +207,7 @@ def write_candidate_file(
         written_count=len(items),
         written_symbols=tuple(item.symbol for item in items),
         items=tuple(items),  # S4-6b ④-1: 시나리오 큐 enqueue 재사용(파일 재파싱 없이)
+        expires_at=file_expires_at,  # S4-6c1: candidate_view per-tick 만료 stamp 소스
     )
 
 

@@ -1,0 +1,194 @@
+"""S4-6c1 동등성 게이트 — candidate 파일경계 → 시나리오 큐 경계 컷오버.
+
+증명 축(안전 계약: 게이트 약화 0):
+  1. **CandidateItem 동등성** — 시나리오-보유 후보가 [구: 파일→parse_candidate_file→loader stamp] 와
+     [신: intake 임베드→enqueue→디스크→reload→candidate_view] 두 경로에서 **동일한 CandidateItem** 으로
+     복원된다(실직렬화 왕복). order_tick 은 candidate 리스트에 대해 결정론적 순수 평가이므로, 입력이
+     동일하면 EntryEvalRow·트리거·게이트도 동일하다.
+  2. **tick 진입 평가 동등성** — 위를 end-to-end 로 확인: 두 경로가 낳은 후보를 각각 order_tick 에 먹여
+     ``entry_evals`` (활성/트리거/게이트/would_trigger)가 동일함을 assert.
+  3. **F2 자격 정책 pin** — scenario-less(honest-skip) 후보는 큐에 미적재 = 진입 대상 제외(파일 경로는
+     포함했었다). 이 divergence 는 **의도된 자격 정책**이며 skip 카운트로 관측된다.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime
+
+import httpx
+from trade.entry.scenario_intake import scenarios_from_candidates
+from trade.entry.scenario_queue import ScenarioQueueStore
+from trade.infra.runtime.live_boot import build_live_runtime
+from trade.infra.runtime.order_loop import build_order_runtime, order_tick
+from trade.shared.contracts.candidate_schema import (
+    SCHEMA_VERSION,
+    CandidateFile,
+    CandidateItem,
+    DataQuality,
+    EngineFamilyScores,
+    KeyLevels,
+    parse_candidate_file,
+)
+from trade.shared.utils.env_loader import Settings
+
+_PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+_NOW_ISO = "2026-05-30T06:00:00+00:00"
+_FRI_MIDDAY = datetime(2026, 5, 29, 5, 0, tzinfo=UTC)
+_ACCT = "12345678"
+_EQUITY = 10_000_000.0
+_SYM = "000660"
+_EXPIRES = "2999-01-01T00:00:00+00:00"
+_NOW = datetime(2026, 5, 29, 4, 0, 0, tzinfo=UTC)
+
+
+def _holding_candidate(symbol: str = _SYM) -> CandidateItem:
+    """A schema-valid, scenario-HOLDING INTRADAY_ORB candidate: orb_high (72000) below the live
+    price (72600) fires the watcher IMMEDIATE, and the scenario_* coords make it queue-eligible."""
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(liquidity=90.0),
+        allowed_playbooks=("INTRADAY_ORB",),
+        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
+        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
+        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
+    )
+
+
+def _old_path_item(item: CandidateItem) -> CandidateItem:
+    """Reconstruct the FILE path's CandidateItem: parse_candidate_file (the loader's C3) + the C1
+    per-item expiry stamp (``replace(c, expires_at=cf.expires_at)``) — exactly what candidate_loader
+    produced before the cutover, minus the deleted module."""
+    cf = CandidateFile(
+        schema_version=SCHEMA_VERSION, trading_date="2026-05-29", market="KR",
+        scan_mode="INTRADAY", created_at_utc="2026-05-29T00:00:00+00:00",
+        expires_at=_EXPIRES, data_quality=DataQuality(status="OK", provider="test"),
+        candidates=(item,),
+    )
+    parsed = parse_candidate_file(cf.to_dict())
+    return replace(parsed.candidates[0], expires_at=parsed.expires_at)
+
+
+def _new_path_item(item: CandidateItem, tmp_path) -> CandidateItem:
+    """The QUEUE path's CandidateItem: intake stamps the file expiry (as _enqueue_written_scenarios
+    does), embeds candidate_view, enqueues, and a SEPARATE store instance rehydrates off disk — the
+    real crash-reload path the trader loop uses."""
+    stamped = replace(item, expires_at=_EXPIRES)
+    recs = scenarios_from_candidates([stamped])
+    assert len(recs) == 1
+    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    store.enqueue(recs[0], now=_NOW)
+    reloaded = ScenarioQueueStore(tmp_path / "scenario_queue.json")  # fresh = disk rehydrate
+    active = reloaded.active_records()
+    assert len(active) == 1
+    return active[0].to_candidate_view()
+
+
+# ── 1. CandidateItem 동등성 (실직렬화 왕복) ──────────────────────────────────────
+def test_candidate_view_roundtrip_equals_file_path(tmp_path):
+    item = _holding_candidate()
+    old = _old_path_item(item)
+    new = _new_path_item(item, tmp_path)
+    assert new == old                          # dataclass 동등(전 필드)
+    assert new.to_dict() == old.to_dict()      # 직렬화 표면도 동일(필드 드리프트 0)
+    assert new.expires_at == _EXPIRES          # per-tick 만료 좌표가 큐 경로에서도 보존(게이트 충실도)
+
+
+# ── 2. tick 진입 평가 동등성 (end-to-end) ────────────────────────────────────────
+def _settings(tmp_path) -> Settings:
+    return Settings(
+        {
+            "KIS_ENV": "paper", "KIS_BASE_URL": _PAPER_URL,
+            "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
+            "KIS_ACCOUNT_NO": _ACCT, "KIS_ACCOUNT_PD": "01", "ENABLE_TRADING": "true",
+            "SHARED_STATE_DIR": str(tmp_path / "state"), "SHARED_LOG_DIR": str(tmp_path / "logs"),
+        },
+        "test",
+    )
+
+
+class _StubIndicators:
+    def get_rvol(self, symbol, today_volume=None):
+        return 2.0
+
+    def get_atr(self, symbol):
+        return 1000.0
+
+
+def _router(price: float = 72600.0) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
+        if "inquire-balance" in path:
+            return httpx.Response(200, json={
+                "rt_cd": "0", "output1": [],
+                "output2": [{"tot_evlu_amt": str(int(_EQUITY)), "dnca_tot_amt": str(int(_EQUITY))}],
+            })
+        if "inquire-price" in path:
+            return httpx.Response(200, json={"rt_cd": "0", "output": {
+                "stck_prpr": str(int(price)), "wghn_avrg_stck_prc": str(int(price)),
+                "stck_hgpr": str(int(price + 1000)), "stck_lwpr": str(int(price - 1000)),
+                "acml_vol": "1000000", "vi_cls_code": "N", "ovtm_vi_cls_code": "N",
+            }})
+        if "inquire-asking-price" in path:
+            return httpx.Response(200, json={"rt_cd": "0", "output1": {
+                "bidp1": str(int(price - 50)), "askp1": str(int(price + 50))}})
+        return httpx.Response(404, json={"rt_cd": "1"})  # pragma: no cover
+
+    return httpx.MockTransport(handler)
+
+
+def _entry_eval_for(item: CandidateItem, tmp_path):
+    http = httpx.Client(transport=_router())
+    runtime = build_live_runtime(_settings(tmp_path), now_iso=_NOW_ISO, nonce="ab12", http=http)
+    rt = build_order_runtime(runtime, indicators=_StubIndicators())
+    report = order_tick(
+        runtime, rt, {}, candidates=[item], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    return report.entry_evals[_SYM]
+
+
+def test_order_tick_entry_eval_identical_across_paths(tmp_path):
+    item = _holding_candidate()
+    old = _old_path_item(item)
+    new = _new_path_item(item, tmp_path / "q")
+    old_eval = _entry_eval_for(old, tmp_path / "old")
+    new_eval = _entry_eval_for(new, tmp_path / "new")
+    # 진입 평가 전체(활성/트리거/게이트/would_trigger/…)가 두 경로에서 동일.
+    assert new_eval == old_eval
+    # 실제로 진입 정밀검사를 구동했는지(사문 아님) — ORB 즉시 발화 후보라 would_trigger 여야 한다.
+    assert new_eval.activated is True
+    assert new_eval.would_trigger is True
+
+
+# ── 3. F2 자격 정책 pin (scenario-less = 큐 미적재 = 진입 제외) ────────────────────
+def _scenario_less_candidate(symbol: str = "005930") -> CandidateItem:
+    """진입 좌표(scenario_*)·playbook 없는 후보 — 파일 경로엔 실렸으나 큐엔 미적재(honest-skip)."""
+    return CandidateItem(
+        symbol=symbol, rank=2, context_score=50.0, intraday_potential_score=40.0,
+        swing_context_score=40.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
+        key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
+    )
+
+
+def test_scenario_less_candidate_excluded_from_queue(tmp_path, caplog):
+    holding = _holding_candidate("000660")
+    scenario_less = _scenario_less_candidate("005930")
+    with caplog.at_level("INFO"):
+        recs = scenarios_from_candidates([holding, scenario_less])
+    # 의도된 자격 정책: 시나리오-보유만 큐에 (scenario-less 는 진입 대상 제외).
+    assert [r.symbol for r in recs] == ["000660"]
+    # skip 관측 등재(F2): skip 수·사유가 구조화 로그로 스탬프된다.
+    skip_recs = [r for r in caplog.records if r.msg == "scenario_intake_skipped"]
+    assert len(skip_recs) == 1
+    assert skip_recs[0].skipped_total == 1
+    assert skip_recs[0].skipped_by_reason == {"no_primary_playbook": 1}
+
+    # 큐 reload 는 홀딩 후보만 노출한다(파일 경로였다면 scenario-less 도 tick 에 흘렀을 것 — pin).
+    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    for rec in recs:
+        store.enqueue(rec, now=_NOW)
+    reloaded = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    assert [r.symbol for r in reloaded.active_records()] == ["000660"]

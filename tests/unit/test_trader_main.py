@@ -1,32 +1,33 @@
-"""Tests for v3_trader.main -- the candidate-intake boot slice.
+"""Tests for trade.infra.runtime.main -- the scenario-queue intake boot slice (S4-6c1).
 
-run_once is read-only over a tmp candidates dir and writes only the audit log into tmp_path;
+run_once is read-only over the scenario queue and writes only the audit log into tmp_path;
 shared/ is never touched. The notifier is disabled (no credentials) so no network is hit.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
+from trade.entry.scenario_intake import candidate_to_scenario
+from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.infra.runtime.main import (
-    _import_log_record,
     expected_trading_date,
     parse_markets,
     run_once,
 )
 from trade.shared.contracts.candidate_schema import (
-    SCHEMA_VERSION,
-    CandidateFile,
     CandidateItem,
-    DataQuality,
     EngineFamilyScores,
     KeyLevels,
 )
-from trade.shared.utils.atomic_json import read_jsonl, write_json
+from trade.shared.utils.atomic_json import read_jsonl
 from trade.shared.utils.env_loader import BootGuardError
 from trade.shared.utils.time_utils import market_trading_date
 
 from out_telegram.alerts import TelegramNotifier
 
 _TODAY = "2026-05-29"
+_NOW = datetime(2026, 5, 29, 4, 0, 0, tzinfo=UTC)
 
 
 def _disabled_notifier() -> TelegramNotifier:
@@ -34,26 +35,21 @@ def _disabled_notifier() -> TelegramNotifier:
 
 
 def _item(sym: str = "005930") -> CandidateItem:
+    # A schema-valid, scenario-holding candidate so candidate_to_scenario yields a record.
     return CandidateItem(
         symbol=sym, rank=1, context_score=80.0, intraday_potential_score=70.0,
         swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
-        engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
+        engine_family_scores=EngineFamilyScores(), allowed_playbooks=("INTRADAY_ORB",),
         key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
+        scenario_entry=100.0, scenario_stop=90.0, scenario_target=130.0,
     )
 
 
-def _cf(market: str = "KR") -> CandidateFile:
-    return CandidateFile(
-        schema_version=SCHEMA_VERSION, trading_date=_TODAY, market=market,
-        scan_mode="INTRADAY", created_at_utc="2026-05-29T00:00:00+00:00",
-        expires_at="2999-01-01T00:00:00+00:00",
-        data_quality=DataQuality(status="OK", provider="test"),
-        candidates=(_item(),),
-    )
-
-
-def _write(dir_, cf):
-    write_json(dir_ / f"{cf.market}_{cf.scan_mode}_{cf.trading_date}.json", cf.to_dict())
+def _seed_queue(store: ScenarioQueueStore, *symbols: str) -> None:
+    for sym in symbols:
+        rec = candidate_to_scenario(_item(sym))
+        assert rec is not None
+        store.enqueue(rec, now=_NOW)
 
 
 # --------------------------------------------------------------------------- #
@@ -100,72 +96,51 @@ def test_expected_trading_date_multi_market_falls_back_to_utc():
 
 
 # --------------------------------------------------------------------------- #
-# run_once
+# run_once (scenario-queue intake)
 # --------------------------------------------------------------------------- #
 
-def test_run_once_accepts_and_audit_logs(tmp_path):
-    cdir = tmp_path / "candidates"
-    cdir.mkdir()
-    _write(cdir, _cf("KR"))
-    log_path = tmp_path / "logs" / "candidate_import_log.jsonl"
+def test_run_once_summarizes_queue_and_audit_logs(tmp_path):
+    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    _seed_queue(store, "005930", "000660")
+    log_path = tmp_path / "logs" / "scenario_intake_log.jsonl"
 
-    report = run_once(
-        candidates_dir=cdir, markets=frozenset({"KR"}),
-        notifier=_disabled_notifier(), import_log_path=log_path, today=_TODAY,
+    summary = run_once(
+        store=store, notifier=_disabled_notifier(), import_log_path=log_path,
     )
 
-    assert len(report.accepted) == 1
+    assert summary.scenarios == 2
+    assert sorted(summary.symbols) == ["000660", "005930"]
     records = read_jsonl(log_path)
     assert len(records) == 1
-    assert records[0]["accepted"][0]["market"] == "KR"
-    assert records[0]["accepted"][0]["symbols"] == ["005930"]
+    assert records[0]["scenarios"] == 2
+    assert sorted(records[0]["symbols"]) == ["000660", "005930"]
 
 
-def test_run_once_market_filter_skips_other_market(tmp_path):
-    cdir = tmp_path / "candidates"
-    cdir.mkdir()
-    _write(cdir, _cf("US"))
+def test_run_once_empty_queue_is_empty_pass(tmp_path):
+    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
     log_path = tmp_path / "logs" / "import.jsonl"
-
-    report = run_once(
-        candidates_dir=cdir, markets=frozenset({"KR"}),
-        notifier=_disabled_notifier(), import_log_path=log_path, today=_TODAY,
+    summary = run_once(
+        store=store, notifier=_disabled_notifier(), import_log_path=log_path,
     )
-
-    assert report.accepted == ()
-    assert len(report.skipped) == 1
-
-
-def test_run_once_missing_dir_is_empty_pass(tmp_path):
-    log_path = tmp_path / "logs" / "import.jsonl"
-    report = run_once(
-        candidates_dir=tmp_path / "nope", markets=None,
-        notifier=_disabled_notifier(), import_log_path=log_path, today=_TODAY,
-    )
-    assert report.accepted == () and report.rejected == () and report.skipped == ()
+    assert summary.scenarios == 0 and summary.symbols == ()
     assert len(read_jsonl(log_path)) == 1  # an empty pass is still audited
 
 
 def test_run_once_appends_across_passes(tmp_path):
-    cdir = tmp_path / "candidates"
-    cdir.mkdir()
-    _write(cdir, _cf("KR"))
+    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    _seed_queue(store, "005930")
     log_path = tmp_path / "logs" / "import.jsonl"
-    kw = {"candidates_dir": cdir, "markets": None, "notifier": _disabled_notifier(),
-          "import_log_path": log_path, "today": _TODAY}
+    kw = {"store": store, "notifier": _disabled_notifier(), "import_log_path": log_path}
     run_once(**kw)
     run_once(**kw)
     assert len(read_jsonl(log_path)) == 2  # append-only
 
 
-def test_import_log_record_is_compact_and_secret_free(tmp_path):
-    cdir = tmp_path / "candidates"
-    cdir.mkdir()
-    _write(cdir, _cf("KR"))
-    report = run_once(
-        candidates_dir=cdir, markets=None, notifier=_disabled_notifier(),
-        import_log_path=tmp_path / "l.jsonl", today=_TODAY,
+def test_run_once_audit_record_is_compact_and_secret_free(tmp_path):
+    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    _seed_queue(store, "005930")
+    summary = run_once(
+        store=store, notifier=_disabled_notifier(), import_log_path=tmp_path / "l.jsonl",
     )
-    rec = _import_log_record(report)
-    # accepted entries are summaries (no full key_levels/scores payload)
-    assert set(rec["accepted"][0].keys()) == {"market", "scan_mode", "trading_date", "n", "symbols"}
+    rec = summary.to_dict()
+    assert set(rec.keys()) == {"reloaded_at_utc", "scenarios", "symbols"}

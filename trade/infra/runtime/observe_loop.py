@@ -72,6 +72,7 @@ from trade.entry.conviction import (
 )
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.limit_reaper import ReapParams
+from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioRecord
 from trade.entry.watch.engine_lens import lens_labels
 from trade.entry.watch.entry_confirm import (
     EntryConfirmParams,
@@ -161,6 +162,7 @@ from trade.shared.kis.client import KisApiError, KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
 from trade.shared.kis.order_records import BalanceParseError, Holding
 from trade.shared.kis.rate_limiter import KisRateLimiter
+from trade.shared.paths import DATA_STATE_DIR, scenario_queue_path
 from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.kr_tick import round_to_kr_tick
@@ -1658,11 +1660,11 @@ def run_observe_loop(
 
     Candidate sourcing (AC-6): each pass sources its candidate set fresh —
     - ``candidate_reloader`` (when set, mirrors the order loop's C1a) is called every pass so an
-      intraday rescan that overwrites the candidate file is picked up live, instead of the loop being
+      intraday rescan that re-enqueues the scenario queue is picked up live, instead of the loop being
       pinned to the boot snapshot for the whole session. With no reloader the static ``candidates`` is
       used (tests / one-shot). The reloader MUST be fail-soft (it is called unguarded each pass, as in
-      the order loop) — the production ``CandidateReloader.current`` returns ``[]`` on a read error,
-      which simply observes only holdings that pass and self-heals next pass.
+      the order loop) — the production ``ScenarioQueueReloader.current`` returns ``[]`` on a read
+      error, which simply observes only holdings that pass and self-heals next pass.
     - expired candidates are dropped each pass (``expires_at`` past ``now_fn()``, mirrors the order
       loop's per-tick ``is_expired`` skip), so an expired scan is no longer polled / scheduled /
       dashboarded / accumulated into observation_history. (A record from earlier passes — when the
@@ -1802,154 +1804,84 @@ def run_observe_loop(
 # ------------------------------- entrypoint -------------------------------
 
 
-class CandidateScanCorruptError(Exception):
-    """The scan produced NO usable candidates AND a corruption rejection is present (P1-5/AC-7).
+class ScenarioQueueReloader:
+    """Source the live candidate set from the SCENARIO QUEUE (S4-6c1 cutover — replaces the
+    shared/candidates file boundary + ``CandidateReloader``).
 
-    Raised by ``_load_candidates`` so :class:`CandidateReloader` flags ``last_load_failed`` (→ the
-    observe reload-health alert). Distinguishes a BROKEN scan read (unreadable/schema-invalid/corrupt
-    file) from a legitimately-empty scan (stale date / expired / no_candidates / other-market), which
-    must stay '정상 0건'. The order loop catches it the same way (current() → [] → entries pause),
-    so a corrupt scan never drives entries — the only added behavior is the health flag.
-    """
+    The trader/observe loop no longer reads candidate.v1 files. The scanner enqueues scenario
+    records (each carrying an opaque ``candidate_view``) into ``data/state/scenario_queue.json``;
+    ``current()`` rehydrates that queue and returns ``[record.to_candidate_view()]`` for every active
+    (non-terminal) record — the SAME ``CandidateItem`` the tick used to receive from a file, so entry
+    evaluation is byte-faithful (게이트 약화 0). Only scenario-HOLDING candidates are in the queue
+    (scenario-less candidates were honest-skipped at intake = 진입 대상 제외, MASTER §2-B), so the
+    queue is the entry SSOT; the export file still lists all candidates for the dashboard/discord.
 
+    Boot rehydrate (item 5): the FIRST ``current()`` loads active records off disk, so WATCH/APPROACH
+    scenarios resume across a supervised restart (the cache-recovery role the old reloader had). The
+    per-tick expiry drop (loop filter on ``candidate_view.expires_at``) is preserved because intake
+    stamps the file expiry onto each embedded view. In-position (ENTERED_*) reconcile is a S5 concern
+    (advance_all/record_fire are not yet wired, so the queue holds only pre-position records here);
+    the boot HALT/clamp of REAL positions is a separate, untouched path.
 
-def _load_candidates(settings: Settings) -> list[CandidateItem]:
-    """Read accepted candidates from shared/candidates (read-only).
-
-    Reuses the intake's market filter + market-local trading date so the observe gate +
-    entry dry-run see the same candidates the trader would. A legitimately-empty load (no scan /
-    all expired / wrong date) returns [] (non-fatal: held symbols are still observed). But a BROKEN
-    read — a scan file present yet unreadable / schema-invalid / data-corrupt, which load_report
-    REJECTS rather than raises — that produced ZERO usable candidates RAISES
-    :class:`CandidateScanCorruptError`, so the reloader can flag it instead of silently reporting
-    '정상 0건' (P1-5/AC-7). Partial success (any accepted) never raises.
-    """
-    # imported lazily to avoid coupling module import to the intake entrypoint
-    from engine.activation.candidate_loader import load_report
-    from engine.activation.candidate_loader.models import RejectReason
-    from trade.infra.runtime.main import expected_trading_date, parse_markets
-
-    markets = parse_markets(settings.get("TRADER_MARKETS"))
-    candidates_dir = Path(settings.get("CANDIDATE_INPUT_DIR", "shared/candidates"))
-    report = load_report(
-        candidates_dir, today=expected_trading_date(markets), markets=markets
-    )
-    # C1: 파일 루트의 expires_at을 per-item에 부착(평탄화하며 파일별 만료시각 보존) → order_tick이
-    # per-tick 만료 후보를 진입서 제외(부팅 스냅샷 고정으로 만료 스캔이 진입 구동하던 갭 차단).
-    accepted = [
-        replace(c, expires_at=cf.expires_at)
-        for cf in report.accepted
-        for c in cf.candidates
-    ]
-    # P1-5 (AC-7): a corrupt/unreadable scan file is a RejectedFile (not a raise) — so without this a
-    # broken scan looks like '정상 0건'. Only when the load yielded NO usable candidates AND a corruption
-    # rejection is present do we signal failure (UNREADABLE_JSON / SCHEMA_INVALID / DATA_CORRUPT — NOT
-    # the legitimate stale-date / expired / no_candidates / other-market reasons).
-    if not accepted:
-        _corrupt_reasons = {
-            RejectReason.UNREADABLE_JSON, RejectReason.SCHEMA_INVALID, RejectReason.DATA_CORRUPT,
-        }
-        broken = [r for r in report.rejected if r.reason in _corrupt_reasons]
-        if broken:
-            raise CandidateScanCorruptError(
-                f"{len(broken)} scan file(s) corrupt/unreadable: "
-                + "; ".join(f"{Path(r.path).name}:{r.reason.value}" for r in broken[:3])
-            )
-    return accepted
-
-
-class CandidateReloader:
-    """Detect changes in shared/candidates and re-load them live (C1a forward full-reload).
-
-    The trader boots ONCE but scans refresh through the day — the INTRADAY scan runs 4x and each
-    run OVERWRITES the day's ``{MARKET}_{PROFILE}_{DATE}.json``. Without live reload the trader
-    trades the STALE boot snapshot for the whole session and never sees the newer scans (C1-minimal
-    only stops EXPIRED candidates from driving entries; it does not surface fresh ones). ``current()``
-    returns the latest loaded candidate list — re-reading the files only when they changed since the
-    last call, else returning the cache (a cheap no-op — a handful of ``stat()`` calls).
-
-    The change signature is the sorted set of ``(name, mtime_ns, size)`` over ``*.json`` in the dir,
-    so an add / remove / overwrite all trigger a reload (size guards the mtime-granularity edge — a
-    same-mtime rewrite flips the signature when the byte size differs; a same-mtime SAME-size
-    rewrite is still invisible, acceptable because the production writer is atomic-rename with a
-    fresh mtime per scan; Codex shakeout #6); ``_load_candidates`` re-filters
-    by market + trading date and is fail-soft on any read error. A transient read error yields ``[]``
-    (entries PAUSE — fail-SAFE, never a wrong entry — and self-heal on the next good poll). Replacing the set
-    only affects NEW entries: managed positions are tracked independently of ``candidates`` and stay
-    managed even if their symbol drops out of the latest scan; the entry gate (already-managed /
-    working-order skip, dedup/gross, expiry-block) still bounds entries against the fresh set.
-
-    ``current()`` always returns the latest loaded set (re-loading only on a change), and the loaded
-    list is CACHED — so a supervised RESTART that re-enters ``run_order_loop`` recovers the latest
-    candidates from the cache instead of reverting to the boot snapshot (Codex safety MAJOR: keying
-    only off the signature, not the list, stranded the trader on stale boot candidates after a
-    restart until the next scan change).
+    Change detection mirrors the old reloader's mtime/size signature, now over the single
+    ``scenario_queue.json`` (the scanner writes it atomically with a fresh mtime per enqueue). A
+    read that raises (whole-file corrupt = :class:`ScenarioStoreError`) yields ``[]`` (entries PAUSE,
+    fail-SAFE) and flags ``last_load_failed`` WITHOUT consuming the signature, so the next poll
+    retries and self-heals; per-record corruption is isolated (evicted) inside the store, not raised.
     """
 
     def __init__(
         self,
         settings: Settings,
         *,
-        load_fn: Callable[[Settings], list[CandidateItem]] = _load_candidates,
+        store: ScenarioQueueStore | None = None,
+        records_fn: Callable[[], list[ScenarioRecord]] | None = None,
     ) -> None:
-        self._settings = settings
-        self._dir = Path(settings.get("CANDIDATE_INPUT_DIR", "shared/candidates"))
-        self._load_fn = load_fn
-        self._signature: tuple[tuple[str, int, int], ...] | None = None
+        self._store = store or ScenarioQueueStore(
+            scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+        )
+        self._records_fn = records_fn or self._store.active_records
+        self._path = self._store.path
+        self._signature: tuple[int, int] | None = None
         self._cache: list[CandidateItem] = []
         self._loaded = False
-        # P1-5 (AC-7): record whether the MOST RECENT load attempt failed, so a consumer can tell a
-        # genuinely-empty scan ("정상 0건") from a broken read ("[]" masking a failure). A fail-soft []
-        # otherwise reads as "normal 0 candidates" and the loop accumulates 0 for the whole session
-        # with no health signal. NOT a CRITICAL state on its own (one transient read self-heals) — the
-        # consumer escalates only on SUSTAINED failure.
+        # P1-5 (AC-7): most-recent load-attempt-raised flag — lets a consumer tell a genuinely-empty
+        # queue ("정상 0건") from a broken read ("[]" masking a failure). Escalate only on SUSTAINED
+        # failure (one transient read self-heals).
         self._last_load_failed = False
 
-    def _current_signature(self) -> tuple[tuple[str, int, int], ...] | None:
+    def _current_signature(self) -> tuple[int, int] | None:
         try:
-            sig: list[tuple[str, int, int]] = []
-            for p in self._dir.glob("*.json"):
-                st = p.stat()
-                sig.append((p.name, st.st_mtime_ns, st.st_size))
-            return tuple(sorted(sig))
+            st = self._path.stat()
+            return (st.st_mtime_ns, st.st_size)
         except OSError:
-            return None  # dir unreadable -> treat as "changed" so the next good read re-loads
+            return None  # missing/unreadable -> treat as "changed" so the next good read re-loads
 
     def current(self) -> list[CandidateItem]:
-        """The current candidate set: re-load only when the files changed, else return the cache.
+        """Current candidate set: rehydrate only when the queue file changed, else return the cache.
 
-        Cheap on the no-change path (a handful of ``stat()`` calls). The FIRST call loads (boot).
-        Always returns a list (never None) so callers can assign it directly — across a restart it
-        returns the cached latest, never reverting to a stale boot snapshot.
-
-        Defense-in-depth (Codex shakeout #4): ``_load_candidates`` is already fail-soft internally,
-        but ``current()`` runs INSIDE the order tick — an unexpected raise here would crash the
-        loop mid-session. So a raising load yields ``[]`` for THIS tick (entries PAUSE, fail-safe;
-        managed positions are unaffected) WITHOUT consuming the signature or clobbering the cache,
-        and the next poll retries the load.
+        Cheap on the no-change path (one ``stat()``). The FIRST call loads (boot rehydrate). Always
+        returns a list (never None). Defense-in-depth: this runs INSIDE the tick, so a raising read
+        yields ``[]`` for THIS tick (entries PAUSE, fail-safe; managed positions unaffected) WITHOUT
+        consuming the signature or clobbering the cache, and the next poll retries.
         """
         sig = self._current_signature()
         if not self._loaded or sig != self._signature:
             try:
-                loaded = self._load_fn(self._settings)
+                records = self._records_fn()
             except Exception:
-                log.warning("candidates_reload_failed", exc_info=True)
-                self._last_load_failed = True  # P1-5: flag the failure for the health consumer
+                log.warning("scenario_queue_reload_failed", exc_info=True)
+                self._last_load_failed = True  # P1-5: flag for the health consumer
                 return []  # pause entries this tick; signature untouched -> retried next poll
+            self._cache = [r.to_candidate_view() for r in records]
             self._signature = sig
-            self._cache = loaded
             self._loaded = True
             self._last_load_failed = False  # P1-5: a good load clears the failure flag (re-arms)
-            log.info("candidates_reloaded", extra={"count": len(self._cache)})
+            log.info("scenario_queue_reloaded", extra={"count": len(self._cache)})
         return self._cache
 
     def last_load_failed(self) -> bool:
-        """P1-5 (AC-7): True iff the most recent ``current()`` load attempt raised (fail-soft []).
-
-        The no-change path (signature unchanged → cache returned without a load attempt) leaves this
-        at its last value, so a steady cache reads as healthy; a persistent dir-unreadable error
-        re-attempts (and re-fails) every pass, so the consumer sees sustained True and can escalate.
-        """
+        """P1-5 (AC-7): True iff the most recent ``current()`` reload attempt raised (fail-soft [])."""
         return self._last_load_failed
 
 
@@ -2126,11 +2058,11 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     # AC-6: source candidates LIVE through the day (mirrors the order loop's C1a). The trader boots
-    # once but the INTRADAY scan overwrites the candidate file ~4x/session; a one-shot _load_candidates
-    # would pin observe to the 09:00 boot snapshot for 6.5h (ignoring rescans, observing expired scans)
-    # and contaminate observation_history / the RG-M1 substrate. The reloader re-reads only on a file
-    # change (cheap stat() otherwise) and run_observe_loop drops expired candidates each pass.
-    candidate_reloader = CandidateReloader(settings)
+    # once but the INTRADAY scan re-enqueues the scenario queue ~4x/session; a one-shot boot load
+    # would pin observe to the 09:00 snapshot for 6.5h (ignoring rescans, observing expired scans) and
+    # contaminate observation_history / the RG-M1 substrate. The reloader rehydrates the queue only on
+    # a file change (cheap stat() otherwise) and run_observe_loop drops expired candidates each pass.
+    candidate_reloader = ScenarioQueueReloader(settings)
     # Bridge the observation to the dashboard: project each pass into DashboardState and write the
     # ROOT shared/state/dashboard.json (NOT the mode partition — the dashboard reads the root, same
     # as the orchestrator's write_dashboard). This lights up the live '트레이딩 루프 실시간' panel with

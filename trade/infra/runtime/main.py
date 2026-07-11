@@ -1,41 +1,58 @@
-"""v3_trader entry point -- the candidate-intake boot slice.
+"""v3_trader entry point -- the scenario-queue intake boot slice (S4-6c1 cutover).
 
 Usage:
-    python -m v3_trader.main --env-file env/trader.paper.env
+    python -m trade.infra.runtime.main --env-file env/trader.paper.env
 
 Boot sequence:
     1. Parse --env-file argument
     2. load_env(path) -- explicit path, no auto-discovery
     3. TraderEnvGuard.check() -- raises if KIS_ENV / prod-confirm invariants are violated
-    4. run_once(): load_report(shared/candidates) -> append import log -> Telegram notify
+    4. run_once(): rehydrate the scenario queue -> append intake log -> Telegram notify
 
-Scope: this is the INTAKE slice only. The live trading loop (watcher -> ActivationEngine ->
-EntryDecider -> RiskEngine -> PaperBroker -> PositionManager) needs a price feed (seam ③,
-DataFeedProtocol) that does not exist until the KIS adapter in Phase 5, so it is intentionally
-NOT wired here. run_once is read-only over shared/candidates and appends only to the audit log;
-it never sends an order.
+Scope: this is the INTAKE slice only (the live trading loop lives in order_loop/observe_loop). Since
+S4-6c1 the trader's INPUT boundary is the scenario queue (``data/state/scenario_queue.json``), not
+the candidate.v1 file directory: the scanner enqueues scenario records (each carrying an opaque
+candidate_view) and the loops source their live candidate set from the queue. run_once is read-only
+over the queue and appends only to the audit log; it never sends an order.
 
-The market filter (TRADER_MARKETS env) is the consumer of architecture seam ① -- a KR-first
-trader passes markets={"KR"} and other markets' candidate files are skipped, so the same
-shared/ directory can later serve a separate US process without any core change.
+``parse_markets`` / ``expected_trading_date`` remain as generic market->local-date helpers (a future
+US queue-split may reuse them); they are no longer on the trader's live candidate path.
 """
 from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
-from engine.activation.candidate_loader import LoadReport, load_report
 from out_telegram.alerts import TelegramNotifier
+from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.shared.contracts.candidate_schema import MARKETS
+from trade.shared.paths import DATA_STATE_DIR, scenario_queue_path
 from trade.shared.utils.atomic_json import append_jsonl
 from trade.shared.utils.env_loader import BootGuardError, Settings, TraderEnvGuard, load_env
 from trade.shared.utils.logging import configure_logging, get_logger
-from trade.shared.utils.time_utils import market_trading_date, trading_date_str
+from trade.shared.utils.time_utils import market_trading_date, trading_date_str, utc_now_iso
 
 log = get_logger(__name__)
 
-_IMPORT_LOG_NAME = "candidate_import_log.jsonl"
+_IMPORT_LOG_NAME = "scenario_intake_log.jsonl"
+
+
+@dataclass(frozen=True)
+class QueueIntakeSummary:
+    """One scenario-queue intake pass (replaces LoadReport). Read-only projection of the queue."""
+
+    reloaded_at_utc: str
+    scenarios: int
+    symbols: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return {
+            "reloaded_at_utc": self.reloaded_at_utc,
+            "scenarios": self.scenarios,
+            "symbols": list(self.symbols),
+        }
 
 
 def parse_markets(raw: str | None) -> frozenset[str] | None:
@@ -74,46 +91,27 @@ def expected_trading_date(markets: frozenset[str] | None) -> str:
     return today
 
 
-def _import_log_record(report: LoadReport) -> dict:
-    """Compact, secret-free audit record of one intake pass (full payloads stay in shared/)."""
-    return {
-        "loaded_at_utc": report.loaded_at_utc,
-        "accepted": [
-            {
-                "market": cf.market,
-                "scan_mode": cf.scan_mode,
-                "trading_date": cf.trading_date,
-                "n": len(cf.candidates),
-                "symbols": [c.symbol for c in cf.candidates],
-            }
-            for cf in report.accepted
-        ],
-        "rejected": [r.to_dict() for r in report.rejected],
-        "skipped": [s.to_dict() for s in report.skipped],
-    }
-
-
 def run_once(
     *,
-    candidates_dir: Path,
-    markets: frozenset[str] | None,
+    store: ScenarioQueueStore,
     notifier: TelegramNotifier,
     import_log_path: Path,
-    today: str | None = None,
-) -> LoadReport:
-    """One intake pass: load + audit-log + notify. Read-only over shared/candidates."""
-    report = load_report(candidates_dir, today=today, markets=markets)
-    append_jsonl(import_log_path, _import_log_record(report))
-    notifier.notify_load_report(report)
-    log.info(
-        "candidate_intake_done",
-        extra={
-            "accepted": len(report.accepted),
-            "rejected": len(report.rejected),
-            "skipped": len(report.skipped),
-        },
+) -> QueueIntakeSummary:
+    """One intake pass: rehydrate the scenario queue + audit-log + notify. Read-only over the queue.
+
+    The active (non-terminal) records are the trader's live watch set; scenario-less candidates were
+    honest-skipped at intake and are absent (진입 대상 제외). Never submits an order.
+    """
+    records = store.active_records()
+    summary = QueueIntakeSummary(
+        reloaded_at_utc=utc_now_iso(),
+        scenarios=len(records),
+        symbols=tuple(r.symbol for r in records),
     )
-    return report
+    append_jsonl(import_log_path, summary.to_dict())
+    notifier.notify_queue_intake(summary)
+    log.info("scenario_intake_done", extra={"scenarios": summary.scenarios})
+    return summary
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -142,22 +140,16 @@ def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
     settings = _boot(args.env_file, args.log_json)
 
-    try:
-        markets = parse_markets(settings.get("TRADER_MARKETS"))
-    except BootGuardError as exc:
-        log.critical("Boot config failed: %s", exc)
-        sys.exit(1)
-
-    candidates_dir = Path(settings.get("CANDIDATE_INPUT_DIR", "shared/candidates"))
+    store = ScenarioQueueStore(
+        scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+    )
     log_dir = Path(settings.get("SHARED_LOG_DIR", "shared/logs"))
     notifier = TelegramNotifier.from_settings(settings)
 
     run_once(
-        candidates_dir=candidates_dir,
-        markets=markets,
+        store=store,
         notifier=notifier,
         import_log_path=log_dir / _IMPORT_LOG_NAME,
-        today=expected_trading_date(markets),
     )
 
 

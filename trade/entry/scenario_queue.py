@@ -48,7 +48,12 @@ from pathlib import Path
 from typing import Any
 
 from trade.entry.watch.models import Archetype
-from trade.shared.contracts.candidate_schema import DATA_STATUSES, STYLES
+from trade.shared.contracts.candidate_schema import (
+    DATA_STATUSES,
+    STYLES,
+    CandidateItem,
+    parse_candidate_item,
+)
 from trade.shared.paths import scenario_queue_path
 from trade.shared.utils.atomic_json import read_json, write_json
 from trade.shared.utils.logging import get_logger
@@ -172,6 +177,12 @@ class ScenarioRecord:
     # ── 시나리오 좌표(S3 산출 승계) ────────────────────────────────────────────
     entry1: float                        # 1차 계획 진입가(필수·>0)
     stop: float                          # 계획 손절가(필수·>0·< entry1)
+    # ── 과도기 운반체 (F1·S4-6c1) ──────────────────────────────────────────────
+    # 이 시나리오를 낳은 상위 후보의 **opaque 스냅샷**. reloader 가 이 뷰를 order/observe tick 에 그대로
+    # 먹여 candidate 파일경계(candidate_loader)를 대체한다 — 재파생 0·게이트 충실도 100%. 좌표(entry1/
+    # stop/…)는 이 뷰에서 파생됐으므로 중복이나, 그것이 과도기 운반체의 성격이다. ⚠️ S5 에서 watcher 가
+    # 시나리오 좌표를 직접 소비하며 이 필드는 축소/제거 예정(그때까지 진입 평가 입력의 단일 소스).
+    candidate_view: CandidateItem
     entry2: float | None = None          # 2차(깊은) 진입가(pullback 사다리; stop < entry2 < entry1)
     target: float | None = None          # 1차 목표가(>0)
     zone_lo: float | None = None         # APPROACH 감시 대역 하단(zone 좌표)
@@ -202,6 +213,10 @@ class ScenarioRecord:
             raise ScenarioRecordError(f"archetype must be an Archetype, got {self.archetype!r}")
         if not isinstance(self.state, ScenarioState):
             raise ScenarioRecordError(f"state must be a ScenarioState, got {self.state!r}")
+        if not isinstance(self.candidate_view, CandidateItem):
+            raise ScenarioRecordError(
+                f"candidate_view must be a CandidateItem, got {type(self.candidate_view).__name__}"
+            )
         if not _finite_pos(self.entry1):
             raise ScenarioRecordError(f"entry1 must be finite > 0, got {self.entry1!r}")
         if not (_finite_pos(self.stop) and self.stop < self.entry1):
@@ -231,6 +246,11 @@ class ScenarioRecord:
             if leg not in _VALID_LEGS:
                 raise ScenarioRecordError(f"fired_legs must be a subset of {_VALID_LEGS}, got {leg!r}")
 
+    def to_candidate_view(self) -> CandidateItem:
+        """임베드된 후보 스냅샷 반환(재파생 0). reloader 가 이 뷰를 order/observe tick 의 진입 평가 입력
+        으로 그대로 먹인다 — 파일경계(candidate_loader) 대체(F1)."""
+        return self.candidate_view
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "symbol": self.symbol,
@@ -238,6 +258,7 @@ class ScenarioRecord:
             "archetype": self.archetype.value,
             "entry1": self.entry1,
             "stop": self.stop,
+            "candidate_view": _candidate_view_to_dict(self.candidate_view),
             "entry2": self.entry2,
             "target": self.target,
             "zone_lo": self.zone_lo,
@@ -267,6 +288,7 @@ class ScenarioRecord:
                 archetype=Archetype(str(d["archetype"])),
                 entry1=float(d["entry1"]),
                 stop=float(d["stop"]),
+                candidate_view=parse_candidate_item(d["candidate_view"]),
                 entry2=None if d.get("entry2") is None else float(d["entry2"]),
                 target=None if d.get("target") is None else float(d["target"]),
                 zone_lo=None if d.get("zone_lo") is None else float(d["zone_lo"]),
@@ -324,6 +346,17 @@ def _finite_pos(v: Any) -> bool:
 
 def _opt_str(v: Any) -> str | None:
     return None if v is None else str(v)
+
+
+def _candidate_view_to_dict(item: CandidateItem) -> dict[str, Any]:
+    """candidate_view 직렬화 — :meth:`CandidateItem.to_dict` 재사용 + 내부 전용 ``expires_at`` 병기.
+
+    파일 포맷은 per-item expires_at 을 생략하나(루트가 SSOT), 큐는 per-tick 만료 드롭(order/observe 루프)
+    용으로 candidate_view 에 실어 나른다 — crash 재로드 시 :func:`parse_candidate_item` 가 되살린다."""
+    d = item.to_dict()
+    if item.expires_at is not None:
+        d["expires_at"] = item.expires_at
+    return d
 
 
 def _mark_ok(mark: float | None) -> bool:

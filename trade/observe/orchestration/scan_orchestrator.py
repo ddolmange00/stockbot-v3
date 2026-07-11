@@ -613,6 +613,7 @@ def run_scan(
             now_iso=now_iso,
             market=market,
             scan_mode=scan_mode,
+            file_expires_at=write_result.expires_at,
         )
 
     # §5b-C2 (F 등록부 항목 '5'): reject_tracker 캡처 — write 후 실제 written set 기준(now_iso 주입 시에만,
@@ -713,18 +714,24 @@ def _enqueue_written_scenarios(
     now_iso: str,
     market: str,
     scan_mode: str,
+    file_expires_at: str,
 ) -> None:
     """S4-6b (④-1): 파일에 기록된 후보를 시나리오 큐에 적재(주문 0·R4). fail-soft·trade-inert.
 
     ``candidate_to_scenario`` 변환 실패 후보는 이미 생략됨(honest-skip). enqueue 는 C7/C8·쿨다운·
     중복을 자체 게이트한다. now_iso 파싱 실패 = 적재 생략(결정론 시각 필수). 큐 파일 전체 corrupt =
-    fail-loud(:class:`ScenarioStoreError`) 이나 스캔 export 를 abort 하지 않고 로그 후 중단."""
+    fail-loud(:class:`ScenarioStoreError`) 이나 스캔 export 를 abort 하지 않고 로그 후 중단.
+
+    S4-6c1: 각 후보에 파일 루트 ``file_expires_at`` 를 per-item stamp 한 뒤 변환한다 — candidate_view
+    (opaque 임베드)가 트레이더 루프의 per-tick 만료 드롭 좌표를 실어 나른다(구 loader C1 승계·게이트
+    충실도 100%)."""
     now = _parse_iso_now(now_iso)
     if now is None:
         log.warning("scenario_enqueue_bad_now_iso", extra={"now_iso": now_iso})
         return
+    stamped = [replace(it, expires_at=file_expires_at) for it in items]
     scenarios = scenarios_from_candidates(
-        items, scan_profile=scan_profile, trading_date=trading_date
+        stamped, scan_profile=scan_profile, trading_date=trading_date
     )
     enqueued = 0
     for rec in scenarios:

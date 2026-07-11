@@ -22,8 +22,23 @@ from trade.entry.scenario_queue import (
     ScenarioStoreError,
     is_legal_transition,
 )
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
 
 _NOW = datetime(2026, 6, 15, 0, 0, 0, tzinfo=UTC)
+
+
+def _view(symbol: str = "005930") -> CandidateItem:
+    """F1: 시나리오가 임베드하는 candidate_view 스냅샷(스키마-유효 — 큐 직렬화 round-trip 검증 통과)."""
+    return CandidateItem(
+        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
+        swing_context_score=60.0, candidate_types=("INTRADAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(), allowed_playbooks=(),
+        key_levels=KeyLevels(), activation_required=(), risk_flags=(), engine_votes=(),
+    )
 
 
 # ── fixtures / builders ─────────────────────────────────────────────────────────
@@ -47,6 +62,7 @@ def _pullback_record(**over) -> ScenarioRecord:
         "entry1": 100.0,
         "entry2": 95.0,
         "stop": 90.0,
+        "candidate_view": _view("005930"),
         "target": 120.0,
         "zone_lo": 99.0,
         "zone_hi": 105.0,
@@ -68,6 +84,7 @@ def _breakout_record(**over) -> ScenarioRecord:
         "archetype": Archetype.BREAKOUT,
         "entry1": 200.0,
         "stop": 180.0,
+        "candidate_view": _view("000660"),
         "target": 260.0,
         "zone_lo": 190.0,
         "zone_hi": 205.0,

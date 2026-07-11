@@ -631,14 +631,17 @@ def test_run_order_loop_restart_recovers_latest_candidates(tmp_path):
     runtime, rt = _rt(tmp_path, price=72600.0)
     boot = boot_rehydrate_or_halt(rt, holdings=())
 
-    from trade.infra.runtime.observe_loop import CandidateReloader
+    from trade.entry.scenario_queue import Archetype, ScenarioRecord
+    from trade.infra.runtime.observe_loop import ScenarioQueueReloader
     from trade.shared.utils.env_loader import Settings
 
-    cdir = tmp_path / "cands"
-    cdir.mkdir()
-    (cdir / "KR_PREMARKET_2026-05-29.json").write_text("{}")
-    settings = Settings({"CANDIDATE_INPUT_DIR": str(cdir)}, "test")
-    reloader = CandidateReloader(settings, load_fn=lambda _s: [_candidate("000660")])
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    # The reloader serves the tick the candidate_view embedded in each active scenario record (S4-6c1).
+    _rec = ScenarioRecord(
+        symbol="000660", playbook="INTRADAY_ORB", archetype=Archetype.BREAKOUT,
+        entry1=72000.0, stop=70000.0, candidate_view=_candidate("000660"),
+    )
+    reloader = ScenarioQueueReloader(settings, records_fn=lambda: [_rec])
 
     # first run loads + caches the latest set
     r1 = run_order_loop(

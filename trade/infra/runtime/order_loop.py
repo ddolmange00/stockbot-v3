@@ -131,9 +131,9 @@ from trade.infra.runtime.live_boot import (
     build_quote_stack,
 )
 from trade.infra.runtime.observe_loop import (
-    CandidateReloader,
     EntryEvalRow,
     ObserveRuntime,
+    ScenarioQueueReloader,
     build_observe_runtime,
     load_activation_params,
     load_entry_confirm_params,
@@ -6297,11 +6297,12 @@ def main(argv: list[str] | None = None) -> None:
     # P3-1/P3-2: activation 게이트 임계(kospi_trend_min_20d_return_pct 포함)를 observe와 동일 헬퍼로
     # env 로드 → 라이브 진입 게이트와 observe dry-run이 같은 임계를 공유한다(단일소스). 미설정 시 기본값.
     activation_params = load_activation_params(settings)
-    # C1a: source candidates LIVE from a reloader (cached, re-reads only on a scan-file change) so
-    # the supervised loop picks up intraday scan refreshes (4x/day) — and recovers the latest set
-    # from the cache across a restart — instead of trading the boot snapshot all session. The
-    # reloader's first current() does the boot load, so no separate boot snapshot is needed.
-    candidate_reloader = CandidateReloader(settings)
+    # C1a (S4-6c1): source candidates LIVE from the SCENARIO QUEUE reloader (cached, rehydrates only
+    # on a scenario_queue.json change) so the supervised loop picks up intraday scan re-enqueues
+    # (4x/day) — and recovers the latest active set from the queue across a restart (boot rehydrate) —
+    # instead of trading the boot snapshot all session. The reloader's first current() rehydrates the
+    # queue (WATCH/APPROACH resume), so no separate boot snapshot is needed.
+    candidate_reloader = ScenarioQueueReloader(settings)
     # P1-2: per-tick liveness heartbeat at <SHARED_STATE_DIR>/heartbeat_order.json (shared root, like
     # kill_switch.json — one external checker covers all loops). The external checker (launchd) alerts
     # if this stays "running" but goes stale = a hung/crashed loop that can't announce its own death.

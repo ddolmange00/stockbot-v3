@@ -9,7 +9,7 @@ The candidate file is a "watch contract", not a buy signal.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -645,6 +645,25 @@ def parse_candidate_file(raw: dict[str, Any]) -> CandidateFile:
         provenance=provenance,
         scan_profile=scan_profile_raw,
     )
+
+
+def parse_candidate_item(raw: dict[str, Any]) -> CandidateItem:
+    """단일 후보 dict → :class:`CandidateItem` (시나리오 큐의 opaque candidate_view 역직렬화용).
+
+    파일 경계(:func:`parse_candidate_file`)가 아니라 crash-only 시나리오 큐(``scenario_queue.json``)가
+    임베드한 candidate_view 를 되살린다. 파일 포맷은 per-item ``expires_at`` 를 생략하지만(루트가 SSOT),
+    큐는 per-tick 만료 드롭(order/observe 루프)을 위해 candidate_view 에 ``expires_at`` 를 실어 나르므로
+    여기서 함께 복원한다(내부 큐 포맷 — 파일 byte-안정성과 무관). ``_parse_candidate_item`` 재사용(이원화 0).
+    """
+    if not isinstance(raw, dict):
+        raise CandidateSchemaError("candidate item must be a JSON object")
+    item = _parse_candidate_item(raw, 0)
+    exp = raw.get("expires_at")
+    if exp is not None:
+        if not isinstance(exp, str):
+            raise CandidateSchemaError("candidate expires_at must be a string when present")
+        item = replace(item, expires_at=exp)
+    return item
 
 
 def _parse_provenance(raw: Any) -> Provenance | None:

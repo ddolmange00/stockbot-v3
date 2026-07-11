@@ -18,11 +18,9 @@ import pytest
 from trade.execute.position_ownership import OwnershipStatus
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.observe_loop import (
-    CandidateReloader,
-    CandidateScanCorruptError,
     ObservePassView,
+    ScenarioQueueReloader,
     _dry_run_entry,
-    _load_candidates,
     build_observe_runtime,
     observe_once,
     run_observe_loop,
@@ -602,18 +600,18 @@ def test_run_observe_loop_rereads_kill_switch(tmp_path):
 
 # --------------------------- P1-5 (AC-7): reload-failure health ---------------------------
 def test_candidate_reloader_last_load_failed_flag(tmp_path):
-    # A raising load → current() returns [] (fail-soft) AND flags last_load_failed; a subsequent good
-    # (even empty) load clears the flag. The dir is absent so the signature stays None → re-attempts.
-    settings = Settings({"CANDIDATE_INPUT_DIR": str(tmp_path / "cand")}, "test")
+    # A raising rehydrate → current() returns [] (fail-soft) AND flags last_load_failed; a subsequent
+    # good (even empty) reload clears the flag. Missing queue file → signature stays None → re-attempts.
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
     calls = {"n": 0}
 
-    def _flaky(_s):
+    def _flaky():
         calls["n"] += 1
         if calls["n"] == 1:
-            raise RuntimeError("scan file read error")
+            raise RuntimeError("scenario queue read error")
         return []
 
-    r = CandidateReloader(settings, load_fn=_flaky)
+    r = ScenarioQueueReloader(settings, records_fn=_flaky)
     assert r.current() == []
     assert r.last_load_failed() is True          # 1st attempt raised
     assert r.current() == []
@@ -759,20 +757,12 @@ def test_run_observe_loop_stamps_entry_heartbeat_before_first_pass(tmp_path, mon
     assert beats and beats[0] == (0, "running")   # 크래시 전 entry stamp 존재
 
 
-def test_load_candidates_raises_on_corrupt_scan_file(tmp_path):
-    # P1-5 (Codex MAJOR): a corrupt/unreadable scan file is REJECTED by load_report (not raised). With
-    # ZERO accepted + a corruption rejection, _load_candidates RAISES so the reloader can flag it —
-    # otherwise a broken scan masquerades as '정상 0건'.
-    (tmp_path / "KR_INTRADAY_2026-05-29.json").write_text("{not valid json", encoding="utf-8")
-    settings = Settings({"CANDIDATE_INPUT_DIR": str(tmp_path), "TRADER_MARKETS": "KR"}, "test")
-    with pytest.raises(CandidateScanCorruptError):
-        _load_candidates(settings)
-
-
-def test_load_candidates_empty_dir_does_not_raise(tmp_path):
-    # A legitimately-empty load (no scan files at all) is '정상 0건' — returns [] without raising.
-    settings = Settings({"CANDIDATE_INPUT_DIR": str(tmp_path), "TRADER_MARKETS": "KR"}, "test")
-    assert _load_candidates(settings) == []
+def test_reloader_empty_queue_does_not_raise(tmp_path):
+    # A missing queue file is '정상 0건' — current() returns [] without raising and never flags failure.
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    r = ScenarioQueueReloader(settings)
+    assert r.current() == []
+    assert r.last_load_failed() is False
 
 
 def test_run_observe_loop_writes_heartbeat_running_then_stopped(tmp_path):
@@ -789,12 +779,12 @@ def test_run_observe_loop_writes_heartbeat_running_then_stopped(tmp_path):
     assert beats[-1] == (2, "stopped")
 
 
-def test_candidate_reloader_flags_corrupt_scan_end_to_end(tmp_path):
-    # End-to-end Fix #5: a corrupt scan file → real _load_candidates raises → current() catches → []
-    # AND last_load_failed() True (the health signal the AC-7 feature exists for).
-    (tmp_path / "KR_INTRADAY_2026-05-29.json").write_text("{not valid json", encoding="utf-8")
-    settings = Settings({"CANDIDATE_INPUT_DIR": str(tmp_path), "TRADER_MARKETS": "KR"}, "test")
-    r = CandidateReloader(settings)  # uses the real _load_candidates
+def test_candidate_reloader_flags_corrupt_queue_end_to_end(tmp_path):
+    # End-to-end: a corrupt scenario_queue.json → active_records raises ScenarioStoreError → current()
+    # catches → [] AND last_load_failed() True (the health signal the AC-7 feature exists for).
+    (tmp_path / "scenario_queue.json").write_text("{not valid json", encoding="utf-8")
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    r = ScenarioQueueReloader(settings)  # uses the real store.active_records
     assert r.current() == []
     assert r.last_load_failed() is True
 

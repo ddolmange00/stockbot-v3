@@ -23,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.observe.classify.candidate_type_classifier import ClassifierParams
 from trade.observe.gates.cheap_scout_runner import (
     DEFAULT_SCOUT_RVOL_MIN,
@@ -68,7 +69,7 @@ from trade.observe.scan_profile import (
     policy_for,
 )
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
-from trade.shared.paths import DATA_STATE_DIR, watchlist_path
+from trade.shared.paths import DATA_STATE_DIR, scenario_queue_path, watchlist_path
 from trade.shared.utils.atomic_json import append_jsonl
 from trade.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
 from trade.shared.utils.log_partition import dated_log_filename
@@ -246,6 +247,7 @@ def run_scan_once(
     thesis_store: WatchlistStore | None = None,
     watchlist_store: WatchlistCurationStore | None = None,
     watchlist_policy: WatchlistPolicy | None = None,
+    scenario_queue: ScenarioQueueStore | None = None,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
@@ -325,6 +327,7 @@ def run_scan_once(
         thesis_store=thesis_store,
         watchlist_store=watchlist_store,
         watchlist_policy=watchlist_policy,
+        scenario_queue=scenario_queue,
         universe_params=universe_params,
         scout_rvol_min=scout_rvol_min,
         scout_score_min=scout_score_min,
@@ -937,6 +940,14 @@ def execute_live_scan(
     # 측정 스캔(execute_measurement_scan)에는 미주입 — 코호트 오염 방지(Q6).
     watchlist_store, watchlist_policy = _build_watchlist(settings)
 
+    # S4-6c1: 시나리오 큐 = 트레이더 입력 경계(파일경계 대체). durable/on-demand 두 프로덕션 경로에 주입해
+    # 스캔이 기록한 상위 후보를 시나리오 좌표로 enqueue(주문 0·R4) → order/observe 루프가 이 큐를 rehydrate
+    # 한다. 파일은 계속 export(E5). 측정 스캔은 미주입(코호트/큐 오염 방지·Q6 동형). 파일 = 두 프로세스
+    # 공유이므로 DATA_STATE_DIR 은 스캐너·트레이더 env 가 동일 절대경로로 해석돼야 한다(watchlist store 동형).
+    scenario_queue = ScenarioQueueStore(
+        scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+    )
+
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
         # flow/04 S4: trading-cohort factor snapshots (forward-IC substrate). Parallel to reject_dir,
@@ -974,6 +985,7 @@ def execute_live_scan(
             thesis_store=thesis_store,
             watchlist_store=watchlist_store,
             watchlist_policy=watchlist_policy,
+            scenario_queue=scenario_queue,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
@@ -998,6 +1010,7 @@ def execute_live_scan(
             intraday_top_n=intraday_top_n,
             watchlist_store=watchlist_store,
             watchlist_policy=watchlist_policy,
+            scenario_queue=scenario_queue,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
