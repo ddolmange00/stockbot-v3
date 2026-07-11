@@ -18,8 +18,10 @@ __all__ = [
     "DATA_ROOT",
     "DATA_STATE_DIR",
     "SCENARIO_QUEUE_FILENAME",
+    "SURFACE_SNAPSHOT_FILENAME",
     "WATCHLIST_STATE_FILENAME",
     "scenario_queue_path",
+    "surface_snapshot_path",
     "watchlist_path",
 ]
 
@@ -35,6 +37,12 @@ WATCHLIST_STATE_FILENAME = "watchlist.json"
 # in-process 큐의 백킹 스토어 — S4 시나리오 큐(trade/entry/scenario_queue.py)가 SSOT. 프로세스 경계가
 # 아니라 러너 재기동 복구용 내부 상태이므로 data/state/ 아래.
 SCENARIO_QUEUE_FILENAME = "scenario_queue.json"
+
+# S6-A(D4) 운영표면 export 스냅샷. 러너가 durable 소스(워치리스트·시나리오 큐·포지션/성과·후보)에서
+# 주기적으로 1개 JSON 을 export 하고, 운영표면(대시보드/discord/telegram)이 이 파일만 직독한다 — 코어
+# 미기동(봇 off)에도 렌더. observe 산출 계층(data/observe/)에 두어 스캔 관측물과 동거(crypto
+# crypto_dashboard_state 패턴 = 코어가 주기 스냅샷 1개 export → 웹앱은 그 파일만 read).
+SURFACE_SNAPSHOT_FILENAME = "surface_snapshot.json"
 
 
 def scenario_queue_path(state_dir: str | Path | None = None) -> Path:
@@ -55,3 +63,13 @@ def watchlist_path(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / WATCHLIST_STATE_FILENAME
+
+
+def surface_snapshot_path(observe_dir: str | Path | None = None) -> Path:
+    """운영표면 export 스냅샷 파일 경로(S6-A/D4).
+
+    ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본. 러너는 env 오버라이드된 observe dir을
+    넘기고, 테스트는 tmp_path 를 넘겨 격리한다(전역 파일 미접촉·:func:`watchlist_path` 동형).
+    """
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / SURFACE_SNAPSHOT_FILENAME

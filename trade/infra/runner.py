@@ -57,6 +57,46 @@ _SCAN_SLOTS: tuple[tuple[str, str, int, int], ...] = (
 )
 _MAX_SCAN_TRIES = 3
 
+# S6-A(D4): 표면 export 데몬 주기 기본(초). env ``SURFACE_EXPORT_SEC`` 로 조정.
+_DEFAULT_SURFACE_EXPORT_SEC = 10.0
+
+
+class _SurfaceExportScheduler:
+    """In-process surface-snapshot export daemon (S6-A / D4).
+
+    durable 소스(워치리스트·시나리오 큐·포지션/성과·후보·heartbeat)에서 ``data/observe/
+    surface_snapshot.json`` 을 주기적으로 export 한다 — 운영표면(대시보드/discord/telegram)이
+    코어 미기동(봇 off)에도 직독. shadow/live 양 모드 공통.
+
+    Fail-soft by construction: export 가 raise 해도 여기서 잡아(trade-tick 스레드로 절대 전파 안 함)
+    로그만 남기고 다음 주기에 재시도한다 — export 실패가 tick/스캔을 절대 차단하지 않는다. 반복 실패는
+    로그 폭주를 막기 위해 최초 1회만 warning, 이후는 debug.
+    """
+
+    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+        self._settings = settings
+        self._stop = stop
+        self._period = max(1.0, settings.get_float("SURFACE_EXPORT_SEC", _DEFAULT_SURFACE_EXPORT_SEC))
+        self._failed_warned = False
+
+    def _export_once(self) -> None:
+        from trade.infra.surface_export import export_surface_snapshot
+
+        try:
+            export_surface_snapshot(self._settings)
+            self._failed_warned = False
+        except Exception as exc:  # export must NEVER crash the trade tick (fail-soft)
+            if not self._failed_warned:
+                log.warning("surface_export_failed", extra={"error": repr(exc)})
+                self._failed_warned = True
+            else:
+                log.debug("surface_export_failed_again", extra={"error": repr(exc)})
+
+    def run(self) -> None:
+        while not self._stop.is_set():
+            self._export_once()
+            self._stop.wait(self._period)
+
 
 class _ScanScheduler:
     """In-process port of the restart_bot.sh scan scheduler (1-min tick, done markers).
@@ -210,6 +250,14 @@ def main(argv: list[str] | None = None) -> None:
         scheduler = _ScanScheduler(settings, stop=stop)
         scan_thread = threading.Thread(target=scheduler.run, name="scan", daemon=True)
         scan_thread.start()
+
+    # S6-A(D4): surface export daemon (shadow/live 공통) — durable 소스에서 표면 스냅샷을 주기 export.
+    # Fail-soft: export 스레드의 어떤 실패도 trade tick 을 차단하지 않는다(자체 try/except + daemon).
+    surface_exporter = _SurfaceExportScheduler(settings, stop=stop)
+    surface_thread = threading.Thread(
+        target=surface_exporter.run, name="surface-export", daemon=True
+    )
+    surface_thread.start()
 
     if args.dry_dispatch:
         log.info("runner_dry_dispatch", extra={"mode": mode})
