@@ -145,9 +145,10 @@ def test_record_from_dict_corrupt_raises():
 def test_legal_transition_table():
     S = ScenarioState
     assert is_legal_transition(S.WATCH, S.APPROACH)
+    assert is_legal_transition(S.WATCH, S.TRIGGERED)             # D1: would_trigger 권위(mark_triggered)
     assert is_legal_transition(S.APPROACH, S.TRIGGERED)
     assert is_legal_transition(S.TRIGGERED, S.ENTERED_LEG1)
-    assert is_legal_transition(S.TRIGGERED, S.APPROACH)          # re-arm
+    assert is_legal_transition(S.TRIGGERED, S.APPROACH)          # re-arm(수동/미래·advance 는 미생성)
     assert is_legal_transition(S.ENTERED_LEG1, S.ENTERED_LEG2)
     assert is_legal_transition(S.ENTERED_LEG1, S.MANAGED)
     assert is_legal_transition(S.ENTERED_LEG2, S.MANAGED)
@@ -160,7 +161,6 @@ def test_legal_transition_table():
 def test_illegal_transitions():
     S = ScenarioState
     # skip forward
-    assert not is_legal_transition(S.WATCH, S.TRIGGERED)
     assert not is_legal_transition(S.WATCH, S.ENTERED_LEG1)
     assert not is_legal_transition(S.APPROACH, S.ENTERED_LEG1)
     # in-position may NOT abort/expire (무보호 고아 차단)
@@ -238,9 +238,8 @@ def test_enqueue_duplicate_with_position_preserves(tmp_path):
     """포지션 有(fired_legs) 활성 중복 → 좌표 갱신 금지·기존 보존."""
     store = _store(tmp_path)
     enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
-    # drive to ENTERED_LEG1
-    store.advance_all(_mark(195.0), now=_NOW + timedelta(minutes=1))   # WATCH→APPROACH
-    store.advance_all(_mark(200.0), now=_NOW + timedelta(minutes=2))   # APPROACH→TRIGGERED
+    # drive to ENTERED_LEG1 — D1: trigger via would_trigger authority (mark_triggered), then fire
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
     store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
     # re-enqueue with different coords must NOT mutate the live position
     dup = store.enqueue(_breakout_record(entry1=210.0), data_quality="OK",
@@ -250,58 +249,81 @@ def test_enqueue_duplicate_with_position_preserves(tmp_path):
     assert dup.fired_legs == (LEG1,)
 
 
-# ── ② 상태기계 전진(시장 관측) ──────────────────────────────────────────────────
-def test_advance_pullback_watch_to_approach_to_triggered(tmp_path):
+# ── ② advance_all = 관측 라벨링 + TTL 만(D1/D2: 트리거 판정·auto-abort 없음) ─────────
+def test_advance_labels_approach_only(tmp_path):
     store = _store(tmp_path)
     enq = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
     # far above zone → no transition
     t0 = store.advance_all(_mark(130.0), now=_NOW + timedelta(minutes=1))
     assert t0 == []
     assert store.active_records()[0].state is ScenarioState.WATCH
-    # into approach band [99,105]
+    # into approach band [99,105] → APPROACH label (관측 전용)
     t1 = store.advance_all(_mark(103.0), now=_NOW + timedelta(minutes=2))
     assert [t.to_state for t in t1] == [ScenarioState.APPROACH]
-    # pullback touches entry1 (mark <= 100)
+    # D1: reaching entry price does NOT trigger via advance (would_trigger authority owns triggering) —
+    # advance keeps it APPROACH; only mark_triggered promotes to TRIGGERED.
     t2 = store.advance_all(_mark(99.5), now=_NOW + timedelta(minutes=3))
-    assert [t.to_state for t in t2] == [ScenarioState.TRIGGERED]
-    assert store.active_records()[0].state is ScenarioState.TRIGGERED
+    assert t2 == []
+    assert store.active_records()[0].state is ScenarioState.APPROACH
     assert enq.scenario_id
 
 
-def test_advance_breakout_direction(tmp_path):
+def test_advance_does_not_auto_abort_on_stop_breach(tmp_path):
+    # D2: invalidation ownership = invalidation veto (counterfactual measurement 보존). advance never
+    # aborts on a stop breach — the record stays WATCH (mark far from zone, below stop).
     store = _store(tmp_path)
-    store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(195.0), now=_NOW + timedelta(minutes=1))     # into band [190,205]
-    assert store.active_records()[0].state is ScenarioState.APPROACH
-    # breakout triggers when mark >= entry1 (200)
-    store.advance_all(_mark(201.0), now=_NOW + timedelta(minutes=2))
+    store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
+    t = store.advance_all(_mark(89.0), now=_NOW + timedelta(minutes=1))   # <= stop(90)
+    assert t == []
+    survivors = store.active_records()
+    assert len(survivors) == 1
+    assert survivors[0].state is ScenarioState.WATCH
+    assert store.cooldowns(now=_NOW + timedelta(minutes=1)) == {}         # no abort → no cooldown
+
+
+# ── D1: mark_triggered = would_trigger 권위 구동 트리거 ───────────────────────────
+def test_mark_triggered_from_watch_direct(tmp_path):
+    # D1: authority can promote WATCH → TRIGGERED directly (no forced APPROACH staging).
+    store = _store(tmp_path)
+    enq = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
+    rec = store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=1)).isoformat())
+    assert rec.state is ScenarioState.TRIGGERED
     assert store.active_records()[0].state is ScenarioState.TRIGGERED
 
 
-def test_advance_triggered_rearm_on_leave(tmp_path):
+def test_mark_triggered_from_approach(tmp_path):
     store = _store(tmp_path)
-    store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(103.0), now=_NOW + timedelta(minutes=1))   # APPROACH
-    store.advance_all(_mark(99.5), now=_NOW + timedelta(minutes=2))    # TRIGGERED
-    # price rebounds above entry1 (leaves entry zone, still in band) → re-arm APPROACH
-    t = store.advance_all(_mark(103.0), now=_NOW + timedelta(minutes=3))
-    assert [x.to_state for x in t] == [ScenarioState.APPROACH]
-    assert [x.reason for x in t] == ["rearm"]
+    enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
+    store.advance_all(_mark(195.0), now=_NOW + timedelta(minutes=1))   # WATCH→APPROACH (label)
+    rec = store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
+    assert rec.state is ScenarioState.TRIGGERED
 
 
-# ── ② abort / expire (진입前만) ─────────────────────────────────────────────────
-def test_advance_stop_breach_aborts_and_cooldown(tmp_path):
+def test_mark_triggered_idempotent(tmp_path):
     store = _store(tmp_path)
-    store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
-    t = store.advance_all(_mark(89.0), now=_NOW + timedelta(minutes=1))   # <= stop(90) → ABORTED
-    assert [x.to_state for x in t] == [ScenarioState.ABORTED]
-    assert [x.reason for x in t] == ["invalidated_stop"]
-    assert store.active_records() == []                                  # evicted
-    # cooldown recorded for symbol x playbook
-    cds = store.cooldowns(now=_NOW + timedelta(minutes=1))
-    assert "005930|value_pullback_buy" in cds
+    enq = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
+    first = store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=1)).isoformat())
+    again = store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=5)).isoformat())
+    assert again.state is ScenarioState.TRIGGERED
+    assert again.last_transition_at == first.last_transition_at        # idempotent no-op (no re-write)
 
 
+def test_mark_triggered_illegal_from_entered_raises(tmp_path):
+    store = _store(tmp_path)
+    enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=1)).isoformat())
+    store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=2))   # → ENTERED_LEG1
+    with pytest.raises(ScenarioStateError):
+        store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=3)).isoformat())
+
+
+def test_mark_triggered_unknown_id_raises(tmp_path):
+    store = _store(tmp_path)
+    with pytest.raises(KeyError):
+        store.mark_triggered("nope", at=_NOW.isoformat())
+
+
+# ── ② TTL expire (진입前만) ─────────────────────────────────────────────────────
 def test_advance_ttl_expires_and_cooldown(tmp_path):
     store = _store(tmp_path)
     store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
@@ -326,8 +348,7 @@ def test_advance_no_mark_only_ttl(tmp_path):
 def test_entered_position_not_evicted_by_stop_or_ttl(tmp_path):
     store = _store(tmp_path)
     enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(195.0), now=_NOW + timedelta(minutes=1))
-    store.advance_all(_mark(200.0), now=_NOW + timedelta(minutes=2))
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
     store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
     # stop breach AND way past TTL — must NOT abort/expire (position exists)
     t = store.advance_all(_mark(150.0), now=_NOW + timedelta(hours=48))
@@ -341,8 +362,7 @@ def test_entered_position_not_evicted_by_stop_or_ttl(tmp_path):
 def test_record_fire_leg1_commits_before_return(tmp_path):
     store = _store(tmp_path)
     enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(195.0), now=_NOW + timedelta(minutes=1))
-    store.advance_all(_mark(200.0), now=_NOW + timedelta(minutes=2))
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
     fired, newly = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
     assert newly is True                                  # first fire → runner submits
     assert fired.state is ScenarioState.ENTERED_LEG1
@@ -355,8 +375,7 @@ def test_record_fire_leg1_commits_before_return(tmp_path):
 def test_record_fire_idempotent_noop(tmp_path):
     store = _store(tmp_path)
     enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(195.0), now=_NOW + timedelta(minutes=1))
-    store.advance_all(_mark(200.0), now=_NOW + timedelta(minutes=2))
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
     first, first_newly = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
     again, again_newly = store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=9))
     # F2: newly_fired distinguishes the first fire (runner submits) from an idempotent re-call
@@ -384,8 +403,7 @@ def test_record_fire_r4_before_trigger_raises(tmp_path):
 def test_record_fire_leg2_requires_leg1(tmp_path):
     store = _store(tmp_path)
     enq = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(103.0), now=_NOW + timedelta(minutes=1))
-    store.advance_all(_mark(99.5), now=_NOW + timedelta(minutes=2))   # TRIGGERED
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())  # TRIGGERED
     # leg2 before leg1 → illegal
     with pytest.raises(ScenarioStateError):
         store.record_fire(enq.scenario_id, LEG2, now=_NOW + timedelta(minutes=3))
@@ -413,8 +431,7 @@ def test_record_fire_unknown_id(tmp_path):
 def test_handoff_to_manage_evicts(tmp_path):
     store = _store(tmp_path)
     enq = store.enqueue(_breakout_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(195.0), now=_NOW + timedelta(minutes=1))
-    store.advance_all(_mark(200.0), now=_NOW + timedelta(minutes=2))
+    store.mark_triggered(enq.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
     store.record_fire(enq.scenario_id, LEG1, now=_NOW + timedelta(minutes=3))
     tr = store.handoff_to_manage(enq.scenario_id, now=_NOW + timedelta(minutes=4))
     assert tr.to_state is ScenarioState.MANAGED
@@ -434,9 +451,10 @@ def test_handoff_requires_position(tmp_path):
 def test_cooldown_blocks_reenqueue(tmp_path):
     store = _store(tmp_path)
     store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(89.0), now=_NOW + timedelta(minutes=1))   # ABORTED → cooldown
-    # re-enqueue same symbol x playbook within window → blocked
-    blocked = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW + timedelta(hours=1))
+    # D2: cooldown source is TTL expiry (advance no longer auto-aborts). Expire past the 24h TTL.
+    store.advance_all(_mark(130.0), now=_NOW + timedelta(hours=25))   # EXPIRED → cooldown
+    # re-enqueue same symbol x playbook within cooldown window → blocked
+    blocked = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW + timedelta(hours=26))
     assert blocked is None
     assert store.active_records() == []
 
@@ -444,9 +462,9 @@ def test_cooldown_blocks_reenqueue(tmp_path):
 def test_cooldown_expires_allows_reenqueue(tmp_path):
     store = _store(tmp_path)
     store.enqueue(_pullback_record(), data_quality="OK", now=_NOW)
-    store.advance_all(_mark(89.0), now=_NOW + timedelta(minutes=1))   # ABORTED → 24h cooldown
-    # after the window → allowed again
-    allowed = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW + timedelta(hours=25))
+    store.advance_all(_mark(130.0), now=_NOW + timedelta(hours=25))   # EXPIRED → 24h cooldown
+    # after the cooldown window (expiry at +25h, cooldown +24h → +49h) → allowed again
+    allowed = store.enqueue(_pullback_record(), data_quality="OK", now=_NOW + timedelta(hours=50))
     assert allowed is not None
     assert len(store.active_records()) == 1
 
@@ -455,15 +473,13 @@ def test_cooldown_expires_allows_reenqueue(tmp_path):
 def test_crash_reload_partitions(tmp_path):
     path = tmp_path / "scenario_queue.json"
     store = ScenarioQueueStore(path, approach_pct=0.01, cooldown_hours=24.0)
-    # a: WATCH  b: TRIGGERED  c: ENTERED_LEG1. Each symbol always fed a NON-breaching mark so its
-    # target state persists across the reload (A pullback stop 90 / B,C breakout stop 180).
-    marks = {"A00001": 130.0, "B00002": 200.0, "C00003": 200.0}
-    mark_fn = lambda s: marks[s]  # noqa: E731
+    # a: WATCH  b: TRIGGERED  c: ENTERED_LEG1. D1: triggering is authority-driven (mark_triggered),
+    # not advance's band model. A stays WATCH (never triggered).
     a = store.enqueue(_pullback_record(symbol="A00001"), data_quality="OK", now=_NOW)
     b = store.enqueue(_breakout_record(symbol="B00002"), data_quality="OK", now=_NOW)
     c = store.enqueue(_breakout_record(symbol="C00003", playbook="mb2"), data_quality="OK", now=_NOW)
-    store.advance_all(mark_fn, now=_NOW + timedelta(minutes=1))   # B,C → APPROACH
-    store.advance_all(mark_fn, now=_NOW + timedelta(minutes=2))   # B,C → TRIGGERED
+    store.mark_triggered(b.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())   # B → TRIGGERED
+    store.mark_triggered(c.scenario_id, at=(_NOW + timedelta(minutes=2)).isoformat())
     store.record_fire(c.scenario_id, LEG1, now=_NOW + timedelta(minutes=5))   # C → ENTERED_LEG1
 
     # fresh store on same path = crash reload

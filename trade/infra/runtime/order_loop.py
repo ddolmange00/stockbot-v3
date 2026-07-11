@@ -101,6 +101,7 @@ from trade.entry.limit_reaper import (
     ReapParams,
     decide_volume_gone,
 )
+from trade.entry.scenario_queue import LEG1
 from trade.entry.tranche_plan import TranchePlan
 from trade.entry.watch.entry_confirm import (
     EntryConfirmParams,
@@ -2900,6 +2901,7 @@ def _evaluate_and_submit_entry(
     primary_override: str | None = None,
     record_side_effects: bool = True,
     open_setup_keys: frozenset[str] = frozenset(),
+    fire_gate: Callable[[str, str | None, str], bool] | None = None,
 ) -> tuple[EntryEvalRow, EntrySubmissionRow | None]:
     """Evaluate one candidate's entry on live prices and, on an ENTER verdict, submit ONE BUY.
 
@@ -2930,6 +2932,10 @@ def _evaluate_and_submit_entry(
     (primary 패스가 tick 당 1회 기록 — 이중 기록 방지). primary 패스만 True(기본).
     ``open_setup_keys`` (공존 B): 현재 보유·in-flight 인 (symbol, strategy_id) 복합키 집합 — dedup
     이 (symbol, strategy) 단위로 판정하는 축(RiskContext.strategy_id 와 함께). 빈 집합 = symbol 축 폴백.
+    ``fire_gate`` (S5-4 entry ledger): ENTER 확정 후 실제 발주 **직전**에 큐 fire 마커를 커밋
+    (fire-after-save)하고 발주 진행 여부(newly_fired)를 돌려주는 게이트. None(기본·모든 기존 테스트) =
+    게이트 없음 → 발주 결정 byte-identical. 매핑 없음(secondary/비큐) = True(기존 거동). False = 재발주
+    차단/원장 오류로 이 진입 스킵(no_submit). **결정불변**: 정상 경로에선 항상 True → 진입 결정 불변.
     """
     symbol = candidate.symbol
     # Today's volume (RVOL numerator) is reused from the snapshot the loop already pulled, so a
@@ -3096,6 +3102,15 @@ def _evaluate_and_submit_entry(
                 dynamic_placement_enabled=dynamic_placement_enabled,
             )
             if build is not None:
+                # S5-4 entry ledger (fire-after-save): commit the queue fire marker BEFORE the
+                # order. newly_fired=False → skip (re-fire block / 원장 오류). None/unmapped → True
+                # (기존 거동·결정불변). Applied here so the ladder leg1 order is gated identically to
+                # the single BUY below (both fire LEG1).
+                if fire_gate is not None and not fire_gate(symbol, _primary_route, LEG1):
+                    return eval_row, EntrySubmissionRow(
+                        symbol=symbol, submitted=False, action="no_submit",
+                        reason="scenario_refire_blocked",
+                    )
                 sub = _submit_ladder_leg1(
                     runtime, rt, candidate, build, snapshot,
                     open_symbols=open_symbols, ledger=ledger, account_equity=account_equity,
@@ -3299,6 +3314,13 @@ def _evaluate_and_submit_entry(
             action=decision.action.value, reason="no_registered_strategy",
         )
 
+    # S5-4 entry ledger (fire-after-save): commit the queue fire marker BEFORE the BUY. newly_fired=
+    # False → skip (re-fire block / 원장 오류). None/unmapped → True (기존 거동·결정불변).
+    if fire_gate is not None and not fire_gate(symbol, _primary_pb, LEG1):
+        return eval_row, EntrySubmissionRow(
+            symbol=symbol, submitted=False, action="no_submit",
+            reason="scenario_refire_blocked",
+        )
     # ENTER_NOW / ENTER_SMALL -> ONE market BUY; ENTER_LIMIT_PULLBACK -> ONE resting LIMIT BUY.
     # _submit_entry_buy derives the order type from decision.action (single submit path).
     return eval_row, _submit_entry_buy(runtime, rt, decision, ledger, alert=alert)
@@ -4400,6 +4422,7 @@ def _tick_entry(
     ladder_params: LadderParams | None = None,
     dynamic_placement_enabled: bool = True,
     ordered_symbols: set[str] | None = None,
+    fire_gate: Callable[[str, str | None, str], bool] | None = None,
 ) -> EntryPhaseResult:
     """ENTRY phase (order_tick G/H) — verbatim 추출(flow/08 분해 step1·byte-identity).
 
@@ -4586,6 +4609,7 @@ def _tick_entry(
                 primary_override=setup_pb,  # 공존 B: 이 setup(playbook)으로 평가·진입(None=primary)
                 record_side_effects=_record_se,  # primary 패스만 VI/scheduler 기록
                 open_setup_keys=frozenset(committed_setup_keys),  # (symbol, strategy) dedup 축
+                fire_gate=fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
             )
             # entry_evals 는 심볼 키(관측 축 불변) — primary(첫 setup)의 eval_row 만 기록(대시보드 하위호환).
             if _record_se:
@@ -5194,6 +5218,7 @@ def order_tick(
     ladder_params: LadderParams | None = None,
     dynamic_placement_enabled: bool = True,
     reap_params: ReapParams | None = None,  # 사다리 leg2 VOLUME_GONE reap 임계(shadow X-4 와 단일 소스)
+    entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(fire-after-save·None=미배선)
 ) -> OrderTickReport:
     """Run ONE order-capable tick (A-I). Submits entry BUYs (S5) AND protective exit SELLs (S6).
 
@@ -5282,6 +5307,20 @@ def order_tick(
     naked_findings = sync_phase.naked_findings
     blocked = sync_phase.blocked
 
+    # S5-4 큐 진입 원장 유지(발주 결정 무관 — 큐는 기록·정리 층):
+    #  · advance: 이번 틱 스냅샷 가격 재사용(신규 API 콜 0)으로 WATCH/APPROACH TTL 만료 evict + 쿨다운 ·
+    #    APPROACH 라벨링(관측 전용). 트리거 판정은 안 한다(would_trigger 권위·fire_gate 소관).
+    #  · handoff: 이번 틱 체결로 새로 성립한 포지션(built ∧ ¬grown)의 시나리오를 MANAGED 로 인계(evict).
+    # entry_ledger None(기존 호출부/단일틱 테스트) = 완전 무접촉(발주·상태 byte-identical).
+    if entry_ledger is not None:
+        def _queue_mark(sym: str) -> float | None:
+            snap = snapshots.get(sym)
+            return snap.price if snap is not None and snap.has_finite_price() else None
+        entry_ledger.advance(_queue_mark, now=effective_now)
+        for _fr in fill_rows:
+            if _fr.built and not _fr.grown:  # 새 포지션 성립 → 시나리오 관리층 인계
+                entry_ledger.handoff_managed(_fr.symbol, None, now=effective_now)
+
     # F-2(공존 크로스-페이즈 직렬화): 틱-공유 주문 심볼 집합 — 네 제출 페이즈(protect SELL·pyramid ADD·
     # ladder leg2·entry BUY)가 전부 이 집합에 **기록**하고, BUY 3지점(pyramid/ladder/entry)이 **확인**한다.
     # working_order_symbols(틱-시작 스냅샷)가 못 보는 same-tick 제출분을 메워 "심볼당 in-flight 1주문
@@ -5360,6 +5399,13 @@ def order_tick(
         _tick_kosdaq_regime.state.value
         if (_tick_kosdaq_regime is not None and _tick_kosdaq_regime.state is not None) else None
     )
+    # S5-4 entry ledger fire gate: bind THIS tick's wall clock so _evaluate_and_submit_entry commits
+    # the queue fire marker BEFORE the order (fire-after-save). None ledger → None gate → 발주 결정
+    # byte-identical(모든 기존 order_tick 테스트 불변). advance_all(TTL/labeling) already ran below.
+    _fire_gate: Callable[[str, str | None, str], bool] | None = (
+        (lambda sym, pb, leg: entry_ledger.fire_entry(sym, pb, leg, now=effective_now))
+        if entry_ledger is not None else None
+    )
     entry_phase = _tick_entry(
         runtime, rt,
         candidate_symbols=candidate_symbols, candidates=candidates,
@@ -5378,6 +5424,7 @@ def order_tick(
         ladder_params=ladder_p,
         dynamic_placement_enabled=dynamic_placement_enabled,
         ordered_symbols=ordered_symbols,  # F-2: 크로스-페이즈 직렬화(앞 페이즈 제출분 확인+자기 기록)
+        fire_gate=_fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
     )
     gate_decisions = entry_phase.gate_decisions
     entry_evals = entry_phase.entry_evals
@@ -5474,6 +5521,7 @@ def run_order_loop(
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
+    entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(order_tick 로 전달·None=미배선)
 ) -> list[OrderTickReport]:
     """Drive ``order_tick`` under the boot plan. ``max_ticks=None`` runs until stopped.
 
@@ -5507,6 +5555,13 @@ def run_order_loop(
     with the equity-sourcing slice; until then the daily-loss gate stays advisory (warned each run).
     """
     managed = dict(boot.managed)
+    # S5-4 step4 boot reconcile: ENTERED_* 큐 레코드를 boot 실보유(managed)와 대조 — 일치=handoff(evict),
+    # 불일치(fired인데 포지션 없음)=경보+수동검토(재발주 금지). 실포지션 안전(naked/무보호)은 위
+    # boot_rehydrate_or_halt 가 이미 담당 — 이건 큐 원장 정리·고아 관측(entry_ledger None=미배선 skip).
+    if entry_ledger is not None:
+        entry_ledger.reconcile_pending(
+            {p.symbol for p in managed.values()}, now=now_fn(), alert=alert,
+        )
     # Seed the ledger with the durable daily P&L restored at boot. order_tick's first pass resets
     # it iff the trading date has rolled over since it was persisted (a new day -> 0); a same-day
     # restart keeps it, so the daily-loss gate no longer forgets the day's realized losses (MAJOR-2).
@@ -5706,6 +5761,7 @@ def run_order_loop(
                 now_mono=tick_mono,
                 journal=journal,           # flow/10: 가산 TradeEvent sink(주문 경로 무변경·fail-soft)
                 persist_state=_persist_state,  # M-4 S2: ADD 마커 broker 콜 前 durable persist(단일 소스)
+                entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff·None=미배선)
             )
         )
         # R2-a AUTO-KILL ON BREACH (F1 무인 방어 공백 폐쇄): a daily-loss OR cumulative-drawdown breach
@@ -5903,6 +5959,7 @@ def run_supervised_order_loop(
     heartbeat: Callable[[int, str], None] | None = None,
     notify_transition: Callable[[str], None] | None = None,
     scheduler: ObserveScheduler | None = None,
+    entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(run_order_loop 로 전달·None=미배선)
     quote_stack: QuoteStack | None = None,
     disabled_strategies: frozenset[str] = frozenset(),
     conviction_params: ConvictionParams | None = None,
@@ -5990,6 +6047,7 @@ def run_supervised_order_loop(
                 heartbeat=heartbeat,
                 notify_transition=notify_transition,
                 scheduler=scheduler,  # P2-2: persistent across supervised restarts (monotonic clock continuous)
+                entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff)
             )
         except OrderGateError as exc:
             log.critical("order_gate_closed", extra={"reason": str(exc)})
@@ -6438,6 +6496,9 @@ def main(argv: list[str] | None = None) -> None:
         dynamic_placement_enabled=dynamic_placement_enabled,
         reap_params=reap_params,
         candidate_reloader=candidate_reloader.current,
+        # S5-4 큐 진입 원장: SAME reloader 인스턴스(candidate_reloader 와 동일 store·side-map) — order_tick
+        # 이 fire-after-save·advance·handoff 에 사용. current() 와 원장 상태 단일 소스(이원화 0).
+        entry_ledger=candidate_reloader,
         max_runtime_sec=args.max_runtime_sec,
         heartbeat=heartbeat,
         notify_transition=_notify_transition,

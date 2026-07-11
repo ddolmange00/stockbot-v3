@@ -67,7 +67,13 @@ from trade.entry.conviction import (
 )
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.limit_reaper import ReapParams
-from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioRecord
+from trade.entry.scenario_queue import (
+    LEG1,
+    ScenarioQueueStore,
+    ScenarioRecord,
+    ScenarioStateError,
+    ScenarioStoreError,
+)
 from trade.entry.watch.engine_lens import lens_labels
 from trade.entry.watch.entry_confirm import (
     EntryConfirmParams,
@@ -744,6 +750,7 @@ def observe_once(
     shadow_book: ShadowBook | None = None,
     now: datetime | None = None,
     notify_transition: Callable[[str], None] | None = None,
+    entry_ledger: ScenarioQueueReloader | None = None,
 ) -> ObserveReport:
     """Run ONE read-only observe pass. Submits no orders.
 
@@ -915,6 +922,27 @@ def observe_once(
     # observed prices). Fail-soft — a shadow error must never degrade the read-only observation (which
     # is the actual product of this loop). ZERO orders. Additive: report above is already final.
     if shadow_book is not None:
+        _now_s = now or utc_now()
+        # S5-4 entry ledger (shadow, live order_tick 과 대칭·발주 결정 무관 — 큐는 기록·정리 층):
+        #  · advance: 이번 패스 스냅샷 재사용(신규 API 콜 0)으로 WATCH/APPROACH TTL evict + 쿨다운·라벨링.
+        #  · fire_gate: 반사실 진입 前 큐 fire 마커 커밋(fire-after-save)·재발주 차단(_run_shadow_step 로 전달).
+        #  · handoff: 이번 패스 새로 성립한 반사실 포지션의 시나리오를 MANAGED 로 인계(evict).
+        # entry_ledger None(테스트/one-shot) = 완전 무접촉(반사실 진입 byte-identical).
+        _fire_gate: Callable[[str, str | None, str], bool] | None = None
+        _pre_shadow_syms: frozenset[str] = frozenset()
+        if entry_ledger is not None:
+
+            def _fire_gate(sym: str, pb: str | None, leg: str) -> bool:
+                return entry_ledger.fire_entry(sym, pb, leg, now=_now_s)
+
+            def _queue_mark(sym: str) -> float | None:
+                snap = snapshots.get(sym)
+                return snap.price if snap is not None and snap.has_finite_price() else None
+
+            entry_ledger.advance(_queue_mark, now=_now_s)
+            _pre_shadow_syms = frozenset(
+                sp.position.symbol for sp in shadow_book.positions.values()
+            )
         # R7-D1: snapshot the shadow position set BEFORE the step (the step evolves it in place) so the
         # post-step diff can surface discrete transitions (진입/청산/부분청산/상태변화) to Telegram, the
         # SAME faithful mirror the order loop does around order_tick. (qty_open, state) only — the diff is
@@ -930,11 +958,12 @@ def observe_once(
         )
         try:
             _run_shadow_step(
-                shadow_book, candidates, entry_evals, snapshots, now or utc_now(),
-                session_open=_shadow_session_open(obs, now or utc_now()),
+                shadow_book, candidates, entry_evals, snapshots, _now_s,
+                session_open=_shadow_session_open(obs, _now_s),
                 indicators=obs.indicators,  # S0D-D1: 보유 심볼 rvol 산출(선제 손절 거래량 게이트)
                 news_monitor=obs.news_monitor,  # S0D M-6: 보유 심볼 악재 공시 폴(간격 게이트·fail-soft)
                 setup_evals=setup_evals,  # ③-b: 후보당 2차 setup(공존 진입 축·shadow-only)
+                fire_gate=_fire_gate,  # S5-4 entry ledger(fire-after-save·재발주 차단·None=기존 거동)
             )
         except Exception as exc:  # 관찰 보호 우선 — shadow 예외는 패스를 죽이지 않는다
             log.warning("shadow_step_failed", extra={"error": repr(exc)})
@@ -949,6 +978,12 @@ def observe_once(
             )
             if _lines:
                 safe_fire(notify_transition, "\n".join(_lines), logger=log)
+        # S5-4 handoff: 이번 패스에 새로 성립한 반사실 포지션의 시나리오를 MANAGED 로 인계(evict). ARM(resting)
+        # 은 아직 포지션이 아니므로(positions 미등장) 미인계 — 체결로 포지션이 등장한 패스에서만 인계.
+        if entry_ledger is not None:
+            for sp in shadow_book.positions.values():
+                if sp.position.symbol not in _pre_shadow_syms:
+                    entry_ledger.handoff_managed(sp.position.symbol, None, now=_now_s)
     return report
 
 
@@ -989,6 +1024,7 @@ def _run_shadow_step(
     indicators: IndicatorFeed | None = None,
     news_monitor: NewsDisclosureMonitor | None = None,
     setup_evals: dict[str, list[tuple[str, EntryEvalRow]]] | None = None,
+    fire_gate: Callable[[str, str | None, str], bool] | None = None,
 ) -> None:
     """One counterfactual-shadow tick: manage held shadow positions, then open new would_trigger ones.
 
@@ -1146,7 +1182,7 @@ def _run_shadow_step(
             _guard(
                 sym,
                 lambda c=candidate, snap=snap, ev=ev, spb=setup_pb: _shadow_enter_or_plan(
-                    shadow_book, c, snap, ev, now, setup_playbook=spb,
+                    shadow_book, c, snap, ev, now, setup_playbook=spb, fire_gate=fire_gate,
                 ),
             )
 
@@ -1162,6 +1198,7 @@ def _shadow_enter_or_plan(
     now: datetime,
     *,
     setup_playbook: str | None = None,
+    fire_gate: Callable[[str, str | None, str], bool] | None = None,
 ) -> None:
     """D3/M-5: 사다리 우선 → 안 되면 단일 진입 폴백. 세 경로(콜사이트가 IMPL_SPEC 분기표를 강제):
       ① 눌림(_LADDER_PLAYBOOKS·zone 유효) → 2-leg 눌림 사다리(consider_plan_entry). 생성되면 단일 skip.
@@ -1173,11 +1210,20 @@ def _shadow_enter_or_plan(
 
     ``setup_playbook`` (③-b): 이 진입이 어느 setup(playbook)인가 — shadow book 이 복합키 축(strategy_id)으로
     쓴다. None(primary·구 caller)이면 shadow book 이 sleeve-aware primary 로 해석(byte-identical). 2차 setup
-    은 그 특정 playbook 을 전달(공존 등록)."""
+    은 그 특정 playbook 을 전달(공존 등록).
+
+    ``fire_gate`` (S5-4 entry ledger, live order_loop 과 대칭): 반사실 진입 **직전**에 큐 fire 마커를
+    커밋(fire-after-save)하고 진행 여부를 돌려준다. None(기본·모든 기존 테스트) = 게이트 없음 →
+    진입 결정 byte-identical. 매핑 없음(secondary/비큐)=True(기존 거동). False=재발주 차단/원장 오류로
+    이 setup 의 반사실 진입 스킵. ⚠️ 잔여: 게이트 통과 후 consider_* 가 내부 사유(dedup/사이징)로 진입을
+    거부하면 마커만 ENTERED 로 남는 저확률 엣지(primary 는 큐 dedup+reloader 배제로 대부분 차단)."""
     _route_pb = (
         setup_playbook if setup_playbook is not None
         else (select_primary_playbook(candidate.allowed_playbooks, style=candidate.style) or "")
     )
+    # S5-4 entry ledger (fire-after-save·live 대칭): 반사실 진입 前 큐 마커 커밋. None/unmapped→True(기존 거동).
+    if fire_gate is not None and not fire_gate(candidate.symbol, _route_pb, LEG1):
+        return  # 재발주 차단 / 원장 오류 → 이 setup 진입 스킵
     conviction = (
         {
             "grade": ev.conviction_grade, "score": ev.conviction_score,
@@ -1643,6 +1689,7 @@ def run_observe_loop(
     heartbeat: Callable[[int, str], None] | None = None,
     shadow_book: ShadowBook | None = None,
     notify_transition: Callable[[str], None] | None = None,
+    entry_ledger: ScenarioQueueReloader | None = None,  # S5-4 큐 진입 원장(observe_once 로 전달·None=미배선)
 ) -> list[ObserveReport]:
     """Drive ``observe_once`` repeatedly (read-only). ``max_passes=None`` runs until interrupted.
 
@@ -1752,6 +1799,7 @@ def run_observe_loop(
                 shadow_book=shadow_book,
                 now=wall_now,
                 notify_transition=notify_transition,  # R7-D1: shadow FILL/exit/전이 → [SHADOW] Telegram push
+                entry_ledger=entry_ledger,  # S5-4 큐 진입 원장(fire-after-save·advance·handoff·None=미배선)
             )
         except (KisApiError, KisAuthError, BalanceParseError) as exc:
             consecutive_pass_failures += 1
@@ -1858,6 +1906,13 @@ class ScenarioQueueReloader:
         # F6-3: per-record corrupt evictions in the most recent reload — a wholesale-eviction read
         # returns [] (looks empty), so this count is surfaced separately as a health signal.
         self._last_evicted = 0
+        # D3 (S5-4): (symbol, primary_playbook) → scenario_id side-map, rebuilt on each reload
+        # alongside the candidate_view cache (candidate_view stays opaque · 재파생 0). The entry
+        # consumer uses it to route a fired entry to its queue record (mark_triggered → record_fire).
+        # ``record.playbook`` IS the primary (scenario_intake sets playbook=select_primary_playbook),
+        # so the consumer's ``select_primary_playbook(candidate…)`` key hits the primary record; a
+        # SECONDARY setup (a different playbook) misses → unmapped → 기존 거동 유지 + debug 로그 (D3).
+        self._side_map: dict[tuple[str, str], str] = {}
 
     def _current_signature(self) -> tuple[int, int] | None:
         try:
@@ -1883,6 +1938,22 @@ class ScenarioQueueReloader:
                 self._last_load_failed = True  # P1-5: flag for the health consumer
                 return []  # pause entries this tick; signature untouched -> retried next poll
             self._cache = [r.to_candidate_view() for r in records]
+            # D3: rebuild the (symbol, primary_playbook) → scenario_id side-map in the SAME reload
+            # (no extra disk read, candidate_view untouched). Keep-first on a (symbol, playbook)
+            # collision (enqueue dedups active records per symbol x playbook, so this is defensive) +
+            # debug log so a same-key duplicate is visible, never silently dropped.
+            side_map: dict[tuple[str, str], str] = {}
+            for r in records:
+                key = (r.symbol, r.playbook)
+                if key in side_map:
+                    log.debug(
+                        "scenario_side_map_dup",
+                        extra={"symbol": r.symbol, "playbook": r.playbook,
+                               "kept": side_map[key], "dropped": r.scenario_id},
+                    )
+                    continue
+                side_map[key] = r.scenario_id
+            self._side_map = side_map
             self._signature = sig
             self._loaded = True
             self._last_load_failed = False  # P1-5: a good load clears the failure flag (re-arms)
@@ -1905,6 +1976,123 @@ class ScenarioQueueReloader:
         """F6-3: per-record corrupt evictions in the most recent reload (0 = clean). A wholesale
         eviction returns an empty candidate list, so this distinguishes it from an empty queue."""
         return self._last_evicted
+
+    def scenario_id_for(self, symbol: str, playbook: str | None) -> str | None:
+        """D3: scenario_id of the PRE-POSITION queue record for ``(symbol, primary_playbook)``, or
+        None when unmapped (secondary setup / not queue-sourced / different playbook). The entry
+        consumer routes ``mark_triggered → record_fire`` to this id; None → 기존 거동 유지(큐 무관)."""
+        if playbook is None:
+            return None
+        return self._side_map.get((symbol, playbook))
+
+    def fire_entry(
+        self, symbol: str, playbook: str | None, leg: str, *, now: datetime
+    ) -> bool:
+        """S5-4 entry-ledger gate — 큐가 진입을 *결정*하지 않고 *기록·재발주 차단*만 하는 층.
+
+        진입 확정(would_trigger·risk 통과) 후 실제 발주 **직전**에 호출한다. 매핑된 시나리오면
+        ``mark_triggered → record_fire`` 로 체결 마커를 발주 前에 디스크에 커밋(fire-after-save)하고
+        러너가 발주해도 되는지(``newly_fired``)를 돌려준다. 반환 계약:
+          - **True = 발주 진행**: 미매핑(secondary setup / 비큐 소스 — 기존 거동 유지) OR 최초 fire.
+          - **False = 발주 스킵**: 이미 fire 된 leg(재발주 차단) OR 큐 원장 오류(fail-CLOSED — 원장이
+            clean first-fire 를 확증 못하면 double-fire 방지가 결정불변보다 우선; 정상 경로엔 무영향).
+        """
+        sid = self.scenario_id_for(symbol, playbook)
+        if sid is None:
+            log.debug("scenario_entry_unmapped", extra={"symbol": symbol, "playbook": playbook})
+            return True  # 큐 무관 후보 — 기존 거동 유지(결정불변)
+        try:
+            self._store.mark_triggered(sid, at=now.isoformat())
+            _, newly = self._store.record_fire(sid, leg, now=now)
+        except (ScenarioStateError, ScenarioStoreError, KeyError, OSError) as exc:
+            log.error(
+                "scenario_fire_gate_error",
+                extra={"symbol": symbol, "scenario_id": sid, "error": str(exc)[:200]},
+            )
+            return False  # fail-closed: 원장 불확실 → 발주 금지(double-fire 방지)
+        if not newly:
+            log.warning(
+                "scenario_refire_blocked",
+                extra={"symbol": symbol, "scenario_id": sid, "leg": leg},
+            )
+        return newly
+
+    def handoff_managed(
+        self, symbol: str, playbook: str | None, *, now: datetime
+    ) -> bool:
+        """S5-4 step3: 체결로 포지션이 성립하면 그 시나리오를 관리층에 인계(MANAGED terminal evict).
+
+        pre-position 이 아닌 **ENTERED_\\*** 레코드(records_pending_reconcile)에서 (symbol, playbook) 로
+        찾아 handoff 한다 — fire 후 side_map(pre-position)엔 없으므로 별도 조회. 매핑 없음/이미 evict =
+        no-op(True 반환은 '처리 완료'). 실패(오류/불법 상태) = False + 로그(포지션 관리엔 무영향 — 큐 정리층).
+        """
+        sid = self._entered_scenario_id_for(symbol, playbook)
+        if sid is None:
+            return False  # 매핑 없음(큐 무관 진입 / 이미 handoff)
+        try:
+            self._store.handoff_to_manage(sid, now=now)
+        except (ScenarioStateError, ScenarioStoreError, KeyError, OSError) as exc:
+            log.warning(
+                "scenario_handoff_error",
+                extra={"symbol": symbol, "scenario_id": sid, "error": str(exc)[:200]},
+            )
+            return False
+        return True
+
+    def _entered_scenario_id_for(self, symbol: str, playbook: str | None) -> str | None:
+        """ENTERED_* 레코드(포지션 有) 중 (symbol, playbook) 매칭의 scenario_id. side_map(pre-position)
+        과 분리 — fire 후 레코드는 records_watching 에서 빠지므로 pending_reconcile 에서 찾는다."""
+        for r in self._store.records_pending_reconcile():
+            if r.symbol == symbol and (playbook is None or r.playbook == playbook):
+                return r.scenario_id
+        return None
+
+    def pending_reconcile_records(self) -> list[ScenarioRecord]:
+        """S5-4 step4 boot: 진입 後(ENTERED_*) 레코드 — 실포지션 대조 대기(무보호 고아 방지)."""
+        return self._store.records_pending_reconcile()
+
+    def reconcile_pending(
+        self,
+        real_symbols: frozenset[str] | set[str],
+        *,
+        now: datetime,
+        alert: Callable[[str], None] | None = None,
+    ) -> tuple[int, int]:
+        """S5-4 step4 boot: ENTERED_* 큐 레코드를 실보유 심볼과 대조.
+          · 일치(실포지션 존재) → ``handoff_to_manage`` (MANAGED terminal evict) — 정상 인계.
+          · 불일치(체결 마커는 있으나 포지션 없음) → 경보 + 수동검토(재발주 금지 — reloader 가 ENTERED 를
+            애초에 재주입하지 않으므로 double-fire 는 구조적으로 불가·이건 고아 *관측/정리* 층).
+        실포지션 안전(무보호/naked)은 order boot 의 ``boot_rehydrate_or_halt`` 가 이미 담당한다. 이 메서드는
+        **큐 원장** 정리·고아 표면화 전용. ``(handed_off, orphaned)`` 반환."""
+        handed = orphaned = 0
+        for rec in self._store.records_pending_reconcile():
+            if rec.symbol in real_symbols:
+                if self.handoff_managed(rec.symbol, rec.playbook, now=now):
+                    handed += 1
+            else:
+                orphaned += 1
+                log.error(
+                    "scenario_pending_orphan",
+                    extra={"symbol": rec.symbol, "scenario_id": rec.scenario_id,
+                           "playbook": rec.playbook},
+                )
+                if alert is not None:
+                    alert(
+                        f"큐 시나리오 {rec.scenario_id}({rec.symbol}) 체결 마커 존재하나 대응 포지션 "
+                        f"없음 — 수동 검토 필요(재발주 금지·reloader 가 재주입 안 함)."
+                    )
+        return handed, orphaned
+
+    def advance(
+        self, mark_fn: Callable[[str], float | None], *, now: datetime
+    ) -> None:
+        """S5-4 step1: 큐 레코드 관측 전진(WATCH/APPROACH TTL evict + 쿨다운·APPROACH 라벨링). **발주 0·
+        트리거 판정 0**(트리거=would_trigger 권위/fire_entry·무효화=invalidation veto 소관). corrupt/IO
+        오류 = fail-soft(로그·스킵) — 진입 경로는 ``current()`` → ``[]`` 로 이미 PAUSE(이중 크래시 방지)."""
+        try:
+            self._store.advance_all(mark_fn, now=now)
+        except (ScenarioStoreError, OSError) as exc:
+            log.warning("scenario_advance_failed", extra={"error": str(exc)[:200]})
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -2276,6 +2464,14 @@ def main(argv: list[str] | None = None) -> None:
         dynamic_placement_enabled=settings.get_bool("LADDER_DYNAMIC_PLACEMENT", True),
     )
 
+    # S5-4 step4 boot reconcile: ShadowBook._restore() 로 복원된 반사실 포지션과 ENTERED_* 큐 레코드를 대조
+    # — 일치=handoff(evict), 불일치(fired인데 포지션 없음)=경보+수동검토(재발주 금지). shadow_book 이 이미
+    # 포지션을 복원한 뒤 실행(그렇지 않으면 false-orphan). live order boot 의 reconcile 과 대칭.
+    candidate_reloader.reconcile_pending(
+        {sp.position.symbol for sp in shadow_book.positions.values()},
+        now=utc_now(), alert=alert,
+    )
+
     # R7-D1: calm shadow-transition pushes (진입/청산/부분청산/상태변화) → non-blocking Telegram with a
     # [SHADOW] prefix so the operator can tell a counterfactual event from a live-account one. Distinct
     # from the CRITICAL alert channel (never touches alerts.jsonl); disabled-gracefully with the notifier
@@ -2299,6 +2495,9 @@ def main(argv: list[str] | None = None) -> None:
         max_runtime_sec=args.max_runtime_sec,
         candidate_reloader=candidate_reloader.current,
         reloader_failed=candidate_reloader.last_load_failed,  # P1-5: sustained-failure health alert
+        # S5-4 큐 진입 원장: SAME reloader 인스턴스(current 와 동일 store·side-map 단일 소스) — observe_once
+        # 가 fire-after-save·advance·handoff 에 사용(shadow, live order_loop 과 대칭).
+        entry_ledger=candidate_reloader,
         alert=alert,                                          # P1-1/P1-5: → durable log + Telegram
         heartbeat=heartbeat,                                 # P1-2: per-pass liveness stamp
         shadow_book=shadow_book,                             # D0: counterfactual lifecycle (no orders)

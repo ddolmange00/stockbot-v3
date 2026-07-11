@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from trade.entry.scenario_intake import scenarios_from_candidates
@@ -205,10 +205,9 @@ def test_reloader_excludes_in_position_records(tmp_path):
     store.enqueue(scenarios_from_candidates([_holding_candidate("000660")])[0], now=_NOW)
     # enqueue assigns the scenario_id (the pre-enqueue record has none).
     entered = store.enqueue(scenarios_from_candidates([_holding_candidate("005930")])[0], now=_NOW)
-    # 005930 → TRIGGERED → leg1 fire → ENTERED_LEG1(in-position). 000660 은 진입 대역 밖(WATCH 유지).
-    mark = lambda sym: 72000.0 if sym == "005930" else 71000.0  # noqa: E731
-    store.advance_all(mark, now=_NOW)
-    store.advance_all(mark, now=_NOW)
+    # 005930 → TRIGGERED(권위 구동 mark_triggered) → leg1 fire → ENTERED_LEG1(in-position).
+    # 000660 은 진입 대역 밖(mark_triggered 미호출 → WATCH 유지).
+    store.mark_triggered(entered.scenario_id, at=_NOW.isoformat())
     _, newly = store.record_fire(entered.scenario_id, "leg1", now=_NOW)
     assert newly is True
 
@@ -236,3 +235,80 @@ def test_reloader_surfaces_evicted_count(tmp_path):
     assert [v.symbol for v in views] == ["000660"]
     assert reloader.last_evicted() == 1
     assert good.scenario_id
+
+
+# ── S5-4: entry-ledger reloader gate (side-map · fire_entry · handoff · reconcile · advance) ──
+def _ledger(tmp_path, *candidates):
+    """Enqueue scenario-holding candidates and return (store, reloader, {symbol: record}) over the
+    SAME queue file, with the reloader's side-map + cache built (current() called once)."""
+    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
+    # enqueue assigns scenario_id/lifecycle (the pre-enqueue record has none) — capture the RETURNED
+    # records so the side-map lookups compare against the real assigned ids.
+    enq = [store.enqueue(r, now=_NOW) for r in scenarios_from_candidates(list(candidates))]
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+    reloader = ScenarioQueueReloader(settings)
+    reloader.current()  # build side-map + candidate_view cache
+    return store, reloader, {r.symbol: r for r in enq}
+
+
+def test_side_map_maps_primary_playbook(tmp_path):
+    _store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
+    pb = recs["000660"].playbook
+    assert reloader.scenario_id_for("000660", pb) == recs["000660"].scenario_id
+    assert reloader.scenario_id_for("000660", "OTHER_PB") is None   # secondary/unmapped playbook
+    assert reloader.scenario_id_for("000660", None) is None          # no playbook
+    assert reloader.scenario_id_for("999999", pb) is None            # symbol not queued
+
+
+def test_fire_entry_unmapped_returns_true(tmp_path):
+    _store, reloader, _recs = _ledger(tmp_path, _holding_candidate("000660"))
+    # unmapped (symbol not queued) → True: 큐 무관 후보는 기존 거동(발주 진행)·큐 무접촉.
+    assert reloader.fire_entry("111111", "ANY_PB", "leg1", now=_NOW) is True
+
+
+def test_fire_entry_first_fire_commits_entered_before_return(tmp_path):
+    _store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
+    assert reloader.fire_entry("000660", recs["000660"].playbook, "leg1", now=_NOW) is True
+    # fire-after-save: ENTERED_LEG1 committed to disk BEFORE the caller's order (fresh store sees it).
+    reloaded = ScenarioQueueStore(tmp_path / "scenario_queue.json").records_pending_reconcile()
+    assert [r.symbol for r in reloaded] == ["000660"]
+    assert reloaded[0].fired_legs == ("leg1",)
+
+
+def test_fire_entry_refire_blocked_fail_closed(tmp_path):
+    _store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
+    pb = recs["000660"].playbook
+    assert reloader.fire_entry("000660", pb, "leg1", now=_NOW) is True
+    # 2nd fire via the (stale) side-map: the record is now ENTERED_LEG1, so mark_triggered is an
+    # illegal transition → fail-closed False (no double-fire — re-fire block).
+    assert reloader.fire_entry("000660", pb, "leg1", now=_NOW) is False
+
+
+def test_advance_expires_stale_record_via_reloader(tmp_path):
+    store, reloader, _recs = _ledger(tmp_path, _holding_candidate("000660"))
+    reloader.advance(lambda _s: None, now=_NOW + timedelta(hours=48))   # past 24h DAY TTL
+    assert store.records_watching() == []                              # EXPIRED evicted
+
+
+def test_handoff_managed_evicts_entered(tmp_path):
+    store, reloader, recs = _ledger(tmp_path, _holding_candidate("000660"))
+    pb = recs["000660"].playbook
+    reloader.fire_entry("000660", pb, "leg1", now=_NOW)                # → ENTERED_LEG1
+    assert reloader.handoff_managed("000660", pb, now=_NOW) is True    # → MANAGED evict
+    assert store.records_pending_reconcile() == []
+    assert reloader.handoff_managed("000660", pb, now=_NOW) is False   # already gone (no-op)
+
+
+def test_reconcile_pending_handoff_matches_and_flags_orphan(tmp_path):
+    store, reloader, recs = _ledger(
+        tmp_path, _holding_candidate("000660"), _holding_candidate("005930"),
+    )
+    reloader.fire_entry("000660", recs["000660"].playbook, "leg1", now=_NOW)
+    reloader.fire_entry("005930", recs["005930"].playbook, "leg1", now=_NOW)
+    alerts: list[str] = []
+    # only 000660 has a real position → handoff; 005930 fired-but-no-position → orphan alert.
+    handed, orphaned = reloader.reconcile_pending({"000660"}, now=_NOW, alert=alerts.append)
+    assert (handed, orphaned) == (1, 1)
+    assert len(alerts) == 1 and "005930" in alerts[0]
+    # handed-off (000660) evicted; orphan (005930) retained for manual review (재발주 금지).
+    assert {r.symbol for r in store.records_pending_reconcile()} == {"005930"}

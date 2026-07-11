@@ -117,9 +117,18 @@ _IN_POSITION: frozenset[ScenarioState] = frozenset(
 # 금지되는 진짜 조건은 "leg 가 체결됐나(fired_legs 존재)"이지 상태 라벨이 아니다(무보호 고아 = 체결 후에만
 # 발생) → TRIGGERED(미체결)도 abortable 로 두어 immortal-TRIGGERED 를 원천 차단한다. 실제 abort/expire
 # 게이트는 ``not record.fired_legs`` 로 이중 가드(_advance 참조). [S4 Grok 교차검수 대상]
+# D1(S5): WATCH→TRIGGERED 를 합법화한다 — 진입 트리거의 유일 권위는 진입 평가(would_trigger)이고 그것을
+# ``mark_triggered`` 가 큐에 커밋한다. WATCH/APPROACH 어느 pre-position 에서든 권위가 진입을 확정하면
+# TRIGGERED 로 전이(밴드 모델의 단계적 APPROACH 경유를 강제하지 않는다). APPROACH→TRIGGERED 는 유지.
+# TRIGGERED→APPROACH 는 표에 남기나(수동/미래 재무장용) advance_all 은 더 이상 자동 생성하지 않는다(D1).
 _LEGAL_TRANSITIONS: dict[ScenarioState, frozenset[ScenarioState]] = {
     ScenarioState.WATCH: frozenset(
-        {ScenarioState.APPROACH, ScenarioState.ABORTED, ScenarioState.EXPIRED}
+        {
+            ScenarioState.APPROACH,
+            ScenarioState.TRIGGERED,  # D1: would_trigger 권위 구동(mark_triggered)
+            ScenarioState.ABORTED,
+            ScenarioState.EXPIRED,
+        }
     ),
     ScenarioState.APPROACH: frozenset(
         {ScenarioState.TRIGGERED, ScenarioState.ABORTED, ScenarioState.EXPIRED}
@@ -390,14 +399,6 @@ def _env_float(name: str, default: float) -> float:
     return v if (v == v and v > 0.0) else default
 
 
-def _reaches_entry(archetype: Archetype, mark: float, entry: float) -> bool:
-    """mark 가 entry 를 *진입 방향*으로 도달했나(롱-온리). pullback = 눌림(아래로 내려와 터치),
-    breakout/reclaim = 돌파/회복(위로 올라와 도달)."""
-    if archetype is Archetype.PULLBACK:
-        return mark <= entry
-    return mark >= entry  # BREAKOUT / RECLAIM
-
-
 def _in_approach_band(rec: ScenarioRecord, mark: float, approach_pct: float) -> bool:
     """mark 가 APPROACH 감시 대역 안인가. zone 좌표가 있으면 [zone_lo, zone_hi], 없으면 entry1 상대 대역."""
     if rec.zone_lo is not None and rec.zone_hi is not None:
@@ -628,8 +629,12 @@ class ScenarioQueueStore:
         *,
         now: datetime,
     ) -> list[ScenarioTransition]:
-        """큐의 각 레코드를 현재 mark 로 1-pass 전이. **주문 0** — TRIGGERED 까지만 전진하고 발주는 러너의
-        ``record_fire`` 소관(R4). ABORTED/EXPIRED = terminal evict + 쿨다운 기록. 전이 리스트 반환(저널용).
+        """큐의 각 레코드를 현재 mark 로 1-pass 관측 전진. **주문 0 · 트리거 판정 0 · 무효화 0.**
+
+        D1/D2(S5): advance_all 은 ①TTL 만료(WATCH/APPROACH → EXPIRED terminal evict + 쿨다운) ②APPROACH
+        라벨링(WATCH → APPROACH, 관측 전용·진입 판정 아님) **만** 수행한다. 진입 트리거(→TRIGGERED)는
+        would_trigger 권위가 ``mark_triggered`` 로, 무효화(→ABORTED)는 invalidation veto 가 소유한다
+        (밴드 모델 트리거 감지·auto-abort·재무장은 제거 — counterfactual 진입 측정 보존). 전이 리스트 반환(저널용).
         """
         transitions: list[ScenarioTransition] = []
         with self._guard():
@@ -654,8 +659,8 @@ class ScenarioQueueStore:
                     from_state=rec.state, to_state=new_state, reason=reason, at=now.isoformat(),
                 ))
                 if new_state in _TERMINAL:
-                    # ABORTED/EXPIRED → 쿨다운 기록(MANAGED 는 성공이라 제외). advance 는 MANAGED 를 만들지
-                    # 않으나(관리층 인계는 handoff_to_manage) 방어적으로 조건 분기.
+                    # 쿨다운 기록: advance 는 D1/D2 후 EXPIRED 만 생성한다(ABORTED=invalidation veto·
+                    # MANAGED=handoff_to_manage 소유). ABORTED 조건은 방어적으로 유지(직접 호출 대비).
                     if new_state in (ScenarioState.ABORTED, ScenarioState.EXPIRED) and self._cooldown_hours > 0:
                         new_cooldowns[_cooldown_key(rec.symbol, rec.playbook)] = (
                             now + timedelta(hours=self._cooldown_hours)
@@ -714,6 +719,37 @@ class ScenarioQueueStore:
             # fire-after-save: fired_legs+state 를 발주 전에 디스크에 커밋.
             self._write(data.records, self._prune_cooldowns(data.cooldowns, now))
             return rec2, True
+
+    def mark_triggered(self, scenario_id: str, *, at: str) -> ScenarioRecord:
+        """would_trigger 권위(watcher/entry eval)가 진입을 확정했을 때 WATCH/APPROACH → TRIGGERED 를
+        커밋한다(D1 — 트리거 판정의 유일 권위는 진입 평가이지 advance_all 밴드 모델이 아니다).
+
+        발주는 하지 않는다 — 소비자는 이 전이 후 ``record_fire`` 로 체결 마커를 커밋(fire-after-save)한
+        뒤에만 발주한다(R4: record_fire 가 TRIGGERED 를 요구하는 것으로 "zone 도달 전 발주 금지" 유지).
+
+        반환 계약:
+          - WATCH/APPROACH → TRIGGERED 전이 커밋 후 새 레코드.
+          - 이미 TRIGGERED(재진입/크래시-재평가) → idempotent no-op(디스크 불변), 기존 레코드 그대로.
+        ENTERED_*/terminal 에서 호출 = :class:`ScenarioStateError`(불법 전이). 없는 id → :class:`KeyError`.
+        """
+        with self._guard():
+            data = self._read()
+            idx = _find_index(data.records, scenario_id)
+            if idx is None:
+                raise KeyError(f"scenario_id not found: {scenario_id}")
+            rec = data.records[idx]
+            if rec.state is ScenarioState.TRIGGERED:
+                return rec  # idempotent — 이미 발주 후보(디스크 미변경)
+            # WATCH/APPROACH → TRIGGERED 만 합법(with_state 가 _require_transition 으로 그 외 raise).
+            rec2 = rec.with_state(ScenarioState.TRIGGERED, at=at)
+            data.records[idx] = rec2
+            _now = _parse_iso(at)
+            self._write(
+                data.records,
+                self._prune_cooldowns(data.cooldowns, _now) if _now is not None
+                else data.cooldowns,
+            )
+            return rec2
 
     def handoff_to_manage(self, scenario_id: str, *, now: datetime) -> ScenarioTransition:
         """체결된 시나리오를 포지션 관리층에 인계(MANAGED terminal evict). ENTERED_LEG1/2 에서만 합법."""
@@ -794,36 +830,27 @@ def _find_index(records: list[ScenarioRecord], scenario_id: str) -> int | None:
 def _advance(
     rec: ScenarioRecord, mark: float | None, now: datetime, approach_pct: float
 ) -> tuple[ScenarioState, str | None]:
-    """(new_state, reason) 계산. 우선순위: 진입前 abort/expire(fired_legs 빈 상태만) > 상태 전진.
+    """(new_state, reason) — advance_all 관측 1-pass. **트리거 판정도 무효화도 하지 않는다**(D1/D2).
 
-    진입 後(fired_legs 존재) = abort/expire 하지 않고 시장-전진도 하지 않는다(관리층 소유 — 무보호 고아
-    차단). mark 부재 시 TTL 만 검사(전진 없음).
+    남은 책임 2개:
+      ① TTL 만료(C6) — WATCH/APPROACH 만. TRIGGERED(발주 후보)·ENTERED_*(포지션 有)는 만료 대상 아님.
+      ② APPROACH 라벨링(관측 전용) — WATCH 가 감시 대역에 들어오면 APPROACH 로 라벨(진입 판정 아님).
+
+    진입 트리거(→TRIGGERED)는 would_trigger 권위가 ``mark_triggered`` 로, 무효화(→ABORTED)는 invalidation
+    veto 가 소유한다(밴드 모델 트리거 감지·auto-abort·재무장 제거 — counterfactual 진입 측정 보존).
+    mark 부재 시 TTL 만 검사(라벨링 없음).
     """
-    pre_position = not rec.fired_legs  # 포지션 없음(체결 leg 0) → abort/expire 가능
-    if pre_position:
-        # 무효화(SL 돌파) — 롱-온리: mark 가 stop 이하로 내려오면 셋업 사망.
-        if _mark_ok(mark) and mark <= rec.stop:
-            return ScenarioState.ABORTED, "invalidated_stop"
-        # TTL 만료(C6) — 진입 못하고 시간 소진.
-        if is_expired(rec.expires_at, now=now):
-            return ScenarioState.EXPIRED, "ttl_expired"
-
+    if rec.state in (ScenarioState.WATCH, ScenarioState.APPROACH) and is_expired(
+        rec.expires_at, now=now
+    ):
+        # TTL 만료(C6) — WATCH/APPROACH 만(fired_legs 는 이 두 상태서 항상 빈 = pre-position, F6-1).
+        return ScenarioState.EXPIRED, "ttl_expired"
     if not _mark_ok(mark):
         return rec.state, None  # mark 부재 → TTL 외 전진 없음
     assert mark is not None  # _mark_ok 로 확정(타입 좁히기)
-
-    if rec.state is ScenarioState.WATCH:
-        if _in_approach_band(rec, mark, approach_pct):
-            return ScenarioState.APPROACH, None
-    elif rec.state is ScenarioState.APPROACH:
-        if _reaches_entry(rec.archetype, mark, rec.entry1):
-            return ScenarioState.TRIGGERED, None
-    elif rec.state is ScenarioState.TRIGGERED and not _reaches_entry(
-        rec.archetype, mark, rec.entry1
-    ):
-        # 발주 없이 zone 을 벗어남 → 재무장(APPROACH). 아직 미체결이라 안전(포지션 없음).
-        return ScenarioState.APPROACH, "rearm"
-    # ENTERED_* / 그 외 = 전진 없음(관리층 소관)
+    if rec.state is ScenarioState.WATCH and _in_approach_band(rec, mark, approach_pct):
+        return ScenarioState.APPROACH, None  # 관측 라벨(트리거 아님)
+    # APPROACH/TRIGGERED/ENTERED_* = advance 전진 없음(트리거=mark_triggered·관리=관리층 소관)
     return rec.state, None
 
 
