@@ -197,6 +197,24 @@ def test_intraday_trigger_tags_match_emit_constants() -> None:
     assert tmap["INTRADAY_PULLBACK_RETEST"] == (TAG_INTRADAY_PULLBACK_RETEST,)
 
 
+def test_swing_pullback_trigger_tags_include_mpl_constants() -> None:
+    """Cross-check (SL5 후속): SWING_PULLBACK_BUY 의 grant-trigger 집합이 momentum_pullback 의 NAMED
+    상수 MPL_T1/T2_DETECTED 를 byte-identical 로 담는다(급등일-되돌림 얕은 눌림 T1/T2 = 표준 grant 경로).
+    emit 코드 rename 시 여기서 fail(드리프트 가드). T3(MPL_T3_DETECTED)은 falling-knife 방어로 grant 제외 —
+    trigger 집합에 없어야 한다(CRR 게이트 경유)."""
+    from engine.shared.contracts.strategy_catalog import derive_grant_trigger_map
+    from engine.signals.specialists.momentum_pullback import (
+        MPL_T1_DETECTED,
+        MPL_T2_DETECTED,
+        MPL_T3_DETECTED,
+    )
+
+    tags = derive_grant_trigger_map()["SWING_PULLBACK_BUY"]
+    assert MPL_T1_DETECTED in tags
+    assert MPL_T2_DETECTED in tags
+    assert MPL_T3_DETECTED not in tags  # T3 = grant 제외(CRR 반전확인 게이트 경유)
+
+
 def test_ranker_composite_trigger_tag_matches_emit_constants() -> None:
     """Cross-check: EVENT_CONTINUATION's cross-vote gate reads the gap + news tags. Those tags DO
     exist as carried evidence (the composite is reconstructable-in-principle) — but the catalog keeps

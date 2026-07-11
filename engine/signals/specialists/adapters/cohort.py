@@ -29,9 +29,15 @@ from trade.shared.contracts.scanner_models import ClassifiedCandidate, Specialis
 from trade.shared.indicators.daily_indicators import wilder_atr
 
 from engine.signals.specialists.adapters._helpers import (
+    _evaluated_false,
     _not_evaluated,
 )
 from engine.signals.specialists.limit_up import compute_limit_up_distance
+from engine.signals.specialists.momentum_pullback import (
+    MPL_SURGE_DAY,
+    MPL_TIER_TAG,
+    detect_momentum_pullback,
+)
 from engine.signals.specialists.reversal_confirmation import (
     TAG_CAPITULATION_VOLUME,
     TAG_NO_REVERSAL,
@@ -99,6 +105,54 @@ def trend_template_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         family_scores={},
         votes=[result.tag],
         key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def momentum_pullback_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """급등일-되돌림 눌림(donsan 3-tier) 태그 — DAILY_STRUCTURE 측정 cohort 축(family 무접촉).
+
+    급등일(거래대금 급증 + 일봉 +15% 장대양봉) 이후 급등고점 대비 되돌림 tier(T1 8~15%·T2 15~30%·
+    T3 33~55%)를 판정해 tier 태그(MPL_T1/T2/T3 DETECTED — momentum_pullback.MPL_TAGS)를 emit한다.
+    trend_template_engine 동형 cohort 축이나 **조건부 발화**(급등일-되돌림 셋업이 있을 때만). 랭킹·family
+    무영향(family={}). 진입권한(SL5 후속): T1/T2 tier 태그(MPL_T1/T2_DETECTED)는 랭커가 catalog grant-
+    trigger 로 SWING_PULLBACK_BUY 를 재구성 부여(표준 grant 경로·prior-first) — 단 어댑터 자신은 stamp 하지
+    않는다(``allowed_playbooks=[]``·SL1b 규율 유지). T3(33~55% 통발)는 grant 제외·기존 CRR 반전확인 게이트
+    (falling-knife 방어) 경유. pullback_52w_engine(52주고 얕은 눌림)과 **직교**(같은 pullback 이름 미재사용·별도 신호).
+
+    key_levels: 급등봉 저가(mpl_surge_low = 무효화 stop 후보) + tier 지지 이평(T1=SMA5·T2=SMA20이
+    confluence support 앵커·T3은 깊어 MA 무앵커·surge_low만). 급등일이 있으면 참고 provenance
+    MPL_SURGE_DAY도 함께(tier 무관·미등록 측정 태그). history 부재/불충분/손상 → NOT_EVALUATED·
+    급등일 없거나 tier 미해당 → EVALUATED_FALSE(분석가능). measure-first(원칙 G·prior-first).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("momentum_pullback_engine", "MPL", "NO_DAILY_HISTORY")
+    result = detect_momentum_pullback(hist)
+    if result is None:
+        return _not_evaluated("momentum_pullback_engine", "MPL", "UNUSABLE_DAILY_HISTORY")
+
+    votes: list[str] = []
+    key_levels: dict[str, float] = {}
+    if result.surge_idx >= 0:
+        votes.append(MPL_SURGE_DAY)                     # 참고 provenance(급등일 존재·tier 무관)
+        if result.surge_low > 0:
+            key_levels["mpl_surge_low"] = result.surge_low   # 무효화 stop 후보(급등봉 저가)
+    if result.is_pullback:
+        votes.append(MPL_TIER_TAG[result.tier])
+        tier_ma = result.sma_fast_value if result.tier == 1 else (
+            result.sma_slow_value if result.tier == 2 else None)   # T3=None(깊음·MA 무앵커)
+        if tier_ma is not None and tier_ma > 0:
+            key_levels["support"] = tier_ma             # confluence support 앵커(눌림 지지 이평)
+    if not votes:
+        return _evaluated_false("momentum_pullback_engine", "MPL")
+    return SpecialistVote(
+        engine_name="momentum_pullback_engine",
+        family_scores={},
+        votes=votes,
+        key_levels=key_levels,
         activation_conditions=[],
         risk_flags=[],
         allowed_playbooks=[],

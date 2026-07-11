@@ -25,6 +25,7 @@ from trade.shared.utils.logging import get_logger
 from trade.strategy.labels import derive_scan_strategy
 from trade.strategy.matrix import granted_playbooks as matrix_granted_playbooks
 from trade.strategy.matrix import resolve_entry_strategy
+from trade.strategy.signal_contract import Signal, project_signal
 
 from engine.ranking.activation_policy import merge_activation_conditions
 from engine.ranking.factor_normalize import combine_profile, normalize_batch
@@ -348,6 +349,15 @@ def rank(candidates: list[ScoredCandidate], top_n: int | None = None) -> list[Ra
     if top_n is not None:
         ranked = ranked[:top_n]
     return ranked
+
+
+def to_signals(ranked: list[RankedCandidate], as_of: str) -> list[Signal]:
+    """랭킹 산출을 A2 Signal 계약(conviction[-1,1]+thesis+abstain+date-as-of)으로 투영(표준화
+    레이어·trade-inert). 재스케일만 — 새 가중치/prior 상수 0(signal_contract.project_signal·D3-5).
+
+    현 시점 호출부 없음이 정상(계약 레이어의 상류 앵커) — S5 learn·US 이식·후속 랭킹 개편이 소비.
+    look-ahead 계약상 ``as_of``(date)를 호출부가 명시해야 한다(RankedCandidate 는 date 미보유)."""
+    return [project_signal(r, as_of) for r in ranked]
 
 
 def _apply_profile_scores(ranked: list[RankedCandidate]) -> None:

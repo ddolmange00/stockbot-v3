@@ -231,6 +231,11 @@ ENGINE_REGISTRY: tuple[EngineSpec, ...] = (
                "CRR(Climax-Reversal-Reclaim) 하락추세 저점매수 — 투매소진+볼륨확장 리클레임 종가. "
                "vote-only(playbook 미부여, 랭커 cross-vote 게이트가 VALUE_PULLBACK_BUY 부여). support 레벨 제공",
                emits_playbooks=()),
+    EngineSpec("momentum_pullback_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.ENTRY_SETUP,
+               "급등일(거래대금 급증+15% 장대양봉)-되돌림 3-tier 눌림(donsan). T1(8~15%)/T2(15~30%)=얕은 "
+               "눌림 진입권한 SWING_PULLBACK_BUY 부여(표준 grant 경로·prior-first). T3(33~55% 통발)=grant "
+               "제외·CRR 반전확인 게이트 경유(falling-knife 방어) + T1/T2/T3 측정 cohort. surge_low·지지이평 레벨 제공",
+               emits_playbooks=("SWING_PULLBACK_BUY",)),
     EngineSpec("anchored_vwap_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
                "Event-anchored VWAP 동적 지지/저항 context. 근접 시 support 레벨 제공",
                emits_playbooks=()),

@@ -32,6 +32,7 @@ from engine.ranking.screeners import (
     SCREENER_MEGA_MULTIDAY,
     SCREENER_MEGA_MULTIDAY_NEAR,
     SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR,
+    SCREENER_PULLBACK_MOMENTUM_LEADER,
     SCREENER_SEPA_STAGE2,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
@@ -130,6 +131,13 @@ _SCREENER_SEED: dict[str, tuple[str, str, str]] = {
     SCREENER_MEGA_MULTIDAY_NEAR: (EntryStrategyLabel.BREAKOUT_WAIT.value, "BREAKOUT", "resistance"),
     SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR: (
         EntryStrategyLabel.BREAKOUT_WAIT.value, "BREAKOUT", "resistance"),
+    # 급등일-되돌림 눌림 대장주(donsan 3-tier, D3-7): cohort 대표 대기 = T1/T2 지지 대기(SUPPORT_WAIT·
+    # PULLBACK·support — mpl_surge_low/지지이평이 confluence support 로 클러스터). T3(33~55% 통발)의
+    # falling-knife 방어는 별도 부여가 아니라 기존 CRR 반전확인 게이트(하락추세 ∧ 볼륨확장 리클레임 →
+    # VALUE_PULLBACK_BUY = REVERSAL_CONFIRM_WAIT 행) 경유 — donsan "통발만" 보다 문헌근거 우위 채택.
+    # SCREENER 행이라 granted=()(provenance) — 부여는 밑 엔진 태그 reconstruction 뿐(확대 0).
+    SCREENER_PULLBACK_MOMENTUM_LEADER: (
+        EntryStrategyLabel.SUPPORT_WAIT.value, "PULLBACK", "support"),
 }
 
 

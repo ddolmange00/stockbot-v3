@@ -120,7 +120,11 @@ class StrategyCatalogRow:
 #                         (that tag also fires on down/neutral where NO playbook is granted,
 #                         chart_patterns.py:271-296). momentum/bb/ttm emit *_DETECTED
 #                         (breakout_volume.py:136,194,223).
-# S03s SWING_PULLBACK_BUY = oversold/volume_dryup/pullback_52w *_DETECTED (breakout_volume.py:46,286,327).
+# S03s SWING_PULLBACK_BUY = oversold/volume_dryup/pullback_52w *_DETECTED (breakout_volume.py:46,286,327)
+#                         + momentum_pullback T1/T2 (MPL_T1/T2_DETECTED, momentum_pullback.py:40-41 —
+#                         급등일-되돌림 얕은 눌림 T1 8~15%·T2 15~30%; 표준 grant 경로, prior-first). T3
+#                         (33~55% 통발)은 falling-knife 방어로 grant 제외 — CRR 반전확인 게이트(랭커
+#                         cross-vote _tag_value_pullback_buy → VALUE_PULLBACK_BUY) 경유(SL5 후속·D3-7).
 # S06 SWING_TREND_FOLLOW  = volume_money_surge VOLUME_MONEY_SURGE_DETECTED (breakout_volume.py:254).
 # S07 EVENT_GAP_FILL      = gapdown_reclaim GAPDOWN_RECLAIM_DETECTED (breakout_volume.py:80).
 # S08 EVENT_CONTINUATION  = () = UNRECONSTRUCTABLE — ranker cross-vote composite (multi-tag ∧ policy
@@ -163,6 +167,11 @@ STRATEGY_CATALOG: tuple[StrategyCatalogRow, ...] = (
                            "OVERSOLD_REVERSAL_DETECTED",
                            "VOLUME_DRYUP_PULLBACK_DETECTED",
                            "PULLBACK_52W_DETECTED",
+                           # momentum_pullback T1/T2 급등일-되돌림 눌림(SL5 후속·표준 grant 경로). T3 은
+                           # grant 제외(falling-knife 방어·CRR 게이트 경유). 드리프트 가드 = test_strategy_
+                           # catalog.test_swing_pullback_trigger_tags_include_mpl_constants(emit 상수 대조).
+                           "MPL_T1_DETECTED",
+                           "MPL_T2_DETECTED",
                        )),
     # S09 CRR(Climax-Reversal-Reclaim) 하락추세 저점매수 — VALUE_PULLBACK_BUY 는 랭커 cross-vote
     # 복합 게이트(candidate_ranker._tag_value_pullback_buy)가 부여한다: CRR 형상(crr_engine 태그)은

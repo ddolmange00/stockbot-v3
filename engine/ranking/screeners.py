@@ -24,6 +24,11 @@ from trade.levels.producers.overhead_supply import (
 from engine.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
 from engine.signals.enrich.momentum import TAG_RS_LEADER
 from engine.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR
+from engine.signals.specialists.momentum_pullback import (
+    MPL_T1_DETECTED,
+    MPL_T2_DETECTED,
+    MPL_T3_DETECTED,
+)
 from engine.signals.specialists.reversal_confirmation import TAG_REVERSAL_CONFIRMED
 from engine.signals.specialists.trend_template import TREND_TEMPLATE_NEAR, TREND_TEMPLATE_PASS
 
@@ -33,6 +38,7 @@ SCREENER_SEPA_STAGE2 = "SCREENER_SEPA_STAGE2"      # 완전 SEPA-8(Trend Templat
 SCREENER_MEGA_MULTIDAY = "SCREENER_MEGA_MULTIDAY"  # 며칠 크게 갈 강세(SEPA성숙+베이스돌파+거래량+RS+상방여유+천장비혼잡)
 SCREENER_MEGA_MULTIDAY_NEAR = "SCREENER_MEGA_MULTIDAY_NEAR"  # MEGA 상방게이트 완화(LIMIT_UP_NEAR 허용·측정 변종)
 SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR = "SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR"  # MEGA 추세게이트 완화(TEMPLATE NEAR 허용)
+SCREENER_PULLBACK_MOMENTUM_LEADER = "SCREENER_PULLBACK_MOMENTUM_LEADER"  # 급등일-되돌림 눌림 대장주(donsan 3-tier)
 
 # ── 조건 태그 ──────────────────────────────────────────────────────────────────
 # (1) import 가능 상수 없음 = producer가 f-string/리터럴로 emit → 리터럴이되 producer 소스를 핀하는
@@ -57,6 +63,9 @@ _LIMIT_UP_MID = LIMIT_UP_MID
 _LIMIT_UP_NEAR = LIMIT_UP_NEAR
 _OVERHEAD_CLEAR = OVERHEAD_SUPPLY_CLEAR
 _OVERHEAD_LIGHT = OVERHEAD_SUPPLY_LIGHT
+_MPL_T1 = MPL_T1_DETECTED
+_MPL_T2 = MPL_T2_DETECTED
+_MPL_T3 = MPL_T3_DETECTED
 
 # drift-guard 대상 — import 상수가 없어 producer 소스로 핀해야 하는 exact 리터럴(prefix는 별도 처리).
 # import 바인딩 3종은 가드 불필요(위 (2)).
@@ -158,6 +167,22 @@ def matches_mega_multiday_template_near(engine_votes: Iterable[str]) -> bool:
     )
 
 
+def matches_pullback_momentum_leader(engine_votes: Iterable[str]) -> bool:
+    """통합 engine_votes가 PULLBACK_MOMENTUM_LEADER(donsan 급등일-되돌림 눌림 대장주)를 만족하면 True.
+
+    급등일-되돌림 눌림 tier (MPL_T1/MPL_T2/MPL_T3 중 하나 — momentum_pullback 디텍터) ∧ 대장주 게이트 RS_LEADER.
+    대장주 v0 = RS_LEADER(전체 횡단면 상대강도 상위) — donsan "테마/섹터 대장주만" 을 근사. theme_cluster
+    (뉴스 키워드 provider 부재 = 데이터 게이트, research §1-6)는 제외(잔여 귀속). tier(얕은/깊은 되돌림)는
+    구별 없이 매칭 — 진입 대기 방식(T1/T2 지지 대기 vs T3 반전확인)은 스캔→진입 매트릭스가 조건부 결정.
+    measure-then-weight(원칙 G): 부착만·봇은 이것만으론 진입 안 함.
+    """
+    votes = set(engine_votes)
+    return (
+        (_MPL_T1 in votes or _MPL_T2 in votes or _MPL_T3 in votes)
+        and _RS_LEADER in votes
+    )
+
+
 # (cohort 태그, 판정함수) 레지스트리 — 새 검색식은 여기 한 줄 추가.
 _SCREENERS: tuple[tuple[str, Callable[[Iterable[str]], bool]], ...] = (
     (SCREENER_SWING_QUALITY, matches_swing_quality),
@@ -165,6 +190,7 @@ _SCREENERS: tuple[tuple[str, Callable[[Iterable[str]], bool]], ...] = (
     (SCREENER_MEGA_MULTIDAY, matches_mega_multiday),
     (SCREENER_MEGA_MULTIDAY_NEAR, matches_mega_multiday_near),
     (SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR, matches_mega_multiday_template_near),
+    (SCREENER_PULLBACK_MOMENTUM_LEADER, matches_pullback_momentum_leader),
 )
 
 # 등록(signal_unit_registry)·drift-guard용 — 부착 가능한 모든 검색식 cohort 태그.

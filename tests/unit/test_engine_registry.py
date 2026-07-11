@@ -37,7 +37,7 @@ _EXPECTED_DAILY = [
     "momentum_breakout_engine", "pocket_pivot_engine", "bb_squeeze_engine",
     "ttm_squeeze_engine", "volume_money_surge_engine", "volume_dryup_engine",
     "pullback_52w_engine", "tail_reversion_engine", "connors_rsi_engine",
-    "crr_engine",
+    "crr_engine", "momentum_pullback_engine",
     "anchored_vwap_engine", "mtf_confluence_engine",
 ]
 

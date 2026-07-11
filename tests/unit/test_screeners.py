@@ -20,6 +20,7 @@ from engine.ranking.screeners import (
     SCREENER_MEGA_MULTIDAY,
     SCREENER_MEGA_MULTIDAY_NEAR,
     SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR,
+    SCREENER_PULLBACK_MOMENTUM_LEADER,
     SCREENER_SEPA_STAGE2,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
@@ -27,12 +28,18 @@ from engine.ranking.screeners import (
     matches_mega_multiday,
     matches_mega_multiday_near,
     matches_mega_multiday_template_near,
+    matches_pullback_momentum_leader,
     matches_sepa_stage2,
     matches_swing_quality,
 )
 from engine.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
 from engine.signals.enrich.momentum import TAG_RS_LEADER
 from engine.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR
+from engine.signals.specialists.momentum_pullback import (
+    MPL_T1_DETECTED,
+    MPL_T2_DETECTED,
+    MPL_T3_DETECTED,
+)
 from engine.signals.specialists.reversal_confirmation import TAG_REVERSAL_CONFIRMED
 from engine.signals.specialists.trend_state import TrendState
 from engine.signals.specialists.trend_template import TREND_TEMPLATE_NEAR, TREND_TEMPLATE_PASS
@@ -321,3 +328,41 @@ def test_mega_variants_registered_per_stock():
         assert tag in SCREENER_TAGS
         assert tag in reg.PER_STOCK_TAGS
         assert reg.family_of(tag) == "screener"
+
+
+# --------------------------------------------------------------------------- #
+# PULLBACK_MOMENTUM_LEADER 검색식 = 급등일-되돌림 눌림 대장주((T1/T2/T3) ∧ RS_LEADER)
+# --------------------------------------------------------------------------- #
+def test_pullback_momentum_leader_each_tier_matches_with_rs():
+    # 어느 tier(T1/T2/T3)든 대장주(RS_LEADER)와 함께면 매칭.
+    for tier in (MPL_T1_DETECTED, MPL_T2_DETECTED, MPL_T3_DETECTED):
+        assert matches_pullback_momentum_leader([tier, TAG_RS_LEADER]) is True
+        assert compute_screener_cohorts([tier, TAG_RS_LEADER]) == [SCREENER_PULLBACK_MOMENTUM_LEADER]
+
+
+def test_pullback_momentum_leader_requires_rs_leader():
+    # tier 만 있고 RS_LEADER 없으면 불매칭(대장주 게이트).
+    assert matches_pullback_momentum_leader([MPL_T1_DETECTED]) is False
+    assert matches_pullback_momentum_leader([MPL_T2_DETECTED]) is False
+    assert compute_screener_cohorts([MPL_T3_DETECTED]) == []
+
+
+def test_pullback_momentum_leader_requires_a_tier():
+    # RS_LEADER 만 있고 tier 없으면 불매칭(눌림 setup 게이트).
+    assert matches_pullback_momentum_leader([TAG_RS_LEADER]) is False
+    assert matches_pullback_momentum_leader([]) is False
+
+
+def test_pullback_momentum_leader_wiring_end_to_end():
+    vote = SpecialistVote(
+        engine_name="t", family_scores={}, votes=[MPL_T2_DETECTED, TAG_RS_LEADER], key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+    [r] = rank([_scored("X", 70.0, [vote])])
+    assert SCREENER_PULLBACK_MOMENTUM_LEADER in r.engine_votes
+
+
+def test_pullback_momentum_leader_registered_per_stock():
+    assert SCREENER_PULLBACK_MOMENTUM_LEADER in SCREENER_TAGS
+    assert SCREENER_PULLBACK_MOMENTUM_LEADER in reg.PER_STOCK_TAGS
+    assert reg.family_of(SCREENER_PULLBACK_MOMENTUM_LEADER) == "screener"

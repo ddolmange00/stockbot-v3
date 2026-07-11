@@ -37,7 +37,11 @@ from trade.strategy.matrix import (
 )
 
 from engine.ranking.candidate_ranker import rank
-from engine.ranking.screeners import SCREENER_SWING_QUALITY, SCREENER_TAGS
+from engine.ranking.screeners import (
+    SCREENER_PULLBACK_MOMENTUM_LEADER,
+    SCREENER_SWING_QUALITY,
+    SCREENER_TAGS,
+)
 from engine.shared.contracts.strategy_catalog import (
     derive_engine_producer_playbooks,
     derive_grant_trigger_map,
@@ -122,21 +126,26 @@ def test_grant_ssot_matches_catalog_producers() -> None:
 # --------------------------------------------------------------------------- #
 # 시드값 (research §2 D3-2 — 돌파류=BREAKOUT_WAIT·resistance / SWING_QUALITY=SUPPORT_WAIT·support)
 # --------------------------------------------------------------------------- #
+_SCREENER_PULLBACK_ROWS = {SCREENER_SWING_QUALITY, SCREENER_PULLBACK_MOMENTUM_LEADER}
+
+
 def test_screener_breakout_rows_are_breakout_wait() -> None:
     for tag in SCREENER_TAGS:
-        if tag == SCREENER_SWING_QUALITY:
-            continue  # 눌림류
+        if tag in _SCREENER_PULLBACK_ROWS:
+            continue  # 눌림류(SUPPORT_WAIT) — 별도 검증
         row = SCAN_ENTRY_MATRIX[tag]
         assert row.entry_strategy == EntryStrategyLabel.BREAKOUT_WAIT.value
         assert row.fallback_archetype == "BREAKOUT"
         assert row.stop_source == "resistance"
 
 
-def test_screener_swing_quality_is_support_wait() -> None:
-    row = SCAN_ENTRY_MATRIX[SCREENER_SWING_QUALITY]
-    assert row.entry_strategy == EntryStrategyLabel.SUPPORT_WAIT.value
-    assert row.fallback_archetype == "PULLBACK"
-    assert row.stop_source == "support"
+def test_screener_pullback_rows_are_support_wait() -> None:
+    # SWING_QUALITY(우량 스윙 풀백) + PULLBACK_MOMENTUM_LEADER(donsan 급등일-되돌림) 둘 다 눌림류 = SUPPORT_WAIT.
+    for tag in _SCREENER_PULLBACK_ROWS:
+        row = SCAN_ENTRY_MATRIX[tag]
+        assert row.entry_strategy == EntryStrategyLabel.SUPPORT_WAIT.value
+        assert row.fallback_archetype == "PULLBACK"
+        assert row.stop_source == "support"
 
 
 def test_playbook_rows_match_derive_entry_strategy_v0() -> None:

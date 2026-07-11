@@ -17,7 +17,7 @@ def test_per_stock_tags_unique_nonempty_strings():
 _FAMILIES = {
     "momentum", "flow", "fundamental", "news", "intraday_micro",
     "chart_pattern", "breakout_volume", "reversion", "overhead_supply", "limit_up",
-    "trend_template", "screener",
+    "trend_template", "momentum_pullback", "screener",
 }
 
 
@@ -28,7 +28,7 @@ def test_family_groups_partition_per_stock_tags():
         + reg.NEWS_TAGS + reg.INTRADAY_MICRO_TAGS
         + reg.CHART_PATTERN_TAGS + reg.BREAKOUT_VOLUME_TAGS + reg.REVERSION_TAGS
         + reg.OVERHEAD_SUPPLY_TAGS + reg.LIMIT_UP_TAGS + reg.TREND_TEMPLATE_TAGS
-        + reg.SCREENER_TAGS
+        + reg.MPL_TAGS + reg.SCREENER_TAGS
     )
     assert set(grouped) == set(reg.PER_STOCK_TAGS)
     assert len(grouped) == len(reg.PER_STOCK_TAGS)             # disjoint (no tag in two families)
@@ -76,8 +76,9 @@ def test_expected_family_counts():
     assert len(reg.OVERHEAD_SUPPLY_TAGS) == 3   # 매물대 HEAVY/LIGHT/CLEAR
     assert len(reg.LIMIT_UP_TAGS) == 3          # 상한가 거리 NEAR/MID/FAR
     assert len(reg.TREND_TEMPLATE_TAGS) == 3    # Minervini Trend Template PASS/NEAR/FAIL
-    assert len(reg.SCREENER_TAGS) == 5          # SWING_QUALITY·SEPA_STAGE2·MEGA_MULTIDAY(+NEAR·+TEMPLATE_NEAR)
-    assert len(reg.PER_STOCK_TAGS) == 72
+    assert len(reg.MPL_TAGS) == 3               # 급등일-되돌림 눌림 T1/T2/T3
+    assert len(reg.SCREENER_TAGS) == 6          # +PULLBACK_MOMENTUM_LEADER(SWING_QUALITY·SEPA·MEGA x3)
+    assert len(reg.PER_STOCK_TAGS) == 76        # 72 + MPL 3 + PULLBACK_MOMENTUM_LEADER screener 1
 
 
 # ── drift guard for the detector tags (no adapter constant → verified against parsed source) ──────────

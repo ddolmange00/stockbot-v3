@@ -71,6 +71,11 @@ _PINNED_AUTHORITY_ENGINES = frozenset({
     "rounding_bottom_engine", "symmetrical_triangle_engine", "triple_bottom_engine",
     "ttm_squeeze_engine", "vcp_engine", "volume_dryup_engine", "volume_money_surge_engine",
     "intraday_signals",  # S01 Q0: ORB 5분 레인지 진입권한(ENRICH 경로·자격 게이트付)
+    # + momentum_pullback_engine: SL5 후속(2026-07-11) — 급등일-되돌림 T1/T2 얕은 눌림 진입권한
+    #   SWING_PULLBACK_BUY 부여(catalog grant_trigger_tags MPL_T1/T2_DETECTED·표준 grant 경로·prior-first).
+    #   sym_triangle 동형(엔진이 여러 태그 emit·일부만 grant): T3 은 grant 제외(CRR 게이트 경유). 엔진은
+    #   여전히 T1/T2/T3 측정 cohort 축을 겸한다(signal_unit_registry MPL_TAGS — role 무관·독립 등록).
+    "momentum_pullback_engine",
 })
 
 
