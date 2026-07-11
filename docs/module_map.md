@@ -9,6 +9,7 @@
 > - **잔류(flat)**: engine_registry(토글 SSOT)·scan_profile·activation_policy·신호수식(connors_rsi·anchored_vwap·market_breadth·sector_rs 등)·models.
 > - **거버넌스**: `aibrain/intake/`(자료 인테이크/분류, IN-*.md + INDEX.md + intake_index.py).
 > ⚠️ 신호수식 flat 그룹화(signals/)는 대표님 비전(레이어 기반 거시→섹터→테마→종목)과 충돌소지로 **보류**.
+> **🏗️ 2026-07-12 flow_V2 캠페인 반영(S0~S6)**: 최상위 트리 = `trade/`(코어: shared·observe·levels·strategy·entry·risk·execute·manage·learn·infra) + `surface/{discord,telegram}/`(무키 운영표면) + `dashboard/`. `engine/`·`v3_discord/`·`out_discord/`·`out_telegram/` **소멸**(v3_trader/는 S7 청산 대기 잔재). 아래 구경로 행들의 서사는 이력 보존 — 현 경로는 `flow_V2/01_S0_skeleton/migration_map.md` + 실트리 grep 이 권위.
 > **🔄 2026-07-02 경로 일괄 갱신(AI-OS 감사 STEP 5)**: engine/ 12계층 갈아엎기(2026-06-21~) 반영 — 죽은 경로 182건(파일 171+디렉토리 11)을 현행 경로로 기계 치환(basename 매핑·타깃 실존 검증·dead 잔여 0). 행 설명의 서사(추가 당시 맥락)는 이력으로 보존, **경로만 현행**.
 
 | 파일 | 역할 | 추가일 |
@@ -229,3 +230,10 @@
 | engine/entry/execution/broker_order_client.py | **BrokerOrderClient Protocol**(R5-s1·2026-07-06). submit/cancel/replace 계약 표면 + 안전 계약 6조(예외 2형·raise≠미접수·OSM reconcile 의무·OrderGateError 불변식·tick 어댑터-내부·무재시도·id fail-closed). 런타임 0(타입-only) — US/토스 어댑터의 계약 SSOT | 2026-07-06 |
 | engine/market_context/board_context.py + engine/discovery/providers/krx_board_context.py | **board MarketContext 입력 provider**(F7-A·2026-07-06). pykrx 지수 일봉(KOSPI 1001/KOSDAQ 2001)+시장 investor flow → build_market_context 4입력(dormant builder 가동·confidence 1/7 해소). 완료봉 필터+stale 경고·fail-soft·스캔당 4콜 | 2026-07-06 |
 | scripts/probe_kis_auction_firstbar.py | **동시호가 첫봉 probe**(S01·2026-07-06 실측 완료). J/UN 분리·당일 필터 — 결론: 동시호가=09:00 첫봉 포함·stck_cntg_hour=봉 시작(research 박제) | 2026-07-06 |
+| trade/infra/surface_requests.py | **표면→코어 요청 마커 프리미티브**(S6-B2). write_request(시각순 유니크 마커 atomic-write)+consume_requests(시각순 drain·best-effort-once·poison-drop·read_json_state fail-safe·never-raise) | 2026-07-12 |
+| trade/infra/surface_intake.py | **수동 워치리스트 요청 집행**(S6-B2). /watch_add·remove 마커→WatchlistCurationStore source="manual". CURATION_WRITE_LOCK 직렬화(스캔 스레드와 lost-update 방지)·스토어 손상=no-drain·save실패=재큐잉 | 2026-07-12 |
+| trade/infra/notify.py | **채널중립 operator-alert 코어**(S6-B2 — telegram 표면서 분리). durable JSONL+CRITICAL log 선행, 전송은 주입 callable(surface.telegram.notifier)·never-raise | 2026-07-12 |
+| trade/infra/scan_runner.py | **스캔 실행 오케스트레이터+수동 CLI**(구 v3_discord/scan_runner.py — S6-B 코어 귀속). 러너 in-process 스캔(execute_live_scan·resolve_runnable_scan_profile lazy-import)+독립 CLI(`python -m trade.infra.scan_runner`·DiscordEnvGuard). CLI env 귀속 재판정=S7 | 2026-07-12 |
+| surface/discord/ | **무키 discord 표면**(S6-B — 구 out_discord/+v3_discord/main.py). main.py(SurfaceEnvGuard=KIS_* 전 네임스페이스 거부)·bot/commands/{scan,ops}(/scan refresh·/watch_add·/watch_remove=요청 마커만)·formatters·llm·contracts/candidate_brief | 2026-07-12 |
+| surface/telegram/notifier.py | **telegram 전송 표면**(구 out_telegram/alerts.py). TelegramNotifier·BackgroundNotifier(AST-identical 이설) — 코어 notify.make_alert_sink 에 주입되는 callable | 2026-07-12 |
+| dashboard/surface_reader.py | **대시보드 재소싱 리더**(S6-B1). trade 러너의 surface export JSON(data/observe/) 직독 — offline/broken/live 3분기 honest-blank·구 scan_reader/state_reader 대체(삭제) | 2026-07-12 |
