@@ -16,8 +16,7 @@ from trade.strategy.engine_registry import (
     EngineRole,
     get_engine_spec,
 )
-
-from engine.ranking.candidate_ranker import (
+from trade.strategy.ranking.candidate_ranker import (
     _LEVEL_MAX_KEYS,
     _LEVEL_MIN_KEYS,
     _MTF_LEVEL_MAX_KEYS,
@@ -25,7 +24,7 @@ from engine.ranking.candidate_ranker import (
     _RESISTANCE_CONFLUENCE_KEYS,
     _merge_level,
 )
-from engine.signals.route.specialist_runner import run_specialist
+from trade.strategy.signals.route.specialist_runner import run_specialist
 
 _LEVEL_ENGINES = ("weekly_levels_engine", "ma_levels_engine", "fibonacci_levels_engine")
 _NAMESPACED_KEYS = frozenset({

@@ -29,8 +29,7 @@ from trade.shared.contracts.scanner_models import (
     ClassifiedCandidate,
     ScoutResult,
 )
-
-from engine.signals.route.specialist_runner import run_specialist
+from trade.strategy.signals.route.specialist_runner import run_specialist
 
 _VP_KEYS = ("vp_poc", "vp_vah", "vp_val")
 

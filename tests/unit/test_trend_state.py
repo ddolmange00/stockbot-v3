@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signals.specialists.trend_state import (
+from trade.strategy.signals.specialists.trend_state import (
     TrendState,
     TrendStateParams,
     compute_trend_state,

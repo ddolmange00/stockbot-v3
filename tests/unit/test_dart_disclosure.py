@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.signals.fundamentals.dart_disclosure import (
+from trade.strategy.signals.fundamentals.dart_disclosure import (
     DartSeverityParams,
     DisclosureRecord,
     assess_recent_disclosures,

@@ -24,8 +24,7 @@ from trade.observe.providers.krx_investor_flow import (
     fetch_investor_flow,
     parse_investor_flow_frame,
 )
-
-from engine.signals.flow_signals.supply_flow import compute_supply_flow_signal
+from trade.strategy.signals.flow_signals.supply_flow import compute_supply_flow_signal
 
 
 def _frame(rows: list[tuple[str, float, float]]) -> pd.DataFrame:

@@ -12,8 +12,7 @@ from trade.observe.providers.krx_board_context import (
     _INDEX_LOOKBACK_DAYS,
     KrxBoardContextProvider,
 )
-
-from engine.signals.flow_signals.supply_flow import InvestorFlowDay
+from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 
 _LATEST = "20260601"
 

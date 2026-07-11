@@ -11,8 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.triple_bottom import (
+from trade.strategy.signals.specialists.triple_bottom import (
     TripleBottomParams,
     detect_triple_bottom,
 )

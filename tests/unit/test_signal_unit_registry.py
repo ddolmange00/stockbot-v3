@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from engine.measurement.reject_tracker import signal_unit_registry as reg
+from trade.learn.measurement.reject_tracker import signal_unit_registry as reg
 
 
 def test_per_stock_tags_unique_nonempty_strings():
@@ -43,9 +43,9 @@ def test_family_of_known_and_unknown():
 
 def test_tags_are_the_real_sourced_constants():
     # 원칙 A: the registry holds the producing modules' actual constants, not re-typed literals.
-    from engine.signals.enrich.flow import TAG_FOREIGN_BROKER_NET_BUY
-    from engine.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
-    from engine.signals.enrich.momentum import TAG_RS_LEADER
+    from trade.strategy.signals.enrich.flow import TAG_FOREIGN_BROKER_NET_BUY
+    from trade.strategy.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
+    from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
 
     assert TAG_RS_LEADER in reg.PER_STOCK_TAGS and reg.TAG_FAMILY[TAG_RS_LEADER] == "momentum"
     assert TAG_FOREIGN_BROKER_NET_BUY in reg.PER_STOCK_TAGS
@@ -103,7 +103,7 @@ def _parse_detected_tags_by_file() -> dict[str, set[str]]:
                 return kw.value.value
         return None
 
-    adir = pathlib.Path("engine/signals/specialists/adapters")
+    adir = pathlib.Path("trade/strategy/signals/specialists/adapters")
     out: dict[str, set[str]] = {}
     for f in sorted(adir.glob("*.py")):
         if f.name.startswith("_"):

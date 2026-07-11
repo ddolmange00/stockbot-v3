@@ -11,6 +11,11 @@ import json
 from pathlib import Path
 
 from trade.learn.exit_attribution.journal_writer import TradeJournalWriter
+from trade.learn.measurement.calibration_report import (
+    CALIBRATION_REPORT_VERSION,
+    SAMPLE_MIN,
+    build_calibration_report,
+)
 from trade.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
@@ -23,12 +28,6 @@ from trade.shared.contracts.trade_journal import (
     make_event_id,
 )
 from trade.shared.quant.trade_attribution import PnlAttribution
-
-from engine.measurement.calibration_report import (
-    CALIBRATION_REPORT_VERSION,
-    SAMPLE_MIN,
-    build_calibration_report,
-)
 
 # ----------------------------------------------------------------------------- event fixtures
 

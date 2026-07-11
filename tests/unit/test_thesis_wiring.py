@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from trade.learn.thesis_store import ThesisState, WatchlistStore
 from trade.observe.orchestration.scan_orchestrator import _update_thesis_tracking, run_scan
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
@@ -23,8 +24,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.utils.atomic_json import read_json, write_json
-
-from engine.ranking.thesis_store import ThesisState, WatchlistStore
 
 TDATE = "2026-06-01"
 TDATE2 = "2026-06-02"

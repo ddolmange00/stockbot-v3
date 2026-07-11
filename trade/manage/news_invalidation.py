@@ -5,7 +5,7 @@
 `03_pro_trader_methods_ext.md` [E4] §3-①(한국시장 특화 "즉시 청산감 공시 유형")의 결정론 구현.
 
 **설계(원칙 A — 실코드 어휘 재사용, 새 분류 발명 금지)**: 악재 판정은 **기존 DART 분류
-`engine.signals.fundamentals.dart_disclosure`(classify_disclosure/DisclosureAssessment)를 그대로 재사용**한다.
+`trade.strategy.signals.fundamentals.dart_disclosure`(classify_disclosure/DisclosureAssessment)를 그대로 재사용**한다.
 새 카테고리 체계를 발명하지 않고, 이미 severity·category 로 분류된 `DisclosureAssessment` 을 입력받아
 "즉시청산 자격 카테고리"에 매칭될 때만 발화한다. 매칭 어휘 = `_SEVERITY_CATEGORIES` 에 실재하는 카테고리만.
 
@@ -25,8 +25,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
-from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from trade.shared.utils.logging import get_logger
+from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 
 log = get_logger(__name__)
 

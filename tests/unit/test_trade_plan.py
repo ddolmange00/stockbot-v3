@@ -10,10 +10,9 @@ import itertools
 
 import pytest
 from trade.shared.contracts.candidate_schema import KeyLevels
+from trade.strategy.ranking.thesis_classifier import derive_scenario
 from trade.strategy.strategy_spec import resolve_strategy
 from trade.strategy.trade_plan import TradePlan, build_trade_plan
-
-from engine.ranking.thesis_classifier import derive_scenario
 
 # 9 playbook (StrategySpec 레지스트리 전량 · _SCENARIO_GEOMETRY 키와 동일).
 _PLAYBOOKS = (

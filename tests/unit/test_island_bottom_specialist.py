@@ -10,8 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.island_bottom import (
+from trade.strategy.signals.specialists.island_bottom import (
     IslandBottomParams,
     detect_island_bottom,
 )

@@ -56,7 +56,7 @@ _SCAN_GLOBS = (".claude/agents/*.md", ".claude/commands/*.md", ".claude/rules/*.
 # 모듈경로를 참조 — 파일경로 검사만으론 못 잡는 드리프트). top-level 패키지에 앵커된 2+ 세그먼트
 # dotted 토큰만 검사한다. 꼬리 세그먼트는 함수/클래스 attr 일 수 있으므로, **어느 prefix 든**
 # .py 파일 또는 디렉토리로 해석되면 통과(미해석 = 루트부터 죽은 모듈 = 드리프트).
-_TOP_PKGS = ("engine", "v3_discord", "v3_trader", "dashboard", "out_discord", "out_telegram")
+_TOP_PKGS = ("engine", "trade", "v3_discord", "v3_trader", "dashboard", "out_discord", "out_telegram")
 _MODULE_RE = re.compile(
     r"\b(?:" + "|".join(re.escape(p) for p in _TOP_PKGS) + r")(?:\.[A-Za-z_]\w*)+"
 )

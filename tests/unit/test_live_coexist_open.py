@@ -50,8 +50,8 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.env_loader import Settings
+from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 
-from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"

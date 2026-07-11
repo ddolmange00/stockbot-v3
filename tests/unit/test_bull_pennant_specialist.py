@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signals.specialists.bull_pennant import (
+from trade.strategy.signals.specialists.bull_pennant import (
     BullPennantParams,
     detect_bull_pennant,
 )

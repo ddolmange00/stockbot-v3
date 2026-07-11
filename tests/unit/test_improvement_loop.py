@@ -9,12 +9,11 @@ import datetime as _dt
 import json
 
 import pytest
-
-from engine.measurement.reject_tracker.backtest_overfitting_runner import (
+from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
     CandidateEntry,
     StrategyConfig,
 )
-from engine.measurement.reject_tracker.improvement_loop import (
+from trade.learn.measurement.reject_tracker.improvement_loop import (
     ProbationThresholds,
     adjudicate,
     evaluate_cohort_for_config,
@@ -23,7 +22,7 @@ from engine.measurement.reject_tracker.improvement_loop import (
     split_into_cohorts,
     strict_gated_files,
 )
-from engine.measurement.reject_tracker.tag_verdict import TagReport, TagStat
+from trade.learn.measurement.reject_tracker.tag_verdict import TagReport, TagStat
 
 # ── synthetic tag_verdict report (the edge signal) ─────────────────────────────────
 
@@ -196,12 +195,14 @@ def _persistent_leader_cohort(dates: list[str], n_symbols: int = 4):
 
 def test_evaluate_cohort_requires_best_config_for_dsr():
     # A config that is NOT the cohort best can never clear (DSR is a best-of-N statistic).
-    from engine.measurement.reject_tracker.backtest_overfitting_runner import (
+    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
         run_overfitting_analysis,
     )
 
     history, entries = _persistent_leader_cohort(["20260602", "20260603", "20260604", "20260605"])
-    from engine.measurement.reject_tracker.backtest_overfitting_runner import build_signal_paths
+    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
+        build_signal_paths,
+    )
 
     paths = build_signal_paths(entries, forward_days=1, fetch_fn=_make_fetch(history), now_iso=_TEST_NOW)
     configs = [StrategyConfig("all"), StrategyConfig("tag:LEAD"), StrategyConfig("tag:LAG")]
@@ -330,7 +331,7 @@ def test_record_explains_insufficient_when_nothing_clears():
 
 def test_loop_calls_run_overfitting_analysis(monkeypatch):
     # Assert the loop drives the EXISTING run_overfitting_analysis (reuse, not a private copy).
-    import engine.measurement.reject_tracker.improvement_loop as mod
+    import trade.learn.measurement.reject_tracker.improvement_loop as mod
 
     calls = {"n": 0}
     real = mod.run_overfitting_analysis
@@ -388,7 +389,7 @@ def test_strict_gated_files_drops_loose_gate_files(tmp_path):
 def test_adjudicate_requires_min_cohorts_even_if_one_cohort_clears():
     # Build a single fake cohort report where a config "clears" but only 1 cohort exists → not promoted.
     history, entries = _persistent_leader_cohort(["20260602", "20260603"])
-    from engine.measurement.reject_tracker.backtest_overfitting_runner import (
+    from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
         build_signal_paths,
         run_overfitting_analysis,
     )
@@ -402,11 +403,10 @@ def test_adjudicate_requires_min_cohorts_even_if_one_cohort_clears():
 
 
 # ── F2 fix: held-out propose/measure split ──────────────────────────────────────────
-from trade.shared.utils.atomic_json import write_json  # noqa: E402
-
-from engine.measurement.reject_tracker.improvement_loop import (  # noqa: E402
+from trade.learn.measurement.reject_tracker.improvement_loop import (  # noqa: E402
     split_files_propose_measure,
 )
+from trade.shared.utils.atomic_json import write_json  # noqa: E402
 
 
 def _write_cand_file(tmp_path, trading_date: str, prev_day_utc: str, n: int):
@@ -441,7 +441,7 @@ def test_holdout_split_too_few_dates_falls_back_to_none(tmp_path):
 
 def test_pooled_mode_persists_f2_caveat_in_record():
     """Codex F2: a pooled-fallback record must DECLARE it is not bias-controlled (not just log it)."""
-    from engine.measurement.reject_tracker.improvement_loop import (
+    from trade.learn.measurement.reject_tracker.improvement_loop import (
         ProbationThresholds,
         build_promotion_record,
     )
@@ -459,7 +459,7 @@ def test_pooled_mode_persists_f2_caveat_in_record():
 
 
 def test_heldout_mode_record_is_bias_controlled():
-    from engine.measurement.reject_tracker.improvement_loop import (
+    from trade.learn.measurement.reject_tracker.improvement_loop import (
         ProbationThresholds,
         build_promotion_record,
     )
@@ -477,7 +477,7 @@ def test_heldout_mode_record_is_bias_controlled():
 def test_build_promotion_record_defaults_to_pooled():
     # audit-2 #5: held_out must be EARNED -- a call WITHOUT selection_mode defaults to the
     # conservative pooled (F2 caveat applies), never an unearned bias-controlled claim.
-    from engine.measurement.reject_tracker.improvement_loop import (
+    from trade.learn.measurement.reject_tracker.improvement_loop import (
         ProbationThresholds,
         build_promotion_record,
     )
@@ -492,7 +492,7 @@ def test_build_promotion_record_defaults_to_pooled():
 
 def test_build_promotion_record_rejects_unknown_selection_mode():
     # audit-2 #5: a typo'd mode must fail loud, not be silently treated as bias-controlled.
-    from engine.measurement.reject_tracker.improvement_loop import (
+    from trade.learn.measurement.reject_tracker.improvement_loop import (
         ProbationThresholds,
         build_promotion_record,
     )
@@ -509,7 +509,7 @@ def test_cohort_boundary_embargo_removes_forward_overlap():
     """deep-review 2026-06-10 MAJOR: 인접 cohort는 날짜로는 disjoint지만 forward 윈도우가 경계를
     넘어 한 이벤트가 '독립' probation 둘을 동시 통과시킬 수 있다 → embargo_dates(fd-1)로 다음
     블록 앞 날짜를 드랍."""
-    from engine.measurement.reject_tracker.improvement_loop import split_into_cohorts
+    from trade.learn.measurement.reject_tracker.improvement_loop import split_into_cohorts
 
     entries = [
         CandidateEntry("A", d, rank=1, tags=("T",))
@@ -525,7 +525,7 @@ def test_cohort_boundary_embargo_removes_forward_overlap():
 
 
 def test_cohort_embargo_negative_rejected():
-    from engine.measurement.reject_tracker.improvement_loop import split_into_cohorts
+    from trade.learn.measurement.reject_tracker.improvement_loop import split_into_cohorts
 
     with pytest.raises(ValueError):
         split_into_cohorts([], n_cohorts=2, embargo_dates=-1)

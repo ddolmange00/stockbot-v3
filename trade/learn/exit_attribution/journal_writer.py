@@ -1,7 +1,7 @@
 """TradeEvent append-only 원장 writer (flow/10 sink 인프라·order_loop 무접촉).
 
 ``order_loop`` 의 fill/manage/exit 경로가 :class:`TradeEvent` 를 ``trade_events.jsonl`` 로 흘리는 sink.
-:class:`engine.measurement.event_logs.EventLogWriter` 패턴 + ``trade.shared.utils.atomic_json.append_jsonl``
+:class:`trade.learn.measurement.event_logs.EventLogWriter` 패턴 + ``trade.shared.utils.atomic_json.append_jsonl``
 재사용(원칙 D·신규 I/O 미발명). 단일 writer = order_loop 프로세스(research §5).
 
 멱등(2층):

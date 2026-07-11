@@ -12,8 +12,8 @@ import pytest
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.utils.atomic_json import read_json, read_jsonl
 from trade.shared.utils.env_loader import Settings
+from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 
-from engine.signals.flow_signals.supply_flow import InvestorFlowDay
 from v3_discord.scan_runner import build_live_provider, run_scan_once
 
 TDATE = "2026-06-01"
@@ -345,7 +345,8 @@ def test_run_scan_once_without_expected_bar_date_legacy_stale(tmp_path: Path):
 
 from datetime import datetime, timedelta  # noqa: E402
 
-from engine.signals.event.news_velocity import NewsArticleRow  # noqa: E402
+from trade.strategy.signals.event.news_velocity import NewsArticleRow  # noqa: E402
+
 from v3_discord.scan_runner import build_news_provider  # noqa: E402
 
 
@@ -587,10 +588,11 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
 
 
 # --- DART disclosure provider (T6d) ---------------------------------------
-from engine.signals.fundamentals.dart_disclosure import (  # noqa: E402
+from trade.strategy.signals.fundamentals.dart_disclosure import (  # noqa: E402
     DisclosureRecord,
     assess_recent_disclosures,
 )
+
 from v3_discord.scan_runner import build_disclosure_provider  # noqa: E402
 
 

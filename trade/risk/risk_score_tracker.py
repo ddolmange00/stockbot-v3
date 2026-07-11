@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from engine.measurement.dynamic_threshold import DynamicThresholdTracker, ThresholdDirection
+from trade.learn.measurement.dynamic_threshold import DynamicThresholdTracker, ThresholdDirection
 
 _METRIC = "risk_score"
 _DEFAULT_PERCENTILE = 50.0   # median of recent window

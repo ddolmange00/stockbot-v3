@@ -11,8 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.inverse_head_shoulders import (
+from trade.strategy.signals.specialists.inverse_head_shoulders import (
     InverseHsParams,
     detect_inverse_head_shoulders,
 )

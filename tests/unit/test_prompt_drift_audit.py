@@ -63,7 +63,7 @@ def test_dotted_module_check_is_not_vacuous():
     # /verdict 의 실제 dotted 참조가 추출되는지 핀 — regex 가 깨져 0건이면 위 테스트가 공허 통과
     mod = _load()
     refs = {d for _, d in mod.referenced_modules(_REPO_ROOT)}
-    assert "engine.measurement.reject_tracker.verdict_runner" in refs
+    assert "trade.learn.measurement.reject_tracker.verdict_runner" in refs
 
 
 def test_dotted_module_check_catches_dead_module(tmp_path):

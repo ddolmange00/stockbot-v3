@@ -33,11 +33,11 @@ kis_quote_feed. Credentials = discord.env (account-less; DiscordEnvGuard blocks 
 """
 from __future__ import annotations
 
-from engine.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
 from trade.observe.market_data.kis_minute_records import _to_float
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
 from trade.shared.utils.logging import get_logger
+from trade.strategy.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
 
 log = get_logger(__name__)
 

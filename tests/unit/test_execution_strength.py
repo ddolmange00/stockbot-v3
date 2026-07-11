@@ -6,14 +6,13 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from trade.observe.market_data.kis_minute_records import MinuteBar
-
-from engine.signals.enrich import (
+from trade.strategy.signals.enrich import (
     TAG_EXEC_STRONG_BUY,
     TAG_EXEC_STRONG_SELL,
     enrich_intraday,
     execution_strength_vote,
 )
-from engine.signals.flow_signals.execution_strength import (
+from trade.strategy.signals.flow_signals.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,
 )

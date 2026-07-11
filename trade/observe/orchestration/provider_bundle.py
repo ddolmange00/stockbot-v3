@@ -22,7 +22,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from engine.signals.enrich import (
+from trade.observe.market_context.board_context import BoardContextProvider
+
+# DailyHistoryProvider / StockStatusProvider are Protocols defined in scan_orchestrator. Importing
+# the names here is safe (scan_orchestrator does NOT import this module — no cycle).
+from trade.observe.orchestration.scan_orchestrator import (
+    DailyHistoryProvider,
+    StockStatusProvider,
+)
+from trade.strategy.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,
@@ -37,14 +45,6 @@ from engine.signals.enrich import (
     SectorRsProvider,
     ShortInterestProvider,
     SupplyFlowProvider,
-)
-from trade.observe.market_context.board_context import BoardContextProvider
-
-# DailyHistoryProvider / StockStatusProvider are Protocols defined in scan_orchestrator. Importing
-# the names here is safe (scan_orchestrator does NOT import this module — no cycle).
-from trade.observe.orchestration.scan_orchestrator import (
-    DailyHistoryProvider,
-    StockStatusProvider,
 )
 
 

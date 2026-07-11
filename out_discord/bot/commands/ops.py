@@ -4,7 +4,7 @@ ALL read-only and display-only — they read shared/ files (thesis, dashboard.js
 counterfactual trade_events, candidate files) and render embeds. NONE of them places, controls, or
 implies an order: trade control is excluded by the process boundary (v3_discord has no account/order
 capability — the boot guard proves it). This Cog imports NOTHING from v3_trader (or dashboard); the
-shadow P&L parser lives in engine.measurement (shared base layer, consumed by both dashboard and
+shadow P&L parser lives in trade.learn.measurement (shared base layer, consumed by both dashboard and
 discord), keeping the one-way process boundary intact.
 """
 from __future__ import annotations
@@ -15,6 +15,11 @@ from pathlib import Path
 import discord
 from discord import app_commands
 from discord.ext import commands
+from trade.learn.measurement.shadow_trade_summary import (
+    load_shadow_closed_trades,
+    summarize_shadow_trades,
+)
+from trade.learn.thesis_store import ThesisStoreError, WatchlistStore
 from trade.shared.contracts.candidate_schema import parse_candidate_file
 from trade.shared.contracts.dashboard_state import DashboardState, DashboardStateError
 from trade.shared.utils.atomic_json import read_json_or_none
@@ -23,11 +28,6 @@ from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date, utc_now_iso
 from trade.strategy.engine_registry import EngineToggleConfig
 
-from engine.measurement.shadow_trade_summary import (
-    load_shadow_closed_trades,
-    summarize_shadow_trades,
-)
-from engine.ranking.thesis_store import ThesisStoreError, WatchlistStore
 from out_discord.brief_writer import build_candidate_brief
 from out_discord.formatters.brief_formatter import format_brief_embed
 from out_discord.formatters.ops_formatter import (
@@ -151,7 +151,7 @@ class OpsCommands(commands.Cog):
     def _load_pnl(self) -> dict:
         # R7-D2: Gen2 counterfactual trade_events(shadow) 를 SSOT 로더/요약으로 집계한다. 옛 Gen1
         # paper_order_log.jsonl(부재 파일 → 영구 빈값)을 대체. dashboard→discord import 경계를 넘지 않도록
-        # 파서는 engine.measurement 공유 위치(dashboard·discord 양쪽 소비)이며, 파티션은 log_dir 하위의
+        # 파서는 trade.learn.measurement 공유 위치(dashboard·discord 양쪽 소비)이며, 파티션은 log_dir 하위의
         # counterfactual(=ShadowPerfReader mode="counterfactual" 와 동일 경로). 손상 라인 honest-skip.
         trades = load_shadow_closed_trades(self._log_dir / _COUNTERFACTUAL_PARTITION)
         return format_pnl_embed(summarize_shadow_trades(trades))

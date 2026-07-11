@@ -15,8 +15,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from engine.ranking.thesis_classifier import classify_thesis
-from engine.ranking.thesis_store import ThesisRecord, WatchlistStore
+from trade.learn.thesis_store import ThesisRecord, WatchlistStore
 from trade.levels.level_map import build_structures_below
 from trade.shared.contracts.candidate_schema import (
     ACTIVATION_CONDITIONS,
@@ -38,6 +37,7 @@ from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, hostname, new_run_id
 from trade.shared.utils.time_utils import candidate_expires_at, utc_now_iso
+from trade.strategy.ranking.thesis_classifier import classify_thesis
 from trade.strategy.trade_plan import place_dynamic_ladder
 from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 

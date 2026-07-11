@@ -14,10 +14,8 @@ import json
 
 import pandas as pd
 import pytest
-from trade.shared.utils.atomic_json import append_jsonl
-
-from engine.measurement.reject_tracker.loader import load_reject_records
-from engine.measurement.reject_tracker.models import (
+from trade.learn.measurement.reject_tracker.loader import load_reject_records
+from trade.learn.measurement.reject_tracker.models import (
     GATES_IN_ORDER,
     Gate,
     GateOutcome,
@@ -27,7 +25,7 @@ from engine.measurement.reject_tracker.models import (
     Verdict,
     VerdictParams,
 )
-from engine.measurement.reject_tracker.verdict_runner import (
+from trade.learn.measurement.reject_tracker.verdict_runner import (
     BatchedKrxDailyForwardProvider,
     ForwardFetchError,
     KrxDailyForwardProvider,
@@ -38,6 +36,7 @@ from engine.measurement.reject_tracker.verdict_runner import (
     compute_universe_baseline,
     run_eod_verdicts,
 )
+from trade.shared.utils.atomic_json import append_jsonl
 
 GOOD_SHA = "7d21a53cab12"
 POLICY = "scout_score_v0"

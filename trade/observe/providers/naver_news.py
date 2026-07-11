@@ -18,7 +18,7 @@ from collections.abc import Callable, Sequence
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from engine.signals.event.news_velocity import NewsArticleRow
+from trade.strategy.signals.event.news_velocity import NewsArticleRow
 
 log = logging.getLogger(__name__)
 

@@ -22,6 +22,7 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.utils.kr_tick import is_kr_tick_aligned
 
 from ._shadow_keys import _has_pend, _has_pos, _jk, _pend, _pos
 
@@ -1015,13 +1016,14 @@ def _snap_book(symbol="005930", *, price=72000.0, bid=None, ask=None):
 
 
 def test_immediate_entry_slipped_up_flat_fallback(tmp_path):
-    # 호가 결손 → flat fallback(cost_model.slippage_bps=5). entry = 72000*(1+0.0005)=72036. qty=arrival 기준 50.
+    # 호가 결손 → flat fallback(cost_model.slippage_bps=5). 72000*(1+0.0005)=72036 → F1② KR 호가 정렬(매수 올림·
+    # tick 100) = 72100(비정렬가 72036 = 시장에 없는 가격 제거). qty=arrival 기준 50(사이징은 arrival 불변).
     book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     pos = _pos(book, "005930").position
-    assert pos.entry_price == pytest.approx(72036.0)            # 관측가↑(불리)
-    assert pos.per_share_risk == pytest.approx(2036.0)          # fill - stop(Position 계약·재계산)
-    assert pos.qty_initial == 50                                # arrival psr(2000) 기준 사이징
+    assert pos.entry_price == pytest.approx(72100.0)           # 관측가↑(불리)+호가 올림 정렬(F1②)
+    assert pos.per_share_risk == pytest.approx(2100.0)         # fill(72100) - stop(70000)(Position 계약·재계산)
+    assert pos.qty_initial == 50                               # arrival psr(2000) 기준 사이징
 
 
 def test_immediate_entry_no_slippage_when_disabled(tmp_path):
@@ -1032,25 +1034,28 @@ def test_immediate_entry_no_slippage_when_disabled(tmp_path):
 
 
 def test_immediate_entry_slipped_by_live_half_spread(tmp_path):
-    # 라이브 bid/ask 있으면 half-spread + taker(1bp). spread=200/72000*1e4=27.78bps → frac=(13.89+1)/1e4.
+    # 라이브 bid/ask 있으면 half-spread + taker(1bp). spread=200/72000*1e4=27.78bps → frac=(13.89+1)/1e4 →
+    # 72000*1.0014889=72107.2 → F1② 호가 올림 정렬(tick 100) = 72200.
     book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
     book.consider_entry(
         _cand(scenario_stop=70000.0), _snap_book(price=72000.0, bid=71900.0, ask=72100.0),
         would_trigger=True, now=_NOW,
     )
-    expect = 72000.0 * (1.0 + (200.0 / 72000.0 * 10000.0 / 2.0 + 1.0) / 10000.0)
-    assert _pos(book, "005930").position.entry_price == pytest.approx(expect)
+    raw = 72000.0 * (1.0 + (200.0 / 72000.0 * 10000.0 / 2.0 + 1.0) / 10000.0)  # 72107.2(정렬 전)
+    assert raw == pytest.approx(72107.2)
+    assert _pos(book, "005930").position.entry_price == pytest.approx(72200.0)  # ceil to KR tick(F1②)
     assert _pos(book, "005930").position.entry_price > 72000.0
 
 
 def test_exit_slipped_down(tmp_path):
-    # 청산 MARKET SELL: 관측가↓. stop_hit at 69000 → exit fill = 69000*(1-0.0005)=68965.5 (flat fallback).
+    # 청산 MARKET SELL: 관측가↓. stop_hit at 69000 → 69000*(1-0.0005)=68965.5 → F1② 호가 내림 정렬(매도 불리·
+    # tick 100) = 68900(flat fallback + 정렬).
     book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
     book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
     book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop_hit 완전청산
     fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
     exit_fill = next(e for e in fills if e["payload"]["price_krw"] < 70000.0)
-    assert exit_fill["payload"]["price_krw"] == pytest.approx(68965.5)  # 69000*(1-0.0005)
+    assert exit_fill["payload"]["price_krw"] == pytest.approx(68900.0)  # floor(68965.5) to KR tick(F1②)
 
 
 def test_pullback_fill_no_slippage_even_when_enabled(tmp_path):
@@ -1157,9 +1162,9 @@ def test_immediate_entry_sizer_and_slippage_combined(tmp_path):
         tier=classify_market_cap_tier(5.0e11),
     )
     assert pos.initial_stop == expect.stop_loss            # ATR sizer stop(arrival 기준)
-    assert pos.entry_price == pytest.approx(72036.0)       # 72000*(1+0.0005) slipped fill
-    assert pos.per_share_risk == pytest.approx(72036.0 - expect.stop_loss)  # fill - stop
-    assert pos.qty_initial == expect.qty                   # sizer qty(arrival 기준)
+    assert pos.entry_price == pytest.approx(72100.0)       # 72036 → F1② 호가 올림 정렬(tick 100)
+    assert pos.per_share_risk == pytest.approx(72100.0 - expect.stop_loss)  # fill(72100) - stop
+    assert pos.qty_initial == expect.qty                   # sizer qty(arrival 기준·불변)
 
 
 # ============================================================ 슬라이스 2.6-②: stale-protection(가격결손 포지션)
@@ -1273,4 +1278,78 @@ def test_stale_forced_exit_applies_slippage(tmp_path):
     assert not _has_pos(book, "005930")
     fills = [e for e in _events(tmp_path) if e["event_type"] == "FILL"]
     exit_fill = next(e for e in fills if e["payload"]["price_krw"] < 71000.0)
-    assert exit_fill["payload"]["price_krw"] == pytest.approx(70500.0 * (1.0 - 0.0005))  # flat 5bp 차감
+    # 70500*(1-0.0005)=70464.75 → F1② 호가 내림 정렬(매도 불리·tick 100) = 70400.
+    assert exit_fill["payload"]["price_krw"] == pytest.approx(70400.0)
+
+
+# ============================================================ S5-1+2: 체결 plant 센서 (F1 arrival·tick·LIMIT / F2 size)
+# CROSS_REVIEW F1(arrival:=fill 로 IS 잔차 구조적 0·비정렬 fill·LIMIT slip 0 무측정) + F2(fill 이 size-aware 아님 =
+# allocator 사이징 cap 과 계약 불일치) 수리를 실증. 잔차 센서를 켜 fill 품질을 측정 가능케 함(랭킹/PnL 무영향·측정축).
+
+def _entry_snapshot_payload(tmp_path) -> dict:
+    return next(e for e in _events(tmp_path) if e["event_type"] == "ENTRY_SNAPSHOT")["payload"]
+
+
+def test_entry_arrival_separated_from_fill_market(tmp_path):
+    # F1①: entry_arrival(결정시점 관측가) ≠ entry_avg_fill(slipped+tick 정렬). arrival:=fill 구조적 잔차 0 해소.
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    p = _entry_snapshot_payload(tmp_path)
+    assert p["entry_arrival_price_krw"] == 72000.0           # 결정시점 관측가(arrival)
+    assert p["entry_avg_fill_price_krw"] == 72100.0          # slipped(72036)+tick 올림(F1②)
+    assert p["entry_avg_fill_price_krw"] != p["entry_arrival_price_krw"]  # 잔차 !=0(센서 켜짐)
+    assert p["feature_snapshot"]["entry_fill_slippage_krw"] == pytest.approx(100.0)  # fill - arrival
+    assert p["feature_snapshot"]["limit_fill"] is False      # MARKET 진입
+    assert is_kr_tick_aligned(p["entry_avg_fill_price_krw"])  # F1②: 시장에 존재하는 유효 호가
+
+
+def test_entry_arrival_recorded_even_without_slippage(tmp_path):
+    # F1①: apply_slippage=False 여도 arrival 은 실제 관측가로 스레딩(fill 로 위장/ None-fallback 아님).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=False)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    p = _entry_snapshot_payload(tmp_path)
+    assert p["entry_arrival_price_krw"] == 72000.0
+    assert p["entry_avg_fill_price_krw"] == 72000.0          # slip 0 → 같으나 arrival 은 독립 스레딩값
+    assert p["feature_snapshot"]["entry_fill_slippage_krw"] == pytest.approx(0.0)
+
+
+def test_limit_fill_flag_and_favorable_arrival(tmp_path):
+    # F1①③: LIMIT(PULLBACK) 체결 = anchor(72000)·slip 0. arrival = ARM 관측가(73000) → 잔차 -1000(유리 = adverse
+    # selection 부호). limit_fill=True 로 slip 0 가정을 명시(측정 축).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
+    book.consider_entry(
+        _pullback_cand(scenario_stop=70000.0), _snap(price=73000.0),
+        would_trigger=True, now=_NOW, intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0,
+    )
+    book.consider_pending("005930", _snap(price=72000.0), now=_NOW)  # 앵커 체결
+    p = _entry_snapshot_payload(tmp_path)
+    assert p["entry_avg_fill_price_krw"] == 72000.0          # anchor(slip 0)
+    assert p["entry_arrival_price_krw"] == 73000.0           # ARM 결정시점 관측가
+    assert p["feature_snapshot"]["limit_fill"] is True
+    assert p["feature_snapshot"]["entry_fill_slippage_krw"] == pytest.approx(-1000.0)  # 유리 체결
+
+
+def test_market_slippage_frac_size_term_present_and_absent(tmp_path):
+    # F2: adv/sigma 유효 + 호가 → Bouchaud √(Q/ADV) 가산(size↑ → frac↑, allocator cap 과 동일 primitive).
+    # adv 결손 → size 항 미가산 폴백(half-spread+taker·size-독립).
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
+    snap = _snap_book(price=72000.0, bid=71900.0, ask=72100.0)  # spread 200 → half 13.889bps + taker 1bp
+    small = book._market_slippage_frac(snap, notional=1.0e6, adv=1.0e9, sigma_daily_bps=200.0)
+    large = book._market_slippage_frac(snap, notional=1.0e8, adv=1.0e9, sigma_daily_bps=200.0)
+    assert large > small                                     # 참여율↑ → √ 임팩트↑(monotone)
+    no_adv = book._market_slippage_frac(snap, notional=1.0e8, adv=None, sigma_daily_bps=200.0)
+    assert no_adv < large                                    # ADV 부재 → sqrt 항 미가산(정직 폴백)
+    expect_fallback = (200.0 / 72000.0 * 10000.0 / 2.0 + 1.0) / 10000.0
+    assert no_adv == pytest.approx(expect_fallback)          # 폴백 = half-spread+taker(size-독립)
+    assert small == pytest.approx(expect_fallback + 0.5 * 200.0 * (1.0e6 / 1.0e9) ** 0.5 / 10000.0)
+
+
+def test_exit_arrival_separated_from_fill(tmp_path):
+    # F1① exit 측 대칭: exit_arrival(결정 관측가) ≠ exit_avg_fill(slipped+tick). stop-out 관측가 69000 → fill 68900.
+    book = ShadowBook(tmp_path, run_id=_RUN_ID, apply_slippage=True)
+    book.consider_entry(_cand(scenario_stop=70000.0), _snap(price=72000.0), would_trigger=True, now=_NOW)
+    book.consider_manage("005930", _snap(price=69000.0), now=_NOW)  # stop_hit 완전청산
+    closed = next(e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED")["payload"]
+    assert closed["exit_arrival_price_krw"] == 69000.0       # 결정 관측가(exit arrival)
+    assert closed["exit_avg_fill_price_krw"] == 68900.0      # slipped(68965.5)+tick 내림
+    assert closed["exit_arrival_price_krw"] != closed["exit_avg_fill_price_krw"]

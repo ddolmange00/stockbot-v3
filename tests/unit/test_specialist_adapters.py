@@ -18,27 +18,26 @@ import pytest
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
 from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-
-from engine.signals.route import engine_router
-from engine.signals.route.specialist_runner import run_specialist
-from engine.signals.specialists import adapters
-from engine.signals.specialists.adapters import (
+from trade.strategy.signals.route import engine_router
+from trade.strategy.signals.route.specialist_runner import run_specialist
+from trade.strategy.signals.specialists import adapters
+from trade.strategy.signals.specialists.adapters import (
     breakout_volume as _bv_engines,
 )
-from engine.signals.specialists.adapters import (
+from trade.strategy.signals.specialists.adapters import (
     chart_patterns as _cp_engines,
 )
-from engine.signals.specialists.adapters import (
+from trade.strategy.signals.specialists.adapters import (
     reversion as _rev_engines,
 )
-from engine.signals.specialists.gapdown import GapdownResult
-from engine.signals.specialists.momentum import PocketPivotResult
-from engine.signals.specialists.oversold import OversoldResult
-from engine.signals.specialists.pullback import PullbackResult
-from engine.signals.specialists.squeeze import BBSqueezeResult, TTMSqueezeResult
-from engine.signals.specialists.tail_reversion import TailReversionResult
-from engine.signals.specialists.vcp import VcpResult
-from engine.signals.specialists.volume_surge import VolumeSurgeResult
+from trade.strategy.signals.specialists.gapdown import GapdownResult
+from trade.strategy.signals.specialists.momentum import PocketPivotResult
+from trade.strategy.signals.specialists.oversold import OversoldResult
+from trade.strategy.signals.specialists.pullback import PullbackResult
+from trade.strategy.signals.specialists.squeeze import BBSqueezeResult, TTMSqueezeResult
+from trade.strategy.signals.specialists.tail_reversion import TailReversionResult
+from trade.strategy.signals.specialists.vcp import VcpResult
+from trade.strategy.signals.specialists.volume_surge import VolumeSurgeResult
 
 # --------------------------------------------------------------------------- #
 # helpers
@@ -738,7 +737,7 @@ def test_limit_up_engine_no_history():
 
 
 def test_limit_up_engine_emits_tag_and_levels():
-    from engine.signals.specialists.limit_up import LIMIT_UP_TAGS
+    from trade.strategy.signals.specialists.limit_up import LIMIT_UP_TAGS
 
     vote = adapters.limit_up_engine(_classified(_limit_up_history()))
     assert len(vote.votes) == 1 and vote.votes[0] in LIMIT_UP_TAGS

@@ -11,8 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.double_top import (
+from trade.strategy.signals.specialists.double_top import (
     DoubleTopParams,
     detect_double_top,
 )

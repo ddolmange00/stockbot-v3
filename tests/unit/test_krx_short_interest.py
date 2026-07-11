@@ -14,8 +14,7 @@ from trade.observe.providers.krx_short_interest import (
     fetch_short_balance,
     parse_short_balance_frame,
 )
-
-from engine.signals.flow_signals.short_interest import compute_short_signal
+from trade.strategy.signals.flow_signals.short_interest import compute_short_signal
 
 
 def _frame(rows: list[tuple[str, float, float]]) -> pd.DataFrame:

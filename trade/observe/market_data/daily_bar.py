@@ -9,7 +9,7 @@ TODAY'S PARTIAL bar as the newest element (KIS probe 실측). Consumers that nee
 only must drop it themselves (e.g. ``_drop_todays_bar``) — treating every DailyBar as completed
 is a look-ahead hazard.
 
-Structurally satisfies ``engine.signals.specialists._util.DailyBarLike``
+Structurally satisfies ``trade.strategy.signals.specialists._util.DailyBarLike``
 (``date``/``open``/``high``/``low``/``close``/``volume``). Validation (finite, positive,
 coherent high/low) is the detector's job via ``bars_finite_valid`` — this model stays a
 plain value object and never fabricates.

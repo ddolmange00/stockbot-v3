@@ -1,13 +1,13 @@
 """OBI 호가 임밸런스 soft-tag enrichment (T4/AB-0002)."""
 from __future__ import annotations
 
-from engine.signals.enrich import (
+from trade.strategy.signals.enrich import (
     TAG_OBI_ASK_HEAVY,
     TAG_OBI_BID_HEAVY,
     enrich_obi,
     obi_vote,
 )
-from engine.signals.flow_signals.order_book_imbalance import OrderBookSnapshot, compute_obi
+from trade.strategy.signals.flow_signals.order_book_imbalance import OrderBookSnapshot, compute_obi
 
 
 def _bid_heavy():

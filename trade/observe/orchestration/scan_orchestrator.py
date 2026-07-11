@@ -28,46 +28,23 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
-from engine.measurement.first5m_volume import (
+from trade.entry.scenario_intake import scenarios_from_candidates
+from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
+from trade.learn.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
+from trade.learn.measurement.first5m_volume import (
     KR_AUCTION_IN_FIRST_BAR,
     First5mVolumeRow,
     First5mVolumeSink,
 )
-from engine.measurement.reject_tracker.models import (
+from trade.learn.measurement.reject_tracker.models import (
     Gate,
     RejectRecord,
     UniverseBaseline,
     resolve_turnover_krw,
 )
-from engine.measurement.reject_tracker.recorder import GateChainRecorder
-from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
-from engine.ranking.thesis_store import WatchlistStore
-from engine.ranking.thesis_tracker import update_thesis_tracking
-from engine.signals.enrich import (
-    BrokerFlowProvider,
-    CreditBalanceProvider,
-    DisclosureProvider,
-    DynamicMomentumProvider,
-    ForeignMemberProvider,
-    FundamentalsProvider,
-    IntradayBarsProvider,
-    MarketBreadthProvider,
-    NewsVelocityProvider,
-    OrderBookProvider,
-    ResidualMomentumProvider,
-    RsRatingProvider,
-    SectorRsProvider,
-    ShortInterestProvider,
-    SupplyFlowProvider,
-)
-from engine.signals.enrich.enrich_runner import EnrichContext, run_enrichers
-from engine.signals.flow_signals.close_strength import compute_close_strength
-from engine.signals.route.engine_router import route
-from engine.signals.route.specialist_runner import run_all_specialists
-from engine.signals.specialists.swing_measurement import swing_measurement_vote
-from trade.entry.scenario_intake import scenarios_from_candidates
-from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
+from trade.learn.measurement.reject_tracker.recorder import GateChainRecorder
+from trade.learn.thesis_store import WatchlistStore
+from trade.learn.thesis_tracker import update_thesis_tracking
 from trade.observe.classify.candidate_type_classifier import ClassifierParams, classify
 from trade.observe.gates.cheap_scout_runner import run_scout
 from trade.observe.gates.data_quality_gate import QualityResult, check_quality
@@ -95,6 +72,29 @@ from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import utc_now_iso
 from trade.strategy.engine_registry import EngineToggleConfig
+from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY, rank
+from trade.strategy.signals.enrich import (
+    BrokerFlowProvider,
+    CreditBalanceProvider,
+    DisclosureProvider,
+    DynamicMomentumProvider,
+    ForeignMemberProvider,
+    FundamentalsProvider,
+    IntradayBarsProvider,
+    MarketBreadthProvider,
+    NewsVelocityProvider,
+    OrderBookProvider,
+    ResidualMomentumProvider,
+    RsRatingProvider,
+    SectorRsProvider,
+    ShortInterestProvider,
+    SupplyFlowProvider,
+)
+from trade.strategy.signals.enrich.enrich_runner import EnrichContext, run_enrichers
+from trade.strategy.signals.flow_signals.close_strength import compute_close_strength
+from trade.strategy.signals.route.engine_router import route
+from trade.strategy.signals.route.specialist_runner import run_all_specialists
+from trade.strategy.signals.specialists.swing_measurement import swing_measurement_vote
 from trade.strategy.watchlist import (
     WATCHLIST_SEED_TAG,
     WatchlistCurationStore,

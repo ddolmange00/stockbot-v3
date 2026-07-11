@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 
+from trade.learn.measurement.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
+
 from dashboard.shadow_reader import (
     ShadowReader,
     _eod_date_from_name,
@@ -20,7 +22,6 @@ from dashboard.shadow_reader import (
     shape_tag_verdict,
     summarize,
 )
-from engine.measurement.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
 
 
 def _buy(symbol, qty, fill_price, net_cash, ts, run_id="paper-1"):

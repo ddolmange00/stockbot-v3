@@ -22,12 +22,11 @@ from pathlib import Path
 from typing import Any
 
 from trade.learn.exit_attribution import trade_event_partition_paths
+from trade.learn.measurement.shadow_trade_summary import entry_date as _entry_date
+from trade.learn.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
+from trade.learn.measurement.shadow_trade_summary import gross_r as _gross_r
+from trade.learn.measurement.shadow_trade_summary import load_shadow_closed_trades
 from trade.shared.contracts.trade_journal import ClosedTrade, TradeStatus
-
-from engine.measurement.shadow_trade_summary import entry_date as _entry_date
-from engine.measurement.shadow_trade_summary import gross_pnl as _gross_pnl
-from engine.measurement.shadow_trade_summary import gross_r as _gross_r
-from engine.measurement.shadow_trade_summary import load_shadow_closed_trades
 
 _FEED_LIMIT = 50  # 청산 피드 최근 N건
 # ShadowBook D7 영속 파일(= trade.infra.runtime.shadow_lifecycle._BOOK_FILENAME 의 파일 계약).
@@ -39,7 +38,7 @@ _SHADOW_BOOK_FILENAME = "shadow_book.json"
 def _exit_date(t: ClosedTrade) -> str | None:
     """청산 귀속일(YYYY-MM-DD). exit_decision_ts 는 현재 None(D0)이라 entry_decision_ts 의 날짜를 귀속한다
     (intraday day-sleeve 는 진입=청산 같은 날이라 정확; swing 은 D7 후 정밀화). 로직 SSOT =
-    :func:`engine.measurement.shadow_trade_summary.entry_date`(digest/pnl 와 동일 규약)."""
+    :func:`trade.learn.measurement.shadow_trade_summary.entry_date`(digest/pnl 와 동일 규약)."""
     return _entry_date(t)
 
 
@@ -91,7 +90,7 @@ class ShadowPerfReader:
 
     # ------------------------------------------------------------------ load
     def _load_trades(self) -> list[ClosedTrade]:
-        # SSOT 로더(honest-skip span-glob) = engine.measurement.shadow_trade_summary — /pnl·digest 와 동일
+        # SSOT 로더(honest-skip span-glob) = trade.learn.measurement.shadow_trade_summary — /pnl·digest 와 동일
         # 파서(이원화 금지). 대시보드는 라이브 UI 라 손상 라인 skip(cohort 의 raise-on-corrupt 와 정책 구분).
         return load_shadow_closed_trades(self._dir)
 

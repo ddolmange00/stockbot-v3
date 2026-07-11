@@ -6,9 +6,8 @@ gate + net-of-cost hit), and compute_maturation_lift (bucket hit-rate vs overall
 from __future__ import annotations
 
 import pytest
-
-from engine.measurement.reject_tracker.models import VerdictParams
-from engine.measurement.thesis_cohort import (
+from trade.learn.measurement.reject_tracker.models import VerdictParams
+from trade.learn.measurement.thesis_cohort import (
     ForwardSession,
     ThesisForwardOutcome,
     bucket_by_state,
@@ -17,7 +16,7 @@ from engine.measurement.thesis_cohort import (
     compute_thesis_velocity,
     thesis_forward_outcome,
 )
-from engine.ranking.thesis_store import ThesisRecord, ThesisScorePoint, ThesisState
+from trade.learn.thesis_store import ThesisRecord, ThesisScorePoint, ThesisState
 
 _UTC = "2026-06-01T23:30:00+00:00"
 

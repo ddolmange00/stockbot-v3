@@ -1,7 +1,7 @@
 """펀더멘털 enrichment (Piotroski/SUE soft 태그) 펀넬 배선 (T6)."""
 from __future__ import annotations
 
-from engine.signals.enrich import (
+from trade.strategy.signals.enrich import (
     TAG_FUND_QUALITY_STRONG,
     TAG_FUND_QUALITY_WEAK,
     TAG_SUE_DRIFT,

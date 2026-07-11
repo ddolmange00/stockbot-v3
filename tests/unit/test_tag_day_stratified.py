@@ -6,13 +6,12 @@ sector_cohort/flow_cohort가 공유하는 계산 코어. wrapper를 거치지 �
 from __future__ import annotations
 
 import pytest
-from trade.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
-
-from engine.measurement.reject_tracker.tag_day_stratified import (
+from trade.learn.measurement.reject_tracker.tag_day_stratified import (
     TagStratifiedResult,
     compute_tag_stratified,
 )
-from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
+from trade.learn.measurement.reject_tracker.tag_verdict import CandidateTagRecord
+from trade.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
 
 _TAG = "ANY_PER_STOCK_TAG"
 

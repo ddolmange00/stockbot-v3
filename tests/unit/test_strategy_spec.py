@@ -392,18 +392,16 @@ def test_derive_watcher_spec_equals_frozen_literal():
 
 
 def test_derive_scenario_geometry_equals_frozen_literal():
+    from trade.strategy.ranking.thesis_classifier import _SCENARIO_GEOMETRY
     from trade.strategy.strategy_spec import derive_scenario_geometry
-
-    from engine.ranking.thesis_classifier import _SCENARIO_GEOMETRY
 
     assert derive_scenario_geometry() == _FROZEN_SCENARIO_GEOMETRY
     assert _SCENARIO_GEOMETRY == _FROZEN_SCENARIO_GEOMETRY
 
 
 def test_derive_activation_by_playbook_equals_frozen_literal():
+    from trade.strategy.ranking.activation_policy import DEFAULT_ACTIVATION_POLICY
     from trade.strategy.strategy_spec import derive_activation_by_playbook
-
-    from engine.ranking.activation_policy import DEFAULT_ACTIVATION_POLICY
 
     assert derive_activation_by_playbook() == _FROZEN_ACTIVATION_BY_PLAYBOOK
     assert DEFAULT_ACTIVATION_POLICY.by_playbook == _FROZEN_ACTIVATION_BY_PLAYBOOK
@@ -427,9 +425,8 @@ _FROZEN_PLAYBOOK_THESIS = {
 
 
 def test_derive_playbook_thesis_equals_frozen_literal():
+    from trade.strategy.ranking.thesis_classifier import _PLAYBOOK_THESIS
     from trade.strategy.strategy_spec import derive_playbook_thesis
-
-    from engine.ranking.thesis_classifier import _PLAYBOOK_THESIS
 
     assert derive_playbook_thesis() == _FROZEN_PLAYBOOK_THESIS
     # 소비 모듈(파생 치환 후) 왕복 anchor — 자기비교(tautology) 아닌 동결 리터럴 대조

@@ -33,10 +33,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from trade.learn.measurement.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
 from trade.shared.quant.cost_model import DEFAULT_KR_COST
 from trade.shared.utils.atomic_json import read_jsonl
-
-from engine.measurement.event_logs import ENTRY_DECISION_LOG, PAPER_ORDER_LOG
 
 SHADOW_DASHBOARD_SCHEMA = "shadow_dashboard.v1"
 

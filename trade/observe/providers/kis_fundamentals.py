@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 
-from engine.signals.fundamentals.piotroski import FundamentalsSnapshot
+from trade.strategy.signals.fundamentals.piotroski import FundamentalsSnapshot
 
 # (label, TR_ID, endpoint) — probe 검증값(V2 production과 동일)
 FINANCE_ENDPOINTS: tuple[tuple[str, str, str], ...] = (

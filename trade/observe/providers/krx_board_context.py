@@ -37,11 +37,11 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 
-from engine.signals.flow_signals.supply_flow import InvestorFlowDay
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_investor_flow import fetch_investor_flow
 from trade.observe.providers.krx_ohlcv import parse_ohlcv_history_frame
 from trade.shared.utils.logging import get_logger
+from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 
 log = get_logger(__name__)
 

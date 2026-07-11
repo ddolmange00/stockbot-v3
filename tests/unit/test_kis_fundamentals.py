@@ -9,8 +9,7 @@ from trade.observe.providers.kis_fundamentals import (
     parse_finance_rows,
     piotroski_inputs,
 )
-
-from engine.signals.fundamentals.piotroski import compute_piotroski_f_score
+from trade.strategy.signals.fundamentals.piotroski import compute_piotroski_f_score
 
 
 def _env(rows):

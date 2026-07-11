@@ -24,6 +24,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from trade.entry.scenario_queue import ScenarioQueueStore
+from trade.learn.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
+from trade.learn.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
+from trade.learn.measurement.reject_tracker.models import RejectRecord
+from trade.learn.thesis_store import WatchlistStore
 from trade.observe.classify.candidate_type_classifier import ClassifierParams
 from trade.observe.gates.cheap_scout_runner import (
     DEFAULT_SCOUT_RVOL_MIN,
@@ -82,13 +86,7 @@ from trade.shared.utils.time_utils import (
     utc_now_iso,
 )
 from trade.strategy.engine_registry import EngineToggleConfig
-from trade.strategy.watchlist import WatchlistCurationStore, WatchlistPolicy
-
-from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
-from engine.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
-from engine.measurement.reject_tracker.models import RejectRecord
-from engine.ranking.thesis_store import WatchlistStore
-from engine.signals.enrich import (
+from trade.strategy.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
     DisclosureProvider,
@@ -104,6 +102,7 @@ from engine.signals.enrich import (
     ShortInterestProvider,
     SupplyFlowProvider,
 )
+from trade.strategy.watchlist import WatchlistCurationStore, WatchlistPolicy
 
 log = get_logger(__name__)
 

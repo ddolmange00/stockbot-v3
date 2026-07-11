@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from trade.shared.contracts.scanner_models import ClassifiedCandidate, ScoutResult
+from trade.strategy.signals.specialists.swing_measurement import swing_measurement_vote
 
-from engine.signals.specialists.swing_measurement import swing_measurement_vote
 from tests.unit.test_connors_rsi import _series
 from tests.unit.test_ranking_honesty import _bar
 

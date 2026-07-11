@@ -14,8 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.descending_triangle import (
+from trade.strategy.signals.specialists.descending_triangle import (
     DescendingTriangleParams,
     detect_descending_triangle,
 )

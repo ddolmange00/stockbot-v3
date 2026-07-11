@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signals.specialists.pullback import (
+from trade.strategy.signals.specialists.pullback import (
     PullbackParams,
     detect_52w_high_pullback,
 )

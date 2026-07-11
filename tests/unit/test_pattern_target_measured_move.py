@@ -24,16 +24,15 @@ from trade.shared.contracts.scanner_models import (
     ClassifiedCandidate,
     ScoutResult,
 )
-
-from engine.ranking.candidate_ranker import (
+from trade.strategy.ranking.candidate_ranker import (
     _LEVEL_MAX_KEYS,
     _LEVEL_MIN_KEYS,
     _PATTERN_TARGET_MIN_KEYS,
     _RESISTANCE_CONFLUENCE_KEYS,
     _merge_level,
 )
-from engine.signals.route.specialist_runner import run_specialist
-from engine.signals.specialists.adapters._helpers import (
+from trade.strategy.signals.route.specialist_runner import run_specialist
+from trade.strategy.signals.specialists.adapters._helpers import (
     PATTERN_TARGET_KEY,
     _measured_move_target,
 )
@@ -171,7 +170,7 @@ def test_cup_handle_depth_uses_pivot_not_rim():
 
     target = pivot + (pivot - cup_low) — right_rim 혼합참조였다면 pivot + (right_rim - cup_low)
     로 더 작았을 것(두 base 가 실제로 갈리는 픽스처로 핀)."""
-    from engine.signals.specialists.cup_handle import detect_cup_handle
+    from trade.strategy.signals.specialists.cup_handle import detect_cup_handle
 
     hist = _cup_history(last_high_mult=1.03)   # 마지막 봉 high ≈ rim 위 → pivot lifts
     r = detect_cup_handle(hist)

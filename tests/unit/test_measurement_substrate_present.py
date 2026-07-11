@@ -36,20 +36,20 @@ _SUBSTRATE_MODULES: tuple[str, ...] = (
     "trade.shared.quant.trade_attribution",
     "trade.shared.quant.triple_barrier",
     # reject_tracker — cohort / verdict / promotion measurement
-    "engine.measurement.reject_tracker.verdict_runner",
-    "engine.measurement.reject_tracker.tag_verdict",
-    "engine.measurement.reject_tracker.tag_edge_report",
-    "engine.measurement.reject_tracker.tag_day_stratified",
-    "engine.measurement.reject_tracker.signal_unit_registry",
-    "engine.measurement.reject_tracker.sector_cohort",
-    "engine.measurement.reject_tracker.flow_cohort",
-    "engine.measurement.reject_tracker.breadth_cohort",
-    "engine.measurement.reject_tracker.improvement_loop",
-    "engine.measurement.reject_tracker.backtest_overfitting_runner",
+    "trade.learn.measurement.reject_tracker.verdict_runner",
+    "trade.learn.measurement.reject_tracker.tag_verdict",
+    "trade.learn.measurement.reject_tracker.tag_edge_report",
+    "trade.learn.measurement.reject_tracker.tag_day_stratified",
+    "trade.learn.measurement.reject_tracker.signal_unit_registry",
+    "trade.learn.measurement.reject_tracker.sector_cohort",
+    "trade.learn.measurement.reject_tracker.flow_cohort",
+    "trade.learn.measurement.reject_tracker.breadth_cohort",
+    "trade.learn.measurement.reject_tracker.improvement_loop",
+    "trade.learn.measurement.reject_tracker.backtest_overfitting_runner",
     # scanner — multi-day / theme / replay measurement
-    "engine.measurement.thesis_cohort",
+    "trade.learn.measurement.thesis_cohort",
     "trade.observe.market_context.theme_cluster",
-    "engine.measurement.historical_replay",
+    "trade.learn.measurement.historical_replay",
 )
 
 # Core overfitting-defense entry points (prior-first calibration primitives) — pinned so a module can't be gutted
@@ -61,7 +61,7 @@ _CORE_DEFENSE_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("trade.shared.quant.multiple_testing", "bhy_qvalues"),
     ("trade.shared.quant.information_coefficient", "spearman_ic"),
     ("trade.shared.quant.triple_barrier", "first_touch"),
-    ("engine.measurement.reject_tracker.tag_edge_report", "measure_tag_edges"),
+    ("trade.learn.measurement.reject_tracker.tag_edge_report", "measure_tag_edges"),
 )
 
 

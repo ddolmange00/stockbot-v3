@@ -21,9 +21,8 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
-
-from engine.ranking.family_score_aggregator import aggregate
-from engine.signals.route.specialist_runner import run_all_specialists
+from trade.strategy.ranking.family_score_aggregator import aggregate
+from trade.strategy.signals.route.specialist_runner import run_all_specialists
 
 
 def _bar(symbol: str = "005930") -> BarData:
@@ -49,7 +48,7 @@ def _scored(votes: list[SpecialistVote]) -> ScoredCandidate:
 # --------------------------------------------------------------------------- #
 
 def test_specialist_engine_exception_is_isolated(monkeypatch):
-    import engine.signals.route.specialist_runner as sr
+    import trade.strategy.signals.route.specialist_runner as sr
 
     def boom(_classified):
         raise ValueError("engine blew up")

@@ -26,8 +26,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from engine.signals.specialists._util import DailyBarLike, bars_finite_valid
 from trade.levels.producers._swings import detect_swings
+from trade.strategy.signals.specialists._util import DailyBarLike, bars_finite_valid
 
 # engine_votes 태그(import 가능 상수 — cohort 측정축, 랭킹 inert).
 FIB_LEVEL_PRESENT = "FIB_LEVEL_PRESENT"      # 되돌림/확장 지지·저항 중 하나 이상 산출

@@ -6,14 +6,13 @@ forward edge를 갖는지 surface. tag_verdict binomial lift의 stratified 상�
 from __future__ import annotations
 
 import pytest
-
-from engine.measurement.reject_tracker.signal_unit_registry import PER_STOCK_TAGS, family_of
-from engine.measurement.reject_tracker.tag_edge_report import (
+from trade.learn.measurement.reject_tracker.signal_unit_registry import PER_STOCK_TAGS, family_of
+from trade.learn.measurement.reject_tracker.tag_edge_report import (
     TagEdgeReport,
     TagEdgeRow,
     measure_tag_edges,
 )
-from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
+from trade.learn.measurement.reject_tracker.tag_verdict import CandidateTagRecord
 
 _A = "TAG_A"
 _B = "TAG_B"

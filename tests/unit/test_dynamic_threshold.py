@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from engine.measurement.dynamic_threshold import DynamicThresholdTracker, ThresholdDirection
+from trade.learn.measurement.dynamic_threshold import DynamicThresholdTracker, ThresholdDirection
 
 
 def _tracker(

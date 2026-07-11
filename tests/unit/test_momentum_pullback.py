@@ -13,9 +13,8 @@ import types
 
 import pytest
 from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-
-from engine.signals.route.specialist_runner import _ENGINES, run_specialist
-from engine.signals.specialists.momentum_pullback import (
+from trade.strategy.signals.route.specialist_runner import _ENGINES, run_specialist
+from trade.strategy.signals.specialists.momentum_pullback import (
     MPL_SURGE_DAY,
     MPL_T1_DETECTED,
     MPL_T2_DETECTED,
@@ -264,8 +263,7 @@ def test_mpl_t1_t2_grant_swing_pullback_buy_and_support_wait_entry(tag):
     (prior-first·shadow 가동)."""
     from trade.strategy.labels import derive_scan_strategy
     from trade.strategy.matrix import granted_playbooks, resolve_entry_strategy
-
-    from engine.ranking.candidate_ranker import _reconstruct_vote_grants
+    from trade.strategy.ranking.candidate_ranker import _reconstruct_vote_grants
 
     grants = _reconstruct_vote_grants([tag])
     assert grants == ["SWING_PULLBACK_BUY"]
@@ -283,8 +281,7 @@ def test_mpl_t3_alone_grants_nothing_via_crr_gate():
     가 아니라 기존 CRR 반전확인 게이트(crr_engine 형상 ∧ 질 필터 → 랭커 cross-vote _tag_value_pullback_buy
     → VALUE_PULLBACK_BUY) 경유(문서화·D3-7). T3 태그는 grant-trigger 아님 → 스캔 전략도 미도출."""
     from trade.strategy.labels import derive_scan_strategy
-
-    from engine.ranking.candidate_ranker import _reconstruct_vote_grants
+    from trade.strategy.ranking.candidate_ranker import _reconstruct_vote_grants
 
     assert _reconstruct_vote_grants([MPL_T3_DETECTED]) == []
     # T3 는 _TAG_TO_PLAYBOOK 역인덱스에 없고 candidate_type 부재 → scan_strategy None(조용한 차단 아님)

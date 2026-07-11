@@ -4,8 +4,7 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from engine.signals.flow_signals.credit_balance import (
+from trade.strategy.signals.flow_signals.credit_balance import (
     CreditBalanceDay,
     CreditBalanceParams,
     compute_credit_balance_signal,

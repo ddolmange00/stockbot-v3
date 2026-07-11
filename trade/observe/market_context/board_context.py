@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from engine.signals.flow_signals.supply_flow import InvestorFlowDay
     from trade.observe.market_data.daily_bar import DailyBar
+    from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 
 
 @runtime_checkable

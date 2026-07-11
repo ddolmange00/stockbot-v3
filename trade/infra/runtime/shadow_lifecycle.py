@@ -28,7 +28,6 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.limit_reaper import (
     ReapParams,
@@ -103,11 +102,12 @@ from trade.shared.quant.cost_model import (
     KrCostModel,
     realized_costs_krw,
 )
-from trade.shared.quant.slippage import DEFAULT_SIZE_AWARE_SLIPPAGE
+from trade.shared.quant.slippage import DEFAULT_SIZE_AWARE_SLIPPAGE, size_aware_slippage_bps
 from trade.shared.quant.trade_attribution import compute_pnl_attribution
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.shared.utils.time_utils import market_trading_date, utc_now
+from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from trade.strategy.strategy_spec import (
     eod_flatten_enabled,
     resolve_strategy,
@@ -302,6 +302,11 @@ class ShadowPosition:
     entry_decision_ts: str  # 진입 패스의 관측 ts(iso, tz-aware) — holding_seconds 산출용
     closed_qty_sum: int = 0
     exit_notional_sum: float = 0.0
+    # F1① exit-side arrival(결정시점 관측가) notional 누적 — exit_notional_sum(slipped fill 기준)과 대칭.
+    # 완전청산 시 exit_arrival_vwap = exit_arrival_notional_sum / closed_qty_sum → ClosedOutcome.
+    # exit_arrival_price_krw(Perold IS 잔차 = fill_vwap - arrival_vwap 측정 센서 켜기). 구 파일(키 부재)
+    # 복원 = 0.0 → 이후 leg 부터 재축적(부분 누락 시 vwap 왜곡 방지 게이트는 _build_closed_outcome 참조).
+    exit_arrival_notional_sum: float = 0.0
     # 2.6-② stale-protection(order_loop _stale_protection 미러): 연속 blind(가격결손) 틱 수 + 마지막 관측가.
     # priced 틱마다 staleness=0·last_seen_price 갱신. 지속 blind ∧ last 가 stop 근처(danger zone)면 선제 flatten
     # (영구 OPEN·슬롯 누수 해소·청산 trade 기록; 단 DATA_STALE 는 alpha-excluded=order_loop 동형). far-from-stop=held.
@@ -977,8 +982,19 @@ class ShadowBook:
         if cap_blocked is not None:
             log.info("shadow_entry_symbol_cap", extra={"symbol": sym, "reason": cap_blocked})
             return False
-        entry_fill = arrival * (1.0 + self._market_slippage_frac(snapshot))  # MARKET BUY: 관측가↑
+        # F1②+F2: MARKET BUY 합성 체결가 = arrival↑(불리 slippage·size 항 시도) + KR 호가 정렬. sigma 는 진입
+        # 시점 일봉 ATR 로 근사(atr/arrival·bps). ADV 는 candidate 계약 미보유 → adv=None(size 항 폴백·정직 로그).
+        _sigma_bps = (
+            atr / arrival * 10_000.0
+            if (atr is not None and math.isfinite(atr) and atr > 0.0)
+            else None
+        )
+        entry_fill = self._synth_market_fill(
+            arrival, "buy", snapshot,
+            notional=arrival * qty, adv=None, sigma_daily_bps=_sigma_bps,
+        )
         prov = self._provenance(candidate, setup_playbook=setup_playbook)
+        prov["arrival_price"] = arrival  # F1①: 결정시점 arrival(=관측가) 별도 스레딩 → EntrySnapshot 잔차 센서
         prov["stop_basis"] = stop_basis  # S0D-D0: cohort 측정축(구조 vs ATR)
         # S0D-D1 동결 + 가드(2026-07-05 S02 검수 MAJOR-1·order_loop 미러): 레벨 >= entry 면 미운반 —
         # stale 동결 vwap 가 진입 첫 폴부터 anticipatory breach 를 만드는 즉발 오청산 차단.
@@ -1044,17 +1060,71 @@ class ShadowBook:
         mid = (bid + ask) / 2.0
         return (ask - bid) / mid * 10_000.0 if mid > 0 else None
 
-    def _market_slippage_frac(self, snapshot: PriceSnapshot | None) -> float:
+    def _market_slippage_frac(
+        self,
+        snapshot: PriceSnapshot | None,
+        *,
+        notional: float | None = None,
+        adv: float | None = None,
+        sigma_daily_bps: float | None = None,
+    ) -> float:
         """MARKET 체결 1-side slippage 분수(0..). apply_slippage=False → 0. 라이브 spread 있으면 half-spread +
-        Almgren taker impact(size-독립); 없으면 cost_model flat fallback. Bouchaud size 항은 ADV 부재로 제외(정직)."""
+        Almgren taker impact; 없으면 cost_model flat fallback.
+
+        F2(사이징 cap 과 단일 계약): ``notional``·``adv``·``sigma_daily_bps`` 가 **모두 유효**하고 호가(spread)가
+        있으면 Bouchaud √(Q/ADV) size 항을 ``size_aware_slippage_bps`` 로 가산한다(allocator 사이징 cap 이 쓰는
+        ``square_root_impact_bps`` 와 동일 primitive → fill 과 cap 이 같은 임팩트 계약). ADV/sigma 결손(현재 shadow
+        entry 는 candidate 계약에 ADV 미보유) 또는 호가 결손이면 size 항 없이 폴백(CROSS_REVIEW F2 'ADV 부재로 0
+        처리' 를 debug 로 정직 표기·묵음 아님). size 항이 없어도 monotone(size↑ 이면 fill 비용 non-decreasing 유지)."""
         if not self._apply_slippage:
             return 0.0
         spread_bps = self._spread_bps(snapshot)
-        if spread_bps is not None:
-            bps = spread_bps / 2.0 + DEFAULT_SIZE_AWARE_SLIPPAGE.taker_impact_bps
+        if spread_bps is None:
+            if notional is not None:  # size 항 요청됐으나 호가 결손 → flat(size-독립) 폴백 사유 정직 표기
+                log.debug("shadow_size_slip_no_quote", extra={"notional": notional})
+            return self._cost_model.slippage_bps / 10_000.0  # flat fallback(호가 결손 시)
+        _size_ok = (
+            notional is not None and adv is not None and sigma_daily_bps is not None
+            and math.isfinite(notional) and notional >= 0.0
+            and math.isfinite(adv) and adv > 0.0
+            and math.isfinite(sigma_daily_bps) and sigma_daily_bps >= 0.0
+        )
+        if _size_ok:
+            bps = size_aware_slippage_bps(
+                notional=notional, adv=adv, sigma_daily_bps=sigma_daily_bps,
+                spread_bps=spread_bps, is_market_order=True,
+            )
         else:
-            bps = self._cost_model.slippage_bps  # flat fallback(호가 결손 시)
+            if notional is not None:  # size 항 요청됐으나 ADV/sigma 결손 → half-spread+taker(size-독립) 폴백 정직 표기
+                log.debug("shadow_size_slip_no_adv", extra={"notional": notional, "adv": adv})
+            bps = spread_bps / 2.0 + DEFAULT_SIZE_AWARE_SLIPPAGE.taker_impact_bps
         return bps / 10_000.0
+
+    def _synth_market_fill(
+        self,
+        arrival: float,
+        side: str,
+        snapshot: PriceSnapshot | None,
+        *,
+        notional: float | None = None,
+        adv: float | None = None,
+        sigma_daily_bps: float | None = None,
+    ) -> float:
+        """MARKET 합성 체결가 = arrival 에 side 불리 slippage(_market_slippage_frac) + **KR 호가 격자 정렬**.
+
+        F1②: 합성 fill 을 유효 호가로 정렬(비정렬가=시장에 없는 가격 제거·CROSS_REVIEW non_integer_fill). 방향은
+        **보수(불리)** — ``side='buy'`` 는 올림(ceil·매수는 다음 ask 틱 이상에서만 체결), ``side='sell'`` 은 내림
+        (floor·매도는 다음 bid 틱 이하에서만 체결). ``apply_slippage=False`` 면 arrival 그대로 반환(frac=0·미세
+        시장구조 미모델·byte-identical baseline). raw 비유한/<=0(방어)이면 정렬 없이 그대로(round_to_kr_tick raise 회피)."""
+        frac = self._market_slippage_frac(
+            snapshot, notional=notional, adv=adv, sigma_daily_bps=sigma_daily_bps
+        )
+        raw = arrival * (1.0 + frac) if side == "buy" else arrival * (1.0 - frac)
+        if not self._apply_slippage:
+            return raw  # frac==0 → arrival(관측가 그대로·정렬 미적용으로 기존 baseline 보존)
+        if not (math.isfinite(raw) and raw > 0.0):
+            return raw  # 방어: 정렬 불가값(round_to_kr_tick 은 <=0/비유한에 raise)
+        return float(round_to_kr_tick(raw, "up" if side == "buy" else "down"))
 
     def consider_arm_limit(
         self,
@@ -1146,7 +1216,10 @@ class ShadowBook:
             return False
         _prov = {**self._provenance(candidate, setup_playbook=setup_playbook), "stop_basis": stop_basis,
                  "structure_lo": structure_stop,  # S0D-D0 측정축 + D1 선제손절 레벨(진입 동결)
-                 "daily_atr": atr}  # M-2 트레일 Chandelier 앵커(진입 동결·pending D7 왕복 보존)
+                 "daily_atr": atr,  # M-2 트레일 Chandelier 앵커(진입 동결·pending D7 왕복 보존)
+                 # F1①: ARM 결정시점 관측가 = arrival(체결 anchor 와 별개 — LIMIT 은 anchor<arrival 로 유리 체결 가능
+                 # → 잔차 = fill(anchor) - arrival 이 adverse selection 부호 측정). 비유한 관측 = None(honest·날조 금지).
+                 "arrival_price": (snapshot.price if snapshot.has_finite_price() else None)}
         if conviction is not None:
             _prov["conviction"] = dict(conviction)
         # ③-b: (symbol, strategy_id) 복합키. 체결(consider_pending)·reap 은 pending_keys 순회로 해석.
@@ -1240,6 +1313,9 @@ class ShadowBook:
         ):
             del self.pending_limits[key]
             # LIMIT 체결 = 앵커(slippage 0·내가 가격을 정함). MARKET 진입과 달리 불리 체결 없음.
+            # F1③: 체결 경로에서 LIMIT 마킹(복원된 구 pending 도 포착) → EntrySnapshot.limit_fill=True 로
+            # slip 0 가정을 명시하고 체결 후 adverse selection 측정(fill vs arrival·후속) 가능화.
+            pl.provenance["limit_fill"] = True
             self._open(pl.provenance, entry_price=pl.limit_price, stop=pl.stop, qty=pl.qty, now=now)
             return
         # else: 보류(아직 풀백 안 옴 / 가격 결손) — 다음 priced 패스에서 재평가.
@@ -1486,6 +1562,10 @@ class ShadowBook:
         prov["stop_basis"] = f"structure:{primary}"  # 사다리 스톱 = 구조(support_zone_lo-buffer)
         prov["structure_lo"] = structure_lo           # 선제손절 기준(진입 동결)
         prov["daily_atr"] = atr  # M-2 트레일 Chandelier 앵커(leg1 _open 이 스탬프·plan prov D7 왕복 보존)
+        # F1①③: leg1(ENTRY_SNAPSHOT 1회)은 resting PULLBACK_LIMIT 체결 → limit_fill 마킹 + 계획 시점 관측가를
+        # arrival 로 동결(체결 anchor 는 leg trigger_price 로 arrival 과 별개·잔차 센서). 비유한 관측 = None(honest).
+        prov["limit_fill"] = True
+        prov["arrival_price"] = (snapshot.price if snapshot.has_finite_price() else None)
         if conviction is not None:
             prov["conviction"] = dict(conviction)
         # S0D 동적 배치 provenance(measurement-only·판정 무기여): cohort 가 '동적 배치 vs 구거동' 을 사후
@@ -2088,6 +2168,7 @@ class ShadowBook:
                         "entry_decision_ts": sp.entry_decision_ts,
                         "closed_qty_sum": sp.closed_qty_sum,
                         "exit_notional_sum": sp.exit_notional_sum,
+                        "exit_arrival_notional_sum": sp.exit_arrival_notional_sum,  # F1① exit arrival 누적(재시작 생존)
                         "staleness": sp.staleness,  # 2.6-② blind 카운터(재시작 생존)
                         "last_seen_price": sp.last_seen_price,
                         "exit_leg_seq": sp.exit_leg_seq,  # 2.6-⑤ 결정론 leg id 시퀀스
@@ -2185,6 +2266,8 @@ class ShadowBook:
                             entry_decision_ts=str(rec["entry_decision_ts"]),
                             closed_qty_sum=int(rec.get("closed_qty_sum", 0)),
                             exit_notional_sum=float(rec.get("exit_notional_sum", 0.0)),
+                            # F1① 구 파일(키 부재) → 0.0 → 이후 leg 부터 재축적(부분 누락 vwap 게이트=_build_closed_outcome).
+                            exit_arrival_notional_sum=float(rec.get("exit_arrival_notional_sum", 0.0)),
                             staleness=int(rec.get("staleness", 0)),
                             last_seen_price=_evict_lsp,
                             exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
@@ -2218,6 +2301,8 @@ class ShadowBook:
                         entry_decision_ts=str(rec["entry_decision_ts"]),
                         closed_qty_sum=int(rec.get("closed_qty_sum", 0)),
                         exit_notional_sum=float(rec.get("exit_notional_sum", 0.0)),
+                        # F1① 구 파일(키 부재) → 0.0 → 이후 leg 부터 재축적(부분 누락 vwap 게이트=_build_closed_outcome).
+                        exit_arrival_notional_sum=float(rec.get("exit_arrival_notional_sum", 0.0)),
                         staleness=int(rec.get("staleness", 0)),
                         last_seen_price=float(_lsp) if _lsp is not None else None,
                         exit_leg_seq=int(rec.get("exit_leg_seq", 0)),
@@ -2441,9 +2526,10 @@ class ShadowBook:
         # 2) 청산(PARTIAL/FULL): EXIT_SIGNAL + 관측가 exit FILL + leg 누적.
         is_exit = result.action in (PositionAction.PARTIAL_EXIT, PositionAction.FULL_EXIT)
         if is_exit and result.exit_qty >= 1:
-            # 반사실 청산 체결가 = 관측가에 MARKET SELL slippage(불리·↓) 적용(실거래 충실·2.6-③). apply_slippage=
-            # False 면 관측가 그대로(byte-identical). manage 의 exit_price(tp/stop)는 트리거 레벨일 뿐 — 실 체결은 관측가.
-            fill_price = price * (1.0 - self._market_slippage_frac(snapshot))
+            # 반사실 청산 체결가 = 관측가(arrival)에 MARKET SELL slippage(불리·↓) + KR 호가 정렬(F1②·매도 내림).
+            # apply_slippage=False 면 관측가 그대로(byte-identical). manage 의 exit_price(tp/stop)는 트리거 레벨일 뿐 —
+            # 실 체결은 관측가. price(관측가) = exit arrival → 잔차(fill - arrival) 센서용 별도 누적.
+            fill_price = self._synth_market_fill(price, "sell", snapshot)
             sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
             leg = sp.exit_leg_seq
             cls = map_exit_reason(
@@ -2470,6 +2556,7 @@ class ShadowBook:
             self._emit_fill("shadow_exit_fill", sp.trade_id, result.exit_qty, fill_price, ts, leg=leg)
             sp.closed_qty_sum += result.exit_qty
             sp.exit_notional_sum += fill_price * result.exit_qty
+            sp.exit_arrival_notional_sum += price * result.exit_qty  # F1①: exit arrival(관측가) 누적(잔차 센서)
 
         # 3) 포지션 적용. 완전청산이면 TRADE_CLOSED + book 제거, 아니면 new_* 로 재구성(계속 관리).
         if result.new_qty_open <= 0:
@@ -2873,7 +2960,8 @@ class ShadowBook:
         # 2.6-③ 일관성: 강제청산도 MARKET SELL(불리·↓) — order_loop 보호 SELL 도 시장가라 slippage 부담.
         # priced(snapshot 주입)면 spread-aware(half-spread+taker), blind(None)면 flat fallback(cost_model).
         # apply_slippage=False 면 0(byte-identical). manage 청산만 비용 차감하면 net-R 비일관(낙관).
-        fill_price = exit_price * (1.0 - self._market_slippage_frac(snapshot))
+        # F1②: 강제청산 합성 fill 도 KR 호가 정렬(매도 내림). exit_price = 강제청산 관측/기준가 = exit arrival.
+        fill_price = self._synth_market_fill(exit_price, "sell", snapshot)
         sp.exit_leg_seq += 1  # 2.6-⑤ 결정론 leg id(가격-독립 dedup·replay 안전)
         leg = sp.exit_leg_seq
         self._emit(
@@ -2892,6 +2980,7 @@ class ShadowBook:
         self._emit_fill("shadow_exit_fill", sp.trade_id, qty, fill_price, ts, leg=leg)
         sp.closed_qty_sum += qty
         sp.exit_notional_sum += fill_price * qty
+        sp.exit_arrival_notional_sum += exit_price * qty  # F1①: exit arrival(기준가) 누적(잔차 센서)
         outcome = self._build_closed_outcome(
             pos, sp, now, exit_reason=reason, exit_tier=ExitTier.NONE,
         )
@@ -2956,6 +3045,17 @@ class ShadowBook:
         # pos.qty_initial(= 그 진입 qty). SNAPSHOT 은 계획, 실 평단/R 은 Position/ClosedOutcome(정직).
         _ptq = prov.get("plan_target_qty")
         target_qty = int(_ptq) if isinstance(_ptq, (int, float)) else pos.qty_initial
+        # F1①: 결정시점 arrival(prov 스레딩 — IMMEDIATE=관측가 / LIMIT=ARM 관측가 / ladder=계획 시 관측가). 부재(구 D7
+        # 복원 pending·비유한 관측)=None(honest·fill 로 위장 금지 → 이게 잔차 센서를 구조적 0 으로 만들던 F1 근본). 잔차
+        # entry_fill_slippage_krw = fill - arrival(측정 전용·양수=매수 불리 slippage / LIMIT 은 음수=유리 체결 = adverse 측정).
+        _arrival_raw = prov.get("arrival_price")
+        _arrival = (
+            float(_arrival_raw)
+            if isinstance(_arrival_raw, (int, float)) and not isinstance(_arrival_raw, bool)
+            and math.isfinite(_arrival_raw) and _arrival_raw > 0.0
+            else None
+        )
+        _entry_slip = (pos.entry_price - _arrival) if _arrival is not None else None
         # scan-time provenance(cohort 축) — look-ahead prefix(exit_/realized_/mfe/... ) 미저촉.
         feature_snapshot: dict[str, object] = {
             "run_id": self._run_id,
@@ -2973,6 +3073,10 @@ class ShadowBook:
             "orb_range_pct": _orb_range_pct(prov),
             "vs_orb15": _vs_orb15(prov, pos.entry_price),
             "gap": _GAP_CANDIDATE_TYPE in (prov.get("candidate_types") or []),
+            # F1①: 진입 IS 잔차(fill - arrival)·측정 전용·진입 시점 known(look-ahead 아님·prefix 무저촉).
+            "entry_fill_slippage_krw": _entry_slip,
+            # F1③: LIMIT 체결 여부(True=resting anchor 체결·slip 0 가정 명시 → adverse selection 측정 축). MARKET=False.
+            "limit_fill": bool(prov.get("limit_fill")),
         }
         return EntrySnapshot(
             trade_id=trade_id,
@@ -2981,12 +3085,12 @@ class ShadowBook:
             side=TradeSide.LONG,
             entry_decision_ts=ts,
             target_qty=target_qty,  # D3: 계획 총량(사다리) / 단일 진입 qty
-            entry_avg_fill_price_krw=pos.entry_price,  # 반사실 체결가 = 관측가
+            entry_avg_fill_price_krw=pos.entry_price,  # 반사실 체결가(slipped fill·MARKET 불리+tick 정렬 / LIMIT anchor)
             initial_stop_price_krw=pos.initial_stop,
             initial_risk_per_share_krw=pos.per_share_risk,  # = entry - stop (1R)
             setup_archetype=archetype,  # D1 native stamp(shadow 는 candidate 보유)
             strategy_id=pos.strategy_id,  # R1: 정책 조회 키 1급 스탬프(_open 에서 None 진입 이미 거부 — non-None)
-            entry_arrival_price_krw=pos.entry_price,  # market-style 관측가 = arrival proxy
+            entry_arrival_price_krw=_arrival,  # F1①: 결정시점 arrival(fill 과 분리·잔차 센서 켜기). None=미상(구 D7 복원)
             feature_snapshot=feature_snapshot,
             policy_version=None,  # git_sha 미배선 — D5(run_id 는 feature_snapshot 에)
         )
@@ -3004,6 +3108,14 @@ class ShadowBook:
         """
         total_qty = sp.closed_qty_sum
         exit_vwap = sp.exit_notional_sum / total_qty if total_qty > 0 else None
+        # F1①: exit arrival VWAP(결정시점 관측가 leg 누적) — exit_avg_fill(slipped) 와 대칭 → exit IS 잔차
+        # 측정 센서(fill_vwap - arrival_vwap). >0 게이트: 구 D7 파일(누적 키 부재→0.0)에서 복원된 부분청산 trade 는
+        # pre-restore leg 의 arrival 이 누락돼 편향될 수 있으나 측정 전용(PnL/게이트 무영향)이라 low-risk·honest None 폴백.
+        exit_arrival_vwap = (
+            sp.exit_arrival_notional_sum / total_qty
+            if total_qty > 0 and sp.exit_arrival_notional_sum > 0.0
+            else None
+        )
 
         pnl = None
         if exit_vwap is not None and exit_vwap > 0:
@@ -3037,7 +3149,7 @@ class ShadowBook:
             exit_tier=exit_tier,
             closed_qty=total_qty,
             exit_decision_ts=None,
-            exit_arrival_price_krw=None,
+            exit_arrival_price_krw=exit_arrival_vwap,  # F1①: exit arrival VWAP(잔차 센서·None=미상)
             exit_avg_fill_price_krw=exit_vwap,
             final_stop_price_krw=pos.current_stop,
             holding_seconds=self._holding_seconds(sp.entry_decision_ts, now),

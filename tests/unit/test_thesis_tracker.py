@@ -9,14 +9,13 @@ All store writes (round-trip test) go to tmp_path — never shared/.
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
-
-from engine.ranking.thesis_store import ThesisRecord, ThesisState, WatchlistStore
-from engine.ranking.thesis_tracker import (
+from trade.learn.thesis_store import ThesisRecord, ThesisState, WatchlistStore
+from trade.learn.thesis_tracker import (
     ThesisTrackerConfig,
     build_thesis_text,
     update_thesis_tracking,
 )
+from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 
 _MATURE = "PULLBACK_52W_DETECTED"   # a real maturation vote (specialists/adapters.py:377)
 _BLOCK = "DISCLOSURE_BLOCK_RISK"    # signal_enrichment.TAG_DISCLOSURE_BLOCK_RISK

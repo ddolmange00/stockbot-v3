@@ -22,8 +22,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from engine.signals.specialists._util import DailyBarLike
 from trade.shared.indicators.daily_indicators import wilder_atr
+from trade.strategy.signals.specialists._util import DailyBarLike
 
 __all__ = ["Swing", "SwingParams", "contraction_depths", "detect_swings", "reversal_threshold"]
 

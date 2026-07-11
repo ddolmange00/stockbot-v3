@@ -28,15 +28,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from engine.ranking.screeners import (
-    SCREENER_MEGA_MULTIDAY,
-    SCREENER_MEGA_MULTIDAY_NEAR,
-    SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR,
-    SCREENER_PULLBACK_MOMENTUM_LEADER,
-    SCREENER_SEPA_STAGE2,
-    SCREENER_SWING_QUALITY,
-    SCREENER_TAGS,
-)
 from trade.shared.contracts.candidate_schema import (
     CANDIDATE_TYPES,
     PLAYBOOK_ORDER,
@@ -46,6 +37,15 @@ from trade.strategy.labels import (
     ENTRY_STRATEGY_LABELS,
     EntryStrategyLabel,
     derive_entry_strategy_v0,
+)
+from trade.strategy.ranking.screeners import (
+    SCREENER_MEGA_MULTIDAY,
+    SCREENER_MEGA_MULTIDAY_NEAR,
+    SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR,
+    SCREENER_PULLBACK_MOMENTUM_LEADER,
+    SCREENER_SEPA_STAGE2,
+    SCREENER_SWING_QUALITY,
+    SCREENER_TAGS,
 )
 from trade.strategy.strategy_catalog import (
     derive_engine_producer_playbooks,

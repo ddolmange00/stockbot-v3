@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signals.specialists.oversold import OversoldParams, detect_oversold_reversal
+from trade.strategy.signals.specialists.oversold import OversoldParams, detect_oversold_reversal
 
 
 @dataclass

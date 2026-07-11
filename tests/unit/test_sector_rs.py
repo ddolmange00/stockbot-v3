@@ -22,8 +22,7 @@ from trade.observe.providers.krx_sector import (
     build_sector_members,
     parse_sector_classifications,
 )
-
-from engine.signals.enrich import (
+from trade.strategy.signals.enrich import (
     TAG_SECTOR_LAGGING,
     TAG_SECTOR_LEADING,
     enrich_sector,

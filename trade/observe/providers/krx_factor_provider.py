@@ -1,6 +1,6 @@
 """KrxFactorMomentumProvider — live data source for residual + dynamic momentum (V2 port).
 
-Wires the PURE cross-sectional factor math in :mod:`engine.signals.factors.factor_momentum`
+Wires the PURE cross-sectional factor math in :mod:`trade.strategy.signals.factors.factor_momentum`
 (``compute_residual_momentum_map`` / ``compute_dynamic_momentum_map``) to a live KRX data source.
 The math modules are dangling without this adapter; this builds the per-symbol completed-close map
 + the market (KOSPI) index close series ONCE per scan, computes BOTH factor maps, and exposes
@@ -46,14 +46,6 @@ import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from engine.signals.factors.factor_momentum import (
-    DynamicMomentumParams,
-    DynamicMomentumSignal,
-    ResidualMomentumParams,
-    ResidualMomentumSignal,
-    compute_dynamic_momentum_map,
-    compute_residual_momentum_map,
-)
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_ohlcv import (
     fetch_ohlcv_history,
@@ -66,6 +58,14 @@ from trade.observe.providers.krx_universe import (
     filter_universe_rows,
 )
 from trade.shared.utils.logging import get_logger
+from trade.strategy.signals.factors.factor_momentum import (
+    DynamicMomentumParams,
+    DynamicMomentumSignal,
+    ResidualMomentumParams,
+    ResidualMomentumSignal,
+    compute_dynamic_momentum_map,
+    compute_residual_momentum_map,
+)
 
 log = get_logger(__name__)
 

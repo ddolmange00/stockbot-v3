@@ -13,9 +13,8 @@ import datetime as dt
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
 from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-
-from engine.signals.route import engine_router
-from engine.signals.route.specialist_runner import (
+from trade.strategy.signals.route import engine_router
+from trade.strategy.signals.route.specialist_runner import (
     _ENGINES,
     run_all_specialists,
     run_specialist,

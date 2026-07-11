@@ -10,15 +10,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from trade.learn.measurement.shadow_trade_summary import ShadowTradeSummary
+from trade.learn.thesis_store import ThesisRecord, ThesisState
 from trade.shared.contracts.dashboard_state import SystemStatus
 from trade.strategy.engine_registry import (
     ENGINE_REGISTRY,
     EngineRole,
     EngineToggleConfig,
 )
-
-from engine.measurement.shadow_trade_summary import ShadowTradeSummary
-from engine.ranking.thesis_store import ThesisRecord, ThesisState
 
 __all__ = [
     "format_engines_embed",

@@ -7,8 +7,7 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
-
-from engine.ranking.family_score_aggregator import aggregate
+from trade.strategy.ranking.family_score_aggregator import aggregate
 
 
 def _make_candidate(votes: list[SpecialistVote]) -> ScoredCandidate:

@@ -37,10 +37,9 @@ from trade.learn.exit_attribution.cohort_report import (  # noqa: E402
     read_trade_events_span,
     trade_event_partition_paths,
 )
+from trade.learn.measurement.calibration_report import build_calibration_report  # noqa: E402
 from trade.shared.utils.atomic_json import utc_now_iso, write_json  # noqa: E402
 from trade.shared.utils.provenance import current_git_sha, new_run_id  # noqa: E402
-
-from engine.measurement.calibration_report import build_calibration_report  # noqa: E402
 
 _KST = ZoneInfo("Asia/Seoul")
 

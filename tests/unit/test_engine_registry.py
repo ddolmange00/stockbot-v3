@@ -16,9 +16,8 @@ from trade.strategy.engine_registry import (
     get_engine_spec,
     registry_engine_names,
 )
-
-from engine.signals.route.engine_router import route
-from engine.signals.route.specialist_runner import _ENGINES
+from trade.strategy.signals.route.engine_router import route
+from trade.strategy.signals.route.specialist_runner import _ENGINES
 
 # The exact legacy lists route() used to return (behavior-invariance pins).
 _EXPECTED_ALWAYS = ["liquidity_engine", "regime_engine", "close_strength_engine"]
@@ -68,7 +67,7 @@ def test_enrich_registry_names_match_runner_toggles() -> None:
     ENRICH_RUNNERS), so a registry spec with no matching runner row (or vice versa) — e.g. a rename
     typo — would silently never toggle/run. This pins the join for that path too.
     """
-    from engine.signals.enrich.enrich_runner import ENRICH_RUNNERS
+    from trade.strategy.signals.enrich.enrich_runner import ENRICH_RUNNERS
 
     registry_enrich = {
         spec.name for spec in ENGINE_REGISTRY if spec.category is EngineCategory.ENRICH

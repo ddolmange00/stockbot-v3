@@ -5,7 +5,7 @@ universe 에 강제 합류시키고(seed), 운영표면(대시보드/discord)이
 
 역할 분리 (Q4·이원화 원천 차단):
   - 이 스토어 = 큐레이션 레코드만(symbol·등록/제거 lifecycle·자동/수동 출처).
-  - thesis_store/thesis_tracker(engine.ranking) = 자동 파생 **측정 저널**(thesis_text·state·days_tracked·
+  - thesis_store/thesis_tracker(trade.learn) = 자동 파생 **측정 저널**(thesis_text·state·days_tracked·
     score_history) — 별개 계층. 워치리스트는 그 필드를 **미소유**하고, 필요 시 소비자가 read-time 조인한다.
   - ``last_seen`` 은 큐레이션 lifecycle 메타데이터(마지막으로 등록 자격을 재확인한 거래일 = stale 제거
     기준)이지 thesis 측정치가 아니다 — ``registered_at``/``removed_at`` 과 동류. Q4가 금지한 것은 thesis
@@ -27,12 +27,12 @@ from datetime import date
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from engine.ranking.screeners import SCREENER_TAGS
-from engine.ranking.thesis_tracker import (
+from trade.learn.thesis_tracker import (
     DEFAULT_BLOCK_RISK_TAGS,
     DEFAULT_MATURATION_TAGS,
 )
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
+from trade.strategy.ranking.screeners import SCREENER_TAGS
 
 __all__ = [
     "REGISTRATION_SOURCES",
@@ -266,7 +266,7 @@ def evaluate_removal(
 
 # ── 스토어 ──────────────────────────────────────────────────────────────────
 #
-# 클래스명이 WatchlistCurationStore 인 이유: engine.ranking.thesis_store 가 (오명) ``WatchlistStore``
+# 클래스명이 WatchlistCurationStore 인 이유: trade.learn.thesis_store 가 (오명) ``WatchlistStore``
 # 를 이미 점유(실제로는 thesis 저널). scan_orchestrator 가 둘 다 import 하므로 이름 충돌을 피하고,
 # "이건 큐레이션 스토어"임을 이름으로 명시한다(thesis_store 리네임은 S2 경계 밖).
 

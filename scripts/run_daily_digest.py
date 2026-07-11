@@ -37,15 +37,14 @@ from trade.infra.runtime.run_mode import (  # noqa: E402
     parse_mode,
     resolve_partition,
 )
-from trade.shared.contracts.dashboard_state import SystemStatus  # noqa: E402
-from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
-
-from engine.measurement.shadow_trade_summary import (  # noqa: E402
+from trade.learn.measurement.shadow_trade_summary import (  # noqa: E402
     ShadowTradeSummary,
     entry_date,
     load_shadow_closed_trades,
     summarize_shadow_trades,
 )
+from trade.shared.contracts.dashboard_state import SystemStatus  # noqa: E402
+from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
 
 _KST = ZoneInfo("Asia/Seoul")
 

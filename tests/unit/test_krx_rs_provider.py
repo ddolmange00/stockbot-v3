@@ -11,8 +11,7 @@ import pytest
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_rs_provider import KrxRsRatingProvider
 from trade.observe.providers.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
-
-from engine.signals.factors.rs_rating import RsRatingParams
+from trade.strategy.signals.factors.rs_rating import RsRatingParams
 
 LATEST = "20260605"  # most-recent COMPLETED session (look-ahead anchor)
 

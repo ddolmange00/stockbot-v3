@@ -241,8 +241,7 @@ def test_grade_cohort_axis_composite_key():
 def test_trend_tag_literals_match_producer():
     # 드리프트 가드: conviction 소비 리터럴 == trend_state 생산 f-string(STOCK_TREND_{state.upper()}).
     from trade.entry.conviction import _TAG_TREND_DOWN, _TAG_TREND_UP
-
-    from engine.signals.specialists.trend_state import TrendState
+    from trade.strategy.signals.specialists.trend_state import TrendState
 
     assert f"STOCK_TREND_{TrendState.UPTREND.value.upper()}" == _TAG_TREND_UP
     assert f"STOCK_TREND_{TrendState.DOWNTREND.value.upper()}" == _TAG_TREND_DOWN

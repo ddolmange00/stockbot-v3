@@ -1,6 +1,6 @@
 """KrxRsRatingProvider — live data source for the IBD RS Rating signal (T4/AB-0002).
 
-Wires the PURE cross-sectional momentum math in :mod:`engine.signals.factors.rs_rating`
+Wires the PURE cross-sectional momentum math in :mod:`trade.strategy.signals.factors.rs_rating`
 (``compute_rs_ratings``) to a live KRX data source. The math module is dangling without this
 adapter; this builds the per-symbol completed-close map ONCE per scan and exposes a
 ``get_rs_rating(symbol)`` lookup (the ``RsRatingProvider`` seam in ``signal_enrichment``).
@@ -41,11 +41,6 @@ import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from engine.signals.factors.rs_rating import (
-    RsRatingParams,
-    RsRatingSignal,
-    compute_rs_ratings,
-)
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_ohlcv import fetch_ohlcv_history, fetch_symbols_concurrent
 from trade.observe.providers.krx_universe import (
@@ -54,6 +49,11 @@ from trade.observe.providers.krx_universe import (
     filter_universe_rows,
 )
 from trade.shared.utils.logging import get_logger
+from trade.strategy.signals.factors.rs_rating import (
+    RsRatingParams,
+    RsRatingSignal,
+    compute_rs_ratings,
+)
 
 log = get_logger(__name__)
 

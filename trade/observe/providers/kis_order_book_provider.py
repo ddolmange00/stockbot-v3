@@ -32,12 +32,12 @@ v3_trader — the read-only client comes from engine/shared/kis via kis_quote_fe
 """
 from __future__ import annotations
 
-from engine.signals.flow_signals.order_book_imbalance import OrderBookSnapshot
 from trade.observe.market_data.kis_minute_records import _to_float
 from trade.observe.scan_profile import CAP_ORDER_BOOK
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
 from trade.shared.utils.logging import get_logger
+from trade.strategy.signals.flow_signals.order_book_imbalance import OrderBookSnapshot
 
 log = get_logger(__name__)
 

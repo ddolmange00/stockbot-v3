@@ -6,6 +6,15 @@ from pathlib import Path
 
 import pytest
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
+from trade.learn.measurement.shadow_trade_summary import (
+    load_shadow_closed_trades,
+    summarize_shadow_trades,
+)
+from trade.learn.thesis_store import (
+    ThesisRecord,
+    ThesisState,
+    WatchlistStore,
+)
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -20,15 +29,6 @@ from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.atomic_json import write_json
 from trade.strategy.engine_registry import EngineToggleConfig
 
-from engine.measurement.shadow_trade_summary import (
-    load_shadow_closed_trades,
-    summarize_shadow_trades,
-)
-from engine.ranking.thesis_store import (
-    ThesisRecord,
-    ThesisState,
-    WatchlistStore,
-)
 from out_discord.bot.commands.ops import OpsCommands
 from out_discord.formatters.ops_formatter import (
     format_engines_embed,

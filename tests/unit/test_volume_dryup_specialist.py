@@ -8,9 +8,8 @@ from __future__ import annotations
 
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-
-from engine.signals.specialists.adapters import volume_dryup_engine
-from engine.signals.specialists.volume_dryup import (
+from trade.strategy.signals.specialists.adapters import volume_dryup_engine
+from trade.strategy.signals.specialists.volume_dryup import (
     QSPullbackParams,
     VolumeDryupParams,
     detect_qs_pullback,

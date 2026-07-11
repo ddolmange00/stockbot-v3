@@ -10,8 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.double_bottom import (
+from trade.strategy.signals.specialists.double_bottom import (
     DoubleBottomParams,
     detect_double_bottom,
 )

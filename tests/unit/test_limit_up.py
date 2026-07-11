@@ -9,8 +9,7 @@ import math
 import types
 
 import pytest
-
-from engine.signals.specialists.limit_up import (
+from trade.strategy.signals.specialists.limit_up import (
     LIMIT_UP_FAR,
     LIMIT_UP_MID,
     LIMIT_UP_NEAR,

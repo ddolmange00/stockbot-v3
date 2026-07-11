@@ -8,7 +8,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 
-from engine.signals.specialists.weekly_bars import (
+from trade.strategy.signals.specialists.weekly_bars import (
     MtfParams,
     WeeklyAggParams,
     aggregate_weekly,

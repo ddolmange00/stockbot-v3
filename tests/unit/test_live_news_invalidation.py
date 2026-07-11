@@ -36,8 +36,7 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.signals.fundamentals.dart_disclosure import (
+from trade.strategy.signals.fundamentals.dart_disclosure import (
     DisclosureAssessment,
     DisclosureClassification,
 )

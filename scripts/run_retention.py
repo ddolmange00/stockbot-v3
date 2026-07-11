@@ -42,8 +42,7 @@ from trade.learn.exit_attribution.retention import (  # noqa: E402
     parse_partition_file,
     plan_partition_dir,
 )
-
-from engine.measurement.reject_rollup import (  # noqa: E402
+from trade.learn.measurement.reject_rollup import (  # noqa: E402
     REJECT_PARQUET_NAME,
     pyarrow_available,
     rollup_reject_to_parquet,

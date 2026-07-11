@@ -4,8 +4,7 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from engine.signals.enrich import (
+from trade.strategy.signals.enrich import (
     TAG_DYNAMIC_MOMENTUM_LAGGARD,
     TAG_DYNAMIC_MOMENTUM_LEADER,
     TAG_RESIDUAL_MOMENTUM_LAGGARD,
@@ -14,7 +13,7 @@ from engine.signals.enrich import (
     enrich_factor_momentum,
     residual_momentum_vote,
 )
-from engine.signals.factors.factor_momentum import (
+from trade.strategy.signals.factors.factor_momentum import (
     DynamicMomentumParams,
     DynamicMomentumSignal,
     ResidualMomentumParams,

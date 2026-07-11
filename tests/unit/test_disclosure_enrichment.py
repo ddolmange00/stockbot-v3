@@ -1,14 +1,17 @@
 """DART 부정공시 soft-tag enrichment (T6d)."""
 from __future__ import annotations
 
-from engine.signals.enrich import (
+from trade.strategy.signals.enrich import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
     TAG_DISCLOSURE_WARN_RISK,
     disclosure_vote,
     enrich_disclosure,
 )
-from engine.signals.fundamentals.dart_disclosure import DisclosureRecord, assess_recent_disclosures
+from trade.strategy.signals.fundamentals.dart_disclosure import (
+    DisclosureRecord,
+    assess_recent_disclosures,
+)
 
 
 def _assess(report_nm: str, as_of: str = "20260605"):

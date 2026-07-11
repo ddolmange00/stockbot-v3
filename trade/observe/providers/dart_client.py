@@ -15,13 +15,13 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Callable
 
-from engine.signals.fundamentals.dart_disclosure import (
+from trade.shared.utils.logging import get_logger
+from trade.strategy.signals.fundamentals.dart_disclosure import (
     DartSeverityParams,
     DisclosureAssessment,
     DisclosureRecord,
     assess_recent_disclosures,
 )
-from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

@@ -7,14 +7,13 @@ drop → "시장이 올랐다"를 "섹터 edge"로 오인하지 않는다. tag_v
 from __future__ import annotations
 
 import pytest
-from trade.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
-
-from engine.measurement.reject_tracker.sector_cohort import (
+from trade.learn.measurement.reject_tracker.sector_cohort import (
     SectorStratifiedReport,
     measure_sector_edge,
 )
-from engine.measurement.reject_tracker.tag_verdict import CandidateTagRecord
-from engine.signals.enrich.momentum import TAG_SECTOR_LEADING
+from trade.learn.measurement.reject_tracker.tag_verdict import CandidateTagRecord
+from trade.shared.quant.stratified_test import DEFAULT_MIN_INFORMATIVE_STRATA
+from trade.strategy.signals.enrich.momentum import TAG_SECTOR_LEADING
 
 _LEAD = TAG_SECTOR_LEADING  # "SECTOR_LEADING" — SSOT, no literal
 

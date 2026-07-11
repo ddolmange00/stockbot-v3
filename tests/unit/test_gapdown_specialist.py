@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signals.specialists.gapdown import detect_gapdown_reclaim
+from trade.strategy.signals.specialists.gapdown import detect_gapdown_reclaim
 
 
 @dataclass

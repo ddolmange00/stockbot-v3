@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import pytest
+from trade.learn.thesis_tracker import DEFAULT_BLOCK_RISK_TAGS, DEFAULT_MATURATION_TAGS
 from trade.observe.orchestration.scan_orchestrator import _update_watchlist_curation
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
@@ -17,6 +18,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.paths import DATA_STATE_DIR, watchlist_path
 from trade.shared.utils.atomic_json import write_json
+from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.watchlist import (
     WatchlistCurationStore,
     WatchlistPolicy,
@@ -28,9 +30,6 @@ from trade.strategy.watchlist import (
     prune,
     remove_registration,
 )
-
-from engine.ranking.screeners import SCREENER_TAGS
-from engine.ranking.thesis_tracker import DEFAULT_BLOCK_RISK_TAGS, DEFAULT_MATURATION_TAGS
 
 _SCREENER = SCREENER_TAGS[0]                          # "SCREENER_SWING_QUALITY"
 _MATURE = next(iter(DEFAULT_MATURATION_TAGS))         # a real maturation vote

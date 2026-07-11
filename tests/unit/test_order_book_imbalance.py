@@ -14,8 +14,7 @@ from trade.observe.providers.kis_order_book_provider import (
 )
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError
-
-from engine.signals.flow_signals.order_book_imbalance import (
+from trade.strategy.signals.flow_signals.order_book_imbalance import (
     ObiParams,
     OrderBookSnapshot,
     compute_obi,

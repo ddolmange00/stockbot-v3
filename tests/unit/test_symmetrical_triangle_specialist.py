@@ -14,8 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.symmetrical_triangle import (
+from trade.strategy.signals.specialists.symmetrical_triangle import (
     SymmetricalTriangleParams,
     detect_symmetrical_triangle,
 )

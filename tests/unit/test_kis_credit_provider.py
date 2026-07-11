@@ -10,8 +10,7 @@ import pytest
 from trade.observe.providers.kis_credit_provider import KisCreditBalanceProvider
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError
-
-from engine.signals.flow_signals.credit_balance import compute_credit_balance_signal
+from trade.strategy.signals.flow_signals.credit_balance import compute_credit_balance_signal
 
 
 def _row(deal_date: str, gvrt: str):

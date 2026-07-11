@@ -1,4 +1,4 @@
-"""Tests for engine.measurement.event_logs — the MissedWinner contract.
+"""Tests for trade.learn.measurement.event_logs — the MissedWinner contract.
 
 The Gen1 ``EventLogWriter`` JSONL writers were retired in D6 (live-dead — never instantiated in
 production; the learning loop records via Gen2 ``trade_events.jsonl``). MissedWinner survives as a
@@ -7,16 +7,15 @@ contract type and is covered here.
 from __future__ import annotations
 
 import pytest
+from trade.learn.measurement.event_logs import (
+    MissedWinner,
+    MissedWinnerError,
+    MissReason,
+)
 from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
-)
-
-from engine.measurement.event_logs import (
-    MissedWinner,
-    MissedWinnerError,
-    MissReason,
 )
 
 _RUN = "run-2026-05-29-001"

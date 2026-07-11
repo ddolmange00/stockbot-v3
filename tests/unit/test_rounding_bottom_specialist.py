@@ -11,8 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.rounding_bottom import (
+from trade.strategy.signals.specialists.rounding_bottom import (
     RoundingBottomParams,
     detect_rounding_bottom,
 )

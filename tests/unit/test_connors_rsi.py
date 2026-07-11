@@ -9,8 +9,7 @@ import math
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.connors_rsi import (
+from trade.strategy.signals.specialists.connors_rsi import (
     ConnorsRsiParams,
     _percent_rank,
     _streak_series,

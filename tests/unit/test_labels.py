@@ -20,13 +20,13 @@ from trade.strategy.labels import (
     derive_entry_strategy_v0,
     derive_scan_strategy,
 )
-
-from engine.ranking.candidate_ranker import rank
-from engine.ranking.screeners import (
+from trade.strategy.ranking.candidate_ranker import rank
+from trade.strategy.ranking.screeners import (
     SCREENER_MEGA_MULTIDAY,
     SCREENER_SEPA_STAGE2,
     SCREENER_SWING_QUALITY,
 )
+
 from tests.unit.test_ranking_honesty import _scored
 
 # SWING_QUALITY 6 조건 태그(전부 present = SCREENER_SWING_QUALITY 매칭·test_screeners 와 동일 어휘).

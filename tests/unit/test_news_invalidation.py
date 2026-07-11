@@ -26,8 +26,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.contracts.trade_journal import ExitReason, ExitTier
-
-from engine.signals.fundamentals.dart_disclosure import (
+from trade.strategy.signals.fundamentals.dart_disclosure import (
     DisclosureRecord,
     assess_recent_disclosures,
 )

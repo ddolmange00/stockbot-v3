@@ -9,8 +9,7 @@ import pytest
 from trade.observe.providers.kis_frgnmem_provider import KisForeignMemberProvider
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError
-
-from engine.signals.flow_signals.foreign_member_trend import compute_foreign_member_trend
+from trade.strategy.signals.flow_signals.foreign_member_trend import compute_foreign_member_trend
 
 
 class _FakeClient:

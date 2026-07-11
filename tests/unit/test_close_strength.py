@@ -6,12 +6,11 @@
 from __future__ import annotations
 
 from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
-
-from engine.signals.flow_signals.close_strength import (
+from trade.strategy.signals.flow_signals.close_strength import (
     CloseStrengthParams,
     compute_close_strength,
 )
-from engine.signals.route.specialist_runner import run_specialist
+from trade.strategy.signals.route.specialist_runner import run_specialist
 
 
 def _bar(open_=100.0, high=110.0, low=100.0, close=109.0, atr=5.0) -> BarData:

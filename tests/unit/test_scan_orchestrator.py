@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from trade.learn.measurement.factor_snapshot import FactorSnapshot
+from trade.learn.measurement.reject_tracker.models import Gate, GateResult
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.orchestration.scan_orchestrator import (
     BarProvider,
@@ -15,10 +17,7 @@ from trade.observe.orchestration.scan_orchestrator import (
 )
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.utils.atomic_json import read_json
-
-from engine.measurement.factor_snapshot import FactorSnapshot
-from engine.measurement.reject_tracker.models import Gate, GateResult
-from engine.signals.flow_signals.supply_flow import InvestorFlowDay
+from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 
 TDATE = "2026-06-01"
 NOW_ISO = "2026-06-01T08:30:00+09:00"  # 장전 스캔 시각(forward window 기준점)
@@ -396,7 +395,7 @@ class _FakeBrokerProvider:
 
 def test_credit_provider_threads_tag_to_candidate(tmp_path: Path):
     """credit_provider 주입 + 급감 시계열 → engine_votes에 CREDIT_BALANCE_DROP 태그."""
-    from engine.signals.flow_signals.credit_balance import CreditBalanceDay
+    from trade.strategy.signals.flow_signals.credit_balance import CreditBalanceDay
 
     days = [CreditBalanceDay("20260531", 100.0), CreditBalanceDay("20260601", 90.0)]
     rep = run_scan(FakeProvider({"BIG": _bar("BIG")}), "KR", "INTRADAY", TDATE, tmp_path,
@@ -414,7 +413,7 @@ def test_no_credit_provider_omits_credit_tag(tmp_path: Path):
 
 def test_broker_provider_threads_tag_to_candidate(tmp_path: Path):
     """broker_provider 주입 + 외국계 순매수 우위 → engine_votes에 FOREIGN_BROKER_NET_BUY 태그."""
-    from engine.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
+    from trade.strategy.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
 
     snap = BrokerMemberSnapshot(
         members=(
@@ -438,8 +437,8 @@ def test_no_broker_provider_omits_broker_tag(tmp_path: Path):
 
 def test_credit_broker_enrichment_does_not_change_rank_score(tmp_path: Path):
     """family_scores 비움 → context_score는 provider 유무와 무관."""
-    from engine.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
-    from engine.signals.flow_signals.credit_balance import CreditBalanceDay
+    from trade.strategy.signals.flow_signals.broker_flow import BrokerMember, BrokerMemberSnapshot
+    from trade.strategy.signals.flow_signals.credit_balance import CreditBalanceDay
 
     bars = {"BIG": _bar("BIG")}
     rep0 = run_scan(FakeProvider(bars), "KR", "INTRADAY", TDATE, tmp_path / "a")
@@ -616,7 +615,7 @@ class _FakeOrderBookProvider:
 
 
 def _bid_heavy_snapshot():
-    from engine.signals.flow_signals.order_book_imbalance import OrderBookSnapshot
+    from trade.strategy.signals.flow_signals.order_book_imbalance import OrderBookSnapshot
     return OrderBookSnapshot(bid_sizes=[100, 90, 80, 70, 60], ask_sizes=[10, 9, 8, 7, 6])
 
 
@@ -712,7 +711,7 @@ class _FakeDisclosureProvider:
 
 def test_disclosure_provider_threads_tag_to_candidate(tmp_path: Path):
     """disclosure_provider 주입 → scout 통과분에 DART 부정공시 risk 태그 부착(production 배선 검증)."""
-    from engine.signals.fundamentals.dart_disclosure import (
+    from trade.strategy.signals.fundamentals.dart_disclosure import (
         DisclosureRecord,
         assess_recent_disclosures,
     )
@@ -745,7 +744,7 @@ class _FakeRsRatingProvider:
 
 def test_rs_rating_provider_threads_tag_to_candidate(tmp_path: Path):
     """rs_rating_provider 주입 → scout 통과분에 IBD RS Rating 태그 부착(production 배선 검증)."""
-    from engine.signals.factors.rs_rating import RsRatingSignal
+    from trade.strategy.signals.factors.rs_rating import RsRatingSignal
     provider = FakeProvider({"005930": _bar("005930")})
     leader = RsRatingSignal(
         symbol="005930", rating=95, weighted_score=0.5, is_leader=True, is_laggard=False
@@ -782,7 +781,7 @@ class _FakeFactorMomentumProvider:
 
 def test_factor_momentum_provider_threads_tags(tmp_path: Path):
     """residual/dynamic 모멘텀 provider 주입 → scout 통과분에 factor 태그 부착(production 배선 검증)."""
-    from engine.signals.factors.factor_momentum import (
+    from trade.strategy.signals.factors.factor_momentum import (
         DynamicMomentumSignal,
         ResidualMomentumSignal,
     )
@@ -1219,7 +1218,7 @@ def test_first5m_volume_sink_captures_intraday_vol(tmp_path: Path):
     """S01-Q3: first5m_volume_sink + intraday_provider 주입 → intraday-eligible 심볼당 첫5분 거래량 1줄.
 
     _orb_minute_bars = 09:00~09:04 5봉 x 2e6 = 1e7. auction_in_first_bar=True(probe 실측)·run_id 각인."""
-    from engine.measurement.first5m_volume import KR_AUCTION_IN_FIRST_BAR, First5mVolumeRow
+    from trade.learn.measurement.first5m_volume import KR_AUCTION_IN_FIRST_BAR, First5mVolumeRow
 
     provider = FakeProvider({"005930": _bar("005930")})
     intraday = _FakeIntradayProvider({"005930": _orb_minute_bars()})
@@ -1239,7 +1238,7 @@ def test_first5m_volume_sink_captures_intraday_vol(tmp_path: Path):
 
 def test_first5m_volume_row_to_dict_omits_none_run_id():
     """S01-Q3: run_id None(미배선) → to_dict 에서 omit(날조 금지). vol_5m/auction 필드는 항상 존재."""
-    from engine.measurement.first5m_volume import First5mVolumeRow
+    from trade.learn.measurement.first5m_volume import First5mVolumeRow
 
     d = First5mVolumeRow(symbol="005930", vol_5m=100.0).to_dict()
     assert d == {"symbol": "005930", "vol_5m": 100.0, "auction_in_first_bar": None}
@@ -1248,7 +1247,7 @@ def test_first5m_volume_row_to_dict_omits_none_run_id():
 
 def test_first5m_volume_omitted_without_intraday_provider(tmp_path: Path):
     """S01-Q3: intraday_provider 미주입 → vol_5m raw 부재 → first5m 원장 0줄(honest·날조 금지)."""
-    from engine.measurement.first5m_volume import First5mVolumeRow
+    from trade.learn.measurement.first5m_volume import First5mVolumeRow
 
     captured: list[First5mVolumeRow] = []
     run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "INTRADAY", TDATE, tmp_path,

@@ -9,8 +9,7 @@ from __future__ import annotations
 from trade.observe.providers.kis_broker_provider import KisBrokerFlowProvider
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError
-
-from engine.signals.flow_signals.broker_flow import compute_broker_flow_signal
+from trade.strategy.signals.flow_signals.broker_flow import compute_broker_flow_signal
 
 
 class _FakeClient:

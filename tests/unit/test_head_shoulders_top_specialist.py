@@ -13,8 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
-
-from engine.signals.specialists.head_shoulders_top import (
+from trade.strategy.signals.specialists.head_shoulders_top import (
     HeadShouldersTopParams,
     detect_head_shoulders_top,
 )

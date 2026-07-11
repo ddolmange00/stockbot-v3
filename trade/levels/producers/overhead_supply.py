@@ -21,7 +21,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from engine.signals.specialists._util import DailyBarLike, bars_finite_valid
+from trade.strategy.signals.specialists._util import DailyBarLike, bars_finite_valid
 
 # engine_votes 태그 — import 가능 상수(signal_unit_registry가 직접 import해 drift-guard, 원칙 A를
 # 가드 아닌 import로 충족). SUPPLY_*는 supply_flow(외국인/기관 수급)와 충돌 → OVERHEAD_SUPPLY_*.

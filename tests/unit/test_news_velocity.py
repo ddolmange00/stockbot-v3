@@ -9,13 +9,12 @@ from trade.observe.providers.naver_news import (
     fetch_naver_news,
     parse_news_articles,
 )
-
-from engine.signals.enrich import (
+from trade.strategy.signals.enrich import (
     TAG_NEWS_VELOCITY,
     enrich_news,
     news_velocity_vote,
 )
-from engine.signals.event.news_velocity import (
+from trade.strategy.signals.event.news_velocity import (
     NewsArticleRow,
     NewsVelocityParams,
     NewsVelocitySignal,
@@ -251,7 +250,7 @@ def test_vote_not_qualifies_no_catalyst_returns_none():
 
 def test_vote_stamps_catalyst_age_without_surge():
     # surge 미달이라도 fresh 기사(latest_pub_date)가 있으면 catalyst_age_sec 스탬프(surge 와 분리).
-    from engine.signals.enrich.news import KEY_CATALYST_AGE_SEC
+    from trade.strategy.signals.enrich.news import KEY_CATALYST_AGE_SEC
 
     sig = NewsVelocitySignal(
         velocity_per_hour=1.0, articles_in_window=1, qualifies=False,
@@ -310,7 +309,7 @@ def test_enrich_news_surge_attaches_tag():
 
 def test_enrich_news_no_surge_still_stamps_catalyst_age():
     # surge 미달이라도 fresh 기사가 있으면 catalyst_age_sec 스탬프 vote 를 낸다(dead gate 부활 인프라).
-    from engine.signals.enrich.news import KEY_CATALYST_AGE_SEC
+    from trade.strategy.signals.enrich.news import KEY_CATALYST_AGE_SEC
 
     params = NewsVelocityParams(window_hours=3.0, surge_threshold=50.0)
     provider = _MockNewsProvider([_article(10)])
@@ -333,27 +332,27 @@ def test_enrich_news_no_articles_returns_empty():
 # ---------------------------------------------------------------------------
 
 def test_classify_catalyst_earnings():
-    from engine.signals.event.news_velocity import classify_catalyst_type
+    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("LG에너지솔루션 잠정실적 흑자전환") == "earnings"
 
 
 def test_classify_catalyst_order_win():
-    from engine.signals.event.news_velocity import classify_catalyst_type
+    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("현대로템 1조원 규모 수주 계약") == "order_win"
 
 
 def test_classify_catalyst_political():
-    from engine.signals.event.news_velocity import classify_catalyst_type
+    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("대선 관련 정치 테마주 급등") == "political"
 
 
 def test_classify_catalyst_other_when_unmatched():
-    from engine.signals.event.news_velocity import classify_catalyst_type
+    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("종목 신제품 출시 소식") == "other"
 
 
 def test_classify_catalyst_none_when_no_title():
-    from engine.signals.event.news_velocity import classify_catalyst_type
+    from trade.strategy.signals.event.news_velocity import classify_catalyst_type
     assert classify_catalyst_type("") is None
     assert classify_catalyst_type(None) is None
 

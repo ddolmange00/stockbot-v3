@@ -35,11 +35,11 @@ v3_trader — the read-only client comes from engine/shared/kis via kis_quote_fe
 """
 from __future__ import annotations
 
-from engine.signals.flow_signals.credit_balance import CreditBalanceDay
 from trade.observe.market_data.kis_minute_records import _to_float
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
 from trade.shared.utils.logging import get_logger
+from trade.strategy.signals.flow_signals.credit_balance import CreditBalanceDay
 
 log = get_logger(__name__)
 

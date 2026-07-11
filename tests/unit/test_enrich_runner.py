@@ -11,9 +11,8 @@ from datetime import datetime
 
 import pytest
 from trade.strategy.engine_registry import EngineToggleConfig
-
-from engine.signals.enrich import enrich_runner
-from engine.signals.enrich.enrich_runner import (
+from trade.strategy.signals.enrich import enrich_runner
+from trade.strategy.signals.enrich.enrich_runner import (
     ENRICH_RUNNERS,
     EnrichContext,
     run_enrichers,

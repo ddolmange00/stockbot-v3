@@ -8,18 +8,17 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
+from trade.learn.measurement.shadow_trade_summary import (
+    entry_date,
+    load_shadow_closed_trades,
+    summarize_shadow_trades,
+)
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.measurement.shadow_trade_summary import (
-    entry_date,
-    load_shadow_closed_trades,
-    summarize_shadow_trades,
-)
 
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)

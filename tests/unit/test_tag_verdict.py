@@ -8,9 +8,8 @@ from __future__ import annotations
 import json
 
 import pandas as pd
-
-from engine.measurement.reject_tracker.models import VerdictParams
-from engine.measurement.reject_tracker.tag_verdict import (
+from trade.learn.measurement.reject_tracker.models import VerdictParams
+from trade.learn.measurement.reject_tracker.tag_verdict import (
     CandidateTagRecord,
     build_tag_report,
     load_candidate_tags,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signals.specialists.tail_reversion import (
+from trade.strategy.signals.specialists.tail_reversion import (
     TailReversionParams,
     detect_tail_risk_reversion,
 )

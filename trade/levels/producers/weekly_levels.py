@@ -24,9 +24,9 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from engine.signals.specialists._util import DailyBarLike, bars_finite_valid
-from engine.signals.specialists.weekly_bars import aggregate_weekly
 from trade.levels.producers._swings import SwingParams, detect_swings
+from trade.strategy.signals.specialists._util import DailyBarLike, bars_finite_valid
+from trade.strategy.signals.specialists.weekly_bars import aggregate_weekly
 
 # engine_votes 태그(import 가능 상수 — cohort 측정축, 랭킹 inert).
 WEEKLY_LEVEL_PRESENT = "WEEKLY_LEVEL_PRESENT"      # 주봉 지지/저항 중 하나 이상 산출

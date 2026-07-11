@@ -8,8 +8,7 @@ from __future__ import annotations
 import json
 
 import pytest
-
-from engine.ranking.thesis_store import (
+from trade.learn.thesis_store import (
     ThesisRecord,
     ThesisScorePoint,
     ThesisState,

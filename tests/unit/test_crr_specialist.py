@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signals.specialists.crr import CrrParams, detect_crr
+from trade.strategy.signals.specialists.crr import CrrParams, detect_crr
 
 
 @dataclass

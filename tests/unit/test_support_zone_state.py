@@ -2,8 +2,7 @@
 
 from trade.levels.producers.level_confluence import ConfluenceZone
 from trade.observe.market_data.daily_bar import DailyBar
-
-from engine.signals.specialists.htf_support import (
+from trade.strategy.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
     TAG_SUPPORT_ZONE_HOLD,
     TAG_SUPPORT_ZONE_RECLAIM,

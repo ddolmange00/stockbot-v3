@@ -15,10 +15,8 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
-from trade.strategy.strategy_catalog import derive_grant_trigger_map
-
-from engine.ranking.candidate_ranker import SELECTION_POLICY, rank
-from engine.signals.enrich.fundamentals import (
+from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY, rank
+from trade.strategy.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
     TAG_DISCLOSURE_CLEAR,
     TAG_FUND_QUALITY_STRONG,
@@ -26,14 +24,15 @@ from engine.signals.enrich.fundamentals import (
     TAG_SUE_DRIFT,
     TAG_SUE_PREMIUM,
 )
-from engine.signals.enrich.momentum import TAG_RS_LEADER
-from engine.signals.route.specialist_runner import run_specialist
-from engine.signals.specialists.crr import TAG_CRR_RECLAIM_CONFIRMED
-from engine.signals.specialists.htf_support import (
+from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
+from trade.strategy.signals.route.specialist_runner import run_specialist
+from trade.strategy.signals.specialists.crr import TAG_CRR_RECLAIM_CONFIRMED
+from trade.strategy.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_BROKEN,
     TAG_SUPPORT_ZONE_HOLD,
     TAG_SUPPORT_ZONE_RECLAIM,
 )
+from trade.strategy.strategy_catalog import derive_grant_trigger_map
 
 
 def _bar(symbol: str) -> BarData:
@@ -147,7 +146,7 @@ def test_route_does_not_emit_stub_type_engines():
     # A4: type-routed Stage-2 엔진(_STAGE2_TYPE_TO_ENGINES)은 전부 미등록 stub이라 route()가
     # 호출하지 않는다 → candidate engine_votes에 NOT_IMPLEMENTED:* 노이즈가 안 실린다(후보 품질).
     # candidate_type 자체는 classifier가 유지(trader activation은 activation_policy 경유).
-    from engine.signals.route.engine_router import route
+    from trade.strategy.signals.route.engine_router import route
 
     engines = route(_classified("X"))  # candidate_types=["INTRADAY_MOMENTUM"]
     for stub in ("momentum_engine", "orb_engine", "vwap_engine", "gap_engine",
