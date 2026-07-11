@@ -14,10 +14,15 @@ look-ahead-safe: 조건 태그가 전부 완료봉/reject-이전 산출물이라
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 
 from trade.levels.producers.overhead_supply import (
     OVERHEAD_SUPPLY_CLEAR,
     OVERHEAD_SUPPLY_LIGHT,
+)
+from trade.observe.market_context.theme_cluster import (
+    THEME_CLUSTER_MEMBER,
+    THEME_LEADER_CANDIDATE,
 )
 
 # 입력 vote 상수는 1차 출처 import(drift 방지·원칙 A) — import 가능한 3종.
@@ -42,6 +47,12 @@ SCREENER_MEGA_MULTIDAY = "SCREENER_MEGA_MULTIDAY"  # 며칠 크게 갈 강세(SE
 SCREENER_MEGA_MULTIDAY_NEAR = "SCREENER_MEGA_MULTIDAY_NEAR"  # MEGA 상방게이트 완화(LIMIT_UP_NEAR 허용·측정 변종)
 SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR = "SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR"  # MEGA 추세게이트 완화(TEMPLATE NEAR 허용)
 SCREENER_PULLBACK_MOMENTUM_LEADER = "SCREENER_PULLBACK_MOMENTUM_LEADER"  # 급등일-되돌림 눌림 대장주(donsan 3-tier)
+# ── 숫자 게이트를 함께 요구하는 검색식(태그 + ScreenerContext) — A1~A3 (측정축·trade-inert) ─────────
+# ⚠️day-clustering: THEME 계열 cohort 는 하루 한 이벤트가 여러 종목을 물어(day-cluster 상관 강) forward
+# 측정 시 반드시 day-stratified(CMH) 로 해석한다(naive 이항 금지·signal_unit_registry 규율 승계·A1-5).
+SCREENER_THEME_LEADER = "SCREENER_THEME_LEADER"          # 뉴스 테마 클러스터 대장주(멤버∧리더∧turnover floor∧NOT 상한임박)
+SCREENER_DAY_SCALP_VOLATILITY = "SCREENER_DAY_SCALP_VOLATILITY"  # 단타 변동성(rvol≥2∧turnover floor∧atr%∧강마감)
+SCREENER_LIMIT_UP_IMMINENT = "SCREENER_LIMIT_UP_IMMINENT"  # 상한가 임박 daily-proxy(대금급증∧강마감∧천장clear∧상한근접∧시총상한)
 
 # ── 조건 태그 ──────────────────────────────────────────────────────────────────
 # (1) import 가능 상수 없음 = producer가 f-string/리터럴로 emit → 리터럴이되 producer 소스를 핀하는
@@ -55,6 +66,9 @@ _VOLUME_DRYUP = "VOLUME_DRYUP_PULLBACK_DETECTED"
 _VCP = "VCP_DETECTED"
 _MOMENTUM_52W = "MOMENTUM_52W_BREAKOUT_DETECTED"
 _VOLUME_MONEY_SURGE = "VOLUME_MONEY_SURGE_DETECTED"
+# close_strength_engine(specialist_runner._close_strength_engine) is_strong_close 태그 = 리터럴(import
+# 가능 상수 없음) → LITERAL_GUARDED_TAGS 로 producer 소스 핀(test_screeners drift-guard).
+_CLOSE_STRONG = "CLOSE_STRONG"
 # (2) import 바인딩(rename 시 값 동반 이동 = 드리프트 구조적 불가, 가드 불필요).
 _FUND_STRONG = TAG_FUND_QUALITY_STRONG
 _REVERSAL_CONFIRMED = TAG_REVERSAL_CONFIRMED
@@ -69,12 +83,41 @@ _OVERHEAD_LIGHT = OVERHEAD_SUPPLY_LIGHT
 _MPL_T1 = MPL_T1_DETECTED
 _MPL_T2 = MPL_T2_DETECTED
 _MPL_T3 = MPL_T3_DETECTED
+_THEME_CLUSTER_MEMBER = THEME_CLUSTER_MEMBER
+_THEME_LEADER_CANDIDATE = THEME_LEADER_CANDIDATE
+
+# 단타 변동성 검색식 rvol 바닥 = 고정 2.0(env 아님·contract A2). turnover/atr%/시총 floor 는 env(ScreenerThresholds).
+_DAY_SCALP_RVOL_MIN = 2.0
 
 # drift-guard 대상 — import 상수가 없어 producer 소스로 핀해야 하는 exact 리터럴(prefix는 별도 처리).
-# import 바인딩 3종은 가드 불필요(위 (2)).
+# import 바인딩은 가드 불필요(위 (2)). _CLOSE_STRONG 는 close_strength_engine(specialist_runner) 소스 핀.
 LITERAL_GUARDED_TAGS: tuple[str, ...] = (
-    _TREND_UPTREND, _VOLUME_DRYUP, _VCP, _MOMENTUM_52W, _VOLUME_MONEY_SURGE,
+    _TREND_UPTREND, _VOLUME_DRYUP, _VCP, _MOMENTUM_52W, _VOLUME_MONEY_SURGE, _CLOSE_STRONG,
 )
+
+
+@dataclass(frozen=True)
+class ScreenerThresholds:
+    """숫자 게이트 임계값(prior 기본·env 튜닝 대상 — scan_runner 가 주입). trade-inert 측정축 floor 라
+    curve-fit 아님 — prior-first: 이론값으로 채우고 shadow forward edge 로 조정(원칙 G). 리터럴 근거 =
+    flow_V2/10_alpha_loop/plan.md §외부조사(Grok prior). 미주입 시 이 기본값(=prior)으로 측정."""
+
+    theme_leader_turnover_floor_krw: float = 5e9    # 50억(테마 대장주 유동성 바닥·Grok prior)
+    day_scalp_turnover_floor_krw: float = 3e10      # 300억(단타 유동성 실무컷·Grok prior)
+    day_scalp_atr_pct_min: float = 0.03             # atr14/close ≥ 3%(변동성 바닥)
+    limit_up_imminent_mcap_cap_krw: float = 2e12    # 2조(초대형 상한가 희소 → 상한)
+
+
+@dataclass(frozen=True)
+class ScreenerContext:
+    """검색식이 태그 외에 참조하는 per-candidate 숫자 특성 + 임계값(candidate_ranker 가 bar 에서 구성).
+    turnover/atr_pct None = 산출 불가(honest) → 그 floor 를 요구하는 검색식은 불매칭(날조 금지·원칙 A)."""
+
+    turnover_krw: float | None
+    market_cap_krw: float
+    rvol: float
+    atr_pct: float | None
+    thresholds: ScreenerThresholds = field(default_factory=ScreenerThresholds)
 
 
 def matches_swing_quality(engine_votes: Iterable[str]) -> bool:
@@ -173,20 +216,80 @@ def matches_mega_multiday_template_near(engine_votes: Iterable[str]) -> bool:
 def matches_pullback_momentum_leader(engine_votes: Iterable[str]) -> bool:
     """통합 engine_votes가 PULLBACK_MOMENTUM_LEADER(donsan 급등일-되돌림 눌림 대장주)를 만족하면 True.
 
-    급등일-되돌림 눌림 tier (MPL_T1/MPL_T2/MPL_T3 중 하나 — momentum_pullback 디텍터) ∧ 대장주 게이트 RS_LEADER.
-    대장주 v0 = RS_LEADER(전체 횡단면 상대강도 상위) — donsan "테마/섹터 대장주만" 을 근사. theme_cluster
-    (뉴스 키워드 provider 부재 = 데이터 게이트, research §1-6)는 제외(잔여 귀속). tier(얕은/깊은 되돌림)는
-    구별 없이 매칭 — 진입 대기 방식(T1/T2 지지 대기 vs T3 반전확인)은 스캔→진입 매트릭스가 조건부 결정.
-    measure-then-weight(원칙 G): 부착만·봇은 이것만으론 진입 안 함.
+    급등일-되돌림 눌림 tier (MPL_T1/MPL_T2/MPL_T3 중 하나 — momentum_pullback 디텍터) ∧ 대장주 게이트
+    (RS_LEADER OR THEME_LEADER_CANDIDATE — A1-3 v1). 대장주 = 전체 횡단면 상대강도 상위(RS_LEADER) **또는**
+    뉴스 테마 클러스터의 대장주(THEME_LEADER_CANDIDATE·scan_orchestrator 배선) — donsan "테마/섹터 대장주만"
+    을 이 두 축으로 근사. 확장 방향(RS-only ⊂ RSORtheme)이라 종전 매칭 집합은 부분집합으로 보존(축소 0).
+    tier(얕은/깊은 되돌림)는 구별 없이 매칭 — 진입 대기 방식(T1/T2 지지 대기 vs T3 반전확인)은 스캔→진입
+    매트릭스가 조건부 결정. measure-then-weight(원칙 G): 부착만·봇은 이것만으론 진입 안 함.
     """
     votes = set(engine_votes)
     return (
         (_MPL_T1 in votes or _MPL_T2 in votes or _MPL_T3 in votes)
-        and _RS_LEADER in votes
+        and (_RS_LEADER in votes or _THEME_LEADER_CANDIDATE in votes)
     )
 
 
-# (cohort 태그, 판정함수) 레지스트리 — 새 검색식은 여기 한 줄 추가.
+def _turnover_ok(turnover: float | None, floor: float) -> bool:
+    """거래대금 floor 통과. None(산출 불가) = 불통과(honest — floor 요구 검색식은 매칭 안 됨)."""
+    return turnover is not None and turnover >= floor
+
+
+def matches_theme_leader(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
+    """뉴스 테마 클러스터 대장주 검색식(A1-2). 순수·부수효과 없음.
+
+    THEME_CLUSTER_MEMBER ∧ THEME_LEADER_CANDIDATE(멤버∧리더 — scan_orchestrator 배선) ∧ 당일 거래대금
+    ≥ turnover floor(유동성 바닥) ∧ NOT LIMIT_UP_NEAR(상한가 임박 과열 추격을 분리 측정 — Grok prior).
+    리더 판정(클러스터 내 turnover rank ≤2 OR RS_LEADER)은 상류 assign_theme_membership 이 THEME_LEADER_
+    CANDIDATE 태그로 이미 확정, 여기선 절대 turnover floor 만 추가 게이트한다.
+    """
+    votes = set(engine_votes)
+    return (
+        _THEME_CLUSTER_MEMBER in votes
+        and _THEME_LEADER_CANDIDATE in votes
+        and _turnover_ok(ctx.turnover_krw, ctx.thresholds.theme_leader_turnover_floor_krw)
+        and _LIMIT_UP_NEAR not in votes
+    )
+
+
+def matches_day_scalp_volatility(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
+    """단타 변동성 검색식 daily-proxy(A2·screener_design.md:47). 순수·부수효과 없음.
+
+    rvol ≥ 2.0(고정) ∧ 당일 거래대금 ≥ turnover floor(단타 유동성 바닥) ∧ atr14/close ≥ atr% 바닥(변동성
+    상위) ∧ CLOSE_STRONG(강한 마감 = close_strength_engine 태그). intraday 완성(체결강도·분봉 rvol·전일고
+    돌파)은 B2 트랙 — 이 단계는 일봉 proxy 로 "그날 크게 움직인 유동 변동성주" cohort 를 측정.
+    """
+    votes = set(engine_votes)
+    return (
+        ctx.rvol >= _DAY_SCALP_RVOL_MIN
+        and _turnover_ok(ctx.turnover_krw, ctx.thresholds.day_scalp_turnover_floor_krw)
+        and ctx.atr_pct is not None
+        and ctx.atr_pct >= ctx.thresholds.day_scalp_atr_pct_min
+        and _CLOSE_STRONG in votes
+    )
+
+
+def matches_limit_up_imminent(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
+    """상한가 임박 검색식 daily-proxy(A3·screener_design.md:46). 순수·부수효과 없음.
+
+    VOLUME_MONEY_SURGE(대금 급증) ∧ CLOSE_STRONG(강한 마감) ∧ 천장 비혼잡(OVERHEAD_SUPPLY CLEAR/LIGHT =
+    HEAVY 제외) ∧ (LIMIT_UP_NEAR OR LIMIT_UP_MID — 상한가 근접) ∧ 시총 ≤ cap(초대형 상한가 희소 → 상한).
+    intraday 완성(체결강도 raw·OBI·분봉 rvol·전일고 돌파)은 B2 트랙 — 이 단계는 일봉 proxy cohort 측정.
+    """
+    votes = set(engine_votes)
+    return (
+        _VOLUME_MONEY_SURGE in votes
+        and _CLOSE_STRONG in votes
+        and (_OVERHEAD_CLEAR in votes or _OVERHEAD_LIGHT in votes)
+        and (_LIMIT_UP_NEAR in votes or _LIMIT_UP_MID in votes)
+        # mcap 결측/0 = 불통(honest-skip) — turnover/atr 게이트와 동일 방향. 0-for-missing 이
+        # "소형주"로 침묵 통과하는 미래 결합 차단(원칙 J).
+        and ctx.market_cap_krw > 0
+        and ctx.market_cap_krw <= ctx.thresholds.limit_up_imminent_mcap_cap_krw
+    )
+
+
+# (cohort 태그, 판정함수) 레지스트리 — 순수 태그-조합 검색식은 여기 한 줄 추가.
 _SCREENERS: tuple[tuple[str, Callable[[Iterable[str]], bool]], ...] = (
     (SCREENER_SWING_QUALITY, matches_swing_quality),
     (SCREENER_SEPA_STAGE2, matches_sepa_stage2),
@@ -196,15 +299,32 @@ _SCREENERS: tuple[tuple[str, Callable[[Iterable[str]], bool]], ...] = (
     (SCREENER_PULLBACK_MOMENTUM_LEADER, matches_pullback_momentum_leader),
 )
 
-# 등록(signal_unit_registry)·drift-guard용 — 부착 가능한 모든 검색식 cohort 태그.
-SCREENER_TAGS: tuple[str, ...] = tuple(tag for tag, _ in _SCREENERS)
+# 태그 외에 per-candidate 숫자 게이트(ScreenerContext)를 함께 요구하는 검색식(A1~A3). context 미주입 시엔
+# 산출 불가(숫자 없음) → skip(honest·날조 금지). 순수 태그 검색식(_SCREENERS)과 분리해 기존 경로 무변경.
+_NUMERIC_SCREENERS: tuple[tuple[str, Callable[[Iterable[str], ScreenerContext], bool]], ...] = (
+    (SCREENER_THEME_LEADER, matches_theme_leader),
+    (SCREENER_DAY_SCALP_VOLATILITY, matches_day_scalp_volatility),
+    (SCREENER_LIMIT_UP_IMMINENT, matches_limit_up_imminent),
+)
+
+# 등록(signal_unit_registry)·drift-guard용 — 부착 가능한 모든 검색식 cohort 태그(순수 + 숫자게이트).
+SCREENER_TAGS: tuple[str, ...] = tuple(
+    tag for tag, _ in (*_SCREENERS, *_NUMERIC_SCREENERS)
+)
 
 
-def compute_screener_cohorts(votes: Iterable[str]) -> list[str]:
+def compute_screener_cohorts(
+    votes: Iterable[str], *, context: ScreenerContext | None = None
+) -> list[str]:
     """통합 engine_votes에 매칭되는 검색식의 cohort 태그 리스트(없으면 []). 순수·부수효과 없음.
 
     호출부(candidate_ranker._build_ranked)가 ``votes.extend`` 로 부착. family 무주입·trade-inert —
     forward edge 측정으로 "어느 검색식이 강세주를 잘 잡나" 사후 검증(measure-then-weight, 원칙 G).
+    ``context`` 주입 시(랭커 경로) 숫자 게이트 검색식(A1~A3)도 평가; 미주입(순수 태그 테스트/구 호출부)
+    이면 숫자 게이트 검색식은 skip(숫자 없이 floor 판정 불가·honest) → 기존 순수 태그 출력 무변경.
     """
     vs = frozenset(votes)
-    return [tag for tag, match in _SCREENERS if match(vs)]
+    tags = [tag for tag, match in _SCREENERS if match(vs)]
+    if context is not None:
+        tags.extend(tag for tag, match in _NUMERIC_SCREENERS if match(vs, context))
+    return tags

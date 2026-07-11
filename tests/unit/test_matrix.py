@@ -2,7 +2,7 @@
 어댑터 stamp 폐기 후 진입권한 부여 동등성/확대 diff (SL1b · D3-2·D3-3).
 
 핵심 계약:
-  · 매트릭스가 전 스캔 전략 어휘(playbook 10 + SCREENER 5 + candidate_type 8)를 커버(누락 시 fallback 침묵).
+  · 매트릭스가 전 스캔 전략 어휘(playbook 10 + SCREENER 9 + candidate_type 8)를 커버(누락 시 fallback 침묵).
   · playbook 행 = identity 부여(grant SSOT), SCREENER/candidate_type 행 = 부여 0.
   · 어댑터 stamp 폐기 후 랭커 allowed_playbooks 는 vote 태그 재구성으로 부여 = 종전 어댑터 stamp 와
     **byte-identical**(reconstruction == adapter stamp, per-tag test_grant_reconstruction 박제) → 확대 0.
@@ -37,6 +37,7 @@ from trade.strategy.matrix import (
 )
 from trade.strategy.ranking.candidate_ranker import rank
 from trade.strategy.ranking.screeners import (
+    SCREENER_DAY_SCALP_VOLATILITY,
     SCREENER_PULLBACK_MOMENTUM_LEADER,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
@@ -126,14 +127,25 @@ def test_grant_ssot_matches_catalog_producers() -> None:
 # 시드값 (research §2 D3-2 — 돌파류=BREAKOUT_WAIT·resistance / SWING_QUALITY=SUPPORT_WAIT·support)
 # --------------------------------------------------------------------------- #
 _SCREENER_PULLBACK_ROWS = {SCREENER_SWING_QUALITY, SCREENER_PULLBACK_MOMENTUM_LEADER}
+# DAY_SCALP(단타 변동성) = 즉시 진입 성격 → entry_strategy=IMMEDIATE(archetype/stop 은 돌파류와 동형 BREAKOUT·resistance).
+_SCREENER_IMMEDIATE_ROWS = {SCREENER_DAY_SCALP_VOLATILITY}
 
 
 def test_screener_breakout_rows_are_breakout_wait() -> None:
     for tag in SCREENER_TAGS:
-        if tag in _SCREENER_PULLBACK_ROWS:
-            continue  # 눌림류(SUPPORT_WAIT) — 별도 검증
+        if tag in _SCREENER_PULLBACK_ROWS or tag in _SCREENER_IMMEDIATE_ROWS:
+            continue  # 눌림류(SUPPORT_WAIT)·즉시류(IMMEDIATE) — 별도 검증
         row = SCAN_ENTRY_MATRIX[tag]
         assert row.entry_strategy == EntryStrategyLabel.BREAKOUT_WAIT.value
+        assert row.fallback_archetype == "BREAKOUT"
+        assert row.stop_source == "resistance"
+
+
+def test_screener_immediate_rows_are_immediate() -> None:
+    # DAY_SCALP_VOLATILITY(단타) = IMMEDIATE(실재 라벨·B-1 LOOSE 트랙)·BREAKOUT·resistance(모멘텀 정합).
+    for tag in _SCREENER_IMMEDIATE_ROWS:
+        row = SCAN_ENTRY_MATRIX[tag]
+        assert row.entry_strategy == EntryStrategyLabel.IMMEDIATE.value
         assert row.fallback_archetype == "BREAKOUT"
         assert row.stop_source == "resistance"
 

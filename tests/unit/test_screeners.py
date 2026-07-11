@@ -12,10 +12,22 @@ from trade.levels.producers.overhead_supply import (
     OVERHEAD_SUPPLY_CLEAR,
     OVERHEAD_SUPPLY_LIGHT,
 )
-from trade.shared.contracts.scanner_models import SpecialistVote
+from trade.observe.market_context.theme_cluster import (
+    THEME_CLUSTER_MEMBER,
+    THEME_LEADER_CANDIDATE,
+)
+from trade.shared.contracts.scanner_models import (
+    BarData,
+    ClassifiedCandidate,
+    ScoredCandidate,
+    ScoutResult,
+    SpecialistVote,
+)
 from trade.strategy.ranking import screeners
 from trade.strategy.ranking.candidate_ranker import rank
 from trade.strategy.ranking.screeners import (
+    SCREENER_DAY_SCALP_VOLATILITY,
+    SCREENER_LIMIT_UP_IMMINENT,
     SCREENER_MEGA_MULTIDAY,
     SCREENER_MEGA_MULTIDAY_NEAR,
     SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR,
@@ -23,13 +35,19 @@ from trade.strategy.ranking.screeners import (
     SCREENER_SEPA_STAGE2,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
+    SCREENER_THEME_LEADER,
+    ScreenerContext,
+    ScreenerThresholds,
     compute_screener_cohorts,
+    matches_day_scalp_volatility,
+    matches_limit_up_imminent,
     matches_mega_multiday,
     matches_mega_multiday_near,
     matches_mega_multiday_template_near,
     matches_pullback_momentum_leader,
     matches_sepa_stage2,
     matches_swing_quality,
+    matches_theme_leader,
 )
 from trade.strategy.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
 from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
@@ -369,3 +387,195 @@ def test_pullback_momentum_leader_registered_per_stock():
     assert SCREENER_PULLBACK_MOMENTUM_LEADER in SCREENER_TAGS
     assert SCREENER_PULLBACK_MOMENTUM_LEADER in reg.PER_STOCK_TAGS
     assert reg.family_of(SCREENER_PULLBACK_MOMENTUM_LEADER) == "screener"
+
+
+# --------------------------------------------------------------------------- #
+# A1-3: PULLBACK_MOMENTUM_LEADER 대장주 게이트 확장 (RS_LEADER OR THEME_LEADER_CANDIDATE)
+# --------------------------------------------------------------------------- #
+def test_mpl_theme_leader_satisfies_leader_gate_without_rs():
+    # 테마 대장주(THEME_LEADER_CANDIDATE)만으로도 대장주 게이트 충족(RS 없이도 매칭 = 확장 방향).
+    assert matches_pullback_momentum_leader([MPL_T1_DETECTED, THEME_LEADER_CANDIDATE]) is True
+    assert compute_screener_cohorts([MPL_T2_DETECTED, THEME_LEADER_CANDIDATE]) == [
+        SCREENER_PULLBACK_MOMENTUM_LEADER
+    ]
+
+
+def test_mpl_expansion_preserves_old_rs_only_matches():
+    # 확장(RS ⊂ RSORtheme)이라 종전 RS-only 매칭 집합은 부분집합으로 보존(축소 0).
+    for tier in (MPL_T1_DETECTED, MPL_T2_DETECTED, MPL_T3_DETECTED):
+        assert matches_pullback_momentum_leader([tier, TAG_RS_LEADER]) is True
+
+
+def test_mpl_neither_leader_axis_fails():
+    # tier 만 있고 RS·theme 둘 다 없으면 불매칭(대장주 게이트).
+    assert matches_pullback_momentum_leader([MPL_T1_DETECTED]) is False
+    assert matches_pullback_momentum_leader([THEME_CLUSTER_MEMBER]) is False  # 멤버(비리더)는 대장주 아님
+
+
+# --------------------------------------------------------------------------- #
+# A1~A3: 숫자 게이트 검색식 (ScreenerContext) — 순수 판정
+# --------------------------------------------------------------------------- #
+_THR = ScreenerThresholds()
+
+
+def _ctx(*, turnover=None, market_cap=1e12, rvol=8.0, atr_pct=0.05, thr=_THR):
+    return ScreenerContext(
+        turnover_krw=turnover, market_cap_krw=market_cap, rvol=rvol, atr_pct=atr_pct, thresholds=thr
+    )
+
+
+# ---- A1: SCREENER_THEME_LEADER ----
+def test_theme_leader_full_match():
+    ctx = _ctx(turnover=6e9)  # ≥ 50억
+    assert matches_theme_leader([THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE], ctx) is True
+
+
+def test_theme_leader_turnover_below_floor_fails():
+    ctx = _ctx(turnover=1e9)  # < 50억
+    assert matches_theme_leader([THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE], ctx) is False
+
+
+def test_theme_leader_none_turnover_fails():
+    ctx = _ctx(turnover=None)  # 산출 불가 = 불매칭(honest·날조 금지)
+    assert matches_theme_leader([THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE], ctx) is False
+
+
+def test_theme_leader_requires_member_and_leader():
+    ctx = _ctx(turnover=6e9)
+    assert matches_theme_leader([THEME_LEADER_CANDIDATE], ctx) is False       # 멤버 태그 없음
+    assert matches_theme_leader([THEME_CLUSTER_MEMBER], ctx) is False         # 리더 아님(멤버만)
+
+
+def test_theme_leader_excludes_limit_up_near():
+    # 상한가 임박(NEAR)은 과열 추격이라 분리 측정 → 테마 대장주에서 제외.
+    ctx = _ctx(turnover=6e9)
+    votes = [THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE, LIMIT_UP_NEAR]
+    assert matches_theme_leader(votes, ctx) is False
+
+
+# ---- A2: SCREENER_DAY_SCALP_VOLATILITY ----
+_DAY_SCALP_VOTES = ["CLOSE_STRONG"]
+
+
+def test_day_scalp_full_match():
+    ctx = _ctx(turnover=4e10, rvol=2.5, atr_pct=0.05)  # ≥300억·rvol≥2·atr%≥3%
+    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, ctx) is True
+
+
+def test_day_scalp_each_condition_fails():
+    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, _ctx(turnover=4e10, rvol=1.9, atr_pct=0.05)) is False  # rvol<2
+    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, _ctx(turnover=1e10, rvol=2.5, atr_pct=0.05)) is False  # turnover<300억
+    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, _ctx(turnover=4e10, rvol=2.5, atr_pct=0.02)) is False  # atr%<3%
+    assert matches_day_scalp_volatility(_DAY_SCALP_VOTES, _ctx(turnover=4e10, rvol=2.5, atr_pct=None)) is False  # atr% 산출불가
+    assert matches_day_scalp_volatility([], _ctx(turnover=4e10, rvol=2.5, atr_pct=0.05)) is False               # CLOSE_STRONG 없음
+
+
+# ---- A3: SCREENER_LIMIT_UP_IMMINENT ----
+_LIMIT_UP_VOTES = ["VOLUME_MONEY_SURGE_DETECTED", "CLOSE_STRONG", OVERHEAD_SUPPLY_CLEAR, LIMIT_UP_NEAR]
+
+
+def test_limit_up_imminent_full_match():
+    ctx = _ctx(market_cap=1e12)  # ≤ 2조
+    assert matches_limit_up_imminent(_LIMIT_UP_VOTES, ctx) is True
+
+
+def test_limit_up_imminent_alt_tags_match():
+    # OVERHEAD_LIGHT ↔ CLEAR, LIMIT_UP_MID ↔ NEAR (OR 게이트 대체 태그).
+    alt = ["VOLUME_MONEY_SURGE_DETECTED", "CLOSE_STRONG", OVERHEAD_SUPPLY_LIGHT, LIMIT_UP_MID]
+    assert matches_limit_up_imminent(alt, _ctx(market_cap=1e12)) is True
+
+
+def test_limit_up_imminent_mcap_cap_fails():
+    assert matches_limit_up_imminent(_LIMIT_UP_VOTES, _ctx(market_cap=3e12)) is False  # 시총 > 2조
+
+
+def test_limit_up_imminent_each_gate_fails():
+    # 각 태그 게이트 제거 시 불매칭.
+    for drop in ("VOLUME_MONEY_SURGE_DETECTED", "CLOSE_STRONG"):
+        assert matches_limit_up_imminent(
+            [v for v in _LIMIT_UP_VOTES if v != drop], _ctx(market_cap=1e12)
+        ) is False
+    # 천장 비혼잡(CLEAR/LIGHT 둘 다 없음) / 상한 근접(NEAR/MID 둘 다 없음) 불충족.
+    no_overhead = ["VOLUME_MONEY_SURGE_DETECTED", "CLOSE_STRONG", LIMIT_UP_NEAR]
+    assert matches_limit_up_imminent(no_overhead, _ctx(market_cap=1e12)) is False
+    no_limit = ["VOLUME_MONEY_SURGE_DETECTED", "CLOSE_STRONG", OVERHEAD_SUPPLY_CLEAR, LIMIT_UP_FAR]
+    assert matches_limit_up_imminent(no_limit, _ctx(market_cap=1e12)) is False
+
+
+# --------------------------------------------------------------------------- #
+# compute_screener_cohorts — context 게이팅 (미주입 = 숫자 검색식 skip)
+# --------------------------------------------------------------------------- #
+def test_compute_context_none_skips_numeric_screeners():
+    # 순수 태그만 있고 context 미주입 → 숫자 검색식(A1~A3)은 평가 안 함(기존 출력 무변경).
+    votes = [THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE]
+    assert compute_screener_cohorts(votes) == []  # context=None → THEME_LEADER 미평가
+
+
+def test_compute_context_emits_numeric_screeners():
+    votes = [THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE]
+    cohorts = compute_screener_cohorts(votes, context=_ctx(turnover=6e9))
+    assert cohorts == [SCREENER_THEME_LEADER]
+
+
+def test_numeric_screeners_registered_per_stock():
+    for tag in (SCREENER_THEME_LEADER, SCREENER_DAY_SCALP_VOLATILITY, SCREENER_LIMIT_UP_IMMINENT):
+        assert tag in SCREENER_TAGS
+        assert tag in reg.PER_STOCK_TAGS
+        assert reg.family_of(tag) == "screener"
+
+
+def test_theme_membership_tags_registered_theme_family():
+    for tag in (THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE):
+        assert tag in reg.PER_STOCK_TAGS
+        assert reg.family_of(tag) == "theme"
+
+
+# --------------------------------------------------------------------------- #
+# CLOSE_STRONG 리터럴 drift-guard (import 상수 없음 → producer 소스 핀)
+# --------------------------------------------------------------------------- #
+def test_close_strong_literal_matches_producer_source():
+    import trade.strategy.signals.route.specialist_runner as sr
+
+    src = Path(sr.__file__).read_text(encoding="utf-8")
+    assert 'votes.append("CLOSE_STRONG")' in src, "close_strength_engine의 CLOSE_STRONG producer가 사라짐(drift)"
+    assert screeners._CLOSE_STRONG == "CLOSE_STRONG"
+    assert screeners._CLOSE_STRONG in screeners.LITERAL_GUARDED_TAGS
+
+
+# --------------------------------------------------------------------------- #
+# 실배선 — rank 가 bar 에서 ScreenerContext 를 구성해 숫자 검색식 태그를 실제로 붙이는가
+# --------------------------------------------------------------------------- #
+def _scored_bar(symbol, votes, *, turnover_krw=None, market_cap_krw=2e11, rvol=8.0, atr_14=2.0):
+    bar = BarData(
+        symbol=symbol, trading_date="2026-06-01", open=100.0, high=101.0, low=99.0,
+        close=100.0, volume=1000, market_cap_krw=market_cap_krw, avg_volume_20=1000.0,
+        atr_14=atr_14, rvol=rvol, turnover_krw=turnover_krw,
+    )
+    scout = ScoutResult(symbol=symbol, bar=bar, scout_score=70.0, rvol_score=70.0,
+                        level_proximity_score=70.0)
+    classified = ClassifiedCandidate(scout=scout, candidate_types=["INTRADAY_MOMENTUM"])
+    vote = SpecialistVote(
+        engine_name="t", family_scores={}, votes=list(votes), key_levels={},
+        activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+    return ScoredCandidate(classified=classified, specialist_votes=[vote])
+
+
+def test_day_scalp_wiring_end_to_end():
+    # turnover 4e10(≥300억)·rvol 8·atr14 4/close 100=4%(≥3%)·CLOSE_STRONG → SCREENER_DAY_SCALP_VOLATILITY.
+    sc = _scored_bar("X", ["CLOSE_STRONG"], turnover_krw=4e10, rvol=8.0, atr_14=4.0)
+    [r] = rank([sc])
+    assert SCREENER_DAY_SCALP_VOLATILITY in r.engine_votes
+
+
+def test_theme_leader_wiring_end_to_end():
+    sc = _scored_bar("X", [THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE], turnover_krw=6e9)
+    [r] = rank([sc])
+    assert SCREENER_THEME_LEADER in r.engine_votes
+
+
+def test_day_scalp_wiring_below_turnover_no_tag():
+    # turnover 1e5(close*volume proxy)면 floor 미달 → 태그 없음(숫자 게이트 실작동 증명).
+    sc = _scored_bar("X", ["CLOSE_STRONG"], turnover_krw=None, rvol=8.0, atr_14=4.0)
+    [r] = rank([sc])
+    assert SCREENER_DAY_SCALP_VOLATILITY not in r.engine_votes

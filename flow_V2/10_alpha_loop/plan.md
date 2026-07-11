@@ -1,0 +1,46 @@
+# 알파 구체화 루프 — 백로그·계약 (캠페인 S0~S7 완주 후속 · owner 2026-07-11)
+
+> 조사 2트랙(2026-07-12): 내부 지형 = researcher(전략 커버리지 file:line) · 외부 = Grok research
+> (SEPA/CANSLIM 수치·네이버 테마·JFE overnight·ignition 실무컷·추세선 실코드 3종 — 신뢰도 등급 포함,
+> 원문 = 세션 로그). 요지만 박제. 원칙 = prior-first(이론값 즉시 배선·shadow 재보정)·측정축은 cohort
+> (family={}·trade-inert)·실매매 금지 불변.
+
+## 슬라이스 백로그 (난이도·게이트 순)
+
+| # | 항목 | 내용 | 게이트 | 상태 |
+|---|---|---|---|---|
+| A1 | **THEME_LEADER 배선** | detect_theme_clusters(완성·caller 0) orchestration 배선 + 클러스터 내 리더 판정(turnover/RS rank) + SCREENER_THEME_LEADER cohort + MPL 대장주 게이트 v1(RS_LEADER∧theme) + stale docstring 정정 | 없음(뉴스 표제 가용) | ✅ 2026-07-12 |
+| A2 | **DAY_SCALP_VOLATILITY daily-proxy** | rvol≥2·turnover floor·atr14 상위·CLOSE_STRENGTH — screener_design.md:47 집행 | 없음 | ✅ 〃 |
+| A3 | **LIMIT_UP_IMMINENT daily-proxy** | VOLUME_MONEY_SURGE∧CLOSE_STRENGTH∧OVERHEAD_SUPPLY∧LIMIT_UP_NEAR·MID∧시총 게이트 신설 — screener_design.md:46 | 없음(intraday 완성은 B2) | ✅ 〃 |
+| B1 | **TRENDLINE producer** | trade/levels 빗각 산출 신설(pivot pairs·≥3 touch·tol=f(ATR)·score=touch/dist×age — pytrendline·neurotrader·trendln prior) + TRENDLINE_WAIT 좌표 발급 + 시나리오 연결 | 없음(일봉·_swings 가용) | ◻ 다음 |
+| B2 | LIMIT_UP_IMMINENT·DAY_SCALP intraday 완성 | KIS 체결강도(raw)·OBI·분봉 rvol·전일고 돌파 — Grok 실무컷(체결강도≥150 3분·거래대금 50~100억) prior | **평일 probe** | ◻ |
+| B3 | **CLOSE_BET 종가배팅** | Whiplash 3조건(시가<전일저 ∧ 종가>중심선 ∧ 양봉·익일 시가 청산)+overnight cohort(JFE Lou-Polk-Skouras 문헌) | krx_session 종가단일가 지원 재확인(미직독) | ◻ |
+| C1 | **entry_strategy→집행 차별화** | 2차 라벨(지지터치/돌파/리테스트/추세선)이 표시 전용 — TriggerIntent 파생·대기방식 차별 설계(§3-J 최대 잠재 갭·feedback-pro-trader-dynamic 상류) | 설계 선행(lead) | ◻ |
+| C2 | chandelier live atr_at_entry 스탬프 | shadow 배선·live 스탬프만 공백(models.py:264) | order-path 소검수 | ◻ |
+| C3 | Allocator(AB-0008) 배선 | allocate_portfolio 순수함수 실재·호출 0 — 현 라이브 = heat cap 6%만 | 사이징 정책 = 오프라인 검증 슬라이스 + owner | ◻ |
+| C4 | 3rd tranche 배선 | substrate 지원·실배선 2-leg | owner 사다리 정책 확인 | ◻ |
+| — | backlog 재동기화 | AB-0009 = 구현 완료 실측(stale) 반영 | — | ✅ 〃 |
+
+## 외부 조사 요지 (Grok — 신뢰도 태그)
+
+- **THEME_LEADER prior**(중): 클러스터 size≥3 ∧ 리더 = 클러스터 내 turnover rank ≤2 ∨ RS_LEADER ∧
+  turnover floor(50~100억 prior) ∧ NOT LIMIT_UP_NEAR(과열 분리 측정). 네이버 테마 페이지는 비공식
+  스크래핑이라 배제 — 자체 뉴스 클러스터 + 업종맵 축.
+- **ignition 실무컷**(중하·과최적화 주의): 체결강도≥100 기본/≥150 3분 유지·당일 거래대금 50~300억·
+  분당 10억(단일출처)·전일고 돌파. KIS raw 체결강도 ≠ V3 70/30 proxy(정직 표기).
+- **종가배팅**(문헌 높음·KR 적용 중): JFE 2019 overnight alpha +3.47%/월(US·포트폴리오 평균) —
+  KR 재현은 shadow cohort 필수. Whiplash 3조건 = 단일 블로그 prior.
+- **추세선**(방법 높음): pivot 분리 0.2×range·터치 오차 0.06×range·돌파 0.08×range(pytrendline)·
+  회귀 residual pivot + 무관통 기울기 최적화(neurotrader·파라미터 1개=윈도우).
+- SEPA 8조건·VCP 스톱 7~8%(높음) = 기존 SEPA_STAGE2와 정합 — pivot-entry 시나리오 강화만 후보.
+
+## 검수 기록 (A1~A3 — quant-reviewer MERGE-OK·S0~S2 0)
+S3 5건 중 3건 즉시 수정(전원 결측 turnover 클러스터의 알파벳 리더 차단+회귀 테스트·mcap 결측
+honest-skip 가드·docstring parity 오기), 2건 귀속: ①theme CMH 한계(within-day 공동움직임은 층화로
+제거 불가 — 승격 probation 게이트가 흡수·tag_edge_report 자체 caveat 정직) ②리더 선택성(rank≤2 =
+size-3에서 67% — shadow forward로 튜닝, 아래 표 B2와 병행). velocity 상한 미정렬(pre-existing)은
+별도: compute_news_velocity에 `<= now` 상한 추가 검토(replay 미래표제 계상 잠재) → 다음 슬라이스.
+
+## 잔여 위험 귀속
+- day-clustering: 테마 cohort 측정은 day-stratified 필수(기존 CMH 규율 승계) — A1 측정 소비자에 명시.
+- B2·B3 probe = 평일 게이트(점화 게이트 4항과 병행). C3 = 정책급(사이징) — §7-8⑤ 오프라인 검증 선행.

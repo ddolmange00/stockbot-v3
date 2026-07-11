@@ -1495,3 +1495,129 @@ def test_seed_leaves_universe_measurement_byte_identical(tmp_path: Path):
     # universe 측정 전량 동일(seed 는 측정에 스며들지 않음)
     assert seeded_snaps == notseed_snaps
     assert seeded_rej == notseed_rej
+
+
+# === A1: 뉴스 테마 클러스터 → THEME_* cohort 태그 (cross-symbol·측정축·trade-inert) ===
+
+from datetime import datetime  # noqa: E402
+
+from trade.strategy.signals.event.news_velocity import NewsArticleRow  # noqa: E402
+
+_NEWS_NOW = datetime.fromisoformat(NOW_ISO)
+
+
+class _FakeNewsProvider:
+    """NewsVelocityProvider seam(테스트용) — 티커 → 표제 목록."""
+
+    def __init__(self, titles_by_symbol: dict[str, list[str]]) -> None:
+        self._titles = titles_by_symbol
+
+    def get_articles(self, symbol: str):
+        return [
+            NewsArticleRow(pub_date=_NEWS_NOW.replace(hour=8, minute=0), title=t)
+            for t in self._titles.get(symbol, [])
+        ]
+
+
+def _cand_by_symbol(data: dict) -> dict[str, dict]:
+    return {c["symbol"]: c for c in data["candidates"]}
+
+
+def test_theme_leader_cohort_tagged_end_to_end(tmp_path: Path):
+    # A,B,C 세 종목이 "방산" 테마 공유(size 3 클러스터). A·B 는 거래대금 상위(리더), C 는 하위(멤버만).
+    bars = {
+        "A": _bar("A", volume=2_000_000),   # turnover 200억 (leader)
+        "B": _bar("B", volume=2_000_000),   # turnover 200억 (leader)
+        "C": _bar("C", volume=1_000_000),   # turnover 100억 (member only)
+    }
+    news = _FakeNewsProvider({
+        "A": ["에이 방산 급등"],
+        "B": ["비 방산 호조"],
+        "C": ["씨 방산 부문"],
+    })
+    rep = run_scan(FakeProvider(bars), "KR", "CLOSE", TDATE, tmp_path,
+                   news_provider=news, news_now=_NEWS_NOW)
+    cands = _cand_by_symbol(read_json(rep.path))
+    # 세 종목 모두 클러스터 멤버.
+    for sym in ("A", "B", "C"):
+        assert "THEME_CLUSTER_MEMBER" in cands[sym]["engine_votes"]
+    # A·B = 리더 → THEME_LEADER_CANDIDATE + SCREENER_THEME_LEADER(turnover 200억 ≥ 50억 floor).
+    for sym in ("A", "B"):
+        assert "THEME_LEADER_CANDIDATE" in cands[sym]["engine_votes"]
+        assert "SCREENER_THEME_LEADER" in cands[sym]["engine_votes"]
+    # C = 멤버지만 리더 아님 → 리더/검색식 태그 없음.
+    assert "THEME_LEADER_CANDIDATE" not in cands["C"]["engine_votes"]
+    assert "SCREENER_THEME_LEADER" not in cands["C"]["engine_votes"]
+
+
+def test_no_theme_tags_without_news_provider(tmp_path: Path):
+    # 뉴스 provider 미주입 = 테마 substrate off → THEME_* 태그 0(byte-identical 경로).
+    bars = {"A": _bar("A"), "B": _bar("B"), "C": _bar("C")}
+    rep = run_scan(FakeProvider(bars), "KR", "CLOSE", TDATE, tmp_path)
+    for c in read_json(rep.path)["candidates"]:
+        assert "THEME_CLUSTER_MEMBER" not in c["engine_votes"]
+        assert "SCREENER_THEME_LEADER" not in c["engine_votes"]
+
+
+def test_theme_below_min_cluster_size_no_tag(tmp_path: Path):
+    # 2종목만 공유(size 2 < THEME_MIN_CLUSTER_SIZE 3) → 클러스터 미형성 → 태그 0.
+    bars = {"A": _bar("A"), "B": _bar("B"), "C": _bar("C")}
+    news = _FakeNewsProvider({
+        "A": ["에이 방산 급등"], "B": ["비 방산 호조"], "C": ["씨 반도체 실적"],
+    })
+    rep = run_scan(FakeProvider(bars), "KR", "CLOSE", TDATE, tmp_path,
+                   news_provider=news, news_now=_NEWS_NOW)
+    for c in read_json(rep.path)["candidates"]:
+        assert "THEME_CLUSTER_MEMBER" not in c["engine_votes"]
+
+
+class _CountingNewsProvider:
+    """get_articles 호출 횟수를 심볼별로 센다(no-double-fetch 회귀 방지)."""
+
+    def __init__(self, titles_by_symbol: dict[str, list[str]]) -> None:
+        self._titles = titles_by_symbol
+        self.calls: dict[str, int] = {}
+
+    def get_articles(self, symbol: str):
+        self.calls[symbol] = self.calls.get(symbol, 0) + 1
+        return [
+            NewsArticleRow(pub_date=_NEWS_NOW.replace(hour=8, minute=0), title=t)
+            for t in self._titles.get(symbol, [])
+        ]
+
+
+def test_news_fetched_once_per_symbol(tmp_path: Path):
+    # 테마 키워드 수집 + velocity enrich 가 같은 심볼 뉴스를 읽어도 scan-scoped 캐시로 fetch 1회(이중 호출 0).
+    bars = {"A": _bar("A"), "B": _bar("B")}
+    news = _CountingNewsProvider({"A": ["에이 방산 급등"], "B": ["비 방산 호조"]})
+    run_scan(FakeProvider(bars), "KR", "CLOSE", TDATE, tmp_path,
+             news_provider=news, news_now=_NEWS_NOW)
+    assert news.calls == {"A": 1, "B": 1}  # 각 심볼 정확히 1회(테마+velocity 공유)
+
+
+class _BrokenNewsProvider:
+    def get_articles(self, symbol: str):
+        raise RuntimeError("news backend down")
+
+
+def test_broken_news_provider_fail_soft(tmp_path: Path):
+    # 뉴스 fetch 예외가 후보 산출을 절대 막지 않는다(fail-soft·high-recall 보호).
+    bars = {"A": _bar("A"), "B": _bar("B")}
+    rep = run_scan(FakeProvider(bars), "KR", "CLOSE", TDATE, tmp_path,
+                   news_provider=_BrokenNewsProvider(), news_now=_NEWS_NOW)
+    assert rep.candidate_count == 2  # 스캔 정상 완료
+    for c in read_json(rep.path)["candidates"]:
+        assert "THEME_CLUSTER_MEMBER" not in c["engine_votes"]
+
+
+def test_theme_tags_do_not_change_rank_score(tmp_path: Path):
+    # THEME_* cohort 는 family={} → context_score(정렬 키)는 뉴스 provider 유무와 무관(trade-inert).
+    bars = {"A": _bar("A", volume=2_000_000), "B": _bar("B", volume=2_000_000),
+            "C": _bar("C", volume=1_000_000)}
+    news = _FakeNewsProvider({"A": ["에이 방산 급등"], "B": ["비 방산 호조"], "C": ["씨 방산 부문"]})
+    rep0 = run_scan(FakeProvider(bars), "KR", "CLOSE", TDATE, tmp_path / "a")
+    rep1 = run_scan(FakeProvider(bars), "KR", "CLOSE", TDATE, tmp_path / "b",
+                    news_provider=news, news_now=_NEWS_NOW)
+    score0 = {c["symbol"]: c["context_score"] for c in read_json(rep0.path)["candidates"]}
+    score1 = {c["symbol"]: c["context_score"] for c in read_json(rep1.path)["candidates"]}
+    assert score0 == score1  # 테마 태그는 랭킹 점수/정렬에 무영향

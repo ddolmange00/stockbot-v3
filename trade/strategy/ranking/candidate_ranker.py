@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 
+from trade.learn.measurement.reject_tracker.models import resolve_turnover_krw
 from trade.levels.producers.level_confluence import compute_level_confluence
 from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from trade.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
@@ -32,7 +33,11 @@ from trade.strategy.ranking.quality_reversal_cohort import (
     compute_bear_accumulate,
     compute_quality_reversal_cohort,
 )
-from trade.strategy.ranking.screeners import compute_screener_cohorts
+from trade.strategy.ranking.screeners import (
+    ScreenerContext,
+    ScreenerThresholds,
+    compute_screener_cohorts,
+)
 from trade.strategy.ranking.swing_score import momentum_affine, ordinal_score, reversion_band
 from trade.strategy.signal_contract import Signal, project_signal
 from trade.strategy.signals.enrich.fundamentals import (
@@ -327,9 +332,17 @@ def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
     # compute_value_area 단일(셋 다 finite>0 보장·None 이면 셋 다 미방출)이라 현재 partial 경로 없음(§3-J lock).
 
 
-def rank(candidates: list[ScoredCandidate], top_n: int | None = None) -> list[RankedCandidate]:
-    """質(day/swing prior)·타이밍(scout) 결합 정렬, rank 1..N 부여. fail-soft 시 scout 단독 강등."""
-    ranked = [_build_ranked(c) for c in candidates]
+def rank(
+    candidates: list[ScoredCandidate],
+    top_n: int | None = None,
+    *,
+    screener_thresholds: ScreenerThresholds | None = None,
+) -> list[RankedCandidate]:
+    """質(day/swing prior)·타이밍(scout) 결합 정렬, rank 1..N 부여. fail-soft 시 scout 단독 강등.
+
+    ``screener_thresholds`` = A1~A3 숫자 게이트 검색식 floor(env 튜닝·미주입 시 prior 기본). trade-inert
+    (측정축 cohort 태그만·랭킹/진입 무영향)."""
+    ranked = [_build_ranked(c, screener_thresholds=screener_thresholds) for c in candidates]
     # 質·타이밍 결합 정렬(prior-first 2026-07-02): _apply_profile_scores가 day/swing 質(이론 prior 산출)을
     # scout(타이밍)와 equal-weight 결합해 context_score(정렬 키)를 산출 + intraday/swing score도 분리 주입.
     # fail-soft(trade-inert·S0 선례): 결합 실패가 candidate production을 막지 않게 격리(예외 시 _build_ranked의
@@ -568,7 +581,31 @@ def _tag_confluence_cohorts(
         key_levels["resistance_zone_count"] = rzone.count
 
 
-def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
+def _screener_context(bar, thresholds: ScreenerThresholds | None) -> ScreenerContext:
+    """bar 숫자 특성 → ScreenerContext(A1~A3 숫자 게이트 검색식 입력). trade-inert.
+
+    turnover = universe/reject 와 동일 basis(resolve_turnover_krw: 공식 거래대금→close*volume proxy→None).
+    atr_pct = atr14/close(close≤0/비유한 = None·honest·날조 금지). None floor 입력은 그 검색식만 불매칭.
+    """
+    close = float(bar.close)
+    turnover = resolve_turnover_krw(bar.turnover_krw, close, float(bar.volume))
+    atr_pct = (
+        bar.atr_14 / close
+        if (math.isfinite(close) and close > 0 and math.isfinite(bar.atr_14))
+        else None
+    )
+    return ScreenerContext(
+        turnover_krw=turnover,
+        market_cap_krw=bar.market_cap_krw,
+        rvol=bar.rvol,
+        atr_pct=atr_pct,
+        thresholds=thresholds or ScreenerThresholds(),
+    )
+
+
+def _build_ranked(
+    candidate: ScoredCandidate, *, screener_thresholds: ScreenerThresholds | None = None
+) -> RankedCandidate:
     family_scores = aggregate(candidate)  # emit·calibration 용도(랭킹 미사용)
     # 랭킹·schema score 3필드 전부 측정된 scout_score(intraday/swing 분별자 미측정 → 동일값,
     # 정직. schema v2에서 nullable/selection_score 분리는 별도).
@@ -595,8 +632,11 @@ def _build_ranked(candidate: ScoredCandidate) -> RankedCandidate:
 
     # A-발굴 검색식 레이어(2026-07-09): 명명 검색식(기존 이진 태그 AND/OR 조합) 매칭 시 SCREENER_*
     # cohort 태그 부착(family={}·측정축·랭킹/진입 무영향). 전 cohort-tagger 뒤에 실행 → 통합 votes
-    # 최종본을 읽는다. forward edge로 "어느 검색식이 강세주를 잘 잡나" 사후 검증(원칙 G).
-    votes.extend(compute_screener_cohorts(votes))
+    # 최종본을 읽는다. 숫자 게이트 검색식(A1~A3)엔 bar 에서 구성한 ScreenerContext(거래대금·시총·rvol·
+    # atr%)를 함께 넘긴다. forward edge로 "어느 검색식이 강세주를 잘 잡나" 사후 검증(원칙 G).
+    votes.extend(
+        compute_screener_cohorts(votes, context=_screener_context(bar, screener_thresholds))
+    )
 
     # S3 SL1a(2026-07-11): 2단 전략 라벨 도출(1차 스캔 전략 provenance + 2차 진입 대기 상태). 전
     # cohort-tagger·screener extend 뒤에 실행 → 통합 votes 최종본을 읽는다(SCREENER_* cohort 우선순위 정확).

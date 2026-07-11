@@ -5,33 +5,57 @@ PER-SYMBOL news_velocity (news_velocity.py); there is no CROSS-symbol link. This
 theme clusters — a keyword shared by >= min_symbols candidates in the same scan — from each
 candidate's news keywords.
 
-CAUTION (Codex 경고): a theme tag is MORE dangerous than a per-stock tag because it
-is cross-symbol AND day-clustered (one event correlates many names on one day, so naive forward
-stats over-count). So this module ONLY detects clusters; it attaches NO family_scores and makes NO
-ranking/entry change. A theme is a FILE-LEVEL cohort axis (like market_breadth / market_regime —
-NOT a per-candidate engine_vote), to be measured with day-cluster-aware stratification BEFORE any
-weighting. Promotion is gated on that measurement, never automatic.
+CAUTION (Codex 경고): a theme signal is MORE dangerous than a plain per-stock tag because it is
+cross-symbol AND day-clustered (one event correlates many names on one day, so naive forward stats
+over-count). This module ONLY detects clusters and derives membership; it attaches NO family_scores
+and makes NO ranking/entry change. Membership is surfaced by the CALLER (scan_orchestrator, A1) as a
+per-candidate cohort tag (``THEME_CLUSTER_MEMBER`` / ``THEME_LEADER_CANDIDATE``) — unlike market_breadth
+(identical on every candidate = zero within-day contrast, so it stays file-level), theme membership
+VARIES between stocks on one day, so it is a legitimate per-stock cohort. But its forward outcome is
+day-clustered, so it MUST be measured with day-cluster-aware stratification (CMH), never a naive
+binomial, and promotion to weighting is gated on that measurement, never automatic.
 
 PURE: no network, no model, no I/O. Tokenization is deliberately simple (whitespace + punctuation,
 stopword + min-length filter) — Korean morphological analysis is a heavier dependency whose value
-must itself be measured first; the simple tokenizer is the honest current substrate. Keyword
-SOURCE (news titles) is supplied by the caller — NewsArticleRow currently keeps only pub_date, so
-wiring a title feed is a separate slice (this module takes pre-extracted keywords so it is testable
-and feed-agnostic).
+must itself be measured first; the simple tokenizer is the honest current substrate. Keyword SOURCE
+(news titles) is supplied by the caller — ``NewsArticleRow`` carries the title (naver_news captures
+it); the orchestrator windows+tokenizes fresh titles into keyword sets (news_velocity.extract_theme_
+keywords) and passes them here, so this module stays testable and feed-agnostic.
 """
 from __future__ import annotations
 
+import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 
 __all__ = [
     "DEFAULT_STOPWORDS",
+    "THEME_CLUSTER_MEMBER",
+    "THEME_LEADER_CANDIDATE",
+    "THEME_LEADER_TURNOVER_RANK",
+    "THEME_MIN_CLUSTER_SIZE",
+    "THEME_TAGS",
     "ThemeCluster",
     "ThemeClusterParams",
+    "ThemeMembership",
+    "assign_theme_membership",
     "detect_theme_clusters",
     "tokenize_title",
 ]
+
+# ── per-candidate cohort tags (측정축·family={}·랭킹/진입 무영향, A1) ──────────────────────────────
+# Attached by the CALLER (scan_orchestrator) to candidates that belong to a qualifying theme cluster.
+# THEME_LEADER_CANDIDATE ⊂ THEME_CLUSTER_MEMBER (a leader is always a member). Importable constants so
+# screeners/registry pin them via import (원칙 A drift-guard), not string literals.
+THEME_CLUSTER_MEMBER = "THEME_CLUSTER_MEMBER"
+THEME_LEADER_CANDIDATE = "THEME_LEADER_CANDIDATE"
+THEME_TAGS: tuple[str, ...] = (THEME_CLUSTER_MEMBER, THEME_LEADER_CANDIDATE)
+
+# A "theme" needs >= 3 names to be a real cluster (2 is a weak coincidence); the leader is the top-2 by
+# same-day turnover within the cluster OR a cross-sectional RS leader (donsan "테마 대장주" v1 근사).
+THEME_MIN_CLUSTER_SIZE = 3
+THEME_LEADER_TURNOVER_RANK = 2
 
 # Common non-theme Korean/market tokens — a small honest default (domain stopwords), extendable via
 # params. NOT a curated theme dictionary (that would be fabricated per 원칙 A); just noise removal.
@@ -139,3 +163,58 @@ def detect_theme_clusters(
     ]
     clusters.sort(key=lambda c: (-c.size, c.keyword))
     return clusters
+
+
+@dataclass(frozen=True)
+class ThemeMembership:
+    """Per-symbol theme membership derived from the detected clusters. ``is_member`` is always True
+    (only members are keyed); ``is_leader`` = top-N by same-day turnover in some cluster OR RS leader."""
+
+    is_member: bool
+    is_leader: bool
+
+
+def _turnover_sort_key(turnover: float | None) -> float:
+    """Sort key so higher turnover ranks earlier; None/invalid ranks last (never a leader by turnover)."""
+    if turnover is None or not (isinstance(turnover, (int, float)) and math.isfinite(turnover)):
+        return math.inf  # sorts last
+    return -float(turnover)
+
+
+def assign_theme_membership(
+    clusters: Iterable[ThemeCluster],
+    turnover_by_symbol: Mapping[str, float | None],
+    rs_leader_symbols: Collection[str],
+    *,
+    leader_turnover_rank: int = THEME_LEADER_TURNOVER_RANK,
+) -> dict[str, ThemeMembership]:
+    """Per-symbol theme membership + leader flag (A1 리더 판정 v1). Pure·deterministic·부수효과 없음.
+
+    Every symbol in any given cluster is a MEMBER. A symbol is a LEADER of a cluster if it is within the
+    top ``leader_turnover_rank`` by same-day turnover in that cluster (deterministic symbol tie-break)
+    OR it carries the cross-sectional RS_LEADER tag. A symbol may belong to several clusters — leader in
+    ANY makes it a leader. The caller (scan_orchestrator) should pass clusters already gated on
+    ``THEME_MIN_CLUSTER_SIZE`` (detect_theme_clusters min_symbols) so membership implies a real theme.
+    """
+    rs = frozenset(rs_leader_symbols)
+    result: dict[str, ThemeMembership] = {}
+    for cluster in clusters:
+        # turnover 유효값 보유 심볼만 turnover 리더 후보 — 전원 결측 클러스터에서 알파벳 tie-break 가
+        # 임의 심볼을 "리더"로 만드는 것을 차단(그 경우 리더 경로는 RS_LEADER 만 남는다).
+        with_turnover = [
+            s for s in cluster.symbols
+            if _turnover_sort_key(turnover_by_symbol.get(s)) != math.inf
+        ]
+        ranked = sorted(
+            with_turnover,
+            key=lambda s: (_turnover_sort_key(turnover_by_symbol.get(s)), s),
+        )
+        top = set(ranked[:leader_turnover_rank])
+        for sym in cluster.symbols:
+            is_leader = sym in top or sym in rs
+            prev = result.get(sym)
+            result[sym] = ThemeMembership(
+                is_member=True,
+                is_leader=is_leader or (prev.is_leader if prev is not None else False),
+            )
+    return result

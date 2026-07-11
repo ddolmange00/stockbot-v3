@@ -19,6 +19,7 @@ from trade.strategy.signals.event.news_velocity import (
     NewsVelocityParams,
     NewsVelocitySignal,
     compute_news_velocity,
+    extract_theme_keywords,
 )
 
 KST = timezone(timedelta(hours=9))
@@ -45,6 +46,44 @@ def test_articles_in_window_counted():
     sig = compute_news_velocity(articles, NOW, NewsVelocityParams(window_hours=3.0))
     assert sig.articles_in_window == 3
     assert sig.velocity_per_hour == pytest.approx(1.0)
+
+
+# ---------------------------------------------------------------------------
+# extract_theme_keywords (A1 theme clustering input)
+# ---------------------------------------------------------------------------
+def _titled(minutes_ago: float, title: str) -> NewsArticleRow:
+    return NewsArticleRow(pub_date=NOW - timedelta(minutes=minutes_ago), title=title)
+
+
+def test_extract_keywords_in_window():
+    arts = [_titled(30, "방산 수주 급증"), _titled(60, "원전 수출 확대")]
+    kws = extract_theme_keywords(arts, NOW, NewsVelocityParams(window_hours=3.0))
+    assert "방산" in kws and "원전" in kws
+
+
+def test_extract_keywords_excludes_out_of_window():
+    # 200분 전 기사(1h 윈도우 밖)의 키워드는 제외.
+    arts = [_titled(30, "방산 수주"), _titled(200, "원전 수출")]
+    kws = extract_theme_keywords(arts, NOW, NewsVelocityParams(window_hours=1.0))
+    assert "방산" in kws and "원전" not in kws
+
+
+def test_extract_keywords_excludes_future_dated():
+    # pub_date > now(시계 왜곡·미래 기사) = look-ahead → 제외.
+    future = NewsArticleRow(pub_date=NOW + timedelta(minutes=5), title="방산 미래기사")
+    kws = extract_theme_keywords([future], NOW, NewsVelocityParams(window_hours=3.0))
+    assert kws == set()
+
+
+def test_extract_keywords_excludes_tz_naive():
+    naive = NewsArticleRow(pub_date=datetime(2026, 6, 2, 21, 0, 0), title="방산 수주")
+    assert extract_theme_keywords([naive], NOW) == set()
+
+
+def test_extract_keywords_empty_and_naive_now():
+    assert extract_theme_keywords([], NOW) == set()
+    with pytest.raises(ValueError):
+        extract_theme_keywords([_titled(10, "방산")], datetime(2026, 6, 2, 22, 0, 0))
 
 
 def test_articles_outside_window_excluded():

@@ -39,6 +39,8 @@ from trade.strategy.labels import (
     derive_entry_strategy_v0,
 )
 from trade.strategy.ranking.screeners import (
+    SCREENER_DAY_SCALP_VOLATILITY,
+    SCREENER_LIMIT_UP_IMMINENT,
     SCREENER_MEGA_MULTIDAY,
     SCREENER_MEGA_MULTIDAY_NEAR,
     SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR,
@@ -46,6 +48,7 @@ from trade.strategy.ranking.screeners import (
     SCREENER_SEPA_STAGE2,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
+    SCREENER_THEME_LEADER,
 )
 from trade.strategy.strategy_catalog import (
     derive_engine_producer_playbooks,
@@ -138,6 +141,12 @@ _SCREENER_SEED: dict[str, tuple[str, str, str]] = {
     # SCREENER 행이라 granted=()(provenance) — 부여는 밑 엔진 태그 reconstruction 뿐(확대 0).
     SCREENER_PULLBACK_MOMENTUM_LEADER: (
         EntryStrategyLabel.SUPPORT_WAIT.value, "PULLBACK", "support"),
+    # A1~A3(alpha_loop): 테마 대장주·상한가 임박 = 모멘텀 추종(돌파 대기·SEPA/MEGA 계열 동형) →
+    # BREAKOUT_WAIT·BREAKOUT·resistance. 단타 변동성(DAY_SCALP)은 즉시 진입 성격(B-1 LOOSE 트랙) →
+    # entry_strategy=IMMEDIATE(실재 라벨)·archetype/stop 은 INTRADAY_MOMENTUM_CHASE 정합 BREAKOUT·resistance.
+    SCREENER_THEME_LEADER: (EntryStrategyLabel.BREAKOUT_WAIT.value, "BREAKOUT", "resistance"),
+    SCREENER_LIMIT_UP_IMMINENT: (EntryStrategyLabel.BREAKOUT_WAIT.value, "BREAKOUT", "resistance"),
+    SCREENER_DAY_SCALP_VOLATILITY: (EntryStrategyLabel.IMMEDIATE.value, "BREAKOUT", "resistance"),
 }
 
 

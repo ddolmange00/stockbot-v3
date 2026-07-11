@@ -112,6 +112,7 @@ from trade.shared.utils.time_utils import (
     utc_now_iso,
 )
 from trade.strategy.engine_registry import EngineToggleConfig
+from trade.strategy.ranking.screeners import ScreenerThresholds
 from trade.strategy.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
@@ -278,6 +279,7 @@ def run_scan_once(
     scout_score_min: float | None = None,
     engine_toggle: EngineToggleConfig | None = None,
     classifier_params: ClassifierParams | None = None,
+    screener_thresholds: ScreenerThresholds | None = None,
 ) -> ScanReport:
     """provider 주입형 1회 스캔(네트워크 격리 테스트 가능).
 
@@ -358,6 +360,7 @@ def run_scan_once(
         scout_score_min=scout_score_min,
         engine_toggle=engine_toggle,
         classifier_params=classifier_params,
+        screener_thresholds=screener_thresholds,
     )
     log.info(
         "scan_runner_done",
@@ -674,6 +677,26 @@ def _load_universe_params(settings: Settings) -> UniverseParams:
     )
 
 
+def _load_screener_thresholds(settings: Settings) -> ScreenerThresholds:
+    """A1~A3 숫자 게이트 검색식 floor 4종을 env 로드(기본=ScreenerThresholds prior → 동작 불변). 측정축
+    cohort 태그 floor 라 trade-inert(랭킹/진입 무영향) — prior-first 로 shadow forward edge 로 조정."""
+    d = ScreenerThresholds()
+    return ScreenerThresholds(
+        theme_leader_turnover_floor_krw=settings.get_float(
+            "THEME_LEADER_TURNOVER_FLOOR_KRW", d.theme_leader_turnover_floor_krw
+        ),
+        day_scalp_turnover_floor_krw=settings.get_float(
+            "DAY_SCALP_TURNOVER_FLOOR_KRW", d.day_scalp_turnover_floor_krw
+        ),
+        day_scalp_atr_pct_min=settings.get_float(
+            "DAY_SCALP_ATR_PCT_MIN", d.day_scalp_atr_pct_min
+        ),
+        limit_up_imminent_mcap_cap_krw=settings.get_float(
+            "LIMIT_UP_IMMINENT_MCAP_CAP_KRW", d.limit_up_imminent_mcap_cap_krw
+        ),
+    )
+
+
 def _build_watchlist(
     settings: Settings,
 ) -> tuple[WatchlistCurationStore, WatchlistPolicy]:
@@ -935,6 +958,9 @@ def execute_live_scan(
     scout_rvol_min = settings.get_float("SCOUT_RVOL_MIN", DEFAULT_SCOUT_RVOL_MIN)
     scout_score_min = settings.get_float("SCOUT_SCORE_MIN", DEFAULT_SCOUT_SCORE_MIN)
     universe_params = _load_universe_params(settings)
+    # A1~A3: 숫자 게이트 검색식(SCREENER_THEME_LEADER/DAY_SCALP/LIMIT_UP_IMMINENT) floor env 로드
+    # (기본=prior → 동작 불변, trade-inert 측정축). capture·on-demand 두 경로가 같은 값을 공유.
+    screener_thresholds = _load_screener_thresholds(settings)
 
     # U1: the enrichment providers assembled above, threaded as ONE bundle into both the capture
     # (run_scan_once) and on-demand (run_scan) calls below — instead of repeating the provider list
@@ -1014,6 +1040,7 @@ def execute_live_scan(
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
+            screener_thresholds=screener_thresholds,
             **provider_kwargs,
         )
     else:
@@ -1041,6 +1068,7 @@ def execute_live_scan(
             scout_score_min=scout_score_min,
             engine_toggle=engine_toggle,
             classifier_params=classifier_params,
+            screener_thresholds=screener_thresholds,
             **provider_kwargs,
         )
 

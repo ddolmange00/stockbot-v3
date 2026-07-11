@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import pytest
 from trade.observe.market_context.theme_cluster import (
+    THEME_LEADER_TURNOVER_RANK,
+    THEME_MIN_CLUSTER_SIZE,
     ThemeCluster,
     ThemeClusterParams,
+    assign_theme_membership,
     detect_theme_clusters,
     tokenize_title,
 )
@@ -148,3 +151,88 @@ def test_end_to_end_from_titles() -> None:
           for sym, titles in symbol_titles.items()}
     clusters = detect_theme_clusters(sk)
     assert any(c.keyword == "방산" and c.size == 2 for c in clusters)
+
+
+# --------------------------------------------------------------------------- #
+# assign_theme_membership (A1 리더 판정 v1)
+# --------------------------------------------------------------------------- #
+def _cluster(kw: str, symbols: tuple[str, ...]) -> ThemeCluster:
+    return ThemeCluster(keyword=kw, symbols=symbols)
+
+
+def test_membership_leader_by_turnover_rank() -> None:
+    # 3-symbol cluster; top-2 by turnover = leaders, 3rd = member only.
+    cluster = _cluster("방산", ("A", "B", "C"))
+    m = assign_theme_membership(
+        [cluster], {"A": 100.0, "B": 90.0, "C": 10.0}, rs_leader_symbols=set()
+    )
+    assert m["A"].is_member and m["A"].is_leader          # rank 1
+    assert m["B"].is_member and m["B"].is_leader          # rank 2 (THEME_LEADER_TURNOVER_RANK)
+    assert m["C"].is_member and not m["C"].is_leader      # rank 3 → member only
+    assert THEME_LEADER_TURNOVER_RANK == 2
+
+
+def test_membership_leader_by_rs_even_if_low_turnover() -> None:
+    # RS_LEADER makes a low-turnover member a leader (donsan 대장주 v1 = turnover rank OR RS).
+    cluster = _cluster("원전", ("A", "B", "C"))
+    m = assign_theme_membership(
+        [cluster], {"A": 100.0, "B": 90.0, "C": 5.0}, rs_leader_symbols={"C"}
+    )
+    assert m["C"].is_leader                               # RS leader despite lowest turnover
+
+
+def test_membership_none_turnover_never_leader_by_turnover() -> None:
+    # None turnover sorts last → not a turnover leader; still a member; RS can still promote.
+    cluster = _cluster("이차전지", ("A", "B", "C"))
+    m = assign_theme_membership(
+        [cluster], {"A": None, "B": None, "C": 50.0}, rs_leader_symbols=set()
+    )
+    assert m["C"].is_leader                               # only finite turnover → rank 1
+    # A,B (None) fill the remaining top-2 slot deterministically by symbol, but neither outranks C.
+    assert m["C"].is_member and m["A"].is_member and m["B"].is_member
+
+
+def test_membership_leader_in_any_cluster_wins() -> None:
+    # symbol in two clusters: leader in one, member in the other → leader overall.
+    c1 = _cluster("방산", ("A", "B", "C"))       # A is turnover leader here
+    c2 = _cluster("원전", ("A", "X", "Y"))       # A lowest turnover here
+    m = assign_theme_membership(
+        [c1, c2],
+        {"A": 100.0, "B": 90.0, "C": 10.0, "X": 200.0, "Y": 150.0},
+        rs_leader_symbols=set(),
+    )
+    assert m["A"].is_leader                               # leader in c1 sticks across c2
+
+
+def test_membership_empty_clusters() -> None:
+    assert assign_theme_membership([], {}, rs_leader_symbols=set()) == {}
+
+
+def test_membership_deterministic_turnover_tie_break() -> None:
+    # equal turnover → symbol asc tie-break (deterministic top-2).
+    cluster = _cluster("테마", ("C", "A", "B"))
+    m = assign_theme_membership(
+        [cluster], {"A": 50.0, "B": 50.0, "C": 50.0}, rs_leader_symbols=set()
+    )
+    assert m["A"].is_leader and m["B"].is_leader          # A,B win by symbol order
+    assert not m["C"].is_leader
+
+
+def test_theme_min_cluster_size_constant() -> None:
+    # membership 은 캡처된 클러스터 전부에 부여 — size 게이트는 호출부(detect min_symbols)가 담당.
+    assert THEME_MIN_CLUSTER_SIZE == 3
+
+
+def test_all_missing_turnover_cluster_has_no_turnover_leader():
+    # 전원 turnover 결측 클러스터: 알파벳 tie-break 가 임의 심볼을 리더로 만들면 안 된다 —
+    # 리더 경로는 RS_LEADER 만 남는다(quant-review S3-2 회귀 가드).
+    from trade.observe.market_context.theme_cluster import ThemeCluster, assign_theme_membership
+
+    cluster = ThemeCluster(keyword="테마", symbols=("000111", "000222", "000333"))
+    memb = assign_theme_membership(
+        [cluster], turnover_by_symbol={}, rs_leader_symbols=frozenset({"000333"})
+    )
+    assert all(m.is_member for m in memb.values())
+    assert not memb["000111"].is_leader
+    assert not memb["000222"].is_leader
+    assert memb["000333"].is_leader  # RS 경로만 유효

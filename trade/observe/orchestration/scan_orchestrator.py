@@ -52,6 +52,14 @@ from trade.observe.gates.stock_status import StockStatus
 from trade.observe.gates.universe_filter import filter_universe
 from trade.observe.market_context.board_context import BoardContextProvider
 from trade.observe.market_context.market_context_builder import build_market_context
+from trade.observe.market_context.theme_cluster import (
+    THEME_CLUSTER_MEMBER,
+    THEME_LEADER_CANDIDATE,
+    THEME_MIN_CLUSTER_SIZE,
+    ThemeClusterParams,
+    assign_theme_membership,
+    detect_theme_clusters,
+)
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.orchestration.candidate_writer import write_candidate_file
 from trade.observe.providers.krx_universe import UniverseParams
@@ -73,6 +81,7 @@ from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import utc_now_iso
 from trade.strategy.engine_registry import EngineToggleConfig
 from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY, rank
+from trade.strategy.ranking.screeners import ScreenerThresholds
 from trade.strategy.signals.enrich import (
     BrokerFlowProvider,
     CreditBalanceProvider,
@@ -91,6 +100,8 @@ from trade.strategy.signals.enrich import (
     SupplyFlowProvider,
 )
 from trade.strategy.signals.enrich.enrich_runner import EnrichContext, run_enrichers
+from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
+from trade.strategy.signals.event.news_velocity import NewsArticleRow, extract_theme_keywords
 from trade.strategy.signals.flow_signals.close_strength import compute_close_strength
 from trade.strategy.signals.route.engine_router import route
 from trade.strategy.signals.route.specialist_runner import run_all_specialists
@@ -225,6 +236,7 @@ def run_scan(
     scout_score_min: float | None = None,
     engine_toggle: EngineToggleConfig | None = None,
     classifier_params: ClassifierParams | None = None,
+    screener_thresholds: ScreenerThresholds | None = None,
 ) -> ScanReport:
     """펀넬을 1회 실행하고 candidate 파일을 생산.
 
@@ -366,6 +378,18 @@ def run_scan(
         ordered = sorted(scouts, key=lambda s: (-round(s.scout_score, 2), s.symbol))
         intraday_symbols = {s.symbol for s in ordered[:intraday_top_n]}
 
+    # A1: cross-symbol 뉴스 테마 클러스터링. per-symbol 뉴스 표제를 keyword set 으로 모아(루프 중) 스캔
+    # 끝에서 클러스터·대장주 판정 → THEME_* cohort 태그(측정축·trade-inert). news_provider·news_now 없으면
+    # 전량 skip(테마 substrate off·byte-identical). scan-scoped 캐시로 velocity enrich 와 같은 Naver fetch
+    # 를 공유(이중 호출 0). fail-soft: 표제 fetch/토큰화 실패가 후보 산출을 절대 막지 않는다.
+    theme_news = (
+        _ScanNewsCache(news_provider)
+        if (news_provider is not None and news_now is not None) else None
+    )
+    news_for_enrich = theme_news if theme_news is not None else news_provider
+    symbol_keywords: dict[str, set[str]] = {}
+    turnover_by_symbol: dict[str, float | None] = {}
+
     # scored = universe-origin(측정/랭킹 basis, byte-identical) · scored_seed = seed-origin(파일 전용).
     # seed 는 universe 뒤에 이어 처리(iteration 순서상 universe 먼저 → universe scored 불변). seed 는
     # 없으면(측정/미주입) 빈 리스트라 루프가 종전과 동일(byte-identical).
@@ -373,6 +397,21 @@ def run_scan(
     scored_seed: list[ScoredCandidate] = []
     for sc in [*scouts, *seed_scouts]:
         classified = classify(sc, classifier_params)
+        # A1: theme leader 판정용 당일 거래대금(reject/universe 와 동일 basis) + fresh 뉴스 키워드 수집.
+        # theme_news 캐시 경유 → 아래 velocity enrich 와 fetch 공유. fail-soft(테마는 파생 측정층).
+        turnover_by_symbol[sc.symbol] = resolve_turnover_krw(
+            sc.bar.turnover_krw, float(sc.bar.close), float(sc.bar.volume)
+        )
+        if theme_news is not None and news_now is not None:
+            try:
+                symbol_keywords[sc.symbol] = extract_theme_keywords(
+                    theme_news.get_articles(sc.symbol), news_now
+                )
+            except Exception as exc:  # 테마 키워드 수집 실패가 candidate 산출을 막지 않게(fail-soft)
+                log.warning(
+                    "theme_keywords_failed",
+                    extra={"symbol": sc.symbol, "error_type": type(exc).__name__, "error": str(exc)},
+                )
         # 완료 일봉 history 부착(scout 통과분만 = rate-limit 보호). 공급자 미주입 →
         # attempted=False → daily-structure 엔진 routed 안 됨(behavior 불변). 공급자 주입 시
         # attempted=True를 각인 → history가 None이어도 엔진이 NO_DAILY_HISTORY로 정직 기록
@@ -404,7 +443,7 @@ def run_scan(
                     intraday_eligible=(intraday_symbols is None or sc.symbol in intraday_symbols),
                     supply=supply_provider,
                     short=short_provider,
-                    news=news_provider,
+                    news=news_for_enrich,
                     intraday=intraday_provider,
                     order_book=order_book_provider,
                     broker=broker_provider,
@@ -444,7 +483,14 @@ def run_scan(
         else:
             scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
-    ranked = rank(scored)  # universe-only 전체 랭킹(측정 basis·byte-identical); writer가 top_n으로 절단
+    # A1: cross-symbol 테마 멤버십 → per-candidate cohort 태그 주입(rank 전 = SCREENER_THEME_LEADER 가
+    # 통합 votes 를 읽게). 클러스터(size>=THEME_MIN_CLUSTER_SIZE) 멤버=THEME_CLUSTER_MEMBER, 리더(클러스터
+    # 내 turnover rank<=2 OR RS_LEADER)=THEME_LEADER_CANDIDATE. universe·seed 양쪽 태그(측정축·trade-inert).
+    _tag_theme_membership(scored, scored_seed, symbol_keywords, turnover_by_symbol)
+
+    # universe-only 전체 랭킹(측정 basis·byte-identical); writer가 top_n으로 절단. screener_thresholds =
+    # A1~A3 숫자 게이트 검색식 floor(env·미주입 시 prior 기본, trade-inert 측정축).
+    ranked = rank(scored, screener_thresholds=screener_thresholds)
     # §5b-C2 (F 등록부 항목 '5'): reject_tracker의 accepted 집합·RANK_QUOTA 분류는 이제 위치(ranked[top_n:])가
     # 아니라 **writer가 실제 파일에 기록한 written set**(write 후 확정) 기준으로 계산한다 —
     # whitelist-quarantine drop∧backfill이 있어도 accepted_hit_rate 분모/quota 분류가 왜곡되지 않게
@@ -576,7 +622,7 @@ def run_scan(
     # 위치라 writer 가 top_n 을 채울 때 universe 선택은 seed 유무와 무관하게 동일(측정 written set byte-
     # identical). seed 없으면 ranked_for_write == ranked(byte-identical).
     if scored_seed:
-        ranked_seed = rank(scored_seed)
+        ranked_seed = rank(scored_seed, screener_thresholds=screener_thresholds)
         for i, rc in enumerate(ranked_seed):
             rc.rank = len(ranked) + i + 1
         ranked_for_write = [*ranked, *ranked_seed]
@@ -862,6 +908,82 @@ def _update_watchlist_curation(
         log.warning(
             "watchlist_curation_failed",
             extra={"run_id": run_id, "error_type": type(exc).__name__, "error": str(exc)},
+        )
+
+
+class _ScanNewsCache:
+    """Scan-scoped memoization of ``NewsVelocityProvider.get_articles`` (A1). theme keyword collection
+    and velocity enrichment both read one symbol's news → cache dedups the Naver fetch (no double call).
+    Implements the ``NewsVelocityProvider`` protocol (get_articles). Short-lived (one run_scan)."""
+
+    def __init__(self, provider: NewsVelocityProvider) -> None:
+        self._provider = provider
+        self._cache: dict[str, Sequence[NewsArticleRow]] = {}
+
+    def get_articles(self, symbol: str) -> Sequence[NewsArticleRow]:
+        if symbol not in self._cache:
+            self._cache[symbol] = self._provider.get_articles(symbol)
+        return self._cache[symbol]
+
+
+def _theme_vote(tags: list[str]) -> SpecialistVote:
+    """theme 멤버십 cohort 태그(THEME_CLUSTER_MEMBER[/THEME_LEADER_CANDIDATE])를 싣는 specialist vote(A1).
+
+    family_scores/raw_factors/key_levels 전부 비움 → 랭킹·factor snapshot 무영향(측정 층화용 engine_votes
+    태그일 뿐·``_watchlist_seed_vote`` 동형). ⚠️테마 태그는 day-cluster 상관이 강해 forward 측정은 반드시
+    day-stratified(CMH)로(signal_unit_registry theme 패밀리 규율·A1-5).
+    """
+    return SpecialistVote(
+        engine_name="theme_cluster",
+        family_scores={},
+        votes=list(tags),
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+        raw_factors={},
+    )
+
+
+def _tag_theme_membership(
+    scored: list[ScoredCandidate],
+    scored_seed: list[ScoredCandidate],
+    symbol_keywords: dict[str, set[str]],
+    turnover_by_symbol: dict[str, float | None],
+) -> None:
+    """cross-symbol 뉴스 테마 클러스터 → per-candidate THEME_* cohort 태그 in-place 부착(A1). fail-soft.
+
+    클러스터(size>=THEME_MIN_CLUSTER_SIZE)의 멤버에 THEME_CLUSTER_MEMBER, 리더(클러스터 내 turnover rank
+    <=2 OR RS_LEADER)에 THEME_LEADER_CANDIDATE. universe·seed 후보 양쪽에 부착(측정축·trade-inert — 랭킹
+    점수/정렬/진입 게이트 무영향). 뉴스 없음/클러스터 0/예외 = 태그 0(스캔 무중단·byte-identical).
+    """
+    if not symbol_keywords:
+        return
+    try:
+        clusters = detect_theme_clusters(
+            symbol_keywords, ThemeClusterParams(min_symbols=THEME_MIN_CLUSTER_SIZE)
+        )
+        if not clusters:
+            return
+        candidates = [*scored, *scored_seed]
+        rs_leaders = {
+            c.classified.scout.symbol
+            for c in candidates
+            if any(TAG_RS_LEADER in v.votes for v in c.specialist_votes)
+        }
+        memberships = assign_theme_membership(clusters, turnover_by_symbol, rs_leaders)
+        for cand in candidates:
+            membership = memberships.get(cand.classified.scout.symbol)
+            if membership is None:
+                continue
+            tags = [THEME_CLUSTER_MEMBER]
+            if membership.is_leader:
+                tags.append(THEME_LEADER_CANDIDATE)
+            cand.specialist_votes.append(_theme_vote(tags))
+    except Exception as exc:  # 테마는 파생 측정층 — 후보 산출을 절대 막지 않는다(fail-soft)
+        log.warning(
+            "theme_membership_failed",
+            extra={"error_type": type(exc).__name__, "error": str(exc)},
         )
 
 

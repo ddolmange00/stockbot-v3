@@ -78,6 +78,34 @@ def classify_catalyst_type(title: str | None) -> str | None:
     return CATALYST_OTHER
 
 
+def extract_theme_keywords(
+    articles: Sequence[NewsArticleRow],
+    now: datetime,
+    params: NewsVelocityParams | None = None,
+) -> set[str]:
+    """Fresh, look-ahead-safe theme keyword set for one symbol (A1 theme clustering input).
+
+    Windows ``cutoff < pub_date <= now`` (tz-aware only; STRICTER than compute_news_velocity, which has no upper bound — future-dated titles
+    excluded for look-ahead safety, stale titles outside the window excluded) and tokenizes each
+    in-window title via ``tokenize_title`` (stopword/min-len filter, ASCII lowercased). The caller
+    (scan_orchestrator) unions these per-symbol sets into ``symbol_keywords`` for ``detect_theme_clusters``.
+    Empty/degenerate input → empty set (honest omit). now must be tz-aware.
+    """
+    if now.tzinfo is None:
+        raise ValueError("now must be tz-aware")
+    if params is None:
+        params = NewsVelocityParams()
+    if params.window_hours <= 0:
+        raise ValueError("window_hours must be > 0")
+    cutoff = now - timedelta(hours=params.window_hours)
+    keywords: set[str] = set()
+    for a in articles:
+        if a.pub_date.tzinfo is None or not (cutoff < a.pub_date <= now):
+            continue
+        keywords |= tokenize_title(a.title)
+    return keywords
+
+
 def compute_news_velocity(
     articles: Sequence[NewsArticleRow],
     now: datetime,

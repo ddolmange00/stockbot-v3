@@ -38,6 +38,7 @@ note above still holds for the tags with NO importable constant (``STOCK_TREND_*
 from __future__ import annotations
 
 from trade.levels.producers.overhead_supply import OVERHEAD_SUPPLY_TAGS
+from trade.observe.market_context.theme_cluster import THEME_TAGS
 from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.signals.enrich.flow import (
     TAG_CREDIT_BALANCE_DROP,
@@ -155,6 +156,11 @@ _FAMILY_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # A-발굴 명명 검색식 cohort(SCREENER_*): 기존 이진 태그 AND/OR 조합의 종목별 매칭 태그라 PER_STOCK.
     # import 가능 상수(screeners.SCREENER_TAGS)로 등록 → drift-guard를 가드 아닌 import로 충족(원칙 A).
     ("screener", SCREENER_TAGS),
+    # 뉴스 테마 클러스터 멤버십(THEME_CLUSTER_MEMBER/THEME_LEADER_CANDIDATE·A1): 종목별로 달라지는(멤버/
+    # 비멤버·리더/멤버) 축이라 PER_STOCK(market_breadth 처럼 全후보 동일이 아님 = 내within-day contrast 있음).
+    # ⚠️단 forward 결과가 day-cluster 상관이 강하므로 tag_edge 측정 시 반드시 day-stratified(CMH) 로 해석
+    # (naive 이항 over-count 금지 — theme_cluster CAUTION·A1-5). import 가능 상수로 등록(원칙 A).
+    ("theme", THEME_TAGS),
 )
 
 # tag -> producing family (deterministic; the first group that lists the tag wins — groups are disjoint).
