@@ -1,11 +1,13 @@
-"""Generic completed daily OHLCV bar — shared market-data primitive.
+"""Generic daily OHLCV bar — shared market-data primitive.
 
-Lives in ``engine/shared/`` (zero external deps) so BOTH sides of the process boundary can
-produce/consume it: the v3_discord scanner's archetype specialists need a sequence of
-completed daily bars, and the (A-1) read-only KIS daily parser promoted to ``engine/shared/``
-will produce these directly. v3_discord cannot import v3_trader, so the daily-bar model
-that a common parser yields MUST itself live in common — symmetric with
+Lives in ``trade/observe/market_data/`` (zero external deps) so every consumer (scan funnel,
+specialists, feeds) shares one type — symmetric with
 :class:`trade.observe.market_data.kis_minute_records.MinuteBar`.
+
+⚠️ Completeness is NOT guaranteed by the type: ``parse_daily_bars`` (KIS output2) may include
+TODAY'S PARTIAL bar as the newest element (KIS probe 실측). Consumers that need completed bars
+only must drop it themselves (e.g. ``_drop_todays_bar``) — treating every DailyBar as completed
+is a look-ahead hazard.
 
 Structurally satisfies ``engine.signals.specialists._util.DailyBarLike``
 (``date``/``open``/``high``/``low``/``close``/``volume``). Validation (finite, positive,

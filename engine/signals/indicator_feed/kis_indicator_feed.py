@@ -45,8 +45,9 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 # kis_daily_records / kis_feed are NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
-from trade.observe.feed.kis_daily_records import DailyBar, parse_daily_bars
+from trade.observe.feed.kis_daily_records import parse_daily_bars
 from trade.observe.feed.kis_feed import _PRICE_PATH
+from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.market_data.market_session import (
     KR_CONTINUOUS_OPEN,
     KR_SESSION_COMPLETE,

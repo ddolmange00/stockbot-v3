@@ -171,10 +171,53 @@ def test_collect_yields_expected_raw_levels() -> None:
     by_source = {r.source: r for r in raws}
     assert set(by_source) == {"weekly_support", "ma_support"}  # support=0 은 drop(finite>0)
     assert by_source["weekly_support"] == RawLevel(
-        price=9500.0, source="weekly_support", family="weekly", weight=p.weight_weekly,
+        price=9500.0, source="weekly_support", family="weekly", weight=p.weight_weekly, tf="W",
     )
     assert by_source["ma_support"].family == "ma"
     assert by_source["ma_support"].weight == p.weight_ma
+    assert by_source["ma_support"].tf == "D"  # P7: 일봉 기반 소스계열 → tf "D"
+
+
+def test_raw_level_tf_tagging_by_family() -> None:
+    # P7 멀티TF 태깅: weekly→"W"·일봉계열→"D"·intraday(vwap/orb/전고저)→"1m".
+    p = LevelMapParams()
+    raws = _collect(
+        KeyLevels(weekly_support=9500.0, ma_support=9600.0, vwap=9700.0, vp_poc=9800.0), p
+    )
+    by_source = {r.source: r for r in raws}
+    assert by_source["weekly_support"].tf == "W"
+    assert by_source["ma_support"].tf == "D"
+    assert by_source["vp_poc"].tf == "D"      # volume 계열 = 일봉 질량
+    assert by_source["vwap"].tf == "1m"       # intraday
+
+
+def test_zone_tf_is_longest_member_tf() -> None:
+    # 존 TF = 멤버 중 가장 긴 TF. weekly(W)+support(D) 밀집 → zone.tf == "W".
+    m = build_level_map(
+        KeyLevels(weekly_support=9500.0, support=9520.0),
+        price=10000.0, daily_atr=100.0,
+    )
+    assert len(m.zones) == 1
+    assert m.zones[0].tf == "W"
+
+
+def test_zone_tf_daily_only_and_intraday_only() -> None:
+    # 일봉만 → "D". intraday(vwap+orb_low 동가 밀집)만 → "1m".
+    md = build_level_map(KeyLevels(support=9500.0), price=10000.0, daily_atr=100.0)
+    assert md.zones[0].tf == "D"
+    mi = build_level_map(
+        KeyLevels(vwap=9500.0, orb_low=9510.0), price=10000.0, daily_atr=100.0
+    )
+    assert len(mi.zones) == 1
+    assert mi.zones[0].tf == "1m"
+
+
+def test_level_zone_role_zone_id_default_schema() -> None:
+    # A3-② 스키마: role default "auto"·zone_id default None(이번 슬라이스 미사용·전이 집행 S3/S5).
+    m = build_level_map(KeyLevels(weekly_support=9500.0), price=10000.0, daily_atr=100.0)
+    z = m.zones[0]
+    assert z.role == "auto"
+    assert z.zone_id is None
 
 
 def test_deterministic_same_inputs_same_map() -> None:

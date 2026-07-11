@@ -16,6 +16,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from trade.levels.cluster import cluster_levels
+
 
 @dataclass(frozen=True)
 class ConfluenceParams:
@@ -73,16 +75,9 @@ def compute_level_confluence(
         )
     tol = atr * p.tolerance_atr_mult if (_finite_pos(atr)) else 0.0
 
-    # 클러스터: 다음 레벨이 현 클러스터 **첫값(최저) + tol 이내**면 같은 zone(deep-review 2026-06-11
-    # MINOR transitive-drift 차단). 직전 최고값 기준이면 A~B,B~C 이내지만 A~C가 tol 초과인 레벨들이
-    # chain으로 한 zone(폭 >2x tol)이 돼 "한 가격대" 의도를 깨고 count를 부풀린다. 첫값 기준 = zone
-    # 전체 폭 ≤ tol 보장(tight band).
-    clusters: list[list[float]] = [[valid[0]]]
-    for lv in valid[1:]:
-        if lv - clusters[-1][0] <= tol:
-            clusters[-1].append(lv)
-        else:
-            clusters.append([lv])
+    # 클러스터: 첫값(최저)+tol 이내 greedy(transitive-drift 차단) = trade.levels.cluster SSOT 위임
+    # (level_map 병합기와 동일 프리미티브 — §9③ 이원화 해소). valid 는 이미 오름차순 정렬.
+    clusters = cluster_levels(valid, tol)
 
     zones = [
         ConfluenceZone(lo=c[0], hi=c[-1], center=math.fsum(c) / len(c), count=len(c))

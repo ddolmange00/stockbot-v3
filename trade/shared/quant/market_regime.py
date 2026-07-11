@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.shared.indicators.daily_indicators import wilder_atr
+from trade.shared.quant._numeric import _all_finite, _finite
 
 # SMA200 + ret63(close[-64]) + slope20(SMA200 20봉 전) → 최소 264 완료봉 필요.
 _MIN_TREND_BARS = 264
@@ -28,10 +29,6 @@ _RET63_TH = 3.0           # %
 _DONCH_HI = 0.66
 _DONCH_LO = 0.34
 _ADX_TREND_MIN = 20.0     # ADX < 20 = 추세 약함 → sideways
-
-
-def _finite(x: float) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
 @dataclass(frozen=True)
@@ -132,10 +129,6 @@ def _adx(bars: Sequence[DailyBar], period: int = 14) -> float | None:
     for dx in dxs[period:]:
         adx = (adx * (period - 1) + dx) / period  # Wilder RMA
     return adx if _finite(adx) else None
-
-
-def _all_finite(*values: float) -> bool:
-    return all(_finite(v) for v in values)
 
 
 def _bar_ok(b: DailyBar) -> bool:

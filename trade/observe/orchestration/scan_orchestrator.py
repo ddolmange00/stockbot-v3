@@ -13,10 +13,11 @@
   → rank
   → write_candidate_file (provenance 각인, atomic)
 
-데이터품질 정책: check_quality가 flag한 심볼(stale/corrupt)은 scout 대상서 제외(쓰레기
-미분석), 단 전체 품질 status는 파일에 스탬프(소비자가 최종 판단). ⚠️check_quality는
-corrupt 있으면 early-return이라 corrupt만 나열(stale 가려짐) — coarse 한계, scout/classify
-자체 가드에 의존. 근본수정은 check_quality 계약 변경 필요(별도).
+데이터품질 정책: check_quality가 flag한 심볼(stale+corrupt = QualityResult.dirty_symbols)은 scout
+대상서 제외(쓰레기 미분석), 단 전체 품질 status는 파일에 스탬프(소비자가 최종 판단). check_quality는
+이제 corrupt·stale를 **병렬 수집**(P11 계약)하므로 corrupt 존재 시에도 stale이 가려지지 않는다 —
+DATA_QUALITY reject도 corrupt("CORRUPT")·stale("STALE") 둘 다 사유별로 기록. 파일 스탬프는
+to_data_quality()가 winning-status 심볼 목록을 실어 단일-결함 입력에 대해 legacy와 byte-identical.
 """
 from __future__ import annotations
 
@@ -69,14 +70,14 @@ from engine.signals.route.specialist_runner import run_all_specialists
 from engine.signals.specialists.swing_measurement import swing_measurement_vote
 from trade.observe.classify.candidate_type_classifier import ClassifierParams, classify
 from trade.observe.gates.cheap_scout_runner import run_scout
-from trade.observe.gates.data_quality_gate import check_quality
+from trade.observe.gates.data_quality_gate import QualityResult, check_quality
 from trade.observe.gates.stock_status import StockStatus
 from trade.observe.gates.universe_filter import filter_universe
 from trade.observe.market_context.board_context import BoardContextProvider
 from trade.observe.market_context.market_context_builder import build_market_context
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_universe import UniverseParams
-from trade.shared.contracts.candidate_schema import DataQuality, parse_candidate_file
+from trade.shared.contracts.candidate_schema import parse_candidate_file
 from trade.shared.contracts.scanner_models import BarData, RankedCandidate, ScoredCandidate
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.logging import get_logger
@@ -258,8 +259,9 @@ def run_scan(
         universe, trading_date, provider=provider.name, expected_bar_date=expected_bar_date,
     )
 
-    # 품질 flag된 심볼은 scout 대상서 제외(쓰레기 미분석). 전체 status는 파일에 스탬프.
-    dirty = set(quality.stale_symbols)
+    # 품질 flag된 심볼(corrupt+stale)은 scout 대상서 제외(쓰레기 미분석). 전체 status는 파일에 스탬프.
+    # dirty_symbols = 병렬 수집된 corrupt·stale 합집합 → corrupt 존재해도 stale이 scout로 새지 않음(P11).
+    dirty = set(quality.dirty_symbols)
     clean = {sym: bar for sym, bar in universe.items() if sym not in dirty}
 
     # P3-3: scout 게이트 임계 env 주입(None=run_scout 기본값 DEFAULT_SCOUT_* 유지 → 동작 불변).
@@ -509,7 +511,7 @@ def run_scan(
         trading_date,
         market,
         scan_mode,
-        quality,
+        quality.to_data_quality(),  # winning-status 스탬프(단일-결함 입력에 legacy byte-identical)
         output_dir,
         top_n=top_n,
         expires_hours_from_open=expires_hours_from_open,
@@ -629,7 +631,7 @@ def _collect_reject_records(
     *,
     raw: dict[str, BarData],
     universe: dict[str, BarData],
-    quality: DataQuality,
+    quality: QualityResult,
     clean: dict[str, BarData],
     scout_symbols: set[str],
     status_blocked: dict[str, list[str]],
@@ -696,16 +698,20 @@ def _collect_reject_records(
         if sym not in universe:
             emit(bar, lambda r: r.blocked(Gate.UNIVERSE_FILTER, "market_cap/turnover/price"))
 
-    # 2) DATA_QUALITY: universe 통과했으나 STALE/CORRUPT
-    for sym in quality.stale_symbols:
-        bar = universe.get(sym)
-        if bar is not None:
-            emit(
-                bar,
-                lambda r: r.passed(Gate.UNIVERSE_FILTER).blocked(
-                    Gate.DATA_QUALITY, quality.status
-                ),
-            )
+    # 2) DATA_QUALITY: universe 통과했으나 CORRUPT 또는 STALE. corrupt·stale를 병렬로 각각 기록
+    #    (P11 계약) — corrupt 존재 시 stale이 가려지지 않는다. 사유는 per-symbol("CORRUPT"/"STALE")로,
+    #    단일-결함 입력에서는 legacy(reject 사유=quality.status)와 byte-identical(corrupt만 있으면 전부
+    #    "CORRUPT", stale만 있으면 전부 "STALE"). 우선순위 유지: corrupt 먼저.
+    for reason, symbols in (("CORRUPT", quality.corrupt_symbols), ("STALE", quality.stale_symbols)):
+        for sym in symbols:
+            bar = universe.get(sym)
+            if bar is not None:
+                emit(
+                    bar,
+                    lambda r, _reason=reason: r.passed(Gate.UNIVERSE_FILTER).blocked(
+                        Gate.DATA_QUALITY, _reason
+                    ),
+                )
 
     # 3) SCOUT_SCORE: clean(품질 OK) 통과했으나 rvol/level 점수 미달
     for sym, bar in clean.items():

@@ -24,12 +24,9 @@ Pure: stdlib only, no upward imports (engine/shared/ dependency rule).
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
-
-def _finite_nonneg(x: float) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0.0
+from trade.shared.quant._numeric import _finite_nonneg
 
 
 @dataclass(frozen=True)

@@ -21,6 +21,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
+from trade.shared.quant._numeric import _finite
+
 
 class TouchLabel(StrEnum):
     UPPER = "upper"        # 상단(익절) 먼저 닿음
@@ -56,10 +58,6 @@ class BarrierOutcome:
     touch_index: int     # 0-based bar index of the TIME the outcome resolved; -1 if NONE.
     #                      UPPER/LOWER = the bar that touched; VERTICAL = horizon-1 (time barrier),
     #                      priced at the last valid close <= horizon-1 (Codex: t1 = vertical time).
-
-
-def _finite(x: float) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
 def first_touch(

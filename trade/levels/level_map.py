@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from trade.levels.cluster import cluster_levels
 from trade.shared.contracts.candidate_schema import KeyLevels
 
 # ── 소스 → TF 가중 prior (research/03 §7 Step3 권장 초기값) ────────────────────────────────────
@@ -80,17 +81,22 @@ class LevelMapParams:
 
 @dataclass(frozen=True)
 class RawLevel:
-    """수집된 원시 레벨 하나 = (가격, 소스명, 소스계열, TF 가중). 소스계열 = 다양성 카운트 단위."""
+    """수집된 원시 레벨 하나 = (가격, 소스명, 소스계열, TF 가중, 타임프레임). 소스계열 = 다양성 카운트 단위."""
 
     price: float
     source: str
     family: str
     weight: float
+    # 멀티TF 1급 속성(P7·owner 2026-07-11 #2). 좌표의 원천 타임프레임 라벨: 주봉="W"·일봉 기반="D"·
+    # intraday(전고저/ORB/VWAP)="1m". _collect 이 소스계열별로 태깅한다. **소비 TF 선택은 levels 소관
+    # 아님** — strategy 스캔→진입 정합 매트릭스(S3)가 스캔 전략별로 지정. 여기선 정직하게 태깅만 하며
+    # 병합/strength/판정에 무영향(trade-inert·default "D" 는 기존 소비자·직렬화 무변경 보장).
+    tf: str = "D"
 
 
 @dataclass(frozen=True)
 class LevelZone:
-    """병합된 레벨 존. 구성 레벨의 lo/hi·가중평균 center·strength·소스 튜플·price 대비 side."""
+    """병합된 레벨 존. 구성 레벨의 lo/hi·가중평균 center·strength·소스 튜플·price 대비 side·타임프레임."""
 
     lo: float
     hi: float
@@ -98,6 +104,15 @@ class LevelZone:
     strength: float
     sources: tuple[str, ...]
     side: str  # "above" | "below" | "at" (현재가 대비 존 위치)
+    # 멀티TF 1급(P7): 존을 구성한 멤버 중 **가장 긴 TF**(W>D>1m). 주봉 레벨이 하나라도 섞이면 W-grade
+    # 존 — 소비 TF 선택(S3 매트릭스)의 원료. default "D" 는 직접 생성 소비자(기존 테스트) 무변경 보장.
+    tf: str = "D"
+    # A3-② 역할 반전 스키마(P8 — 스키마·메타만·전이 집행은 S3/S5). role = 존이 현재 지지("support")/
+    # 저항("resistance")/미할당("auto") 중 무엇으로 작동 중인지. zone_id = close-confirmed 역할 전이
+    # 상태머신(close_confirm_break·M-8)이 존 identity 를 추적할 때 부여할 안정 키. 이번 슬라이스에선
+    # **미사용**(default 고정) — level_map 은 매 스캔 stateless rebuild 라 아직 정적 side 만 산출한다.
+    role: str = "auto"
+    zone_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +135,22 @@ def _finite_pos(x: float | None) -> bool:
         and math.isfinite(x)
         and x > 0
     )
+
+
+# 소스계열 → 원천 타임프레임(P7 멀티TF 태깅). 주봉 스윙=W·일봉 구조/거래량/이평/패턴/피보=D·
+# 전고저/ORB/VWAP 당일 intraday=1m. 존 강도/병합에 무영향(라벨만) — 소비 TF 선택은 S3 매트릭스 소관.
+_FAMILY_TF: dict[str, str] = {
+    "weekly": "W",
+    "daily_struct": "D",
+    "volume": "D",
+    "ma": "D",
+    "pattern": "D",
+    "fib": "D",
+    "intraday": "1m",
+}
+
+# 존 TF 도출 우선순위(가장 긴 TF 채택). 미지 계열은 0(최하 — D 이하로 밀림·현 태깅엔 미발생).
+_TF_RANK: dict[str, int] = {"W": 3, "D": 2, "1m": 1}
 
 
 # 수집 사상: KeyLevels 속성명 → (소스계열, 가중 선택자). 소스계열이 diversity 카운트 단위(같은 계열의
@@ -156,7 +187,10 @@ def _collect(kl: KeyLevels, p: LevelMapParams) -> list[RawLevel]:
     for name, family, weight in spec:
         val = getattr(kl, name, None)
         if _finite_pos(val):
-            out.append(RawLevel(price=float(val), source=name, family=family, weight=weight))
+            out.append(RawLevel(
+                price=float(val), source=name, family=family, weight=weight,
+                tf=_FAMILY_TF.get(family, "D"),
+            ))
     return out
 
 
@@ -269,14 +303,9 @@ def _zones_from_raws(
     ordered = sorted(raws, key=lambda r: (r.price, r.source))
     tol = daily_atr * params.merge_atr_mult if _finite_pos(daily_atr) else 0.0
 
-    # greedy 클러스터: 다음 레벨이 현 클러스터 첫값(최저) + tol 이내면 같은 zone(transitive-drift 차단·
-    # level_confluence MINOR 선례 — 직전 최고 기준이면 chain 으로 zone 폭이 >2xtol 로 부풀어 count 오염).
-    clusters: list[list[RawLevel]] = [[ordered[0]]]
-    for r in ordered[1:]:
-        if r.price - clusters[-1][0].price <= tol:
-            clusters[-1].append(r)
-        else:
-            clusters.append([r])
+    # greedy 클러스터: 첫값(최저)+tol 이내 = trade.levels.cluster SSOT 위임(level_confluence 와 동일
+    # 프리미티브·transitive-drift 차단 — §9③ 이원화 해소). price 로 클러스터 키를 준다.
+    clusters = cluster_levels(ordered, tol, key=lambda r: r.price)
 
     zones: list[LevelZone] = []
     for c in clusters:
@@ -288,10 +317,12 @@ def _zones_from_raws(
         diversity = params.diversity_bonus * (len(families) - 1)
         strength = wsum + diversity
         sources = tuple(m.source for m in c)  # 정렬 순서(price·source) 유지 = 결정론
+        # 존 TF = 멤버 중 가장 긴 TF(W>D>1m). 결정론(랭크 맵 고정)·strength/side 무영향(라벨만).
+        tf = max((m.tf for m in c), key=lambda t: _TF_RANK.get(t, 0))
         zones.append(
             LevelZone(
                 lo=lo, hi=hi, center=center, strength=strength,
-                sources=sources, side=_side(lo, hi, price),
+                sources=sources, side=_side(lo, hi, price), tf=tf,
             )
         )
 

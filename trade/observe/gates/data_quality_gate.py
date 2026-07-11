@@ -1,11 +1,51 @@
-"""Data quality gate — detects STALE and CORRUPT market data."""
+"""Data quality gate — detects STALE and CORRUPT market data.
+
+Contract (2026-07-11, S1-W2b P11): CORRUPT and STALE symbols are collected in PARALLEL and
+BOTH reported — the legacy single-status return masked STALE symbols whenever ANY corrupt
+symbol existed (the scan-level ``status`` collapsed to CORRUPT and the flagged-symbol list
+carried only the corrupt names, so stale symbols silently passed into scouting). ``check_quality``
+now returns a :class:`QualityResult` carrying ``corrupt_symbols`` AND ``stale_symbols`` separately.
+The scan-level VERDICT (``status``) is unchanged — CORRUPT > STALE > OK priority — and
+``to_data_quality()`` reproduces the legacy provenance stamp byte-for-byte for any input that had
+only one kind of defect (the common case), so existing candidate files are unaffected.
+"""
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from trade.shared.contracts.candidate_schema import DataQuality
 from trade.shared.contracts.scanner_models import BarData
+
+
+@dataclass(frozen=True)
+class QualityResult:
+    """Parallel-collected data-quality report: corrupt AND stale, both surfaced (P11).
+
+    ``status`` is the scan-level verdict (CORRUPT > STALE > OK). ``corrupt_symbols`` and
+    ``stale_symbols`` are the DISJOINT per-symbol classifications (a symbol is corrupt XOR stale —
+    corrupt takes per-symbol priority). ``dirty_symbols`` is their union (every symbol excluded from
+    scouting). ``to_data_quality`` renders the file-stamp :class:`DataQuality` — identical to the
+    legacy single-status stamp for any single-defect input.
+    """
+
+    status: str
+    provider: str
+    corrupt_symbols: tuple[str, ...] = field(default_factory=tuple)
+    stale_symbols: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def dirty_symbols(self) -> tuple[str, ...]:
+        """All symbols excluded from scouting (corrupt + stale union), sorted/deduped."""
+        return tuple(sorted(set(self.corrupt_symbols) | set(self.stale_symbols)))
+
+    def to_data_quality(self) -> DataQuality:
+        """File-stamp DataQuality. ``stale_symbols`` carries the WINNING-status symbol list
+        (corrupt when status==CORRUPT, else the stale list) — byte-identical to the legacy stamp
+        for single-defect inputs (the candidate-file provenance contract is preserved)."""
+        winning = self.corrupt_symbols if self.status == "CORRUPT" else self.stale_symbols
+        return DataQuality(status=self.status, provider=self.provider, stale_symbols=winning)
 
 
 def check_quality(
@@ -14,10 +54,11 @@ def check_quality(
     provider: str = "pykrx",
     now: datetime | None = None,
     expected_bar_date: str | None = None,
-) -> DataQuality:
-    """Check data quality and return DataQuality object.
+) -> QualityResult:
+    """Check data quality and return a :class:`QualityResult` (corrupt + stale collected in parallel).
 
-    CORRUPT takes priority over STALE — even one corrupt symbol upgrades status.
+    CORRUPT takes priority over STALE for the scan-level ``status`` (even one corrupt symbol
+    upgrades it), but stale symbols are STILL reported (``stale_symbols``) rather than masked.
 
     ``expected_bar_date`` (YYYY-MM-DD): the latest COMPLETED trading session the scan's
     data should reflect. When supplied, a bar is stale iff its date is strictly older
@@ -32,7 +73,7 @@ def check_quality(
         now = datetime.now(UTC)
 
     if not bars:
-        return DataQuality(status="STALE", provider=provider, stale_symbols=())
+        return QualityResult(status="STALE", provider=provider)
 
     reference = expected_bar_date if expected_bar_date is not None else trading_date
     exact = expected_bar_date is not None
@@ -47,10 +88,17 @@ def check_quality(
             stale.append(symbol)
 
     if corrupt:
-        return DataQuality(status="CORRUPT", provider=provider, stale_symbols=tuple(sorted(corrupt)))
-    if stale:
-        return DataQuality(status="STALE", provider=provider, stale_symbols=tuple(sorted(stale)))
-    return DataQuality(status="OK", provider=provider, stale_symbols=())
+        status = "CORRUPT"
+    elif stale:
+        status = "STALE"
+    else:
+        status = "OK"
+    return QualityResult(
+        status=status,
+        provider=provider,
+        corrupt_symbols=tuple(sorted(corrupt)),
+        stale_symbols=tuple(sorted(stale)),
+    )
 
 
 def _is_corrupt(bar: BarData) -> bool:

@@ -32,13 +32,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from trade.shared.quant._numeric import _finite_nonneg
+
 # Default model coefficients (mirror V2 utils/slippage_model.py).
 _DEFAULT_BOUCHAUD_Y = 0.5        # square-root law coefficient
 _DEFAULT_TAKER_IMPACT_BPS = 1.0  # Almgren-Chriss temporary taker impact (market orders)
-
-
-def _finite_nonneg(x: float) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0.0
 
 
 @dataclass(frozen=True)

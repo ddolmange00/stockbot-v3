@@ -32,11 +32,11 @@ House style: raise on malformed input, honest-None / explicit NONE label on insu
 """
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from trade.shared.indicators.daily_indicators import wilder_atr
+from trade.shared.quant._numeric import _finite
 from trade.shared.quant.triple_barrier import TouchLabel
 
 # Tier → ATR multiplier, VERBATIM from V2 engine/chandelier_exit.py TIER_ATR_MULT (daily, LeBeau).
@@ -52,10 +52,6 @@ TIER_ATR_MULT: dict[str, float] = {
 # V2 defaults: lookback 22 trading days (~1 month), multiplier 3.0 (LeBeau standard).
 DEFAULT_PERIOD = 22
 DEFAULT_ATR_MULT = 3.0
-
-
-def _finite(x: float) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
 def tier_atr_mult(tier: str | None) -> float:

@@ -23,23 +23,11 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
 
+from trade.observe.market_data.daily_bar import DailyBar
 from v3_trader.execution.kis_order_records import _to_float
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class DailyBar:
-    """One completed (or, for today, partial) daily OHLCV bar from KIS output2."""
-
-    date: str       # stck_bsop_date, YYYYMMDD
-    open: float     # stck_oprc
-    high: float     # stck_hgpr
-    low: float      # stck_lwpr
-    close: float    # stck_clpr
-    volume: float   # acml_vol
 
 
 def _finite_positive(value: float | None) -> float | None:

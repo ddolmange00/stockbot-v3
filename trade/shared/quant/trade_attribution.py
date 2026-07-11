@@ -27,13 +27,10 @@ malformed input (non-finite, length mismatch, non-positive entry), honest semant
 """
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-
-def _finite(x: float) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+from trade.shared.quant._numeric import _finite
 
 
 @dataclass(frozen=True)

@@ -234,6 +234,31 @@ def test_corrupt_valid_price_reject_captured(tmp_path: Path):
     assert bad_recs[0].reference_price == 10000.0
 
 
+def test_corrupt_and_stale_collected_in_parallel(tmp_path: Path):
+    """P11: corrupt·stale 동시 존재 → 둘 다 scout서 제외 + 둘 다 DATA_QUALITY reject.
+    최종 판정(파일 status)은 종전과 동일하게 CORRUPT(우선순위 유지). 종전(early-return)이면
+    STALE 종목이 가려져 scout로 새고 reject도 안 잡혔다."""
+    captured, sink = _collect_sink()
+    good = _bar("GOOD")
+    bad = _bar("BAD", high=100.0, low=9999.0)          # high<low corrupt, close=10000>0
+    stale = _bar("STALE", trading_date="2026-05-20")   # >1거래일 과거
+    rep = run_scan(
+        FakeProvider({"GOOD": good, "BAD": bad, "STALE": stale}), "KR", "INTRADAY", TDATE,
+        tmp_path, now_iso=NOW_ISO, reject_sink=sink,
+    )
+    # 최종 판정 = CORRUPT(corrupt 우선) — 종전과 동일.
+    assert rep.data_quality == "CORRUPT"
+    # corrupt·stale 둘 다 scout서 제외 → GOOD만 clean(종전엔 STALE이 가려져 clean_count=2였을 것).
+    assert rep.clean_count == 1
+    # 파일 스탬프 stale_symbols = winning-status(corrupt) 목록 = ["BAD"] (legacy byte-identical).
+    data = read_json(rep.path)
+    assert data["data_quality"]["status"] == "CORRUPT"
+    assert data["data_quality"]["stale_symbols"] == ["BAD"]
+    # DATA_QUALITY reject = corrupt("BAD")·stale("STALE") 둘 다 사유별로 기록(병렬 수집).
+    dq = [r for r in captured if r.blocked_gate is Gate.DATA_QUALITY]
+    assert {r.symbol for r in dq} == {"BAD", "STALE"}
+
+
 def test_invalid_price_symbol_skipped_from_rejects(tmp_path: Path):
     """close<=0 → reference_price 무효 → reject 생략(forward 측정 불가, 날조 금지)."""
     captured, sink = _collect_sink()

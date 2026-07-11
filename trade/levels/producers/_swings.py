@@ -17,6 +17,7 @@ Pure, duck-typed over a daily-bar sequence (``.high/.low/.close`` …). No I/O.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -30,11 +31,20 @@ __all__ = ["Swing", "SwingParams", "contraction_depths", "detect_swings", "rever
 @dataclass(frozen=True)
 class Swing:
     """A confirmed zigzag pivot. ``kind`` 'H' (swing high) or 'L' (swing low). ``price`` is the
-    high/low extreme of the leg; ``idx`` is the bar index of that extreme within the input slice."""
+    high/low extreme of the leg; ``idx`` is the bar index of that extreme within the input slice.
+
+    ``vol_strength`` (A3-① schema·P8): the pivot bar's volume relative to its trailing baseline
+    (= pivot volume / mean of the prior 20 bars' volume, exclusive of the pivot — standard RVOL).
+    Only populated when ``detect_swings`` is given a parallel ``volumes`` sequence; ``None`` means
+    "not measured" (default) — a pivot with ``None`` here is byte-identical to a pre-A3 Swing, so
+    every existing caller is unaffected. This is metadata only; it does NOT gate swing detection or
+    feed any weight (the "거래량 임계 피벗 게이트" / weight-boost coefficient is deferred to S3 with
+    a measured prior — 자의적 placeholder 금지). look-ahead-safe: uses only bars up to the pivot."""
 
     idx: int
     kind: Literal["H", "L"]
     price: float
+    vol_strength: float | None = None
 
 
 @dataclass(frozen=True)
@@ -58,10 +68,45 @@ def reversal_threshold(bars: Sequence[DailyBarLike], i: int, p: SwingParams) -> 
     return max(p.reversal_min_pct, p.reversal_atr_mult * (atr / close))
 
 
-def detect_swings(bars: Sequence[DailyBarLike], p: SwingParams | None = None) -> list[Swing]:
+def _trailing_vol_strength(volumes: Sequence[float], idx: int) -> float | None:
+    """Pivot bar volume / mean of the prior 20 bars' volume (standard RVOL·look-ahead-safe).
+
+    Baseline = the up-to-20 completed bars STRICTLY BEFORE the pivot (never bars after ``idx``), so
+    the ratio measures the pivot's relative-volume spike against its recent history. honest-None
+    (원칙 A·날조 0): no prior window (idx==0), a non-finite/absent pivot volume, no finite baseline
+    bar, or a non-positive baseline mean → None. Never fabricates."""
+    if not (0 <= idx < len(volumes)):
+        return None
+    pv = volumes[idx]
+    if isinstance(pv, bool) or not isinstance(pv, (int, float)) or not math.isfinite(pv):
+        return None
+    window = [
+        v for v in volumes[max(0, idx - 20):idx]
+        if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+    ]
+    if not window:
+        return None
+    mean = math.fsum(window) / len(window)
+    if mean <= 0:
+        return None
+    return float(pv) / mean
+
+
+def detect_swings(
+    bars: Sequence[DailyBarLike],
+    p: SwingParams | None = None,
+    *,
+    volumes: Sequence[float] | None = None,
+) -> list[Swing]:
     """Causal zigzag. Direction transitions on CLOSE crossing the reversal threshold away from the
     running extreme; the confirmed swing PRICE is the high/low extreme of that leg. Only CONFIRMED
-    swings are returned (the trailing active leg is excluded — look-ahead-safe)."""
+    swings are returned (the trailing active leg is excluded — look-ahead-safe).
+
+    ``volumes`` (optional·A3-① P8): a per-bar volume sequence parallel to ``bars`` (same indexing).
+    When given, each confirmed pivot gets ``vol_strength`` = pivot volume / trailing-20 mean (see
+    ``_trailing_vol_strength``); when ``None`` (default) every ``vol_strength`` stays ``None`` and
+    the returned swings are byte-identical to the pre-A3 behaviour. Volume never affects detection —
+    it is attached metadata only."""
     params = p or SwingParams()
     n = len(bars)
     if n < 2:
@@ -85,7 +130,8 @@ def detect_swings(bars: Sequence[DailyBarLike], p: SwingParams | None = None) ->
             and b.close <= ext_high * (1.0 - th)
             and (i - ext_high_idx) >= params.min_leg_bars
         ):
-            swings.append(Swing(ext_high_idx, "H", ext_high))
+            vs = _trailing_vol_strength(volumes, ext_high_idx) if volumes is not None else None
+            swings.append(Swing(ext_high_idx, "H", ext_high, vol_strength=vs))
             direction = "down"
             ext_low, ext_low_idx = b.low, i
             continue
@@ -95,7 +141,8 @@ def detect_swings(bars: Sequence[DailyBarLike], p: SwingParams | None = None) ->
             and b.close >= ext_low * (1.0 + th)
             and (i - ext_low_idx) >= params.min_leg_bars
         ):
-            swings.append(Swing(ext_low_idx, "L", ext_low))
+            vs = _trailing_vol_strength(volumes, ext_low_idx) if volumes is not None else None
+            swings.append(Swing(ext_low_idx, "L", ext_low, vol_strength=vs))
             direction = "up"
             ext_high, ext_high_idx = b.high, i
             continue

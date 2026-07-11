@@ -23,7 +23,9 @@ engine/shared/quant. With few accumulated trading days the returns matrix is tin
 numbers are COMPUTED but statistically uninformative until data accumulates (mirror of Track2's
 "며칠 누적 후 calibration"). The machinery is the deliverable; it sharpens as data grows.
 
-Pure: stdlib only (math, itertools, statistics), no upward imports (engine/shared/ dependency rule).
+Pure: stdlib only (math, itertools, statistics) plus the sibling ``_numeric`` helpers
+(_check_returns / _norm_ppf — same-package numeric primitives, no upward imports; sharing a leaf
+math module WITHIN the quant package does not violate the engine/shared dependency rule).
 Matches multiple_testing.py house style: raise on bad input, clamp tiny FP drift, document the
 estimator. ``observed_sr`` and the trial Sharpes fed to DSR MUST be the SAME frequency
 (per-observation here — non-annualized); mixing frequencies silently corrupts the deflation.
@@ -35,6 +37,8 @@ import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+from trade.shared.quant._numeric import _check_returns, _norm_ppf
 
 # Euler-Mascheroni constant (Bailey & López de Prado 2014, E[max Sharpe] expression).
 _EULER_MASCHERONI = 0.5772156649015329
@@ -50,80 +54,7 @@ def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
 
-# Acklam's rational approximation to the inverse standard normal CDF (Φ⁻¹), |err| < ~1.15e-9
-# over (0,1). Coefficients are Peter Acklam's published constants. We add ONE Halley refinement
-# step using math.erf so the result is accurate to ~1e-15 (cheap, and removes the worst-case
-# 1e-9 tail error). See https://web.archive.org/web/20151030215612/http://home.online.no/~pjacklam/
-_ACKLAM_A = (
-    -3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
-    1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00,
-)
-_ACKLAM_B = (
-    -5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
-    6.680131188771972e+01, -1.328068155288572e+01,
-)
-_ACKLAM_C = (
-    -7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
-    -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00,
-)
-_ACKLAM_D = (
-    7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00,
-    3.754408661907416e+00,
-)
-_ACKLAM_P_LOW = 0.02425
-_ACKLAM_P_HIGH = 1.0 - _ACKLAM_P_LOW
-
-
-def _norm_ppf(p: float) -> float:
-    """Inverse standard normal CDF Φ⁻¹(p) (Acklam's approximation + 1 Halley step).
-
-    Raises ValueError for p<=0 or p>=1 (the inverse CDF diverges to ±∞ there — a caller bug,
-    fail loud rather than return inf and silently poison downstream sqrt/log).
-    """
-    if not (isinstance(p, (int, float)) and not isinstance(p, bool) and math.isfinite(p)):
-        raise ValueError(f"p must be a finite number, got {p!r}")
-    if p <= 0.0 or p >= 1.0:
-        raise ValueError(f"p must be strictly in (0, 1), got {p!r}")
-
-    if p < _ACKLAM_P_LOW:
-        q = math.sqrt(-2.0 * math.log(p))
-        x = (((((_ACKLAM_C[0] * q + _ACKLAM_C[1]) * q + _ACKLAM_C[2]) * q + _ACKLAM_C[3]) * q
-              + _ACKLAM_C[4]) * q + _ACKLAM_C[5]) / (
-            (((_ACKLAM_D[0] * q + _ACKLAM_D[1]) * q + _ACKLAM_D[2]) * q + _ACKLAM_D[3]) * q + 1.0)
-    elif p <= _ACKLAM_P_HIGH:
-        q = p - 0.5
-        r = q * q
-        x = (((((_ACKLAM_A[0] * r + _ACKLAM_A[1]) * r + _ACKLAM_A[2]) * r + _ACKLAM_A[3]) * r
-              + _ACKLAM_A[4]) * r + _ACKLAM_A[5]) * q / (
-            ((((_ACKLAM_B[0] * r + _ACKLAM_B[1]) * r + _ACKLAM_B[2]) * r + _ACKLAM_B[3]) * r
-             + _ACKLAM_B[4]) * r + 1.0)
-    else:
-        q = math.sqrt(-2.0 * math.log1p(-p))
-        x = -(((((_ACKLAM_C[0] * q + _ACKLAM_C[1]) * q + _ACKLAM_C[2]) * q + _ACKLAM_C[3]) * q
-               + _ACKLAM_C[4]) * q + _ACKLAM_C[5]) / (
-            (((_ACKLAM_D[0] * q + _ACKLAM_D[1]) * q + _ACKLAM_D[2]) * q + _ACKLAM_D[3]) * q + 1.0)
-
-    # One Halley refinement: f(x)=Φ(x)-p, f'=φ(x). Drives |err| to ~1e-15. Skipped in the extreme
-    # tail (|x| > ~37) where exp(x²/2) overflows math range — Acklam alone is ~1e-9 accurate there,
-    # and this path is unreachable via expected_max_sharpe anyway (Codex 종합감사 MINOR, defensive).
-    if abs(x) < 37.0:
-        e = _norm_cdf(x) - p
-        u = e * math.sqrt(2.0 * math.pi) * math.exp(x * x / 2.0)
-        x = x - u / (1.0 + x * u / 2.0)
-    return x
-
-
 # ── Sample moments (per-observation, non-annualized) ─────────────────────────────────
-
-
-def _check_returns(returns: Sequence[float], min_n: int) -> list[float]:
-    vals = list(returns)
-    if len(vals) < min_n:
-        raise ValueError(f"need >= {min_n} returns, got {len(vals)}")
-    for r in vals:
-        if not (isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(r)):
-            raise ValueError(f"returns must be finite numbers, got {r!r}")
-    return vals
 
 
 def sample_sharpe(returns: Sequence[float]) -> float | None:

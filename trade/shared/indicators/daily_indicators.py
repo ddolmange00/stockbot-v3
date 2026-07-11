@@ -26,6 +26,8 @@ import math
 from collections.abc import Sequence
 from typing import Protocol
 
+from trade.shared.quant._numeric import _all_finite
+
 
 class _BarLike(Protocol):
     """Structural type: any daily bar exposing finite OHLC + volume."""
@@ -34,10 +36,6 @@ class _BarLike(Protocol):
     low: float
     close: float
     volume: float
-
-
-def _all_finite(*values: float) -> bool:
-    return all(math.isfinite(v) for v in values)
 
 
 def wilder_atr(bars: Sequence[_BarLike], period: int = 14) -> float | None:
