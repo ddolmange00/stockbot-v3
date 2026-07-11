@@ -14,7 +14,7 @@
 | A3 | **LIMIT_UP_IMMINENT daily-proxy** | VOLUME_MONEY_SURGE∧CLOSE_STRENGTH∧OVERHEAD_SUPPLY∧LIMIT_UP_NEAR·MID∧시총 게이트 신설 — screener_design.md:46 | 없음(intraday 완성은 B2) | ✅ 〃 |
 | B1 | **TRENDLINE producer** | trade/levels/trendline.py 신설(detect_swings 재사용·≥3터치∧무관통·score·as-of 투영·look-ahead 테스트) + level_map 배선(weight 1.5 prior) + TRENDLINE_WAIT 가산 refine(SUPPORT_WAIT→정밀화만·flip 금지·회귀 0) + 시나리오 자연 연결. 사다리 인접 = build_tranche_plan 불변식 독립 강제 lead 확인(plan_stop<전 leg·strict 내림·1R) | 없음 | ✅ 2026-07-12 |
 | B2 | LIMIT_UP_IMMINENT·DAY_SCALP intraday 완성 | KIS 체결강도(raw)·OBI·분봉 rvol·전일고 돌파 — Grok 실무컷(체결강도≥150 3분·거래대금 50~100억) prior | **평일 probe** | ◻ |
-| B3 | **CLOSE_BET 종가배팅** | Whiplash 3조건(시가<전일저 ∧ 종가>중심선 ∧ 양봉·익일 시가 청산)+overnight cohort(JFE Lou-Polk-Skouras 문헌) | krx_session 종가단일가 지원 재확인(미직독) | ◻ |
+| B3 | **CLOSE_BET 종가배팅** | 측정분 ✅(2026-07-12): SCREENER_CLOSE_BET_WHIPLASH cohort(4조건·honest-skip·turnover 50억 prior·matrix seed IMMEDIATE·RECLAIM) + velocity `<= now` 상한 이월수정. 세션 모델(15:20-15:30 동시호가) 실재 확인 — **집행 배선·overnight 수익 분해 = 평일 probe 후속** | 잔여 게이트 = 평일 probe | ✅측정 ◻집행 |
 | C1 | **entry_strategy→집행 차별화** | C1a ✅(2026-07-12): 시나리오-우선 트리거(라벨+좌표=집행 SSOT·정합 게이트[라벨≡playbook 아키타입]·RETEST=pullback 정정·파리티 byte-보존). 검수 = safety-auditor MERGE-OK + **Grok 교차 실소환**(MAJOR-1 정합 게이트로 근본수정·반증 3건 실패=건전). 잔여 = C1b(grade×과열 게이트·정책급)·C1c(RETEST 2-phase)·3축 상류 통일 | design_C1.md | ✅a ◻b,c |
 | C2 | chandelier live atr_at_entry 스탬프 | shadow 배선·live 스탬프만 공백(models.py:264) | order-path 소검수 | ◻ |
 | C3 | Allocator(AB-0008) 배선 | allocate_portfolio 순수함수 실재·호출 0 — 현 라이브 = heat cap 6%만 | 사이징 정책 = 오프라인 검증 슬라이스 + owner | ◻ |

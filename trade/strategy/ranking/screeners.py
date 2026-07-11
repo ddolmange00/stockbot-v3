@@ -13,6 +13,7 @@ look-ahead-safe: 조건 태그가 전부 완료봉/reject-이전 산출물이라
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
@@ -53,6 +54,7 @@ SCREENER_PULLBACK_MOMENTUM_LEADER = "SCREENER_PULLBACK_MOMENTUM_LEADER"  # 급�
 SCREENER_THEME_LEADER = "SCREENER_THEME_LEADER"          # 뉴스 테마 클러스터 대장주(멤버∧리더∧turnover floor∧NOT 상한임박)
 SCREENER_DAY_SCALP_VOLATILITY = "SCREENER_DAY_SCALP_VOLATILITY"  # 단타 변동성(rvol≥2∧turnover floor∧atr%∧강마감)
 SCREENER_LIMIT_UP_IMMINENT = "SCREENER_LIMIT_UP_IMMINENT"  # 상한가 임박 daily-proxy(대금급증∧강마감∧천장clear∧상한근접∧시총상한)
+SCREENER_CLOSE_BET_WHIPLASH = "SCREENER_CLOSE_BET_WHIPLASH"  # 종가배팅 Whiplash(갭다운시가∧중심선회복∧양봉∧turnover floor)
 
 # ── 조건 태그 ──────────────────────────────────────────────────────────────────
 # (1) import 가능 상수 없음 = producer가 f-string/리터럴로 emit → 리터럴이되 producer 소스를 핀하는
@@ -106,6 +108,7 @@ class ScreenerThresholds:
     day_scalp_turnover_floor_krw: float = 3e10      # 300억(단타 유동성 실무컷·Grok prior)
     day_scalp_atr_pct_min: float = 0.03             # atr14/close ≥ 3%(변동성 바닥)
     limit_up_imminent_mcap_cap_krw: float = 2e12    # 2조(초대형 상한가 희소 → 상한)
+    close_bet_turnover_floor_krw: float = 5e9       # 50억(종가배팅 Whiplash 유니버스 유동성 바닥·systrader79 팁 prior)
 
 
 @dataclass(frozen=True)
@@ -117,6 +120,14 @@ class ScreenerContext:
     market_cap_krw: float
     rvol: float
     atr_pct: float | None
+    # 종가배팅 Whiplash(B3) 입력 — 당일 OHLC + 전일 저가. None/비유한/비양수 = 산출 불가(honest·날조 금지)
+    # → Whiplash 검색식만 불매칭. 실배선(candidate_ranker)은 bar 에서 항상 채우며, 순수-태그/구 호출부는
+    # 기본 None(추가 필드 미주입 → Whiplash skip = 기존 출력 무변경).
+    day_open: float | None = None
+    day_high: float | None = None
+    day_low: float | None = None
+    day_close: float | None = None
+    prev_low: float | None = None
     thresholds: ScreenerThresholds = field(default_factory=ScreenerThresholds)
 
 
@@ -289,6 +300,33 @@ def matches_limit_up_imminent(engine_votes: Iterable[str], ctx: ScreenerContext)
     )
 
 
+def matches_close_bet_whiplash(engine_votes: Iterable[str], ctx: ScreenerContext) -> bool:
+    """종가배팅 Whiplash 검색식 daily-proxy(B3·측정축·trade-inert). 순수·부수효과 없음.
+
+    Whiplash 3조건(systrader79 블로그 prior — 단일출처·정직 표기) + turnover floor(유니버스 유동성):
+    ① 당일 시가 < 전일 저가(갭다운/약세 오픈) ② 당일 종가 > (당일 고가+저가)/2(중심선 상회 회복)
+    ③ 양봉(종가 > 시가) ④ 당일 거래대금 ≥ turnover floor. 매칭 후보는 종가 단일가에 사서 익일 시가에
+    청산하는 overnight cohort(JFE 2019 Lou-Polk-Skouras overnight premium 문헌) — v0 = 태그만(집행
+    배선 없음·종가 단일가 진입은 후속·평일 probe 게이트). ``engine_votes`` 는 태그 조합을 안 쓰는 순수
+    OHLC 검색식이라 미참조(_NUMERIC_SCREENERS 시그니처 정합용). OHLC/전일저가 결측·비유한·비양수 = honest-
+    skip(불매칭·날조 금지). overnight(close→next open) 수익 분해 측정 = 후속(기존 per-tag forward 가 커버).
+    """
+    o, h, lo, c, pl = ctx.day_open, ctx.day_high, ctx.day_low, ctx.day_close, ctx.prev_low
+    if o is None or h is None or lo is None or c is None or pl is None:
+        return False  # OHLC/전일저가 결측 = 산출 불가(honest-skip)
+    if not (
+        math.isfinite(o) and math.isfinite(h) and math.isfinite(lo)
+        and math.isfinite(c) and math.isfinite(pl) and min(o, h, lo, c, pl) > 0
+    ):
+        return False  # 비유한/비양수 = 산출 불가(honest-skip·날조 금지)
+    return (
+        o < pl                                # 갭다운 오픈(당일 시가 < 전일 저가)
+        and c > (h + lo) / 2                   # 중심선 상회 회복
+        and c > o                             # 양봉
+        and _turnover_ok(ctx.turnover_krw, ctx.thresholds.close_bet_turnover_floor_krw)
+    )
+
+
 # (cohort 태그, 판정함수) 레지스트리 — 순수 태그-조합 검색식은 여기 한 줄 추가.
 _SCREENERS: tuple[tuple[str, Callable[[Iterable[str]], bool]], ...] = (
     (SCREENER_SWING_QUALITY, matches_swing_quality),
@@ -305,6 +343,7 @@ _NUMERIC_SCREENERS: tuple[tuple[str, Callable[[Iterable[str], ScreenerContext], 
     (SCREENER_THEME_LEADER, matches_theme_leader),
     (SCREENER_DAY_SCALP_VOLATILITY, matches_day_scalp_volatility),
     (SCREENER_LIMIT_UP_IMMINENT, matches_limit_up_imminent),
+    (SCREENER_CLOSE_BET_WHIPLASH, matches_close_bet_whiplash),
 )
 
 # 등록(signal_unit_registry)·drift-guard용 — 부착 가능한 모든 검색식 cohort 태그(순수 + 숫자게이트).

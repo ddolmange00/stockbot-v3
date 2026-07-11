@@ -620,10 +620,12 @@ def _tag_confluence_cohorts(
 
 
 def _screener_context(bar, thresholds: ScreenerThresholds | None) -> ScreenerContext:
-    """bar 숫자 특성 → ScreenerContext(A1~A3 숫자 게이트 검색식 입력). trade-inert.
+    """bar 숫자 특성 → ScreenerContext(A1~A3·B3 숫자 게이트 검색식 입력). trade-inert.
 
     turnover = universe/reject 와 동일 basis(resolve_turnover_krw: 공식 거래대금→close*volume proxy→None).
     atr_pct = atr14/close(close≤0/비유한 = None·honest·날조 금지). None floor 입력은 그 검색식만 불매칭.
+    day_open/high/low/close·prev_low = 종가배팅 Whiplash(B3) 입력(완료봉 OHLC + 전일 저가; prev_low 결측
+    None → Whiplash 검색식만 honest-skip). 새 데이터 fetch 0 — 같은 bar 소스 재사용.
     """
     close = float(bar.close)
     turnover = resolve_turnover_krw(bar.turnover_krw, close, float(bar.volume))
@@ -637,6 +639,11 @@ def _screener_context(bar, thresholds: ScreenerThresholds | None) -> ScreenerCon
         market_cap_krw=bar.market_cap_krw,
         rvol=bar.rvol,
         atr_pct=atr_pct,
+        day_open=float(bar.open),
+        day_high=float(bar.high),
+        day_low=float(bar.low),
+        day_close=close,
+        prev_low=bar.prior_low,
         thresholds=thresholds or ScreenerThresholds(),
     )
 

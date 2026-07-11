@@ -678,7 +678,7 @@ def _load_universe_params(settings: Settings) -> UniverseParams:
 
 
 def _load_screener_thresholds(settings: Settings) -> ScreenerThresholds:
-    """A1~A3 숫자 게이트 검색식 floor 4종을 env 로드(기본=ScreenerThresholds prior → 동작 불변). 측정축
+    """A1~A3·B3 숫자 게이트 검색식 floor 5종을 env 로드(기본=ScreenerThresholds prior → 동작 불변). 측정축
     cohort 태그 floor 라 trade-inert(랭킹/진입 무영향) — prior-first 로 shadow forward edge 로 조정."""
     d = ScreenerThresholds()
     return ScreenerThresholds(
@@ -693,6 +693,9 @@ def _load_screener_thresholds(settings: Settings) -> ScreenerThresholds:
         ),
         limit_up_imminent_mcap_cap_krw=settings.get_float(
             "LIMIT_UP_IMMINENT_MCAP_CAP_KRW", d.limit_up_imminent_mcap_cap_krw
+        ),
+        close_bet_turnover_floor_krw=settings.get_float(
+            "CLOSE_BET_TURNOVER_FLOOR_KRW", d.close_bet_turnover_floor_krw
         ),
     )
 

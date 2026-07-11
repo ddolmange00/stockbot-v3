@@ -127,6 +127,17 @@ def test_naive_datetime_article_skipped():
     assert sig.articles_in_window == 1  # naive skipped, aware counted
 
 
+def test_future_dated_article_excluded():
+    # pub_date > now(시계 왜곡·replay 미래 표제) = look-ahead → 제외(상한 (cutoff, now] · extract 와 동일).
+    params = NewsVelocityParams(window_hours=3.0, surge_threshold=1.0)
+    future = NewsArticleRow(pub_date=NOW + timedelta(minutes=5), title="미래 표제")
+    at_now = NewsArticleRow(pub_date=NOW, title="지금 표제")  # 경계 == now 는 포함
+    sig_future = compute_news_velocity([future], NOW, params)
+    sig_at_now = compute_news_velocity([at_now], NOW, params)
+    assert sig_future.articles_in_window == 0  # 미래 표제 배제
+    assert sig_at_now.articles_in_window == 1  # 경계 now 포함
+
+
 def test_now_must_be_tz_aware():
     with pytest.raises(ValueError, match="tz-aware"):
         compute_news_velocity([], datetime(2026, 6, 2, 22, 0, 0))

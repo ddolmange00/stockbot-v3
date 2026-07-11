@@ -85,8 +85,8 @@ def extract_theme_keywords(
 ) -> set[str]:
     """Fresh, look-ahead-safe theme keyword set for one symbol (A1 theme clustering input).
 
-    Windows ``cutoff < pub_date <= now`` (tz-aware only; STRICTER than compute_news_velocity, which has no upper bound — future-dated titles
-    excluded for look-ahead safety, stale titles outside the window excluded) and tokenizes each
+    Windows ``cutoff < pub_date <= now`` (tz-aware only; same bounds as compute_news_velocity —
+    future-dated titles excluded for look-ahead safety, stale titles outside the window excluded) and tokenizes each
     in-window title via ``tokenize_title`` (stopword/min-len filter, ASCII lowercased). The caller
     (scan_orchestrator) unions these per-symbol sets into ``symbol_keywords`` for ``detect_theme_clusters``.
     Empty/degenerate input → empty set (honest omit). now must be tz-aware.
@@ -114,7 +114,9 @@ def compute_news_velocity(
     """최신순(newest-first) 기사 목록으로 window 내 velocity 계산.
 
     now는 tz-aware 필수. pub_date tz-naive 기사는 skip(honest).
-    window_hours 바깥 기사는 제외.
+    window ``cutoff < pub_date <= now`` — window_hours 바깥(오래된) 기사와 now 초과(시계 왜곡·미래 표제)
+    기사는 제외(look-ahead-safe · extract_theme_keywords 와 동일 상한). 라이브(wall-clock now)에선 미래
+    표제가 존재하지 않아 상한은 거동 불변, replay(as-of now)에서만 미래 표제 계상을 차단한다.
     """
     if now.tzinfo is None:
         raise ValueError("now must be tz-aware")
@@ -126,7 +128,7 @@ def compute_news_velocity(
     cutoff = now - timedelta(hours=params.window_hours)
     in_window = [
         a for a in articles
-        if a.pub_date.tzinfo is not None and a.pub_date > cutoff
+        if a.pub_date.tzinfo is not None and cutoff < a.pub_date <= now
     ]
 
     count = len(in_window)

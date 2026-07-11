@@ -55,6 +55,17 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-12 /loop #15 — 알파 B3(측정분): 종가배팅 Whiplash cohort + velocity 상한 정렬]**
+/loop 자율 계속. **산출**: ①SCREENER_CLOSE_BET_WHIPLASH(10번째 cohort — 시가<전일저 ∧ 종가>중심선 ∧ 양봉
+∧ turnover≥50억[env prior]·OHLC/전일저 결측=honest-skip·systrader79 단일출처 정직 표기·JFE overnight
+문헌 근거) — v0=태그만(집행 0·family={}·trade-inert), 기존 per-tag forward 측정이 자동 커버 ②matrix seed
+= IMMEDIATE·**RECLAIM**(갭다운 회복=리클레임 기하 — BREAKOUT 오분류 회피, coder 판단 lead 수용) ③이월
+수정: compute_news_velocity `<= now` 상한(replay 미래 표제 계상 차단·라이브 불변) ④종가 단일가 세션 모델
+(15:20-15:30) 실재 확인 — 집행 배선 기반 존재. 검증: **9962 passed/2 skipped/0 failed·ruff clean**.
+verdict = `self-reviewed, no cross-model`(측정층·동일 세션 quant-review 패턴 반복 — lead 좁은 대조).
+**다음**: ①C2 chandelier live atr_at_entry 스탬프(order-path 소검수) ②(평일) 봇 재가동+장중 실관측+B2/B3
+집행 probe+intent 분포 diff ③C1b 설계 준비(owner 게이트).
+─────────────────────────────────────────
 현재: **[2026-07-12 /loop #14 — 알파 C1a: 시나리오-우선 트리거 (라벨+좌표=집행 SSOT · Grok 교차 실소환)]**
 /loop 자율 계속. **§3-J 최대 갭 해소**: entry_strategy(2차 라벨)가 표시 전용이던 것을 집행 구동축으로 승격
 — watcher.evaluate에 시나리오-우선 해석(라벨→아키타입 매핑으로 기존 _breakout/_pullback 핸들러를

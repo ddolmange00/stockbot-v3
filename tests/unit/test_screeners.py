@@ -26,6 +26,7 @@ from trade.shared.contracts.scanner_models import (
 from trade.strategy.ranking import screeners
 from trade.strategy.ranking.candidate_ranker import rank
 from trade.strategy.ranking.screeners import (
+    SCREENER_CLOSE_BET_WHIPLASH,
     SCREENER_DAY_SCALP_VOLATILITY,
     SCREENER_LIMIT_UP_IMMINENT,
     SCREENER_MEGA_MULTIDAY,
@@ -39,6 +40,7 @@ from trade.strategy.ranking.screeners import (
     ScreenerContext,
     ScreenerThresholds,
     compute_screener_cohorts,
+    matches_close_bet_whiplash,
     matches_day_scalp_volatility,
     matches_limit_up_imminent,
     matches_mega_multiday,
@@ -418,9 +420,12 @@ def test_mpl_neither_leader_axis_fails():
 _THR = ScreenerThresholds()
 
 
-def _ctx(*, turnover=None, market_cap=1e12, rvol=8.0, atr_pct=0.05, thr=_THR):
+def _ctx(*, turnover=None, market_cap=1e12, rvol=8.0, atr_pct=0.05, thr=_THR,
+         day_open=None, day_high=None, day_low=None, day_close=None, prev_low=None):
     return ScreenerContext(
-        turnover_krw=turnover, market_cap_krw=market_cap, rvol=rvol, atr_pct=atr_pct, thresholds=thr
+        turnover_krw=turnover, market_cap_krw=market_cap, rvol=rvol, atr_pct=atr_pct,
+        day_open=day_open, day_high=day_high, day_low=day_low, day_close=day_close,
+        prev_low=prev_low, thresholds=thr,
     )
 
 
@@ -502,6 +507,62 @@ def test_limit_up_imminent_each_gate_fails():
     assert matches_limit_up_imminent(no_limit, _ctx(market_cap=1e12)) is False
 
 
+# ---- B3: SCREENER_CLOSE_BET_WHIPLASH ----
+def _whip_ctx(**over):
+    # base(4조건 전부 충족): 갭다운 시가 95<전일저 100·중심선 100=(110+90)/2 아래 종가 105 회복·양봉 105>95·
+    # 거래대금 6e9(≥50억 floor). over 로 한 조건씩 깨서 격리 검증.
+    base = {
+        "turnover": 6e9, "day_open": 95.0, "day_high": 110.0, "day_low": 90.0,
+        "day_close": 105.0, "prev_low": 100.0,
+    }
+    base.update(over)
+    return _ctx(**base)
+
+
+def test_close_bet_whiplash_full_match():
+    assert matches_close_bet_whiplash([], _whip_ctx()) is True
+
+
+def test_close_bet_whiplash_ignores_votes():
+    # 순수 OHLC 검색식 — 태그 조합과 무관(임의 votes 여도 판정 동일).
+    assert matches_close_bet_whiplash(["ANYTHING", "CLOSE_STRONG"], _whip_ctx()) is True
+
+
+def test_close_bet_whiplash_each_condition_fails():
+    # ① 갭다운 아님(시가 ≥ 전일저) — 100 < 100 = False.
+    assert matches_close_bet_whiplash([], _whip_ctx(day_open=100.0)) is False
+    # ② 중심선 회복 아님(종가 ≤ 중심선 100) — 99 > 100 = False.
+    assert matches_close_bet_whiplash([], _whip_ctx(day_close=99.0)) is False
+    # ③ 양봉 아님(종가 ≤ 시가). 중심선(=91) 위 종가 93 유지하되 시가 95 아래 = 음봉.
+    assert matches_close_bet_whiplash(
+        [], _whip_ctx(day_open=95.0, day_high=96.0, day_low=88.0, day_close=93.0)
+    ) is False
+    # ④ 거래대금 floor 미달(<50억).
+    assert matches_close_bet_whiplash([], _whip_ctx(turnover=1e9)) is False
+
+
+def test_close_bet_whiplash_missing_fields_honest_skip():
+    # 전일저가/당일 OHLC 결측(None) = 산출 불가 → 불매칭(honest·날조 금지).
+    assert matches_close_bet_whiplash([], _whip_ctx(prev_low=None)) is False
+    assert matches_close_bet_whiplash([], _whip_ctx(day_open=None)) is False
+    assert matches_close_bet_whiplash([], _whip_ctx(day_close=None)) is False
+
+
+def test_close_bet_whiplash_non_finite_or_nonpositive_skip():
+    # 비유한/비양수 = 산출 불가 → 불매칭(A3 mcap 가드와 동형 방어).
+    assert matches_close_bet_whiplash([], _whip_ctx(day_high=float("inf"))) is False
+    assert matches_close_bet_whiplash([], _whip_ctx(day_low=float("nan"))) is False
+    assert matches_close_bet_whiplash([], _whip_ctx(prev_low=0.0)) is False
+
+
+def test_close_bet_whiplash_env_floor_applies():
+    # env 로 turnover floor 를 100억으로 올리면 6e9(60억) 후보는 불매칭(floor 실반영).
+    thr = ScreenerThresholds(close_bet_turnover_floor_krw=1e10)
+    assert matches_close_bet_whiplash([], _whip_ctx(thr=thr)) is False
+    # 기본(50억) prior 에선 매칭.
+    assert matches_close_bet_whiplash([], _whip_ctx()) is True
+
+
 # --------------------------------------------------------------------------- #
 # compute_screener_cohorts — context 게이팅 (미주입 = 숫자 검색식 skip)
 # --------------------------------------------------------------------------- #
@@ -518,7 +579,8 @@ def test_compute_context_emits_numeric_screeners():
 
 
 def test_numeric_screeners_registered_per_stock():
-    for tag in (SCREENER_THEME_LEADER, SCREENER_DAY_SCALP_VOLATILITY, SCREENER_LIMIT_UP_IMMINENT):
+    for tag in (SCREENER_THEME_LEADER, SCREENER_DAY_SCALP_VOLATILITY, SCREENER_LIMIT_UP_IMMINENT,
+                SCREENER_CLOSE_BET_WHIPLASH):
         assert tag in SCREENER_TAGS
         assert tag in reg.PER_STOCK_TAGS
         assert reg.family_of(tag) == "screener"
@@ -545,11 +607,12 @@ def test_close_strong_literal_matches_producer_source():
 # --------------------------------------------------------------------------- #
 # 실배선 — rank 가 bar 에서 ScreenerContext 를 구성해 숫자 검색식 태그를 실제로 붙이는가
 # --------------------------------------------------------------------------- #
-def _scored_bar(symbol, votes, *, turnover_krw=None, market_cap_krw=2e11, rvol=8.0, atr_14=2.0):
+def _scored_bar(symbol, votes, *, turnover_krw=None, market_cap_krw=2e11, rvol=8.0, atr_14=2.0,
+                open=100.0, high=101.0, low=99.0, close=100.0, prior_low=None):
     bar = BarData(
-        symbol=symbol, trading_date="2026-06-01", open=100.0, high=101.0, low=99.0,
-        close=100.0, volume=1000, market_cap_krw=market_cap_krw, avg_volume_20=1000.0,
-        atr_14=atr_14, rvol=rvol, turnover_krw=turnover_krw,
+        symbol=symbol, trading_date="2026-06-01", open=open, high=high, low=low,
+        close=close, volume=1000, market_cap_krw=market_cap_krw, avg_volume_20=1000.0,
+        atr_14=atr_14, rvol=rvol, turnover_krw=turnover_krw, prior_low=prior_low,
     )
     scout = ScoutResult(symbol=symbol, bar=bar, scout_score=70.0, rvol_score=70.0,
                         level_proximity_score=70.0)
@@ -579,3 +642,20 @@ def test_day_scalp_wiring_below_turnover_no_tag():
     sc = _scored_bar("X", ["CLOSE_STRONG"], turnover_krw=None, rvol=8.0, atr_14=4.0)
     [r] = rank([sc])
     assert SCREENER_DAY_SCALP_VOLATILITY not in r.engine_votes
+
+
+def test_close_bet_whiplash_wiring_end_to_end():
+    # 갭다운 시가 95<전일저 100·중심선 100 위 종가 105·양봉·turnover 6e9(≥50억) → 랭커가 bar OHLC/prev_low
+    # 로 ScreenerContext 구성해 SCREENER_CLOSE_BET_WHIPLASH cohort 태그 부착(실배선 관통).
+    sc = _scored_bar("X", [], open=95.0, high=110.0, low=90.0, close=105.0, prior_low=100.0,
+                     turnover_krw=6e9)
+    [r] = rank([sc])
+    assert SCREENER_CLOSE_BET_WHIPLASH in r.engine_votes
+
+
+def test_close_bet_whiplash_wiring_no_prior_low_no_tag():
+    # 전일저가 미부착(prior_low=None)이면 산출 불가 → 태그 없음(honest-skip 실작동 증명).
+    sc = _scored_bar("X", [], open=95.0, high=110.0, low=90.0, close=105.0, prior_low=None,
+                     turnover_krw=6e9)
+    [r] = rank([sc])
+    assert SCREENER_CLOSE_BET_WHIPLASH not in r.engine_votes

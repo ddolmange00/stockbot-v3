@@ -39,6 +39,7 @@ from trade.strategy.labels import (
     derive_entry_strategy_v0,
 )
 from trade.strategy.ranking.screeners import (
+    SCREENER_CLOSE_BET_WHIPLASH,
     SCREENER_DAY_SCALP_VOLATILITY,
     SCREENER_LIMIT_UP_IMMINENT,
     SCREENER_MEGA_MULTIDAY,
@@ -147,6 +148,12 @@ _SCREENER_SEED: dict[str, tuple[str, str, str]] = {
     SCREENER_THEME_LEADER: (EntryStrategyLabel.BREAKOUT_WAIT.value, "BREAKOUT", "resistance"),
     SCREENER_LIMIT_UP_IMMINENT: (EntryStrategyLabel.BREAKOUT_WAIT.value, "BREAKOUT", "resistance"),
     SCREENER_DAY_SCALP_VOLATILITY: (EntryStrategyLabel.IMMEDIATE.value, "BREAKOUT", "resistance"),
+    # B3(alpha_loop): 종가배팅 Whiplash = 종가 단일가 매수·익일 시가 청산 → entry_strategy=IMMEDIATE
+    # (DAY_SCALP 과 동일 "대기 없는 즉시 진입" 판단). 단 기하(archetype)는 DAY_SCALP(돌파 추종=BREAKOUT)과
+    # 다르다 — 갭다운 오픈을 중심선 위로 되돌린 저점 리클레임이라 RECLAIM(S02 vwap 리클레임과 동형 축).
+    # 무효화(stop_source)=support(되돌린 당일 저점 = 리클레임 구조 바닥·재이탈 시 논지 사망). 화이트리스트에
+    # day_low 어휘가 없어 구조 지지 대표값 support 로 앵커(원칙 A — 없는 필드 날조 금지·honest 근사).
+    SCREENER_CLOSE_BET_WHIPLASH: (EntryStrategyLabel.IMMEDIATE.value, "RECLAIM", "support"),
 }
 
 
