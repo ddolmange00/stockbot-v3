@@ -29,6 +29,17 @@
 
 **보안 메모**: 외부 SKILL.md는 프롬프트 인젝션 표면(last30days는 "STEP 0 자기지시 실행" 강제 구조 실확인) — 어떤 외부 스킬도 통짜 신뢰·설치하지 않고 규율 텍스트만 발췌한다. 무라이선스 레포 코드 재사용 금지.
 
+## §3-b. 미장(US) 승계분 · aibrain 저장분 (owner 후속 지시 2026-07-11)
+
+- **미장 아이디어 → `us_flow/research.md` §15 등재**(US SSOT): US 데이터 소스맵 9종(Finviz·FRED 등) ·
+  BostonRob **regime 사이징 오버레이**(vol 1년평균 × 세션/주간 VWAP 정렬 → 유닛 ±1, 전략 자체는 불변 —
+  과적합 방지·KR sleeve에도 이식 후보) · ZorveX 포트폴리오>전략 원칙(수렴 확인) · regime lookup 표 ·
+  Heston(옵션 진출 시 참고).
+- **비주식 유용분 → aibrain `domains/ai/coding/README.md` 백과사전 항목 2건 등재**: 위생 감사 축(tech-debt
+  레시피) · 하네스 자동화 3종(instinct 학습·strategic-compact·planner 노드).
+- **검토 완료 좋아요 100건 = unlike 집행**(owner 지시 — 종전 "absorbed 기록으로 unlike 대체" 관례를 owner가
+  override. LEDGER 관례 줄 갱신).
+
 ## §4. 미확정(창작 금지 — 실측/owner 지정 대상)
 
 donsan 글에 없어 채우지 못한 값: 거래대금 절대 컷 · 손절 구체 % · intraday 진입 확인 신호(캔들/호가) ·

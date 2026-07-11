@@ -28,6 +28,7 @@
 | 열린 결정 · 다음 단계 | §12 |
 | probe 목록 (미확인) | §13 |
 | 출처 · 미검증 | §14 |
+| 외부 차용 (좋아요 vetting 2026-07-11) | §15 |
 
 > **stage 순서·구현 게이트는 여기 없음 → `plan.md`.**
 
@@ -371,3 +372,26 @@ activation·spread·MA200·conviction)가 어떤 조건에서 전량 차단하�
   주문 접수(probe ①) · 축약피드 왜곡 크기(probe ⑤).
 - 팩터 prior(§4)는 이론값 — shadow cohort 보정 전까지 live 자본 결정에 쓰지 않음.
 - self-reviewed, no cross-model (모델-독립 교차 부재 — 맹점 공유 잔여위험).
+
+---
+## §15. 외부 차용 — owner 트위터 좋아요 vetting (2026-07-11)
+
+> 검증 방법·전체 판정 = `flow_V2/02_external_ideas.md`(국장·공통분 포함 SSOT). 여기는 **미장 관련분만** 승계.
+
+1. **US 관측 데이터 소스맵 9종** (@AI_Caffeine 좋아요): Finviz(히트맵·스크리너·섹터 강도) ·
+   StockAnalysis(종목 1차 필터) · Seeking Alpha(실적·퀀트 점수) · ETF Database · CompaniesMarketCap ·
+   Koyfin(섹터·매크로 연결) · MacroMicro(거시 사이클) · **FRED(미 공식 거시 끝판왕 — API 무료·§9 키 후보)** ·
+   Reddit(r/stocks·wallstreetbets — 개미 관심 초기 감지). → us_flow observe 데이터 소스 후보(§7 보강).
+   스크레이핑 가능 여부·API 유무는 probe 대상(§13에 사실로 박기 전 실측).
+2. **Regime 사이징 오버레이** (@BostonRobTrades — 실전 계좌 before/after 제시): 검증된 전략은 **건드리지
+   않고**(복잡도·규칙 추가 = 과적합) 포지션 사이징만 regime으로 조절 — ①vol이 1년 평균 위/아래 = High/Low
+   Vol ②세션 VWAP×주간 VWAP 정렬 = 추세 강도 ③High Vol→숏/방어 전략 +1 유닛, 강추세→추세 전략 +1 유닛
+   (유닛 상한 3). 주장 효과 = MaxDD·몬테카를로 DD 절반·sharpe/PF 상승(자기보고 — 미검증, 방향성 prior로만).
+   → §1 철학(비대칭 공격)·§8 최적화와 정합. KR에도 이식 가능(sleeve 노출 오버레이). shadow 실측 게이트.
+3. **포트폴리오 > 전략 원칙** (@ZorveX_Trader): 수익 원천 = 리서치 방법론·데이터 품질·강건 검증·포트폴리오
+   엔지니어링·사이징·리스크·집행 — "평범한 전략 + 뛰어난 포트폴리오가 뛰어난 전략 단독을 이긴다".
+   §1 북극성·§8과 정합(수렴 확인 — 신규 작업 아님).
+4. **regime→action 해석가능 lookup 표** (arxiv 2605.27848, HMM+RL): 학습 정책이 3행 표(저변동=SPY·
+   고변동=GLD)로 응축 — regime별 노출을 감사 가능한 명시 표로 관리하는 설계 원칙. §6 구조 설계 입력.
+5. (참고 1줄) Heston 폐형해(@ch3nweiii): US 옵션은 기관이 SDE 수학으로 호가 — **옵션 진출 시** 상대 인지
+   입력. 현 롱온리 주식 범위 밖.

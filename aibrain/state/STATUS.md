@@ -4,7 +4,18 @@
 > 손으로 status 적지 말 것.
 
 
-현재: **[2026-07-11 attended #4 — owner 트위터 좋아요 100건 vetting → 외부 차용 등록부 (flow_V2/02_external_ideas.md)]**
+현재: **[2026-07-11 attended #5 — 좋아요 배치 후속: 미장 승계(§15)·aibrain 저장·unlike 100 집행(Grok 위임)]**
+owner 후속 3지시 완료: ①**미장 아이디어 승계** → `us_flow/research.md` **§15 신설**(US 소스맵 9종[Finviz·FRED 등
+— probe 게이트]·BostonRob **regime 사이징 오버레이**[vol 1년평균×세션/주간 VWAP 정렬→유닛 ±1·전략 자체 불변·
+자기보고 효과라 shadow 실측 게이트·KR sleeve 이식 후보]·ZorveX 포트폴리오>전략[수렴 확인]·regime lookup 표·
+Heston[옵션 진출 시]). ②**비주식 유용분 aibrain 저장** → `domains/ai/coding/README.md` 백과사전 2항목(위생
+감사 축[tech-debt 9차원+vulture/pip-audit — 무라이선스=레시피만]·하네스 자동화 3종[instinct 학습·strategic-
+compact·planner 노드 — IDEA-ONLY]) + LEDGER 승계 행 2 추가. ③**검토 완료 좋아요 100건 unlike** — invoke-grok
+free 모드 위임(twitter unlike ×100·sleep 1)·Grok 보고 100/100·**독립 검증 = 현 likes 목록에 배치 잔존 0**.
+LEDGER 관례 갱신(owner override: 검토·기록 완료 배치는 unlike 집행 — absorbed 기록 선행 조건).
+**다음**: ①S1 커널·관측 재설계(A3 레벨 차용·rate probe·U8 재확인) ②S2 워치리스트 ③(병행) 봇 재기동.
+─────────────────────────────────────────
+**[2026-07-11 attended #4 — owner 트위터 좋아요 100건 vetting → 외부 차용 등록부 (flow_V2/02_external_ideas.md)]**
 owner 지시("좋아요에 주식 깃허브·작업 스킬 모아둠, 검토·차용, aibrain 활용") → agent-reach(twitter-cli 본인계정)
 좋아요 100건 수집 → opus researcher 3트랙 병렬 실검증(레포 직접 열람·아티클 전문 정독·설치 0) → lead 종합.
 **채택 4(스테이지 귀속)**: ①**donsan_4 눌림목 3-tier**(고점-8~15%·3/5일선"첫투매"/-15~30%·15/20일선 다일분할/
