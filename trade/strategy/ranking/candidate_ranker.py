@@ -23,7 +23,7 @@ from trade.levels.producers.level_confluence import compute_level_confluence
 from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from trade.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
 from trade.shared.utils.logging import get_logger
-from trade.strategy.labels import derive_scan_strategy
+from trade.strategy.labels import EntryStrategyLabel, derive_scan_strategy
 from trade.strategy.matrix import granted_playbooks as matrix_granted_playbooks
 from trade.strategy.matrix import resolve_entry_strategy
 from trade.strategy.ranking.activation_policy import merge_activation_conditions
@@ -159,8 +159,9 @@ _RESISTANCE_CONFLUENCE_KEYS = frozenset({"resistance", "prior_high", "premarket_
 # _merge_level 방향 겸 support confluence zone 입력(_tag_confluence_cohorts)이고, plain 키로 내면 병합
 # kl.support/resistance 가 움직여 level_respect activation arming·support_break 무효화 veto 임계가
 # 침묵 변경된다(F1). 이 키들은 L-6 멀티TF 병합기가 의도적으로 소비할 때까지 어떤 판정에도 안 들어간다.
-_MTF_LEVEL_MIN_KEYS = frozenset({"weekly_support", "ma_support", "fib_support"})
-_MTF_LEVEL_MAX_KEYS = frozenset({"weekly_resistance", "ma_resistance", "fib_resistance"})
+_MTF_LEVEL_MIN_KEYS = frozenset({"weekly_support", "ma_support", "fib_support", "trendline_support"})
+_MTF_LEVEL_MAX_KEYS = frozenset(
+    {"weekly_resistance", "ma_resistance", "fib_resistance", "trendline_resistance"})
 # 차트패턴 measured-move 목표가(L-4, 검수 F1 격리 규율): 여러 돌파형 패턴이 동시 발화하면 각자
 # 목표가를 emit → **min** 병합(현재가 위 최근접 목표 = 보수적 1차 목표, 원거리 목표에 사이징 과대
 # 금지). 전용 집합 — plain 방향 집합·confluence 집합과 절대 혼합 금지(위 _MTF 와 동일 trade-inert 격리).
@@ -330,6 +331,43 @@ def _merge_level(levels: dict[str, float], key: str, value: float) -> None:
     # ⚠️ vp_poc/vp_vah/vp_val 은 **all-or-nothing 계약** — 위 ingress 가드가 셋 중 하나만 drop 해
     # partial 을 흘리면 writer self-validate(스키마 vp_* 트리플)가 파일 전체를 kill 한다. producer 는
     # compute_value_area 단일(셋 다 finite>0 보장·None 이면 셋 다 미방출)이라 현재 partial 경로 없음(§3-J lock).
+
+
+# 지지 계열 키(buy-below·나쁜쪽 = 가장 가까운 지지는 max 값). plain + 멀티TF 네임스페이스 합집합 —
+# trendline_support 는 위 _MTF_LEVEL_MIN_KEYS 에 포함되어 있어 자동 편입(SSOT 단일).
+_SUPPORT_FAMILY_KEYS: frozenset[str] = _LEVEL_MIN_KEYS | _MTF_LEVEL_MIN_KEYS
+_TRENDLINE_SUPPORT_KEY = "trendline_support"
+
+
+def _refine_entry_strategy_trendline(
+    entry_strategy: str | None, key_levels: dict[str, float], price: float | None
+) -> str | None:
+    """빗각 추세선이 이 후보의 **최근접(operative) 지지**일 때만 2차 라벨을 TRENDLINE_WAIT 로 정밀화.
+
+    보수 가산 경로(회귀 0·B1): ①기존 파생 결과(resolve_entry_strategy)를 그대로 받고, ②trendline_support
+    가 없거나 ③base 라벨이 SUPPORT_WAIT/None(지지-대기 자세) 이 아니면 **무변경**으로 반환한다 —
+    돌파/리클레임/리테스트/반전확인 자세는 절대 뒤집지 않는다(support→breakout 류 카테고리 flip 금지).
+    trendline_support 가 있는 지지-대기 후보 중에서도, **현재가 아래 지지 계열 중 최고값(=최근접 지지)**
+    이 추세선일 때만 TRENDLINE_WAIT(가격이 눌림 시 먼저 닿는 operative 지지 = 추세선). 수평 지지가 더
+    가까우면 그 수평 지지가 앵커라 SUPPORT_WAIT 유지. 순수·결정론(같은 입력 → 같은 출력).
+
+    trendline_support 미보유 후보는 항상 base 라벨 그대로 → 기존 후보/기존 파생 테스트 byte-identical.
+    """
+    tl = key_levels.get(_TRENDLINE_SUPPORT_KEY)
+    if tl is None or not _positive_level(tl):
+        return entry_strategy
+    if entry_strategy not in (None, EntryStrategyLabel.SUPPORT_WAIT.value):
+        return entry_strategy  # 지지-대기 자세만 정밀화(다른 자세 flip 금지)
+    if price is None or not (math.isfinite(price) and price > 0):
+        return entry_strategy
+    below = [
+        v for k in _SUPPORT_FAMILY_KEYS
+        if _positive_level(v := key_levels.get(k)) and v < price
+    ]
+    # tl ∈ below(자기 자신 포함) → tl >= max(below) ⟺ 추세선이 현재가 아래 최근접(최고) 지지.
+    if below and tl >= max(below):
+        return EntryStrategyLabel.TRENDLINE_WAIT.value
+    return entry_strategy
 
 
 def rank(
@@ -646,6 +684,9 @@ def _build_ranked(
         votes, candidate.classified.candidate_types
     )
     entry_strategy = resolve_entry_strategy(scan_strategy)
+    # B1(2026-07-12): 빗각 추세선이 최근접 지지인 지지-대기 후보만 TRENDLINE_WAIT 로 정밀화(가산·회귀 0).
+    # bar.close = 스캔순간 완료봉 종가(producer price 와 동일 basis). trendline 미보유 후보는 무변경.
+    entry_strategy = _refine_entry_strategy_trendline(entry_strategy, key_levels, bar.close)
 
     # SCAN-7: vote 합집합에 archetype별 baseline activation 조건 병합(책임8). 패턴 미검출 candidate도
     # candidate_type에 맞는 트레이더 진입 게이트(예: INTRADAY_MOMENTUM→rvol_confirm)를 갖게 보장.

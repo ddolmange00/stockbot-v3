@@ -276,6 +276,13 @@ class KeyLevels:
     ma_resistance: float | None = None
     fib_support: float | None = None
     fib_resistance: float | None = None
+    # 빗각(대각) 추세선 지지/저항(L-8, 2026-07-12 B1): 동측 swing 피벗 쌍으로 세운 유효 추세선
+    # (≥3 터치·무관통)의 as-of 투영 레벨 — trade/levels 최초 빗각 좌표(수평 producer 만 있던 이원화
+    # 해소). weekly/ma/fib 와 동일 **네임스페이스 격리** additive-optional(None=부재·구파일 byte-동일).
+    # plain support/resistance 와 절대 혼합 금지(검수 F1) — L-6 병합기(build_level_map)가 소비할
+    # 원료이며 그 전까지 어떤 판정에도 안 들어간다(trade-inert). 각 방향 독립 optional(부분 방출 합법).
+    trendline_support: float | None = None
+    trendline_resistance: float | None = None
     # catalyst age(초, 2026-07-06 S08): 스캔 시점 확정 최신 뉴스 기사의 나이(now - latest_pub_date).
     # news_velocity enrich 가 stamp → 트레이더 signals_assembler 가 소싱 → activation catalyst_confirm
     # 게이트(age ≤ 세션 윈도우)가 평가. 가격 레벨이 아닌 **지속시간**(원칙 A: 의미 차이를 필드로) —
@@ -1218,6 +1225,9 @@ def _parse_key_levels(raw: dict[str, Any], idx: int) -> KeyLevels:
         ma_resistance=_opt_price("ma_resistance"),
         fib_support=_opt_price("fib_support"),
         fib_resistance=_opt_price("fib_resistance"),
+        # 빗각 추세선 지지/저항(L-8): _opt_price 재사용(finite>0). 네임스페이스 격리 필드(부분 방출 합법).
+        trendline_support=_opt_price("trendline_support"),
+        trendline_resistance=_opt_price("trendline_resistance"),
         # 차트패턴 measured-move 목표가(L-4): _opt_price 재사용(finite>0). 네임스페이스 격리 필드.
         pattern_target=_opt_price("pattern_target"),
         # Volume Profile Value Area(L-5): all-or-nothing 트리플(val<=poc<=vah). 단일 생산자.

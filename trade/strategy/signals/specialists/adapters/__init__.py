@@ -45,6 +45,7 @@ from trade.strategy.signals.specialists.adapters.cohort import (
     reversal_confirmation_engine,
     trend_state_engine,
     trend_template_engine,
+    trendline_levels_engine,
     weekly_levels_engine,
 )
 from trade.strategy.signals.specialists.adapters.reversion import (
@@ -91,6 +92,7 @@ __all__ = [
     "tail_reversion_engine",
     "trend_state_engine",
     "trend_template_engine",
+    "trendline_levels_engine",
     "triple_bottom_engine",
     "ttm_squeeze_engine",
     "vcp_engine",

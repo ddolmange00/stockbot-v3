@@ -12,7 +12,7 @@
 | A1 | **THEME_LEADER 배선** | detect_theme_clusters(완성·caller 0) orchestration 배선 + 클러스터 내 리더 판정(turnover/RS rank) + SCREENER_THEME_LEADER cohort + MPL 대장주 게이트 v1(RS_LEADER∧theme) + stale docstring 정정 | 없음(뉴스 표제 가용) | ✅ 2026-07-12 |
 | A2 | **DAY_SCALP_VOLATILITY daily-proxy** | rvol≥2·turnover floor·atr14 상위·CLOSE_STRENGTH — screener_design.md:47 집행 | 없음 | ✅ 〃 |
 | A3 | **LIMIT_UP_IMMINENT daily-proxy** | VOLUME_MONEY_SURGE∧CLOSE_STRENGTH∧OVERHEAD_SUPPLY∧LIMIT_UP_NEAR·MID∧시총 게이트 신설 — screener_design.md:46 | 없음(intraday 완성은 B2) | ✅ 〃 |
-| B1 | **TRENDLINE producer** | trade/levels 빗각 산출 신설(pivot pairs·≥3 touch·tol=f(ATR)·score=touch/dist×age — pytrendline·neurotrader·trendln prior) + TRENDLINE_WAIT 좌표 발급 + 시나리오 연결 | 없음(일봉·_swings 가용) | ◻ 다음 |
+| B1 | **TRENDLINE producer** | trade/levels/trendline.py 신설(detect_swings 재사용·≥3터치∧무관통·score·as-of 투영·look-ahead 테스트) + level_map 배선(weight 1.5 prior) + TRENDLINE_WAIT 가산 refine(SUPPORT_WAIT→정밀화만·flip 금지·회귀 0) + 시나리오 자연 연결. 사다리 인접 = build_tranche_plan 불변식 독립 강제 lead 확인(plan_stop<전 leg·strict 내림·1R) | 없음 | ✅ 2026-07-12 |
 | B2 | LIMIT_UP_IMMINENT·DAY_SCALP intraday 완성 | KIS 체결강도(raw)·OBI·분봉 rvol·전일고 돌파 — Grok 실무컷(체결강도≥150 3분·거래대금 50~100억) prior | **평일 probe** | ◻ |
 | B3 | **CLOSE_BET 종가배팅** | Whiplash 3조건(시가<전일저 ∧ 종가>중심선 ∧ 양봉·익일 시가 청산)+overnight cohort(JFE Lou-Polk-Skouras 문헌) | krx_session 종가단일가 지원 재확인(미직독) | ◻ |
 | C1 | **entry_strategy→집행 차별화** | 2차 라벨(지지터치/돌파/리테스트/추세선)이 표시 전용 — TriggerIntent 파생·대기방식 차별 설계(§3-J 최대 잠재 갭·feedback-pro-trader-dynamic 상류) | 설계 선행(lead) | ◻ |
@@ -40,6 +40,10 @@ honest-skip 가드·docstring parity 오기), 2건 귀속: ①theme CMH 한계(w
 제거 불가 — 승격 probation 게이트가 흡수·tag_edge_report 자체 caveat 정직) ②리더 선택성(rank≤2 =
 size-3에서 67% — shadow forward로 튜닝, 아래 표 B2와 병행). velocity 상한 미정렬(pre-existing)은
 별도: compute_news_velocity에 `<= now` 상한 추가 검토(replay 미래표제 계상 잠재) → 다음 슬라이스.
+
+## 잔여 위험 귀속 (B1 추가)
+- trendline weight 1.5·touch_tol 0.25×ATR·penetration 0.1 = prior — shadow forward 보정(평일).
+- TRENDLINE_WAIT refine 발동률·기존 SUPPORT_WAIT 대비 forward edge = shadow cohort 측정.
 
 ## 잔여 위험 귀속
 - day-clustering: 테마 cohort 측정은 day-stratified 필수(기존 CMH 규율 승계) — A1 측정 소비자에 명시.

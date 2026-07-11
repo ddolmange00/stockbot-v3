@@ -271,6 +271,10 @@ def _to_candidate_item(
         ma_resistance=ranked.key_levels.get("ma_resistance"),
         fib_support=ranked.key_levels.get("fib_support"),
         fib_resistance=ranked.key_levels.get("fib_resistance"),
+        # 빗각 추세선 레벨(L-8, trendline_levels_engine stamp·네임스페이스 격리, bar 백필 없음). plain
+        # support/resistance 와 절대 혼합 금지(검수 F1) — L-6 병합기 원료. 전파 회귀 핀(weekly 동형).
+        trendline_support=ranked.key_levels.get("trendline_support"),
+        trendline_resistance=ranked.key_levels.get("trendline_resistance"),
         # 차트패턴 measured-move 목표가(L-4, chart_patterns/breakout_volume 어댑터 stamp·네임스페이스
         # 격리, bar 백필 없음). plain support/resistance 와 절대 혼합 금지(검수 F1) — T-1/T-2 목표
         # 산출기 원료. 전파 회귀 핀(supply_zone 실버그 동형).

@@ -175,9 +175,12 @@ def test_namespaced_keys_isolated_from_plain_sets():
         assert k not in _LEVEL_MIN_KEYS
         assert k not in _LEVEL_MAX_KEYS
         assert k not in _RESISTANCE_CONFLUENCE_KEYS
-    # 방향 등재는 전용 집합에서만
-    assert frozenset({"weekly_support", "ma_support", "fib_support"}) == _MTF_LEVEL_MIN_KEYS
-    assert frozenset({"weekly_resistance", "ma_resistance", "fib_resistance"}) == _MTF_LEVEL_MAX_KEYS
+    # 방향 등재는 전용 집합에서만 (trendline L-8 B1 편입)
+    assert frozenset(
+        {"weekly_support", "ma_support", "fib_support", "trendline_support"}) == _MTF_LEVEL_MIN_KEYS
+    assert frozenset(
+        {"weekly_resistance", "ma_resistance", "fib_resistance", "trendline_resistance"}
+    ) == _MTF_LEVEL_MAX_KEYS
 
 
 def test_namespaced_merge_direction():

@@ -4,6 +4,20 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 /loop #13 — 알파 B1: 빗각 추세선(TRENDLINE) producer + TRENDLINE_WAIT 발급 (2단 라벨 진입축 공백 해소)]**
+/loop 자율 계속. **산출**: ①trade/levels/trendline.py 신설 — detect_swings 재사용(피벗 SSOT)·동측 피벗쌍
+O(P²)·유효선 = ≥3터치 ∧ 무관통 ∧ 방향정합(지지<현재가)·score=touches/mean_dist×recency·**as-of 투영**
+(완료봉만 — look-ahead 테스트 증명)·TrendlineParams(tol 0.25×ATR·lookback 120봉 env prior) ②level_map
+배선(스칼라→_collect 계약 준수·weight 1.5 prior·candidate_schema trendline_support/resistance)
+③**TRENDLINE_WAIT 가산 refine** — base 라벨 SUPPORT_WAIT ∧ trendline이 현재가 아래 최강 지지일 때만
+정밀화(BREAKOUT 등 flip 금지·trendline 미보유 후보 byte-무변경 실측) ④시나리오 자연 연결(지지-눌림
+generic 경로가 레벨 풀에서 자연 소비 — 통합 테스트). **order-path 인접 lead 검증**: 사다리 leg 배치
+(build_structures_below)가 신규 좌표를 소비하나 build_tranche_plan이 불변식(strict 내림·plan_stop<전
+leg·1R cap)을 입력 무관 독립 강제함을 실코드 확인 — 침해 구조적 불가. verdict = `self-reviewed, no
+cross-model`. 검증: **9930 passed/2 skipped/0 failed·ruff clean**(신규 15 테스트).
+**다음**: ①C1 entry_strategy→집행 차별화 설계(lead — §3-J 최대 갭) ②(평일) 봇 재가동+장중 실관측+B2
+probe+trendline/theme prior shadow 보정 ③B3 종가배팅(krx_session 재확인 후).
+─────────────────────────────────────────
 현재: **[2026-07-12 /loop #12 — 알파 구체화 A1~A3: THEME_LEADER 배선 + 검색식 2종 (조사 2트랙→구현→검수)]**
 /loop 자율 계속(캠페인 후속 = owner 알파 루프). **조사 2트랙**: 내부 researcher(전략 커버리지 지형 —
 THEME=배선만 부재·TRENDLINE=producer 부재·AB-0009=이미 배선[stale]·entry_strategy 2차 라벨=집행 무연결

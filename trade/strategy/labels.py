@@ -32,8 +32,11 @@ class EntryStrategyLabel(StrEnum):
     RETEST_WAIT = "RETEST_WAIT"                      # 돌파 후 되돌림 리테스트 대기(watcher chase-강등 상태 표면화)
     REVERSAL_CONFIRM_WAIT = "REVERSAL_CONFIRM_WAIT"  # 반등 확인 대기(CRR·reversal 게이트)
     IMMEDIATE = "IMMEDIATE"                          # 즉시 진입(LOOSE — B-1 트랙; v0 도출 미발급)
-    # 예약(D3-3) — 빗각(추세선) 좌표 생산이 levels 에 없어 현재 미발급. SL1b 도 좌표 선결 전까지 발급하지
-    # 않는다(잔여 귀속: levels 빗각 좌표). enum 에는 존재해 매트릭스/표시 계약이 미리 인지한다.
+    # 빗각(추세선) 터치 대기 — B1(2026-07-12) 좌표 생산 신설(trade/levels/trendline.py)로 발급 개시.
+    # 발급 지점 = 랭커 _refine_entry_strategy_trendline(매트릭스 lookup 결과를 가산 정밀화): 추세선이
+    # 후보의 최근접 지지인 지지-대기(SUPPORT_WAIT/None) 후보만 이 라벨로 정밀화(회귀 0·다른 자세 flip
+    # 금지). scan-strategy 조건부 매트릭스(resolve_entry_strategy)는 좌표를 못 봐서 이 라벨을 직접 내지
+    # 않는다 — 좌표 의존이라 후단 refine 이 담당(2단 라벨 정합).
     TRENDLINE_WAIT = "TRENDLINE_WAIT"
 
 

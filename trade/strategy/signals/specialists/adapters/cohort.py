@@ -25,6 +25,11 @@ from trade.levels.producers.weekly_levels import (
     WEEKLY_LEVEL_PRESENT,
     compute_weekly_levels,
 )
+from trade.levels.trendline import (
+    TRENDLINE_LEVEL_ABSENT,
+    TRENDLINE_LEVEL_PRESENT,
+    compute_trendlines,
+)
 from trade.shared.contracts.scanner_models import ClassifiedCandidate, SpecialistVote
 from trade.shared.indicators.daily_indicators import wilder_atr
 from trade.strategy.signals.specialists.adapters._helpers import (
@@ -361,6 +366,37 @@ def fibonacci_levels_engine(classified: ClassifiedCandidate) -> SpecialistVote:
     tag = FIB_LEVEL_PRESENT if key_levels else FIB_LEVEL_ABSENT
     return SpecialistVote(
         engine_name="fibonacci_levels_engine",
+        family_scores={},
+        votes=[tag],
+        key_levels=key_levels,
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def trendline_levels_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """빗각(대각) 추세선 지지/저항 레벨 — 멀티TF 레벨 맵 L-8(CONTEXT role, playbook 없음).
+
+    완료 일봉에서 동측 swing 피벗 쌍으로 유효 추세선(≥3 터치·무관통)을 세워 현재가 아래 지지선·위
+    저항선을 **네임스페이스 키** trendline_support/trendline_resistance 로 방출 — L-6 병합기 원료
+    (plain S/R·activation·veto 무접촉, 검수 F1·weekly/ma/fib 선례 동형). trade/levels 최초 빗각
+    producer(수평 레벨만 있던 이원화 해소). atr=wilder_atr(hist,14)·price=hist[-1].close 둘 다
+    완료봉=look-ahead-safe(투영만 오늘). 부재/봉수 부족/손상 → NOT_EVALUATED, 유효선 0 → ABSENT.
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("trendline_levels_engine", "TRENDLINE_LEVEL", "NO_DAILY_HISTORY")
+    atr = wilder_atr(hist, 14)
+    if atr is None:
+        return _not_evaluated("trendline_levels_engine", "TRENDLINE_LEVEL", "UNUSABLE_DAILY_HISTORY")
+    result = compute_trendlines(hist, price=hist[-1].close, atr=atr)
+    if result is None:
+        return _not_evaluated("trendline_levels_engine", "TRENDLINE_LEVEL", "UNUSABLE_DAILY_HISTORY")
+    key_levels = _level_key_levels("trendline", result.support, result.resistance)
+    tag = TRENDLINE_LEVEL_PRESENT if key_levels else TRENDLINE_LEVEL_ABSENT
+    return SpecialistVote(
+        engine_name="trendline_levels_engine",
         family_scores={},
         votes=[tag],
         key_levels=key_levels,

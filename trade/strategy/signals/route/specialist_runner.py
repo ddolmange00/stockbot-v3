@@ -53,6 +53,7 @@ from trade.strategy.signals.specialists.adapters import (
     tail_reversion_engine,
     trend_state_engine,
     trend_template_engine,
+    trendline_levels_engine,
     triple_bottom_engine,
     ttm_squeeze_engine,
     vcp_engine,
@@ -225,6 +226,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "weekly_levels_engine": weekly_levels_engine,  # L-1 주봉 스윙 S/R 레벨(CONTEXT, confluence 합류)
     "ma_levels_engine": ma_levels_engine,  # L-2 MA {5,20,60,120,224} 동적 S/R 레벨(CONTEXT, confluence)
     "fibonacci_levels_engine": fibonacci_levels_engine,  # L-3 피보 되돌림/확장 S/R 레벨(CONTEXT, confluence)
+    "trendline_levels_engine": trendline_levels_engine,  # L-8 빗각 추세선 S/R 레벨(CONTEXT, confluence)
     "vcp_engine": vcp_engine,
     "cup_handle_engine": cup_handle_engine,
     "rectangle_breakout_engine": rectangle_breakout_engine,

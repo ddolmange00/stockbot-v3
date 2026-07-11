@@ -25,6 +25,7 @@ _EXPECTED_DAILY = [
     "trend_state_engine", "trend_template_engine", "reversal_confirmation_engine", "overhead_supply_engine",
     "limit_up_engine",
     "weekly_levels_engine", "ma_levels_engine", "fibonacci_levels_engine",
+    "trendline_levels_engine",
     "vcp_engine", "cup_handle_engine",
     "rectangle_breakout_engine", "ascending_triangle_engine", "bull_flag_engine",
     "falling_wedge_engine", "double_bottom_engine",

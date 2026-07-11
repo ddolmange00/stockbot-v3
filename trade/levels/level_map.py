@@ -38,6 +38,7 @@ _DEFAULT_WEIGHT_WEEKLY = 3.0        # LEVELMAP_W_WEEKLY   — 주봉 스윙 지�
 _DEFAULT_WEIGHT_DAILY_STRUCT = 2.0  # LEVELMAP_W_DAILY    — 일봉 구조 지지/저항·confluence zone(§7 D:2.0)
 _DEFAULT_WEIGHT_VOLUME = 2.0        # LEVELMAP_W_VOLUME   — 거래량 프로파일(VP POC/VAH/VAL·매물대, 일봉 질량)
 _DEFAULT_WEIGHT_MA = 1.5           # LEVELMAP_W_MA       — 이평 지지/저항(동적 레벨·§7 [상충] 단독 아님·가점)
+_DEFAULT_WEIGHT_TRENDLINE = 1.5     # LEVELMAP_W_TRENDLINE — 빗각 추세선 지지/저항(대각 동적 레벨·confluence 가점·ma 동급 prior)
 _DEFAULT_WEIGHT_PATTERN = 1.5       # LEVELMAP_W_PATTERN  — 패턴 measured-move 목표(투영 레벨)
 _DEFAULT_WEIGHT_FIB = 1.0          # LEVELMAP_W_FIB      — 피보나치 되돌림/확장(§7 보조·단독 사용 약함)
 _DEFAULT_WEIGHT_INTRADAY = 1.0     # LEVELMAP_W_INTRADAY — 전고저/ORB/VWAP(당일 intraday 레벨)
@@ -70,6 +71,7 @@ class LevelMapParams:
     weight_daily_struct: float = _DEFAULT_WEIGHT_DAILY_STRUCT
     weight_volume: float = _DEFAULT_WEIGHT_VOLUME
     weight_ma: float = _DEFAULT_WEIGHT_MA
+    weight_trendline: float = _DEFAULT_WEIGHT_TRENDLINE
     weight_pattern: float = _DEFAULT_WEIGHT_PATTERN
     weight_fib: float = _DEFAULT_WEIGHT_FIB
     weight_intraday: float = _DEFAULT_WEIGHT_INTRADAY
@@ -144,6 +146,7 @@ _FAMILY_TF: dict[str, str] = {
     "daily_struct": "D",
     "volume": "D",
     "ma": "D",
+    "trendline": "D",
     "pattern": "D",
     "fib": "D",
     "intraday": "1m",
@@ -174,6 +177,8 @@ def _collect(kl: KeyLevels, p: LevelMapParams) -> list[RawLevel]:
         ("supply_zone_hi", "volume", p.weight_volume),
         ("ma_support", "ma", p.weight_ma),
         ("ma_resistance", "ma", p.weight_ma),
+        ("trendline_support", "trendline", p.weight_trendline),
+        ("trendline_resistance", "trendline", p.weight_trendline),
         ("pattern_target", "pattern", p.weight_pattern),
         ("fib_support", "fib", p.weight_fib),
         ("fib_resistance", "fib", p.weight_fib),

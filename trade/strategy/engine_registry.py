@@ -137,6 +137,9 @@ ENGINE_REGISTRY: tuple[EngineSpec, ...] = (
     EngineSpec("fibonacci_levels_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
                "피보나치 되돌림 38.2/50/61.8·확장 127.2/161.8(최근 임펄스) — 멀티TF 레벨 맵 L-3",
                emits_playbooks=()),
+    EngineSpec("trendline_levels_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
+               "빗각(대각) 추세선 지지/저항(동측 swing 피벗 쌍·≥3 터치·무관통·as-of 투영) — 멀티TF 레벨 맵 L-8",
+               emits_playbooks=()),
     # --- DAILY_STRUCTURE: entry setups (playbook + level emit) ---
     EngineSpec("vcp_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.ENTRY_SETUP,
                "VCP(변동성 수축 패턴) 베이스 → pivot 돌파. resistance=pivot·support=base low",
