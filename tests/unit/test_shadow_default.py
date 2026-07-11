@@ -3,7 +3,8 @@
 대표님 지시 핵심:
   1) market regime(kospi_trend_ok/market_regime_ok)은 진입 GATE가 아니다 — 영구 제거, "다시 박히면 안 됨".
   2) paper(섀도우)는 토글이 아니라 DEFAULT가 거래(라이브 지표 paper 기본 ON).
-  3) 실자본 방화벽(env=='paper' AND enable_trading)은 불가침.
+  3) 실자본 방화벽(주문 = env=='prod' AND enable_trading AND confirm_live 세 게이트)은 불가침.
+     (S4 E2 two-mode: KIS paper 모의 제출 폐기 → shadow=관측·live=prod 실계좌만 주문 가능·기본 잠김)
 
 이 테스트들은 위 셋이 코드에서 역행하면 RED가 된다(regime 조건이 다시 등록되거나, REGIME_SOFT 토글이
 부활하거나, 스캐너가 폐기 토큰을 다시 emit하면).
@@ -92,16 +93,42 @@ def test_enable_live_indicators_optin_flag_gone():
 
 
 # --------------------------------------------------------------------------- #
-# ④ 실자본 방화벽 불가침 — env!='paper'는 여전히 구조적으로 거부
+# ④ 실자본 방화벽 불가침 — 주문은 prod ∧ enable_trading ∧ confirm_live 세 게이트 전부일 때만
+#    (S4 E2 two-mode: paper 모의 제출 폐기 → 주문 가능 = live=prod 실계좌 + 이중 플래그)
 # --------------------------------------------------------------------------- #
 
-def test_order_client_still_gates_non_paper():
-    # KisOrderClient는 env!='paper' / not enable_trading를 OrderGateError로 거부해야 한다(불가침).
+def test_order_client_gates_require_prod_enable_confirm():
+    # KisOrderClient._assert_can_trade는 세 조건(env=='prod', enable_trading, confirm_live)을 각각
+    # OrderGateError로 거부해야 한다(불가침·완화 금지). 소스에 세 게이트가 전부 존재하는지 핀.
     src = (_REPO / "trade/execute/kis_order_client.py").read_text(encoding="utf-8")
-    assert re.search(r"env\s*!=\s*[\"']paper[\"']", src), "주문 클라이언트의 paper 방화벽이 사라짐"
+    assert re.search(r"env\s*!=\s*[\"']prod[\"']", src), "주문 클라이언트의 prod 게이트가 사라짐"
+    assert "enable_trading" in src, "주문 클라이언트의 enable_trading 게이트가 사라짐"
+    assert "confirm_live" in src, "주문 클라이언트의 confirm_live 게이트가 사라짐"
 
 
-def test_config_still_rejects_prod_order_build():
-    # config.from_settings는 prod 주문 config를 KisConfigError로 거부해야 한다(2차 방화벽).
-    src = (_REPO / "trade/shared/kis/config.py").read_text(encoding="utf-8")
-    assert re.search(r"env\s*!=\s*[\"']paper[\"']", src), "config의 paper-only 방화벽이 사라짐"
+def test_paper_config_can_never_build_order_client():
+    # 구조적 방화벽(behavioral): from_settings로 만든 paper(shadow) config는 주문 클라이언트를
+    # 절대 만들 수 없다 — 게이트가 env!='prod'에서 fail-closed. shadow 경로는 order-capable 객체 0.
+    import httpx
+    from trade.execute.kis_order_client import KisOrderClient, OrderGateError
+    from trade.shared.kis.auth import KisTokenManager
+    from trade.shared.kis.config import from_settings
+    from trade.shared.utils.env_loader import Settings
+
+    paper = from_settings(Settings({
+        "KIS_ENV": "paper",
+        "KIS_BASE_URL": "https://openapivts.koreainvestment.com:29443",
+        "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
+        "KIS_ACCOUNT_NO": "12345678", "KIS_ACCOUNT_PD": "01",
+        # even with both live flags set, a paper config must NOT be able to trade.
+        "ENABLE_TRADING": "true", "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
+    }, "test"))
+    assert paper.env == "paper"
+    http = httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, json={"access_token": "t", "expires_in": 86400})))
+    try:
+        import pytest
+        with pytest.raises(OrderGateError):
+            KisOrderClient(paper, KisTokenManager(paper, http), http)
+    finally:
+        http.close()

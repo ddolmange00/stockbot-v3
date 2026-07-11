@@ -4,11 +4,16 @@ This is the ONLY module in 5D that sends state-changing requests to KIS. It is
 deliberately separate from KisReadOnlyClient so the read path keeps its "no order
 method" property; both share the same KisTransport for identical auth/retry.
 
-GATING (security.md): orders are sent only when env=="paper" AND enable_trading.
-The gate is asserted at construction (fail-fast — the loop only builds this client
-when trading is enabled) AND re-checked before every order call (defense-in-depth).
-Prod live trading is Phase 6 and cannot reach here: KisConfig.from_settings already
-refuses non-paper, and this client double-checks env=="paper".
+GATING (security.md / S4 E2 — two-mode shadow|live): the KIS "paper" mock-account
+submission path is RETIRED. Orders are sent ONLY when ALL THREE hold: env=="prod"
+(live real account) AND enable_trading (ENABLE_TRADING=true) AND confirm_live
+(CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND). Each condition raises its OWN OrderGateError
+so the failing gate is unambiguous in the log. The gate is asserted at construction
+(fail-fast — the runner only builds this client on the LIVE path) AND re-checked
+before every order call (defense-in-depth). A paper/shadow config can NEVER build an
+order client — env!="prod" fails closed at construction — so the shadow runner path
+holds no order-capable object at all. Live real trading stays JAMMED by default
+(ENABLE_TRADING=false) until an owner-gated live ignition.
 
 OrderAck carries the KIS order identifiers (ODNO + KRX_FWDG_ORD_ORGNO + ORD_TMD)
 needed to track the order in the OSM and to cancel/replace it later. An order
@@ -65,7 +70,8 @@ class OrderAck:
 
 
 class KisOrderClient:
-    """Gated KIS order submission. Construct only when trading is enabled+paper.
+    """Gated KIS order submission. Construct only on the LIVE path (env=="prod" AND
+    enable_trading AND confirm_live).
 
     SUBMIT-FAILURE CONTRACT (Risk Reviewer MAJOR-2): a raised KisApiError from a
     submit does NOT prove the order was not accepted at the broker — the response
@@ -101,14 +107,21 @@ class KisOrderClient:
         )
 
     def _assert_can_trade(self) -> None:
-        if self._config.env != "paper":
+        # Three independent live gates — each raises its OWN error (no relaxation,
+        # no combined short-circuit) so the log names the exact gate that closed.
+        if self._config.env != "prod":
             raise OrderGateError(
-                f"order client refuses non-paper env {self._config.env!r} "
-                f"(live trading is Phase 6)"
+                f"order client refuses non-prod env {self._config.env!r} "
+                f"(the KIS paper mock-account submission path is retired; live=prod only)"
             )
         if not self._config.enable_trading:
             raise OrderGateError(
                 "order client refuses to send orders: ENABLE_TRADING is not true"
+            )
+        if not self._config.confirm_live:
+            raise OrderGateError(
+                "order client refuses to send orders: CONFIRM_LIVE_TRADING is not "
+                "YES_I_UNDERSTAND (the second live gate)"
             )
 
     # -- submit -----------------------------------------------------------------

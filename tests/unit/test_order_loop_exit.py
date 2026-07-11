@@ -51,6 +51,7 @@ from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) reso
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+PROD_URL = "https://openapi.koreainvestment.com:9443"
 NOW = "2026-05-30T06:00:00+00:00"
 ACCT = "12345678"
 SYM = "005930"
@@ -90,10 +91,11 @@ def _balance_row(symbol: str, qty: int, avg: float = 70000.0) -> dict[str, str]:
 def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
     return Settings(
         {
-            "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+            "KIS_ENV": "prod", "KIS_BASE_URL": PROD_URL,  # S4 E2: LIVE-only order runtime
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
             "ENABLE_TRADING": enable_trading,
+            "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
             "SHARED_STATE_DIR": str(tmp_path / "state"),
             "SHARED_LOG_DIR": str(tmp_path / "logs"),
         },

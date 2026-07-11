@@ -3,78 +3,50 @@
 # STOCKBOT V3 봇 런처 — start / stop / status / force / restart / scan
 # (CRYPTO_PROJECT/scripts/restart_bot.sh 의 UX 모델: PID 추적·SIGKILL 강제·상태 조회)
 #
+# ── S4-6c2 단일 러너 ─────────────────────────────────────────────────────────
+#  이제 매매 시스템 전체가 **단일 trade 프로세스**(python -m trade.infra.runner)로 돈다:
+#    • trade tick(shadow=observe | live=order, env TRADE_MODE 게이트)
+#    • 스캔(SCAN_SLOTS 스케줄러)이 러너 **in-process 스레드**로 흡수됨 — 별도 scan 프로세스/
+#      bash scheduler 없음. 러너가 같은 프로세스라 스캔↔트레이드가 같은 DATA_STATE_DIR 공유.
+#  운영 표면(discord 봇)은 **무키** 별도 프로세스(env/discord.env = DISCORD_TOKEN 만).
+#
 # ── 안전 기본값 ──────────────────────────────────────────────────────────────
-#  • TRADER_ENV = env/trader.paper.env → KIS **모의(shadow)** 매매. 라이브는
-#    operator 가 env 파일을 교체 + ENABLE_TRADING 플립으로만 연다(구조 불변).
+#  • TRADE_ENV = env/trade.env → 기본 TRADE_MODE=shadow(관측·주문 0). 라이브 전환은 operator 가
+#    env 에서 KIS_ENV=prod + ENABLE_TRADING=true + CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND 로만 연다.
 #  • 이 스크립트는 ENABLE_TRADING 을 **건드리지 않는다**(주문 개방 = env 의 operator 결정).
-#  • order_loop 은 내부 KST 연속세션 게이트(09:00–15:20)로 진입을 self-gate 한다
-#    → 장외엔 포지션 관리만, 신규 진입 0. 별도 시간 cron 불필요.
+#  • 러너는 내부 KST 연속세션 게이트(09:00–15:20)로 진입을 self-gate 한다 → 장외엔 관리만.
 #  • env 비밀값을 출력/로깅하지 않는다 — 파일 **경로**만 인자로 전달.
 #
 # ── 관리 대상 ────────────────────────────────────────────────────────────────
-#  기본(대표님 요청): discord 봇 + 트레이더 매매 루프(order_loop).
-#  observe 루프는 KIS 폴 부담(quote-split 의존)으로 기본 제외 — INCLUDE_OBSERVE=1 로 추가.
-#  후보 생성 스캔(scan_runner)은 `scan` 서브커맨드로 별도 실행(장전/장중/EOD).
-#  재부팅(로그인) 자동 시동 = launchd com.stockbot.v3.boot(RunAtLoad 1회·KeepAlive 없음 —
-#  scripts/launchd/com.stockbot.v3.boot.plist·2026-07-06). 수동 start/stop/force 는 그대로 이 스크립트.
+#  discord 봇 + trade 러너(단일). 재부팅(로그인) 자동 시동 = launchd com.stockbot.v3.boot
+#  (RunAtLoad 1회·KeepAlive 없음). 수동 start/stop/force 는 그대로 이 스크립트.
 #
 # 사용:
 #   bash scripts/restart_bot.sh [start]      # 데몬 시작(기본)
 #   bash scripts/restart_bot.sh --force      # 기존 종료 후 재시작
 #   bash scripts/restart_bot.sh --stop
 #   bash scripts/restart_bot.sh --status
-#   bash scripts/restart_bot.sh scan [premarket|intraday|measurement]
+#   bash scripts/restart_bot.sh scan [premarket|intraday|measurement]  # on-demand 수동 스캔
 #
 set -euo pipefail
 
 ROOT="/Users/ljm/STOCKBOT_V3"
-SELF="$ROOT/scripts/restart_bot.sh"   # 스케줄러 self 재기동용 절대경로(cd 후 $0 상대경로 깨짐 방지)
 PY="$ROOT/.venv/bin/python"
 DISCORD_ENV="${DISCORD_ENV:-$ROOT/env/discord.env}"
-TRADER_ENV="${TRADER_ENV:-$ROOT/env/trader.paper.env}"
+TRADE_ENV="${TRADE_ENV:-$ROOT/env/trade.env}"
 RUN_DIR="$ROOT/.run"
 LOG_DIR="$ROOT/logs"
 
-ORDER_INTERVAL="${ORDER_INTERVAL:-5}"
-OBSERVE_INTERVAL="${OBSERVE_INTERVAL:-2}"
-
-# 매매 모드:
-#   shadow(기본) = observe_loop. 실시세로 would_trigger 반사실 기록. 주문/체결 없음(가짜 호가창 회피).
-#                  ENABLE_TRADING 불필요. 실거래 환경에 충실(진입-측 shadow).
-#   paper        = order_loop. KIS 모의계좌에 실제 제출(모의 호가창=가짜 체결). ENABLE_TRADING=true 필요.
-MODE="${MODE:-shadow}"
-
-# 상주 데몬 정의: "name|module|env-file|extra args"
-DAEMONS=("discord_bot|v3_discord.main|$DISCORD_ENV|--log-json")
-case "$MODE" in
-  shadow)
-    DAEMONS+=("trader_observe|trade.infra.runtime.observe_loop|$TRADER_ENV|--interval $OBSERVE_INTERVAL --log-json")
-    ;;
-  paper)
-    DAEMONS+=("trader_order|trade.infra.runtime.order_loop|$TRADER_ENV|--interval $ORDER_INTERVAL --log-json")
-    ;;
-  *)
-    echo "❌ MODE=$MODE 알 수 없음 (shadow | paper)"; exit 2 ;;
-esac
-
-# status / sweep 가 참조하는 고정 전체 집합(시작 시 옵션과 무관하게 정리·조회).
-ALL_NAMES="discord_bot trader_order trader_observe scheduler"
-ALL_MODULES="v3_discord.main trade.infra.runtime.order_loop trade.infra.runtime.observe_loop"
-
-# KST 자동 스캔 슬롯: "marker_key|scan_mode|start_HHMM|expiry_HHMM".
-# 윈도우 = [start, expiry]. 윈도우 안에서만 실행, 지나간 슬롯은 backlog 일괄실행 않고 skip-마킹.
-#   premarket = 그날 base 워치리스트 → 세션 내내 catch-up 유효(0830–1520).
-#   intraday  = 모멘텀 refresh → 짧은 윈도우(다음 슬롯/마감까지)라 늦으면 skip.
-#   orb0906   = S01(2026-07-03): 5분 오프닝 레인지 확정(09:05) 직후 ORB 후보 생성 —
-#               첫 장중 스캔이 10:00 이면 09:05~10:00 돌파(ORB 황금 구간)를 통째로 놓침.
-#   measurement = EOD 측정(매매 무관).
-SCAN_SLOTS=(
-  "premarket|premarket|0830|1520"
-  "orb0906|intraday|0906|1000"
-  "intraday1|intraday|1000|1130"
-  "intraday2|intraday|1130|1520"
-  "measurement|measurement|1610|2359"
+# 상주 데몬 정의: "name|module|env-file|extra args". 매매 모드는 이제 env TRADE_MODE 가 결정한다
+# (구 MODE=shadow|paper 프로세스 스위치 폐기 — shadow|live 한 러너 내부 게이트).
+DAEMONS=(
+  "discord_bot|v3_discord.main|$DISCORD_ENV|--log-json"
+  "trade_runner|trade.infra.runner|$TRADE_ENV|"
 )
+
+# status / sweep 가 참조하는 고정 전체 집합.
+ALL_NAMES="discord_bot trade_runner"
+ALL_MODULES="v3_discord.main trade.infra.runner"
 
 # ── 헬퍼 ─────────────────────────────────────────────────────────────────────
 _field()  { echo "$1" | cut -d'|' -f"$2"; }
@@ -82,11 +54,9 @@ pidfile() { echo "$RUN_DIR/$1.pid"; }
 
 _module_for_name() {  # daemon name → ps command 식별 토큰(미상이면 빈 문자열)
   case "$1" in
-    discord_bot)    echo "v3_discord.main" ;;
-    trader_order)   echo "trade.infra.runtime.order_loop" ;;
-    trader_observe) echo "trade.infra.runtime.observe_loop" ;;
-    scheduler)      echo "__scheduler" ;;
-    *)              echo "" ;;
+    discord_bot)   echo "v3_discord.main" ;;
+    trade_runner)  echo "trade.infra.runner" ;;
+    *)             echo "" ;;
   esac
 }
 
@@ -127,7 +97,7 @@ start_one() {
     return 0
   fi
   # 중복기동 방어: PID 파일이 유실됐어도 동일(모듈+env) 프로세스가 살아있으면 spawn 거부.
-  # 이중 order_loop = KIS rate-limit 합산·상태충돌·이중주문 위험.
+  # 이중 러너 = KIS rate-limit 합산·상태충돌·이중주문 위험.
   if pgrep -f -- "$module --env-file $env" >/dev/null 2>&1; then
     echo "ℹ️  이미 실행 중(PID 파일 외): $name — spawn 거부(중복 방지). 종료는 --stop / sweep."
     return 0
@@ -181,28 +151,18 @@ sweep_orphans() {  # 명시 호출 전용 — PID 파일과 무관하게 시스�
 }
 
 start_all() {
-  if [ "$MODE" = "shadow" ]; then
-    echo "🚀 STOCKBOT V3 시작 — MODE=shadow (observe·실시세·would_trigger 기록·주문 없음)"
-  else
-    echo "🚀 STOCKBOT V3 시작 — MODE=paper ⚠️ (order_loop·KIS 모의계좌 실제 제출)  trader env=$(basename "$TRADER_ENV")"
-  fi
+  echo "🚀 STOCKBOT V3 시작 — 단일 trade 러너(env TRADE_MODE)·in-process 스캔  trade env=$(basename "$TRADE_ENV")"
   local spec
   for spec in "${DAEMONS[@]}"; do
     start_one "$spec"
   done
-  start_scheduler   # KST 자동 스캔(08:30 장전·장중·EOD) — catch-up 내장
   echo
-  echo "  ▶ 흐름: (자동) 08:30 장전 스캔 → 09:00 평가 시작. 8:30 이후 켜면 즉시 스캔 후 평가."
+  echo "  ▶ 스캔은 러너 in-process 스케줄러가 KST 08:30 장전·09:06/10:00/11:30 장중·16:10 측정으로 자동."
   echo "  상태: bash $0 --status"
-  if [ "$MODE" = "shadow" ]; then
-    echo "  로그: tail -f $LOG_DIR/trader_observe.log   /   tail -f $LOG_DIR/scheduler.log"
-    echo "  ⏰ shadow: KST 09:00–15:20 실시세로 would_trigger(반사실) 기록 — 주문/체결 없음. 대시보드 dashboard.json."
-  else
-    echo "  로그: tail -f $LOG_DIR/trader_order.log   /   tail -f $LOG_DIR/scheduler.log"
-    echo "  ⏰ paper: 진입은 KST 09:00–15:20 연속세션에만(내부 게이트)·ENABLE_TRADING=true 필요. 장외엔 포지션 관리만."
-  fi
+  echo "  로그: tail -f $LOG_DIR/trade_runner.log"
+  echo "  ⏰ 진입은 KST 09:00–15:20 연속세션(내부 게이트)·라이브는 env 3-게이트 필요. 장외엔 관리만."
   echo "  종료: bash $0 --stop"
-  echo "  paper 전환: MODE=paper bash $0 --force   (KIS 모의 제출·env ENABLE_TRADING=true 선결)"
+  echo "  라이브 전환: env/trade.env 에서 KIS_ENV=prod + ENABLE_TRADING=true + CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND (이 스크립트가 키를 못 바꿈)."
 }
 
 stop_all() {
@@ -234,7 +194,7 @@ status() {
   done
 }
 
-run_scan() {  # 후보 생성/측정 — one-shot(foreground, 완료까지 블록)
+run_scan() {  # on-demand 수동 스캔 — one-shot(foreground). 스케줄 스캔은 러너 in-process 가 담당.
   local mode="${1:-premarket}"
   cd "$ROOT"
   case "$mode" in
@@ -253,115 +213,26 @@ run_scan() {  # 후보 생성/측정 — one-shot(foreground, 완료까지 블�
   esac
 }
 
-# ── KST 자동 스캔 스케줄러 ───────────────────────────────────────────────────
-# 한 슬롯을 평가: 오늘 미실행 + 현재 KST 시각이 목표를 지났으면 스캔 1회 실행.
-# catch-up 내장: 늦게 켜도 지난 슬롯이 오늘 미실행이면 즉시 실행된다.
-#   반환: 0 = 이번 호출에 스캔을 트리거함(스케줄러가 이번 분은 여기서 종료=분당 1스캔, 버스트 방지)
-#         1 = 아무것도 안 함(아직 이름/이미 done/윈도우 경과) → 다음 슬롯 평가
-maybe_scan() {
-  local key="$1" mode="$2" start="$3" expiry="$4" today now_hm now s e donef tryf n
-  today="$(TZ=Asia/Seoul date +%Y%m%d)"
-  now_hm="$(TZ=Asia/Seoul date +%H%M)"
-  now=$((10#$now_hm)); s=$((10#$start)); e=$((10#$expiry))   # 10# = 0830 octal 오해석 차단
-  donef="$RUN_DIR/scan.$key.$today.done"
-  tryf="$RUN_DIR/scan.$key.$today.try"
-  [ -f "$donef" ] && return 1
-  [ "$now" -lt "$s" ] && return 1                       # 아직 이름
-  if [ "$now" -gt "$e" ]; then                          # 윈도우 경과 → backlog 일괄실행 차단
-    : > "$donef"
-    echo "$(date '+%F %T') ⏭ $key 윈도우 경과(${start}-${expiry}) — skip(밀린 스캔 일괄실행 안 함)" >> "$LOG_DIR/scheduler.log"
-    return 1
-  fi
-  echo "$(date '+%F %T') 스캔 트리거: $key ($mode)" >> "$LOG_DIR/scheduler.log"
-  if run_scan "$mode" >>"$LOG_DIR/scheduler.log" 2>&1; then
-    : > "$donef"
-    rm -f "$tryf"
-    echo "$(date '+%F %T') ✅ $key 완료 → 워치리스트(후보) 갱신·order_loop reloader 자동 픽업" >> "$LOG_DIR/scheduler.log"
-  else
-    n="$(cat "$tryf" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$tryf"
-    echo "$(date '+%F %T') ⚠️ $key 스캔 실패 (시도 $n/3)" >> "$LOG_DIR/scheduler.log"
-    if [ "$n" -ge 3 ]; then
-      : > "$donef"
-      echo "$(date '+%F %T') ⛔ $key 3회 실패 — 오늘 포기(수동 점검: bash $SELF scan $mode)" >> "$LOG_DIR/scheduler.log"
-    fi
-  fi
-  return 0
-}
-
-# 지난 날짜 마커만 정리. 오늘 마커는 보존 = **봇 재시작 시 동일 슬롯 재스캔 방지의 핵심**
-# (마커는 디스크 영속이라 stop→start/크래시 재기동에도 오늘 done 슬롯은 다시 안 돈다).
-_cleanup_old_markers() {
-  local today f base datepart
-  today="$(TZ=Asia/Seoul date +%Y%m%d)"
-  shopt -s nullglob 2>/dev/null || true
-  for f in "$RUN_DIR"/scan.*.done "$RUN_DIR"/scan.*.try; do
-    [ -e "$f" ] || continue
-    base="$(basename "$f")"
-    datepart="$(echo "$base" | sed -E 's/^scan\.[^.]*\.([0-9]{8})\..*$/\1/')"
-    [ "$datepart" = "$today" ] || rm -f "$f"
-  done
-}
-
-# 백그라운드 상주: 1분마다 평일 슬롯 평가. 주말 skip. (KRX 공휴일은 scan_runner/order_loop
-# 내부 KIS 캘린더가 처리 — 공휴일 스캔은 후보 0·진입 0으로 무해.)
-scheduler_loop() {
-  _cleanup_old_markers   # 지난 날짜 마커만 청소(오늘 done 마커 보존 → 재시작 중복스캔 방지)
-  echo "$(date '+%F %T') scheduler 시작 (KST 자동 스캔: 08:30/10:00/11:30/16:10)" >> "$LOG_DIR/scheduler.log"
-  while true; do
-    local dow slot key mode s e
-    dow="$(TZ=Asia/Seoul date +%u)"   # 1=월 … 7=일
-    if [ "$dow" -le 5 ]; then
-      for slot in "${SCAN_SLOTS[@]}"; do
-        key="$(_field "$slot" 1)"; mode="$(_field "$slot" 2)"
-        s="$(_field "$slot" 3)"; e="$(_field "$slot" 4)"
-        # 트리거되면 break = 이번 분엔 1스캔만(여러 due 슬롯이 한꺼번에 폭주하지 않게).
-        if maybe_scan "$key" "$mode" "$s" "$e"; then
-          break
-        fi
-      done
-    fi
-    sleep 60
-  done
-}
-
-start_scheduler() {
-  if is_running "scheduler"; then
-    echo "ℹ️  이미 가동 중: scheduler (PID=$(cat "$(pidfile scheduler)"))"
-    return 0
-  fi
-  if pgrep -f -- "__scheduler" >/dev/null 2>&1; then
-    echo "ℹ️  scheduler 이미 실행 중(PID 파일 외) — spawn 거부"
-    return 0
-  fi
-  cd "$ROOT"
-  nohup bash "$SELF" __scheduler >>"$LOG_DIR/scheduler.log" 2>&1 &
-  echo $! > "$(pidfile scheduler)"
-  echo "✅ 시작: scheduler  PID=$!  (KST 08:30 장전·10:00/11:30 장중·16:10 측정 자동)"
-}
-
 usage() {
   cat <<EOF
-STOCKBOT V3 봇 런처
-  실행 하나로: 자동 08:30 장전 스캔 → 09:00 매매. 늦게 켜면 스캔여부 확인 후 즉시 스캔→매매.
+STOCKBOT V3 봇 런처 (S4-6c2 단일 러너)
+  실행 하나로: discord 봇 + trade 러너(스캔 in-process·자동 08:30 장전→09:00 매매).
 
-  bash scripts/restart_bot.sh [start]     데몬 + 자동 스캔 스케줄러 시작(기본)
+  bash scripts/restart_bot.sh [start]     데몬 시작(기본)
   bash scripts/restart_bot.sh --force     기존 종료 후 재시작
   bash scripts/restart_bot.sh restart     동일
   bash scripts/restart_bot.sh --stop      런처 기동분 종료(SIGINT→SIGKILL, PID 파일 대상)
   bash scripts/restart_bot.sh sweep       ⚠️ 전역 동일-모듈 강제정리(PID 파일 외·무인 세션 포함)
   bash scripts/restart_bot.sh --status    상태 조회
-  bash scripts/restart_bot.sh scan MODE   스캔 1회(premarket|intraday|measurement)
+  bash scripts/restart_bot.sh scan MODE   on-demand 수동 스캔(premarket|intraday|measurement)
 
 환경변수:
-  MODE=shadow|paper    매매 모드. 기본 shadow(observe·실시세·주문X·가짜 호가창 회피).
-                       paper=order_loop(KIS 모의 제출·ENABLE_TRADING=true 필요).
-  TRADER_ENV=...        trader env(기본 env/trader.paper.env)
-  ORDER_INTERVAL=5      order_loop tick 초 (paper)
-  OBSERVE_INTERVAL=2    observe tick 초 (shadow)
+  TRADE_ENV=...   trade env(기본 env/trade.env). 매매 모드 = env TRADE_MODE(shadow|live).
+  DISCORD_ENV=... discord env(기본 env/discord.env·무키 표면).
 
 주의:
-  • shadow(기본) = 실시세로 would_trigger 반사실 기록, 주문/체결 없음 → 실거래 환경에 충실.
-  • paper 전환 = MODE=paper + TRADER_ENV 의 ENABLE_TRADING=true (이 스크립트가 키를 못 바꿈).
+  • 기본 TRADE_MODE=shadow = 실시세로 would_trigger 반사실 기록, 주문/체결 없음.
+  • 라이브 = env/trade.env: KIS_ENV=prod + ENABLE_TRADING=true + CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND.
   • 평가/진입은 KST 09:00–15:20 연속세션 기준.
 EOF
 }
@@ -377,7 +248,6 @@ case "$cmd" in
   sweep|--sweep)     sweep_orphans ;;
   status|--status)   status ;;
   scan)              shift || true; run_scan "${1:-premarket}" ;;
-  __scheduler)       scheduler_loop ;;   # 내부 전용(start 가 nohup 으로 기동)
   help|--help|-h)    usage ;;
   *) echo "❌ 알 수 없는 명령: $cmd"; echo; usage; exit 2 ;;
 esac

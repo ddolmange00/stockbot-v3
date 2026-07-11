@@ -1,0 +1,235 @@
+"""Single trade-process entry point (S4-6c2).
+
+``python -m trade.infra.runner`` is the ONE daemon that runs the trading system.
+The mode is env-driven (``TRADE_MODE`` in the trade env, default ``shadow``):
+
+  - ``shadow`` (default) — the read-only observe loop (``observe_loop.main``): live
+    KR quotes drive would_trigger/faithful-shadow records; NO order client is ever
+    built (the E2 gate refuses env!="prod"), so the process holds nothing
+    order-capable. ENABLE_TRADING is irrelevant here.
+  - ``live`` — the order-capable loop (``order_loop.main``): the KisOrderClient gate
+    (env=="prod" AND ENABLE_TRADING AND CONFIRM_LIVE_TRADING) governs submission,
+    which stays JAMMED by default (ENABLE_TRADING=false) until an owner-gated ignition.
+
+Both trade-tick paths run under ``supervise()`` (crash-restart + circuit breaker):
+the order loop is already internally supervised (run_supervised_order_loop); the
+observe loop was NOT, so the runner wraps it — closing the "observe unsupervised"
+defect without touching either loop's boot.
+
+The scanner runs IN-PROCESS as a daemon thread (``_ScanScheduler``) that absorbs the
+former restart_bot.sh SCAN_SLOTS bash scheduler: per-slot KST windows, catch-up
+(a missed-but-in-window slot fires on the next minute), no backlog burst, durable
+per-day done markers (survive restart), and 3-fail give-up. A scan failure is
+isolated (its own try/except in a daemon thread) and can NEVER stall a trade tick.
+Because scan and trade share ONE process, they share ONE DATA_STATE_DIR — the
+scenario-queue handoff needs no cross-process file coordination.
+
+Boot guard (TraderEnvGuard) runs FIRST and fail-closes the process on a bad env.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import sys
+import threading
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from trade.shared.utils.logging import configure_logging, get_logger
+
+log = get_logger(__name__)
+
+_KST = ZoneInfo("Asia/Seoul")
+
+# KST auto-scan slots (byte-parity with restart_bot.sh SCAN_SLOTS): (key, mode, start_HHMM, expiry_HHMM).
+# Window = [start, expiry]. premarket stays valid all session (catch-up); intraday windows are short
+# (skip if late); measurement is EOD (trade-irrelevant). mode is the legacy scan-mode label consumed
+# by resolve_runnable_scan_profile (PREMARKET->PREMARKET_DAILY, INTRADAY->INTRADAY_HOT); MEASUREMENT
+# routes to execute_measurement_scan.
+_SCAN_SLOTS: tuple[tuple[str, str, int, int], ...] = (
+    ("premarket", "PREMARKET", 830, 1520),
+    ("orb0906", "INTRADAY", 906, 1000),
+    ("intraday1", "INTRADAY", 1000, 1130),
+    ("intraday2", "INTRADAY", 1130, 1520),
+    ("measurement", "MEASUREMENT", 1610, 2359),
+)
+_MAX_SCAN_TRIES = 3
+
+
+class _ScanScheduler:
+    """In-process port of the restart_bot.sh scan scheduler (1-min tick, done markers).
+
+    Fail-soft by construction: a scan raising is caught here (never propagates to the
+    trade-tick thread), retried up to 3x/day then given up for the day. Durable done
+    markers under ``<SHARED_STATE_DIR>/scan_markers/`` make a restart never re-run a
+    slot already completed today.
+    """
+
+    def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
+        self._settings = settings
+        self._stop = stop
+        state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+        self._marker_dir = Path(state_root) / "scan_markers"
+        self._marker_dir.mkdir(parents=True, exist_ok=True)
+        self._tries: dict[str, int] = {}
+
+    # -- marker helpers ---------------------------------------------------------
+    def _done_marker(self, key: str, today: str) -> Path:
+        return self._marker_dir / f"scan.{key}.{today}.done"
+
+    def _cleanup_old_markers(self, today: str) -> None:
+        for f in self._marker_dir.glob("scan.*.done"):
+            parts = f.name.split(".")
+            # scan.<key>.<YYYYMMDD>.done
+            if len(parts) >= 4 and parts[-2] != today:
+                with contextlib.suppress(OSError):
+                    f.unlink()
+
+    # -- one slot ---------------------------------------------------------------
+    def _maybe_scan(self, key: str, mode: str, start: int, expiry: int, now: datetime) -> bool:
+        """Return True iff a scan was TRIGGERED this call (so the caller stops for this minute)."""
+        today = now.strftime("%Y%m%d")
+        now_hm = now.hour * 100 + now.minute
+        done = self._done_marker(key, today)
+        if done.exists():
+            return False
+        if now_hm < start:
+            return False
+        if now_hm > expiry:  # window elapsed -> mark done, never burst a backlog scan
+            done.touch()
+            log.info("scan_slot_window_elapsed", extra={"slot": key, "window": f"{start}-{expiry}"})
+            return False
+        log.info("scan_slot_trigger", extra={"slot": key, "mode": mode})
+        try:
+            self._run_scan(mode)
+        except Exception as exc:  # a scan failure must NEVER crash the trade tick (fail-soft)
+            n = self._tries.get(key, 0) + 1
+            self._tries[key] = n
+            log.error("scan_slot_failed", extra={"slot": key, "try": n, "error": repr(exc)})
+            if n >= _MAX_SCAN_TRIES:
+                done.touch()
+                log.critical("scan_slot_gave_up", extra={"slot": key, "tries": n})
+            return True
+        done.touch()
+        self._tries.pop(key, None)
+        log.info("scan_slot_done", extra={"slot": key})
+        return True
+
+    def _run_scan(self, mode: str) -> None:
+        # Lazy import: keep the heavy scanner graph out of the runner's default import path
+        # (and out of the trade-tick thread). Same trade settings -> same DATA_STATE_DIR.
+        from v3_discord.scan_runner import (
+            execute_live_scan,
+            execute_measurement_scan,
+            resolve_runnable_scan_profile,
+        )
+
+        if mode == "MEASUREMENT":
+            execute_measurement_scan(self._settings, market="KR", top_n=30)
+            return
+        profile = resolve_runnable_scan_profile(mode)
+        execute_live_scan(
+            self._settings,
+            profile=profile,
+            top_n=self._settings.get_int("SCAN_TOP_N", 60),
+            capture_rejects=True,  # durable reject jsonl (Track2 forward-verdict data)
+        )
+
+    # -- daemon loop ------------------------------------------------------------
+    def run(self) -> None:
+        last_cleanup_day = ""
+        while not self._stop.is_set():
+            now = datetime.now(_KST)
+            today = now.strftime("%Y%m%d")
+            if today != last_cleanup_day:
+                self._cleanup_old_markers(today)  # keep today's markers (restart de-dup)
+                last_cleanup_day = today
+            if now.weekday() <= 4:  # Mon-Fri (KRX holidays handled by KIS calendar downstream)
+                for key, mode, start, expiry in _SCAN_SLOTS:
+                    if self._stop.is_set():
+                        break
+                    if self._maybe_scan(key, mode, start, expiry, now):
+                        break  # one scan/minute — never burst several due slots at once
+            self._stop.wait(60.0)
+
+
+def _run_shadow(env_file: str) -> None:
+    """One supervised run of the read-only observe (shadow) loop. Re-boots on each restart."""
+    from trade.infra.runtime import observe_loop
+    observe_loop.main(["--env-file", env_file, "--log-json"])
+
+
+def _run_live(env_file: str) -> None:
+    """Run the order-capable loop (already internally supervised via run_supervised_order_loop)."""
+    from trade.infra.runtime import order_loop
+    order_loop.main(["--env-file", env_file, "--log-json"])
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="trade.infra.runner",
+        description="Single trade-process daemon (shadow|live via TRADE_MODE) + in-process scan.",
+    )
+    parser.add_argument("--env-file", required=True, help="Path to the trade env file")
+    parser.add_argument(
+        "--no-scan", action="store_true",
+        help="Do NOT start the in-process scan scheduler (trade tick only).",
+    )
+    parser.add_argument(
+        "--dry-dispatch", action="store_true",
+        help="Boot + resolve mode + start scan, then exit WITHOUT running the trade loop "
+        "(boot smoke; no orders, no network loop).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = _parse_args(argv)
+    settings = load_env(args.env_file)
+    try:
+        TraderEnvGuard.check(settings)  # boot guard FIRST — fail-closed
+    except Exception as exc:
+        log.critical("Boot guard failed: %s", exc)
+        sys.exit(1)
+    configure_logging(
+        level=settings.get("LOG_LEVEL", "INFO") or "INFO",
+        json_output=settings.get_bool("LOG_JSON", True),
+    )
+
+    mode = (settings.get("TRADE_MODE", "shadow") or "shadow").strip().lower()
+    if mode not in ("shadow", "live"):
+        log.critical("TRADE_MODE must be 'shadow' or 'live'; got %r", mode)
+        sys.exit(1)
+    log.info("runner_boot", extra={"mode": mode, "scan": not args.no_scan})
+
+    stop = threading.Event()
+    scan_thread: threading.Thread | None = None
+    if not args.no_scan:
+        scheduler = _ScanScheduler(settings, stop=stop)
+        scan_thread = threading.Thread(target=scheduler.run, name="scan", daemon=True)
+        scan_thread.start()
+
+    if args.dry_dispatch:
+        log.info("runner_dry_dispatch", extra={"mode": mode})
+        stop.set()
+        return
+
+    # supervise() re-raises KeyboardInterrupt/SystemExit (operator stop / boot guard) so a
+    # Ctrl-C or a guard sys.exit propagates cleanly; only genuine crashes restart.
+    from trade.infra.runtime.supervisor import supervise
+
+    try:
+        if mode == "shadow":
+            supervise(lambda: _run_shadow(args.env_file))
+        else:
+            # order_loop.main is already supervised internally; the outer supervise only adds a
+            # top-level restart if main() itself (boot) crashes with a non-guard exception.
+            supervise(lambda: _run_live(args.env_file))
+    finally:
+        stop.set()  # signal the scan thread to wind down (daemon; process exit also reaps it)
+
+
+if __name__ == "__main__":
+    main()

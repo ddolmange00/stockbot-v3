@@ -1,15 +1,25 @@
-"""KIS broker configuration + TR_ID map (Phase 5D, paper-only).
+"""KIS broker configuration + TR_ID map (S4-6c2 — shadow|live two-mode).
 
 Resolves the immutable connection facts (base URL, credentials, account) and the
 KIS transaction-id (TR_ID) table from a loaded Settings object. This is the one
 place that maps a logical operation ("buy", "balance") to a KIS TR_ID, so the
 rest of the broker never hardcodes those codes.
 
-FAIL-CLOSED on anything but paper. KIS_ENV=prod is rejected here regardless of
-TraderEnvGuard, because live trading is gated to Phase 6 (CLAUDE.md / security
-rules). The prod TR_IDs are intentionally NOT enumerated — adding them before a
-prod boot path exists would be dead, untested code that could be wired by
-accident. Phase 6 extends this module with the prod table behind its own guard.
+TWO TRADING MODES (feedback-two-trading-modes / S4 E2): the KIS "paper" mock-account
+submission path is RETIRED — an order client can only be built for a PROD (real
+account) config, and only when ENABLE_TRADING and CONFIRM_LIVE_TRADING are both set
+(see KisOrderClient._assert_can_trade). ``from_settings`` therefore builds BOTH a
+paper config (env="paper" — read-only shadow: quotes/balance, NO order client) and a
+prod config (env="prod" — live-order-capable, still jammed unless the two flags flip).
+A paper config can never build an order client (the gate refuses env!="prod").
+
+⚠️ PROD_TR_IDS PROVENANCE (principle A — NOT live-confirmed): the prod trading TR_IDs
+are derived from the paper table by the KIS-documented first-char convention (paper
+V-prefix -> prod T-prefix, identical numeric suffix), which the V2 api_catalog confirms
+holds for every trading endpoint (e.g. balance VTTC8434R<->TTTC8434R). No real prod order
+has been placed, so — exactly like the request/response field shapes in kis_order_client —
+these MUST be re-confirmed by a live probe before live ignition (owner-gated). The quote
+TR_IDs (FH*) are shared paper/prod (catalog-confirmed).
 
 No secrets are ever logged or put in __repr__-able audit dicts (see redacted()).
 """
@@ -66,6 +76,24 @@ PAPER_TR_IDS = TrIds(
 )
 
 
+# Prod (실전투자) TR_IDs = paper table with the V->T first-char swap (see module
+# docstring PROD_TR_IDS PROVENANCE). Quote ids (FH*) are shared paper/prod so they
+# are carried over verbatim; the account/trading ids flip prefix. ⚠️ live-probe
+# required before ignition — no real prod order has confirmed these codes.
+PROD_TR_IDS = TrIds(
+    price=PAPER_TR_IDS.price,
+    orderbook=PAPER_TR_IDS.orderbook,
+    balance="TTTC8434R",       # inquire-balance (V2 catalog: VTTC8434R<->TTTC8434R, exact pair)
+    daily_chart=PAPER_TR_IDS.daily_chart,
+    minute_chart=PAPER_TR_IDS.minute_chart,
+    index_chart=PAPER_TR_IDS.index_chart,
+    daily_ccld="TTTC8001R",    # inquire-daily-ccld (V->T convention)
+    order_buy="TTTC0802U",     # order-cash buy (V->T convention)
+    order_sell="TTTC0801U",    # order-cash sell (V->T convention)
+    order_rvsecncl="TTTC0803U",  # order-rvsecncl (V->T convention)
+)
+
+
 @dataclass(frozen=True, repr=False)
 class KisConfig:
     """Immutable KIS connection facts for one paper run. Holds secrets — never log.
@@ -78,7 +106,7 @@ class KisConfig:
     MAJOR-1).
     """
 
-    env: str           # always "paper" in 5D
+    env: str           # "paper" (read-only shadow) | "prod" (live-order-capable)
     base_url: str
     app_key: str
     app_secret: str
@@ -86,6 +114,9 @@ class KisConfig:
     account_pd: str    # ACNT_PRDT_CD (product code, e.g. "01")
     tr_ids: TrIds
     enable_trading: bool
+    # CONFIRM_LIVE_TRADING == "YES_I_UNDERSTAND" (the second live gate). Defaults False
+    # so any construction that forgets it fails CLOSED at the order gate (fail-safe).
+    confirm_live: bool = False
 
     def __repr__(self) -> str:
         return f"KisConfig({self.redacted()})"
@@ -98,26 +129,34 @@ class KisConfig:
             "account_no_tail": self.account_no[-2:] if len(self.account_no) >= 2 else "??",
             "account_pd": self.account_pd,
             "enable_trading": self.enable_trading,
+            "confirm_live": self.confirm_live,
             "app_key_len": len(self.app_key),
         }
 
 
 def from_settings(settings: Settings) -> KisConfig:
-    """Build a paper KisConfig from a loaded trader env. Fail-closed on prod/missing.
+    """Build a KisConfig from a loaded trader env (paper=shadow read-only | prod=live).
 
-    Assumes TraderEnvGuard.check() has already run (env/url base consistency);
-    this adds the 5D paper-only constraint and resolves the TR_ID table.
+    Assumes TraderEnvGuard.check() has already run (env/url base consistency, and
+    prod+ENABLE_TRADING -> CONFIRM_LIVE_TRADING). This resolves the env-specific
+    TR_ID table and records the two live gate flags (enable_trading + confirm_live)
+    for KisOrderClient's gate. Fail-closed on anything but a clean paper|prod env.
+
+    NOTE: a paper config is read-only (shadow) — building an order client from it is
+    structurally refused by the gate (env!="prod"). Only a prod config can trade, and
+    only when both flags are set.
     """
     env = settings.get("KIS_ENV", "").strip().lower()
-    if env != "paper":
+    if env not in ("paper", "prod"):
         raise KisConfigError(
-            f"5D KIS broker is paper-only; KIS_ENV={env!r} refused (live trading is Phase 6)"
+            f"KIS_ENV must be 'paper' (shadow) or 'prod' (live); got {env!r}"
         )
 
     base_url = settings.get("KIS_BASE_URL", "").rstrip("/")
-    if base_url not in _PAPER_HOSTS:
+    allowed_hosts = KIS_PROD_URLS if env == "prod" else _PAPER_HOSTS
+    if base_url not in allowed_hosts:
         raise KisConfigError(
-            f"KIS_ENV=paper requires a paper base URL; got {base_url!r}"
+            f"KIS_ENV={env} requires a matching {env} base URL; got {base_url!r}"
         )
 
     try:
@@ -129,19 +168,22 @@ def from_settings(settings: Settings) -> KisConfig:
 
     account_pd = settings.get("KIS_ACCOUNT_PD", "01") or "01"
 
-    # 5D-1 stays read-only even if the env permits trading; the order-submission
-    # path is 5D-2 and is gated separately. We record the flag for that gate.
+    # The two live gates (recorded here, enforced by KisOrderClient._assert_can_trade):
+    # a paper/shadow run is read-only regardless of these; only a prod config with BOTH
+    # flags can build an order client.
     enable_trading = settings.get_bool("ENABLE_TRADING")
+    confirm_live = settings.get("CONFIRM_LIVE_TRADING", "") == "YES_I_UNDERSTAND"
 
     return KisConfig(
-        env="paper",
+        env=env,
         base_url=base_url,
         app_key=app_key,
         app_secret=app_secret,
         account_no=account_no,
         account_pd=account_pd,
-        tr_ids=PAPER_TR_IDS,
+        tr_ids=PROD_TR_IDS if env == "prod" else PAPER_TR_IDS,
         enable_trading=enable_trading,
+        confirm_live=confirm_live,
     )
 
 

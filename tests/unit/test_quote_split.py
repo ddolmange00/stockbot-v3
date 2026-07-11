@@ -35,6 +35,13 @@ QUOTE_KEYS = {
     "KIS_QUOTE_APP_SECRET": "x" * 180,
 }
 
+# S4 E2: the ORDER runtime is LIVE-only (prod + ENABLE_TRADING + CONFIRM_LIVE_TRADING).
+# Order-path tests below pass these MAIN overrides; observe/shadow tests keep the paper default.
+_LIVE_MAIN = {
+    "KIS_ENV": "prod", "KIS_BASE_URL": PROD_URL,
+    "ENABLE_TRADING": "true", "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
+}
+
 
 def _settings(tmp_path, **overrides):
     base = {
@@ -214,7 +221,7 @@ def test_observe_runtime_routes_feed_through_quote_client(tmp_path):
 def test_order_runtime_indicators_factory_gets_quote_client(tmp_path):
     from trade.infra.runtime.order_loop import build_order_runtime
 
-    s = _settings(tmp_path, **QUOTE_KEYS, ENABLE_TRADING="true")
+    s = _settings(tmp_path, **QUOTE_KEYS, **_LIVE_MAIN)
     rt, http = _live_runtime(tmp_path, s)
     seen = []
 
@@ -234,8 +241,8 @@ def test_order_runtime_indicators_factory_gets_quote_client(tmp_path):
         stack = build_quote_stack(s, http=rt.http)
         ort = build_order_runtime(rt, indicators_factory=factory, quote_stack=stack)
     assert seen and seen[0] is ort.observe.quote_client
-    # 주문 클라이언트는 여전히 주(paper) 계좌 config로만 구성된다.
-    assert ort.observe.client.config.env == "paper"
+    # 주문 클라이언트는 여전히 주(prod) 계좌 config로만 구성된다(quote-split 키 불개입).
+    assert ort.observe.client.config.env == "prod"
 
 
 def test_quote_auth_death_degrades_to_none_snapshot_not_crash(tmp_path):
@@ -266,22 +273,22 @@ def test_quote_auth_death_degrades_to_none_snapshot_not_crash(tmp_path):
 
 
 def test_order_client_always_uses_main_paper_config(tmp_path):
-    """주문 클라이언트는 quote-split 여부와 무관하게 주(paper) 계좌 config로만 구성된다."""
+    """주문 클라이언트는 quote-split 여부와 무관하게 주(prod) 계좌 config로만 구성된다."""
     from trade.infra.runtime.order_loop import build_order_runtime
 
-    s = _settings(tmp_path, **QUOTE_KEYS, ENABLE_TRADING="true")
+    s = _settings(tmp_path, **QUOTE_KEYS, **_LIVE_MAIN)
     rt, http = _live_runtime(tmp_path, s)
     with http:
         stack = build_quote_stack(s, http=rt.http)
         ort = build_order_runtime(rt, quote_stack=stack)
     assert ort.order_client._config is rt.config  # 주문 경로 = 주 키/계좌, quote config 불개입
-    assert ort.order_client._config.env == "paper"
+    assert ort.order_client._config.env == "prod"
 
 
 def test_order_runtime_without_stack_factory_gets_main_client(tmp_path):
     from trade.infra.runtime.order_loop import build_order_runtime
 
-    s = _settings(tmp_path, ENABLE_TRADING="true")
+    s = _settings(tmp_path, **_LIVE_MAIN)
     rt, http = _live_runtime(tmp_path, s)
     seen = []
 

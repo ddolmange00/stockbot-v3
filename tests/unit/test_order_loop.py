@@ -28,13 +28,14 @@ from trade.shared.utils.env_loader import Settings
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+PROD_URL = "https://openapi.koreainvestment.com:9443"
 NOW = "2026-05-30T06:00:00+00:00"
 ACCT = "12345678"
 
 
 def _settings(tmp_path, *, enable_trading="true", **overrides):
     base = {
-        "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+        "KIS_ENV": "prod", "KIS_BASE_URL": PROD_URL, "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",  # S4 E2 LIVE-only
         "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
         "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
         "ENABLE_TRADING": enable_trading,
@@ -111,10 +112,10 @@ class _SentinelIndicators:
         return None
 
 
-def test_build_order_runtime_default_indicators_is_live_in_paper(tmp_path):
-    # SHADOW DEFAULT (2026-06-15): a paper build with no indicators/factory auto-wires the LIVE
-    # KisIndicatorFeed (paper trades by default — no flag). The structural-0 NullIndicatorFeed is
-    # now the opt-out (--no-live-indicators), not the default.
+def test_build_order_runtime_default_indicators_is_live_on_prod(tmp_path):
+    # S4 E2: a LIVE (prod) order build with no indicators/factory auto-wires the LIVE
+    # KisIndicatorFeed. The structural-0 NullIndicatorFeed is the opt-out (--no-live-indicators),
+    # not the default.
     from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
     rt = _order_runtime(tmp_path)
     assert isinstance(rt.indicators, KisIndicatorFeed)

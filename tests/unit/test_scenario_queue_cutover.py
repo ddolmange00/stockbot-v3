@@ -32,6 +32,7 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.utils.env_loader import Settings
 
 _PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+_PROD_URL = "https://openapi.koreainvestment.com:9443"
 _NOW_ISO = "2026-05-30T06:00:00+00:00"
 _FRI_MIDDAY = datetime(2026, 5, 29, 5, 0, tzinfo=UTC)
 _ACCT = "12345678"
@@ -98,7 +99,7 @@ def test_candidate_view_roundtrip_equals_file_path(tmp_path):
 def _settings(tmp_path) -> Settings:
     return Settings(
         {
-            "KIS_ENV": "paper", "KIS_BASE_URL": _PAPER_URL,
+            "KIS_ENV": "prod", "KIS_BASE_URL": _PROD_URL, "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": _ACCT, "KIS_ACCOUNT_PD": "01", "ENABLE_TRADING": "true",
             "SHARED_STATE_DIR": str(tmp_path / "state"), "SHARED_LOG_DIR": str(tmp_path / "logs"),

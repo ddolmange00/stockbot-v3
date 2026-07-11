@@ -55,6 +55,7 @@ from trade.shared.contracts.feed_models import PriceSnapshot
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+PROD_URL = "https://openapi.koreainvestment.com:9443"
 NOW = "2026-06-27T01:00:00+00:00"
 ACCT = "12345678"
 SYM = "005930"
@@ -89,7 +90,7 @@ def _settings(tmp_path) -> object:
     from trade.shared.utils.env_loader import Settings
     return Settings(
         {
-            "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+            "KIS_ENV": "prod", "KIS_BASE_URL": PROD_URL, "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",  # S4 E2 LIVE-only
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
             "ENABLE_TRADING": "true",

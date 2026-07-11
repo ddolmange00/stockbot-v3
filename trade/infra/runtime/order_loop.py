@@ -515,19 +515,17 @@ def build_order_runtime(
     sidecar registry, durable state store, position manager, and the S5 entry-decision
     collaborators (sizer / risk engine / decider / risk-score tracker). Constructing the
     :class:`KisOrderClient` ENFORCES the trading gate — it raises ``OrderGateError`` unless
-    env=="paper" AND enable_trading — so this function fails loudly in a non-trading process
-    rather than returning a runtime that silently cannot trade.
+    env=="prod" AND enable_trading AND confirm_live — so this LIVE-path function fails loudly
+    rather than returning a runtime that silently cannot trade. The shadow runner never calls
+    this function (it uses the read-only observe path); only the live runner does.
 
-    SHADOW DEFAULT (2026-06-15): paper TRADES BY DEFAULT. The live :class:`KisIndicatorFeed`
-    (rvol/atr) is built automatically when ``runtime.config.env == "paper"`` — no flag — so
-    activation can actually fire and paper entries accrue forward data. The branch keys on the
-    MAIN (order) ``config.env``, NEVER a P2-6 quote-split config: a prod quote-only key may feed
-    read-only data, but the order path is paper (the KisOrderClient OrderGateError backstops prod,
-    and config.from_settings rejects a prod order config outright). ``--no-live-indicators`` opts
-    OUT (tests/debug). An explicit ``indicators`` instance (tests) still wins; an
-    ``indicators_factory`` is honoured for back-compat. With ``--no-live-indicators`` on a paper
-    run (or any non-paper construction) the feed stays NullIndicatorFeed and entries are a
-    structural 0.
+    LIVE INDICATOR FEED (S4 E2): a live order runtime is env=="prod", so the live
+    :class:`KisIndicatorFeed` (rvol/atr) is built automatically when ``runtime.config.env ==
+    "prod"`` — no flag — so activation can fire and live entries have real rvol/atr. The branch
+    keys on the MAIN (order) ``config.env``, NEVER a P2-6 quote-split config. ``--no-live-indicators``
+    opts OUT (tests/debug). An explicit ``indicators`` instance (tests) still wins; an
+    ``indicators_factory`` is honoured for back-compat. With ``--no-live-indicators`` (or any
+    non-prod construction) the feed stays NullIndicatorFeed and entries are a structural 0.
     """
     observe = build_observe_runtime(
         runtime, finding_sink=finding_sink, sleep_fn=sleep_fn, with_depth=with_depth,
@@ -558,8 +556,9 @@ def build_order_runtime(
     if indicators is None:
         if indicators_factory is not None:
             indicators = indicators_factory(quote_or_main_client)
-        elif runtime.config.env == "paper":
-            # Lazy import keeps the live feed out of the module's default import graph.
+        elif runtime.config.env == "prod":
+            # Live order runtime — build the live rvol/atr feed. Lazy import keeps it
+            # out of the module's default import graph.
             from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
             indicators = KisIndicatorFeed(quote_or_main_client, alert=alert)
         live_feed_built = indicators is not None and not isinstance(indicators, NullIndicatorFeed)

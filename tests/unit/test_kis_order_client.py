@@ -16,11 +16,15 @@ from v3_trader.execution.kis_transport import KisApiError
 BASE = "https://openapivts.koreainvestment.com:29443"
 
 
-def _config(*, env="paper", enable_trading=True):
+def _config(*, env="prod", enable_trading=True, confirm_live=True):
+    # S4 E2: the order client is LIVE-only (env=="prod" AND enable_trading AND
+    # confirm_live). tr_ids carried here stays PAPER_TR_IDS so the submit tests can
+    # assert against the same table (the gate never inspects tr_ids); MockTransport
+    # ignores the base_url host.
     return KisConfig(
         env=env, base_url=BASE, app_key="K", app_secret="S",
         account_no="12345678", account_pd="01", tr_ids=PAPER_TR_IDS,
-        enable_trading=enable_trading,
+        enable_trading=enable_trading, confirm_live=confirm_live,
     )
 
 
@@ -66,10 +70,22 @@ def test_gate_refuses_when_trading_disabled():
     http.close()
 
 
-def test_gate_refuses_non_paper_env():
+def test_gate_refuses_non_prod_env():
+    # A paper/shadow config can never build an order client (env!="prod" fails closed).
     transport, _ = _recorder(_ACK)
     http = httpx.Client(transport=transport)
-    cfg = _config(env="prod", enable_trading=True)
+    cfg = _config(env="paper", enable_trading=True, confirm_live=True)
+    tokens = KisTokenManager(cfg, http)
+    with pytest.raises(OrderGateError):
+        KisOrderClient(cfg, tokens, http)
+    http.close()
+
+
+def test_gate_refuses_without_confirm_live():
+    # The second live gate: prod + enable_trading but no CONFIRM_LIVE_TRADING -> refused.
+    transport, _ = _recorder(_ACK)
+    http = httpx.Client(transport=transport)
+    cfg = _config(env="prod", enable_trading=True, confirm_live=False)
     tokens = KisTokenManager(cfg, http)
     with pytest.raises(OrderGateError):
         KisOrderClient(cfg, tokens, http)

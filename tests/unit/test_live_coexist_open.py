@@ -55,6 +55,7 @@ from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+PROD_URL = "https://openapi.koreainvestment.com:9443"
 NOW = "2026-05-30T06:00:00+00:00"
 ACCT = "12345678"
 SYM = "000660"
@@ -103,7 +104,7 @@ def _balance_row(symbol: str, qty: int, avg: float = 72600.0) -> dict[str, str]:
 def _settings(tmp_path) -> Settings:
     return Settings(
         {
-            "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+            "KIS_ENV": "prod", "KIS_BASE_URL": PROD_URL, "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",  # S4 E2 LIVE-only
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
             "ENABLE_TRADING": "true",

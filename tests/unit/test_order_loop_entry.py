@@ -42,6 +42,7 @@ from v3_trader.execution.kis_auth import KisAuthError
 from v3_trader.execution.kis_transport import KisApiError
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
+PROD_URL = "https://openapi.koreainvestment.com:9443"
 NOW = "2026-05-30T06:00:00+00:00"
 ACCT = "12345678"
 TARGET = "000660"
@@ -100,12 +101,15 @@ def _balance_row(symbol: str, qty: int, avg: float = 72600.0) -> dict[str, str]:
 
 
 def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
+    # S4 E2: the order runtime is LIVE-only (prod + ENABLE_TRADING + CONFIRM_LIVE_TRADING).
+    # Prod-armed fake: MockTransport intercepts every call so no real network is touched.
     return Settings(
         {
-            "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
+            "KIS_ENV": "prod", "KIS_BASE_URL": PROD_URL,
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
             "ENABLE_TRADING": enable_trading,
+            "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
             "SHARED_STATE_DIR": str(tmp_path / "state"),
             "SHARED_LOG_DIR": str(tmp_path / "logs"),
         },
@@ -221,15 +225,15 @@ class _StubRegimeFeed:
         return self._r
 
 
-def test_paper_default_builds_live_indicator_feed(tmp_path):
-    """SHADOW DEFAULT (2026-06-15): a paper build with NO injected feed/factory auto-wires the LIVE
-    KisIndicatorFeed (rvol/atr live -> activation can fire -> paper entries accrue data) AND the
-    paired KOSPI regime LABEL feed. This is the single load-bearing reversal: paper trades by
-    default, with no flag — the prior structural-0 NullIndicatorFeed default is gone for paper."""
+def test_live_default_builds_live_indicator_feed(tmp_path):
+    """S4 E2: a LIVE (prod) order runtime with NO injected feed/factory auto-wires the LIVE
+    KisIndicatorFeed (rvol/atr live -> activation can fire -> live entries have real data) AND the
+    paired KOSPI regime LABEL feed. The structural-0 NullIndicatorFeed is the opt-out
+    (--no-live-indicators)."""
     from trade.observe.feed.kis_indicator_feed import KisIndicatorFeed
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
-    rt = build_order_runtime(runtime)  # no indicators, no factory -> paper default
+    rt = build_order_runtime(runtime)  # no indicators, no factory -> live prod default
     assert isinstance(rt.indicators, KisIndicatorFeed)
     assert rt.kospi_regime_feed is not None  # regime LABEL feed paired with the live indicators
 
