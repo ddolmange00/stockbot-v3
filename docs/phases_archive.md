@@ -2430,3 +2430,27 @@ time-stop bars_held**(ba50531 — AB-0003 time-stop 축 해소[sector cap·쿨�
 ⑥**live NEWS_INVALIDATION**(48f003f — M-6 판정기 재사용 SSOT·중복 DART 폴 0). pytest 6717→**6820**(+103)·ruff
 clean 유지·병합 게이트가 교차 스큐 1건(③-a×time-stop 테스트) 적발·수정. 검수 잔여 전건 = plan §5.5 귀속
 (공지-only 0·AB-0003 과장 정정 포함). ⑦**live 피라미딩 ADD ✅**(85c2fe3+014fe7d — 편차 승인[paper view 구조 제약 실증→shadow 동형 관측가 grow]·검수 S2 이중매수 창 적발→durable 멱등 마커+boot 5분기 수정·live 배선 3종 완주 = pytest **6843**). ⑧**사다리+동적배치 live**(65e0751+d7d058d — QUEUE 진입 개통·arm×leg2 disarm 양측·MAJOR 1 수정) ⑨**②-s2 dual-run**(08416e9 — 재구성 divergence 측정·컷오버는 실측 게이트) ⑩**공존 live A+B = §10 파리티 게이트 완주**(재키잉 33d265f+개방 ec1d70a — MAJOR 4 적발·수정·재검 CLOSED[크래시윈도우 스톱상실·크로스페이즈 직렬화·escalation 유실·base_gross 이중계상]·직렬화=귀속 결정론). pytest **9074**·검수 11기(FIX 사이클 4). **잔여**: MODE=paper 명칭 소슬라이스·②-s2 컷오버(divergence 실측)·pyramid×ladder R회계(owner 갈림)·T-4(owner)·점화 attended=공존 크래시윈도우 셰이크아웃. 봇 재기동 완료
+
+---
+
+## [STATUS 커서 이관 2026-07-11 #4] 2026-07-09 MAX_POSITIONS 완전제거 + 미장 종합리서치 + 진입0건 재진단 + B-1 슬라이스1 (verbatim)
+
+**[2026-07-09 attended — MAX_POSITIONS 완전제거 + 미장 종합리서치 통합 + 진입0건 정직 재진단 + B-1 슬라이스1]**
+owner 방향 재정렬: **미장=수익 1순위·국장=성숙 샌드박스**(memory `feedback-us-priority-aggressive-20260709`).
+트레이딩 철학=**비대칭 공격**(벌 때 확실·잃을 때 조금·"1%×100=파산"·널널한 1차+계획된 2차 사다리+동적관리·
+과도한 안전차단 거부). **완료·커밋 3**:
+①**MAX_POSITIONS 완전제거**(9db9c61 — owner "개수 한도 폐지→시드% 노출로 관리". 근본진단[조사2기]→coder
+완전제거 16파일[dedup·gross·heat 보존·직교축]→검증[신규회귀 0: main 35 vs 워크트리 33 실패집합 ⊆·coder
+"0 failed" 오보고 적발·정정]→v3-safety MERGE-OK→커밋. 동시 포지션수는 이제 MAX_GROSS_EXPOSURE_PCT(100%)·
+heat(6%)·dedup만 유계. env `MAX_POSITIONS=5` 는 inert). ②**미장 종합리서치**(da7cbd8 — 151 Trading Strategies
+논문 분석[3장 Stocks만 관련·모멘텀 KR≈0 vs US강 정반대·PEAD/저변동 KR 최강 prior] + us_flow/research.md
+1파일 통합[research_master 삭제·§0 안내지도·철학·팩터 prior·API]). ③**B-1 슬라이스1**(dadf74b — `loose_entry.py`
+진입모드 결정로직[grade∈{A,B}∧¬과열∧돌파∧근접→LOOSE_IMMEDIATE 1/3·순수함수·테스트 27·**WIP 미배선**·
+enabled=False 기본]). **진입 0건 정직 재진단(코드+실측 반증)**: owner "다 풀백 대기" = **거짓**(돌파 WATCH
+대기지 풀백 아님·shadow 12건 진입 실재·5보유 전부 SWING_BREAKOUT). 진짜 원인 = **돌파 쏠림(24/38)+완벽점
+대기**(watcher `_breakout` price<trigger→WATCH). "밑에서 입벌림"=ladder leg1/leg2 표시 오인. **owner 결정
+확정**: 진입모드 A+B등급·1/3 트랜치·B-1 먼저. **잔여/다음**: ①**B-1 슬라이스2**(order_loop.py:2980+observe_loop
+override·트랜치=risk_mult×1/3[사이저 무변경]·loose는 entry_confirm 우회·**2/3 추가=ladder/pyramid 경로 설계
+미해결**[다음 반복 첫 착수]·env `LOOSE_ENTRY_*` 기본off·측정스탬프·v3-safety) ②봇 재기동(MAX_POSITIONS 제거
+shadow 반영·슬라이스2까지 묶어서 권장) ③heat cap 상향 원하면 env `RISK_PORTFOLIO_HEAT_LIMIT_PCT`(firewall→
+owner 또는 코드 default) ④테스트 hermeticity 부채(order_loop 통합테스트 실 KIS 캘린더 호출→네트워크 없으면

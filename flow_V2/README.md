@@ -29,8 +29,8 @@
 | 스테이지 | 내용 | 상태 |
 |---|---|---|
 | S0 | 뼈대 확정: trade/ 트리·이주 지도·env/키 지도 (D1 방화벽 재정의 ✅owner 승인 2026-07-11) | ✅ ([01_S0_skeleton/result.md](01_S0_skeleton/result.md)) |
-| S1 | 커널·관측 이주 (shared·observe·levels) + KIS_QUOTE_* rate probe + U8 재확인 | ◻ ← 다음 |
-| S2 | 워치리스트 1급 SSOT (등록/제거 기준·universe seed·영속) | ◻ |
+| S1 | 커널·관측·좌표 재설계 (shared·observe·levels — W1 이주+W2 업그레이드) | ✅ ([03_S1_kernel_observe/result.md](03_S1_kernel_observe/result.md) · rate probe는 평일 장중 독립 태스크) |
+| S2 | 워치리스트 1급 SSOT (등록/제거 기준·universe seed·영속) | ◻ ← 다음 |
 | S3 | 전략 결정핵 통일 (후보→전략→시나리오 단일 SSOT·빈칸 상류 해소) | ◻ |
 | S4 | 진입·집행 직결 (파일경계 폐기·시나리오 큐·KIS 단일화·러너 단일화) | ◻ |
 | S5 | 관리·학습 이주 (manage·learn·shadow book) | ◻ |
