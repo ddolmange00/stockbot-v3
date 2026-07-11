@@ -16,6 +16,8 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from trade.execute.kis_order_client import OrderGateError
+from trade.risk.trading_arm import arm_for_minutes
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -23,7 +25,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.utils.env_loader import Settings
 
-from engine.entry.execution.kis_order_client import OrderGateError
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.observe_scheduler import ObserveScheduler, SchedulerParams, Tier
 from engine.orchestration.runtime.order_loop import (
@@ -44,7 +45,6 @@ from engine.orchestration.runtime.supervisor import supervise
 from engine.position.keys import make_position_key
 from engine.position.models import Position, PositionAction, PositionState
 from engine.position.position_store import OpenBuyIntent, RuntimeState
-from engine.risk.trading_arm import arm_for_minutes
 from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"

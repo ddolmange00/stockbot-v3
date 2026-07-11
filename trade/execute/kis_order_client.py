@@ -29,13 +29,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
+
+from trade.execute.paper_broker import OrderType, Side
 from trade.shared.kis.auth import KisTokenManager
 from trade.shared.kis.config import KisConfig
 from trade.shared.kis.rate_limiter import KisRateLimiter
 from trade.shared.kis.transport import KisApiError, KisTransport
 from trade.shared.utils.kr_tick import round_to_kr_tick
-
-from engine.entry.execution.paper_broker import OrderType, Side
 
 _ORDER_CASH_PATH = "/uapi/domestic-stock/v1/trading/order-cash"
 _ORDER_RVSECNCL_PATH = "/uapi/domestic-stock/v1/trading/order-rvsecncl"

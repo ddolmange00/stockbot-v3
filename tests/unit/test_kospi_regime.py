@@ -125,7 +125,7 @@ def test_regime_return_rounded_v2_parity():
 def test_kospi_trend_ok_gate_removed():
     """The regime activation gate is permanently removed — no KospiTrendOk/market_regime_ok
     condition is registered, so neither can re-gate an entry (2026-06-15 섀도우 기본거래 전환)."""
-    from engine.activation.activation.conditions import build_default_conditions
+    from trade.entry.activation.conditions import build_default_conditions
     built = build_default_conditions()
     assert "kospi_trend_ok" not in built
     assert "market_regime_ok" not in built

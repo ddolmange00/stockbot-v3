@@ -10,9 +10,8 @@ from __future__ import annotations
 import inspect
 
 import pytest
-
-from engine.entry.execution.broker_order_client import BrokerOrderClient
-from engine.entry.execution.kis_order_client import KisOrderClient
+from trade.execute.broker_order_client import BrokerOrderClient
+from trade.execute.kis_order_client import KisOrderClient
 
 _METHODS = ("submit_buy", "submit_sell", "cancel", "replace")
 

@@ -10,8 +10,7 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from engine.risk import portfolio_gates as pg
+from trade.risk import portfolio_gates as pg
 
 # ── seeded 경계 그리드 ────────────────────────────────────────────────────────
 _INF = math.inf

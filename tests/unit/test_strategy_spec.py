@@ -12,6 +12,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
+from trade.entry.watch.watcher import _PLAYBOOK_SPEC
 from trade.shared.contracts.candidate_schema import (
     PLAYBOOKS,
     CandidateItem,
@@ -20,7 +21,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 
-from engine.activation.watch.watcher import _PLAYBOOK_SPEC
 from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime import observe_loop as observe_mod
 from engine.orchestration.runtime import order_loop as order_mod
@@ -383,7 +383,8 @@ _FROZEN_ACTIVATION_BY_PLAYBOOK = {
 
 
 def test_derive_watcher_spec_equals_frozen_literal():
-    from engine.activation.watch.watcher import _PLAYBOOK_SPEC
+    from trade.entry.watch.watcher import _PLAYBOOK_SPEC
+
     from engine.strategy.strategy_spec import derive_watcher_spec
 
     assert derive_watcher_spec() == _FROZEN_WATCHER_SPEC

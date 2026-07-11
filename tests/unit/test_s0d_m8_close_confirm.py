@@ -12,6 +12,7 @@ from datetime import UTC, datetime, time
 from zoneinfo import ZoneInfo
 
 import pytest
+from trade.entry.entry_decider import TriggerIntent
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -20,7 +21,6 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.time_utils import market_trading_date
 
-from engine.entry.entry_decider import TriggerIntent
 from engine.exit_attribution import trade_event_partition_paths
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
 from engine.position.close_confirm_break import (

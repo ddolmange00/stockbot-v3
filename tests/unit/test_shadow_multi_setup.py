@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -27,7 +28,6 @@ from engine.orchestration.runtime.shadow_lifecycle import (
     ShadowBook,
     make_position_key,
 )
-from engine.risk.risk_sizer import SizingParams
 
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)

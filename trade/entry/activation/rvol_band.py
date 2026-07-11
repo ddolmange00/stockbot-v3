@@ -31,10 +31,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
+from engine.measurement.dynamic_threshold import DynamicThresholdTracker, ThresholdDirection
 from trade.shared.contracts.candidate_schema import CANDIDATE_TYPES
 from trade.shared.utils.logging import get_logger
-
-from engine.measurement.dynamic_threshold import DynamicThresholdTracker, ThresholdDirection
 
 log = get_logger(__name__)
 

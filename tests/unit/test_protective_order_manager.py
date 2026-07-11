@@ -12,9 +12,9 @@ Coverage map:
 
 from __future__ import annotations
 
-from engine.entry.execution.order_state_machine import OrderRecord, OrderState, OrderStateMachine
-from engine.entry.execution.paper_broker import OrderType, Side
-from engine.entry.execution.protective_order_manager import (
+from trade.execute.order_state_machine import OrderRecord, OrderState, OrderStateMachine
+from trade.execute.paper_broker import OrderType, Side
+from trade.execute.protective_order_manager import (
     ProtectionCause,
     ProtectionIntent,
     ProtectionStatus,

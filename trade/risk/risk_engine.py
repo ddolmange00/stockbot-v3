@@ -14,10 +14,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from trade.shared.utils.logging import get_logger
-
 from engine.position.keys import make_position_key
-from engine.risk.models import (
+from trade.risk.models import (
     HardBlockCode,
     PortfolioState,
     RiskContext,
@@ -25,7 +23,7 @@ from engine.risk.models import (
     SoftPenalty,
     SoftPenaltyCode,
 )
-from engine.risk.portfolio_gates import (
+from trade.risk.portfolio_gates import (
     cumulative_drawdown_breached,
     daily_loss_breached,
     gross_exposure_breached,
@@ -33,6 +31,7 @@ from engine.risk.portfolio_gates import (
     rr_too_low,
     stop_width_breached,
 )
+from trade.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
 

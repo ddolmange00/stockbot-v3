@@ -20,6 +20,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+from trade.entry.tranche_plan import TrancheTrigger
+from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -28,7 +30,6 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.env_loader import Settings
 
-from engine.entry.tranche_plan import TrancheTrigger
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.observe_loop import (
     EntryEvalRow,
@@ -38,7 +39,6 @@ from engine.orchestration.runtime.observe_loop import (
 )
 from engine.orchestration.runtime.run_mode import RunMode
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.risk.risk_sizer import SizingParams
 from engine.strategy.trade_plan import build_retest_ladder_plan
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos

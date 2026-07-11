@@ -6,22 +6,22 @@ views drive the correct reconcile outcome (catch-up fill, in-sync, diverge).
 from __future__ import annotations
 
 import pytest
-
-from engine.entry.execution.broker_order_view import BrokerOrderStatus
-from engine.entry.execution.kis_paper_broker_view import (
+from trade.execute.broker_order_view import BrokerOrderStatus
+from trade.execute.kis_paper_broker_view import (
     ExitContext,
     PaperBrokerViewError,
     build_paper_broker_views,
     build_paper_entry_view,
     build_paper_exit_view,
 )
-from engine.entry.execution.order_reconciler import (
+from trade.execute.order_reconciler import (
     MismatchCause,
     ReconcileOutcome,
     classify,
 )
-from engine.entry.execution.order_state_machine import OrderStateMachine
-from engine.entry.execution.paper_broker import OrderType, Side
+from trade.execute.order_state_machine import OrderStateMachine
+from trade.execute.paper_broker import OrderType, Side
+
 from v3_trader.execution.kis_order_records import Holding
 
 RID = "paper-20260529T0600Z-ab12"

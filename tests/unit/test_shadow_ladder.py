@@ -11,6 +11,8 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from trade.entry.limit_reaper import ReapParams
+from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -18,13 +20,11 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 
-from engine.entry.limit_reaper import ReapParams
 from engine.orchestration.runtime.shadow_lifecycle import (
     LadderParams,
     ShadowBook,
     parse_tranche_split,
 )
-from engine.risk.risk_sizer import SizingParams
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 
@@ -112,7 +112,7 @@ def test_row1_plan_deactivates_single_pending_path(tmp_path):
     book = _book(tmp_path)
     book.consider_plan_entry(_cand(), _snap(price=76000.0), now=_NOW, atr=2000.0)
     # 같은 심볼로 단일 진입/무장 시도 → 거부(plan 존재)
-    from engine.entry.entry_decider import TriggerIntent
+    from trade.entry.entry_decider import TriggerIntent
     assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW) is False
     assert book.consider_arm_limit(
         _cand(), _snap(), limit_price=75000.0, now=_NOW
@@ -525,7 +525,7 @@ def test_r4a3_manage_not_starved_by_plan_reorder(tmp_path):
 
     book = _book(tmp_path)
     # plan 이 아닌 단일 진입(consider_entry) 포지션 1건. atr 주입 = ATR sizer stop(sizing_params 경로).
-    from engine.entry.entry_decider import TriggerIntent
+    from trade.entry.entry_decider import TriggerIntent
     assert book.consider_entry(
         _cand(playbook="INTRADAY_ORB"), _snap(price=75000.0), would_trigger=True,
         now=_SESSION_NOW, intent=TriggerIntent.IMMEDIATE, atr=2000.0,

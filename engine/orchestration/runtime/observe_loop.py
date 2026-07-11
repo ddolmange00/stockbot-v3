@@ -45,6 +45,42 @@ from datetime import time as dtime
 from pathlib import Path
 
 import httpx
+from trade.entry.activation.activation_engine import ActivationEngine
+from trade.entry.activation.conditions import ActivationParams, build_default_conditions
+from trade.entry.activation.defaults import DEFAULT_CORROBORATION_MAP
+from trade.entry.activation.models import ActivationContext
+from trade.entry.activation.rvol_band import RvolBandClassifier
+from trade.entry.assembly.signals_assembler import assemble_signals
+from trade.entry.conviction import (
+    ContextMultParams,
+    ConvictionParams,
+    context_multipliers,
+    grade_entry,
+    load_context_mult_params,
+    load_conviction_params,
+)
+from trade.entry.entry_decider import TriggerIntent
+from trade.entry.limit_reaper import ReapParams
+from trade.entry.watch.engine_lens import lens_labels
+from trade.entry.watch.entry_confirm import (
+    EntryConfirmParams,
+    ViResumeTracker,
+    candidate_is_breakout,
+    evaluate_entry_confirm,
+)
+from trade.entry.watch.invalidation import evaluate_candidate_invalidation
+from trade.entry.watch.models import Archetype
+from trade.entry.watch.watcher import Watcher, WatcherParams
+from trade.execute.entry_gate import (
+    GateAction,
+    GateDecision,
+    evaluate_gate,
+    union_blocked_symbols,
+)
+from trade.execute.kis_paper_broker_view import build_paper_broker_views
+from trade.execute.order_reconciler import ReconcileFinding, Reconciler
+from trade.execute.order_state_machine import OrderStateMachine
+from trade.execute.position_ownership import OwnershipReport, classify_holdings
 
 # kis_feed / replay_feed are NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.kis_feed import KisDataFeed
@@ -52,6 +88,9 @@ from trade.observe.feed.replay_feed import NullIndicatorFeed
 from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.providers.dart_client import DartDisclosureProvider
+from trade.risk.kill_switch import read_active
+from trade.risk.risk_engine import RiskParams
+from trade.risk.risk_sizer import SizingParams, classify_market_cap_tier
 from trade.shared.contracts.candidate_schema import CandidateItem
 from trade.shared.contracts.dashboard_state import (
     DASHBOARD_STATE_SCHEMA,
@@ -82,42 +121,6 @@ from trade.shared.utils.time_utils import (
     utc_now_iso,
 )
 
-from engine.activation.activation.activation_engine import ActivationEngine
-from engine.activation.activation.conditions import ActivationParams, build_default_conditions
-from engine.activation.activation.defaults import DEFAULT_CORROBORATION_MAP
-from engine.activation.activation.models import ActivationContext
-from engine.activation.activation.rvol_band import RvolBandClassifier
-from engine.activation.watch.engine_lens import lens_labels
-from engine.activation.watch.entry_confirm import (
-    EntryConfirmParams,
-    ViResumeTracker,
-    candidate_is_breakout,
-    evaluate_entry_confirm,
-)
-from engine.activation.watch.invalidation import evaluate_candidate_invalidation
-from engine.activation.watch.models import Archetype
-from engine.activation.watch.watcher import Watcher, WatcherParams
-from engine.entry.assembly.signals_assembler import assemble_signals
-from engine.entry.conviction import (
-    ContextMultParams,
-    ConvictionParams,
-    context_multipliers,
-    grade_entry,
-    load_context_mult_params,
-    load_conviction_params,
-)
-from engine.entry.entry_decider import TriggerIntent
-from engine.entry.execution.entry_gate import (
-    GateAction,
-    GateDecision,
-    evaluate_gate,
-    union_blocked_symbols,
-)
-from engine.entry.execution.kis_paper_broker_view import build_paper_broker_views
-from engine.entry.execution.order_reconciler import ReconcileFinding, Reconciler
-from engine.entry.execution.order_state_machine import OrderStateMachine
-from engine.entry.execution.position_ownership import OwnershipReport, classify_holdings
-from engine.entry.limit_reaper import ReapParams
 from engine.measurement.observation_history import (
     ObservationHistoryStore,
     update_observation_day,
@@ -164,9 +167,6 @@ from engine.position.news_invalidation import (
     NewsDisclosureMonitor,
     NewsInvalidationParams,
 )
-from engine.risk.kill_switch import read_active
-from engine.risk.risk_engine import RiskParams
-from engine.risk.risk_sizer import SizingParams, classify_market_cap_tier
 from engine.signals.fundamentals.dart_disclosure import DisclosureAssessment
 from engine.strategy.strategy_spec import (
     eligible_setup_playbooks,

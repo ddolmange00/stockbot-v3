@@ -49,8 +49,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
-    from engine.entry.execution.kis_order_client import OrderAck
-    from engine.entry.execution.paper_broker import OrderType
+    from trade.execute.kis_order_client import OrderAck
+    from trade.execute.paper_broker import OrderType
 
 
 class BrokerOrderClient(Protocol):

@@ -6,9 +6,9 @@ QUEUE/PULLBACK_LIMIT results through WatchQueue.
 """
 from __future__ import annotations
 
-from engine.activation.watch.models import Archetype, WatchResult
-from engine.activation.watch.watch_queue import WatchQueue
-from engine.activation.watch.watcher import Watcher, WatcherParams
+from trade.entry.watch.models import Archetype, WatchResult
+from trade.entry.watch.watch_queue import WatchQueue
+from trade.entry.watch.watcher import Watcher, WatcherParams
 
 __all__ = [
     "Archetype",

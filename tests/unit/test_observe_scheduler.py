@@ -1,15 +1,15 @@
 """적응형 관찰 cadence 스케줄러 테스트 — proximity 공식·tier·family·스케줄러 예산/공정성."""
 from __future__ import annotations
 
+from trade.entry.entry_decider import TriggerIntent
+from trade.entry.watch.models import Archetype, WatchResult
+from trade.entry.watch.watcher import WatcherParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
 
-from engine.activation.watch.models import Archetype, WatchResult
-from engine.activation.watch.watcher import WatcherParams
-from engine.entry.entry_decider import TriggerIntent
 from engine.orchestration.runtime.observe_scheduler import (
     INTRADAY,
     SWING,

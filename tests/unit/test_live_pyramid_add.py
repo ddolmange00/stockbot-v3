@@ -24,9 +24,9 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from trade.execute.paper_broker import OrderType, Side
 from trade.shared.utils.env_loader import Settings
 
-from engine.entry.execution.paper_broker import OrderType, Side
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.order_loop import (
     LoopLedger,

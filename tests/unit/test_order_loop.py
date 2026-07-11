@@ -11,10 +11,10 @@ import inspect
 
 import httpx
 import pytest
+from trade.execute.kis_order_client import OrderGateError
 from trade.observe.feed.replay_feed import NullIndicatorFeed
 from trade.shared.utils.env_loader import Settings
 
-from engine.entry.execution.kis_order_client import OrderGateError
 from engine.orchestration.runtime import order_loop as order_loop_mod
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.order_loop import (
@@ -276,6 +276,9 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     실제로 막는다(sizer를 폭발 스텁으로 둬 '미호출'을 증명). would_trigger는 순수 유지(precursor 정렬)."""
     import dataclasses
 
+    from trade.entry.activation.models import ActivationResult, ActivationState
+    from trade.entry.entry_decider import TriggerIntent
+    from trade.entry.watch.models import WatchResult
     from trade.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
@@ -283,9 +286,6 @@ def test_invalidation_veto_blocks_entry_before_sizing(tmp_path):
     )
     from trade.shared.contracts.feed_models import PriceSnapshot
 
-    from engine.activation.activation.models import ActivationResult, ActivationState
-    from engine.activation.watch.models import WatchResult
-    from engine.entry.entry_decider import TriggerIntent
     from engine.orchestration.runtime.order_loop import LoopLedger
 
     class _StubActivation:

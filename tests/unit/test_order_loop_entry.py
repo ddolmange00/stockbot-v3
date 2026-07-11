@@ -16,6 +16,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import httpx
+from trade.execute.order_state_machine import OrderState
+from trade.execute.paper_broker import OrderType, Side
 from trade.observe.feed.replay_feed import NullIndicatorFeed
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -24,8 +26,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.utils.env_loader import Settings
 
-from engine.entry.execution.order_state_machine import OrderState
-from engine.entry.execution.paper_broker import OrderType, Side
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.order_loop import (
     LoopLedger,
@@ -785,8 +785,9 @@ def test_gross_cap_blocks_second_same_tick_buy(tmp_path):
     intent with its commit_price). The 2nd candidate's projected gross = committed 9.4% + proposed
     19.6% = ~29% > 25% → hard-blocked BEFORE submit (so it never reaches the broker). Same growth
     mechanism as the committed_open commitments, applied to notional."""
+    from trade.risk.risk_engine import RiskParams
+
     from engine.orchestration.runtime.order_loop import LoopLedger
-    from engine.risk.risk_engine import RiskParams
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -828,7 +829,7 @@ def _resting_intent(symbol="005930", *, qty=30, commit=72600.0, stop=52600.0, pr
 
 
 def _heat_rt(tmp_path, *, heat_pct=5.0):
-    from engine.risk.risk_engine import RiskParams
+    from trade.risk.risk_engine import RiskParams
 
     http = httpx.Client(transport=_router(holdings_box={"rows": []}, price=72600.0))
     runtime = build_live_runtime(_settings(tmp_path), now_iso=NOW, nonce="ab12", http=http)
@@ -987,7 +988,7 @@ def test_tier_derived_from_market_cap_reaches_sizer(tmp_path):
 
     P0-4: micro 2.5xATR stop = 3.44% > DAY 3% 상한 → 이 tier-derivation 검증만 하려 손절폭 상한을
     넓게(0.49) 연 runtime 사용(손절폭 게이트 자체는 test_order_loop_entry 별도 케이스에서 검증)."""
-    from engine.risk.risk_engine import RiskParams
+    from trade.risk.risk_engine import RiskParams
     runtime, rt, _ = _rt(tmp_path, risk_params=RiskParams(max_stop_pct_day=0.49))
     ledger = LoopLedger()
     cand = _candidate()

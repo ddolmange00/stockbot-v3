@@ -15,6 +15,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from trade.execute.position_ownership import OwnershipStatus
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -22,7 +23,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.utils.env_loader import Settings
 
-from engine.entry.execution.position_ownership import OwnershipStatus
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.observe_loop import (
     CandidateReloader,

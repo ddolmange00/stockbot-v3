@@ -121,7 +121,7 @@ def test_same_symbol_same_setup_still_blocked(tmp_path):
 
 def test_same_symbol_same_setup_blocked_for_arm(tmp_path):
     """계승 불변식(ARM): 같은 (symbol, strategy) 2번째 무장도 차단."""
-    from engine.entry.entry_decider import TriggerIntent
+    from trade.entry.entry_decider import TriggerIntent
     book = _entered(tmp_path)  # 005930 @ S01_orb 진입
     armed = book.consider_entry(
         _cand(allowed_playbooks=("INTRADAY_ORB",)),

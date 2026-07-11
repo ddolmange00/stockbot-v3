@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.risk.portfolio_allocator import (
+from trade.risk.portfolio_allocator import (
     AllocationCap,
     AllocationPlan,
     LiquidityCap,

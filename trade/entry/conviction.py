@@ -17,10 +17,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from trade.shared.contracts.candidate_schema import CandidateItem
-
-from engine.activation.activation.rvol_band import RvolBand
 from engine.strategy.strategy_spec import resolve_strategy, select_primary_playbook
+from trade.entry.activation.rvol_band import RvolBand
+from trade.shared.contracts.candidate_schema import CandidateItem
 
 # 종목 추세 태그(trend_state_engine·adapters/cohort.py votes 리터럴과 정합 — 드리프트 가드 테스트).
 _TAG_TREND_UP = "STOCK_TREND_UPTREND"

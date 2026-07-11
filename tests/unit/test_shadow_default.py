@@ -13,9 +13,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from trade.entry.activation.conditions import build_default_conditions
 from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS
-
-from engine.activation.activation.conditions import build_default_conditions
 
 _REPO = Path(__file__).resolve().parents[2]
 _DEPRECATED = ("kospi_trend_ok", "market_regime_ok")
@@ -39,7 +38,7 @@ def test_deprecated_tokens_not_in_whitelist():
 
 def test_no_activation_condition_named_after_a_regime_gate():
     # conditions.py 소스에 name="kospi_trend_ok"/"market_regime_ok" 클래스가 다시 생기면 RED.
-    src = (_REPO / "engine/activation/activation/conditions.py").read_text(encoding="utf-8")
+    src = (_REPO / "trade/entry/activation/conditions.py").read_text(encoding="utf-8")
     for tok in _DEPRECATED:
         assert f'name = "{tok}"' not in src, f"conditions.py에 {tok} 조건 클래스가 부활함"
 
@@ -98,7 +97,7 @@ def test_enable_live_indicators_optin_flag_gone():
 
 def test_order_client_still_gates_non_paper():
     # KisOrderClient는 env!='paper' / not enable_trading를 OrderGateError로 거부해야 한다(불가침).
-    src = (_REPO / "engine/entry/execution/kis_order_client.py").read_text(encoding="utf-8")
+    src = (_REPO / "trade/execute/kis_order_client.py").read_text(encoding="utf-8")
     assert re.search(r"env\s*!=\s*[\"']paper[\"']", src), "주문 클라이언트의 paper 방화벽이 사라짐"
 
 

@@ -1,4 +1,4 @@
-"""Branch-table tests for engine.activation.watch.Watcher.
+"""Branch-table tests for trade.entry.watch.Watcher.
 
 The watcher maps (candidate primary playbook + key_levels + PriceSnapshot) to a
 TriggerIntent. Tests assert each archetype's zones, the two Quant-review MAJOR
@@ -12,6 +12,9 @@ from datetime import UTC, datetime
 from datetime import time as dtime
 
 import pytest
+from trade.entry.entry_decider import TriggerIntent
+from trade.entry.watch.models import Archetype
+from trade.entry.watch.watcher import Watcher, WatcherParams
 from trade.observe.market_data.market_session import KST
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -19,10 +22,6 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.activation.watch.models import Archetype
-from engine.activation.watch.watcher import Watcher, WatcherParams
-from engine.entry.entry_decider import TriggerIntent
 
 _TS = "2026-05-29T01:00:00+00:00"
 

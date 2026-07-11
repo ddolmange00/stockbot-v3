@@ -8,17 +8,17 @@
 from __future__ import annotations
 
 import pytest
-from trade.shared.contracts.candidate_schema import KeyLevels
-
-from engine.risk.models import HardBlockCode, PortfolioState, RiskContext
-from engine.risk.portfolio_gates import stop_width_breached
-from engine.risk.risk_engine import RiskEngine, RiskParams
-from engine.risk.risk_sizer import (
+from trade.risk.models import HardBlockCode, PortfolioState, RiskContext
+from trade.risk.portfolio_gates import stop_width_breached
+from trade.risk.risk_engine import RiskEngine, RiskParams
+from trade.risk.risk_sizer import (
     DEFAULT_STOP_BUFFER_ATR,
     DEFAULT_STOP_MIN_ATR,
     RiskSizer,
     SizingParams,
 )
+from trade.shared.contracts.candidate_schema import KeyLevels
+
 from engine.strategy.strategy_spec import (
     STRATEGY_REGISTRY,
     resolve_stop_source_level,

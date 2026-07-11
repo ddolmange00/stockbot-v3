@@ -13,10 +13,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from engine.position.position_store import OpenBuyIntent
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.kis.order_records import Holding
-
-from engine.position.position_store import OpenBuyIntent
 
 
 @dataclass(frozen=True)

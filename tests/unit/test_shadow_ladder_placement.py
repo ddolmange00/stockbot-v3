@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -27,7 +28,6 @@ from trade.shared.contracts.candidate_schema import (
 from trade.shared.contracts.feed_models import PriceSnapshot
 
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.risk.risk_sizer import SizingParams
 
 from ._shadow_keys import _has_plan, _plan
 

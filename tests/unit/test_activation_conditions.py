@@ -13,8 +13,7 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from engine.activation.activation.conditions import (
+from trade.entry.activation.conditions import (
     ActivationParams,
     CatalystConfirm,
     LevelRespect,
@@ -25,7 +24,7 @@ from engine.activation.activation.conditions import (
     VwapControl,
     build_default_conditions,
 )
-from engine.activation.activation.models import ActivationContext, ConditionOutcome
+from trade.entry.activation.models import ActivationContext, ConditionOutcome
 
 P = ActivationParams()
 PASS = ConditionOutcome.PASS
@@ -305,7 +304,7 @@ def test_build_default_conditions_names_match_keys():
 
 def test_built_conditions_integrate_with_engine(tmp_path):
     # the eight conditions satisfy the ActivationCondition protocol the engine consumes.
-    from engine.activation.activation import (
+    from trade.entry.activation import (
         ActivationEngine,
         ActivationState,
         RvolBandClassifier,

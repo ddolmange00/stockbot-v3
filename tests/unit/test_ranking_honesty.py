@@ -255,14 +255,13 @@ def test_allowed_playbooks_order_independent_and_watcher_identical():
     """deep-review 2026-06-10 MAJOR(실행 실증): key_levels만 순서무관이고 allowed_playbooks는
     vote 순서 의존이라 watcher primary(=[0])가 흔들려 같은 vote 집합이 PULLBACK_LIMIT(limit=
     10500) vs WATCH(미진입)로 갈렸다. PLAYBOOK_ORDER canonical 정렬로 고정 — end-to-end까지 핀."""
+    from trade.entry.watch.watcher import Watcher
     from trade.shared.contracts.candidate_schema import (
         CandidateItem,
         EngineFamilyScores,
         KeyLevels,
     )
     from trade.shared.contracts.feed_models import PriceSnapshot
-
-    from engine.activation.watch.watcher import Watcher
 
     a = _level_vote("dryup", {"support": 10500.0, "resistance": 12000.0}, ["SWING_PULLBACK_BUY"])
     b = _level_vote("avwap", {"support": 9800.0, "resistance": 12500.0}, ["SWING_TREND_FOLLOW"])

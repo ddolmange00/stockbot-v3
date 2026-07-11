@@ -6,6 +6,8 @@ DashboardState contract so the live panel shows decision/state/unmet/blocks per 
 """
 from __future__ import annotations
 
+from trade.execute.entry_gate import GateDecision
+from trade.execute.position_ownership import classify_holdings
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -19,8 +21,6 @@ from trade.shared.contracts.dashboard_state import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 
-from engine.entry.execution.entry_gate import GateDecision
-from engine.entry.execution.position_ownership import classify_holdings
 from engine.orchestration.runtime.observe_loop import (
     EntryEvalRow,
     ObserveReport,

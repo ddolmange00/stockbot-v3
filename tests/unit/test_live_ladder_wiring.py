@@ -25,6 +25,8 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from trade.execute.paper_broker import OrderType, Side
+from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -32,7 +34,6 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 
-from engine.entry.execution.paper_broker import OrderType, Side
 from engine.orchestration.runtime.live_boot import build_live_runtime
 from engine.orchestration.runtime.order_loop import (
     LoopLedger,
@@ -51,7 +52,6 @@ from engine.position.position_store import (
     PyramidAddMarker,
     RuntimeState,
 )
-from engine.risk.risk_sizer import SizingParams
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
@@ -187,7 +187,7 @@ def _ladder_candidate(
 
 def _wide_stop_rp():
     """P0-4 손절폭 상한을 넓게(사다리 zone 폭이 3% 초과라 기본 DAY 상한에 걸림 — 조립 로직 격리)."""
-    from engine.risk.risk_engine import RiskParams
+    from trade.risk.risk_engine import RiskParams
     return RiskParams(max_stop_pct_day=0.49, max_stop_pct_swing=0.49)
 
 

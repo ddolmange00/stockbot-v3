@@ -77,6 +77,46 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from trade.entry.activation.conditions import ActivationParams
+from trade.entry.activation.models import ActivationContext
+from trade.entry.assembly.position_factory import build_position
+from trade.entry.assembly.signals_assembler import assemble_signals
+from trade.entry.conviction import (
+    ContextMultParams,
+    ConvictionParams,
+    context_multipliers,
+    grade_entry,
+    load_context_mult_params,
+    load_conviction_params,
+)
+from trade.entry.entry_decider import EntryDecider, TriggerIntent
+from trade.entry.limit_reaper import (
+    ReapParams,
+    decide_volume_gone,
+)
+from trade.entry.tranche_plan import TranchePlan
+from trade.entry.watch.entry_confirm import (
+    EntryConfirmParams,
+    candidate_is_breakout,
+    evaluate_entry_confirm,
+)
+from trade.entry.watch.invalidation import evaluate_candidate_invalidation
+from trade.entry.watch.models import Archetype
+from trade.entry.watch.watcher import WatcherParams
+from trade.execute.broker_order_client import BrokerOrderClient
+from trade.execute.entry_gate import (
+    GateAction,
+    GateDecision,
+    evaluate_gate,
+    union_blocked_symbols,
+)
+from trade.execute.kis_order_client import KisOrderClient, OrderGateError
+from trade.execute.kis_paper_broker_view import ExitContext, build_paper_broker_views
+from trade.execute.order_reconciler import ReconcileFinding
+from trade.execute.order_sidecar import OrderSidecarRegistry
+from trade.execute.order_state_machine import OrderRecord, OrderState
+from trade.execute.paper_broker import OrderType, PaperFill, Side
+from trade.execute.position_ownership import OwnershipReport, classify_holdings
 from trade.levels.level_map import build_structures_below
 
 # replay_feed is NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
@@ -84,6 +124,30 @@ from trade.observe.feed.replay_feed import NullIndicatorFeed
 from trade.observe.market_context.kospi_regime import select_board_regime_state
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
 from trade.observe.providers.dart_client import DartDisclosureProvider
+from trade.risk.capital_accounting import GrossExposure, compute_gross_exposure
+from trade.risk.kill_switch import KillSwitch, read_active
+from trade.risk.models import PortfolioState, RiskContext, RiskResult
+from trade.risk.portfolio_gates import (
+    cumulative_drawdown_breached,
+    daily_loss_breached,
+    gross_exposure_breached,
+    stale_danger_zone,
+    unrealized_mark_krw,
+)
+from trade.risk.risk_engine import RiskEngine, RiskParams
+from trade.risk.risk_score_tracker import RiskScoreTracker
+from trade.risk.risk_sizer import (
+    RiskSizer,
+    SizingParams,
+    SizingResult,
+    classify_market_cap_tier,
+)
+from trade.risk.trading_arm import (
+    MAX_ARM_MINUTES,
+    TRADING_ARM_FILE,
+    arm_for_minutes,
+    read_trading_arm,
+)
 from trade.shared.contracts.candidate_schema import CandidateItem
 from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION as ENTRY_DECISION_SCHEMA_VERSION,
@@ -108,46 +172,6 @@ from trade.shared.utils.time_utils import (
     utc_now_iso,
 )
 
-from engine.activation.activation.conditions import ActivationParams
-from engine.activation.activation.models import ActivationContext
-from engine.activation.watch.entry_confirm import (
-    EntryConfirmParams,
-    candidate_is_breakout,
-    evaluate_entry_confirm,
-)
-from engine.activation.watch.invalidation import evaluate_candidate_invalidation
-from engine.activation.watch.models import Archetype
-from engine.activation.watch.watcher import WatcherParams
-from engine.entry.assembly.position_factory import build_position
-from engine.entry.assembly.signals_assembler import assemble_signals
-from engine.entry.conviction import (
-    ContextMultParams,
-    ConvictionParams,
-    context_multipliers,
-    grade_entry,
-    load_context_mult_params,
-    load_conviction_params,
-)
-from engine.entry.entry_decider import EntryDecider, TriggerIntent
-from engine.entry.execution.broker_order_client import BrokerOrderClient
-from engine.entry.execution.entry_gate import (
-    GateAction,
-    GateDecision,
-    evaluate_gate,
-    union_blocked_symbols,
-)
-from engine.entry.execution.kis_order_client import KisOrderClient, OrderGateError
-from engine.entry.execution.kis_paper_broker_view import ExitContext, build_paper_broker_views
-from engine.entry.execution.order_reconciler import ReconcileFinding
-from engine.entry.execution.order_sidecar import OrderSidecarRegistry
-from engine.entry.execution.order_state_machine import OrderRecord, OrderState
-from engine.entry.execution.paper_broker import OrderType, PaperFill, Side
-from engine.entry.execution.position_ownership import OwnershipReport, classify_holdings
-from engine.entry.limit_reaper import (
-    ReapParams,
-    decide_volume_gone,
-)
-from engine.entry.tranche_plan import TranchePlan
 from engine.orchestration.orchestrator import LoopParams
 from engine.orchestration.runtime.heartbeat import make_heartbeat_writer, safe_fire
 from engine.orchestration.runtime.live_boot import (
@@ -224,30 +248,6 @@ from engine.position.position_store import (
     build_rehydrate_plan,
 )
 from engine.position.stop_manager import pyramid_new_stop
-from engine.risk.capital_accounting import GrossExposure, compute_gross_exposure
-from engine.risk.kill_switch import KillSwitch, read_active
-from engine.risk.models import PortfolioState, RiskContext, RiskResult
-from engine.risk.portfolio_gates import (
-    cumulative_drawdown_breached,
-    daily_loss_breached,
-    gross_exposure_breached,
-    stale_danger_zone,
-    unrealized_mark_krw,
-)
-from engine.risk.risk_engine import RiskEngine, RiskParams
-from engine.risk.risk_score_tracker import RiskScoreTracker
-from engine.risk.risk_sizer import (
-    RiskSizer,
-    SizingParams,
-    SizingResult,
-    classify_market_cap_tier,
-)
-from engine.risk.trading_arm import (
-    MAX_ARM_MINUTES,
-    TRADING_ARM_FILE,
-    arm_for_minutes,
-    read_trading_arm,
-)
 from engine.strategy.strategy_spec import (
     eligible_setup_playbooks,
     eod_flatten_enabled,

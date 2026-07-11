@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from engine.risk.kill_switch import KillSwitch, read_active
+from trade.risk.kill_switch import KillSwitch, read_active
 
 
 def _path(tmp_path):

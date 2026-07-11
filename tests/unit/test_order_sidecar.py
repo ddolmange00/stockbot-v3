@@ -7,19 +7,18 @@ the fail-loud invariants.
 from __future__ import annotations
 
 import pytest
+from trade.execute.kis_paper_broker_view import ExitContext
+from trade.execute.order_sidecar import (
+    OrderSidecar,
+    OrderSidecarError,
+    OrderSidecarRegistry,
+)
+from trade.execute.paper_broker import Side
 from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
 )
-
-from engine.entry.execution.kis_paper_broker_view import ExitContext
-from engine.entry.execution.order_sidecar import (
-    OrderSidecar,
-    OrderSidecarError,
-    OrderSidecarRegistry,
-)
-from engine.entry.execution.paper_broker import Side
 
 RID = "paper-20260530T0600Z-ab12"
 
@@ -298,9 +297,9 @@ def test_all_sidecars_snapshot_and_to_dict():
 # -- integration: registry ExitContext drives build_paper_broker_views (S1) --
 
 def test_registry_exit_context_drives_exit_view():
-    from engine.entry.execution.broker_order_view import BrokerOrderStatus
-    from engine.entry.execution.kis_paper_broker_view import build_paper_broker_views
-    from engine.entry.execution.order_state_machine import OrderStateMachine, OrderType
+    from trade.execute.broker_order_view import BrokerOrderStatus
+    from trade.execute.kis_paper_broker_view import build_paper_broker_views
+    from trade.execute.order_state_machine import OrderStateMachine, OrderType
 
     osm = OrderStateMachine()
     osm.register(order_id="S1", run_id=RID, symbol="000660", side=Side.SELL,

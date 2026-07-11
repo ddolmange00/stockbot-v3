@@ -34,8 +34,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from engine.entry.execution.broker_order_view import BrokerOrderStatus, BrokerOrderView
-from engine.entry.execution.order_state_machine import (
+from trade.execute.broker_order_view import BrokerOrderStatus, BrokerOrderView
+from trade.execute.order_state_machine import (
     TERMINAL_STATES,
     OrderRecord,
     OrderState,

@@ -13,13 +13,14 @@ each tick by the watcher's latest WatchResult. State transitions:
 The queue is deterministic and holds no clock of its own; the caller stamps the
 observation time (`ts_iso`).
 """
+# NOTE(S4-4): 사문화 예정 — 파일경계 폐기 후 in-process 시나리오 큐로 대체·폐기(삭제는 S4-4 슬라이스).
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
 
-from engine.activation.watch.models import Archetype, WatchResult
-from engine.entry.entry_decider import TriggerIntent
+from trade.entry.entry_decider import TriggerIntent
+from trade.entry.watch.models import Archetype, WatchResult
 
 _QUEUEABLE = (TriggerIntent.QUEUE, TriggerIntent.PULLBACK_LIMIT)
 

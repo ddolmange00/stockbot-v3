@@ -4,8 +4,7 @@ from __future__ import annotations
 import math
 
 import pytest
-
-from engine.entry.loose_entry import (
+from trade.entry.loose_entry import (
     LooseEntryParams,
     decide_loose_entry,
     load_loose_entry_params,

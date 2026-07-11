@@ -22,8 +22,8 @@ fills and confirms the cancel from that.
 """
 from __future__ import annotations
 
-from engine.entry.execution.broker_order_view import BrokerOrderStatus, BrokerOrderView
-from engine.entry.execution.paper_broker import Side
+from trade.execute.broker_order_view import BrokerOrderStatus, BrokerOrderView
+from trade.execute.paper_broker import Side
 
 
 def derive_broker_status(

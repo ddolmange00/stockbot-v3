@@ -10,6 +10,10 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from trade.risk.models import HardBlockCode, PortfolioState, RiskContext
+from trade.risk.portfolio_gates import rr_too_low
+from trade.risk.risk_engine import RiskEngine, RiskParams
+from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -19,10 +23,6 @@ from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.utils.time_utils import market_trading_date
 
 from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-from engine.risk.models import HardBlockCode, PortfolioState, RiskContext
-from engine.risk.portfolio_gates import rr_too_low
-from engine.risk.risk_engine import RiskEngine, RiskParams
-from engine.risk.risk_sizer import SizingParams
 
 from ._shadow_keys import _has_pos
 

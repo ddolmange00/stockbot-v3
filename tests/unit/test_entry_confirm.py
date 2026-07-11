@@ -9,6 +9,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from trade.entry.watch.entry_confirm import (
+    BREAKOUT_FAMILY_TYPES,
+    EntryConfirmOutcome,
+    EntryConfirmParams,
+    ViResumeTracker,
+    evaluate_entry_confirm,
+)
 from trade.observe.feed.kis_feed import _vi_active
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
@@ -16,14 +23,6 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
-
-from engine.activation.watch.entry_confirm import (
-    BREAKOUT_FAMILY_TYPES,
-    EntryConfirmOutcome,
-    EntryConfirmParams,
-    ViResumeTracker,
-    evaluate_entry_confirm,
-)
 
 _NOW = datetime(2026, 7, 7, 4, 0, 0, tzinfo=UTC)
 _P = EntryConfirmParams()  # prior: rvol_min 2.0, turnover_min 50억, vi_resume_hold 60s
@@ -251,9 +250,8 @@ def test_family_partition_covers_all_candidate_types():
     """파티션 가드(permissive drift 차단): ①오타/스키마 밖 타입 없음(subset) ②breakout + non-breakout
     == CANDIDATE_TYPES 완전 분할 — 스키마에 신규 타입이 추가되면 여기(및 모듈 import 가드)가 깨져
     'X-1 적용/미적용' 명시 결정을 강제한다."""
+    from trade.entry.watch.entry_confirm import NON_BREAKOUT_FAMILY_TYPES
     from trade.shared.contracts.candidate_schema import CANDIDATE_TYPES
-
-    from engine.activation.watch.entry_confirm import NON_BREAKOUT_FAMILY_TYPES
 
     assert BREAKOUT_FAMILY_TYPES <= CANDIDATE_TYPES          # 오타 차단
     assert NON_BREAKOUT_FAMILY_TYPES <= CANDIDATE_TYPES

@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import pytest
-
-from engine.risk.risk_sizer import (
+from trade.risk.risk_sizer import (
     RiskSizer,
     SizingParams,
     TierBoundaries,

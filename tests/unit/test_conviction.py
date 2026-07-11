@@ -6,13 +6,12 @@
 from __future__ import annotations
 
 import pytest
+from trade.entry.conviction import ConvictionParams, grade_entry
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-
-from engine.entry.conviction import ConvictionParams, grade_entry
 
 from ._shadow_keys import _pos
 
@@ -89,7 +88,7 @@ def test_extension_axis():
 def test_context_multipliers_regime_and_vol():
     # P3: 레짐은 grade 축이 아니라 컨텍스트 연속 배수 한 곳(이중계상 금지). BREAKOUT: bear 0.6 /
     # sideways 0.8 / bull 1.0. PULLBACK/RECLAIM = 1.0(레짐 배수 중립 — 감쇠 근거는 돌파/추세 계열만).
-    from engine.entry.conviction import ContextMultParams, context_multipliers
+    from trade.entry.conviction import ContextMultParams, context_multipliers
 
     b = _grade(rvol_band="rvol_confirmed")  # B급(1.0x)
     ctx = context_multipliers(
@@ -242,7 +241,8 @@ def test_grade_cohort_axis_composite_key():
 # ----------------------------------------------------------------- deep-review r1 보강 테스트
 def test_trend_tag_literals_match_producer():
     # 드리프트 가드: conviction 소비 리터럴 == trend_state 생산 f-string(STOCK_TREND_{state.upper()}).
-    from engine.entry.conviction import _TAG_TREND_DOWN, _TAG_TREND_UP
+    from trade.entry.conviction import _TAG_TREND_DOWN, _TAG_TREND_UP
+
     from engine.signals.specialists.trend_state import TrendState
 
     assert f"STOCK_TREND_{TrendState.UPTREND.value.upper()}" == _TAG_TREND_UP
@@ -266,7 +266,7 @@ def test_realized_vol_computation():
 
 
 def test_chain_clamp_floor_branch():
-    from engine.entry.conviction import context_multipliers
+    from trade.entry.conviction import context_multipliers
 
     c = _grade()  # C급 0.5x
     # 0.5 x vol 0.5 x bear-breakout 0.6 = 0.15 → floor 0.25 클램프
@@ -277,7 +277,7 @@ def test_chain_clamp_floor_branch():
 
 
 def test_sideways_regime_floor_enforced():
-    from engine.entry.conviction import ContextMultParams
+    from trade.entry.conviction import ContextMultParams
 
     with pytest.raises(ValueError):
         ContextMultParams(regime_mult_sideways_breakout=0.3)
@@ -285,7 +285,7 @@ def test_sideways_regime_floor_enforced():
 
 def test_env_loader_key_names():
     # env 키 오타 = 조용한 기본값 → 키 철자 자체를 핀(로더가 실제로 읽는 키).
-    from engine.entry.conviction import load_context_mult_params, load_conviction_params
+    from trade.entry.conviction import load_context_mult_params, load_conviction_params
 
     class _S:
         def __init__(self, d):
@@ -314,11 +314,11 @@ def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
     # sizer 경로(2.6-④)에서도 배수가 qty에만: mult 0.5 → risk 100k→50k → qty 반감·stop 동일.
     from datetime import UTC, datetime
 
+    from trade.risk.risk_sizer import SizingParams
     from trade.shared.contracts.feed_models import PriceSnapshot
     from trade.shared.utils.time_utils import market_trading_date
 
     from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-    from engine.risk.risk_sizer import SizingParams
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
     snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-27T01:00:00+00:00", price=72000.0)
@@ -349,12 +349,12 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
     import json
     from datetime import UTC, datetime
 
+    from trade.risk.risk_sizer import SizingParams
     from trade.shared.contracts.feed_models import PriceSnapshot
     from trade.shared.utils.time_utils import market_trading_date
 
     from engine.exit_attribution import trade_event_partition_paths
     from engine.orchestration.runtime.shadow_lifecycle import ShadowBook
-    from engine.risk.risk_sizer import SizingParams
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
     cand = CandidateItem(
