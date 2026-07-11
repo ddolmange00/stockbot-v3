@@ -534,7 +534,9 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
     import v3_discord.scan_runner as sr
 
     out = tmp_path / "c"
-    settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
+    settings = Settings(
+        {"SHARED_CANDIDATES_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
+    )
 
     class _FakeKrx:
         name = "fake_krx"
@@ -732,7 +734,9 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
     import v3_discord.scan_runner as sr
 
     out = tmp_path / "c"
-    settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
+    settings = Settings(
+        {"SHARED_CANDIDATES_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
+    )
 
     class _NoSessionKrx:
         name = "fake_krx"
@@ -780,7 +784,9 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
     import v3_discord.scan_runner as sr
 
     out = tmp_path / "c"
-    settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
+    settings = Settings(
+        {"SHARED_CANDIDATES_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
+    )
 
     class _Krx:
         name = "fake_krx"
@@ -923,3 +929,38 @@ def test_soft_providers_share_injected_quote_client(tmp_path: Path):
     assert fund is not None and credit is not None and status is not None
     # 키 없는 standalone 경로는 여전히 soft-None(기존 동작 보존)
     assert sr.build_status_provider(empty) is None
+
+
+# --------------------------------------------------------------------------
+# S2-c: 워치리스트 스토어/정책 러너 배선 (production 활성)
+# --------------------------------------------------------------------------
+
+
+def test_run_scan_once_threads_watchlist_store_seed_and_curation(tmp_path: Path):
+    """run_scan_once 가 watchlist_store/policy 를 run_scan 에 전달 → seed 합류 + 큐레이션 갱신."""
+    import inspect
+
+    from trade.shared.paths import watchlist_path
+    from trade.strategy.watchlist import (
+        WATCHLIST_SEED_TAG,
+        WatchlistCurationStore,
+        add_registration,
+    )
+
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    store.save(add_registration({}, "SEED", "manual", "t", on_date=TDATE))
+    provider = _FakeProvider({
+        "005930": _bar("005930"),
+        "SEED": _bar("SEED", market_cap_krw=1_000_000_000),  # 필터 탈락 → seed
+    })
+    rep = run_scan_once(
+        provider, market="KR", scan_mode="CLOSE", trading_date=TDATE, now_iso=NOW_ISO,
+        output_dir=tmp_path / "cand", reject_dir=tmp_path / "rej",
+        watchlist_store=store,
+    )
+    by_sym = {c["symbol"]: c for c in read_json(rep.path)["candidates"]}
+    assert WATCHLIST_SEED_TAG in by_sym["SEED"]["engine_votes"]   # seed 배선 관통
+    assert store.path.exists()                                    # 큐레이션 훅 실행
+    # 구조 방어(Q6): 측정 스캔 진입점은 watchlist_store 파라미터 자체가 없어 seed/curate 불가.
+    from v3_discord.scan_runner import run_measurement_scan_once
+    assert "watchlist_store" not in inspect.signature(run_measurement_scan_once).parameters

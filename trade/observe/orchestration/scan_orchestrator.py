@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -78,11 +78,27 @@ from trade.observe.market_context.market_context_builder import build_market_con
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_universe import UniverseParams
 from trade.shared.contracts.candidate_schema import parse_candidate_file
-from trade.shared.contracts.scanner_models import BarData, RankedCandidate, ScoredCandidate
+from trade.shared.contracts.scanner_models import (
+    BarData,
+    RankedCandidate,
+    ScoredCandidate,
+    ScoutResult,
+    SpecialistVote,
+)
 from trade.shared.utils.atomic_json import read_json_or_none
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, new_run_id
 from trade.shared.utils.time_utils import utc_now_iso
+from trade.strategy.watchlist import (
+    WATCHLIST_SEED_TAG,
+    WatchlistCurationStore,
+    WatchlistPolicy,
+    add_registration,
+    evaluate_auto_registration,
+    evaluate_removal,
+    prune,
+    remove_registration,
+)
 
 log = get_logger(__name__)
 
@@ -194,6 +210,8 @@ def run_scan(
     market_breadth_provider: MarketBreadthProvider | None = None,
     board_context_provider: BoardContextProvider | None = None,
     thesis_store: WatchlistStore | None = None,
+    watchlist_store: WatchlistCurationStore | None = None,
+    watchlist_policy: WatchlistPolicy | None = None,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
@@ -292,6 +310,34 @@ def run_scan(
     else:
         scouts = scouts_all
 
+    # S2-c (D2): watchlist universe SEED. active 워치리스트 심볼 중 universe 필터에 탈락한 종목
+    # (예: 소형 성장주)을 raw 스냅샷에서 다시 끌어와 펀넬에 강제 합류시킨다(통점 b). 게이트 =
+    # store-injection(opt-in). 측정 스캔(WATCH_UNIVERSE small-cap·Q6)은 STRUCTURAL 스킵 —
+    # run_measurement_scan_once 가 watchlist_store 를 아예 스레드하지 않아 store 가 None 이다(그래서
+    # 소형주가 워치리스트로 seed 되지 않는다). 완전 fail-soft: seed 로드/처리 실패가 후보 산출을 절대
+    # 막지 않는다(_BrokenStore 등). ⚠️측정 무결(핵심): seed 는 universe(불변)에 섞이지 않는다 —
+    # ``universe``/``quality``/``clean``/``scouts``/``scout_symbols``/``ranked``/reject 모집단은 전부
+    # universe-only 그대로다. seed 는 별도 scored_seed 로 처리돼 랭킹 뒤에 이어붙고 파일에만 실린다.
+    seed_scouts: list[ScoutResult] = []
+    seed_symbol_set: frozenset[str] = frozenset()
+    if watchlist_store is not None:
+        try:
+            seed_scouts, seed_symbol_set = _prepare_seed_scouts(
+                watchlist_store,
+                raw=raw,
+                universe=universe,
+                trading_date=trading_date,
+                provider_name=provider.name,
+                expected_bar_date=expected_bar_date,
+                status_provider=status_provider,
+            )
+        except Exception as exc:  # seed 는 파생 감시 층 — 절대 후보 산출 abort 금지(fail-soft)
+            log.warning(
+                "watchlist_seed_failed",
+                extra={"error_type": type(exc).__name__, "error": str(exc)},
+            )
+            seed_scouts, seed_symbol_set = [], frozenset()
+
     # intraday rate-limit cap: only the top scouts get the expensive minute-bar fetch. The key
     # MUST match candidate_ranker.rank exactly — (-round(scout_score, 2), symbol) — so this prefix
     # is a true superset of the ranked top_n (intraday tags don't affect ranking). Using raw
@@ -312,8 +358,12 @@ def run_scan(
         ordered = sorted(scouts, key=lambda s: (-round(s.scout_score, 2), s.symbol))
         intraday_symbols = {s.symbol for s in ordered[:intraday_top_n]}
 
+    # scored = universe-origin(측정/랭킹 basis, byte-identical) · scored_seed = seed-origin(파일 전용).
+    # seed 는 universe 뒤에 이어 처리(iteration 순서상 universe 먼저 → universe scored 불변). seed 는
+    # 없으면(측정/미주입) 빈 리스트라 루프가 종전과 동일(byte-identical).
     scored: list[ScoredCandidate] = []
-    for sc in scouts:
+    scored_seed: list[ScoredCandidate] = []
+    for sc in [*scouts, *seed_scouts]:
         classified = classify(sc, classifier_params)
         # 완료 일봉 history 부착(scout 통과분만 = rate-limit 보호). 공급자 미주입 →
         # attempted=False → daily-structure 엔진 routed 안 됨(behavior 불변). 공급자 주입 시
@@ -377,9 +427,16 @@ def run_scan(
                 "swing_measurement_failed",
                 extra={"symbol": sc.symbol, "error_type": type(exc).__name__, "error": str(exc)},
             )
-        scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
+        # S2-c: seed-origin 후보엔 WATCHLIST_SEED provenance 태그 부착(engine_votes 채널·측정 층화용).
+        # family_scores/raw_factors 비움 → 랭킹·factor snapshot 무영향. seed 는 별도 리스트로 분리해
+        # universe 측정/랭킹(scored·ranked)에 유입되지 않게 한다.
+        if sc.symbol in seed_symbol_set:
+            votes.append(_watchlist_seed_vote())
+            scored_seed.append(ScoredCandidate(classified=classified, specialist_votes=votes))
+        else:
+            scored.append(ScoredCandidate(classified=classified, specialist_votes=votes))
 
-    ranked = rank(scored)  # 전체 랭킹; writer가 top_n으로 절단
+    ranked = rank(scored)  # universe-only 전체 랭킹(측정 basis·byte-identical); writer가 top_n으로 절단
     # §5b-C2 (F 등록부 항목 '5'): reject_tracker의 accepted 집합·RANK_QUOTA 분류는 이제 위치(ranked[top_n:])가
     # 아니라 **writer가 실제 파일에 기록한 written set**(write 후 확정) 기준으로 계산한다 —
     # whitelist-quarantine drop∧backfill이 있어도 accepted_hit_rate 분모/quota 분류가 왜곡되지 않게
@@ -506,8 +563,20 @@ def run_scan(
                 extra={"error_type": type(exc).__name__, "error": str(exc)},
             )
 
+    # S2-c: seed 후보를 universe 랭킹 뒤에 이어붙여 candidate 파일에만 포함(랭킹/측정은 universe-only
+    # ``ranked`` 불변). seed rank 는 universe 다음 번호로 재부여(중복 rank 방지). universe 가 항상 앞
+    # 위치라 writer 가 top_n 을 채울 때 universe 선택은 seed 유무와 무관하게 동일(측정 written set byte-
+    # identical). seed 없으면 ranked_for_write == ranked(byte-identical).
+    if scored_seed:
+        ranked_seed = rank(scored_seed)
+        for i, rc in enumerate(ranked_seed):
+            rc.rank = len(ranked) + i + 1
+        ranked_for_write = [*ranked, *ranked_seed]
+    else:
+        ranked_for_write = ranked
+
     write_result = write_candidate_file(
-        ranked,
+        ranked_for_write,
         trading_date,
         market,
         scan_mode,
@@ -528,7 +597,13 @@ def run_scan(
     # 모든 gate 통과했으나 written set에 없는 ranked 후보(위치 무관). write는 ranked를 변형하지 않으므로
     # 이 이동은 reject 산출을 실제 결과와 정합화할 뿐 다른 부작용이 없다.
     if now_iso is not None:
-        written_symbols = frozenset(write_result.written_symbols)
+        # S2-c 측정 무결: reject baseline·RANK_QUOTA 는 universe-only written set 기준(seed-origin 제외).
+        # universe 가 ranked_for_write 앞에 있어 writer 의 universe 선택은 seed 유무와 무관하게 동일 →
+        # ``written_symbols & universe`` = seed 없을 때와 byte-identical(코호트 오염 0). seed 없으면
+        # 전량 universe 라 종전과 동일.
+        written_symbols = frozenset(
+            s for s in write_result.written_symbols if s in universe
+        )
         baseline = UniverseBaseline(
             universe_size=len(raw),
             accepted_count=len(written_symbols),
@@ -559,6 +634,19 @@ def run_scan(
     # never touches ranking/emission and never aborts candidate production.
     if thesis_store is not None:
         _update_thesis_tracking(thesis_store, path, run_id=run_id)
+
+    # S2 (D2): update the durable watchlist CURATION SSOT from the just-written candidate file.
+    # Gate = store-injection (opt-in). The MEASUREMENT scan (WATCH_UNIVERSE small-caps, Q6) is
+    # skipped STRUCTURALLY: run_measurement_scan_once never threads a watchlist_store, so store is
+    # None there. (⚠️S2-c: the earlier ``and universe_params is None`` guard would leave curation
+    # DORMANT in production — execute_live_scan passes non-None universe_params via P3-4 env tuning
+    # [_load_universe_params]; the store-injection gate is the correct production discriminator and
+    # decouples curation from threshold tuning.) Fail-soft + trade-inert: writes a scanner-private
+    # curation store only.
+    if watchlist_store is not None:
+        _update_watchlist_curation(
+            watchlist_store, path, policy=watchlist_policy, run_id=run_id
+        )
 
     report = ScanReport(
         path=path,
@@ -625,6 +713,143 @@ def _update_thesis_tracking(store: WatchlistStore, candidate_path: Path, *, run_
             "thesis_tracking_failed",
             extra={"run_id": run_id, "error_type": type(exc).__name__, "error": str(exc)},
         )
+
+
+def _update_watchlist_curation(
+    store: WatchlistCurationStore,
+    candidate_path: Path,
+    *,
+    policy: WatchlistPolicy | None,
+    run_id: str,
+) -> None:
+    """워치리스트 큐레이션 SSOT(D2)를 방금 쓴 candidate 파일에서 갱신, fail-soft (S2).
+
+    candidate 파일이 SSOT이고 이미 영속됐으므로 큐레이션은 PURE 파생: 파일을 재독 → 등록 자격
+    후보를 add(active면 last_seen touch) → active 레코드 중 block-risk/stale을 remove → retention
+    경과분 prune → save. 실패는 삼킨다(logged — ``_update_thesis_tracking`` 과 동형) → 손상/락된
+    스토어가 후보 산출을 절대 못 막는다(fail-soft).
+
+    trade-inert (원칙 G): 랭킹/emission 무접촉. 워치리스트는 감시 대상 확대만 담당하며, 이 훅은
+    스캐너-사설 큐레이션 스토어만 쓴다(트레이더는 이 파일을 읽지 않음).
+    """
+    try:
+        raw = read_json_or_none(candidate_path)
+        if raw is None:
+            return
+        candidate_file = parse_candidate_file(raw)
+        pol = policy or WatchlistPolicy()
+        trading_date = candidate_file.trading_date
+        base_date = date.fromisoformat(trading_date)
+        records = store.load()
+        # 오늘 후보의 심볼→후보 뷰(block-risk 판정 + 자동 등록 자격 평가).
+        today = {c.symbol: c for c in candidate_file.candidates}
+
+        # 1) 자동 등록: 자격 후보를 add(active면 last_seen 갱신 = 자격 재확인 touch).
+        for cand in candidate_file.candidates:
+            reason = evaluate_auto_registration(cand, pol)
+            if reason is not None:
+                records = add_registration(
+                    records, cand.symbol, "auto", reason, on_date=trading_date
+                )
+
+        # 2) 제거: block-risk(source 무관 즉시) / stale(자동만). stale_days = 오늘 - last_seen.
+        for sym, rec in list(records.items()):
+            if not rec.active:
+                continue
+            cand = today.get(sym)
+            fired_tags = (
+                sorted(frozenset(cand.engine_votes) & pol.block_risk_tags) if cand else []
+            )
+            stale_days = (base_date - date.fromisoformat(rec.last_seen)).days
+            reason = evaluate_removal(
+                rec,
+                block_risk_fired=bool(fired_tags),
+                calendar_stale_days=stale_days,
+                block_risk_reason=",".join(fired_tags),
+                policy=pol,
+            )
+            if reason is not None:
+                records = remove_registration(records, sym, reason, on_date=trading_date)
+
+        # 3) retention 경과한 removed 레코드 prune.
+        records = prune(records, pol.retention_days, on_date=trading_date)
+        store.save(records)
+    except Exception as exc:  # curation is a derived layer — never abort candidate production
+        log.warning(
+            "watchlist_curation_failed",
+            extra={"run_id": run_id, "error_type": type(exc).__name__, "error": str(exc)},
+        )
+
+
+def _watchlist_seed_vote() -> SpecialistVote:
+    """seed-origin 후보에 WATCHLIST_SEED provenance 태그를 싣는 specialist vote(S2-c).
+
+    family_scores/raw_factors/key_levels 전부 비움 → 랭킹·factor snapshot 무영향(측정 층화/제외용
+    engine_votes 태그일 뿐). candidate_ranker 가 votes 합집합을 engine_votes 로 흘려 candidate 아이템에
+    각인한다(candidate_schema 신필드 없이 기존 채널 재사용).
+    """
+    return SpecialistVote(
+        engine_name="watchlist_seed",
+        family_scores={},
+        votes=[WATCHLIST_SEED_TAG],
+        key_levels={},
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+        raw_factors={},
+    )
+
+
+def _prepare_seed_scouts(
+    store: WatchlistCurationStore,
+    *,
+    raw: dict[str, BarData],
+    universe: dict[str, BarData],
+    trading_date: str,
+    provider_name: str,
+    expected_bar_date: str | None,
+    status_provider: StockStatusProvider | None,
+) -> tuple[list[ScoutResult], frozenset[str]]:
+    """워치리스트 active 심볼 중 universe 탈락분을 seed scout 로 준비(S2-c·통점 b).
+
+    반환 ``(seed_scouts, seed_symbol_set)``. 파이프라인: active 심볼 → universe 이미 통과분 제외 →
+    raw 스냅샷 조인(부재 = honest-skip 로그) → quality gate(corrupt/stale 손상 데이터로 시나리오
+    산출 금지) → scout 스코어링(**임계 없음** min_rvol=0/min_score=0 — 오늘 hotness 무관 감시가 목적
+    이므로 점수만 산출하고 게이트하지 않음) → 거래불가 HARD 제외(거래정지/관리·universe 동형).
+
+    같은 store 인스턴스에서 로드(러너가 주입·파일 이중 읽기 최소화). universe(측정 모집단)는 전혀
+    건드리지 않는다 — seed 는 별도 리스트로만 흐른다. 호출부가 fail-soft 로 감싼다.
+    """
+    records = store.load()
+    active = store.active_symbols(records)
+    seed_extra: dict[str, BarData] = {}
+    for sym in active:
+        if sym in universe:
+            continue  # 이미 정상 펀넬 통과(중복 처리 방지)
+        bar = raw.get(sym)
+        if bar is None:
+            # honest-skip: raw 스냅샷에 없음(상장폐지·데이터 결손·정지) → BarData 합성 불가·워치 잔존.
+            log.info("watchlist_seed_skipped_absent", extra={"symbol": sym})
+            continue
+        seed_extra[sym] = bar
+    if not seed_extra:
+        return [], frozenset()
+    seed_quality = check_quality(
+        seed_extra, trading_date, provider=provider_name, expected_bar_date=expected_bar_date,
+    )
+    seed_dirty = set(seed_quality.dirty_symbols)
+    seed_clean = {s: b for s, b in seed_extra.items() if s not in seed_dirty}
+    # scout 점수만 산출(임계 0 = 게이트 없음): seed 는 오늘 RVOL/레벨 근접과 무관하게 감시한다.
+    seed_scouts = run_scout(seed_clean, min_rvol=0.0, min_scout_score=0.0)
+    if status_provider is not None:
+        kept: list[ScoutResult] = []
+        for sc in seed_scouts:
+            status = status_provider.get_status(sc.symbol)
+            if status is not None and not status.tradeable:
+                continue  # 거래정지/관리/정리매매 seed 는 감시 시나리오 무의미(universe HARD 필터 동형)
+            kept.append(sc)
+        seed_scouts = kept
+    return seed_scouts, frozenset(sc.symbol for sc in seed_scouts)
 
 
 def _collect_reject_records(

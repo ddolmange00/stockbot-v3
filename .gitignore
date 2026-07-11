@@ -28,6 +28,8 @@ htmlcov/
 .ruff_cache/
 
 # Runtime data — never commit live/stale data
+# data/ = crash-only 4-layer runtime root (trade.shared.paths.DATA_ROOT: state/ledger/learning/observe)
+data/
 shared/candidates/*.json
 shared/state/*.json
 shared/logs/*.jsonl

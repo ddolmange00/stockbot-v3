@@ -26,6 +26,7 @@ from trade.shared.utils.atomic_json import write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.provenance import current_git_sha, hostname, new_run_id
 from trade.shared.utils.time_utils import candidate_expires_at, utc_now_iso
+from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 
 from engine.ranking.thesis_classifier import classify_thesis
 from engine.ranking.thesis_store import ThesisRecord, WatchlistStore
@@ -111,13 +112,23 @@ def write_candidate_file(
                 extra={"error_type": type(exc).__name__, "error": str(exc)},
             )
 
+    # top_n 은 universe-origin 후보만 센다. WATCHLIST_SEED 태그 후보(큐레이션 워치리스트 seed)는
+    # top_n 밖 가산 슬롯으로 항상 실린다 — 그러지 않으면 orchestrator가 seed를 ranked 후미에 이어붙일 때
+    # (ranked_for_write=[*universe, *seed]) top_n 포화 시 seed가 무음 절단돼 candidate 파일에서 소실되고,
+    # 큐레이션 훅의 last_seen 미터치 → stale 오제거 연쇄를 일으킨다(S2-1). seed는 universe 랭킹 뒤에
+    # 있으므로 universe 선택은 seed 유무와 무관하게 동일(byte-identical, seed 없으면 종전과 완전 동일).
     items: list[CandidateItem] = []
+    universe_written = 0
     for r in ranked:
-        if len(items) >= top_n:
-            break
+        is_seed = WATCHLIST_SEED_TAG in r.engine_votes
+        if not is_seed and universe_written >= top_n:
+            continue  # universe 초과분만 절단(뒤따르는 seed는 계속 스캔해 가산 포함)
         item = _to_candidate_item(r, prior_thesis)
-        if item is not None:
-            items.append(item)
+        if item is None:
+            continue
+        items.append(item)
+        if not is_seed:
+            universe_written += 1
 
     if run_id is None:
         run_id = new_run_id()

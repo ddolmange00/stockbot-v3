@@ -68,6 +68,7 @@ from trade.observe.scan_profile import (
     policy_for,
 )
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
+from trade.shared.paths import DATA_STATE_DIR, watchlist_path
 from trade.shared.utils.atomic_json import append_jsonl
 from trade.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
 from trade.shared.utils.log_partition import dated_log_filename
@@ -79,6 +80,7 @@ from trade.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from trade.strategy.watchlist import WatchlistCurationStore, WatchlistPolicy
 
 from engine.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
 from engine.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
@@ -242,6 +244,8 @@ def run_scan_once(
     market_breadth_provider: MarketBreadthProvider | None = None,
     board_context_provider: BoardContextProvider | None = None,
     thesis_store: WatchlistStore | None = None,
+    watchlist_store: WatchlistCurationStore | None = None,
+    watchlist_policy: WatchlistPolicy | None = None,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
@@ -319,6 +323,8 @@ def run_scan_once(
         market_breadth_provider=market_breadth_provider,
         board_context_provider=board_context_provider,
         thesis_store=thesis_store,
+        watchlist_store=watchlist_store,
+        watchlist_policy=watchlist_policy,
         universe_params=universe_params,
         scout_rvol_min=scout_rvol_min,
         scout_score_min=scout_score_min,
@@ -642,6 +648,32 @@ def _load_universe_params(settings: Settings) -> UniverseParams:
     )
 
 
+def _build_watchlist(
+    settings: Settings,
+) -> tuple[WatchlistCurationStore, WatchlistPolicy]:
+    """S2-c: 워치리스트 큐레이션 스토어 + 정책을 env 로 조립(생산 스캔 전용).
+
+    스토어 파일 = data/state/watchlist.json(env DATA_STATE_DIR 오버라이드). 정책 3키:
+    WATCHLIST_SCORE_CUT(기본 None=context_score 컷 비활성·컷값 근거 없음)·WATCHLIST_STALE_DAYS
+    (기본 5)·WATCHLIST_RETENTION_DAYS(기본 30). env 미설정 = 기본값 동작(env 파일 수정 불필요).
+    같은 store 인스턴스가 seed 로드(run_scan)와 큐레이션 갱신(_update_watchlist_curation) 양쪽에 쓰인다.
+    """
+    store = WatchlistCurationStore(
+        watchlist_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
+    )
+    score_cut = (
+        settings.get_float("WATCHLIST_SCORE_CUT", 0.0)
+        if settings.get("WATCHLIST_SCORE_CUT") is not None
+        else None
+    )
+    policy = WatchlistPolicy(
+        score_cut=score_cut,
+        stale_days=settings.get_int("WATCHLIST_STALE_DAYS", 5),
+        retention_days=settings.get_int("WATCHLIST_RETENTION_DAYS", 30),
+    )
+    return store, policy
+
+
 def execute_live_scan(
     settings: Settings,
     *,
@@ -900,6 +932,11 @@ def execute_live_scan(
         board_context=board_context_provider,
     ).as_run_scan_kwargs()
 
+    # S2-c: 워치리스트 큐레이션 스토어 + 정책(생산 스캔 전용). durable/on-demand 두 경로 모두에 주입해
+    # ①universe seed(active 워치리스트 강제 합류·통점 b) ②큐레이션 갱신(등록/제거)을 활성화한다.
+    # 측정 스캔(execute_measurement_scan)에는 미주입 — 코호트 오염 방지(Q6).
+    watchlist_store, watchlist_policy = _build_watchlist(settings)
+
     if capture_rejects:
         reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
         # flow/04 S4: trading-cohort factor snapshots (forward-IC substrate). Parallel to reject_dir,
@@ -935,6 +972,8 @@ def execute_live_scan(
             news_now=news_now,
             intraday_top_n=intraday_top_n,
             thesis_store=thesis_store,
+            watchlist_store=watchlist_store,
+            watchlist_policy=watchlist_policy,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,
@@ -957,6 +996,8 @@ def execute_live_scan(
             expected_bar_date=provider.latest_completed_date,
             news_now=news_now,
             intraday_top_n=intraday_top_n,
+            watchlist_store=watchlist_store,
+            watchlist_policy=watchlist_policy,
             universe_params=universe_params,
             scout_rvol_min=scout_rvol_min,
             scout_score_min=scout_score_min,

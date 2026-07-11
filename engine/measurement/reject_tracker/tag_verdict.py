@@ -39,6 +39,7 @@ from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now_iso
+from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 
 from engine.measurement.reject_tracker.forward import compute_eod
 from engine.measurement.reject_tracker.models import VerdictParams, resolve_turnover_krw
@@ -162,6 +163,11 @@ def load_candidate_tags(path: str, market: str = "KR") -> list[CandidateTagRecor
         if not isinstance(c, dict) or not c.get("symbol"):
             continue
         tags = tuple(str(t) for t in c.get("engine_votes", []) if t)
+        # S2-2: WATCHLIST_SEED-태그 후보는 forward 판독 모집단에서 기본 제외 — seed 는 큐레이션이
+        # 선택한 부분모집단(universe 랭킹 basis 밖)이라 Bernoulli 태그-edge 모집단을 오염시킨다.
+        # 층화가 필요하면 별도 opt-in 소비자가 다룬다(thesis_tracker 유입은 감시/조인용이라 별개·유지).
+        if WATCHLIST_SEED_TAG in tags:
+            continue
         out.append(
             CandidateTagRecord(
                 symbol=str(c["symbol"]), tags=tags, forward_date=fwd_date, git_sha=git_sha

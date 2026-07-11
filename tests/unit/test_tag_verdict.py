@@ -86,6 +86,20 @@ def test_load_candidate_tags_excludes_scan_date_ne_trading_date(tmp_path):
     assert load_candidate_tags(str(p)) == []
 
 
+def test_load_candidate_tags_excludes_watchlist_seed(tmp_path):
+    # S2-2: WATCHLIST_SEED 태그 후보(큐레이션-선택 부분모집단)는 forward 태그-edge 모집단에서 제외.
+    # universe-origin 후보는 그대로 유입 → seed 만 걸러지고 나머지는 온전.
+    from trade.strategy.watchlist import WATCHLIST_SEED_TAG
+
+    p = tmp_path / "c.json"
+    _write_candidates(p, candidates=[
+        {"symbol": "005930", "engine_votes": ["VCP_DETECTED"]},
+        {"symbol": "000660", "engine_votes": [WATCHLIST_SEED_TAG, "SECTOR_LEADING"]},
+    ])
+    recs = load_candidate_tags(str(p))
+    assert [r.symbol for r in recs] == ["005930"]   # seed(000660) 제외, universe 후보만
+
+
 # ── run_tag_verdicts (forward via injected snapshots) ─────────────────────────
 
 def _ohlcv_df(rows: dict[str, tuple[float, float, float]]):

@@ -1331,3 +1331,168 @@ def test_factor_snapshot_to_dict_omits_none_signals():
     assert d2["close_range_position"] == 0.8
     assert d2["range_expansion_atr"] == 1.6
     assert d2["raw_factors"] == {"vwap_dev_pct": -2.5, "buy_strength_pct": 72.0}  # S1 raw 보존
+
+
+# --------------------------------------------------------------------------
+# S2 (D2): 워치리스트 큐레이션 훅 배선 (production-only·opt-in·fail-soft·trade-inert)
+# --------------------------------------------------------------------------
+
+from trade.observe.providers.krx_universe import UniverseParams  # noqa: E402
+from trade.shared.paths import watchlist_path  # noqa: E402
+from trade.strategy.watchlist import (  # noqa: E402
+    WATCHLIST_SEED_TAG,
+    WatchlistCurationStore,
+    add_registration,
+)
+
+
+def _seed_store(tmp_path: Path, *symbols: str, source: str = "manual") -> WatchlistCurationStore:
+    """지정 심볼들을 active 로 등록한 워치리스트 스토어(seed 테스트 fixture)."""
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    records: dict = {}
+    for s in symbols:
+        records = add_registration(records, s, source, "test-seed", on_date=TDATE)
+    store.save(records)
+    return store
+
+
+def test_watchlist_hook_runs_on_production_scan(tmp_path: Path):
+    """watchlist_store 주입 → 큐레이션 파일 기록(훅 실행·store-injection 게이트)."""
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, tmp_path,
+             watchlist_store=store)
+    assert store.path.exists()          # 훅이 store.save 도달(0 등록이어도 파일 생성)
+
+
+def test_watchlist_gate_is_store_injection_not_universe_params(tmp_path: Path):
+    """S2-c 판별 교정: 게이트 = store-injection(universe_params 아님). 생산 러너는 P3-4 env 튜닝으로
+    universe_params 를 non-None 으로 넘기므로, universe_params-None 게이트였다면 생산에서 dormant 였다.
+    store 가 주입되면 universe_params 유무와 무관하게 훅이 실행된다(측정 스캔은 store 를 아예 주입하지
+    않아 STRUCTURAL 스킵 — run_measurement_scan_once 에 watchlist_store 파라미터 자체가 없음)."""
+    store = WatchlistCurationStore(watchlist_path(tmp_path))
+    run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, tmp_path,
+             watchlist_store=store,
+             universe_params=UniverseParams(min_market_cap=30_000_000_000.0,
+                                            min_turnover=1_000_000_000.0))
+    assert store.path.exists()          # store 주입 → universe_params 있어도 큐레이션 실행
+
+
+def test_watchlist_store_none_is_inert(tmp_path: Path):
+    """watchlist_store 미주입(기본 None) → 큐레이션 부작용 0, 후보는 정상 생산."""
+    rep = run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, tmp_path)
+    assert rep.candidate_count >= 1
+    assert not watchlist_path(tmp_path).exists()
+
+
+def test_watchlist_hook_fail_soft_does_not_abort_scan(tmp_path: Path):
+    """큐레이션 스토어가 터져도 후보 산출은 절대 중단되지 않는다(fail-soft)."""
+    class _BrokenStore:
+        path = tmp_path / "never.json"
+        def load(self):
+            raise OSError("boom")
+
+    rep = run_scan(FakeProvider({"005930": _bar("005930")}), "KR", "CLOSE", TDATE, tmp_path,
+                   watchlist_store=_BrokenStore())
+    assert rep.candidate_count >= 1     # 후보 파일 정상 생산
+    assert rep.path is not None and rep.path.exists()
+
+
+# --------------------------------------------------------------------------
+# S2-c: universe SEED (필터 탈락 워치리스트 심볼 강제 합류 · 측정 무결)
+# --------------------------------------------------------------------------
+
+
+def test_seed_symbol_joins_funnel_with_provenance_tag(tmp_path: Path):
+    """필터 탈락(소형주) 워치리스트 심볼이 seed 로 후보 파일에 합류 + WATCHLIST_SEED 태그(통점 b)."""
+    store = _seed_store(tmp_path, "SEED")
+    provider = FakeProvider({
+        "BIG": _bar("BIG"),
+        "SEED": _bar("SEED", market_cap_krw=1_000_000_000),  # 10억 < 1000억 → universe 탈락
+    })
+    rep = run_scan(provider, "KR", "CLOSE", TDATE, tmp_path, watchlist_store=store)
+    by_sym = {c["symbol"]: c for c in read_json(rep.path)["candidates"]}
+    assert "BIG" in by_sym                                       # universe 후보(불변)
+    assert "SEED" in by_sym                                      # seed 합류
+    assert WATCHLIST_SEED_TAG in by_sym["SEED"]["engine_votes"]  # provenance 태그 부착
+    assert WATCHLIST_SEED_TAG not in by_sym["BIG"]["engine_votes"]  # universe 엔 미부착
+
+
+def test_seed_bypasses_scout_threshold(tmp_path: Path):
+    """seed 는 오늘 hotness 무관 감시 — scout 임계 미달(저 RVOL)이어도 합류."""
+    store = _seed_store(tmp_path, "QUIET")
+    provider = FakeProvider({
+        "BIG": _bar("BIG"),
+        # 소형주(필터 탈락) + rvol 0.5(<1.5 → 정상 scout 라면 탈락)
+        "QUIET": _bar("QUIET", market_cap_krw=1_000_000_000, rvol=0.5),
+    })
+    rep = run_scan(provider, "KR", "CLOSE", TDATE, tmp_path, watchlist_store=store)
+    syms = {c["symbol"] for c in read_json(rep.path)["candidates"]}
+    assert "QUIET" in syms   # 저 RVOL seed 도 감시 위해 합류
+
+
+def test_seed_absent_from_raw_is_honest_skipped(tmp_path: Path):
+    """워치리스트 심볼이 raw 스냅샷에 없으면 honest-skip(크래시 없음·파일 미포함·워치 잔존)."""
+    store = _seed_store(tmp_path, "GHOST")           # raw 에 없음
+    rep = run_scan(FakeProvider({"BIG": _bar("BIG")}), "KR", "CLOSE", TDATE, tmp_path,
+                   watchlist_store=store)
+    syms = {c["symbol"] for c in read_json(rep.path)["candidates"]}
+    assert "GHOST" not in syms
+    assert "BIG" in syms
+
+
+def test_seed_symbol_already_in_universe_not_double_processed(tmp_path: Path):
+    """워치리스트 심볼이 universe 도 통과하면 seed 로 재처리 안 함(중복·태그 없음)."""
+    store = _seed_store(tmp_path, "BIG")             # universe 통과 종목이 워치리스트에도 있음
+    rep = run_scan(FakeProvider({"BIG": _bar("BIG")}), "KR", "CLOSE", TDATE, tmp_path,
+                   watchlist_store=store)
+    cands = read_json(rep.path)["candidates"]
+    big = [c for c in cands if c["symbol"] == "BIG"]
+    assert len(big) == 1                              # 중복 후보 아님
+    assert WATCHLIST_SEED_TAG not in big[0]["engine_votes"]  # universe 경로라 seed 태그 없음
+
+
+def test_seed_does_not_contaminate_measurement(tmp_path: Path):
+    """seed 합류해도 factor_snapshot·reject 모집단은 universe-only(코호트 오염 0)."""
+    store = _seed_store(tmp_path, "SEED")
+    provider = FakeProvider({
+        "BIG": _bar("BIG"),
+        "SEED": _bar("SEED", market_cap_krw=1_000_000_000),
+    })
+    snaps: list = []
+    rejects: list = []
+    run_scan(provider, "KR", "CLOSE", TDATE, tmp_path, watchlist_store=store,
+             now_iso=NOW_ISO, factor_snapshot_sink=snaps.append, reject_sink=rejects.append)
+    # factor snapshot = universe(BIG)만 — SEED 미유입
+    snap_syms = {s.symbol for s in snaps}
+    assert snap_syms == {"BIG"}
+    # SEED 는 여전히 UNIVERSE_FILTER reject(측정 모집단 정의 불변)
+    seed_rej = [r for r in rejects if r.symbol == "SEED"]
+    assert len(seed_rej) == 1
+    assert seed_rej[0].blocked_gate is Gate.UNIVERSE_FILTER
+    # baseline accepted = universe-only written(BIG) — SEED 는 accepted 에 미포함
+    assert seed_rej[0].universe_baseline.accepted_count == 1
+
+
+def test_seed_leaves_universe_measurement_byte_identical(tmp_path: Path):
+    """seed 여부가 universe 측정(factor_snapshot·reject)을 바꾸지 않는다(byte-identical)."""
+    bars = {"BIG": _bar("BIG"), "SEED": _bar("SEED", market_cap_krw=1_000_000_000)}
+
+    def run(store: WatchlistCurationStore, out: Path):
+        snaps: list = []
+        rej: list = []
+        run_scan(FakeProvider(bars), "KR", "CLOSE", TDATE, out, watchlist_store=store,
+                 now_iso=NOW_ISO, run_id="fixed",
+                 factor_snapshot_sink=snaps.append, reject_sink=rej.append)
+        return [s.to_dict() for s in snaps], [r.to_dict() for r in rej]
+
+    # (a) SEED 를 워치리스트에 등록 → seed 로 합류
+    a = tmp_path / "a"
+    a.mkdir()
+    seeded_snaps, seeded_rej = run(_seed_store(a, "SEED"), a)
+    # (b) SEED 미등록(빈 스토어) → SEED 는 그냥 필터 탈락
+    b = tmp_path / "b"
+    b.mkdir()
+    notseed_snaps, notseed_rej = run(WatchlistCurationStore(watchlist_path(b)), b)
+    # universe 측정 전량 동일(seed 는 측정에 스며들지 않음)
+    assert seeded_snaps == notseed_snaps
+    assert seeded_rej == notseed_rej

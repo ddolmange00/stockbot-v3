@@ -1,0 +1,402 @@
+"""워치리스트 큐레이션 SSOT (D2) — "매일 감시할 종목"의 1급 원장.
+
+research §2 판정 Q1~Q7 구현. 이 스토어는 **감시 대상의 큐레이션**만 소유한다 — 무엇을 매일
+universe 에 강제 합류시키고(seed), 운영표면(대시보드/discord)이 직독할 종목 목록의 SSOT.
+
+역할 분리 (Q4·이원화 원천 차단):
+  - 이 스토어 = 큐레이션 레코드만(symbol·등록/제거 lifecycle·자동/수동 출처).
+  - thesis_store/thesis_tracker(engine.ranking) = 자동 파생 **측정 저널**(thesis_text·state·days_tracked·
+    score_history) — 별개 계층. 워치리스트는 그 필드를 **미소유**하고, 필요 시 소비자가 read-time 조인한다.
+  - ``last_seen`` 은 큐레이션 lifecycle 메타데이터(마지막으로 등록 자격을 재확인한 거래일 = stale 제거
+    기준)이지 thesis 측정치가 아니다 — ``registered_at``/``removed_at`` 과 동류. Q4가 금지한 것은 thesis
+    측정 필드(days_tracked/score_history/thesis_text/state)이며 lifecycle 날짜는 이 스토어 소관.
+
+영속 (Q7): write_json(atomic) + read_json_or_none(**fail-loud** — 손상/버전불일치는 raise; 빈 목록으로
+위장하면 감시 유실). thesis_store 패턴 미러(frozen dataclass + to_dict/from_dict + version 상수).
+
+trade-inert (원칙 G): 랭킹·진입·사이징에 영향 0. 워치리스트는 "감시 대상 확대"만 하며, 스캔 훅은
+후보 산출을 절대 차단하지 않는다(fail-soft — scan_orchestrator).
+
+Pure: stdlib + atomic_json + (규칙 함수에서만) 태그 상수. 상위 레이어 미의존.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field, replace
+from datetime import date
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+from engine.ranking.screeners import SCREENER_TAGS
+from engine.ranking.thesis_tracker import (
+    DEFAULT_BLOCK_RISK_TAGS,
+    DEFAULT_MATURATION_TAGS,
+)
+from trade.shared.utils.atomic_json import read_json_or_none, write_json
+
+__all__ = [
+    "REGISTRATION_SOURCES",
+    "WATCHLIST_SEED_TAG",
+    "WatchlistCurationStore",
+    "WatchlistPolicy",
+    "WatchlistRecord",
+    "WatchlistStoreError",
+    "evaluate_auto_registration",
+    "evaluate_removal",
+]
+
+_WATCHLIST_SCHEMA_VERSION = 1     # 독립 버전(candidate.v1·thesis v1 과 무관)
+REGISTRATION_SOURCES = ("auto", "manual")
+
+# seed-origin provenance 태그(engine_votes 채널·측정 층화/제외용). 워치리스트 seed 로 universe 에
+# 강제 합류한 후보의 candidate 아이템에 부착돼, 측정 소비자가 seed-origin 을 식별해 제외/층화할 수
+# 있게 한다(candidate_schema 신필드 대신 기존 engine_votes 태그 채널 재사용 — 스키마 무변경).
+WATCHLIST_SEED_TAG = "WATCHLIST_SEED"
+
+
+class WatchlistStoreError(Exception):
+    """워치리스트 파일이 빈 목록으로 위장하면 안 되는 방식으로 손상됨.
+
+    손상 JSON·미지 스키마 버전·불변식 위반 레코드에서 raise(fail-loud) — 감시 목록의 조용한
+    유실을 막는다(thesis_store 의 ThesisStoreError 계약과 동형).
+    """
+
+
+def _require_date(value: object, field_name: str) -> str:
+    """ISO date(YYYY-MM-DD) 문자열; 아니면 WatchlistStoreError(fail-loud)."""
+    s = "" if value is None else str(value)
+    try:
+        date.fromisoformat(s)
+    except ValueError as exc:
+        raise WatchlistStoreError(f"{field_name} must be an ISO date, got {value!r}") from exc
+    return s
+
+
+def _require_opt_date(value: object, field_name: str) -> str | None:
+    """None/빈문자 → None; 그 외는 ISO date 강제."""
+    if value is None or value == "":
+        return None
+    return _require_date(value, field_name)
+
+
+@runtime_checkable
+class CandidateLike(Protocol):
+    """규칙 함수가 읽는 후보의 최소 표면(candidate_schema.CandidateItem 이 충족).
+
+    duck-typed — 워치리스트 규칙이 candidate 스키마 전체에 결합하지 않게 하고, read-time 조인
+    소비자(대시보드 등)의 경량 후보 뷰도 통과시킨다.
+    """
+
+    @property
+    def symbol(self) -> str: ...
+    @property
+    def context_score(self) -> float: ...
+    @property
+    def engine_votes(self) -> tuple: ...
+
+
+@dataclass(frozen=True)
+class WatchlistRecord:
+    """한 종목의 큐레이션 레코드.
+
+    금지(Q4·미소유): thesis_text / state / days_tracked / score_history — 측정 저널(thesis_store)
+    소관이며 read-time 조인 대상. 여기엔 큐레이션 lifecycle 필드만 둔다.
+    """
+
+    symbol: str
+    registered_at: str                      # ISO date — 최초 등록일(재활성 시 갱신)
+    registration_source: str                # "auto" | "manual"
+    registration_reason: str                # cohort명/태그/owner 노트
+    last_seen: str                          # ISO date — 마지막 자격 재확인 거래일(stale 기준)
+    active: bool = True
+    scan_strategy: str | None = None        # S3 예약 자리(2단 라벨 1차 = 스캔 전략 provenance)
+    removed_at: str | None = None
+    removal_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.symbol:
+            raise WatchlistStoreError("symbol required")
+        if self.registration_source not in REGISTRATION_SOURCES:
+            raise WatchlistStoreError(
+                f"{self.symbol}: registration_source must be one of {REGISTRATION_SOURCES}, "
+                f"got {self.registration_source!r}"
+            )
+        _require_date(self.registered_at, "registered_at")
+        _require_date(self.last_seen, "last_seen")
+        _require_opt_date(self.removed_at, "removed_at")
+        if not self.active and self.removed_at is None:
+            raise WatchlistStoreError(f"{self.symbol}: inactive record must have removed_at")
+        if self.active and self.removed_at is not None:
+            raise WatchlistStoreError(f"{self.symbol}: active record must not have removed_at")
+
+    def to_dict(self) -> dict:
+        return {
+            "symbol": self.symbol,
+            "registered_at": self.registered_at,
+            "registration_source": self.registration_source,
+            "registration_reason": self.registration_reason,
+            "last_seen": self.last_seen,
+            "active": self.active,
+            "scan_strategy": self.scan_strategy,
+            "removed_at": self.removed_at,
+            "removal_reason": self.removal_reason,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> WatchlistRecord:
+        if not isinstance(d, dict):
+            raise WatchlistStoreError(f"watchlist record is not an object: {d!r}")
+        try:
+            return cls(
+                symbol=str(d["symbol"]),
+                registered_at=str(d["registered_at"]),
+                registration_source=str(d["registration_source"]),
+                registration_reason=str(d.get("registration_reason", "")),
+                last_seen=str(d["last_seen"]),
+                active=bool(d["active"]),
+                scan_strategy=(None if d.get("scan_strategy") is None else str(d["scan_strategy"])),
+                removed_at=(None if d.get("removed_at") is None else str(d["removed_at"])),
+                removal_reason=(
+                    None if d.get("removal_reason") is None else str(d["removal_reason"])
+                ),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise WatchlistStoreError(f"corrupt watchlist record {d.get('symbol')!r}: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class WatchlistPolicy:
+    """등록/제거 임계값. 전부 label/큐레이션 정책 — order-path 무영향(원칙 G).
+
+    ``score_cut`` 기본 None = context_score 컷 비활성(컷값 근거 없음 — research §1-3, 임의값 금지).
+    러너가 env ``WATCHLIST_SCORE_CUT``/``WATCHLIST_STALE_DAYS`` 로 오버라이드해 주입한다.
+    ``retention_days >= stale_days`` (stale 제거가 prune 보다 먼저).
+    """
+
+    score_cut: float | None = None
+    stale_days: int = 5             # thesis_tracker RETIRED 5일 승계(큐레이션 정책으로 재정의)
+    retention_days: int = 30        # removed 레코드 보존 후 prune(측정 추적)
+    screener_tags: frozenset[str] = field(default_factory=lambda: frozenset(SCREENER_TAGS))
+    maturation_tags: frozenset[str] = field(default_factory=lambda: DEFAULT_MATURATION_TAGS)
+    block_risk_tags: frozenset[str] = field(default_factory=lambda: DEFAULT_BLOCK_RISK_TAGS)
+
+    def __post_init__(self) -> None:
+        if self.stale_days < 1:
+            raise WatchlistStoreError(f"stale_days must be >= 1, got {self.stale_days}")
+        if self.retention_days < self.stale_days:
+            raise WatchlistStoreError(
+                f"retention_days ({self.retention_days}) must be >= stale_days ({self.stale_days})"
+            )
+
+
+# ── 등록/제거 결정 (순수 함수) ────────────────────────────────────────────────
+#
+# evaluate_auto_registration 분기표 (원칙 H):
+#   ┌──────────────────────────────┬──────────────────────────────────────────┐
+#   │ 조건                          │ 결과                                       │
+#   ├──────────────────────────────┼──────────────────────────────────────────┤
+#   │ engine_votes ∩ screener_tags │ reason="screener:<태그들>" (등록)          │
+#   │ engine_votes ∩ maturation    │ reason="maturation:<태그들>" (등록)        │
+#   │ score_cut 설정 ∧ score ≥ cut  │ reason="score>=<cut>" (등록)               │
+#   │ score_cut None(기본)          │ score 경로 비활성                          │
+#   │ 위 전부 미충족                │ None (등록 안 함)                          │
+#   └──────────────────────────────┴──────────────────────────────────────────┘
+# 우선순위: screener > maturation > score (첫 충족 사유를 반환 — provenance 명확).
+
+
+def evaluate_auto_registration(
+    candidate: CandidateLike, policy: WatchlistPolicy | None = None
+) -> str | None:
+    """후보가 자동 등록 자격을 갖추면 등록 사유 문자열, 아니면 None (순수).
+
+    스캔 시점 가용 신호만 사용(research §1-3: grade 는 스캔 시점 미가용). SCREENER_*·maturation
+    태그는 후보의 engine_votes 에 실려 있다(candidate_ranker 가 부착). 리터럴 금지 — 태그 집합은
+    screeners.SCREENER_TAGS·thesis_tracker.DEFAULT_MATURATION_TAGS 에서 import(drift-guard).
+    """
+    pol = policy or WatchlistPolicy()
+    votes = frozenset(candidate.engine_votes)
+
+    screener_hits = sorted(votes & pol.screener_tags)
+    if screener_hits:
+        return "screener:" + ",".join(screener_hits)
+
+    maturation_hits = sorted(votes & pol.maturation_tags)
+    if maturation_hits:
+        return "maturation:" + ",".join(maturation_hits)
+
+    if pol.score_cut is not None and candidate.context_score >= pol.score_cut:
+        return f"score>={pol.score_cut}"
+
+    return None
+
+
+# evaluate_removal 분기표 (원칙 H):
+#   ┌───────────────────────────────────────────────┬─────────────────────────────────┐
+#   │ 조건                                            │ 결과                             │
+#   ├───────────────────────────────────────────────┼─────────────────────────────────┤
+#   │ block_risk_fired (source 무관)                  │ reason="block_risk:..." (제거)   │
+#   │ source=="auto" ∧ stale_days 경과               │ reason="stale:<N>d" (제거)       │
+#   │ source=="manual" ∧ stale                        │ None (수동은 stale 면제 — Q5)    │
+#   │ 위 전부 미충족                                  │ None (존치)                      │
+#   └───────────────────────────────────────────────┴─────────────────────────────────┘
+# block-risk 는 안전 우선 → 자동/수동 무관 즉시 제거(owner 재등록 가능). stale 은 자동 등록만.
+
+
+def evaluate_removal(
+    record: WatchlistRecord,
+    *,
+    block_risk_fired: bool,
+    calendar_stale_days: int,
+    block_risk_reason: str = "",
+    policy: WatchlistPolicy | None = None,
+) -> str | None:
+    """active 레코드의 제거 사유(문자열) 또는 None (순수).
+
+    ``block_risk_fired`` = 오늘 후보의 engine_votes 에 block-risk 태그 발화(호출자가 판정).
+    ``calendar_stale_days`` = 오늘 - last_seen(호출자가 계산). 자동 등록만 stale 적용(Q5).
+    """
+    pol = policy or WatchlistPolicy()
+    if block_risk_fired:
+        tag = block_risk_reason or "fired"
+        return f"block_risk:{tag}"
+    if record.registration_source == "auto" and calendar_stale_days >= pol.stale_days:
+        return f"stale:{calendar_stale_days}d"
+    return None
+
+
+# ── 스토어 ──────────────────────────────────────────────────────────────────
+#
+# 클래스명이 WatchlistCurationStore 인 이유: engine.ranking.thesis_store 가 (오명) ``WatchlistStore``
+# 를 이미 점유(실제로는 thesis 저널). scan_orchestrator 가 둘 다 import 하므로 이름 충돌을 피하고,
+# "이건 큐레이션 스토어"임을 이름으로 명시한다(thesis_store 리네임은 S2 경계 밖).
+
+
+class WatchlistCurationStore:
+    """워치리스트 큐레이션 맵을 원자적으로 영속/로드(state dir 아래 watchlist.json)."""
+
+    def __init__(self, path: str | Path) -> None:
+        self._path = Path(path)
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def load(self) -> dict[str, WatchlistRecord]:
+        """큐레이션 맵 로드. 부재 → {}(cold). 손상/버전불일치 → WatchlistStoreError(fail-loud)."""
+        try:
+            data = read_json_or_none(self._path)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise WatchlistStoreError(
+                f"watchlist file is not valid JSON ({self._path}): {exc}"
+            ) from exc
+        except OSError as exc:
+            raise WatchlistStoreError(
+                f"watchlist file could not be read ({self._path}): {exc}"
+            ) from exc
+        if data is None:
+            return {}
+        if not isinstance(data, dict):
+            raise WatchlistStoreError(f"watchlist file is not a JSON object: {self._path}")
+        version = data.get("version")
+        if version != _WATCHLIST_SCHEMA_VERSION:
+            raise WatchlistStoreError(
+                f"watchlist schema version {version!r} != expected {_WATCHLIST_SCHEMA_VERSION} "
+                f"({self._path}) — refusing to load an unrecognized watchlist file"
+            )
+        raw = data.get("records")
+        if not isinstance(raw, dict):
+            raise WatchlistStoreError(f"watchlist 'records' is not an object: {self._path}")
+        records: dict[str, WatchlistRecord] = {}
+        for sym, row in raw.items():
+            rec = WatchlistRecord.from_dict(row)
+            if rec.symbol != sym:
+                raise WatchlistStoreError(
+                    f"watchlist key {sym!r} != record symbol {rec.symbol!r} (corrupt store)"
+                )
+            records[sym] = rec
+        return records
+
+    def save(self, records: dict[str, WatchlistRecord]) -> None:
+        """큐레이션 맵을 원자적으로 영속. 키 == record.symbol (로드 시 재검증)."""
+        write_json(
+            self._path,
+            {
+                "version": _WATCHLIST_SCHEMA_VERSION,
+                "records": {sym: rec.to_dict() for sym, rec in records.items()},
+            },
+        )
+
+    def active_symbols(self, records: dict[str, WatchlistRecord]) -> tuple[str, ...]:
+        """활성 감시 심볼(등록순 안정 정렬)."""
+        return tuple(sym for sym, rec in records.items() if rec.active)
+
+
+# ── 맵 변환(순수 함수 — 스토어는 load/save I/O, 상태 전이는 여기서 결정론적으로) ──────────────
+
+
+def add_registration(
+    records: dict[str, WatchlistRecord],
+    symbol: str,
+    source: str,
+    reason: str,
+    *,
+    on_date: str,
+) -> dict[str, WatchlistRecord]:
+    """등록(idempotent). 반환은 새 맵(원본 불변).
+
+    - active 존재 → last_seen 을 on_date 로 갱신(자격 재확인 touch·중복 레코드 미생성).
+    - removed 존재 → 재활성(등록일·출처·사유 재설정, removed_* clear).
+    - 부재 → 신규 레코드.
+    """
+    if source not in REGISTRATION_SOURCES:
+        raise WatchlistStoreError(f"source must be one of {REGISTRATION_SOURCES}, got {source!r}")
+    _require_date(on_date, "on_date")
+    out = dict(records)
+    existing = out.get(symbol)
+    if existing is not None and existing.active:
+        out[symbol] = replace(existing, last_seen=on_date)
+        return out
+    out[symbol] = WatchlistRecord(
+        symbol=symbol,
+        registered_at=on_date,
+        registration_source=source,
+        registration_reason=reason,
+        last_seen=on_date,
+        active=True,
+        removed_at=None,
+        removal_reason=None,
+    )
+    return out
+
+
+def remove_registration(
+    records: dict[str, WatchlistRecord],
+    symbol: str,
+    reason: str,
+    *,
+    on_date: str,
+) -> dict[str, WatchlistRecord]:
+    """제거(active → inactive, removed_at/reason 기록). 부재/이미 제거 = no-op. 새 맵 반환."""
+    _require_date(on_date, "on_date")
+    out = dict(records)
+    existing = out.get(symbol)
+    if existing is None or not existing.active:
+        return out
+    out[symbol] = replace(existing, active=False, removed_at=on_date, removal_reason=reason)
+    return out
+
+
+def prune(
+    records: dict[str, WatchlistRecord], retention_days: int, *, on_date: str
+) -> dict[str, WatchlistRecord]:
+    """removed 후 retention_days 경과한 레코드 삭제. active·경계 이내는 존치. 새 맵 반환."""
+    _require_date(on_date, "on_date")
+    today = date.fromisoformat(on_date)
+    out: dict[str, WatchlistRecord] = {}
+    for sym, rec in records.items():
+        if not rec.active and rec.removed_at is not None:
+            elapsed = (today - date.fromisoformat(rec.removed_at)).days
+            if elapsed >= retention_days:
+                continue
+        out[sym] = rec
+    return out

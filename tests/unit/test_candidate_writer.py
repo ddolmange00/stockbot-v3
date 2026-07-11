@@ -453,6 +453,57 @@ class TestWriteResultCount:
         assert tuple(c["symbol"] for c in data["candidates"]) == result.written_symbols
 
 
+def _make_seed_ranked(symbol: str, rank: int) -> RankedCandidate:
+    """WATCHLIST_SEED 태그를 engine_votes 에 실은 seed-origin ranked 후보(S2-1).
+
+    orchestrator 의 _watchlist_seed_vote 가 실제로 실어 candidate_ranker 가 engine_votes 로 흘리는
+    provenance 태그를 직접 재현한다(리터럴 아님·정의 모듈 import)."""
+    import dataclasses
+
+    from trade.strategy.watchlist import WATCHLIST_SEED_TAG
+
+    base = _make_ranked(symbol, rank)
+    return dataclasses.replace(base, engine_votes=[*base.engine_votes, WATCHLIST_SEED_TAG])
+
+
+class TestWatchlistSeedRidesOutsideTopN:
+    """S2-1: WATCHLIST_SEED 태그 후보는 top_n 카운트 밖 가산 슬롯 — top_n 포화 시에도 절단되지 않고
+    candidate 파일에 항상 실린다(무음 절단 → 큐레이션 last_seen 미터치 → stale 오제거 연쇄 방지).
+    universe 선택은 seed 유무와 무관하게 byte-identical(universe 가 ranked_for_write 앞에 위치)."""
+
+    def test_seed_survives_saturated_top_n(self, tmp_path):
+        # 재현 케이스: top_n=2, universe 2 + seed 1. orchestrator 순서(universe 먼저, seed 뒤).
+        universe = [_make_ranked("U0", 1), _make_ranked("U1", 2)]
+        seed = [_make_seed_ranked("SEED0", 3)]
+        result = write_candidate_file(
+            [*universe, *seed], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
+        )
+        data = json.loads(result.path.read_text())
+        syms = {c["symbol"] for c in data["candidates"]}
+        assert syms == {"U0", "U1", "SEED0"}          # seed 포함 3건(top_n=2 밖 가산)
+        assert result.written_count == 3
+
+    def test_universe_selection_unchanged_by_trailing_seed(self, tmp_path):
+        # universe 초과분은 여전히 절단되나 seed 는 살아남는다: universe 3(top_n=2 → U0,U1) + seed 1.
+        universe = [_make_ranked("U0", 1), _make_ranked("U1", 2), _make_ranked("U2", 3)]
+        seed = [_make_seed_ranked("SEED0", 4)]
+        result = write_candidate_file(
+            [*universe, *seed], "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
+        )
+        data = json.loads(result.path.read_text())
+        syms = {c["symbol"] for c in data["candidates"]}
+        assert syms == {"U0", "U1", "SEED0"}          # U2 절단(universe top_n=2), seed 잔존
+
+    def test_no_seed_byte_identical_top_n(self, tmp_path):
+        # seed 없으면 종전 절단과 완전 동일(top_n=2 → 앞 2건).
+        ranked = [_make_ranked(f"U{i}", i + 1) for i in range(5)]
+        result = write_candidate_file(
+            ranked, "2026-06-02", "KR", "PREMARKET", _DQ_OK, tmp_path, top_n=2
+        )
+        assert result.written_symbols == ("U0", "U1")
+        assert result.written_count == 2
+
+
 class TestStructuralScenarioAndLadder:
     """S0D S1/S2/S3: generic 구조 시나리오 탈종속 + 후보 사다리 적재(scanner-side·trade-inert).
 
