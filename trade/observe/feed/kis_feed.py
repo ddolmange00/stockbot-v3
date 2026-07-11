@@ -25,9 +25,9 @@ import logging
 import math
 
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.kis.client import KisApiError, KisReadOnlyClient
+from trade.shared.kis.order_records import _to_float
 from trade.shared.utils.time_utils import utc_now_iso
-from v3_trader.execution.kis_client import KisApiError, KisReadOnlyClient
-from v3_trader.execution.kis_order_records import _to_float
 
 logger = logging.getLogger(__name__)
 

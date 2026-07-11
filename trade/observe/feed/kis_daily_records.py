@@ -25,7 +25,7 @@ import logging
 import math
 
 from trade.observe.market_data.daily_bar import DailyBar
-from v3_trader.execution.kis_order_records import _to_float
+from trade.shared.kis.order_records import _to_float
 
 logger = logging.getLogger(__name__)
 

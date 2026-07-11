@@ -186,15 +186,15 @@ def test_deactivate_tolerates_corrupt_non_utf8_state(tmp_path):
 
 
 def test_resolve_kill_switch_path_is_absolute(tmp_path, monkeypatch):
-    # audit 2026-06-10: 상대 SHARED_STATE_DIR도 절대경로로 resolve(cwd마다 다른 파일 → fail-OPEN 차단).
+    # audit 2026-06-10: 상대 DATA_STATE_DIR도 절대경로로 resolve(cwd마다 다른 파일 → fail-OPEN 차단).
     from trade.infra.runtime.order_loop import _resolve_kill_switch_path
     from trade.shared.utils.env_loader import Settings
 
     monkeypatch.chdir(tmp_path)
-    s = Settings({"SHARED_STATE_DIR": "shared/state"}, "test")
+    s = Settings({"DATA_STATE_DIR": "data/state"}, "test")
     p = _resolve_kill_switch_path(s)
     assert p.is_absolute()
-    assert p == (tmp_path / "shared" / "state" / "kill_switch.json")
+    assert p == (tmp_path / "data" / "state" / "kill_switch.json")
     # 명시 override도 절대화
     s2 = Settings({"KILL_SWITCH_PATH": "rel/ks.json"}, "test")
     assert _resolve_kill_switch_path(s2).is_absolute()

@@ -122,6 +122,31 @@ def test_build_quote_client_refuses_prod():
         build_quote_client(_quote_settings(KIS_ENV="prod"), http=_mock_http())
 
 
+# -- S7-W3: KIS_QUOTE_* split-first resolution (scan runs in the account-bearing trade env) --
+
+def test_build_quote_client_prefers_quote_split_over_main_key():
+    # trade.env shape: main key WITH account + KIS_QUOTE_* split — the split must win,
+    # so the scan works inside the trade runner without touching the account-bearing key.
+    settings = _quote_settings(
+        KIS_ACCOUNT_NO="12345678-01",
+        KIS_QUOTE_APP_KEY="q" * 36,
+        KIS_QUOTE_APP_SECRET="t" * 180,
+        KIS_QUOTE_ENV="prod",
+        KIS_QUOTE_BASE_URL="https://openapi.koreainvestment.com:9443",
+    )
+    client = build_quote_client(settings, http=_mock_http())
+    assert isinstance(client.config, KisQuoteOnlyConfig)
+    assert client.config.app_key == "q" * 36          # split credential, not the main key
+    assert not hasattr(client.config, "account_no")   # structurally account-less
+
+
+def test_build_quote_client_account_env_without_split_fails_closed():
+    # account-bearing env WITHOUT the KIS_QUOTE_* split: fail-loud (never silently build a
+    # quote client from an account-bearing credential — from_quote_settings firewall).
+    with pytest.raises(KisConfigError):
+        build_quote_client(_quote_settings(KIS_ACCOUNT_NO="12345678-01"), http=_mock_http())
+
+
 # -- build_quote_client auth probe (SCAN-6 honesty gate) ---------------------------
 
 
@@ -158,11 +183,11 @@ def test_build_quote_client_default_is_lazy_no_token_call():
 def test_build_quote_client_probe_auth_issues_token_once(tmp_path):
     """probe_auth=True → 조립 시 토큰 1회 강제 발급(성공 시 정상 클라이언트 반환).
 
-    SHARED_STATE_DIR=tmp_path: P2-3 디스크 토큰캐시를 실 shared/state 밖으로 격리(테스트 오염 방지).
+    DATA_STATE_DIR=tmp_path: P2-3 디스크 토큰캐시를 실 shared/state 밖으로 격리(테스트 오염 방지).
     """
     rec = _RecordingTokenHttp()
     client = build_quote_client(
-        _quote_settings(SHARED_STATE_DIR=str(tmp_path)), http=rec.client(), probe_auth=True
+        _quote_settings(DATA_STATE_DIR=str(tmp_path)), http=rec.client(), probe_auth=True
     )
     assert isinstance(client, KisReadOnlyClient)
     assert rec.token_calls == 1
@@ -178,7 +203,7 @@ def test_build_quote_client_probe_auth_total_failure_fails_loud(tmp_path):
     rec = _RecordingTokenHttp(token_status=500)
     with pytest.raises(KisAuthError):
         build_quote_client(
-            _quote_settings(SHARED_STATE_DIR=str(tmp_path)), http=rec.client(), probe_auth=True
+            _quote_settings(DATA_STATE_DIR=str(tmp_path)), http=rec.client(), probe_auth=True
         )
 
 
@@ -187,7 +212,7 @@ def test_build_quote_client_probe_then_query_reuses_token(tmp_path):
     토대: per-symbol 실패는 토큰 재발급이 아니라 transport/rt_cd 실패만)."""
     rec = _RecordingTokenHttp()
     client = build_quote_client(
-        _quote_settings(SHARED_STATE_DIR=str(tmp_path)), http=rec.client(), probe_auth=True
+        _quote_settings(DATA_STATE_DIR=str(tmp_path)), http=rec.client(), probe_auth=True
     )
     assert rec.token_calls == 1
     client.query(tr_id="X", path="/uapi/domestic-stock/v1/quotations/foo", params={})

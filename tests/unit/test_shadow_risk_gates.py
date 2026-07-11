@@ -384,8 +384,7 @@ def test_gross_aggregation_cross_side_pin_live_equals_shadow(tmp_path):
     from trade.manage.position_store import OpenBuyIntent
     from trade.risk.capital_accounting import compute_gross_exposure
     from trade.shared.contracts.feed_models import PriceSnapshot as _PS
-
-    from v3_trader.execution.kis_order_records import Holding
+    from trade.shared.kis.order_records import Holding
 
     # --- shadow 측: 진입 1 + ARM(resting limit) 1
     book = _gated_book(tmp_path, max_gross_exposure_pct=1000.0)  # 게이트 비간섭으로 상태 구성

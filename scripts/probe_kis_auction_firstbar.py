@@ -19,7 +19,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from trade.observe.providers.kis_quote_feed import build_quote_client, fetch_intraday_minute_bars
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _PRICE_PATH = "/uapi/domestic-stock/v1/quotations/inquire-price"
 _DEFAULT_SYMBOLS = ("005930", "000660", "035720")
@@ -92,8 +92,8 @@ def _probe_symbol(client, symbol: str, anchor_hhmmss: str, market_div: str) -> b
 
 def main() -> int:
     symbols = sys.argv[1:] or list(_DEFAULT_SYMBOLS)
-    settings = load_env("env/discord.env")
-    DiscordEnvGuard.check(settings)
+    settings = load_env("env/trade.env")
+    TraderEnvGuard.check(settings)
     client = build_quote_client(settings)
     anchor = datetime.now(_KST).strftime("%H%M") + "00"
 

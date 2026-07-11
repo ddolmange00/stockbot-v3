@@ -11,7 +11,7 @@ from __future__ import annotations
 import sys
 
 from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _TICKER = "005930"
 
@@ -52,8 +52,8 @@ def _summarize(payload: dict) -> str:
 
 
 def main() -> int:
-    settings = load_env("env/discord.env")
-    DiscordEnvGuard.check(settings)
+    settings = load_env("env/trade.env")
+    TraderEnvGuard.check(settings)
     client = build_quote_client(settings)
     for label, tr, path, params in _PROBES:
         try:

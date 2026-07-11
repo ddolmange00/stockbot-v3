@@ -32,6 +32,7 @@ from trade.infra.runtime.heartbeat import (
     heartbeat_age_seconds,
     read_heartbeat,
 )
+from trade.shared.paths import DATA_STATE_DIR
 from trade.shared.utils.atomic_json import AtomicWriteError, read_json_or_none, write_json
 from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
@@ -115,7 +116,7 @@ def check_loop(
     # Write the episode-dedup marker even if the send failed (so a transient send error still dedups).
     # Guarded: a marker-write failure is logged, never raised (the checker is read-only ops, must not
     # crash the launchd run / abort the other loops). RESIDUAL (Codex, accepted as fail-safe): if the
-    # marker write KEEPS failing — only possible when SHARED_STATE_DIR itself is unwritable, the same
+    # marker write KEEPS failing — only possible when DATA_STATE_DIR itself is unwritable, the same
     # dir the loop writes its heartbeat to — the checker re-alerts this frozen heartbeat each run. That
     # is the SAFE direction: a hung bot whose state dir is also broken is two serious problems, and
     # over-alerting beats suppressing a real hang we cannot dedup. (A writable dir dedups normally.)
@@ -128,7 +129,7 @@ def check_loop(
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="v3_trader liveness heartbeat checker (P1-2, read-only)")
-    p.add_argument("--env-file", required=True, help="Trader env file (Telegram creds + SHARED_STATE_DIR)")
+    p.add_argument("--env-file", required=True, help="Trader env file (Telegram creds + DATA_STATE_DIR)")
     p.add_argument(
         "--threshold-sec", type=float, default=_DEFAULT_THRESHOLD_SEC,
         help=f"Stale threshold: alert if a 'running' loop has not ticked in this long (default {_DEFAULT_THRESHOLD_SEC:.0f}s)",
@@ -149,7 +150,7 @@ def main(argv: list[str] | None = None) -> None:
         level=settings.get("LOG_LEVEL", "INFO") or "INFO",
         json_output=args.log_json or settings.get_bool("LOG_JSON", True),
     )
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     notifier = TelegramNotifier.from_settings(settings, timeout=8.0)
     now = utc_now()
     loops = [s.strip() for s in args.loops.split(",") if s.strip()]

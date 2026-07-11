@@ -31,7 +31,7 @@ on an early DSR/PBO reading (§G).
 
 CLI: ``python -m trade.learn.measurement.reject_tracker.backtest_overfitting_runner
 --candidates-file <f...> --env-file <env> [--forward-days N] [--topk K] [--out report.json]``.
-Reuses DiscordEnvGuard (KIS-firewalled) + authenticate_krx (KRX MDC login gate for adjusted bars).
+Reuses authenticate_krx (KRX MDC login gate for adjusted bars) — 무 KIS(로컬/KRX read-only, env guard 불요).
 """
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ from trade.shared.quant.overfitting import (
 )
 from trade.shared.quant.triple_barrier import Barriers
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.time_utils import market_trading_date
 
@@ -1290,8 +1290,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(level="INFO", json_output=args.log_json)
     _preimport_pykrx_quietly()
 
-    settings = load_env(args.env_file)
-    DiscordEnvGuard.check(settings)
+    settings = load_env(args.env_file)  # 무 KIS(로컬/KRX read-only) — env guard 불요
     authenticate_krx(settings)
 
     entries: list[CandidateEntry] = []

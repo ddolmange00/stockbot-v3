@@ -1,7 +1,7 @@
 """flow/10 ⑥ order_loop TradeEvent sink — fill/manage/exit 경로의 가산 관측 (학습루프 live 배선).
 
 ``order_loop`` 의 SYNC/PROTECT phase 가 fill/manage/exit 확정 **후** 이 sink 를 호출해 :class:`TradeEvent`
-를 ``trade_events.jsonl`` 로 흘린다(:class:`engine.exit_attribution.TradeJournalWriter`). 19 청산 →
+를 ``trade_events.jsonl`` 로 흘린다(:class:`trade.learn.exit_attribution.TradeJournalWriter`). 19 청산 →
 attribution → 04 랭킹 환류 물리 배선의 마지막 조각.
 
 설계 불변식 (flow/10/plan/02·order-path 최상):

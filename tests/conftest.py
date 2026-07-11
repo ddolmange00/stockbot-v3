@@ -19,15 +19,15 @@ import pytest
 def _guard_real_state_token_cache():
     """Fail loudly if a test writes the REAL on-disk KIS token cache (P2-3 isolation).
 
-    The token cache (``shared/state/kis_token.<env>.json``) defaults to the real
-    shared dir in production; a test that issues a token without pointing
-    ``SHARED_STATE_DIR`` at ``tmp_path`` would silently corrupt it AND mask
+    The token cache (``data/state/kis_token.<env>.json``) defaults to the real
+    data dir in production; a test that issues a token without pointing
+    ``DATA_STATE_DIR`` at ``tmp_path`` would silently corrupt it AND mask
     auth-failure tests via a stale cache hit (the exact bug P2-3 wiring first hit).
     This converts that silent pollution into a loud failure naming the offending
     test. Only NEW files are removed/flagged, so a pre-existing real cache (from an
     actual run) is left untouched rather than clobbered by the test session.
     """
-    state_dir = Path("shared/state")
+    state_dir = Path("data/state")
     pattern = "kis_token.*.json"
     before = set(state_dir.glob(pattern)) if state_dir.exists() else set()
     yield
@@ -36,7 +36,7 @@ def _guard_real_state_token_cache():
     for p in new:
         Path(p).unlink(missing_ok=True)
     assert not new, (
-        f"test created the REAL KIS token cache {new} — point SHARED_STATE_DIR at "
+        f"test created the REAL KIS token cache {new} — point DATA_STATE_DIR at "
         "tmp_path so the on-disk token cache is isolated (P2-3)"
     )
 
@@ -81,7 +81,7 @@ def _hermetic_kr_trading_calendar(request, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Sample candidate fixture (matches shared/candidates/sample_US_PREMARKET_*.json)
+# Sample candidate fixture (matches data/observe/candidates/sample_US_PREMARKET_*.json)
 # ---------------------------------------------------------------------------
 
 VALID_CANDIDATE_DOC: dict[str, Any] = {
@@ -157,7 +157,6 @@ def discord_env_file(tmp_path: Path) -> Path:
         "DISCORD_TOKEN=test-token\n"
         "DISCORD_GUILD_ID=123456\n"
         "SCAN_INTERVAL_SEC=300\n"
-        "CANDIDATE_OUTPUT_DIR=shared/candidates\n"
         "LOG_LEVEL=DEBUG\n"
     )
     return p

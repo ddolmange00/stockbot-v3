@@ -129,7 +129,7 @@ _BOOK_FILENAME = "shadow_book.json"
 # F2 슬라이스 ③-a: shadow 포지션 정체성 = (symbol, strategy_id) 복합키. book 3딕셔너리(positions/
 # pending_limits/plans)는 이 복합키 문자열로 재키잉된다 — 한 종목이 서로 다른 setup(전략)으로 별개
 # 트레이드를 갖는 배관(watcher 복수 순회·공존 개방)의 substrate. 키 primitive(make/split/symbol_of)는
-# live(order_loop·position_store)와 공유하는 중립 경량 모듈 ``engine.position.keys`` 로 승격(공존 live
+# live(order_loop·position_store)와 공유하는 중립 경량 모듈 ``trade.manage.keys`` 로 승격(공존 live
 # 슬라이스 A) — live 가 shadow 를 import 하지 않게 한다(단방향 의존). ``_symbol_of`` 는 이 모듈의 기존
 # 호출부 호환용 로컬 alias(로직 무변). 구분자 '|' 는 KR 6자리 종목코드(숫자)·US 종목(영숫자)·strategy_id
 # (``S\d+_\w+``) 어디에도 없어 무충돌.
@@ -626,7 +626,7 @@ class ShadowBook:
     def _unrealized_mark_krw(self) -> float:
         """R4-b-1: 보유 포지션 미실현 mark-to-market(KRW). sum (last_seen_price - entry_price)*qty_open
         over PRICED 포지션(``last_seen_price`` 부재 = 그 포지션 skip·미관측=0 honest — 날조 마크 금지).
-        합산 = ``engine.risk.portfolio_gates.unrealized_mark_krw``(live ``_compute_mtm`` 와 공통 게이트)."""
+        합산 = ``trade.risk.portfolio_gates.unrealized_mark_krw``(live ``_compute_mtm`` 와 공통 게이트)."""
         return unrealized_mark_krw(
             (sp.last_seen_price, sp.position.entry_price, sp.position.qty_open)
             for sp in self.positions.values()
@@ -671,7 +671,7 @@ class ShadowBook:
     ) -> str | None:
         """P0-1(2.7 잔여): RiskEngine 진입 게이트와 동일 판정 — daily-loss / cumulative-DD / gross / heat.
 
-        판정식은 RiskEngine 과 공통(``engine.risk.portfolio_gates`` — daily ``<= -limit``·DD/heat
+        판정식은 RiskEngine 과 공통(``trade.risk.portfolio_gates`` — daily ``<= -limit``·DD/heat
         ``>= limit``·gross ``>``). equity 기반이 없으면(legacy sizer-less → ``_nominal_equity=None``) inert —
         live 의 ``account_equity <= 0`` inert 와 동형(날조 금지). R4-b-1 정정: 회계 = 닫힌 trade D2 net
         누적 **+ 보유분 미실현 mark**(``_unrealized_mark_krw`` → ``portfolio_gates.unrealized_mark_krw``,

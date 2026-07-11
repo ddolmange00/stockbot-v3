@@ -3,7 +3,7 @@
 V2의 섀도우 "기록" 알고리즘은 두 층이었다:
   (a) shadow_logger.py — 레코드마다 ``mode`` 텍스트 플래그를 박아 BUY/SELL을 한 파일에
       append. ⚠️ 이게 V2를 죽인 설계다(phantom fill·혼합 P&L이 mode 경계를 넘음).
-      V3는 이걸 *구조적* 파티션 방화벽(``v3_trader/runtime/run_mode.py`` ModePartitionGuard
+      V3는 이걸 *구조적* 파티션 방화벽(``trade/infra/runtime/run_mode.py`` ModePartitionGuard
       + run_id mode-stamp + PaperBroker/PaperFill)으로 이미 대체했다 → (a)는 이식하지 않는다.
   (b) shadow_analysis.py / pnl_server.py — BUY↔SELL FIFO 페어링·win-rate·성과 집계를 대시보드에
       노출. 이게 V3에 빠진 갭이고, 이식 가치가 있는 알고리즘이다. 여기서 V3로 *업그레이드*한다:

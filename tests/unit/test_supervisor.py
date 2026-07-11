@@ -1,4 +1,4 @@
-"""Tests for the crash-restart supervisor (v3_trader/runtime/supervisor.py, S0c).
+"""Tests for the crash-restart supervisor (trade/infra/runtime/supervisor.py, S0c).
 
 The supervisor is the in-process layer that makes the synthetic software stop tolerable:
 a transient crash self-heals (restart + boot-rehydrate re-arms stops), but a crash STORM

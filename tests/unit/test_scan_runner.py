@@ -11,6 +11,7 @@ import httpx
 import pytest
 from trade.infra.scan_runner import build_live_provider, run_scan_once
 from trade.shared.contracts.scanner_models import BarData
+from trade.shared.paths import candidates_dir, measurement_candidates_dir
 from trade.shared.utils.atomic_json import read_json, read_jsonl
 from trade.shared.utils.env_loader import Settings
 from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
@@ -105,7 +106,7 @@ def test_execute_live_scan_nxt_fails_fast_before_provider_build(tmp_path: Path):
     from trade.observe.market_data.market_session import ScanProfile
     from trade.observe.scan_profile import ScanProfileUnavailable
 
-    settings = Settings({"SHARED_CANDIDATES_DIR": str(tmp_path / "c")}, "test")
+    settings = Settings({"DATA_OBSERVE_DIR": str(tmp_path / "c")}, "test")
     with pytest.raises(ScanProfileUnavailable) as exc:
         execute_live_scan(settings, profile=ScanProfile.NXT_AFTER)
     assert "slice B" in str(exc.value)
@@ -407,7 +408,7 @@ def _quote_settings(state_dir=None) -> Settings:
     }
     if state_dir is not None:
         # P2-3: isolate the on-disk token cache to tmp (away from real shared/state).
-        base["SHARED_STATE_DIR"] = str(state_dir)
+        base["DATA_STATE_DIR"] = str(state_dir)
     return Settings(base, "test")
 
 
@@ -491,8 +492,8 @@ def test_execute_live_scan_intraday_total_auth_outage_writes_no_file(
     from trade.observe.market_data.market_session import ScanProfile
     from trade.shared.kis.auth import KisAuthError
 
-    out = tmp_path / "c"
-    settings = Settings({"SHARED_CANDIDATES_DIR": str(out)}, "test")
+    out = candidates_dir(tmp_path / "observe")
+    settings = Settings({"DATA_OBSERVE_DIR": str(tmp_path / "observe")}, "test")
 
     class _FakeKrx:
         capabilities = frozenset()
@@ -529,7 +530,7 @@ def test_execute_live_scan_intraday_all_errored_logs_systemic_failure(
 
     out = tmp_path / "c"
     settings = Settings(
-        {"SHARED_CANDIDATES_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
+        {"DATA_OBSERVE_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
     )
 
     class _FakeKrx:
@@ -727,7 +728,7 @@ def test_execute_live_scan_none_latest_completed_omits_daily_anchor_providers(
 
     out = tmp_path / "c"
     settings = Settings(
-        {"SHARED_CANDIDATES_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
+        {"DATA_OBSERVE_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
     )
 
     class _NoSessionKrx:
@@ -776,7 +777,7 @@ def test_execute_live_scan_premarket_builds_rs_rating_provider(tmp_path: Path, m
 
     out = tmp_path / "c"
     settings = Settings(
-        {"SHARED_CANDIDATES_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
+        {"DATA_OBSERVE_DIR": str(out), "DATA_STATE_DIR": str(tmp_path)}, "test"
     )
 
     class _Krx:
@@ -852,19 +853,17 @@ def test_execute_measurement_scan_glue_routes_to_measurement_dirs(tmp_path: Path
 
     settings = Settings(
         {
-            "SHARED_MEASUREMENT_CANDIDATES_DIR": str(tmp_path / "m_cand"),
-            "SHARED_MEASUREMENT_REJECT_DIR": str(tmp_path / "m_rej"),
-            "SHARED_MEASUREMENT_THESIS_DIR": str(tmp_path / "m_thesis"),
-            "SHARED_CANDIDATES_DIR": str(tmp_path / "candidates"),
+            "DATA_LEARNING_DIR": str(tmp_path / "learning"),
+            "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
         },
         "test",
     )
     rep = sr.execute_measurement_scan(settings)
     assert rep is not None
     assert built == {"status": True, "fund": True, "disc": True}  # seam 신호 provider 전부 조립
-    written = list((tmp_path / "m_cand").glob("*.json"))
+    written = list(measurement_candidates_dir(tmp_path / "learning").glob("*.json"))
     assert len(written) == 1                                  # 측정 dir로 출력
-    assert not (tmp_path / "candidates").exists()             # 거래 dir 미접촉(누수 0)
+    assert not candidates_dir(tmp_path / "observe").exists()  # 거래 dir 미접촉(누수 0)
     import json as _json
 
     payload = _json.loads(written[0].read_text())
@@ -877,7 +876,8 @@ def test_cli_measurement_flag_routes(monkeypatch, tmp_path: Path):
 
     calls: dict[str, object] = {}
     monkeypatch.setattr(sr, "load_env", lambda p: Settings({}, "test"))
-    monkeypatch.setattr(sr.DiscordEnvGuard, "check", staticmethod(lambda s: None))
+    monkeypatch.setattr(sr.TraderEnvGuard, "check", staticmethod(lambda s: None))
+    monkeypatch.setattr(sr, "_runner_is_live", lambda s: None)  # 러너 미가동(테스트 결정성)
     monkeypatch.setattr(
         sr, "execute_measurement_scan",
         lambda settings, *, market, top_n: calls.update(market=market, top_n=top_n),
@@ -889,6 +889,69 @@ def test_cli_measurement_flag_routes(monkeypatch, tmp_path: Path):
     rc = sr.main(["--env-file", str(tmp_path / "x.env"), "--measurement"])
     assert rc == 0
     assert calls == {"market": "KR", "top_n": 30}
+
+
+def _write_heartbeat(state_dir: Path, loop: str, *, status: str, age_sec: float) -> None:
+    """러너 heartbeat 파일을 실제 스키마로 기록(테스트 유틸). age_sec 만큼 과거의 at_utc 를 찍는다."""
+    from datetime import timedelta
+
+    from trade.infra.runtime.heartbeat import heartbeat_path
+    from trade.shared.utils.atomic_json import write_json
+    from trade.shared.utils.time_utils import utc_now
+
+    at = (utc_now() - timedelta(seconds=age_sec)).isoformat()
+    write_json(
+        heartbeat_path(state_dir, loop),
+        {"loop": loop, "status": status, "tick": 1, "pid": 999, "env": "paper", "at_utc": at},
+    )
+
+
+def _run_cli_with_runner(monkeypatch, tmp_path: Path, argv_extra: list[str]) -> tuple[int, dict]:
+    """--measurement 경로로 CLI 를 돌리되, DATA_STATE_DIR=tmp_path 로 heartbeat 게이트를 실측한다."""
+    import trade.infra.scan_runner as sr
+
+    calls: dict[str, object] = {}
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(sr, "load_env", lambda p: Settings({"DATA_STATE_DIR": str(state_dir)}, "test"))
+    monkeypatch.setattr(sr.TraderEnvGuard, "check", staticmethod(lambda s: None))
+    monkeypatch.setattr(
+        sr, "execute_measurement_scan",
+        lambda settings, *, market, top_n: calls.update(ran=True, market=market, top_n=top_n),
+    )
+    rc = sr.main(["--env-file", str(tmp_path / "x.env"), "--measurement", *argv_extra])
+    return rc, calls
+
+
+def test_cli_blocked_when_runner_heartbeat_fresh(monkeypatch, tmp_path: Path):
+    """러너 heartbeat 가 신선(running·최근)하면 CLI 는 exit 2 로 거부하고 스캔을 돌리지 않는다."""
+    _write_heartbeat(tmp_path / "state", "observe", status="running", age_sec=5.0)
+    rc, calls = _run_cli_with_runner(monkeypatch, tmp_path, [])
+    assert rc == 2
+    assert calls == {}  # execute_measurement_scan 미호출
+
+
+def test_cli_passes_when_runner_heartbeat_stale(monkeypatch, tmp_path: Path):
+    """stale heartbeat(크래시로 running 인 채 나이 초과)는 '가동 중' 이 아니다 → 통과."""
+    _write_heartbeat(tmp_path / "state", "observe", status="running", age_sec=3600.0)
+    rc, calls = _run_cli_with_runner(monkeypatch, tmp_path, [])
+    assert rc == 0
+    assert calls.get("ran") is True
+
+
+def test_cli_passes_when_no_heartbeat(monkeypatch, tmp_path: Path):
+    """heartbeat 부재(러너 미기동)면 통과."""
+    rc, calls = _run_cli_with_runner(monkeypatch, tmp_path, [])
+    assert rc == 0
+    assert calls.get("ran") is True
+
+
+def test_cli_force_overrides_fresh_heartbeat(monkeypatch, tmp_path: Path):
+    """--force 는 신선한 heartbeat 에도 강행한다(owner 수동 판단)."""
+    _write_heartbeat(tmp_path / "state", "order", status="running", age_sec=5.0)
+    rc, calls = _run_cli_with_runner(monkeypatch, tmp_path, ["--force"])
+    assert rc == 0
+    assert calls.get("ran") is True
 
 
 def test_soft_providers_share_injected_quote_client(tmp_path: Path):

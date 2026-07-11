@@ -241,6 +241,7 @@ from trade.shared.kis.client import KisReadOnlyClient
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
 from trade.shared.kis.order_records import AccountCash, Holding
 from trade.shared.kis.transport import KisApiError
+from trade.shared.paths import DATA_STATE_DIR
 from trade.shared.quant.cost_model import DEFAULT_KR_COST, realized_net_krw
 from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
 from trade.shared.utils.kr_tick import round_to_kr_tick
@@ -1776,7 +1777,7 @@ def _stale_protection(
     symbol = position.symbol
     stale = ledger.staleness.get(symbol, 0)
     last = ledger.last_price.get(symbol)
-    # Danger zone: stop < last <= stop + proximity_r*R (engine.risk.portfolio_gates.stale_danger_zone).
+    # Danger zone: stop < last <= stop + proximity_r*R (trade.risk.portfolio_gates.stale_danger_zone).
     # If last <= stop the synthetic stop already fired on that priced tick; if last is far above, a
     # gap is not (yet) threatening the stop.
     danger = stale_danger_zone(
@@ -5867,13 +5868,13 @@ def _make_alert(
 
 def _resolve_kill_switch_path(settings: Settings) -> Path:
     """The GLOBAL kill switch file the operator / dashboard / RiskEngine all share. A run artifact
-    it is NOT — it is one operator control — so it lives at the SHARED state root, not the mode
-    partition. ``KILL_SWITCH_PATH`` overrides; else SHARED_STATE_DIR/kill_switch.json (the
+    it is NOT — it is one operator control — so it lives at the shared state root, not the mode
+    partition. ``KILL_SWITCH_PATH`` overrides; else DATA_STATE_DIR/kill_switch.json (the
     convention KillSwitch documents)."""
     override = settings.get("KILL_SWITCH_PATH")
     if override:
         return Path(override).resolve()
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     path = (Path(state_root) / _KILL_SWITCH_FILE).resolve()
     # 절대경로 강제(audit 2026-06-10): 상대 base면 cwd마다 다른 파일을 가리킨다 — order_loop(read)와
     # dashboard(write)가 다른 cwd에서 돌면 서로 다른 kill 파일을 보고, *존재하는* ACTIVE 스위치를
@@ -5885,7 +5886,7 @@ def _resolve_kill_switch_path(settings: Settings) -> Path:
             extra={
                 "state_root": state_root,
                 "resolved": str(path),
-                "detail": "SHARED_STATE_DIR is relative — resolved against cwd; set an absolute "
+                "detail": "DATA_STATE_DIR is relative — resolved against cwd; set an absolute "
                 "path so the order loop and dashboard share one kill-switch file regardless of cwd",
             },
         )
@@ -5894,15 +5895,15 @@ def _resolve_kill_switch_path(settings: Settings) -> Path:
 
 def _resolve_trading_arm_path(settings: Settings) -> Path:
     """B-1-4: the trading-arm file the operator writes (``--arm-minutes``) and the loop reads each
-    tick. Like the kill switch it is ONE operator control at the SHARED state root (not a run
-    artifact). ``TRADING_ARM_PATH`` overrides; else SHARED_STATE_DIR/trading_arm.json. Absolute so
+    tick. Like the kill switch it is ONE operator control at the shared state root (not a run
+    artifact). ``TRADING_ARM_PATH`` overrides; else DATA_STATE_DIR/trading_arm.json. Absolute so
     the arming process and the loop see the SAME file regardless of cwd (fail-closed=disarmed if not)."""
     override = settings.get("TRADING_ARM_PATH")
     if override:
         return Path(override).resolve()
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     path = (Path(state_root) / TRADING_ARM_FILE).resolve()
-    # Absolute-path warning (mirrors _resolve_kill_switch_path): a relative SHARED_STATE_DIR resolves
+    # Absolute-path warning (mirrors _resolve_kill_switch_path): a relative DATA_STATE_DIR resolves
     # against cwd, so the ARMING process (operator, possibly a different cwd) and the loop could point
     # at DIFFERENT files — the operator arms file A while the loop reads file B (absent → DISARMED).
     # That mis-resolution fails SAFE (disarmed) but silently defeats an intended arm, so warn the
@@ -5913,7 +5914,7 @@ def _resolve_trading_arm_path(settings: Settings) -> Path:
             extra={
                 "state_root": state_root,
                 "resolved": str(path),
-                "detail": "SHARED_STATE_DIR is relative — resolved against cwd; set an absolute path "
+                "detail": "DATA_STATE_DIR is relative — resolved against cwd; set an absolute path "
                 "so the arming process and the order loop share one trading-arm file regardless of cwd",
             },
         )
@@ -6368,10 +6369,10 @@ def main(argv: list[str] | None = None) -> None:
     # instead of trading the boot snapshot all session. The reloader's first current() rehydrates the
     # queue (WATCH/APPROACH resume), so no separate boot snapshot is needed.
     candidate_reloader = ScenarioQueueReloader(settings)
-    # P1-2: per-tick liveness heartbeat at <SHARED_STATE_DIR>/heartbeat_order.json (shared root, like
+    # P1-2: per-tick liveness heartbeat at <DATA_STATE_DIR>/heartbeat_order.json (shared root, like
     # kill_switch.json — one external checker covers all loops). The external checker (launchd) alerts
     # if this stays "running" but goes stale = a hung/crashed loop that can't announce its own death.
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     heartbeat = make_heartbeat_writer(state_root, "order", env=runtime.config.env)
 
     # P1-3: calm STATE-TRANSITION pushes (진입/청산/부분청산/상태변화) — INFORMATIONAL, distinct from the

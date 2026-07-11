@@ -48,8 +48,8 @@ def _settings(tmp_path, **overrides):
         "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
         "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
         "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01", "ENABLE_TRADING": "false",
-        "SHARED_STATE_DIR": str(tmp_path / "state"),
-        "SHARED_LOG_DIR": str(tmp_path / "logs"),
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "DATA_LEDGER_DIR": str(tmp_path / "logs"),
     }
     base.update(overrides)
     return Settings({k: v for k, v in base.items() if v is not None}, "test")

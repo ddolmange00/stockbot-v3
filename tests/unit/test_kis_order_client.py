@@ -7,11 +7,10 @@ import httpx
 import pytest
 from trade.execute.kis_order_client import KisOrderClient, OrderGateError
 from trade.execute.paper_broker import OrderType
+from trade.shared.kis.auth import KisTokenManager
+from trade.shared.kis.config import PAPER_TR_IDS, KisConfig
 from trade.shared.kis.rate_limiter import KisRateLimiter
-
-from v3_trader.execution.kis_auth import KisTokenManager
-from v3_trader.execution.kis_config import PAPER_TR_IDS, KisConfig
-from v3_trader.execution.kis_transport import KisApiError
+from trade.shared.kis.transport import KisApiError
 
 BASE = "https://openapivts.koreainvestment.com:29443"
 
@@ -569,7 +568,7 @@ def test_order_persistent_token_expiry_bounded_repost_count():
 def test_order_and_read_share_one_limiter_instance():
     """The single-shared-instance contract: in the trader, the read client and the
     order client must receive the SAME limiter object (one per-process budget)."""
-    from v3_trader.execution.kis_client import KisReadOnlyClient
+    from trade.shared.kis.client import KisReadOnlyClient
 
     limiter = KisRateLimiter()
     cfg = _config()

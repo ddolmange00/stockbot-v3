@@ -67,8 +67,8 @@ def build_live_intraday_provider(
 ) -> KisIntradayBarsProvider:
     """라이브 KIS 분봉(UN 통합) provider (SCAN-6 슬라이스4, INTRADAY_HOT 전용).
 
-    discord.env의 읽기전용 KIS 앱키로 quote 클라이언트를 빌드(계좌 없음 — DiscordEnvGuard가
-    KIS_ACCOUNT_NO 차단 → 주문/잔고 구조적 불가). 자격증명 부재 시 build_quote_client가
+    trade.env의 KIS 앱키로 account-less quote 클라이언트를 빌드(계좌 없음 — KisQuoteOnlyConfig에
+    계좌 필드가 없어 주문/잔고 구조적 불가). 자격증명 부재 시 build_quote_client가
     KisConfigError로 fail-loud(원칙 D: half-built 금지 — INTRADAY_HOT은 KIS 분봉이 필수이므로
     키 없으면 빈 스캔 대신 실패). scout 통과분에만 분봉 fetch(rate-limit).
 
@@ -115,7 +115,7 @@ def build_news_provider(settings: Settings) -> NaverNewsProvider | None:
     """NAVER 키가 있으면 라이브 NaverNewsProvider, 없으면 None(뉴스 태그 omit).
 
     키 부재 = data-honest omit(스캔은 정상, 뉴스 soft 태그만 빠짐). 키 누출 위험 없음
-    (분석 키, KIS-scope 아님 — DiscordEnvGuard 허용). 미설정도 정상 운영(원칙 D: dangling
+    (분석 키, KIS-scope 아님). 미설정도 정상 운영(원칙 D: dangling
     아님 — provider None이면 enrich_news 자체가 omit).
     """
     cid = settings.get("NAVER_CLIENT_ID", "")

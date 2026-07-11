@@ -1,14 +1,13 @@
-"""Tests for KIS paper config resolution (v3_trader/execution/kis_config.py)."""
+"""Tests for KIS paper config resolution (trade/shared/kis/config.py)."""
 from __future__ import annotations
 
 import pytest
-from trade.shared.utils.env_loader import Settings
-
-from v3_trader.execution.kis_config import (
+from trade.shared.kis.config import (
     PAPER_TR_IDS,
     KisConfigError,
     from_settings,
 )
+from trade.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -104,7 +103,7 @@ from trade.shared.kis.config import KisQuoteOnlyConfig, from_quote_settings  # n
 
 
 def _quote_settings(**overrides):
-    """discord-style settings: KIS app key/secret but NO account (DiscordEnvGuard)."""
+    """account-less quote settings: KIS app key/secret but NO account (KisQuoteOnlyConfig)."""
     base = {
         "KIS_ENV": "paper",
         "KIS_BASE_URL": PAPER_URL,
@@ -147,8 +146,8 @@ def test_from_quote_settings_missing_credential(missing):
 
 
 def test_from_quote_settings_refuses_account_no():
-    """구조적 방화벽(Codex MAJOR-1): DiscordEnvGuard를 우회한 직접 호출자가 계좌-보유 settings를
-    넘겨도 quote 빌더 자체가 거부 — read-only 경계를 config 빌더의 속성으로."""
+    """구조적 방화벽(Codex MAJOR-1): 계좌-보유 settings(예: trade.env)를 직접 넘겨도 quote
+    빌더 자체가 거부 — read-only 경계를 config 빌더의 속성으로(엔트리 가드에만 의존하지 않음)."""
     with pytest.raises(KisConfigError):
         from_quote_settings(_quote_settings(KIS_ACCOUNT_NO="12345678-01"))
 

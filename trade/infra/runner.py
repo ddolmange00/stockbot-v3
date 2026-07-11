@@ -36,7 +36,12 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from trade.shared.utils.env_loader import Settings, TraderEnvGuard, load_env
+from trade.shared.utils.env_loader import (
+    Settings,
+    TraderEnvGuard,
+    load_env,
+    reject_legacy_shared_dirs,
+)
 from trade.shared.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
@@ -129,22 +134,21 @@ class _ScanScheduler:
 
     Fail-soft by construction: a scan raising is caught here (never propagates to the
     trade-tick thread), retried up to 3x/day then given up for the day. Durable done
-    markers under ``<SHARED_STATE_DIR>/scan_markers/`` make a restart never re-run a
+    markers under ``<DATA_STATE_DIR>/scan_markers/`` make a restart never re-run a
     slot already completed today.
     """
 
     def __init__(self, settings: Settings, *, stop: threading.Event) -> None:
         self._settings = settings
         self._stop = stop
-        state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
-        self._marker_dir = Path(state_root) / "scan_markers"
+        from trade.shared.paths import DATA_STATE_DIR, scan_markers_dir, scan_requests_dir
+
+        state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+        self._marker_dir = scan_markers_dir(state_root)
         self._marker_dir.mkdir(parents=True, exist_ok=True)
         self._tries: dict[str, int] = {}
         # S6-B2: keyless discord 표면이 남긴 on-demand 스캔 요청 마커(러너=키 보유 프로세스가 집행).
-        from trade.shared.paths import DATA_STATE_DIR, scan_requests_dir
-
-        req_root = Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
-        self._scan_request_dir = scan_requests_dir(req_root)
+        self._scan_request_dir = scan_requests_dir(state_root)
 
     # -- marker helpers ---------------------------------------------------------
     def _done_marker(self, key: str, today: str) -> Path:
@@ -286,6 +290,7 @@ def main(argv: list[str] | None = None) -> None:
     settings = load_env(args.env_file)
     try:
         TraderEnvGuard.check(settings)  # boot guard FIRST — fail-closed
+        reject_legacy_shared_dirs(settings)  # D5: SHARED_* env 폐기 — fail-loud
     except Exception as exc:
         log.critical("Boot guard failed: %s", exc)
         sys.exit(1)

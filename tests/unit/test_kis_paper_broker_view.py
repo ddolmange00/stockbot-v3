@@ -21,8 +21,7 @@ from trade.execute.order_reconciler import (
 )
 from trade.execute.order_state_machine import OrderStateMachine
 from trade.execute.paper_broker import OrderType, Side
-
-from v3_trader.execution.kis_order_records import Holding
+from trade.shared.kis.order_records import Holding
 
 RID = "paper-20260529T0600Z-ab12"
 

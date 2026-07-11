@@ -1,4 +1,4 @@
-"""place_dynamic_ladder (engine.strategy.trade_plan) — 순수 동적 leg 배치 검증 (S0D 사다리 배치 슬라이스).
+"""place_dynamic_ladder (trade.strategy.trade_plan) — 순수 동적 leg 배치 검증 (S0D 사다리 배치 슬라이스).
 
 명세: 구조-앵커 + ATR 폴백 + 되돌림 통계 캘리브레이션. leg1 = max(anchor 아래 최근접 구조, anchor-k1*ATR),
 leg2 = max(2번째 구조, anchor-k2*ATR)·되돌림 밴드 클램프, invalidation = swing_hi - 0.67*(swing_hi-swing_lo).

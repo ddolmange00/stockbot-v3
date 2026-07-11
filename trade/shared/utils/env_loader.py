@@ -6,9 +6,10 @@ Usage:
     num = settings.get_int("SCAN_INTERVAL_SEC", 60)
 
 Boot guards:
-    DiscordEnvGuard.check(settings)   — raises if KIS keys present
+    SurfaceEnvGuard.check(settings)   — raises if ANY KIS_* key present (keyless surface)
     TraderEnvGuard.check(settings)    — raises if KIS_ENV mismatch or
                                         prod+ENABLE_TRADING without confirm
+    reject_legacy_shared_dirs(...)    — raises on any legacy SHARED_* env key (D5 이관)
 """
 from __future__ import annotations
 
@@ -74,6 +75,30 @@ def _parse_env_value(raw_val: str) -> str:
 
 class BootGuardError(RuntimeError):
     pass
+
+
+# S7-W2 (D5): 구 ``shared/`` 13디렉토리가 data/ 4계층으로 물리 이관되며 개별 아티팩트 ``SHARED_*`` env
+# 키는 폐기됐다. 실 env 파일이 ``SHARED_*`` 를 여전히 pin 하면 물리 이동이 무효화되는 조용한 이원화가
+# 되므로(코드는 이제 DATA_* 계층 키만 읽음) — alias 호환층을 두지 않고 **부팅 fail-loud** 로 잡는다.
+_LEGACY_SHARED_PREFIX = "SHARED_"
+
+
+def reject_legacy_shared_dirs(settings: Settings) -> None:
+    """구 ``SHARED_*`` 경로 env 키가 하나라도 있으면 부팅 거부(D5 이관 마이그레이션 안내).
+
+    ``shared/`` → ``data/`` 4계층 물리 이관(S7-W2) 후 코드는 ``DATA_STATE_DIR``·``DATA_LEDGER_DIR``·
+    ``DATA_LEARNING_DIR``·``DATA_OBSERVE_DIR`` 계층 키만 읽는다. env 가 구 ``SHARED_STATE_DIR`` 등을
+    계속 pin 하면 코드가 그 값을 무시해 구 경로가 아니라 신 기본 경로에 쓰는데, 운영자는 구 경로를
+    본다 — 조용한 이원화. 실 env 는 비밀 규율상 못 읽으므로 fail-loud 가 유일한 정직 경로다(봇 off·
+    재기동은 owner 수동이라 안전). 각 boot guard check 직후에 호출한다.
+    """
+    found = sorted(k for k in settings if k.startswith(_LEGACY_SHARED_PREFIX))
+    if found:
+        raise BootGuardError(
+            f"legacy SHARED_* env key(s) detected: {found} — shared/ 는 data/ 4계층으로 이관됐다(S7). "
+            "env 에서 SHARED_* 를 제거하라. 경로 오버라이드가 필요하면 DATA_ROOT / DATA_STATE_DIR / "
+            "DATA_LEDGER_DIR / DATA_LEARNING_DIR / DATA_OBSERVE_DIR 계층 키를 쓴다(개별 아티팩트 키 없음)."
+        )
 
 
 class Settings:
@@ -177,16 +202,6 @@ def load_env(env_file: str | Path) -> Settings:
 # Boot guards
 # ---------------------------------------------------------------------------
 
-# Keys that turn the discord (scanner) process from quotes-only into something that
-# can read balances or place orders. The scanner uses a READ-ONLY KIS app key for
-# live KR quotes (Phase 1-B), so KIS_APP_KEY / KIS_APP_SECRET are no longer blocked.
-# KIS_ACCOUNT_NO (CANO) is the structural firewall: inquire-balance and order-cash
-# both require an account number, so a quote key with no CANO injected is incapable
-# of touching money — that is what stays hard-blocked.
-_DISCORD_FORBIDDEN_KIS_KEYS = frozenset({
-    "KIS_ACCOUNT_NO",
-})
-
 # The keyless operational-surface guard rejects the WHOLE KIS namespace by prefix (SurfaceEnvGuard):
 # a decoupled surface consumes only exported snapshots and needs no KIS env at all.
 _SURFACE_KIS_PREFIX = "KIS_"
@@ -209,42 +224,14 @@ KIS_PAPER_URLS = _KIS_PAPER_URLS
 KIS_PROD_URLS = _KIS_PROD_URLS
 
 
-class DiscordEnvGuard:
-    """Verifies a discord env grants quotes-only KIS access, never trading.
-
-    Relaxed in Phase 1-B: the scanner needs a read-only KIS app key
-    (KIS_APP_KEY / KIS_APP_SECRET) for live KR quotes, so those are now permitted.
-    What stays hard-blocked is anything that turns a quote key into an
-    order/balance key — KIS_ACCOUNT_NO (CANO unlocks inquire-balance and
-    order-cash) and ENABLE_TRADING=true. With no account number injected the
-    credentials are structurally incapable of placing an order or reading a
-    balance, so the relaxation does not give the scanner trading power. DART /
-    BOK / Naver / other analysis keys were never blocked and are unaffected.
-    """
-
-    @staticmethod
-    def check(settings: Settings) -> None:
-        found = [k for k in _DISCORD_FORBIDDEN_KIS_KEYS if k in settings]
-        if found:
-            raise BootGuardError(
-                f"v3_discord: account-scoped KIS key(s) detected — the scanner is "
-                f"quotes-only and must never hold an account number (CANO unlocks "
-                f"inquire-balance / order-cash): {found}"
-            )
-        if settings.get_bool("ENABLE_TRADING"):
-            raise BootGuardError(
-                "v3_discord: ENABLE_TRADING=true is not allowed in the discord process"
-            )
-
-
 class SurfaceEnvGuard:
     """Verifies a keyless OPERATIONAL-SURFACE env holds NO KIS credentials at all (S4-이월 무키 가드).
 
     The redesigned surfaces (discord bot / dashboard / telegram surface) are pure CONSUMERS of the
     trade core's exported snapshots — they never call KIS, never scan, never order. So they must hold
     ZERO KIS credentials of ANY kind: not the account number, not the app key/secret, and not the
-    KIS_QUOTE_* quote-only namespace. This is STRICTER than DiscordEnvGuard (which permitted a
-    read-only quote key for the old in-process scanner): here the surface has no scan capability, so
+    KIS_QUOTE_* quote-only namespace. Unlike the trade process (which loads env/trade.env with the
+    account and — where present — the KIS_QUOTE_* namespace), the surface has no scan capability, so
     any KIS_* env is a misconfiguration and boot fail-closes on it (fail-loud, never silent).
 
     Any settings key with the ``KIS_`` prefix trips the guard (covers KIS_APP_KEY / KIS_APP_SECRET /

@@ -4,6 +4,26 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 /loop #11 — ★S7 완료 = flow_V2 캠페인 코드 완주 (v3_trader 소멸·D5 일원화·재기준선 9875)]**
+/loop 자율 계속. S7 = 캠페인 최종 청산: ①**v3_trader/ 완전 소멸**(shim 8 삭제·프로덕션 4 직결·테스트
+24 repath — 구 네임스페이스 실행성 참조 0) ②**2중 영속 루트 해소(D5 완결)**: 구 shared/ 14종 →
+data/{state,ledger,learning,observe} 물리 이동(193파일 무결)·경로 SSOT=trade/shared/paths.py·
+**legacy SHARED_* env=부팅 fail-loud**(4점 배선·alias 금지=조용한 이원화 차단) ③DiscordEnvGuard 폐기
+(KIS 8스크립트=trade.env+TraderEnvGuard·로컬 6=무가드·파일별 KIS 사용 분류표 판정) ④scan CLI 러너
+heartbeat 차단(cross-process 레이스 구조 마감·손상 스탬프=보수 차단) ⑤launchd scan plist 3종 폐기
+(러너 _SCAN_SLOTS 흡수 실증) ⑥provenance="trade.infra.scan_runner" ⑦**스캔 quote 자격증명 수렴**
+(build_quote_client가 KIS_QUOTE_* split 우선 — 러너 in-process 스캔이 trade.env에서 KIS 신호 omit하던
+S4 이월 잠복 결함 재가동 전 제거) ⑧architecture.md/security.md 신 세계관 재작성.
+**검수**: safety-auditor **MERGE-OK**(kill/arm/heartbeat/order-state 시맨틱 byte-동형·발주 게이트
+diff 0·불변식 6/6) + closeout 3건 즉시 집행(protected_paths=data/ 복구·restart_bot scan env·PROFILE
+checks). verdict = `self-reviewed, no cross-model`(로직 diff 0·Grok 예약 미해당).
+검증: **9875 passed/2 skipped/0 failed·ruff clean·validate_state ✅·shared/ 소멸**.
+**잔여 귀속(result.md 5건)**: 장중 실관측+KIS_QUOTE_* 실키(→평일 재가동 절차)·validate_state 경로
+(→owner 승인 게이트)·설치 launchd(→owner 재가동)·문서 역사서술(보존 판정).
+**다음**: ①**알파 구체화 루프**(owner 2026-07-11 — 캠페인 완주 후 스캔 전략·세부 진입 전략 추가:
+S3 이월[264봉 probe·MPL prior shadow 재보정·theme provider·TRENDLINE]·신규 스캔/진입 전략 조사·설계)
+②(평일) 봇 재가동 + 장중 실관측(S7 잔여 1) + rate/264봉/TR_ID probe.
+─────────────────────────────────────────
 현재: **[2026-07-12 /loop #10 — ★S6 완료: 운영표면 분리 (디스크풀 중단 복구 → 완결·검수 6건 근본수정)]**
 /loop 자율 계속. 직전 세션이 S5 박제(2fad373)·S6-A(4d2698b) 커밋 후 S6-B 도중 디스크 풀로 사망 —
 미커밋 52건에서 재개해 완결. **산출**: ①surface/ 확정(out_*·v3_discord 소멸·봇 진입점 surface/discord/

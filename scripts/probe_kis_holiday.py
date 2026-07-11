@@ -13,7 +13,7 @@ KIS 문서 기준(probe가 검증할 가설):
   ⚠️ 모의(paper) 미지원 가능성 — 실패 응답도 그대로 표면화(그게 이 probe의 답).
 
 ⚠️ read-only(계좌·주문 무관, 시장 메타데이터). 주말/장외 실행 가능(휴장일 데이터는 정적).
-사용: python -m scripts.probe_kis_holiday --env-file env/discord.env [--base-date 20260613]
+사용: python -m scripts.probe_kis_holiday --env-file env/trade.env [--base-date 20260613]
 출력: env 종류 + rt_cd/msg_cd + row 수 + 첫 rows의 필드명/값. 비밀 미출력.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ import argparse
 import json
 
 from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import TraderEnvGuard, load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
@@ -34,9 +34,9 @@ _PATH = "/uapi/domestic-stock/v1/quotations/chk-holiday"
 def _build_client(settings, *, quote_namespace: bool):
     """read-only 클라이언트. quote_namespace=True면 KIS_QUOTE_*(P2-6, 계좌 없는 prod quote 키)로
     빌드(observe와 동일 패턴: KisQuoteOnlyConfig=계좌 필드 자체가 없어 주문 구조적 불가). False면
-    discord read-only 키(DiscordEnvGuard로 계좌/ENABLE_TRADING 부재 검증)."""
+    trade.env 의 KIS 키(TraderEnvGuard 로 KIS_ENV·prod+ENABLE_TRADING 정합 검증)."""
     if not quote_namespace:
-        DiscordEnvGuard.check(settings)
+        TraderEnvGuard.check(settings)
         return build_quote_client(settings), settings.get("KIS_ENV")
     import httpx
     from trade.infra.runtime.live_boot import build_quote_stack
@@ -82,7 +82,7 @@ def probe(env_file: str, base_date: str, *, quote_namespace: bool = False) -> in
 def main() -> int:
     configure_logging(json_output=False)
     ap = argparse.ArgumentParser()
-    ap.add_argument("--env-file", required=True)
+    ap.add_argument("--env-file", default="env/trade.env")
     ap.add_argument("--base-date", default="20260613")
     ap.add_argument(
         "--quote-namespace", action="store_true",

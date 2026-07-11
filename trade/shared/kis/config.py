@@ -191,9 +191,9 @@ def from_settings(settings: Settings) -> KisConfig:
 class KisQuoteOnlyConfig:
     """Account-less read-only KIS config for live quotes (SCAN-4/6).
 
-    v3_discord scans need live KIS quotes (price/orderbook/minute) but must NEVER
-    hold an account — DiscordEnvGuard hard-blocks KIS_ACCOUNT_NO so balance/order is
-    structurally impossible. This config carries ONLY what query()/auth/transport
+    Live KIS quotes (price/orderbook/minute) with NO account — this config has no
+    account_no field at all, so balance/order is structurally impossible on a quote
+    stack. It carries ONLY what query()/auth/transport
     read (base_url, app_key, app_secret, tr_ids): no account_no, no enable_trading.
 
     It is structurally usable wherever KisReadOnlyClient.query()/KisTokenManager/
@@ -225,10 +225,10 @@ class KisQuoteOnlyConfig:
 
 
 def from_quote_settings(settings: Settings) -> KisQuoteOnlyConfig:
-    """Build an account-less paper quote config (v3_discord). Fail-closed on prod/missing.
+    """Build an account-less paper quote config. Fail-closed on prod / account / missing.
 
-    Reads KIS_APP_KEY/SECRET + a paper base URL; requires NO account (DiscordEnvGuard
-    blocks KIS_ACCOUNT_NO). Reuses PAPER_TR_IDS — the order TR_IDs in that table are
+    Reads KIS_APP_KEY/SECRET + a paper base URL; refuses KIS_ACCOUNT_NO (structural firewall
+    below). Reuses PAPER_TR_IDS — the order TR_IDs in that table are
     inert here (no order client, no account to act on); only the quote ids are used.
     """
     env = settings.get("KIS_ENV", "").strip().lower()
@@ -237,12 +237,12 @@ def from_quote_settings(settings: Settings) -> KisQuoteOnlyConfig:
             f"quote-only KIS config is paper-only; KIS_ENV={env!r} refused"
         )
 
-    # Structural firewall (defense-in-depth beyond DiscordEnvGuard): refuse to build a quote
+    # Structural firewall (defense-in-depth): refuse to build a quote
     # config from account-bearing or trading-enabled settings, even for a direct caller that
     # bypassed the process boot guard. The config is already account-less (no account_no field),
     # but rejecting loudly here — rather than silently dropping an account the operator clearly
     # did not intend on a read-only path — keeps the read-only boundary a property of the config
-    # builder itself, not only of the entrypoint guard. Mirrors DiscordEnvGuard's checks.
+    # builder itself, not only of the entrypoint guard.
     if "KIS_ACCOUNT_NO" in settings:
         raise KisConfigError(
             "quote-only KIS config must not carry KIS_ACCOUNT_NO (CANO unlocks "

@@ -200,13 +200,13 @@ run_scan() {  # on-demand 수동 스캔 — one-shot(foreground). 스케줄 스�
   case "$mode" in
     premarket|PREMARKET)
       echo "🔍 장전 스캔 (PREMARKET) — 후보 생성…"
-      "$PY" -m trade.infra.scan_runner --env-file "$DISCORD_ENV" --scan-mode PREMARKET --log-json ;;
+      "$PY" -m trade.infra.scan_runner --env-file "$TRADE_ENV" --scan-mode PREMARKET --log-json ;;
     intraday|intraday_hot)
       echo "🔍 장중 스캔 (intraday_hot)…"
-      "$PY" -m trade.infra.scan_runner --env-file "$DISCORD_ENV" --profile intraday_hot --log-json ;;
+      "$PY" -m trade.infra.scan_runner --env-file "$TRADE_ENV" --profile intraday_hot --log-json ;;
     measurement|eod|EOD)
       echo "🔍 EOD 측정 스캔…"
-      "$PY" -m trade.infra.scan_runner --env-file "$DISCORD_ENV" --measurement ;;
+      "$PY" -m trade.infra.scan_runner --env-file "$TRADE_ENV" --measurement ;;
     *)
       echo "❌ 알 수 없는 스캔 모드: $mode  (premarket | intraday | measurement)"
       exit 2 ;;

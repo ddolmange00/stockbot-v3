@@ -60,7 +60,7 @@ from trade.observe.providers.krx_ohlcv import (
 from trade.shared.contracts.candidate_schema import parse_candidate_file
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.utils.atomic_json import read_json, write_json
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.provenance import new_run_id
 
@@ -430,7 +430,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "last N past trading dates and emit a cohort of candidate files for the backtest/"
         "overfitting runner to measure."
     )
-    p.add_argument("--env-file", required=True, help="KRX 인증용 env(KRX_ID/KRX_PW), KIS-firewalled")
+    p.add_argument("--env-file", required=True, help="KRX 인증용 env(KRX_ID/KRX_PW) — 무 KIS(로컬/KRX read-only)")
     p.add_argument("--market", default="KR")
     p.add_argument(
         "--last-n-days", type=int, default=20,
@@ -455,9 +455,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(level="INFO", json_output=args.log_json)
 
-    # KIS-firewalled env load + KRX MDC login (same gate the verdict/backtest runners use).
+    # 무 KIS(로컬/KRX read-only) — env 는 KRX MDC 로그인용 KRX_ID/KRX_PW 만 쓴다(env guard 불요).
     settings = load_env(args.env_file)
-    DiscordEnvGuard.check(settings)
     from trade.observe.providers.krx_session import authenticate_krx
 
     authenticate_krx(settings)

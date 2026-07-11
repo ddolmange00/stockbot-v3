@@ -35,11 +35,10 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.kis.auth import KisAuthError
+from trade.shared.kis.client import KisApiError
+from trade.shared.kis.order_records import BalanceParseError
 from trade.shared.utils.env_loader import Settings
-
-from v3_trader.execution.kis_auth import KisAuthError
-from v3_trader.execution.kis_client import KisApiError
-from v3_trader.execution.kis_order_records import BalanceParseError
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 NOW = "2026-05-29T06:00:00+00:00"
@@ -81,8 +80,8 @@ def _settings(tmp_path, **overrides):
         "KIS_ENV": "paper", "KIS_BASE_URL": PAPER_URL,
         "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
         "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01", "ENABLE_TRADING": "false",
-        "SHARED_STATE_DIR": str(tmp_path / "state"),
-        "SHARED_LOG_DIR": str(tmp_path / "logs"),
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "DATA_LEDGER_DIR": str(tmp_path / "logs"),
     }
     base.update(overrides)
     return Settings({k: v for k, v in base.items() if v is not None}, "test")
@@ -461,7 +460,7 @@ def _write_observe_env(tmp_path, **extra) -> Path:
         "KIS_ENV=paper", f"KIS_BASE_URL={PAPER_URL}",
         f"KIS_APP_KEY={'k' * 36}", f"KIS_APP_SECRET={'s' * 180}",
         f"KIS_ACCOUNT_NO={ACCT}", "KIS_ACCOUNT_PD=01", "ENABLE_TRADING=false",
-        f"SHARED_STATE_DIR={tmp_path / 'state'}", f"SHARED_LOG_DIR={tmp_path / 'logs'}",
+        f"DATA_STATE_DIR={tmp_path / 'state'}", f"DATA_LEDGER_DIR={tmp_path / 'logs'}",
     ]
     lines += [f"{k}={v}" for k, v in extra.items()]
     p = tmp_path / "trader.observe.env"
@@ -520,7 +519,7 @@ def test_main_wires_kill_switch_source(tmp_path, monkeypatch):
     reader = captured["kill_switch_active"]
     assert callable(reader)
     assert reader() is False                              # kill 파일 없음 → 비활성
-    kill_path = tmp_path / "state" / "kill_switch.json"   # SHARED_STATE_DIR=<tmp>/state
+    kill_path = tmp_path / "state" / "kill_switch.json"   # DATA_STATE_DIR=<tmp>/state
     kill_path.parent.mkdir(parents=True, exist_ok=True)
     kill_path.write_text(_json.dumps({"active": True, "reason": "test"}))
     assert reader() is True                               # kill ON → 콜러블이 즉시 재읽어 반영

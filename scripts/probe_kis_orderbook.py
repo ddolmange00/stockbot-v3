@@ -10,14 +10,14 @@ from __future__ import annotations
 import sys
 
 from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _ORDERBOOK_PATH = "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn"
 
 
 def main() -> int:
-    settings = load_env("env/discord.env")
-    DiscordEnvGuard.check(settings)
+    settings = load_env("env/trade.env")
+    TraderEnvGuard.check(settings)
     client = build_quote_client(settings)
     tr_book = client.config.tr_ids.orderbook
     symbol = "005930"

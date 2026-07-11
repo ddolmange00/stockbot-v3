@@ -29,9 +29,15 @@ from surface.telegram.notifier import TelegramNotifier
 
 from trade.entry.scenario_queue import ScenarioQueueStore
 from trade.shared.contracts.candidate_schema import MARKETS
-from trade.shared.paths import DATA_STATE_DIR, scenario_queue_path
+from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR, scenario_queue_path
 from trade.shared.utils.atomic_json import append_jsonl
-from trade.shared.utils.env_loader import BootGuardError, Settings, TraderEnvGuard, load_env
+from trade.shared.utils.env_loader import (
+    BootGuardError,
+    Settings,
+    TraderEnvGuard,
+    load_env,
+    reject_legacy_shared_dirs,
+)
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.time_utils import market_trading_date, trading_date_str, utc_now_iso
 
@@ -126,6 +132,7 @@ def _boot(env_file: str, force_log_json: bool) -> Settings:
     settings = load_env(env_file)
     try:
         TraderEnvGuard.check(settings)
+        reject_legacy_shared_dirs(settings)  # D5: SHARED_* env 폐기 — fail-loud
     except Exception as exc:
         log.critical("Boot guard failed: %s", exc)
         sys.exit(1)
@@ -144,7 +151,7 @@ def main(argv: list[str] | None = None) -> None:
     store = ScenarioQueueStore(
         scenario_queue_path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
     )
-    log_dir = Path(settings.get("SHARED_LOG_DIR", "shared/logs"))
+    log_dir = Path(settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR))
     notifier = TelegramNotifier.from_settings(settings)
 
     run_once(

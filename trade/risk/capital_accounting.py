@@ -4,7 +4,7 @@ skeleton CX-3: Allocator 선결 = Risk·Allocator·report 가 공유하는 gross
 order_loop._compute_gross_exposure + GrossExposure 를 verbatim 이동(로직 0 변경·byte-identity). RG-M2
 하드닝 이력(Codex /codex-safety)이 본문 주석에 박혀 있다 — 그대로 보존. order_loop 은 이 모듈을 import.
 
-의존: Holding(trade.shared.kis.order_records) + OpenBuyIntent(engine.position.position_store) +
+의존: Holding(trade.shared.kis.order_records) + OpenBuyIntent(trade.manage.position_store) +
 PriceSnapshot(trade.shared.contracts.feed_models) — 전부 engine 타입(단방향). 이 모듈은 order_loop 을 import 하지 않는다(순환 0).
 """
 

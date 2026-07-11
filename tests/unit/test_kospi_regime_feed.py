@@ -10,8 +10,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from trade.observe.market_context.kospi_regime_feed import KospiRegimeFeed
-
-from v3_trader.execution.kis_client import KisApiError
+from trade.shared.kis.client import KisApiError
 
 UTC = timezone.utc  # noqa: UP017
 # 2026-06-03 05:00 UTC = 14:00 KST -> KR trading date 2026-06-03

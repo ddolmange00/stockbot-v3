@@ -29,8 +29,8 @@ def _env_file(tmp_path, *, mode="shadow", kis_env="paper", base=PAPER_URL, enabl
         "KIS_ACCOUNT_NO=12345678\n"
         f"ENABLE_TRADING={enable}\n"
         f"TRADE_MODE={mode}\n"
-        f"SHARED_STATE_DIR={tmp_path / 'state'}\n"
-        f"SHARED_LOG_DIR={tmp_path / 'logs'}\n"
+        f"DATA_STATE_DIR={tmp_path / 'state'}\n"
+        f"DATA_LEDGER_DIR={tmp_path / 'logs'}\n"
     )
     return str(p)
 
@@ -55,7 +55,7 @@ def test_bad_trade_mode_exits_nonzero(tmp_path):
     p.write_text(
         f"KIS_ENV=paper\nKIS_BASE_URL={PAPER_URL}\nKIS_APP_KEY={'k' * 36}\n"
         f"KIS_APP_SECRET={'s' * 180}\nKIS_ACCOUNT_NO=12345678\nENABLE_TRADING=false\n"
-        f"TRADE_MODE=bogus\nSHARED_STATE_DIR={tmp_path / 'state'}\nSHARED_LOG_DIR={tmp_path / 'logs'}\n"
+        f"TRADE_MODE=bogus\nDATA_STATE_DIR={tmp_path / 'state'}\nDATA_LEDGER_DIR={tmp_path / 'logs'}\n"
     )
     with pytest.raises(SystemExit) as exc:
         runner.main(["--env-file", str(p), "--no-scan", "--dry-dispatch"])
@@ -73,7 +73,7 @@ def test_boot_guard_failure_exits_nonzero(tmp_path):
 # --------------------------- scan scheduler ---------------------------
 
 def _scheduler(tmp_path):
-    settings = Settings({"SHARED_STATE_DIR": str(tmp_path / "state")}, "test")
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
     sched = runner._ScanScheduler(settings, stop=threading.Event())
     calls: list[str] = []
     sched._run_scan = lambda mode: calls.append(mode)  # type: ignore[method-assign]

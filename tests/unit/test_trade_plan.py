@@ -1,4 +1,4 @@
-"""TradePlan (engine.strategy.trade_plan) — L1 진입 기하 단일 소스 검증 (flow/13 R3-S1).
+"""TradePlan (trade.strategy.trade_plan) — L1 진입 기하 단일 소스 검증 (flow/13 R3-S1).
 
 핵심 게이트 = 스캐너 산출 scenario_* byte-identical. build_trade_plan(prefer_stop_source=False)이
 thesis_classifier.derive_scenario(=기존 스캐너 경로)와 **모든** playbook x 레벨 유/무에서 동일해야 한다

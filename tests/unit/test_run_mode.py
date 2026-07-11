@@ -1,4 +1,4 @@
-"""Tests for the 5D run-mode partition firewall (v3_trader/runtime/run_mode.py).
+"""Tests for the 5D run-mode partition firewall (trade/infra/runtime/run_mode.py).
 
 The firewall is the structural guard against the V2 contamination failure
 (live + counterfactual writers sharing a partition). These tests pin every

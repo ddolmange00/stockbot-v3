@@ -44,6 +44,7 @@ from trade.learn.measurement.shadow_trade_summary import (  # noqa: E402
     summarize_shadow_trades,
 )
 from trade.shared.contracts.dashboard_state import SystemStatus  # noqa: E402
+from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR  # noqa: E402
 from trade.shared.utils.atomic_json import read_json_or_none  # noqa: E402
 
 _KST = ZoneInfo("Asia/Seoul")
@@ -97,8 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         help="RunMode 파티션(counterfactual=shadow 기본·또는 paper). 기본 counterfactual",
     )
     p.add_argument("--date", default=None, help="집계 기준일 YYYY-MM-DD(미지정=오늘 KST)")
-    p.add_argument("--state-root", default=str(_REPO / "shared" / "state"))
-    p.add_argument("--log-root", default=str(_REPO / "shared" / "logs"))
+    p.add_argument("--state-root", default=str(_REPO / DATA_STATE_DIR))
+    p.add_argument("--log-root", default=str(_REPO / DATA_LEDGER_DIR))
     p.add_argument(
         "--env-file", default=None,
         help="트레이더 env(텔레그램 토큰) 경로. 미지정=텔레그램 미발송(stdout 만)",

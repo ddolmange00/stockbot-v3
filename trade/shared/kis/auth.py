@@ -329,7 +329,7 @@ class KisTokenManager:
             )
         except OSError as exc:
             # Persisting the token is an optimisation (cross-process reuse); a write
-            # failure (disk full / unwritable SHARED_STATE_DIR) must NOT turn a freshly
+            # failure (disk full / unwritable DATA_STATE_DIR) must NOT turn a freshly
             # issued, in-memory token into an auth failure that stops live protection.
             # Log the error TYPE only — never the token/path contents. (AtomicWriteError
             # subclasses OSError.)

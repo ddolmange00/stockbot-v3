@@ -1,4 +1,4 @@
-"""Tests for the KIS token manager (v3_trader/execution/kis_auth.py).
+"""Tests for the KIS token manager (trade/shared/kis/auth.py).
 
 Uses httpx.MockTransport for deterministic issuance and a stepped fake clock for
 expiry/cooldown. No real network, no real credentials.
@@ -9,9 +9,8 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-
-from v3_trader.execution.kis_auth import KisAuthError, KisTokenManager, _fingerprint
-from v3_trader.execution.kis_config import PAPER_TR_IDS, KisConfig
+from trade.shared.kis.auth import KisAuthError, KisTokenManager, _fingerprint
+from trade.shared.kis.config import PAPER_TR_IDS, KisConfig
 
 BASE = "https://openapivts.koreainvestment.com:29443"
 

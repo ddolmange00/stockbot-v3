@@ -4,5 +4,6 @@
 양쪽이 공유하는 read-only KIS 1차요소(config·auth·transport·client)를 여기로 승격한다.
 주문 제출 경로(kis_order_client 등)는 trade.execute 으로 분리된다 — 여기엔 상태 변경 코드가 없다.
 
-v3_trader.execution.* 의 기존 import는 thin 재export shim으로 무동작 보장(원칙 D).
+소비자(observe feed·order path·discord scanner)는 ``trade.shared.kis.*`` 를 직접 import한다
+(구 ``v3_trader.execution.*`` 재export shim은 S7-W1에서 청산).
 """

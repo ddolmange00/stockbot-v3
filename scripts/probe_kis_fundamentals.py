@@ -12,7 +12,7 @@ V2 production 검증 TR/경로(data/providers/kis_api.py:1953-1957):
   FHKST66430400 profit-ratio · FHKST66430600 stability-ratio. params=FID_DIV_CLS_CODE("0"=연간)·
   fid_cond_mrkt_div_code("J")·fid_input_iscd(ticker).
 
-사용: python -m scripts.probe_kis_fundamentals --env-file env/discord.env [--ticker 005930]
+사용: python -m scripts.probe_kis_fundamentals --env-file env/trade.env [--ticker 005930]
 출력: endpoint별 output row 수 + 첫 row의 필드명(key) + stac_yymm 목록. 비밀 미출력.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 
 from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import TraderEnvGuard, load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 
 log = get_logger(__name__)
@@ -55,7 +55,7 @@ def _rows(envelope: dict) -> list[dict]:
 
 def probe(env_file: str, ticker: str) -> int:
     settings = load_env(env_file)
-    DiscordEnvGuard.check(settings)  # 계좌/ENABLE_TRADING 없는 read-only 키만
+    TraderEnvGuard.check(settings)  # trade.env KIS_ENV·prod+ENABLE_TRADING 정합
     client = build_quote_client(settings)
     params = {
         "FID_DIV_CLS_CODE": "0",          # 0=연결 연간
@@ -94,7 +94,7 @@ def probe(env_file: str, ticker: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="KIS 펀더 5종 paper field probe")
-    ap.add_argument("--env-file", required=True, help="discord.env (read-only KIS 키)")
+    ap.add_argument("--env-file", default="env/trade.env", help="trade.env (KIS 키)")
     ap.add_argument("--ticker", default="005930", help="6자리 KR 종목코드")
     ap.add_argument("--log-json", action="store_true")
     args = ap.parse_args(argv)

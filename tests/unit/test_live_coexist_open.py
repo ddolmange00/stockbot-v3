@@ -49,10 +49,9 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.kis.order_records import Holding
 from trade.shared.utils.env_loader import Settings
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
-
-from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -108,8 +107,8 @@ def _settings(tmp_path) -> Settings:
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
             "ENABLE_TRADING": "true",
-            "SHARED_STATE_DIR": str(tmp_path / "state"),
-            "SHARED_LOG_DIR": str(tmp_path / "logs"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_LEDGER_DIR": str(tmp_path / "logs"),
         },
         "test",
     )

@@ -36,9 +36,8 @@ from trade.infra.runtime.order_loop import (
 from trade.manage.models import Position, PositionAction, PositionState
 from trade.manage.position_store import RuntimeState
 from trade.manage.stop_manager import pyramid_new_stop
+from trade.shared.kis.order_records import Holding
 from trade.shared.utils.env_loader import Settings
-
-from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -60,8 +59,8 @@ def _settings(tmp_path) -> Settings:
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
             "ENABLE_TRADING": "true",
-            "SHARED_STATE_DIR": str(tmp_path / "state"),
-            "SHARED_LOG_DIR": str(tmp_path / "logs"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_LEDGER_DIR": str(tmp_path / "logs"),
         },
         "test",
     )

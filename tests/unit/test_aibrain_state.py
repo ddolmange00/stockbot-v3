@@ -111,7 +111,8 @@ def test_security_hooks_block_critical_cases():
     block_paths = [
         ("Write", "aibrain/engine/LOOP.md"),
         ("Edit", "env/discord.env"),
-        ("Write", "shared/candidates/x.json"),
+        ("Write", "data/state/kill_switch.json"),
+        ("Write", "data/observe/candidates/x.json"),
     ]
     for tool, fp in block_paths:
         assert _hook_denies(HOOK_PATHS, {"tool_name": tool, "tool_input": {"file_path": fp}}), fp

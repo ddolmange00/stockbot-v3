@@ -44,7 +44,7 @@ from trade.observe.providers.krx_session import authenticate_krx
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from trade.shared.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_ge
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now_iso
 from trade.strategy.watchlist import WATCHLIST_SEED_TAG
@@ -384,8 +384,7 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(level="INFO", json_output=args.log_json)
     _preimport_pykrx_quietly()
 
-    settings = load_env(args.env_file)
-    DiscordEnvGuard.check(settings)
+    settings = load_env(args.env_file)  # 무 KIS(로컬/KRX read-only) — env guard 불요
     authenticate_krx(settings)
 
     records: list[CandidateTagRecord] = []

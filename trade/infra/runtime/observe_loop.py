@@ -2271,15 +2271,15 @@ def main(argv: list[str] | None = None) -> None:
     # a file change (cheap stat() otherwise) and run_observe_loop drops expired candidates each pass.
     candidate_reloader = ScenarioQueueReloader(settings)
     # Bridge the observation to the dashboard: project each pass into DashboardState and write the
-    # ROOT shared/state/dashboard.json (NOT the mode partition — the dashboard reads the root, same
+    # ROOT DATA_STATE_DIR/dashboard.json (NOT the mode partition — the dashboard reads the root, same
     # as the orchestrator's write_dashboard). This lights up the live '트레이딩 루프 실시간' panel with
     # the per-candidate judgment/state/blocks instead of leaving it blank (the data was log-only).
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     dashboard_path = Path(state_root) / "dashboard.json"
     # 2.6-⑥ kill-switch 파일(order_loop 과 동일 경로·구성). 매 패스 read_active(fail-safe) 로 재읽기 — 같은
     # 파일을 order_loop/discord/operator 가 공유. observe(shadow)도 kill 을 관측해 대시보드 표시 + 진입 게이트 반영.
     _kill_switch_path = (Path(state_root) / "kill_switch.json").resolve()
-    # P1-2: per-pass liveness heartbeat at <SHARED_STATE_DIR>/heartbeat_observe.json (shared root).
+    # P1-2: per-pass liveness heartbeat at <DATA_STATE_DIR>/heartbeat_observe.json (shared root).
     heartbeat = make_heartbeat_writer(state_root, "observe", env=runtime.config.env)
     # DASH-4: accumulate per-candidate '왜 진입 안 됐나' per trading day under
     # <state_root>/observation_history/<date>.json. Disk is the accumulator (load→update→save each

@@ -1,6 +1,6 @@
 """Liveness heartbeat for the trader loops (P1-2 operational survivability).
 
-Each long-running loop (order, observe) stamps ``<SHARED_STATE_DIR>/heartbeat_<loop>.json`` on
+Each long-running loop (order, observe) stamps ``<DATA_STATE_DIR>/heartbeat_<loop>.json`` on
 every tick with ``status='running'``; on a CLEAN exit it stamps ``status='stopped'``. An external
 checker (:mod:`trade.infra.runtime.heartbeat_check`, launchd-scheduled) reads these and alerts the
 operator via Telegram when a loop that is supposedly 'running' has gone STALE (hung, or crashed
@@ -78,7 +78,7 @@ def make_heartbeat_writer(
         log.warning(
             "heartbeat_relative_state_root",
             extra={"loop": loop, "state_root": str(state_root), "resolved": str(path),
-                   "detail": "SHARED_STATE_DIR is relative — resolved against cwd; set an absolute path "
+                   "detail": "DATA_STATE_DIR is relative — resolved against cwd; set an absolute path "
                    "so the loop's heartbeat writer and the checker agree regardless of cwd"},
         )
 

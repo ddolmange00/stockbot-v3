@@ -93,7 +93,7 @@ class ManageParams:
     # 보정·prior-first). arm 1.0R = MFE 가 1R 미만이면 미평가(E4 capture ratio "진짜 움직인" 기준).
     giveback_arm_r: float = 1.0
     giveback_frac: float = 0.4
-    # M-7 time-stop 배선(flow/13 S0D §4 M-7·research/03 §6 시간손절). engine.position.time_stop 의 순수
+    # M-7 time-stop 배선(flow/13 S0D §4 M-7·research/03 §6 시간손절). trade.manage.time_stop 의 순수
     # decider 임계를 env 로 노출(TimeStopParams 필드명 그대로: stall_bars/min_mfe_r). manage() 가 최하위
     # precedence 로 compute_time_stop 을 평가(다른 액션 미발동 시). bars_held 는 caller(shadow)가 세션 기준
     # 산출·미제공(live)이면 time_stop 이 자체 None-계약으로 HOLD. 기본값 = TimeStopParams 기본(5봉/0.5R).

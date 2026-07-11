@@ -43,9 +43,8 @@ from trade.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
+from trade.shared.kis.order_records import Holding
 from trade.shared.utils.env_loader import Settings
-
-from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -89,8 +88,8 @@ def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
             "ENABLE_TRADING": enable_trading,
-            "SHARED_STATE_DIR": str(tmp_path / "state"),
-            "SHARED_LOG_DIR": str(tmp_path / "logs"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_LEDGER_DIR": str(tmp_path / "logs"),
         },
         "test",
     )
@@ -797,12 +796,12 @@ def test_resolve_kill_switch_path_default_and_override(tmp_path):
     """The kill switch is a GLOBAL operator control at the SHARED state root (not the mode
     partition); KILL_SWITCH_PATH overrides."""
     default = _resolve_kill_switch_path(
-        Settings({"SHARED_STATE_DIR": str(tmp_path / "state")}, "test")
+        Settings({"DATA_STATE_DIR": str(tmp_path / "state")}, "test")
     )
     assert default == (tmp_path / "state" / "kill_switch.json")
 
     override = _resolve_kill_switch_path(
-        Settings({"SHARED_STATE_DIR": str(tmp_path / "state"),
+        Settings({"DATA_STATE_DIR": str(tmp_path / "state"),
                   "KILL_SWITCH_PATH": str(tmp_path / "custom.json")}, "test")
     )
     assert override == (tmp_path / "custom.json")

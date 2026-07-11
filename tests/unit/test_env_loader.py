@@ -4,11 +4,12 @@ from pathlib import Path
 import pytest
 from trade.shared.utils.env_loader import (
     BootGuardError,
-    DiscordEnvGuard,
     EnvLoadError,
+    Settings,
     SurfaceEnvGuard,
     TraderEnvGuard,
     load_env,
+    reject_legacy_shared_dirs,
 )
 
 # ---------------------------------------------------------------------------
@@ -203,95 +204,7 @@ class TestLoadEnv:
 
 
 # ---------------------------------------------------------------------------
-# DiscordEnvGuard
-# ---------------------------------------------------------------------------
-
-class TestDiscordEnvGuard:
-    def test_clean_env_passes(self, tmp_path):
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            "SCAN_INTERVAL_SEC=300",
-        ])
-        s = load_env(p)
-        DiscordEnvGuard.check(s)  # should not raise
-
-    def test_account_no_rejected(self, tmp_path):
-        # CANO is the structural firewall — it unlocks balance/orders, so it stays
-        # hard-blocked even after the read-only relaxation.
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            "KIS_ACCOUNT_NO=12345678",
-        ])
-        s = load_env(p)
-        with pytest.raises(BootGuardError, match="account"):
-            DiscordEnvGuard.check(s)
-
-    @pytest.mark.parametrize("key", ["KIS_APP_KEY", "KIS_APP_SECRET"])
-    def test_readonly_app_key_allowed(self, tmp_path, key):
-        # Phase 1-B relaxation: a quote-only app key/secret is permitted (scanner
-        # needs live KR quotes). Without a CANO it cannot trade.
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            f"{key}=read-only-quote-key",
-        ])
-        s = load_env(p)
-        DiscordEnvGuard.check(s)  # should not raise
-
-    def test_app_key_secret_without_account_passes(self, tmp_path):
-        # The intended discord shape: app key + secret, NO account number.
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            "KIS_APP_KEY=key",
-            "KIS_APP_SECRET=secret",
-            "KIS_BASE_URL=https://openapi.koreainvestment.com:9443",
-        ])
-        s = load_env(p)
-        DiscordEnvGuard.check(s)  # should not raise
-
-    def test_app_key_with_account_still_rejected(self, tmp_path):
-        # Even alongside a valid read-only key, an account number is rejected.
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            "KIS_APP_KEY=key",
-            "KIS_APP_SECRET=secret",
-            "KIS_ACCOUNT_NO=12345678",
-        ])
-        s = load_env(p)
-        with pytest.raises(BootGuardError, match="account"):
-            DiscordEnvGuard.check(s)
-
-    def test_analysis_keys_allowed(self, tmp_path):
-        # DART / BOK / Naver analysis keys were never KIS-scoped and must pass.
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            "DART_API_KEY=dart",
-            "BOK_API_KEY=bok",
-            "NAVER_CLIENT_ID=nid",
-            "NAVER_CLIENT_SECRET=nsecret",
-        ])
-        s = load_env(p)
-        DiscordEnvGuard.check(s)  # should not raise
-
-    def test_enable_trading_true_rejected(self, tmp_path):
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            "ENABLE_TRADING=true",
-        ])
-        s = load_env(p)
-        with pytest.raises(BootGuardError, match="ENABLE_TRADING"):
-            DiscordEnvGuard.check(s)
-
-    def test_enable_trading_false_passes(self, tmp_path):
-        p = _write_env(tmp_path, [
-            "DISCORD_TOKEN=tok",
-            "ENABLE_TRADING=false",
-        ])
-        s = load_env(p)
-        DiscordEnvGuard.check(s)  # should not raise
-
-
-# ---------------------------------------------------------------------------
-# SurfaceEnvGuard (keyless operational surface — stricter than DiscordEnvGuard)
+# SurfaceEnvGuard (keyless operational surface — rejects the WHOLE KIS_* namespace)
 # ---------------------------------------------------------------------------
 
 class TestSurfaceEnvGuard:
@@ -328,8 +241,8 @@ class TestSurfaceEnvGuard:
         ],
     )
     def test_any_kis_key_rejected(self, tmp_path, key):
-        # Unlike DiscordEnvGuard (which permitted a read-only quote key), the keyless surface rejects
-        # the WHOLE KIS namespace — it has no scan/quote capability, so any KIS_* is a misconfig.
+        # The keyless surface rejects the WHOLE KIS namespace — it has no scan/quote
+        # capability, so any KIS_* (app key, account, or KIS_QUOTE_*) is a misconfig.
         p = _write_env(tmp_path, [
             "DISCORD_TOKEN=tok",
             f"{key}=whatever",
@@ -437,3 +350,41 @@ class TestTraderEnvGuard:
         s = load_env(p)
         with pytest.raises(BootGuardError, match="prod"):
             TraderEnvGuard.check(s)
+
+
+class TestRejectLegacySharedDirs:
+    """D5 (S7-W2): legacy SHARED_* path env keys must fail boot loud (no silent dual-persistence)."""
+
+    def test_clean_env_passes(self):
+        # data/ layer keys + unrelated keys are fine (no SHARED_ prefix).
+        reject_legacy_shared_dirs(Settings(
+            {"DATA_STATE_DIR": "data/state", "DATA_OBSERVE_DIR": "data/observe", "KIS_ENV": "paper"},
+            "test",
+        ))
+
+    def test_empty_env_passes(self):
+        reject_legacy_shared_dirs(Settings({}, "test"))
+
+    @pytest.mark.parametrize("key", [
+        "SHARED_STATE_DIR",
+        "SHARED_LOG_DIR",
+        "SHARED_CANDIDATES_DIR",
+        "SHARED_MEASUREMENT_CANDIDATES_DIR",
+        "SHARED_THESIS_DIR",
+    ])
+    def test_any_shared_key_rejected(self, key):
+        with pytest.raises(BootGuardError, match="SHARED_"):
+            reject_legacy_shared_dirs(Settings({key: "shared/whatever"}, "test"))
+
+    def test_error_names_all_offending_keys(self):
+        with pytest.raises(BootGuardError) as exc:
+            reject_legacy_shared_dirs(Settings(
+                {"SHARED_STATE_DIR": "x", "SHARED_LOG_DIR": "y", "DATA_STATE_DIR": "data/state"},
+                "test",
+            ))
+        msg = str(exc.value)
+        # the offending keys are named in the "detected:" list (before the '—' guidance separator);
+        # the DATA_* migration targets appear only in the guidance half, never flagged as offenders.
+        detected = msg.split("—")[0]
+        assert "SHARED_STATE_DIR" in detected and "SHARED_LOG_DIR" in detected
+        assert "DATA_STATE_DIR" not in detected

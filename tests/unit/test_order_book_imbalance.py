@@ -152,7 +152,7 @@ def test_parse_verified_fields_string_to_number():
 
 
 def test_parse_output1_as_dict_not_list():
-    """v3_trader.kis_feed parses both shapes — output1 may be the dict directly."""
+    """trade.observe.feed.kis_feed parses both shapes — output1 may be the dict directly."""
     book = _book_payload("10", "5")["output1"][0]
     snap = _parse_snapshot({"output1": book})
     assert snap is not None and len(snap.bid_sizes) == 10

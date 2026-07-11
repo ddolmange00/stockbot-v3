@@ -16,7 +16,7 @@ import sys
 from itertools import pairwise
 
 from trade.observe.providers.kis_quote_feed import build_quote_client
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import TraderEnvGuard, load_env
 from trade.shared.utils.kr_tick import kr_tick_size
 
 _ORDERBOOK_PATH = "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn"
@@ -83,8 +83,8 @@ def _check_symbol(client, tr_book: str, symbol: str) -> bool:
 
 def main() -> int:
     symbols = sys.argv[1:] or list(_DEFAULT_SYMBOLS)
-    settings = load_env("env/discord.env")
-    DiscordEnvGuard.check(settings)
+    settings = load_env("env/trade.env")
+    TraderEnvGuard.check(settings)
     client = build_quote_client(settings)
     tr_book = client.config.tr_ids.orderbook
 

@@ -1,4 +1,4 @@
-"""Tests for run provenance context (v3_trader/runtime/run_context.py)."""
+"""Tests for run provenance context (trade/infra/runtime/run_context.py)."""
 from __future__ import annotations
 
 import pytest

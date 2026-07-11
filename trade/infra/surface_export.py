@@ -44,8 +44,10 @@ from trade.manage.position_store import RuntimeStateStore, StateStoreError
 from trade.risk.kill_switch import read_active as read_kill_active
 from trade.shared.contracts.dashboard_state import PositionView
 from trade.shared.paths import (
+    DATA_LEDGER_DIR,
     DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
+    candidates_dir,
     scenario_queue_path,
     surface_snapshot_path,
     watchlist_path,
@@ -583,10 +585,10 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
     now = now or utc_now()
     trade_mode = _resolve_trade_mode(settings)
     env = (settings.get("KIS_ENV", "") or "").strip().lower()
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
-    log_root = settings.get("SHARED_LOG_DIR", "shared/logs") or "shared/logs"
-    state_dir = Path(settings.get("DATA_STATE_DIR", DATA_STATE_DIR))
-    candidates_dir = Path(settings.get("SHARED_CANDIDATES_DIR", "shared/candidates"))
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    log_root = settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR
+    state_dir = Path(state_root)
+    candidates_path = candidates_dir(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR))
     market = settings.get("SCAN_MARKET", "KR") or "KR"
 
     run_mode = _resolve_run_mode(settings, trade_mode)
@@ -610,7 +612,7 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "positions": positions_section,
         "scenarios": _read_scenarios(state_dir),
         "watchlist": _read_watchlist(state_dir),
-        "candidates": _read_latest_candidate(candidates_dir, market, now),
+        "candidates": _read_latest_candidate(candidates_path, market, now),
     }
 
 

@@ -1,13 +1,12 @@
-"""Tests for the live trading runtime boot (v3_trader/runtime/live_boot.py)."""
+"""Tests for the live trading runtime boot (trade/infra/runtime/live_boot.py)."""
 from __future__ import annotations
 
 import httpx
 import pytest
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.run_mode import SENTINEL_NAME, RunMode
+from trade.shared.kis.config import KisConfigError
 from trade.shared.utils.env_loader import Settings
-
-from v3_trader.execution.kis_config import KisConfigError
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -24,8 +23,8 @@ def _settings(tmp_path, **overrides):
         "KIS_ACCOUNT_NO": ACCT,
         "KIS_ACCOUNT_PD": "01",
         "ENABLE_TRADING": "false",
-        "SHARED_STATE_DIR": str(tmp_path / "state"),
-        "SHARED_LOG_DIR": str(tmp_path / "logs"),
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "DATA_LEDGER_DIR": str(tmp_path / "logs"),
     }
     base.update(overrides)
     base = {k: v for k, v in base.items() if v is not None}

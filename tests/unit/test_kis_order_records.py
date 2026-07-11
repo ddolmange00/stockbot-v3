@@ -10,8 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
-
-from v3_trader.execution.kis_order_records import (
+from trade.shared.kis.order_records import (
     BalanceParseError,
     CcldSummary,
     Holding,

@@ -47,6 +47,7 @@ from trade.shared.kis.config import (
     from_trader_quote_settings,
 )
 from trade.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
+from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR
 from trade.shared.utils.env_loader import Settings
 
 __all__ = ["LiveRuntime", "QuoteStack", "build_live_runtime", "build_quote_stack"]
@@ -156,7 +157,7 @@ def build_quote_stack(
     config = from_trader_quote_settings(settings)
     if config is None:
         return None
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     token_cache = token_cache_path(state_root, config.env, config.app_key, config.app_secret)
     token_manager = KisTokenManager(config, http, cache_path=token_cache)
     if probe_auth:
@@ -194,8 +195,8 @@ def build_live_runtime(
 
     run_id = make_run_id(mode, _compact_stamp(now_iso), nonce)
 
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
-    log_root = settings.get("SHARED_LOG_DIR", "shared/logs") or "shared/logs"
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    log_root = settings.get("DATA_LEDGER_DIR", DATA_LEDGER_DIR) or DATA_LEDGER_DIR
     partition = resolve_partition(mode, state_root=state_root, log_root=log_root)
     # Tie the run_id we will stamp on every persisted record to the partition we are about to
     # secure: the run_id's embedded mode MUST equal the partition's mode. run_id (make_run_id) and
@@ -214,7 +215,7 @@ def build_live_runtime(
     )
 
     client = http if http is not None else httpx.Client(timeout=15.0)
-    # P2-3: shared on-disk token cache under SHARED_STATE_DIR (NOT the mode partition)
+    # P2-3: shared on-disk token cache under DATA_STATE_DIR (NOT the mode partition)
     # so the scanner + observe + order processes that share the paper app key reuse ONE
     # issuance. Keyed by env AND credential fingerprint, so different keys never clobber
     # one file (the fingerprint binding inside also refuses a foreign token). atomic

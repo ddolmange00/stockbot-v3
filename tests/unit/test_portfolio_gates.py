@@ -1,7 +1,7 @@
 """결정핵 SSOT 슬라이스 1 (flow/07 §R3) — 동결 클로저 EQUAL 게이트.
 
 양측(shadow observe / order_loop / RiskEngine)이 각자 손으로 들고 있던 판정식·계산식을
-``engine.risk.portfolio_gates`` 순수함수로 흡수하기 前 상태를 **verbatim 동결**해, seeded 그리드
+``trade.risk.portfolio_gates`` 순수함수로 흡수하기 前 상태를 **verbatim 동결**해, seeded 그리드
 (경계 0/음수/inf/nan 포함)에서 ``old_shadow == old_live == new_common`` 3자 동등을 기계증명한다.
 byte-identical = 거동 무변경 슬라이스. 동결부가 서로 다르면(=이미 발산) 이 테스트가 STOP 신호.
 """

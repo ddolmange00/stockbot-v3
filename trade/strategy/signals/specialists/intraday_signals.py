@@ -18,7 +18,7 @@ V3 규율 (이 파일):
 매핑 출처:
   ORB        — V2 pipeline/scanners/orb_breakout.py (Zarattini-Aziz 2023). 1:1.
   VWAP       — V2엔 분봉 VWAP 없음 → engine/anchored_vwap.py TP=(H+L+C)/3 공식으로 신규.
-  RVOL-pace  — V2엔 세션정규화 없음 → v3_trader kis_indicator_feed.session_normalize 레퍼런스.
+  RVOL-pace  — V2엔 세션정규화 없음 → trade.observe.feed.kis_indicator_feed.session_normalize 레퍼런스.
 """
 from __future__ import annotations
 

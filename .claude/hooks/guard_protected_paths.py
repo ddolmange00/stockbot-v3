@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "aibrain" / "PROFILE.yaml"
 _HARD_DENY = "aibrain/engine/"  # 불변 엔진 T1 — 절대 쓰기 금지
 # PROFILE 파싱 실패/표류 시 fallback(보호 전소 방지). PROFILE 가 SSOT, 이건 안전망 복제.
-_FALLBACK_PROTECTED = ("env/", "shared/candidates/", "shared/state/", "scripts/launchd/", "aibrain/engine/")
+_FALLBACK_PROTECTED = ("env/", "data/state/", "data/observe/candidates/", "scripts/launchd/", "aibrain/engine/")
 
 
 def _protected_prefixes() -> list[str]:

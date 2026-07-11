@@ -5,7 +5,7 @@ order_tick 은 미배선이었다(order_loop 에 news_monitor grep 0). 이 슬�
 (anticipatory 옆)에 **동일 판정 함수** ``evaluate_news_invalidation`` 을 배선해 보유 포지션 악재공시
 전량청산을 live 에서도 발화 가능하게 한다 — shadow 와 **판정 동형(parity)**.
 
-parity 기준 = engine.position.news_invalidation.evaluate_news_invalidation (순수·양 경로 공유 SSOT).
+parity 기준 = trade.manage.news_invalidation.evaluate_news_invalidation (순수·양 경로 공유 SSOT).
 발화 경로 = 기존 _submit_market_sell(reason="news_invalidation", action="full_exit") 재사용(신규 주문
 코드 0). exit_reason_map 은 M-6 이 "news_invalidation"→NEWS_INVALIDATION FINAL 을 이미 등록(live 배선 대비).
 """

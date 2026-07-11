@@ -18,8 +18,7 @@ from trade.manage.position_store import (
     StateStoreError,
     build_rehydrate_plan,
 )
-
-from v3_trader.execution.kis_order_records import Holding
+from trade.shared.kis.order_records import Holding
 
 BINGGRAE = "005180"
 

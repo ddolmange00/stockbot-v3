@@ -5,8 +5,7 @@ from trade.execute.position_ownership import (
     OwnershipStatus,
     classify_holdings,
 )
-
-from v3_trader.execution.kis_order_records import Holding
+from trade.shared.kis.order_records import Holding
 
 
 def _h(symbol, qty=1, avg=1000.0):

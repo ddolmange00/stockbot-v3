@@ -7,7 +7,7 @@
 - 한 프로세스에는 한 종류의 KIS 키만 주입
 - paper/prod 키를 같은 프로세스에 동시에 넣지 않음
 
-> **P2-6 명시 예외(대표님 승인 2026-06-12, quote-split)**: v3_trader 프로세스(observe/order)는
+> **P2-6 명시 예외(대표님 승인 2026-06-12, quote-split)**: trade 러너 프로세스(observe/order)는
 > 주(paper) 키에 **더해** `KIS_QUOTE_*` 네임스페이스의 **계좌 없는 시세 전용** 2번째 앱키(보통
 > 남는 실계좌 prod 앱키)를 가질 수 있다 — 단일 앱키 rate-limit 합산 해소 목적. 규칙의 의도
 > (paper/prod 오거래 방지)는 구조로 보존된다: ①quote 키는 `KisQuoteOnlyConfig`로만 빌드되며
@@ -28,11 +28,11 @@
 허용:
 - DISCORD_*·OLLAMA_*·DART / BOK / Naver 등 비-KIS 분석 키
 
-구 Phase 1-B "읽기전용 KIS 앱키 허용"(스캐너 in-process 시절)은 폐기 — 그 경로의 가드였던 `DiscordEnvGuard`는 수동 스캔 CLI(`trade/infra/scan_runner.py`, 계좌 없는 읽기전용 앱키 env 전용)에만 잔존한다.
+구 Phase 1-B "읽기전용 KIS 앱키 허용"(스캐너 in-process 시절)과 그 경로의 가드 `DiscordEnvGuard`는 **폐기(S7-W3)**. KIS 를 실사용하는 수동 도구(`trade/infra/scan_runner.py` CLI·`scripts/probe_kis_*`)는 `env/trade.env` + `TraderEnvGuard.check` 를 쓰고(D1: 스캐너-키 방화벽 폐지 — 주문 능력은 발주 게이트 4중 방어가 전담), 로컬/KRX 전용 도구(측정 러너·`scripts/run_eod_verdict.py`)는 무가드(로컬/KRX read-only).
 
-구현 위치: `surface/discord/main.py` 부트 시퀀스. 강제: `tests/unit/test_env_loader.py::TestSurfaceEnvGuard`(+ 구 CLI 경로 `TestDiscordEnvGuard`).
+구현 위치: `surface/discord/main.py` 부트 시퀀스. 강제: `tests/unit/test_env_loader.py::TestSurfaceEnvGuard`.
 
-## v3_trader Boot Guard
+## trade 러너 Boot Guard (TraderEnvGuard — 구 v3_trader 명칭 승계)
 
 - KIS_ENV는 반드시 "paper" 또는 "prod"
 - KIS_ENV=prod + ENABLE_TRADING=true → CONFIRM_LIVE_TRADING=YES_I_UNDERSTAND 필수
@@ -61,7 +61,8 @@ git clean -fd    # 절대 금지
 
 ## Candidate 파일 계약
 
-v3_discord → v3_trader 전달 파일 = "오늘 감시할 후보 계약서" (매수 신호 아님)
+스캔 산출 candidate 파일 = "오늘 감시할 후보 계약서" (매수 신호 아님 — 표시·관측용.
+진입 권위는 시나리오 큐 in-process[S4]이며, 이 파일은 dashboard/discord 표시와 측정이 소비)
 
 금지 필드: action / buy / sell / order_side / trade_eligible / entry_signal / buy_signal
 허용: symbol / rank / scores / key_levels / allowed_playbooks / activation_required / risk_flags

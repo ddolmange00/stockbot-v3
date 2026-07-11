@@ -43,7 +43,7 @@ from trade.strategy.watchlist import WATCHLIST_SEED_TAG
 
 log = get_logger(__name__)
 
-_GENERATOR = "v3_discord.scanner"
+_GENERATOR = "trade.infra.scan_runner"
 
 
 class CandidateWriterError(RuntimeError):

@@ -20,7 +20,7 @@ from trade.observe.market_data.kis_minute_records import (
     build_minute_chart_params,
     fetch_minute_bars,
 )
-from v3_trader.execution.kis_client import KisReadOnlyClient
+from trade.shared.kis.client import KisReadOnlyClient
 
 logger = logging.getLogger(__name__)
 

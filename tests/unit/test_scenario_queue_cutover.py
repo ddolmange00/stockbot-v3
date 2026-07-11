@@ -103,7 +103,7 @@ def _settings(tmp_path) -> Settings:
             "KIS_ENV": "prod", "KIS_BASE_URL": _PROD_URL, "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
             "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
             "KIS_ACCOUNT_NO": _ACCT, "KIS_ACCOUNT_PD": "01", "ENABLE_TRADING": "true",
-            "SHARED_STATE_DIR": str(tmp_path / "state"), "SHARED_LOG_DIR": str(tmp_path / "logs"),
+            "DATA_STATE_DIR": str(tmp_path / "state"), "DATA_LEDGER_DIR": str(tmp_path / "logs"),
         },
         "test",
     )

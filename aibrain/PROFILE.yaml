@@ -15,16 +15,16 @@ source_roots:
 # 절대 건드리지 않는 경로 (닿으면 APPROVAL)
 protected_paths:
   - env/                         # 비밀/키 — 주인님 승인
-  - shared/candidates/           # 프로세스 경계 산출물 (publish)
-  - shared/state/                # position_store / kill_switch durable
+  - data/state/                  # position_store / kill_switch / 시나리오 큐 durable (S7: 구 shared/state)
+  - data/observe/candidates/     # 스캔 산출물 (S7: 구 shared/candidates)
   - scripts/launchd/             # 자동화 활성화
   - aibrain/engine/              # 엔진 거버넌스 (T1, 메타사이클 비준)
 
 # 검증 명령 (CHECKS.md의 class와 매핑). 실제 셸 명령.
 checks:
   unit: ".venv/bin/pytest tests/ -q"
-  lint: ".venv/bin/ruff check engine/ v3_discord/ v3_trader/ dashboard/ tests/"
-  import: ".venv/bin/python -c 'import engine.shared, v3_discord, v3_trader'"
+  lint: ".venv/bin/ruff check trade/ surface/ dashboard/ tests/ scripts/"
+  import: ".venv/bin/python -c 'import trade.shared, trade.infra.runner, surface.discord'"
 
 # RECORD 헬퍼 (LOOP ⑥ 기계화 — engine 불변, 여기서 가리킨다)
 record_helpers:

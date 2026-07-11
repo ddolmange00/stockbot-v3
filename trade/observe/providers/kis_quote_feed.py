@@ -2,8 +2,8 @@
 
 v3_discord cannot import v3_trader, so it builds its OWN read-only KIS quote stack
 from the shared `engine/shared/kis` primitives + an account-less `KisQuoteOnlyConfig`
-(DiscordEnvGuard blocks KIS_ACCOUNT_NO → balance/order is structurally impossible
-here; only `query()` is exercised, never the balance methods).
+(the account-less `KisQuoteOnlyConfig` has no account field → balance/order is
+structurally impossible here; only `query()` is exercised, never the balance methods).
 
 `fetch_intraday_minute_bars` binds the SAME common paginator the trader uses
 (`trade.observe.market_data.kis_minute_records.fetch_minute_bars`) to this quote client,
@@ -28,8 +28,9 @@ from trade.observe.market_data.kis_minute_records import (
 )
 from trade.shared.kis.auth import KisTokenManager, token_cache_path
 from trade.shared.kis.client import KisReadOnlyClient
-from trade.shared.kis.config import from_quote_settings
+from trade.shared.kis.config import from_quote_settings, from_trader_quote_settings
 from trade.shared.kis.rate_limiter import KisRateLimiter, parse_calls_per_sec
+from trade.shared.paths import DATA_STATE_DIR
 from trade.shared.utils.env_loader import Settings
 
 logger = logging.getLogger(__name__)
@@ -42,13 +43,19 @@ _HTTP_TIMEOUT_SEC = 15.0
 def build_quote_client(
     settings: Settings, *, http: httpx.Client | None = None, probe_auth: bool = False
 ) -> KisReadOnlyClient:
-    """Build an account-less read-only KIS client from a discord env. Fail-closed.
+    """Build an account-less read-only KIS quote client. Fail-closed.
 
-    `from_quote_settings` raises KisConfigError on non-paper / missing credentials,
-    so a scanner that wires this gets a working client or a loud failure — never a
-    silent no-op. The token manager shares an on-disk cache (P2-3) keyed by env with
-    the trader's observe/order processes: when they hold the SAME paper app key the
-    fingerprint binding lets all three reuse ONE issuance (cuts EGW00133 issuance
+    Credential resolution (S7-W3 — the scan runs in the TRADE runner process whose env carries
+    the account-bearing main key, which ``from_quote_settings`` structurally refuses):
+    1. ``KIS_QUOTE_*`` namespace first (``from_trader_quote_settings`` — the SAME account-less
+       quote-split credential the trade tick uses, P2-6). Configured → scans and the tick share
+       ONE quote credential source; half-configured → fail-loud (builder contract).
+    2. Fallback ``from_quote_settings`` (paper-only main key, refuses KIS_ACCOUNT_NO) — only
+       account-less envs reach a working client here; an account-bearing env without the
+       ``KIS_QUOTE_*`` split raises KisConfigError loudly (operator adds the quote key).
+
+    The token manager shares an on-disk cache (P2-3) keyed by env+key with the trader's
+    observe/order processes: the same app key reuses ONE issuance (cuts EGW00133 issuance
     contention); a different key degrades safely to per-process issuance. The client
     also carries the per-process KIS call throttle/counter (P2-4, cap opt-in via
     KIS_CALLS_PER_SEC).
@@ -61,9 +68,11 @@ def build_quote_client(
     a transient failure AFTER a successful probe still fail-softs per symbol. Default False
     keeps the client lazy (no network at assembly) for callers that don't need the gate.
     """
-    config = from_quote_settings(settings)  # paper-only, no account, fail-closed
+    config = from_trader_quote_settings(settings)  # KIS_QUOTE_* split first (account-less)
+    if config is None:
+        config = from_quote_settings(settings)  # fallback: paper-only main key, no account
     client = http if http is not None else httpx.Client(timeout=_HTTP_TIMEOUT_SEC)
-    state_root = settings.get("SHARED_STATE_DIR", "shared/state") or "shared/state"
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
     token_cache = token_cache_path(state_root, config.env, config.app_key, config.app_secret)
     token_manager = KisTokenManager(config, client, cache_path=token_cache)
     if probe_auth:

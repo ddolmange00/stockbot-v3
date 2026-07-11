@@ -367,7 +367,7 @@ def _settings(tmp_path):
         "KIS_ENV": "paper", "KIS_BASE_URL": "https://openapivts.koreainvestment.com:29443",
         "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
         "KIS_ACCOUNT_NO": "12345678", "KIS_ACCOUNT_PD": "01", "ENABLE_TRADING": "false",
-        "SHARED_STATE_DIR": str(tmp_path / "state"), "SHARED_LOG_DIR": str(tmp_path / "logs"),
+        "DATA_STATE_DIR": str(tmp_path / "state"), "DATA_LEDGER_DIR": str(tmp_path / "logs"),
     }, "test")
 
 

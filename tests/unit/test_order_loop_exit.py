@@ -45,10 +45,10 @@ from trade.shared.contracts.entry_decision_schema import (
     EntryAction,
     EntryDecision,
 )
+from trade.shared.kis.order_records import Holding
 from trade.shared.utils.env_loader import Settings
 
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
-from v3_trader.execution.kis_order_records import Holding
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
@@ -96,8 +96,8 @@ def _settings(tmp_path, *, enable_trading: str = "true") -> Settings:
             "KIS_ACCOUNT_NO": ACCT, "KIS_ACCOUNT_PD": "01",
             "ENABLE_TRADING": enable_trading,
             "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
-            "SHARED_STATE_DIR": str(tmp_path / "state"),
-            "SHARED_LOG_DIR": str(tmp_path / "logs"),
+            "DATA_STATE_DIR": str(tmp_path / "state"),
+            "DATA_LEDGER_DIR": str(tmp_path / "logs"),
         },
         "test",
     )

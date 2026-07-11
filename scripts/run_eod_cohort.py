@@ -38,6 +38,7 @@ from trade.learn.exit_attribution.cohort_report import (  # noqa: E402
     read_trade_events_span,
     trade_event_partition_paths,
 )
+from trade.shared.paths import DATA_LEDGER_DIR, DATA_STATE_DIR  # noqa: E402
 from trade.shared.utils.atomic_json import utc_now_iso, write_json  # noqa: E402
 from trade.shared.utils.provenance import current_git_sha, new_run_id  # noqa: E402
 
@@ -54,8 +55,8 @@ def main(argv: list[str] | None = None) -> int:
         "--date", default=None,
         help="asof_session 스탬프 YYYY-MM-DD(미지정=오늘 KST). 리포트는 누적 원장 전체를 집계",
     )
-    p.add_argument("--state-root", default=str(_REPO / "shared" / "state"))
-    p.add_argument("--log-root", default=str(_REPO / "shared" / "logs"))
+    p.add_argument("--state-root", default=str(_REPO / DATA_STATE_DIR))
+    p.add_argument("--log-root", default=str(_REPO / DATA_LEDGER_DIR))
     p.add_argument("--shrinkage-k", type=float, default=10.0)
     p.add_argument(
         "--out", default=None,

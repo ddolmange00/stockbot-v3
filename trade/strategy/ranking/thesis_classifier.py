@@ -236,7 +236,7 @@ def derive_scenario(
 ]:
     """진입 전 매매 시나리오(계획 진입/손절/목표/R:R/근거/미산출 사유)를 후보 레벨 + daily ATR로 도출.
 
-    R3-S1(2026-07-03): 진입 기하 계산은 L1 ``engine.strategy.trade_plan.build_trade_plan`` 단일 소스로
+    R3-S1(2026-07-03): 진입 기하 계산은 L1 ``trade.strategy.trade_plan.build_trade_plan`` 단일 소스로
     이동했다(불변식 ⑤). 이 함수는 그 TradePlan 을 tuple 반환형으로 **faithful 투영**하는 thin adapter —
     스캐너 경로라 ``prefer_stop_source=False``(D0 구조 스톱 미적용) → scenario_* 값 byte-identical.
 

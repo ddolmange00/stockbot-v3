@@ -56,7 +56,7 @@ from trade.observe.providers.krx_ohlcv import (
 from trade.observe.providers.krx_session import authenticate_krx
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from trade.shared.utils.atomic_json import read_json_or_none, read_jsonl, write_json
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.provenance import current_git_sha
 from trade.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date
@@ -513,10 +513,9 @@ def main(argv: list[str] | None = None) -> int:
             log.error("cannot determine git_sha (pass --git-sha for a specific cohort)")
             return 1
 
-    # KRX 인증 — by_ticker forward는 MDC 로그인 게이트. discord 프로세스 경계 강제
-    # (계좌/거래능력 차단)는 DiscordEnvGuard로 방어한다(이 도구는 KIS 무접촉, KRX OHLCV만).
+    # KRX 인증 — by_ticker forward는 MDC 로그인 게이트. 이 도구는 KIS 무접촉(KRX OHLCV만)이라
+    # 무 KIS·env guard 불요(로컬/KRX read-only).
     settings = load_env(args.env_file)
-    DiscordEnvGuard.check(settings)
     authenticate_krx(settings)
 
     loaded = load_reject_records(

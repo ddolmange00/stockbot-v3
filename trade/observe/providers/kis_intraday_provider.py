@@ -16,8 +16,8 @@ Design:
   - capabilities advertise CAP_MINUTE_BARS for the ScanProfile gate.
 
 The quote client is built once (one token issuance per scan, within KIS limits) and shared
-across symbols. Credentials come from discord.env (KIS_APP_KEY/SECRET, account-less —
-DiscordEnvGuard blocks KIS_ACCOUNT_NO so order/balance is structurally impossible here).
+across symbols. Credentials = KIS_APP_KEY/SECRET (account-less — the KisQuoteOnlyConfig
+has no account field so order/balance is structurally impossible here).
 """
 from __future__ import annotations
 

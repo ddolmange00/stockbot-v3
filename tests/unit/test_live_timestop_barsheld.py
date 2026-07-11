@@ -211,8 +211,7 @@ def test_run_order_loop_persists_and_reboots_seen_dates(tmp_path):
         boot_rehydrate_or_halt,
         run_order_loop,
     )
-
-    from v3_trader.execution.kis_order_records import Holding
+    from trade.shared.kis.order_records import Holding
 
     runtime, rt = _rt(tmp_path, price=_DEAD)
     # seed the durable store with an open position (as a prior session would have) so boot manages it.

@@ -1,32 +1,62 @@
-"""D5 경로 SSOT 첫 조각 — data/ 4계층 crash-only 루트 + 워치리스트 경로.
+"""D5 경로 SSOT — data/ 4계층 crash-only 루트 아래 전 영속 경로(파일/디렉토리).
 
 신 영속 경로(파일/디렉토리)를 추가할 때는 **여기서만** 정의한다. research §1-4가 확인한 통점 =
-"shared/watchlist_thesis" 같은 리터럴이 6개 진입점에 산재해 재발했다는 것. 이 모듈이 그 SSOT다.
+"data/learning/watchlist_thesis" 같은 리터럴이 6개 진입점에 산재해 재발했다는 것. 이 모듈이 그 SSOT다.
+S7-W2(D5)에서 구 ``shared/`` 13디렉토리를 data/ 4계층으로 일원화하며 개별 아티팩트 리터럴을 전부
+여기의 리졸버로 흡수했다(구 ``SHARED_*`` env 키는 부팅 fail-loud — env_loader.reject_legacy_shared_dirs).
 
 env 오버라이드 관례: 이 모듈은 **기본 상대경로 상수 + 조립 함수**만 제공하고, env 오버라이드는
-호출자(러너)가 ``settings.get(KEY, DEFAULT_CONST)`` 로 적용한다(measurement dir·SHARED_CANDIDATES_DIR
-과 동형). observe/strategy 모듈이 ``os.environ`` 을 직접 읽지 않게 하기 위함(파일-기반 env_loader 규율).
+호출자(러너)가 ``settings.get(LAYER_KEY, DEFAULT_CONST)`` 로 **계층 루트만** 적용한다(``DATA_STATE_DIR``·
+``DATA_LEDGER_DIR``·``DATA_LEARNING_DIR``·``DATA_OBSERVE_DIR``). 개별 아티팩트 env 키는 신설하지 않는다
+(산재 재발 방지) — 서브디렉토리 이름은 이 모듈의 리졸버가 소유한다. observe/strategy 모듈이 ``os.environ``
+을 직접 읽지 않게 하기 위함(파일-기반 env_loader 규율).
 """
 from __future__ import annotations
 
 from pathlib import Path
 
 __all__ = [
+    "CANDIDATES_DIRNAME",
+    "DASHBOARD_CACHE_DIRNAME",
     "DATA_LEARNING_DIR",
     "DATA_LEDGER_DIR",
     "DATA_OBSERVE_DIR",
     "DATA_ROOT",
     "DATA_STATE_DIR",
+    "FACTOR_SNAPSHOTS_DIRNAME",
+    "FIRST5M_VOLUME_DIRNAME",
+    "IMPROVEMENT_DIRNAME",
+    "MEASUREMENT_CANDIDATES_DIRNAME",
+    "MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME",
+    "MEASUREMENT_REJECT_RECORDS_DIRNAME",
+    "MEASUREMENT_WATCHLIST_THESIS_DIRNAME",
+    "REJECT_RECORDS_DIRNAME",
+    "SCAN_MARKERS_DIRNAME",
     "SCAN_REQUESTS_DIRNAME",
     "SCENARIO_QUEUE_FILENAME",
     "SURFACE_SNAPSHOT_FILENAME",
+    "VERDICT_REPORTS_DIRNAME",
     "WATCHLIST_REQUESTS_DIRNAME",
     "WATCHLIST_STATE_FILENAME",
+    "WATCHLIST_THESIS_DIRNAME",
+    "candidates_dir",
+    "dashboard_cache_dir",
+    "factor_snapshots_dir",
+    "first5m_volume_dir",
+    "improvement_dir",
+    "measurement_candidates_dir",
+    "measurement_factor_snapshots_dir",
+    "measurement_reject_records_dir",
+    "measurement_watchlist_thesis_dir",
+    "reject_records_dir",
+    "scan_markers_dir",
     "scan_requests_dir",
     "scenario_queue_path",
     "surface_snapshot_path",
+    "verdict_reports_dir",
     "watchlist_path",
     "watchlist_requests_dir",
+    "watchlist_thesis_dir",
 ]
 
 # data/ 4계층 crash-only 루트 (MASTER §4 D5). 상대경로 기본값 — 절대화는 호출자 cwd/설정 소관.
@@ -53,6 +83,101 @@ SURFACE_SNAPSHOT_FILENAME = "surface_snapshot.json"
 # fail-soft 로 drain 해 집행한다("러너/스캔 실행은 trade 소관"). data/state/ 아래(러너 소유 내부 상태).
 WATCHLIST_REQUESTS_DIRNAME = "watchlist_requests"
 SCAN_REQUESTS_DIRNAME = "scan_requests"
+
+# S6-B2 on-demand 스캔 완료 마커 디렉토리(러너 in-process 스케줄러가 slot-per-day .done 를 찍어
+# 재기동 시 같은 슬롯을 재실행하지 않음). data/state/ 아래(러너 소유 내부 상태).
+SCAN_MARKERS_DIRNAME = "scan_markers"
+
+# ── data/observe/ 서브디렉토리 (스캔 산출·관측물) ──────────────────────────────
+CANDIDATES_DIRNAME = "candidates"                # candidate.v1 파일(스캔 상위 후보·표면 export 소스)
+REJECT_RECORDS_DIRNAME = "reject_records"        # 거래 코호트 reject jsonl(forward-IC substrate)
+FACTOR_SNAPSHOTS_DIRNAME = "factor_snapshots"    # 거래 코호트 per-factor 스냅샷 jsonl
+FIRST5M_VOLUME_DIRNAME = "first5m_volume"        # 첫5분 거래량 원장(RVOL warm-up)
+DASHBOARD_CACHE_DIRNAME = "dashboard_cache"      # 대시보드 런타임 캐시(ticker 한글명 등)
+
+# ── data/learning/ 서브디렉토리 (thesis·측정·forward 학습) ─────────────────────
+WATCHLIST_THESIS_DIRNAME = "watchlist_thesis"                        # durable 워치리스트 thesis 층(스캐너-private)
+MEASUREMENT_CANDIDATES_DIRNAME = "measurement_candidates"           # 측정 코호트 candidate(거래 코호트와 분리)
+MEASUREMENT_REJECT_RECORDS_DIRNAME = "measurement_reject_records"   # 측정 코호트 reject jsonl
+MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME = "measurement_factor_snapshots"  # 측정 코호트 factor 스냅샷
+MEASUREMENT_WATCHLIST_THESIS_DIRNAME = "measurement_watchlist_thesis"  # 측정 코호트 thesis 층
+VERDICT_REPORTS_DIRNAME = "verdict_reports"                        # EOD forward-measurement 리포트(over-filter/tag-lift)
+IMPROVEMENT_DIRNAME = "improvement"                                # improvement_loop promotion 기록(DSR/PBO 캘리브 증거)
+
+
+def _under(root: str | Path | None, default_const: str, subdir: str) -> Path:
+    """계층 루트(env 오버라이드된 값 또는 기본 상수) 아래 고정 서브디렉토리 경로를 조립.
+
+    ``root`` 미지정 시 ``default_const`` 를 기본 계층 루트로 쓴다. 서브디렉토리 이름은 이 모듈이
+    소유하므로(SSOT) 호출자가 리터럴을 들고 다니지 않는다.
+    """
+    base = Path(root) if root is not None else Path(default_const)
+    return base / subdir
+
+
+def scan_markers_dir(state_dir: str | Path | None = None) -> Path:
+    """스캔 완료 마커 디렉토리(러너 스케줄러 slot-per-day .done). state_dir 미지정 시 기본."""
+    return _under(state_dir, DATA_STATE_DIR, SCAN_MARKERS_DIRNAME)
+
+
+def candidates_dir(observe_dir: str | Path | None = None) -> Path:
+    """스캔 candidate.v1 산출 디렉토리(``data/observe/candidates``). observe_dir 미지정 시 기본."""
+    return _under(observe_dir, DATA_OBSERVE_DIR, CANDIDATES_DIRNAME)
+
+
+def reject_records_dir(observe_dir: str | Path | None = None) -> Path:
+    """거래 코호트 reject jsonl 디렉토리(``data/observe/reject_records``). observe_dir 미지정 시 기본."""
+    return _under(observe_dir, DATA_OBSERVE_DIR, REJECT_RECORDS_DIRNAME)
+
+
+def factor_snapshots_dir(observe_dir: str | Path | None = None) -> Path:
+    """거래 코호트 factor 스냅샷 디렉토리(``data/observe/factor_snapshots``). observe_dir 미지정 시 기본."""
+    return _under(observe_dir, DATA_OBSERVE_DIR, FACTOR_SNAPSHOTS_DIRNAME)
+
+
+def first5m_volume_dir(observe_dir: str | Path | None = None) -> Path:
+    """첫5분 거래량 원장 디렉토리(``data/observe/first5m_volume``). observe_dir 미지정 시 기본."""
+    return _under(observe_dir, DATA_OBSERVE_DIR, FIRST5M_VOLUME_DIRNAME)
+
+
+def dashboard_cache_dir(observe_dir: str | Path | None = None) -> Path:
+    """대시보드 런타임 캐시 디렉토리(``data/observe/dashboard_cache``). observe_dir 미지정 시 기본."""
+    return _under(observe_dir, DATA_OBSERVE_DIR, DASHBOARD_CACHE_DIRNAME)
+
+
+def watchlist_thesis_dir(learning_dir: str | Path | None = None) -> Path:
+    """durable 워치리스트 thesis 디렉토리(``data/learning/watchlist_thesis``). learning_dir 미지정 시 기본."""
+    return _under(learning_dir, DATA_LEARNING_DIR, WATCHLIST_THESIS_DIRNAME)
+
+
+def measurement_candidates_dir(learning_dir: str | Path | None = None) -> Path:
+    """측정 코호트 candidate 디렉토리(``data/learning/measurement_candidates``). learning_dir 미지정 시 기본."""
+    return _under(learning_dir, DATA_LEARNING_DIR, MEASUREMENT_CANDIDATES_DIRNAME)
+
+
+def measurement_reject_records_dir(learning_dir: str | Path | None = None) -> Path:
+    """측정 코호트 reject 디렉토리(``data/learning/measurement_reject_records``). learning_dir 미지정 시 기본."""
+    return _under(learning_dir, DATA_LEARNING_DIR, MEASUREMENT_REJECT_RECORDS_DIRNAME)
+
+
+def measurement_factor_snapshots_dir(learning_dir: str | Path | None = None) -> Path:
+    """측정 코호트 factor 스냅샷 디렉토리(``data/learning/measurement_factor_snapshots``). 미지정 시 기본."""
+    return _under(learning_dir, DATA_LEARNING_DIR, MEASUREMENT_FACTOR_SNAPSHOTS_DIRNAME)
+
+
+def measurement_watchlist_thesis_dir(learning_dir: str | Path | None = None) -> Path:
+    """측정 코호트 thesis 디렉토리(``data/learning/measurement_watchlist_thesis``). learning_dir 미지정 시 기본."""
+    return _under(learning_dir, DATA_LEARNING_DIR, MEASUREMENT_WATCHLIST_THESIS_DIRNAME)
+
+
+def verdict_reports_dir(learning_dir: str | Path | None = None) -> Path:
+    """EOD forward-measurement 리포트 디렉토리(``data/learning/verdict_reports``). learning_dir 미지정 시 기본."""
+    return _under(learning_dir, DATA_LEARNING_DIR, VERDICT_REPORTS_DIRNAME)
+
+
+def improvement_dir(learning_dir: str | Path | None = None) -> Path:
+    """improvement_loop promotion 기록 디렉토리(``data/learning/improvement``). learning_dir 미지정 시 기본."""
+    return _under(learning_dir, DATA_LEARNING_DIR, IMPROVEMENT_DIRNAME)
 
 
 def scenario_queue_path(state_dir: str | Path | None = None) -> Path:

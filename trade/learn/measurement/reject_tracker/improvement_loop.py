@@ -52,8 +52,8 @@ The loop (over accumulated or replayed candidate cohorts):
      stays a deferred human/calibration decision per V3 ⑤). The loop PRODUCES the evidence.
 
   5. **CLI** — run over the last N replayed trading days (reuse ``historical_replay`` to build cohorts
-     if no candidate files are passed) → emit the record. Reuses ``DiscordEnvGuard`` +
-     ``authenticate_krx`` exactly like the runner.
+     if no candidate files are passed) → emit the record. Reuses ``authenticate_krx``
+     exactly like the runner (무 KIS — 로컬/KRX read-only, env guard 불요).
 
 GOVERNANCE — the record is a clean artifact a future aibrain cycle can read. It embeds an
 ``aibrain_trial_contract_hint`` mapping each promoted config to the aibrain trial-contract fields
@@ -97,9 +97,10 @@ from trade.learn.measurement.reject_tracker.tag_verdict import (
     partition_by_forward_complete,
     run_tag_verdicts,
 )
+from trade.shared.paths import improvement_dir
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from trade.shared.utils.atomic_json import write_json
-from trade.shared.utils.env_loader import DiscordEnvGuard, load_env
+from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.time_utils import utc_now_iso
 
@@ -857,7 +858,7 @@ def split_files_propose_measure(
 # ─────────────────────────────────────────────────────────────────────────────
 def _default_out_path() -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    return Path("shared/improvement") / f"promotion_record_{stamp}.json"
+    return improvement_dir() / f"promotion_record_{stamp}.json"
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -895,8 +896,7 @@ def main(argv: list[str] | None = None) -> int:
     from trade.observe.providers.krx_session import authenticate_krx
 
     _preimport_pykrx_quietly()
-    settings = load_env(args.env_file)
-    DiscordEnvGuard.check(settings)
+    settings = load_env(args.env_file)  # 무 KIS(로컬/KRX read-only) — env guard 불요
     authenticate_krx(settings)
 
     candidate_files: list[str]

@@ -47,6 +47,12 @@ from trade.learn.measurement.reject_rollup import (  # noqa: E402
     pyarrow_available,
     rollup_reject_to_parquet,
 )
+from trade.shared.paths import (  # noqa: E402
+    DATA_LEDGER_DIR,
+    DATA_STATE_DIR,
+    first5m_volume_dir,
+    measurement_reject_records_dir,
+)
 
 _KST = ZoneInfo("Asia/Seoul")
 
@@ -84,16 +90,16 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="flow/10 D4-S3 날짜파티션 retention 배치")
     p.add_argument("--mode", default="all", help="RunMode 파티션 또는 'all'(전 모드). 기본 all")
     p.add_argument("--today", default=None, help="기준일 YYYY-MM-DD(미지정=오늘 KST·결정론 테스트용)")
-    p.add_argument("--state-root", default=str(_REPO / "shared" / "state"))
-    p.add_argument("--log-root", default=str(_REPO / "shared" / "logs"))
+    p.add_argument("--state-root", default=str(_REPO / DATA_STATE_DIR))
+    p.add_argument("--log-root", default=str(_REPO / DATA_LEDGER_DIR))
     p.add_argument("--apply", action="store_true", help="실제 압축/삭제 수행(미지정=dry-run)")
     p.add_argument("--force", action="store_true", help=".done 마커 무시하고 재실행")
     p.add_argument(
-        "--reject-dir", default=str(_REPO / "shared" / "measurement_reject_records"),
+        "--reject-dir", default=str(_REPO / measurement_reject_records_dir()),
         help="reject_records 디렉토리(KR_<date>.jsonl·측정·모드 무관). 압축 90d/삭제 180d",
     )
     p.add_argument(
-        "--first5m-dir", default=str(_REPO / "shared" / "first5m_volume"),
+        "--first5m-dir", default=str(_REPO / first5m_volume_dir()),
         help="first5m_volume 원장 디렉토리(first5m_volume-<date>.jsonl·측정·모드 무관). 압축 90d/삭제 없음",
     )
     p.add_argument(

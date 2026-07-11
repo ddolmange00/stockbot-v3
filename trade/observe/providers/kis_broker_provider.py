@@ -29,7 +29,7 @@ Design (kis_order_book_provider 동형 — single-snapshot, no pagination):
     credit/fundamentals); one fetch per scout-passing symbol per scan.
 
 v3_discord MUST NOT import v3_trader — the read-only client comes from engine/shared/kis via
-kis_quote_feed. Credentials = discord.env (account-less; DiscordEnvGuard blocks KIS_ACCOUNT_NO).
+kis_quote_feed. Credentials = KIS_APP_KEY/SECRET (account-less; KisQuoteOnlyConfig has no account field).
 """
 from __future__ import annotations
 

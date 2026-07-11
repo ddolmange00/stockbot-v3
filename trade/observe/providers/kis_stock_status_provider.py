@@ -21,7 +21,7 @@ Design (kis_credit_provider 동형):
     막지 않는다. block 은 명시적 tradeable=False(객관 거래불가)일 때만. systemic-failure 백스톱이
     전수 실패(스키마 드리프트·전면 장애)를 표면화해 "조용히 필터 무력화"를 막는다(Codex MAJOR 동형).
 
-Credentials = discord.env (KIS_APP_KEY/SECRET, account-less — DiscordEnvGuard blocks KIS_ACCOUNT_NO,
+Credentials = KIS_APP_KEY/SECRET (account-less — KisQuoteOnlyConfig has no account field,
 주문/잔고 구조적 불가). v3_discord MUST NOT import v3_trader — read-only client은 engine/shared/kis 경유.
 """
 from __future__ import annotations

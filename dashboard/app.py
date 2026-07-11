@@ -24,6 +24,13 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from trade.shared.paths import (
+    DATA_LEDGER_DIR,
+    DATA_STATE_DIR,
+    candidates_dir,
+    improvement_dir,
+    verdict_reports_dir,
+)
 
 from dashboard.crypto_reader import CryptoReader
 from dashboard.improvement_reader import ImprovementReader
@@ -37,13 +44,14 @@ from dashboard.ticker_names import TickerNameResolver
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
 # Crypto bot (separate repo) exports its snapshot here by default; env CRYPTO_DASHBOARD_STATE overrides.
 DEFAULT_CRYPTO_STATE = "/Users/ljm/CRYPTO_PROJECT/data/crypto_dashboard.json"
-# reject_tracker verdict runner writes forward-measurement reports here (gitignored); env overrides.
-DEFAULT_VERDICT_DIR = "shared/verdict_reports"
-# v3_discord scanner writes candidate files here — kept ONLY as the ticker-name cache anchor now (the
-# scan candidate glob was retired: candidates come from the surface snapshot's candidates section). env overrides.
-DEFAULT_CANDIDATES_DIR = "shared/candidates"
-# improvement_loop writes promotion records here (calibration evidence); env overrides.
-DEFAULT_IMPROVEMENT_DIR = "shared/improvement"
+# All persisted dirs resolve via trade.shared.paths (D5 SSOT — data/ 4계층); env overrides below.
+# reject_tracker verdict runner writes forward-measurement reports here (gitignored).
+DEFAULT_VERDICT_DIR = str(verdict_reports_dir())
+# candidate files — kept ONLY as the ticker-name cache anchor now (the scan candidate glob was
+# retired: candidates come from the surface snapshot's candidates section).
+DEFAULT_CANDIDATES_DIR = str(candidates_dir())
+# improvement_loop writes promotion records here (calibration evidence).
+DEFAULT_IMPROVEMENT_DIR = str(improvement_dir())
 # S6-B1: the trade runner's ONE surface export (surface_snapshot.v1). The dashboard reads THIS file
 # directly (no loop dashboard.json, no candidate glob) so panels render even when the bot is OFF.
 DEFAULT_SURFACE_SNAPSHOT = "data/observe/surface_snapshot.json"
@@ -204,13 +212,13 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     import uvicorn
     from trade.shared.utils.env_loader import Settings, load_env
 
-    # The dashboard reads NO secrets (it only reads shared/state + shared/logs files), so it
+    # The dashboard reads NO secrets (it only reads data/state + data/ledger files), so it
     # must boot with defaults even when .env is absent. load_env raises if the file is missing,
     # so only call it when .env actually exists; otherwise run on built-in defaults.
     env_path = Path(".env")
     settings = load_env(env_path) if env_path.exists() else Settings({}, source="<defaults>")
-    state_dir = settings.get("DASHBOARD_STATE_DIR", "shared/state")
-    log_dir = settings.get("DASHBOARD_LOG_DIR", "shared/logs")
+    state_dir = settings.get("DASHBOARD_STATE_DIR", DATA_STATE_DIR)
+    log_dir = settings.get("DASHBOARD_LOG_DIR", DATA_LEDGER_DIR)
     crypto_state = settings.get("CRYPTO_DASHBOARD_STATE", DEFAULT_CRYPTO_STATE) or DEFAULT_CRYPTO_STATE
     verdict_dir = settings.get("DASHBOARD_VERDICT_DIR", DEFAULT_VERDICT_DIR) or DEFAULT_VERDICT_DIR
     candidates_dir = settings.get("DASHBOARD_CANDIDATES_DIR", DEFAULT_CANDIDATES_DIR) or DEFAULT_CANDIDATES_DIR

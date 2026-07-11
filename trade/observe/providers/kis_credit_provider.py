@@ -29,8 +29,8 @@ Design (kis_fundamentals / kis_order_book_provider 동형):
     rows → None (compute_credit_balance_signal would None-gate anyway; no fabricated series).
   - 거래일 캐시 per-symbol: 신용잔고는 daily cadence (intra-day 불변) → scan 1회 fetch 재사용.
 
-Credentials come from discord.env (KIS_APP_KEY/SECRET, account-less — DiscordEnvGuard blocks
-KIS_ACCOUNT_NO so order/balance is structurally impossible). v3_discord MUST NOT import
+Credentials = KIS_APP_KEY/SECRET (account-less — the KisQuoteOnlyConfig has no account field
+so order/balance is structurally impossible). v3_discord MUST NOT import
 v3_trader — the read-only client comes from engine/shared/kis via kis_quote_feed.
 """
 from __future__ import annotations

@@ -161,7 +161,7 @@ class TestProvenanceStamp:
         cf = parse_candidate_file(json.loads(path.read_text()))
         assert cf.provenance is not None
         assert cf.provenance.run_id == "trace999"
-        assert cf.provenance.generator == "v3_discord.scanner"
+        assert cf.provenance.generator == "trade.infra.scan_runner"
 
     def test_auto_run_id_when_omitted(self, tmp_path):
         path = _write_path(

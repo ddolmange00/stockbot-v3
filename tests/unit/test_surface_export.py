@@ -31,6 +31,7 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.paths import (
+    candidates_dir,
     scenario_queue_path,
     surface_snapshot_path,
     watchlist_path,
@@ -90,10 +91,8 @@ def _position(symbol: str = "005930", state: PositionState = PositionState.TP1_L
 def _settings(tmp_path, *, mode: str = "shadow", **extra) -> Settings:
     values = {
         "TRADE_MODE": mode,
-        "SHARED_STATE_DIR": str(tmp_path / "state"),
-        "SHARED_LOG_DIR": str(tmp_path / "logs"),  # shadow_book(counterfactual) 소스 격리
-        "DATA_STATE_DIR": str(tmp_path / "data_state"),
-        "SHARED_CANDIDATES_DIR": str(tmp_path / "candidates"),
+        "DATA_STATE_DIR": str(tmp_path / "state"),
+        "DATA_LEDGER_DIR": str(tmp_path / "logs"),  # shadow_book(counterfactual) 소스 격리
         "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
         "SCAN_MARKET": "KR",
     }
@@ -102,7 +101,8 @@ def _settings(tmp_path, *, mode: str = "shadow", **extra) -> Settings:
 
 
 def _state_dir(tmp_path):
-    return tmp_path / "data_state"
+    # D5: scenarios/watchlist read from the SAME DATA_STATE_DIR the partition/system use (unified root).
+    return tmp_path / "state"
 
 
 def _partition_state_dir(tmp_path, mode: str = "shadow"):
@@ -226,7 +226,7 @@ def test_build_surface_snapshot_all_sources(tmp_path):
         },
     )
     # candidate file
-    cdir = tmp_path / "candidates"
+    cdir = candidates_dir(tmp_path / "observe")
     cdir.mkdir(parents=True, exist_ok=True)
     write_json(cdir / "KR_PREMARKET_20260615.json", {
         "created_at_utc": "2026-06-15T00:00:00+00:00",
@@ -361,7 +361,7 @@ def test_shadow_book_filename_matches_producer(tmp_path):
 
 def test_broken_candidate_file_yields_error(tmp_path):
     st = _settings(tmp_path)
-    cdir = tmp_path / "candidates"
+    cdir = candidates_dir(tmp_path / "observe")
     cdir.mkdir(parents=True, exist_ok=True)
     (cdir / "KR_PREMARKET_20260615.json").write_text("{bad", encoding="utf-8")
     snap = surface_export.build_surface_snapshot(st, now=_NOW)

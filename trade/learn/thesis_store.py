@@ -18,7 +18,7 @@ ARCHITECTURE (load-bearing):
     ``seen_trading_dates`` set, never an in-place increment, so two overlapping same-day scans
     (PREMARKET + INTRADAY) re-deriving from the same prior file cannot double-count a day.
 
-Mirrors the v3_trader/runtime/position_store.py durable pattern exactly: frozen dataclasses +
+Mirrors the trade/manage/position_store.py durable pattern exactly: frozen dataclasses +
 explicit to_dict/from_dict (re-validating) + schema-versioned atomic JSON (root field ``"version"``)
 + fail-loud load (absent → empty/cold; corrupt or wrong-version → raise).
 

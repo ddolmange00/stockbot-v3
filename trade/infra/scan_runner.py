@@ -1,21 +1,18 @@
-"""장전/장중 스캔 오케스트레이터 (트레이드 코어 in-process 스케줄러 + CLI·launchd가 호출).
+"""장전/장중 스캔 오케스트레이터 (트레이드 코어 in-process 스케줄러 + 수동 one-shot CLI).
 
-trade.infra.runner 의 in-process 스캔 스케줄러가 lazy import 로 구동하며, 수동 one-shot 실행은
-CLI 로도 가능하다. 성분은 100% trade/* — discord 라이브러리 의존 0(코어 귀속).
+**스케줄 스캔의 유일 경로 = trade.infra.runner 의 in-process ``_SCAN_SLOTS`` 스케줄러**(premarket/
+orb/intraday/measurement 슬롯, restart_bot.sh SCAN_SLOTS 와 byte-parity). 이 모듈은 그 스케줄러가
+lazy import 로 구동하며, 수동 one-shot 실행은 CLI 로도 가능하다(구 launchd scan plist 3종은 S7-W3
+에서 폐기 — 스케줄은 러너 스레드가 흡수). 성분은 100% trade/* — discord 라이브러리 의존 0(코어 귀속).
 
-Usage:
-    python -m trade.infra.scan_runner --env-file env/discord.env
+Usage(수동 one-shot):
+    python -m trade.infra.scan_runner --env-file env/trade.env
 
-Boot:
-    1. load_env(--env-file)
-    2. DiscordEnvGuard.check() — KIS 계좌/ENABLE_TRADING 차단(읽기전용 앱키만 허용)
-    3. build_live_provider() — 라이브 KIS universe-bar provider
-    4. run_scan_once() — 펀넬 1회 + candidate 파일 + reject jsonl 영속
-
-provider(라이브 universe-bar 어댑터)는 월요일 KIS probe + 읽기전용 KIS 스택 common 승격
-(KisDataFeed 기반 일봉+지표→BarData) 후 배선된다. 그 전엔 build_live_provider가
-NotImplementedError로 fail-loud — 데이터 없는 빈 스캔 자동화는 dangling(원칙 D).
-따라서 launchd 스케줄은 provider 배선 후 활성화한다(plist는 비활성으로 동봉).
+Boot(CLI):
+    1. load_env(--env-file)  — 기본 env/trade.env(계좌 보유 trade 프로세스 env)
+    2. TraderEnvGuard.check() — KIS_ENV·prod+ENABLE_TRADING 정합(D1: 스캐너-키 방화벽 폐지)
+    3. 러너 heartbeat 신선 감지 시 CLI 거부 — 가동 중 러너와의 큐레이션 레이스 차단(--force 로 우회)
+    4. build_live_provider() → run_scan_once() — 펀넬 1회 + candidate 파일 + reject jsonl 영속
 """
 from __future__ import annotations
 
@@ -27,6 +24,12 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from trade.entry.scenario_queue import ScenarioQueueStore
+from trade.infra.runtime.heartbeat import (
+    HEARTBEAT_LOOPS,
+    RUNNING,
+    heartbeat_age_seconds,
+    read_heartbeat,
+)
 from trade.learn.measurement.factor_snapshot import FactorSnapshot, FactorSnapshotSink
 from trade.learn.measurement.first5m_volume import First5mVolumeRow, First5mVolumeSink
 from trade.learn.measurement.reject_tracker.models import RejectRecord
@@ -76,9 +79,29 @@ from trade.observe.scan_profile import (
     policy_for,
 )
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
-from trade.shared.paths import DATA_STATE_DIR, scenario_queue_path, watchlist_path
+from trade.shared.paths import (
+    DATA_LEARNING_DIR,
+    DATA_OBSERVE_DIR,
+    DATA_STATE_DIR,
+    candidates_dir,
+    factor_snapshots_dir,
+    first5m_volume_dir,
+    measurement_candidates_dir,
+    measurement_factor_snapshots_dir,
+    measurement_reject_records_dir,
+    measurement_watchlist_thesis_dir,
+    reject_records_dir,
+    scenario_queue_path,
+    watchlist_path,
+    watchlist_thesis_dir,
+)
 from trade.shared.utils.atomic_json import append_jsonl
-from trade.shared.utils.env_loader import DiscordEnvGuard, Settings, load_env
+from trade.shared.utils.env_loader import (
+    Settings,
+    TraderEnvGuard,
+    load_env,
+    reject_legacy_shared_dirs,
+)
 from trade.shared.utils.log_partition import dated_log_filename
 from trade.shared.utils.logging import configure_logging, get_logger
 from trade.shared.utils.provenance import new_run_id
@@ -443,40 +466,33 @@ def execute_measurement_scan(
     (Piotroski 우량), disclosure(부정공시 block-risk). 미주입이면 소형주 measurement가 가격만
     남는 degenerate라(M-INTAKE 설계) 신호-조건부 forward edge를 잴 수 없다.
 
-    출력은 전부 측정 전용 dir(거래 dir과 분리 — 트레이더는 shared/candidates만 glob):
-      * 후보: SHARED_MEASUREMENT_CANDIDATES_DIR (기본 shared/measurement_candidates)
-      * reject: SHARED_MEASUREMENT_REJECT_DIR (기본 shared/measurement_reject_records)
-      * thesis: SHARED_MEASUREMENT_THESIS_DIR (기본 shared/measurement_watchlist_thesis)
+    출력은 전부 측정 전용 dir(거래 dir과 분리 — 트레이더는 data/observe/candidates만 glob).
+    측정 코호트 산출은 data/learning 계층 아래 measurement_* 서브디렉토리(env DATA_LEARNING_DIR
+    오버라이드·paths.py SSOT): measurement_candidates·measurement_reject_records·
+    measurement_factor_snapshots·measurement_watchlist_thesis.
     scan_profile="measurement_close" 스탬프 = 측정 코호트 식별자(거래 코호트와 절대 혼합 금지 —
     reject/tag 측정이 universe basis가 다른 두 코호트를 한 분모로 합치면 오염).
 
     ⚠️ 비용: WATCH_UNIVERSE(시총 300억/거래 10억)는 거래 universe보다 훨씬 넓어 scout 통과분
     per-symbol fetch(status 1콜·fundamentals 5콜·disclosure 1콜)가 늘어난다 — EOD 1회 cadence
-    전제(launchd com.stockbot.v3.discord.scan.measurement, 평일 16:10 KST). offline 테스트 불가
+    전제(러너 _SCAN_SLOTS 의 measurement 슬롯, 평일 16:10 KST). offline 테스트 불가
     (라이브 KRX/KIS 조립)라 첫 가동은 attended.
 
-    ⚠️ 측정 코호트 무결성(2026-06-10 실측): reject jsonl은 날짜 파일에 APPEND되므로 launchd가
+    ⚠️ 측정 코호트 무결성(2026-06-10 실측): reject jsonl은 날짜 파일에 APPEND되므로 러너 스케줄이
     이미 돈 날 ad-hoc --measurement를 다시 돌리면 두 run의 reject가 한 코호트 파일에 이중 누적
     된다(첫날 probe+16:10 정규 = 5,036줄 실측 → 정규 코호트만 남게 scan_id로 scrub). 같은 날
     재실행하지 말 것; 불가피하면 사후 scan_id 필터(레코드에 영속됨) — 미래의 측정 consumer는
-    하루당 canonical 1 run(launchd) 가정 또는 scan_id 코호트 키를 쓸 것.
+    하루당 canonical 1 run(러너 스케줄) 가정 또는 scan_id 코호트 키를 쓸 것.
     """
     trading_date = market_trading_date(market)
     now_iso = now_iso or utc_now_iso()
     run_id = new_run_id()
 
-    output_dir = Path(
-        settings.get("SHARED_MEASUREMENT_CANDIDATES_DIR", "shared/measurement_candidates")
-    )
-    reject_dir = settings.get(
-        "SHARED_MEASUREMENT_REJECT_DIR", "shared/measurement_reject_records"
-    )
-    factor_snapshot_dir = settings.get(
-        "SHARED_MEASUREMENT_FACTOR_SNAPSHOT_DIR", "shared/measurement_factor_snapshots"
-    )
-    thesis_store = WatchlistStore(
-        settings.get("SHARED_MEASUREMENT_THESIS_DIR", "shared/measurement_watchlist_thesis")
-    )
+    learning_root = settings.get("DATA_LEARNING_DIR", DATA_LEARNING_DIR)
+    output_dir = measurement_candidates_dir(learning_root)
+    reject_dir = str(measurement_reject_records_dir(learning_root))
+    factor_snapshot_dir = str(measurement_factor_snapshots_dir(learning_root))
+    thesis_store = WatchlistStore(str(measurement_watchlist_thesis_dir(learning_root)))
 
     provider = build_live_provider(settings, market)
     latest_dash = provider.latest_completed_date
@@ -549,7 +565,12 @@ def execute_measurement_scan(
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="트레이드 코어 장전 스캔 1회 실행")
-    parser.add_argument("--env-file", required=True, help="Path to discord.env")
+    parser.add_argument("--env-file", default="env/trade.env",
+                        help="Path to the trade env (default: env/trade.env)")
+    parser.add_argument(
+        "--force", action="store_true",
+        help="러너 가동 중(heartbeat 신선)에도 수동 스캔 강행 — 큐레이션 레이스 위험 감수(owner 수동 판단).",
+    )
     parser.add_argument("--market", default="KR")
     parser.add_argument("--scan-mode", default="PREMARKET", help="(legacy) candidate.v1 scan_mode")
     parser.add_argument(
@@ -565,8 +586,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--measurement", action="store_true",
         help="측정-전용 소형주 스캔(M-INTAKE, WATCH_UNIVERSE 낮은 하한·trade-inert). 출력은 "
-        "측정 dir(shared/measurement_*)로만 — 거래 candidates와 구조적 분리(누수 fail-closed). "
-        "--profile은 무시(EOD CLOSE 고정). launchd 평일 16:10 KST 1회.",
+        "측정 dir(data/learning/measurement_*)로만 — 거래 candidates와 구조적 분리(누수 fail-closed). "
+        "--profile은 무시(EOD CLOSE 고정). 러너 measurement 슬롯 평일 16:10 KST 1회.",
     )
     parser.add_argument("--log-json", action="store_true")
     return parser.parse_args(argv)
@@ -616,8 +637,8 @@ def current_scan_mode(now: datetime | None = None) -> str:
 # degrade하지 않고 진짜 장중 hot 스캔(INTRADAY_HOT)을 돌린다(이전 SCAN-2b degrade가 남긴 loose end,
 # Codex SCAN-2 NXT slice A 검수서 적발). ⚠️동작 변경 함의: on-demand /scan refresh가 INTRADAY로
 # 떨어지면 execute_live_scan이 KIS 분봉 provider(build_live_intraday_provider)를 조립한다 —
-# (1) discord.env KIS 앱키 필수(부재 시 build_quote_client가 KisConfigError로 fail-loud, 빈 스캔
-# 날조 대신 정직 실패; discord.env엔 이미 paper KIS 키 주입됨) (2) scout 통과분 분봉 fetch로 일봉
+# (1) trade.env KIS 앱키 필수(부재 시 build_quote_client가 KisConfigError로 fail-loud, 빈 스캔
+# 날조 대신 정직 실패; trade.env엔 KIS 키 주입됨) (2) scout 통과분 분봉 fetch로 일봉
 # 전용 경로보다 느림(rate-limit cap intraday_top_n으로 ~분 단위; Discord defer 15분 윈도우 내·
 # _refresh_lock 직렬화). PREMARKET/CLOSE는 KRX 일봉만이라 무영향.
 _LEGACY_MODE_TO_RUNNABLE_PROFILE: dict[str, ScanProfile] = {
@@ -744,7 +765,7 @@ def execute_live_scan(
     if profile is not None and not policy_for(profile).runnable:
         ensure_runnable(policy_for(profile), frozenset())
 
-    output_dir = Path(settings.get("SHARED_CANDIDATES_DIR", "shared/candidates"))
+    output_dir = candidates_dir(settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR))
     output_dir.mkdir(parents=True, exist_ok=True)
 
     provider = build_live_provider(settings, market)
@@ -951,20 +972,22 @@ def execute_live_scan(
     )
 
     if capture_rejects:
-        reject_dir = settings.get("SHARED_REJECT_DIR", "shared/reject_records")
+        observe_root = settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR)
+        learning_root = settings.get("DATA_LEARNING_DIR", DATA_LEARNING_DIR)
+        reject_dir = str(reject_records_dir(observe_root))
         # flow/04 S4: trading-cohort factor snapshots (forward-IC substrate). Parallel to reject_dir,
         # separate cohort dir from the measurement (M-INTAKE) scan so forward-IC is not contaminated
         # across universe bases. Durable/production path only (capture_rejects); on-demand /scan stays
         # snapshot-inert (factor_snapshot_dir defaults None below = orchestrator no-op).
-        factor_snapshot_dir = settings.get("SHARED_FACTOR_SNAPSHOT_DIR", "shared/factor_snapshots")
+        factor_snapshot_dir = str(factor_snapshots_dir(observe_root))
         # S01-Q3: 첫5분 거래량 원장(future v2 RVOL 14d warm-up). factor_snapshot 동형 — durable/production
         # 경로에서만(capture_rejects) 배선. INTRADAY_HOT 스캔만 vol_5m 을 실으므로 premarket/close 는
         # dir 만 생성되고 무기록(orchestrator 가 vol_5m 있는 후보만 append). on-demand /scan 은 미주입=no-op.
-        first5m_volume_dir = settings.get("SHARED_FIRST5M_VOLUME_DIR", "shared/first5m_volume")
+        first5m_dir = str(first5m_volume_dir(observe_root))
         # W3: durable watchlist thesis layer. Scanner-private (the trader never reads it; not under
-        # shared/candidates) — its own state dir, parallel to shared/reject_records. Only on the
-        # durable/production path (capture_rejects); on-demand /scan stays thesis-inert.
-        thesis_store = WatchlistStore(settings.get("SHARED_THESIS_DIR", "shared/watchlist_thesis"))
+        # data/observe/candidates) — its own dir under data/learning, parallel to the measurement
+        # cohort. Only on the durable/production path (capture_rejects); on-demand /scan stays thesis-inert.
+        thesis_store = WatchlistStore(str(watchlist_thesis_dir(learning_root)))
         report = run_scan_once(
             provider,
             engine_toggle=engine_toggle,
@@ -976,7 +999,7 @@ def execute_live_scan(
             output_dir=output_dir,
             reject_dir=reject_dir,
             factor_snapshot_dir=factor_snapshot_dir,
-            first5m_volume_dir=first5m_volume_dir,
+            first5m_volume_dir=first5m_dir,
             top_n=top_n,
             run_id=run_id,
             expires_hours_from_open=expires,
@@ -1122,17 +1145,59 @@ def execute_live_scan(
     return report
 
 
+# 러너 heartbeat 가 이보다 신선하면 트레이드 러너가 '가동 중'으로 판정(5분). 정상 루프는 2~5초마다
+# 틱하므로 5분 무갱신이면 크래시/정지로 본다(heartbeat_check 의 180s stale 임계와 같은 계열).
+_RUNNER_LIVE_THRESHOLD_SEC = 300.0
+
+
+def _runner_is_live(settings: Settings) -> str | None:
+    """가동 중인 트레이드 러너를 heartbeat 로 감지 — 신선한 running loop 가 있으면 판별 문자열, 없으면 None.
+
+    러너(trade.infra.runner)의 트레이드 tick(shadow=observe / live=order)은 매틱마다 heartbeat 를 찍는다
+    (HEARTBEAT_LOOPS). status=='running' 이고 나이 <= 임계면 프로세스가 살아 있다 — 이때 수동 CLI 스캔이
+    같은 시나리오 큐/후보/reject 원장에 동시 기록하면 cross-process 큐레이션 레이스가 난다(S6 잔여 2).
+    clean stop(status=='stopped') 이나 stale(크래시로 running 인 채 나이 초과) heartbeat 는 '가동 중' 이
+    아니다(오탐 차단 — heartbeat 모듈의 실제 status·나이 판정을 그대로 재사용, mtime 추측 아님)."""
+    state_root = settings.get("DATA_STATE_DIR", DATA_STATE_DIR) or DATA_STATE_DIR
+    for loop in HEARTBEAT_LOOPS:
+        hb = read_heartbeat(state_root, loop)
+        if hb is None or hb.get("status") != RUNNING:
+            continue
+        age = heartbeat_age_seconds(hb)
+        # 손상 타임스탬프(status==running 인데 나이 파싱 불가) = MISSING 이 아니라 UNREADABLE —
+        # 러너가 실제 가동 중일 수 있으므로 보수 방향(차단)으로 취급(kill_switch MISSING≠UNREADABLE
+        # 교훈과 동형). 콜드 부재(hb None)·clean stop·stale 만이 정당한 not-live.
+        if age is None:
+            return f"{loop} loop, running but timestamp unreadable (conservative)"
+        if age <= _RUNNER_LIVE_THRESHOLD_SEC:
+            return f"{loop} loop, {age:.0f}s ago"
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     settings = load_env(args.env_file)
 
     try:
-        DiscordEnvGuard.check(settings)
+        TraderEnvGuard.check(settings)
+        reject_legacy_shared_dirs(settings)  # D5: SHARED_* env 폐기 — fail-loud
     except Exception as exc:
         log.critical("Boot guard failed: %s", exc)
         return 1
 
     configure_logging(level="INFO", json_output=args.log_json)
+
+    # cross-process 큐레이션 레이스 마감(S7-W3): 러너가 가동 중이면 수동 CLI 스캔을 거부한다 —
+    # 스케줄 스캔은 러너 _SCAN_SLOTS 가, on-demand 는 /scan refresh 마커가 유일 경로. --force 로 우회.
+    live = _runner_is_live(settings)
+    if live is not None and not args.force:
+        log.critical(
+            "러너 가동 중 (%s) — 수동 스캔 대신 /scan refresh 마커를 사용하라. "
+            "강행하려면 --force (큐레이션 레이스 위험 감수).", live,
+        )
+        return 2
+    if live is not None:
+        log.warning("러너 가동 중 (%s)이나 --force 로 강행 — 큐레이션 레이스 위험", live)
     # 외부 시세 응답 대기 hang 방지 — 이 독립 스캔 프로세스 전역에만(봇 프로세스와 분리).
     _install_scan_net_timeout()
     if args.measurement:

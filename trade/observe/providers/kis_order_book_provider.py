@@ -26,8 +26,8 @@ Design (kis_intraday_provider.py 동형):
     dead, not "no signal"), identical contract to KisIntradayBarsProvider.
 
 The quote client is built once (one token issuance per scan) and shared across symbols.
-Credentials come from discord.env (KIS_APP_KEY/SECRET, account-less — DiscordEnvGuard blocks
-KIS_ACCOUNT_NO so order/balance is structurally impossible here). v3_discord MUST NOT import
+Credentials = KIS_APP_KEY/SECRET (account-less — the KisQuoteOnlyConfig has no account field
+so order/balance is structurally impossible here). v3_discord MUST NOT import
 v3_trader — the read-only client comes from engine/shared/kis via kis_quote_feed.
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ _BOOK_DEPTH = 10  # KIS asking-price book is 10-deep (bidp_rsqn1..10 / askp_rsqn
 def _parse_snapshot(payload: dict) -> OrderBookSnapshot | None:
     """KIS inquire-asking-price-exp-ccn envelope → OrderBookSnapshot, or None if unusable.
 
-    output1 is a list whose first element is the book dict (v3_trader.kis_feed parses the same
+    output1 is a list whose first element is the book dict (trade.observe.feed.kis_feed parses the same
     shape: ``rows[0] if isinstance(rows, list) and rows else rows``). Sizes are strings →
     parsed defensively via the shared ``_to_float`` (comma-strip + None on non-numeric). A level
     whose bid OR ask size is missing/non-numeric is dropped (parallel truncation keeps the two

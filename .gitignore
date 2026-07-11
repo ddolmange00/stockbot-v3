@@ -30,41 +30,6 @@ htmlcov/
 # Runtime data — never commit live/stale data
 # data/ = crash-only 4-layer runtime root (trade.shared.paths.DATA_ROOT: state/ledger/learning/observe)
 data/
-shared/candidates/*.json
-shared/state/*.json
-shared/logs/*.jsonl
-shared/reject_records/*.jsonl
-shared/reject_records/*.gz
-shared/factor_snapshots/*.jsonl
-shared/factor_snapshots/*.gz
-shared/factor_snapshots/*.parquet
-shared/first5m_volume/*.jsonl
-shared/first5m_volume/*.gz
-shared/watchlist_thesis/*.json
-shared/measurement_candidates/*.json
-shared/measurement_reject_records/*.jsonl
-shared/measurement_reject_records/*.gz
-shared/measurement_reject_records/*.parquet
-shared/measurement_factor_snapshots/*.jsonl
-shared/measurement_factor_snapshots/*.gz
-shared/measurement_factor_snapshots/*.parquet
-shared/measurement_watchlist_thesis/*.json
-shared/verdict_reports/*.json
-shared/improvement/*.json
-# 대시보드 런타임 캐시(ticker 한글명 등) — 커밋 대상 아님
-shared/dashboard_cache/
-# run_mode (5D) nests runtime state under <root>/<mode>/ (e.g. shared/state/paper/);
-# match the partition subdirs + their mode sentinel so live state is never committed.
-shared/state/**/*.json
-shared/logs/**/*.jsonl
-shared/logs/**/*.json
-shared/logs/**/*.gz
-shared/state/**/.run_mode
-shared/logs/**/.run_mode
-# KIS 토큰 파일락(원자적 갱신용, 런타임 생성)
-shared/state/*.lock
-# D4-S3 retention 멱등 마커 (<log_root>/.retention/<date>.done)
-shared/logs/.retention/
 
 # macOS
 .DS_Store
