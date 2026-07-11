@@ -1,0 +1,223 @@
+"""S4-6b ④-1: candidate → 시나리오 큐 좌표 변환 + enqueue→재로드 handoff 테스트."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+from trade.entry.scenario_intake import candidate_to_scenario, scenarios_from_candidates
+from trade.entry.scenario_queue import Archetype, ScenarioQueueStore, ScenarioState
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    EngineFamilyScores,
+    KeyLevels,
+)
+
+_PULLBACK_PB = "INTRADAY_PULLBACK_RETEST"   # PULLBACK archetype
+_BREAKOUT_PB = "INTRADAY_ORB"               # BREAKOUT archetype
+_NOW = datetime(2026, 7, 11, 4, 0, 0, tzinfo=UTC)
+
+
+def _cand(
+    symbol="A",
+    *,
+    playbooks=(_PULLBACK_PB,),
+    entry=100.0,
+    stop=90.0,
+    target=130.0,
+    ladder_leg2=None,
+    style="DAY",
+    scan_strategy="SCREENER_X",
+    entry_strategy="PULLBACK_WAIT",
+    gap_reason=None,
+    invalidation=(),
+):
+    return CandidateItem(
+        symbol=symbol,
+        rank=1,
+        context_score=80.0,
+        intraday_potential_score=70.0,
+        swing_context_score=80.0,
+        candidate_types=("DAY_MOMENTUM",),
+        engine_family_scores=EngineFamilyScores(),
+        allowed_playbooks=tuple(playbooks),
+        key_levels=KeyLevels(support=90.0),
+        activation_required=(),
+        risk_flags=(),
+        engine_votes=(),
+        style=style,
+        scenario_entry=entry,
+        scenario_stop=stop,
+        scenario_target=target,
+        scenario_gap_reason=gap_reason,
+        ladder_leg2=ladder_leg2,
+        scan_strategy=scan_strategy,
+        entry_strategy=entry_strategy,
+        invalidation=tuple(invalidation),
+    )
+
+
+# ── 변환: happy path ────────────────────────────────────────────────────────────
+def test_pullback_full_scenario():
+    rec = candidate_to_scenario(_cand(), scan_profile="premarket_daily", trading_date="2026-07-11")
+    assert rec is not None
+    assert rec.symbol == "A"
+    assert rec.playbook == _PULLBACK_PB
+    assert rec.archetype is Archetype.PULLBACK
+    assert rec.entry1 == 100.0
+    assert rec.stop == 90.0
+    assert rec.target == 130.0
+    assert rec.entry2 is None            # 사다리 미주입 → 단일 leg
+    assert rec.style == "DAY"
+    assert rec.scan_strategy == "SCREENER_X"
+    assert rec.entry_strategy == "PULLBACK_WAIT"
+    assert rec.scan_profile == "premarket_daily"
+    assert rec.trading_date == "2026-07-11"
+    assert rec.state is ScenarioState.WATCH  # 수명 필드는 enqueue 가 채움(변환 시점은 default)
+
+
+def test_breakout_archetype():
+    rec = candidate_to_scenario(_cand(playbooks=(_BREAKOUT_PB,)))
+    assert rec is not None
+    assert rec.archetype is Archetype.BREAKOUT
+
+
+def test_ladder_leg2_accepted_when_between_stop_and_entry1():
+    rec = candidate_to_scenario(_cand(entry=100.0, stop=90.0, ladder_leg2=95.0))
+    assert rec is not None
+    assert rec.entry2 == 95.0            # stop(90) < 95 < entry1(100)
+
+
+def test_ladder_leg2_rejected_when_outside_band():
+    # leg2 >= entry1 → 채택 안 함
+    assert candidate_to_scenario(_cand(ladder_leg2=105.0)).entry2 is None
+    # leg2 <= stop → 채택 안 함
+    assert candidate_to_scenario(_cand(ladder_leg2=88.0)).entry2 is None
+
+
+def test_invalidation_labels_carried():
+    rec = candidate_to_scenario(_cand(invalidation=("gap_down", "vwap_lost")))
+    assert rec.invalidation == ("gap_down", "vwap_lost")
+
+
+# ── 변환: honest-skip 분기 ──────────────────────────────────────────────────────
+def test_no_playbook_skips():
+    assert candidate_to_scenario(_cand(playbooks=())) is None
+
+
+def test_unknown_playbook_skips():
+    assert candidate_to_scenario(_cand(playbooks=("NOT_A_REGISTERED_PB",))) is None
+
+
+def test_missing_scenario_entry_skips():
+    assert candidate_to_scenario(_cand(entry=None)) is None
+
+
+def test_missing_scenario_stop_skips():
+    assert candidate_to_scenario(_cand(stop=None)) is None
+
+
+@pytest.mark.parametrize("bad", [0.0, -5.0, float("nan"), float("inf")])
+def test_nonfinite_entry_skips(bad):
+    assert candidate_to_scenario(_cand(entry=bad)) is None
+
+
+def test_degenerate_geometry_stop_above_entry_skips():
+    # stop >= entry1 → ScenarioRecordError → honest-skip(스캔 abort 아님)
+    assert candidate_to_scenario(_cand(entry=100.0, stop=110.0)) is None
+
+
+def test_invalid_style_dropped_to_none():
+    rec = candidate_to_scenario(_cand(style="WEEKLY"))  # STYLES 밖
+    assert rec is not None
+    assert rec.style is None
+
+
+def test_target_none_when_absent():
+    rec = candidate_to_scenario(_cand(target=None))
+    assert rec is not None
+    assert rec.target is None
+
+
+# ── scenarios_from_candidates: 유효만 통과 ──────────────────────────────────────
+def test_scenarios_from_candidates_drops_unconvertible():
+    items = [
+        _cand("A"),                       # ok
+        _cand("B", playbooks=()),         # skip(no pb)
+        _cand("C", entry=None),           # skip(no coord)
+        _cand("D", playbooks=(_BREAKOUT_PB,)),  # ok
+    ]
+    recs = scenarios_from_candidates(items, trading_date="2026-07-11")
+    assert [r.symbol for r in recs] == ["A", "D"]
+
+
+# ── enqueue → 재로드 handoff (스캔 producer → 트레이더 큐 재로드) ────────────────
+def test_enqueue_then_queue_reload_roundtrip(tmp_path):
+    store = ScenarioQueueStore(path=tmp_path / "scenario_queue.json")
+    recs = scenarios_from_candidates([_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,))])
+    for rec in recs:
+        assert store.enqueue(rec, now=_NOW) is not None
+    # 별도(트레이더) 재로드: 새 store 인스턴스가 디스크에서 감시 대상 재수화.
+    reloaded = ScenarioQueueStore(path=tmp_path / "scenario_queue.json")
+    watching = reloaded.records_watching()
+    assert sorted(r.symbol for r in watching) == ["A", "B"]
+    assert all(r.state is ScenarioState.WATCH for r in watching)
+
+
+def test_enqueue_is_orderless_no_fire(tmp_path):
+    # R4: enqueue 후 어떤 leg 도 체결 마커가 없다(주문 0).
+    store = ScenarioQueueStore(path=tmp_path / "q.json")
+    rec = candidate_to_scenario(_cand("A"))
+    enq = store.enqueue(rec, now=_NOW)
+    assert enq.fired_legs == ()
+    assert enq.state is ScenarioState.WATCH
+
+
+# ── orchestrator 헬퍼: now_iso 파싱·fail-soft ────────────────────────────────────
+def test_orchestrator_enqueue_helper_wires_queue(tmp_path):
+    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
+    from trade.shared.contracts.candidate_schema import DataQuality
+
+    store = ScenarioQueueStore(path=tmp_path / "sq.json")
+    _enqueue_written_scenarios(
+        store,
+        (_cand("A"), _cand("B", playbooks=(_BREAKOUT_PB,)), _cand("C", playbooks=())),
+        DataQuality(status="OK", provider="fake"),
+        scan_profile="premarket_daily",
+        trading_date="2026-07-11",
+        now_iso=_NOW.isoformat(),
+        market="KR",
+        scan_mode="CLOSE",
+    )
+    assert sorted(r.symbol for r in store.records_watching()) == ["A", "B"]  # C skipped
+
+
+def test_orchestrator_enqueue_data_gate_reject(tmp_path):
+    # C7/C8: STALE data_quality → enqueue 가 거부(큐 비어 있음).
+    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
+    from trade.shared.contracts.candidate_schema import DataQuality
+
+    store = ScenarioQueueStore(path=tmp_path / "sq.json")
+    _enqueue_written_scenarios(
+        store,
+        (_cand("A"),),
+        DataQuality(status="STALE", provider="fake"),
+        scan_profile=None,
+        trading_date="2026-07-11",
+        now_iso=_NOW.isoformat(),
+        market="KR",
+        scan_mode="CLOSE",
+    )
+    assert store.records_watching() == []
+
+
+def test_orchestrator_enqueue_bad_now_iso_is_noop(tmp_path):
+    from trade.observe.orchestration.scan_orchestrator import _enqueue_written_scenarios
+    from trade.shared.contracts.candidate_schema import DataQuality
+
+    store = ScenarioQueueStore(path=tmp_path / "sq.json")
+    _enqueue_written_scenarios(
+        store, (_cand("A"),), DataQuality(status="OK", provider="fake"),
+        scan_profile=None, trading_date=None, now_iso="not-a-timestamp",
+        market="KR", scan_mode="CLOSE",
+    )
+    assert store.records_watching() == []  # 파싱 실패 → 적재 생략(fail-soft)

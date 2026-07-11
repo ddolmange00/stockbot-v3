@@ -1,4 +1,14 @@
-"""Write ranked candidates as candidate.v1 JSON to shared/candidates/."""
+"""Write ranked candidates as candidate.v1 JSON to shared/candidates/.
+
+S4-6b (E5) — EXPORT ARTIFACT 역할
+=================================
+이 파일(candidate.v1 JSON)은 더 이상 트레이더의 **입력 경계**가 아니다. S4 진입·집행 직결 이후
+트레이더는 진입 좌표를 시나리오 큐(``trade/entry/scenario_queue``)에서 받는다. 이 writer 가 내는
+파일은 과도기 **export 아티팩트**(대시보드·discord 표시용·감사 로그)로만 산출된다(S6 에서 D4
+export 스키마로 교체·표면 무중단). ``write_candidate_file`` 은 파일을 쓰고 그 안에 담긴
+:class:`CandidateItem` 튜플(``CandidateWriteResult.items``)을 반환 — orchestrator 가 이 튜플을
+시나리오 큐 enqueue 입력으로 재사용한다(파일 재파싱 없이·이원화 0).
+"""
 from __future__ import annotations
 
 import math
@@ -52,11 +62,16 @@ class CandidateWriteResult:
     orchestrator가 reject_tracker의 accepted_count/RANK_QUOTA를 **위치(ranked[top_n:])가 아니라 실제
     written set** 기준으로 계산해 quarantine∧backfill 로 인한 accepted_hit_rate 분모/quota 분류 왜곡을
     없앤다(measure-integrity).
+
+    S4-6b (④-1): ``items`` = 파일에 실제 기록된 :class:`CandidateItem` 튜플(``written_symbols`` 와
+    동일 순서·동일 집합). orchestrator 가 파일을 재파싱하지 않고 이 튜플을 시나리오 큐 enqueue 입력으로
+    재사용한다(candidate→scenario 변환의 단일 소스 = 파일에 실린 바로 그 후보, 이원화 0).
     """
 
     path: Path
     written_count: int
     written_symbols: tuple[str, ...]
+    items: tuple[CandidateItem, ...]
 
 
 def write_candidate_file(
@@ -185,6 +200,7 @@ def write_candidate_file(
         path=dest,
         written_count=len(items),
         written_symbols=tuple(item.symbol for item in items),
+        items=tuple(items),  # S4-6b ④-1: 시나리오 큐 enqueue 재사용(파일 재파싱 없이)
     )
 
 

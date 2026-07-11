@@ -1,8 +1,8 @@
 """V3 entry_decision.v1 contract.
 
 The single source of truth for the decision EntryDecider emits after consuming
-(ActivationResult + RiskResult + SizingResult). It is the hand-off to PaperBroker
-(ENTER_* actions), to watch_queue (QUEUE_PULLBACK), or a terminal no-trade
+(ActivationResult + RiskResult + SizingResult). It is the hand-off to the broker
+adapter (ENTER_* actions), a queued pullback (QUEUE_PULLBACK), or a terminal no-trade
 (WATCH_TRIGGER / REJECT / BLOCK). Every decision is appended to
 shared/logs/entry_decision_log.jsonl via to_dict().
 

@@ -22,7 +22,7 @@ to_data_quality()가 winning-status 심볼 목록을 실어 단일-결함 입력
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
@@ -66,6 +66,8 @@ from engine.signals.flow_signals.close_strength import compute_close_strength
 from engine.signals.route.engine_router import route
 from engine.signals.route.specialist_runner import run_all_specialists
 from engine.signals.specialists.swing_measurement import swing_measurement_vote
+from trade.entry.scenario_intake import scenarios_from_candidates
+from trade.entry.scenario_queue import ScenarioQueueStore, ScenarioStoreError
 from trade.observe.classify.candidate_type_classifier import ClassifierParams, classify
 from trade.observe.gates.cheap_scout_runner import run_scout
 from trade.observe.gates.data_quality_gate import QualityResult, check_quality
@@ -76,7 +78,11 @@ from trade.observe.market_context.market_context_builder import build_market_con
 from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.orchestration.candidate_writer import write_candidate_file
 from trade.observe.providers.krx_universe import UniverseParams
-from trade.shared.contracts.candidate_schema import parse_candidate_file
+from trade.shared.contracts.candidate_schema import (
+    CandidateItem,
+    DataQuality,
+    parse_candidate_file,
+)
 from trade.shared.contracts.scanner_models import (
     BarData,
     RankedCandidate,
@@ -212,6 +218,7 @@ def run_scan(
     thesis_store: WatchlistStore | None = None,
     watchlist_store: WatchlistCurationStore | None = None,
     watchlist_policy: WatchlistPolicy | None = None,
+    scenario_queue: ScenarioQueueStore | None = None,
     universe_params: UniverseParams | None = None,
     scout_rvol_min: float | None = None,
     scout_score_min: float | None = None,
@@ -592,6 +599,22 @@ def run_scan(
     )
     path = write_result.path  # §5b-C: written_count는 ScanReport.candidate_count(파일 기록 수)에 사용
 
+    # S4-6b (④-1): 파일에 기록된 상위 후보를 시나리오 큐에 적재(주문 0·R4 — 좌표는 진입 계획일 뿐).
+    # opt-in(scenario_queue 주입 시에만)·now_iso 결정론 시각 필요(hidden-clock 금지). enqueue 가
+    # C7/C8(data_quality)·쿨다운·중복을 자체 게이트한다. export 파일은 계속 산출(E5) — 이 enqueue 는
+    # 별 축(트레이더 입력 경계를 파일→큐로 옮기는 producer). 미주입(테스트/기존 호출부)이면 byte-identical.
+    if scenario_queue is not None and now_iso is not None:
+        _enqueue_written_scenarios(
+            scenario_queue,
+            write_result.items,
+            quality.to_data_quality(),
+            scan_profile=scan_profile,
+            trading_date=trading_date,
+            now_iso=now_iso,
+            market=market,
+            scan_mode=scan_mode,
+        )
+
     # §5b-C2 (F 등록부 항목 '5'): reject_tracker 캡처 — write 후 실제 written set 기준(now_iso 주입 시에만,
     # 결정론 시각). accepted_count = 파일에 실제 기록된 수(quarantine∧backfill 반영), RANK_QUOTA reject =
     # 모든 gate 통과했으나 written set에 없는 ranked 후보(위치 무관). write는 ranked를 변형하지 않으므로
@@ -678,6 +701,56 @@ def run_scan(
         },
     )
     return report
+
+
+def _enqueue_written_scenarios(
+    store: ScenarioQueueStore,
+    items: Sequence[CandidateItem],
+    data_quality: DataQuality,
+    *,
+    scan_profile: str | None,
+    trading_date: str | None,
+    now_iso: str,
+    market: str,
+    scan_mode: str,
+) -> None:
+    """S4-6b (④-1): 파일에 기록된 후보를 시나리오 큐에 적재(주문 0·R4). fail-soft·trade-inert.
+
+    ``candidate_to_scenario`` 변환 실패 후보는 이미 생략됨(honest-skip). enqueue 는 C7/C8·쿨다운·
+    중복을 자체 게이트한다. now_iso 파싱 실패 = 적재 생략(결정론 시각 필수). 큐 파일 전체 corrupt =
+    fail-loud(:class:`ScenarioStoreError`) 이나 스캔 export 를 abort 하지 않고 로그 후 중단."""
+    now = _parse_iso_now(now_iso)
+    if now is None:
+        log.warning("scenario_enqueue_bad_now_iso", extra={"now_iso": now_iso})
+        return
+    scenarios = scenarios_from_candidates(
+        items, scan_profile=scan_profile, trading_date=trading_date
+    )
+    enqueued = 0
+    for rec in scenarios:
+        try:
+            if store.enqueue(rec, data_quality=data_quality, now=now) is not None:
+                enqueued += 1
+        except ScenarioStoreError:
+            log.warning("scenario_enqueue_store_corrupt", exc_info=True)
+            break
+    log.info(
+        "scenario_queue_enqueued",
+        extra={
+            "enqueued": enqueued,
+            "converted": len(scenarios),
+            "written": len(items),
+            "market": market,
+            "scan_mode": scan_mode,
+        },
+    )
+
+
+def _parse_iso_now(now_iso: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(now_iso)
+    except (TypeError, ValueError):
+        return None
 
 
 def _update_thesis_tracking(store: WatchlistStore, candidate_path: Path, *, run_id: str) -> None:
