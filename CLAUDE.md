@@ -55,7 +55,23 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
-현재: **[2026-07-11 /loop #6 — ★S1 완료: 커널·관측·좌표 재설계 (W1 이주 4c28179 + W2 업그레이드 ae5ee66)]**
+현재: **[2026-07-11 /loop #7 — ★S2 완료: 워치리스트 1급 큐레이션 SSOT (7da35dc — 통점 a·b·c 해소)]**
+/loop 자율 계속. 조사 1기 → lead 판정 Q1~Q8 → coder 3기 순차(a/b 코어·규칙 → c seed+러너) → v3-quant
+**FIX-FIRST 3건** → fix coder → 재검 green.
+**산출(7da35dc)**: ①`trade/strategy/watchlist.py` 큐레이션 원장(등록=screener cohort∨maturation 태그∨score컷
+[기본 off — **grade는 스캔시점 미가용 확정, D2 재정의**]·제거=block-risk 즉시[수동 포함]/stale 5일[자동만]/
+retention 30일·R6=thesis 측정치 미소유 조인) ②`trade/shared/paths.py` D5 경로 SSOT 첫 조각 ③universe seed
+역배선 — **측정 무결 설계**(측정 모집단 byte-identical lock·seed 별도 rank·WATCHLIST_SEED 태그·honest-skip)
+④러너 활성(durable/on-demand 양쪽·on-demand 미기록 해소·판별자 결함[production dormant] coder 적발→교정).
+**검수 적발 근본수정 3**: 테스트 실파일 오염(prune이 실레코드 삭제 가능)→tmp_path 격리+data/ gitignore ·
+seed 무음절단→stale 오제거 연쇄→top_n 가산 슬롯 · 측정판독 seed 미제외→tag_verdict 기본 제외.
+검증: **9460 passed/0 failed**·ruff clean·신규 테스트 45+. self-reviewed, no cross-model.
+잔여 귀속(result.md): scout 게이트 감시 비대칭·score 스케일(→S3)·오명/리터럴(→S5/S7)·env 문서화(→S4)·
+discord 수동 명령(→S6).
+**다음**: ①**S3 전략 결정핵**(2단 라벨·스캔→진입 정합 매트릭스·PULLBACK_MOMENTUM_LEADER 신설·Signal 인터
+페이스·시나리오 보장·regime canonical·theme 대장주 게이트 — 최대 스테이지) ②(평일) rate probe.
+─────────────────────────────────────────
+**[2026-07-11 /loop #6 — ★S1 완료: 커널·관측·좌표 재설계 (W1 이주 4c28179 + W2 업그레이드 ae5ee66)]**
 /loop 자율 모드(owner: S1부터 자율 진행·Fable 지휘·opus/Grok 작업·실매매 금지 불변). 조사 3트랙(opus) →
 lead 판정 P1~P14 → W1 coder 1기 → W2 coder 3기 병렬 → v3-quant 검수 **MERGE-OK(S0~S2 0)**.
 **W1(4c28179)**: 91모듈 이주(engine/shared 5폴더→trade/shared·market_data+피드4+discovery+market_context→
