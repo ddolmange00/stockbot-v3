@@ -22,8 +22,8 @@
 
 | 스테이지 | 내용 | 상태 |
 |---|---|---|
-| S0 | 뼈대 확정: trade/ 트리·이주 지도·env/키 지도 (**owner 승인 게이트: 방화벽 재정의**) | ◻ (MASTER 작성됨 — owner 승인 대기) |
-| S1 | 커널·관측 이주 (shared·observe·levels) | ◻ |
+| S0 | 뼈대 확정: trade/ 트리·이주 지도·env/키 지도 (D1 방화벽 재정의 ✅owner 승인 2026-07-11) | ✅ ([01_S0_skeleton/result.md](01_S0_skeleton/result.md)) |
+| S1 | 커널·관측 이주 (shared·observe·levels) + KIS_QUOTE_* rate probe + U8 재확인 | ◻ ← 다음 |
 | S2 | 워치리스트 1급 SSOT (등록/제거 기준·universe seed·영속) | ◻ |
 | S3 | 전략 결정핵 통일 (후보→전략→시나리오 단일 SSOT·빈칸 상류 해소) | ◻ |
 | S4 | 진입·집행 직결 (파일경계 폐기·시나리오 큐·KIS 단일화·러너 단일화) | ◻ |

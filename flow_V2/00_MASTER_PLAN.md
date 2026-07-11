@@ -59,13 +59,15 @@ docstring은 stale). `v3_trader/` = KIS shim 껍데기(kis_auth.py:1 "Re-export 
 ```
 STOCKBOT_V3/
   trade/                    ★ 단일 매매 파이프라인 — 프로세스 1개
-    shared/     계약·quant·utils·indicators (← engine/shared, kis 제외 42파일 — market-agnostic 커널)
-    observe/    유니버스·데이터 수집·시장맥락 (← engine/discovery 34 + market_context 10 + shared/market_data)
+    shared/     계약·quant·utils·indicators + KIS read 1차요소(config·auth·transport·read client·rate_limiter)
+                (← engine/shared — observe·execute 공용 커널·상호 의존 0. S0 U7 판정으로 §초안 "kis 전체→execute" 수정)
+    observe/    유니버스·데이터 수집·시세 피드·시장맥락 (← engine/discovery 34 + market_context 10 + shared/market_data + 시세 read 피드 4종)
     levels/     가격 좌표 SSOT (← engine/strategy/level_map — 소비처 로컬 재계산 금지)
     strategy/   신호·랭킹·워치리스트·전략 부착 결정핵 (← engine/signals 82 + ranking 11 + 신설 watchlist SSOT)
-    entry/      시나리오 큐·진입 결정 (← engine/entry 22 + activation 17 — candidate 파일경계 대체)
+    entry/      시나리오 큐·진입 결정 (← engine/entry + activation — candidate 파일경계 대체. 주문머신은 execute 귀속=U1)
     risk/       risk_engine·kill_switch·사이징 (← engine/risk 10 — byte-identical 이주만)
-    execute/    브로커 어댑터 = KIS 단일 스택 (← engine/shared/kis 8 + v3_trader/execution shim 청산)
+    execute/    브로커 어댑터 = 주문 측 단일 스택 (← kis_order_client + engine/entry/execution 주문머신 8종[U1] +
+                v3_trader/execution shim 청산. shadow 체결 모델 포함 — 발주 유일 지점)
     manage/     포지션 관리 (← engine/position 12)
     learn/      측정·귀인·환류 (← engine/measurement 29 + exit_attribution 6)
     infra/      러너·supervisor·영속·notify sink·표면 export (← engine/orchestration/runtime 15)
@@ -86,7 +88,7 @@ STOCKBOT_V3/
      candidate 계약의 정신("매수 신호 아님·계획서")은 시나리오 큐 불변식(zone 도달 전 발주 금지)으로 승계
 ```
 
-### 2-C. 프로세스·키 지도 (방화벽 재정의 — ★owner 승인 게이트)
+### 2-C. 프로세스·키 지도 (방화벽 재정의 — ✅owner 승인 2026-07-11: "스캐너 프로세스에 계좌키 금지는 없애도 됨. 어차피 shadow 모드고, 실거래 전환 시 일만 복잡해짐")
 | 프로세스 | 보유 키 | 근거 |
 |---|---|---|
 | **trade 러너** (스캔 포함 1개) | trader paper 키+계좌(ENABLE_TRADING 게이트) + `KIS_QUOTE_*` 시세 전용 2nd 앱키(계좌 필드 자체가 없는 KisQuoteOnlyConfig — P2-6 승인 기제 재사용, rate-limit 분산) | security.md P2-6 |
@@ -117,7 +119,8 @@ STOCKBOT_V3/
 
 ## §4. 핵심 재설계 결정 (D1~D5)
 
-- **D1. 단일 프로세스 + 방화벽 재정의** (§2-C) — ★owner 승인 게이트(S0). 승인 전 코드 이동 착수 금지.
+- **D1. 단일 프로세스 + 방화벽 재정의** (§2-C) — ✅**owner 승인(2026-07-11)**: 프로세스-분리 방화벽(스캐너
+  계좌키 금지) 폐지. shadow→live 전환 단순성 우선. 실거래 안전 = §3 불변식 1~3(trade 프로세스 내 4중 방어)이 전담.
 - **D2. 워치리스트 = 1급 큐레이션 SSOT**: 현 thesis_store(자동 파생 측정 저널)와 역할 분리 — 신설 워치리스트는
   ①등록: 질 게이트 자동(grade·screener quality cohort 통과) + owner 수동(discord 명령) ②제거: thesis invalidation·
   stale·수동 ③universe 강제 seed(매일 감시 합류) ④`data/state/watchlist.json` 영속 ⑤대시보드·discord 직독 소스.
@@ -169,7 +172,7 @@ test_env_loader·test_kis_* 등)은 S4·S7에서 신 구조 시맨틱으로 재�
 
 | # | 위험 | 해소 메커니즘 | 귀속 |
 |---|---|---|---|
-| R1 | 방화벽 재정의가 owner 의도와 다를 가능성 | S0 승인 게이트(D1) — 승인 전 코드 이동 금지 | S0 |
+| R1 | ~~방화벽 재정의가 owner 의도와 다를 가능성~~ | ✅해소(2026-07-11) — owner D1 승인(프로세스-분리 방화벽 폐지·live 전환 단순화 우선) | S0 |
 | R2 | 경계 테스트 ~92 재작성 중 회귀 은폐 | 단계별 재기준선 + 실패집합 ⊆ 비교(신규회귀 0 증명) | S4·S7 |
 | R3 | 이주 기간 shadow 관측 공백 | S1~S3은 현행 진입점 유지(import 재배선), S4 컷오버는 단일 세션 완결 후 즉시 재가동 | S4 |
 | R4 | candidate 계약(매수신호 아님) 소실 | 시나리오 큐 불변식(zone 도달 전 발주 금지·risk 게이트 선행)으로 승계 명문화 | S4 |
