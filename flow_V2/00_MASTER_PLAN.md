@@ -73,8 +73,10 @@ STOCKBOT_V3/
     manage/     포지션 관리 (← engine/position 12)
     learn/      측정·귀인·환류 (← engine/measurement 29 + exit_attribution 6)
     infra/      러너·supervisor·영속·notify sink·표면 export (← engine/orchestration/runtime 15)
-  discord/                  운영표면: 봇 명령·브리핑 (← v3_discord/main.py + out_discord/ — KIS 키 0)
-  telegram/                 운영표면: 알림 표면 (← out_telegram/ — 코어엔 sink 인터페이스만)
+  surface/discord/          운영표면: 봇 명령·브리핑 (← v3_discord/main.py + out_discord/ — KIS 키 0)
+  surface/telegram/         운영표면: 알림 표면 (← out_telegram/ — 코어엔 sink 인터페이스만)
+                            ※ top-level discord/·telegram/은 설치 라이브러리(discord.py 등) 섀도잉으로
+                            기술적 불가(S6-B2 실증) → surface/ 하위로 확정. dashboard/는 섀도 무해라 유지
   dashboard/                운영표면: 웹앱 (trade가 export한 JSON만 읽음 — 재소싱)
   data/                     영속 4계층: state/ ledger/ learning/ observe/ (crash-only, ← shared/ 재편)
   flow_V2/                  이 캠페인 SSOT · flow/ = 구 설계 아카이브(보존) · us_flow/ = 무접촉
