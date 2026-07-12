@@ -47,6 +47,7 @@ from trade.strategy.signals.specialists.adapters.cohort import (
     trend_template_engine,
     trendline_levels_engine,
     weekly_levels_engine,
+    wyckoff_spring_engine,
 )
 from trade.strategy.signals.specialists.adapters.reversion import (
     anchored_vwap_engine,
@@ -99,4 +100,5 @@ __all__ = [
     "volume_dryup_engine",
     "volume_money_surge_engine",
     "weekly_levels_engine",
+    "wyckoff_spring_engine",
 ]

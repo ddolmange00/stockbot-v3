@@ -56,8 +56,10 @@ _PINNED_ENGINE_PLAYBOOKS = frozenset(
     # + INTRADAY_PULLBACK_RETEST: S03d(2026-07-06) — 눌림 리테스트 진입권한(intraday_signals) 등록.
     #   디텍터 부재(emit 생산자 0 = 전략 사문)이던 S03d 를 above_vwap ∧ 비리클레임 ∧ 고가 밴드 밖 ∧
     #   VWAP 근접(dev≤2%) 자격으로 개방(S03_pullback/plan/02_s03d_detector.md).
+    # + WYCKOFF_SPRING: S10(배치2 2026-07-12) — 레인지 지지 거짓 이탈+리클레임(shakeout 트랩) 진입권한.
+    #   wyckoff_spring_engine DETECTED 태그가 catalog grant_trigger 로 재구성 부여(표준 grant 경로).
     {"SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL", "INTRADAY_ORB",
-     "INTRADAY_VWAP_RECLAIM", "INTRADAY_MOMENTUM_CHASE", "INTRADAY_PULLBACK_RETEST"}
+     "INTRADAY_VWAP_RECLAIM", "INTRADAY_MOMENTUM_CHASE", "INTRADAY_PULLBACK_RETEST", "WYCKOFF_SPRING"}
 )
 
 # The EXACT set of engines that may stamp a playbook (grant entry authority). Pinned as a SET — not
@@ -75,6 +77,8 @@ _PINNED_AUTHORITY_ENGINES = frozenset({
     #   sym_triangle 동형(엔진이 여러 태그 emit·일부만 grant): T3 은 grant 제외(CRR 게이트 경유). 엔진은
     #   여전히 T1/T2/T3 측정 cohort 축을 겸한다(signal_unit_registry MPL_TAGS — role 무관·독립 등록).
     "momentum_pullback_engine",
+    # + wyckoff_spring_engine: 배치2(2026-07-12) — Wyckoff Spring 진입권한 WYCKOFF_SPRING 부여(S10).
+    "wyckoff_spring_engine",
 })
 
 

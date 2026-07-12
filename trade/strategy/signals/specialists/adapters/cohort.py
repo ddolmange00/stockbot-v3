@@ -50,6 +50,11 @@ from trade.strategy.signals.specialists.reversal_confirmation import (
 )
 from trade.strategy.signals.specialists.trend_state import TrendState, compute_trend_state
 from trade.strategy.signals.specialists.trend_template import compute_trend_template
+from trade.strategy.signals.specialists.wyckoff_spring import (
+    WYCKOFF_SPRING_DETECTED,
+    WYCKOFF_SPRING_TESTED,
+    detect_wyckoff_spring,
+)
 
 # trend quality 등간격 ordinal(박사토론 §169·flow/04 S3b-4·순서/부호만·fitted gap 없음). UPTREND>SIDEWAYS>
 # DOWNTREND. DOWNTREND **hard-exclude 금지**(trend_quality=0일 뿐·support-reclaim reversion 생존). index는
@@ -399,6 +404,45 @@ def trendline_levels_engine(classified: ClassifiedCandidate) -> SpecialistVote:
         engine_name="trendline_levels_engine",
         family_scores={},
         votes=[tag],
+        key_levels=key_levels,
+        activation_conditions=[],
+        risk_flags=[],
+        allowed_playbooks=[],
+    )
+
+
+def wyckoff_spring_engine(classified: ClassifiedCandidate) -> SpecialistVote:
+    """Wyckoff Spring(레인지 지지 거짓 이탈 + 리클레임) 태그 — DAILY_STRUCTURE ENTRY_SETUP 축.
+
+    momentum_pullback_engine 동형 규율: 어댑터는 votes(DETECTED/TESTED)·key_levels 만 산출하고
+    stamp 하지 않는다(``allowed_playbooks=[]``·SL1b) — 진입권한(WYCKOFF_SPRING)은 랭커가 catalog
+    grant-trigger(WYCKOFF_SPRING_DETECTED)로 재구성 부여(표준 grant 경로·prior-first).
+
+    key_levels: ``support`` = 리클레임한 레인지 지지(confluence support 앵커 — S10 stop_source
+    support_zone_lo 가 이 클러스터 하단을 소비) + ``wyckoff_spring_low`` = spring 저점(무효화 스톱
+    후보·provenance — mpl_surge_low 동형 비화이트리스트 참고 레벨). history 부재/불충분/손상 →
+    NOT_EVALUATED · spring 없음 → EVALUATED_FALSE(분석가능).
+    """
+    hist = classified.completed_daily_history
+    if hist is None:
+        return _not_evaluated("wyckoff_spring_engine", "WYCKOFF_SPRING", "NO_DAILY_HISTORY")
+    result = detect_wyckoff_spring(hist)
+    if result is None:
+        return _not_evaluated("wyckoff_spring_engine", "WYCKOFF_SPRING", "UNUSABLE_DAILY_HISTORY")
+    if not result.detected:
+        return _evaluated_false("wyckoff_spring_engine", "WYCKOFF_SPRING")
+    votes = [WYCKOFF_SPRING_DETECTED]
+    if result.tested:
+        votes.append(WYCKOFF_SPRING_TESTED)
+    key_levels: dict[str, float] = {}
+    if result.support > 0:
+        key_levels["support"] = result.support
+    if result.spring_low > 0:
+        key_levels["wyckoff_spring_low"] = result.spring_low
+    return SpecialistVote(
+        engine_name="wyckoff_spring_engine",
+        family_scores={},
+        votes=votes,
         key_levels=key_levels,
         activation_conditions=[],
         risk_flags=[],

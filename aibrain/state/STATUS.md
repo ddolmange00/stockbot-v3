@@ -4,6 +4,25 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 (attended) — 전략 확장 배치2: 검색식 5종 + 진입전략 S10 Wyckoff Spring (owner "스캔·진입 전략 더 만들자")]**
+조사 2트랙 병렬(내부 커버리지 갭 지도 researcher + aibrain/02_external_ideas 아이디어 수확 34장) → 등급화
+→ 구현. **배치2-a(커밋 b1f26f0) 검색식 5종**: 태그 emit·per-tag 측정까지 배선돼 있는데 SELECT 만 부재하던
+갭 — SUPPLY_LEADER(외인/기관 streak∧리더/가속)·SHORT_SQUEEZE_SETUP(숏커버 연료∧점화)·EARNINGS_SURPRISE_
+DRIFT(SUE∧방향확인 = PEAD)·52W_HIGH_LEADER(신고가∧RS∧천장clear)·SECTOR_ROTATION_LEADER(섹터주도∧종목RS).
+전부 순수 태그-조합(producer 0·env 0·랭커 무접촉)·trade-inert·matrix 시드 5행. **배치2-b S10 Wyckoff
+Spring(진입전략 11번째)**: wyckoff_spring.py 디텍터(레인지 지지 고거래량[1.5x] 거짓 이탈 → 2봉 내 종가
+복귀 = spring·저거래[0.7x] Test 확인 — traders_classic.md 수치 prior·전부 params 노출) → adapter/runner/
+engine_registry(58) → catalog S10 행(grant=WYCKOFF_SPRING_DETECTED·PLAYBOOK_ORDER 11 파생 확장) →
+spec(PULLBACK·oversold_reversion·S09 manage 승계·stop=support_zone_lo)·labels(REVERSAL_CONFIRM_WAIT).
+watcher = S09 byte-동형 경로 실행(파생 자동). pin 계약 갱신 6종(HEAD order·firewall 2·frozen 4).
+**검수**: quant-reviewer **MERGE-OK**(S0~S2 0·look-ahead/측정무결/grant 5자 정합/경계/prior 전부 PASS —
+Python 실행 실증). latent 4건 = 전부 S3 → BACKLOG "배치2 잔여" 등재(support 병합 분포 관측·shadow 보정)
++ 권고 look-ahead pin 테스트 즉시 추가. verdict = `self-reviewed, no cross-model`(scanner-측 = Grok
+비예약 대상). 신규 테스트: screener 14 + wyckoff 12. 검증: 전체 pytest exit 0·ruff clean(커밋 시 인용).
+카탈로그 현황 = 검색식 15·엔진 58·playbook 11(README 사전 동기). **다음**: (평일) 봇 재가동·배치2 발화율
+실관측 + C급 보류(분봉 계열 = B2 probe 게이트·TD Sequential/일목/다이버전스 = 다음 배치·Douglas 표본격리
+= prior-first 충돌·owner 게이트).
+─────────────────────────────────────────
 현재: **[2026-07-12 (attended) — ①② 커밋 + C4a 3rd tranche 배선 완료 (owner 승인 4건 전부 소화·알파 C 트랙 종결)]**
 owner "manifest 재생성 실행했어. ①② 커밋하고 ③ C4a 배선 마저 진행해" 지시 이행.
 **①커밋(50439c5)**: 계층 경계 정리 — shared→코어 역의존 6건 해소(순수 어휘 3모듈 git mv: strategy_catalog·

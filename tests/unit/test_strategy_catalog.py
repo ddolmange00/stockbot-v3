@@ -31,6 +31,7 @@ _HEAD_PLAYBOOK_ORDER: tuple[str, ...] = (
     "SWING_PULLBACK_BUY",
     "VALUE_PULLBACK_BUY",  # S09 CRR 하락추세 저점매수 (ranker-granted, 2026-07-08)
     "SWING_TREND_FOLLOW",
+    "WYCKOFF_SPRING",  # S10 Wyckoff Spring 레인지 거짓이탈+리클레임 (배치2, 2026-07-12)
     "EVENT_GAP_FILL",
     "EVENT_CONTINUATION",
 )
@@ -39,6 +40,7 @@ _HEAD_RANKER_GRANTED: frozenset[str] = frozenset({"EVENT_CONTINUATION", "VALUE_P
 _HEAD_ENGINE_EMITTED: frozenset[str] = frozenset({
     "SWING_BREAKOUT", "SWING_PULLBACK_BUY", "SWING_TREND_FOLLOW", "EVENT_GAP_FILL",
     "INTRADAY_ORB", "INTRADAY_VWAP_RECLAIM", "INTRADAY_MOMENTUM_CHASE", "INTRADAY_PULLBACK_RETEST",
+    "WYCKOFF_SPRING",  # S10(배치2): wyckoff_spring_engine DETECTED grant(표준 경로)
 })
 
 

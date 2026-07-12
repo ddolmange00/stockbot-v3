@@ -38,6 +38,7 @@ _EXPECTED_DAILY = [
     "ttm_squeeze_engine", "volume_money_surge_engine", "volume_dryup_engine",
     "pullback_52w_engine", "tail_reversion_engine", "connors_rsi_engine",
     "crr_engine", "momentum_pullback_engine",
+    "wyckoff_spring_engine",  # 배치2 S10(2026-07-12) — 레인지 거짓이탈+리클레임 ENTRY_SETUP
     "anchored_vwap_engine", "mtf_confluence_engine",
 ]
 

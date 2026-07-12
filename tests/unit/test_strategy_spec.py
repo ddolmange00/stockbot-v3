@@ -351,6 +351,7 @@ _FROZEN_WATCHER_SPEC = {
     "INTRADAY_PULLBACK_RETEST": ("PULLBACK", ("support",)),
     "SWING_PULLBACK_BUY": ("PULLBACK", ("support",)),
     "VALUE_PULLBACK_BUY": ("PULLBACK", ("support",)),  # S09 CRR 하락추세 저점매수
+    "WYCKOFF_SPRING": ("PULLBACK", ("support",)),  # S10 배치2 레인지 거짓이탈+리클레임
     "SWING_TREND_FOLLOW": ("PULLBACK", ("support",)),
     "EVENT_GAP_FILL": ("PULLBACK", ("premarket_low", "support")),
 }
@@ -363,6 +364,7 @@ _FROZEN_SCENARIO_GEOMETRY = {
     "INTRADAY_PULLBACK_RETEST": ("pullback", ("support",)),
     "SWING_PULLBACK_BUY": ("pullback", ("support",)),
     "VALUE_PULLBACK_BUY": ("pullback", ("support",)),  # S09 CRR
+    "WYCKOFF_SPRING": ("pullback", ("support",)),  # S10 배치2
     "SWING_TREND_FOLLOW": ("pullback", ("support",)),
     "EVENT_GAP_FILL": ("pullback", ("premarket_low", "support")),
 }
@@ -374,6 +376,7 @@ _FROZEN_ACTIVATION_BY_PLAYBOOK = {
     "SWING_BREAKOUT": ("level_respect", "rvol_confirm"),
     "SWING_PULLBACK_BUY": ("level_respect",),
     "VALUE_PULLBACK_BUY": ("level_respect",),  # S09 CRR
+    "WYCKOFF_SPRING": ("level_respect",),  # S10 배치2
     "SWING_TREND_FOLLOW": (),
     "EVENT_GAP_FILL": ("vwap_control",),
     "EVENT_CONTINUATION": ("catalyst_confirm", "rvol_confirm"),
@@ -413,6 +416,7 @@ def test_derive_activation_by_playbook_equals_frozen_literal():
 _FROZEN_PLAYBOOK_THESIS = {
     "SWING_PULLBACK_BUY": "pullback_to_support_long",
     "VALUE_PULLBACK_BUY": "oversold_reversion_long",  # S09 CRR (반전 논지 — reversion.py:22 정합)
+    "WYCKOFF_SPRING": "oversold_reversion_long",  # S10 배치2 (레인지 저점 반전 — S09 동일 계열)
     "INTRADAY_PULLBACK_RETEST": "pullback_to_support_long",
     "SWING_BREAKOUT": "breakout_momentum_long",
     "INTRADAY_ORB": "breakout_momentum_long",
@@ -454,7 +458,8 @@ def test_s04_manage_override_registered():
     others = [s for s in STRATEGY_REGISTRY
               if s.strategy_id not in ("S04_swing_breakout", "S02_vwap_reclaim",
                                        "S05_momentum_chase", "S03s_pullback_swing",
-                                       "S06_trend_follow", "S07_gap_fill", "S09_crr_dip_buy")]
+                                       "S06_trend_follow", "S07_gap_fill", "S09_crr_dip_buy",
+                                       "S10_wyckoff_spring")]
     assert len(others) == 3
     assert all(s.manage is None for s in others)
     # 사문 방지 핀: S08 = 생산자 0 + catalyst dead gate(S03d 동형 — 디텍터/인프라 선결까지 무주입)

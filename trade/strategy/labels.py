@@ -100,6 +100,9 @@ _ARCHETYPE_ENTRY_V0: dict[str, EntryStrategyLabel] = {
 _PLAYBOOK_ENTRY_OVERRIDE_V0: dict[str, EntryStrategyLabel] = {
     "INTRADAY_PULLBACK_RETEST": EntryStrategyLabel.RETEST_WAIT,
     "VALUE_PULLBACK_BUY": EntryStrategyLabel.REVERSAL_CONFIRM_WAIT,
+    # S10(배치2): Wyckoff Spring = 리클레임 확인 후 진입 — 단순 지지 대기가 아니라 spring 실패 시
+    # 브레이크다운이므로 반전 확인 대기가 정직한 라벨(S09 동형).
+    "WYCKOFF_SPRING": EntryStrategyLabel.REVERSAL_CONFIRM_WAIT,
 }
 # 드리프트 가드(원칙 A·미래 결합 J): override playbook ∈ PLAYBOOKS · archetype 매핑이 registry 전
 # archetype 을 커버(strategy_spec 이 신 archetype 추가 시 import-time fail-loud).

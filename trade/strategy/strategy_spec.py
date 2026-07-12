@@ -194,6 +194,19 @@ STRATEGY_REGISTRY: tuple[StrategySpec, ...] = (
                                      time_stop_stall_bars=4),
                  stop_source="support_zone_lo",
                  trigger_chain=("support",), activation_required=("level_respect",)),
+    # S10 Wyckoff Spring(배치2 2026-07-12) — 레인지 지지 거짓 이탈 + 리클레임(shakeout 트랩). thesis =
+    # oversold_reversion_long(레인지 저점 반전 논지 — S09 동일 계열·기존 어휘 재사용, 신설 0). manage =
+    # S09 프로파일 승계(레인지 반전 목표 TR 상단 1.5~2R prior[traders_classic Wyckoff 룰]와 tp2 1.5R
+    # 정합·빠른 부분익절 — 값 자체 미검증 prior·shadow 보정, 원칙 G). stop_source=support_zone_lo(리클레임
+    # 지지 하단 재이탈 = 트랩 실패 확정 — spring 저점은 key_levels wyckoff_spring_low provenance 동반).
+    # trigger_chain=("support",) = 리클레임 지지 재접근 진입(S09 동형). eod_flatten=False(스윙·다일 지평).
+    StrategySpec("S10_wyckoff_spring", ("WYCKOFF_SPRING",), "PULLBACK",
+                 thesis_type="oversold_reversion_long",
+                 manage=ManageParams(tp1_r=1.0, tp1_fraction=0.6,
+                                     tp2_r=1.5, tp2_fraction=0.5, trail_r=1.0,
+                                     time_stop_stall_bars=4),
+                 stop_source="support_zone_lo",
+                 trigger_chain=("support",), activation_required=("level_respect",)),
     # S04 manage prior(2026-07-05·R1-② 첫 실값 — 근거 = S04_swing_breakout/research/01_manage_priors.md):
     # 스윙 돌파 = 우측꼬리 보존이 수익원(I1 조기익절 EV함정) → TP 분량 축소(0.25/0.33·최종 runner 50%)·
     # tp2 3R·trail 2R(mid-tier 진입SL 1.5xATR 기준 = chandelier(22, 3.0xATR) 정합). tp1 1R = Bulkowski

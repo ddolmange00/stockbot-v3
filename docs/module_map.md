@@ -242,3 +242,4 @@
 | trade/shared/market_session.py | **KRX+NXT 세션 캘린더**(SessionPhase/ScanProfile·최근 완료세션 판정·PURE). 구 trade/observe/market_data/market_session.py — stdlib-only 도메인 어휘라 shared 루트로 역의존 해소 이동(paths.py 선례·time_utils·log_partition·scan_profile 소비) | 2026-07-12 |
 | ~~trade/execute/protective_order_manager.py~~ | **삭제(2026-07-12)** — 프로덕션 import 0. 실 나체감시는 order_loop._detect_naked(synthetic-stop)가 전담(의도된 대체) | 2026-07-12 |
 | ~~trade/execute/kis_order_view.py~~ | **삭제(2026-07-12)** — 프로덕션 import 0. reconcile은 build_paper_broker_views(잔고추론)만 사용 | 2026-07-12 |
+| trade/strategy/signals/specialists/wyckoff_spring.py | **Wyckoff Spring 디텍터**(배치2 S10) — 레인지 지지(20봉 trailing 최저) 고거래량(≥1.5×avg20) 거짓 이탈 → 2봉 내 종가 복귀 = spring·저거래(≤0.7×) 재방문 = Test. 순수·honest-None·look-ahead-safe(자기 봉 제외 pin 테스트). 진입권한 WYCKOFF_SPRING grant(catalog S10 표준 경로) | 2026-07-12 |

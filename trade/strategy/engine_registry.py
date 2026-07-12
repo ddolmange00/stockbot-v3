@@ -239,6 +239,12 @@ ENGINE_REGISTRY: tuple[EngineSpec, ...] = (
                "눌림 진입권한 SWING_PULLBACK_BUY 부여(표준 grant 경로·prior-first). T3(33~55% 통발)=grant "
                "제외·CRR 반전확인 게이트 경유(falling-knife 방어) + T1/T2/T3 측정 cohort. surge_low·지지이평 레벨 제공",
                emits_playbooks=("SWING_PULLBACK_BUY",)),
+    EngineSpec("wyckoff_spring_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.ENTRY_SETUP,
+               "Wyckoff Spring — 레인지 지지 고거래량 거짓 이탈(vol>=1.5x avg20) 후 1~2봉 내 종가 복귀"
+               "(shakeout 트랩·accumulation Phase C). 진입권한 WYCKOFF_SPRING 부여(표준 grant 경로·"
+               "배치2 S10). 저거래 Test(vol<=0.7x avg·spring 저점 사수)는 TESTED 가산 태그(측정 분리). "
+               "리클레임 지지·spring 저점(무효화 스톱 후보) 레벨 제공",
+               emits_playbooks=("WYCKOFF_SPRING",)),
     EngineSpec("anchored_vwap_engine", EngineCategory.DAILY_STRUCTURE, EngineRole.CONTEXT,
                "Event-anchored VWAP 동적 지지/저항 context. 근접 시 support 레벨 제공",
                emits_playbooks=()),

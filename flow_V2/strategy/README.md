@@ -7,17 +7,17 @@
 ## 0. 전체 파이프라인 (후보가 전략을 얻기까지)
 
 ```
-관측 후보 ──▶ [탐지 엔진 57종] ──▶ engine_votes(태그)
+관측 후보 ──▶ [탐지 엔진 58종] ──▶ engine_votes(태그)
               (§2·패턴/신호 감지)         │
                                          ▼
-                            [스캔 전략 = 검색식 10종] ─── 1차 라벨(§1)
+                            [스캔 전략 = 검색식 15종] ─── 1차 라벨(§1)
                             (태그 AND-조합으로 "왜 뽑혔나")
                                          │
                                          ▼
                        [스캔→진입 매트릭스] ─── scan → {진입 라벨·아키타입·손절소스}(§4)
                                          │
                                          ▼
-                            [진입 전략 = playbook 10종] ─── 2차 라벨(§3)
+                            [진입 전략 = playbook 11종] ─── 2차 라벨(§3)
                             (어떻게 들어가나: 돌파/눌림/리클레임 + 손절·익절·트레일)
                                          │
                                          ▼
@@ -30,7 +30,7 @@
 
 ---
 
-## 1. 스캔 전략 (검색식 10종) — [screeners.py](../../trade/strategy/ranking/screeners.py)
+## 1. 스캔 전략 (검색식 15종) — [screeners.py](../../trade/strategy/ranking/screeners.py)
 
 > 검색식 = 탐지 엔진 태그를 **AND-조합**해 이름 붙인 cohort. 전부 **측정축(family={}·trade-inert)** — 랭킹/진입에
 > 직접 가중하지 않고 forward edge를 측정한 뒤 승격한다(원칙 G measure-then-weight). 판정 = 순수 함수(부수효과 0).
@@ -47,17 +47,24 @@
 | **DAY_SCALP_VOLATILITY** | 단타 변동성주 — 그날 크게 움직인 유동성 있는 변동성주 | rvol≥2 ∧ 거래대금≥floor(단타 바닥) ∧ ATR14/종가≥3% ∧ 강한 마감(CLOSE_STRONG) | **즉시(IMMEDIATE)** |
 | **LIMIT_UP_IMMINENT** | 상한가 임박(일봉 proxy) — 대금 급증 + 상한가 근접 소·중형주 | 대금급증 ∧ 강마감 ∧ 천장 비혼잡 ∧ 상한가 근접(NEAR∨MID) ∧ 시총≤상한(초대형 제외) | 돌파 대기 |
 | **CLOSE_BET_WHIPLASH** | 종가배팅 — 갭다운 약세 오픈을 종가에 되돌린 회복주(익일 시가 청산) | 시가<전일저 ∧ 종가>(고+저)/2 ∧ 양봉 ∧ 거래대금≥floor | 즉시(IMMEDIATE) |
+| **SUPPLY_LEADER** (배치2) | 수급 주도주 — 외인/기관 매집이 진행 중인 리더(KR 수급 선행 구조) | 외인/기관 연속 순매수 streak ∧ (RS리더 ∨ 수급 가속) | 지지 대기 |
+| **SHORT_SQUEEZE_SETUP** (배치2) | 숏스퀴즈 셋업 — 숏커버 연료에 강세 점화가 붙은 비대칭 상방 | 숏커버 후보(공매도/대차 감소) ∧ (강마감 ∨ 대금급증) | 돌파 대기 |
+| **EARNINGS_SURPRISE_DRIFT** (배치2) | PEAD — 어닝 서프라이즈 후 수 주 상방 드리프트(고전 알파) | SUE 프리미엄 ∧ (정배열 ∨ RS리더 — 방향 확인) | 지지 대기 |
+| **52W_HIGH_LEADER** (배치2) | 52주 신고가 리더 — 오버행 없는 가격 진공 지속(MEGA와 분리 측정) | 52주 신고가 돌파 ∧ RS리더 ∧ 천장 비혼잡 | 돌파 대기 |
+| **SECTOR_ROTATION_LEADER** (배치2) | 로테이션 이중확인 — 주도 섹터 x 그 안의 주도 종목 교집합 | 섹터 주도(SECTOR_LEADING) ∧ 종목 RS리더 | 돌파 대기 |
 
 **신뢰도·출처**: SEPA/MEGA = Minervini(문헌 강)·SWING_QUALITY = 다신호 합성·MPL = donsan 블로그 3-tier·
 THEME/DAY_SCALP/LIMIT_UP = A1~A3 alpha_loop(Grok 실무컷 prior)·CLOSE_BET = systrader79 단일 블로그 + JFE 2019
-overnight 문헌. **prior는 shadow forward로 조정**(값 자체 미검증 다수 — 정직 표기).
+overnight 문헌·배치2 5종(2026-07-12) = 기존 emit 태그 AND-조합(수급/공매도/SUE/신고가/섹터 — per-tag 측정
+기배선·PEAD = Bernard-Thomas 계열 문헌). **prior는 shadow forward로 조정**(값 자체 미검증 다수 — 정직 표기).
+⚠️ 수급/섹터/스퀴즈 cohort = 시장 공통 flow 날 다종목 동시 매칭(THEME 동형) → forward 해석은 CMH day-층화.
 
 ---
 
-## 2. 탐지 엔진 (57종) — [engine_registry.py](../../trade/strategy/engine_registry.py)
+## 2. 탐지 엔진 (58종) — [engine_registry.py](../../trade/strategy/engine_registry.py)
 
 > 엔진 = 후보에 **태그(vote)를 찍는 감지기**. 역할(role)로 구분: **INFRA** 1 · **COHORT_AXIS**(분류축) 4 ·
-> **CONTEXT**(맥락·레벨 생산·vote-only) 29 · **ENTRY_SETUP**(진입권한 playbook 부여) 23 = 57. 검색식(§1)이
+> **CONTEXT**(맥락·레벨 생산·vote-only) 29 · **ENTRY_SETUP**(진입권한 playbook 부여) 24 = 58. 검색식(§1)이
 > 이 태그들을 조합한다. (실행 cadence 분류: ALWAYS 3·DAILY 42·ENRICH 12 — provider 가용 시에만 도는 ENRICH.)
 
 ### 2-1. 인프라·분류축 (INFRA / COHORT_AXIS)
@@ -125,7 +132,7 @@ overnight 문헌. **prior는 shadow forward로 조정**(값 자체 미검증 다
 
 ---
 
-## 3. 진입 전략 (playbook 10종) — [strategy_spec.py](../../trade/strategy/strategy_spec.py)
+## 3. 진입 전략 (playbook 11종) — [strategy_spec.py](../../trade/strategy/strategy_spec.py)
 
 > 진입 전략 = "어떻게 들어가고 관리하나". 각 playbook은 **아키타입**(돌파/눌림/리클레임)·**thesis**(논지)·
 > **트리거**(진입 레벨)·**손절 소스**·**관리 파라미터**(익절 R·비율·트레일)를 갖는다. 단타(intraday)는 15:19 EOD 청산.
@@ -138,6 +145,7 @@ overnight 문헌. **prior는 shadow forward로 조정**(값 자체 미검증 다
 | **S03d 눌림(단타)** | 눌림 | 지지로 되돌림 리테스트(단타) | support → 지지존 하단 | (기본) |
 | **S03s 눌림(스윙)** | 눌림 | 지지 되돌림 재진입(고승률·저RR 평균회귀) | support → 지지존 하단 | 1R 60%·1.5R·trail(빠른 다량 익절) |
 | **S09 CRR 저점매수** | 눌림 | 하락추세 climax 후 리클레임(반전) | support → 리클레임 저점 하단 | 1R 60%·1.5R·time-stop 4봉(짧은 반등 지평) |
+| **S10 Wyckoff Spring** (배치2) | 눌림(반전) | 레인지 지지 고거래량 거짓 이탈(shakeout) 후 신속 리클레임 — 트랩된 매도의 되감김 | support(리클레임 지지) → 지지존 하단(spring 저점 provenance 동반) | S09 프로파일 승계(1R 60%·1.5R·time-stop 4봉 — shadow 보정) |
 | **S04 스윙 돌파** | 돌파 | 베이스 돌파 후 우측꼬리 보존(러너) | resistance/prior_high → 돌파레벨 하단 | 1R 25%·3R 33%·trail 2R(꼬리 보존) |
 | **S05 모멘텀 추격** | 돌파 | 전고 돌파 모멘텀 추격(단타) | prior_high → prior_high−0.4ATR | 1.5R 50%·2R·trail 1R |
 | **S06 추세추종** | 눌림 | 대금 폭증 지속형 러너(추세추종) | support(폭증봉 저가) | 1R 25%·2.5R 40%·trail 1.5R(러너 보존) |

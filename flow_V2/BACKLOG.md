@@ -23,6 +23,7 @@
 - **C3 throttle·resize 실효** — 축소 빈도·net-R 영향 = forward shadow 측정(평일). → [risk](risk/README.md).
 - **B1 trendline prior**(weight 1.5·touch_tol 0.25×ATR·penetration 0.1) — shadow forward 보정. TRENDLINE_WAIT 발동률·SUPPORT_WAIT 대비 edge 측정. → [levels](levels/README.md)·[strategy](strategy/README.md).
 - **theme cohort day-clustering** — within-day 상관은 CMH 층화로 제거 안 됨 → 승격 probation 게이트가 흡수. → [strategy](strategy/README.md)·[learn](learn/README.md).
+- **배치2 전략 신설 잔여**(quant 검수 latent·2026-07-12) — ①wyckoff `support`(레인지 저점) 전역 min-병합이 타 셋업의 support_break veto/arming 임계와 상호작용할 여지(momentum_pullback 승인 관행 상속·현재 무해) → forward shadow 에서 support 병합 분포 관측 ②S10 manage(tp2 1.5R vs 이론 "레인지 상단")·검색식 5종 prior → shadow forward 보정(원칙 G) ③검색식/S10 발화율·edge = per-tag forward 측정 자동 커버(day-cluster 축은 CMH 층화 해석). → [strategy](strategy/README.md)·[entry](entry/README.md).
 - **C4a 3-leg 잔여 3건**(감사 latent·2026-07-12) — ①weights 3-tuple 직접 주입 시 2-leg 폴백이 len 불일치로 전체 무산(현재 도달 불가 — 3-leg 전용 배분 env 신설 시 `_three_leg_weights`/폴백 경로 동시 확장으로 닫힘·설계 lock) ②leg3 앞당김의 침투 게이트가 leg1 존 기준이라 3차 rung 에선 사실상 상시 충족(shadow-live 파리티 보존 — 실효는 forward shadow 앞당김 빈도 관측 후 leg별 게이트 도입 판정) ③조기체결 leg2 축소분 대비 leg3 계획 qty 초과 가능(leg별 1R 예산 보존 = 기존 2-leg 조기체결과 동형 — forward 관측만). → [entry](entry/README.md).
 - **점화 게이트**(라이브 전) — order-path 사이징·트리거 변경분(C1b·C2·C3·**C4a**)은 **Grok 교차 실소환** + 장중 실관측 + TR_ID/264봉/rate probe 필수(+C4a: 사다리 경계 replay probe·크래시-윈도우 leg3 rearm 실확인). self-reviewed 상시 잔여(no cross-model)를 흡수하는 귀속처.
 

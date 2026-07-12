@@ -181,6 +181,13 @@ STRATEGY_CATALOG: tuple[StrategyCatalogRow, ...] = (
     StrategyCatalogRow("S09_crr_dip_buy", ("VALUE_PULLBACK_BUY",), "ranker"),
     StrategyCatalogRow("S06_trend_follow", ("SWING_TREND_FOLLOW",), "engine",
                        grant_trigger_tags=("VOLUME_MONEY_SURGE_DETECTED",)),
+    # S10 Wyckoff Spring(배치2 2026-07-12) — 레인지 지지 고거래량 거짓 이탈 + 신속 리클레임(shakeout
+    # 트랩·accumulation Phase C). SWING_PULLBACK_BUY 재사용 금지(우상향 눌림 thesis 와 역전 — S09 와
+    # 동일 사유·reversion.py:22)·S09 재사용 불가(ranker 복합 producer 파티션 상이) → 신규 engine-
+    # producer playbook. grant trigger = wyckoff_spring_engine DETECTED 태그(표준 재구성 경로).
+    # 선언 위치 = 스윙 그룹 말미(S06 뒤·event 앞 — PLAYBOOK_ORDER 정렬 계약의 intraday→swing→event 유지).
+    StrategyCatalogRow("S10_wyckoff_spring", ("WYCKOFF_SPRING",), "engine",
+                       grant_trigger_tags=("WYCKOFF_SPRING_DETECTED",)),
     StrategyCatalogRow("S07_gap_fill", ("EVENT_GAP_FILL",), "engine",
                        grant_trigger_tags=("GAPDOWN_RECLAIM_DETECTED",)),
     # EVENT_CONTINUATION is granted by the ranker cross-vote gate, not a single engine (S08).

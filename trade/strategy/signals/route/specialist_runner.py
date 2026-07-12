@@ -60,6 +60,7 @@ from trade.strategy.signals.specialists.adapters import (
     volume_dryup_engine,
     volume_money_surge_engine,
     weekly_levels_engine,
+    wyckoff_spring_engine,
 )
 
 log = get_logger(__name__)
@@ -258,6 +259,7 @@ _ENGINES: dict[str, EngineFunc] = {
     "connors_rsi_engine": connors_rsi_engine,
     "crr_engine": crr_engine,  # CRR 하락추세 저점매수 CONTEXT 태그(랭커가 VALUE_PULLBACK_BUY 부여)
     "momentum_pullback_engine": momentum_pullback_engine,  # 급등일-되돌림 3-tier 눌림 cohort(donsan)
+    "wyckoff_spring_engine": wyckoff_spring_engine,  # Wyckoff Spring 레인지 거짓이탈+리클레임(배치2 S10)
     "anchored_vwap_engine": anchored_vwap_engine,
     "mtf_confluence_engine": mtf_confluence_engine,
     # orb/vwap(분봉)=미등록 → _not_implemented_engine (Stage-2서 실구현).
