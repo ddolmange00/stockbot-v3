@@ -4,6 +4,22 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 /loop #17 — 알파 C1b 구현: conviction intent 게이트 (승인 4건 순차 루프 1/4·2/4)]**
+owner /loop 지시(승인 4건 순차·바로바로). **C1b ✅구현+커밋(1f7f7a9)**: 순수 함수 demote_immediate_for_
+conviction(강등-only 기계증명: A=무변경·B/C=IMMEDIATE→QUEUE[limit=trigger_ref]·앵커무효=WATCH) →
+order_loop/observe 단일 소스 소비(conviction 계산 watcher 직후 상향 = 제출경로 byte-identical) → 강등
+B/C 돌파는 기존 리테스트 사다리(완전 리스크게이트)로 자연 라우팅. C 0.5x = 기존 risk_mult_c 체인(축
+신설 0). EntryEvalRow.intent_demoted_by provenance + order eval row grade/score 스탬프(측정 parity 갭
+동시 해소). **검수**: safety-auditor MERGE-OK(6렌즈·S0/S1 0·latent 2건 design_C1 lock)·verdict =
+`self-reviewed, no cross-model`(Grok = 점화 체크리스트 예약·C2 와 일괄). 오프라인 검증 정직 기록:
+replay 표본 n≈5 불가(원칙 G) → 분기표 41건+통합 probe 대체·분포/net-R = forward shadow(intent_demoted_
+by 로 분리 계수). 검증: **커밋 HEAD 10016 passed/2 skipped/0 failed·ruff clean**.
+**validate_state 경로 현행화(2/4) 코드 완료·게이트 대기**: PATH_IMPACT trade/4계층+data/state 교체·
+evidence whitelist data/learning/verdict_reports·파생 impact probe 13/13 OK — 단 **MANIFEST 재생성 =
+owner 직접 실행 경계(훅)**: `.venv/bin/python scripts/aibrain/manifest.py --generate` 1회 실행 후 커밋
+가능(그 전까지 working tree 에 aibrain 테스트 2건 예상 실패 잔존). **다음**: C3 Allocator 배선(§7-8⑤
+오프라인 검증 선행) → C4 3rd tranche(placement 2-leg → 3-leg 설계·substrate MAX_TRANCHES=3 지원 확인).
+─────────────────────────────────────────
 현재: **[2026-07-12 — owner 승인 4건 + 진행 마커 최신화(문서 sync·코드 무접촉)]**
 owner가 승인 대기 4건 **전부 승인**(C1b intent 게이트=대안 후보[C등급 사이징 0.5×+IMMEDIATE만 금지·
 지정가 진입 허용]·validate_state 경로 현행화·C3 Allocator·C4 3rd tranche) — 각 §7-8⑤ 오프라인 검증
