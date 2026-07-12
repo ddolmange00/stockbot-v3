@@ -15,10 +15,10 @@
 | B1 | **TRENDLINE producer** | trade/levels/trendline.py 신설(detect_swings 재사용·≥3터치∧무관통·score·as-of 투영·look-ahead 테스트) + level_map 배선(weight 1.5 prior) + TRENDLINE_WAIT 가산 refine(SUPPORT_WAIT→정밀화만·flip 금지·회귀 0) + 시나리오 자연 연결. 사다리 인접 = build_tranche_plan 불변식 독립 강제 lead 확인(plan_stop<전 leg·strict 내림·1R) | 없음 | ✅ 2026-07-12 |
 | B2 | LIMIT_UP_IMMINENT·DAY_SCALP intraday 완성 | KIS 체결강도(raw)·OBI·분봉 rvol·전일고 돌파 — Grok 실무컷(체결강도≥150 3분·거래대금 50~100억) prior | **평일 probe** | ◻ |
 | B3 | **CLOSE_BET 종가배팅** | 측정분 ✅(2026-07-12): SCREENER_CLOSE_BET_WHIPLASH cohort(4조건·honest-skip·turnover 50억 prior·matrix seed IMMEDIATE·RECLAIM) + velocity `<= now` 상한 이월수정. 세션 모델(15:20-15:30 동시호가) 실재 확인 — **집행 배선·overnight 수익 분해 = 평일 probe 후속** | 잔여 게이트 = 평일 probe | ✅측정 ◻집행 |
-| C1 | **entry_strategy→집행 차별화** | C1a ✅(2026-07-12): 시나리오-우선 트리거(라벨+좌표=집행 SSOT·정합 게이트[라벨≡playbook 아키타입]·RETEST=pullback 정정·파리티 byte-보존). 검수 = safety-auditor MERGE-OK + **Grok 교차 실소환**(MAJOR-1 정합 게이트로 근본수정·반증 3건 실패=건전). 잔여 = C1b(grade×과열 게이트·정책급)·C1c(RETEST 2-phase)·3축 상류 통일 | design_C1.md | ✅a ◻b,c |
+| C1 | **entry_strategy→집행 차별화** | C1a ✅(2026-07-12): 시나리오-우선 트리거(라벨+좌표=집행 SSOT·정합 게이트[라벨≡playbook 아키타입]·RETEST=pullback 정정·파리티 byte-보존). 검수 = safety-auditor MERGE-OK + **Grok 교차 실소환**(MAJOR-1 정합 게이트로 근본수정·반증 3건 실패=건전). C1b = **✅owner 승인 2026-07-12**(대안 후보: C등급 사이징 0.5×+IMMEDIATE만 금지·지정가 진입 허용 — design_C1.md §C1b) → shadow replay 오프라인 검증 후 배선. 잔여 = C1c(RETEST 2-phase)·3축 상류 통일 | design_C1.md | ✅a ✅b승인(구현대기) ◻c |
 | C2 | chandelier live 파리티 | ✅(2026-07-12): EntryDecision carrier 2필드 + decide/사다리 leg1 스탬프(shadow와 동일 소스·finite>0 가드) + position_store 영속(safety-audit **FIX-FIRST** 적발 — 미영속이면 재시작 시 파리티 침묵 소실 → 즉시 수정+roundtrip 테스트). raise-only 구조 증명(max+raise_only). 잔여: crash-window(OpenBuyIntent 미탑재 = 안전 방향 폴백)·risk_cut_done 미영속(pre-existing 형제) → 하단 등재 | safety-auditor(Grok = 점화 직전 예약 의견) | ✅ |
-| C3 | Allocator(AB-0008) 배선 | allocate_portfolio 순수함수 실재·호출 0 — 현 라이브 = heat cap 6%만 | 사이징 정책 = 오프라인 검증 슬라이스 + owner | ◻ |
-| C4 | 3rd tranche 배선 | substrate 지원·실배선 2-leg | owner 사다리 정책 확인 | ◻ |
+| C3 | Allocator(AB-0008) 배선 | allocate_portfolio 순수함수 실재·호출 0 — 현 라이브 = heat cap 6%만 | **✅owner 승인 2026-07-12** → §7-8⑤ 오프라인 검증(shadow replay) 선행 후 배선 | ◻ 승인(구현대기) |
+| C4 | 3rd tranche 배선 | substrate 지원·실배선 2-leg | **✅owner 사다리 정책 확인 2026-07-12**(3차 leg 배선 승인) → 오프라인 검증 후 배선 | ◻ 승인(구현대기) |
 | — | backlog 재동기화 | AB-0009 = 구현 완료 실측(stale) 반영 | — | ✅ 〃 |
 
 ## 외부 조사 요지 (Grok — 신뢰도 태그)

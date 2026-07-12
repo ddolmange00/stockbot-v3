@@ -35,18 +35,17 @@ Watcher.evaluate 우선순위:
 - RETEST_WAIT 2-phase(돌파 관측→리테스트 limit 재무장) → C1c.
 - 라벨↔playbook↔candidate_types 3축 정합의 상류 통일(랭커/매트릭스에서 라벨 부여 시 playbook 아키타입
   검증 — 현재는 집행측 게이트가 방어) → C1b와 병행 설계.
-- C1b: conviction grade(A/B/C)×과열도 → intent 게이트 — **owner 결정 대기 설계안(2026-07-12)**:
+- C1b: conviction grade(A/B/C)×과열도 → intent 게이트 — **✅ owner 승인(2026-07-12): 대안 후보 채택**:
   ① 게이트 지점 = entry_decider.decide 직전(watcher intent 산출 후) — grade가 intent를 **강등만**
      (격상 금지): A = 무변경(IMMEDIATE 허용) · B = IMMEDIATE→QUEUE 강등(사다리/지정가만) ·
-     C = 모든 진입 intent→WATCH 강등(관망). 기존 chase-demote와 동일한 "강등-only" 패턴이라
-     안전 방향 단조(진입이 더 보수화될 뿐 새 진입 경로 없음).
+     **C = 사이징 0.5× 유지 + IMMEDIATE만 금지(계획된 지정가/사다리 진입은 허용)** ← owner 승인안.
+     기존 chase-demote와 동일한 "강등-only" 패턴이라 안전 방향 단조(진입이 더 보수화될 뿐 새 진입 경로 없음).
   ② 과열도는 grade_entry의 extension 축이 이미 내재 — 별도 축 신설 금지(이원화 방지).
   ③ 검증 = §7-8⑤: 구현 전 shadow replay로 A/B/C 분포·강등 빈도·기대 net-R 영향 오프라인 산출 →
-     owner 승인 → 배선(shadow 먼저) → forward 측정 후 상시화. C 등급 watch-only는 진입 기회 상실
-     트레이드오프라 owner 리스크 철학 확인 필수(비대칭 공격 — 과도 차단 거부 성향 고려: C 강등 대신
-     C = 사이징 0.5× 유지 + IMMEDIATE만 금지가 대안 후보. **lead 추천 = 대안 후보**[진입0 회피 철학
-     정합], 이유: C 등급도 계획된 지정가 진입은 허용하는 것이 owner "과도한 안전차단 거부"와 정합).
-  AB-0009 잔여의 닫힘 지점.
+     (owner 승인 완료) → 배선(shadow 먼저) → forward 측정 후 상시화.
+  **결정 근거(owner 2026-07-12)**: 원안 C=watch-only(관망)는 진입 기회 자체를 버려 "과도한 안전차단 거부·
+  비대칭 공격" 철학과 상충 → C 등급도 계획된 지정가 진입은 허용하되 IMMEDIATE(시장가 추격)만 금지 + 사이징
+  0.5× 축소로 리스크만 낮추는 대안 채택. AB-0009 잔여의 닫힘 지점.
 
 ## 검증 계획
 분기표 전수 테스트(라벨 7 × 가격 위치) + 시나리오-less 파리티 probe(동일 입력 → 현행/신규 WatchResult

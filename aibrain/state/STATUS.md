@@ -4,6 +4,15 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 — owner 승인 4건 + 진행 마커 최신화(문서 sync·코드 무접촉)]**
+owner가 승인 대기 4건 **전부 승인**(C1b intent 게이트=대안 후보[C등급 사이징 0.5×+IMMEDIATE만 금지·
+지정가 진입 허용]·validate_state 경로 현행화·C3 Allocator·C4 3rd tranche) — 각 §7-8⑤ 오프라인 검증
+선행 후 구현. 진행 마커 stale 최신화: ①**trade/README.md** 이주 지도 = status skeleton→migrated·경고
+"이주 0건·전부 engine/"→"이주 완료 S1~S7·engine/·v3_trader/ 소멸(fs 확인)"·표 10행 ◻→✅ ②design_C1.md
+§C1b owner 승인안 잠금 ③alpha plan.md C1b/C3/C4 게이트 승인 반영 ④STATUS 승인 대기→승인됨 이관.
+코드·테스트 무접촉(문서 sync only). **다음**: 승인 4건 오프라인 검증 착수(C1b shadow replay 우선) 또는
+평일 게이트(봇 재가동·장중 실관측).
+─────────────────────────────────────────
 현재: **[2026-07-12 /loop #16 — 알파 C2: chandelier·target-TP1 live 파리티 (FIX-FIRST 즉시 수정 포함)]**
 /loop 자율 계속. **산출**: live 진입 시 Position에 atr_at_entry(chandelier 앵커)·target_at_entry(target-
 TP1)를 스탬프 — shadow가 실평가하는 트레일을 live가 안 하던 충실도 위반(net-R 예측 계통 이탈) 해소.
@@ -114,7 +123,11 @@ S3 이월[264봉 probe·MPL prior shadow 재보정·theme provider·TRENDLINE]·
 - 현 우선순위: `flow/system_flow_map.md §12` 로드맵 — ①R1 전략 채우기(S01~S08·F2 sleeve-aware primary·inert 훅 실값) ②R2 안전 거버너(F1 auto kill·heat cap·arm_breakeven=실자본 게이트) ③R3 결정핵 SSOT(이중엔진 해소) ④us_flow U0 probe.
 - 각 작업 = 자료조사→구현계획→구현→검수(자체 스택 단독·`self-reviewed, no cross-model`·⛔Codex)→보완→재검수. prior-first: 이론값으로 채워 shadow 가동·조정([[feedback-kill-measure-first-20260702]]). 실자본만 shadow 성과 후.
 
+## 승인됨 (owner 2026-07-12 — 구현 대기, 각 §7-8⑤ 오프라인 검증 선행)
+- ✅ **C1b intent 게이트** — 대안 후보 채택(C등급 사이징 0.5×+IMMEDIATE만 금지·지정가 진입 허용). shadow replay 오프라인 검증 → 배선. design_C1.md §C1b 잠금.
+- ✅ **validate_state 경로 현행화** — PATH_IMPACT 구경로(engine/·v3_trader/·shared/) → trade/·data/ 갱신 + evidence whitelist shared/→data/. 엔진 보호 게이트라 승인 하에 수정.
+- ✅ **C3 Allocator 배선** — allocate_portfolio 호출 0 → 배선. 사이징=정책급, 오프라인 검증 선행.
+- ✅ **C4 3rd tranche 배선** — 현 2-leg → 3차 leg 추가. anti-martingale·1R 불변식 유지.
+
 ## 승인 대기
-- **C1b intent 게이트 설계안**(flow_V2/10_alpha_loop/design_C1.md — lead 추천: C등급도 지정가 진입 허용·IMMEDIATE만 금지. 승인 시 shadow replay 오프라인 검증 → 배선)
-- **validate_state 경로 현행화**(PATH_IMPACT 구경로 + evidence whitelist shared/→data/ — S1 이월·엔진 보호 게이트)
-- **C3 Allocator 배선**(순수함수 실재·현행 = heat cap 6%만) · **C4 3rd tranche**(사다리 정책 확인)
+- (없음 — 2026-07-12 4건 전부 owner 승인)

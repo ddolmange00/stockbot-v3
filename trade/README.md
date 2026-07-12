@@ -1,8 +1,8 @@
 ---
 type: code-map
-status: skeleton
-updated: 2026-07-11
-tags: [v3, trade, architecture, single-pipeline, ssot, S0]
+status: migrated
+updated: 2026-07-12
+tags: [v3, trade, architecture, single-pipeline, ssot, S0, S7-complete]
 ---
 
 # trade/ — 단일 매매 파이프라인 (재설계 목표 트리)
@@ -52,22 +52,22 @@ infra/      러너·supervisor·크래시-온리 영속·notify sink·운영표�
 
 ## 이주 지도 (현황 SSOT — 슬라이스 완료마다 갱신)
 
-> **⚠️ 코드 이주는 S1부터 — 현재 이주 0건.** 라이브 시스템은 아직 전부 `engine/`이다. 이 트리는 골격
-> 선언(DESIGN.md 골격만 존재)이며, 각 폴더의 실코드·상세 DESIGN은 해당 스테이지 슬라이스와 함께 채워진다
-> (빈 코드 스텁 사전 생성 금지).
+> **✅ 이주 완료 (S1~S7·2026-07-12).** 라이브 시스템은 전부 `trade/`로 이주됐고 구 `engine/`·`v3_trader/`는
+> **소멸**(파일시스템 확인 = 없음). 각 폴더에 실코드·상세 DESIGN이 채워졌으며 재기준선 = pytest 9976
+> passed(캠페인 완주 시점 9875). 잔여 = 장중 실관측·KIS_QUOTE_* 실키(평일 재가동 절차 — flow_V2/09_S7 result).
 
-| trade/ | 이주 원천 (현 engine/ 위치 — MASTER §2-A) | 대략 파일 수 | 귀속 | 상태 |
+| trade/ | 이주 원천 (구 engine/ 위치 — 소멸 완료) | 대략 파일 수 | 귀속 | 상태 |
 |---|---|---|---|---|
-| `shared/`   | `engine/shared/{contracts,indicators,quant,utils,market_data}` (kis 제외) | ~42 | S1 | ◻ |
-| `observe/`  | `engine/discovery/` + `engine/market_context/` | ~44 | S1 | ◻ |
-| `levels/`   | `engine/strategy/level_map.py` (+ 소비처 재계산 흡수) | ~1+ | S1 | ◻ |
-| `strategy/` | `engine/signals/` + `engine/ranking/` + 신설 워치리스트 SSOT | ~93+ | S2·S3 | ◻ |
-| `entry/`    | `engine/entry/` + `engine/activation/` | ~39 | S4 | ◻ |
-| `risk/`     | `engine/risk/` [byte-identical] | ~10 | S4 | ◻ |
-| `execute/`  | `engine/shared/kis/` + `engine/entry/execution/` KIS 스택 (v3_trader shim 청산) | ~8+ | S4 | ◻ |
-| `manage/`   | `engine/position/` | ~12 | S5 | ◻ |
-| `learn/`    | `engine/measurement/` + `engine/exit_attribution/` | ~35 | S5 | ◻ |
-| `infra/`    | `engine/orchestration/runtime/` + `engine/boundary/` | ~17 | S4·S6 | ◻ |
+| `shared/`   | `engine/shared/{contracts,indicators,quant,utils,market_data}` (kis 제외) | ~42 | S1 | ✅ |
+| `observe/`  | `engine/discovery/` + `engine/market_context/` | ~44 | S1 | ✅ |
+| `levels/`   | `engine/strategy/level_map.py` (+ 소비처 재계산 흡수) | ~1+ | S1 | ✅ |
+| `strategy/` | `engine/signals/` + `engine/ranking/` + 신설 워치리스트 SSOT | ~93+ | S2·S3 | ✅ |
+| `entry/`    | `engine/entry/` + `engine/activation/` | ~39 | S4 | ✅ |
+| `risk/`     | `engine/risk/` [byte-identical] | ~10 | S4 | ✅ |
+| `execute/`  | `engine/shared/kis/` + `engine/entry/execution/` KIS 스택 (v3_trader shim 청산) | ~8+ | S4 | ✅ |
+| `manage/`   | `engine/position/` | ~12 | S5 | ✅ |
+| `learn/`    | `engine/measurement/` + `engine/exit_attribution/` | ~35 | S5 | ✅ |
+| `infra/`    | `engine/orchestration/runtime/` + `engine/boundary/` | ~17 | S4·S6 | ✅ |
 
 > 파일 수는 현 `find engine/<dir> -name '*.py'` 근사치(S0 조사 시점). 정확한 파일 단위 전수 매핑표는 S0
 > 이주 지도 산출물에서 확정한다(MASTER §5 S0).
