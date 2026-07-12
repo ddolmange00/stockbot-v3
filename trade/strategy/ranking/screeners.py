@@ -26,9 +26,14 @@ from trade.observe.market_context.theme_cluster import (
     THEME_LEADER_CANDIDATE,
 )
 
-# 입력 vote 상수는 1차 출처 import(drift 방지·원칙 A) — import 가능한 3종.
-from trade.strategy.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG
-from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER
+# 입력 vote 상수는 1차 출처 import(drift 방지·원칙 A).
+from trade.strategy.signals.enrich.flow import (
+    TAG_SHORT_COVER,
+    TAG_SUPPLY_ACCEL,
+    TAG_SUPPLY_STREAK,
+)
+from trade.strategy.signals.enrich.fundamentals import TAG_FUND_QUALITY_STRONG, TAG_SUE_PREMIUM
+from trade.strategy.signals.enrich.momentum import TAG_RS_LEADER, TAG_SECTOR_LEADING
 from trade.strategy.signals.specialists.limit_up import LIMIT_UP_FAR, LIMIT_UP_MID, LIMIT_UP_NEAR
 from trade.strategy.signals.specialists.momentum_pullback import (
     MPL_T1_DETECTED,
@@ -55,6 +60,14 @@ SCREENER_THEME_LEADER = "SCREENER_THEME_LEADER"          # 뉴스 테마 클러�
 SCREENER_DAY_SCALP_VOLATILITY = "SCREENER_DAY_SCALP_VOLATILITY"  # 단타 변동성(rvol≥2∧turnover floor∧atr%∧강마감)
 SCREENER_LIMIT_UP_IMMINENT = "SCREENER_LIMIT_UP_IMMINENT"  # 상한가 임박 daily-proxy(대금급증∧강마감∧천장clear∧상한근접∧시총상한)
 SCREENER_CLOSE_BET_WHIPLASH = "SCREENER_CLOSE_BET_WHIPLASH"  # 종가배팅 Whiplash(갭다운시가∧중심선회복∧양봉∧turnover floor)
+# ── 배치2(2026-07-12): 커버리지 갭 4축 — 수급·숏스퀴즈·PEAD·신고가/섹터로테이션. 전부 순수 태그-조합
+# (입력 태그·per-tag 측정 cohort 기배선 — 검색식 AND-조합만 부재하던 갭). day-clustering ⚠️: 수급/섹터/
+# 스퀴즈는 시장 공통 flow 날에 다종목 동시 매칭(THEME 동형) → forward 해석은 day-stratified(CMH).
+SCREENER_SUPPLY_LEADER = "SCREENER_SUPPLY_LEADER"            # 수급 주도주(외인/기관 연속 순매수∧리더/가속)
+SCREENER_SHORT_SQUEEZE_SETUP = "SCREENER_SHORT_SQUEEZE_SETUP"  # 숏스퀴즈 셋업(숏커버 연료∧가격 강세 확인)
+SCREENER_EARNINGS_SURPRISE_DRIFT = "SCREENER_EARNINGS_SURPRISE_DRIFT"  # PEAD(SUE 프리미엄∧추세/리더 방향확인)
+SCREENER_52W_HIGH_LEADER = "SCREENER_52W_HIGH_LEADER"        # 52주 신고가 리더(신고가 돌파∧RS∧천장 비혼잡)
+SCREENER_SECTOR_ROTATION_LEADER = "SCREENER_SECTOR_ROTATION_LEADER"  # 섹터 로테이션 리더(섹터 주도∧종목 RS 이중확인)
 
 # ── 조건 태그 ──────────────────────────────────────────────────────────────────
 # (1) import 가능 상수 없음 = producer가 f-string/리터럴로 emit → 리터럴이되 producer 소스를 핀하는
@@ -87,6 +100,11 @@ _MPL_T2 = MPL_T2_DETECTED
 _MPL_T3 = MPL_T3_DETECTED
 _THEME_CLUSTER_MEMBER = THEME_CLUSTER_MEMBER
 _THEME_LEADER_CANDIDATE = THEME_LEADER_CANDIDATE
+_SUPPLY_STREAK = TAG_SUPPLY_STREAK
+_SUPPLY_ACCEL = TAG_SUPPLY_ACCEL
+_SHORT_COVER = TAG_SHORT_COVER
+_SUE_PREMIUM = TAG_SUE_PREMIUM
+_SECTOR_LEADING = TAG_SECTOR_LEADING
 
 # 단타 변동성 검색식 rvol 바닥 = 고정 2.0(env 아님·contract A2). turnover/atr%/시총 floor 는 env(ScreenerThresholds).
 _DAY_SCALP_RVOL_MIN = 2.0
@@ -327,6 +345,70 @@ def matches_close_bet_whiplash(engine_votes: Iterable[str], ctx: ScreenerContext
     )
 
 
+def matches_supply_leader(engine_votes: Iterable[str]) -> bool:
+    """수급 주도주 검색식(배치2). 순수·부수효과 없음.
+
+    SUPPLY_FOREIGN_INST_STREAK(외인/기관 연속 순매수 성립 — supply_flow 엔진 qualifies) ∧
+    (RS_LEADER OR SUPPLY_ACCELERATING — 횡단면 리더이거나 수급이 가속 중). 노리는 현상 = 기관/외인
+    매집이 진행 중인 리더(수급이 가격을 선행하는 KR 시장 구조·flow_cohort per-tag 측정과 동축의 명시
+    SELECT). 유동성 floor 는 상류 hard filter(LiquidityFilter)가 담당 — 검색식 자체 floor 없음(v1·
+    THEME 와 달리 flash-name 노이즈 아닌 잔존 유니버스 대상). measure-then-weight: 부착만.
+    """
+    votes = set(engine_votes)
+    return _SUPPLY_STREAK in votes and (_RS_LEADER in votes or _SUPPLY_ACCEL in votes)
+
+
+def matches_short_squeeze_setup(engine_votes: Iterable[str]) -> bool:
+    """숏스퀴즈 셋업 검색식(배치2). 순수·부수효과 없음.
+
+    SHORT_COVER_CANDIDATE(공매도/대차 감소 = 숏커버 연료 — short_interest 엔진) ∧ (CLOSE_STRONG OR
+    VOLUME_MONEY_SURGE — 가격/대금 강세 확인). 연료(숏 포지션 청산 압력)만으론 방향이 없다 — 강세
+    트리거가 붙어야 스퀴즈 후보(연료∧점화 2축 AND). 노리는 현상 = 숏커버 강제 매수 유입의 비대칭 상방.
+    """
+    votes = set(engine_votes)
+    return _SHORT_COVER in votes and (_CLOSE_STRONG in votes or _VOLUME_MONEY_SURGE in votes)
+
+
+def matches_earnings_surprise_drift(engine_votes: Iterable[str]) -> bool:
+    """어닝 서프라이즈 드리프트(PEAD) 검색식(배치2). 순수·부수효과 없음.
+
+    SUE_EARNINGS_PREMIUM(표준화 어닝 서프라이즈 프리미엄 — fundamentals 엔진) ∧ (STOCK_TREND_UPTREND
+    OR RS_LEADER — 드리프트 방향 확인). 노리는 현상 = post-earnings announcement drift(발표 후 수 주
+    상방 지속 — 고전 알파·Bernard-Thomas 계열 문헌). 서프라이즈 단독은 하락 중 종목도 잡으므로 추세/
+    상대강도 방향 확인을 AND(드리프트는 기존 방향의 지속이지 반전이 아님).
+    """
+    votes = set(engine_votes)
+    return _SUE_PREMIUM in votes and (_TREND_UPTREND in votes or _RS_LEADER in votes)
+
+
+def matches_52w_high_leader(engine_votes: Iterable[str]) -> bool:
+    """52주 신고가 리더 검색식(배치2). 순수·부수효과 없음.
+
+    MOMENTUM_52W_BREAKOUT_DETECTED(52주 신고가 돌파 — momentum 엔진) ∧ RS_LEADER ∧ 천장 비혼잡
+    (OVERHEAD CLEAR/LIGHT — 신고가 위 매물대 부재 = 저항 진공). MEGA_MULTIDAY 와의 차이 = 추세템플릿·
+    거래량 게이트 없는 **신고가 단독 축**(MEGA ⊂ 이 검색식과 부분 겹침 정상 — 어느 조합이 forward
+    edge 를 더 잘 잡나 분리 측정). 노리는 현상 = 신고가 돌파 후 오버행 없는 가격 진공 지속.
+    """
+    votes = set(engine_votes)
+    return (
+        _MOMENTUM_52W in votes
+        and _RS_LEADER in votes
+        and (_OVERHEAD_CLEAR in votes or _OVERHEAD_LIGHT in votes)
+    )
+
+
+def matches_sector_rotation_leader(engine_votes: Iterable[str]) -> bool:
+    """섹터 로테이션 리더 검색식(배치2). 순수·부수효과 없음.
+
+    SECTOR_LEADING(종목이 속한 섹터가 시장 대비 주도 — sector_rs 엔진) ∧ RS_LEADER(종목 자체도 횡단면
+    리더). 노리는 현상 = 로테이션 수혜 이중확인(주도 섹터 x 그 안의 주도 종목 — 섹터 모멘텀과 종목
+    모멘텀의 교집합이 단독 축보다 지속성 높다는 상대강도 문헌 계열). 단독 태그는 per-tag cohort 가
+    이미 측정 — 이 검색식은 교집합의 추가 edge 를 분리 측정한다.
+    """
+    votes = set(engine_votes)
+    return _SECTOR_LEADING in votes and _RS_LEADER in votes
+
+
 # (cohort 태그, 판정함수) 레지스트리 — 순수 태그-조합 검색식은 여기 한 줄 추가.
 _SCREENERS: tuple[tuple[str, Callable[[Iterable[str]], bool]], ...] = (
     (SCREENER_SWING_QUALITY, matches_swing_quality),
@@ -335,6 +417,11 @@ _SCREENERS: tuple[tuple[str, Callable[[Iterable[str]], bool]], ...] = (
     (SCREENER_MEGA_MULTIDAY_NEAR, matches_mega_multiday_near),
     (SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR, matches_mega_multiday_template_near),
     (SCREENER_PULLBACK_MOMENTUM_LEADER, matches_pullback_momentum_leader),
+    (SCREENER_SUPPLY_LEADER, matches_supply_leader),
+    (SCREENER_SHORT_SQUEEZE_SETUP, matches_short_squeeze_setup),
+    (SCREENER_EARNINGS_SURPRISE_DRIFT, matches_earnings_surprise_drift),
+    (SCREENER_52W_HIGH_LEADER, matches_52w_high_leader),
+    (SCREENER_SECTOR_ROTATION_LEADER, matches_sector_rotation_leader),
 )
 
 # 태그 외에 per-candidate 숫자 게이트(ScreenerContext)를 함께 요구하는 검색식(A1~A3). context 미주입 시엔

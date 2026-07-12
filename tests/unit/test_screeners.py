@@ -659,3 +659,115 @@ def test_close_bet_whiplash_wiring_no_prior_low_no_tag():
                      turnover_krw=6e9)
     [r] = rank([sc])
     assert SCREENER_CLOSE_BET_WHIPLASH not in r.engine_votes
+
+
+# --------------------------------------------------------------------------- #
+# 배치2(2026-07-12) — 수급·숏스퀴즈·PEAD·52주 신고가·섹터로테이션 (순수 태그 5종)
+# --------------------------------------------------------------------------- #
+from trade.strategy.ranking.screeners import (  # noqa: E402 — 배치2 심볼(기존 import 블록과 분리 유지)
+    SCREENER_52W_HIGH_LEADER,
+    SCREENER_EARNINGS_SURPRISE_DRIFT,
+    SCREENER_SECTOR_ROTATION_LEADER,
+    SCREENER_SHORT_SQUEEZE_SETUP,
+    SCREENER_SUPPLY_LEADER,
+    matches_52w_high_leader,
+    matches_earnings_surprise_drift,
+    matches_sector_rotation_leader,
+    matches_short_squeeze_setup,
+    matches_supply_leader,
+)
+from trade.strategy.signals.enrich.flow import (  # noqa: E402
+    TAG_SHORT_COVER,
+    TAG_SUPPLY_ACCEL,
+    TAG_SUPPLY_STREAK,
+)
+from trade.strategy.signals.enrich.fundamentals import TAG_SUE_PREMIUM  # noqa: E402
+from trade.strategy.signals.enrich.momentum import TAG_SECTOR_LEADING  # noqa: E402
+
+_B2_52W = "MOMENTUM_52W_BREAKOUT_DETECTED"
+_B2_UPTREND = "STOCK_TREND_UPTREND"
+_B2_CLOSE_STRONG = "CLOSE_STRONG"
+_B2_MONEY_SURGE = "VOLUME_MONEY_SURGE_DETECTED"
+
+
+def test_supply_leader_streak_and_rs_matches():
+    assert matches_supply_leader([TAG_SUPPLY_STREAK, TAG_RS_LEADER]) is True
+
+
+def test_supply_leader_streak_and_accel_matches():
+    # OR 대안: RS 리더 아니어도 수급 가속이면 매칭.
+    assert matches_supply_leader([TAG_SUPPLY_STREAK, TAG_SUPPLY_ACCEL]) is True
+
+
+def test_supply_leader_each_missing_fails():
+    assert matches_supply_leader([TAG_SUPPLY_STREAK]) is False           # 리더/가속 없음
+    assert matches_supply_leader([TAG_RS_LEADER, TAG_SUPPLY_ACCEL]) is False  # streak 없음(가속 단독 불충분)
+    assert matches_supply_leader([]) is False
+
+
+def test_short_squeeze_cover_and_strength_matches():
+    assert matches_short_squeeze_setup([TAG_SHORT_COVER, _B2_CLOSE_STRONG]) is True
+    assert matches_short_squeeze_setup([TAG_SHORT_COVER, _B2_MONEY_SURGE]) is True  # OR 대안
+
+
+def test_short_squeeze_each_missing_fails():
+    assert matches_short_squeeze_setup([TAG_SHORT_COVER]) is False        # 강세 확인 없음(연료만)
+    assert matches_short_squeeze_setup([_B2_CLOSE_STRONG, _B2_MONEY_SURGE]) is False  # 연료 없음
+    assert matches_short_squeeze_setup([]) is False
+
+
+def test_earnings_drift_sue_and_direction_matches():
+    assert matches_earnings_surprise_drift([TAG_SUE_PREMIUM, _B2_UPTREND]) is True
+    assert matches_earnings_surprise_drift([TAG_SUE_PREMIUM, TAG_RS_LEADER]) is True  # OR 대안
+
+
+def test_earnings_drift_each_missing_fails():
+    assert matches_earnings_surprise_drift([TAG_SUE_PREMIUM]) is False    # 방향 확인 없음
+    assert matches_earnings_surprise_drift([_B2_UPTREND, TAG_RS_LEADER]) is False  # SUE 없음
+    # drift-down(음의 서프라이즈)은 프리미엄이 아님 → 불매칭.
+    assert matches_earnings_surprise_drift(["SUE_EARNINGS_DRIFT_DOWN", _B2_UPTREND]) is False
+
+
+def test_52w_high_leader_full_matches_and_overhead_or():
+    assert matches_52w_high_leader([_B2_52W, TAG_RS_LEADER, OVERHEAD_SUPPLY_CLEAR]) is True
+    assert matches_52w_high_leader([_B2_52W, TAG_RS_LEADER, OVERHEAD_SUPPLY_LIGHT]) is True  # OR 대안
+
+
+def test_52w_high_leader_each_missing_fails():
+    assert matches_52w_high_leader([_B2_52W, TAG_RS_LEADER]) is False      # 천장 태그 없음
+    assert matches_52w_high_leader([_B2_52W, OVERHEAD_SUPPLY_CLEAR]) is False  # RS 없음
+    assert matches_52w_high_leader([TAG_RS_LEADER, OVERHEAD_SUPPLY_CLEAR]) is False  # 신고가 없음
+    # HEAVY(매물벽 혼잡)는 CLEAR/LIGHT 아님 → 불매칭.
+    assert matches_52w_high_leader([_B2_52W, TAG_RS_LEADER, "OVERHEAD_SUPPLY_HEAVY"]) is False
+
+
+def test_sector_rotation_leader_both_and():
+    assert matches_sector_rotation_leader([TAG_SECTOR_LEADING, TAG_RS_LEADER]) is True
+    assert matches_sector_rotation_leader([TAG_SECTOR_LEADING]) is False
+    assert matches_sector_rotation_leader([TAG_RS_LEADER]) is False
+
+
+def test_batch2_wiring_end_to_end():
+    """랭커 경유 시 배치2 cohort 태그가 engine_votes 에 부착된다(순수 태그 경로 — context 불요)."""
+    vote = SpecialistVote(
+        engine_name="t", family_scores={},
+        votes=[TAG_SUPPLY_STREAK, TAG_RS_LEADER, TAG_SECTOR_LEADING, TAG_SUE_PREMIUM, _B2_UPTREND],
+        key_levels={}, activation_conditions=[], risk_flags=[], allowed_playbooks=[],
+    )
+    [r] = rank([_scored("X", 70.0, [vote])])
+    assert SCREENER_SUPPLY_LEADER in r.engine_votes
+    assert SCREENER_SECTOR_ROTATION_LEADER in r.engine_votes
+    assert SCREENER_EARNINGS_SURPRISE_DRIFT in r.engine_votes
+    # 조건 불충족 검색식은 미부착(스퀴즈 연료·52W 신고가 태그 부재).
+    assert SCREENER_SHORT_SQUEEZE_SETUP not in r.engine_votes
+    assert SCREENER_52W_HIGH_LEADER not in r.engine_votes
+
+
+def test_batch2_tags_registered_per_stock():
+    for tag in (
+        SCREENER_SUPPLY_LEADER, SCREENER_SHORT_SQUEEZE_SETUP, SCREENER_EARNINGS_SURPRISE_DRIFT,
+        SCREENER_52W_HIGH_LEADER, SCREENER_SECTOR_ROTATION_LEADER,
+    ):
+        assert tag in SCREENER_TAGS
+        assert tag in reg.PER_STOCK_TAGS
+        assert reg.family_of(tag) == "screener"

@@ -44,7 +44,9 @@ from trade.strategy.ranking.candidate_ranker import rank
 from trade.strategy.ranking.screeners import (
     SCREENER_CLOSE_BET_WHIPLASH,
     SCREENER_DAY_SCALP_VOLATILITY,
+    SCREENER_EARNINGS_SURPRISE_DRIFT,
     SCREENER_PULLBACK_MOMENTUM_LEADER,
+    SCREENER_SUPPLY_LEADER,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
 )
@@ -127,7 +129,11 @@ def test_grant_ssot_matches_catalog_producers() -> None:
 # --------------------------------------------------------------------------- #
 # 시드값 (research §2 D3-2 — 돌파류=BREAKOUT_WAIT·resistance / SWING_QUALITY=SUPPORT_WAIT·support)
 # --------------------------------------------------------------------------- #
-_SCREENER_PULLBACK_ROWS = {SCREENER_SWING_QUALITY, SCREENER_PULLBACK_MOMENTUM_LEADER}
+_SCREENER_PULLBACK_ROWS = {
+    SCREENER_SWING_QUALITY, SCREENER_PULLBACK_MOMENTUM_LEADER,
+    # 배치2: 수급 매집·PEAD = 완만 지속 축 → 눌림 대기(SUPPORT_WAIT·PULLBACK·support).
+    SCREENER_SUPPLY_LEADER, SCREENER_EARNINGS_SURPRISE_DRIFT,
+}
 # DAY_SCALP(단타 변동성) = 즉시 진입 성격 → entry_strategy=IMMEDIATE(archetype/stop 은 돌파류와 동형 BREAKOUT·resistance).
 _SCREENER_IMMEDIATE_ROWS = {SCREENER_DAY_SCALP_VOLATILITY}
 # CLOSE_BET_WHIPLASH(종가배팅) = 즉시 진입(IMMEDIATE)이되 기하는 저점 리클레임 → RECLAIM·support(별도 검증).

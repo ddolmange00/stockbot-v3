@@ -43,14 +43,19 @@ from trade.strategy.labels import (
     derive_entry_strategy_v0,
 )
 from trade.strategy.ranking.screeners import (
+    SCREENER_52W_HIGH_LEADER,
     SCREENER_CLOSE_BET_WHIPLASH,
     SCREENER_DAY_SCALP_VOLATILITY,
+    SCREENER_EARNINGS_SURPRISE_DRIFT,
     SCREENER_LIMIT_UP_IMMINENT,
     SCREENER_MEGA_MULTIDAY,
     SCREENER_MEGA_MULTIDAY_NEAR,
     SCREENER_MEGA_MULTIDAY_TEMPLATE_NEAR,
     SCREENER_PULLBACK_MOMENTUM_LEADER,
+    SCREENER_SECTOR_ROTATION_LEADER,
     SCREENER_SEPA_STAGE2,
+    SCREENER_SHORT_SQUEEZE_SETUP,
+    SCREENER_SUPPLY_LEADER,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
     SCREENER_THEME_LEADER,
@@ -154,6 +159,15 @@ _SCREENER_SEED: dict[str, tuple[str, str, str]] = {
     # 무효화(stop_source)=support(되돌린 당일 저점 = 리클레임 구조 바닥·재이탈 시 논지 사망). 화이트리스트에
     # day_low 어휘가 없어 구조 지지 대표값 support 로 앵커(원칙 A — 없는 필드 날조 금지·honest 근사).
     SCREENER_CLOSE_BET_WHIPLASH: (EntryStrategyLabel.IMMEDIATE.value, "RECLAIM", "support"),
+    # 배치2(2026-07-12): 커버리지 갭 4축. 수급 매집·PEAD = 완만 지속 축이라 눌림 대기(SUPPORT_WAIT·
+    # PULLBACK·support — 기관 매집은 지지 형성이 본질·PEAD 드리프트는 수 주 지속이라 추격보다 눌림 유리
+    # [Grimes 얕은 되돌림 정성 prior와 정합]). 스퀴즈·신고가·섹터로테이션 = 모멘텀 추종 축이라 돌파 대기
+    # (BREAKOUT_WAIT·BREAKOUT·resistance — SEPA/MEGA 계열 동형). SCREENER 행 = provenance(granted=()).
+    SCREENER_SUPPLY_LEADER: (EntryStrategyLabel.SUPPORT_WAIT.value, "PULLBACK", "support"),
+    SCREENER_SHORT_SQUEEZE_SETUP: (EntryStrategyLabel.BREAKOUT_WAIT.value, "BREAKOUT", "resistance"),
+    SCREENER_EARNINGS_SURPRISE_DRIFT: (EntryStrategyLabel.SUPPORT_WAIT.value, "PULLBACK", "support"),
+    SCREENER_52W_HIGH_LEADER: (EntryStrategyLabel.BREAKOUT_WAIT.value, "BREAKOUT", "resistance"),
+    SCREENER_SECTOR_ROTATION_LEADER: (EntryStrategyLabel.BREAKOUT_WAIT.value, "BREAKOUT", "resistance"),
 }
 
 
