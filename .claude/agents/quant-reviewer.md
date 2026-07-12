@@ -25,6 +25,7 @@ model: opus
 5. **honest-None**: 부족봉·비유한·degenerate에서 날조 대신 None인지. division-by-zero.
 6. **표본하한**: n 극소에서 significant 단정 금지(방향만, calibration 며칠 후 — 원칙 G).
 7. KR 세션(09:00–15:20 연속·15:30 마감·동시호가)·거래일 캘린더(공휴일).
+8. **꼬리·스큐(분포 정직성)**: forward edge/lift를 평균·mean만으로 판정 금지 — 수익 분포의 **스큐·꼬리를 함께 본다.** 음의 스큐(잔잔한 소액 이익 + 드문 대형 손실)는 평균 lift가 높게 나와도 꼬리에서 무너진다. **lift 고득점일수록 분포를 의심**(숏볼·steamroller 앞 동전줍기)하고 하방 지표(최대낙폭·CVaR류)를 lift와 병기. 정규성 가정 금지(수익은 fat-tailed).
 
 ## 절차
 1. 범위 확정: 변경된 `v3_discord/scanner/{specialists,reject_tracker,signal_enrichment,*_signals}`·`engine/shared/quant`·`v3_trader/.../indicator` 파일 grep/Read.
@@ -40,6 +41,7 @@ model: opus
 ## 반환 전 자가점검 (doctrine §5 출력계약 + 아래)
 - [ ] 새 디텍터/태그가 family_scores 비웠나(grep 확인)? 가중 있으면 CRITICAL(§G).
 - [ ] forward 집계가 reject_time/created_at_utc 이후만(look-ahead)? 미완료봉·당일 high 혼입 없나?
+- [ ] lift/edge를 평균만으로 판정 안 했나 — 스큐·꼬리(음의 스큐=고득점 후 폭발) 병기했나(§8)?
 - [ ] verdict/lift가 `engine/shared/quant` cost_model(net-of-cost) 경유했나(gross 금지)?
 - [ ] Codex/ollama 지적 전부 실코드 대조(채택·기각 1줄)? ollama 추론 읽었나(라벨 X)?
 - [ ] 쿼터 소진이면 verdict `PROVISIONAL` 표기? **Files changed: none**? 범위 = 변경 diff 안(과스코프 §2)?

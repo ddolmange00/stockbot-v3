@@ -21,6 +21,7 @@
 | `qa` | 🟦 verifier (V3 배포 2026-07-02) | read-only(+Bash RO, no Edit/Write) | 구현 후 실행검증 — pytest·ruff·import smoke·boot guard·kill_switch state | `_SHARED_DOCTRINE`·aibrain `ROLES §test-gap`·workflow.md |
 | `safety-auditor` | 🟦 자체 스택(⛔Codex 중단) | read-only(no Edit/Write) | risk/safety — v3_trader 주문경로·risk·kill_switch·execution·position·runtime | 본문 §2 안전 불변식·CHECKS·security.md |
 | `quant-reviewer` | 🟦 자체 스택(⛔Codex 중단) | read-only(no Edit/Write) | signal/quant·learning-loop — scanner 신호·reject_tracker·enrichment·engine/shared/quant·indicator | `v3-quant-design` 스킬·본문 §핵심검사·MISSION §G |
+| `strategy-reviewer` | 🟦 자체 스택(⛔Codex 중단) | read-only(no Edit/Write) | 전략·사이징·유니버스 변경·라이브 승격 전 — 생존편향·레짐 knife-edge·**사이징 파산(S0)**·premise_audit(quant-reviewer/safety-auditor 미커버 4갭) | 본문 §핵심검사 4갭·`_ROLE_PLAYBOOKS §adversarial-review`(aibrain domains/invest 템플릿 각색) |
 
 > **build 팀 완전배선(2026-07-02)**: `coder`(maker)·`qa`(실행검증)·`safety-auditor`+`quant-reviewer`(적대검증)·전역 `code-reviewer`·`test-auditor`. **backtester 미배포** — V3는 backtest.py 없음(prior-first 조정 루프=pytest+shadow forward+verdict/cohort). "숫자 증거"는 `qa`+`quant-reviewer`+`/verdict` 커버(존재않는 harness 참조 회피·원칙 A).
 
@@ -29,6 +30,7 @@
 변경의 impact class(`CHECKS.md`)에 따라 메인 Claude/LOOP 가 spawn:
 - `risk/safety` 변경 → **safety-auditor** (라이브 점화·셰이크아웃 전 필수)
 - `signal/quant`·`learning-loop` 변경 → **quant-reviewer**
+- `전략·사이징·유니버스` 변경 또는 **라이브 승격 전** → **strategy-reviewer** (생존편향·레짐·사이징 파산 S0·premise_audit — quant-reviewer/safety-auditor 미커버 4갭만)
 - 두 에이전트 모두 내부에서 `mcp__codex__codex`(독립 2차 모델)를 의무 호출 — Claude 계열끼리는 맹점을 공유하므로 적대검증은 반드시 Codex.
 
 ## 설계 원칙 (왜 이 둘만 먼저인가)
