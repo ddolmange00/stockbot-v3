@@ -136,18 +136,35 @@ class TestCancel:
     def test_cancel_body(self):
         transport, seen = _recorder(_ACK)
         client, _ = _client(transport)
-        client.cancel("0030770100", "0081", symbol="AAPL", excd="NAS")
+        client.cancel("0030770100", symbol="AAPL", excd="NAS")
         req = seen[-1]
         assert req["tr_id"] == US_TR_ORDER_RVSECNCL and req["path"] == US_ORDER_RVSECNCL_PATH
         b = req["body"]
         assert b["ORGN_ODNO"] == "0030770100" and b["RVSE_CNCL_DVSN_CD"] == "02"
         assert b["OVRS_ORD_UNPR"] == "0" and b["OVRS_EXCG_CD"] == "NASD"
 
-    def test_cancel_requires_ids(self):
+    def test_cancel_requires_order_id(self):
         transport, _ = _recorder(_ACK)
         client, _ = _client(transport)
         with pytest.raises(ValueError):
-            client.cancel("", "0081", symbol="AAPL", excd="NAS")
+            client.cancel("", symbol="AAPL", excd="NAS")
+
+
+class TestSubPennyPrice:
+    def test_sub_dollar_preserves_subpenny(self):
+        # 검수 F1: <$1 은 $0.0001 격자 — 2소수 포맷이면 매도가 미달/매수가 초과 유발
+        transport, seen = _recorder(_ACK)
+        client, _ = _client(transport)
+        client.submit_sell("PENNY", 100, excd="NAS", limit_price=0.5024)
+        unpr = seen[-1]["body"]["OVRS_ORD_UNPR"]
+        # 4소수로 보존(매도 올림) — 0.50 으로 잘리지 않음
+        assert float(unpr) >= 0.5024 and len(unpr.split(".")[1]) == 4
+
+    def test_above_dollar_two_decimals(self):
+        transport, seen = _recorder(_ACK)
+        client, _ = _client(transport)
+        client.submit_buy("AAPL", 1, excd="NAS", limit_price=145.007)
+        assert seen[-1]["body"]["OVRS_ORD_UNPR"] == "145.00"
 
 
 # ── fail-closed / 계약 ──────────────────────────────────────────────────────

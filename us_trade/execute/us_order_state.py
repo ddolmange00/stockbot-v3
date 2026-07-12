@@ -163,6 +163,11 @@ class UsOrderStateMachine:
         with self._lock:
             return self._get(order_id).state
 
+    def cum_filled(self, order_id: str) -> int:
+        """현재 누적 체결수량(SSOT — reconciler 델타 계산의 기준). 미지 order_id = fail-loud."""
+        with self._lock:
+            return self._get(order_id).cum_filled_qty
+
     def blocks_new_entries(self) -> bool:
         """어느 주문이라도 BLOCKING 상태면 신규 진입 동결(order-path floor)."""
         with self._lock:

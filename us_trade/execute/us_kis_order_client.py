@@ -44,6 +44,13 @@ _QUOTE_TO_ORDER_EXCD = {"NAS": "NASD", "NYS": "NYSE", "AMS": "AMEX"}
 _RVSE_CANCEL = "02"  # RVSE_CNCL_DVSN_CD (01=정정·02=취소)
 
 
+def _fmt_us_price(price: float) -> str:
+    """OVRS_ORD_UNPR 문자열 — us_tick 밴드 정합(검수 F1). ≥$1 = 0.01 격자(2소수)·<$1 = 0.0001
+    격자(4소수). 2소수 고정 포맷은 서브페니 종목의 tick-정렬값을 잘라 매도가 미달/매수가 초과를
+    유발한다(불변식 위반). ``round_to_us_tick`` 이 이미 정렬했으므로 여기선 밴드별 자릿수만 보존."""
+    return f"{price:.4f}" if price < 1.0 else f"{price:.2f}"
+
+
 class UsOrderType(StrEnum):
     """미국 매수 지원 주문구분(§2-2). 전부 지정가 계열 — 시장가 매수 코드 부재(limit-only floor)."""
 
@@ -149,7 +156,7 @@ class UsKisOrderClient:
             "OVRS_EXCG_CD": order_excd(excd),
             "PDNO": symbol.upper(),
             "ORD_QTY": str(int(qty)),
-            "OVRS_ORD_UNPR": f"{rounded:.2f}",  # §2-A: str·시장가류도 "0"(여기선 항상 지정가)
+            "OVRS_ORD_UNPR": _fmt_us_price(rounded),  # 밴드-aware(검수 F1 — sub-$1 서브페니 유실 차단)
             "ORD_SVR_DVSN_CD": "0",
             "ORD_DVSN": order_type.value,
             "SLL_TYPE": sll_type,
@@ -162,11 +169,14 @@ class UsKisOrderClient:
         )
         return self._parse_ack(payload)
 
-    def cancel(self, order_id: str, org_no: str, *, symbol: str, excd: str) -> UsOrderAck:
-        """전량 취소(§2-B). OVRS_ORD_UNPR="0"·RVSE_CNCL_DVSN_CD="02"."""
+    def cancel(self, order_id: str, *, symbol: str, excd: str) -> UsOrderAck:
+        """전량 취소(§2-B). OVRS_ORD_UNPR="0"·RVSE_CNCL_DVSN_CD="02".
+
+        해외 취소 body 는 ``ORGN_ODNO``(=order_id)만 쓰고 KR 처럼 org_no(KRX_FWDG_ORD_ORGNO)를
+        요구하지 않는다(§2-B verbatim·검수 F3 정합화 — 요구하나 미사용하던 반쪽 계약 제거)."""
         self._assert_can_trade()
-        if not order_id or not org_no:
-            raise ValueError("US cancel requires order_id and org_no")
+        if not order_id:
+            raise ValueError("US cancel requires order_id (ORGN_ODNO)")
         body = {
             "CANO": self._config.account_no,
             "ACNT_PRDT_CD": self._config.account_pd,

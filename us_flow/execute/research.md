@@ -82,6 +82,18 @@ FULL AUTOEXEC NO-GO**. V2 실코드 원문도 이 교훈을 담고 있다(레퍼
 | P-U5-4 | rate-limit 실전 20/s 주문경로 실측 + EGW00201 재시도 정책 | 라이브 점화 전 |
 | P-U5-5 | 미체결/잔고 OVRS_EXCG_CD 코드 불일치(주문 NASD/NYSE/AMEX vs 잔고 NASD/NAS/…) reconcile 영향 | reconciler 구현 시 코드 매핑 테이블 명시 |
 
+## §4-b. 검수 findings 귀속 (safety-auditor 2026-07-13 MERGE-OK 오프라인 게이트)
+
+- **F1 sub-$1 가격 포맷(S2) = ✅ 즉시 수정**: `_fmt_us_price` 밴드-aware(≥$1 2소수·<$1 4소수) —
+  us_tick 서브페니 격자 보존(2소수 고정이 매도 미달/매수 초과 유발하던 결함). pin 테스트 2.
+- **F3 org_no 반쪽 계약(S3) = ✅ 정합화**: 해외 cancel 은 ORGN_ODNO 만 사용(§2-B) — 요구하나 미사용
+  하던 org_no 파라미터 제거. UsOrderAck.org_no 는 여전히 결측 허용(해외 취소 불요라 무해).
+- **F2 naked(reconciler 미구현) = ✅ 구현**: `us_fill_reconcile.apply_fills`(ccnl 델타·lost-ack 복구)+
+  `reconcile_open_orders`(nccs 대조·불일치=UNKNOWN 진입동결). submit 예외 후 flat 오판을 구조 강제.
+- **F4 RESOLVE cum 미조정(S3·latent)**: UNKNOWN→FILLED resolve 가 cum_filled_qty 를 재조정 안 함 —
+  reconciler 가 진실 소유(FILL 이벤트 선반영) 전제라 의도적이나, 러너 배선 시 resolve 직전 cum 정합
+  프로토콜 명시 필요. 귀속 = U5 러너 통합 슬라이스.
+
 ## §5. 검수 요건 (order-path = 최상 강도)
 
 safety-auditor(deep-review order-path 렌즈 다보트) + **Grok 모델-독립 교차**(order-path = 예약 소환
