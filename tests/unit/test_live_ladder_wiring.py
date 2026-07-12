@@ -285,6 +285,12 @@ class _RtStub:
 
     sizer = _S()
 
+    class _R:  # C3: _build_ladder_for_candidate 가 allocator budget pct 를 읽는다(6% 기본 미러).
+        class params:
+            portfolio_heat_limit_pct = 6.0
+
+    risk_engine = _R()
+
     class _I:
         def __init__(self, atr):
             self._atr = atr

@@ -209,6 +209,7 @@ from trade.observe.providers.dart_client import DartDisclosureProvider
 from trade.risk.capital_accounting import GrossExposure, compute_gross_exposure
 from trade.risk.kill_switch import KillSwitch, read_active
 from trade.risk.models import PortfolioState, RiskContext, RiskResult
+from trade.risk.portfolio_allocator import allocator_cap_for_entry
 from trade.risk.portfolio_gates import (
     cumulative_drawdown_breached,
     daily_loss_breached,
@@ -2595,6 +2596,8 @@ def _build_ladder_for_candidate(
     run_id: str,
     ladder_params: LadderParams,
     dynamic_placement_enabled: bool,
+    open_risk_krw: float = 0.0,
+    cumulative_drawdown_pct: float = 0.0,
 ) -> LadderBuild | None:
     """사다리 대상 후보의 2-leg 계획을 조립한다(shadow ``consider_plan_entry``/``consider_breakout_retest_plan``
     의 **좌표·budget·불변식 동형** — 같은 순수 함수 ``build_ladder_plan``/``build_retest_ladder_plan``/
@@ -2623,6 +2626,34 @@ def _build_ladder_for_candidate(
     risk_budget_krw = account_equity * rt.sizer.params.risk_per_trade_pct / 100.0
     if not (math.isfinite(risk_budget_krw) and risk_budget_krw > 0.0):
         return None
+    # C3(owner 승인 2026-07-12): Allocator 배분층 — 사다리 총 budget 도 단일-진입과 같은 어댑터로 cap
+    # (한쪽만 배선하면 사다리가 allocator 우회 — 조사 주의점 ③). cap 결과를 build_tranche_plan 의
+    # total_risk_budget_krw 로 전달 → 불변식(strict 내림·총-1R·notional cap)은 그 함수가 최종 재검증.
+    _alloc_cap = allocator_cap_for_entry(
+        symbol=candidate.symbol,
+        base_risk_krw=risk_budget_krw,
+        base_notional_krw=0.0,  # 사다리 notional 은 build_tranche_plan 의 max_position_pct 가 별도 강제
+        equity_krw=account_equity,
+        open_risk_krw=open_risk_krw,
+        drawdown_pct_magnitude=cumulative_drawdown_pct,
+        portfolio_risk_budget_pct=rt.risk_engine.params.portfolio_heat_limit_pct,
+    )
+    if _alloc_cap.cap_risk_krw <= 0.0:
+        log.info(
+            "c3_allocator_ladder_exhausted",
+            extra={"symbol": candidate.symbol, "reasons": list(_alloc_cap.reason_codes)},
+        )
+        return None  # 예산 소진 = 사다리 미생성(단일 폴백도 같은 cap 으로 0 → 무진입·정합)
+    if _alloc_cap.cap_risk_krw < risk_budget_krw - 1e-9:
+        log.info(
+            "c3_allocator_ladder_cap",
+            extra={
+                "symbol": candidate.symbol, "budget_before": risk_budget_krw,
+                "budget_after": _alloc_cap.cap_risk_krw,
+                "reasons": list(_alloc_cap.reason_codes),
+            },
+        )
+        risk_budget_krw = _alloc_cap.cap_risk_krw
     max_position_pct = rt.sizer.params.max_position_pct
     plan_id = f"{run_id}:{candidate.symbol}:ladder"
     created_at = utc_now_iso()
@@ -3156,6 +3187,9 @@ def _evaluate_and_submit_entry(
                 atr=_atr, account_equity=account_equity, trading_date=trading_date,
                 run_id=runtime.run_id, ladder_params=ladder_params or LadderParams(),
                 dynamic_placement_enabled=dynamic_placement_enabled,
+                # C3: allocator 예산 입력(R2-b grow 집계·drawdown %) — 사다리 budget cap.
+                open_risk_krw=open_risk_krw,
+                cumulative_drawdown_pct=cumulative_drawdown_pct,
             )
             if build is not None:
                 # S5-4 entry ledger (fire-after-save): commit the queue fire marker BEFORE the
@@ -3275,6 +3309,57 @@ def _evaluate_and_submit_entry(
         support_floor=None if _structure_stop is not None else watch.support_floor,
         structure_stop=_structure_stop,
     )
+    # C3(owner 승인 2026-07-12·AB-0008): Allocator 배분층 — ranking→Allocator→Risk→Execution(flow/07).
+    # 총-R 예산(RiskEngine portfolio_heat_limit_pct 와 같은 6% 단일 소스) x drawdown throttle 의 남은
+    # 예산으로 qty 를 **축소**(resize) — RiskEngine heat 는 hard 차단 backstop 으로 존치(Allocator=배분·
+    # Risk=차단 층 분리). open_risk_krw = R2-b 동일-틱 grow 집계 재사용(이중계상 0) → 순차 소비가
+    # ranked-priority 예산 소진과 등가(allocator_cap_for_entry docstring). 예산 소진 = qty 0(사이저
+    # reason 규약) → decide 가 REJECT(신규 차단 경로 아님 — 기존 not-sizable 정확히 동일 경로).
+    if sizing.sizable:
+        # base = **실현** risk(psr x qty — allocate_portfolio 계약 "사이저가 이미 산정한 사이즈")이지
+        # sizing.risk_amount_krw(사이징 **예산** = equity x rpt% x mult·pre-floor)가 아니다 — 예산을
+        # 넘기면 notional-cap binding 포지션에서 shadow(실현 base)보다 live 가 과축소되는 파리티 위반
+        # (safety-audit S2 FIX-FIRST 2026-07-12·shadow _resolve_stop_qty 와 동일 식).
+        _realized_risk = sizing.per_share_risk * sizing.qty
+        _alloc_cap = allocator_cap_for_entry(
+            symbol=symbol,
+            base_risk_krw=_realized_risk,
+            base_notional_krw=sizing.notional_krw,
+            equity_krw=account_equity,
+            open_risk_krw=open_risk_krw,
+            drawdown_pct_magnitude=cumulative_drawdown_pct,
+            portfolio_risk_budget_pct=rt.risk_engine.params.portfolio_heat_limit_pct,
+        )
+        if _alloc_cap.cap_risk_krw < _realized_risk - 1e-9:
+            _scale = (_alloc_cap.cap_risk_krw / _realized_risk
+                      if _realized_risk > 0 else 0.0)
+            _new_qty = math.floor(sizing.qty * _scale)
+            # margin-of-safety(경계): floor 결과가 cap(=남은 예산)과 정확히 일치하면 RiskEngine heat
+            # backstop(>= breach)이 축소 진입을 그대로 차단해 resize 가 무의미해진다 → 1주 더 줄여
+            # projected heat 를 예산 **엄격 미만**으로(backstop 무발화 보장·차단 아닌 축소 의미 보존).
+            if (_new_qty >= 1 and sizing.per_share_risk > 0
+                    and sizing.per_share_risk * _new_qty >= _alloc_cap.cap_risk_krw - 1e-9):
+                _new_qty -= 1
+            log.info(
+                "c3_allocator_cap",
+                extra={
+                    "symbol": symbol, "qty_before": sizing.qty, "qty_after": _new_qty,
+                    "cap_risk_krw": _alloc_cap.cap_risk_krw,
+                    "reasons": list(_alloc_cap.reason_codes),
+                },
+            )
+            if _new_qty < 1:
+                sizing = replace(
+                    sizing, qty=0, risk_amount_krw=0.0, notional_krw=0.0,
+                    capped_by="allocator_budget", reason="allocator_budget_exhausted",
+                )
+            else:
+                sizing = replace(
+                    sizing, qty=_new_qty,
+                    risk_amount_krw=sizing.per_share_risk * _new_qty,
+                    notional_krw=entry_px * _new_qty,
+                    capped_by="allocator_budget",
+                )
     if sizing.sizable:
         risk = rt.risk_engine.evaluate(
             RiskContext(

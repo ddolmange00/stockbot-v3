@@ -134,6 +134,8 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None,
         else [{"tot_evlu_amt": str(int(live_equity)), "dnca_tot_amt": str(int(live_equity))}]
     )
 
+    order_seq = {"n": 0}  # C3: order-cash 호출마다 유일 ODNO(아래 주석)
+
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/oauth2/tokenP":
@@ -158,7 +160,18 @@ def _router(*, holdings_box, price=None, order_response=None, vwap=None,
                       "output1": {"bidp1": str(int(price - 50)), "askp1": str(int(price + 50))}},
             )
         if "order-cash" in path:
-            return httpx.Response(200, json=order_response or _ACK)
+            if order_response is not None:
+                return httpx.Response(200, json=order_response)
+            # C3(2026-07-12): allocator 축소 진입으로 같은 틱 복수 주문이 가능 → ODNO 증분(첫 주문은
+            # 기존 0000117057 그대로 — 단일 주문 테스트 하위호환). 정적 ODNO 재사용은 sidecar 가
+            # 정당하게 거부(ODNO 재부착 방지 계약)하므로 픽스처가 실브로커처럼 유일 번호를 내야 한다.
+            n = order_seq["n"]
+            order_seq["n"] += 1
+            return httpx.Response(200, json={
+                "rt_cd": "0", "msg_cd": "APBK0013",
+                "output": {"ODNO": f"{117057 + n:010d}",
+                           "KRX_FWDG_ORD_ORGNO": "91252", "ORD_TMD": "121052"},
+            })
         return httpx.Response(404, json={"rt_cd": "1", "msg_cd": "?"})  # pragma: no cover
 
     return httpx.MockTransport(handler)
@@ -920,10 +933,11 @@ def _heat_rt(tmp_path, *, heat_pct=5.0):
 
 
 def test_resting_open_buy_risk_counts_toward_heat_cap(tmp_path):
-    """R3-s2 L3: an in-flight/resting BUY intent's PLANNED risk is committed at SUBMIT (not fill) and
-    is now included in the portfolio heat aggregate. Intent 005930 risk = (72600-52600)*30 = 600k =
-    6% of 10M equity, already over the 5% cap → a NEW entry (000660) is heat-blocked before the
-    broker (parity with the shadow book, which counts resting-limit risk in its heat gate)."""
+    """R3-s2 L3 (+C3 층 갱신 2026-07-12): an in-flight/resting BUY intent's PLANNED risk is committed
+    at SUBMIT (not fill) and consumes the portfolio risk budget. Intent 005930 risk = (72600-52600)*30
+    = 600k = 6% of 10M equity, already over the 5% budget → a NEW entry (000660) is refused before the
+    broker. C3 Allocator(배분층)가 heat 게이트(차단 backstop)보다 먼저 예산을 소진 판정하므로 사유 =
+    allocator_budget_exhausted (같은 보호 불변식 — resting risk 가 신규 진입 예산을 선점한다)."""
     runtime, rt = _heat_rt(tmp_path, heat_pct=5.0)
     ledger = LoopLedger()
     ledger.open_buys["005930"] = _resting_intent("005930")
@@ -934,7 +948,24 @@ def test_resting_open_buy_risk_counts_toward_heat_cap(tmp_path):
     assert report.orders_submitted == 0
     blocked = report.submissions["000660"]
     assert blocked.submitted is False
-    assert "heat" in (blocked.reason or "").lower()
+    assert "allocator_budget" in (blocked.reason or "").lower()  # C3: 배분층이 선차단(예산 0)
+
+
+def test_c3_deep_drawdown_stops_new_entries(tmp_path):
+    """C3(owner 승인 2026-07-12): 누적 DD 25%(>=20% = Bridgewater stop 버킷) → allocator throttle 0
+    → 신규 진입 예산 0 → REJECT(allocator_budget_exhausted). dd 생산자(ledger.peak_equity_krw →
+    cumulative_drawdown_pct) → 어댑터 부호 변환(-pct/100) → throttle 관통을 order_tick 레벨에서 검증."""
+    runtime, rt, _ = _rt(tmp_path)
+    ledger = LoopLedger()
+    ledger.peak_equity_krw = _EQUITY / 0.75  # (peak-eq)/peak = 정확히 25% drawdown
+    report = order_tick(
+        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY,
+        now=_FRI_MIDDAY, ledger=ledger,
+    )
+    sub = report.submissions[TARGET]
+    assert sub.submitted is False
+    assert "allocator_budget" in (sub.reason or "").lower()
+    assert report.orders_submitted == 0
 
 
 def test_entry_not_heat_blocked_without_resting_intent(tmp_path):
@@ -1240,7 +1271,11 @@ def test_same_tick_multi_candidate_cannot_stack_past_heat_cap(tmp_path):
     per_risk = (intent.commit_price - intent.stop_loss) * intent.qty
     assert per_risk > 0
 
-    # 2) 본 런: 캡 = 1.5x 단일 리스크 → 1번째 통과·2번째는 grow 된 분자에 막혀야 한다.
+    # 2) 본 런(C3 층 갱신 2026-07-12): 캡 = 1.5x 단일 리스크. 보호 불변식은 동일 — 같은 틱의 후보들이
+    # grow 된 분자를 보고 합산이 캡을 넘지 못한다. 단 집행층이 바뀌었다: C3 Allocator(배분)가 2번째
+    # 후보를 차단이 아니라 **남은 예산(0.5x)으로 축소**해 들여보낸다(owner 비대칭 공격 — 차단보다 사이즈
+    # 다운). heat 게이트는 hard backstop 으로 잔존. 틱-상수 회귀(F-1)였다면 2번째가 전액으로 들어와
+    # 합산 1.5x 를 초과했을 것 — 축소 후 총합 <= 캡 단정이 그 회귀를 계속 잡는다.
     cap_pct = per_risk * 1.5 / _EQUITY * 100.0
     runtime2, rt2 = _heat_rt(tmp_path, heat_pct=cap_pct)
     ledger = LoopLedger()
@@ -1248,7 +1283,11 @@ def test_same_tick_multi_candidate_cannot_stack_past_heat_cap(tmp_path):
         runtime2, rt2, {}, candidates=[_candidate("005930"), _candidate("000660")],
         account_equity=_EQUITY, now=_FRI_MIDDAY, ledger=ledger,
     )
-    assert report.orders_submitted == 1  # 틱-상수였다면 2가 나왔다(합산 초과 재현)
-    blocked = report.submissions["000660"]
-    assert blocked.submitted is False
-    assert "heat" in (blocked.reason or "").lower()
+    assert report.orders_submitted == 2  # C3: 2번째 = 축소 진입(차단 아님)
+    first = _lk.get(ledger.open_buys, "005930")
+    second = _lk.get(ledger.open_buys, "000660")
+    assert second.qty < first.qty  # 남은 0.5x 예산으로 축소됨
+    total_risk = sum(
+        max(0.0, i.commit_price - i.stop_loss) * i.qty for i in ledger.open_buys.values()
+    )
+    assert total_risk <= per_risk * 1.5 + 1e-6  # 합산이 캡을 넘지 않는다(스택 초과 회귀 가드)

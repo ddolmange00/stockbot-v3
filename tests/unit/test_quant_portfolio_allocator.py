@@ -214,3 +214,92 @@ def test_allocate_liquidity_missing_symbol_no_effect():
         liquidity_stats={"B": 100_000_000},  # A 미포함 → 미적용
     )
     assert "liquidity_capped" not in plan.by_symbol()["A"].reason_codes
+
+
+# ── C3 배선 어댑터 (owner 승인 2026-07-12) — live/shadow 공용 단일-후보 cap ──────────────────
+
+
+def test_adapter_passthrough_when_budget_free():
+    """open_risk 0·dd 0·base < budget → 무변경 통과(기존 사이징 byte-parity 전제)."""
+    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+
+    cap = allocator_cap_for_entry(
+        symbol="A", base_risk_krw=10_000, base_notional_krw=1_000_000,
+        equity_krw=10_000_000, open_risk_krw=0.0, drawdown_pct_magnitude=0.0,
+        portfolio_risk_budget_pct=6.0,
+    )
+    assert cap.cap_risk_krw == pytest.approx(10_000)
+    assert "budget_passthrough" in cap.reason_codes
+    assert cap.shadow_only is False  # 실적용 라벨(live/shadow 공통 집행)
+
+
+def test_adapter_sign_conversion_throttles_budget():
+    """양수 % magnitude(+12%) → SIGNED -0.12 변환 → Bridgewater 0.70x. 변환 누락이면 throttle 무효
+    (조사 item1 footgun — 이 테스트가 그 회귀를 잡는다)."""
+    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+
+    # budget 6% of 10M = 600k; dd 12% → 버킷 -0.15(half) x0.50 = 300k. base 500k > 300k → constrained.
+    cap = allocator_cap_for_entry(
+        symbol="A", base_risk_krw=500_000, base_notional_krw=5_000_000,
+        equity_krw=10_000_000, open_risk_krw=0.0, drawdown_pct_magnitude=12.0,
+        portfolio_risk_budget_pct=6.0,
+    )
+    assert cap.cap_risk_krw == pytest.approx(300_000)
+    assert "drawdown_throttle" in cap.reason_codes
+    assert "budget_constrained" in cap.reason_codes
+
+
+def test_adapter_deep_drawdown_stops_new_entries():
+    """dd >= 20% → throttle 0.0 → cap 0(신규 진입 중지 — Bridgewater stop 버킷)."""
+    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+
+    cap = allocator_cap_for_entry(
+        symbol="A", base_risk_krw=10_000, base_notional_krw=1_000_000,
+        equity_krw=10_000_000, open_risk_krw=0.0, drawdown_pct_magnitude=25.0,
+        portfolio_risk_budget_pct=6.0,
+    )
+    assert cap.cap_risk_krw == 0.0
+
+
+def test_adapter_open_risk_consumes_budget():
+    """open_risk 가 예산을 선점 → 남은 예산으로만 cap(R2-b grow 와 결합해 순차 소진)."""
+    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+
+    # budget 600k, open 550k → remaining 50k < base 100k → cap 50k.
+    cap = allocator_cap_for_entry(
+        symbol="A", base_risk_krw=100_000, base_notional_krw=2_000_000,
+        equity_krw=10_000_000, open_risk_krw=550_000, drawdown_pct_magnitude=0.0,
+        portfolio_risk_budget_pct=6.0,
+    )
+    assert cap.cap_risk_krw == pytest.approx(50_000)
+    assert "budget_constrained" in cap.reason_codes
+
+
+def test_adapter_nonfinite_drawdown_is_normal():
+    """비유한 dd = throttle 1.0(normal) — 게이트 inert 규약 동형(날조 금지)."""
+    from trade.risk.portfolio_allocator import allocator_cap_for_entry
+
+    cap = allocator_cap_for_entry(
+        symbol="A", base_risk_krw=10_000, base_notional_krw=1_000_000,
+        equity_krw=10_000_000, open_risk_krw=0.0, drawdown_pct_magnitude=float("nan"),
+        portfolio_risk_budget_pct=6.0,
+    )
+    assert cap.cap_risk_krw == pytest.approx(10_000)
+    assert "drawdown_throttle" not in cap.reason_codes
+
+
+def test_adapter_base_is_realized_risk_parity_pin():
+    """S2 파리티 pin(safety-audit 2026-07-12): live/shadow 단일-진입 allocator base = **실현** risk
+    (per_share_risk x qty). 사이징 예산(risk_amount_krw = equity x rpt% x mult)을 base 로 넘기면
+    notional-cap binding 포지션에서 realized << budget 이라 live 만 과축소(파리티 위반). 이 테스트는
+    두 소스 코드가 같은 식을 쓰는지 문자열로 pin 한다(회귀 시 여기서 fail-loud)."""
+    import pathlib
+
+    live = pathlib.Path("trade/infra/runtime/order_loop.py").read_text()
+    shadow = pathlib.Path("trade/infra/runtime/shadow_lifecycle.py").read_text()
+    # live: 실현 base 정의 + 어댑터에 그 base 전달
+    assert "_realized_risk = sizing.per_share_risk * sizing.qty" in live
+    assert "base_risk_krw=_realized_risk" in live
+    assert "base_risk_krw=sizing.risk_amount_krw" not in live  # 예산-base 회귀 차단
+    # shadow: 동일 실현 식(decision_price - stop = per_share_risk)
+    assert "base_risk = (decision_price - stop) * qty" in shadow

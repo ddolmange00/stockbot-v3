@@ -145,10 +145,13 @@ def test_gross_counts_pending_limits_as_committed(tmp_path):
 
 # ----------------------------------------------------------------- portfolio heat (R2-b 미러)
 def test_portfolio_heat_over_limit_blocks_entry(tmp_path):
-    # 진입 리스크 = 1R = risk_budget 100k / 20M = 0.5% >= cap 0.4% → 차단(RiskEngine._chk_portfolio_heat 미러).
+    # 진입 리스크 = 1R = 100k = 0.5% > 예산 0.4%(80k). C3 층 갱신(2026-07-12): allocator(배분)가 예산에
+    # 맞춰 **축소 진입**시킨다(차단 아님 — heat 게이트는 backstop·projected 는 예산 엄격 미만 유지).
     book = _gated_book(tmp_path, portfolio_heat_limit_pct=0.4)
-    assert _enter(book) is False
-    assert not _has_pos(book, "005930")
+    assert _enter(book) is True  # 축소 진입(구 계약 = 차단)
+    qty = next(iter(book.positions.values())).position.qty_open
+    assert qty < 40  # 풀사이즈(40주=100k R) 미만으로 축소
+    assert book._open_risk_committed_krw() < 20_000_000 * 0.4 / 100.0  # projected < 예산(backstop 무발화)
 
 
 def test_portfolio_heat_under_limit_allows_entry(tmp_path):
@@ -158,21 +161,31 @@ def test_portfolio_heat_under_limit_allows_entry(tmp_path):
 
 
 def test_portfolio_heat_accumulates_committed_open_risk(tmp_path):
-    # cap 0.9%: 1번째(0.5%) 허용 → committed open-risk 100k → 2번째 projected (100k+100k)/20M=1.0% >= 0.9% 차단.
+    # cap 0.9%(180k): 1번째(100k) 전액 → committed 100k 선점 → 2번째는 잔여(80k)로 **축소 진입**
+    # (C3 층 갱신 — 합산은 여전히 예산을 넘지 못한다·집계 불변식 동일·집행 = 차단→축소).
     book = _gated_book(tmp_path, portfolio_heat_limit_pct=0.9)
     assert _enter(book, symbol="005930") is True
-    assert _enter(book, symbol="000660") is False
+    assert _enter(book, symbol="000660") is True  # 축소 진입
+    q1 = next(sp.position.qty_open for k, sp in book.positions.items() if "005930" in str(k))
+    q2 = next(sp.position.qty_open for k, sp in book.positions.items() if "000660" in str(k))
+    assert q2 < q1  # 잔여 예산으로 축소
+    assert book._open_risk_committed_krw() <= 20_000_000 * 0.9 / 100.0 + 1e-6
 
 
 def test_portfolio_heat_counts_pending_limit_risk(tmp_path):
-    # 무장 resting limit 의 리스크도 committed open-risk 로 집계(gross 와 동일 규약) → 신규 진입 합산 차단.
-    book = _gated_book(tmp_path, portfolio_heat_limit_pct=0.9)
+    # 무장 resting limit 의 리스크도 committed open-risk 로 집계(gross 와 동일 규약)되어 신규 진입 예산을
+    # 선점한다. C3 층 갱신(2026-07-12): 집계 불변식은 동일하나 집행층이 allocator(배분) — 합산이 예산을
+    # 넘지 않도록 신규 진입을 **축소**해 들여보낸다(차단은 예산 0 일 때만·heat 게이트는 backstop).
+    book = _gated_book(tmp_path, portfolio_heat_limit_pct=0.9)  # 예산 180k = resting 100k + 잔여 80k
     armed = book.consider_entry(
         _cand("005930"), _snap("005930"), would_trigger=True, now=_NOW,
         intent=TriggerIntent.PULLBACK_LIMIT, limit_price=72000.0, atr=1000.0,
     )
     assert armed is True and _has_pend(book, "005930")
-    assert _enter(book, symbol="000660") is False
+    assert _enter(book, symbol="000660") is True  # 잔여 80k 로 축소 진입(풀사이즈 100k 불가)
+    q2 = next(sp.position.qty_open for k, sp in book.positions.items() if "000660" in str(k))
+    assert q2 < 40  # 풀사이즈(픽스처 40주) 미만 축소 = resting 리스크가 예산을 선점했다는 증거
+    assert book._open_risk_committed_krw() <= 20_000_000 * 0.9 / 100.0 + 1e-6  # 합산 <= 예산(불변식)
 
 
 def test_arm_limit_also_gated(tmp_path):
@@ -421,3 +434,35 @@ def test_gross_aggregation_cross_side_pin_live_equals_shadow(tmp_path):
     book._max_gross_exposure_pct = pct + 0.01
     assert book._entry_risk_gate_blocked(0.0) is None       # 한계 미만 → 통과
     # ⇒ shadow 인라인 committed == expected_committed == live gross_krw (3자 일치 pin)
+
+
+# ----------------------------------------------------------------- C3 allocator 배분층 (owner 승인 2026-07-12)
+def test_c3_allocator_caps_second_entry_qty(tmp_path):
+    """예산 잔여로 축소 진입(차단 아님): heat 예산 0.7%(140k) — 1번째 100k R 전액, 2번째는 잔여
+    40k 로 qty 축소(live order_loop allocator resize 미러). 차단이 아니라 사이즈 다운(비대칭 공격)."""
+    book = _gated_book(tmp_path)
+    book._portfolio_heat_limit_pct = 0.7  # 예산 = 20M x 0.7% = 140k (base R 100k/entry)
+    assert _enter(book, symbol="005930") is True
+    q1 = next(sp.position.qty_open for k, sp in book.positions.items() if "005930" in str(k))
+    assert _enter(book, symbol="000660") is True  # 축소 진입(거부 아님)
+    q2 = next(sp.position.qty_open for k, sp in book.positions.items() if "000660" in str(k))
+    assert q2 < q1  # 잔여 예산(~40%)으로 축소
+    # 총 committed R 이 예산을 넘지 않는다(open_risk 집계 SSOT 로 검증)
+    assert book._open_risk_committed_krw() <= 20_000_000 * 0.7 / 100.0 + 1e-6
+
+
+def test_c3_allocator_deep_drawdown_stops_new_entries(tmp_path):
+    """DD >= 20% → throttle 0 → allocator 예산 0 → 신규 진입 없음(Bridgewater stop 버킷 미러).
+    기존 DD hard 게이트(8%)와 별개 층이나 방향 동일(더 보수) — 여기선 allocator 가 먼저 소진."""
+    book = _gated_book(tmp_path)
+    book._realized_net_total_krw = -0.25 * _EQUITY  # eq_now = peak x 0.75 (25% DD)
+    assert _enter(book) is False
+    assert not _has_pos(book, "005930")
+
+
+def test_c3_allocator_inert_when_budget_free(tmp_path):
+    """open risk 0·DD 0·base(100k) < 예산(1.2M) → passthrough — 기존 사이징 byte-parity(qty 무변)."""
+    book = _gated_book(tmp_path)
+    assert _enter(book) is True
+    qty = next(iter(book.positions.values())).position.qty_open
+    assert qty == 40  # 픽스처 기하(_ENTRY_NOTIONAL_PCT 주석)와 동일 — allocator 무개입

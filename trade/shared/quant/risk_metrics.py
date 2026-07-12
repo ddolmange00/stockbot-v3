@@ -235,8 +235,9 @@ class ThrottleState:
 def drawdown_throttle(dd_pct: float) -> ThrottleState:
     """Bridgewater de-risk multiplier from a (signed, NEGATIVE) drawdown fraction (V2 parity).
 
-    ``dd_pct`` is a SIGNED drawdown fraction: 0 or positive (at/above peak) → 1.0 (normal); -0.12
-    (-12% from peak) → 0.70; deeper buckets shrink the multiplier; below -20% → 0.0 (stop new entries).
+    ``dd_pct`` is a SIGNED drawdown fraction: 0 or positive (at/above peak) → 1.0 (normal); -0.07
+    (-7% from peak) → 0.70; -0.12 → 0.50; deeper buckets shrink the multiplier; below -20% → 0.0 (stop
+    new entries). The ``_THROTTLE_LEVELS`` table is authoritative (docstring 예시 오기 정정 2026-07-12).
     The map is monotonic non-increasing in drawdown DEPTH. NaN/None-like (non-finite) → normal 1.0
     (graceful, mirrors V2). This is the size SCALER a sizer would multiply by — reported here, never
     auto-applied to the live path (§G).

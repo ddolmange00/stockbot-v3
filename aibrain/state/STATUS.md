@@ -4,6 +4,21 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 /loop #18 — 알파 C3 구현: Allocator 배분층 배선 (승인 루프 3/4·AB-0008 닫힘)]**
+/loop 순차 계속. **C3 ✅구현**: allocator_cap_for_entry 어댑터(allocate_portfolio 수식 SSOT 소비·
+drawdown 부호 변환 -pct/100 단일 차단 지점·ADV v1 제외[정직 소스 부재]) → 4지점 배선 = live 단일진입
+(size_long 직후 qty 축소·**경계 1주 margin**[cap==잔여 일치 시 heat backstop >= 가 축소 진입을 차단하는
+결함 근본 수정])·live 사다리 budget·shadow 단일(_resolve_stop_qty)·shadow 사다리 2지점. budget = heat
+6% 단일 소스(이중화 0)·Allocator=배분(resize)·heat=차단 backstop 층 분리. open_risk = R2-b grow 집계
+재사용·shadow 는 _open_risk_committed_krw 추출(gate 와 공유). 기존 heat 차단 4테스트 = "축소 진입+총합
+≤예산 불변식" 계약 갱신(owner 비대칭 공격 정합 — 감사 렌즈6 = 완화 아님 판정). **검수**: safety-auditor
+**FIX-FIRST→즉시 해소**(S2: live base=사이징 예산(risk_amount_krw)→실현 risk(psr x qty) 1줄 수정 —
+notional-cap binding 포지션에서 live 만 과축소되는 shadow 파리티 위반 적발·파리티 pin 테스트 추가).
+verdict = `self-reviewed, no cross-model`(Grok = 점화 체크리스트 예약·C1b/C2 와 일괄). 잔여 귀속 =
+plan.md(S3 사다리 경계 replay probe·pyramid add=backstop 전담·ADV producer 후속). 검증: **10024
+passed/2 skipped·ruff clean**(예상 실패 2 = validate_state MANIFEST 대기·무관). **다음**: C4 3rd
+tranche(placement 2-leg→3-leg 설계) → 이후 owner manifest --generate 시 validate_state 커밋 마무리.
+─────────────────────────────────────────
 현재: **[2026-07-12 /loop #17 — 알파 C1b 구현: conviction intent 게이트 (승인 4건 순차 루프 1/4·2/4)]**
 owner /loop 지시(승인 4건 순차·바로바로). **C1b ✅구현+커밋(1f7f7a9)**: 순수 함수 demote_immediate_for_
 conviction(강등-only 기계증명: A=무변경·B/C=IMMEDIATE→QUEUE[limit=trigger_ref]·앵커무효=WATCH) →

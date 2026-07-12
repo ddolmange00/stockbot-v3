@@ -69,6 +69,7 @@ from trade.manage.news_invalidation import (
 )
 from trade.manage.position_manager import PositionManager
 from trade.manage.stop_manager import pyramid_new_stop
+from trade.risk.portfolio_allocator import allocator_cap_for_entry
 from trade.risk.portfolio_gates import (
     cumulative_drawdown_breached,
     daily_loss_breached,
@@ -666,6 +667,70 @@ class ShadowBook:
             return f"rr_too_low {rr:.2f} < {cap:.2f} (style={style or 'DAY-default'})"
         return None
 
+    def _open_risk_committed_krw(self) -> float:
+        """포트폴리오 committed 총-R (R2-b 집계 SSOT — heat gate 와 C3 allocator 미러가 공유):
+        보유 per_share_risk*qty_open + 무장 resting limit R + 사다리 미체결 leg R."""
+        open_risk = sum(
+            sp.position.per_share_risk * sp.position.qty_open
+            for sp in self.positions.values()
+        )
+        open_risk += sum(pl.per_share_risk * pl.qty for pl in self.pending_limits.values())
+        open_risk += sum(
+            leg.risk_krw(sp_plan.plan.plan_stop)
+            for sp_plan in self.plans.values()
+            for leg in sp_plan.plan.pending_legs()
+        )
+        return open_risk
+
+    def _allocator_inputs(self) -> tuple[float, float, float] | None:
+        """C3 allocator 미러 입력(read-only — 게이트와 달리 peak/anchor 무변이): (eq_now, open_risk_krw,
+        dd_pct_magnitude). equity 기반 없음(sizer-less legacy·비유한) → None = allocator inert(게이트
+        inert 규약 동형·날조 금지). dd = 게이트와 같은 MTM 규약((peak-eq_now)/peak*100·eq_now>=peak → 0).
+        peak HWM 상승 반영은 게이트(_entry_risk_gate_blocked) 소관 — 진입 평가 패스마다 게이트가 항상
+        같이 돌므로 여기선 읽기만(이중 mutation 금지)."""
+        eq_base = self._nominal_equity
+        if eq_base is None or not math.isfinite(eq_base) or eq_base <= 0:
+            return None
+        eq_now = eq_base + self._realized_net_total_krw + self._unrealized_mark_krw()
+        if not (math.isfinite(eq_now) and eq_now > 0):
+            return None
+        peak = self._peak_equity_krw
+        dd_pct = (
+            (peak - eq_now) / peak * 100.0
+            if peak is not None and math.isfinite(peak) and peak > 0 and eq_now < peak
+            else 0.0
+        )
+        return eq_now, self._open_risk_committed_krw(), dd_pct
+
+    def _allocator_capped_ladder_budget(self, symbol: str) -> float | None:
+        """C3(owner 승인 2026-07-12): 사다리 총 budget 의 allocator cap — live
+        ``_build_ladder_for_candidate`` 동형 미러(같은 어댑터·같은 6% heat SSOT·drawdown throttle).
+        None = 예산 소진(사다리 미생성). equity 기반 없음(inert) = 원 budget 그대로(구거동)."""
+        budget = self._risk_budget_krw
+        _ai = self._allocator_inputs()
+        if _ai is None:
+            return budget
+        eq_now, open_risk, dd_pct = _ai
+        cap = allocator_cap_for_entry(
+            symbol=symbol, base_risk_krw=budget, base_notional_krw=0.0,
+            equity_krw=eq_now, open_risk_krw=open_risk,
+            drawdown_pct_magnitude=dd_pct,
+            portfolio_risk_budget_pct=self._portfolio_heat_limit_pct,
+        )
+        if cap.cap_risk_krw <= 0.0:
+            log.info(
+                "shadow_c3_allocator_ladder_exhausted",
+                extra={"symbol": symbol, "reasons": list(cap.reason_codes)},
+            )
+            return None
+        if cap.cap_risk_krw < budget - 1e-9:
+            log.info(
+                "shadow_c3_allocator_ladder_cap",
+                extra={"symbol": symbol, "budget_before": budget,
+                       "budget_after": cap.cap_risk_krw, "reasons": list(cap.reason_codes)},
+            )
+        return min(budget, cap.cap_risk_krw)
+
     def _entry_risk_gate_blocked(
         self, entry_notional_krw: float, entry_risk_krw: float = 0.0
     ) -> str | None:
@@ -741,16 +806,7 @@ class ShadowBook:
         # plan pending legs 포함) — notional 대신 R(=진입가-스톱)로 집계. eq_now(=nominal+realized+미실현)
         # 를 분모로 gross 미러와 정합. entry_risk_krw>=0 이 있어야 활성(legacy caller=0=inert).
         if eq_now > 0 and math.isfinite(entry_risk_krw) and entry_risk_krw > 0:
-            open_risk = sum(
-                sp.position.per_share_risk * sp.position.qty_open
-                for sp in self.positions.values()
-            )
-            open_risk += sum(pl.per_share_risk * pl.qty for pl in self.pending_limits.values())
-            open_risk += sum(
-                leg.risk_krw(sp_plan.plan.plan_stop)
-                for sp_plan in self.plans.values()
-                for leg in sp_plan.plan.pending_legs()
-            )
+            open_risk = self._open_risk_committed_krw()
             heat_pct = (open_risk + entry_risk_krw) / eq_now * 100.0
             if portfolio_heat_breached(heat_pct, self._portfolio_heat_limit_pct):
                 return (
@@ -964,6 +1020,7 @@ class ShadowBook:
         # (order_loop: 결정가에 사이징, 체결은 deferred). MARKET 매수라 관측가↑ 체결 → Position 은 slipped fill 로
         # 재빌드(per_share_risk=fill-stop·Position 계약·order_loop _build_position_on_fill 동형).
         resolved = self._resolve_stop_qty(
+            symbol=candidate.symbol,
             decision_price=arrival, atr=atr, market_cap_krw=candidate.market_cap_krw,
             support_floor=None, fallback_stop=candidate.scenario_stop,
             risk_multiplier=risk_multiplier,  # P2: graded conviction 배수(order_loop parity)
@@ -1024,6 +1081,7 @@ class ShadowBook:
     def _resolve_stop_qty(
         self,
         *,
+        symbol: str,
         decision_price: float,
         atr: float | None,
         market_cap_krw: float | None,
@@ -1037,7 +1095,9 @@ class ShadowBook:
         실거래와 일치. ATR 부재/비유한이면 0 → size_long invalid_inputs → None(no entry·order_loop 동형).
         ``structure_stop``(S0D-D0): 전략 stop_source 레벨 — sizer 에 넘겨 구조 스톱 도출(support_floor 와
         상호배타이므로 structure 있으면 support_floor 미전달·order_loop 동형). sizer 미주입(기본):
-        scenario_stop(fallback) + nominal R 사이징(byte-identical·basis="scenario_stop"). None=진입 불가."""
+        scenario_stop(fallback) + nominal R 사이징(byte-identical·basis="scenario_stop"). None=진입 불가.
+        C3(2026-07-12): 산출 qty 에 allocator 예산 cap 적용(order_loop 동형 미러 — 같은 어댑터·같은
+        6% heat SSOT·drawdown throttle). 예산 소진 = None(무진입)."""
         if self._sizer is not None:
             atr_val = atr if (atr is not None and math.isfinite(atr)) else 0.0
             sizing = self._sizer.size_long(
@@ -1049,20 +1109,53 @@ class ShadowBook:
             )
             if not sizing.sizable:
                 return None
-            return sizing.stop_loss, sizing.qty, sizing.stop_basis
-        # legacy(sizer 미주입): scenario_stop + nominal R 사이징.
-        stop = fallback_stop
-        if (
-            stop is None
-            or not math.isfinite(decision_price)
-            or not math.isfinite(stop)
-            or not (decision_price > stop > 0.0)
-        ):
-            return None
-        qty = self._size(decision_price - stop, risk_multiplier=risk_multiplier)
-        if qty < 1:
-            return None
-        return stop, qty, "scenario_stop"
+            stop, qty, basis = sizing.stop_loss, sizing.qty, sizing.stop_basis
+        else:
+            # legacy(sizer 미주입): scenario_stop + nominal R 사이징.
+            stop = fallback_stop
+            if (
+                stop is None
+                or not math.isfinite(decision_price)
+                or not math.isfinite(stop)
+                or not (decision_price > stop > 0.0)
+            ):
+                return None
+            qty = self._size(decision_price - stop, risk_multiplier=risk_multiplier)
+            if qty < 1:
+                return None
+            basis = "scenario_stop"
+        # C3(owner 승인 2026-07-12): allocator 배분층 미러 — order_loop 단일 진입과 같은 어댑터/수식.
+        # equity 기반 없음(_allocator_inputs None) = inert(게이트 inert 동형·구 caller byte-identical).
+        _ai = self._allocator_inputs()
+        if _ai is not None:
+            eq_now, open_risk, dd_pct = _ai
+            base_risk = (decision_price - stop) * qty
+            if math.isfinite(base_risk) and base_risk > 0:
+                cap = allocator_cap_for_entry(
+                    symbol=symbol,
+                    base_risk_krw=base_risk,
+                    base_notional_krw=decision_price * qty,
+                    equity_krw=eq_now,
+                    open_risk_krw=open_risk,
+                    drawdown_pct_magnitude=dd_pct,
+                    portfolio_risk_budget_pct=self._portfolio_heat_limit_pct,
+                )
+                if cap.cap_risk_krw < base_risk - 1e-9:
+                    new_qty = math.floor(qty * (cap.cap_risk_krw / base_risk))
+                    # margin-of-safety(경계·order_loop 동형): floor 가 cap(=남은 예산)과 정확히
+                    # 일치하면 heat 게이트(>= breach)가 축소 진입을 차단 → 1주 더 줄여 strictly-below.
+                    _psr = decision_price - stop
+                    if new_qty >= 1 and _psr > 0 and _psr * new_qty >= cap.cap_risk_krw - 1e-9:
+                        new_qty -= 1
+                    log.info(
+                        "shadow_c3_allocator_cap",
+                        extra={"symbol": symbol, "qty_before": qty, "qty_after": new_qty,
+                               "reasons": list(cap.reason_codes)},
+                    )
+                    if new_qty < 1:
+                        return None  # 예산 소진 = 무진입(live allocator_budget_exhausted 동형)
+                    qty = new_qty
+        return stop, qty, basis
 
     def _spread_bps(self, snapshot: PriceSnapshot | None) -> float | None:
         """라이브 bid/ask → 스프레드(bps). 양측·비교차(ask>=bid)·양의 mid 일 때만(signals_assembler 동형). 없으면 None."""
@@ -1133,6 +1226,7 @@ class ShadowBook:
         # stop/qty 산출(2.6-④): sizer 주입 시 ATR stop(support_floor lowering), 미주입이면 scenario_stop. decision
         # =anchor(order_loop: 정렬 LIMIT 기준 사이징). anchor<=stop 또는 sizer no_entry 면 None → 무장 거부.
         resolved = self._resolve_stop_qty(
+            symbol=candidate.symbol,
             decision_price=anchor, atr=atr, market_cap_krw=candidate.market_cap_krw,
             support_floor=support_floor, fallback_stop=candidate.scenario_stop,
             risk_multiplier=risk_multiplier,  # P2: ARM 시점 등급 배수(체결 시 그대로 사용)
@@ -1340,10 +1434,14 @@ class ShadowBook:
         # S0D 동적 배치: anchor = zone_hi(눌림 사다리 leg1 앵커). placement None(env off·구조 부족·
         # degenerate) 이면 build_ladder_plan 이 고정 zone_hi/zone_lo 좌표로 자동 폴백(구거동).
         placement = self._dynamic_placement(kl, anchor=float(zone_hi), atr=atr)
+        # C3: allocator 예산 cap(미러) — 소진이면 사다리 미생성(호출부 기존 False 폴백).
+        _ladder_budget = self._allocator_capped_ladder_budget(sym)
+        if _ladder_budget is None:
+            return False
         tranche = build_ladder_plan(
             plan_id=plan_id, symbol=sym, zone_hi=zone_hi, zone_lo=zone_lo, daily_atr=atr,
             structure_buffer_atr=self._ladder_params.structure_buffer_atr,
-            total_risk_budget_krw=self._risk_budget_krw, account_equity=equity,
+            total_risk_budget_krw=_ladder_budget, account_equity=equity,
             created_at_utc=now.isoformat(), weights=self._ladder_params.weights,
             max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
             placement=placement,
@@ -1422,11 +1520,15 @@ class ShadowBook:
         # S0D 동적 배치: anchor = breakout_trigger(리테스트 사다리 leg1 앵커). placement None(env off·구조
         # 부족·degenerate) 이면 build_retest_ladder_plan 이 고정 trigger/zone_hi 좌표로 자동 폴백(구거동).
         placement = self._dynamic_placement(kl, anchor=float(breakout_trigger), atr=atr)
+        # C3: allocator 예산 cap(미러) — 소진이면 사다리 미생성(호출부 기존 False 폴백).
+        _ladder_budget = self._allocator_capped_ladder_budget(sym)
+        if _ladder_budget is None:
+            return False
         tranche = build_retest_ladder_plan(
             plan_id=plan_id, symbol=sym, breakout_trigger=breakout_trigger,
             support_zone_hi=zone_hi, support_zone_lo=zone_lo, daily_atr=atr,
             structure_buffer_atr=self._ladder_params.structure_buffer_atr,
-            total_risk_budget_krw=self._risk_budget_krw, account_equity=equity,
+            total_risk_budget_krw=_ladder_budget, account_equity=equity,
             created_at_utc=now.isoformat(), weights=self._ladder_params.weights,
             max_position_pct=(self._sizer.params.max_position_pct if self._sizer is not None else 20.0),
             placement=placement,

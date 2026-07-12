@@ -172,6 +172,41 @@ def allocate_portfolio(
     return AllocationPlan(caps=tuple(caps), total_budget_risk_krw=budget_r, throttle_mult=throttle)
 
 
+def allocator_cap_for_entry(
+    *,
+    symbol: str,
+    base_risk_krw: float,
+    base_notional_krw: float,
+    equity_krw: float,
+    open_risk_krw: float,
+    drawdown_pct_magnitude: float,
+    portfolio_risk_budget_pct: float,
+) -> AllocationCap:
+    """C3 배선 어댑터(owner 승인 2026-07-12·AB-0008): 진입 1건의 allocator cap — live/shadow 공용 단일 소스.
+
+    ``allocate_portfolio`` (배분 수식 SSOT)를 단일 후보로 소비한다 — 순차 소비(호출부의 후보 순회 +
+    R2-b 동일-틱 open_risk grow)가 ranked-priority 예산 소진과 등가이므로 배치 2-pass 사이징 없이
+    같은 수식을 재사용한다. ``drawdown_pct_magnitude`` = **양수 % magnitude**(live order_loop
+    ``cumulative_drawdown_pct``·shadow ``(peak-eq_now)/peak*100`` 규약) — allocate_portfolio 의
+    SIGNED 음수 fraction 으로 여기서 변환한다(부호/단위 footgun 의 단일 차단 지점: +12.0% → -0.12).
+    ``portfolio_risk_budget_pct`` = RiskEngine ``portfolio_heat_limit_pct`` 재사용(6% 이중 소스 금지 —
+    Allocator=배분[resize]·RiskEngine heat=차단[hard backstop] 층 분리, flow/07 경계).
+    ``liquidity_stats`` 는 v1 미적용 — CandidateItem 에 정직한 평균-ADV 소스 부재(당일 capture_volume
+    proxy 는 평균 아님·날조 금지). N일 평균 turnover producer 후속 트랙에서 활성화.
+    """
+    if not (_finite(drawdown_pct_magnitude) and drawdown_pct_magnitude > 0.0):
+        drawdown_pct_magnitude = 0.0  # at/above peak·비유한 = throttle 1.0(normal) — 기존 gate 규약 동형
+    plan = allocate_portfolio(
+        equity_krw=equity_krw,
+        open_risk_krw=open_risk_krw,
+        candidate_risks=[(symbol, base_risk_krw, base_notional_krw)],
+        signed_drawdown_frac=-drawdown_pct_magnitude / 100.0,
+        portfolio_risk_budget_pct=portfolio_risk_budget_pct,
+        shadow_only=False,  # 실적용 cap(라벨) — shadow 런타임도 같은 cap 을 실집행(파리티)
+    )
+    return plan.caps[0]
+
+
 # ── liquidity cap (research §3-6 — ADV 참여율·sqrt-law impact, allocator notional cap의 한 축) ──────
 
 

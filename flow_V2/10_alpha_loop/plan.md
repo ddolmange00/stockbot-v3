@@ -17,7 +17,7 @@
 | B3 | **CLOSE_BET 종가배팅** | 측정분 ✅(2026-07-12): SCREENER_CLOSE_BET_WHIPLASH cohort(4조건·honest-skip·turnover 50억 prior·matrix seed IMMEDIATE·RECLAIM) + velocity `<= now` 상한 이월수정. 세션 모델(15:20-15:30 동시호가) 실재 확인 — **집행 배선·overnight 수익 분해 = 평일 probe 후속** | 잔여 게이트 = 평일 probe | ✅측정 ◻집행 |
 | C1 | **entry_strategy→집행 차별화** | C1a ✅(2026-07-12): 시나리오-우선 트리거(라벨+좌표=집행 SSOT·정합 게이트[라벨≡playbook 아키타입]·RETEST=pullback 정정·파리티 byte-보존). 검수 = safety-auditor MERGE-OK + **Grok 교차 실소환**(MAJOR-1 정합 게이트로 근본수정·반증 3건 실패=건전). C1b **✅구현 2026-07-12**(owner 승인 대안: C등급 사이징 0.5x 유지+IMMEDIATE만 금지 — 강등-only 순수 함수·order/observe 단일 소스·intent_demoted_by provenance·safety-audit MERGE-OK S0/S1 0·replay 표본 n≈5 불가 → 분기표 41건+통합 probe 대체[design_C1.md §C1b 정직 기록]·분포/net-R = forward shadow). 잔여 = C1c(RETEST 2-phase)·3축 상류 통일 | design_C1.md | ✅a ✅b ◻c |
 | C2 | chandelier live 파리티 | ✅(2026-07-12): EntryDecision carrier 2필드 + decide/사다리 leg1 스탬프(shadow와 동일 소스·finite>0 가드) + position_store 영속(safety-audit **FIX-FIRST** 적발 — 미영속이면 재시작 시 파리티 침묵 소실 → 즉시 수정+roundtrip 테스트). raise-only 구조 증명(max+raise_only). 잔여: crash-window(OpenBuyIntent 미탑재 = 안전 방향 폴백)·risk_cut_done 미영속(pre-existing 형제) → 하단 등재 | safety-auditor(Grok = 점화 직전 예약 의견) | ✅ |
-| C3 | Allocator(AB-0008) 배선 | allocate_portfolio 순수함수 실재·호출 0 — 현 라이브 = heat cap 6%만 | **✅owner 승인 2026-07-12** → §7-8⑤ 오프라인 검증(shadow replay) 선행 후 배선 | ◻ 승인(구현대기) |
+| C3 | Allocator(AB-0008) 배선 | **✅구현 2026-07-12**: allocator_cap_for_entry 어댑터(부호 변환 -pct/100·수식 SSOT=allocate_portfolio) → live 단일진입(size_long 직후 qty 축소·경계 1주 margin)+사다리 budget cap + shadow 동형 미러(_open_risk_committed_krw 추출 공유·read-only inputs). budget=heat 6% 단일 소스·Allocator=배분(resize)·heat=차단 backstop 층 분리. 기존 heat 차단 4테스트 = "축소 진입+총합≤예산 불변식"으로 계약 갱신(owner 비대칭 공격 정합·감사 렌즈6 = 완화 아님 판정). 검수 = safety-auditor **FIX-FIRST→해소**(S2: live base=예산→실현 risk 1줄 수정+파리티 pin — notional-cap binding 시 live 과축소 파리티 위반 적발). ADV liquidity = v1 미적용(정직 소스 부재 — N일 평균 turnover producer 후속) | ✅owner 2026-07-12 | ✅ |
 | C4 | 3rd tranche 배선 | substrate 지원·실배선 2-leg | **✅owner 사다리 정책 확인 2026-07-12**(3차 leg 배선 승인) → 오프라인 검증 후 배선 | ◻ 승인(구현대기) |
 | — | backlog 재동기화 | AB-0009 = 구현 완료 실측(stale) 반영 | — | ✅ 〃 |
 
@@ -51,6 +51,22 @@ size-3에서 67% — shadow forward로 튜닝, 아래 표 B2와 병행). velocit
   게이트 경로 재사용이라 diff 한정 자체 스택 충분. 점화 체크리스트에서 C2 와 함께 일괄 교차).
 - C1b 분포·강등 빈도·net-R = forward shadow 측정(평일 재가동 후 intent 분포 diff —
   EntryEvalRow.intent_demoted_by 로 C1b 강등만 분리 계수). prior 조정(§G)은 그 후.
+
+## 잔여 위험 귀속 (C3 추가 — safety-audit 2026-07-12)
+- **S3(low/uncertain) 사다리 budget 경계**: 사다리 cap 은 1주 margin 미적용(build_tranche_plan per-leg
+  floor 슬랙 의존) — 예산이 leg risk 합과 정확히 나누어떨어지는 degenerate 경계에서 armed leg 가 heat
+  backstop(>=)에 걸릴 가능성. 닫힘 = **라이브 점화 전 사다리 leg1 arm→heat 경로 replay probe 1건**(점화
+  체크리스트 등재).
+- **pyramid add 미배선(설계 인정)**: add 경로는 allocator 미적용·heat backstop 전담(예산 초과 add 는
+  게이트가 hard-block — 감사 렌즈3 확인). 닫힘 = add 경로 allocator 확장 여부는 forward 관측 후 판정.
+- **ADV liquidity cap v1 미적용**: CandidateItem 에 평균 거래대금 소스 부재(당일 proxy = 부정직).
+  닫힘 = N일 평균 turnover producer 신설 후 liquidity_stats 활성화(후속 슬라이스 — B2 probe 와 병행 후보).
+- **latent(§3-J)**: ①liquidity v2 활성화 시 base 단위 혼재 재발 주의(S2 fix 로 원천 제거됨 — 파리티 pin
+  테스트가 회귀 차단) ②capped_by="allocator_budget" 가 max_position 라벨 덮어씀(로깅 전용·cohort 측정
+  시 분리 필요).
+- **C3 Grok 교차 = 점화 직전 예약**(C1b·C2 와 일괄 — order-path 사이징 변경이므로 점화 체크리스트에서
+  cross-model 필수).
+- C3 throttle·resize 의 실효(축소 빈도·net-R 영향) = forward shadow 측정(평일 재가동 후).
 
 ## 잔여 위험 귀속 (B1 추가)
 - trendline weight 1.5·touch_tol 0.25×ATR·penetration 0.1 = prior — shadow forward 보정(평일).
