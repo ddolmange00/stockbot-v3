@@ -26,6 +26,7 @@ from trade.execute.paper_broker import (
     Side,
 )
 from trade.manage.models import PositionState
+from trade.manage.stop_manager import trail_stop
 from trade.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from trade.shared.contracts.entry_decision_schema import SCHEMA_VERSION, EntryAction, EntryDecision
 from trade.shared.contracts.feed_models import PriceSnapshot
@@ -220,3 +221,42 @@ class TestPositionFactoryRejects:
         # qty=0 violates Position(qty_initial>=1); the guard must surface it, not crash (R-1)
         res = build_position(_fill(qty=0), _decision())
         assert not res.ok and res.reject == PositionBuildReject.CONSTRUCTION_ERROR
+
+
+# --------------------------------------------------------------------------- #
+# position factory: M-2/T-2 stamp propagation (alpha C2 · shadow-live parity)
+# --------------------------------------------------------------------------- #
+
+class TestPositionFactoryStamps:
+    def test_atr_target_propagate_to_position(self):
+        # live decision now stamps atr_at_entry/target_at_entry; the factory must hand them to the
+        # Position (so the shared manage layer evaluates chandelier trail + target-anchor TP1 on live).
+        decision = _decision(atr_at_entry=1_000.0, target_at_entry=80_000.0)
+        res = build_position(_fill(), decision)
+        assert res.ok
+        assert res.position.atr_at_entry == 1_000.0
+        assert res.position.target_at_entry == 80_000.0
+
+    def test_absent_stamps_yield_none_positions_byte_parity(self):
+        # decision without the stamps (default None) -> Position carries None -> fixed-R / r_multiple
+        # fallback, byte-identical to the pre-parity behavior (no fabricated anchor).
+        res = build_position(_fill(), _decision())
+        assert res.ok
+        assert res.position.atr_at_entry is None
+        assert res.position.target_at_entry is None
+
+    def test_stamped_atr_trail_never_below_fixed_r(self):
+        # Safety property of the parity wiring: the atr_at_entry carried onto the Position, fed into the
+        # runner trail with a chandelier mult, can only move the stop the SAME or TIGHTER than the pure
+        # fixed-R trail — never looser (max-combine + raise_only). Confirms the live wiring cannot lower
+        # a stop (raise-only invariant), the red line for this change.
+        res = build_position(_fill(), _decision(atr_at_entry=1_000.0))
+        pos = res.position
+        high_water = pos.entry_price + 5_000.0  # ran up 5k above entry
+        fixed = trail_stop(pos.current_stop, high_water, pos.per_share_risk, 1.0)
+        combined = trail_stop(
+            pos.current_stop, high_water, pos.per_share_risk, 1.0,
+            atr_entry=pos.atr_at_entry, chandelier_mult=3.0,
+        )
+        assert combined >= fixed  # chandelier only tightens (raises) or matches — never looser
+        assert combined >= pos.current_stop  # raise-only: never below the current stop

@@ -16,7 +16,7 @@
 | B2 | LIMIT_UP_IMMINENT·DAY_SCALP intraday 완성 | KIS 체결강도(raw)·OBI·분봉 rvol·전일고 돌파 — Grok 실무컷(체결강도≥150 3분·거래대금 50~100억) prior | **평일 probe** | ◻ |
 | B3 | **CLOSE_BET 종가배팅** | 측정분 ✅(2026-07-12): SCREENER_CLOSE_BET_WHIPLASH cohort(4조건·honest-skip·turnover 50억 prior·matrix seed IMMEDIATE·RECLAIM) + velocity `<= now` 상한 이월수정. 세션 모델(15:20-15:30 동시호가) 실재 확인 — **집행 배선·overnight 수익 분해 = 평일 probe 후속** | 잔여 게이트 = 평일 probe | ✅측정 ◻집행 |
 | C1 | **entry_strategy→집행 차별화** | C1a ✅(2026-07-12): 시나리오-우선 트리거(라벨+좌표=집행 SSOT·정합 게이트[라벨≡playbook 아키타입]·RETEST=pullback 정정·파리티 byte-보존). 검수 = safety-auditor MERGE-OK + **Grok 교차 실소환**(MAJOR-1 정합 게이트로 근본수정·반증 3건 실패=건전). 잔여 = C1b(grade×과열 게이트·정책급)·C1c(RETEST 2-phase)·3축 상류 통일 | design_C1.md | ✅a ◻b,c |
-| C2 | chandelier live atr_at_entry 스탬프 | shadow 배선·live 스탬프만 공백(models.py:264) | order-path 소검수 | ◻ |
+| C2 | chandelier live 파리티 | ✅(2026-07-12): EntryDecision carrier 2필드 + decide/사다리 leg1 스탬프(shadow와 동일 소스·finite>0 가드) + position_store 영속(safety-audit **FIX-FIRST** 적발 — 미영속이면 재시작 시 파리티 침묵 소실 → 즉시 수정+roundtrip 테스트). raise-only 구조 증명(max+raise_only). 잔여: crash-window(OpenBuyIntent 미탑재 = 안전 방향 폴백)·risk_cut_done 미영속(pre-existing 형제) → 하단 등재 | safety-auditor(Grok = 점화 직전 예약 의견) | ✅ |
 | C3 | Allocator(AB-0008) 배선 | allocate_portfolio 순수함수 실재·호출 0 — 현 라이브 = heat cap 6%만 | 사이징 정책 = 오프라인 검증 슬라이스 + owner | ◻ |
 | C4 | 3rd tranche 배선 | substrate 지원·실배선 2-leg | owner 사다리 정책 확인 | ◻ |
 | — | backlog 재동기화 | AB-0009 = 구현 완료 실측(stale) 반영 | — | ✅ 〃 |
@@ -40,6 +40,13 @@ honest-skip 가드·docstring parity 오기), 2건 귀속: ①theme CMH 한계(w
 제거 불가 — 승격 probation 게이트가 흡수·tag_edge_report 자체 caveat 정직) ②리더 선택성(rank≤2 =
 size-3에서 67% — shadow forward로 튜닝, 아래 표 B2와 병행). velocity 상한 미정렬(pre-existing)은
 별도: compute_news_velocity에 `<= now` 상한 추가 검토(replay 미래표제 계상 잠재) → 다음 슬라이스.
+
+## 잔여 위험 귀속 (C2 추가)
+- crash-window 앵커 유실(OpenBuyIntent 미탑재): submit~fill 사이 크래시 재구성만 해당·fixed-R 폴백 =
+  안전 방향(스톱 하락 없음). 닫힘 = OpenBuyIntent threading 후속 판정(점화 게이트 전 재검).
+- risk_cut_done 미영속(pre-existing·이 diff 무관): 재시작 시 risk-cut 재적격화. 기본 OFF·1회 한정.
+  닫힘 = position_store 형제 필드 추가 후속(C2와 동일 패턴 1줄).
+- C2 Grok 교차 = 점화 직전 예약(safety-auditor 의견 채택 — raise-only가 구조 자명·비용 규율).
 
 ## 잔여 위험 귀속 (B1 추가)
 - trendline weight 1.5·touch_tol 0.25×ATR·penetration 0.1 = prior — shadow forward 보정(평일).

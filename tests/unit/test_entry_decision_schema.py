@@ -141,3 +141,28 @@ def test_to_dict_roundtrips_all_fields():
     assert out["activation_state"] == "ACTIVATED"
     assert out["rvol_band"] == "rvol_confirmed"
     assert out["schema_version"] == SCHEMA_VERSION
+
+
+# --------------------------------------------------------------------------- #
+# M-2/T-2 (alpha C2): atr_at_entry / target_at_entry Position-carrier fields
+# --------------------------------------------------------------------------- #
+
+def test_atr_target_default_none():
+    d = _decision()
+    assert d.atr_at_entry is None
+    assert d.target_at_entry is None
+
+
+def test_atr_target_stamped_values_carried():
+    d = _decision(atr_at_entry=1_000.0, target_at_entry=80_000.0)
+    assert d.atr_at_entry == 1_000.0
+    assert d.target_at_entry == 80_000.0
+
+
+def test_atr_target_are_position_carriers_not_journaled():
+    # structure_lo 동형: to_dict 는 저널 필드만(측정은 Position/ENTRY_SNAPSHOT 경유). 스탬프 필드는
+    # to_dict 에 새지 않는다(carrier-only) — 이 계약이 깨지면 저널 스키마가 조용히 확장된다.
+    out = _decision(atr_at_entry=1_000.0, target_at_entry=80_000.0, structure_lo=69_000.0).to_dict()
+    assert "atr_at_entry" not in out
+    assert "target_at_entry" not in out
+    assert "structure_lo" not in out

@@ -149,6 +149,31 @@ def test_conviction_stamped_on_enter_decision():
     assert d.reason == "graded_size:A"
 
 
+def test_atr_target_stamped_on_enter_decision():
+    # alpha C2 (shadow-live 파리티): 진입 결정에 atr_at_entry/target_at_entry 스탬프.
+    d = _decide(EntryDecider(), atr_at_entry=1_000.0, target_at_entry=80_000.0)
+    assert d.action == EntryAction.ENTER_NOW
+    assert d.atr_at_entry == 1_000.0
+    assert d.target_at_entry == 80_000.0
+
+
+def test_atr_target_stamped_on_limit_pullback_decision():
+    d = _decide(EntryDecider(), trigger=TriggerIntent.PULLBACK_LIMIT, limit_price=69_500.0,
+                atr_at_entry=1_200.0, target_at_entry=90_000.0)
+    assert d.action == EntryAction.ENTER_LIMIT_PULLBACK
+    assert d.atr_at_entry == 1_200.0
+    assert d.target_at_entry == 90_000.0
+
+
+def test_atr_target_not_stamped_on_non_entering_decision():
+    # 비진입(WATCH)은 atr/target 을 스레딩하지 않는다(None) — 관리 앵커는 진입한 포지션에만 의미가 있다.
+    d = _decide(EntryDecider(), trigger=TriggerIntent.WATCH,
+                atr_at_entry=1_000.0, target_at_entry=80_000.0)
+    assert d.action == EntryAction.WATCH_TRIGGER
+    assert d.atr_at_entry is None
+    assert d.target_at_entry is None
+
+
 def test_pullback_limit_enters_limit_pullback():
     d = _decide(EntryDecider(), trigger=TriggerIntent.PULLBACK_LIMIT, limit_price=69_500.0)
     assert d.action == EntryAction.ENTER_LIMIT_PULLBACK

@@ -4,6 +4,20 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-12 /loop #16 — 알파 C2: chandelier·target-TP1 live 파리티 (FIX-FIRST 즉시 수정 포함)]**
+/loop 자율 계속. **산출**: live 진입 시 Position에 atr_at_entry(chandelier 앵커)·target_at_entry(target-
+TP1)를 스탬프 — shadow가 실평가하는 트레일을 live가 안 하던 충실도 위반(net-R 예측 계통 이탈) 해소.
+경로 = EntryDecision carrier 2필드(비직렬화) → decide/사다리 leg1 스탬프(shadow와 동일 소스: indicators.
+get_atr + scenario_target·finite>0 이중가드) → factory 통과. **검수**: safety-auditor FIX-FIRST —
+불변식은 S0/S1 0(raise-only = max+raise_only 구조 증명·발주게이트/kill/risk 무접촉·경로 정합)이나
+**position_store 미영속 적발**(재시작 시 파리티 침묵 소실+docstring overclaim) → lead 즉시 수정(2필드
+영속+구파일 None 하위호환+roundtrip 테스트+정직 docstring). Grok = "이 diff 한정 불필요·점화 직전 예약"
+의견 채택. verdict = `self-reviewed, no cross-model`(+점화 게이트에 Grok 예약 등재).
+검증: **9976 passed/2 skipped/0 failed·ruff clean**. 잔여 = crash-window 앵커(안전 방향 폴백)·
+risk_cut_done 미영속(pre-existing) → plan.md 귀속.
+**주말 가용 백로그 소진** — 이후 루프는 평일 게이트 대기 모드(봇 재가동·장중 실관측·B2/B3 집행 probe·
+intent 분포 diff·prior shadow 보정) + C1b 설계 준비.
+─────────────────────────────────────────
 현재: **[2026-07-12 /loop #15 — 알파 B3(측정분): 종가배팅 Whiplash cohort + velocity 상한 정렬]**
 /loop 자율 계속. **산출**: ①SCREENER_CLOSE_BET_WHIPLASH(10번째 cohort — 시가<전일저 ∧ 종가>중심선 ∧ 양봉
 ∧ turnover≥50억[env prior]·OHLC/전일저 결측=honest-skip·systrader79 단일출처 정직 표기·JFE overnight

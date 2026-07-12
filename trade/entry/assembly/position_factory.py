@@ -106,6 +106,8 @@ def build_position(fill: PaperFill, decision: EntryDecision) -> PositionBuildRes
             state=PositionState.INITIAL_RISK,
             strategy_id=decision.strategy_id,  # P1/P2(flow/13 S00): 전략별 관리 조인 키
             structure_lo=decision.structure_lo,  # S0D-D1: 선제 손절 기준 레벨(진입 동결)
+            atr_at_entry=decision.atr_at_entry,  # M-2(alpha C2): Chandelier 트레일 앵커(shadow-live 파리티·finite>0/None)
+            target_at_entry=decision.target_at_entry,  # T-2(alpha C2): target-앵커 TP1 구조 목표가(파리티)
         )
     except PositionError as exc:  # R-1: never let the construction guard crash the loop
         return _reject(PositionBuildReject.CONSTRUCTION_ERROR, str(exc))

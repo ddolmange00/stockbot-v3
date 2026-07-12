@@ -1847,6 +1847,17 @@ def _finite_or_zero(value: float | None) -> float:
     return fv if math.isfinite(fv) else 0.0
 
 
+def _finite_pos_or_none(value: float | None) -> float | None:
+    """M-2/T-2 스탬프 가드(alpha C2 · shadow ``_open`` 과 byte-동형): finite > 0 만 통과·그 외
+    (None/NaN/inf/<=0) = None. 진입 동결 값(atr_at_entry/target_at_entry)을 EntryDecision→Position 으로
+    스탬프하기 前에 정규화 → Position.__post_init__(finite>0/None) 을 위반하지 않는다. None 이면 chandelier/
+    target-TP1 미평가 = fixed-R/r_multiple 폴백(byte-불변)."""
+    if value is None:
+        return None
+    fv = float(value)
+    return fv if (math.isfinite(fv) and fv > 0) else None
+
+
 def _spread_pct(snapshot: PriceSnapshot) -> float:
     """(ask - bid) / mid * 100. An absent / crossed / non-positive book returns the
     conservative wide ``_MISSING_SPREAD_PCT`` so RiskEngine blocks rather than guesses
@@ -2558,14 +2569,17 @@ class LadderBuild:
     (호출부가 RiskEngine 게이트 + decider 로 EntryDecision 조립 = 단일 진입과 동일 게이트 공유·shadow
     ``_finalize_ladder_plan`` 의 stop_width/min_rr/entry_risk 게이트 동형). ``leg1_sizing`` = leg1 계획
     qty/plan_stop 을 담은 SizingResult(사이저 대체 — 사다리 qty 는 build_tranche_plan 분할). ``entry_price``
-    = leg1 계획가(정렬됨). ``strategy_id``·``structure_lo`` = leg1 EntryDecision 스탬프. ``trigger`` =
-    durable leg2 arm(leg1 체결 후 관측가 터치 시 제출)."""
+    = leg1 계획가(정렬됨). ``strategy_id``·``structure_lo``·``daily_atr`` = leg1 EntryDecision 스탬프.
+    ``daily_atr`` (alpha C2 · shadow-live 파리티) = 진입 시점 일봉 ATR = leg1 Position 의 M-2 Chandelier 트레일
+    앵커(shadow leg1 ``_open`` 이 prov["daily_atr"] 로 스탬프하던 값). ``trigger`` = durable leg2 arm(leg1
+    체결 후 관측가 터치 시 제출)."""
 
     leg1_sizing: SizingResult
     entry_price: float
     strategy_id: str
     structure_lo: float | None
     trigger: LadderTrigger
+    daily_atr: float | None = None
 
 
 def _build_ladder_for_candidate(
@@ -2649,6 +2663,7 @@ def _build_ladder_for_candidate(
             candidate, tranche, spec.strategy_id, structure_lo=structure_lo,
             zone_hi=track_hi, zone_lo=track_lo, placement=placement,
             trading_date=trading_date, run_id=run_id, created_at=created_at,
+            daily_atr=atr,  # M-2(alpha C2): leg1 Position Chandelier 앵커
         )
 
     # ② breakout chase-강등 리테스트 사다리. anchor = breakout_trigger(leg1 앵커).
@@ -2688,6 +2703,7 @@ def _build_ladder_for_candidate(
             candidate, tranche, spec.strategy_id, structure_lo=structure_lo,
             zone_hi=track_hi, zone_lo=track_lo, placement=placement,
             trading_date=trading_date, run_id=run_id, created_at=created_at,
+            daily_atr=atr,  # M-2(alpha C2): leg1 Position Chandelier 앵커
         )
 
     return None
@@ -2705,6 +2721,7 @@ def _assemble_ladder_build(
     trading_date: str,
     run_id: str,
     created_at: str,
+    daily_atr: float | None,
 ) -> LadderBuild | None:
     """조립된 TranchePlan 을 leg1 SizingResult + leg2 LadderTrigger 로 변환. 2-leg 아니면(단일 leg 성립)
     None — 사다리는 정의상 2-leg(shadow build_ladder_plan 이 <1주 tail 을 drop 하면 단일 leg 만 남을 수
@@ -2753,6 +2770,7 @@ def _assemble_ladder_build(
     return LadderBuild(
         leg1_sizing=leg1_sizing, entry_price=leg1.trigger_price,
         strategy_id=strategy_id, structure_lo=_struct_lo, trigger=trigger,
+        daily_atr=daily_atr,  # M-2(alpha C2): leg1 Position Chandelier 앵커(shadow leg1 _open 동형)
     )
 
 
@@ -2849,6 +2867,10 @@ def _submit_ladder_leg1(
         hard_block=None,
         strategy_id=build.strategy_id,
         structure_lo=build.structure_lo,
+        # M-2/T-2 (alpha C2 · shadow-live 파리티): leg1 Position 의 Chandelier 앵커 + target-앵커 TP1 목표가.
+        # shadow leg1 ``_open`` 이 prov["daily_atr"]/scenario_target 로 스탬프하던 값과 동형 소스·가드(finite>0/None).
+        atr_at_entry=_finite_pos_or_none(build.daily_atr),
+        target_at_entry=_finite_pos_or_none(candidate.scenario_target),
     )
     sub = _submit_entry_buy(runtime, rt, leg1_decision, ledger, alert=alert)
     # open_buys·ladder_triggers 는 (symbol, strategy_id) 복합키. leg1 intent 는 leg1_decision.strategy_id
@@ -3209,9 +3231,12 @@ def _evaluate_and_submit_entry(
     _structure_stop = resolve_stop_source_level(
         resolve_strategy(_primary_pb) if _primary_pb else None, candidate.key_levels
     )
+    # M-2/T-2 (alpha C2 · shadow-live 파리티): 진입 시점 일봉 ATR — 사이저 stop 도출과 EntryDecision 스탬프의
+    # 단일 소스(shadow ev.atr = obs.indicators.get_atr 와 SAME producer). 한 번 조회해 둘 다에 재사용(발산 0).
+    _daily_atr = rt.indicators.get_atr(symbol)
     sizing = rt.sizer.size_long(
         entry_price=entry_px,
-        atr=_finite_or_zero(rt.indicators.get_atr(symbol)),
+        atr=_finite_or_zero(_daily_atr),
         account_equity=account_equity,
         tier=tier,
         risk_multiplier=ctx_mults.final_multiplier,
@@ -3284,6 +3309,11 @@ def _evaluate_and_submit_entry(
         # stale 동결 레벨(예: 스캔시점 vwap > 진입가)이 anticipatory 3폴 즉발 오청산을 만든다.
         structure_lo=(_structure_stop if _structure_stop is not None
                       and _structure_stop < entry_px else None),
+        # M-2/T-2 (alpha C2 · shadow-live 파리티): 진입 시점 daily ATR + candidate scenario_target 을 스탬프
+        # → build_position 이 Position 으로 운반 → chandelier 트레일·target-앵커 TP1 이 live 도 실평가(shadow
+        # ``_open`` 동형 소스·가드: atr = 사이저와 SAME _daily_atr·target = candidate persisted·finite>0 만).
+        atr_at_entry=_finite_pos_or_none(_daily_atr),
+        target_at_entry=_finite_pos_or_none(candidate.scenario_target),
     )
     if risk.allowed:
         rt.risk_tracker.record(symbol, risk.risk_score, trading_date)
@@ -6295,7 +6325,10 @@ def main(argv: list[str] | None = None) -> None:
         tp2_fraction=settings.get_float("TP2_FRACTION", _mp_def.tp2_fraction),
         trail_r=settings.get_float("TRAIL_R", _mp_def.trail_r),
         # M-2 트레일 Chandelier 배수(observe/shadow 와 SAME env·단일소스·prior 3.0 = StockCharts 22/3).
-        # atr_at_entry 미스탬프(live)면 chandelier 미평가 → live 거동 byte-불변(shadow 만 실평가).
+        # alpha C2(shadow-live 파리티): live 도 진입 시점 atr_at_entry 를 스탬프(decide/leg1 조립) → RUNNER 트레일이
+        # live 에서도 max(fixed-R, high_water - mult x atr) 로 실평가된다. max-결합 + raise_only 클램프라 chandelier
+        # 항은 스톱을 SAME 또는 TIGHTER 로만 옮긴다(fixed-R 보다 loose 불가) → "SL 올리기만" 불변식 정합. atr
+        # 미스탬프(finite<=0/None feed)면 여전히 순수 fixed-R(byte-불변).
         chandelier_mult=settings.get_float("TRAIL_CHANDELIER_MULT", _mp_def.chandelier_mult or 3.0),
         # R2-c pre-TP1 giveback arm(observe/shadow 와 SAME env·단일소스). arm_r<tp1_r 은 __post_init__ 검증.
         # M-1: arm_r=0.75 는 pre-TP1 giveback arm(=INITIAL_RISK 스톱을 entry+lock_r*R 로 상향하는 임계),
@@ -6316,9 +6349,10 @@ def main(argv: list[str] | None = None) -> None:
         pyramid_max_adds=settings.get_int("PYRAMID_MAX_ADDS", _mp_def.pyramid_max_adds),
         pyramid_size_ratio=settings.get_float("PYRAMID_SIZE_RATIO", _mp_def.pyramid_size_ratio),
         pyramid_arm_r=settings.get_float("PYRAMID_ARM_R", _mp_def.pyramid_arm_r),
-        # T-2 target-앵커 TP1(observe/shadow 와 SAME env·단일소스). 기본 "r_multiple" = TP1 발동가 entry+tp1_r*R
-        # (byte-불변). live 는 target_at_entry 미스탬프(None)라 "structure_target" 여도 자동 r_multiple 폴백 =
-        # live 거동 byte-불변(M-2 atr_at_entry 동형). 허용값 fail-loud 는 ManageParams.__post_init__.
+        # T-2 target-앵커 TP1(observe/shadow 와 SAME env·단일소스). 기본 "r_multiple" = TP1 발동가 entry+tp1_r*R.
+        # alpha C2(shadow-live 파리티): live 도 진입 시점 candidate scenario_target 을 target_at_entry 로 스탬프
+        # → "structure_target" 모드에서 실평가(min(entry+tp1_r*R, target)·구조 목표 더 가까우면 조기 익절). 기본
+        # "r_multiple" 은 target_at_entry 를 소비하지 않으므로 여전히 byte-불변. 허용값 fail-loud 는 __post_init__.
         tp1_anchor=settings.get("TP1_ANCHOR", _mp_def.tp1_anchor),
     )
     _sz_def = SizingParams()

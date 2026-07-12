@@ -384,3 +384,24 @@ def test_corrupt_open_buy_row_fails_loud(tmp_path):
     store.path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(StateStoreError):
         store.load()
+
+
+def test_roundtrip_preserves_c2_anchors(tmp_path):
+    # C2(safety-audit MAJOR 수정): chandelier 앵커·target-TP1 목표가가 durable 왕복에서 보존돼야
+    # 정상 재시작 후에도 live 트레일 파리티가 유지된다. 구 파일(필드 부재)은 None 폴백(하위호환).
+    import dataclasses
+
+    from trade.manage.position_store import _position_from_dict, _position_to_dict
+    pos = dataclasses.replace(_position(), atr_at_entry=3.5, target_at_entry=115.0)
+    d = _position_to_dict(pos)
+    assert d["atr_at_entry"] == 3.5
+    assert d["target_at_entry"] == 115.0
+    restored = _position_from_dict(d)
+    assert restored.atr_at_entry == 3.5
+    assert restored.target_at_entry == 115.0
+
+    # 구 파일 하위호환: 필드 제거 → None(미평가 baseline)
+    legacy = {k: v for k, v in d.items() if k not in ("atr_at_entry", "target_at_entry")}
+    restored_legacy = _position_from_dict(legacy)
+    assert restored_legacy.atr_at_entry is None
+    assert restored_legacy.target_at_entry is None

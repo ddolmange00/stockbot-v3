@@ -95,6 +95,18 @@ class EntryDecision:
     strategy_id: str | None = None
     # S0D-D1: 선제 손절 기준 구조 레벨(진입 동결) — OpenBuyIntent→Position 으로 운반해 스톱 前 청산 판정.
     structure_lo: float | None = None
+    # M-2/T-2 (flow/13 S0D · shadow-live 파리티, alpha C2): 진입 시점 동결 값을 Position 으로 운반한다 —
+    # ``atr_at_entry`` = Chandelier 트레일 앵커(일봉 ATR), ``target_at_entry`` = target-앵커 TP1 구조 목표가
+    # (candidate scenario_target). shadow ``_open`` 이 스탬프하던 두 값을 live 도 스탬프해 chandelier 트레일·
+    # target-TP1 이 live 에서도 실평가된다(종전엔 live 미스탬프→항상 None→fixed-R/r_multiple 폴백 = shadow net-R
+    # 예측이 live 거동과 계통 이탈). decision 단계는 in-memory carrier: to_dict 미포함(저널은 기존 필드만·
+    # 측정은 Position/ENTRY_SNAPSHOT 경유)·Position.__post_init__ 이 재검(finite>0/None). 스탬프 지점(order_loop)이
+    # finite>0 만 통과시키므로(그 외 None) 여기 값은 항상 finite>0 또는 None(shadow _open 가드와 byte-동형).
+    # 영속: Position 착지 후 position_store 가 두 값을 durable 보존(정상 재시작 파리티 — safety-audit MAJOR 수정).
+    # ⚠️ 잔여: crash-window 재구성(_recover_position_from_intent·OpenBuyIntent)은 두 필드 미탑재 → None 폴백
+    # (fixed-R/r_multiple = 변경 전 baseline·안전 방향[스톱 하락 없음]). OpenBuyIntent threading = 후속 판정.
+    atr_at_entry: float | None = None
+    target_at_entry: float | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != SCHEMA_VERSION:

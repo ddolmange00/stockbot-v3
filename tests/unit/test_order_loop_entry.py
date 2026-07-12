@@ -314,6 +314,40 @@ def test_stub_indicator_submits_one_market_buy(tmp_path):
     assert sidecar.decision is not None and sidecar.decision.is_entering
 
 
+def test_live_entry_decision_stamps_atr_and_target(tmp_path):
+    """alpha C2 (shadow-live 파리티): live 진입 결정이 진입 시점 daily ATR(feed get_atr) +
+    candidate scenario_target 을 stamp 한다 → build_position 이 Position 으로 운반 → chandelier 트레일·
+    target-앵커 TP1 이 live 에서도 실평가된다(종전엔 항상 None → fixed-R/r_multiple 폴백)."""
+    runtime, rt, _ = _rt(tmp_path, indicators=_StubIndicators(rvol=2.0, atr=1_000.0))
+    cand = replace(_candidate(), scenario_target=80_000.0)
+    report = order_tick(
+        runtime, rt, {}, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert report.submissions[TARGET].submitted is True
+    rec = rt.observe.osm.all_orders()[0]
+    decision = rt.sidecar.get(rec.order_id).decision
+    assert decision is not None
+    # atr = the feed's get_atr (1000), NOT _finite_or_zero'd; target = candidate persisted scenario_target.
+    assert decision.atr_at_entry == 1_000.0
+    assert decision.target_at_entry == 80_000.0
+
+
+def test_live_entry_decision_absent_atr_target_are_none(tmp_path):
+    """feed atr 부재(None)·candidate scenario_target 부재 → stamp None(byte-불변 폴백·날조 없음).
+    _StubIndicators(atr=None) 은 activation/sizing 을 죽이므로, atr 은 sizer 폴백(rvol 만으로 activation)로
+    진입시키기 위해 target 부재만 별도 검증한다."""
+    runtime, rt, _ = _rt(tmp_path, indicators=_StubIndicators(rvol=2.0, atr=1_000.0))
+    cand = _candidate()  # scenario_target 미설정(None)
+    report = order_tick(
+        runtime, rt, {}, candidates=[cand], account_equity=_EQUITY, now=_FRI_MIDDAY
+    )
+    assert report.submissions[TARGET].submitted is True
+    rec = rt.observe.osm.all_orders()[0]
+    decision = rt.sidecar.get(rec.order_id).decision
+    assert decision.target_at_entry is None  # candidate carried no scenario_target -> honest None
+    assert decision.atr_at_entry == 1_000.0  # atr present -> stamped
+
+
 def test_vi_active_holds_entry_submission(tmp_path):
     """S0D X-3: the SAME would_trigger candidate (rvol 2.0 + IMMEDIATE) submits NOTHING while the
     live inquire-price reports VI active (vi_cls_code != 'N') — soft hold, not a reject. The eval

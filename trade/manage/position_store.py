@@ -107,6 +107,11 @@ def _position_to_dict(p: Position) -> dict[str, object]:
         "pyramid_count": p.pyramid_count,
         "last_add_qty": p.last_add_qty,
         "total_1r_frozen": p.total_1r_frozen,
+        # C2(shadow-live 파리티): chandelier 앵커·target-TP1 구조 목표가(진입 동결)를 영속 — 없으면
+        # 정상 재시작에서 두 앵커가 침묵 소실돼 fixed-R/r_multiple 로 회귀(safety-audit MAJOR 적발).
+        # 구 파일(필드 부재) = None 폴백(미평가 = 변경 전 baseline·하위호환).
+        "atr_at_entry": p.atr_at_entry,
+        "target_at_entry": p.target_at_entry,
     }
 
 
@@ -132,6 +137,13 @@ def _position_from_dict(d: Mapping[str, object]) -> Position:
             last_add_qty=int(d.get("last_add_qty") or 0),
             total_1r_frozen=(
                 float(d["total_1r_frozen"]) if d.get("total_1r_frozen") is not None else None
+            ),
+            # C2: 앵커 복원(구 파일 부재 = None = 미평가 baseline — 하위호환).
+            atr_at_entry=(
+                float(d["atr_at_entry"]) if d.get("atr_at_entry") is not None else None
+            ),
+            target_at_entry=(
+                float(d["target_at_entry"]) if d.get("target_at_entry") is not None else None
             ),
         )
     except (KeyError, TypeError, ValueError, PositionError) as exc:

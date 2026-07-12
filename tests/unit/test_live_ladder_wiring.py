@@ -299,6 +299,8 @@ def test_ladder_build_leg_coords_match_shadow_fixed(tmp_path):
         run_id="r1", ladder_params=LadderParams(), dynamic_placement_enabled=False,
     )
     assert build is not None
+    # alpha C2: leg1 Position 의 M-2 Chandelier 앵커 = 진입 시점 daily ATR(shadow leg1 _open prov["daily_atr"] 동형)
+    assert build.daily_atr == 2000.0
     # leg1 coords/qty
     assert build.entry_price == pytest.approx(shadow_plan.legs[0].trigger_price)
     assert build.leg1_sizing.qty == shadow_plan.legs[0].qty
@@ -370,6 +372,12 @@ def test_e2e_leg1_limit_submit_then_fill_arms_leg2(tmp_path):
     assert trig.leg2_qty == 21 and trig.plan_stop == pytest.approx(71200.0)
     # leg1 open_buy intent carries the plan_stop (no naked)
     assert _lk.get(ledger.open_buys, SYM).stop_loss == pytest.approx(71200.0)
+    # alpha C2 (shadow-live 파리티): leg1 EntryDecision(sidecar) stamps atr_at_entry(진입 시점 daily ATR) +
+    # target_at_entry(candidate scenario_target) → leg1 체결 시 build_position 이 Position 으로 운반.
+    leg1_decision = rt.sidecar.get(sub.osm_order_id).decision
+    assert leg1_decision.action.value == "ENTER_LIMIT_PULLBACK"
+    assert leg1_decision.atr_at_entry == 2000.0            # _StubIndicators default atr
+    assert leg1_decision.target_at_entry == 90_000.0       # _ladder_candidate scenario_target
 
 
 def test_e2e_full_ladder_leg1_fill_leg2_touch_grow_parity(tmp_path):
