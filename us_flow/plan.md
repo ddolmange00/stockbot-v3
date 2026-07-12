@@ -74,6 +74,10 @@ surge(어닝 D-3 제외) · US-S05 PEAD(Finnhub SUE) — 전부 KR StrategySpec/
 - ~~us_engine 패키지 실명~~ → **권장안 확정 제안: `us_trade/` + `data/us/`**(§2 — rename 가역·U1 착수 시 채택).
 - ~~US_KIS_* 네임스페이스~~ → **KIS_* 재사용**(§2 env 재기준 — 이견 시 U1 전 지적).
 - Alpaca 계정(probe ④ — owner 수동 가입) → 시세 이중화·probe ⑤ 선결.
+- **US 표면 통합**(2026-07-12 owner 질문으로 표면화 — 현재 대시보드/discord/telegram은 KR
+  `data/observe`만 소비·`data/us/*` 소비처 0 = U3까지 의도된 미배선): 대시보드 market 축 추가·
+  discord `/scan` US 표시·US 알림 sink 주입 = **U4 shadow 가동 후**(표시할 실데이터가 생기는 시점)
+  별도 슬라이스로. 표면은 read-only 직독 구조라 코어 무접촉 확장.
 - 프리/애프터 매매 범위(v1 권고: 정규장만·시간외 = 관측/게이트 입력).
 - 미장 레짐 소스(SPX/QQQ — KIS 지수 TR vs ETF vs Finnhub·research §12-A).
 
