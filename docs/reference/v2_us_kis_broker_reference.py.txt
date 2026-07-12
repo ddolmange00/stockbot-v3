@@ -1,0 +1,1693 @@
+"""
+data/brokers/kis.py — KIS 모의투자 브로커 어댑터
+
+정책 2 부분 완화 (2026-05-12):
+  KISBroker(is_mock=True) 한정 허용.
+  - is_mock=True  → openapivts.koreainvestment.com (모의투자 전용)
+  - is_mock=False → RuntimeError 즉시 발생 (실거래 차단 유지)
+
+환경변수 (모의투자 전용 — 실전 kis_api.py 키와 반드시 분리):
+  KIS_MOCK_APP_KEY    — 모의투자 앱 키   (apiportal.koreainvestment.com 모의투자 앱 등록)
+  KIS_MOCK_APP_SECRET — 모의투자 앱 시크릿
+  KIS_MOCK_ACCOUNT_NO — 모의투자 가상 계좌번호 (8자리, 실계좌와 다름)
+  KIS_ACCOUNT_PD      — 상품코드 (보통 "01", 실전/모의 공용)
+
+  ※ KIS_APP_KEY / KIS_APP_SECRET 은 kis_api.py(실시간 시세) 전용.
+     모의투자 서버에 실전 키를 사용하면 "모의투자용 앱키가 아닙니다" 오류 발생.
+
+모의투자 tr_id 매핑:
+  국내 매수  VTTC0802U  / 매도  VTTC0801U
+  국내 잔고  VTTC8434R  / 체결  VTTC8001R  / 취소  VTTC0803U
+
+  해외 매수  VTTT1002U  / 매도  VTTT1001U
+  해외 잔고  VTTS3012R  / 체결  VTTS3035R  / 취소  VTTT1004U
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import threading
+import time
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+# ⭐ 2026-05-17 [P2 audit]: KIS 체결내역/잔고 조회는 한국 영업일 기준 — UTC 서버에서 실행 시
+# 매일 KST 00:00~01:00 사이 날짜 오류 발생. KST timezone 명시.
+_KST_TZ = ZoneInfo("Asia/Seoul")
+
+
+def _kst_today_str() -> str:
+    """KST 기준 오늘 날짜 (YYYYMMDD). KIS API tr_dt / 영업일 param 용."""
+    import datetime as _dt
+    return _dt.datetime.now(_KST_TZ).strftime("%Y%m%d")
+
+import requests
+from requests.adapters import HTTPAdapter
+
+# ⭐ 2026-05-15 R-NET-1: KISBroker connection reuse — 같은 결함 (매번 새 connection)
+# 으로 KIS 서버 첫 연결 7~15초 → 봇 timeout fail. Session 글로벌로 Keep-Alive.
+_KISBROKER_SESSION: requests.Session | None = None
+
+def _kisbroker_session() -> requests.Session:
+    global _KISBROKER_SESSION
+    if _KISBROKER_SESSION is None:
+        s = requests.Session()
+        # KIS API 동시 호출 (배치 시세 / 잔고 query) 안전 마진
+        adapter = HTTPAdapter(pool_connections=10, pool_maxsize=20, max_retries=0)
+        s.mount("https://", adapter)
+        s.mount("http://", adapter)
+        _KISBROKER_SESSION = s
+    return _KISBROKER_SESSION
+
+# ── 토큰 발급 동시성 + rate-limit 가드 (2026-05-12 fix) ─────────────────────
+# KIS 모의투자 API 는 토큰 발급 1분당 1회 제한 (EGW00133).
+# 여러 API 호출이 동시에 토큰 만료를 감지하면 각자 재발급 시도 → 4건 403, 1건 성공 →
+# 빈 토큰으로 후속 호출 → "credentials_type이 유효하지 않습니다.(Bearer)" 응답.
+#
+# 해결: 클래스 단위 RLock + 마지막 발급 시각 추적 → 60초 cool-down 내 재발급 차단.
+_TOKEN_LOCK = threading.RLock()
+_TOKEN_COOLDOWN_SEC = 60   # KIS "1분당 1회" 제한
+
+# ── KIS request 간격 throttle (2026-05-13 강화) ──────────────────────────────
+# KIS 모의투자는 초당 거래건수 제한 (~5건/초). 봇 부팅 시 여러 cog 가 동시에 잔고 조회
+# 호출 → "초당 거래건수 초과 (EGW00201)" 폭주 → retry 누적.
+# 해결: 클래스 단위 Lock + 마지막 request 시각 → 최소 간격 강제.
+# 2026-05-13 P0: 350ms → 600ms 강화. 부팅 직후 admin/autosell/trade_executor + KIS WS init +
+#   admin base_capital 캘리브레이션 + Finnhub init 등이 1초 안에 동시 trigger →
+#   350ms 만으론 KIS 서버 sliding window 한도 초과 발생. 600ms = 1.6건/초 (5건/초 한도의 32%).
+#   env override: STOCKBOT_KIS_REQ_MIN_INTERVAL_SEC
+_REQ_LOCK = threading.RLock()
+try:
+    _REQ_MIN_INTERVAL_SEC = float(
+        os.getenv("STOCKBOT_KIS_REQ_MIN_INTERVAL_SEC", "0.6") or "0.6"
+    )
+except (ValueError, TypeError):
+    _REQ_MIN_INTERVAL_SEC = 0.6
+_LAST_REQ_AT: float = 0.0
+
+# ⭐ 2026-05-18 T-#47: SPLITBOT_OPS (analysis + trading 분리) 대비 — 프로세스 간 throttle.
+# 기존 in-process Lock 만으론 다중 봇 동시 실행 시 KIS rate-limit 초과 가능.
+# fcntl.flock 기반 cross-process file lock + 공유 last-ts 파일로 합산 간격 보장.
+# 실패 시 in-process throttle 만으로 graceful fallback (회귀 안전).
+import fcntl as _fcntl_kis  # module-level (Pitfall 6 회피)
+from pathlib import Path as _Path_kis
+
+_THROTTLE_FILE_PATH = os.getenv(
+    "STOCKBOT_KIS_THROTTLE_FILE", "/tmp/stockbot_kis_throttle.lock"
+)
+try:
+    _Path_kis(_THROTTLE_FILE_PATH).parent.mkdir(parents=True, exist_ok=True)
+except Exception:
+    pass
+
+# ⭐ 2026-05-18 M-1 (CLAUDE.md 0-C #20 정합): file_lock 예외를 silent pass 하던 코드 →
+# 1회 throttled warning 으로 가시성 확보. fallback 동작은 그대로 유지 (in-process throttle).
+_FILE_LOCK_WARNED = False
+
+
+def _throttle_kis_request() -> None:
+    """KIS 요청 간 최소 간격 보장 — rate-limit 폭주 방지 (default 600ms = 1.6건/초).
+
+    ⭐ 2026-05-18 T-#47: in-process Lock + cross-process file lock 이중 보호.
+    SPLITBOT_OPS (analysis + trading 봇 동시 실행) 시 합산 호출 한도 유지.
+    file lock 실패 시 (권한/디스크 등) in-process throttle 만 적용 (graceful fallback).
+    """
+    global _LAST_REQ_AT
+    with _REQ_LOCK:  # in-process serialize (성능 + 회귀 안전)
+        # 1) in-process last-ts 기반 1차 대기
+        now = time.time()
+        wait_local = _REQ_MIN_INTERVAL_SEC - (now - _LAST_REQ_AT)
+        if wait_local > 0:
+            time.sleep(wait_local)
+
+        # 2) cross-process file lock + shared last-ts 기반 2차 대기
+        try:
+            with open(_THROTTLE_FILE_PATH, "a+") as _tf:
+                _fcntl_kis.flock(_tf.fileno(), _fcntl_kis.LOCK_EX)
+                try:
+                    _tf.seek(0)
+                    _content = _tf.read().strip()
+                    try:
+                        _shared_last = float(_content) if _content else 0.0
+                    except ValueError:
+                        _shared_last = 0.0
+                    _now2 = time.time()
+                    _wait_cross = _REQ_MIN_INTERVAL_SEC - (_now2 - _shared_last)
+                    if _wait_cross > 0:
+                        time.sleep(_wait_cross)
+                    _stamp = time.time()
+                    _tf.seek(0)
+                    _tf.truncate()
+                    _tf.write(str(_stamp))
+                    _tf.flush()
+                finally:
+                    _fcntl_kis.flock(_tf.fileno(), _fcntl_kis.LOCK_UN)
+        except Exception as _le:
+            # graceful fallback — in-process throttle 만 적용 (기존 동작 보장).
+            # ⭐ M-1: silent pass 제거 — 1회 warning 후 debug 로 강등 (가시성 + 로그 폭증 방지).
+            global _FILE_LOCK_WARNED
+            if not _FILE_LOCK_WARNED:
+                logging.getLogger("StockBot").warning(
+                    f"[KIS throttle] file_lock 실패 — in-process throttle 만 적용 "
+                    f"(SPLITBOT 동시 실행 시 합산 한도 부정확 가능): {_le}"
+                )
+                _FILE_LOCK_WARNED = True
+            else:
+                logging.getLogger("StockBot").debug(
+                    f"[KIS throttle] file_lock fallback: {_le}"
+                )
+
+        _LAST_REQ_AT = time.time()
+
+from data.brokers.base import (
+    Balance, Broker, Order, OrderResult,
+    OrderSide, OrderStatus, OrderType, Position,
+)
+
+logger = logging.getLogger("StockBot")
+
+# ── 환경변수 (모의투자 전용 — 실전 KIS_APP_KEY 와 완전 분리) ──────────────────
+# 정책: 실전 키 폴백 금지 — 키 누락 시 무토큰 상태로 graceful degradation
+# (place_order 가 "토큰 없음" REJECTED 반환). 모의 도메인에 실전키 절대 전송 안 됨.
+def _env_clean(value: str) -> str:
+    """⭐ 2026-05-12: .env 파싱 견고화 (강화).
+
+    사용자 보고 케이스:
+    - `KIS_MOCK_CANO=" "50187105""` → 양끝 매칭 따옴표 + 공백
+    - `KIS_MOCK_APP_SECRET=...uwOY="` → 끝에만 따옴표 (한쪽), 시작은 없음
+      (사용자가 .env 에 닫는 따옴표만 실수로 추가 — `=` 가 끝이라 대칭 매칭 안 됨)
+
+    Fix: 양끝 따옴표를 **대칭 매칭 무관하게** 모두 제거 + 줄바꿈/탭/CR 제거.
+    """
+    if not value:
+        return ""
+    # 줄바꿈/CR/탭 제거 (멀티라인 .env 또는 OS 변환 방어)
+    v = value.replace("\n", "").replace("\r", "").replace("\t", "").strip()
+    # 양끝 따옴표 모두 제거 (대칭/비대칭/중복 모두)
+    while v and v[0] in ('"', "'"):
+        v = v[1:].lstrip()
+    while v and v[-1] in ('"', "'"):
+        v = v[:-1].rstrip()
+    return v
+
+
+# 계좌번호: KIS_MOCK_ACCOUNT_NO / KIS_MOCK_CANO 둘 다 허용 (KIS 문서 표기 차이)
+# 상품코드: KIS_MOCK_ACNT_PRDT_CD / KIS_ACCOUNT_PD 둘 다 허용
+_APP_KEY    = _env_clean(os.getenv("KIS_MOCK_APP_KEY",    ""))
+_APP_SECRET = _env_clean(os.getenv("KIS_MOCK_APP_SECRET", ""))
+_ACCOUNT_NO = (_env_clean(os.getenv("KIS_MOCK_ACCOUNT_NO", ""))
+               or _env_clean(os.getenv("KIS_MOCK_CANO",     "")))
+_ACCOUNT_PD = (_env_clean(os.getenv("KIS_MOCK_ACNT_PRDT_CD", ""))
+               or _env_clean(os.getenv("KIS_ACCOUNT_PD",      "01")))
+
+# 설정 누락 조기 경고 — 봇 부팅 시 로그에 명시 표시
+if not _APP_KEY or not _APP_SECRET:
+    logger.warning(
+        "[KISBroker] KIS_MOCK_APP_KEY / KIS_MOCK_APP_SECRET 미설정 — "
+        "모의투자 주문 비활성화 (실전키 폴백 금지). "
+        "apiportal.koreainvestment.com 에서 모의투자 앱 등록 후 .env 추가하세요."
+    )
+elif not _ACCOUNT_NO:
+    logger.warning(
+        "[KISBroker] KIS_MOCK_ACCOUNT_NO / KIS_MOCK_CANO 미설정 — "
+        "모의투자 계좌번호 없음. 주문 거절됨."
+    )
+
+# 모의투자 전용 도메인 (실전: openapi.koreainvestment.com:9443)
+_MOCK_BASE = "https://openapivts.koreainvestment.com:29443"
+
+# 토큰 파일 — kis_api.py(실시간 데이터) 토큰과 완전 분리
+_TOKEN_PATH = os.path.join(
+    os.path.dirname(__file__), "..", "..", "data", "kis_mock_token.json"
+)
+
+# ── 해외 거래소 코드 매핑 ──────────────────────────────────────────────────────
+# NYSE 상장 주요 종목 (나머지는 NASD 기본값)
+_EXCG_NYSE: frozenset = frozenset({
+    "JPM","GS","BAC","WMT","JNJ","PG","V","MA","XOM","CVX",
+    "BRK.B","UNH","HD","LLY","ABBV","MRK","KO","PEP","PFE",
+    "MCD","NKE","T","IBM","CAT","MMM","DIS","GE","BA","HON",
+    "RTX","LMT","NOC","USB","WFC","AXP","MS","BLK","C","TGT",
+    "FDX","UPS","DE","EMR","ETN","BX","KKR","APO","APD",
+    "SHW","MMC","ICE","CME","SPGI","MCO","TRV","AFL","MET",
+    "PRU","ALL","AIG","CB","COF","DFS","SYF","RF","KEY",
+    "F","GM","DAL","UAL","AAL","LUV","CCL","RCL","NCLH",
+    "CVS","WBA","MO","PM","LVS","MGM","WYNN","D","SO",
+    "DUK","NEE","AEP","EXC","SRE","XEL","ES","ETR","PCG",
+    "NUE","FCX","AA","CLF","X","BTU","VALE","RIO","BHP",
+})
+# ETF (주로 NYSE Arca — KIS 코드 "AMEX")
+_EXCG_AMEX: frozenset = frozenset({
+    "SPY","QQQ","IWM","GLD","SLV","TLT","HYG","LQD","EEM","EFA",
+    "VNQ","XLE","XLF","XLK","XLV","XLI","XLP","XLU","XLRE","XLB",
+    "ARKK","ARKG","ARKW","ARKF","ARKQ","ARKX",
+    "SQQQ","TQQQ","SPXU","UPRO","UVXY","SVXY",
+    "GDX","GDXJ","SLX","SKYY","BOTZ","ROBO",
+    "VTI","VOO","VEA","VWO","BND","AGG",
+    "DIA","MDY","RSP","SPLG","SCHD","VIG","SDY",
+})
+
+
+def _get_excg_cd(ticker: str) -> str:
+    """US 티커 → KIS 거래소 코드. 기본값 NASD (나스닥)."""
+    t = ticker.upper()
+    if t in _EXCG_NYSE:
+        return "NYSE"
+    if t in _EXCG_AMEX:
+        return "AMEX"
+    return "NASD"
+
+
+class KISBroker(Broker):
+    """
+    KIS 모의투자 브로커.
+    currency="KRW" → 국내주식 엔드포인트
+    currency="USD" → 해외주식 엔드포인트
+    is_mock=False  → 즉시 RuntimeError (실거래 차단)
+    """
+
+    def __init__(self, is_mock: bool = True, currency: str = "KRW") -> None:
+        if not is_mock:
+            raise RuntimeError(
+                "KISBroker(is_mock=False) 는 정책 2에 의해 차단됩니다. "
+                "실거래 전환은 별도 정책 결정 + Stage 7 이후에만 허용됩니다."
+            )
+        self.is_mock    = True
+        self.currency   = currency
+        self._token     : str   = ""
+        self._token_exp : float = 0.0
+        self._last_issue_attempt: float = 0.0   # 마지막 토큰 발급 시도 시각 (성공/실패 무관)
+        self._order_excg: dict  = {}   # order_id → excg_cd (해외 취소 라우팅용)
+        # app_key 변경 감지용 fingerprint — 키 바뀌면 캐시 토큰 자동 무효화
+        self._key_fp = hashlib.sha256(_APP_KEY.encode("utf-8")).hexdigest()[:16] if _APP_KEY else ""
+        # ⭐ 2026-05-13 P0: 잔고 캐시 TTL 60s → 300s (5분) — rate-limit 추가 폭주 fix.
+        # KIS 모의 limit=5/sec/계좌. 60s 도 cog cycle boundary 에서 cache miss → 4-5 cog 동시 호출 → 폭주.
+        # 잔고는 발주/체결 시점에만 invalidate (place_order/_handle_filled 에서 self._cache.clear()).
+        # 정적 상태 (포지션 변동 없음) 에선 5분 캐시 충분. 새 매수/매도 발생 즉시 invalidate.
+        # env override: STOCKBOT_KIS_BALANCE_CACHE_TTL_SEC
+        self._cache: dict[str, tuple[float, object]] = {}  # key → (ts, value)
+        try:
+            self._cache_ttl_sec: float = float(
+                os.getenv("STOCKBOT_KIS_BALANCE_CACHE_TTL_SEC", "300") or "300"
+            )
+        except (ValueError, TypeError):
+            self._cache_ttl_sec = 300.0
+        self._load_cached_token()
+
+    def _cache_get(self, key: str):
+        """단기 캐시 조회 — TTL 내면 반환, 만료면 None."""
+        item = self._cache.get(key)
+        if not item:
+            return None
+        ts, value = item
+        if time.time() - ts > self._cache_ttl_sec:
+            return None
+        return value
+
+    def _cache_set(self, key: str, value) -> None:
+        self._cache[key] = (time.time(), value)
+
+    # ── 토큰 관리 ──────────────────────────────────────────────────────────────
+
+    def _load_cached_token(self) -> None:
+        """
+        파일 캐시에서 토큰 복원 — 봇 재시작 시 재발급 방지.
+        app_key fingerprint 불일치 시 자동 폐기 (실전키 ↔ 모의키 교차 사용 방지).
+
+        ⭐ 2026-05-12 fix: expires_at None/0 이거나 access_token 빈 문자열인 캐시는 무효 처리
+        (이전 재발급 실패 응답이 캐시된 손상 파일 방어).
+        """
+        try:
+            with open(_TOKEN_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            cached_fp = data.get("key_fp", "")
+            if cached_fp and self._key_fp and cached_fp != self._key_fp:
+                logger.warning(
+                    "[KISBroker] 캐시 토큰의 app_key fingerprint 불일치 — 폐기 후 재발급"
+                )
+                return
+            # ⭐ fix: None/0/누락 키 방어
+            exp_raw = data.get("expires_at")
+            tok     = data.get("access_token", "") or ""
+            if exp_raw is None or not tok:
+                logger.debug("[KISBroker] 캐시 토큰 손상 (expires_at/access_token 누락) — 폐기")
+                return
+            try:
+                exp = float(exp_raw)
+            except (TypeError, ValueError):
+                logger.debug("[KISBroker] 캐시 토큰 expires_at 형식 오류 — 폐기")
+                return
+            if time.time() < exp - 600:
+                self._token     = tok
+                self._token_exp = exp
+                logger.debug("[KISBroker] 캐시 토큰 복원")
+        except Exception:
+            pass
+
+    def _save_token(self) -> None:
+        """
+        ⭐ 2026-05-12 fix: 빈 토큰 또는 expires_at<=now 인 경우 저장 거부
+        (손상된 캐시 파일 생성 차단).
+        """
+        if not self._token or self._token_exp <= time.time():
+            logger.debug("[KISBroker] 무효 토큰 저장 거부")
+            return
+        try:
+            os.makedirs(os.path.dirname(_TOKEN_PATH), exist_ok=True)
+            with open(_TOKEN_PATH, "w", encoding="utf-8") as f:
+                json.dump({
+                    "access_token": self._token,
+                    "expires_at":   self._token_exp,
+                    "key_fp":       self._key_fp,
+                }, f)
+        except Exception as e:
+            logger.warning(f"[KISBroker] 토큰 저장 실패: {e}")
+
+    def _force_refresh_token(self) -> str:
+        """
+        토큰 강제 재발급. 서버가 "기간이 만료된 token" 응답한 경우 (캐시 stale, 키 교체 등) 사용.
+        로컬 expires_at 이 미래여도 무조건 새로 발급.
+        """
+        with _TOKEN_LOCK:
+            self._token     = ""
+            self._token_exp = 0.0
+        return self._get_token()
+
+    def _get_token(self) -> str:
+        """
+        유효 토큰 반환. 만료 10분 전 자동 재발급.
+
+        ⭐ 2026-05-12 fix: 동시성 잠금 (_TOKEN_LOCK) + rate-limit cool-down.
+          - Lock 안에서 토큰 유효성 재검사 (double-checked locking) → 폭주 시 1 thread 만 발급.
+          - 마지막 발급 시도 후 60초 미만이면 새 발급 건너뜀 (KIS EGW00133 차단).
+          - 403/EGW00133 응답 시 cool-down 등록 + 빈 토큰 반환 (caller 가 SKIP/재시도).
+        """
+        # 빠른 경로 (Lock 없이) — 유효 토큰이면 즉시 반환
+        if self._token and time.time() < self._token_exp - 600:
+            return self._token
+
+        with _TOKEN_LOCK:
+            # double-check — 다른 thread 가 이미 발급했을 수 있음
+            if self._token and time.time() < self._token_exp - 600:
+                return self._token
+
+            if not _APP_KEY or not _APP_SECRET:
+                logger.error("[KISBroker] KIS_MOCK_APP_KEY / KIS_MOCK_APP_SECRET 미설정")
+                return ""
+
+            # rate-limit cool-down 체크: 1분 미만이면 새 발급 시도 안 함
+            now = time.time()
+            if (now - self._last_issue_attempt) < _TOKEN_COOLDOWN_SEC:
+                wait_sec = int(_TOKEN_COOLDOWN_SEC - (now - self._last_issue_attempt))
+                logger.warning(
+                    f"[KISBroker] 토큰 발급 cool-down ({wait_sec}초 남음) — 발급 건너뜀"
+                )
+                return self._token  # 빈 토큰 또는 만료된 토큰 그대로 반환
+
+            self._last_issue_attempt = now
+            try:
+                # ⭐ 2026-05-19 R-NET-FD: with 컨텍스트로 socket 결정적 release (CLOSE_WAIT 누적 차단)
+                with _kisbroker_session().post(
+                    f"{_MOCK_BASE}/oauth2/tokenP",
+                    headers={"content-type": "application/json"},
+                    json={"grant_type": "client_credentials",
+                          "appkey": _APP_KEY, "appsecret": _APP_SECRET},
+                    timeout=(15, 15),   # R-NET-1: connect/read 분리 — KIS 첫 연결 마진
+                ) as res:
+                    status_code = res.status_code
+                    body = res.text[:200]
+                    if status_code == 200:
+                        data = res.json()
+                if status_code == 200:
+                    self._token     = data["access_token"]
+                    self._token_exp = time.time() + int(data.get("expires_in", 86400))
+                    self._save_token()
+                    logger.info("✅ [KISBroker] 모의투자 토큰 발급")
+                    return self._token
+                else:
+                    # EGW00133 (1분당 1회) 명시적 감지 — cool-down 강제 등록 (이미 등록됨)
+                    if "EGW00133" in body or "1분당 1회" in body:
+                        logger.warning(
+                            f"[KISBroker] 토큰 발급 rate-limit (EGW00133) — {_TOKEN_COOLDOWN_SEC}초 cool-down"
+                        )
+                    elif "EGW00103" in body or "유효하지 않은 AppKey" in body:
+                        # ⭐ 2026-05-12: KIS 측에서 AppKey invalid 판정
+                        logger.error(
+                            f"🚨 [KISBroker] KIS_MOCK_APP_KEY INVALID (EGW00103) — 사용자 액션 필수:\n"
+                            f"  1. `.env` 의 KIS_MOCK_APP_KEY 값 점검 (공백·따옴표·줄바꿈·오타)\n"
+                            f"  2. https://apiportal.koreainvestment.com 모의투자 앱 키 재발급\n"
+                            f"  3. `data/kis_mock_token.json` 삭제 후 봇 재시작\n"
+                            f"  응답: {body}"
+                        )
+                    elif "EGW00105" in body or "유효하지 않은 AppSecret" in body:
+                        # ⭐ 2026-05-12: AppSecret invalid — AppKey 와 mismatch 또는 따옴표 묻음
+                        logger.error(
+                            f"🚨 [KISBroker] KIS_MOCK_APP_SECRET INVALID (EGW00105) — 사용자 액션 필수:\n"
+                            f"  1. `.env` 의 KIS_MOCK_APP_SECRET 값 점검:\n"
+                            f"     - 끝에 닫는 따옴표(\") 묻음 여부 (사용자 보고 케이스)\n"
+                            f"     - base64 패딩 `=` 가 따옴표로 잘못 변환되지 않았는지\n"
+                            f"     - AppKey 와 같은 앱에서 발급된 짝인지 (mismatch 차단)\n"
+                            f"  2. .env 값 정정 후 `data/kis_mock_token.json` 삭제 + 봇 재시작\n"
+                            f"  3. 여전히 실패 시 https://apiportal.koreainvestment.com 에서 앱 재발급\n"
+                            f"  응답: {body}"
+                        )
+                    else:
+                        logger.error(
+                            f"❌ [KISBroker] 토큰 발급 실패 ({status_code}): {body}"
+                        )
+                    return ""
+            except Exception as e:
+                logger.error(f"❌ [KISBroker] 토큰 오류: {e}")
+                return ""
+
+    def _headers(self, tr_id: str) -> dict:
+        return {
+            "content-type":  "application/json; charset=utf-8",
+            "authorization": f"Bearer {self._get_token()}",
+            "appkey":        _APP_KEY,
+            "appsecret":     _APP_SECRET,
+            "tr_id":         tr_id,
+            "custtype":      "P",
+        }
+
+    def _rejected(self, msg: str) -> OrderResult:
+        return OrderResult(
+            order_id="", status=OrderStatus.REJECTED,
+            filled_price=None, filled_qty=0, message=msg,
+        )
+
+    @staticmethod
+    def _is_token_expired_response(data: dict) -> bool:
+        """
+        KIS 응답에서 토큰 만료/오류 메시지 감지.
+
+        ⭐ 2026-05-12 fix: 빈 토큰 ("") 으로 API 호출 시 KIS 가 반환하는
+        "credentials_type이 유효하지 않습니다.(Bearer)" 패턴 추가 — _request_with_retry 가
+        이 케이스에서도 강제 재발급 트리거하도록.
+        """
+        msg = str(data.get("msg1", "") or data.get("msg", ""))
+        code = str(data.get("msg_cd", ""))
+        msg_l = msg.lower()
+        return (
+            "만료" in msg or "expired" in msg_l
+            or code in ("EGW00121", "EGW00123")   # KIS 토큰 만료 코드
+            or ("token" in msg_l and ("만료" in msg or "유효" in msg))
+            # 빈 토큰 응답 시 Bearer credentials 오류
+            or ("credentials_type" in msg_l and "bearer" in msg_l)
+            or "유효하지 않은 token" in msg
+        )
+
+    @staticmethod
+    def _is_rate_limit_response(data: dict) -> bool:
+        """
+        ⭐ 2026-05-12: KIS "초당 거래건수 초과" 감지 — sleep 후 retry 대상.
+
+        EGW00201 (초당 거래건수 초과) / 메시지에 "초당" 또는 "rate limit" 포함 시 True.
+        """
+        msg  = str(data.get("msg1", "") or data.get("msg", ""))
+        code = str(data.get("msg_cd", ""))
+        msg_l = msg.lower()
+        return (
+            code == "EGW00201"
+            or "초당" in msg
+            or "rate limit" in msg_l
+            or "거래건수" in msg
+            or "too many requests" in msg_l
+        )
+
+    def _request_with_retry(
+        self,
+        method:   str,
+        url:      str,
+        tr_id:    str,
+        payload:  Optional[dict] = None,
+        params:   Optional[dict] = None,
+        timeout = (15, 15),   # ⭐ R-NET-1: connect/read 튜플 — KIS 첫 연결 7~15s 마진
+        max_rate_retry: int = 3,
+    ) -> dict:
+        """
+        KIS API 호출 + 자동 retry.
+
+        Retry 정책:
+          1. 토큰 만료 감지 → 강제 재발급 후 1회 재시도
+          2. ⭐ 2026-05-12: "초당 거래건수 초과" (EGW00201) → exponential backoff
+             (0.5s → 1.0s → 2.0s) 최대 max_rate_retry 회 (default 3).
+             백그라운드 cycle (autosell loop / executor 부팅) 과 동시 호출 충돌 대응.
+
+        성공/실패 무관하게 response.json() dict 반환 (실패 시 rt_cd != "0").
+        네트워크 오류 시 raise — 호출자가 except 처리.
+        """
+        # ⭐ 2026-05-12: 토큰이 빈 문자열이면 호출 자체 skip (cool-down 중 등)
+        # 빈 토큰으로 호출 시 KIS 가 "credentials_type이 유효하지 않습니다(Bearer)" 반환 →
+        # 그 응답이 _is_token_expired_response 매칭 → 강제 재발급 시도 → cool-down 잠금 →
+        # 재시도 폭주 → EGW00133 cool-down 60초 잠김. 빈 토큰 즉시 차단으로 사이클 차단.
+        if not self._get_token():
+            return {
+                "rt_cd": "9", "msg_cd": "TOKEN_EMPTY",
+                "msg1": "KIS 토큰 미발급 — 발급 cool-down 중. 60초 후 재시도.",
+            }
+
+        kwargs = {"headers": self._headers(tr_id), "timeout": timeout}
+        if payload is not None:
+            kwargs["json"] = payload
+        if params is not None:
+            kwargs["params"] = params
+
+        # ⭐ 2026-05-12: KIS request 간 최소 간격 (350ms) — rate-limit 사전 차단.
+        _throttle_kis_request()
+
+        # ⭐ 2026-05-19 R-NET-FD: with 컨텍스트로 socket 결정적 release (CLOSE_WAIT 누적 차단)
+        with _kisbroker_session().request(method, url, **kwargs) as res:
+            data = res.json()
+
+        # 토큰 만료 감지 → 강제 재발급 후 1회 재시도
+        if data.get("rt_cd") != "0" and self._is_token_expired_response(data):
+            logger.warning("[KISBroker] 토큰 만료 감지 — 강제 재발급 후 재시도")
+            new_token = self._force_refresh_token()
+            if new_token:
+                kwargs["headers"] = self._headers(tr_id)   # 새 토큰 반영
+                _throttle_kis_request()
+                with _kisbroker_session().request(method, url, **kwargs) as res:
+                    data = res.json()
+
+        # ⭐ 2026-05-12: rate-limit (초당 거래건수 초과) → backoff retry
+        # 동시성 노트 (C4 진단 2026-05-12):
+        #   - 토큰 발급은 _TOKEN_LOCK 으로 직렬화 (RLock) → 중복 발급 차단.
+        #   - 일반 API 호출은 _throttle_kis_request() (250ms 최소 간격) 으로 페이스 제한.
+        #     250ms 간격은 한 프로세스 내 직렬 호출 기준 — 다중 스레드 동시 호출 시
+        #     실측 분당 호출량은 throttle 이후 4req/s 이내 유지 (KIS 모의 한도 마진).
+        #   - 추가 동시성 lock 불요: KIS 모의 1초당 5건 제한 + 250ms throttle 만으로
+        #     단일 봇 프로세스는 안전. 다중 봇 (분석+매매) 분리 시 각자 throttle 독립.
+        #   - 토큰 cool-down (60s) 은 토큰 발급 EGW00133 전용 — API call backoff (0.5s) 와 별개.
+        rate_retry = 0
+        backoff = 0.5
+        while (
+            rate_retry < max_rate_retry
+            and data.get("rt_cd") != "0"
+            and self._is_rate_limit_response(data)
+        ):
+            rate_retry += 1
+            # ⭐ C4 (2026-05-12): 로그 명확화 — code/msg 도 함께 출력해 어떤 endpoint/원인 즉시 진단
+            _code = data.get("msg_cd", "")
+            _msg  = data.get("msg1", data.get("msg", ""))
+            logger.warning(
+                f"[KISBroker] rate-limit 감지 — {backoff:.1f}s 대기 후 재시도 "
+                f"({rate_retry}/{max_rate_retry}) tr_id={tr_id} code={_code} msg={_msg!r}"
+            )
+            time.sleep(backoff)
+            backoff *= 2.0   # exponential: 0.5 → 1.0 → 2.0
+            kwargs["headers"] = self._headers(tr_id)
+            _throttle_kis_request()
+            # ⭐ 2026-05-19 R-NET-FD: with 컨텍스트
+            with _kisbroker_session().request(method, url, **kwargs) as res:
+                data = res.json()
+
+        # ⭐ C4: retry 시도 후에도 실패한 경우 명확한 경고 (운영 trace)
+        if rate_retry >= max_rate_retry and self._is_rate_limit_response(data):
+            logger.error(
+                f"[KISBroker] rate-limit retry 한도 ({max_rate_retry}) 소진 — tr_id={tr_id} "
+                f"code={data.get('msg_cd','')} msg={data.get('msg1', data.get('msg',''))!r}"
+            )
+
+        return data
+
+    # ── place_order (공개 — 통화 기반 라우팅) ─────────────────────────────────
+
+    def place_order(self, order: Order) -> OrderResult:
+        if not self._get_token():
+            return self._rejected("토큰 없음 — 주문 거부")
+        # ⭐ 2026-05-12: 주문 후 잔고/포지션 캐시 무효화 (체결 반영).
+        self._cache.clear()
+        if self.currency == "USD":
+            return self._place_order_overseas(order)
+        return self._place_order_domestic(order)
+
+    # ── 국내 주문 ──────────────────────────────────────────────────────────────
+
+    def _place_order_domestic(self, order: Order) -> OrderResult:
+        """국내 모의투자 주식 매수/매도 (VTTC0802U / VTTC0801U).
+
+        ⭐ 2026-05-16 R-LIVE-5: SSOT 영업일 가드 — broker layer 최종 방어선.
+        broker_adapter / bracket_manager 우회 호출자가 있어도 여기서 절대 차단.
+        """
+        is_buy  = order.side == OrderSide.BUY
+        # KR 영업일 가드 (SSOT 최후 방어선)
+        # ⭐ 2026-05-16 [P1-4]: env STOCKBOT_KIS_SKIP_CALENDAR_GUARD=1 시 bypass.
+        # 테스트 (test_kis_pending_filled / bracket_pending_fill / fill_poller) 와 bracket
+        # queue retry 정책에서 휴장 시간에도 시뮬 가능하게 안전 환경변수 추가.
+        # 운영 default 0 — 가드 active.
+        import os as _os_kis
+        if _os_kis.getenv("STOCKBOT_KIS_SKIP_CALENDAR_GUARD", "0") != "1":
+            try:
+                from utils.market_calendar import is_kr_market_open
+                if not is_kr_market_open():
+                    # 호출자 추적 — stack frame 추출 (kis.py 외 첫 호출자)
+                    import traceback
+                    _caller = "?"
+                    try:
+                        _stack = traceback.extract_stack()
+                        for _f in reversed(_stack[:-1]):
+                            _fn = _f.filename.split("/")[-1]
+                            if _fn != "kis.py":
+                                _caller = f"{_fn}:{_f.lineno}:{_f.name}"
+                                break
+                    except Exception:
+                        pass
+                    logger.warning(
+                        f"🚫 [KISBroker][국내] KR 휴장 — {order.ticker} {order.side.value} "
+                        f"qty={order.qty} 차단 (caller={_caller})"
+                    )
+                    return self._rejected("kr_market_closed")
+            except Exception:
+                pass
+        tr_id   = "VTTC0802U" if is_buy else "VTTC0801U"
+        ord_dv  = "01" if order.order_type == OrderType.MARKET else "00"
+        qty_str = str(int(order.qty))
+        prc_str = "0" if order.order_type == OrderType.MARKET else str(int(order.price or 0))
+
+        payload = {
+            "CANO":         _ACCOUNT_NO,
+            "ACNT_PRDT_CD": _ACCOUNT_PD,
+            "PDNO":         order.ticker,
+            "ORD_DVSN":     ord_dv,
+            "ORD_QTY":      qty_str,
+            "ORD_UNPR":     prc_str,
+        }
+        try:
+            data = self._request_with_retry(
+                "POST",
+                f"{_MOCK_BASE}/uapi/domestic-stock/v1/trading/order-cash",
+                tr_id, payload=payload,
+            )
+            if data.get("rt_cd") == "0":
+                order_id = data.get("output", {}).get("ODNO", "")
+                logger.info(
+                    f"✅ [KISBroker][국내] {'매수' if is_buy else '매도'} 접수 (PENDING) "
+                    f"{order.ticker} {qty_str}주  주문번호={order_id}"
+                )
+                # ⭐ 2026-05-13 (Re-Re-Grader P0 — 결함 1):
+                # rt_cd=0 은 "접수 성공"일 뿐 체결 아님. filled_qty=0/filled_price=None 로
+                # 정정 — fill_poller 가 inquire-ccnl polling 으로 실제 체결 시 FILLED 처리.
+                return OrderResult(
+                    order_id=order_id, status=OrderStatus.PENDING,
+                    filled_price=None, filled_qty=0.0,
+                    message=data.get("msg1", ""),
+                )
+            msg = data.get("msg1", data.get("msg", "알 수 없는 오류"))
+            logger.error(f"❌ [KISBroker][국내] 주문 거부: {msg}")
+            return self._rejected(msg)
+        except Exception as e:
+            logger.error(f"❌ [KISBroker][국내] place_order 오류: {e}")
+            return self._rejected(str(e))
+
+    # ── 해외 주문 ──────────────────────────────────────────────────────────────
+
+    def _place_order_overseas(self, order: Order) -> OrderResult:
+        """
+        해외 모의투자 주식 매수/매도 (VTTT1002U / VTTT1001U).
+        KIS 해외는 항상 지정가(ORD_DVSN=00) 사용 — 시장가 불안정 시장 다수.
+        """
+        is_buy  = order.side == OrderSide.BUY
+        tr_id   = "VTTT1002U" if is_buy else "VTTT1001U"
+        excg_cd = _get_excg_cd(order.ticker)
+        # ⭐ 2026-05-15 R-PRIORITY-1.4 (긴급 fix — MCA 전문바디 reject 원인):
+        # KIS 모의투자 해외주식은 **분수주(fractional share) 미지원**.
+        # ORD_QTY 에 소수점이 포함된 문자열 (예: "16.6512", "0.5", "1.0") 전송 시
+        # KIS 가 "MCA 전문바디 구성 중 오류가 발생하였습니다." (msg_cd=IGW00007) 로 거부.
+        # → 22:45 MXL / 22:52 IREN reject 의 직접 원인.
+        # 실측 (paper 발주, 5/14 23:18 KST):
+        #   "1"      → 성공 (rt_cd=0, ODNO=37998)
+        #   "16.6512"→ 실패 (rt_cd=1, msg_cd=IGW00007)
+        #   "0.5"    → 실패 (IGW00007)
+        #   "1.0"    → 실패 (IGW00007)
+        # Fix: 무조건 int 절삭. 1주 미만이면 0 → 호출 측에서 거부 처리.
+        _q = float(order.qty or 0)
+        _q_int = int(_q)  # 소수점 절삭 (분수주 미지원 → floor)
+        qty_str = str(max(_q_int, 0))
+        # 시장가 주문도 현재가를 지정가로 전달 (해외 시장가 미지원 거래소 대응)
+        prc_str = f"{order.price:.2f}" if order.price else "0"
+
+        # ⭐ 2026-05-15 R-PRIORITY-1.4: qty=0 (1주 미만 분수) 즉시 거부 — KIS 호출 회피.
+        if _q_int <= 0:
+            msg = (
+                f"분수주 미지원 (KIS 모의 해외) — qty={_q:.4f} → 0주 절삭 거부. "
+                f"capital 부족 또는 size_pct 너무 작음."
+            )
+            logger.error(f"❌ [KISBroker][해외] {order.ticker}: {msg}")
+            return self._rejected(msg)
+
+        payload = {
+            "CANO":             _ACCOUNT_NO,
+            "ACNT_PRDT_CD":     _ACCOUNT_PD,
+            "OVRS_EXCG_CD":     excg_cd,
+            "PDNO":             order.ticker,
+            "ORD_DVSN":         "00",       # 지정가 고정
+            "ORD_QTY":          qty_str,
+            "OVRS_ORD_UNPR":    prc_str,
+            "ORD_SVR_DVSN_CD":  "0",
+        }
+        try:
+            data = self._request_with_retry(
+                "POST",
+                f"{_MOCK_BASE}/uapi/overseas-stock/v1/trading/order",
+                tr_id, payload=payload,
+            )
+            if data.get("rt_cd") == "0":
+                order_id = data.get("output", {}).get("ODNO", "")
+                if order_id:
+                    self._order_excg[order_id] = excg_cd  # 취소 라우팅 캐시
+                logger.info(
+                    f"✅ [KISBroker][해외] {'매수' if is_buy else '매도'} 접수 (PENDING) "
+                    f"{order.ticker}({excg_cd}) {qty_str}주 @${prc_str}  주문번호={order_id}"
+                )
+                # ⭐ 2026-05-13 (Re-Re-Grader P0 — 결함 1):
+                # rt_cd=0 은 "접수" 일 뿐 체결 아님. filled_qty=0/filled_price=None.
+                return OrderResult(
+                    order_id=order_id, status=OrderStatus.PENDING,
+                    filled_price=None, filled_qty=0.0,
+                    message=data.get("msg1", ""),
+                )
+            msg = data.get("msg1", data.get("msg", "알 수 없는 오류"))
+            logger.error(f"❌ [KISBroker][해외] 주문 거부: {msg}")
+            return self._rejected(msg)
+        except Exception as e:
+            logger.error(f"❌ [KISBroker][해외] place_order 오류: {e}")
+            return self._rejected(str(e))
+
+    # ── place_bracket_order (S-6) ─────────────────────────────────────────────
+
+    def place_bracket_order(
+        self,
+        ticker: str,
+        qty: float,
+        entry_price: float,
+        stop_loss: float,
+        take_profit: float,
+        entry_type: str = "limit",
+    ) -> dict:
+        """⭐ S-6 (2026-05-13): bracket order emulation (entry + SL + TP).
+
+        KIS 는 native bracket (OCO) 주문 미지원 — emulate:
+          1) entry order 발주 (limit / market)
+          2) 모의투자: SL/TP 는 별도 발주 안 함 → engine/autosell.py watcher 위임
+             (bot down during gap-down 사고 시 무방비 위험은 watcher 가동 필요)
+          3) 실전 (Stage 7) 도입 시 OCO API 호출 코드 추가 예정
+
+        Args:
+          ticker:       종목 코드
+          qty:          수량 (정수 또는 소수)
+          entry_price:  진입 지정가 (market 인 경우 무시되지만 값 보존)
+          stop_loss:    손절 가격 (참고용 — autosell watcher 가 사용)
+          take_profit:  목표 가격 (참고용)
+          entry_type:   "limit" | "market"
+
+        Returns:
+          {
+            "entry_order_id":      str (성공 시 ODNO, 실패 시 ""),
+            "stop_loss_order_id":  None (모의: autosell 위임),
+            "take_profit_order_id": None,
+            "status":              "PENDING" | "FAILED",
+            "stop_loss":           float (참고용),
+            "take_profit":         float (참고용),
+            "message":             str,
+          }
+        """
+        otype = OrderType.MARKET if str(entry_type).lower() == "market" else OrderType.LIMIT
+        order = Order(
+            ticker=ticker,
+            side=OrderSide.BUY,
+            order_type=otype,
+            qty=qty,
+            price=entry_price,
+            stop_loss=stop_loss,
+            tp1=take_profit,
+            note=f"[Bracket] SL={stop_loss} TP={take_profit}",
+        )
+        result = self.place_order(order)
+        ok = (result.status == OrderStatus.PENDING or result.status == OrderStatus.FILLED)
+        return {
+            "entry_order_id":       result.order_id or "",
+            "stop_loss_order_id":   None,   # 모의: autosell 가 발동 (실전 Stage 7 에서 OCO 추가)
+            "take_profit_order_id": None,
+            "status":               "PENDING" if ok else "FAILED",
+            "stop_loss":            stop_loss,
+            "take_profit":          take_profit,
+            "message":              result.message or "",
+        }
+
+    # ── Partial-fill 추적 (Grader T P0) ───────────────────────────────────────
+
+    def track_partial_fills(self, order_id: str) -> dict:
+        """⭐ T-P0 (2026-05-13): KIS 체결내역 API 로 부분체결 누적 추적.
+
+        호출 시점마다 KIS `inquire-ccnl` 응답 항목들을 모아 누적 체결 수량 / 평균
+        체결가 / 부분체결 횟수 / 마지막 체결 시각 반환. autosell / executor 가 polling
+        하여 partial-fill state machine 갱신.
+
+        currency 별 endpoint:
+          KRW → /uapi/domestic-stock/v1/trading/inquire-ccnl (VTTC8001R)
+          USD → /uapi/overseas-stock/v1/trading/inquire-ccnl (VTTS3035R) — 해외 ccnl
+                ⚠️ 2026-05-26 R-PHANTOM-BUY-2: 이전 잘못된 path 'inquire-ccld' (404) →
+                'inquire-ccnl' 로 정정. fill_poller fill 확인 silent failure 원인이었음.
+
+        Args:
+          order_id: KIS ODNO (주문번호)
+
+        Returns:
+          {
+            "order_id":          str,
+            "cum_filled_qty":    float,
+            "avg_fill_px":       Optional[float],
+            "partial_fill_count": int,
+            "last_fill_ts":      Optional[str],
+            "partial_fills":     list[dict{ts,qty,price}],
+            "is_complete":       bool,   # 외부 호출자가 qty 와 비교 후 set
+            "raw":               list (원본 응답 — 디버그용),
+          }
+        """
+        if not order_id:
+            return {
+                "order_id": "", "cum_filled_qty": 0.0, "avg_fill_px": None,
+                "partial_fill_count": 0, "last_fill_ts": None,
+                "partial_fills": [], "is_complete": False, "raw": [],
+            }
+
+        # ── endpoint / param 분기 (KR / US 공통 패턴 — 당일 inquire-ccnl)
+        today = _kst_today_str()
+        if self.currency == "USD":
+            url   = f"{_MOCK_BASE}/uapi/overseas-stock/v1/trading/inquire-ccnl"
+            tr_id = "VTTS3035R"
+            params = {
+                "CANO":            _ACCOUNT_NO,
+                "ACNT_PRDT_CD":    _ACCOUNT_PD,
+                "OVRS_EXCG_CD":    "",     # 전 거래소
+                "PDNO":            "",
+                "ORD_STRT_DT":     today,
+                "ORD_END_DT":      today,
+                "SLL_BUY_DVSN":    "00",
+                "CCLD_NCCS_DVSN":  "00",
+                "SORT_SQN":        "DS",
+                "ORD_DT":          "",
+                "ORD_GNO_BRNO":    "",
+                "ODNO":            order_id,
+                "CTX_AREA_FK200":  "",
+                "CTX_AREA_NK200":  "",
+            }
+            qty_key   = "ft_ccld_qty"
+            price_key = "ft_ccld_unpr3"
+            ts_key    = "dmst_ord_dt"   # KIS 해외 — 국내일자 (체결 시각 키는 응답마다 다름)
+            ts_key2   = "ord_tmd"
+        else:
+            url   = f"{_MOCK_BASE}/uapi/domestic-stock/v1/trading/inquire-ccnl"
+            tr_id = "VTTC8001R"
+            params = {
+                "CANO":            _ACCOUNT_NO,
+                "ACNT_PRDT_CD":    _ACCOUNT_PD,
+                "INQR_STRT_DT":    today,
+                "INQR_END_DT":     today,
+                "SLL_BUY_DVSN_CD": "00",
+                "INQR_DVSN":       "00",
+                "PDNO":            "",
+                "CCLD_DVSN":       "01",
+                "ORD_GNO_BRNO":    "",
+                "ODNO":            order_id,
+                "INQR_DVSN_3":     "00",
+                "CTX_AREA_FK100":  "",
+                "CTX_AREA_NK100":  "",
+            }
+            qty_key   = "ccld_qty"
+            price_key = "avg_prvs"
+            ts_key    = "ord_dt"
+            ts_key2   = "ord_tmd"
+
+        partial_fills: list[dict] = []
+        cum_qty   = 0.0
+        cum_value = 0.0
+        last_ts: Optional[str] = None
+        raw_items: list = []
+
+        try:
+            data = self._request_with_retry("GET", url, tr_id, params=params)
+            if data.get("rt_cd") != "0":
+                logger.debug(
+                    f"[KISBroker] track_partial_fills({order_id}) 응답: {data.get('msg1','')}"
+                )
+                return {
+                    "order_id": order_id, "cum_filled_qty": 0.0, "avg_fill_px": None,
+                    "partial_fill_count": 0, "last_fill_ts": None,
+                    "partial_fills": [], "is_complete": False, "raw": [],
+                }
+            raw_items = data.get("output1") or []
+            for item in raw_items:
+                if order_id and item.get("odno", "") != order_id:
+                    continue
+                try:
+                    q = float(item.get(qty_key, 0) or 0)
+                    p = float(item.get(price_key, 0) or 0)
+                except (TypeError, ValueError):
+                    continue
+                if q <= 0:
+                    continue
+                ts = (
+                    (item.get(ts_key, "") or "") + (item.get(ts_key2, "") or "")
+                )
+                partial_fills.append({"ts": ts, "qty": q, "price": p})
+                cum_qty   += q
+                cum_value += q * p
+                if ts:
+                    last_ts = ts
+        except Exception as e:
+            logger.warning(f"[KISBroker] track_partial_fills({order_id}) 오류: {e}")
+
+        # ── Fallback: ccnl 에서 0건 → inquire-daily-ccld 로 완료 주문 재탐색 ────────
+        # KIS 모의투자 market order 는 즉시 체결 → ccnl inquiry 시점엔 이미 "완료" 상태.
+        # 완료 주문은 inquire-daily-ccld 에서 조회됨.
+        if cum_qty == 0 and order_id:
+            try:
+                if self.currency == "USD":
+                    fb_url = f"{_MOCK_BASE}/uapi/overseas-stock/v1/trading/inquire-ccnl"
+                    fb_tr  = "VTTS3035R"
+                    fb_params = {
+                        "CANO": _ACCOUNT_NO, "ACNT_PRDT_CD": _ACCOUNT_PD,
+                        "OVRS_EXCG_CD": "", "PDNO": "", "SORT_SQN": "DS",
+                        "ORD_STRT_DT": today, "ORD_END_DT": today,
+                        "SLL_BUY_DVSN": "00", "CCLD_NCCS_DVSN": "00",
+                        "ORD_DT": "", "ORD_GNO_BRNO": "", "ODNO": order_id,
+                        "CTX_AREA_FK200": "", "CTX_AREA_NK200": "",
+                    }
+                    fb_qty_key, fb_px_key = "ft_ccld_qty", "ft_ccld_unpr3"
+                else:
+                    fb_url = f"{_MOCK_BASE}/uapi/domestic-stock/v1/trading/inquire-daily-ccld"
+                    fb_tr  = "VTTC0081R"  # 일별주문체결조회 정식 TR_ID (VTTC8001R=ccnl)
+                    fb_params = {
+                        "CANO": _ACCOUNT_NO, "ACNT_PRDT_CD": _ACCOUNT_PD,
+                        "INQR_STRT_DT": today, "INQR_END_DT": today,
+                        "SLL_BUY_DVSN_CD": "00", "INQR_DVSN": "00",
+                        "PDNO": "", "CCLD_DVSN": "01",
+                        "ORD_GNO_BRNO": "", "ODNO": order_id,
+                        "INQR_DVSN_3": "00", "CTX_AREA_FK100": "", "CTX_AREA_NK100": "",
+                    }
+                    fb_qty_key, fb_px_key = "ccld_qty", "avg_prvs"
+                fb_data = self._request_with_retry("GET", fb_url, fb_tr, params=fb_params)
+                for item in (fb_data.get("output1") or []):
+                    if item.get("odno", "") != order_id:
+                        continue
+                    q = float(item.get(fb_qty_key, 0) or 0)
+                    p = float(item.get(fb_px_key, 0) or 0)
+                    if q > 0 and p > 0:
+                        partial_fills.append({"ts": today, "qty": q, "price": p})
+                        cum_qty   += q
+                        cum_value += q * p
+                        last_ts    = today
+                if cum_qty > 0:
+                    logger.debug(
+                        f"[KISBroker] track_partial_fills({order_id}) ccnl=0 → ccld fallback 성공 "
+                        f"qty={cum_qty} px={cum_value/cum_qty:.4f}"
+                    )
+            except Exception as _fb_e:
+                logger.debug(f"[KISBroker] track_partial_fills ccld fallback 실패 (무시): {_fb_e}")
+
+        avg_fill_px = (cum_value / cum_qty) if cum_qty > 0 else None
+
+        return {
+            "order_id":           order_id,
+            "cum_filled_qty":     cum_qty,
+            "avg_fill_px":        avg_fill_px,
+            "partial_fill_count": len(partial_fills),
+            "last_fill_ts":       last_ts,
+            "partial_fills":      partial_fills,
+            # is_complete 는 caller (executor / autosell) 가 원 주문 qty 와 비교 후 set.
+            "is_complete":        False,
+            "raw":                raw_items,
+        }
+
+    # ── Native bracket (OCO emulation) — Grader T P0 ──────────────────────────
+
+    def place_native_bracket(
+        self,
+        ticker: str,
+        qty: float,
+        entry_price: float,
+        stop_loss: float,
+        take_profit: float,
+        entry_type: str = "limit",
+    ) -> dict:
+        """⭐ T-P0 (2026-05-13): KIS native bracket 시도 (OCO emulation).
+
+        모의투자 환경에서는 KIS 가 native OCO (One-Cancels-Other) 를 공식 지원하지 않음.
+        시도 순서:
+          1) entry order 발주 (place_order)
+          2) 모의 환경 감지: SL/TP 사전 발주 (별도 limit) — KIS 모의 자동 OCO 미지원이므로
+             명시적 fallback 메시지 + status="FALLBACK_EMULATED" 반환.
+             autosell watcher (engine/autosell.py) 가 한쪽 fill 시 다른쪽 cancel 책임.
+          3) Stage 7 (실거래) — KIS 정식 OCO API 추가 예정 자리.
+
+        Returns:
+          {
+            "entry_order_id":       str,
+            "stop_loss_order_id":   Optional[str],
+            "take_profit_order_id": Optional[str],
+            "status":               "PENDING" | "FAILED" | "FALLBACK_EMULATED",
+            "stop_loss":            float,
+            "take_profit":          float,
+            "message":              str,
+            "native_supported":     bool,    # False — 모의 미지원 명시
+          }
+        """
+        otype = OrderType.MARKET if str(entry_type).lower() == "market" else OrderType.LIMIT
+        entry_order = Order(
+            ticker=ticker, side=OrderSide.BUY, order_type=otype,
+            qty=qty, price=entry_price,
+            stop_loss=stop_loss, tp1=take_profit,
+            note=f"[NativeBracket] SL={stop_loss} TP={take_profit}",
+        )
+        entry_res = self.place_order(entry_order)
+        entry_ok = entry_res.status in (OrderStatus.PENDING, OrderStatus.FILLED)
+        if not entry_ok:
+            return {
+                "entry_order_id":       entry_res.order_id or "",
+                "stop_loss_order_id":   None,
+                "take_profit_order_id": None,
+                "status":               "FAILED",
+                "stop_loss":            stop_loss,
+                "take_profit":          take_profit,
+                "message":              entry_res.message or "entry order rejected",
+                "native_supported":     False,
+            }
+
+        # ⭐ 2026-05-13 (Re-Grader P0): LIVE 모드 + entry FILLED 시 native bracket 발주.
+        # KIS 자체 OCO API 는 아직 없으므로 SL/TP 각각 별도 limit 발주 후
+        # bracket_pairs.json 에 영속 → bracket_watcher 가 sibling cancel 책임.
+        # 모의 모드 또는 LIVE preflight 실패 시 기존 FALLBACK_EMULATED 유지 (autosell 위임).
+        try:
+            mode = (os.getenv("STOCKBOT_TRADING_MODE", "kis_mock") or "kis_mock").lower()
+        except Exception:
+            mode = "kis_mock"
+
+        live_ok = False
+        # ⭐ 2026-05-13 (Re-Re-Grader P0 — 결함 1+2):
+        # KIS 응답 rt_cd=0 은 PENDING (접수) 일 뿐 — entry FILLED 만 조건이면 native bracket
+        # 영원히 발동 X. PENDING/FILLED 둘 다 LIVE preflight 통과 후 분기.
+        # PENDING 시: bracket_manager.enqueue_bracket_after_fill 로 fill 감지 후 SL/TP 발주.
+        if mode == "live" and entry_res.status in (OrderStatus.PENDING, OrderStatus.FILLED):
+            try:
+                from utils.live_mode_guard import live_mode_preflight
+                live_ok, _issues, _info = live_mode_preflight()
+            except Exception as _e:
+                logger.warning(
+                    f"[KISBroker] live_mode_preflight 호출 실패 — fallback emulation: {_e}"
+                )
+                live_ok = False
+
+        # PENDING 분기 — entry 가 아직 체결 전이면 SL/TP 직접 발주 보류, fill 감지 후 발주 enqueue.
+        if live_ok and entry_res.status == OrderStatus.PENDING:
+            market = "US" if self.currency == "USD" else "KR"
+            try:
+                from engine.bracket_manager import enqueue_bracket_after_fill
+                enqueue_bracket_after_fill(
+                    entry_id=entry_res.order_id or "",
+                    sl_price=float(stop_loss),
+                    tp_price=float(take_profit),
+                    ticker=ticker,
+                    qty=qty,
+                    market=market,
+                    broker_ref=self,
+                )
+                # fill_poller 등록 — entry 체결 감지 + bracket 자동 발주 트리거
+                try:
+                    from engine.fill_poller import register_pending
+                    register_pending(
+                        broker=self,
+                        order_id=entry_res.order_id or "",
+                        ticker=ticker,
+                        side="BUY",
+                        qty=qty,
+                        limit_price=entry_price,
+                        stop_loss=stop_loss,
+                        tp1=take_profit,
+                        bracket_enqueued=True,
+                    )
+                except Exception as _fe:
+                    logger.warning(f"[KISBroker] fill_poller register 실패: {_fe}")
+                logger.info(
+                    f"⏳ [KISBroker] BRACKET_PENDING_FILL — {ticker} entry={entry_res.order_id} "
+                    f"SL={stop_loss} TP={take_profit} (fill_poller 가 fill 감지 시 자동 SL/TP 발주)"
+                )
+                return {
+                    "entry_order_id":       entry_res.order_id or "",
+                    "stop_loss_order_id":   None,
+                    "take_profit_order_id": None,
+                    "sl_order_id":          None,
+                    "tp_order_id":          None,
+                    "status":               "BRACKET_PENDING_FILL",
+                    "stop_loss":            stop_loss,
+                    "take_profit":          take_profit,
+                    "message":              "entry PENDING — fill 감지 후 SL/TP 자동 발주 enqueue 완료",
+                    "native_supported":     True,
+                    "market":               market,
+                }
+            except Exception as _ee:
+                logger.error(
+                    f"[KISBroker] enqueue_bracket_after_fill 실패 — fallback: {_ee}"
+                )
+
+        if live_ok and entry_res.status == OrderStatus.FILLED:
+            # SL limit (slightly_below trigger 의도 — stop-loss-protect 지정가 매도)
+            sl_order = Order(
+                ticker=ticker, side=OrderSide.SELL, order_type=OrderType.LIMIT,
+                qty=qty, price=stop_loss,
+                note=f"[NativeBracket-SL] entry={entry_res.order_id}",
+            )
+            tp_order = Order(
+                ticker=ticker, side=OrderSide.SELL, order_type=OrderType.LIMIT,
+                qty=qty, price=take_profit,
+                note=f"[NativeBracket-TP] entry={entry_res.order_id}",
+            )
+            sl_res = self.place_order(sl_order)
+            tp_res = self.place_order(tp_order)
+            sl_ok = sl_res.status in (OrderStatus.PENDING, OrderStatus.FILLED)
+            tp_ok = tp_res.status in (OrderStatus.PENDING, OrderStatus.FILLED)
+
+            if sl_ok and tp_ok:
+                market = "US" if self.currency == "USD" else "KR"
+                self._persist_bracket_pair(
+                    entry_id=entry_res.order_id or "",
+                    sl_id=sl_res.order_id or "",
+                    tp_id=tp_res.order_id or "",
+                    ticker=ticker, qty=qty, market=market,
+                )
+                logger.info(
+                    f"✅ [KISBroker] NATIVE_OCO 발주 완료 — {ticker} entry={entry_res.order_id} "
+                    f"sl={sl_res.order_id}@{stop_loss} tp={tp_res.order_id}@{take_profit}"
+                )
+                return {
+                    "entry_order_id":       entry_res.order_id or "",
+                    "stop_loss_order_id":   sl_res.order_id or "",
+                    "take_profit_order_id": tp_res.order_id or "",
+                    "sl_order_id":          sl_res.order_id or "",
+                    "tp_order_id":          tp_res.order_id or "",
+                    "status":               "NATIVE_OCO",
+                    "stop_loss":            stop_loss,
+                    "take_profit":          take_profit,
+                    "message":              "KIS native bracket (SL+TP limit) 발주 — bracket_watcher 가 sibling cancel",
+                    "native_supported":     True,
+                    "market":               market,
+                }
+            # SL/TP 중 하나라도 실패 → 발주된 leg 취소 시도 + fallback
+            logger.error(
+                f"[KISBroker] native bracket leg 실패 — sl_ok={sl_ok} tp_ok={tp_ok}. "
+                f"발주된 leg 취소 후 fallback emulation 으로 전환."
+            )
+            try:
+                if sl_ok and sl_res.order_id:
+                    self.cancel_order(sl_res.order_id)
+                if tp_ok and tp_res.order_id:
+                    self.cancel_order(tp_res.order_id)
+            except Exception as _ce:
+                logger.warning(f"[KISBroker] native bracket 부분 leg 취소 실패: {_ce}")
+
+        # 모의 환경 또는 LIVE 분기 실패 → 명시적 fallback (autosell watcher 위임).
+        logger.warning(
+            f"[KISBroker] place_native_bracket: fallback emulation "
+            f"({ticker} entry_id={entry_res.order_id} mode={mode}). "
+            f"SL={stop_loss} TP={take_profit} 는 autosell watcher 가 평가."
+        )
+        return {
+            "entry_order_id":       entry_res.order_id or "",
+            "stop_loss_order_id":   None,
+            "take_profit_order_id": None,
+            "status":               "FALLBACK_EMULATED",
+            "stop_loss":            stop_loss,
+            "take_profit":          take_profit,
+            "message":              "KIS native OCO 미적용 (모의 또는 preflight 실패) — autosell SL/TP 위임",
+            "native_supported":     False,
+        }
+
+    # ── bracket_pairs.json 영속 (NATIVE_OCO 추적) ─────────────────────────────
+
+    @staticmethod
+    def _bracket_pairs_path() -> str:
+        return os.path.join(
+            os.path.dirname(__file__), "..", "..", "data", "cache", "bracket_pairs.json"
+        )
+
+    @classmethod
+    def _persist_bracket_pair(
+        cls, entry_id: str, sl_id: str, tp_id: str,
+        ticker: str, qty: float, market: str,
+    ) -> None:
+        """bracket_pairs.json append. ⭐ S+++ 갭2: bracket_manager._acquire_file_lock 으로
+        멀티프로세스 race 가드 (POSIX flock / Windows msvcrt). RLock 은 호출 stack 상위에서 적용."""
+        path = cls._bracket_pairs_path()
+        # bracket_manager 의 file lock helper 재사용 — lock 파일 경로 일치 보장
+        try:
+            from engine.bracket_manager import _acquire_file_lock as _bm_lock
+        except Exception:
+            import contextlib as _ct
+            @_ct.contextmanager
+            def _bm_lock(_p=None):  # type: ignore[no-redef]
+                yield
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with _bm_lock(path):
+                pairs: list[dict] = []
+                if os.path.exists(path):
+                    try:
+                        with open(path, "r", encoding="utf-8") as f:
+                            loaded = json.load(f)
+                        if isinstance(loaded, list):
+                            pairs = loaded
+                    except Exception as _re:
+                        logger.warning(f"[KISBroker] bracket_pairs.json 읽기 실패 (재생성): {_re}")
+                        pairs = []
+                pairs.append({
+                    "entry_id":   entry_id,
+                    "sl_id":      sl_id,
+                    "tp_id":      tp_id,
+                    "ticker":     ticker,
+                    "qty":        qty,
+                    "created_ts": time.time(),
+                    "market":     market,
+                })
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(pairs, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.error(f"[KISBroker] bracket_pairs.json 저장 실패: {e}")
+
+    # ── cancel_order ───────────────────────────────────────────────────────────
+
+    def cancel_order(self, order_id: str) -> bool:
+        if self.currency == "USD":
+            return self._cancel_order_overseas(order_id)
+        return self._cancel_order_domestic(order_id)
+
+    def _cancel_order_domestic(self, order_id: str) -> bool:
+        """국내 모의투자 주문 취소 (VTTC0803U)."""
+        payload = {
+            "CANO":               _ACCOUNT_NO,
+            "ACNT_PRDT_CD":       _ACCOUNT_PD,
+            "KRX_FWDG_ORD_ORGNO": "",
+            "ORGN_ODNO":          order_id,
+            "ORD_DVSN":           "00",
+            "RVSE_CNCL_DVSN_CD":  "02",
+            "ORD_QTY":            "0",
+            "ORD_UNPR":           "0",
+            "QTY_ALL_ORD_YN":     "Y",
+        }
+        try:
+            data = self._request_with_retry(
+                "POST",
+                f"{_MOCK_BASE}/uapi/domestic-stock/v1/trading/order-rvsecncl",
+                "VTTC0803U", payload=payload,
+            )
+            ok = data.get("rt_cd") == "0"
+            if ok:
+                logger.info(f"✅ [KISBroker][국내] 주문 취소 완료: {order_id}")
+            return ok
+        except Exception as e:
+            logger.error(f"❌ [KISBroker][국내] cancel_order 오류: {e}")
+            return False
+
+    def _cancel_order_overseas(self, order_id: str) -> bool:
+        """해외 모의투자 주문 취소 (VTTT1004U)."""
+        excg_cd = self._order_excg.get(order_id, "NASD")
+        payload = {
+            "CANO":              _ACCOUNT_NO,
+            "ACNT_PRDT_CD":      _ACCOUNT_PD,
+            "OVRS_EXCG_CD":      excg_cd,
+            "PDNO":              "",
+            "ORGN_ODNO":         order_id,
+            "ORD_SVR_DVSN_CD":   "0",
+            "ORD_DVSN":          "00",
+            "RVSE_CNCL_DVSN_CD": "02",
+            "ORD_QTY":           "0",
+            "OVRS_ORD_UNPR":     "0",
+            "ORD_QTY_ALL_YN":    "Y",
+        }
+        try:
+            data = self._request_with_retry(
+                "POST",
+                f"{_MOCK_BASE}/uapi/overseas-stock/v1/trading/order-rvsecncl",
+                "VTTT1004U", payload=payload,
+            )
+            ok = data.get("rt_cd") == "0"
+            if ok:
+                logger.info(f"✅ [KISBroker][해외] 주문 취소 완료: {order_id}")
+                self._order_excg.pop(order_id, None)
+            return ok
+        except Exception as e:
+            logger.error(f"❌ [KISBroker][해외] cancel_order 오류: {e}")
+            return False
+
+    # ── get_all_positions ──────────────────────────────────────────────────────
+
+    def get_all_positions(self) -> list[Position]:
+        if self.currency == "USD":
+            return self._get_all_positions_overseas()
+        return self._get_all_positions_domestic()
+
+    def _get_all_positions_domestic(self) -> list[Position]:
+        """국내 모의투자 주식 잔고 조회 (VTTC8434R) — 5초 캐시."""
+        cached = self._cache_get("positions_kr")
+        if cached is not None:
+            return cached
+        params = {
+            "CANO":                  _ACCOUNT_NO,
+            "ACNT_PRDT_CD":          _ACCOUNT_PD,
+            "AFHR_FLPR_YN":          "N",
+            "OFL_YN":                "",
+            "INQR_DVSN":             "02",
+            "UNPR_DVSN":             "01",
+            "FUND_STTL_ICLD_YN":     "N",
+            "FNCG_AMT_AUTO_RDPT_YN": "N",
+            "PRCS_DVSN":             "01",
+            "CTX_AREA_FK100":        "",
+            "CTX_AREA_NK100":        "",
+        }
+        positions: list[Position] = []
+        try:
+            data = self._request_with_retry(
+                "GET",
+                f"{_MOCK_BASE}/uapi/domestic-stock/v1/trading/inquire-balance",
+                "VTTC8434R", params=params,
+            )
+            if data.get("rt_cd") != "0":
+                logger.warning(f"[KISBroker][국내] 잔고조회 실패: {data.get('msg1','')}")
+                return []
+            for item in data.get("output1", []):
+                qty = float(item.get("hldg_qty", 0))
+                if qty <= 0:
+                    continue
+                positions.append(Position(
+                    ticker        = item.get("pdno", ""),
+                    qty           = qty,
+                    avg_cost      = float(item.get("pchs_avg_pric", 0)),
+                    current_price = float(item.get("prpr", 0)),
+                    name          = (item.get("prdt_name") or "").strip(),
+                ))
+        except Exception as e:
+            logger.error(f"❌ [KISBroker][국내] get_all_positions 오류: {e}")
+        self._cache_set("positions_kr", positions)
+        return positions
+
+    def _get_all_positions_overseas(self) -> list[Position]:
+        """
+        해외 모의투자 잔고 조회 (VTTS3012R) — 전 거래소 통합 + 5초 캐시.
+
+        ⭐ 2026-05-12 fix: URL/필수 파라미터 정정.
+          - URL: `inquire-present-balance` → `inquire-balance` (VTTS3012R 정식 path)
+          - 필수: OVRS_EXCG_CD (거래소 코드), TR_CRCY_CD (통화), CTX_AREA_FK200/NK200 (페이징)
+          - NASD/NYSE/AMEX 3 거래소 순회하여 보유 종목 통합 (KIS API 가 거래소별 분리 응답)
+        """
+        cached = self._cache_get("positions_us")
+        if cached is not None:
+            return cached
+        # ⭐ 2026-05-15 R-PRIORITY-1.6 — ticker dedupe.
+        # KIS 모의투자 해외 잔고 API 가 거래소별 쿼리 (NASD/NYSE/AMEX) 마다 보유 종목을
+        # 모두 반환 (거래소 필터링 안 됨) → 같은 종목이 거래소 수 만큼 중복 append.
+        # 사용자 보고: F/RDW/STUB 가 포지션 조회 시 2번씩 표시.
+        # Fix: ticker key dict → 동일 ticker 면 마지막 응답으로 override (qty/avg_cost 동일).
+        positions_dedup: dict[str, Position] = {}
+        for excg in ("NASD", "NYSE", "AMEX"):
+            params = {
+                "CANO":            _ACCOUNT_NO,
+                "ACNT_PRDT_CD":    _ACCOUNT_PD,
+                "OVRS_EXCG_CD":    excg,
+                "TR_CRCY_CD":      "USD",
+                "CTX_AREA_FK200":  "",
+                "CTX_AREA_NK200":  "",
+            }
+            try:
+                data = self._request_with_retry(
+                    "GET",
+                    f"{_MOCK_BASE}/uapi/overseas-stock/v1/trading/inquire-balance",
+                    "VTTS3012R", params=params,
+                )
+                if data.get("rt_cd") != "0":
+                    logger.debug(
+                        f"[KISBroker][해외/{excg}] 잔고조회: {data.get('msg1','')}"
+                    )
+                    continue
+                for item in data.get("output1", []):
+                    qty = float(item.get("ovrs_cblc_qty", 0))
+                    if qty <= 0:
+                        continue
+                    ticker = item.get("ovrs_pdno", "")
+                    if not ticker:
+                        continue
+                    # KIS 해외 응답 키: ovrs_item_name (영문 한글 표기) — 종목명
+                    item_name = (
+                        item.get("ovrs_item_name")
+                        or item.get("prdt_name")
+                        or ""
+                    ).strip()
+                    # dedupe — 같은 ticker 이미 있으면 override (KIS 가 거래소별 동일 데이터 반환)
+                    positions_dedup[ticker] = Position(
+                        ticker        = ticker,
+                        qty           = qty,
+                        avg_cost      = float(item.get("pchs_avg_pric", 0)),
+                        current_price = float(item.get("now_pric2", 0)),
+                        name          = item_name,
+                    )
+            except Exception as e:
+                logger.error(f"❌ [KISBroker][해외/{excg}] get_all_positions 오류: {e}")
+        positions = list(positions_dedup.values())
+        self._cache_set("positions_us", positions)
+        return positions
+
+    def get_position(self, ticker: str) -> Optional[Position]:
+        return next((p for p in self.get_all_positions() if p.ticker == ticker), None)
+
+    # ── get_balance ────────────────────────────────────────────────────────────
+
+    def get_balance(self) -> Balance:
+        if self.currency == "USD":
+            return self._get_balance_overseas()
+        return self._get_balance_domestic()
+
+    def _get_balance_domestic(self) -> Balance:
+        """국내 모의투자 예수금 + 총평가액 (VTTC8434R output2) — 5초 캐시."""
+        cached = self._cache_get("balance_kr")
+        if cached is not None:
+            return cached
+        params = {
+            "CANO":                  _ACCOUNT_NO,
+            "ACNT_PRDT_CD":          _ACCOUNT_PD,
+            "AFHR_FLPR_YN":          "N",
+            "OFL_YN":                "",
+            "INQR_DVSN":             "02",
+            "UNPR_DVSN":             "01",
+            "FUND_STTL_ICLD_YN":     "N",
+            "FNCG_AMT_AUTO_RDPT_YN": "N",
+            "PRCS_DVSN":             "01",
+            "CTX_AREA_FK100":        "",
+            "CTX_AREA_NK100":        "",
+        }
+        try:
+            data = self._request_with_retry(
+                "GET",
+                f"{_MOCK_BASE}/uapi/domestic-stock/v1/trading/inquire-balance",
+                "VTTC8434R", params=params,
+            )
+            if data.get("rt_cd") == "0":
+                summary = (data.get("output2") or [{}])[0]
+                cash  = float(summary.get("dnca_tot_amt", 0))
+                total = float(summary.get("tot_evlu_amt", 0))
+                bal = Balance(cash=cash, total_value=total, currency="KRW")
+                self._cache_set("balance_kr", bal)
+                return bal
+        except Exception as e:
+            logger.error(f"❌ [KISBroker][국내] get_balance 오류: {e}")
+        return Balance(cash=0, total_value=0, currency="KRW")
+
+    def _get_balance_overseas(self) -> Balance:
+        """
+        해외 모의투자 USD 잔고 (VTTS3012R output2) — 5초 캐시.
+
+        ⭐ 2026-05-12 fix: URL/필수 파라미터 정정 (_get_all_positions_overseas 와 동일 API).
+        ⭐ 2026-05-12 통합증거금 (KIS_INTEGRATED_MARGIN_ON=1): KRW 잔고 USD 환산 합산.
+          → 사용자가 KIS 앱에서 "외화증거금 통합" ON 설정했으면 KRW 잔고로 USD 매수 가능.
+          → 봇 내부 가드 (executor: total_value 기반 size 계산 + cash 잔고 부족 체크) 가
+             USD 잔고만 보고 매수 차단하던 결함 해소.
+          → KIS_INTEGRATED_MARGIN_RATIO (default 1.0) 으로 KRW 환산분 사용 비율 조정.
+        """
+        cached = self._cache_get("balance_us")
+        if cached is not None:
+            return cached
+        params = {
+            "CANO":            _ACCOUNT_NO,
+            "ACNT_PRDT_CD":    _ACCOUNT_PD,
+            "OVRS_EXCG_CD":    "NASD",   # 외화 현금은 거래소 무관 — NASD 대표
+            "TR_CRCY_CD":      "USD",
+            "CTX_AREA_FK200":  "",
+            "CTX_AREA_NK200":  "",
+        }
+        cash_usd_native = 0.0
+        pos_total_usd   = 0.0
+        try:
+            data = self._request_with_retry(
+                "GET",
+                f"{_MOCK_BASE}/uapi/overseas-stock/v1/trading/inquire-balance",
+                "VTTS3012R", params=params,
+            )
+            if data.get("rt_cd") == "0":
+                # output2 = 계좌 요약 (단일 dict 또는 리스트)
+                raw2 = data.get("output2") or {}
+                if isinstance(raw2, list):
+                    raw2 = raw2[0] if raw2 else {}
+                # KIS VTTS3012R output2 키 (외화 잔고):
+                #   frcr_dncl_amt1 / frcr_dncl_amt2 = 외화 예수금
+                #   frcr_evlu_amt2 = 외화 평가금액 (포지션)
+                #   evlu_amt_smtl_amt = 평가금액 합계
+                cash_usd_native = float(
+                    raw2.get("frcr_dncl_amt2")
+                    or raw2.get("frcr_dncl_amt_2")
+                    or raw2.get("frcr_dncl_amt1")
+                    or 0
+                )
+                # 포지션 평가는 _get_all_positions_overseas 합산이 가장 신뢰적
+                pos_total_usd = sum(
+                    p.qty * p.current_price for p in self._get_all_positions_overseas()
+                )
+        except Exception as e:
+            logger.error(f"❌ [KISBroker][해외] get_balance 오류: {e}")
+
+        # ── 통합증거금 모드: KRW 잔고 USD 환산 추가 ────────────────────────
+        krw_equiv_usd_cash  = 0.0
+        krw_equiv_usd_total = 0.0
+        try:
+            from config.settings import KIS_INTEGRATED_MARGIN_ON, KIS_INTEGRATED_MARGIN_RATIO
+            if KIS_INTEGRATED_MARGIN_ON:
+                # KRW 잔고 직접 조회 (별도 KISBroker 인스턴스 안 만들고 메서드 재사용)
+                kr_bal = self._get_balance_domestic()
+                ratio = max(0.0, min(KIS_INTEGRATED_MARGIN_RATIO, 1.0))
+                if kr_bal.cash > 0 or kr_bal.total_value > 0:
+                    try:
+                        from utils.fx_singleton import krw_to_usd
+                        krw_equiv_usd_cash  = krw_to_usd(kr_bal.cash)        * ratio
+                        krw_equiv_usd_total = krw_to_usd(kr_bal.total_value) * ratio
+                    except Exception as fx_e:
+                        logger.warning(f"[KISBroker] 통합증거금 FX 환산 실패: {fx_e}")
+        except Exception as e:
+            logger.debug(f"[KISBroker] 통합증거금 설정 조회 무시: {e}")
+
+        total_cash  = cash_usd_native + krw_equiv_usd_cash
+        total_value = cash_usd_native + pos_total_usd + krw_equiv_usd_total
+        bal = Balance(cash=total_cash, total_value=total_value, currency="USD")
+        self._cache_set("balance_us", bal)
+        return bal
+
+    # ── get_order_history ──────────────────────────────────────────────────────
+
+    def get_order_history(self, limit: int = 50) -> list[OrderResult]:
+        if self.currency == "USD":
+            return self._get_order_history_overseas(limit)
+        return self._get_order_history_domestic(limit)
+
+    def _get_order_history_domestic(self, limit: int = 50) -> list[OrderResult]:
+        """국내 당일 체결 내역 조회 (VTTC8001R)."""
+        today  = _kst_today_str()
+        params = {
+            "CANO":            _ACCOUNT_NO,
+            "ACNT_PRDT_CD":    _ACCOUNT_PD,
+            "INQR_STRT_DT":    today,
+            "INQR_END_DT":     today,
+            "SLL_BUY_DVSN_CD": "00",
+            "INQR_DVSN":       "00",
+            "PDNO":            "",
+            "CCLD_DVSN":       "01",
+            "ORD_GNO_BRNO":    "",
+            "ODNO":            "",
+            "INQR_DVSN_3":     "00",
+            "CTX_AREA_FK100":  "",
+            "CTX_AREA_NK100":  "",
+        }
+        results: list[OrderResult] = []
+        try:
+            data = self._request_with_retry(
+                "GET",
+                f"{_MOCK_BASE}/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
+                "VTTC8001R", params=params,
+            )
+            for item in (data.get("output1") or [])[:limit]:
+                results.append(OrderResult(
+                    order_id     = item.get("odno", ""),
+                    status       = OrderStatus.FILLED,
+                    filled_price = float(item.get("avg_prvs", 0)),
+                    filled_qty   = float(item.get("tot_ccld_qty", 0)),
+                    message      = item.get("pdno", ""),
+                ))
+        except Exception as e:
+            logger.error(f"❌ [KISBroker][국내] get_order_history 오류: {e}")
+            raise
+        return results
+
+    def _get_order_history_overseas(self, limit: int = 50) -> list[OrderResult]:
+        """해외 당일 체결 내역 조회 (VTTS3035R)."""
+        today  = _kst_today_str()
+        params = {
+            "CANO":            _ACCOUNT_NO,
+            "ACNT_PRDT_CD":    _ACCOUNT_PD,
+            "INQR_STRT_DT":    today,
+            "INQR_END_DT":     today,
+            "SLL_BUY_DVSN_CD": "00",
+            "OVRS_EXCG_CD":    "",     # 전 거래소
+            "PDNO":            "",
+            "INQR_DVSN":       "00",
+            "CTX_AREA_FK200":  "",
+            "CTX_AREA_NK200":  "",
+        }
+        results: list[OrderResult] = []
+        try:
+            data = self._request_with_retry(
+                "GET",
+                f"{_MOCK_BASE}/uapi/overseas-stock/v1/trading/inquire-ccnl",
+                "VTTS3035R", params=params,
+            )
+            for item in (data.get("output1") or [])[:limit]:
+                results.append(OrderResult(
+                    order_id     = item.get("odno", ""),
+                    status       = OrderStatus.FILLED,
+                    filled_price = float(item.get("ft_ccld_unpr3", 0)),  # 체결단가
+                    filled_qty   = float(item.get("ft_ccld_qty",   0)),  # 체결수량
+                    message      = item.get("ovrs_pdno", ""),
+                ))
+        except Exception as e:
+            logger.error(f"❌ [KISBroker][해외] get_order_history 오류: {e}")
+            raise
+        return results
+
+
+# ── Process-wide singleton factory (R3 Hygiene fix, 2026-05-13) ─────────────
+# 다중 Executor instance(분석/매매 봇 분리) 또는 reload 시 KISBroker 가 currency 당
+# 2개 이상 생성되면 토큰 캐시·잔고 캐시가 instance 마다 분리되어 race + EGW00133
+# (토큰 발급 분당 1회) 위반 가능. process 당 currency 별 1개 강제.
+_KIS_INSTANCE_LOCK = threading.RLock()
+_KIS_INSTANCES: dict[str, KISBroker] = {}
+
+
+def get_kis_broker(currency: str = "KRW", is_mock: bool = True) -> KISBroker:
+    """프로세스 전역 KISBroker 인스턴스 반환 (currency 별 singleton).
+
+    Args:
+        currency: "KRW" (국내 모의) | "USD" (해외 모의)
+        is_mock:  True 만 허용 — False 시 KISBroker.__init__ 가 RuntimeError 발생.
+
+    Returns:
+        currency 당 동일한 KISBroker 인스턴스 (재사용).
+    """
+    key = (currency or "KRW").upper()
+    with _KIS_INSTANCE_LOCK:
+        inst = _KIS_INSTANCES.get(key)
+        if inst is None:
+            inst = KISBroker(is_mock=is_mock, currency=key)
+            _KIS_INSTANCES[key] = inst
+        return inst
+
+
+def _reset_kis_singletons_for_test() -> None:
+    """테스트 전용 — singleton 캐시 초기화."""
+    with _KIS_INSTANCE_LOCK:
+        _KIS_INSTANCES.clear()

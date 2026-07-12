@@ -288,8 +288,12 @@ oversold는 net-negative) ③가격제약(US=LULD/서킷) 거리를 진입·타�
 
 ## §10. V2/V2_1 자산 인벤토리 (실코드 확인 — 재사용 판정)
 
-**총평**: V2(/Users/ljm/STOCKBOT_V2) = 실가동됐던 완성형 미장 시스템(2026-05 라이브까지·postmortem 존재).
+**총평**: V2(구 /Users/ljm/STOCKBOT_V2) = 실가동됐던 완성형 미장 시스템(2026-05 라이브까지·postmortem 존재).
 V2_1 = 시장 1급 enum(KR/US) 스캐폴딩. **골격은 V2_1, 실동작 레퍼런스는 V2.**
+> ⚠️ **V2/V2_1 폴더 삭제(owner 지시 2026-07-12)** — U5 급소 2건만 리포로 수확:
+> `docs/reference/v2_us_kis_broker_reference.py.txt`(해외 주문 페이로드·거래소코드 1차 레퍼런스) ·
+> `docs/reference/v2_us_autotrade_postmortem_2026-05-15.md`(PENDING churn 사고 원문). 그 외 자산은
+> 이 절(§10)의 요지 기록으로 소모 완료(캘린더 pin 대조·kis_readonly 정제판·스캐너 아이디어 목록).
 
 **REUSE (그대로 이식 가치)**
 - `V2/utils/us_market_calendar.py`(170L)+`market_calendar.py` — NYSE 세션 SSOT(휴일·13:00 단축장·zoneinfo ET DST). 연도만 갱신.
@@ -316,7 +320,7 @@ V2_1 = 시장 1급 enum(KR/US) 스캐폴딩. **골격은 V2_1, 실동작 레퍼�
 
 ## §11. ★ V2 미장 자동매매 사고 (postmortem 승계 — 설계 1급 입력)
 
-`V2/pipeline/docs/CLAUDE_HANDOFF_US_AUTOTRADE_POSTMORTEM_2026-05-15.md`:
+`docs/reference/v2_us_autotrade_postmortem_2026-05-15.md`(V2 원본 수확 사본 — V2 폴더 삭제 2026-07-12):
 2026-05-14 KIS 해외 모의투자 실매매에서 **주문 `PENDING` 상태를 실패로 오해석 → STUB 반복 매도/재매수
 churn → daily DD -15.9% → FULL AUTOEXEC NO-GO.**
 → us_flow 주문경로 요건(plan.md §4): KIS 해외 주문 상태 semantics 실측 → OSM 전이표에 PENDING 합법 상태로
