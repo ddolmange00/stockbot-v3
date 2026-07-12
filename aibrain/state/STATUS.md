@@ -4,6 +4,28 @@
 > 손으로 status 적지 말 것.
 
 
+현재: **[2026-07-13 (attended) — ★U5 코어(오프라인) 완료: 미장 주문경로 OSM·클라이언트·reconciler·churn (owner "다 해보자 차근차근 정확하게·안되면 opus")]**
+**정리 선행**: ①API 키 = V3 env 에 데이터공급자 10종+KIS 이미 채워짐(V2 마이그레이션 불필요·값 미출력
+실측)·미발급=Alpaca/USD_KRW ②V2/V2_1/backup 391M 삭제(휴지통·U5 급소 2건 docs/reference 수확 후).
+**U5 실전 주문 계약 1차출처 확정**(open-trading-api byte 검증 — us_flow/execute/research.md §2): TR
+TTTT1002U/1006U·OVRS_EXCG_CD 주문계 NASD/NYSE/AMEX·매수 ORD_DVSN 00/32/34(시장가 매수 부재=limit-only
+정합)·hashkey 미사용·rt_cd=0=접수≠체결·ccnl ft_ccld_qty=체결진실. 정정 1건=모의 매도 TR 자기모순 미확인.
+**U5 ✅구현**(us_trade/execute·전부 미러 — KR 라이브 안전코어 무접촉): us_order_state(PENDING 합법
+OSM·PENDING_SUBMIT→FILL 직행 전이 부재로 postmortem -15.9% 오인 구조차단·overfill/UNKNOWN blocking/
+fail-safe)·us_kis_order_client(4중 게이트 KR 미러·§2 body verbatim·발주 재시도 금지·ODNO fail-closed·
+us_tick 매수내림/매도올림)·us_order_query(nccs/ccnl 파서·KIS error=raise)·us_fill_reconcile(ccnl 델타
+멱등·lost-ack 복구·불일치=UNKNOWN 동결)·us_order_churn(멱등키+rate cap). **검수 safety-auditor
+MERGE-OK**(오프라인 게이트·콜러 0=실피해 경로 부재) — F1 sub-$1 포맷 즉시수정·F3 org_no 정합화·F4
+latent 등재. 신규 테스트 78. verdict=`self-reviewed, no cross-model`(Grok=라이브 점화 직전 예약).
+검증: **전체 pytest 10322 passed·2 skipped·ruff clean·KR 무접촉**.
+**U5 잔여(라이브 점화 게이트·비타협)**: ①러너 통합(OSM+client+reconciler 배선·daily-loss auto-kill·
+F4 cum 정합)·②Grok 모델-독립 교차·③점화 체크리스트 US판·④실계좌 probe P-U5-1~5(rt_cd=0→ccnl 지연·
+부분체결·LOC·rate·EXCD 코드 불일치)·⑤owner ENABLE_TRADING 게이트. **오프라인까진 완성·라이브는 전부
+게이트 뒤.**
+**남은 프로그램(owner "다 해보자")**: U4b(분봉 fill 상향·ORB 시드)·레짐 v1(SPY/QQQ ETF)·표면 2종
+(discord 무키 브리핑/검색/포지션/스캔알림/추천 + telegram 자동매매 알림)·launchd 야간·대시보드 shadow
+패널. **다음 세션/Opus 이어받기 지점 = 이 목록**(각 us_flow 계층 research/plan 규약).
+─────────────────────────────────────────
 현재: **[2026-07-12 (attended) — ★U4 완료: 미장 shadow 매매 v1 (owner "미장 매매 구축 이어서 진행")]**
 **실사 반증이 슬라이스를 재기준**(researcher·lead 대조): 킥오프 "ShadowBook 재사용(tick_fn 주입)" =
 존재하지 않는 seam(grep 0건·코어 8계층+kr_tick/cost_model 결합 = 경계 양립 불가) → **US 미러 신설**.
