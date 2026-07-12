@@ -15,6 +15,7 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
+from trade.shared.contracts.strategy_catalog import derive_grant_trigger_map
 from trade.strategy.ranking.candidate_ranker import SELECTION_POLICY, rank
 from trade.strategy.signals.enrich.fundamentals import (
     TAG_DISCLOSURE_BLOCK_RISK,
@@ -32,7 +33,6 @@ from trade.strategy.signals.specialists.htf_support import (
     TAG_SUPPORT_ZONE_HOLD,
     TAG_SUPPORT_ZONE_RECLAIM,
 )
-from trade.strategy.strategy_catalog import derive_grant_trigger_map
 
 
 def _bar(symbol: str) -> BarData:

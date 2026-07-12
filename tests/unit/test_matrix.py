@@ -22,6 +22,11 @@ from trade.shared.contracts.scanner_models import (
     ScoutResult,
     SpecialistVote,
 )
+from trade.shared.contracts.strategy_catalog import (
+    derive_engine_producer_playbooks,
+    derive_grant_trigger_map,
+    derive_ranker_granted_playbooks,
+)
 from trade.strategy.labels import (
     ENTRY_STRATEGY_LABELS,
     EntryStrategyLabel,
@@ -42,11 +47,6 @@ from trade.strategy.ranking.screeners import (
     SCREENER_PULLBACK_MOMENTUM_LEADER,
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
-)
-from trade.strategy.strategy_catalog import (
-    derive_engine_producer_playbooks,
-    derive_grant_trigger_map,
-    derive_ranker_granted_playbooks,
 )
 from trade.strategy.strategy_spec import _ARCHETYPES, _STOP_SOURCES
 

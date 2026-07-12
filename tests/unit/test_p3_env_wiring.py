@@ -24,10 +24,6 @@ from trade.infra.runtime.observe_loop import (
 from trade.infra.runtime.order_loop import LoopLedger, StaleProtectionParams, _compute_mtm
 from trade.infra.scan_runner import _load_universe_params
 from trade.manage.models import ManageParams
-from trade.observe.market_data.market_session import (
-    KR_LUNCH_SUPPRESS_END,
-    KR_LUNCH_SUPPRESS_START,
-)
 from trade.observe.providers.krx_universe import (
     KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
@@ -36,6 +32,10 @@ from trade.observe.providers.krx_universe import (
 )
 from trade.risk.risk_engine import RiskEngine, RiskParams
 from trade.risk.risk_sizer import SizingParams
+from trade.shared.market_session import (
+    KR_LUNCH_SUPPRESS_END,
+    KR_LUNCH_SUPPRESS_START,
+)
 from trade.shared.utils.env_loader import Settings
 
 

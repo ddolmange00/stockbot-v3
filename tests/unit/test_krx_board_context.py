@@ -6,12 +6,12 @@ lazy 1콜 캐시. 실 파서 재사용(parse_ohlcv_history_frame / parse_investo
 from datetime import datetime, timedelta
 
 import pytest
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_board_context import (
     _FLOW_LOOKBACK_DAYS,
     _INDEX_LOOKBACK_DAYS,
     KrxBoardContextProvider,
 )
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 
 _LATEST = "20260601"

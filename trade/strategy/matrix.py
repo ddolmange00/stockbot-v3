@@ -33,6 +33,10 @@ from trade.shared.contracts.candidate_schema import (
     PLAYBOOK_ORDER,
     PLAYBOOKS,
 )
+from trade.shared.contracts.strategy_catalog import (
+    derive_engine_producer_playbooks,
+    derive_ranker_granted_playbooks,
+)
 from trade.strategy.labels import (
     ENTRY_STRATEGY_LABELS,
     EntryStrategyLabel,
@@ -50,10 +54,6 @@ from trade.strategy.ranking.screeners import (
     SCREENER_SWING_QUALITY,
     SCREENER_TAGS,
     SCREENER_THEME_LEADER,
-)
-from trade.strategy.strategy_catalog import (
-    derive_engine_producer_playbooks,
-    derive_ranker_granted_playbooks,
 )
 from trade.strategy.strategy_spec import _ARCHETYPES, _STOP_SOURCES, resolve_strategy
 

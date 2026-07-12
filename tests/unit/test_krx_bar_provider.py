@@ -8,9 +8,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_bar_provider import KrxBarProvider
 from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
+from trade.shared.contracts.daily_bar import DailyBar
 
 TODAY = "20260202"
 _KST = ZoneInfo("Asia/Seoul")

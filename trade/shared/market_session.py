@@ -17,7 +17,7 @@ Sessions (KST), from the NXT (넥스트레이드, launched 2025-03-04) 12-hour s
 
 This module is PURE: it classifies a tz-aware instant into a SessionPhase / ScanProfile and
 picks the latest completed trading day from a CALLER-SUPPLIED set of trading days. It never
-fetches a calendar itself (common has no external deps, no hidden clock) — the discord side
+fetches a calendar itself (this base layer has no external deps, no hidden clock) — the scan side
 fills trading_days from pykrx index dates, the trader side from KIS index dates. This is the
 root fix for is_kr_continuous_session's holiday-blindness: a real trading-day set, injected.
 """

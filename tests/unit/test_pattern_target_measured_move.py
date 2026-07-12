@@ -12,13 +12,13 @@ import copy
 import math
 
 import pytest
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateSchemaError,
     KeyLevels,
     parse_candidate_file,
 )
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,

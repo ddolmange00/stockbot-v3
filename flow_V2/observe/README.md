@@ -8,8 +8,8 @@
 > 갱신 규칙: 파일/provider 를 추가·변경하면 그 커밋에서 이 표의 해당 행도 갱신한다(코드가 SSOT·이 문서는 미러).
 > 재설계 근거 = ../03_S1_kernel_observe/research.md · ../03_S1_kernel_observe/result.md.
 
-**규모(실측 2026-07-12): `trade/observe/` 하위 Python 파일 총 57개 · 그룹 8개**(루트 2 · gates 5 · classify 2 ·
-market_data 5 · feed 6 · providers 22 · market_context 10 · orchestration 5). `__init__.py` 8개는 패키지 마커/서브모듈
+**규모(실측 2026-07-12: 역의존 해소 이동 후): `trade/observe/` 하위 Python 파일 총 55개 · 그룹 8개**(루트 2 · gates 5 · classify 2 ·
+market_data 3 · feed 6 · providers 22 · market_context 10 · orchestration 5). `__init__.py` 8개는 패키지 마커/서브모듈
 docstring(gates·providers 는 그룹 설명 보유).
 
 ## 0. 전체 관측 파이프라인 (외부 데이터 → candidate 후보)
@@ -112,15 +112,16 @@ docstring(gates·providers 는 그룹 설명 보유).
 
 ---
 
-## 3. market_data — 봉·세션·리샘플 기저 primitive (5파일) — [../../trade/observe/market_data/](../../trade/observe/market_data/)
+## 3. market_data — 봉·리샘플 기저 primitive (3파일) — [../../trade/observe/market_data/](../../trade/observe/market_data/)
 
 > 상위 레이어 의존 0 의 공용 타입/유틸. 모든 소비자(펀넬·specialist·feed)가 한 타입을 공유.
+> ⚠️ 2026-07-12 역의존 해소: `daily_bar`(→`trade/shared/contracts/`)·`market_session`(→`trade/shared/` 루트)은
+> import 0의 순수 어휘 모듈이라 shared 기저로 이동(코어 잔류 = shared→코어 역의존 유발). 현 위치 = shared README §1·§3-b.
+> `kis_minute_records`(MinuteBar)는 observe 잔류 — shared가 의존하지 않으므로 이동 대상 아님.
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
-| **daily_bar** | 일봉 OHLCV 정본 타입(DailyBar) — S1 이중정의 통일 | ⚠️ parse 는 당일 partial 봉을 최신 원소로 포함할 수 있음(KIS probe·소비자가 완료봉만 써야) | [daily_bar.py:23](../../trade/observe/market_data/daily_bar.py) |
 | **kis_minute_records** | 1분봉(output2) → tz-aware MinuteBar 파서 + 페이지네이션 | inquire-time-itemchartprice FHKST03010200 | [kis_minute_records.py:113](../../trade/observe/market_data/kis_minute_records.py) |
-| **market_session** | KRX+NXT 세션 캘린더 — 현재 phase·적용 scan profile·최근 완료세션 판정 | NXT(넥스트레이드 2025-03-04 출범) 12시간 스케줄 + KRX | [market_session.py:116](../../trade/observe/market_data/market_session.py) |
 | **resample** | 1분봉 → 60m/240m 상위 TF 집계(멀티TF 좌표 원료·증분 API 비용 0) | KIS 4h/1h 네이티브 부재·09:00 세션오픈 정렬(look-ahead-safe)·P7 | [resample.py:45](../../trade/observe/market_data/resample.py) |
 
 ---
@@ -218,7 +219,7 @@ docstring(gates·providers 는 그룹 설명 보유).
 | 라이브 provider 조립 | [orchestration/live_providers.py](../../trade/observe/orchestration/live_providers.py) · [orchestration/provider_bundle.py](../../trade/observe/orchestration/provider_bundle.py) | settings→provider 14종·typed 컨테이너 |
 | hard 필터 | [gates/](../../trade/observe/gates/) | universe·quality·scout·status |
 | 후보 분류 | [classify/candidate_type_classifier.py](../../trade/observe/classify/candidate_type_classifier.py) | CANDIDATE_TYPES(activation 구동) |
-| 기저 봉·세션 | [market_data/](../../trade/observe/market_data/) | DailyBar·MinuteBar·세션·리샘플 |
+| 기저 봉 | [market_data/](../../trade/observe/market_data/) | MinuteBar·리샘플 (DailyBar·세션캘린더는 2026-07-12 shared로 이동) |
 | 라이브 루프 feed | [feed/](../../trade/observe/feed/) | PriceSnapshot·IndicatorFeed(trade/entry 소비) |
 | 외부 데이터소스 | [providers/](../../trade/observe/providers/) | KIS 8·KRX 11·Naver/DART 2 |
 | 시장맥락 | [market_context/](../../trade/observe/market_context/) | board/breadth/regime/sector/theme(soft cohort) |

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
 from trade.strategy.signals.specialists.adapters import gap_up_continuation_engine
 from trade.strategy.signals.specialists.gapup_continuation import (

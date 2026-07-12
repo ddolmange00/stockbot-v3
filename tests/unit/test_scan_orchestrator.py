@@ -9,12 +9,12 @@ from pathlib import Path
 
 from trade.learn.measurement.factor_snapshot import FactorSnapshot
 from trade.learn.measurement.reject_tracker.models import Gate, GateResult
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.orchestration.scan_orchestrator import (
     BarProvider,
     DailyHistoryProvider,
     run_scan,
 )
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.utils.atomic_json import read_json
 from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay

@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, time
 
-from trade.observe.market_data.market_session import KR_CONTINUOUS_OPEN, KST
+from trade.shared.market_session import KR_CONTINUOUS_OPEN, KST
 
 _KST = KST  # canonical tz SSOT(market_session.py) — 리터럴 재선언 금지
 
@@ -33,7 +33,7 @@ class EodFlattenParams:
     cutoff: time = _DEFAULT_CUTOFF
 
     def __post_init__(self) -> None:
-        from trade.observe.market_data.market_session import KR_CONTINUOUS_CLOSE
+        from trade.shared.market_session import KR_CONTINUOUS_CLOSE
 
         if not (_KR_OPEN <= self.cutoff < KR_CONTINUOUS_CLOSE):
             raise ValueError(

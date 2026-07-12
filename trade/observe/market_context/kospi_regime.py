@@ -34,7 +34,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.quant.market_regime import compute_trend_state
 
 # V2 market_regime.py requires len(close) >= 25 because it also derives p60/index_60d.
@@ -151,7 +151,7 @@ def classify_kospi_state(bars: Sequence[DailyBar]) -> KospiRegimeState | None:
     KospiRegimeState values, so the enum map is exact.
 
     ``bars`` is any chronological (oldest-first) OHLCV sequence structurally matching
-    :class:`~trade.observe.market_data.daily_bar.DailyBar` — the feed passes ``IndexBar`` (identical
+    :class:`~trade.shared.contracts.daily_bar.DailyBar` — the feed passes ``IndexBar`` (identical
     fields; an index level, not a share price), which compute_trend_state reads structurally.
     """
     result = compute_trend_state(bars)

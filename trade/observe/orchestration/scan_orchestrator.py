@@ -60,7 +60,6 @@ from trade.observe.market_context.theme_cluster import (
     assign_theme_membership,
     detect_theme_clusters,
 )
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.orchestration.candidate_writer import write_candidate_file
 from trade.observe.providers.krx_universe import UniverseParams
 from trade.shared.contracts.candidate_schema import (
@@ -68,6 +67,7 @@ from trade.shared.contracts.candidate_schema import (
     DataQuality,
     parse_candidate_file,
 )
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import (
     BarData,
     RankedCandidate,

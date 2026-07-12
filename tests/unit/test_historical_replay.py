@@ -28,9 +28,9 @@ from trade.learn.measurement.reject_tracker.backtest_overfitting_runner import (
     load_candidate_entries,
     run_overfitting_analysis,
 )
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.orchestration.scan_orchestrator import BarProvider, DailyHistoryProvider
 from trade.observe.providers.krx_ohlcv import OhlcvSnapshotRow
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.utils.atomic_json import read_json
 

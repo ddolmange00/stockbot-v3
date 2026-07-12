@@ -9,7 +9,6 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from trade.observe.market_data.market_session import ScanProfile
 from trade.observe.scan_profile import (
     CAP_DAILY_BARS,
     CAP_DAILY_HISTORY,
@@ -19,6 +18,7 @@ from trade.observe.scan_profile import (
     policy_for,
     resolve_active_policy,
 )
+from trade.shared.market_session import ScanProfile
 
 _KST = ZoneInfo("Asia/Seoul")
 _KRX_DAILY = frozenset({CAP_DAILY_BARS, CAP_DAILY_HISTORY})  # KrxBarProvider가 advertise

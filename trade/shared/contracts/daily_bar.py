@@ -1,8 +1,9 @@
 """Generic daily OHLCV bar — shared market-data primitive.
 
-Lives in ``trade/observe/market_data/`` (zero external deps) so every consumer (scan funnel,
-specialists, feeds) shares one type — symmetric with
-:class:`trade.observe.market_data.kis_minute_records.MinuteBar`.
+Lives in the base layer ``trade/shared/contracts/`` (zero external deps) so every consumer (scan
+funnel, specialists, feeds) shares one type without pulling in a core-layer module. Shape-symmetric
+with :class:`trade.observe.market_data.kis_minute_records.MinuteBar` (which stays in observe — the
+base layer must not depend on it).
 
 ⚠️ Completeness is NOT guaranteed by the type: ``parse_daily_bars`` (KIS output2) may include
 TODAY'S PARTIAL bar as the newest element (KIS probe 실측). Consumers that need completed bars

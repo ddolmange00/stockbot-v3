@@ -15,8 +15,8 @@ Invariants enforced here:
 from __future__ import annotations
 
 import pytest
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.shared.contracts.candidate_schema import ACTIVATION_CONDITIONS, PLAYBOOKS
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData, ClassifiedCandidate, ScoutResult
 from trade.strategy.signals.route import engine_router
 from trade.strategy.signals.route.specialist_runner import run_specialist

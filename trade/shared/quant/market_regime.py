@@ -14,7 +14,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.indicators.daily_indicators import wilder_atr
 from trade.shared.quant._numeric import _all_finite, _finite
 

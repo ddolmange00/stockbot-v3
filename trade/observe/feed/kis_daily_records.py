@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 import math
 
-from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.kis.order_records import _to_float
 
 logger = logging.getLogger(__name__)

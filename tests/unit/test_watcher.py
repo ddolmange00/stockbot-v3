@@ -15,13 +15,13 @@ import pytest
 from trade.entry.entry_decider import TriggerIntent
 from trade.entry.watch.models import Archetype
 from trade.entry.watch.watcher import Watcher, WatcherParams
-from trade.observe.market_data.market_session import KST
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.market_session import KST
 
 _TS = "2026-05-29T01:00:00+00:00"
 

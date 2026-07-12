@@ -112,7 +112,7 @@
 
 | # | 잔여 | 해소 메커니즘 | 귀속 |
 |---|---|---|---|
-| 1 | **이중 클러스터링(부분 해소)** — level_map 과 level_confluence 는 P6 판정으로 `cluster.py` **프리미티브만** 통일했고, 투영(TF가중+diversity strength vs count 단독)·소비 경로(조립 SSOT vs 랭킹 cohort 직접 호출)는 의도적으로 분리 유지(level_map.py:17-20 자인) — 두 경로가 "같은 레벨"을 서로 다른 목적으로 재계산 | 소스 분기(§9③)는 해소, 목적 분기는 설계 판단(재통합 여부는 S3 소비 배선 재확인 시 재검토) | S3 |
+| 1 | **이중 클러스터 → ✅ 판정 "의도된 분리(결함 아님)"(2026-07-12·lead)** — `level_confluence`=측정 cohort(count 투영)·`level_map`=집행 좌표(TF가중+diversity strength 투영). 프리미티브 `cluster.py`는 이미 SSOT(P6·§9③ 소스 분기 해소 완료). 두 tolerance 노브(confluence 0.5·map 0.5)는 용도 상이(측정 튜닝 vs 집행 좌표)라 독립 튜닝이 정당 — 병합 시 측정 튜닝이 집행 좌표에 파급되는 결합 발생. 재통합 불요 | 판정 완료(설계상 분리 유지) | — (닫힘) |
 | 2 | **LevelZone.tf = max-규칙**(majority 아님)·거래량창 literal 20(`_trailing_vol_strength`)·리샘플 버킷 커버리지 미확정 | S3 매트릭스 소비자 배선 시 계약 재확인·파라미터화 | S3 |
 | 3 | **MinuteBar 분 라벨 관례**(시작분/종료분) 미확정 → 60m/240m 리샘플 경계 ±1분(tf="1m" intraday 계열에 영향) | 실봉 probe 로 확정(look-ahead 는 어느 관례든 불가 — 검수 확인) | S3(소비 배선 전) |
 | 4 | **trendline prior 미검증**(weight_trendline=1.5·touch_tol_atr_mult=0.25·max_penetration_frac=0.1) | shadow forward 로 조정(원칙 G) | 평일 게이트 |

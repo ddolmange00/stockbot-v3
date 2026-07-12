@@ -46,7 +46,6 @@ import math
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_ohlcv import (
     fetch_ohlcv_history,
     fetch_symbols_concurrent,
@@ -57,6 +56,7 @@ from trade.observe.providers.krx_universe import (
     fetch_universe,
     filter_universe_rows,
 )
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.utils.logging import get_logger
 from trade.strategy.signals.factors.factor_momentum import (
     DynamicMomentumParams,

@@ -20,7 +20,7 @@ from concurrent.futures import TimeoutError as _FuturesTimeout
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
-from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar
 
 _T = TypeVar("_T")
 

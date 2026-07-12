@@ -9,12 +9,12 @@
 
 | flow_V2 계층 | ↔ trade/ | 무엇을 담나 | 문서 |
 |---|---|---|---|
-| **observe** | trade/observe (57) | 유니버스 스캔 펀넬·데이터 provider·시장맥락 — "무엇을 후보로 볼까" | [observe/README.md](observe/README.md) |
+| **observe** | trade/observe (55) | 유니버스 스캔 펀넬·데이터 provider·시장맥락 — "무엇을 후보로 볼까" | [observe/README.md](observe/README.md) |
 | **levels** | trade/levels (11) | 지지/저항 좌표 생산(수평·이평·피보·빗각 추세선) | [levels/README.md](levels/README.md) |
-| **strategy** | trade/strategy (93) | **스캔 전략(검색식)·탐지 엔진 57·진입 전략(playbook)·매트릭스** — 결정핵 | [strategy/README.md](strategy/README.md) |
+| **strategy** | trade/strategy (92) | **스캔 전략(검색식)·탐지 엔진 57·진입 전략(playbook)·매트릭스** — 결정핵 | [strategy/README.md](strategy/README.md) |
 | **entry** | trade/entry (23) | 활성화·트리거 감시·진입 결정·시나리오 큐·사다리 | [entry/README.md](entry/README.md) |
 | **risk** | trade/risk (10) | 리스크 사이징·kill_switch·포트폴리오 heat·Allocator | [risk/README.md](risk/README.md) |
-| **execute** | trade/execute (13) | 발주 유일 지점·주문 상태기·reconcile·체결 모델 | [execute/README.md](execute/README.md) |
+| **execute** | trade/execute (11) | 발주 유일 지점·주문 상태기·reconcile·체결 모델 | [execute/README.md](execute/README.md) |
 | **manage** | trade/manage (12) | 포지션 관리(손절 트레일·부분익절·time-stop·피라미딩) | [manage/README.md](manage/README.md) |
 | **learn** | trade/learn (38) | 측정·귀인·forward 검증·reject 추적·환류 | [learn/README.md](learn/README.md) |
 | **infra** | trade/infra (23) | 단일 러너·런타임 루프·표면 export·알림 sink·영속 | [infra/README.md](infra/README.md) |

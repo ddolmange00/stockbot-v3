@@ -4,13 +4,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from trade.observe.market_data.market_session import (
+from trade.shared.market_session import (
     KR_CONTINUOUS_CLOSE as _KR_CONTINUOUS_CLOSE,
 )
-from trade.observe.market_data.market_session import (
+from trade.shared.market_session import (
     KR_CONTINUOUS_OPEN as _KR_CONTINUOUS_OPEN,
 )
-from trade.observe.market_data.market_session import TradingDayCalendar
+from trade.shared.market_session import TradingDayCalendar
 
 # A market's "trading date" is its CALENDAR date in the exchange's local timezone, not UTC.
 # KR opens 09:00 KST (00:00 UTC) and the scanner writes premarket candidates in the KST early

@@ -18,6 +18,11 @@
 - `engine/shared/indicators/` (~2) — 지표 계산
 - `engine/shared/utils/` (~8) — atomic_json·env_loader·로깅 등
 - `engine/shared/market_data/` (~4) — daily_bar·market_session·kis_minute_records (→ trade/observe/market_data, observe 귀속)
+  - **정정(2026-07-12)**: S1 당시 3종 전부 observe로 귀속했으나, `daily_bar`·`market_session`은 import 0의 순수
+    어휘 모듈인데 코어(observe)에 두면 shared/contracts·utils·quant가 그것들을 쓰려고 상위 레이어를 import하는
+    역의존 6건이 실측됐다 → `daily_bar` → `trade/shared/contracts/`, `market_session` → `trade/shared/` 루트로
+    교정 이동(shared 귀속). `kis_minute_records`(MinuteBar)만 observe 잔류(shared 비의존). 재발 방지 =
+    `tests/unit/test_layer_boundary.py`.
 - **kis read 스택 포함(U7·2026-07-11 S1 확정)**: `engine/shared/kis/`(auth·transport·client·config·holiday_calendar·order_records·rate_limiter 8파일)는 read-only 공유 1차요소 — observe·execute 양쪽 공용 의존(상호 의존 0)이라 **trade/shared/kis/로 귀속**(발주 코드 0, KisOrderClient는 engine/entry/execution에 별도). §2-b U7·MASTER §2-A.
 - 대략 ~42파일. **S1-W1 이주 완료(경로): quant·indicators·utils·contracts[strategy_catalog·candidate_brief 제외]·kis → trade/shared/*.**
 

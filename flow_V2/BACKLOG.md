@@ -25,8 +25,8 @@
 - **theme cohort day-clustering** — within-day 상관은 CMH 층화로 제거 안 됨 → 승격 probation 게이트가 흡수. → [strategy](strategy/README.md)·[learn](learn/README.md).
 - **점화 게이트**(라이브 전) — order-path 사이징·트리거 변경분(C1b·C2·C3)은 **Grok 교차 실소환** + 장중 실관측 + TR_ID/264봉/rate probe 필수. self-reviewed 상시 잔여(no cross-model)를 흡수하는 귀속처.
 
-## 문서 재편 중 표면화된 아키텍처 결함 (계층 미러 작성 부산물 — 별도 판정)
+## 문서 재편 중 표면화된 아키텍처 결함 — 해소·판정 완료 (2026-07-12)
 
-- **shared → 코어 역의존 6건**(기저층 규칙 위반): `contracts/{candidate_schema:17,grant_reconstruction:33}`→trade.strategy·`{scanner_models:10,quant/market_regime:17}`·`utils/{time_utils:7-13,log_partition:19}`→trade.observe. 각 파일이 자체 주석으로 사유 명시(리터럴 재선언 방지 등) — "의도된 예외 승인" vs "market_data를 shared로 재승격" 판정 필요. → [shared](shared/README.md) §7.
-- **execute 미배선 모듈 2종**: `protective_order_manager`·`kis_order_view` 프로덕션 import 0건(라이브는 order_loop `_detect_naked` synthetic-stop·잔고 paper 뷰로 대체). "미완 배선" vs "의도된 대체" 판정 필요. → [execute](execute/README.md).
-- **levels 이중 클러스터**: `level_map`·`level_confluence`가 `cluster.py` 프리미티브를 각자 다른 투영으로 소비 — 재통합 필요 여부는 S3 소비 배선 재확인 시. → [levels](levels/README.md).
+- **shared → 코어 역의존 6건 → ✅ 해소(2026-07-12)**: 뿌리 = 순수 어휘 모듈 3개(`strategy_catalog`·`daily_bar`·`market_session`, import 0)가 코어 층에 잘못 거주. `strategy_catalog`·`daily_bar` → `trade/shared/contracts/`, `market_session` → `trade/shared/` 루트로 `git mv`(이력 보존). 6개 import 전부 shared 내부화. 재발 방지 = `tests/unit/test_layer_boundary.py::test_shared_never_imports_core`(AST 기계 강제). → [shared](shared/README.md) §7.
+- **execute 미배선 모듈 2종 → ✅ 청산(2026-07-12)**: `protective_order_manager`·`kis_order_view` 프로덕션 import 0 확인 후 테스트 동반 `git rm`(판정 = "의도된 대체" — 라이브는 order_loop `_detect_naked` synthetic-stop·잔고 paper 뷰가 전담). → [execute](execute/README.md).
+- **levels 이중 클러스터 → ✅ 판정 "의도된 분리(결함 아님)"(2026-07-12·lead)**: `level_confluence`=측정 cohort(count 투영)·`level_map`=집행 좌표(강도 투영)이고 프리미티브 `cluster.py`는 이미 SSOT. 병합하면 측정 튜닝(confluence tolerance 0.5)이 집행 좌표(map tolerance 0.5)에 파급되는 결합 발생 — 두 tolerance 노브는 용도 상이(측정 vs 집행)라 독립 튜닝이 정당. 재통합 불요. → [levels](levels/README.md).

@@ -18,7 +18,7 @@ from trade.observe.market_context.kospi_regime import (
     KospiRegimeState,
     classify_kospi_state,
 )
-from trade.observe.market_data.daily_bar import DailyBar
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.quant.market_regime import _MIN_TREND_BARS, compute_trend_state
 
 BULL = KospiRegimeState.BULL

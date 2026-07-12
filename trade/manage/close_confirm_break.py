@@ -32,7 +32,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, time
 
-from trade.observe.market_data.market_session import KR_CONTINUOUS_CLOSE, KR_SESSION_COMPLETE, KST
+from trade.shared.market_session import KR_CONTINUOUS_CLOSE, KR_SESSION_COMPLETE, KST
 
 _KST = KST  # canonical tz SSOT(market_session.py) — 리터럴 재선언 금지
 

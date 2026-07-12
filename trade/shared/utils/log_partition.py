@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from trade.observe.market_data.market_session import KST
+from trade.shared.market_session import KST
 from trade.shared.utils.atomic_json import append_jsonl, utc_now_iso
 
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")

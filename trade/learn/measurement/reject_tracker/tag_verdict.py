@@ -39,8 +39,8 @@ from trade.learn.measurement.reject_tracker.verdict_runner import (
     _preimport_pykrx_quietly,
     _resolve_reference_snapshot,
 )
-from trade.observe.market_data.market_session import KR_SESSION_COMPLETE
 from trade.observe.providers.krx_session import authenticate_krx
+from trade.shared.market_session import KR_SESSION_COMPLETE
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from trade.shared.quant.multiple_testing import bh_qvalues, bhy_qvalues, binomial_sf_ge
 from trade.shared.utils.atomic_json import read_json_or_none, write_json

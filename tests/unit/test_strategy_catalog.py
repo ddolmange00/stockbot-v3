@@ -10,9 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER, PLAYBOOKS
-from trade.strategy.engine_registry import ENGINE_REGISTRY
-from trade.strategy.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
-from trade.strategy.strategy_catalog import (
+from trade.shared.contracts.strategy_catalog import (
     STRATEGY_CATALOG,
     StrategyCatalogRow,
     derive_engine_producer_playbooks,
@@ -20,6 +18,8 @@ from trade.strategy.strategy_catalog import (
     derive_playbooks,
     derive_ranker_granted_playbooks,
 )
+from trade.strategy.engine_registry import ENGINE_REGISTRY
+from trade.strategy.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
 
 # ── HEAD literal snapshots (frozen behavior — a change to any must be a deliberate catalog edit) ──
 _HEAD_PLAYBOOK_ORDER: tuple[str, ...] = (
@@ -161,7 +161,7 @@ def test_catalog_row_rejects_empty_playbooks() -> None:
 def test_grant_trigger_map_covers_exactly_reconstructable_playbooks() -> None:
     """Every engine-producer playbook has a non-empty trigger tag set; the ranker composite has none.
     RECONSTRUCTABLE == engine-producer, UNRECONSTRUCTABLE == ranker-producer (consistent partition)."""
-    from trade.strategy.strategy_catalog import (
+    from trade.shared.contracts.strategy_catalog import (
         derive_engine_producer_playbooks,
         derive_grant_trigger_map,
         derive_ranker_granted_playbooks,
@@ -181,13 +181,13 @@ def test_intraday_trigger_tags_match_emit_constants() -> None:
     """Cross-check: the intraday grant-trigger tags declared in the catalog are byte-identical to
     the NAMED constants the emit code (enrich/intraday.py) stamps — so a rename in the emit code
     fails this test loud (drift guard for the named-constant subset)."""
+    from trade.shared.contracts.strategy_catalog import derive_grant_trigger_map
     from trade.strategy.signals.enrich.intraday import (
         TAG_INTRADAY_MOMENTUM_CHASE,
         TAG_INTRADAY_ORB_RANGE,
         TAG_INTRADAY_PULLBACK_RETEST,
         TAG_INTRADAY_VWAP_RECLAIM,
     )
-    from trade.strategy.strategy_catalog import derive_grant_trigger_map
 
     tmap = derive_grant_trigger_map()
     assert tmap["INTRADAY_ORB"] == (TAG_INTRADAY_ORB_RANGE,)
@@ -201,12 +201,12 @@ def test_swing_pullback_trigger_tags_include_mpl_constants() -> None:
     상수 MPL_T1/T2_DETECTED 를 byte-identical 로 담는다(급등일-되돌림 얕은 눌림 T1/T2 = 표준 grant 경로).
     emit 코드 rename 시 여기서 fail(드리프트 가드). T3(MPL_T3_DETECTED)은 falling-knife 방어로 grant 제외 —
     trigger 집합에 없어야 한다(CRR 게이트 경유)."""
+    from trade.shared.contracts.strategy_catalog import derive_grant_trigger_map
     from trade.strategy.signals.specialists.momentum_pullback import (
         MPL_T1_DETECTED,
         MPL_T2_DETECTED,
         MPL_T3_DETECTED,
     )
-    from trade.strategy.strategy_catalog import derive_grant_trigger_map
 
     tags = derive_grant_trigger_map()["SWING_PULLBACK_BUY"]
     assert MPL_T1_DETECTED in tags
@@ -229,7 +229,7 @@ def test_grant_trigger_tag_uniqueness_guard() -> None:
     """A trigger tag mapping to two playbooks is rejected at construction (ambiguous reconstruction).
     Exercised via the module-level guard by building a duplicate row set locally."""
     import pytest
-    from trade.strategy.strategy_catalog import StrategyCatalogRow
+    from trade.shared.contracts.strategy_catalog import StrategyCatalogRow
 
     # a single row with two identical tags is fine (dedup at consumption); the module guard fires on
     # a tag shared ACROSS rows. Reuse an existing tag on a synthetic row to prove the rule, without

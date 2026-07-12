@@ -10,8 +10,8 @@ from dataclasses import replace
 from datetime import time
 from typing import Protocol, runtime_checkable
 
-from trade.observe.market_data.market_session import KST
 from trade.shared.contracts.scanner_models import SpecialistVote
+from trade.shared.market_session import KST
 from trade.strategy.signals.flow_signals.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,

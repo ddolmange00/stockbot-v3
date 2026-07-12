@@ -47,15 +47,15 @@ from zoneinfo import ZoneInfo
 # kis_daily_records / kis_feed are NOT yet promoted to trade.shared.kis (R5 후속) — keep the shim.
 from trade.observe.feed.kis_daily_records import parse_daily_bars
 from trade.observe.feed.kis_feed import _PRICE_PATH
-from trade.observe.market_data.daily_bar import DailyBar
-from trade.observe.market_data.market_session import (
+from trade.shared.contracts.daily_bar import DailyBar
+from trade.shared.indicators import avg_volume, wilder_atr
+from trade.shared.kis.client import KisApiError, KisReadOnlyClient
+from trade.shared.kis.order_records import _finite_or_none, _to_float
+from trade.shared.market_session import (
     KR_CONTINUOUS_OPEN,
     KR_SESSION_COMPLETE,
     TradingDayCalendar,
 )
-from trade.shared.indicators import avg_volume, wilder_atr
-from trade.shared.kis.client import KisApiError, KisReadOnlyClient
-from trade.shared.kis.order_records import _finite_or_none, _to_float
 from trade.shared.utils.time_utils import MARKET_TIMEZONES, market_trading_date, utc_now
 
 logger = logging.getLogger(__name__)

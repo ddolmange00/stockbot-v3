@@ -29,7 +29,7 @@ from datetime import datetime, time
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from trade.observe.market_data.market_session import (
+from trade.shared.market_session import (
     KR_CONTINUOUS_CLOSE,
     KR_CONTINUOUS_OPEN,
     KR_SESSION_COMPLETE,

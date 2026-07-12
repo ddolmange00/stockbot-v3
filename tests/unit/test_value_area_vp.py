@@ -17,13 +17,13 @@ from trade.levels.producers.overhead_supply import (
     compute_overhead_supply,
     compute_value_area,
 )
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateSchemaError,
     KeyLevels,
     parse_candidate_file,
 )
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,

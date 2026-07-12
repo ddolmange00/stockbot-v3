@@ -237,3 +237,8 @@
 | surface/discord/ | **무키 discord 표면**(S6-B — 구 out_discord/+v3_discord/main.py). main.py(SurfaceEnvGuard=KIS_* 전 네임스페이스 거부)·bot/commands/{scan,ops}(/scan refresh·/watch_add·/watch_remove=요청 마커만)·formatters·llm·contracts/candidate_brief | 2026-07-12 |
 | surface/telegram/notifier.py | **telegram 전송 표면**(구 out_telegram/alerts.py). TelegramNotifier·BackgroundNotifier(AST-identical 이설) — 코어 notify.make_alert_sink 에 주입되는 callable | 2026-07-12 |
 | dashboard/surface_reader.py | **대시보드 재소싱 리더**(S6-B1). trade 러너의 surface export JSON(data/observe/) 직독 — offline/broken/live 3분기 honest-blank·구 scan_reader/state_reader 대체(삭제) | 2026-07-12 |
+| trade/shared/contracts/strategy_catalog.py | **전략 정체성 단일 선언 소스**(playbook 어휘+producer 파티션). 구 trade/strategy/strategy_catalog.py — import 0의 DATA-ONLY 어휘라 shared/contracts로 역의존 해소 이동(candidate_schema·candidate_ranker 화이트리스트 파생 소스). 재발 방지=tests/unit/test_layer_boundary.py | 2026-07-12 |
+| trade/shared/contracts/daily_bar.py | **일봉 OHLCV 정본 타입 DailyBar**. 구 trade/observe/market_data/daily_bar.py — import 0 순수 value object라 shared/contracts로 역의존 해소 이동(scanner_models·quant/market_regime 공용 입력) | 2026-07-12 |
+| trade/shared/market_session.py | **KRX+NXT 세션 캘린더**(SessionPhase/ScanProfile·최근 완료세션 판정·PURE). 구 trade/observe/market_data/market_session.py — stdlib-only 도메인 어휘라 shared 루트로 역의존 해소 이동(paths.py 선례·time_utils·log_partition·scan_profile 소비) | 2026-07-12 |
+| ~~trade/execute/protective_order_manager.py~~ | **삭제(2026-07-12)** — 프로덕션 import 0. 실 나체감시는 order_loop._detect_naked(synthetic-stop)가 전담(의도된 대체) | 2026-07-12 |
+| ~~trade/execute/kis_order_view.py~~ | **삭제(2026-07-12)** — 프로덕션 import 0. reconcile은 build_paper_broker_views(잔고추론)만 사용 | 2026-07-12 |

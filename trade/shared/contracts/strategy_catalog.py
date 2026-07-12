@@ -13,8 +13,8 @@ The whitelists above are DERIVED from this catalog (byte-identical to the prior 
 
 LAYER
 This is a contracts-layer, DATA-ONLY module — it holds NO policy (manage/stop/sizing all live in
-engine.strategy.strategy_spec). The base layer (engine.shared.contracts) must not import
-engine.strategy, so the catalog carries only identity + vocabulary, and strategy_spec draws its
+trade.strategy.strategy_spec). It lives in the base layer (trade.shared.contracts), which must not
+import trade.strategy, so the catalog carries only identity + vocabulary, and strategy_spec draws its
 identity vocabulary from here (no duplication). strategy_spec adds the POLICY fields per row.
 
 WHAT IS *NOT* DERIVED HERE (honest scope, 원칙 A/E)

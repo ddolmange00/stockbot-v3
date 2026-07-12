@@ -47,13 +47,13 @@ from trade.learn.measurement.reject_tracker.models import (
 )
 from trade.learn.measurement.reject_tracker.report import build_report
 from trade.learn.measurement.reject_tracker.verdict import judge
-from trade.observe.market_data.market_session import KR_CONTINUOUS_OPEN
 from trade.observe.providers.krx_ohlcv import (
     OhlcvSnapshotRow,
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,
 )
 from trade.observe.providers.krx_session import authenticate_krx
+from trade.shared.market_session import KR_CONTINUOUS_OPEN
 from trade.shared.quant.cost_model import DEFAULT_ROUND_TRIP_PCT
 from trade.shared.utils.atomic_json import read_json_or_none, read_jsonl, write_json
 from trade.shared.utils.env_loader import load_env

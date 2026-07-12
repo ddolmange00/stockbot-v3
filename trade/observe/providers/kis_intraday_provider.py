@@ -25,11 +25,11 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from trade.observe.market_data.kis_minute_records import MinuteBar
-from trade.observe.market_data.market_session import KST
 from trade.observe.providers.kis_quote_feed import fetch_intraday_minute_bars
 from trade.observe.scan_profile import CAP_MINUTE_BARS
 from trade.shared.kis.auth import KisAuthError
 from trade.shared.kis.client import KisApiError, KisReadOnlyClient
+from trade.shared.market_session import KST
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now
 

@@ -9,8 +9,8 @@
 > 이주 — "trade/shared 5폴더") · ../09_S7_cleanup/result.md:13-19 (D5 영속
 > 일원화·env guard 재편).
 
-**규모(실측 2026-07-12): `trade/shared/` 하위 Python 파일 총 46개 · 서브패키지 5개**(contracts 9 ·
-indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 2**(`__init__.py`·`paths.py`). `__init__.py` 7개는
+**규모(실측 2026-07-12: 역의존 해소 이동 후): `trade/shared/` 하위 Python 파일 총 49개 · 서브패키지 5개**(contracts 11 ·
+indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 3**(`__init__.py`·`paths.py`·`market_session.py`). `__init__.py` 7개는
 패키지 마커 — 그중 5개(`shared`·`contracts`·`quant`·`utils`, `__init__.py` 자체)는 **완전 공백**(0줄),
 `kis/__init__.py`·`indicators/__init__.py` 2개만 그룹 역할 docstring을 보유([kis/__init__.py:1](../../trade/shared/kis/__init__.py)·
 [indicators/__init__.py:1](../../trade/shared/indicators/__init__.py)).
@@ -42,16 +42,15 @@ indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 2**(`__init__.py`·`pat
 
 - **규칙(architecture.md)**: "기저 의존 0" = shared가 코어·표면을 **절대 import하지 않는다**(third-party
   라이브러리[`httpx` 등]는 허용 — [../../trade/shared/kis/auth.py:29](../../trade/shared/kis/auth.py) 등).
-- **실측 위반 4파일 6건 (§7 잔여 표에 file:line 근거)**: `contracts/candidate_schema.py`·
-  `contracts/grant_reconstruction.py`가 `trade.strategy.strategy_catalog`를, `contracts/scanner_models.py`·
-  `quant/market_regime.py`가 `trade.observe.market_data.daily_bar`를, `utils/time_utils.py`·
-  `utils/log_partition.py`가 `trade.observe.market_data.market_session`을 import한다 — "shared는 코어를
-  절대 import 안 함" 규칙과 어긋나는 **상위 레이어 역의존**이 코드에 실재한다(존재 판정만·결함 verdict는
-  검수 계열 소관).
+- **역의존 6건 해소됨(2026-07-12)**: 뿌리는 순수 어휘 모듈 3개가 코어 층에 잘못 거주한 것이었다 —
+  `strategy_catalog`·`daily_bar` → **`trade/shared/contracts/`**, `market_session` → **`trade/shared/` 루트**로
+  이동(`git mv`·이력 보존). 이제 `candidate_schema`·`grant_reconstruction`·`scanner_models`·`quant/market_regime`·
+  `utils/time_utils`·`utils/log_partition`은 전부 shared 내부만 import한다. 재발 방지 = `tests/unit/test_layer_boundary.py::test_shared_never_imports_core`
+  (AST 스캔으로 `trade/shared/**`의 코어 prefix import를 0으로 기계 강제 — 위반 시 파일·모듈 출력).
 
 ---
 
-## 1. contracts — 계층 간 계약 (9파일, `__init__` 제외 8종) — [../../trade/shared/contracts/](../../trade/shared/contracts/)
+## 1. contracts — 계층 간 계약 (11파일, `__init__` 제외 10종) — [../../trade/shared/contracts/](../../trade/shared/contracts/)
 
 > 계층 경계를 넘는 데이터의 **단일 정의**(dataclass). "이 JSON/객체의 필드가 무엇인가"를 producer/consumer
 > 양쪽이 재정의하지 않고 여기 하나만 본다.
@@ -66,6 +65,8 @@ indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 2**(`__init__.py`·`pat
 | **scanner_models** | BarData — 스캔 펀넬 DTO(원본 OHLCV+지표: ATR14·RVOL·avg_volume_20 등). board 필드로 KOSPI/KOSDAQ 소속 스탬프(소프트 사이징 축) | 안 B board별 시장 레짐 라우팅 | [scanner_models.py:14](../../trade/shared/contracts/scanner_models.py) |
 | **trade_journal** | 청산-거래 원장 스키마 — EntrySnapshot(진입 시점 동결) vs ClosedOutcome(청산 후 산출) 분리로 look-ahead 구조 원천 차단. ClosedTrade가 둘+PnlAttribution/Excursions를 결합 | research/exit_attribution.md·trade_journal_standard.md | [trade_journal.py:8-14](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:211](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:288](../../trade/shared/contracts/trade_journal.py)·[trade_journal.py:345](../../trade/shared/contracts/trade_journal.py) |
 | **grant_reconstruction** | 트레이더가 candidate의 engine_votes로부터 playbook grant를 **독립 재도출**해 scanner 판정과 비교(측정 전용 — 소비 미배선). tag∈engine_votes = byte-faithful proxy(재구현 아님) | 배선 ②-s2(2026-07-08 — 판정권 이관 전 단계) | [grant_reconstruction.py:1-9](../../trade/shared/contracts/grant_reconstruction.py)·[grant_reconstruction.py:52](../../trade/shared/contracts/grant_reconstruction.py) |
+| **strategy_catalog** | 전략 정체성(playbook 어휘 + producer 파티션)의 **단일 선언 소스** — candidate_schema의 PLAYBOOK_ORDER·candidate_ranker의 grant 화이트리스트가 여기서 파생(수기 병렬 화이트리스트 드리프트 제거). DATA-ONLY(policy 0 — 정책은 strategy_spec) | 배선 ① 화이트리스트 파생 붕괴 | [strategy_catalog.py:1-18](../../trade/shared/contracts/strategy_catalog.py) *(2026-07-12 trade/strategy→shared/contracts 역의존 해소 이동)* |
+| **daily_bar** | 일봉 OHLCV 정본 타입(DailyBar) — 스캔 펀넬·specialist·feed가 한 타입 공유(S1 이중정의 통일). ⚠️ parse는 당일 partial 봉을 최신 원소로 포함할 수 있음(KIS probe·소비자가 완료봉만) | S1 이중정의 통일 | [daily_bar.py:22](../../trade/shared/contracts/daily_bar.py) *(2026-07-12 trade/observe/market_data→shared/contracts 역의존 해소 이동)* |
 
 *(+ contracts/__init__ — 완전 공백, 패키지 마커)*
 
@@ -111,6 +112,12 @@ indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 2**(`__init__.py`·`pat
   [env_loader.py:86](../../trade/shared/utils/env_loader.py)).
 - 리졸버 13종 + 상수 20종 = `__all__`([paths.py:18-60](../../trade/shared/paths.py)).
 
+### 3-b. market_session — KRX+NXT 세션 캘린더 (루트 1파일) — [../../trade/shared/market_session.py](../../trade/shared/market_session.py)
+
+| 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
+|---|---|---|---|
+| **market_session** | tz-aware instant → SessionPhase/ScanProfile 분류 + 호출자 공급 거래일集합에서 최근 완료 세션 판정(외부 캘린더 미fetch·PURE). NXT(넥스트레이드) 12시간 스케줄 + KRX 세션 상수(KR_CONTINUOUS_OPEN/CLOSE·KST) 어휘 SSOT — time_utils·log_partition·scan_profile이 소비 | SCAN-1·NXT 2025-03-04 출범 | [market_session.py:116](../../trade/shared/market_session.py) *(2026-07-12 trade/observe/market_data→shared 루트 역의존 해소 이동 — paths.py 선례대로 도메인 어휘는 shared 루트)* |
+
 ---
 
 ## 4. utils — 순수 유틸 (8파일, `__init__` 제외 7종) — [../../trade/shared/utils/](../../trade/shared/utils/)
@@ -123,10 +130,10 @@ indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 2**(`__init__.py`·`pat
 | **atomic_json** | atomic write(.tmp+os.replace, POSIX 원자적) + append-only JSONL. `JSON_STATE_READ_ERRORS`(OSError/ValueError/TypeError/RecursionError) 단일 정의로 kill_switch·trading_arm의 fail-safe 읽기가 서로 벌어지지 않게 고정 | project-killswitch-failsafe-read-20260613(구 좁은 catch가 예외 이스케이프시킨 사고) | [atomic_json.py:1-6](../../trade/shared/utils/atomic_json.py)·[atomic_json.py:23-32](../../trade/shared/utils/atomic_json.py) |
 | **env_loader** | `load_env(explicit_path)` 명시경로 전용(자동탐색 금지) + 3 부트가드: `SurfaceEnvGuard`(KIS_ 전 prefix + ENABLE_TRADING 거부 — 표면 완전 무키) · `TraderEnvGuard`(KIS_ENV paper/prod 정합·prod+ENABLE_TRADING엔 CONFIRM_LIVE_TRADING 필수) · `reject_legacy_shared_dirs`(구 SHARED_* env 거부) | security.md 표면/트레이더 부트가드 | [env_loader.py:8-12](../../trade/shared/utils/env_loader.py)·[env_loader.py:227](../../trade/shared/utils/env_loader.py)·[env_loader.py:256](../../trade/shared/utils/env_loader.py)·[env_loader.py:86](../../trade/shared/utils/env_loader.py) |
 | **logging** | JSON 라인 구조화 로깅(`JsonFormatter`) — 표준 LogRecord 인스턴스 속성만 제외하고 `extra` 키만 부착(구 버그: CLASS dict 빼서 인스턴스 속성이 전부 새던 것 수정) | V3 로깅 통일 규칙(원칙 D `print()` 금지) | [logging.py:16-21](../../trade/shared/utils/logging.py) |
-| **time_utils** | UTC 시간 유틸 + 시장별 타임존 맵(KR=Asia/Seoul). ⚠️ `trade.observe.market_data.market_session`에서 KR 세션 상수(KR_CONTINUOUS_OPEN/CLOSE)·TradingDayCalendar를 import(§0 위반 후보) | KST 세션 vs UTC "오늘" 불일치 차단(premarket 후보 파일 same-day 판정) | [time_utils.py:7-13](../../trade/shared/utils/time_utils.py)·[time_utils.py:15-17](../../trade/shared/utils/time_utils.py) |
+| **time_utils** | UTC 시간 유틸 + 시장별 타임존 맵(KR=Asia/Seoul). `trade.shared.market_session`에서 KR 세션 상수(KR_CONTINUOUS_OPEN/CLOSE)·TradingDayCalendar를 import(shared 내부 — 경계 정상) | KST 세션 vs UTC "오늘" 불일치 차단(premarket 후보 파일 same-day 판정) | [time_utils.py:7-13](../../trade/shared/utils/time_utils.py)·[time_utils.py:15-17](../../trade/shared/utils/time_utils.py) |
 | **provenance** | run_id/git sha 등 추적성 primitive만(계약 타입 없음 — "utils → contracts 없음" 단방향 명시) | [[feedback-traceability]](V2 파일 추적불가 사고) | [provenance.py:1-13](../../trade/shared/utils/provenance.py) |
 | **kr_tick** | KRX 호가가격단위(tick size) 7밴드 — 2023-01-25 개편 후 코스피/코스닥/코넥스/NXT 동일 격자. 최종 권위=KIS API 수용 여부(probe로 확정 필요) | Samsung POP+Hanwha 공지 교차검증(2026-06-13) | [kr_tick.py:1-23](../../trade/shared/utils/kr_tick.py) |
-| **log_partition** | append-only jsonl 날짜파티션 파일명(`<stem>-YYYY-MM-DD.jsonl`) + span-glob 1소스(trade_events·risk_score·rvol_band·alerts·reconciliation 공용). ⚠️ `trade.observe.market_data.market_session.KST` import(§0 위반 후보) | flow D4 retention(닫힌 날짜=immutable 압축 전제) | [log_partition.py:1-11](../../trade/shared/utils/log_partition.py)·[log_partition.py:19](../../trade/shared/utils/log_partition.py) |
+| **log_partition** | append-only jsonl 날짜파티션 파일명(`<stem>-YYYY-MM-DD.jsonl`) + span-glob 1소스(trade_events·risk_score·rvol_band·alerts·reconciliation 공용). `trade.shared.market_session.KST` import(shared 내부 — 경계 정상) | flow D4 retention(닫힌 날짜=immutable 압축 전제) | [log_partition.py:1-11](../../trade/shared/utils/log_partition.py)·[log_partition.py:19](../../trade/shared/utils/log_partition.py) |
 
 *(+ utils/__init__ — 완전 공백, 패키지 마커)*
 
@@ -149,7 +156,7 @@ indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 2**(`__init__.py`·`pat
 
 > ⚠️ 원 작업지시서 목록 외 추가 발견 그룹(전수 매핑). "측정(measurement)이지 게이트 아님"(원칙 G) — 봇
 > 파라미터를 자동으로 뒤집지 않는 순수 수식뿐. stdlib 전용(외부 API 0) + 상위 레이어 비의존이 설계 의도
-> (단, `market_regime.py` 1건은 §0 위반 표에 등재 — `trade.observe.market_data.daily_bar` import).
+> (`market_regime.py`는 `trade.shared.contracts.daily_bar`를 import — shared 내부 경계 정상, 2026-07-12 이동 후).
 
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
@@ -159,7 +166,7 @@ indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 2**(`__init__.py`·`pat
 | **cost_model** | KR 현물 왕복비용 모델(수수료 양측+증권거래세 매도측+슬리피지) — PaperBroker와 scanner측 forward verdict가 **동일 소스** 공유(구: scanner가 비용모델 접근 불가해 GROSS로 낙관측정하던 결함 해소) | Codex parity review 2026-06-08(PaperBrokerParams↔DEFAULT_KR_COST 필드일치) | [cost_model.py:1-16](../../trade/shared/quant/cost_model.py) |
 | **cross_validation** | walk-forward + purged/embargoed CPCV(López de Prado) — forward-looking 라벨의 train/test 경계 누수(purge)·시리얼 상관 누수(embargo) 차단 인덱스 math | Advances in Financial ML Ch.7 | [cross_validation.py:1-20](../../trade/shared/quant/cross_validation.py) |
 | **information_coefficient** | Rank-IC(Spearman, tie-averaging 정확 구현) + ICIR — 연속 점수가 forward return과 순위상관하는지(Grinold-Kahn). V2 stdlib ordinal-rank 편향 수정 | Grinold-Kahn Active Portfolio Management | [information_coefficient.py:1-19](../../trade/shared/quant/information_coefficient.py) |
-| **market_regime** | index(KOSPI/KOSDAQ) OHLCV → trend/volatility 분류(SMA·Wilder ADX·Donchian). 완료봉만(look-ahead-safe, 호출자 보장). ⚠️ `trade.observe.market_data.daily_bar` import(§0 위반 후보) | flow/03 market_regime_substate.md | [market_regime.py:1-9](../../trade/shared/quant/market_regime.py)·[market_regime.py:17](../../trade/shared/quant/market_regime.py) |
+| **market_regime** | index(KOSPI/KOSDAQ) OHLCV → trend/volatility 분류(SMA·Wilder ADX·Donchian). 완료봉만(look-ahead-safe, 호출자 보장). `trade.shared.contracts.daily_bar` import(shared 내부 — 경계 정상) | flow/03 market_regime_substate.md | [market_regime.py:1-9](../../trade/shared/quant/market_regime.py)·[market_regime.py:17](../../trade/shared/quant/market_regime.py) |
 | **multi_horizon** | 동일 forward path를 다중 호라이즌{1,3,5,10}으로 재라벨(재fetch 0, truncation만 — 호라이즌 짧을수록 미래데이터 strictly less) | V3-EXCELLENCE(edge가 사는 최적 보유기간 탐색) | [multi_horizon.py:1-16](../../trade/shared/quant/multi_horizon.py) |
 | **multiple_testing** | Binomial exact tail p-value + BH/BHY FDR q-value — 다중 태그 검정 시 우연한 lift를 가짜 edge로 승격 차단(BHY=상관 태그에 안전한 기본값) | V2 버그 재발 방지(BHY dict 0-인덱싱 KeyError) | [multiple_testing.py:1-19](../../trade/shared/quant/multiple_testing.py) |
 | **overfitting** | Deflated Sharpe Ratio(Bailey & López de Prado 2014) + PBO(CSCV, 2017) — N개 설정 중 최선 선택 시 인플레이트되는 Sharpe를 보정 | Bailey/LdP 논문 2종 | [overfitting.py:1-16](../../trade/shared/quant/overfitting.py) |
@@ -174,23 +181,24 @@ indicators 2 · kis 8 · quant 17 · utils 8) **+ 루트 2**(`__init__.py`·`pat
 
 ---
 
-## 7. 잔여·미해결 — 의존방향 실측 위반 (평일 게이트·후속 트랙 귀속)
+## 7. 의존방향 역의존 6건 — 해소됨 (2026-07-12)
 
-> 존재 판정만(원칙 E) — 결함/품질 verdict는 검수 계열(safety-auditor 등) 소관. architecture.md의 "shared는
-> 코어를 절대 import하지 않는다" 서술과 아래 6건은 실코드 grep으로 불일치가 확인된다.
+> **뿌리 = 순수 어휘 모듈 3개가 코어 층에 잘못 거주.** import 0(dataclasses/stdlib만)인데 코어 폴더에
+> 있어, shared/contracts가 그것들을 가져오려면 상위 레이어를 import해야 했다. 세 모듈을 shared로 이동해
+> 화살표를 정상화했다(`git mv`·이력 보존). 이제 아래 6개 import는 전부 shared 내부 참조다.
 
-| # | 파일:라인 | import 대상(상위 레이어) | 비고 |
+| # | shared 파일 | import 대상(이동 후) | 상태 |
 |---|---|---|---|
-| 1 | [candidate_schema.py:17](../../trade/shared/contracts/candidate_schema.py) | `trade.strategy.strategy_catalog.derive_playbook_order` | CANDIDATE_TYPE_ORDER 관련 |
-| 2 | [grant_reconstruction.py:33-36](../../trade/shared/contracts/grant_reconstruction.py) | `trade.strategy.strategy_catalog.{derive_grant_trigger_map,derive_unreconstructable_playbooks}` | 측정-only 모듈(§1 표) |
-| 3 | [scanner_models.py:10](../../trade/shared/contracts/scanner_models.py) | `trade.observe.market_data.daily_bar.DailyBar` | BarData 필드 재사용 |
-| 4 | [quant/market_regime.py:17](../../trade/shared/quant/market_regime.py) | `trade.observe.market_data.daily_bar.DailyBar` | 공통 입력 모델 재사용 |
-| 5 | [utils/time_utils.py:7-13](../../trade/shared/utils/time_utils.py) | `trade.observe.market_data.market_session.{KR_CONTINUOUS_CLOSE,KR_CONTINUOUS_OPEN,TradingDayCalendar}` | KRX 세션 상수 리터럴 재선언 방지 목적 주석 명시 |
-| 6 | [utils/log_partition.py:19](../../trade/shared/utils/log_partition.py) | `trade.observe.market_data.market_session.KST` | 동일(리터럴 재선언 방지) |
+| 1 | [candidate_schema.py:17](../../trade/shared/contracts/candidate_schema.py) | `trade.shared.contracts.strategy_catalog.derive_playbook_order` | ✅ shared 내부 |
+| 2 | [grant_reconstruction.py:33-36](../../trade/shared/contracts/grant_reconstruction.py) | `trade.shared.contracts.strategy_catalog.{derive_grant_trigger_map,derive_unreconstructable_playbooks}` | ✅ shared 내부 |
+| 3 | [scanner_models.py:10](../../trade/shared/contracts/scanner_models.py) | `trade.shared.contracts.daily_bar.DailyBar` | ✅ shared 내부 |
+| 4 | [quant/market_regime.py:17](../../trade/shared/quant/market_regime.py) | `trade.shared.contracts.daily_bar.DailyBar` | ✅ shared 내부 |
+| 5 | [utils/time_utils.py:7-13](../../trade/shared/utils/time_utils.py) | `trade.shared.market_session.{KR_CONTINUOUS_CLOSE,KR_CONTINUOUS_OPEN,TradingDayCalendar}` | ✅ shared 내부 |
+| 6 | [utils/log_partition.py:19](../../trade/shared/utils/log_partition.py) | `trade.shared.market_session.KST` | ✅ shared 내부 |
 
-- 해소 메커니즘: 미정(researcher 스코프 밖 — lead/설계 판단 필요: `market_data`를 shared로 재승격하거나
-  이 6개 import를 역방향 유지로 명시 승인).
-- 귀속: 미배정(다음 구조 정리 트랙 후보로 표면화만 — 이 문서는 지도이지 계획이 아님).
+- 해소 메커니즘: `strategy_catalog`·`daily_bar` → `trade/shared/contracts/`, `market_session` → `trade/shared/` 루트 이동.
+- 재발 방지 가드: [tests/unit/test_layer_boundary.py](../../tests/unit/test_layer_boundary.py)`::test_shared_never_imports_core`
+  — `trade/shared/**` 전 .py의 AST import를 스캔해 코어 prefix(observe·levels·strategy·entry·risk·execute·manage·learn·infra) 0을 기계 강제.
 
 ---
 

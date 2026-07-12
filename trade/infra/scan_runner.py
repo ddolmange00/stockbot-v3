@@ -40,7 +40,6 @@ from trade.observe.gates.cheap_scout_runner import (
     DEFAULT_SCOUT_SCORE_MIN,
 )
 from trade.observe.market_context.board_context import BoardContextProvider
-from trade.observe.market_data.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from trade.observe.orchestration.live_providers import (
     _shared_quote_client_or_none,
     build_board_context_provider,
@@ -79,6 +78,7 @@ from trade.observe.scan_profile import (
     policy_for,
 )
 from trade.shared.kis.holiday_calendar import KrTradingCalendar
+from trade.shared.market_session import KR_CONTINUOUS_OPEN, ScanProfile
 from trade.shared.paths import (
     DATA_LEARNING_DIR,
     DATA_OBSERVE_DIR,

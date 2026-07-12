@@ -51,9 +51,9 @@ from trade.learn.measurement.reject_tracker.verdict_runner import (
     _is_premarket_eod_eligible,
     _preimport_pykrx_quietly,
 )
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_ohlcv import fetch_ohlcv_history
 from trade.observe.providers.krx_session import authenticate_krx
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.quant.backtest import SignalPath, run_backtest
 from trade.shared.quant.cost_model import DEFAULT_KR_COST
 from trade.shared.quant.information_coefficient import icir, spearman_ic

@@ -18,8 +18,8 @@ from collections.abc import Iterable, Sequence
 from enum import StrEnum
 
 from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER, PLAYBOOKS
+from trade.shared.contracts.strategy_catalog import derive_grant_trigger_map
 from trade.strategy.ranking.screeners import SCREENER_TAGS
-from trade.strategy.strategy_catalog import derive_grant_trigger_map
 from trade.strategy.strategy_spec import derive_watcher_spec, resolve_strategy
 
 

@@ -21,15 +21,15 @@ import time as _time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from trade.observe.market_data.daily_bar import DailyBar
-from trade.observe.market_data.market_session import latest_completed_session
 from trade.observe.providers.krx_ohlcv import (
     OhlcvSnapshotRow,
     fetch_ohlcv_by_ticker,
     fetch_ohlcv_history,
 )
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData
 from trade.shared.indicators.daily_indicators import avg_volume, wilder_atr
+from trade.shared.market_session import latest_completed_session
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import market_trading_date, utc_now
 

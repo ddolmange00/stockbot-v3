@@ -44,8 +44,6 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
-from trade.observe.market_data.daily_bar import DailyBar
-from trade.observe.market_data.market_session import KST
 from trade.observe.orchestration.scan_orchestrator import ScanReport, run_scan
 from trade.observe.providers.krx_bar_provider import (
     KrxBarProvider,
@@ -58,7 +56,9 @@ from trade.observe.providers.krx_ohlcv import (
     fetch_ohlcv_history,
 )
 from trade.shared.contracts.candidate_schema import parse_candidate_file
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.shared.contracts.scanner_models import BarData
+from trade.shared.market_session import KST
 from trade.shared.utils.atomic_json import read_json, write_json
 from trade.shared.utils.env_loader import load_env
 from trade.shared.utils.logging import configure_logging, get_logger

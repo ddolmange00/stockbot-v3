@@ -60,7 +60,7 @@ def test_forward_window_default_entry_is_entry_session_open():
     """audit 2026-06-10 M6: default entry basis = the entry-date session's OPEN (the first FILLABLE
     price for a premarket decision) — the prior-close basis credited the overnight gap to the
     signal. Forward bars still start at the entry-date session (unseen at premarket)."""
-    from trade.observe.market_data.daily_bar import DailyBar
+    from trade.shared.contracts.daily_bar import DailyBar
 
     bars = [
         DailyBar("20260601", 100, 101, 99, 98.0, 1000),  # PRIOR session (turnover proxy source)
@@ -80,7 +80,7 @@ def test_forward_window_default_entry_is_entry_session_open():
 
 def test_forward_window_prior_close_basis_kept_for_diagnostics():
     """entry_basis='prior_close' preserves the scan-information basis (tag_verdict's convention)."""
-    from trade.observe.market_data.daily_bar import DailyBar
+    from trade.shared.contracts.daily_bar import DailyBar
 
     bars = [
         DailyBar("20260601", 100, 101, 99, 98.0, 1),
@@ -92,7 +92,7 @@ def test_forward_window_prior_close_basis_kept_for_diagnostics():
 
 
 def test_forward_window_none_without_prior_reference():
-    from trade.observe.market_data.daily_bar import DailyBar
+    from trade.shared.contracts.daily_bar import DailyBar
 
     bars = [  # no bar with date < entry_date → no reference
         DailyBar("20260602", 100, 106, 100, 105.0, 1),
@@ -102,14 +102,14 @@ def test_forward_window_none_without_prior_reference():
 
 
 def test_forward_window_none_without_forward_bars():
-    from trade.observe.market_data.daily_bar import DailyBar
+    from trade.shared.contracts.daily_bar import DailyBar
 
     bars = [DailyBar("20260601", 100, 102, 99, 100.0, 1)]  # prior only, no entry-onward forward
     assert _forward_window_after(bars, "20260602", forward_days=5) is None
 
 
 def test_forward_window_respects_forward_days_cap():
-    from trade.observe.market_data.daily_bar import DailyBar
+    from trade.shared.contracts.daily_bar import DailyBar
 
     bars = [DailyBar("20260601", 100, 101, 99, 100.0, 1)] + [
         DailyBar(f"2026060{2+i}", 100, 100 + i, 99, 100.0 + i, 1) for i in range(5)

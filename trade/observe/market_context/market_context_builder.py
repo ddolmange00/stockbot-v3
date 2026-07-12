@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from trade.observe.market_context.market_breadth import MarketBreadthSnapshot
-    from trade.observe.market_data.daily_bar import DailyBar
+    from trade.shared.contracts.daily_bar import DailyBar
     from trade.strategy.signals.flow_signals.supply_flow import InvestorFlowDay
 
 # health(STRONG/NORMAL/WEAK/DETERIORATING) → breadth_state. NORMAL 은 4종(broad_strength/

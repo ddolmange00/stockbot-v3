@@ -10,9 +10,9 @@ from __future__ import annotations
 import math
 
 import pytest
-from trade.observe.market_data.daily_bar import DailyBar
 from trade.observe.providers.krx_factor_provider import KrxFactorMomentumProvider
 from trade.observe.providers.krx_universe import KR_MIN_TURNOVER_KRW, UniverseRow
+from trade.shared.contracts.daily_bar import DailyBar
 from trade.strategy.signals.factors.factor_momentum import (
     DynamicMomentumParams,
     ResidualMomentumParams,

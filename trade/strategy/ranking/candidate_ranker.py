@@ -22,6 +22,10 @@ from trade.learn.measurement.reject_tracker.models import resolve_turnover_krw
 from trade.levels.producers.level_confluence import compute_level_confluence
 from trade.shared.contracts.candidate_schema import PLAYBOOK_ORDER
 from trade.shared.contracts.scanner_models import RankedCandidate, ScoredCandidate
+from trade.shared.contracts.strategy_catalog import (
+    derive_grant_trigger_map,
+    derive_ranker_granted_playbooks,
+)
 from trade.shared.utils.logging import get_logger
 from trade.strategy.labels import EntryStrategyLabel, derive_scan_strategy
 from trade.strategy.matrix import granted_playbooks as matrix_granted_playbooks
@@ -62,10 +66,6 @@ from trade.strategy.signals.specialists.htf_support import (
 )
 from trade.strategy.signals.specialists.pullback import PullbackParams
 from trade.strategy.signals.specialists.trend_state import TrendState
-from trade.strategy.strategy_catalog import (
-    derive_grant_trigger_map,
-    derive_ranker_granted_playbooks,
-)
 
 log = get_logger(__name__)
 

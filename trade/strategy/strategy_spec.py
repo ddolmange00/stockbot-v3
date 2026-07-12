@@ -28,7 +28,7 @@ from trade.shared.contracts.candidate_schema import (
     THESIS_TYPES,
     CandidateItem,
 )
-from trade.strategy.strategy_catalog import STRATEGY_CATALOG
+from trade.shared.contracts.strategy_catalog import STRATEGY_CATALOG
 
 # ③-b 복수 setup 순회: PLAYBOOK_ORDER canonical 위치 인덱스(결정론 정렬 키). 미등록 playbook 은
 # len(PLAYBOOK_ORDER)(맨 뒤·2차 tiebreak=문자열)로 밀되 그 setup 만 아래에서 제외된다.
