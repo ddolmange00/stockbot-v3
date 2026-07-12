@@ -10,7 +10,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from trade.entry.entry_decider import TriggerIntent
-from trade.entry.limit_reaper import ReapParams
 from trade.infra.runtime.shadow_lifecycle import (
     DEFAULT_SHADOW_RISK_BUDGET_KRW,
     ShadowBook,
@@ -22,6 +21,7 @@ from trade.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.utils.kr_tick import is_kr_tick_aligned
 
 from ._shadow_keys import _has_pend, _has_pos, _jk, _pend, _pos
@@ -1092,7 +1092,7 @@ def test_pullback_roundtrip_to_closed_trade_at_anchor(tmp_path):
 # lowering·RiskSizer.size_long)을 쓴다 → cohort R 분모(per_share_risk)가 실거래와 일치. 미주입(기본)=scenario_stop.
 
 def test_immediate_entry_uses_atr_sizer_stop_not_scenario(tmp_path):
-    from trade.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
     book.consider_entry(
@@ -1111,7 +1111,7 @@ def test_immediate_entry_uses_atr_sizer_stop_not_scenario(tmp_path):
 
 
 def test_no_entry_without_atr_when_sizer_injected(tmp_path):
-    from trade.risk.risk_sizer import SizingParams
+    from trade.shared.quant.risk_sizer import SizingParams
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=SizingParams())
     # ATR 부재 → size_long invalid_inputs → no entry(order_loop 동형: get_atr None → _finite_or_zero 0 → 무진입).
     opened = book.consider_entry(
@@ -1130,7 +1130,7 @@ def test_sizer_not_injected_uses_scenario_stop(tmp_path):
 
 
 def test_pullback_arm_uses_atr_sizer_stop(tmp_path):
-    from trade.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp)
     book.consider_entry(
@@ -1149,7 +1149,7 @@ def test_pullback_arm_uses_atr_sizer_stop(tmp_path):
 def test_immediate_entry_sizer_and_slippage_combined(tmp_path):
     # 프로덕션 구성(observe main): apply_slippage=True AND sizer 주입. entry=arrival*(1+slip), stop=ATR sizer,
     # per_share_risk = slipped_fill - sizer_stop(Position 계약). 둘 다 동시 동작 검증.
-    from trade.risk.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
+    from trade.shared.quant.risk_sizer import RiskSizer, SizingParams, classify_market_cap_tier
     sp = SizingParams()
     book = ShadowBook(tmp_path, run_id=_RUN_ID, sizing_params=sp, apply_slippage=True)
     book.consider_entry(

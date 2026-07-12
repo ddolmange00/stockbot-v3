@@ -19,7 +19,7 @@ state 부재 = dangling(원칙 D). observe 루프는 15:20~15:30(마감 동시�
 장중 순간 이탈(VI·스탑헌팅)은 이미 배제된다(이탈 규율의 핵심). 발화 로그는 종가확정판임을 명시.
 
 **이탈 판정 = decide_support_lost 재사용(단일소스·이원화 0)**: 이탈식 ``close < structure_lo *
-(1 - break_buffer_pct/100)`` 은 ``trade.entry.limit_reaper.decide_support_lost`` 와 동일 —
+(1 - break_buffer_pct/100)`` 은 ``trade.shared.quant.limit_reaper.decide_support_lost`` 와 동일 —
 그 순수 함수를 그대로 소비한다(pending 대기주문 reap 도 같은 판정 = X-4 에서 defer 됐던 그
 소비처. **종가확정이라 "장중-터치 편향(fill-before-stop)" 논거가 해소**됨을 여기서 명시).
 

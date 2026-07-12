@@ -20,7 +20,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from trade.entry.tranche_plan import TrancheTrigger
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.observe_loop import (
     EntryEvalRow,
@@ -30,13 +29,14 @@ from trade.infra.runtime.observe_loop import (
 )
 from trade.infra.runtime.run_mode import RunMode
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.quant.risk_sizer import SizingParams
+from trade.shared.quant.tranche_plan import TrancheTrigger
 from trade.shared.utils.env_loader import Settings
 from trade.strategy.trade_plan import build_retest_ladder_plan
 

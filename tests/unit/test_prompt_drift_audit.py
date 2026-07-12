@@ -79,12 +79,12 @@ def test_dotted_module_check_catches_dead_module(tmp_path):
 
 
 def test_dotted_module_attr_tail_tolerated(tmp_path):
-    # 모듈 + attr 꼬리(trade.risk.risk_sizer.size_long 류)는 prefix 가 해석되므로 통과해야 함
+    # 모듈 + attr 꼬리(trade.shared.quant.risk_sizer.size_long 류)는 prefix 가 해석되므로 통과해야 함
     mod = _load()
     agents = tmp_path / ".claude" / "agents"
     agents.mkdir(parents=True)
-    pkg = tmp_path / "trade" / "risk"
+    pkg = tmp_path / "trade" / "shared" / "quant"
     pkg.mkdir(parents=True)
     (pkg / "risk_sizer.py").write_text("def size_long(): ...", encoding="utf-8")
-    (agents / "ok.md").write_text("use `trade.risk.risk_sizer.size_long`", encoding="utf-8")
+    (agents / "ok.md").write_text("use `trade.shared.quant.risk_sizer.size_long`", encoding="utf-8")
     assert mod.audit(tmp_path) == []

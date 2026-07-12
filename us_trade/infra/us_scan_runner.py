@@ -38,7 +38,7 @@ from us_trade.paths import US_DATA_OBSERVE_DIR
 logger = logging.getLogger(__name__)
 
 
-def _env_float(settings: Settings, key: str, default: float) -> float:
+def env_float(settings: Settings, key: str, default: float) -> float:
     raw = settings.get(key)
     if raw is None or str(raw).strip() == "":
         return default
@@ -48,30 +48,30 @@ def _env_float(settings: Settings, key: str, default: float) -> float:
         raise SystemExit(f"{key} must be numeric, got {raw!r}") from exc
 
 
-def _env_int(settings: Settings, key: str, default: int) -> int:
-    return int(_env_float(settings, key, float(default)))
+def env_int(settings: Settings, key: str, default: int) -> int:
+    return int(env_float(settings, key, float(default)))
 
 
 def build_config(settings: Settings) -> UsScanConfig:
     return UsScanConfig(
         universe=UsUniverseParams(
-            min_price_usd=_env_float(settings, "US_SCAN_MIN_PRICE_USD", 1.0),
-            min_market_cap_usd=_env_float(settings, "US_SCAN_MIN_MARKET_CAP_USD", 300e6),
-            min_turnover_usd=_env_float(settings, "US_SCAN_MIN_TURNOVER_USD", 10e6),
-            target_size=_env_int(settings, "US_SCAN_UNIVERSE_TARGET", 500),
+            min_price_usd=env_float(settings, "US_SCAN_MIN_PRICE_USD", 1.0),
+            min_market_cap_usd=env_float(settings, "US_SCAN_MIN_MARKET_CAP_USD", 300e6),
+            min_turnover_usd=env_float(settings, "US_SCAN_MIN_TURNOVER_USD", 10e6),
+            target_size=env_int(settings, "US_SCAN_UNIVERSE_TARGET", 500),
             exclude_funds=str(
                 settings.get("US_SCAN_EXCLUDE_FUNDS") or "true"
             ).strip().lower() != "false",
         ),
         thresholds=UsScoutThresholds(),
-        deep_limit=_env_int(settings, "US_SCAN_DEEP_LIMIT", 150),
-        top_n=_env_int(settings, "US_SCAN_TOP_N", 25),
-        min_adv_usd=_env_float(settings, "US_SCAN_MIN_ADV_USD", 10e6),
-        min_price_usd=_env_float(settings, "US_SCAN_MIN_PRICE_USD", 1.0),
+        deep_limit=env_int(settings, "US_SCAN_DEEP_LIMIT", 150),
+        top_n=env_int(settings, "US_SCAN_TOP_N", 25),
+        min_adv_usd=env_float(settings, "US_SCAN_MIN_ADV_USD", 10e6),
+        min_price_usd=env_float(settings, "US_SCAN_MIN_PRICE_USD", 1.0),
     )
 
 
-def _resolve_env_file() -> str:
+def resolve_env_file() -> str:
     for candidate in ("env/trade.env", "env/trader.paper.env"):
         if os.path.exists(candidate):
             return candidate
@@ -83,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     dry_run = "--dry-run" in args
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    settings = load_env(_resolve_env_file())
+    settings = load_env(resolve_env_file())
     TraderEnvGuard.check(settings)
     config = build_config(settings)
     client = build_us_quote_client(settings)

@@ -20,13 +20,13 @@ from datetime import UTC, datetime
 
 import pytest
 from trade.infra.runtime.shadow_lifecycle import ShadowBook
-from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.quant.risk_sizer import SizingParams
 
 from ._shadow_keys import _has_plan, _plan
 

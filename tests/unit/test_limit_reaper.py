@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
-from trade.entry.limit_reaper import (
+from trade.shared.quant.limit_reaper import (
     ReapDecision,
     ReapParams,
     ReapTrigger,

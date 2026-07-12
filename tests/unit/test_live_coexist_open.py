@@ -19,7 +19,6 @@ from datetime import UTC, datetime
 
 import httpx
 from trade.entry.conviction import ConvictionParams
-from trade.entry.limit_reaper import ReapParams
 from trade.execute.paper_broker import OrderType, Side
 from trade.infra.runtime.live_boot import build_live_runtime
 from trade.infra.runtime.order_loop import (
@@ -51,6 +50,7 @@ from trade.shared.contracts.candidate_schema import (
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
 from trade.shared.kis.order_records import Holding
+from trade.shared.quant.limit_reaper import ReapParams
 from trade.shared.utils.env_loader import Settings
 from trade.strategy.signals.fundamentals.dart_disclosure import DisclosureAssessment
 

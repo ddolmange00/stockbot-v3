@@ -29,12 +29,12 @@ from enum import StrEnum
 from trade.entry.activation.models import ActivationResult
 from trade.entry.conviction import ConvictionGrade
 from trade.risk.models import RiskResult
-from trade.risk.risk_sizer import SizingResult
 from trade.shared.contracts.entry_decision_schema import (
     SCHEMA_VERSION,
     EntryAction,
     EntryDecision,
 )
+from trade.shared.quant.risk_sizer import SizingResult
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now_iso
 

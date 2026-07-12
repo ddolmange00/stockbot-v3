@@ -6,8 +6,8 @@ from trade.entry.activation.models import ActivationResult, ActivationState
 from trade.entry.conviction import ConvictionGrade
 from trade.entry.entry_decider import EntryDecider, TriggerIntent
 from trade.risk.models import HardBlockCode, RiskResult, SoftPenalty, SoftPenaltyCode
-from trade.risk.risk_sizer import SizingResult
 from trade.shared.contracts.entry_decision_schema import EntryAction
+from trade.shared.quant.risk_sizer import SizingResult
 
 _RUN = "run-2026-05-29-001"
 _DATE = "2026-05-29"

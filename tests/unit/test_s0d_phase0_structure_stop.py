@@ -11,13 +11,13 @@ import pytest
 from trade.risk.models import HardBlockCode, PortfolioState, RiskContext
 from trade.risk.portfolio_gates import stop_width_breached
 from trade.risk.risk_engine import RiskEngine, RiskParams
-from trade.risk.risk_sizer import (
+from trade.shared.contracts.candidate_schema import KeyLevels
+from trade.shared.quant.risk_sizer import (
     DEFAULT_STOP_BUFFER_ATR,
     DEFAULT_STOP_MIN_ATR,
     RiskSizer,
     SizingParams,
 )
-from trade.shared.contracts.candidate_schema import KeyLevels
 from trade.strategy.strategy_spec import (
     STRATEGY_REGISTRY,
     resolve_stop_source_level,

@@ -31,11 +31,11 @@ from trade.observe.providers.krx_universe import (
     UniverseParams,
 )
 from trade.risk.risk_engine import RiskEngine, RiskParams
-from trade.risk.risk_sizer import SizingParams
 from trade.shared.market_session import (
     KR_LUNCH_SUPPRESS_END,
     KR_LUNCH_SUPPRESS_START,
 )
+from trade.shared.quant.risk_sizer import SizingParams
 from trade.shared.utils.env_loader import Settings
 
 

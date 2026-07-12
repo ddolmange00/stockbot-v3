@@ -25,8 +25,14 @@
 | R6 market 정화 | **부분 충족** — `market_trading_date(market)` 파라미터화·candidate `MARKETS`에 US 이미 유효(candidate_schema.py:23). 미충족 = 세션(KR 하드코딩)·tick(kr 전용 6소비처)·cost(KrCostModel만) → **U1 신설 3종이 곧 잔여분** | 실사 B·C·D |
 | U0 probe 5건 | **비차단** — ③ rate limit 해소(공식 20/s·2/s)·①② 실거래 전환 시점 이월(shadow-first)·④ Alpaca = owner 수동·⑤ = ④+정규장 선결 | research §13 |
 
-**재사용 그대로(신규 0)**: tranche_plan·risk_sizer(FX 참조율 기존재)·entry_decider 순수 수학 ·
+**재사용 그대로(신규 0)**: ~~tranche_plan·risk_sizer(FX 참조율 기존재)·entry_decider 순수 수학~~ ·
 candidate 계약·측정 저널 스택 · kis transport/auth · BrokerOrderClient Protocol.
+> ⚠️ **U4 실사 반증(2026-07-12 — us_flow/entry/research.md)**: ①ShadowBook "재사용(tick_fn 주입)"은
+> **존재하지 않는 seam 전제**(tick_fn grep 0건·코어 8계층+kr_tick/cost_model 결합 = 경계 양립 불가) →
+> US shadow 는 **미러 신설** ②tranche_plan·risk_sizer(+limit_reaper)는 순수 실증 → **trade/shared/quant
+> 승격 완료**(2026-07-12 — KR/US 단일 SSOT·43참조 일괄 갱신) ③entry_decider "순수 수학" = FALSE(entry/
+> risk 결합 — 미러) ④risk_sizer "FX 참조율"은 KR tier 환산 상수(US FX 피드 아님 — tier 경계 param 주입)
+> ⑤BrokerOrderClient Protocol 은 trade.execute 소속 = U5 에서 승격/미러 필요(플래그).
 
 ## §2. 구조 (신 세계관 명명 — 구 us_engine/us_shared 폐기)
 
@@ -88,3 +94,7 @@ surge(어닝 D-3 제외) · US-S05 PEAD(Finnhub SUE) — 전부 KR StrategySpec/
 3. ledger reconciliation = KR boot rehydrate 동형(귀속불가 = HALT fail-closed).
 4. 반복 주문 차단 = intent 멱등키 + churn 감지(동일 심볼 N회/분 상한).
 5. 무인 방어(심야) = daily-loss/DD 자동 kill — KR 대비 상위 요건(선결).
+6. **사이징 라이브 게이트(U4 검수 F1 — S0)**: 포트폴리오 gross-notional cap·집계 open-risk cap 은
+   U4 에 배선됨 — 추가로 **현금/BP 원장(체결 시 equity 차감)·daily-loss 서킷 없이 실자본 배선 금지**
+   (shadow 의 고정-equity 장부는 fundable 하지 않은 노출을 기록할 수 있음 — us_flow/entry/research.md
+   §5 P-U4-4·P-U4-6).

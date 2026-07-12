@@ -20,13 +20,13 @@ from trade.infra.runtime.shadow_lifecycle import (
     ShadowBook,
     make_position_key,
 )
-from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.quant.risk_sizer import SizingParams
 
 _TS = "2026-06-27T01:00:00+00:00"
 _NOW = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)

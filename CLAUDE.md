@@ -55,6 +55,29 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-12 (attended) — ★U4 완료: 미장 shadow 매매 v1 (owner "미장 매매 구축 이어서 진행")]**
+**실사 반증이 슬라이스를 재기준**(researcher·lead 대조): 킥오프 "ShadowBook 재사용(tick_fn 주입)" =
+존재하지 않는 seam(grep 0건·코어 8계층+kr_tick/cost_model 결합 = 경계 양립 불가) → **US 미러 신설**.
+"tranche_plan·risk_sizer 순수" = 실증 → **trade/shared/quant 승격**(git mv 순수 이동·43참조 일괄·
+KR/US 불변식[anti-martingale·1R] 단일 SSOT — quant 검수 diff 본문 0 실증). entry_decider 순수 주장 =
+FALSE·risk_sizer "FX 참조율" = KR tier 상수(오해 정정). plan.md §1 반증 주석 등재.
+**U4 ✅구현**(us_trade/{strategy,entry,manage,infra} + tests 31): us_catalog(시드 3종 — S01 gap·S04
+volume surge·S02 52w pullback = 데이터 가용 honest gate·ORB/PEAD 제외·playbook 어휘 shared 재사용 =
+KR pin 무접촉)·us_scenario(널널한 1차+계획 2차 사다리[shared build_tranche_plan]·구조 stop·1R·us_tick·
+honest gap 6종)·us_shadow_book(touch-fill[낙관 편향 P-U4-1 문서화]·stop=관측 last/target=지정가 보수
+비대칭·SL raise-only·plan invalidation 선행·crash-only)·us_trade_journal(shared TradeEvent — **KR 리더
+round-trip 실계약 테스트** 통과·data/us/ledger/counterfactual)·us_shadow_runner(--once/--loop·오늘
+trading_date 등록 게이트). **검수 2렌즈 병렬**: quant-reviewer FIX-FIRST(S2 시간외 leg 체결) →
+**fills_enabled 세션 플래그로 즉시 해소** · strategy-reviewer(F1 S0 포트폴리오 거버너 부재 → **gross
+100%/at-risk 2% cap 즉시 배선**·F4 거래정지 생존편향 sink → **stale 강제청산+DATA_STALE 태깅**·F5 gap
+시드 무효화 센서 어긋남 → **stop anchor=prior_high 정합**·F2/F3/F6/L1/L2 = research §5 P-U4-4~8 등재 +
+**U5 라이브 hard gate 신설**[전역 plan §6-6 — 현금/BP 원장 없이 실자본 금지]). 검수 pin 테스트 4 동반.
+verdict = `self-reviewed, no cross-model`(shadow/측정-측·Grok 비예약 — net-R 편향 검증은 U6 체크리스트
+귀속). 문서 = us_flow/entry/{research,plan,README} 3종 신설.
+검증: **전체 pytest 10278 passed·2 skipped·실패 0·ruff clean**·KR 승격 = 순수 이동 실증.
+**다음**: ①(평일) 봇 재가동 + **미장 야간 사이클 첫 가동**(저녁 us_scan → us_shadow_runner --loop 관측)
+②U4b(분봉 fill 상향 — P-U3-4/P-U4-1) 또는 U5 주문경로(hard gate 3종 선결) ③owner: Alpaca(probe ④).
+─────────────────────────────────────────
 현재: **[2026-07-12 (attended) — 대시보드 S7: 전략 카드 + 섹터 우세 + 국장/미장 페이지 분리 (owner "진행하자"+"국장/미장 딱 분류")]**
 **owner 질문("표면 3종 마무리?")로 표면화**: KR 표면 3종 = 재설계 S6 완료(실확인만 평일 게이트)·US 표면 =
 미배선(계획 미등재 gap → us_flow/plan.md §5 등재). 이어 owner 지시로 S7 슬라이스 실행.

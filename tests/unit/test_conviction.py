@@ -313,8 +313,8 @@ def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
     from datetime import UTC, datetime
 
     from trade.infra.runtime.shadow_lifecycle import ShadowBook
-    from trade.risk.risk_sizer import SizingParams
     from trade.shared.contracts.feed_models import PriceSnapshot
+    from trade.shared.quant.risk_sizer import SizingParams
     from trade.shared.utils.time_utils import market_trading_date
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)
@@ -348,8 +348,8 @@ def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
 
     from trade.infra.runtime.shadow_lifecycle import ShadowBook
     from trade.learn.exit_attribution import trade_event_partition_paths
-    from trade.risk.risk_sizer import SizingParams
     from trade.shared.contracts.feed_models import PriceSnapshot
+    from trade.shared.quant.risk_sizer import SizingParams
     from trade.shared.utils.time_utils import market_trading_date
 
     now = datetime(2026, 6, 27, 1, 0, 0, tzinfo=UTC)

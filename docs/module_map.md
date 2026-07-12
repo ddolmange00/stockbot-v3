@@ -257,3 +257,8 @@
 | us_trade/observe/us_candidate_writer.py + us_scan.py | **US 후보 쓰기+오케스트레이터**(U3) — candidate.v1 재사용(market="US"·mcap_krw 미주입·쓰기직전 parse round-trip)·expires=ET20:00·퍼널 카운트 1급. 라이브 스모크: universe 390→deep 150→typed 65→후보 25(전부 개별주) | 2026-07-12 |
 | us_trade/infra/us_scan_runner.py | **US 수동 스캔 CLI**(U3) — trade env(TraderEnvGuard)+계좌없는 read-only client·US_SCAN_* env 노브(prior 출처 주석)·--dry-run | 2026-07-12 |
 | scripts/probe_kis_us_pagination.py | **P-U2-1/P-U2-2 probe**(재현 수단) — 일봉 BYMD 커서(경계 포함)·분봉 NEXT/KEYB(ET축·-nmin)·rate 버스트(US-only vs KR/US 교차) read-only | 2026-07-12 |
+| trade/shared/quant/{risk_sizer,tranche_plan,limit_reaper}.py | **U4 승격**(구 trade/risk·trade/entry — 순수 실증 git mv·43참조 일괄): 1R 예산 사이징·anti-martingale 사다리·limit reap 결정 — KR/US 단일 SSOT(us_trade 는 shared 만 import 가능) | 2026-07-12 |
+| us_trade/strategy/us_catalog.py | **US 시드 3종**(U4 — S01 gap continuation[stop anchor=prior_high]·S04 volume surge·S02 52w pullback). playbook 어휘 = shared PLAYBOOKS 재사용·geometry = 전일 레인지 비율·데이터 가용 honest gate(ORB/PEAD 제외) | 2026-07-12 |
+| us_trade/entry/us_scenario.py | **US 진입 시나리오**(U4) — 후보→널널한 1차+계획 2차 사다리(shared tranche_plan)·구조 stop·1R·us_tick 정렬·honest gap 6종 | 2026-07-12 |
+| us_trade/manage/us_shadow_book.py + us_trade_journal.py | **US shadow book+원장**(U4) — touch-fill(REGULAR 만·fills_enabled)·stop=관측last/target=지정가 보수·SL raise-only·포트폴리오 거버너(gross/at-risk cap)·stale 강제청산·plan invalidation 선행·shared TradeEvent(KR 리더 round-trip 실증)·crash-only | 2026-07-12 |
+| us_trade/infra/us_shadow_runner.py | **US shadow 러너 CLI**(U4 — --once/--loop): 오늘 trading_date 후보만 등록·거버너/스테일 env·pending-only 시간외 폴링 skip. US_SHADOW_* env | 2026-07-12 |

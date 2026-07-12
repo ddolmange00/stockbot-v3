@@ -406,7 +406,7 @@ def test_shadow_pyramid_gross_cap_blocks_add(tmp_path):
     # nominal equity 필요 -> sizing_params 주입으로 활성(_entry_risk_gate_blocked). ATR sizer 진입경로를
     # 우회하려 이미-보유 포지션을 직접 book 에 주입하고 add 만 gate 로 차단됨을 격리한다.
     from trade.infra.runtime.shadow_lifecycle import ShadowPosition
-    from trade.risk.risk_sizer import SizingParams
+    from trade.shared.quant.risk_sizer import SizingParams
     book = ShadowBook(
         tmp_path, run_id=_RUN_ID, apply_slippage=False, manage_params=_params(),
         sizing_params=SizingParams(), max_gross_exposure_pct=0.0001,

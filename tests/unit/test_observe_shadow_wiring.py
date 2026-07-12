@@ -576,7 +576,7 @@ def test_shadow_session_open_helper(tmp_path):
 
 # ============================================================ (D) D3 사다리 배선(_run_shadow_step plan 경로)
 def _sizer_book(tmp_path) -> ShadowBook:
-    from trade.risk.risk_sizer import SizingParams
+    from trade.shared.quant.risk_sizer import SizingParams
     # P0-4: 사다리 배선 검증 — 손절폭 상한 넓게(0.49)로 zone-폭 stop 이 게이트를 안 건드리게.
     # dynamic_placement_enabled=False: 이 배선 테스트는 고정 zone 좌표(75000/72000) 체결을 핀한다 —
     # 동적 배치 배선은 test_shadow_ladder_placement.py 가 별도 커버.
@@ -651,7 +651,7 @@ def test_step_non_pullback_still_uses_single_path(tmp_path):
 def test_observe_once_force_polls_plan_symbol_not_in_candidates(tmp_path):
     """FIX-3(R3-S3): leg 미체결 plan 심볼은 후보 리스트에서 빠져도 force-poll 된다(pending_limits 와 동형).
     fresh price 없이는 leg 체결/reap 판정을 못 하므로 shadow_symbols 에 plans 를 넣어 매 패스 폴링한다."""
-    from trade.risk.risk_sizer import SizingParams
+    from trade.shared.quant.risk_sizer import SizingParams
 
     price = [_PRICE_HI]
     rt, http = _runtime(tmp_path, price)

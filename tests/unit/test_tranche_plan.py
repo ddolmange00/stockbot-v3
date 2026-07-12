@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 from itertools import pairwise
 
 import pytest
-from trade.entry.limit_reaper import ReapTrigger
-from trade.entry.tranche_plan import (
+from trade.shared.quant.limit_reaper import ReapTrigger
+from trade.shared.quant.tranche_plan import (
     MAX_TRANCHES,
     TrancheLeg,
     TranchePlan,

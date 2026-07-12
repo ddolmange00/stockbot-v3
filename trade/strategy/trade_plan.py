@@ -15,9 +15,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from trade.entry.tranche_plan import TranchePlan, build_tranche_plan
 from trade.levels.level_map import build_level_map, nearest_support_zone_below
 from trade.shared.contracts.candidate_schema import KeyLevels
+from trade.shared.quant.tranche_plan import TranchePlan, build_tranche_plan
 from trade.shared.utils.kr_tick import round_to_kr_tick
 from trade.strategy.strategy_spec import (
     derive_scenario_geometry,

@@ -127,8 +127,8 @@ observe candidate(§observe) + PriceSnapshot/IndicatorFeed(feed seam)
 ### 4-2. 사다리 (planned scale-in · anti-martingale)
 | 파일·심볼 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
-| **tranche_plan.build_tranche_plan** | 1·2·3차 scale-in 을 첫 체결 前 전부 계획(순수·trade-inert·MAX_TRANCHES=3). **anti-martingale 구조 보증**: 트랜치 가격 DESCEND(지지 사다리) ∧ 수량 NON-INCREASING(q1≥q2≥q3) — 저가 트랜치가 더 많은 수량을 갖는 "물타기로 손익분기 낮추기" 경로가 __post_init__ 불변식으로 구조적 부재. **총 리스크=1R 사전 고정**(전 트랜치 단일 plan-level stop 공유·예산 사다리 전체 커밋) | architecture.md 포지션 규칙 4(계획된 사다리만)·design catalog 근원(예약 자본 회계) | [tranche_plan.py:287](../../trade/entry/tranche_plan.py) |
-| **limit_reaper** | resting LIMIT BUY 의 reap(취소) 결정 순수 로직 — STALE_TIMEOUT(풀백 미도래·수명 만료)·PLAN_INVALIDATED(가격이 plan_stop 관통 → 전 pending 트랜치 취소). 브로커 cancel API 무호출(KIS resting-limit 세션 수명 미검증 probe → 가정 배선 금지·원칙 A). tranche_plan 이 두 결정 함수 소비(원칙 D·dead code 방지) | P4 L3 substrate·PHASES.md L3 probe(수명 미검증)·kill-switch transition-dedup 패턴 | [limit_reaper.py:114](../../trade/entry/limit_reaper.py) |
+| **tranche_plan.build_tranche_plan** | 1·2·3차 scale-in 을 첫 체결 前 전부 계획(순수·trade-inert·MAX_TRANCHES=3). **anti-martingale 구조 보증**: 트랜치 가격 DESCEND(지지 사다리) ∧ 수량 NON-INCREASING(q1≥q2≥q3) — 저가 트랜치가 더 많은 수량을 갖는 "물타기로 손익분기 낮추기" 경로가 __post_init__ 불변식으로 구조적 부재. **총 리스크=1R 사전 고정**(전 트랜치 단일 plan-level stop 공유·예산 사다리 전체 커밋) | architecture.md 포지션 규칙 4(계획된 사다리만)·design catalog 근원(예약 자본 회계) | [tranche_plan.py:287](../../trade/shared/quant/tranche_plan.py) |
+| **limit_reaper** | resting LIMIT BUY 의 reap(취소) 결정 순수 로직 — STALE_TIMEOUT(풀백 미도래·수명 만료)·PLAN_INVALIDATED(가격이 plan_stop 관통 → 전 pending 트랜치 취소). 브로커 cancel API 무호출(KIS resting-limit 세션 수명 미검증 probe → 가정 배선 금지·원칙 A). tranche_plan 이 두 결정 함수 소비(원칙 D·dead code 방지) | P4 L3 substrate·PHASES.md L3 probe(수명 미검증)·kill-switch transition-dedup 패턴 | [limit_reaper.py:114](../../trade/shared/quant/limit_reaper.py) |
 
 ### 4-3. assembly (fill → Position 조립)
 | 파일·심볼 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
@@ -167,6 +167,6 @@ observe candidate(§observe) + PriceSnapshot/IndicatorFeed(feed seam)
 | 진입 결정 매퍼 | [entry_decider.py](../../trade/entry/entry_decider.py) · [conviction.py](../../trade/entry/conviction.py) | TriggerIntent→EntryAction·A/B/C 등급×risk_mult |
 | 널널한 1차 진입 | [loose_entry.py](../../trade/entry/loose_entry.py) | LOOSE_IMMEDIATE 결정(1/3 트랜치·비대칭 공격) |
 | 진입 권위 원장 | [scenario_queue.py](../../trade/entry/scenario_queue.py) · [scenario_intake.py](../../trade/entry/scenario_intake.py) | crash-only 영속 큐·좌표 변환(발주 seam) |
-| 사다리·reap | [tranche_plan.py](../../trade/entry/tranche_plan.py) · [limit_reaper.py](../../trade/entry/limit_reaper.py) | 1·2·3차 anti-martingale 계획·resting-limit 취소 결정 |
+| 사다리·reap | [tranche_plan.py](../../trade/shared/quant/tranche_plan.py) · [limit_reaper.py](../../trade/shared/quant/limit_reaper.py) | 1·2·3차 anti-martingale 계획·resting-limit 취소 결정 |
 | fill→Position 조립 | [assembly/position_factory.py](../../trade/entry/assembly/position_factory.py) · [assembly/signals_assembler.py](../../trade/entry/assembly/signals_assembler.py) | R 재계산(W1)·stop 방어(W2)·signals 맵(W3) |
 | **소비(execute·manage)** | [../../trade/execute/](../../trade/execute/) · [../../trade/manage/](../../trade/manage/) | 발주 유일 지점·Position 생애주기(entry 밖) |

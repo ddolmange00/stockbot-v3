@@ -62,7 +62,7 @@
 | 파일 | 뭘 하나 (원리) | 자료조사 근거 | file:line |
 |---|---|---|---|
 | **risk_engine** | 진입 제안을 **hard block 17종**(kill/data/equity-stale/stop/stop-width/min-rr/duplicate/gross/heat/daily-loss/drawdown/spread/liquidity/disclosure/rr/liq-buffer)에 순차 검증 — 첫 매치 즉시 차단. soft penalty 는 risk_score 로만 누적(단독 차단 없음). RiskParams `__post_init__` 이 오설정 cap(비유한/≤0)을 boot 에서 fail-loud 거부(침묵 무력화 차단) | RG-M2 gross cap·R2-b heat 6%·P0-4 stop-width·T-3 sleeve R:R·소프트게이트 철학([[feedback-soft-gate-philosophy]]) | [risk_engine.py:159](../../trade/risk/risk_engine.py) |
-| **risk_sizer** | **1R 예산 고정 사이징**: 초기 stop = structure(구조하단−buffer·ATR floor) / support-zone(zone하단−buffer·lowering-only) / tier-ATR(시총 tier별 배수) 택일 → per_share_risk = 실제 stop 거리 → qty = floor(equity·risk% · grade_mult / per_share_risk). **넓은 stop → 작은 qty**(예산 불변). max_position_pct(20%) notional cap. risk_multiplier 는 예산에만 곱하고 stop 기하는 불변(불변식) | V2 buy_handler tier ATR(sup_mult_1)·Qullamaggie 0.25~1% envelope·Bulkowski 0.3~0.5 buffer·[[feedback-sl-philosophy]] | [risk_sizer.py:200](../../trade/risk/risk_sizer.py) |
+| **risk_sizer** | **1R 예산 고정 사이징**: 초기 stop = structure(구조하단−buffer·ATR floor) / support-zone(zone하단−buffer·lowering-only) / tier-ATR(시총 tier별 배수) 택일 → per_share_risk = 실제 stop 거리 → qty = floor(equity·risk% · grade_mult / per_share_risk). **넓은 stop → 작은 qty**(예산 불변). max_position_pct(20%) notional cap. risk_multiplier 는 예산에만 곱하고 stop 기하는 불변(불변식) | V2 buy_handler tier ATR(sup_mult_1)·Qullamaggie 0.25~1% envelope·Bulkowski 0.3~0.5 buffer·[[feedback-sl-philosophy]] | [risk_sizer.py:200](../../trade/shared/quant/risk_sizer.py) |
 | **kill_switch** | 활성 시 **전 신규 진입 차단**하는 영속 이진 게이트. read fail-**SAFE**: 파일 부재=inactive(정상 미발화), 판독불가/non-dict/non-bool "active"=**ACTIVE**(손상 스위치는 진입 동결·fail-open 금지). MISSING≠UNREADABLE 구분. `read_active` 를 매 틱 재읽어 외부 flip 관측. 해제=수동만(오작동 방지). **청산·보호 SELL 은 절대 kill 로 게이트 안 됨** | audit 2026-06-10(비-atomic write→truncated read)·Codex 2026-06-13 non-bool 가드·memory `project-killswitch-failsafe-read-20260613` | [kill_switch.py:22](../../trade/risk/kill_switch.py) |
 | **trading_arm** | **만료형 세션 확인**(B-1-4): `REQUIRE_TRADING_ARM` 시 신규 진입은 **fresh arm**(미래 `armed_until_utc`) 요구 — 운영자가 입회 세션 1회 arm, 만료되면 익일 무인 런은 발주 0(ENABLE_TRADING 롤백 누락 방어). fail-**CLOSED**(부재/만료/손상=DISARMED). `MAX_ARM_MINUTES=720`(12h) clamp — 1키 오타(4800 등)가 다일 무인거래로 못 번지게. **entry-only**(청산·kill·관리 무게이트) | deep-review MAJOR(1키 footgun clamp)·Codex round-3(fromisoformat OverflowError fail-closed) | [trading_arm.py:48](../../trade/risk/trading_arm.py) |
 
@@ -110,8 +110,8 @@
 
 | # | 불변식 | 실코드 근거 |
 |---|---|---|
-| 1 | **SL 은 올리기만**(진입 후 손실 회피용 확대 금지) — risk_sizer 는 초기 stop 배치만, ratchet-up 트레일은 stop_manager 별도. support/structure lowering 은 "진입 시점 초기 stop 선택"일 뿐 위반 아님 | [risk_sizer.py:19-21·288-291](../../trade/risk/risk_sizer.py) |
-| 2 | **1R 리스크 예산 고정** — per_share_risk = 실제 stop 거리로 재계산, 넓은 stop → 작은 qty. risk_multiplier(grade)는 **예산에만** 곱하고 stop 기하(stop_loss/per_share_risk)는 절대 불변 | [risk_sizer.py:305-313](../../trade/risk/risk_sizer.py) |
+| 1 | **SL 은 올리기만**(진입 후 손실 회피용 확대 금지) — risk_sizer 는 초기 stop 배치만, ratchet-up 트레일은 stop_manager 별도. support/structure lowering 은 "진입 시점 초기 stop 선택"일 뿐 위반 아님 | [risk_sizer.py:19-21·288-291](../../trade/shared/quant/risk_sizer.py) |
+| 2 | **1R 리스크 예산 고정** — per_share_risk = 실제 stop 거리로 재계산, 넓은 stop → 작은 qty. risk_multiplier(grade)는 **예산에만** 곱하고 stop 기하(stop_loss/per_share_risk)는 절대 불변 | [risk_sizer.py:305-313](../../trade/shared/quant/risk_sizer.py) |
 | 3 | **anti-martingale(Allocator 축소만·증액 없음)** — AllocationCap `cap_risk/notional ≤ base`. pyramid add 는 allocator 미적용·heat backstop 전담(예산 초과 add=hard-block) | [portfolio_allocator.py:40·141-170](../../trade/risk/portfolio_allocator.py) · ../10_alpha_loop/plan.md:60 |
 | 4 | **kill_switch fail-SAFE**(손상=ACTIVE·MISSING≠UNREADABLE·non-bool=ACTIVE) + **청산·보호 SELL 은 kill 로 절대 게이트 안 됨** | [kill_switch.py:9·57-97·123-130](../../trade/risk/kill_switch.py) |
 | 5 | **trading_arm fail-CLOSED**(부재/만료/손상=DISARMED·entry-only·MAX 720분 clamp) | [trading_arm.py:14-17·39·95-108](../../trade/risk/trading_arm.py) |
@@ -146,7 +146,7 @@
 | 층 | 파일 | 역할 |
 |---|---|---|
 | hard-block 게이트 | [risk_engine.py](../../trade/risk/risk_engine.py) | 진입 제안 17종 hard block + soft penalty(단일 초크포인트) |
-| 사이징 | [risk_sizer.py](../../trade/risk/risk_sizer.py) | 1R 예산 고정 stop+qty(structure/zone/tier-ATR) |
+| 사이징 | [risk_sizer.py](../../trade/shared/quant/risk_sizer.py) | 1R 예산 고정 stop+qty(structure/zone/tier-ATR) |
 | 상태 게이트 | [kill_switch.py](../../trade/risk/kill_switch.py) · [trading_arm.py](../../trade/risk/trading_arm.py) | 영속 kill(fail-safe) · 만료형 arm(fail-closed) |
 | 결정핵 순수 판정식 | [portfolio_gates.py](../../trade/risk/portfolio_gates.py) · [capital_accounting.py](../../trade/risk/capital_accounting.py) | 게이트 술어 11종 · gross 노출 SSOT(shadow·live 공통) |
 | 배분(C3) | [portfolio_allocator.py](../../trade/risk/portfolio_allocator.py) | 총-R 예산×drawdown throttle resize(축소만) + liquidity cap(v1 미적용) |

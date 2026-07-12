@@ -11,19 +11,19 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from trade.entry.limit_reaper import ReapParams
 from trade.infra.runtime.shadow_lifecycle import (
     LadderParams,
     ShadowBook,
     parse_tranche_split,
 )
-from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.quant.limit_reaper import ReapParams
+from trade.shared.quant.risk_sizer import SizingParams
 
 from ._shadow_keys import _has_pend, _has_plan, _has_pos, _plan, _pos
 

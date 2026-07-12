@@ -45,13 +45,13 @@ from trade.manage.position_store import (
     PyramidAddMarker,
     RuntimeState,
 )
-from trade.risk.risk_sizer import SizingParams
 from trade.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
 from trade.shared.contracts.feed_models import PriceSnapshot
+from trade.shared.quant.risk_sizer import SizingParams
 
 from tests.unit import _live_keys as _lk  # 복합키(symbol x strategy_id) resolver — slice A
 
