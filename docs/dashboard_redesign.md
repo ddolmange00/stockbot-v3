@@ -75,3 +75,20 @@ in-memory persist)·swing 청산일 정밀화(D7)·net 비용(D2).
 ## 불변
 - 크립토 무접촉(이번 프로그램). read-only 대시보드(주문/액션 버튼 금지). order-path 무관.
 - shadow는 counterfactual 파티션 — paper와 disjoint(reader도 모드별 파티션 인지).
+
+## S7 — 전략 카드 · 섹터 우세 · 국장/미장 페이지 분리 (2026-07-12 owner "진행하자" + "국장/미장 딱 분류")
+
+- **전략별 후보 카드**(국장 탭): 검색식(SCREENER_* 15종)별 박스 — primary(`scan_strategy`) 기준 1곳 배치·
+  나머지 전략 +N 뱃지·**발화 0 전략도 회색 카드**(배치2 발화율 관측 표면). 데이터 = surface 스냅샷
+  candidates.items(신규 화이트리스트 투영: 2단 라벨·types·style·sector_rs_flag) + strategy_vocab
+  (SSOT = trade.strategy.ranking.screeners.SCREENER_TAGS 레지스트리 파생). 구파일(라벨 도입 전) = "미라벨" 카드.
+- **섹터 우세**(국장 탭): ①후보 섹터 정합 스택바(items의 SECTOR_LEADING/LAGGING 태그 조성 — 즉시)
+  ②섹터별 RS 센터-제로 바 보드 — 스캐너가 매 스캔 계산하고 버리던 per-sector RS 맵을 **producer가
+  `data/observe/sector_rs_snapshot.json`(sector_rs.v1)으로 영속**(scan_runner fail-soft 1지점) →
+  surface 스냅샷 sector_rs 섹션 → 대시보드는 읽기만(재계산 0). 첫 스캔 후 채워짐.
+- **국장/미장 페이지 분리**: 스톡 탭 3종 리네임(국장 매매현황/핵심 진단/측정) + **🇺🇸 미장 관측 탭 신설** —
+  `UsObserveReader`가 U3 산출(`data/us/observe/candidates/US_*.json`) 최신 파일 직독(/api/us/scan·
+  offline-honest). 미장은 scan_strategy 부재(U4 시드 소관) → candidate_types가 카드 축 + 전체 랭킹 표
+  (종합/스윙/단타·신호 percentile). US 표면 export 생기면(U4+) 국장 동형 스냅샷 직독으로 전환(라우트 계약 유지).
+- 검증: 신규 테스트(surface_export 4·routes 4·scan_runner 2) + 실데이터 렌더 스모크(KR items 38·vocab 15·
+  US 후보 25) · 전체 pytest 10247 passed · ruff clean. read-only 불변 유지(POST 무라우트).

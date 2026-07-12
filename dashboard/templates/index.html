@@ -82,6 +82,24 @@
     .bar { height:14px; background:var(--panel2); border-radius:7px; overflow:hidden; }
     .bar > i { display:block; height:100%; background:var(--blue); }
     .bar.red > i{background:var(--red)} .bar.amber > i{background:var(--amber)} .bar.green > i{background:var(--green)}
+    /* 전략별 후보 카드(검색식 발화율 관측) + 섹터 우세 보드 */
+    .stratgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:10px; }
+    .stratcard { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
+    .stratcard.fired { border-color:var(--green); }
+    .stratcard.silent { opacity:.5; }
+    .stratcard h4 { margin:0 0 7px; font-size:11.5px; color:var(--txt); display:flex; justify-content:space-between; gap:6px; font-weight:600; word-break:break-all; }
+    .stratcard .cnt { color:var(--muted); font-weight:700; white-space:nowrap; }
+    .chiprow { display:flex; flex-wrap:wrap; gap:4px; }
+    .chip { background:var(--panel); border:1px solid var(--line); border-radius:5px; padding:2px 7px; font-size:11px; line-height:1.5; }
+    .chip .sc { color:var(--muted); font-size:10px; }
+    .secrow { display:flex; align-items:center; gap:8px; margin-bottom:5px; font-size:12px; }
+    .secrow .nm { flex:0 0 150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .secrow .rsbar { flex:1; height:12px; background:var(--panel2); border-radius:6px; position:relative; overflow:hidden; }
+    .secrow .rsbar > i { position:absolute; top:0; bottom:0; }
+    .secrow .rsval { flex:0 0 88px; text-align:right; font-variant-numeric:tabular-nums; }
+    .secflag { font-size:9.5px; font-weight:700; padding:1px 6px; border-radius:8px; margin-left:6px; }
+    .secflag.lead { background:var(--green); color:#000; }
+    .secflag.lag { background:var(--red); color:#fff; }
     /* IMP-372 review queue */
     .rq-item { padding:9px 12px; border:1px solid var(--line); border-radius:6px; background:var(--panel2); margin-bottom:8px; }
     .rq-item:last-child{margin-bottom:0}
@@ -142,9 +160,10 @@
     <button id="refreshBtn" class="ctrl">🔄 새로고침</button>
   </header>
   <nav id="tabnav">
-    <button data-tab="stock" class="active">📈 스톡봇 매매현황</button>
-    <button data-tab="stockCore">🩺 스톡봇 핵심 진단<span id="stockCoreTag" class="tag" style="display:none">0</span></button>
-    <button data-tab="stockDetail">🔬 스톡봇 측정 <span class="hint muted" style="font-size:10px">시기상조</span></button>
+    <button data-tab="stock" class="active">📈 국장 매매현황</button>
+    <button data-tab="stockCore">🩺 국장 핵심 진단<span id="stockCoreTag" class="tag" style="display:none">0</span></button>
+    <button data-tab="stockDetail">🔬 국장 측정 <span class="hint muted" style="font-size:10px">시기상조</span></button>
+    <button data-tab="usStock">🇺🇸 미장 관측</button>
     <button data-tab="cryptoTrade">₿ 크립토 매매현황</button>
     <button data-tab="cryptoCore">🩺 크립토 핵심 진단<span id="coreTag" class="tag" style="display:none">0</span></button>
     <button data-tab="cryptoDetail">🔬 크립토 자세한 진단</button>
@@ -239,6 +258,21 @@
           <div id="scScenarios" style="margin-top:16px"></div>
         </div>
       </section>
+      <!-- 전략별 후보 카드 (검색식 발화율 관측 — 발화 0 전략도 빈 카드로 표시) -->
+      <section>
+        <h2>🗂️ 전략별 후보 카드 <span class="hint muted">검색식별 박스 — primary 전략 기준 배치·나머지 전략은 뱃지·빈 카드 = 오늘 발화 0(관측 가치)</span></h2>
+        <div class="body">
+          <div id="scStrategyCards"></div>
+        </div>
+      </section>
+      <!-- 섹터 우세 (스캐너가 계산·영속한 sector RS — 표면 재계산 0) -->
+      <section>
+        <h2>🧭 섹터 우세 <span class="hint muted" id="scSectorMeta">섹터 상대강도(RS) — 스캔 시점 cross-section·후보 섹터 정합</span></h2>
+        <div class="body">
+          <div id="scSectorAlign" style="margin-bottom:10px"></div>
+          <div id="scSectorRs"></div>
+        </div>
+      </section>
       <!-- 트레이딩 루프 실시간 (observe 관찰 또는 점화 시 갱신) -->
       <section>
         <h2>📡 트레이딩 루프 실시간 <span class="hint muted">관찰(observe) 가동 또는 점화 시 후보별 판단·현재가·지지·목표진입·예상손절/익절·R:R·못 산 이유 갱신</span></h2>
@@ -306,6 +340,23 @@
       <section>
         <h2>🧪 봇 발전 — 측정 promotion 기록 <span class="hint muted">DSR/purged-PBO·≥2 cohort probation을 통과한 시그널 후보(=가중 *후보 증거*, 자동 가중 아님 · V3 ⑤)</span></h2>
         <div class="body"><div id="spImprovement"></div></div>
+      </section>
+    </div>
+
+    <!-- ============== US · 미장 관측 (U3 스캐너 v1 — 후보 파일 직독·shadow 매매는 U4) ============== -->
+    <div id="usStock" class="tab">
+      <section>
+        <h2>🇺🇸 미장 스캔 후보 <span class="hint muted" id="usScanMeta">U3 스캐너 v1 산출(candidate.v1·market=US) — shadow 매매/표면 export는 U4 이후</span></h2>
+        <div class="body">
+          <div id="usStatusLine" class="muted" style="margin-bottom:8px"></div>
+          <div id="usTypeCards"></div>
+        </div>
+      </section>
+      <section>
+        <h2>📋 미장 후보 전체 <span class="hint muted">랭킹 순 — 점수(종합/스윙/단타)·타입·신호 percentile</span></h2>
+        <div class="body">
+          <div id="usCandTable"></div>
+        </div>
       </section>
     </div>
 
@@ -1935,6 +1986,122 @@
       $("scActivation").innerHTML = '<div class="empty">활성화 게이트 빈도 재소싱 대기 — 운영표면 스냅샷은 상위 후보 요약만 노출.</div>';
     }
 
+    // 🗂️ 전략별 후보 카드 — 검색식(SCREENER_*)별 박스. primary(scan_strategy) 기준 1곳 배치·
+    // 나머지 전략은 +N 뱃지. 발화 0 전략도 회색 카드(발화율 관측 — 배치2 목표). 구파일(라벨 None)="미라벨".
+    function paintStrategyCards(cand) {
+      cand = cand || {};
+      const el = $("scStrategyCards");
+      if (cand.error) { el.innerHTML = sectionBlank(cand); return; }
+      const items = cand.items || [], vocab = cand.strategy_vocab || [];
+      if (!items.length && !vocab.length) {
+        el.innerHTML = sectionBlank(cand)
+          || '<div class="empty">전략 카드 데이터 없음 — 구 스냅샷(items/어휘 미포함). 봇 재가동 후 새 export부터 표시.</div>';
+        return;
+      }
+      const UNLABELED = "미라벨(라벨 도입 전 파일)";
+      const groups = new Map();
+      vocab.forEach(v => groups.set(v, []));
+      items.forEach(it => {
+        const key = it.scan_strategy || UNLABELED;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(it);
+      });
+      const entries = [...groups.entries()]
+        .sort((a, b) => (b[1].length - a[1].length) || a[0].localeCompare(b[0]));
+      el.innerHTML = '<div class="stratgrid">' + entries.map(([name, rows]) => {
+        const fired = rows.length > 0;
+        const chips = rows.slice(0, 12).map(r => {
+          const nm = (r.name && r.name !== r.symbol) ? r.name : r.symbol;
+          const extras = (r.scan_strategies || []).filter(s => s !== name).length;
+          const sect = r.sector_rs_flag === "LEADING" ? ' <span class="up">▲</span>'
+                     : r.sector_rs_flag === "LAGGING" ? ' <span class="down">▼</span>' : '';
+          return `<span class="chip"><b>${esc(nm)}</b> <span class="sc">${r.context_score==null?"":num(r.context_score,0)}</span>${sect}${extras?` <span class="sc">+${extras}</span>`:''}</span>`;
+        }).join("");
+        const more = rows.length > 12 ? `<span class="chip"><span class="sc">+${rows.length-12}</span></span>` : "";
+        return `<div class="stratcard ${fired?"fired":"silent"}"><h4><span>${esc(name.replace(/^SCREENER_/,""))}</span><span class="cnt">${rows.length}</span></h4>`
+          + `<div class="chiprow">${fired ? chips + more : '<span class="muted" style="font-size:11px">발화 0</span>'}</div></div>`;
+      }).join("") + '</div>';
+    }
+
+    // 🧭 섹터 우세 — 스캐너가 영속한 sector_rs.v1(재계산 0): 센터-제로 RS 바 + 후보 섹터 정합 조성.
+    function paintSectorRs(sec, cand) {
+      sec = sec || {}; cand = cand || {};
+      const items = cand.items || [];
+      if (items.length) {
+        const lead = items.filter(i => i.sector_rs_flag === "LEADING").length;
+        const lag = items.filter(i => i.sector_rs_flag === "LAGGING").length;
+        const none = items.length - lead - lag;
+        const pct = n => Math.round(n / items.length * 100);
+        $("scSectorAlign").innerHTML =
+          `<div class="muted" style="margin-bottom:4px">오늘 후보의 섹터 정합 — <span class="up">주도 ${lead} (${pct(lead)}%)</span> · 중립 ${none} · <span class="down">약세 ${lag}</span></div>`
+          + `<div style="display:flex;height:12px;border-radius:6px;overflow:hidden;border:1px solid var(--line)">`
+          + `<div style="width:${pct(lead)}%;background:var(--green)"></div>`
+          + `<div style="flex:1;background:var(--panel2)"></div>`
+          + `<div style="width:${pct(lag)}%;background:var(--red)"></div></div>`;
+      } else {
+        $("scSectorAlign").innerHTML = "";
+      }
+      const sectors = sec.sectors || [];
+      if (sec.error || !sectors.length) {
+        $("scSectorRs").innerHTML = sectionBlank(sec)
+          || '<div class="empty">섹터 RS 스냅샷 없음 — 스캔 1회 후 생성(sector_rs_snapshot.json).</div>';
+        return;
+      }
+      $("scSectorMeta").textContent =
+        (sec.ref_date ? `기준 ${sec.ref_date}` : "") + (sec.age_minutes != null ? ` · 스캔 계산 ${relAge(sec.age_minutes)} 전` : "");
+      const maxAbs = Math.max(0.01, ...sectors.map(s => Math.abs(s.rs_pct || 0)));
+      $("scSectorRs").innerHTML = sectors.map(s => {
+        const rs = s.rs_pct || 0, pos = rs >= 0, w = Math.abs(rs) / maxAbs * 50;
+        const flag = s.is_leading ? '<span class="secflag lead">LEAD</span>'
+                   : s.is_lagging ? '<span class="secflag lag">LAG</span>' : '';
+        return `<div class="secrow"><span class="nm" title="${esc(s.sector)}">${s.rank!=null?esc(String(s.rank))+". ":""}${esc(s.sector)}${flag}</span>`
+          + `<span class="rsbar"><i style="left:50%;width:1px;background:var(--line)"></i>`
+          + `<i style="${pos?"left:50%":"right:50%"};width:${num(w,2)}%;background:var(--${pos?"green":"red"})"></i></span>`
+          + `<span class="rsval ${pos?"up":"down"}">${pos?"+":""}${num(rs,2)}%</span>`
+          + `<span class="muted" style="font-size:10px;flex:0 0 52px;text-align:right">${s.member_count==null?"—":num(s.member_count,0)}종목</span></div>`;
+      }).join("");
+    }
+
+    // 🇺🇸 미장 관측 — 최신 US candidate.v1 직독(/api/us/scan). 미장은 scan_strategy 라벨 부재(U4
+    // 전략 시드 소관) → candidate_types(셋업 타입)가 카드 축.
+    function paintUsScan(us) {
+      us = us || {};
+      if (us.error) {
+        $("usStatusLine").innerHTML = `<span class="bad">⚠️ ${esc(us.error)}</span>`;
+        $("usTypeCards").innerHTML = ""; $("usCandTable").innerHTML = ""; return;
+      }
+      $("usStatusLine").innerHTML = us.created_at_utc
+        ? `마지막 스캔 <b>${relAge(us.age_minutes)} 전</b> · ${esc(us.scan_mode||"")} · ${esc(us.trading_date||"")} · <b>${fmt(us.count)}</b>종목 · data ${esc((us.data_quality||{}).status||"—")} · run ${esc((us.provenance||{}).run_id||"—")}`
+        : `<span class="muted">${esc(us.blank_reason || "미장 스캔 데이터 없음")}</span>`;
+      const items = us.items || [];
+      if (!items.length) { $("usTypeCards").innerHTML = sectionBlank(us); $("usCandTable").innerHTML = ""; return; }
+      const groups = new Map();
+      items.forEach(it => {
+        const prim = (it.candidate_types || [])[0] || "UNTYPED";
+        if (!groups.has(prim)) groups.set(prim, []);
+        groups.get(prim).push(it);
+      });
+      $("usTypeCards").innerHTML = '<div class="stratgrid">' + [...groups.entries()]
+        .sort((a, b) => (b[1].length - a[1].length) || a[0].localeCompare(b[0]))
+        .map(([t, rows]) => {
+          const chips = rows.slice(0, 14).map(r =>
+            `<span class="chip"><b>${esc(r.symbol)}</b> <span class="sc">${r.context_score==null?"":num(r.context_score,0)}</span></span>`
+          ).join("");
+          const more = rows.length > 14 ? `<span class="chip"><span class="sc">+${rows.length-14}</span></span>` : "";
+          return `<div class="stratcard fired"><h4><span>${esc(t)}</span><span class="cnt">${rows.length}</span></h4><div class="chiprow">${chips}${more}</div></div>`;
+        }).join("") + '</div>';
+      $("usCandTable").innerHTML = table(items, [
+        { key:"rank", label:"#", num:true },
+        { key:"symbol", label:"심볼", render:v=>`<b>${esc(v)}</b>` },
+        { key:"context_score", label:"종합", num:true, render:v=>v==null?"—":`<b>${num(v,1)}</b>` },
+        { key:"swing_context_score", label:"스윙", num:true, render:v=>v==null?"—":num(v,1) },
+        { key:"intraday_potential_score", label:"단타", num:true, render:v=>v==null?"—":num(v,1) },
+        { key:"candidate_types", label:"셋업 타입", cls:"tdwrap", render:v=>(v||[]).map(t=>`<span class="badge">${esc(t)}</span>`).join(" ") || "—" },
+        { key:"capture_price", label:"포착가($)", num:true, render:v=>v==null?"—":num(v,2) },
+        { key:"votes", label:"신호 percentile", cls:"tdwrap", render:v=>(v||[]).map(x=>`<span class="muted" style="font-size:10px">${esc(String(x.engine||"").replace(/^US_/,""))} ${x.pctile==null?"":num(x.pctile,0)}</span>`).join(" · ") || "—" },
+      ], true);
+    }
+
     // ── 주식봇 섀도우/성과 (페이퍼 원장 집계 + reject_tracker forward 측정) ──
     // 주식봇 섀도우 측정(verdict·cost_model) — /api/shadow. 💰 손익 패널은 별도 paintShadowPerf(Gen2)가 담당.
     function paintShadow(s) {
@@ -2090,10 +2257,10 @@
 
       // 주식봇: 단일 운영표면 스냅샷(/api/surface — 시스템·포지션·성과·워치리스트·시나리오·후보) 직독 +
       // 측정/관찰/발전은 각자 소스. allSettled로 격리(한 엔드포인트 실패해도 나머지 패널 갱신).
-      const stockPaths = ["/api/surface","/api/shadow","/api/shadow_perf","/api/alerts","/api/observation_history","/api/improvement"];
+      const stockPaths = ["/api/surface","/api/shadow","/api/shadow_perf","/api/alerts","/api/observation_history","/api/improvement","/api/us/scan"];
       const settled = await Promise.allSettled(stockPaths.map(getJSON));
       const ok = settled.map(r => r.status === "fulfilled" ? r.value : null);
-      const [surface, shadow, shadowPerf, alerts, obsHistory, improvement] = ok;
+      const [surface, shadow, shadowPerf, alerts, obsHistory, improvement, usScan] = ok;
       const fails = settled.filter(r => r.status === "rejected").length;
       if (surface !== null) latestScan = surface;  // 진입 차트가 후보/포지션 참조(surface 로 승계)
       if (shadow !== null) latestShadow = shadow;
@@ -2105,6 +2272,11 @@
       renderImprovement(improvement);                      // P1-4b: 봇 발전(promotion 기록) — null=offline 처리
       paintSignalInventory();                              // ⑤b 재소싱 대기 note
       if (surface !== null) { paintCandidates(surface); paintStock(surface, alerts); }  // ④ 후보+시나리오 · 시스템/포지션/워치
+      if (surface !== null) {  // 전략 카드 + 섹터 우세(둘 다 surface 스냅샷 소스 — 별도 fetch 0)
+        paintStrategyCards(surface.candidates || {});
+        paintSectorRs(surface.sector_rs || {}, surface.candidates || {});
+      }
+      paintUsScan(usScan);  // 🇺🇸 미장 관측(최신 US candidate.v1 직독 — null=fetch err)
       paintObservationHistory(obsHistory);  // 관찰 이력 — 왜 그날 못 샀나 (DASH-4)
       const cst = (surface && surface.candidates) || {}, f = cst.freshness;
       const ds = surface && surface.data_status;

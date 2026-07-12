@@ -25,7 +25,9 @@ SURFACE_DASHBOARD_SCHEMA = "surface_snapshot.v1"
 # 생산자 스키마 마커(trade.infra.surface_export.SURFACE_SNAPSHOT_SCHEMA). 구스키마 파일은 broken 처리.
 _EXPECTED_SCHEMA = "surface_snapshot.v1"
 
-_SECTION_KEYS = ("system", "performance", "positions", "scenarios", "watchlist", "candidates")
+_SECTION_KEYS = (
+    "system", "performance", "positions", "scenarios", "watchlist", "candidates", "sector_rs",
+)
 
 
 def _offline_section(reason: str) -> dict[str, Any]:
@@ -69,6 +71,8 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "created_at_utc": None,
             "count": 0,
             "top": [],
+            "items": [],
+            "strategy_vocab": [],
             "trading_date": None,
             "scan_mode": None,
             "expires_at": None,
@@ -77,6 +81,15 @@ def _offline_snapshot(*, data_status: str, reason: str, error: str | None) -> di
             "top_score": None,
             "data_quality": {"status": None, "provider": None, "stale_symbol_count": 0},
             "provenance": {"git_sha": None, "generator": None, "run_id": None},
+            **section,
+        },
+        "sector_rs": {
+            "sectors": [],
+            "market": None,
+            "ref_date": None,
+            "asof": None,
+            "age_minutes": None,
+            "freshness": "unknown",
             **section,
         },
     }
@@ -132,6 +145,8 @@ class SurfaceReader:
             _add_symbol(symbols, row)
         for row in _rows(snap.get("candidates"), "top"):
             _add_symbol(symbols, row)
+        for row in _rows(snap.get("candidates"), "items"):
+            _add_symbol(symbols, row)
         for key in ("watching", "entered"):
             for row in _rows(snap.get("scenarios"), key):
                 _add_symbol(symbols, row)
@@ -140,6 +155,7 @@ class SurfaceReader:
         nm = self._names.name_map(sorted(symbols))
         for sec_key, row_key in (
             ("positions", "rows"), ("watchlist", "rows"), ("candidates", "top"),
+            ("candidates", "items"),
             ("scenarios", "watching"), ("scenarios", "entered"),
         ):
             for row in _rows(snap.get(sec_key), row_key):

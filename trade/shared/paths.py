@@ -34,6 +34,7 @@ __all__ = [
     "SCAN_MARKERS_DIRNAME",
     "SCAN_REQUESTS_DIRNAME",
     "SCENARIO_QUEUE_FILENAME",
+    "SECTOR_RS_SNAPSHOT_FILENAME_TMPL",
     "SURFACE_SNAPSHOT_FILENAME",
     "VERDICT_REPORTS_DIRNAME",
     "WATCHLIST_REQUESTS_DIRNAME",
@@ -52,6 +53,7 @@ __all__ = [
     "scan_markers_dir",
     "scan_requests_dir",
     "scenario_queue_path",
+    "sector_rs_snapshot_path",
     "surface_snapshot_path",
     "verdict_reports_dir",
     "watchlist_path",
@@ -77,6 +79,11 @@ SCENARIO_QUEUE_FILENAME = "scenario_queue.json"
 # 미기동(봇 off)에도 렌더. observe 산출 계층(data/observe/)에 두어 스캔 관측물과 동거(crypto
 # crypto_dashboard_state 패턴 = 코어가 주기 스냅샷 1개 export → 웹앱은 그 파일만 read).
 SURFACE_SNAPSHOT_FILENAME = "surface_snapshot.json"
+
+# 섹터 RS 스냅샷(대시보드 섹터 우세 보드). 스캐너가 매 스캔 이미 계산하고 버리던 per-sector RS 맵
+# (market_context/sector_rs.py)을 producer-측에서 영속 — 표면은 읽기만(재계산 0). surface_snapshot 동거.
+# 파일명은 market 네임스페이스(검수 L1 — KR/US 스캔이 같은 observe 루트를 쓸 때 last-writer-wins 차단).
+SECTOR_RS_SNAPSHOT_FILENAME_TMPL = "sector_rs_snapshot_{market}.json"
 
 # S6-B2 표면→코어 요청 마커 디렉토리(파일 경계). keyless 운영표면(discord)은 KIS 키가 없어 스캔/워치
 # 큐레이션을 직접 실행할 수 없다 → 요청을 이 디렉토리에 JSON 마커로 write 하고, 트레이드 러너가
@@ -220,3 +227,15 @@ def surface_snapshot_path(observe_dir: str | Path | None = None) -> Path:
     """
     root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
     return root / SURFACE_SNAPSHOT_FILENAME
+
+
+def sector_rs_snapshot_path(
+    observe_dir: str | Path | None = None, *, market: str = "KR"
+) -> Path:
+    """섹터 RS 스냅샷 파일 경로(sector_rs.v1 — :func:`surface_snapshot_path` 동형 규약).
+
+    market 별 파일 분리(검수 L1 사전 해소): US 스캔이 sector RS 를 갖게 돼도(U4+) KR 보드를
+    덮어쓰지 않는다 — producer/consumer 가 같은 market 인자로 대칭 해석.
+    """
+    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    return root / SECTOR_RS_SNAPSHOT_FILENAME_TMPL.format(market=market)

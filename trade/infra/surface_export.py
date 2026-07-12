@@ -49,12 +49,14 @@ from trade.shared.paths import (
     DATA_STATE_DIR,
     candidates_dir,
     scenario_queue_path,
+    sector_rs_snapshot_path,
     surface_snapshot_path,
     watchlist_path,
 )
 from trade.shared.utils.atomic_json import read_json_or_none, write_json
 from trade.shared.utils.logging import get_logger
 from trade.shared.utils.time_utils import utc_now, utc_now_iso
+from trade.strategy.ranking.screeners import SCREENER_TAGS
 from trade.strategy.watchlist import WatchlistCurationStore, WatchlistStoreError
 
 log = get_logger(__name__)
@@ -337,6 +339,8 @@ def _broken_candidates_section(error: str, *, latest_file: str | None = None) ->
         "created_at_utc": None,
         "count": 0,
         "top": [],
+        "items": [],
+        "strategy_vocab": list(SCREENER_TAGS),
         "trading_date": None,
         "scan_mode": None,
         "expires_at": None,
@@ -362,6 +366,8 @@ def build_candidates_section(
             "created_at_utc": None,
             "count": 0,
             "top": [],
+            "items": [],
+            "strategy_vocab": list(SCREENER_TAGS),
             "trading_date": None,
             "scan_mode": None,
             "expires_at": None,
@@ -376,18 +382,47 @@ def build_candidates_section(
     raw = doc.get("candidates")
     cands = raw if isinstance(raw, list) else []
     top: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
     scores: list[float] = []
-    for c in cands[:_CANDIDATE_TOP_N]:
+    for c in cands:
         if not isinstance(c, dict):
             continue
         cs = _finite(c.get("context_score"))
         if cs is not None:
             scores.append(cs)
-        top.append(
+        if len(top) < _CANDIDATE_TOP_N:
+            top.append(
+                {
+                    "rank": c.get("rank"),
+                    "symbol": str(c.get("symbol") or ""),
+                    "context_score": c.get("context_score"),
+                }
+            )
+        # 전략 카드 뷰(전 후보·화이트리스트 투영): 2단 라벨 + 타입 + 섹터 RS 태그.
+        # scan_strategy 는 S3 SL1a(2026-07-11) 이후 파일만 실림 — 구파일 None = "미라벨" 카드로
+        # 정직 표시(대시보드 소관). sector_rs_flag 는 engine_votes 문자열 태그에서 추출만(재계산 0).
+        votes = c.get("engine_votes")
+        vote_strs = {v for v in votes if isinstance(v, str)} if isinstance(votes, list) else set()
+        sector_flag = (
+            "LEADING" if "SECTOR_LEADING" in vote_strs
+            else "LAGGING" if "SECTOR_LAGGING" in vote_strs
+            else None
+        )
+        strategies = c.get("scan_strategies")
+        types = c.get("candidate_types")
+        items.append(
             {
                 "rank": c.get("rank"),
                 "symbol": str(c.get("symbol") or ""),
                 "context_score": c.get("context_score"),
+                "scan_strategy": c.get("scan_strategy"),
+                "scan_strategies": [s for s in strategies if isinstance(s, str)]
+                if isinstance(strategies, list) else [],
+                "entry_strategy": c.get("entry_strategy"),
+                "candidate_types": [t for t in types if isinstance(t, str)]
+                if isinstance(types, list) else [],
+                "style": c.get("style"),
+                "sector_rs_flag": sector_flag,
             }
         )
     dq = doc.get("data_quality") if isinstance(doc.get("data_quality"), dict) else {}
@@ -399,6 +434,10 @@ def build_candidates_section(
         "created_at_utc": doc.get("created_at_utc"),
         "count": len(cands),
         "top": top,
+        "items": items,
+        # 전략 카드의 전체 어휘(검색식 15종 — 발화 0 전략도 빈 카드로 관측: 배치2 발화율 목표).
+        # SSOT = trade.strategy.ranking.screeners.SCREENER_TAGS(레지스트리 파생·하드코딩 0).
+        "strategy_vocab": list(SCREENER_TAGS),
         "trading_date": doc.get("trading_date"),
         "scan_mode": doc.get("scan_mode"),
         "expires_at": doc.get("expires_at"),
@@ -574,6 +613,55 @@ def _read_latest_candidate(candidates_dir: Path, market: str, now: datetime) -> 
     return build_candidates_section(doc, latest.name, now=now)
 
 
+def _read_sector_rs(
+    observe_root: str | Path | None, now: datetime, *, market: str = "KR"
+) -> dict[str, Any]:
+    """섹터 RS 스냅샷(sector_rs.v1 — 스캐너 producer 가 영속) 섹션. 화이트리스트 투영·재계산 0.
+
+    honest-blank: 파일 없음 = 스캔 전(정상). broken: 손상/형식 오류. asof age 로 신선도 힌트만
+    (candidates freshness 승계 — 스캔 주기 밖 단언 금지).
+    """
+    path = sector_rs_snapshot_path(observe_root, market=market)
+    try:
+        doc = read_json_or_none(path)
+    except (OSError, ValueError) as exc:
+        return {"sectors": [], "market": None, "ref_date": None, "asof": None,
+                "age_minutes": None, "freshness": "unknown",
+                "blank_reason": None, "error": f"sector_rs 스냅샷 손상: {exc}"[:300]}
+    if doc is None:
+        return {"sectors": [], "market": None, "ref_date": None, "asof": None,
+                "age_minutes": None, "freshness": "unknown",
+                "blank_reason": "sector_rs 스냅샷 없음(정상 — 스캔 전).", "error": None}
+    raw = doc.get("sectors")
+    sectors: list[dict[str, Any]] = []
+    for s in raw if isinstance(raw, list) else []:
+        if not isinstance(s, dict):
+            continue
+        sectors.append(
+            {
+                "sector": str(s.get("sector") or ""),
+                "rs_pct": _finite(s.get("rs_pct")),
+                "cap_weighted_return_pct": _finite(s.get("cap_weighted_return_pct")),
+                "market_return_pct": _finite(s.get("market_return_pct")),
+                "rank": s.get("rank"),
+                "member_count": s.get("member_count"),
+                "is_leading": bool(s.get("is_leading")),
+                "is_lagging": bool(s.get("is_lagging")),
+            }
+        )
+    age = _age_minutes(doc.get("asof"), now)
+    return {
+        "sectors": sectors,
+        "market": doc.get("market"),
+        "ref_date": doc.get("ref_date"),
+        "asof": doc.get("asof"),
+        "age_minutes": age,
+        "freshness": scan_freshness(age),
+        "blank_reason": None if sectors else "sector_rs 스냅샷 비어 있음(분류 데이터 부재).",
+        "error": None,
+    }
+
+
 # ── 오케스트레이터(durable 소스 → 스냅샷 1개 atomic export) ──────────────────────────
 
 
@@ -613,6 +701,9 @@ def build_surface_snapshot(settings: Any, *, now: datetime | None = None) -> dic
         "scenarios": _read_scenarios(state_dir),
         "watchlist": _read_watchlist(state_dir),
         "candidates": _read_latest_candidate(candidates_path, market, now),
+        "sector_rs": _read_sector_rs(
+            settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR), now, market=market
+        ),
     }
 
 

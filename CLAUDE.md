@@ -55,6 +55,26 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-12 (attended) — 대시보드 S7: 전략 카드 + 섹터 우세 + 국장/미장 페이지 분리 (owner "진행하자"+"국장/미장 딱 분류")]**
+**owner 질문("표면 3종 마무리?")로 표면화**: KR 표면 3종 = 재설계 S6 완료(실확인만 평일 게이트)·US 표면 =
+미배선(계획 미등재 gap → us_flow/plan.md §5 등재). 이어 owner 지시로 S7 슬라이스 실행.
+**①전략별 후보 카드**(국장 탭): 검색식별 박스 — primary(scan_strategy) 1곳 배치·나머지 +N 뱃지·**발화 0
+전략도 회색 카드**(배치2 발화율 관측 표면). 데이터 = surface 스냅샷 candidates.items(신규 화이트리스트
+투영: 2단 라벨·types·style·sector_rs_flag) + strategy_vocab(SSOT = screeners.SCREENER_TAGS 15종 파생).
+**②섹터 우세**: 후보 섹터 정합 스택바(SECTOR_LEADING/LAGGING 태그 조성) + 섹터별 RS 센터-제로 바 보드 —
+스캐너가 매 스캔 계산 후 버리던 per-sector RS 맵을 **producer 영속**(scan_runner fail-soft 1지점 →
+`sector_rs_snapshot_{market}.json` sector_rs.v1) → surface 스냅샷 sector_rs 섹션 → 대시보드 재계산 0.
+**③국장/미장 페이지 분리**: 스톡 탭 리네임(국장 3종) + 🇺🇸 미장 관측 탭 신설 — UsObserveReader(U3 산출
+US_*.json 최신 직독·/api/us/scan·offline-honest)·타입별 카드(미장 라벨은 U4 시드 소관) + 전체 랭킹 표.
+**검수**: code-reviewer **MERGE-OK**(S0~S2 0) — S3(예외 폭 계약 불일치)+latent L1(스냅샷 시장 미분리
+last-writer-wins)+NIT 2 = **전부 즉시 수정**(except Exception 계약 일치·market 네임스페이스 producer/
+consumer 대칭·esc/정렬 tiebreak). verdict = `self-reviewed, no cross-model`(관측/표시-측). 신규 테스트 10.
+검증: **전체 pytest 10247 passed·2 skipped·실패 0·ruff clean** + 실데이터 렌더 스모크(KR items 38·
+vocab 15·섹터 플래그/한글명 조인 작동·US 후보 25 = TD/JNJ/CSCO/AAPL…). 라벨·섹터 보드 실채움은 평일
+재가동 첫 스캔부터(구 스냅샷은 정직 문구 폴백).
+**다음**: ①U4(미장 shadow 매매) ②(평일) 봇 재가동 — 배치2 발화율(전략 카드로 실관측)·주입 랭킹 diff·
+US 장중 스캔(P-U3-6)·섹터 RS 스냅샷 첫 생성 확인 ③owner: Alpaca 가입(probe ④).
+─────────────────────────────────────────
 현재: **[2026-07-12 (attended) — ★U3 완료: 미장 스캐너 v1 (owner "U3 진행하자" — 유니버스→gate→scout→후보 쓰기 + 라이브 실측 스모크)]**
 **선결 probe 실측 해소(read-only·scripts/probe_kis_us_pagination.py)**: P-U2-1(일봉 = **BYMD 자체가
 커서**·경계 포함 중복 1행 → date-dedupe / 분봉 = NEXT="1"+KEYB[**ET축**·最古봉−nmin] 공식 legacy 정답지

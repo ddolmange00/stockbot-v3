@@ -437,3 +437,89 @@ def test_scheduler_run_stops_and_exports(tmp_path, monkeypatch):
     t.join(timeout=2.0)
     assert not t.is_alive()
     assert len(calls) >= 1
+
+
+# ── 전략 카드 items 투영 + sector_rs 섹션 (대시보드 전략카드/섹터 우세 슬라이스) ────────────
+
+
+def test_candidates_items_project_strategy_labels_and_sector_flag():
+    doc = {
+        "created_at_utc": "2026-06-15T00:00:00+00:00",
+        "candidates": [
+            {
+                "rank": 1, "symbol": "005930", "context_score": 82.0,
+                "scan_strategy": "SCREENER_SEPA_STAGE2",
+                "scan_strategies": ["SCREENER_SEPA_STAGE2", "SCREENER_SWING_QUALITY", 42],
+                "entry_strategy": "BREAKOUT_WAIT",
+                "candidate_types": ["SWING_BREAKOUT"],
+                "style": "SWING",
+                "engine_votes": ["SECTOR_LEADING", "RANGE_EXPANSION", {"not": "str"}],
+                "opaque_extra": "DROP-ME",
+            },
+            {"rank": 2, "symbol": "000660", "context_score": 70.0,
+             "engine_votes": ["SECTOR_LAGGING"]},
+            {"rank": 3, "symbol": "035720", "context_score": 60.0},
+        ],
+    }
+    sec = surface_export.build_candidates_section(doc, "KR_PREMARKET_20260615.json", now=_NOW)
+    assert len(sec["items"]) == 3
+    first = sec["items"][0]
+    assert first["scan_strategy"] == "SCREENER_SEPA_STAGE2"
+    assert first["scan_strategies"] == ["SCREENER_SEPA_STAGE2", "SCREENER_SWING_QUALITY"]
+    assert first["entry_strategy"] == "BREAKOUT_WAIT"
+    assert first["candidate_types"] == ["SWING_BREAKOUT"]
+    assert first["sector_rs_flag"] == "LEADING"
+    assert sec["items"][1]["sector_rs_flag"] == "LAGGING"
+    # 라벨 도입 전 파일(구파일) = None 정직 투영 (대시보드 "미라벨" 카드)
+    assert sec["items"][2]["scan_strategy"] is None
+    assert sec["items"][2]["sector_rs_flag"] is None
+    assert "opaque_extra" not in json.dumps(sec)
+    # 전략 어휘 = 검색식 레지스트리 파생(발화 0 전략 빈 카드용)
+    assert "SCREENER_SEPA_STAGE2" in sec["strategy_vocab"]
+    assert len(sec["strategy_vocab"]) >= 10
+
+
+def test_candidates_empty_sections_still_carry_vocab_and_items_shape():
+    for sec in (
+        surface_export.build_candidates_section(None, None, now=_NOW),
+        surface_export._broken_candidates_section("boom"),
+    ):
+        assert sec["items"] == []
+        assert isinstance(sec["strategy_vocab"], list) and sec["strategy_vocab"]
+
+
+def test_read_sector_rs_absent_broken_and_present(tmp_path):
+    from trade.shared.paths import sector_rs_snapshot_path
+
+    # 부재 = honest-blank
+    sec = surface_export._read_sector_rs(tmp_path, _NOW)
+    assert sec["sectors"] == [] and sec["blank_reason"] and sec["error"] is None
+    # 손상 = broken
+    p = sector_rs_snapshot_path(tmp_path, market="KR")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{corrupt", encoding="utf-8")
+    sec = surface_export._read_sector_rs(tmp_path, _NOW)
+    assert sec["error"] and sec["sectors"] == []
+    # 정상 = 화이트리스트 투영 + freshness
+    p.write_text(json.dumps({
+        "schema_version": "sector_rs.v1", "market": "KR", "ref_date": "20260612",
+        "asof": "2026-06-15T00:00:00+00:00",
+        "sectors": [
+            {"sector": "반도체", "rs_pct": 2.5, "cap_weighted_return_pct": 3.0,
+             "market_return_pct": 0.5, "rank": 1, "n_sectors": 5, "member_count": 12,
+             "is_leading": True, "is_lagging": False, "opaque": "DROP-ME"},
+            "garbage-row",
+        ],
+    }), encoding="utf-8")
+    sec = surface_export._read_sector_rs(tmp_path, _NOW)
+    assert sec["error"] is None and len(sec["sectors"]) == 1
+    row = sec["sectors"][0]
+    assert row["sector"] == "반도체" and row["is_leading"] is True and row["rank"] == 1
+    assert "opaque" not in json.dumps(sec)
+    assert sec["freshness"] in ("fresh", "recent", "stale")
+
+
+def test_build_surface_snapshot_includes_sector_rs_section(tmp_path):
+    snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
+    assert "sector_rs" in snap
+    assert snap["sector_rs"]["sectors"] == []  # 스냅샷 파일 없음 = honest-blank

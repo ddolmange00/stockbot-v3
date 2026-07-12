@@ -19,8 +19,10 @@ from __future__ import annotations
 import argparse
 import socket
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from trade.entry.scenario_queue import ScenarioQueueStore
@@ -92,10 +94,11 @@ from trade.shared.paths import (
     measurement_watchlist_thesis_dir,
     reject_records_dir,
     scenario_queue_path,
+    sector_rs_snapshot_path,
     watchlist_path,
     watchlist_thesis_dir,
 )
-from trade.shared.utils.atomic_json import append_jsonl
+from trade.shared.utils.atomic_json import append_jsonl, write_json
 from trade.shared.utils.env_loader import (
     Settings,
     TraderEnvGuard,
@@ -726,6 +729,36 @@ def _build_watchlist(
     return store, policy
 
 
+def _export_sector_rs_snapshot(
+    provider: Any,
+    *,
+    market: str,
+    ref_yyyymmdd: str,
+    asof_iso: str,
+    observe_root: str | None,
+) -> None:
+    """스캔이 계산한 per-sector RS 테이블을 sector_rs.v1 스냅샷으로 atomic 영속(fail-soft).
+
+    소스 = ``SectorRsLookup.sector_signals()``(있을 때만 — provider seam 은 get_sector_rs 만
+    보장하므로 duck-check). 대시보드 섹터 우세 보드가 이 파일만 직독한다(표면 재계산 0).
+    관측물이라 어떤 실패도 스캔을 중단시키지 않는다(warning 로그만).
+    """
+    signals_fn = getattr(provider, "sector_signals", None)
+    if not callable(signals_fn):
+        return
+    try:
+        payload = {
+            "schema_version": "sector_rs.v1",
+            "market": market,
+            "ref_date": ref_yyyymmdd,
+            "asof": asof_iso,
+            "sectors": [asdict(sig) for sig in signals_fn()],
+        }
+        write_json(sector_rs_snapshot_path(observe_root, market=market), payload)
+    except Exception as exc:  # 순수 관측물: 어떤 실패도 스캔을 죽이면 안 됨(계약)
+        log.warning("sector_rs snapshot export failed (scan unaffected): %s", exc)
+
+
 def execute_live_scan(
     settings: Settings,
     *,
@@ -865,6 +898,17 @@ def execute_live_scan(
         if latest_yyyymmdd is not None
         else None
     )
+    # 섹터 RS 스냅샷 영속(대시보드 섹터 우세 보드): 위 맵은 종전엔 스캔 종료와 함께 버려졌다 —
+    # 이미 계산된 테이블을 atomic 1파일로 export(표면은 읽기만·재계산 0). fail-soft: 스냅샷
+    # 실패가 스캔을 죽이지 않는다(관측물이지 퍼널 입력이 아님).
+    if sector_rs_provider is not None:
+        _export_sector_rs_snapshot(
+            sector_rs_provider,
+            market=market,
+            ref_yyyymmdd=latest_yyyymmdd,
+            asof_iso=now_iso,
+            observe_root=settings.get("DATA_OBSERVE_DIR", DATA_OBSERVE_DIR),
+        )
 
     # IBD RS Rating(per-stock 1-99, T4/AB-0002): **PREMARKET_DAILY 전용**. top-N 유동 종목의 수정주가
     # 252+봉을 per-symbol fetch(by_date)하므로 비싸 — 08:30 premarket 배치만 적합(CLOSE_REVIEW/

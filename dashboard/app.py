@@ -40,6 +40,7 @@ from dashboard.shadow_reader import ShadowReader
 from dashboard.stock_chart_reader import StockChartReader
 from dashboard.surface_reader import SurfaceReader
 from dashboard.ticker_names import TickerNameResolver
+from dashboard.us_observe_reader import DEFAULT_US_CANDIDATES_DIR, UsObserveReader
 
 DEFAULT_PORT = 9101  # env DASHBOARD_PORT overrides (V2 used 9000; avoid that clash)
 # Crypto bot (separate repo) exports its snapshot here by default; env CRYPTO_DASHBOARD_STATE overrides.
@@ -84,6 +85,7 @@ def create_app(
     candidates_dir: str | Path = DEFAULT_CANDIDATES_DIR,
     improvement_dir: str | Path = DEFAULT_IMPROVEMENT_DIR,
     surface_snapshot_path: str | Path = DEFAULT_SURFACE_SNAPSHOT,
+    us_candidates_dir: str | Path = DEFAULT_US_CANDIDATES_DIR,
 ) -> FastAPI:
     crypto = CryptoReader(crypto_state_path)
     # Shadow reader reads verdict-runner reports for the over-filter / tag-lift measurement.
@@ -103,6 +105,8 @@ def create_app(
     surface = SurfaceReader(surface_snapshot_path, name_resolver=name_resolver)
     # DASH-4b: the accumulated daily observation history (왜 그날 못 샀나) under the same state_dir.
     observation = ObservationReader(state_dir)
+    # 미장(US) 후보 직독(U3 수동 스캔 산출 — US 표면 export 는 U4+): read-only·offline-honest.
+    us_observe = UsObserveReader(us_candidates_dir)
     # P1-4: improvement_loop promotion records (calibration evidence — what cleared DSR/PBO
     # probation), read-only. Empty until the loop runs (data accrues first) -> honest offline.
     improvement = ImprovementReader(improvement_dir)
@@ -155,8 +159,18 @@ def create_app(
 
     @app.get("/api/scan")
     def scan_state() -> JSONResponse:
-        """후보 패널 — surface 스냅샷 candidates 섹션(스캐너 status/provenance + 상위 후보 요약)."""
+        """후보 패널 — surface 스냅샷 candidates 섹션(status/provenance + top 요약 + 전략 카드용 items)."""
         return JSONResponse(surface.section("candidates"))
+
+    @app.get("/api/sector_rs")
+    def sector_rs_state() -> JSONResponse:
+        """섹터 우세 보드 — 스캐너가 영속한 sector_rs.v1 스냅샷의 표면 투영(재계산 0)."""
+        return JSONResponse(surface.section("sector_rs"))
+
+    @app.get("/api/us/scan")
+    def us_scan_state() -> JSONResponse:
+        """미장 후보 패널 — 최신 US candidate.v1 직독(U3 수동 스캔·offline-honest)."""
+        return JSONResponse(us_observe.state())
 
     @app.get("/api/shadow")
     def shadow_state() -> JSONResponse:
@@ -226,9 +240,14 @@ def main() -> None:  # pragma: no cover -- thin uvicorn launcher
     surface_snapshot = (
         settings.get("DASHBOARD_SURFACE_SNAPSHOT", DEFAULT_SURFACE_SNAPSHOT) or DEFAULT_SURFACE_SNAPSHOT
     )
+    us_candidates = (
+        settings.get("US_DASHBOARD_CANDIDATES_DIR", DEFAULT_US_CANDIDATES_DIR)
+        or DEFAULT_US_CANDIDATES_DIR
+    )
     port = settings.get_int("DASHBOARD_PORT", DEFAULT_PORT)
     app = create_app(
-        state_dir, log_dir, crypto_state, verdict_dir, candidates_dir, improvement_dir, surface_snapshot
+        state_dir, log_dir, crypto_state, verdict_dir, candidates_dir, improvement_dir,
+        surface_snapshot, us_candidates,
     )
     uvicorn.run(app, host="127.0.0.1", port=port)
 

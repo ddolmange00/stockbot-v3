@@ -170,3 +170,12 @@ class SectorRsLookup:
         if sector is None:
             return None
         return self._map.get(sector)
+
+    def sector_signals(self) -> list[SectorRsSignal]:
+        """The full per-sector RS table this scan computed, RS-rank ascending (1 = strongest).
+
+        Read-only accessor for the surface export: the table was always built (``_map``) and
+        then discarded with the provider — persisting it lets the dashboard SHOW what the
+        scanner already measured, without the surface recomputing anything.
+        """
+        return sorted(self._map.values(), key=lambda s: s.rank)

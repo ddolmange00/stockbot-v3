@@ -275,3 +275,82 @@ class TestImprovement:
         improvement_dir = tmp_path / "improvement"
         improvement_dir.mkdir()
         assert self._client(tmp_path, improvement_dir).post("/api/improvement").status_code == 405
+
+
+# ── 전략카드/섹터/미장 슬라이스 라우트 (/api/sector_rs · /api/us/scan) ──────────────────
+
+
+class TestSectorRsRoute:
+    def test_offline_honest_blank(self, client):
+        sec = client.get("/api/sector_rs").json()
+        assert sec["sectors"] == [] and sec.get("error") is None
+
+    def test_reflects_snapshot_section(self, client, snapshot_path):
+        doc = _surface_doc()
+        doc["sector_rs"] = {
+            "sectors": [{"sector": "반도체", "rs_pct": 2.5, "rank": 1,
+                         "member_count": 12, "is_leading": True, "is_lagging": False}],
+            "market": "KR", "ref_date": "20260612", "asof": "2026-06-15T00:00:00+00:00",
+            "age_minutes": 10.0, "freshness": "fresh", "blank_reason": None, "error": None,
+        }
+        write_json(snapshot_path, doc)
+        sec = client.get("/api/sector_rs").json()
+        assert sec["sectors"][0]["sector"] == "반도체" and sec["sectors"][0]["is_leading"]
+
+
+class TestUsScanRoute:
+    def test_offline_when_no_us_candidates(self, dirs, snapshot_path, tmp_path):
+        # 기본 us_candidates_dir 은 리포 상대경로(실파일 존재 가능) — 반드시 격리 dir 주입
+        state_dir, log_dir = dirs
+        c = TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            us_candidates_dir=tmp_path / "us_none",
+        ))
+        us = c.get("/api/us/scan").json()
+        assert us["available"] is False and us["items"] == []
+        assert us["blank_reason"] and us.get("error") is None
+
+    def test_serves_latest_us_candidate_file(self, dirs, snapshot_path, tmp_path):
+        us_dir = tmp_path / "us_candidates"
+        us_dir.mkdir()
+        write_json(us_dir / "US_CLOSE_2026-07-10.json", {
+            "schema_version": "candidate.v1", "trading_date": "2026-07-10",
+            "market": "US", "scan_mode": "CLOSE",
+            "created_at_utc": "2026-07-10T21:00:00+00:00",
+            "expires_at": "2026-07-10T20:00:00-04:00",
+            "data_quality": {"status": "OK", "provider": "kis_us", "stale_symbols": []},
+            "provenance": {"run_id": "abc123def456", "generator": "us_trade.observe.us_scan"},
+            "candidates": [{
+                "rank": 1, "symbol": "NVDA", "context_score": 88.0,
+                "intraday_potential_score": 60.0, "swing_context_score": 90.0,
+                "candidate_types": ["SWING_TREND"], "capture_price": 210.96,
+                "key_levels": {"prior_high": 212.0, "resistance": 215.5},
+                "engine_votes": [{"engine": "US_MOMENTUM_12_1", "family": "trend",
+                                  "pctile": 97.0, "raw": 0.2}],
+                "opaque_secret_like": "DROP-ME",
+            }],
+        })
+        state_dir, log_dir = dirs
+        c = TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            us_candidates_dir=us_dir,
+        ))
+        us = c.get("/api/us/scan").json()
+        assert us["available"] is True and us["count"] == 1
+        item = us["items"][0]
+        assert item["symbol"] == "NVDA" and item["candidate_types"] == ["SWING_TREND"]
+        assert item["prior_high"] == 212.0 and item["votes"][0]["engine"] == "US_MOMENTUM_12_1"
+        assert "DROP-ME" not in c.get("/api/us/scan").text  # whitelist 투영(opaque 미노출)
+        assert us["provenance"]["run_id"] == "abc123def456"
+
+    def test_broken_us_file_is_broken_not_crash(self, dirs, snapshot_path, tmp_path):
+        us_dir = tmp_path / "us_candidates"
+        us_dir.mkdir()
+        (us_dir / "US_CLOSE_2026-07-10.json").write_text("{corrupt", encoding="utf-8")
+        state_dir, log_dir = dirs
+        c = TestClient(create_app(
+            state_dir, log_dir, surface_snapshot_path=snapshot_path,
+            us_candidates_dir=us_dir,
+        ))
+        us = c.get("/api/us/scan").json()
+        assert us["available"] is False and us["error"]

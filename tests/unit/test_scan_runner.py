@@ -1018,3 +1018,49 @@ def test_run_scan_once_threads_watchlist_store_seed_and_curation(tmp_path: Path)
     # 구조 방어(Q6): 측정 스캔 진입점은 watchlist_store 파라미터 자체가 없어 seed/curate 불가.
     from trade.infra.scan_runner import run_measurement_scan_once
     assert "watchlist_store" not in inspect.signature(run_measurement_scan_once).parameters
+
+
+# ── 섹터 RS 스냅샷 영속(_export_sector_rs_snapshot — 대시보드 섹터 우세 보드 소스) ─────────
+
+
+def test_export_sector_rs_snapshot_writes_v1_payload(tmp_path):
+    import json as _json
+
+    from trade.infra.scan_runner import _export_sector_rs_snapshot
+    from trade.observe.market_context.sector_rs import SectorMemberReturn, SectorRsLookup
+    from trade.shared.paths import sector_rs_snapshot_path
+
+    members = [
+        SectorMemberReturn(symbol=f"S{i}{j}", sector=f"섹터{i}", market_cap_krw=1e9,
+                           return_pct=float(i))
+        for i in range(1, 5) for j in range(3)
+    ]
+    lookup = SectorRsLookup(members)
+    _export_sector_rs_snapshot(
+        lookup, market="KR", ref_yyyymmdd="20260710",
+        asof_iso="2026-07-12T00:00:00+00:00", observe_root=str(tmp_path),
+    )
+    doc = _json.loads(
+        sector_rs_snapshot_path(tmp_path, market="KR").read_text(encoding="utf-8")
+    )
+    assert doc["schema_version"] == "sector_rs.v1"
+    assert doc["market"] == "KR" and doc["ref_date"] == "20260710"
+    sectors = doc["sectors"]
+    assert len(sectors) == 4
+    assert sectors[0]["rank"] == 1  # rank 오름차순(1 = 최강 RS)
+    assert {"sector", "rs_pct", "rank", "member_count", "is_leading", "is_lagging"} <= set(sectors[0])
+
+
+def test_export_sector_rs_snapshot_noop_without_accessor(tmp_path):
+    from trade.infra.scan_runner import _export_sector_rs_snapshot
+    from trade.shared.paths import sector_rs_snapshot_path
+
+    class _BareProvider:  # provider seam 최소형(get_sector_rs 만) — duck-check no-op 경로
+        def get_sector_rs(self, symbol):
+            return None
+
+    _export_sector_rs_snapshot(
+        _BareProvider(), market="KR", ref_yyyymmdd="20260710",
+        asof_iso="2026-07-12T00:00:00+00:00", observe_root=str(tmp_path),
+    )
+    assert not sector_rs_snapshot_path(tmp_path, market="KR").exists()
