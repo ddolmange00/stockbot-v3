@@ -212,6 +212,57 @@ def fetch_us_daily_bars(
     return []
 
 
+def fetch_us_daily_bars_paged(
+    client: KisReadOnlyClient,
+    symbol: str,
+    *,
+    end_yyyymmdd: str,
+    min_bars: int,
+    max_pages: int = 6,
+    excd: str | None = None,
+) -> list[DailyBar]:
+    """Multi-page daily history via the BYMD cursor, ascending, date-deduped.
+
+    Probe-measured semantics (P-U2-1, scripts/probe_kis_us_pagination.py 2026-07-12): the
+    official sample has NO working KEYB for this TR — ``BYMD`` itself is the cursor. A page
+    requested at the previous page's OLDEST date is boundary-INCLUSIVE (exactly that one row
+    overlaps), so merging dedupes by date (research §4 L4, daily side).
+
+    Stops when ``min_bars`` are collected, a page is empty, or a page makes no backward
+    progress (server has no older history — honest partial result, no retry loop). The
+    exchange is pinned after the first page that answers (a symbol lives on one venue).
+    """
+    merged: dict[str, DailyBar] = {}
+    cursor = end_yyyymmdd
+    pinned_excd = excd
+    for _ in range(max_pages):
+        page = fetch_us_daily_bars(
+            client, symbol, end_yyyymmdd=cursor, excd=pinned_excd
+        )
+        if not page:
+            break
+        if pinned_excd is None:
+            # fetch_us_daily_bars tried NAS→NYS→AMS; re-resolve the venue once so later
+            # pages do not re-scan exchanges (probe: wrong-venue lookups just fail).
+            pinned_excd = _resolve_excd(client, symbol)
+        before = len(merged)
+        for bar in page:
+            merged[bar.date] = bar
+        oldest = page[0].date
+        no_progress = len(merged) == before or oldest >= (cursor or "99999999")
+        if len(merged) >= min_bars or no_progress:
+            break
+        cursor = oldest  # boundary-inclusive: the cursor row itself dedupes on merge
+    return sorted(merged.values(), key=lambda b: b.date)
+
+
+def _resolve_excd(client: KisReadOnlyClient, symbol: str) -> str | None:
+    """Venue of ``symbol`` via one current-price probe (None = unresolved, caller keeps
+    the per-page NAS→NYS→AMS scan — slower but correct)."""
+    quote = fetch_us_quote(client, symbol)
+    return quote.excd if quote is not None else None
+
+
 # ── minute bars (HHDFS76950200) ──────────────────────────────────────────────────────────
 
 

@@ -1,0 +1,163 @@
+"""US candidate file writer v1 — thin assembly onto the SHARED candidate.v1 contract (U3).
+
+The KR writer (trade/observe/orchestration/candidate_writer.py) is FORBIDDEN territory for
+us_trade (layer boundary) and is coupled to KR-only stages (thesis store, level map). This
+module re-assembles only the shared pieces: ``candidate_schema`` + ``atomic_json`` +
+``provenance``, and inherits the KR writer's two hard disciplines verbatim:
+
+  1. filename ``{market}_{scan_mode}_{trading_date}.json`` (consumer convention), and
+  2. WRITE-TIME SELF-VALIDATION: the payload round-trips through ``parse_candidate_file``
+     before touching disk — a schema-invalid file is a writer/engine bug and must fail
+     loud, never be written quietly.
+
+Deliberate omissions (honest, not gaps): ``market_cap_krw`` is NEVER stamped (a USD value
+in a KRW-named field is silent semantic corruption — research §5-E; the USD field is a
+future additive schema decision, §6 P-U3-3). ``allowed_playbooks``/``activation_required``
+stay empty — U3 makes watch candidates only; the US entry-strategy seeds are U4's contract.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from trade.shared.contracts.candidate_schema import (
+    SCHEMA_VERSION,
+    CandidateFile,
+    CandidateItem,
+    CandidateSchemaError,
+    DataQuality,
+    EngineFamilyScores,
+    KeyLevels,
+    Provenance,
+    parse_candidate_file,
+)
+from trade.shared.us_session import ET
+from trade.shared.utils.atomic_json import write_json
+from trade.shared.utils.provenance import current_git_sha, hostname, new_run_id
+from trade.shared.utils.time_utils import utc_now_iso
+
+from us_trade.observe.us_scout import UsScoutResult
+
+logger = logging.getLogger(__name__)
+
+_GENERATOR = "us_trade.observe.us_scan"
+
+
+class UsCandidateWriterError(RuntimeError):
+    """A schema-invalid US candidate payload (writer/engine bug — fail loud)."""
+
+
+@dataclass(frozen=True)
+class UsCandidateInput:
+    """One scored symbol + its observation metadata, ready for contract assembly."""
+
+    result: UsScoutResult
+    capture_price: float
+    capture_volume: int
+    prior_high: float | None = None       # last completed session's high
+    prior_low: float | None = None
+    resistance_52w: float | None = None   # 252-session high (when history suffices)
+
+
+def us_expires_at(trading_date: str) -> str:
+    """Candidate validity end = 20:00 ET of the trading date (after-hours close — the
+    last instant the day's observation is actionable). ET-anchored on purpose: the shared
+    ``candidate_expires_at`` counts hours from UTC midnight (a KR-friendly anchor whose
+    docstring says callers override per market) and would drift ±1h across DST."""
+    base = datetime.strptime(trading_date, "%Y-%m-%d").replace(tzinfo=ET)
+    return base.replace(hour=20, minute=0, second=0, microsecond=0).isoformat()
+
+
+def _clamp_score(value: float) -> float:
+    """Schema scores are 0-100; percentile math already lands inside, this is a guard
+    against float dust (e.g. 100.00000000001), not a fabrication device."""
+    return min(100.0, max(0.0, round(value, 4)))
+
+
+def _to_item(rank: int, inp: UsCandidateInput) -> CandidateItem:
+    r = inp.result
+    fams = r.family_pctiles
+    return CandidateItem(
+        symbol=r.symbol,
+        rank=rank,
+        context_score=_clamp_score(r.context_score),
+        intraday_potential_score=_clamp_score(r.intraday_score),
+        swing_context_score=_clamp_score(r.swing_score),
+        candidate_types=tuple(r.candidate_types),
+        engine_family_scores=EngineFamilyScores(
+            liquidity=_clamp_score(fams.get("liquidity", 0.0)),
+            volume=_clamp_score(fams.get("volume", 0.0)),
+            trend=_clamp_score(fams.get("trend", 0.0)),
+            level=_clamp_score(fams.get("level", 0.0)),
+            event=_clamp_score(fams.get("event", 0.0)),
+            regime=0.0,   # US regime source undecided (전역 research §12-A) — 미배선 정직 0
+            risk=_clamp_score(fams.get("risk", 0.0)),
+            playbook=0.0,  # US playbook 어휘는 U4 시드 — 미주장
+        ),
+        allowed_playbooks=(),
+        key_levels=KeyLevels(
+            prior_high=inp.prior_high,
+            prior_low=inp.prior_low,
+            resistance=inp.resistance_52w,
+        ),
+        activation_required=(),
+        risk_flags=(),
+        engine_votes=tuple(r.votes),
+        capture_price=inp.capture_price if inp.capture_price > 0 else None,
+        capture_volume=inp.capture_volume if inp.capture_volume > 0 else None,
+    )
+
+
+def write_us_candidate_file(
+    inputs: list[UsCandidateInput],
+    *,
+    output_dir: Path,
+    trading_date: str,
+    scan_mode: str,
+    data_quality: DataQuality,
+    run_id: str | None = None,
+    scan_profile: str = "us_scan_v1",
+) -> tuple[Path, str]:
+    """Assemble + self-validate + atomically write the US candidate file.
+
+    ``inputs`` must already be the FINAL ranked selection (typed, sorted, cut) — this
+    writer stamps rank by position and does not re-rank (single ranking authority =
+    orchestrator). Returns (path, run_id) for log/journal correlation (traceability).
+    """
+    if run_id is None:
+        run_id = new_run_id()
+    items = tuple(_to_item(i + 1, inp) for i, inp in enumerate(inputs))
+    candidate_file = CandidateFile(
+        schema_version=SCHEMA_VERSION,
+        trading_date=trading_date,
+        market="US",
+        scan_mode=scan_mode,
+        created_at_utc=utc_now_iso(),
+        expires_at=us_expires_at(trading_date),
+        data_quality=data_quality,
+        candidates=items,
+        provenance=Provenance(
+            run_id=run_id,
+            generator=_GENERATOR,
+            git_sha=current_git_sha(),
+            host=hostname(),
+        ),
+        scan_profile=scan_profile,
+    )
+    payload = candidate_file.to_dict()
+    try:
+        parse_candidate_file(payload)  # KR writer discipline: never write an invalid file
+    except CandidateSchemaError as exc:
+        raise UsCandidateWriterError(
+            f"US writer produced a schema-invalid candidate file: {exc}"
+        ) from exc
+    dest = output_dir / f"US_{scan_mode}_{trading_date}.json"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    write_json(dest, payload)
+    logger.info(
+        "us_candidate_file_written",
+        extra={"run_id": run_id, "file": dest.name, "candidates": len(items)},
+    )
+    return dest, run_id

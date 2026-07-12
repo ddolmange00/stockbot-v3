@@ -55,6 +55,33 @@
 <!-- AIBRAIN-CURSOR:BEGIN -->
 <!-- 자동 생성: scripts/aibrain/sync_claude_cursor.py (STATUS.md 미러). 손으로 수정 금지. -->
 
+현재: **[2026-07-12 (attended) — ★U3 완료: 미장 스캐너 v1 (owner "U3 진행하자" — 유니버스→gate→scout→후보 쓰기 + 라이브 실측 스모크)]**
+**선결 probe 실측 해소(read-only·scripts/probe_kis_us_pagination.py)**: P-U2-1(일봉 = **BYMD 자체가
+커서**·경계 포함 중복 1행 → date-dedupe / 분봉 = NEXT="1"+KEYB[**ET축**·最古봉−nmin] 공식 legacy 정답지
+실측 일치·KST축 커서는 오배치)·P-U2-2(rate = US-only 30콜@33/s 거절 7 vs KR/US 교차@50/s 거절 3 —
+완전 합산 아닌 정황·설계는 보수적 합산 가정 유지). **자료조사 2트랙**: 외부(open-trading-api verbatim —
+조건검색 HHDFS76410000·순위 TR 9종·분봉 연속조회 정답지) + 내부(researcher — 퍼널 로직 전부 FORBIDDEN
+네임스페이스 = 미러 신설·candidate.v1/atomic_json/provenance/market_trading_date 재사용·BarData.market_
+cap_krw 오염 함정 식별). **라이브 실측 3건이 설계를 뒤집음**: ①조건검색 = 서버 100행 캡·**가격 내림차순**
+정렬(유동성 소스 불가) → **거래대금순위 HHDFS76320010 = 유니버스 주축**(top~100/거래소) 재설계 ②단위
+교차 확정(avol==tamt=USD·valx=천USD — SNDK 동일값) ③1차 스캔 상위 = ETF 도배(SGOV T-bill이 저변동
+랭크 100으로 1위 = 계통 편향) → ename 토큰 펀드 제외(기본 on·IVZ 오탐 1건 수용 문서화). **U3 ✅구현**
+(us_trade/observe + infra): kis_us_screener(2TR·단위 정규화·crec/trec 절단 표면화)·fetch_us_daily_bars_
+paged(BYMD 커서·no-progress 중단)·us_universe(2축 합집합·펀드 제외·turnover-desc cut)·us_gates(look-
+ahead 절단·L3 무결성 전수·$1+ADV20)·us_scout(모멘텀12-1 위험조정·RVOL20·52w근접[모멘텀 confluence]·
+저변동126·gap → demeaned-rank·ordinal prior 강2/중1/보조0.5·**absent=중립 무벌점**)·us_candidate_writer
+(candidate.v1 재사용·mcap_krw 미주입·쓰기직전 parse round-trip·expires ET20:00)·us_scan+us_scan_runner
+(퍼널 카운트 1급·US_SCAN_* env). **라이브 스모크 2회**: universe 390→deep 150→quality 148→typed 65→
+후보 25 **전부 개별주**(TD/JNJ/CSCO/AAPL/GOOG/NVDA…)·US_CLOSE_2026-07-12.json 스키마 round-trip 통과.
+**검수**: quant-reviewer **MERGE-OK**(S0~S2 0·산술 probe 전량 통과·look-ahead 이중 방어 실증). findings
+#1 중복로그·#2 excd="?" 정크핀·#3 top_n 컷 미카운트 = **즉시 수정+pin 테스트**. latent U3-L1(gap as-of
+→U-learn)·L3(ename 소실→U4)·L4(중립50 모호→U4) = observe/research.md §6 귀속. verdict = `self-reviewed,
+no cross-model`(scanner-측·Grok 비예약). 신규 테스트 71.
+검증: **전체 pytest 10236 passed·2 skipped·실패 0·ruff clean·KR trade/ diff 0**.
+**다음**: ①U4(shadow 매매 — ShadowBook 재사용·UsCostModel 주입·US 진입전략 시드 + 분봉 pagination
+병합기[P-U3-4]·USD 시총 스키마 확장[P-U3-3]) ②(평일) 봇 재가동 — 배치2 발화율·주입 랭킹 diff + **US 장중
+스캔 실관측(P-U3-6·스크리닝 TR 재확정)** ③owner 액션: Alpaca 가입(probe ④).
+─────────────────────────────────────────
 현재: **[2026-07-12 (attended) — ★U2 완료: 미장 데이터/캘린더 (owner "U2 진행하자" — us_flow/observe 사이클 완주)]**
 **자료조사 2트랙 병렬**: 외부(NYSE 캘린더 = 100% 규칙 계산 가능 판정 — Rule 7.2 관측[토→전금·일→익월]·
 New Year's 토 미관측 특례[nyse.com 2028 각주+선례 4건]·computus Good Friday·단축장 3조건[BF 무조건·

@@ -1,0 +1,267 @@
+"""US scout v1 — currency-neutral signals + cross-sectional demeaned-rank combine (U3).
+
+Signals (완료 일봉 + 스캔시점 스냅샷만 — look-ahead: bars are ALREADY cut to completed
+sessions by us_gates before this module sees them):
+
+  momentum_12_1   risk-adjusted 12-1 momentum (Kakushadze-Serur 2018 eq.269: mean daily
+                  return / daily return std over the t-252..t-21 formation window, the
+                  academic 12-1 skip-month convention). US 1급 팩터 (research §4).
+  rvol_20         last completed day's volume / prior-20-day average volume.
+  high_52w_prox   last close / 252-day high (1.0 = at the high). 52w-high leadership axis.
+  vol_126         126-day daily-return std (LOWER is better — low-volatility anomaly,
+                  Ang 2006 · Baker-Bradley-Wurgler 2011). Rank is inverted.
+  gap_pct         as-of-scan change % (screener 'rate') — activity/continuation axis.
+
+Combine = per-signal cross-sectional percentile (0-100) → weighted mean over AVAILABLE
+signals only. ABSENT signal = neutral omission (excluded from numerator AND denominator)
+— never a penalty, so short-history symbols are not structurally buried
+(selection-conditioned-bias rule, KR raw_factors 주입 규약과 동형).
+
+Weights are ORDINAL literature priors mapped 강=2.0 / 중=1.0 / 보조=0.5 (research §4 표 —
+정밀 수치 날조 금지). Shadow cohort net-R가 사후 보정한다 (prior-first).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from itertools import pairwise
+
+from trade.shared.contracts.daily_bar import DailyBar
+
+# ── ordinal prior weights (research §4: trend 강 · low-vol 강 · volume/level 중 · 보조) ──
+FAMILY_WEIGHTS: dict[str, float] = {
+    "trend": 2.0,      # momentum 12-1 — US 강(+) 1급 (Jegadeesh-Titman)
+    "risk": 2.0,       # low-volatility — US 강(+) (Ang 2006)
+    "volume": 1.0,     # RVOL activity — scout 계열 중
+    "level": 1.0,      # 52w-high proximity — S/R·leadership 계열 중
+    "event": 0.5,      # gap/change — 보조 (gap-continuation prior, V2 계열)
+    "liquidity": 0.5,  # ADV — 보조 (질서 유지·알파 주장 아님)
+}
+
+_MOMENTUM_WINDOW = 252   # 12 months of sessions
+_MOMENTUM_SKIP = 21      # skip most recent month (reversal contamination)
+_LOWVOL_WINDOW = 126
+_RVOL_BASELINE = 20
+
+
+@dataclass(frozen=True)
+class UsScoutThresholds:
+    """Candidate-type assignment thresholds (env-sourced in the runner; raw-value units)."""
+
+    trend_pctile: float = 70.0     # momentum percentile → SWING_TREND
+    high_prox: float = 0.95        # 52w proximity (raw ratio) → SWING_BREAKOUT
+    rvol: float = 2.0              # raw RVOL → INTRADAY_MOMENTUM (V2 volume-surge 계열 prior)
+    gap_pct: float = 2.0           # raw change % → GAP_FOLLOW (V2 gap-up continuation prior)
+
+
+@dataclass(frozen=True)
+class UsSignalSet:
+    """Raw per-symbol signal values. None = signal ABSENT (insufficient history) —
+    neutral, never penalized."""
+
+    symbol: str
+    momentum_12_1: float | None
+    rvol_20: float | None
+    high_52w_prox: float | None
+    vol_126: float | None
+    gap_pct: float | None
+
+
+def compute_signals(symbol: str, bars: tuple[DailyBar, ...], *, gap_pct: float | None) -> UsSignalSet:
+    """Pure signal math over COMPLETED bars (ascending). Honest-None on short history."""
+    closes = [b.close for b in bars]
+    momentum: float | None = None
+    if len(closes) >= _MOMENTUM_WINDOW:
+        window = closes[-_MOMENTUM_WINDOW: -_MOMENTUM_SKIP]
+        rets = _daily_returns(window)
+        sd = _std(rets)
+        if rets and sd > 0:
+            momentum = _mean(rets) / sd
+    rvol: float | None = None
+    if len(bars) >= _RVOL_BASELINE + 1:
+        base = [b.volume for b in bars[-(_RVOL_BASELINE + 1): -1]]
+        avg = _mean(base)
+        if avg > 0:
+            rvol = bars[-1].volume / avg
+    prox: float | None = None
+    if len(bars) >= _MOMENTUM_WINDOW:
+        high_52w = max(b.high for b in bars[-_MOMENTUM_WINDOW:])
+        if high_52w > 0:
+            prox = closes[-1] / high_52w
+    vol126: float | None = None
+    if len(closes) >= _LOWVOL_WINDOW + 1:
+        rets = _daily_returns(closes[-(_LOWVOL_WINDOW + 1):])
+        sd = _std(rets)
+        if sd > 0:
+            vol126 = sd
+    return UsSignalSet(
+        symbol=symbol,
+        momentum_12_1=momentum,
+        rvol_20=rvol,
+        high_52w_prox=prox,
+        vol_126=vol126,
+        gap_pct=gap_pct,
+    )
+
+
+def _daily_returns(closes: list[float]) -> list[float]:
+    return [
+        (b / a) - 1.0
+        for a, b in pairwise(closes)
+        if a > 0 and math.isfinite(a) and math.isfinite(b)
+    ]
+
+
+def _mean(xs: list[float]) -> float:
+    return sum(xs) / len(xs) if xs else 0.0
+
+
+def _std(xs: list[float]) -> float:
+    if len(xs) < 2:
+        return 0.0
+    m = _mean(xs)
+    return math.sqrt(sum((x - m) ** 2 for x in xs) / (len(xs) - 1))
+
+
+def percentile_ranks(values: list[float | None]) -> list[float | None]:
+    """Cross-sectional percentile (0-100) per value; None passes through (absent stays
+    absent). Single-member cross-section = 50.0 (no information, neutral). Ties share
+    the average rank (stable, order-independent)."""
+    present = sorted(
+        (v, i) for i, v in enumerate(values) if v is not None and math.isfinite(v)
+    )
+    out: list[float | None] = [None] * len(values)
+    n = len(present)
+    if n == 0:
+        return out
+    if n == 1:
+        out[present[0][1]] = 50.0
+        return out
+    # average-rank ties
+    idx = 0
+    while idx < n:
+        j = idx
+        while j + 1 < n and present[j + 1][0] == present[idx][0]:
+            j += 1
+        avg_rank = (idx + j) / 2.0
+        pct = avg_rank / (n - 1) * 100.0
+        for k in range(idx, j + 1):
+            out[present[k][1]] = pct
+        idx = j + 1
+    return out
+
+
+@dataclass(frozen=True)
+class UsScoutResult:
+    """Scored + typed symbol (only typed symbols become candidates — a setup story is
+    what makes a universe row a candidate)."""
+
+    symbol: str
+    context_score: float
+    intraday_score: float
+    swing_score: float
+    candidate_types: tuple[str, ...]
+    family_pctiles: dict = field(default_factory=dict)  # family -> 0-100 (absent omitted)
+    votes: tuple = ()                                    # provenance dicts (opaque contract)
+    signals: UsSignalSet | None = None
+
+
+def score_cross_section(
+    signal_sets: list[UsSignalSet],
+    adv_usd: dict[str, float],
+    *,
+    thresholds: UsScoutThresholds,
+) -> list[UsScoutResult]:
+    """Percentile-rank every signal cross-sectionally, combine with ordinal-prior weights,
+    and assign candidate types. Returns ALL scored symbols (caller filters typed + top-N)."""
+    syms = [s.symbol for s in signal_sets]
+    pct_by_family: dict[str, list[float | None]] = {
+        "trend": percentile_ranks([s.momentum_12_1 for s in signal_sets]),
+        "volume": percentile_ranks([s.rvol_20 for s in signal_sets]),
+        "level": percentile_ranks([s.high_52w_prox for s in signal_sets]),
+        # low-vol anomaly: LOWER stdev = better -> invert the raw value before ranking
+        "risk": percentile_ranks(
+            [None if s.vol_126 is None else -s.vol_126 for s in signal_sets]
+        ),
+        "event": percentile_ranks([s.gap_pct for s in signal_sets]),
+        "liquidity": percentile_ranks([adv_usd.get(sym) for sym in syms]),
+    }
+    results: list[UsScoutResult] = []
+    for i, sset in enumerate(signal_sets):
+        fams = {
+            fam: ranks[i]
+            for fam, ranks in pct_by_family.items()
+            if ranks[i] is not None
+        }
+        context = _weighted_mean(fams, FAMILY_WEIGHTS)
+        intraday = _weighted_mean(
+            {f: v for f, v in fams.items() if f in ("volume", "event")},
+            {"volume": 1.0, "event": 1.0},
+        )
+        swing = _weighted_mean(
+            {f: v for f, v in fams.items() if f in ("trend", "level", "risk")},
+            FAMILY_WEIGHTS,
+        )
+        types = _derive_types(sset, fams, thresholds)
+        votes = tuple(
+            {"engine": eng, "family": fam, "pctile": round(fams[fam], 2), "raw": raw}
+            for eng, fam, raw in (
+                ("US_MOMENTUM_12_1", "trend", sset.momentum_12_1),
+                ("US_RVOL_20", "volume", sset.rvol_20),
+                ("US_52W_HIGH_PROX", "level", sset.high_52w_prox),
+                ("US_LOW_VOL_126", "risk", sset.vol_126),
+                ("US_GAP", "event", sset.gap_pct),
+            )
+            if fam in fams and raw is not None
+        )
+        results.append(
+            UsScoutResult(
+                symbol=sset.symbol,
+                context_score=context,
+                intraday_score=intraday,
+                swing_score=swing,
+                candidate_types=types,
+                family_pctiles=fams,
+                votes=votes,
+                signals=sset,
+            )
+        )
+    return results
+
+
+def _weighted_mean(fams: dict, weights: dict) -> float:
+    """Weighted mean over AVAILABLE families only (absent = neutral omission). No
+    families available = 50.0 (no evidence either way — honest neutral, not zero)."""
+    num = 0.0
+    den = 0.0
+    for fam, pct in fams.items():
+        w = weights.get(fam, 0.0)
+        num += w * pct
+        den += w
+    return num / den if den > 0 else 50.0
+
+
+def _derive_types(
+    sset: UsSignalSet, fams: dict, thresholds: UsScoutThresholds
+) -> tuple[str, ...]:
+    """Candidate-type assignment (schema CANDIDATE_TYPES vocabulary). A symbol with no
+    type has no setup story and does NOT become a candidate (funnel semantics)."""
+    types: list[str] = []
+    trend_pct = fams.get("trend")
+    if trend_pct is not None and trend_pct >= thresholds.trend_pctile:
+        types.append("SWING_TREND")
+    # 52w-high proximity alone is degenerate (a dead-flat series sits "near its high" by
+    # construction) — require above-median momentum confluence, the KR 52W_HIGH_LEADER /
+    # V2 신고가∧RS pattern (신고가 without relative strength is not leadership).
+    if (
+        sset.high_52w_prox is not None
+        and sset.high_52w_prox >= thresholds.high_prox
+        and trend_pct is not None
+        and trend_pct >= 50.0
+    ):
+        types.append("SWING_BREAKOUT")
+    if sset.rvol_20 is not None and sset.rvol_20 >= thresholds.rvol:
+        types.append("INTRADAY_MOMENTUM")
+    if sset.gap_pct is not None and sset.gap_pct >= thresholds.gap_pct:
+        types.append("GAP_FOLLOW")
+    return tuple(types)

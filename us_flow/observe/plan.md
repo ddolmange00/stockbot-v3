@@ -1,6 +1,7 @@
-# us_flow/observe — U2 구현 계약 (데이터/캘린더)
+# us_flow/observe — 구현 계약 (U2 데이터/캘린더 · U3 스캐너 v1)
 
 > 2026-07-12. 근거 = 같은 폴더 `research.md`(1차출처 확정 사실). 검증 명령·경계 포함 — 그대로 실행 가능.
+> 상단 = U2(✅ 완료) · 하단 "U3 구현 계약" 절 = 스캐너 v1.
 
 ## 목표 결과 (완료 시 사실로 확인 가능한 상태)
 
@@ -97,3 +98,80 @@ git diff --stat trade/shared/market_session.py trade/shared/utils/kr_tick.py \
 - 완료 = 목표 결과 1~4 전부 + quant-reviewer 검수(scanner-측·자체 스택) + README.md(완료 설명) 작성.
 - 잔여 위험 귀속 = research §4 probe 표(P-U2-1 분봉 커서→U3·P-U2-2 rate 합산→U3·P-U2-3 임시 휴장→U5
   무인 방어 + 연 1회 캘린더 대조) — 전부 소유 트랙 지정 완료(공지-only 아님).
+
+---
+
+# U3 구현 계약 — 스캐너 v1 (유니버스→gate→scout→후보 쓰기)
+
+> 2026-07-12. 근거 = research §5(스크리닝 TR verbatim·probe 실측·내부 판정)·전역 research §1(철학 —
+> 넓은 그물·모멘텀 1급)·§3-§4(팩터 prior)·§3.6(demeaned-rank 결합). prior-first: 가중은 문헌 ordinal
+> prior(강=2·중=1·보조=0.5 매핑)로 즉시 채우고 shadow에서 조정([[feedback-kill-measure-first-20260702]]).
+
+## 목표 결과 (완료 시 사실로 확인 가능한 상태)
+
+1. US 유니버스 빌더: **거래대금순위(HHDFS76320010) 주축 + 조건검색(HHDFS76410000) 보조 필터 축**
+   3거래소 2축 합집합(라이브 실측 재설계 — research §5-F: 조건검색은 100행 가격내림 캡) ·
+   펀드/ETP ename 휴리스틱 제외(기본 on) · 절단/빈 축/펀드 drop 전부 표면화 · 거래대금 내림차순
+   target cut.
+2. 데이터품질 게이트(bars finite/positive·high≥low·staleness·**완료봉 절단 = look-ahead 차단**) +
+   유동성 게이트(USD 임계·env 노출)가 존재하고 분기 전수 테스트된다(L3 해소).
+3. 일봉 BYMD-커서 pagination(`fetch_us_daily_bars_paged` — date-dedupe·경계 포함 실측 반영)으로
+   모멘텀 12-1에 필요한 ≥252봉 이력을 조립한다(L4 일봉 해소).
+4. scout가 통화중립 신호 5종(모멘텀 12-1·RVOL20·52w-high 근접·저변동 126d·gap%)을 계산하고
+   demeaned-rank 결합(ordinal prior 가중)으로 context/intraday/swing 점수를 산출한다 —
+   **신호 부재 = absent 중립**(무벌점·selection-conditioned 편향 방지, KR 랭킹 주입 규약 동형).
+5. 후보 상위 N을 `candidate.v1` 계약으로 쓴다: market="US"·scan_mode(us_phase 매핑)·trading_date =
+   market_trading_date("US")·expires = ET 20:00(애프터 종료)·provenance(run_id)·쓰기 직전
+   parse_candidate_file round-trip self-validate·atomic write·경로 = `data/us/observe/candidates/`.
+6. 수동 러너(`python -m us_trade.infra.us_scan_runner`)로 1회 스캔이 end-to-end 실행 가능하다
+   (env 로드 + TraderEnvGuard + read-only client — 주문 능력 0).
+7. 전체 pytest 실패 0·ruff clean·KR 커널/코어 diff 0(순수 additive) + 경계 테스트 재통과.
+
+## 파일 계획 (전부 us_trade 신설 + provider 1건 additive 확장)
+
+| 파일 | 내용 |
+|---|---|
+| `us_trade/observe/providers/kis_us_screener.py` | 스크리닝 TR 2종 — 조건검색(params 빌더·천 단위 변환) + **거래대금순위 pbmn**(`fetch_us_trade_pbmn`) · `UsScreenRow` 단위 정규화 파서(turnover=USD·mcap=천USD 실측) · 펀드/ETP ename 휴리스틱(`is_probable_fund`) · honest-empty·crec/trec 표면화 |
+| `us_trade/observe/providers/kis_us_quote_feed.py` | **additive**: `fetch_us_daily_bars_paged`(BYMD 커서 루프·date-dedupe·excd 고정·max_pages) — 기존 함수 무변경 |
+| `us_trade/observe/us_universe.py` | `UsUniverseParams`(검증)·`build_us_universe`(3 EXCD 합집합→dedupe→거래대금 내림차순→cut) |
+| `us_trade/observe/us_gates.py` | `check_us_bars_quality`(L3 전수·완료봉 절단)·`check_us_liquidity`(price/mcap/turnover USD 임계) — 판정+사유 |
+| `us_trade/observe/us_scout.py` | 신호 5종 순수 산술 + 횡단면 percentile + ordinal-prior 가중 결합 + candidate_types 도출 |
+| `us_trade/observe/us_candidate_writer.py` | CandidateItem 조립(옵셔널 최소 — market_cap_krw 미주입)·CandidateFile·self-validate·write_json |
+| `us_trade/observe/us_scan.py` | `run_us_scan` 오케스트레이터(유니버스→gate→scout 상위 K 심층→랭크→쓰기·퍼널 카운트 요약) |
+| `us_trade/infra/us_scan_runner.py` | 수동 CLI(env 해석·가드·클라이언트·1회 실행·요약 출력) |
+| `scripts/probe_kis_us_pagination.py` | (이미 작성) P-U2-1/P-U2-2 probe — 커밋에 포함(실측 기록의 재현 수단) |
+| tests | `test_kis_us_screener.py`·`test_us_universe.py`·`test_us_gates.py`·`test_us_scout.py`·`test_us_scan.py`(stub end-to-end + 스키마 round-trip) |
+
+## 파라미터 (전부 env 노출·기본값 = 출처 있는 prior만)
+
+- `US_SCAN_MIN_PRICE_USD=1.0`(NYSE/Nasdaq 상장유지 최소 호가 $1 규칙) ·
+  `US_SCAN_MIN_MARKET_CAP_USD=300e6`(V2 페니 컷 실측 운용치 승계 — 조건검색 축 서버측·pbmn 축은
+  ADV 게이트가 대체) · `US_SCAN_MIN_TURNOVER_USD=10e6`(운용 파라미터 — 유동성 하한·shadow 조정
+  대상) · `US_SCAN_MIN_ADV_USD=10e6`(동일 하한의 20일 평균 로컬 재검) ·
+  `US_SCAN_UNIVERSE_TARGET=500` · `US_SCAN_DEEP_LIMIT=150`(심층 이력 조회 상한 — 콜 예산
+  150×3콜 ≈ 23s @20/s) · `US_SCAN_TOP_N=25`(후보 통과폭 — 넓은 그물) ·
+  `US_SCAN_EXCLUDE_FUNDS=true`(펀드/ETP 제외 — SGOV 실측 편향 차단, research §5-F).
+- scout 가중 = ordinal prior 매핑(강=2.0·중=1.0·보조=0.5 — research §4 표: trend/모멘텀 강·
+  저변동 강·volume/level 중·liquidity 보조). 코드 상수 + 근거 주석(정밀 수치 날조 금지·shadow 보정).
+
+## 경계 (건드리지 않는 것)
+
+KR 커널·코어 9계층 diff 0(kis_us_quote_feed additive 확장만) · 주문 TR/order-path 미배선 ·
+진입 전략/playbook 미주장(allowed_playbooks=() — U4 시드가 채움) · 테스트 실키 없음(stub만) ·
+`data/us/` 쓰기는 러너 실행 시에만(테스트는 tmp_path) · env 비밀값 미출력.
+
+## 검증 명령
+
+```bash
+.venv/bin/pytest tests/unit/test_kis_us_screener.py tests/unit/test_us_universe.py \
+  tests/unit/test_us_gates.py tests/unit/test_us_scout.py tests/unit/test_us_scan.py \
+  tests/unit/test_us_layer_boundary.py -q
+.venv/bin/pytest tests/ -q
+.venv/bin/ruff check trade/ us_trade/ surface/ dashboard/ tests/ scripts/
+git diff --stat HEAD -- trade/   # = 빈 출력(KR 커널·코어 무접촉 증명 — provider 확장은 us_trade 소속)
+```
+
+## 완료 조건 / 잔여 귀속
+
+- 완료 = 목표 결과 1~7 + quant-reviewer 검수 + README(완료 설명) 갱신 + research §6 열린 항목
+  전부 소유 트랙 지정(P-U3-1/2 평일 스모크·P-U3-3 스키마 확장 결정·P-U3-4 U4).

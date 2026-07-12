@@ -1,9 +1,10 @@
-# us_flow/observe — 완료 시스템 설명 (U2 데이터/캘린더 · 2026-07-12)
+# us_flow/observe — 완료 시스템 설명 (U2 데이터/캘린더 + U3 스캐너 v1 · 2026-07-12)
 
 > U2 산출: NYSE 규칙 캘린더 + KIS 해외 read-only 3TR provider + 세션 phase 배선. 검수 =
 > quant-reviewer **MERGE-OK**(S0~S2 0·캘린더 규칙 2029~2039 독립 계산 반례 공격 전부 방어·latent
 > 4건 중 L1 즉시 해소, L2~L4 research.md §4 귀속). verdict = `self-reviewed, no cross-model`
-> (데이터/캘린더 계층 — Grok 고위험 예약 비대상). 코드가 SSOT. U3(스캐너)는 이 계층 위에 얹는다.
+> (데이터/캘린더 계층 — Grok 고위험 예약 비대상). 코드가 SSOT.
+> U3 산출(아래 두 번째 표): 스캐너 v1 — 유니버스(2축)→게이트→scout→후보 쓰기 + 수동 러너.
 
 ## 엔진 표
 
@@ -24,10 +25,29 @@
 - KR 커널·코어 **diff 0**(검수 `git diff --stat HEAD -- trade/` 공란 실증 — 순수 additive).
 - 캘린더 정확성 = pin(2025~2028 공표치) + 검수 독립 계산 2029~2039 대조(관측 특례·cross-year 12/31 포함).
 
+## U3 엔진 표 — 스캐너 v1 (2026-07-12)
+
+| 엔진 | 뭘 하나 | 원리·근거 | 구현 세부 | 위치 |
+|---|---|---|---|---|
+| **kis_us_screener** | KIS 해외 스크리닝 TR 2종 — 조건검색 `HHDFS76410000`·거래대금순위 `HHDFS76320010` | 공식 verbatim + **라이브 실측**(research §5-F): 조건검색 = 100행 가격내림 캡(필터 축), pbmn = 거래대금 top-100(유동성 주축). 단위 교차 실측(avol==tamt=USD·valx=천USD) | `fetch_us_screen`(crec/trec 절단 표면화)·`fetch_us_trade_pbmn`(NDAY=0·PRC1)·`UsScreenRow` 단위 정규화·`is_probable_fund`(ename 토큰 — SGOV 저변동 왕관 실측 차단·IVZ 오탐 1건 수용 문서화) | `us_trade/observe/providers/kis_us_screener.py` |
+| **fetch_us_daily_bars_paged** | 일봉 다페이지 백필(모멘텀 252봉) | **P-U2-1 probe 실측**: BYMD 자체가 커서·경계 포함(중복 1행) → date-dedupe 병합·no-progress 즉시 중단 | U2 provider에 additive 가산(기존 함수 무변경)·excd 고정으로 재스캔 방지 | `us_trade/observe/providers/kis_us_quote_feed.py` |
+| **us_universe** | 2축 3거래소 유니버스 합집합 | pbmn 주축 ∪ 조건검색 보조(시총 유일 공급원 — mcap 정보 병합) → 펀드 제외 → 거래대금 내림차순 cut(V2 size-bias 교훈) | `UsUniverseParams` 검증·drop 전수 카운트(silent cap 0)·펀드 심볼은 조건검색 축 재유입 차단 | `us_trade/observe/us_universe.py` |
+| **us_gates** | 데이터품질 + 유동성 게이트 | L3 해소(finite/positive·high≥low 전수)·**look-ahead 절단**(latest_completed 이후 봉 제거·최신 완료봉 일치 강제)·구멍 검출. 유동성 = $1 하한(상장유지 규칙)+ADV20 | 판정+사유 반환(무언 드롭 0)·하드컷 최소(soft-gate 철학 — 쓰레기/비유동만) | `us_trade/observe/us_gates.py` |
+| **us_scout** | 통화중립 신호 5종 + 횡단면 결합 | 모멘텀 12-1(식 269 위험조정·skip월)·RVOL20·52w근접·저변동126·gap — **demeaned-rank 결합**(§3.6)·ordinal prior 가중(강2/중1/보조0.5 — §4 표·정밀수치 날조 금지)·**absent=중립 무벌점** | percentile(동순위 평균랭크)·SWING_BREAKOUT은 모멘텀 confluence 요구(평평계열 degenerate 차단)·votes provenance | `us_trade/observe/us_scout.py` |
+| **us_candidate_writer** | candidate.v1 계약 조립·쓰기 | KR writer 규율 2종 verbatim 승계(파일명 규약·**쓰기 직전 parse round-trip self-validate**)·expires = ET 20:00(DST-안전)·`market_cap_krw` 절대 미주입(의미 오염 차단) | allowed_playbooks=()(U4 시드 소관)·run_id provenance·atomic write | `us_trade/observe/us_candidate_writer.py` |
+| **us_scan + us_scan_runner** | 오케스트레이터 + 수동 CLI | 유니버스→gate→scout 상위 150 심층(3콜/종목 rate 예산)→typed만 후보(셋업 없는 종목 = 후보 아님)→top 25 기록. 퍼널 카운트 1급 출력 | 라이브 스모크 2회 실증: universe 390·quality 148·typed 65·후보 25(전부 개별주)·~110s | `us_trade/observe/us_scan.py`·`us_trade/infra/us_scan_runner.py` |
+
+검증: 전체 pytest **10235 passed·2 skipped·실패 0**(+70 신규) · ruff clean · KR `trade/` diff 0 ·
+라이브 read-only 스캔 스모크 → `data/us/observe/candidates/US_CLOSE_2026-07-12.json`(스키마 파서
+round-trip 통과). probe 재현 수단 = `scripts/probe_kis_us_pagination.py`.
+
 ## 잔여/미해결
 
-- research.md §4: **P-U2-1**(분봉 KEYB 커서 semantics → U3 probe)·**P-U2-2**(해외 rate-limit 합산 여부
-  → U3)·**P-U2-3**(임시 휴장 감지 → U5 무인 방어 + 연 1회 캘린더 대조)·**latent L2~L4**(Protocol 서명
-  pin·partial-zero 행·dedupe → U3/Protocol 확장 귀속). L1(분봉 completed 과claim)은 즉시 정직화 완료.
-- KIS 실키 라이브 스모크(현재가 1콜)는 평일 재가동 절차에 포함(주말 구현 — 계약은 probe ③ 2026-07-06
-  실측과 공식 원문으로 고정).
+- research.md §4: **P-U2-1 ✅**(U3 실측 해소 — 일봉 BYMD 커서·분봉 NEXT/KEYB ET축 정답지)·
+  **P-U2-2 ✅**(실측 관측 — 완전 합산 아닌 정황·보수적 합산 가정 유지)·**P-U2-3**(임시 휴장 감지 →
+  U5 무인 방어 + 연 1회 캘린더 대조)·L3/L4(일봉) ✅ U3 해소·L2(Protocol 서명 pin) = Protocol 확장 시.
+- research.md §6: **P-U3-3**(USD 시총 스키마 additive 확장 → U4)·**P-U3-4**(분봉 pagination 병합기 →
+  U4)·**P-U3-5**(펀드 휴리스틱 잔여 커버리지 → 마스터파일 통합·U4 하드닝)·**P-U3-6**(장중 phase
+  스캔 실관측 → 평일 재가동).
+- KIS 실키 라이브 스모크(현재가 1콜)는 평일 재가동 절차에 포함 — U3에서 스크리닝/일봉/스캔 풀 경로는
+  주말 라이브 실측 완료(직전 세션 데이터 기준·장중 거동은 P-U3-6).
