@@ -115,4 +115,6 @@ S3 이월[264봉 probe·MPL prior shadow 재보정·theme provider·TRENDLINE]·
 - 각 작업 = 자료조사→구현계획→구현→검수(자체 스택 단독·`self-reviewed, no cross-model`·⛔Codex)→보완→재검수. prior-first: 이론값으로 채워 shadow 가동·조정([[feedback-kill-measure-first-20260702]]). 실자본만 shadow 성과 후.
 
 ## 승인 대기
-- (없음)
+- **C1b intent 게이트 설계안**(flow_V2/10_alpha_loop/design_C1.md — lead 추천: C등급도 지정가 진입 허용·IMMEDIATE만 금지. 승인 시 shadow replay 오프라인 검증 → 배선)
+- **validate_state 경로 현행화**(PATH_IMPACT 구경로 + evidence whitelist shared/→data/ — S1 이월·엔진 보호 게이트)
+- **C3 Allocator 배선**(순수함수 실재·현행 = heat cap 6%만) · **C4 3rd tranche**(사다리 정책 확인)
